@@ -1,0 +1,76 @@
+# 每个 PR 的自动检查：不通过的 PR 不能合并到 staging（测试环境）和 main（生产）。
+# 分支规则只把汇总 job "ci-ok" 设为"必须通过"。系统固定 ubuntu-24.04（不用 latest，免得系统升级悄悄改变结果）。
+# 原则：不需要任何密钥（外部服务用替身）。照 Trading 的 ci.yml。
+# 仓库骨架阶段（还没有业务代码，业务架构在 D 阶段设计）只有：
+#   basic：项目索引检查、密钥扫描（gitleaks）
+#   main-ancestor：staging 上"main 是不是祖先"
+#   ci-ok：汇总
+# 以后加业务 job（后端、前端、MT5 模拟器联调等）时，再加按改动路径决定跑哪些 job 的 changes，并把新 job 加进 ci-ok 的 needs。
+name: ci
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read   # 密钥扫描（gitleaks-action）要读 PR 的提交列表，只读
+concurrency:
+  # PR：同一分支新推送时取消旧运行；push / 手动：不取消正在跑的
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.head_ref) || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  # 基本检查：任何改动都跑
+  basic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 项目索引检查
+        run: node scripts/check-project-index.mjs
+      - name: 密钥扫描（仓库里不能出现密钥的值）
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2（v2.3.9）
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # staging 上检查 main 是不是祖先（不是就说明 main 有没合回 staging 的改动）
+  main-ancestor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: main 是不是 staging 的祖先
+        env:
+          TARGET: ${{ github.base_ref || github.ref_name }}
+        run: |
+          if [ "$TARGET" != "staging" ]; then echo "目标不是 staging，跳过"; exit 0; fi
+          if ! git rev-parse -q --verify origin/main >/dev/null; then echo "还没有 main，跳过"; exit 0; fi
+          if git merge-base --is-ancestor origin/main HEAD; then echo "main 是祖先"; exit 0; fi
+          echo "main 不是祖先，差这些提交（先把 main 合回 staging）："
+          git log --oneline HEAD..origin/main
+          exit 1
+
+  # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
+  ci-ok:
+    needs: [basic, main-ancestor]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: 汇总结果
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          BAD: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "$NEEDS"
+          if [ "$BAD" = "true" ]; then echo "有检查失败或被取消"; exit 1; fi

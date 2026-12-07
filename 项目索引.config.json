@@ -1,0 +1,41 @@
+{
+  "_说明": "项目地图和项目索引的检查配置。由 scripts/check-project-index.mjs 读取，CI 会运行。仓库骨架阶段只有根目录文档、scripts/、.github/workflows/；D 阶段定下代码分层后按模块加 include 和名单。",
+  "map": "项目地图.md",
+  "index": "项目索引.md",
+  "entry": [
+    "CLAUDE.md",
+    "AGENTS.md"
+  ],
+  "files": {
+    "include": [
+      "*.md",
+      "项目索引.config.json",
+      "scripts/**",
+      ".github/workflows/**",
+      ".github/actions/**"
+    ],
+    "exclude": [
+      "**/.gitignore",
+      "**/package-lock.json"
+    ]
+  },
+  "lists": [
+    {
+      "name": "环境变量",
+      "section": "2. 环境变量",
+      "sources": [
+        ".github/workflows/",
+        ".github/actions/",
+        "scripts/"
+      ],
+      "patterns": [
+        "\\benv(?:\\.|\\[['\"])([A-Z][A-Z0-9_]+)",
+        "\\$\\{\\{\\s*(?:vars|secrets)\\.([A-Z][A-Z0-9_]+)",
+        "^\\s+([A-Z][A-Z0-9_]+):\\s"
+      ],
+      "match": "firstColumn",
+      "twoWay": "word",
+      "token": "^[A-Z][A-Z0-9_]+$"
+    }
+  ]
+}
