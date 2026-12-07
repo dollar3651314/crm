@@ -1,5 +1,5 @@
 {
-  "_说明": "项目地图和项目索引的检查配置。由 scripts/check-project-index.mjs 读取，CI 会运行。仓库骨架阶段只有根目录文档、scripts/、.github/workflows/；D 阶段定下代码分层后按模块加 include 和名单。",
+  "_说明": "项目地图和项目索引的检查配置。由 scripts/check-project-index.mjs 读取，CI 会运行。根目录文档、scripts/、.github/workflows/，以及 B 阶段的 MT5 模拟器 mt5-sim/；D 阶段定下代码分层后按模块加 include 和名单。",
   "map": "项目地图.md",
   "index": "项目索引.md",
   "entry": [
@@ -12,7 +12,8 @@
       "项目索引.config.json",
       "scripts/**",
       ".github/workflows/**",
-      ".github/actions/**"
+      ".github/actions/**",
+      "mt5-sim/**"
     ],
     "exclude": [
       "**/.gitignore",
@@ -26,12 +27,14 @@
       "sources": [
         ".github/workflows/",
         ".github/actions/",
-        "scripts/"
+        "scripts/",
+        "mt5-sim/src/main/resources/"
       ],
       "patterns": [
         "\\benv(?:\\.|\\[['\"])([A-Z][A-Z0-9_]+)",
         "\\$\\{\\{\\s*(?:vars|secrets)\\.([A-Z][A-Z0-9_]+)",
-        "^\\s+([A-Z][A-Z0-9_]+):\\s"
+        "^\\s+([A-Z][A-Z0-9_]+):\\s",
+        "\\$\\{([A-Z][A-Z0-9_]+):"
       ],
       "match": "firstColumn",
       "twoWay": "word",

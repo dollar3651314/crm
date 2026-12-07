@@ -1,0 +1,21 @@
+# MT5 模拟器配置。这里没有任何密钥：模拟器不校验 Manager 账号密码，也不连真实 MT5。
+server:
+  port: ${MT5_SIM_PORT:8095}
+mt5-sim:
+  # 新开账号的第一个登录号
+  first-login: 100001
+  # 服务器时间规则：NY_PLUS_7 = 纽约时间 + 7 小时（冬令 GMT+2、夏令 GMT+3，跟美国夏令时切换），
+  # 也可以写固定偏移 GMT+2，或任何时区名（如 Europe/Athens）。以 Amos 的 MT5 实际设置为准（上线前实测核对）。
+  time-rule: NY_PLUS_7
+  # 允许开户的组（MT5 组名用反斜杠分隔）
+  groups:
+    - 'demo\standard'
+    - 'real\standard'
+    - 'real\ecn'
+  # 品种合约大小（1 手 = 多少基础单位），算盈亏和保证金用
+  contract-sizes:
+    EURUSD: 100000
+    GBPUSD: 100000
+    XAUUSD: 100
+  # 事件推送（回调）的超时，毫秒
+  webhook-timeout-ms: 2000
