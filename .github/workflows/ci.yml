@@ -4,6 +4,8 @@
 # 仓库骨架阶段（还没有业务代码，业务架构在 D 阶段设计）只有：
 #   basic：项目索引检查、密钥扫描（gitleaks）
 #   main-ancestor：staging 上"main 是不是祖先"
+#   mt5-sim：MT5 模拟器的自动化测试（开户 → 入金 → 成交 → 返佣 → 出金全流程；入金防重复由测试里的示例网关按单号状态
+#            （处理中 / 状态不明 / 完成）做，覆盖并发同单号、超时后重试不再调 MT5；异常注入、服务器时间、控制接口默认关）
 #   ci-ok：汇总
 # 以后加业务 job（后端、前端、MT5 模拟器联调等）时，再加按改动路径决定跑哪些 job 的 changes，并把新 job 加进 ci-ok 的 needs。
 name: ci
@@ -60,9 +62,32 @@ jobs:
           git log --oneline HEAD..origin/main
           exit 1
 
+  # MT5 模拟器（mt5-sim/）：Maven 跑全部测试。模拟器只在内存里跑，不需要数据库，也不连任何真实 MT5。
+  # 现在每次都跑（约 1～2 分钟）；以后业务 job 多了再按改动路径决定跑不跑。
+  mt5-sim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('mt5-sim/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - name: MT5 模拟器测试
+        run: mvn -B -ntp -f mt5-sim/pom.xml verify
+
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [basic, main-ancestor]
+    needs: [basic, main-ancestor, mt5-sim]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
