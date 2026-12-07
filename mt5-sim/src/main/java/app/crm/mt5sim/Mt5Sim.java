@@ -142,7 +142,7 @@ public class Mt5Sim {
       String source) {
     Model.User u = user(login);
     if (type != Model.DEAL_BALANCE && type != Model.DEAL_CREDIT) throw new Mt5Error(Mt5Error.PARAMS, "type 只支持 2（余额）和 3（赠金）");
-    if (amount == 0 || Double.isNaN(amount)) throw new Mt5Error(Mt5Error.PARAMS, "金额不能是 0");
+    if (amount == 0 || !Double.isFinite(amount)) throw new Mt5Error(Mt5Error.PARAMS, "金额要是非 0 的有限数");
     String c = comment == null ? "" : comment;
     if (c.length() > COMMENT_MAX) throw new Mt5Error(Mt5Error.PARAMS, "备注最多 " + COMMENT_MAX + " 个字符");
     if (amount < 0) {
@@ -172,7 +172,7 @@ public class Mt5Sim {
   public synchronized Map<String, Object> open(long login, String symbol, String side, double lots, double price) {
     Model.User u = user(login);
     double contract = contract(symbol);
-    if (lots <= 0 || price <= 0) throw new Mt5Error(Mt5Error.PARAMS, "手数和价格要大于 0");
+    if (!(lots > 0 && price > 0) || !Double.isFinite(lots) || !Double.isFinite(price)) throw new Mt5Error(Mt5Error.PARAMS, "手数和价格要是大于 0 的有限数");
     int action = switch (side) {
       case "buy" -> Model.DEAL_BUY;
       case "sell" -> Model.DEAL_SELL;
@@ -208,7 +208,7 @@ public class Mt5Sim {
     Model.Position p = positions.get(positionId);
     if (p == null) throw new Mt5Error(Mt5Error.NOT_FOUND, "持仓不存在");
     double closeLots = lots == null ? p.lots : lots;
-    if (closeLots <= 0 || closeLots > p.lots + 1e-9 || price <= 0) throw new Mt5Error(Mt5Error.PARAMS, "手数或价格不对");
+    if (!(closeLots > 0 && price > 0) || closeLots > p.lots + 1e-9 || !Double.isFinite(price)) throw new Mt5Error(Mt5Error.PARAMS, "手数或价格不对");
     lastPrice.put(p.symbol, price);
     double pnl = round2((price - p.priceOpen) * closeLots * contract(p.symbol) * (p.action == Model.DEAL_BUY ? 1 : -1));
     Model.User u = user(p.login);
@@ -233,6 +233,7 @@ public class Mt5Sim {
 
   public synchronized void setPrice(String symbol, double price) {
     contract(symbol);
+    if (!(price > 0) || !Double.isFinite(price)) throw new Mt5Error(Mt5Error.PARAMS, "价格要是大于 0 的有限数");
     lastPrice.put(symbol, price);
   }
 

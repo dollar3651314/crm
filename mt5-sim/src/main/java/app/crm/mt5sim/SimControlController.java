@@ -3,6 +3,7 @@ package app.crm.mt5sim;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,8 +16,10 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 只有模拟器才有的控制接口（真实 MT5 没有）：模拟客户成交、MT5 后台直接改余额 / 组 / 杠杆、
  * 注入异常、拨时钟、事件拉取和推送登记、清空数据。测试和联调用。
+ * 默认关（mt5-sim.control-enabled=false，接口返回 404），只在 dev、test profile 打开。
  */
 @RestController
+@ConditionalOnProperty(prefix = "mt5-sim", name = "control-enabled", havingValue = "true")
 @RequestMapping("/sim")
 public class SimControlController {
   private final Mt5Sim sim;

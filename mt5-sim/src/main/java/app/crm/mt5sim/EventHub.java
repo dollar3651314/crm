@@ -34,11 +34,13 @@ public class EventHub {
     return t;
   });
   private final HttpClient http;
+  private final List<String> callbackHosts;
   private final JsonMapper json = JsonMapper.builder().build();
   private long nextSeq = 1;
   private long nextId = 1;
 
   public EventHub(ServerClock clock, Faults faults, SimProperties props) {
+    this.callbackHosts = props.callbackHosts() == null ? List.of("localhost", "127.0.0.1", "[::1]") : props.callbackHosts();
     this.clock = clock;
     this.faults = faults;
     this.http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(props.webhookTimeoutMs())).build();
@@ -72,6 +74,10 @@ public class EventHub {
   public void subscribe(String url) {
     URI u = URI.create(url);
     if (!"http".equals(u.getScheme()) && !"https".equals(u.getScheme())) throw new Mt5Error(Mt5Error.PARAMS, "只支持 http / https 地址");
+    // 防 SSRF：只许推到配置里的主机（默认只有本机）
+    if (u.getHost() == null || !callbackHosts.contains(u.getHost().toLowerCase(java.util.Locale.ROOT))) {
+      throw new Mt5Error(Mt5Error.PARAMS, "回调主机不在允许名单里：" + u.getHost());
+    }
     if (!subscribers.contains(url)) subscribers.add(url);
   }
 

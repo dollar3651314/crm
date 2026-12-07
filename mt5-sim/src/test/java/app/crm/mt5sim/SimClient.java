@@ -56,8 +56,15 @@ final class SimClient {
 
   private JsonNode send(HttpRequest req) throws Exception {
     HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
-    if (res.statusCode() != 200) throw new IllegalStateException("HTTP " + res.statusCode() + " " + res.body());
+    if (res.statusCode() != 200) throw new HttpError(res.statusCode(), res.body());
     return json.readTree(res.body());
+  }
+
+  /** HTTP 层出错（不是 MT5 的 retcode）：对余额操作来说是"状态不明"。 */
+  static final class HttpError extends java.io.IOException {
+    HttpError(int status, String body) {
+      super("HTTP " + status + " " + body);
+    }
   }
 
   static boolean done(JsonNode r) {

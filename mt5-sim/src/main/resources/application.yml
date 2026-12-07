@@ -1,11 +1,12 @@
 # MT5 模拟器配置。这里没有任何密钥：模拟器不校验 Manager 账号密码，也不连真实 MT5。
 server:
+  # 默认只听本机；联调环境要别的机器访问时，用 MT5_SIM_ADDRESS 改（仍然只放内网）
+  address: ${MT5_SIM_ADDRESS:127.0.0.1}
   port: ${MT5_SIM_PORT:8095}
 mt5-sim:
   # 新开账号的第一个登录号
   first-login: 100001
-  # 服务器时间规则：NY_PLUS_7 = 纽约时间 + 7 小时（冬令 GMT+2、夏令 GMT+3，跟美国夏令时切换），
-  # 也可以写固定偏移 GMT+2，或任何时区名（如 Europe/Athens）。以 Amos 的 MT5 实际设置为准（上线前实测核对）。
+  # 服务器时间规则：NY_PLUS_7 = 纽约时间 + 7 小时（冬令 GMT+2、夏令 GMT+3，按美国夏令时切换）。Amos 2026-12-07 已定。
   time-rule: NY_PLUS_7
   # 允许开户的组（MT5 组名用反斜杠分隔）
   groups:
@@ -19,3 +20,17 @@ mt5-sim:
     XAUUSD: 100
   # 事件推送（回调）的超时，毫秒
   webhook-timeout-ms: 2000
+  # /sim/ 控制接口（模拟成交、后台直接改、注入异常、拨时钟、推送登记）默认关，只在 dev、test profile 开
+  control-enabled: false
+  # 事件推送允许的回调主机（防 SSRF），默认只许本机
+  callback-hosts:
+    - localhost
+    - 127.0.0.1
+    - '[::1]'
+---
+spring:
+  config:
+    activate:
+      on-profile: dev,test
+mt5-sim:
+  control-enabled: true
