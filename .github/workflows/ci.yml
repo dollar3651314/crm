@@ -3,7 +3,7 @@
 # 原则：不需要任何密钥（外部服务用替身：mt5-sim、假 TopUP、SMTP 模拟）。照 Trading 的 ci.yml。
 # job（技术方案 12.7）：
 #   changes：PR 上按改动路径决定跑哪些 job；没跑的显示"跳过"，ci-ok 把"跳过"当作通过（这是"不需要跑"，不是跳过失败的测试）；push 和手动运行全部都跑
-#   basic：项目索引检查、验收对照表（"已自动化 x / 145"、AC 覆盖、门禁①②）、迁移脚本检查（不许 DROP / RENAME 列）、脚本自己的测试、密钥扫描
+#   basic：项目索引检查、验收对照表（三栏统计、门禁①②、只能往前走）、迁移脚本检查（白名单、已有迁移不能改）、脚本自己的测试、密钥扫描
 #   main-ancestor：staging 上"main 是不是祖先"
 #   mt5-sim：MT5 模拟器测试
 #   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
@@ -82,10 +82,13 @@ jobs:
           node-version: 22
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
-      - name: 验收对照表（已自动化 x / 145、AC 覆盖、门禁①②）
-        run: node scripts/check-coverage.mjs
-      - name: 迁移脚本检查（只加不删、审计只增）
-        run: node scripts/check-migrations.mjs
+      - name: 验收对照表（三栏统计、门禁①②、和 staging 比只能往前走）
+        run: |
+          base="$RUNNER_TEMP/对照表-staging.json"
+          git show origin/staging:验收对照/对照表.json > "$base" 2>/dev/null || : > "$base"
+          node scripts/check-coverage.mjs 验收对照/对照表.json --base "$base"
+      - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
+        run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 检查脚本自己的测试
         run: node --test scripts/*.test.mjs
       - name: 密钥扫描（仓库里不能出现密钥的值）
@@ -169,7 +172,7 @@ jobs:
     timeout-minutes: 20
     services:
       mysql:
-        image: mysql:8.4
+        image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
           MYSQL_DATABASE: crm_test
@@ -228,7 +231,7 @@ jobs:
         working-directory: web/${{ matrix.app }}
         run: npm test
 
-  # 端到端：打好 jar 和前端，Docker Compose 起整套（deploy/compose.yml，CI 里数据库用一次性的空密码），Playwright 冒烟
+  # 端到端：打好 jar 和前端，Docker Compose 起整套（deploy/compose.yml + compose.build.yml 在本地构建镜像；数据库密码每次随机生成），Playwright 冒烟
   e2e:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
@@ -259,10 +262,12 @@ jobs:
       - name: 打前端
         run: |
           for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
-      - name: 起整套
-        env:
-          CRM_DB_ALLOW_EMPTY: "yes"
-        run: docker compose -p crm -f deploy/compose.yml up -d --build --wait --wait-timeout 300
+      - name: 起整套（数据库密码这次随机生成，不进仓库、不进日志）
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "CRM_DB_PASSWORD=$pw" >> "$GITHUB_ENV"
+          CRM_DB_PASSWORD=$pw docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
       - name: 等 crm-app 起来（迁移跑完才会回 200）
         run: |
           for i in $(seq 1 90); do
@@ -280,7 +285,7 @@ jobs:
         run: npx playwright test
       - name: 失败时打印容器日志
         if: failure()
-        run: docker compose -p crm -f deploy/compose.yml logs --no-color --tail 200
+        run: docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:

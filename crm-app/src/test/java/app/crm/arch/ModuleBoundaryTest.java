@@ -34,4 +34,11 @@ class ModuleBoundaryTest {
     assertThat(result.hasViolation()).isTrue();
     assertThat(result.getFailureReport().toString()).contains("archfixture.commonbad.common.Helper");
   }
+
+  @Test
+  void 替身不进正式代码() {
+    var classes = new ClassFileImporter().withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS).importPackages("app.crm");
+    assertThat(classes.stream().map(c -> c.getName()).filter(n -> n.contains(".fake.") || n.contains("Fake")).toList())
+        .as("假 TopUP、SMTP 模拟这类替身只许放在测试代码里（运维安全审查 🟡6）").isEmpty();
+  }
 }

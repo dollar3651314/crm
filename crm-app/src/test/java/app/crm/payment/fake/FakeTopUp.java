@@ -29,7 +29,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 假 TopUP：本机起一个 HTTP 服务，按 TopUP 开放 API 的签名和字段回应（TopUP {@code staging} 的 {@code server/pay/api-v1.js}、{@code ops.js}、
+ * 假 TopUP：<b>放在测试代码里，不进 crm-app 的生产 jar</b>（运维安全审查 🟡6）；第 3 批要在测试环境里跑时，拆成和 mt5-sim 一样的独立替身服务。本机起一个 HTTP 服务，按 TopUP 开放 API 的签名和字段回应（TopUP {@code staging} 的 {@code server/pay/api-v1.js}、{@code ops.js}、
  * {@code core.js}、{@code callbacks.js}，代码走查）。后端测试和端到端测试（profile e2e）用它代替真的 TopUP，不连任何外部服务。
  * <ul>
  *   <li>每个请求都验签（X-TopUP-Key、X-TopUP-Timestamp、X-TopUP-Signature），时间戳和现在差超过 5 分钟拒收</li>

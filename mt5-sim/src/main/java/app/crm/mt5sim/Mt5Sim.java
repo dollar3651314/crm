@@ -25,6 +25,11 @@ public class Mt5Sim {
   private final Catalog catalog;
   /** 组掩码语义：current = 按账号现在的组过滤成交；at_deal = 按成交那一刻的组（技术方案 4.4，两种都要能测）。 */
   private String maskMode = "current";
+  /** deal/get_batch 的分页口径：time_only（默认）或 offset（见 WebApiController#dealGetBatch）。 */
+  private String batchPaging = "time_only";
+  /** 晚 N 秒才查得到的成交，到点后推不推 DealAdd 事件：never（默认，逼调用方靠轮询补）或 on_visible【推断：真实 MT5 的行为待核】。 */
+  private String delayedEvents = "never";
+  private final List<Model.Deal> pendingEvents = new ArrayList<>();
   private final Map<Long, Model.User> users = new LinkedHashMap<>();
   private final Map<Long, Model.Position> positions = new LinkedHashMap<>();
   private final List<Model.Deal> deals = new ArrayList<>();
@@ -48,6 +53,9 @@ public class Mt5Sim {
     lastPrice.clear();
     catalog.reset();
     maskMode = "current";
+    batchPaging = "time_only";
+    delayedEvents = "never";
+    pendingEvents.clear();
     nextLogin = props.firstLogin();
     nextDeal = 1;
     nextOrder = 1;
@@ -356,7 +364,9 @@ public class Mt5Sim {
     if (mask == null || mask.isBlank()) throw new Mt5Error(Mt5Error.PARAMS, "group 必填");
     if (from > to) throw new Mt5Error(Mt5Error.PARAMS, "from 不能大于 to");
     List<Map<String, Object>> out = new ArrayList<>();
-    for (Model.Deal d : sortedVisible()) {
+    List<Model.Deal> visible = sortedVisible();
+    if ("time_only".equals(batchPaging)) visible.sort(java.util.Comparator.<Model.Deal>comparingLong(x -> x.time).thenComparingLong(x -> x.deal));
+    for (Model.Deal d : visible) {
       if (d.time < from || d.time > to) continue;
       Model.User u = users.get(d.login);
       String g = "at_deal".equals(maskMode) ? d.group : (u == null ? "" : u.group);
@@ -366,6 +376,38 @@ public class Mt5Sim {
   }
 
   public static final int BATCH_MAX = 500;
+  /** deal/get_batch 一次最多返回的笔数【推断，T5 实测】。 */
+  public static final int BATCH_DEALS_MAX = 1000;
+
+  public synchronized void setBatchPaging(String mode) {
+    if (!"time_only".equals(mode) && !"offset".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 time_only 或 offset");
+    batchPaging = mode;
+  }
+
+  public synchronized String batchPaging() {
+    return batchPaging;
+  }
+
+  public synchronized void setDelayedEvents(String mode) {
+    if (!"never".equals(mode) && !"on_visible".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 never 或 on_visible");
+    delayedEvents = mode;
+  }
+
+  public synchronized String delayedEvents() {
+    return delayedEvents;
+  }
+
+  /** 把已经到点可见、登记了要推的成交推出去（每次 /api/ 调用和拉事件前调一次）。 */
+  public synchronized void flushDueEvents() {
+    if (pendingEvents.isEmpty()) return;
+    long now = clock.nowUtc().toEpochMilli();
+    for (var it = pendingEvents.iterator(); it.hasNext(); ) {
+      Model.Deal d = it.next();
+      if (d.visibleAtUtcMs > now) continue;
+      it.remove();
+      if (deals.contains(d)) publishDeal(d, "sim");
+    }
+  }
 
   private static void checkBatch(List<Long> logins) {
     if (logins == null || logins.isEmpty()) throw new Mt5Error(Mt5Error.PARAMS, "login 必填");
@@ -450,6 +492,7 @@ public class Mt5Sim {
     d.visibleAtUtcMs = after <= 0 ? 0 : clock.nowUtc().toEpochMilli() + after * 1000;
     deals.add(d);
     if (d.visibleAtUtcMs == 0) publishDeal(d, "sim");
+    else if ("on_visible".equals(delayedEvents)) pendingEvents.add(d);
     return d.toJson();
   }
 

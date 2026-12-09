@@ -28,12 +28,34 @@ public class SimControlController {
   private final EventHub events;
   private final Faults faults;
   private final ServerClock clock;
+  private final Session session;
 
-  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock) {
+  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock, Session session) {
     this.sim = sim;
     this.events = events;
     this.faults = faults;
     this.clock = clock;
+    this.session = session;
+  }
+
+  /** 会话状态：{valid, handshakes}（handshakes = 成功握手的次数，联调测试用它断言"确实重新握手了"）。 */
+  @GetMapping("/session")
+  public Map<String, Object> session() {
+    return WebApiController.ok(Map.of("valid", session.valid(), "handshakes", session.handshakes()));
+  }
+
+  /** deal/get_batch 分页口径：{mode: "time_only"（默认，不认 offset）| "offset"} */
+  @PostMapping("/batch-paging")
+  public Map<String, Object> batchPaging(@RequestBody Map<String, Object> b) {
+    sim.setBatchPaging(str(b, "mode"));
+    return WebApiController.ok(Map.of("mode", sim.batchPaging()));
+  }
+
+  /** 晚 N 秒才查得到的成交到点后推不推事件：{mode: "never"（默认）| "on_visible"} */
+  @PostMapping("/delayed-events")
+  public Map<String, Object> delayedEvents(@RequestBody Map<String, Object> b) {
+    sim.setDelayedEvents(str(b, "mode"));
+    return WebApiController.ok(Map.of("mode", sim.delayedEvents()));
   }
 
   /** 开仓：{login, symbol, side: buy|sell, lots, price} */
@@ -183,6 +205,7 @@ public class SimControlController {
   /** 拉事件：after = 上次拿到的最大 Seq。 */
   @GetMapping("/events")
   public Map<String, Object> events(@RequestParam(defaultValue = "0") long after, @RequestParam(defaultValue = "1000") int limit) {
+    sim.flushDueEvents();
     return WebApiController.ok(events.after(after, Math.min(Math.max(limit, 1), 1000)));
   }
 
@@ -193,12 +216,13 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 清空全部数据、异常、推送登记，时钟回到系统时间。 */
+  /** 清空全部数据、异常、推送登记、会话状态，时钟回到系统时间。 */
   @PostMapping("/reset")
   public Map<String, Object> reset() {
     sim.reset();
     events.reset();
     faults.clear();
+    session.reset();
     clock.useSystem();
     return WebApiController.ok(null);
   }

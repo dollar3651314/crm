@@ -73,13 +73,44 @@ class GatewaySimTest {
     assertThatThrownBy(() -> new Mt5Client(props, false).call("time/server", Map.of())).isInstanceOf(Mt5Client.Mt5Unknown.class);
   }
 
+  static MockEnvironment prod(String... profiles) {
+    MockEnvironment env = new MockEnvironment();
+    env.setActiveProfiles(profiles);
+    env.setProperty("mt-gateway.mt5-url", "https://mt5.example.invalid");
+    env.setProperty("mt-gateway.manager-login", "x");
+    env.setProperty("mt-gateway.manager-password", "x");
+    return env;
+  }
+
   @Test
   void 生产配置指向模拟器_启动检查不通过() {
-    MockEnvironment env = new MockEnvironment();
-    env.setActiveProfiles("prod");
-    env.setProperty("mt-gateway.mt5-url", "http://mt5-sim:8095");
-    assertThat(ProductionGuard.problems(env)).hasSize(1);
-    env.setProperty("mt-gateway.mt5-url", "https://mt5.example.invalid");
+    MockEnvironment env = prod("prod");
     assertThat(ProductionGuard.problems(env)).isEmpty();
+    env.setProperty("mt-gateway.mt5-url", "http://mt5-sim:8095");
+    assertThat(ProductionGuard.problems(env)).singleElement().asString().contains("指向了模拟器");
+  }
+
+  @Test
+  void 忘了设profile也按生产查_登录名密码不能空() {
+    MockEnvironment env = prod();
+    assertThat(ProductionGuard.isProduction(env)).isTrue();
+    env.setProperty("mt-gateway.manager-login", "");
+    env.setProperty("mt-gateway.manager-password", " ");
+    assertThat(ProductionGuard.problems(env)).satisfiesExactly(
+        p -> assertThat(p).contains("MT5 Manager 登录名"), p -> assertThat(p).contains("MT5 Manager 密码"));
+    env.setProperty("mt-gateway.mt5-url", "");
+    assertThat(ProductionGuard.problems(env)).hasSize(3).first().asString().contains("没有配置 MT5 地址");
+  }
+
+  @Test
+  void 测试类profile不管_和prod同时带要拦() {
+    MockEnvironment env = prod("staging");
+    env.setProperty("mt-gateway.mt5-url", "http://mt5-sim:8095");
+    env.setProperty("mt-gateway.manager-password", "");
+    assertThat(ProductionGuard.problems(env)).isEmpty();
+    env.setActiveProfiles("prod", "staging");
+    // 同时带：先报冲突，再照生产查一遍（指向模拟器、密码空都列出来）
+    assertThat(ProductionGuard.problems(env)).satisfiesExactly(
+        p -> assertThat(p).contains("同时使用"), p -> assertThat(p).contains("指向了模拟器"), p -> assertThat(p).contains("MT5 Manager 密码"));
   }
 }

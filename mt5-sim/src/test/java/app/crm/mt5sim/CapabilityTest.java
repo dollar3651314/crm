@@ -54,6 +54,11 @@ class CapabilityTest {
     var plain = c.raw("/api/user/get?login=" + l);
     assertThat(plain.headers().firstValue(MarkerFilter.SIM_HEADER)).hasValue("1");
     assertThat(plain.headers().firstValue(MarkerFilter.INFERRED_HEADER)).isEmpty();
+    // group/get：不带 group（取组名列表）是已有形状；带 group 取组详情是推断（第 15 项）
+    assertThat(c.raw("/api/group/get").headers().firstValue(MarkerFilter.INFERRED_HEADER)).isEmpty();
+    for (String p : List.of("/api/group/get?group=real%5Cstandard", "/api/group/get?Group=real%5Cstandard")) {
+      assertThat(c.raw(p).headers().firstValue(MarkerFilter.INFERRED_HEADER)).as(p).hasValue("1");
+    }
   }
 
   @Test
@@ -89,6 +94,11 @@ class CapabilityTest {
     c.sim("/sim/symbols", "symbol", "XAGUSD", "contractSize", 5000, "digits", 3, "path", "Metals\\XAGUSD");
     c.sim("/sim/symbols", "symbol", "EURUSD", "contractSize", 10000);
     assertThat(c.api("/api/symbol/total").path("answer").path("total").asInt()).isEqualTo(4);
+    // tickValue：不给就按 合约大小 × 最小价位 算；给了按给的
+    assertThat(symbol("XAGUSD").path("TickValue").asDouble()).isEqualTo(5.0);
+    assertThat(symbol("EURUSD").path("TickValue").asDouble()).isEqualTo(10000 * 0.00001, org.assertj.core.data.Offset.offset(1e-9));
+    c.sim("/sim/symbols", "symbol", "XAGUSD", "tickValue", 2.5);
+    assertThat(symbol("XAGUSD").path("TickValue").asDouble()).isEqualTo(2.5);
     var g = c.sim("/sim/groups/symbol", "group", "real\\standard", "symbol", "XAGUSD", "spreadDiff", 3, "commAgent", 7.0).path("answer");
     assertThat(g.path("CommAgent").asDouble()).isEqualTo(7.0);
     var gs = c.api("/api/symbol/get_group", "symbol", "XAGUSD", "group", "real\\standard").path("answer");
@@ -149,12 +159,63 @@ class CapabilityTest {
     assertThat(c.api("/api/deal/get", "ticket", 5).path("retcode").asString()).isEqualTo(Mt5Error.NOT_FOUND);
     c.sim("/sim/clock", "advanceSeconds", 90);
     assertThat(c.api("/api/deal/get_page", "login", l, "from", t - 10, "to", t + 10).path("answer").size()).isEqualTo(1);
+    // 默认 never：到点查得到了也不推 DealAdd，调用方只能靠轮询补
+    assertThat(dealAdds(5)).isZero();
   }
 
   @Test
-  void 同一秒1001笔_按页拉不漏不重() throws Exception {
+  void 晚N秒才查得到_可选到点时补推事件() throws Exception {
+    long l = add("real\\standard");
+    assertThat(c.sim("/sim/delayed-events", "mode", "on_visible").path("answer").path("mode").asString()).isEqualTo("on_visible");
+    c.sim("/sim/clock", "utc", "2026-12-09T10:00:00Z");
+    c.sim("/sim/deals", "login", l, "deal", 6, "symbol", "EURUSD", "visibleAfterSeconds", 90);
+    assertThat(dealAdds(6)).isZero();
+    c.sim("/sim/clock", "advanceSeconds", 89);
+    assertThat(dealAdds(6)).isZero();
+    c.sim("/sim/clock", "advanceSeconds", 1);
+    assertThat(dealAdds(6)).isEqualTo(1);
+    c.api("/api/time/server");
+    assertThat(dealAdds(6)).isEqualTo(1); // 只推一次
+    assertThat(c.sim("/sim/delayed-events", "mode", "sometimes").path("retcode").asString()).isEqualTo(Mt5Error.PARAMS);
+  }
+
+  private int dealAdds(long deal) throws Exception {
+    int n = 0;
+    for (JsonNode e : c.simGet("/sim/events?after=0").path("answer")) {
+      if ("DealAdd".equals(e.path("Type").asString()) && e.path("Data").path("Deal").asLong() == deal) n++;
+    }
+    return n;
+  }
+
+  @Test
+  void 同一秒1001笔_默认只按时间翻页会卡住_退回逐账号get_page能拉全() throws Exception {
     long l = add("real\\standard");
     c.sim("/sim/deals/bulk", "login", l, "count", 1001, "symbol", "EURUSD", "time", 7000);
+    assertThat(c.simGet("/sim/session").path("answer").path("valid").asBoolean()).isTrue();
+    // 默认 time_only：offset 不认，按时间（同秒按 deal 号）取前 1000 笔；调用方只能把时间起点挪到最后一笔的时间，
+    // 而最后一笔还是 7000 秒，于是每次都拿到同样的 1000 笔，第 1001 笔永远拉不到
+    var first = c.api("/api/deal/get_batch", "group", "real*", "from", 7000, "to", 7000).path("answer");
+    assertThat(first.size()).isEqualTo(Mt5Sim.BATCH_DEALS_MAX);
+    long lastTime = first.get(first.size() - 1).path("Time").asLong();
+    assertThat(lastTime).isEqualTo(7000);
+    var again = c.api("/api/deal/get_batch", "group", "real*", "from", lastTime, "to", 7000, "offset", 1000).path("answer");
+    assertThat(longs(again, "Deal")).isEqualTo(longs(first, "Deal"));
+    // 卡住时退回 deal/get_page（按账号、offset 翻页）能拉全
+    Set<Long> seen = new HashSet<>();
+    for (int off = 0; ; off += 100) {
+      var p = c.api("/api/deal/get_page", "login", l, "from", 7000, "to", 7000, "offset", off, "total", 100).path("answer");
+      p.forEach(d -> seen.add(d.path("Deal").asLong()));
+      if (p.size() < 100) break;
+    }
+    assertThat(seen).hasSize(1001);
+    assertThat(c.api("/api/deal/get_total", "login", l, "from", 7000, "to", 7000).path("answer").path("total").asInt()).isEqualTo(1001);
+  }
+
+  @Test
+  void 同一秒1001笔_切到offset口径按页拉不漏不重() throws Exception {
+    long l = add("real\\standard");
+    c.sim("/sim/deals/bulk", "login", l, "count", 1001, "symbol", "EURUSD", "time", 7000);
+    assertThat(c.sim("/sim/batch-paging", "mode", "offset").path("answer").path("mode").asString()).isEqualTo("offset");
     Set<Long> seen = new HashSet<>();
     int pages = 0;
     for (int off = 0; ; off += 1000) {
@@ -165,6 +226,9 @@ class CapabilityTest {
     }
     assertThat(pages).isEqualTo(2);
     assertThat(seen).hasSize(1001);
+    assertThat(c.sim("/sim/batch-paging", "mode", "页码").path("retcode").asString()).isEqualTo(Mt5Error.PARAMS);
+    c.sim("/sim/reset");
+    assertThat(c.api("/api/deal/get_batch", "group", "*", "from", 0, "to", 1).path("retcode").asString()).isEqualTo("0 Done");
   }
 
   @Test
@@ -186,6 +250,22 @@ class CapabilityTest {
     c.sim("/sim/admin/balance", "login", l, "amount", 50, "comment", "CRM#W2M-261209-000001");
     c.sim("/sim/admin/balance", "login", l, "amount", 50, "comment", "CRM#W2M-261209-000001");
     assertThat(c.api("/api/user/get", "login", l).path("answer").path("Balance").asDouble()).isEqualTo(100.0);
+    // 同一个备注生成两笔独立的余额 deal（MT5 不按备注去重）
+    var bal = c.api("/api/deal/get_page", "login", l, "from", 0, "to", 9_999_999_999L).path("answer");
+    assertThat(bal.size()).isEqualTo(2);
+    assertThat(bal.get(0).path("Deal").asLong()).isNotEqualTo(bal.get(1).path("Deal").asLong());
+    for (JsonNode d : bal) {
+      assertThat(d.path("Action").asInt()).isEqualTo(Model.DEAL_BALANCE);
+      assertThat(d.path("Comment").asString()).isEqualTo("CRM#W2M-261209-000001");
+      assertThat(d.path("Profit").asDouble()).isEqualTo(50.0);
+    }
+    c.api("/api/trade/balance", "login", l, "type", 3, "balance", 20.5, "comment", "CRM#X");
+    var credit = c.api("/api/deal/get_page", "login", l, "from", 0, "to", 9_999_999_999L).path("answer");
+    JsonNode cr = null;
+    for (JsonNode d : credit) if ("CRM#X".equals(d.path("Comment").asString())) cr = d;
+    assertThat(cr).isNotNull();
+    assertThat(cr.path("Action").asInt()).isEqualTo(Model.DEAL_CREDIT);
+    assertThat(cr.path("Profit").asDouble()).isEqualTo(20.5);
 
     c.sim("/sim/faults", "path", "/api/trade/balance", "mode", "retcode_after", "retcode", "10006 Rejected", "times", 1);
     var r = c.api("/api/trade/balance", "login", l, "type", 2, "balance", 10, "comment", "CRM#W2M-261209-000002");
@@ -242,17 +322,70 @@ class CapabilityTest {
   // ---- 造异常覆盖全部命令 ----
 
   @Test
-  void 未登录_会话过期_翻页中途断() throws Exception {
+  void 未登录_不重新握手一直失败_握手后恢复() throws Exception {
     long l = add("real\\standard");
-    c.sim("/sim/faults", "path", "*", "mode", "retcode", "retcode", "8 Not authorized", "times", 1);
+    c.sim("/sim/faults", "path", "*", "mode", "unauthorized", "times", 1);
     assertThat(c.api("/api/user/logins", "group", "*").path("retcode").asString()).isEqualTo("8 Not authorized");
-    assertThat(c.api("/api/user/logins", "group", "*").path("retcode").asString()).isEqualTo("0 Done");
+    // 不重新握手：之后每个命令都一直失败（不是"只失败一次"）
+    for (int i = 0; i < 3; i++) assertThat(c.api("/api/user/get", "login", l).path("retcode").asString()).isEqualTo("8 Not authorized");
+    var s0 = c.simGet("/sim/session").path("answer");
+    assertThat(s0.path("valid").asBoolean()).isFalse();
+    assertThat(s0.path("handshakes").asInt()).isZero();
+    // 只做 auth/answer 不算握手
+    assertThat(c.api("/api/auth/answer").path("retcode").asString()).isEqualTo(Mt5Error.PARAMS);
+    assertThat(c.api("/api/user/get", "login", l).path("retcode").asString()).isEqualTo("8 Not authorized");
+    // auth/start → auth/answer 后恢复
+    assertThat(c.api("/api/auth/start").path("retcode").asString()).isEqualTo("0 Done");
+    assertThat(c.api("/api/auth/answer").path("retcode").asString()).isEqualTo("0 Done");
+    assertThat(c.api("/api/user/get", "login", l).path("retcode").asString()).isEqualTo("0 Done");
+    var s1 = c.simGet("/sim/session").path("answer");
+    assertThat(s1.path("valid").asBoolean()).isTrue();
+    assertThat(s1.path("handshakes").asInt()).isEqualTo(1);
+  }
 
+  @Test
+  void 会话过期_不重新握手一直失败_握手后恢复_reset清零() throws Exception {
+    long l = add("real\\standard");
+    c.sim("/sim/faults", "path", "/api/deal/get_page", "mode", "session_expired", "times", 1);
+    assertThat(c.api("/api/user/get", "login", l).path("retcode").asString()).isEqualTo("0 Done"); // 别的命令先不受影响
+    assertThat(c.api("/api/deal/get_page", "login", l, "from", 0, "to", 1).path("retcode").asString()).isEqualTo("8 Session expired");
+    assertThat(c.api("/api/user/get", "login", l).path("retcode").asString()).isEqualTo("8 Session expired");
+    assertThat(c.api("/api/trade/balance", "login", l, "type", 2, "balance", 10).path("retcode").asString()).isEqualTo("8 Session expired");
+    assertThat(c.api("/api/user/get", "login", l).path("retcode").asString()).isEqualTo("8 Session expired");
+    c.api("/api/auth/start");
+    c.api("/api/auth/answer");
+    var u = c.api("/api/user/get", "login", l);
+    assertThat(u.path("retcode").asString()).isEqualTo("0 Done");
+    assertThat(u.path("answer").path("Balance").asDouble()).isZero(); // 会话作废期间的余额操作没执行
+    // 可以指定别的 retcode
+    c.sim("/sim/faults", "path", "*", "mode", "session_expired", "retcode", "1 Session expired", "times", 1);
+    assertThat(c.api("/api/time/server").path("retcode").asString()).isEqualTo("1 Session expired");
+    assertThat(c.api("/api/time/server").path("retcode").asString()).isEqualTo("1 Session expired");
+    c.api("/api/auth/start");
+    c.api("/api/auth/answer");
+    assertThat(c.simGet("/sim/session").path("answer").path("handshakes").asInt()).isEqualTo(2);
+    c.sim("/sim/reset");
+    assertThat(c.simGet("/sim/session").path("answer").path("handshakes").asInt()).isZero();
+  }
+
+  @Test
+  void 翻页中途断() throws Exception {
+    long l = add("real\\standard");
+    c.sim("/sim/batch-paging", "mode", "offset");
     c.sim("/sim/deals/bulk", "login", l, "count", 1500, "symbol", "EURUSD", "time", 10);
     c.sim("/sim/faults", "path", "/api/deal/get_batch", "mode", "retcode", "retcode", "1 Session expired", "skip", 1, "times", 1);
     assertThat(c.api("/api/deal/get_batch", "group", "*", "from", 0, "to", 20, "offset", 0).path("answer").size()).isEqualTo(1000);
     assertThat(c.api("/api/deal/get_batch", "group", "*", "from", 0, "to", 20, "offset", 1000).path("retcode").asString()).isEqualTo("1 Session expired");
     assertThat(c.api("/api/deal/get_batch", "group", "*", "from", 0, "to", 20, "offset", 1000).path("answer").size()).isEqualTo(500);
+  }
+
+  private JsonNode symbol(String name) throws Exception {
+    int n = c.api("/api/symbol/total").path("answer").path("total").asInt();
+    for (int i = 0; i < n; i++) {
+      var s = c.api("/api/symbol/next", "index", i).path("answer");
+      if (name.equals(s.path("Symbol").asString())) return s;
+    }
+    throw new AssertionError("没有品种 " + name);
   }
 
   private static List<Long> longs(JsonNode arr) {

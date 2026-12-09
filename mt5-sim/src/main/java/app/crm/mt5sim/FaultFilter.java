@@ -14,9 +14,15 @@ import org.springframework.web.util.ContentCachingResponseWrapper;
 @Component
 public class FaultFilter extends OncePerRequestFilter {
   private final Faults faults;
+  private final Session session;
 
-  public FaultFilter(Faults faults) {
+  public FaultFilter(Faults faults, Session session) {
     this.faults = faults;
+    this.session = session;
+  }
+
+  static boolean isHandshake(String uri) {
+    return "/api/auth/start".equals(uri) || "/api/auth/answer".equals(uri);
   }
 
   @Override
@@ -27,7 +33,13 @@ public class FaultFilter extends OncePerRequestFilter {
   @Override
   protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
       throws ServletException, IOException {
-    Faults.Fault f = faults.take(req.getRequestURI());
+    String uri = req.getRequestURI();
+    String rejected = isHandshake(uri) ? null : session.rejectRetcode();
+    if (rejected != null) { // 会话作废后一直拒，直到重新握手
+      writeRetcode(res, 200, rejected);
+      return;
+    }
+    Faults.Fault f = faults.take(uri);
     if (f == null) {
       chain.doFilter(req, res);
       return;
@@ -39,6 +51,10 @@ public class FaultFilter extends OncePerRequestFilter {
         res.getOutputStream().write("{\"retcode\":\"sim fault\"}".getBytes(StandardCharsets.UTF_8));
       }
       case "retcode" -> writeRetcode(res, f);
+      case "unauthorized", "session_expired" -> {
+        session.invalidate(f.retcode());
+        writeRetcode(res, f);
+      }
       case "retcode_after" -> {
         ContentCachingResponseWrapper w = new ContentCachingResponseWrapper(res);
         chain.doFilter(req, w); // 真的执行了，但丢掉正常的响应
@@ -72,9 +88,13 @@ public class FaultFilter extends OncePerRequestFilter {
   }
 
   private static void writeRetcode(HttpServletResponse res, Faults.Fault f) throws IOException {
-    res.setStatus(f.status());
+    writeRetcode(res, f.status(), f.retcode());
+  }
+
+  private static void writeRetcode(HttpServletResponse res, int status, String retcode) throws IOException {
+    res.setStatus(status);
     res.setContentType("application/json");
-    String rc = f.retcode().replace("\\", "\\\\").replace("\"", "\\\"");
+    String rc = retcode.replace("\\", "\\\\").replace("\"", "\\\"");
     res.getOutputStream().write(("{\"retcode\":\"" + rc + "\"}").getBytes(StandardCharsets.UTF_8));
   }
 

@@ -16,7 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * SMTP 模拟（技术方案 9.5、12.4）：本机起一个最小的 SMTP 服务，只收不发，收到的信放在 {@link #messages} 里给测试和页面看。
+ * SMTP 模拟（技术方案 9.5、12.4）：<b>放在测试代码里，不进 crm-app 的生产 jar</b>（运维安全审查 🟡6）；第 3 批要在测试环境里跑时，拆成和 mt5-sim 一样的独立替身服务。本机起一个最小的 SMTP 服务，只收不发，收到的信放在 {@link #messages} 里给测试和页面看。
  * {@link #failFirst}：接下来 N 封信在 MAIL FROM 时回临时失败（451），用来测"邮件 1 + 3 次后标失败"（AC-32-03）这类重试。
  * 只听 127.0.0.1，不连任何真实邮件服务；生产不能用（ProductionGuard 拒绝 crm.mail.mode=fake）。
  * 支持的命令：HELO / EHLO、MAIL FROM、RCPT TO、DATA、RSET、NOOP、QUIT；不支持认证和 TLS（测试里不需要）。

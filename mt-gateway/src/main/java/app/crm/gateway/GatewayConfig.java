@@ -9,6 +9,6 @@ import org.springframework.core.env.Environment;
 public class GatewayConfig {
   @Bean
   Mt5Client mt5Client(GatewayProperties props, Environment env) {
-    return new Mt5Client(props, ProductionGuard.isProd(env));
+    return new Mt5Client(props, ProductionGuard.isProduction(env));
   }
 }

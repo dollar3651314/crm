@@ -16,23 +16,23 @@ management:
       exposure:
         include: health
 crm:
-  # 支付：topup（真实 TopUP）或 fake（假 TopUP，只在开发、CI、测试环境）；第 3 批起用
+  # 支付：topup（真实 TopUP）或 fake（假 TopUP，只在开发、CI、测试环境）。默认是真的：忘了设 profile 也不会用到假的（ProductionGuard 默认按生产检查）
   payment:
-    mode: ${CRM_PAYMENT_MODE:fake}
-  # 邮件：smtp 或 fake（SMTP 模拟）；第 1 批起用
+    mode: ${CRM_PAYMENT_MODE:topup}
+  # 邮件：smtp 或 fake（SMTP 模拟）
   mail:
-    mode: ${CRM_MAIL_MODE:fake}
+    mode: ${CRM_MAIL_MODE:smtp}
   # mt-gateway 的地址（只在 Docker 内网）
   gateway:
     url: ${CRM_GATEWAY_URL:http://127.0.0.1:8090}
 ---
-# 生产：外部服务必须是真的（ProductionGuard 检查），默认值不能是假的
+# 开发、CI、测试环境（显式带这几个 profile 之一才算非生产）：外部服务默认用替身
 spring:
   config:
     activate:
-      on-profile: prod
+      on-profile: dev | test | e2e | staging
 crm:
   payment:
-    mode: ${CRM_PAYMENT_MODE:topup}
+    mode: ${CRM_PAYMENT_MODE:fake}
   mail:
-    mode: ${CRM_MAIL_MODE:smtp}
+    mode: ${CRM_MAIL_MODE:fake}

@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
  *   retcode       不处理，HTTP 200 回 {"retcode": retcode}（"未登录"、"会话过期"这类，retcode 由测试写；默认 "1 Common error"【推断】）
  *   retcode_after 先处理（真的执行了），再回非 0 的 retcode（"返回非 0 码但其实执行了"）
  *   drop_after    先处理，再只发半截响应就断开（"执行后断连接"，调用方读响应时报错）
+ *   unauthorized / session_expired  会话作废（见 Session）：这一次和之后所有 /api/ 调用都回 retcode，直到重新握手（auth/start → auth/answer）；
+ *                 默认 retcode 分别是 "8 Not authorized"、"8 Session expired"【推断：真实码待 T1 实测】
  * path 是 Web API 路径（如 /api/trade/balance），"*" 表示所有 /api/ 路径（覆盖全部命令，含批量接口）。
  * skip：先放过前 skip 次命中再生效（例如分页第 2 页才断："翻页中途断"）。
  */
@@ -22,7 +24,8 @@ import org.springframework.stereotype.Component;
 public class Faults {
   public record Fault(String path, String mode, long delayMs, int status, int remaining, String retcode, int skip) {}
 
-  static final List<String> MODES = List.of("delay_before", "delay_after", "error", "duplicate", "retcode", "retcode_after", "drop_after");
+  static final List<String> MODES = List.of("delay_before", "delay_after", "error", "duplicate", "retcode", "retcode_after", "drop_after",
+      "unauthorized", "session_expired");
 
   private final List<Fault> faults = new ArrayList<>();
 
@@ -69,7 +72,11 @@ public class Faults {
     Object delay = body.getOrDefault("delayMs", 0);
     Object mode = body.get("mode");
     Object status = body.getOrDefault("status", "error".equals(mode) ? 503 : 200);
-    Object retcode = body.getOrDefault("retcode", "1 Common error");
+    Object retcode = body.getOrDefault("retcode", switch (String.valueOf(mode)) {
+      case "unauthorized" -> "8 Not authorized";
+      case "session_expired" -> "8 Session expired";
+      default -> "1 Common error";
+    });
     Object skip = body.getOrDefault("skip", 0);
     return new Fault((String) body.get("path"), (String) mode, ((Number) delay).longValue(),
         ((Number) status).intValue(), ((Number) times).intValue(), retcode.toString(), ((Number) skip).intValue());
