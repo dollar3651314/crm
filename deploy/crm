@@ -3,7 +3,12 @@
 # 服务器上的命令都由 Amos 执行（智能体没有服务器 SSH）。
 #
 #   crm install [--dry-run]   装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器
-#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库容器只在没起时启动，从不重建）
+#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库、Redis 只在没起时启动，从不重建），换完等健康检查通过
+#   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
+#                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）：先按允许名单 /etc/crm/operators 核对执行人，再进 crm-app 容器重置
+#   crm operators add-temp <登录名> <姓名> | remove-temp
+#                             应急入口（Amos 的 SSH 账号坏了，从云厂商控制台用 root 登录）：名单里临时加一行，1 小时后自动失效
+#   crm whoami                看这次会被认成谁、走哪条路（名单 / 控制台 root / 定时器 / 不认）
 #   crm help
 #
 # 和同一台机器上的其他项目共存（开发计划 DP-2 的前提）：
@@ -15,12 +20,14 @@
 #   - 起容器前按 compose 解析后的结果核对（PR #6 运维安全 🟡2、🟡3）：profile 白名单、每个容器 mem_limit = memswap_limit、合计 ≤ 950 MB
 #   - compose 项目名必须是 crm、容器名都是 crm- 开头：Trading 的 `trading on` 就是按这个认出 crm 的（Trading PR #98），不能改
 #   - 服务器上只用 compose.yml，从不叠 compose.build.yml（那一层把模拟器的 /sim/ 映射到本机 8095，只给开发机和 CI）
-# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO 只给测试用（换成临时目录、假的内存信息）。
+# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO、CRM_OPERATORS、CRM_PROC、CRM_TEST_* 只给测试用（换成临时目录、假的内存信息、假的身份）。
 set -euo pipefail
 
 CRM_HOME="${CRM_HOME:-/opt/crm}"
 CRM_SYSTEMD_DIR="${CRM_SYSTEMD_DIR:-/etc/systemd/system}"
 CRM_MEMINFO="${CRM_MEMINFO:-/proc/meminfo}"
+CRM_OPERATORS="${CRM_OPERATORS:-/etc/crm/operators}"
+CRM_PROC="${CRM_PROC:-/proc}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY=0
 APP_SERVICES=(mt5-sim mt-gateway crm-app web)
@@ -77,6 +84,10 @@ CRM_MT5_SIM_IMAGE=
 CRM_GATEWAY_IMAGE=
 CRM_APP_IMAGE=
 CRM_WEB_IMAGE=
+# 安全类提醒收件人（逗号分隔；测试环境的信都进 mt5-sim 的假邮箱，不填用假地址）
+SECURITY_ALERT_EMAILS=
+# 测试管理员令牌的 SHA-256（开发计划 07，只存哈希；不填 = 关）
+CRM_TEST_ADMIN_TOKEN_SHA256=
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
@@ -204,15 +215,221 @@ cmd_update() {
     avail="$(awk '/^MemAvailable:/ {print int($2/1024)}' "$CRM_MEMINFO")"
     if [ "${avail:-0}" -lt "$min" ]; then alert "不启动：可用内存 ${avail} MB，低于门槛 ${min} MB"; return 0; fi
   fi
-  # 数据库：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
-  "${dc[@]}" up -d --no-recreate mysql
+  # 数据库、Redis：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
+  "${dc[@]}" up -d --no-recreate mysql redis
   "${dc[@]}" pull "${APP_SERVICES[@]}"
-  "${dc[@]}" up -d --no-deps "${APP_SERVICES[@]}"
+  # 换完等健康检查通过（PR #6 测试 🟡）：crm-app、mt-gateway 在 compose 里有健康检查，--wait 等到 healthy 才返回，超时或不健康就告警
+  local wait_s="${CRM_HEALTH_WAIT_S:-240}"
+  if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${APP_SERVICES[@]}"; then
+    alert "换镜像后 ${wait_s} 秒内健康检查没通过（看 docker compose -p crm ps 和 logs crm-app）"
+    return 3
+  fi
+  say "更新完成，健康检查通过"
+}
+
+# ---------- 服务器命令的执行人核对（技术方案 13.4） ----------
+# 这些核对是"记下是谁做的"，挡不住已经拿到 root 的人；真正的防线是只有一个能 SSH 登录的账号、只允许密钥登录。
+
+# 往上找祖先进程环境里的变量（sudo 会清掉 SSH_* 变量，从祖先进程（sshd 起的登录 shell）里取）
+ancestor_env() {
+  local name=$1 pid=${CRM_TEST_PID:-$$} n=0 v ppid
+  while [ -n "$pid" ] && [ "$pid" != 0 ] && [ "$n" -lt 64 ]; do
+    if [ -r "$CRM_PROC/$pid/environ" ]; then
+      v="$(tr '\0' '\n' < "$CRM_PROC/$pid/environ" 2>/dev/null | grep -m1 "^$name=" || true)"
+      if [ -n "$v" ]; then printf '%s' "${v#*=}"; return 0; fi
+    fi
+    ppid="$(awk '{print $4}' "$CRM_PROC/$pid/stat" 2>/dev/null || true)"
+    [ "$ppid" = "$pid" ] && break
+    pid=$ppid; n=$((n + 1))
+  done
+  return 1
+}
+
+# SSH 登录用的公钥指纹：sshd 开 ExposeAuthInfo 后 SSH_USER_AUTH 指向一个文件，里面是 "publickey <类型> <公钥>"；取不到就是"无"
+ssh_fingerprint() {
+  local f key fp
+  f="${SSH_USER_AUTH:-$(ancestor_env SSH_USER_AUTH || true)}"
+  if [ -n "$f" ] && [ -r "$f" ]; then
+    key="$(awk '$1 == "publickey" {print $2, $3; exit}' "$f")"
+    if [ -n "$key" ] && command -v ssh-keygen >/dev/null 2>&1; then
+      fp="$(printf '%s\n' "$key" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}')"
+    fi
+  fi
+  printf '%s' "${fp:-无}"
+}
+
+# 是不是经 SSH 进来的（自己或祖先进程带 SSH_CONNECTION / SSH_CLIENT）
+via_ssh() {
+  [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}" ] && return 0
+  ancestor_env SSH_CONNECTION >/dev/null && return 0
+  ancestor_env SSH_CLIENT >/dev/null && return 0
+  return 1
+}
+
+real_uid() { printf '%s' "${CRM_TEST_UID:-$(id -ru)}"; }
+has_tty() { if [ -n "${CRM_TEST_TTY:-}" ]; then [ "$CRM_TEST_TTY" = 1 ]; else [ -t 0 ]; fi; }
+
+# 控制台 root 紧急路径：实际用户 ID 是 0、不是 sudo 来的、不是 SSH 进来的、有终端（三条同时满足）
+console_root() {
+  [ "$(real_uid)" = 0 ] && [ -z "${SUDO_USER:-}" ] && ! via_ssh && has_tty
+}
+
+# 定时器路径（给第 2 批起的 crm nightly --from-timer 用）：在系统级 crm-nightly.service 里，且 INVOCATION_ID 和 systemd 记的一致
+from_timer() {
+  local cg want
+  [ -n "${INVOCATION_ID:-}" ] || return 1
+  cg="$(cat "$CRM_PROC/self/cgroup" 2>/dev/null || true)"
+  grep -qx '0::/system.slice/crm-nightly.service' <<< "$cg" || return 1
+  want="${CRM_TEST_NIGHTLY_INVOCATION:-$(systemctl show crm-nightly.service -p InvocationID --value 2>/dev/null || true)}"
+  [ -n "$want" ] && [ "$want" = "$INVOCATION_ID" ]
+}
+
+# 允许名单：一行一个"登录名 = 姓名"；临时行带"# temp-until=<秒>"，过了就不算。名单文件必须属于 root、别人不能写
+operators_file_ok() {
+  [ -f "$CRM_OPERATORS" ] || { say "没有允许名单 $CRM_OPERATORS"; return 1; }
+  local own mode
+  own="$(stat -c '%u' "$CRM_OPERATORS")"; mode="$(stat -c '%a' "$CRM_OPERATORS")"
+  [ "$own" = "${CRM_TEST_OWNER_UID:-0}" ] || { say "允许名单 $CRM_OPERATORS 不属于 root"; return 1; }
+  [ $((8#$mode & 8#022)) = 0 ] || { say "允许名单 $CRM_OPERATORS 别人能写（权限 $mode）"; return 1; }
+}
+operator_name_of() {
+  local login=$1 now
+  now="${CRM_TEST_NOW:-$(date +%s)}"
+  awk -v login="$login" -v now="$now" '
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      line = $0; until = ""
+      if (match(line, /#[[:space:]]*temp-until=[0-9]+/)) { until = substr(line, RSTART, RLENGTH); sub(/.*=/, "", until) }
+      sub(/#.*/, "", line)
+      i = index(line, "="); if (i == 0) next
+      k = substr(line, 1, i - 1); v = substr(line, i + 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", k); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (k == login && (until == "" || until + 0 > now + 0)) { print v; exit }
+    }' "$CRM_OPERATORS"
+}
+
+# 取身份，设好 id_path id_login id_sudo id_logname id_fp；人手动执行的命令（reset-2fa 等）一律过名单
+identify() {
+  id_sudo="${SUDO_USER:-}"
+  id_logname="${CRM_TEST_LOGNAME-$(logname 2>/dev/null || true)}"
+  id_login="${id_sudo:-$id_logname}"
+  id_fp="$(ssh_fingerprint)"
+  if [ -z "$id_login" ] && console_root; then id_login=root; fi
+  if from_timer; then id_path=timer; elif console_root; then id_path=console-root; else id_path=login; fi
+}
+
+json_obj() { python3 -c 'import json, sys; a = sys.argv[1:]; print(json.dumps(dict(zip(a[::2], a[1::2])), ensure_ascii=False))' "$@"; }
+identity_json() { json_obj path "$id_path" loginUser "$id_login" sudoUser "${id_sudo:-无}" logname "${id_logname:-无}" sshKeyFingerprint "$id_fp"; }
+
+# 进 crm-app 容器调内部接口（容器里用 bash 的 /dev/tcp 发请求；令牌在容器里 /tmp/crm-ops-token，只有能 docker exec 的人读得到）
+ops_call() {
+  local path=$1 body=$2 cid
+  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | head -n 1)"
+  [ -n "$cid" ] || { say "crm-app 没在跑"; return 4; }
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  printf '%s' "$body" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat); t=$(cat /tmp/crm-ops-token) || exit 9
+exec 3<>/dev/tcp/127.0.0.1/8080 || exit 9
+printf "POST %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Crm-Ops: %s\r\nContent-Length: %s\r\n\r\n%s" "$1" "$t" "${#body}" "$body" >&3
+cat <&3' _ "$path"
+}
+# 把响应（HTTP 原文）变成：第一行状态码，第二行 message
+ops_result() { python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+code = parts[1] if len(parts) > 1 else "000"
+try: msg = json.loads(body).get("message", "")
+except Exception: msg = ""
+print(code); print(msg)'; }
+
+refuse() { # 拒绝并记一条审计"拒绝·服务器命令"（crm-app 没在跑就只在屏幕上说）
+  local cmd=$1 op=$2 why=$3
+  say "拒绝：$why"
+  ops_call /internal/ops/refused "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "why": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$cmd" "$op" "$why" "$(identity_json)")" >/dev/null 2>&1 || true
+  exit 1
+}
+
+# 人手动执行的命令：过允许名单，--operator 要和名单里的姓名一致
+check_operator() {
+  local cmd=$1 op=$2 name
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm $cmd）"; exit 2; }
+  identify
+  [ -n "$op" ] || refuse "$cmd" "" "--operator 必填"
+  [ -n "$id_login" ] || refuse "$cmd" "$op" "取不到登录身份（SUDO_USER、logname 都没有）"
+  operators_file_ok || refuse "$cmd" "$op" "允许名单不可用"
+  name="$(operator_name_of "$id_login")"
+  [ -n "$name" ] || refuse "$cmd" "$op" "登录名 $id_login 不在允许名单里"
+  [ "$name" = "$op" ] || refuse "$cmd" "$op" "--operator 和允许名单里 $id_login 的姓名不一致"
+}
+
+cmd_reset_2fa() {
+  local staff="" op="" reason="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --reason) reason="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      -*) say "不认识的选项 $1"; exit 2 ;;
+      *) staff=$1; shift ;;
+    esac
+  done
+  [ -n "$staff" ] || { say "用法：crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm"; exit 2; }
+  check_operator reset-2fa "$op"
+  [ -n "$reason" ] || refuse reset-2fa "$op" "--reason 必填"
+  [ "$confirm" = 1 ] || { say "这会作废员工 $staff 现有的 2FA 和全部登录，24 小时内要重新绑定。确认就加 --confirm 再执行一次"; exit 2; }
+  local out code msg
+  out="$(ops_call /internal/ops/reset-2fa "$(python3 -c 'import json, sys; print(json.dumps({"staff": sys.argv[1], "operator": sys.argv[2], "reason": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$staff" "$op" "$reason" "$(identity_json)")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" = 200 ]; then say "✓ 已重置员工 $staff 的 2FA：已作废现有登录，邮件和安全类提醒已排队；24 小时内要重新绑定"; return 0; fi
+  say "✗ 没有重置（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
+cmd_operators() {
+  local sub=${1:-}; shift || true
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行"; exit 2; }
+  identify
+  # add-temp / remove-temp 不过名单（root 本来不在名单里），改成控制台 root 三条核对
+  console_root || refuse "operators $sub" "" "operators $sub 只能从云厂商控制台用 root 登录执行（实际用户 0、不经 sudo、不是 SSH、有终端）"
+  operators_file_ok || [ ! -e "$CRM_OPERATORS" ] || refuse "operators $sub" "" "允许名单不可用"
+  local now; now="${CRM_TEST_NOW:-$(date +%s)}"
+  case "$sub" in
+    add-temp)
+      local login=${1:-} name=${2:-}
+      [ -n "$login" ] && [ -n "$name" ] || { say "用法：crm operators add-temp <登录名> <姓名>"; exit 2; }
+      [[ "$login$name" != *[=#]* ]] || { say "登录名和姓名里不能有 = 或 #"; exit 2; }
+      (umask 022; mkdir -p "$(dirname "$CRM_OPERATORS")"; touch "$CRM_OPERATORS"; chmod 644 "$CRM_OPERATORS")
+      printf '%s = %s  # temp-until=%s\n' "$login" "$name" "$((now + 3600))" >> "$CRM_OPERATORS"
+      ops_call /internal/ops/event "$(python3 -c 'import json, sys; print(json.dumps({"command": "operators add-temp " + sys.argv[1], "operator": sys.argv[2], "identity": json.loads(sys.argv[3])}, ensure_ascii=False))' "$login" "$name" "$(identity_json)")" >/dev/null 2>&1 || say "（crm-app 没在跑：审计没记上，事后补记）"
+      say "✓ 已临时加 $login = $name，1 小时后自动失效；做完要做的事请 crm operators remove-temp" ;;
+    remove-temp)
+      [ -f "$CRM_OPERATORS" ] && sed -i '/#[[:space:]]*temp-until=/d' "$CRM_OPERATORS"
+      ops_call /internal/ops/event "$(python3 -c 'import json, sys; print(json.dumps({"command": "operators remove-temp", "operator": "", "identity": json.loads(sys.argv[1])}, ensure_ascii=False))' "$(identity_json)")" >/dev/null 2>&1 || say "（crm-app 没在跑：审计没记上，事后补记）"
+      say "✓ 已删掉临时行" ;;
+    *) say "用法：crm operators add-temp <登录名> <姓名> | remove-temp"; exit 2 ;;
+  esac
+}
+
+cmd_whoami() {
+  identify
+  local name=""
+  if operators_file_ok >/dev/null 2>&1 && [ -n "$id_login" ]; then name="$(operator_name_of "$id_login")"; fi
+  say "登录身份：${id_login:-取不到}（SUDO_USER=${id_sudo:-无}，logname=${id_logname:-无}）"
+  say "SSH 公钥指纹：$id_fp"
+  case "$id_path" in
+    timer) say "路径：定时器（crm-nightly.service）" ;;
+    console-root) say "路径：控制台 root（只能执行 crm operators add-temp / remove-temp）" ;;
+    *) say "路径：登录账号" ;;
+  esac
+  say "允许名单：${name:-不在名单里}"
 }
 
 case "${1:-help}" in
   install) shift; cmd_install "$@" ;;
   update) shift; cmd_update "$@" ;;
-  help | -h | --help) sed -n '2,10p' "$0" ;;
+  reset-2fa) shift; cmd_reset_2fa "$@" ;;
+  operators) shift; cmd_operators "$@" ;;
+  whoami) shift; cmd_whoami ;;
+  help | -h | --help) sed -n '2,16p' "$0" ;;
   *) say "不认识的命令：$1（crm help）"; exit 2 ;;
 esac

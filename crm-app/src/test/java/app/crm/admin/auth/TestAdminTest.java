@@ -1,0 +1,57 @@
+package app.crm.admin.auth;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+
+/** 测试管理员（开发计划 07 第 2 节，照 Trading）：只认令牌的 SHA-256；只能调允许列表里的接口；IP 白名单照样查。令牌是测试里现编的假值。 */
+@SpringBootTest(properties = "crm.e2e.admin-token-sha256=" + TestAdminTest.HASH)
+@ActiveProfiles("test")
+class TestAdminTest {
+  static final String TOKEN = "test-only-admin-token-not-a-secret";
+  /** printf %s test-only-admin-token-not-a-secret | sha256sum */
+  static final String HASH = "d05bf0406b4d05bb78c1e09585e03f25840a48d6eab25c42262e596733ca1cf0";
+
+  @Autowired
+  WebApplicationContext wac;
+  @Autowired
+  TestAdmin testAdmin;
+  MockMvc mvc;
+
+  @BeforeEach
+  void setUp() {
+    mvc = MockMvcBuilders.webAppContextSetup(wac).build();
+  }
+
+  @Test
+  @DisplayName("令牌对 → 我是谁 = 测试管理员；令牌不对 → 401；允许列表以外（重置 2FA）→ 403")
+  void 测试管理员() throws Exception {
+    String token = TOKEN;
+    mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, token)).andExpect(status().isOk()).andExpect(jsonPath("$.testAdmin").value(true))
+        .andExpect(jsonPath("$.superAdmin").value(false));
+    mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, "wrong")).andExpect(status().isUnauthorized());
+    mvc.perform(post("/api/admin/staff/1/reset-2fa").header(TestAdmin.HEADER, token).contentType("application/json").content("{\"reason\":\"x\",\"confirm\":true}"))
+        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TEST_ADMIN_FORBIDDEN"));
+  }
+
+  @Test
+  @DisplayName("没带非生产 profile（按生产对待）时就算配了哈希也不开（生产另由 ProductionGuard 拒绝启动）")
+  void 生产不开() {
+    var env = new org.springframework.mock.env.MockEnvironment();
+    org.assertj.core.api.Assertions.assertThat(new TestAdmin(HASH, env).enabled()).isFalse();
+    env.setActiveProfiles("staging");
+    org.assertj.core.api.Assertions.assertThat(new TestAdmin(HASH, env).enabled()).isTrue();
+    org.assertj.core.api.Assertions.assertThat(testAdmin.enabled()).isTrue();
+  }
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { Badge, Button, Select } from 'antd';
-import { BellOutlined, MenuOutlined } from '@ant-design/icons';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Badge, Button, Select, Tag } from 'antd';
+import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import names from '../../../names.json';
 import { MENU, MENU_ITEMS } from '../config/menu';
@@ -9,6 +9,8 @@ import { setLanguage, type Lang } from '../i18n';
 import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
 import { useThemeMode, type ThemeChoice } from '../hooks';
+import { api } from '../api';
+import { useMe } from '../auth/me';
 
 const NARROW = '(max-width: 860px)';
 
@@ -29,7 +31,7 @@ function useNarrow() {
 /**
  * 后台外壳（照 Trading web/admin 的 AppLayout 结构，外观照原型 v6）：左侧深色菜单（分组、当前页高亮、角标），
  * 顶栏（手机上的菜单按钮、当前页名、服务器时区标记、通知铃铛和未读数、语言、主题；手机宽度下语言、主题在侧栏底部），右边是页面。
- * 未读数、角标、"我是谁"第 1 批 B/E（登录、通知）接上，现在是 0。
+ * 顶栏右边是登录的员工名和"退出"（第 1 批 B）。未读数、角标第 1 批 E（通知）接上，现在是 0。
  */
 export function AppLayout() {
   const { t, i18n } = useTranslation();
@@ -39,6 +41,16 @@ export function AppLayout() {
   const current = MENU_ITEMS.find((m) => pathname === `/${m.key}` || pathname.startsWith(`/${m.key}/`));
   const unread = 0;
   const narrow = useNarrow();
+  const me = useMe();
+  const navigate = useNavigate();
+  const logout = async () => {
+    try {
+      await api('/api/admin/auth/logout', {});
+    } catch {
+      /* 会话本来就没了也照样回登录页 */
+    }
+    navigate('/login', { replace: true });
+  };
   const prefs = (
     <>
       <Select<Lang>
@@ -66,6 +78,16 @@ export function AppLayout() {
       />
     </>
   );
+  // 登录的员工名 + 退出：宽屏在顶栏右边，手机宽度和语言、主题一起挪到侧栏底部（顶栏留给页名）
+  const meBox = me && (
+    <span className="me">
+      <span data-testid="me-name">{me.name}</span>
+      {me.testAdmin && <Tag color="orange">{t('shell.testAdmin')}</Tag>}
+      <Button size="small" icon={<LogoutOutlined />} onClick={() => void logout()}>
+        {t('shell.logout')}
+      </Button>
+    </span>
+  );
   return (
     <div className={`app${open ? ' side-open' : ''}`}>
       <nav className="side" aria-label={t('shell.mainMenu')}>
@@ -84,7 +106,12 @@ export function AppLayout() {
             ))}
           </div>
         ))}
-        {narrow && <div className="side-prefs">{prefs}</div>}
+        {narrow && (
+          <div className="side-prefs">
+            {prefs}
+            {meBox}
+          </div>
+        )}
       </nav>
       <div style={{ minWidth: 0 }}>
         <header className="topbar">
@@ -97,6 +124,7 @@ export function AppLayout() {
             </Badge>
           </a>
           {!narrow && prefs}
+          {!narrow && meBox}
         </header>
         <main className="main" id="main" tabIndex={-1}>
           <Outlet />

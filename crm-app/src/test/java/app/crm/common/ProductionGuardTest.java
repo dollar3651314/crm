@@ -15,6 +15,7 @@ class ProductionGuardTest {
     env.setProperty("crm.payment.mode", "topup");
     env.setProperty("crm.mail.mode", "smtp");
     env.setProperty("crm.gateway.url", "http://mt-gateway:8090");
+    env.setProperty("crm.admin.totp-key", "cmVhbC1rZXktdmFsdWUtZm9yLXVuaXQtdGVzdHMhISE=");
     return env;
   }
 
@@ -31,12 +32,25 @@ class ProductionGuardTest {
     env.setProperty("crm.mail.mode", "fake");
     env.setProperty("crm.gateway.url", "http://mt5-sim:8095");
     env.setProperty("crm.e2e.admin-token-sha256", "abc");
+    env.setProperty("crm.admin.totp-key", "Y3JtLXRlc3Qtb25seS10b3RwLWtleS0zMmJ5dGVzISE=");
+    env.setProperty("crm.admin.cookie-secure", "false");
+    env.setProperty("spring.mail.host", "mt5-sim");
     assertThat(ProductionGuard.problems(env)).satisfiesExactly(
         p -> assertThat(p).contains("prod 不能和 dev、test、e2e、staging"),
         p -> assertThat(p).contains("支付模式必须是 topup").contains("\"fake\""),
         p -> assertThat(p).contains("邮件模式必须是 smtp").contains("\"fake\""),
         p -> assertThat(p).contains("mt-gateway 地址指向了 MT5 模拟器"),
-        p -> assertThat(p).contains("测试管理员令牌"));
+        p -> assertThat(p).contains("测试管理员令牌"),
+        p -> assertThat(p).contains("CRM_TOTP_KEY 用的是仓库里的测试假密钥"),
+        p -> assertThat(p).contains("Cookie 必须带 Secure"),
+        p -> assertThat(p).contains("SMTP 模拟"));
+  }
+
+  @Test
+  void 生产没填2FA加密密钥_拒绝启动_只写变量名() {
+    var env = real("prod");
+    env.setProperty("crm.admin.totp-key", "");
+    assertThat(ProductionGuard.problems(env)).containsExactly("缺变量 CRM_TOTP_KEY（员工 2FA 密钥的加密密钥）");
   }
 
   @Test
