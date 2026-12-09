@@ -185,17 +185,19 @@ export function checkImmutable(base, now) {
   return out;
 }
 
+/** 基准上的迁移文件。取不到 ref 直接抛错（CI 失败）；ref 上确实没有这个目录才返回 null。 */
 function baseFiles(ref, dir) {
   const rel = relative(ROOT, dir).split('\\').join('/');
-  let list;
+  const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   try {
-    list = execFileSync('git', ['ls-tree', '--name-only', `${ref}:${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    git('rev-parse', '--verify', '-q', `${ref}^{commit}`);
   } catch {
-    return null;
+    throw new Error(`取不到 ${ref}`);
   }
+  if (!git('ls-tree', '--name-only', ref, '--', rel).trim()) return null;
   const m = new Map();
-  for (const f of list.split('\n').filter((x) => x.endsWith('.sql'))) {
-    m.set(f, execFileSync('git', ['show', `${ref}:${rel}/${f}`], { cwd: ROOT, encoding: 'utf8' }));
+  for (const f of git('ls-tree', '--name-only', `${ref}:${rel}`).split('\n').filter((x) => x.endsWith('.sql'))) {
+    m.set(f, git('show', `${ref}:${rel}/${f}`));
   }
   return m;
 }

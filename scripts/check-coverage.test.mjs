@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { check, isTestFile, inTestName, INFERRED_COMMANDS, PINNED } from './check-coverage.mjs';
+import { check, isTestFile, inTestName, stripComments, INFERRED_COMMANDS, PINNED } from './check-coverage.mjs';
 
 const INFERRED_CMD = INFERRED_COMMANDS[8];
 const files = {
@@ -100,6 +100,53 @@ test('用例只认测试目录里、以编号命名的用例', () => {
   assert.ok(inTestName('@Tag("AC-01-02")', 'AC-01-02') && !inTestName('@Tag("AC-01-021")', 'AC-01-02'));
   assert.ok(inTestName("it('AC-01-02 x')", 'AC-01-02') && inTestName('test.only(`AC-01-02`)', 'AC-01-02'));
   assert.ok(!inTestName('// AC-01-02', 'AC-01-02') && !inTestName('const id = "AC-01-02"', 'AC-01-02'));
+});
+
+// 测试复审 🔴：被注释掉、被跳过、@Disabled 的用例都不算"存在的用例"
+const notCounted = (name, text) => {
+  const t = base();
+  files[name] = text;
+  t.acs[0].tests = [name];
+  assert.match(check(t, opts()).problems.join('\n'), new RegExp(`AC-01-01 指向的用例文件里没有以这个编号命名的用例：${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), text);
+};
+
+test('注释掉的用例不算（// 和 /* */，Java 和 JS 都一样）', () => {
+  notCounted('c1.test.mjs', "// test('AC-01-01 主路径', () => {});\ntest('别的', () => {});");
+  notCounted('c2.test.mjs', "/*\ntest('AC-01-01 主路径', () => {});\n*/");
+  notCounted('x/src/test/C3.java', '// @Test @DisplayName("AC-01-01 主路径") void a() {}\n@Test void b() {}');
+  notCounted('x/src/test/C4.java', '/* @Tag("AC-01-01") */ @Test void a() {}');
+  // 字符串里的 // 不是注释，后面真的用例照算
+  files['c5.test.mjs'] = "const u = 'http://x'; test('AC-01-01 主路径', () => {});";
+  assert.ok(inTestName(files['c5.test.mjs'], 'AC-01-01'));
+  // 字符串里写的"用例"不算
+  assert.ok(!inTestName('const s = "test(\'AC-01-01 x\', () => {})";', 'AC-01-01'));
+  const x = 'a // b\nc /* d */ "//"';
+  assert.equal(stripComments(x).length, x.length);
+});
+
+test('跳过的用例不算：skip、fixme、todo、xit、describe.skip、用例里调 test.skip()', () => {
+  notCounted('s1.test.mjs', "test.skip('AC-01-01 主路径', () => {});");
+  notCounted('s2.test.mjs', "test.fixme('AC-01-01 主路径', async () => {});");
+  notCounted('s3.test.mjs', "it.skip('AC-01-01 主路径', () => {});");
+  notCounted('s4.test.mjs', "test.todo('AC-01-01 主路径');");
+  notCounted('s5.test.mjs', "xit('AC-01-01 主路径', () => {});");
+  notCounted('s6.test.mjs', "describe.skip('一组', () => {\n  it('AC-01-01 主路径', () => {});\n});");
+  notCounted('e2e/tests/s7.spec.ts', "test.describe.skip('一组', () => {\n  test('AC-01-01 主路径', async () => {});\n});");
+  notCounted('e2e/tests/s8.spec.ts', "test('AC-01-01 主路径', async ({ page }) => {\n  test.skip();\n  await page.goto('/');\n});");
+  notCounted('e2e/tests/s9.spec.ts', "test('AC-01-01 主路径', async () => {\n  test.fixme(true, '还没做');\n});");
+  // 别的用例被跳过，不影响这一条
+  files['s10.test.mjs'] = "test.skip('别的', () => {});\ntest('AC-01-01 主路径', () => {});";
+  assert.ok(inTestName(files['s10.test.mjs'], 'AC-01-01'));
+});
+
+test('@Disabled 的方法或类不算', () => {
+  notCounted('x/src/test/D1.java', '@Test\n@Disabled\n@DisplayName("AC-01-01 主路径")\nvoid a() { assertThat(1).isEqualTo(1); }');
+  notCounted('x/src/test/D2.java', '@Test @DisplayName("AC-01-01 主路径") @Disabled("以后再说") void a() { if (x) { y("}"); } }');
+  notCounted('x/src/test/D3.java', '@Tag("AC-01-01") @org.junit.jupiter.api.Disabled @Test void a() {}');
+  notCounted('x/src/test/D4.java', '@Disabled\nclass T {\n  @Test @DisplayName("AC-01-01 主路径") void a() {}\n}');
+  // 别的方法 @Disabled，不影响这一条
+  files['x/src/test/D5.java'] = '@Test @Disabled void z() {}\n@Test @DisplayName("AC-01-01 主路径") void a() {}';
+  assert.ok(inTestName(files['x/src/test/D5.java'], 'AC-01-01'));
 });
 
 test('用例文件用到推断实现的命令，AC 必须标 dependsOnInferred', () => {

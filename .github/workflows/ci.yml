@@ -85,8 +85,15 @@ jobs:
       - name: 验收对照表（三栏统计、门禁①②、和 staging 比只能往前走）
         run: |
           base="$RUNNER_TEMP/对照表-staging.json"
-          git show origin/staging:验收对照/对照表.json > "$base" 2>/dev/null || : > "$base"
-          node scripts/check-coverage.mjs 验收对照/对照表.json --base "$base"
+          # 只有"staging 上确实没有这张表"才跳过只能往前走；取不到 staging、读文件出错都直接失败
+          git rev-parse --verify -q 'origin/staging^{commit}' >/dev/null || { echo "取不到 origin/staging"; exit 1; }
+          if [ -z "$(git ls-tree --name-only origin/staging -- 验收对照/对照表.json)" ]; then
+            echo "staging 上还没有 验收对照/对照表.json，这次不查只能往前走"
+            node scripts/check-coverage.mjs 验收对照/对照表.json --no-base
+          else
+            git show 'origin/staging:验收对照/对照表.json' > "$base"
+            node scripts/check-coverage.mjs 验收对照/对照表.json --base "$base"
+          fi
       - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
         run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 检查脚本自己的测试

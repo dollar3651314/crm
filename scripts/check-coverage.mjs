@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 验收对照表检查（技术方案 12.2，说明书 39 章 AC-39-02；开发计划 05 第 3 节）。不依赖任何库。CI basic 跑。
-// 用法：node scripts/check-coverage.mjs [对照表路径] [--base 基准对照表路径]
-//   --base：origin/staging 上的同一张表（CI 用 git show 取出来）。给了才查"只能往前走"；没给时打印一行提示。
+// 用法：node scripts/check-coverage.mjs [对照表路径] [--base 基准对照表路径 | --no-base]
+//   --base：origin/staging 上的同一张表（CI 用 git show 取出来），读不到或不是合法 JSON 就失败；
+//   --no-base：调用方已确认 staging 上没有这张表（CI 先用 git ls-tree 查），不查"只能往前走"。
 // 做什么：
 //   ① 格式：AC 编号唯一、格式 AC-NN-xx；batch 是 0～8 或 null（null 必须写 void 原因）；路径编号唯一、类型是 主路径 / 分支 / 出错、指向存在的 AC。
 //      总数钉死：449 条 AC（446 条归批 + 3 条作废）、145 条路径（主路径 17 / 分支 34 / 出错 94）、17 条主路径的编号、5 条替代路径的 AC。
@@ -45,15 +46,131 @@ export function isTestFile(p) {
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** AC 编号是否出现在用例名里（不是随便出现在注释、字符串里） */
-export function inTestName(text, id) {
+// 去掉 // 和 /* */ 注释（认字符串：引号和反引号里的不算注释；去掉的字换成空格，长度不变）。Java 和 JS / TS 通用。
+export function stripComments(text) {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    const c2 = text.slice(i, i + 2);
+    if (c2 === '//') {
+      while (i < n && text[i] !== '\n') { out += ' '; i++; }
+      continue;
+    }
+    if (c2 === '/*') {
+      const end = text.indexOf('*/', i + 2);
+      const chunk = end < 0 ? text.slice(i) : text.slice(i, end + 2);
+      out += chunk.replace(/[^\n]/g, ' ');
+      i = end < 0 ? n : end + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < n && text[j] !== c) {
+        if (text[j] === '\\') j++;
+        else if (c !== '`' && text[j] === '\n') break;
+        j++;
+      }
+      out += text.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/** 字符串里的字换成 \0（引号和换行保留，长度不变）：找括号、找跳过标记时不会被字符串里的字骗到 */
+function maskStrings(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && !(c !== '`' && text[j] === '\n')) j += text[j] === '\\' ? 2 : 1;
+      out += c + text.slice(i + 1, Math.min(j, text.length)).replace(/[^\n]/g, '\0') + (j < text.length ? text[j] : '');
+      i = j;
+      continue;
+    }
+    out += c;
+  }
+  return out.slice(0, text.length);
+}
+
+/** 在已经 maskStrings 过的文本里，从 open（指向 ( 或 {）找配对的结束位置，找不到返回末尾 */
+function matchClose(mask, open) {
+  const pair = { '(': ')', '{': '}' }[mask[open]];
+  let depth = 0;
+  for (let i = open; i < mask.length; i++) {
+    if (mask[i] === mask[open]) depth++;
+    else if (mask[i] === pair && --depth === 0) return i;
+  }
+  return mask.length - 1;
+}
+
+/** JS / TS 里被跳过的用例调用：test.skip / it.skip / describe.skip / *.fixme / *.todo、xit / xtest / xdescribe */
+const JS_SKIPPED = /\b(?:(?:test|it|describe)(?:\.\w+)*\.(?:skip|fixme|todo)|xit|xtest|xdescribe)\s*\(/g;
+/** 用例体里有条件地跳过（Playwright 的 test.skip() / test.fixme() 写在用例里） */
+const JS_INNER_SKIP = /\b(?:test|it)(?:\.\w+)*\.(?:skip|fixme)\s*\(/;
+/** Java：一串注解后面跟着声明和 {，注解里有 @Disabled 就整段（方法或类）不算 */
+const JAVA_ANNOTATED = /((?:@[\w.]+(?:\s*\([^)]*\))?\s*)+)([^;{}@]*?)\{/g;
+
+/** 把 [from, to] 换成空格（两份文本一起换，保持对齐） */
+const blank = (x, from, to) => x.slice(0, from) + x.slice(from, to + 1).replace(/[^\n]/g, ' ') + x.slice(to + 1);
+
+/** 去掉注释、被跳过的 JS 用例、@Disabled 的 Java 方法或类之后剩下的"真会跑"的文本；返回 { text, mask }，长度和原文一样 */
+export function activeText(source) {
+  let text = stripComments(source);
+  let mask = maskStrings(text);
+  for (;;) {
+    JS_SKIPPED.lastIndex = 0;
+    const m = JS_SKIPPED.exec(mask);
+    if (!m) break;
+    const close = matchClose(mask, m.index + m[0].length - 1);
+    text = blank(text, m.index, close);
+    mask = blank(mask, m.index, close);
+  }
+  for (;;) {
+    JAVA_ANNOTATED.lastIndex = 0;
+    let hit = null;
+    let m;
+    while ((m = JAVA_ANNOTATED.exec(mask))) {
+      if (/@(?:org\.junit\.jupiter\.api\.)?Disabled\b/.test(m[1])) { hit = m; break; }
+    }
+    if (!hit) break;
+    const close = matchClose(mask, hit.index + hit[0].length - 1);
+    text = blank(text, hit.index, close);
+    mask = blank(mask, hit.index, close);
+  }
+  return { text, mask };
+}
+
+/**
+ * AC 编号是否出现在"真会跑"的用例名里（测试复审 🔴）：注释掉的、test.skip / fixme / todo、xit、describe.skip 里的、
+ * @Disabled 的方法或类都不算；JS 用例体里写了 test.skip() / test.fixme() 的也不算。
+ * 是否真的跑过并通过（看 CI 的测试报告）第 1 批再接。
+ */
+export function inTestName(source, id) {
+  const rawMask = maskStrings(stripComments(source)); // 和 activeText 逐字对齐
+  const { text: t, mask } = activeText(source);
+  const inCode = (i) => mask[i] !== '\0'; // 不是字符串里的字
   const q = `["'\`]`;
-  const re = [
-    new RegExp(`@DisplayName\\(\\s*"[^"\\n]*${esc(id)}`),
-    new RegExp(`@Tag\\(\\s*"${esc(id)}"`),
-    new RegExp(`\\b(?:test|it|describe)(?:\\.(?:only|skip|serial|describe|fixme|fail|slow))*\\(\\s*${q}[^"'\`\\n]*${esc(id)}`),
-  ];
-  return re.some((r) => r.test(text));
+  const java = [new RegExp(`@DisplayName\\(\\s*"[^"\\n]*${esc(id)}`, 'g'), new RegExp(`@Tag\\(\\s*"${esc(id)}"`, 'g')];
+  for (const re of java) {
+    let m;
+    while ((m = re.exec(t))) if (inCode(m.index)) return true;
+  }
+  const js = new RegExp(`\\b(?:test|it|describe)(?:\\.(?:only|serial|describe|parallel|fail|slow))*\\(\\s*${q}[^"'\`\\n]*${esc(id)}`, 'g');
+  let m;
+  while ((m = js.exec(t))) {
+    if (!inCode(m.index)) continue;
+    const open = mask.indexOf('(', m.index);
+    const body = rawMask.slice(open, matchClose(rawMask, open) + 1);
+    if (!JS_INNER_SKIP.test(body)) return true;
+  }
+  return false;
 }
 
 /**
@@ -176,12 +293,21 @@ export function check(table, opts = {}) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const args = process.argv.slice(2);
   const bi = args.indexOf('--base');
+  const ni = args.indexOf('--no-base');
   let base;
   if (bi >= 0) {
+    // 给了 --base 就必须读得到、是合法 JSON，不然失败（测试复审 🟡2：不能把出错当成"staging 上没有"）
     const bf = args[bi + 1];
     args.splice(bi, 2);
-    base = bf && existsSync(bf) && readFileSync(bf, 'utf8').trim() ? JSON.parse(readFileSync(bf, 'utf8')) : null;
-    if (base === null) console.log(`基准表 ${bf} 不存在或是空的（staging 上还没有这张表），这次不查"只能往前走"`);
+    if (!bf || !existsSync(bf)) {
+      console.log(`基准表 ${bf} 不存在`);
+      process.exit(1);
+    }
+    base = JSON.parse(readFileSync(bf, 'utf8'));
+  } else if (ni >= 0) {
+    args.splice(ni, 1);
+    base = null; // 调用方已经确认 staging 上没有这张表
+    console.log('staging 上还没有这张表，这次不查"只能往前走"');
   }
   const file = args[0] || join(ROOT, '验收对照', '对照表.json');
   const { problems, report } = check(JSON.parse(readFileSync(file, 'utf8')), { base });
