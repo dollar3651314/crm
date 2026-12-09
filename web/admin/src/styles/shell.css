@@ -1,0 +1,30 @@
+/* 后台外壳的样式：规则取自原型 v6（内部后台.html 的 .app / .side / .brand / .grp / .mi / .topbar / .bell / .main / .ph），
+   颜色全部用 web/shell/tokens.css 的变量。 */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;overflow-x:hidden;min-height:100vh}
+.app{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh;background:linear-gradient(to right,var(--side-bg) 235px,var(--side-border) 235px 236px,transparent 236px)}
+.side{background:var(--side-bg);border-right:1px solid var(--side-border);color:var(--side-text);padding:12px 10px 20px;position:sticky;top:0;height:100vh;overflow:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.14) transparent}
+.brand{display:flex;align-items:center;gap:8px;color:var(--side-text);font-weight:600;font-size:14.5px;padding:6px 8px 14px;letter-spacing:-.005em}
+.brand .lg{width:28px;height:28px;display:flex;align-items:center;justify-content:center;background:var(--logo-bg),var(--brand);color:var(--logo-fg);border-radius:9px;font-size:9.5px;font-weight:700;letter-spacing:0;flex:none}
+.side .grp{color:var(--side-text-3);font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:14px 10px 6px}
+.side a.mi{display:flex;align-items:center;gap:10px;min-height:34px;padding:6px 10px;border-radius:10px;color:var(--side-text-2);font-weight:500;margin:1px 0;font-size:13.5px;text-decoration:none}
+.side a.mi:hover{background:var(--side-hover);color:var(--side-text)}
+.side a.mi.on{background:var(--side-active-bg);color:#fff;font-weight:600;box-shadow:inset 2px 0 0 var(--brand)}
+.topbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--top-bg);backdrop-filter:saturate(1.4) blur(10px);-webkit-backdrop-filter:saturate(1.4) blur(10px);border-bottom:1px solid var(--hair);min-height:56px;padding:8px 24px;position:sticky;top:0;z-index:20}
+.topbar .crumb{font-weight:600;font-size:14px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.topbar .menu-btn{display:none}
+.bell{position:relative;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;color:var(--muted);text-decoration:none}
+.bell:hover{background:var(--s2);color:var(--text)}
+.main{padding:24px 28px 48px;max-width:1320px}
+.ph{margin-bottom:16px}
+.ph h1{font-family:var(--display);font-size:22px;margin:0}
+/* 手机：菜单收起，顶栏按钮打开 */
+@media (max-width:860px){
+  .app{grid-template-columns:minmax(0,1fr);background:none}
+  .side{position:fixed;left:0;top:0;z-index:50;width:260px;transform:translateX(-100%);transition:transform .2s}
+  .app.side-open .side{transform:none;box-shadow:var(--shadow-pop)}
+  .topbar .menu-btn{display:inline-flex}
+  .topbar{padding:8px 12px}
+  .main{padding:16px 12px 40px}
+}

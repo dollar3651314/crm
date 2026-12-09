@@ -1,12 +1,20 @@
-// 第 0 批骨架：只有一个占位页，证明构建、类型检查、单元测试和端到端冒烟都通。页面按开发计划从第 1 批起照原型 v6 做
-// （antd 和 Trading 的页面外壳第 1 批才接）。名字只在 web/names.json 写一次。
-import names from '../../names.json';
+// 内部后台：外壳（菜单、顶栏、中英切换、浅色 / 深色）+ 路由。名字只在 web/names.json 写一次。
+// 业务页按开发计划分批做；没做的页是占位页。登录、权限在第 1 批 B/C 接上。
+import { Navigate, Route, Routes } from 'react-router-dom';
+import { AppLayout } from './components/AppLayout';
+import { MENU_ITEMS } from './config/menu';
+import { NotFoundPage, PlaceholderPage } from './pages/PlaceholderPage';
 
 export function App() {
   return (
-    <main>
-      <h1>{names.admin}</h1>
-      <p data-testid="skeleton">crm admin skeleton</p>
-    </main>
+    <Routes>
+      <Route element={<AppLayout />}>
+        <Route index element={<Navigate to="/home" replace />} />
+        {MENU_ITEMS.map((m) => (
+          <Route key={m.key} path={`/${m.key}`} element={<PlaceholderPage menuKey={m.key} batch={m.batch} />} />
+        ))}
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
   );
 }

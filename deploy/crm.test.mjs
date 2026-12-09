@@ -136,9 +136,17 @@ test('update：正常时数据库只"没起才启动、从不重建"，只拉应
   for (const c of calls) assert.match(c, /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env /);
 });
 
-test('update：CRM_PROFILE=prod 拒绝（这份编排里有模拟器）', () => {
-  const d = fakeDocker();
-  const r = update(homeWithEnv({ CRM_PROFILE: 'prod' }), d);
-  assert.equal(r.status, 2);
-  assert.equal(d.calls(), '');
+test('update：CRM_PROFILE 只许 staging、e2e、test 或不填（这份编排里有模拟器）', () => {
+  for (const p of ['prod', 'dev', 'Prod', 'staging,prod', 'default']) {
+    const d = fakeDocker();
+    const r = update(homeWithEnv({ CRM_PROFILE: p }), d);
+    assert.equal(r.status, 2, p);
+    assert.match(r.stdout + r.stderr, /CRM_PROFILE 只能是 staging、e2e、test/, p);
+    assert.equal(d.calls(), '', p);
+  }
+  for (const p of ['staging', 'e2e', 'test', '']) {
+    const d = fakeDocker('crm-crm-app-1\n');
+    assert.equal(update(homeWithEnv({ CRM_PROFILE: p }), d).status, 0, p);
+    assert.match(d.calls(), /compose/, p);
+  }
 });

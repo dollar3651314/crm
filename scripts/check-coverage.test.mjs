@@ -3,7 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { check, isTestFile, inTestName, stripComments, INFERRED_COMMANDS, PINNED } from './check-coverage.mjs';
+import { check, isTestFile, inTestName, stripComments, parseJUnit, readReports, jobOf, INFERRED_COMMANDS, PINNED } from './check-coverage.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const INFERRED_CMD = INFERRED_COMMANDS[8];
 const files = {
@@ -14,7 +17,7 @@ const files = {
   'e2e/tests/inf.spec.ts': `test('AC-01-02 用到推断', async () => { await api('/api/${INFERRED_CMD}'); });`,
 };
 const readFile = (p) => (p in files ? files[p] : null);
-const opts = (extra = {}) => ({ readFile, pinned: false, base: null, ...extra });
+const opts = (extra = {}) => ({ readFile, pinned: false, base: null, staticOnly: true, ...extra });
 const base = () => ({
   delivered: [],
   readyForAcceptance: [],
@@ -220,4 +223,84 @@ test('总数钉死：小表对不上就报，真实对照表对得上', () => {
   t.paths.find((x) => x.id === 'W⑤-1').type = '分支';
   assert.match(check(t, { base: null }).problems.join('\n'), /主路径 应为 17/);
   assert.equal(PINNED.mainPaths.length, 17);
+});
+
+// 第 1 批：按测试报告核对"真的跑过并通过"（测试复审 6258699044 🟡：条件跳过静态看不出来）
+const xml = (cases) => `<?xml version="1.0"?><testsuites><testsuite name="s">${cases
+  .map(([name, st, cls = '']) => `<testcase classname="${cls}" name="${name}">${st === 'skipped' ? '<skipped/>' : st === 'failed' ? '<failure message="x"/>' : ''}</testcase>`)
+  .join('')}</testsuite></testsuites>`;
+const runs = (byJob, inferred = []) => {
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  for (const [job, cases] of Object.entries(byJob)) {
+    mkdirSync(join(dir, job), { recursive: true });
+    writeFileSync(join(dir, job, 'TEST-x.xml'), xml(cases));
+  }
+  if (inferred.length) writeFileSync(join(dir, Object.keys(byJob)[0], 'inferred-hits-x.txt'), inferred.join('\n') + '\n');
+  return readReports(dir);
+};
+const delivered2 = () => {
+  const t = base();
+  t.delivered = [2];
+  files['scripts/a.test.mjs'] = files['a.test.mjs'];
+  t.acs[0].tests = ['scripts/a.test.mjs']; // 归 basic job
+  return t;
+};
+
+test('报告解析：通过、失败、跳过；名字带上级标题；XML 转义', () => {
+  const c = parseJUnit('<testcase classname="一组 &gt; 子组" name="AC-01-01 &quot;x&quot;" time="0.1"></testcase><testcase name="b"><skipped/></testcase><testcase name="c"><error/></testcase><testcase name="d"/>');
+  assert.deepEqual(c, [
+    { name: '一组 > 子组 AC-01-01 "x"', status: 'passed' },
+    { name: 'b', status: 'skipped' },
+    { name: 'c', status: 'failed' },
+    { name: 'd', status: 'passed' },
+  ]);
+  assert.equal(jobOf('crm-app/src/test/java/X.java'), 'backend');
+  assert.equal(jobOf('web/admin/src/a.test.tsx'), 'web');
+  assert.equal(jobOf('e2e/tests/a.spec.ts'), 'e2e');
+});
+
+test('门禁①按报告：跑过并通过才算；条件跳过（报告里是 skipped）、失败、报告里没有都不算', () => {
+  const t = delivered2();
+  assert.deepEqual(check(t, opts({ staticOnly: false, runs: runs({ basic: [['AC-01-01 主路径', 'passed']] }) })).problems, []);
+  // @DisabledIf / assumeTrue(false) / t.skip() / describe.configure({ mode: 'skip' }) / { skip: true } 在报告里都是 skipped
+  let p = check(delivered2(), opts({ staticOnly: false, runs: runs({ basic: [['AC-01-01 主路径', 'skipped']] }) })).problems.join('\n');
+  assert.match(p, /AC-01-01 的用例没有真的跑过并通过（跳过：AC-01-01 主路径）/);
+  assert.match(p, /门禁①：第 2 批已交付，W①-1 AC-01-01 没有存在的自动化用例/);
+  p = check(delivered2(), opts({ staticOnly: false, runs: runs({ basic: [['AC-01-01 主路径', 'passed'], ['AC-01-01 另一个', 'failed']] }) })).problems.join('\n');
+  assert.match(p, /失败：AC-01-01 另一个/);
+  p = check(delivered2(), opts({ staticOnly: false, runs: runs({ basic: [['别的用例', 'passed']] }) })).problems.join('\n');
+  assert.match(p, /测试报告里没有这个编号的用例/);
+  // AC-01-011 不算 AC-01-01
+  p = check(delivered2(), opts({ staticOnly: false, runs: runs({ basic: [['AC-01-011 x', 'passed']] }) })).problems.join('\n');
+  assert.match(p, /测试报告里没有这个编号的用例/);
+});
+
+test('用例所在的 job 这次按改动路径没跑：沿用上一次，单列出来', () => {
+  const r = check(delivered2(), opts({ staticOnly: false, runs: runs({ backend: [['x', 'passed']] }) }));
+  assert.deepEqual(r.problems, []);
+  assert.ok(r.report.some((x) => x.includes('沿用上一次的：AC-01-01')));
+});
+
+test('已交付有第 1 批及以后时，不给报告又没写 --static 就失败', () => {
+  const t = delivered2();
+  assert.match(check(t, opts({ staticOnly: false })).problems.join('\n'), /必须给 --reports/);
+  assert.ok(check(t, opts()).report.some((x) => x.includes('coverage-run job 按测试报告再查')));
+});
+
+test('运行时碰到推断实现的接口（响应头）的用例，AC 要标 dependsOnInferred', () => {
+  const t = delivered2();
+  const r = runs({ basic: [['AC-01-01 主路径', 'passed']] }, ['AC-01-01 主路径']);
+  assert.match(check(t, opts({ staticOnly: false, runs: r })).problems.join('\n'), /AC-01-01 的用例运行时调到了推断实现的接口/);
+  t.acs[0].dependsOnInferred = true;
+  assert.deepEqual(check(t, opts({ staticOnly: false, runs: r })).problems, []);
+});
+
+test('e2e 用例都从 support/fixtures 引 test（不然不记推断标记）', async () => {
+  const { readdirSync } = await import('node:fs');
+  const dir = new URL('../e2e/tests/', import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => /\.(spec|test)\.ts$/.test(x))) {
+    const text = readFileSync(new URL(f, dir), 'utf8');
+    assert.doesNotMatch(text, /from ['"]@playwright\/test['"]/, f);
+    assert.match(text, /from ['"]\.\.\/support\/fixtures['"]/, f);
+  }
 });

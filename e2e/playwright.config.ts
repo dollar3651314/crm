@@ -1,11 +1,14 @@
 import { defineConfig } from '@playwright/test';
 
-// 端到端（第 0 批骨架）：对 Docker Compose 起的整套（deploy/compose.yml）跑冒烟。地址默认本机 8081，测试环境的 staging-e2e 在第 1 批加。
+// 端到端：对 Docker Compose 起的整套（deploy/compose.yml）跑。地址默认本机 8081。用例从 support/fixtures.ts 引 test。
 export default defineConfig({
   testDir: './tests',
   timeout: 30_000,
   retries: 0,
-  reporter: [['list']],
+  // 1 个 worker：推断标记计数按用例前后的差值算（support/fixtures.ts），并行会串到别的用例
+  workers: 1,
+  // JUnit 报告：CI 的 coverage-run 按它核对"AC 用例真的跑过并通过"
+  reporter: [['list'], ['junit', { outputFile: process.env.CRM_E2E_JUNIT_FILE || 'reports/junit-e2e.xml' }]],
   use: { baseURL: process.env.CRM_E2E_BASE_URL || 'http://127.0.0.1:8081', screenshot: 'only-on-failure' },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
 });

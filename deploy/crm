@@ -135,9 +135,14 @@ cmd_update() {
   local missing=() v
   for v in CRM_DB_PASSWORD "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
-  if [ "$(env_value CRM_PROFILE)" = prod ]; then alert "拒绝：这份编排里有模拟器，CRM_PROFILE 不能是 prod"; return 2; fi
+  # profile 白名单（运维安全复审遗留 🟡 b）：这份编排里有模拟器，只许测试类 profile；不填 = compose 默认 staging
+  case "$(env_value CRM_PROFILE)" in
+    '' | staging | e2e | test) ;;
+    *) alert "拒绝：这份编排里有模拟器，CRM_PROFILE 只能是 staging、e2e、test（现在是\"$(env_value CRM_PROFILE)\"）"; return 2 ;;
+  esac
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
+  # TODO（运维安全复审遗留 🟡 a）：Trading、TopUP 在测试机上的真实容器名由 Amos 那边另行安排，核实后再改这个匹配
   others="$(docker ps --format '{{.Names}}' | grep -E '^(trading|topup)[-_]' || true)"
   if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
   # crm 还没起来时，先看可用内存

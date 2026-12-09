@@ -1,8 +1,12 @@
 #!/usr/bin/env node
-// 验收对照表检查（技术方案 12.2，说明书 39 章 AC-39-02；开发计划 05 第 3 节）。不依赖任何库。CI basic 跑。
-// 用法：node scripts/check-coverage.mjs [对照表路径] [--base 基准对照表路径 | --no-base]
+// 验收对照表检查（技术方案 12.2，说明书 39 章 AC-39-02；开发计划 05 第 3 节）。不依赖任何库。CI basic（静态）和 coverage-run（按测试报告）跑。
+// 用法：node scripts/check-coverage.mjs [对照表路径] [--base 基准对照表路径 | --no-base] [--reports 测试报告目录 | --static]
 //   --base：origin/staging 上的同一张表（CI 用 git show 取出来），读不到或不是合法 JSON 就失败；
 //   --no-base：调用方已确认 staging 上没有这张表（CI 先用 git ls-tree 查），不查"只能往前走"。
+//   --reports：各 job 的 JUnit XML 测试报告（目录下按 job 分子目录：basic、mt5-sim、gateway、backend、web-portal、web-admin、e2e）。
+//      给了才核对"AC 用例真的跑过并通过"（测试复审：条件跳过 @DisabledIf / assume / t.skip() / describe.configure 等静态看不出来，
+//      报告里是 skipped 就不算）；同目录下的 inferred-hits*.txt（运行时碰到 X-Mt5-Sim-Inferred 的用例名，一行一个）用来核对 dependsOnInferred。
+//   --static：只做静态检查（CI basic 用，测试还没跑）。已交付名单里有第 1 批及以后时，"真的跑过"由 coverage-run job 带 --reports 再查一遍。
 // 做什么：
 //   ① 格式：AC 编号唯一、格式 AC-NN-xx；batch 是 0～8 或 null（null 必须写 void 原因）；路径编号唯一、类型是 主路径 / 分支 / 出错、指向存在的 AC。
 //      总数钉死：449 条 AC（446 条归批 + 3 条作废）、145 条路径（主路径 17 / 分支 34 / 出错 94）、17 条主路径的编号、5 条替代路径的 AC。
@@ -15,8 +19,8 @@
 //      依赖推断的列成"Q6 之前只算有条件通过"清单。
 //   ⑥ 只能往前走（和 --base 比）：delivered、readyForAcceptance 不能少；已交付批次里的 AC 不能换批。
 // 退出码：有问题 1，没有 0。
-import { existsSync, readFileSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -173,9 +177,58 @@ export function inTestName(source, id) {
   return false;
 }
 
+/** 用例文件归哪个 CI job 跑（--reports 下的子目录名以它开头） */
+export function jobOf(testFile) {
+  const rules = [['mt5-sim/', 'mt5-sim'], ['mt-gateway/', 'gateway'], ['crm-app/', 'backend'], ['web/', 'web'], ['e2e/', 'e2e'], ['deploy/', 'e2e'], ['scripts/', 'basic']];
+  for (const [prefix, job] of rules) if (testFile.startsWith(prefix)) return job;
+  return null;
+}
+
+const decode = (x) => x.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&');
+
+/** 解析一份 JUnit XML：[{ name, status: passed | failed | skipped }]；name 带上 classname（Playwright、Vitest 把上级标题放在那里） */
+export function parseJUnit(xml) {
+  const out = [];
+  const re = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    const attr = (k) => {
+      const a = new RegExp(`\\b${k}="([^"]*)"`).exec(m[1]);
+      return a ? decode(a[1]) : '';
+    };
+    const body = m[2] || '';
+    const status = /<(failure|error)\b/.test(body) ? 'failed' : /<skipped\b/.test(body) ? 'skipped' : 'passed';
+    out.push({ name: `${attr('classname')} ${attr('name')}`.trim(), status });
+  }
+  return out;
+}
+
+/** 读测试报告目录：{ cases: [{ name, status, job }], jobsRan: Set, inferred: Set<用例名> } */
+export function readReports(dir) {
+  const cases = [];
+  const jobsRan = new Set();
+  const inferred = new Set();
+  const walk = (d, job) => {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) walk(p, job);
+      else if (f.endsWith('.xml')) for (const c of parseJUnit(readFileSync(p, 'utf8'))) cases.push({ ...c, job });
+      else if (/^inferred-hits.*\.txt$/.test(f)) for (const l of readFileSync(p, 'utf8').split('\n')) if (l.trim()) inferred.add(l.trim());
+    }
+  };
+  for (const sub of readdirSync(dir)) {
+    if (!statSync(join(dir, sub)).isDirectory()) continue;
+    const job = sub.replace(/^test-reports-/, '').replace(/^web-.*/, 'web');
+    jobsRan.add(job);
+    walk(join(dir, sub), job);
+  }
+  return { cases, jobsRan, inferred };
+}
+
 /**
  * 检查一份对照表。
  * opts.readFile(path) 返回文件内容或 null（测试可以替换）；opts.base = 基准表（origin/staging）；opts.pinned = false 时不查钉死的总数（测试用小表）。
+ * opts.runs = readReports() 的结果：给了就核对"真的跑过并通过"和运行时的推断标记；opts.staticOnly = true：只做静态检查（CI basic）。
  * 返回 { problems, report }
  */
 export function check(table, opts = {}) {
@@ -215,6 +268,31 @@ export function check(table, opts = {}) {
     paths.set(p.id, p);
     if (!TYPES.includes(p.type)) problems.push(`${p.id} 的类型不对：${p.type}`);
     if (!acs.has(p.ac)) problems.push(`${p.id} 指向的 AC 不存在：${p.ac}`);
+  }
+  // 按测试报告核对"真的跑过并通过"（测试复审 6258699044）
+  const carried = [];
+  if (opts.runs) {
+    const { cases, jobsRan, inferred } = opts.runs;
+    for (const a of acs.values()) {
+      if (!a._auto) continue;
+      const jobs = [...new Set((a.tests || []).map(jobOf))];
+      if (!jobs.some((j) => jobsRan.has(j))) {
+        carried.push(a.id); // 这些 job 这次按改动路径跳过：用例和对照表都没改，沿用 staging 上一次的结果
+        continue;
+      }
+      const idRe = new RegExp(`(^|[^\\w-])${esc(a.id)}(?![\\w-])`);
+      const mine = cases.filter((c) => idRe.test(c.name));
+      const passed = mine.filter((c) => c.status === 'passed');
+      const bad = mine.filter((c) => c.status !== 'passed');
+      if (!passed.length || bad.length) {
+        a._auto = false;
+        const why = !mine.length ? '测试报告里没有这个编号的用例' : bad.map((c) => `${c.status === 'skipped' ? '跳过' : '失败'}：${c.name}`).join('；');
+        problems.push(`${a.id} 的用例没有真的跑过并通过（${why}）`);
+        continue;
+      }
+      const hit = passed.filter((c) => inferred.has(c.name) || [...inferred].some((n) => c.name.endsWith(n) || n.endsWith(c.name)));
+      if (hit.length && !a.dependsOnInferred) problems.push(`${a.id} 的用例运行时调到了推断实现的接口（响应头 X-Mt5-Sim-Inferred）：${hit.map((c) => c.name).join('；')}，AC 要标 dependsOnInferred`);
+    }
   }
   const live = [...acs.values()].filter((a) => a.batch !== null);
   // 钉死的总数
@@ -262,6 +340,13 @@ export function check(table, opts = {}) {
     else if (a.dependsOnInferred) gate1Cond.push(id);
   }
   if (gate1Cond.length) report.push(`门禁①里依赖推断实现、只算有条件的：${gate1Cond.join('、')}`);
+  if (opts.runs) {
+    report.push(`按测试报告核对：${opts.runs.cases.length} 个用例结果（跑了的 job：${[...opts.runs.jobsRan].sort().join('、') || '无'}）` + (carried.length ? `；这次按改动路径没跑、沿用上一次的：${carried.join('、')}` : ''));
+  } else if (opts.staticOnly) {
+    if ([...delivered].some((b) => b >= 1)) report.push('只做了静态检查；已交付批次的用例"真的跑过并通过"由 coverage-run job 按测试报告再查');
+  } else if ([...delivered].some((b) => b >= 1)) {
+    problems.push('门禁①：已交付名单里有第 1 批及以后，必须给 --reports 按测试报告核对用例真的跑过并通过（只做静态检查要显式写 --static）');
+  }
   // 门禁②
   for (const b of table.readyForAcceptance || []) {
     if (!delivered.has(b)) problems.push(`门禁②：第 ${b} 批要交验收，但还没标已交付（readyForAcceptance 必须在 delivered 里）`);
@@ -309,8 +394,22 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     base = null; // 调用方已经确认 staging 上没有这张表
     console.log('staging 上还没有这张表，这次不查"只能往前走"');
   }
+  const si = args.indexOf('--static');
+  const staticOnly = si >= 0;
+  if (staticOnly) args.splice(si, 1);
+  const ri = args.indexOf('--reports');
+  let runs;
+  if (ri >= 0) {
+    const rd = args[ri + 1];
+    args.splice(ri, 2);
+    if (!rd || !existsSync(rd)) {
+      console.log(`测试报告目录 ${rd} 不存在`);
+      process.exit(1);
+    }
+    runs = readReports(rd);
+  }
   const file = args[0] || join(ROOT, '验收对照', '对照表.json');
-  const { problems, report } = check(JSON.parse(readFileSync(file, 'utf8')), { base });
+  const { problems, report } = check(JSON.parse(readFileSync(file, 'utf8')), { base, runs, staticOnly });
   for (const r of report) console.log(r);
   if (problems.length) {
     console.log(`\n验收对照表检查没有通过（${problems.length} 处）：`);

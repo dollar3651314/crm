@@ -1,0 +1,14 @@
+/* 外部门户外壳的样式：规则取自原型 v6（外部门户.html 的 .ptop / .brand / .lg / .pmain），颜色用 web/shell/tokens.css 的变量。 */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden;min-height:100vh}
+.ptop{display:flex;align-items:center;gap:12px;padding:10px 20px;background:var(--s1);border-bottom:1px solid var(--hair);position:sticky;top:0;z-index:20}
+.ptop .brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:15px;flex:1;min-width:0}
+.ptop .lg{min-width:28px;padding:0 6px;height:28px;border-radius:8px;background:var(--primary-bg);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;flex:none}
+.pmain{max-width:1240px;margin:0 auto;padding:16px 20px 40px;min-width:0}
+.pmain h1{font-family:var(--display);font-size:22px;margin:8px 0 0}
+@media (max-width:860px){
+  .ptop{padding:8px 16px}
+  .pmain{padding:12px 16px 40px}
+  .ptop .ant-btn{min-height:40px}
+}

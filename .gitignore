@@ -11,3 +11,7 @@ coverage/
 .vscode/
 .DS_Store
 *.tsbuildinfo
+# 测试报告（CI 上传成 artifact，本地不提交）
+reports/
+test-results/
+playwright-report/

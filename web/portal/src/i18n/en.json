@@ -1,0 +1,11 @@
+{
+  "shell": {
+    "language": "Language",
+    "switchTo": "中文",
+    "switchToLabel": "Switch to Chinese"
+  },
+  "placeholder": {
+    "title": "Portal pages are not built yet",
+    "desc": "Portal pages are built in batches per the development plan; batch 1 sets up the shell and the language switch."
+  }
+}
