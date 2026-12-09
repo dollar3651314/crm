@@ -16,7 +16,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 /** 测试管理员（开发计划 07 第 2 节，照 Trading）：只认令牌的 SHA-256；只能调允许列表里的接口；IP 白名单照样查。令牌是测试里现编的假值。 */
-@SpringBootTest(properties = "crm.e2e.admin-token-sha256=" + TestAdminTest.HASH)
+// 单独的服务器命令令牌文件：另一套 Spring 上下文，用同一个文件会把 Reset2faTest 的令牌覆盖掉
+@SpringBootTest(properties = {"crm.e2e.admin-token-sha256=" + TestAdminTest.HASH, "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-test-admin"})
 @ActiveProfiles("test")
 class TestAdminTest {
   static final String TOKEN = "test-only-admin-token-not-a-secret";

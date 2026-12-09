@@ -37,7 +37,8 @@ import org.springframework.test.context.ActiveProfiles;
  * 另外：真实 IP 丢了（网桥网关地址，这里用 198.51.100.99 扮演）、白名单为空、白名单有坏行时怎么处理。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"crm.net.trusted-proxies=127.0.0.2", "crm.net.unreliable-client-ips=198.51.100.99"})
+    // 单独的服务器命令令牌文件：这是另一套 Spring 上下文，用同一个文件会把别的测试类（Reset2faTest）的令牌覆盖掉
+    properties = {"crm.net.trusted-proxies=127.0.0.2", "crm.net.unreliable-client-ips=198.51.100.99", "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-client-ip-test"})
 @ActiveProfiles("test")
 @Import(TestClockConfig.class)
 class ClientIpTrustTest {
