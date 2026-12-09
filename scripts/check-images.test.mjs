@@ -26,3 +26,11 @@ test('同一版本两处 digest 不一样就拦', () => {
   const refs = [...imageRefs('a/Dockerfile', `FROM mysql:8.4.13@sha256:${D1}`), ...imageRefs('ci.yml', `    image: mysql:8.4.13@sha256:${D2}`)];
   assert.match(checkRefs(refs).join(), /digest 和 a\/Dockerfile:1 不一样/);
 });
+
+test('只放过自己镜像的变量写法；第三方镜像借变量躲检查的都拦（PR #6 运维安全 🟡5）', () => {
+  for (const r of ['MYSQL', 'CRM_DB'].map((v) => '${' + v + '_IMAGE:-mysql:8.4}').concat(['${' + 'CRM_WEB_IMAGE}', '$IMG'])) {
+    assert.match(checkRefs(imageRefs('compose.yml', `    image: ${r}`)).join(), /用变量指定镜像/, r);
+  }
+  assert.match(checkRefs(imageRefs('Dockerfile', 'ARG BASE=nginx\nFROM ${BASE}')).join(), /用变量指定镜像/);
+  assert.deepEqual(checkRefs(imageRefs('compose.yml', '    image: ${CRM_MT5_SIM_IMAGE:-crm-mt5-sim:local}')), []);
+});

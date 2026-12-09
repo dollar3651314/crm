@@ -8,6 +8,26 @@ export interface MenuItem {
   batch: number;
 }
 
+/** 菜单图标：意思对上原型 v6 的 ICON_OF（home、approvals、users、wallet、report、tree……），用 @ant-design/icons 里相近的（PR #6 产品 🟡3） */
+export const ICON_OF: Record<string, string> = {
+  home: 'HomeOutlined',
+  approvals: 'AuditOutlined',
+  customers: 'TeamOutlined',
+  funds: 'WalletOutlined',
+  report: 'FileTextOutlined',
+  ibtree: 'ApartmentOutlined',
+  plans: 'ProfileOutlined',
+  commission: 'DollarOutlined',
+  ibapps: 'SolutionOutlined',
+  mt5: 'DatabaseOutlined',
+  assign: 'UserSwitchOutlined',
+  follow: 'PhoneOutlined',
+  perf: 'LineChartOutlined',
+  risk: 'SafetyOutlined',
+  staff: 'IdcardOutlined',
+  settings: 'SettingOutlined',
+};
+
 export interface MenuGroup {
   key: string;
   items: MenuItem[];

@@ -5,7 +5,7 @@ import { Providers } from './Providers';
 import { App } from './App';
 import i18n from './i18n';
 import names from '../../names.json';
-import { MENU, MENU_ITEMS } from './config/menu';
+import { ICON_OF, MENU, MENU_ITEMS } from './config/menu';
 
 function renderAt(path: string) {
   return render(
@@ -30,6 +30,9 @@ test('外壳：名字用统一的"内部后台"，菜单分组和顺序照原型
   const links = within(nav).getAllByRole('link').map((a) => a.textContent);
   expect(links).toEqual(['首页待办', '审批中心', '客户', '资金管理', '日报', 'IB 列表', '返佣方案', '佣金与日结', 'IB 申请', 'MT5 基础信息', '分配销售', '销售跟进', '业绩', '风控限制', '员工与角色', '设置']);
   expect(links).toHaveLength(MENU_ITEMS.length);
+  // 每一项都有图标（PR #6 产品 🟡3）
+  for (const a of within(nav).getAllByRole('link')) expect(a.querySelector('.anticon')).not.toBeNull();
+  for (const m of MENU_ITEMS) expect(ICON_OF[m.key]).toBeTruthy();
 });
 
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
@@ -64,4 +67,27 @@ test('中英两份翻译的键一样多（漏翻会拦）', async () => {
     Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v as object, `${p}${k}.`) : [`${p}${k}`]));
   expect(keys(en).sort()).toEqual(keys(zh).sort());
   for (const m of MENU_ITEMS) expect(keys(zh)).toContain(`menu.${m.key}`);
+});
+
+test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏令 +3），取不到就不显示（Amos 2026-12-09 定）', async () => {
+  for (const [h, label] of [
+    [2, '服务器时间 GMT+2'],
+    [3, '服务器时间 GMT+3'],
+  ] as const) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'ok', serverOffsetHours: h }))));
+    const { unmount } = renderAt('/home');
+    const tag = await screen.findByTestId('server-tz');
+    expect(tag).toHaveTextContent(label);
+    expect(tag).toHaveClass('server-tz');
+    // 位置：在通知铃铛左边
+    const bell = screen.getByRole('link', { name: /通知中心/ });
+    expect(tag.compareDocumentPosition(bell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/ping', expect.anything());
+    unmount();
+  }
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+  renderAt('/home');
+  await act(async () => {});
+  expect(screen.queryByTestId('server-tz')).toBeNull();
+  vi.unstubAllGlobals();
 });

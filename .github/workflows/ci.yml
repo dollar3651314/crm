@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      full: ${{ steps.all.outputs.full }}
       sim: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       gateway: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       backend: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.build == 'true' }}
@@ -97,8 +98,7 @@ jobs:
         run: node scripts/check-images.mjs
       - name: 检查脚本自己的测试
         run: |
-          mkdir -p reports
-          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=reports/node-scripts.xml scripts/*.test.mjs
+          scripts/node-junit.sh reports scripts/*.test.mjs
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -106,7 +106,7 @@ jobs:
           name: test-reports-basic
           path: reports/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: 密钥扫描（仓库里不能出现密钥的值）
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2（v2.3.9）
         env:
@@ -162,7 +162,7 @@ jobs:
           name: test-reports-mt5-sim
           path: mt5-sim/target/surefire-reports/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # mt-gateway：Maven 一起构建 mt5-sim（测试里要用它的普通 jar），跑两边的测试
   gateway:
@@ -194,7 +194,7 @@ jobs:
           name: test-reports-gateway
           path: mt-gateway/target/surefire-reports/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # crm-app：MySQL 8.4 服务容器（一次性的空密码库，只在 CI 里），不连任何外部服务
   backend:
@@ -240,7 +240,7 @@ jobs:
           name: test-reports-backend
           path: crm-app/target/surefire-reports/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # 两个前端：lint、类型检查和构建、单元测试
   web:
@@ -277,7 +277,7 @@ jobs:
           name: test-reports-web-${{ matrix.app }}
           path: web/${{ matrix.app }}/test-results/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   # 端到端：打好 jar 和前端，Docker Compose 起整套（deploy/compose.yml + compose.build.yml 在本地构建镜像；数据库密码每次随机生成），Playwright 冒烟
   e2e:
@@ -305,8 +305,7 @@ jobs:
           node-version: 22
       - name: deploy/crm 最小版的测试
         run: |
-          mkdir -p e2e/reports
-          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=e2e/reports/node-deploy.xml deploy/crm.test.mjs
+          scripts/node-junit.sh e2e/reports deploy/crm.test.mjs
       - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
       - name: 打前端
@@ -332,6 +331,9 @@ jobs:
           npx playwright install --with-deps chromium
       - name: 冒烟
         working-directory: e2e
+        env:
+          # 读不到模拟器的推断标记计数就让用例失败（运行时推断核对不能静默失效）
+          CRM_E2E_INFERRED_REQUIRED: "1"
         run: npx playwright test
       - name: 上传测试报告
         if: always()
@@ -340,7 +342,7 @@ jobs:
           name: test-reports-e2e
           path: e2e/reports/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: 失败时打印容器日志
         if: failure()
         run: docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
@@ -365,8 +367,27 @@ jobs:
         with:
           pattern: test-reports-*
           path: reports
-      - name: 按测试报告核对
-        run: scripts/ci-coverage.sh --reports reports
+      - name: 按测试报告核对（该跑的 job 按 changes 的输出给；该跑却没有报告就失败，全部都跑时不许"沿用上一次"）
+        env:
+          FULL: ${{ needs.changes.outputs.full }}
+          SIM: ${{ needs.changes.outputs.sim }}
+          GATEWAY: ${{ needs.changes.outputs.gateway }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          WEB: ${{ needs.changes.outputs.web }}
+          E2E: ${{ needs.changes.outputs.e2e }}
+        run: |
+          mkdir -p reports
+          jobs=basic
+          [ "$SIM" = true ] && jobs="$jobs,mt5-sim"
+          [ "$GATEWAY" = true ] && jobs="$jobs,gateway"
+          [ "$BACKEND" = true ] && jobs="$jobs,backend"
+          [ "$WEB" = true ] && jobs="$jobs,web-portal,web-admin"
+          [ "$E2E" = true ] && jobs="$jobs,e2e"
+          if [ "$FULL" = true ]; then
+            scripts/ci-coverage.sh --reports reports --expect "$jobs" --full
+          else
+            scripts/ci-coverage.sh --reports reports --expect "$jobs"
+          fi
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:

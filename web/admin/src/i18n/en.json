@@ -19,6 +19,7 @@
     "settings": "Settings"
   },
   "shell": {
+    "serverTime": "Server time",
     "mainMenu": "Main menu",
     "openMenu": "Open menu",
     "notices": "Notifications ({{n}} unread)",

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Providers } from './Providers';
 import { App } from './App';
@@ -17,10 +17,12 @@ beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-test('外壳能渲染，标题用统一的名字', () => {
+test('外壳能渲染，客户看到的是经纪商品牌，不是内部叫法"外部门户"', () => {
   expect(names.portal).toBe('外部门户');
   renderApp();
-  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(names.portal);
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(names.portalBrand);
+  expect(screen.getByRole('banner')).toHaveTextContent(names.portalBrand);
+  expect(document.body).not.toHaveTextContent(names.portal);
   expect(screen.getByText('门户页面还没做')).toBeInTheDocument();
 });
 
@@ -40,4 +42,19 @@ test('中英两份翻译的键一样（漏翻会拦）', async () => {
   const keys = (o: object, p = ''): string[] =>
     Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v as object, `${p}${k}.`) : [`${p}${k}`]));
   expect(keys(en).sort()).toEqual(keys(zh).sort());
+});
+
+test('顶栏：EN 按钮左边的"服务器时间 GMT+2"，偏移取自后端；格式不对就不显示（Amos 2026-12-09 定）', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ serverOffsetHours: 2 }))));
+  const { unmount } = renderApp();
+  const tag = await screen.findByTestId('server-tz');
+  expect(tag).toHaveTextContent('服务器时间 GMT+2');
+  const btn = screen.getByRole('button', { name: '切换到英文' });
+  expect(tag.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  unmount();
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ serverOffsetHours: '2' }))));
+  renderApp();
+  await act(async () => {});
+  expect(screen.queryByTestId('server-tz')).toBeNull();
+  vi.unstubAllGlobals();
 });

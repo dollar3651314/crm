@@ -38,14 +38,16 @@
   <build>
     <plugins>
       <plugin>
-        <!-- 测试报告用 @DisplayName 当用例名（验收对照检查按报告核对"AC 用例真的跑过并通过"，第 1 批） -->
+        <!-- 测试报告：用例名用 @DisplayName，classname 留全限定类名（验收对照检查按报告核对"AC 用例真的跑过并通过"，要按类对回用例文件）；
+             不写 <properties>（公开仓库的报告里不带 runner 的系统属性） -->
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
+          <enablePropertiesElement>false</enablePropertiesElement>
           <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">
             <usePhrasedFileName>false</usePhrasedFileName>
             <usePhrasedTestSuiteClassName>true</usePhrasedTestSuiteClassName>
-            <usePhrasedTestCaseClassName>true</usePhrasedTestCaseClassName>
+            <usePhrasedTestCaseClassName>false</usePhrasedTestCaseClassName>
             <usePhrasedTestCaseMethodName>true</usePhrasedTestCaseMethodName>
           </statelessTestsetReporter>
         </configuration>

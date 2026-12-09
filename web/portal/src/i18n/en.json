@@ -1,5 +1,6 @@
 {
   "shell": {
+    "serverTime": "Server time",
     "language": "Language",
     "switchTo": "中文",
     "switchToLabel": "Switch to Chinese"

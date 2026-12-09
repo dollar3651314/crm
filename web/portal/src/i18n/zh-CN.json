@@ -1,5 +1,6 @@
 {
   "shell": {
+    "serverTime": "服务器时间",
     "language": "语言",
     "switchTo": "EN",
     "switchToLabel": "切换到英文"

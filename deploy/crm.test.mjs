@@ -10,13 +10,26 @@ import { fileURLToPath } from 'node:url';
 const CRM = join(dirname(fileURLToPath(import.meta.url)), 'crm');
 const tmp = (p) => mkdtempSync(join(tmpdir(), p));
 
-/** 假的 docker：把参数记到 calls 文件；`docker ps` 输出 ps 文件的内容 */
-function fakeDocker(psNames = '') {
+const MB = 1048576;
+/** compose 解析后的配置（`docker compose config --format json` 的样子）；over 覆盖某个服务的字段 */
+function resolved(over = {}) {
+  const svc = (mem, profile) => ({ mem_limit: mem * MB, memswap_limit: mem * MB, ...(profile ? { environment: { SPRING_PROFILES_ACTIVE: profile } } : {}) });
+  const s = { mysql: svc(256), 'mt5-sim': svc(176, 'test'), 'mt-gateway': svc(192, 'staging'), 'crm-app': svc(300, 'staging'), web: svc(16) };
+  for (const [k, v] of Object.entries(over)) s[k] = { ...s[k], ...v };
+  return JSON.stringify({ name: 'crm', services: s });
+}
+/** 假的 docker：把参数记到 calls 文件（compose config 单独记，不算"碰容器"）；`docker ps` 输出 ps 文件的内容，`compose … config` 输出 config（null = 命令失败） */
+function fakeDocker(psNames = '', config = resolved()) {
   const bin = tmp('crm-bin-');
   writeFileSync(join(bin, 'ps'), psNames);
-  writeFileSync(join(bin, 'docker'), `#!/bin/sh\necho "$*" >> "${bin}/calls"\n[ "$1" = ps ] && cat "${bin}/ps"\nexit 0\n`);
+  if (config !== null) writeFileSync(join(bin, 'config'), config);
+  writeFileSync(
+    join(bin, 'docker'),
+    `#!/bin/sh\ncase "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; cat "${bin}/config"; exit 0 ;; esac\necho "$*" >> "${bin}/calls"\n[ "$1" = ps ] && cat "${bin}/ps"\nexit 0\n`,
+  );
   chmodSync(join(bin, 'docker'), 0o755);
-  return { bin, calls: () => (existsSync(join(bin, 'calls')) ? readFileSync(join(bin, 'calls'), 'utf8') : '') };
+  const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
+  return { bin, calls: () => read('calls'), configCalls: () => read('configcalls') };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -87,7 +100,7 @@ test('安装目录按真实路径判断：别的项目目录、它们的上级�
 
 function homeWithEnv(values) {
   const home = tmp('crm-home-');
-  const all = { CRM_DB_PASSWORD: 'x', CRM_PROFILE: 'staging', CRM_MT5_SIM_IMAGE: 'i', CRM_GATEWAY_IMAGE: 'i', CRM_APP_IMAGE: 'i', CRM_WEB_IMAGE: 'i', ...values };
+  const all = { CRM_DB_PASSWORD: 'x', CRM_MT5_SIM_IMAGE: 'i', CRM_GATEWAY_IMAGE: 'i', CRM_APP_IMAGE: 'i', CRM_WEB_IMAGE: 'i', ...values };
   writeFileSync(join(home, '.env'), Object.entries(all).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
   writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
   return home;
@@ -136,17 +149,70 @@ test('update：正常时数据库只"没起才启动、从不重建"，只拉应
   for (const c of calls) assert.match(c, /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env /);
 });
 
-test('update：CRM_PROFILE 只许 staging、e2e、test 或不填（这份编排里有模拟器）', () => {
-  for (const p of ['prod', 'dev', 'Prod', 'staging,prod', 'default']) {
-    const d = fakeDocker();
-    const r = update(homeWithEnv({ CRM_PROFILE: p }), d);
-    assert.equal(r.status, 2, p);
-    assert.match(r.stdout + r.stderr, /CRM_PROFILE 只能是 staging、e2e、test/, p);
-    assert.equal(d.calls(), '', p);
+test('update：按 compose 解析后的配置核对 profile 白名单（这份编排里有模拟器）——不通过就不碰容器、退出码 2', () => {
+  const bad = [
+    [{ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: 'prod' } } }, /crm-app 的 profile 只能是 e2e、staging、test/],
+    [{ 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: 'staging,prod' } } }, /mt-gateway 的 profile/],
+    [{ 'crm-app': { environment: {} } }, /crm-app 的 profile.*None/],
+    [{ 'mt5-sim': { environment: { SPRING_PROFILES_ACTIVE: 'prod' } } }, /mt5-sim 的 profile 只能是 dev、test/],
+  ];
+  for (const [over, re] of bad) {
+    const d = fakeDocker('', resolved(over));
+    const r = update(homeWithEnv({}), d);
+    assert.equal(r.status, 2, JSON.stringify(over));
+    assert.match(r.stdout, re, JSON.stringify(over));
+    assert.match(r.stdout, /告警：拒绝/);
+    assert.equal(d.calls(), '', JSON.stringify(over));
   }
-  for (const p of ['staging', 'e2e', 'test', '']) {
-    const d = fakeDocker('crm-crm-app-1\n');
-    assert.equal(update(homeWithEnv({ CRM_PROFILE: p }), d).status, 0, p);
-    assert.match(d.calls(), /compose/, p);
+  for (const [app, sim] of [['staging', 'test'], ['e2e', 'dev'], ['test', 'test']]) {
+    const d = fakeDocker('crm-crm-app-1\n', resolved({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt5-sim': { environment: { SPRING_PROFILES_ACTIVE: sim } } }));
+    assert.equal(update(homeWithEnv({}), d).status, 0, app);
+    assert.match(d.calls(), /compose/, app);
+    assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env config --format json$/m);
   }
+});
+
+test('update：内存上限按解析后的值核对——每个服务 mem_limit = memswap_limit，合计 ≤ 950 MB', () => {
+  const bad = [
+    [{ web: { mem_limit: 26 * MB, memswap_limit: 26 * MB } }, /合计 950 MB/, true],
+    [{ web: { mem_limit: 27 * MB, memswap_limit: 27 * MB } }, /内存上限合计 951 MB，超过 950 MB/, false],
+    [{ mysql: { memswap_limit: 512 * MB } }, /mysql 的 memswap_limit 和 mem_limit 不一样/, false],
+    [{ web: { mem_limit: null } }, /web 没有 mem_limit/, false],
+    [{ web: { mem_limit: '16m', memswap_limit: '16m' } }, /合计 940 MB/, true],
+  ];
+  for (const [over, re, ok] of bad) {
+    const d = fakeDocker('crm-crm-app-1\n', resolved(over));
+    const r = update(homeWithEnv({}), d);
+    if (ok) {
+      assert.equal(r.status, 0, JSON.stringify(over) + r.stdout);
+      continue;
+    }
+    assert.equal(r.status, 2, JSON.stringify(over));
+    assert.match(r.stdout, re, JSON.stringify(over));
+    assert.equal(d.calls(), '');
+  }
+});
+
+test('update：读不到解析后的配置（compose config 失败或输出不是 JSON）→ 拒绝，不当作通过', () => {
+  for (const cfg of [null, '', 'not json', '{"services":']) {
+    const d = fakeDocker('', cfg);
+    const r = update(homeWithEnv({}), d);
+    assert.equal(r.status, 2, String(cfg));
+    assert.match(r.stdout, /拒绝：读不到 compose 解析后的配置/, String(cfg));
+    assert.equal(d.calls(), '');
+  }
+});
+
+test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 940 MB）', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    t.skip('这台机器没有 docker compose：由 CI 的 e2e job 跑');
+    return;
+  }
+  const home = homeWithEnv({});
+  const cfg = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(dirname(CRM), 'compose.yml'), '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8' });
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const d = fakeDocker('crm-crm-app-1\n', cfg.stdout);
+  const r = update(home, d);
+  assert.equal(r.status, 0, r.stdout);
 });

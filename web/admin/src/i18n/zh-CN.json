@@ -19,6 +19,7 @@
     "settings": "设置"
   },
   "shell": {
+    "serverTime": "服务器时间",
     "mainMenu": "主菜单",
     "openMenu": "打开菜单",
     "notices": "通知中心（{{n}} 条未读）",

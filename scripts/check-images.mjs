@@ -2,7 +2,8 @@
 // 第三方镜像钉版本 + digest 的检查（运维安全审查 🟡2，复审遗留 🟡 d）。不依赖任何库。CI basic 跑。
 // 扫 Dockerfile 的 FROM、deploy/*.yml 和 .github/workflows/*.yml 的 image:：
 //   每个第三方镜像都要写成 名字:版本@sha256:64 位；同一个 名字:版本 在各处的 digest 必须一样（改一处忘了别处会拦）。
-//   自己的镜像（${CRM_*_IMAGE:-...} 变量）不查。
+//   只放过自己镜像的写法 ${CRM_<名字>_IMAGE:-crm-<名字>:local}（PR #6 运维安全 🟡5）；别的带变量的引用（第三方镜像用变量带默认值、FROM 后面跟变量）一律报错，
+//   不然第三方镜像能借变量躲开检查。
 // 局限：digest 和版本标签对不对应，这里不查（要连镜像仓库）；CI e2e 按 digest 拉得到、整套能起来，算间接核对。
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
@@ -10,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PINNED = /^([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9._-]+)@sha256:([0-9a-f]{64})$/;
+/** 自己的镜像：变量名 CRM_…_IMAGE，默认值是本机构建的 crm-…:local */
+const OWN = /^\$\{CRM_[A-Z0-9_]+_IMAGE:-crm-[a-z0-9-]+:local\}$/;
 
 /** 从一个文件的文本里取出镜像引用：[{ ref, line }] */
 export function imageRefs(name, text) {
@@ -18,7 +21,7 @@ export function imageRefs(name, text) {
     const m = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/i.exec(l) || /^\s*image:\s*["']?([^"'\s#]+)/.exec(l);
     if (!m) return;
     const ref = m[1];
-    if (ref.includes('${') || ref === 'scratch') return;
+    if (OWN.test(ref) || ref === 'scratch') return;
     out.push({ ref, where: `${name}:${i + 1}` });
   });
   return out;
@@ -28,6 +31,10 @@ export function checkRefs(refs) {
   const problems = [];
   const seen = new Map();
   for (const { ref, where } of refs) {
+    if (ref.includes('$')) {
+      problems.push(`${where}：${ref} 用变量指定镜像（只许自己的 \${CRM_…_IMAGE:-crm-…:local}），第三方镜像要直接写 版本@sha256:digest`);
+      continue;
+    }
     const m = PINNED.exec(ref);
     if (!m) {
       problems.push(`${where}：${ref} 没有钉到 版本@sha256:digest`);

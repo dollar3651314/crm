@@ -12,8 +12,11 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 
 /**
  * 运行时记录"哪个用例碰到了推断实现的接口"（第 1 批，测试审查 🟡1）：每个用例前后各读一次模拟器的推断标记计数（同一 JVM），
- * 差值 > 0 就把用例名（@DisplayName）追加到 {@code target/surefire-reports/inferred-hits-gateway.txt}，CI 和测试报告一起交给验收对照检查。
- * 靠 junit-platform.properties 自动注册，所有网关测试都生效。测试按顺序跑（没开并行），差值不会算到别的用例头上。
+ * 差值 > 0 就把"类全名 TAB 用例显示名"（和 surefire 报告里的 classname、name 一致，验收对照检查按它精确对）追加到
+ * {@code target/surefire-reports/inferred-hits-gateway.txt}，CI 和测试报告一起交给验收对照检查。
+ * 靠 junit-platform.properties 自动注册，所有网关测试都生效。差值按用例前后算，所以不许并行：开了并行直接失败（测试审查 🟡5c）。
+ * 管不到的（写在项目地图）：{@code @BeforeAll}、静态初始化、Spring 上下文启动时调到的推断接口不算到任何用例头上；
+ * {@code @ParameterizedTest} 每次调用的显示名是 "[1] …"，丢了方法上的 AC 编号，所以 AC 用例不要用参数化。
  */
 public class InferredHitsExtension implements BeforeEachCallback, AfterEachCallback {
   static final Path OUT = Path.of("target", "surefire-reports", "inferred-hits-gateway.txt");
@@ -21,6 +24,9 @@ public class InferredHitsExtension implements BeforeEachCallback, AfterEachCallb
 
   @Override
   public void beforeEach(ExtensionContext ctx) {
+    if (ctx.getConfigurationParameter("junit.jupiter.execution.parallel.enabled").map(Boolean::parseBoolean).orElse(false)) {
+      throw new IllegalStateException("网关测试开了并行：推断标记按用例前后的差值记，并行会算错，先关掉 junit.jupiter.execution.parallel.enabled");
+    }
     ctx.getStore(NS).put("before", MarkerFilter.inferredHits());
   }
 
@@ -30,7 +36,8 @@ public class InferredHitsExtension implements BeforeEachCallback, AfterEachCallb
     if (MarkerFilter.inferredHits() > before) {
       Files.createDirectories(OUT.getParent());
       // 没写 @DisplayName 时 JUnit 的显示名带 "()"，测试报告里不带，去掉好对上
-      Files.writeString(OUT, ctx.getDisplayName().replaceFirst("\\(\\)$", "") + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+      String line = ctx.getRequiredTestClass().getName() + "\t" + ctx.getDisplayName().replaceFirst("\\(\\)$", "") + "\n";
+      Files.writeString(OUT, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
   }
 }

@@ -4,18 +4,24 @@ import { dirname } from 'node:path';
 
 // 所有 e2e 用例都从这里引 test / expect（不要直接引 @playwright/test）。
 // 自动做的事（第 1 批，测试审查 🟡1）：每个用例前后各读一次模拟器的推断标记计数（GET /sim/inferred-hits，只增不减），
-// 差值 > 0 就把用例标题追加到 reports/inferred-hits-e2e.txt，CI 连同 JUnit 报告交给验收对照检查核对 dependsOnInferred。
-// 模拟器地址默认本机 8095（compose.build.yml 只在本机和 CI 映射这个端口）；读不到（例如以后对着测试环境跑）就不记，不影响用例。
-// playwright.config.ts 固定 1 个 worker，差值不会算到别的用例头上。
+// 差值 > 0 就把"文件 TAB 标题路径"（和 JUnit 报告的 classname、name 一致，验收对照检查按它精确对）追加到 reports/inferred-hits-e2e.txt。
+// 模拟器地址默认本机 8095（compose.build.yml 只在本机和 CI 映射这个端口）。
+// CRM_E2E_INFERRED_REQUIRED=1（CI 设）：读不到计数就让用例失败，免得端口映射坏了、接口改名时核对静默失效（PR #6 测试 🟡3、运维安全 🟡6）；
+// 不设（以后对着测试环境跑）时读不到就不记。
+// 只能 1 个 worker：并行时差值会算到别的用例头上，命令行 --workers=4 覆盖了配置也拦（测试 🟡4）。
 const SIM = process.env.CRM_E2E_SIM_URL || 'http://127.0.0.1:8095';
+const REQUIRED = process.env.CRM_E2E_INFERRED_REQUIRED === '1';
 export const INFERRED_HITS_FILE = process.env.CRM_E2E_INFERRED_FILE || 'reports/inferred-hits-e2e.txt';
 
 async function hits(): Promise<number | null> {
   try {
     const res = await fetch(`${SIM}/sim/inferred-hits`, { signal: AbortSignal.timeout(2000) });
-    if (!res.ok) return null;
-    return Number((await res.json()).answer.count);
-  } catch {
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const n = Number((await res.json()).answer.count);
+    if (!Number.isFinite(n)) throw new Error('回应里没有 count');
+    return n;
+  } catch (e) {
+    if (REQUIRED) throw new Error(`读不到模拟器的推断标记计数（${SIM}/sim/inferred-hits）：${(e as Error).message}`);
     return null;
   }
 }
@@ -23,12 +29,13 @@ async function hits(): Promise<number | null> {
 export const test = base.extend<{ inferredHits: void }>({
   inferredHits: [
     async ({}, use, testInfo) => {
+      if (testInfo.config.workers !== 1) throw new Error(`e2e 只能 1 个 worker（现在 ${testInfo.config.workers}）：推断标记按用例前后的差值记`);
       const before = await hits();
       await use();
       const after = await hits();
       if (before !== null && after !== null && after > before) {
         mkdirSync(dirname(INFERRED_HITS_FILE), { recursive: true });
-        appendFileSync(INFERRED_HITS_FILE, `${testInfo.title}\n`);
+        appendFileSync(INFERRED_HITS_FILE, `${testInfo.titlePath[0]}\t${testInfo.titlePath.slice(1).join(' › ')}\n`);
       }
     },
     { auto: true },

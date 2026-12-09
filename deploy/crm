@@ -12,6 +12,9 @@
 #   - 不读、不挂载 /opt/trading、/opt/topup；安装目录按真实路径判断（../、软链接都认得出）
 #   - .env 里的外部密钥全部留空（测试环境外部都是替身）
 #   - 只在轮到 crm 时动：看到 Trading、TopUP 的容器在跑就不启动、记告警；启动前可用内存要 ≥ CRM_MIN_AVAILABLE_MB（默认 1000）
+#   - 起容器前按 compose 解析后的结果核对（PR #6 运维安全 🟡2、🟡3）：profile 白名单、每个容器 mem_limit = memswap_limit、合计 ≤ 950 MB
+#   - compose 项目名必须是 crm、容器名都是 crm- 开头：Trading 的 `trading on` 就是按这个认出 crm 的（Trading PR #98），不能改
+#   - 服务器上只用 compose.yml，从不叠 compose.build.yml（那一层把模拟器的 /sim/ 映射到本机 8095，只给开发机和 CI）
 # 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO 只给测试用（换成临时目录、假的内存信息）。
 set -euo pipefail
 
@@ -22,6 +25,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY=0
 APP_SERVICES=(mt5-sim mt-gateway crm-app web)
 IMAGE_VARS=(CRM_MT5_SIM_IMAGE CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
+MEM_TOTAL_MAX_MB=950
 
 say() { printf '%s\n' "$*"; }
 alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }
@@ -110,6 +114,43 @@ env_value() {
   printf '%s' "${line#*=}"
 }
 
+# 核对 compose 解析后的配置（标准输入是 `docker compose config --format json`）。通过打印 "OK 合计 N MB"，不通过打印原因；读不到一律不通过。
+#   profile 白名单：crm-app、mt-gateway 只许 staging、e2e、test；mt5-sim 只许 test、dev（这份编排里有模拟器，运维安全复审遗留 🟡 b）
+#   内存：每个服务都要有 mem_limit 且 = memswap_limit，合计 ≤ MEM_TOTAL_MAX_MB（DP-2 第 ⑦ 条、C75）
+check_resolved() {
+  command -v python3 >/dev/null 2>&1 || { echo "服务器上没有 python3，核对不了 compose 配置"; return 0; }
+  MAX="$MEM_TOTAL_MAX_MB" python3 -c '
+import json, os, re, sys
+try:
+    cfg = json.load(sys.stdin)
+except Exception:
+    print("读不到 compose 解析后的配置"); sys.exit(0)
+def size(v):
+    if v is None or v == "": return None
+    if isinstance(v, (int, float)): return int(v)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([bkmg]?)b?\s*", str(v).lower())
+    if not m: return None
+    return int(float(m.group(1)) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m.group(2)])
+svcs = cfg.get("services") or {}
+allow = {"crm-app": {"staging", "e2e", "test"}, "mt-gateway": {"staging", "e2e", "test"}, "mt5-sim": {"test", "dev"}}
+for name, ok in allow.items():
+    env = (svcs.get(name) or {}).get("environment") or {}
+    p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
+    if p not in ok:
+        print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
+total = 0
+for name, s in svcs.items():
+    mem, swap = size(s.get("mem_limit")), size(s.get("memswap_limit"))
+    if mem is None: print(f"{name} 没有 mem_limit"); sys.exit(0)
+    if swap != mem: print(f"{name} 的 memswap_limit 和 mem_limit 不一样（不许用交换分区）"); sys.exit(0)
+    total += mem
+mb = total // 1048576
+lim = int(os.environ["MAX"])
+if mb > lim: print(f"内存上限合计 {mb} MB，超过 {lim} MB"); sys.exit(0)
+print(f"OK 合计 {mb} MB")
+'
+}
+
 cmd_install() {
   [ "${1:-}" = "--dry-run" ] && DRY=1
   guard_paths
@@ -135,14 +176,18 @@ cmd_update() {
   local missing=() v
   for v in CRM_DB_PASSWORD "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
-  # profile 白名单（运维安全复审遗留 🟡 b）：这份编排里有模拟器，只许测试类 profile；不填 = compose 默认 staging
-  case "$(env_value CRM_PROFILE)" in
-    '' | staging | e2e | test) ;;
-    *) alert "拒绝：这份编排里有模拟器，CRM_PROFILE 只能是 staging、e2e、test（现在是\"$(env_value CRM_PROFILE)\"）"; return 2 ;;
+  local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
+  # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
+  local verdict
+  verdict="$("${dc[@]}" config --format json 2>/dev/null | check_resolved)" || true
+  case "$verdict" in
+    OK*) ;;
+    *) alert "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
   esac
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
-  # TODO（运维安全复审遗留 🟡 a）：Trading、TopUP 在测试机上的真实容器名由 Amos 那边另行安排，核实后再改这个匹配
+  # 运维安全复审遗留 🟡 a：Trading 的容器名是 trading- 前缀（Trading 已核实，Trading PR #98 按 crm- 前缀认 crm，对称）；
+  # TODO：TopUP 的 topup- 前缀只是文档线索，待核实后再定（这条遗留项保持打开）
   others="$(docker ps --format '{{.Names}}' | grep -E '^(trading|topup)[-_]' || true)"
   if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
   # crm 还没起来时，先看可用内存
@@ -151,7 +196,6 @@ cmd_update() {
     avail="$(awk '/^MemAvailable:/ {print int($2/1024)}' "$CRM_MEMINFO")"
     if [ "${avail:-0}" -lt "$min" ]; then alert "不启动：可用内存 ${avail} MB，低于门槛 ${min} MB"; return 0; fi
   fi
-  local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
   # 数据库：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
   "${dc[@]}" up -d --no-recreate mysql
   "${dc[@]}" pull "${APP_SERVICES[@]}"

@@ -8,7 +8,12 @@
 # 内存（开发计划 DP-2 第 ⑦ 条、C75）：整套合计 ≤ 950 MB（借用测试服可用约 1,050 MB 减 Docker 预留）。
 #   每个容器 mem_limit = memswap_limit（不用交换分区：JVM 被换出去会卡死 GC，宁可超限被杀重启）；
 #   JVM 各区（堆、元空间、代码缓存、直接内存、线程栈）显式写在 JAVA_TOOL_OPTIONS，按 2 核算；数都能在 .env 改（CRM_MEM_*、CRM_JVM_*）。
-#   分配：mysql 288 + crm-app 300 + mt-gateway 160 + mt5-sim 176 + web 16 = 940。开发机实测见项目地图第 4 节第 13 条。
+#   每个 JVM 都按"堆 + 元空间 + 代码缓存 + 直接内存 + 线程数 × 栈 + 约 30 MB 本机开销 ≤ mem_limit"定（PR #6 运维安全 🔴1）：
+#   JVM 先在自己的上限处报 OOM 并退出（ExitOnOutOfMemoryError），不等内核按 cgroup 杀；Tomcat 线程数也封顶（SERVER_TOMCAT_THREADS_MAX）。
+#     crm-app    128 + 80 + 32 + 8 + 40 × 0.5 + 30 = 298 ≤ 300
+#     mt-gateway  64 + 56 + 24 + 8 + 36 × 0.25 + 30 = 191 ≤ 192
+#     mt5-sim     56 + 56 + 16 + 4 + 36 × 0.25 + 30 = 171 ≤ 176（只做测试替身：只开 C1 编译器，代码缓存小）
+#   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + web 16 = 940。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
 #   mysql 自己的内存用启动参数压住（照 Trading deploy/kit 的实测参数）；mysqldump 跑在 mysql 容器里，也算进它的上限。
 name: crm
 services:
@@ -38,8 +43,8 @@ services:
       - --max-heap-table-size=16M
       - --skip-name-resolve
       - --host-cache-size=0
-    mem_limit: ${CRM_MEM_MYSQL:-288m}
-    memswap_limit: ${CRM_MEM_MYSQL:-288m}
+    mem_limit: ${CRM_MEM_MYSQL:-256m}
+    memswap_limit: ${CRM_MEM_MYSQL:-256m}
     volumes:
       - crm-mysql:/var/lib/mysql
     networks: [crm-net]
@@ -51,8 +56,9 @@ services:
   mt5-sim:
     image: ${CRM_MT5_SIM_IMAGE:-crm-mt5-sim:local}
     environment:
-      JAVA_TOOL_OPTIONS: ${CRM_JVM_SIM:--Xms32m -Xmx80m -XX:MaxMetaspaceSize=72m -XX:ReservedCodeCacheSize=24m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_SIM:--Xms32m -Xmx56m -XX:MaxMetaspaceSize=56m -XX:ReservedCodeCacheSize=16m -XX:TieredStopAtLevel=1 -XX:MaxDirectMemorySize=4m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       MT5_SIM_ADDRESS: 0.0.0.0
+      SERVER_TOMCAT_THREADS_MAX: "16"
       SPRING_PROFILES_ACTIVE: ${CRM_SIM_PROFILE:-test}
     mem_limit: ${CRM_MEM_SIM:-176m}
     memswap_limit: ${CRM_MEM_SIM:-176m}
@@ -60,24 +66,26 @@ services:
   mt-gateway:
     image: ${CRM_GATEWAY_IMAGE:-crm-mt-gateway:local}
     environment:
-      JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=72m -XX:ReservedCodeCacheSize=24m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=56m -XX:ReservedCodeCacheSize=24m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       # 这份编排只给开发、CI、测试环境用，显式写非生产 profile；镜像里不带 profile 时按生产检查（ProductionGuard）
       SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
       GATEWAY_ADDRESS: 0.0.0.0
+      SERVER_TOMCAT_THREADS_MAX: "16"
       MT5_URL: http://mt5-sim:8095
     depends_on: [mt5-sim]
-    mem_limit: ${CRM_MEM_GATEWAY:-160m}
-    memswap_limit: ${CRM_MEM_GATEWAY:-160m}
+    mem_limit: ${CRM_MEM_GATEWAY:-192m}
+    memswap_limit: ${CRM_MEM_GATEWAY:-192m}
     networks: [crm-net]
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
     environment:
-      JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx144m -XX:MaxMetaspaceSize=104m -XX:ReservedCodeCacheSize=40m -XX:MaxDirectMemorySize=16m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=80m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
       CRM_DB_URL: jdbc:mysql://mysql:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
       CRM_DB_USER: crm
       CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
       CRM_GATEWAY_URL: http://mt-gateway:8090
+      SERVER_TOMCAT_THREADS_MAX: "20"
     depends_on:
       mysql:
         condition: service_healthy
