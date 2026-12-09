@@ -9,13 +9,18 @@ import org.springframework.mock.env.MockEnvironment;
 /** 生产防误用（技术方案 1.3、12.4）：默认按生产检查；生产下开假支付、假邮件、指向模拟器、带测试管理员令牌 → 拒绝启动。 */
 class ProductionGuardTest {
 
+  /** 测试里的假密钥写明文再转 Base64（仓库里不放像密钥的串；第二个就是 application.yml 里非生产用的那个假值） */
+  static String b64(String plain) {
+    return java.util.Base64.getEncoder().encodeToString(plain.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+  }
+
   static MockEnvironment real(String... profiles) {
     MockEnvironment env = new MockEnvironment();
     env.setActiveProfiles(profiles);
     env.setProperty("crm.payment.mode", "topup");
     env.setProperty("crm.mail.mode", "smtp");
     env.setProperty("crm.gateway.url", "http://mt-gateway:8090");
-    env.setProperty("crm.admin.totp-key", "cmVhbC1rZXktdmFsdWUtZm9yLXVuaXQtdGVzdHMhISE=");
+    env.setProperty("crm.admin.totp-key", b64("real-key-value-for-unit-tests!!!"));
     return env;
   }
 
@@ -32,7 +37,7 @@ class ProductionGuardTest {
     env.setProperty("crm.mail.mode", "fake");
     env.setProperty("crm.gateway.url", "http://mt5-sim:8095");
     env.setProperty("crm.e2e.admin-token-sha256", "abc");
-    env.setProperty("crm.admin.totp-key", "Y3JtLXRlc3Qtb25seS10b3RwLWtleS0zMmJ5dGVzISE=");
+    env.setProperty("crm.admin.totp-key", b64("crm-test-only-totp-key-32bytes!!"));
     env.setProperty("crm.admin.cookie-secure", "false");
     env.setProperty("spring.mail.host", "mt5-sim");
     assertThat(ProductionGuard.problems(env)).satisfiesExactly(
