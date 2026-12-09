@@ -26,7 +26,7 @@
 //   ⑥ 只能往前走（和 --base 比）：delivered、readyForAcceptance 不能少；已交付批次里的 AC 不能换批。
 // 退出码：有问题 1，没有 0。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, dirname, resolve, relative } from 'node:path';
+import { join, dirname, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,6 +44,14 @@ export const PINNED = {
 };
 
 /** mt5-sim 里"推断实现"的命令（和 mt5-sim MarkerFilter.INFERRED 一致，测试会对一遍；group/get 带 group 参数时也是推断，静态扫不出参数，整条算）。 */
+/** e2e 自动夹具的名字（e2e/support/fixtures.ts）：用例文件里出现就算绕过 */
+export const INFERRED_FIXTURE = /\binferredHits\b/;
+/** 目录下所有文件（递归；目录不存在给空） */
+function listFiles(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? listFiles(join(dir, e.name)) : [join(dir, e.name)]));
+}
+
 export const INFERRED_COMMANDS = [
   'group/total', 'group/next', 'symbol/total', 'symbol/next', 'symbol/get_group',
   'user/logins', 'user/get_batch', 'user/account/get_batch', 'deal/get_batch', 'group/get',
@@ -343,12 +351,20 @@ export function check(table, opts = {}) {
       if (text === null) problems.push(`${a.id} 指向的用例文件不存在：${t}`);
       else if (!inTestName(text, a.id)) problems.push(`${a.id} 指向的用例文件里没有以这个编号命名的用例：${t}`);
       else if (jobOf(t) === 'e2e' && /\bexpectedStatus\b/.test(text)) problems.push(`${a.id} 的用例文件 ${t} 改了 expectedStatus（等于声明"期望失败"），不算覆盖`);
+      else if (jobOf(t) === 'e2e' && INFERRED_FIXTURE.test(text)) problems.push(`${a.id} 的用例文件 ${t} 出现 inferredHits（可能覆盖了自动夹具），不算覆盖`);
       else {
         a._auto = true;
         const used = INFERRED_COMMANDS.filter((c) => text.includes(c));
         if (used.length && !a.dependsOnInferred) problems.push(`${a.id} 的用例文件 ${t} 用到推断实现的命令（${used.join('、')}），AC 要标 dependsOnInferred`);
       }
     }
+  }
+  // e2e 用例里一律不许出现 inferredHits（PR #6 测试 🟡②）：用 test.extend 覆盖同名自动夹具，就绕过了 expected-status 和推断计数的记录。
+  // 不管有没有被对照表引用，e2e/tests 下每个文件都查
+  const listE2e = opts.listE2e || (() => listFiles(join(ROOT, 'e2e/tests')).map((p) => relative(ROOT, p).split(sep).join('/')));
+  for (const f of listE2e()) {
+    const text = readFile(f);
+    if (text !== null && INFERRED_FIXTURE.test(text)) problems.push(`${f} 里出现 inferredHits：e2e 用例不能覆盖或引用这个自动夹具（会绕过 expected-status 和推断计数，PR #6 测试 🟡）`);
   }
   const paths = new Map();
   for (const p of table.paths || []) {

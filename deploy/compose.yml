@@ -13,9 +13,12 @@
 #     crm-app    128 + 80 + 32 + 8 + 40 × 0.5 + 30 = 298 ≤ 300
 #     mt-gateway  64 + 52 + 28 + 8 + 36 × 0.25 + 30 = 191 ≤ 192（代码缓存实测 20 MB，满了只会停 JIT、悄悄变慢，所以从元空间挪 4 MB 给它；元空间实测 38）
 #     mt5-sim     56 + 56 + 16 + 4 + 36 × 0.25 + 30 = 171 ≤ 176（只做测试替身：只开 C1 编译器，代码缓存小）
-#   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + web 16 = 940。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
+#   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + redis 10 + web 16 = 950（第 1 批加 Redis）。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
 #   .env 里改了 CRM_JVM_*（整串替换默认值）或 CRM_MEM_* 就要按 scripts/measure-memory.sh 的说明重测，`crm update` 每次会提醒。
 #   mysql 自己的内存用启动参数压住（照 Trading deploy/kit 的实测参数）；mysqldump 跑在 mysql 容器里，也算进它的上限。
+#   redis 只放登录限次计数、验证码限次、后台会话最后活动时刻（都带过期时间，丢了有兜底），不落盘；数据上限 4 MB，满了先清快过期的。
+# 健康检查（PR #6 测试 🟡）：crm-app、mt-gateway 用镜像里现成的 bash 的 /dev/tcp 发一个 HTTP 请求看是不是 200，不装 curl、不另起 JVM；
+#   一次检查是一个很小的 bash 进程（约 2 MB、几毫秒），算在各自容器的上限里，不另占预算。web 等 crm-app 健康了再起；`crm update` 换镜像后等健康。
 name: crm
 services:
   mysql:
@@ -44,6 +47,9 @@ services:
       - --max-heap-table-size=16M
       - --skip-name-resolve
       - --host-cache-size=0
+      # audit_log 只增的触发器（V2）由普通账号 crm 建：开着二进制日志时 MySQL 要 SUPER 才许建，这个开关让有 TRIGGER 权限的账号也能建
+      # （生产编排第 8 批照抄；crm 账号只有 crm 库的权限，触发器内容由迁移检查白名单卡死）
+      - --log-bin-trust-function-creators=1
     mem_limit: ${CRM_MEM_MYSQL:-256m}
     memswap_limit: ${CRM_MEM_MYSQL:-256m}
     volumes:
@@ -61,6 +67,8 @@ services:
       MT5_SIM_ADDRESS: 0.0.0.0
       SERVER_TOMCAT_THREADS_MAX: "16"
       SPRING_PROFILES_ACTIVE: ${CRM_SIM_PROFILE:-test}
+      # 测试环境的假邮箱（SMTP 模拟，只收不发）：crm-app 的信都发到这里，GET /sim/mails 看（第 1 批）
+      MT5_SIM_SMTP_PORT: "2525"
     mem_limit: ${CRM_MEM_SIM:-176m}
     memswap_limit: ${CRM_MEM_SIM:-176m}
     networks: [crm-net]
@@ -77,6 +85,24 @@ services:
     mem_limit: ${CRM_MEM_GATEWAY:-192m}
     memswap_limit: ${CRM_MEM_GATEWAY:-192m}
     networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && read -r s <&3 && [[ $$s == *' 200'* ]]"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+  redis:
+    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    # 不落盘（--save "" --appendonly no）、只在内网、不设密码（只有 crm-net 里的容器连得到；生产编排第 8 批另定）
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "4mb", "--maxmemory-policy", "volatile-ttl", "--io-threads", "1", "--databases", "1"]
+    mem_limit: ${CRM_MEM_REDIS:-10m}
+    memswap_limit: ${CRM_MEM_REDIS:-10m}
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
     environment:
@@ -87,11 +113,29 @@ services:
       CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
       CRM_GATEWAY_URL: http://mt-gateway:8090
       SERVER_TOMCAT_THREADS_MAX: "20"
+      CRM_REDIS_HOST: redis
+      # 邮件发到 mt5-sim 里的假邮箱（明文 SMTP、不登录）；生产不许指向 mt5-sim（ProductionGuard）
+      CRM_SMTP_HOST: mt5-sim
+      CRM_SMTP_PORT: "2525"
+      CRM_SMTP_AUTH: "false"
+      CRM_SMTP_SSL: "false"
+      # 安全类提醒收件人：只从环境变量读（技术方案 11.1）；测试环境的信都进假邮箱，没填时给一个假地址
+      SECURITY_ALERT_EMAILS: ${SECURITY_ALERT_EMAILS:-security-alert@crm.example.test}
+      # 测试管理员令牌的 SHA-256（开发计划 07）：不填 = 关；值由 Amos 生成后填进 .env，只存哈希
+      CRM_TEST_ADMIN_TOKEN_SHA256: ${CRM_TEST_ADMIN_TOKEN_SHA256:-}
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       mt-gateway:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/ping HTTP/1.0\\r\\n\\r\\n' >&3 && read -r s <&3 && [[ $$s == *' 200'* ]]"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
     mem_limit: ${CRM_MEM_APP:-300m}
     memswap_limit: ${CRM_MEM_APP:-300m}
     networks: [crm-net]
@@ -99,7 +143,9 @@ services:
     image: ${CRM_WEB_IMAGE:-crm-web:local}
     ports:
       - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
-    depends_on: [crm-app]
+    depends_on:
+      crm-app:
+        condition: service_healthy
     mem_limit: ${CRM_MEM_WEB:-16m}
     memswap_limit: ${CRM_MEM_WEB:-16m}
     networks: [crm-net]

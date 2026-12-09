@@ -29,8 +29,10 @@ public class SimControlController {
   private final Faults faults;
   private final ServerClock clock;
   private final Session session;
+  private final SmtpMock smtp;
 
-  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock, Session session) {
+  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock, Session session, SmtpMock smtp) {
+    this.smtp = smtp;
     this.sim = sim;
     this.events = events;
     this.faults = faults;
@@ -222,13 +224,30 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 清空全部数据、异常、推送登记、会话状态，时钟回到系统时间。 */
+  /** 假邮箱收到的信（见 SmtpMock）：{port, mails:[{id, from, to, subject, text}]}；to = 只看发给这个地址的。原文不返回。 */
+  @GetMapping("/mails")
+  public Map<String, Object> mails(@RequestParam(required = false) String to) {
+    var list = smtp.list(to).stream()
+        .map(m -> Map.<String, Object>of("id", m.id(), "from", m.from(), "to", m.to(), "subject", m.subject(), "text", m.text()))
+        .toList();
+    return WebApiController.ok(Map.of("port", smtp.port(), "mails", list));
+  }
+
+  /** 清空假邮箱。 */
+  @DeleteMapping("/mails")
+  public Map<String, Object> clearMails() {
+    smtp.clear();
+    return WebApiController.ok(null);
+  }
+
+  /** 清空全部数据、异常、推送登记、会话状态、假邮箱，时钟回到系统时间。 */
   @PostMapping("/reset")
   public Map<String, Object> reset() {
     sim.reset();
     events.reset();
     faults.clear();
     session.reset();
+    smtp.clear();
     clock.useSystem();
     return WebApiController.ok(null);
   }

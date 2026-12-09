@@ -213,6 +213,14 @@ jobs:
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1"
           --health-interval 5s --health-timeout 5s --health-retries 30
+      # 第 1 批起：登录限次、验证码限次、后台会话最后活动时刻（和 deploy/compose.yml 同一个镜像）
+      redis:
+        image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
@@ -311,12 +319,16 @@ jobs:
       - name: 打前端
         run: |
           for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
-      - name: 起整套（数据库密码这次随机生成，不进仓库、不进日志）
+      - name: 起整套（数据库密码、测试管理员令牌这次随机生成，不进仓库、不进日志；服务器只拿令牌的 SHA-256）
         run: |
           pw=$(openssl rand -hex 16)
           echo "::add-mask::$pw"
           echo "CRM_DB_PASSWORD=$pw" >> "$GITHUB_ENV"
-          CRM_DB_PASSWORD=$pw docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
+          tok=$(openssl rand -hex 24)
+          echo "::add-mask::$tok"
+          echo "CRM_E2E_TEST_ADMIN_TOKEN=$tok" >> "$GITHUB_ENV"
+          sha=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
+          CRM_DB_PASSWORD=$pw CRM_TEST_ADMIN_TOKEN_SHA256=$sha docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
       - name: 等 crm-app 起来（迁移跑完才会回 200）
         run: |
           for i in $(seq 1 90); do

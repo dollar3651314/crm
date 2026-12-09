@@ -1,6 +1,8 @@
 # crm-app 配置。这里没有任何密钥：数据库密码等由环境变量传入（生产由 crm setup 写进服务器上的 .env，Amos 填）。
 server:
   port: ${CRM_PORT:8080}
+  # 客户端 IP（技术方案 8.1）：Nginx 用 X-Forwarded-For $remote_addr 覆盖，Tomcat 只采信内网代理（默认的内网网段）传来的这个头
+  forward-headers-strategy: native
 spring:
   application:
     name: crm-app
@@ -10,11 +12,34 @@ spring:
     password: ${CRM_DB_PASSWORD:}
   flyway:
     locations: classpath:db/migration
+  # Redis 7（第 1 批起）：登录、验证码限次，后台会话的最后活动时刻。密码由 crm install 生成
+  data:
+    redis:
+      host: ${CRM_REDIS_HOST:127.0.0.1}
+      port: ${CRM_REDIS_PORT:6379}
+      password: ${CRM_REDIS_PASSWORD:}
+      timeout: 2s
+  # 邮件（技术方案 9.1）：变量名 CRM_SMTP_*、CRM_MAIL_FROM，值由 Amos 在服务器上填（底线 1）
+  mail:
+    host: ${CRM_SMTP_HOST:}
+    port: ${CRM_SMTP_PORT:465}
+    username: ${CRM_SMTP_USERNAME:}
+    password: ${CRM_SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${CRM_SMTP_AUTH:true}
+      mail.smtp.ssl.enable: ${CRM_SMTP_SSL:true}
+      mail.smtp.connectiontimeout: 10000
+      mail.smtp.timeout: 10000
+      mail.smtp.writetimeout: 10000
 management:
   endpoints:
     web:
       exposure:
         include: health
+  health:
+    # 邮件服务连不上不算 crm 不健康（发送失败有重试和失败记录，9.5）
+    mail:
+      enabled: false
 crm:
   # 支付：topup（真实 TopUP）或 fake（假 TopUP，只在开发、CI、测试环境）。默认是真的：忘了设 profile 也不会用到假的（ProductionGuard 默认按生产检查）
   payment:
@@ -22,9 +47,21 @@ crm:
   # 邮件：smtp 或 fake（SMTP 模拟）
   mail:
     mode: ${CRM_MAIL_MODE:smtp}
+    # 发件地址（值由 Amos 填；测试环境给个假地址）
+    from: ${CRM_MAIL_FROM:}
   # mt-gateway 的地址（只在 Docker 内网）
   gateway:
     url: ${CRM_GATEWAY_URL:http://127.0.0.1:8090}
+  # 安全类提醒的收件人（E-46、E-49）：只从环境变量读，后台改不了（技术方案 11.1、G-4）。逗号分隔
+  security-alert-emails: ${SECURITY_ALERT_EMAILS:}
+  admin:
+    # 加密员工 2FA 密钥（AES-256，32 字节 Base64）：生产由 Amos 在 crm setup 里填，没填拒绝启动
+    totp-key: ${CRM_TOTP_KEY:}
+    # 会话 Cookie 带 Secure（只走 HTTPS）。生产必须是 true（ProductionGuard）
+    cookie-secure: ${CRM_COOKIE_SECURE:true}
+  e2e:
+    # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
+    admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}
 ---
 # 开发、CI、测试环境（显式带这几个 profile 之一才算非生产）：外部服务默认用替身
 spring:
@@ -36,3 +73,9 @@ crm:
     mode: ${CRM_PAYMENT_MODE:fake}
   mail:
     mode: ${CRM_MAIL_MODE:fake}
+    from: ${CRM_MAIL_FROM:noreply@crm.example.test}
+  admin:
+    # 仓库里的固定假密钥，仅测试（"crm-test-only-totp-key-32bytes!!"）；生产配置用到它就拒绝启动
+    totp-key: ${CRM_TOTP_KEY:Y3JtLXRlc3Qtb25seS10b3RwLWtleS0zMmJ5dGVzISE=}
+    # 测试环境目前是 HTTP（HTTPS 第 8 批），Cookie 不带 Secure
+    cookie-secure: ${CRM_COOKIE_SECURE:false}

@@ -4,5 +4,22 @@ spring:
     url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm_test?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
     username: ${CRM_DB_USER:root}
     password: ${CRM_DB_PASSWORD:}
+  data:
+    redis:
+      host: ${CRM_REDIS_HOST:127.0.0.1}
+  # 测试里的邮件发到 FakeSmtp（测试代码里的 SMTP 模拟，端口由用例填）：不认证、不加密
+  mail:
+    host: 127.0.0.1
+    port: 1
+    properties:
+      mail.smtp.auth: false
+      mail.smtp.ssl.enable: false
+crm:
+  mail:
+    # 发送任务不自己跑（每个用例手动 flush，结果确定）
+    poll-ms: 3600000
+  security-alert-emails: alert1@example.test, alert2@example.test
+  ops:
+    token-file: ${java.io.tmpdir}/crm-ops-token-test
 server:
   port: 0

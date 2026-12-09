@@ -57,6 +57,19 @@ test('审查列出的绕过写法都拦', () => {
   bad('CREATE TABLE a (id INT); /* 没闭合', /没有闭合/);
 });
 
+test('触发器：只许给 audit_log 加"拦改删"（BEFORE UPDATE / DELETE，体里只有 SIGNAL），别的写法都拦（技术方案 8.6）', () => {
+  ok("CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log FOR EACH ROW\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_log is append-only';");
+  ok("CREATE TRIGGER t2 BEFORE DELETE ON `crm`.`audit_log` FOR EACH ROW SIGNAL SQLSTATE '45000';");
+  bad("CREATE TRIGGER t BEFORE UPDATE ON a FOR EACH ROW SIGNAL SQLSTATE '45000';", /audit_log/);
+  bad("CREATE TRIGGER t AFTER DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000';", /audit_log/);
+  bad("CREATE TRIGGER t BEFORE INSERT ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000';", /audit_log/);
+  bad('CREATE TRIGGER t BEFORE DELETE ON audit_log FOR EACH ROW DELETE FROM b;', /audit_log/);
+  bad("CREATE TRIGGER t BEFORE DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '01000';", /audit_log/);
+  bad("CREATE TRIGGER t BEFORE DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x', MYSQL_ERRNO = 1;", /audit_log/);
+  bad('DROP TRIGGER audit_log_no_update;', /DROP/);
+  bad('DROP TRIGGER IF EXISTS crm.audit_log_no_delete;');
+});
+
 test('外键级联拦：CASCADE、SET NULL、SET DEFAULT', () => {
   bad('ALTER TABLE a ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES b (id) ON DELETE CASCADE;', /ON DELETE CASCADE/);
   bad('CREATE TABLE a (id INT, b INT, FOREIGN KEY (b) REFERENCES t (id) ON UPDATE CASCADE);', /ON UPDATE CASCADE/);

@@ -17,15 +17,19 @@ import org.springframework.stereotype.Component;
  *   <li>支付模式不是 {@code topup}、邮件模式不是 {@code smtp}（白名单：只认真的那一种，写错、写成 fake / mock / 空都拦）；</li>
  *   <li>mt-gateway 地址指向模拟器（主机名含 {@code mt5-sim}）——crm-app 不直接连 MT5，真正的 MT5 地址只在 mt-gateway，那边另有一道检查；</li>
  *   <li>配置了测试管理员令牌（{@code crm.e2e.admin-token-sha256}，只给测试环境的 staging-e2e 用）；</li>
- *   <li>{@code prod} 和非生产 profile 同时带。</li>
+ *   <li>{@code prod} 和非生产 profile 同时带；</li>
+ *   <li>员工 2FA 的加密密钥（{@code CRM_TOTP_KEY}）没填，或者用的是仓库里的固定假值（第 1 批 B，开发计划 07 第 1 节）；</li>
+ *   <li>后台会话 Cookie 不带 Secure；邮件服务器指向 mt5-sim 里的 SMTP 模拟。</li>
  * </ul>
- * 仓库里的固定假密钥（证件密钥、HMAC）第 2 批才有，到时在这里加"认出假值就拒绝"。
+ * 仓库里的固定假密钥（证件密钥、HMAC）第 2 批才有，到时加进 {@link #KNOWN_TEST_KEYS}。
  */
 @Component
 public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAware {
   public static final String NON_PROD = "dev | test | e2e | staging";
   static final Set<String> REAL_PAYMENT = Set.of("topup");
   static final Set<String> REAL_MAIL = Set.of("smtp");
+  /** 仓库里公开的固定假密钥（等于公开），生产用到就拒绝 */
+  static final Set<String> KNOWN_TEST_KEYS = Set.of("Y3JtLXRlc3Qtb25seS10b3RwLWtleS0zMmJ5dGVzISE=");
   private Environment env;
 
   @Override
@@ -53,6 +57,11 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
     if (!REAL_MAIL.contains(mail)) out.add("生产的邮件模式必须是 smtp，现在是\"" + mail + "\"（假邮件 fake 只许在测试环境）");
     if (env.getProperty("crm.gateway.url", "").toLowerCase().contains("mt5-sim")) out.add("生产的 mt-gateway 地址指向了 MT5 模拟器");
     if (!env.getProperty("crm.e2e.admin-token-sha256", "").isBlank()) out.add("生产配置了测试管理员令牌（crm.e2e.admin-token-sha256）");
+    String totp = env.getProperty("crm.admin.totp-key", "").strip();
+    if (totp.isEmpty()) out.add("缺变量 CRM_TOTP_KEY（员工 2FA 密钥的加密密钥）");
+    else if (KNOWN_TEST_KEYS.contains(totp)) out.add("CRM_TOTP_KEY 用的是仓库里的测试假密钥");
+    if (!"true".equalsIgnoreCase(env.getProperty("crm.admin.cookie-secure", "true").strip())) out.add("生产的后台会话 Cookie 必须带 Secure（crm.admin.cookie-secure=true）");
+    if (env.getProperty("spring.mail.host", "").toLowerCase().contains("mt5-sim")) out.add("生产的邮件服务器指向了 mt5-sim 里的 SMTP 模拟");
     return out;
   }
 

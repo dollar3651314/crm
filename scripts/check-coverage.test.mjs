@@ -17,7 +17,7 @@ const files = {
   'e2e/tests/inf.spec.ts': `test('AC-01-02 用到推断', async () => { await api('/api/${INFERRED_CMD}'); });`,
 };
 const readFile = (p) => (p in files ? files[p] : null);
-const opts = (extra = {}) => ({ readFile, pinned: false, base: null, staticOnly: true, ...extra });
+const opts = (extra = {}) => ({ readFile, pinned: false, base: null, staticOnly: true, listE2e: () => Object.keys(files).filter((f) => f.startsWith('e2e/tests/')), ...extra });
 const base = () => ({
   delivered: [],
   readyForAcceptance: [],
@@ -381,4 +381,24 @@ test('e2e 用例都从 support/fixtures 引 test（不然不记推断标记）',
     assert.doesNotMatch(text, /from ['"]@playwright\/test['"]/, f);
     assert.match(text, /from ['"]\.\.\/support\/fixtures['"]/, f);
   }
+});
+
+test('e2e 用例里出现 inferredHits 一律报错（PR #6 测试 🟡②：test.extend 覆盖自动夹具会绕过 expected-status 和推断计数），没被对照表引用的文件也查', () => {
+  const t = base();
+  files['e2e/tests/ov.spec.ts'] = "import { test as b } from '../support/fixtures';\nconst test = b.extend({ inferredHits: [async ({}, use) => use(), { auto: true }] });\ntest('AC-01-01 主路径', async () => {});";
+  t.acs[0].tests = ['e2e/tests/ov.spec.ts'];
+  const p = check(t, opts()).problems.join('\n');
+  assert.match(p, /AC-01-01 的用例文件 e2e\/tests\/ov.spec.ts 出现 inferredHits/);
+  assert.match(p, /e2e\/tests\/ov.spec.ts 里出现 inferredHits/);
+  delete files['e2e/tests/ov.spec.ts'];
+  files['e2e/tests/sub/x.spec.ts'] = "test('不在对照表里', async ({ inferredHits }) => {});";
+  assert.match(check(base(), opts()).problems.join('\n'), /e2e\/tests\/sub\/x.spec.ts 里出现 inferredHits/);
+  delete files['e2e/tests/sub/x.spec.ts'];
+  files['e2e/tests/ok.spec.ts'] = "test('AC-01-01 主路径', async () => {});";
+  assert.doesNotMatch(check(base(), opts()).problems.join('\n'), /inferredHits/);
+  delete files['e2e/tests/ok.spec.ts'];
+});
+
+test('默认按真实目录列 e2e/tests：仓库里现有的 e2e 用例都没有 inferredHits', () => {
+  assert.doesNotMatch(check({ acs: [], paths: [] }, { pinned: false, staticOnly: true }).problems.join('\n'), /inferredHits/);
 });

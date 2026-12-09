@@ -1,6 +1,12 @@
 import { expect, test, type Page, type Request } from '../support/fixtures';
 import { readFileSync } from 'node:fs';
 
+// 后台页面从第 1 批 B 起要登录：冒烟用测试管理员（开发计划 07；请求头 X-Crm-Test-Admin，只在测试环境认，服务器只存令牌的 SHA-256）。
+// 令牌由 CI 每次随机生成（CRM_E2E_TEST_ADMIN_TOKEN），不进仓库；登录本身在 login.spec.ts 里真的走一遍。
+const TEST_ADMIN_TOKEN = process.env.CRM_E2E_TEST_ADMIN_TOKEN;
+if (!TEST_ADMIN_TOKEN) throw new Error('没有 CRM_E2E_TEST_ADMIN_TOKEN：后台页面冒烟要测试管理员（CI 的 e2e job 会随机生成并配好哈希）');
+test.use({ extraHTTPHeaders: { 'X-Crm-Test-Admin': TEST_ADMIN_TOKEN } });
+
 // 两个前端的名字只在 web/names.json 写一次
 const names = JSON.parse(readFileSync(new URL('../../web/names.json', import.meta.url), 'utf8')) as { admin: string; portal: string; portalBrand: string };
 
@@ -43,6 +49,8 @@ test('外部门户和内部后台能打开', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('首页待办');
   await expect(page).toHaveTitle(names.admin);
   await expect(page.getByTestId('server-tz')).toHaveText(/^服务器时间 GMT\+[23]$/);
+  // 登录门禁认出了测试管理员（顶栏名字 + 标记）
+  await expect(page.getByTestId('me-name')).toHaveText('测试管理员');
   expect(ping.count()).toBe(1);
   ping.stop();
 });
