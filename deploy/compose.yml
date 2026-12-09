@@ -5,15 +5,16 @@
 # 命名一律 crm- 开头（compose 项目名 crm、网络、数据卷），和同一台机器上的其他项目分开（开发计划 DP-2 第 ③ 条）。
 # 密钥：这里没有任何值。CRM_DB_PASSWORD 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用；crm-app 用普通账号 crm 连库。
 # 第三方镜像钉到版本 + digest（运维安全审查 🟡2）；自己的镜像地址由 .env 给（第 1 批定镜像仓库），不填时用本机构建的 :local。
-# 内存（开发计划 DP-2 第 ⑦ 条、C75）：整套合计 ≤ 950 MB（借用测试服可用约 1,050 MB 减 Docker 预留）。
+# 内存（开发计划 DP-2 第 ⑦ 条、C75）：整套合计 ≤ 950 MB（测试服可用约 1,050 MB 减 Docker 预留；Amos 2026-12-09 定测试服整台给 crm 后暂时保留，测试服实测后再议）。
 #   每个容器 mem_limit = memswap_limit（不用交换分区：JVM 被换出去会卡死 GC，宁可超限被杀重启）；
 #   JVM 各区（堆、元空间、代码缓存、直接内存、线程栈）显式写在 JAVA_TOOL_OPTIONS，按 2 核算；数都能在 .env 改（CRM_MEM_*、CRM_JVM_*）。
 #   每个 JVM 都按"堆 + 元空间 + 代码缓存 + 直接内存 + 线程数 × 栈 + 约 30 MB 本机开销 ≤ mem_limit"定（PR #6 运维安全 🔴1）：
 #   JVM 先在自己的上限处报 OOM 并退出（ExitOnOutOfMemoryError），不等内核按 cgroup 杀；Tomcat 线程数也封顶（SERVER_TOMCAT_THREADS_MAX）。
 #     crm-app    128 + 80 + 32 + 8 + 40 × 0.5 + 30 = 298 ≤ 300
-#     mt-gateway  64 + 56 + 24 + 8 + 36 × 0.25 + 30 = 191 ≤ 192
+#     mt-gateway  64 + 52 + 28 + 8 + 36 × 0.25 + 30 = 191 ≤ 192（代码缓存实测 20 MB，满了只会停 JIT、悄悄变慢，所以从元空间挪 4 MB 给它；元空间实测 38）
 #     mt5-sim     56 + 56 + 16 + 4 + 36 × 0.25 + 30 = 171 ≤ 176（只做测试替身：只开 C1 编译器，代码缓存小）
 #   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + web 16 = 940。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
+#   .env 里改了 CRM_JVM_*（整串替换默认值）或 CRM_MEM_* 就要按 scripts/measure-memory.sh 的说明重测，`crm update` 每次会提醒。
 #   mysql 自己的内存用启动参数压住（照 Trading deploy/kit 的实测参数）；mysqldump 跑在 mysql 容器里，也算进它的上限。
 name: crm
 services:
@@ -66,7 +67,7 @@ services:
   mt-gateway:
     image: ${CRM_GATEWAY_IMAGE:-crm-mt-gateway:local}
     environment:
-      JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=56m -XX:ReservedCodeCacheSize=24m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=52m -XX:ReservedCodeCacheSize=28m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       # 这份编排只给开发、CI、测试环境用，显式写非生产 profile；镜像里不带 profile 时按生产检查（ProductionGuard）
       SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
       GATEWAY_ADDRESS: 0.0.0.0

@@ -52,9 +52,11 @@ test('顶栏：EN 按钮左边的"服务器时间 GMT+2"，偏移取自后端；
   const btn = screen.getByRole('button', { name: '切换到英文' });
   expect(tag.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   unmount();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ serverOffsetHours: '2' }))));
   renderApp();
   await act(async () => {});
   expect(screen.queryByTestId('server-tz')).toBeNull();
+  warn.mockRestore();
   vi.unstubAllGlobals();
 });

@@ -22,6 +22,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 /* 手机：菜单收起，顶栏按钮打开 */
 /* 服务器时区标记（Amos 2026-12-09 定）：小灰字，手机宽度只留 GMT+2 */
 .server-tz{font-size:12px;color:var(--muted);white-space:nowrap}
+/* 手机宽度：语言、主题在侧栏底部 */
+.side-prefs{display:flex;gap:8px;flex-wrap:wrap;padding:16px 10px 0;margin-top:12px;border-top:1px solid var(--side-border)}
 @media (max-width:860px){
   .server-tz-word{display:none}
   .app{grid-template-columns:minmax(0,1fr);background:none}

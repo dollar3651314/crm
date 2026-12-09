@@ -216,3 +216,13 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   const r = update(home, d);
   assert.equal(r.status, 0, r.stdout);
 });
+
+test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {
+  const d = fakeDocker('crm-crm-app-1\n');
+  const r = update(homeWithEnv({ CRM_JVM_GATEWAY: '-Xmx64m -XX:NativeMemoryTracking=summary' }), d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /警告：.env 里自定义了 CRM_JVM_GATEWAY，.*请重测/);
+  assert.match(d.calls(), /compose .* up -d --no-deps/);
+  const d2 = fakeDocker('crm-crm-app-1\n');
+  assert.doesNotMatch(update(homeWithEnv({}), d2).stdout, /请重测/);
+});

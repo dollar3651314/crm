@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Badge, Button, Select } from 'antd';
 import { BellOutlined, MenuOutlined } from '@ant-design/icons';
@@ -10,9 +10,25 @@ import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
 import { useThemeMode, type ThemeChoice } from '../hooks';
 
+const NARROW = '(max-width: 860px)';
+
+/** 手机宽度（≤ 860px，和 shell.css 的断点一致）：语言、主题挪进侧栏底部，顶栏留给页名（PR #6 产品复审：390 宽时页名被挤没） */
+function useNarrow() {
+  const query = () => globalThis.matchMedia?.(NARROW).matches ?? false;
+  const [narrow, setNarrow] = useState(query);
+  useEffect(() => {
+    const mq = globalThis.matchMedia?.(NARROW);
+    if (!mq) return;
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return narrow;
+}
+
 /**
  * 后台外壳（照 Trading web/admin 的 AppLayout 结构，外观照原型 v6）：左侧深色菜单（分组、当前页高亮、角标），
- * 顶栏（手机上的菜单按钮、当前页名、服务器时区标记、通知铃铛和未读数、语言、主题），右边是页面。
+ * 顶栏（手机上的菜单按钮、当前页名、服务器时区标记、通知铃铛和未读数、语言、主题；手机宽度下语言、主题在侧栏底部），右边是页面。
  * 未读数、角标、"我是谁"第 1 批 B/E（登录、通知）接上，现在是 0。
  */
 export function AppLayout() {
@@ -22,6 +38,34 @@ export function AppLayout() {
   const { pathname } = useLocation();
   const current = MENU_ITEMS.find((m) => pathname === `/${m.key}` || pathname.startsWith(`/${m.key}/`));
   const unread = 0;
+  const narrow = useNarrow();
+  const prefs = (
+    <>
+      <Select<Lang>
+        size="small"
+        aria-label={t('shell.language')}
+        value={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
+        onChange={setLanguage}
+        options={[
+          { value: 'zh-CN', label: '中文' },
+          { value: 'en', label: 'English' },
+        ]}
+        style={{ width: 96 }}
+      />
+      <Select<ThemeChoice>
+        size="small"
+        aria-label={t('shell.theme')}
+        value={choice}
+        onChange={setChoice}
+        options={[
+          { value: 'system', label: t('shell.themeSystem') },
+          { value: 'light', label: t('shell.themeLight') },
+          { value: 'dark', label: t('shell.themeDark') },
+        ]}
+        style={{ width: 104 }}
+      />
+    </>
+  );
   return (
     <div className={`app${open ? ' side-open' : ''}`}>
       <nav className="side" aria-label={t('shell.mainMenu')}>
@@ -40,6 +84,7 @@ export function AppLayout() {
             ))}
           </div>
         ))}
+        {narrow && <div className="side-prefs">{prefs}</div>}
       </nav>
       <div style={{ minWidth: 0 }}>
         <header className="topbar">
@@ -51,29 +96,7 @@ export function AppLayout() {
               <BellOutlined style={{ fontSize: 18 }} />
             </Badge>
           </a>
-          <Select<Lang>
-            size="small"
-            aria-label={t('shell.language')}
-            value={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
-            onChange={setLanguage}
-            options={[
-              { value: 'zh-CN', label: '中文' },
-              { value: 'en', label: 'English' },
-            ]}
-            style={{ width: 96 }}
-          />
-          <Select<ThemeChoice>
-            size="small"
-            aria-label={t('shell.theme')}
-            value={choice}
-            onChange={setChoice}
-            options={[
-              { value: 'system', label: t('shell.themeSystem') },
-              { value: 'light', label: t('shell.themeLight') },
-              { value: 'dark', label: t('shell.themeDark') },
-            ]}
-            style={{ width: 104 }}
-          />
+          {!narrow && prefs}
         </header>
         <main className="main" id="main" tabIndex={-1}>
           <Outlet />

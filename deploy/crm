@@ -184,6 +184,14 @@ cmd_update() {
     OK*) ;;
     *) alert "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
   esac
+  # .env 里改了 JVM 参数或内存上限：上面只核对了容器上限，"JVM 各区 + 线程 + 本机开销 ≤ 上限"按默认值算过，改了就要重测（PR #6 运维安全 🟡C）
+  local custom=() v2
+  for v2 in CRM_JVM_APP CRM_JVM_GATEWAY CRM_JVM_SIM CRM_MEM_MYSQL CRM_MEM_APP CRM_MEM_GATEWAY CRM_MEM_SIM CRM_MEM_WEB; do
+    [ -n "$(env_value "$v2")" ] && custom+=("$v2")
+  done
+  if [ "${#custom[@]}" -gt 0 ]; then
+    say "警告：.env 里自定义了 ${custom[*]}，内存预算是按默认值算的，请重测（按 crm 仓库 scripts/measure-memory.sh 开头的说明带 --nmt 跑，结果记进项目地图）"
+  fi
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
   # 运维安全复审遗留 🟡 a：Trading 的容器名是 trading- 前缀（Trading 已核实，Trading PR #98 按 crm- 前缀认 crm，对称）；

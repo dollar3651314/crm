@@ -69,7 +69,7 @@ test('中英两份翻译的键一样多（漏翻会拦）', async () => {
   for (const m of MENU_ITEMS) expect(keys(zh)).toContain(`menu.${m.key}`);
 });
 
-test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏令 +3），取不到就不显示（Amos 2026-12-09 定）', async () => {
+test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏令 +3），一次都没取到就不显示（Amos 2026-12-09 定）', async () => {
   for (const [h, label] of [
     [2, '服务器时间 GMT+2'],
     [3, '服务器时间 GMT+3'],
@@ -85,9 +85,46 @@ test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏
     expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/ping', expect.anything());
     unmount();
   }
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
   renderAt('/home');
   await act(async () => {});
   expect(screen.queryByTestId('server-tz')).toBeNull();
+  expect(warn).toHaveBeenCalled();
+  warn.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+test('顶栏时区标记：每小时重取失败时保留上一次的值，不消失（PR #6 产品复审）', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ serverOffsetHours: 2 })))
+    .mockRejectedValueOnce(new Error('down'));
+  vi.stubGlobal('fetch', fetchMock);
+  renderAt('/home');
+  expect(await screen.findByTestId('server-tz')).toHaveTextContent('服务器时间 GMT+2');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId('server-tz')).toHaveTextContent('服务器时间 GMT+2');
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+test('手机宽度（≤ 860px）：语言、主题从顶栏挪到侧栏底部，顶栏留给页名（PR #6 产品复审）', () => {
+  const mq = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal('matchMedia', vi.fn(() => mq));
+  renderAt('/mt5');
+  const nav = screen.getByRole('navigation', { name: '主菜单' });
+  const banner = screen.getByRole('banner');
+  expect(within(nav).getByRole('combobox', { name: '语言' })).toBeInTheDocument();
+  expect(within(nav).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
+  expect(within(banner).queryByRole('combobox')).toBeNull();
+  expect(within(banner).getByText('MT5 基础信息')).toBeInTheDocument();
   vi.unstubAllGlobals();
 });

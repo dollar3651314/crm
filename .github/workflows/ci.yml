@@ -343,9 +343,22 @@ jobs:
           path: e2e/reports/
           retention-days: 7
           if-no-files-found: error
-      - name: 失败时打印容器日志
+      - name: 失败时打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1）
         if: failure()
-        run: docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+        run: |
+          docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml ps -a
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            docker inspect -f '{{.Name}} 重启={{.RestartCount}} OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$c"
+          done
+          docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+      - name: 失败时上传 Playwright trace 和截图
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: e2e-traces
+          path: e2e/test-results/
+          retention-days: 7
+          if-no-files-found: warn
 
   # 按测试报告核对验收对照表（第 1 批，测试复审 6258699044）：AC 用例真的跑过并通过（条件跳过在报告里是 skipped，不算），
   # 运行时碰到推断实现接口（各 job 记下的 inferred-hits*.txt）的 AC 要标 dependsOnInferred。按路径没跑的 job 单列"沿用上一次"。

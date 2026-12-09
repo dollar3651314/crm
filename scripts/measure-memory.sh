@@ -4,7 +4,15 @@
 #   每个 crm 容器打一行：上限、mem+swap 上限、当前、峰值、常驻（anon/rss）和页缓存（file/cache）分开、
 #   碰上限次数（v1 failcnt / v2 memory.events 的 max）、被内核 OOM 杀的次数（v1 oom_control / v2 oom_kill）、OOMKilled、重启次数。
 #   --nmt：容器里的 Java 进程要带 -XX:NativeMemoryTracking=summary（compose 的 CRM_JVM_* 里加），用宿主机的 jcmd（JCMD 变量，默认 PATH 里的）
-#          读 VM.native_memory summary，打印堆、元空间、类、线程、代码缓存、GC、其他各区实际提交量。
+#          读 VM.native_memory summary，打印 Total committed（用它核对"约 30 MB 本机开销"的估计）和堆、元空间、类、线程、代码缓存、GC 等各区提交量。
+#          注意（PR #6 运维安全 🟡B）：
+#          ① 在 .env 里写 CRM_JVM_* 会**整串替换** compose.yml 里的默认值，漏抄一项上限实测就失真。要整串照抄默认值、只在末尾加 NMT，例如：
+#             CRM_JVM_APP=-Xms64m -Xmx128m -XX:MaxMetaspaceSize=80m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
+#             CRM_JVM_GATEWAY=-Xms32m -Xmx64m -XX:MaxMetaspaceSize=52m -XX:ReservedCodeCacheSize=28m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
+#             CRM_JVM_SIM=-Xms32m -Xmx56m -XX:MaxMetaspaceSize=56m -XX:ReservedCodeCacheSize=16m -XX:TieredStopAtLevel=1 -XX:MaxDirectMemorySize=4m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
+#             （以 deploy/compose.yml 里当时的默认值为准；NMT 自己约占 3～4 MB）。测完把这三行从 .env 删掉，让 crm update 换回默认值。
+#          ② 镜像是 JRE，容器里没有 jcmd：宿主机要有一个**同为 JDK 25** 的 jcmd（版本不同 attach 会失败），用 JCMD=/路径/bin/jcmd 指定，用 root 跑。
+#   另外数各容器日志里"CodeCache is full"出现几次（代码缓存满了不会 OOM，只会停 JIT、悄悄变慢）。
 #   cgroup v1、v2 都认；开头打印内核、cgroup 版本、有没有交换分区、docker 是否支持限制交换（不支持时 memswap 不生效）。
 # 口径：峰值是 cgroup 记的最高用量，含页缓存；"碰上限次数 > 0"说明内核在上限处回收过（页缓存被挤掉是正常的，常驻也顶到上限才危险）。
 set -uo pipefail
@@ -40,6 +48,10 @@ for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '
   tot_limit=$((tot_limit + $(mb "$limit"))); [ -n "$peak" ] && tot_peak=$((tot_peak + $(mb "$peak"))); [ -n "$rss" ] && tot_rss=$((tot_rss + $(mb "$rss")))
 done
 echo "合计：上限 $tot_limit MB；各自峰值之和 $tot_peak MB（含页缓存）；常驻之和 $tot_rss MB"
+for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}' | sort); do
+  n=$(docker logs "$c" 2>&1 | grep -c 'CodeCache is full')
+  [ "$n" -gt 0 ] && echo "警告：$c 的日志里有 $n 次\"CodeCache is full\"（代码缓存满了，JIT 已停，要调大 ReservedCodeCacheSize）"
+done
 if [ $NMT = 1 ]; then
   for c in $(docker ps --filter label=com.docker.compose.project=crm --format '{{.Names}}' | sort); do
     pid=$(docker inspect -f '{{.State.Pid}}' "$c")

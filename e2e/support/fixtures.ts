@@ -12,6 +12,9 @@ import { dirname } from 'node:path';
 const SIM = process.env.CRM_E2E_SIM_URL || 'http://127.0.0.1:8095';
 const REQUIRED = process.env.CRM_E2E_INFERRED_REQUIRED === '1';
 export const INFERRED_HITS_FILE = process.env.CRM_E2E_INFERRED_FILE || 'reports/inferred-hits-e2e.txt';
+// 期望结果不是"通过"的用例（test.fail、或直接改 testInfo.expectedStatus）记到这里，验收对照检查一律算没覆盖（PR #6 测试复审 🟡1）。
+// 和 JUnit 报告放同一个目录（reports/），CI 一起上传。
+export const EXPECTED_STATUS_FILE = 'reports/expected-status-e2e.txt';
 
 async function hits(): Promise<number | null> {
   try {
@@ -30,16 +33,20 @@ export const test = base.extend<{ inferredHits: void }>({
   inferredHits: [
     async ({}, use, testInfo) => {
       if (testInfo.config.workers !== 1) throw new Error(`e2e 只能 1 个 worker（现在 ${testInfo.config.workers}）：推断标记按用例前后的差值记`);
+      const key = `${testInfo.titlePath[0]}\t${testInfo.titlePath.slice(1).join(' › ')}\n`;
+      const record = (file: string) => {
+        mkdirSync(dirname(file), { recursive: true });
+        appendFileSync(file, key);
+      };
       const before = await hits();
       await use();
+      if (testInfo.expectedStatus !== 'passed') record(EXPECTED_STATUS_FILE);
       const after = await hits();
-      if (before !== null && after !== null && after > before) {
-        mkdirSync(dirname(INFERRED_HITS_FILE), { recursive: true });
-        appendFileSync(INFERRED_HITS_FILE, `${testInfo.titlePath[0]}\t${testInfo.titlePath.slice(1).join(' › ')}\n`);
-      }
+      if (before !== null && after !== null && after > before) record(INFERRED_HITS_FILE);
     },
     { auto: true },
   ],
 });
 
 export { expect };
+export type { Page, Request } from '@playwright/test';

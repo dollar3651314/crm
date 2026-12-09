@@ -287,6 +287,23 @@ test('期望失败（test.fail、it.fails）静态也不算', () => {
   notCounted('web/admin/src/f3.test.ts', "it.fails('AC-01-01 主路径', () => {});");
 });
 
+test('直接改 testInfo.expectedStatus 也不算覆盖：静态拦写法，运行时按 e2e 夹具记的 expected-status 文件判失败（PR #6 测试复审 🟡1）', () => {
+  const t = base();
+  files['e2e/tests/es.spec.ts'] = "test('AC-01-01 主路径', async ({}, testInfo) => {\n  testInfo.expectedStatus = 'failed';\n});";
+  t.acs[0].tests = ['e2e/tests/es.spec.ts'];
+  assert.match(check(t, opts()).problems.join('\n'), /AC-01-01 的用例文件 e2e\/tests\/es.spec.ts 改了 expectedStatus/);
+  const d = delivered2();
+  const r = runs({ basic: nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'passed']]) });
+  assert.equal(ran(d, r), '');
+  r.notPassing = new Set(['test\tAC-01-01 主路径']);
+  assert.match(ran(delivered2(), r), /失败或期望失败：AC-01-01 主路径/);
+  // 报告目录里的 expected-status*.txt 会被读进来
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  mkdirSync(join(dir, 'test-reports-e2e'));
+  writeFileSync(join(dir, 'test-reports-e2e', 'expected-status-e2e.txt'), 'smoke.spec.ts\tAC-01-01 x\n');
+  assert.deepEqual([...readReports(dir).notPassing], ['smoke.spec.ts\tAC-01-01 x']);
+});
+
 test('门禁①按报告：跑过并通过才算；条件跳过（报告里是 skipped）、失败、期望失败、报告里没有都不算', () => {
   const ok = nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'passed']]);
   assert.equal(ran(delivered2(), runs({ basic: ok })), '');

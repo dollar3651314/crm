@@ -7,7 +7,9 @@
 //      给了才核对"AC 用例真的跑过并通过"（测试复审：条件跳过 @DisabledIf / assume / t.skip() / test.describe.skip 等静态看不出来，
 //      报告里是 skipped 就不算；Playwright 的 test.fail（期望失败）报告里没有 <failure>，按 <property name="fail"> 认出来，也不算）。
 //      只认 AC 自己的用例文件在它所属 job 的报告里的用例（按 classname / 文件对上，不许别处同编号的用例顶替，测试审查 🔴3）；
-//      同目录下的 inferred-hits*.txt（运行时碰到 X-Mt5-Sim-Inferred 的用例，一行一个"classname<TAB>用例名"）用来核对 dependsOnInferred。
+//      同目录下的 inferred-hits*.txt（运行时碰到 X-Mt5-Sim-Inferred 的用例，一行一个"classname<TAB>用例名"）用来核对 dependsOnInferred；
+//      expected-status*.txt（e2e 夹具记下的"期望结果不是通过"的用例，同样格式）里的用例一律算没覆盖——直接改 testInfo.expectedStatus 时
+//      JUnit 报告里没有标记（PR #6 测试复审 🟡1），静态扫也拦 expectedStatus 这个写法。
 //   --expect：这次该跑的 job（CI 按 changes 的输出给）。该跑却没有报告 → 失败（测试审查 🔴2）；没列的 job 才算"按改动路径没跑、沿用上一次"。
 //   --full：这次全部都跑（对照表、覆盖检查、CI 改了，或 push）：不许出现"沿用上一次"。
 //   --static：只做静态检查（CI basic 用，测试还没跑）。已交付名单里有第 1 批及以后时，"真的跑过"由 coverage-run job 带 --reports 再查一遍。
@@ -277,11 +279,15 @@ export function caseFile(c, job) {
 /** 用例的唯一键（和 inferred-hits 文件里的一行一致）：classname + TAB + 用例名 */
 export const caseKey = (c) => `${c.classname}\t${c.name}`;
 
-/** 读测试报告目录：{ cases: [{ classname, name, file, status, job }], jobsRan: Set, inferred: Set<caseKey> } */
+/** 读测试报告目录：{ cases: [{ classname, name, file, status, job }], jobsRan: Set, inferred: Set<caseKey>, notPassing: Set<caseKey> } */
 export function readReports(dir) {
   const cases = [];
   const jobsRan = new Set();
   const inferred = new Set();
+  const notPassing = new Set();
+  const lines = (p, set) => {
+    for (const l of readFileSync(p, 'utf8').split('\n')) if (l.trim()) set.add(l.replace(/\r$/, ''));
+  };
   const walk = (d, job) => {
     for (const f of readdirSync(d)) {
       const p = join(d, f);
@@ -289,7 +295,8 @@ export function readReports(dir) {
       else if (f.endsWith('.xml')) {
         const nodeFile = NODE_REPORT.exec(f);
         for (const c of parseJUnit(readFileSync(p, 'utf8'))) cases.push({ ...c, file: nodeFile ? decodeURIComponent(nodeFile[1]) : c.file, job });
-      } else if (/^inferred-hits.*\.txt$/.test(f)) for (const l of readFileSync(p, 'utf8').split('\n')) if (l.trim()) inferred.add(l.replace(/\r$/, ''));
+      } else if (/^inferred-hits.*\.txt$/.test(f)) lines(p, inferred);
+      else if (/^expected-status.*\.txt$/.test(f)) lines(p, notPassing);
     }
   };
   for (const sub of readdirSync(dir)) {
@@ -298,7 +305,7 @@ export function readReports(dir) {
     jobsRan.add(job);
     walk(join(dir, sub), job);
   }
-  return { cases, jobsRan, inferred };
+  return { cases, jobsRan, inferred, notPassing };
 }
 
 /**
@@ -335,6 +342,7 @@ export function check(table, opts = {}) {
       const text = readFile(t);
       if (text === null) problems.push(`${a.id} 指向的用例文件不存在：${t}`);
       else if (!inTestName(text, a.id)) problems.push(`${a.id} 指向的用例文件里没有以这个编号命名的用例：${t}`);
+      else if (jobOf(t) === 'e2e' && /\bexpectedStatus\b/.test(text)) problems.push(`${a.id} 的用例文件 ${t} 改了 expectedStatus（等于声明"期望失败"），不算覆盖`);
       else {
         a._auto = true;
         const used = INFERRED_COMMANDS.filter((c) => text.includes(c));
@@ -353,6 +361,7 @@ export function check(table, opts = {}) {
   const carried = [];
   if (opts.runs) {
     const { cases, jobsRan, inferred } = opts.runs;
+    const notPassing = opts.runs.notPassing || new Set();
     const expected = new Set(opts.expected || []);
     for (const j of expected) {
       if (!JOBS.includes(j)) problems.push(`--expect 里有不认识的 job：${j}`);
@@ -374,7 +383,7 @@ export function check(table, opts = {}) {
         }
         // 只认这个文件、这个 job 的报告里、名字带编号的用例（测试审查 🔴3）
         const mine = cases.filter((c) => c.job === job && caseFile(c, job) === t && idRe.test(`${c.classname} ${c.name}`));
-        const bad = mine.filter((c) => c.status !== 'passed');
+        const bad = mine.filter((c) => c.status !== 'passed' || notPassing.has(caseKey(c)));
         if (!mine.length) why.push(`${t}：报告里没有这个文件里带编号的用例`);
         else if (bad.length) why.push(bad.map((c) => `${c.status === 'skipped' ? '跳过' : '失败或期望失败'}：${c.name}`).join('；'));
         else {
