@@ -1,0 +1,37 @@
+{
+  "menu": {
+    "group": { "work": "工作", "customer": "客户", "funds": "资金", "rebate": "返佣", "sales": "销售", "risk": "风控", "system": "系统" },
+    "home": "首页待办",
+    "approvals": "审批中心",
+    "customers": "客户",
+    "funds": "资金管理",
+    "report": "日报",
+    "ibtree": "IB 列表",
+    "plans": "返佣方案",
+    "commission": "佣金与日结",
+    "ibapps": "IB 申请",
+    "mt5": "MT5 基础信息",
+    "assign": "分配销售",
+    "follow": "销售跟进",
+    "perf": "业绩",
+    "risk": "风控限制",
+    "staff": "员工与角色",
+    "settings": "设置"
+  },
+  "shell": {
+    "serverTime": "服务器时间",
+    "mainMenu": "主菜单",
+    "openMenu": "打开菜单",
+    "notices": "通知中心（{{n}} 条未读）",
+    "language": "语言",
+    "theme": "主题",
+    "themeLight": "浅色",
+    "themeDark": "深色",
+    "themeSystem": "跟随系统",
+    "notFound": "没有这个页面"
+  },
+  "placeholder": {
+    "title": "这一页还没做",
+    "desc": "按开发计划第 {{batch}} 批做。"
+  }
+}

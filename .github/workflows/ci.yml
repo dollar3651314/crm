@@ -3,13 +3,15 @@
 # 原则：不需要任何密钥（外部服务用替身：mt5-sim、假 TopUP、SMTP 模拟）。照 Trading 的 ci.yml。
 # job（技术方案 12.7）：
 #   changes：PR 上按改动路径决定跑哪些 job；没跑的显示"跳过"，ci-ok 把"跳过"当作通过（这是"不需要跑"，不是跳过失败的测试）；push 和手动运行全部都跑
-#   basic：项目索引检查、验收对照表（三栏统计、门禁①②、只能往前走）、迁移脚本检查（白名单、已有迁移不能改）、脚本自己的测试、密钥扫描
+#   basic：项目索引检查、验收对照表静态检查（三栏统计、门禁①②、只能往前走）、迁移脚本检查（白名单、已有迁移不能改）、镜像钉 digest 检查、脚本自己的测试、密钥扫描
 #   main-ancestor：staging 上"main 是不是祖先"
 #   mt5-sim：MT5 模拟器测试
 #   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
 #   backend：crm-app 测试（MySQL 8.4 服务容器；含 ArchUnit 模块边界、生产配置防误用、假 TopUP、SMTP 模拟）
 #   web：门户、后台两个前端的 lint、类型检查和构建、单元测试
 #   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试
+#   coverage-run：收齐各 job 的 JUnit 测试报告和推断标记记录，按报告核对"AC 用例真的跑过并通过"、运行时碰到推断接口的 AC 要标 dependsOnInferred（第 1 批）
+#   每个测试 job 都上传测试报告（artifact test-reports-<job>，保留 7 天）
 #   ci-ok：汇总
 name: ci
 on:
@@ -31,6 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      full: ${{ steps.all.outputs.full }}
       sim: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       gateway: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       backend: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.build == 'true' }}
@@ -58,13 +61,18 @@ jobs:
             e2e:
               - 'e2e/**'
               - 'deploy/**'
+            coverage:
+              - '验收对照/**'
+              - 'scripts/check-coverage*'
       - name: 是否全部都跑
         id: all
         env:
           EVENT: ${{ github.event_name }}
           CI_CHANGED: ${{ steps.f.outputs.ci }}
+          COVERAGE_CHANGED: ${{ steps.f.outputs.coverage }}
         run: |
-          if [ "$EVENT" != pull_request ] || [ "$CI_CHANGED" = true ]; then full=true; else full=false; fi
+          # 对照表或覆盖检查改了也全跑：coverage-run 要拿到所有用例的报告，不能"沿用上一次"
+          if [ "$EVENT" != pull_request ] || [ "$CI_CHANGED" = true ] || [ "$COVERAGE_CHANGED" = true ]; then full=true; else full=false; fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "全部都跑：$full（事件 $EVENT）"
 
@@ -82,22 +90,23 @@ jobs:
           node-version: 22
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
-      - name: 验收对照表（三栏统计、门禁①②、和 staging 比只能往前走）
-        run: |
-          base="$RUNNER_TEMP/对照表-staging.json"
-          # 只有"staging 上确实没有这张表"才跳过只能往前走；取不到 staging、读文件出错都直接失败
-          git rev-parse --verify -q 'origin/staging^{commit}' >/dev/null || { echo "取不到 origin/staging"; exit 1; }
-          if [ -z "$(git ls-tree --name-only origin/staging -- 验收对照/对照表.json)" ]; then
-            echo "staging 上还没有 验收对照/对照表.json，这次不查只能往前走"
-            node scripts/check-coverage.mjs 验收对照/对照表.json --no-base
-          else
-            git show 'origin/staging:验收对照/对照表.json' > "$base"
-            node scripts/check-coverage.mjs 验收对照/对照表.json --base "$base"
-          fi
+      - name: 验收对照表静态检查（三栏统计、门禁①②、和 staging 比只能往前走；"真的跑过"在 coverage-run 查）
+        run: scripts/ci-coverage.sh --static
       - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
         run: node scripts/check-migrations.mjs --base-ref origin/staging
+      - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
+        run: node scripts/check-images.mjs
       - name: 检查脚本自己的测试
-        run: node --test scripts/*.test.mjs
+        run: |
+          scripts/node-junit.sh reports scripts/*.test.mjs
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-basic
+          path: reports/
+          retention-days: 7
+          if-no-files-found: error
       - name: 密钥扫描（仓库里不能出现密钥的值）
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2（v2.3.9）
         env:
@@ -146,6 +155,14 @@ jobs:
             maven-${{ runner.os }}-${{ github.job }}-
       - name: MT5 模拟器测试
         run: mvn -B -ntp -f mt5-sim/pom.xml verify
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-mt5-sim
+          path: mt5-sim/target/surefire-reports/
+          retention-days: 7
+          if-no-files-found: error
 
   # mt-gateway：Maven 一起构建 mt5-sim（测试里要用它的普通 jar），跑两边的测试
   gateway:
@@ -170,6 +187,14 @@ jobs:
             maven-${{ runner.os }}-${{ github.job }}-
       - name: mt-gateway 测试（含对 mt5-sim 的联调）
         run: mvn -B -ntp -pl mt-gateway -am verify
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-gateway
+          path: mt-gateway/target/surefire-reports/
+          retention-days: 7
+          if-no-files-found: error
 
   # crm-app：MySQL 8.4 服务容器（一次性的空密码库，只在 CI 里），不连任何外部服务
   backend:
@@ -208,6 +233,14 @@ jobs:
           CRM_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
           CRM_DB_USER: root
         run: mvn -B -ntp -f crm-app/pom.xml verify
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-backend
+          path: crm-app/target/surefire-reports/
+          retention-days: 7
+          if-no-files-found: error
 
   # 两个前端：lint、类型检查和构建、单元测试
   web:
@@ -236,7 +269,15 @@ jobs:
         run: npm run build
       - name: 单元测试
         working-directory: web/${{ matrix.app }}
-        run: npm test
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results/junit-${{ matrix.app }}.xml
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-web-${{ matrix.app }}
+          path: web/${{ matrix.app }}/test-results/
+          retention-days: 7
+          if-no-files-found: error
 
   # 端到端：打好 jar 和前端，Docker Compose 起整套（deploy/compose.yml + compose.build.yml 在本地构建镜像；数据库密码每次随机生成），Playwright 冒烟
   e2e:
@@ -263,7 +304,8 @@ jobs:
         with:
           node-version: 22
       - name: deploy/crm 最小版的测试
-        run: node --test deploy/crm.test.mjs
+        run: |
+          scripts/node-junit.sh e2e/reports deploy/crm.test.mjs
       - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
       - name: 打前端
@@ -289,14 +331,80 @@ jobs:
           npx playwright install --with-deps chromium
       - name: 冒烟
         working-directory: e2e
+        env:
+          # 读不到模拟器的推断标记计数就让用例失败（运行时推断核对不能静默失效）
+          CRM_E2E_INFERRED_REQUIRED: "1"
         run: npx playwright test
-      - name: 失败时打印容器日志
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: test-reports-e2e
+          path: e2e/reports/
+          retention-days: 7
+          if-no-files-found: error
+      - name: 失败时打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1）
         if: failure()
-        run: docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+        run: |
+          docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml ps -a
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            docker inspect -f '{{.Name}} 重启={{.RestartCount}} OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$c"
+          done
+          docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+      - name: 失败时上传 Playwright trace 和截图
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: e2e-traces
+          path: e2e/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  # 按测试报告核对验收对照表（第 1 批，测试复审 6258699044）：AC 用例真的跑过并通过（条件跳过在报告里是 skipped，不算），
+  # 运行时碰到推断实现接口（各 job 记下的 inferred-hits*.txt）的 AC 要标 dependsOnInferred。按路径没跑的 job 单列"沿用上一次"。
+  coverage-run:
+    needs: [changes, basic, mt5-sim, gateway, backend, web, e2e]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 收齐测试报告
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4（v4.3.0）
+        with:
+          pattern: test-reports-*
+          path: reports
+      - name: 按测试报告核对（该跑的 job 按 changes 的输出给；该跑却没有报告就失败，全部都跑时不许"沿用上一次"）
+        env:
+          FULL: ${{ needs.changes.outputs.full }}
+          SIM: ${{ needs.changes.outputs.sim }}
+          GATEWAY: ${{ needs.changes.outputs.gateway }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          WEB: ${{ needs.changes.outputs.web }}
+          E2E: ${{ needs.changes.outputs.e2e }}
+        run: |
+          mkdir -p reports
+          jobs=basic
+          [ "$SIM" = true ] && jobs="$jobs,mt5-sim"
+          [ "$GATEWAY" = true ] && jobs="$jobs,gateway"
+          [ "$BACKEND" = true ] && jobs="$jobs,backend"
+          [ "$WEB" = true ] && jobs="$jobs,web-portal,web-admin"
+          [ "$E2E" = true ] && jobs="$jobs,e2e"
+          if [ "$FULL" = true ]; then
+            scripts/ci-coverage.sh --reports reports --expect "$jobs" --full
+          else
+            scripts/ci-coverage.sh --reports reports --expect "$jobs"
+          fi
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [changes, basic, main-ancestor, mt5-sim, gateway, backend, web, e2e]
+    needs: [changes, basic, main-ancestor, mt5-sim, gateway, backend, web, e2e, coverage-run]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

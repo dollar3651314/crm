@@ -1,10 +1,130 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { Providers } from './Providers';
 import { App } from './App';
+import i18n from './i18n';
 import names from '../../names.json';
+import { ICON_OF, MENU, MENU_ITEMS } from './config/menu';
 
-test('骨架页能渲染，标题用统一的名字', () => {
+function renderAt(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Providers>
+        <App />
+      </Providers>
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN');
+});
+
+test('外壳：名字用统一的"内部后台"，菜单分组和顺序照原型 v6', () => {
   expect(names.admin).toBe('内部后台');
-  render(<App />);
-  expect(screen.getByRole('heading')).toHaveTextContent(names.admin);
-  expect(screen.getByTestId('skeleton')).toBeInTheDocument();
+  renderAt('/home');
+  const nav = screen.getByRole('navigation', { name: '主菜单' });
+  expect(within(nav).getByText(names.admin)).toBeInTheDocument();
+  expect(MENU.map((g) => g.key)).toEqual(['work', 'customer', 'funds', 'rebate', 'sales', 'risk', 'system']);
+  const links = within(nav).getAllByRole('link').map((a) => a.textContent);
+  expect(links).toEqual(['首页待办', '审批中心', '客户', '资金管理', '日报', 'IB 列表', '返佣方案', '佣金与日结', 'IB 申请', 'MT5 基础信息', '分配销售', '销售跟进', '业绩', '风控限制', '员工与角色', '设置']);
+  expect(links).toHaveLength(MENU_ITEMS.length);
+  // 每一项都有图标（PR #6 产品 🟡3）
+  for (const a of within(nav).getAllByRole('link')) expect(a.querySelector('.anticon')).not.toBeNull();
+  for (const m of MENU_ITEMS) expect(ICON_OF[m.key]).toBeTruthy();
+});
+
+test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
+  renderAt('/approvals');
+  expect(screen.getByRole('link', { name: '审批中心' })).toHaveClass('on');
+  expect(screen.getByRole('heading', { name: '审批中心' })).toBeInTheDocument();
+  expect(screen.getByText('按开发计划第 1 批做。')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('link', { name: '返佣方案' }));
+  expect(screen.getByRole('heading', { name: '返佣方案' })).toBeInTheDocument();
+  expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
+});
+
+test('首页跳到首页待办；不存在的路径显示没有这个页面', () => {
+  const { unmount } = renderAt('/');
+  expect(screen.getByRole('heading', { name: '首页待办' })).toBeInTheDocument();
+  unmount();
+  renderAt('/no-such-page');
+  expect(screen.getByText('没有这个页面')).toBeInTheDocument();
+});
+
+test('中英切换框架：切到英文后菜单和页名都换', async () => {
+  renderAt('/staff');
+  await act(() => i18n.changeLanguage('en'));
+  expect(await screen.findByRole('heading', { name: 'Staff & roles' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Approvals' })).toBeInTheDocument();
+});
+
+test('中英两份翻译的键一样多（漏翻会拦）', async () => {
+  const zh = (await import('./i18n/zh-CN.json')).default;
+  const en = (await import('./i18n/en.json')).default;
+  const keys = (o: object, p = ''): string[] =>
+    Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v as object, `${p}${k}.`) : [`${p}${k}`]));
+  expect(keys(en).sort()).toEqual(keys(zh).sort());
+  for (const m of MENU_ITEMS) expect(keys(zh)).toContain(`menu.${m.key}`);
+});
+
+test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏令 +3），一次都没取到就不显示（Amos 2026-12-09 定）', async () => {
+  for (const [h, label] of [
+    [2, '服务器时间 GMT+2'],
+    [3, '服务器时间 GMT+3'],
+  ] as const) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'ok', serverOffsetHours: h }))));
+    const { unmount } = renderAt('/home');
+    const tag = await screen.findByTestId('server-tz');
+    expect(tag).toHaveTextContent(label);
+    expect(tag).toHaveClass('server-tz');
+    // 位置：在通知铃铛左边
+    const bell = screen.getByRole('link', { name: /通知中心/ });
+    expect(tag.compareDocumentPosition(bell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/ping', expect.anything());
+    unmount();
+  }
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+  renderAt('/home');
+  await act(async () => {});
+  expect(screen.queryByTestId('server-tz')).toBeNull();
+  expect(warn).toHaveBeenCalled();
+  warn.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+test('顶栏时区标记：每小时重取失败时保留上一次的值，不消失（PR #6 产品复审）', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ serverOffsetHours: 2 })))
+    .mockRejectedValueOnce(new Error('down'));
+  vi.stubGlobal('fetch', fetchMock);
+  renderAt('/home');
+  expect(await screen.findByTestId('server-tz')).toHaveTextContent('服务器时间 GMT+2');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId('server-tz')).toHaveTextContent('服务器时间 GMT+2');
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+test('手机宽度（≤ 860px）：语言、主题从顶栏挪到侧栏底部，顶栏留给页名（PR #6 产品复审）', () => {
+  const mq = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal('matchMedia', vi.fn(() => mq));
+  renderAt('/mt5');
+  const nav = screen.getByRole('navigation', { name: '主菜单' });
+  const banner = screen.getByRole('banner');
+  expect(within(nav).getByRole('combobox', { name: '语言' })).toBeInTheDocument();
+  expect(within(nav).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
+  expect(within(banner).queryByRole('combobox')).toBeNull();
+  expect(within(banner).getByText('MT5 基础信息')).toBeInTheDocument();
+  vi.unstubAllGlobals();
 });

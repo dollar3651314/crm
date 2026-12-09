@@ -1,0 +1,12 @@
+{
+  "shell": {
+    "serverTime": "服务器时间",
+    "language": "语言",
+    "switchTo": "EN",
+    "switchToLabel": "切换到英文"
+  },
+  "placeholder": {
+    "title": "门户页面还没做",
+    "desc": "门户的业务页面按开发计划分批做；第 1 批先接好外壳和中英切换。"
+  }
+}

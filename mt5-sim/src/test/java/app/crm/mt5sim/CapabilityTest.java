@@ -51,6 +51,13 @@ class CapabilityTest {
       assertThat(r.headers().firstValue(MarkerFilter.SIM_HEADER)).as(p).hasValue("1");
       assertThat(r.body()).as(p).contains("0 Done");
     }
+    // 推断标记计数只增不减：普通接口不加，推断接口加 1
+    long before = c.simGet("/sim/inferred-hits").path("answer").path("count").asLong();
+    c.raw("/api/user/get?login=" + l);
+    assertThat(c.simGet("/sim/inferred-hits").path("answer").path("count").asLong()).isEqualTo(before);
+    c.raw("/api/user/logins?group=real*");
+    assertThat(c.simGet("/sim/inferred-hits").path("answer").path("count").asLong()).isEqualTo(before + 1);
+    assertThat(MarkerFilter.inferredHits()).isGreaterThanOrEqualTo(before + 1);
     var plain = c.raw("/api/user/get?login=" + l);
     assertThat(plain.headers().firstValue(MarkerFilter.SIM_HEADER)).hasValue("1");
     assertThat(plain.headers().firstValue(MarkerFilter.INFERRED_HEADER)).isEmpty();

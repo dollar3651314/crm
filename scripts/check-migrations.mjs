@@ -8,6 +8,7 @@
 //   ALTER TABLE 表 ADD ...[, ADD ...]              （每个子句都要以 ADD 开头；不许 DROP / MODIFY / CHANGE / RENAME / ALTER 列）
 //   INSERT INTO 表 ...                               （不许 ON DUPLICATE KEY UPDATE：那是改旧行）
 //   对 audit_log（带不带库名都算）：只许 CREATE TABLE 和 INSERT（审计只增，第 1 批建表）。
+//   外键不许 ON DELETE / ON UPDATE CASCADE、SET NULL、SET DEFAULT（会连带删改旧数据）。
 // 词法：先按 MySQL 的规则切出字符串（'' "" ``，反斜杠和双写转义）和注释（-- 加空白、#、/* */），字符串里的 # 和 /* 不算注释；
 //   /*! 和 /*+ （MySQL 会执行的注释、优化器提示）、DELIMITER 直接拦。
 // --base-ref：已经在 staging 上的 V*.sql 不能改、不能删（Flyway 校验和会变，也等于偷偷改历史）。
@@ -116,6 +117,12 @@ function splitClauses(toks) {
 function checkStatement(toks) {
   const head = toks.slice(0, 3).map((t) => (t.t === 'word' ? t.v.toUpperCase() : t.v)).join(' ');
   if (W(toks[0], 'DELIMITER')) return '出现 DELIMITER';
+  // 外键级联（运维安全复审遗留 🟡 c）：ON DELETE / ON UPDATE CASCADE、SET NULL 会在删改父表时连带删改别的表的旧数据，一律拦
+  for (let k = 0; k < toks.length - 2; k++) {
+    if (W(toks[k], 'ON') && W(toks[k + 1], 'DELETE', 'UPDATE') && (W(toks[k + 2], 'CASCADE') || (W(toks[k + 2], 'SET') && W(toks[k + 3], 'NULL', 'DEFAULT')))) {
+      return `外键 ON ${toks[k + 1].v.toUpperCase()} ${toks[k + 2].v.toUpperCase()}${W(toks[k + 2], 'SET') ? ' ' + toks[k + 3].v.toUpperCase() : ''} 会连带删改旧数据（只许 RESTRICT / NO ACTION）`;
+    }
+  }
   if (W(toks[0], 'CREATE')) {
     let p = 1;
     if (W(toks[p], 'TABLE')) {

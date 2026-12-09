@@ -34,6 +34,17 @@ public class MarkerFilter extends OncePerRequestFilter {
   public static final Set<String> INFERRED = Set.of("/api/group/total", "/api/group/next", "/api/symbol/total", "/api/symbol/next",
       "/api/symbol/get_group", "/api/user/logins", "/api/user/get_batch", "/api/deal/get_batch", "/api/user/account/get_batch");
 
+  /**
+   * 回过推断标记的次数（只增不减，/sim/reset 也不清）。测试框架在每个用例前后各读一次，差值 > 0 就说明这个用例运行时碰到了推断实现的接口
+   * （第 1 批：验收对照检查按它核对 dependsOnInferred，替代"在用例文件里搜命令名"的静态扫）。同一 JVM 里的测试直接读 {@link #inferredHits()}，
+   * 容器里的用 GET /sim/inferred-hits。
+   */
+  private static final java.util.concurrent.atomic.AtomicLong HITS = new java.util.concurrent.atomic.AtomicLong();
+
+  public static long inferredHits() {
+    return HITS.get();
+  }
+
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {
     return !request.getRequestURI().startsWith("/api/");
@@ -43,7 +54,10 @@ public class MarkerFilter extends OncePerRequestFilter {
   protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
       throws ServletException, IOException {
     res.setHeader(SIM_HEADER, "1");
-    if (isInferred(req)) res.setHeader(INFERRED_HEADER, "1");
+    if (isInferred(req)) {
+      res.setHeader(INFERRED_HEADER, "1");
+      HITS.incrementAndGet();
+    }
     sim.flushDueEvents();
     chain.doFilter(req, res);
   }

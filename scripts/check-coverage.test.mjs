@@ -3,18 +3,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { check, isTestFile, inTestName, stripComments, INFERRED_COMMANDS, PINNED } from './check-coverage.mjs';
+import { check, isTestFile, inTestName, stripComments, parseJUnit, readReports, jobOf, caseFile, INFERRED_COMMANDS, PINNED } from './check-coverage.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const INFERRED_CMD = INFERRED_COMMANDS[8];
 const files = {
-  'x/src/test/A.java': '@Test @DisplayName("AC-01-01 主路径用例") void a() {}\n@Test @Tag("AC-01-02") void b() {}',
-  'x/src/test/B.java': '// AC-01-01 只在注释里\nString s = "AC-01-01";',
-  'a.test.mjs': "test('AC-01-01 主路径用例', () => {});\ntest.describe('AC-01-02 分支', () => {});",
+  'crm-app/src/test/java/A.java': '@Test @DisplayName("AC-01-01 主路径用例") void a() {}\n@Test @Tag("AC-01-02") void b() {}',
+  'crm-app/src/test/java/B.java': '// AC-01-01 只在注释里\nString s = "AC-01-01";',
+  'scripts/a.test.mjs': "test('AC-01-01 主路径用例', () => {});\ntest.describe('AC-01-02 分支', () => {});",
   'docs/a.md': "test('AC-01-01 不是测试目录')",
   'e2e/tests/inf.spec.ts': `test('AC-01-02 用到推断', async () => { await api('/api/${INFERRED_CMD}'); });`,
 };
 const readFile = (p) => (p in files ? files[p] : null);
-const opts = (extra = {}) => ({ readFile, pinned: false, base: null, ...extra });
+const opts = (extra = {}) => ({ readFile, pinned: false, base: null, staticOnly: true, ...extra });
 const base = () => ({
   delivered: [],
   readyForAcceptance: [],
@@ -34,7 +37,7 @@ const problems = (t, o) => check(t, opts(o)).problems.join('\n');
 test('AC-39-02 CI 输出 AC 覆盖统计（三栏）和 P0 未覆盖清单', () => {
   const t = base();
   t.delivered = [2];
-  t.acs[0].tests = ['a.test.mjs'];
+  t.acs[0].tests = ['scripts/a.test.mjs'];
   const { problems: p, report } = check(t, opts());
   assert.deepEqual(p, []);
   assert.ok(report.some((r) => r.startsWith('已自动化 1 / 2（走查路径，只算无条件）')));
@@ -45,9 +48,9 @@ test('AC-39-02 CI 输出 AC 覆盖统计（三栏）和 P0 未覆盖清单', () 
 
 test('AC-39-02 依赖推断实现的 AC 有用例也不算进主数字，只算有条件', () => {
   const t = base();
-  t.acs[0].tests = ['a.test.mjs'];
+  t.acs[0].tests = ['scripts/a.test.mjs'];
   t.acs[0].dependsOnInferred = true;
-  t.acs[1].tests = ['x/src/test/A.java'];
+  t.acs[1].tests = ['crm-app/src/test/java/A.java'];
   t.acs[1].dependsOnInferred = true;
   const { problems: p, report } = check(t, opts());
   assert.deepEqual(p, []);
@@ -62,7 +65,7 @@ test('门禁①：批次没交付时只统计不拦，交付后主路径没有�
   assert.deepEqual(check(t, opts()).problems, []);
   t.delivered = [2];
   assert.match(problems(t), /门禁①.*W①-1 AC-01-01/);
-  t.acs[0].tests = ['a.test.mjs'];
+  t.acs[0].tests = ['scripts/a.test.mjs'];
   t.acs[0].dependsOnInferred = true;
   const r = check(t, opts());
   assert.deepEqual(r.problems, []);
@@ -73,8 +76,8 @@ test('门禁①：替代路径和主路径一样，交付后要有用例', () =>
   const t = base();
   t.delivered = [3];
   assert.match(problems(t), /门禁①：第 3 批已交付，替代路径 AC-01-03/);
-  t.acs[2].tests = ['x/src/test/A.java'];
-  files['x/src/test/A.java'] += '\n@DisplayName("AC-01-03 替代路径") void c() {}';
+  t.acs[2].tests = ['crm-app/src/test/java/A.java'];
+  files['crm-app/src/test/java/A.java'] += '\n@DisplayName("AC-01-03 替代路径") void c() {}';
   assert.deepEqual(check(t, opts()).problems, []);
 });
 
@@ -89,13 +92,13 @@ test('主路径和替代路径不能标人工', () => {
 
 test('用例只认测试目录里、以编号命名的用例', () => {
   const t = base();
-  t.acs[0].tests = ['missing.test.mjs'];
-  assert.match(problems(t), /不存在：missing.test.mjs/);
-  t.acs[0].tests = ['x/src/test/B.java'];
-  assert.match(problems(t), /没有以这个编号命名的用例：x\/src\/test\/B.java/);
+  t.acs[0].tests = ['scripts/missing.test.mjs'];
+  assert.match(problems(t), /不存在：scripts\/missing.test.mjs/);
+  t.acs[0].tests = ['crm-app/src/test/java/B.java'];
+  assert.match(problems(t), /没有以这个编号命名的用例：crm-app\/src\/test\/java\/B.java/);
   t.acs[0].tests = ['docs/a.md'];
   assert.match(problems(t), /不是测试目录里的文件：docs\/a.md/);
-  assert.ok(isTestFile('crm-app/src/test/java/X.java') && isTestFile('web/a.test.ts') && isTestFile('e2e/tests/smoke.spec.ts'));
+  assert.ok(isTestFile('crm-app/src/test/java/X.java') && isTestFile('web/admin/a.test.ts') && isTestFile('e2e/tests/smoke.spec.ts'));
   assert.ok(!isTestFile('crm-app/src/main/java/X.java') && !isTestFile('e2e/playwright.config.ts'));
   assert.ok(inTestName('@Tag("AC-01-02")', 'AC-01-02') && !inTestName('@Tag("AC-01-021")', 'AC-01-02'));
   assert.ok(inTestName("it('AC-01-02 x')", 'AC-01-02') && inTestName('test.only(`AC-01-02`)', 'AC-01-02'));
@@ -111,13 +114,13 @@ const notCounted = (name, text) => {
 };
 
 test('注释掉的用例不算（// 和 /* */，Java 和 JS 都一样）', () => {
-  notCounted('c1.test.mjs', "// test('AC-01-01 主路径', () => {});\ntest('别的', () => {});");
-  notCounted('c2.test.mjs', "/*\ntest('AC-01-01 主路径', () => {});\n*/");
-  notCounted('x/src/test/C3.java', '// @Test @DisplayName("AC-01-01 主路径") void a() {}\n@Test void b() {}');
-  notCounted('x/src/test/C4.java', '/* @Tag("AC-01-01") */ @Test void a() {}');
+  notCounted('scripts/c1.test.mjs', "// test('AC-01-01 主路径', () => {});\ntest('别的', () => {});");
+  notCounted('scripts/c2.test.mjs', "/*\ntest('AC-01-01 主路径', () => {});\n*/");
+  notCounted('crm-app/src/test/java/C3.java', '// @Test @DisplayName("AC-01-01 主路径") void a() {}\n@Test void b() {}');
+  notCounted('crm-app/src/test/java/C4.java', '/* @Tag("AC-01-01") */ @Test void a() {}');
   // 字符串里的 // 不是注释，后面真的用例照算
-  files['c5.test.mjs'] = "const u = 'http://x'; test('AC-01-01 主路径', () => {});";
-  assert.ok(inTestName(files['c5.test.mjs'], 'AC-01-01'));
+  files['scripts/c5.test.mjs'] = "const u = 'http://x'; test('AC-01-01 主路径', () => {});";
+  assert.ok(inTestName(files['scripts/c5.test.mjs'], 'AC-01-01'));
   // 字符串里写的"用例"不算
   assert.ok(!inTestName('const s = "test(\'AC-01-01 x\', () => {})";', 'AC-01-01'));
   const x = 'a // b\nc /* d */ "//"';
@@ -125,28 +128,28 @@ test('注释掉的用例不算（// 和 /* */，Java 和 JS 都一样）', () =>
 });
 
 test('跳过的用例不算：skip、fixme、todo、xit、describe.skip、用例里调 test.skip()', () => {
-  notCounted('s1.test.mjs', "test.skip('AC-01-01 主路径', () => {});");
-  notCounted('s2.test.mjs', "test.fixme('AC-01-01 主路径', async () => {});");
-  notCounted('s3.test.mjs', "it.skip('AC-01-01 主路径', () => {});");
-  notCounted('s4.test.mjs', "test.todo('AC-01-01 主路径');");
-  notCounted('s5.test.mjs', "xit('AC-01-01 主路径', () => {});");
-  notCounted('s6.test.mjs', "describe.skip('一组', () => {\n  it('AC-01-01 主路径', () => {});\n});");
+  notCounted('scripts/s1.test.mjs', "test.skip('AC-01-01 主路径', () => {});");
+  notCounted('scripts/s2.test.mjs', "test.fixme('AC-01-01 主路径', async () => {});");
+  notCounted('scripts/s3.test.mjs', "it.skip('AC-01-01 主路径', () => {});");
+  notCounted('scripts/s4.test.mjs', "test.todo('AC-01-01 主路径');");
+  notCounted('scripts/s5.test.mjs', "xit('AC-01-01 主路径', () => {});");
+  notCounted('scripts/s6.test.mjs', "describe.skip('一组', () => {\n  it('AC-01-01 主路径', () => {});\n});");
   notCounted('e2e/tests/s7.spec.ts', "test.describe.skip('一组', () => {\n  test('AC-01-01 主路径', async () => {});\n});");
   notCounted('e2e/tests/s8.spec.ts', "test('AC-01-01 主路径', async ({ page }) => {\n  test.skip();\n  await page.goto('/');\n});");
   notCounted('e2e/tests/s9.spec.ts', "test('AC-01-01 主路径', async () => {\n  test.fixme(true, '还没做');\n});");
   // 别的用例被跳过，不影响这一条
-  files['s10.test.mjs'] = "test.skip('别的', () => {});\ntest('AC-01-01 主路径', () => {});";
-  assert.ok(inTestName(files['s10.test.mjs'], 'AC-01-01'));
+  files['scripts/s10.test.mjs'] = "test.skip('别的', () => {});\ntest('AC-01-01 主路径', () => {});";
+  assert.ok(inTestName(files['scripts/s10.test.mjs'], 'AC-01-01'));
 });
 
 test('@Disabled 的方法或类不算', () => {
-  notCounted('x/src/test/D1.java', '@Test\n@Disabled\n@DisplayName("AC-01-01 主路径")\nvoid a() { assertThat(1).isEqualTo(1); }');
-  notCounted('x/src/test/D2.java', '@Test @DisplayName("AC-01-01 主路径") @Disabled("以后再说") void a() { if (x) { y("}"); } }');
-  notCounted('x/src/test/D3.java', '@Tag("AC-01-01") @org.junit.jupiter.api.Disabled @Test void a() {}');
-  notCounted('x/src/test/D4.java', '@Disabled\nclass T {\n  @Test @DisplayName("AC-01-01 主路径") void a() {}\n}');
+  notCounted('crm-app/src/test/java/D1.java', '@Test\n@Disabled\n@DisplayName("AC-01-01 主路径")\nvoid a() { assertThat(1).isEqualTo(1); }');
+  notCounted('crm-app/src/test/java/D2.java', '@Test @DisplayName("AC-01-01 主路径") @Disabled("以后再说") void a() { if (x) { y("}"); } }');
+  notCounted('crm-app/src/test/java/D3.java', '@Tag("AC-01-01") @org.junit.jupiter.api.Disabled @Test void a() {}');
+  notCounted('crm-app/src/test/java/D4.java', '@Disabled\nclass T {\n  @Test @DisplayName("AC-01-01 主路径") void a() {}\n}');
   // 别的方法 @Disabled，不影响这一条
-  files['x/src/test/D5.java'] = '@Test @Disabled void z() {}\n@Test @DisplayName("AC-01-01 主路径") void a() {}';
-  assert.ok(inTestName(files['x/src/test/D5.java'], 'AC-01-01'));
+  files['crm-app/src/test/java/D5.java'] = '@Test @Disabled void z() {}\n@Test @DisplayName("AC-01-01 主路径") void a() {}';
+  assert.ok(inTestName(files['crm-app/src/test/java/D5.java'], 'AC-01-01'));
 });
 
 test('用例文件用到推断实现的命令，AC 必须标 dependsOnInferred', () => {
@@ -167,7 +170,7 @@ test('推断命令清单和 mt5-sim 的 MarkerFilter 一致', () => {
 test('门禁②：交验收的批次必须已交付，每条 AC 都要有归属，人工要写原因；列出有条件通过清单', () => {
   const t = base();
   t.readyForAcceptance = [2];
-  t.acs[0].tests = ['a.test.mjs'];
+  t.acs[0].tests = ['scripts/a.test.mjs'];
   assert.match(problems(t), /门禁②：第 2 批要交验收，但还没标已交付/);
   t.delivered = [2];
   assert.match(problems(t), /门禁②.*AC-01-02/);
@@ -183,7 +186,7 @@ test('只能往前走：已交付、交验收不能去掉，已交付批次里�
   const staging = base();
   staging.delivered = [2];
   staging.readyForAcceptance = [2];
-  staging.acs[0].tests = ['a.test.mjs'];
+  staging.acs[0].tests = ['scripts/a.test.mjs'];
   staging.acs[1].manual = '人工：要看真实邮件';
   const t = structuredClone(staging);
   assert.deepEqual(check(t, opts({ base: staging })).problems, []);
@@ -220,4 +223,162 @@ test('总数钉死：小表对不上就报，真实对照表对得上', () => {
   t.paths.find((x) => x.id === 'W⑤-1').type = '分支';
   assert.match(check(t, { base: null }).problems.join('\n'), /主路径 应为 17/);
   assert.equal(PINNED.mainPaths.length, 17);
+});
+
+// 第 1 批：按测试报告核对"真的跑过并通过"（测试复审 6258699044 🟡：条件跳过静态看不出来；PR #6 测试审查 🔴1～3）
+// cases：[name, status, classname]；status 是 passed / failed / skipped / xfail（Playwright test.fail：只有 <property name="fail">）
+const xml = (cases) => `<?xml version="1.0"?><testsuites><testsuite name="s">${cases
+  .map(([name, st, cls = '']) => `<testcase classname="${cls}" name="${name}">${st === 'skipped' ? '<skipped/>' : st === 'failed' ? '<failure message="x"/>' : st === 'xfail' ? '<properties><property name="fail" value=""/></properties>' : ''}</testcase>`)
+  .join('')}</testsuite></testsuites>`;
+/** byJob：{ job: { 报告文件名: cases } }；inferred：{ job: [行] } */
+const runs = (byJob, inferred = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  for (const [job, reports] of Object.entries(byJob)) {
+    mkdirSync(join(dir, `test-reports-${job}`), { recursive: true });
+    for (const [f, cases] of Object.entries(reports)) writeFileSync(join(dir, `test-reports-${job}`, f), xml(cases));
+  }
+  for (const [job, lines] of Object.entries(inferred)) writeFileSync(join(dir, `test-reports-${job}`, 'inferred-hits-x.txt'), lines.join('\n') + '\n');
+  return readReports(dir);
+};
+/** node --test 的报告：每个文件一份，文件名带路径 */
+const nodeReport = (path, cases) => ({ [`node~${encodeURIComponent(path)}.xml`]: cases.map(([n, st]) => [n, st, 'test']) });
+const delivered2 = () => {
+  const t = base();
+  t.delivered = [2];
+  t.acs[0].tests = ['scripts/a.test.mjs']; // 归 basic job
+  return t;
+};
+const ran = (t, r, extra = {}) => check(t, opts({ staticOnly: false, runs: r, expected: ['basic'], ...extra })).problems.join('\n');
+
+test('报告解析：通过、失败、跳过、期望失败；XML 转义；CDATA 和注释里的标签不算', () => {
+  const c = parseJUnit(`<?xml version="1.0"?><!-- <testcase name="注释里"/> --><testcase classname="一组 &gt; 子组" name="AC-01-01 &quot;x&quot;" time="0.1"></testcase>
+    <testcase name="b"><skipped/></testcase><testcase name="c" file="scripts/c.test.mjs"><error/></testcase><testcase name="d"/>
+    <testcase classname="e.spec.ts" name="e"><properties><property name="fail" value=""/></properties></testcase>
+    <testcase name="f" classname="a&gt;b"><system-out><![CDATA[dump </testcase> <failure>]]></system-out><failure message="x > y"/></testcase>`);
+  assert.deepEqual(c.map((x) => [x.classname, x.name, x.file, x.status]), [
+    ['一组 > 子组', 'AC-01-01 "x"', '', 'passed'],
+    ['', 'b', '', 'skipped'],
+    ['', 'c', 'scripts/c.test.mjs', 'failed'],
+    ['', 'd', '', 'passed'],
+    ['e.spec.ts', 'e', '', 'failed'], // Playwright test.fail：期望失败，不算通过
+    ['a>b', 'f', '', 'failed'], // 输出里的 </testcase> 不截断
+  ]);
+  assert.throws(() => parseJUnit('<testcase name="x">'), /不完整/);
+  assert.equal(jobOf('crm-app/src/test/java/X.java'), 'backend');
+  assert.equal(jobOf('web/admin/src/a.test.tsx'), 'web-admin');
+  assert.equal(jobOf('web/portal/src/a.test.tsx'), 'web-portal');
+  assert.equal(jobOf('e2e/tests/a.spec.ts'), 'e2e');
+  assert.equal(jobOf('tools/x.test.mjs'), null);
+  assert.equal(caseFile({ classname: 'app.crm.X$Inner', name: 'a' }, 'backend'), 'crm-app/src/test/java/app/crm/X.java');
+  assert.equal(caseFile({ classname: 'smoke.spec.ts', name: 'a' }, 'e2e'), 'e2e/tests/smoke.spec.ts');
+  assert.equal(caseFile({ classname: 'src/App.test.tsx', name: 'a' }, 'web-admin'), 'web/admin/src/App.test.tsx');
+});
+
+test('认不出归哪个 job 的用例文件直接报错（不会静默沿用）', () => {
+  const t = base();
+  files['tools/x.test.mjs'] = "test('AC-01-01 主路径', () => {});";
+  t.acs[0].tests = ['tools/x.test.mjs'];
+  assert.match(problems(t), /tools\/x.test.mjs 不归任何 CI job/);
+});
+
+test('期望失败（test.fail、it.fails）静态也不算', () => {
+  notCounted('e2e/tests/f1.spec.ts', "test.fail('AC-01-01 主路径', async () => {});");
+  notCounted('e2e/tests/f2.spec.ts', "test('AC-01-01 主路径', async () => {\n  test.fail();\n});");
+  notCounted('web/admin/src/f3.test.ts', "it.fails('AC-01-01 主路径', () => {});");
+});
+
+test('直接改 testInfo.expectedStatus 也不算覆盖：静态拦写法，运行时按 e2e 夹具记的 expected-status 文件判失败（PR #6 测试复审 🟡1）', () => {
+  const t = base();
+  files['e2e/tests/es.spec.ts'] = "test('AC-01-01 主路径', async ({}, testInfo) => {\n  testInfo.expectedStatus = 'failed';\n});";
+  t.acs[0].tests = ['e2e/tests/es.spec.ts'];
+  assert.match(check(t, opts()).problems.join('\n'), /AC-01-01 的用例文件 e2e\/tests\/es.spec.ts 改了 expectedStatus/);
+  const d = delivered2();
+  const r = runs({ basic: nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'passed']]) });
+  assert.equal(ran(d, r), '');
+  r.notPassing = new Set(['test\tAC-01-01 主路径']);
+  assert.match(ran(delivered2(), r), /失败或期望失败：AC-01-01 主路径/);
+  // 报告目录里的 expected-status*.txt 会被读进来
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  mkdirSync(join(dir, 'test-reports-e2e'));
+  writeFileSync(join(dir, 'test-reports-e2e', 'expected-status-e2e.txt'), 'smoke.spec.ts\tAC-01-01 x\n');
+  assert.deepEqual([...readReports(dir).notPassing], ['smoke.spec.ts\tAC-01-01 x']);
+});
+
+test('门禁①按报告：跑过并通过才算；条件跳过（报告里是 skipped）、失败、期望失败、报告里没有都不算', () => {
+  const ok = nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'passed']]);
+  assert.equal(ran(delivered2(), runs({ basic: ok })), '');
+  // @DisabledIf / assumeTrue(false) / t.skip() / test.describe.skip / describe 里 test.skip() / { skip: true } 在报告里都是 skipped
+  let p = ran(delivered2(), runs({ basic: nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'skipped']]) }));
+  assert.match(p, /AC-01-01 的用例没有真的跑过并通过（跳过：AC-01-01 主路径）/);
+  assert.match(p, /门禁①：第 2 批已交付，W①-1 AC-01-01 没有存在的自动化用例/);
+  p = ran(delivered2(), runs({ basic: nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'passed'], ['AC-01-01 另一个', 'failed']]) }));
+  assert.match(p, /失败或期望失败：AC-01-01 另一个/);
+  p = ran(delivered2(), runs({ basic: nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'xfail']]) }));
+  assert.match(p, /失败或期望失败：AC-01-01 主路径/);
+  p = ran(delivered2(), runs({ basic: nodeReport('scripts/a.test.mjs', [['别的用例', 'passed']]) }));
+  assert.match(p, /报告里没有这个文件里带编号的用例/);
+  // AC-01-011 不算 AC-01-01
+  p = ran(delivered2(), runs({ basic: nodeReport('scripts/a.test.mjs', [['AC-01-011 x', 'passed']]) }));
+  assert.match(p, /报告里没有这个文件里带编号的用例/);
+});
+
+test('只认 AC 自己的用例文件在所属 job 报告里的用例：别的文件、别的 job 同编号的用例顶替不了', () => {
+  const t = base();
+  t.delivered = [2];
+  files['crm-app/src/test/java/app/crm/AT.java'] = '@Test @DisplayName("AC-01-01 主路径") void a() {}';
+  t.acs[0].tests = ['crm-app/src/test/java/app/crm/AT.java'];
+  const e = ['basic', 'backend', 'e2e'];
+  // backend 报告里没有这条（类级 @EnabledIf 没出 testcase、改名去掉了编号），e2e 里另有同编号的用例通过
+  let p = ran(t, runs({ backend: { 'TEST-a.xml': [['别的', 'passed', 'app.crm.AT']] }, e2e: { 'junit-e2e.xml': [['AC-01-01 主路径', 'passed', 'x.spec.ts']] }, basic: {} }), { expected: e });
+  assert.match(p, /AC-01-01 的用例没有真的跑过并通过（crm-app\/src\/test\/java\/app\/crm\/AT.java：报告里没有这个文件里带编号的用例）/);
+  // 同一 job 里别的类同编号也不算
+  p = ran(t, runs({ backend: { 'TEST-b.xml': [['AC-01-01 主路径', 'passed', 'app.crm.Other']] }, e2e: {}, basic: {} }), { expected: e });
+  assert.match(p, /报告里没有这个文件里带编号的用例/);
+  assert.equal(ran(t, runs({ backend: { 'TEST-a.xml': [['AC-01-01 主路径', 'passed', 'app.crm.AT']] }, e2e: {}, basic: {} }), { expected: e }), '');
+  // 多个用例文件：每个文件都要有
+  files['e2e/tests/at.spec.ts'] = "test('AC-01-01 页面', async () => {});";
+  t.acs[0].tests.push('e2e/tests/at.spec.ts');
+  p = ran(t, runs({ backend: { 'TEST-a.xml': [['AC-01-01 主路径', 'passed', 'app.crm.AT']] }, e2e: {}, basic: {} }), { expected: e });
+  assert.match(p, /e2e\/tests\/at.spec.ts：报告里没有这个文件里带编号的用例/);
+});
+
+test('该跑的 job 没有报告就失败；没列为该跑的才沿用上一次；全部都跑时不许沿用', () => {
+  // 用例在 basic，basic 该跑却没有报告
+  let p = ran(delivered2(), runs({ backend: { 'TEST-x.xml': [['x', 'passed', 'a.B']] } }), { expected: ['basic', 'backend'] });
+  assert.match(p, /job basic 这次该跑，却没有测试报告/);
+  assert.match(p, /scripts\/a.test.mjs：job basic 没有报告/);
+  // basic 不在该跑名单：沿用上一次，单列
+  const r = check(delivered2(), opts({ staticOnly: false, runs: runs({ backend: { 'TEST-x.xml': [['x', 'passed', 'a.B']] } }), expected: ['backend'] }));
+  assert.deepEqual(r.problems, []);
+  assert.ok(r.report.some((x) => x.includes('沿用上一次的：AC-01-01')));
+  // 全部都跑
+  p = ran(delivered2(), runs({ backend: { 'TEST-x.xml': [['x', 'passed', 'a.B']] } }), { expected: ['backend'], full: true });
+  assert.match(p, /这次全部都跑，job basic 却没有报告/);
+  assert.match(ran(delivered2(), runs({ basic: {} }), { expected: ['nope'] }), /不认识的 job：nope/);
+});
+
+test('已交付有第 1 批及以后时，不给报告又没写 --static 就失败', () => {
+  const t = delivered2();
+  assert.match(check(t, opts({ staticOnly: false })).problems.join('\n'), /必须给 --reports/);
+  assert.ok(check(t, opts()).report.some((x) => x.includes('coverage-run job 按测试报告再查')));
+});
+
+test('运行时碰到推断实现的接口（响应头）的用例，AC 要标 dependsOnInferred（按 classname + 用例名精确对）', () => {
+  const t = delivered2();
+  const rep = nodeReport('scripts/a.test.mjs', [['AC-01-01 主路径', 'passed']]);
+  assert.match(ran(t, runs({ basic: rep }, { basic: ['test\tAC-01-01 主路径'] })), /AC-01-01 的用例运行时调到了推断实现的接口/);
+  // 只是标题结尾一样的别的用例不算
+  assert.equal(ran(t, runs({ basic: rep }, { basic: ['test\t前缀 AC-01-01 主路径', 'other\tAC-01-01 主路径'] })), '');
+  t.acs[0].dependsOnInferred = true;
+  assert.equal(ran(t, runs({ basic: rep }, { basic: ['test\tAC-01-01 主路径'] })), '');
+});
+
+test('e2e 用例都从 support/fixtures 引 test（不然不记推断标记）', async () => {
+  const { readdirSync } = await import('node:fs');
+  const dir = new URL('../e2e/tests/', import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => /\.(spec|test)\.ts$/.test(x))) {
+    const text = readFileSync(new URL(f, dir), 'utf8');
+    assert.doesNotMatch(text, /from ['"]@playwright\/test['"]/, f);
+    assert.match(text, /from ['"]\.\.\/support\/fixtures['"]/, f);
+  }
 });

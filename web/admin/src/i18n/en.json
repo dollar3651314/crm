@@ -1,0 +1,37 @@
+{
+  "menu": {
+    "group": { "work": "Work", "customer": "Customers", "funds": "Funds", "rebate": "Rebates", "sales": "Sales", "risk": "Risk", "system": "System" },
+    "home": "To-dos",
+    "approvals": "Approvals",
+    "customers": "Customers",
+    "funds": "Funds",
+    "report": "Daily report",
+    "ibtree": "IBs",
+    "plans": "Rebate plans",
+    "commission": "Commission & settlement",
+    "ibapps": "IB applications",
+    "mt5": "MT5 reference",
+    "assign": "Assign sales",
+    "follow": "Sales follow-up",
+    "perf": "Performance",
+    "risk": "Risk limits",
+    "staff": "Staff & roles",
+    "settings": "Settings"
+  },
+  "shell": {
+    "serverTime": "Server time",
+    "mainMenu": "Main menu",
+    "openMenu": "Open menu",
+    "notices": "Notifications ({{n}} unread)",
+    "language": "Language",
+    "theme": "Theme",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "themeSystem": "System",
+    "notFound": "Page not found"
+  },
+  "placeholder": {
+    "title": "Not built yet",
+    "desc": "Scheduled for batch {{batch}} of the development plan."
+  }
+}

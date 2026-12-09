@@ -15,7 +15,7 @@ test('建表、建索引、加列、插数据可以', () => {
   ok('CREATE TABLE a (id BIGINT);\nALTER TABLE a ADD COLUMN b INT;');
   ok('CREATE TABLE IF NOT EXISTS `crm`.`b` (id BIGINT, note VARCHAR(10) COMMENT \'可以写 drop、rename\');');
   ok('CREATE UNIQUE INDEX ux_a ON a (b);\nCREATE INDEX ix ON a (b, id);');
-  ok('ALTER TABLE a ADD COLUMN c INT NOT NULL DEFAULT 0 AFTER b, ADD INDEX ix_c (c), ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES b (id) ON DELETE CASCADE ON UPDATE RESTRICT;');
+  ok('ALTER TABLE a ADD COLUMN c INT NOT NULL DEFAULT 0 AFTER b, ADD INDEX ix_c (c), ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES b (id) ON DELETE RESTRICT ON UPDATE NO ACTION;');
   ok("INSERT INTO doc_seq (type) VALUES ('DEP'), ('it''s'), ('a\\'b');");
   ok('CREATE TABLE audit_log (id BIGINT);\nINSERT INTO audit_log (a) VALUES (1);');
 });
@@ -55,6 +55,14 @@ test('审查列出的绕过写法都拦', () => {
   bad('PREPARE s FROM \'DROP TABLE a\';');
   bad("INSERT INTO a (s) VALUES ('没闭合);", /没有闭合/);
   bad('CREATE TABLE a (id INT); /* 没闭合', /没有闭合/);
+});
+
+test('外键级联拦：CASCADE、SET NULL、SET DEFAULT', () => {
+  bad('ALTER TABLE a ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES b (id) ON DELETE CASCADE;', /ON DELETE CASCADE/);
+  bad('CREATE TABLE a (id INT, b INT, FOREIGN KEY (b) REFERENCES t (id) ON UPDATE CASCADE);', /ON UPDATE CASCADE/);
+  bad('ALTER TABLE a ADD FOREIGN KEY (c) REFERENCES b (id) ON DELETE SET NULL;', /SET NULL/);
+  bad('ALTER TABLE a ADD FOREIGN KEY (c) REFERENCES b (id) on update set default;', /SET DEFAULT/);
+  ok("ALTER TABLE a ADD COLUMN note VARCHAR(20) COMMENT 'on delete cascade 只是字';");
 });
 
 test('注释里的字不算', () => {

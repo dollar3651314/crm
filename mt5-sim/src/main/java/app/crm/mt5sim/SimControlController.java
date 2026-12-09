@@ -38,6 +38,12 @@ public class SimControlController {
     this.session = session;
   }
 
+  /** 到现在为止回过几次推断标记（只增不减）：{count}。e2e 在每个用例前后各读一次（见 e2e/tests/fixtures.ts）。 */
+  @GetMapping("/inferred-hits")
+  public Map<String, Object> inferredHits() {
+    return WebApiController.ok(Map.of("count", MarkerFilter.inferredHits()));
+  }
+
   /** 会话状态：{valid, handshakes}（handshakes = 成功握手的次数，联调测试用它断言"确实重新握手了"）。 */
   @GetMapping("/session")
   public Map<String, Object> session() {
