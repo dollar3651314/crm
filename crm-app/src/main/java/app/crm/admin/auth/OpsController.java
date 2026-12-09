@@ -29,8 +29,6 @@ import org.springframework.web.bind.annotation.RestController;
 class OpsController {
   record Reset2faReq(String staff, String operator, String reason, Map<String, String> identity) {}
 
-  record EventReq(String command, String operator, Map<String, String> identity) {}
-
   record RefusedReq(String command, String operator, String why, Map<String, String> identity) {}
 
   private final Reset2faService reset;
@@ -65,7 +63,7 @@ class OpsController {
 
   private static Map<String, String> identity(Map<String, String> m) {
     Map<String, String> out = new LinkedHashMap<>();
-    if (m != null) for (String k : new String[] {"path", "loginUser", "sudoUser", "logname", "sshKeyFingerprint"}) if (m.containsKey(k)) out.put(k, m.get(k));
+    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint"}) if (m.containsKey(k)) out.put(k, m.get(k));
     return out;
   }
 
@@ -74,13 +72,6 @@ class OpsController {
     check(req);
     long id = reset.byServerCommand(r.staff(), r.operator(), r.reason(), identity(r.identity()));
     return Map.of("ok", true, "staffId", id);
-  }
-
-  @PostMapping("/internal/ops/event")
-  Map<String, Object> event(@RequestBody EventReq r, HttpServletRequest req) {
-    check(req);
-    reset.serverEvent(r.command(), r.operator(), identity(r.identity()));
-    return Map.of("ok", true);
   }
 
   @PostMapping("/internal/ops/refused")

@@ -51,7 +51,7 @@ class AdminLoginTest extends AdminTestSupport {
     Staff f9 = staff("fn", "F9");
     var out = "198.51.100.7";
     var a = postJson("/api/admin/auth/login", out, Map.of("email", f9.email(), "password", PASSWORD)).andExpect(status().isForbidden())
-        .andExpect(jsonPath("$.code").value("IP_DENIED"));
+        .andExpect(jsonPath("$.code").value("IP_DENIED")).andExpect(jsonPath("$.ip").value(out));
     assertThat(body(a).get("message").asString()).contains("198.51.100.7").contains("不在白名单");
     assertThat(jdbc.queryForList("SELECT CONCAT(result, ' ', ip) FROM login_log WHERE staff_id = ?", String.class, f9.id()))
         .containsExactly("IP_DENIED 198.51.100.7");
@@ -65,8 +65,9 @@ class AdminLoginTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_id = ? AND action = '登录失败'", Integer.class, String.valueOf(f9.id())))
         .isEqualTo(2);
     Cookie c = login(f9, OFFICE_IP);
-    getAs("/api/admin/me", out, c).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("IP_DENIED"));
-    // 白名单为空 = 不限制
+    // 后台任意页面的门禁（/api/admin/me）同样带 ip，前端照"IP 被拒"显示（PR #8 产品 🔴1）
+    getAs("/api/admin/me", out, c).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("IP_DENIED")).andExpect(jsonPath("$.ip").value(out));
+    // 白名单为空：测试环境放行（记警告）；生产拒绝（ClientIpTrustTest）
     jdbc.update("DELETE FROM admin_ip_allow");
     getAs("/api/admin/me", out, c).andExpect(status().isOk());
   }
@@ -236,5 +237,49 @@ class AdminLoginTest extends AdminTestSupport {
     var r = postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", "secret-mail@example.test", "password", "Sup3r-Secret-Pw")).andReturn();
     assertThat(r.getResponse().getContentAsString()).doesNotContain("Sup3r-Secret-Pw").doesNotContain("secret-mail");
     assertThat(Collections.list(r.getRequest().getHeaderNames())).isNotNull();
+  }
+
+  @Test
+  @DisplayName("同一张登录凭据只能换一个会话：两个请求同时到、分别带当前档和下一档的 2FA 码（都先读到凭据没用过，再排队等员工行锁），只有一个成功（PR #8 测试审查 🟡1；连做 6 轮）")
+  void 登录凭据并发只用一次() throws Exception {
+    // 行锁放开后谁先拿到不确定：带当前档的先拿到时，后一个的下一档码本身还是对的，只能靠"凭据只用得掉一次"拦住（不加这道检查时会开出两个会话）；
+    // 带下一档的先拿到时，后一个的码比"最后用过的档"小，本来就不对。连做几轮，两种先后都覆盖到
+    for (int round = 0; round < 6; round++) {
+      clock.set(T0.plus(Duration.ofMinutes(round)));
+      Staff f9 = staff("fn", "F9");
+      String ticket = passwordStep(f9, OFFICE_IP).get("ticket").asString();
+      long st = Totp.step(clock.instant());
+      String now = Totp.codeAt(f9.secret(), st);
+      String next = Totp.codeAt(f9.secret(), st + 1);
+      java.util.List<Integer> statuses = new java.util.ArrayList<>();
+      var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try (java.sql.Connection lock = jdbc.getDataSource().getConnection()) {
+        lock.setAutoCommit(false);
+        try (var stt = lock.createStatement()) {
+          stt.executeQuery("SELECT id FROM staff WHERE id = " + f9.id() + " FOR UPDATE").close();
+        }
+        var a = pool.submit(() -> postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", ticket, "code", now)).andReturn().getResponse().getStatus());
+        waitLockWaiters(1);
+        var b = pool.submit(() -> postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", ticket, "code", next)).andReturn().getResponse().getStatus());
+        waitLockWaiters(2);
+        lock.commit();
+        statuses.add(a.get());
+        statuses.add(b.get());
+      } finally {
+        pool.shutdownNow();
+      }
+      assertThat(statuses).as("第 %d 轮", round).containsExactlyInAnyOrder(200, 401);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM admin_session WHERE staff_id = ?", Integer.class, f9.id())).as("第 %d 轮", round).isEqualTo(1);
+    }
+  }
+
+  /** 等到有 n 个请求卡在员工行锁上（同一个数据库账号的连接，不要 PROCESS 权限也看得到） */
+  void waitLockWaiters(int n) throws InterruptedException {
+    long deadline = System.currentTimeMillis() + 20_000;
+    while (jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE COMMAND = 'Query' AND INFO LIKE '%FROM staff s JOIN role r%FOR UPDATE%'",
+        Integer.class) < n) {
+      if (System.currentTimeMillis() > deadline) throw new AssertionError("没有 " + n + " 个请求等在行锁上");
+      Thread.sleep(50);
+    }
   }
 }

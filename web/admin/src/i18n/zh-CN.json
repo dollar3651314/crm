@@ -77,7 +77,8 @@
     "manualKey": "扫不了就手动输入：",
     "newCode": "Authenticator 上的 6 位码",
     "bind": "绑定",
-    "bound": "新的 2FA 已绑好，请输入它上面的 6 位码登录"
+    "bound": "新的 2FA 已绑好，请输入它上面的 6 位码登录",
+    "rebindWhere": "验证码会发到 {{email}}；请在 {{deadline}}（服务器时间）前绑好。"
   },
   "err": {
     "generic": "出错了，请稍后再试",
@@ -95,6 +96,7 @@
     "BUSY": "系统繁忙，请稍后再试",
     "NOT_ACTIVE_DISABLED": "这个账号已被禁用，不能登录",
     "NOT_ACTIVE_INVITED": "还没激活：请先打开邀请邮件设置密码并绑 2FA",
-    "NOT_ACTIVE_NO_2FA": "还没绑 2FA，请联系超管"
+    "NOT_ACTIVE_NO_2FA": "还没绑 2FA，请联系超管",
+    "CLIENT_IP_UNKNOWN": "取不到你的真实 IP（入口代理没配好），后台暂时不能登录。请联系管理员。已记日志。"
   }
 }

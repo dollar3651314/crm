@@ -349,6 +349,7 @@ export function check(table, opts = {}) {
     } else if (!Number.isInteger(a.batch) || a.batch < 0 || a.batch > 8) problems.push(`${a.id} 的 batch 不对：${a.batch}`);
     if (!['P0', 'P1', 'P2'].includes(a.priority) && !a.void) problems.push(`${a.id} 的优先级不对：${a.priority}`);
     if (!Array.isArray(a.tests)) problems.push(`${a.id} 的 tests 要是数组`);
+    if ('partial' in a && (typeof a.partial !== 'string' || !a.partial.trim())) problems.push(`${a.id} 的 partial 要写清还差哪一半、在哪一批补`);
     a._auto = false;
     for (const t of a.tests || []) {
       if (!isTestFile(t)) {
@@ -455,6 +456,8 @@ export function check(table, opts = {}) {
     const tag = delivered.has(b) ? '已交付' : '未交付';
     report.push(`第 ${b} 批（${tag}）：无条件 ${count(inB, 'auto')} / 有条件 ${count(inB, 'cond')} / 没覆盖 ${count(inB, 'none')}（共 ${inB.length}）；P0 没有无条件用例 ${miss.length} 条` + (delivered.has(b) && miss.length ? `：${miss.join('、')}` : ''));
   }
+  const partial = live.filter((a) => a.partial);
+  if (partial.length) report.push(`只覆盖了一半（有用例也不能当完成，另一半在后面的批次补）：${partial.map((a) => `${a.id}（${a.partial}）`).join('；')}`);
   const inferred = live.filter((a) => a.dependsOnInferred).map((a) => a.id);
   report.push(`依赖"推断实现"的 AC（初标 ${inferred.length} 条，有用例也只算有条件）`);
   // 门禁①：主路径 + 替代路径

@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 // 令牌由 CI 每次随机生成（CRM_E2E_TEST_ADMIN_TOKEN），不进仓库；登录本身在 login.spec.ts 里真的走一遍。
 const TEST_ADMIN_TOKEN = process.env.CRM_E2E_TEST_ADMIN_TOKEN;
 if (!TEST_ADMIN_TOKEN) throw new Error('没有 CRM_E2E_TEST_ADMIN_TOKEN：后台页面冒烟要测试管理员（CI 的 e2e job 会随机生成并配好哈希）');
-test.use({ extraHTTPHeaders: { 'X-Crm-Test-Admin': TEST_ADMIN_TOKEN } });
+// trace 会记下请求头（含令牌），这个文件的用例不留 trace（PR #8 运维安全 🟡1）；CI 上传前还会按令牌原文再扫一遍（scripts/scrub-traces.sh）
+test.use({ extraHTTPHeaders: { 'X-Crm-Test-Admin': TEST_ADMIN_TOKEN }, trace: 'off' });
 
 // 两个前端的名字只在 web/names.json 写一次
 const names = JSON.parse(readFileSync(new URL('../../web/names.json', import.meta.url), 'utf8')) as { admin: string; portal: string; portalBrand: string };

@@ -123,7 +123,11 @@ class Reset2faTest extends AdminTestSupport {
     Cookie saC = login(sa1, OFFICE_IP);
     reset(saC, f9.id(), Map.of("reason", "手机丢了", "confirm", true)); // 08:00:00
     clock.set(T0.plus(Duration.ofHours(24)).minusSeconds(1));
-    assertThat(passwordStep(f9, OFFICE_IP).get("next").asString()).isEqualTo("REBIND");
+    JsonNode rb = passwordStep(f9, OFFICE_IP);
+    assertThat(rb.get("next").asString()).isEqualTo("REBIND");
+    // 重新绑定页要写明验证码发到哪（打码）、哪个时刻前要绑好（服务器时间；12 月是 GMT+2，08:00 UTC 重置 → 次日 10:00）（PR #8 产品审查 🟡2）
+    assertThat(rb.get("maskedEmail").asString()).isEqualTo(f9.email().charAt(0) + "***@example.test");
+    assertThat(rb.get("rebindDeadline").asString()).isEqualTo("2026-12-10 10:00");
     clock.set(T0.plus(Duration.ofHours(24)));
     postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", f9.email(), "password", PASSWORD)).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("RESET_EXPIRED")).andExpect(jsonPath("$.message").value("2FA 重置已过期，请联系超管"));
@@ -210,7 +214,7 @@ class Reset2faTest extends AdminTestSupport {
   void AC_14_65_服务器命令() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Cookie saC = login(sa1, OFFICE_IP);
-    Map<String, String> id = Map.of("path", "OPERATOR", "loginUser", "amos", "sudoUser", "amos", "logname", "amos", "sshKeyFingerprint", "SHA256:abc");
+    Map<String, String> id = Map.of("path", "login", "loginUser", "amos", "loginUid", "1000", "sudoUser", "amos", "tty", "pts/0", "sshKeyFingerprint", "SHA256:abc");
     var ops = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/reset-2fa").header("X-Crm-Ops", opsToken())
         .contentType("application/json");
     mvc.perform(ops.content(JSON.writeValueAsString(Map.of("staff", sa1.email(), "reason", "手机丢了", "identity", id))))
@@ -252,17 +256,17 @@ class Reset2faTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("应急入口 crm operators add-temp / remove-temp 进容器记一条高危审计\"应急·…\"、发安全类提醒；别的命令名拒绝")
-  void 应急入口记审计() throws Exception {
-    var ev = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/event").header("X-Crm-Ops", opsToken())
+  @DisplayName("AC-14-65 控制台 root 紧急路径（宿主机按 loginuid = 0 + 真控制台终端认出来，不过允许名单）：经办人记\"服务器命令·控制台 root·姓名\"，安全提醒里写明；应急加名单的入口已撤掉（404）")
+  void AC_14_65_控制台root() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    var ops = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/reset-2fa").header("X-Crm-Ops", opsToken())
         .contentType("application/json");
-    String tag = "T" + System.nanoTime();
-    mvc.perform(ev.content(JSON.writeValueAsString(Map.of("command", "operators add-temp root", "operator", tag,
-        "identity", Map.of("path", "console-root", "loginUser", "root"))))).andExpect(status().isOk());
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '应急·operators add-temp root' AND actor_name = ? AND high_risk = 1",
-        Integer.class, "服务器命令·控制台 root·" + tag)).isEqualTo(1);
-    assertThat(mailsTo("alert1@example.test")).anySatisfy(m -> assertThat(decoded(m)).contains("crm operators add-temp root").contains(tag));
-    mvc.perform(ev.content(JSON.writeValueAsString(Map.of("command", "reset-2fa", "operator", tag, "identity", Map.of()))))
-        .andExpect(status().isBadRequest());
+    mvc.perform(ops.content(JSON.writeValueAsString(Map.of("staff", String.valueOf(sa1.id()), "operator", "Amos", "reason", "SSH 账号坏了",
+        "identity", Map.of("path", "console-root", "loginUser", "root", "loginUid", "0", "tty", "tty1", "sshKeyFingerprint", "无"))))).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE object_id = ? AND action = '重置 2FA' AND high_risk = 1", String.class,
+        String.valueOf(sa1.id()))).isEqualTo("服务器命令·控制台 root·Amos");
+    assertThat(mailsTo("alert1@example.test")).anySatisfy(m -> assertThat(decoded(m)).contains("服务器命令·控制台 root·Amos").contains("#" + sa1.id()));
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/event").header("X-Crm-Ops", opsToken())
+        .contentType("application/json").content("{\"command\":\"operators add-temp root\"}")).andExpect(status().isNotFound());
   }
 }

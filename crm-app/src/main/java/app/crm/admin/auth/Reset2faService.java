@@ -21,7 +21,8 @@ import org.springframework.transaction.annotation.Transactional;
  * 给本人发"你的 2FA 已被重置……"、给 {@code SECURITY_ALERT_EMAILS} 发安全提醒。
  * <ul>
  *   <li>后台：只有超管（第 1 批 C 换成权限点 XT-09）；不能重置自己的；原因必填；要二次确认；没权限的记"越权访问"（单独事务，AC-14-64）。</li>
- *   <li>服务器命令 {@code crm reset-2fa}：经办人、原因都必填，经办人记"服务器命令·姓名"，另记服务器登录身份和 SSH 公钥指纹（宿主机脚本核对后传进来）。</li>
+ *   <li>服务器命令 {@code crm reset-2fa}：经办人、原因都必填，经办人记"服务器命令·姓名"（控制台 root 紧急路径记"服务器命令·控制台 root·姓名"），
+ *       另记服务器登录身份（loginuid 对应的用户）和 SSH 公钥指纹（宿主机脚本核对后传进来）。</li>
  * </ul>
  */
 @Service
@@ -61,7 +62,9 @@ public class Reset2faService {
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
         : repo.byEmail(staffRef == null ? "" : staffRef.strip().toLowerCase(Locale.ROOT));
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
-    String name = "服务器命令·" + operator.strip();
+    // 控制台 root 紧急路径（宿主机脚本按 loginuid = 0 + 真控制台终端认出来，不过允许名单）单独写明，安全提醒里看得出来
+    boolean console = identity != null && "console-root".equals(identity.get("path"));
+    String name = "服务器命令·" + (console ? "控制台 root·" : "") + operator.strip();
     doReset(s.id(), new Actor(Audit.ActorType.SERVER_CMD, null, name), reason.strip(), null, identity, name);
     return s.id();
   }
@@ -74,20 +77,6 @@ public class Reset2faService {
     extra.put("why", why);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, "服务器命令·" + (operator == null || operator.isBlank() ? "（没填）" : operator.strip())),
         AdminAuthService.CATEGORY, null, null, "拒绝·服务器命令", null, null, extra, null, null, true));
-  }
-
-  /** 服务器上的应急操作（crm operators add-temp / remove-temp，宿主机已按"控制台 root"三条核对）：记高危审计、发安全类提醒（13.4） */
-  @Transactional
-  public void serverEvent(String command, String operator, Map<String, String> identity) {
-    String cmd = command == null ? "" : command.strip();
-    if (!cmd.startsWith("operators add-temp") && !cmd.equals("operators remove-temp")) throw new BizException(400, "BAD_COMMAND", "不认识的命令");
-    String who = "服务器命令·控制台 root" + (operator == null || operator.isBlank() ? "" : "·" + operator.strip());
-    Map<String, Object> extra = new LinkedHashMap<>(identity);
-    extra.put("command", cmd);
-    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, who), AdminAuthService.CATEGORY, null, null, "应急·" + cmd, null, null, extra, null, null, true));
-    mail.securityAlert("E49_ALERT", "【安全提醒】服务器应急操作 / Server emergency operation",
-        who + " 在服务器上执行了 crm " + cmd + "（控制台 root 应急入口）。不是你本人操作请马上检查服务器。\n\n"
-            + who + " ran crm " + cmd + " on the server via the console root emergency path.");
   }
 
   private void doReset(long staffId, Actor actor, String reason, String ip, Map<String, String> identity, String byName) {

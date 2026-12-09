@@ -21,13 +21,13 @@ test('AC-14-56 AC-14-63 AC-14-65 打开深链接先去登录页，邮箱 + 密�
   await expect(page.getByTestId('me-name')).toHaveText('E2E 财务');
 
   // ② 服务器命令 crm reset-2fa 进容器的那一半：不写经办人、不写原因都拒绝；写全后重置
-  expect(ops('/internal/ops/reset-2fa', { staff: f9.email, reason: '手机丢了', identity: { path: 'login', loginUser: 'amos' } }).status).toBe(400);
-  expect(ops('/internal/ops/reset-2fa', { staff: f9.email, operator: 'Amos', identity: { path: 'login', loginUser: 'amos' } }).status).toBe(400);
+  expect(ops('/internal/ops/reset-2fa', { staff: f9.email, reason: '手机丢了', identity: { path: 'ssh-key', loginUser: 'amos' } }).status).toBe(400);
+  expect(ops('/internal/ops/reset-2fa', { staff: f9.email, operator: 'Amos', identity: { path: 'ssh-key', loginUser: 'amos' } }).status).toBe(400);
   const r = ops('/internal/ops/reset-2fa', {
     staff: f9.email,
     operator: 'Amos',
     reason: '手机丢了',
-    identity: { path: 'login', loginUser: 'amos', sudoUser: 'amos', logname: '无', sshKeyFingerprint: '无' },
+    identity: { path: 'ssh-key', loginUser: 'amos', loginUid: '1000', sudoUser: 'amos', tty: 'pts/0', sshKeyFingerprint: 'SHA256:e2e' },
   });
   expect(r.status).toBe(200);
   expect(sql(`SELECT actor_name, reason, high_risk FROM audit_log WHERE object_type = 'staff' AND object_id = '${f9.id}' AND action = '重置 2FA';`)).toBe('服务器命令·Amos\t手机丢了\t1');
@@ -87,4 +87,13 @@ test('AC-14-59 连错 5 次密码锁定：对的密码也进不去，页面提�
   await page.getByRole('button', { name: '下一步' }).click();
   await expect(page.getByTestId('login-error')).toHaveText(/失败次数过多，账号已锁定，请 1[45] 分钟后再试/);
   expect(sql(`SELECT result, COUNT(*) FROM login_log WHERE staff_id = ${f8.id} GROUP BY result ORDER BY result;`)).toBe('BAD_PASSWORD\t5\nLOCKED\t1');
+});
+
+test('客户端 IP：经 Nginx 进来时伪造的 X-Forwarded-For 不认（默认谁的都不认），登录日志记的是直接连上来的那一端（PR #8 运维安全 🔴1）', async ({ request }) => {
+  const email = `e2e-xff-${Date.now()}@example.test`;
+  const res = await request.post('/api/admin/auth/login', { data: { email, password: 'wrong-password' }, headers: { 'X-Forwarded-For': '203.0.113.77' } });
+  expect(res.status()).toBe(401);
+  const ip = sql(`SELECT ip FROM login_log WHERE email_lc = '${email}';`);
+  expect(ip).toMatch(/^[0-9a-f.:]+$/);
+  expect(ip).not.toBe('203.0.113.77');
 });

@@ -36,7 +36,7 @@ class AdminInterceptor implements HandlerInterceptor {
     String ip = ClientIp.of(req);
     if (!auth.ipAllowed(ip)) {
       log.warn("后台请求的 IP 不在白名单（{}）", req.getRequestURI());
-      throw new BizException(403, "IP_DENIED", "登录被拒：你的 IP " + ip + " 不在白名单。请联系管理员。已记日志。");
+      throw new BizException(403, "IP_DENIED", "登录被拒：你的 IP " + ip + " 不在白名单。请联系管理员。已记日志。", java.util.Map.<String, Object>of("ip", ip));
     }
     String test = req.getHeader(TestAdmin.HEADER);
     if (test != null) {

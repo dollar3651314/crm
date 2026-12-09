@@ -46,6 +46,17 @@ test('AC-39-02 CI 输出 AC 覆盖统计（三栏）和 P0 未覆盖清单', () 
   assert.ok(report.some((r) => r.startsWith('第 2 批（已交付）：无条件 1 / 有条件 0 / 没覆盖 1（共 2）')));
 });
 
+test('只覆盖一半的 AC（partial）单独列出来；partial 不能是空的', () => {
+  const t = base();
+  t.acs[0].tests = ['scripts/a.test.mjs'];
+  t.acs[0].partial = '界面在第 3 批';
+  const { problems: p, report } = check(t, opts());
+  assert.deepEqual(p, []);
+  assert.ok(report.includes('只覆盖了一半（有用例也不能当完成，另一半在后面的批次补）：AC-01-01（界面在第 3 批）'));
+  t.acs[0].partial = ' ';
+  assert.match(problems(t), /AC-01-01 的 partial 要写清还差哪一半/);
+});
+
 test('AC-39-02 依赖推断实现的 AC 有用例也不算进主数字，只算有条件', () => {
   const t = base();
   t.acs[0].tests = ['scripts/a.test.mjs'];

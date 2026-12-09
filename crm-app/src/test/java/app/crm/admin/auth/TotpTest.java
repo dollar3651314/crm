@@ -42,13 +42,22 @@ class TotpTest {
   }
 
   @Test
-  @DisplayName("2FA 密钥加密：换一个员工号解不开（密文互换无效）；密钥长度不对拒绝")
+  @DisplayName("2FA 密钥加密：换一个员工号解不开（密文互换无效）；密钥长度不对拒绝；生产没填拒绝；非生产没填用随机临时密钥（每次不同，仓库里没有固定值）")
   void 加密() {
-    TotpCipher c = new TotpCipher(Base64.getEncoder().encodeToString(new byte[32]));
+    var prod = new org.springframework.mock.env.MockEnvironment();
+    var test = new org.springframework.mock.env.MockEnvironment();
+    test.setActiveProfiles("test");
+    TotpCipher c = new TotpCipher(Base64.getEncoder().encodeToString(new byte[32]), prod);
     byte[] secret = Totp.newSecret();
     byte[] enc = c.encrypt(7, secret);
     assertThat(c.decrypt(7, enc)).isEqualTo(secret);
     assertThatThrownBy(() -> c.decrypt(8, enc)).isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> new TotpCipher("")).hasMessageContaining("CRM_TOTP_KEY");
+    assertThatThrownBy(() -> new TotpCipher("", prod)).hasMessageContaining("CRM_TOTP_KEY");
+    assertThatThrownBy(() -> new TotpCipher(Base64.getEncoder().encodeToString(new byte[16]), test)).hasMessageContaining("32 字节");
+    TotpCipher t1 = new TotpCipher("", test);
+    TotpCipher t2 = new TotpCipher("", test);
+    byte[] e1 = t1.encrypt(7, secret);
+    assertThat(t1.decrypt(7, e1)).isEqualTo(secret);
+    assertThatThrownBy(() -> t2.decrypt(7, e1)).isInstanceOf(IllegalStateException.class);
   }
 }

@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.util.List;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
@@ -25,6 +26,13 @@ public class FixedWindowLimiter {
   public static class Unavailable extends RuntimeException {
     public Unavailable(Throwable cause) {
       super("限流服务不可用", cause, false, false);
+      if (full(cause)) LoggerFactory.getLogger(FixedWindowLimiter.class).error("Redis 写满了（maxmemory，noeviction 不清键）：限次计数写不进去，按限流服务不可用处理");
+    }
+
+    /** Redis 回 OOM（写满、不清键）：要人看一下，不只是偶发连不上 */
+    static boolean full(Throwable t) {
+      for (Throwable c = t; c != null; c = c.getCause()) if (c.getMessage() != null && c.getMessage().contains("OOM")) return true;
+      return false;
     }
   }
 

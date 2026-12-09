@@ -114,8 +114,9 @@ class StaffAuthRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
-  void useTicket(String hash, LocalDateTime now) {
-    jdbc.update("UPDATE admin_login_ticket SET used_at = ? WHERE ticket_hash = ? AND used_at IS NULL", now, hash);
+  /** 用掉一张登录凭据：只有还没用过、没过期的才用得掉（条件更新，并发时只有一个请求能用掉）；返回是否用掉了 */
+  boolean useTicket(String hash, LocalDateTime now) {
+    return jdbc.update("UPDATE admin_login_ticket SET used_at = ? WHERE ticket_hash = ? AND used_at IS NULL AND expires_at > ?", now, hash, now) == 1;
   }
 
   void ticketEmailVerified(String hash, LocalDateTime now) {
@@ -152,8 +153,10 @@ class StaffAuthRepo {
     jdbc.update("UPDATE staff_email_code SET used_at = ? WHERE id = ?", now, id);
   }
 
-  /** 后台 IP 白名单（为空 = 不限制） */
-  List<String> ipAllow() {
-    return jdbc.queryForList("SELECT cidr FROM admin_ip_allow", String.class);
+  record IpRow(long id, String cidr) {}
+
+  /** 后台 IP 白名单的每一行 */
+  List<IpRow> ipAllow() {
+    return jdbc.query("SELECT id, cidr FROM admin_ip_allow ORDER BY id", (rs, i) -> new IpRow(rs.getLong(1), rs.getString(2)));
   }
 }

@@ -77,7 +77,8 @@
     "manualKey": "Cannot scan? Enter this key:",
     "newCode": "6-digit code from your authenticator",
     "bind": "Bind",
-    "bound": "New 2FA bound. Enter its 6-digit code to sign in."
+    "bound": "New 2FA bound. Enter its 6-digit code to sign in.",
+    "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
   },
   "err": {
     "generic": "Something went wrong. Please try again.",
@@ -95,6 +96,7 @@
     "BUSY": "The system is busy. Please try again later.",
     "NOT_ACTIVE_DISABLED": "This account is disabled.",
     "NOT_ACTIVE_INVITED": "Not activated yet: open the invitation email to set a password and bind 2FA.",
-    "NOT_ACTIVE_NO_2FA": "2FA is not set up. Contact a super admin."
+    "NOT_ACTIVE_NO_2FA": "2FA is not set up. Contact a super admin.",
+    "CLIENT_IP_UNKNOWN": "Your real IP could not be determined (the entry proxy is misconfigured), so the admin console is unavailable. Contact an administrator. This was logged."
   }
 }

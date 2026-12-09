@@ -135,7 +135,7 @@ test('AC-14-59 AC-14-61 锁定：提示剩余分钟数；2FA 码不对照原型�
 test('AC-14-63 AC-14-66 2FA 被重置过：密码对了只能进"绑定 2FA"；先发、验邮箱验证码（输错不给二维码），验过才出二维码；输对新码绑好后回到输 2FA、登录进去', async () => {
   let mailTries = 0;
   const f = backend('UNAUTHORIZED', {
-    '/api/admin/auth/login': () => json({ next: 'REBIND', ticket: 'rb-1' }),
+    '/api/admin/auth/login': () => json({ next: 'REBIND', ticket: 'rb-1', maskedEmail: 'f***@example.test', rebindDeadline: '2026-12-10 10:00' }),
     '/api/admin/auth/rebind/send-code': () => json({ sent: true }),
     '/api/admin/auth/rebind/verify-code': () =>
       mailTries++ === 0 ? apiError(400, 'BAD_EMAIL_CODE', '邮箱验证码不对') : json({ otpauthUri: 'otpauth://totp/crm:f9?secret=ABC', manualKey: 'ABCD EFGH' }),
@@ -144,6 +144,8 @@ test('AC-14-63 AC-14-66 2FA 被重置过：密码对了只能进"绑定 2FA"；�
   renderAt('/staff');
   await typePassword();
   expect(await screen.findByText('你的 2FA 已被超管重置。先验邮箱验证码，再绑定新的 2FA（24 小时内要绑好）。')).toBeInTheDocument();
+  // 验证码发到哪（打码的邮箱）、几点前要绑好（服务器时间）：PR #8 产品 🟡2
+  expect(screen.getByTestId('rebind-where')).toHaveTextContent('验证码会发到 f***@example.test；请在 2026-12-10 10:00（服务器时间）前绑好。');
   expect(screen.queryByLabelText('6 位码')).toBeNull();
   expect(screen.getByRole('button', { name: '绑定' })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
@@ -197,6 +199,28 @@ test('退出：调退出接口后回登录页；再进后台页面要重新登�
   await userEvent.click(screen.getByRole('button', { name: /退出/ }));
   await waitFor(() => expect(where()).toBe('/login'));
   expect(f.mock.calls.some(([u]) => u === '/api/admin/auth/logout')).toBe(true);
+});
+
+test('AC-14-03 白名单外打开任意后台页：门禁显示 IP 被拒的原因（带 IP），不是"连不上服务器"、不跳登录；英文界面同样有 IP（PR #8 产品 🔴1）', async () => {
+  stubApi({
+    '/api/admin/me': () => apiError(403, 'IP_DENIED', '登录被拒：你的 IP 198.51.100.7 不在白名单。请联系管理员。已记日志。', { ip: '198.51.100.7' }),
+    '/api/ping': () => json({ serverOffsetHours: 2 }),
+  });
+  renderAt('/funds');
+  expect(await screen.findByText('登录被拒：你的 IP 198.51.100.7 不在白名单。请联系管理员。已记日志。')).toBeInTheDocument();
+  expect(screen.queryByText('连不上服务器，请稍后再试')).toBeNull();
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  expect(where()).toBe('/funds');
+  await act(() => i18n.changeLanguage('en'));
+  expect(await screen.findByText('Sign-in refused: your IP 198.51.100.7 is not on the allowlist. Contact an administrator. This was logged.')).toBeInTheDocument();
+  await act(() => i18n.changeLanguage('zh-CN'));
+});
+
+test('取不到真实 IP（入口代理没配好，503 CLIENT_IP_UNKNOWN）：门禁显示原因，不是"连不上服务器"', async () => {
+  stubApi({ '/api/admin/me': () => apiError(503, 'CLIENT_IP_UNKNOWN', 'x'), '/api/ping': () => json({ serverOffsetHours: 2 }) });
+  renderAt('/home');
+  expect(await screen.findByText(/取不到你的真实 IP/)).toBeInTheDocument();
+  expect(screen.queryByText('连不上服务器，请稍后再试')).toBeNull();
 });
 
 test('连不上服务器：门禁显示"连不上服务器"，不进后台也不跳登录', async () => {

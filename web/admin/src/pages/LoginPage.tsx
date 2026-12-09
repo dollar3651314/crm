@@ -7,7 +7,8 @@ import names from '../../../names.json';
 import { api, ApiError, errorText } from '../api';
 import { safeBack } from '../auth/me';
 
-type Step = { next: 'TOTP' | 'REBIND'; ticket: string };
+/** 密码对了以后的下一步；REBIND 时带打码的邮箱（验证码发到哪）和绑定截止时刻（服务器时间，yyyy-MM-dd HH:mm） */
+type Step = { next: 'TOTP' | 'REBIND'; ticket: string; maskedEmail?: string | null; rebindDeadline?: string | null };
 type Secret = { otpauthUri: string; manualKey: string };
 
 const SIX = /^\d{6}$/;
@@ -26,6 +27,7 @@ export function LoginPage() {
   const reason = params.get('reason');
   const [step, setStep] = useState<'password' | 'totp' | 'rebind'>('password');
   const [ticket, setTicket] = useState('');
+  const [rebind, setRebind] = useState<{ email: string; deadline: string } | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -73,6 +75,7 @@ export function LoginPage() {
   const goStep = (s: Step) => {
     setTicket(s.ticket);
     setCode('');
+    if (s.next === 'REBIND') setRebind({ email: s.maskedEmail ?? '', deadline: s.rebindDeadline ?? '' });
     setStep(s.next === 'REBIND' ? 'rebind' : 'totp');
   };
   const onPassword = (e: FormEvent) => {
@@ -158,7 +161,13 @@ export function LoginPage() {
         )}
         {step === 'rebind' && (
           <form onSubmit={onBind}>
-            <Alert type="warning" showIcon message={t('login.rebindHint')} style={{ marginBottom: 12 }} />
+            <Alert
+              type="warning"
+              showIcon
+              message={t('login.rebindHint')}
+              description={rebind && rebind.email && rebind.deadline ? <span data-testid="rebind-where">{t('login.rebindWhere', rebind)}</span> : undefined}
+              style={{ marginBottom: 12 }}
+            />
             <label className="field">
               <span>{t('login.mailCode')}</span>
               <Space.Compact style={{ width: '100%' }}>

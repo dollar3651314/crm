@@ -5,17 +5,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
+import app.crm.common.db.RuntimeGrants;
+import app.crm.common.db.RuntimePrivilegeCheck;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
-/** 审计只增（技术方案 8.6；说明书 33 的 SJ-6）：没有改删入口；直接改、删表被触发器拦；敏感字段只写"已改"。 */
+/** 审计只增（技术方案 8.6；说明书 33 的 SJ-6）：没有改删入口；运行账号没有改、删、清空、改表、删触发器的权限，触发器是第二道；敏感字段只写"已改"。 */
 @SpringBootTest
 @ActiveProfiles("test")
 class AuditAppendOnlyTest {
@@ -27,19 +34,70 @@ class AuditAppendOnlyTest {
   @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
   RequestMappingHandlerMapping mappings;
 
+  @Value("${spring.datasource.url}")
+  String url;
+  @Value("${spring.flyway.user}")
+  String migrateUser;
+  @Value("${spring.flyway.password:}")
+  String migratePassword;
+
   @Test
-  @DisplayName("AC-33-02 审计没有修改、删除入口；用应用连库的账号直接 UPDATE、DELETE audit_log 都失败（触发器拦，迁移账号有权限也拦）")
-  void AC_33_02_只增不改不删() {
+  @DisplayName("AC-33-02 审计没有修改、删除入口；用运行账号（crm-app 连库的账号）直接 UPDATE、DELETE、TRUNCATE、DROP TRIGGER、DROP / ALTER / RENAME TABLE 都失败；迁移账号改删也被触发器拦")
+  void AC_33_02_只增不改不删() throws Exception {
     audit.write(new Entry(Actor.system(), "系统", "x", "1", "测试", null, Map.of("a", 1), null, null, null, false));
     long id = jdbc.queryForObject("SELECT MAX(id) FROM audit_log", Long.class);
-    assertThatThrownBy(() -> jdbc.update("UPDATE audit_log SET action = 'changed' WHERE id = ?", id)).hasStackTraceContaining("append-only");
-    assertThatThrownBy(() -> jdbc.update("DELETE FROM audit_log WHERE id = ?", id)).hasStackTraceContaining("append-only");
+    // 第一道：运行账号没有这些权限（PR #8 测试审查 🔴1：触发器挡不住 TRUNCATE、DROP TRIGGER）
+    for (String sql : List.of("UPDATE audit_log SET action = 'changed' WHERE id = " + id, "DELETE FROM audit_log WHERE id = " + id, "TRUNCATE TABLE audit_log",
+        "DROP TRIGGER audit_log_no_delete", "DROP TRIGGER audit_log_no_update", "DROP TABLE audit_log", "ALTER TABLE audit_log ADD COLUMN x INT",
+        "ALTER TABLE audit_log DISABLE KEYS", "RENAME TABLE audit_log TO audit_log_old", "CREATE TABLE audit_log_copy LIKE audit_log",
+        "CREATE TRIGGER t_x BEFORE INSERT ON audit_log FOR EACH ROW SET NEW.action = 'x'",
+        "CREATE FUNCTION f_x() RETURNS INT DETERMINISTIC RETURN 1", "GRANT DELETE ON audit_log TO CURRENT_USER")) {
+      assertThatThrownBy(() -> jdbc.execute(sql)).as(sql).hasStackTraceContaining("denied");
+    }
+    assertThat(jdbc.queryForObject("SELECT action FROM audit_log WHERE id = ?", String.class, id)).isEqualTo("测试");
+    // 运行账号的权限正好是"按表授权、只增的表只有 SELECT、INSERT"
+    assertThat(RuntimePrivilegeCheck.problems(jdbc.queryForList("SHOW GRANTS", String.class))).isEmpty();
+    // 第二道：有权限的迁移账号逐行改、删也被触发器拦
+    try (Connection c = DriverManager.getConnection(url, migrateUser, migratePassword); Statement st = c.createStatement()) {
+      // 两个触发器都还在（运行账号没有 TRIGGER 权限，连看都看不到，所以用迁移账号查）
+      try (var rs = st.executeQuery("SELECT COUNT(*) FROM information_schema.triggers WHERE event_object_table = 'audit_log' AND trigger_schema = DATABASE()")) {
+        rs.next();
+        assertThat(rs.getInt(1)).isEqualTo(2);
+      }
+      assertThatThrownBy(() -> st.executeUpdate("UPDATE audit_log SET action = 'changed' WHERE id = " + id)).hasMessageContaining("append-only");
+      assertThatThrownBy(() -> st.executeUpdate("DELETE FROM audit_log WHERE id = " + id)).hasMessageContaining("append-only");
+    }
     assertThat(jdbc.queryForObject("SELECT action FROM audit_log WHERE id = ?", String.class, id)).isEqualTo("测试");
     // 没有任何改、删审计的接口（列表 L12 在第 1 批 C 做，只有查询）
     mappings.getHandlerMethods().forEach((info, hm) -> {
       boolean auditPath = info.getPatternValues().stream().anyMatch(p -> p.toLowerCase().contains("audit"));
       if (auditPath) assertThat(info.getMethodsCondition().getMethods()).doesNotContain(RequestMethod.PUT, RequestMethod.DELETE, RequestMethod.PATCH);
     });
+  }
+
+  @Test
+  @DisplayName("运行账号权限太大就拒绝启动：全局权限、库级权限（镜像建的整库账号）、只增的表多了 UPDATE / DELETE / DROP、能再授权、角色")
+  void 运行账号权限检查() {
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT USAGE ON *.* TO `crm`@`%`", "GRANT SELECT, INSERT, UPDATE, DELETE ON `crm`.`staff` TO `crm`@`%`",
+        "GRANT SELECT, INSERT ON `crm`.`audit_log` TO `crm`@`%`"))).isEmpty();
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT ALL PRIVILEGES ON `crm`.* TO `crm`@`%`"))).singleElement().asString().contains("库级权限");
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SUPER ON *.* TO `crm`@`%`"))).singleElement().asString().contains("全局权限");
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SELECT, INSERT, DELETE ON `crm`.`audit_log` TO `crm`@`%`"))).singleElement().asString()
+        .contains("audit_log").contains("DELETE");
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SELECT, DROP ON `crm`.`staff` TO `crm`@`%`"))).singleElement().asString().contains("DROP");
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SELECT, DELETE ON `crm`.`flyway_schema_history` TO `crm`@`%`"))).singleElement().asString()
+        .contains("flyway_schema_history").contains("DELETE");
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SELECT ON `crm`.`staff` TO `crm`@`%` WITH GRANT OPTION"))).singleElement().asString()
+        .contains("GRANT OPTION");
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT `admin`@`%` TO `crm`@`%`"))).singleElement().asString().contains("不认识");
+  }
+
+  @Test
+  @DisplayName("迁移跑完给运行账号按表授权：普通表四种、只增的表只有 SELECT、INSERT，Flyway 自己的记录表只能看")
+  void 按表授权() {
+    assertThat(RuntimeGrants.statements("crm", List.of("audit_log", "flyway_schema_history", "staff"), "crm", "%")).containsExactly(
+        "GRANT SELECT, INSERT ON `crm`.`audit_log` TO 'crm'@'%'", "GRANT SELECT ON `crm`.`flyway_schema_history` TO 'crm'@'%'",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON `crm`.`staff` TO 'crm'@'%'");
   }
 
   @Test

@@ -1,9 +1,13 @@
 # 测试 profile：连本机或 CI 服务容器里的 MySQL（库名 crm_test），不连任何外部服务。
 spring:
   datasource:
-    url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm_test?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
-    username: ${CRM_DB_USER:root}
+    url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
+    # 运行账号和迁移账号分开（和服务器一样）：CI 的 backend job 先用 root 建好这两个账号，本机照 CI 那一步建
+    username: ${CRM_DB_USER:crm_app}
     password: ${CRM_DB_PASSWORD:}
+  flyway:
+    user: ${CRM_DB_MIGRATE_USER:crm_migrate}
+    password: ${CRM_DB_MIGRATE_PASSWORD:}
   data:
     redis:
       host: ${CRM_REDIS_HOST:127.0.0.1}
@@ -15,6 +19,8 @@ spring:
       mail.smtp.auth: false
       mail.smtp.ssl.enable: false
 crm:
+  db:
+    app-user: ${CRM_DB_USER:crm_app}
   mail:
     # 发送任务不自己跑（每个用例手动 flush，结果确定）
     poll-ms: 3600000

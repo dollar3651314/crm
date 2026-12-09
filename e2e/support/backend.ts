@@ -1,16 +1,20 @@
 // e2e 直接碰后端的几件事（只对本机 / CI 用 Docker Compose 起的整套）：
-//   - 造员工：docker exec 进 mysql 容器写 staff（密码是下面固定的测试密码的 BCrypt；2FA 密钥用仓库里的测试假密钥加密，和 crm-app 非生产 profile 的默认值一样）
+//   - 造员工：docker exec 进 mysql 容器写 staff（密码是下面固定的测试密码的 BCrypt；2FA 密钥用 CRM_TOTP_KEY 加密：起整套时随机生成、同一个值也给了 crm-app，仓库里没有）
 //   - 服务器命令进容器的那一半：docker exec 进 crm-app 容器，用容器里的令牌调 /internal/ops/…（和 deploy/crm 的 ops_call 一样）
 //   - 读假邮箱：mt5-sim 的 GET /sim/mails（compose.build.yml 把 8095 映射到本机）
 //   - 算 2FA 6 位码（RFC 6238：HMAC-SHA1、30 秒、6 位）
-// 数据库密码不经过这里：mysql 容器里本来就有 MYSQL_PASSWORD。
+// 数据库密码不经过这里：mysql 容器里本来就有运行账号 crm 的密码（环境变量 CRM_DB_PASSWORD，给初始化脚本建账号用）；用运行账号，只能增删改查。
 import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const PROJECT = process.env.CRM_E2E_COMPOSE_PROJECT || 'crm';
 const SIM = process.env.CRM_E2E_SIM_URL || 'http://127.0.0.1:8095';
-/** 仓库里的测试假密钥（crm-app application.yml 非生产 profile 的默认 CRM_TOTP_KEY；生产认出它就拒绝启动） */
-const TEST_TOTP_KEY = Buffer.from('Y3JtLXRlc3Qtb25seS10b3RwLWtleS0zMmJ5dGVzISE=', 'base64');
+/** 2FA 加密钥匙：和 crm-app 用的同一个 CRM_TOTP_KEY（CI 起整套时随机生成；本机跑先 export 同一个值再 docker compose up）。PR #8 运维安全 🟡3：不用仓库里的常量 */
+function totpKey(): Buffer {
+  const k = Buffer.from(process.env.CRM_TOTP_KEY ?? '', 'base64');
+  if (k.length !== 32) throw new Error('没有 CRM_TOTP_KEY（32 字节 Base64，要和起整套时给 crm-app 的同一个值）');
+  return k;
+}
 /** e2e 员工的固定测试密码和它的 BCrypt（cost 10）。只在测试数据里用 */
 export const E2E_PASSWORD = 'e2e-only-Passw0rd!';
 const E2E_PASSWORD_BCRYPT = '$2a$10$oe.h.Nzl9ThsdaW1DQTJpOculJloUYLinMj4wZ6PkERiXphqDVoce';
@@ -23,7 +27,7 @@ const container = (service: string) => {
 
 /** 在 mysql 容器里执行 SQL，返回结果（制表符分隔、无表头） */
 export function sql(statement: string): string {
-  return execFileSync('docker', ['exec', '-i', container('mysql'), 'sh', '-c', 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --default-character-set=utf8mb4 -ucrm crm -N -B'], { input: statement, encoding: 'utf8' }).trim();
+  return execFileSync('docker', ['exec', '-i', container('mysql'), 'sh', '-c', 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql --default-character-set=utf8mb4 -ucrm crm -N -B'], { input: statement, encoding: 'utf8' }).trim();
 }
 const q = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 
@@ -43,7 +47,7 @@ export function seedStaff(name: string, role = 'fn'): Staff {
   const id = Number(sql(`SELECT id FROM staff WHERE email_lc = ${q(email)};`));
   const secret = randomBytes(20);
   const nonce = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', TEST_TOTP_KEY, nonce);
+  const c = createCipheriv('aes-256-gcm', totpKey(), nonce);
   c.setAAD(Buffer.from(`staff:${id}`, 'ascii'));
   const enc = Buffer.concat([nonce, c.update(secret), c.final(), c.getAuthTag()]);
   sql(`UPDATE staff SET totp_secret_enc = UNHEX('${enc.toString('hex')}') WHERE id = ${id};`);

@@ -32,8 +32,10 @@ public class Mail {
         kind, to, subject, body, now, now);
   }
 
-  /** 安全类提醒：发给 {@code SECURITY_ALERT_EMAILS} 里的每个地址（只从环境变量读，后台改不了，11.1、G-4）；没配就不发，返回发了几封 */
+  /** 安全类提醒：发给 {@code SECURITY_ALERT_EMAILS} 里的每个地址（只从环境变量读，后台改不了，11.1、G-4）；没配就不发、记 ERROR，返回发了几封 */
   public int securityAlert(String kind, String subject, String body) {
+    // 没配收件人（只可能在非生产：生产没填拒绝启动）时一封都发不出去，记 ERROR 让人看得见（PR #8 运维安全 🟡4）
+    if (securityAlertEmails.isEmpty()) org.slf4j.LoggerFactory.getLogger(Mail.class).error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 这封提醒没发出去", kind);
     for (String to : securityAlertEmails) enqueue(kind, to, subject, body);
     return securityAlertEmails.size();
   }

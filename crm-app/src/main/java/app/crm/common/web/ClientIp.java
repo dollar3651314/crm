@@ -8,8 +8,8 @@ import java.util.regex.Pattern;
 
 /**
  * 取客户端 IP（技术方案 8.1"客户端 IP 怎么取"）：<b>业务代码只调这一个函数</b>。只认 {@code getRemoteAddr()}：
- * Nginx 用 {@code X-Forwarded-For $remote_addr} 覆盖（不是追加），Tomcat 只采信内网代理传来的这个头（{@code server.forward-headers-strategy=native}），
- * 客户端自己带的 {@code X-Forwarded-For} 不起作用。
+ * Nginx 用 {@code X-Forwarded-For $remote_addr} 覆盖（不是追加），Tomcat 只采信 web 容器那一个地址传来的这个头（{@link TrustedProxies}），
+ * 客户端自己带的、crm-net 里别的容器带的 {@code X-Forwarded-For} 都不起作用。
  */
 public final class ClientIp {
   private static final Pattern LITERAL = Pattern.compile("[0-9A-Fa-f:.]+");

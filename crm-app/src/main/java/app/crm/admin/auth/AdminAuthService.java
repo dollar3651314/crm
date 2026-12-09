@@ -5,22 +5,28 @@ import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
+import app.crm.common.guard.ProductionGuard;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
 import app.crm.common.web.ClientIp;
+import app.crm.common.web.TrustedProxies;
 import app.crm.notify.api.Mail;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,8 +56,22 @@ public class AdminAuthService {
   static final String CATEGORY = "账号与权限";
   static final String ISSUER = "crm 内部后台";
 
-  /** 密码这一步的结果：下一步做什么（TOTP 输 2FA / REBIND 重新绑定）和凭据 */
-  public record Step(String next, String ticket) {}
+  /**
+   * 密码这一步的结果：下一步做什么（TOTP 输 2FA / REBIND 重新绑定）和凭据。重新绑定时另给打码的邮箱（验证码发到哪）和截止时刻
+   * （重置后 24 小时，服务器时间 {@code yyyy-MM-dd HH:mm}，PR #8 产品审查 🟡2）。
+   */
+  public record Step(String next, String ticket, String maskedEmail, String rebindDeadline) {
+    static Step totp(String ticket) {
+      return new Step("TOTP", ticket, null, null);
+    }
+  }
+
+  private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+  /** 重新绑定的截止时刻，按服务器时间（MT5 服务器的墙上时间，和前端顶栏"服务器时间 GMT+2"一致），截到分钟 */
+  static String deadline(LocalDateTime resetAtUtc) {
+    return ServerTime.toWall(resetAtUtc.plus(RESET_TTL).toInstant(ZoneOffset.UTC)).format(MINUTE);
+  }
 
   /** 登录成功：会话令牌原值只在这里出现一次，写进 Cookie */
   public record Login(String token, long staffId, String name) {}
@@ -66,8 +86,14 @@ public class AdminAuthService {
   private final ActivityStore activity;
   private final TotpCipher cipher;
   private final Clock clock;
+  private final TrustedProxies proxies;
+  private final boolean production;
+  private final AtomicLong lastWarn = new AtomicLong(Long.MIN_VALUE / 2);
 
-  AdminAuthService(StaffAuthRepo repo, Audit audit, Mail mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock) {
+  AdminAuthService(StaffAuthRepo repo, Audit audit, Mail mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock,
+      TrustedProxies proxies, Environment env) {
+    this.proxies = proxies;
+    this.production = ProductionGuard.isProduction(env);
     this.repo = repo;
     this.audit = audit;
     this.mail = mail;
@@ -88,11 +114,49 @@ public class AdminAuthService {
 
   // ---------------------------------------------------------------- 白名单、限次
 
-  /** 后台 IP 白名单：为空不限制 */
+  /**
+   * 后台 IP 白名单（PR #8 运维安全 🔴1、🟡5）：
+   * <ul>
+   *   <li>客户端 IP 是"真实 IP 已经丢了"的地址（Docker 网桥网关，{@link TrustedProxies#unreliable}）：生产拒绝（503）并记 ERROR；测试环境记警告、照常走。</li>
+   *   <li>白名单为空：测试环境不限制（原型 v6），每分钟最多记一次警告；生产拒绝并记 ERROR（生产至少要有一行）。</li>
+   *   <li>格式不对的行跳过并记 ERROR（写明是第几行），不让一行写错把所有人（包括超管）都关在外面；启动时另有 {@link IpAllowCheck} 整表校验。</li>
+   * </ul>
+   */
   public boolean ipAllowed(String ip) {
-    List<String> list = repo.ipAllow();
-    if (list.isEmpty()) return true;
-    return IpRanges.parse(String.join(",", list)).map(r -> !r.isEmpty() && r.contains(ip)).orElse(false);
+    if (proxies.unreliable(ip)) {
+      if (production) {
+        log.error("取不到真实客户端 IP（看到的是 {}，入口代理没配好）：生产拒绝后台登录", ip);
+        throw new BizException(503, "CLIENT_IP_UNKNOWN", "取不到你的真实 IP（入口代理没配好），后台暂时不能登录。请联系管理员。已记日志。");
+      }
+      warnEveryMinute("取不到真实客户端 IP（看到的是 " + ip + "）：白名单和按 IP 限次这时不可靠（测试环境放行）");
+    }
+    List<StaffAuthRepo.IpRow> rows = repo.ipAllow();
+    if (rows.isEmpty()) {
+      if (production) {
+        log.error("生产的后台 IP 白名单是空的：拒绝后台登录（生产至少要有一行）");
+        return false;
+      }
+      warnEveryMinute("后台 IP 白名单是空的：不限制（测试环境）");
+      return true;
+    }
+    boolean anyValid = false;
+    for (StaffAuthRepo.IpRow row : rows) {
+      Optional<IpRanges> r = IpAllowCheck.parseRow(row.cidr());
+      if (r.isEmpty()) {
+        log.error("后台 IP 白名单第 {} 行（id={}）格式不对，已跳过", rows.indexOf(row) + 1, row.id());
+        continue;
+      }
+      anyValid = true;
+      if (r.get().contains(ip)) return true;
+    }
+    if (!anyValid) log.error("后台 IP 白名单没有一行格式对：所有人都进不来，按项目地图第 16 条改库恢复");
+    return false;
+  }
+
+  private void warnEveryMinute(String msg) {
+    long now = clock.millis();
+    long last = lastWarn.get();
+    if (now - last >= 60_000 && lastWarn.compareAndSet(last, now)) log.warn(msg);
   }
 
   /** 同一 IP 每整分钟 20 次（R-14-07、P23）；超了抛 429。Redis 出故障时放行（11.7） */
@@ -191,7 +255,7 @@ public class AdminAuthService {
         failAudit(s, emailLc, ip, "RESET_EXPIRED");
         throw new BizException(403, "RESET_EXPIRED", "2FA 重置已过期，请联系超管");
       }
-      return new Step("REBIND", ticket(s.id(), "REBIND", ip));
+      return new Step("REBIND", ticket(s.id(), "REBIND", ip), maskEmail(s.emailLc()), deadline(s.totpResetAt()));
     }
     if (s.totpSecretEnc() == null) {
       // 在职却没有 2FA 密钥（不该出现）：按未激活拒绝，不让绕过 2FA
@@ -199,7 +263,7 @@ public class AdminAuthService {
       failAudit(s, emailLc, ip, "NOT_ACTIVE");
       throw new BizException(403, "NOT_ACTIVE", "还没绑 2FA，请联系超管", Map.<String, Object>of("reason", "NO_2FA"));
     }
-    return new Step("TOTP", ticket(s.id(), "TOTP", ip));
+    return Step.totp(ticket(s.id(), "TOTP", ip));
   }
 
   private static BizException badCredentials() {
@@ -239,7 +303,8 @@ public class AdminAuthService {
       failed(s, ip, "BAD_TOTP");
       throw new BizException(401, "BAD_TOTP", "2FA 码不对或已过期，请看 Authenticator 上最新的码");
     }
-    repo.useTicket(t.hash(), now());
+    // 条件更新：同一张凭据并发两个请求（分别带当前档和下一档的码）时只有一个用得掉（PR #8 测试审查 🟡1）
+    if (!repo.useTicket(t.hash(), now())) throw new BizException(401, "TICKET_INVALID", "登录已过期，请重新输入密码");
     repo.loginOk(s.id(), step, now());
     return startSession(s, ip);
   }
@@ -333,14 +398,14 @@ public class AdminAuthService {
       throw new BizException(401, "BAD_TOTP", "2FA 码不对或已过期，请看 Authenticator 上最新的码");
     }
     LocalDateTime now = now();
+    if (!repo.useTicket(t.hash(), now)) throw new BizException(401, "TICKET_INVALID", "登录已过期，请重新输入密码");
     repo.rebound(s.id(), cipher.encrypt(s.id(), pending), step);
-    repo.useTicket(t.hash(), now);
     audit.write(new Entry(Actor.staff(s.id(), s.name()), CATEGORY, "staff", String.valueOf(s.id()), "重新绑定 2FA", Map.of("2fa", "待重新绑定"),
         Map.of("2fa", Audit.CHANGED), Map.of("emailCode", "已验"), ip, null, false));
     mail.enqueue("E49_REBOUND", s.email(), "你的 2FA 已重新绑定 / Your 2FA has been re-bound",
         "你的 crm 内部后台 2FA 已重新绑定。不是你本人操作请马上联系超管。\n\nYour 2FA for the crm admin console has been re-bound. "
             + "If this was not you, contact a super admin immediately.");
-    return new Step("TOTP", ticket(s.id(), "TOTP", ip));
+    return Step.totp(ticket(s.id(), "TOTP", ip));
   }
 
   // ---------------------------------------------------------------- 会话
