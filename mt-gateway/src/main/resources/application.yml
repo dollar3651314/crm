@@ -1,0 +1,43 @@
+# mt-gateway 配置。没有任何密钥：MT5 Manager 登录名和密码只从环境变量进来（生产由 Amos 在服务器上填）。
+server:
+  # 只在 Docker 内网；本机开发默认只听 127.0.0.1
+  address: ${GATEWAY_ADDRESS:127.0.0.1}
+  port: ${GATEWAY_PORT:8090}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+mt-gateway:
+  mt5-url: ${MT5_URL:http://127.0.0.1:8095}
+  manager-login: ${MT5_MANAGER_LOGIN:}
+  manager-password: ${MT5_MANAGER_PASSWORD:}
+  timeout: 10s
+  # 允许转给 MT5 的命令（白名单）。group/total 起的最后 9 个是"推断实现"的批量接口（技术方案 4.4 第 14～21 项），等官方文档核对
+  commands:
+    - auth/start
+    - auth/answer
+    - test/access
+    - time/server
+    - user/add
+    - user/get
+    - user/update
+    - user/change_password
+    - user/check_password
+    - user/account/get
+    - group/get
+    - trade/balance
+    - position/get_total
+    - position/get_page
+    - deal/get
+    - deal/get_total
+    - deal/get_page
+    - group/total
+    - group/next
+    - symbol/total
+    - symbol/next
+    - symbol/get_group
+    - user/logins
+    - user/get_batch
+    - deal/get_batch
+    - user/account/get_batch

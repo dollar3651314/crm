@@ -40,6 +40,10 @@
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <!-- 可执行包带 -exec 后缀；普通 jar 留给 mt-gateway 的联调测试当依赖用（在同一个 JVM 里起一个模拟器） -->
+          <classifier>exec</classifier>
+        </configuration>
       </plugin>
     </plugins>
   </build>

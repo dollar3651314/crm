@@ -1,13 +1,16 @@
 # 每个 PR 的自动检查：不通过的 PR 不能合并到 staging（测试环境）和 main（生产）。
 # 分支规则只把汇总 job "ci-ok" 设为"必须通过"。系统固定 ubuntu-24.04（不用 latest，免得系统升级悄悄改变结果）。
-# 原则：不需要任何密钥（外部服务用替身）。照 Trading 的 ci.yml。
-# 仓库骨架阶段（还没有业务代码，业务架构在 D 阶段设计）只有：
-#   basic：项目索引检查、密钥扫描（gitleaks）
+# 原则：不需要任何密钥（外部服务用替身：mt5-sim、假 TopUP、SMTP 模拟）。照 Trading 的 ci.yml。
+# job（技术方案 12.7）：
+#   changes：PR 上按改动路径决定跑哪些 job；没跑的显示"跳过"，ci-ok 把"跳过"当作通过（这是"不需要跑"，不是跳过失败的测试）；push 和手动运行全部都跑
+#   basic：项目索引检查、验收对照表（三栏统计、门禁①②、只能往前走）、迁移脚本检查（白名单、已有迁移不能改）、脚本自己的测试、密钥扫描
 #   main-ancestor：staging 上"main 是不是祖先"
-#   mt5-sim：MT5 模拟器的自动化测试（开户 → 入金 → 成交 → 返佣 → 出金全流程；入金防重复由测试里的示例网关按单号状态
-#            （处理中 / 状态不明 / 完成）做，覆盖并发同单号、超时后重试不再调 MT5；异常注入、服务器时间、控制接口默认关）
+#   mt5-sim：MT5 模拟器测试
+#   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
+#   backend：crm-app 测试（MySQL 8.4 服务容器；含 ArchUnit 模块边界、生产配置防误用、假 TopUP、SMTP 模拟）
+#   web：门户、后台两个前端的 lint、类型检查和构建、单元测试
+#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试
 #   ci-ok：汇总
-# 以后加业务 job（后端、前端、MT5 模拟器联调等）时，再加按改动路径决定跑哪些 job 的 changes，并把新 job 加进 ci-ok 的 needs。
 name: ci
 on:
   pull_request:
@@ -17,12 +20,54 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  pull-requests: read   # 密钥扫描（gitleaks-action）要读 PR 的提交列表，只读
+  pull-requests: read   # 密钥扫描（gitleaks-action）、路径判断（paths-filter）要读 PR 的提交和文件列表，只读
 concurrency:
   # PR：同一分支新推送时取消旧运行；push / 手动：不取消正在跑的
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.head_ref) || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # 决定 PR 上跑哪些 job。不是 PR（push、手动）或者改到了 .github/ 时全部为 'true'。
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sim: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
+      gateway: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
+      backend: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.build == 'true' }}
+      web: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.web == 'true' }}
+      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' }}
+    steps:
+      - name: 改动路径（只在 PR 上判断；用 GitHub 接口取文件列表，不用 checkout）
+        id: f
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d   # v4.0.1
+        with:
+          filters: |
+            ci:
+              - '.github/**'
+            build:
+              - 'pom.xml'
+            sim:
+              - 'mt5-sim/**'
+            gateway:
+              - 'mt-gateway/**'
+            backend:
+              - 'crm-app/**'
+            web:
+              - 'web/**'
+            e2e:
+              - 'e2e/**'
+              - 'deploy/**'
+      - name: 是否全部都跑
+        id: all
+        env:
+          EVENT: ${{ github.event_name }}
+          CI_CHANGED: ${{ steps.f.outputs.ci }}
+        run: |
+          if [ "$EVENT" != pull_request ] || [ "$CI_CHANGED" = true ]; then full=true; else full=false; fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "全部都跑：$full（事件 $EVENT）"
+
   # 基本检查：任何改动都跑
   basic:
     runs-on: ubuntu-24.04
@@ -37,6 +82,22 @@ jobs:
           node-version: 22
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
+      - name: 验收对照表（三栏统计、门禁①②、和 staging 比只能往前走）
+        run: |
+          base="$RUNNER_TEMP/对照表-staging.json"
+          # 只有"staging 上确实没有这张表"才跳过只能往前走；取不到 staging、读文件出错都直接失败
+          git rev-parse --verify -q 'origin/staging^{commit}' >/dev/null || { echo "取不到 origin/staging"; exit 1; }
+          if [ -z "$(git ls-tree --name-only origin/staging -- 验收对照/对照表.json)" ]; then
+            echo "staging 上还没有 验收对照/对照表.json，这次不查只能往前走"
+            node scripts/check-coverage.mjs 验收对照/对照表.json --no-base
+          else
+            git show 'origin/staging:验收对照/对照表.json' > "$base"
+            node scripts/check-coverage.mjs 验收对照/对照表.json --base "$base"
+          fi
+      - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
+        run: node scripts/check-migrations.mjs --base-ref origin/staging
+      - name: 检查脚本自己的测试
+        run: node --test scripts/*.test.mjs
       - name: 密钥扫描（仓库里不能出现密钥的值）
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2（v2.3.9）
         env:
@@ -63,8 +124,9 @@ jobs:
           exit 1
 
   # MT5 模拟器（mt5-sim/）：Maven 跑全部测试。模拟器只在内存里跑，不需要数据库，也不连任何真实 MT5。
-  # 现在每次都跑（约 1～2 分钟）；以后业务 job 多了再按改动路径决定跑不跑。
   mt5-sim:
+    needs: changes
+    if: needs.changes.outputs.sim == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -79,15 +141,162 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
         with:
           path: ~/.m2/repository
-          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('mt5-sim/pom.xml') }}
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             maven-${{ runner.os }}-${{ github.job }}-
       - name: MT5 模拟器测试
         run: mvn -B -ntp -f mt5-sim/pom.xml verify
 
+  # mt-gateway：Maven 一起构建 mt5-sim（测试里要用它的普通 jar），跑两边的测试
+  gateway:
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - name: mt-gateway 测试（含对 mt5-sim 的联调）
+        run: mvn -B -ntp -pl mt-gateway -am verify
+
+  # crm-app：MySQL 8.4 服务容器（一次性的空密码库，只在 CI 里），不连任何外部服务
+  backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: crm_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - name: crm-app 测试
+        env:
+          CRM_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
+          CRM_DB_USER: root
+        run: mvn -B -ntp -f crm-app/pom.xml verify
+
+  # 两个前端：lint、类型检查和构建、单元测试
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        app: [portal, admin]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 安装依赖
+        working-directory: web/${{ matrix.app }}
+        run: npm ci --no-audit --no-fund
+      - name: lint
+        working-directory: web/${{ matrix.app }}
+        run: npm run lint
+      - name: 类型检查和构建
+        working-directory: web/${{ matrix.app }}
+        run: npm run build
+      - name: 单元测试
+        working-directory: web/${{ matrix.app }}
+        run: npm test
+
+  # 端到端：打好 jar 和前端，Docker Compose 起整套（deploy/compose.yml + compose.build.yml 在本地构建镜像；数据库密码每次随机生成），Playwright 冒烟
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: deploy/crm 最小版的测试
+        run: node --test deploy/crm.test.mjs
+      - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
+        run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
+      - name: 打前端
+        run: |
+          for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
+      - name: 起整套（数据库密码这次随机生成，不进仓库、不进日志）
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "CRM_DB_PASSWORD=$pw" >> "$GITHUB_ENV"
+          CRM_DB_PASSWORD=$pw docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
+      - name: 等 crm-app 起来（迁移跑完才会回 200）
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8081/api/ping; then echo; exit 0; fi
+            sleep 2
+          done
+          echo "crm-app 3 分钟内没起来"; exit 1
+      - name: 装 Playwright
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: 冒烟
+        working-directory: e2e
+        run: npx playwright test
+      - name: 失败时打印容器日志
+        if: failure()
+        run: docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [basic, main-ancestor, mt5-sim]
+    needs: [changes, basic, main-ancestor, mt5-sim, gateway, backend, web, e2e]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

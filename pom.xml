@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- crm 的 Maven 汇总工程（只负责一起构建，不是父工程）：三个进程各是一个独立的 Spring Boot 工程（技术方案 1.3）。
+     crm-app/    = crm 本体（全部业务、定时任务、两套前端的接口）
+     mt-gateway/ = 和 MT5 的所有来往（只在内网；生产配置指向模拟器时拒绝启动）
+     mt5-sim/    = MT5 模拟器（只在开发、CI、测试环境；生产不部署）
+     一起构建：mvn -B verify；只构建一个：mvn -B -f <目录>/pom.xml verify。 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>app.crm</groupId>
+  <artifactId>crm-build</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>crm-build</name>
+  <modules>
+    <module>mt5-sim</module>
+    <module>mt-gateway</module>
+    <module>crm-app</module>
+  </modules>
+</project>

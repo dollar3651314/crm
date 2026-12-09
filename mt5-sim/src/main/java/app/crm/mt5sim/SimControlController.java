@@ -7,6 +7,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -26,12 +28,34 @@ public class SimControlController {
   private final EventHub events;
   private final Faults faults;
   private final ServerClock clock;
+  private final Session session;
 
-  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock) {
+  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock, Session session) {
     this.sim = sim;
     this.events = events;
     this.faults = faults;
     this.clock = clock;
+    this.session = session;
+  }
+
+  /** 会话状态：{valid, handshakes}（handshakes = 成功握手的次数，联调测试用它断言"确实重新握手了"）。 */
+  @GetMapping("/session")
+  public Map<String, Object> session() {
+    return WebApiController.ok(Map.of("valid", session.valid(), "handshakes", session.handshakes()));
+  }
+
+  /** deal/get_batch 分页口径：{mode: "time_only"（默认，不认 offset）| "offset"} */
+  @PostMapping("/batch-paging")
+  public Map<String, Object> batchPaging(@RequestBody Map<String, Object> b) {
+    sim.setBatchPaging(str(b, "mode"));
+    return WebApiController.ok(Map.of("mode", sim.batchPaging()));
+  }
+
+  /** 晚 N 秒才查得到的成交到点后推不推事件：{mode: "never"（默认）| "on_visible"} */
+  @PostMapping("/delayed-events")
+  public Map<String, Object> delayedEvents(@RequestBody Map<String, Object> b) {
+    sim.setDelayedEvents(str(b, "mode"));
+    return WebApiController.ok(Map.of("mode", sim.delayedEvents()));
   }
 
   /** 开仓：{login, symbol, side: buy|sell, lots, price} */
@@ -64,12 +88,12 @@ public class SimControlController {
         c.toString(), false, "manager"));
   }
 
-  /** MT5 后台直接改组 / 杠杆（不经过 crm）：{login, group?, leverage?} */
+  /** MT5 后台直接改组 / 杠杆 / 备注（不经过 crm）：{login, group?, leverage?, comment?} */
   @PostMapping("/admin/user")
   public Map<String, Object> adminUser(@RequestBody Map<String, Object> b) {
     Number lev = (Number) b.get("leverage");
     return WebApiController.ok(sim.userUpdate(num(b, "login").longValue(), (String) b.get("group"),
-        lev == null ? null : lev.intValue(), null, "manager"));
+        lev == null ? null : lev.intValue(), null, str(b, "comment"), "manager"));
   }
 
   /** 登记异常：{path, mode, delayMs?, status?, times?}，见 Faults。 */
@@ -85,11 +109,17 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 拨时钟：{utc: "2026-07-01T00:00:00Z"} 定在某一刻，或 {advanceSeconds: 86400} 往前拨。 */
+  /**
+   * 拨时钟：{utc: "2026-07-01T00:00:00Z"} 定在某一刻；{advanceSeconds: 86400} 往前拨（负数往回拨，"突变"）；
+   * {skewSeconds: 5} 比真实时间快 5 秒并照常走（"偏差"）；{timeZone: "east" | "west"} 切换 /api/time/server 里 TimeZone 的语义。
+   * "往返超过 2 秒"、"暂时不可用"用 /sim/faults 对 /api/time/server 做 delay_before、error。
+   */
   @PostMapping("/clock")
   public Map<String, Object> clock(@RequestBody Map<String, Object> b) {
+    if (b.get("skewSeconds") != null) clock.skew(num(b, "skewSeconds").longValue());
     if (b.get("utc") != null) clock.fixAt(Instant.parse(b.get("utc").toString()));
     if (b.get("advanceSeconds") != null) clock.advance(Duration.ofSeconds(num(b, "advanceSeconds").longValue()));
+    if (b.get("timeZone") != null) clock.timeZoneSemantics(b.get("timeZone").toString());
     return WebApiController.ok(Map.of("Time", clock.nowServerSeconds(), "Utc", clock.nowUtc().toString()));
   }
 
@@ -99,9 +129,83 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
+  // ---------- 品种和组（技术方案 12.3 第 2 类） ----------
+
+  /** 增加或修改品种：{symbol, contractSize（新品种必填）, path?, tickValue?, digits?, currencyProfit?} */
+  @PostMapping("/symbols")
+  public Map<String, Object> putSymbol(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(sim.putSymbol(str(b, "symbol"), str(b, "path"), dbl(b, "contractSize"), dbl(b, "tickValue"),
+        b.get("digits") == null ? null : num(b, "digits").intValue(), str(b, "currencyProfit")));
+  }
+
+  @DeleteMapping("/symbols")
+  public Map<String, Object> removeSymbol(@RequestParam String symbol) {
+    sim.removeSymbol(symbol);
+    return WebApiController.ok(null);
+  }
+
+  /** 增加组：{group, currency?} */
+  @PostMapping("/groups")
+  public Map<String, Object> addGroup(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(sim.addGroup(str(b, "group"), str(b, "currency")));
+  }
+
+  @DeleteMapping("/groups")
+  public Map<String, Object> removeGroup(@RequestParam String group) {
+    sim.removeGroup(group);
+    return WebApiController.ok(null);
+  }
+
+  /** 组里某个品种的设置：{group, symbol, spreadDiff?（覆盖点差）, commAgent?（代理佣金）} */
+  @PostMapping("/groups/symbol")
+  public Map<String, Object> groupSymbol(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(sim.setGroupSymbol(str(b, "group"), str(b, "symbol"),
+        b.get("spreadDiff") == null ? null : num(b, "spreadDiff").intValue(), dbl(b, "commAgent")));
+  }
+
+  /** 组掩码语义：{mode: "current"（按账号现在的组）| "at_deal"（按成交时的组）} */
+  @PostMapping("/mask-mode")
+  public Map<String, Object> maskMode(@RequestBody Map<String, Object> b) {
+    sim.setMaskMode(str(b, "mode"));
+    return WebApiController.ok(Map.of("mode", sim.maskMode()));
+  }
+
+  // ---------- 直接造成交（技术方案 12.3 第 3 类） ----------
+
+  /**
+   * 插入一笔成交：{login, deal?（指定号）, time?（服务器时间秒）, action?, entry?（0 IN / 1 OUT / 2 INOUT / 3 OUT_BY）, symbol?,
+   * volume?（原值，手数 × 10000）, volumeClosed?, price?, profit?, comment?, positionId?, group?, visibleAfterSeconds?}
+   */
+  @PostMapping("/deals")
+  public Map<String, Object> insertDeal(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(sim.insertDeal(new Mt5Sim.DealSpec(lng(b, "deal"), num(b, "login").longValue(),
+        b.get("action") == null ? null : num(b, "action").intValue(), b.get("entry") == null ? null : num(b, "entry").intValue(),
+        str(b, "symbol"), lng(b, "volume"), lng(b, "volumeClosed"), dbl(b, "price"), dbl(b, "profit"), str(b, "comment"),
+        lng(b, "time"), lng(b, "positionId"), str(b, "group"), lng(b, "visibleAfterSeconds"))));
+  }
+
+  /** 同一秒造很多笔平仓成交：{login, count, symbol, time?} */
+  @PostMapping("/deals/bulk")
+  public Map<String, Object> insertDeals(@RequestBody Map<String, Object> b) {
+    return WebApiController.ok(sim.insertDeals(num(b, "login").longValue(), num(b, "count").intValue(), str(b, "symbol"), lng(b, "time")));
+  }
+
+  /** 事后改：{volume?, profit?, comment?, time?} */
+  @PatchMapping("/deals/{deal}")
+  public Map<String, Object> editDeal(@PathVariable long deal, @RequestBody Map<String, Object> b) {
+    return WebApiController.ok(sim.editDeal(deal, lng(b, "volume"), dbl(b, "profit"), str(b, "comment"), lng(b, "time")));
+  }
+
+  @DeleteMapping("/deals/{deal}")
+  public Map<String, Object> deleteDeal(@PathVariable long deal) {
+    sim.deleteDeal(deal);
+    return WebApiController.ok(null);
+  }
+
   /** 拉事件：after = 上次拿到的最大 Seq。 */
   @GetMapping("/events")
   public Map<String, Object> events(@RequestParam(defaultValue = "0") long after, @RequestParam(defaultValue = "1000") int limit) {
+    sim.flushDueEvents();
     return WebApiController.ok(events.after(after, Math.min(Math.max(limit, 1), 1000)));
   }
 
@@ -112,12 +216,13 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 清空全部数据、异常、推送登记，时钟回到系统时间。 */
+  /** 清空全部数据、异常、推送登记、会话状态，时钟回到系统时间。 */
   @PostMapping("/reset")
   public Map<String, Object> reset() {
     sim.reset();
     events.reset();
     faults.clear();
+    session.reset();
     clock.useSystem();
     return WebApiController.ok(null);
   }
@@ -125,6 +230,19 @@ public class SimControlController {
   @ExceptionHandler(Mt5Error.class)
   public Map<String, Object> error(Mt5Error e) {
     return Map.of("retcode", e.retcode(), "message", e.getMessage());
+  }
+
+  private static String str(Map<String, Object> b, String k) {
+    Object v = b.get(k);
+    return v == null ? null : v.toString();
+  }
+
+  private static Long lng(Map<String, Object> b, String k) {
+    return b.get(k) == null ? null : num(b, k).longValue();
+  }
+
+  private static Double dbl(Map<String, Object> b, String k) {
+    return b.get(k) == null ? null : num(b, k).doubleValue();
   }
 
   private static Number num(Map<String, Object> b, String k) {

@@ -1,0 +1,76 @@
+// scripts/check-migrations.mjs 的测试（node --test scripts/）。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { checkSql, checkImmutable, tokenize } from './check-migrations.mjs';
+
+const ok = (sql) => assert.deepEqual(checkSql('V2.sql', sql), [], sql);
+const bad = (sql, re) => {
+  const p = checkSql('V2.sql', sql);
+  assert.ok(p.length > 0, `应该拦：${sql}`);
+  if (re) assert.match(p.join('\n'), re, sql);
+};
+
+test('建表、建索引、加列、插数据可以', () => {
+  ok('CREATE TABLE a (id BIGINT);\nALTER TABLE a ADD COLUMN b INT;');
+  ok('CREATE TABLE IF NOT EXISTS `crm`.`b` (id BIGINT, note VARCHAR(10) COMMENT \'可以写 drop、rename\');');
+  ok('CREATE UNIQUE INDEX ux_a ON a (b);\nCREATE INDEX ix ON a (b, id);');
+  ok('ALTER TABLE a ADD COLUMN c INT NOT NULL DEFAULT 0 AFTER b, ADD INDEX ix_c (c), ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES b (id) ON DELETE CASCADE ON UPDATE RESTRICT;');
+  ok("INSERT INTO doc_seq (type) VALUES ('DEP'), ('it''s'), ('a\\'b');");
+  ok('CREATE TABLE audit_log (id BIGINT);\nINSERT INTO audit_log (a) VALUES (1);');
+});
+
+test('原来的写法照样拦：DROP、RENAME、CHANGE、MODIFY、TRUNCATE', () => {
+  for (const sql of ['DROP TABLE a;', 'ALTER TABLE a DROP COLUMN b;', 'alter table a drop b;', 'ALTER TABLE a RENAME COLUMN b TO c;',
+    'RENAME TABLE a TO b;', 'ALTER TABLE a RENAME TO b;', 'ALTER TABLE a CHANGE COLUMN b c INT;', 'TRUNCATE a;',
+    'ALTER TABLE a MODIFY b BIGINT;', 'ALTER TABLE a MODIFY COLUMN b VARCHAR(3);', 'ALTER TABLE a ADD COLUMN c INT, DROP COLUMN b;',
+    'ALTER TABLE a ALTER COLUMN b SET DEFAULT 1;', 'ALTER TABLE a ADD COLUMN c INT, MODIFY b INT;']) bad(sql);
+});
+
+test('审查列出的绕过写法都拦', () => {
+  bad('/*!50000 DROP TABLE a */;', /\/\*!/);
+  bad('CREATE TABLE a (id INT) /*!50000 , DROP TABLE b */;', /\/\*!/);
+  bad('SELECT /*+ SET_VAR(x=1) */ 1;', /\/\*\+/);
+  // 字符串里的 # 和 /* 把后面的语句"吞"进注释：按 MySQL 规则切，字符串里的不算注释
+  bad("INSERT INTO a (s) VALUES ('#');\nDROP TABLE b;", /DROP/);
+  bad("INSERT INTO a (s) VALUES ('/*');\nDROP TABLE b;\nINSERT INTO a (s) VALUES ('*/');", /DROP/);
+  bad('INSERT INTO a (s) VALUES ("--");\nTRUNCATE b;', /TRUNCATE/);
+  bad('ALTER TABLE a RENAME b;', /不是 ADD/);
+  bad('ALTER TABLE a RENAME AS b;');
+  bad('DROP TEMPORARY TABLE a;', /DROP/);
+  bad('CREATE TEMPORARY TABLE a (id INT);');
+  bad('UPDATE crm.audit_log SET x = 1;');
+  bad('UPDATE `crm`.`audit_log` SET x = 1;');
+  bad('DELETE audit_log FROM audit_log;');
+  bad('DELETE FROM crm.`audit_log` WHERE id = 1;');
+  bad('ALTER TABLE crm.audit_log ADD COLUMN y INT;', /audit_log/);
+  bad('ALTER TABLE `audit_log` ADD COLUMN y INT;', /audit_log/);
+  bad('CREATE INDEX i ON crm.audit_log (a);', /audit_log/);
+  bad('REPLACE INTO a VALUES (1);');
+  bad('INSERT INTO a (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2;', /ON DUPLICATE/);
+  bad('DELIMITER //\nCREATE PROCEDURE p() BEGIN DROP TABLE a; END //');
+  bad('CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1;');
+  bad('CREATE OR REPLACE VIEW v AS SELECT 1;');
+  bad('SET FOREIGN_KEY_CHECKS = 0;');
+  bad('PREPARE s FROM \'DROP TABLE a\';');
+  bad("INSERT INTO a (s) VALUES ('没闭合);", /没有闭合/);
+  bad('CREATE TABLE a (id INT); /* 没闭合', /没有闭合/);
+});
+
+test('注释里的字不算', () => {
+  assert.deepEqual(checkSql('V1.sql', '-- 不出现 DROP / RENAME 列\n# DROP TABLE y\n/* DROP TABLE x */\nCREATE TABLE a (id INT);'), []);
+  // 不带空格的 -- 在 MySQL 里不是注释：1--1 是减负数，这里当普通字符处理，不吞后面
+  assert.equal(tokenize('INSERT INTO a VALUES (1--1);').length, 1);
+});
+
+test('仓库里现有的迁移都通过', () => {
+  const dir = new URL('../crm-app/src/main/resources/db/migration/', import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql'))) assert.deepEqual(checkSql(f, readFileSync(new URL(f, dir), 'utf8')), []);
+});
+
+test('staging 上已有的迁移不能改、不能删，只能新加', () => {
+  const base = new Map([['V1__a.sql', 'CREATE TABLE a (id INT);']]);
+  assert.deepEqual(checkImmutable(base, new Map([['V1__a.sql', 'CREATE TABLE a (id INT);'], ['V2__b.sql', 'x']])), []);
+  assert.match(checkImmutable(base, new Map([['V1__a.sql', 'CREATE TABLE a (id BIGINT);']])).join(), /被改了/);
+  assert.match(checkImmutable(base, new Map()).join(), /被删了/);
+});

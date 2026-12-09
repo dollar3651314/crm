@@ -22,6 +22,14 @@ public class Mt5Sim {
   private final SimProperties props;
   private final ServerClock clock;
   private final EventHub events;
+  private final Catalog catalog;
+  /** 组掩码语义：current = 按账号现在的组过滤成交；at_deal = 按成交那一刻的组（技术方案 4.4，两种都要能测）。 */
+  private String maskMode = "current";
+  /** deal/get_batch 的分页口径：time_only（默认）或 offset（见 WebApiController#dealGetBatch）。 */
+  private String batchPaging = "time_only";
+  /** 晚 N 秒才查得到的成交，到点后推不推 DealAdd 事件：never（默认，逼调用方靠轮询补）或 on_visible【推断：真实 MT5 的行为待核】。 */
+  private String delayedEvents = "never";
+  private final List<Model.Deal> pendingEvents = new ArrayList<>();
   private final Map<Long, Model.User> users = new LinkedHashMap<>();
   private final Map<Long, Model.Position> positions = new LinkedHashMap<>();
   private final List<Model.Deal> deals = new ArrayList<>();
@@ -34,6 +42,7 @@ public class Mt5Sim {
     this.props = props;
     this.clock = clock;
     this.events = events;
+    this.catalog = new Catalog(props);
     reset();
   }
 
@@ -42,6 +51,11 @@ public class Mt5Sim {
     positions.clear();
     deals.clear();
     lastPrice.clear();
+    catalog.reset();
+    maskMode = "current";
+    batchPaging = "time_only";
+    delayedEvents = "never";
+    pendingEvents.clear();
     nextLogin = props.firstLogin();
     nextDeal = 1;
     nextOrder = 1;
@@ -51,6 +65,12 @@ public class Mt5Sim {
 
   public synchronized Map<String, Object> userAdd(Long login, String group, Integer leverage, String name, String email,
       String passMain, String passInvestor) {
+    return userAdd(login, group, leverage, name, email, passMain, passInvestor, null);
+  }
+
+  /** 开户：login 不写或写 0 由模拟器分配，写了就用指定的（已存在回 3004）；comment 是账号备注。 */
+  public synchronized Map<String, Object> userAdd(Long login, String group, Integer leverage, String name, String email,
+      String passMain, String passInvestor, String comment) {
     requireGroup(group);
     if (leverage == null || leverage < 1 || leverage > 1000) throw new Mt5Error(Mt5Error.PARAMS, "杠杆要在 1～1000");
     checkPassword(passMain);
@@ -63,6 +83,7 @@ public class Mt5Sim {
     u.leverage = leverage;
     u.name = name == null ? "" : name;
     u.email = email == null ? "" : email;
+    u.comment = checkComment(comment == null ? "" : comment);
     u.passMainHash = hash(passMain);
     u.passInvestorHash = hash(passInvestor);
     u.registration = clock.nowServerSeconds();
@@ -77,7 +98,13 @@ public class Mt5Sim {
 
   /** 改组 / 杠杆 / 名字。source 区分"网关调用"和"MT5 后台直接改"，事件里带上，方便 crm 判断要不要标差异。 */
   public synchronized Map<String, Object> userUpdate(long login, String group, Integer leverage, String name, String source) {
+    return userUpdate(login, group, leverage, name, null, source);
+  }
+
+  public synchronized Map<String, Object> userUpdate(long login, String group, Integer leverage, String name, String comment,
+      String source) {
     Model.User u = user(login);
+    if (comment != null) u.comment = checkComment(comment);
     if (group != null) {
       requireGroup(group);
       u.group = group;
@@ -195,7 +222,7 @@ public class Mt5Sim {
     d.entry = Model.ENTRY_IN;
     d.positionId = p.position;
     d.symbol = symbol;
-    d.lots = lots;
+    d.volume = Math.round(lots * 10000);
     d.price = price;
     deals.add(d);
     publishDeal(d, "trade");
@@ -218,7 +245,8 @@ public class Mt5Sim {
     d.entry = Model.ENTRY_OUT;
     d.positionId = p.position;
     d.symbol = p.symbol;
-    d.lots = closeLots;
+    d.volume = Math.round(closeLots * 10000);
+    d.volumeClosed = d.volume;
     d.price = price;
     d.profit = pnl;
     deals.add(d);
@@ -256,19 +284,267 @@ public class Mt5Sim {
     if (from > to) throw new Mt5Error(Mt5Error.PARAMS, "from 不能大于 to");
     if (login != null) user(login);
     List<Map<String, Object>> out = new ArrayList<>();
-    for (Model.Deal d : deals) {
+    for (Model.Deal d : sortedVisible()) {
       if ((login == null || d.login == login) && d.time >= from && d.time <= to) out.add(d.toJson());
     }
     return out;
   }
 
   public synchronized Map<String, Object> deal(long ticket) {
-    for (Model.Deal d : deals) if (d.deal == ticket) return d.toJson();
+    for (Model.Deal d : sortedVisible()) if (d.deal == ticket) return d.toJson();
     throw new Mt5Error(Mt5Error.NOT_FOUND, "deal 不存在");
   }
 
-  public List<String> groups() {
-    return props.groups();
+  public synchronized List<String> groups() {
+    return List.copyOf(catalog.groups.keySet());
+  }
+
+  // ---------- 批量接口（技术方案 4.4 第 14～21 项，全部"推断实现"：官方文档或真实测试服核对之前，参数和返回形状照推断写） ----------
+
+  public synchronized int groupTotal() {
+    return catalog.groups.size();
+  }
+
+  /** 按序号取组（0 起）。 */
+  public synchronized Map<String, Object> groupNext(int index) {
+    List<Catalog.Group> all = new ArrayList<>(catalog.groups.values());
+    if (index < 0 || index >= all.size()) throw new Mt5Error(Mt5Error.NOT_FOUND, "没有这个序号的组：" + index);
+    return all.get(index).toJson();
+  }
+
+  public synchronized Map<String, Object> groupGet(String name) {
+    return catalog.group(name).toJson();
+  }
+
+  public synchronized int symbolTotal() {
+    return catalog.symbols.size();
+  }
+
+  public synchronized Map<String, Object> symbolNext(int index) {
+    List<Catalog.Symbol> all = new ArrayList<>(catalog.symbols.values());
+    if (index < 0 || index >= all.size()) throw new Mt5Error(Mt5Error.NOT_FOUND, "没有这个序号的品种：" + index);
+    return all.get(index).toJson();
+  }
+
+  /** 组里某个品种的设置（覆盖点差、代理佣金）；组里没单独设置时返回 0。 */
+  public synchronized Map<String, Object> symbolGetGroup(String symbol, String group) {
+    Catalog.GroupSymbol gs = catalog.groupSymbol(group, symbol, false);
+    return (gs == null ? new Catalog.GroupSymbol() : gs).toJson(group, symbol);
+  }
+
+  /** 按组掩码取登录号（升序）。 */
+  public synchronized List<Long> userLogins(String mask) {
+    if (mask == null || mask.isBlank()) throw new Mt5Error(Mt5Error.PARAMS, "group 必填");
+    List<Long> out = new ArrayList<>();
+    for (Model.User u : users.values()) if (Catalog.maskMatches(mask, u.group)) out.add(u.login);
+    out.sort(null);
+    return out;
+  }
+
+  /** 批量取账号，每批最多 {@link #BATCH_MAX} 个【推断】；不存在的登录号跳过。 */
+  public synchronized List<Map<String, Object>> userGetBatch(List<Long> logins) {
+    checkBatch(logins);
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (long l : logins) {
+      Model.User u = users.get(l);
+      if (u != null) out.add(u.toJson());
+    }
+    return out;
+  }
+
+  public synchronized List<Map<String, Object>> accountGetBatch(List<Long> logins) {
+    checkBatch(logins);
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (long l : logins) if (users.containsKey(l)) out.add(account(l));
+    return out;
+  }
+
+  /** 按组掩码 + 服务器时间段拉成交；组按 {@link #maskMode} 的语义比较。 */
+  public synchronized List<Map<String, Object>> dealGetBatch(String mask, long from, long to) {
+    if (mask == null || mask.isBlank()) throw new Mt5Error(Mt5Error.PARAMS, "group 必填");
+    if (from > to) throw new Mt5Error(Mt5Error.PARAMS, "from 不能大于 to");
+    List<Map<String, Object>> out = new ArrayList<>();
+    List<Model.Deal> visible = sortedVisible();
+    if ("time_only".equals(batchPaging)) visible.sort(java.util.Comparator.<Model.Deal>comparingLong(x -> x.time).thenComparingLong(x -> x.deal));
+    for (Model.Deal d : visible) {
+      if (d.time < from || d.time > to) continue;
+      Model.User u = users.get(d.login);
+      String g = "at_deal".equals(maskMode) ? d.group : (u == null ? "" : u.group);
+      if (Catalog.maskMatches(mask, g)) out.add(d.toJson());
+    }
+    return out;
+  }
+
+  public static final int BATCH_MAX = 500;
+  /** deal/get_batch 一次最多返回的笔数【推断，T5 实测】。 */
+  public static final int BATCH_DEALS_MAX = 1000;
+
+  public synchronized void setBatchPaging(String mode) {
+    if (!"time_only".equals(mode) && !"offset".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 time_only 或 offset");
+    batchPaging = mode;
+  }
+
+  public synchronized String batchPaging() {
+    return batchPaging;
+  }
+
+  public synchronized void setDelayedEvents(String mode) {
+    if (!"never".equals(mode) && !"on_visible".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 never 或 on_visible");
+    delayedEvents = mode;
+  }
+
+  public synchronized String delayedEvents() {
+    return delayedEvents;
+  }
+
+  /** 把已经到点可见、登记了要推的成交推出去（每次 /api/ 调用和拉事件前调一次）。 */
+  public synchronized void flushDueEvents() {
+    if (pendingEvents.isEmpty()) return;
+    long now = clock.nowUtc().toEpochMilli();
+    for (var it = pendingEvents.iterator(); it.hasNext(); ) {
+      Model.Deal d = it.next();
+      if (d.visibleAtUtcMs > now) continue;
+      it.remove();
+      if (deals.contains(d)) publishDeal(d, "sim");
+    }
+  }
+
+  private static void checkBatch(List<Long> logins) {
+    if (logins == null || logins.isEmpty()) throw new Mt5Error(Mt5Error.PARAMS, "login 必填");
+    if (logins.size() > BATCH_MAX) throw new Mt5Error(Mt5Error.PARAMS, "一批最多 " + BATCH_MAX + " 个");
+  }
+
+  // ---------- 品种和组（/sim/ 控制） ----------
+
+  public synchronized Map<String, Object> putSymbol(String name, String path, Double contractSize, Double tickValue, Integer digits,
+      String currencyProfit) {
+    return catalog.putSymbol(name, path, contractSize, tickValue, digits, currencyProfit).toJson();
+  }
+
+  public synchronized void removeSymbol(String name) {
+    catalog.removeSymbol(name);
+  }
+
+  public synchronized Map<String, Object> addGroup(String name, String currency) {
+    return catalog.addGroup(name, currency).toJson();
+  }
+
+  public synchronized void removeGroup(String name) {
+    for (Model.User u : users.values()) if (u.group.equals(name)) throw new Mt5Error(Mt5Error.PARAMS, "组里还有账号：" + name);
+    catalog.removeGroup(name);
+  }
+
+  public synchronized Map<String, Object> setGroupSymbol(String group, String symbol, Integer spreadDiff, Double commAgent) {
+    Catalog.GroupSymbol gs = catalog.groupSymbol(group, symbol, true);
+    if (spreadDiff != null) gs.spreadDiff = spreadDiff;
+    if (commAgent != null) gs.commAgent = commAgent;
+    events.publish("GroupUpdate", 0, catalog.group(group).toJson());
+    return gs.toJson(group, symbol);
+  }
+
+  public synchronized void setMaskMode(String mode) {
+    if (!"current".equals(mode) && !"at_deal".equals(mode)) throw new Mt5Error(Mt5Error.PARAMS, "mode 只能是 current 或 at_deal");
+    maskMode = mode;
+  }
+
+  public synchronized String maskMode() {
+    return maskMode;
+  }
+
+  // ---------- 直接造成交（/sim/deals，技术方案 12.3 第 3 类） ----------
+
+  /** 造一笔成交的参数；null 的用默认值。 */
+  public record DealSpec(Long deal, long login, Integer action, Integer entry, String symbol, Long volume, Long volumeClosed,
+      Double price, Double profit, String comment, Long timeServer, Long positionId, String group, Long visibleAfterSeconds) {}
+
+  /**
+   * 直接插入一笔成交：可以指定 deal 号（号可以比已有的小，模拟"号不按时间递增"）、成交时间（服务器时间秒，可以落在已拉过的时间段里，
+   * 模拟"事后插入"）、Entry（IN / OUT / INOUT / OUT_BY）、晚 N 秒才查得到。只记成交，不改余额和持仓。
+   */
+  public synchronized Map<String, Object> insertDeal(DealSpec s) {
+    Model.User u = user(s.login());
+    if (s.symbol() != null && !s.symbol().isEmpty()) catalog.symbol(s.symbol());
+    Model.Deal d = new Model.Deal();
+    if (s.deal() != null) {
+      for (Model.Deal x : deals) if (x.deal == s.deal()) throw new Mt5Error(Mt5Error.PARAMS, "deal 号已存在：" + s.deal());
+      d.deal = s.deal();
+      nextDeal = Math.max(nextDeal, s.deal() + 1);
+    } else {
+      d.deal = nextDeal++;
+    }
+    d.order = nextOrder++;
+    d.login = s.login();
+    d.action = s.action() == null ? Model.DEAL_BUY : s.action();
+    d.entry = s.entry() == null ? Model.ENTRY_OUT : s.entry();
+    if (d.entry < Model.ENTRY_IN || d.entry > Model.ENTRY_OUT_BY) throw new Mt5Error(Mt5Error.PARAMS, "entry 只能是 0～3");
+    d.symbol = s.symbol() == null ? "" : s.symbol();
+    d.volume = s.volume() == null ? 10000 : s.volume();
+    d.volumeClosed = s.volumeClosed() != null ? s.volumeClosed() : (d.entry == Model.ENTRY_IN ? 0 : d.volume);
+    if (d.volume < 0 || d.volumeClosed < 0) throw new Mt5Error(Mt5Error.PARAMS, "volume 不能是负数");
+    d.price = s.price() == null ? 0 : s.price();
+    d.profit = s.profit() == null ? 0 : round2(s.profit());
+    d.comment = checkComment(s.comment() == null ? "" : s.comment());
+    d.positionId = s.positionId() == null ? d.order : s.positionId();
+    d.group = s.group() == null ? u.group : s.group();
+    d.time = s.timeServer() == null ? clock.nowServerSeconds() : s.timeServer();
+    d.timeMsc = d.time * 1000;
+    long after = s.visibleAfterSeconds() == null ? 0 : s.visibleAfterSeconds();
+    d.visibleAtUtcMs = after <= 0 ? 0 : clock.nowUtc().toEpochMilli() + after * 1000;
+    deals.add(d);
+    if (d.visibleAtUtcMs == 0) publishDeal(d, "sim");
+    else if ("on_visible".equals(delayedEvents)) pendingEvents.add(d);
+    return d.toJson();
+  }
+
+  /** 同一秒造 count 笔平仓成交（测 1,001 笔同秒时的分页和不漏不重）。 */
+  public synchronized List<Long> insertDeals(long login, int count, String symbol, Long timeServer) {
+    if (count < 1 || count > 100_000) throw new Mt5Error(Mt5Error.PARAMS, "count 要在 1～100000");
+    long t = timeServer == null ? clock.nowServerSeconds() : timeServer;
+    List<Long> out = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      var m = insertDeal(new DealSpec(null, login, Model.DEAL_SELL, Model.ENTRY_OUT, symbol, 10000L, null, 1.0, 0.0, null, t, null, null, null));
+      out.add((Long) m.get("Deal"));
+    }
+    return out;
+  }
+
+  /** 事后改一笔成交（量、盈亏、备注、时间）。 */
+  public synchronized Map<String, Object> editDeal(long ticket, Long volume, Double profit, String comment, Long timeServer) {
+    Model.Deal d = findDeal(ticket);
+    if (volume != null) d.volume = volume;
+    if (profit != null) d.profit = round2(profit);
+    if (comment != null) d.comment = checkComment(comment);
+    if (timeServer != null) {
+      d.time = timeServer;
+      d.timeMsc = timeServer * 1000;
+    }
+    Map<String, Object> payload = d.toJson();
+    payload.put("Source", "manager");
+    events.publish("DealUpdate", d.login, payload);
+    return d.toJson();
+  }
+
+  /** 事后删一笔成交。 */
+  public synchronized void deleteDeal(long ticket) {
+    Model.Deal d = findDeal(ticket);
+    deals.remove(d);
+    Map<String, Object> payload = d.toJson();
+    payload.put("Source", "manager");
+    events.publish("DealDelete", d.login, payload);
+  }
+
+  private Model.Deal findDeal(long ticket) {
+    for (Model.Deal d : deals) if (d.deal == ticket) return d;
+    throw new Mt5Error(Mt5Error.NOT_FOUND, "deal 不存在");
+  }
+
+  /** 现在查得到的成交，按 deal 号升序。 */
+  private List<Model.Deal> sortedVisible() {
+    long now = clock.nowUtc().toEpochMilli();
+    List<Model.Deal> out = new ArrayList<>();
+    for (Model.Deal d : deals) if (d.visibleAtUtcMs <= now) out.add(d);
+    out.sort(java.util.Comparator.comparingLong(x -> x.deal));
+    return out;
   }
 
   // ---------- 内部 ----------
@@ -280,12 +556,15 @@ public class Mt5Sim {
   }
 
   private void requireGroup(String group) {
-    if (group == null || !props.groups().contains(group)) throw new Mt5Error(Mt5Error.PARAMS, "组不存在：" + group);
+    if (group == null || !catalog.groups.containsKey(group)) throw new Mt5Error(Mt5Error.PARAMS, "组不存在：" + group);
   }
 
   private double contract(String symbol) {
-    Double c = symbol == null ? null : props.contractSizes().get(symbol);
-    if (c == null) throw new Mt5Error(Mt5Error.PARAMS, "品种不存在：" + symbol);
+    return catalog.symbol(symbol).contractSize;
+  }
+
+  private static String checkComment(String c) {
+    if (c.length() > COMMENT_MAX) throw new Mt5Error(Mt5Error.PARAMS, "备注最多 " + COMMENT_MAX + " 个字符");
     return c;
   }
 
@@ -307,6 +586,7 @@ public class Mt5Sim {
     d.deal = nextDeal++;
     d.order = nextOrder++;
     d.login = login;
+    d.group = user(login).group;
     d.time = clock.nowServerSeconds();
     d.timeMsc = clock.nowServerMillis();
     return d;
