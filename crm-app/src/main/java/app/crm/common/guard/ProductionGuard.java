@@ -1,0 +1,64 @@
+package app.crm.common.guard;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.stereotype.Component;
+
+/**
+ * 生产防误用（技术方案 1.3、12.4；照 Trading 的 E2eGuard）。<b>默认按生产对待</b>：只有显式带了 {@code dev}、{@code test}、{@code e2e}、{@code staging}
+ * 其中一个 profile 才算非生产；忘了设 profile、或者只带 {@code prod}，都按生产检查。生产下面任何一条成立，就在连数据库之前拒绝启动：
+ * <ul>
+ *   <li>支付模式不是 {@code topup}、邮件模式不是 {@code smtp}（白名单：只认真的那一种，写错、写成 fake / mock / 空都拦）；</li>
+ *   <li>mt-gateway 地址指向模拟器（主机名含 {@code mt5-sim}）——crm-app 不直接连 MT5，真正的 MT5 地址只在 mt-gateway，那边另有一道检查；</li>
+ *   <li>配置了测试管理员令牌（{@code crm.e2e.admin-token-sha256}，只给测试环境的 staging-e2e 用）；</li>
+ *   <li>{@code prod} 和非生产 profile 同时带。</li>
+ * </ul>
+ * 仓库里的固定假密钥（证件密钥、HMAC）第 2 批才有，到时在这里加"认出假值就拒绝"。
+ */
+@Component
+public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAware {
+  public static final String NON_PROD = "dev | test | e2e | staging";
+  static final Set<String> REAL_PAYMENT = Set.of("topup");
+  static final Set<String> REAL_MAIL = Set.of("smtp");
+  private Environment env;
+
+  @Override
+  public void setEnvironment(Environment environment) {
+    this.env = environment;
+  }
+
+  /** 显式带了非生产 profile 才是 false；其余（没设 profile、只带 prod）一律当生产。 */
+  public static boolean isProduction(Environment env) {
+    return !env.acceptsProfiles(Profiles.of(NON_PROD));
+  }
+
+  /** 不满足的条件（空表示可以启动）。 */
+  public static List<String> problems(Environment env) {
+    List<String> out = new ArrayList<>();
+    boolean nonProd = env.acceptsProfiles(Profiles.of(NON_PROD));
+    if (nonProd && env.acceptsProfiles(Profiles.of("prod"))) {
+      out.add("prod 不能和 dev、test、e2e、staging profile 同时使用");
+    } else if (nonProd) {
+      return out;
+    }
+    String pay = env.getProperty("crm.payment.mode", "").trim().toLowerCase();
+    if (!REAL_PAYMENT.contains(pay)) out.add("生产的支付模式必须是 topup，现在是\"" + pay + "\"（假支付 fake 只许在测试环境）");
+    String mail = env.getProperty("crm.mail.mode", "").trim().toLowerCase();
+    if (!REAL_MAIL.contains(mail)) out.add("生产的邮件模式必须是 smtp，现在是\"" + mail + "\"（假邮件 fake 只许在测试环境）");
+    if (env.getProperty("crm.gateway.url", "").toLowerCase().contains("mt5-sim")) out.add("生产的 mt-gateway 地址指向了 MT5 模拟器");
+    if (!env.getProperty("crm.e2e.admin-token-sha256", "").isBlank()) out.add("生产配置了测试管理员令牌（crm.e2e.admin-token-sha256）");
+    return out;
+  }
+
+  @Override
+  public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
+    List<String> p = problems(env);
+    if (!p.isEmpty()) throw new IllegalStateException("拒绝以生产配置启动：" + String.join("；", p));
+  }
+}

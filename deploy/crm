@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# crm 服务器工具包（第 0 批最小版，技术方案 13.3、13.4；全版在第 8 批）。只在开发机和 CI 里验证过，没在任何服务器上跑过。
+# 服务器上的命令都由 Amos 执行（智能体没有服务器 SSH）。
+#
+#   crm install [--dry-run]   装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器
+#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库容器只在没起时启动，从不重建）
+#   crm help
+#
+# 和同一台机器上的其他项目共存（开发计划 DP-2 的前提）：
+#   - 全部放在 /opt/crm/；compose 项目名、网络、数据卷、systemd 定时器都用 crm- 开头
+#   - 已经有 Docker 时，不写 /etc/docker/daemon.json、不重启 Docker（重启会连带重启别的项目的容器）
+#   - 不读、不挂载 /opt/trading、/opt/topup；安装目录按真实路径判断（../、软链接都认得出）
+#   - .env 里的外部密钥全部留空（测试环境外部都是替身）
+#   - 只在轮到 crm 时动：看到 Trading、TopUP 的容器在跑就不启动、记告警；启动前可用内存要 ≥ CRM_MIN_AVAILABLE_MB（默认 1000）
+# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO 只给测试用（换成临时目录、假的内存信息）。
+set -euo pipefail
+
+CRM_HOME="${CRM_HOME:-/opt/crm}"
+CRM_SYSTEMD_DIR="${CRM_SYSTEMD_DIR:-/etc/systemd/system}"
+CRM_MEMINFO="${CRM_MEMINFO:-/proc/meminfo}"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DRY=0
+APP_SERVICES=(mt5-sim mt-gateway crm-app web)
+IMAGE_VARS=(CRM_MT5_SIM_IMAGE CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
+
+say() { printf '%s\n' "$*"; }
+alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }
+run() {
+  if [ "$DRY" = 1 ]; then say "[演练] $*"; else "$@"; fi
+}
+
+# 安装目录按真实路径判断（运维安全审查 🟡1）：不能是 / 或 /opt，不能是别的项目的目录、也不能是它们的上级
+guard_paths() {
+  local real
+  real="$(realpath -m -- "$CRM_HOME")"
+  case "$real" in
+    / | /opt | /opt/trading | /opt/trading/* | /opt/topup | /opt/topup/*)
+      say "拒绝：安装目录不能是 / 、/opt 或别的项目的目录（$CRM_HOME → $real）"; exit 2 ;;
+  esac
+  for other in /opt/trading /opt/topup; do
+    case "$other/" in "$real"/*) say "拒绝：安装目录不能是别的项目目录的上级（$CRM_HOME → $real）"; exit 2 ;; esac
+  done
+  CRM_HOME="$real"
+}
+
+install_docker() {
+  if command -v docker >/dev/null 2>&1; then
+    say "已经有 Docker：不写 daemon.json、不重启 Docker"
+    return
+  fi
+  say "没有 Docker：用系统包安装（不写 daemon.json）"
+  run apt-get update
+  run apt-get install -y docker.io docker-compose-v2
+  run systemctl enable --now docker
+}
+
+write_env() {
+  local env="$CRM_HOME/.env"
+  if [ -e "$env" ] && [ "$DRY" = 0 ]; then
+    say "已有 $env，不覆盖"
+    return
+  fi
+  say "写 .env 空模板（权限 600；值由 Amos 在服务器上填，外部密钥在测试环境保持空）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $env"; return; fi
+  (umask 077; cat >"$env" <<'ENV'
+# crm 的环境变量（服务器上由 Amos 填；仓库里没有值）。没填齐之前 crm update 只记日志、不启动。
+# 数据库普通账号 crm 的密码（Amos 用密码管理器生成）；MySQL root 密码由镜像随机生成，不用填
+CRM_DB_PASSWORD=
+# 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
+CRM_PROFILE=staging
+# 自己的镜像地址（第 1 批定镜像仓库后填，带版本或 digest）
+CRM_MT5_SIM_IMAGE=
+CRM_GATEWAY_IMAGE=
+CRM_APP_IMAGE=
+CRM_WEB_IMAGE=
+# 外部服务（测试环境全部留空：外部都是替身）
+MT5_MANAGER_LOGIN=
+MT5_MANAGER_PASSWORD=
+ENV
+  )
+}
+
+write_timer() {
+  # 技术方案 13.1：测试环境每分钟检查新镜像、自己拉取更新；真正动不动由 crm update 判断（DP-2 第 ⑧ 条）。
+  say "写 crm-deploy.service / crm-deploy.timer（每分钟调一次 crm update）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-deploy.service、crm-deploy.timer"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-deploy.service" <<UNIT
+[Unit]
+Description=crm: update app containers when it is crm's turn
+[Service]
+Type=oneshot
+WorkingDirectory=$CRM_HOME
+ExecStart=$CRM_HOME/crm update
+UNIT
+  cat >"$CRM_SYSTEMD_DIR/crm-deploy.timer" <<UNIT
+[Unit]
+Description=crm: check for new images every minute
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+# 读 .env 里一个变量的值（不 source，不执行里面的任何东西）
+env_value() {
+  local line
+  line="$(grep -E "^$1=" "$CRM_HOME/.env" 2>/dev/null | tail -n 1 || true)"
+  printf '%s' "${line#*=}"
+}
+
+cmd_install() {
+  [ "${1:-}" = "--dry-run" ] && DRY=1
+  guard_paths
+  if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then say "要用 root 运行（sudo crm install）"; exit 2; fi
+  install_docker
+  say "建 $CRM_HOME"
+  run mkdir -p "$CRM_HOME"
+  # 只复制自己用得到的：compose.yml 只引用镜像，不引用仓库目录
+  run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
+  run cp "$SRC/crm" "$CRM_HOME/crm"
+  run chmod 755 "$CRM_HOME/crm"
+  write_env
+  write_timer
+  if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
+    run systemctl daemon-reload
+    run systemctl enable --now crm-deploy.timer
+  fi
+  say "完成。填好 $CRM_HOME/.env（CRM_DB_PASSWORD、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
+}
+
+cmd_update() {
+  guard_paths
+  local missing=() v
+  for v in CRM_DB_PASSWORD "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+  if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
+  if [ "$(env_value CRM_PROFILE)" = prod ]; then alert "拒绝：这份编排里有模拟器，CRM_PROFILE 不能是 prod"; return 2; fi
+  # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
+  local others
+  others="$(docker ps --format '{{.Names}}' | grep -E '^(trading|topup)[-_]' || true)"
+  if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
+  # crm 还没起来时，先看可用内存
+  if [ -z "$(docker ps --format '{{.Names}}' | grep -E '^crm-crm-app-' || true)" ]; then
+    local avail min="${CRM_MIN_AVAILABLE_MB:-1000}"
+    avail="$(awk '/^MemAvailable:/ {print int($2/1024)}' "$CRM_MEMINFO")"
+    if [ "${avail:-0}" -lt "$min" ]; then alert "不启动：可用内存 ${avail} MB，低于门槛 ${min} MB"; return 0; fi
+  fi
+  local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
+  # 数据库：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
+  "${dc[@]}" up -d --no-recreate mysql
+  "${dc[@]}" pull "${APP_SERVICES[@]}"
+  "${dc[@]}" up -d --no-deps "${APP_SERVICES[@]}"
+}
+
+case "${1:-help}" in
+  install) shift; cmd_install "$@" ;;
+  update) shift; cmd_update "$@" ;;
+  help | -h | --help) sed -n '2,10p' "$0" ;;
+  *) say "不认识的命令：$1（crm help）"; exit 2 ;;
+esac

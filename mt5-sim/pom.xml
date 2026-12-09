@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- crm-mt5-sim：MT5 模拟器（B 阶段最小可用版）。独立的 Spring Boot 服务，HTTP+JSON 接口形态贴近 MT5 Web API（/api/...），
+     另有只在模拟器里有的控制接口（/sim/...：模拟成交、MT5 后台直接改余额 / 组 / 杠杆、注入异常、拨时钟、事件推送）。
+     数据只放内存，重启即清空。只给自测、CI、联调用，不连任何真实 MT5。技术栈和 Trading 一致（Java 25、Spring Boot 4.1）；最终技术方案在 D 阶段定。 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.1.1</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>app.crm</groupId>
+  <artifactId>crm-mt5-sim</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <name>crm-mt5-sim</name>
+
+  <properties>
+    <java.version>25</java.version>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webmvc</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <!-- 可执行包带 -exec 后缀；普通 jar 留给 mt-gateway 的联调测试当依赖用（在同一个 JVM 里起一个模拟器） -->
+          <classifier>exec</classifier>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

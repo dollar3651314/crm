@@ -1,0 +1,12 @@
+# 本机和 CI 从源码构建镜像时叠在 compose.yml 上（服务器不用这份：crm install 不复制它）。
+#   docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
+# 先打好 jar 和前端（步骤同 CI 的 e2e job）。
+services:
+  mt5-sim:
+    build: ../mt5-sim
+  mt-gateway:
+    build: ../mt-gateway
+  crm-app:
+    build: ../crm-app
+  web:
+    build: ../web

@@ -1,0 +1,65 @@
+# crm 的 Docker Compose：开发、CI 端到端、测试环境共用这一份（生产编排在第 8 批另写，里面没有 mt5-sim）。
+# 只用镜像、不引用仓库里的任何目录：`crm install` 把它原样复制到 /opt/crm/，在服务器上也能跑（运维安全审查 🔴3）。
+# 本机、CI 从源码构建时再叠一层 compose.build.yml：
+#   docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
+# 命名一律 crm- 开头（compose 项目名 crm、网络、数据卷），和同一台机器上的其他项目分开（开发计划 DP-2 第 ③ 条）。
+# 密钥：这里没有任何值。CRM_DB_PASSWORD 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用；crm-app 用普通账号 crm 连库。
+# 第三方镜像钉到版本 + digest（运维安全审查 🟡2）；自己的镜像地址由 .env 给（第 1 批定镜像仓库），不填时用本机构建的 :local。
+name: crm
+services:
+  mysql:
+    image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    environment:
+      MYSQL_DATABASE: crm
+      MYSQL_USER: crm
+      MYSQL_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - crm-mysql:/var/lib/mysql
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  mt5-sim:
+    image: ${CRM_MT5_SIM_IMAGE:-crm-mt5-sim:local}
+    environment:
+      MT5_SIM_ADDRESS: 0.0.0.0
+      SPRING_PROFILES_ACTIVE: ${CRM_SIM_PROFILE:-test}
+    networks: [crm-net]
+  mt-gateway:
+    image: ${CRM_GATEWAY_IMAGE:-crm-mt-gateway:local}
+    environment:
+      # 这份编排只给开发、CI、测试环境用，显式写非生产 profile；镜像里不带 profile 时按生产检查（ProductionGuard）
+      SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
+      GATEWAY_ADDRESS: 0.0.0.0
+      MT5_URL: http://mt5-sim:8095
+    depends_on: [mt5-sim]
+    networks: [crm-net]
+  crm-app:
+    image: ${CRM_APP_IMAGE:-crm-app:local}
+    environment:
+      SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
+      CRM_DB_URL: jdbc:mysql://mysql:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
+      CRM_DB_USER: crm
+      CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
+      CRM_GATEWAY_URL: http://mt-gateway:8090
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mt-gateway:
+        condition: service_started
+    networks: [crm-net]
+  web:
+    image: ${CRM_WEB_IMAGE:-crm-web:local}
+    ports:
+      - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
+    depends_on: [crm-app]
+    networks: [crm-net]
+networks:
+  crm-net:
+    name: crm-net
+volumes:
+  crm-mysql:
+    name: crm-mysql
