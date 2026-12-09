@@ -9,12 +9,19 @@ import org.springframework.mock.env.MockEnvironment;
 /** 生产防误用（技术方案 1.3、12.4）：默认按生产检查；生产下开假支付、假邮件、指向模拟器、带测试管理员令牌 → 拒绝启动。 */
 class ProductionGuardTest {
 
+  /** 测试里的假密钥写明文再转 Base64（仓库里不放像密钥的串） */
+  static String b64(String plain) {
+    return java.util.Base64.getEncoder().encodeToString(plain.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+  }
+
   static MockEnvironment real(String... profiles) {
     MockEnvironment env = new MockEnvironment();
     env.setActiveProfiles(profiles);
     env.setProperty("crm.payment.mode", "topup");
     env.setProperty("crm.mail.mode", "smtp");
     env.setProperty("crm.gateway.url", "http://mt-gateway:8090");
+    env.setProperty("crm.admin.totp-key", b64("real-key-value-for-unit-tests!!!"));
+    env.setProperty("crm.security-alert-emails", "sec@example.com");
     return env;
   }
 
@@ -31,12 +38,48 @@ class ProductionGuardTest {
     env.setProperty("crm.mail.mode", "fake");
     env.setProperty("crm.gateway.url", "http://mt5-sim:8095");
     env.setProperty("crm.e2e.admin-token-sha256", "abc");
+    env.setProperty("crm.admin.totp-key", b64("only-16-bytes!!!"));
+    env.setProperty("crm.security-alert-emails", "nobody");
+    env.setProperty("crm.admin.cookie-secure", "false");
+    env.setProperty("spring.mail.host", "mt5-sim");
     assertThat(ProductionGuard.problems(env)).satisfiesExactly(
         p -> assertThat(p).contains("prod 不能和 dev、test、e2e、staging"),
         p -> assertThat(p).contains("支付模式必须是 topup").contains("\"fake\""),
         p -> assertThat(p).contains("邮件模式必须是 smtp").contains("\"fake\""),
         p -> assertThat(p).contains("mt-gateway 地址指向了 MT5 模拟器"),
-        p -> assertThat(p).contains("测试管理员令牌"));
+        p -> assertThat(p).contains("测试管理员令牌"),
+        p -> assertThat(p).contains("CRM_TOTP_KEY 要是 32 字节"),
+        p -> assertThat(p).contains("SECURITY_ALERT_EMAILS"),
+        p -> assertThat(p).contains("Cookie 必须带 Secure"),
+        p -> assertThat(p).contains("SMTP 模拟"));
+  }
+
+  @Test
+  void 生产没填2FA加密密钥_拒绝启动_只写变量名() {
+    var env = real("prod");
+    env.setProperty("crm.admin.totp-key", "");
+    assertThat(ProductionGuard.problems(env)).containsExactly("缺变量 CRM_TOTP_KEY（员工 2FA 密钥的加密密钥）");
+  }
+
+  @Test
+  void 生产没填安全提醒收件人_拒绝启动() {
+    for (String v : new String[] {"", " , ", "security-alert", "a@b"}) {
+      var env = real("prod");
+      env.setProperty("crm.security-alert-emails", v);
+      assertThat(ProductionGuard.problems(env)).as(v).containsExactly("缺变量 SECURITY_ALERT_EMAILS（安全类提醒收件人，至少一个邮箱地址）");
+    }
+    var ok = real("prod");
+    ok.setProperty("crm.security-alert-emails", "bad, sec@example.com");
+    assertThat(ProductionGuard.problems(ok)).isEmpty();
+  }
+
+  @Test
+  void 生产的2FA加密密钥不是32字节的Base64_拒绝启动() {
+    for (String v : new String[] {"not base64!!", b64("short"), b64("this-is-33-bytes-long-key-value!!")}) {
+      var env = real("prod");
+      env.setProperty("crm.admin.totp-key", v);
+      assertThat(ProductionGuard.problems(env)).as(v).containsExactly("CRM_TOTP_KEY 要是 32 字节的 Base64（openssl rand -base64 32）");
+    }
   }
 
   @Test

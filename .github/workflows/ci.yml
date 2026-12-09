@@ -11,7 +11,8 @@
 #   web：门户、后台两个前端的 lint、类型检查和构建、单元测试
 #   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试
 #   coverage-run：收齐各 job 的 JUnit 测试报告和推断标记记录，按报告核对"AC 用例真的跑过并通过"、运行时碰到推断接口的 AC 要标 dependsOnInferred（第 1 批）
-#   每个测试 job 都上传测试报告（artifact test-reports-<job>，保留 7 天）
+#   每个测试 job 都上传测试报告（artifact test-reports-<job>--a<第几次运行>，保留 7 天；只重跑失败的 job 时同一个 run 里会有新旧两份，coverage-run 每个 job 只取次数最大的那份）；
+#   e2e 失败时的 trace 同样带次数（e2e-traces--a<第几次运行>），上传前删掉含测试管理员令牌的文件
 #   ci-ok：汇总
 name: ci
 on:
@@ -103,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: test-reports-basic
+          name: test-reports-basic--a${{ github.run_attempt }}
           path: reports/
           retention-days: 7
           if-no-files-found: error
@@ -159,7 +160,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: test-reports-mt5-sim
+          name: test-reports-mt5-sim--a${{ github.run_attempt }}
           path: mt5-sim/target/surefire-reports/
           retention-days: 7
           if-no-files-found: error
@@ -191,12 +192,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: test-reports-gateway
+          name: test-reports-gateway--a${{ github.run_attempt }}
           path: mt-gateway/target/surefire-reports/
           retention-days: 7
           if-no-files-found: error
 
-  # crm-app：MySQL 8.4 服务容器（一次性的空密码库，只在 CI 里），不连任何外部服务
+  # crm-app：MySQL 8.4 服务容器（一次性的空 root 密码库，只在 CI 里），不连任何外部服务。
+  # 测试用运行账号 crm_app 跑、迁移用迁移账号 crm_migrate（和服务器一样分开，PR #8 测试 🔴1），两个密码每次随机生成；root 只用来建这两个账号
   backend:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
@@ -213,6 +215,14 @@ jobs:
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1"
           --health-interval 5s --health-timeout 5s --health-retries 30
+      # 第 1 批起：登录限次、验证码限次、后台会话最后活动时刻（和 deploy/compose.yml 同一个镜像）
+      redis:
+        image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
@@ -228,16 +238,28 @@ jobs:
           key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
             maven-${{ runner.os }}-${{ github.job }}-
-      - name: crm-app 测试
+      - name: 建数据库的两个账号（迁移账号、运行账号；密码这次随机生成，不进日志）
+        env:
+          MYSQL_CID: ${{ job.services.mysql.id }}
+        run: |
+          app=$(openssl rand -hex 16)
+          mig=$(openssl rand -hex 16)
+          echo "::add-mask::$app"
+          echo "::add-mask::$mig"
+          echo "CRM_DB_PASSWORD=$app" >> "$GITHUB_ENV"
+          echo "CRM_DB_MIGRATE_PASSWORD=$mig" >> "$GITHUB_ENV"
+          CRM_DB_PASSWORD=$app CRM_DB_MIGRATE_PASSWORD=$mig scripts/ci-db-accounts.sh "$MYSQL_CID" crm_test
+      - name: crm-app 测试（运行账号 crm_app）
         env:
           CRM_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
-          CRM_DB_USER: root
+          CRM_DB_USER: crm_app
+          CRM_DB_MIGRATE_USER: crm_migrate
         run: mvn -B -ntp -f crm-app/pom.xml verify
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: test-reports-backend
+          name: test-reports-backend--a${{ github.run_attempt }}
           path: crm-app/target/surefire-reports/
           retention-days: 7
           if-no-files-found: error
@@ -274,7 +296,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: test-reports-web-${{ matrix.app }}
+          name: test-reports-web-${{ matrix.app }}--a${{ github.run_attempt }}
           path: web/${{ matrix.app }}/test-results/
           retention-days: 7
           if-no-files-found: error
@@ -311,12 +333,22 @@ jobs:
       - name: 打前端
         run: |
           for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
-      - name: 起整套（数据库密码这次随机生成，不进仓库、不进日志）
+      - name: 起整套（两个数据库密码、2FA 加密钥匙、测试管理员令牌这次随机生成，不进仓库、不进日志；服务器只拿令牌的 SHA-256）
         run: |
           pw=$(openssl rand -hex 16)
           echo "::add-mask::$pw"
           echo "CRM_DB_PASSWORD=$pw" >> "$GITHUB_ENV"
-          CRM_DB_PASSWORD=$pw docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
+          mig=$(openssl rand -hex 16)
+          echo "::add-mask::$mig"
+          # 2FA 加密钥匙（e2e 造员工时用它加密 2FA 密钥，见 e2e/support/backend.ts；PR #8 运维安全 🟡3：不用仓库里的常量）
+          totp=$(openssl rand -base64 32)
+          echo "::add-mask::$totp"
+          echo "CRM_TOTP_KEY=$totp" >> "$GITHUB_ENV"
+          tok=$(openssl rand -hex 24)
+          echo "::add-mask::$tok"
+          echo "CRM_E2E_TEST_ADMIN_TOKEN=$tok" >> "$GITHUB_ENV"
+          sha=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
+          CRM_DB_PASSWORD=$pw CRM_DB_MIGRATE_PASSWORD=$mig CRM_TOTP_KEY=$totp CRM_TEST_ADMIN_TOKEN_SHA256=$sha docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
       - name: 等 crm-app 起来（迁移跑完才会回 200）
         run: |
           for i in $(seq 1 90); do
@@ -339,7 +371,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: test-reports-e2e
+          name: test-reports-e2e--a${{ github.run_attempt }}
           path: e2e/reports/
           retention-days: 7
           if-no-files-found: error
@@ -351,11 +383,15 @@ jobs:
             docker inspect -f '{{.Name}} 重启={{.RestartCount}} OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$c"
           done
           docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+      # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
+      - name: 失败时去掉含测试管理员令牌的 trace
+        if: failure()
+        run: scripts/scrub-traces.sh e2e/test-results
       - name: 失败时上传 Playwright trace 和截图
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
         with:
-          name: e2e-traces
+          name: e2e-traces--a${{ github.run_attempt }}
           path: e2e/test-results/
           retention-days: 7
           if-no-files-found: warn

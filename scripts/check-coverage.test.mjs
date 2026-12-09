@@ -17,7 +17,7 @@ const files = {
   'e2e/tests/inf.spec.ts': `test('AC-01-02 用到推断', async () => { await api('/api/${INFERRED_CMD}'); });`,
 };
 const readFile = (p) => (p in files ? files[p] : null);
-const opts = (extra = {}) => ({ readFile, pinned: false, base: null, staticOnly: true, ...extra });
+const opts = (extra = {}) => ({ readFile, pinned: false, base: null, staticOnly: true, listE2e: () => Object.keys(files).filter((f) => f.startsWith('e2e/tests/')), ...extra });
 const base = () => ({
   delivered: [],
   readyForAcceptance: [],
@@ -44,6 +44,17 @@ test('AC-39-02 CI 输出 AC 覆盖统计（三栏）和 P0 未覆盖清单', () 
   assert.ok(report.some((r) => r.startsWith('AC 覆盖（只算无条件）：1 / 3（另有作废 1 条）；P0 1 / 2')));
   assert.ok(report.includes('三栏：无条件 1 / 有条件（依赖推断实现）0 / 没覆盖 2'));
   assert.ok(report.some((r) => r.startsWith('第 2 批（已交付）：无条件 1 / 有条件 0 / 没覆盖 1（共 2）')));
+});
+
+test('只覆盖一半的 AC（partial）单独列出来；partial 不能是空的', () => {
+  const t = base();
+  t.acs[0].tests = ['scripts/a.test.mjs'];
+  t.acs[0].partial = '界面在第 3 批';
+  const { problems: p, report } = check(t, opts());
+  assert.deepEqual(p, []);
+  assert.ok(report.includes('只覆盖了一半（有用例也不能当完成，另一半在后面的批次补）：AC-01-01（界面在第 3 批）'));
+  t.acs[0].partial = ' ';
+  assert.match(problems(t), /AC-01-01 的 partial 要写清还差哪一半/);
 });
 
 test('AC-39-02 依赖推断实现的 AC 有用例也不算进主数字，只算有条件', () => {
@@ -381,4 +392,51 @@ test('e2e 用例都从 support/fixtures 引 test（不然不记推断标记）',
     assert.doesNotMatch(text, /from ['"]@playwright\/test['"]/, f);
     assert.match(text, /from ['"]\.\.\/support\/fixtures['"]/, f);
   }
+});
+
+test('e2e 用例里出现 inferredHits 一律报错（PR #6 测试 🟡②：test.extend 覆盖自动夹具会绕过 expected-status 和推断计数），没被对照表引用的文件也查', () => {
+  const t = base();
+  files['e2e/tests/ov.spec.ts'] = "import { test as b } from '../support/fixtures';\nconst test = b.extend({ inferredHits: [async ({}, use) => use(), { auto: true }] });\ntest('AC-01-01 主路径', async () => {});";
+  t.acs[0].tests = ['e2e/tests/ov.spec.ts'];
+  const p = check(t, opts()).problems.join('\n');
+  assert.match(p, /AC-01-01 的用例文件 e2e\/tests\/ov.spec.ts 出现 inferredHits/);
+  assert.match(p, /e2e\/tests\/ov.spec.ts 里出现 inferredHits/);
+  delete files['e2e/tests/ov.spec.ts'];
+  files['e2e/tests/sub/x.spec.ts'] = "test('不在对照表里', async ({ inferredHits }) => {});";
+  assert.match(check(base(), opts()).problems.join('\n'), /e2e\/tests\/sub\/x.spec.ts 里出现 inferredHits/);
+  delete files['e2e/tests/sub/x.spec.ts'];
+  files['e2e/tests/ok.spec.ts'] = "test('AC-01-01 主路径', async () => {});";
+  assert.doesNotMatch(check(base(), opts()).problems.join('\n'), /inferredHits/);
+  delete files['e2e/tests/ok.spec.ts'];
+});
+
+test('默认按真实目录列 e2e/tests：仓库里现有的 e2e 用例都没有 inferredHits', () => {
+  assert.doesNotMatch(check({ acs: [], paths: [] }, { pinned: false, staticOnly: true }).problems.join('\n'), /inferredHits/);
+});
+
+// 只重跑失败的 job 时同一个 run 里同一个 job 有新旧两份报告（PR #7 的 coverage-run 读到了失败那次的旧报告）：每个 job 只认次数最大的那份
+test('重跑：同一个 job 有几份报告时只认 --a 次数最大的（按数字比，a10 比 a9 新），旧的那次不读', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  const put = (sub, cases) => {
+    mkdirSync(join(dir, sub), { recursive: true });
+    writeFileSync(join(dir, sub, 'r.xml'), xml(cases));
+  };
+  put('test-reports-e2e--a1', [['旧的那次', 'failed', 'login.spec.ts']]);
+  put('test-reports-e2e--a10', [['AC-14-56 新的那次', 'passed', 'login.spec.ts']]);
+  put('test-reports-e2e--a9', [['倒数第二次', 'passed', 'login.spec.ts']]);
+  put('test-reports-backend--a1', [['AC-14-03 后端', 'passed', 'app.crm.X']]);
+  put('test-reports-basic', [['本机不带后缀', 'passed', 'test']]);
+  mkdirSync(join(dir, 'gitleaks-results.sarif'));
+  const r = readReports(dir);
+  assert.deepEqual([...r.jobsRan].sort(), ['backend', 'basic', 'e2e']);
+  assert.deepEqual(r.cases.filter((c) => c.job === 'e2e').map((c) => c.name), ['AC-14-56 新的那次']);
+  assert.equal(r.cases.length, 3);
+});
+
+test('CI：每个测试报告 artifact 的名字都带 --a${{ github.run_attempt }}，coverage-run 按 test-reports-* 收齐', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const names = [...ci.matchAll(/^\s+name: (test-reports-.+?)\s*$/gm)].map((m) => m[1]);
+  assert.ok(names.length >= 6, `只找到 ${names.length} 个测试报告 artifact`);
+  for (const n of names) assert.match(n, /--a\$\{\{ github\.run_attempt \}\}$/, `${n} 没带第几次运行`);
+  assert.match(ci, /pattern: test-reports-\*/);
 });

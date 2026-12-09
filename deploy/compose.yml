@@ -3,7 +3,14 @@
 # 本机、CI 从源码构建时再叠一层 compose.build.yml：
 #   docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
 # 命名一律 crm- 开头（compose 项目名 crm、网络、数据卷），和同一台机器上的其他项目分开（开发计划 DP-2 第 ③ 条）。
-# 密钥：这里没有任何值。CRM_DB_PASSWORD 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用；crm-app 用普通账号 crm 连库。
+# 密钥：这里没有任何值。CRM_DB_PASSWORD、CRM_DB_MIGRATE_PASSWORD、CRM_TOTP_KEY 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用。
+# 数据库两个账号（PR #8 测试审查 🔴1）：迁移账号 crm_migrate（crm 库全部权限，只在 crm-app 启动跑迁移时用）、运行账号 crm（迁移跑完按表授权：
+#   普通表 SELECT / INSERT / UPDATE / DELETE，审计表只有 SELECT / INSERT；没有库级权限，TRUNCATE、DROP、ALTER、建删触发器都做不了）。
+#   两个账号由下面 configs 里的初始化脚本在第一次建库时建（mysql 镜像的 /docker-entrypoint-initdb.d）；已经建过库的数据卷不会再跑，要按项目地图第 9 条手动改。
+# 客户端 IP（PR #8 运维安全 🔴1）：crm-net 用固定网段，web 用固定地址；crm-app 只采信 web 这一个地址传来的 X-Forwarded-For（CRM_TRUSTED_PROXIES），
+#   别的容器（mt5-sim、mt-gateway）直连 crm-app 带的头不认；web 的 Nginx 默认谁的 X-Forwarded-For 都不认，只有 CRM_REAL_IP_FROM 里明确写的上一层代理才认。
+#   测试服怎么进来（宿主机反向代理 / SSH 隧道）等 Amos 定；在那之前，经 Docker 端口映射进来的请求在 crm-app 看来都是网桥网关地址（CRM_NET_GATEWAY），
+#   crm-app 认得出"取不到真实 IP"：生产拒绝登录并告警，测试环境放行并告警（白名单、按 IP 限次这时按网关地址算，不可靠）。
 # 第三方镜像钉到版本 + digest（运维安全审查 🟡2）；自己的镜像地址由 .env 给（第 1 批定镜像仓库），不填时用本机构建的 :local。
 # 内存（开发计划 DP-2 第 ⑦ 条、C75）：整套合计 ≤ 950 MB（测试服可用约 1,050 MB 减 Docker 预留；Amos 2026-12-09 定测试服整台给 crm 后暂时保留，测试服实测后再议）。
 #   每个容器 mem_limit = memswap_limit（不用交换分区：JVM 被换出去会卡死 GC，宁可超限被杀重启）；
@@ -13,18 +20,22 @@
 #     crm-app    128 + 80 + 32 + 8 + 40 × 0.5 + 30 = 298 ≤ 300
 #     mt-gateway  64 + 52 + 28 + 8 + 36 × 0.25 + 30 = 191 ≤ 192（代码缓存实测 20 MB，满了只会停 JIT、悄悄变慢，所以从元空间挪 4 MB 给它；元空间实测 38）
 #     mt5-sim     56 + 56 + 16 + 4 + 36 × 0.25 + 30 = 171 ≤ 176（只做测试替身：只开 C1 编译器，代码缓存小）
-#   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + web 16 = 940。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
+#   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + redis 10 + web 16 = 950（第 1 批加 Redis）。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
 #   .env 里改了 CRM_JVM_*（整串替换默认值）或 CRM_MEM_* 就要按 scripts/measure-memory.sh 的说明重测，`crm update` 每次会提醒。
 #   mysql 自己的内存用启动参数压住（照 Trading deploy/kit 的实测参数）；mysqldump 跑在 mysql 容器里，也算进它的上限。
+#   redis 只放登录限次计数、验证码限次、后台会话最后活动时刻（都带过期时间，丢了有兜底），不落盘；数据上限 4 MB，写满不清键（noeviction，见下面 redis 的说明）。
+# 健康检查（PR #6 测试 🟡）：crm-app、mt-gateway 用镜像里现成的 bash 的 /dev/tcp 发一个 HTTP 请求看是不是 200，不装 curl、不另起 JVM；
+#   一次检查是一个很小的 bash 进程（约 2 MB、几毫秒），算在各自容器的上限里，不另占预算。web 等 crm-app 健康了再起；`crm update` 换镜像后等健康。
 name: crm
 services:
   mysql:
     image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
     environment:
       MYSQL_DATABASE: crm
-      MYSQL_USER: crm
-      MYSQL_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      # 给下面的初始化脚本建两个账号用
+      CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
+      CRM_DB_MIGRATE_PASSWORD: ${CRM_DB_MIGRATE_PASSWORD:?在 .env 里填 CRM_DB_MIGRATE_PASSWORD}
       # glibc 分配器：最多 2 块分配区、大块用完立即还（Trading 11/30 实测，不加 mysqld 程序内存只涨不降）
       MALLOC_ARENA_MAX: "2"
       MALLOC_MMAP_THRESHOLD_: "131072"
@@ -44,10 +55,18 @@ services:
       - --max-heap-table-size=16M
       - --skip-name-resolve
       - --host-cache-size=0
+      # audit_log 只增的触发器（V2）由迁移账号 crm_migrate 建：开着二进制日志时 MySQL 要 SUPER 才许建触发器、存储函数，这个开关让有 TRIGGER 权限的账号也能建。
+      # 为什么不换别的办法（PR #8 运维安全 🟡2）：给迁移账号 SUPER 权限大得多；关掉二进制日志会丢第 8 批按时间点恢复要用的日志（要 Amos 定）；
+      # 用 root 在迁移之外建触发器就不受迁移检查管了。这个开关放宽的只是"有 TRIGGER / CREATE ROUTINE 权限的账号能建"，
+      # 运行账号 crm 没有这两个权限（AuditAppendOnlyTest 断言建触发器、建函数都被拒），只有迁移账号有；触发器内容由迁移检查白名单卡死。
+      - --log-bin-trust-function-creators=1
     mem_limit: ${CRM_MEM_MYSQL:-256m}
     memswap_limit: ${CRM_MEM_MYSQL:-256m}
     volumes:
       - crm-mysql:/var/lib/mysql
+    configs:
+      - source: crm-mysql-accounts
+        target: /docker-entrypoint-initdb.d/10-crm-accounts.sh
     networks: [crm-net]
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
@@ -61,6 +80,8 @@ services:
       MT5_SIM_ADDRESS: 0.0.0.0
       SERVER_TOMCAT_THREADS_MAX: "16"
       SPRING_PROFILES_ACTIVE: ${CRM_SIM_PROFILE:-test}
+      # 测试环境的假邮箱（SMTP 模拟，只收不发）：crm-app 的信都发到这里，GET /sim/mails 看（第 1 批）
+      MT5_SIM_SMTP_PORT: "2525"
     mem_limit: ${CRM_MEM_SIM:-176m}
     memswap_limit: ${CRM_MEM_SIM:-176m}
     networks: [crm-net]
@@ -77,6 +98,27 @@ services:
     mem_limit: ${CRM_MEM_GATEWAY:-192m}
     memswap_limit: ${CRM_MEM_GATEWAY:-192m}
     networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && read -r s <&3 && [[ $$s == *' 200'* ]]"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+  redis:
+    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    # 不落盘（--save "" --appendonly no）、只在内网、不设密码（只有 crm-net 里的容器连得到；生产编排第 8 批另定）。
+    # 写满时不清任何键（noeviction，PR #8 运维安全 🟡7）：清键会先清掉 1 分钟的登录限次计数，等于让人用大量 IPv6 /64 把自己的计数冲掉；
+    # 不清键时写入报错，crm-app 按"限流服务不可用"处理（登录放行、账号锁定照常，验证码不发），并记 ERROR"Redis 写满"。
+    # 4 MB 写满、10 MB 上限的压测没做，留到第 1 批 C 在测试服实测。
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "4mb", "--maxmemory-policy", "noeviction", "--io-threads", "1", "--databases", "1"]
+    mem_limit: ${CRM_MEM_REDIS:-10m}
+    memswap_limit: ${CRM_MEM_REDIS:-10m}
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
     environment:
@@ -85,13 +127,38 @@ services:
       CRM_DB_URL: jdbc:mysql://mysql:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
       CRM_DB_USER: crm
       CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
+      CRM_DB_MIGRATE_USER: crm_migrate
+      CRM_DB_MIGRATE_PASSWORD: ${CRM_DB_MIGRATE_PASSWORD:?在 .env 里填 CRM_DB_MIGRATE_PASSWORD}
+      # 员工 2FA 密钥的加密密钥（32 字节 Base64）：测试服由 Amos 生成填进 .env，CI 每次随机生成；仓库里没有值（PR #8 运维安全 🟡3）
+      CRM_TOTP_KEY: ${CRM_TOTP_KEY:?在 .env 里填 CRM_TOTP_KEY}
+      # 只采信 web（Nginx）这一个地址传来的 X-Forwarded-For；网桥网关地址 = 取不到真实客户端 IP
+      CRM_TRUSTED_PROXIES: ${CRM_WEB_IP:-172.31.250.10}
+      CRM_UNRELIABLE_CLIENT_IPS: ${CRM_NET_GATEWAY:-172.31.250.1}
       CRM_GATEWAY_URL: http://mt-gateway:8090
       SERVER_TOMCAT_THREADS_MAX: "20"
+      CRM_REDIS_HOST: redis
+      # 邮件发到 mt5-sim 里的假邮箱（明文 SMTP、不登录）；生产不许指向 mt5-sim（ProductionGuard）
+      CRM_SMTP_HOST: mt5-sim
+      CRM_SMTP_PORT: "2525"
+      CRM_SMTP_AUTH: "false"
+      CRM_SMTP_SSL: "false"
+      # 安全类提醒收件人：只从环境变量读（技术方案 11.1）；测试环境的信都进假邮箱，没填时给一个假地址
+      SECURITY_ALERT_EMAILS: ${SECURITY_ALERT_EMAILS:-security-alert@crm.example.test}
+      # 测试管理员令牌的 SHA-256（开发计划 07）：不填 = 关；值由 Amos 生成后填进 .env，只存哈希
+      CRM_TEST_ADMIN_TOKEN_SHA256: ${CRM_TEST_ADMIN_TOKEN_SHA256:-}
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       mt-gateway:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/ping HTTP/1.0\\r\\n\\r\\n' >&3 && read -r s <&3 && [[ $$s == *' 200'* ]]"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
     mem_limit: ${CRM_MEM_APP:-300m}
     memswap_limit: ${CRM_MEM_APP:-300m}
     networks: [crm-net]
@@ -99,13 +166,37 @@ services:
     image: ${CRM_WEB_IMAGE:-crm-web:local}
     ports:
       - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
-    depends_on: [crm-app]
+    depends_on:
+      crm-app:
+        condition: service_healthy
+    environment:
+      # 上一层代理（宿主机反向代理等）的地址，逗号分隔；只有从这些地址来的 X-Forwarded-For 才认。默认空 = 谁的都不认
+      CRM_REAL_IP_FROM: ${CRM_REAL_IP_FROM:-}
     mem_limit: ${CRM_MEM_WEB:-16m}
     memswap_limit: ${CRM_MEM_WEB:-16m}
-    networks: [crm-net]
+    networks:
+      crm-net:
+        ipv4_address: ${CRM_WEB_IP:-172.31.250.10}
 networks:
   crm-net:
     name: crm-net
+    # 固定网段（crm-app 按地址认 web；和机器上别的网段冲突时三个一起在 .env 改：CRM_NET_SUBNET、CRM_NET_GATEWAY、CRM_WEB_IP）
+    ipam:
+      config:
+        - subnet: ${CRM_NET_SUBNET:-172.31.250.0/24}
+          gateway: ${CRM_NET_GATEWAY:-172.31.250.1}
 volumes:
   crm-mysql:
     name: crm-mysql
+configs:
+  # 第一次建库时由 mysql 镜像执行（root 身份），建迁移账号和运行账号。密码只从容器环境变量来，只许字母和数字（拼进 SQL 不会出引号）
+  crm-mysql-accounts:
+    content: |
+      for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD; do
+        case "$${!v}" in ''|*[!A-Za-z0-9]*) echo "$$v 只能是字母和数字（用 openssl rand -hex 24 生成）" >&2; exit 1 ;; esac
+      done
+      docker_process_sql --database=mysql <<SQL
+      CREATE USER 'crm_migrate'@'%' IDENTIFIED BY '$${CRM_DB_MIGRATE_PASSWORD}';
+      GRANT ALL PRIVILEGES ON \`$${MYSQL_DATABASE}\`.* TO 'crm_migrate'@'%' WITH GRANT OPTION;
+      CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';
+      SQL

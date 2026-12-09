@@ -1,30 +1,81 @@
 # crm-app 配置。这里没有任何密钥：数据库密码等由环境变量传入（生产由 crm setup 写进服务器上的 .env，Amos 填）。
 server:
   port: ${CRM_PORT:8080}
+  # 客户端 IP（技术方案 8.1）：不用 Spring 默认的"内网网段都可信"；只采信 crm.net.trusted-proxies 里确切地址传来的 X-Forwarded-For（TrustedProxies）
+  forward-headers-strategy: none
 spring:
   application:
     name: crm-app
   datasource:
     url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
+    # 运行账号：只有按表授的 SELECT、INSERT、UPDATE、DELETE（只增的表只有 SELECT、INSERT），启动时查（RuntimePrivilegeCheck）
     username: ${CRM_DB_USER:crm}
     password: ${CRM_DB_PASSWORD:}
+  # 迁移账号：建表、建触发器、给运行账号授权，只在启动时跑迁移用（PR #8 测试审查 🔴1）
   flyway:
     locations: classpath:db/migration
+    user: ${CRM_DB_MIGRATE_USER:crm_migrate}
+    password: ${CRM_DB_MIGRATE_PASSWORD:}
+  # Redis 7（第 1 批起）：登录、验证码限次，后台会话的最后活动时刻。测试环境的 Redis 只在 crm-net 内网、不设密码（deploy/compose.yml）；
+  # 生产要不要设密码、怎么填在第 8 批定，填的话由 Amos 写进服务器 .env 的 CRM_REDIS_PASSWORD
+  data:
+    redis:
+      host: ${CRM_REDIS_HOST:127.0.0.1}
+      port: ${CRM_REDIS_PORT:6379}
+      password: ${CRM_REDIS_PASSWORD:}
+      timeout: 2s
+  # 邮件（技术方案 9.1）：变量名 CRM_SMTP_*、CRM_MAIL_FROM，值由 Amos 在服务器上填（底线 1）
+  mail:
+    host: ${CRM_SMTP_HOST:}
+    port: ${CRM_SMTP_PORT:465}
+    username: ${CRM_SMTP_USERNAME:}
+    password: ${CRM_SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${CRM_SMTP_AUTH:true}
+      mail.smtp.ssl.enable: ${CRM_SMTP_SSL:true}
+      mail.smtp.connectiontimeout: 10000
+      mail.smtp.timeout: 10000
+      mail.smtp.writetimeout: 10000
 management:
   endpoints:
     web:
       exposure:
         include: health
+  health:
+    # 邮件服务连不上不算 crm 不健康（发送失败有重试和失败记录，9.5）
+    mail:
+      enabled: false
 crm:
+  net:
+    # 只采信这些地址（逗号分隔的确切 IP，测试环境是 web 容器的固定地址）传来的 X-Forwarded-For；空 = 谁的都不认
+    trusted-proxies: ${CRM_TRUSTED_PROXIES:}
+    # 看到这些地址说明真实客户端 IP 丢了（Docker 网桥网关）：后台登录生产拒绝、测试环境告警放行
+    unreliable-client-ips: ${CRM_UNRELIABLE_CLIENT_IPS:}
+  db:
+    # 迁移跑完给哪个账号授权（就是上面的运行账号）
+    app-user: ${CRM_DB_USER:crm}
   # 支付：topup（真实 TopUP）或 fake（假 TopUP，只在开发、CI、测试环境）。默认是真的：忘了设 profile 也不会用到假的（ProductionGuard 默认按生产检查）
   payment:
     mode: ${CRM_PAYMENT_MODE:topup}
   # 邮件：smtp 或 fake（SMTP 模拟）
   mail:
     mode: ${CRM_MAIL_MODE:smtp}
+    # 发件地址（值由 Amos 填；测试环境给个假地址）
+    from: ${CRM_MAIL_FROM:}
   # mt-gateway 的地址（只在 Docker 内网）
   gateway:
     url: ${CRM_GATEWAY_URL:http://127.0.0.1:8090}
+  # 安全类提醒的收件人（E-46、E-49）：只从环境变量读，后台改不了（技术方案 11.1、G-4）。逗号分隔
+  security-alert-emails: ${SECURITY_ALERT_EMAILS:}
+  admin:
+    # 加密员工 2FA 密钥（AES-256，32 字节 Base64）：生产、测试服由 Amos 生成填进 .env（openssl rand -base64 32），CI 每次随机生成；仓库里没有值。
+    # 生产没填或不是 32 字节拒绝启动；非生产没填时用启动时随机生成的临时密钥（只适合本机跑测试，重启后已绑的 2FA 失效）
+    totp-key: ${CRM_TOTP_KEY:}
+    # 会话 Cookie 带 Secure（只走 HTTPS）。生产必须是 true（ProductionGuard）
+    cookie-secure: ${CRM_COOKIE_SECURE:true}
+  e2e:
+    # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
+    admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}
 ---
 # 开发、CI、测试环境（显式带这几个 profile 之一才算非生产）：外部服务默认用替身
 spring:
@@ -36,3 +87,7 @@ crm:
     mode: ${CRM_PAYMENT_MODE:fake}
   mail:
     mode: ${CRM_MAIL_MODE:fake}
+    from: ${CRM_MAIL_FROM:noreply@crm.example.test}
+  admin:
+    # 测试环境目前是 HTTP（HTTPS 第 8 批），Cookie 不带 Secure
+    cookie-secure: ${CRM_COOKIE_SECURE:false}

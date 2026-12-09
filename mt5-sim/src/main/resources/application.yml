@@ -22,6 +22,8 @@ mt5-sim:
   webhook-timeout-ms: 2000
   # /sim/ 控制接口（模拟成交、后台直接改、注入异常、拨时钟、推送登记）默认关，只在 dev、test profile 开
   control-enabled: false
+  # 假邮箱（SMTP 模拟，只收不发，见 SmtpMock）的端口：0 = 不开（默认）；测试环境的 compose 用 MT5_SIM_SMTP_PORT 开 2525。只在控制接口打开时才会起
+  smtp-port: ${MT5_SIM_SMTP_PORT:0}
   # 事件推送允许的回调主机（防 SSRF），默认只许本机
   callback-hosts:
     - localhost

@@ -1,6 +1,14 @@
 {
   "menu": {
-    "group": { "work": "Work", "customer": "Customers", "funds": "Funds", "rebate": "Rebates", "sales": "Sales", "risk": "Risk", "system": "System" },
+    "group": {
+      "work": "Work",
+      "customer": "Customers",
+      "funds": "Funds",
+      "rebate": "Rebates",
+      "sales": "Sales",
+      "risk": "Risk",
+      "system": "System"
+    },
     "home": "To-dos",
     "approvals": "Approvals",
     "customers": "Customers",
@@ -28,10 +36,67 @@
     "themeLight": "Light",
     "themeDark": "Dark",
     "themeSystem": "System",
-    "notFound": "Page not found"
+    "notFound": "Page not found",
+    "logout": "Sign out",
+    "testAdmin": "Test admin"
   },
   "placeholder": {
     "title": "Not built yet",
     "desc": "Scheduled for batch {{batch}} of the development plan."
+  },
+  "auth": {
+    "checking": "Checking sign-in…",
+    "unreachable": "Cannot reach the server. Please try again later.",
+    "retry": "Retry",
+    "reason": {
+      "default": "Please sign in",
+      "SESSION_IDLE": "Signed out after 30 minutes of inactivity. Sign in again to return to the page.",
+      "SESSION_EXPIRED": "Your 12-hour session has ended. Sign in again to return to the page.",
+      "SESSION_REVOKED": "Your session was ended (2FA reset or signed out elsewhere). Please sign in again.",
+      "UNAUTHORIZED": "Please sign in"
+    }
+  },
+  "login": {
+    "title": "Sign in · {{admin}}",
+    "email": "Email",
+    "password": "Password",
+    "next": "Next",
+    "totpHint": "Password verified. Enter the 6-digit 2FA code from your authenticator.",
+    "code": "6-digit code",
+    "back": "Back",
+    "submit": "Sign in",
+    "needSix": "Enter 6 digits",
+    "rebindHint": "Your 2FA was reset by a super admin. Verify the code sent to your email, then bind a new authenticator (within 24 hours).",
+    "mailCode": "Email code",
+    "sixDigits": "6 digits",
+    "sendMail": "Send code",
+    "resendIn": "Resend in {{s}}s",
+    "verifyMail": "Verify",
+    "mailSent": "A code was sent to your email. It is valid for 5 minutes.",
+    "qrAlt": "New 2FA QR code (scan with your authenticator)",
+    "manualKey": "Cannot scan? Enter this key:",
+    "newCode": "6-digit code from your authenticator",
+    "bind": "Bind",
+    "bound": "New 2FA bound. Enter its 6-digit code to sign in.",
+    "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
+  },
+  "err": {
+    "generic": "Something went wrong. Please try again.",
+    "network": "Cannot reach the server. Please try again.",
+    "IP_DENIED": "Sign-in refused: your IP {{ip}} is not on the allowlist. Contact an administrator. This was logged.",
+    "BAD_CREDENTIALS": "Wrong email or password (5 failures lock the account for 15 minutes).",
+    "LOCKED": "Too many failed attempts. The account is locked; try again in {{minutes}} min.",
+    "RATE_LIMITED": "Too many requests. Try again in {{minutes}} min.",
+    "RESET_EXPIRED": "The 2FA reset has expired. Contact a super admin.",
+    "TICKET_INVALID": "Sign-in expired. Enter your password again.",
+    "BAD_TOTP": "Wrong or expired 2FA code. Use the latest code in your authenticator.",
+    "BAD_EMAIL_CODE": "Wrong email code. Try again.",
+    "EMAIL_CODE_EXPIRED": "The code has expired. Send a new one.",
+    "EMAIL_CODE_REQUIRED": "Verify the email code first.",
+    "BUSY": "The system is busy. Please try again later.",
+    "NOT_ACTIVE_DISABLED": "This account is disabled.",
+    "NOT_ACTIVE_INVITED": "Not activated yet: open the invitation email to set a password and bind 2FA.",
+    "NOT_ACTIVE_NO_2FA": "2FA is not set up. Contact a super admin.",
+    "CLIENT_IP_UNKNOWN": "Your real IP could not be determined (the entry proxy is misconfigured), so the admin console is unavailable. Contact an administrator. This was logged."
   }
 }
