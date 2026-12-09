@@ -12,17 +12,23 @@ import org.springframework.stereotype.Component;
  *   delay_after   先处理、再等 delayMs 毫秒才回（调用方超时时，这笔其实已经做了，最危险的情况）
  *   error         不处理，直接回 HTTP status（默认 503）
  *   duplicate     path 写 events：接下来 times 个事件每个投递两次
- * path 是 Web API 路径（如 /api/trade/balance），"*" 表示所有 /api/ 路径。
+ *   retcode       不处理，HTTP 200 回 {"retcode": retcode}（"未登录"、"会话过期"这类，retcode 由测试写；默认 "1 Common error"【推断】）
+ *   retcode_after 先处理（真的执行了），再回非 0 的 retcode（"返回非 0 码但其实执行了"）
+ *   drop_after    先处理，再只发半截响应就断开（"执行后断连接"，调用方读响应时报错）
+ * path 是 Web API 路径（如 /api/trade/balance），"*" 表示所有 /api/ 路径（覆盖全部命令，含批量接口）。
+ * skip：先放过前 skip 次命中再生效（例如分页第 2 页才断："翻页中途断"）。
  */
 @Component
 public class Faults {
-  public record Fault(String path, String mode, long delayMs, int status, int remaining) {}
+  public record Fault(String path, String mode, long delayMs, int status, int remaining, String retcode, int skip) {}
+
+  static final List<String> MODES = List.of("delay_before", "delay_after", "error", "duplicate", "retcode", "retcode_after", "drop_after");
 
   private final List<Fault> faults = new ArrayList<>();
 
   public synchronized void add(Fault f) {
     if (f.path() == null || f.mode() == null || f.remaining() < 1) throw new Mt5Error(Mt5Error.PARAMS, "path、mode、times 必填");
-    if (!List.of("delay_before", "delay_after", "error", "duplicate").contains(f.mode())) throw new Mt5Error(Mt5Error.PARAMS, "mode 不认识：" + f.mode());
+    if (!MODES.contains(f.mode())) throw new Mt5Error(Mt5Error.PARAMS, "mode 不认识：" + f.mode());
     faults.add(f);
   }
 
@@ -47,8 +53,12 @@ public class Faults {
     for (int i = 0; i < faults.size(); i++) {
       Fault f = faults.get(i);
       if (!match.test(f)) continue;
+      if (f.skip() > 0) {
+        faults.set(i, new Fault(f.path(), f.mode(), f.delayMs(), f.status(), f.remaining(), f.retcode(), f.skip() - 1));
+        return null;
+      }
       if (f.remaining() <= 1) faults.remove(i);
-      else faults.set(i, new Fault(f.path(), f.mode(), f.delayMs(), f.status(), f.remaining() - 1));
+      else faults.set(i, new Fault(f.path(), f.mode(), f.delayMs(), f.status(), f.remaining() - 1, f.retcode(), 0));
       return f;
     }
     return null;
@@ -57,9 +67,12 @@ public class Faults {
   static Fault fromJson(Map<String, Object> body) {
     Object times = body.getOrDefault("times", 1);
     Object delay = body.getOrDefault("delayMs", 0);
-    Object status = body.getOrDefault("status", 503);
-    return new Fault((String) body.get("path"), (String) body.get("mode"), ((Number) delay).longValue(),
-        ((Number) status).intValue(), ((Number) times).intValue());
+    Object mode = body.get("mode");
+    Object status = body.getOrDefault("status", "error".equals(mode) ? 503 : 200);
+    Object retcode = body.getOrDefault("retcode", "1 Common error");
+    Object skip = body.getOrDefault("skip", 0);
+    return new Fault((String) body.get("path"), (String) mode, ((Number) delay).longValue(),
+        ((Number) status).intValue(), ((Number) times).intValue(), retcode.toString(), ((Number) skip).intValue());
   }
 
 }

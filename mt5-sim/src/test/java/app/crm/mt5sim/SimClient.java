@@ -50,6 +50,20 @@ final class SimClient {
     return send(HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(10)).GET().build());
   }
 
+  /** 任意方法调 /sim/（PATCH、DELETE 等）。 */
+  JsonNode call(String method, String path, Map<String, Object> body) throws Exception {
+    HttpRequest.BodyPublisher pub = body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body));
+    HttpRequest req = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(10))
+        .header("Content-Type", "application/json").method(method, pub).build();
+    return send(req);
+  }
+
+  /** 原样的 GET /api/ 响应（看响应头用）。 */
+  HttpResponse<String> raw(String pathAndQuery) throws Exception {
+    return http.send(HttpRequest.newBuilder(URI.create(base + pathAndQuery)).timeout(Duration.ofSeconds(10)).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+  }
+
   int status(String path) throws Exception {
     return http.send(HttpRequest.newBuilder(URI.create(base + path)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
   }

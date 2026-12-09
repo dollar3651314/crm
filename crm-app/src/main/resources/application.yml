@@ -1,0 +1,38 @@
+# crm-app 配置。这里没有任何密钥：数据库密码等由环境变量传入（生产由 crm setup 写进服务器上的 .env，Amos 填）。
+server:
+  port: ${CRM_PORT:8080}
+spring:
+  application:
+    name: crm-app
+  datasource:
+    url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
+    username: ${CRM_DB_USER:crm}
+    password: ${CRM_DB_PASSWORD:}
+  flyway:
+    locations: classpath:db/migration
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+crm:
+  # 支付：topup（真实 TopUP）或 fake（假 TopUP，只在开发、CI、测试环境）；第 3 批起用
+  payment:
+    mode: ${CRM_PAYMENT_MODE:fake}
+  # 邮件：smtp 或 fake（SMTP 模拟）；第 1 批起用
+  mail:
+    mode: ${CRM_MAIL_MODE:fake}
+  # mt-gateway 的地址（只在 Docker 内网）
+  gateway:
+    url: ${CRM_GATEWAY_URL:http://127.0.0.1:8090}
+---
+# 生产：外部服务必须是真的（ProductionGuard 检查），默认值不能是假的
+spring:
+  config:
+    activate:
+      on-profile: prod
+crm:
+  payment:
+    mode: ${CRM_PAYMENT_MODE:topup}
+  mail:
+    mode: ${CRM_MAIL_MODE:smtp}

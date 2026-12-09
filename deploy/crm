@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# crm 服务器工具包（第 0 批最小版，技术方案 13.3、13.4；全版在第 8 批）。只在开发机和 CI 里验证过，没在任何服务器上跑过。
+# 服务器上的命令都由 Amos 执行（智能体没有服务器 SSH）。
+#
+#   crm install [--dry-run]   装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、写 .env 空模板、起容器、开定时器
+#   crm help
+#
+# 和同一台机器上的其他项目共存（开发计划 DP-2 的条件）：
+#   - 全部放在 /opt/crm/；compose 项目名、网络、数据卷、systemd 定时器都用 crm- 开头
+#   - 已经有 Docker 时，不写 /etc/docker/daemon.json、不重启 Docker（重启会连带重启别的项目的容器）
+#   - 不读、不挂载 /opt/trading、/opt/topup
+#   - .env 里的外部密钥全部留空（测试环境外部都是替身）
+# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR 只给测试用（把安装目录换成临时目录）。
+set -euo pipefail
+
+CRM_HOME="${CRM_HOME:-/opt/crm}"
+CRM_SYSTEMD_DIR="${CRM_SYSTEMD_DIR:-/etc/systemd/system}"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DRY=0
+
+say() { printf '%s\n' "$*"; }
+run() {
+  if [ "$DRY" = 1 ]; then say "[演练] $*"; else "$@"; fi
+}
+
+guard_paths() {
+  case "$CRM_HOME" in
+    /opt/trading* | /opt/topup*) say "拒绝：安装目录不能是别的项目的目录（$CRM_HOME）"; exit 2 ;;
+  esac
+}
+
+install_docker() {
+  if command -v docker >/dev/null 2>&1; then
+    say "已经有 Docker：不写 daemon.json、不重启 Docker"
+    return
+  fi
+  say "没有 Docker：用系统包安装（不写 daemon.json）"
+  run apt-get update
+  run apt-get install -y docker.io docker-compose-v2
+  run systemctl enable --now docker
+}
+
+write_env() {
+  local env="$CRM_HOME/.env"
+  if [ -e "$env" ] && [ "$DRY" = 0 ]; then
+    say "已有 $env，不覆盖"
+    return
+  fi
+  say "写 .env 空模板（权限 600；值由 Amos 在服务器上填，外部密钥在测试环境保持空）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $env"; return; fi
+  umask 077
+  cat >"$env" <<'ENV'
+# crm 的环境变量（服务器上由 Amos 填；仓库里没有值）
+CRM_DB_ROOT_PASSWORD=
+# 外部服务（测试环境全部留空：外部都是替身）
+MT5_MANAGER_LOGIN=
+MT5_MANAGER_PASSWORD=
+ENV
+}
+
+write_timer() {
+  # 技术方案 13.1：测试环境每分钟检查新镜像、自己拉取更新。和别的项目轮流用这台机器时，轮到别人就停掉这个定时器。
+  say "写 crm-deploy.service / crm-deploy.timer（每分钟检查一次）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-deploy.service、crm-deploy.timer"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-deploy.service" <<UNIT
+[Unit]
+Description=crm: pull new images and restart changed containers
+[Service]
+Type=oneshot
+WorkingDirectory=$CRM_HOME
+ExecStart=/usr/bin/docker compose -p crm -f $CRM_HOME/compose.yml --env-file $CRM_HOME/.env up -d --pull always
+UNIT
+  cat >"$CRM_SYSTEMD_DIR/crm-deploy.timer" <<UNIT
+[Unit]
+Description=crm: check for new images every minute
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+cmd_install() {
+  [ "${1:-}" = "--dry-run" ] && DRY=1
+  guard_paths
+  if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then say "要用 root 运行（sudo crm install）"; exit 2; fi
+  install_docker
+  say "建 $CRM_HOME"
+  run mkdir -p "$CRM_HOME"
+  run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
+  write_env
+  write_timer
+  if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
+    run systemctl daemon-reload
+    run docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env" up -d
+    run systemctl enable --now crm-deploy.timer
+  fi
+  say "完成"
+}
+
+case "${1:-help}" in
+  install) shift; cmd_install "$@" ;;
+  help | -h | --help) sed -n '2,8p' "$0" ;;
+  *) say "不认识的命令：$1（crm help）"; exit 2 ;;
+esac

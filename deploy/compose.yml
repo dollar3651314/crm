@@ -1,0 +1,60 @@
+# crm 的 Docker Compose（第 0 批：开发、CI 端到端、测试环境共用这一份；生产编排在第 8 批另写，里面没有 mt5-sim）。
+# 命名一律 crm- 开头（compose 项目名 crm、网络、数据卷），和同一台机器上的其他项目分开（开发计划 DP-2 第 3 条）。
+# 密钥：这里没有任何值。数据库密码从 .env 来（crm install 生成空模板，测试环境由 Amos 在服务器上填；CI 用一次性的空密码库）。
+# 用法（仓库根目录，先打好 jar 和前端）：docker compose -p crm -f deploy/compose.yml up -d --build
+name: crm
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: crm
+      MYSQL_ALLOW_EMPTY_PASSWORD: ${CRM_DB_ALLOW_EMPTY:-}
+      MYSQL_ROOT_PASSWORD: ${CRM_DB_ROOT_PASSWORD:-}
+    volumes:
+      - crm-mysql:/var/lib/mysql
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  mt5-sim:
+    build: ../mt5-sim
+    environment:
+      MT5_SIM_ADDRESS: 0.0.0.0
+      SPRING_PROFILES_ACTIVE: ${CRM_SIM_PROFILE:-test}
+    networks: [crm-net]
+  mt-gateway:
+    build: ../mt-gateway
+    environment:
+      GATEWAY_ADDRESS: 0.0.0.0
+      MT5_URL: http://mt5-sim:8095
+    depends_on: [mt5-sim]
+    networks: [crm-net]
+  crm-app:
+    build: ../crm-app
+    environment:
+      CRM_DB_URL: jdbc:mysql://mysql:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
+      CRM_DB_USER: root
+      CRM_DB_PASSWORD: ${CRM_DB_ROOT_PASSWORD:-}
+      CRM_GATEWAY_URL: http://mt-gateway:8090
+      CRM_PAYMENT_MODE: fake
+      CRM_MAIL_MODE: fake
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mt-gateway:
+        condition: service_started
+    networks: [crm-net]
+  web:
+    build: ../web
+    ports:
+      - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
+    depends_on: [crm-app]
+    networks: [crm-net]
+networks:
+  crm-net:
+    name: crm-net
+volumes:
+  crm-mysql:
+    name: crm-mysql

@@ -19,6 +19,8 @@ public class ServerClock {
   private static final ZoneId NEW_YORK = ZoneId.of("America/New_York");
   private final String rule;
   private volatile Clock clock = Clock.systemUTC();
+  /** /api/time/server 里 TimeZone 的语义【推断，等官方文档】：east = 比 UTC 早多少分钟（GMT+2 → 120）；west = 反号（GMT+2 → -120）。 */
+  private volatile String timeZoneSemantics = "east";
 
   public ServerClock(SimProperties props) {
     this.rule = props.timeRule() == null ? "NY_PLUS_7" : props.timeRule();
@@ -67,5 +69,22 @@ public class ServerClock {
 
   public void useSystem() {
     clock = Clock.systemUTC();
+    timeZoneSemantics = "east";
+  }
+
+  /** 时钟偏差：模拟器（MT5）的时钟比真实时间快 seconds 秒（负数是慢），之后照常走。 */
+  public void skew(long seconds) {
+    clock = Clock.offset(Clock.systemUTC(), Duration.ofSeconds(seconds));
+  }
+
+  public void timeZoneSemantics(String s) {
+    if (!"east".equals(s) && !"west".equals(s)) throw new Mt5Error(Mt5Error.PARAMS, "timeZone 只能是 east 或 west");
+    timeZoneSemantics = s;
+  }
+
+  /** /api/time/server 返回的 TimeZone（分钟），按当前语义。 */
+  public int timeZoneMinutes(Instant utc) {
+    int m = offsetSeconds(utc) / 60;
+    return "west".equals(timeZoneSemantics) ? -m : m;
   }
 }
