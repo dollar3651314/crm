@@ -288,6 +288,9 @@ export function caseFile(c, job) {
 export const caseKey = (c) => `${c.classname}\t${c.name}`;
 
 /** 读测试报告目录：{ cases: [{ classname, name, file, status, job }], jobsRan: Set, inferred: Set<caseKey>, notPassing: Set<caseKey> } */
+/** 测试报告目录名：test-reports-<job>，可带 --a<第几次运行> */
+export const REPORT_DIR = /^test-reports-(.+?)(?:--a(\d+))?$/;
+
 export function readReports(dir) {
   const cases = [];
   const jobsRan = new Set();
@@ -307,9 +310,18 @@ export function readReports(dir) {
       else if (/^expected-status.*\.txt$/.test(f)) lines(p, notPassing);
     }
   };
+  // 子目录名 test-reports-<job>--a<第几次运行>（CI 的 github.run_attempt）。只重跑失败的 job 时，同一个 run 里同一个 job 有新旧两份报告，
+  // download-artifact 按名字模式全下下来；每个 job 只认次数最大的那份，旧的（失败那次）不读。没有后缀的当第 0 次（本机、旧格式）。
+  const latest = new Map();
   for (const sub of readdirSync(dir)) {
     if (!statSync(join(dir, sub)).isDirectory()) continue;
-    const job = sub.replace(/^test-reports-/, '');
+    const m = REPORT_DIR.exec(sub);
+    if (!m) continue;
+    const attempt = m[2] === undefined ? 0 : Number(m[2]);
+    const prev = latest.get(m[1]);
+    if (!prev || attempt > prev.attempt) latest.set(m[1], { sub, attempt });
+  }
+  for (const [job, { sub }] of latest) {
     jobsRan.add(job);
     walk(join(dir, sub), job);
   }

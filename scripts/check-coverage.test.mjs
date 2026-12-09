@@ -402,3 +402,30 @@ test('e2e 用例里出现 inferredHits 一律报错（PR #6 测试 🟡②：tes
 test('默认按真实目录列 e2e/tests：仓库里现有的 e2e 用例都没有 inferredHits', () => {
   assert.doesNotMatch(check({ acs: [], paths: [] }, { pinned: false, staticOnly: true }).problems.join('\n'), /inferredHits/);
 });
+
+// 只重跑失败的 job 时同一个 run 里同一个 job 有新旧两份报告（PR #7 的 coverage-run 读到了失败那次的旧报告）：每个 job 只认次数最大的那份
+test('重跑：同一个 job 有几份报告时只认 --a 次数最大的（按数字比，a10 比 a9 新），旧的那次不读', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  const put = (sub, cases) => {
+    mkdirSync(join(dir, sub), { recursive: true });
+    writeFileSync(join(dir, sub, 'r.xml'), xml(cases));
+  };
+  put('test-reports-e2e--a1', [['旧的那次', 'failed', 'login.spec.ts']]);
+  put('test-reports-e2e--a10', [['AC-14-56 新的那次', 'passed', 'login.spec.ts']]);
+  put('test-reports-e2e--a9', [['倒数第二次', 'passed', 'login.spec.ts']]);
+  put('test-reports-backend--a1', [['AC-14-03 后端', 'passed', 'app.crm.X']]);
+  put('test-reports-basic', [['本机不带后缀', 'passed', 'test']]);
+  mkdirSync(join(dir, 'gitleaks-results.sarif'));
+  const r = readReports(dir);
+  assert.deepEqual([...r.jobsRan].sort(), ['backend', 'basic', 'e2e']);
+  assert.deepEqual(r.cases.filter((c) => c.job === 'e2e').map((c) => c.name), ['AC-14-56 新的那次']);
+  assert.equal(r.cases.length, 3);
+});
+
+test('CI：每个测试报告 artifact 的名字都带 --a${{ github.run_attempt }}，coverage-run 按 test-reports-* 收齐', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const names = [...ci.matchAll(/^\s+name: (test-reports-.+?)\s*$/gm)].map((m) => m[1]);
+  assert.ok(names.length >= 6, `只找到 ${names.length} 个测试报告 artifact`);
+  for (const n of names) assert.match(n, /--a\$\{\{ github\.run_attempt \}\}$/, `${n} 没带第几次运行`);
+  assert.match(ci, /pattern: test-reports-\*/);
+});
