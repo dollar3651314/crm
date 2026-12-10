@@ -4,11 +4,13 @@ import { Button, Result, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError, errorText, UNAUTHORIZED_EVENT } from '../api';
 import { MeContext, type Me } from './me';
+import { PrefsBar } from '../components/Prefs';
 
 /**
  * 登录门禁：进后台任何一页先问 /api/admin/me；没登录、会话过期（12 小时）、空闲 30 分钟 → 带着原页地址去登录页，登录后回原页（AC-14-56、62）。
  * 每次换页都再问一次（会话在服务器上，到点就失效）；页面里别的接口回 401 也一样去登录页。
- * 白名单外（403 IP_DENIED，带 ip）、取不到真实 IP（503 CLIENT_IP_UNKNOWN）：显示后端说的原因，不显示"连不上服务器"、不给重试（PR #8 产品 🔴1）。
+ * 白名单外（403 IP_DENIED，带 ip）、取不到真实 IP（503 CLIENT_IP_UNKNOWN）：显示后端说的原因，不显示"连不上服务器"、不给重试（PR #8 产品 🔴1）；
+ * 这一页也能切语言、主题（PR #8 产品复审 🟡1）。
  */
 /** 不是"连不上"，而是服务器明确拒绝：显示原因 */
 const DENIED = new Set(['IP_DENIED', 'CLIENT_IP_UNKNOWN']);
@@ -51,7 +53,13 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     window.addEventListener(UNAUTHORIZED_EVENT, on);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, on);
   }, [toLogin]);
-  if (denied && !me) return <Result status="error" title={errorText(t, denied)} />;
+  if (denied && !me)
+    return (
+      <div className="login-wrap">
+        <PrefsBar />
+        <Result status="error" title={errorText(t, denied)} />
+      </div>
+    );
   if (down && !me)
     return (
       <Result

@@ -1,0 +1,237 @@
+package app.crm.admin.auth;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.Perms;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import app.crm.notify.api.Mail;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 员工页（说明书 14：R-14-05、R-14-06、R-14-11；AC-14-54、55、63、64）：员工列表和详情、新建员工发邀请、重发邀请、首位超管（服务器命令）。
+ * <ul>
+ *   <li>新建、重发要 XT-01（★：原因必填、二次确认，审计标高危）。"超管"角色只有超管能给（不让有 XT-01 的人事给自己造一个超管，【推断】，见项目地图第 20 条）。</li>
+ *   <li>销售、销售主管要选团队（R-14-05），团队第 2 批才有：这两个角色现在不能选，接口拒绝。</li>
+ *   <li>邀请链接 72 小时，只存令牌的 SHA-256；重发时旧链接作废。链接放在网址的 # 后面（浏览器不把它发给服务器，不进访问日志）。</li>
+ * </ul>
+ */
+@Service
+public class StaffService {
+  public static final Duration INVITE_TTL = Duration.ofHours(72);
+  static final Pattern EMAIL = Pattern.compile("[^@\\s]{1,64}@[^@\\s]+\\.[^@\\s]+");
+  private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+  private final StaffAuthRepo repo;
+  private final Audit audit;
+  private final Mail mail;
+  private final Clock clock;
+  private final String publicUrl;
+
+  StaffService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl) {
+    this.repo = repo;
+    this.audit = audit;
+    this.mail = mail;
+    this.clock = clock;
+    this.publicUrl = publicUrl == null ? "" : publicUrl.strip().replaceAll("/+$", "");
+  }
+
+  private LocalDateTime now() {
+    return ClockConfig.utc(clock);
+  }
+
+  static String wall(LocalDateTime utc) {
+    return utc == null ? null : ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(MINUTE);
+  }
+
+  /** 列表、详情里的一行（时间按服务器时间到分钟）。2FA 重置后：24 小时内 resetPending（待重新绑定），过了 resetExpired（已作废，要再重置一次；R-14-11） */
+  Map<String, Object> view(StaffAuthRepo.StaffRow r) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", r.id());
+    m.put("name", r.name());
+    m.put("email", r.email());
+    m.put("roleId", r.roleId());
+    m.put("roleName", r.roleName());
+    m.put("roleCode", r.roleCode());
+    m.put("status", r.status());
+    m.put("has2fa", r.has2fa());
+    boolean expired = r.totpResetAt() != null && !now().isBefore(r.totpResetAt().plus(AdminAuthService.RESET_TTL));
+    m.put("resetPending", r.totpResetAt() != null && !expired);
+    m.put("resetExpired", expired);
+    m.put("lastLoginAt", wall(r.lastLoginAt()));
+    m.put("createdAt", wall(r.createdAt()));
+    return m;
+  }
+
+  public List<Map<String, Object>> list() {
+    return repo.staffList().stream().map(this::view).toList();
+  }
+
+  /** 详情：另给这个人能不能点"重置 2FA"（有 XT-09、不是自己、在职、对方是超管时自己也要是超管，S-Q57、AC-14-64）、能不能重发邀请 */
+  public Map<String, Object> detail(AdminContext ctx, long id) {
+    StaffAuthRepo.StaffRow r = repo.staffRow(id);
+    if (r == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    Map<String, Object> m = view(r);
+    m.put("self", ctx.staffId() == id);
+    m.put("canReset2fa", ctx.has(Perms.XT_09) && ctx.staffId() != id && "ACTIVE".equals(r.status()) && ("sa".equals(r.roleCode()) ? ctx.superAdmin() : true));
+    m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && ("sa".equals(r.roleCode()) ? ctx.superAdmin() : true));
+    return m;
+  }
+
+  /** 新建员工时能选的角色：启用的；销售类要团队（团队功能第 2 批上线）先不给；"超管"只有超管看得到 */
+  public List<Map<String, Object>> assignableRoles(AdminContext ctx) {
+    return repo.roles().stream().filter(r -> "ACTIVE".equals(r.status()) && !needsTeam(r.code()) && (ctx.superAdmin() || !"sa".equals(r.code())))
+        .map(r -> Map.<String, Object>of("id", r.id(), "name", r.name(), "code", r.code() == null ? "" : r.code())).toList();
+  }
+
+  static boolean needsTeam(String roleCode) {
+    return "sl".equals(roleCode) || "slm".equals(roleCode);
+  }
+
+  private static void requireReason(String reason, boolean confirmed) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "原因必填");
+    if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
+  }
+
+  private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role) {
+    if (role == null || !"ACTIVE".equals(role.status())) throw new BizException(400, "ROLE_INVALID", "角色不存在或已停用");
+    if (needsTeam(role.code())) throw new BizException(400, "TEAM_REQUIRED", "销售、销售主管要先有团队，团队功能上线后才能新建");
+    if ("sa".equals(role.code()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+  }
+
+  static String normEmail(String email) {
+    return email == null ? "" : email.strip().toLowerCase(Locale.ROOT);
+  }
+
+  /** 新建员工（已邀请）并发邀请邮件；返回员工号 */
+  @Transactional
+  public long create(AdminContext ctx, String email, String name, long roleId, String reason, boolean confirmed) {
+    String e = email == null ? "" : email.strip();
+    if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
+    String n = name == null ? "" : name.strip();
+    if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
+    requireReason(reason, confirmed);
+    StaffAuthRepo.RoleRow role = repo.role(roleId);
+    checkRole(ctx, role);
+    String lc = normEmail(e);
+    if (repo.byEmail(lc) != null) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
+    long id;
+    try {
+      id = repo.insertStaff(e, lc, n, role.id(), now());
+    } catch (DuplicateKeyException dup) {
+      throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
+    }
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("email", AdminAuthService.maskEmail(lc));
+    after.put("name", n);
+    after.put("role", role.name());
+    after.put("status", "INVITED");
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "新建员工", null, after, null, ctx.ip(),
+        reason.strip(), true));
+    String token = issueInvite(id);
+    sendInvite(e, n, token, role.name());
+    mail.securityAlert("STAFF_NEW", "【安全提醒】新建后台员工 / New staff account",
+        ctx.name() + " 新建了员工 #" + id + "（" + AdminAuthService.maskEmail(lc) + "，角色：" + role.name() + "），原因：" + reason.strip() + "\n\n"
+            + ctx.name() + " created staff #" + id + " (role: " + role.name() + "). Reason: " + reason.strip());
+    return id;
+  }
+
+  /** 重发邀请（AC-14-54）：只给"已邀请"的；旧链接作废 */
+  @Transactional
+  public void resend(AdminContext ctx, long id, String reason, boolean confirmed) {
+    requireReason(reason, confirmed);
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (!"INVITED".equals(s.status())) throw new BizException(409, "NOT_INVITED", "这位员工已经激活，不用重发邀请");
+    if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+    int revoked = repo.revokeInvites(id, now());
+    String token = issueInvite(id);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "重发邀请", null,
+        Map.of("oldLinksRevoked", revoked), null, ctx.ip(), reason.strip(), true));
+    sendInvite(s.email(), s.name(), token, null);
+  }
+
+  /** 发一张新的邀请（72 小时），返回令牌原值（只在这里出现一次） */
+  String issueInvite(long staffId) {
+    String t = Tokens.newToken();
+    LocalDateTime now = now();
+    repo.insertInvite(Tokens.sha256(t), staffId, now, now.plus(INVITE_TTL));
+    return t;
+  }
+
+  /** 邀请链接：令牌放在 # 后面（浏览器不发给服务器，不进 Nginx 访问日志） */
+  String inviteLink(String token) {
+    return (publicUrl.isEmpty() ? "" : publicUrl) + "/invite#" + token;
+  }
+
+  private void sendInvite(String to, String name, String token, String roleName) {
+    String link = inviteLink(token);
+    String deadline = wall(now().plus(INVITE_TTL));
+    mail.enqueue("STAFF_INVITE", to, "邀请你加入 crm 内部后台 / Invitation to the crm admin console",
+        name + "，你好：\n\n你被邀请使用 crm 内部后台" + (roleName == null ? "" : "（角色：" + roleName + "）") + "。请在 " + deadline
+            + "（服务器时间）前打开下面的链接，设置密码并绑定 2FA（Authenticator），绑好才能登录：\n" + link
+            + "\n\n链接只能用一次，不要转发给别人。不是你申请的请忽略这封邮件。\n\n"
+            + "You have been invited to the crm admin console. Open the link before " + deadline + " (server time) to set your password and bind 2FA:\n"
+            + link + "\n\nThe link works once. Do not forward it.");
+  }
+
+  /**
+   * 首位超管（服务器命令 {@code crm admin-init}，开发计划 07 第 1 节"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）：
+   * 已经有在职超管就拒绝（以后由超管在后台邀请）；同一个邮箱已经是"已邀请"的超管 → 作废旧链接、发新链接；邮箱被别的员工占了 → 拒绝。
+   * 链接只返回给服务器命令打印在 Amos 的终端上，不发邮件（测试服的信都进假邮箱）。
+   */
+  @Transactional
+  public Map<String, Object> bootstrap(String email, String name, String operator, Map<String, String> identity) {
+    if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
+    String e = email == null ? "" : email.strip();
+    if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "--email 格式不对");
+    String n = name == null ? "" : name.strip();
+    if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "--name 必填（最多 64 个字）");
+    StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
+    if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
+    String lc = normEmail(e);
+    StaffAuthRepo.Staff existing = repo.byEmail(lc);
+    long id;
+    String action;
+    if (existing != null) {
+      if (!"sa".equals(existing.roleCode()) || !"INVITED".equals(existing.status())) {
+        throw new BizException(409, "EMAIL_EXISTS", "这个邮箱已经是别的员工在用");
+      }
+      id = existing.id();
+      repo.revokeInvites(id, now());
+      action = "首位超管·重发邀请";
+    } else {
+      id = repo.insertStaff(e, lc, n, sa.id(), now());
+      action = "首位超管·新建";
+    }
+    String actorName = Reset2faService.serverActorName(identity, operator);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("email", AdminAuthService.maskEmail(lc));
+    after.put("name", existing != null ? existing.name() : n);
+    after.put("role", sa.name());
+    after.put("status", "INVITED");
+    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
+        identity.isEmpty() ? null : identity, null, null, true));
+    String token = issueInvite(id);
+    mail.securityAlert("STAFF_NEW", "【安全提醒】服务器命令建了首位超管 / First super admin created",
+        actorName + " 用服务器命令给 " + AdminAuthService.maskEmail(lc) + " 发了超管邀请（员工 #" + id + "）\n\n" + actorName
+            + " issued a super admin invitation for staff #" + id + " from the server.");
+    return Map.of("staffId", id, "link", inviteLink(token), "expiresAt", wall(now().plus(INVITE_TTL)));
+  }
+}

@@ -4,7 +4,10 @@ export type Handler = (init?: RequestInit) => Response | Promise<Response>;
 export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 export const apiError = (status: number, code: string, message = '', extra: Record<string, unknown> = {}) => json({ code, message, ...extra, traceId: 't' }, status);
 
-export const ME = { staffId: 7, name: '刘洁', superAdmin: false, testAdmin: false };
+/** 默认登录的员工：有 XT-01（员工与角色）、没有 XT-09（重置 2FA），像说明书 AC-14-64 里的"人事" */
+export const ME = { staffId: 7, name: '刘洁', superAdmin: false, testAdmin: false, perms: ['XT-01'] };
+/** 超管：权限点全部有（这里只列用到的） */
+export const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08', 'XT-09'] };
 
 /** routes：网址 → 回应；没写的网址按"连不上"处理 */
 export function stubApi(routes: Record<string, Handler>) {
@@ -18,8 +21,8 @@ export function stubApi(routes: Record<string, Handler>) {
 }
 
 /** 已登录：/api/admin/me 回 ME，/api/ping 回 GMT+2 */
-export const loggedIn = (extra: Record<string, Handler> = {}) =>
-  stubApi({ '/api/admin/me': () => json(ME), '/api/ping': () => json({ status: 'ok', serverOffsetHours: 2 }), ...extra });
+export const loggedIn = (extra: Record<string, Handler> = {}, me: object = ME) =>
+  stubApi({ '/api/admin/me': () => json(me), '/api/ping': () => json({ status: 'ok', serverOffsetHours: 2 }), ...extra });
 
 export const bodyOf = (f: ReturnType<typeof stubApi>, url: string) =>
   f.mock.calls.filter(([u]) => u === url).map(([, init]) => JSON.parse(String((init as RequestInit).body)));

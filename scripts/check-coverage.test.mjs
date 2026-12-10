@@ -42,7 +42,7 @@ test('AC-39-02 CI 输出 AC 覆盖统计（三栏）和 P0 未覆盖清单', () 
   assert.deepEqual(p, []);
   assert.ok(report.some((r) => r.startsWith('已自动化 1 / 2（走查路径，只算无条件）')));
   assert.ok(report.some((r) => r.startsWith('AC 覆盖（只算无条件）：1 / 3（另有作废 1 条）；P0 1 / 2')));
-  assert.ok(report.includes('三栏：无条件 1 / 有条件（依赖推断实现）0 / 没覆盖 2'));
+  assert.ok(report.includes('三栏：无条件 1 / 有条件（依赖推断实现）0 / 没覆盖 2；另有只覆盖一半 0（不算进主数字）'));
   assert.ok(report.some((r) => r.startsWith('第 2 批（已交付）：无条件 1 / 有条件 0 / 没覆盖 1（共 2）')));
 });
 
@@ -57,6 +57,24 @@ test('只覆盖一半的 AC（partial）单独列出来；partial 不能是空�
   assert.match(problems(t), /AC-01-01 的 partial 要写清还差哪一半/);
 });
 
+test('partial 的 AC 不算进主数字；要交验收（门禁②）时还标着 partial 就不通过（PR #8 产品复审 🟡4）', () => {
+  const t = base();
+  t.acs[0].tests = ['scripts/a.test.mjs'];
+  t.acs[1].tests = ['crm-app/src/test/java/A.java'];
+  t.acs[0].partial = '界面在第 3 批';
+  const { problems: p, report } = check(t, opts());
+  assert.deepEqual(p, []);
+  assert.ok(report.some((r) => r.startsWith('已自动化 1 / 2（走查路径，只算无条件）；另有有条件 0 条、只覆盖一半 1 条')), report.join('\n'));
+  assert.ok(report.some((r) => r.startsWith('第 2 批（未交付）：无条件 1 / 有条件 0 / 没覆盖 0（共 2，其中只覆盖一半 1）；P0 没有无条件用例 1 条')));
+  assert.ok(report.some((r) => r.startsWith('AC 覆盖（只算无条件）：1 / 3')));
+  assert.ok(report.includes('三栏：无条件 1 / 有条件（依赖推断实现）0 / 没覆盖 1；另有只覆盖一半 1（不算进主数字）'));
+  t.delivered = [2];
+  t.readyForAcceptance = [2];
+  assert.match(problems(t), /门禁②：第 2 批要交验收，AC-01-01 还只覆盖了一半（界面在第 3 批）/);
+  delete t.acs[0].partial;
+  assert.doesNotMatch(problems(t), /门禁②/);
+});
+
 test('AC-39-02 依赖推断实现的 AC 有用例也不算进主数字，只算有条件', () => {
   const t = base();
   t.acs[0].tests = ['scripts/a.test.mjs'];
@@ -67,7 +85,7 @@ test('AC-39-02 依赖推断实现的 AC 有用例也不算进主数字，只算�
   assert.deepEqual(p, []);
   assert.ok(report.some((r) => r.startsWith('已自动化 0 / 2（走查路径，只算无条件）；另有有条件 2 条')));
   assert.ok(report.some((r) => r.startsWith('AC 覆盖（只算无条件）：0 / 3')));
-  assert.ok(report.includes('三栏：无条件 0 / 有条件（依赖推断实现）2 / 没覆盖 1'));
+  assert.ok(report.includes('三栏：无条件 0 / 有条件（依赖推断实现）2 / 没覆盖 1；另有只覆盖一半 0（不算进主数字）'));
   assert.ok(report.some((r) => r.includes('初标 2 条')));
 });
 

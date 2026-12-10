@@ -1,5 +1,6 @@
 package app.crm.admin.auth;
 
+import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -11,7 +12,11 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import app.crm.common.time.ClockConfig;
+import app.crm.notify.api.Mail;
+import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,11 +36,28 @@ class OpsController {
 
   record RefusedReq(String command, String operator, String why, Map<String, String> identity) {}
 
-  private final Reset2faService reset;
-  private final byte[] token;
+  record BootstrapReq(String email, String name, String operator, Map<String, String> identity) {}
 
-  OpsController(Reset2faService reset, @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
+  record NightlyReq(Map<String, String> identity) {}
+
+  record CertReq(String domain, String notAfter) {}
+
+  private final Reset2faService reset;
+  private final StaffService staff;
+  private final Audit audit;
+  private final byte[] token;
+  private final Mail mail;
+  private final JdbcTemplate jdbc;
+  private final Clock clock;
+
+  OpsController(Reset2faService reset, StaffService staff, Audit audit, Mail mail, JdbcTemplate jdbc, Clock clock,
+      @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
     this.reset = reset;
+    this.staff = staff;
+    this.audit = audit;
+    this.mail = mail;
+    this.jdbc = jdbc;
+    this.clock = clock;
     String t = Tokens.newToken();
     Path p = Path.of(tokenFile);
     Files.deleteIfExists(p);
@@ -46,6 +68,14 @@ class OpsController {
     }
     Files.writeString(p, t);
     this.token = t.getBytes(StandardCharsets.US_ASCII);
+  }
+
+  /**
+   * 只给同包的测试用：拿这套上下文自己的令牌，不去读文件。
+   * 测试里另起的上下文会把文件改写成别的令牌（PR #8、PR #10 两次 CI 红），读 bean 就不受影响。
+   */
+  String tokenForTests() {
+    return new String(token, StandardCharsets.US_ASCII);
   }
 
   private void check(HttpServletRequest req) {
@@ -63,7 +93,7 @@ class OpsController {
 
   private static Map<String, String> identity(Map<String, String> m) {
     Map<String, String> out = new LinkedHashMap<>();
-    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint"}) if (m.containsKey(k)) out.put(k, m.get(k));
+    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint", "loginuidLocked", "invocationId"}) if (m.containsKey(k)) out.put(k, m.get(k));
     return out;
   }
 
@@ -80,4 +110,45 @@ class OpsController {
     reset.serverRefused(r.command(), r.operator(), r.why(), identity(r.identity()));
     return Map.of("ok", true);
   }
+
+  /** 首位超管（{@code crm admin-init}）：返回邀请链接，由宿主机脚本打印在 Amos 的终端上 */
+  @PostMapping("/internal/ops/bootstrap-admin")
+  Map<String, Object> bootstrap(@RequestBody BootstrapReq r, HttpServletRequest req) {
+    check(req);
+    return staff.bootstrap(r.email(), r.name(), r.operator(), identity(r.identity()));
+  }
+
+  /**
+   * 夜间任务链（{@code crm nightly --from-timer}，技术方案 13.4）：宿主机脚本已核对是 crm-nightly.service 拉起的。
+   * 第 1 批还没有任务（日结、对账、业绩、提醒从第 5 批起加进来），只记一条"系统·定时器"的审计，证明定时器和入口是通的。
+   */
+  @PostMapping("/internal/ops/nightly")
+  Map<String, Object> nightly(@RequestBody NightlyReq r, HttpServletRequest req) {
+    check(req);
+    audit.write(new Audit.Entry(new Audit.Actor(Audit.ActorType.SYSTEM, null, "系统·定时器"), "系统", null, null, "夜间任务链", null, Map.of("tasks", 0),
+        identity(r.identity()), null, null, false));
+    return Map.of("ok", true, "tasks", java.util.List.of());
+  }
+
+  /**
+   * 证书快到期（{@code crm update} 每分钟查一次，14 天内到期就调这里）：发安全类提醒给 {@code SECURITY_ALERT_EMAILS}，24 小时最多一封。
+   * Let's Encrypt 已不再发到期提醒邮件（PR #10 运维安全审查 🟡④），所以由 crm 自己提醒。是否已发过按发件箱里 24 小时内有没有这类信判断（不依赖 Redis）。
+   */
+  @PostMapping("/internal/ops/cert-expiry")
+  Map<String, Object> certExpiry(@RequestBody CertReq r, HttpServletRequest req) {
+    check(req);
+    String domain = r.domain() == null ? "" : r.domain().strip();
+    if (!domain.matches("[A-Za-z0-9.-]{1,253}")) throw new BizException(400, "BAD_DOMAIN", "域名不合法");
+    String notAfter = r.notAfter() == null ? "读不到" : r.notAfter().strip().replaceAll("[\\r\\n]", " ");
+    if (notAfter.length() > 80) notAfter = notAfter.substring(0, 80);
+    var now = ClockConfig.utc(clock);
+    Long recent = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = ? AND created_at > ?", Long.class, CERT_KIND, now.minusHours(24));
+    if (recent != null && recent > 0) return Map.of("ok", true, "sent", 0, "throttled", true);
+    int n = mail.securityAlert(CERT_KIND, "【安全提醒】crm 证书快到期 / TLS certificate expiring soon",
+        "crm 的 HTTPS 证书（" + domain + "）14 天内到期或已过期：" + notAfter + "。\n自动续期可能没成功，请在服务器上看 certbot 的续期日志（journalctl -u certbot），按项目地图\"环境\"一节处理。\n"
+            + "The TLS certificate for " + domain + " expires within 14 days (" + notAfter + "). Automatic renewal may have failed; check the certbot renewal log on the server.");
+    return Map.of("ok", true, "sent", n, "throttled", false);
+  }
+
+  static final String CERT_KIND = "CERT_EXPIRY";
 }

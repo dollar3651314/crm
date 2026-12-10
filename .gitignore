@@ -15,3 +15,5 @@ coverage/
 reports/
 test-results/
 playwright-report/
+# staging-e2e 的截图（CI 上传成 artifact）
+e2e/screenshots/

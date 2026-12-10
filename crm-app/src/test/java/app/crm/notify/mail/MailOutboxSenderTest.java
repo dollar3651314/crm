@@ -19,7 +19,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /** 邮件发送队列（技术方案 9.1、9.5）：发出后清空正文；SMTP 临时失败 → 1、5 分钟后各重试一次，三次都失败 → 失败。 */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-mail-outbox")
 @ActiveProfiles("test")
 @Import(TestClockConfig.class)
 class MailOutboxSenderTest {

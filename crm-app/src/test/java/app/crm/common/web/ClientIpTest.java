@@ -16,4 +16,14 @@ class ClientIpTest {
     assertThat(ClientIp.rateKey("::ffff:198.51.100.7")).isEqualTo("198.51.100.7");
     assertThat(ClientIp.rateKey("not-an-ip")).isEqualTo("not-an-ip");
   }
+
+  @Test
+  @DisplayName("汇总一层的限流键：IPv4 按 /24、IPv6 按 /48（PR #8 运维安全复审 🟡4）")
+  void 汇总限流键() {
+    assertThat(ClientIp.wideKey("203.0.113.8")).isEqualTo("203.0.113.0/24");
+    assertThat(ClientIp.wideKey("::ffff:198.51.100.7")).isEqualTo("198.51.100.0/24");
+    assertThat(ClientIp.wideKey("2001:db8:1:2::1")).isEqualTo("2001:db8:1::/48");
+    assertThat(ClientIp.wideKey("2001:0db8:0001:ffff:ffff:eeee:dddd:cccc")).isEqualTo("2001:db8:1::/48");
+    assertThat(ClientIp.wideKey("not-an-ip")).isEqualTo("not-an-ip");
+  }
 }

@@ -23,12 +23,33 @@ class AdminAuthController {
 
   record TicketReq(String ticket, String code) {}
 
+  record InviteReq(String token, String password, String code) {}
+
   private final AdminAuthService auth;
+  private final InviteService invites;
   private final boolean secure;
 
-  AdminAuthController(AdminAuthService auth, @Value("${crm.admin.cookie-secure:true}") boolean secure) {
+  AdminAuthController(AdminAuthService auth, InviteService invites, @Value("${crm.admin.cookie-secure:true}") boolean secure) {
     this.auth = auth;
+    this.invites = invites;
     this.secure = secure;
+  }
+
+  // 接受邀请（R-14-06）：令牌放在请求体里，不放网址
+  @PostMapping("/invite/check")
+  InviteService.Info inviteCheck(@RequestBody InviteReq r, HttpServletRequest req) {
+    return invites.check(r.token(), ClientIp.of(req));
+  }
+
+  @PostMapping("/invite/password")
+  AdminAuthService.NewSecret invitePassword(@RequestBody InviteReq r, HttpServletRequest req) {
+    return invites.setPassword(r.token(), r.password(), ClientIp.of(req));
+  }
+
+  @PostMapping("/invite/confirm")
+  Map<String, Object> inviteConfirm(@RequestBody InviteReq r, HttpServletRequest req) {
+    invites.confirm(r.token(), r.code(), ClientIp.of(req));
+    return Map.of("activated", true);
   }
 
   @PostMapping("/login")

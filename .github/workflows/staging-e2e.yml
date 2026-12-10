@@ -1,0 +1,78 @@
+# staging-e2e（开发计划 07 第 2 节）：手动触发，对已部署的测试环境跑 e2e/staging-e2e/ 的冒烟和门禁检查，截图上传。
+# 用 GitHub 的 staging 环境：变量 CRM_STAGING_URL（测试环境地址，例如 https://<域名>），密钥 CRM_STAGING_TEST_ADMIN_TOKEN（测试管理员令牌，
+# Amos 用密码管理器生成并填进去；服务器上只放它的 SHA-256：.env 的 CRM_TEST_ADMIN_TOKEN_SHA256）。研发不碰令牌原文。
+# 注意：
+#   - staging 环境要 Amos 先在仓库 Settings → Environments 里手动建好（Deployment branches 选"Selected branches"、只加 staging），再填变量和密钥、再第一次运行
+#     （没建就运行，GitHub 会自动建一个没有保护规则的；下面第一步会拒绝）。步骤见项目地图"环境"一节。
+#   - 只从 staging 分支运行（github.ref 不是 refs/heads/staging 就拒绝）；读得到环境设置时，没限定部署分支也拒绝（PR #10 运维安全审查 🟡①）。
+#   - 后台 IP 白名单：不把 GitHub 运行机的出口网段加进去（PR #10 运维安全审查 🟡②）。变量 CRM_STAGING_IP_ALLOWLIST=on（默认）时，
+#     用例核对后台接口一律回 IP_DENIED、回应里的 IP 不受伪造头影响；off 时核对测试管理员的正常路径。
+#   - 只读：不造数据；唯一一个会改数据的接口（重置 2FA）只发给不存在的员工号、而且 confirm: false（PR #10 运维安全审查 🔴2）；不留 Playwright trace（请求头里有令牌）。
+name: staging-e2e
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  # 读 staging 环境的保护设置（只读）
+  actions: read
+concurrency:
+  group: staging-e2e
+  cancel-in-progress: false
+jobs:
+  staging-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    steps:
+      - name: 只从 staging 分支运行；staging 环境限定了部署分支
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/staging ] || { echo "只能从 staging 分支运行（现在是 $GITHUB_REF）"; exit 1; }
+          if env_json="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/environments/staging")"; then
+            policy="$(printf '%s' "$env_json" | jq -c '.deployment_branch_policy')"
+            if [ "$policy" = null ]; then echo "staging 环境没有限定部署分支（Settings → Environments → staging → Deployment branches 选 Selected branches，只加 staging）"; exit 1; fi
+            if [ "$(printf '%s' "$policy" | jq -r '.custom_branch_policies')" = true ]; then
+              names="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/environments/staging/deployment-branch-policies" | jq -r '[.branch_policies[].name] | sort | join(",")')"
+              [ "$names" = staging ] || { echo "staging 环境的部署分支应只有 staging（现在是 ${names:-空}）"; exit 1; }
+            fi
+            echo "staging 环境的部署分支设置：$policy"
+          else
+            echo "::warning::读不到 staging 环境的保护设置（令牌权限不够或接口不可用），只核对了分支"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 核对 staging 环境的变量和密钥都填了（只看有没有，不打印）
+        env:
+          CRM_STAGING_URL: ${{ vars.CRM_STAGING_URL }}
+          CRM_STAGING_TEST_ADMIN_TOKEN: ${{ secrets.CRM_STAGING_TEST_ADMIN_TOKEN }}
+        run: |
+          [ -n "$CRM_STAGING_URL" ] || { echo "GitHub staging 环境没有变量 CRM_STAGING_URL"; exit 1; }
+          [ -n "$CRM_STAGING_TEST_ADMIN_TOKEN" ] || { echo "GitHub staging 环境没有密钥 CRM_STAGING_TEST_ADMIN_TOKEN"; exit 1; }
+      - name: 装 Playwright
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: 跑 staging-e2e
+        working-directory: e2e
+        env:
+          CRM_STAGING_URL: ${{ vars.CRM_STAGING_URL }}
+          CRM_STAGING_TEST_ADMIN_TOKEN: ${{ secrets.CRM_STAGING_TEST_ADMIN_TOKEN }}
+          CRM_STAGING_IP_ALLOWLIST: ${{ vars.CRM_STAGING_IP_ALLOWLIST }}
+        run: npx playwright test -c playwright.staging.config.ts
+      - name: 上传截图和测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: staging-e2e--a${{ github.run_attempt }}
+          path: |
+            e2e/screenshots/
+            e2e/reports/junit-staging-e2e.xml
+          retention-days: 14
+          if-no-files-found: warn

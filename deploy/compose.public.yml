@@ -1,0 +1,16 @@
+# 测试服对公网开 80 / 443（第 1 批 C 第 2a 步，Amos 2026-12-10 批准：域名 crm.quickcome.online，Cloudflare 只做 DNS，不加 AAAA）。
+# 只由 crm update 在 .env 里 CRM_WEB_PUBLIC=1 时叠在 compose.yml 上（-f compose.yml -f compose.public.yml）；本机和 CI 不用它。
+# 叠上以后 web 另外听宿主机所有 IPv4 地址的 80、443（原来的 127.0.0.1:8081 保留，SSH 隧道照样能连，但会被跳到 https://<域名>）。
+# 证书：Amos 在宿主机用 certbot 申请（--cert-name crm），续期后 deploy-hook 调 crm reload-web，把 crm 这一张证书拷到 ./tls 再让 Nginx 重读；
+#   web 容器只挂 ./tls（只有 crm 的证书），不挂整个 /etc/letsencrypt（机器上可能还有别的项目的证书和私钥）。
+# 申请证书的验证文件：certbot --webroot -w /opt/crm/certbot 写到 ./certbot，web 在 /.well-known/acme-challenge/ 下回答。
+services:
+  web:
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+    environment:
+      CRM_DOMAIN: ${CRM_DOMAIN:?CRM_WEB_PUBLIC=1 时要在 .env 里填 CRM_DOMAIN}
+    volumes:
+      - ./certbot:/var/www/certbot:ro
+      - ./tls:/etc/nginx/crm-tls:ro

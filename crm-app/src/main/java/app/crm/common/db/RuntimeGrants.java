@@ -29,7 +29,7 @@ public class RuntimeGrants implements Callback {
   /** 只增不改不删的表 */
   public static final Set<String> APPEND_ONLY = Set.of("audit_log");
   /** 运行账号只能看的表：Flyway 自己的迁移记录 */
-  public static final Set<String> READ_ONLY = Set.of("flyway_schema_history");
+  public static final Set<String> READ_ONLY = Set.of("flyway_schema_history", "permission");
   static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,32}");
 
   private final String appUser;

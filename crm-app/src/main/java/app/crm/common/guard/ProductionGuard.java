@@ -23,7 +23,10 @@ import org.springframework.stereotype.Component;
  *   <li>{@code prod} 和非生产 profile 同时带；</li>
  *   <li>员工 2FA 的加密密钥（{@code CRM_TOTP_KEY}）没填，或者不是 32 字节的 Base64（第 1 批 B，开发计划 07 第 1 节；仓库里没有这个值）；</li>
  *   <li>安全类提醒收件人（{@code SECURITY_ALERT_EMAILS}）没填，或者一个像样的邮箱地址都没有（PR #8 运维安全 🟡4：没填时 2FA 被重置等提醒一封都发不出去）；</li>
- *   <li>后台会话 Cookie 不带 Secure；邮件服务器指向 mt5-sim 里的 SMTP 模拟。</li>
+ *   <li>后台会话 Cookie 不带 Secure；邮件服务器指向 mt5-sim 里的 SMTP 模拟；</li>
+ *   <li>客户端 IP 的两项没配（PR #8 运维安全复审 🟡2）：{@code crm.net.trusted-proxies}（web 的固定地址）为空 → 所有人都是 web 的地址，白名单和按 IP 限次失效；
+ *       {@code crm.net.unreliable-client-ips}（网桥网关）为空 → "取不到真实 IP"的判断悄悄失效；</li>
+ *   <li>后台地址 {@code crm.admin.public-url}（{@code CRM_ADMIN_URL}，邀请邮件里的链接）没填或不是 https。</li>
  * </ul>
  */
 @Component
@@ -68,6 +71,9 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
     }
     if (!"true".equalsIgnoreCase(env.getProperty("crm.admin.cookie-secure", "true").strip())) out.add("生产的后台会话 Cookie 必须带 Secure（crm.admin.cookie-secure=true）");
     if (env.getProperty("spring.mail.host", "").toLowerCase().contains("mt5-sim")) out.add("生产的邮件服务器指向了 mt5-sim 里的 SMTP 模拟");
+    if (env.getProperty("crm.net.trusted-proxies", "").isBlank()) out.add("缺变量 CRM_TRUSTED_PROXIES（web 容器的固定地址；不填时客户端 IP 全是 web 的地址）");
+    if (env.getProperty("crm.net.unreliable-client-ips", "").isBlank()) out.add("缺变量 CRM_UNRELIABLE_CLIENT_IPS（Docker 网桥网关地址；不填时认不出\"取不到真实 IP\"）");
+    if (!env.getProperty("crm.admin.public-url", "").strip().toLowerCase().startsWith("https://")) out.add("CRM_ADMIN_URL（后台地址，邀请链接用）要填 https:// 开头的地址");
     return out;
   }
 

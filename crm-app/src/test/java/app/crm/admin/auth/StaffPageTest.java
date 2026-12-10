@@ -1,0 +1,417 @@
+package app.crm.admin.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import jakarta.servlet.http.Cookie;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import tools.jackson.databind.JsonNode;
+
+/** 员工页（第 1 批 C）：权限点 XT-01 / XT-09、新建员工发邀请、接受邀请（设密码 + 绑 2FA 才在职）、重发邀请、首位超管的服务器命令。 */
+class StaffPageTest extends AdminTestSupport {
+  private static final Pattern LINK = Pattern.compile("/invite#([A-Za-z0-9_-]{43})");
+
+  /** 令牌从这套上下文的 bean 里拿，不读文件（PR #10 测试审查 🟡5） */
+  @Autowired
+  OpsController opsController;
+
+  /** 新建一个角色（只有给定的权限点），返回角色号 */
+  long role(String name, String... perms) {
+    String n = name + System.nanoTime() % 100000;
+    jdbc.update("INSERT INTO role (name, data_scope, builtin, status, created_at) VALUES (?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", n);
+    long id = jdbc.queryForObject("SELECT id FROM role WHERE name = ?", Long.class, n);
+    for (String p : perms) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?, ?)", id, p);
+    return id;
+  }
+
+  /** 挂在自定义角色上的在职员工 */
+  Staff staffWithRole(long roleId, String name) {
+    Staff s = staff("op", name);
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", roleId, s.id());
+    return s;
+  }
+
+  String uniqueEmail(String p) {
+    return p + System.nanoTime() + "@Example.test";
+  }
+
+  /** 最近一封邀请邮件里的令牌 */
+  String inviteToken(String email) {
+    var mails = mailsTo(email.toLowerCase()).isEmpty() ? mailsTo(email) : mailsTo(email.toLowerCase());
+    assertThat(mails).as("邀请邮件").isNotEmpty();
+    Matcher m = LINK.matcher(decoded(mails.getLast()));
+    assertThat(m.find()).as("邀请邮件里有链接").isTrue();
+    return m.group(1);
+  }
+
+  long count(String sql, Object... args) {
+    return jdbc.queryForObject(sql, Long.class, args);
+  }
+
+  /** 发送队列清空后，模拟 SMTP 收到的全部邮件（不按收件人筛，免得大小写不同漏掉） */
+  List<app.crm.notify.fake.FakeSmtp.Message> allMails() {
+    sender.flush();
+    return List.copyOf(SMTP.messages);
+  }
+
+  /** Redis 里会话活动键的个数（登录成功才会有） */
+  int sessionKeys() {
+    var keys = redis.keys("adm:act:*");
+    return keys == null ? 0 : keys.size();
+  }
+
+  JsonNode create(Cookie by, String email, String name, long roleId) throws Exception {
+    return body(postJson("/api/admin/staff", OFFICE_IP, Map.of("email", email, "name", name, "roleId", roleId, "reason", "新同事入职", "confirm", true), by));
+  }
+
+  @Test
+  @DisplayName("AC-14-64 超管 SA1 看自己的员工详情没有\"重置 2FA\"；\"人事\"角色（有 XT-01、没有 XT-09）的 H1 看 F9 的详情也没有，调接口被拒，审计记\"越权访问\"")
+  void AC_14_64_按钮和越权() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Staff f9 = staff("fn", "F9");
+    Staff h1 = staffWithRole(role("人事", "XT-01"), "H1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    Cookie hC = login(h1, OFFICE_IP);
+    getAs("/api/admin/staff/" + sa1.id(), OFFICE_IP, saC).andExpect(status().isOk()).andExpect(jsonPath("$.self").value(true))
+        .andExpect(jsonPath("$.canReset2fa").value(false));
+    getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canReset2fa").value(true));
+    getAs("/api/admin/me", OFFICE_IP, hC).andExpect(jsonPath("$.perms.length()").value(1)).andExpect(jsonPath("$.perms[0]").value("XT-01"));
+    getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, hC).andExpect(status().isOk()).andExpect(jsonPath("$.canReset2fa").value(false));
+    postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), hC).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    var a = jdbc.queryForMap("SELECT action, extra_json FROM audit_log WHERE actor_id = ? AND object_id = ?", h1.id(), String.valueOf(f9.id()));
+    assertThat(a.get("action")).isEqualTo("越权访问");
+    assertThat(String.valueOf(a.get("extra_json"))).contains("XT-09").contains("POST /api/admin/staff/{id}/reset-2fa");
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
+  }
+
+  @Test
+  @DisplayName("PR #10 运维安全审查 🟡5：对方是超管时只有超管能重置他的 2FA——有 XT-09 的\"安全管理员\"重置超管被拒（SUPER_ADMIN_ONLY，不改库、不发邮件），详情里也不给按钮；重置普通员工照常")
+  void 超管的2FA只有超管能重置() throws Exception {
+    Staff sa2 = staff("sa", "SA2");
+    Staff f9 = staff("fn", "F9");
+    Staff s1 = staffWithRole(role("安全管理员", "XT-01", "XT-09"), "S1");
+    Cookie sC = login(s1, OFFICE_IP);
+    getAs("/api/admin/staff/" + sa2.id(), OFFICE_IP, sC).andExpect(status().isOk()).andExpect(jsonPath("$.canReset2fa").value(false));
+    getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, sC).andExpect(jsonPath("$.canReset2fa").value(true));
+    sender.flush();
+    SMTP.reset();
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'");
+    postJson("/api/admin/staff/" + sa2.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), sC).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE id = ? AND totp_reset_at IS NULL AND totp_secret_enc IS NOT NULL", sa2.id())).isOne();
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'")).isEqualTo(audits);
+    assertThat(allMails()).isEmpty();
+    postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "手机丢了", "confirm", true), sC).andExpect(status().isOk());
+    // 超管看超管：照常能重置
+    Cookie saC = login(staff("sa", "SA1"), OFFICE_IP);
+    getAs("/api/admin/staff/" + sa2.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canReset2fa").value(true));
+  }
+
+  @Test
+  @DisplayName("PR #10 产品审查 🟡2：员工列表和详情的 2FA 状态——重置后 24 小时内\"已重置·待重新绑定\"，满 24 小时没绑是\"重置已过期\"")
+  void 重置已过期的状态() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Staff f9 = staff("fn", "F9");
+    Cookie saC = login(sa1, OFFICE_IP);
+    postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "手机丢了", "confirm", true), saC).andExpect(status().isOk());
+    clock.set(T0.plus(Duration.ofHours(24)).minusSeconds(1));
+    getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, login(sa1, OFFICE_IP)).andExpect(jsonPath("$.resetPending").value(true))
+        .andExpect(jsonPath("$.resetExpired").value(false));
+    clock.set(T0.plus(Duration.ofHours(24)));
+    Cookie c = login(sa1, OFFICE_IP);
+    getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, c).andExpect(jsonPath("$.resetPending").value(false)).andExpect(jsonPath("$.resetExpired").value(true))
+        .andExpect(jsonPath("$.has2fa").value(false));
+    JsonNode row = null;
+    for (JsonNode r : body(getAs("/api/admin/staff", OFFICE_IP, c))) if (r.get("id").asLong() == f9.id()) row = r;
+    assertThat(row).isNotNull();
+    assertThat(row.get("resetExpired").asBoolean()).isTrue();
+    assertThat(row.get("resetPending").asBoolean()).isFalse();
+    getAs("/api/admin/staff/" + sa1.id(), OFFICE_IP, c).andExpect(jsonPath("$.resetPending").value(false)).andExpect(jsonPath("$.resetExpired").value(false));
+  }
+
+  @Test
+  @DisplayName("R-31-01 没有 XT-01 的财务打开员工页接口被拒、记\"越权访问\"；超管的\"我是谁\"返回全部 67 个权限点")
+  void 员工页要XT01() throws Exception {
+    Staff f1 = staff("fn", "F1");
+    Staff sa1 = staff("sa", "SA1");
+    Cookie fC = login(f1, OFFICE_IP);
+    getAs("/api/admin/staff", OFFICE_IP, fC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_id = ?", String.class, f1.id())).containsExactly("越权访问");
+    getAs("/api/admin/me", OFFICE_IP, fC).andExpect(jsonPath("$.perms").isArray());
+    JsonNode me = body(getAs("/api/admin/me", OFFICE_IP, fC));
+    assertThat(me.get("perms").toString()).contains("ZJ-01").contains("XT-08").doesNotContain("XT-01").doesNotContain("XT-09");
+    getAs("/api/admin/me", OFFICE_IP, login(sa1, OFFICE_IP)).andExpect(jsonPath("$.perms.length()").value(67));
+  }
+
+  @Test
+  @DisplayName("AC-14-55 F9 已邀请、设了密码还没绑 2FA：密码登录被拒、调后台接口 401，仍是\"已邀请\"；绑好 2FA 才在职，之后能登录；链接再点提示\"已激活，请登录\"")
+  void AC_14_55_没绑2FA不在职() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    String email = uniqueEmail("f9");
+    long id = create(saC, email, "F9", roleId("fn")).get("id").asLong();
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, id)).isEqualTo("INVITED");
+    String token = inviteToken(email);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", token)).andExpect(status().isOk()).andExpect(jsonPath("$.name").value("F9"))
+        .andExpect(jsonPath("$.passwordSet").value(false));
+    postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", token, "password", "onlyletters")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("PASSWORD_WEAK"));
+    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", token, "password", PASSWORD)).andExpect(status().isOk()));
+    byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
+    // 设了密码、没绑 2FA：密码登录被拒，没有会话，调后台接口 401
+    int keysBefore = sessionKeys();
+    var refused = postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", email, "password", PASSWORD)).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("NOT_ACTIVE")).andExpect(jsonPath("$.reason").value("INVITED")).andReturn();
+    // 被拒的登录没有副作用：不下发 Cookie、不建会话（库里没有、Redis 里没有活动键）、不出登录票据（PR #10 测试审查 🟡2）
+    assertThat(refused.getResponse().getHeaders("Set-Cookie")).isEmpty();
+    assertThat(count("SELECT COUNT(*) FROM admin_session WHERE staff_id = ?", id)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM admin_login_ticket WHERE staff_id = ?", id)).isZero();
+    assertThat(sessionKeys()).isEqualTo(keysBefore);
+    getAs("/api/admin/me", OFFICE_IP).andExpect(status().isUnauthorized());
+    getAs("/api/admin/staff", OFFICE_IP).andExpect(status().isUnauthorized());
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, id)).isEqualTo("INVITED");
+    // 绑 2FA：码不对不激活
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", token, "code", wrongCode(secret))).andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value("BAD_TOTP"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, id)).isEqualTo("INVITED");
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", token, "code", code(secret))).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, id)).isEqualTo("ACTIVE");
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", token)).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.message").value("已激活，请登录"));
+    clock.advance(Duration.ofSeconds(30));
+    Cookie c = login(new Staff(id, email, secret, "F9"), OFFICE_IP);
+    getAs("/api/admin/me", OFFICE_IP, c).andExpect(status().isOk()).andExpect(jsonPath("$.staffId").value(id));
+    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE object_id = ? ORDER BY id", String.class, String.valueOf(id)))
+        .containsExactly("新建员工", "登录失败", "接受邀请"); // 中间那条是"已邀请"时用密码登录被拒（NOT_ACTIVE）
+    assertThat(jdbc.queryForObject("SELECT high_risk FROM audit_log WHERE object_id = ? AND action = '新建员工'", Boolean.class, String.valueOf(id))).isTrue();
+  }
+
+  @Test
+  @DisplayName("AC-14-54 邀请发出 72 小时后链接过期；SA1 重发后旧链接作废、新链接能激活")
+  void AC_14_54_过期和重发() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    String email = uniqueEmail("f9b");
+    long id = create(saC, email, "F9", roleId("fn")).get("id").asLong();
+    String old = inviteToken(email);
+    clock.set(T0.plus(Duration.ofHours(72)).minusSeconds(1));
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", old)).andExpect(status().isOk());
+    clock.set(T0.plus(Duration.ofHours(72)));
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", old)).andExpect(status().isGone())
+        .andExpect(jsonPath("$.message").value("邀请已过期，请联系超管重发"));
+    // 过期的令牌也设不了密码：410，库里密码仍是空的（PR #10 测试审查 🟡3）
+    postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", old, "password", PASSWORD)).andExpect(status().isGone())
+        .andExpect(jsonPath("$.code").value("INVITE_EXPIRED"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE id = ? AND password_hash IS NULL", id)).isOne();
+    saC = login(sa1, OFFICE_IP);
+    getAs("/api/admin/staff/" + id, OFFICE_IP, saC).andExpect(jsonPath("$.canResendInvite").value(true));
+    postJson("/api/admin/staff/" + id + "/resend-invite", OFFICE_IP, Map.of("reason", "过期了", "confirm", true), saC).andExpect(status().isOk());
+    String fresh = inviteToken(email);
+    assertThat(fresh).isNotEqualTo(old);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", old)).andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", old, "password", PASSWORD)).andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", fresh, "password", PASSWORD)).andExpect(status().isOk()));
+    byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
+    // 作废的旧令牌拿对的码去绑也不行：404，仍是"已邀请"（PR #10 测试审查 🟡3）
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", old, "code", code(secret))).andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, id)).isEqualTo("INVITED");
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", fresh, "code", code(secret))).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, id)).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  @DisplayName("AC-14-02 新建员工邮箱和已有的只差大小写 → \"邮箱已存在\"、不发邀请；原因必填；\"人事\"不能给超管角色，也选不到销售类角色")
+  void AC_14_02_新建员工的拦截() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Staff f1 = staff("fn", "F1");
+    Staff h1 = staffWithRole(role("人事", "XT-01"), "H1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    Cookie hC = login(h1, OFFICE_IP);
+    sender.flush();
+    SMTP.reset();
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long inviteN = count("SELECT COUNT(*) FROM staff_invite");
+    long createdN = count("SELECT COUNT(*) FROM audit_log WHERE action = '新建员工'");
+    // 每个被拒的请求之后都核对：没多员工、没多邀请、没发任何邮件、没记"新建员工"（PR #10 测试审查 🟡2）
+    Runnable nothingHappened = () -> {
+      assertThat(count("SELECT COUNT(*) FROM staff")).as("员工数").isEqualTo(staffN);
+      assertThat(count("SELECT COUNT(*) FROM staff_invite")).as("邀请数").isEqualTo(inviteN);
+      assertThat(allMails()).as("被拒后不发任何邮件（不按收件人大小写筛）").isEmpty();
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '新建员工'")).as("新建员工审计").isEqualTo(createdN);
+    };
+    postJson("/api/admin/staff", OFFICE_IP, Map.of("email", f1.email().toUpperCase(), "name", "X", "roleId", roleId("fn"), "reason", "r", "confirm", true), saC)
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.message").value("邮箱已存在"));
+    nothingHappened.run();
+    postJson("/api/admin/staff", OFFICE_IP, Map.of("email", uniqueEmail("x"), "name", "X", "roleId", roleId("fn"), "reason", " ", "confirm", true), saC)
+        .andExpect(jsonPath("$.code").value("REASON_REQUIRED"));
+    nothingHappened.run();
+    postJson("/api/admin/staff", OFFICE_IP, Map.of("email", uniqueEmail("y"), "name", "Y", "roleId", roleId("sa"), "reason", "r", "confirm", true), hC)
+        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
+    nothingHappened.run();
+    postJson("/api/admin/staff", OFFICE_IP, Map.of("email", uniqueEmail("z"), "name", "Z", "roleId", roleId("sl"), "reason", "r", "confirm", true), saC)
+        .andExpect(jsonPath("$.code").value("TEAM_REQUIRED"));
+    nothingHappened.run();
+    List<String> hRoles = body(getAs("/api/admin/staff/roles", OFFICE_IP, hC)).findValuesAsString("code");
+    assertThat(hRoles).contains("fn", "cs").doesNotContain("sa", "sl", "slm");
+    assertThat(body(getAs("/api/admin/staff/roles", OFFICE_IP, saC)).findValuesAsString("code")).contains("sa");
+  }
+
+  private String opsToken() {
+    return opsController.tokenForTests();
+  }
+
+  private org.springframework.test.web.servlet.ResultActions ops(String path, Map<String, ?> body) throws Exception {
+    return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path).header("X-Crm-Ops", opsToken())
+        .contentType("application/json").content(JSON.writeValueAsString(body)));
+  }
+
+  @Test
+  @DisplayName("首位超管（crm admin-init）：有在职超管就拒绝；没有时建\"已邀请\"的超管、返回链接、高危审计记服务器登录身份；同一邮箱再执行作废旧链接；激活后就是超管")
+  void 首位超管() throws Exception {
+    Map<String, String> id = Map.of("path", "ssh-key", "loginUser", "amos", "loginUid", "1000", "sshKeyFingerprint", "SHA256:x");
+    staff("sa", "SA0");
+    String email = uniqueEmail("boss");
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long inviteN = count("SELECT COUNT(*) FROM staff_invite");
+    ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id)).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("SUPER_ADMIN_EXISTS"));
+    // 被拒没有副作用：没建这个邮箱的员工、没多邀请（PR #10 测试审查 🟡2）
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email.toLowerCase())).isZero();
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(inviteN);
+    // 没有在职超管（把测试库里已有的都停掉；用例结束时在 finally 里恢复，别的用例还要用）
+    List<Long> stopped = jdbc.queryForList("SELECT id FROM staff WHERE status = 'ACTIVE' AND role_id = ?", Long.class, roleId("sa"));
+    try {
+      jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE status = 'ACTIVE' AND role_id = ?", roleId("sa"));
+      firstAdminFlow(email, id, inviteN);
+    } finally {
+      for (long sid : stopped) jdbc.update("UPDATE staff SET status = 'ACTIVE' WHERE id = ?", sid);
+    }
+  }
+
+  private void firstAdminFlow(String email, Map<String, String> id, long inviteN) throws Exception {
+    ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "identity", id)).andExpect(jsonPath("$.code").value("OPERATOR_REQUIRED"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email.toLowerCase())).isZero();
+    assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(inviteN);
+    JsonNode r = body(ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id)).andExpect(status().isOk()));
+    long sid = r.get("staffId").asLong();
+    String link1 = r.get("link").asString();
+    assertThat(link1).startsWith("http://127.0.0.1:8081/admin/invite#");
+    assertThat(mailsTo(email.toLowerCase())).as("链接只打印在终端上，不发邮件").isEmpty();
+    var a = jdbc.queryForMap("SELECT actor_name, action, high_risk, extra_json FROM audit_log WHERE object_id = ? ORDER BY id DESC LIMIT 1", String.valueOf(sid));
+    assertThat(a.get("actor_name")).isEqualTo("服务器命令·Amos");
+    assertThat(a.get("action")).isEqualTo("首位超管·新建");
+    assertThat(a.get("high_risk")).isEqualTo(true);
+    assertThat(String.valueOf(a.get("extra_json"))).contains("amos");
+    // 同一个邮箱再执行一次：旧链接作废
+    String link2 = body(ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id))).get("link").asString();
+    String t1 = link1.substring(link1.indexOf('#') + 1);
+    String t2 = link2.substring(link2.indexOf('#') + 1);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t1)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t2, "password", PASSWORD)));
+    byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t2, "code", code(secret))).andExpect(status().isOk());
+    clock.advance(Duration.ofSeconds(30));
+    getAs("/api/admin/me", OFFICE_IP, login(new Staff(sid, email, secret, "Amos"), OFFICE_IP)).andExpect(jsonPath("$.superAdmin").value(true));
+    // 已经有在职超管了：再执行被拒，b2 没建出来、没多邀请
+    String b2 = uniqueEmail("b2");
+    long invites = count("SELECT COUNT(*) FROM staff_invite");
+    ops("/internal/ops/bootstrap-admin", Map.of("email", b2, "name", "B", "operator", "Amos", "identity", id))
+        .andExpect(jsonPath("$.code").value("SUPER_ADMIN_EXISTS"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", b2.toLowerCase())).isZero();
+    assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(invites);
+    assertThat(allMails()).noneMatch(m -> m.to().toString().toLowerCase().contains(b2.toLowerCase()));
+  }
+
+  @Test
+  @DisplayName("证书快到期（crm update 调 /internal/ops/cert-expiry）：发安全类提醒给 SECURITY_ALERT_EMAILS，24 小时最多一封；域名不合法 400；令牌不对 404（PR #10 运维安全审查 🟡④）")
+  void 证书到期提醒() throws Exception {
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CERT_EXPIRY'");
+    sender.flush();
+    SMTP.reset();
+    Map<String, String> req = Map.of("domain", "crm.example.test", "notAfter", "notAfter=Dec 20 08:00:00 2026 GMT");
+    ops("/internal/ops/cert-expiry", req).andExpect(status().isOk()).andExpect(jsonPath("$.sent").value(2)).andExpect(jsonPath("$.throttled").value(false));
+    assertThat(mailsTo("alert1@example.test")).singleElement().satisfies(m -> assertThat(decoded(m)).contains("crm.example.test").contains("Dec 20"));
+    // 同一天再调：不再发
+    clock.advance(Duration.ofHours(23));
+    ops("/internal/ops/cert-expiry", req).andExpect(jsonPath("$.sent").value(0)).andExpect(jsonPath("$.throttled").value(true));
+    assertThat(allMails()).hasSize(2);
+    // 过了 24 小时：再提醒一次
+    clock.advance(Duration.ofHours(1).plusSeconds(1));
+    ops("/internal/ops/cert-expiry", req).andExpect(jsonPath("$.sent").value(2));
+    assertThat(allMails()).hasSize(4);
+    ops("/internal/ops/cert-expiry", Map.of("domain", "a b; rm", "notAfter", "x")).andExpect(status().isBadRequest());
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/cert-expiry").header("X-Crm-Ops", "wrong")
+        .contentType("application/json").content(JSON.writeValueAsString(req))).andExpect(status().isNotFound());
+    assertThat(allMails()).hasSize(4);
+  }
+
+  @Test
+  @DisplayName("夜间任务链入口（crm nightly --from-timer）：记一条\"系统·定时器\"审计，第 1 批没有任务；没有服务器命令令牌一律 404")
+  void 夜间任务链入口() throws Exception {
+    ops("/internal/ops/nightly", Map.of("identity", Map.of("path", "timer", "invocationId", "abc"))).andExpect(status().isOk())
+        .andExpect(jsonPath("$.tasks.length()").value(0));
+    var a = jdbc.queryForMap("SELECT actor_type, actor_name, category, extra_json FROM audit_log WHERE action = '夜间任务链' ORDER BY id DESC LIMIT 1");
+    assertThat(a.get("actor_name")).isEqualTo("系统·定时器");
+    assertThat(a.get("category")).isEqualTo("系统");
+    assertThat(String.valueOf(a.get("extra_json"))).contains("abc");
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/nightly").header("X-Crm-Ops", "wrong")
+        .contentType("application/json").content("{}")).andExpect(status().isNotFound());
+    // 令牌不对：不跑、不记审计（PR #10 测试审查 🟡2）
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+  }
+
+  @Test
+  @DisplayName("PR #8 运维安全复审 🟡4：同一 IPv6 /48 里换 /64 地址，每分钟合计 100 次后直接拒（不再给新的 /64 建键）")
+  void 按48汇总限次() throws Exception {
+    for (int i = 0; i < 100; i++) {
+      postJson("/api/admin/auth/login", "2001:db8:1:" + Integer.toHexString(i) + "::1", Map.of("email", "nobody@example.test", "password", "x"))
+          .andExpect(status().isUnauthorized());
+    }
+    long keysBefore = redis.keys("rl:login:2001*").size();
+    postJson("/api/admin/auth/login", "2001:db8:1:ffff::1", Map.of("email", "nobody@example.test", "password", "x")).andExpect(status().isTooManyRequests());
+    assertThat(redis.keys("rl:login:2001*").size()).isEqualTo(keysBefore);
+    // 别的 /48 不受影响
+    postJson("/api/admin/auth/login", "2001:db8:2::1", Map.of("email", "nobody@example.test", "password", "x")).andExpect(status().isUnauthorized());
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
+  org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings;
+
+  @Test
+  @DisplayName("技术方案 8.2：/api/admin/** 的每个接口（登录那几个除外）都声明了权限点或\"登录即可\"，声明的权限点都在 31 的总表里；权限点总表和库一致")
+  void 每个后台接口都声明了权限点() {
+    int n = 0;
+    for (var e : mappings.getHandlerMethods().entrySet()) {
+      var paths = e.getKey().getPatternValues();
+      if (paths.stream().noneMatch(p -> p.startsWith("/api/admin/")) || paths.stream().allMatch(p -> p.startsWith("/api/admin/auth/"))) continue;
+      String d = AdminInterceptor.declared(e.getValue());
+      assertThat(d).as(paths.toString()).isNotNull();
+      if (!d.isEmpty()) assertThat(app.crm.admin.api.Perms.CODES).as(paths.toString()).contains(d);
+      n++;
+    }
+    assertThat(n).isGreaterThanOrEqualTo(7);
+    Map<String, Boolean> db = new java.util.LinkedHashMap<>();
+    jdbc.query("SELECT code, high_risk FROM permission", rs -> {
+      db.put(rs.getString(1), rs.getBoolean(2));
+    });
+    assertThat(PermissionCatalogCheck.problems(db)).isEmpty();
+    db.put("ZZ-99", false);
+    db.put("XT-09", false);
+    assertThat(PermissionCatalogCheck.problems(db)).containsExactly("XT-09 的 ★ 和代码不一致", "代码里没有 ZZ-99");
+  }
+}

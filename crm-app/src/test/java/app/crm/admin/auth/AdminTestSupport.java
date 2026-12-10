@@ -35,7 +35,9 @@ import tools.jackson.databind.json.JsonMapper;
  * 后台登录用例的共用件：连真的 MySQL 8.4 和 Redis 7（CI 的 backend job 用服务容器），可设定时钟，邮件发到测试代码里的 SMTP 模拟（{@link FakeSmtp}）。
  * 每个用例建自己的员工（邮箱不重复），用例之间清 Redis、清 IP 白名单。
  */
-@SpringBootTest
+// 服务器命令令牌文件按 Spring 上下文分开（PR #10 CI 红：RedisDownTest 另起的上下文用同一个默认文件，把这套上下文的令牌覆盖了，
+// 之后的 Reset2faTest、StaffPageTest 调 /internal/ops/* 全回 404；本机测试类的执行顺序不同，没暴露）。另起上下文的子类要再换一个文件名
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-admin-support")
 @ActiveProfiles("test")
 @Import(TestClockConfig.class)
 abstract class AdminTestSupport {

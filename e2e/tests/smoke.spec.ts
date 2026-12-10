@@ -59,9 +59,11 @@ test('外部门户和内部后台能打开', async ({ page }) => {
 test('后台深链接经 Nginx 回落到后台页面，点菜单能换页', async ({ page }) => {
   await page.goto('/admin/approvals');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('审批中心');
-  await page.getByRole('link', { name: '员工与角色' }).click();
-  await expect(page).toHaveURL(/\/admin\/staff$/);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('员工与角色');
+  // 测试管理员没有任何权限点：要 XT-01 的"员工与角色"不在菜单里（第 1 批 C 起按权限点显示菜单），换点不要权限点的"资金管理"
+  await expect(page.getByRole('navigation', { name: '主菜单' }).getByRole('link', { name: '员工与角色' })).toHaveCount(0);
+  await page.getByRole('link', { name: '资金管理' }).click();
+  await expect(page).toHaveURL(/\/admin\/funds$/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('资金管理');
 });
 
 test('接口经过 Nginx 到 crm-app，带追踪号', async ({ request }) => {

@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Badge, Button, Select, Tag } from 'antd';
+import { Badge, Button, Tag } from 'antd';
 import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import names from '../../../names.json';
-import { MENU, MENU_ITEMS } from '../config/menu';
-import { setLanguage, type Lang } from '../i18n';
+import { adminName } from '../config/names';
+import { MENU_ITEMS, visibleMenu } from '../config/menu';
 import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
-import { useThemeMode, type ThemeChoice } from '../hooks';
+import { Prefs } from './Prefs';
 import { api } from '../api';
 import { useMe } from '../auth/me';
 
@@ -35,7 +34,6 @@ function useNarrow() {
  */
 export function AppLayout() {
   const { t, i18n } = useTranslation();
-  const { choice, setChoice } = useThemeMode();
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   const current = MENU_ITEMS.find((m) => pathname === `/${m.key}` || pathname.startsWith(`/${m.key}/`));
@@ -51,33 +49,7 @@ export function AppLayout() {
     }
     navigate('/login', { replace: true });
   };
-  const prefs = (
-    <>
-      <Select<Lang>
-        size="small"
-        aria-label={t('shell.language')}
-        value={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
-        onChange={setLanguage}
-        options={[
-          { value: 'zh-CN', label: '中文' },
-          { value: 'en', label: 'English' },
-        ]}
-        style={{ width: 96 }}
-      />
-      <Select<ThemeChoice>
-        size="small"
-        aria-label={t('shell.theme')}
-        value={choice}
-        onChange={setChoice}
-        options={[
-          { value: 'system', label: t('shell.themeSystem') },
-          { value: 'light', label: t('shell.themeLight') },
-          { value: 'dark', label: t('shell.themeDark') },
-        ]}
-        style={{ width: 104 }}
-      />
-    </>
-  );
+  const prefs = <Prefs />;
   // 登录的员工名 + 退出：宽屏在顶栏右边，手机宽度和语言、主题一起挪到侧栏底部（顶栏留给页名）
   const meBox = me && (
     <span className="me">
@@ -93,9 +65,9 @@ export function AppLayout() {
       <nav className="side" aria-label={t('shell.mainMenu')}>
         <div className="brand">
           <span className="lg">CRM</span>
-          {names.admin}
+          {adminName(i18n.language)}
         </div>
-        {MENU.map((g) => (
+        {visibleMenu(me).map((g) => (
           <div key={g.key}>
             <div className="grp">{t(`menu.group.${g.key}`)}</div>
             {g.items.map((m) => (

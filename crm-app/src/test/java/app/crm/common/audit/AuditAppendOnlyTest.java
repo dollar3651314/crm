@@ -23,7 +23,7 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /** 审计只增（技术方案 8.6；说明书 33 的 SJ-6）：没有改删入口；运行账号没有改、删、清空、改表、删触发器的权限，触发器是第二道；敏感字段只写"已改"。 */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-audit-append-only")
 @ActiveProfiles("test")
 class AuditAppendOnlyTest {
   @Autowired

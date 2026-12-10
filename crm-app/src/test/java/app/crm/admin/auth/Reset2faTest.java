@@ -11,14 +11,15 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
 
 /** 重置 2FA（R-14-11、S-Q57、S-Q58、E-49）、重新绑定（验邮箱验证码、24 小时作废）、服务器命令的入口。 */
 class Reset2faTest extends AdminTestSupport {
 
-  @Value("${crm.ops.token-file}")
-  String opsTokenFile;
+  /** 令牌从这套上下文的 bean 里拿，不读文件（PR #10 测试审查 🟡5） */
+  @Autowired
+  OpsController opsController;
 
   private JsonNode reset(Cookie by, long target, Map<String, ?> body) throws Exception {
     return body(postJson("/api/admin/staff/" + target + "/reset-2fa", OFFICE_IP, body, by));
@@ -98,7 +99,7 @@ class Reset2faTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("AC-14-64 超管不能重置自己的 2FA；没有超管权限的 H1 调重置接口被拒，审计记\"越权访问\"（接口一半；员工详情页的按钮在第 1 批 C）")
+  @DisplayName("AC-14-64（接口）超管不能重置自己的 2FA；没有 XT-09 的运营 H1 调重置接口被拒，审计记\"越权访问\"；员工页按钮和\"人事\"角色见 StaffPageTest")
   void AC_14_64_不能重置自己_越权() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Staff h1 = staff("op", "H1");
@@ -205,8 +206,8 @@ class Reset2faTest extends AdminTestSupport {
     assertThat(reset(saC, dis.id(), Map.of("reason", "x", "confirm", true)).get("code").asString()).isEqualTo("NOT_ACTIVE");
   }
 
-  private String opsToken() throws Exception {
-    return java.nio.file.Files.readString(java.nio.file.Path.of(opsTokenFile)).strip();
+  private String opsToken() {
+    return opsController.tokenForTests();
   }
 
   @Test
@@ -256,16 +257,30 @@ class Reset2faTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("AC-14-65 控制台 root 紧急路径（宿主机按 loginuid = 0 + 真控制台终端认出来，不过允许名单）：经办人记\"服务器命令·控制台 root·姓名\"，安全提醒里写明；应急加名单的入口已撤掉（404）")
+  @DisplayName("AC-14-65 控制台 root 紧急路径（宿主机按 loginuid = 0 + 真控制台终端认出来，不过允许名单）：经办人记\"服务器命令·控制台 root·姓名\"，安全提醒里写明；loginuid 没锁定时写明\"未锁定，仅记录\"；应急加名单的入口已撤掉（404）")
   void AC_14_65_控制台root() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     var ops = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/reset-2fa").header("X-Crm-Ops", opsToken())
         .contentType("application/json");
     mvc.perform(ops.content(JSON.writeValueAsString(Map.of("staff", String.valueOf(sa1.id()), "operator", "Amos", "reason", "SSH 账号坏了",
-        "identity", Map.of("path", "console-root", "loginUser", "root", "loginUid", "0", "tty", "tty1", "sshKeyFingerprint", "无"))))).andExpect(status().isOk());
+        "identity", Map.of("path", "console-root", "loginUser", "root", "loginUid", "0", "tty", "tty1", "sshKeyFingerprint", "无", "loginuidLocked", "yes")))))
+        .andExpect(status().isOk());
     assertThat(jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE object_id = ? AND action = '重置 2FA' AND high_risk = 1", String.class,
         String.valueOf(sa1.id()))).isEqualTo("服务器命令·控制台 root·Amos");
     assertThat(mailsTo("alert1@example.test")).anySatisfy(m -> assertThat(decoded(m)).contains("服务器命令·控制台 root·Amos").contains("#" + sa1.id()));
+    // loginuid 没锁定（默认不开加固，PR #10 运维安全审查 🔴1）：照样放行，但经办人、审计、安全提醒都写明"未锁定，仅记录"；没报锁定状态的也按没锁定算
+    Staff sa2 = staff("sa", "SA2");
+    sender.flush();
+    SMTP.reset();
+    mvc.perform(ops.content(JSON.writeValueAsString(Map.of("staff", String.valueOf(sa2.id()), "operator", "Amos", "reason", "SSH 账号坏了",
+        "identity", Map.of("path", "console-root", "loginUser", "root", "loginUid", "0", "tty", "tty1", "sshKeyFingerprint", "无", "loginuidLocked", "no")))))
+        .andExpect(status().isOk());
+    var a = jdbc.queryForMap("SELECT actor_name, extra_json FROM audit_log WHERE object_id = ? AND action = '重置 2FA' AND high_risk = 1", String.valueOf(sa2.id()));
+    assertThat(a.get("actor_name")).isEqualTo("服务器命令·控制台 root（未锁定，仅记录）·Amos");
+    assertThat(String.valueOf(a.get("extra_json"))).contains("loginuidLocked").contains("no");
+    assertThat(mailsTo("alert1@example.test")).anySatisfy(m -> assertThat(decoded(m)).contains("未锁定，仅记录").contains("#" + sa2.id()));
+    assertThat(Reset2faService.serverActorName(Map.of("path", "console-root"), "Amos")).isEqualTo("服务器命令·控制台 root（未锁定，仅记录）·Amos");
+    assertThat(Reset2faService.serverActorName(Map.of("path", "ssh-key", "loginuidLocked", "no"), "Amos")).isEqualTo("服务器命令·Amos");
     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/event").header("X-Crm-Ops", opsToken())
         .contentType("application/json").content("{\"command\":\"operators add-temp root\"}")).andExpect(status().isNotFound());
   }

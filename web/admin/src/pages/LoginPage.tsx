@@ -3,9 +3,10 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Card, Input, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
-import names from '../../../names.json';
+import { adminName } from '../config/names';
 import { api, ApiError, errorText } from '../api';
 import { safeBack } from '../auth/me';
+import { PrefsBar } from '../components/Prefs';
 
 /** 密码对了以后的下一步；REBIND 时带打码的邮箱（验证码发到哪）和绑定截止时刻（服务器时间，yyyy-MM-dd HH:mm） */
 type Step = { next: 'TOTP' | 'REBIND'; ticket: string; maskedEmail?: string | null; rebindDeadline?: string | null };
@@ -18,9 +19,10 @@ const SIX = /^\d{6}$/;
  * 2FA 被超管重置过的员工：密码对了以后只能进"绑定 2FA"——先发邮箱验证码并验过，才给新的二维码；输对新 2FA 的 6 位码才算绑好，
  * 然后回到输 2FA 那一步正常登录（AC-14-63、66）。二维码在验过邮箱后才出现（比原型多一道：没验邮箱拿不到新密钥）。
  * 登录后回到 back 指的原页（AC-14-56）；错误按错误码显示（白名单外、锁定剩余时间、太频繁、重置已过期……）。
+ * 右上角有语言、主题切换（PR #8 产品复审 🟡1）。
  */
 export function LoginPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const back = safeBack(params.get('back'));
@@ -125,16 +127,17 @@ export function LoginPage() {
 
   return (
     <div className="login-wrap">
-      <Card className="login-card" title={<h1 className="login-title">{t('login.title', { admin: names.admin })}</h1>}>
+      <PrefsBar />
+      <Card className="login-card" title={<h1 className="login-title">{t('login.title', { admin: adminName(i18n.language) })}</h1>}>
         {info && <Alert type="info" showIcon message={info} style={{ marginBottom: 12 }} />}
         {step === 'password' && (
-          <form onSubmit={onPassword} aria-label={t('login.title', { admin: names.admin })}>
+          <form onSubmit={onPassword} aria-label={t('login.title', { admin: adminName(i18n.language) })}>
             <label className="field">
-              <span>{t('login.email')}</span>
+              <span className="field-label">{t('login.email')}</span>
               <Input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </label>
             <label className="field">
-              <span>{t('login.password')}</span>
+              <span className="field-label">{t('login.password')}</span>
               <Input.Password autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
             </label>
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
@@ -147,7 +150,7 @@ export function LoginPage() {
           <form onSubmit={onTotp}>
             <p>{t('login.totpHint')}</p>
             <label className="field">
-              <span>{t('login.code')}</span>
+              <span className="field-label">{t('login.code')}</span>
               <Input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="123456" value={code} onChange={(e) => setCode(e.target.value.trim())} autoFocus />
             </label>
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
@@ -169,7 +172,7 @@ export function LoginPage() {
               style={{ marginBottom: 12 }}
             />
             <label className="field">
-              <span>{t('login.mailCode')}</span>
+              <span className="field-label">{t('login.mailCode')}</span>
               <Space.Compact style={{ width: '100%' }}>
                 <Input inputMode="numeric" maxLength={6} placeholder={t('login.sixDigits')} value={mailCode} onChange={(e) => setMailCode(e.target.value.trim())} disabled={!!secret} />
                 <Button onClick={sendMail} disabled={busy || cooldown > 0 || !!secret}>
@@ -189,7 +192,7 @@ export function LoginPage() {
                   </Typography.Paragraph>
                 </div>
                 <label className="field">
-                  <span>{t('login.newCode')}</span>
+                  <span className="field-label">{t('login.newCode')}</span>
                   <Input inputMode="numeric" maxLength={6} placeholder="123456" value={newCode} onChange={(e) => setNewCode(e.target.value.trim())} />
                 </label>
               </>

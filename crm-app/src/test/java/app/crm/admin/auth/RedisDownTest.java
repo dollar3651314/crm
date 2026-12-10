@@ -12,9 +12,12 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /** 限流服务（Redis）出故障（技术方案 11.7）：登录照常放行（账号锁定照常），发验证码不放行、提示"系统繁忙，请稍后再试"。 */
+// @MockitoBean 让它另起一套 Spring 上下文：服务器命令令牌文件也要另用一个，不然会覆盖 AdminTestSupport 那套上下文的令牌（见 AdminTestSupport）
+@TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-redis-down")
 class RedisDownTest extends AdminTestSupport {
   @MockitoBean
   FixedWindowLimiter limiter;

@@ -14,6 +14,7 @@
 #   每个测试 job 都上传测试报告（artifact test-reports-<job>--a<第几次运行>，保留 7 天；只重跑失败的 job 时同一个 run 里会有新旧两份，coverage-run 每个 job 只取次数最大的那份）；
 #   e2e 失败时的 trace 同样带次数（e2e-traces--a<第几次运行>），上传前删掉含测试管理员令牌的文件
 #   ci-ok：汇总
+#   image：只在合并到 staging 后（push）、ci-ok 通过时：打四个镜像推到 GHCR（提交号标签 + staging 标签），测试服务器的 crm update 自己来拉
 name: ci
 on:
   pull_request:
@@ -62,6 +63,7 @@ jobs:
             e2e:
               - 'e2e/**'
               - 'deploy/**'
+              - 'scripts/web-tls-check.sh'
             coverage:
               - '验收对照/**'
               - 'scripts/check-coverage*'
@@ -367,6 +369,9 @@ jobs:
           # 读不到模拟器的推断标记计数就让用例失败（运行时推断核对不能静默失效）
           CRM_E2E_INFERRED_REQUIRED: "1"
         run: npx playwright test
+      # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
+      - name: web 的 HTTPS 配置（真 Nginx）
+        run: scripts/web-tls-check.sh crm-web:local crm-net
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -452,3 +457,81 @@ jobs:
         run: |
           echo "$NEEDS"
           if [ "$BAD" = "true" ]; then echo "有检查失败或被取消"; exit 1; fi
+
+  # 合并到 staging 且 ci-ok 通过后：打四个镜像 → 核对我们放进去的文件里没有 .env、私钥 → 推到 GitHub 镜像仓库（GHCR，照 Trading 的 image job）。
+  # 标签 = 完整提交号，全部推完再移动 staging 标签（crm-app 最后移）。测试服务器的 crm update 每分钟自己来拉（.env 里填 ghcr.io/…:staging），
+  # GitHub 里没有任何能登录服务器的东西。只有这个 job 有 packages: write（本次运行自带的临时令牌）。PR 上不运行。
+  # 首次部署前 Amos 要确认用 GHCR（默认，同 Trading；2026-12-10 还没确认），步骤见项目地图"环境"一节。
+  image:
+    needs: [ci-ok]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: image-staging
+      cancel-in-progress: false
+    env:
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 打 jar（测试已在各自的 job 跑过）
+        run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
+      - name: 打前端
+        run: |
+          for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
+      - name: 构建四个镜像（标签 = 完整提交号）
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          for pair in mt5-sim:crm-mt5-sim mt-gateway:crm-mt-gateway crm-app:crm-app web:crm-web; do
+            docker build \
+              --label org.opencontainers.image.revision="$SHA" \
+              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              -t "$reg/${pair#*:}:$SHA" "${pair%%:*}"
+          done
+      - name: 镜像里我们放进去的文件不带 .env、私钥
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          scan=$(mktemp -d)
+          for img in crm-mt5-sim crm-mt-gateway crm-app crm-web; do
+            cid=$(docker create "$reg/$img:$SHA")
+            mkdir -p "$scan/$img"
+            case "$img" in
+              crm-web) for p in /usr/share/nginx/html /etc/nginx/crm-site.conf /docker-entrypoint.d; do docker cp "$cid:$p" "$scan/$img/"; done ;;
+              *) docker cp "$cid:/app" "$scan/$img/"; (cd "$scan/$img/app" && mkdir x && cd x && unzip -q ../app.jar) ;;
+            esac
+            docker rm "$cid" > /dev/null
+          done
+          if find "$scan" -name '.env' -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' -o -name 'id_ed25519*' | grep .; then echo "::error::镜像里有 .env 或私钥文件"; exit 1; fi
+          if grep -rlE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$scan"; then echo "::error::镜像里有私钥内容"; exit 1; fi
+      - name: 推送（先推四个提交号标签，最后才移动 staging 标签；crm-app 的 staging 最后移）
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for img in crm-mt5-sim crm-mt-gateway crm-web crm-app; do docker push -q "$reg/$img:$SHA"; done
+          for img in crm-mt5-sim crm-mt-gateway crm-web crm-app; do
+            docker tag "$reg/$img:$SHA" "$reg/$img:staging"
+            docker push -q "$reg/$img:staging"
+          done
+          docker logout ghcr.io
+          echo "已推送 crm-mt5-sim、crm-mt-gateway、crm-web、crm-app:$SHA（staging 标签已移动）" >> "$GITHUB_STEP_SUMMARY"

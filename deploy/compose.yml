@@ -23,7 +23,7 @@
 #   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + redis 10 + web 16 = 950（第 1 批加 Redis）。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
 #   .env 里改了 CRM_JVM_*（整串替换默认值）或 CRM_MEM_* 就要按 scripts/measure-memory.sh 的说明重测，`crm update` 每次会提醒。
 #   mysql 自己的内存用启动参数压住（照 Trading deploy/kit 的实测参数）；mysqldump 跑在 mysql 容器里，也算进它的上限。
-#   redis 只放登录限次计数、验证码限次、后台会话最后活动时刻（都带过期时间，丢了有兜底），不落盘；数据上限 4 MB，写满不清键（noeviction，见下面 redis 的说明）。
+#   redis 只放登录限次计数、验证码限次、后台会话最后活动时刻（都带过期时间，丢了有兜底），不落盘；数据上限 3 MB（第 1 批 C 压测后从 4 MB 降下来，见下面 redis 的说明），写满不清键（noeviction，见下面 redis 的说明）。
 # 健康检查（PR #6 测试 🟡）：crm-app、mt-gateway 用镜像里现成的 bash 的 /dev/tcp 发一个 HTTP 请求看是不是 200，不装 curl、不另起 JVM；
 #   一次检查是一个很小的 bash 进程（约 2 MB、几毫秒），算在各自容器的上限里，不另占预算。web 等 crm-app 健康了再起；`crm update` 换镜像后等健康。
 name: crm
@@ -109,8 +109,13 @@ services:
     # 不落盘（--save "" --appendonly no）、只在内网、不设密码（只有 crm-net 里的容器连得到；生产编排第 8 批另定）。
     # 写满时不清任何键（noeviction，PR #8 运维安全 🟡7）：清键会先清掉 1 分钟的登录限次计数，等于让人用大量 IPv6 /64 把自己的计数冲掉；
     # 不清键时写入报错，crm-app 按"限流服务不可用"处理（登录放行、账号锁定照常，验证码不发），并记 ERROR"Redis 写满"。
-    # 4 MB 写满、10 MB 上限的压测没做，留到第 1 批 C 在测试服实测。
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "4mb", "--maxmemory-policy", "noeviction", "--io-threads", "1", "--databases", "1"]
+    # 写满压测（第 1 批 C，scripts/redis-fill-test.sh，开发机 cgroup v1，2026-12-10）：数据上限 4 MB 时反复写满、清空，容器峰值到 9.5～10 MB，
+    #   有一次（写入端 redis-cli 跑在这个容器里）被 OOM 杀了，而且 compose 没有重启策略、要等 crm update 的下一分钟才拉起来；
+    #   降到 3 MB 后连续 6 轮写满（每轮约 1.65 万个限次键）峰值 7.7～8.2 MB、碰上限 0 次、OOM 0，留约 2 MB 给健康检查的 redis-cli。
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "3mb", "--maxmemory-policy", "noeviction", "--io-threads", "1", "--databases", "1"]
+    # 被 OOM 杀了（退出码非 0）马上重启，不用等 crm update 的下一分钟（PR #10 运维安全审查 🟡⑦）。只用 on-failure：
+    # 轮到别的项目时被 docker stop 停掉的（退出码 0）不会自己起来，不破坏"只在轮到 crm 时动"（DP-2）
+    restart: on-failure
     mem_limit: ${CRM_MEM_REDIS:-10m}
     memswap_limit: ${CRM_MEM_REDIS:-10m}
     networks: [crm-net]
@@ -134,6 +139,9 @@ services:
       # 只采信 web（Nginx）这一个地址传来的 X-Forwarded-For；网桥网关地址 = 取不到真实客户端 IP
       CRM_TRUSTED_PROXIES: ${CRM_WEB_IP:-172.31.250.10}
       CRM_UNRELIABLE_CLIENT_IPS: ${CRM_NET_GATEWAY:-172.31.250.1}
+      CRM_ADMIN_URL: ${CRM_ADMIN_URL:-http://127.0.0.1:8081/admin}
+      # 会话 Cookie 带不带 Secure：测试服开了 HTTPS（deploy/compose.public.yml）后在 .env 填 true；本机、CI 是 HTTP，默认 false
+      CRM_COOKIE_SECURE: ${CRM_COOKIE_SECURE:-false}
       CRM_GATEWAY_URL: http://mt-gateway:8090
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis
@@ -180,10 +188,12 @@ services:
 networks:
   crm-net:
     name: crm-net
-    # 固定网段（crm-app 按地址认 web；和机器上别的网段冲突时三个一起在 .env 改：CRM_NET_SUBNET、CRM_NET_GATEWAY、CRM_WEB_IP）
+    # 固定网段（crm-app 按地址认 web；和机器上别的网段冲突时四个一起在 .env 改：CRM_NET_SUBNET、CRM_NET_RANGE、CRM_NET_GATEWAY、CRM_WEB_IP）
+    # 动态分配只从后半段（.128～.255）发（PR #8 运维安全复审 🟡2）：web 的固定地址 .10 不在里面，别的容器重建几轮也占不到它
     ipam:
       config:
         - subnet: ${CRM_NET_SUBNET:-172.31.250.0/24}
+          ip_range: ${CRM_NET_RANGE:-172.31.250.128/25}
           gateway: ${CRM_NET_GATEWAY:-172.31.250.1}
 volumes:
   crm-mysql:
