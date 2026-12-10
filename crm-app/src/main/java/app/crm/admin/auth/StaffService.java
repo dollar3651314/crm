@@ -113,6 +113,8 @@ public class StaffService {
     m.put("canRestore", restorable && roleActive && starOk);
     if (restorable && !roleActive) m.put("restoreBlocked", ROLE_DISABLED);
     else if (restorable && !starOk) m.put("restoreBlocked", HIGH_RISK_ROLE);
+    // !lastSa 现在是兜底：能改超管行的人自己就是在职超管（saOk），在职超管只剩一个时那一行就是他自己，已被"不能改自己"挡住（PR #14 测试审查 🟢5）；
+    // 留着防以后"超管"判定放宽（例如测试管理员、服务器命令也算超管）时漏掉最后一个超管，执行时 changeRole 也会再判
     m.put("canChangeRole", ctx.has(Perms.XT_01) && ("ACTIVE".equals(r.status()) || "INVITED".equals(r.status())) && saOk && !lastSa && ctx.staffId() != id);
     // 不是超管、对方现在的角色带 ★：改角色弹窗里提示"改走后只有超管能改回来"（PR #14 产品审查 🟡3；照样能改走，不拦）
     m.put("fromStarRole", !ctx.superAdmin() && starRoles.contains(r.roleId()));
@@ -151,7 +153,10 @@ public class StaffService {
   static final java.util.Set<String> HIGH_RISK_CODES = Perms.ALL.stream().filter(Perms.Perm::highRisk).map(Perms.Perm::code)
       .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
-  /** 带 ★ 的角色号（"超管"角色拥有全部权限点，也算）：只用来显示按钮、选项，执行时 checkRole 另加锁再判 */
+  /**
+   * 带 ★ 的角色号（"超管"角色拥有全部权限点，也算）：只用来显示按钮、选项，执行时 checkRole 另加锁再判。
+   * "超管"这一条目前只体现在能选的角色接口的 highRisk（超管看"超管"选项是 true；别的地方 saOk、过滤已经挡住）——StaffRulesTest 固定（PR #14 测试审查 🟢3）
+   */
   private java.util.Set<Long> starRoles() {
     java.util.Set<Long> s = new java.util.HashSet<>(repo.rolesWithAny(HIGH_RISK_CODES));
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
@@ -459,7 +464,12 @@ public class StaffService {
       id = existing.id();
       action = "首位超管·重发邀请";
     } else {
-      id = repo.insertStaff(e, lc, n, sa.id(), now());
+      try {
+        id = repo.insertStaff(e, lc, n, sa.id(), now());
+      } catch (DuplicateKeyException dup) {
+        // 同时有另一个请求刚用这个邮箱建了员工（这里没加锁）：和后台新建员工一样回 409，不冒 500（PR #14 测试审查 🟢1）
+        throw new BizException(409, "EMAIL_EXISTS", "这个邮箱已经是别的员工在用");
+      }
       action = "首位超管·新建";
     }
     String actorName = Reset2faService.serverActorName(identity, operator);

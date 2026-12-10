@@ -213,3 +213,17 @@ test('PR #13 运维安全审查 🟢3②：status().is(变量)——变量是 4x
   ].join('\n');
   assert.deepEqual(names(src), ['sv1', 'sv2', 'expect', 'sv5']);
 });
+
+test('PR #14 测试审查 🟢4：status().is(变量) 的三种漏法——赋值里 2xx、4xx 都有按被拒；比较 == 不算赋值；字段赋值 r.code = 不算；只认声明式赋值', () => {
+  const src = [
+    t('mix', '    int code = strict ? 200 : 403;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('cmp', '    int code = 403;\n    boolean b = code == 200;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('field', '    r.code = 200;\n    int code = 409;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('fieldOnly', '    r.code = 200;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    // 对照：声明式 2xx 照样算成功；final、HttpStatus 声明也认
+    t('ok1', '    final int code = 200;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('rej', '    HttpStatus code = HttpStatus.FORBIDDEN;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('mixChecked', '    int code = strict ? 200 : 403;\n    postJson("/x", IP, m).andExpect(status().is(code));\n    assertThat(n()).isOne();'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['mix', 'cmp', 'field', 'fieldOnly', 'rej']);
+});

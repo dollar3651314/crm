@@ -517,4 +517,174 @@ class StaffConcurrencyTest extends AdminTestSupport {
     assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
     jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ?", cId);
   }
+
+  // ---------------------------------------------------------------- PR #14 测试审查 🟡1：角色刚加上 ★ 和把它分给员工同时进行
+
+  long newRole(Cookie by, String perm) throws Exception {
+    return body(postJson("/api/admin/roles", OFFICE_IP, req("name", "并发角色" + System.nanoTime() % 1_000_000, "dataScope", "ALL", "perms", List.of(perm)), by)
+        .andExpect(status().isOk())).get("id").asLong();
+  }
+
+  /** 有 XT-01、不是超管的"人事"（他自己的角色只有 XT-01） */
+  Staff hr(Cookie saC) throws Exception {
+    long r = newRole(saC, "XT-01");
+    Staff h = staff("op", "HR");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", r, h.id());
+    return h;
+  }
+
+  /**
+   * 闸门模拟"超管正在给角色加 ★、还没提交"：锁住角色行、插 ZJ-04，等 call 排上队（在等这一行）再提交。
+   * call 等到锁时必须看到刚提交的 ★：判 ★ 要加锁读（rolePermsForShare）；换成普通读会读到等锁前就定下的快照（还没 ★）而放行。
+   */
+  Res starGate(long roleId, Callable<MvcResult> call) throws Exception {
+    try (Connection gate = dataSource.getConnection()) {
+      gate.setAutoCommit(false);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT id FROM role WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, roleId);
+        ps.execute();
+      }
+      try (PreparedStatement ps = gate.prepareStatement("INSERT INTO role_permission (role_id, perm_code) VALUES (?, 'ZJ-04')")) {
+        ps.setLong(1, roleId);
+        ps.execute();
+      }
+      Future<MvcResult> f = pool.submit(call);
+      awaitQueued(1, "请求在等角色行的锁");
+      assertThat(f.isDone()).as("闸门没提交时请求应该在排队").isFalse();
+      gate.commit();
+      return res(f.get(30, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
+  @DisplayName("PR #14 测试审查 🟡1：人事新建员工选角色 P 的同时，超管给 P 加上 ★（还没提交）：新建等锁、看到 ★ → 403 HIGH_RISK_ROLE，没建人、没发信、没审计")
+  void 新建员工时角色刚加上星() throws Exception {
+    Cookie saC = login(staff("sa", "SA1"), OFFICE_IP);
+    long p = newRole(saC, "KH-01");
+    Cookie hC = login(hr(saC), OFFICE_IP);
+    String email = "stargate" + System.nanoTime() + "@example.test";
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    Res r = starGate(p, () -> postJson("/api/admin/staff", OFFICE_IP, req("email", email, "name", "Star", "roleId", p), hC).andReturn());
+    assertThat(r).isEqualTo(new Res(403, "HIGH_RISK_ROLE"));
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+  }
+
+  @Test
+  @DisplayName("PR #14 测试审查 🟡1：人事把 T 改成角色 P 的同时，超管给 P 加上 ★（还没提交）：改角色等锁、看到 ★ → 403 HIGH_RISK_ROLE，T 的角色、权限版本、会话、审计、发信都没变")
+  void 改角色时角色刚加上星() throws Exception {
+    Cookie saC = login(staff("sa", "SA1"), OFFICE_IP);
+    long from = newRole(saC, "KH-01");
+    long p = newRole(saC, "KH-01");
+    Cookie hC = login(hr(saC), OFFICE_IP);
+    Staff t = staff("op", "T");
+    login(t, OFFICE_IP);
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", from, t.id());
+    int pv = jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, t.id());
+    long sessions = liveSessions(t.id());
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    Res r = starGate(p, () -> postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", p), hC).andReturn());
+    assertThat(r).isEqualTo(new Res(403, "HIGH_RISK_ROLE"));
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, t.id())).isEqualTo(from);
+    assertThat(jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, t.id())).isEqualTo(pv);
+    assertThat(liveSessions(t.id())).isEqualTo(sessions);
+    assertThat(statusOf(t.id())).isEqualTo("ACTIVE");
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+  }
+
+  @Test
+  @DisplayName("PR #14 测试审查 🟡1：人事恢复角色 P 下已禁用的 D 的同时，超管给 P 加上 ★（还没提交）：恢复等锁、看到 ★ → 403 HIGH_RISK_ROLE，D 还是已禁用、角色没变、没审计、没发信")
+  void 恢复时角色刚加上星() throws Exception {
+    Cookie saC = login(staff("sa", "SA1"), OFFICE_IP);
+    long p = newRole(saC, "KH-01");
+    Cookie hC = login(hr(saC), OFFICE_IP);
+    Staff d = staff("op", "D", "DISABLED");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", p, d.id());
+    jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, used_at) VALUES (?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+        Tokens.sha256(Tokens.newToken()), d.id());
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    Res r = starGate(p, () -> postJson("/api/admin/staff/" + d.id() + "/restore", OFFICE_IP, req(), hC).andReturn());
+    assertThat(r).isEqualTo(new Res(403, "HIGH_RISK_ROLE"));
+    assertThat(statusOf(d.id())).isEqualTo("DISABLED");
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, d.id())).isEqualTo(p);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+  }
+
+  // ---------------------------------------------------------------- PR #14 测试审查 🟡2：两个超管同时用同一个作废邮箱新建
+
+  @Test
+  @DisplayName("PR #14 测试审查 🟡2：两个超管同时用同一个\"邀请已作废\"的邮箱新建员工（一个大写、分到不同角色）：一个成功、一个 409 EMAIL_EXISTS；占着这个邮箱的只有新建的那 1 行，旧行是 voided:号，审计和邀请信各只多 1")
+  void 两个超管同时用作废邮箱新建() throws Exception {
+    Cookie c1 = login(staff("sa", "SA1"), OFFICE_IP);
+    Cookie c2 = login(staff("sa", "SA2"), OFFICE_IP);
+    Staff old = staff("op", "VOID", "VOIDED");
+    String lc = old.email();
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action = '新建员工'");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'STAFF_INVITE'");
+    // 闸门锁住旧行：两个请求都在腾邮箱（条件更新旧行）那一步排队；角色不同，角色行的锁不让它们提前排队
+    List<Res> r = race("SELECT id FROM staff WHERE id = ? FOR UPDATE", old.id(),
+        () -> postJson("/api/admin/staff", OFFICE_IP, req("email", lc, "name", "R1", "roleId", roleId("op")), c1).andReturn(),
+        () -> postJson("/api/admin/staff", OFFICE_IP, req("email", lc.toUpperCase(), "name", "R2", "roleId", roleId("fn")), c2).andReturn());
+    assertThat(r).containsExactly(new Res(200, "OK"), new Res(409, "EMAIL_EXISTS"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", lc)).isOne();
+    assertThat(jdbc.queryForObject("SELECT name FROM staff WHERE email_lc = ?", String.class, lc)).isEqualTo("R1");
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE LOWER(email) = ?", lc)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT email_lc FROM staff WHERE id = ?", String.class, old.id())).isEqualTo("voided:" + old.id());
+    assertThat(statusOf(old.id())).isEqualTo("VOIDED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '新建员工'")).isEqualTo(audits + 1);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'STAFF_INVITE'")).isEqualTo(mails + 1);
+  }
+
+  // ---------------------------------------------------------------- PR #14 测试审查 🟢1：admin-init 撞唯一索引
+
+  @Test
+  @DisplayName("PR #14 测试审查 🟢1：admin-init 建首位超管时，另一个事务刚用同一个邮箱插了员工（还没提交）：admin-init 插入等锁、对方提交后撞唯一索引 → 409 EMAIL_EXISTS（以前冒 500），没建人、旧链接没作废、没审计")
+  void 首位超管撞上同时新建的同一邮箱() throws Exception {
+    List<Long> others = jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'", Long.class);
+    for (long o : others) jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", o);
+    disabledOthers.addAll(others);
+    String email = "bootrace" + System.nanoTime() + "@example.test";
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long revoked = count("SELECT COUNT(*) FROM staff_invite WHERE revoked_at IS NOT NULL");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    Object out;
+    try (Connection gate = dataSource.getConnection()) {
+      gate.setAutoCommit(false);
+      try (PreparedStatement ps = gate.prepareStatement("INSERT INTO staff (email, email_lc, name, role_id, status, created_at) VALUES (?, ?, 'gate', ?, 'INVITED', UTC_TIMESTAMP(3))")) {
+        ps.setString(1, email);
+        ps.setString(2, email);
+        ps.setLong(3, roleId("op"));
+        ps.execute();
+      }
+      Future<Object> f = pool.submit(() -> {
+        try {
+          return staffService.bootstrap(email, "新超管", "测试", Map.of());
+        } catch (BizException e) {
+          return e;
+        }
+      });
+      awaitQueued(1, "admin-init 在等同一邮箱那一行");
+      assertThat(f.isDone()).isFalse();
+      gate.commit();
+      out = f.get(30, TimeUnit.SECONDS);
+    }
+    assertThat(out).isInstanceOf(BizException.class);
+    assertThat(((BizException) out).status()).isEqualTo(409);
+    assertThat(((BizException) out).code()).isEqualTo("EMAIL_EXISTS");
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN + 1);
+    assertThat(jdbc.queryForObject("SELECT name FROM staff WHERE email_lc = ?", String.class, email)).isEqualTo("gate");
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE revoked_at IS NOT NULL")).isEqualTo(revoked);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+    jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE email_lc = ?", email);
+  }
 }

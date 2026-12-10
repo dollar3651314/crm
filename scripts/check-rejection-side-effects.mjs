@@ -17,11 +17,15 @@
 // PR #13 运维安全审查 🟢3 ①②：请求对象放在变量里（var req = post(url)…; perform(req)）、status().is(变量) 也认：
 //   变量在方法里赋值成写请求（post/put/delete/patch/multipart、request(HttpMethod.写)）才算写请求，赋值成 get 之类不算，找不到赋值（参数等）按写请求算；
 //   is(变量) 找变量的赋值，是 4xx（数字或 HttpStatus 常量名）算被拒、2xx 算成功，找不到赋值按被拒算（宁可多查）。
+// PR #14 测试审查 🟢4 又找出 is(变量) 的 3 种漏法，这一版认得出（反例在 .test.mjs）：
+//   ① int code = strict ? 200 : 403; → 赋值里同时有 2xx 和 4xx 按被拒算；② 前面有 boolean b = code == 200; → 比较 == 不算赋值；
+//   ③ 前面有 r.code = 200; → 字段赋值不算；只认声明式赋值（int / Integer / var / final 类型 / HttpStatus… 名字 = …）。
 // **检查不到的（刻意绕过，只能靠审查）**：
 //   A 非审计的副作用用恒真断言核（assertThat(n()).isGreaterThanOrEqualTo(0)）——断言"有没有意义"脚本判断不了；
 //   E 同文件辅助方法里 if (false) { assertThat(…) } 这种永远不执行的断言——不做控制流分析；
 //   审计"没变"用恒真的写法核（例如被拒前后都读同一个变量：long a = n(); … assertThat(a).isEqualTo(a)），断言里读的和之前读的是不是同一时刻分不出；
 //   请求对象在别的文件、别的类里构造，或经过两层以上的变量 / 方法传递；status().is(…) 的参数是表达式或方法调用（只认变量名和数字）；
+//   is(变量) 的变量先声明后再赋值（int code; … code = 200;）、声明了多次（只看第一次声明）——找不到声明按被拒算，多次声明只能靠审查；
 //   assertThrows / try-catch 里断言的拒绝（不走 MockMvc 状态码的写法）；Java 以外的测试（前端、e2e 各有各的约定）。
 //
 // 规则（按每一处被拒判断，不按整条用例）：
@@ -53,8 +57,11 @@ const rejectedPlain = (st) => REJECT_EXPECT.test(st) || STATUS_IS_OTHER.test(st)
 function statusVar(st, body) {
   const m = st.match(/status\(\)\.is\(\s*([\p{L}_$][\p{L}\p{N}_$]*)\s*\)/u);
   if (!m) return null;
-  const a = body.match(new RegExp(`\\b${m[1]}\\s*=\\s*([^;]+);`, 'u'));
+  // 只认声明式赋值（int / Integer / var / final 类型 / HttpStatus… 名字 = …），不认比较 ==、不认字段赋值 r.code = …（PR #14 测试审查 🟢4）
+  const a = body.match(new RegExp(`(?:\\b(?:int|Integer|var|HttpStatus\\w*)|\\bfinal\\s+[\\w.<>]+)\\s+${m[1]}\\s*=(?!=)\\s*([^;]+);`, 'u'));
   if (!a) return 'reject';
+  // 同一个赋值里有 4xx（例如 strict ? 200 : 403）就按被拒算，宁可多查
+  if (STATUS_4XX.test(a[1])) return 'reject';
   if (/\b20\d\b|\b(?:OK|CREATED|NO_CONTENT|ACCEPTED)\b/.test(a[1])) return 'ok';
   return 'reject';
 }

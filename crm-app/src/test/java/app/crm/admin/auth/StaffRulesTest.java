@@ -29,6 +29,9 @@ class StaffRulesTest extends AdminTestSupport {
   @Autowired
   OpsController opsController;
 
+  @Autowired
+  StaffAuthRepo staffRepo;
+
   String opsToken() {
     return opsController.tokenForTests();
   }
@@ -138,6 +141,20 @@ class StaffRulesTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("PR #14 测试审查 🟢2：releaseVoidedEmail 只腾\"邀请已作废\"的行——对已邀请 / 在职 / 已禁用的行调用返回 false，email_lc、状态都不变")
+  void 腾邮箱只认作废的行() {
+    for (String st : List.of("INVITED", "ACTIVE", "DISABLED")) {
+      Staff s = staff("op", "KEEP", st);
+      assertThat(staffRepo.releaseVoidedEmail(s.id())).as(st).isFalse();
+      assertThat(col("email_lc", s.id())).as(st).isEqualTo(s.email());
+      assertThat(col("status", s.id())).as(st).isEqualTo(st);
+    }
+    Staff v = staff("op", "GONE", "VOIDED");
+    assertThat(staffRepo.releaseVoidedEmail(v.id())).isTrue();
+    assertThat(col("email_lc", v.id())).isEqualTo("voided:" + v.id());
+  }
+
+  @Test
   @DisplayName("Amos 12-10 默认②：首位超管 admin-init 也一样——邮箱只被\"邀请已作废\"的旧记录占着，建一条新的超管（已邀请），旧记录保留")
   void 首位超管_作废的邀请不算查重() {
     List<Long> others = new ArrayList<>(jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'",
@@ -185,6 +202,11 @@ class StaffRulesTest extends AdminTestSupport {
     getAs("/api/admin/staff/" + d.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canRestore").value(true));
     JsonNode saOpts = body(getAs("/api/admin/staff/roles", OFFICE_IP, saC));
     for (JsonNode o : saOpts) assertThat(o.get("assignable").asBoolean()).isTrue();
+    // "超管"角色没有 role_permission 行，但拥有全部权限点：也算带 ★（PR #14 测试审查 🟢3，starRoles 里专门加的那一条）
+    JsonNode saOpt = null;
+    for (JsonNode o : saOpts) if ("sa".equals(o.get("code").asString())) saOpt = o;
+    assertThat(saOpt).as("超管能选\"超管\"角色").isNotNull();
+    assertThat(saOpt.get("highRisk").asBoolean()).isTrue();
 
     long staffN = count("SELECT COUNT(*) FROM staff");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
