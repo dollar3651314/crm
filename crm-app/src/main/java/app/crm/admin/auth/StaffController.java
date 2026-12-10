@@ -12,25 +12,33 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 员工页（说明书 14，权限点 XT-01 员工与角色；重置 2FA 是 XT-09）。角色编辑、禁用、恢复在后面的批次。 */
+/** 员工与角色页（说明书 14，权限点 XT-01 员工与角色；重置 2FA 是 XT-09）。禁用、恢复、改角色、角色管理是第 1 批 D1。 */
 @RestController
 class StaffController {
   record ReasonReq(String reason, Boolean confirm) {}
 
   record CreateReq(String email, String name, Long roleId, String reason, Boolean confirm) {}
 
+  record RoleChangeReq(Long roleId, String reason, Boolean confirm) {}
+
+  record RoleReq(String name, String dataScope, List<String> perms, Integer version, String reason, Boolean confirm) {}
+
+  record RoleStatusReq(Integer version, String reason, Boolean confirm) {}
+
   private final StaffService staff;
   private final Reset2faService reset;
+  private final RoleService roles;
 
-  StaffController(StaffService staff, Reset2faService reset) {
+  StaffController(StaffService staff, Reset2faService reset, RoleService roles) {
     this.staff = staff;
     this.reset = reset;
+    this.roles = roles;
   }
 
   @RequiresPermission(Perms.XT_01)
   @GetMapping("/api/admin/staff")
-  List<Map<String, Object>> list() {
-    return staff.list();
+  List<Map<String, Object>> list(HttpServletRequest req) {
+    return staff.list(AdminContext.of(req));
   }
 
   @RequiresPermission(Perms.XT_01)
@@ -63,6 +71,76 @@ class StaffController {
   @PostMapping("/api/admin/staff/{id}/reset-2fa")
   Map<String, Object> reset2fa(@PathVariable long id, @RequestBody ReasonReq r, HttpServletRequest req) {
     reset.byAdmin(AdminContext.of(req), id, r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/staff/{id}/disable")
+  Map<String, Object> disable(@PathVariable long id, @RequestBody ReasonReq r, HttpServletRequest req) {
+    staff.disable(AdminContext.of(req), id, r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/staff/{id}/restore")
+  Map<String, Object> restore(@PathVariable long id, @RequestBody ReasonReq r, HttpServletRequest req) {
+    staff.restore(AdminContext.of(req), id, r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/staff/{id}/role")
+  Map<String, Object> changeRole(@PathVariable long id, @RequestBody RoleChangeReq r, HttpServletRequest req) {
+    staff.changeRole(AdminContext.of(req), id, r.roleId() == null ? 0 : r.roleId(), r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  // ---------------------------------------------------------------- 角色（第 1 批 D1）
+
+  @RequiresPermission(Perms.XT_01)
+  @GetMapping("/api/admin/roles")
+  List<Map<String, Object>> roleList() {
+    return roles.list();
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @GetMapping("/api/admin/roles/permissions")
+  List<Map<String, Object>> permCatalog(HttpServletRequest req) {
+    return roles.catalog(AdminContext.of(req));
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @GetMapping("/api/admin/roles/{id}")
+  Map<String, Object> roleDetail(@PathVariable long id) {
+    return roles.detail(id);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/roles")
+  Map<String, Object> roleCreate(@RequestBody RoleReq r, HttpServletRequest req) {
+    long id = roles.create(AdminContext.of(req), r.name(), r.dataScope(), r.perms(), r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("id", id);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/roles/{id}")
+  Map<String, Object> roleUpdate(@PathVariable long id, @RequestBody RoleReq r, HttpServletRequest req) {
+    roles.update(AdminContext.of(req), id, r.version() == null ? -1 : r.version(), r.name(), r.dataScope(), r.perms(), r.reason(),
+        Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/roles/{id}/disable")
+  Map<String, Object> roleDisable(@PathVariable long id, @RequestBody RoleStatusReq r, HttpServletRequest req) {
+    roles.setStatus(AdminContext.of(req), id, r.version() == null ? -1 : r.version(), false, r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/roles/{id}/enable")
+  Map<String, Object> roleEnable(@PathVariable long id, @RequestBody RoleStatusReq r, HttpServletRequest req) {
+    roles.setStatus(AdminContext.of(req), id, r.version() == null ? -1 : r.version(), true, r.reason(), Boolean.TRUE.equals(r.confirm()));
     return Map.of("ok", true);
   }
 }

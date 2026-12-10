@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
+import { Kpis, StaffTabs } from '../components/ListBits';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -14,18 +15,26 @@ export interface StaffRow {
   roleId: number;
   roleName: string;
   roleCode: string | null;
-  status: 'INVITED' | 'ACTIVE' | 'DISABLED';
+  /** VOIDED = 邀请已作废（首位超管激活时自动作废其余邀请，🟡2 Amos 12-10）：不算已禁用、不能恢复 */
+  status: 'INVITED' | 'ACTIVE' | 'DISABLED' | 'VOIDED';
   has2fa: boolean;
   resetPending: boolean;
   /** 重置后 24 小时没重新绑，已作废（要再重置一次） */
   resetExpired: boolean;
   lastLoginAt: string | null;
   createdAt: string | null;
+  /** 能点哪些按钮（后端按权限点、状态、最后一个超管算好；执行时后端再判一次） */
+  self?: boolean;
+  canReset2fa?: boolean;
+  canResendInvite?: boolean;
+  canDisable?: boolean;
+  canRestore?: boolean;
+  canChangeRole?: boolean;
+  lastSuperAdmin?: boolean;
 }
 export interface StaffDetail extends StaffRow {
-  self: boolean;
-  canReset2fa: boolean;
-  canResendInvite: boolean;
+  /** 邀请已作废的：原因、时间（服务器时间）、谁 */
+  voided?: { at: string | null; by: string; reason: string };
 }
 interface RoleOption {
   id: number;
@@ -33,7 +42,16 @@ interface RoleOption {
   code: string;
 }
 
-const STATUS_COLOR: Record<string, string> = { INVITED: 'gold', ACTIVE: 'green', DISABLED: 'default' };
+const STATUS_COLOR: Record<string, string> = { INVITED: 'gold', ACTIVE: 'green', DISABLED: 'default', VOIDED: 'purple' };
+
+function StatusTag({ v }: { v: string }) {
+  const { t } = useTranslation();
+  return (
+    <Tag color={STATUS_COLOR[v]} className="tag-wrap">
+      {t(`staff.st.${v}`)}
+    </Tag>
+  );
+}
 
 /** 2FA 一栏：已重置待绑 / 重置已过期 / 已绑 / 没绑（列表和详情共用） */
 function TwoFa({ r }: { r: StaffRow }) {
@@ -45,22 +63,38 @@ function TwoFa({ r }: { r: StaffRow }) {
   return <>{r.has2fa ? t('staff.bound') : t('staff.unbound')}</>;
 }
 
-/** 没有权限点：不显示内容，显示"无权限"（R-31-01）；直接输网址进来也一样 */
+/** 没有权限点：不显示内容，显示"无权限"（R-31-01）；直接输网址进来也一样。给"回首页"按钮（PR #12 产品审查 🟢3），首页人人都能看 */
 export function NoPermission() {
   const { t } = useTranslation();
-  return <Result status="403" title={t('staff.noPermission')} />;
+  const navigate = useNavigate();
+  return (
+    <Result
+      status="403"
+      title={t('staff.noPermission')}
+      extra={
+        <Button type="primary" onClick={() => navigate('/home')}>
+          {t('staff.backHome')}
+        </Button>
+      }
+    />
+  );
 }
 
 /**
  * ★ 操作的确认弹窗（说明书 31：★ 要二次确认 + 写原因）：原因必填、勾"我已确认"才能提交；后端回错就留在弹窗里显示。
  */
-function ReasonModal({ open, title, warn, okText, onCancel, onOk }: {
+export function ReasonModal({ open, title, warn, okText, onCancel, onOk, children, check, danger = true }: {
   open: boolean;
   title: string;
   warn: string;
   okText: string;
   onCancel: () => void;
   onOk: (reason: string) => Promise<void>;
+  /** 原因上面的其他字段（改角色的"新角色"） */
+  children?: ModalProps['children'];
+  /** 其他字段的前端校验：回错误文字就不调接口 */
+  check?: () => string;
+  danger?: boolean;
 }) {
   const { t } = useTranslation();
   const [reason, setReason] = useState('');
@@ -75,6 +109,8 @@ function ReasonModal({ open, title, warn, okText, onCancel, onOk }: {
     }
   }, [open]);
   const submit = async () => {
+    const bad = check?.();
+    if (bad) return setError(bad);
     if (!reason.trim()) return setError(t('staff.reasonRequired'));
     if (!confirmed) return setError(t('staff.confirmRequired'));
     setBusy(true);
@@ -88,8 +124,9 @@ function ReasonModal({ open, title, warn, okText, onCancel, onOk }: {
     }
   };
   return (
-    <Modal open={open} title={title} onCancel={onCancel} onOk={() => void submit()} okText={okText} okButtonProps={{ danger: true, loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+    <Modal open={open} title={title} onCancel={onCancel} onOk={() => void submit()} okText={okText} okButtonProps={{ danger, loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <Alert type="warning" showIcon message={warn} style={{ marginBottom: 12 }} />
+      {children}
       <label className="field">
         <span className="field-label">{t('staff.reason')}</span>
         <Input.TextArea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -167,7 +204,99 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
   );
 }
 
-/** 员工列表（L11 的最小版：第 1 批 C 只有列表和新建；筛选、分页、禁用、恢复、角色编辑在后面的批次） */
+/** 后端写进审计的作废原因（InviteService.VOID_REASON）：英文界面换成翻译 */
+const VOID_REASON_ZH = '首位超管激活时自动作废';
+
+type ActionKey = 'reset' | 'resend' | 'disable' | 'restore' | 'role';
+
+/**
+ * 一位员工能点的按钮 + 对应的确认弹窗（列表行里和详情页共用；按后端算好的 can* 显示，后端执行时再判一次）。
+ * 都是 ★（XT-01 / XT-09）：原因必填、二次确认。改角色：选新角色（只列启用的、能分的）。
+ */
+function StaffActions({ r, size, onDone }: { r: StaffRow; size?: 'small'; onDone: (msg: string) => void }) {
+  const { t } = useTranslation();
+  const [modal, setModal] = useState<ActionKey | null>(null);
+  const [roles, setRoles] = useState<RoleOption[]>([]);
+  const [roleId, setRoleId] = useState<number | undefined>();
+  const open = (k: ActionKey) => {
+    setModal(k);
+    if (k === 'role') {
+      setRoleId(undefined);
+      api<RoleOption[]>('/api/admin/staff/roles')
+        .then((rs) => setRoles(rs.filter((x) => x.id !== r.roleId)))
+        .catch(() => setRoles([]));
+    }
+  };
+  const post = (path: string, body: object, msg: string) => async () => {
+    await api(`/api/admin/staff/${r.id}/${path}`, body);
+    setModal(null);
+    onDone(msg);
+  };
+  const close = () => setModal(null);
+  return (
+    <>
+      <Space wrap size={4}>
+        {r.canChangeRole && (
+          <Button size={size} onClick={() => open('role')}>
+            {t('staff.changeRole')}
+          </Button>
+        )}
+        {r.canResendInvite && (
+          <Button size={size} onClick={() => open('resend')}>
+            {t('staff.resend')}
+          </Button>
+        )}
+        {r.canRestore && (
+          <Button size={size} onClick={() => open('restore')}>
+            {t('staff.restore')}
+          </Button>
+        )}
+        {r.canDisable && (
+          <Button size={size} danger onClick={() => open('disable')}>
+            {t('staff.disable')}
+          </Button>
+        )}
+        {r.canReset2fa && (
+          <Button size={size} danger onClick={() => open('reset')}>
+            {t('staff.reset2fa')}
+          </Button>
+        )}
+      </Space>
+      {modal === 'reset' && (
+        <ReasonModal open title={t('staff.reset2faTitle', { name: r.name })} warn={t('staff.reset2faWarn')} okText={t('staff.reset2fa')} onCancel={close}
+          onOk={(reason) => post('reset-2fa', { reason, confirm: true }, t('staff.reset2faDone'))()} />
+      )}
+      {modal === 'resend' && (
+        <ReasonModal open title={t('staff.resendTitle', { name: r.name })} warn={t('staff.resendWarn')} okText={t('staff.resend')} onCancel={close}
+          onOk={(reason) => post('resend-invite', { reason, confirm: true }, t('staff.resendDone'))()} />
+      )}
+      {modal === 'disable' && (
+        <ReasonModal open title={t('staff.disableTitle', { name: r.name })} warn={t('staff.disableWarn')} okText={t('staff.disable')} onCancel={close}
+          onOk={(reason) => post('disable', { reason, confirm: true }, t('staff.disableDone', { name: r.name }))()} />
+      )}
+      {modal === 'restore' && (
+        <ReasonModal open danger={false} title={t('staff.restoreTitle', { name: r.name })} warn={t('staff.restoreWarn')} okText={t('staff.restore')} onCancel={close}
+          onOk={(reason) => post('restore', { reason, confirm: true }, t('staff.restoreDone', { name: r.name }))()} />
+      )}
+      {modal === 'role' && (
+        <ReasonModal open danger={false} title={t('staff.changeRoleTitle', { name: r.name })} warn={t('staff.changeRoleWarn')} okText={t('staff.save')} onCancel={close}
+          check={() => (roleId ? '' : t('staff.pickRole'))}
+          onOk={(reason) => post('role', { roleId, reason, confirm: true }, t('staff.changeRoleDone', { name: r.name }))()}>
+          <label className="field">
+            <span className="field-label">{t('staff.newRole')}</span>
+            <Select<number> aria-label={t('staff.newRole')} style={{ width: '100%' }} value={roleId} onChange={setRoleId}
+              options={roles.map((x) => ({ value: x.id, label: x.name }))} />
+          </label>
+        </ReasonModal>
+      )}
+    </>
+  );
+}
+
+/**
+ * 员工列表（L11）：上面"员工 / 角色"两个标签页，统计卡（员工、在职、已邀请（没绑 2FA）、已禁用；邀请已作废的不算已禁用），
+ * 宽屏每行有按钮（改角色、禁用、恢复、重发邀请、重置 2FA，原型 v6）；手机上点姓名进详情页操作。筛选、分页在后面的批次（说明书 35）。
+ */
 export function StaffListPage() {
   const { t } = useTranslation();
   const me = useMe();
@@ -175,16 +304,25 @@ export function StaffListPage() {
   const navigate = useNavigate();
   const [rows, setRows] = useState<StaffRow[] | null>(null);
   const [error, setError] = useState('');
+  const [done, setDone] = useState('');
   const [creating, setCreating] = useState(false);
+  const [roleN, setRoleN] = useState<number | undefined>();
   const load = useCallback(() => {
     api<StaffRow[]>('/api/admin/staff')
       .then(setRows)
       .catch((e: unknown) => setError(errorText(t, e)));
   }, [t]);
   useEffect(() => {
-    if (can(me, 'XT-01')) load();
+    if (!can(me, 'XT-01')) return;
+    load();
+    // 标签页上的角色数：拿不到不影响列表
+    api<unknown[]>('/api/admin/roles')
+      .then((rs) => setRoleN(rs.length))
+      .catch(() => setRoleN(undefined));
   }, [me, load]);
   if (!can(me, 'XT-01')) return <NoPermission />;
+  const n = (st: string) => (rows ?? []).filter((r) => r.status === st).length;
+  const voided = n('VOIDED');
   return (
     <>
       <div className="ph ph-row">
@@ -193,8 +331,21 @@ export function StaffListPage() {
           {t('staff.create')}
         </Button>
       </div>
+      <StaffTabs tab="staff" staffN={rows?.length} roleN={roleN} />
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
-      {/* 手机宽度：紧凑行距、不按内容撑宽（不横滑），单元格里的长文字换行，四列都在屏幕内（PR #11 产品复审 🟡1，390 宽 e2e 量实际排版） */}
+      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+      {rows && (
+        <Kpis
+          items={[
+            { k: t('staff.kpiAll'), v: rows.length, d: voided ? t('staff.kpiVoided', { count: voided }) : undefined, id: 'all' },
+            { k: t('staff.st.ACTIVE'), v: n('ACTIVE'), id: 'active' },
+            { k: t('staff.kpiInvited'), v: n('INVITED'), id: 'invited' },
+            { k: t('staff.st.DISABLED'), v: n('DISABLED'), id: 'disabled' },
+          ]}
+        />
+      )}
+      {/* 手机宽度：紧凑行距、不按内容撑宽（不横滑），单元格里的长文字换行，四列都在屏幕内（PR #11 产品复审 🟡1，390 宽 e2e 量实际排版）。
+          宽屏也不按内容撑宽：每行有按钮那一列后，1280、1440 宽横向滚动才看得到按钮（做法 02 C45，第 1 批 D1 e2e 量出来的） */}
       <Table<StaffRow>
         rowKey="id"
         className="staff-table"
@@ -202,15 +353,25 @@ export function StaffListPage() {
         loading={rows === null && !error}
         dataSource={rows ?? []}
         pagination={false}
-        scroll={narrow ? undefined : { x: 'max-content' }}
         columns={[
-          // 手机上先看到 姓名、状态、2FA、角色；邮箱和最近登录只在平板以上显示（产品审查 🟢）
+          // 手机上先看到 姓名、状态、2FA、角色；邮箱、最近登录、按钮只在平板以上显示（产品审查 🟢）
           { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },
-          { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <Tag color={STATUS_COLOR[v]}>{t(`staff.st.${v}`)}</Tag> },
+          { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <StatusTag v={v} /> },
           { title: t('staff.twofa'), key: 'twofa', render: (_, r) => <TwoFa r={r} /> },
           { title: t('staff.role'), dataIndex: 'roleName' },
           { title: t('staff.email'), dataIndex: 'email', responsive: ['md'] },
           { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', responsive: ['md'], render: (v: string | null) => v ?? '—' },
+          {
+            title: t('staff.actions'),
+            key: 'actions',
+            responsive: ['md'],
+            render: (_, r) =>
+              r.lastSuperAdmin ? (
+                <span className="hint-inline">{t('staff.lastSaHint')}</span>
+              ) : (
+                <StaffActions r={r} size="small" onDone={(msg) => { setDone(msg); load(); }} />
+              ),
+          },
         ]}
       />
       <CreateModal
@@ -226,8 +387,8 @@ export function StaffListPage() {
 }
 
 /**
- * 员工详情：基本信息 + 按钮。"重置 2FA"只在有 XT-09、不是自己、在职时显示（S-Q57、AC-14-64，后端算好 canReset2fa）；
- * "重发邀请"只给已邀请的。两个都是 ★：原因必填、二次确认（AC-14-63）。
+ * 员工详情：基本信息 + 按钮（重置 2FA、重发邀请、改角色、禁用、恢复，按后端算好的 can* 显示；AC-14-63、AC-14-64）。
+ * 邀请已作废的：显示作废原因、时间、谁（🟡2 Amos 12-10 按默认），没有按钮（不能恢复、不能重发）。
  */
 export function StaffDetailPage() {
   const { t } = useTranslation();
@@ -235,7 +396,6 @@ export function StaffDetailPage() {
   const { id } = useParams();
   const [d, setD] = useState<StaffDetail | null>(null);
   const [error, setError] = useState('');
-  const [modal, setModal] = useState<'reset' | 'resend' | null>(null);
   const [done, setDone] = useState('');
   const load = useCallback(() => {
     api<StaffDetail>(`/api/admin/staff/${id}`)
@@ -253,25 +413,39 @@ export function StaffDetailPage() {
           <Link to="/staff">{t('menu.staff')}</Link> / {d?.name ?? ''}
         </h1>
         {d && (
-          <Space wrap>
-            {d.canResendInvite && <Button onClick={() => setModal('resend')}>{t('staff.resend')}</Button>}
-            {d.canReset2fa && (
-              <Button danger onClick={() => setModal('reset')}>
-                {t('staff.reset2fa')}
-              </Button>
-            )}
-          </Space>
+          <StaffActions
+            r={d}
+            onDone={(msg) => {
+              setDone(msg);
+              load();
+            }}
+          />
         )}
       </div>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
       {done && <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} data-testid="done" />}
+      {d?.lastSuperAdmin && <Alert type="info" showIcon message={t('staff.lastSaHint')} style={{ marginBottom: 12 }} />}
+      {d?.status === 'VOIDED' && (
+        <Alert
+          type="info"
+          showIcon
+          data-testid="voided"
+          style={{ marginBottom: 12 }}
+          message={t('staff.voidedTitle')}
+          description={
+            d.voided
+              ? t('staff.voidedDesc', { reason: d.voided.reason === VOID_REASON_ZH ? t('staff.voidedReason') : d.voided.reason, at: d.voided.at ?? '—', by: d.voided.by })
+              : t('staff.voidedReason')
+          }
+        />
+      )}
       {d && (
         <Descriptions bordered size="small" column={{ xs: 1, md: 2 }}>
           <Descriptions.Item label={t('staff.name')}>{d.name}</Descriptions.Item>
           <Descriptions.Item label={t('staff.email')}>{d.email}</Descriptions.Item>
           <Descriptions.Item label={t('staff.role')}>{d.roleName}</Descriptions.Item>
           <Descriptions.Item label={t('staff.status')}>
-            <Tag color={STATUS_COLOR[d.status]}>{t(`staff.st.${d.status}`)}</Tag>
+            <StatusTag v={d.status} />
           </Descriptions.Item>
           <Descriptions.Item label={t('staff.twofa')}>
             <TwoFa r={d} />
@@ -280,32 +454,6 @@ export function StaffDetailPage() {
           <Descriptions.Item label={t('staff.createdAt')}>{d.createdAt ?? '—'}</Descriptions.Item>
         </Descriptions>
       )}
-      <ReasonModal
-        open={modal === 'reset'}
-        title={t('staff.reset2faTitle', { name: d?.name ?? '' })}
-        warn={t('staff.reset2faWarn')}
-        okText={t('staff.reset2fa')}
-        onCancel={() => setModal(null)}
-        onOk={async (reason) => {
-          await api(`/api/admin/staff/${id}/reset-2fa`, { reason, confirm: true });
-          setModal(null);
-          setDone(t('staff.reset2faDone'));
-          load();
-        }}
-      />
-      <ReasonModal
-        open={modal === 'resend'}
-        title={t('staff.resendTitle', { name: d?.name ?? '' })}
-        warn={t('staff.resendWarn')}
-        okText={t('staff.resend')}
-        onCancel={() => setModal(null)}
-        onOk={async (reason) => {
-          await api(`/api/admin/staff/${id}/resend-invite`, { reason, confirm: true });
-          setModal(null);
-          setDone(t('staff.resendDone'));
-          load();
-        }}
-      />
     </>
   );
 }

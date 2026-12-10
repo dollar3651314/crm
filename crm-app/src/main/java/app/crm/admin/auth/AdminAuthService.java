@@ -450,6 +450,11 @@ public class AdminAuthService {
     return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false);
   }
 
+  /** 这次请求是不是改了角色或角色的权限点之后的第一次（是就把会话的权限版本同步过来，只提示一次；技术方案 8.2"权限已变更"） */
+  public boolean takePermChanged(String sessionHash) {
+    return sessionHash != null && repo.takePermChanged(sessionHash);
+  }
+
   @Transactional
   public void logout(String token) {
     if (token == null || token.isBlank()) return;

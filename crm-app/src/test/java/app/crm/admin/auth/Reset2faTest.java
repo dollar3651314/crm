@@ -145,7 +145,12 @@ class Reset2faTest extends AdminTestSupport {
     String wrong = right.equals("000000") ? "111111" : "000000";
     postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", wrong)).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value("邮箱验证码不对，请重新输入"));
-    postJson("/api/admin/auth/rebind/confirm", OFFICE_IP, Map.of("ticket", ticket, "code", "123456")).andExpect(jsonPath("$.code").value("EMAIL_CODE_REQUIRED"));
+    postJson("/api/admin/auth/rebind/confirm", OFFICE_IP, Map.of("ticket", ticket, "code", "123456")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("EMAIL_CODE_REQUIRED"));
+    // 被拒：没绑上、没发"已重新绑定"的信、没建会话
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NOT NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).as("还在待重新绑定").isTrue();
+    assertThat(mailsTo(f9.email())).noneSatisfy(m -> assertThat(decoded(m)).contains("你的 2FA 已重新绑定"));
+    assertThat(liveSessions(f9.id())).isZero();
     JsonNode ns = body(postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", right)).andExpect(status().isOk()));
     byte[] secret = base32(ns.get("manualKey").asString());
     postJson("/api/admin/auth/rebind/confirm", OFFICE_IP, Map.of("ticket", ticket, "code", code(secret))).andExpect(status().isOk());
@@ -163,8 +168,10 @@ class Reset2faTest extends AdminTestSupport {
     clock.set(java.time.Instant.parse("2026-12-09T09:00:00Z"));
     String ticket = passwordStep(f9, OFFICE_IP).get("ticket").asString();
     postJson("/api/admin/auth/rebind/send-code", OFFICE_IP, Map.of("ticket", ticket)).andExpect(status().isOk());
+    int sent = mailsTo(f9.email()).size();
     postJson("/api/admin/auth/rebind/send-code", OFFICE_IP, Map.of("ticket", ticket)).andExpect(status().isTooManyRequests())
         .andExpect(jsonPath("$.message").value("60 秒内只能发一次，请稍后再试"));
+    assertThat(mailsTo(f9.email())).as("被限次不发信").hasSize(sent);
     for (int i = 1; i < 10; i++) {
       redis.delete("vc:staff60:" + f9.id());
       clock.advance(Duration.ofMinutes(5));
@@ -174,7 +181,9 @@ class Reset2faTest extends AdminTestSupport {
     redis.delete("vc:staff60:" + f9.id());
     clock.set(java.time.Instant.parse("2026-12-09T09:59:59Z"));
     ticket = passwordStep(f9, OFFICE_IP).get("ticket").asString();
+    int sent10 = mailsTo(f9.email()).size();
     postJson("/api/admin/auth/rebind/send-code", OFFICE_IP, Map.of("ticket", ticket)).andExpect(status().isTooManyRequests());
+    assertThat(mailsTo(f9.email())).as("一小时满 10 封后不发信").hasSize(sent10);
     redis.delete("vc:staff60:" + f9.id());
     clock.set(java.time.Instant.parse("2026-12-09T10:00:00Z"));
     ticket = passwordStep(f9, OFFICE_IP).get("ticket").asString();
@@ -182,7 +191,9 @@ class Reset2faTest extends AdminTestSupport {
     // 5 分钟后过期
     clock.advance(Duration.ofMinutes(5));
     String code = codeIn(mailsTo(f9.email()).getLast());
-    postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", code)).andExpect(jsonPath("$.code").value("EMAIL_CODE_EXPIRED"));
+    postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", code)).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("EMAIL_CODE_EXPIRED"));
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NOT NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).as("还在待重新绑定").isTrue();
     // 错 5 次作废
     redis.delete("vc:staff60:" + f9.id());
     ticket = passwordStep(f9, OFFICE_IP).get("ticket").asString();
@@ -190,7 +201,10 @@ class Reset2faTest extends AdminTestSupport {
     String right = codeIn(mailsTo(f9.email()).getLast());
     String wrong = right.equals("000000") ? "111111" : "000000";
     for (int i = 0; i < 5; i++) postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", wrong)).andExpect(status().isBadRequest());
-    postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", right)).andExpect(jsonPath("$.code").value("EMAIL_CODE_EXPIRED"));
+    postJson("/api/admin/auth/rebind/verify-code", OFFICE_IP, Map.of("ticket", ticket, "code", right)).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("EMAIL_CODE_EXPIRED"));
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NOT NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).as("还在待重新绑定").isTrue();
+    assertThat(liveSessions(f9.id())).isZero();
   }
 
   @Test
@@ -281,7 +295,9 @@ class Reset2faTest extends AdminTestSupport {
     assertThat(mailsTo("alert1@example.test")).anySatisfy(m -> assertThat(decoded(m)).contains("未锁定，仅记录").contains("#" + sa2.id()));
     assertThat(Reset2faService.serverActorName(Map.of("path", "console-root"), "Amos")).isEqualTo("服务器命令·控制台 root（未锁定，仅记录）·Amos");
     assertThat(Reset2faService.serverActorName(Map.of("path", "ssh-key", "loginuidLocked", "no"), "Amos")).isEqualTo("服务器命令·Amos");
+    long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/event").header("X-Crm-Ops", opsToken())
         .contentType("application/json").content("{\"command\":\"operators add-temp root\"}")).andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).as("撤掉的入口不记任何审计").isEqualTo(audits);
   }
 }

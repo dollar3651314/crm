@@ -245,9 +245,9 @@ class StaffAuthRepo {
         Long.class, keepId);
   }
 
-  /** 已邀请的员工作废：改成已停用（不能再激活，重发邀请也不行） */
-  boolean disableInvited(long id) {
-    return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'INVITED'", id) == 1;
+  /** 已邀请的员工作废：改成"邀请已作废"（VOIDED，不算已禁用：不能再激活、不能重发邀请、不能恢复；Amos 12-10 按默认） */
+  boolean voidInvited(long id) {
+    return jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ? AND status = 'INVITED'", id) == 1;
   }
 
   /** 激活过没有：用掉过邀请链接（设好密码、绑好 2FA 才会用掉，InviteService.confirm）。只看 status 分不出"被禁用的在职员工"和"作废的邀请" */
@@ -287,5 +287,108 @@ class StaffAuthRepo {
   boolean activate(long id, byte[] secretEnc, long step) {
     return jdbc.update("UPDATE staff SET status = 'ACTIVE', totp_secret_enc = ?, totp_pending_enc = NULL, totp_last_step = ?, failed_count = 0,"
         + " locked_until = NULL WHERE id = ? AND status = 'INVITED'", secretEnc, step, id) == 1;
+  }
+
+  // ---------------------------------------------------------------- 禁用、改角色、角色管理（第 1 批 D1）
+
+  /** 禁用：在职 → 已禁用（条件更新） */
+  boolean disable(long id) {
+    return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'ACTIVE'", id) == 1;
+  }
+
+  /** 锁住全部在职超管（禁用、改角色时判"最后一个超管"，两个超管同时互相禁用时串行），返回员工号 */
+  List<Long> lockActiveSuperAdmins() {
+    return jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE' ORDER BY s.id FOR UPDATE",
+        Long.class);
+  }
+
+  /** 改员工的角色：权限版本 +1（"权限已变更"提示，技术方案 8.2） */
+  void setRole(long staffId, long roleId) {
+    jdbc.update("UPDATE staff SET role_id = ?, perm_version = perm_version + 1 WHERE id = ?", roleId, staffId);
+  }
+
+  /** 角色的权限点改了：用这个角色的员工权限版本 +1 */
+  void bumpPermVersionOfRole(long roleId) {
+    jdbc.update("UPDATE staff SET perm_version = perm_version + 1 WHERE role_id = ?", roleId);
+  }
+
+  /**
+   * 会话记的权限版本和员工当前的不一样 → 同步过来并返回 true（这一次请求带"权限已变更"，下一次就不带了，只提示一次；技术方案 8.2）。
+   * 条件更新：同一个会话并发的两个请求只有一个拿到 true。
+   */
+  boolean takePermChanged(String sessionHash) {
+    return jdbc.update("UPDATE admin_session a JOIN staff s ON s.id = a.staff_id SET a.perm_version = s.perm_version"
+        + " WHERE a.token_hash = ? AND a.perm_version <> s.perm_version", sessionHash) == 1;
+  }
+
+  /** "邀请已作废"是谁、什么时候、因为什么作废的（审计里那一条；首位超管激活时自动作废） */
+  record VoidInfo(LocalDateTime at, String by, String reason) {}
+
+  VoidInfo voidInfo(long staffId) {
+    List<VoidInfo> l = jdbc.query("SELECT at_utc, actor_name, reason FROM audit_log WHERE object_type = 'staff' AND object_id = ? AND action = ?"
+        + " ORDER BY id DESC LIMIT 1", (rs, i) -> new VoidInfo(rs.getObject(1, LocalDateTime.class), rs.getString(2), rs.getString(3)),
+        String.valueOf(staffId), InviteService.VOID_ACTION);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  record RoleFull(long id, String code, String name, String dataScope, boolean builtin, String status, int version, int users) {}
+
+  private static final String ROLE_FULL = "SELECT r.id, r.code, r.name, r.data_scope, r.builtin, r.status, r.version,"
+      + " (SELECT COUNT(*) FROM staff s WHERE s.role_id = r.id AND s.status IN ('INVITED', 'ACTIVE')) AS users FROM role r";
+
+  private static RoleFull roleFull(ResultSet rs, int i) throws SQLException {
+    return new RoleFull(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getBoolean(5), rs.getString(6), rs.getInt(7), rs.getInt(8));
+  }
+
+  /** 角色列表（用的员工数 = 已邀请 + 在职；已禁用、邀请已作废的不算"在用"） */
+  List<RoleFull> roleList() {
+    return jdbc.query(ROLE_FULL + " ORDER BY r.builtin DESC, r.id", StaffAuthRepo::roleFull);
+  }
+
+  RoleFull roleFull(long id) {
+    List<RoleFull> l = jdbc.query(ROLE_FULL + " WHERE r.id = ?", StaffAuthRepo::roleFull, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 加锁读角色（停用、改权限点、给员工分这个角色时串行：停用时不会有人正好被分到它） */
+  RoleFull roleForUpdate(long id) {
+    List<RoleFull> l = jdbc.query(ROLE_FULL + " WHERE r.id = ? FOR UPDATE", StaffAuthRepo::roleFull, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  List<String> rolePerms(long roleId) {
+    return jdbc.queryForList("SELECT perm_code FROM role_permission WHERE role_id = ? ORDER BY perm_code", String.class, roleId);
+  }
+
+  boolean roleNameTaken(String name, long exceptId) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM role WHERE name = ? AND id <> ?", Integer.class, name, exceptId);
+    return n != null && n > 0;
+  }
+
+  long insertRole(String name, String dataScope, LocalDateTime now) {
+    org.springframework.jdbc.support.GeneratedKeyHolder kh = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    jdbc.update(c -> {
+      var ps = c.prepareStatement("INSERT INTO role (name, data_scope, builtin, status, created_at) VALUES (?, ?, 0, 'ACTIVE', ?)",
+          java.sql.Statement.RETURN_GENERATED_KEYS);
+      ps.setString(1, name);
+      ps.setString(2, dataScope);
+      ps.setObject(3, now);
+      return ps;
+    }, kh);
+    return kh.getKey().longValue();
+  }
+
+  /** 改角色的名字、数据范围：版本对得上才改（两个超管同时改，后保存的拿到 false，AC-14-60） */
+  boolean updateRole(long id, int version, String name, String dataScope) {
+    return jdbc.update("UPDATE role SET name = ?, data_scope = ?, version = version + 1 WHERE id = ? AND version = ?", name, dataScope, id, version) == 1;
+  }
+
+  void setRolePerms(long roleId, java.util.Collection<String> perms) {
+    jdbc.update("DELETE FROM role_permission WHERE role_id = ?", roleId);
+    for (String p : perms) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?, ?)", roleId, p);
+  }
+
+  boolean setRoleStatus(long id, int version, String status) {
+    return jdbc.update("UPDATE role SET status = ?, version = version + 1 WHERE id = ? AND version = ?", status, id, version) == 1;
   }
 }

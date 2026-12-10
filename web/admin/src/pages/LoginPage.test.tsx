@@ -5,7 +5,8 @@ import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
 import { safeBack } from '../auth/me';
-import { ME, apiError, bodyOf, json, stubApi, type Handler } from '../testsupport/api';
+import { FULL as ME, apiError, bodyOf, json, stubApi, type Handler } from '../testsupport/api';
+// 登录后要回到客户、审批中心等页：用每一页都能看的员工（第 1 批 D1 起菜单、占位页按权限点显示）
 import shellCss from '../styles/shell.css?raw';
 
 // jsdom 没有 canvas：二维码换成固定图片，只核对"拿到的 otpauth 地址交给了它"

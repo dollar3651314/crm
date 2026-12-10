@@ -1,0 +1,184 @@
+import { expect, test, type Page } from '../support/fixtures';
+
+// 员工与角色（第 1 批 D1）在手机 390 和宽屏 1440、中文和英文下的实际排版：在真浏览器里量，不只看 CSS 属性。
+// 页面、样式、Nginx 都是真的；只把"我是谁"、员工、角色、权限点几个接口换成固定数据（要凑出长角色名、没空格的长英文名、邀请已作废等状态，真库里没有）。
+// 核对：整页不横滑；统计卡都在屏幕内（手机两列、宽屏一行四张）；角色表格不横滑、每行的角色名在屏幕内（含没空格、没连字符的长英文角色名：浏览器不会自然断行，只有窄屏的 .role-table 换行规则能让它不撑宽表格）；
+// 编辑角色页的权限点模块都在屏幕内（手机一列、宽屏多列）。
+// 对着没修的构建跑过、都会失败（PR 里写了结果）：去掉 shell.css 窄屏的 .role-table 换行规则 → 角色列表整页 440～518px；去掉 .ph-row h1 换行规则 → 编辑角色页的页头把整页撑到 486px。
+// 宽屏员工表格按内容撑宽（scroll.x = max-content）→ 1280 / 1440 宽表格内容 1236 > 988 / 1148，要横滑才看得到按钮；去掉 .sticky-actions → "保存"在 390×844 下沿 2295、1366×768 下沿 1045，都在窗口外。
+
+const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08', 'XT-09'] };
+const LONG_ROLE = 'CustomerServiceSupervisorAPACNightShift';
+const staff = (id: number, status: string, extra: object = {}) => ({
+  id, name: `Staff ${id}`, email: `staff${id}@example.test`, roleId: 4, roleName: id % 2 ? LONG_ROLE : '财务', roleCode: 'fn', status, has2fa: status === 'ACTIVE',
+  resetPending: false, resetExpired: false, lastLoginAt: '2026-12-09 10:00', createdAt: '2026-12-01 09:00', self: false, canReset2fa: status === 'ACTIVE',
+  canResendInvite: status === 'INVITED', canDisable: status === 'ACTIVE', canRestore: status === 'DISABLED', canChangeRole: status === 'ACTIVE' || status === 'INVITED',
+  lastSuperAdmin: false, ...extra,
+});
+const STAFF = [staff(1, 'ACTIVE'), staff(2, 'ACTIVE'), staff(3, 'INVITED'), staff(4, 'DISABLED'), staff(5, 'VOIDED'), staff(6, 'VOIDED')];
+const role = (id: number, name: string, extra: object = {}) => ({ id, code: '', name, dataScope: 'ALL', builtin: false, superAdmin: false, status: 'ACTIVE', version: 1, users: 3, permCount: 12, ...extra });
+const ROLES = [
+  role(1, '超级管理员', { code: 'sa', builtin: true, superAdmin: true, permCount: 72 }),
+  role(4, '财务', { code: 'fn', builtin: true, permCount: 20 }),
+  role(20, LONG_ROLE, { dataScope: 'TEAM' }),
+  role(21, '客户服务主管（亚太区夜班）', { status: 'DISABLED', users: 0, dataScope: 'OWN' }),
+];
+// 9 个模块，每个几条（有 ★、有长名字），和真的权限点总表一样分组
+const GROUPS = ['customer', 'approval', 'funds', 'rebate', 'ib', 'mt5', 'sales', 'risk', 'system'].map((g, i) => ({
+  group: g,
+  perms: [0, 1, 2, 3].map((k) => ({ code: `P${i}-0${k}`, name: k === 1 ? '重新计算"跳过·数据不完整"的成交（P20）以及一段很长的说明文字' : `权限点 ${i}-${k}`, highRisk: k === 2, assignable: true })),
+}));
+
+async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
+  await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+  await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+  await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
+  await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
+  await page.route('**/api/admin/roles/permissions', (r) => r.fulfill({ json: GROUPS }));
+  await page.route('**/api/admin/roles/20', (r) => r.fulfill({ json: { ...ROLES[2], perms: ['P0-00', 'P2-01'] } }));
+  await page.goto(`/admin${path}`);
+}
+
+async function noPageScroll(page: Page, label: string) {
+  const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+  expect(sw, `${label}：整页内容宽 ${sw} 超过窗口 ${iw}`).toBeLessThanOrEqual(iw);
+}
+
+async function inside(page: Page, sel: string, width: number, label: string) {
+  const els = page.locator(sel);
+  const n = await els.count();
+  expect(n, `${label}：没找到 ${sel}`).toBeGreaterThan(0);
+  for (let i = 0; i < n; i++) {
+    const b = (await els.nth(i).boundingBox())!;
+    expect(b.x, `${label}：${sel} 第 ${i + 1} 个左边出界`).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width, `${label}：${sel} 第 ${i + 1} 个右边出界（${Math.round(b.x + b.width)} > ${width}）`).toBeLessThanOrEqual(width + 0.5);
+  }
+  return n;
+}
+
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1440]) {
+    test(`员工与角色排版 ${width} 宽（${lang}）：员工列表统计卡、角色列表、编辑角色页都在屏幕内、不横滑（第 1 批 D1）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+
+      // ① 员工列表：统计卡 4 张都在屏幕内；手机两列（第 1、2 张同一行，第 3 张换行），宽屏一行 4 张；"已禁用"是 1（邀请已作废的 2 个不算）
+      await open(page, lang, '/staff');
+      await expect(page.locator('.ant-table-wrapper tbody tr.ant-table-row')).toHaveCount(STAFF.length);
+      await expect(page.getByTestId('kpi-disabled').locator('.v')).toHaveText('1');
+      await expect(page.getByTestId('kpi-all')).toContainText(lang === 'en' ? 'Includes 2 voided invites (not counted as disabled)' : '其中 2 个邀请已作废（不算已禁用）');
+      await inside(page, '.lstats .kpi', width, label('员工统计卡'));
+      const tops = await page.locator('.lstats .kpi').evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().top)));
+      if (width === 390) {
+        expect(tops[0], label('手机统计卡第 1、2 张同一行')).toBe(tops[1]);
+        expect(tops[2], label('手机统计卡第 3 张换行')).toBeGreaterThan(tops[0]);
+      } else {
+        expect(new Set(tops).size, label('宽屏统计卡一行')).toBe(1);
+      }
+      await inside(page, '.tabs a', width, label('标签页'));
+      await noPageScroll(page, label('员工列表'));
+      const staffBox = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
+      if (width === 390) {
+        const [sw, cw] = await staffBox.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+        expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+        await expect(page.locator('.staff-table thead th')).toHaveCount(4);
+      } else {
+        // 宽屏：每行有按钮那一列
+        await expect(page.locator('.staff-table thead th')).toHaveCount(7);
+      }
+
+      // ② 角色列表：表格不横滑（手机）、每行角色名在屏幕内（含没空格的长英文角色名）
+      await page.goto('/admin/staff/roles');
+      await expect(page.locator('.role-table tbody tr.ant-table-row')).toHaveCount(ROLES.length);
+      await inside(page, '.lstats .kpi', width, label('角色统计卡'));
+      await noPageScroll(page, label('角色列表'));
+      const roleBox = page.locator('.role-table .ant-table-content, .role-table .ant-table-body').first();
+      const [rsw, rcw] = await roleBox.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      if (width === 390) {
+        expect(rsw, label(`角色表格内容宽 ${rsw} 超过可见宽 ${rcw}`)).toBeLessThanOrEqual(rcw);
+        await expect(page.locator('.role-table thead th')).toHaveCount(3);
+      } else {
+        await expect(page.locator('.role-table thead th')).toHaveCount(6);
+      }
+      await inside(page, '.role-table tbody tr.ant-table-row td:first-child', width, label('角色名一列'));
+      await inside(page, '.role-table thead th', width, label('角色表头'));
+
+      // ③ 编辑角色：权限点模块都在屏幕内；手机一列、宽屏至少两列；整页不横滑
+      await page.goto('/admin/staff/roles/20');
+      await expect(page.locator('fieldset.pmod')).toHaveCount(GROUPS.length);
+      await inside(page, '.ph-row h1', width, label('编辑角色页头（长角色名）'));
+      await inside(page, 'fieldset.pmod', width, label('权限点模块'));
+      await inside(page, 'fieldset.pmod .pp', width, label('权限点'));
+      const lefts = await page.locator('fieldset.pmod').evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().left)));
+      if (width === 390) expect(new Set(lefts).size, label('手机权限点模块一列')).toBe(1);
+      else expect(new Set(lefts).size, label('宽屏权限点模块多列')).toBeGreaterThan(1);
+      await noPageScroll(page, label('编辑角色'));
+      await ctx.close();
+    });
+  }
+}
+
+// 做法 02 C79：主操作按钮在首屏内——编辑角色页 9 个模块很长，"保存"贴在窗口底部，打开就看得到（手机 390×844、375×667，笔记本 1366×768、1280×720）；
+// C45：宽屏员工列表不横向滚动就能看到每行的按钮。
+for (const [w, h] of [[390, 844], [375, 667], [1366, 768], [1280, 720]] as const) {
+  test(`编辑角色页 ${w}×${h}：不滚动就能看到"保存"按钮（做法 02 C79）`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const page = await ctx.newPage();
+    await open(page, 'zh-CN', '/staff/roles/20');
+    await expect(page.locator('fieldset.pmod')).toHaveCount(GROUPS.length);
+    // 页面确实比窗口长（不然这条没意义）
+    expect(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight)).toBe(true);
+    const save = page.getByRole('button', { name: /保\s*存/ });
+    const b = (await save.boundingBox())!;
+    expect(b.y, `${w}×${h}：保存按钮上沿 ${b.y} 在窗口外`).toBeGreaterThanOrEqual(0);
+    expect(b.y + b.height, `${w}×${h}：保存按钮下沿 ${Math.round(b.y + b.height)} 超过窗口高 ${h}`).toBeLessThanOrEqual(h);
+    expect(b.x + b.width, `${w}×${h}：保存按钮右边出界`).toBeLessThanOrEqual(w);
+    await ctx.close();
+  });
+}
+
+for (const w of [1280, 1440]) {
+  test(`宽屏 ${w} 员工列表：表格不横向滚动，每行的按钮都在屏幕内（做法 02 C45）`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: w, height: 900 } });
+    const page = await ctx.newPage();
+    await open(page, 'en', '/staff');
+    await expect(page.locator('.staff-table tbody tr.ant-table-row')).toHaveCount(STAFF.length);
+    const box = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
+    const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    expect(sw, `${w}：员工表格内容宽 ${sw} 超过可见宽 ${cw}`).toBeLessThanOrEqual(cw);
+    await inside(page, '.staff-table tbody td:last-child button', w, `${w} 员工列表的按钮`);
+    await ctx.close();
+  });
+}
+
+// PR #12 产品审查 🟢3、🟡4：没有权限的页有"回首页"按钮——手机 390、宽屏 1440，中英文下按钮在首屏内、点了回首页。
+// 只有 KH-14（发起 IB 升级）的员工直接输 IB 申请的网址：IB 申请只认 SP-08，所以是"没有权限"，菜单里也没有"IB 申请"。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：去掉"回首页"按钮 → 找不到按钮。
+const KH14 = { staffId: 5, name: 'Sales', superAdmin: false, testAdmin: false, perms: ['KH-01', 'KH-14'] };
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1440]) {
+    test(`没有权限页 ${width} 宽（${lang}）："回首页"按钮在首屏内，点了回首页；只有 KH-14 看不到 IB 申请（PR #12 产品审查）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+      const page = await ctx.newPage();
+      await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+      await page.route('**/api/admin/me', (r) => r.fulfill({ json: KH14 }));
+      await page.goto('/admin/ibapps');
+      const zh = lang === 'zh-CN';
+      await expect(page.getByText(zh ? '没有权限' : "You don't have permission to view this page").first()).toBeVisible();
+      const back = page.getByRole('button', { name: zh ? /回\s*首\s*页/ : 'Back to home' });
+      await expect(back, `${lang} / ${width}：没找到"回首页"按钮`).toBeVisible();
+      const b = (await back.boundingBox())!;
+      expect(b.x, `${lang} / ${width}：回首页按钮左边出界`).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width, `${lang} / ${width}：回首页按钮右边出界`).toBeLessThanOrEqual(width);
+      expect(b.y + b.height, `${lang} / ${width}：回首页按钮下沿 ${Math.round(b.y + b.height)} 超过窗口高 844`).toBeLessThanOrEqual(844);
+      await noPageScroll(page, `${lang} / ${width} / 没有权限页`);
+      // 菜单里没有 IB 申请（手机菜单收在抽屉里：只看 DOM 里有没有这个链接）
+      await expect(page.locator('a[href="/admin/ibapps"]')).toHaveCount(0);
+      await back.click();
+      await expect(page).toHaveURL(/\/admin\/home$/);
+      await expect(page.getByRole('button', { name: zh ? /回\s*首\s*页/ : 'Back to home' })).toHaveCount(0);
+      await ctx.close();
+    });
+  }
+}

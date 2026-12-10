@@ -29,6 +29,7 @@ import org.springframework.web.servlet.HandlerMapping;
 class AdminInterceptor implements HandlerInterceptor {
   private static final Logger log = LoggerFactory.getLogger(AdminInterceptor.class);
   static final String COOKIE = "crm_admin";
+  static final String PERM_CHANGED_HEADER = "X-Perm-Changed";
 
   private final AdminAuthService auth;
   private final TestAdmin testAdmin;
@@ -79,11 +80,16 @@ class AdminInterceptor implements HandlerInterceptor {
     }
     AdminContext ctx = auth.authenticate(token(req), ip);
     req.setAttribute(AdminContext.ATTR, ctx);
+    // 权限已变更（技术方案 8.2，AC-14-01）：改了角色或角色的权限点后的第一次请求照常按新权限处理，响应头带 X-Perm-Changed: 1，
+    // 前端看到就提示"权限已变更"、重新拉菜单；这次请求因新权限被拒时错误码是 PERM_CHANGED。只提示一次
+    boolean permChanged = auth.takePermChanged(ctx.sessionHash());
+    if (permChanged) res.setHeader(PERM_CHANGED_HEADER, "1");
     if (!perm.isEmpty() && !ctx.has(perm)) {
       Object vars = req.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
       String objectId = vars instanceof java.util.Map<?, ?> m && m.get("id") != null ? String.valueOf(m.get("id")) : null;
       audit.writeAlone(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, null, objectId, "越权访问", null, null,
           java.util.Map.of("api", api(req), "perm", perm), ip, null, false));
+      if (permChanged) throw new BizException(403, "PERM_CHANGED", "权限已变更", java.util.Map.<String, Object>of("perm", perm));
       throw new BizException(403, "FORBIDDEN", "没有权限", java.util.Map.<String, Object>of("perm", perm));
     }
     return true;

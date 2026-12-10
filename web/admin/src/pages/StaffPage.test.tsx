@@ -140,7 +140,7 @@ test('AC-14-02 员工列表 → 新建员工：邮箱已存在时弹窗里提示
   const f = loggedIn(routes, SA);
   renderAt('/staff');
   expect(await screen.findByRole('link', { name: 'F9' }, { timeout: 5000 })).toBeInTheDocument();
-  expect(screen.getByText('在职')).toBeInTheDocument();
+  expect(within(screen.getByRole('table')).getByText('在职')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '新建员工' }));
   const dialog = await screen.findByRole('dialog');
   await userEvent.type(within(dialog).getByLabelText('邮箱'), 'F1@Example.com');

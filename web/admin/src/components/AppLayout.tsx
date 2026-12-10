@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Badge, Button, Tag } from 'antd';
+import { Alert, Badge, Button, Tag } from 'antd';
 import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { adminName } from '../config/names';
@@ -10,7 +10,7 @@ import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
 import { Prefs } from './Prefs';
 import { api } from '../api';
-import { useMe } from '../auth/me';
+import { useMe, usePermNotice } from '../auth/me';
 
 
 /**
@@ -26,6 +26,7 @@ export function AppLayout() {
   const unread = 0;
   const narrow = useNarrow();
   const me = useMe();
+  const notice = usePermNotice();
   const navigate = useNavigate();
   const logout = async () => {
     try {
@@ -85,6 +86,20 @@ export function AppLayout() {
           {!narrow && meBox}
         </header>
         <main className="main" id="main" tabIndex={-1}>
+          {notice.changed && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="perm-changed"
+              style={{ marginBottom: 12 }}
+              message={t('shell.permChanged')}
+              action={
+                <Button size="small" onClick={notice.dismiss}>
+                  {t('shell.gotIt')}
+                </Button>
+              }
+            />
+          )}
           <Outlet />
         </main>
       </div>
