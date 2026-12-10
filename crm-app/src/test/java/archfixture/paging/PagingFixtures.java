@@ -34,6 +34,12 @@ public final class PagingFixtures {
       return null;
     }
 
+    /** 反例 7：有 page、size，只少了快照号 asOf（翻页时新来的会插进来、挤掉一条；PagingEndpointsTest 变异"只查 page、size"抓到这条缺口后补） */
+    @GetMapping("/api/admin/f7")
+    public Page<String> noAsOf(@RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size) {
+      return null;
+    }
+
     /** 反例 4：带路径变量的"某个对象的历史"返回数组 */
     @GetMapping("/api/admin/f4/{id}/history")
     public String[] history(@PathVariable long id) {

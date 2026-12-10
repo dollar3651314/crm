@@ -112,14 +112,15 @@ class PagingEndpointsTest {
   }
 
   @Test
-  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 少了 size / asOf、带路径变量返回数组、Stream、路径写在类上，都报；正例不报")
+  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 少了 size / asOf、只少 asOf、带路径变量返回数组、Stream、路径写在类上，都报；正例不报")
   void 反例() {
     var classes = new ClassFileImporter().importPackages("archfixture.paging");
     List<String> bad = problems(classes, Map.of(), Set.of(), new HashSet<>());
     assertThat(bad).anyMatch(s -> s.startsWith("/api/admin/f1（")).anyMatch(s -> s.startsWith("/api/admin/f2（")).anyMatch(s -> s.startsWith("/api/admin/f3（"))
-        .anyMatch(s -> s.startsWith("/api/admin/f4/{id}/history（")).anyMatch(s -> s.startsWith("/api/admin/f5（")).anyMatch(s -> s.startsWith("/api/admin/f6（"));
+        .anyMatch(s -> s.startsWith("/api/admin/f4/{id}/history（")).anyMatch(s -> s.startsWith("/api/admin/f5（")).anyMatch(s -> s.startsWith("/api/admin/f6（"))
+        .anyMatch(s -> s.startsWith("/api/admin/f7（"));
     assertThat(bad).noneMatch(s -> s.contains("/api/admin/g1")).noneMatch(s -> s.contains("/api/ping2"));
-    assertThat(bad).hasSize(6);
+    assertThat(bad).hasSize(7);
   }
 
   @Test
