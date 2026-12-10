@@ -30,14 +30,13 @@ class NoticeWriteFailsTest extends ApprovalTestSupport {
     Who k = who("cs", "审核人W1");
     long id = newApproval(i);
     post("/api/admin/approvals/" + id + "/claim", k).andExpect(status().isOk());
-    String audits = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ?";
-    long audit0 = count(audits, String.valueOf(id));
+    long audit0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ?", String.valueOf(id));
     doThrow(new DataAccessResourceFailureException("站内信写失败（测试注入）")).when(notices)
         .insert(anyLong(), any(), any(), any(), any(), any(), any(), any());
     post("/api/admin/approvals/" + id + "/approve", k).andExpect(status().is5xxServerError());
     assertThat(statusOf(id)).isEqualTo("CLAIMED");
     assertThat(count("SELECT COUNT(*) FROM approval_step WHERE approval_id = ?", id)).isZero();
-    assertThat(count(audits, String.valueOf(id))).isEqualTo(audit0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ?", String.valueOf(id))).isEqualTo(audit0);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'", String.valueOf(id))).isZero();
     assertThat(count("SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ?", i.id())).isZero();
   }

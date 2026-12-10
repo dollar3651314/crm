@@ -151,16 +151,17 @@ class PagingEndpointsTest {
   }
 
   @Test
-  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 只有页码、只少 after、还收页码、带路径变量返回数组、Stream、路径写在类上、@RequestMapping(GET)、不写方法的 @RequestMapping、@Controller + @ResponseBody，都报；正例、POST 不报")
+  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 只有页码、只少 after、还收页码、带路径变量返回数组、Stream、路径写在类上、@RequestMapping(GET)、不写方法的 @RequestMapping、@Controller + @ResponseBody、@ModelAttribute 对象里带页码，都报；正例（含不写注解的查询对象）、POST 不报")
   void 反例() {
     var classes = new ClassFileImporter().importPackages("archfixture.paging");
     List<String> bad = problems(classes, Map.of(), Set.of(), new HashSet<>());
-    for (String f : List.of("f1", "f2", "f3", "f4/{id}/history", "f5", "f6", "f7", "f8", "f9", "f10", "f11")) {
+    for (String f : List.of("f1", "f2", "f3", "f4/{id}/history", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12")) {
       assertThat(bad).as(f).anyMatch(s -> s.startsWith("/api/admin/" + f + "（"));
     }
     assertThat(bad).anyMatch(s -> s.startsWith("/api/admin/f8（") && s.contains("还收 page"));
-    assertThat(bad).noneMatch(s -> s.contains("/api/admin/g1")).noneMatch(s -> s.contains("/api/ping2")).noneMatch(s -> s.contains("/api/admin/g2"));
-    assertThat(bad).as("f3 两条：缺 size、after，又收 page").hasSize(12);
+    assertThat(bad).as("对象参数的字段也算").anyMatch(s -> s.startsWith("/api/admin/f12（") && s.contains("还收 page"));
+    assertThat(bad).noneMatch(s -> s.contains("/api/admin/g1")).noneMatch(s -> s.contains("/api/ping2")).noneMatch(s -> s.contains("/api/admin/g2")).noneMatch(s -> s.contains("/api/admin/g3"));
+    assertThat(bad).as("f3 两条：缺 size、after，又收 page").hasSize(13);
   }
 
   @Test

@@ -68,6 +68,12 @@ public final class PagingFixtures {
       return List.of();
     }
 
+    /** 反例 12：页码藏在 @ModelAttribute 对象的字段里（对象参数的字段都算查询参数） */
+    @GetMapping("/api/admin/f12")
+    public Page<String> viaObject(@org.springframework.web.bind.annotation.ModelAttribute PageQ q) {
+      return null;
+    }
+
     /** 反例 11：@RequestMapping 不写方法（GET 也接） */
     @RequestMapping("/api/admin/f11")
     public List<String> anyMethod() {
@@ -95,8 +101,19 @@ public final class PagingFixtures {
     }
   }
 
+  /** 带页码的查询对象（反例 12） */
+  public record PageQ(Integer size, String after, Integer page) {}
+
+  /** 只带 size、after 的查询对象（正例 g3：不写注解的对象参数，字段展开后合规） */
+  public record CursorQ(Integer size, String after) {}
+
   @RestController
   public static class Good {
+    @GetMapping("/api/admin/g3")
+    public Page<String> viaObject(CursorQ q) {
+      return null;
+    }
+
     @GetMapping("/api/admin/g1")
     public Page<String> list(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
       return null;

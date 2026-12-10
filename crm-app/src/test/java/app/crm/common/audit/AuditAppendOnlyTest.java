@@ -133,8 +133,27 @@ class AuditAppendOnlyTest {
       while (rs.next()) byTable.computeIfAbsent(rs.getString(1), k -> new java.util.TreeSet<>()).add(rs.getString(2));
     }
     assertThat(byTable).as("看到了触发器（账号没看错）").isNotEmpty();
-    for (String t : RuntimeGrants.APPEND_ONLY) assertThat(byTable.get(t)).as(t + " 要有拦改、拦删两个触发器").containsExactlyInAnyOrder("UPDATE", "DELETE");
-    assertThat(byTable.keySet()).as("有拦改删触发器的表都要在只增名单（db/append-only.json）里").isEqualTo(new java.util.TreeSet<>(RuntimeGrants.APPEND_ONLY));
+    assertThat(triggerProblems(byTable, RuntimeGrants.APPEND_ONLY)).isEmpty();
+  }
+
+  /** 名单和触发器对账：名单里的表缺拦改或拦删、有拦改删触发器的表不在名单里，都报 */
+  static java.util.List<String> triggerProblems(Map<String, java.util.Set<String>> byTable, java.util.Collection<String> appendOnly) {
+    java.util.List<String> bad = new java.util.ArrayList<>();
+    for (String t : appendOnly) {
+      java.util.Set<String> has = byTable.getOrDefault(t, java.util.Set.of());
+      for (String op : java.util.List.of("UPDATE", "DELETE")) if (!has.contains(op)) bad.add(t + " 在只增名单里，但没有拦 " + op + " 的触发器");
+    }
+    for (String t : byTable.keySet()) if (!appendOnly.contains(t)) bad.add(t + " 有拦改删触发器，但不在只增名单（db/append-only.json）里");
+    return bad;
+  }
+
+  @Test
+  @DisplayName("对账的反例（变异确认）：名单里的表少了拦删、有触发器的表不在名单里，各报一条；对得上的不报")
+  void 触发器对账反例() {
+    Map<String, java.util.Set<String>> db = Map.of("a", java.util.Set.of("UPDATE", "DELETE"), "b", java.util.Set.of("UPDATE"), "c", java.util.Set.of("UPDATE", "DELETE"));
+    assertThat(triggerProblems(db, java.util.List.of("a", "b"))).containsExactlyInAnyOrder("b 在只增名单里，但没有拦 DELETE 的触发器",
+        "c 有拦改删触发器，但不在只增名单（db/append-only.json）里");
+    assertThat(triggerProblems(Map.of("a", java.util.Set.of("UPDATE", "DELETE")), java.util.List.of("a"))).isEmpty();
   }
 
   @Test

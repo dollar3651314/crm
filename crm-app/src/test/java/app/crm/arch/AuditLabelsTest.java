@@ -463,6 +463,10 @@ class AuditLabelsTest {
     // 静态 import 的常量照样算
     assertThat(run(Map.of("app/crm/x/A.java", IMP + "import static app.crm.b.B.WD; class A { void x() { " + entry("WD") + " } }", "app/crm/b/B.java",
         "package app.crm.b; public class B { public static final String WD = \"没登记的静态\"; }"))).singleElement().asString().contains("「没登记的静态」");
+    // 两个静态通配 import 里都有 WD（一个登记了、一个没登记）：不唯一，不挑一个
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "import static app.crm.b.B.*; import static app.crm.c.C.*; class A { void x() { " + entry("WD") + " } }",
+        "app/crm/b/B.java", "package app.crm.b; public class B { public static final String WD = \"撤回\"; }",
+        "app/crm/c/C.java", "package app.crm.c; public class C { public static final String WD = \"没登记\"; }"))).singleElement().asString().contains("不唯一");
   }
 
   @Test
