@@ -380,6 +380,13 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     post("/api/admin/approvals/claim-batch", k1, Map.of("ids", List.of())).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("IDS_REQUIRED"));
     assertThat(claimedBy(ids[2])).isEqualTo(k2.id());
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'")).as("空的批量领取被拒，不记审计").isEqualTo(all);
+    // {"ids":[null]}：以前排序抛空指针回 500（PR #17 运维安全审查 🟢6）
+    java.util.List<Long> withNull = new java.util.ArrayList<>();
+    withNull.add(null);
+    withNull.add(ids[3]);
+    post("/api/admin/approvals/claim-batch", k1, Map.of("ids", withNull)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("IDS_INVALID"));
+    assertThat(claimedBy(ids[2])).isEqualTo(k2.id());
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'")).as("带空单号的批量领取被拒，不记审计").isEqualTo(all);
   }
 
   @Test
@@ -527,7 +534,7 @@ class ApprovalCenterTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("审批步骤只增（和审计一样）：运行账号（crm-app 连库的账号）改、删审批步骤都被拒绝，步骤原样")
+  @DisplayName("审批步骤只增（和审计一样）：运行账号（crm-app 连库的账号）改、删审批步骤都被拒绝；有权限的迁移账号改、删也被触发器拦（PR #17 运维安全审查 🟡5）；步骤原样")
   void 审批步骤只增() throws Exception {
     Who i = who("cs", "发起人I");
     Who k1 = who("cs", "客服K1");
@@ -539,7 +546,25 @@ class ApprovalCenterTest extends ApprovalTestSupport {
       assertThatThrownBy(() -> jdbc.execute(sql)).as(sql).hasStackTraceContaining("denied");
     }
     assertThat(jdbc.queryForObject("SELECT result FROM approval_step WHERE approval_id = ?", String.class, id)).isEqualTo("REJECTED");
+    // 第二道：迁移账号（有 UPDATE、DELETE 权限）逐行改、删，被两个触发器拦（回滚到旧镜像、旧镜像给运行账号补上 UPDATE / DELETE 时也一样）
+    try (java.sql.Connection c = java.sql.DriverManager.getConnection(dbUrl, migrateUser, migratePassword); java.sql.Statement st = c.createStatement()) {
+      try (var rs = st.executeQuery("SELECT COUNT(*) FROM information_schema.triggers WHERE event_object_table = 'approval_step' AND trigger_schema = DATABASE()")) {
+        rs.next();
+        assertThat(rs.getInt(1)).isEqualTo(2);
+      }
+      assertThatThrownBy(() -> st.executeUpdate("UPDATE approval_step SET result = 'APPROVED' WHERE approval_id = " + id)).hasMessageContaining("append-only");
+      assertThatThrownBy(() -> st.executeUpdate("DELETE FROM approval_step WHERE approval_id = " + id)).hasMessageContaining("append-only");
+    }
+    assertThat(jdbc.queryForObject("SELECT result FROM approval_step WHERE approval_id = ?", String.class, id)).isEqualTo("REJECTED");
+    assertThat(steps(id)).isEqualTo(1);
   }
+
+  @org.springframework.beans.factory.annotation.Value("${spring.datasource.url}")
+  String dbUrl;
+  @org.springframework.beans.factory.annotation.Value("${spring.flyway.user}")
+  String migrateUser;
+  @org.springframework.beans.factory.annotation.Value("${spring.flyway.password:}")
+  String migratePassword;
 
   @Test
   @DisplayName("测试单截止选项（产品审查 PR #17 🟡3）：24 小时后（默认，不传也是）→ 平常；3 小时后 → 橙；1 小时前已超时 → 红。截止写进新建审计")

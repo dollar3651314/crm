@@ -8,8 +8,8 @@
 //   ALTER TABLE 表 ADD ...[, ADD ...]              （每个子句都要以 ADD 开头；不许 DROP / MODIFY / CHANGE / RENAME / ALTER 列）
 //   INSERT INTO 表 ...                               （不许 ON DUPLICATE KEY UPDATE：那是改旧行）
 //   对 audit_log（带不带库名都算）：只许 CREATE TABLE 和 INSERT（审计只增，第 1 批建表）。
-//   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给 audit_log 加"拦改删"的触发器——
-//     CREATE TRIGGER 名 BEFORE UPDATE|DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '…']
+//   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给只增的表（audit_log、approval_step，后者 PR #17 运维安全审查 🟡5）加"拦改删"的触发器——
+//     CREATE TRIGGER 名 BEFORE UPDATE|DELETE ON audit_log|approval_step FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '…']
 //     触发器体里只有一条 SIGNAL，不能写别的（不能借触发器改别的表）；别的表、AFTER、INSERT 触发器一律拦；DROP TRIGGER 不在白名单。
 //   外键不许 ON DELETE / ON UPDATE CASCADE、SET NULL、SET DEFAULT（会连带删改旧数据）。
 // 词法：先按 MySQL 的规则切出字符串（'' "" ``，反斜杠和双写转义）和注释（-- 加空白、#、/* */），字符串里的 # 和 /* 不算注释；
@@ -23,6 +23,8 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DIR = join(ROOT, 'crm-app', 'src', 'main', 'resources', 'db', 'migration');
+/** 能加"拦改删"触发器的只增表（和 crm-app 的 RuntimeGrants.APPEND_ONLY 一致） */
+export const APPEND_ONLY = new Set(['audit_log', 'approval_step']);
 const FORBIDDEN_IN_ADD = new Set(['DROP', 'MODIFY', 'CHANGE', 'RENAME', 'ALTER', 'TRUNCATE', 'REPLACE']);
 
 /**
@@ -116,15 +118,15 @@ function splitClauses(toks) {
   return out;
 }
 
-/** 只许"audit_log 拦改删"的触发器：BEFORE UPDATE / DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '字符串'] */
+/** 只许"只增表拦改删"的触发器：BEFORE UPDATE / DELETE ON audit_log|approval_step FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '字符串'] */
 function checkTrigger(toks) {
-  const why = '只许给 audit_log 加"拦改删"的触发器（BEFORE UPDATE / DELETE … FOR EACH ROW SIGNAL SQLSTATE \'45000\'）';
+  const why = '只许给只增的表（audit_log、approval_step）加"拦改删"的触发器（BEFORE UPDATE / DELETE … FOR EACH ROW SIGNAL SQLSTATE \'45000\'）';
   const { name, next } = readName(toks, 2);
   if (!name) return 'CREATE TRIGGER 没有名字';
   let p = next;
   if (!W(toks[p], 'BEFORE') || !W(toks[p + 1], 'UPDATE', 'DELETE') || !W(toks[p + 2], 'ON')) return why;
   const tbl = readName(toks, p + 3);
-  if (tbl.name !== 'audit_log') return why;
+  if (!APPEND_ONLY.has(tbl.name)) return why;
   p = tbl.next;
   if (!W(toks[p], 'FOR') || !W(toks[p + 1], 'EACH') || !W(toks[p + 2], 'ROW')) return why;
   if (!W(toks[p + 3], 'SIGNAL') || !W(toks[p + 4], 'SQLSTATE') || toks[p + 5]?.t !== 'str' || toks[p + 5].v !== '45000') return why;
@@ -185,7 +187,7 @@ function checkStatement(toks) {
     }
     return null;
   }
-  return `不在白名单里的语句（只许 CREATE TABLE、CREATE INDEX、ALTER TABLE … ADD、INSERT INTO，和 audit_log 拦改删的触发器）：${head}`;
+  return `不在白名单里的语句（只许 CREATE TABLE、CREATE INDEX、ALTER TABLE … ADD、INSERT INTO，和只增表拦改删的触发器）：${head}`;
 }
 
 export function checkSql(name, sql) {
@@ -253,5 +255,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     for (const p of problems) console.log('- ' + p);
     process.exit(1);
   }
-  console.log(`迁移脚本检查通过：${files.length} 个文件，只有建表、建索引、加列、插数据（和审计拦改删的触发器）${ref ? `；${ref} 上已有的迁移没改` : ''}`);
+  console.log(`迁移脚本检查通过：${files.length} 个文件，只有建表、建索引、加列、插数据（和只增表拦改删的触发器）${ref ? `；${ref} 上已有的迁移没改` : ''}`);
 }

@@ -135,7 +135,7 @@ class ProductionGuardTest {
     var bf = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
     bf.registerBeanDefinition("testApprovalHandler", new org.springframework.beans.factory.support.RootBeanDefinition(app.crm.approval.internal.TestApprovalHandler.class));
     bf.registerBeanDefinition("plain", new org.springframework.beans.factory.support.RootBeanDefinition(String.class));
-    assertThat(ProductionGuard.testOnlyBeans(bf)).containsExactly("生产里注册了只给测试环境的 Bean：TestApprovalHandler");
+    assertThat(ProductionGuard.testOnlyBeans(bf)).containsExactly("生产里注册了只给测试环境的 Bean：TestApprovalHandler（检查 SPRING_PROFILES_ACTIVE 和这个类上的 @Profile）");
     ProductionGuard prod = new ProductionGuard();
     prod.setEnvironment(real("prod"));
     org.assertj.core.api.Assertions.assertThatThrownBy(() -> prod.postProcessBeanFactory(bf)).isInstanceOf(IllegalStateException.class)

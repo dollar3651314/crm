@@ -165,4 +165,90 @@ class ApprovalCenterUnitTest {
     assertThat((List<?>) nl.get("types")).hasSize(1);
     assertThat(nl.get("canCreateTest")).isEqualTo(true);
   }
+
+  static BizException biz(org.assertj.core.api.ThrowableAssert.ThrowingCallable c) {
+    Throwable t = org.assertj.core.api.Assertions.catchThrowable(c);
+    assertThat(t).isInstanceOf(BizException.class);
+    return (BizException) t;
+  }
+
+  @Test
+  @DisplayName("看不到的单（不能审这种类型、又不是发起人）：领取、批量领取、通过、驳回、放弃、撤回一律 404 NOT_FOUND，和没有这张单一样；不锁业务单、不锁审批单、不记审计（PR #17 运维安全审查 🟡1）")
+  void 看不到的单一律404且不锁业务单() {
+    when(handler.type()).thenReturn("X");
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    Approval a = pending(1, "X");
+    when(repo.peek(1)).thenReturn(a);
+    when(repo.lockForUpdate(1)).thenReturn(a);
+    ApprovalCenter c = center("test");
+    Reviewer r = new Reviewer(7, "审核人", "r@example.test", false, Set.of("SP-01"), null, "203.0.113.8");
+    for (org.assertj.core.api.ThrowableAssert.ThrowingCallable call : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(() -> c.claim(r, 1),
+        () -> c.approve(r, 1), () -> c.reject(r, 1, "资料不全"), () -> c.release(r, 1), () -> c.withdraw(r, 1), () -> c.detail(r, 1))) {
+      BizException e = biz(call);
+      assertThat(e.status()).isEqualTo(404);
+      assertThat(e.code()).isEqualTo("NOT_FOUND");
+    }
+    assertThat(c.claimBatch(r, List.of(1L)).get("items")).asList().singleElement().isEqualTo(java.util.Map.of("id", 1L, "code", "NOT_FOUND"));
+    verify(handler, never()).lockSubject(any());
+    verify(repo, never()).lockForUpdate(anyLong());
+    verifyNoInteractions(audit);
+    // 对照：能审这种类型的人照常领取（先锁业务单）；发起人自己看得到，撤回不是 404（待领取时能撤回）
+    when(repo.claim(anyLong(), anyLong(), anyString(), any())).thenReturn(true);
+    assertThat(c.claim(new Reviewer(8, "审核人2", "r2@example.test", false, Set.of("SP-01", "SP-02"), null, "203.0.113.8"), 1)).isTrue();
+    verify(handler).lockSubject(a);
+    when(repo.withdraw(anyLong(), anyString(), any())).thenReturn(true);
+    when(handler.withdrawableIn(Approval.PENDING)).thenReturn(true);
+    c.withdraw(new Reviewer(99, "发起人", "i@example.test", false, Set.of("SP-01"), null, "203.0.113.8"), 1);
+    verify(repo).withdraw(1, Approval.PENDING, NOW);
+  }
+
+  @Test
+  @DisplayName("审批人是这张单的客户本人默认就拦（R-16-06，PR #17 运维安全审查 🟡2）：发起人是客户、客户号 = 审批人关联的客户号 → 403 SELF_CUSTOMER，处理器没报也拦；处理器报的涉及客户也拦；involvedCustomers 没有默认实现")
+  void 审批人是客户本人默认拦() throws Exception {
+    when(handler.type()).thenReturn("X");
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    Approval a = new Approval(1, "APR-1", "X", "REF-1", "单子", null, Approval.BY_CUSTOMER, 555L, "客户", Approval.PENDING, null, null, null, NOW.plusDays(1), NOW,
+        null, null, null);
+    when(repo.peek(1)).thenReturn(a);
+    when(repo.lockForUpdate(1)).thenReturn(a);
+    when(repo.claim(anyLong(), anyLong(), anyString(), any())).thenReturn(true);
+    when(handler.involvedCustomers(a)).thenReturn(List.of());
+    ApprovalCenter c = center("test");
+    Set<String> perms = Set.of("SP-01", "SP-02");
+    BizException e = biz(() -> c.claim(new Reviewer(7, "审核人", "r@example.test", false, perms, 555L, "203.0.113.8"), 1));
+    assertThat(e.status()).isEqualTo(403);
+    assertThat(e.code()).isEqualTo("SELF_CUSTOMER");
+    verify(repo, never()).claim(anyLong(), anyLong(), anyString(), any());
+    // 处理器报的涉及客户（不是发起人）也拦
+    when(handler.involvedCustomers(a)).thenReturn(List.of(777L));
+    assertThat(biz(() -> c.claim(new Reviewer(7, "审核人", "r@example.test", false, perms, 777L, "203.0.113.8"), 1)).code()).isEqualTo("SELF_CUSTOMER");
+    // 对照：关联的是别的客户、没关联客户的，照常领
+    assertThat(c.claim(new Reviewer(7, "审核人", "r@example.test", false, perms, 556L, "203.0.113.8"), 1)).isTrue();
+    assertThat(ApprovalTypeHandler.class.getMethod("involvedCustomers", Approval.class).isDefault()).as("没有默认实现，新类型必须自己写").isFalse();
+  }
+
+  @Test
+  @DisplayName("定时释放每张单单独 try（PR #17 运维安全审查 🟢2）：一张出错不拖住这一轮别的单；日志写异常类名和消息（去换行、截到 300 字）")
+  void 定时释放一张出错不拖住别的() {
+    Approval b = new Approval(2, "APR-2", "X", "REF-2", "单子", null, Approval.BY_STAFF, 99L, "发起人", Approval.CLAIMED, 7L, "审核人", NOW.minusHours(1),
+        NOW.plusDays(1), NOW, null, null, null);
+    when(repo.expiredClaims(any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(1L, 2L));
+    when(repo.peek(1)).thenThrow(new org.springframework.dao.DeadlockLoserDataAccessException("死锁\n第二行", null));
+    when(repo.peek(2)).thenReturn(b);
+    when(repo.releaseIfExpired(org.mockito.ArgumentMatchers.eq(2L), any())).thenReturn(true);
+    assertThat(center("test").releaseExpired()).isEqualTo(1);
+    verify(repo).releaseIfExpired(org.mockito.ArgumentMatchers.eq(2L), any());
+    verify(audit).write(any());
+    assertThat(ApprovalCenter.errorText(new IllegalStateException("a\nb" + "x".repeat(400)))).startsWith("java.lang.IllegalStateException: a b").endsWith("…")
+        .doesNotContain("\n");
+  }
+
+  @Test
+  @DisplayName("审批的三个配置项都能用环境变量改，默认 30 分钟 / 60000 毫秒 / 60000 毫秒（PR #17 运维安全审查 🟡6）")
+  void 配置项有环境变量写法() throws Exception {
+    var src = new org.springframework.boot.env.YamlPropertySourceLoader().load("app", new org.springframework.core.io.ClassPathResource("application.yml")).get(0);
+    assertThat(String.valueOf(src.getProperty("crm.approval.claim-minutes"))).isEqualTo("${CRM_APPROVAL_CLAIM_MINUTES:30}");
+    assertThat(String.valueOf(src.getProperty("crm.approval.release-poll-ms"))).isEqualTo("${CRM_APPROVAL_RELEASE_POLL_MS:60000}");
+    assertThat(String.valueOf(src.getProperty("crm.approval.release-initial-delay-ms"))).isEqualTo("${CRM_APPROVAL_RELEASE_INITIAL_DELAY_MS:60000}");
+  }
 }

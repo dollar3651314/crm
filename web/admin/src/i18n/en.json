@@ -432,6 +432,7 @@
       "SUMMARY_TOO_LONG": "\"What to review\" can be at most {{max}} characters",
       "SUMMARY_BAD_CHAR": "\"What to review\" contains characters that aren't allowed (control, direction or invisible characters)",
       "IDS_REQUIRED": "Select items first",
+      "IDS_INVALID": "Invalid selection. Refresh and select again",
       "TOO_MANY": "You can claim at most {{max}} at once",
       "STATE_CHANGED": "Someone just changed this item. Please refresh.",
       "NOT_FOUND": "No such approval, or you can't see it",

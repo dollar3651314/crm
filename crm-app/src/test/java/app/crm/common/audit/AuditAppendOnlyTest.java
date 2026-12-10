@@ -90,6 +90,10 @@ class AuditAppendOnlyTest {
     assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SELECT ON `crm`.`staff` TO `crm`@`%` WITH GRANT OPTION"))).singleElement().asString()
         .contains("GRANT OPTION");
     assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT `admin`@`%` TO `crm`@`%`"))).singleElement().asString().contains("不认识");
+    // 回滚到 D2 之前的镜像再升回来：旧镜像的 RuntimeGrants 不认 approval_step 是只增表，会补上 UPDATE、DELETE；GRANT 只加不减，
+    // 升回来时启动检查拒绝启动（要先 REVOKE，项目地图"环境和分支"的回滚步骤，PR #17 运维安全审查 🟡5）
+    assertThat(RuntimePrivilegeCheck.problems(List.of("GRANT SELECT, INSERT, UPDATE, DELETE ON `crm`.`approval_step` TO `crm`@`%`"))).hasSize(2)
+        .allSatisfy(p -> assertThat(p).contains("只增的表 approval_step"));
   }
 
   @Test

@@ -20,11 +20,15 @@
 // PR #14 测试审查 🟢4 又找出 is(变量) 的 3 种漏法，这一版认得出（反例在 .test.mjs）：
 //   ① int code = strict ? 200 : 403; → 赋值里同时有 2xx 和 4xx 按被拒算；② 前面有 boolean b = code == 200; → 比较 == 不算赋值；
 //   ③ 前面有 r.code = 200; → 字段赋值不算；只认声明式赋值（int / Integer / var / final 类型 / HttpStatus… 名字 = …）。
+// PR #17 运维安全审查 🟡3 又找出 4 种，这一版都认得出（反例在 .test.mjs）：
+//   ① 包两层（post2(url) 里调 post(url)）→ 包了写请求的辅助方法一直往外找；② ③ support.post(…)、ApprovalTestSupport.post(…)、this.post(…) → 名字前允许"对象名."；
+//   ④ 网址拆成几段字符串拼 → 先拼相邻字面量，拼完不是一个纯字面量（中间夹变量、方法调用）按员工、角色、审批接口算。
 // **检查不到的（刻意绕过，只能靠审查）**：
 //   A 非审计的副作用用恒真断言核（assertThat(n()).isGreaterThanOrEqualTo(0)）——断言"有没有意义"脚本判断不了；
 //   E 同文件辅助方法里 if (false) { assertThat(…) } 这种永远不执行的断言——不做控制流分析；
 //   审计"没变"用恒真的写法核（例如被拒前后都读同一个变量：long a = n(); … assertThat(a).isEqualTo(a)），断言里读的和之前读的是不是同一时刻分不出；
-//   请求对象在别的文件、别的类里构造，或经过两层以上的变量 / 方法传递；status().is(…) 的参数是表达式或方法调用（只认变量名和数字）；
+//   请求对象在别的目录的类里构造，或经过两层以上的变量传递；包写请求的辅助方法只认同文件、同目录的（几层都认，PR #17 运维安全审查 🟡3 ①），
+//   网址只看辅助方法的第一个参数；status().is(…) 的参数是表达式或方法调用（只认变量名和数字）；
 //   is(变量) 的变量先声明后再赋值（int code; … code = 200;）、声明了多次（只看第一次声明）——找不到声明按被拒算，多次声明只能靠审查；
 //   assertThrows / try-catch 里断言的拒绝（不走 MockMvc 状态码的写法）；Java 以外的测试（前端、e2e 各有各的约定）。
 //
@@ -85,6 +89,8 @@ function writeVar(st, body) {
  * writeHelpers 是这些方法名拼成的正则（没有时为 null）。
  */
 const helperWrite = (st, writeHelpers) => !!writeHelpers && writeHelpers.test(st);
+/** 调用某个方法：名字前可以带 this. / 对象名. / 类名.（PR #17 运维安全审查 🟡3 ②③：support.post(…)、this.post(…)） */
+const callRe = (names) => new RegExp(`(?<![\\p{L}\\p{N}_$.])(?:[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*\\.\\s*)*(?:${names})\\s*\\(`, 'u');
 const isWrite = (st, body = '', writeHelpers = null) => WRITE.test(st) || writeVar(st, body) !== null || helperWrite(st, writeHelpers);
 const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
@@ -160,7 +166,7 @@ export function methods(src) {
 function expand(seg, helpers, depth = 2) {
   let extra = '';
   for (const [name, body] of helpers) {
-    const called = name.startsWith('run:') ? seg.includes(`${name.slice(4)}.run()`) : new RegExp(`(?<![\\w.])${name}\\s*\\(`, 'u').test(seg);
+    const called = name.startsWith('run:') ? seg.includes(`${name.slice(4)}.run()`) : callRe(name).test(seg);
     if (called) extra += '\n' + (depth > 1 ? expand(body, helpers, depth - 1) : body);
   }
   return seg + extra;
@@ -182,8 +188,7 @@ function urlOf(st, body, writeHelpers = null) {
   if (!WRITE.test(st) && !writeVar(st, body) && helperWrite(st, writeHelpers)) {
     // 包一层的写请求：URL 是辅助方法的第一个参数
     const h = st.match(new RegExp(writeHelpers.source + '\\s*([^,)]+)', 'u'));
-    const arg = h ? h[1].trim() : '';
-    return /"/.test(arg) ? arg : null;
+    return pureLiteral(h ? h[1] : '');
   }
   const wv = WRITE.test(st) ? null : writeVar(st, body);
   if (wv) {
@@ -194,11 +199,19 @@ function urlOf(st, body, writeHelpers = null) {
   const m = st.match(/\bpostJson\(\s*([^,]+),|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch|multipart)\(\s*([^,)]+)|\brequest\(\s*(?:[\w.]*\.)?HttpMethod\.\w+\s*,\s*([^,)]+)/);
   if (!m) return null;
   const arg = (m[1] ?? m[2] ?? m[3]).trim();
-  if (/^"/.test(arg)) return arg;
   const v = arg.match(/^([\p{L}\p{N}_$]+)$/u);
-  if (!v) return /"/.test(arg) ? arg : null;
+  if (!v) return pureLiteral(arg);
   const a = body.match(new RegExp(`\\b${v[1]}\\s*=\\s*([^;]+);`, 'u'));
-  return a && /"/.test(a[1]) ? a[1] : null;
+  return a ? pureLiteral(a[1]) : null;
+}
+
+/**
+ * 网址参数：先把相邻的字符串字面量拼起来（"/api/admin/" + "approvals/" → "/api/admin/approvals/"），拼完是一个纯字面量才算认出来；
+ * 中间夹了变量、方法调用（"/api/admin/" + kind + "/x"）返回 null，按员工、角色、审批接口算（PR #17 运维安全审查 🟡3 ④）
+ */
+function pureLiteral(arg) {
+  const j = String(arg).trim().replace(/"\s*\+\s*"/g, '');
+  return /^"[^"]*"$/.test(j) ? j : null;
 }
 
 /** 一段代码里第一条查 audit_log 的 SQL（去掉空白差异），没有回 null */
@@ -230,8 +243,20 @@ export function uncheckedRejections(src, pkgHelpers = []) {
   const own = new Set(all.map((m) => m.name));
   // 同目录别的文件里的方法也能展开（本文件的同名方法优先）：审计、状态的辅助方法常写在支撑类里
   const fileHelpers = [...all.map((m) => [m.name, m.body]), ...pkgHelpers.filter(([n]) => !own.has(n))];
-  const writeNames = [...new Set(fileHelpers.filter(([n, b]) => !all.some((m) => m.test && m.name === n) && WRITE.test(b)).map(([n]) => n))];
-  const writeHelpers = writeNames.length ? new RegExp(`(?<![\\w.])(?:${writeNames.join('|')})\\s*\\(`, 'u') : null;
+  // 包了写请求的辅助方法；包两层的（post2(url) 里调 post(url)）也算，一直找到不再变（PR #17 运维安全审查 🟡3 ①）
+  const candidates = fileHelpers.filter(([n]) => !all.some((m) => m.test && m.name === n));
+  const writeNames = [...new Set(candidates.filter(([, b]) => WRITE.test(b)).map(([n]) => n))];
+  for (let grew = true; grew; ) {
+    grew = false;
+    const re = writeNames.length ? callRe(writeNames.join('|')) : null;
+    for (const [n, b] of candidates) {
+      if (re && !writeNames.includes(n) && re.test(b)) {
+        writeNames.push(n);
+        grew = true;
+      }
+    }
+  }
+  const writeHelpers = writeNames.length ? callRe(writeNames.join('|')) : null;
   for (const m of all) {
     const helpers = [
       ...[...m.body.matchAll(/Runnable\s+(\w+)\s*=\s*\(\)\s*->\s*\{([\s\S]*?)\n\s*\};/g)].map((h) => [`run:${h[1]}`, h[2]]),

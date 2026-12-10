@@ -102,7 +102,7 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
       if (cls == null) continue;
       try {
         Class<?> c = ClassUtils.forName(cls, beanFactory.getBeanClassLoader());
-        if (c.isAnnotationPresent(NonProductionOnly.class)) out.add("生产里注册了只给测试环境的 Bean：" + c.getSimpleName());
+        if (c.isAnnotationPresent(NonProductionOnly.class)) out.add("生产里注册了只给测试环境的 Bean：" + c.getSimpleName() + "（检查 SPRING_PROFILES_ACTIVE 和这个类上的 @Profile）");
       } catch (ClassNotFoundException | LinkageError e) {
         // 认不出的类不是我们的，跳过
       }

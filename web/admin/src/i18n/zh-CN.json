@@ -432,6 +432,7 @@
       "SUMMARY_TOO_LONG": "\"审什么\"最多 {{max}} 个字",
       "SUMMARY_BAD_CHAR": "\"审什么\"里有不允许的字符（控制字符、方向控制或看不见的字）",
       "IDS_REQUIRED": "请先勾选单子",
+      "IDS_INVALID": "单号不对，请刷新后重新勾选",
       "TOO_MANY": "一次最多领取 {{max}} 张",
       "STATE_CHANGED": "这张单刚被别人改过，请刷新",
       "NOT_FOUND": "没有这张审批单，或你看不到它",

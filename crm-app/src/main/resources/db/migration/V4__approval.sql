@@ -73,3 +73,11 @@ CREATE TABLE approval_suspend (
   KEY idx_approval_suspend (approval_id, removed_at_utc),
   CONSTRAINT fk_approval_suspend_approval FOREIGN KEY (approval_id) REFERENCES approval (id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '审批单的挂起原因（R-16-09、R-17-05）';
+
+-- 审批步骤只增的第二道（PR #17 运维安全审查 🟡5）：和 audit_log 一样的两个触发器。第一道是运行账号对这张表只有 SELECT、INSERT（RuntimeGrants.APPEND_ONLY）；
+-- 回滚到旧镜像时旧的 RuntimeGrants 会给它补上 UPDATE、DELETE（见项目地图"环境和分支"的回滚步骤），触发器照样拦。
+CREATE TRIGGER approval_step_no_update BEFORE UPDATE ON approval_step FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'approval_step is append-only';
+
+CREATE TRIGGER approval_step_no_delete BEFORE DELETE ON approval_step FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'approval_step is append-only';

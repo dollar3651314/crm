@@ -16,10 +16,12 @@ public interface ApprovalTypeHandler {
   /** 先锁业务单（例如出金单 FOR UPDATE OF w），技术方案 05-5"先锁出金单，再锁审批单"。没有业务单的类型不用实现 */
   default void lockSubject(Approval a) {}
 
-  /** 这张单涉及的客户号：审批人不能是其中任何一位客户本人（R-16-06、技术方案 8.5；员工档案关联的客户号，第 2 批再加邮箱相同） */
-  default List<Long> involvedCustomers(Approval a) {
-    return List.of();
-  }
+  /**
+   * 这张单涉及的客户号：审批人不能是其中任何一位客户本人（R-16-06、技术方案 8.5；员工档案关联的客户号，第 2 批再加邮箱相同）。
+   * <b>没有默认实现</b>：每个类型都要想清楚、写出来（没有客户的返回空列表）。审批中心另有通用判断（发起人是客户、客户号等于审批人关联的客户号），
+   * 处理器忘了报也拦得住发起的那位客户（PR #17 运维安全审查 🟡2）
+   */
+  List<Long> involvedCustomers(Approval a);
 
   /**
    * 通过：交回原流程（R-16-08）。原流程这一刻的校验不过就抛 {@link app.crm.common.error.BizException}：整个事务回滚，

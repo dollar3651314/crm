@@ -77,7 +77,11 @@ crm:
     public-url: ${CRM_ADMIN_URL:}
   approval:
     # 审批单领取锁定多少分钟（R-16-02，说明书 16.6"领取锁定 30 分钟"；超管改的界面在做设置页时加，Amos 12-10 定第 1 批只做配置项）
-    claim-minutes: 30
+    # 环境变量 CRM_APPROVAL_CLAIM_MINUTES（至少 1；PR #17 运维安全审查 🟡6）
+    claim-minutes: ${CRM_APPROVAL_CLAIM_MINUTES:30}
+    # 定时释放多久跑一轮、启动后多久跑第一轮（毫秒，默认都是 60000 = 1 分钟）；测试配置设成 1 小时（用例手动调）
+    release-poll-ms: ${CRM_APPROVAL_RELEASE_POLL_MS:60000}
+    release-initial-delay-ms: ${CRM_APPROVAL_RELEASE_INITIAL_DELAY_MS:60000}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}

@@ -21,7 +21,7 @@ class ApprovalReleaseJob {
     try {
       center.releaseExpired();
     } catch (RuntimeException e) {
-      log.warn("审批单定时释放这一轮出错：{}", e.getClass().getName());
+      log.warn("审批单定时释放这一轮出错：{}", ApprovalCenter.errorText(e));
     }
   }
 }

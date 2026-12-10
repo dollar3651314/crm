@@ -29,6 +29,12 @@ public class TestApprovalHandler implements ApprovalTypeHandler {
     return TYPE;
   }
 
+  /** 测试单由员工发起，不涉及客户 */
+  @Override
+  public java.util.List<Long> involvedCustomers(Approval a) {
+    return java.util.List.of();
+  }
+
   static boolean failOnApprove(String payload) {
     if (payload == null || payload.isBlank()) return false;
     JsonNode n = JSON.readTree(payload);

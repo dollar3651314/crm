@@ -79,7 +79,7 @@ class ApprovalConcurrencyTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("超管收回角色的 SP-01（先排队）和这个角色下的 T 领取（后排队）同时进行：领取等角色锁、看到新权限 → 403 NO_PERMISSION；不变量：没有 SP-01 的人手上没有单")
+  @DisplayName("超管收回角色的 SP-01（先排队）和这个角色下的 T 领取（后排队）同时进行：领取等角色锁、看到新权限 → 404 NOT_FOUND（看不到这种单了，PR #17 运维安全审查 🟡1）；不变量：没有 SP-01 的人手上没有单")
   void 收回权限先于领取() throws Exception {
     Who i = who("cs", "发起人I");
     Who sa = who("sa", "超管SA");
@@ -90,11 +90,11 @@ class ApprovalConcurrencyTest extends ApprovalTestSupport {
     List<Res> r = race(GATE_ROLE, c.role(), () -> post("/api/admin/roles/" + c.role(), sa, edit).andReturn(),
         () -> post("/api/admin/approvals/" + id + "/claim", c.t()).andReturn());
     assertThat(r.get(0)).as("编辑角色成功").isEqualTo(new Res(200, "OK"));
-    assertThat(r.get(1)).as("领取：等编辑角色提交后被拒；或者先拿到锁、领到后被编辑角色释放").isIn(new Res(403, "NO_PERMISSION"), new Res(200, "OK"));
+    assertThat(r.get(1)).as("领取：等编辑角色提交后被拒；或者先拿到锁、领到后被编辑角色释放").isIn(new Res(404, "NOT_FOUND"), new Res(200, "OK"));
     assertThat(jdbc.queryForList("SELECT perm_code FROM role_permission WHERE role_id = ?", String.class, c.role())).containsExactly("KH-01");
     assertThat(claimedBy(id)).as("不变量：没有 SP-01 的人手上没有单（结果 %s）", r).isNull();
     assertThat(statusOf(id)).isEqualTo("PENDING");
-    if (r.get(1).status() == 403) assertThat(audits(id, "领取")).as("被拒的领取没有审计").isEqualTo(claimAudits);
+    if (r.get(1).status() == 404) assertThat(audits(id, "领取")).as("被拒的领取没有审计").isEqualTo(claimAudits);
     else assertThat(lastReleaseWhy(id)).isEqualTo("PERM_CHANGED");
   }
 
@@ -109,7 +109,7 @@ class ApprovalConcurrencyTest extends ApprovalTestSupport {
     List<Res> r = race(GATE_ROLE, c.role(), () -> post("/api/admin/approvals/" + id + "/claim", c.t()).andReturn(),
         () -> post("/api/admin/roles/" + c.role(), sa, edit).andReturn());
     assertThat(r.get(1)).as("编辑角色成功").isEqualTo(new Res(200, "OK"));
-    assertThat(r.get(0)).isIn(new Res(200, "OK"), new Res(403, "NO_PERMISSION"));
+    assertThat(r.get(0)).isIn(new Res(200, "OK"), new Res(404, "NOT_FOUND"));
     assertThat(claimedBy(id)).as("不变量：没有 SP-01 的人手上没有单（结果 %s）", r).isNull();
     assertThat(statusOf(id)).isEqualTo("PENDING");
     if (r.get(0).status() == 200) {
