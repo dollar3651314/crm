@@ -142,3 +142,39 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .apr-testbox-list li{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:4px 0}
 .apr-deadlines{display:flex;flex-direction:column;gap:4px;margin:4px 0}
 .home-card{color:inherit;text-decoration:none;display:block}.home-card:hover{border-color:var(--primary)}
+/* 通知中心、审计日志（第 1 批 D3a） */
+.bell.on{background:var(--s2);color:var(--primary)}
+.nt-table .nt-unread .nt-text{font-weight:600;color:var(--text)}
+.nt-table .nt-text{overflow-wrap:anywhere}
+.filters .f-range{min-width:240px}
+.range-hint{margin:-4px 0 8px}
+/* 审计表列多：表格在自己的容器里横滑，页面不横滑 */
+.tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
+.au-table .au-act{min-width:9em;overflow-wrap:anywhere}
+.au-table .au-act .ant-tag{margin:2px 0}
+.au-diff{max-width:30em;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
+.au-extra{color:var(--muted)}
+.raw-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;font-size:11px;line-height:16px;color:var(--muted);background:var(--s2, rgba(127,127,127,.12));white-space:nowrap}
+.filters .f-q-wide{width:420px}
+.au-obj-name{white-space:nowrap}
+.au-card .au-obj-name{white-space:normal}
+.filters .f-objid{width:150px}
+.au-cards{display:flex;flex-direction:column;gap:8px}
+.au-card{padding:12px;display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.au-card .au-diff{max-width:none}
+.au-card-1{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.au-card-1 .ant-tag{margin:0}
+.au-card-pager{margin-top:8px;display:flex;flex-wrap:wrap;justify-content:flex-end}
+@media (max-width:860px){
+  .filters .f-q-wide,.filters .f-objid{width:100%}
+}
+@media (max-width:860px){
+  .filters .f-range{width:100%;min-width:0;flex:1 1 100%}
+}
+
+/* 分页条（游标翻页：共 N 条 · 第 x / y 页、上一页、下一页、每页条数；PR #18 测试审查 🟡2） */
+.list-pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin:12px 0}
+.list-pager .ant-select{width:120px}
+/* 用户填的字和外面的方向隔开（运维安全审查 🟢3） */
+.bidi{unicode-bidi:isolate}
+.au-cards-spin{display:block;margin:8px auto}

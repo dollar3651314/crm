@@ -29,6 +29,7 @@ export const ICON_OF: Record<string, string> = {
   risk: 'SafetyOutlined',
   staff: 'IdcardOutlined',
   settings: 'SettingOutlined',
+  audit: 'FileSearchOutlined',
 };
 
 export interface MenuGroup {
@@ -65,6 +66,8 @@ export const MENU: MenuGroup[] = [
     items: [
       { key: 'staff', batch: 1, perms: ['XT-01'] },
       { key: 'settings', batch: 1, perms: ['XT-02', 'XT-03', 'XT-04', 'XT-05', 'XT-06', 'XT-07', 'XT-08'] },
+      // 审计日志：XT-08（说明书 33 的 SJ-6；第 1 批 D3a）
+      { key: 'audit', batch: 1, perms: ['XT-08'] },
     ],
   },
 ];

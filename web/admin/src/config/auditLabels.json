@@ -1,0 +1,150 @@
+{
+  "_说明": "审计日志页的中英对照（PR #18 产品审查 🔴1）。actions 的键是库里存的动作原文（后端 Audit.Entry 的第 5 个参数），每个都要有 zh、en——后端测试 AuditLabelsTest（机器检查 M8）用 Java 解析器扫后端代码核对。values 的键是「对象类型.字段」或「*.字段」（任何对象）。effects 是改后里的附带结果（{{n}} 是数字），写进「附带：」那一行。sensitive 的字段改前一律写「—」、改后写「已改」。",
+  "actions": {
+    "新建员工": { "zh": "新建员工", "en": "Create staff" },
+    "重发邀请": { "zh": "重发邀请", "en": "Resend invite" },
+    "恢复": { "zh": "恢复员工", "en": "Restore staff" },
+    "禁用": { "zh": "禁用员工", "en": "Disable staff" },
+    "改角色": { "zh": "改角色", "en": "Change role" },
+    "首位超管·新建": { "zh": "服务器命令建首位超管", "en": "Create first super admin (server command)" },
+    "首位超管·重发邀请": { "zh": "服务器命令重发首位超管邀请", "en": "Resend first super admin invite (server command)" },
+    "首位超管·作废其余邀请": { "zh": "首位超管激活，作废其余超管邀请", "en": "Void other super admin invites on first activation" },
+    "登录失败": { "zh": "登录失败", "en": "Sign-in failed" },
+    "重新绑定 2FA": { "zh": "重新绑定 2FA", "en": "Re-bind 2FA" },
+    "接受邀请": { "zh": "接受邀请（激活）", "en": "Accept invite (activate)" },
+    "夜间任务链": { "zh": "夜间任务链", "en": "Nightly job chain" },
+    "新建角色": { "zh": "新建角色", "en": "Create role" },
+    "编辑角色": { "zh": "编辑角色", "en": "Edit role" },
+    "启用角色": { "zh": "启用角色", "en": "Enable role" },
+    "停用角色": { "zh": "停用角色", "en": "Disable role" },
+    "越权访问": { "zh": "越权访问（被拒）", "en": "Unauthorized access (denied)" },
+    "拒绝·服务器命令": { "zh": "拒绝服务器命令", "en": "Server command refused" },
+    "重置 2FA": { "zh": "重置 2FA", "en": "Reset 2FA" },
+    "新建": { "zh": "新建", "en": "Create" },
+    "领取": { "zh": "领取", "en": "Claim" },
+    "释放": { "zh": "释放", "en": "Release" },
+    "通过": { "zh": "通过", "en": "Approve" },
+    "驳回": { "zh": "驳回", "en": "Reject" },
+    "撤回": { "zh": "撤回", "en": "Withdraw" },
+    "挂起": { "zh": "挂起", "en": "Suspend" },
+    "解除挂起": { "zh": "解除挂起", "en": "Lift suspension" }
+  },
+  "objectTypes": {
+    "staff": { "zh": "员工", "en": "Staff" },
+    "role": { "zh": "角色", "en": "Role" },
+    "approval": { "zh": "审批单", "en": "Approval" },
+    "customer": { "zh": "客户", "en": "Customer" }
+  },
+  "categories": {
+    "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
+    "客户资料": { "zh": "客户资料", "en": "Customer data" },
+    "证件查看": { "zh": "证件查看", "en": "ID document views" },
+    "审批": { "zh": "审批", "en": "Approvals" },
+    "资金": { "zh": "资金", "en": "Funds" },
+    "返佣": { "zh": "返佣", "en": "Rebates" },
+    "IB 结构": { "zh": "IB 结构", "en": "IB structure" },
+    "销售": { "zh": "销售", "en": "Sales" },
+    "风控": { "zh": "风控", "en": "Risk" },
+    "系统": { "zh": "系统", "en": "System" }
+  },
+  "fields": {
+    "status": { "zh": "状态", "en": "Status" },
+    "role": { "zh": "角色", "en": "Role" },
+    "name": { "zh": "名字", "en": "Name" },
+    "email": { "zh": "邮箱", "en": "Email" },
+    "voidedBefore": { "zh": "腾出邮箱的作废记录", "en": "Voided record that freed the email" },
+    "activatedBy": { "zh": "激活的超管", "en": "Activated by" },
+    "2fa": { "zh": "2FA", "en": "2FA" },
+    "totp": { "zh": "2FA 密钥", "en": "2FA secret" },
+    "password": { "zh": "密码", "en": "Password" },
+    "dataScope": { "zh": "数据范围", "en": "Data scope" },
+    "perms": { "zh": "权限点", "en": "Permissions" },
+    "no": { "zh": "单号", "en": "Number" },
+    "type": { "zh": "类型", "en": "Type" },
+    "summary": { "zh": "审什么", "en": "Summary" },
+    "deadline": { "zh": "截止", "en": "Deadline" },
+    "why": { "zh": "原因", "en": "Reason" },
+    "from": { "zh": "原领取人", "en": "Previous reviewer" },
+    "suspendId": { "zh": "挂起原因编号", "en": "Suspension no." },
+    "left": { "zh": "还挂着的原因", "en": "Suspensions left" },
+    "tasks": { "zh": "任务数", "en": "Tasks" },
+    "result": { "zh": "结果", "en": "Result" },
+    "api": { "zh": "接口", "en": "API" },
+    "perm": { "zh": "缺的权限点", "en": "Missing permission" },
+    "source": { "zh": "来源", "en": "Source" },
+    "emailCode": { "zh": "邮箱验证码", "en": "Email code" },
+    "command": { "zh": "命令", "en": "Command" },
+    "operatorEscaped": { "zh": "操作人名字有特殊字符已转义", "en": "Operator name escaped" },
+    "operatorTruncated": { "zh": "操作人名字太长已截断", "en": "Operator name truncated" },
+    "path": { "zh": "命令路径", "en": "Command path" },
+    "loginUser": { "zh": "登录用户", "en": "Login user" },
+    "loginUid": { "zh": "登录 UID", "en": "Login UID" },
+    "sudoUser": { "zh": "sudo 用户", "en": "sudo user" },
+    "tty": { "zh": "终端", "en": "TTY" },
+    "sshKeyFingerprint": { "zh": "SSH 密钥指纹", "en": "SSH key fingerprint" },
+    "loginuidLocked": { "zh": "登录 UID 已锁定", "en": "Login UID locked" },
+    "invocationId": { "zh": "调用编号", "en": "Invocation ID" }
+  },
+  "values": {
+    "staff.status": {
+      "INVITED": { "zh": "已邀请", "en": "Invited" },
+      "ACTIVE": { "zh": "在职", "en": "Active" },
+      "DISABLED": { "zh": "已禁用", "en": "Disabled" },
+      "VOIDED": { "zh": "邀请已作废", "en": "Invite voided" }
+    },
+    "role.status": {
+      "ACTIVE": { "zh": "启用", "en": "Enabled" },
+      "DISABLED": { "zh": "已停用", "en": "Disabled" }
+    },
+    "role.dataScope": {
+      "ALL": { "zh": "全部", "en": "All" },
+      "TEAM": { "zh": "本团队", "en": "Team" },
+      "OWN": { "zh": "名下", "en": "Own" }
+    },
+    "approval.status": {
+      "PENDING": { "zh": "待领取", "en": "Pending" },
+      "CLAIMED": { "zh": "审核中", "en": "In review" },
+      "SUSPENDED": { "zh": "已挂起", "en": "Suspended" },
+      "APPROVED": { "zh": "已通过", "en": "Approved" },
+      "REJECTED": { "zh": "已驳回", "en": "Rejected" },
+      "WITHDRAWN": { "zh": "已撤回", "en": "Withdrawn" }
+    },
+    "approval.why": {
+      "TIMEOUT": { "zh": "超时释放", "en": "timed out" },
+      "MANUAL": { "zh": "放弃领取", "en": "given up" },
+      "STAFF_DISABLED": { "zh": "领取人被禁用", "en": "reviewer disabled" },
+      "PERM_CHANGED": { "zh": "领取人的权限变了", "en": "reviewer's permissions changed" },
+      "SUSPENDED": { "zh": "单子被挂起", "en": "suspended" }
+    },
+    "approval.type": {
+      "TEST": { "zh": "测试审批", "en": "Test approval" }
+    },
+    "*.result": {
+      "IP_DENIED": { "zh": "IP 不在允许范围", "en": "IP not allowed" },
+      "LOCKED": { "zh": "账号已锁定", "en": "Account locked" },
+      "BAD_PASSWORD": { "zh": "密码不对", "en": "Wrong password" },
+      "NOT_ACTIVE": { "zh": "账号没激活或已禁用", "en": "Account not active" },
+      "RESET_EXPIRED": { "zh": "2FA 重置已过期", "en": "2FA reset expired" },
+      "BAD_TOTP": { "zh": "2FA 码不对", "en": "Wrong 2FA code" }
+    },
+    "*.emailCode": {
+      "已验": { "zh": "已验", "en": "verified" }
+    },
+    "*.source": {
+      "调接口": { "zh": "直接调接口", "en": "direct API call" }
+    },
+    "*.*": {
+      "已改": { "zh": "已改", "en": "changed" },
+      "true": { "zh": "是", "en": "yes" },
+      "false": { "zh": "否", "en": "no" }
+    }
+  },
+  "enumFields": ["status", "dataScope", "why", "type", "result", "emailCode", "source"],
+  "sensitive": ["password", "passwordHash", "totp", "totpSecret", "2fa", "token", "code", "emailCode", "idNumber"],
+  "effects": {
+    "approvalsReleased": { "zh": "释放了 {{n}} 张审批单", "en": "released {{n}} approval(s)" },
+    "sessionsRevoked": { "zh": "下线了 {{n}} 个登录会话", "en": "signed out {{n}} session(s)" },
+    "oldLinksRevoked": { "zh": "作废了 {{n}} 条旧邀请链接", "en": "revoked {{n}} old invite link(s)" },
+    "revokedOldLinks": { "zh": "作废了 {{n}} 条旧邀请链接", "en": "revoked {{n}} old invite link(s)" }
+  }
+}

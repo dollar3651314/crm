@@ -127,6 +127,11 @@ public class ApprovalCenter {
   /** 一种类型：配置 + 处理器；没有处理器（例如生产里的测试类型）、停用了的都当不存在 */
   private record Kind(TypeRow row, ApprovalTypeHandler handler) {}
 
+  private static ApprovalFinished finished(Kind k, Approval a, String result, Long reviewerId, String reason) {
+    return new ApprovalFinished(a.id(), a.no(), a.type(), k.row().nameZh(), k.row().nameEn(), k.handler().notifiesOwnResult(), result, a.initiatorType(),
+        a.initiatorId(), reviewerId, reason);
+  }
+
   private Kind kind(String type) {
     TypeRow t = repo.type(type);
     ApprovalTypeHandler h = handlers.get(type);
@@ -420,7 +425,7 @@ public class ApprovalCenter {
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
         Map.of("status", Approval.APPROVED), null, r.ip(), null, false));
-    events.publishEvent(new ApprovalFinished(id, a.no(), a.type(), Approval.APPROVED, a.initiatorType(), a.initiatorId(), r.staffId(), null));
+    events.publishEvent(finished(l.k(), a, Approval.APPROVED, r.staffId(), null));
   }
 
   /** 驳回（R-16-05）：原因必填（调用方已校验字符；这里再判空和长度） */
@@ -435,7 +440,7 @@ public class ApprovalCenter {
     l.k().handler().onRejected(a, r, why);
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "驳回", Map.of("status", Approval.CLAIMED),
         Map.of("status", Approval.REJECTED), null, r.ip(), why, false));
-    events.publishEvent(new ApprovalFinished(id, a.no(), a.type(), Approval.REJECTED, a.initiatorType(), a.initiatorId(), r.staffId(), why));
+    events.publishEvent(finished(l.k(), a, Approval.REJECTED, r.staffId(), why));
   }
 
   static String checkReason(String reason, int max) {
@@ -478,7 +483,7 @@ public class ApprovalCenter {
     l.k().handler().onWithdrawn(a);
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "撤回", Map.of("status", a.status()),
         Map.of("status", Approval.WITHDRAWN), null, r.ip(), null, false));
-    events.publishEvent(new ApprovalFinished(id, a.no(), a.type(), Approval.WITHDRAWN, a.initiatorType(), a.initiatorId(), null, null));
+    events.publishEvent(finished(l.k(), a, Approval.WITHDRAWN, null, null));
   }
 
   // ------------------------------------------------------------------ 挂起（R-16-09；第 1 批只有测试接口调，第 4 批风控、入金冲正接上）

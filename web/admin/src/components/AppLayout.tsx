@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Badge, Button, Tag } from 'antd';
 import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -12,19 +12,22 @@ import { Prefs } from './Prefs';
 import { api } from '../api';
 import { useMe, usePermNotice } from '../auth/me';
 import { useApprovalBadge } from '../pages/HomePage';
+import { useNoticeBadge } from '../pages/NoticePage';
+import { clearListState } from '../listState';
 
 
 /**
  * 后台外壳（照 Trading web/admin 的 AppLayout 结构，外观照原型 v6）：左侧深色菜单（分组、当前页高亮、角标），
  * 顶栏（手机上的菜单按钮、当前页名、服务器时区标记、通知铃铛和未读数、语言、主题；手机宽度下语言、主题在侧栏底部），右边是页面。
- * 顶栏右边是登录的员工名和"退出"（第 1 批 B）。未读数第 1 批 E（通知）接上，现在是 0；审批中心的角标是待领取的单数（第 1 批 D2）。
+ * 顶栏右边是登录的员工名和"退出"（第 1 批 B）。铃铛的未读数是自己的站内信未读条数（第 1 批 D3a，每分钟重取；点进通知中心）；审批中心的角标是待领取的单数（第 1 批 D2）。
  */
 export function AppLayout() {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   const current = MENU_ITEMS.find((m) => pathname === `/${m.key}` || pathname.startsWith(`/${m.key}/`));
-  const unread = 0;
+  const onNotices = pathname === '/notices';
+  const unread = useNoticeBadge();
   const narrow = useNarrow();
   const me = useMe();
   const notice = usePermNotice();
@@ -36,6 +39,7 @@ export function AppLayout() {
     } catch {
       /* 会话本来就没了也照样回登录页 */
     }
+    clearListState();
     navigate('/login', { replace: true });
   };
   const prefs = <Prefs />;
@@ -78,13 +82,14 @@ export function AppLayout() {
       <div style={{ minWidth: 0 }}>
         <header className="topbar">
           <Button className="menu-btn" size="small" icon={<MenuOutlined />} aria-label={t('shell.openMenu')} onClick={() => setOpen(!open)} />
-          <div className="crumb">{current ? t(`menu.${current.key}`) : ''}</div>
+          <div className="crumb">{current ? t(`menu.${current.key}`) : onNotices ? t('notices.title') : ''}</div>
           <ServerTimeTag />
-          <a className="bell" href="#notices" aria-label={t('shell.notices', { n: unread })}>
+          <Link className={`bell${onNotices ? ' on' : ''}`} to="/notices" aria-label={t('shell.notices', { n: unread })} data-testid="bell"
+            aria-current={onNotices ? 'page' : undefined}>
             <Badge count={unread} size="small">
               <BellOutlined style={{ fontSize: 18 }} />
             </Badge>
-          </a>
+          </Link>
           {!narrow && prefs}
           {!narrow && meBox}
         </header>

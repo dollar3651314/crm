@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { clearListState } from '../listState';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Card, Input, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -42,6 +43,8 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
 
+  // 回到登录页（退出、会话过期、被踢）就清掉列表记住的筛选：换人登录不能带上一位的筛选（说明书 35 的 LB-6；Q8）
+  useEffect(clearListState, []);
   useEffect(() => {
     if (cooldown <= 0) return;
     const id = setTimeout(() => setCooldown(cooldown - 1), 1000);

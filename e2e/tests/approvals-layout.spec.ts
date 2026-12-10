@@ -53,6 +53,8 @@ const DETAIL = {
 async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: K }));
+  // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
+  await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 4, mine: 5 } }));
   await page.route((u) => u.pathname === '/api/admin/approvals', (r) => r.fulfill({ json: LIST }));
   await page.route('**/api/admin/approvals/3', (r) => r.fulfill({ json: DETAIL }));

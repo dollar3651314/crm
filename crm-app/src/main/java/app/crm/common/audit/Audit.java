@@ -18,7 +18,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>{@link #write}：和业务同一事务（调用方的事务），不会"做了没记"。</li>
  *   <li>{@link #writeAlone}：单独一个事务（越权访问、登录失败这类业务本身要回滚、审计要留下的）。</li>
- *   <li>改前改后里的敏感字段（{@link #SENSITIVE}）只写"已改"（SJ-3、MG-10），不写值。</li>
+ *   <li>改前、改后、附带信息（extra）里的敏感字段（{@link #SENSITIVE}）只写"已改"（SJ-3、MG-10），不写值；嵌套的对象、列表里的也一样
+ *       （PR #18 运维安全审查 🟢4：extra 原来不打码，审计页会把它返回给前端）。</li>
  * </ul>
  */
 @Component
@@ -62,7 +63,7 @@ public class Audit {
     jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, before_json, after_json,"
         + " extra_json, ip, reason, high_risk) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         e.actor().type().name(), e.actor().id(), e.actor().name(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), e.category(),
-        e.objectType(), e.objectId(), e.action(), toJson(masked(e.before())), toJson(masked(e.after())), toJson(e.extra()), e.ip(),
+        e.objectType(), e.objectId(), e.action(), toJson(masked(e.before())), toJson(masked(e.after())), toJson(masked(e.extra())), e.ip(),
         e.reason(), e.highRisk());
   }
 
@@ -74,8 +75,19 @@ public class Audit {
   static Map<String, Object> masked(Map<String, ?> m) {
     if (m == null) return null;
     Map<String, Object> out = new LinkedHashMap<>();
-    m.forEach((k, v) -> out.put(k, SENSITIVE.contains(k) ? CHANGED : v));
+    m.forEach((k, v) -> out.put(k, SENSITIVE.contains(k) ? CHANGED : maskedValue(v)));
     return out;
+  }
+
+  /** 值里嵌套的对象、列表也打码 */
+  private static Object maskedValue(Object v) {
+    if (v instanceof Map<?, ?> m) {
+      Map<String, Object> out = new LinkedHashMap<>();
+      m.forEach((k, x) -> out.put(String.valueOf(k), SENSITIVE.contains(String.valueOf(k)) ? CHANGED : maskedValue(x)));
+      return out;
+    }
+    if (v instanceof java.util.Collection<?> c) return c.stream().map(Audit::maskedValue).toList();
+    return v;
   }
 
   private String toJson(Map<String, ?> m) {

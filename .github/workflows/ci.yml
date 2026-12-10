@@ -58,6 +58,10 @@ jobs:
               - 'mt-gateway/**'
             backend:
               - 'crm-app/**'
+              # 机器检查 M7（AdminParamsUsedTest）、M8（AuditLabelsTest）读后台前端的文件：前端改了也要跑
+              - 'web/admin/src/**'
+              # LockingReadTest 读网关的源码（锁顺序检查）：网关源码改了也要跑（PR #18 运维安全审查 🟢7）
+              - 'mt-gateway/src/main/java/**'
             web:
               - 'web/**'
             e2e:
