@@ -62,8 +62,10 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
 export function useNoticeBadge(): number {
   const me = useMe();
   const [n, setN] = useState(0);
+  // 只按"是谁"重新订阅（不按 me 对象）：换页时外壳重取"我是谁"会换一个新对象，不能靠它顺带重取未读数，标已读后的重取靠 NOTICES_CHANGED 事件
+  const who = me && !me.testAdmin ? me.staffId : null;
   useEffect(() => {
-    if (!me || me.testAdmin) return;
+    if (who === null) return;
     let live = true;
     const load = () =>
       api<{ unread: number }>('/api/admin/notices/badge')
@@ -77,7 +79,7 @@ export function useNoticeBadge(): number {
       window.removeEventListener(NOTICES_CHANGED_EVENT, load);
       clearInterval(timer);
     };
-  }, [me]);
+  }, [who]);
   return n;
 }
 
