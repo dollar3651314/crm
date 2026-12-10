@@ -66,6 +66,11 @@ test('触发器：只许给 audit_log 加"拦改删"（BEFORE UPDATE / DELETE，
   bad('CREATE TRIGGER t BEFORE DELETE ON audit_log FOR EACH ROW DELETE FROM b;', /audit_log/);
   bad("CREATE TRIGGER t BEFORE DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '01000';", /audit_log/);
   bad("CREATE TRIGGER t BEFORE DELETE ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x', MYSQL_ERRNO = 1;", /audit_log/);
+  // approval_step 也是只增表（PR #17 运维安全审查 🟡5）：同样只许 BEFORE UPDATE / DELETE + SIGNAL
+  ok("CREATE TRIGGER approval_step_no_delete BEFORE DELETE ON approval_step FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x';");
+  bad("CREATE TRIGGER t BEFORE UPDATE ON approval FOR EACH ROW SIGNAL SQLSTATE '45000';", /audit_log/);
+  bad("CREATE TRIGGER t BEFORE INSERT ON approval_step FOR EACH ROW SIGNAL SQLSTATE '45000';", /audit_log/);
+  bad('CREATE TRIGGER t BEFORE DELETE ON approval_step FOR EACH ROW DELETE FROM approval;', /audit_log/);
   bad('DROP TRIGGER audit_log_no_update;', /DROP/);
   bad('DROP TRIGGER IF EXISTS crm.audit_log_no_delete;');
 });

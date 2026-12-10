@@ -1,0 +1,639 @@
+package app.crm.approval.api;
+
+import app.crm.approval.internal.ApprovalRepo;
+import app.crm.approval.internal.ApprovalRepo.Suspend;
+import app.crm.approval.internal.ApprovalRepo.TypeRow;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.docno.DocNo;
+import app.crm.common.docno.DocNoAllocator;
+import app.crm.common.error.BizException;
+import app.crm.common.guard.ProductionGuard;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 审批中心（说明书 16；流程 ⑯；技术方案 8.4、8.5；第 1 批 D2）。别的模块（后台接口、以后各批的业务）只通过这个类建单、领取、审批。
+ *
+ * <p><b>事务和锁</b>：写操作的方法都要在调用方的事务里调（没有事务直接抛异常），调用方先按全局锁顺序锁好操作人
+ * （在职超管集合 → 角色行 → 角色权限点 → 员工行，后台的 {@code ApprovalAdminService}），这里接着锁：
+ * <b>业务单</b>（类型处理器的 {@link ApprovalTypeHandler#lockSubject}）→ <b>审批单</b>（{@code FOR UPDATE OF a}）→ 审批步骤 / 挂起原因。
+ * 技术方案 8.4 正文写的是"条件更新审批单 → 写步骤 → 调原流程"，和 05-5、8.4 挂起一段的"先锁出金单再锁审批单"不一致：按后者统一（Amos 12-10 定，
+ * 合并后产品改技术方案正文）。释放（禁用员工、改角色、改角色权限点）是"员工行 → 审批单"，不碰业务单；定时释放只碰审批单。都和上面同向。
+ *
+ * <p><b>30 分钟</b>：领取时刻 + 30 分钟之前（不含）有效，正好到 30:00.000 就算释放（C106）；提交时和定时任务用同一个判断 {@link #expired}。
+ * 提交时发现已过期：在同一个事务里放回待领取、记"释放"审计，再抛 {@link ClaimExpiredException}（调用方 noRollbackFor），不依赖定时任务有没有跑过。
+ *
+ * <p><b>截止时间</b>：生成时刻 + 类型时限；过了截止（现在 &gt; 截止）标红、算"已超时"；没过、剩下不到 4 小时（含正好到截止那一刻）标橙；
+ * 正好剩 4 小时不标（Amos 12-10 按边界提议定）。查询时按服务器时钟算。
+ */
+@Service
+public class ApprovalCenter {
+  private static final Logger log = LoggerFactory.getLogger(ApprovalCenter.class);
+  /** 审计类别（说明书 33 的 SJ-2"审批"：领取、释放、通过、驳回、撤回） */
+  public static final String CATEGORY = "审批";
+  public static final String OBJECT = "approval";
+  /** 离截止不到这么久标橙（R-16-04） */
+  public static final Duration ORANGE_WITHIN = Duration.ofHours(4);
+  /** 驳回原因、挂起原因最多几个字（approval.result_reason、audit_log.reason 是 VARCHAR(500)） */
+  public static final int REASON_MAX = 500;
+  public static final int SUMMARY_MAX = 200;
+
+  /**
+   * 测试单能选的截止（产品审查 PR #17 🟡3）：24 小时后（默认）/ 3 小时后（看橙色）/ 1 小时前已超时（看红色），单位分钟。
+   * 只有测试类型能指定截止，别的类型一律按类型配置；不在这三个里 → 400 BAD_DEADLINE。
+   */
+  public static final Set<Integer> TEST_DEADLINE_MINUTES = Set.of(1440, 180, -60);
+  public static final int SUSPEND_REASON_MAX = 200;
+  /** 批量领取一次最多几张 */
+  public static final int BATCH_MAX = 100;
+  /** 列表一次最多返回几张（分页随列表通用规范 L4 在后面的批次做） */
+  public static final int LIST_MAX = 500;
+  private static final DateTimeFormatter SECOND = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+  /** 释放的原因（审计 after.why） */
+  public static final String WHY_TIMEOUT = "TIMEOUT";
+  public static final String WHY_MANUAL = "MANUAL";
+  public static final String WHY_STAFF_DISABLED = "STAFF_DISABLED";
+  public static final String WHY_PERM_CHANGED = "PERM_CHANGED";
+  public static final String WHY_SUSPENDED = "SUSPENDED";
+
+  private final ApprovalRepo repo;
+  private final Audit audit;
+  private final Clock clock;
+  private final DocNoAllocator docNo;
+  private final ApplicationEventPublisher events;
+  private final Map<String, ApprovalTypeHandler> handlers = new HashMap<>();
+  private final boolean production;
+  private final int claimMinutes;
+  private final TransactionTemplate tx;
+
+  public ApprovalCenter(ApprovalRepo repo, Audit audit, Clock clock, DocNoAllocator docNo, ApplicationEventPublisher events, List<ApprovalTypeHandler> handlers,
+      Environment env, PlatformTransactionManager txm, @Value("${crm.approval.claim-minutes:30}") int claimMinutes) {
+    this.repo = repo;
+    this.audit = audit;
+    this.clock = clock;
+    this.docNo = docNo;
+    this.events = events;
+    this.production = ProductionGuard.isProduction(env);
+    if (claimMinutes < 1) throw new IllegalStateException("crm.approval.claim-minutes 至少 1 分钟");
+    this.claimMinutes = claimMinutes;
+    this.tx = new TransactionTemplate(txm);
+    for (ApprovalTypeHandler h : handlers) {
+      if (this.handlers.put(h.type(), h) != null) throw new IllegalStateException("审批类型处理器重复：" + h.type());
+    }
+  }
+
+  public int claimMinutes() {
+    return claimMinutes;
+  }
+
+  LocalDateTime now() {
+    return ClockConfig.utc(clock).truncatedTo(ChronoUnit.MILLIS);
+  }
+
+  private static void requireTx() {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("审批中心的写操作要在调用方的事务里调");
+  }
+
+  /** 领取是否已过期：领取时刻 + 30 分钟 ≤ 现在（正好到点算过期） */
+  boolean expired(Approval a, LocalDateTime now) {
+    return Approval.CLAIMED.equals(a.status()) && a.claimedAt() != null && !now.isBefore(a.claimedAt().plusMinutes(claimMinutes));
+  }
+
+  /** 一种类型：配置 + 处理器；没有处理器（例如生产里的测试类型）、停用了的都当不存在 */
+  private record Kind(TypeRow row, ApprovalTypeHandler handler) {}
+
+  private Kind kind(String type) {
+    TypeRow t = repo.type(type);
+    ApprovalTypeHandler h = handlers.get(type);
+    if (t == null || h == null || !t.enabled() || (t.testOnly() && production)) return null;
+    return new Kind(t, h);
+  }
+
+  /** 看的人能审的类型（列表、角标只列这些，R-16-01） */
+  private Map<String, TypeRow> reviewable(Reviewer r) {
+    Map<String, TypeRow> out = new LinkedHashMap<>();
+    for (TypeRow t : repo.types()) if (kind(t.type()) != null && r.canReview(t.reviewPerm())) out.put(t.type(), t);
+    return out;
+  }
+
+  // ------------------------------------------------------------------ 建单
+
+  /**
+   * 建一张审批单（各流程调；第 1 批只有测试类型）。refId 为空时关联对象记单号本身。summary 已由调用方校验字符；这里再判必填和长度。
+   * 测试类型在生产一律拒绝（第一道；第二道是 ProductionGuard 启动检查，第三道是生产不注册测试类型的处理器）。
+   */
+  public long create(String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName, Actor actor,
+      String ip) {
+    return create(type, refId, summary, payloadJson, initiatorType, initiatorId, initiatorName, actor, ip, null);
+  }
+
+  /** 同上；deadlineMinutes 不为空时截止 = 现在 + 这么多分钟（可以是负数 = 已超时），只有测试类型能用、只能是 {@link #TEST_DEADLINE_MINUTES} 里的 */
+  public long create(String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName, Actor actor,
+      String ip, Integer deadlineMinutes) {
+    requireTx();
+    TypeRow t = repo.type(type);
+    if (t != null && t.testOnly() && production) throw new BizException(403, "TEST_TYPE_IN_PRODUCTION", "测试审批类型只在测试环境能用");
+    Kind k = kind(type);
+    if (k == null) throw new BizException(400, "TYPE_UNAVAILABLE", "没有这种审批类型，或已停用");
+    String s = summary == null ? "" : summary.strip();
+    if (s.isEmpty() || s.codePointCount(0, s.length()) > SUMMARY_MAX) throw new BizException(400, "SUMMARY_INVALID", "审什么必填（最多 " + SUMMARY_MAX + " 个字）");
+    if (deadlineMinutes != null) {
+      if (!k.row().testOnly()) throw new BizException(400, "DEADLINE_NOT_ALLOWED", "只有测试审批单能指定截止时间");
+      if (!TEST_DEADLINE_MINUTES.contains(deadlineMinutes)) throw new BizException(400, "BAD_DEADLINE", "截止时间只能选 24 小时后、3 小时后、1 小时前已超时");
+    }
+    LocalDateTime now = now();
+    String no = docNo.next(DocNo.Type.APR, ServerTime.serverDay(now.toInstant(ZoneOffset.UTC)));
+    LocalDateTime deadline = now.plusMinutes(deadlineMinutes != null ? deadlineMinutes : k.row().deadlineMinutes());
+    long id = repo.insert(no, type, refId == null ? no : refId, s, payloadJson, initiatorType, initiatorId, initiatorName, deadline, now);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("no", no);
+    after.put("type", type);
+    after.put("summary", s);
+    after.put("deadline", wall(deadline));
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "新建", null, after, null, ip, null, false));
+    return id;
+  }
+
+  // ------------------------------------------------------------------ 领取、释放
+
+  /** 先不加锁看一眼（找类型好先锁业务单），再锁业务单、锁审批单 */
+  private record Locked(Approval a, Kind k) {}
+
+  /**
+   * 这个人看不看得到这张单：能审这种类型，或者是发起人。看不到的单，详情、领取、批量领取、通过、驳回、放弃、撤回一律 404，和"没有这张单"一样
+   * （不让人分出"单号存在、只是我看不到"；PR #17 运维安全审查 🟡1）
+   */
+  private static boolean visible(Reviewer r, Approval a, Kind k) {
+    return r.canReview(k.row().reviewPerm()) || a.initiatedByStaff(r.staffId());
+  }
+
+  /**
+   * r 不为空时（员工操作），先用普通读判断他看不看得到，看不到 → 404，<b>不去锁业务单</b>（无权的人不能借这个接口反复锁业务单、和正常流程抢锁，🟡1）。
+   * r 为空是系统 / 测试接口（挂起、解除挂起），不判。普通读之后权限点不会再变：调用方已经按全局顺序给操作人的角色、权限点加了共享锁
+   */
+  private Locked lock(long id, Reviewer r) {
+    Approval peek = repo.peek(id);
+    if (peek == null) throw notFound();
+    Kind k = kind(peek.type());
+    if (k == null) throw notFound();
+    if (r != null && !visible(r, peek, k)) throw notFound();
+    k.handler().lockSubject(peek);
+    Approval a = repo.lockForUpdate(id);
+    return new Locked(a, k);
+  }
+
+  private static BizException notFound() {
+    return new BizException(404, "NOT_FOUND", "没有这张审批单");
+  }
+
+  /** 这个人现在能不能动这张单：能 → null，不能 → 原因码（列表的"去审"、详情的提示、执行时都用这一个判断） */
+  String blocker(Reviewer r, Approval a, Kind k, LocalDateTime now) {
+    if (Approval.WITHDRAWN.equals(a.status())) return "WITHDRAWN";
+    if (a.finished()) return "FINISHED";
+    if (Approval.SUSPENDED.equals(a.status())) return "SUSPENDED";
+    if (!r.canReview(k.row().reviewPerm())) return "NO_PERMISSION";
+    if (a.initiatedByStaff(r.staffId())) return "SELF_INITIATED";
+    if (selfCustomer(r, a, k)) return "SELF_CUSTOMER";
+    if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() != r.staffId() && !expired(a, now)) return "CLAIMED_BY_OTHER";
+    return null;
+  }
+
+  /**
+   * 审批人是不是这张单的客户本人（R-16-06）。通用判断在前、默认就拦：发起人是客户、客户号等于审批人档案关联的客户号；
+   * 再加类型处理器报的涉及客户（必须实现，没有默认值：新类型忘了想就编译不过，PR #17 运维安全审查 🟡2）
+   */
+  private static boolean selfCustomer(Reviewer r, Approval a, Kind k) {
+    Long me = r.linkedCustomerId();
+    if (me == null) return false;
+    if (Approval.BY_CUSTOMER.equals(a.initiatorType()) && me.equals(a.initiatorId())) return true;
+    List<Long> involved = k.handler().involvedCustomers(a);
+    return involved != null && involved.contains(me);
+  }
+
+  private static BizException refuse(String code, Approval a) {
+    return switch (code) {
+      case "WITHDRAWN" -> new BizException(409, "WITHDRAWN", "单子已撤回");
+      case "FINISHED" -> new BizException(409, "FINISHED", "这张单已经结束");
+      case "SUSPENDED" -> new BizException(409, "SUSPENDED", "这张单已挂起：不能领取、不能通过，挂起原因全部解除后再审");
+      case "NO_PERMISSION" -> new BizException(403, "NO_PERMISSION", "你现在不能审这种单（权限已变更）");
+      case "SELF_INITIATED" -> new BizException(403, "SELF_INITIATED", "不能审自己发起的单");
+      case "SELF_CUSTOMER" -> new BizException(403, "SELF_CUSTOMER", "不能审自己作为客户的单");
+      case "CLAIMED_BY_OTHER" -> new BizException(409, "ALREADY_CLAIMED", a.claimedByName() + " 审核中", Map.<String, Object>of("by", a.claimedByName()));
+      default -> new BizException(409, code, code);
+    };
+  }
+
+  /**
+   * 领取（R-16-02）：同一张单同时只有一个领取人。别人领了还没过期 → 409 ALREADY_CLAIMED"某某审核中"；别人领了已过期 → 先放回（系统、TIMEOUT）再领。
+   * 已经是自己领着的：原样返回 false（不刷新领取时刻）；领到返回 true。
+   */
+  public boolean claim(Reviewer r, long id) {
+    requireTx();
+    Locked l = lock(id, r);
+    Approval a = l.a();
+    LocalDateTime now = now();
+    String why = blocker(r, a, l.k(), now);
+    if (why != null) throw refuse(why, a);
+    if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() == r.staffId() && !expired(a, now)) return false;
+    if (Approval.CLAIMED.equals(a.status())) releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
+    if (!repo.claim(id, r.staffId(), r.name(), now)) throw stateChanged();
+    audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "领取", Map.of("status", a.status()),
+        Map.of("status", Approval.CLAIMED), null, r.ip(), null, false));
+    return true;
+  }
+
+  /** 批量领取（R-16-03）：按单号从小到大逐张领（多张审批单之间也按同一顺序加锁）；领不到的跳过，返回每张的结果 */
+  public Map<String, Object> claimBatch(Reviewer r, List<Long> ids) {
+    requireTx();
+    if (ids == null || ids.isEmpty()) throw new BizException(400, "IDS_REQUIRED", "请先勾选单子");
+    // {"ids":[null]} 排序会抛空指针回 500（PR #17 运维安全审查 🟢6）
+    if (ids.stream().anyMatch(java.util.Objects::isNull)) throw new BizException(400, "IDS_INVALID", "单号不能为空");
+    List<Long> sorted = ids.stream().distinct().sorted().toList();
+    if (sorted.size() > BATCH_MAX) throw new BizException(400, "TOO_MANY", "一次最多领取 " + BATCH_MAX + " 张", Map.<String, Object>of("max", BATCH_MAX));
+    int ok = 0;
+    List<Map<String, Object>> items = new ArrayList<>();
+    for (long id : sorted) {
+      String code;
+      try {
+        claim(r, id);
+        code = "OK";
+        ok++;
+      } catch (BizException e) {
+        code = e.code();
+      }
+      items.add(Map.<String, Object>of("id", id, "code", code));
+    }
+    return Map.<String, Object>of("claimed", ok, "skipped", sorted.size() - ok, "items", items);
+  }
+
+  /** 放弃领取（原型"放弃领取"）：只有自己领着的能放 */
+  public void release(Reviewer r, long id) {
+    requireTx();
+    Approval a = lock(id, r).a();
+    if (!Approval.CLAIMED.equals(a.status()) || a.claimedBy() == null || a.claimedBy() != r.staffId()) {
+      throw new BizException(409, "NOT_CLAIMED", "这张单不在你手上（可能已被释放）");
+    }
+    releaseOne(a, Actor.staff(r.staffId(), r.name()), r.ip(), expired(a, now()) ? WHY_TIMEOUT : WHY_MANUAL);
+  }
+
+  /** 把一张审核中的单放回待领取，记"释放"审计（调用方已锁住审批单） */
+  private void releaseOne(Approval a, Actor actor, String ip, String why) {
+    if (!repo.release(a.id(), a.claimedBy())) throw stateChanged();
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("status", Approval.PENDING);
+    after.put("why", why);
+    after.put("from", a.claimedByName());
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "释放", Map.of("status", Approval.CLAIMED), after, null, ip, null, false));
+  }
+
+  /**
+   * 释放某位员工手上的单（R-14-08、R-14-09、说明书 16.7）：禁用员工时全部释放；改角色、改角色的权限点时，释放 stillCanReview（按类型的审核权限点）
+   * 为 false 的。调用方已在同一个事务里锁住这位员工的员工行（员工行 → 审批单）。返回释放了几张
+   */
+  public int releaseClaimsOf(long staffId, Predicate<String> stillCanReview, Actor actor, String ip, String why) {
+    return releaseClaimsOf(List.of(staffId), stillCanReview, actor, ip, why);
+  }
+
+  /**
+   * 同上，一批员工（编辑角色时这个角色下的所有人）：一条加锁读按单号从小到大锁住他们手上所有的单，再逐张判断要不要释放。
+   * 不要按员工逐个调上面那个：员工号顺序和单号顺序不一致，会和批量领取（按单号）死锁（PR #17 测试审查 🟡1）
+   */
+  public int releaseClaimsOf(java.util.Collection<Long> staffIds, Predicate<String> stillCanReview, Actor actor, String ip, String why) {
+    requireTx();
+    int n = 0;
+    for (Approval a : repo.claimedByForUpdate(staffIds)) {
+      TypeRow t = repo.type(a.type());
+      if (t != null && stillCanReview.test(t.reviewPerm())) continue;
+      releaseOne(a, actor, ip, why);
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * 定时释放（每分钟，R-16-02）：领取满 30 分钟的放回待领取，经办人"系统"（SJ-4）。每张单单独一个事务，条件更新（领取时刻 ≤ 现在 − 30 分钟），
+   * 和"通过"同时发生时只有一边做成。只碰审批单（全局顺序里最靠后的一层之一，不会和别的路径等成一个圈）。返回放了几张
+   */
+  public int releaseExpired() {
+    LocalDateTime now = now();
+    LocalDateTime cutoff = now.minusMinutes(claimMinutes);
+    int n = 0;
+    int failed = 0;
+    for (long id : repo.expiredClaims(cutoff, 200)) {
+      // 每张单单独 try：一张出错（死锁、库断了一下）不拖住这一轮别的单，下一轮再试（PR #17 运维安全审查 🟢2）
+      Boolean done;
+      try {
+        done = tx.execute(st -> {
+          Approval a = repo.peek(id);
+          if (a == null || !repo.releaseIfExpired(id, cutoff)) return false;
+          Map<String, Object> after = new LinkedHashMap<>();
+          after.put("status", Approval.PENDING);
+          after.put("why", WHY_TIMEOUT);
+          after.put("from", a.claimedByName());
+          audit.write(new Entry(Actor.system(), CATEGORY, OBJECT, String.valueOf(id), "释放", Map.of("status", Approval.CLAIMED), after, null, null, null, false));
+          return true;
+        });
+      } catch (RuntimeException e) {
+        log.warn("定时释放审批单 {} 出错，下一轮再试：{}", id, errorText(e));
+        failed++;
+        continue;
+      }
+      if (Boolean.TRUE.equals(done)) n++;
+    }
+    if (failed > 0) log.warn("这一轮定时释放有 {} 张出错", failed);
+    if (n > 0) log.info("定时释放了 {} 张领取满 {} 分钟的审批单", n, claimMinutes);
+    return n;
+  }
+
+  /**
+   * 日志里写的出错信息：异常类名 + 消息（截到 300 个字、去掉换行）。这里的异常来自数据库和事务（SQL 只带 ? 占位，不带参数值），
+   * 定时释放不经手任何用户输入，所以消息里没有用户填的东西（PR #17 运维安全审查 🟢2）
+   */
+  public static String errorText(Throwable e) {
+    String m = String.valueOf(e.getMessage()).replaceAll("[\\r\\n\\t]+", " ");
+    if (m.length() > 300) m = m.substring(0, 300) + "…";
+    return e.getClass().getName() + ": " + m;
+  }
+
+  // ------------------------------------------------------------------ 通过、驳回、撤回
+
+  /** 通过 / 驳回前的共同检查：锁好、状态对、是自己领着的、没过期（过期 → 放回并抛 ClaimExpiredException） */
+  private Locked forDecision(Reviewer r, long id) {
+    Locked l = lock(id, r);
+    Approval a = l.a();
+    LocalDateTime now = now();
+    String why = blocker(r, a, l.k(), now);
+    if (why != null) throw refuse(why, a);
+    // 待领取：已被释放（定时任务、领取人被禁用 / 改权限、自己放弃），或者根本没领过——都要重新领取（AC-16-54）
+    if (Approval.PENDING.equals(a.status())) throw new ClaimExpiredException();
+    if (a.claimedBy() == null || a.claimedBy() != r.staffId()) {
+      // 别人领着、但已过期（blocker 放过了）：不是自己的单，照样不能审
+      throw new BizException(409, "ALREADY_CLAIMED", a.claimedByName() + " 审核中", Map.<String, Object>of("by", String.valueOf(a.claimedByName())));
+    }
+    if (expired(a, now)) {
+      releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
+      throw new ClaimExpiredException();
+    }
+    return l;
+  }
+
+  /**
+   * 通过（R-16-05、R-16-08）：改状态 → 写审批步骤 → 交回原流程（类型处理器）。原流程这一刻的校验不过 → 整个事务回滚，单子留在审核中，
+   * 409 HANDLER_REJECTED 带原因。
+   */
+  public void approve(Reviewer r, long id) {
+    requireTx();
+    Locked l = forDecision(r, id);
+    Approval a = l.a();
+    LocalDateTime now = now();
+    if (!repo.finish(id, Approval.APPROVED, r.staffId(), null, now)) throw stateChanged();
+    repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, null, now);
+    try {
+      l.k().handler().onApproved(a, r);
+    } catch (BizException e) {
+      throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
+    }
+    audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
+        Map.of("status", Approval.APPROVED), null, r.ip(), null, false));
+    events.publishEvent(new ApprovalFinished(id, a.no(), a.type(), Approval.APPROVED, a.initiatorType(), a.initiatorId(), r.staffId(), null));
+  }
+
+  /** 驳回（R-16-05）：原因必填（调用方已校验字符；这里再判空和长度） */
+  public void reject(Reviewer r, long id, String reason) {
+    requireTx();
+    String why = checkReason(reason, REASON_MAX);
+    Locked l = forDecision(r, id);
+    Approval a = l.a();
+    LocalDateTime now = now();
+    if (!repo.finish(id, Approval.REJECTED, r.staffId(), why, now)) throw stateChanged();
+    repo.insertStep(id, r.staffId(), r.name(), Approval.REJECTED, why, now);
+    l.k().handler().onRejected(a, r, why);
+    audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "驳回", Map.of("status", Approval.CLAIMED),
+        Map.of("status", Approval.REJECTED), null, r.ip(), why, false));
+    events.publishEvent(new ApprovalFinished(id, a.no(), a.type(), Approval.REJECTED, a.initiatorType(), a.initiatorId(), r.staffId(), why));
+  }
+
+  static String checkReason(String reason, int max) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "驳回原因必填");
+    String r = reason.strip();
+    if (r.codePointCount(0, r.length()) > max) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + max + " 个字", Map.<String, Object>of("max", max));
+    return r;
+  }
+
+  /**
+   * 撤回（R-16-07）：只有发起人（员工发起的单）；默认只在待领取时能撤，各类型的例外由处理器声明（出金在审核中、已挂起也能撤）。
+   * 已挂起时撤回，挂着的原因一并解除。审核人的按钮随即失效，再点提示"单子已撤回"
+   */
+  public void withdraw(Reviewer r, long id) {
+    requireTx();
+    Approval peek = repo.peek(id);
+    if (peek == null) throw notFound();
+    Kind pk = kind(peek.type());
+    // 先判看不看得到（看不到 → 404，和详情一致），再判是不是发起人（看得到、不是发起人 → 403），都在锁业务单之前（🟡1）
+    if (pk == null || !visible(r, peek, pk)) throw notFound();
+    if (!peek.initiatedByStaff(r.staffId())) throw new BizException(403, "NOT_INITIATOR", "只有发起人能撤回");
+    Locked l = lock(id, r);
+    Approval a = l.a();
+    if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
+    if (a.finished()) throw refuse("FINISHED", a);
+    // 领取已过期、定时任务还没放回的单，界面上显示的是待领取：先放回再按待领取判断（和列表、详情一致）
+    if (expired(a, now())) {
+      releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
+      a = repo.lockForUpdate(id);
+    }
+    if (!l.k().handler().withdrawableIn(a.status())) {
+      throw new BizException(409, "NOT_WITHDRAWABLE", Approval.CLAIMED.equals(a.status()) ? a.claimedByName() + " 已领取，不能撤回" : "现在不能撤回",
+          a.claimedByName() == null ? Map.of() : Map.<String, Object>of("by", a.claimedByName()));
+    }
+    LocalDateTime now = now();
+    if (Approval.SUSPENDED.equals(a.status())) {
+      for (Suspend s : repo.activeSuspendsForUpdate(id)) repo.removeSuspend(s.id(), r.name(), now);
+    }
+    if (!repo.withdraw(id, a.status(), now)) throw stateChanged();
+    l.k().handler().onWithdrawn(a);
+    audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "撤回", Map.of("status", a.status()),
+        Map.of("status", Approval.WITHDRAWN), null, r.ip(), null, false));
+    events.publishEvent(new ApprovalFinished(id, a.no(), a.type(), Approval.WITHDRAWN, a.initiatorType(), a.initiatorId(), null, null));
+  }
+
+  // ------------------------------------------------------------------ 挂起（R-16-09；第 1 批只有测试接口调，第 4 批风控、入金冲正接上）
+
+  /** 加一个挂起原因：待领取 / 审核中 / 已挂起 → 已挂起，领取人被释放。返回挂起原因的编号 */
+  public long suspend(long id, String reason, Actor actor, String ip) {
+    requireTx();
+    String why = checkSuspendReason(reason);
+    Approval a = lock(id, null).a();
+    if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
+    if (a.finished()) throw refuse("FINISHED", a);
+    repo.activeSuspendsForUpdate(id);
+    LocalDateTime now = now();
+    if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, ip, WHY_SUSPENDED);
+    long sid = repo.insertSuspend(id, why, actor.name(), now);
+    if (!repo.setSuspended(id)) throw stateChanged();
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "挂起", Map.of("status", a.status()), Map.of("status", Approval.SUSPENDED, "suspendId", sid),
+        null, ip, why, false));
+    return sid;
+  }
+
+  private static String checkSuspendReason(String reason) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "挂起原因必填");
+    String r = reason.strip();
+    if (r.codePointCount(0, r.length()) > SUSPEND_REASON_MAX) {
+      throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + SUSPEND_REASON_MAX + " 个字", Map.<String, Object>of("max", SUSPEND_REASON_MAX));
+    }
+    return r;
+  }
+
+  /** 解除一个挂起原因；全部解除后回到待领取（要重新领取，R-16-09、R-17-05）。返回还挂着几个 */
+  public int unsuspend(long id, long suspendId, Actor actor, String ip) {
+    requireTx();
+    Approval a = lock(id, null).a();
+    List<Suspend> active = repo.activeSuspendsForUpdate(id);
+    Suspend s = active.stream().filter(x -> x.id() == suspendId).findFirst().orElse(null);
+    if (s == null) throw new BizException(404, "SUSPEND_NOT_FOUND", "没有这个挂起原因，或已经解除");
+    LocalDateTime now = now();
+    if (!repo.removeSuspend(suspendId, actor.name(), now)) throw stateChanged();
+    int left = active.size() - 1;
+    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(id)) throw stateChanged();
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("status", left == 0 ? Approval.PENDING : a.status());
+    after.put("suspendId", suspendId);
+    after.put("left", left);
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "解除挂起", Map.of("status", a.status()), after, null, ip, s.reason(), false));
+    return left;
+  }
+
+  private static BizException stateChanged() {
+    return new BizException(409, "STATE_CHANGED", "这张单刚被别人改过，请刷新");
+  }
+
+  // ------------------------------------------------------------------ 查询
+
+  static String wall(LocalDateTime utc) {
+    return utc == null ? null : ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(SECOND);
+  }
+
+  /** 截止：NORMAL / ORANGE / RED，剩余秒数（负数 = 已超时多久），截止时刻（服务器时间）。已结束的没有 */
+  Map<String, Object> due(Approval a, LocalDateTime now) {
+    if (a.finished()) return null;
+    Duration left = Duration.between(now, a.deadlineAt());
+    String state = now.isAfter(a.deadlineAt()) ? "RED" : left.compareTo(ORANGE_WITHIN) < 0 ? "ORANGE" : "NORMAL";
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("state", state);
+    m.put("seconds", Math.floorDiv(left.toMillis(), 1000L));
+    m.put("deadline", wall(a.deadlineAt()));
+    return m;
+  }
+
+  private Map<String, Object> row(Reviewer r, Approval a, Kind k, LocalDateTime now) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", a.id());
+    m.put("no", a.no());
+    m.put("type", a.type());
+    m.put("typeName", Map.of("zh", k.row().nameZh(), "en", k.row().nameEn()));
+    m.put("summary", a.summary());
+    m.put("initiatorType", a.initiatorType());
+    m.put("initiatorName", a.initiatorName());
+    m.put("createdAt", wall(a.createdAt()));
+    // 已过期没人提交的单在定时任务放回之前，按"待领取"显示（和提交时的判断一致）
+    boolean stale = expired(a, now);
+    m.put("status", stale ? Approval.PENDING : a.status());
+    m.put("claimedByName", stale ? null : a.claimedByName());
+    m.put("claimedByMe", !stale && a.claimedBy() != null && a.claimedBy() == r.staffId() && Approval.CLAIMED.equals(a.status()));
+    m.put("due", due(a, now));
+    m.put("finishedAt", wall(a.finishedAt()));
+    String why = blocker(r, a, k, now);
+    m.put("canAct", why == null);
+    if (why != null) m.put("why", why);
+    return m;
+  }
+
+  /** 列表（R-16-01）：tab = mine 我的待办（待领取 + 自己领取的）/ all 全部（含已结束的） */
+  public Map<String, Object> list(Reviewer r, boolean mine) {
+    Map<String, TypeRow> types = reviewable(r);
+    LocalDateTime now = now();
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Approval a : repo.list(types.keySet(), mine ? r.staffId() : null, LIST_MAX)) {
+      Kind k = kind(a.type());
+      if (k != null) rows.add(row(r, a, k, now));
+    }
+    List<Map<String, Object>> typeList = types.values().stream()
+        .map(t -> Map.<String, Object>of("type", t.type(), "zh", t.nameZh(), "en", t.nameEn())).toList();
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("rows", rows);
+    out.put("types", typeList);
+    out.put("limit", LIST_MAX);
+    out.put("claimMinutes", claimMinutes);
+    out.put("canCreateTest", !production && kind("TEST") != null && r.has(Reviewer.VIEW_PERM));
+    // 这份列表按哪一刻算的剩余时间、橙红（服务器时间）：页面不自动刷新，写"截至 HH:MM"（PR #17 测试审查 🟢4）
+    out.put("now", wall(now));
+    return out;
+  }
+
+  /** 角标、首页待办：能领的单数（待领取、能审的类型、不是自己发起的） */
+  public long badge(Reviewer r) {
+    return repo.claimableCount(reviewable(r).keySet(), r.staffId());
+  }
+
+  /** "我的待办"标签上的数（产品审查 PR #17 🟡6）：能领的 + 我领取着的（菜单角标、首页待办仍只数能领的） */
+  public long mineCount(Reviewer r) {
+    var types = reviewable(r).keySet();
+    return repo.claimableCount(types, r.staffId()) + repo.claimedByCount(types, r.staffId());
+  }
+
+  /** 详情：一行 + 审批记录 + 还挂着的原因 + 能点哪些按钮。看不到这种类型、又不是发起人 → 404（不说有没有这张单） */
+  public Map<String, Object> detail(Reviewer r, long id) {
+    Approval a = repo.peek(id);
+    if (a == null) throw notFound();
+    Kind k = kind(a.type());
+    if (k == null || !visible(r, a, k)) throw notFound();
+    LocalDateTime now = now();
+    Map<String, Object> m = row(r, a, k, now);
+    m.put("refId", a.refId());
+    m.put("resultReason", a.resultReason());
+    m.put("canWithdraw", a.initiatedByStaff(r.staffId()) && !a.finished() && k.handler().withdrawableIn(expired(a, now) ? Approval.PENDING : a.status()));
+    m.put("suspends", repo.activeSuspends(id).stream().map(s -> Map.<String, Object>of("id", s.id(), "reason", s.reason(), "at", wall(s.addedAt()), "by", s.addedBy()))
+        .toList());
+    List<Map<String, Object>> hist = new ArrayList<>();
+    for (ApprovalRepo.History h : repo.history(id)) {
+      Map<String, Object> x = new LinkedHashMap<>();
+      x.put("at", wall(h.at()));
+      x.put("actor", h.actorName());
+      x.put("actorType", h.actorType());
+      x.put("action", h.action());
+      if (h.reason() != null) x.put("reason", h.reason());
+      x.put("after", h.afterJson());
+      hist.add(x);
+    }
+    m.put("history", hist);
+    m.put("claimMinutes", claimMinutes);
+    if (a.claimedAt() != null && Boolean.TRUE.equals(m.get("claimedByMe"))) m.put("claimUntil", wall(a.claimedAt().plusMinutes(claimMinutes)));
+    m.put("isTest", k.row().testOnly());
+    return m;
+  }
+}

@@ -128,4 +128,23 @@ class ProductionGuardTest {
       assertThat(ProductionGuard.problems(env)).as(p).isEmpty();
     }
   }
+
+  /** 第 1 批 D2：带 @NonProductionOnly 的 Bean（测试审批类型处理器）被注册进生产 → 拒绝启动；测试环境照常 */
+  @Test
+  void 生产里注册了只给测试环境的Bean就拒绝启动() {
+    var bf = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    bf.registerBeanDefinition("testApprovalHandler", new org.springframework.beans.factory.support.RootBeanDefinition(app.crm.approval.internal.TestApprovalHandler.class));
+    bf.registerBeanDefinition("plain", new org.springframework.beans.factory.support.RootBeanDefinition(String.class));
+    assertThat(ProductionGuard.testOnlyBeans(bf)).containsExactly("生产里注册了只给测试环境的 Bean：TestApprovalHandler（检查 SPRING_PROFILES_ACTIVE 和这个类上的 @Profile）");
+    ProductionGuard prod = new ProductionGuard();
+    prod.setEnvironment(real("prod"));
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> prod.postProcessBeanFactory(bf)).isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("TestApprovalHandler");
+    ProductionGuard test = new ProductionGuard();
+    test.setEnvironment(real("test"));
+    test.postProcessBeanFactory(bf);
+    var clean = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    clean.registerBeanDefinition("plain", new org.springframework.beans.factory.support.RootBeanDefinition(String.class));
+    prod.postProcessBeanFactory(clean);
+  }
 }

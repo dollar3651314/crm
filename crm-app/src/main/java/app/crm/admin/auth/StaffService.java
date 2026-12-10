@@ -2,6 +2,7 @@ package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.Perms;
+import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
@@ -47,9 +48,11 @@ public class StaffService {
   private final Mail mail;
   private final Clock clock;
   private final String publicUrl;
+  private final ApprovalCenter approvals;
 
-  StaffService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl) {
+  StaffService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals) {
     this.repo = repo;
+    this.approvals = approvals;
     this.audit = audit;
     this.mail = mail;
     this.clock = clock;
@@ -317,7 +320,7 @@ public class StaffService {
    * 禁用（R-14-09，第 1 批 D1；XT-01 ★：原因必填、二次确认、高危审计）：在职 → 已禁用，这个人的会话全部失效。
    * 最后一个在职超管不能禁用（AC-14-52，锁住全部在职超管再数，两个超管同时互相禁用也不会一个都不剩）；超管行只有超管能禁用。
    * TODO(第 2 批)：名下有客户、是 IB 对接销售或有未完成跟进的销售 → 拒绝"请先离职交接"（R-12-11、AC-14-53，客户第 2 批才有）。
-   * TODO(审批中心 D2)：手上已领取的审批单同一事务释放回待领取。
+   * 手上已领取的审批单同一事务释放回待领取（R-14-09、说明书 16.7；第 1 批 D2）：锁顺序 员工行 → 会话行 → 审批单，和领取、审批的"员工行 → 审批单"同向。
    */
   @Transactional
   public void disable(AdminContext ctx, long id, String reason, boolean confirmed) {
@@ -333,8 +336,9 @@ public class StaffService {
     }
     if (!repo.disable(id)) throw stateChanged();
     int sessions = repo.revokeAll(id, now());
+    int released = approvals.releaseClaimsOf(id, perm -> false, Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_STAFF_DISABLED);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "禁用", Map.of("status", "ACTIVE"),
-        Map.of("status", "DISABLED", "sessionsRevoked", sessions), null, ctx.ip(), reason.strip(), true));
+        Map.of("status", "DISABLED", "sessionsRevoked", sessions, "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
   }
 
   /** 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null）；roles 是按顺序锁住的角色行 */
@@ -386,7 +390,7 @@ public class StaffService {
   /**
    * 改员工的角色（R-14-08，第 1 批 D1；XT-01 ★）：一个员工一个角色；只能选启用的角色；"超管"只有超管能给，超管行只有超管能改；
    * 最后一个在职超管不能改成别的角色。权限版本 +1：对方下一次请求就按新权限，并提示"权限已变更"。改前改后进审计（R-14-04）。
-   * TODO(审批中心 D2)：手上已领取、新角色不能审的审批单同一事务释放（R-14-08）。
+   * 手上已领取、新角色不能审的审批单同一事务释放（R-14-08；第 1 批 D2）：新角色的权限点在已锁住的角色行下共享锁读，锁顺序 角色行 → 员工行 → 审批单。
    */
   @Transactional
   public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
@@ -405,8 +409,10 @@ public class StaffService {
     if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
     if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();
     repo.setRole(id, roleId);
+    int released = approvals.releaseClaimsOf(id, ApprovalAdminService.canReview("sa".equals(role.code()), repo.rolePermsForShare(roleId)),
+        Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
-        Map.of("role", before.roleName()), Map.of("role", role.name()), null, ctx.ip(), reason.strip(), true));
+        Map.of("role", before.roleName()), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
     mail.securityAlert("STAFF_ROLE", "【安全提醒】后台员工改了角色 / Staff role changed",
         MailText.v(ctx.name()) + " 把员工 #" + id + " 的角色从「" + MailText.v(before.roleName()) + "」改成「" + MailText.v(role.name()) + "」，原因："
             + MailText.v(reason.strip()) + "\n\n" + MailText.v(ctx.name()) + " changed the role of staff #" + id + " from " + MailText.v(before.roleName()) + " to "

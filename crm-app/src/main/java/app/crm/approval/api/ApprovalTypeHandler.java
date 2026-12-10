@@ -1,0 +1,50 @@
+package app.crm.approval.api;
+
+import java.util.List;
+
+/**
+ * 审批类型处理器：以后各批的 KYC、出金、IB 申请……各写一个 Spring Bean 实现它，再往 {@code approval_type} 插一行
+ * （类型码、审核权限点、时限），审批中心的代码和表都不用改。审批中心按类型码找处理器；没有处理器的类型不能建单。
+ *
+ * <p>全局锁顺序（项目地图"不能破坏的约定"）：… → 员工行 → <b>业务单</b>（{@link #lockSubject}）→ 审批单 → 审批步骤 / 挂起原因。
+ * 审批中心在锁审批单之前调 {@link #lockSubject}；处理器的其他方法被调用时业务单、审批单都已锁住，在同一个事务里。
+ */
+public interface ApprovalTypeHandler {
+  /** 类型码（approval_type.type） */
+  String type();
+
+  /** 先锁业务单（例如出金单 FOR UPDATE OF w），技术方案 05-5"先锁出金单，再锁审批单"。没有业务单的类型不用实现 */
+  default void lockSubject(Approval a) {}
+
+  /**
+   * 这张单涉及的客户号：审批人不能是其中任何一位客户本人（R-16-06、技术方案 8.5；员工档案关联的客户号，第 2 批再加邮箱相同）。
+   * <b>没有默认实现</b>：每个类型都要想清楚、写出来（没有客户的返回空列表）。审批中心另有通用判断（发起人是客户、客户号等于审批人关联的客户号），
+   * 处理器忘了报也拦得住发起的那位客户（PR #17 运维安全审查 🟡2）
+   */
+  List<Long> involvedCustomers(Approval a);
+
+  /**
+   * 通过：交回原流程（R-16-08）。原流程这一刻的校验不过就抛 {@link app.crm.common.error.BizException}：整个事务回滚，
+   * 单子留在审核中，审批中心回 409 HANDLER_REJECTED 并带上原因。
+   */
+  void onApproved(Approval a, Reviewer by);
+
+  /** 驳回（原因已校验必填）：交回原流程 */
+  default void onRejected(Approval a, Reviewer by, String reason) {}
+
+  /** 撤回 */
+  default void onWithdrawn(Approval a) {}
+
+  /** 哪些状态下发起人能撤回（R-16-07）：默认只有待领取；出金在审核中、已挂起时也能撤（R-05-09、R-05-10） */
+  default boolean withdrawableIn(String status) {
+    return Approval.PENDING.equals(status);
+  }
+
+  /**
+   * 通过时会不会产生"生效时刻"（R-16-10：IB 申请、方案和额度复核、换上级……）。是的话夏令时结束那一小时"通过"要变灰（34 的 T-11）；
+   * 第 1 批只留声明，没有类型会产生生效时刻，审批中心还没接这条判断（接的时候在通过前判）。
+   */
+  default boolean producesEffectiveTime() {
+    return false;
+  }
+}

@@ -59,10 +59,11 @@ test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资�
 });
 
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
-  renderAt('/approvals');
-  expect(await screen.findByRole('link', { name: '审批中心' })).toHaveClass('on');
-  expect(screen.getByRole('heading', { name: '审批中心' })).toBeInTheDocument();
-  expect(screen.getByText('按开发计划第 1 批做。')).toBeInTheDocument();
+  // 审批中心第 1 批 D2 已做好（不再是占位页），这里换成第 2 批的"客户"
+  renderAt('/customers');
+  expect(await screen.findByRole('link', { name: '客户' })).toHaveClass('on');
+  expect(screen.getByRole('heading', { name: '客户' })).toBeInTheDocument();
+  expect(screen.getByText('按开发计划第 2 批做。')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('link', { name: '返佣方案' }));
   expect(await screen.findByRole('heading', { name: '返佣方案' })).toBeInTheDocument();
   expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();

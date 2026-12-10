@@ -20,6 +20,8 @@
     <java.version>25</java.version>
     <archunit.version>1.5.1</archunit.version>
     <mybatis.version>4.1.0</mybatis.version>
+    <!-- 只在测试里用：LockingReadTest 规则 4 解析加锁读（PR #17 运维安全审查 🟡4）；Apache-2.0 / LGPL-2.1 双许可，没有运行时依赖 -->
+    <jsqlparser.version>5.3</jsqlparser.version>
   </properties>
   <dependencies>
     <dependency>
@@ -81,6 +83,12 @@
       <groupId>com.tngtech.archunit</groupId>
       <artifactId>archunit-junit5</artifactId>
       <version>${archunit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.github.jsqlparser</groupId>
+      <artifactId>jsqlparser</artifactId>
+      <version>${jsqlparser.version}</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

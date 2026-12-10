@@ -26,8 +26,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class RuntimeGrants implements Callback {
   private static final Logger log = LoggerFactory.getLogger(RuntimeGrants.class);
-  /** 只增不改不删的表 */
-  public static final Set<String> APPEND_ONLY = Set.of("audit_log");
+  /** 只增不改不删的表（approval_step：审批步骤只在通过 / 驳回时写一条，第 1 批 D2） */
+  public static final Set<String> APPEND_ONLY = Set.of("audit_log", "approval_step");
   /** 运行账号只能看的表：Flyway 自己的迁移记录 */
   public static final Set<String> READ_ONLY = Set.of("flyway_schema_history", "permission");
   static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,32}");

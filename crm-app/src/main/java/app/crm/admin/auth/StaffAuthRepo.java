@@ -437,4 +437,39 @@ class StaffAuthRepo {
   boolean setRoleStatus(long id, int version, String status) {
     return jdbc.update("UPDATE role SET status = ?, version = version + 1 WHERE id = ? AND version = ?", status, id, version) == 1;
   }
+
+  // ---------------------------------------------------------------- 审批中心（第 1 批 D2）：审批人按全局锁顺序加共享锁
+
+  /** 审批人这一刻的员工行（在职、角色、关联的客户号） */
+  record Reviewing(long id, String name, String emailLc, String status, long roleId, Long linkedCustomerId) {}
+
+  private static Reviewing reviewing(ResultSet rs, int i) throws SQLException {
+    long linked = rs.getLong(6);
+    return new Reviewing(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5), rs.wasNull() ? null : linked);
+  }
+
+  /** 共享锁读角色行（领取、审批时：和编辑 / 停用角色、改员工角色、禁用员工串行；全局顺序：角色行 → 角色权限点 → 员工行） */
+  RoleRow roleForShare(long id) {
+    List<RoleRow> l = jdbc.query("SELECT r.id, r.code, r.name, r.status FROM role r WHERE r.id = ? FOR SHARE OF r",
+        (rs, i) -> new RoleRow(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)), id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 共享锁读审批人的员工行（只锁员工这一行；调用方已锁住他的角色行） */
+  Reviewing reviewerForShare(long id) {
+    List<Reviewing> l = jdbc.query("SELECT s.id, s.name, s.email_lc, s.status, s.role_id, s.linked_customer_id FROM staff s WHERE s.id = ? FOR SHARE OF s",
+        StaffAuthRepo::reviewing, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 不加锁读（列表、详情、角标这些只读的接口） */
+  Reviewing reviewer(long id) {
+    List<Reviewing> l = jdbc.query("SELECT id, name, email_lc, status, role_id, linked_customer_id FROM staff WHERE id = ?", StaffAuthRepo::reviewing, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 用这个角色的员工（编辑角色的权限点后逐个释放手上新权限不能审的审批单；调用方已锁住这些员工行） */
+  List<Long> staffIdsOfRole(long roleId) {
+    return jdbc.queryForList("SELECT id FROM staff WHERE role_id = ? ORDER BY id", Long.class, roleId);
+  }
 }

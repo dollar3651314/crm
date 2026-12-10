@@ -227,3 +227,68 @@ test('绕过：PR #14 测试审查 🟢4：status().is(变量) 的三种漏法�
   ].join('\n');
   assert.deepEqual(names(src), ['mix', 'cmp', 'field', 'fieldOnly', 'rej']);
 });
+
+test('绕过：PR #17 测试审查 🟢2：审批接口被拒后也要核审计；写请求包在同目录支撑类的辅助方法里（post(url, who, body) → postJson）也认得出，审计辅助方法（audits(id)）在支撑类里也展开', () => {
+  // 同目录支撑类（ApprovalTestSupport）里的辅助方法
+  const pkg = [
+    ['post', '\n    return postJson(path, OFFICE_IP, body, by.c());\n  '],
+    ['audits', '\n    return count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'approval\' AND object_id = ?", String.valueOf(id));\n  '],
+    ['statusOf', '\n    return jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, id);\n  '],
+  ];
+  const names2 = (src) => uncheckedRejections(src, pkg).map((p) => p.test);
+  const src = [
+    // 只核了状态、没核审计：审批接口要报（以前不认 post(…) 这一层，整条被拒都看不见）
+    t('ap1', '    post("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    // 一个断言都没有
+    t('ap2', '    post("/api/admin/approvals/" + id + "/reject", k1, Map.of("reason", "")).andExpect(jsonPath("$.code").value("REASON_REQUIRED"));'),
+    // 审计辅助方法在支撑类里：被拒前读、被拒后比，算核对过
+    t('ap3', '    long a = audits(id);\n    post("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(audits(id)).isEqualTo(a);'),
+    // 成功的不算被拒
+    t('ap4', '    post("/api/admin/approvals/" + id + "/claim", k1).andExpect(status().isOk());'),
+  ].join('\n');
+  assert.deepEqual(names2(src), ['ap1', 'ap2']);
+  // 不给支撑类的方法：post(…) 认不出是写请求（以前的样子），一处都不报——这正是要补的漏洞
+  assert.deepEqual(names(src), []);
+  // 本文件里的同名方法优先（不是写请求的 post 不算）
+  const own = t('ap5', '    post("/api/admin/approvals/1/claim", k2).andExpect(status().isConflict());') + '\n  int post(String p, Object w) {\n    return 1;\n  }\n';
+  assert.deepEqual(names2(own), []);
+});
+
+test('绕过：只读的 invite/check 成功不截断"被拒之后"那一段：被拒后先 check 再核对，算核对过；只 check 不核对，照样报', () => {
+  const pkg = [['ops', '\n    return mvc.perform(post(path).content(json(body)));\n  ']];
+  const names2 = (src) => uncheckedRejections(src, pkg).map((p) => p.test);
+  const src = [
+    t('rc1', '    long n = count("SELECT COUNT(*) FROM staff");\n    ops("/internal/ops/bootstrap-admin", m).andExpect(status().isConflict());\n'
+      + '    postJson("/api/admin/auth/invite/check", IP, Map.of("token", t4)).andExpect(status().isOk());\n    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(n);'),
+    t('rc2', '    ops("/internal/ops/bootstrap-admin", m).andExpect(status().isConflict());\n'
+      + '    postJson("/api/admin/auth/invite/check", IP, Map.of("token", t4)).andExpect(status().isOk());'),
+  ].join('\n');
+  assert.deepEqual(names2(src), ['rc2']);
+});
+
+test('绕过：PR #17 运维安全审查 🟡3：带对象名 / 类名（support.post、ApprovalTestSupport.post）、this.post、网址拆成几段字符串拼、包两层（post2 → post），都认得出', () => {
+  const pkg = [
+    ['post', '\n    return postJson(path, OFFICE_IP, body, by.c());\n  '],
+    ['post2', '\n    return post(path, by, Map.of());\n  '],
+    ['audits', '\n    return count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'approval\' AND object_id = ?", String.valueOf(id));\n  '],
+    ['statusOf', '\n    return jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, id);\n  '],
+  ];
+  const names2 = (src) => uncheckedRejections(src, pkg).map((p) => p.test);
+  const src = [
+    // ② 带对象名、类名
+    t('b2a', '    support.post("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    t('b2b', '    ApprovalTestSupport.post("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    // ③ this.
+    t('b3', '    this.post("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    // ④ 网址拆成几段字符串拼（高危前缀被拆开）
+    t('b4', '    post("/api/admin/" + "approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    // ④ 网址中间夹变量（看不出是什么接口）：按高危算
+    t('b4v', '    post("/api/admin/" + kind + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    // ① 包两层
+    t('b1', '    post2("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+    // 对照：这些写法核了审计（支撑类的 audits 带类名调用也展开）的不报；网址是纯字面量、不是高危接口的只要有断言就行
+    t('ok1', '    long a = audits(id);\n    support.post("/api/admin/approvals/" + id + "/claim", k2).andExpect(status().isConflict());\n    assertThat(support.audits(id)).isEqualTo(a);'),
+    t('ok2', '    this.post("/api/admin/" + "auth/logout", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
+  ].join('\n');
+  assert.deepEqual(names2(src), ['b2a', 'b2b', 'b3', 'b4', 'b4v', 'b1']);
+});

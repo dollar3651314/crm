@@ -2,6 +2,7 @@ package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.Perms;
+import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
@@ -33,7 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>停用：有员工在用（已邀请 + 在职）不让停用，提示人数（AC-14-51）；已停用的角色不能分给员工（StaffService.checkRole）。</li>
  *   <li>改了权限点：用这个角色的员工权限版本 +1，下一次请求按新权限并提示"权限已变更"（R-14-08）；加了权限点发安全类提醒（技术方案 8.2"加权限立即提醒"）。</li>
  * </ul>
- * TODO(审批中心 D2)：改了权限点后，用这个角色的员工手上已领取、新权限不能审的审批单同一事务释放（R-14-08）。
+ * 改了权限点后，用这个角色的员工手上已领取、新权限不能审的审批单同一事务释放（R-14-08；第 1 批 D2）：锁顺序 角色行 → 角色权限点 → 员工行（权限版本 +1 时锁上）→ 审批单。
  */
 @Service
 public class RoleService {
@@ -58,9 +59,11 @@ public class RoleService {
   private final Audit audit;
   private final Mail mail;
   private final Clock clock;
+  private final ApprovalCenter approvals;
 
-  RoleService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock) {
+  RoleService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock, ApprovalCenter approvals) {
     this.repo = repo;
+    this.approvals = approvals;
     this.audit = audit;
     this.mail = mail;
     this.clock = clock;
@@ -217,9 +220,17 @@ public class RoleService {
     }
     repo.setRolePerms(id, ps);
     boolean permsChanged = !new TreeSet<>(old).equals(ps) || !r.dataScope().equals(scope);
-    if (permsChanged) repo.bumpPermVersionOfRole(id);
+    int released = 0;
+    if (permsChanged) {
+      repo.bumpPermVersionOfRole(id);
+      java.util.function.Predicate<String> still = ApprovalAdminService.canReview(false, ps);
+      // 这个角色下所有人手上的单一次按单号锁住（不按员工逐个：会和批量领取顺序相反、死锁，PR #17 测试审查 🟡1）
+      released = approvals.releaseClaimsOf(repo.staffIdsOfRole(id), still, actor(ctx), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
+    }
+    Map<String, Object> after = snapshot(n, scope, ps);
+    if (released > 0) after.put("approvalsReleased", released);
     audit.write(new Entry(actor(ctx), AdminAuthService.CATEGORY, "role", String.valueOf(id), "编辑角色", snapshot(r.name(), r.dataScope(), old),
-        snapshot(n, scope, ps), null, ctx.ip(), reason.strip(), true));
+        after, null, ctx.ip(), reason.strip(), true));
     Set<String> added = new LinkedHashSet<>(ps);
     added.removeAll(old);
     if (!added.isEmpty()) alertAdded(ctx, n, added, reason);

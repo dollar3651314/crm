@@ -94,3 +94,51 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .role-h3{font-size:14px;margin:4px 0 0}
 /* 编辑角色页底部的保存栏：贴在窗口底部，长表单不滚动也看得到"保存"（做法 02 C79） */
 .sticky-actions{position:sticky;bottom:0;z-index:5;background:var(--bg);border-top:1px solid var(--hair);padding:10px 0;margin-top:12px}
+/* 审批中心（第 1 批 D2）：筛选条、截止（橙 / 红）、详情卡、审批记录 */
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+/* hidden 属性要压过上面的 display:flex（手机筛选收起时，PR #17 e2e 抓到） */
+.filters[hidden]{display:none}
+.filters .f-q{width:240px;max-width:100%}
+.filters .f-sel{min-width:130px}
+.subtle{color:var(--subtle);font-size:12px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.due{display:inline-flex;flex-direction:column;gap:2px}
+.due .ant-tag{margin-inline-end:0;width:max-content;max-width:100%;white-space:normal}
+.due-at{color:var(--subtle);font-size:12px;white-space:nowrap}
+.apr-summary{overflow-wrap:anywhere;white-space:pre-wrap}
+.apr-table td.nowrap{white-space:nowrap}
+.apr-table .why{display:block;max-width:16em;overflow-wrap:anywhere}
+.card{background:var(--s1);border:1px solid var(--hair);border-radius:14px;padding:16px;box-shadow:var(--shadow);min-width:0}
+.apr-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+.apr-what{min-width:0;flex:1}
+.apr-st{display:flex;gap:6px;flex-wrap:wrap}
+.apr-suspends{margin:0;padding-left:18px}
+.aphist summary{cursor:pointer;font-weight:600}
+.aphist ol{margin:8px 0 0;padding-left:20px}
+.aphist li{margin:4px 0;overflow-wrap:anywhere}
+.apr-reason{color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
+.mi .mi-badge{margin-left:auto}
+.home-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px}
+/* 手机宽度的审批列表：单元格里的长文字（没空格的长英文、单号）换行，截止时刻可以折行 */
+@media (max-width:860px){
+  .filters .f-q,.filters .f-sel{width:100%;min-width:0;flex:1 1 100%}
+  .apr-table .ant-table-cell{word-break:break-word;overflow-wrap:anywhere}
+  .apr-table .due-at{white-space:normal}
+  .apr-table .ant-tag.tag-wrap{white-space:nowrap;max-width:none}
+}
+/* 审批列表整行可点（产品审查 PR #17 🟡1）；键盘聚焦时整行描边 */
+.apr-table .apr-row{cursor:pointer}
+.apr-table .apr-row:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+/* 手机：统计一行小字（🟡2） */
+.kpi-line{font-size:13px;color:var(--subtle);margin:0 0 8px;overflow-wrap:anywhere}
+.kpi-line .v{color:var(--text);font-weight:600}
+.kpi-line .kpi-red .v{color:var(--danger)}
+.apr-create-link{padding-inline:0}
+.as-of{font-size:12px;font-weight:400}
+/* 测试单专用区（🔴1）：虚线框，和真功能分开 */
+.apr-testbox{margin-top:12px;border:1px dashed var(--subtle);border-radius:10px;padding:10px 12px}
+.apr-testbox-h{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;margin-bottom:6px}
+.apr-testbox-list{margin:0;padding-left:18px}
+.apr-testbox-list li{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:4px 0}
+.apr-deadlines{display:flex;flex-direction:column;gap:4px;margin:4px 0}
+.home-card{color:inherit;text-decoration:none;display:block}.home-card:hover{border-color:var(--primary)}
