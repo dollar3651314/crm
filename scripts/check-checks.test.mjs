@@ -4,10 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { auditChecks, auditRepo, auditTestFile, auditCi, stripJsComments, blankStrings, topLevelTests, RUNNER, RUN_LINE } from './check-checks.mjs';
+import { auditChecks, auditRepo, auditTestFile, auditCi, stripJsComments, blankStrings, topLevelTests, RUNNER, RUN_LINE, SELF_LINE } from './check-checks.mjs';
 
 const root = join(fileURLToPath(import.meta.url), '..', '..');
-const CI = `jobs:\n  basic:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: 检查脚本自己的测试\n        run: ${RUN_LINE}\n      - name: 下一步\n        run: echo ok\n  ci-ok:\n    needs: [basic]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n`;
+const CI = `jobs:\n  basic:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: 检查脚本的绕过组\n        run: ${SELF_LINE}\n      - name: 检查脚本自己的测试\n        run: ${RUN_LINE}\n      - name: 下一步\n        run: echo ok\n  ci-ok:\n    needs: [basic]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n`;
 const SH = `#!/usr/bin/env bash\n# 注释\n${RUNNER.join('\n')}\n`;
 const HEAD = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { check } from './check-x.mjs';\n";
 const GOOD = `${HEAD}\ntest('绕过：注释里的写法也拦', () => {\n  assert.deepEqual(check('/* x */ y'), ['y']);\n});\n`;
@@ -114,6 +114,18 @@ test('绕过：CI 那一步不在、加条件、吞掉失败、job 级 if、前�
   assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', '    runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - uses')), /job basic 不许有 continue-on-error/);
   assert.match(ci(CI.replace('      - uses: actions/checkout@v4\n', '      - uses: actions/checkout@v4\n      - run: echo "A=1" >> "$GITHUB_ENV"\n')), /GITHUB_ENV/);
   assert.match(ci(CI.replace('needs: [basic]', 'needs: [other]')), /ci-ok 的 needs 里没有 basic/);
+});
+
+test('绕过：check-checks 自己那一步也按白名单（PR #15 运维安全审查 🟢2）：加 continue-on-error、if、|| true、换成别的命令、整步删掉', () => {
+  const self = '      - name: 检查脚本的绕过组\n';
+  assert.match(ci(CI.replace(self, `${self}        continue-on-error: true\n`)), /跑 check-checks 的那一步只许有 name、run（多了 continue-on-error）/);
+  assert.match(ci(CI.replace(self, `${self}        if: false\n`)), /跑 check-checks 的那一步只许有 name、run（多了 if）/);
+  assert.match(ci(CI.replace(`run: ${SELF_LINE}`, `run: ${SELF_LINE} || true`)), /跑 check-checks 的那一步 run 只许是这一行/);
+  assert.match(ci(CI.replace(`run: ${SELF_LINE}`, 'run: node scripts/check-checks.mjs; exit 0')), /跑 check-checks 的那一步 run 只许是这一行/);
+  assert.match(ci(CI.replace(`${self}        run: ${SELF_LINE}\n`, '')), /没有跑 node scripts\/check-checks\.mjs 的那一步/);
+  // 同一个 job 的问题只报一次
+  const twice = ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', "    runs-on: ubuntu-latest\n    if: github.actor == 'x'\n    steps:\n      - uses"));
+  assert.equal(twice.split('\n').filter((l) => /job basic 不许有 if/.test(l)).length, 1);
 });
 
 test('node-junit.sh 白名单、NODE_OPTIONS（字面上带 skip，不标绕过组）：exit 0、set +e、筛用例、|| fail=1 只在注释里（审查 f 类）', () => {

@@ -15,7 +15,7 @@
 //      不许改 node:assert 的成员（assert.ok = …）；不许碰 process.exit / exitCode / on / once / kill / abort。
 //   用例体里写的是"该被拦下的绕过写法"，断言脚本拦下了它们。字面上就得带 skip / todo 的反例（测"跳过的用例不算"这类）照常写，只是不标"绕过："。
 // CI（白名单）：ci.yml 里跑 scripts/*.test.mjs 的那一步只许有 name 和 run 两个键、run 只许是 scripts/node-junit.sh reports scripts/*.test.mjs 这一行；
-//   这一步所在的 job 不许有 if / continue-on-error / defaults，job 里不许写 GITHUB_ENV / GITHUB_PATH；ci-ok 的 needs 里要有这个 job；
+//   跑 node scripts/check-checks.mjs 的那一步也一样（PR #15 运维安全审查 🟢2）；这两步所在的 job 不许有 if / continue-on-error / defaults，job 里不许写 GITHUB_ENV / GITHUB_PATH；ci-ok 的 needs 里要有这个 job；
 //   整个 ci.yml 不许出现 NODE_OPTIONS；scripts/node-junit.sh 去掉注释和空行后要和下面 RUNNER 一字不差（改它要同时改这里，审查看得见）。
 //
 // **这个检查自己能被怎么骗**：
@@ -23,7 +23,7 @@
 //     c 跳过：test.skip / todo / only、选项（字面量、变量、展开、计算属性都不许传选项）、t.skip() / t['skip']()（用例函数不许带参数）、
 //       子测试、const test = t0.skip 换掉 test、文件里别的用例 .only、describe.skip；
 //     d 用例体没调被测脚本、测的是拷贝、被测脚本的名字只在字符串里；e 没有断言、断言只有字面量；
-//     f CI：那一步加 if、continue-on-error、env（含 NODE_OPTIONS）、|| true、|| echo、; exit 0、set +e，job 级 if / continue-on-error、
+//     f CI：那一步（跑测试的、跑 check-checks 自己的两步都管）加 if、continue-on-error、env（含 NODE_OPTIONS）、|| true、|| echo、; exit 0、set +e，job 级 if / continue-on-error、
 //       前面的步骤写 GITHUB_ENV，ci-ok 不等这个 job；node-junit.sh 改成 exit 0、set +e、加 --test-skip-pattern / --test-name-pattern / --test-only、
 //       || fail=1 只写在注释里；g 用例边界：test 后面顶格再定义一个不调用的函数，里面的断言不算进用例。
 //   拦不了（只能靠审查）：h 断言恒真但带着被测函数（assert.ok(check(x) !== undefined)）；i 绕过组里放的不是真绕过写法；
@@ -40,6 +40,12 @@ import { fileURLToPath } from 'node:url';
 
 export const MARK = '绕过：';
 export const RUN_LINE = 'scripts/node-junit.sh reports scripts/*.test.mjs';
+/** check-checks 自己那一步（PR #15 运维安全审查 🟢2：和跑测试那一步同一套白名单） */
+export const SELF_LINE = 'node scripts/check-checks.mjs';
+const STEPS = [
+  [RUN_LINE, '跑检查脚本测试的那一步', '检查脚本的测试没在 CI 跑'],
+  [SELF_LINE, '跑 check-checks 的那一步', '这个检查自己没在 CI 跑'],
+];
 /** scripts/node-junit.sh 去掉注释、空行、首尾空白后的样子 */
 export const RUNNER = [
   'set -euo pipefail',
@@ -330,44 +336,46 @@ export function auditTestFile(script, testSrc) {
 export function auditCi(ci, runner) {
   const problems = [];
   const lines = ci.split('\n');
-  const idx = lines.findIndex((l) => l.includes(RUN_LINE));
-  if (idx < 0) problems.push(`ci.yml 里没有跑 ${RUN_LINE} 的那一步（检查脚本的测试没在 CI 跑）`);
-  else {
-    // 往上找这一步的开头（"- "），往下找到下一步或缩进更浅的行
-    let s = idx;
-    while (s >= 0 && !/^\s*-\s/.test(lines[s])) s--;
-    const indent = lines[s].match(/^(\s*)-/)[1].length;
-    let e = s + 1;
-    while (e < lines.length && (lines[e].trim() === '' || lines[e].match(/^(\s*)/)[1].length > indent)) e++;
-    const step = lines.slice(s, e);
-    const keyIndent = indent + 2;
-    const keys = step.map((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l)).filter((l) => l.match(/^(\s*)/)[1].length === keyIndent && /^\s*[\w-]+\s*:/.test(l))
-      .map((l) => l.trim().split(':')[0]);
-    const extra = keys.filter((k) => !['name', 'run'].includes(k));
-    if (extra.length) problems.push(`ci.yml 跑检查脚本测试的那一步只许有 name、run（多了 ${extra.join('、')}）`);
-    const runAt = step.findIndex((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l).match(/^(\s*)run\s*:/)?.[1].length === keyIndent);
-    let body = [];
-    if (runAt >= 0) {
-      const head = step[runAt].replace(/^.*?run\s*:\s*/, '').trim();
-      if (head === '|' || head === '>' || head === '|-' || head === '>-') {
-        for (let k = runAt + 1; k < step.length && (step[k].trim() === '' || step[k].match(/^(\s*)/)[1].length > keyIndent); k++) if (step[k].trim()) body.push(step[k].trim());
-      } else body = [head];
-    }
-    if (body.length !== 1 || body[0] !== RUN_LINE) problems.push(`ci.yml 跑检查脚本测试的那一步 run 只许是这一行：${RUN_LINE}（现在是 ${JSON.stringify(body)}）`);
-    // 这一步所在的 job
-    let j = s;
-    while (j >= 0 && !/^ {2}[\w-]+\s*:\s*$/.test(lines[j])) j--;
-    if (j >= 0) {
-      const job = lines[j].trim().replace(/:$/, '');
-      let k = j + 1;
-      while (k < lines.length && !/^ {2}[\w-]+\s*:\s*$/.test(lines[k]) && !/^\S/.test(lines[k])) k++;
-      const jobLines = lines.slice(j + 1, k);
-      const jobKeys = jobLines.filter((l) => /^ {4}[\w-]+\s*:/.test(l)).map((l) => l.trim().split(':')[0]);
-      const bad = jobKeys.filter((x) => ['if', 'continue-on-error', 'defaults'].includes(x));
-      if (bad.length) problems.push(`job ${job} 不许有 ${bad.join('、')}（会让这一步不跑或失败不算）`);
-      if (/GITHUB_ENV|GITHUB_PATH/.test(jobLines.join('\n'))) problems.push(`job ${job} 里写了 GITHUB_ENV / GITHUB_PATH（能给后面的步骤塞环境变量）`);
-      const ok = ci.match(/^ {2}ci-ok\s*:\s*\n(?: {4}.*\n)*? {4}needs\s*:\s*\[([^\]]*)\]/m);
-      if (!ok || !ok[1].split(',').map((x) => x.trim()).includes(job)) problems.push(`ci-ok 的 needs 里没有 ${job}`);
+  for (const [want, what, missing] of STEPS) {
+    const idx = lines.findIndex((l) => l.includes(want));
+    if (idx < 0) problems.push(`ci.yml 里没有跑 ${want} 的那一步（${missing}）`);
+    else {
+      // 往上找这一步的开头（"- "），往下找到下一步或缩进更浅的行
+      let s = idx;
+      while (s >= 0 && !/^\s*-\s/.test(lines[s])) s--;
+      const indent = lines[s].match(/^(\s*)-/)[1].length;
+      let e = s + 1;
+      while (e < lines.length && (lines[e].trim() === '' || lines[e].match(/^(\s*)/)[1].length > indent)) e++;
+      const step = lines.slice(s, e);
+      const keyIndent = indent + 2;
+      const keys = step.map((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l)).filter((l) => l.match(/^(\s*)/)[1].length === keyIndent && /^\s*[\w-]+\s*:/.test(l))
+        .map((l) => l.trim().split(':')[0]);
+      const extra = keys.filter((k) => !['name', 'run'].includes(k));
+      if (extra.length) problems.push(`ci.yml ${what}只许有 name、run（多了 ${extra.join('、')}）`);
+      const runAt = step.findIndex((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l).match(/^(\s*)run\s*:/)?.[1].length === keyIndent);
+      let body = [];
+      if (runAt >= 0) {
+        const head = step[runAt].replace(/^.*?run\s*:\s*/, '').trim();
+        if (head === '|' || head === '>' || head === '|-' || head === '>-') {
+          for (let k = runAt + 1; k < step.length && (step[k].trim() === '' || step[k].match(/^(\s*)/)[1].length > keyIndent); k++) if (step[k].trim()) body.push(step[k].trim());
+        } else body = [head];
+      }
+      if (body.length !== 1 || body[0] !== want) problems.push(`ci.yml ${what} run 只许是这一行：${want}（现在是 ${JSON.stringify(body)}）`);
+      // 这一步所在的 job
+      let j = s;
+      while (j >= 0 && !/^ {2}[\w-]+\s*:\s*$/.test(lines[j])) j--;
+      if (j >= 0) {
+        const job = lines[j].trim().replace(/:$/, '');
+        let k = j + 1;
+        while (k < lines.length && !/^ {2}[\w-]+\s*:\s*$/.test(lines[k]) && !/^\S/.test(lines[k])) k++;
+        const jobLines = lines.slice(j + 1, k);
+        const jobKeys = jobLines.filter((l) => /^ {4}[\w-]+\s*:/.test(l)).map((l) => l.trim().split(':')[0]);
+        const bad = jobKeys.filter((x) => ['if', 'continue-on-error', 'defaults'].includes(x));
+        if (bad.length) problems.push(`job ${job} 不许有 ${bad.join('、')}（会让这一步不跑或失败不算）`);
+        if (/GITHUB_ENV|GITHUB_PATH/.test(jobLines.join('\n'))) problems.push(`job ${job} 里写了 GITHUB_ENV / GITHUB_PATH（能给后面的步骤塞环境变量）`);
+        const ok = ci.match(/^ {2}ci-ok\s*:\s*\n(?: {4}.*\n)*? {4}needs\s*:\s*\[([^\]]*)\]/m);
+        if (!ok || !ok[1].split(',').map((x) => x.trim()).includes(job)) problems.push(`ci-ok 的 needs 里没有 ${job}`);
+      }
     }
   }
   if (/NODE_OPTIONS/.test(ci)) problems.push('ci.yml 里出现了 NODE_OPTIONS（能给 node --test 塞 --test-skip-pattern 之类）');
@@ -376,7 +384,8 @@ export function auditCi(ci, runner) {
     const k = exec.findIndex((l, n) => l !== RUNNER[n]);
     problems.push(`scripts/node-junit.sh 去掉注释和空行后要和 check-checks.mjs 里的 RUNNER 一字不差（第 ${k < 0 ? RUNNER.length + 1 : k + 1} 行起不一样：${JSON.stringify(exec[k] ?? '（没有了）')}）`);
   }
-  return problems;
+  // 两步在同一个 job 时，job 的问题只报一次
+  return [...new Set(problems)];
 }
 
 /** files：{ 路径: 内容 }（scripts/ 下的文件）；返回问题清单 */

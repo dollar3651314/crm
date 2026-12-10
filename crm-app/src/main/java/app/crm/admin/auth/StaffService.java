@@ -237,8 +237,9 @@ public class StaffService {
     String token = issueInvite(id);
     sendInvite(e, n, token, role.name());
     mail.securityAlert("STAFF_NEW", "【安全提醒】新建后台员工 / New staff account",
-        ctx.name() + " 新建了员工 #" + id + "（" + AdminAuthService.maskEmail(lc) + "，角色：" + role.name() + "），原因：" + reason.strip() + "\n\n"
-            + ctx.name() + " created staff #" + id + " (role: " + role.name() + "). Reason: " + reason.strip());
+        MailText.v(ctx.name()) + " 新建了员工 #" + id + "（" + MailText.v(AdminAuthService.maskEmail(lc)) + "，角色：" + MailText.v(role.name()) + "），原因："
+            + MailText.v(reason.strip()) + "\n\n" + MailText.v(ctx.name()) + " created staff #" + id + " (role: " + MailText.v(role.name()) + "). Reason: "
+            + MailText.v(reason.strip()));
     return id;
   }
 
@@ -403,8 +404,9 @@ public class StaffService {
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
         Map.of("role", before.roleName()), Map.of("role", role.name()), null, ctx.ip(), reason.strip(), true));
     mail.securityAlert("STAFF_ROLE", "【安全提醒】后台员工改了角色 / Staff role changed",
-        ctx.name() + " 把员工 #" + id + " 的角色从「" + before.roleName() + "」改成「" + role.name() + "」，原因：" + reason.strip() + "\n\n"
-            + ctx.name() + " changed the role of staff #" + id + " from " + before.roleName() + " to " + role.name() + ". Reason: " + reason.strip());
+        MailText.v(ctx.name()) + " 把员工 #" + id + " 的角色从「" + MailText.v(before.roleName()) + "」改成「" + MailText.v(role.name()) + "」，原因："
+            + MailText.v(reason.strip()) + "\n\n" + MailText.v(ctx.name()) + " changed the role of staff #" + id + " from " + MailText.v(before.roleName()) + " to "
+            + MailText.v(role.name()) + ". Reason: " + MailText.v(reason.strip()));
   }
 
   /** 发一张新的邀请（72 小时），返回令牌原值（只在这里出现一次） */
@@ -424,7 +426,7 @@ public class StaffService {
     String link = inviteLink(token);
     String deadline = wall(now().plus(INVITE_TTL));
     mail.enqueue("STAFF_INVITE", to, "邀请你加入 crm 内部后台 / Invitation to the crm admin console",
-        name + "，你好：\n\n你被邀请使用 crm 内部后台" + (roleName == null ? "" : "（角色：" + roleName + "）") + "。请在 " + deadline
+        MailText.v(name) + "，你好：\n\n你被邀请使用 crm 内部后台" + (roleName == null ? "" : "（角色：" + MailText.v(roleName) + "）") + "。请在 " + deadline
             + "（服务器时间）前打开下面的链接，设置密码并绑定 2FA（Authenticator），绑好才能登录：\n" + link
             + "\n\n链接只能用一次，不要转发给别人。不是你申请的请忽略这封邮件。\n\n"
             + "You have been invited to the crm admin console. Open the link before " + deadline + " (server time) to set your password and bind 2FA:\n"
@@ -442,7 +444,7 @@ public class StaffService {
     String e = email == null ? "" : email.strip();
     if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "--email 格式不对");
     String n = name == null ? "" : name.strip();
-    if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "--name 必填（最多 64 个字）");
+    if (Reset2faService.blank(n) || n.length() > 64) throw new BizException(400, "NAME_INVALID", "--name 必填（最多 64 个字）");
     // 员工名会显示在后台、写进审计和邀请：和经办人同一套字符检查（PR #15 测试审查 🟡3）
     Reset2faService.checkChars("NAME_BAD_CHAR", "--name", n);
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
@@ -489,7 +491,7 @@ public class StaffService {
         identity.isEmpty() ? null : identity, null, null, true));
     String token = issueInvite(id);
     mail.securityAlert("STAFF_NEW", "【安全提醒】服务器命令建了首位超管 / First super admin created",
-        actorName + " 用服务器命令给 " + AdminAuthService.maskEmail(lc) + " 发了超管邀请（员工 #" + id + "）\n\n" + actorName
+        MailText.v(actorName) + " 用服务器命令给 " + MailText.v(AdminAuthService.maskEmail(lc)) + " 发了超管邀请（员工 #" + id + "）\n\n" + MailText.v(actorName)
             + " issued a super admin invitation for staff #" + id + " from the server.");
     return Map.of("staffId", id, "link", inviteLink(token), "expiresAt", wall(now().plus(INVITE_TTL)));
   }

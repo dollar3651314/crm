@@ -251,7 +251,8 @@ public class RoleService {
 
   private void alertAdded(AdminContext ctx, String role, Collection<String> added, String reason) {
     mail.securityAlert("ROLE_PERMS", "【安全提醒】角色加了权限点 / Role permissions added",
-        ctx.name() + " 给角色「" + role + "」加了权限点：" + String.join("、", added) + "，原因：" + reason.strip() + "\n\n"
-            + ctx.name() + " added permissions to role " + role + ": " + String.join(", ", added) + ". Reason: " + reason.strip());
+        MailText.v(ctx.name()) + " 给角色「" + MailText.v(role) + "」加了权限点：" + MailText.v(String.join("、", added)) + "，原因：" + MailText.v(reason.strip())
+            + "\n\n" + MailText.v(ctx.name()) + " added permissions to role " + MailText.v(role) + ": " + MailText.v(String.join(", ", added)) + ". Reason: "
+            + MailText.v(reason.strip()));
   }
 }
