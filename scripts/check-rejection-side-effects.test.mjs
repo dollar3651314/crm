@@ -59,7 +59,7 @@ test('反例：只写在注释里的 assertThat / audit 不算核对过；字符
 });
 
 // PR #12 运维安全审查 🟢1：第一版能被下面 6 种写法骗过，这一版都要报
-test('骗法①：assertThat(true) 加一个名字带 audit 的变量，不算核对（字面量断言不算，审计要在断言里查 audit_log）', () => {
+test('绕过：骗法①：assertThat(true) 加一个名字带 audit 的变量，不算核对（字面量断言不算，审计要在断言里查 audit_log）', () => {
   const src = [
     t('r1', '    long auditsBefore = 0;\n    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(true).isTrue();'),
     t('r2', '    long auditsBefore = n();\n    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(stOf(1)).isEqualTo("ACTIVE");\n    assertThat(auditsBefore).isEqualTo(auditsBefore);'),
@@ -69,12 +69,12 @@ test('骗法①：assertThat(true) 加一个名字带 audit 的变量，不算�
   assert.deepEqual(names(src), ['r1', 'r2', 'r3']);
 });
 
-test('骗法②：status().is(409) 这种写法也算被拒', () => {
+test('绕过：骗法②：status().is(409) 这种写法也算被拒', () => {
   const src = [t('s1', '    postJson("/x", IP, m).andExpect(status().is(409));'), t('ok', '    postJson("/x", IP, m).andExpect(status().is(200));')].join('\n');
   assert.deepEqual(names(src), ['s1']);
 });
 
-test('骗法③：URL 放在变量里——解析出是员工 / 角色接口就要核审计；解析不出也按员工 / 角色接口算', () => {
+test('绕过：骗法③：URL 放在变量里——解析出是员工 / 角色接口就要核审计；解析不出也按员工 / 角色接口算', () => {
   const src = [
     t('u1', '    String url = "/api/admin/staff/" + id + "/disable";\n    postJson(url, IP, req(), c).andExpect(status().isForbidden());\n    assertThat(stOf(id)).isEqualTo("ACTIVE");'),
     t('u2', '    postJson(urlFor(id), IP, req(), c).andExpect(status().isForbidden());\n    assertThat(stOf(id)).isEqualTo("ACTIVE");'),
@@ -84,12 +84,12 @@ test('骗法③：URL 放在变量里——解析出是员工 / 角色接口就�
   assert.match(uncheckedRejections(src)[1].why, /变量/);
 });
 
-test('骗法④：用例后面一个没被调用的方法里的断言，不算进前一个用例（按方法边界切）', () => {
+test('绕过：骗法④：用例后面一个没被调用的方法里的断言，不算进前一个用例（按方法边界切）', () => {
   const src = t('v1', '    postJson("/x", IP, m).andExpect(status().isConflict());') + '\n  private void unused() {\n    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(0);\n  }\n';
   assert.deepEqual(names(src), ['v1']);
 });
 
-test('骗法⑤：辅助方法包一层——调用的辅助方法是空的不算核对；被拒写在辅助方法里也照样查；辅助方法里真有断言的算', () => {
+test('绕过：骗法⑤：辅助方法包一层——调用的辅助方法是空的不算核对；被拒写在辅助方法里也照样查；辅助方法里真有断言的算', () => {
   const src = [
     t('w1', '    postJson("/x", IP, m).andExpect(status().isConflict());\n    sideEffectsChecked();'),
     '  void sideEffectsChecked() {\n  }\n',
@@ -105,7 +105,7 @@ test('骗法⑤：辅助方法包一层——调用的辅助方法是空的不�
   assert.deepEqual(names(before), ['denyRole']);
 });
 
-test('骗法⑥：andReturn() 之后再 assertEquals(403, …getStatus()) / assertThat(…getStatus()).isEqualTo(409) 也算被拒，后面要核对', () => {
+test('绕过：骗法⑥：andReturn() 之后再 assertEquals(403, …getStatus()) / assertThat(…getStatus()).isEqualTo(409) 也算被拒，后面要核对', () => {
   const src = [
     t('x1', '    MvcResult r = postJson("/x", IP, m).andReturn();\n    assertEquals(403, r.getResponse().getStatus());'),
     t('x2', '    var r = mvc.perform(post("/api/admin/roles/1").content("{}")).andReturn();\n    assertThat(r.getResponse().getStatus()).isEqualTo(409);\n    assertThat(version(1)).isEqualTo(v);'),
@@ -122,7 +122,7 @@ test('方法边界：字符串、文本块里的大括号和 // 不影响切分'
 
 // ---------------------------------------------------------------- PR #13 测试审查 🟡2 的 7 种绕过
 
-test('审查 A：审计断言要 isEqualTo(被拒之前用同一条 SQL 读的值)——恒真断言、比较常数、之前没读、读的是别的 SQL、被拒之后才读，都不算；+N（越权多记一条）算', () => {
+test('绕过：审查 A：审计断言要 isEqualTo(被拒之前用同一条 SQL 读的值)——恒真断言、比较常数、之前没读、读的是别的 SQL、被拒之后才读，都不算；+N（越权多记一条）算', () => {
   const pre = '    long n = count("SELECT COUNT(*) FROM audit_log");\n';
   const deny = '    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n';
   const src = [
@@ -138,7 +138,7 @@ test('审查 A：审计断言要 isEqualTo(被拒之前用同一条 SQL 读的�
   assert.deepEqual(names(src), ['a1', 'a2', 'a3', 'a4', 'a5']);
 });
 
-test('审查 B：状态码断言写在 lambda 里（andExpect(r -> …403…)）也算被拒', () => {
+test('绕过：审查 B：状态码断言写在 lambda 里（andExpect(r -> …403…)）也算被拒', () => {
   const src = [
     t('b1', '    postJson("/x", IP, m).andExpect(r -> assertThat(r.getResponse().getStatus()).isEqualTo(403));'),
     t('b2', '    postJson("/x", IP, m).andExpect(r -> assertEquals(409, r.getResponse().getStatus()));\n    assertThat(n()).isOne();'),
@@ -147,7 +147,7 @@ test('审查 B：状态码断言写在 lambda 里（andExpect(r -> …403…)）
   assert.deepEqual(names(src), ['b1']);
 });
 
-test('审查 C：assertEquals(FORBIDDEN, …getStatus()) / HttpStatus.CONFLICT.value() 这种 4xx 常量名也算被拒', () => {
+test('绕过：审查 C：assertEquals(FORBIDDEN, …getStatus()) / HttpStatus.CONFLICT.value() 这种 4xx 常量名也算被拒', () => {
   const src = [
     t('c1', '    MvcResult r = postJson("/x", IP, m).andReturn();\n    assertEquals(HttpStatus.FORBIDDEN.value(), r.getResponse().getStatus());'),
     t('c2', '    postJson("/x", IP, m).andExpect(r -> assertEquals(CONFLICT.value(), r.getResponse().getStatus()));'),
@@ -156,7 +156,7 @@ test('审查 C：assertEquals(FORBIDDEN, …getStatus()) / HttpStatus.CONFLICT.v
   assert.deepEqual(names(src), ['c1', 'c2']);
 });
 
-test('审查 D：perform(request(HttpMethod.POST, url))、perform(multipart(url)) 也算写请求；request(HttpMethod.GET, …) 不算', () => {
+test('绕过：审查 D：perform(request(HttpMethod.POST, url))、perform(multipart(url)) 也算写请求；request(HttpMethod.GET, …) 不算', () => {
   const src = [
     t('d1', '    mvc.perform(request(HttpMethod.POST, "/x").content("{}")).andExpect(status().isForbidden());'),
     t('d2', '    mvc.perform(MockMvcRequestBuilders.request(org.springframework.http.HttpMethod.DELETE, "/api/admin/roles/1")).andExpect(status().isConflict());\n    assertThat(n()).isOne();'),
@@ -167,7 +167,7 @@ test('审查 D：perform(request(HttpMethod.POST, url))、perform(multipart(url)
   assert.match(uncheckedRejections(src)[1].why, /audit_log/);
 });
 
-test('审查 F：isMethodNotAllowed()、isPayloadTooLarge()、isServiceUnavailable() 这类都算被拒；isCreated()、isNoContent() 算成功', () => {
+test('绕过：审查 F：isMethodNotAllowed()、isPayloadTooLarge()、isServiceUnavailable() 这类都算被拒；isCreated()、isNoContent() 算成功', () => {
   const src = [
     t('f1', '    postJson("/x", IP, m).andExpect(status().isMethodNotAllowed());'),
     t('f2', '    postJson("/x", IP, m).andExpect(status().isPayloadTooLarge());'),
@@ -189,7 +189,7 @@ test('检查不到的（写在脚本注释里，只能靠审查）：A 非审计
   assert.deepEqual(names(src), []);
 });
 
-test('PR #13 运维安全审查 🟢3①：请求对象放在变量里 perform(req)——赋值成写请求的算，赋值成 get 的不算，找不到赋值的按写请求算', () => {
+test('绕过：PR #13 运维安全审查 🟢3①：请求对象放在变量里 perform(req)——赋值成写请求的算，赋值成 get 的不算，找不到赋值的按写请求算', () => {
   const src = [
     t('pv1', '    var req = post("/x").content("{}");\n    mvc.perform(req).andExpect(status().isForbidden());'),
     t('pv2', '    var req = get("/x");\n    mvc.perform(req).andExpect(status().isForbidden());'),
@@ -201,7 +201,7 @@ test('PR #13 运维安全审查 🟢3①：请求对象放在变量里 perform(r
   assert.deepEqual(names(src), ['pv1', 'send', 'pv4']);
 });
 
-test('PR #13 运维安全审查 🟢3②：status().is(变量)——变量是 4xx（数字、HttpStatus 常量）算被拒，2xx 算成功，找不到赋值按被拒算', () => {
+test('绕过：PR #13 运维安全审查 🟢3②：status().is(变量)——变量是 4xx（数字、HttpStatus 常量）算被拒，2xx 算成功，找不到赋值按被拒算', () => {
   const src = [
     t('sv1', '    int code = 403;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
     t('sv2', '    int code = HttpStatus.CONFLICT.value();\n    postJson("/x", IP, m).andExpect(status().is(code));'),
@@ -214,7 +214,7 @@ test('PR #13 运维安全审查 🟢3②：status().is(变量)——变量是 4x
   assert.deepEqual(names(src), ['sv1', 'sv2', 'expect', 'sv5']);
 });
 
-test('PR #14 测试审查 🟢4：status().is(变量) 的三种漏法——赋值里 2xx、4xx 都有按被拒；比较 == 不算赋值；字段赋值 r.code = 不算；只认声明式赋值', () => {
+test('绕过：PR #14 测试审查 🟢4：status().is(变量) 的三种漏法——赋值里 2xx、4xx 都有按被拒；比较 == 不算赋值；字段赋值 r.code = 不算；只认声明式赋值', () => {
   const src = [
     t('mix', '    int code = strict ? 200 : 403;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
     t('cmp', '    int code = 403;\n    boolean b = code == 200;\n    postJson("/x", IP, m).andExpect(status().is(code));'),

@@ -24,6 +24,8 @@ crm:
   mail:
     # 发送任务不自己跑（每个用例手动 flush，结果确定）
     poll-ms: 3600000
+    # 第一轮也不自己跑（以前写死 5 秒：上下文起来 5 秒后后台发一轮，和用例手动 flush 抢信，PR #15 测试审查 🟡4）
+    initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   ops:
     token-file: ${java.io.tmpdir}/crm-ops-token-test

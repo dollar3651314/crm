@@ -15,7 +15,7 @@ test('钉了版本和 digest、各处一致：通过；自己的镜像变量不�
   assert.deepEqual(checkRefs(refs), []);
 });
 
-test('浮动标签、只有版本、只有 digest 都拦', () => {
+test('绕过：浮动标签、只有版本、只有 digest 都拦', () => {
   for (const r of ['mysql:8.4', 'mysql', `mysql@sha256:${D1}`, 'mysql:latest']) {
     assert.match(checkRefs(imageRefs('ci.yml', `        image: ${r}`)).join(), /没有钉到/, r);
   }
@@ -27,7 +27,7 @@ test('同一版本两处 digest 不一样就拦', () => {
   assert.match(checkRefs(refs).join(), /digest 和 a\/Dockerfile:1 不一样/);
 });
 
-test('只放过自己镜像的变量写法；第三方镜像借变量躲检查的都拦（PR #6 运维安全 🟡5）', () => {
+test('绕过：只放过自己镜像的变量写法；第三方镜像借变量躲检查的都拦（PR #6 运维安全 🟡5）', () => {
   for (const r of ['MYSQL', 'CRM_DB'].map((v) => '${' + v + '_IMAGE:-mysql:8.4}').concat(['${' + 'CRM_WEB_IMAGE}', '$IMG'])) {
     assert.match(checkRefs(imageRefs('compose.yml', `    image: ${r}`)).join(), /用变量指定镜像/, r);
   }

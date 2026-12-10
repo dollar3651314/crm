@@ -99,6 +99,8 @@ jobs:
         run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
+      - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
+        run: node scripts/check-checks.mjs
       - name: 检查脚本自己的测试
         run: |
           scripts/node-junit.sh reports scripts/*.test.mjs

@@ -156,7 +156,7 @@ const notCounted = (name, text) => {
   assert.match(check(t, opts()).problems.join('\n'), new RegExp(`AC-01-01 指向的用例文件里没有以这个编号命名的用例：${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), text);
 };
 
-test('注释掉的用例不算（// 和 /* */，Java 和 JS 都一样）', () => {
+test('绕过：注释掉的用例不算（// 和 /* */，Java 和 JS 都一样）', () => {
   notCounted('scripts/c1.test.mjs', "// test('AC-01-01 主路径', () => {});\ntest('别的', () => {});");
   notCounted('scripts/c2.test.mjs', "/*\ntest('AC-01-01 主路径', () => {});\n*/");
   notCounted('crm-app/src/test/java/C3.java', '// @Test @DisplayName("AC-01-01 主路径") void a() {}\n@Test void b() {}');
@@ -170,7 +170,7 @@ test('注释掉的用例不算（// 和 /* */，Java 和 JS 都一样）', () =>
   assert.equal(stripComments(x).length, x.length);
 });
 
-test('跳过的用例不算：skip、fixme、todo、xit、describe.skip、用例里调 test.skip()', () => {
+test('跳过的用例不算（字面上带 skip / todo，不标绕过组）：skip、fixme、todo、xit、describe.skip、用例里调 test.skip()', () => {
   notCounted('scripts/s1.test.mjs', "test.skip('AC-01-01 主路径', () => {});");
   notCounted('scripts/s2.test.mjs', "test.fixme('AC-01-01 主路径', async () => {});");
   notCounted('scripts/s3.test.mjs', "it.skip('AC-01-01 主路径', () => {});");
@@ -324,13 +324,13 @@ test('认不出归哪个 job 的用例文件直接报错（不会静默沿用）
   assert.match(problems(t), /tools\/x.test.mjs 不归任何 CI job/);
 });
 
-test('期望失败（test.fail、it.fails）静态也不算', () => {
+test('绕过：期望失败（test.fail、it.fails）静态也不算', () => {
   notCounted('e2e/tests/f1.spec.ts', "test.fail('AC-01-01 主路径', async () => {});");
   notCounted('e2e/tests/f2.spec.ts', "test('AC-01-01 主路径', async () => {\n  test.fail();\n});");
   notCounted('web/admin/src/f3.test.ts', "it.fails('AC-01-01 主路径', () => {});");
 });
 
-test('直接改 testInfo.expectedStatus 也不算覆盖：静态拦写法，运行时按 e2e 夹具记的 expected-status 文件判失败（PR #6 测试复审 🟡1）', () => {
+test('绕过：直接改 testInfo.expectedStatus 也不算覆盖：静态拦写法，运行时按 e2e 夹具记的 expected-status 文件判失败（PR #6 测试复审 🟡1）', () => {
   const t = base();
   files['e2e/tests/es.spec.ts'] = "test('AC-01-01 主路径', async ({}, testInfo) => {\n  testInfo.expectedStatus = 'failed';\n});";
   t.acs[0].tests = ['e2e/tests/es.spec.ts'];
@@ -426,7 +426,7 @@ test('e2e 用例都从 support/fixtures 引 test（不然不记推断标记）',
   }
 });
 
-test('e2e 用例里出现 inferredHits 一律报错（PR #6 测试 🟡②：test.extend 覆盖自动夹具会绕过 expected-status 和推断计数），没被对照表引用的文件也查', () => {
+test('绕过：e2e 用例里出现 inferredHits 一律报错（PR #6 测试 🟡②：test.extend 覆盖自动夹具会绕过 expected-status 和推断计数），没被对照表引用的文件也查', () => {
   const t = base();
   files['e2e/tests/ov.spec.ts'] = "import { test as b } from '../support/fixtures';\nconst test = b.extend({ inferredHits: [async ({}, use) => use(), { auto: true }] });\ntest('AC-01-01 主路径', async () => {});";
   t.acs[0].tests = ['e2e/tests/ov.spec.ts'];

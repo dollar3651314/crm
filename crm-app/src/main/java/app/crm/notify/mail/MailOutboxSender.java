@@ -37,7 +37,9 @@ public class MailOutboxSender {
     this.from = from;
   }
 
-  @Scheduled(fixedDelayString = "${crm.mail.poll-ms:2000}", initialDelay = 5000)
+  // 第一轮的延迟也从配置读：测试里设成 1 小时（以前写死 5 秒，测试只改了间隔，每个上下文起来 5 秒后后台照样发一轮，
+  // 和用例里手动 flush 抢同一封信，Reset2faTest.AC_14_63 偶发 0 封；PR #15 测试审查 🟡4、C57）
+  @Scheduled(fixedDelayString = "${crm.mail.poll-ms:2000}", initialDelayString = "${crm.mail.initial-delay-ms:5000}")
   public void scheduled() {
     try {
       flush();

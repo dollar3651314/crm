@@ -68,13 +68,58 @@ public class Reset2faService {
   static final int WHY_MAX = 500;
   static final int COMMAND_MAX = 64;
 
-  /** 服务器命令的 --operator：必填、最多 OPERATOR_MAX 个字。reset-2fa、admin-init 共用 */
+  /**
+   * 服务器命令的文字参数（--operator、--reason、admin-init 的 --name）里不许出现的字（PR #14 运维安全审查 🟢1、PR #15 测试审查 🟡3 🟢1）：
+   * 控制字符（换行、ESC 等，Cc）、格式字符（方向控制 U+202E、零宽字符等，Cf；**ZWNJ U+200C、ZWJ U+200D 也在里面**，波斯文名字、表情组合会被拒，
+   * 经办人都是内部运维，可以接受）、行 / 段分隔符（U+2028、U+2029）、单独的代理码元（Cs）、私用区（Co）、未分配码位（Cn）、
+   * 看不见的填充字（韩文 U+3164、U+115F、U+1160、U+FFA0，盲文空白 U+2800）、组合用字形连接符 U+034F。
+   * 这些参数写进审计和安全提醒邮件正文：换行能在邮件里伪造出"另一条提醒"，ANSI 转义、方向控制能把终端和界面上的字显示成别的，填充字能让"必填"形同虚设
+   */
+  static final java.util.regex.Pattern BAD_OPERATOR_CHAR =
+      java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Co}\\p{Cn}\\u3164\\u115F\\u1160\\uFFA0\\u2800\\u034F]");
+  /** 组合附加符最多连着几个（越南文分解写法要 2 个；再多就是 Zalgo 叠字，把上下行盖住） */
+  static final int MAX_COMBINING_RUN = 3;
+  private static final java.util.regex.Pattern COMBINING_RUN = java.util.regex.Pattern.compile("\\p{M}{" + (MAX_COMBINING_RUN + 1) + ",}");
+
+  /** 服务器命令的 --operator：必填、最多 OPERATOR_MAX 个字、不能有控制 / 格式等字符。reset-2fa、admin-init 共用 */
   static void checkOperator(String operator) {
     if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
     String o = operator.strip();
     if (o.codePointCount(0, o.length()) > OPERATOR_MAX) {
       throw new BizException(400, "OPERATOR_TOO_LONG", "--operator 最多 " + OPERATOR_MAX + " 个字", Map.of("max", OPERATOR_MAX));
     }
+    checkChars("OPERATOR_INVALID", "--operator", o);
+  }
+
+  /** 服务器命令的文字参数不能有 BAD_OPERATOR_CHAR 里的字、不能连着超过 MAX_COMBINING_RUN 个组合附加符：400 code，带 char（第一个不合格的字） */
+  static void checkChars(String code, String label, String value) {
+    if (value == null) return;
+    java.util.regex.Matcher m = BAD_OPERATOR_CHAR.matcher(value);
+    if (m.find()) {
+      String cp = String.format("U+%04X", value.codePointAt(m.start()));
+      throw new BizException(400, code, label + " 不能有换行、控制字符、方向控制符或看不见的字（发现 " + cp + "）", Map.of("char", cp));
+    }
+    java.util.regex.Matcher c = COMBINING_RUN.matcher(value);
+    if (c.find()) {
+      String cp = String.format("U+%04X", value.codePointAt(c.start()));
+      throw new BizException(400, code, label + " 不能连着超过 " + MAX_COMBINING_RUN + " 个组合附加符（从 " + cp + " 起）", Map.of("char", cp));
+    }
+  }
+
+  /** 控制 / 格式等不许的字、过长的组合附加符串换成看得见的 \\uXXXX（写审计前用：被拒的经办人原样记下来，但不能在界面、邮件、终端里伪造出别的内容） */
+  static String visible(String s) {
+    if (s == null) return null;
+    StringBuilder b = new StringBuilder();
+    int run = 0;
+    for (int c : s.codePoints().toArray()) {
+      String ch = new String(Character.toChars(c));
+      boolean mark = ch.matches("\\p{M}");
+      run = mark ? run + 1 : 0;
+      // 不许的字，和连着超过 MAX_COMBINING_RUN 个之后的组合附加符（Zalgo 叠字），都换成 \\uXXXX
+      if (BAD_OPERATOR_CHAR.matcher(ch).matches() || run > MAX_COMBINING_RUN) b.append(String.format("\\u%04X", c));
+      else b.appendCodePoint(c);
+    }
+    return b.toString();
   }
 
   /** 按字（码点）截到 max 个，截了在末尾加"…" */
@@ -90,6 +135,8 @@ public class Reset2faService {
   public long byServerCommand(String staffRef, String operator, String reason, Map<String, String> identity) {
     checkOperator(operator);
     Reasons.check(reason, "--reason 必填");
+    // --reason 原样进安全提醒邮件正文：和经办人同一套字符检查（PR #15 测试审查 🟡3；后台按钮里填的原因先不管，交产品定）
+    checkChars("REASON_INVALID", "--reason", reason.strip());
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
         : repo.byEmail(staffRef == null ? "" : staffRef.strip().toLowerCase(Locale.ROOT));
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
@@ -116,10 +163,13 @@ public class Reset2faService {
   @Transactional
   public void serverRefused(String command, String operator, String why, Map<String, String> identity) {
     Map<String, Object> extra = new LinkedHashMap<>(identity);
-    extra.put("command", clip(command, COMMAND_MAX));
-    extra.put("why", clip(why, WHY_MAX));
-    String op = operator == null || operator.isBlank() ? "（没填）" : clip(operator, OPERATOR_MAX);
-    if (operator != null && !operator.isBlank() && !op.equals(operator.strip())) extra.put("operatorTruncated", true);
+    extra.put("command", clip(visible(command), COMMAND_MAX));
+    extra.put("why", clip(visible(why), WHY_MAX));
+    // 控制 / 格式字符先换成 \\uXXXX 再截（PR #14 运维安全审查 🟢1）：actor_name 是普通列，界面、导出里原样显示
+    String shown = operator == null ? null : visible(operator.strip());
+    String op = operator == null || operator.isBlank() ? "（没填）" : clip(shown, OPERATOR_MAX);
+    if (operator != null && !operator.isBlank() && !shown.equals(operator.strip())) extra.put("operatorEscaped", true);
+    if (operator != null && !operator.isBlank() && !op.equals(shown)) extra.put("operatorTruncated", true);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, "服务器命令·" + op),
         AdminAuthService.CATEGORY, null, null, "拒绝·服务器命令", null, null, extra, null, null, true));
   }

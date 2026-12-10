@@ -1,0 +1,415 @@
+#!/usr/bin/env node
+// 机器检查的机器检查（C165 ③：《机器检查自己能被绕过》已出现 3 次——PR #12 运维安全审查 🟢1、PR #13 测试审查 🟡1🟡2、PR #14 测试审查 🟢4，
+// 都是检查脚本被新写法骗过、事后才补反例；第 3 次起改成机器检查）。
+// PR #15 测试审查 🟡1🟡2 用 14 种写法骗过了第一版（跳过、吞失败、筛用例、用例边界），这一版改成**白名单**：只认一种写法，别的一律报。
+//
+// 约定（写进了项目地图"不能破坏的约定"第 25 条）：
+//   每个 scripts/check-*.mjs 都要有同名的 scripts/check-*.test.mjs，里面至少一条有效的"绕过组"用例，所有标了"绕过："的用例都必须有效：
+//   ① 顶格写成 test('绕过：…', () => { … }) 或 it(…)：test / it 后面不许有 .skip / .only 之类；只许两个参数（不许传选项）；
+//      用例名是字面量、以"绕过："（全角冒号）开头；用例函数只许是不带参数的箭头函数（() => / async () =>），拿不到测试上下文 t；
+//   ② 用例体（按括号配对取到 test( 对应的 ) 为止）里不许出现 skip、todo 这两个词（字符串里也算），不许再开子测试；
+//   ③ 用例体里调到被测脚本：直接用从 ./check-*.mjs 引进来的名字，或者调同文件顶格定义、本身用到这些名字的辅助函数，或者写了脚本文件名（子进程跑脚本）；
+//   ④ 用例体里有真的断言：node:assert 引进来的名字（assert(…)、assert.xxx(…)、解构出来的 deepEqual(…)），参数里有变量或调用；
+//      或者调了顶格定义、本身有这种断言的辅助函数；用到的辅助函数里也不许出现 skip、todo；
+//   ⑤ 整个文件：不许 .only / only:、describe.skip；test、it 只许从 node:test 引进来，不许重新绑定（const test = …、test = …、import { x as test }）；
+//      不许改 node:assert 的成员（assert.ok = …）；不许碰 process.exit / exitCode / on / once / kill / abort。
+//   用例体里写的是"该被拦下的绕过写法"，断言脚本拦下了它们。字面上就得带 skip / todo 的反例（测"跳过的用例不算"这类）照常写，只是不标"绕过："。
+// CI（白名单）：ci.yml 里跑 scripts/*.test.mjs 的那一步只许有 name 和 run 两个键、run 只许是 scripts/node-junit.sh reports scripts/*.test.mjs 这一行；
+//   这一步所在的 job 不许有 if / continue-on-error / defaults，job 里不许写 GITHUB_ENV / GITHUB_PATH；ci-ok 的 needs 里要有这个 job；
+//   整个 ci.yml 不许出现 NODE_OPTIONS；scripts/node-junit.sh 去掉注释和空行后要和下面 RUNNER 一字不差（改它要同时改这里，审查看得见）。
+//
+// **这个检查自己能被怎么骗**：
+//   拦了（反例在 .test.mjs）：a 没有测试文件 / 测试文件改名放别处；b 标记写在注释、字符串（含多行模板字符串里的一行）、缩进的用例、模板字符串拼的名字里；
+//     c 跳过：test.skip / todo / only、选项（字面量、变量、展开、计算属性都不许传选项）、t.skip() / t['skip']()（用例函数不许带参数）、
+//       子测试、const test = t0.skip 换掉 test、文件里别的用例 .only、describe.skip；
+//     d 用例体没调被测脚本、测的是拷贝、被测脚本的名字只在字符串里；e 没有断言、断言只有字面量；
+//     f CI：那一步加 if、continue-on-error、env（含 NODE_OPTIONS）、|| true、|| echo、; exit 0、set +e，job 级 if / continue-on-error、
+//       前面的步骤写 GITHUB_ENV，ci-ok 不等这个 job；node-junit.sh 改成 exit 0、set +e、加 --test-skip-pattern / --test-name-pattern / --test-only、
+//       || fail=1 只写在注释里；g 用例边界：test 后面顶格再定义一个不调用的函数，里面的断言不算进用例。
+//   拦不了（只能靠审查）：h 断言恒真但带着被测函数（assert.ok(check(x) !== undefined)）；i 绕过组里放的不是真绕过写法；
+//     j 控制流里藏掉断言（if (false)、提前 return、try / catch 吞掉断言失败、没 await 的 promise）；
+//     k 被测脚本自己认出"在测试里"就放行（例如看 NODE_TEST_CONTEXT）；l 用 node:test 的 mock 替换 assert 或被测函数、Object.defineProperty 改模块；
+//     m 动态拼出的成员名（assert['dee' + 'pEqual'] = …）；n 不叫 scripts/check-*.mjs 的检查（deploy/crm.test.mjs、LockingReadTest、ci-coverage.sh）；
+//     o CI 里别的 job 改坏工作区（只看这一步所在的 job）、工作流级的 env / defaults 以外的手段（.npmrc、node --env-file 之类）。
+//   误报（宁可多报，下面这些写法要换个写法）：辅助函数套两层以上才调到被测脚本或断言；不用 node:assert 的断言（expect 之类）；
+//     要传选项、要用测试上下文 t 的用例；字面上带 skip / todo 的反例（不标"绕过："就行）；测试文件里正当使用 process.on 之类。
+// 用法：node scripts/check-checks.mjs（在仓库根目录）；有问题退出码 1。
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const MARK = '绕过：';
+export const RUN_LINE = 'scripts/node-junit.sh reports scripts/*.test.mjs';
+/** scripts/node-junit.sh 去掉注释、空行、首尾空白后的样子 */
+export const RUNNER = [
+  'set -euo pipefail',
+  'out=$1',
+  'shift',
+  'mkdir -p "$out"',
+  'fail=0',
+  'for f in "$@"; do',
+  `name=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$f")`,
+  'node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$out/node~$name.xml" "$f" || fail=1',
+  'done',
+  'exit $fail',
+];
+
+const KW = /(?:^|[^\w$])(?:return|typeof|case|in|of|instanceof|new|delete|void|throw|yield|await|else|do)$/;
+
+/**
+ * 扫一遍 JS：code = 去掉注释（换成空格，换行留着）；bare = 在 code 的基础上把字符串、模板字符串、正则字面量的内容也换成空格（引号、斜杠留着）。
+ * 两个都和原文一样长，位置一一对应。
+ */
+export function lex(src) {
+  const code = src.split('');
+  const bare = src.split('');
+  const blank = (arr, from, to) => {
+    for (let k = from; k < to; k++) if (arr[k] !== '\n') arr[k] = ' ';
+  };
+  let i = 0;
+  let last = ''; // 上一个有意义的字符（判断 / 是除号还是正则）
+  const stack = []; // 模板字符串里的 ${ … }：记下大括号深度
+  while (i < src.length) {
+    const c = src[i];
+    const n = src[i + 1];
+    if (c === '/' && n === '/') {
+      let j = i;
+      while (j < src.length && src[j] !== '\n') j++;
+      blank(code, i, j);
+      blank(bare, i, j);
+      i = j;
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      const e = src.indexOf('*/', i + 2);
+      const j = e < 0 ? src.length : e + 2;
+      blank(code, i, j);
+      blank(bare, i, j);
+      i = j;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+      blank(bare, i + 1, Math.min(j, src.length));
+      i = j + 1;
+      last = c;
+      continue;
+    }
+    if (c === '`' || (c === '}' && stack.length && stack[stack.length - 1] === 0)) {
+      // 模板字符串（或者 ${ … } 结束后回到模板字符串里）：到下一个 ` 或 ${
+      if (c === '}') stack.pop();
+      let j = i + 1;
+      while (j < src.length && src[j] !== '`' && !(src[j] === '$' && src[j + 1] === '{')) j += src[j] === '\\' ? 2 : 1;
+      blank(bare, i + 1, Math.min(j, src.length));
+      if (src[j] === '$') {
+        stack.push(0);
+        i = j + 2;
+        last = '{';
+        continue;
+      }
+      i = j + 1;
+      last = '`';
+      continue;
+    }
+    if (c === '{' && stack.length) stack[stack.length - 1]++;
+    if (c === '}' && stack.length) stack[stack.length - 1]--;
+    if (c === '/') {
+      const before = src.slice(0, i).replace(/\s+$/, '');
+      if (last === '' || '(,=:[!&|?{};+-*%<>~^'.includes(last) || KW.test(before.slice(-12))) {
+        let j = i + 1;
+        let cls = false;
+        while (j < src.length && src[j] !== '\n') {
+          if (src[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (src[j] === '[') cls = true;
+          else if (src[j] === ']') cls = false;
+          else if (src[j] === '/' && !cls) break;
+          j++;
+        }
+        blank(bare, i + 1, j);
+        i = j + 1;
+        while (i < src.length && /[a-z]/.test(src[i])) i++;
+        last = '/';
+        continue;
+      }
+    }
+    if (!/\s/.test(c)) last = c;
+    i++;
+  }
+  return { code: code.join(''), bare: bare.join('') };
+}
+
+/** 去注释（给别的脚本和测试用） */
+export const stripJsComments = (src) => lex(src).code;
+/** 去注释、挖掉字符串内容 */
+export const blankStrings = (src) => lex(src).bare;
+
+/** 从 open（一个开括号的位置）找配对的闭括号（在 bare 上找，字符串、正则、注释都挖掉了） */
+export function matchBracket(bare, open) {
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const stack = [];
+  for (let k = open; k < bare.length; k++) {
+    const ch = bare[k];
+    if (pairs[ch]) stack.push(pairs[ch]);
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      if (stack.pop() !== ch) return -1;
+      if (!stack.length) return k;
+    }
+  }
+  return -1;
+}
+
+/** 按顶层逗号切参数（start、end 是括号里面的范围） */
+function splitArgs(bare, start, end) {
+  const out = [];
+  let depth = 0;
+  let from = start;
+  for (let k = start; k < end; k++) {
+    const ch = bare[k];
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth--;
+    else if (ch === ',' && depth === 0) {
+      out.push([from, k]);
+      from = k + 1;
+    }
+  }
+  if (bare.slice(from, end).trim()) out.push([from, end]);
+  return out;
+}
+
+/** 文件里顶格的 test / it 调用：{ mods, name, args: [[s, e]…], start, end, ok }（在 bare 上找，字符串里的不算） */
+export function topLevelTests(src) {
+  const { code, bare } = lex(src);
+  const out = [];
+  for (const m of bare.matchAll(/^(test|it)((?:\s*\.\s*\w+)*)\s*\(/gm)) {
+    const open = m.index + m[0].length - 1;
+    const close = matchBracket(bare, open);
+    if (close < 0) continue;
+    const args = splitArgs(bare, open + 1, close);
+    const first = args[0] ? code.slice(args[0][0], args[0][1]).trim() : '';
+    const lit = first.match(/^(['"])(.*)\1$/s) || first.match(/^`([^`$]*)`$/s);
+    out.push({ kind: m[1], mods: m[2].replace(/\s/g, ''), name: lit ? lit[lit.length - 1] : null, args, start: m.index, end: close + 1 });
+  }
+  return { code, bare, tests: out };
+}
+
+const IMPORT_RE = /\bimport\s+((?:(?!\bimport\b)[^;])*?)\s+from\s+(['"])([^'"]+)\2/g;
+/** 真的 import 语句（不在字符串、模板字符串里）：在行首，前面只有空白 */
+const realImport = (m, code) => /(?:^|\n)[ \t]*$/.test(code.slice(Math.max(0, m.index - 200), m.index));
+
+/** 从某个模块引进来的名字 */
+function importsFrom(code, moduleRe) {
+  const names = { def: [], named: [], star: [] };
+  for (const m of code.matchAll(IMPORT_RE)) {
+    if (!realImport(m, code) || !moduleRe.test(m[3])) continue;
+    const spec = m[1];
+    const braces = spec.match(/\{([\s\S]*)\}/);
+    if (braces) for (const part of braces[1].split(',')) {
+      const nm = part.trim().split(/\s+as\s+/).pop().trim();
+      if (nm) names.named.push(nm);
+    }
+    const rest = spec.replace(/\{[\s\S]*\}/, '').replace(/,/g, ' ').trim();
+    const star = rest.match(/\*\s+as\s+([\w$]+)/);
+    if (star) names.star.push(star[1]);
+    else if (/^[\w$]+$/.test(rest)) names.def.push(rest);
+  }
+  return names;
+}
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const word = (n) => new RegExp(`(?<![\\w$.])${esc(n)}(?![\\w$])`);
+
+/** 有没有真的断言：assert 名字的调用，参数（字符串、正则已挖掉）里有不是字面量的名字 */
+export function hasRealAssert(bare, asserts) {
+  const callees = [...asserts.callable].map((n) => `(?<![\\w$.])${esc(n)}\\s*\\(`).concat([...asserts.objects].map((n) => `(?<![\\w$.])${esc(n)}\\s*\\.\\s*[\\w$]+\\s*\\(`));
+  if (!callees.length) return false;
+  for (const m of bare.matchAll(new RegExp(callees.join('|'), 'g'))) {
+    const open = m.index + m[0].length - 1;
+    const close = matchBracket(bare, open);
+    if (close < 0) continue;
+    const args = bare.slice(open + 1, close);
+    const ids = (args.match(/[A-Za-z_$][\w$]*/g) || []).filter((x) => !['true', 'false', 'null', 'undefined', 'NaN', 'Infinity'].includes(x));
+    if (ids.length) return true;
+  }
+  return false;
+}
+
+/** 顶格的辅助函数 / 常量：{ name, text(code), bare } */
+function topLevelDecls(code, bare) {
+  const out = [];
+  for (const m of bare.matchAll(/^(?:export\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*\(/gm)) {
+    const pOpen = m.index + m[0].length - 1;
+    const pClose = matchBracket(bare, pOpen);
+    const bOpen = pClose < 0 ? -1 : bare.indexOf('{', pClose);
+    const bClose = bOpen < 0 ? -1 : matchBracket(bare, bOpen);
+    if (bClose < 0) continue;
+    out.push({ name: m[1], text: code.slice(m.index, bClose + 1), bare: bare.slice(m.index, bClose + 1) });
+  }
+  for (const m of bare.matchAll(/^(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=/gm)) {
+    let depth = 0;
+    let k = m.index + m[0].length;
+    for (; k < bare.length; k++) {
+      const ch = bare[k];
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth--;
+      else if (depth === 0 && (ch === ';' || (ch === '\n' && /^\S/.test(bare.slice(k + 1, k + 2))))) break;
+    }
+    out.push({ name: m[1], text: code.slice(m.index, k), bare: bare.slice(m.index, k) });
+  }
+  return out;
+}
+
+/** 一个检查脚本的测试文件有什么问题 */
+export function auditTestFile(script, testSrc) {
+  const problems = [];
+  const { code, bare, tests } = topLevelTests(testSrc);
+  const mine = importsFrom(code, new RegExp(`^\\./${esc(script)}$`));
+  const imports = [...mine.def, ...mine.named, ...mine.star];
+  if (!imports.length && !code.includes(script)) problems.push(`没有引用 ./${script}（测的不是这个脚本）`);
+  const asserts = { callable: new Set(), objects: new Set() };
+  const a = importsFrom(code, /^(?:node:)?assert(?:\/strict)?$/);
+  for (const n of a.def) {
+    asserts.callable.add(n);
+    asserts.objects.add(n);
+  }
+  for (const n of a.named) asserts.callable.add(n);
+  for (const n of a.star) asserts.objects.add(n);
+  // const { deepEqual, ok } = assert;（顶格解构出来的也算）
+  for (const m of bare.matchAll(/^(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([\w$]+)\s*;?\s*$/gm)) {
+    if (!asserts.objects.has(m[2])) continue;
+    for (const part of m[1].split(',')) {
+      const nm = part.split(':').pop().trim();
+      if (/^[\w$]+$/.test(nm)) asserts.callable.add(nm);
+    }
+  }
+  // ⑤ 整个文件
+  if (/(?<![\w$])(?:test|it|describe|suite)\s*\.\s*only\b|\bonly\s*:/.test(bare)) problems.push('文件里有 .only / only:，会让别的用例不跑');
+  if (/(?<![\w$])(?:describe|suite)\s*\.\s*(?:skip|todo)\b/.test(bare)) problems.push('文件里有 describe.skip / todo');
+  if (/\b(?:const|let|var|function|class)\s+(?:test|it)\b|(?<![\w$.])(?:test|it)\s*=(?!=)|\bas\s+(?:test|it)\b/.test(bare)) problems.push('重新绑定了 test / it（只许从 node:test 引进来、不许换掉）');
+  for (const m of code.matchAll(IMPORT_RE)) {
+    if (realImport(m, code) && m[3] !== 'node:test' && /(?<![\w$])(?:test|it)(?![\w$])/.test(m[1].replace(/\bas\s+[\w$]+/g, ''))) problems.push(`test / it 只许从 node:test 引进来（这里从 ${m[3]}）`);
+  }
+  for (const n of asserts.objects) if (new RegExp(`(?<![\\w$.])${esc(n)}\\s*(?:\\.\\s*[\\w$]+|\\[[^\\]]*\\])\\s*=(?!=)`).test(bare)) problems.push(`改了断言 ${n} 的成员`);
+  if (/\bprocess\s*\.\s*(?:exit|exitCode|reallyExit|abort|kill|on|once)\b/.test(bare)) problems.push('碰了 process.exit / exitCode / on / once / kill / abort');
+  // 辅助函数
+  const decls = topLevelDecls(code, bare);
+  const usesScript = (d) => imports.some((n) => word(n).test(d.bare)) || d.text.includes(script);
+  const helpersUsing = new Set(decls.filter(usesScript).map((d) => d.name));
+  const helpersAsserting = new Set(decls.filter((d) => hasRealAssert(d.bare, asserts)).map((d) => d.name));
+  const declByName = new Map(decls.map((d) => [d.name, d]));
+  const calls = (b, n) => new RegExp(`(?<![\\w$.])${esc(n)}\\s*\\(`).test(b) || word(n).test(b);
+  const marked = tests.filter((t) => t.name !== null && t.name.startsWith(MARK));
+  if (!marked.length) {
+    problems.push(`没有绕过组用例：要有顶格的 test('${MARK}…', () => { … })，写该被拦下的绕过写法并断言被拦下`);
+    return problems;
+  }
+  for (const t of marked) {
+    const why = [];
+    if (t.mods) why.push(`test${t.mods} 不许（只许 test / it 本身）`);
+    if (t.args.length !== 2) why.push('只许两个参数：名字和用例函数（不许传选项）');
+    const fn = t.args[t.args.length - 1];
+    const fnBare = fn ? bare.slice(fn[0], fn[1]) : '';
+    const fnCode = fn ? code.slice(fn[0], fn[1]) : '';
+    if (!/^\s*(?:async\s+)?\(\s*\)\s*=>/.test(fnBare)) why.push('用例函数只许是不带参数的箭头函数（() => / async () =>）');
+    if (/skip|todo/i.test(fnCode)) why.push('用例体里出现了 skip / todo 字样（字符串里也算）');
+    if (/(?<![\w$.])(?:test|it|describe|suite)\s*(?:\.\s*\w+\s*)?\(/.test(fnBare)) why.push('用例里不许再开子测试');
+    const used = [...declByName.keys()].filter((n) => calls(fnBare, n));
+    if (used.some((n) => /skip|todo/i.test(declByName.get(n).text))) why.push('用到的辅助函数里出现了 skip / todo 字样');
+    const reaches = imports.some((n) => word(n).test(fnBare)) || fnCode.includes(script) || used.some((n) => helpersUsing.has(n));
+    if (!reaches) why.push('用例体里没调被测脚本');
+    if (!hasRealAssert(fnBare, asserts) && !used.some((n) => helpersAsserting.has(n))) why.push('没有真的断言（node:assert 的调用，参数里要有变量或调用）');
+    if (why.length) problems.push(`绕过组用例「${t.name}」不算：${why.join('；')}`);
+  }
+  return problems;
+}
+
+/** CI 那一步、那个 job、整个 ci.yml、node-junit.sh：白名单 */
+export function auditCi(ci, runner) {
+  const problems = [];
+  const lines = ci.split('\n');
+  const idx = lines.findIndex((l) => l.includes(RUN_LINE));
+  if (idx < 0) problems.push(`ci.yml 里没有跑 ${RUN_LINE} 的那一步（检查脚本的测试没在 CI 跑）`);
+  else {
+    // 往上找这一步的开头（"- "），往下找到下一步或缩进更浅的行
+    let s = idx;
+    while (s >= 0 && !/^\s*-\s/.test(lines[s])) s--;
+    const indent = lines[s].match(/^(\s*)-/)[1].length;
+    let e = s + 1;
+    while (e < lines.length && (lines[e].trim() === '' || lines[e].match(/^(\s*)/)[1].length > indent)) e++;
+    const step = lines.slice(s, e);
+    const keyIndent = indent + 2;
+    const keys = step.map((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l)).filter((l) => l.match(/^(\s*)/)[1].length === keyIndent && /^\s*[\w-]+\s*:/.test(l))
+      .map((l) => l.trim().split(':')[0]);
+    const extra = keys.filter((k) => !['name', 'run'].includes(k));
+    if (extra.length) problems.push(`ci.yml 跑检查脚本测试的那一步只许有 name、run（多了 ${extra.join('、')}）`);
+    const runAt = step.findIndex((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l).match(/^(\s*)run\s*:/)?.[1].length === keyIndent);
+    let body = [];
+    if (runAt >= 0) {
+      const head = step[runAt].replace(/^.*?run\s*:\s*/, '').trim();
+      if (head === '|' || head === '>' || head === '|-' || head === '>-') {
+        for (let k = runAt + 1; k < step.length && (step[k].trim() === '' || step[k].match(/^(\s*)/)[1].length > keyIndent); k++) if (step[k].trim()) body.push(step[k].trim());
+      } else body = [head];
+    }
+    if (body.length !== 1 || body[0] !== RUN_LINE) problems.push(`ci.yml 跑检查脚本测试的那一步 run 只许是这一行：${RUN_LINE}（现在是 ${JSON.stringify(body)}）`);
+    // 这一步所在的 job
+    let j = s;
+    while (j >= 0 && !/^ {2}[\w-]+\s*:\s*$/.test(lines[j])) j--;
+    if (j >= 0) {
+      const job = lines[j].trim().replace(/:$/, '');
+      let k = j + 1;
+      while (k < lines.length && !/^ {2}[\w-]+\s*:\s*$/.test(lines[k]) && !/^\S/.test(lines[k])) k++;
+      const jobLines = lines.slice(j + 1, k);
+      const jobKeys = jobLines.filter((l) => /^ {4}[\w-]+\s*:/.test(l)).map((l) => l.trim().split(':')[0]);
+      const bad = jobKeys.filter((x) => ['if', 'continue-on-error', 'defaults'].includes(x));
+      if (bad.length) problems.push(`job ${job} 不许有 ${bad.join('、')}（会让这一步不跑或失败不算）`);
+      if (/GITHUB_ENV|GITHUB_PATH/.test(jobLines.join('\n'))) problems.push(`job ${job} 里写了 GITHUB_ENV / GITHUB_PATH（能给后面的步骤塞环境变量）`);
+      const ok = ci.match(/^ {2}ci-ok\s*:\s*\n(?: {4}.*\n)*? {4}needs\s*:\s*\[([^\]]*)\]/m);
+      if (!ok || !ok[1].split(',').map((x) => x.trim()).includes(job)) problems.push(`ci-ok 的 needs 里没有 ${job}`);
+    }
+  }
+  if (/NODE_OPTIONS/.test(ci)) problems.push('ci.yml 里出现了 NODE_OPTIONS（能给 node --test 塞 --test-skip-pattern 之类）');
+  const exec = runner.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  if (exec.length !== RUNNER.length || exec.some((l, k) => l !== RUNNER[k])) {
+    const k = exec.findIndex((l, n) => l !== RUNNER[n]);
+    problems.push(`scripts/node-junit.sh 去掉注释和空行后要和 check-checks.mjs 里的 RUNNER 一字不差（第 ${k < 0 ? RUNNER.length + 1 : k + 1} 行起不一样：${JSON.stringify(exec[k] ?? '（没有了）')}）`);
+  }
+  return problems;
+}
+
+/** files：{ 路径: 内容 }（scripts/ 下的文件）；返回问题清单 */
+export function auditChecks(files, ci, runner) {
+  const problems = [];
+  const scripts = Object.keys(files).filter((f) => /^scripts\/check-[^/]+\.mjs$/.test(f) && !f.endsWith('.test.mjs')).sort();
+  for (const s of scripts) {
+    const name = s.slice('scripts/'.length);
+    const test = s.replace(/\.mjs$/, '.test.mjs');
+    if (!(test in files)) {
+      problems.push(`${s}：没有 ${test}`);
+      continue;
+    }
+    for (const p of auditTestFile(name, files[test])) problems.push(`${test}：${p}`);
+  }
+  for (const p of auditCi(ci, runner)) problems.push(p);
+  return problems;
+}
+
+/** 真仓库 */
+export function auditRepo(root) {
+  const files = {};
+  for (const f of readdirSync(join(root, 'scripts'))) if (f.endsWith('.mjs')) files[`scripts/${f}`] = readFileSync(join(root, 'scripts', f), 'utf8');
+  const ci = existsSync(join(root, '.github/workflows/ci.yml')) ? readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8') : '';
+  const runner = existsSync(join(root, 'scripts/node-junit.sh')) ? readFileSync(join(root, 'scripts/node-junit.sh'), 'utf8') : '';
+  return auditChecks(files, ci, runner);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const p = auditRepo(process.cwd());
+  if (p.length) {
+    console.error(`检查脚本的绕过组检查没有通过（${p.length} 处）：\n- ${p.join('\n- ')}`);
+    process.exit(1);
+  }
+  console.log('检查脚本的绕过组检查通过：每个 scripts/check-*.mjs 都有测试和有效的绕过组用例，CI 照常跑');
+}

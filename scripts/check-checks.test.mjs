@@ -1,0 +1,152 @@
+// scripts/check-checks.mjs 的测试（node --test scripts/）：真仓库通过；文件头列的"能拦的骗法"每种都有反例（PR #15 测试审查 🟡1🟡2 的 14 种写法逐条在下面）。
+// 字面上必须带 skip / todo 的反例不标"绕过："（白名单不许绕过组用例里出现这两个词），照常断言被拦下。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { auditChecks, auditRepo, auditTestFile, auditCi, stripJsComments, blankStrings, topLevelTests, RUNNER, RUN_LINE } from './check-checks.mjs';
+
+const root = join(fileURLToPath(import.meta.url), '..', '..');
+const CI = `jobs:\n  basic:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: 检查脚本自己的测试\n        run: ${RUN_LINE}\n      - name: 下一步\n        run: echo ok\n  ci-ok:\n    needs: [basic]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n`;
+const SH = `#!/usr/bin/env bash\n# 注释\n${RUNNER.join('\n')}\n`;
+const HEAD = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { check } from './check-x.mjs';\n";
+const GOOD = `${HEAD}\ntest('绕过：注释里的写法也拦', () => {\n  assert.deepEqual(check('/* x */ y'), ['y']);\n});\n`;
+/** 只看测试文件 check-x.test.mjs 的问题 */
+const issues = (src) => auditTestFile('check-x.mjs', src).join('\n');
+const ci = (c, r = SH) => auditCi(c, r).join('\n');
+
+test('真仓库：每个 scripts/check-*.mjs 都有测试和有效的绕过组用例，CI 照常跑', () => {
+  assert.deepEqual(auditRepo(root), []);
+});
+
+test('正例：有效的绕过组用例、辅助函数、子进程、async、单独的 assert(x)、解构出来的断言、除号后面注释里的 .only（PR #15 测试审查 🟢5 误报）', () => {
+  assert.deepEqual(auditChecks({ 'scripts/check-x.mjs': '', 'scripts/check-x.test.mjs': GOOD }, CI, SH), []);
+  const ok = [
+    `${HEAD}const bad = (s) => assert.ok(check(s).length > 0, s);\n\ntest('绕过：辅助函数包一层', () => {\n  bad("x");\n});\n`,
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nconst run = (d) => spawnSync('node', ['scripts/check-x.mjs'], { cwd: d });\n\ntest('绕过：子进程', () => {\n  assert.equal(run('/tmp').status, 1);\n});\n",
+    `${HEAD}test('绕过：async', async () => {\n  const r = await check('a');\n  assert(r);\n});\n`,
+    `${HEAD}const { deepEqual } = assert;\ntest('绕过：解构', () => {\n  deepEqual(check('a'), []);\n});\n`,
+    "import test from 'node:test';\nimport { deepEqual } from 'node:assert/strict';\nimport { check } from './check-x.mjs';\ntest('绕过：具名引入', () => {\n  deepEqual(check('a'), []);\n});\n",
+    `${HEAD}const margin = 4;\nconst half = margin / 2; // 别用 test.only(…)\ntest('绕过：除号', () => {\n  assert.equal(check(half), 1);\n});\n`,
+  ];
+  for (const v of ok) assert.equal(issues(v), '', v);
+});
+
+test('绕过：没有测试文件、测试文件不引用被测脚本（测的是拷贝）', () => {
+  assert.match(auditChecks({ 'scripts/check-x.mjs': '' }, CI, SH).join(), /没有 scripts\/check-x\.test\.mjs/);
+  const copy = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nconst check = (s) => [s];\n\ntest('绕过：拷贝', () => {\n  assert.deepEqual(check('a'), ['a']);\n});\n";
+  assert.match(issues(copy), /没有引用 \.\/check-x\.mjs/);
+  assert.match(issues(copy), /用例体里没调被测脚本/);
+});
+
+test('绕过：标记写在注释里、普通字符串里、多行模板字符串里的一行（审查 H）、缩进的用例里、模板字符串拼出来——都不算绕过组', () => {
+  const variants = [
+    `${HEAD}// test('绕过：只在注释里', () => { assert.ok(check(1)); });\ntest('普通', () => { assert.ok(check(1)); });\n`,
+    `${HEAD}/*\ntest('绕过：块注释', () => { assert.ok(check(1)); });\n*/\n`,
+    `${HEAD}const s = "test('绕过：字符串里', () => {})";\ntest('普通', () => { assert.ok(check(s)); });\n`,
+    `${HEAD}const s = \`\ntest('绕过：模板里的一行', () => { assert.ok(check(1)); });\n\`;\ntest('普通', () => { assert.ok(check(s)); });\n`,
+    `${HEAD}describe('组', () => {\n  test('绕过：缩进的', () => { assert.ok(check(1)); });\n});\n`,
+    `${HEAD}const x = '';\ntest(\`\${x}绕过：拼出来的\`, () => { assert.ok(check(1)); });\n`,
+  ];
+  for (const v of variants) assert.match(issues(v), /没有绕过组用例/, v);
+});
+
+test('绕过：用例边界按括号配对——用例后面顶格定义、没人调用的函数里的断言不算（审查 F）', () => {
+  const f = `${HEAD}test('绕过：f', () => {\n  check('a');\n});\nfunction later() {\n  assert.deepEqual(check('a'), []);\n}\n`;
+  assert.match(issues(f), /没有真的断言/);
+  const { tests } = topLevelTests(f);
+  assert.equal(tests.length, 1);
+  assert.doesNotMatch(f.slice(tests[0].start, tests[0].end), /later/);
+});
+
+test('跳过类骗法（字面上带 skip / todo，不标绕过组）：修饰、选项（字面量、计算属性、变量、展开）、t.skip / t[…]、子测试、换掉 test、别的用例 .only、describe.skip（审查 c 类）', () => {
+  const body = "() => {\n  assert.deepEqual(check('a'), []);\n}";
+  const cases = [
+    [`test.skip('绕过：a', ${body});\n`, /test\.skip 不许/],
+    [`test.todo('绕过：a', ${body});\n`, /test\.todo 不许/],
+    [`test('绕过：a', { skip: true }, ${body});\n`, /只许两个参数/],
+    [`test('绕过：a', { ['skip']: true }, ${body});\n`, /只许两个参数/],
+    [`const opts = { skip: true };\ntest('绕过：a', opts, ${body});\n`, /只许两个参数/],
+    [`const S = { skip: true };\ntest('绕过：a', { ...S }, ${body});\n`, /只许两个参数/],
+    [`test('绕过：a', { todo: '以后' }, ${body});\n`, /只许两个参数/],
+    ["test('绕过：a', (t) => {\n  t.skip();\n  assert.deepEqual(check('a'), []);\n});\n", /不带参数的箭头函数/],
+    ["test('绕过：a', (t) => {\n  t['sk' + 'ip']();\n  assert.deepEqual(check('a'), []);\n});\n", /不带参数的箭头函数/],
+    ["test('绕过：a', async (t) => {\n  await t.test('s', { skip: true }, () => assert.deepEqual(check('a'), []));\n});\n", /不带参数的箭头函数/],
+    ["test('绕过：a', function () {\n  this.skip?.();\n  assert.deepEqual(check('a'), []);\n});\n", /不带参数的箭头函数/],
+    ["test('绕过：a', () => {\n  test('s', { skip: true }, () => assert.deepEqual(check('a'), []));\n});\n", /子测试/],
+    ["test('绕过：a', () => {\n  const why = 'skip';\n  assert.deepEqual(check(why), []);\n});\n", /skip \/ todo 字样/],
+    ["const go = (s) => { if (s) return 'todo'; return check(s); };\ntest('绕过：a', () => {\n  assert.deepEqual(go('a'), []);\n});\n", /辅助函数里出现了 skip \/ todo/],
+  ];
+  for (const [v, re] of cases) assert.match(issues(HEAD + v), re, v);
+  // 换掉 test：import { test as t0 } … const test = t0.skip
+  const swap = "import { test as t0 } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { check } from './check-x.mjs';\nconst test = t0.skip;\n" + `test('绕过：a', ${body});\n`;
+  assert.match(issues(swap), /重新绑定了 test/);
+  assert.match(issues(`import { it as test } from 'node:test';\n${HEAD.split('\n').slice(1).join('\n')}test('绕过：a', ${body});\n`), /重新绑定了 test/);
+  assert.match(issues(`import { test } from './my-test.mjs';\nimport assert from 'node:assert/strict';\nimport { check } from './check-x.mjs';\ntest('绕过：a', ${body});\n`), /只许从 node:test 引进来/);
+  assert.match(issues(`${GOOD}test.only('别的', () => { assert.ok(check(1)); });\n`), /\.only/);
+  assert.match(issues(`${GOOD}test('别的', { only: true }, () => { assert.ok(check(1)); });\n`), /\.only/);
+  assert.match(issues(`${GOOD}describe.skip('组', () => {});\n`), /describe\.skip/);
+});
+
+test('绕过：用例体没调被测脚本、没有断言、断言只有字面量、改掉断言、提前退出进程', () => {
+  assert.match(issues(`${HEAD}test('绕过：没调', () => {\n  assert.deepEqual([1], [1]);\n});\n`), /没调被测脚本/);
+  assert.match(issues(`${HEAD}test('绕过：没断言', () => {\n  check('a');\n});\n`), /没有真的断言/);
+  assert.match(issues(`${HEAD}test('绕过：恒真', () => {\n  check('a');\n  assert.ok(true);\n  assert.equal(1, 1, 'x');\n});\n`), /没有真的断言/);
+  assert.match(issues(`${HEAD}test('绕过：字符串', () => {\n  const y = [1];\n  assert.deepEqual(y, ["check('a')"]);\n});\n`), /没调被测脚本/);
+  assert.match(issues(`${HEAD}assert.deepEqual = () => {};\n${GOOD.slice(HEAD.length)}`), /改了断言 assert 的成员/);
+  assert.match(issues(`${HEAD}assert['ok'] = () => {};\n${GOOD.slice(HEAD.length)}`), /改了断言 assert 的成员/);
+  for (const p of ['process.exit(0);', 'process.exitCode = 0;', "process.on('exit', () => {});"]) assert.match(issues(`${GOOD}${p}\n`), /碰了 process/, p);
+});
+
+test('绕过：CI 那一步不在、加条件、吞掉失败、job 级 if、前面的步骤塞环境变量、ci-ok 不等（审查 f 类）', () => {
+  assert.equal(ci(CI), '');
+  assert.match(ci('jobs: {}\n'), /没有跑 scripts\/node-junit\.sh/);
+  const step = '      - name: 检查脚本自己的测试\n';
+  assert.match(ci(CI.replace(step, `${step}        if: false\n`)), /只许有 name、run（多了 if）/);
+  assert.match(ci(CI.replace(step, `${step}        continue-on-error: true\n`)), /多了 continue-on-error/);
+  assert.match(ci(CI.replace(step, `${step}        env:\n          A: b\n`)), /多了 env/);
+  assert.match(ci(CI.replace(step, `${step}        shell: bash\n`)), /多了 shell/);
+  for (const tail of [' || true', ' || echo x', '; exit 0']) assert.match(ci(CI.replace(RUN_LINE, RUN_LINE + tail)), /run 只许是这一行/, tail);
+  assert.match(ci(CI.replace(`run: ${RUN_LINE}`, `run: |\n          set +e\n          ${RUN_LINE}`)), /run 只许是这一行/);
+  assert.match(ci(CI.replace(`run: ${RUN_LINE}`, `run: |\n          ${RUN_LINE}\n          echo ok`)), /run 只许是这一行/);
+  assert.equal(ci(CI.replace(`run: ${RUN_LINE}`, `run: |\n          ${RUN_LINE}`)), '');
+  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', "    runs-on: ubuntu-latest\n    if: github.actor == 'x'\n    steps:\n      - uses")), /job basic 不许有 if/);
+  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', '    runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - uses')), /job basic 不许有 continue-on-error/);
+  assert.match(ci(CI.replace('      - uses: actions/checkout@v4\n', '      - uses: actions/checkout@v4\n      - run: echo "A=1" >> "$GITHUB_ENV"\n')), /GITHUB_ENV/);
+  assert.match(ci(CI.replace('needs: [basic]', 'needs: [other]')), /ci-ok 的 needs 里没有 basic/);
+});
+
+test('node-junit.sh 白名单、NODE_OPTIONS（字面上带 skip，不标绕过组）：exit 0、set +e、筛用例、|| fail=1 只在注释里（审查 f 类）', () => {
+  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', '    runs-on: ubuntu-latest\n    env:\n      NODE_OPTIONS: --test-skip-pattern=绕过\n    steps:\n      - uses')), /NODE_OPTIONS/);
+  assert.match(ci(CI.replace(step0(), `${step0()}        env:\n          NODE_OPTIONS: --test-skip-pattern=绕过\n`)), /NODE_OPTIONS/);
+  const bad = [
+    SH.replace('exit $fail', 'exit 0'),
+    SH.replace('set -euo pipefail', 'set +e'),
+    SH.replace('--test-reporter=spec', '--test-skip-pattern=绕过 --test-reporter=spec'),
+    SH.replace('--test-reporter=spec', '--test-name-pattern=普通 --test-reporter=spec'),
+    SH.replace('--test-reporter=spec', '--test-only --test-reporter=spec'),
+    SH.replace(' || fail=1', ' # || fail=1'),
+    SH.replace(' || fail=1', ' || true # || fail=1'),
+    `${SH}exit 0\n`,
+    SH.replace('exit $fail\n', ''),
+  ];
+  for (const r of bad) assert.match(ci(CI, r), /node-junit\.sh 去掉注释和空行后要和/, r);
+});
+
+function step0() {
+  return '      - name: 检查脚本自己的测试\n';
+}
+
+test('去注释、去字符串：长度不变；字符串、模板字符串（含 ${…} 嵌套）、正则里的 // 不当注释；变量名以 in 结尾后的 / 是除号', () => {
+  const x = "const u = 'http://x'; // 注释\nconst r = /\\/\\//; /* 块 */ const t = `a//b${`c//d`}e//f`;";
+  const s = stripJsComments(x);
+  assert.equal(s.length, x.length);
+  assert.match(s, /'http:\/\/x'/);
+  assert.match(s, /`a\/\/b\$\{`c\/\/d`\}e\/\/f`/);
+  assert.doesNotMatch(s, /注释|块/);
+  assert.equal(blankStrings("a('test.skip(')").includes('skip'), false);
+  const m = 'const half = margin / 2; // 注释 x\nconst y = 1;';
+  assert.equal(blankStrings(m).length, m.length);
+  assert.match(blankStrings(m), /const y = 1;/);
+  assert.match(blankStrings('return /a b/.test(s);'), /^return \/ {3}\/\.test\(s\);$/);
+});
