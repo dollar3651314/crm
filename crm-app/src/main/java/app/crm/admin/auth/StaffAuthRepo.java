@@ -322,6 +322,8 @@ class StaffAuthRepo {
    * 条件更新：同一个会话并发的两个请求只有一个拿到 true。
    * 先用不加锁的读拿员工的权限版本，再只更新会话这一行：原来的 UPDATE … JOIN staff 会先锁会话行、再给员工行加共享锁，
    * 和禁用 / 改角色"先锁员工、再作废他的会话"顺序相反，会死锁（D1 收尾，锁顺序：员工行 → 会话行）。
+   * 先读后写之间有空隙（PR #13 测试审查 🟢4）：读完员工的版本、写会话之前，别人又改了一次角色 → 会话记的是旧版本，下一次请求再提示一次
+   * "权限已变更"。最坏是多提示一次，不会漏提示（会话的版本只会落后、不会超前），可以接受；权限点本身每次请求都按员工当前的角色现查，不受影响。
    */
   boolean takePermChanged(String sessionHash) {
     List<Integer> v = jdbc.queryForList("SELECT s.perm_version FROM admin_session a JOIN staff s ON s.id = a.staff_id WHERE a.token_hash = ?",

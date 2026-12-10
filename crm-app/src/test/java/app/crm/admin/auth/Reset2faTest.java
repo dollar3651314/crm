@@ -98,6 +98,10 @@ class Reset2faTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND body IS NOT NULL", Integer.class, f9.email())).isZero();
   }
 
+  long count(String sql) {
+    return jdbc.queryForObject(sql, Long.class);
+  }
+
   @Test
   @DisplayName("AC-14-64（接口）超管不能重置自己的 2FA；没有 XT-09 的运营 H1 调重置接口被拒，审计记\"越权访问\"；员工页按钮和\"人事\"角色见 StaffPageTest")
   void AC_14_64_不能重置自己_越权() throws Exception {
@@ -106,12 +110,17 @@ class Reset2faTest extends AdminTestSupport {
     Staff f9 = staff("fn", "F9");
     Cookie saC = login(sa1, OFFICE_IP);
     Cookie hC = login(h1, OFFICE_IP);
+    long audits = count("SELECT COUNT(*) FROM audit_log");
     postJson("/api/admin/staff/" + sa1.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), saC).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("CANNOT_RESET_SELF"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("不能重置自己：不记审计").isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, sa1.id())).isTrue();
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), hC).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("FORBIDDEN"));
     assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_id = ? AND object_id = ?", String.class, h1.id(), String.valueOf(f9.id())))
         .containsExactly("越权访问");
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("越权只多记一条\"越权访问\"").isEqualTo(audits + 1);
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
     getAs("/api/admin/me", OFFICE_IP, saC).andExpect(jsonPath("$.superAdmin").value(true));
     getAs("/api/admin/me", OFFICE_IP, hC).andExpect(jsonPath("$.superAdmin").value(false));
   }

@@ -248,3 +248,45 @@ for (const lang of ['zh-CN', 'en'] as const) {
     });
   }
 }
+
+// PR #13 测试审查 🟢1 + Amos 12-10 同意显示字数：原因框按"字"（码点）数，和后端 Reasons 一样。
+// 真浏览器里粘 600 个 😀：框里留 500 个（浏览器的 maxlength 按 UTF-16 单元算，只会留 250 个）、发出去 500 个；
+// 框下面显示"500 / 500"，计数在弹窗里、在屏幕内，不压到下面的"二次确认"勾选框（手机 390、宽屏 1440）。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：还用 maxLength → 只留 250 个、没有计数。
+for (const width of [390, 1440]) {
+  test(`原因框按字数、显示"n / 500" ${width} 宽：粘 600 个 😀 留 500 个、发出去 500 个，计数不压到勾选框（PR #13 测试审查 🟢1）`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+    const page = await ctx.newPage();
+    let sent = '';
+    await page.route('**/api/admin/staff/1/disable', async (r) => {
+      sent = (r.request().postDataJSON() as { reason: string }).reason;
+      await r.fulfill({ json: { ok: true } });
+    });
+    await page.addInitScript(() => localStorage.setItem('crm-admin-lang', 'zh-CN'));
+    await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+    await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
+    await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
+    await page.route('**/api/admin/staff/1', (r) => r.fulfill({ json: STAFF[0] }));
+    await page.goto('/admin/staff/1');
+    await page.getByRole('button', { name: /禁\s*用/ }).click();
+    const dialog = page.getByRole('dialog');
+    const box = dialog.getByRole('textbox', { name: '原因（必填，写进审计）' });
+    const count = dialog.locator('.ant-input-data-count');
+    await expect(count).toHaveText('0 / 500');
+    await box.fill('😀'.repeat(600));
+    const v = await box.inputValue();
+    expect([...v].length, `${width}：原因框应该留 500 个字（按码点）`).toBe(500);
+    await expect(count).toHaveText('500 / 500');
+    const c = (await count.boundingBox())!;
+    const k = (await dialog.getByRole('checkbox').boundingBox())!;
+    expect(c.x + c.width, `${width}：计数右边出界`).toBeLessThanOrEqual(width);
+    expect(c.y + c.height, `${width}：计数（下沿 ${Math.round(c.y + c.height)}）压到了勾选框（上沿 ${Math.round(k.y)}）`).toBeLessThanOrEqual(k.y);
+    await noPageScroll(page, `${width} / 原因框`);
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: /禁\s*用/ }).click();
+    await expect(dialog).toBeHidden();
+    expect([...sent].length, `${width}：发出去的应该是 500 个字`).toBe(500);
+    expect(sent).toBe('😀'.repeat(500));
+    await ctx.close();
+  });
+}

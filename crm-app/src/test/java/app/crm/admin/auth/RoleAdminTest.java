@@ -337,10 +337,12 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
     // 新建的角色能改名；改名撞上别的角色 409
     long mine = createRole(saC, uniq("临时"), "OWN", "KH-01");
+    long roleAudits = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(mine));
     postJson("/api/admin/roles/" + mine, OFFICE_IP, req("name", "运营", "dataScope", "OWN", "perms", List.of("KH-01"), "version", version(mine)), saC)
         .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROLE_NAME_EXISTS"));
     assertThat(jdbc.queryForObject("SELECT data_scope FROM role WHERE id = ?", String.class, mine)).isEqualTo("OWN");
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(mine))).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(mine))).isEqualTo(roleAudits);
+    assertThat(roleAudits).as("新建记了一条").isEqualTo(1);
     String nn = uniq("改名后");
     postJson("/api/admin/roles/" + mine, OFFICE_IP, req("name", nn, "dataScope", "TEAM", "perms", List.of("KH-01"), "version", version(mine)), saC)
         .andExpect(status().isOk());
@@ -355,11 +357,12 @@ class RoleAdminTest extends AdminTestSupport {
     Staff f9 = staff("fn", "F9");
     Staff op = staff("op", "OP1");
     Cookie opC = login(op, OFFICE_IP);
+    long denied = count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()));
     for (String act : List.of("disable", "restore")) {
       postJson("/api/admin/staff/" + f9.id() + "/" + act, OFFICE_IP, req(), opC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
     }
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("cs")), opC).andExpect(status().isForbidden());
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()))).isEqualTo(3);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()))).isEqualTo(denied + 3);
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");
     // 有 XT-01 的人事：超管行不能禁用、不能改角色，也不能把人改成超管
     long hr = createRole(saC, uniq("人事"), "ALL", "XT-01");
@@ -477,10 +480,23 @@ class RoleAdminTest extends AdminTestSupport {
     Staff sa1 = staff("sa", "SA1");
     Cookie saC = login(sa1, OFFICE_IP);
     Staff f9 = staff("fn", "F9");
+    login(f9, OFFICE_IP);
     long helper = createRole(saC, uniq("长原因"), "ALL", "ZJ-01");
+    long other = createRole(saC, uniq("长原因2"), "ALL", "KH-01");
+    // 已邀请的（重发邀请用）、已禁用的（恢复用）
+    String invEmail = "inv" + System.nanoTime() + "@example.test";
+    long inv = body(postJson("/api/admin/staff", OFFICE_IP, req("email", invEmail, "name", "Inv", "roleId", helper), saC).andExpect(status().isOk())).get("id").asLong();
+    Staff off = staff("fn", "OFF");
+    login(off, OFFICE_IP);
+    postJson("/api/admin/staff/" + off.id() + "/disable", OFFICE_IP, req("reason", "停用"), saC).andExpect(status().isOk());
     String tooLong = "字".repeat(Reasons.MAX + 1);
     long audits = audits();
     long staffN = count("SELECT COUNT(*) FROM staff");
+    long roleN = count("SELECT COUNT(*) FROM role");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    long invites = count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ? AND revoked_at IS NULL", inv);
+    long f9Sessions = liveSessions(f9.id());
+    int pv = permVersion(f9.id());
     int v = version(helper);
     postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("reason", tooLong), saC).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("REASON_TOO_LONG")).andExpect(jsonPath("$.max").value(500));
@@ -490,6 +506,27 @@ class RoleAdminTest extends AdminTestSupport {
         .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, req("reason", tooLong), saC).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    // PR #13 测试审查 🟢2：其余带原因的接口——重发邀请、恢复、改角色、新建角色、编辑角色
+    postJson("/api/admin/staff/" + inv + "/resend-invite", OFFICE_IP, req("reason", tooLong), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    postJson("/api/admin/staff/" + off.id() + "/restore", OFFICE_IP, req("reason", tooLong), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", other, "reason", tooLong), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    postJson("/api/admin/roles", OFFICE_IP, req("name", uniq("长原因新"), "dataScope", "ALL", "perms", List.of("ZJ-01"), "reason", tooLong), saC)
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", uniq("改名"), "dataScope", "OWN", "perms", List.of("ZJ-01", "ZJ-02"), "version", v, "reason", tooLong),
+        saC).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    // 副作用：F9 的会话还在、权限版本没变、角色没变；已邀请的链接没作废、没多发信；已禁用的还是已禁用；没多出角色；角色名、范围、权限点没变
+    assertThat(liveSessions(f9.id())).isEqualTo(f9Sessions);
+    assertThat(permVersion(f9.id())).isEqualTo(pv);
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, f9.id())).isNotEqualTo(other);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ? AND revoked_at IS NULL", inv)).isEqualTo(invites);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).as("被拒不发信（邀请、安全提醒）").isEqualTo(mails);
+    assertThat(stOf(off.id())).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM role")).isEqualTo(roleN);
+    assertThat(jdbc.queryForMap("SELECT data_scope, version FROM role WHERE id = ?", helper)).containsEntry("data_scope", "ALL").containsEntry("version", (long) v);
+    assertThat(jdbc.queryForList("SELECT perm_code FROM role_permission WHERE role_id = ?", String.class, helper)).containsExactly("ZJ-01");
     // 副作用：F9 还在职、2FA 没重置，没多出员工，角色没停用，审计条数没变
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");
     assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();

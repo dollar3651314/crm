@@ -38,9 +38,9 @@ test('反例：核对要在"下一次成功的写请求"之前；多处被拒只
 test('反例：员工、角色的写接口被拒后还要核审计；用例里的 Runnable 被 .run() 调用时算进去；只读的 invite/check 不算', () => {
   const src = [
     t('j', '    postJson("/api/admin/staff/" + id + "/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(stOf(id)).isEqualTo("ACTIVE");'),
-    t('k', '    postJson("/api/admin/roles/" + id, IP, req(), c).andExpect(jsonPath("$.code").value("ROLE_CHANGED"));\n    assertThat(audits()).isEqualTo(n);'),
+    t('k', '    long n = audits();\n    postJson("/api/admin/roles/" + id, IP, req(), c).andExpect(jsonPath("$.code").value("ROLE_CHANGED"));\n    assertThat(audits()).isEqualTo(n);'),
     '  long audits() {\n    return count("SELECT COUNT(*) FROM audit_log");\n  }\n',
-    t('l', '    Runnable same = () -> {\n      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);\n    };\n    postJson("/api/admin/staff", IP, m, c).andExpect(status().isConflict());\n    same.run();'),
+    t('l', '    long n = count("SELECT COUNT(*) FROM audit_log");\n    Runnable same = () -> {\n      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);\n    };\n    postJson("/api/admin/staff", IP, m, c).andExpect(status().isConflict());\n    same.run();'),
     t('m', '    Runnable same = () -> {\n      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);\n    };\n    postJson("/api/admin/staff", IP, m, c).andExpect(status().isConflict());'),
     t('n', '    postJson("/api/admin/auth/invite/check", IP, Map.of("token", t1)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));'),
   ].join('\n');
@@ -64,7 +64,7 @@ test('骗法①：assertThat(true) 加一个名字带 audit 的变量，不算�
     t('r1', '    long auditsBefore = 0;\n    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(true).isTrue();'),
     t('r2', '    long auditsBefore = n();\n    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(stOf(1)).isEqualTo("ACTIVE");\n    assertThat(auditsBefore).isEqualTo(auditsBefore);'),
     t('r3', '    postJson("/x", IP, m).andExpect(status().isConflict());\n    assertTrue(true);\n    assertEquals(1, 1);'),
-    t('ok', '    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);'),
+    t('ok', '    long n = count("SELECT COUNT(*) FROM audit_log");\n    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);'),
   ].join('\n');
   assert.deepEqual(names(src), ['r1', 'r2', 'r3']);
 });
@@ -118,4 +118,73 @@ test('骗法⑥：andReturn() 之后再 assertEquals(403, …getStatus()) / asse
 test('方法边界：字符串、文本块里的大括号和 // 不影响切分', () => {
   const src = t('y1', '    String j = """\n      {"a": "}"}\n      """;\n    postJson("/x", IP, "{//}").andExpect(status().isConflict());') + t('y2', '    assertThat(n()).isOne();');
   assert.deepEqual(names(src), ['y1']);
+});
+
+// ---------------------------------------------------------------- PR #13 测试审查 🟡2 的 7 种绕过
+
+test('审查 A：审计断言要 isEqualTo(被拒之前用同一条 SQL 读的值)——恒真断言、比较常数、之前没读、读的是别的 SQL、被拒之后才读，都不算；+N（越权多记一条）算', () => {
+  const pre = '    long n = count("SELECT COUNT(*) FROM audit_log");\n';
+  const deny = '    postJson("/api/admin/staff/1/disable", IP, req(), c).andExpect(status().isForbidden());\n';
+  const src = [
+    t('a1', pre + deny + '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isGreaterThanOrEqualTo(0);'),
+    t('a2', deny + '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(3);'),
+    t('a3', deny + '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);'),
+    t('a4', '    long n = count("SELECT COUNT(*) FROM staff");\n' + deny + '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);'),
+    t('a5', deny + pre + '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n);'),
+    t('ok1', pre + deny + '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(n + 1);'),
+    t('ok2', '    long n = audits();\n' + deny + '    assertThat(audits()).as("没多记").isEqualTo(n);'),
+    '  long audits() {\n    return count("SELECT  COUNT(*)  FROM audit_log");\n  }\n',
+  ].join('\n');
+  assert.deepEqual(names(src), ['a1', 'a2', 'a3', 'a4', 'a5']);
+});
+
+test('审查 B：状态码断言写在 lambda 里（andExpect(r -> …403…)）也算被拒', () => {
+  const src = [
+    t('b1', '    postJson("/x", IP, m).andExpect(r -> assertThat(r.getResponse().getStatus()).isEqualTo(403));'),
+    t('b2', '    postJson("/x", IP, m).andExpect(r -> assertEquals(409, r.getResponse().getStatus()));\n    assertThat(n()).isOne();'),
+    t('ok', '    postJson("/x", IP, Map.of("id", "403")).andExpect(status().isOk());'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['b1']);
+});
+
+test('审查 C：assertEquals(FORBIDDEN, …getStatus()) / HttpStatus.CONFLICT.value() 这种 4xx 常量名也算被拒', () => {
+  const src = [
+    t('c1', '    MvcResult r = postJson("/x", IP, m).andReturn();\n    assertEquals(HttpStatus.FORBIDDEN.value(), r.getResponse().getStatus());'),
+    t('c2', '    postJson("/x", IP, m).andExpect(r -> assertEquals(CONFLICT.value(), r.getResponse().getStatus()));'),
+    t('ok', '    MvcResult r = postJson("/x", IP, m).andReturn();\n    assertEquals(HttpStatus.OK.value(), r.getResponse().getStatus());'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['c1', 'c2']);
+});
+
+test('审查 D：perform(request(HttpMethod.POST, url))、perform(multipart(url)) 也算写请求；request(HttpMethod.GET, …) 不算', () => {
+  const src = [
+    t('d1', '    mvc.perform(request(HttpMethod.POST, "/x").content("{}")).andExpect(status().isForbidden());'),
+    t('d2', '    mvc.perform(MockMvcRequestBuilders.request(org.springframework.http.HttpMethod.DELETE, "/api/admin/roles/1")).andExpect(status().isConflict());\n    assertThat(n()).isOne();'),
+    t('d3', '    mvc.perform(multipart("/x").file(f)).andExpect(status().isBadRequest());'),
+    t('ok', '    mvc.perform(request(HttpMethod.GET, "/x")).andExpect(status().isForbidden());'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['d1', 'd2', 'd3']);
+  assert.match(uncheckedRejections(src)[1].why, /audit_log/);
+});
+
+test('审查 F：isMethodNotAllowed()、isPayloadTooLarge()、isServiceUnavailable() 这类都算被拒；isCreated()、isNoContent() 算成功', () => {
+  const src = [
+    t('f1', '    postJson("/x", IP, m).andExpect(status().isMethodNotAllowed());'),
+    t('f2', '    postJson("/x", IP, m).andExpect(status().isPayloadTooLarge());'),
+    t('f3', '    postJson("/x", IP, m).andExpect(status().isServiceUnavailable());'),
+    t('ok', '    postJson("/x", IP, m).andExpect(status().isCreated());\n    postJson("/x", IP, m).andExpect(status().isNoContent());'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['f1', 'f2', 'f3']);
+  // 一次成功的写请求（isCreated）也会结束前一处被拒的核对段
+  const seg = t('g', '    postJson("/x", IP, m).andExpect(status().isConflict());\n    postJson("/x", IP, m2).andExpect(status().isCreated());\n    assertThat(n()).isOne();');
+  assert.deepEqual(names(seg), ['g']);
+});
+
+test('检查不到的（写在脚本注释里，只能靠审查）：A 非审计副作用的恒真断言、E 辅助方法里永远不执行的断言——这里固定下来，以后能认出来时改这条', () => {
+  const src = [
+    t('A', '    postJson("/x", IP, m).andExpect(status().isConflict());\n    assertThat(n()).isGreaterThanOrEqualTo(0);'),
+    t('E', '    postJson("/x", IP, m).andExpect(status().isConflict());\n    checked();'),
+    '  void checked() {\n    if (false) {\n      assertThat(n()).isOne();\n    }\n  }\n',
+  ].join('\n');
+  assert.deepEqual(names(src), []);
 });

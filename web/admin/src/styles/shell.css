@@ -38,6 +38,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .login-card{width:100%;max-width:420px}
 .login-title{font-size:16px;margin:0}
 .field{display:block;margin-bottom:12px}
+/* 原因框下面的"n / 500"是 antd 绝对定位在框外的（bottom:-22px），不占位；留出它的高度，免得压到下面的"二次确认"勾选框（PR #13 测试审查 🟢1，e2e 390 宽量出来压了 4px） */
+.field .ant-input-textarea-show-count{margin-bottom:22px}
 .field>.field-label{display:block;color:var(--muted);font-size:12.5px;margin-bottom:4px}
 .login-qr{display:flex;flex-direction:column;align-items:center;gap:6px;margin:8px 0 12px}
 .login-qr img{border-radius:8px;background:#fff;padding:6px}

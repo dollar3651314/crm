@@ -1,5 +1,6 @@
 package app.crm.admin.auth;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -36,7 +37,11 @@ class RedisDownTest extends AdminTestSupport {
     var saC = login(sa1, OFFICE_IP);
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "手机丢了", "confirm", true), saC).andExpect(status().isOk());
     String ticket = passwordStep(f9, OFFICE_IP).get("ticket").asString();
+    String codes = "SELECT COUNT(*) FROM mail_outbox WHERE kind = 'STAFF_CODE' AND to_addr = ?";
+    long before = jdbc.queryForObject(codes, Long.class, f9.email());
     postJson("/api/admin/auth/rebind/send-code", OFFICE_IP, Map.of("ticket", ticket)).andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.message").value("系统繁忙，请稍后再试"));
+    // 被拒（503）也要核副作用：没发验证码（PR #13 测试审查 🟡2：isXxx() 都算被拒）
+    assertThat(jdbc.queryForObject(codes, Long.class, f9.email())).isEqualTo(before);
   }
 }

@@ -5,6 +5,7 @@ import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
 import { ME, SA, apiError, bodyOf, json, loggedIn, stubApi } from '../testsupport/api';
+import { LONG, setupUser } from '../testsupport/user';
 
 // 第 1 批 D1：员工禁用 / 恢复 / 改角色、邀请已作废的显示、角色列表和编辑角色、"权限已变更"。后端是假的（按网址回固定数据），
 // 每个被拒的操作都核对"没调接口"或"接口只调了被拒的那一次"。
@@ -390,6 +391,9 @@ test('AC-31-04 有 XT-01 但不是超管的"人事"打开编辑角色页：★ �
   expect(screen.getByTestId('perm-count')).toHaveTextContent('已选 2 / 4');
 });
 
+/** 编辑角色页底部的"保存"（只在底部操作条里找：整页按名字找按钮要算每个按钮的可见性，jsdom 里很慢，PR #13 测试审查 🔴1） */
+const saveBtn = () => within(screen.getByTestId('role-actions')).getByRole('button', { name: /保\s*存/, hidden: true });
+
 test('AC-14-60 超管编辑"财务助理"：★ 能勾；有员工在用时提示下一次请求生效；保存带版本号；被别人先改过 → "角色已被别人改过，请刷新"，点刷新重新取', async () => {
   let fetched = 0;
   const f = loggedIn(
@@ -403,26 +407,28 @@ test('AC-14-60 超管编辑"财务助理"：★ 能勾；有员工在用时提�
     },
     SA,
   );
+  const user = setupUser();
   renderAt('/staff/roles/20');
-  const star = await screen.findByRole('checkbox', { name: /ZJ-04/ });
+  const star = await screen.findByLabelText(/ZJ-04/, {}, LONG);
+  expect(star).toHaveAttribute('type', 'checkbox');
   expect(star).toBeEnabled();
   expect(screen.getByText('1 个员工在用这个角色：保存后他们下一次请求就按新权限，菜单和按钮跟着变，并提示"权限已变更"。')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('checkbox', { name: /KH-01/ }));
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
-  expect(await screen.findByTestId('form-error')).toHaveTextContent('原因必填');
-  await userEvent.type(screen.getByLabelText('原因（必填，写进审计）'), '加看客户');
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
+  await user.click(screen.getByLabelText(/KH-01/));
+  await user.click(saveBtn());
+  expect(await screen.findByTestId('form-error', {}, LONG)).toHaveTextContent('原因必填');
+  await user.type(screen.getByLabelText('原因（必填，写进审计）'), '加看客户');
+  await user.click(saveBtn());
   expect(screen.getByTestId('form-error')).toHaveTextContent('请先勾选二次确认');
   expect(bodyOf(f, '/api/admin/roles/20')).toEqual([]);
-  await userEvent.click(screen.getByRole('checkbox', { name: '我已确认这是高危操作' }));
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
-  expect(await screen.findByTestId('form-error')).toHaveTextContent('角色已被别人改过，请刷新');
+  await user.click(screen.getByLabelText('我已确认这是高危操作'));
+  await user.click(saveBtn());
+  expect(await screen.findByTestId('form-error', {}, LONG)).toHaveTextContent('角色已被别人改过，请刷新');
   expect(bodyOf(f, '/api/admin/roles/20')).toEqual([{ name: '财务助理', dataScope: 'ALL', perms: ['ZJ-01', 'KH-01'], reason: '加看客户', confirm: true, version: 1 }]);
   expect(screen.getByTestId('where')).toHaveTextContent('/staff/roles/20');
   const n = fetched;
-  await userEvent.click(within(screen.getByTestId('form-error')).getByRole('button', { name: /刷\s*新/ }));
-  await vi.waitFor(() => expect(fetched).toBe(n + 1));
-  expect(await screen.findByRole('checkbox', { name: /KH-01/ })).not.toBeChecked();
+  await user.click(within(screen.getByTestId('form-error')).getByRole('button', { name: /刷\s*新/, hidden: true }));
+  await vi.waitFor(() => expect(fetched).toBe(n + 1), LONG);
+  expect(await screen.findByLabelText(/KH-01/, {}, LONG)).not.toBeChecked();
 });
 
 test('AC-14-52 "超管"角色只能看：名称、数据范围、权限点都不能改，没有保存、停用按钮', async () => {
@@ -449,22 +455,23 @@ test('AC-14-01 复制"财务"为"财务助理"、只留 ZJ-01：名称默认"财
     },
     SA,
   );
+  const user = setupUser();
   renderAt('/staff/roles/4/copy');
-  const name = await screen.findByRole('textbox', { name: '角色' });
+  const name = await screen.findByLabelText('角色', { selector: 'input' }, LONG);
   expect(name).toHaveValue('财务（复制）');
   expect(name).toBeEnabled();
   expect(screen.getByText('复制 = 带出"财务"的权限点和数据范围，改名另存为新角色。')).toBeInTheDocument();
-  expect(screen.getByRole('checkbox', { name: /ZJ-02/ })).toBeChecked();
-  await userEvent.click(screen.getByRole('checkbox', { name: /ZJ-02/ }));
-  await userEvent.click(screen.getByRole('checkbox', { name: /KH-01/ }));
-  await userEvent.type(screen.getByLabelText('原因（必填，写进审计）'), '新岗位');
-  await userEvent.click(screen.getByRole('checkbox', { name: '我已确认这是高危操作' }));
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
-  expect(await screen.findByText('已有同名角色', { selector: '.field-error' })).toBeInTheDocument();
-  await userEvent.clear(name);
-  await userEvent.type(name, '财务助理');
-  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }));
-  await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/staff\/roles$/));
+  expect(screen.getByLabelText(/ZJ-02/)).toBeChecked();
+  await user.click(screen.getByLabelText(/ZJ-02/));
+  await user.click(screen.getByLabelText(/KH-01/));
+  await user.type(screen.getByLabelText('原因（必填，写进审计）'), '新岗位');
+  await user.click(screen.getByLabelText('我已确认这是高危操作'));
+  await user.click(saveBtn());
+  expect(await screen.findByText('已有同名角色', { selector: '.field-error' }, LONG)).toBeInTheDocument();
+  await user.clear(name);
+  await user.type(name, '财务助理');
+  await user.click(saveBtn());
+  await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/staff\/roles$/), LONG);
   const posts = bodyOf(f, '/api/admin/roles');
   expect(posts).toHaveLength(2);
   expect(posts[1]).toEqual({ name: '财务助理', dataScope: 'ALL', perms: ['ZJ-01'], reason: '新岗位', confirm: true });

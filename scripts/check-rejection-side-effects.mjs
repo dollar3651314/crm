@@ -7,6 +7,16 @@
 //   ③ URL 放在变量里 → 解析变量，解析不出按员工 / 角色接口算（要核审计）；④ 没被调用的方法算进了前一个用例 → 按方法边界切；
 //   ⑤ 辅助方法包一层 → 段里调用的同文件方法把方法体展开再看（空方法不算核对）；被拒写在辅助方法里也照样查；
 //   ⑥ andReturn() 后 assertEquals(403, …getStatus()) → 认 getStatus() 和 4xx 数字。
+// PR #13 测试审查 🟡2 又找出 7 种，这一版认得出其中 5 种（反例在 .test.mjs）：
+//   B 状态码断言写在 lambda 里（andExpect(r -> …403…)）→ 写请求语句里出现 4xx 数字也算被拒；
+//   C assertEquals(FORBIDDEN, …getStatus()) → 认 HttpStatus 的 4xx 常量名；
+//   D perform(request(HttpMethod.POST, url))、perform(multipart(url)) → 也算写请求；
+//   F isMethodNotAllowed() 这类 → 除了成功的几个（isOk / isCreated / isNoContent / is2xxSuccessful），status().isXxx() 都算被拒；
+//   审计：断言里查 audit_log 还不够，要 isEqualTo(被拒之前读的值)，那个值要在被拒之前用同一条 SQL（或同一个辅助方法）读出来；
+//     恒真断言（例如 A：isGreaterThanOrEqualTo(0)）因此不算核对过审计。
+// **检查不到的（刻意绕过，只能靠审查）**：
+//   A 非审计的副作用用恒真断言核（assertThat(n()).isGreaterThanOrEqualTo(0)）——断言"有没有意义"脚本判断不了；
+//   E 同文件辅助方法里 if (false) { assertThat(…) } 这种永远不执行的断言——不做控制流分析。
 //
 // 规则（按每一处被拒判断，不按整条用例）：
 //   ① "写操作被拒"= 写请求（postJson( 或 perform(post|put|delete|patch(）断言了 4xx（isForbidden() 这类、is(4xx)）或 jsonPath("$.code")；
@@ -22,11 +32,17 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const READ_ONLY_POST = /\/api\/admin\/auth\/invite\/check/;
-const WRITE = /\bpostJson\(|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch)\(/;
+const WRITE = /\bpostJson\(|\bperform\(\s*(?:[\w.]*\.)?(?:(?:post|put|delete|patch|multipart)\(|request\(\s*(?:[\w.]*\.)?HttpMethod\.(?:POST|PUT|DELETE|PATCH)\b)/;
 const REJECT_EXPECT =
   /status\(\)\.(?:is4xxClientError|isBadRequest|isUnauthorized|isForbidden|isNotFound|isConflict|isGone|isUnprocessableEntity|isTooManyRequests)\(\)|status\(\)\.is\(\s*4\d\d\s*\)|jsonPath\(\s*"\$\.code"\s*\)/;
-const REJECT_GETSTATUS = /getStatus\(\)[\s\S]*\b4\d\d\b|\b4\d\d\b[\s\S]*getStatus\(\)/;
-const OK = /status\(\)\.isOk\(\)|status\(\)\.is\(\s*200\s*\)/;
+/** 4xx：数字或 HttpStatus 的常量名 */
+const STATUS_4XX = /\b4\d\d\b|\b(?:BAD_REQUEST|UNAUTHORIZED|PAYMENT_REQUIRED|FORBIDDEN|NOT_FOUND|METHOD_NOT_ALLOWED|NOT_ACCEPTABLE|REQUEST_TIMEOUT|CONFLICT|GONE|LENGTH_REQUIRED|PRECONDITION_FAILED|PAYLOAD_TOO_LARGE|CONTENT_TOO_LARGE|URI_TOO_LONG|UNSUPPORTED_MEDIA_TYPE|UNPROCESSABLE_ENTITY|UNPROCESSABLE_CONTENT|LOCKED|PRECONDITION_REQUIRED|TOO_MANY_REQUESTS)\b/;
+const REJECT_GETSTATUS = new RegExp(`getStatus\\(\\)[\\s\\S]*(?:${STATUS_4XX.source})|(?:${STATUS_4XX.source})[\\s\\S]*getStatus\\(\\)`);
+const OK = /status\(\)\.(?:isOk|isCreated|isNoContent|isAccepted|is2xxSuccessful)\(\)|status\(\)\.is\(\s*20\d\s*\)/;
+/** status().isXxx()：除了成功的几个，都算被拒（F：isMethodNotAllowed() 这类） */
+const STATUS_IS_OTHER = /status\(\)\.is(?!Ok\(|Created\(|NoContent\(|Accepted\(|2xxSuccessful\(|\()\w+\(\)/;
+/** 写请求语句是不是"被拒"：认得的 4xx 断言；或者不是成功断言、但语句里有 4xx 数字 / 常量名（B：断言写在 lambda 里）、其他 isXxx() */
+const rejected = (st) => REJECT_EXPECT.test(st) || STATUS_IS_OTHER.test(st) || (!OK.test(st) && STATUS_4XX.test(st.replace(/"[^"]*"/g, '""')));
 const HIGH_RISK = /\/api\/admin\/(?:staff|roles)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
 const AUDIT_QUERY = /FROM\s+audit_log\b/i;
@@ -120,14 +136,36 @@ function realAssertions(seg) {
 
 /** 写请求的 URL：字面量就用字面量；是变量就在方法里找它的赋值；找不到返回 null（按员工 / 角色接口算） */
 function urlOf(st, body) {
-  const m = st.match(/\bpostJson\(\s*([^,]+),|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch)\(\s*([^,)]+)/);
+  const m = st.match(/\bpostJson\(\s*([^,]+),|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch|multipart)\(\s*([^,)]+)|\brequest\(\s*(?:[\w.]*\.)?HttpMethod\.\w+\s*,\s*([^,)]+)/);
   if (!m) return null;
-  const arg = (m[1] ?? m[2]).trim();
+  const arg = (m[1] ?? m[2] ?? m[3]).trim();
   if (/^"/.test(arg)) return arg;
   const v = arg.match(/^([\p{L}\p{N}_$]+)$/u);
   if (!v) return /"/.test(arg) ? arg : null;
   const a = body.match(new RegExp(`\\b${v[1]}\\s*=\\s*([^;]+);`, 'u'));
   return a && /"/.test(a[1]) ? a[1] : null;
+}
+
+/** 一段代码里第一条查 audit_log 的 SQL（去掉空白差异），没有回 null */
+function auditSql(code) {
+  const m = code.match(/"([^"]*\bFROM\s+audit_log\b[^"]*)"/i);
+  return m ? m[1].replace(/\s+/g, ' ').trim() : null;
+}
+
+/**
+ * 审计没变的断言：断言（展开辅助方法后）查了 audit_log，并且 isEqualTo(变量) 或 isEqualTo(变量 + 常数)，这个变量在被拒之前赋值、赋值也查 audit_log、SQL 一样。
+ * 例：long audits = count("SELECT COUNT(*) FROM audit_log"); … 被拒 … assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+ */
+function auditUnchanged(check, before, helpers) {
+  const sql = auditSql(check);
+  // isEqualTo(之前) 或 isEqualTo(之前 + N)（越权被拒会多记一条"越权访问"）
+  const v = check.match(/\.isEqualTo\(\s*([\p{L}\p{N}_$]+)\s*(?:\+\s*\d+L?\s*)?\)/u);
+  if (!sql || !v) return false;
+  for (const st of [...before].reverse()) {
+    const a = st.match(new RegExp(`(?:^|[\\s;{(])${v[1]}\\s*=\\s*([\\s\\S]+)$`, 'u'));
+    if (a) return auditSql(expand(a[1], helpers)) === sql;
+  }
+  return false;
 }
 
 /** 一个 Java 测试文件里没核副作用的被拒写操作：[{ test, line, why }] */
@@ -144,7 +182,7 @@ export function uncheckedRejections(src) {
     stmts.forEach((st, i) => {
       let write = st;
       if (WRITE.test(st)) {
-        if (READ_ONLY_POST.test(st) || !REJECT_EXPECT.test(st)) return;
+        if (READ_ONLY_POST.test(st) || !rejected(st)) return;
       } else if (ASSERT.test(st) && REJECT_GETSTATUS.test(st)) {
         // ⑥ 写请求在前面 andReturn()，这里才断言状态码
         const prev = stmts.slice(0, i).reverse().find((x) => WRITE.test(x));
@@ -161,8 +199,12 @@ export function uncheckedRejections(src) {
       const line = st.trim().replace(/\s+/g, ' ').slice(0, 100);
       const where = { test: m.name, line };
       if (checks.length === 0) out.push({ ...where, why: '被拒之后、下一次成功的写请求之前没有断言核对副作用（字面量断言不算）' });
-      else if ((url === null || HIGH_RISK.test(url)) && !checks.some((c) => AUDIT_QUERY.test(c))) {
-        out.push({ ...where, why: url === null ? 'URL 是变量、看不出是什么接口，按员工、角色接口算：被拒后要有断言查 audit_log' : '员工、角色的写接口被拒后没有断言查 audit_log' });
+      else if ((url === null || HIGH_RISK.test(url)) && !checks.some((c) => auditUnchanged(c, stmts.slice(0, i), helpers))) {
+        out.push({
+          ...where,
+          why: (url === null ? 'URL 是变量、看不出是什么接口，按员工、角色接口算：' : '员工、角色的写接口被拒后')
+            + '要有断言查 audit_log 并 isEqualTo(被拒之前用同一条 SQL 读出来的值)',
+        });
       }
     });
   }
