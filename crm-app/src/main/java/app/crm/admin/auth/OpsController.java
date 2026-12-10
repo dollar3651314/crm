@@ -91,9 +91,20 @@ class OpsController {
     }
   }
 
-  private static Map<String, String> identity(Map<String, String> m) {
+  /** 宿主机报来的身份字段每个最多留多少个字（转义之后算） */
+  static final int IDENTITY_MAX = 128;
+
+  /**
+   * 宿主机报来的身份字段：按白名单取；值先过 {@link Reset2faService#visible}（U+202E 之类在审计页面上不生效）再截到 {@link #IDENTITY_MAX} 个字
+   * （sudoUser 这类可能取自能伪造的环境变量，PR #15 运维安全审查 🟢3）
+   */
+  static Map<String, String> identity(Map<String, String> m) {
     Map<String, String> out = new LinkedHashMap<>();
-    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint", "loginuidLocked", "invocationId"}) if (m.containsKey(k)) out.put(k, m.get(k));
+    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint", "loginuidLocked", "invocationId"}) {
+      if (!m.containsKey(k)) continue;
+      String v = m.get(k);
+      out.put(k, v == null ? null : Reset2faService.clip(Reset2faService.visible(v), IDENTITY_MAX - 1));
+    }
     return out;
   }
 
@@ -161,8 +172,8 @@ class OpsController {
     check(req);
     String domain = r.domain() == null ? "" : r.domain().strip();
     if (!domain.matches("[A-Za-z0-9.-]{1,253}")) throw new BizException(400, "BAD_DOMAIN", "域名不合法");
-    String notAfter = r.notAfter() == null ? "读不到" : r.notAfter().strip().replaceAll("[\\r\\n]", " ");
-    if (notAfter.length() > 80) notAfter = notAfter.substring(0, 80);
+    // 宿主机报来的到期时间进邮件正文：和别的模板一样转义（PR #15 运维安全审查 🟡1），再按字截到 80
+    String notAfter = r.notAfter() == null ? "读不到" : Reset2faService.clip(MailText.v(r.notAfter().strip()), 80);
     var now = ClockConfig.utc(clock);
     Long recent = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = ? AND created_at > ?", Long.class, CERT_KIND, now.minusHours(24));
     if (recent != null && recent > 0) return Map.of("ok", true, "sent", 0, "throttled", true);

@@ -15,31 +15,40 @@
 //      不许改 node:assert 的成员（assert.ok = …）；不许碰 process.exit / exitCode / on / once / kill / abort。
 //   用例体里写的是"该被拦下的绕过写法"，断言脚本拦下了它们。字面上就得带 skip / todo 的反例（测"跳过的用例不算"这类）照常写，只是不标"绕过："。
 // CI（白名单）：ci.yml 里跑 scripts/*.test.mjs 的那一步只许有 name 和 run 两个键、run 只许是 scripts/node-junit.sh reports scripts/*.test.mjs 这一行；
-//   这一步所在的 job 不许有 if / continue-on-error / defaults，job 里不许写 GITHUB_ENV / GITHUB_PATH；ci-ok 的 needs 里要有这个 job；
-//   整个 ci.yml 不许出现 NODE_OPTIONS；scripts/node-junit.sh 去掉注释和空行后要和下面 RUNNER 一字不差（改它要同时改这里，审查看得见）。
+//   跑 node scripts/check-checks.mjs 的那一步也一样（PR #15 运维安全审查 🟢2）；这两步所在的 job 只许有 JOB_KEYS 里的键（没有 if / continue-on-error / defaults / container 等），
+//   job 里不许写 GITHUB_ENV / GITHUB_PATH；ci-ok 的 needs 里要有这个 job；整个 ci.yml 不许有 defaults、合并键 <<、带 shell 的步骤，不许出现 NODE_OPTIONS；
+//   ci.yml 用 YAML 解析器（yaml 2.9.1，scripts/package.json 锁版本）读，带引号的键、流式写法、锚点都按真正的键算（PR #16 测试审查 🟡1）；scripts/node-junit.sh 去掉注释和空行后要和下面 RUNNER 一字不差（改它要同时改这里，审查看得见）。
 //
 // **这个检查自己能被怎么骗**：
 //   拦了（反例在 .test.mjs）：a 没有测试文件 / 测试文件改名放别处；b 标记写在注释、字符串（含多行模板字符串里的一行）、缩进的用例、模板字符串拼的名字里；
 //     c 跳过：test.skip / todo / only、选项（字面量、变量、展开、计算属性都不许传选项）、t.skip() / t['skip']()（用例函数不许带参数）、
 //       子测试、const test = t0.skip 换掉 test、文件里别的用例 .only、describe.skip；
 //     d 用例体没调被测脚本、测的是拷贝、被测脚本的名字只在字符串里；e 没有断言、断言只有字面量；
-//     f CI：那一步加 if、continue-on-error、env（含 NODE_OPTIONS）、|| true、|| echo、; exit 0、set +e，job 级 if / continue-on-error、
-//       前面的步骤写 GITHUB_ENV，ci-ok 不等这个 job；node-junit.sh 改成 exit 0、set +e、加 --test-skip-pattern / --test-name-pattern / --test-only、
+//     f CI：那一步（跑测试的、跑 check-checks 自己的两步都管）加 if、continue-on-error、env（含 NODE_OPTIONS）、|| true、|| echo、; exit 0、set +e，job 级 if / continue-on-error / defaults、
+//       带引号的键（"if"、'continue-on-error'、"shell"）、顶层 defaults、合并键 <<、流式写法和锚点、前面的步骤写 GITHUB_ENV，ci-ok 不等这个 job；node-junit.sh 改成 exit 0、set +e、加 --test-skip-pattern / --test-name-pattern / --test-only、
 //       || fail=1 只写在注释里；g 用例边界：test 后面顶格再定义一个不调用的函数，里面的断言不算进用例。
 //   拦不了（只能靠审查）：h 断言恒真但带着被测函数（assert.ok(check(x) !== undefined)）；i 绕过组里放的不是真绕过写法；
 //     j 控制流里藏掉断言（if (false)、提前 return、try / catch 吞掉断言失败、没 await 的 promise）；
 //     k 被测脚本自己认出"在测试里"就放行（例如看 NODE_TEST_CONTEXT）；l 用 node:test 的 mock 替换 assert 或被测函数、Object.defineProperty 改模块；
 //     m 动态拼出的成员名（assert['dee' + 'pEqual'] = …）；n 不叫 scripts/check-*.mjs 的检查（deploy/crm.test.mjs、LockingReadTest、ci-coverage.sh）；
-//     o CI 里别的 job 改坏工作区（只看这一步所在的 job）、工作流级的 env / defaults 以外的手段（.npmrc、node --env-file 之类）。
+//     o CI 里别的 job 改坏工作区（只看这一步所在的 job）、同一个 job 里前面的步骤改坏文件、工作流级 env 以外的手段（.npmrc、node --env-file 之类）；
+//     p GitHub 和 yaml 库对 YAML 的理解不一样的地方（例如 GitHub 认不认合并键没核实，这里一律拒）。
 //   误报（宁可多报，下面这些写法要换个写法）：辅助函数套两层以上才调到被测脚本或断言；不用 node:assert 的断言（expect 之类）；
 //     要传选项、要用测试上下文 t 的用例；字面上带 skip / todo 的反例（不标"绕过："就行）；测试文件里正当使用 process.on 之类。
 // 用法：node scripts/check-checks.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
 
 export const MARK = '绕过：';
 export const RUN_LINE = 'scripts/node-junit.sh reports scripts/*.test.mjs';
+/** check-checks 自己那一步（PR #15 运维安全审查 🟢2：和跑测试那一步同一套白名单） */
+export const SELF_LINE = 'node scripts/check-checks.mjs';
+const STEPS = [
+  [RUN_LINE, '跑检查脚本测试的那一步', '检查脚本的测试没在 CI 跑'],
+  [SELF_LINE, '跑 check-checks 的那一步', '这个检查自己没在 CI 跑'],
+];
 /** scripts/node-junit.sh 去掉注释、空行、首尾空白后的样子 */
 export const RUNNER = [
   'set -euo pipefail',
@@ -326,48 +335,66 @@ export function auditTestFile(script, testSrc) {
   return problems;
 }
 
-/** CI 那一步、那个 job、整个 ci.yml、node-junit.sh：白名单 */
+/** 这两步所在的 job 只许有这些键（PR #16 测试审查 🟡1：if、continue-on-error、defaults、container 之类都不许） */
+export const JOB_KEYS = ['name', 'runs-on', 'timeout-minutes', 'permissions', 'steps', 'env', 'needs'];
+
+/** 整个文档里的每个键（递归）：[键, 路径] */
+function allKeys(node, path, out) {
+  if (Array.isArray(node)) node.forEach((x, i) => allKeys(x, `${path}[${i}]`, out));
+  else if (node && typeof node === 'object') {
+    for (const [k, v] of Object.entries(node)) {
+      out.push([k, `${path}.${k}`]);
+      allKeys(v, `${path}.${k}`, out);
+    }
+  }
+  return out;
+}
+
+/**
+ * CI 那一步、那个 job、整个 ci.yml、node-junit.sh：白名单。
+ * ci.yml 用 YAML 解析器读（PR #16 测试审查 🟡1：以前用正则认键名，带引号的 "if"、'continue-on-error'、"shell"、合并键 << 都认不出）：
+ * 引号、流式写法 { … }、锚点 / 别名都由解析器还原成真正的键；合并键 << 不展开、直接报；重复的键解析器报错。
+ */
 export function auditCi(ci, runner) {
   const problems = [];
-  const lines = ci.split('\n');
-  const idx = lines.findIndex((l) => l.includes(RUN_LINE));
-  if (idx < 0) problems.push(`ci.yml 里没有跑 ${RUN_LINE} 的那一步（检查脚本的测试没在 CI 跑）`);
-  else {
-    // 往上找这一步的开头（"- "），往下找到下一步或缩进更浅的行
-    let s = idx;
-    while (s >= 0 && !/^\s*-\s/.test(lines[s])) s--;
-    const indent = lines[s].match(/^(\s*)-/)[1].length;
-    let e = s + 1;
-    while (e < lines.length && (lines[e].trim() === '' || lines[e].match(/^(\s*)/)[1].length > indent)) e++;
-    const step = lines.slice(s, e);
-    const keyIndent = indent + 2;
-    const keys = step.map((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l)).filter((l) => l.match(/^(\s*)/)[1].length === keyIndent && /^\s*[\w-]+\s*:/.test(l))
-      .map((l) => l.trim().split(':')[0]);
-    const extra = keys.filter((k) => !['name', 'run'].includes(k));
-    if (extra.length) problems.push(`ci.yml 跑检查脚本测试的那一步只许有 name、run（多了 ${extra.join('、')}）`);
-    const runAt = step.findIndex((l, k) => (k === 0 ? l.replace(/^(\s*)-\s/, '$1  ') : l).match(/^(\s*)run\s*:/)?.[1].length === keyIndent);
-    let body = [];
-    if (runAt >= 0) {
-      const head = step[runAt].replace(/^.*?run\s*:\s*/, '').trim();
-      if (head === '|' || head === '>' || head === '|-' || head === '>-') {
-        for (let k = runAt + 1; k < step.length && (step[k].trim() === '' || step[k].match(/^(\s*)/)[1].length > keyIndent); k++) if (step[k].trim()) body.push(step[k].trim());
-      } else body = [head];
+  let doc = null;
+  try {
+    doc = YAML.parse(ci, { merge: false, uniqueKeys: true });
+  } catch (e) {
+    problems.push(`ci.yml 解析不了：${String(e.message).split('\n')[0]}`);
+  }
+  if (doc && typeof doc === 'object') {
+    for (const [k, path] of allKeys(doc, '', [])) {
+      if (k === '<<') problems.push(`ci.yml 不许用合并键 <<（${path}）：合进来的键这里看不出来`);
+      if (k === 'defaults') problems.push(`ci.yml 不许有 defaults（${path}）：能把所有 run 换成别的 shell`);
     }
-    if (body.length !== 1 || body[0] !== RUN_LINE) problems.push(`ci.yml 跑检查脚本测试的那一步 run 只许是这一行：${RUN_LINE}（现在是 ${JSON.stringify(body)}）`);
-    // 这一步所在的 job
-    let j = s;
-    while (j >= 0 && !/^ {2}[\w-]+\s*:\s*$/.test(lines[j])) j--;
-    if (j >= 0) {
-      const job = lines[j].trim().replace(/:$/, '');
-      let k = j + 1;
-      while (k < lines.length && !/^ {2}[\w-]+\s*:\s*$/.test(lines[k]) && !/^\S/.test(lines[k])) k++;
-      const jobLines = lines.slice(j + 1, k);
-      const jobKeys = jobLines.filter((l) => /^ {4}[\w-]+\s*:/.test(l)).map((l) => l.trim().split(':')[0]);
-      const bad = jobKeys.filter((x) => ['if', 'continue-on-error', 'defaults'].includes(x));
-      if (bad.length) problems.push(`job ${job} 不许有 ${bad.join('、')}（会让这一步不跑或失败不算）`);
-      if (/GITHUB_ENV|GITHUB_PATH/.test(jobLines.join('\n'))) problems.push(`job ${job} 里写了 GITHUB_ENV / GITHUB_PATH（能给后面的步骤塞环境变量）`);
-      const ok = ci.match(/^ {2}ci-ok\s*:\s*\n(?: {4}.*\n)*? {4}needs\s*:\s*\[([^\]]*)\]/m);
-      if (!ok || !ok[1].split(',').map((x) => x.trim()).includes(job)) problems.push(`ci-ok 的 needs 里没有 ${job}`);
+    const jobs = doc.jobs && typeof doc.jobs === 'object' ? doc.jobs : {};
+    const stepsOf = (job) => (job && Array.isArray(job.steps) ? job.steps : []);
+    for (const [jn, job] of Object.entries(jobs)) {
+      stepsOf(job).forEach((st, i) => {
+        if (st && typeof st === 'object' && 'shell' in st) problems.push(`ci.yml 的步骤不许写 shell（jobs.${jn}.steps[${i}]）：能把命令换成别的`);
+      });
+    }
+    for (const [want, what, missing] of STEPS) {
+      let found = null;
+      for (const [jn, job] of Object.entries(jobs)) {
+        for (const st of stepsOf(job)) if (!found && st && typeof st.run === 'string' && st.run.includes(want)) found = [jn, job, st];
+      }
+      if (!found) {
+        problems.push(`ci.yml 里没有跑 ${want} 的那一步（${missing}）`);
+        continue;
+      }
+      const [jn, job, st] = found;
+      const extra = Object.keys(st).filter((k) => !['name', 'run'].includes(k));
+      if (extra.length) problems.push(`ci.yml ${what}只许有 name、run（多了 ${extra.join('、')}）`);
+      const body = st.run.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (body.length !== 1 || body[0] !== want) problems.push(`ci.yml ${what} run 只许是这一行：${want}（现在是 ${JSON.stringify(body)}）`);
+      const badJob = Object.keys(job).filter((k) => !JOB_KEYS.includes(k));
+      if (badJob.length) problems.push(`job ${jn} 只许有 ${JOB_KEYS.join('、')}（多了 ${badJob.join('、')}：会让这一步不跑、失败不算或换了环境）`);
+      if (/GITHUB_ENV|GITHUB_PATH/.test(JSON.stringify(job))) problems.push(`job ${jn} 里写了 GITHUB_ENV / GITHUB_PATH（能给后面的步骤塞环境变量）`);
+      const needs = jobs['ci-ok']?.needs;
+      const list = Array.isArray(needs) ? needs : needs == null ? [] : [needs];
+      if (!list.includes(jn)) problems.push(`ci-ok 的 needs 里没有 ${jn}`);
     }
   }
   if (/NODE_OPTIONS/.test(ci)) problems.push('ci.yml 里出现了 NODE_OPTIONS（能给 node --test 塞 --test-skip-pattern 之类）');
@@ -376,7 +403,8 @@ export function auditCi(ci, runner) {
     const k = exec.findIndex((l, n) => l !== RUNNER[n]);
     problems.push(`scripts/node-junit.sh 去掉注释和空行后要和 check-checks.mjs 里的 RUNNER 一字不差（第 ${k < 0 ? RUNNER.length + 1 : k + 1} 行起不一样：${JSON.stringify(exec[k] ?? '（没有了）')}）`);
   }
-  return problems;
+  // 两步在同一个 job 时，job 的问题只报一次
+  return [...new Set(problems)];
 }
 
 /** files：{ 路径: 内容 }（scripts/ 下的文件）；返回问题清单 */

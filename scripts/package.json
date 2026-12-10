@@ -1,0 +1,8 @@
+{
+  "name": "crm-scripts",
+  "private": true,
+  "description": "scripts/ 下检查脚本的依赖（只有开发、CI 用）",
+  "devDependencies": {
+    "yaml": "2.9.1"
+  }
+}

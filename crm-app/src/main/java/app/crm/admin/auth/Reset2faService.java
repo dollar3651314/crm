@@ -81,9 +81,27 @@ public class Reset2faService {
   static final int MAX_COMBINING_RUN = 3;
   private static final java.util.regex.Pattern COMBINING_RUN = java.util.regex.Pattern.compile("\\p{M}{" + (MAX_COMBINING_RUN + 1) + ",}");
 
-  /** 服务器命令的 --operator：必填、最多 OPERATOR_MAX 个字、不能有控制 / 格式等字符。reset-2fa、admin-init 共用 */
+  /**
+   * 判"必填"时当成没写的字（PR #15 运维安全审查 🟢1）：空白、U+0020 以外的 Zs 类空格（U+00A0、U+2000～U+200A、U+3000 等）、
+   * 变体选择符 U+FE00～U+FE0F、U+E0100～U+E01EF、高棉文不发音元音 U+17B4 / U+17B5。
+   * 选"去掉它们以后要非空"而不是直接拒：名字中间的全角空格（张　三）、不换行空格、表情后面的 U+FE0F 都是正常写法（PR #15 测试审查定的正例），
+   * 直接拒会误伤；只由它们组成才等于没填。PR #16 测试审查 🟡2 补了蒙古文变体选择符 U+180B～U+180D、U+180F 和契丹小字填充符 U+16FE4。
+   */
+  static final java.util.regex.Pattern NOT_COUNTED =
+      java.util.regex.Pattern.compile("[\\s\\p{Zs}\\uFE00-\\uFE0F\\x{E0100}-\\x{E01EF}\\u17B4\\u17B5\\u180B-\\u180D\\u180F\\x{16FE4}]");
+  private static final java.util.regex.Pattern MARK = java.util.regex.Pattern.compile("\\p{M}");
+
+  /**
+   * 去掉 NOT_COUNTED 里的字、再去掉所有组合附加符（\\p{M}）以后是不是空的（PR #16 测试审查 🟡2：只有附加符、没有基础字符的也算没填；
+   * Zoë、ệ、李☺️ 都有基础字符，不受影响）
+   */
+  static boolean blank(String s) {
+    return s == null || MARK.matcher(NOT_COUNTED.matcher(s).replaceAll("")).replaceAll("").isEmpty();
+  }
+
+  /** 服务器命令的 --operator：必填（按 blank 判）、最多 OPERATOR_MAX 个字、不能有控制 / 格式等字符。reset-2fa、admin-init 共用 */
   static void checkOperator(String operator) {
-    if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
+    if (blank(operator)) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
     String o = operator.strip();
     if (o.codePointCount(0, o.length()) > OPERATOR_MAX) {
       throw new BizException(400, "OPERATOR_TOO_LONG", "--operator 最多 " + OPERATOR_MAX + " 个字", Map.of("max", OPERATOR_MAX));
@@ -106,7 +124,12 @@ public class Reset2faService {
     }
   }
 
-  /** 控制 / 格式等不许的字、过长的组合附加符串换成看得见的 \\uXXXX（写审计前用：被拒的经办人原样记下来，但不能在界面、邮件、终端里伪造出别的内容） */
+  /**
+   * 控制 / 格式等不许的字、过长的组合附加符串换成看得见的 \\uXXXX（BMP 以外的写成 \\u{XXXXX}）；反斜杠本身写成 \\\\
+   * （PR #16 测试审查 🟢2：用户自己打的"\\u000A"六个字和真换行转出来的结果要分得开）。
+   * 写审计、拼邮件正文前用：被拒的经办人原样记下来，但不能在界面、邮件、终端里伪造出别的内容。
+   * 输出里每个反斜杠都开头一个转义，所以同一个值只能转一次（再转一次反斜杠会翻倍），调用的地方都只转一次（MailEscapeTest 核对）。
+   */
   static String visible(String s) {
     if (s == null) return null;
     StringBuilder b = new StringBuilder();
@@ -116,18 +139,37 @@ public class Reset2faService {
       boolean mark = ch.matches("\\p{M}");
       run = mark ? run + 1 : 0;
       // 不许的字，和连着超过 MAX_COMBINING_RUN 个之后的组合附加符（Zalgo 叠字），都换成 \\uXXXX
-      if (BAD_OPERATOR_CHAR.matcher(ch).matches() || run > MAX_COMBINING_RUN) b.append(String.format("\\u%04X", c));
+      if (c == '\\') b.append("\\\\");
+      else if (BAD_OPERATOR_CHAR.matcher(ch).matches() || run > MAX_COMBINING_RUN) b.append(c > 0xFFFF ? String.format("\\u{%X}", c) : String.format("\\u%04X", c));
       else b.appendCodePoint(c);
     }
     return b.toString();
   }
 
-  /** 按字（码点）截到 max 个，截了在末尾加"…" */
+  /**
+   * 按字（码点）截到 max 个，截了在末尾加"…"。不把 visible 转出来的 \\uXXXX、\\u{…}、\\\\ 截成半截：落在中间就退到它前面再截
+   * （PR #16 测试审查 🟢1）
+   */
   static String clip(String s, int max) {
     if (s == null) return null;
     String t = s.strip();
     if (t.codePointCount(0, t.length()) <= max) return t;
-    return t.substring(0, t.offsetByCodePoints(0, max)) + "…";
+    int cut = t.offsetByCodePoints(0, max);
+    for (int i = 0; i < cut; ) {
+      int len = 1;
+      if (t.charAt(i) == '\\' && i + 1 < t.length()) {
+        char n = t.charAt(i + 1);
+        if (n == '\\') len = 2;
+        else if (n == 'u' && i + 2 < t.length() && t.charAt(i + 2) == '{') len = Math.max(t.indexOf('}', i) + 1 - i, 1);
+        else if (n == 'u') len = Math.min(6, t.length() - i);
+      } else len = Character.charCount(t.codePointAt(i));
+      if (i + len > cut) {
+        cut = i;
+        break;
+      }
+      i += len;
+    }
+    return t.substring(0, cut) + "…";
   }
 
   /** 服务器命令（宿主机脚本已按允许名单核对过身份）。staffRef 是员工号或邮箱 */
@@ -135,6 +177,8 @@ public class Reset2faService {
   public long byServerCommand(String staffRef, String operator, String reason, Map<String, String> identity) {
     checkOperator(operator);
     Reasons.check(reason, "--reason 必填");
+    // 只由看不见的字组成也算没写（🟢1；后台填的原因走 Reasons.check，不动，交产品定）
+    if (blank(reason)) throw new BizException(400, "REASON_REQUIRED", "--reason 必填");
     // --reason 原样进安全提醒邮件正文：和经办人同一套字符检查（PR #15 测试审查 🟡3；后台按钮里填的原因先不管，交产品定）
     checkChars("REASON_INVALID", "--reason", reason.strip());
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
@@ -167,9 +211,9 @@ public class Reset2faService {
     extra.put("why", clip(visible(why), WHY_MAX));
     // 控制 / 格式字符先换成 \\uXXXX 再截（PR #14 运维安全审查 🟢1）：actor_name 是普通列，界面、导出里原样显示
     String shown = operator == null ? null : visible(operator.strip());
-    String op = operator == null || operator.isBlank() ? "（没填）" : clip(shown, OPERATOR_MAX);
-    if (operator != null && !operator.isBlank() && !shown.equals(operator.strip())) extra.put("operatorEscaped", true);
-    if (operator != null && !operator.isBlank() && !op.equals(shown)) extra.put("operatorTruncated", true);
+    String op = blank(operator) ? "（没填）" : clip(shown, OPERATOR_MAX);
+    if (!blank(operator) && !shown.equals(operator.strip())) extra.put("operatorEscaped", true);
+    if (!blank(operator) && !op.equals(shown)) extra.put("operatorTruncated", true);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, "服务器命令·" + op),
         AdminAuthService.CATEGORY, null, null, "拒绝·服务器命令", null, null, extra, null, null, true));
   }
@@ -189,7 +233,7 @@ public class Reset2faService {
             + "Your 2FA for the crm admin console has been reset. Next time you sign in, verify your email and bind a new authenticator "
             + "within 24 hours. If you did not request this, contact a super admin immediately.");
     mail.securityAlert("E49_ALERT", "【安全提醒】员工 2FA 被重置 / Staff 2FA reset",
-        byName + " 重置了员工 #" + s.id() + "（" + AdminAuthService.maskEmail(s.emailLc()) + "）的 2FA，原因：" + reason + "\n\n"
-            + byName + " reset the 2FA of staff #" + s.id() + ". Reason: " + reason);
+        MailText.v(byName) + " 重置了员工 #" + s.id() + "（" + MailText.v(AdminAuthService.maskEmail(s.emailLc())) + "）的 2FA，原因：" + MailText.v(reason) + "\n\n"
+            + MailText.v(byName) + " reset the 2FA of staff #" + s.id() + ". Reason: " + MailText.v(reason));
   }
 }
