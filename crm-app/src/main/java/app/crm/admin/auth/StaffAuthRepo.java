@@ -39,8 +39,14 @@ class StaffAuthRepo {
         rs.getObject("locked_until", LocalDateTime.class), rs.getLong("role_id"));
   }
 
+  /**
+   * 按邮箱找员工。只认带 @ 的值：作废记录腾出邮箱后 email_lc 是占位 voided:员工号（没有 @），
+   * 登录、reset-2fa 输入它要和"没有这个人"一模一样（PR #14 运维安全审查 🟢3）；真邮箱都要过 EMAIL 格式（必须有 @），不受影响。
+   * 放在 SQL 里：没有这个人的路径照样查一次库、算一次假密码，耗时也一样
+   */
   Staff byEmail(String emailLc) {
-    List<Staff> l = jdbc.query("SELECT " + STAFF_COLS + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.email_lc = ?", StaffAuthRepo::staff, emailLc);
+    List<Staff> l = jdbc.query("SELECT " + STAFF_COLS + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.email_lc = ? AND LOCATE('@', s.email_lc) > 0",
+        StaffAuthRepo::staff, emailLc);
     return l.isEmpty() ? null : l.get(0);
   }
 

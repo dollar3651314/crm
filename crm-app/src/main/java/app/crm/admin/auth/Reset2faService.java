@@ -68,13 +68,36 @@ public class Reset2faService {
   static final int WHY_MAX = 500;
   static final int COMMAND_MAX = 64;
 
-  /** 服务器命令的 --operator：必填、最多 OPERATOR_MAX 个字。reset-2fa、admin-init 共用 */
+  /**
+   * 经办人里不许出现的字：控制字符（换行、ESC 等，Cc）、格式字符（方向控制 U+202E、零宽字符等，Cf），还有行 / 段分隔符（U+2028、U+2029）。
+   * 经办人写进 audit_log.actor_name 和安全提醒邮件正文，换行能在邮件里伪造出"另一条提醒"，ANSI 转义、方向控制能把终端和界面上的名字显示成别的（PR #14 运维安全审查 🟢1）
+   */
+  static final java.util.regex.Pattern BAD_OPERATOR_CHAR = java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
+
+  /** 服务器命令的 --operator：必填、最多 OPERATOR_MAX 个字、不能有控制 / 格式字符。reset-2fa、admin-init 共用 */
   static void checkOperator(String operator) {
     if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
     String o = operator.strip();
     if (o.codePointCount(0, o.length()) > OPERATOR_MAX) {
       throw new BizException(400, "OPERATOR_TOO_LONG", "--operator 最多 " + OPERATOR_MAX + " 个字", Map.of("max", OPERATOR_MAX));
     }
+    java.util.regex.Matcher m = BAD_OPERATOR_CHAR.matcher(o);
+    if (m.find()) {
+      String cp = String.format("U+%04X", o.codePointAt(m.start()));
+      throw new BizException(400, "OPERATOR_INVALID", "--operator 不能有换行、控制字符或方向控制符（发现 " + cp + "）", Map.of("char", cp));
+    }
+  }
+
+  /** 控制 / 格式字符换成看得见的 \\uXXXX（写审计前用：被拒的经办人原样记下来，但不能在界面、邮件、终端里伪造出别的内容） */
+  static String visible(String s) {
+    if (s == null) return null;
+    StringBuilder b = new StringBuilder();
+    s.codePoints().forEach(c -> {
+      String ch = new String(Character.toChars(c));
+      if (BAD_OPERATOR_CHAR.matcher(ch).matches()) b.append(String.format("\\u%04X", c));
+      else b.appendCodePoint(c);
+    });
+    return b.toString();
   }
 
   /** 按字（码点）截到 max 个，截了在末尾加"…" */
@@ -116,10 +139,13 @@ public class Reset2faService {
   @Transactional
   public void serverRefused(String command, String operator, String why, Map<String, String> identity) {
     Map<String, Object> extra = new LinkedHashMap<>(identity);
-    extra.put("command", clip(command, COMMAND_MAX));
-    extra.put("why", clip(why, WHY_MAX));
-    String op = operator == null || operator.isBlank() ? "（没填）" : clip(operator, OPERATOR_MAX);
-    if (operator != null && !operator.isBlank() && !op.equals(operator.strip())) extra.put("operatorTruncated", true);
+    extra.put("command", clip(visible(command), COMMAND_MAX));
+    extra.put("why", clip(visible(why), WHY_MAX));
+    // 控制 / 格式字符先换成 \\uXXXX 再截（PR #14 运维安全审查 🟢1）：actor_name 是普通列，界面、导出里原样显示
+    String shown = operator == null ? null : visible(operator.strip());
+    String op = operator == null || operator.isBlank() ? "（没填）" : clip(shown, OPERATOR_MAX);
+    if (operator != null && !operator.isBlank() && !shown.equals(operator.strip())) extra.put("operatorEscaped", true);
+    if (operator != null && !operator.isBlank() && !op.equals(shown)) extra.put("operatorTruncated", true);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, "服务器命令·" + op),
         AdminAuthService.CATEGORY, null, null, "拒绝·服务器命令", null, null, extra, null, null, true));
   }

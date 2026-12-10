@@ -169,6 +169,9 @@ class StaffRulesTest extends AdminTestSupport {
       assertThat(col("email_lc", id)).isEqualTo(old.email());
       assertThat(col("status", old.id())).isEqualTo("VOIDED");
       assertThat(col("email", old.id())).isEqualTo(old.email());
+      // 审计和后台新建员工一样记下腾走了哪条作废记录（PR #14 运维安全审查 🟢2）
+      assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(after_json, '$.voidedBefore') FROM audit_log WHERE action = '首位超管·新建' AND object_id = ?", Long.class,
+          String.valueOf(id))).isEqualTo(old.id());
       jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ?", id);
     } finally {
       for (long o : others) jdbc.update("UPDATE staff SET status = 'ACTIVE' WHERE id = ?", o);
@@ -365,5 +368,95 @@ class StaffRulesTest extends AdminTestSupport {
     reset2fa.byServerCommand(String.valueOf(f9.id()), op64, "测试", Map.of());
     assertThat(jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE action = '重置 2FA' AND object_id = ? ORDER BY id DESC LIMIT 1", String.class,
         String.valueOf(f9.id()))).isEqualTo("服务器命令·" + op64);
+  }
+
+  // ---------------------------------------------------------------- PR #14 运维安全审查 🟢1：--operator 不能有控制 / 格式字符
+
+  @Test
+  @DisplayName("PR #14 运维安全审查 🟢1：--operator 有换行、ESC、U+202E、制表符、U+2028、零宽字符 → reset-2fa、admin-init 都 400 OPERATOR_INVALID，没重置、没建人、没发信；各记一条\"拒绝·服务器命令\"，经办人里的这些字记成看得见的 \\uXXXX；宿主机报来的被拒也一样")
+  void 经办人不能有控制字符() throws Exception {
+    Staff f9 = staff("fn", "F9");
+    String token = opsToken();
+    for (String bad : List.of("Amos\nCRM 安全提醒：一切正常", "Amos\u001b[31m", "Amos\u202Eevil", "Am\tos", "Am\u2028os", "Am\u200Bos")) {
+      long audits = count("SELECT COUNT(*) FROM audit_log");
+      long staffN = count("SELECT COUNT(*) FROM staff");
+      long mails = count("SELECT COUNT(*) FROM mail_outbox");
+      assertThatThrownBy(() -> reset2fa.byServerCommand(String.valueOf(f9.id()), bad, "测试", Map.of())).isInstanceOf(BizException.class)
+          .extracting(e -> ((BizException) e).code()).isEqualTo("OPERATOR_INVALID");
+      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+      postOps("/internal/ops/reset-2fa", token, Map.of("staff", String.valueOf(f9.id()), "operator", bad, "reason", "测试", "identity", Map.of("path", "ssh")))
+          .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("OPERATOR_INVALID"));
+      postOps("/internal/ops/bootstrap-admin", token, Map.of("email", "ctl" + System.nanoTime() + "@example.test", "name", "X", "operator", bad, "identity",
+          Map.of("path", "ssh"))).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("OPERATOR_INVALID"));
+      assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).as(bad).isTrue();
+      assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+      assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+      assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 2);
+      List<Map<String, Object>> refused = jdbc.queryForList("SELECT actor_name, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.command')) AS cmd,"
+          + " JSON_EXTRACT(extra_json, '$.operatorEscaped') AS esc FROM audit_log WHERE action = '拒绝·服务器命令' ORDER BY id DESC LIMIT 2");
+      assertThat(refused).extracting(r -> r.get("cmd")).containsExactlyInAnyOrder("reset-2fa", "admin-init");
+      for (Map<String, Object> r : refused) {
+        String name = (String) r.get("actor_name");
+        assertThat(name).as(bad).isEqualTo("服务器命令·" + Reset2faService.visible(bad.strip()));
+        assertThat(name).as(bad).contains("\\u").doesNotContainPattern("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
+        assertThat(String.valueOf(r.get("esc"))).isEqualTo("true");
+      }
+    }
+    assertThat(Reset2faService.visible("Amos\nX\u202E")).isEqualTo("Amos\\u000AX\\u202E");
+    // 宿主机脚本报来的被拒：经办人、原因里的换行也记成 \\u000A
+    postOps("/internal/ops/refused", token, Map.of("command", "reset-2fa", "operator", "李\n四", "why", "第一行\n第二行", "identity", Map.of("path", "ssh")))
+        .andExpect(status().isOk());
+    Map<String, Object> last = jdbc.queryForMap("SELECT actor_name, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.why')) AS why FROM audit_log"
+        + " WHERE action = '拒绝·服务器命令' ORDER BY id DESC LIMIT 1");
+    assertThat((String) last.get("actor_name")).isEqualTo("服务器命令·李\\u000A四");
+    assertThat((String) last.get("why")).isEqualTo("第一行\\u000A第二行");
+    // 普通名字（中间有空格、末尾换行会被去掉）照常
+    reset2fa.byServerCommand(String.valueOf(f9.id()), "Amos Li\n", "测试", Map.of());
+    assertThat(jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE action = '重置 2FA' AND object_id = ? ORDER BY id DESC LIMIT 1", String.class,
+        String.valueOf(f9.id()))).isEqualTo("服务器命令·Amos Li");
+  }
+
+  // ---------------------------------------------------------------- PR #14 运维安全审查 🟢3：占位 voided:号 不能当登录名、reset-2fa 目标
+
+  @Test
+  @DisplayName("PR #14 运维安全审查 🟢3：作废记录腾出邮箱后的占位 voided:号——登录（密码对、密码错）和没有这个人一模一样（401 同一段返回、不累计失败、不锁、登录日志和审计不挂这一行）；reset-2fa 也和没有这个人一样 404，没重置、没审计")
+  void 占位不能当登录名() throws Exception {
+    Staff old = staff("op", "VOIDL", "VOIDED");
+    assertThat(staffRepo.releaseVoidedEmail(old.id())).isTrue();
+    String placeholder = "VOIDED:" + old.id();
+    String nobody = "nobody" + System.nanoTime() + "@example.test";
+    for (String pw : List.of(PASSWORD, "wrong-password-1")) {
+      long auditsOld = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id = ?", String.valueOf(old.id()));
+      long a0 = count("SELECT COUNT(*) FROM audit_log");
+      var r1 = postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", placeholder, "password", pw)).andReturn().getResponse();
+      long a1 = count("SELECT COUNT(*) FROM audit_log");
+      var r2 = postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", nobody, "password", pw)).andReturn().getResponse();
+      long a2 = count("SELECT COUNT(*) FROM audit_log");
+      assertThat(r1.getStatus()).as(pw).isEqualTo(401);
+      assertThat(r1.getStatus()).isEqualTo(r2.getStatus());
+      assertThat(r1.getContentAsString()).as(pw).isEqualTo(r2.getContentAsString());
+      assertThat(a1 - a0).as("审计条数和没有这个人一样").isEqualTo(a2 - a1);
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id = ?", String.valueOf(old.id()))).isEqualTo(auditsOld);
+      assertThat(jdbc.queryForObject("SELECT failed_count FROM staff WHERE id = ?", Integer.class, old.id())).isZero();
+      assertThat(jdbc.queryForObject("SELECT locked_until IS NULL FROM staff WHERE id = ?", Boolean.class, old.id())).isTrue();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM login_log WHERE email_lc = ? AND staff_id IS NOT NULL", Long.class, placeholder.toLowerCase())).isZero();
+      assertThat(jdbc.queryForObject("SELECT result FROM login_log WHERE email_lc = ? ORDER BY id DESC LIMIT 1", String.class, placeholder.toLowerCase()))
+          .isEqualTo("BAD_PASSWORD");
+    }
+    // reset-2fa：和没有这个人一样 404
+    String token = opsToken();
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    var x1 = postOps("/internal/ops/reset-2fa", token, Map.of("staff", placeholder, "operator", "测试", "reason", "测试", "identity", Map.of("path", "ssh")))
+        .andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+    var x2 = postOps("/internal/ops/reset-2fa", token, Map.of("staff", nobody, "operator", "测试", "reason", "测试", "identity", Map.of("path", "ssh")))
+        .andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+    assertThat(x1).isEqualTo(x2);
+    assertThat(x1).contains("NOT_FOUND");
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, old.id())).isTrue();
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // 真邮箱照常：同一张表里正常员工还能按邮箱找到
+    Staff ok = staff("op", "OKMAIL");
+    assertThat(staffRepo.byEmail(ok.email())).isNotNull();
+    assertThat(staffRepo.byEmail("voided:" + old.id())).isNull();
   }
 }

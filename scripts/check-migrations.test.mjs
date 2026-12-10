@@ -27,7 +27,7 @@ test('原来的写法照样拦：DROP、RENAME、CHANGE、MODIFY、TRUNCATE', ()
     'ALTER TABLE a ALTER COLUMN b SET DEFAULT 1;', 'ALTER TABLE a ADD COLUMN c INT, MODIFY b INT;']) bad(sql);
 });
 
-test('审查列出的绕过写法都拦', () => {
+test('绕过：审查列出的绕过写法都拦', () => {
   bad('/*!50000 DROP TABLE a */;', /\/\*!/);
   bad('CREATE TABLE a (id INT) /*!50000 , DROP TABLE b */;', /\/\*!/);
   bad('SELECT /*+ SET_VAR(x=1) */ 1;', /\/\*\+/);
@@ -70,7 +70,7 @@ test('触发器：只许给 audit_log 加"拦改删"（BEFORE UPDATE / DELETE，
   bad('DROP TRIGGER IF EXISTS crm.audit_log_no_delete;');
 });
 
-test('外键级联拦：CASCADE、SET NULL、SET DEFAULT', () => {
+test('绕过：外键级联拦：CASCADE、SET NULL、SET DEFAULT', () => {
   bad('ALTER TABLE a ADD CONSTRAINT fk FOREIGN KEY (c) REFERENCES b (id) ON DELETE CASCADE;', /ON DELETE CASCADE/);
   bad('CREATE TABLE a (id INT, b INT, FOREIGN KEY (b) REFERENCES t (id) ON UPDATE CASCADE);', /ON UPDATE CASCADE/);
   bad('ALTER TABLE a ADD FOREIGN KEY (c) REFERENCES b (id) ON DELETE SET NULL;', /SET NULL/);

@@ -448,8 +448,10 @@ public class StaffService {
     String lc = normEmail(e);
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
     // 邀请已作废的旧记录不算占用：腾出邮箱、旧记录保留，下面新建一条（Amos 12-10 默认②，和后台新建员工一样）
+    Long replaced = null;
     if (existing != null && VOIDED.equals(existing.status())) {
       if (!repo.releaseVoidedEmail(existing.id())) throw stateChanged();
+      replaced = existing.id();
       existing = null;
     }
     if (existing != null && (!"sa".equals(existing.roleCode()) || !"INVITED".equals(existing.status()))) {
@@ -479,6 +481,8 @@ public class StaffService {
     after.put("role", sa.name());
     after.put("status", "INVITED");
     after.put("revokedOldLinks", revoked);
+    // 和后台新建员工一样记下腾走了哪条作废记录的邮箱（PR #14 运维安全审查 🟢2）
+    if (replaced != null) after.put("voidedBefore", replaced);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
         identity.isEmpty() ? null : identity, null, null, true));
     String token = issueInvite(id);
