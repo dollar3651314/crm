@@ -18,8 +18,15 @@ import org.springframework.stereotype.Service;
 /**
  * 通知中心（员工站内信；说明书 32 的 TZ-1、TZ-8、TZ-9，流程 20 的 L23，原型 notices 页；第 1 批 D3a）。
  * 只看自己的（别人的一律 404，和"没有这条"一样）；只增不删：已读另记一行（notice_read），不改站内信本身。
- * 列表按 35 的列表规范：分页 10 / 20 / 50 + 快照号、默认近 30 天、类型和已读筛选、关键字、统计卡 未读 / 今天 / 全部（按筛选后全部结果算）。
+ * 列表按 35 的列表规范：分页 10 / 20 / 50 + 快照号、类型和已读筛选、关键字、统计卡 未读 / 今天 / 全部（按筛选后全部结果算）。
  * 角标是全部未读（不限时间）。
+ *
+ * <p><b>时间默认"全部"（LB-2 例外，PR #18 产品审查 🟡6，主会话 12-10 定）</b>：LB-2 的列表默认近 30 天，通知中心不这样——默认不限时间，
+ * 和铃铛（全部未读）、"全部标已读"（全部未读）同一口径，免得铃铛说 3 条未读、列表里只看到 1 条。快捷选项 今天 / 近 7 天 / 近 30 天、
+ * 自定义（最长 12 个月）照常（{@link DayRange#ofAllowingAll}）。
+ *
+ * <p>关键字（🟡5）：只搜单号、类型中英文名、驳回原因（站内信参数里的 no、typeZh、typeEn、reason），至少 {@link #Q_MIN} 个字；不搜参数 JSON 原文
+ * （原来搜 "type" 全命中、搜"驳回"搜不到）。
  */
 @Service
 public class Notices {
@@ -34,8 +41,11 @@ public class Notices {
     this.clock = clock;
   }
 
-  /** 列表参数：都可空；read 是 "read" / "unread"；sort 是 "asc" / "desc"（按时间） */
-  public record Query(String type, String read, String q, String from, String to, String sort) {}
+  /** 关键字最少几个字 */
+  public static final int Q_MIN = 2;
+
+  /** 列表参数：都可空；read 是 "read" / "unread"；sort 是 "asc" / "desc"（按时间）；span 是快捷时间 all / today / 7d / 30d（见 {@link DayRange}） */
+  public record Query(String type, String read, String q, String span, String from, String to, String sort) {}
 
   public Page<Map<String, Object>> list(long staffId, Query q, Paging p) {
     if (q.type() != null && !q.type().isBlank() && !TYPES.contains(q.type())) throw new BizException(400, "BAD_FILTER", "没有这种通知类型");
@@ -45,13 +55,15 @@ public class Notices {
       default -> throw new BizException(400, "BAD_FILTER", "已读筛选只能是 read 或 unread");
     };
     boolean asc = sortAsc(q.sort());
-    DayRange r = DayRange.of(q.from(), q.to(), clock);
-    NoticeRepo.Filter f = new NoticeRepo.Filter(q.type() == null || q.type().isBlank() ? null : q.type(), read, Like.contains(q.q(), 1), r.startUtc(), r.endUtc());
+    // 默认"全部"（LB-2 例外，见类注释）
+    DayRange r = DayRange.ofAllowingAll(q.span(), q.from(), q.to(), clock);
+    NoticeRepo.Filter f = new NoticeRepo.Filter(q.type() == null || q.type().isBlank() ? null : q.type(), read, Like.contains(q.q(), Q_MIN), r.startUtc(),
+        r.endUtc());
     long asOf = p.asOf() != null ? p.asOf() : repo.maxId(staffId);
     Map<String, Object> stats = repo.stats(staffId, asOf, f, DayRange.todayStartUtc(clock));
     List<Map<String, Object>> items = repo.page(staffId, asOf, f, asc, p.size(), p.offset()).stream().map(Notices::row).toList();
     Map<String, Object> s = new LinkedHashMap<>(stats);
-    s.put("from", r.from().toString());
+    s.put("from", r.from() == null ? null : r.from().toString());
     s.put("to", r.to().toString());
     return new Page<>(items, (long) stats.get("all"), p.page(), p.size(), asOf, s);
   }

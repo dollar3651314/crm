@@ -152,7 +152,20 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
 .au-table .au-act{min-width:9em;overflow-wrap:anywhere}
 .au-table .au-act .ant-tag{margin:2px 0}
-.au-table .au-diff{display:block;max-width:28em;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:none;color:var(--muted)}
+.au-diff{max-width:30em;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
+.au-extra{color:var(--muted)}
+.raw-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;font-size:11px;line-height:16px;color:var(--muted);background:var(--s2, rgba(127,127,127,.12));white-space:nowrap}
+.filters .f-q-wide{width:360px}
+.filters .f-objid{width:150px}
+.au-cards{display:flex;flex-direction:column;gap:8px}
+.au-card{padding:12px;display:flex;flex-direction:column;gap:4px}
+.au-card .au-diff{max-width:none}
+.au-card-1{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.au-card-1 .ant-tag{margin:0}
+.au-card-pager{margin-top:8px;display:flex;flex-wrap:wrap;justify-content:flex-end}
+@media (max-width:860px){
+  .filters .f-q-wide,.filters .f-objid{width:100%}
+}
 @media (max-width:860px){
   .filters .f-range{width:100%;min-width:0;flex:1 1 100%}
 }

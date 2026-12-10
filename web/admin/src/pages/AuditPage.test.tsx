@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
@@ -6,6 +6,7 @@ import i18n from '../i18n';
 import { ME, SA, apiError, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
+import { changes, extras, valueLabel } from './auditText';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -25,19 +26,28 @@ const row = (over: object = {}) => ({
   at: '2026-12-10 09:00:00',
   actorType: 'STAFF',
   actorId: 7,
-  actorName: '财务F',
-  category: '资金',
-  objectType: 'withdrawal',
-  objectId: 'W0001',
-  action: '标完成',
-  before: '{"status":"PAYING"}',
-  after: '{"status":"DONE"}',
+  actorName: '审核员B',
+  category: '审批',
+  objectType: 'approval',
+  objectId: '31',
+  objectName: 'APR-20261210-0003',
+  action: '驳回',
+  before: '{"status":"CLAIMED"}',
+  after: '{"status":"REJECTED"}',
   extra: null,
   ip: '10.0.0.1',
-  reason: '已核对',
+  reason: '材料不全',
   highRisk: false,
   ...over,
 });
+/** 系统定时释放、禁用员工（附带释放审批单、下线会话）、重置 2FA（敏感字段）、不认识的动作和状态值 */
+const RELEASE = row({ id: 2, actorType: 'SYSTEM', actorId: null, actorName: '系统·定时器', action: '释放', after: '{"status":"PENDING","why":"TIMEOUT","from":"张三"}', reason: null, ip: null });
+const DISABLE = row({
+  id: 3, category: '账号与权限', objectType: 'staff', objectId: '12', objectName: '王五', action: '禁用', highRisk: true,
+  before: '{"status":"ACTIVE"}', after: '{"status":"DISABLED","sessionsRevoked":1,"approvalsReleased":2}', reason: '离职',
+});
+const RESET = row({ id: 4, category: '账号与权限', objectType: 'staff', objectId: '13', objectName: null, action: '重置 2FA', highRisk: true, before: '{"2fa":"已绑定"}', after: '{"2fa":"已改"}' });
+const ODD = row({ id: 5, category: '资金', objectType: 'withdrawal', objectId: 'W0001', objectName: null, action: '标完成', before: '{"status":"PAYING"}', after: '{"status":"DONE"}' });
 const page = (items: object[], over: object = {}) => ({
   items,
   total: items.length,
@@ -49,6 +59,13 @@ const page = (items: object[], over: object = {}) => ({
 });
 const LIST = '/api/admin/audit?page=1&size=10&sort=desc';
 const OPTS = '/api/admin/audit/options';
+const opts = (actions: string[] = []) => () => json({ categories: ['资金'], actors: [], actions });
+
+/** 等行真的出来（表格在加载中就已经在了） */
+async function loaded() {
+  await screen.findAllByTestId('au-object', {}, LONG);
+  return screen.getByRole('table');
+}
 
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
@@ -56,84 +73,199 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test('SJ-6 菜单：有 XT-08 才有"审计日志"；没有的直接输网址显示"没有权限"', async () => {
+test('SJ-6 菜单：有 XT-08 才有"审计日志"；没有的直接输网址显示"没有权限"；只看资金类的人空页写资金类的说明', async () => {
   loggedIn({}, { ...ME, perms: ['XT-01'] });
   const { unmount } = renderAt('/audit');
   expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
   expect(within(screen.getByRole('navigation', { name: '主菜单' })).queryByText('审计日志')).toBeNull();
   unmount();
-  loggedIn({ [LIST]: () => json(page([])), [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }) }, FIN);
+  loggedIn({ [LIST]: () => json(page([])), [OPTS]: opts() }, FIN);
   renderAt('/audit');
   const nav = await screen.findByRole('navigation', { name: '主菜单' }, LONG);
   expect(within(nav).getByText('审计日志')).toBeInTheDocument();
-  expect(await screen.findByText('这段时间没有记录', {}, LONG)).toBeInTheDocument();
+  expect(await screen.findByTestId('empty-never', {}, LONG)).toHaveTextContent('还没有资金类的审计记录。');
+  expect(screen.queryByTestId('clear-filters')).toBeNull();
 });
 
-test('列表：统计卡 4 个；列 时间 / 经办人 / 类别 / 做了什么 / 改前→改后 / 原因；高危打 ★；只读说明；没有改、删、导出按钮', async () => {
-  loggedIn(
-    {
-      [LIST]: () => json(page([row(), row({ id: 2, actorType: 'SYSTEM', actorId: null, actorName: '系统', highRisk: true, action: '★ 解冻', before: null, after: null, reason: null })])),
-      [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }),
-    },
-    FIN,
-  );
+test('🔴1 一行写成人话：动作、对象（名字 / 单号）、逐字段改前→改后、释放原因并进括号、附带结果、敏感字段、原始值灰字', async () => {
+  loggedIn({ [LIST]: () => json(page([row(), RELEASE, DISABLE, RESET, ODD])), [OPTS]: opts() }, SA);
   renderAt('/audit');
-  const table = await screen.findByRole('table', {}, LONG);
-  for (const h of ['时间（服务器）', '经办人', '类别', '做了什么', '改前 → 改后', '原因']) expect(within(table).getAllByText(h).length).toBeGreaterThan(0);
+  const table = await loaded();
+  for (const h of ['时间（服务器）', '经办人', '做了什么', '对象', '改了什么', '原因']) expect(within(table).getAllByText(h).length).toBeGreaterThan(0);
+  const rows = within(table).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('驳回');
+  expect(rows[0]).toHaveTextContent('审批单 APR-20261210-0003');
+  expect(within(rows[0]).getByTestId('au-diff')).toHaveTextContent('状态：审核中 → 已驳回');
+  expect(rows[1]).toHaveTextContent('系统 · 定时器');
+  expect(within(rows[1]).getByTestId('au-diff')).toHaveTextContent('状态：审核中 → 待领取（超时释放）原领取人：张三');
+  expect(rows[2]).toHaveTextContent('禁用员工');
+  expect(rows[2]).toHaveTextContent('员工 王五');
+  expect(within(rows[2]).getByTestId('au-diff')).toHaveTextContent('状态：在职 → 已禁用');
+  expect(within(rows[2]).getByTestId('au-extra')).toHaveTextContent('附带：下线了 1 个登录会话；释放了 2 张审批单');
+  expect(within(rows[2]).getByTestId('high-risk')).toBeInTheDocument();
+  expect(within(rows[3]).getByTestId('au-diff')).toHaveTextContent('2FA：— → 已改');
+  expect(rows[3]).toHaveTextContent('员工 #13');
+  // 不认识的动作、对象类型、状态值：原样 + 灰字"原始值"
+  expect(within(rows[4]).getAllByTestId('raw').map((x) => x.textContent)).toEqual(['原始值', '原始值', '原始值', '原始值']);
+  expect(rows[4]).toHaveTextContent('标完成原始值');
+  expect(within(rows[4]).getByTestId('au-diff')).toHaveTextContent('状态：PAYING原始值 → DONE原始值');
   for (const k of ['records', 'today', 'highRisk', 'idViews']) expect(screen.getByTestId(`kpi-${k}`)).toBeInTheDocument();
-  expect(within(table).getByText('{"status":"PAYING"} → {"status":"DONE"}')).toBeInTheDocument();
-  expect(within(table).getAllByText('系统').length).toBeGreaterThan(0);
-  expect(within(table).queryByText('系统 · 系统')).toBeNull();
-  expect(within(table).getAllByTestId('high-risk')).toHaveLength(1);
+  expect(within(rows[0]).queryAllByTestId('raw')).toHaveLength(0);
   expect(screen.getByText(/谁都不能改、不能删；第一期没有导出/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /导出|删除|编辑/ })).toBeNull();
 });
 
-test('SJ-8 不是超管：类别选项只有"资金"（后端给什么显示什么，数据范围由后端强制）', async () => {
-  loggedIn({ [LIST]: () => json(page([])), [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }) }, FIN);
+test('auditText：新建只写改后；只在改前的写 → —；extra 每项"字段：值"；数组用顿号；extra 和改后的 0 不写', () => {
+  expect(changes('zh-CN', { objectType: 'role', before: null, after: '{"name":"财务二组","dataScope":"TEAM","perms":["SP-01","XT-08"]}' }).map((c) => [c.field.text, c.before?.text, c.after?.text]))
+    .toEqual([['名字', undefined, '财务二组'], ['数据范围', undefined, '本团队'], ['权限点', undefined, 'SP-01、XT-08']]);
+  expect(changes('zh-CN', { objectType: 'staff', before: '{"role":"客服"}', after: '{}' })[0].after?.text).toBe('—');
+  expect(extras('zh-CN', { objectType: 'staff', after: '{"approvalsReleased":0}', extra: '{"api":"POST /x","perm":"XT-09"}' }).map((x) => x.text))
+    .toEqual(['接口：POST /x', '缺的权限点：XT-09']);
+  expect(extras('en', { objectType: 'staff', after: null, extra: '{"result":"BAD_TOTP","odd":1}' }).map((x) => [x.text, !!x.raw])).toEqual([
+    ['Result: Wrong 2FA code', false],
+    ['odd: 1', true],
+  ]);
+  expect(valueLabel('zh-CN', 'role', 'status', 'ACTIVE').text).toBe('启用');
+  expect(valueLabel('zh-CN', 'staff', 'status', 'ACTIVE').text).toBe('在职');
+  expect(valueLabel('zh-CN', 'staff', 'name', 'ACTIVE')).toEqual({ text: 'ACTIVE' });
+});
+
+test('🟢12 不是超管：没有"看证件"统计卡；SJ-8 类别选项只有"资金"', async () => {
+  loggedIn({ [LIST]: () => json(page([ODD])), [OPTS]: opts() }, FIN);
   renderAt('/audit');
-  await screen.findByText('这段时间没有记录', {}, LONG);
+  await screen.findByTestId('kpi-records', {}, LONG);
+  for (const k of ['records', 'today', 'highRisk']) expect(screen.getByTestId(`kpi-${k}`)).toBeInTheDocument();
+  expect(screen.queryByTestId('kpi-idViews')).toBeNull();
   const user = setupUser();
   await user.click(screen.getByRole('combobox', { name: '类别' }));
   const list = await screen.findByRole('listbox', {}, LONG);
-  const opts = within(list.parentElement as HTMLElement).getAllByRole('option', { hidden: true }).map((o) => o.textContent);
-  expect(opts).toEqual(['资金']);
+  expect(within(list.parentElement as HTMLElement).getAllByRole('option', { hidden: true }).map((o) => o.textContent)).toEqual(['资金']);
 });
 
 test('搜索至少 2 个字：1 个字就近提示、不发请求；2 个字带上 q', async () => {
-  const q = `/api/admin/audit?page=1&size=10&sort=desc&q=${encodeURIComponent('标完')}`;
-  const f = loggedIn({ [LIST]: () => json(page([])), [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }), [q]: () => json(page([row()])) }, FIN);
+  const q = `/api/admin/audit?page=1&size=10&sort=desc&q=${encodeURIComponent('驳回')}`;
+  const f = loggedIn({ [LIST]: () => json(page([])), [OPTS]: opts(), [q]: () => json(page([row()])) }, FIN);
   renderAt('/audit');
-  await screen.findByText('这段时间没有记录', {}, LONG);
+  await screen.findByTestId('empty-never', {}, LONG);
   const user = setupUser();
   const box = screen.getByRole('searchbox', { name: /搜经办人/ });
-  await user.type(box, '标{Enter}');
+  await user.type(box, '驳{Enter}');
   expect(await screen.findByTestId('q-err', {}, LONG)).toHaveTextContent('搜索至少输 2 个字');
   expect(f.mock.calls.some(([u]) => String(u).includes('q='))).toBe(false);
-  await user.type(box, '完{Enter}');
-  expect(await screen.findByText('标完成', {}, LONG)).toBeInTheDocument();
+  await user.type(box, '回{Enter}');
+  expect(await screen.findByText('APR-20261210-0003', { exact: false }, LONG)).toBeInTheDocument();
   expect(screen.queryByTestId('q-err')).toBeNull();
 });
 
-test('AC-35-02 日期超过 12 个月：显示后端的 RANGE_TOO_LONG', async () => {
-  loggedIn({ [LIST]: () => apiError(400, 'RANGE_TOO_LONG'), [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }) }, FIN);
+test('🟡4 出错有"重试"：再点一次重新取；AC-35-02 显示后端的 RANGE_TOO_LONG', async () => {
+  let n = 0;
+  loggedIn({ [LIST]: () => (++n === 1 ? apiError(400, 'RANGE_TOO_LONG') : json(page([row()]))), [OPTS]: opts() }, FIN);
   renderAt('/audit');
   expect(await screen.findByTestId('error', {}, LONG)).toHaveTextContent('日期范围最长 12 个月');
+  await setupUser().click(screen.getByTestId('retry'));
+  expect(await loaded()).toHaveTextContent('APR-20261210-0003');
+  expect(screen.queryByTestId('error')).toBeNull();
 });
 
-test('英文：类别、经办人类型用英文；库里没有对应英文的类别原样显示', async () => {
+test('🟡4 筛选后没有结果：写"没有符合筛选条件的结果"、给"清除筛选"，点了回到不带筛选的请求', async () => {
+  const hr = `${LIST}&highRisk=true`;
+  const f = loggedIn({ [LIST]: () => json(page([row()])), [hr]: () => json(page([])), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  await loaded();
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '高危' }));
+  await user.click(await screen.findByTitle('只看高危', {}, LONG));
+  expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+  const before = f.mock.calls.filter(([u]) => u === LIST).length;
+  await user.click(screen.getByTestId('clear-filters'));
+  await waitFor(() => expect(f.mock.calls.filter(([u]) => u === LIST).length).toBeGreaterThan(before));
+  expect(await loaded()).toHaveTextContent('APR-20261210-0003');
+});
+
+test('🟡3 快捷时间：默认近 30 天；选"今天"发 span=today；"全部"写明最近 12 个月；选"自定义"才出日期框', async () => {
+  const today = `${LIST}&span=today`;
+  const f = loggedIn({ [LIST]: () => json(page([row()])), [today]: () => json(page([])), [`${OPTS}?span=today`]: opts(), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  await loaded();
+  expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-11-11 至 2026-12-10');
+  const user = setupUser();
+  const span = screen.getByRole('combobox', { name: '日期范围' });
+  await user.click(span);
+  await screen.findByRole('listbox', {}, LONG);
+  const shown = () => Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')).map((o) => o.getAttribute('title'));
+  await waitFor(() => expect(shown()).toEqual(['全部（最近 12 个月）', '今天', '近 7 天', '近 30 天', '自定义']));
+  expect(screen.queryByPlaceholderText('开始日期')).toBeNull();
+  await user.click(await screen.findByTitle('今天', {}, LONG));
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === today)).toBe(true));
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('自定义', {}, LONG));
+  expect(await screen.findByPlaceholderText('开始日期', {}, LONG)).toBeInTheDocument();
+});
+
+test('🟡7b 对象筛选：先选类型、再输编号，请求带上 objectType 和 objectId', async () => {
+  const byType = `${LIST}&objectType=staff`;
+  const byId = `${LIST}&objectType=staff&objectId=12`;
+  const f = loggedIn({ [LIST]: () => json(page([row()])), [byType]: () => json(page([DISABLE, RESET])), [byId]: () => json(page([DISABLE])), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  await loaded();
+  const id = screen.getByRole('searchbox', { name: '对象编号' });
+  expect(id).toBeDisabled();
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '对象类型' }));
+  await user.click(await screen.findByTitle('员工', {}, LONG));
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === byType)).toBe(true));
+  expect(id).toBeEnabled();
+  await user.type(id, '12{Enter}');
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === byId)).toBe(true));
+});
+
+test('英文：动作、对象类型、字段、状态值、类别、经办人、动作筛选选项都是英文；服务器命令不重复类型', async () => {
   await act(() => i18n.changeLanguage('en'));
   loggedIn(
     {
-      [LIST]: () => json(page([row(), row({ id: 2, category: '账号与权限', actorType: 'SERVER_CMD', actorName: '服务器命令·ops' }), row({ id: 3, category: '新类别' })])),
-      [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }),
+      [LIST]: () => json(page([row(), RELEASE, row({ id: 6, category: '账号与权限', actorType: 'SERVER_CMD', actorName: '服务器命令·ops', action: '首位超管·新建', objectType: 'staff', objectName: 'Amos', before: null, after: '{"status":"INVITED"}' })])),
+      [OPTS]: opts(['驳回', '释放', '没登记的']),
     },
     SA,
   );
   renderAt('/audit');
-  const table = await screen.findByRole('table', {}, LONG);
-  expect(within(table).getAllByText('Funds').length).toBe(1);
-  expect(within(table).getByText('Accounts & permissions')).toBeInTheDocument();
-  expect(within(table).getByText('Server command · ops')).toBeInTheDocument();
-  expect(within(table).getByText('新类别')).toBeInTheDocument();
+  const table = await loaded();
+  const rows = within(table).getAllByRole('row').slice(1);
+  expect(rows[0]).toHaveTextContent('Reject');
+  expect(rows[0]).toHaveTextContent('Approval APR-20261210-0003');
+  expect(within(rows[0]).getByTestId('au-diff')).toHaveTextContent('Status: In review → Rejected');
+  expect(rows[0]).toHaveTextContent('Approvals');
+  expect(rows[1]).toHaveTextContent('System · Scheduler');
+  expect(within(rows[1]).getByTestId('au-diff')).toHaveTextContent('Status: In review → Pending (timed out)');
+  expect(rows[2]).toHaveTextContent('Server command · ops');
+  expect(rows[2]).toHaveTextContent('Create first super admin (server command)');
+  expect(rows[2]).toHaveTextContent('Accounts & permissions');
+  expect(within(rows[2]).getByTestId('au-diff')).toHaveTextContent('Status: Invited');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: 'Action' }));
+  await screen.findByRole('listbox', {}, LONG);
+  const shown = () => Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')).map((o) => o.getAttribute('title'));
+  await waitFor(() => expect(shown()).toEqual(['Reject', 'Release', '没登记的']));
+});
+
+test('🟡2 窄屏（390）每条一张卡片：第一行做了什么 + ★，第二行经办人 · 时间，第三行对象，下面改了什么、原因', async () => {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    loggedIn({ [LIST]: () => json(page([DISABLE])), [OPTS]: opts() }, SA);
+    renderAt('/audit');
+    const card = await screen.findByTestId('au-card', {}, LONG);
+    const lines = Array.from(card.children).map((c) => c.textContent);
+    expect(lines[0]).toBe('禁用员工 ★ 高危');
+    expect(lines[1]).toBe('审核员B · 2026-12-10 09:00:00');
+    expect(lines[2]).toContain('员工 王五');
+    expect(lines[3]).toContain('状态：在职 → 已禁用');
+    expect(lines[4]).toBe('原因：离职');
+    expect(screen.queryByRole('table')).toBeNull();
+  } finally {
+    window.matchMedia = orig;
+  }
 });

@@ -23,7 +23,11 @@ import org.springframework.stereotype.Component;
  * 这个条件在这里强制加在每一条查询（列表、统计卡、筛选项）上，和调用方传什么筛选无关：筛别的类别只会是空结果。
  * 读 audit_log 的通用查询只许写在这个类里（机器检查 {@code AuditScopeTest}；别处只许按"对象类型 = 常量 且 对象号 = ?"读某一个对象的记录）。
  *
- * <p>筛选：类别、经办人、对象（类型 + 编号）、动作、是否高危、时间（默认近 30 天，最长 12 个月）、关键字（至少 2 个字，搜经办人、对象号、动作、原因、改前改后）。
+ * <p>筛选：类别、经办人、对象（类型 + 编号）、动作、是否高危、时间（快捷 全部 / 今天 / 近 7 天 / 近 30 天，默认近 30 天；"全部"是最近 12 个月；
+ * 自定义最长 12 个月，见 {@link DayRange}）、关键字（至少 2 个字，搜经办人、对象号、动作、原因、改前改后）。
+ *
+ * <p>对象显示名（PR #18 产品审查 🔴1）：每行加 {@code objectName}（员工名字、APR- 单号……），由各模块登记的 {@link AuditObjectNames} 按对象类型
+ * 分组批量查（一页最多 50 行，每种类型一条 IN 查询，不按行逐条查）；数据范围由实现按 {@code superAdmin} 判断，查不到是 null。
  * 排序：按时间，同一时刻按 id（LB-4）。分页 + 快照号见 {@link Paging}。统计卡：记录、今天、高危操作、看证件（SJ-8）。查询超时 {@link #TIMEOUT_SECONDS} 秒。
  */
 @Component
@@ -43,16 +47,20 @@ public class AuditQuery {
   public record Viewer(boolean superAdmin) {}
 
   /** 筛选参数（都可空）：actor 写 "STAFF:12" / "SYSTEM"；highRisk 写 "true" / "false"；sort 写 "asc" / "desc" */
-  public record Filter(String category, String actor, String objectType, String objectId, String action, String highRisk, String from, String to,
-      String q, String sort) {}
+  public record Filter(String category, String actor, String objectType, String objectId, String action, String highRisk, String span, String from,
+      String to, String q, String sort) {}
 
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final Map<String, AuditObjectNames> names = new LinkedHashMap<>();
 
-  public AuditQuery(JdbcTemplate jdbc, Clock clock) {
+  public AuditQuery(JdbcTemplate jdbc, Clock clock, List<AuditObjectNames> names) {
     this.jdbc = new JdbcTemplate(jdbc.getDataSource());
     this.jdbc.setQueryTimeout(TIMEOUT_SECONDS);
     this.clock = clock;
+    for (AuditObjectNames n : names) {
+      if (this.names.put(n.objectType(), n) != null) throw new IllegalStateException("对象类型 " + n.objectType() + " 登记了两个显示名");
+    }
   }
 
   /** WHERE 子句（第一个条件永远是数据范围）和参数 */
@@ -122,7 +130,7 @@ public class AuditQuery {
 
   public Page<Map<String, Object>> list(Viewer v, Filter f, Paging p) {
     boolean asc = sortAsc(f.sort());
-    DayRange r = DayRange.of(f.from(), f.to(), clock);
+    DayRange r = DayRange.of(f.span(), f.from(), f.to(), clock);
     long asOf = p.asOf() != null ? p.asOf() : maxId();
     Where w = where(v, f, r, asOf);
     List<Object> statArgs = new ArrayList<>();
@@ -165,13 +173,30 @@ public class AuditQuery {
           m.put("highRisk", rs.getBoolean("high_risk"));
           return m;
         }, args.toArray());
+    addObjectNames(items, v);
     return new Page<>(items, (long) stats.get("records"), p.page(), p.size(), asOf, stats);
   }
 
+  /** 每行加 objectName：按对象类型分组，每种类型批量查一次 */
+  private void addObjectNames(List<Map<String, Object>> items, Viewer v) {
+    Map<String, java.util.Set<String>> byType = new LinkedHashMap<>();
+    for (Map<String, Object> m : items) {
+      Object t = m.get("objectType");
+      Object id = m.get("objectId");
+      if (t != null && id != null && names.containsKey(t)) byType.computeIfAbsent((String) t, k -> new java.util.LinkedHashSet<>()).add((String) id);
+    }
+    Map<String, Map<String, String>> found = new LinkedHashMap<>();
+    byType.forEach((t, ids) -> found.put(t, names.get(t).names(ids, v.superAdmin())));
+    for (Map<String, Object> m : items) {
+      Map<String, String> n = found.get(m.get("objectType"));
+      m.put("objectName", n == null ? null : n.get(m.get("objectId")));
+    }
+  }
+
   /** 筛选项：类别（不是超管只有"资金"）、这段时间里出现过的经办人和动作（同样受数据范围限制，各最多 {@link #OPTIONS_MAX} 个） */
-  public Map<String, Object> options(Viewer v, String from, String to) {
-    DayRange r = DayRange.of(from, to, clock);
-    Where w = where(v, new Filter(null, null, null, null, null, null, null, null, null, null), r, null);
+  public Map<String, Object> options(Viewer v, String span, String from, String to) {
+    DayRange r = DayRange.of(span, from, to, clock);
+    Where w = where(v, new Filter(null, null, null, null, null, null, null, null, null, null, null), r, null);
     List<String> cats = new ArrayList<>(v.superAdmin() ? CATEGORIES : List.of(FUNDS));
     if (v.superAdmin()) {
       for (String c : jdbc.queryForList("SELECT DISTINCT a.category FROM audit_log a" + w.sql(), String.class, w.args().toArray())) {

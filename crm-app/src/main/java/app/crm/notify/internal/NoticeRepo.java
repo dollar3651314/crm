@@ -38,7 +38,10 @@ public class NoticeRepo {
     return m == null ? 0 : m;
   }
 
-  /** WHERE 子句和参数：只看自己的、id ≤ 快照号、时间范围、类型、已读未读、关键字（搜文案参数，单号、类型名、原因都在里面） */
+  /** 关键字搜的参数（单号、类型中英文名、驳回原因；PR #18 产品审查 🟡5）：只搜这几个值，不搜参数 JSON 原文（键名、结果代码不算） */
+  static final List<String> SEARCHED = List.of("no", "typeZh", "typeEn", "reason");
+
+  /** WHERE 子句和参数：只看自己的、id ≤ 快照号、时间范围、类型、已读未读、关键字（只搜 {@link #SEARCHED} 这几个参数的值） */
   private static String where(long staffId, long asOf, Filter f, List<Object> args) {
     StringBuilder w = new StringBuilder(" WHERE n.recipient_staff_id = ? AND n.id <= ? AND n.created_at >= ? AND n.created_at < ?");
     args.add(staffId);
@@ -51,8 +54,15 @@ public class NoticeRepo {
     }
     if (f.read() != null) w.append(f.read() ? " AND r.notice_id IS NOT NULL" : " AND r.notice_id IS NULL");
     if (f.like() != null) {
-      w.append(" AND CAST(n.params_json AS CHAR CHARACTER SET utf8mb4) LIKE ?" + app.crm.common.web.Like.ESCAPE);
-      args.add(f.like());
+      w.append(" AND (");
+      for (int i = 0; i < SEARCHED.size(); i++) {
+        if (i > 0) w.append(" OR ");
+        // 键名是这里写死的常量，不来自请求；转成 utf8mb4 默认排序规则再比（英文不分大小写）
+        w.append("CAST(JSON_UNQUOTE(JSON_EXTRACT(n.params_json, '$.").append(SEARCHED.get(i)).append("')) AS CHAR CHARACTER SET utf8mb4) LIKE ?")
+            .append(app.crm.common.web.Like.ESCAPE);
+        args.add(f.like());
+      }
+      w.append(")");
     }
     return w.toString();
   }

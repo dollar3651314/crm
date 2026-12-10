@@ -58,7 +58,7 @@ test('TZ-8 铃铛：未读数来自 /notices/badge，读屏念"通知中心（N 
   const bell = await screen.findByRole('link', { name: '通知中心（3 条未读）' }, LONG);
   await setupUser().click(bell);
   await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/notices'), LONG);
-  expect(await screen.findByText('你发起的 测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
   expect(f.mock.calls.some(([u]) => u === LIST)).toBe(true);
 });
 
@@ -74,10 +74,10 @@ test('TZ-9 列表：统计卡 未读 / 今天 / 全部；未读加粗、驳回�
   const table = await screen.findByRole('table', {}, LONG);
   expect(screen.getByTestId('kpi-unread')).toHaveTextContent('1');
   expect(screen.getByTestId('kpi-all')).toHaveTextContent('2');
-  expect(within(table).getByText('你发起的 测试审批 APR-2026-0006 被驳回：资料不全')).toBeInTheDocument();
-  const unread = within(table).getByText('你发起的 测试审批 APR-2026-0005 已通过');
+  expect(within(table).getByText('你发起的测试审批 APR-2026-0006 被驳回：资料不全')).toBeInTheDocument();
+  const unread = within(table).getByText('你发起的测试审批 APR-2026-0005 已通过');
   expect(unread.closest('tr')).toHaveClass('nt-unread');
-  expect(within(table).getByText('你发起的 测试审批 APR-2026-0006 被驳回：资料不全').closest('tr')).not.toHaveClass('nt-unread');
+  expect(within(table).getByText('你发起的测试审批 APR-2026-0006 被驳回：资料不全').closest('tr')).not.toHaveClass('nt-unread');
   const before = f.mock.calls.filter(([u]) => u === '/api/admin/notices/badge').length;
   await setupUser().click(unread);
   await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/approvals/5'), LONG);
@@ -88,7 +88,7 @@ test('TZ-9 列表：统计卡 未读 / 今天 / 全部；未读加粗、驳回�
 test('点已读的一条：不再发标已读，直接打开', async () => {
   const f = loggedIn({ [LIST]: () => json(page([e39(6, { read: true })])), '/api/admin/approvals/6': () => apiError(404, 'NOT_FOUND') });
   renderAt('/notices');
-  await setupUser().click(await screen.findByText('你发起的 测试审批 APR-2026-0006 已通过', {}, LONG));
+  await setupUser().click(await screen.findByText('你发起的测试审批 APR-2026-0006 已通过', {}, LONG));
   await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/approvals/6'), LONG);
   expect(f.mock.calls.some(([u]) => u === '/api/admin/notices/6/read')).toBe(false);
 });
@@ -108,12 +108,46 @@ test('全部标已读：页面里二次确认，取消不发；确认后发一�
   expect(bodyOf(f, '/api/admin/notices/read-all')).toEqual([{}]);
 });
 
-test('没有未读时不显示"全部标已读"；空列表显示"没有通知"和默认近 30 天的说明', async () => {
-  loggedIn({ [LIST]: () => json(page([])) });
+test('没有未读时不显示"全部标已读"；🟡4 从来没有通知：写"还没有通知。…"，没有"清除筛选"；🟡6 默认全部时间', async () => {
+  loggedIn({ [LIST]: () => json(page([], { stats: { all: 0, unread: 0, today: 0, from: null, to: '2026-12-10' } })) });
   renderAt('/notices');
-  expect(await screen.findByText('没有通知', {}, LONG)).toBeInTheDocument();
-  expect(screen.getByText('默认看近 30 天（2026-11-11 至 2026-12-10，服务器日期）')).toBeInTheDocument();
+  expect(await screen.findByTestId('empty-never', {}, LONG)).toHaveTextContent('还没有通知。你发起的审批被通过或驳回时会出现在这里。');
+  expect(screen.getByTestId('range-hint')).toHaveTextContent('全部时间（服务器日期，到 2026-12-10）');
+  expect(screen.queryByTestId('clear-filters')).toBeNull();
   expect(screen.queryByTestId('read-all')).toBeNull();
+});
+
+test('🟡6 时间默认"全部"（不发时间参数）；快捷选项 全部 / 今天 / 近 7 天 / 近 30 天 / 自定义；选近 7 天发 span=7d', async () => {
+  const d7 = `${LIST}&span=7d`;
+  const f = loggedIn({ [LIST]: () => json(page([e39(1)])), [d7]: () => json(page([])) });
+  renderAt('/notices');
+  await screen.findByRole('table', {}, LONG);
+  expect(f.mock.calls.some(([u]) => String(u).includes('span=') || String(u).includes('from='))).toBe(false);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await screen.findByRole('listbox', {}, LONG);
+  const shown = () => Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')).map((o) => o.getAttribute('title'));
+  await vi.waitFor(() => expect(shown()).toEqual(['全部', '今天', '近 7 天', '近 30 天', '自定义']), LONG);
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await vi.waitFor(() => expect(f.mock.calls.some(([u]) => u === d7)).toBe(true), LONG);
+});
+
+test('🟡5 搜索：占位写"搜单号、类型、驳回原因"；1 个字就近提示、不发请求；2 个字带上 q；🟡4 筛选后没结果给"清除筛选"', async () => {
+  const q = `${LIST}&q=${encodeURIComponent('驳回')}`;
+  const f = loggedIn({ [LIST]: () => json(page([e39(1)])), [q]: () => json(page([])) });
+  renderAt('/notices');
+  await screen.findByRole('table', {}, LONG);
+  const user = setupUser();
+  const box = screen.getByRole('searchbox', { name: '搜单号、类型、驳回原因' });
+  expect(box).toHaveAttribute('placeholder', '搜单号、类型、驳回原因');
+  await user.type(box, '驳{Enter}');
+  expect(await screen.findByTestId('q-err', {}, LONG)).toHaveTextContent('搜索至少输 2 个字');
+  expect(f.mock.calls.some(([u]) => String(u).includes('q='))).toBe(false);
+  await user.type(box, '回{Enter}');
+  expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+  await user.click(screen.getByTestId('clear-filters'));
+  expect(await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
+  expect(box).toHaveValue('');
 });
 
 test('LB-5 分页：第 2 页带上第 1 页拿到的快照号 asOf；底部"共 N 条 · 第 x / y 页"', async () => {
@@ -123,7 +157,7 @@ test('LB-5 分页：第 2 页带上第 1 页拿到的快照号 asOf；底部"共
   renderAt('/notices');
   expect(await screen.findByText('共 23 条 · 第 1 / 3 页', {}, LONG)).toBeInTheDocument();
   await setupUser().click(screen.getByTitle('2'));
-  expect(await screen.findByText('你发起的 测试审批 APR-2026-00011 已通过', {}, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('你发起的测试审批 APR-2026-00011 已通过', {}, LONG)).toBeInTheDocument();
   expect(f.mock.calls.some(([u]) => u === p2)).toBe(true);
 });
 
@@ -132,14 +166,14 @@ test('LB-6 Q8 筛选只在这次浏览器会话里记：换页回来还在；回
   const f = loggedIn({ [LIST]: () => json(page([])), [typed]: () => json(page([])) });
   const { unmount } = renderAt('/notices');
   const user = setupUser();
-  await screen.findByText('没有通知', {}, LONG);
+  await screen.findByTestId('empty-never', {}, LONG);
   await user.click(screen.getByRole('combobox', { name: '类型' }));
   await user.click(await screen.findByTitle('审批', {}, LONG));
   await vi.waitFor(() => expect(f.mock.calls.some(([u]) => u === typed)).toBe(true), LONG);
   unmount();
   f.mockClear();
   const r2 = renderAt('/notices');
-  await screen.findByText('没有通知', {}, LONG);
+  await screen.findByTestId('empty-filtered', {}, LONG);
   expect(f.mock.calls.map(([u]) => u)).toContain(typed);
   expect(f.mock.calls.map(([u]) => u)).not.toContain(LIST);
   r2.unmount();
@@ -150,7 +184,7 @@ test('LB-6 Q8 筛选只在这次浏览器会话里记：换页回来还在；回
   r3.unmount();
   const f2 = loggedIn({ [LIST]: () => json(page([])) });
   renderAt('/notices');
-  await screen.findByText('没有通知', {}, LONG);
+  await screen.findByTestId('empty-never', {}, LONG);
   expect(f2.mock.calls.map(([u]) => u)).toContain(LIST);
   expect(f2.mock.calls.map(([u]) => u)).not.toContain(typed);
 });
@@ -165,7 +199,7 @@ test('sessionStorage 不能用（隐私模式）：页面照常用默认筛选',
   try {
     loggedIn({ [LIST]: () => json(page([e39(1)])) });
     renderAt('/notices');
-    expect(await screen.findByText('你发起的 测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
+    expect(await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
   } finally {
     get.mockRestore();
     set.mockRestore();
@@ -180,10 +214,14 @@ test('英文：类型、内容按英文拼（类型名用 typeEn）；后端错�
   expect(screen.getAllByText('Approval').length).toBeGreaterThan(0);
 });
 
-test('后端拒绝（例如日期范围超过 12 个月）：显示错误码对应的话', async () => {
-  loggedIn({ [LIST]: () => apiError(400, 'RANGE_TOO_LONG') });
+test('后端拒绝（例如日期范围超过 12 个月）：显示错误码对应的话；🟡4 点"重试"重新取', async () => {
+  let n = 0;
+  loggedIn({ [LIST]: () => (++n === 1 ? apiError(400, 'RANGE_TOO_LONG') : json(page([e39(1)]))) });
   renderAt('/notices');
   expect(await screen.findByTestId('error', {}, LONG)).toHaveTextContent('日期范围最长 12 个月，请缩短');
+  await setupUser().click(screen.getByTestId('retry'));
+  expect(await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('error')).toBeNull();
 });
 
 test('测试管理员不取铃铛未读数（没有员工号）', async () => {

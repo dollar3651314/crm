@@ -126,7 +126,7 @@ class AuditPageTest extends ApprovalTestSupport {
     // URL 里的 %25 MockMvc 会再编码一遍，% _ 的用例直接调查询（接口层只是原样转交 q）
     var v = new app.crm.common.audit.AuditQuery.Viewer(true);
     java.util.function.Function<String, Long> byQ = kw -> auditQuery.list(v, new app.crm.common.audit.AuditQuery.Filter(null, null, "t", tag, null, null, null,
-        null, kw, null), app.crm.common.web.Paging.of(1, 10, null)).total();
+        null, null, kw, null), app.crm.common.web.Paging.of(1, 10, null)).total();
     assertThat(byQ.apply("100%_")).as("搜改后内容，% _ 按字面").isEqualTo(1);
     assertThat(byQ.apply("10%超")).as("% 不是通配符").isZero();
     assertThat(byQ.apply("100__")).as("_ 不是通配符").isZero();
@@ -172,6 +172,95 @@ class AuditPageTest extends ApprovalTestSupport {
     assertThat(e.get("code").asString()).isEqualTo("RANGE_TOO_LONG");
     getAudit(sa, "?from=2025-12-09&to=2026-12-09").andExpect(status().isOk());
     getAudit(sa, "?from=2026-12-09&to=2026-12-08").andExpect(status().isBadRequest());
+  }
+
+  @Test
+  @DisplayName("快捷时间（LB-2，🟡3）：今天 / 近 7 天 / 近 30 天按服务器日算；\"全部\" = 最近 12 个月（受 12 个月上限）；和自定义日期一起给、或不认识的 400")
+  void 快捷时间() throws Exception {
+    Who sa = who("sa", "超管SA8");
+    String tag = "span-" + System.nanoTime();
+    for (int d : new int[] {400, 200, 20, 3, 0}) {
+      clock.set(T0.minus(java.time.Duration.ofDays(d)));
+      write(sa, "审批", tag, d + "天前", false);
+    }
+    clock.set(T0);
+    String base = "?objectType=t&objectId=" + tag;
+    assertThat(list(sa, base).get("total").asLong()).as("默认近 30 天").isEqualTo(3);
+    assertThat(list(sa, base + "&span=30d").get("total").asLong()).isEqualTo(3);
+    assertThat(list(sa, base + "&span=7d").get("total").asLong()).isEqualTo(2);
+    assertThat(list(sa, base + "&span=today").get("total").asLong()).isEqualTo(1);
+    JsonNode all = list(sa, base + "&span=all");
+    assertThat(all.get("total").asLong()).as("全部 = 最近 12 个月，400 天前的不在").isEqualTo(4);
+    String to = all.get("stats").get("to").asString();
+    assertThat(all.get("stats").get("from").asString()).isEqualTo(java.time.LocalDate.parse(to).minusMonths(12).toString());
+    for (String bad : List.of("&span=90d", "&span=7d&from=2026-12-01", "&span=all&to=2026-12-01")) {
+      getAudit(sa, base + bad).andExpect(status().isBadRequest());
+    }
+  }
+
+  @Test
+  @DisplayName("对象显示名（🔴1）：员工写名字、审批单写 APR- 单号、角色写角色名；只看资金类的人只拿到单号、拿不到员工名和角色名；没有登记的类型、查不到的编号是 null")
+  void 对象显示名() throws Exception {
+    Who sa = who("sa", "超管SA9");
+    Who f1 = who("fn", "财务F9");
+    Who x = who("cs", "被改的员工X9");
+    long apr = newApproval(sa);
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, apr);
+    long role = roleId("cs");
+    String tag = "name-" + System.nanoTime();
+    Actor by = Actor.staff(sa.id(), sa.s().name());
+    for (String c : List.of("资金", "审批")) {
+      audit.write(new Entry(by, c, "staff", String.valueOf(x.id()), tag, null, null, null, null, null, false));
+      audit.write(new Entry(by, c, "approval", String.valueOf(apr), tag, null, null, null, null, null, false));
+      audit.write(new Entry(by, c, "role", String.valueOf(role), tag, null, null, null, null, null, false));
+      audit.write(new Entry(by, c, "approval", "99999999", tag, null, null, null, null, null, false));
+      audit.write(new Entry(by, c, "t", "1", tag, null, null, null, null, null, false));
+    }
+    Map<String, String> s = new java.util.HashMap<>();
+    for (JsonNode it : list(sa, "?category=" + enc("审批") + "&action=" + tag).get("items")) {
+      s.put(it.get("objectType").asString() + ":" + it.get("objectId").asString(), it.get("objectName").isNull() ? null : it.get("objectName").asString());
+    }
+    assertThat(s).containsEntry("staff:" + x.id(), "被改的员工X9").containsEntry("approval:" + apr, no).containsEntry("role:" + role, "客服")
+        .containsEntry("approval:99999999", null).containsEntry("t:1", null);
+    Map<String, String> f = new java.util.HashMap<>();
+    for (JsonNode it : list(f1, "?action=" + tag).get("items")) {
+      f.put(it.get("objectType").asString() + ":" + it.get("objectId").asString(), it.get("objectName").isNull() ? null : it.get("objectName").asString());
+    }
+    assertThat(f).hasSize(5).containsEntry("approval:" + apr, no).containsEntry("staff:" + x.id(), null).containsEntry("role:" + role, null);
+  }
+
+  @Test
+  @DisplayName("对象显示名批量查（🔴1，不按行逐条查）：一页 50 行、三种类型，每种类型只查一次")
+  void 对象显示名批量查() {
+    String tag = "batch-" + System.nanoTime();
+    Actor by = Actor.system();
+    for (int k = 0; k < 50; k++) {
+      audit.write(new Entry(by, "审批", List.of("a", "b", "c").get(k % 3), String.valueOf(k), tag, null, null, null, null, null, false));
+    }
+    Map<String, Integer> calls = new java.util.HashMap<>();
+    Map<String, Integer> ids = new java.util.HashMap<>();
+    List<app.crm.common.audit.AuditObjectNames> fake = new ArrayList<>();
+    for (String t : List.of("a", "b", "c")) {
+      fake.add(new app.crm.common.audit.AuditObjectNames() {
+        public String objectType() {
+          return t;
+        }
+
+        public Map<String, String> names(java.util.Collection<String> in, boolean superAdmin) {
+          calls.merge(t, 1, Integer::sum);
+          ids.merge(t, in.size(), Integer::sum);
+          Map<String, String> out = new java.util.HashMap<>();
+          for (String i : in) out.put(i, t + "#" + i);
+          return out;
+        }
+      });
+    }
+    var q = new app.crm.common.audit.AuditQuery(jdbc, clock, fake);
+    var page = q.list(new app.crm.common.audit.AuditQuery.Viewer(true), new app.crm.common.audit.AuditQuery.Filter(null, null, null, null, tag, null, null,
+        null, null, null, null), app.crm.common.web.Paging.of(1, 50, null));
+    assertThat(page.items()).hasSize(50).allSatisfy(m -> assertThat(m.get("objectName")).isEqualTo(m.get("objectType") + "#" + m.get("objectId")));
+    assertThat(calls).containsExactlyInAnyOrderEntriesOf(Map.of("a", 1, "b", 1, "c", 1));
+    assertThat(ids.values().stream().mapToInt(Integer::intValue).sum()).isEqualTo(50);
   }
 
   @Test

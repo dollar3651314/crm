@@ -75,6 +75,11 @@ class NoticeCenterTest extends ApprovalTestSupport {
     return jdbc.queryForObject("SELECT MAX(id) FROM staff_notice WHERE recipient_staff_id = ?", Long.class, to);
   }
 
+  long putJson(long to, String json) {
+    notices.insert(to, "APPROVAL", "E-39", json, "approval", "0", "t:" + System.nanoTime(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    return jdbc.queryForObject("SELECT MAX(id) FROM staff_notice WHERE recipient_staff_id = ?", Long.class, to);
+  }
+
   @Test
   @DisplayName("E-39 通过：员工发起人收到一条审批站内信（单号、类型中英名、结果），审核人没有；角标 1；点开标已读后角标 0，再点照样成功")
   void 通过给发起人发站内信() throws Exception {
@@ -211,13 +216,32 @@ class NoticeCenterTest extends ApprovalTestSupport {
     assertThat(list(a, "?type=APPROVAL&read=unread").get("total").asLong()).isEqualTo(1);
     assertThat(list(a, "?read=read").get("total").asLong()).isEqualTo(1);
     // URL 里的 %25 MockMvc 会再编码一遍，% 的用例直接调服务（接口层只是原样转交 q）
-    assertThat(center2.list(a.id(), new Notices.Query(null, null, "100%", null, null, null), app.crm.common.web.Paging.of(1, 10, null)).total())
+    assertThat(center2.list(a.id(), new Notices.Query(null, null, "100%", null, null, null, null), app.crm.common.web.Paging.of(1, 10, null)).total())
         .as("% 不是通配符").isEqualTo(1);
-    assertThat(center2.list(a.id(), new Notices.Query(null, null, "10_", null, null, null), app.crm.common.web.Paging.of(1, 10, null)).total())
+    assertThat(center2.list(a.id(), new Notices.Query(null, null, "10_", null, null, null, null), app.crm.common.web.Paging.of(1, 10, null)).total())
         .as("_ 不是通配符").isZero();
     assertThat(list(a, "?q=系统&size=10&page=1").get("stats").get("all").asLong()).isEqualTo(2);
     // 页面大小、类型、已读、排序、时间不合法 → 400
-    for (String bad : List.of("?size=15", "?page=0", "?type=XX", "?read=maybe", "?sort=up", "?from=2025-01-01&to=2026-12-31", "?from=bad")) {
+    // 关键字只搜单号、类型中英文名、驳回原因（🟡5）：键名、结果代码、别的参数都不算；至少 2 个字
+    long r1 = putJson(a.id(), "{\"no\":\"APR-20261210-0007\",\"type\":\"TEST\",\"typeZh\":\"测试审批\",\"typeEn\":\"Test approval\",\"result\":\"REJECTED\","
+        + "\"reason\":\"材料不全\",\"other\":\"别的参数\"}");
+    java.util.function.Function<String, List<Long>> hits = kw -> {
+      List<Long> out = new ArrayList<>();
+      for (var m : center2.list(a.id(), new Notices.Query(null, null, kw, null, null, null, null), app.crm.common.web.Paging.of(1, 50, null)).items()) {
+        out.add(((Number) m.get("id")).longValue());
+      }
+      return out;
+    };
+    assertThat(hits.apply("0007")).as("搜单号").containsExactly(r1);
+    assertThat(hits.apply("测试审批")).as("搜类型中文名").containsExactly(r1);
+    assertThat(hits.apply("test APPROVAL")).as("搜类型英文名，不分大小写").containsExactly(r1);
+    assertThat(hits.apply("不全")).as("搜驳回原因").containsExactly(r1);
+    assertThat(hits.apply("REJECTED")).as("结果代码不算").isEmpty();
+    assertThat(hits.apply("typeZh")).as("键名不算").isEmpty();
+    assertThat(hits.apply("别的参数")).as("别的参数不算").isEmpty();
+    assertThat(hits.apply("TEST\"")).as("JSON 原文里的引号不算").isEmpty();
+    for (String bad : List.of("?size=15", "?page=0", "?type=XX", "?read=maybe", "?sort=up", "?from=2025-01-01&to=2026-12-31", "?from=bad", "?q=甲",
+        "?span=90d", "?span=7d&from=2026-12-01")) {
       mvc.perform(get("/api/admin/notices" + bad).with(r -> {
         r.setRemoteAddr(OFFICE_IP);
         return r;
@@ -226,15 +250,27 @@ class NoticeCenterTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("默认只列近 30 天（LB-2）；角标是全部未读，不限时间")
-  void 默认近30天() throws Exception {
+  @DisplayName("默认\"全部\"（LB-2 例外，🟡6）：和角标同一口径都不限时间；快捷 今天 / 近 7 天 / 近 30 天 / 全部 按服务器日算；自定义照常最长 12 个月")
+  void 默认全部和快捷时间() throws Exception {
     Who a = who("cs", "员工T");
-    clock.set(T0.minus(java.time.Duration.ofDays(40)));
-    put(a.id(), "SYSTEM", "四十天前");
+    clock.set(T0.minus(java.time.Duration.ofDays(400)));
+    put(a.id(), "SYSTEM", "四百天前");
+    clock.set(T0.minus(java.time.Duration.ofDays(20)));
+    put(a.id(), "SYSTEM", "二十天前");
+    clock.set(T0.minus(java.time.Duration.ofDays(3)));
+    put(a.id(), "SYSTEM", "三天前");
     clock.set(T0);
     put(a.id(), "SYSTEM", "今天");
-    assertThat(list(a, "").get("total").asLong()).isEqualTo(1);
-    assertThat(badge(a)).isEqualTo(2);
+    JsonNode all = list(a, "");
+    assertThat(all.get("total").asLong()).isEqualTo(4);
+    assertThat(all.get("stats").get("unread").asLong()).as("和角标一样").isEqualTo(badge(a)).isEqualTo(4);
+    assertThat(all.get("stats").get("from").isNull()).as("不限时间时没有开始日").isTrue();
+    assertThat(list(a, "?span=all").get("total").asLong()).isEqualTo(4);
+    assertThat(list(a, "?span=30d").get("total").asLong()).isEqualTo(3);
+    assertThat(list(a, "?span=7d").get("total").asLong()).isEqualTo(2);
+    assertThat(list(a, "?span=today").get("total").asLong()).isEqualTo(1);
+    String today = list(a, "?span=today").get("stats").get("to").asString();
+    assertThat(list(a, "?from=" + today).get("total").asLong()).as("自定义").isEqualTo(1);
   }
 
   @Test

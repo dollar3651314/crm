@@ -58,6 +58,8 @@ jobs:
               - 'mt-gateway/**'
             backend:
               - 'crm-app/**'
+              # 机器检查 M7（AdminParamsUsedTest）读后台前端源码：前端改了也要跑
+              - 'web/admin/src/**'
             web:
               - 'web/**'
             e2e:
@@ -101,6 +103,8 @@ jobs:
         run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
+      - name: 审计动作中英对照检查（每处 new Audit.Entry( 的动作、对象类型都在 auditLabels.json 里有 zh、en；PR #18 产品审查 🔴1）
+        run: node scripts/check-audit-labels.mjs
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
         run: node scripts/check-checks.mjs
       - name: 检查脚本自己的测试

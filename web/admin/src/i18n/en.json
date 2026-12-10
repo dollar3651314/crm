@@ -458,15 +458,27 @@
     "range": "Date range",
     "from": "Start date",
     "to": "End date",
-    "defaultRange": "Showing the last 30 days by default ({{from}} to {{to}}, server dates)",
-    "range2": "{{from}} to {{to}} (server dates)",
     "total": "{{total}} total · page {{page}} of {{pages}}",
-    "perPage": "/ page"
+    "perPage": "/ page",
+    "span": {
+      "all": "All",
+      "today": "Today",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days",
+      "custom": "Custom"
+    },
+    "spanAll12": "All (last 12 months)",
+    "allRange": "All time (server dates, up to {{to}})",
+    "spanRange": "{{from}} to {{to}} (server dates)",
+    "clear": "Clear filters",
+    "retry": "Retry",
+    "noMatch": "Nothing matches these filters",
+    "noMatchD": "Change the filters, or clear them to see everything"
   },
   "notices": {
     "title": "Notifications",
-    "sub": "Messages sent to you. Only you can see them. Click one to mark it read and open the related page.",
-    "search": "Search text (number, type)",
+    "sub": "Messages sent to you. Only you can see them. Click one to mark it read and open the related page. Shows all time by default (matching the unread count on the bell).",
+    "search": "Search number, type, rejection reason",
     "readAll": "Mark all as read",
     "readAllConfirm": "Mark every unread notification as read?",
     "cancel": "Cancel",
@@ -500,13 +512,14 @@
       "rejected": "Your {{type}} {{no}} was rejected: {{reason}}"
     },
     "unknown": "Notification {{event}} {{no}}",
-    "empty": "No notifications",
-    "emptyD": "Try other filters or another date range"
+    "empty": "No notifications yet.",
+    "emptyD": "You will see one here when an approval you started is approved or rejected.",
+    "qMin": "Enter at least 2 characters"
   },
   "audit": {
     "title": "Audit log",
     "sub": "Who did what, and when. Nobody can edit or delete entries; there is no export in phase 1. Times are server time.",
-    "search": "Search operator, object, action, reason, before/after (2+ characters)",
+    "search": "Search operator, object, action, reason, changes",
     "qMin": "Enter at least 2 characters",
     "highRisk": "High risk",
     "highRiskOnly": "High risk only",
@@ -523,8 +536,9 @@
       "actor": "Operator",
       "category": "Category",
       "action": "Action",
-      "diff": "Before → after",
-      "reason": "Reason"
+      "diff": "Changes",
+      "reason": "Reason",
+      "object": "Object"
     },
     "actor": {
       "STAFF": "Staff",
@@ -533,6 +547,18 @@
       "TEST_ADMIN": "Test admin",
       "CUSTOMER": "Customer"
     },
-    "empty": "No records in this period"
+    "empty": "No audit records in the last 30 days.",
+    "objType": "Object type",
+    "objId": "Object ID",
+    "objIdNeedsType": "Choose an object type first",
+    "raw": "raw value",
+    "rawTip": "Not in the translation table; shown exactly as stored",
+    "extra": "Also: ",
+    "sep": "; ",
+    "colon": ": ",
+    "changed": "changed",
+    "emptyD": "Changes to accounts and roles, approval claims, approvals, rejections and more are recorded here. Choose \"All\" to see older records.",
+    "emptyFunds": "No funds audit records yet.",
+    "emptyFundsD": "You can see funds records. Deposits, withdrawals, adjustments and more will be recorded here once the funds features are live."
   }
 }

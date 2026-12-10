@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, DatePicker, Input, Popconfirm, Select, Table, Tag } from 'antd';
+import { Alert, Button, Input, Popconfirm, Select, Table, Tag } from 'antd';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import dayjs from 'dayjs';
 import { api, errorText } from '../api';
 import { useNarrow } from '../hooks';
 import { useMe } from '../auth/me';
 import { Kpis } from '../components/ListBits';
+import { ErrorRetry, ListEmpty, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
 import { useListState } from '../listState';
 import { pager, type Page } from './listPaging';
 
@@ -30,7 +30,8 @@ interface Stats {
   all: number;
   unread: number;
   today: number;
-  from: string;
+  /** 不限时间时是 null */
+  from: string | null;
   to: string;
 }
 
@@ -87,14 +88,19 @@ interface Filters {
   type?: string;
   read?: string;
   q: string;
+  span?: Span;
   from?: string;
   to?: string;
   sort: 'desc' | 'asc';
   size: number;
 }
 
+const CLEARED: Partial<Filters> = { type: undefined, read: undefined, q: '', span: undefined, from: undefined, to: undefined };
+
 /**
- * 通知中心（L23，原型 notices 页；说明书 32 的 TZ-8、TZ-9；第 1 批 D3a）：自己的站内信。筛类型、已读，搜内容，默认近 30 天；
+ * 通知中心（L23，原型 notices 页；说明书 32 的 TZ-8、TZ-9；第 1 批 D3a，PR #18 产品审查改）：自己的站内信。筛类型、已读，
+ * 搜单号、类型、驳回原因（≥ 2 个字）；时间默认"全部"——LB-2 例外（🟡6）：和铃铛的全部未读、"全部标已读"同一口径，
+ * 快捷 今天 / 近 7 天 / 近 30 天、自定义照常；
  * 统计卡 未读 / 今天 / 全部（按筛选后的全部结果）；未读加粗；点一条标已读并打开对应的页；全部标已读（页面里二次确认）。服务端分页 + 快照号。
  */
 export function NoticeListPage() {
@@ -105,6 +111,7 @@ export function NoticeListPage() {
   const [page, setPage] = useState(1);
   const [asOf, setAsOf] = useState<number | undefined>();
   const [q, setQ] = useState(f.q);
+  const [qErr, setQErr] = useState('');
   const [data, setData] = useState<Page<NoticeRow, Stats> | null>(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
@@ -115,8 +122,11 @@ export function NoticeListPage() {
     if (f.type) ps.set('type', f.type);
     if (f.read) ps.set('read', f.read);
     if (f.q.trim()) ps.set('q', f.q.trim());
-    if (f.from) ps.set('from', f.from);
-    if (f.to) ps.set('to', f.to);
+    const sp = spanParams(f);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v) ps.set(k, v);
+    }
     if (asOf !== undefined && page > 1) ps.set('asOf', String(asOf));
     setError('');
     api<Page<NoticeRow, Stats>>(`/api/admin/notices?${ps}`)
@@ -133,6 +143,20 @@ export function NoticeListPage() {
     setF(patch);
     setPage(1);
     setAsOf(undefined);
+  };
+  const clear = () => {
+    setQ('');
+    setQErr('');
+    filter(CLEARED);
+  };
+  const search = (v: string) => {
+    const x = v.trim();
+    if (x.length === 1) {
+      setQErr(t('notices.qMin'));
+      return;
+    }
+    setQErr('');
+    filter({ q: x });
   };
   const open = async (n: NoticeRow) => {
     try {
@@ -166,7 +190,7 @@ export function NoticeListPage() {
         { k: t('notices.kpi.all'), v: s.all, id: 'all' },
       ]
     : [];
-  const filterN = [f.type, f.read, f.from].filter(Boolean).length + (f.q.trim() ? 1 : 0);
+  const filterN = [f.type, f.read, f.span].filter(Boolean).length + (f.q.trim() ? 1 : 0);
   return (
     <>
       <div className="ph ph-row">
@@ -178,7 +202,7 @@ export function NoticeListPage() {
         )}
       </div>
       <p className="hint">{t('notices.sub')}</p>
-      {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} data-testid="error" />}
+      {error && <ErrorRetry message={error} onRetry={load} />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {s &&
         (narrow ? (
@@ -201,18 +225,17 @@ export function NoticeListPage() {
         </div>
       )}
       <div className="filters" id="nt-filters" hidden={narrow && !showFilters}>
-        <Input.Search allowClear aria-label={t('notices.search')} placeholder={t('notices.search')} value={q} className="f-q"
-          onChange={(e) => setQ(e.target.value)} onSearch={(v) => filter({ q: v })} />
+        <Input.Search allowClear aria-label={t('notices.search')} placeholder={t('notices.search')} value={q} className="f-q f-q-wide"
+          status={qErr ? 'error' : undefined} onChange={(e) => setQ(e.target.value)} onSearch={search} />
         <Select allowClear aria-label={t('notices.col.type')} placeholder={t('notices.col.type')} value={f.type} className="f-sel" onChange={(v) => filter({ type: v })}
           options={NOTICE_TYPES.map((x) => ({ value: x, label: t(`notices.type.${x}`) }))} />
         <Select allowClear aria-label={t('notices.col.status')} placeholder={t('notices.col.status')} value={f.read} className="f-sel" onChange={(v) => filter({ read: v })}
           options={(['unread', 'read'] as const).map((x) => ({ value: x, label: t(`notices.read.${x}`) }))} />
-        <DatePicker.RangePicker className="f-range" allowEmpty={[true, true]} aria-label={t('list.range')}
-          placeholder={[t('list.from'), t('list.to')]}
-          value={[f.from ? dayjs(f.from) : null, f.to ? dayjs(f.to) : null]}
-          onChange={(v) => filter({ from: v?.[0]?.format('YYYY-MM-DD'), to: v?.[1]?.format('YYYY-MM-DD') })} />
+        {/* 默认"全部"：LB-2 例外（🟡6），见上面的说明 */}
+        <SpanFilter value={f} fallback="all" onChange={(v) => filter(v)} />
       </div>
-      {s && !f.from && !f.to && <p className="hint-inline range-hint">{t('list.defaultRange', { from: s.from, to: s.to })}</p>}
+      {qErr && <p className="field-error" role="alert" data-testid="q-err">{qErr}</p>}
+      {s && <RangeHint from={s.from} to={s.to} />}
       <div className="tbl-wrap">
         <Table<NoticeRow>
           rowKey="id"
@@ -220,7 +243,7 @@ export function NoticeListPage() {
           size={narrow ? 'small' : undefined}
           loading={data === null && !error}
           dataSource={data?.items ?? []}
-          locale={{ emptyText: <div className="empty"><b>{t('notices.empty')}</b><div className="subtle">{t('notices.emptyD')}</div></div> }}
+          locale={{ emptyText: data ? <ListEmpty filtered={filterN > 0} onClear={clear} title={t('notices.empty')} desc={t('notices.emptyD')} /> : ' ' }}
           pagination={pager(t, data, page, f.size, (p, size) => {
             if (size !== f.size) filter({ size });
             else setPage(p);

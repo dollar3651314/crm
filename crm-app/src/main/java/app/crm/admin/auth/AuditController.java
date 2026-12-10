@@ -31,15 +31,17 @@ class AuditController {
   @GetMapping("/api/admin/audit")
   Page<Map<String, Object>> list(@RequestParam(required = false) String category, @RequestParam(required = false) String actor,
       @RequestParam(required = false) String objectType, @RequestParam(required = false) String objectId, @RequestParam(required = false) String action,
-      @RequestParam(required = false) String highRisk, @RequestParam(required = false) String from, @RequestParam(required = false) String to,
+      @RequestParam(required = false) String highRisk, @RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to,
       @RequestParam(required = false) String q, @RequestParam(required = false) String sort, @RequestParam(required = false) Integer page,
       @RequestParam(required = false) Integer size, @RequestParam(required = false) Long asOf, HttpServletRequest req) {
-    return query.list(viewer(req), new AuditQuery.Filter(category, actor, objectType, objectId, action, highRisk, from, to, q, sort),
+    return query.list(viewer(req), new AuditQuery.Filter(category, actor, objectType, objectId, action, highRisk, span, from, to, q, sort),
         Paging.of(page, size, asOf));
   }
 
   @GetMapping("/api/admin/audit/options")
-  Map<String, Object> options(@RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
-    return query.options(viewer(req), from, to);
+  Map<String, Object> options(@RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to, HttpServletRequest req) {
+    return query.options(viewer(req), span, from, to);
   }
 }
