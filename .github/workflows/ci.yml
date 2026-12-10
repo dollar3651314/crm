@@ -495,7 +495,7 @@ jobs:
           node-version: 22
       - name: 打 jar（测试已在各自的 job 跑过）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
-      - name: 打前端（--ignore-scripts：这个 job 有 packages: write，不跑依赖包的安装脚本；PR #10 运维安全复审 🟢）
+      - name: 打前端（--ignore-scripts：这个 job 有写镜像仓库的权限，不跑依赖包的安装脚本；PR #10 运维安全复审 🟢）
         run: |
           for app in portal admin; do (cd web/$app && npm ci --ignore-scripts --no-audit --no-fund && npm run build); done
       - name: 构建四个镜像（标签 = 完整提交号）
