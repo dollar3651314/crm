@@ -417,7 +417,7 @@ class RoleAdminTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("PR #12 运维安全审查 🟢2：禁用 X → 停用 X 的角色 → 恢复 X 被拒（400 ROLE_INVALID），X 还是已禁用、没有会话、角色和权限版本没变、不记审计；角色重新启用后能恢复")
+  @DisplayName("PR #12 运维安全审查 🟢2、PR #13 产品审查 🟡2：禁用 X → 停用 X 的角色 → 详情和列表的恢复按钮灰掉（restoreBlocked）→ 恢复 X 被拒（400 ROLE_INVALID，专门的提示带角色名），X 还是已禁用、没有会话、角色和权限版本没变、不记审计；角色重新启用后能恢复")
   void 恢复时角色已停用() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Cookie saC = login(sa1, OFFICE_IP);
@@ -427,8 +427,16 @@ class RoleAdminTest extends AdminTestSupport {
     postJson("/api/admin/roles/" + helper + "/disable", OFFICE_IP, req("version", version(helper)), saC).andExpect(status().isOk());
     long audits = audits();
     int pv = permVersion(x.id());
+    // 恢复按钮灰掉：详情、列表都是 canRestore = false、restoreBlocked = ROLE_DISABLED（PR #13 产品审查 🟡2）
+    getAs("/api/admin/staff/" + x.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canRestore").value(false))
+        .andExpect(jsonPath("$.restoreBlocked").value("ROLE_DISABLED"));
+    getAs("/api/admin/staff", OFFICE_IP, saC).andExpect(jsonPath("$[?(@.id == " + x.id() + ")].canRestore").value(false))
+        .andExpect(jsonPath("$[?(@.id == " + x.id() + ")].restoreBlocked").value("ROLE_DISABLED"));
+    String roleName = jdbc.queryForObject("SELECT name FROM role WHERE id = ?", String.class, helper);
     postJson("/api/admin/staff/" + x.id() + "/restore", OFFICE_IP, req("reason", "回来了"), saC).andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.code").value("ROLE_INVALID"));
+        .andExpect(jsonPath("$.code").value("ROLE_INVALID")).andExpect(jsonPath("$.reason").value("ROLE_DISABLED"))
+        .andExpect(jsonPath("$.role").value(roleName))
+        .andExpect(jsonPath("$.message").value("这位员工的角色「" + roleName + "」已停用，请先到「角色」页重新启用它，再来恢复"));
     assertThat(stOf(x.id())).isEqualTo("DISABLED");
     assertThat(liveSessions(x.id())).isZero();
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, x.id())).isEqualTo(helper);
@@ -439,6 +447,7 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(liveSessions(x.id())).isZero();
     // 角色重新启用后能恢复
     postJson("/api/admin/roles/" + helper + "/enable", OFFICE_IP, req("version", version(helper)), saC).andExpect(status().isOk());
+    getAs("/api/admin/staff/" + x.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canRestore").value(true)).andExpect(jsonPath("$.restoreBlocked").doesNotExist());
     postJson("/api/admin/staff/" + x.id() + "/restore", OFFICE_IP, req("reason", "回来了"), saC).andExpect(status().isOk());
     assertThat(stOf(x.id())).isEqualTo("ACTIVE");
   }

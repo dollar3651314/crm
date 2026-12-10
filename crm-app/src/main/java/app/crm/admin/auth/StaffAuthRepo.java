@@ -172,19 +172,19 @@ class StaffAuthRepo {
   // ---------------------------------------------------------------- 员工页、邀请（第 1 批 C）
 
   record StaffRow(long id, String email, String name, long roleId, String roleName, String roleCode, String status, boolean has2fa,
-      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt) {}
+      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt, String roleStatus) {}
 
   record RoleRow(long id, String code, String name, String status) {}
 
   record Invite(String hash, long staffId, LocalDateTime expiresAt, LocalDateTime usedAt, LocalDateTime revokedAt) {}
 
   private static final String ROW_COLS = "s.id, s.email, s.name, s.role_id, r.name AS role_name, r.code AS role_code, s.status,"
-      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at";
+      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at, r.status AS role_status";
 
   private static StaffRow row(ResultSet rs, int i) throws SQLException {
     return new StaffRow(rs.getLong("id"), rs.getString("email"), rs.getString("name"), rs.getLong("role_id"), rs.getString("role_name"),
         rs.getString("role_code"), rs.getString("status"), rs.getBoolean("has2fa"), rs.getObject("totp_reset_at", LocalDateTime.class),
-        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class));
+        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class), rs.getString("role_status"));
   }
 
   List<StaffRow> staffList() {

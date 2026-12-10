@@ -206,3 +206,45 @@ test('原因框最多 500 个字（D1 收尾 🟢4，前后端同一上限）：
   expect(sent, '发给后端的原因应该是 500 个字').toBe(500);
   await ctx.close();
 });
+
+// PR #13 产品审查 🟡2：角色已停用的已禁用员工，"恢复"按钮灰掉、旁边写原因（"角色「…」已停用：先到「角色」页重新启用，才能恢复"）。
+// 手机 390 在详情页、宽屏 1280 / 1440 在列表行里和详情页：按钮是灰的、原因整段在屏幕内、整页和员工表格都不横滑（长英文角色名也一样）。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：没有灰按钮和原因 → 找不到 restore-blocked。
+const BLOCKED = staff(7, 'DISABLED', { roleName: LONG_ROLE, canRestore: false, restoreBlocked: 'ROLE_DISABLED' });
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1280, 1440]) {
+    test(`角色已停用的员工 ${width} 宽（${lang}）："恢复"灰掉、原因写在旁边且在屏幕内，不横滑（PR #13 产品审查 🟡2）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+      await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+      await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+      await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, BLOCKED] }));
+      await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
+      await page.route('**/api/admin/staff/7', (r) => r.fulfill({ json: BLOCKED }));
+      const zh = lang === 'zh-CN';
+      const text = zh ? `角色「${LONG_ROLE}」已停用：先到「角色」页重新启用，才能恢复` : `Role "${LONG_ROLE}" is disabled: re-enable it on the Roles page before restoring`;
+      const check = async (where: string) => {
+        const hint = page.getByTestId('restore-blocked');
+        await expect(hint, label(`${where}没找到原因`)).toHaveText(text);
+        const btn = page.locator('button[aria-describedby="restore-blocked-7"]');
+        await expect(btn, label(`${where}恢复按钮应该是灰的`)).toBeDisabled();
+        await expect(btn).toHaveText(zh ? /恢\s*复/ : 'Restore');
+        await inside(page, 'button[aria-describedby="restore-blocked-7"]', width, label(`${where}灰掉的恢复按钮`));
+        await inside(page, '[data-testid="restore-blocked"]', width, label(`${where}原因`));
+        await noPageScroll(page, label(where));
+      };
+      if (width > 390) {
+        await page.goto('/admin/staff');
+        await expect(page.locator('.staff-table tbody tr.ant-table-row')).toHaveCount(STAFF.length + 1);
+        await check('列表行');
+        const box = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
+        const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+        expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+      }
+      await page.goto('/admin/staff/7');
+      await check('详情页');
+      await ctx.close();
+    });
+  }
+}

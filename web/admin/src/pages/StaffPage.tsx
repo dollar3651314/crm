@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { REASON_MAX } from '../config/limits';
-import { api, errorText } from '../api';
+import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis, StaffTabs } from '../components/ListBits';
@@ -30,6 +30,8 @@ export interface StaffRow {
   canResendInvite?: boolean;
   canDisable?: boolean;
   canRestore?: boolean;
+  /** 只差"角色已停用"这一条不能恢复时是 ROLE_DISABLED：恢复按钮灰掉、写原因（PR #13 产品审查 🟡2） */
+  restoreBlocked?: string | null;
   canChangeRole?: boolean;
   lastSuperAdmin?: boolean;
 }
@@ -84,7 +86,7 @@ export function NoPermission() {
 /**
  * ★ 操作的确认弹窗（说明书 31：★ 要二次确认 + 写原因）：原因必填、勾"我已确认"才能提交；后端回错就留在弹窗里显示。
  */
-export function ReasonModal({ open, title, warn, okText, onCancel, onOk, children, check, danger = true }: {
+export function ReasonModal({ open, title, warn, okText, onCancel, onOk, children, check, danger = true, onRefresh }: {
   open: boolean;
   title: string;
   warn: string;
@@ -96,8 +98,11 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
   /** 其他字段的前端校验：回错误文字就不调接口 */
   check?: () => string;
   danger?: boolean;
+  /** 后端回 STATE_CHANGED（这位员工刚被别人改过）时，红框里给"刷新"按钮：关弹窗、重新拉列表或详情（和编辑角色页的 ROLE_CHANGED 一样，PR #13 产品审查 🟡4） */
+  onRefresh?: () => void;
 }) {
   const { t } = useTranslation();
+  const [stale, setStale] = useState(false);
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState('');
@@ -107,6 +112,7 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
       setReason('');
       setConfirmed(false);
       setError('');
+      setStale(false);
     }
   }, [open]);
   const submit = async () => {
@@ -116,9 +122,11 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
     if (!confirmed) return setError(t('staff.confirmRequired'));
     setBusy(true);
     setError('');
+    setStale(false);
     try {
       await onOk(reason.trim());
     } catch (e) {
+      setStale(e instanceof ApiError && e.code === 'STATE_CHANGED');
       setError(errorText(t, e));
     } finally {
       setBusy(false);
@@ -135,7 +143,22 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
       <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
         {t('staff.confirmCheck')}
       </Checkbox>
-      {error && <Alert type="error" role="alert" data-testid="modal-error" message={error} style={{ marginTop: 12 }} />}
+      {error && (
+        <Alert
+          type="error"
+          role="alert"
+          data-testid="modal-error"
+          message={error}
+          style={{ marginTop: 12 }}
+          action={
+            stale && onRefresh ? (
+              <Button size="small" onClick={onRefresh}>
+                {t('staff.refresh')}
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
     </Modal>
   );
 }
@@ -214,7 +237,7 @@ type ActionKey = 'reset' | 'resend' | 'disable' | 'restore' | 'role';
  * 一位员工能点的按钮 + 对应的确认弹窗（列表行里和详情页共用；按后端算好的 can* 显示，后端执行时再判一次）。
  * 都是 ★（XT-01 / XT-09）：原因必填、二次确认。改角色：选新角色（只列启用的、能分的）。
  */
-function StaffActions({ r, size, onDone }: { r: StaffRow; size?: 'small'; onDone: (msg: string) => void }) {
+function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'small'; onDone: (msg: string) => void; onReload: () => void }) {
   const { t } = useTranslation();
   const [modal, setModal] = useState<ActionKey | null>(null);
   const [roles, setRoles] = useState<RoleOption[]>([]);
@@ -234,53 +257,72 @@ function StaffActions({ r, size, onDone }: { r: StaffRow; size?: 'small'; onDone
     onDone(msg);
   };
   const close = () => setModal(null);
+  /** STATE_CHANGED 的"刷新"：关弹窗、重新拉列表（宽屏行里）或详情（详情页，手机只在详情页操作） */
+  const refresh = () => {
+    setModal(null);
+    onReload();
+  };
+  const blocked = !r.canRestore && r.restoreBlocked === 'ROLE_DISABLED';
   return (
     <>
-      <Space wrap size={4}>
-        {r.canChangeRole && (
-          <Button size={size} onClick={() => open('role')}>
-            {t('staff.changeRole')}
-          </Button>
+      <div className="staff-actions">
+        <Space wrap size={4}>
+          {r.canChangeRole && (
+            <Button size={size} onClick={() => open('role')}>
+              {t('staff.changeRole')}
+            </Button>
+          )}
+          {r.canResendInvite && (
+            <Button size={size} onClick={() => open('resend')}>
+              {t('staff.resend')}
+            </Button>
+          )}
+          {r.canRestore && (
+            <Button size={size} onClick={() => open('restore')}>
+              {t('staff.restore')}
+            </Button>
+          )}
+          {blocked && (
+            <Button size={size} disabled aria-describedby={`restore-blocked-${r.id}`}>
+              {t('staff.restore')}
+            </Button>
+          )}
+          {r.canDisable && (
+            <Button size={size} danger onClick={() => open('disable')}>
+              {t('staff.disable')}
+            </Button>
+          )}
+          {r.canReset2fa && (
+            <Button size={size} danger onClick={() => open('reset')}>
+              {t('staff.reset2fa')}
+            </Button>
+          )}
+        </Space>
+        {/* 原因单独一行、限宽可断行：放在按钮旁边会把宽屏列表的操作列撑出屏幕（e2e 1280 宽量出来的） */}
+        {blocked && (
+          <div className="hint-inline restore-blocked" id={`restore-blocked-${r.id}`} data-testid="restore-blocked">
+            {t('staff.restoreBlocked_ROLE_DISABLED', { role: r.roleName })}
+          </div>
         )}
-        {r.canResendInvite && (
-          <Button size={size} onClick={() => open('resend')}>
-            {t('staff.resend')}
-          </Button>
-        )}
-        {r.canRestore && (
-          <Button size={size} onClick={() => open('restore')}>
-            {t('staff.restore')}
-          </Button>
-        )}
-        {r.canDisable && (
-          <Button size={size} danger onClick={() => open('disable')}>
-            {t('staff.disable')}
-          </Button>
-        )}
-        {r.canReset2fa && (
-          <Button size={size} danger onClick={() => open('reset')}>
-            {t('staff.reset2fa')}
-          </Button>
-        )}
-      </Space>
+      </div>
       {modal === 'reset' && (
-        <ReasonModal open title={t('staff.reset2faTitle', { name: r.name })} warn={t('staff.reset2faWarn')} okText={t('staff.reset2fa')} onCancel={close}
+        <ReasonModal open title={t('staff.reset2faTitle', { name: r.name })} warn={t('staff.reset2faWarn')} okText={t('staff.reset2fa')} onCancel={close} onRefresh={refresh}
           onOk={(reason) => post('reset-2fa', { reason, confirm: true }, t('staff.reset2faDone'))()} />
       )}
       {modal === 'resend' && (
-        <ReasonModal open title={t('staff.resendTitle', { name: r.name })} warn={t('staff.resendWarn')} okText={t('staff.resend')} onCancel={close}
+        <ReasonModal open title={t('staff.resendTitle', { name: r.name })} warn={t('staff.resendWarn')} okText={t('staff.resend')} onCancel={close} onRefresh={refresh}
           onOk={(reason) => post('resend-invite', { reason, confirm: true }, t('staff.resendDone'))()} />
       )}
       {modal === 'disable' && (
-        <ReasonModal open title={t('staff.disableTitle', { name: r.name })} warn={t('staff.disableWarn')} okText={t('staff.disable')} onCancel={close}
+        <ReasonModal open title={t('staff.disableTitle', { name: r.name })} warn={t('staff.disableWarn')} okText={t('staff.disable')} onCancel={close} onRefresh={refresh}
           onOk={(reason) => post('disable', { reason, confirm: true }, t('staff.disableDone', { name: r.name }))()} />
       )}
       {modal === 'restore' && (
-        <ReasonModal open danger={false} title={t('staff.restoreTitle', { name: r.name })} warn={t('staff.restoreWarn')} okText={t('staff.restore')} onCancel={close}
+        <ReasonModal open danger={false} title={t('staff.restoreTitle', { name: r.name })} warn={t('staff.restoreWarn')} okText={t('staff.restore')} onCancel={close} onRefresh={refresh}
           onOk={(reason) => post('restore', { reason, confirm: true }, t('staff.restoreDone', { name: r.name }))()} />
       )}
       {modal === 'role' && (
-        <ReasonModal open danger={false} title={t('staff.changeRoleTitle', { name: r.name })} warn={t('staff.changeRoleWarn')} okText={t('staff.save')} onCancel={close}
+        <ReasonModal open danger={false} title={t('staff.changeRoleTitle', { name: r.name })} warn={t('staff.changeRoleWarn')} okText={t('staff.save')} onCancel={close} onRefresh={refresh}
           check={() => (roleId ? '' : t('staff.pickRole'))}
           onOk={(reason) => post('role', { roleId, reason, confirm: true }, t('staff.changeRoleDone', { name: r.name }))()}>
           <label className="field">
@@ -370,7 +412,7 @@ export function StaffListPage() {
               r.lastSuperAdmin ? (
                 <span className="hint-inline">{t('staff.lastSaHint')}</span>
               ) : (
-                <StaffActions r={r} size="small" onDone={(msg) => { setDone(msg); load(); }} />
+                <StaffActions r={r} size="small" onDone={(msg) => { setDone(msg); load(); }} onReload={load} />
               ),
           },
         ]}
@@ -418,6 +460,10 @@ export function StaffDetailPage() {
             r={d}
             onDone={(msg) => {
               setDone(msg);
+              load();
+            }}
+            onReload={() => {
+              setDone('');
               load();
             }}
           />

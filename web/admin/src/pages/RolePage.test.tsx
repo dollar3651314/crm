@@ -149,8 +149,126 @@ test('恢复被后端拒（从没激活过 NEVER_ACTIVATED）：弹窗里显示�
   await userEvent.click(within(dialog).getByRole('checkbox'));
   await userEvent.click(okBtn(dialog, '恢复'));
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('这位员工从没激活过');
+  expect(within(dialog).queryByRole('button', { name: /刷\s*新/ })).toBeNull();
   expect(screen.queryByTestId('done')).toBeNull();
   expect(bodyOf(f, '/api/admin/staff/9/restore')).toHaveLength(1);
+});
+
+// ---------------------------------------------------------------- PR #13 产品审查：恢复时角色已停用（🟡2）、STATE_CHANGED 给"刷新"（🟡4）、文案（🟢3）
+
+const gets = (f: ReturnType<typeof loggedIn>, url: string) => f.mock.calls.filter(([u, init]) => u === url && (init as RequestInit | undefined)?.body === undefined).length;
+
+test('🟡2 角色已停用的员工：恢复按钮灰掉、写明"角色「财务助理」已停用：先到「角色」页重新启用，才能恢复"（详情和宽屏列表行；中英文）', async () => {
+  const blocked = row({ status: 'DISABLED', roleName: '财务助理', canRestore: false, restoreBlocked: 'ROLE_DISABLED' });
+  const f = loggedIn({ '/api/admin/staff/9': () => json(blocked), '/api/admin/staff': () => json([blocked]), '/api/admin/roles': () => json(ROLES) }, SA);
+  const { unmount } = renderAt('/staff/9');
+  const btn = await screen.findByRole('button', { name: '恢复' });
+  expect(btn).toBeDisabled();
+  expect(screen.getByTestId('restore-blocked')).toHaveTextContent('角色「财务助理」已停用：先到「角色」页重新启用，才能恢复');
+  expect(btn).toHaveAccessibleDescription('角色「财务助理」已停用：先到「角色」页重新启用，才能恢复');
+  await userEvent.click(btn);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(bodyOf(f, '/api/admin/staff/9/restore')).toEqual([]);
+  unmount();
+  renderAt('/staff');
+  expect(await screen.findByTestId('restore-blocked')).toHaveTextContent('角色「财务助理」已停用');
+  expect(screen.getByRole('button', { name: '恢复' })).toBeDisabled();
+  await act(() => i18n.changeLanguage('en'));
+  expect(await screen.findByTestId('restore-blocked')).toHaveTextContent('Role "财务助理" is disabled: re-enable it on the Roles page before restoring');
+  // 能恢复的（canRestore）照常是可点的按钮，没有灰掉的说明
+});
+
+test('🟡2 能恢复的员工：按钮可点、没有"角色已停用"的说明', async () => {
+  loggedIn({ '/api/admin/staff/9': () => json(row({ status: 'DISABLED', canRestore: true, restoreBlocked: null })) }, SA);
+  renderAt('/staff/9');
+  expect(await screen.findByRole('button', { name: '恢复' })).toBeEnabled();
+  expect(screen.queryByTestId('restore-blocked')).toBeNull();
+});
+
+for (const lang of ['zh-CN', 'en'] as const) {
+  test(`🟡2 恢复被拒 ROLE_INVALID（角色已停用，${lang}）：专门的提示"先到角色页重新启用它，再来恢复"，不说"换个角色"；弹窗不关、没有"刷新"`, async () => {
+    await i18n.changeLanguage(lang);
+    const f = loggedIn(
+      {
+        '/api/admin/staff/9': () => json(row({ status: 'DISABLED', canRestore: true })),
+        '/api/admin/staff/9/restore': () => apiError(400, 'ROLE_INVALID', 'x', { reason: 'ROLE_DISABLED', role: '财务助理' }),
+      },
+      SA,
+    );
+    renderAt('/staff/9');
+    const zh = lang === 'zh-CN';
+    await userEvent.click(await screen.findByRole('button', { name: zh ? '恢复' : 'Restore' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByRole('textbox'), 'x');
+    await userEvent.click(within(dialog).getByRole('checkbox'));
+    await userEvent.click(okBtn(dialog, zh ? '恢复' : 'Restore'));
+    const err = await within(dialog).findByTestId('modal-error');
+    expect(err).toHaveTextContent(
+      zh ? '这位员工的角色「财务助理」已停用，请先到「角色」页重新启用它，再来恢复' : 'This staff member\'s role "财务助理" is disabled. Re-enable it on the Roles page first, then restore them.',
+    );
+    expect(err.textContent).not.toMatch(zh ? /换|其他角色|别的角色/ : /switch|another role|different role/i);
+    expect(within(dialog).queryByRole('button', { name: zh ? '刷新' : 'Refresh' })).toBeNull();
+    expect(screen.queryByTestId('done')).toBeNull();
+    expect(bodyOf(f, '/api/admin/staff/9/restore')).toHaveLength(1);
+  });
+}
+
+test('🟡4 🟢3 详情页恢复时回 STATE_CHANGED：红框写"这位员工刚被别人改过，请刷新后再试"，带"刷新"按钮；点了关弹窗、重新拉详情（显示最新状态）', async () => {
+  let fresh = false;
+  const f = loggedIn(
+    {
+      '/api/admin/staff/9': () => json(fresh ? row({ status: 'ACTIVE', canDisable: true }) : row({ status: 'DISABLED', canRestore: true })),
+      '/api/admin/staff/9/restore': () => {
+        fresh = true; // 别人刚把他恢复了
+        return apiError(409, 'STATE_CHANGED', 'x');
+      },
+    },
+    SA,
+  );
+  renderAt('/staff/9');
+  await userEvent.click(await screen.findByRole('button', { name: '恢复' }));
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'x');
+  await userEvent.click(within(dialog).getByRole('checkbox'));
+  await userEvent.click(okBtn(dialog, '恢复'));
+  expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('这位员工刚被别人改过，请刷新后再试');
+  const before = gets(f, '/api/admin/staff/9');
+  await userEvent.click(within(dialog).getByRole('button', { name: /刷\s*新/ }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(gets(f, '/api/admin/staff/9')).toBe(before + 1);
+  expect(await screen.findByRole('button', { name: '禁用' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
+  expect(bodyOf(f, '/api/admin/staff/9/restore')).toHaveLength(1);
+  expect(screen.queryByTestId('done')).toBeNull();
+});
+
+test('🟡4 宽屏列表行里禁用时回 STATE_CHANGED：点"刷新"关弹窗、重新拉列表；英文按钮是 Refresh', async () => {
+  await i18n.changeLanguage('en');
+  let fresh = false;
+  const f = loggedIn(
+    {
+      '/api/admin/staff': () => json([fresh ? row({ status: 'DISABLED', canRestore: true }) : row({ canDisable: true })]),
+      '/api/admin/roles': () => json(ROLES),
+      '/api/admin/staff/9/disable': () => {
+        fresh = true;
+        return apiError(409, 'STATE_CHANGED', 'x');
+      },
+    },
+    SA,
+  );
+  renderAt('/staff');
+  await userEvent.click(await screen.findByRole('button', { name: 'Disable' }));
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.type(within(dialog).getByRole('textbox'), 'x');
+  await userEvent.click(within(dialog).getByRole('checkbox'));
+  await userEvent.click(okBtn(dialog, 'Disable'));
+  expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('Someone else just changed this staff member. Refresh and try again.');
+  const before = gets(f, '/api/admin/staff');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(gets(f, '/api/admin/staff')).toBe(before + 1);
+  expect(await screen.findByRole('button', { name: 'Restore' })).toBeInTheDocument();
+  expect(bodyOf(f, '/api/admin/staff/9/disable')).toHaveLength(1);
 });
 
 test('改角色：不选新角色不调接口；新角色下拉不含现在的角色；选了"财务助理"、写原因、确认后调接口', async () => {

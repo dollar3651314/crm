@@ -103,7 +103,11 @@ public class StaffService {
     m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && saOk);
     m.put("lastSuperAdmin", lastSa);
     m.put("canDisable", ctx.has(Perms.XT_01) && "ACTIVE".equals(r.status()) && saOk && !lastSa);
-    m.put("canRestore", ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id));
+    // 恢复还要角色是启用的（PR #12 运维安全审查 🟢2）；只差角色这一条时给 restoreBlocked，前端把"恢复"按钮灰掉并写原因（PR #13 产品审查 🟡2）
+    boolean restorable = ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id);
+    boolean roleActive = "ACTIVE".equals(r.roleStatus());
+    m.put("canRestore", restorable && roleActive);
+    if (restorable && !roleActive) m.put("restoreBlocked", ROLE_DISABLED);
     m.put("canChangeRole", ctx.has(Perms.XT_01) && ("ACTIVE".equals(r.status()) || "INVITED".equals(r.status())) && saOk && !lastSa);
     return m;
   }
@@ -218,15 +222,29 @@ public class StaffService {
     if (!"DISABLED".equals(s.status())) throw new BizException(409, "NOT_DISABLED", "这位员工没有被禁用，不用恢复");
     if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
     // 恢复也要看角色：角色在他被禁用期间停用了，不能带着停用角色的权限回到在职（PR #12 运维安全审查 🟢2；permsOf 也按角色状态过滤，第二道）
-    checkRole(ctx, l.role(s.roleId()));
+    StaffAuthRepo.RoleRow role = l.role(s.roleId());
+    if (role != null && !"ACTIVE".equals(role.status())) throw restoreRoleDisabled(role.name());
+    checkRole(ctx, role);
     if (!repo.everActivated(id)) {
       throw new BizException(409, "NEVER_ACTIVATED", "这位员工从没激活过（没设好密码、没绑好 2FA），不能恢复；要用请重新邀请");
     }
     // SQL 自己再核一遍"禁用 + 用掉过邀请"。上面已锁住这一行，正常走不到这里；走到了说明状态刚被别处改过，
     // 和"从没激活过"分开报，提示刷新重试（PR #11 测试复审 🟢3）
-    if (!repo.restore(id)) throw new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
+    if (!repo.restore(id)) throw new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "恢复", Map.of("status", "DISABLED"),
         Map.of("status", "ACTIVE"), null, ctx.ip(), reason.strip(), true));
+  }
+
+  /** 恢复时员工的角色已停用：canRestore 的 restoreBlocked、恢复接口的 ROLE_INVALID 都用它（前端按 reason 取专门的提示） */
+  static final String ROLE_DISABLED = "ROLE_DISABLED";
+
+  /**
+   * 恢复被拒：角色已停用（PR #13 产品审查 🟡2）。还是 400 ROLE_INVALID，带 reason = ROLE_DISABLED 和角色名，提示"先到角色页重新启用它，再来恢复"；
+   * 不提"换个角色"：已禁用的员工不能改角色（要先恢复）。
+   */
+  private static BizException restoreRoleDisabled(String roleName) {
+    return new BizException(400, "ROLE_INVALID", "这位员工的角色「" + roleName + "」已停用，请先到「角色」页重新启用它，再来恢复",
+        Map.<String, Object>of("reason", ROLE_DISABLED, "role", roleName));
   }
 
   /** "邀请已作废"（首位超管激活时其余已邀请的超管被自动作废）：单独一个状态，不算已禁用，不能恢复、不能重发（Amos 12-10 按默认） */
@@ -299,7 +317,7 @@ public class StaffService {
   }
 
   private static BizException stateChanged() {
-    return new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
+    return new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
   }
 
   private static BizException lastSuperAdmin() {

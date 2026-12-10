@@ -71,6 +71,9 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .kpi .v{font-family:var(--display);font-size:22px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
 .kpi .d{color:var(--subtle);font-size:12px;overflow-wrap:anywhere}
 .hint-inline{color:var(--muted);font-size:12.5px}
+/* 员工的操作按钮 + "恢复"灰掉时的原因（PR #13 产品审查 🟡2）：原因另起一行、限宽、长英文角色名也能断行，不撑宽列表的操作列和详情页的页头 */
+.staff-actions{min-width:0}
+.restore-blocked{margin-top:4px;max-width:20em;overflow-wrap:anywhere}
 .pmods{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin:8px 0 12px}
 .pmod{border:1px solid var(--hair);border-radius:12px;padding:8px 10px;margin:0;min-width:0}
 .pmod legend{padding:0 4px;font-size:13.5px;width:auto;margin:0;border:0}
