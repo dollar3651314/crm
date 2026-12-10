@@ -181,9 +181,12 @@ public class StaffService {
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (!"DISABLED".equals(s.status())) throw new BizException(409, "NOT_DISABLED", "这位员工没有被禁用，不用恢复");
     if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
-    if (!repo.everActivated(id) || !repo.restore(id)) {
+    if (!repo.everActivated(id)) {
       throw new BizException(409, "NEVER_ACTIVATED", "这位员工从没激活过（没设好密码、没绑好 2FA），不能恢复；要用请重新邀请");
     }
+    // SQL 自己再核一遍"禁用 + 用掉过邀请"。上面已锁住这一行，正常走不到这里；走到了说明状态刚被别处改过，
+    // 和"从没激活过"分开报，提示刷新重试（PR #11 测试复审 🟢3）
+    if (!repo.restore(id)) throw new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "恢复", Map.of("status", "DISABLED"),
         Map.of("status", "ACTIVE"), null, ctx.ip(), reason.strip(), true));
   }

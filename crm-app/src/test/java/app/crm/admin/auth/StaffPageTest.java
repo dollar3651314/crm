@@ -413,12 +413,15 @@ class StaffPageTest extends AdminTestSupport {
     postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", inviteToken(e1), "password", PASSWORD)).andExpect(status().isOk());
     jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", never);
     long audits = count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'");
+    // 错误码必须是 NEVER_ACTIVATED：服务层的 everActivated 被拿掉时，会落到 SQL 那一层报 STATE_CHANGED，这里就失败
+    //（服务层和 SQL 层各有自己能抓到的断言，PR #11 测试复审 🟢3）
     assertThatThrownBy(() -> staffService.restore(ctx, never, "回来上班", true)).isInstanceOfSatisfying(BizException.class,
         e -> assertThat(e.code()).isEqualTo("NEVER_ACTIVATED"));
     assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, never)).isEqualTo("DISABLED");
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'")).isEqualTo(audits);
     // 绕过服务层直接调 SQL 也不行（双保险）
     assertThat(repo.restore(never)).isFalse();
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, never)).isEqualTo("DISABLED");
     // ② 激活过、再被禁用：能恢复，记高危审计
     String e2 = uniqueEmail("back");
     long back = create(saC, e2, "B1", roleId("fn")).get("id").asLong();
@@ -433,6 +436,41 @@ class StaffPageTest extends AdminTestSupport {
     // ③ 没禁用的不用恢复
     assertThatThrownBy(() -> staffService.restore(ctx, back, "x", true)).isInstanceOfSatisfying(BizException.class,
         e -> assertThat(e.code()).isEqualTo("NOT_DISABLED"));
+    // ⑤ 原因必填、要勾二次确认：被拒时状态不变、不写审计
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", back);
+    long audits5 = count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'");
+    assertThatThrownBy(() -> staffService.restore(ctx, back, " ", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("REASON_REQUIRED"));
+    assertThatThrownBy(() -> staffService.restore(ctx, back, null, true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("REASON_REQUIRED"));
+    assertThatThrownBy(() -> staffService.restore(ctx, back, "回来上班", false)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("CONFIRM_REQUIRED"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, back)).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'")).isEqualTo(audits5);
+    // ⑥ 超管行（激活过、被禁用）只有超管能恢复：有 XT-01 的非超管被拒 403 SUPER_ADMIN_ONLY，状态不变、不写审计；超管能恢复
+    String e3 = uniqueEmail("sa-back");
+    long saBack = create(saC, e3, "SB1", roleId("sa")).get("id").asLong();
+    String t3 = inviteToken(e3);
+    // 顺带：给"已邀请"的超管重发邀请也只有超管能做（StaffService.resend 的同类判断以前没有测试，删了也不会被发现）
+    AdminContext notSaEarly = new AdminContext(back, "B1", e2, "fn", java.util.Set.of("XT-01"), OFFICE_IP, "h2", false);
+    long invitesBefore = count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ?", saBack);
+    assertThatThrownBy(() -> staffService.resend(notSaEarly, saBack, "再发一次", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("SUPER_ADMIN_ONLY"));
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ?", saBack)).isEqualTo(invitesBefore);
+    assertThat(inviteToken(e3)).isEqualTo(t3);
+    byte[] secret3 = Reset2faTest.base32(body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t3, "password", PASSWORD))).get("manualKey").asString());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t3, "code", code(secret3))).andExpect(status().isOk());
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", saBack);
+    AdminContext notSa = new AdminContext(back, "B1", e2, "fn", java.util.Set.of("XT-01"), OFFICE_IP, "h2", false);
+    assertThat(notSa.superAdmin()).isFalse();
+    assertThatThrownBy(() -> staffService.restore(notSa, saBack, "回来上班", true)).isInstanceOfSatisfying(BizException.class, e -> {
+      assertThat(e.code()).isEqualTo("SUPER_ADMIN_ONLY");
+      assertThat(e.status()).isEqualTo(403);
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, saBack)).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'")).isEqualTo(audits5);
+    staffService.restore(ctx, saBack, "回来上班", true);
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, saBack)).isEqualTo("ACTIVE");
     // ④ 以后加"恢复"接口必须走 restore：生产代码里把员工改成在职的 SQL 只有 activate、restore 两处
     List<String> hits = new java.util.ArrayList<>();
     try (var files = java.nio.file.Files.walk(java.nio.file.Path.of("src/main/java"))) {

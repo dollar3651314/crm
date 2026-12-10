@@ -2,12 +2,14 @@ import { expect, test, type Page } from '../support/fixtures';
 
 // 员工列表在手机宽度（390）的实际排版（PR #11 产品复审 🟡1）：以前只断言了标签的 CSS 属性（white-space、max-width），
 // 真浏览器里表格内容宽 383～397px、可见 366px，"角色"一栏被挤出屏幕。这里在真浏览器里量排版：
-// 表格不横滑（scrollWidth ≤ clientWidth）、四列表头和每行的角色名都在可见范围内，中文、英文界面 × 短、长角色名 × 长短姓名都核对。
+// 表格不横滑（scrollWidth ≤ clientWidth）、四列表头和每行的角色名都在可见范围内，中文、英文界面 × 短、长角色名 × 长短姓名（含没空格的长英文名）都核对。
 // 页面、样式、Nginx 都是真的；只把"我是谁"和员工列表两个接口换成固定数据（要凑出长角色名和三种 2FA 状态，真库里没有这些数据）。
 
 const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08', 'XT-09'] };
 const ROLES = ['财务', '客户服务主管（亚太区夜班）', 'Customer service supervisor'];
-const NAMES = ['F9', '王小明明明明'];
+// 没空格的长英文姓名：浏览器不会自然断行，只有 shell.css 窄屏的 word-break / overflow-wrap 能让它不撑宽表格。
+// 少了它，删掉那段 CSS 测试照样通过（PR #11 测试复审 🟡1：排版修复的 e2e 数据没触发修复条件）。
+const NAMES = ['F9', '王小明明明明', 'Konstantinopolskaya-Wahlberg'];
 
 function rows(role: string, name: string) {
   const row = (id: number, extra: object) => ({
@@ -31,7 +33,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', role: string, name: string
 }
 
 for (const lang of ['zh-CN', 'en'] as const) {
-  test(`手机宽度 390 的员工列表（${lang}）：表格不横滑，姓名、状态、2FA、角色四列和每行的角色名都在屏幕内（短、长角色名，长短姓名；PR #11 产品复审 🟡1）`, async ({ browser }) => {
+  test(`手机宽度 390 的员工列表（${lang}）：表格不横滑，姓名、状态、2FA、角色四列和每行的角色名都在屏幕内（短、长角色名，长短姓名、没空格的长英文姓名；PR #11 产品复审 🟡1）`, async ({ browser }) => {
     for (const role of ROLES) {
       for (const name of NAMES) {
         const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });

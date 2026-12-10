@@ -105,7 +105,9 @@ public class InviteService {
     audit.write(new Entry(Actor.staff(s.id(), s.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(s.id()), "接受邀请", Map.of("status", "INVITED"),
         Map.of("status", "ACTIVE", "2fa", Audit.CHANGED), null, ip, null, false));
     // 首位超管激活了（激活后在职超管只有这一个）：crm admin-init 换邮箱重跑留下的其余"已邀请"超管行一并作废，
-    // 免得以后有人对它"重发邀请"又多出一个超管（PR #11 运维安全复审 🟢3）。已有在职超管时正常邀请的超管不受影响
+    // 免得以后有人对它"重发邀请"又多出一个超管（PR #11 运维安全复审 🟢3）。已有在职超管时正常邀请的超管不受影响。
+    // 注意：这里认"首位"只靠"激活后在职超管数 == 1"，不看是不是 bootstrap 建的。所以所有超管都被停用后，
+    // 再正常邀请的超管激活时也会走这段、作废其余"已邀请"超管——基本只在 bootstrap 场景出现，可以接受（PR #11 测试复审 🟢4）
     if ("sa".equals(s.roleCode()) && repo.activeSuperAdmins() == 1) {
       for (long other : repo.otherInvitedSuperAdmins(s.id())) {
         repo.revokeInvites(other, now);

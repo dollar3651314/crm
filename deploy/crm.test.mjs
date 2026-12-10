@@ -217,6 +217,11 @@ test('update：换镜像后健康检查没通过（compose up --wait 失败）�
   assert.equal(r.status, 3, r.stdout);
   assert.match(r.stdout, /告警：换镜像后 30 秒内健康检查没通过/);
   assert.doesNotMatch(r.stdout, /健康检查通过/);
+  // 副作用：只到 up --wait 为止，没有回滚、停容器、删容器（只告警，人来处理）
+  const calls = d.calls().split('\n').filter((l) => l.startsWith('compose'));
+  assert.equal(calls.length, 3, calls.join('\n'));
+  assert.match(calls[2], /up -d --no-deps --wait /);
+  assert.doesNotMatch(d.calls(), /\b(down|stop|rm|kill)\b/);
 });
 
 test('update：按 compose 解析后的配置核对 profile 白名单（这份编排里有模拟器）——不通过就不碰容器、退出码 2', () => {
@@ -830,16 +835,22 @@ test('真实 compose.yml + compose.public.yml 解析后：web 另听 0.0.0.0 的
 });
 
 // 机器检查（PR #10 测试复审 🟡3：拒绝类用例没断言副作用，PR #10 审查后已写进做法，复审又出现 → C165 ③ 改成机器检查）：
-// 本文件里每一处断言"被拒"（退出码 1、2，或不为 0），在它之后、下一处"被拒"之前，必须核对副作用（docker 调用记录、目录内容、文件在不在、
+// 本文件里每一处断言"被拒"（退出码不为 0：1、2、3、4…，或 notEqual 0、ok(status !== 0)），在它之后、下一处"被拒"之前，必须核对副作用（docker 调用记录、目录内容、文件在不在、
 // 进容器的请求）。按每个被拒结果判断，不按整条用例：同一条用例里多处拒绝只核了一处也报（PR #11 测试审查 🟡A）。
+// 断言可以跨行写（assert.equal( 换行 r.status, 2)），逗号后可以没空格；先去掉注释再找，注释里写了副作用关键词不算核对过（PR #11 测试复审 🟢1）。
 const SIDE_EFFECT_CHECK = /onlyPs\(|\.calls\(\)|\.configCalls\(\)|\.execIn\(\)|resetCalls\(|readdirSync\(|existsSync\(/;
-const REJECT = /assert\.(?:equal|strictEqual)\([^;\n]*?\.status, [12]\b|assert\.notEqual\([^;\n]*?\.status, 0\b/g;
+const REJECT = /assert\.(?:equal|strictEqual)\(\s*[^;]*?\.status\s*,\s*[1-9]|assert\.notEqual\(\s*[^;]*?\.status\s*,\s*0\b|assert\.ok\(\s*[^;]*?\.status\s*(?:!==?|>)\s*0\b/g;
+/** 去掉 // 行注释和 /* *\/ 块注释（// 前面要是行首或空白，http:// 这类不算） */
+export function stripComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+}
 export function rejectionsWithoutSideEffectCheck(src) {
   const out = [];
   const blocks = src
     .split(/\n(?=test\()/)
     .filter((b) => b.startsWith('test(') && !b.startsWith("test('机器检查") && !b.startsWith("test('反例：机器检查"))
-    .map((b) => (b.includes('\n});') ? b.slice(0, b.indexOf('\n});') + 4) : b)); // 只取到这条用例的结尾，后面的函数、注释不算
+    .map((b) => (b.includes('\n});') ? b.slice(0, b.indexOf('\n});') + 4) : b)) // 只取到这条用例的结尾，后面的函数、注释不算
+    .map(stripComments);
   for (const b of blocks) {
     const hits = [...b.matchAll(REJECT)];
     hits.forEach((m, k) => {
@@ -867,4 +878,21 @@ test('反例：机器检查能认出只断言退出码的拒绝、退出码 1 �
   const p = rejectionsWithoutSideEffectCheck(src);
   assert.deepEqual(p.map((x) => x[0]), ['a', 'c', 'e', 'f'], p.join('\n'));
   assert.match(p[3], /r1\.status/, 'f 里是第一处（r1）没核');
+});
+
+test('反例：机器检查认得出跨行、没空格、退出码 ≥ 3、ok(status !== 0) 的拒绝；副作用只写在注释里不算（PR #11 测试复审 🟢1）', () => {
+  const src = [
+    "test('h', () => {\n  assert.equal(\n    r.status, 2);\n});",
+    "test('i', () => {\n  assert.equal(r.status,2);\n});",
+    "test('j', () => {\n  assert.equal(r.status, 4, r.stdout);\n});",
+    "test('k', () => {\n  assert.ok(r.status !== 0);\n});",
+    "test('l', () => {\n  assert.equal(r.status, 2); // onlyPs(d) 以后再补\n});",
+    "test('m', () => {\n  assert.equal(r.status, 3);\n  /* d.calls() */\n});",
+    "test('n', () => {\n  assert.equal(\n    r.status, 2);\n  onlyPs(d); // 核了\n});",
+    "test('o', () => {\n  assert.ok(r.status != 0);\n  assert.equal(d.calls(), '');\n});",
+    "test('p', () => {\n  assert.equal(r.status, 0, 'http://x'); // 成功不算拒绝\n});",
+  ].join('\n');
+  const p = rejectionsWithoutSideEffectCheck(src);
+  assert.deepEqual(p.map((x) => x[0]), ['h', 'i', 'j', 'k', 'l', 'm'], p.join('\n'));
+  assert.equal(stripComments("a('http://x'); // b\n/* c */d"), "a('http://x'); \nd");
 });
