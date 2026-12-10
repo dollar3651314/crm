@@ -26,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
  * <ul>
  *   <li>新建 / 编辑：名称唯一、按模块勾权限点、选数据范围（全部 / 本团队 / 名下）；"复制"是前端带出原角色的权限点和数据范围，走新建。</li>
  *   <li>★ 权限点只有超管能分（R-31-07）：别的有 XT-01 的人保存时，★ 权限点的集合必须和原来一样（不能加也不能去），否则 403、角色不变（AC-31-04）。</li>
+ *   <li>带 ★ 的角色，数据范围只有超管能改（403 HIGH_RISK_SCOPE，Amos 12-10 默认③）。</li>
  *   <li>"超管"角色只能看：不能改、不能停用、不能去权限点（R-31-05、AC-14-52）；它的权限点按全部算，不在 role_permission 里。</li>
  *   <li>预置角色不能改名，权限点、数据范围可以改（原型 v6 编辑角色页）。</li>
  *   <li>两个超管同时改：按版本号，后保存的 409 ROLE_CHANGED"角色已被别人改过，请刷新"，不覆盖（AC-14-60）。</li>
@@ -202,6 +203,11 @@ public class RoleService {
       both.retainAll(newHi);
       diff.removeAll(both);
       throw highRiskOnlySa(diff);
+    }
+    // 带 ★ 的角色，数据范围只有超管能改（Amos 12-10 默认③；以前 ★ 集合不变时非超管能把范围改成"全部"，PR #12 运维安全审查 🟡1）
+    if (!ctx.superAdmin() && !oldHi.isEmpty() && !r.dataScope().equals(scope)) {
+      throw new BizException(403, "HIGH_RISK_SCOPE", "带 ★ 权限点的角色，数据范围只有超管能改",
+          Map.of("fields", Map.of("dataScope", "带 ★ 权限点的角色，数据范围只有超管能改")));
     }
     if (!n.equals(r.name()) && repo.roleNameTaken(n, id)) throw nameTaken();
     try {

@@ -84,11 +84,37 @@ test('🟡2 邀请已作废：列表里是单独的状态"邀请已作废"，统
   renderAt('/staff/11');
   const v = await screen.findByTestId('voided');
   expect(v).toHaveTextContent('邀请已作废');
-  expect(v).toHaveTextContent('原因：首位超管激活时自动作废；时间：2026-12-10 09:30（服务器时间）；操作人：Amos。这个邀请不能恢复、不能重发；同一邮箱暂时不能再新建，请联系 Amos。');
+  expect(v).toHaveTextContent('原因：首位超管激活时自动作废；时间：2026-12-10 09:30（服务器时间）；操作人：Amos。这个邀请不能恢复、不能重发；要用请用同一邮箱新建员工。');
+  expect(v).not.toHaveTextContent('联系 Amos');
   for (const b of ['恢复', '重发邀请', '禁用', '改角色', '重置 2FA']) expect(screen.queryByRole('button', { name: b })).toBeNull();
   await act(() => i18n.changeLanguage('en'));
-  expect(await screen.findByText('Reason: Voided automatically when the first super admin activated. Time: 2026-12-10 09:30 (server time). By: Amos. This invite cannot be restored or resent, and the same email cannot be used for a new staff member for now. Contact Amos.')).toBeInTheDocument();
+  expect(await screen.findByText('Reason: Voided automatically when the first super admin activated. Time: 2026-12-10 09:30 (server time). By: Amos. This invite cannot be restored or resent. To use this email, create a new staff member with it.')).toBeInTheDocument();
   expect(screen.getAllByText('Invite voided').length).toBeGreaterThan(0);
+});
+
+test('PR #14 产品审查 🟡1 邀请已作废、邮箱已用于新建员工：详情写"这个邮箱已用于新建员工「新的」（#12）"并链到新记录，不再写"要用请用同一邮箱新建员工"（中英文）', async () => {
+  const voided = { at: '2026-12-10 09:30', by: 'Amos', reason: '首位超管激活时自动作废' };
+  loggedIn(
+    {
+      '/api/admin/staff/11': () => json(row({ id: 11, name: 'V1', status: 'VOIDED', voided, reusedBy: { id: 12, name: '新的' } })),
+      '/api/admin/staff/12': () => json(row({ id: 12, name: '新的', status: 'INVITED' })),
+    },
+    SA,
+  );
+  renderAt('/staff/11');
+  const v = await screen.findByTestId('voided');
+  expect(v).toHaveTextContent('原因：首位超管激活时自动作废；时间：2026-12-10 09:30（服务器时间）；操作人：Amos。这个邀请不能恢复、不能重发。');
+  expect(v).not.toHaveTextContent('要用请用同一邮箱新建员工');
+  const link = within(v).getByTestId('reused-by');
+  expect(link).toHaveTextContent('这个邮箱已用于新建员工「新的」（#12）');
+  expect(link).toHaveAttribute('href', '/staff/12');
+  await act(() => i18n.changeLanguage('en'));
+  expect(within(screen.getByTestId('voided')).getByTestId('reused-by')).toHaveTextContent('This email has been used for a new staff member: 新的 (#12).');
+  expect(screen.getByTestId('voided')).not.toHaveTextContent('To use this email');
+  await setupUser().click(within(screen.getByTestId('voided')).getByTestId('reused-by'));
+  await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/staff/12'), LONG);
+  expect(await screen.findByRole('heading', { name: /新的/ }, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('voided')).toBeNull();
 });
 
 // ---------------------------------------------------------------- 员工：禁用 / 恢复 / 改角色
@@ -585,4 +611,154 @@ test('🟡4 IB 申请只认 SP-08：只有 KH-14 的员工菜单里没有"IB 申
   expect(await within(await screen.findByRole('navigation', { name: '主菜单' })).findByRole('link', { name: 'IB 申请' })).toBeInTheDocument();
   expect(screen.queryByText('没有权限')).toBeNull();
   expect(screen.getByRole('heading', { name: 'IB 申请' })).toBeInTheDocument();
+});
+
+// ---------------------------------------------------------------- Amos 12-10 默认③：★ 角色只有超管能分
+
+const STAR_ROLES = [
+  { id: 20, name: '财务助理', code: '', highRisk: false, assignable: true },
+  { id: 30, name: '带星', code: '', highRisk: true, assignable: false },
+];
+
+test('默认③ 不是超管（人事）改角色：带 ★ 的角色在下拉里灰掉、写"★ 只有超管能分"，点了选不上、不调接口；超管看是正常选项', async () => {
+  const user = setupUser();
+  const f = loggedIn(
+    {
+      '/api/admin/staff/9': () => json(row({ canDisable: true, canChangeRole: true })),
+      '/api/admin/staff/roles': () => json(STAR_ROLES),
+      '/api/admin/staff/9/role': () => json({ ok: true }),
+    },
+    ME,
+  );
+  const { unmount } = renderAt('/staff/9');
+  await user.click(await screen.findByRole('button', { name: '改角色', hidden: true }, LONG));
+  const dialog = await screen.findByRole('dialog', { hidden: true }, LONG);
+  await user.click(within(dialog).getByRole('combobox', { name: '新角色', hidden: true }));
+  const star = await screen.findByTitle('带星（★ 只有超管能分）', {}, LONG);
+  expect(star).toHaveClass('ant-select-item-option-disabled');
+  expect(screen.getByTitle('财务助理')).not.toHaveClass('ant-select-item-option-disabled');
+  await user.click(star);
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '转岗');
+  await user.click(within(dialog).getByRole('checkbox', { hidden: true }));
+  await user.click(okBtn(dialog, '保存'));
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('请选新角色');
+  expect(bodyOf(f, '/api/admin/staff/9/role')).toEqual([]);
+  unmount();
+  loggedIn(
+    {
+      '/api/admin/staff/9': () => json(row({ canDisable: true, canChangeRole: true })),
+      '/api/admin/staff/roles': () => json(STAR_ROLES.map((r) => ({ ...r, assignable: true }))),
+    },
+    SA,
+  );
+  renderAt('/staff/9');
+  await user.click(await screen.findByRole('button', { name: '改角色', hidden: true }, LONG));
+  const d2 = await screen.findByRole('dialog', { hidden: true }, LONG);
+  await user.click(within(d2).getByRole('combobox', { name: '新角色', hidden: true }));
+  expect(await screen.findByTitle('带星', {}, LONG)).not.toHaveClass('ant-select-item-option-disabled');
+  expect(screen.queryByTitle('带星（★ 只有超管能分）')).toBeNull();
+});
+
+test('PR #14 产品审查 🟡2 英文下灰掉的选项是半角括号"带星 (★ super admin only)"，中文全角"带星（★ 只有超管能分）"', async () => {
+  const user = setupUser();
+  loggedIn({ '/api/admin/staff/9': () => json(row({ canChangeRole: true })), '/api/admin/staff/roles': () => json(STAR_ROLES) }, ME);
+  await i18n.changeLanguage('en');
+  renderAt('/staff/9');
+  await user.click(await screen.findByRole('button', { name: 'Change role', hidden: true }, LONG));
+  const dialog = await screen.findByRole('dialog', { hidden: true }, LONG);
+  await user.click(within(dialog).getByRole('combobox', { hidden: true }));
+  expect(await screen.findByTitle('带星 (★ super admin only)', {}, LONG)).toHaveClass('ant-select-item-option-disabled');
+  expect(screen.queryByTitle(/（/)).toBeNull();
+});
+
+test('PR #14 产品审查 🟡3 不是超管改"他现在的角色带 ★"的人：弹窗里提示"改走后只有超管能改回来"，照样能改走（调接口）；后端没给 fromStarRole 就不提示（中英文）', async () => {
+  const user = setupUser();
+  const f = loggedIn(
+    {
+      '/api/admin/staff/9': () => json(row({ roleName: '带星', canChangeRole: true, fromStarRole: true })),
+      '/api/admin/staff/roles': () => json(STAR_ROLES),
+      '/api/admin/staff/9/role': () => json({ ok: true }),
+    },
+    ME,
+  );
+  const { unmount } = renderAt('/staff/9');
+  await user.click(await screen.findByRole('button', { name: '改角色', hidden: true }, LONG));
+  const dialog = await screen.findByRole('dialog', { hidden: true }, LONG);
+  expect(within(dialog).getByTestId('from-star-role')).toHaveTextContent('他现在的角色「带星」带 ★ 权限点：改走后只有超管能改回来。');
+  await act(() => i18n.changeLanguage('en'));
+  expect(within(dialog).getByTestId('from-star-role')).toHaveTextContent('Their current role "带星" has ★ permissions: once changed, only a super admin can change it back.');
+  await act(() => i18n.changeLanguage('zh-CN'));
+  await user.click(within(dialog).getByRole('combobox', { name: '新角色', hidden: true }));
+  await user.click(await screen.findByTitle('财务助理', {}, LONG));
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '转岗');
+  await user.click(within(dialog).getByRole('checkbox', { hidden: true }));
+  await user.click(okBtn(dialog, '保存'));
+  await vi.waitFor(() => expect(bodyOf(f, '/api/admin/staff/9/role')).toEqual([{ roleId: 20, reason: '转岗', confirm: true }]), LONG);
+  unmount();
+  loggedIn({ '/api/admin/staff/9': () => json(row({ canChangeRole: true, fromStarRole: false })), '/api/admin/staff/roles': () => json(STAR_ROLES) }, ME);
+  renderAt('/staff/9');
+  await user.click(await screen.findByRole('button', { name: '改角色', hidden: true }, LONG));
+  const d2 = await screen.findByRole('dialog', { hidden: true }, LONG);
+  expect(within(d2).queryByTestId('from-star-role')).toBeNull();
+});
+
+test('默认③ 改角色被后端拒 HIGH_RISK_ROLE / CANNOT_CHANGE_OWN_ROLE：弹窗里写专门的提示（中英文），弹窗不关', async () => {
+  const user = setupUser();
+  let code = 'HIGH_RISK_ROLE';
+  loggedIn(
+    {
+      '/api/admin/staff/9': () => json(row({ canChangeRole: true })),
+      '/api/admin/staff/roles': () => json([{ id: 20, name: '财务助理', code: '', highRisk: false, assignable: true }]),
+      '/api/admin/staff/9/role': () => apiError(403, code, '', code === 'HIGH_RISK_ROLE' ? { role: '财务助理', perms: ['ZJ-04'] } : {}),
+    },
+    ME,
+  );
+  renderAt('/staff/9');
+  await user.click(await screen.findByRole('button', { name: '改角色', hidden: true }, LONG));
+  const dialog = await screen.findByRole('dialog', { hidden: true }, LONG);
+  await user.click(within(dialog).getByRole('combobox', { name: '新角色', hidden: true }));
+  await user.click(await screen.findByTitle('财务助理', {}, LONG));
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '转岗');
+  await user.click(within(dialog).getByRole('checkbox', { hidden: true }));
+  await user.click(okBtn(dialog, '保存'));
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('角色「财务助理」带 ★ 权限点，只有超管能分给员工');
+  code = 'CANNOT_CHANGE_OWN_ROLE';
+  await user.click(okBtn(dialog, '保存'));
+  await vi.waitFor(() => expect(within(dialog).getByTestId('modal-error')).toHaveTextContent('不能改自己的角色，请另一位有权限的人来改'), LONG);
+  await act(() => i18n.changeLanguage('en'));
+  await user.click(okBtn(dialog, 'Save'));
+  await vi.waitFor(() => expect(within(dialog).getByTestId('modal-error')).toHaveTextContent('You cannot change your own role.'), LONG);
+});
+
+test('默认③ 角色带 ★、自己不是超管的已禁用员工：恢复按钮灰掉、写明"角色「带星」带 ★ 权限点：只有超管能恢复"，点了不弹窗不调接口（中英文）', async () => {
+  const blocked = row({ status: 'DISABLED', roleName: '带星', canRestore: false, restoreBlocked: 'HIGH_RISK_ROLE' });
+  const f = loggedIn({ '/api/admin/staff/9': () => json(blocked) }, ME);
+  renderAt('/staff/9');
+  const btn = await screen.findByRole('button', { name: '恢复', hidden: true }, LONG);
+  expect(btn).toBeDisabled();
+  expect(screen.getByTestId('restore-blocked')).toHaveTextContent('角色「带星」带 ★ 权限点：只有超管能恢复');
+  await setupUser().click(btn);
+  expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
+  expect(bodyOf(f, '/api/admin/staff/9/restore')).toEqual([]);
+  await act(() => i18n.changeLanguage('en'));
+  expect(await screen.findByTestId('restore-blocked')).toHaveTextContent('Role "带星" has ★ permissions: only a super admin can restore');
+});
+
+test('默认③ 不是超管编辑带 ★ 的角色：数据范围灰掉、写明"数据范围只有超管能改"；不带 ★ 的角色能改范围；超管编辑带 ★ 的也能改；保存被拒 HIGH_RISK_SCOPE 有专门的提示', async () => {
+  loggedIn({ '/api/admin/roles/permissions': () => json(GROUPS), '/api/admin/roles/20': () => json(detailOf(20, ['ZJ-01', 'ZJ-04'])) }, ME);
+  const { unmount } = renderAt('/staff/roles/20');
+  const scope = await screen.findByLabelText('数据范围（列表和统计只算范围内的数据）', { selector: 'input' }, LONG);
+  expect(scope).toBeDisabled();
+  expect(screen.getByTestId('scope-locked')).toHaveTextContent('这个角色带 ★ 权限点：数据范围只有超管能改。');
+  unmount();
+  loggedIn({ '/api/admin/roles/permissions': () => json(GROUPS), '/api/admin/roles/20': () => json(detailOf(20, ['ZJ-01'])) }, ME);
+  const r2 = renderAt('/staff/roles/20');
+  expect(await screen.findByLabelText('数据范围（列表和统计只算范围内的数据）', { selector: 'input' }, LONG)).not.toBeDisabled();
+  expect(screen.queryByTestId('scope-locked')).toBeNull();
+  r2.unmount();
+  loggedIn({ '/api/admin/roles/permissions': () => json(asSa(GROUPS)), '/api/admin/roles/20': () => json(detailOf(20, ['ZJ-01', 'ZJ-04'])) }, SA);
+  renderAt('/staff/roles/20');
+  expect(await screen.findByLabelText('数据范围（列表和统计只算范围内的数据）', { selector: 'input' }, LONG)).not.toBeDisabled();
+  expect(screen.queryByTestId('scope-locked')).toBeNull();
+  expect(i18n.t('err.HIGH_RISK_SCOPE')).toBe('带 ★ 权限点的角色，数据范围只有超管能改');
 });
