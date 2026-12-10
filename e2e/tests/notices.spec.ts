@@ -50,7 +50,7 @@ test('TZ-8 TZ-9 E-39：审批通过 → 发起人铃铛 1 条未读 → 通知�
   await expect(page.getByTestId('bell')).toHaveAttribute('aria-label', '通知中心（1 条未读）');
   await page.getByTestId('bell').click();
   await expect(page).toHaveURL(/\/admin\/notices$/);
-  const text = `你发起的 测试审批 ${no} 已通过`;
+  const text = `你发起的测试审批 ${no} 已通过`;
   const row = page.getByRole('row').filter({ hasText: text });
   await expect(row).toHaveClass(/nt-unread/);
   await expect(page.getByTestId('kpi-unread').locator('.v')).toHaveText('1');
@@ -61,23 +61,40 @@ test('TZ-8 TZ-9 E-39：审批通过 → 发起人铃铛 1 条未读 → 通知�
   await page.goBack();
   await expect(page.getByRole('row').filter({ hasText: text })).not.toHaveClass(/nt-unread/);
   await expect(page.getByTestId('read-all')).toHaveCount(0);
+  // 搜单号（🟡5：只搜单号、类型名、驳回原因）：真库里搜得到；搜结果代码 APPROVED 搜不到，给"清除筛选"
+  const search = page.getByRole('searchbox', { name: '搜单号、类型、驳回原因' });
+  await search.fill(no.slice(-8));
+  await search.press('Enter');
+  await expect(page.getByRole('row').filter({ hasText: text })).toBeVisible();
+  await search.fill('APPROVED');
+  await search.press('Enter');
+  await expect(page.getByTestId('empty-filtered')).toBeVisible();
+  await page.getByTestId('clear-filters').click();
+  await expect(page.getByRole('row').filter({ hasText: text })).toBeVisible();
 
   // 审计日志：超管搜"通过"看得到"通过"这条（类别"审批"）；财务只看资金类，同样的搜索没有
   const c3 = await browser.newContext();
   const p3 = await c3.newPage();
   await login(p3, sa);
   await p3.goto('/admin/audit');
-  await p3.getByRole('searchbox').fill('通过');
-  await p3.getByRole('searchbox').press('Enter');
-  await expect(p3.locator('.au-table tbody tr.ant-table-row').filter({ hasText: `approval · ${id}` }).first()).toBeVisible();
+  const q3 = p3.getByRole('searchbox', { name: /搜经办人/ });
+  await q3.fill('通过');
+  await q3.press('Enter');
+  // 🔴1：对象显示审批单号（后端批量查的显示名），改了什么逐字段写成人话
+  const r3 = p3.locator('.au-table tbody tr.ant-table-row').filter({ hasText: `审批单 ${no}` }).first();
+  await expect(r3).toBeVisible();
+  await expect(r3.getByTestId('au-diff')).toContainText('状态：审核中 → 已通过');
+  await expect(r3.getByTestId('raw')).toHaveCount(0);
   await c3.close();
   const c4 = await browser.newContext();
   const p4 = await c4.newPage();
   await login(p4, fn);
   await p4.goto('/admin/audit');
-  await expect(p4.getByText('这段时间没有记录').or(p4.locator('.au-table tbody tr.ant-table-row').first())).toBeVisible();
-  await p4.getByRole('searchbox').fill('通过');
-  await p4.getByRole('searchbox').press('Enter');
-  await expect(p4.getByText('这段时间没有记录')).toBeVisible();
+  await expect(p4.getByTestId('empty-never').or(p4.locator('.au-table tbody tr.ant-table-row').first())).toBeVisible();
+  await expect(p4.getByTestId('kpi-idViews')).toHaveCount(0);
+  const q4 = p4.getByRole('searchbox', { name: /搜经办人/ });
+  await q4.fill('通过');
+  await q4.press('Enter');
+  await expect(p4.getByTestId('empty-filtered')).toBeVisible();
   await c4.close();
 });

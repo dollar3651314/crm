@@ -1,5 +1,5 @@
 {
-  "_说明": "审计日志页的中英对照（PR #18 产品审查 🔴1）。actions 的键是库里存的动作原文（后端 Audit.Entry 的第 5 个参数），每个都要有 zh、en——scripts/check-audit-labels.mjs 扫后端代码核对，CI 跑。values 的键是「对象类型.字段」或「*.字段」（任何对象）。effects 是改后里的附带结果（{{n}} 是数字），写进「附带：」那一行。sensitive 的字段改前一律写「—」、改后写「已改」。",
+  "_说明": "审计日志页的中英对照（PR #18 产品审查 🔴1）。actions 的键是库里存的动作原文（后端 Audit.Entry 的第 5 个参数），每个都要有 zh、en——后端测试 AuditLabelsTest（机器检查 M8）用 Java 解析器扫后端代码核对。values 的键是「对象类型.字段」或「*.字段」（任何对象）。effects 是改后里的附带结果（{{n}} 是数字），写进「附带：」那一行。sensitive 的字段改前一律写「—」、改后写「已改」。",
   "actions": {
     "新建员工": { "zh": "新建员工", "en": "Create staff" },
     "重发邀请": { "zh": "重发邀请", "en": "Resend invite" },

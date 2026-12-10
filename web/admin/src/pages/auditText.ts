@@ -3,7 +3,7 @@ import labels from '../config/auditLabels.json';
 /**
  * 审计日志一行的"人话"（PR #18 产品审查 🔴1；说明书 33 的 SJ-1、SJ-3）：库里存的是动作原文、对象类型代码、改前改后 JSON，
  * 这里按 config/auditLabels.json 翻成当前语言。查不到的值原样给出、标 raw（页面加灰字"原始值"），不猜。
- * 对照表要齐：scripts/check-audit-labels.mjs 扫后端每一处 new Audit.Entry( 核对动作、对象类型（CI 跑）。
+ * 对照表要齐：后端测试 AuditLabelsTest（M8）用 Java 解析器扫每一处 new Audit.Entry( 核对动作、对象类型。
  */
 
 type ZhEn = { zh: string; en: string };

@@ -179,18 +179,18 @@ class AuditPageTest extends ApprovalTestSupport {
   void 快捷时间() throws Exception {
     Who sa = who("sa", "超管SA8");
     String tag = "span-" + System.nanoTime();
-    for (int d : new int[] {400, 200, 20, 3, 0}) {
+    for (int d : new int[] {400, 200, 20, 7, 6, 3, 0}) {
       clock.set(T0.minus(java.time.Duration.ofDays(d)));
       write(sa, "审批", tag, d + "天前", false);
     }
     clock.set(T0);
     String base = "?objectType=t&objectId=" + tag;
-    assertThat(list(sa, base).get("total").asLong()).as("默认近 30 天").isEqualTo(3);
-    assertThat(list(sa, base + "&span=30d").get("total").asLong()).isEqualTo(3);
-    assertThat(list(sa, base + "&span=7d").get("total").asLong()).isEqualTo(2);
+    assertThat(list(sa, base).get("total").asLong()).as("默认近 30 天").isEqualTo(5);
+    assertThat(list(sa, base + "&span=30d").get("total").asLong()).isEqualTo(5);
+    assertThat(list(sa, base + "&span=7d").get("total").asLong()).as("近 7 天含今天：6 天前在、7 天前不在").isEqualTo(3);
     assertThat(list(sa, base + "&span=today").get("total").asLong()).isEqualTo(1);
     JsonNode all = list(sa, base + "&span=all");
-    assertThat(all.get("total").asLong()).as("全部 = 最近 12 个月，400 天前的不在").isEqualTo(4);
+    assertThat(all.get("total").asLong()).as("全部 = 最近 12 个月，400 天前的不在").isEqualTo(6);
     String to = all.get("stats").get("to").asString();
     assertThat(all.get("stats").get("from").asString()).isEqualTo(java.time.LocalDate.parse(to).minusMonths(12).toString());
     for (String bad : List.of("&span=90d", "&span=7d&from=2026-12-01", "&span=all&to=2026-12-01")) {

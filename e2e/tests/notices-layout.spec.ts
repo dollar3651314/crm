@@ -2,7 +2,7 @@ import { expect, test, type Page } from '../support/fixtures';
 
 // 通知中心、审计日志（第 1 批 D3a）在手机 390 和宽屏 1440、中文和英文下的实际排版：页面、样式、Nginx 是真的；接口换成固定数据
 // （要凑出长英文、长 JSON、各种类别和经办人，真库里一次凑不齐）。核对：整页不横滑；统计、筛选条在屏幕内；
-// 通知表格不横滑；审计表格列多，只许在自己的容器里横滑（D3 方案）。
+// 通知表格不横滑；审计表格列多，宽屏只许在自己的容器里横滑（D3 方案）；390 宽审计改成卡片（PR #18 产品审查 🟡2），卡片不横滑。
 
 const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08'] };
 const LONG_EN = 'WithdrawalVerificationForCustomerAccountNumber51002993WithoutSpaces';
@@ -13,30 +13,36 @@ const notice = (id: number, over: object = {}) => ({
   params: JSON.stringify({ no: `APR-20261210-${String(id).padStart(4, '0')}`, type: 'TEST', typeZh: '测试审批', typeEn: 'Test approval', result: id % 2 ? 'APPROVED' : 'REJECTED', reason: id % 2 ? undefined : `资料不全：${LONG_EN}` }),
   objectType: 'approval',
   objectId: String(id),
-  at: '2026-12-10 09:00:00',
+  at: `2026-12-10 09:${String(59 - id).padStart(2, '0')}:00`,
   read: id > 3,
   ...over,
 });
 const NOTICES = { items: Array.from({ length: 10 }, (_, i) => notice(i + 1)), total: 23, page: 1, size: 10, asOf: 99, stats: { all: 23, unread: 3, today: 5, from: '2026-11-11', to: '2026-12-10' } };
-const audit = (id: number) => ({
-  id,
-  at: '2026-12-10 09:00:00',
-  actorType: ['STAFF', 'SYSTEM', 'SERVER_CMD'][id % 3],
-  actorId: id % 3 ? null : 7,
-  actorName: id % 3 ? 'ops' : 'Customer Service Supervisor K2',
-  category: ['资金', '账号与权限', '审批', '证件查看'][id % 4],
-  objectType: 'withdrawal',
-  objectId: `W${String(id).padStart(4, '0')}`,
-  action: id % 2 ? '★ 重置 2FA' : '标完成',
-  before: id % 2 ? `{"status":"PAYING","note":"${LONG_EN}"}` : null,
-  after: '{"status":"DONE","amount":"1,200.00"}',
-  extra: null,
-  ip: '203.0.113.45',
-  reason: id % 2 ? `已核对 TopUP 记录 ${LONG_EN}` : null,
-  highRisk: id % 2 === 1,
-});
+// 示例要前后一致（PR #18 产品审查 🟢13）：禁用的是员工、释放的是审批单；第 10 条是以后的资金类动作（对照表里还没有），显示原文 + "原始值"
+const audit = (id: number) => {
+  const staff = id % 2 === 1;
+  const future = id === 10;
+  return {
+    id,
+    at: `2026-12-10 09:${String(59 - id).padStart(2, '0')}:00`,
+    actorType: ['STAFF', 'SYSTEM', 'SERVER_CMD'][id % 3],
+    actorId: id % 3 ? null : 7,
+    actorName: ['Customer Service Supervisor K2', '系统·定时器', '服务器命令·ops'][id % 3],
+    category: future ? '资金' : staff ? '账号与权限' : '审批',
+    objectType: future ? 'withdrawal' : staff ? 'staff' : 'approval',
+    objectId: `${id}`,
+    objectName: future ? null : staff ? `${LONG_EN}${id}` : `APR-20261210-${String(id).padStart(4, '0')}`,
+    action: future ? '标完成' : staff ? '禁用' : '释放',
+    before: future ? '{"status":"PAYING"}' : staff ? `{"status":"ACTIVE","note":"${LONG_EN}"}` : '{"status":"CLAIMED"}',
+    after: future ? '{"status":"DONE"}' : staff ? '{"status":"DISABLED","sessionsRevoked":3,"approvalsReleased":12}' : '{"status":"PENDING","why":"TIMEOUT","from":"Customer Service Supervisor K2"}',
+    extra: id === 5 ? `{"api":"POST /api/admin/staff/12/disable/${LONG_EN}","perm":"XT-01"}` : null,
+    ip: '203.0.113.45',
+    reason: staff ? `已核对 TopUP 记录 ${LONG_EN}` : null,
+    highRisk: staff,
+  };
+};
 const AUDIT = { items: Array.from({ length: 10 }, (_, i) => audit(i + 1)), total: 512, page: 1, size: 10, asOf: 900, stats: { records: 512, today: 31, highRisk: 7, idViews: 2, from: '2026-11-11', to: '2026-12-10' } };
-const OPTS = { categories: ['账号与权限', '客户资料', '证件查看', '审批', '资金', '返佣', 'IB 结构', '销售', '风控', '系统'], actors: [{ value: 'STAFF:7', type: 'STAFF', name: 'Customer Service Supervisor K2' }], actions: ['标完成', '★ 重置 2FA'] };
+const OPTS = { categories: ['账号与权限', '客户资料', '证件查看', '审批', '资金', '返佣', 'IB 结构', '销售', '风控', '系统'], actors: [{ value: 'STAFF:7', type: 'STAFF', name: 'Customer Service Supervisor K2' }], actions: ['禁用', '释放'] };
 
 async function openMocked(page: Page, lang: 'zh-CN' | 'en', path: string, theme?: 'light' | 'dark') {
   await page.addInitScript(([l, t]) => {
@@ -93,13 +99,20 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await ctx.close();
     });
 
-    test(`审计日志排版 ${width} 宽（${lang}）：整页不横滑，表格只在自己的容器里横滑（第 1 批 D3a）`, async ({ browser }) => {
+    test(`审计日志排版 ${width} 宽（${lang}）：整页不横滑；宽屏表格只在自己的容器里横滑，390 宽每条一张卡片（第 1 批 D3a）`, async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width, height: 900 } });
       const page = await ctx.newPage();
       const label = (p: string) => `${lang} / ${width} / ${p}`;
       await openMocked(page, lang, '/audit');
-      await expect(page.locator('.au-table tbody tr.ant-table-row')).toHaveCount(10);
+      if (width === 390) {
+        await expect(page.getByTestId('au-card')).toHaveCount(10);
+        await expect(page.locator('.au-table')).toHaveCount(0);
+      } else {
+        await expect(page.locator('.au-table tbody tr.ant-table-row')).toHaveCount(10);
+      }
       await expect(page.getByTestId('high-risk')).toHaveCount(5);
+      // 原始值：5 行改前里的 note（不认识的字段）+ 第 10 条的动作、对象类型、改前、改后
+      await expect(page.getByTestId('raw')).toHaveCount(9);
       await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('统计'));
       if (width === 390) {
         await expect(page.locator('#au-filters')).toBeHidden();
@@ -107,13 +120,21 @@ for (const lang of ['zh-CN', 'en'] as const) {
       }
       await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await noPageScroll(page, label('审计日志'));
-      await inside(page, '.tbl-wrap', width, label('表格容器'));
       await inside(page, '.ant-pagination', width, label('分页条'));
-      // 表格容器自己能横滑到最后一列（"原因"）
-      const scroller = page.locator('.au-table .ant-table-content').first();
-      await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth));
-      const last = page.locator('.au-table thead th').last();
-      await expect(last).toBeInViewport();
+      if (width === 390) {
+        // 卡片：第一行做了什么 + ★，卡片和里面的每一行都在屏幕内（长英文换行，不撑宽）
+        await inside(page, '.au-card', width, label('卡片'));
+        await inside(page, '.au-card > *', width, label('卡片里的行'));
+        await inside(page, '.au-card .au-diff > *', width, label('改了什么'));
+        await expect(page.getByTestId('au-card').first().locator('.au-card-1')).toContainText(lang === 'en' ? 'Disable staff' : '禁用员工');
+      } else {
+        await inside(page, '.tbl-wrap', width, label('表格容器'));
+        // 表格容器自己能横滑到最后一列（"原因"）
+        const scroller = page.locator('.au-table .ant-table-content').first();
+        await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth));
+        const last = page.locator('.au-table thead th').last();
+        await expect(last).toBeInViewport();
+      }
       await ctx.close();
     });
   }

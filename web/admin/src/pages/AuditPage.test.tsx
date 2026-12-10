@@ -200,6 +200,9 @@ test('🟡3 快捷时间：默认近 30 天；选"今天"发 span=today；"全�
   await user.click(screen.getByRole('combobox', { name: '日期范围' }));
   await user.click(await screen.findByTitle('自定义', {}, LONG));
   expect(await screen.findByPlaceholderText('开始日期', {}, LONG)).toBeInTheDocument();
+  // 选了自定义、还没挑日期：不发 span（发 from / to，这时都空 = 页面默认）
+  await waitFor(() => expect(f.mock.calls.filter(([u]) => u === LIST).length).toBeGreaterThan(1));
+  expect(f.mock.calls.some(([u]) => String(u).includes('span=custom'))).toBe(false);
 });
 
 test('🟡7b 对象筛选：先选类型、再输编号，请求带上 objectType 和 objectId', async () => {

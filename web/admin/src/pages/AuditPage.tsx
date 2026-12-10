@@ -83,7 +83,7 @@ function ObjectCell({ r }: { r: AuditRow }) {
   if (!o) return <span className="subtle">—</span>;
   return (
     <span data-testid="au-object">
-      <RawText v={o.type} /> {o.name}
+      <RawText v={o.type} /> <span className="au-obj-name">{o.name}</span>
     </span>
   );
 }
