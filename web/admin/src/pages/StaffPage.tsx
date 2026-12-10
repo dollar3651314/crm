@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { REASON_MAX } from '../config/limits';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
@@ -129,7 +130,7 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
       {children}
       <label className="field">
         <span className="field-label">{t('staff.reason')}</span>
-        <Input.TextArea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Input.TextArea rows={2} maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
       </label>
       <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
         {t('staff.confirmCheck')}
@@ -194,7 +195,7 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
       <p className="hint">{t('staff.salesLater')}</p>
       <label className="field">
         <span className="field-label">{t('staff.reason')}</span>
-        <Input.TextArea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Input.TextArea rows={2} maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
       </label>
       <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
         {t('staff.confirmCheck')}

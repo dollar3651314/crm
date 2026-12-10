@@ -97,6 +97,10 @@ public class InviteService {
   @Transactional(noRollbackFor = BizException.class)
   public void confirm(String token, String code, String ip) {
     gate(ip);
+    // 全局锁顺序（StaffService.lockTarget）：激活的是超管时会进"在职超管"那一段，先锁在职超管集合，再锁他这一行
+    StaffAuthRepo.Invite peek = token == null || token.isBlank() ? null : repo.invite(Tokens.sha256(token.strip()));
+    StaffAuthRepo.StaffRow who = peek == null ? null : repo.staffRow(peek.staffId());
+    if (who != null && "sa".equals(who.roleCode())) repo.lockActiveSuperAdmins();
     StaffAuthRepo.Staff s = valid(token);
     if (s.passwordHash() == null || s.totpPendingEnc() == null) throw new BizException(400, "PASSWORD_REQUIRED", "请先设置密码");
     byte[] pending = cipher.decrypt(s.id(), s.totpPendingEnc());

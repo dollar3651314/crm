@@ -182,3 +182,27 @@ for (const lang of ['zh-CN', 'en'] as const) {
     });
   }
 }
+
+// D1 收尾（PR #12 运维安全审查 🟢4）：原因最多 500 个字，前端输入框和后端同一上限（web/admin/src/config/limits.ts 的 REASON_MAX = Reasons.MAX，C108）。
+// 真浏览器里往"禁用"弹窗的原因框粘 600 个字：框里只留 500 个、发给后端的也是 500 个；后端回 400 REASON_TOO_LONG 时弹窗里显示"原因最多 500 个字"。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：去掉原因框的 maxLength → 框里是 600 个字。
+test('原因框最多 500 个字（D1 收尾 🟢4，前后端同一上限）：粘 600 个字只留 500，发出去的也是 500；后端回 REASON_TOO_LONG 显示"原因最多 500 个字"', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  let sent = -1;
+  await page.route('**/api/admin/staff/1/disable', async (r) => {
+    sent = [...(r.request().postDataJSON() as { reason: string }).reason].length;
+    await r.fulfill({ status: 400, json: { code: 'REASON_TOO_LONG', message: '原因最多 500 个字', max: 500 } });
+  });
+  await open(page, 'zh-CN', '/staff');
+  await page.getByRole('row').filter({ has: page.getByText('Staff 1', { exact: true }) }).getByRole('button', { name: /禁\s*用/ }).click();
+  const dialog = page.getByRole('dialog');
+  const box = dialog.locator('textarea');
+  await box.fill('字'.repeat(600));
+  expect([...(await box.inputValue())].length, '原因框应该只留 500 个字').toBe(500);
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: /禁\s*用/ }).click();
+  await expect(dialog.getByTestId('modal-error')).toHaveText('原因最多 500 个字');
+  expect(sent, '发给后端的原因应该是 500 个字').toBe(500);
+  await ctx.close();
+});

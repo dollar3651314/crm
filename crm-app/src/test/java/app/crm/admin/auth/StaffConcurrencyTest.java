@@ -94,10 +94,14 @@ class StaffConcurrencyTest extends AdminTestSupport {
    * 都排上队后放开闸门，返回两个结果（按 first、second 的顺序）。
    */
   List<Res> race(String gateSql, Object gateArg, Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
+    return race(gateSql, List.of(gateArg), first, second);
+  }
+
+  List<Res> race(String gateSql, List<?> gateArgs, Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
     try (Connection gate = dataSource.getConnection()) {
       gate.setAutoCommit(false);
       try (PreparedStatement ps = gate.prepareStatement(gateSql)) {
-        ps.setObject(1, gateArg);
+        for (int i = 0; i < gateArgs.size(); i++) ps.setObject(i + 1, gateArgs.get(i));
         ps.executeQuery().close();
       }
       CountDownLatch start = new CountDownLatch(1);
@@ -238,5 +242,81 @@ class StaffConcurrencyTest extends AdminTestSupport {
     assertThat(perms).isEqualTo(r.get(0).status() == 200 ? List.of("ZJ-01", "ZJ-02") : List.of("KH-01", "ZJ-01"));
     assertThat(jdbc.queryForObject("SELECT version FROM role WHERE id = ?", Integer.class, helper)).isEqualTo(v + 1);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(helper))).isEqualTo(audits + 1);
+  }
+
+  // ---------------------------------------------------------------- 全局锁顺序：在职超管集合 → 角色行（按角色号）→ 员工行（PR #12 运维安全审查 🟡2）
+
+  long newRole(Cookie by, String... perms) throws Exception {
+    return body(postJson("/api/admin/roles", OFFICE_IP, req("name", "锁序" + System.nanoTime() % 1_000_000, "dataScope", "ALL", "perms", List.of(perms)), by)
+        .andExpect(status().isOk())).get("id").asLong();
+  }
+
+  Staff staffIn(long roleId, String name) {
+    Staff s = staff("fn", name);
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", roleId, s.id());
+    return s;
+  }
+
+  long roleOf(long staffId) {
+    return jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, staffId);
+  }
+
+  int roleVersion(long roleId) {
+    return jdbc.queryForObject("SELECT version FROM role WHERE id = ?", Integer.class, roleId);
+  }
+
+  @Test
+  @DisplayName("🟡2(a) 把\"财务助理\"下的 T 改成别的角色，同时编辑\"财务助理\"的权限点：不死锁，两个都成功（以前改角色是\"员工 → 角色\"、编辑角色是\"角色 → 员工\"）")
+  void 编辑角色和改它下面员工的角色同时进行() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long r = newRole(saC, "ZJ-01");
+    long r2 = newRole(saC, "KH-01");
+    Staff t = staffIn(r, "T");
+    int v = roleVersion(r);
+    String name = jdbc.queryForObject("SELECT name FROM role WHERE id = ?", String.class, r);
+    // 闸门锁员工 T：先让"改 T 的角色"排上队，再发"编辑角色"（编辑角色要给 T 的权限版本 +1，也要等 T）
+    List<Res> res = race("SELECT id FROM staff WHERE id = ? FOR UPDATE", t.id(),
+        () -> postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", r2), saC).andReturn(),
+        () -> postJson("/api/admin/roles/" + r, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("ZJ-01", "ZJ-02"), "version", v), saC).andReturn());
+    assertThat(res).as("不死锁：两个都成功").containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    assertThat(roleOf(t.id())).isEqualTo(r2);
+    assertThat(roleVersion(r)).isEqualTo(v + 1);
+    assertThat(jdbc.queryForList("SELECT perm_code FROM role_permission WHERE role_id = ? ORDER BY perm_code", String.class, r)).containsExactly("ZJ-01", "ZJ-02");
+  }
+
+  @Test
+  @DisplayName("🟡2(b) 两个人同时互换角色（T1 从 R1 改到 R2、T2 从 R2 改到 R1）：不死锁，两个都成功")
+  void 两个人同时互换角色() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long r1 = newRole(saC, "ZJ-01");
+    long r2 = newRole(saC, "KH-01");
+    Staff t1 = staffIn(r1, "T1");
+    Staff t2 = staffIn(r2, "T2");
+    // 闸门锁两个角色：两个请求都拿到自己的员工行后卡在角色上，放开后以前是各拿一个角色再等另一个
+    List<Res> res = race("SELECT id FROM role WHERE id IN (?, ?) FOR UPDATE", List.of(r1, r2),
+        () -> postJson("/api/admin/staff/" + t1.id() + "/role", OFFICE_IP, req("roleId", r2), saC).andReturn(),
+        () -> postJson("/api/admin/staff/" + t2.id() + "/role", OFFICE_IP, req("roleId", r1), saC).andReturn());
+    assertThat(res).as("不死锁：两个都成功").containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    assertThat(roleOf(t1.id())).isEqualTo(r2);
+    assertThat(roleOf(t2.id())).isEqualTo(r1);
+  }
+
+  @Test
+  @DisplayName("🟡2 登录时锁员工只锁员工行（FOR UPDATE OF s）：编辑角色 R 的同时 R 下的员工输密码登录，不死锁，两个都成功")
+  void 编辑角色和它下面的员工登录同时进行() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long r = newRole(saC, "ZJ-01");
+    Staff t = staffIn(r, "T");
+    int v = roleVersion(r);
+    String name = jdbc.queryForObject("SELECT name FROM role WHERE id = ?", String.class, r);
+    // 闸门锁角色 R：编辑角色先排上队；登录锁 T 时以前顺带要锁 R，拿着 T 等 R，编辑拿到 R 后又要等 T
+    List<Res> res = race("SELECT id FROM role WHERE id = ? FOR UPDATE", r,
+        () -> postJson("/api/admin/roles/" + r, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("ZJ-01", "ZJ-02"), "version", v), saC).andReturn(),
+        () -> postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", t.email(), "password", PASSWORD)).andReturn());
+    assertThat(res).as("不死锁：两个都成功").containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    assertThat(roleVersion(r)).isEqualTo(v + 1);
   }
 }

@@ -109,6 +109,7 @@
     "EMAIL_EXISTS": "This email is already in use",
     "EMAIL_INVALID": "Invalid email address",
     "REASON_REQUIRED": "A reason is required",
+    "REASON_TOO_LONG": "The reason can be at most {{max}} characters",
     "CONFIRM_REQUIRED": "Please tick the confirmation box",
     "CANNOT_RESET_SELF": "You can't reset your own 2FA. Ask another super admin.",
     "SUPER_ADMIN_ONLY": "Only a super admin can do this",

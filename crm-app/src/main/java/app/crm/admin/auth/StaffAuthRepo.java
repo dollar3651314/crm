@@ -12,7 +12,7 @@ import org.springframework.stereotype.Repository;
 class StaffAuthRepo {
 
   record Staff(long id, String email, String emailLc, String name, String roleCode, String status, String passwordHash, byte[] totpSecretEnc,
-      byte[] totpPendingEnc, Long totpLastStep, LocalDateTime totpResetAt, int failedCount, LocalDateTime lockedUntil) {}
+      byte[] totpPendingEnc, Long totpLastStep, LocalDateTime totpResetAt, int failedCount, LocalDateTime lockedUntil, long roleId) {}
 
   record Session(String tokenHash, long staffId, LocalDateTime createdAt, LocalDateTime expiresAt, LocalDateTime lastActiveAt,
       LocalDateTime revokedAt) {}
@@ -22,7 +22,7 @@ class StaffAuthRepo {
   record EmailCode(long id, String codeHash, LocalDateTime expiresAt, int attempts, LocalDateTime usedAt) {}
 
   private static final String STAFF_COLS = "s.id, s.email, s.email_lc, s.name, r.code AS role_code, s.status, s.password_hash, s.totp_secret_enc,"
-      + " s.totp_pending_enc, s.totp_last_step, s.totp_reset_at, s.failed_count, s.locked_until";
+      + " s.totp_pending_enc, s.totp_last_step, s.totp_reset_at, s.failed_count, s.locked_until, s.role_id";
 
   private final JdbcTemplate jdbc;
 
@@ -36,7 +36,7 @@ class StaffAuthRepo {
     return new Staff(rs.getLong("id"), rs.getString("email"), rs.getString("email_lc"), rs.getString("name"), rs.getString("role_code"),
         rs.getString("status"), rs.getString("password_hash"), rs.getBytes("totp_secret_enc"), rs.getBytes("totp_pending_enc"),
         lastStep, rs.getObject("totp_reset_at", LocalDateTime.class), rs.getInt("failed_count"),
-        rs.getObject("locked_until", LocalDateTime.class));
+        rs.getObject("locked_until", LocalDateTime.class), rs.getLong("role_id"));
   }
 
   Staff byEmail(String emailLc) {
@@ -49,9 +49,12 @@ class StaffAuthRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
-  /** 加锁读（同一员工的登录、重置串行） */
+  /**
+   * 加锁读（同一员工的登录、重置串行）。只锁员工这一行（{@code FOR UPDATE OF s}）：以前 JOIN 角色时顺带锁了他的角色行，
+   * 变成"员工 → 角色"，和编辑角色的"角色 → 员工"反着，会死锁（PR #12 运维安全审查 🟡2）。全局锁顺序见 {@link StaffService} 的 lockTarget。
+   */
   Staff byIdForUpdate(long id) {
-    List<Staff> l = jdbc.query("SELECT " + STAFF_COLS + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ? FOR UPDATE", StaffAuthRepo::staff, id);
+    List<Staff> l = jdbc.query("SELECT " + STAFF_COLS + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ? FOR UPDATE OF s", StaffAuthRepo::staff, id);
     return l.isEmpty() ? null : l.get(0);
   }
 
@@ -153,9 +156,10 @@ class StaffAuthRepo {
     jdbc.update("UPDATE staff_email_code SET used_at = ? WHERE id = ?", now, id);
   }
 
-  /** 员工所在角色的权限点（超管不靠这里，按全部算） */
+  /** 员工所在角色的权限点（超管不靠这里，按全部算）。角色停用了就一个都没有（PR #12 运维安全审查 🟢2：恢复也会拦，这里是第二道） */
   List<String> permsOf(long staffId) {
-    return jdbc.queryForList("SELECT rp.perm_code FROM role_permission rp JOIN staff s ON s.role_id = rp.role_id WHERE s.id = ?", String.class, staffId);
+    return jdbc.queryForList("SELECT rp.perm_code FROM role_permission rp JOIN staff s ON s.role_id = rp.role_id JOIN role r ON r.id = s.role_id"
+        + " WHERE s.id = ? AND r.status = 'ACTIVE'", String.class, staffId);
   }
 
   record IpRow(long id, String cidr) {}
@@ -241,8 +245,8 @@ class StaffAuthRepo {
 
   /** 除了 keepId 以外，"已邀请、还没激活"的超管（返回员工号，并锁住这些行） */
   List<Long> otherInvitedSuperAdmins(long keepId) {
-    return jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'INVITED' AND s.id <> ? ORDER BY s.id FOR UPDATE",
-        Long.class, keepId);
+    return jdbc.queryForList("SELECT s.id FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') AND s.status = 'INVITED' AND s.id <> ?"
+        + " ORDER BY s.id FOR UPDATE OF s", Long.class, keepId);
   }
 
   /** 已邀请的员工作废：改成"邀请已作废"（VOIDED，不算已禁用：不能再激活、不能重发邀请、不能恢复；Amos 12-10 按默认） */
@@ -296,10 +300,11 @@ class StaffAuthRepo {
     return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'ACTIVE'", id) == 1;
   }
 
-  /** 锁住全部在职超管（禁用、改角色时判"最后一个超管"，两个超管同时互相禁用时串行），返回员工号 */
+  /** 锁住全部在职超管（禁用、改角色时判"最后一个超管"，两个超管同时互相禁用时串行），返回员工号。只锁员工行（OF s），角色行按全局顺序另锁 */
   List<Long> lockActiveSuperAdmins() {
-    return jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE' ORDER BY s.id FOR UPDATE",
-        Long.class);
+    // 从"超管"角色的 role_id 索引进去，只锁超管这几行（JOIN 写法会让优化器扫整张员工表、把扫过的员工行全锁上）
+    return jdbc.queryForList("SELECT s.id FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') AND s.status = 'ACTIVE'"
+        + " ORDER BY s.id FOR UPDATE OF s", Long.class);
   }
 
   /** 改员工的角色：权限版本 +1（"权限已变更"提示，技术方案 8.2） */
@@ -315,10 +320,14 @@ class StaffAuthRepo {
   /**
    * 会话记的权限版本和员工当前的不一样 → 同步过来并返回 true（这一次请求带"权限已变更"，下一次就不带了，只提示一次；技术方案 8.2）。
    * 条件更新：同一个会话并发的两个请求只有一个拿到 true。
+   * 先用不加锁的读拿员工的权限版本，再只更新会话这一行：原来的 UPDATE … JOIN staff 会先锁会话行、再给员工行加共享锁，
+   * 和禁用 / 改角色"先锁员工、再作废他的会话"顺序相反，会死锁（D1 收尾，锁顺序：员工行 → 会话行）。
    */
   boolean takePermChanged(String sessionHash) {
-    return jdbc.update("UPDATE admin_session a JOIN staff s ON s.id = a.staff_id SET a.perm_version = s.perm_version"
-        + " WHERE a.token_hash = ? AND a.perm_version <> s.perm_version", sessionHash) == 1;
+    List<Integer> v = jdbc.queryForList("SELECT s.perm_version FROM admin_session a JOIN staff s ON s.id = a.staff_id WHERE a.token_hash = ?",
+        Integer.class, sessionHash);
+    return !v.isEmpty() && jdbc.update("UPDATE admin_session SET perm_version = ? WHERE token_hash = ? AND perm_version <> ?",
+        v.get(0), sessionHash, v.get(0)) == 1;
   }
 
   /** "邀请已作废"是谁、什么时候、因为什么作废的（审计里那一条；首位超管激活时自动作废） */
@@ -352,7 +361,7 @@ class StaffAuthRepo {
 
   /** 加锁读角色（停用、改权限点、给员工分这个角色时串行：停用时不会有人正好被分到它） */
   RoleFull roleForUpdate(long id) {
-    List<RoleFull> l = jdbc.query(ROLE_FULL + " WHERE r.id = ? FOR UPDATE", StaffAuthRepo::roleFull, id);
+    List<RoleFull> l = jdbc.query(ROLE_FULL + " WHERE r.id = ? FOR UPDATE OF r", StaffAuthRepo::roleFull, id);
     return l.isEmpty() ? null : l.get(0);
   }
 

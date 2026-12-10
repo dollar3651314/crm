@@ -111,7 +111,7 @@ public class RoleService {
   }
 
   private static void requireReason(String reason, boolean confirmed) {
-    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "原因必填");
+    Reasons.check(reason, "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
   }
 

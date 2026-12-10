@@ -54,7 +54,7 @@ public class Reset2faService {
     if (target != null && "sa".equals(target.roleCode()) && !ctx.superAdmin()) {
       throw new BizException(403, "SUPER_ADMIN_ONLY", "对方是超管，只有超管能重置这位员工的 2FA");
     }
-    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "原因必填");
+    Reasons.check(reason, "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
     doReset(staffId, Actor.staff(ctx.staffId(), ctx.name()), reason.strip(), ctx.ip(), Map.of(), ctx.name());
   }
@@ -63,7 +63,7 @@ public class Reset2faService {
   @Transactional
   public long byServerCommand(String staffRef, String operator, String reason, Map<String, String> identity) {
     if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
-    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "--reason 必填");
+    Reasons.check(reason, "--reason 必填");
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
         : repo.byEmail(staffRef == null ? "" : staffRef.strip().toLowerCase(Locale.ROOT));
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");

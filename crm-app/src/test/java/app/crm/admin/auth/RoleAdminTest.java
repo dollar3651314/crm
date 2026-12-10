@@ -415,4 +415,83 @@ class RoleAdminTest extends AdminTestSupport {
     clock.advance(Duration.ofSeconds(30));
     getAs("/api/admin/me", OFFICE_IP, login(f9, OFFICE_IP)).andExpect(status().isOk());
   }
+
+  @Test
+  @DisplayName("PR #12 运维安全审查 🟢2：禁用 X → 停用 X 的角色 → 恢复 X 被拒（400 ROLE_INVALID），X 还是已禁用、没有会话、角色和权限版本没变、不记审计；角色重新启用后能恢复")
+  void 恢复时角色已停用() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long helper = createRole(saC, uniq("临时角色"), "ALL", "ZJ-01");
+    Staff x = invite(saC, "X", helper);
+    postJson("/api/admin/staff/" + x.id() + "/disable", OFFICE_IP, req("reason", "暂停"), saC).andExpect(status().isOk());
+    postJson("/api/admin/roles/" + helper + "/disable", OFFICE_IP, req("version", version(helper)), saC).andExpect(status().isOk());
+    long audits = audits();
+    int pv = permVersion(x.id());
+    postJson("/api/admin/staff/" + x.id() + "/restore", OFFICE_IP, req("reason", "回来了"), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("ROLE_INVALID"));
+    assertThat(stOf(x.id())).isEqualTo("DISABLED");
+    assertThat(liveSessions(x.id())).isZero();
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, x.id())).isEqualTo(helper);
+    assertThat(permVersion(x.id())).isEqualTo(pv);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // X 还是登录不了
+    postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", x.email(), "password", PASSWORD)).andExpect(status().isForbidden());
+    assertThat(liveSessions(x.id())).isZero();
+    // 角色重新启用后能恢复
+    postJson("/api/admin/roles/" + helper + "/enable", OFFICE_IP, req("version", version(helper)), saC).andExpect(status().isOk());
+    postJson("/api/admin/staff/" + x.id() + "/restore", OFFICE_IP, req("reason", "回来了"), saC).andExpect(status().isOk());
+    assertThat(stOf(x.id())).isEqualTo("ACTIVE");
+  }
+
+  @Test
+  @DisplayName("PR #12 运维安全审查 🟢2 第二道：在职员工的角色是停用的（库里直接改出来的），他一个权限点都没有，调要 XT-01 的接口被拒")
+  void 角色停用时没有权限点() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long hr = createRole(saC, uniq("人事"), "ALL", "XT-01", "KH-01");
+    Staff h1 = staff("op", "H1");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", hr, h1.id());
+    Cookie hC = login(h1, OFFICE_IP);
+    getAs("/api/admin/me", OFFICE_IP, hC).andExpect(jsonPath("$.perms.length()").value(2));
+    jdbc.update("UPDATE role SET status = 'DISABLED' WHERE id = ?", hr);
+    getAs("/api/admin/me", OFFICE_IP, hC).andExpect(status().isOk()).andExpect(jsonPath("$.perms.length()").value(0));
+    getAs("/api/admin/staff", OFFICE_IP, hC).andExpect(status().isForbidden());
+    jdbc.update("UPDATE role SET status = 'ACTIVE' WHERE id = ?", hr);
+    getAs("/api/admin/staff", OFFICE_IP, hC).andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("PR #12 运维安全审查 🟢4：原因最多 500 个字（和审计表 reason 列、前端输入框同一上限，C108）：501 个字 400 REASON_TOO_LONG、什么都没改；正好 500 个字（含表情这类两个 UTF-16 单元的字）可以")
+  void 原因长度上限() throws Exception {
+    assertThat(jdbc.queryForObject("SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'audit_log'"
+        + " AND COLUMN_NAME = 'reason'", Long.class)).as("审计表 reason 列和 Reasons.MAX 一样").isEqualTo((long) Reasons.MAX);
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    Staff f9 = staff("fn", "F9");
+    long helper = createRole(saC, uniq("长原因"), "ALL", "ZJ-01");
+    String tooLong = "字".repeat(Reasons.MAX + 1);
+    long audits = audits();
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    int v = version(helper);
+    postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("reason", tooLong), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG")).andExpect(jsonPath("$.max").value(500));
+    postJson("/api/admin/staff", OFFICE_IP, req("email", "long" + System.nanoTime() + "@example.test", "name", "L", "roleId", helper, "reason", tooLong), saC)
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    postJson("/api/admin/roles/" + helper + "/disable", OFFICE_IP, req("version", v, "reason", tooLong), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, req("reason", tooLong), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    // 副作用：F9 还在职、2FA 没重置，没多出员工，角色没停用，审计条数没变
+    assertThat(stOf(f9.id())).isEqualTo("ACTIVE");
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(jdbc.queryForObject("SELECT status FROM role WHERE id = ?", String.class, helper)).isEqualTo("ACTIVE");
+    assertThat(version(helper)).isEqualTo(v);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // 正好 500 个字可以（前后空白不算；表情在 Java 里占两个单元，按字算是 1 个）
+    String max = "  " + "😀".repeat(10) + "字".repeat(Reasons.MAX - 10) + "  ";
+    postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("reason", max), saC).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE action = '禁用' AND object_id = ? ORDER BY id DESC LIMIT 1", String.class,
+        String.valueOf(f9.id()))).isEqualTo(max.strip());
+  }
 }

@@ -109,6 +109,7 @@
     "EMAIL_EXISTS": "邮箱已存在",
     "EMAIL_INVALID": "邮箱格式不对",
     "REASON_REQUIRED": "原因必填",
+    "REASON_TOO_LONG": "原因最多 {{max}} 个字",
     "CONFIRM_REQUIRED": "请先勾选二次确认",
     "CANNOT_RESET_SELF": "不能重置自己的 2FA，请找另一位超管",
     "SUPER_ADMIN_ONLY": "只有超管能做这件事（对方是超管或要给超管角色）",

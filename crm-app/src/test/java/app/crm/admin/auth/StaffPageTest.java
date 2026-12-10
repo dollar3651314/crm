@@ -94,8 +94,10 @@ class StaffPageTest extends AdminTestSupport {
     getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canReset2fa").value(true));
     getAs("/api/admin/me", OFFICE_IP, hC).andExpect(jsonPath("$.perms.length()").value(1)).andExpect(jsonPath("$.perms[0]").value("XT-01"));
     getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, hC).andExpect(status().isOk()).andExpect(jsonPath("$.canReset2fa").value(false));
+    long resets = count("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'");
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), hC).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'")).as("被拒不记重置审计").isEqualTo(resets);
     var a = jdbc.queryForMap("SELECT action, extra_json FROM audit_log WHERE actor_id = ? AND object_id = ?", h1.id(), String.valueOf(f9.id()));
     assertThat(a.get("action")).isEqualTo("越权访问");
     assertThat(String.valueOf(a.get("extra_json"))).contains("XT-09").contains("POST /api/admin/staff/{id}/reset-2fa");
