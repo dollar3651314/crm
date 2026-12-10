@@ -4,6 +4,7 @@ import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Sp
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
+import { useNarrow } from '../hooks';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -37,8 +38,10 @@ const STATUS_COLOR: Record<string, string> = { INVITED: 'gold', ACTIVE: 'green',
 /** 2FA 一栏：已重置待绑 / 重置已过期 / 已绑 / 没绑（列表和详情共用） */
 function TwoFa({ r }: { r: StaffRow }) {
   const { t } = useTranslation();
-  if (r.resetPending) return <Tag color="orange">{t('staff.resetPending')}</Tag>;
-  if (r.resetExpired) return <Tag color="red">{t('staff.resetExpired')}</Tag>;
+  // 标签可换行（手机 390 宽时"2FA 已重置·待重新绑定"不把角色一栏挤出去，PR #10 产品复审 🟢1）
+  if (r.resetPending) return <Tag color="orange" className="tag-wrap">{t('staff.resetPending')}</Tag>;
+  // 过期了：标签里写明要再重置一次（PR #10 产品复审 🟢5）
+  if (r.resetExpired) return <Tag color="red" className="tag-wrap">{t('staff.resetExpired')}</Tag>;
   return <>{r.has2fa ? t('staff.bound') : t('staff.unbound')}</>;
 }
 
@@ -168,6 +171,7 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
 export function StaffListPage() {
   const { t } = useTranslation();
   const me = useMe();
+  const narrow = useNarrow();
   const navigate = useNavigate();
   const [rows, setRows] = useState<StaffRow[] | null>(null);
   const [error, setError] = useState('');
@@ -190,12 +194,15 @@ export function StaffListPage() {
         </Button>
       </div>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
+      {/* 手机宽度：紧凑行距、不按内容撑宽（不横滑），单元格里的长文字换行，四列都在屏幕内（PR #11 产品复审 🟡1，390 宽 e2e 量实际排版） */}
       <Table<StaffRow>
         rowKey="id"
+        className="staff-table"
+        size={narrow ? 'small' : undefined}
         loading={rows === null && !error}
         dataSource={rows ?? []}
         pagination={false}
-        scroll={{ x: 'max-content' }}
+        scroll={narrow ? undefined : { x: 'max-content' }}
         columns={[
           // 手机上先看到 姓名、状态、2FA、角色；邮箱和最近登录只在平板以上显示（产品审查 🟢）
           { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },

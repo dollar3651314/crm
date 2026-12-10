@@ -104,5 +104,21 @@ public class InviteService {
     }
     audit.write(new Entry(Actor.staff(s.id(), s.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(s.id()), "接受邀请", Map.of("status", "INVITED"),
         Map.of("status", "ACTIVE", "2fa", Audit.CHANGED), null, ip, null, false));
+    // 首位超管激活了（激活后在职超管只有这一个）：crm admin-init 换邮箱重跑留下的其余"已邀请"超管行一并作废，
+    // 免得以后有人对它"重发邀请"又多出一个超管（PR #11 运维安全复审 🟢3）。已有在职超管时正常邀请的超管不受影响。
+    // 注意：这里认"首位"只靠"激活后在职超管数 == 1"，不看是不是 bootstrap 建的。所以所有超管都被停用后，
+    // 再正常邀请的超管激活时也会走这段、作废其余"已邀请"超管——基本只在 bootstrap 场景出现，可以接受（PR #11 测试复审 🟢4）
+    // 并发：activeSuperAdmins() 是不加锁的 COUNT。两个"已邀请"超管几乎同时激活时，可能都数到 2、都不清理（两人都留在职），
+    // 或互相等对方的行锁、一边死锁回滚后重试；不会多停掉在职的人（disableInvited 只改 INVITED 行）。admin-init 同一时刻只有一条有效链接，
+    // 所以 bootstrap 场景碰不到，可以接受（PR #11 运维安全终审 🟢4）
+    if ("sa".equals(s.roleCode()) && repo.activeSuperAdmins() == 1) {
+      for (long other : repo.otherInvitedSuperAdmins(s.id())) {
+        repo.revokeInvites(other, now);
+        if (repo.disableInvited(other)) {
+          audit.write(new Entry(Actor.staff(s.id(), s.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(other), "首位超管·作废其余邀请",
+              Map.of("status", "INVITED"), Map.of("status", "DISABLED", "activatedBy", s.id()), null, ip, null, true));
+        }
+      }
+    }
   }
 }

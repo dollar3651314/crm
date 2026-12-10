@@ -27,10 +27,12 @@ chmod -R a+rX "$dir"
 docker run -d --name "$name" --network "$net" -e CRM_DOMAIN="$domain" \
   -v "$dir/tls:/etc/nginx/crm-tls:ro" -v "$dir/certbot:/var/www/certbot:ro" \
   -p "127.0.0.1:$http_port:80" -p "127.0.0.1:$https_port:443" "$image" >/dev/null
+up=0
 for _ in $(seq 1 30); do
-  docker exec "$name" sh -c 'test -s /var/run/nginx.pid' 2>/dev/null && break
+  if docker exec "$name" sh -c 'test -s /var/run/nginx.pid' 2>/dev/null; then up=1; break; fi
   sleep 1
 done
+[ "$up" = 1 ] || fail "web 容器 30 秒内没起来（没有 /var/run/nginx.pid）"
 docker exec "$name" nginx -t -q || fail "nginx -t 不通过"
 echo "✓ ① nginx -t 通过"
 
@@ -54,7 +56,15 @@ body=$("${c[@]}" -H "Host: $domain" "http://127.0.0.1:$http_port/.well-known/acm
 [ "$body" = acme-ok ] || fail "证书验证路径没回文件：$body"
 echo "✓ ④ 80 上的证书验证路径直接回文件"
 
-if "${c[@]}" -k -o /dev/null "https://127.0.0.1:$https_port/" 2>/dev/null; then fail "用 IP 握手没被拒"; fi
-if "${c[@]}" -k -o /dev/null --resolve "other.example:$https_port:127.0.0.1" "https://other.example:$https_port/" 2>/dev/null; then fail "用别的域名（SNI）握手没被拒"; fi
+# 只认"握手被 Nginx 拒了"：curl 退出码 35（SSL 握手失败）或报 TLS alert；连不上（7）、超时（28）等别的失败不算通过（PR #10 测试复审 🟡4）
+rejected() {
+  local what=$1 rc=0 err
+  shift
+  err=$("${c[@]}" -k -o /dev/null "$@" 2>&1) || rc=$?
+  [ "$rc" != 0 ] || fail "$what 握手没被拒"
+  if [ "$rc" != 35 ] && ! grep -qi 'alert' <<<"$err"; then fail "$what 失败了，但不是握手被拒（curl 退出码 $rc：$err）"; fi
+}
+rejected "用 IP" "https://127.0.0.1:$https_port/"
+rejected "用别的域名（SNI）" --resolve "other.example:$https_port:127.0.0.1" "https://other.example:$https_port/"
 echo "✓ ⑤ 用 IP、别的域名握手都被拒"
 echo "web 的 HTTPS 配置核对通过（$image）"

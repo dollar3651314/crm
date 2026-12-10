@@ -1,7 +1,13 @@
 // 项目地图"环境"一节里给 Amos 粘贴的整段（首次部署 + 域名和 HTTPS）的机器检查（PR #10 运维安全审查 🟡③、C158）：
 //   ① 整段里写的三个部署文件校验值 = 仓库里 deploy/ 对应文件的 SHA-256（改了部署文件不更新项目地图就红）；
 //   ② 整段能被 bash 解析（bash -n）；
-//   ③ 每一步（"# ①"…"# ⑨"开头的注释）都写明副作用：要么"只读"，要么"改了什么"并给出"撤销"。
+//   ③ 每一步（"# ①"…"# ⑨"开头的注释）都写明副作用：要么"只读"，要么"改了什么"并给出"撤销"；
+//   ④ 会在终端打印一次性凭据的那一节（整段里的一步，或 Amos 步骤里的一条）必须有"遮住"或"打码"的提醒（PR #10 运维安全复审 🟡N1；
+//      底线 1"截图前提醒打码"已写进做法还是漏了，按 C165 ③ 改成机器检查）；
+//   ⑤ 步骤号从 ① 起连续、不缺不重，"# ①"…"# ⑳"只许出现在行首（上一步末尾少了换行会把下一步的说明粘成命令参数，PR #11 运维安全复审 🟡A）；
+//   ⑥ 让 Amos 停 crm 的地方（项目地图这一节、deploy/crm 的输出）必须同时 disable --now crm-deploy.timer、stop crm-deploy.service，
+//      不然一分钟内被 crm update 拉起来（同上 🟡B），或正在跑的那次 crm update 跑完再拉起来（运维安全终审 🟡C）。
+//   ⑦ 第 ① 步查 AAAA：没有记录算没有，别的报错只提醒不停下、提醒要打出来（运维安全终审 🟡D）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -15,7 +21,62 @@ const map = readFileSync(join(root, '项目地图.md'), 'utf8');
 const start = map.indexOf('### 首次部署到测试服');
 assert.ok(start >= 0, '项目地图里没有"首次部署到测试服"一节');
 const section = map.slice(start, map.indexOf('\n## ', start));
-const fence = section.match(/```bash\nsudo bash -euo pipefail <<'EOF'\n([\s\S]*?)\nEOF\n```/);
+const FENCE = /```bash\nsudo bash -euo pipefail <<'EOF'\n([\s\S]*?)\nEOF\n```/;
+const fence = section.match(FENCE);
+
+// 会打印一次性凭据（超管邀请链接等）的命令或说法；以后再有打印凭据的命令加在这里
+const PRINTS_CREDENTIAL = [/\badmin-init\b/, /打印的(邀请)?链接/, /邀请链接/];
+const MASK = /遮住|打码/;
+
+/** 把"首次部署"一节切成"节"：整段里的每一步（# ①… 到下一步之前，注释和命令都算），和 Amos 步骤里的每一条（"  N. "开头到下一条之前） */
+export function chunks(sectionMd) {
+  const out = [];
+  const f = sectionMd.match(FENCE);
+  if (f) {
+    let cur = null;
+    for (const l of f[1].split('\n')) {
+      if (/^# [①-⑳]/.test(l)) { if (cur) out.push(cur); cur = l; } else if (cur !== null) cur += '\n' + l;
+    }
+    if (cur) out.push(cur);
+  }
+  const outside = f ? sectionMd.replace(f[0], '') : sectionMd;
+  let item = null;
+  for (const l of outside.split('\n')) {
+    if (/^ {2}\d+\. /.test(l)) { if (item) out.push(item); item = l; } else if (/^- /.test(l) || /^#/.test(l)) { if (item) out.push(item); item = null; } else if (item !== null) item += '\n' + l;
+  }
+  if (item) out.push(item);
+  return out;
+}
+
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+/** 整段里步骤号的问题：不是从 ① 起连续、有重复，或者步骤号没在行首（粘在上一行末尾） */
+export function stepNumberProblems(block) {
+  const out = [];
+  const nums = [];
+  block.split('\n').forEach((l, i) => {
+    const head = l.match(/^# ([①-⑳])/);
+    if (head) nums.push(head[1]);
+    const rest = head ? l.slice(3) : l;
+    if (/# [①-⑳]/.test(rest)) out.push(`第 ${i + 1} 行中间出现步骤号（上一步少了换行？）：${l.slice(0, 60)}`);
+  });
+  const want = [...CIRCLED].slice(0, nums.length);
+  if (nums.join('') !== want.join('')) out.push(`步骤号应从 ① 起连续不缺不重：现在是 ${nums.join('')}`);
+  return out;
+}
+
+/** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停用 crm-deploy.timer（要 disable --now：只 stop 的话服务器重启后定时器又起来，PR #11 产品复审 🟢3）
+ *  再停正在跑的 crm-deploy.service（oneshot 的 crm update 跑完会再 up -d，PR #11 运维安全终审 🟡C） */
+export function stopWithoutTimer(text) {
+  return text
+    .split('\n')
+    .filter((l) => /docker compose -p crm stop\b/.test(l) && !/systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && /.test(l))
+    .map((l) => l.trim().slice(0, 80));
+}
+
+/** 打印凭据却没写"遮住 / 打码"的节 */
+export function maskProblems(sectionMd) {
+  return chunks(sectionMd).filter((c) => PRINTS_CREDENTIAL.some((r) => r.test(c)) && !MASK.test(c)).map((c) => c.slice(0, 60));
+}
 
 test('项目地图里的整段：找得到', () => {
   assert.ok(fence, '"首次部署到测试服"一节里没有 sudo bash -euo pipefail <<\'EOF\' … EOF 的整段');
@@ -51,4 +112,112 @@ test('每一步都写明副作用：只读，或"改了什么"加"撤销"', () =
     const readOnly = /只读/.test(s) && !/改了什么/.test(s);
     assert.ok(readOnly || (/改了什么/.test(s) && /撤销/.test(s)), `这一步没写清副作用（要么写"只读"，要么写"改了什么"和"撤销"）：${s.slice(0, 60)}`);
   }
+});
+
+test('打印一次性凭据的每一节都提醒"遮住 / 打码"', () => {
+  const all = chunks(section);
+  assert.ok(all.some((c) => /admin-init/.test(c) && /^# ⑨/.test(c)), '整段第 ⑨ 步没切出来');
+  assert.ok(all.some((c) => /^ {2}\d+\. 浏览器打开上一步打印的链接/.test(c)), 'Amos 打开邀请链接那一条没切出来');
+  assert.deepEqual(maskProblems(section), []);
+});
+
+test('反例：打印凭据的节没写"遮住 / 打码"会报出来，写了的、不打印凭据的不报', () => {
+  const md = [
+    '### 首次部署到测试服',
+    '- 前提：说明',
+    '  1. 打开 Cloudflare 加记录。',
+    '  2. 粘贴：',
+    '```bash',
+    "sudo bash -euo pipefail <<'EOF'",
+    '# ① 只读',
+    'echo ok',
+    '# ② 建超管。改了什么：库里一行。撤销：无',
+    '/opt/crm/crm admin-init --email "$AE" --confirm',
+    '# ③ 再建一次。改了什么：库里一行。撤销：无。截图先遮住整条链接',
+    '/opt/crm/crm admin-init --email "$AE" --confirm',
+    'EOF',
+    '```',
+    '  3. 浏览器打开上一步打印的链接：设密码。',
+    '  4. 浏览器打开上一步打印的链接：设密码。截图前打码。',
+    '- 以后：说明',
+  ].join('\n');
+  const p = maskProblems(md);
+  assert.equal(p.length, 2, JSON.stringify(p));
+  assert.ok(p[0].startsWith('# ② 建超管'));
+  assert.ok(p[1].startsWith('  3. 浏览器打开'));
+});
+
+test('整段的步骤号从 ① 起连续、只在行首', () => {
+  assert.deepEqual(stepNumberProblems(fence[1]), []);
+  assert.ok(fence[1].split('\n').filter((l) => /^# [①-⑳]/.test(l)).length >= 9);
+});
+
+test('反例：步骤号粘在上一行末尾、跳号、重复都会报出来', () => {
+  const glued = ['# ① 只读', 'echo a', '# ② 只读', 'echo "✓ 好了"# ③ 核对。只读', 'curl x'].join('\n');
+  const p = stepNumberProblems(glued);
+  assert.ok(p.some((x) => x.includes('第 4 行中间出现步骤号')), JSON.stringify(p));
+  assert.ok(stepNumberProblems(['# ① 只读', 'echo "✓"# ② 核对。只读', '# ③ 只读'].join('\n')).some((x) => x.includes('①③')), '粘掉的 ② 不算一步，后面就跳号');
+  assert.ok(stepNumberProblems(['# ① 只读', '# ③ 只读'].join('\n')).some((x) => x.includes('①③')));
+  assert.ok(stepNumberProblems(['# ① 只读', '# ② 只读', '# ② 只读'].join('\n')).some((x) => x.includes('①②②')));
+  assert.deepEqual(stepNumberProblems(['# ① 只读', '#    说明里提到第 ② 步不算', '# ② 只读'].join('\n')), []);
+});
+
+test('让 Amos 停 crm 的地方都先停 crm-deploy.timer（项目地图这一节、deploy/crm 的输出）', () => {
+  assert.deepEqual(stopWithoutTimer(section), []);
+  assert.deepEqual(stopWithoutTimer(readFileSync(join(root, 'deploy', 'crm'), 'utf8')), []);
+  assert.ok(section.match(/systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
+});
+
+test('反例：只写 docker compose stop、没停定时器、定时器只 stop、没停正在跑的 crm-deploy.service 的都会报出来；down（拆掉整套的撤销说明）不在此列', () => {
+  const md = [
+    '  4. 出事了马上 `cd /opt/crm && sudo docker compose -p crm stop crm-app web` 再找研发。',
+    '  5. 出事了 `sudo systemctl disable --now crm-deploy.timer && sudo systemctl stop crm-deploy.service && cd /opt/crm && sudo docker compose -p crm stop crm-app web`。',
+    '  6. 出事了 `sudo systemctl stop crm-deploy.timer && sudo systemctl stop crm-deploy.service && cd /opt/crm && sudo docker compose -p crm stop crm-app web`（只 stop 定时器，重启后又起来）。',
+    '  7. 出事了 `sudo systemctl disable --now crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`（没停正在跑的那次 crm update）。',
+    '#    撤销：cd /opt/crm && docker compose -p crm down（加 -v 连数据库一起删）',
+  ].join('\n');
+  const p = stopWithoutTimer(md);
+  assert.equal(p.length, 3, JSON.stringify(p));
+  assert.ok(p[0].startsWith('4. 出事了'));
+  assert.ok(p[1].startsWith('6. 出事了'));
+  assert.ok(p[2].startsWith('7. 出事了'));
+});
+
+// 第 ① 步的 AAAA 检查（PR #11 运维安全终审 🟡D）：把整段里那段 python 原样取出来，换掉 getaddrinfo 跑各种情况
+const AAAA = fence[1].match(/^v6=\$\(python3 -c '([\s\S]*?)' "\$D"(.*)$/m);
+function aaaa(mode) {
+  const harness = [
+    'import os, socket, sys',
+    'mode = sys.argv[1]',
+    'def fake(host, port, family=0, *a, **k):',
+    '    if mode == "has": return [(socket.AF_INET6, 1, 6, "", ("2606:4700::1", 0, 0, 0)), (socket.AF_INET6, 1, 6, "", ("::ffff:1.2.3.4", 0, 0, 0))]',
+    '    if mode == "none": return []',
+    '    code = {"nodata": getattr(socket, "EAI_NODATA", -5), "noname": socket.EAI_NONAME, "again": socket.EAI_AGAIN, "fail": socket.EAI_FAIL}[mode]',
+    '    raise socket.gaierror(code, "fake " + mode)',
+    'socket.getaddrinfo = fake',
+    'sys.argv = ["-c", "crm.example.test"]',
+    'exec(compile(os.environ["PROG"], "aaaa", "exec"))',
+  ].join('\n');
+  return spawnSync('python3', ['-c', harness, mode], { encoding: 'utf8', env: { ...process.env, PROG: AAAA[1] } });
+}
+
+test('第 ① 步查 AAAA：没有记录（EAI_NODATA / EAI_NONAME）算没有、不提醒；别的报错打 ⚠ 提醒但不停下；查到就列出来', () => {
+  assert.ok(AAAA, '整段里找不到 v6=$(python3 -c ...) 那一行');
+  assert.doesNotMatch(AAAA[2], /2>\s*\/dev\/null/, '提醒走 stderr，不能被吞掉');
+  for (const m of ['nodata', 'noname', 'none']) {
+    const r = aaaa(m);
+    assert.equal(r.status, 0, m + r.stderr);
+    assert.equal(r.stdout.trim(), '', m);
+    assert.equal(r.stderr, '', m);
+  }
+  for (const m of ['again', 'fail']) {
+    const r = aaaa(m);
+    assert.equal(r.status, 0, m + r.stderr);
+    assert.equal(r.stdout.trim(), '', m);
+    assert.match(r.stderr, /⚠ AAAA 没查成（.*fake .*），请到 Cloudflare 人工确认没有 AAAA/, m);
+  }
+  const has = aaaa('has');
+  assert.equal(has.status, 0, has.stderr);
+  assert.deepEqual(has.stdout.trim().split('\n'), ['2606:4700::1', '::ffff:1.2.3.4'], '::ffff: 那行由后面的 grep 去掉');
+  assert.match(fence[1], /if grep -q ':' <<< "\$v6"; then echo "✗ \$D 有 AAAA 记录/);
 });

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Badge, Button, Tag } from 'antd';
 import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { adminName } from '../config/names';
+import { useNarrow } from '../hooks';
 import { MENU_ITEMS, visibleMenu } from '../config/menu';
 import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
@@ -11,21 +12,6 @@ import { Prefs } from './Prefs';
 import { api } from '../api';
 import { useMe } from '../auth/me';
 
-const NARROW = '(max-width: 860px)';
-
-/** 手机宽度（≤ 860px，和 shell.css 的断点一致）：语言、主题挪进侧栏底部，顶栏留给页名（PR #6 产品复审：390 宽时页名被挤没） */
-function useNarrow() {
-  const query = () => globalThis.matchMedia?.(NARROW).matches ?? false;
-  const [narrow, setNarrow] = useState(query);
-  useEffect(() => {
-    const mq = globalThis.matchMedia?.(NARROW);
-    if (!mq) return;
-    const on = () => setNarrow(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-  return narrow;
-}
 
 /**
  * 后台外壳（照 Trading web/admin 的 AppLayout 结构，外观照原型 v6）：左侧深色菜单（分组、当前页高亮、角标），

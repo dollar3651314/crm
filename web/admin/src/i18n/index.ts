@@ -5,6 +5,7 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import zhCN from './zh-CN.json';
 import en from './en.json';
+import { adminName } from '../config/names';
 
 export type Lang = 'zh-CN' | 'en';
 const LANG_KEY = 'crm-admin-lang';
@@ -26,6 +27,13 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   returnNull: false,
 });
+
+// 浏览器标签页标题跟着语言走（PR #10 产品复审 🟢2）：index.html 里写死的是中文名，切到英文（或上次选的是英文）时改成英文名
+function syncTitle(lang: string): void {
+  if (typeof document !== 'undefined') document.title = adminName(lang);
+}
+i18n.on('languageChanged', syncTitle);
+syncTitle(i18n.language);
 
 export function setLanguage(lang: Lang): void {
   void i18n.changeLanguage(lang);

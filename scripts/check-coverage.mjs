@@ -21,6 +21,7 @@
 //      静态扫：用例文件里出现"推断实现"的命令（见 INFERRED_COMMANDS），对应的 AC 必须标 dependsOnInferred。
 //   ③ 统计分三栏：无条件（有用例、不依赖推断）/ 有条件（有用例、依赖推断）/ 没覆盖。主数字（已自动化 x / 145、AC 覆盖）只算无条件。
 //      标了 partial（只覆盖一半）的 AC 不算进前两栏，单独计"只覆盖一半"（PR #8 产品复审 🟡4）。
+//      标了 staging（测试服上还没验证的部分，写清原因）的单独列一行"staging 未验证"，不改三栏统计（本地用例照算；PR #10 测试复审 🟡1）。
 //   ④ 门禁①：delivered 里的批次，主路径和替代路径对应的 AC 都要有存在的自动化用例（有条件的也算，但单独列出来），不能标人工。
 //   ⑤ 门禁②：readyForAcceptance 必须是 delivered 的子集；这些批次每条 AC 都要有归属（自动化用例或"人工：原因"）；
 //      依赖推断的列成"Q6 之前只算有条件通过"清单；还标着 partial 的 AC 直接不通过（另一半没补不能交验收）。
@@ -351,6 +352,7 @@ export function check(table, opts = {}) {
     if (!['P0', 'P1', 'P2'].includes(a.priority) && !a.void) problems.push(`${a.id} 的优先级不对：${a.priority}`);
     if (!Array.isArray(a.tests)) problems.push(`${a.id} 的 tests 要是数组`);
     if ('partial' in a && (typeof a.partial !== 'string' || !a.partial.trim())) problems.push(`${a.id} 的 partial 要写清还差哪一半、在哪一批补`);
+    if ('staging' in a && (typeof a.staging !== 'string' || !/^未验证：\S/.test(a.staging))) problems.push(`${a.id} 的 staging 要写成"未验证：原因"`);
     a._auto = false;
     for (const t of a.tests || []) {
       if (!isTestFile(t)) {
@@ -459,6 +461,8 @@ export function check(table, opts = {}) {
   }
   const partial = live.filter((a) => a.partial);
   if (partial.length) report.push(`只覆盖了一半（有用例也不能当完成，另一半在后面的批次补）：${partial.map((a) => `${a.id}（${a.partial}）`).join('；')}`);
+  const onStaging = live.filter((a) => typeof a.staging === 'string' && a.staging);
+  if (onStaging.length) report.push(`staging 未验证（本地用例照算，测试服上还没验证的部分）：${onStaging.map((a) => `${a.id}（${a.staging.replace(/^未验证：/, '')}）`).join('；')}`);
   const inferred = live.filter((a) => a.dependsOnInferred).map((a) => a.id);
   report.push(`依赖"推断实现"的 AC（初标 ${inferred.length} 条，有用例也只算有条件）`);
   // 门禁①：主路径 + 替代路径

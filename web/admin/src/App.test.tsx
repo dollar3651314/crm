@@ -68,12 +68,16 @@ test('首页跳到首页待办；不存在的路径显示没有这个页面', as
   expect(await screen.findByText('没有这个页面')).toBeInTheDocument();
 });
 
-test('中英切换框架：切到英文后菜单和页名都换', async () => {
+test('中英切换框架：切到英文后菜单、页名和浏览器标签页标题都换（标题 PR #10 产品复审 🟢2）', async () => {
   renderAt('/staff');
   await screen.findByRole('heading', { name: '员工与角色' });
+  expect(document.title).toBe(names.admin);
   await act(() => i18n.changeLanguage('en'));
   expect(await screen.findByRole('heading', { name: 'Staff & roles' })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Approvals' })).toBeInTheDocument();
+  expect(document.title).toBe(names.adminEn);
+  await act(() => i18n.changeLanguage('zh-CN'));
+  expect(document.title).toBe(names.admin);
 });
 
 test('中英两份翻译的键一样多（漏翻会拦）', async () => {

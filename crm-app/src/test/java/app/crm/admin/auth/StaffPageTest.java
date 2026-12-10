@@ -1,9 +1,12 @@
 package app.crm.admin.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import app.crm.admin.api.AdminContext;
+import app.crm.common.error.BizException;
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
 import java.util.List;
@@ -22,6 +25,12 @@ class StaffPageTest extends AdminTestSupport {
   /** 令牌从这套上下文的 bean 里拿，不读文件（PR #10 测试审查 🟡5） */
   @Autowired
   OpsController opsController;
+
+  @Autowired
+  StaffService staffService;
+
+  @Autowired
+  StaffAuthRepo repo;
 
   /** 新建一个角色（只有给定的权限点），返回角色号 */
   long role(String name, String... perms) {
@@ -278,7 +287,7 @@ class StaffPageTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("首位超管（crm admin-init）：有在职超管就拒绝；没有时建\"已邀请\"的超管、返回链接、高危审计记服务器登录身份；同一邮箱再执行作废旧链接；激活后就是超管")
+  @DisplayName("首位超管（crm admin-init）：有在职超管就拒绝；没有时建\"已邀请\"的超管、返回链接、高危审计记服务器登录身份；同一邮箱或换邮箱再执行都作废所有没激活的超管旧链接；邮箱被占用时什么都不动；激活后就是超管，其余\"已邀请\"的超管行作废（之后正常邀请的不受影响）")
   void 首位超管() throws Exception {
     Map<String, String> id = Map.of("path", "ssh-key", "loginUser", "amos", "loginUid", "1000", "sshKeyFingerprint", "SHA256:x");
     staff("sa", "SA0");
@@ -320,11 +329,51 @@ class StaffPageTest extends AdminTestSupport {
     String t1 = link1.substring(link1.indexOf('#') + 1);
     String t2 = link2.substring(link2.indexOf('#') + 1);
     postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t1)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
-    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t2, "password", PASSWORD)));
+    // 换一个邮箱再执行：别的"已邀请、没激活"超管的旧链接也作废（链接漏了，激活前重跑一次就作废，PR #10 运维安全复审 🟡N1）
+    String other = uniqueEmail("boss-other");
+    String link3 = body(ops("/internal/ops/bootstrap-admin", Map.of("email", other, "name", "Amos2", "operator", "Amos", "identity", id)).andExpect(status().isOk()))
+        .get("link").asString();
+    String t3 = link3.substring(link3.indexOf('#') + 1);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t2)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t3)).andExpect(status().isOk());
+    assertThat(String.valueOf(jdbc.queryForObject("SELECT after_json FROM audit_log WHERE object_type = 'staff' AND action = '首位超管·新建' AND object_id = ?",
+        String.class, String.valueOf(count("SELECT id FROM staff WHERE email_lc = ?", other.toLowerCase()))))).contains("\"revokedOldLinks\": 1");
+    // 回到原来的邮箱再执行一次：t3 也作废，用新链接激活
+    String link4 = body(ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id))).get("link").asString();
+    String t4 = link4.substring(link4.indexOf('#') + 1);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t3)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t2, "password", PASSWORD)).andExpect(status().isNotFound());
+    // 邮箱已被普通员工占用：409 EMAIL_EXISTS，而且什么都没动——邀请中的超管链接 t4 照样能用，没多出邀请、员工、"首位超管"审计（PR #11 测试审查 🟡B）
+    String taken = uniqueEmail("taken");
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, created_at) VALUES (?, ?, 'T', ?, 'ACTIVE', NOW())", taken, taken.toLowerCase(), roleId("fn"));
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long inviteN2 = count("SELECT COUNT(*) FROM staff_invite");
+    long revokedN = count("SELECT COUNT(*) FROM staff_invite WHERE revoked_at IS NOT NULL");
+    long bootAudits = count("SELECT COUNT(*) FROM audit_log WHERE action = '首位超管·新建'");
+    ops("/internal/ops/bootstrap-admin", Map.of("email", taken, "name", "Amos", "operator", "Amos", "identity", id)).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("EMAIL_EXISTS"));
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t4)).andExpect(status().isOk());
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(inviteN2);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE revoked_at IS NOT NULL")).as("没有作废任何链接").isEqualTo(revokedN);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '首位超管·新建'")).isEqualTo(bootAudits);
+    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t4, "password", PASSWORD)));
     byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
-    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t2, "code", code(secret))).andExpect(status().isOk());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t4, "code", code(secret))).andExpect(status().isOk());
     clock.advance(Duration.ofSeconds(30));
-    getAs("/api/admin/me", OFFICE_IP, login(new Staff(sid, email, secret, "Amos"), OFFICE_IP)).andExpect(jsonPath("$.superAdmin").value(true));
+    Cookie amosC = login(new Staff(sid, email, secret, "Amos"), OFFICE_IP);
+    getAs("/api/admin/me", OFFICE_IP, amosC).andExpect(jsonPath("$.superAdmin").value(true));
+    // 首位超管激活后：换邮箱重跑留下的另一个"已邀请"超管行作废（已停用），记高危审计（PR #11 运维安全复审 🟢3）
+    long otherId = count("SELECT id FROM staff WHERE email_lc = ?", other.toLowerCase());
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, otherId)).isEqualTo("DISABLED");
+    var voided = jdbc.queryForMap("SELECT actor_id, high_risk FROM audit_log WHERE action = '首位超管·作废其余邀请' AND object_id = ?", String.valueOf(otherId));
+    assertThat(((Number) voided.get("actor_id")).longValue()).isEqualTo(sid);
+    assertThat(voided.get("high_risk")).isEqualTo(true);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", otherId)).isZero();
+    // 被作废的这一行从没激活过：以后"恢复"也不能把它变成在职超管（PR #11 产品复审 🟡2③）
+    assertThatThrownBy(() -> staffService.restore(saCtx(sid), otherId, "试恢复", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("NEVER_ACTIVATED"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, otherId)).isEqualTo("DISABLED");
     // 已经有在职超管了：再执行被拒，b2 没建出来、没多邀请
     String b2 = uniqueEmail("b2");
     long invites = count("SELECT COUNT(*) FROM staff_invite");
@@ -333,6 +382,105 @@ class StaffPageTest extends AdminTestSupport {
     assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", b2.toLowerCase())).isZero();
     assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(invites);
     assertThat(allMails()).noneMatch(m -> m.to().toString().toLowerCase().contains(b2.toLowerCase()));
+    // 已有在职超管时正常邀请的超管：X 激活不作废同时邀请的 Y（只有"首位超管激活"才清理）
+    String x = uniqueEmail("sa-x");
+    String y = uniqueEmail("sa-y");
+    long xId = create(amosC, x, "X", roleId("sa")).get("id").asLong();
+    long yId = create(amosC, y, "Y", roleId("sa")).get("id").asLong();
+    String tx = inviteToken(x);
+    String ty = inviteToken(y);
+    byte[] xs = Reset2faTest.base32(body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", tx, "password", PASSWORD))).get("manualKey").asString());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", tx, "code", code(xs))).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, xId)).isEqualTo("ACTIVE");
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, yId)).isEqualTo("INVITED");
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", ty)).andExpect(status().isOk());
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '首位超管·作废其余邀请' AND object_id = ?", String.valueOf(yId))).isZero();
+  }
+
+  private static AdminContext saCtx(long id) {
+    return new AdminContext(id, "SA", "sa@example.test", "sa", java.util.Set.of(), OFFICE_IP, "h", false);
+  }
+
+  @Test
+  @DisplayName("恢复（已禁用 → 在职，接口在后面的批次）：从没激活过的员工（没用掉过邀请链接）不能恢复，状态不变、不记审计；激活过再被禁用的能恢复；没禁用的回 NOT_DISABLED；生产代码里把员工改成在职的只有 activate、restore 两处（PR #11 产品复审 🟡2③）")
+  void 恢复只认激活过的() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    AdminContext ctx = saCtx(sa1.id());
+    // ① 邀请了、设了密码、没绑 2FA，然后被禁用：不能恢复
+    String e1 = uniqueEmail("never");
+    long never = create(saC, e1, "N1", roleId("fn")).get("id").asLong();
+    postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", inviteToken(e1), "password", PASSWORD)).andExpect(status().isOk());
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", never);
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'");
+    // 错误码必须是 NEVER_ACTIVATED：服务层的 everActivated 被拿掉时，会落到 SQL 那一层报 STATE_CHANGED，这里就失败
+    //（服务层和 SQL 层各有自己能抓到的断言，PR #11 测试复审 🟢3）
+    assertThatThrownBy(() -> staffService.restore(ctx, never, "回来上班", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("NEVER_ACTIVATED"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, never)).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'")).isEqualTo(audits);
+    // 绕过服务层直接调 SQL 也不行（双保险）
+    assertThat(repo.restore(never)).isFalse();
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, never)).isEqualTo("DISABLED");
+    // ② 激活过、再被禁用：能恢复，记高危审计
+    String e2 = uniqueEmail("back");
+    long back = create(saC, e2, "B1", roleId("fn")).get("id").asLong();
+    String t = inviteToken(e2);
+    byte[] secret = Reset2faTest.base32(body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t, "password", PASSWORD))).get("manualKey").asString());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t, "code", code(secret))).andExpect(status().isOk());
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", back);
+    staffService.restore(ctx, back, "回来上班", true);
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, back)).isEqualTo("ACTIVE");
+    assertThat(jdbc.queryForObject("SELECT high_risk FROM audit_log WHERE action = '恢复' AND object_id = ? ORDER BY id DESC LIMIT 1", Boolean.class,
+        String.valueOf(back))).isTrue();
+    // ③ 没禁用的不用恢复
+    assertThatThrownBy(() -> staffService.restore(ctx, back, "x", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("NOT_DISABLED"));
+    // ⑤ 原因必填、要勾二次确认：被拒时状态不变、不写审计
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", back);
+    long audits5 = count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'");
+    assertThatThrownBy(() -> staffService.restore(ctx, back, " ", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("REASON_REQUIRED"));
+    assertThatThrownBy(() -> staffService.restore(ctx, back, null, true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("REASON_REQUIRED"));
+    assertThatThrownBy(() -> staffService.restore(ctx, back, "回来上班", false)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("CONFIRM_REQUIRED"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, back)).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'")).isEqualTo(audits5);
+    // ⑥ 超管行（激活过、被禁用）只有超管能恢复：有 XT-01 的非超管被拒 403 SUPER_ADMIN_ONLY，状态不变、不写审计；超管能恢复
+    String e3 = uniqueEmail("sa-back");
+    long saBack = create(saC, e3, "SB1", roleId("sa")).get("id").asLong();
+    String t3 = inviteToken(e3);
+    // 顺带：给"已邀请"的超管重发邀请也只有超管能做（StaffService.resend 的同类判断以前没有测试，删了也不会被发现）
+    AdminContext notSaEarly = new AdminContext(back, "B1", e2, "fn", java.util.Set.of("XT-01"), OFFICE_IP, "h2", false);
+    long invitesBefore = count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ?", saBack);
+    assertThatThrownBy(() -> staffService.resend(notSaEarly, saBack, "再发一次", true)).isInstanceOfSatisfying(BizException.class,
+        e -> assertThat(e.code()).isEqualTo("SUPER_ADMIN_ONLY"));
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ?", saBack)).isEqualTo(invitesBefore);
+    assertThat(inviteToken(e3)).isEqualTo(t3);
+    byte[] secret3 = Reset2faTest.base32(body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t3, "password", PASSWORD))).get("manualKey").asString());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t3, "code", code(secret3))).andExpect(status().isOk());
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", saBack);
+    AdminContext notSa = new AdminContext(back, "B1", e2, "fn", java.util.Set.of("XT-01"), OFFICE_IP, "h2", false);
+    assertThat(notSa.superAdmin()).isFalse();
+    assertThatThrownBy(() -> staffService.restore(notSa, saBack, "回来上班", true)).isInstanceOfSatisfying(BizException.class, e -> {
+      assertThat(e.code()).isEqualTo("SUPER_ADMIN_ONLY");
+      assertThat(e.status()).isEqualTo(403);
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, saBack)).isEqualTo("DISABLED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '恢复'")).isEqualTo(audits5);
+    staffService.restore(ctx, saBack, "回来上班", true);
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, saBack)).isEqualTo("ACTIVE");
+    // ④ 以后加"恢复"接口必须走 restore：生产代码里把员工改成在职的 SQL 只有 activate、restore 两处
+    List<String> hits = new java.util.ArrayList<>();
+    try (var files = java.nio.file.Files.walk(java.nio.file.Path.of("src/main/java"))) {
+      for (var f : files.filter(x -> x.toString().endsWith(".java")).toList()) {
+        String src = java.nio.file.Files.readString(f);
+        var m = Pattern.compile("(SET|,)\\s*status\\s*=\\s*'ACTIVE'").matcher(src);
+        while (m.find()) hits.add(f.getFileName().toString());
+      }
+    }
+    assertThat(hits).containsExactly("StaffAuthRepo.java", "StaffAuthRepo.java");
   }
 
   @Test
@@ -367,11 +515,12 @@ class StaffPageTest extends AdminTestSupport {
     assertThat(a.get("actor_name")).isEqualTo("系统·定时器");
     assertThat(a.get("category")).isEqualTo("系统");
     assertThat(String.valueOf(a.get("extra_json"))).contains("abc");
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    String nightly = "SELECT COUNT(*) FROM audit_log WHERE action IN ('夜间任务链', '拒绝·服务器命令')";
+    long audits = count(nightly);
     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/nightly").header("X-Crm-Ops", "wrong")
         .contentType("application/json").content("{}")).andExpect(status().isNotFound());
-    // 令牌不对：不跑、不记审计（PR #10 测试审查 🟡2）
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // 令牌不对：不跑、不记审计（PR #10 测试审查 🟡2；按动作计数，不数整张表，C80）
+    assertThat(count(nightly)).isEqualTo(audits);
   }
 
   @Test

@@ -57,6 +57,20 @@ test('只覆盖一半的 AC（partial）单独列出来；partial 不能是空�
   assert.match(problems(t), /AC-01-01 的 partial 要写清还差哪一半/);
 });
 
+test('staging 上还没验证的 AC 单独列一行"staging 未验证"，不改三栏统计；staging 要写成"未验证：原因"（PR #10 测试复审 🟡1）', () => {
+  const t = base();
+  t.acs[0].tests = ['scripts/a.test.mjs'];
+  t.acs[0].staging = '未验证：白名单 on 时只核拒绝';
+  const { problems: p, report } = check(t, opts());
+  assert.deepEqual(p, []);
+  assert.ok(report.includes('staging 未验证（本地用例照算，测试服上还没验证的部分）：AC-01-01（白名单 on 时只核拒绝）'));
+  assert.ok(report.includes('三栏：无条件 1 / 有条件（依赖推断实现）0 / 没覆盖 2；另有只覆盖一半 0（不算进主数字）'));
+  for (const bad of ['', '已验证', '未验证：', 1]) {
+    t.acs[0].staging = bad;
+    assert.match(problems(t), /AC-01-01 的 staging 要写成"未验证：原因"/, String(bad));
+  }
+});
+
 test('partial 的 AC 不算进主数字；要交验收（门禁②）时还标着 partial 就不通过（PR #8 产品复审 🟡4）', () => {
   const t = base();
   t.acs[0].tests = ['scripts/a.test.mjs'];
