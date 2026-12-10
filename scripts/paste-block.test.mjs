@@ -5,7 +5,9 @@
 //   ④ 会在终端打印一次性凭据的那一节（整段里的一步，或 Amos 步骤里的一条）必须有"遮住"或"打码"的提醒（PR #10 运维安全复审 🟡N1；
 //      底线 1"截图前提醒打码"已写进做法还是漏了，按 C165 ③ 改成机器检查）；
 //   ⑤ 步骤号从 ① 起连续、不缺不重，"# ①"…"# ⑳"只许出现在行首（上一步末尾少了换行会把下一步的说明粘成命令参数，PR #11 运维安全复审 🟡A）；
-//   ⑥ 让 Amos 停 crm 的地方（项目地图这一节、deploy/crm 的输出）必须同时停 crm-deploy.timer，不然一分钟内被 crm update 拉起来（同上 🟡B）。
+//   ⑥ 让 Amos 停 crm 的地方（项目地图这一节、deploy/crm 的输出）必须同时 disable --now crm-deploy.timer、stop crm-deploy.service，
+//      不然一分钟内被 crm update 拉起来（同上 🟡B），或正在跑的那次 crm update 跑完再拉起来（运维安全终审 🟡C）。
+//   ⑦ 第 ① 步查 AAAA：没有记录算没有，别的报错只提醒不停下、提醒要打出来（运维安全终审 🟡D）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -62,11 +64,12 @@ export function stepNumberProblems(block) {
   return out;
 }
 
-/** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停用 crm-deploy.timer（要 disable --now：只 stop 的话服务器重启后定时器又起来，PR #11 产品复审 🟢3） */
+/** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停用 crm-deploy.timer（要 disable --now：只 stop 的话服务器重启后定时器又起来，PR #11 产品复审 🟢3）
+ *  再停正在跑的 crm-deploy.service（oneshot 的 crm update 跑完会再 up -d，PR #11 运维安全终审 🟡C） */
 export function stopWithoutTimer(text) {
   return text
     .split('\n')
-    .filter((l) => /docker compose -p crm stop\b/.test(l) && !/systemctl disable --now crm-deploy\.timer/.test(l))
+    .filter((l) => /docker compose -p crm stop\b/.test(l) && !/systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && /.test(l))
     .map((l) => l.trim().slice(0, 80));
 }
 
@@ -162,18 +165,59 @@ test('反例：步骤号粘在上一行末尾、跳号、重复都会报出来',
 test('让 Amos 停 crm 的地方都先停 crm-deploy.timer（项目地图这一节、deploy/crm 的输出）', () => {
   assert.deepEqual(stopWithoutTimer(section), []);
   assert.deepEqual(stopWithoutTimer(readFileSync(join(root, 'deploy', 'crm'), 'utf8')), []);
-  assert.ok(section.match(/systemctl disable --now crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
+  assert.ok(section.match(/systemctl disable --now crm-deploy\.timer && sudo systemctl stop crm-deploy\.service && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
 });
 
-test('反例：只写 docker compose stop、没停定时器的会报出来；down（拆掉整套的撤销说明）不在此列', () => {
+test('反例：只写 docker compose stop、没停定时器、定时器只 stop、没停正在跑的 crm-deploy.service 的都会报出来；down（拆掉整套的撤销说明）不在此列', () => {
   const md = [
     '  4. 出事了马上 `cd /opt/crm && sudo docker compose -p crm stop crm-app web` 再找研发。',
-    '  5. 出事了 `sudo systemctl disable --now crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`。',
-    '  6. 出事了 `sudo systemctl stop crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`（只 stop，重启后又起来）。',
+    '  5. 出事了 `sudo systemctl disable --now crm-deploy.timer && sudo systemctl stop crm-deploy.service && cd /opt/crm && sudo docker compose -p crm stop crm-app web`。',
+    '  6. 出事了 `sudo systemctl stop crm-deploy.timer && sudo systemctl stop crm-deploy.service && cd /opt/crm && sudo docker compose -p crm stop crm-app web`（只 stop 定时器，重启后又起来）。',
+    '  7. 出事了 `sudo systemctl disable --now crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`（没停正在跑的那次 crm update）。',
     '#    撤销：cd /opt/crm && docker compose -p crm down（加 -v 连数据库一起删）',
   ].join('\n');
   const p = stopWithoutTimer(md);
-  assert.equal(p.length, 2, JSON.stringify(p));
+  assert.equal(p.length, 3, JSON.stringify(p));
   assert.ok(p[0].startsWith('4. 出事了'));
   assert.ok(p[1].startsWith('6. 出事了'));
+  assert.ok(p[2].startsWith('7. 出事了'));
+});
+
+// 第 ① 步的 AAAA 检查（PR #11 运维安全终审 🟡D）：把整段里那段 python 原样取出来，换掉 getaddrinfo 跑各种情况
+const AAAA = fence[1].match(/^v6=\$\(python3 -c '([\s\S]*?)' "\$D"(.*)$/m);
+function aaaa(mode) {
+  const harness = [
+    'import os, socket, sys',
+    'mode = sys.argv[1]',
+    'def fake(host, port, family=0, *a, **k):',
+    '    if mode == "has": return [(socket.AF_INET6, 1, 6, "", ("2606:4700::1", 0, 0, 0)), (socket.AF_INET6, 1, 6, "", ("::ffff:1.2.3.4", 0, 0, 0))]',
+    '    if mode == "none": return []',
+    '    code = {"nodata": getattr(socket, "EAI_NODATA", -5), "noname": socket.EAI_NONAME, "again": socket.EAI_AGAIN, "fail": socket.EAI_FAIL}[mode]',
+    '    raise socket.gaierror(code, "fake " + mode)',
+    'socket.getaddrinfo = fake',
+    'sys.argv = ["-c", "crm.example.test"]',
+    'exec(compile(os.environ["PROG"], "aaaa", "exec"))',
+  ].join('\n');
+  return spawnSync('python3', ['-c', harness, mode], { encoding: 'utf8', env: { ...process.env, PROG: AAAA[1] } });
+}
+
+test('第 ① 步查 AAAA：没有记录（EAI_NODATA / EAI_NONAME）算没有、不提醒；别的报错打 ⚠ 提醒但不停下；查到就列出来', () => {
+  assert.ok(AAAA, '整段里找不到 v6=$(python3 -c ...) 那一行');
+  assert.doesNotMatch(AAAA[2], /2>\s*\/dev\/null/, '提醒走 stderr，不能被吞掉');
+  for (const m of ['nodata', 'noname', 'none']) {
+    const r = aaaa(m);
+    assert.equal(r.status, 0, m + r.stderr);
+    assert.equal(r.stdout.trim(), '', m);
+    assert.equal(r.stderr, '', m);
+  }
+  for (const m of ['again', 'fail']) {
+    const r = aaaa(m);
+    assert.equal(r.status, 0, m + r.stderr);
+    assert.equal(r.stdout.trim(), '', m);
+    assert.match(r.stderr, /⚠ AAAA 没查成（.*fake .*），请到 Cloudflare 人工确认没有 AAAA/, m);
+  }
+  const has = aaaa('has');
+  assert.equal(has.status, 0, has.stderr);
+  assert.deepEqual(has.stdout.trim().split('\n'), ['2606:4700::1', '::ffff:1.2.3.4'], '::ffff: 那行由后面的 grep 去掉');
+  assert.match(fence[1], /if grep -q ':' <<< "\$v6"; then echo "✗ \$D 有 AAAA 记录/);
 });

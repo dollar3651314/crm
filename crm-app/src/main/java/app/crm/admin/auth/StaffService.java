@@ -172,7 +172,9 @@ public class StaffService {
    * （StaffPageTest 的静态检查盯着：生产代码里把员工改成 ACTIVE 的只许 activate、restore 两处）。
    * 从没激活过的员工（没用掉过邀请链接，也就是没设好密码、没绑好 2FA；例如首位超管激活后被作废的其余"已邀请"超管）不能恢复：
    * 只看 status 会把从没设过密码、没绑过 2FA 的行恢复成在职（PR #11 产品复审 🟡2③）。要用就重新邀请。
-   * TODO(禁用、恢复那一批)：加接口（XT-01、原因必填、二次确认、超管行只有超管能恢复），并把这里的拒绝显示到界面上。
+   * TODO(禁用、恢复那一批)：加接口（必须要 XT-01 权限点、原因必填、二次确认、超管行只有超管能恢复），并把这里的拒绝显示到界面上。
+   * 恢复后原密码和 2FA 照旧可用：因"疑似被盗号"禁用的人恢复时会把盗号者放回来——"恢复时强制重置 2FA 或密码"的选项交产品定
+   *（PR #11 运维安全终审 🟢5；本 PR 不改代码，见项目索引问题索引）。
    */
   @Transactional
   public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
