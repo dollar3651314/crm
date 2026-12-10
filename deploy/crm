@@ -97,7 +97,7 @@ SECURITY_ALERT_EMAILS=
 CRM_TEST_ADMIN_TOKEN_SHA256=
 # 客户端 IP（可选）：默认不信任任何 X-Forwarded-For；web 前面另有反向代理 / 负载均衡时，填它的地址或网段（逗号分隔）
 CRM_REAL_IP_FROM=
-# 后台地址（邀请链接用，不带结尾的 /）。不填 = http://127.0.0.1:8081（经 SSH 隧道 ssh -L 8081:127.0.0.1:8081 访问）
+# 后台地址（邀请链接用，到 /admin 为止、不带结尾的 /，例如 https://<域名>/admin）。不填 = http://127.0.0.1:8081/admin（经 SSH 隧道 ssh -L 8081:127.0.0.1:8081 访问）
 CRM_ADMIN_URL=
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=

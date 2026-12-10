@@ -130,7 +130,8 @@ test('AC-14-02 员工列表 → 新建员工：邮箱已存在时弹窗里提示
   await userEvent.click(send());
   expect(await screen.findByRole('button', { name: '重发邀请' }, { timeout: 5000 })).toBeInTheDocument();
   expect(screen.getByTestId('where')).toHaveTextContent('/staff/12');
-  expect(bodyOf(f, '/api/admin/staff').at(-1)).toEqual({ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true });
+  const posts = f.mock.calls.filter(([u, init]) => u === '/api/admin/staff' && (init as RequestInit | undefined)?.method === 'POST');
+  expect(JSON.parse(String((posts[posts.length - 1][1] as RequestInit).body))).toEqual({ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true });
 });
 
 // ---------- 接受邀请（/invite#<令牌>） ----------
@@ -172,7 +173,7 @@ test('AC-14-55 接受邀请：设密码（规则不对、两次不一样不提�
   await userEvent.click(screen.getByRole('button', { name: '绑定' }));
   expect(await screen.findByText('已激活，请登录')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: '去登录' })).toBeInTheDocument();
-  expect(bodyOf(f, '/api/admin/auth/invite/confirm').at(-1)).toEqual({ token: 'tok-1', code: '123456' });
+  expect(bodyOf(f, '/api/admin/auth/invite/confirm').slice(-1)[0]).toEqual({ token: 'tok-1', code: '123456' });
 });
 
 test('AC-14-54 邀请链接过期、已重发（旧链接）、已激活：分别说明，已激活的给"去登录"', async () => {

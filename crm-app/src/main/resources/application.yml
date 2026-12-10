@@ -94,4 +94,4 @@ crm:
     # 测试环境目前是 HTTP（HTTPS 第 8 批），Cookie 不带 Secure
     cookie-secure: ${CRM_COOKIE_SECURE:false}
     # 测试服没配域名时经 SSH 隧道访问（ssh -L 8081:127.0.0.1:8081）
-    public-url: ${CRM_ADMIN_URL:http://127.0.0.1:8081}
+    public-url: ${CRM_ADMIN_URL:http://127.0.0.1:8081/admin}

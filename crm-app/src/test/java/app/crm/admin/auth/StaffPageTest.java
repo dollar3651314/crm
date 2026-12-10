@@ -199,7 +199,7 @@ class StaffPageTest extends AdminTestSupport {
     JsonNode r = body(ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id)).andExpect(status().isOk()));
     long sid = r.get("staffId").asLong();
     String link1 = r.get("link").asString();
-    assertThat(link1).startsWith("http://127.0.0.1:8081/invite#");
+    assertThat(link1).startsWith("http://127.0.0.1:8081/admin/invite#");
     assertThat(mailsTo(email.toLowerCase())).as("链接只打印在终端上，不发邮件").isEmpty();
     var a = jdbc.queryForMap("SELECT actor_name, action, high_risk, extra_json FROM audit_log WHERE object_id = ? ORDER BY id DESC LIMIT 1", String.valueOf(sid));
     assertThat(a.get("actor_name")).isEqualTo("服务器命令·Amos");

@@ -519,7 +519,7 @@ test('终端设备号 → 名字：虚拟终端、串口、hvc、/dev/console �
 
 // ---------- crm admin-init（首位超管）、crm nightly --from-timer ----------
 const ADMIN_INIT = ['admin-init', '--email', 'amos@company.example', '--name', 'Amos', '--operator', 'Amos', '--confirm'];
-const BOOT_OK = 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"staffId":1,"link":"http://127.0.0.1:8081/invite#abc","expiresAt":"2026-12-13 10:00"}';
+const BOOT_OK = 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"staffId":1,"link":"http://127.0.0.1:8081/admin/invite#abc","expiresAt":"2026-12-13 10:00"}';
 
 test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超管、打印一次性链接；缺参数、没 --confirm、不在名单都不进容器', () => {
   let d = fakeDocker('', resolved(), { exec: BOOT_OK });
@@ -530,7 +530,7 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.equal(body.email, 'amos@company.example');
   assert.equal(body.operator, 'Amos');
   assert.equal(body.identity.loginUser, 'amos');
-  assert.match(r.stdout, /http:\/\/127\.0\.0\.1:8081\/invite#abc/);
+  assert.match(r.stdout, /http:\/\/127\.0\.0\.1:8081\/admin\/invite#abc/);
   assert.match(r.stdout, /2026-12-13 10:00（服务器时间）前有效、只能用一次/);
   d = fakeDocker();
   assert.equal(crm(['admin-init', '--email', 'a@b.c'], sys(), d).status, 2);

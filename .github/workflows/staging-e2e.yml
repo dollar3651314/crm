@@ -1,0 +1,55 @@
+# staging-e2e（开发计划 07 第 2 节）：手动触发，对已部署的测试环境跑 e2e/staging-e2e/ 的冒烟和门禁检查，截图上传。
+# 用 GitHub 的 staging 环境：变量 CRM_STAGING_URL（测试环境地址，例如 https://<域名>），密钥 CRM_STAGING_TEST_ADMIN_TOKEN（测试管理员令牌，
+# Amos 用密码管理器生成并填进去；服务器上只放它的 SHA-256：.env 的 CRM_TEST_ADMIN_TOKEN_SHA256）。研发不碰令牌原文。
+# 注意：
+#   - 第一次运行时 GitHub 会按名字自动建出 staging 环境（没有保护规则）；变量和密钥要 Amos 在仓库 Settings → Environments → staging 里填，没填时第一步就失败并说明。
+#   - 测试环境开了后台 IP 白名单时，GitHub 运行机的出口 IP 不在白名单里，用例会报 IP_DENIED：这说明白名单在起作用；要跑通需 Amos 决定临时放行或改用自托管运行机。
+#   - 只读：不造数据、不改任何东西；不留 Playwright trace（请求头里有令牌）。
+name: staging-e2e
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: staging-e2e
+  cancel-in-progress: false
+jobs:
+  staging-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 核对 staging 环境的变量和密钥都填了（只看有没有，不打印）
+        env:
+          CRM_STAGING_URL: ${{ vars.CRM_STAGING_URL }}
+          CRM_STAGING_TEST_ADMIN_TOKEN: ${{ secrets.CRM_STAGING_TEST_ADMIN_TOKEN }}
+        run: |
+          [ -n "$CRM_STAGING_URL" ] || { echo "GitHub staging 环境没有变量 CRM_STAGING_URL"; exit 1; }
+          [ -n "$CRM_STAGING_TEST_ADMIN_TOKEN" ] || { echo "GitHub staging 环境没有密钥 CRM_STAGING_TEST_ADMIN_TOKEN"; exit 1; }
+      - name: 装 Playwright
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: 跑 staging-e2e
+        working-directory: e2e
+        env:
+          CRM_STAGING_URL: ${{ vars.CRM_STAGING_URL }}
+          CRM_STAGING_TEST_ADMIN_TOKEN: ${{ secrets.CRM_STAGING_TEST_ADMIN_TOKEN }}
+        run: npx playwright test -c playwright.staging.config.ts
+      - name: 上传截图和测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: staging-e2e--a${{ github.run_attempt }}
+          path: |
+            e2e/screenshots/
+            e2e/reports/junit-staging-e2e.xml
+          retention-days: 14
+          if-no-files-found: warn
