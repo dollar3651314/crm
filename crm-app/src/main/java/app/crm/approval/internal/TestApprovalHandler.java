@@ -35,6 +35,12 @@ public class TestApprovalHandler implements ApprovalTypeHandler {
     return java.util.List.of();
   }
 
+  /** 测试类型没有自己的通知事件：通过 / 驳回由通知中心给发起的员工发 E-39 站内信 */
+  @Override
+  public boolean notifiesOwnResult() {
+    return false;
+  }
+
   static boolean failOnApprove(String payload) {
     if (payload == null || payload.isBlank()) return false;
     JsonNode n = JSON.readTree(payload);

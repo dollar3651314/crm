@@ -100,8 +100,53 @@ class AuditAppendOnlyTest {
   @DisplayName("迁移跑完给运行账号按表授权：普通表四种、只增的表只有 SELECT、INSERT，Flyway 自己的记录表只能看")
   void 按表授权() {
     assertThat(RuntimeGrants.statements("crm", List.of("audit_log", "flyway_schema_history", "staff"), "crm", "%")).containsExactly(
-        "GRANT SELECT, INSERT ON `crm`.`audit_log` TO 'crm'@'%'", "GRANT SELECT ON `crm`.`flyway_schema_history` TO 'crm'@'%'",
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON `crm`.`staff` TO 'crm'@'%'");
+        "REVOKE IF EXISTS UPDATE, DELETE ON `crm`.`audit_log` FROM 'crm'@'%'", "GRANT SELECT, INSERT ON `crm`.`audit_log` TO 'crm'@'%'",
+        "GRANT SELECT ON `crm`.`flyway_schema_history` TO 'crm'@'%'", "GRANT SELECT, INSERT, UPDATE, DELETE ON `crm`.`staff` TO 'crm'@'%'");
+  }
+
+  @Test
+  @DisplayName("只对只增的表收回改删（D3a 超出要求第 4 条）：REVOKE 只出现在 APPEND_ONLY 的表上、每张一条、排在它的 GRANT 前面；普通表、只读表一条 REVOKE 都没有")
+  void 只收回只增表的改删() {
+    List<String> tables = List.of("approval", "approval_step", "audit_log", "flyway_schema_history", "notice_read", "permission", "staff", "staff_notice");
+    List<String> st = RuntimeGrants.statements("crm", tables, "crm", "%");
+    List<String> revokes = st.stream().filter(x -> x.startsWith("REVOKE")).toList();
+    assertThat(revokes).hasSize(RuntimeGrants.APPEND_ONLY.size());
+    for (String t : tables) {
+      String revoke = "REVOKE IF EXISTS UPDATE, DELETE ON `crm`.`" + t + "` FROM 'crm'@'%'";
+      if (RuntimeGrants.APPEND_ONLY.contains(t)) {
+        assertThat(st.indexOf(revoke)).as(t).isGreaterThanOrEqualTo(0).isLessThan(st.indexOf("GRANT SELECT, INSERT ON `crm`.`" + t + "` TO 'crm'@'%'"));
+      } else {
+        assertThat(st).as(t + " 不在只增名单里，不许 REVOKE").noneMatch(x -> x.startsWith("REVOKE") && x.contains("`" + t + "`"));
+      }
+    }
+    assertThat(revokes).as("REVOKE 只收 UPDATE、DELETE，不碰 SELECT、INSERT").allMatch(x -> x.startsWith("REVOKE IF EXISTS UPDATE, DELETE ON "));
+  }
+
+  @Autowired
+  RuntimeGrants grants;
+
+  @Test
+  @DisplayName("回滚到旧镜像再升回（D3a）：旧镜像给只增表补上的 UPDATE、DELETE 在新版迁移跑完后自动收回，启动检查不再拒绝；普通表的改删照旧")
+  void 升回新版自动收回只增表的改删() throws Exception {
+    String app = jdbc.queryForObject("SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)", String.class);
+    try (Connection c = DriverManager.getConnection(url, migrateUser, migratePassword); Statement st = c.createStatement()) {
+      try {
+        // 模拟旧镜像的 RuntimeGrants：不认识新只增表，按普通表给了整套
+        for (String t : List.of("staff_notice", "notice_read", "audit_log", "approval_step")) {
+          st.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON `" + c.getCatalog() + "`.`" + t + "` TO '" + app + "'@'%'");
+        }
+        assertThat(RuntimePrivilegeCheck.problems(jdbc.queryForList("SHOW GRANTS", String.class))).as("旧镜像留下的权限，启动检查会拒绝")
+            .anyMatch(p -> p.contains("staff_notice")).anyMatch(p -> p.contains("notice_read"));
+        grants.apply(c);
+        List<String> after = jdbc.queryForList("SHOW GRANTS", String.class);
+        assertThat(RuntimePrivilegeCheck.problems(after)).isEmpty();
+        assertThat(after).anyMatch(g -> g.contains("`staff_notice`") && g.startsWith("GRANT SELECT, INSERT ON"));
+        assertThat(after).as("普通表的改删没被收回").anyMatch(g -> g.contains("`staff`") && g.contains("UPDATE") && g.contains("DELETE"));
+        assertThatThrownBy(() -> jdbc.execute("DELETE FROM notice_read WHERE staff_id = 0")).hasStackTraceContaining("denied");
+      } finally {
+        grants.apply(c);
+      }
+    }
   }
 
   @Test

@@ -24,7 +24,8 @@
     "perf": "业绩",
     "risk": "风控限制",
     "staff": "员工与角色",
-    "settings": "设置"
+    "settings": "设置",
+    "audit": "审计日志"
   },
   "shell": {
     "serverTime": "服务器时间",
@@ -138,7 +139,13 @@
     "SUPER_ADMIN_ROLE_LOCKED": "\"超管\"角色拥有全部权限点：不能删、不能停用、不能去掉权限点",
     "ROLE_STATUS_SAME": "角色已经是这个状态了，请刷新",
     "ROLE_IN_USE_one": "先把 {{count}} 位员工换成别的角色",
-    "ROLE_IN_USE_other": "先把 {{count}} 位员工换成别的角色"
+    "ROLE_IN_USE_other": "先把 {{count}} 位员工换成别的角色",
+    "BAD_PAGE": "分页参数不对（每页只能 10、20、50 条）",
+    "BAD_RANGE": "日期范围不对：开始不能晚于结束",
+    "RANGE_TOO_LONG": "日期范围最长 12 个月，请缩短",
+    "BAD_KEYWORD": "搜索词要 2～50 个字",
+    "BAD_FILTER": "筛选条件不对，请刷新页面再试",
+    "BAD_SORT": "排序参数不对，请刷新页面再试"
   },
   "staff": {
     "noPermission": "没有权限",
@@ -446,5 +453,86 @@
     "approvalsNone": "现在没有要领的单",
     "nothing": "现在没事要做",
     "later": "资金异常、MT5 提醒等其他待办在接上那些模块的批次加进来。"
+  },
+  "list": {
+    "range": "日期范围",
+    "from": "开始日期",
+    "to": "结束日期",
+    "defaultRange": "默认看近 30 天（{{from}} 至 {{to}}，服务器日期）",
+    "range2": "{{from}} 至 {{to}}（服务器日期）",
+    "total": "共 {{total}} 条 · 第 {{page}} / {{pages}} 页",
+    "perPage": "条/页"
+  },
+  "notices": {
+    "title": "通知中心",
+    "sub": "发给你的站内信：只有你自己看得到。点一条标为已读并打开对应的页。",
+    "search": "搜内容（单号、类型）",
+    "readAll": "全部标已读",
+    "readAllConfirm": "把所有未读通知都标为已读？",
+    "cancel": "取消",
+    "readAllDone": "已把 {{n}} 条标为已读",
+    "kpi": {
+      "unread": "未读",
+      "today": "今天",
+      "all": "全部"
+    },
+    "col": {
+      "type": "类型",
+      "at": "时间（服务器）",
+      "text": "内容",
+      "status": "状态"
+    },
+    "type": {
+      "APPROVAL": "审批",
+      "CUSTOMER": "客户",
+      "FUNDS": "资金",
+      "REBATE": "返佣",
+      "MT5": "MT5",
+      "SYSTEM": "系统",
+      "SECURITY": "安全"
+    },
+    "read": {
+      "unread": "未读",
+      "read": "已读"
+    },
+    "e39": {
+      "approved": "你发起的 {{type}} {{no}} 已通过",
+      "rejected": "你发起的 {{type}} {{no}} 被驳回：{{reason}}"
+    },
+    "unknown": "通知 {{event}} {{no}}",
+    "empty": "没有通知",
+    "emptyD": "换个筛选或日期范围试试"
+  },
+  "audit": {
+    "title": "审计日志",
+    "sub": "谁在什么时候做了什么。谁都不能改、不能删；第一期没有导出。时间是服务器时间。",
+    "search": "搜经办人、对象、动作、原因、改前改后（至少 2 个字）",
+    "qMin": "搜索至少输 2 个字",
+    "highRisk": "高危",
+    "highRiskOnly": "只看高危",
+    "highRiskNot": "不含高危",
+    "highRiskTag": "高危",
+    "kpi": {
+      "records": "记录",
+      "today": "今天",
+      "highRisk": "高危操作",
+      "idViews": "看证件"
+    },
+    "col": {
+      "at": "时间（服务器）",
+      "actor": "经办人",
+      "category": "类别",
+      "action": "做了什么",
+      "diff": "改前 → 改后",
+      "reason": "原因"
+    },
+    "actor": {
+      "STAFF": "员工",
+      "SYSTEM": "系统",
+      "SERVER_CMD": "服务器命令",
+      "TEST_ADMIN": "测试管理员",
+      "CUSTOMER": "客户"
+    },
+    "empty": "这段时间没有记录"
   }
 }

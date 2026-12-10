@@ -1,0 +1,119 @@
+package app.crm.notify.api;
+
+import app.crm.common.error.BizException;
+import app.crm.common.web.DayRange;
+import app.crm.common.web.Like;
+import app.crm.common.web.Paging;
+import app.crm.common.web.Paging.Page;
+import app.crm.notify.internal.NoticeRepo;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.stereotype.Service;
+
+/**
+ * 通知中心（员工站内信；说明书 32 的 TZ-1、TZ-8、TZ-9，流程 20 的 L23，原型 notices 页；第 1 批 D3a）。
+ * 只看自己的（别人的一律 404，和"没有这条"一样）；只增不删：已读另记一行（notice_read），不改站内信本身。
+ * 列表按 35 的列表规范：分页 10 / 20 / 50 + 快照号、默认近 30 天、类型和已读筛选、关键字、统计卡 未读 / 今天 / 全部（按筛选后全部结果算）。
+ * 角标是全部未读（不限时间）。
+ */
+@Service
+public class Notices {
+  /** 原型的 7 类 */
+  public static final Set<String> TYPES = Set.of("APPROVAL", "CUSTOMER", "FUNDS", "REBATE", "MT5", "SYSTEM", "SECURITY");
+
+  private final NoticeRepo repo;
+  private final Clock clock;
+
+  public Notices(NoticeRepo repo, Clock clock) {
+    this.repo = repo;
+    this.clock = clock;
+  }
+
+  /** 列表参数：都可空；read 是 "read" / "unread"；sort 是 "asc" / "desc"（按时间） */
+  public record Query(String type, String read, String q, String from, String to, String sort) {}
+
+  public Page<Map<String, Object>> list(long staffId, Query q, Paging p) {
+    if (q.type() != null && !q.type().isBlank() && !TYPES.contains(q.type())) throw new BizException(400, "BAD_FILTER", "没有这种通知类型");
+    Boolean read = q.read() == null || q.read().isBlank() ? null : switch (q.read()) {
+      case "read" -> true;
+      case "unread" -> false;
+      default -> throw new BizException(400, "BAD_FILTER", "已读筛选只能是 read 或 unread");
+    };
+    boolean asc = sortAsc(q.sort());
+    DayRange r = DayRange.of(q.from(), q.to(), clock);
+    NoticeRepo.Filter f = new NoticeRepo.Filter(q.type() == null || q.type().isBlank() ? null : q.type(), read, Like.contains(q.q(), 1), r.startUtc(), r.endUtc());
+    long asOf = p.asOf() != null ? p.asOf() : repo.maxId(staffId);
+    Map<String, Object> stats = repo.stats(staffId, asOf, f, DayRange.todayStartUtc(clock));
+    List<Map<String, Object>> items = repo.page(staffId, asOf, f, asc, p.size(), p.offset()).stream().map(Notices::row).toList();
+    Map<String, Object> s = new LinkedHashMap<>(stats);
+    s.put("from", r.from().toString());
+    s.put("to", r.to().toString());
+    return new Page<>(items, (long) stats.get("all"), p.page(), p.size(), asOf, s);
+  }
+
+  static boolean sortAsc(String sort) {
+    if (sort == null || sort.isBlank() || "desc".equals(sort)) return false;
+    if ("asc".equals(sort)) return true;
+    throw new BizException(400, "BAD_SORT", "排序只能是 asc 或 desc");
+  }
+
+  private static Map<String, Object> row(NoticeRepo.Row n) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", n.id());
+    m.put("type", n.type());
+    m.put("event", n.eventCode());
+    m.put("params", n.paramsJson());
+    m.put("objectType", n.objectType());
+    m.put("objectId", n.objectId());
+    m.put("at", wall(n.createdAt()));
+    m.put("read", n.readAt() != null);
+    return m;
+  }
+
+  /** 服务器时间到秒（LB-12） */
+  public static String wall(LocalDateTime utc) {
+    return app.crm.common.time.ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+  }
+
+  public long unread(long staffId) {
+    return repo.unread(staffId);
+  }
+
+  /**
+   * 标一条已读：不是自己的、没有这条都 404；已读过再标照样成功。不开事务（一条插入，自动提交）：同一条被同时标两次时，
+   * 两个插入都等第三方的同一个主键，放开后 InnoDB 会挑一个当死锁回滚——那个重试一次就是"已读过"（K4）。
+   */
+  public void markRead(long staffId, long id) {
+    Long to = repo.recipientOf(id);
+    if (to == null || to != staffId) throw new BizException(404, "NOT_FOUND", "没有这条通知");
+    retry(() -> repo.markRead(staffId, id, now()));
+  }
+
+  /**
+   * 全部标已读：点的这一刻已经提交的未读都标上（一致性读取 id 再插入，不等锁）；同时正在写进来的新通知保持未读（K3）。返回标了几条。
+   * 不开大事务：每 200 条一批自动提交，和单条标已读撞上死锁的那一批重试（已读是幂等的，标了一半也不会错）。
+   */
+  public int readAll(long staffId) {
+    return retry(() -> repo.markAll(staffId, repo.unreadIds(staffId), now()));
+  }
+
+  /** 死锁、锁等待超时（都是"重试就好"的）最多试 3 次 */
+  static <T> T retry(java.util.function.Supplier<T> f) {
+    for (int k = 1; ; k++) {
+      try {
+        return f.get();
+      } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+        if (k >= 3) throw e;
+      }
+    }
+  }
+
+  private LocalDateTime now() {
+    return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+  }
+}

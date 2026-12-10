@@ -28,14 +28,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test('外壳：名字用统一的"内部后台"，菜单分组和顺序照原型 v6', async () => {
+test('外壳：名字用统一的"内部后台"，菜单分组和顺序照原型 v6（审计日志按 D3 方案放在 系统 › 审计日志，原型是设置页里的标签）', async () => {
   expect(names.admin).toBe('内部后台');
   renderAt('/home');
   const nav = await screen.findByRole('navigation', { name: '主菜单' });
   expect(within(nav).getByText(names.admin)).toBeInTheDocument();
   expect(MENU.map((g) => g.key)).toEqual(['work', 'customer', 'funds', 'rebate', 'sales', 'risk', 'system']);
   const links = within(nav).getAllByRole('link').map((a) => a.textContent);
-  expect(links).toEqual(['首页待办', '审批中心', '客户', '资金管理', '日报', 'IB 列表', '返佣方案', '佣金与日结', 'IB 申请', 'MT5 基础信息', '分配销售', '销售跟进', '业绩', '风控限制', '员工与角色', '设置']);
+  expect(links).toEqual(['首页待办', '审批中心', '客户', '资金管理', '日报', 'IB 列表', '返佣方案', '佣金与日结', 'IB 申请', 'MT5 基础信息', '分配销售', '销售跟进', '业绩', '风控限制', '员工与角色', '设置', '审计日志']);
   expect(links).toHaveLength(MENU_ITEMS.length);
   // 每一项都有图标（PR #6 产品 🟡3）
   for (const a of within(nav).getAllByRole('link')) expect(a.querySelector('.anticon')).not.toBeNull();

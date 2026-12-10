@@ -8,8 +8,8 @@
 //   ALTER TABLE 表 ADD ...[, ADD ...]              （每个子句都要以 ADD 开头；不许 DROP / MODIFY / CHANGE / RENAME / ALTER 列）
 //   INSERT INTO 表 ...                               （不许 ON DUPLICATE KEY UPDATE：那是改旧行）
 //   对 audit_log（带不带库名都算）：只许 CREATE TABLE 和 INSERT（审计只增，第 1 批建表）。
-//   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给只增的表（audit_log、approval_step，后者 PR #17 运维安全审查 🟡5）加"拦改删"的触发器——
-//     CREATE TRIGGER 名 BEFORE UPDATE|DELETE ON audit_log|approval_step FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '…']
+//   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给只增的表（audit_log、approval_step，后者 PR #17 运维安全审查 🟡5；staff_notice、notice_read，第 1 批 D3a）加"拦改删"的触发器——
+//     CREATE TRIGGER 名 BEFORE UPDATE|DELETE ON 只增表 FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '…']
 //     触发器体里只有一条 SIGNAL，不能写别的（不能借触发器改别的表）；别的表、AFTER、INSERT 触发器一律拦；DROP TRIGGER 不在白名单。
 //   外键不许 ON DELETE / ON UPDATE CASCADE、SET NULL、SET DEFAULT（会连带删改旧数据）。
 // 词法：先按 MySQL 的规则切出字符串（'' "" ``，反斜杠和双写转义）和注释（-- 加空白、#、/* */），字符串里的 # 和 /* 不算注释；
@@ -24,7 +24,7 @@ import { execFileSync } from 'node:child_process';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DIR = join(ROOT, 'crm-app', 'src', 'main', 'resources', 'db', 'migration');
 /** 能加"拦改删"触发器的只增表（和 crm-app 的 RuntimeGrants.APPEND_ONLY 一致） */
-export const APPEND_ONLY = new Set(['audit_log', 'approval_step']);
+export const APPEND_ONLY = new Set(['audit_log', 'approval_step', 'staff_notice', 'notice_read']);
 const FORBIDDEN_IN_ADD = new Set(['DROP', 'MODIFY', 'CHANGE', 'RENAME', 'ALTER', 'TRUNCATE', 'REPLACE']);
 
 /**
@@ -105,6 +105,32 @@ function readName(toks, pos) {
   return { name, next: p };
 }
 
+/**
+ * 审计表上 Amos 审过的索引（第 1 批 D3a，审计日志页 L12 翻页、按经办人筛；D3 方案"超出要求"第 6 条，Amos 12-10 同意）。
+ * 只认名字和列都完全一样、不是 UNIQUE 的（UNIQUE 会让以后写审计失败），语句里不许再有别的东西（USING、注释选项、ALGORITHM……）。
+ * 再加别的审计索引照样先交审，审过再列进来。
+ */
+export const AUDIT_INDEXES = new Map([
+  ['idx_audit_at', 'at_utc'],
+  ['idx_audit_actor_at', 'actor_type,actor_id,at_utc'],
+]);
+
+function auditIndexProblem(toks, namePos, on, next, unique) {
+  const why = '改 audit_log 的结构（审计只增；要加索引先交审，审过的列进 AUDIT_INDEXES）';
+  if (unique) return why;
+  const idx = toks[namePos];
+  if (!idx || (idx.t !== 'word' && idx.t !== 'ident') || namePos + 1 !== on) return why;
+  const want = AUDIT_INDEXES.get(idx.v.toLowerCase());
+  if (!want) return why;
+  const rest = toks.slice(next);
+  if (rest[0]?.v !== '(' || rest[rest.length - 1]?.v !== ')') return why;
+  const inner = rest.slice(1, -1);
+  if (inner.some((t) => t.t === 'punct' && t.v !== ',')) return why;
+  const cols = inner.filter((t) => !(t.t === 'punct' && t.v === ',')).map((t) => (t.t === 'word' || t.t === 'ident' ? t.v.toLowerCase() : '?'));
+  if (inner.length !== cols.length * 2 - 1) return why;
+  return cols.join(',') === want ? null : why;
+}
+
 /** 按顶层逗号把 token 切成子句 */
 function splitClauses(toks) {
   const out = [[]];
@@ -118,9 +144,9 @@ function splitClauses(toks) {
   return out;
 }
 
-/** 只许"只增表拦改删"的触发器：BEFORE UPDATE / DELETE ON audit_log|approval_step FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '字符串'] */
+/** 只许"只增表拦改删"的触发器：BEFORE UPDATE / DELETE ON 只增表（APPEND_ONLY）FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '字符串'] */
 function checkTrigger(toks) {
-  const why = '只许给只增的表（audit_log、approval_step）加"拦改删"的触发器（BEFORE UPDATE / DELETE … FOR EACH ROW SIGNAL SQLSTATE \'45000\'）';
+  const why = '只许给只增的表（audit_log、approval_step、staff_notice、notice_read）加"拦改删"的触发器（BEFORE UPDATE / DELETE … FOR EACH ROW SIGNAL SQLSTATE \'45000\'）';
   const { name, next } = readName(toks, 2);
   if (!name) return 'CREATE TRIGGER 没有名字';
   let p = next;
@@ -155,11 +181,12 @@ function checkStatement(toks) {
       const { name } = readName(toks, p);
       return name ? null : 'CREATE TABLE 没有表名';
     }
-    if (W(toks[p], 'UNIQUE')) p++;
+    const unique = W(toks[p], 'UNIQUE');
+    if (unique) p++;
     if (W(toks[p], 'INDEX')) {
       const on = toks.findIndex((t) => W(t, 'ON'));
-      const { name } = on > 0 ? readName(toks, on + 1) : {};
-      if (name === 'audit_log') return '改 audit_log 的结构（审计只增；要加索引先交审）';
+      const { name, next } = on > 0 ? readName(toks, on + 1) : {};
+      if (name === 'audit_log') return auditIndexProblem(toks, p + 1, on, next, unique);
       return name ? null : 'CREATE INDEX 没有 ON 表名';
     }
     return `不在白名单里的 CREATE：${head}`;

@@ -29,6 +29,13 @@ public interface ApprovalTypeHandler {
    */
   void onApproved(Approval a, Reviewer by);
 
+  /**
+   * 通过 / 驳回时这种类型自己发通知吗（说明书 32 的 E-39："各类型按自己的事件发（E-05、E-06、E-10、E-14……）；没有单独事件的通知提交人站内信"）。
+   * true = 类型在 {@link #onApproved} / {@link #onRejected} 里自己发（出金两审通过时不发，E-14）；false = 通知中心给员工发起人写一条 E-39 站内信。
+   * <b>没有默认实现</b>：每个类型都要想清楚（第 1 批 D3a）。
+   */
+  boolean notifiesOwnResult();
+
   /** 驳回（原因已校验必填）：交回原流程 */
   default void onRejected(Approval a, Reviewer by, String reason) {}
 

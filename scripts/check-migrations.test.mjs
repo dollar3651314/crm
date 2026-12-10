@@ -100,3 +100,53 @@ test('staging 上已有的迁移不能改、不能删，只能新加', () => {
   assert.match(checkImmutable(base, new Map([['V1__a.sql', 'CREATE TABLE a (id BIGINT);']])).join(), /被改了/);
   assert.match(checkImmutable(base, new Map()).join(), /被删了/);
 });
+
+test('第 1 批 D3a（M6）：站内信、已读记录是只增表，只许 BEFORE UPDATE / DELETE + SIGNAL；反例都拦', () => {
+  ok("CREATE TRIGGER staff_notice_no_update BEFORE UPDATE ON staff_notice FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x';");
+  ok("CREATE TRIGGER notice_read_no_delete BEFORE DELETE ON `crm`.`notice_read` FOR EACH ROW SIGNAL SQLSTATE '45000';");
+  // 反例 1：AFTER 触发器
+  bad("CREATE TRIGGER t AFTER DELETE ON notice_read FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  // 反例 2：触发器体里改别的表（借触发器把已读改回未读）
+  bad('CREATE TRIGGER t BEFORE DELETE ON notice_read FOR EACH ROW UPDATE staff_notice SET type = 1;', /只增的表/);
+  // 反例 3：删表、删触发器
+  bad('DROP TABLE notice_read;');
+  bad('DROP TRIGGER staff_notice_no_update;', /DROP/);
+  // 反例 4：BEFORE INSERT（会改写新插入的站内信）
+  bad("CREATE TRIGGER t BEFORE INSERT ON staff_notice FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  // 反例 5：直接改删
+  bad('UPDATE notice_read SET read_at = NULL;');
+  bad('DELETE FROM `crm`.staff_notice WHERE id = 1;');
+});
+
+test('审计表只许加 Amos 审过的两个索引（AUDIT_INDEXES，名字和列都要一样）；反例都拦', () => {
+  ok('CREATE INDEX idx_audit_at ON audit_log (at_utc);');
+  ok('CREATE INDEX `idx_audit_actor_at` ON `crm`.`audit_log` (actor_type, actor_id, at_utc);');
+  bad('CREATE UNIQUE INDEX idx_audit_at ON audit_log (at_utc);', /AUDIT_INDEXES/);
+  bad('CREATE INDEX idx_audit_x ON audit_log (at_utc);', /AUDIT_INDEXES/);
+  bad('CREATE INDEX idx_audit_at ON audit_log (category);', /AUDIT_INDEXES/);
+  bad('CREATE INDEX idx_audit_at ON audit_log (at_utc, category);', /AUDIT_INDEXES/);
+  bad('CREATE INDEX idx_audit_at ON audit_log (at_utc(10));', /AUDIT_INDEXES/);
+  bad('CREATE INDEX idx_audit_at ON audit_log (at_utc) USING BTREE;', /AUDIT_INDEXES/);
+  bad('CREATE INDEX idx_audit_at ON audit_log (at_utc) ALGORITHM = COPY;', /AUDIT_INDEXES/);
+  bad('ALTER TABLE audit_log ADD INDEX idx_audit_at (at_utc);', /audit_log/);
+});
+
+test('只增表名单两边一致：check-migrations 的 APPEND_ONLY 和 crm-app RuntimeGrants.APPEND_ONLY（只改一边就红）', async () => {
+  const { APPEND_ONLY } = await import('./check-migrations.mjs');
+  const java = readFileSync(new URL('../crm-app/src/main/java/app/crm/common/db/RuntimeGrants.java', import.meta.url), 'utf8');
+  const javaSet = appendOnlyOfJava(java);
+  assert.deepEqual([...javaSet].sort(), [...APPEND_ONLY].sort());
+  // 反例：Java 那边少一张、多一张、写在注释里的不算（先确认替换真的改到了，免得反例空转）
+  assert.ok(java.includes(', "notice_read"') && java.includes('"audit_log", '));
+  assert.notDeepEqual([...appendOnlyOfJava(java.replace(', "notice_read"', ''))].sort(), [...APPEND_ONLY].sort());
+  assert.notDeepEqual([...appendOnlyOfJava(java.replace('"audit_log", ', '"audit_log", "x", '))].sort(), [...APPEND_ONLY].sort());
+  assert.deepEqual([...appendOnlyOfJava('// APPEND_ONLY = Set.of("a")\npublic static final Set<String> APPEND_ONLY = Set.of("b");')], ['b']);
+});
+
+/** 从 RuntimeGrants.java 里读 APPEND_ONLY = Set.of("…", …)：先去掉注释，只认这一处声明里的字符串字面量 */
+function appendOnlyOfJava(src) {
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const m = code.match(/\bSet<String>\s+APPEND_ONLY\s*=\s*Set\.of\(([^)]*)\)/);
+  assert.ok(m, '找不到 RuntimeGrants.APPEND_ONLY 的声明');
+  return new Set([...m[1].matchAll(/"([^"\\]*)"/g)].map((x) => x[1]));
+}

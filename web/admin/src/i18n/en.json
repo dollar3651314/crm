@@ -24,7 +24,8 @@
     "perf": "Performance",
     "risk": "Risk limits",
     "staff": "Staff & roles",
-    "settings": "Settings"
+    "settings": "Settings",
+    "audit": "Audit log"
   },
   "shell": {
     "serverTime": "Server time",
@@ -138,7 +139,13 @@
     "SUPER_ADMIN_ROLE_LOCKED": "The super admin role has every permission. It cannot be deleted, disabled or have permissions removed.",
     "ROLE_STATUS_SAME": "The role is already in this state. Refresh the page.",
     "ROLE_IN_USE_one": "First move {{count}} staff member to another role.",
-    "ROLE_IN_USE_other": "First move {{count}} staff members to another role."
+    "ROLE_IN_USE_other": "First move {{count}} staff members to another role.",
+    "BAD_PAGE": "Invalid paging (10, 20 or 50 per page only)",
+    "BAD_RANGE": "Invalid date range: the start cannot be after the end",
+    "RANGE_TOO_LONG": "The date range can be at most 12 months. Please shorten it.",
+    "BAD_KEYWORD": "Search text must be 2 to 50 characters",
+    "BAD_FILTER": "Invalid filter. Refresh the page and try again.",
+    "BAD_SORT": "Invalid sort. Refresh the page and try again."
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",
@@ -446,5 +453,86 @@
     "approvalsNone": "Nothing to claim right now",
     "nothing": "Nothing to do right now",
     "later": "Other to-dos (fund exceptions, MT5 alerts, …) are added in the batches that build those modules."
+  },
+  "list": {
+    "range": "Date range",
+    "from": "Start date",
+    "to": "End date",
+    "defaultRange": "Showing the last 30 days by default ({{from}} to {{to}}, server dates)",
+    "range2": "{{from}} to {{to}} (server dates)",
+    "total": "{{total}} total · page {{page}} of {{pages}}",
+    "perPage": "/ page"
+  },
+  "notices": {
+    "title": "Notifications",
+    "sub": "Messages sent to you. Only you can see them. Click one to mark it read and open the related page.",
+    "search": "Search text (number, type)",
+    "readAll": "Mark all as read",
+    "readAllConfirm": "Mark every unread notification as read?",
+    "cancel": "Cancel",
+    "readAllDone": "Marked {{n}} as read",
+    "kpi": {
+      "unread": "Unread",
+      "today": "Today",
+      "all": "All"
+    },
+    "col": {
+      "type": "Type",
+      "at": "Time (server)",
+      "text": "Message",
+      "status": "Status"
+    },
+    "type": {
+      "APPROVAL": "Approval",
+      "CUSTOMER": "Customer",
+      "FUNDS": "Funds",
+      "REBATE": "Rebate",
+      "MT5": "MT5",
+      "SYSTEM": "System",
+      "SECURITY": "Security"
+    },
+    "read": {
+      "unread": "Unread",
+      "read": "Read"
+    },
+    "e39": {
+      "approved": "Your {{type}} {{no}} was approved",
+      "rejected": "Your {{type}} {{no}} was rejected: {{reason}}"
+    },
+    "unknown": "Notification {{event}} {{no}}",
+    "empty": "No notifications",
+    "emptyD": "Try other filters or another date range"
+  },
+  "audit": {
+    "title": "Audit log",
+    "sub": "Who did what, and when. Nobody can edit or delete entries; there is no export in phase 1. Times are server time.",
+    "search": "Search operator, object, action, reason, before/after (2+ characters)",
+    "qMin": "Enter at least 2 characters",
+    "highRisk": "High risk",
+    "highRiskOnly": "High risk only",
+    "highRiskNot": "Exclude high risk",
+    "highRiskTag": "High risk",
+    "kpi": {
+      "records": "Records",
+      "today": "Today",
+      "highRisk": "High-risk actions",
+      "idViews": "ID views"
+    },
+    "col": {
+      "at": "Time (server)",
+      "actor": "Operator",
+      "category": "Category",
+      "action": "Action",
+      "diff": "Before → after",
+      "reason": "Reason"
+    },
+    "actor": {
+      "STAFF": "Staff",
+      "SYSTEM": "System",
+      "SERVER_CMD": "Server command",
+      "TEST_ADMIN": "Test admin",
+      "CUSTOMER": "Customer"
+    },
+    "empty": "No records in this period"
   }
 }

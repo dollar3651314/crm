@@ -142,3 +142,15 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .apr-testbox-list li{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:4px 0}
 .apr-deadlines{display:flex;flex-direction:column;gap:4px;margin:4px 0}
 .home-card{color:inherit;text-decoration:none;display:block}.home-card:hover{border-color:var(--primary)}
+/* 通知中心、审计日志（第 1 批 D3a） */
+.bell.on{background:var(--s2);color:var(--primary)}
+.nt-table .nt-unread .nt-text{font-weight:600;color:var(--text)}
+.nt-table .nt-text{overflow-wrap:anywhere}
+.filters .f-range{min-width:240px}
+.range-hint{margin:-4px 0 8px}
+/* 审计表列多：表格在自己的容器里横滑，页面不横滑 */
+.tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
+.au-table .au-diff{display:block;max-width:28em;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:none;color:var(--muted)}
+@media (max-width:860px){
+  .filters .f-range{width:100%;min-width:0;flex:1 1 100%}
+}
