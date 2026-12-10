@@ -104,5 +104,16 @@ public class InviteService {
     }
     audit.write(new Entry(Actor.staff(s.id(), s.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(s.id()), "接受邀请", Map.of("status", "INVITED"),
         Map.of("status", "ACTIVE", "2fa", Audit.CHANGED), null, ip, null, false));
+    // 首位超管激活了（激活后在职超管只有这一个）：crm admin-init 换邮箱重跑留下的其余"已邀请"超管行一并作废，
+    // 免得以后有人对它"重发邀请"又多出一个超管（PR #11 运维安全复审 🟢3）。已有在职超管时正常邀请的超管不受影响
+    if ("sa".equals(s.roleCode()) && repo.activeSuperAdmins() == 1) {
+      for (long other : repo.otherInvitedSuperAdmins(s.id())) {
+        repo.revokeInvites(other, now);
+        if (repo.disableInvited(other)) {
+          audit.write(new Entry(Actor.staff(s.id(), s.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(other), "首位超管·作废其余邀请",
+              Map.of("status", "INVITED"), Map.of("status", "DISABLED", "activatedBy", s.id()), null, ip, null, true));
+        }
+      }
+    }
   }
 }

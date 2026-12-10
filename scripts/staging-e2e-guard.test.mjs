@@ -48,7 +48,7 @@ test('只有 Selected branches、名单只有 staging 这一个分支时放行',
   assert.equal(r.status, 0, r.out);
 });
 
-test('反例：分支不对、读不到设置、没限定、Protected branches、名单多了别的、是 tag、通配符都拒绝', (t) => {
+test('反例：分支不对、读不到设置、没限定、Protected branches、两样都没选、名单多了别的、是 tag、通配符都拒绝', (t) => {
   if (!hasJq) {
     assert.ok(!process.env.CI, 'CI 上没有 jq：这条测试不能跳过');
     t.skip('这台机器没有 jq（CI 上会跑）');
@@ -59,6 +59,7 @@ test('反例：分支不对、读不到设置、没限定、Protected branches�
     ['读不到环境设置', [null, OK_POL], /读不到 staging 环境的保护设置/],
     ['没限定部署分支', [{ deployment_branch_policy: null }, OK_POL], /没有限定部署分支/],
     ['Protected branches', [{ deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } }, OK_POL], /Protected branches/],
+    ['两样都没选', [{ deployment_branch_policy: { protected_branches: false, custom_branch_policies: false } }, OK_POL], /部署分支设置认不出来/],
     ['读不到名单', [OK_ENV, null], /读不到 staging 环境的部署分支名单/],
     ['名单多了 main', [OK_ENV, { branch_policies: [{ name: 'staging', type: 'branch' }, { name: 'main', type: 'branch' }] }], /应只有 staging/],
     ['是 tag 不是分支', [OK_ENV, { branch_policies: [{ name: 'staging', type: 'tag' }] }], /应只有 staging/],
@@ -70,4 +71,25 @@ test('反例：分支不对、读不到设置、没限定、Protected branches�
     assert.notEqual(r.status, 0, `${name}：应拒绝，实际放行了。${r.out}`);
     assert.match(r.out, msg, name);
   }
+});
+
+// Step Summary 那一步（PR #11 测试审查 🟢2）：on / off / 认不出的值各写什么
+const sm = wf.match(/- name: 本次模式写进 Step Summary[^\n]*\n(?:(?! {6}- )[^\n]*\n)*? {8}run: \|\n((?: {10}[^\n]*\n)+)/);
+function summary(value) {
+  const dir = mkdtempSync(join(tmpdir(), 'crm-sum-'));
+  const out = join(dir, 'summary.md');
+  const r = spawnSync('bash', ['-e', '-c', sm[1].replace(/^ {10}/gm, '')], { env: { ...process.env, CRM_STAGING_IP_ALLOWLIST: value, GITHUB_STEP_SUMMARY: out }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const text = readFileSync(out, 'utf8');
+  rmSync(dir, { recursive: true, force: true });
+  return text;
+}
+
+test('Step Summary：白名单 on（含没填）写"测试管理员路径未验证"，off 写核对了正常路径，认不出的值写"变量值不认识"', () => {
+  assert.ok(sm, 'staging-e2e.yml 里没有写 Step Summary 那一步');
+  for (const v of ['', 'on', 'ON']) assert.match(summary(v), /白名单 on：测试管理员路径未验证/, v);
+  assert.match(summary('off'), /白名单 off：核对了测试管理员的正常路径/);
+  const bad = summary('yes');
+  assert.match(bad, /变量值不认识：CRM_STAGING_IP_ALLOWLIST=yes/);
+  assert.doesNotMatch(bad, /白名单 on|白名单 off/);
 });

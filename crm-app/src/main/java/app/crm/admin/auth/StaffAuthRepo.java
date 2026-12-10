@@ -233,13 +233,24 @@ class StaffAuthRepo {
     jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at) VALUES (?, ?, ?, ?)", hash, staffId, now, expires);
   }
 
-  /** 重发：这个员工以前的邀请链接全部作废 */
   /** 作废所有"已邀请、还没激活"的超管的未用邀请链接（crm admin-init 每次执行都先作废旧链接，PR #10 运维安全复审 🟡N1） */
   int revokeInvitedSuperAdminInvites(long saRoleId, LocalDateTime now) {
     return jdbc.update("UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at = ? WHERE s.role_id = ? AND s.status = 'INVITED'"
         + " AND i.used_at IS NULL AND i.revoked_at IS NULL", now, saRoleId);
   }
 
+  /** 除了 keepId 以外，"已邀请、还没激活"的超管（返回员工号，并锁住这些行） */
+  List<Long> otherInvitedSuperAdmins(long keepId) {
+    return jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'INVITED' AND s.id <> ? ORDER BY s.id FOR UPDATE",
+        Long.class, keepId);
+  }
+
+  /** 已邀请的员工作废：改成已停用（不能再激活，重发邀请也不行） */
+  boolean disableInvited(long id) {
+    return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'INVITED'", id) == 1;
+  }
+
+  /** 重发：这个员工以前的邀请链接全部作废 */
   int revokeInvites(long staffId, LocalDateTime now) {
     return jdbc.update("UPDATE staff_invite SET revoked_at = ? WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", now, staffId);
   }

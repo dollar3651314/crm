@@ -671,17 +671,34 @@ cmd_admin_init() {
   local out code msg link expires
   out="$(ops_call /internal/ops/bootstrap-admin "$(python3 -c 'import json, sys; print(json.dumps({"email": sys.argv[1], "name": sys.argv[2], "operator": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$email" "$name" "$op" "$(identity_json)")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
   { read -r code; read -r msg; } < <(ops_result <<< "$out")
-  if [ "$code" != 200 ]; then say "✗ 没有建（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1; fi
+  if [ "$code" != 200 ]; then
+    say "✗ 没有建（$code）：${msg:-看 docker compose -p crm logs crm-app}"
+    # 已经有在职超管：如果你自己还没激活过，说明链接被别人用掉了（PR #11 运维安全复审 🟡B）
+    if [ "$(python3 -c 'import json, sys
+try: print(json.loads(sys.stdin.read().partition("\r\n\r\n")[2]).get("code", ""))
+except Exception: print("")' <<< "$out")" = SUPER_ADMIN_EXISTS ]; then
+      say "你还没激活过却看到这条，说明链接已被别人用掉：按下面的办法停 crm，再找研发"
+      say_stop_crm
+    fi
+    exit 1
+  fi
   { read -r link; read -r expires; } < <(python3 -c '
 import json, sys
 body = sys.stdin.read().partition("\r\n\r\n")[2]
 d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
   say "✓ 已建首位超管（已邀请）。在你自己的浏览器里打开下面的链接，设密码、用 Authenticator 扫码绑 2FA："
   say "  $link"
-  say "链接 $expires（服务器时间）前有效、只能用一次，谁先打开谁就成为超管。"
+  say "链接 $expires（服务器时间）前有效、只能用一次，谁先用它设密码、绑 2FA，谁就成为超管。"
   say "这条链接等于超管账号的开通凭据：别复制给任何人或 AI；要截图先遮住整条链接（尤其 # 后面）。"
   say "漏了怎么作废：在你激活之前再执行一次本命令（同一个或别的邮箱都行），所有还没激活的超管旧链接立即作废、打印新链接；"
-  say "  打开链接时提示\"已激活，请登录\"而不是你激活的，说明已被别人用掉：停下，先停 crm（cd /opt/crm && docker compose -p crm stop crm-app web）再找研发"
+  say "  打开链接时提示\"已激活，请登录\"而不是你激活的，说明已被别人用掉：按下面的办法停 crm，再找研发"
+  say_stop_crm
+}
+
+# 出事时怎么停 crm（PR #11 运维安全复审 🟡B）：先停 crm-deploy.timer，否则它每分钟的 crm update 会马上把 crm-app、web 拉起来
+say_stop_crm() {
+  say "  停 crm：sudo systemctl stop crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web"
+  say "  （副作用：后台打不开，自动更新也停了；撤销：sudo systemctl start crm-deploy.timer，一分钟内自己起来）"
 }
 
 # 夜间任务链（技术方案 13.4）：只认定时器路径；人手动执行的 status / rerun 第 5 批起才有

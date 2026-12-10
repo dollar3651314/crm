@@ -508,11 +508,14 @@ test('reset-2fa：不是 root → 退出码 2；没加 --confirm → 只说明�
   const r2 = crm(RESET, sys(), d);
   assert.equal(r2.status, 1);
   assert.match(r2.stdout, /✗ 没有重置（404）：没有这个员工/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/reset-2fa'], '只发了这一次，没有重试、没有别的调用');
   d = fakeDocker();
   const timer = sys({ luid: UNSET, tty: 0, procs: [[100, 1, 'crm']], logs: {}, cgroup: '0::/system.slice/crm-nightly.service\n', nightly: 'abc' });
   const r3 = crm(RESET, timer, d, { INVOCATION_ID: 'abc' });
   assert.equal(r3.status, 1);
   assert.match(r3.stdout, /定时器不能执行 reset-2fa/);
+  // 被拒只记一条"拒绝·服务器命令"审计，不发重置请求（PR #11 测试审查 🟡A）
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
 });
 
 test('真脚本不认任何测试用环境变量：CRM_TEST_*、CRM_PROC、CRM_OPERATORS、SUDO_USER、SSH_USER_AUTH 都伪造好也不会被放行（PR #8 运维安全 🔴2）', () => {
@@ -608,11 +611,15 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.equal(body.operator, 'Amos');
   assert.equal(body.identity.loginUser, 'amos');
   assert.match(r.stdout, /http:\/\/127\.0\.0\.1:8081\/admin\/invite#abc/);
-  assert.match(r.stdout, /2026-12-13 10:00（服务器时间）前有效、只能用一次/);
+  assert.match(r.stdout, /2026-12-13 10:00（服务器时间）前有效、只能用一次，谁先用它设密码、绑 2FA，谁就成为超管/);
+  assert.match(r.stdout, /别复制给任何人或 AI；要截图先遮住整条链接/);
+  assert.match(r.stdout, /sudo systemctl stop crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
   d = fakeDocker();
   assert.equal(crm(['admin-init', '--email', 'a@b.c'], sys(), d).status, 2);
+  assert.equal(d.calls(), '', '缺参数：不进容器');
+  d = fakeDocker();
   assert.equal(crm(ADMIN_INIT.slice(0, -1), sys(), d).status, 2);
-  assert.equal(d.calls(), '');
+  assert.equal(d.calls(), '', '没 --confirm：不进容器');
   d = fakeDocker();
   const bad = crm(ADMIN_INIT, sys({ logs: { 70: accepted('amos', FP_BOB) } }), d);
   assert.equal(bad.status, 1);
@@ -621,6 +628,17 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   const exists = crm(ADMIN_INIT, sys(), d);
   assert.equal(exists.status, 1);
   assert.match(exists.stdout, /✗ 没有建（409）：已经有在职超管/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin'], '只调了这一次');
+  // 你还没激活过却看到"已有在职超管"：说明链接被别人用掉了，告诉 Amos 怎么停 crm（先停 crm-deploy.timer，PR #11 运维安全复审 🟡B）
+  assert.match(exists.stdout, /你还没激活过却看到这条，说明链接已被别人用掉：按下面的办法停 crm，再找研发/);
+  assert.match(exists.stdout, /sudo systemctl stop crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
+  assert.match(exists.stdout, /撤销：sudo systemctl start crm-deploy\.timer/);
+  // 别的错误不说这句
+  d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 409 \r\nContent-Type: application/json\r\n\r\n{"code":"EMAIL_EXISTS","message":"这个邮箱已经有员工"}' });
+  const taken = crm(ADMIN_INIT, sys(), d);
+  assert.equal(taken.status, 1);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin']);
+  assert.doesNotMatch(taken.stdout, /链接已被别人用掉/);
 });
 
 test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（loginuid 没设、cgroup、INVOCATION_ID 对得上），进容器跑任务链；人手动执行、带别的参数一律拒绝', () => {
@@ -812,28 +830,41 @@ test('真实 compose.yml + compose.public.yml 解析后：web 另听 0.0.0.0 的
 });
 
 // 机器检查（PR #10 测试复审 🟡3：拒绝类用例没断言副作用，PR #10 审查后已写进做法，复审又出现 → C165 ③ 改成机器检查）：
-// 本文件里断言"被拒"（退出码 2 / 不为 0）的用例，必须同时核对副作用（docker 调用记录、目录内容、文件在不在、进容器的请求）。
+// 本文件里每一处断言"被拒"（退出码 1、2，或不为 0），在它之后、下一处"被拒"之前，必须核对副作用（docker 调用记录、目录内容、文件在不在、
+// 进容器的请求）。按每个被拒结果判断，不按整条用例：同一条用例里多处拒绝只核了一处也报（PR #11 测试审查 🟡A）。
 const SIDE_EFFECT_CHECK = /onlyPs\(|\.calls\(\)|\.configCalls\(\)|\.execIn\(\)|resetCalls\(|readdirSync\(|existsSync\(/;
-const REJECTS = /\.status, 2\b|notEqual\(\w+\.status, 0\b/;
+const REJECT = /assert\.(?:equal|strictEqual)\([^;\n]*?\.status, [12]\b|assert\.notEqual\([^;\n]*?\.status, 0\b/g;
 export function rejectionsWithoutSideEffectCheck(src) {
-  return src
+  const out = [];
+  const blocks = src
     .split(/\n(?=test\()/)
-    .filter((b) => b.startsWith('test(') && !b.startsWith('test(\'机器检查') && !b.startsWith('test(\'反例：机器检查'))
-    .map((b) => (b.includes('\n});') ? b.slice(0, b.indexOf('\n});') + 4) : b)) // 只取到这条用例的结尾，后面的函数、注释不算
-    .filter((b) => REJECTS.test(b) && !SIDE_EFFECT_CHECK.test(b))
-    .map((b) => b.slice(6, 60));
+    .filter((b) => b.startsWith('test(') && !b.startsWith("test('机器检查") && !b.startsWith("test('反例：机器检查"))
+    .map((b) => (b.includes('\n});') ? b.slice(0, b.indexOf('\n});') + 4) : b)); // 只取到这条用例的结尾，后面的函数、注释不算
+  for (const b of blocks) {
+    const hits = [...b.matchAll(REJECT)];
+    hits.forEach((m, k) => {
+      const seg = b.slice(m.index, k + 1 < hits.length ? hits[k + 1].index : b.length);
+      if (!SIDE_EFFECT_CHECK.test(seg)) out.push(`${b.slice(6, 50)} … ${m[0].slice(0, 60)}`);
+    });
+  }
+  return out;
 }
 
-test('机器检查：断言"被拒"的用例都核对了副作用', () => {
+test('机器检查：每一处断言"被拒"之后都核对了副作用', () => {
   assert.deepEqual(rejectionsWithoutSideEffectCheck(readFileSync(fileURLToPath(import.meta.url), 'utf8')), []);
 });
 
-test('反例：机器检查能认出只断言退出码的拒绝类用例', () => {
+test('反例：机器检查能认出只断言退出码的拒绝、退出码 1 的拒绝、多处拒绝只核了一处', () => {
   const src = [
     "test('a', () => {\n  const r = run(['x']);\n  assert.equal(r.status, 2);\n});",
     "test('b', () => {\n  const r = run(['x']);\n  assert.equal(r.status, 2);\n  onlyPs(d);\n});",
     "test('c', () => {\n  assert.notEqual(r.status, 0, r.stdout);\n});",
     "test('d', () => {\n  assert.equal(r.status, 0);\n});",
+    "test('e', () => {\n  assert.equal(r.status, 1);\n});",
+    "test('f', () => {\n  assert.equal(r1.status, 2);\n  assert.equal(r2.status, 2);\n  assert.equal(d.calls(), '');\n});",
+    "test('g', () => {\n  assert.equal(r1.status, 2);\n  onlyPs(d1);\n  assert.equal(crm(['y']).status, 1);\n  assert.equal(d2.calls(), '');\n});",
   ].join('\n');
-  assert.deepEqual(rejectionsWithoutSideEffectCheck(src).map((x) => x[0]), ['a', 'c']);
+  const p = rejectionsWithoutSideEffectCheck(src);
+  assert.deepEqual(p.map((x) => x[0]), ['a', 'c', 'e', 'f'], p.join('\n'));
+  assert.match(p[3], /r1\.status/, 'f 里是第一处（r1）没核');
 });

@@ -3,7 +3,9 @@
 //   ② 整段能被 bash 解析（bash -n）；
 //   ③ 每一步（"# ①"…"# ⑨"开头的注释）都写明副作用：要么"只读"，要么"改了什么"并给出"撤销"；
 //   ④ 会在终端打印一次性凭据的那一节（整段里的一步，或 Amos 步骤里的一条）必须有"遮住"或"打码"的提醒（PR #10 运维安全复审 🟡N1；
-//      底线 1"截图前提醒打码"已写进做法还是漏了，按 C165 ③ 改成机器检查）。
+//      底线 1"截图前提醒打码"已写进做法还是漏了，按 C165 ③ 改成机器检查）；
+//   ⑤ 步骤号从 ① 起连续、不缺不重，"# ①"…"# ⑳"只许出现在行首（上一步末尾少了换行会把下一步的说明粘成命令参数，PR #11 运维安全复审 🟡A）；
+//   ⑥ 让 Amos 停 crm 的地方（项目地图这一节、deploy/crm 的输出）必须同时停 crm-deploy.timer，不然一分钟内被 crm update 拉起来（同上 🟡B）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -42,6 +44,30 @@ export function chunks(sectionMd) {
   }
   if (item) out.push(item);
   return out;
+}
+
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
+/** 整段里步骤号的问题：不是从 ① 起连续、有重复，或者步骤号没在行首（粘在上一行末尾） */
+export function stepNumberProblems(block) {
+  const out = [];
+  const nums = [];
+  block.split('\n').forEach((l, i) => {
+    const head = l.match(/^# ([①-⑳])/);
+    if (head) nums.push(head[1]);
+    const rest = head ? l.slice(3) : l;
+    if (/# [①-⑳]/.test(rest)) out.push(`第 ${i + 1} 行中间出现步骤号（上一步少了换行？）：${l.slice(0, 60)}`);
+  });
+  const want = [...CIRCLED].slice(0, nums.length);
+  if (nums.join('') !== want.join('')) out.push(`步骤号应从 ① 起连续不缺不重：现在是 ${nums.join('')}`);
+  return out;
+}
+
+/** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停 crm-deploy.timer */
+export function stopWithoutTimer(text) {
+  return text
+    .split('\n')
+    .filter((l) => /docker compose -p crm stop\b/.test(l) && !/systemctl stop crm-deploy\.timer/.test(l))
+    .map((l) => l.trim().slice(0, 80));
 }
 
 /** 打印凭据却没写"遮住 / 打码"的节 */
@@ -116,4 +142,36 @@ test('反例：打印凭据的节没写"遮住 / 打码"会报出来，写了的
   assert.equal(p.length, 2, JSON.stringify(p));
   assert.ok(p[0].startsWith('# ② 建超管'));
   assert.ok(p[1].startsWith('  3. 浏览器打开'));
+});
+
+test('整段的步骤号从 ① 起连续、只在行首', () => {
+  assert.deepEqual(stepNumberProblems(fence[1]), []);
+  assert.ok(fence[1].split('\n').filter((l) => /^# [①-⑳]/.test(l)).length >= 9);
+});
+
+test('反例：步骤号粘在上一行末尾、跳号、重复都会报出来', () => {
+  const glued = ['# ① 只读', 'echo a', '# ② 只读', 'echo "✓ 好了"# ③ 核对。只读', 'curl x'].join('\n');
+  const p = stepNumberProblems(glued);
+  assert.ok(p.some((x) => x.includes('第 4 行中间出现步骤号')), JSON.stringify(p));
+  assert.ok(stepNumberProblems(['# ① 只读', 'echo "✓"# ② 核对。只读', '# ③ 只读'].join('\n')).some((x) => x.includes('①③')), '粘掉的 ② 不算一步，后面就跳号');
+  assert.ok(stepNumberProblems(['# ① 只读', '# ③ 只读'].join('\n')).some((x) => x.includes('①③')));
+  assert.ok(stepNumberProblems(['# ① 只读', '# ② 只读', '# ② 只读'].join('\n')).some((x) => x.includes('①②②')));
+  assert.deepEqual(stepNumberProblems(['# ① 只读', '#    说明里提到第 ② 步不算', '# ② 只读'].join('\n')), []);
+});
+
+test('让 Amos 停 crm 的地方都先停 crm-deploy.timer（项目地图这一节、deploy/crm 的输出）', () => {
+  assert.deepEqual(stopWithoutTimer(section), []);
+  assert.deepEqual(stopWithoutTimer(readFileSync(join(root, 'deploy', 'crm'), 'utf8')), []);
+  assert.ok(section.match(/systemctl stop crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
+});
+
+test('反例：只写 docker compose stop、没停定时器的会报出来；down（拆掉整套的撤销说明）不在此列', () => {
+  const md = [
+    '  4. 出事了马上 `cd /opt/crm && sudo docker compose -p crm stop crm-app web` 再找研发。',
+    '  5. 出事了 `sudo systemctl stop crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`。',
+    '#    撤销：cd /opt/crm && docker compose -p crm down（加 -v 连数据库一起删）',
+  ].join('\n');
+  const p = stopWithoutTimer(md);
+  assert.equal(p.length, 1, JSON.stringify(p));
+  assert.ok(p[0].startsWith('4. 出事了'));
 });

@@ -79,6 +79,8 @@ jobs:
             echo "## staging-e2e 本次模式"
             if [ "$mode" = off ]; then
               echo "白名单 off：核对了测试管理员的正常路径（我是谁 200、允许列表外 TEST_ADMIN_FORBIDDEN、没令牌 401）。"
+            elif [ "$mode" != on ]; then
+              echo "**变量值不认识：CRM_STAGING_IP_ALLOWLIST=${CRM_STAGING_IP_ALLOWLIST}（只能是 on 或 off），用例一开始就停下，什么都没验证。**"
             else
               echo "**白名单 on：测试管理员路径未验证。** 只核对了「白名单外一律 IP_DENIED、伪造 X-Forwarded-For 无效」；令牌坏了、测试管理员失效时这里照样是绿的。"
               echo "验收对照表里 AC-14-03 标着「staging 未验证」；什么时候跑 off 模式由 Amos 定。"
