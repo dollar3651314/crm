@@ -460,6 +460,9 @@
     "to": "结束日期",
     "total": "共 {{total}} 条 · 第 {{page}} / {{pages}} 页",
     "perPage": "条/页",
+    "prevPage": "上一页",
+    "nextPage": "下一页",
+    "pageSize": "每页条数",
     "span": {
       "all": "全部",
       "today": "今天",
@@ -553,6 +556,7 @@
     "objIdNeedsType": "按编号筛要先选对象类型",
     "raw": "原始值",
     "rawTip": "对照表里没有这个值，按库里存的原样显示",
+    "optsFailed": "筛选项没取到，类别、经办人、动作下拉现在是空的：{{msg}}",
     "extra": "附带：",
     "sep": "；",
     "colon": "：",

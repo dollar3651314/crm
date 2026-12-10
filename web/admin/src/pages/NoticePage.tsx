@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Input, Popconfirm, Select, Table, Tag } from 'antd';
 import type { TFunction } from 'i18next';
@@ -7,9 +7,10 @@ import { api, errorText } from '../api';
 import { useNarrow } from '../hooks';
 import { useMe } from '../auth/me';
 import { Kpis } from '../components/ListBits';
-import { ErrorRetry, ListEmpty, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
+import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
+import { Bidi, visibleControls } from '../safeText';
 import { useListState } from '../listState';
-import { pager, type Page } from './listPaging';
+import { useCursorPages, type Page } from './listPaging';
 
 /** 站内信有变化（标已读、全部标已读）：顶栏铃铛重取未读数 */
 export const NOTICES_CHANGED_EVENT = 'crm:notices-changed';
@@ -48,9 +49,14 @@ function parse(p: string): Record<string, string> {
   }
 }
 
-/** 站内信文案：后端只存参数，按当前语言拼（不存 HTML；React 按文本显示） */
+/**
+ * 站内信文案：后端只存参数，按当前语言拼（不存 HTML；React 按文本显示）。参数里用户填的字（驳回原因、单号……）先把双向控制符、
+ * 零宽字符变成看得见的 \uXXXX（运维安全审查 🟢3），免得把后面的字倒过来显示。
+ */
 export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event' | 'params'>): string {
-  const p = parse(n.params);
+  const raw = parse(n.params);
+  const p: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) p[k] = typeof v === 'string' ? visibleControls(v) : v;
   if (n.event === 'E-39') {
     const type = (lang.startsWith('en') ? p.typeEn : p.typeZh) ?? p.type ?? '';
     if (p.result === 'REJECTED') return t('notices.e39.rejected', { no: p.no, type, reason: p.reason ?? '' });
@@ -108,17 +114,19 @@ export function NoticeListPage() {
   const narrow = useNarrow();
   const navigate = useNavigate();
   const [f, setF] = useListState<Filters>('notices', { q: '', sort: 'desc', size: 10 });
-  const [page, setPage] = useState(1);
-  const [asOf, setAsOf] = useState<number | undefined>();
+  const pg = useCursorPages();
+  const { page, after, loaded, reset } = pg;
   const [q, setQ] = useState(f.q);
   const [qErr, setQErr] = useState('');
   const [data, setData] = useState<Page<NoticeRow, Stats> | null>(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的；🟢5） */
+  const seq = useRef(0);
 
   const load = useCallback(() => {
-    const ps = new URLSearchParams({ page: String(page), size: String(f.size), sort: f.sort });
+    const ps = new URLSearchParams({ size: String(f.size), sort: f.sort });
     if (f.type) ps.set('type', f.type);
     if (f.read) ps.set('read', f.read);
     if (f.q.trim()) ps.set('q', f.q.trim());
@@ -127,22 +135,25 @@ export function NoticeListPage() {
       const v = sp[k];
       if (v) ps.set(k, v);
     }
-    if (asOf !== undefined && page > 1) ps.set('asOf', String(asOf));
+    if (after) ps.set('after', after);
+    const my = ++seq.current;
     setError('');
     api<Page<NoticeRow, Stats>>(`/api/admin/notices?${ps}`)
       .then((d) => {
+        if (my !== seq.current) return;
         setData(d);
-        if (page === 1) setAsOf(d.asOf);
+        loaded(page, d.next);
       })
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [f, page, asOf, t]);
+      .catch((e: unknown) => {
+        if (my === seq.current) setError(errorText(t, e));
+      });
+  }, [f, page, after, loaded, t]);
   useEffect(load, [load]);
 
-  /** 筛选变了回第 1 页、重新取快照号（LB-5） */
+  /** 筛选变了回第 1 页（LB-5） */
   const filter = (patch: Partial<Filters>) => {
     setF(patch);
-    setPage(1);
-    setAsOf(undefined);
+    reset();
   };
   const clear = () => {
     setQ('');
@@ -151,7 +162,8 @@ export function NoticeListPage() {
   };
   const search = (v: string) => {
     const x = v.trim();
-    if (x.length === 1) {
+    // 按字（码点）数，和后端一样：一个表情是 1 个字（🟢4）
+    if ([...x].length === 1) {
       setQErr(t('notices.qMin'));
       return;
     }
@@ -175,9 +187,8 @@ export function NoticeListPage() {
       const r = await api<{ marked: number }>('/api/admin/notices/read-all', {});
       setDone(t('notices.readAllDone', { n: r.marked }));
       changed();
-      setPage(1);
-      setAsOf(undefined);
-      load();
+      if (page === 1) load();
+      else reset();
     } catch (e) {
       setError(errorText(t, e));
     }
@@ -244,10 +255,7 @@ export function NoticeListPage() {
           loading={data === null && !error}
           dataSource={data?.items ?? []}
           locale={{ emptyText: data ? <ListEmpty filtered={filterN > 0} onClear={clear} title={t('notices.empty')} desc={t('notices.emptyD')} /> : ' ' }}
-          pagination={pager(t, data, page, f.size, (p, size) => {
-            if (size !== f.size) filter({ size });
-            else setPage(p);
-          })}
+          pagination={false}
           onChange={(_p, _f, sorter) => {
             const o = Array.isArray(sorter) ? sorter[0]?.order : sorter.order;
             const next = o === 'ascend' ? 'asc' : 'desc';
@@ -280,7 +288,7 @@ export function NoticeListPage() {
               key: 'text',
               render: (_: unknown, n) => (
                 <>
-                  <span className="nt-text">{noticeText(t, i18n.language, n)}</span>
+                  <Bidi className="nt-text" text={noticeText(t, i18n.language, n)} />
                   {narrow && <div className="subtle">{n.at}</div>}
                 </>
               ),
@@ -293,6 +301,9 @@ export function NoticeListPage() {
             },
           ]}
         />
+        {data && data.total > 0 && (
+          <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
+        )}
       </div>
     </>
   );

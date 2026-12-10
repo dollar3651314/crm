@@ -460,6 +460,9 @@
     "to": "End date",
     "total": "{{total}} total · page {{page}} of {{pages}}",
     "perPage": "/ page",
+    "prevPage": "Previous",
+    "nextPage": "Next",
+    "pageSize": "Rows per page",
     "span": {
       "all": "All",
       "today": "Today",
@@ -553,6 +556,7 @@
     "objIdNeedsType": "Choose an object type first",
     "raw": "raw value",
     "rawTip": "Not in the translation table; shown exactly as stored",
+    "optsFailed": "Couldn't load the filter options, so the category, operator and action lists are empty: {{msg}}",
     "extra": "Also: ",
     "sep": "; ",
     "colon": ": ",

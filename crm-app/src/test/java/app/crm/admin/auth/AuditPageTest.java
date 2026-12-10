@@ -378,6 +378,23 @@ class AuditPageTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("分页按 (时间, id) 走，不按 id 走（PR #18 测试审查 🟡2）：id 越大时间越早的 15 条，倒序、正序每页 10 都正好 15 条、按时间排、不重复不漏")
+  void 游标按时间和id() throws Exception {
+    Who sa = who("sa", "超管SA11");
+    String tag = "inv-" + System.nanoTime();
+    java.time.LocalDateTime now = java.time.LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC);
+    List<Long> ids = new ArrayList<>();
+    for (int k = 0; k < 15; k++) {
+      jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, high_risk)"
+          + " VALUES ('STAFF', ?, '倒', ?, '审批', 't', ?, '倒序', 0)", sa.id(), java.sql.Timestamp.valueOf(now.minusMinutes(k)), tag);
+      ids.add(jdbc.queryForObject("SELECT MAX(id) FROM audit_log WHERE object_type = 't' AND object_id = ?", Long.class, tag));
+    }
+    String base = "?objectType=t&objectId=" + tag + "&size=10";
+    assertThat(pages(sa, base).stream().flatMap(List::stream).toList()).isEqualTo(ids);
+    assertThat(pages(sa, base + "&sort=asc").stream().flatMap(List::stream).toList()).isEqualTo(ids.reversed());
+  }
+
+  @Test
   @DisplayName("坏参数一律 400、不是 500（PR #18 测试审查 🟡5、🟢6）：每页条数不是数字或超过整数、翻页位置乱写、经办人编号 19 位、类别 / 对象类型 / 动作超过 50 个字、对象编号超过 64 个字")
   void 坏参数都是400() throws Exception {
     Who sa = who("sa", "超管SA10");

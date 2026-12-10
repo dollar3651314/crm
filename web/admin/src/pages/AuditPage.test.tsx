@@ -51,13 +51,12 @@ const ODD = row({ id: 5, category: '资金', objectType: 'withdrawal', objectId:
 const page = (items: object[], over: object = {}) => ({
   items,
   total: items.length,
-  page: 1,
   size: 10,
-  asOf: 50,
+  next: null,
   stats: { records: items.length, today: 1, highRisk: 1, idViews: 0, from: '2026-11-11', to: '2026-12-10' },
   ...over,
 });
-const LIST = '/api/admin/audit?page=1&size=10&sort=desc';
+const LIST = '/api/admin/audit?size=10&sort=desc';
 const OPTS = '/api/admin/audit/options';
 const opts = (actions: string[] = []) => () => json({ categories: ['资金'], actors: [], actions });
 
@@ -143,7 +142,7 @@ test('🟢12 不是超管：没有"看证件"统计卡；SJ-8 类别选项只有
 });
 
 test('搜索至少 2 个字：1 个字就近提示、不发请求；2 个字带上 q', async () => {
-  const q = `/api/admin/audit?page=1&size=10&sort=desc&q=${encodeURIComponent('驳回')}`;
+  const q = `/api/admin/audit?size=10&sort=desc&q=${encodeURIComponent('驳回')}`;
   const f = loggedIn({ [LIST]: () => json(page([])), [OPTS]: opts(), [q]: () => json(page([row()])) }, FIN);
   renderAt('/audit');
   await screen.findByTestId('empty-never', {}, LONG);
@@ -271,4 +270,83 @@ test('🟡2 窄屏（390）每条一张卡片：第一行做了什么 + ★，�
   } finally {
     window.matchMedia = orig;
   }
+});
+
+test('测试审查 🟡2 游标翻页：第 2 页带上第 1 页给的 next 作 after，不发 page / asOf；换筛选回到第 1 页', async () => {
+  const items = Array.from({ length: 10 }, (_, i) => row({ id: 100 - i }));
+  const p2 = `${LIST}&after=1765357200000_91`;
+  const hr = `${LIST}&highRisk=true`;
+  const f = loggedIn({
+    [LIST]: () => json(page(items, { total: 12, next: '1765357200000_91' })),
+    [p2]: () => json(page([DISABLE, RESET], { total: 12 })),
+    [hr]: () => json(page([DISABLE])),
+    [OPTS]: opts(),
+  }, SA);
+  renderAt('/audit');
+  await loaded();
+  expect(screen.getByTestId('pager-total')).toHaveTextContent('共 12 条 · 第 1 / 2 页');
+  const user = setupUser();
+  await user.click(screen.getByTestId('pager-next'));
+  await waitFor(() => expect(screen.getByTestId('pager-total')).toHaveTextContent('第 2 / 2 页'));
+  expect(f.mock.calls.some(([u]) => u === p2)).toBe(true);
+  expect(screen.getByTestId('pager-next')).toBeDisabled();
+  await user.click(screen.getByRole('combobox', { name: '高危' }));
+  await user.click(await screen.findByTitle('只看高危', {}, LONG));
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === hr)).toBe(true));
+  expect(f.mock.calls.some(([u]) => String(u).includes('highRisk=true&after='))).toBe(false);
+  expect(f.mock.calls.some(([u]) => /[?&](page|asOf)=/.test(String(u)))).toBe(false);
+});
+
+test('运维安全审查 🟡1 前端：筛选项取不到要说出来、给"重试"，不悄悄变成空下拉', async () => {
+  let n = 0;
+  loggedIn({
+    [LIST]: () => json(page([row()])),
+    [OPTS]: () => (++n === 1 ? apiError(503, 'BUSY') : json({ categories: ['资金'], actors: [], actions: ['驳回'] })),
+  }, FIN);
+  renderAt('/audit');
+  await loaded();
+  const err = await screen.findByTestId('opts-error', {}, LONG);
+  expect(err).toHaveTextContent('筛选项没取到，类别、经办人、动作下拉现在是空的');
+  await setupUser().click(screen.getByTestId('opts-error-retry'));
+  await waitFor(() => expect(screen.queryByTestId('opts-error')).toBeNull());
+  expect(n).toBe(2);
+});
+
+test('🟢4 搜索至少 2 个字按"字"算：一个表情是 1 个字', async () => {
+  const f = loggedIn({ [LIST]: () => json(page([])), [OPTS]: opts() }, FIN);
+  renderAt('/audit');
+  await screen.findByTestId('empty-never', {}, LONG);
+  await setupUser().type(screen.getByRole('searchbox', { name: /搜经办人/ }), '😀{Enter}');
+  expect(await screen.findByTestId('q-err', {}, LONG)).toHaveTextContent('搜索至少输 2 个字');
+  expect(f.mock.calls.some(([u]) => String(u).includes('q='))).toBe(false);
+});
+
+test('运维安全审查 🟢3：经办人、对象名、原因隔离显示，方向控制符、零宽字符显示成 \\uXXXX', async () => {
+  const evil = row({ actorName: '王\u202E五', objectType: 'staff', objectName: '李\u200B四', reason: '离\u2066职' });
+  loggedIn({ [LIST]: () => json(page([evil])), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  const table = await loaded();
+  for (const s of ['王\\u202E五', '李\\u200B四', '离\\u2066职']) {
+    const el = within(table).getByText(s, { exact: false });
+    expect(el.closest('bdi')).not.toBeNull();
+  }
+  expect(table.textContent).not.toMatch(/[\u202E\u200B\u2066]/);
+});
+
+test('🟢5 连着换筛选：先发的请求后回来，不覆盖后发的结果', async () => {
+  const hr = `${LIST}&highRisk=true`;
+  let release: (v: Response) => void = () => {};
+  const slow = new Promise<Response>((r) => { release = r; });
+  loggedIn({ [LIST]: () => slow, [hr]: () => json(page([DISABLE])), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  const user = setupUser();
+  // 第一次（不带筛选）还没回来，就选了"只看高危"
+  await user.click(await screen.findByRole('combobox', { name: '高危' }, LONG));
+  await user.click(await screen.findByTitle('只看高危', {}, LONG));
+  await waitFor(() => expect(screen.getAllByTestId('au-object').map((x) => x.textContent)).toEqual(['员工 王五']), LONG);
+  await act(async () => {
+    release(json(page([ODD])));
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  expect(screen.getAllByTestId('au-object').map((x) => x.textContent)).toEqual(['员工 王五']);
 });

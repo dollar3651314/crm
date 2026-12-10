@@ -17,7 +17,7 @@ const notice = (id: number, over: object = {}) => ({
   read: id > 3,
   ...over,
 });
-const NOTICES = { items: Array.from({ length: 10 }, (_, i) => notice(i + 1)), total: 23, page: 1, size: 10, asOf: 99, stats: { all: 23, unread: 3, today: 5, from: '2026-11-11', to: '2026-12-10' } };
+const NOTICES = { items: Array.from({ length: 10 }, (_, i) => notice(i + 1)), total: 23, size: 10, next: '1765357200000_14', stats: { all: 23, unread: 3, today: 5, from: '2026-11-11', to: '2026-12-10' } };
 // 示例要前后一致（PR #18 产品审查 🟢13）：禁用的是员工、释放的是审批单；第 10 条是以后的资金类动作（对照表里还没有），显示原文 + "原始值"
 const audit = (id: number) => {
   const staff = id % 2 === 1;
@@ -41,7 +41,7 @@ const audit = (id: number) => {
     highRisk: staff,
   };
 };
-const AUDIT = { items: Array.from({ length: 10 }, (_, i) => audit(i + 1)), total: 512, page: 1, size: 10, asOf: 900, stats: { records: 512, today: 31, highRisk: 7, idViews: 2, from: '2026-11-11', to: '2026-12-10' } };
+const AUDIT = { items: Array.from({ length: 10 }, (_, i) => audit(i + 1)), total: 512, size: 10, next: '1765357200000_11', stats: { records: 512, today: 31, highRisk: 7, idViews: 2, from: '2026-11-11', to: '2026-12-10' } };
 const OPTS = { categories: ['账号与权限', '客户资料', '证件查看', '审批', '资金', '返佣', 'IB 结构', '销售', '风控', '系统'], actors: [{ value: 'STAFF:7', type: 'STAFF', name: 'Customer Service Supervisor K2' }], actions: ['禁用', '释放'] };
 
 async function openMocked(page: Page, lang: 'zh-CN' | 'en', path: string, theme?: 'light' | 'dark') {
@@ -95,7 +95,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
       expect(sw, label(`表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
       await inside(page, '.nt-table tbody tr.ant-table-row td', width, label('单元格'));
-      await inside(page, '.ant-pagination', width, label('分页条'));
+      await inside(page, '[data-testid=pager]', width, label('分页条'));
       await ctx.close();
     });
 
@@ -120,7 +120,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       }
       await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await noPageScroll(page, label('审计日志'));
-      await inside(page, '.ant-pagination', width, label('分页条'));
+      await inside(page, '[data-testid=pager]', width, label('分页条'));
       if (width === 390) {
         // 卡片：第一行做了什么 + ★，卡片和里面的每一行都在屏幕内（长英文换行，不撑宽）
         await inside(page, '.au-card', width, label('卡片'));

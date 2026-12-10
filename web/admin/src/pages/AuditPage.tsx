@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Button, Input, Pagination, Select, Table, Tag, Tooltip } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Input, Select, Table, Tag, Tooltip } from 'antd';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { useNarrow } from '../hooks';
 import { Kpis } from '../components/ListBits';
-import { ErrorRetry, ListEmpty, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
+import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
+import { Bidi, visibleControls } from '../safeText';
 import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { useListState } from '../listState';
-import { pager, type Page } from './listPaging';
+import { useCursorPages, type Page } from './listPaging';
 import { OBJECT_TYPE_KEYS, actionLabel, actionOptions, categoryLabel, changes, extras, objectLabel, objectTypeLabel, systemSuffix, type Shown } from './auditText';
 
 export interface AuditRow {
@@ -50,10 +51,10 @@ interface Options {
 /** 查不到对照的值：原样显示，后面灰字"原始值"（🔴1） */
 export function RawText({ v }: { v: Shown }) {
   const { t } = useTranslation();
-  if (!v.raw) return <>{v.text}</>;
+  if (!v.raw) return <Bidi text={v.text} />;
   return (
     <>
-      {v.text}
+      <Bidi text={v.text} />
       <Tooltip title={t('audit.rawTip')}>
         <span className="raw-tag" data-testid="raw">{t('audit.raw')}</span>
       </Tooltip>
@@ -83,7 +84,7 @@ function ObjectCell({ r }: { r: AuditRow }) {
   if (!o) return <span className="subtle">—</span>;
   return (
     <span data-testid="au-object">
-      <RawText v={o.type} /> <span className="au-obj-name">{o.name}</span>
+      <RawText v={o.type} /> <Bidi className="au-obj-name" text={o.name} />
     </span>
   );
 }
@@ -169,14 +170,18 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
   const lang = i18n.language;
   const narrow = useNarrow();
   const [f, setF] = useListState<Filters>('audit', DEFAULTS);
-  const [page, setPage] = useState(1);
-  const [asOf, setAsOf] = useState<number | undefined>();
+  const pg = useCursorPages();
+  const { page, after, loaded, reset } = pg;
   const [q, setQ] = useState(f.q);
   const [qErr, setQErr] = useState('');
   const [objId, setObjId] = useState(f.objectId ?? '');
   const [data, setData] = useState<Page<AuditRow, Stats> | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
+  const [optsErr, setOptsErr] = useState('');
+  const [optsTry, setOptsTry] = useState(0);
   const [error, setError] = useState('');
+  /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的；🟢5） */
+  const seq = useRef(0);
   const [showFilters, setShowFilters] = useState(false);
 
   const range = new URLSearchParams();
@@ -187,14 +192,24 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
   }
   const rangeKey = range.toString();
 
+  // 筛选项取不到要说出来、给"重试"（运维安全审查 🟡1：原来悄悄变成空下拉，像"没有数据"）
   useEffect(() => {
+    let live = true;
+    setOptsErr('');
     api<Options>(`/api/admin/audit/options${rangeKey ? `?${rangeKey}` : ''}`)
-      .then(setOpts)
-      .catch(() => setOpts(null));
-  }, [rangeKey]);
+      .then((o) => live && setOpts(o))
+      .catch((e: unknown) => {
+        if (!live) return;
+        setOpts(null);
+        setOptsErr(errorText(t, e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [rangeKey, optsTry, t]);
 
   const load = useCallback(() => {
-    const ps = new URLSearchParams({ page: String(page), size: String(f.size), sort: f.sort });
+    const ps = new URLSearchParams({ size: String(f.size), sort: f.sort });
     for (const k of ['category', 'actor', 'objectType', 'objectId', 'action', 'highRisk'] as const) {
       const v = f[k];
       if (v) ps.set(k, v);
@@ -205,21 +220,24 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
       if (v) ps.set(k, v);
     }
     if (f.q.trim()) ps.set('q', f.q.trim());
-    if (asOf !== undefined && page > 1) ps.set('asOf', String(asOf));
+    if (after) ps.set('after', after);
+    const my = ++seq.current;
     setError('');
     api<Page<AuditRow, Stats>>(`/api/admin/audit?${ps}`)
       .then((d) => {
+        if (my !== seq.current) return;
         setData(d);
-        if (page === 1) setAsOf(d.asOf);
+        loaded(page, d.next);
       })
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [f, page, asOf, t]);
+      .catch((e: unknown) => {
+        if (my === seq.current) setError(errorText(t, e));
+      });
+  }, [f, page, after, loaded, t]);
   useEffect(load, [load]);
 
   const filter = (patch: Partial<Filters>) => {
     setF(patch);
-    setPage(1);
-    setAsOf(undefined);
+    reset();
   };
   const clear = () => {
     setQ('');
@@ -229,7 +247,8 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
   };
   const search = (v: string) => {
     const s = v.trim();
-    if (s.length === 1) {
+    // 按字（码点）数，和后端一样：一个表情是 1 个字（🟢4）
+    if ([...s].length === 1) {
       setQErr(t('audit.qMin'));
       return;
     }
@@ -260,6 +279,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
       </div>
       <p className="hint">{t('audit.sub')}</p>
       {error && <ErrorRetry message={error} onRetry={load} />}
+      {optsErr && <ErrorRetry id="opts-error" message={t('audit.optsFailed', { msg: optsErr })} onRetry={() => setOptsTry((n) => n + 1)} />}
       {s &&
         (narrow ? (
           <p className="kpi-line" data-testid="kpi-line">
@@ -288,7 +308,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
           options={(opts?.categories ?? []).map((c) => ({ value: c, label: categoryLabel(lang, c).text }))} />
         <Select allowClear showSearch optionFilterProp="label" aria-label={t('audit.col.actor')} placeholder={t('audit.col.actor')} value={f.actor} className="f-sel"
           onChange={(v) => filter({ actor: v })}
-          options={(opts?.actors ?? []).map((a) => ({ value: a.value, label: actorLabel(t, lang, { actorType: a.type, actorName: a.name }) }))} />
+          options={(opts?.actors ?? []).map((a) => ({ value: a.value, label: visibleControls(actorLabel(t, lang, { actorType: a.type, actorName: a.name })) }))} />
         <Select allowClear aria-label={t('audit.objType')} placeholder={t('audit.objType')} value={f.objectType} className="f-sel" data-testid="obj-type"
           onChange={(v) => {
             if (!v) setObjId('');
@@ -316,17 +336,15 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
               <div className="au-card-1">
                 <b><RawText v={actionLabel(lang, r.action)} /></b> {star(r)}
               </div>
-              <div className="subtle">{actorLabel(t, lang, r)} · {r.at}</div>
+              <div className="subtle"><Bidi text={actorLabel(t, lang, r)} /> · {r.at}</div>
               <div><ObjectCell r={r} /> <span className="subtle">· <RawText v={categoryLabel(lang, r.category)} /></span></div>
               <Changes r={r} />
-              {r.reason && <div className="subtle">{t('audit.col.reason')}{t('audit.colon')}{r.reason}</div>}
+              {r.reason && <div className="subtle">{t('audit.col.reason')}{t('audit.colon')}<Bidi text={r.reason} /></div>}
             </div>
           ))}
           {data && data.total > 0 && (
-            <Pagination className="au-card-pager" {...pager(t, data, page, f.size, (p, size) => {
-              if (size !== f.size) filter({ size });
-              else setPage(p);
-            })} />
+            <ListPager className="au-card-pager" total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onPrev={pg.prev} onNext={pg.next}
+              onSize={(size) => filter({ size })} />
           )}
         </div>
       ) : (
@@ -338,10 +356,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
             dataSource={data?.items ?? []}
             scroll={{ x: 1100 }}
             locale={{ emptyText: data ? empty : ' ' }}
-            pagination={pager(t, data, page, f.size, (p, size) => {
-              if (size !== f.size) filter({ size });
-              else setPage(p);
-            })}
+            pagination={false}
             onChange={(_p, _f, sorter) => {
               const o = Array.isArray(sorter) ? sorter[0]?.order : sorter.order;
               const next = o === 'ascend' ? 'asc' : 'desc';
@@ -356,7 +371,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
                 sortOrder: f.sort === 'asc' ? 'ascend' : 'descend',
                 sortDirections: ['descend', 'ascend', 'descend'],
               },
-              { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <span>{actorLabel(t, lang, r)}{r.ip && <div className="subtle">{r.ip}</div>}</span> },
+              { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <span><Bidi text={actorLabel(t, lang, r)} />{r.ip && <div className="subtle">{r.ip}</div>}</span> },
               {
                 title: t('audit.col.action'),
                 key: 'action',
@@ -370,9 +385,12 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
               },
               { title: t('audit.col.object'), key: 'object', render: (_: unknown, r) => <ObjectCell r={r} /> },
               { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <Changes r={r} /> },
-              { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => v ?? '—' },
+              { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <Bidi text={v} /> : '—') },
             ]}
           />
+          {data && data.total > 0 && (
+            <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
+          )}
         </div>
       )}
     </>

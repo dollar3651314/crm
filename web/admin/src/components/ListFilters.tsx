@@ -72,10 +72,37 @@ export function ListEmpty({ filtered, title, desc, onClear }: { filtered: boolea
 }
 
 /** 出错提示 + "重试"（LB-8） */
-export function ErrorRetry({ message, onRetry }: { message: string; onRetry: () => void }) {
+export function ErrorRetry({ message, onRetry, id }: { message: string; onRetry: () => void; id?: string }) {
   const { t } = useTranslation();
   return (
-    <Alert type="error" message={message} style={{ marginBottom: 12 }} data-testid="error"
-      action={<Button size="small" onClick={onRetry} data-testid="retry">{t('list.retry')}</Button>} />
+    <Alert type="error" message={message} style={{ marginBottom: 12 }} data-testid={id ?? 'error'}
+      action={<Button size="small" onClick={onRetry} data-testid={id ? `${id}-retry` : 'retry'}>{t('list.retry')}</Button>} />
+  );
+}
+
+/**
+ * 分页条（LB-5；游标翻页，PR #18 测试审查 🟡2）："共 N 条 · 第 x / y 页"、上一页、下一页、每页 10 / 20 / 50。
+ * 只能一页一页翻（下一页从这一页最后一行之后接着取），所以没有页码按钮。
+ */
+export function ListPager({ total, page, size, hasNext, onPrev, onNext, onSize, className }: {
+  total: number;
+  page: number;
+  size: number;
+  hasNext: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onSize: (size: number) => void;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const pages = Math.max(1, Math.ceil(total / size));
+  return (
+    <div className={className ? `list-pager ${className}` : 'list-pager'} data-testid="pager">
+      <span className="subtle" data-testid="pager-total">{t('list.total', { total, page, pages })}</span>
+      <Button size="small" onClick={onPrev} disabled={page <= 1} data-testid="pager-prev">{t('list.prevPage')}</Button>
+      <Button size="small" onClick={onNext} disabled={!hasNext} data-testid="pager-next">{t('list.nextPage')}</Button>
+      <Select size="small" value={size} aria-label={t('list.pageSize')} data-testid="pager-size" onChange={onSize}
+        options={[10, 20, 50].map((n) => ({ value: n, label: `${n} ${t('list.perPage')}` }))} />
+    </div>
   );
 }

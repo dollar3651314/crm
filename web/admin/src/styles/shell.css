@@ -171,3 +171,9 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 @media (max-width:860px){
   .filters .f-range{width:100%;min-width:0;flex:1 1 100%}
 }
+
+/* 分页条（游标翻页：共 N 条 · 第 x / y 页、上一页、下一页、每页条数；PR #18 测试审查 🟡2） */
+.list-pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin:12px 0}
+.list-pager .ant-select{width:96px}
+/* 用户填的字和外面的方向隔开（运维安全审查 🟢3） */
+.bidi{unicode-bidi:isolate}

@@ -38,13 +38,12 @@ const e39 = (id: number, over: object = {}, params: object = {}) => ({
 const page = (items: object[], over: object = {}) => ({
   items,
   total: items.length,
-  page: 1,
   size: 10,
-  asOf: 99,
+  next: null,
   stats: { all: items.length, unread: items.filter((x) => !(x as { read: boolean }).read).length, today: 1, from: '2026-11-11', to: '2026-12-10' },
   ...over,
 });
-const LIST = '/api/admin/notices?page=1&size=10&sort=desc';
+const LIST = '/api/admin/notices?size=10&sort=desc';
 
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
@@ -150,19 +149,64 @@ test('🟡5 搜索：占位写"搜单号、类型、驳回原因"；1 个字就�
   expect(box).toHaveValue('');
 });
 
-test('LB-5 分页：第 2 页带上第 1 页拿到的快照号 asOf；底部"共 N 条 · 第 x / y 页"', async () => {
+test('LB-5 分页（测试审查 🟡2 游标）：下一页把上一页给的 next 原样带到 after、不发 page / asOf；"上一页"回到第 1 页不带 after；底部"共 N 条 · 第 x / y 页"', async () => {
   const items = Array.from({ length: 10 }, (_, i) => e39(i + 1, { read: true }));
-  const p2 = '/api/admin/notices?page=2&size=10&sort=desc&asOf=99';
-  const f = loggedIn({ [LIST]: () => json(page(items, { total: 23 })), [p2]: () => json(page([e39(11, { read: true })], { total: 23, page: 2 })) });
+  const p2 = '/api/admin/notices?size=10&sort=desc&after=1765357200000_1';
+  const f = loggedIn({ [LIST]: () => json(page(items, { total: 23, next: '1765357200000_1' })), [p2]: () => json(page([e39(11, { read: true })], { total: 23 })) });
   renderAt('/notices');
   expect(await screen.findByText('共 23 条 · 第 1 / 3 页', {}, LONG)).toBeInTheDocument();
-  await setupUser().click(screen.getByTitle('2'));
+  expect(screen.getByTestId('pager-prev')).toBeDisabled();
+  const user = setupUser();
+  await user.click(screen.getByTestId('pager-next'));
   expect(await screen.findByText('你发起的测试审批 APR-2026-00011 已通过', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByTestId('pager-total')).toHaveTextContent('共 23 条 · 第 2 / 3 页');
   expect(f.mock.calls.some(([u]) => u === p2)).toBe(true);
+  expect(f.mock.calls.some(([u]) => /[?&](page|asOf)=/.test(String(u)))).toBe(false);
+  // 最后一页 next 是 null："下一页"不能点
+  expect(screen.getByTestId('pager-next')).toBeDisabled();
+  const before = f.mock.calls.filter(([u]) => u === LIST).length;
+  await user.click(screen.getByTestId('pager-prev'));
+  expect(await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
+  expect(f.mock.calls.filter(([u]) => u === LIST).length).toBe(before + 1);
+});
+
+test('🟢5 连着换筛选：先发的请求后回来，不覆盖后发的结果', async () => {
+  const typed = `${LIST}&type=APPROVAL`;
+  let release: (v: Response) => void = () => {};
+  const slow = new Promise<Response>((r) => { release = r; });
+  loggedIn({ [LIST]: () => slow, [typed]: () => json(page([e39(2)])) });
+  renderAt('/notices');
+  const user = setupUser();
+  // 第一次（不带类型）还没回来，就选了类型
+  await user.click(await screen.findByRole('combobox', { name: '类型' }, LONG));
+  await user.click(await screen.findByTitle('审批', {}, LONG));
+  expect(await screen.findByText('你发起的测试审批 APR-2026-0002 已通过', {}, LONG)).toBeInTheDocument();
+  await act(async () => {
+    release(json(page([e39(3)])));
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  expect(screen.queryByText('你发起的测试审批 APR-2026-0003 已通过')).toBeNull();
+  expect(screen.getByText('你发起的测试审批 APR-2026-0002 已通过')).toBeInTheDocument();
+});
+
+test('🟢4 搜索至少 2 个字按"字"算：一个表情是 1 个字（不按 UTF-16 算成 2）', async () => {
+  const f = loggedIn({ [LIST]: () => json(page([e39(1)])) });
+  renderAt('/notices');
+  await screen.findByRole('table', {}, LONG);
+  await setupUser().type(screen.getByRole('searchbox', { name: '搜单号、类型、驳回原因' }), '😀{Enter}');
+  expect(await screen.findByTestId('q-err', {}, LONG)).toHaveTextContent('搜索至少输 2 个字');
+  expect(f.mock.calls.some(([u]) => String(u).includes('q='))).toBe(false);
+});
+
+test('运维安全审查 🟢3：通知里用户填的字（驳回原因）隔离显示，方向控制符、零宽字符显示成 \\uXXXX', async () => {
+  loggedIn({ [LIST]: () => json(page([e39(6, { read: true }, { result: 'REJECTED', reason: '资料\u202E不全\u200B' })])) });
+  renderAt('/notices');
+  const cell = await screen.findByText('你发起的测试审批 APR-2026-0006 被驳回：资料\\u202E不全\\u200B', {}, LONG);
+  expect(cell.closest('bdi')).not.toBeNull();
 });
 
 test('LB-6 Q8 筛选只在这次浏览器会话里记：换页回来还在；回到登录页就清掉', async () => {
-  const typed = '/api/admin/notices?page=1&size=10&sort=desc&type=APPROVAL';
+  const typed = '/api/admin/notices?size=10&sort=desc&type=APPROVAL';
   const f = loggedIn({ [LIST]: () => json(page([])), [typed]: () => json(page([])) });
   const { unmount } = renderAt('/notices');
   const user = setupUser();

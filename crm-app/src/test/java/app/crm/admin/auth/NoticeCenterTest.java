@@ -347,6 +347,21 @@ class NoticeCenterTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("分页按 (时间, id) 走，不按 id 走（PR #18 测试审查 🟡2）：id 越大时间越早的 15 条（例如两个事务先拿时间后插入），倒序、正序每页 10 都正好 15 条、按时间排、不重复不漏")
+  void 游标按时间和id() throws Exception {
+    Who a = who("cs", "员工T");
+    LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    List<Long> ids = new ArrayList<>();
+    for (int k = 0; k < 15; k++) {
+      notices.insert(a.id(), "SYSTEM", "E-39", "{\"no\":\"倒" + k + "\"}", "approval", "0", "inv:" + a.id() + ":" + k, now.minusMinutes(k));
+      ids.add(jdbc.queryForObject("SELECT id FROM staff_notice WHERE source_key = ?", Long.class, "inv:" + a.id() + ":" + k));
+    }
+    // 倒序 = 时间最近的在前 = id 最小的在前
+    assertThat(pages(a, "?size=10").stream().flatMap(List::stream).toList()).isEqualTo(ids);
+    assertThat(pages(a, "?size=10&sort=asc").stream().flatMap(List::stream).toList()).isEqualTo(ids.reversed());
+  }
+
+  @Test
   @DisplayName("同一个事件同一人只一条（source_key，PR #18 测试审查 🟡1）：站内信已经有了（重放、补发）再通过，不是 500——审批照常通过、步骤和审计照常写，站内信还是那一条")
   void 站内信已经发过不报错() throws Exception {
     Who i = who("cs", "发起人N6");
