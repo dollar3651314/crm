@@ -7,6 +7,11 @@
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
 #                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
 #                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒。核对完进 crm-app 容器重置
+#   crm admin-init --email <邮箱> --name <姓名> --operator <姓名> --confirm
+#                             建首位超管（一个在职超管都没有时才能用；开发计划 07"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）。
+#                             执行人核对同 reset-2fa；打印一次性的邀请链接（72 小时），打开后设密码、绑 2FA
+#   crm nightly --from-timer  只给 crm-nightly.timer 调（技术方案 13.4）：核对是系统级 crm-nightly.service 拉起的，再进容器跑当天的夜间任务链
+#                             （第 1 批还没有任务，只记一条"系统·定时器"审计）。人手动执行一律拒绝；status / rerun 第 5 批起才有
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
 #
@@ -92,6 +97,8 @@ SECURITY_ALERT_EMAILS=
 CRM_TEST_ADMIN_TOKEN_SHA256=
 # 客户端 IP（可选）：默认不信任任何 X-Forwarded-For；web 前面另有反向代理 / 负载均衡时，填它的地址或网段（逗号分隔）
 CRM_REAL_IP_FROM=
+# 后台地址（邀请链接用，不带结尾的 /）。不填 = http://127.0.0.1:8081（经 SSH 隧道 ssh -L 8081:127.0.0.1:8081 访问）
+CRM_ADMIN_URL=
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
@@ -120,6 +127,67 @@ OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 UNIT
+}
+
+# 别的项目在跑的容器（运维安全复审遗留 🟡 a，第 1 批 C 核实）：按 compose 项目名认，容器名前缀兜底。
+#   Trading：deploy/kit/docker-compose.yml 第 38 行 name: trading，deploy/check.sh 用 --project-name trading（Trading main 6f1c325）
+#   TopUP：deploy/compose.yml 第 9 行 name: topup，deploy/kit/topup.sh 用 --project-name topup（TopUP main 402ac1c）
+# 两边的容器名因此都是 <项目名>-<服务名>-<序号>；打印"容器名 项目名"，一行一个
+other_projects() {
+  docker ps --format '{{.Names}} {{.Label "com.docker.compose.project"}}' 2>/dev/null \
+    | awk '$1 ~ /^(trading|topup)[-_]/ || $2 == "trading" || $2 == "topup" { print $1 }' || true
+}
+
+write_nightly_timer() {
+  # 技术方案 13.4：夜间任务链由系统级 crm-nightly.service 跑（不经过允许名单，入口 crm nightly --from-timer 只认这个单元）。
+  # 服务器日 0 点 = 纽约 17:00（技术方案 10.1），定时器按纽约时间写，夏令时自动跟着变；17:05 跑，留 5 分钟给 MT5 那边收尾【推断】
+  say "写 crm-nightly.service / crm-nightly.timer（每天服务器时间 00:05 调一次 crm nightly --from-timer）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-nightly.service、crm-nightly.timer"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-nightly.service" <<UNIT
+[Unit]
+Description=crm: nightly task chain (server day boundary)
+[Service]
+Type=oneshot
+WorkingDirectory=$CRM_HOME
+ExecStart=$CRM_HOME/crm nightly --from-timer
+UNIT
+  cat >"$CRM_SYSTEMD_DIR/crm-nightly.timer" <<UNIT
+[Unit]
+Description=crm: run the nightly chain at 00:05 server time (17:05 New York)
+[Timer]
+OnCalendar=*-*-* 17:05:00 America/New_York
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+# 控制台 root 路径的加固（PR #8 运维安全复审 🟡1）：内核审计开 --loginuid-immutable，已经设好的 loginuid 谁都改不了（root 也不行）。
+# 没开时，root 能把自己的 loginuid 改成 0 冒充"控制台 root"；开了以后 crm 才认控制台 root 路径（见 check_operator）。
+# 注意：这是整台机器的内核设置（对同机的 Trading、TopUP 也生效；只影响"改 loginuid"，不影响登录），要 auditd（开源、系统包）。
+harden_loginuid() {
+  local rules=/etc/audit/rules.d/10-crm-loginuid.rules
+  if ! command -v auditctl >/dev/null 2>&1; then
+    say "没有 auditd：用系统包安装（开源，只用来锁定 loginuid）"
+    run apt-get install -y auditd
+  fi
+  say "写 $rules（--loginuid-immutable：已经设好的登录身份不能再改）并立即加载"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $rules；augenrules --load"; return; fi
+  mkdir -p "$(dirname "$rules")"
+  printf '%s\n' '# crm：登录身份（loginuid）设好后不能再改（crm 认"控制台 root"靠它，PR #8 运维安全复审 🟡1）' '--loginuid-immutable' >"$rules"
+  augenrules --load >/dev/null 2>&1 || auditctl --loginuid-immutable >/dev/null 2>&1 || true
+  if loginuid_locked; then say "loginuid 已锁定"; else say "提醒：loginuid 还没锁定（看 auditctl -s 的 loginuid_immutable），控制台 root 路径在锁定前一律拒绝；重启一次后再看"; fi
+}
+
+# sshd 不许 root 登录（技术方案 13.5；身份核对靠"只有 Amos 一个能 SSH 登录的账号"）。只检查、提醒，不替 Amos 改 sshd 配置
+check_sshd() {
+  local v
+  v="$(sshd_permit_root_login)"
+  case "$v" in
+    no) say "sshd：PermitRootLogin no（root 不能 SSH 登录）" ;;
+    "") say "提醒：读不到 sshd 的 PermitRootLogin（sshd -T），请自己确认 root 不能 SSH 登录" ;;
+    *) say "提醒：sshd 的 PermitRootLogin 是 $v，要改成 no：在 /etc/ssh/sshd_config.d/ 里加一行 PermitRootLogin no，然后 systemctl reload ssh（项目地图\"环境\"一节）" ;;
+  esac
 }
 
 # 读 .env 里一个变量的值（不 source，不执行里面的任何东西）
@@ -179,10 +247,15 @@ cmd_install() {
   run chmod 755 "$CRM_HOME/crm"
   write_env
   write_timer
+  write_nightly_timer
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
     run systemctl daemon-reload
-    run systemctl enable --now crm-deploy.timer
+    run systemctl enable --now crm-deploy.timer crm-nightly.timer
+    harden_loginuid
+  else
+    say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器、不改内核审计设置）"
   fi
+  check_sshd
   say "完成。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
 }
 
@@ -214,9 +287,7 @@ cmd_update() {
   fi
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
-  # 运维安全复审遗留 🟡 a：Trading 的容器名是 trading- 前缀（Trading 已核实，Trading PR #98 按 crm- 前缀认 crm，对称）；
-  # TODO：TopUP 的 topup- 前缀只是文档线索，待核实后再定（这条遗留项保持打开）
-  others="$(docker ps --format '{{.Names}}' | grep -E '^(trading|topup)[-_]' || true)"
+  others="$(other_projects)"
   if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
   # crm 还没起来时，先看可用内存
   if [ -z "$(docker ps --format '{{.Names}}' | grep -E '^crm-crm-app-' || true)" ]; then
@@ -260,6 +331,9 @@ ssh_auth_log() {
   printf '%s\n' "$out"
 }
 nightly_invocation() { systemctl show crm-nightly.service -p InvocationID --value 2>/dev/null || true; }
+# 内核审计的 loginuid 是否已锁定（auditctl -s 里 loginuid_immutable 1）
+loginuid_locked() { auditctl -s 2>/dev/null | grep -qE '^loginuid_immutable 1'; }
+sshd_permit_root_login() { { sshd -T 2>/dev/null || true; } | awk '$1 == "permitrootlogin" { print $2; exit }'; }
 # 文件属于 root、组和别人都不能写
 file_owner_ok() { [ "$(stat -c '%u' "$1")" = 0 ] && [ $((8#$(stat -c '%a' "$1") & 8#022)) = 0 ]; }
 
@@ -294,6 +368,20 @@ sshd_ancestors() {
   return 0
 }
 
+# 祖先进程里有没有 login（控制台登录是 agetty → login → shell；systemd-run、openvt 拉起来的没有）
+has_login_ancestor() {
+  local p pid ppid comm n=0
+  p="$(proc_dir)"; pid="$(self_pid)"
+  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 64 ]; do
+    comm="$(cat "$p/$pid/comm" 2>/dev/null || true)"
+    [ "$comm" = login ] && return 0
+    ppid="$(sed 's/.*) //' "$p/$pid/stat" 2>/dev/null | awk '{print $2}')"
+    if [ "$ppid" = "$pid" ]; then break; fi
+    pid=$ppid; n=$((n + 1))
+  done
+  return 1
+}
+
 # 这次 SSH 登录用的公钥指纹（只认 sshd 给这个登录名记的 Accepted publickey）；取不到打印"无"
 ssh_fingerprint() {
   local user=$1 pid line fp=""
@@ -305,7 +393,7 @@ ssh_fingerprint() {
   printf '%s' "${fp:-无}"
 }
 
-# 定时器路径（给第 2 批起的 crm nightly --from-timer 用）：loginuid 没设、在系统级 crm-nightly.service 里、INVOCATION_ID 和 systemd 记的一致
+# 定时器路径（crm nightly --from-timer 用）：loginuid 没设、在系统级 crm-nightly.service 里、INVOCATION_ID 和 systemd 记的一致
 from_timer() {
   local cg want
   [ "$(login_uid)" = "$UNSET_UID" ] || return 1
@@ -341,7 +429,7 @@ identify() {
   if [[ "$id_luid" =~ ^[0-9]+$ ]] && [ "$id_luid" != "$UNSET_UID" ]; then id_login="$(uid_name "$id_luid")"; fi
   if [ -n "$id_login" ] && [ "$id_ssh" = 1 ]; then id_fp="$(ssh_fingerprint "$id_login")"; fi
   if from_timer; then id_path=timer
-  elif [ "$id_luid" = 0 ] && [ "$id_ssh" = 0 ] && is_console_tty "$id_tty"; then id_path=console-root
+  elif [ "$id_luid" = 0 ] && [ "$id_ssh" = 0 ] && is_console_tty "$id_tty" && has_login_ancestor; then id_path=console-root
   elif [ "$id_fp" != 无 ]; then id_path=ssh-key
   else id_path=unknown
   fi
@@ -389,7 +477,10 @@ check_operator() {
     refuse "$cmd" "$op" "SUDO_USER=$id_sudo 和登录身份 ${id_login:-（取不到）} 不一致"
   fi
   case "$id_path" in
-    console-root) say "控制台 root（终端 $id_tty）：不过允许名单，执行人按 --operator 记，会发安全类提醒"; return 0 ;;
+    console-root)
+      # loginuid 没锁定时 root 能把自己改成 0 冒充控制台（PR #8 运维安全复审 🟡1）：没锁就拒绝
+      loginuid_locked || refuse "$cmd" "$op" "loginuid 没锁定（auditctl -s 里 loginuid_immutable 不是 1），不认控制台 root 路径：先跑 crm install 加审计规则"
+      say "控制台 root（终端 $id_tty）：不过允许名单，执行人按 --operator 记，会发安全类提醒"; return 0 ;;
     timer) refuse "$cmd" "$op" "定时器不能执行 $cmd" ;;
   esac
   [ -n "$id_login" ] || refuse "$cmd" "$op" "取不到登录身份（loginuid 没设：不是在登录会话里执行的，例如 systemd-run、cron）"
@@ -426,6 +517,51 @@ cmd_reset_2fa() {
   say "✗ 没有重置（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
 }
 
+cmd_admin_init() {
+  local email="" name="" op="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --email) email="${2:-}"; shift 2 || true ;;
+      --name) name="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      *) say "不认识的参数 $1"; exit 2 ;;
+    esac
+  done
+  if [ -z "$email" ] || [ -z "$name" ]; then say "用法：crm admin-init --email <邮箱> --name <姓名> --operator <姓名> --confirm"; exit 2; fi
+  check_operator admin-init "$op"
+  [ "$confirm" = 1 ] || { say "这会给 $email 建一个\"超管\"（已邀请），并打印一次性的邀请链接（72 小时）。确认就加 --confirm 再执行一次"; exit 2; }
+  local out code msg link expires
+  out="$(ops_call /internal/ops/bootstrap-admin "$(python3 -c 'import json, sys; print(json.dumps({"email": sys.argv[1], "name": sys.argv[2], "operator": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$email" "$name" "$op" "$(identity_json)")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有建（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1; fi
+  { read -r link; read -r expires; } < <(python3 -c '
+import json, sys
+body = sys.stdin.read().partition("\r\n\r\n")[2]
+d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
+  say "✓ 已建首位超管（已邀请）。在你自己的浏览器里打开下面的链接，设密码、用 Authenticator 扫码绑 2FA："
+  say "  $link"
+  say "链接 $expires（服务器时间）前有效、只能用一次；只显示这一次，不要截图或转发。过期了再执行一次本命令（旧链接作废）"
+}
+
+# 夜间任务链（技术方案 13.4）：只认定时器路径；人手动执行的 status / rerun 第 5 批起才有
+cmd_nightly() {
+  if [ "${1:-}" != --from-timer ] || [ $# -ne 1 ]; then
+    say "crm nightly 现在只有 --from-timer（给 crm-nightly.timer 用，不带别的参数）；status / rerun 第 5 批起才有"; exit 2
+  fi
+  identify
+  if [ "$id_path" != timer ]; then
+    say "拒绝：crm nightly --from-timer 只能由系统级 crm-nightly.service 拉起（loginuid 没设、cgroup 和 INVOCATION_ID 对得上）"
+    ops_call /internal/ops/refused "$(python3 -c 'import json, sys; print(json.dumps({"command": "nightly --from-timer", "operator": "", "why": "不是定时器拉起的", "identity": json.loads(sys.argv[1])}, ensure_ascii=False))' "$(identity_json)")" >/dev/null 2>&1 || true
+    exit 1
+  fi
+  local out code msg
+  out="$(ops_call /internal/ops/nightly "$(json_obj path timer invocationId "$INVOCATION_ID" | python3 -c 'import json, sys; print(json.dumps({"identity": json.load(sys.stdin)}))')")" || { alert "夜间任务链：调不通 crm-app"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" = 200 ]; then say "夜间任务链：完成（第 1 批没有任务）"; return 0; fi
+  alert "夜间任务链失败（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
 cmd_whoami() {
   identify
   local list name
@@ -434,7 +570,7 @@ cmd_whoami() {
   say "SSH 公钥指纹：$id_fp"
   case "$id_path" in
     timer) say "路径：定时器（crm-nightly.service）" ;;
-    console-root) say "路径：控制台 root（不过允许名单；执行 reset-2fa 会发安全类提醒）" ;;
+    console-root) if loginuid_locked; then say "路径：控制台 root（不过允许名单；执行 reset-2fa 会发安全类提醒）"; else say "路径：控制台 root，但 loginuid 没锁定（auditctl -s），执行 reset-2fa 会被拒"; fi ;;
     ssh-key) say "路径：SSH 公钥登录" ;;
     *) say "路径：不认（不是 SSH 公钥登录、控制台 root 或定时器）" ;;
   esac
@@ -453,6 +589,8 @@ main() {
     install) shift; cmd_install "$@" ;;
     update) shift; cmd_update "$@" ;;
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
+    admin-init) shift; cmd_admin_init "$@" ;;
+    nightly) shift; cmd_nightly "$@" ;;
     whoami) shift; cmd_whoami ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;

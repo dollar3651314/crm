@@ -6,6 +6,7 @@ import QRCode from 'qrcode';
 import names from '../../../names.json';
 import { api, ApiError, errorText } from '../api';
 import { safeBack } from '../auth/me';
+import { PrefsBar } from '../components/Prefs';
 
 /** 密码对了以后的下一步；REBIND 时带打码的邮箱（验证码发到哪）和绑定截止时刻（服务器时间，yyyy-MM-dd HH:mm） */
 type Step = { next: 'TOTP' | 'REBIND'; ticket: string; maskedEmail?: string | null; rebindDeadline?: string | null };
@@ -18,6 +19,7 @@ const SIX = /^\d{6}$/;
  * 2FA 被超管重置过的员工：密码对了以后只能进"绑定 2FA"——先发邮箱验证码并验过，才给新的二维码；输对新 2FA 的 6 位码才算绑好，
  * 然后回到输 2FA 那一步正常登录（AC-14-63、66）。二维码在验过邮箱后才出现（比原型多一道：没验邮箱拿不到新密钥）。
  * 登录后回到 back 指的原页（AC-14-56）；错误按错误码显示（白名单外、锁定剩余时间、太频繁、重置已过期……）。
+ * 右上角有语言、主题切换（PR #8 产品复审 🟡1）。
  */
 export function LoginPage() {
   const { t } = useTranslation();
@@ -125,6 +127,7 @@ export function LoginPage() {
 
   return (
     <div className="login-wrap">
+      <PrefsBar />
       <Card className="login-card" title={<h1 className="login-title">{t('login.title', { admin: names.admin })}</h1>}>
         {info && <Alert type="info" showIcon message={info} style={{ marginBottom: 12 }} />}
         {step === 'password' && (

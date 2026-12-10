@@ -1,17 +1,34 @@
 package app.crm.admin.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Set;
 
 /**
  * 当前请求的后台身份（后台拦截器放进请求属性）。别的模块要知道"谁在操作"从这里取。
- * roleCode：预置角色的代码（sa 超管……），新建的角色为空；testAdmin = 测试管理员（只在测试环境，员工号 0）。
- * 权限点、数据范围在第 1 批 C 加进来。
+ * roleCode：预置角色的代码（sa 超管……），新建的角色为空；perms：角色的权限点（超管不看这个集合，按全部算，R-31-05）；
+ * testAdmin = 测试管理员（只在测试环境，员工号 0，没有任何权限点，能调的接口按允许列表）。数据范围在用到客户数据的批次加进来。
  */
-public record AdminContext(long staffId, String name, String email, String roleCode, String ip, String sessionHash, boolean testAdmin) {
+public record AdminContext(long staffId, String name, String email, String roleCode, Set<String> perms, String ip, String sessionHash, boolean testAdmin) {
   public static final String ATTR = "crm.admin.ctx";
+
+  public AdminContext {
+    perms = perms == null ? Set.of() : Set.copyOf(perms);
+  }
 
   public boolean superAdmin() {
     return !testAdmin && "sa".equals(roleCode);
+  }
+
+  /** 有没有这个权限点：超管全部有；测试管理员一个都没有 */
+  public boolean has(String perm) {
+    if (testAdmin) return false;
+    return superAdmin() ? Perms.CODES.contains(perm) : perms.contains(perm);
+  }
+
+  /** 实际拥有的权限点（给前端显示菜单、按钮） */
+  public Set<String> effectivePerms() {
+    if (testAdmin) return Set.of();
+    return superAdmin() ? Perms.CODES : perms;
   }
 
   public static AdminContext of(HttpServletRequest req) {

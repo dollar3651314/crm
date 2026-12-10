@@ -1,0 +1,108 @@
+package app.crm.admin.auth;
+
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.Map;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 接受邀请（说明书 R-14-06、AC-14-54、AC-14-55；14.7"邀请链接被点了两次"）：打开链接 → 设密码 → 扫码绑 2FA → 输码，**绑好才变"在职"**。
+ * 只设了密码、没绑 2FA 的仍是"已邀请"：密码登录被拒（NOT_ACTIVE），也拿不到会话，调任何后台接口都是 401。
+ * 这几个接口不要会话，但和登录一样先查 IP 白名单、按 IP 限次（同一组计数）。
+ */
+@Service
+public class InviteService {
+  private final StaffAuthRepo repo;
+  private final AdminAuthService auth;
+  private final TotpCipher cipher;
+  private final Audit audit;
+  private final Clock clock;
+
+  InviteService(StaffAuthRepo repo, AdminAuthService auth, TotpCipher cipher, Audit audit, Clock clock) {
+    this.repo = repo;
+    this.auth = auth;
+    this.cipher = cipher;
+    this.audit = audit;
+    this.clock = clock;
+  }
+
+  /** 打开链接时看一眼：给前端显示谁的邀请（邮箱打码）、到哪一步了 */
+  public record Info(String maskedEmail, String name, boolean passwordSet) {}
+
+  private LocalDateTime now() {
+    return ClockConfig.utc(clock);
+  }
+
+  private void gate(String ip) {
+    auth.limitLogin(ip);
+    if (!auth.ipAllowed(ip)) {
+      throw new BizException(403, "IP_DENIED", "登录被拒：你的 IP " + ip + " 不在白名单。请联系管理员。已记日志。", Map.<String, Object>of("ip", ip));
+    }
+  }
+
+  /** 找到能用的邀请（加锁读员工）：没有、作废 → 无效；用过 → 已激活；过期 → 过期 */
+  private StaffAuthRepo.Staff valid(String token) {
+    StaffAuthRepo.Invite inv = token == null || token.isBlank() ? null : repo.invite(Tokens.sha256(token.strip()));
+    if (inv == null || inv.revokedAt() != null) throw new BizException(404, "INVITE_INVALID", "邀请链接无效（可能已经重发过），请用最新一封邀请邮件里的链接");
+    if (inv.usedAt() != null) throw new BizException(409, "INVITE_USED", "已激活，请登录");
+    if (!inv.expiresAt().isAfter(now())) throw new BizException(410, "INVITE_EXPIRED", "邀请已过期，请联系超管重发");
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(inv.staffId());
+    if (s == null || !"INVITED".equals(s.status())) throw new BizException(409, "INVITE_USED", "已激活，请登录");
+    return s;
+  }
+
+  @Transactional
+  public Info check(String token, String ip) {
+    gate(ip);
+    StaffAuthRepo.Staff s = valid(token);
+    return new Info(AdminAuthService.maskEmail(s.emailLc()), s.name(), s.passwordHash() != null);
+  }
+
+  /** 设密码（S-Q42：至少 8 位，同时有字母和数字），同时生成待绑定的 2FA 密钥。可以重来（再设一次会换掉密码和待绑定的密钥） */
+  @Transactional
+  public AdminAuthService.NewSecret setPassword(String token, String password, String ip) {
+    gate(ip);
+    StaffAuthRepo.Staff s = valid(token);
+    String problem = passwordProblem(password);
+    if (problem != null) throw new BizException(400, "PASSWORD_WEAK", problem);
+    repo.setPassword(s.id(), Passwords.hash(password));
+    byte[] secret = Totp.newSecret();
+    repo.setPending(s.id(), cipher.encrypt(s.id(), secret));
+    return new AdminAuthService.NewSecret(Totp.otpauthUri(AdminAuthService.ISSUER, s.email(), secret), Totp.base32(secret));
+  }
+
+  /** 密码规则（S-Q42，和门户一致）：8～64 位，同时有字母和数字；不对返回提示，对了返回 null */
+  static String passwordProblem(String p) {
+    if (p == null || p.length() < 8) return "密码至少 8 位，同时有字母和数字";
+    if (p.length() > 64) return "密码最多 64 位";
+    boolean letter = false, digit = false;
+    for (char c : p.toCharArray()) {
+      if (Character.isLetter(c)) letter = true;
+      if (Character.isDigit(c)) digit = true;
+    }
+    return letter && digit ? null : "密码至少 8 位，同时有字母和数字";
+  }
+
+  /** 输 Authenticator 上的码：对了才激活（已邀请 → 在职），邀请链接用掉。之后照常从登录页登录 */
+  @Transactional(noRollbackFor = BizException.class)
+  public void confirm(String token, String code, String ip) {
+    gate(ip);
+    StaffAuthRepo.Staff s = valid(token);
+    if (s.passwordHash() == null || s.totpPendingEnc() == null) throw new BizException(400, "PASSWORD_REQUIRED", "请先设置密码");
+    byte[] pending = cipher.decrypt(s.id(), s.totpPendingEnc());
+    long step = Totp.verify(pending, code, clock.instant(), null);
+    if (step < 0) throw new BizException(401, "BAD_TOTP", "2FA 码不对或已过期，请看 Authenticator 上最新的码");
+    LocalDateTime now = now();
+    if (!repo.useInvite(Tokens.sha256(token.strip()), now) || !repo.activate(s.id(), cipher.encrypt(s.id(), pending), step)) {
+      throw new BizException(409, "INVITE_USED", "已激活，请登录");
+    }
+    audit.write(new Entry(Actor.staff(s.id(), s.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(s.id()), "接受邀请", Map.of("status", "INVITED"),
+        Map.of("status", "ACTIVE", "2fa", Audit.CHANGED), null, ip, null, false));
+  }
+}

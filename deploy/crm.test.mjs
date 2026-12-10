@@ -94,6 +94,12 @@ test('真装到临时目录：.env 是 600、密钥留空，复制的只有 comp
   assert.doesNotMatch(compose, /^\s*build:/m, '服务器上的 compose 不能引用仓库目录');
   assert.doesNotMatch(compose, /\.\.\//);
   assert.match(readFileSync(join(home, 'crm-deploy.service'), 'utf8'), new RegExp(`ExecStart=${home}/crm update`));
+  // 夜间任务链的定时器：服务器 00:05 = 纽约 17:05（技术方案 10.1、13.4）
+  assert.match(readFileSync(join(home, 'crm-nightly.service'), 'utf8'), new RegExp(`ExecStart=${home}/crm nightly --from-timer`));
+  assert.match(readFileSync(join(home, 'crm-nightly.timer'), 'utf8'), /^OnCalendar=\*-\*-\* 17:05:00 America\/New_York$/m);
+  assert.match(env, /^CRM_ADMIN_URL=$/m);
+  assert.match(r.stdout, /不改内核审计设置/);
+  assert.match(r.stdout, /PermitRootLogin|sshd/);
   assert.equal(d.calls(), '', 'install 不启动容器（.env 没填）');
 });
 
@@ -129,13 +135,18 @@ test('update：.env 的 SECURITY_ALERT_EMAILS 没填或是假地址 → 提醒�
   assert.doesNotMatch(update(homeWithEnv({ SECURITY_ALERT_EMAILS: 'ops@company.example' }), fakeDocker('crm-crm-app-1\n')).stdout, /SECURITY_ALERT_EMAILS/);
 });
 
-test('update：Trading 或 TopUP 的容器在跑 → 不启动、记告警（DP-2 第 ⑧ 条）', () => {
-  for (const name of ['trading-trading-app-1', 'topup_web_1']) {
+test('update：Trading 或 TopUP 的容器在跑 → 不启动、记告警（DP-2 第 ⑧ 条）；按 compose 项目名认（两边已核实是 trading、topup），容器名前缀兜底', () => {
+  for (const name of ['trading-app-1 trading', 'topup-nginx-1 topup', 'renamed-web-1 topup', 'topup_web_1 ', 'trading-x ']) {
     const d = fakeDocker(`${name}\n`);
     const r = update(homeWithEnv({}), d);
     assert.equal(r.status, 0);
     assert.match(r.stdout, /告警：不启动：别的项目正在使用这台机器/);
-    assert.doesNotMatch(d.calls(), /compose/);
+    assert.doesNotMatch(d.calls(), /^compose/m);
+  }
+  // crm 自己的容器、名字里带 topup 但不是前缀的，不算
+  for (const name of ['crm-crm-app-1 crm', 'mytopup-1 other']) {
+    const d = fakeDocker(`${name}\n`);
+    assert.doesNotMatch(update(homeWithEnv({}), d).stdout, /别的项目正在使用/, name);
   }
 });
 
@@ -145,10 +156,10 @@ test('update：crm 没起、可用内存低于门槛 → 不启动；门槛可�
   const d = fakeDocker();
   const r = update(home, d);
   assert.match(r.stdout, /可用内存 878 MB，低于门槛 1000 MB/);
-  assert.doesNotMatch(d.calls(), /compose/);
+  assert.doesNotMatch(d.calls(), /^compose/m);
   const d2 = fakeDocker();
   assert.equal(update(home, d2, { CRM_MIN_AVAILABLE_MB: '800' }).status, 0);
-  assert.match(d2.calls(), /compose/);
+  assert.match(d2.calls(), /^compose/m);
 });
 
 test('update：正常时数据库、Redis 只"没起才启动、从不重建"，只拉应用镜像，换完等健康检查通过（PR #6 测试 🟡）', () => {
@@ -190,7 +201,7 @@ test('update：按 compose 解析后的配置核对 profile 白名单（这份�
   for (const [app, sim] of [['staging', 'test'], ['e2e', 'dev'], ['test', 'test']]) {
     const d = fakeDocker('crm-crm-app-1\n', resolved({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: app } }, 'mt5-sim': { environment: { SPRING_PROFILES_ACTIVE: sim } } }));
     assert.equal(update(homeWithEnv({}), d).status, 0, app);
-    assert.match(d.calls(), /compose/, app);
+    assert.match(d.calls(), /^compose/m, app);
     assert.match(d.configCalls(), /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env config --format json$/m);
   }
 });
@@ -250,6 +261,13 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   assert.equal(svcs['crm-app'].depends_on.redis.condition, 'service_healthy');
   assert.equal(svcs['crm-app'].environment.CRM_SMTP_HOST, 'mt5-sim');
   assert.equal(svcs['mt5-sim'].environment.MT5_SIM_SMTP_PORT, '2525');
+  // web 的固定地址不在动态分配的范围里（PR #8 运维安全复审 🟡2）
+  const ipam = JSON.parse(cfg.stdout).networks['crm-net'].ipam.config[0];
+  assert.equal(ipam.ip_range, '172.31.250.128/25');
+  const webIp = svcs.web.networks['crm-net'].ipv4_address;
+  assert.equal(webIp, '172.31.250.10');
+  assert.ok(Number(webIp.split('.')[3]) < 128, 'web 的地址要在 ip_range 之外');
+  assert.equal(svcs['crm-app'].environment.CRM_TRUSTED_PROXIES, webIp);
 });
 
 test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {
@@ -283,7 +301,7 @@ const OPERATORS = `# 允许名单：登录名 姓名 公钥指纹\namos Amos ${F
 
 /** 假的系统。默认：amos（uid 1000）用登记过的钥匙 SSH 登录、sudo 执行 */
 function sys(o = {}) {
-  const s = { ruid: 0, luid: '1000', tty: PTS0, procs: SSH_CHAIN, logs: { 70: accepted('amos', FP_AMOS) }, operators: OPERATORS, ownerOk: true, cgroup: '0::/user.slice/user-1000.slice/session-3.scope\n', nightly: '', ...o };
+  const s = { ruid: 0, luid: '1000', tty: PTS0, procs: SSH_CHAIN, logs: { 70: accepted('amos', FP_AMOS) }, operators: OPERATORS, ownerOk: true, locked: true, cgroup: '0::/user.slice/user-1000.slice/session-3.scope\n', nightly: '', ...o };
   const dir = tmp('crm-sys-');
   for (const [pid, ppid, comm] of s.procs) {
     const p = join(dir, 'proc', String(pid));
@@ -308,6 +326,7 @@ function sys(o = {}) {
       `ssh_auth_log() { cat '${dir}'/log-"$1" 2>/dev/null || true; }`,
       `nightly_invocation() { printf '%s' '${s.nightly}'; }`,
       `file_owner_ok() { ${s.ownerOk ? 'return 0' : 'return 1'}; }`,
+      `loginuid_locked() { ${s.locked ? 'return 0' : 'return 1'}; }`,
       '',
     ].join('\n'),
   );
@@ -385,6 +404,10 @@ test('AC-14-65 控制台 root：loginuid 0 + 真控制台终端（tty1 / 串口 
     ['root 在控制台但是 pts（tmux）', { luid: '0', tty: PTS0, procs: CONSOLE_CHAIN, logs: {} }, {}, /终端 pts\/0/],
     ['root 从 SSH 进来（控制终端被换成 tty1 也不算）', { luid: '0', tty: TTY1, logs: { 70: accepted('root', FP_BOB) } }, {}, /登录名 root 不在允许名单里/],
     ['控制台 root 但伪造 SUDO_USER', { luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {} }, { SUDO_USER: 'amos' }, /SUDO_USER=amos 和登录身份 root 不一致/],
+    // PR #8 运维安全复审 🟡1：systemd-run 拉起、自己写 loginuid=0、openvt 开真虚拟终端——祖先里没有 login，不算控制台
+    ['systemd-run + 自己写 loginuid + openvt', { luid: '0', tty: TTY1, procs: [[100, 90, 'crm'], [90, 1, 'openvt']], logs: {} }, {}, /不是 SSH 登录、也不是控制台 root（登录身份 root，终端 tty1）/],
+    // loginuid 没锁定（没跑 crm install 的审计规则）：控制台 root 路径一律拒绝
+    ['loginuid 没锁定', { luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {}, locked: false }, {}, /loginuid 没锁定/],
   ];
   for (const [why, o, env, re] of refused) {
     const d = fakeDocker();
@@ -492,4 +515,54 @@ test('终端设备号 → 名字：虚拟终端、串口、hvc、/dev/console �
   const out = spawnSync('bash', ['-c', 'source "$1"; for n in 1025 1088 58624 1281 34816 34817 35072 0 ""; do t=$(tty_name "$n"); if is_console_tty "$t"; then c=Y; else c=N; fi; echo "$t $c"; done', '_', CRM], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr);
   assert.deepEqual(out.stdout.trim().split('\n'), ['tty1 Y', 'ttyS0 Y', 'hvc0 Y', 'console Y', 'pts/0 N', 'pts/1 N', 'pts/256 N', '无 N', '无 N']);
+});
+
+// ---------- crm admin-init（首位超管）、crm nightly --from-timer ----------
+const ADMIN_INIT = ['admin-init', '--email', 'amos@company.example', '--name', 'Amos', '--operator', 'Amos', '--confirm'];
+const BOOT_OK = 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"staffId":1,"link":"http://127.0.0.1:8081/invite#abc","expiresAt":"2026-12-13 10:00"}';
+
+test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超管、打印一次性链接；缺参数、没 --confirm、不在名单都不进容器', () => {
+  let d = fakeDocker('', resolved(), { exec: BOOT_OK });
+  const r = crm(ADMIN_INIT, sys(), d, { SUDO_USER: 'amos' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin']);
+  const body = d.execIn()[0];
+  assert.equal(body.email, 'amos@company.example');
+  assert.equal(body.operator, 'Amos');
+  assert.equal(body.identity.loginUser, 'amos');
+  assert.match(r.stdout, /http:\/\/127\.0\.0\.1:8081\/invite#abc/);
+  assert.match(r.stdout, /2026-12-13 10:00（服务器时间）前有效、只能用一次/);
+  d = fakeDocker();
+  assert.equal(crm(['admin-init', '--email', 'a@b.c'], sys(), d).status, 2);
+  assert.equal(crm(ADMIN_INIT.slice(0, -1), sys(), d).status, 2);
+  assert.equal(d.calls(), '');
+  d = fakeDocker();
+  const bad = crm(ADMIN_INIT, sys({ logs: { 70: accepted('amos', FP_BOB) } }), d);
+  assert.equal(bad.status, 1);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 409 \r\nContent-Type: application/json\r\n\r\n{"code":"SUPER_ADMIN_EXISTS","message":"已经有在职超管"}' });
+  const exists = crm(ADMIN_INIT, sys(), d);
+  assert.equal(exists.status, 1);
+  assert.match(exists.stdout, /✗ 没有建（409）：已经有在职超管/);
+});
+
+test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（loginuid 没设、cgroup、INVOCATION_ID 对得上），进容器跑任务链；人手动执行、带别的参数一律拒绝', () => {
+  const timer = (o = {}) => sys({ luid: UNSET, tty: 0, procs: [[100, 1, 'crm']], logs: {}, cgroup: '0::/system.slice/crm-nightly.service\n', nightly: 'abc', ...o });
+  let d = fakeDocker();
+  const r = crm(['nightly', '--from-timer'], timer(), d, { INVOCATION_ID: 'abc' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly']);
+  assert.deepEqual(d.execIn()[0].identity, { path: 'timer', invocationId: 'abc' });
+  // 人在 SSH 里执行（哪怕是名单里的人）、INVOCATION_ID 对不上：拒绝并记审计
+  for (const [why, fake, env] of [['SSH 登录的人', sys(), { SUDO_USER: 'amos' }], ['INVOCATION_ID 对不上', timer(), { INVOCATION_ID: 'xyz' }]]) {
+    d = fakeDocker();
+    const x = crm(['nightly', '--from-timer'], fake, d, env);
+    assert.equal(x.status, 1, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+  }
+  for (const args of [['nightly'], ['nightly', '--from-timer', '--from', '2026-12-01'], ['nightly', 'rerun']]) {
+    d = fakeDocker();
+    assert.equal(crm(args, timer(), d, { INVOCATION_ID: 'abc' }).status, 2, args.join(' '));
+    assert.equal(d.calls(), '');
+  }
 });

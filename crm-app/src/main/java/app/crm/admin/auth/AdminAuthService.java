@@ -53,6 +53,8 @@ public class AdminAuthService {
   public static final Duration IDLE = Duration.ofMinutes(30);
   public static final Duration RESET_TTL = Duration.ofHours(24);
   static final long LOGIN_PER_IP_PER_MINUTE = 20;
+  /** 同一 IPv4 /24、IPv6 /48 每整分钟合计（先查这一层，超了不再建 /64 的键；PR #8 运维安全复审 🟡4） */
+  static final long LOGIN_PER_WIDE_PER_MINUTE = 100;
   static final String CATEGORY = "账号与权限";
   static final String ISSUER = "crm 内部后台";
 
@@ -159,11 +161,16 @@ public class AdminAuthService {
     if (now - last >= 60_000 && lastWarn.compareAndSet(last, now)) log.warn(msg);
   }
 
-  /** 同一 IP 每整分钟 20 次（R-14-07、P23）；超了抛 429。Redis 出故障时放行（11.7） */
+  /**
+   * 同一 IP 每整分钟 20 次（R-14-07、P23）；超了抛 429。先按 /24（IPv6 /48）合计 100 次查一层，超了直接拒，不再给这个地址建键：
+   * 写满 Redis 要同时有上千个 /24 或 /48，比只按 /64 计数难得多（PR #8 运维安全复审 🟡4；写满时仍按"限流服务不可用"放行并记 ERROR）。
+   * Redis 出故障时放行（11.7）。
+   */
   void limitLogin(String ip) {
     FixedWindowLimiter.Result r;
     try {
-      r = limiter.hit("rl:login:" + ClientIp.rateKey(ip), LOGIN_PER_IP_PER_MINUTE, Duration.ofMinutes(1));
+      r = limiter.hit("rl:login:w:" + ClientIp.wideKey(ip), LOGIN_PER_WIDE_PER_MINUTE, Duration.ofMinutes(1));
+      if (r.allowed()) r = limiter.hit("rl:login:" + ClientIp.rateKey(ip), LOGIN_PER_IP_PER_MINUTE, Duration.ofMinutes(1));
     } catch (FixedWindowLimiter.Unavailable e) {
       log.warn("Redis 不可用：这段时间没有按 IP 的登录限次（账号锁定照常）");
       return;
@@ -439,7 +446,8 @@ public class AdminAuthService {
     if (s == null || !"ACTIVE".equals(s.status())) throw new SessionInvalid("SESSION_REVOKED");
     activity.set(hash, nowI);
     if (ses.lastActiveAt().plusMinutes(1).isBefore(now)) repo.touch(hash, now);
-    return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), ip, hash, false);
+    // 权限点每次请求都从库里读（不缓存）：改了角色或角色的权限点，下一次请求就按新的（R-14-08、R-31-03）
+    return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false);
   }
 
   @Transactional

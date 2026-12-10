@@ -153,10 +153,110 @@ class StaffAuthRepo {
     jdbc.update("UPDATE staff_email_code SET used_at = ? WHERE id = ?", now, id);
   }
 
+  /** 员工所在角色的权限点（超管不靠这里，按全部算） */
+  List<String> permsOf(long staffId) {
+    return jdbc.queryForList("SELECT rp.perm_code FROM role_permission rp JOIN staff s ON s.role_id = rp.role_id WHERE s.id = ?", String.class, staffId);
+  }
+
   record IpRow(long id, String cidr) {}
 
   /** 后台 IP 白名单的每一行 */
   List<IpRow> ipAllow() {
     return jdbc.query("SELECT id, cidr FROM admin_ip_allow ORDER BY id", (rs, i) -> new IpRow(rs.getLong(1), rs.getString(2)));
+  }
+
+  // ---------------------------------------------------------------- 员工页、邀请（第 1 批 C）
+
+  record StaffRow(long id, String email, String name, long roleId, String roleName, String roleCode, String status, boolean has2fa,
+      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt) {}
+
+  record RoleRow(long id, String code, String name, String status) {}
+
+  record Invite(String hash, long staffId, LocalDateTime expiresAt, LocalDateTime usedAt, LocalDateTime revokedAt) {}
+
+  private static final String ROW_COLS = "s.id, s.email, s.name, s.role_id, r.name AS role_name, r.code AS role_code, s.status,"
+      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at";
+
+  private static StaffRow row(ResultSet rs, int i) throws SQLException {
+    return new StaffRow(rs.getLong("id"), rs.getString("email"), rs.getString("name"), rs.getLong("role_id"), rs.getString("role_name"),
+        rs.getString("role_code"), rs.getString("status"), rs.getBoolean("has2fa"), rs.getObject("totp_reset_at", LocalDateTime.class),
+        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class));
+  }
+
+  List<StaffRow> staffList() {
+    return jdbc.query("SELECT " + ROW_COLS + " FROM staff s JOIN role r ON r.id = s.role_id ORDER BY s.id", StaffAuthRepo::row);
+  }
+
+  StaffRow staffRow(long id) {
+    List<StaffRow> l = jdbc.query("SELECT " + ROW_COLS + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ?", StaffAuthRepo::row, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  List<RoleRow> roles() {
+    return jdbc.query("SELECT id, code, name, status FROM role ORDER BY id", (rs, i) -> new RoleRow(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)));
+  }
+
+  RoleRow role(long id) {
+    List<RoleRow> l = jdbc.query("SELECT id, code, name, status FROM role WHERE id = ?", (rs, i) -> new RoleRow(rs.getLong(1), rs.getString(2), rs.getString(3),
+        rs.getString(4)), id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  RoleRow roleByCode(String code) {
+    List<RoleRow> l = jdbc.query("SELECT id, code, name, status FROM role WHERE code = ?", (rs, i) -> new RoleRow(rs.getLong(1), rs.getString(2), rs.getString(3),
+        rs.getString(4)), code);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 在职的超管有几个（首位超管只在一个都没有时才能用服务器命令建） */
+  int activeSuperAdmins() {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'", Integer.class);
+    return n == null ? 0 : n;
+  }
+
+  long insertStaff(String email, String emailLc, String name, long roleId, LocalDateTime now) {
+    org.springframework.jdbc.support.GeneratedKeyHolder kh = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    jdbc.update(c -> {
+      var ps = c.prepareStatement("INSERT INTO staff (email, email_lc, name, role_id, status, created_at) VALUES (?, ?, ?, ?, 'INVITED', ?)",
+          java.sql.Statement.RETURN_GENERATED_KEYS);
+      ps.setString(1, email);
+      ps.setString(2, emailLc);
+      ps.setString(3, name);
+      ps.setLong(4, roleId);
+      ps.setObject(5, now);
+      return ps;
+    }, kh);
+    return kh.getKey().longValue();
+  }
+
+  void insertInvite(String hash, long staffId, LocalDateTime now, LocalDateTime expires) {
+    jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at) VALUES (?, ?, ?, ?)", hash, staffId, now, expires);
+  }
+
+  /** 重发：这个员工以前的邀请链接全部作废 */
+  int revokeInvites(long staffId, LocalDateTime now) {
+    return jdbc.update("UPDATE staff_invite SET revoked_at = ? WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", now, staffId);
+  }
+
+  Invite invite(String hash) {
+    List<Invite> l = jdbc.query("SELECT token_hash, staff_id, expires_at, used_at, revoked_at FROM staff_invite WHERE token_hash = ?",
+        (rs, i) -> new Invite(rs.getString(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getObject(4, LocalDateTime.class),
+            rs.getObject(5, LocalDateTime.class)), hash);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 激活时用掉邀请：只有没用过、没作废、没过期的才用得掉（条件更新） */
+  boolean useInvite(String hash, LocalDateTime now) {
+    return jdbc.update("UPDATE staff_invite SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?", now, hash, now) == 1;
+  }
+
+  void setPassword(long id, String hash) {
+    jdbc.update("UPDATE staff SET password_hash = ? WHERE id = ?", hash, id);
+  }
+
+  /** 激活：绑好 2FA 才从"已邀请"变"在职"（R-14-06） */
+  boolean activate(long id, byte[] secretEnc, long step) {
+    return jdbc.update("UPDATE staff SET status = 'ACTIVE', totp_secret_enc = ?, totp_pending_enc = NULL, totp_last_step = ?, failed_count = 0,"
+        + " locked_until = NULL WHERE id = ? AND status = 'INVITED'", secretEnc, step, id) == 1;
   }
 }

@@ -5,7 +5,12 @@ export interface Me {
   name: string;
   superAdmin: boolean;
   testAdmin: boolean;
+  /** 权限点（说明书 31）：菜单、按钮按它显示（R-31-01）；超管是全部 */
+  perms?: string[];
 }
+
+/** 有没有这个权限点 */
+export const can = (me: Me | null, perm: string) => !!me?.perms?.includes(perm);
 
 export const MeContext = createContext<Me | null>(null);
 export const useMe = () => useContext(MeContext);

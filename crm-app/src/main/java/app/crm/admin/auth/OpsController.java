@@ -1,5 +1,6 @@
 package app.crm.admin.auth;
 
+import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -31,11 +32,19 @@ class OpsController {
 
   record RefusedReq(String command, String operator, String why, Map<String, String> identity) {}
 
+  record BootstrapReq(String email, String name, String operator, Map<String, String> identity) {}
+
+  record NightlyReq(Map<String, String> identity) {}
+
   private final Reset2faService reset;
+  private final StaffService staff;
+  private final Audit audit;
   private final byte[] token;
 
-  OpsController(Reset2faService reset, @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
+  OpsController(Reset2faService reset, StaffService staff, Audit audit, @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
     this.reset = reset;
+    this.staff = staff;
+    this.audit = audit;
     String t = Tokens.newToken();
     Path p = Path.of(tokenFile);
     Files.deleteIfExists(p);
@@ -63,7 +72,7 @@ class OpsController {
 
   private static Map<String, String> identity(Map<String, String> m) {
     Map<String, String> out = new LinkedHashMap<>();
-    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint"}) if (m.containsKey(k)) out.put(k, m.get(k));
+    if (m != null) for (String k : new String[] {"path", "loginUser", "loginUid", "sudoUser", "tty", "sshKeyFingerprint", "invocationId"}) if (m.containsKey(k)) out.put(k, m.get(k));
     return out;
   }
 
@@ -79,5 +88,24 @@ class OpsController {
     check(req);
     reset.serverRefused(r.command(), r.operator(), r.why(), identity(r.identity()));
     return Map.of("ok", true);
+  }
+
+  /** 首位超管（{@code crm admin-init}）：返回邀请链接，由宿主机脚本打印在 Amos 的终端上 */
+  @PostMapping("/internal/ops/bootstrap-admin")
+  Map<String, Object> bootstrap(@RequestBody BootstrapReq r, HttpServletRequest req) {
+    check(req);
+    return staff.bootstrap(r.email(), r.name(), r.operator(), identity(r.identity()));
+  }
+
+  /**
+   * 夜间任务链（{@code crm nightly --from-timer}，技术方案 13.4）：宿主机脚本已核对是 crm-nightly.service 拉起的。
+   * 第 1 批还没有任务（日结、对账、业绩、提醒从第 5 批起加进来），只记一条"系统·定时器"的审计，证明定时器和入口是通的。
+   */
+  @PostMapping("/internal/ops/nightly")
+  Map<String, Object> nightly(@RequestBody NightlyReq r, HttpServletRequest req) {
+    check(req);
+    audit.write(new Audit.Entry(new Audit.Actor(Audit.ActorType.SYSTEM, null, "系统·定时器"), "系统", null, null, "夜间任务链", null, Map.of("tasks", 0),
+        identity(r.identity()), null, null, false));
+    return Map.of("ok", true, "tasks", java.util.List.of());
   }
 }

@@ -98,7 +98,7 @@ class Reset2faTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("AC-14-64 超管不能重置自己的 2FA；没有超管权限的 H1 调重置接口被拒，审计记\"越权访问\"（接口一半；员工详情页的按钮在第 1 批 C）")
+  @DisplayName("AC-14-64（接口）超管不能重置自己的 2FA；没有 XT-09 的运营 H1 调重置接口被拒，审计记\"越权访问\"；员工页按钮和\"人事\"角色见 StaffPageTest")
   void AC_14_64_不能重置自己_越权() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Staff h1 = staff("op", "H1");

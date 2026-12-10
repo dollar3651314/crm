@@ -43,3 +43,10 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .login-qr img{border-radius:8px;background:#fff;padding:6px}
 .me{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
 .side-prefs .me{color:var(--side-text-2)}
+/* 登录前的页面（登录、接受邀请、IP 被拒）右上角的语言、主题（PR #8 产品复审 🟡1） */
+.prefs-bar{position:fixed;top:12px;right:16px;display:flex;gap:8px;z-index:10}
+.login-wrap{position:relative}
+/* 页头一行：标题 + 右边的按钮（员工页） */
+.ph-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ph-row h1 a{color:inherit}
+.hint{color:var(--muted);font-size:12.5px;margin:-4px 0 12px}

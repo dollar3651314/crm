@@ -73,6 +73,8 @@ crm:
     totp-key: ${CRM_TOTP_KEY:}
     # 会话 Cookie 带 Secure（只走 HTTPS）。生产必须是 true（ProductionGuard）
     cookie-secure: ${CRM_COOKIE_SECURE:true}
+    # 后台的访问地址（邀请邮件里的链接用；不带结尾的 /）。生产必须是 https（ProductionGuard）
+    public-url: ${CRM_ADMIN_URL:}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}
@@ -91,3 +93,5 @@ crm:
   admin:
     # 测试环境目前是 HTTP（HTTPS 第 8 批），Cookie 不带 Secure
     cookie-secure: ${CRM_COOKIE_SECURE:false}
+    # 测试服没配域名时经 SSH 隧道访问（ssh -L 8081:127.0.0.1:8081）
+    public-url: ${CRM_ADMIN_URL:http://127.0.0.1:8081}

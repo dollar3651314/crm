@@ -134,6 +134,7 @@ services:
       # 只采信 web（Nginx）这一个地址传来的 X-Forwarded-For；网桥网关地址 = 取不到真实客户端 IP
       CRM_TRUSTED_PROXIES: ${CRM_WEB_IP:-172.31.250.10}
       CRM_UNRELIABLE_CLIENT_IPS: ${CRM_NET_GATEWAY:-172.31.250.1}
+      CRM_ADMIN_URL: ${CRM_ADMIN_URL:-http://127.0.0.1:8081}
       CRM_GATEWAY_URL: http://mt-gateway:8090
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis
@@ -180,10 +181,12 @@ services:
 networks:
   crm-net:
     name: crm-net
-    # 固定网段（crm-app 按地址认 web；和机器上别的网段冲突时三个一起在 .env 改：CRM_NET_SUBNET、CRM_NET_GATEWAY、CRM_WEB_IP）
+    # 固定网段（crm-app 按地址认 web；和机器上别的网段冲突时四个一起在 .env 改：CRM_NET_SUBNET、CRM_NET_RANGE、CRM_NET_GATEWAY、CRM_WEB_IP）
+    # 动态分配只从后半段（.128～.255）发（PR #8 运维安全复审 🟡2）：web 的固定地址 .10 不在里面，别的容器重建几轮也占不到它
     ipam:
       config:
         - subnet: ${CRM_NET_SUBNET:-172.31.250.0/24}
+          ip_range: ${CRM_NET_RANGE:-172.31.250.128/25}
           gateway: ${CRM_NET_GATEWAY:-172.31.250.1}
 volumes:
   crm-mysql:

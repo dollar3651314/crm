@@ -20,7 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 清掉密钥、记重置时刻（满 24 小时没绑好就作废）、作废他全部会话和没用完的登录凭据、高危审计（2FA 只写"已改"）、
  * 给本人发"你的 2FA 已被重置……"、给 {@code SECURITY_ALERT_EMAILS} 发安全提醒。
  * <ul>
- *   <li>后台：只有超管（第 1 批 C 换成权限点 XT-09）；不能重置自己的；原因必填；要二次确认；没权限的记"越权访问"（单独事务，AC-14-64）。</li>
+ *   <li>后台：权限点 XT-09（拦截器先查，这里再查一次）；不能重置自己的；原因必填；要二次确认；没权限的记"越权访问"（单独事务，AC-14-64）。</li>
  *   <li>服务器命令 {@code crm reset-2fa}：经办人、原因都必填，经办人记"服务器命令·姓名"（控制台 root 紧急路径记"服务器命令·控制台 root·姓名"），
  *       另记服务器登录身份（loginuid 对应的用户）和 SSH 公钥指纹（宿主机脚本核对后传进来）。</li>
  * </ul>
@@ -39,10 +39,10 @@ public class Reset2faService {
     this.clock = clock;
   }
 
-  /** 后台超管重置 */
+  /** 后台重置（XT-09） */
   @Transactional
   public void byAdmin(AdminContext ctx, long staffId, String reason, boolean confirmed) {
-    if (!ctx.superAdmin()) {
+    if (!ctx.has(app.crm.admin.api.Perms.XT_09)) {
       audit.writeAlone(new Entry(ctx.testAdmin() ? new Actor(Audit.ActorType.TEST_ADMIN, null, TestAdmin.NAME) : Actor.staff(ctx.staffId(), ctx.name()),
           AdminAuthService.CATEGORY, "staff", String.valueOf(staffId), "越权访问", null, null,
           Map.of("api", "POST /api/admin/staff/{id}/reset-2fa", "source", "调接口"), ctx.ip(), null, false));

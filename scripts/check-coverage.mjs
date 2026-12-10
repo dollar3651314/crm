@@ -20,9 +20,10 @@
 //      而且 AC 编号出现在用例名里（Java 的 @DisplayName / @Tag，JS 的 test() / it() / describe() 标题），不然不算"存在的自动化用例"。
 //      静态扫：用例文件里出现"推断实现"的命令（见 INFERRED_COMMANDS），对应的 AC 必须标 dependsOnInferred。
 //   ③ 统计分三栏：无条件（有用例、不依赖推断）/ 有条件（有用例、依赖推断）/ 没覆盖。主数字（已自动化 x / 145、AC 覆盖）只算无条件。
+//      标了 partial（只覆盖一半）的 AC 不算进前两栏，单独计"只覆盖一半"（PR #8 产品复审 🟡4）。
 //   ④ 门禁①：delivered 里的批次，主路径和替代路径对应的 AC 都要有存在的自动化用例（有条件的也算，但单独列出来），不能标人工。
 //   ⑤ 门禁②：readyForAcceptance 必须是 delivered 的子集；这些批次每条 AC 都要有归属（自动化用例或"人工：原因"）；
-//      依赖推断的列成"Q6 之前只算有条件通过"清单。
+//      依赖推断的列成"Q6 之前只算有条件通过"清单；还标着 partial 的 AC 直接不通过（另一半没补不能交验收）。
 //   ⑥ 只能往前走（和 --base 比）：delivered、readyForAcceptance 不能少；已交付批次里的 AC 不能换批。
 // 退出码：有问题 1，没有 0。
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -441,20 +442,20 @@ export function check(table, opts = {}) {
     if (alts.join() !== [...PINNED.altPathAcs].sort().join()) problems.push(`替代路径和钉死的 5 条不一致：${alts.join('、') || '无'}`);
   }
   // 统计（三栏）
-  const col = (a) => (!a._auto ? 'none' : a.dependsOnInferred ? 'cond' : 'auto');
+  const col = (a) => (!a._auto ? 'none' : a.partial ? 'part' : a.dependsOnInferred ? 'cond' : 'auto');
   const count = (list, c) => list.filter((a) => col(a) === c).length;
   const pathAcs = [...paths.values()].map((p) => acs.get(p.ac)).filter(Boolean);
-  report.push(`已自动化 ${count(pathAcs, 'auto')} / ${paths.size}（走查路径，只算无条件）；另有有条件 ${count(pathAcs, 'cond')} 条、没覆盖 ${count(pathAcs, 'none')} 条`);
+  report.push(`已自动化 ${count(pathAcs, 'auto')} / ${paths.size}（走查路径，只算无条件）；另有有条件 ${count(pathAcs, 'cond')} 条、只覆盖一半 ${count(pathAcs, 'part')} 条、没覆盖 ${count(pathAcs, 'none')} 条`);
   const p0 = live.filter((a) => a.priority === 'P0');
   report.push(`AC 覆盖（只算无条件）：${count(live, 'auto')} / ${live.length}（另有作废 ${acs.size - live.length} 条）；P0 ${count(p0, 'auto')} / ${p0.length}`);
-  report.push(`三栏：无条件 ${count(live, 'auto')} / 有条件（依赖推断实现）${count(live, 'cond')} / 没覆盖 ${count(live, 'none')}`);
+  report.push(`三栏：无条件 ${count(live, 'auto')} / 有条件（依赖推断实现）${count(live, 'cond')} / 没覆盖 ${count(live, 'none')}；另有只覆盖一半 ${count(live, 'part')}（不算进主数字）`);
   const delivered = new Set(table.delivered || []);
   for (let b = 0; b <= 8; b++) {
     const inB = live.filter((a) => a.batch === b);
     if (!inB.length) continue;
     const miss = inB.filter((a) => a.priority === 'P0' && col(a) !== 'auto').map((a) => a.id);
     const tag = delivered.has(b) ? '已交付' : '未交付';
-    report.push(`第 ${b} 批（${tag}）：无条件 ${count(inB, 'auto')} / 有条件 ${count(inB, 'cond')} / 没覆盖 ${count(inB, 'none')}（共 ${inB.length}）；P0 没有无条件用例 ${miss.length} 条` + (delivered.has(b) && miss.length ? `：${miss.join('、')}` : ''));
+    report.push(`第 ${b} 批（${tag}）：无条件 ${count(inB, 'auto')} / 有条件 ${count(inB, 'cond')} / 没覆盖 ${count(inB, 'none')}（共 ${inB.length}${count(inB, 'part') ? `，其中只覆盖一半 ${count(inB, 'part')}` : ''}）；P0 没有无条件用例 ${miss.length} 条` + (delivered.has(b) && miss.length ? `：${miss.join('、')}` : ''));
   }
   const partial = live.filter((a) => a.partial);
   if (partial.length) report.push(`只覆盖了一半（有用例也不能当完成，另一半在后面的批次补）：${partial.map((a) => `${a.id}（${a.partial}）`).join('；')}`);
@@ -488,6 +489,7 @@ export function check(table, opts = {}) {
     for (const a of inB) {
       const manual = typeof a.manual === 'string' && /^人工：.+/.test(a.manual);
       if (!a._auto && !manual) problems.push(`门禁②：第 ${b} 批要交验收，${a.id} 没有归属（自动化用例或"人工：原因"）`);
+      else if (a.partial) problems.push(`门禁②：第 ${b} 批要交验收，${a.id} 还只覆盖了一半（${a.partial}），补上另一半、去掉 partial 才能交`);
     }
     const cond = inB.filter((a) => col(a) === 'cond').map((a) => a.id);
     report.push(`门禁②第 ${b} 批：Q6 之前只算有条件通过 ${cond.length} 条${cond.length ? '：' + cond.join('、') : ''}`);

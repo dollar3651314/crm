@@ -22,6 +22,9 @@ class ProductionGuardTest {
     env.setProperty("crm.gateway.url", "http://mt-gateway:8090");
     env.setProperty("crm.admin.totp-key", b64("real-key-value-for-unit-tests!!!"));
     env.setProperty("crm.security-alert-emails", "sec@example.com");
+    env.setProperty("crm.net.trusted-proxies", "172.31.250.10");
+    env.setProperty("crm.net.unreliable-client-ips", "172.31.250.1");
+    env.setProperty("crm.admin.public-url", "https://crm.example.com");
     return env;
   }
 
@@ -42,6 +45,9 @@ class ProductionGuardTest {
     env.setProperty("crm.security-alert-emails", "nobody");
     env.setProperty("crm.admin.cookie-secure", "false");
     env.setProperty("spring.mail.host", "mt5-sim");
+    env.setProperty("crm.net.trusted-proxies", "");
+    env.setProperty("crm.net.unreliable-client-ips", " ");
+    env.setProperty("crm.admin.public-url", "http://crm.example.com");
     assertThat(ProductionGuard.problems(env)).satisfiesExactly(
         p -> assertThat(p).contains("prod 不能和 dev、test、e2e、staging"),
         p -> assertThat(p).contains("支付模式必须是 topup").contains("\"fake\""),
@@ -51,7 +57,19 @@ class ProductionGuardTest {
         p -> assertThat(p).contains("CRM_TOTP_KEY 要是 32 字节"),
         p -> assertThat(p).contains("SECURITY_ALERT_EMAILS"),
         p -> assertThat(p).contains("Cookie 必须带 Secure"),
-        p -> assertThat(p).contains("SMTP 模拟"));
+        p -> assertThat(p).contains("SMTP 模拟"),
+        p -> assertThat(p).contains("CRM_TRUSTED_PROXIES"),
+        p -> assertThat(p).contains("CRM_UNRELIABLE_CLIENT_IPS"),
+        p -> assertThat(p).contains("CRM_ADMIN_URL").contains("https://"));
+  }
+
+  @Test
+  void 生产没配客户端IP的两项或后台地址_逐项拒绝() {
+    for (String k : new String[] {"crm.net.trusted-proxies", "crm.net.unreliable-client-ips", "crm.admin.public-url"}) {
+      var env = real("prod");
+      env.setProperty(k, "");
+      assertThat(ProductionGuard.problems(env)).as(k).hasSize(1);
+    }
   }
 
   @Test

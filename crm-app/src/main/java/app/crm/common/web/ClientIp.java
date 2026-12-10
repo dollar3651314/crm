@@ -41,4 +41,21 @@ public final class ClientIp {
       return ip;
     }
   }
+
+  /**
+   * 汇总一层的限流键（PR #8 运维安全复审 🟡4）：IPv4 按 /24（{@code 203.0.113.0/24}），IPv6 按 /48（{@code 2001:db8:1::/48}）。
+   * 登录先按这一层计数，超了直接拒、不再给每个 /64 建键，这样一个人手里的地址再多，每分钟在 Redis 里建的键也有上限，难以把 Redis 写满。
+   */
+  public static String wideKey(String ip) {
+    if (ip == null || !LITERAL.matcher(ip).matches()) return String.valueOf(ip);
+    try {
+      InetAddress a = InetAddress.getByName(ip);
+      byte[] b = a.getAddress();
+      if (!(a instanceof Inet6Address)) return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + ".0/24";
+      return Integer.toHexString(((b[0] & 0xff) << 8) | (b[1] & 0xff)) + ":" + Integer.toHexString(((b[2] & 0xff) << 8) | (b[3] & 0xff)) + ":"
+          + Integer.toHexString(((b[4] & 0xff) << 8) | (b[5] & 0xff)) + "::/48";
+    } catch (java.net.UnknownHostException e) {
+      return ip;
+    }
+  }
 }
