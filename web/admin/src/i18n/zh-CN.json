@@ -97,6 +97,7 @@
     "BAD_EMAIL_CODE": "邮箱验证码不对，请重新输入",
     "EMAIL_CODE_EXPIRED": "验证码已失效，请重新发送",
     "EMAIL_CODE_REQUIRED": "请先验邮箱验证码",
+    "INTERNAL": "服务暂时不可用，请稍后再试",
     "BUSY": "系统繁忙，请稍后再试",
     "NOT_ACTIVE_DISABLED": "这个账号已被禁用，不能登录",
     "NOT_ACTIVE_INVITED": "还没激活：请先打开邀请邮件设置密码并绑 2FA",

@@ -417,3 +417,12 @@ test('PR #18 复审 🟢1：含控制符的经办人、原因后面有灰色"含
   expect(within(rowsEl[0]).getByTestId('hidden-chars')).toHaveTextContent('含隐藏字符');
   expect(within(rowsEl[1]).queryByTestId('hidden-chars')).toBeNull();
 });
+
+test('英文界面遇到后端没处理的错误（INTERNAL）写英文，不露出后端的中文原话', async () => {
+  await act(() => i18n.changeLanguage('en'));
+  loggedIn({ [LIST]: () => apiError(500, 'INTERNAL', '服务暂时不可用'), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  const err = await screen.findByTestId('error', {}, LONG);
+  expect(err).toHaveTextContent('The service is temporarily unavailable. Please try again later.');
+  expect(err).not.toHaveTextContent('服务暂时不可用');
+});
