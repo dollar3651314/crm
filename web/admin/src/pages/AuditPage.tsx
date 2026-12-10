@@ -62,9 +62,16 @@ export function categoryLabel(lang: string, c: string): string {
   return lang.startsWith('en') ? (CATEGORY_EN[c] ?? c) : c;
 }
 
-/** 经办人：员工写名字，系统、服务器命令、测试管理员、客户加类型说明 */
+/**
+ * 经办人：员工写名字；系统只写"系统"；服务器命令、测试管理员、客户写"类型 · 名字"。
+ * 库里服务器命令的名字是"服务器命令·<姓名>"（Audit.Actor），去掉这个前缀免得中文重复两遍、英文夹中文。
+ */
 export function actorLabel(t: TFunction, r: Pick<AuditRow, 'actorType' | 'actorName'>): string {
-  return r.actorType === 'STAFF' ? r.actorName : `${t(`audit.actor.${r.actorType}`, { defaultValue: r.actorType })} · ${r.actorName}`;
+  if (r.actorType === 'STAFF') return r.actorName;
+  const type = t(`audit.actor.${r.actorType}`, { defaultValue: r.actorType });
+  if (r.actorType === 'SYSTEM') return type;
+  const name = r.actorName.replace(/^服务器命令\s*[·・]\s*/, '');
+  return name ? `${type} · ${name}` : type;
 }
 
 /** 改前 → 改后：JSON 原样（短的一行，长的在格子里换行）；都没有就是"—" */
@@ -243,11 +250,15 @@ function AuditList() {
               title: t('audit.col.action'),
               key: 'action',
               render: (_: unknown, r) => (
-                <>
-                  {r.highRisk && <Tag color="red" data-testid="high-risk">★ {t('audit.highRiskTag')}</Tag>}
+                <div className="au-act">
                   <span>{r.action}</span>
+                  {r.highRisk && (
+                    <div>
+                      <Tag color="red" data-testid="high-risk">★ {t('audit.highRiskTag')}</Tag>
+                    </div>
+                  )}
                   <div className="subtle">{r.objectType} · {r.objectId}</div>
-                </>
+                </div>
               ),
             },
             { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <code className="au-diff">{diff(r)}</code> },

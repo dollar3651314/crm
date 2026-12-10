@@ -150,6 +150,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .range-hint{margin:-4px 0 8px}
 /* 审计表列多：表格在自己的容器里横滑，页面不横滑 */
 .tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
+.au-table .au-act{min-width:9em;overflow-wrap:anywhere}
+.au-table .au-act .ant-tag{margin:2px 0}
 .au-table .au-diff{display:block;max-width:28em;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:none;color:var(--muted)}
 @media (max-width:860px){
   .filters .f-range{width:100%;min-width:0;flex:1 1 100%}

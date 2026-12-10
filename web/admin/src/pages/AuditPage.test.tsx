@@ -82,7 +82,8 @@ test('列表：统计卡 4 个；列 时间 / 经办人 / 类别 / 做了什么 
   for (const h of ['时间（服务器）', '经办人', '类别', '做了什么', '改前 → 改后', '原因']) expect(within(table).getAllByText(h).length).toBeGreaterThan(0);
   for (const k of ['records', 'today', 'highRisk', 'idViews']) expect(screen.getByTestId(`kpi-${k}`)).toBeInTheDocument();
   expect(within(table).getByText('{"status":"PAYING"} → {"status":"DONE"}')).toBeInTheDocument();
-  expect(within(table).getByText('系统 · 系统')).toBeInTheDocument();
+  expect(within(table).getAllByText('系统').length).toBeGreaterThan(0);
+  expect(within(table).queryByText('系统 · 系统')).toBeNull();
   expect(within(table).getAllByTestId('high-risk')).toHaveLength(1);
   expect(screen.getByText(/谁都不能改、不能删；第一期没有导出/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /导出|删除|编辑/ })).toBeNull();
@@ -124,7 +125,7 @@ test('英文：类别、经办人类型用英文；库里没有对应英文的�
   await act(() => i18n.changeLanguage('en'));
   loggedIn(
     {
-      [LIST]: () => json(page([row(), row({ id: 2, category: '账号与权限', actorType: 'SERVER_CMD', actorName: 'ops' }), row({ id: 3, category: '新类别' })])),
+      [LIST]: () => json(page([row(), row({ id: 2, category: '账号与权限', actorType: 'SERVER_CMD', actorName: '服务器命令·ops' }), row({ id: 3, category: '新类别' })])),
       [OPTS]: () => json({ categories: ['资金'], actors: [], actions: [] }),
     },
     SA,

@@ -27,6 +27,8 @@ function rows(role: string, name: string) {
 async function open(page: Page, lang: 'zh-CN' | 'en', role: string, name: string) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+  // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
+  await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
   await page.route('**/api/admin/staff', (r) => r.fulfill({ json: rows(role, name) }));
   // 第 1 批 D1 起列表页还取角色数（标签页上的数字）：也给固定数据，不然真后端回 401 会把页面带去登录页
   await page.route('**/api/admin/roles', (r) => r.fulfill({ json: [] }));

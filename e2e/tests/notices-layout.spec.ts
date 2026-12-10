@@ -1,0 +1,120 @@
+import { expect, test, type Page } from '../support/fixtures';
+
+// 通知中心、审计日志（第 1 批 D3a）在手机 390 和宽屏 1440、中文和英文下的实际排版：页面、样式、Nginx 是真的；接口换成固定数据
+// （要凑出长英文、长 JSON、各种类别和经办人，真库里一次凑不齐）。核对：整页不横滑；统计、筛选条在屏幕内；
+// 通知表格不横滑；审计表格列多，只许在自己的容器里横滑（D3 方案）。
+
+const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08'] };
+const LONG_EN = 'WithdrawalVerificationForCustomerAccountNumber51002993WithoutSpaces';
+const notice = (id: number, over: object = {}) => ({
+  id,
+  type: ['APPROVAL', 'FUNDS', 'SECURITY'][id % 3],
+  event: 'E-39',
+  params: JSON.stringify({ no: `APR-20261210-${String(id).padStart(4, '0')}`, type: 'TEST', typeZh: '测试审批', typeEn: 'Test approval', result: id % 2 ? 'APPROVED' : 'REJECTED', reason: id % 2 ? undefined : `资料不全：${LONG_EN}` }),
+  objectType: 'approval',
+  objectId: String(id),
+  at: '2026-12-10 09:00:00',
+  read: id > 3,
+  ...over,
+});
+const NOTICES = { items: Array.from({ length: 10 }, (_, i) => notice(i + 1)), total: 23, page: 1, size: 10, asOf: 99, stats: { all: 23, unread: 3, today: 5, from: '2026-11-11', to: '2026-12-10' } };
+const audit = (id: number) => ({
+  id,
+  at: '2026-12-10 09:00:00',
+  actorType: ['STAFF', 'SYSTEM', 'SERVER_CMD'][id % 3],
+  actorId: id % 3 ? null : 7,
+  actorName: id % 3 ? 'ops' : 'Customer Service Supervisor K2',
+  category: ['资金', '账号与权限', '审批', '证件查看'][id % 4],
+  objectType: 'withdrawal',
+  objectId: `W${String(id).padStart(4, '0')}`,
+  action: id % 2 ? '★ 重置 2FA' : '标完成',
+  before: id % 2 ? `{"status":"PAYING","note":"${LONG_EN}"}` : null,
+  after: '{"status":"DONE","amount":"1,200.00"}',
+  extra: null,
+  ip: '203.0.113.45',
+  reason: id % 2 ? `已核对 TopUP 记录 ${LONG_EN}` : null,
+  highRisk: id % 2 === 1,
+});
+const AUDIT = { items: Array.from({ length: 10 }, (_, i) => audit(i + 1)), total: 512, page: 1, size: 10, asOf: 900, stats: { records: 512, today: 31, highRisk: 7, idViews: 2, from: '2026-11-11', to: '2026-12-10' } };
+const OPTS = { categories: ['账号与权限', '客户资料', '证件查看', '审批', '资金', '返佣', 'IB 结构', '销售', '风控', '系统'], actors: [{ value: 'STAFF:7', type: 'STAFF', name: 'Customer Service Supervisor K2' }], actions: ['标完成', '★ 重置 2FA'] };
+
+async function openMocked(page: Page, lang: 'zh-CN' | 'en', path: string, theme?: 'light' | 'dark') {
+  await page.addInitScript(([l, t]) => {
+    localStorage.setItem('crm-admin-lang', l);
+    if (t) localStorage.setItem('crm-admin-theme', t);
+  }, [lang, theme ?? '']);
+  await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+  await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 2, mine: 2 } }));
+  await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 3 } }));
+  await page.route((u) => u.pathname === '/api/admin/notices', (r) => r.fulfill({ json: NOTICES }));
+  await page.route((u) => u.pathname === '/api/admin/audit', (r) => r.fulfill({ json: AUDIT }));
+  await page.route('**/api/admin/audit/options*', (r) => r.fulfill({ json: OPTS }));
+  await page.goto(`/admin${path}`);
+}
+
+async function noPageScroll(page: Page, label: string) {
+  const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+  expect(sw, `${label}：整页内容宽 ${sw} 超过窗口 ${iw}`).toBeLessThanOrEqual(iw);
+}
+
+async function inside(page: Page, sel: string, width: number, label: string) {
+  const els = page.locator(sel);
+  const n = await els.count();
+  expect(n, `${label}：没找到 ${sel}`).toBeGreaterThan(0);
+  for (let i = 0; i < n; i++) {
+    const b = (await els.nth(i).boundingBox())!;
+    expect(b.x, `${label}：${sel} 第 ${i + 1} 个左边出界`).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width, `${label}：${sel} 第 ${i + 1} 个右边出界（${Math.round(b.x + b.width)} > ${width}）`).toBeLessThanOrEqual(width + 0.5);
+  }
+}
+
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1440]) {
+    test(`通知中心排版 ${width} 宽（${lang}）：统计、筛选条、表格在屏幕内、不横滑（第 1 批 D3a）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+      await openMocked(page, lang, '/notices');
+      await expect(page.locator('.nt-table tbody tr.ant-table-row')).toHaveCount(10);
+      await expect(page.locator('.nt-table tbody tr.nt-unread')).toHaveCount(3);
+      await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('统计'));
+      if (width === 390) {
+        await expect(page.locator('#nt-filters')).toBeHidden();
+        await page.getByTestId('filters-toggle').click();
+      }
+      await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
+      await inside(page, '.topbar .bell', width, label('铃铛'));
+      await noPageScroll(page, label('通知中心'));
+      const box = page.locator('.nt-table .ant-table-content').first();
+      const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      expect(sw, label(`表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+      await inside(page, '.nt-table tbody tr.ant-table-row td', width, label('单元格'));
+      await inside(page, '.ant-pagination', width, label('分页条'));
+      await ctx.close();
+    });
+
+    test(`审计日志排版 ${width} 宽（${lang}）：整页不横滑，表格只在自己的容器里横滑（第 1 批 D3a）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+      await openMocked(page, lang, '/audit');
+      await expect(page.locator('.au-table tbody tr.ant-table-row')).toHaveCount(10);
+      await expect(page.getByTestId('high-risk')).toHaveCount(5);
+      await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('统计'));
+      if (width === 390) {
+        await expect(page.locator('#au-filters')).toBeHidden();
+        await page.getByTestId('filters-toggle').click();
+      }
+      await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
+      await noPageScroll(page, label('审计日志'));
+      await inside(page, '.tbl-wrap', width, label('表格容器'));
+      await inside(page, '.ant-pagination', width, label('分页条'));
+      // 表格容器自己能横滑到最后一列（"原因"）
+      const scroller = page.locator('.au-table .ant-table-content').first();
+      await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth));
+      const last = page.locator('.au-table thead th').last();
+      await expect(last).toBeInViewport();
+      await ctx.close();
+    });
+  }
+}
