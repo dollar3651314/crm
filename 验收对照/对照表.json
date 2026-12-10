@@ -314,7 +314,7 @@
   {"id": "AC-13-60", "batch": 4, "priority": "P0", "dependsOnInferred": true, "tests": []},
   {"id": "AC-14-01", "batch": 1, "priority": "P0", "tests": []},
   {"id": "AC-14-02", "batch": 1, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/admin/auth/StaffPageTest.java", "web/admin/src/pages/StaffPage.test.tsx", "e2e/tests/staff.spec.ts"]},
-  {"id": "AC-14-03", "batch": 1, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/admin/auth/AdminLoginTest.java", "web/admin/src/pages/LoginPage.test.tsx"]},
+  {"id": "AC-14-03", "batch": 1, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/admin/auth/AdminLoginTest.java", "web/admin/src/pages/LoginPage.test.tsx"], "staging": "未验证：staging-e2e 还没在测试服跑过；白名单 on（默认）时只核「白名单外一律 IP_DENIED、伪造 X-Forwarded-For 无效」，白名单内的正常路径（测试管理员）要 off 模式才验证，什么时候跑 off 由 Amos 定"},
   {"id": "AC-14-51", "batch": 1, "priority": "P1", "tests": []},
   {"id": "AC-14-52", "batch": 1, "priority": "P0", "tests": []},
   {"id": "AC-14-53", "batch": 2, "priority": "P1", "tests": []},

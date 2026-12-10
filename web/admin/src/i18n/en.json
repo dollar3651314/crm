@@ -148,7 +148,7 @@
     "resendTitle": "Resend the invitation to {{name}}",
     "resendWarn": "The old link stops working now. The new link is valid for 72 hours.",
     "resendDone": "New invitation queued.",
-    "resetExpired": "2FA reset expired"
+    "resetExpired": "2FA reset expired · reset again"
   },
   "invite": {
     "title": "{{admin}} · Accept invitation",

@@ -6,6 +6,7 @@ import { App } from '../App';
 import i18n from '../i18n';
 import { ME, SA, apiError, bodyOf, json, loggedIn, stubApi, type Handler } from '../testsupport/api';
 import { passwordOk } from './InvitePage';
+import shellCss from '../styles/shell.css?raw';
 
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async (uri: string) => `data:image/png;base64,${btoa(uri)}`) } }));
 vi.setConfig({ testTimeout: 20_000 });
@@ -80,20 +81,28 @@ test('AC-14-63 超管给 F9 点"重置 2FA"：不写原因被拦、不勾二次�
   expect(screen.queryByText(/他/)).toBeNull();
 });
 
-test('2FA 一栏：重置后待重新绑定、重置已过期（24 小时没绑）在列表和详情都写明；手机上姓名、状态、2FA、角色在前，邮箱不显示（PR #10 产品 🟡2 🟢）', async () => {
+test('2FA 一栏：重置后待重新绑定、重置已过期（24 小时没绑，写明要再重置一次）在列表和详情都写明、长标签可换行；手机上姓名、状态、2FA、角色在前，邮箱不显示（PR #10 产品 🟡2 🟢）', async () => {
   const pending = { ...F9, id: 10, name: 'F10', email: 'f10@example.test', has2fa: false, resetPending: true };
   const expired = { ...F9, id: 11, name: 'F11', email: 'f11@example.test', has2fa: false, resetExpired: true };
   loggedIn({ '/api/admin/staff': () => json([F9, pending, expired]), '/api/admin/staff/11': () => json(detail(expired)) }, SA);
+  // 页面实际用的 shell.css（main.tsx 引入；测试里按原文装上）
+  const style = document.createElement('style');
+  style.textContent = shellCss;
+  document.head.appendChild(style);
+  onTestFinished(() => style.remove());
   const { unmount } = renderAt('/staff');
   expect(await screen.findByRole('link', { name: 'F11' }, { timeout: 5000 })).toBeInTheDocument();
-  expect(screen.getByText('2FA 已重置·待重新绑定')).toBeInTheDocument();
-  expect(screen.getByText('2FA 重置已过期')).toBeInTheDocument();
+  const pendingTag = screen.getByText('2FA 已重置·待重新绑定');
+  expect(screen.getByText('2FA 重置已过期·要再重置一次')).toBeInTheDocument();
+  // 手机 390 宽时长标签换行、限宽，不把角色一栏挤出去（PR #10 产品复审 🟢1）
+  expect(getComputedStyle(pendingTag).whiteSpace).toBe('normal');
+  expect(getComputedStyle(pendingTag).maxWidth).toBe('10em');
   const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
   expect(heads.slice(0, 4)).toEqual(['姓名', '状态', '2FA', '角色']);
   unmount();
   renderAt('/staff/11');
   expect(await screen.findByText('f11@example.test')).toBeInTheDocument();
-  expect(screen.getByText('2FA 重置已过期')).toBeInTheDocument();
+  expect(screen.getByText('2FA 重置已过期·要再重置一次')).toBeInTheDocument();
 });
 
 test('重置 2FA 时后端拒绝（例如越权）：原因显示在弹窗里', async () => {

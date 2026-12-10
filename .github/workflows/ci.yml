@@ -461,7 +461,7 @@ jobs:
   # 合并到 staging 且 ci-ok 通过后：打四个镜像 → 核对我们放进去的文件里没有 .env、私钥 → 推到 GitHub 镜像仓库（GHCR，照 Trading 的 image job）。
   # 标签 = 完整提交号，全部推完再移动 staging 标签（crm-app 最后移）。测试服务器的 crm update 每分钟自己来拉（.env 里填 ghcr.io/…:staging），
   # GitHub 里没有任何能登录服务器的东西。只有这个 job 有 packages: write（本次运行自带的临时令牌）。PR 上不运行。
-  # 首次部署前 Amos 要确认用 GHCR（默认，同 Trading；2026-12-10 还没确认），步骤见项目地图"环境"一节。
+  # 用 GHCR（同 Trading，Amos 2026-12-10 确认）；四个包第一次推上去后由 Amos 改成 Public，步骤见项目地图"环境"一节。
   image:
     needs: [ci-ok]
     if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
@@ -495,9 +495,9 @@ jobs:
           node-version: 22
       - name: 打 jar（测试已在各自的 job 跑过）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
-      - name: 打前端
+      - name: 打前端（--ignore-scripts：这个 job 有 packages: write，不跑依赖包的安装脚本；PR #10 运维安全复审 🟢）
         run: |
-          for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
+          for app in portal admin; do (cd web/$app && npm ci --ignore-scripts --no-audit --no-fund && npm run build); done
       - name: 构建四个镜像（标签 = 完整提交号）
         run: |
           reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"

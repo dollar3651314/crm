@@ -4,9 +4,11 @@
 # 注意：
 #   - staging 环境要 Amos 先在仓库 Settings → Environments 里手动建好（Deployment branches 选"Selected branches"、只加 staging），再填变量和密钥、再第一次运行
 #     （没建就运行，GitHub 会自动建一个没有保护规则的；下面第一步会拒绝）。步骤见项目地图"环境"一节。
-#   - 只从 staging 分支运行（github.ref 不是 refs/heads/staging 就拒绝）；读得到环境设置时，没限定部署分支也拒绝（PR #10 运维安全审查 🟡①）。
+#   - 只从 staging 分支运行（github.ref 不是 refs/heads/staging 就拒绝）；staging 环境没限定部署分支、或部署分支不是只有 staging（含"受保护的分支都行"）
+#     都拒绝；读不到环境的保护设置也拒绝，不只给警告（PR #10 运维安全审查 🟡①、复审 🟡N2）。
 #   - 后台 IP 白名单：不把 GitHub 运行机的出口网段加进去（PR #10 运维安全审查 🟡②）。变量 CRM_STAGING_IP_ALLOWLIST=on（默认）时，
-#     用例核对后台接口一律回 IP_DENIED、回应里的 IP 不受伪造头影响；off 时核对测试管理员的正常路径。
+#     用例核对后台接口一律回 IP_DENIED、回应里的 IP 不受伪造头影响；off 时核对测试管理员的正常路径。本次是哪种模式、哪些没验证写进 Step Summary
+#     （白名单 on：测试管理员路径未验证；PR #10 测试复审 🟡1）。
 #   - 只读：不造数据；唯一一个会改数据的接口（重置 2FA）只发给不存在的员工号、而且 confirm: false（PR #10 运维安全审查 🔴2）；不留 Playwright trace（请求头里有令牌）。
 name: staging-e2e
 on:
@@ -30,17 +32,18 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           [ "$GITHUB_REF" = refs/heads/staging ] || { echo "只能从 staging 分支运行（现在是 $GITHUB_REF）"; exit 1; }
-          if env_json="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/environments/staging")"; then
-            policy="$(printf '%s' "$env_json" | jq -c '.deployment_branch_policy')"
-            if [ "$policy" = null ]; then echo "staging 环境没有限定部署分支（Settings → Environments → staging → Deployment branches 选 Selected branches，只加 staging）"; exit 1; fi
-            if [ "$(printf '%s' "$policy" | jq -r '.custom_branch_policies')" = true ]; then
-              names="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/environments/staging/deployment-branch-policies" | jq -r '[.branch_policies[].name] | sort | join(",")')"
-              [ "$names" = staging ] || { echo "staging 环境的部署分支应只有 staging（现在是 ${names:-空}）"; exit 1; }
-            fi
-            echo "staging 环境的部署分支设置：$policy"
-          else
-            echo "::warning::读不到 staging 环境的保护设置（令牌权限不够或接口不可用），只核对了分支"
+          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/$1"; }
+          env_json="$(api environments/staging)" || { echo "读不到 staging 环境的保护设置（令牌权限不够或接口不可用），不运行"; exit 1; }
+          policy="$(printf '%s' "$env_json" | jq -c '.deployment_branch_policy')"
+          if [ "$policy" = null ]; then echo "staging 环境没有限定部署分支（Settings → Environments → staging → Deployment branches 选 Selected branches，只加 staging）"; exit 1; fi
+          if [ "$(printf '%s' "$policy" | jq -r '.protected_branches')" = true ]; then
+            echo "staging 环境的部署分支选的是 Protected branches（main 等受保护的分支也能跑）：改成 Selected branches，只加 staging"; exit 1
           fi
+          [ "$(printf '%s' "$policy" | jq -r '.custom_branch_policies')" = true ] || { echo "staging 环境的部署分支设置认不出来：$policy"; exit 1; }
+          names_json="$(api environments/staging/deployment-branch-policies)" || { echo "读不到 staging 环境的部署分支名单，不运行"; exit 1; }
+          names="$(printf '%s' "$names_json" | jq -r '[.branch_policies[] | (.type // "branch") + ":" + .name] | sort | join(",")')"
+          [ "$names" = branch:staging ] || { echo "staging 环境的部署分支应只有 staging 这一个分支（现在是 ${names:-空}）"; exit 1; }
+          echo "staging 环境的部署分支设置：$policy，名单 $names"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
         with:
           persist-credentials: false
@@ -66,6 +69,21 @@ jobs:
           CRM_STAGING_TEST_ADMIN_TOKEN: ${{ secrets.CRM_STAGING_TEST_ADMIN_TOKEN }}
           CRM_STAGING_IP_ALLOWLIST: ${{ vars.CRM_STAGING_IP_ALLOWLIST }}
         run: npx playwright test -c playwright.staging.config.ts
+      - name: 本次模式写进 Step Summary（白名单 on 时哪些没验证）
+        if: always()
+        env:
+          CRM_STAGING_IP_ALLOWLIST: ${{ vars.CRM_STAGING_IP_ALLOWLIST }}
+        run: |
+          mode="$(printf '%s' "${CRM_STAGING_IP_ALLOWLIST:-on}" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "## staging-e2e 本次模式"
+            if [ "$mode" = off ]; then
+              echo "白名单 off：核对了测试管理员的正常路径（我是谁 200、允许列表外 TEST_ADMIN_FORBIDDEN、没令牌 401）。"
+            else
+              echo "**白名单 on：测试管理员路径未验证。** 只核对了「白名单外一律 IP_DENIED、伪造 X-Forwarded-For 无效」；令牌坏了、测试管理员失效时这里照样是绿的。"
+              echo "验收对照表里 AC-14-03 标着「staging 未验证」；什么时候跑 off 模式由 Amos 定。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: 上传截图和测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）

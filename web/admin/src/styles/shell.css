@@ -50,3 +50,5 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .ph-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .ph-row h1 a{color:inherit}
 .hint{color:var(--muted);font-size:12.5px;margin:-4px 0 12px}
+/* 表格里较长的状态标签（"2FA 已重置·待重新绑定"等）可以换行，手机 390 宽时不把后面的列挤出去（PR #10 产品复审 🟢1） */
+.ant-tag.tag-wrap{white-space:normal;max-width:10em;line-height:1.4;margin-inline-end:0}

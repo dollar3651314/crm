@@ -37,8 +37,10 @@ const STATUS_COLOR: Record<string, string> = { INVITED: 'gold', ACTIVE: 'green',
 /** 2FA 一栏：已重置待绑 / 重置已过期 / 已绑 / 没绑（列表和详情共用） */
 function TwoFa({ r }: { r: StaffRow }) {
   const { t } = useTranslation();
-  if (r.resetPending) return <Tag color="orange">{t('staff.resetPending')}</Tag>;
-  if (r.resetExpired) return <Tag color="red">{t('staff.resetExpired')}</Tag>;
+  // 标签可换行（手机 390 宽时"2FA 已重置·待重新绑定"不把角色一栏挤出去，PR #10 产品复审 🟢1）
+  if (r.resetPending) return <Tag color="orange" className="tag-wrap">{t('staff.resetPending')}</Tag>;
+  // 过期了：标签里写明要再重置一次（PR #10 产品复审 🟢5）
+  if (r.resetExpired) return <Tag color="red" className="tag-wrap">{t('staff.resetExpired')}</Tag>;
   return <>{r.has2fa ? t('staff.bound') : t('staff.unbound')}</>;
 }
 

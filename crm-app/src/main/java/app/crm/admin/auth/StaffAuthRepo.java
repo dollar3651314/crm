@@ -234,6 +234,12 @@ class StaffAuthRepo {
   }
 
   /** 重发：这个员工以前的邀请链接全部作废 */
+  /** 作废所有"已邀请、还没激活"的超管的未用邀请链接（crm admin-init 每次执行都先作废旧链接，PR #10 运维安全复审 🟡N1） */
+  int revokeInvitedSuperAdminInvites(long saRoleId, LocalDateTime now) {
+    return jdbc.update("UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at = ? WHERE s.role_id = ? AND s.status = 'INVITED'"
+        + " AND i.used_at IS NULL AND i.revoked_at IS NULL", now, saRoleId);
+  }
+
   int revokeInvites(long staffId, LocalDateTime now) {
     return jdbc.update("UPDATE staff_invite SET revoked_at = ? WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", now, staffId);
   }

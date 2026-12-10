@@ -148,7 +148,7 @@
     "resendTitle": "重发 {{name}} 的邀请",
     "resendWarn": "旧的邀请链接马上作废，新链接 72 小时内有效。",
     "resendDone": "新邀请已排队发送",
-    "resetExpired": "2FA 重置已过期"
+    "resetExpired": "2FA 重置已过期·要再重置一次"
   },
   "invite": {
     "title": "{{admin}} · 接受邀请",

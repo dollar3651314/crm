@@ -320,9 +320,23 @@ class StaffPageTest extends AdminTestSupport {
     String t1 = link1.substring(link1.indexOf('#') + 1);
     String t2 = link2.substring(link2.indexOf('#') + 1);
     postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t1)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
-    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t2, "password", PASSWORD)));
+    // 换一个邮箱再执行：别的"已邀请、没激活"超管的旧链接也作废（链接漏了，激活前重跑一次就作废，PR #10 运维安全复审 🟡N1）
+    String other = uniqueEmail("boss-other");
+    String link3 = body(ops("/internal/ops/bootstrap-admin", Map.of("email", other, "name", "Amos2", "operator", "Amos", "identity", id)).andExpect(status().isOk()))
+        .get("link").asString();
+    String t3 = link3.substring(link3.indexOf('#') + 1);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t2)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t3)).andExpect(status().isOk());
+    assertThat(String.valueOf(jdbc.queryForObject("SELECT after_json FROM audit_log WHERE object_type = 'staff' AND action = '首位超管·新建' AND object_id = ?",
+        String.class, String.valueOf(count("SELECT id FROM staff WHERE email_lc = ?", other.toLowerCase()))))).contains("\"revokedOldLinks\": 1");
+    // 回到原来的邮箱再执行一次：t3 也作废，用新链接激活
+    String link4 = body(ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id))).get("link").asString();
+    String t4 = link4.substring(link4.indexOf('#') + 1);
+    postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t3)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t2, "password", PASSWORD)).andExpect(status().isNotFound());
+    JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t4, "password", PASSWORD)));
     byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
-    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t2, "code", code(secret))).andExpect(status().isOk());
+    postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", t4, "code", code(secret))).andExpect(status().isOk());
     clock.advance(Duration.ofSeconds(30));
     getAs("/api/admin/me", OFFICE_IP, login(new Staff(sid, email, secret, "Amos"), OFFICE_IP)).andExpect(jsonPath("$.superAdmin").value(true));
     // 已经有在职超管了：再执行被拒，b2 没建出来、没多邀请
@@ -367,11 +381,12 @@ class StaffPageTest extends AdminTestSupport {
     assertThat(a.get("actor_name")).isEqualTo("系统·定时器");
     assertThat(a.get("category")).isEqualTo("系统");
     assertThat(String.valueOf(a.get("extra_json"))).contains("abc");
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    String nightly = "SELECT COUNT(*) FROM audit_log WHERE action IN ('夜间任务链', '拒绝·服务器命令')";
+    long audits = count(nightly);
     mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/nightly").header("X-Crm-Ops", "wrong")
         .contentType("application/json").content("{}")).andExpect(status().isNotFound());
-    // 令牌不对：不跑、不记审计（PR #10 测试审查 🟡2）
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // 令牌不对：不跑、不记审计（PR #10 测试审查 🟡2；按动作计数，不数整张表，C80）
+    assertThat(count(nightly)).isEqualTo(audits);
   }
 
   @Test

@@ -207,14 +207,16 @@ public class StaffService {
     if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
     String lc = normEmail(e);
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
+    if (existing != null && (!"sa".equals(existing.roleCode()) || !"INVITED".equals(existing.status()))) {
+      throw new BizException(409, "EMAIL_EXISTS", "这个邮箱已经是别的员工在用");
+    }
+    // 链接等于超管账号的开通凭据：每次执行先作废所有"已邀请、没激活"超管的旧链接（不论邮箱是不是同一个），
+    // 漏出去的链接在激活前重跑一次 admin-init 就作废（PR #10 运维安全复审 🟡N1）
+    int revoked = repo.revokeInvitedSuperAdminInvites(sa.id(), now());
     long id;
     String action;
     if (existing != null) {
-      if (!"sa".equals(existing.roleCode()) || !"INVITED".equals(existing.status())) {
-        throw new BizException(409, "EMAIL_EXISTS", "这个邮箱已经是别的员工在用");
-      }
       id = existing.id();
-      repo.revokeInvites(id, now());
       action = "首位超管·重发邀请";
     } else {
       id = repo.insertStaff(e, lc, n, sa.id(), now());
@@ -226,6 +228,7 @@ public class StaffService {
     after.put("name", existing != null ? existing.name() : n);
     after.put("role", sa.name());
     after.put("status", "INVITED");
+    after.put("revokedOldLinks", revoked);
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
         identity.isEmpty() ? null : identity, null, null, true));
     String token = issueInvite(id);
