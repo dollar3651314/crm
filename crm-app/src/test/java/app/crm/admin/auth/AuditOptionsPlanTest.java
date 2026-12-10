@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
  * 审计筛选项的执行计划（PR #18 运维安全审查 🟡1）：50 万行时，超管查 12 个月的经办人筛选项走了 V5 新加的 idx_audit_actor_at（整个索引扫描、每行回表），
  * 6.6 秒超时；不让它用这个索引 0.33 秒。这里灌 10 万行（12 个月、10 个类别、40 个经办人；只灌一次，库里已经有就不再灌），看两样：
  * ① 这条 SQL 的执行计划不走 idx_audit_actor_at、也不是整个索引扫描（type = index）；② 超管 12 个月的筛选项接口 1 秒以内。
- * 灌的行对象类型是 perf，别的用例都按自己的对象号查，不受影响。
+ * 灌的行对象类型是 perf、对象号是 perf-N（不是纯数字：别的用例有只按 object_id 查员工、审批单的，纯数字会撞上），不影响别的用例。
  */
 class AuditOptionsPlanTest extends ApprovalTestSupport {
   static final int ROWS = 100_000;
@@ -31,7 +31,7 @@ class AuditOptionsPlanTest extends ApprovalTestSupport {
     // n = 0 … 99999：时间均匀铺在最近 360 天，类别 10 种轮流，经办人 40 个
     jdbc.update("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, high_risk)"
         + " SELECT 'STAFF', 9000000 + MOD(n, 40), CONCAT('压测经办人', MOD(n, 40)), TIMESTAMPADD(SECOND, -n * 311, ?),"
-        + " ELT(MOD(n, 10) + 1, '账号与权限', '客户资料', '证件查看', '审批', '资金', '返佣', 'IB 结构', '销售', '风控', '系统'), 'perf', CAST(n AS CHAR),"
+        + " ELT(MOD(n, 10) + 1, '账号与权限', '客户资料', '证件查看', '审批', '资金', '返佣', 'IB 结构', '销售', '风控', '系统'), 'perf', CONCAT('perf-', n),"
         + " CONCAT('压测动作', MOD(n, 20)), 0"
         + " FROM (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d AS n FROM " + digits + " a, " + digits + " b, " + digits + " c, " + digits
         + " e, " + digits + " f) x", Timestamp.valueOf(now.minusSeconds(1)));
