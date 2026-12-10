@@ -15,6 +15,12 @@ export class ApiError extends Error {
 /** 已登录的页面里任何接口回 401（会话失效、过期、空闲）时发这个事件，登录门禁据此带着原页地址去登录页 */
 export const UNAUTHORIZED_EVENT = 'crm:unauthorized';
 
+/**
+ * 权限变了（R-14-08、技术方案 8.1）：超管改了我的角色或我角色的权限点后，下一次请求的响应头带 X-Perm-Changed: 1
+ * （那次请求因新权限被拒时是 403 PERM_CHANGED）。看到就发这个事件，登录门禁重新拉 /api/admin/me（菜单跟着变）并提示"权限已变更"。只提示一次（后端只在第一次带）。
+ */
+export const PERM_CHANGED_EVENT = 'crm:perm-changed';
+
 /** 调后台接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌 */
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -23,6 +29,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  let permChanged = res.headers?.get('X-Perm-Changed') === '1';
   let data: unknown = null;
   try {
     data = await res.json();
@@ -33,9 +40,12 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     const { code, message, ...extra } = (data ?? {}) as Record<string, unknown>;
     delete extra.traceId;
     const err = new ApiError(res.status, typeof code === 'string' ? code : `HTTP_${res.status}`, typeof message === 'string' ? message : '', extra);
+    if (err.code === 'PERM_CHANGED') permChanged = true;
+    if (permChanged) window.dispatchEvent(new CustomEvent(PERM_CHANGED_EVENT));
     if (res.status === 401 && !path.startsWith('/api/admin/auth/')) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail: err.code }));
     throw err;
   }
+  if (permChanged) window.dispatchEvent(new CustomEvent(PERM_CHANGED_EVENT));
   return data as T;
 }
 

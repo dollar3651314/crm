@@ -6,7 +6,7 @@ import { App } from './App';
 import i18n from './i18n';
 import names from '../../names.json';
 import { ICON_OF, MENU, MENU_ITEMS } from './config/menu';
-import { ME, json, loggedIn, stubApi } from './testsupport/api';
+import { FULL, ME, json, loggedIn, stubApi } from './testsupport/api';
 
 function renderAt(path: string) {
   return render(
@@ -18,10 +18,11 @@ function renderAt(path: string) {
   );
 }
 
-// 第 1 批 B 起每一页先过登录门禁（/api/admin/me）：这里默认已登录，登录本身的用例在 pages/LoginPage.test.tsx
+// 第 1 批 B 起每一页先过登录门禁（/api/admin/me）：这里默认已登录，登录本身的用例在 pages/LoginPage.test.tsx。
+// 第 1 批 D1 起菜单按权限点显示：外壳的用例默认用每一页都能看的员工（FULL），按权限点过滤的用例单独换人。
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
-  loggedIn();
+  loggedIn({}, FULL);
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -41,13 +42,20 @@ test('外壳：名字用统一的"内部后台"，菜单分组和顺序照原型
   for (const m of MENU_ITEMS) expect(ICON_OF[m.key]).toBeTruthy();
 });
 
-test('R-31-01 没有 XT-01 的员工看不到"员工与角色"菜单，直接输网址显示"没有权限"', async () => {
+test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资金管理（没有员工与角色、设置、审批中心）；直接输网址进员工页、占位页都显示"没有权限"', async () => {
   loggedIn({}, { ...ME, perms: ['ZJ-01'] });
-  renderAt('/staff');
+  const { unmount } = renderAt('/staff');
   expect(await screen.findByText('没有权限')).toBeInTheDocument();
   const nav = screen.getByRole('navigation', { name: '主菜单' });
-  expect(within(nav).queryByRole('link', { name: '员工与角色' })).toBeNull();
-  expect(within(nav).getByRole('link', { name: '设置' })).toBeInTheDocument();
+  expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['首页待办', '资金管理']);
+  unmount();
+  for (const path of ['/approvals', '/settings', '/staff/roles', '/staff/roles/new']) {
+    const r = renderAt(path);
+    expect(await screen.findByText('没有权限'), path).toBeInTheDocument();
+    r.unmount();
+  }
+  renderAt('/funds');
+  expect(await screen.findByText('按开发计划第 3 批做。')).toBeInTheDocument();
 });
 
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {

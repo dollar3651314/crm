@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '../support/fixtures';
-import { E2E_PASSWORD, base32, mailsTo, nextStep, seedStaff, sql, totp, type Staff } from '../support/backend';
+import { E2E_PASSWORD, base32, mailsTo, nextStep, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // 员工页和接受邀请（第 1 批 C）：真的经 Nginx → crm-app → MySQL / Redis，邀请信真的发到 mt5-sim 的假邮箱，
 // 从信里取出链接在浏览器里打开（链接带 /admin，这条用例也核对邮件里的地址能直接用）。不带测试管理员请求头。
@@ -16,6 +16,7 @@ async function login(page: Page, s: { email: string; secret: Buffer }) {
 }
 
 test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进假邮箱 → 打开链接设密码、绑 2FA → 新员工能登录 → 超管重置新员工的 2FA，对方会话失效；AC-14-64 超管看自己的详情没有"重置 2FA"', async ({ page, browser }) => {
+  resetRateLimits(); // 前面的用例（roles.spec 等）的登录、接受邀请次数不算到这里
   const sa: Staff = seedStaff('E2E 超管', 'sa');
   await login(page, sa);
 

@@ -9,6 +9,7 @@ import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage, PlaceholderPage } from './pages/PlaceholderPage';
 import { InvitePage } from './pages/InvitePage';
 import { StaffDetailPage, StaffListPage } from './pages/StaffPage';
+import { RoleEditPage, RoleListPage } from './pages/RolePage';
 
 export function App() {
   return (
@@ -25,6 +26,10 @@ export function App() {
         <Route index element={<Navigate to="/home" replace />} />
         <Route path="/staff" element={<StaffListPage />} />
         <Route path="/staff/:id" element={<StaffDetailPage />} />
+        <Route path="/staff/roles" element={<RoleListPage />} />
+        <Route path="/staff/roles/new" element={<RoleEditPage key="new" />} />
+        <Route path="/staff/roles/:id" element={<RoleEditPage key="edit" />} />
+        <Route path="/staff/roles/:id/copy" element={<RoleEditPage key="copy" copy />} />
         {MENU_ITEMS.filter((m) => m.key !== 'staff').map((m) => (
           <Route key={m.key} path={`/${m.key}`} element={<PlaceholderPage menuKey={m.key} batch={m.batch} />} />
         ))}

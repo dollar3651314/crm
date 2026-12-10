@@ -363,17 +363,46 @@ class StaffPageTest extends AdminTestSupport {
     clock.advance(Duration.ofSeconds(30));
     Cookie amosC = login(new Staff(sid, email, secret, "Amos"), OFFICE_IP);
     getAs("/api/admin/me", OFFICE_IP, amosC).andExpect(jsonPath("$.superAdmin").value(true));
-    // 首位超管激活后：换邮箱重跑留下的另一个"已邀请"超管行作废（已停用），记高危审计（PR #11 运维安全复审 🟢3）
+    // 首位超管激活后：换邮箱重跑留下的另一个"已邀请"超管行作废——单独的状态"邀请已作废"（VOIDED，不算已禁用；Amos 12-10 按默认），
+    // 记高危审计（PR #11 运维安全复审 🟢3）
     long otherId = count("SELECT id FROM staff WHERE email_lc = ?", other.toLowerCase());
-    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, otherId)).isEqualTo("DISABLED");
-    var voided = jdbc.queryForMap("SELECT actor_id, high_risk FROM audit_log WHERE action = '首位超管·作废其余邀请' AND object_id = ?", String.valueOf(otherId));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, otherId)).isEqualTo("VOIDED");
+    var voided = jdbc.queryForMap("SELECT actor_id, high_risk, reason FROM audit_log WHERE action = '首位超管·作废其余邀请' AND object_id = ?",
+        String.valueOf(otherId));
     assertThat(((Number) voided.get("actor_id")).longValue()).isEqualTo(sid);
     assertThat(voided.get("high_risk")).isEqualTo(true);
+    assertThat(voided.get("reason")).isEqualTo("首位超管激活时自动作废");
     assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", otherId)).isZero();
-    // 被作废的这一行从没激活过：以后"恢复"也不能把它变成在职超管（PR #11 产品复审 🟡2③）
+    // 详情显示作废的原因、时间、经办人；没有恢复、重发、禁用、改角色的按钮
+    getAs("/api/admin/staff/" + otherId, OFFICE_IP, amosC).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VOIDED"))
+        .andExpect(jsonPath("$.voided.reason").value("首位超管激活时自动作废")).andExpect(jsonPath("$.voided.by").value("Amos"))
+        .andExpect(jsonPath("$.voided.at").isNotEmpty()).andExpect(jsonPath("$.canRestore").value(false))
+        .andExpect(jsonPath("$.canResendInvite").value(false)).andExpect(jsonPath("$.canDisable").value(false))
+        .andExpect(jsonPath("$.canChangeRole").value(false));
+    // 列表里也是"邀请已作废"、每行的按钮标志都是 false（宽屏列表行里的按钮按它显示）；Amos 自己是最后一个在职超管，没有禁用、改角色
+    getAs("/api/admin/staff", OFFICE_IP, amosC).andExpect(status().isOk())
+        .andExpect(jsonPath("$[?(@.id == " + otherId + ")].status").value("VOIDED"))
+        .andExpect(jsonPath("$[?(@.id == " + otherId + ")].canRestore").value(false))
+        .andExpect(jsonPath("$[?(@.id == " + otherId + ")].canResendInvite").value(false))
+        .andExpect(jsonPath("$[?(@.id == " + otherId + ")].canChangeRole").value(false))
+        .andExpect(jsonPath("$[?(@.id == " + sid + ")].lastSuperAdmin").value(true))
+        .andExpect(jsonPath("$[?(@.id == " + sid + ")].canDisable").value(false))
+        .andExpect(jsonPath("$[?(@.id == " + sid + ")].canChangeRole").value(false));
+    // 被作废的这一行不能恢复、不能重发、不能禁用、不能改角色（接口也拒，INVITE_VOIDED），状态不变、不记审计（PR #11 产品复审 🟡2③、Amos 12-10）
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long invites0 = count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ?", otherId);
+    for (String act : List.of("restore", "resend-invite", "disable")) {
+      postJson("/api/admin/staff/" + otherId + "/" + act, OFFICE_IP, Map.of("reason", "试一下", "confirm", true), amosC).andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("INVITE_VOIDED"));
+    }
+    postJson("/api/admin/staff/" + otherId + "/role", OFFICE_IP, Map.of("roleId", roleId("fn"), "reason", "试一下", "confirm", true), amosC)
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVITE_VOIDED"));
     assertThatThrownBy(() -> staffService.restore(saCtx(sid), otherId, "试恢复", true)).isInstanceOfSatisfying(BizException.class,
-        e -> assertThat(e.code()).isEqualTo("NEVER_ACTIVATED"));
-    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, otherId)).isEqualTo("DISABLED");
+        e -> assertThat(e.code()).isEqualTo("INVITE_VOIDED"));
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, otherId)).isEqualTo("VOIDED");
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, otherId)).isEqualTo(roleId("sa"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ?", otherId)).isEqualTo(invites0);
     // 已经有在职超管了：再执行被拒，b2 没建出来、没多邀请
     String b2 = uniqueEmail("b2");
     long invites = count("SELECT COUNT(*) FROM staff_invite");
@@ -402,7 +431,7 @@ class StaffPageTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("恢复（已禁用 → 在职，接口在后面的批次）：从没激活过的员工（没用掉过邀请链接）不能恢复，状态不变、不记审计；激活过再被禁用的能恢复；没禁用的回 NOT_DISABLED；生产代码里把员工改成在职的只有 activate、restore 两处（PR #11 产品复审 🟡2③）")
+  @DisplayName("恢复（已禁用 → 在职）：从没激活过的员工（没用掉过邀请链接）不能恢复，状态不变、不记审计；激活过再被禁用的能恢复；没禁用的回 NOT_DISABLED；生产代码里把员工改成在职的只有 activate、restore 两处（PR #11 产品复审 🟡2③）")
   void 恢复只认激活过的() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Cookie saC = login(sa1, OFFICE_IP);

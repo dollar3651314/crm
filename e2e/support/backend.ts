@@ -77,6 +77,15 @@ export function base32(s: string): Buffer {
   return Buffer.from(out);
 }
 
+/**
+ * 清掉 Redis 里的登录类限次计数（`rl:*`，同一 IP 每分钟 20 次，接受邀请、登录共用）。e2e 都从同一个地址进来，
+ * 前一个用例的登录、接受邀请会算到后一个用例头上（第 1 批 D1 加了 roles.spec 后 staff.spec 被限次）。只给需要真登录的用例在开头调；
+ * 测限次本身的用例（login.spec 的连错锁定）不调。
+ */
+export function resetRateLimits(): void {
+  execFileSync('docker', ['exec', container('redis'), 'sh', '-c', "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"], { encoding: 'utf8' });
+}
+
 /** 等到下一个 30 秒档（2FA 码用过一次同一档不能再用） */
 export async function nextStep(): Promise<void> {
   const ms = 30_000 - (Date.now() % 30_000) + 500;

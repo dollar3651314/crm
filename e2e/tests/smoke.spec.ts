@@ -57,13 +57,15 @@ test('外部门户和内部后台能打开', async ({ page }) => {
 });
 
 test('后台深链接经 Nginx 回落到后台页面，点菜单能换页', async ({ page }) => {
+  // 测试管理员没有任何权限点（第 1 批 D1 起每一页都按权限点显示，AC-14-01）：深链接回落到后台页面后显示"没有权限"，菜单只剩首页待办
   await page.goto('/admin/approvals');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('审批中心');
-  // 测试管理员没有任何权限点：要 XT-01 的"员工与角色"不在菜单里（第 1 批 C 起按权限点显示菜单），换点不要权限点的"资金管理"
-  await expect(page.getByRole('navigation', { name: '主菜单' }).getByRole('link', { name: '员工与角色' })).toHaveCount(0);
-  await page.getByRole('link', { name: '资金管理' }).click();
-  await expect(page).toHaveURL(/\/admin\/funds$/);
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('资金管理');
+  await expect(page.locator('header.topbar .crumb')).toHaveText('审批中心');
+  await expect(page.getByText('没有权限')).toBeVisible();
+  const nav = page.getByRole('navigation', { name: '主菜单' });
+  await expect(nav.getByRole('link')).toHaveText(['首页待办']);
+  await nav.getByRole('link', { name: '首页待办' }).click();
+  await expect(page).toHaveURL(/\/admin\/home$/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('首页待办');
 });
 
 test('接口经过 Nginx 到 crm-app，带追踪号', async ({ request }) => {

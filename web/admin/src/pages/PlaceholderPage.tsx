@@ -1,9 +1,14 @@
 import { Result } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { useMe } from '../auth/me';
+import { canSee, MENU_ITEMS } from '../config/menu';
 
-/** 还没做的页：页名 + "按开发计划第 N 批做"。做到那一批时换成真页面。 */
+/** 还没做的页：页名 + "按开发计划第 N 批做"。做到那一批时换成真页面。没有这一页的权限点：显示"无权限"（直接输网址也一样，R-31-01） */
 export function PlaceholderPage({ menuKey, batch }: { menuKey: string; batch: number }) {
   const { t } = useTranslation();
+  const me = useMe();
+  const item = MENU_ITEMS.find((m) => m.key === menuKey);
+  if (item && !canSee(me, item)) return <Result status="403" title={t('staff.noPermission')} />;
   return (
     <>
       <div className="ph">
