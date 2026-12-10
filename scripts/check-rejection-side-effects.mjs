@@ -33,12 +33,14 @@
 //      或者一条断言里出现 getStatus() 和 4xx 数字（写请求在前面 andReturn()）；
 //   ② 从它之后到"下一次成功的写请求"（同一条语句里有写请求和 isOk() / is(200)）或方法结尾，中间必须有一条断言（assertThat / assertEquals /
 //      assertTrue / assertFalse），参数不能只是字面量；段里调用的 `Runnable 名字 = () -> {…}`（.run()）和同文件的方法，把内容展开算进去；
-//   ③ 员工、角色的写接口（/api/admin/staff、/api/admin/roles；URL 是变量且解析不出时也算）被拒：这一段里还必须有一条断言查了 audit_log；
+//   ③ 员工、角色、审批的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）；URL 是变量且解析不出时也算）被拒：
+//      这一段里还必须有一条断言查了 audit_log；同目录支撑类里包一层的写请求（ApprovalTestSupport.post(url, who, body)）也算写请求，
+//      同目录别的文件里的辅助方法（audits(id) 这类）也展开；
 //   ④ 只读的 POST（/api/admin/auth/invite/check）不算写请求；
 //   先去掉注释（认得出字符串、文本块、字符常量里的 // 和 /*）：注释里写的不算核对过。
 // 用法：node scripts/check-rejection-side-effects.mjs [目录…]（默认扫 crm-app/src/test、mt-gateway/src/test）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const READ_ONLY_POST = /\/api\/admin\/auth\/invite\/check/;
@@ -77,8 +79,14 @@ function writeVar(st, body) {
   if (!a) return { name: m[1], init: null };
   return WRITE_BUILDER.test(a[1]) ? { name: m[1], init: a[1] } : null;
 }
-const isWrite = (st, body = '') => WRITE.test(st) || writeVar(st, body) !== null;
-const HIGH_RISK = /\/api\/admin\/(?:staff|roles)\b/;
+/**
+ * 包一层的写请求（PR #17 测试审查 🟢2）：同目录（同一个包，测试一般继承那里的支撑类）里方法体是写请求的辅助方法，
+ * 例如 ApprovalTestSupport.post(path, who, body) → postJson(…)；调用它（第一个参数是 URL）也算写请求。
+ * writeHelpers 是这些方法名拼成的正则（没有时为 null）。
+ */
+const helperWrite = (st, writeHelpers) => !!writeHelpers && writeHelpers.test(st);
+const isWrite = (st, body = '', writeHelpers = null) => WRITE.test(st) || writeVar(st, body) !== null || helperWrite(st, writeHelpers);
+const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
 const AUDIT_QUERY = /FROM\s+audit_log\b/i;
 
@@ -170,7 +178,13 @@ function realAssertions(seg) {
 }
 
 /** 写请求的 URL：字面量就用字面量；是变量就在方法里找它的赋值；找不到返回 null（按员工 / 角色接口算） */
-function urlOf(st, body) {
+function urlOf(st, body, writeHelpers = null) {
+  if (!WRITE.test(st) && !writeVar(st, body) && helperWrite(st, writeHelpers)) {
+    // 包一层的写请求：URL 是辅助方法的第一个参数
+    const h = st.match(new RegExp(writeHelpers.source + '\\s*([^,)]+)', 'u'));
+    const arg = h ? h[1].trim() : '';
+    return /"/.test(arg) ? arg : null;
+  }
   const wv = WRITE.test(st) ? null : writeVar(st, body);
   if (wv) {
     // perform(变量)：URL 在变量的赋值里；找不到赋值按员工 / 角色接口算
@@ -210,10 +224,14 @@ function auditUnchanged(check, before, helpers) {
 }
 
 /** 一个 Java 测试文件里没核副作用的被拒写操作：[{ test, line, why }] */
-export function uncheckedRejections(src) {
+export function uncheckedRejections(src, pkgHelpers = []) {
   const out = [];
   const all = methods(src);
-  const fileHelpers = all.map((m) => [m.name, m.body]);
+  const own = new Set(all.map((m) => m.name));
+  // 同目录别的文件里的方法也能展开（本文件的同名方法优先）：审计、状态的辅助方法常写在支撑类里
+  const fileHelpers = [...all.map((m) => [m.name, m.body]), ...pkgHelpers.filter(([n]) => !own.has(n))];
+  const writeNames = [...new Set(fileHelpers.filter(([n, b]) => !all.some((m) => m.test && m.name === n) && WRITE.test(b)).map(([n]) => n))];
+  const writeHelpers = writeNames.length ? new RegExp(`(?<![\\w.])(?:${writeNames.join('|')})\\s*\\(`, 'u') : null;
   for (const m of all) {
     const helpers = [
       ...[...m.body.matchAll(/Runnable\s+(\w+)\s*=\s*\(\)\s*->\s*\{([\s\S]*?)\n\s*\};/g)].map((h) => [`run:${h[1]}`, h[2]]),
@@ -222,28 +240,29 @@ export function uncheckedRejections(src) {
     const stmts = m.body.split(/;\s*\n/);
     stmts.forEach((st, i) => {
       let write = st;
-      if (isWrite(st, m.body)) {
+      if (isWrite(st, m.body, writeHelpers)) {
         if (READ_ONLY_POST.test(st) || !rejected(st, m.body)) return;
       } else if (ASSERT.test(st) && REJECT_GETSTATUS.test(st)) {
         // ⑥ 写请求在前面 andReturn()，这里才断言状态码
-        const prev = stmts.slice(0, i).reverse().find((x) => isWrite(x, m.body));
+        const prev = stmts.slice(0, i).reverse().find((x) => isWrite(x, m.body, writeHelpers));
         if (!prev || READ_ONLY_POST.test(prev)) return;
         write = prev;
       } else return;
       let seg = '';
       for (let j = i + 1; j < stmts.length; j++) {
-        if (isWrite(stmts[j], m.body) && isOk(stmts[j], m.body)) break;
+        // 只读的 POST（invite/check）成功不算"下一次成功的写请求"，不截断这一段
+        if (isWrite(stmts[j], m.body, writeHelpers) && !READ_ONLY_POST.test(stmts[j]) && isOk(stmts[j], m.body)) break;
         seg += stmts[j] + ';\n';
       }
       const checks = realAssertions(expand(seg, helpers)).map((a) => expand(a, helpers));
-      const url = urlOf(write, m.body);
+      const url = urlOf(write, m.body, writeHelpers);
       const line = st.trim().replace(/\s+/g, ' ').slice(0, 100);
       const where = { test: m.name, line };
       if (checks.length === 0) out.push({ ...where, why: '被拒之后、下一次成功的写请求之前没有断言核对副作用（字面量断言不算）' });
       else if ((url === null || HIGH_RISK.test(url)) && !checks.some((c) => auditUnchanged(c, stmts.slice(0, i), helpers))) {
         out.push({
           ...where,
-          why: (url === null ? 'URL 是变量、看不出是什么接口，按员工、角色接口算：' : '员工、角色的写接口被拒后')
+          why: (url === null ? 'URL 是变量、看不出是什么接口，按员工、角色、审批接口算：' : '员工、角色、审批的写接口被拒后')
             + '要有断言查 audit_log 并 isEqualTo(被拒之前用同一条 SQL 读出来的值)',
         });
       }
@@ -263,9 +282,24 @@ function javaTests(dir) {
   return out;
 }
 
+/** 同一个目录里所有 Java 文件的方法（给 uncheckedRejections 展开支撑类里的辅助方法） */
+function dirHelpers(files) {
+  const byDir = new Map();
+  for (const f of files) {
+    const d = dirname(f);
+    if (!byDir.has(d)) byDir.set(d, []);
+    byDir.get(d).push(...methods(readFileSync(f, 'utf8')).filter((m) => !m.test).map((m) => [m.name, m.body]));
+  }
+  return byDir;
+}
+
 export function scan(dirs) {
   const problems = [];
-  for (const d of dirs) for (const f of javaTests(d)) for (const p of uncheckedRejections(readFileSync(f, 'utf8'))) problems.push({ file: f, ...p });
+  for (const d of dirs) {
+    const files = javaTests(d);
+    const helpers = dirHelpers(files);
+    for (const f of files) for (const p of uncheckedRejections(readFileSync(f, 'utf8'), helpers.get(dirname(f)))) problems.push({ file: f, ...p });
+  }
   return problems;
 }
 

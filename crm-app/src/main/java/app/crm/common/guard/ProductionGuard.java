@@ -30,6 +30,13 @@ import org.springframework.util.ClassUtils;
  *   <li>后台地址 {@code crm.admin.public-url}（{@code CRM_ADMIN_URL}，邀请邮件里的链接）没填或不是 https；</li>
  *   <li>注册了只给测试环境的 Bean（类上有 {@link NonProductionOnly}，例如测试审批类型的处理器；第 1 批 D2，本来靠 {@code @Profile} 不注册，这是第二道）。</li>
  * </ul>
+ * <p><b>能被怎么骗</b>（只靠代码审查，PR #17 测试审查 🟢5）：只给测试环境的 Bean 这一条按 Bean 定义的类名（{@code getBeanClassName}）认——
+ * <ul>
+ *   <li>{@code @Bean} 工厂方法注册的 Bean：定义上的类名是空的，直接跳过，认不出；</li>
+ *   <li>子类：{@link NonProductionOnly} 没有 {@code @Inherited}，继承带注解的类、自己不带注解的子类认不出；</li>
+ *   <li>代理、{@code FactoryBean} 造出来的 Bean：看的是定义上的类，不是最后的实例。</li>
+ * </ul>
+ * 测试审批类型的处理器另外有 {@code @Profile}（生产不注册）、{@code ApprovalCenter} 在生产拒建、在生产当这个类型不存在，三道都有测试守着。
  */
 @Component
 public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAware {

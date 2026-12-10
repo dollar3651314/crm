@@ -82,7 +82,7 @@ test('AC-16-53 截止时间：剩正好 4 小时不标色，剩 3:59:59 标橙�
             row({ id: 3, no: 'N-0', due: { state: 'ORANGE', seconds: 0, deadline: '2026-12-10 10:00:00' } }),
             row({ id: 4, no: 'N-RED', due: { state: 'RED', seconds: -1, deadline: '2026-12-10 10:00:00' } }),
             row({ id: 5, no: 'N-DONE', status: 'APPROVED', due: null, finishedAt: '2026-12-09 11:00:00', canAct: false, why: 'FINISHED' }),
-          ]),
+          ], { now: '2026-12-10 06:00:00' }),
         ),
     }),
     CS,
@@ -102,6 +102,8 @@ test('AC-16-53 截止时间：剩正好 4 小时不标色，剩 3:59:59 标橙�
   const r = (await dueOf('N-RED'))!;
   expect(r.querySelector('.ant-tag-red')).toHaveTextContent('已超时 不到 1 分钟');
   expect(r).toHaveTextContent('截止 2026-12-10 10:00:00');
+  // 页面不自动刷新：截止那一列表头写这份数据截至几点（服务器时间，PR #17 测试审查 🟢4）
+  expect(screen.getByTestId('as-of')).toHaveTextContent('截至 06:00');
   expect(await dueOf('N-DONE')).toBeNull();
   expect(screen.getByTestId('kpi-overdue')).toHaveTextContent('1');
   expect(screen.getByTestId('kpi-finished')).toHaveTextContent('1');

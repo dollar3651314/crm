@@ -289,9 +289,17 @@ public class ApprovalCenter {
    * 为 false 的。调用方已在同一个事务里锁住这位员工的员工行（员工行 → 审批单）。返回释放了几张
    */
   public int releaseClaimsOf(long staffId, Predicate<String> stillCanReview, Actor actor, String ip, String why) {
+    return releaseClaimsOf(List.of(staffId), stillCanReview, actor, ip, why);
+  }
+
+  /**
+   * 同上，一批员工（编辑角色时这个角色下的所有人）：一条加锁读按单号从小到大锁住他们手上所有的单，再逐张判断要不要释放。
+   * 不要按员工逐个调上面那个：员工号顺序和单号顺序不一致，会和批量领取（按单号）死锁（PR #17 测试审查 🟡1）
+   */
+  public int releaseClaimsOf(java.util.Collection<Long> staffIds, Predicate<String> stillCanReview, Actor actor, String ip, String why) {
     requireTx();
     int n = 0;
-    for (Approval a : repo.claimedByForUpdate(staffId)) {
+    for (Approval a : repo.claimedByForUpdate(staffIds)) {
       TypeRow t = repo.type(a.type());
       if (t != null && stillCanReview.test(t.reviewPerm())) continue;
       releaseOne(a, actor, ip, why);
@@ -532,6 +540,8 @@ public class ApprovalCenter {
     out.put("limit", LIST_MAX);
     out.put("claimMinutes", claimMinutes);
     out.put("canCreateTest", !production && kind("TEST") != null && r.has(Reviewer.VIEW_PERM));
+    // 这份列表按哪一刻算的剩余时间、橙红（服务器时间）：页面不自动刷新，写"截至 HH:MM"（PR #17 测试审查 🟢4）
+    out.put("now", wall(now));
     return out;
   }
 

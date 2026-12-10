@@ -52,6 +52,8 @@ interface ListResp {
   limit: number;
   claimMinutes: number;
   canCreateTest: boolean;
+  /** 这份列表按哪一刻算的剩余时间、橙红（服务器时间，到秒）；页面不自动刷新，表头写"截至 HH:MM" */
+  now?: string;
 }
 
 interface History {
@@ -403,7 +405,21 @@ export function ApprovalListPage() {
               </>
             ),
           },
-          { title: t('apr.col.due'), key: 'due', render: (_, r) => <DueText due={r.due} /> },
+          {
+            // 页面不自动刷新：表头写这份数据截至几点（服务器时间），开久了知道"剩多久"是那一刻的（PR #17 测试审查 🟢4）
+            title: (
+              <>
+                {t('apr.col.due')}
+                {data?.now && (
+                  <div className="subtle as-of" data-testid="as-of">
+                    {t('apr.asOf', { at: data.now.slice(11, 16) })}
+                  </div>
+                )}
+              </>
+            ),
+            key: 'due',
+            render: (_, r) => <DueText due={r.due} />,
+          },
           {
             title: '',
             key: 'act',

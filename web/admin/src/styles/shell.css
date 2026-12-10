@@ -134,6 +134,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .kpi-line .v{color:var(--text);font-weight:600}
 .kpi-line .kpi-red .v{color:var(--danger)}
 .apr-create-link{padding-inline:0}
+.as-of{font-size:12px;font-weight:400}
 /* 测试单专用区（🔴1）：虚线框，和真功能分开 */
 .apr-testbox{margin-top:12px;border:1px dashed var(--subtle);border-radius:10px;padding:10px 12px}
 .apr-testbox-h{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;margin-bottom:6px}

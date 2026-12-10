@@ -13,7 +13,7 @@ import org.springframework.stereotype.Repository;
 
 /**
  * 审批中心的表（V4）：approval_type、approval、approval_step、approval_suspend。时间都是 UTC。
- * 加锁只在这几处：审批单 {@link #lockForUpdate}、某人手上的单 {@link #claimedByForUpdate}、挂起原因 {@link #activeSuspendsForUpdate}；
+ * 加锁只在这几处：审批单 {@link #lockForUpdate}、一批人手上的单 {@link #claimedByForUpdate}（按单号排）、挂起原因 {@link #activeSuspendsForUpdate}；
  * 改状态的 UPDATE 都带条件（状态、领取人），对不上返回 false，调用方回 409。全局锁顺序见 {@code ApprovalCenter}。
  */
 @Repository
@@ -149,10 +149,16 @@ public class ApprovalRepo {
         (rs, i) -> new Step(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, LocalDateTime.class)), approvalId);
   }
 
-  /** 某人手上的审核中的单，加锁（禁用员工、改角色、改角色权限点时释放用；调用方已锁住他的员工行：员工行 → 审批单） */
-  public List<Approval> claimedByForUpdate(long staffId) {
-    return jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.claimed_by = ? AND a.status = 'CLAIMED' ORDER BY a.id FOR UPDATE OF a", ApprovalRepo::row,
-        staffId);
+  /**
+   * 这些人手上的审核中的单，一条加锁读按单号从小到大锁住（禁用员工、改角色、改角色权限点时释放用；调用方已锁住他们的员工行：员工行 → 审批单）。
+   * 一次锁多张审批单的路径一律按单号排（和批量领取同一顺序）；以前编辑角色按员工号逐个锁，员工号小的人拿着单号大的单时和批量领取顺序相反、死锁
+   * （PR #17 测试审查 🟡1，锁顺序不一致第 3 次；{@code LockingReadTest} 检查锁审批单的多行加锁读都 ORDER BY a.id）
+   */
+  public List<Approval> claimedByForUpdate(Collection<Long> staffIds) {
+    if (staffIds.isEmpty()) return List.of();
+    String marks = String.join(",", Collections.nCopies(staffIds.size(), "?"));
+    return jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.claimed_by IN (" + marks + ") AND a.status = 'CLAIMED' ORDER BY a.id FOR UPDATE OF a",
+        ApprovalRepo::row, staffIds.toArray());
   }
 
   // ---------------------------------------------------------------- 挂起

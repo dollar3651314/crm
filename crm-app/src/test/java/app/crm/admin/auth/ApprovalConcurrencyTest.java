@@ -250,4 +250,50 @@ class ApprovalConcurrencyTest extends ApprovalTestSupport {
     assertThat(claimedBy(id)).isEqualTo(c.t().id());
     assertThat(claimedBy(other)).isEqualTo(k2.id());
   }
+
+  @Test
+  @DisplayName("批量领取 vs 编辑角色释放多人的单（PR #17 测试审查 🟡1，锁顺序不一致第 3 次）：角色 R 下 T1（员工号小）领着单号大的 high、T2 领着 low；"
+      + "超管收回 R 的 SP-01（先排队、等在 high 上）和 K 批量领取 [low, high]（后排队）同时进行。编辑角色一次按单号锁住 R 的人手上所有的单（low → high），"
+      + "和批量领取同顺序，不死锁：两边都 200，没有 STATE_CHANGED；T1、T2 手上没有单，两张单都归 K 或待领取")
+  void 批量领取和编辑角色释放多人的单() throws Exception {
+    batchVsRoleEdit(true);
+  }
+
+  @Test
+  @DisplayName("同上，闸门放在 low 上、K 勾选顺序是 [high, low]：编辑角色先排队等 low，K 后排队。批量领取在服务端按单号从小到大锁（先 low 后 high），"
+      + "排在编辑角色后面、不会先拿 high；如果批量领取倒着锁（先 high），编辑角色拿到 low 后等 high、K 拿着 high 等 low → 死锁（PR #17 测试审查 X20）")
+  void 批量领取倒序勾选和编辑角色() throws Exception {
+    batchVsRoleEdit(false);
+  }
+
+  /** gateOnHigh：闸门锁 high、K 勾 [low, high]（抓编辑角色按员工号逐个锁）；否则闸门锁 low、K 勾 [high, low]（抓批量领取不按从小到大锁） */
+  private void batchVsRoleEdit(boolean gateOnHigh) throws Exception {
+    Who i = who("cs", "发起人I");
+    Who sa = who("sa", "超管SA");
+    Who k = who("cs", "客服K");
+    Custom c = reviewerInNewRole(sa);
+    Who t1 = c.t();
+    Staff t2s = staff("cs", "审批员T2");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", c.role(), t2s.id());
+    Who t2 = new Who(t2s, login(t2s, OFFICE_IP));
+    assertThat(t1.id()).as("T1 的员工号比 T2 小（旧代码按员工号逐个释放）").isLessThan(t2.id());
+    long low = newApproval(i);
+    long high = newApproval(i);
+    post("/api/admin/approvals/" + high + "/claim", t1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + low + "/claim", t2).andExpect(status().isOk());
+    Map<String, Object> edit = dropSp01(c.role());
+    List<Long> ticked = gateOnHigh ? List.of(low, high) : List.of(high, low);
+    List<Res> r = race(GATE_APPROVAL, gateOnHigh ? high : low, () -> post("/api/admin/roles/" + c.role(), sa, edit).andReturn(),
+        () -> post("/api/admin/approvals/claim-batch", k, Map.of("ids", ticked)).andReturn());
+    assertThat(r).as("不死锁：编辑角色、批量领取都成功（死锁时有一边整笔回滚成 409 STATE_CHANGED）").containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    assertThat(jdbc.queryForList("SELECT perm_code FROM role_permission WHERE role_id = ?", String.class, c.role())).containsExactly("KH-01");
+    for (long id : List.of(low, high)) {
+      assertThat(claimedBy(id)).as("单 %d 不在 T1、T2 手上", id).isNotIn(t1.id(), t2.id());
+      if (claimedBy(id) == null) assertThat(statusOf(id)).isEqualTo("PENDING");
+      else assertThat(claimedBy(id)).isEqualTo(k.id());
+      assertThat(lastReleaseWhy(id)).isEqualTo("PERM_CHANGED");
+    }
+    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(after_json, '$.approvalsReleased') FROM audit_log WHERE object_type = 'role' AND object_id = ?"
+        + " AND action = '编辑角色' ORDER BY id DESC LIMIT 1", Integer.class, String.valueOf(c.role()))).isEqualTo(2);
+  }
 }

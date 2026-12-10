@@ -391,6 +391,7 @@
     "suspendMock": "Simulate suspend",
     "suspendReason": "Suspend reason (required, up to 200 characters)",
     "suspendReasonRequired": "A suspend reason is required",
+    "asOf": "As of {{at}}",
     "unsuspendOne": "Clear this reason",
     "noSuspends": "No suspend reasons right now",
     "suspendedOk": "Suspended",

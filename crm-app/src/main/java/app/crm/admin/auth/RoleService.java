@@ -224,7 +224,8 @@ public class RoleService {
     if (permsChanged) {
       repo.bumpPermVersionOfRole(id);
       java.util.function.Predicate<String> still = ApprovalAdminService.canReview(false, ps);
-      for (long sid : repo.staffIdsOfRole(id)) released += approvals.releaseClaimsOf(sid, still, actor(ctx), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
+      // 这个角色下所有人手上的单一次按单号锁住（不按员工逐个：会和批量领取顺序相反、死锁，PR #17 测试审查 🟡1）
+      released = approvals.releaseClaimsOf(repo.staffIdsOfRole(id), still, actor(ctx), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
     }
     Map<String, Object> after = snapshot(n, scope, ps);
     if (released > 0) after.put("approvalsReleased", released);

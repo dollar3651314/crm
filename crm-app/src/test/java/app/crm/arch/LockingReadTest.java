@@ -25,7 +25,11 @@ import org.junit.jupiter.api.Test;
  *   <li>加锁读必须是 {@code FOR UPDATE OF 别名} / {@code FOR SHARE OF 别名}；裸写、{@code LOCK IN SHARE MODE} 都不许；</li>
  *   <li>{@code OF} 后面多张表、多表 {@code UPDATE … JOIN} / {@code UPDATE a, b}、多表 {@code DELETE}、{@code INSERT / REPLACE … SELECT}、
  *       带子查询的 {@code UPDATE / DELETE}（都会给别的表的行加锁）只许出现在下面的白名单里，白名单每一条写明锁顺序；</li>
- *   <li>看不出锁什么的写法也不许：查询语句里 {@code FOR} 后面接变量、{@code %s}（{@code .formatted} / {@code String.format}）、方法调用。</li>
+ *   <li>看不出锁什么的写法也不许：查询语句里 {@code FOR} 后面接变量、{@code %s}（{@code .formatted} / {@code String.format}）、方法调用；</li>
+ *   <li>锁审批单（{@code FROM approval a … FOR UPDATE / SHARE OF a}）的加锁读：要么只按主键锁一行（{@code WHERE a.id = ?}），要么一次锁多行时
+ *       {@code ORDER BY a.id}（从小到大，紧挨着 FOR）。凡是一次锁多张审批单的路径都按单号排，和批量领取同一顺序
+ *       （锁顺序不一致第 3 次：PR #17 测试审查 🟡1，编辑角色按员工号逐个锁单、和批量领取死锁，按 C165 ③ 加这条）。
+ *       Java 里逐张锁的（批量领取先把单号排序再逐张 {@code lockForUpdate}）这里看不到，靠 {@code ApprovalConcurrencyTest} 守。</li>
  * </ol>
  * 怎么认 SQL（PR #13 测试审查 🟡1，旧检查 8 种写法漏 7 种）：按字符扫源码，认得字符串、字符、文本块，注释只在代码里去掉
  * （字符串里的 {@code //}、{@code /*} 不当注释）；相邻的字符串字面量和同一个文件里的 {@code static final String} 常量用 {@code +} 拼起来再匹配，
@@ -54,6 +58,22 @@ class LockingReadTest {
   private static final Pattern BARE_LOCK = Pattern.compile("\\bFOR\\s+(UPDATE|SHARE)\\b(?!\\s+OF\\s+\\w)|\\bLOCK\\s+IN\\s+SHARE\\s+MODE\\b");
   private static final Pattern MULTI_OF = Pattern.compile("\\bFOR\\s+(UPDATE|SHARE)\\s+OF\\s+\\w+\\s*,");
   private static final Pattern UNSURE_LOCK = Pattern.compile("\\bFOR\\s*(\\?|%|\\{)|\\bFOR\\s*$|\\bLOCK\\s+IN\\s*$");
+  /** 规则 4：锁审批单的加锁读（大写后匹配）：第 1 组 = FROM approval 后面的别名（没写别名时是下一个关键字），第 3 组 = OF 后面的别名 */
+  private static final Pattern APPROVAL_LOCK = Pattern.compile("\\bFROM\\s+APPROVAL\\s+(?:AS\\s+)?(\\w+)\\b.*\\bFOR\\s+(UPDATE|SHARE)\\s+OF\\s+(\\w+)");
+  private static final Set<String> NOT_ALIAS = Set.of("WHERE", "FOR", "JOIN", "ORDER", "LIMIT", "STRAIGHT_JOIN", "INNER", "LEFT", "FORCE", "USE");
+
+  /** 锁审批单的这条加锁读是不是"只按主键锁一行"或者"ORDER BY 单号从小到大"；不是锁审批单的返回 null */
+  static String approvalLockProblem(String u) {
+    java.util.regex.Matcher m = APPROVAL_LOCK.matcher(u);
+    if (!m.find()) return null;
+    String alias = NOT_ALIAS.contains(m.group(1)) ? "APPROVAL" : m.group(1);
+    if (!alias.equals(m.group(3))) return null;
+    String a = Pattern.quote(alias);
+    if (u.matches("(?s).*\\bWHERE\\s+(" + a + "\\.)?ID\\s*=\\s*\\?\\s+FOR\\s+(UPDATE|SHARE)\\s+OF\\s+" + a + "\\s*$")) return null;
+    if (u.matches("(?s).*\\bORDER\\s+BY\\s+(" + a + "\\.)?ID(\\s+ASC)?\\s+FOR\\s+(UPDATE|SHARE)\\s+OF\\s+" + a + "\\s*$")) return null;
+    return "一次锁多张审批单要 ORDER BY " + alias.toLowerCase() + ".id（从小到大、紧挨着 FOR；或者只按主键锁一行）";
+  }
+
   private static final Pattern MULTI_WRITE = Pattern.compile(
       "^\\(?\\s*(UPDATE\\b.*\\bJOIN\\b|UPDATE\\s+\\w+(\\s+(AS\\s+)?\\w+)?\\s*,|DELETE\\b.*\\bJOIN\\b|DELETE\\s+\\w+(\\s*,\\s*\\w+)*\\s+FROM\\b|DELETE\\s+FROM\\s+\\w+(\\s+\\w+)?\\s*,"
           + "|DELETE\\s+FROM\\s+\\w+\\b.*\\bUSING\\b|(INSERT|REPLACE)\\b.*\\bSELECT\\b|(UPDATE|DELETE)\\b.*\\(\\s*SELECT\\b)");
@@ -194,7 +214,9 @@ class LockingReadTest {
       String q = s.text().replaceAll("\\s+", " ").strip();
       String u = q.toUpperCase();
       String allow = ALLOWED.containsKey(q) ? q : null;
+      String approvalProblem = approvalLockProblem(u);
       if (BARE_LOCK.matcher(u).find()) out.add(s.line() + " 行：加锁读没写 OF 哪张表：" + q);
+      else if (approvalProblem != null) out.add(s.line() + " 行：" + approvalProblem + "：" + q);
       else if (u.matches("^\\(?\\s*(SELECT|WITH)\\b.*") && UNSURE_LOCK.matcher(u).find()) out.add(s.line() + " 行：FOR 后面是拼出来的，看不出锁什么：" + q);
       else if (MULTI_OF.matcher(u).find() || MULTI_WRITE.matcher(u).find()) {
         if (allow == null) out.add(s.line() + " 行：会锁到多张表，要列进白名单并写明锁顺序：" + q);
@@ -281,5 +303,27 @@ class LockingReadTest {
         .as("只是白名单那条的前一段").hasSize(1);
     // 不是 SQL 的字符串不误报
     assertThat(bad("log.info(\"已给运行账号按表授权：普通表 SELECT、INSERT、UPDATE、DELETE\");")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 4（锁顺序不一致第 3 次，PR #17 测试审查 🟡1）：锁审批单的多行加锁读没有 ORDER BY a.id、按别的列排、倒着排都报；按主键锁一行、ORDER BY a.id 的不报；锁别的表的不管")
+  void 反例_审批单多行加锁要按单号排() {
+    String cols = "static final String COLS = \"a.id, a.status\";\n";
+    assertThat(bad(cols + "jdbc.query(\"SELECT \" + COLS + \" FROM approval a WHERE a.claimed_by IN (\" + marks + \") AND a.status = 'CLAIMED' FOR UPDATE OF a\", m);"))
+        .as("没有 ORDER BY（编辑角色以前的写法去掉排序）").singleElement().asString().contains("ORDER BY a.id");
+    assertThat(bad("jdbc.query(\"SELECT a.id FROM approval a WHERE a.claimed_by = ? AND a.status = 'CLAIMED' ORDER BY a.claimed_at FOR UPDATE OF a\", m, id);"))
+        .as("按别的列排").hasSize(1);
+    assertThat(bad("jdbc.query(\"SELECT a.id FROM approval a WHERE a.claimed_by = ? ORDER BY a.id DESC FOR UPDATE OF a\", m, id);")).as("倒着排").hasSize(1);
+    assertThat(bad("jdbc.query(\"SELECT a.id FROM approval a WHERE a.id IN (?, ?) FOR SHARE OF a\", m, x, y);")).as("FOR SHARE 也算").hasSize(1);
+    assertThat(bad("jdbc.query(\"SELECT id FROM approval WHERE status = 'CLAIMED' FOR UPDATE OF approval\", m);")).as("没写别名").hasSize(1);
+    assertThat(bad("jdbc.query(\"SELECT a.id FROM approval a WHERE a.id = ? AND a.status = 'CLAIMED' FOR UPDATE OF a\", m, id);"))
+        .as("主键后面再加条件也按多行算（写法不是只按主键）").hasSize(1);
+    // 不报
+    assertThat(bad(cols + "jdbc.query(\"SELECT \" + COLS + \" FROM approval a WHERE a.id = ? FOR UPDATE OF a\", m, id);")).as("只按主键锁一行").isEmpty();
+    assertThat(bad(cols + "jdbc.query(\"SELECT \" + COLS + \" FROM approval a WHERE a.claimed_by IN (\" + marks + \") AND a.status = 'CLAIMED' ORDER BY a.id\"\n"
+        + "    + \" FOR UPDATE OF a\", m);")).as("ORDER BY a.id（拆行拼接）").isEmpty();
+    assertThat(bad("jdbc.query(\"SELECT a.id FROM approval a WHERE a.claimed_by = ? ORDER BY a.id ASC FOR UPDATE OF a\", m, id);")).isEmpty();
+    assertThat(bad("jdbc.query(\"SELECT s.id FROM approval_suspend s WHERE s.approval_id = ? ORDER BY s.id FOR UPDATE OF s\", m, id);")).as("挂起原因表不归这条管").isEmpty();
+    assertThat(bad("jdbc.query(\"SELECT s.id FROM staff s WHERE s.role_id = ? FOR UPDATE OF s\", m, id);")).as("别的表不归这条管").isEmpty();
   }
 }

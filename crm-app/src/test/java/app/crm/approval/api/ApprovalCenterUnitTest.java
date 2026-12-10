@@ -134,4 +134,35 @@ class ApprovalCenterUnitTest {
     verify(repo).insert(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any(), anyString(), org.mockito.ArgumentMatchers.eq(NOW.plusMinutes(1440)),
         any());
   }
+
+  @Test
+  @DisplayName("生产里测试类型当不存在（kind() 那一道，PR #17 测试审查 🟡2 X13）：即使注册了 TEST 处理器、看的人有 SP-01，列表的类型里没有 TEST、canCreateTest 为 false，"
+      + "领取、详情都 404，不锁业务单、不锁审批单；非生产对照：类型里有 TEST")
+  void 生产里测试类型当不存在() {
+    when(handler.type()).thenReturn(TestApprovalHandler.TYPE);
+    TypeRow test = new TypeRow("TEST", "测试审批", "Test approval", "SP-01", 1440, true, true);
+    when(repo.type(TestApprovalHandler.TYPE)).thenReturn(test);
+    when(repo.types()).thenReturn(List.of(test));
+    Approval a = pending(1, TestApprovalHandler.TYPE);
+    when(repo.peek(1)).thenReturn(a);
+    Reviewer r = new Reviewer(7, "审核人", "r@example.test", false, Set.of("SP-01"), null, "203.0.113.8");
+    ApprovalCenter prod = center("prod");
+    var l = prod.list(r, false);
+    assertThat((List<?>) l.get("types")).isEmpty();
+    assertThat(l.get("canCreateTest")).isEqualTo(false);
+    for (org.assertj.core.api.ThrowableAssert.ThrowingCallable call : List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(() -> prod.claim(r, 1),
+        () -> prod.detail(r, 1))) {
+      assertThatThrownBy(call).isInstanceOfSatisfying(BizException.class, e -> {
+        assertThat(e.status()).isEqualTo(404);
+        assertThat(e.code()).isEqualTo("NOT_FOUND");
+      });
+    }
+    verify(handler, never()).lockSubject(any());
+    verify(repo, never()).lockForUpdate(anyLong());
+    verify(repo, never()).claim(anyLong(), anyLong(), anyString(), any());
+    // 非生产对照
+    var nl = center("test").list(r, false);
+    assertThat((List<?>) nl.get("types")).hasSize(1);
+    assertThat(nl.get("canCreateTest")).isEqualTo(true);
+  }
 }

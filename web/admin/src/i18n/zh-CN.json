@@ -391,6 +391,7 @@
     "suspendMock": "模拟挂起",
     "suspendReason": "挂起原因（必填，最多 200 个字）",
     "suspendReasonRequired": "挂起原因必填",
+    "asOf": "截至 {{at}}",
     "unsuspendOne": "解除这个原因",
     "noSuspends": "现在没有挂起原因",
     "suspendedOk": "已挂起",

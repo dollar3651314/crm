@@ -80,17 +80,20 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     Who k1 = who("op", "审批人K1");
     // 边界逐个时刻（C106）：服务器时间 = UTC + 2
     Object[][] cases = {
-        {"2026-12-10T04:00:00Z", "NORMAL", 4 * 3600L},
-        {"2026-12-10T04:00:01Z", "ORANGE", 4 * 3600L - 1},
-        {"2026-12-10T08:00:00Z", "ORANGE", 0L},
-        {"2026-12-10T08:00:01Z", "RED", -1L},
+        {"2026-12-10T04:00:00Z", "NORMAL", 4 * 3600L, "2026-12-10 06:00:00"},
+        {"2026-12-10T04:00:01Z", "ORANGE", 4 * 3600L - 1, "2026-12-10 06:00:01"},
+        {"2026-12-10T08:00:00Z", "ORANGE", 0L, "2026-12-10 10:00:00"},
+        {"2026-12-10T08:00:01Z", "RED", -1L, "2026-12-10 10:00:01"},
     };
     for (int n = 0; n < cases.length; n++) {
       Object[] c = cases[n];
       clock.set(Instant.parse((String) c[0]));
       // 拨过 30 分钟会话空闲失效，重新登录；同一个 30 秒里不重登（2FA 码一个时间步只能用一次）
       if (n % 2 == 0) k1 = relogin(k1);
-      JsonNode row = rowIn(getOk("/api/admin/approvals?tab=all", k1), id);
+      JsonNode list = getOk("/api/admin/approvals?tab=all", k1);
+      // 这份列表按哪一刻算的（服务器时间），页面表头写"截至 HH:MM"（PR #17 测试审查 🟢4）
+      assertThat(list.get("now").asString()).as("%s 时列表的 now", c[0]).isEqualTo(c[3]);
+      JsonNode row = rowIn(list, id);
       assertThat(row).as("列表里有这张单（%s）", c[0]).isNotNull();
       assertThat(row.get("due").get("state").asString()).as("%s 时的颜色", c[0]).isEqualTo(c[1]);
       assertThat(row.get("due").get("seconds").asLong()).as("%s 时剩余秒数", c[0]).isEqualTo((Long) c[2]);
@@ -346,8 +349,10 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     assertThat(audits(id)).isEqualTo(a);
     post("/api/admin/approvals/" + id + "/test-unsuspend/" + s1, i).andExpect(status().isOk()).andExpect(jsonPath("$.left").value(1));
     assertThat(statusOf(id)).isEqualTo("SUSPENDED");
+    long a2 = audits(id);
     post("/api/admin/approvals/" + id + "/test-unsuspend/" + s1, i).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("SUSPEND_NOT_FOUND"));
     assertThat(statusOf(id)).isEqualTo("SUSPENDED");
+    assertThat(audits(id)).as("重复解除被拒，不记审计").isEqualTo(a2);
     post("/api/admin/approvals/" + id + "/test-unsuspend/" + s2, i).andExpect(status().isOk()).andExpect(jsonPath("$.left").value(0));
     assertThat(statusOf(id)).isEqualTo("PENDING");
     assertThat(claimedBy(id)).isNull();
@@ -371,8 +376,10 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     assertThat(claimedBy(ids[3])).isEqualTo(k1.id());
     assertThat(claimedBy(ids[2])).isEqualTo(k2.id());
     assertThat(audits(ids[2])).isEqualTo(a);
+    long all = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'");
     post("/api/admin/approvals/claim-batch", k1, Map.of("ids", List.of())).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("IDS_REQUIRED"));
     assertThat(claimedBy(ids[2])).isEqualTo(k2.id());
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'")).as("空的批量领取被拒，不记审计").isEqualTo(all);
   }
 
   @Test
@@ -557,6 +564,9 @@ class ApprovalCenterTest extends ApprovalTestSupport {
   @DisplayName("测试单截止喂坏值：不是 1440 / 180 / -60 的（60、0、1439、1441、-59、-61、很大、很小、小数、字符串）都 400 BAD_DEADLINE（1440.5、\"180\" 不让 Jackson 悄悄转成整数），不建单、不记审计、不占单号")
   void 测试单截止坏值() throws Exception {
     Who i = who("cs", "发起人I");
+    // 单号分配是 REQUIRES_NEW（回滚也不退号）：坏值之前先建一张记下单号，坏值之后再建一张，单号必须正好是下一个（PR #17 测试审查 🟢1）
+    long lastGood = newApproval(i);
+    String lastNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, lastGood);
     long before = count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id());
     long auditsBefore = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'");
     long noBefore = count("SELECT COUNT(*) FROM approval");
@@ -571,8 +581,13 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id())).isEqualTo(before);
     assertThat(count("SELECT COUNT(*) FROM approval")).isEqualTo(noBefore);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'")).isEqualTo(auditsBefore);
-    // 对照：好的值能建，单号接着用（坏值没占号）
-    post("/api/admin/approvals/test", i, Map.of("summary", "好截止", "deadlineMinutes", 180)).andExpect(status().isOk());
+    // 对照：好的值能建，单号正好是坏值之前那张的下一个（坏值没占号）
+    long next = body(post("/api/admin/approvals/test", i, Map.of("summary", "好截止", "deadlineMinutes", 180)).andExpect(status().isOk())).get("id").asLong();
+    String nextNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, next);
+    String prefix = lastNo.substring(0, lastNo.lastIndexOf('-') + 1);
+    assertThat(nextNo).as("坏值之前最后一张是 %s", lastNo).startsWith(prefix);
+    assertThat(Long.parseLong(nextNo.substring(prefix.length()))).as("单号连续（%s → %s）", lastNo, nextNo)
+        .isEqualTo(Long.parseLong(lastNo.substring(prefix.length())) + 1);
   }
 
   @Test
