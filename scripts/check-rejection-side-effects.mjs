@@ -2,49 +2,210 @@
 // 机器检查：Java 测试里每一处"写操作被拒"之后，都要核对副作用（PR #12 测试审查 🟢1；同类第 2 次 → C165 ③ 改成机器检查）。
 // 第 1 次：PR #10 审查"被拒的用例只断言了状态码"（写进了项目地图第 22 条做法、deploy/crm.test.mjs 有 node 版的机器检查）；
 // 第 2 次：PR #12 RoleAdminTest 的 SUPER_ADMIN_ONLY、ROLE_INVALID 被拒后只核了状态，没核审计条数和对方的会话。
+// PR #12 运维安全审查 🟢1 用 6 种写法骗过了第一版，这一版都认得出（反例在 .test.mjs）：
+//   ① assertThat(true) + 名字带 audit 的变量 → 字面量断言不算核对，审计要在断言里查 audit_log；② status().is(409) → 认 is(4xx)；
+//   ③ URL 放在变量里 → 解析变量，解析不出按员工 / 角色接口算（要核审计）；④ 没被调用的方法算进了前一个用例 → 按方法边界切；
+//   ⑤ 辅助方法包一层 → 段里调用的同文件方法把方法体展开再看（空方法不算核对）；被拒写在辅助方法里也照样查；
+//   ⑥ andReturn() 后 assertEquals(403, …getStatus()) → 认 getStatus() 和 4xx 数字。
+// PR #13 测试审查 🟡2 又找出 7 种，这一版认得出其中 5 种（反例在 .test.mjs）：
+//   B 状态码断言写在 lambda 里（andExpect(r -> …403…)）→ 写请求语句里出现 4xx 数字也算被拒；
+//   C assertEquals(FORBIDDEN, …getStatus()) → 认 HttpStatus 的 4xx 常量名；
+//   D perform(request(HttpMethod.POST, url))、perform(multipart(url)) → 也算写请求；
+//   F isMethodNotAllowed() 这类 → 除了成功的几个（isOk / isCreated / isNoContent / is2xxSuccessful），status().isXxx() 都算被拒；
+//   审计：断言里查 audit_log 还不够，要 isEqualTo(被拒之前读的值)，那个值要在被拒之前用同一条 SQL（或同一个辅助方法）读出来；
+//     恒真断言（例如 A：isGreaterThanOrEqualTo(0)）因此不算核对过审计。
+// **检查不到的（刻意绕过，只能靠审查）**：
+//   A 非审计的副作用用恒真断言核（assertThat(n()).isGreaterThanOrEqualTo(0)）——断言"有没有意义"脚本判断不了；
+//   E 同文件辅助方法里 if (false) { assertThat(…) } 这种永远不执行的断言——不做控制流分析。
 //
 // 规则（按每一处被拒判断，不按整条用例）：
-//   ① "写操作被拒"= 一条语句里有写请求（postJson( 或 perform(post|put|delete|patch(），而且断言了 4xx 状态或 jsonPath("$.code")（错误码只在出错时有）；
-//   ② 从它之后到"下一次成功的写请求"（同一条语句里有写请求和 status().isOk()）或用例结尾，中间必须有 assertThat(（核状态、会话、邮件、限次键……）；
-//      在用例里定义的 `Runnable 名字 = () -> { … };` 被 `名字.run()` 调用时，把它的内容算进去；
-//   ③ 员工、角色的写接口（/api/admin/staff、/api/admin/roles，都是 XT-01 ★、记高危审计）被拒：这一段里还必须核对审计（出现 audit）；
+//   ① "写操作被拒"= 写请求（postJson( 或 perform(post|put|delete|patch(）断言了 4xx（isForbidden() 这类、is(4xx)）或 jsonPath("$.code")；
+//      或者一条断言里出现 getStatus() 和 4xx 数字（写请求在前面 andReturn()）；
+//   ② 从它之后到"下一次成功的写请求"（同一条语句里有写请求和 isOk() / is(200)）或方法结尾，中间必须有一条断言（assertThat / assertEquals /
+//      assertTrue / assertFalse），参数不能只是字面量；段里调用的 `Runnable 名字 = () -> {…}`（.run()）和同文件的方法，把内容展开算进去；
+//   ③ 员工、角色的写接口（/api/admin/staff、/api/admin/roles；URL 是变量且解析不出时也算）被拒：这一段里还必须有一条断言查了 audit_log；
 //   ④ 只读的 POST（/api/admin/auth/invite/check）不算写请求；
-//   先去掉注释再找：注释里写了 assertThat / audit 不算核对过。
+//   先去掉注释（认得出字符串、文本块、字符常量里的 // 和 /*）：注释里写的不算核对过。
 // 用法：node scripts/check-rejection-side-effects.mjs [目录…]（默认扫 crm-app/src/test、mt-gateway/src/test）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const READ_ONLY_POST = /\/api\/admin\/auth\/invite\/check/;
-const WRITE = /\bpostJson\(|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch)\(/;
-const REJECT = /status\(\)\.(?:is4xxClientError|isBadRequest|isUnauthorized|isForbidden|isNotFound|isConflict|isGone|isUnprocessableEntity|isTooManyRequests)\(\)|jsonPath\(\s*"\$\.code"\s*\)/;
-const OK = /status\(\)\.isOk\(\)/;
+const WRITE = /\bpostJson\(|\bperform\(\s*(?:[\w.]*\.)?(?:(?:post|put|delete|patch|multipart)\(|request\(\s*(?:[\w.]*\.)?HttpMethod\.(?:POST|PUT|DELETE|PATCH)\b)/;
+const REJECT_EXPECT =
+  /status\(\)\.(?:is4xxClientError|isBadRequest|isUnauthorized|isForbidden|isNotFound|isConflict|isGone|isUnprocessableEntity|isTooManyRequests)\(\)|status\(\)\.is\(\s*4\d\d\s*\)|jsonPath\(\s*"\$\.code"\s*\)/;
+/** 4xx：数字或 HttpStatus 的常量名 */
+const STATUS_4XX = /\b4\d\d\b|\b(?:BAD_REQUEST|UNAUTHORIZED|PAYMENT_REQUIRED|FORBIDDEN|NOT_FOUND|METHOD_NOT_ALLOWED|NOT_ACCEPTABLE|REQUEST_TIMEOUT|CONFLICT|GONE|LENGTH_REQUIRED|PRECONDITION_FAILED|PAYLOAD_TOO_LARGE|CONTENT_TOO_LARGE|URI_TOO_LONG|UNSUPPORTED_MEDIA_TYPE|UNPROCESSABLE_ENTITY|UNPROCESSABLE_CONTENT|LOCKED|PRECONDITION_REQUIRED|TOO_MANY_REQUESTS)\b/;
+const REJECT_GETSTATUS = new RegExp(`getStatus\\(\\)[\\s\\S]*(?:${STATUS_4XX.source})|(?:${STATUS_4XX.source})[\\s\\S]*getStatus\\(\\)`);
+const OK = /status\(\)\.(?:isOk|isCreated|isNoContent|isAccepted|is2xxSuccessful)\(\)|status\(\)\.is\(\s*20\d\s*\)/;
+/** status().isXxx()：除了成功的几个，都算被拒（F：isMethodNotAllowed() 这类） */
+const STATUS_IS_OTHER = /status\(\)\.is(?!Ok\(|Created\(|NoContent\(|Accepted\(|2xxSuccessful\(|\()\w+\(\)/;
+/** 写请求语句是不是"被拒"：认得的 4xx 断言；或者不是成功断言、但语句里有 4xx 数字 / 常量名（B：断言写在 lambda 里）、其他 isXxx() */
+const rejected = (st) => REJECT_EXPECT.test(st) || STATUS_IS_OTHER.test(st) || (!OK.test(st) && STATUS_4XX.test(st.replace(/"[^"]*"/g, '""')));
 const HIGH_RISK = /\/api\/admin\/(?:staff|roles)\b/;
+const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
+const AUDIT_QUERY = /FROM\s+audit_log\b/i;
 
-/** 去掉 /* *\/ 块注释和 // 行注释（字符串里的 "http://" 不算：// 前面是冒号或引号的不当注释） */
+/** 去掉注释，保留字符串、文本块、字符常量原样（里面的 // 和 /* 不当注释） */
 export function stripComments(src) {
-  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"\w])\/\/.*$/gm, '$1');
+  let out = '';
+  for (let i = 0; i < src.length; ) {
+    const c = src[i], n = src[i + 1];
+    if (src.startsWith('"""', i)) {
+      const j = src.indexOf('"""', i + 3);
+      const e = j < 0 ? src.length : j + 3;
+      out += src.slice(i, e);
+      i = e;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === '/' && n === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+    } else if (c === '/' && n === '*') {
+      const j = src.indexOf('*/', i + 2);
+      i = j < 0 ? src.length : j + 2;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
 }
 
-/** 一个 Java 测试文件里没核副作用的被拒写操作：[{ test, line }] */
+/** 从 open（一个 "{" 的位置）找到配对的 "}"，跳过字符串、文本块、字符常量 */
+function matchBrace(src, open) {
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    const c = src[i];
+    if (src.startsWith('"""', i)) {
+      const j = src.indexOf('"""', i + 3);
+      i = j < 0 ? src.length : j + 2;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+      i = j;
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i;
+  }
+  return src.length;
+}
+
+const HEADER = /(?:^|[;{}])\s*((?:@[\w.]+(?:\([^)]*\))?\s*)*)((?:(?:public|protected|private|static|final|synchronized)\s+)*)(?:<[^>]*>\s*)?([\w.<>\[\], ?]+?)\s+([\p{L}\p{N}_$]+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*(?:throws\s+[\w., ]+)?\s*\{/gu;
+const NOT_METHOD = new Set(['if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'new', 'else', 'try', 'do']);
+
+/** 文件里的方法：[{ name, test, body }]（body 不含外层大括号；方法里的匿名类、lambda 留在 body 里） */
+export function methods(src) {
+  const s = stripComments(src);
+  const out = [];
+  HEADER.lastIndex = 0;
+  let m;
+  while ((m = HEADER.exec(s))) {
+    const [, annos, , type, name] = m;
+    if (NOT_METHOD.has(name) || NOT_METHOD.has(type.trim().split(/\s+/).pop()) || /\b(?:class|record|interface|enum)\b/.test(type)) continue;
+    const open = m.index + m[0].length - 1;
+    const close = matchBrace(s, open);
+    out.push({ name, test: /@Test\b/.test(annos), body: s.slice(open + 1, close) });
+    HEADER.lastIndex = close; // 方法里面不再找方法（lambda、匿名类算在这个方法里）
+  }
+  return out;
+}
+
+/** 把段里调用的 Runnable（名字.run()）和同文件方法（名字(…)）的内容展开，最多两层 */
+function expand(seg, helpers, depth = 2) {
+  let extra = '';
+  for (const [name, body] of helpers) {
+    const called = name.startsWith('run:') ? seg.includes(`${name.slice(4)}.run()`) : new RegExp(`(?<![\\w.])${name}\\s*\\(`, 'u').test(seg);
+    if (called) extra += '\n' + (depth > 1 ? expand(body, helpers, depth - 1) : body);
+  }
+  return seg + extra;
+}
+
+/** 断言里只有字面量（assertThat(true)、assertTrue(1 == 1)）不算核对 */
+function realAssertions(seg) {
+  return seg
+    .split(/;\s*/)
+    .filter((st) => ASSERT.test(st))
+    .filter((st) => {
+      const arg = st.slice(st.search(ASSERT)).replace(/^\w+\s*\(/, '');
+      return !/^\s*(?:true|false|null|-?\d+(?:\.\d+)?L?|"[^"]*")\s*(?:\)|,\s*(?:true|false|-?\d+L?|"[^"]*")\s*\))/.test(arg);
+    });
+}
+
+/** 写请求的 URL：字面量就用字面量；是变量就在方法里找它的赋值；找不到返回 null（按员工 / 角色接口算） */
+function urlOf(st, body) {
+  const m = st.match(/\bpostJson\(\s*([^,]+),|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch|multipart)\(\s*([^,)]+)|\brequest\(\s*(?:[\w.]*\.)?HttpMethod\.\w+\s*,\s*([^,)]+)/);
+  if (!m) return null;
+  const arg = (m[1] ?? m[2] ?? m[3]).trim();
+  if (/^"/.test(arg)) return arg;
+  const v = arg.match(/^([\p{L}\p{N}_$]+)$/u);
+  if (!v) return /"/.test(arg) ? arg : null;
+  const a = body.match(new RegExp(`\\b${v[1]}\\s*=\\s*([^;]+);`, 'u'));
+  return a && /"/.test(a[1]) ? a[1] : null;
+}
+
+/** 一段代码里第一条查 audit_log 的 SQL（去掉空白差异），没有回 null */
+function auditSql(code) {
+  const m = code.match(/"([^"]*\bFROM\s+audit_log\b[^"]*)"/i);
+  return m ? m[1].replace(/\s+/g, ' ').trim() : null;
+}
+
+/**
+ * 审计没变的断言：断言（展开辅助方法后）查了 audit_log，并且 isEqualTo(变量) 或 isEqualTo(变量 + 常数)，这个变量在被拒之前赋值、赋值也查 audit_log、SQL 一样。
+ * 例：long audits = count("SELECT COUNT(*) FROM audit_log"); … 被拒 … assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+ */
+function auditUnchanged(check, before, helpers) {
+  const sql = auditSql(check);
+  // isEqualTo(之前) 或 isEqualTo(之前 + N)（越权被拒会多记一条"越权访问"）
+  const v = check.match(/\.isEqualTo\(\s*([\p{L}\p{N}_$]+)\s*(?:\+\s*\d+L?\s*)?\)/u);
+  if (!sql || !v) return false;
+  for (const st of [...before].reverse()) {
+    const a = st.match(new RegExp(`(?:^|[\\s;{(])${v[1]}\\s*=\\s*([\\s\\S]+)$`, 'u'));
+    if (a) return auditSql(expand(a[1], helpers)) === sql;
+  }
+  return false;
+}
+
+/** 一个 Java 测试文件里没核副作用的被拒写操作：[{ test, line, why }] */
 export function uncheckedRejections(src) {
   const out = [];
-  const methods = stripComments(src).split(/@Test\b/).slice(1);
-  for (const m of methods) {
-    const name = (m.match(/void\s+([\p{L}\p{N}_]+)\s*\(/u) || [])[1] ?? '?';
-    const helpers = new Map([...m.matchAll(/Runnable\s+(\w+)\s*=\s*\(\)\s*->\s*\{([\s\S]*?)\n\s*\};/g)].map((h) => [h[1], h[2]]));
-    const stmts = m.split(/;\s*\n/);
+  const all = methods(src);
+  const fileHelpers = all.map((m) => [m.name, m.body]);
+  for (const m of all) {
+    const helpers = [
+      ...[...m.body.matchAll(/Runnable\s+(\w+)\s*=\s*\(\)\s*->\s*\{([\s\S]*?)\n\s*\};/g)].map((h) => [`run:${h[1]}`, h[2]]),
+      ...fileHelpers.filter(([n]) => n !== m.name),
+    ];
+    const stmts = m.body.split(/;\s*\n/);
     stmts.forEach((st, i) => {
-      if (!WRITE.test(st) || READ_ONLY_POST.test(st) || !REJECT.test(st)) return;
+      let write = st;
+      if (WRITE.test(st)) {
+        if (READ_ONLY_POST.test(st) || !rejected(st)) return;
+      } else if (ASSERT.test(st) && REJECT_GETSTATUS.test(st)) {
+        // ⑥ 写请求在前面 andReturn()，这里才断言状态码
+        const prev = stmts.slice(0, i).reverse().find((x) => WRITE.test(x));
+        if (!prev || READ_ONLY_POST.test(prev)) return;
+        write = prev;
+      } else return;
       let seg = '';
       for (let j = i + 1; j < stmts.length; j++) {
         if (WRITE.test(stmts[j]) && OK.test(stmts[j])) break;
         seg += stmts[j] + ';\n';
       }
-      for (const [h, body] of helpers) if (seg.includes(`${h}.run()`)) seg += body;
+      const checks = realAssertions(expand(seg, helpers)).map((a) => expand(a, helpers));
+      const url = urlOf(write, m.body);
       const line = st.trim().replace(/\s+/g, ' ').slice(0, 100);
-      if (!/\bassertThat\(/.test(seg)) out.push({ test: name, line, why: '被拒之后、下一次成功的写请求之前没有 assertThat 核对副作用' });
-      else if (HIGH_RISK.test(st) && !/audit/i.test(seg)) out.push({ test: name, line, why: '员工、角色的写接口被拒后没核对审计' });
+      const where = { test: m.name, line };
+      if (checks.length === 0) out.push({ ...where, why: '被拒之后、下一次成功的写请求之前没有断言核对副作用（字面量断言不算）' });
+      else if ((url === null || HIGH_RISK.test(url)) && !checks.some((c) => auditUnchanged(c, stmts.slice(0, i), helpers))) {
+        out.push({
+          ...where,
+          why: (url === null ? 'URL 是变量、看不出是什么接口，按员工、角色接口算：' : '员工、角色的写接口被拒后')
+            + '要有断言查 audit_log 并 isEqualTo(被拒之前用同一条 SQL 读出来的值)',
+        });
+      }
     });
   }
   return out;
@@ -56,7 +217,7 @@ function javaTests(dir) {
   for (const f of readdirSync(dir)) {
     const p = join(dir, f);
     if (statSync(p).isDirectory()) out.push(...javaTests(p));
-    else if (p.endsWith('Test.java')) out.push(p);
+    else if (p.endsWith('.java')) out.push(p);
   }
   return out;
 }

@@ -103,7 +103,11 @@ public class StaffService {
     m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && saOk);
     m.put("lastSuperAdmin", lastSa);
     m.put("canDisable", ctx.has(Perms.XT_01) && "ACTIVE".equals(r.status()) && saOk && !lastSa);
-    m.put("canRestore", ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id));
+    // 恢复还要角色是启用的（PR #12 运维安全审查 🟢2）；只差角色这一条时给 restoreBlocked，前端把"恢复"按钮灰掉并写原因（PR #13 产品审查 🟡2）
+    boolean restorable = ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id);
+    boolean roleActive = "ACTIVE".equals(r.roleStatus());
+    m.put("canRestore", restorable && roleActive);
+    if (restorable && !roleActive) m.put("restoreBlocked", ROLE_DISABLED);
     m.put("canChangeRole", ctx.has(Perms.XT_01) && ("ACTIVE".equals(r.status()) || "INVITED".equals(r.status())) && saOk && !lastSa);
     return m;
   }
@@ -132,7 +136,7 @@ public class StaffService {
   }
 
   private static void requireReason(String reason, boolean confirmed) {
-    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "原因必填");
+    Reasons.check(reason, "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
   }
 
@@ -154,7 +158,10 @@ public class StaffService {
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
     requireReason(reason, confirmed);
-    // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）
+    // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）。
+    // 全局锁顺序（见 lockTarget）：新建的是超管时先锁在职超管集合，再锁角色，再插员工
+    StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
+    if (peekRole != null && "sa".equals(peekRole.code())) repo.lockActiveSuperAdmins();
     StaffAuthRepo.RoleFull rf = repo.roleForUpdate(roleId);
     StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
     checkRole(ctx, role);
@@ -208,19 +215,36 @@ public class StaffService {
   @Transactional
   public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
     requireReason(reason, confirmed);
-    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    Locked l = lockTarget(id);
+    StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
     if (!"DISABLED".equals(s.status())) throw new BizException(409, "NOT_DISABLED", "这位员工没有被禁用，不用恢复");
     if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+    // 恢复也要看角色：角色在他被禁用期间停用了，不能带着停用角色的权限回到在职（PR #12 运维安全审查 🟢2；permsOf 也按角色状态过滤，第二道）
+    StaffAuthRepo.RoleRow role = l.role(s.roleId());
+    if (role != null && !"ACTIVE".equals(role.status())) throw restoreRoleDisabled(role.name());
+    checkRole(ctx, role);
     if (!repo.everActivated(id)) {
       throw new BizException(409, "NEVER_ACTIVATED", "这位员工从没激活过（没设好密码、没绑好 2FA），不能恢复；要用请重新邀请");
     }
     // SQL 自己再核一遍"禁用 + 用掉过邀请"。上面已锁住这一行，正常走不到这里；走到了说明状态刚被别处改过，
     // 和"从没激活过"分开报，提示刷新重试（PR #11 测试复审 🟢3）
-    if (!repo.restore(id)) throw new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
+    if (!repo.restore(id)) throw new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "恢复", Map.of("status", "DISABLED"),
         Map.of("status", "ACTIVE"), null, ctx.ip(), reason.strip(), true));
+  }
+
+  /** 恢复时员工的角色已停用：canRestore 的 restoreBlocked、恢复接口的 ROLE_INVALID 都用它（前端按 reason 取专门的提示） */
+  static final String ROLE_DISABLED = "ROLE_DISABLED";
+
+  /**
+   * 恢复被拒：角色已停用（PR #13 产品审查 🟡2）。还是 400 ROLE_INVALID，带 reason = ROLE_DISABLED 和角色名，提示"先到角色页重新启用它，再来恢复"；
+   * 不提"换个角色"：已禁用的员工不能改角色（要先恢复）。
+   */
+  private static BizException restoreRoleDisabled(String roleName) {
+    return new BizException(400, "ROLE_INVALID", "这位员工的角色「" + roleName + "」已停用，请先到「角色」页重新启用它，再来恢复",
+        Map.<String, Object>of("reason", ROLE_DISABLED, "role", roleName));
   }
 
   /** "邀请已作废"（首位超管激活时其余已邀请的超管被自动作废）：单独一个状态，不算已禁用，不能恢复、不能重发（Amos 12-10 按默认） */
@@ -254,24 +278,46 @@ public class StaffService {
         Map.of("status", "DISABLED", "sessionsRevoked", sessions), null, ctx.ip(), reason.strip(), true));
   }
 
-  /** 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null） */
-  private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa) {}
+  /** 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null）；roles 是按顺序锁住的角色行 */
+  private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa, Map<Long, StaffAuthRepo.RoleFull> roles) {
+    StaffAuthRepo.RoleRow role(long roleId) {
+      StaffAuthRepo.RoleFull r = roles.get(roleId);
+      return r == null ? null : new StaffAuthRepo.RoleRow(r.id(), r.code(), r.name(), r.status());
+    }
+  }
 
   /**
-   * 锁目标员工。锁的顺序在所有路径上都一样：涉及超管时先锁全部在职超管（{@code lockActiveSuperAdmins}，按员工号），再锁目标这一行。
-   * 以前先锁目标再锁超管：两个超管同时互相禁用（A 禁 B、B 禁 A）各拿一行再等对方 → 死锁，输的一方回 500（PR #12 测试审查 🟡1）。
-   * 先不加锁看一眼目标是不是超管；锁上后又变成了超管（刚被别人改了角色）→ 409 请刷新，不倒过来补锁。
+   * 锁目标员工。全局锁顺序（所有写员工、角色的路径都照这个顺序，PR #12 测试审查 🟡1、运维安全审查 🟡2）：
+   * ① 在职超管集合（目标是超管时，{@code lockActiveSuperAdmins}，按员工号）→ ② 角色行（目标现在的角色 + 要改成的角色，按角色号从小到大）→ ③ 员工行。
+   * 编辑 / 停用角色是"角色 → 这个角色下的员工"，新建员工是"角色 → 插员工"，都和这里同向，所以不会互相等成一个圈。
+   * 以前反着：先锁目标再锁超管（两个超管互相禁用死锁），锁员工时 JOIN 顺带锁了他的角色行（编辑角色、两人互换角色死锁）。
+   * 先不加锁看一眼目标是谁、在哪个角色；锁上后角色变了或变成了超管（刚被别人改过）→ 409 请刷新，不倒过来补锁。
    */
-  private Locked lockTarget(long id) {
-    StaffAuthRepo.Staff peek = repo.byId(id);
-    List<Long> sas = peek != null && "sa".equals(peek.roleCode()) ? repo.lockActiveSuperAdmins() : null;
+  private Locked lockTarget(long id, long... alsoRoles) {
+    StaffAuthRepo.StaffRow peek = repo.staffRow(id);
+    if (peek == null) return new Locked(null, null, Map.of());
+    // 目标是超管，或要把他改成超管（会插进"超管"那一段索引，lockActiveSuperAdmins 锁着那一段）→ 先锁在职超管集合
+    boolean toSa = false;
+    for (long r : alsoRoles) {
+      StaffAuthRepo.RoleRow rr = repo.role(r);
+      toSa |= rr != null && "sa".equals(rr.code());
+    }
+    List<Long> sas = "sa".equals(peek.roleCode()) || toSa ? repo.lockActiveSuperAdmins() : null;
+    java.util.TreeSet<Long> roleIds = new java.util.TreeSet<>();
+    roleIds.add(peek.roleId());
+    for (long r : alsoRoles) roleIds.add(r);
+    Map<Long, StaffAuthRepo.RoleFull> roles = new java.util.HashMap<>();
+    for (long r : roleIds) {
+      StaffAuthRepo.RoleFull rf = repo.roleForUpdate(r);
+      if (rf != null) roles.put(r, rf);
+    }
     StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
-    if (s != null && "sa".equals(s.roleCode()) && sas == null) throw stateChanged();
-    return new Locked(s, sas);
+    if (s == null || s.roleId() != peek.roleId() || ("sa".equals(s.roleCode()) && sas == null)) throw stateChanged();
+    return new Locked(s, sas, roles);
   }
 
   private static BizException stateChanged() {
-    return new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
+    return new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
   }
 
   private static BizException lastSuperAdmin() {
@@ -286,14 +332,14 @@ public class StaffService {
   @Transactional
   public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
     requireReason(reason, confirmed);
-    Locked l = lockTarget(id);
+    Locked l = lockTarget(id, roleId);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
     if (!"ACTIVE".equals(s.status()) && !"INVITED".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "已禁用的员工不能改角色，先恢复");
     if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能改超管的角色");
-    StaffAuthRepo.RoleFull role = repo.roleForUpdate(roleId);
-    checkRole(ctx, role == null ? null : new StaffAuthRepo.RoleRow(role.id(), role.code(), role.name(), role.status()));
+    StaffAuthRepo.RoleRow role = l.role(roleId);
+    checkRole(ctx, role);
     StaffAuthRepo.StaffRow before = repo.staffRow(id);
     if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
     if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();

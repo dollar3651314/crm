@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Input, Select, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { REASON_COUNT } from '../config/limits';
 import { api, ApiError, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
@@ -317,7 +318,7 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
             <>
               <label className="field">
                 <span className="field-label">{t('staff.reason')}</span>
-                <Input.TextArea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+                <Input.TextArea rows={2} aria-label={t('staff.reason')} count={REASON_COUNT} value={reason} onChange={(e) => setReason(e.target.value)} />
               </label>
               <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
                 {t('staff.confirmCheck')}

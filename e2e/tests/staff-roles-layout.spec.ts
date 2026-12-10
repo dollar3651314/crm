@@ -182,3 +182,111 @@ for (const lang of ['zh-CN', 'en'] as const) {
     });
   }
 }
+
+// D1 收尾（PR #12 运维安全审查 🟢4）：原因最多 500 个字，前端输入框和后端同一上限（web/admin/src/config/limits.ts 的 REASON_MAX = Reasons.MAX，C108）。
+// 真浏览器里往"禁用"弹窗的原因框粘 600 个字：框里只留 500 个、发给后端的也是 500 个；后端回 400 REASON_TOO_LONG 时弹窗里显示"原因最多 500 个字"。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：去掉原因框的 maxLength → 框里是 600 个字。
+test('原因框最多 500 个字（D1 收尾 🟢4，前后端同一上限）：粘 600 个字只留 500，发出去的也是 500；后端回 REASON_TOO_LONG 显示"原因最多 500 个字"', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  let sent = -1;
+  await page.route('**/api/admin/staff/1/disable', async (r) => {
+    sent = [...(r.request().postDataJSON() as { reason: string }).reason].length;
+    await r.fulfill({ status: 400, json: { code: 'REASON_TOO_LONG', message: '原因最多 500 个字', max: 500 } });
+  });
+  await open(page, 'zh-CN', '/staff');
+  await page.getByRole('row').filter({ has: page.getByText('Staff 1', { exact: true }) }).getByRole('button', { name: /禁\s*用/ }).click();
+  const dialog = page.getByRole('dialog');
+  const box = dialog.locator('textarea');
+  await box.fill('字'.repeat(600));
+  expect([...(await box.inputValue())].length, '原因框应该只留 500 个字').toBe(500);
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: /禁\s*用/ }).click();
+  await expect(dialog.getByTestId('modal-error')).toHaveText('原因最多 500 个字');
+  expect(sent, '发给后端的原因应该是 500 个字').toBe(500);
+  await ctx.close();
+});
+
+// PR #13 产品审查 🟡2：角色已停用的已禁用员工，"恢复"按钮灰掉、旁边写原因（"角色「…」已停用：先到「角色」页重新启用，才能恢复"）。
+// 手机 390 在详情页、宽屏 1280 / 1440 在列表行里和详情页：按钮是灰的、原因整段在屏幕内、整页和员工表格都不横滑（长英文角色名也一样）。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：没有灰按钮和原因 → 找不到 restore-blocked。
+const BLOCKED = staff(7, 'DISABLED', { roleName: LONG_ROLE, canRestore: false, restoreBlocked: 'ROLE_DISABLED' });
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1280, 1440]) {
+    test(`角色已停用的员工 ${width} 宽（${lang}）："恢复"灰掉、原因写在旁边且在屏幕内，不横滑（PR #13 产品审查 🟡2）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+      await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+      await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+      await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, BLOCKED] }));
+      await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
+      await page.route('**/api/admin/staff/7', (r) => r.fulfill({ json: BLOCKED }));
+      const zh = lang === 'zh-CN';
+      const text = zh ? `角色「${LONG_ROLE}」已停用：先到「角色」页重新启用，才能恢复` : `Role "${LONG_ROLE}" is disabled: re-enable it on the Roles page before restoring`;
+      const check = async (where: string) => {
+        const hint = page.getByTestId('restore-blocked');
+        await expect(hint, label(`${where}没找到原因`)).toHaveText(text);
+        const btn = page.locator('button[aria-describedby="restore-blocked-7"]');
+        await expect(btn, label(`${where}恢复按钮应该是灰的`)).toBeDisabled();
+        await expect(btn).toHaveText(zh ? /恢\s*复/ : 'Restore');
+        await inside(page, 'button[aria-describedby="restore-blocked-7"]', width, label(`${where}灰掉的恢复按钮`));
+        await inside(page, '[data-testid="restore-blocked"]', width, label(`${where}原因`));
+        await noPageScroll(page, label(where));
+      };
+      if (width > 390) {
+        await page.goto('/admin/staff');
+        await expect(page.locator('.staff-table tbody tr.ant-table-row')).toHaveCount(STAFF.length + 1);
+        await check('列表行');
+        const box = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
+        const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+        expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+      }
+      await page.goto('/admin/staff/7');
+      await check('详情页');
+      await ctx.close();
+    });
+  }
+}
+
+// PR #13 测试审查 🟢1 + Amos 12-10 同意显示字数：原因框按"字"（码点）数，和后端 Reasons 一样。
+// 真浏览器里粘 600 个 😀：框里留 500 个（浏览器的 maxlength 按 UTF-16 单元算，只会留 250 个）、发出去 500 个；
+// 框下面显示"500 / 500"，计数在弹窗里、在屏幕内，不压到下面的"二次确认"勾选框（手机 390、宽屏 1440）。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：还用 maxLength → 只留 250 个、没有计数。
+for (const width of [390, 1440]) {
+  test(`原因框按字数、显示"n / 500" ${width} 宽：粘 600 个 😀 留 500 个、发出去 500 个，计数不压到勾选框（PR #13 测试审查 🟢1）`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+    const page = await ctx.newPage();
+    let sent = '';
+    await page.route('**/api/admin/staff/1/disable', async (r) => {
+      sent = (r.request().postDataJSON() as { reason: string }).reason;
+      await r.fulfill({ json: { ok: true } });
+    });
+    await page.addInitScript(() => localStorage.setItem('crm-admin-lang', 'zh-CN'));
+    await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
+    await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
+    await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
+    await page.route('**/api/admin/staff/1', (r) => r.fulfill({ json: STAFF[0] }));
+    await page.goto('/admin/staff/1');
+    await page.getByRole('button', { name: /禁\s*用/ }).click();
+    const dialog = page.getByRole('dialog');
+    const box = dialog.getByRole('textbox', { name: '原因（必填，写进审计）' });
+    const count = dialog.locator('.ant-input-data-count');
+    await expect(count).toHaveText('0 / 500');
+    await box.fill('😀'.repeat(600));
+    const v = await box.inputValue();
+    expect([...v].length, `${width}：原因框应该留 500 个字（按码点）`).toBe(500);
+    await expect(count).toHaveText('500 / 500');
+    const c = (await count.boundingBox())!;
+    const k = (await dialog.getByRole('checkbox').boundingBox())!;
+    expect(c.x + c.width, `${width}：计数右边出界`).toBeLessThanOrEqual(width);
+    expect(c.y + c.height, `${width}：计数（下沿 ${Math.round(c.y + c.height)}）压到了勾选框（上沿 ${Math.round(k.y)}）`).toBeLessThanOrEqual(k.y);
+    await noPageScroll(page, `${width} / 原因框`);
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: /禁\s*用/ }).click();
+    await expect(dialog).toBeHidden();
+    expect([...sent].length, `${width}：发出去的应该是 500 个字`).toBe(500);
+    expect(sent).toBe('😀'.repeat(500));
+    await ctx.close();
+  });
+}

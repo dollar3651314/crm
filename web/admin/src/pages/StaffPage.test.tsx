@@ -5,6 +5,7 @@ import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
 import { ME, SA, apiError, bodyOf, json, loggedIn, stubApi, type Handler } from '../testsupport/api';
+import { LONG, setupUser } from '../testsupport/user';
 import { passwordOk } from './InvitePage';
 import shellCss from '../styles/shell.css?raw';
 
@@ -122,14 +123,15 @@ test('重置 2FA 时后端拒绝（例如越权）：原因显示在弹窗里', 
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('没有权限');
 });
 
-test('AC-14-02 员工列表 → 新建员工：邮箱已存在时弹窗里提示"邮箱已存在"；成功后进新员工的详情，已邀请的有"重发邀请"', async () => {
-  let created = false;
+// AC-14-02 拆成两条（PR #13 测试审查 🔴1：原来一条在 CPU 紧张时 20/20 超时，根因是 jsdom getComputedStyle，见 testsupport/user.ts）
+function createRoutes() {
+  const posts: unknown[] = [];
   const routes: Record<string, Handler> = {
     '/api/admin/staff': (init) => {
       if (init?.method === 'POST') {
         const b = JSON.parse(String(init.body));
+        posts.push(b);
         if (b.email === 'F1@Example.com') return apiError(409, 'EMAIL_EXISTS', '邮箱已存在');
-        created = true;
         return json({ id: 12 });
       }
       return json([F9]);
@@ -137,34 +139,44 @@ test('AC-14-02 员工列表 → 新建员工：邮箱已存在时弹窗里提示
     '/api/admin/staff/roles': () => json([{ id: 4, name: '财务', code: 'fn' }]),
     '/api/admin/staff/12': () => json(detail({ id: 12, name: 'F12', email: 'f12@example.test', status: 'INVITED', has2fa: false, canReset2fa: false, canResendInvite: true })),
   };
-  const f = loggedIn(routes, SA);
+  return { posts, routes };
+}
+
+/** 打开员工列表 → 新建员工弹窗，填好邮箱、姓名、角色"财务"、原因，勾二次确认，点"发邀请"；回弹窗 */
+async function createStaff(user: ReturnType<typeof setupUser>, email: string) {
   renderAt('/staff');
-  expect(await screen.findByRole('link', { name: 'F9' }, { timeout: 5000 })).toBeInTheDocument();
-  expect(within(screen.getByRole('table')).getByText('在职')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: '新建员工' }));
-  const dialog = await screen.findByRole('dialog');
-  await userEvent.type(within(dialog).getByLabelText('邮箱'), 'F1@Example.com');
-  await userEvent.type(within(dialog).getByLabelText('姓名'), 'X');
-  await userEvent.click(within(dialog).getByRole('combobox', { name: '角色' }));
-  await userEvent.click(await screen.findByTitle('财务'));
-  await userEvent.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '入职');
-  await userEvent.click(within(dialog).getByRole('checkbox'));
-  const send = () => within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '发邀请')!;
-  await userEvent.click(send());
-  expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('邮箱已存在');
-  expect(created).toBe(false);
-  const postsOf = () => f.mock.calls.filter(([u, init]) => u === '/api/admin/staff' && (init as RequestInit | undefined)?.method === 'POST');
+  const table = await screen.findByRole('table', { hidden: true }, LONG);
+  expect(await within(table).findByRole('link', { name: 'F9', hidden: true }, LONG)).toBeInTheDocument();
+  expect(within(table).getByText('在职')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '新建员工', hidden: true }));
+  const dialog = await screen.findByRole('dialog', { hidden: true }, LONG);
+  await user.type(within(dialog).getByLabelText('邮箱'), email);
+  await user.type(within(dialog).getByLabelText('姓名'), 'X');
+  await user.click(within(dialog).getByRole('combobox', { name: '角色', hidden: true }));
+  await user.click(await screen.findByTitle('财务', {}, LONG));
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '入职');
+  await user.click(within(dialog).getByRole('checkbox', { hidden: true }));
+  await user.click(within(dialog).getAllByRole('button', { hidden: true }).find((b) => b.textContent?.replace(/\s/g, '') === '发邀请')!);
+  return dialog;
+}
+
+test('AC-14-02 新建员工：邮箱和已有的只差大小写 → 弹窗里提示"邮箱已存在"，不跳转；只发了一次、发的是这个邮箱', async () => {
+  const { posts, routes } = createRoutes();
+  loggedIn(routes, SA);
+  const dialog = await createStaff(setupUser(), 'F1@Example.com');
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('邮箱已存在');
+  expect(screen.getByTestId('where')).toHaveTextContent(/^\/staff$/);
   // 被拒的那次只发了一次，发的是 F1 的邮箱（测试审查 🟢）
-  expect(postsOf()).toHaveLength(1);
-  expect(JSON.parse(String((postsOf()[0][1] as RequestInit).body)).email).toBe('F1@Example.com');
-  await userEvent.clear(within(dialog).getByLabelText('邮箱'));
-  await userEvent.type(within(dialog).getByLabelText('邮箱'), 'f12@example.test');
-  await userEvent.click(send());
-  expect(await screen.findByRole('button', { name: '重发邀请' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(posts).toEqual([{ email: 'F1@Example.com', name: 'X', roleId: 4, reason: '入职', confirm: true }]);
+});
+
+test('AC-14-02 新建员工成功：进新员工的详情，已邀请的有"重发邀请"；请求体是填的内容', async () => {
+  const { posts, routes } = createRoutes();
+  loggedIn(routes, SA);
+  await createStaff(setupUser(), 'f12@example.test');
+  expect(await screen.findByRole('button', { name: '重发邀请', hidden: true }, LONG)).toBeInTheDocument();
   expect(screen.getByTestId('where')).toHaveTextContent('/staff/12');
-  const posts = postsOf();
-  expect(posts).toHaveLength(2);
-  expect(JSON.parse(String((posts[1][1] as RequestInit).body))).toEqual({ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true });
+  expect(posts).toEqual([{ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true }]);
 });
 
 // ---------- 接受邀请（/invite#<令牌>） ----------
