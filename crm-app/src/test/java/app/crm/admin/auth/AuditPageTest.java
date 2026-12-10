@@ -28,6 +28,8 @@ class AuditPageTest extends ApprovalTestSupport {
   Audit audit;
   @Autowired
   app.crm.common.audit.AuditQuery auditQuery;
+  @Autowired
+  app.crm.common.web.PerStaffGate gate;
 
   /** 写一条审计（经办人是这位员工） */
   void write(Who by, String category, String objectId, String action, boolean highRisk) {
@@ -44,6 +46,30 @@ class AuditPageTest extends ApprovalTestSupport {
 
   JsonNode list(Who w, String query) throws Exception {
     return body(getAudit(w, query).andExpect(status().isOk()));
+  }
+
+  ResultActions getOptions(Who w, String query) throws Exception {
+    return mvc.perform(get("/api/admin/audit/options" + query).with(r -> {
+      r.setRemoteAddr(OFFICE_IP);
+      return r;
+    }).cookie(w.c()));
+  }
+
+  JsonNode options(Who w, String query) throws Exception {
+    return body(getOptions(w, query).andExpect(status().isOk()));
+  }
+
+  /** 筛选项里的经办人值（STAFF:12 ……）和动作 */
+  static List<String> actorValues(JsonNode opt) {
+    List<String> out = new ArrayList<>();
+    for (JsonNode a : opt.get("actors")) out.add(a.get("value").asString());
+    return out;
+  }
+
+  static List<String> actions(JsonNode opt) {
+    List<String> out = new ArrayList<>();
+    for (JsonNode a : opt.get("actions")) out.add(a.asString());
+    return out;
   }
 
   /** MockMvc 会把 URL 模板再编码一遍，这里原样拼（真浏览器发的是编码过的，Tomcat 解码一次，效果一样） */
@@ -69,11 +95,19 @@ class AuditPageTest extends ApprovalTestSupport {
     assertThat(list(f1, "?objectType=t&objectId=" + tag + "&category=" + enc("审批")).get("total").asLong()).isZero();
     assertThat(list(f1, "?objectType=t&objectId=" + tag + "&highRisk=true").get("stats").get("highRisk").asLong()).isEqualTo(1);
     getAudit(cs, "").andExpect(status().isForbidden());
-    JsonNode opt = body(mvc.perform(get("/api/admin/audit/options").with(r -> {
-      r.setRemoteAddr(OFFICE_IP);
-      return r;
-    }).cookie(f1.c())).andExpect(status().isOk()));
+    JsonNode opt = options(f1, "");
     assertThat(opt.get("categories").toString()).isEqualTo("[\"资金\"]");
+    // 筛选项的数据范围（PR #18 测试审查 🟡3：原来去掉范围也全绿）：只在别的类别出现过的经办人、动作，财务的下拉里没有；超管有
+    Who only = who("cs", "只办审批的客服O1");
+    String act = "只在审批里的动作";
+    write(only, "审批", tag, act, false);
+    write(only, "账号与权限", tag, act, false);
+    JsonNode fo = options(f1, "?span=all");
+    assertThat(actorValues(fo)).doesNotContain("STAFF:" + only.id()).contains("STAFF:" + sa.id());
+    assertThat(actions(fo)).doesNotContain(act).contains("调账");
+    JsonNode so = options(sa, "?span=all");
+    assertThat(actorValues(so)).contains("STAFF:" + only.id());
+    assertThat(actions(so)).contains(act);
   }
 
   @Test
@@ -102,6 +136,12 @@ class AuditPageTest extends ApprovalTestSupport {
       for (JsonNode it : r.get("items")) assertThat(it.get("category").asString()).as(q.toString()).isEqualTo("资金");
       assertThat(r.get("stats").get("idViews").asLong()).as(q.toString()).isZero();
     }
+    // 筛选项也守范围（🟡3）：各种时间范围下，财务的动作里都没有只在别的类别出现的
+    for (String span : List.of("", "?span=all", "?span=today", "?span=7d", "?span=30d")) {
+      JsonNode o = options(f1, span);
+      assertThat(o.get("categories").toString()).as(span).isEqualTo("[\"资金\"]");
+      assertThat(actions(o)).as(span).doesNotContain("动作审批", "动作系统", "动作账号与权限", "动作证件查看");
+    }
   }
 
   @Test
@@ -126,12 +166,12 @@ class AuditPageTest extends ApprovalTestSupport {
     // URL 里的 %25 MockMvc 会再编码一遍，% _ 的用例直接调查询（接口层只是原样转交 q）
     var v = new app.crm.common.audit.AuditQuery.Viewer(true);
     java.util.function.Function<String, Long> byQ = kw -> auditQuery.list(v, new app.crm.common.audit.AuditQuery.Filter(null, null, "t", tag, null, null, null,
-        null, null, kw, null), app.crm.common.web.Paging.of(1, 10, null)).total();
+        null, null, kw, null), app.crm.common.web.Paging.of(10, null)).total();
     assertThat(byQ.apply("100%_")).as("搜改后内容，% _ 按字面").isEqualTo(1);
     assertThat(byQ.apply("10%超")).as("% 不是通配符").isZero();
     assertThat(byQ.apply("100__")).as("_ 不是通配符").isZero();
     assertThat(list(sa, base + "&q=" + enc("超时")).get("total").asLong()).as("搜改后内容").isEqualTo(1);
-    for (String bad : List.of("&q=x", "&actor=BOSS", "&actor=STAFF:abc", "&highRisk=yes", "&size=15", "&page=0", "&sort=up")) {
+    for (String bad : List.of("&q=x", "&actor=BOSS", "&actor=STAFF:abc", "&highRisk=yes", "&size=15", "&after=0", "&sort=up")) {
       getAudit(sa, base + bad).andExpect(status().isBadRequest());
     }
     getAudit(sa, "?objectId=" + tag).andExpect(status().isBadRequest());
@@ -257,37 +297,133 @@ class AuditPageTest extends ApprovalTestSupport {
     }
     var q = new app.crm.common.audit.AuditQuery(jdbc, clock, fake);
     var page = q.list(new app.crm.common.audit.AuditQuery.Viewer(true), new app.crm.common.audit.AuditQuery.Filter(null, null, null, null, tag, null, null,
-        null, null, null, null), app.crm.common.web.Paging.of(1, 50, null));
+        null, null, null, null), app.crm.common.web.Paging.of(50, null));
     assertThat(page.items()).hasSize(50).allSatisfy(m -> assertThat(m.get("objectName")).isEqualTo(m.get("objectType") + "#" + m.get("objectId")));
     assertThat(calls).containsExactlyInAnyOrderEntriesOf(Map.of("a", 1, "b", 1, "c", 1));
     assertThat(ids.values().stream().mapToInt(Integer::intValue).sum()).isEqualTo(50);
   }
 
+  /** 按游标翻完：每页的 id */
+  List<List<Long>> pages(Who w, String base) throws Exception {
+    List<List<Long>> out = new ArrayList<>();
+    String after = null;
+    do {
+      JsonNode p = list(w, base + (after == null ? "" : "&after=" + after));
+      List<Long> ids = new ArrayList<>();
+      for (JsonNode n : p.get("items")) ids.add(n.get("id").asLong());
+      out.add(ids);
+      after = p.get("next").isNull() ? null : p.get("next").asString();
+    } while (after != null && out.size() < 50);
+    return out;
+  }
+
   @Test
-  @DisplayName("分页（AC-35-03、LB-4）：23 条同一时刻的审计每页 10 翻 3 页正好 23 条不重复；翻页中间又写进 5 条，带快照号照样不重复不漏")
-  void 分页和快照号() throws Exception {
+  @DisplayName("分页（AC-35-03、LB-4）：23 条同一时刻的审计每页 10 翻 3 页正好 23 条不重复；翻页中间又写进 5 条，后面几页照样不重复不漏；正序也对；不再返回快照号")
+  void 分页() throws Exception {
     Who sa = who("sa", "超管SA6");
     String tag = "page-" + System.nanoTime();
     for (int k = 0; k < 23; k++) write(sa, "审批", tag, "第" + k + "条", false);
     String base = "?objectType=t&objectId=" + tag + "&size=10";
-    JsonNode p1 = list(sa, base + "&page=1");
-    long asOf = p1.get("asOf").asLong();
+    JsonNode p1 = list(sa, base);
+    assertThat(p1.has("asOf")).as("快照号去掉了（运维安全审查 🟢2）").isFalse();
     for (int k = 0; k < 5; k++) write(sa, "审批", tag, "后来的" + k, false);
     Set<Long> seen = new HashSet<>();
     List<Long> order = new ArrayList<>();
+    String after = null;
     for (int pg = 1; pg <= 3; pg++) {
-      for (JsonNode it : list(sa, base + "&page=" + pg + "&asOf=" + asOf).get("items")) {
+      JsonNode p = pg == 1 ? p1 : list(sa, base + "&after=" + after);
+      for (JsonNode it : p.get("items")) {
         assertThat(seen.add(it.get("id").asLong())).as("第 " + pg + " 页重复").isTrue();
         order.add(it.get("id").asLong());
         assertThat(it.get("action").asString()).startsWith("第");
       }
+      after = p.get("next").isNull() ? null : p.get("next").asString();
     }
+    assertThat(after).isNull();
     assertThat(seen).hasSize(23);
     assertThat(order).isSortedAccordingTo(java.util.Comparator.reverseOrder());
-    List<Long> asc = new ArrayList<>();
-    for (JsonNode it : list(sa, base + "&page=1&sort=asc&asOf=" + asOf).get("items")) asc.add(it.get("id").asLong());
-    assertThat(asc).isSorted();
+    List<Long> asc = pages(sa, base + "&sort=asc").stream().flatMap(List::stream).toList();
+    assertThat(asc).hasSize(28).isSorted();
     assertThat(list(sa, base).get("total").asLong()).isEqualTo(28);
+  }
+
+  @Test
+  @DisplayName("分页遇到晚提交的审计（PR #18 测试审查 🟡2 的探针）：一条先插入不提交、另一条后插入先提交；取完第 1 页再提交，第 2 页不重复、第 1 页时已提交的不漏")
+  void 晚提交的行不让翻页重复() throws Exception {
+    Who sa = who("sa", "超管SA9");
+    String tag = "late-" + System.nanoTime();
+    for (int k = 0; k < 15; k++) write(sa, "审批", tag, "早" + k, false);
+    try (java.sql.Connection late = dataSource.getConnection()) {
+      late.setAutoCommit(false);
+      try (java.sql.PreparedStatement ps = late.prepareStatement("INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type,"
+          + " object_id, action, high_risk) VALUES ('STAFF', ?, '晚', ?, '审批', 't', ?, '晚提交', 0)")) {
+        ps.setLong(1, sa.id());
+        ps.setTimestamp(2, java.sql.Timestamp.valueOf(java.time.LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC)));
+        ps.setString(3, tag);
+        ps.executeUpdate();
+      }
+      write(sa, "审批", tag, "后插先提交", false);
+      String base = "?objectType=t&objectId=" + tag + "&size=10";
+      JsonNode p1 = list(sa, base);
+      late.commit();
+      Set<Long> all = new HashSet<>();
+      for (JsonNode n : p1.get("items")) all.add(n.get("id").asLong());
+      for (Long id : pages(sa, base + "&after=" + p1.get("next").asString()).stream().flatMap(List::stream).toList()) {
+        assertThat(all.add(id)).as("第 2 页起又出现了第 1 页的 " + id).isTrue();
+      }
+      List<Long> committed = jdbc.queryForList("SELECT id FROM audit_log WHERE object_type = 't' AND object_id = ? AND action <> '晚提交'", Long.class, tag);
+      assertThat(committed).hasSize(16);
+      assertThat(all).as("取第 1 页时已经提交的都在").containsAll(committed);
+    }
+  }
+
+  @Test
+  @DisplayName("坏参数一律 400、不是 500（PR #18 测试审查 🟡5、🟢6）：每页条数不是数字或超过整数、翻页位置乱写、经办人编号 19 位、类别 / 对象类型 / 动作超过 50 个字、对象编号超过 64 个字")
+  void 坏参数都是400() throws Exception {
+    Who sa = who("sa", "超管SA10");
+    String long51 = "字".repeat(51);
+    for (String bad : List.of("?size=abc", "?size=99999999999", "?after=abc", "?after=1_99999999999999999999", "?after=1_", "?after=-5_3",
+        "?actor=STAFF:9999999999999999999", "?actor=STAFF:", "?category=" + long51, "?objectType=" + long51, "?action=" + long51,
+        "?objectType=t&objectId=" + "x".repeat(65), "?highRisk=TRUE", "?sort=ASC", "?span=90d", "?from=2026-02-30")) {
+      JsonNode e = body(getAudit(sa, bad).andExpect(status().isBadRequest()));
+      assertThat(e.get("code").asString()).as(bad).isNotEqualTo("INTERNAL");
+    }
+    for (String bad : List.of("?span=90d", "?from=bad", "?span=7d&from=2026-12-01")) getOptions(sa, bad).andExpect(status().isBadRequest());
+    getAudit(sa, "?category=" + "字".repeat(50)).andExpect(status().isOk());
+    getAudit(sa, "?actor=STAFF:999999999999999999").andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("每人同一种审计查询同时只跑一个（运维安全审查 🟢6）：同一个人的列表在跑，第二个列表排队，等不到回 429 BUSY；筛选项、别人的列表不受影响")
+  void 每人同时只跑一个() throws Exception {
+    Who sa = who("sa", "超管SA11");
+    Who sb = who("sa", "超管SA12");
+    gate.waitFor(java.time.Duration.ofMillis(300));
+    try {
+      var started = new java.util.concurrent.CountDownLatch(1);
+      var release = new java.util.concurrent.CountDownLatch(1);
+      var held = java.util.concurrent.Executors.newSingleThreadExecutor();
+      var f = held.submit(() -> gate.run(sa.id(), "audit", () -> {
+        started.countDown();
+        try {
+          release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return null;
+      }));
+      assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      JsonNode busy = body(getAudit(sa, "").andExpect(status().isTooManyRequests()));
+      assertThat(busy.get("code").asString()).isEqualTo("BUSY");
+      options(sa, "");
+      list(sb, "");
+      release.countDown();
+      f.get(5, java.util.concurrent.TimeUnit.SECONDS);
+      held.shutdown();
+      list(sa, "");
+    } finally {
+      gate.waitFor(java.time.Duration.ofSeconds(app.crm.common.audit.AuditQuery.TIMEOUT_SECONDS + 1));
+    }
   }
 
   @Test

@@ -2,8 +2,8 @@
   "_说明": "后台 GET 接口的查询参数清单（机器检查 M7，C165）。后端 AdminParamsUsedTest 核对它和控制器一字不差；前端 src/adminParams.test.ts 核对每个参数在调这个接口的文件里真的发了（或者登记在那边的 ALLOW 里写明理由）。加了参数先改这里。",
   "endpoints": {
     "/api/admin/approvals": ["tab"],
-    "/api/admin/audit": ["action", "actor", "asOf", "category", "from", "highRisk", "objectId", "objectType", "page", "q", "size", "sort", "span", "to"],
+    "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
     "/api/admin/audit/options": ["from", "span", "to"],
-    "/api/admin/notices": ["asOf", "from", "page", "q", "read", "size", "sort", "span", "to", "type"]
+    "/api/admin/notices": ["after", "from", "q", "read", "size", "sort", "span", "to", "type"]
   }
 }

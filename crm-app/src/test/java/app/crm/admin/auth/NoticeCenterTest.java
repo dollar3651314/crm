@@ -216,18 +216,18 @@ class NoticeCenterTest extends ApprovalTestSupport {
     assertThat(list(a, "?type=APPROVAL&read=unread").get("total").asLong()).isEqualTo(1);
     assertThat(list(a, "?read=read").get("total").asLong()).isEqualTo(1);
     // URL 里的 %25 MockMvc 会再编码一遍，% 的用例直接调服务（接口层只是原样转交 q）
-    assertThat(center2.list(a.id(), new Notices.Query(null, null, "100%", null, null, null, null), app.crm.common.web.Paging.of(1, 10, null)).total())
+    assertThat(center2.list(a.id(), new Notices.Query(null, null, "100%", null, null, null, null), app.crm.common.web.Paging.of(10, null)).total())
         .as("% 不是通配符").isEqualTo(1);
-    assertThat(center2.list(a.id(), new Notices.Query(null, null, "10_", null, null, null, null), app.crm.common.web.Paging.of(1, 10, null)).total())
+    assertThat(center2.list(a.id(), new Notices.Query(null, null, "10_", null, null, null, null), app.crm.common.web.Paging.of(10, null)).total())
         .as("_ 不是通配符").isZero();
-    assertThat(list(a, "?q=系统&size=10&page=1").get("stats").get("all").asLong()).isEqualTo(2);
+    assertThat(list(a, "?q=系统&size=10").get("stats").get("all").asLong()).isEqualTo(2);
     // 页面大小、类型、已读、排序、时间不合法 → 400
     // 关键字只搜单号、类型中英文名、驳回原因（🟡5）：键名、结果代码、别的参数都不算；至少 2 个字
     long r1 = putJson(a.id(), "{\"no\":\"APR-20261210-0007\",\"type\":\"TEST\",\"typeZh\":\"测试审批\",\"typeEn\":\"Test approval\",\"result\":\"REJECTED\","
         + "\"reason\":\"材料不全\",\"other\":\"别的参数\"}");
     java.util.function.Function<String, List<Long>> hits = kw -> {
       List<Long> out = new ArrayList<>();
-      for (var m : center2.list(a.id(), new Notices.Query(null, null, kw, null, null, null, null), app.crm.common.web.Paging.of(1, 50, null)).items()) {
+      for (var m : center2.list(a.id(), new Notices.Query(null, null, kw, null, null, null, null), app.crm.common.web.Paging.of(50, null)).items()) {
         out.add(((Number) m.get("id")).longValue());
       }
       return out;
@@ -240,7 +240,7 @@ class NoticeCenterTest extends ApprovalTestSupport {
     assertThat(hits.apply("typeZh")).as("键名不算").isEmpty();
     assertThat(hits.apply("别的参数")).as("别的参数不算").isEmpty();
     assertThat(hits.apply("TEST\"")).as("JSON 原文里的引号不算").isEmpty();
-    for (String bad : List.of("?size=15", "?page=0", "?type=XX", "?read=maybe", "?sort=up", "?from=2025-01-01&to=2026-12-31", "?from=bad", "?q=甲",
+    for (String bad : List.of("?size=15", "?size=abc", "?size=99999999999", "?after=abc", "?after=1_99999999999999999999", "?after=-1_2", "?type=XX", "?read=maybe", "?sort=up", "?from=2025-01-01&to=2026-12-31", "?from=bad", "?q=甲",
         "?span=90d", "?span=7d&from=2026-12-01")) {
       mvc.perform(get("/api/admin/notices" + bad).with(r -> {
         r.setRemoteAddr(OFFICE_IP);
@@ -273,27 +273,97 @@ class NoticeCenterTest extends ApprovalTestSupport {
     assertThat(list(a, "?from=" + today).get("total").asLong()).as("自定义").isEqualTo(1);
   }
 
+  /** 按游标翻完：返回每页的 id */
+  List<List<Long>> pages(Who a, String base) throws Exception {
+    List<List<Long>> out = new ArrayList<>();
+    String after = null;
+    do {
+      JsonNode p = list(a, base + (after == null ? "" : "&after=" + after));
+      List<Long> ids = new ArrayList<>();
+      for (JsonNode n : p.get("items")) ids.add(n.get("id").asLong());
+      out.add(ids);
+      after = p.get("next").isNull() ? null : p.get("next").asString();
+    } while (after != null && out.size() < 50);
+    return out;
+  }
+
   @Test
-  @DisplayName("分页（LB-4、LB-5、AC-35-03）：23 条同一时刻的站内信每页 10 翻 3 页，正好 23 条不重复；翻页中间又来了 5 条，带快照号翻页照样不重复不漏")
-  void 分页和快照号() throws Exception {
+  @DisplayName("分页（LB-4、LB-5、AC-35-03）：23 条同一时刻的站内信每页 10 翻 3 页，正好 23 条不重复、同一时刻按 id 倒序；翻页中间又来了 5 条，后面几页不重复不漏；最后一页 next 是 null")
+  void 分页() throws Exception {
     Who a = who("cs", "员工P");
     List<Long> ids = new ArrayList<>();
     for (int k = 0; k < 23; k++) ids.add(put(a.id(), "SYSTEM", "第" + k + "条"));
-    JsonNode p1 = list(a, "?size=10&page=1");
-    long asOf = p1.get("asOf").asLong();
+    JsonNode p1 = list(a, "?size=10");
     assertThat(p1.get("total").asLong()).isEqualTo(23);
+    assertThat(p1.has("asOf")).as("不再有快照号（全表最大 id 会泄露总量，运维安全审查 🟢2）").isFalse();
     for (int k = 0; k < 5; k++) put(a.id(), "SYSTEM", "后来的" + k);
     Set<Long> seen = new HashSet<>();
     List<Long> order = new ArrayList<>();
+    String after = null;
     for (int pg = 1; pg <= 3; pg++) {
-      for (JsonNode n : list(a, "?size=10&page=" + pg + "&asOf=" + asOf).get("items")) {
+      JsonNode p = pg == 1 ? p1 : list(a, "?size=10&after=" + after);
+      for (JsonNode n : p.get("items")) {
         assertThat(seen.add(n.get("id").asLong())).as("第 " + pg + " 页重复了").isTrue();
         order.add(n.get("id").asLong());
       }
+      after = p.get("next").isNull() ? null : p.get("next").asString();
+      if (pg < 3) assertThat(after).as("第 " + pg + " 页后面还有").isNotNull();
     }
+    assertThat(after).as("最后一页").isNull();
     assertThat(seen).containsExactlyInAnyOrderElementsOf(ids);
     assertThat(order).as("同一时刻按 id 倒序").isSortedAccordingTo(java.util.Comparator.reverseOrder());
-    assertThat(list(a, "?size=10&page=1").get("total").asLong()).as("不带快照号就是最新的").isEqualTo(28);
+    assertThat(list(a, "?size=10").get("total").asLong()).as("回到第 1 页就是最新的").isEqualTo(28);
+    List<Long> asc = pages(a, "?size=10&sort=asc").stream().flatMap(List::stream).toList();
+    assertThat(asc).hasSize(28).isSorted();
+  }
+
+  @Test
+  @DisplayName("分页遇到晚提交的行（PR #18 测试审查 🟡2，审查人的探针）：一条站内信先插入、迟迟不提交（拿到小 id），另一条后插入先提交；取完第 1 页再提交前一条，第 2 页不重复，第 1 页取的时候已经提交的一条不漏")
+  void 晚提交的行不让翻页重复() throws Exception {
+    Who a = who("cs", "员工L");
+    List<Long> before = new ArrayList<>();
+    for (int k = 0; k < 15; k++) before.add(put(a.id(), "SYSTEM", "早" + k));
+    try (Connection late = dataSource.getConnection()) {
+      late.setAutoCommit(false);
+      try (PreparedStatement ps = late.prepareStatement("INSERT INTO staff_notice (recipient_staff_id, type, event_code, params_json, object_type, object_id,"
+          + " source_key, created_at) VALUES (?, 'SYSTEM', 'E-39', '{\"no\":\"晚\"}', 'approval', '0', ?, ?)", java.sql.Statement.RETURN_GENERATED_KEYS)) {
+        ps.setLong(1, a.id());
+        ps.setString(2, "late:" + System.nanoTime());
+        ps.setTimestamp(3, java.sql.Timestamp.valueOf(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)));
+        ps.executeUpdate();
+      }
+      long y = put(a.id(), "SYSTEM", "后插先提交");
+      JsonNode p1 = list(a, "?size=10");
+      late.commit();
+      List<Long> first = new ArrayList<>();
+      for (JsonNode n : p1.get("items")) first.add(n.get("id").asLong());
+      List<Long> rest = pages(a, "?size=10&after=" + p1.get("next").asString()).stream().flatMap(List::stream).toList();
+      Set<Long> all = new HashSet<>(first);
+      for (Long id : rest) assertThat(all.add(id)).as("第 2 页起又出现了第 1 页的 " + id).isTrue();
+      List<Long> committedAtPage1 = new ArrayList<>(before);
+      committedAtPage1.add(y);
+      assertThat(all).as("取第 1 页时已经提交的都在，且只出现一次").containsAll(committedAtPage1);
+    }
+  }
+
+  @Test
+  @DisplayName("同一个事件同一人只一条（source_key，PR #18 测试审查 🟡1）：站内信已经有了（重放、补发）再通过，不是 500——审批照常通过、步骤和审计照常写，站内信还是那一条")
+  void 站内信已经发过不报错() throws Exception {
+    Who i = who("cs", "发起人N6");
+    Who k = who("cs", "审核人N6");
+    long id = newApproval(i);
+    post("/api/admin/approvals/" + id + "/claim", k).andExpect(status().isOk());
+    String key = "E-39:approval:" + id + ":to:" + i.id();
+    assertThat(notices.insert(i.id(), "APPROVAL", "E-39", "{\"no\":\"先到的\"}", "approval", String.valueOf(id), key,
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC))).isTrue();
+    post("/api/admin/approvals/" + id + "/approve", k).andExpect(status().isOk());
+    assertThat(statusOf(id)).isEqualTo("APPROVED");
+    assertThat(count("SELECT COUNT(*) FROM approval_step WHERE approval_id = ?", id)).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'", String.valueOf(id))).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM staff_notice WHERE source_key = ?", key)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT params_json FROM staff_notice WHERE source_key = ?", String.class, key)).contains("先到的");
+    assertThat(notices.insert(i.id(), "APPROVAL", "E-39", "{}", "approval", String.valueOf(id), key, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)))
+        .as("重复的返回 false").isFalse();
   }
 
   @Test

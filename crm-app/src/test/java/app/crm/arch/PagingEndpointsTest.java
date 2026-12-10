@@ -18,21 +18,36 @@ import java.util.stream.BaseStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.web.bind.annotation.GetMapping;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.http.HttpSession;
+import org.springframework.beans.BeanUtils;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.SessionAttribute;
 
 /**
  * 机器检查 M4（第 1 批 D3a，D3 方案；PR #17 运维审查要列表分页，"从第一个就分页"）：后台的列表接口都分页。读编译后的类（ArchUnit 导入 + 反射读注解），
  * 不靠正则扫源码。规则：{@code /api/admin} 下的每个 GET 接口——
  * <ol>
- *   <li>返回 {@link Paging.Page} 的，要有 page、size、asOf 三个查询参数（每页条数由 {@link Paging#of} 限定 10 / 20 / 50）；</li>
+ *   <li>返回 {@link Paging.Page} 的，要有 size、after 两个查询参数（游标翻页，PR #18 测试审查 🟡2），不许有 page、offset、asOf（不许按页码跳着取、不许 OFFSET）；</li>
  *   <li>返回集合、数组、Stream 的一律报（要改成 Page），带不带路径变量都一样；</li>
  *   <li>返回别的（Map……）、又没有路径变量的，要么登记在 {@link #NOT_LIST}（不是列表：角标、我是谁、筛选项、固定目录，写明理由），
  *       要么在 {@link #EXEMPT}（D3 之前就有、还没分页的列表；只减不增，补了分页就删掉）；</li>
  *   <li>两张表里的每一条都要对得上一个真的接口（代码删了、改了就删掉登记），EXEMPT 不许比现在多。</li>
  * </ol>
+ * 怎么算"GET 接口"（PR #18 测试审查 🟡6 改）：类上有 {@code @Controller}（含 {@code @RestController}）、方法上的合并 {@code @RequestMapping}
+ * （{@code @GetMapping} 本身就是它）方法为空或含 GET；路径 = 类上的前缀 × 方法上的路径。
+ * 怎么算"查询参数"：除了 {@code @PathVariable}、{@code @RequestBody}、{@code @RequestHeader}、{@code @CookieValue}、{@code @RequestAttribute}、
+ * {@code @SessionAttribute} 和 Servlet 自己的对象（请求、响应、会话）以外的参数都算——不写 {@code @RequestParam} 的简单参数、
+ * {@code @ModelAttribute} 或不加注解的记录 / 对象（Spring 按它的字段从查询串绑定，就把字段都算上）。
  * 看不到的：返回 {@code Object} / {@code ResponseEntity<?>} 再在运行时塞列表的、不在 {@code /api/admin} 下的接口（门户的接口随门户批次加进来）。
  */
 class PagingEndpointsTest {
@@ -55,12 +70,13 @@ class PagingEndpointsTest {
     List<Endpoint> out = new ArrayList<>();
     for (JavaClass jc : classes) {
       Class<?> c = jc.reflect();
-      if (!AnnotatedElementUtils.hasAnnotation(c, RestController.class)) continue;
+      if (!AnnotatedElementUtils.hasAnnotation(c, Controller.class)) continue;
       RequestMapping base = AnnotatedElementUtils.findMergedAnnotation(c, RequestMapping.class);
       List<String> prefixes = base == null || base.path().length == 0 ? List.of("") : List.of(base.path());
       for (Method m : c.getDeclaredMethods()) {
-        GetMapping g = AnnotatedElementUtils.findMergedAnnotation(m, GetMapping.class);
+        RequestMapping g = AnnotatedElementUtils.findMergedAnnotation(m, RequestMapping.class);
         if (g == null) continue;
+        if (g.method().length > 0 && !List.of(g.method()).contains(RequestMethod.GET)) continue;
         List<String> paths = g.path().length == 0 ? List.of("") : List.of(g.path());
         for (String pre : prefixes) for (String p : paths) out.add(new Endpoint(pre + p, m));
       }
@@ -68,14 +84,35 @@ class PagingEndpointsTest {
     return out;
   }
 
+  /** 不是查询参数的注解 */
+  static final List<Class<? extends java.lang.annotation.Annotation>> NOT_QUERY = List.of(PathVariable.class, RequestBody.class, RequestHeader.class,
+      CookieValue.class, RequestAttribute.class, SessionAttribute.class);
+
+  /** 一个接口的查询参数名 */
   static Set<String> params(Method m) {
     Set<String> out = new HashSet<>();
     for (Parameter p : m.getParameters()) {
+      if (NOT_QUERY.stream().anyMatch(p::isAnnotationPresent)) continue;
+      Class<?> t = p.getType();
+      if (ServletRequest.class.isAssignableFrom(t) || ServletResponse.class.isAssignableFrom(t) || HttpSession.class.isAssignableFrom(t)) continue;
       RequestParam rp = p.getAnnotation(RequestParam.class);
-      if (rp == null) continue;
-      String n = !rp.name().isEmpty() ? rp.name() : !rp.value().isEmpty() ? rp.value() : p.isNamePresent() ? p.getName() : "?";
-      out.add(n);
+      String named = rp == null ? "" : !rp.name().isEmpty() ? rp.name() : rp.value();
+      if (!named.isEmpty()) out.add(named);
+      else if (rp == null && !BeanUtils.isSimpleProperty(t) && !java.util.Map.class.isAssignableFrom(t)) out.addAll(fields(t));
+      else out.add(p.isNamePresent() ? p.getName() : "?" + p.getName());
     }
+    return out;
+  }
+
+  /** 记录 / 对象从查询串绑定的字段（记录的组件、可写属性） */
+  static Set<String> fields(Class<?> t) {
+    Set<String> out = new HashSet<>();
+    if (t.isRecord()) {
+      for (var rc : t.getRecordComponents()) out.add(rc.getName());
+    } else {
+      for (var pd : BeanUtils.getPropertyDescriptors(t)) if (pd.getWriteMethod() != null) out.add(pd.getName());
+    }
+    if (out.isEmpty()) out.add("?" + t.getSimpleName());
     return out;
   }
 
@@ -89,7 +126,9 @@ class PagingEndpointsTest {
       boolean registered = notList.containsKey(e.path()) || exempt.contains(e.path());
       if (registered) used.add(e.path());
       if (rt == Paging.Page.class) {
-        if (!params(e.m()).containsAll(List.of("page", "size", "asOf"))) bad.add(where + "：返回 Page 但没有 page、size、asOf 三个参数");
+        Set<String> ps = params(e.m());
+        if (!ps.containsAll(List.of("size", "after"))) bad.add(where + "：返回 Page 但没有 size、after 两个参数（游标翻页）");
+        for (String no : List.of("page", "offset", "asOf")) if (ps.contains(no)) bad.add(where + "：返回 Page 还收 " + no + "（只许游标翻页，不许页码 / OFFSET / 快照号）");
       } else if (Collection.class.isAssignableFrom(rt) || Iterable.class.isAssignableFrom(rt) || rt.isArray() || BaseStream.class.isAssignableFrom(rt)) {
         if (!registered) bad.add(where + "：列表接口直接返回 " + rt.getSimpleName() + "，要改成 Paging.Page");
       } else if (!e.path().contains("{") && !registered) {
@@ -103,7 +142,7 @@ class PagingEndpointsTest {
   }
 
   @Test
-  @DisplayName("M4：crm-app 后台的 GET 接口——列表都返回 Paging.Page 且带 page、size、asOf；不是列表的都登记了理由；没分页的老列表只减不增")
+  @DisplayName("M4：crm-app 后台的 GET 接口——列表都返回 Paging.Page 且带 size、after（不许 page、offset、asOf）；不是列表的都登记了理由；没分页的老列表只减不增")
   void 后台列表接口都分页() {
     var classes = new ClassFileImporter().withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS).importPackages("app.crm");
     Set<String> used = new HashSet<>();
@@ -112,15 +151,16 @@ class PagingEndpointsTest {
   }
 
   @Test
-  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 少了 size / asOf、只少 asOf、带路径变量返回数组、Stream、路径写在类上，都报；正例不报")
+  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 只有页码、只少 after、还收页码、带路径变量返回数组、Stream、路径写在类上、@RequestMapping(GET)、不写方法的 @RequestMapping、@Controller + @ResponseBody，都报；正例、POST 不报")
   void 反例() {
     var classes = new ClassFileImporter().importPackages("archfixture.paging");
     List<String> bad = problems(classes, Map.of(), Set.of(), new HashSet<>());
-    assertThat(bad).anyMatch(s -> s.startsWith("/api/admin/f1（")).anyMatch(s -> s.startsWith("/api/admin/f2（")).anyMatch(s -> s.startsWith("/api/admin/f3（"))
-        .anyMatch(s -> s.startsWith("/api/admin/f4/{id}/history（")).anyMatch(s -> s.startsWith("/api/admin/f5（")).anyMatch(s -> s.startsWith("/api/admin/f6（"))
-        .anyMatch(s -> s.startsWith("/api/admin/f7（"));
-    assertThat(bad).noneMatch(s -> s.contains("/api/admin/g1")).noneMatch(s -> s.contains("/api/ping2"));
-    assertThat(bad).hasSize(7);
+    for (String f : List.of("f1", "f2", "f3", "f4/{id}/history", "f5", "f6", "f7", "f8", "f9", "f10", "f11")) {
+      assertThat(bad).as(f).anyMatch(s -> s.startsWith("/api/admin/" + f + "（"));
+    }
+    assertThat(bad).anyMatch(s -> s.startsWith("/api/admin/f8（") && s.contains("还收 page"));
+    assertThat(bad).noneMatch(s -> s.contains("/api/admin/g1")).noneMatch(s -> s.contains("/api/ping2")).noneMatch(s -> s.contains("/api/admin/g2"));
+    assertThat(bad).as("f3 两条：缺 size、after，又收 page").hasSize(12);
   }
 
   @Test

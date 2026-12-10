@@ -27,25 +27,28 @@ public class NoticeRepo {
     this.jdbc = jdbc;
   }
 
-  public void insert(long to, String type, String eventCode, String paramsJson, String objectType, String objectId, String sourceKey, LocalDateTime now) {
-    jdbc.update("INSERT INTO staff_notice (recipient_staff_id, type, event_code, params_json, object_type, object_id, source_key, created_at)"
-        + " VALUES (?,?,?,?,?,?,?,?)", to, type, eventCode, paramsJson, objectType, objectId, sourceKey, Timestamp.valueOf(now));
-  }
-
-  /** 这一刻收件人最大的站内信 id（快照号）；一条都没有是 0 */
-  public long maxId(long staffId) {
-    Long m = jdbc.queryForObject("SELECT MAX(id) FROM staff_notice WHERE recipient_staff_id = ?", Long.class, staffId);
-    return m == null ? 0 : m;
+  /**
+   * 写一条站内信；同一个 source_key 已经有了（同一事件同一人已经发过：重放、补发）返回 false，<b>不算错</b>（PR #18 测试审查 🟡1：原来回 500）。
+   * 不用 INSERT IGNORE（会把别的错误也吞成警告，例如字段超长被截断）；也不用 ON DUPLICATE KEY UPDATE（会触发拦改的触发器、运行账号也没有 UPDATE）。
+   * 唯一键冲突在 MySQL 里只回滚这一条语句，所在的审批事务照常继续、照常提交。别的错误照常抛出，整个审批事务回滚。
+   */
+  public boolean insert(long to, String type, String eventCode, String paramsJson, String objectType, String objectId, String sourceKey, LocalDateTime now) {
+    try {
+      jdbc.update("INSERT INTO staff_notice (recipient_staff_id, type, event_code, params_json, object_type, object_id, source_key, created_at)"
+          + " VALUES (?,?,?,?,?,?,?,?)", to, type, eventCode, paramsJson, objectType, objectId, sourceKey, Timestamp.valueOf(now));
+      return true;
+    } catch (DuplicateKeyException e) {
+      return false;
+    }
   }
 
   /** 关键字搜的参数（单号、类型中英文名、驳回原因；PR #18 产品审查 🟡5）：只搜这几个值，不搜参数 JSON 原文（键名、结果代码不算） */
   static final List<String> SEARCHED = List.of("no", "typeZh", "typeEn", "reason");
 
-  /** WHERE 子句和参数：只看自己的、id ≤ 快照号、时间范围、类型、已读未读、关键字（只搜 {@link #SEARCHED} 这几个参数的值） */
-  private static String where(long staffId, long asOf, Filter f, List<Object> args) {
-    StringBuilder w = new StringBuilder(" WHERE n.recipient_staff_id = ? AND n.id <= ? AND n.created_at >= ? AND n.created_at < ?");
+  /** WHERE 子句和参数：只看自己的、时间范围、类型、已读未读、关键字（只搜 {@link #SEARCHED} 这几个参数的值） */
+  private static String where(long staffId, Filter f, List<Object> args) {
+    StringBuilder w = new StringBuilder(" WHERE n.recipient_staff_id = ? AND n.created_at >= ? AND n.created_at < ?");
     args.add(staffId);
-    args.add(asOf);
     args.add(Timestamp.valueOf(f.fromUtc()));
     args.add(Timestamp.valueOf(f.toUtc()));
     if (f.type() != null) {
@@ -69,24 +72,24 @@ public class NoticeRepo {
 
   private static final String FROM = " FROM staff_notice n LEFT JOIN notice_read r ON r.staff_id = n.recipient_staff_id AND r.notice_id = n.id";
 
-  public List<Row> page(long staffId, long asOf, Filter f, boolean asc, int limit, int offset) {
+  /** 一页（游标翻页，见 {@link app.crm.common.web.Paging}）：取 p.fetch() 行，多出来的一行说明还有下一页 */
+  public List<Row> page(long staffId, Filter f, boolean asc, app.crm.common.web.Paging p) {
     List<Object> args = new ArrayList<>();
-    String w = where(staffId, asOf, f, args);
-    args.add(limit);
-    args.add(offset);
+    String w = where(staffId, f, args) + p.keyset("n.created_at", "n.id", asc, args);
+    args.add(p.fetch());
     String dir = asc ? "ASC" : "DESC";
     return jdbc.query("SELECT n.id, n.type, n.event_code, n.params_json, n.object_type, n.object_id, n.created_at, r.read_at" + FROM + w
-        + " ORDER BY n.created_at " + dir + ", n.id " + dir + " LIMIT ? OFFSET ?",
+        + " ORDER BY n.created_at " + dir + ", n.id " + dir + " LIMIT ?",
         (rs, i) -> new Row(rs.getLong("id"), rs.getString("type"), rs.getString("event_code"), rs.getString("params_json"), rs.getString("object_type"),
             rs.getString("object_id"), rs.getTimestamp("created_at").toLocalDateTime(),
             rs.getTimestamp("read_at") == null ? null : rs.getTimestamp("read_at").toLocalDateTime()), args.toArray());
   }
 
   /** 统计卡（按筛选后的全部结果算，LB-3）：全部、未读、今天 */
-  public Map<String, Object> stats(long staffId, long asOf, Filter f, LocalDateTime todayStartUtc) {
+  public Map<String, Object> stats(long staffId, Filter f, LocalDateTime todayStartUtc) {
     List<Object> args = new ArrayList<>();
     args.add(Timestamp.valueOf(todayStartUtc));
-    String w = where(staffId, asOf, f, args);
+    String w = where(staffId, f, args);
     return jdbc.queryForObject("SELECT COUNT(*) AS total, COALESCE(SUM(r.notice_id IS NULL), 0) AS unread, COALESCE(SUM(n.created_at >= ?), 0) AS today"
         + FROM + w, (rs, i) -> Map.<String, Object>of("all", rs.getLong("total"), "unread", rs.getLong("unread"), "today", rs.getLong("today")), args.toArray());
   }

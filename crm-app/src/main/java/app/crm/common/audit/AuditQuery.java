@@ -28,7 +28,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>对象显示名（PR #18 产品审查 🔴1）：每行加 {@code objectName}（员工名字、APR- 单号……），由各模块登记的 {@link AuditObjectNames} 按对象类型
  * 分组批量查（一页最多 50 行，每种类型一条 IN 查询，不按行逐条查）；数据范围由实现按 {@code superAdmin} 判断，查不到是 null。
- * 排序：按时间，同一时刻按 id（LB-4）。分页 + 快照号见 {@link Paging}。统计卡：记录、今天、高危操作、看证件（SJ-8）。查询超时 {@link #TIMEOUT_SECONDS} 秒。
+ * 排序：按时间，同一时刻按 id（LB-4）。游标翻页见 {@link Paging}（PR #18 测试审查 🟡2：不用快照号，翻页不重复）；总数、统计卡都只算看得到的行。
+ *
+ * <p>坏参数一律 400（PR #18 测试审查 🟡5、🟢6）：经办人编号最多 18 位；类别、对象类型、动作最多 {@link #FILTER_MAX} 个字，对象编号最多 64 个字。统计卡：记录、今天、高危操作、看证件（SJ-8）。查询超时 {@link #TIMEOUT_SECONDS} 秒。
  */
 @Component
 public class AuditQuery {
@@ -41,7 +43,14 @@ public class AuditQuery {
   public static final int TIMEOUT_SECONDS = 5;
   /** 筛选项最多列多少个经办人、动作 */
   public static final int OPTIONS_MAX = 200;
-  private static final Pattern ACTOR = Pattern.compile("(STAFF|SYSTEM|SERVER_CMD|TEST_ADMIN|CUSTOMER)(?::(\\d{1,19}))?");
+  /** 按经办人筛的索引（V5）；筛选项查经办人时不许用它，见 {@link #options} */
+  static final String ACTOR_INDEX = "idx_audit_actor_at";
+  /** 经办人编号最多 18 位：19 位可能超过 Long 上限（PR #18 测试审查 🟡5） */
+  private static final Pattern ACTOR = Pattern.compile("(STAFF|SYSTEM|SERVER_CMD|TEST_ADMIN|CUSTOMER)(?::(\\d{1,18}))?");
+  /** 类别、对象类型、动作筛选最多几个字（和关键字一样；🟢6） */
+  public static final int FILTER_MAX = 50;
+  /** 对象编号最多几个字（audit_log.object_id 是 VARCHAR(64)） */
+  public static final int OBJECT_ID_MAX = 64;
 
   /** 谁在查：超管看全部，别人只看资金类 */
   public record Viewer(boolean superAdmin) {}
@@ -66,17 +75,17 @@ public class AuditQuery {
   /** WHERE 子句（第一个条件永远是数据范围）和参数 */
   private record Where(String sql, List<Object> args) {}
 
-  private static Where where(Viewer v, Filter f, DayRange r, Long asOf) {
+  private static Where where(Viewer v, Filter f, DayRange r) {
     List<Object> args = new ArrayList<>();
     // 数据范围放在最前面、和筛选无关（SJ-8）
     StringBuilder w = new StringBuilder(v.superAdmin() ? " WHERE 1 = 1" : " WHERE a.category = '" + FUNDS + "'");
     w.append(" AND a.at_utc >= ? AND a.at_utc < ?");
     args.add(Timestamp.valueOf(r.startUtc()));
     args.add(Timestamp.valueOf(r.endUtc()));
-    if (asOf != null) {
-      w.append(" AND a.id <= ?");
-      args.add(asOf);
-    }
+    cap(f.category(), FILTER_MAX, "类别");
+    cap(f.objectType(), FILTER_MAX, "对象类型");
+    cap(f.objectId(), OBJECT_ID_MAX, "对象编号");
+    cap(f.action(), FILTER_MAX, "动作");
     if (blank(f.category()) == null) {
       // 不筛类别
     } else {
@@ -124,6 +133,11 @@ public class AuditQuery {
     return new Where(w.toString(), args);
   }
 
+  /** 筛选值超长 400（按码点数，和关键字一样） */
+  private static void cap(String s, int max, String what) {
+    if (s != null && s.strip().codePointCount(0, s.strip().length()) > max) throw new BizException(400, "BAD_FILTER", what + "最多 " + max + " 个字");
+  }
+
   private static String blank(String s) {
     return s == null || s.isBlank() ? null : s;
   }
@@ -131,8 +145,7 @@ public class AuditQuery {
   public Page<Map<String, Object>> list(Viewer v, Filter f, Paging p) {
     boolean asc = sortAsc(f.sort());
     DayRange r = DayRange.of(f.span(), f.from(), f.to(), clock);
-    long asOf = p.asOf() != null ? p.asOf() : maxId();
-    Where w = where(v, f, r, asOf);
+    Where w = where(v, f, r);
     List<Object> statArgs = new ArrayList<>();
     statArgs.add(Timestamp.valueOf(DayRange.todayStartUtc(clock)));
     statArgs.add(ID_VIEW);
@@ -149,13 +162,15 @@ public class AuditQuery {
     stats.put("from", r.from().toString());
     stats.put("to", r.to().toString());
     List<Object> args = new ArrayList<>(w.args());
-    args.add(p.size());
-    args.add(p.offset());
+    String keyset = p.keyset("a.at_utc", "a.id", asc, args);
+    args.add(p.fetch());
     String dir = asc ? "ASC" : "DESC";
+    List<Paging.Cursor> cursors = new ArrayList<>();
     List<Map<String, Object>> items = jdbc.query("SELECT a.id, a.actor_type, a.actor_id, a.actor_name, a.at_utc, a.category, a.object_type, a.object_id,"
-        + " a.action, a.before_json, a.after_json, a.extra_json, a.ip, a.reason, a.high_risk FROM audit_log a" + w.sql() + " ORDER BY a.at_utc " + dir
-        + ", a.id " + dir + " LIMIT ? OFFSET ?", (rs, i) -> {
+        + " a.action, a.before_json, a.after_json, a.extra_json, a.ip, a.reason, a.high_risk FROM audit_log a" + w.sql() + keyset + " ORDER BY a.at_utc " + dir
+        + ", a.id " + dir + " LIMIT ?", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
+          cursors.add(new Paging.Cursor(rs.getTimestamp("at_utc").toLocalDateTime(), rs.getLong("id")));
           m.put("id", rs.getLong("id"));
           m.put("at", wall(rs.getTimestamp("at_utc").toLocalDateTime()));
           m.put("actorType", rs.getString("actor_type"));
@@ -173,8 +188,13 @@ public class AuditQuery {
           m.put("highRisk", rs.getBoolean("high_risk"));
           return m;
         }, args.toArray());
+    String next = null;
+    if (items.size() > p.size()) {
+      items = new ArrayList<>(items.subList(0, p.size()));
+      next = cursors.get(p.size() - 1).encode();
+    }
     addObjectNames(items, v);
-    return new Page<>(items, (long) stats.get("records"), p.page(), p.size(), asOf, stats);
+    return new Page<>(items, (long) stats.get("records"), p.size(), next, stats);
   }
 
   /** 每行加 objectName：按对象类型分组，每种类型批量查一次 */
@@ -196,7 +216,7 @@ public class AuditQuery {
   /** 筛选项：类别（不是超管只有"资金"）、这段时间里出现过的经办人和动作（同样受数据范围限制，各最多 {@link #OPTIONS_MAX} 个） */
   public Map<String, Object> options(Viewer v, String span, String from, String to) {
     DayRange r = DayRange.of(span, from, to, clock);
-    Where w = where(v, new Filter(null, null, null, null, null, null, null, null, null, null, null), r, null);
+    Where w = where(v, new Filter(null, null, null, null, null, null, null, null, null, null, null), r);
     List<String> cats = new ArrayList<>(v.superAdmin() ? CATEGORIES : List.of(FUNDS));
     if (v.superAdmin()) {
       for (String c : jdbc.queryForList("SELECT DISTINCT a.category FROM audit_log a" + w.sql(), String.class, w.args().toArray())) {
@@ -205,8 +225,9 @@ public class AuditQuery {
     }
     List<Object> args = new ArrayList<>(w.args());
     args.add(OPTIONS_MAX);
-    List<Map<String, Object>> actors = jdbc.query("SELECT a.actor_type, a.actor_id, MAX(a.actor_name) AS name FROM audit_log a" + w.sql()
-        + " GROUP BY a.actor_type, a.actor_id ORDER BY MAX(a.id) DESC LIMIT ?", (rs, i) -> {
+    // 不许走 idx_audit_actor_at（运维安全审查 🟡1，50 万行实测）：优化器按它整个索引扫描做 GROUP BY、每行回表取名字，超管查 12 个月 6.6 秒、超时；
+    // 不让它用这个索引就按时间范围 / 类别范围读，0.33 秒。由 AuditOptionsPlanTest 灌 10 万行看执行计划和耗时守住。
+    List<Map<String, Object>> actors = jdbc.query(actorsSql(w.sql()), (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           Long id = rs.getObject("actor_id") == null ? null : rs.getLong("actor_id");
           m.put("value", rs.getString("actor_type") + (id == null ? "" : ":" + id));
@@ -219,9 +240,10 @@ public class AuditQuery {
     return Map.of("categories", cats, "actors", actors, "actions", actions);
   }
 
-  private long maxId() {
-    Long m = jdbc.queryForObject("SELECT MAX(id) FROM audit_log", Long.class);
-    return m == null ? 0 : m;
+  /** 筛选项里查经办人的 SQL（where 是 {@link #where} 拼好的，第一个条件是数据范围）；公开给执行计划测试 AuditOptionsPlanTest 用 */
+  public static String actorsSql(String where) {
+    return "SELECT a.actor_type, a.actor_id, MAX(a.actor_name) AS name FROM audit_log a IGNORE INDEX (" + ACTOR_INDEX + ")" + where
+        + " GROUP BY a.actor_type, a.actor_id ORDER BY MAX(a.id) DESC LIMIT ?";
   }
 
   static boolean sortAsc(String sort) {

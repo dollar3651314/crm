@@ -18,7 +18,7 @@ import org.springframework.stereotype.Service;
 /**
  * 通知中心（员工站内信；说明书 32 的 TZ-1、TZ-8、TZ-9，流程 20 的 L23，原型 notices 页；第 1 批 D3a）。
  * 只看自己的（别人的一律 404，和"没有这条"一样）；只增不删：已读另记一行（notice_read），不改站内信本身。
- * 列表按 35 的列表规范：分页 10 / 20 / 50 + 快照号、类型和已读筛选、关键字、统计卡 未读 / 今天 / 全部（按筛选后全部结果算）。
+ * 列表按 35 的列表规范：分页 10 / 20 / 50（游标翻页，PR #18 测试审查 🟡2）、类型和已读筛选、关键字、统计卡 未读 / 今天 / 全部（按筛选后全部结果算）。
  * 角标是全部未读（不限时间）。
  *
  * <p><b>时间默认"全部"（LB-2 例外，PR #18 产品审查 🟡6，主会话 12-10 定）</b>：LB-2 的列表默认近 30 天，通知中心不这样——默认不限时间，
@@ -59,13 +59,19 @@ public class Notices {
     DayRange r = DayRange.ofAllowingAll(q.span(), q.from(), q.to(), clock);
     NoticeRepo.Filter f = new NoticeRepo.Filter(q.type() == null || q.type().isBlank() ? null : q.type(), read, Like.contains(q.q(), Q_MIN), r.startUtc(),
         r.endUtc());
-    long asOf = p.asOf() != null ? p.asOf() : repo.maxId(staffId);
-    Map<String, Object> stats = repo.stats(staffId, asOf, f, DayRange.todayStartUtc(clock));
-    List<Map<String, Object>> items = repo.page(staffId, asOf, f, asc, p.size(), p.offset()).stream().map(Notices::row).toList();
+    Map<String, Object> stats = repo.stats(staffId, f, DayRange.todayStartUtc(clock));
+    List<NoticeRepo.Row> rows = repo.page(staffId, f, asc, p);
+    String next = null;
+    if (rows.size() > p.size()) {
+      rows = rows.subList(0, p.size());
+      NoticeRepo.Row last = rows.get(p.size() - 1);
+      next = new Paging.Cursor(last.createdAt(), last.id()).encode();
+    }
+    List<Map<String, Object>> items = rows.stream().map(Notices::row).toList();
     Map<String, Object> s = new LinkedHashMap<>(stats);
     s.put("from", r.from() == null ? null : r.from().toString());
     s.put("to", r.to().toString());
-    return new Page<>(items, (long) stats.get("all"), p.page(), p.size(), asOf, s);
+    return new Page<>(items, (long) stats.get("all"), p.size(), next, s);
   }
 
   static boolean sortAsc(String sort) {

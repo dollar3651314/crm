@@ -4,10 +4,13 @@ import app.crm.common.web.Paging.Page;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
+import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /** PagingEndpointsTest 的反例和正例（只在测试代码里，不进生产 jar） */
@@ -28,15 +31,15 @@ public final class PagingFixtures {
       return Map.of("items", List.of());
     }
 
-    /** 反例 3：返回 Page 但少了 size、asOf */
+    /** 反例 3：返回 Page 但只有页码，没有 size、after */
     @GetMapping("/api/admin/f3")
     public Page<String> noSize(@RequestParam(required = false) Integer page) {
       return null;
     }
 
-    /** 反例 7：有 page、size，只少了快照号 asOf（翻页时新来的会插进来、挤掉一条；PagingEndpointsTest 变异"只查 page、size"抓到这条缺口后补） */
+    /** 反例 7：有 size，没有游标 after */
     @GetMapping("/api/admin/f7")
-    public Page<String> noAsOf(@RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size) {
+    public Page<String> noAfter(@RequestParam(required = false) Integer size) {
       return null;
     }
 
@@ -51,6 +54,25 @@ public final class PagingFixtures {
     public Stream<String> stream() {
       return Stream.empty();
     }
+
+    /** 反例 8：有 size、after，还收页码（又能按页码 OFFSET 跳着取了） */
+    @GetMapping("/api/admin/f8")
+    public Page<String> alsoPage(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
+        @RequestParam(required = false) Integer page) {
+      return null;
+    }
+
+    /** 反例 9：@RequestMapping(method = GET) 写法（PR #18 测试审查 🟡6：原来只认 @GetMapping） */
+    @RequestMapping(path = "/api/admin/f9", method = RequestMethod.GET)
+    public List<String> viaRequestMapping() {
+      return List.of();
+    }
+
+    /** 反例 11：@RequestMapping 不写方法（GET 也接） */
+    @RequestMapping("/api/admin/f11")
+    public List<String> anyMethod() {
+      return List.of();
+    }
   }
 
   /** 反例 6：路径写在类上的 @RequestMapping，方法上只写后半段 */
@@ -63,11 +85,20 @@ public final class PagingFixtures {
     }
   }
 
+  /** 反例 10：@Controller + @ResponseBody（不是 @RestController，原来看不见） */
+  @Controller
+  public static class BadPlain {
+    @GetMapping("/api/admin/f10")
+    @ResponseBody
+    public List<String> list() {
+      return List.of();
+    }
+  }
+
   @RestController
   public static class Good {
     @GetMapping("/api/admin/g1")
-    public Page<String> list(@RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
-        @RequestParam(required = false) Long asOf) {
+    public Page<String> list(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
       return null;
     }
 
@@ -79,6 +110,12 @@ public final class PagingFixtures {
     /** 不是 /api/admin 的不管 */
     @GetMapping("/api/ping2")
     public List<String> other() {
+      return List.of();
+    }
+
+    /** 不是 GET 的不管 */
+    @RequestMapping(path = "/api/admin/g2", method = RequestMethod.POST)
+    public List<String> post() {
       return List.of();
     }
   }

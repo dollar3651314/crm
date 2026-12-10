@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sun.source.tree.AssignmentTree;
 import com.sun.source.tree.BinaryTree;
 import com.sun.source.tree.ClassTree;
+import com.sun.source.tree.CompoundAssignmentTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.ConditionalExpressionTree;
 import com.sun.source.tree.ExpressionTree;
@@ -55,8 +56,9 @@ import tools.jackson.databind.json.JsonMapper;
  * 或者文件就在 {@code app.crm.common.audit} 包里），取第 5 个参数（动作）和第 3 个参数（对象类型），静态算出所有可能的值，每个都要在对照表里有非空的 zh、en。
  * 不用正则读 Java（项目索引问题索引《机器检查自己能被绕过》第 6 次的做法：结构化输入用现成的解析器）。
  *
- * <p>算得出的写法：字符串字面量；本类或别的类（按类名找文件）的 {@code static final String} 常量；本方法里的局部变量，只要它每一处赋值都算得出；
- * 三目（两边都算）；对象类型可以是 null。算不出就报（宁可多报）：字符串拼接、调方法、方法参数、字段（非 static final）、找不到或不唯一的类。
+ * <p>算得出的写法：字符串字面量；{@code static final String} 常量——按 Java 的作用域找（从最里层的类往外、再静态 import；类名按外层类和嵌套类 →
+ * 本文件 → import → 同一个包 → 通配 import 找，PR #18 测试审查 🟡6 改）；本方法里的局部变量，只要它每一处赋值都算得出、没有 {@code +=} 这类复合赋值；
+ * 三目（两边都算）；对象类型可以是 null。算不出就报（宁可多报）：字符串拼接、复合赋值、调方法、方法参数、字段（非 static final）、找不到或不唯一的类、继承来的常量。
  * 另外核对对照表 sensitive 和 {@code Audit.SENSITIVE} 一致（页面按它把敏感字段的改前写"—"、改后写"已改"）。
  *
  * <p><b>看不到的</b>：crm-app 以外（mt-gateway 不写审计）；反射造 Entry；Audit.write 以外的方式往 audit_log 写（AuditAppendOnlyTest、AuditScopeTest 另管）；
@@ -164,15 +166,10 @@ class AuditLabelsTest {
     }
     if (ex instanceof BinaryTree b) return Vals.err("是拼接 / 运算出来的，算不出：" + b);
     if (ex instanceof MethodInvocationTree m) return Vals.err("是调方法得来的，算不出：" + m);
-    if (ex instanceof MemberSelectTree ms && ms.getExpression() instanceof IdentifierTree cls) {
-      String key = cls.getName() + "." + ms.getIdentifier();
-      if (!seen.add(key)) return Vals.err("循环引用：" + key);
-      List<CompilationUnitTree> hits = units.entrySet().stream().filter(e -> e.getKey().endsWith("/" + cls.getName() + ".java") || e.getKey().equals(cls.getName() + ".java"))
-          .map(Map.Entry::getValue).toList();
-      if (hits.size() != 1) return Vals.err("找不到唯一的 " + cls.getName() + ".java（" + hits.size() + " 个）：" + key);
-      VariableTree f = constant(hits.get(0), ms.getIdentifier().toString());
-      if (f == null) return Vals.err(cls.getName() + " 里没有 static final 常量 " + ms.getIdentifier());
-      return resolve(f.getInitializer(), null, hits.get(0), units, allowNull, seen);
+    if (ex instanceof MemberSelectTree ms) {
+      Type t = typeOf(ms.getExpression(), at, unit, units);
+      if (t.error() != null) return Vals.err(t.error() + "：" + ms);
+      return field(t, ms.getIdentifier().toString(), units, allowNull, seen);
     }
     if (ex instanceof IdentifierTree id) {
       String name = id.getName().toString();
@@ -189,6 +186,7 @@ class AuditLabelsTest {
         }
         List<ExpressionTree> assigns = new ArrayList<>();
         boolean[] declared = {false};
+        boolean[] compound = {false};
         new TreeScanner<Void, Void>() {
           @Override
           public Void visitVariable(VariableTree vt, Void v) {
@@ -204,8 +202,16 @@ class AuditLabelsTest {
             if (a.getVariable() instanceof IdentifierTree t && t.getName().contentEquals(name)) assigns.add(a.getExpression());
             return super.visitAssignment(a, v);
           }
+
+          @Override
+          public Void visitCompoundAssignment(CompoundAssignmentTree a, Void v) {
+            // action += why（PR #18 测试审查 🟡6 的绕过 ①）
+            if (a.getVariable() instanceof IdentifierTree t && t.getName().contentEquals(name)) compound[0] = true;
+            return super.visitCompoundAssignment(a, v);
+          }
         }.scan(method.getBody(), null);
         if (declared[0]) {
+          if (compound[0]) return Vals.err("局部变量 " + name + " 有 += 这类复合赋值，算不出");
           if (assigns.isEmpty()) return Vals.err("局部变量 " + name + " 没有赋值");
           List<String> all = new ArrayList<>();
           for (ExpressionTree a : assigns) {
@@ -216,31 +222,121 @@ class AuditLabelsTest {
           return new Vals(all, null);
         }
       }
-      String key = unit.getSourceFile().getName() + "#" + name;
-      if (!seen.add(key)) return Vals.err("循环引用：" + name);
-      VariableTree f = constant(unit, name);
-      if (f == null) return Vals.err("是 " + name + "：不是本方法的局部变量、也不是本类的 static final 常量，算不出");
-      return resolve(f.getInitializer(), null, unit, units, allowNull, seen);
+      // 按作用域找字段（PR #18 测试审查 🟡6 的绕过 ②：原来取文件里最后扫到的同名常量）：从最里层的类往外，第一个有这个成员的类算数
+      for (ClassTree c : enclosing(at, unit)) {
+        if (member(c, name) != null) return field(new Type(unit, c, null), name, units, allowNull, seen);
+      }
+      // 静态 import 进来的常量
+      List<Type> hits = new ArrayList<>();
+      for (ImportTree im : unit.getImports()) {
+        if (!im.isStatic() || !(im.getQualifiedIdentifier() instanceof MemberSelectTree q)) continue;
+        String last = q.getIdentifier().toString();
+        if (!last.equals(name) && !last.equals("*")) continue;
+        Type t = byName(q.getExpression().toString(), units);
+        if (t != null && member(t.cls(), name) != null) hits.add(t);
+      }
+      if (hits.size() == 1) return field(hits.get(0), name, units, allowNull, seen);
+      if (hits.size() > 1) return Vals.err("静态 import 里有不止一个 " + name + "，不唯一");
+      return Vals.err("是 " + name + "：不是本方法的局部变量、也不是能找到的 static final 常量，算不出");
     }
     return Vals.err("算不出：" + ex);
   }
 
-  /** 文件里（任何一层类）名叫 name 的 static final 字段，有初始值 */
-  private static VariableTree constant(CompilationUnitTree unit, String name) {
-    VariableTree[] out = {null};
-    new TreeScanner<Void, Void>() {
-      @Override
-      public Void visitClass(ClassTree c, Void v) {
-        for (Tree m : c.getMembers()) {
-          if (m instanceof VariableTree vt && vt.getName().contentEquals(name) && vt.getInitializer() != null
-              && (vt.getModifiers().getFlags().containsAll(Set.of(Modifier.STATIC, Modifier.FINAL)) || c.getKind() == Tree.Kind.INTERFACE)) {
-            out[0] = vt;
+  /** 一个类（在哪个文件里）；error 不为空是找不到 / 不唯一 */
+  record Type(CompilationUnitTree unit, ClassTree cls, String error) {}
+
+  /** 从里往外的类（at 为空时退回文件里的顶层类） */
+  private static List<ClassTree> enclosing(TreePath at, CompilationUnitTree unit) {
+    List<ClassTree> out = new ArrayList<>();
+    for (TreePath p = at; p != null; p = p.getParentPath()) if (p.getLeaf() instanceof ClassTree c) out.add(c);
+    return out;
+  }
+
+  private static VariableTree member(ClassTree c, String name) {
+    for (Tree m : c.getMembers()) if (m instanceof VariableTree vt && vt.getName().contentEquals(name)) return vt;
+    return null;
+  }
+
+  private static ClassTree memberClass(ClassTree c, String name) {
+    for (Tree m : c.getMembers()) if (m instanceof ClassTree ct && ct.getSimpleName().contentEquals(name)) return ct;
+    return null;
+  }
+
+  /** 类里名叫 name 的字段：要是 static final（接口里的字段天然是）、有初始值，再算它的初始值 */
+  private static Vals field(Type t, String name, Map<String, CompilationUnitTree> units, boolean allowNull, Set<String> seen) {
+    VariableTree vt = member(t.cls(), name);
+    if (vt == null) return Vals.err(t.cls().getSimpleName() + " 里没有 static final 常量 " + name);
+    boolean constant = vt.getInitializer() != null
+        && (vt.getModifiers().getFlags().containsAll(Set.of(Modifier.STATIC, Modifier.FINAL)) || t.cls().getKind() == Tree.Kind.INTERFACE);
+    if (!constant) return Vals.err("是字段 " + name + "，不是 static final 常量，算不出");
+    String key = t.unit().getSourceFile().getName() + "#" + t.cls().getSimpleName() + "." + name;
+    if (!seen.add(key)) return Vals.err("循环引用：" + name);
+    return resolve(vt.getInitializer(), TreePath.getPath(t.unit(), vt), t.unit(), units, allowNull, seen);
+  }
+
+  /** 全限定名（包名.类名[.嵌套类]）找类 */
+  private static Type byName(String fqn, Map<String, CompilationUnitTree> units) {
+    for (CompilationUnitTree u : units.values()) {
+      String pkg = u.getPackageName() == null ? "" : u.getPackageName().toString();
+      for (Tree t : u.getTypeDecls()) {
+        if (!(t instanceof ClassTree c)) continue;
+        String top = (pkg.isEmpty() ? "" : pkg + ".") + c.getSimpleName();
+        if (fqn.equals(top)) return new Type(u, c, null);
+        if (fqn.startsWith(top + ".")) {
+          ClassTree cur = c;
+          for (String part : fqn.substring(top.length() + 1).split("\\.")) {
+            cur = cur == null ? null : memberClass(cur, part);
           }
+          if (cur != null) return new Type(u, cur, null);
         }
-        return super.visitClass(c, v);
       }
-    }.scan(unit, null);
-    return out[0];
+    }
+    return null;
+  }
+
+  /**
+   * 类名表达式（X、Outer.Inner、包名.X）按 Java 的作用域找类（PR #18 测试审查 🟡6 的绕过 ③：原来按文件名找，本文件的嵌套类 A.B 被别处的顶层 B.java 冒充）：
+   * 外层类自己和它们的嵌套类（从里往外）→ 本文件的顶层类 → 单个 import → 同一个包 → 通配 import（不止一个就报不唯一）。
+   */
+  private static Type typeOf(ExpressionTree e, TreePath at, CompilationUnitTree unit, Map<String, CompilationUnitTree> units) {
+    if (e instanceof MemberSelectTree ms) {
+      Type outer = typeOf(ms.getExpression(), at, unit, units);
+      String n = ms.getIdentifier().toString();
+      if (outer.error() == null) {
+        ClassTree inner = memberClass(outer.cls(), n);
+        return inner != null ? new Type(outer.unit(), inner, null) : new Type(null, null, outer.cls().getSimpleName() + " 里没有嵌套类 " + n);
+      }
+      Type fq = byName(e.toString(), units);
+      return fq != null ? fq : new Type(null, null, "找不到类 " + e);
+    }
+    if (!(e instanceof IdentifierTree id)) return new Type(null, null, "算不出类名 " + e);
+    String n = id.getName().toString();
+    for (ClassTree c : enclosing(at, unit)) {
+      if (c.getSimpleName().contentEquals(n)) return new Type(unit, c, null);
+      ClassTree inner = memberClass(c, n);
+      if (inner != null) return new Type(unit, inner, null);
+    }
+    for (Tree t : unit.getTypeDecls()) if (t instanceof ClassTree c && c.getSimpleName().contentEquals(n)) return new Type(unit, c, null);
+    String pkg = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
+    List<String> wild = new ArrayList<>();
+    for (ImportTree im : unit.getImports()) {
+      if (im.isStatic()) continue;
+      String q = im.getQualifiedIdentifier().toString();
+      if (q.endsWith("." + n)) {
+        Type t = byName(q, units);
+        return t != null ? t : new Type(null, null, "import 的 " + q + " 不在 crm-app 里");
+      }
+      if (q.endsWith(".*")) wild.add(q.substring(0, q.length() - 2));
+    }
+    Type same = byName((pkg.isEmpty() ? "" : pkg + ".") + n, units);
+    if (same != null) return same;
+    List<Type> hits = new ArrayList<>();
+    for (String w : wild) {
+      Type t = byName(w + "." + n, units);
+      if (t != null) hits.add(t);
+    }
+    if (hits.size() == 1) return hits.get(0);
+    return new Type(null, null, hits.isEmpty() ? "找不到类 " + n : "类 " + n + " 在通配 import 里不唯一");
   }
 
   /** Audit.java 的 SENSITIVE = Set.of("…", …) 里的字面量 */
@@ -254,7 +350,8 @@ class AuditLabelsTest {
     };
     JavacTask task = (JavacTask) jc.getTask(null, null, d -> {}, List.of("-proc:none"), null, List.of(f));
     for (CompilationUnitTree u : task.parse()) {
-      VariableTree v = constant(u, "SENSITIVE");
+      VariableTree v = null;
+      for (Tree t : u.getTypeDecls()) if (t instanceof ClassTree c && member(c, "SENSITIVE") != null) v = member(c, "SENSITIVE");
       if (v == null || !(v.getInitializer() instanceof MethodInvocationTree m) || !m.getMethodSelect().toString().equals("Set.of")) return null;
       Set<String> out = new TreeSet<>();
       for (ExpressionTree a : m.getArguments()) {
@@ -313,7 +410,7 @@ class AuditLabelsTest {
   @DisplayName("M8 正例：字面量、本类常量、别的类的常量、每处赋值都算得出的局部变量、三目、对象类型 null；别的叫 Entry 的类、注释里的都不算")
   void 正例() throws IOException {
     Map<String, String> src = new LinkedHashMap<>();
-    src.put("app/crm/x/A.java", IMP + "class A { static final String REL = \"释放\";\n void x(boolean k) { " + entry("\"通过\"") + entry("REL") + entry("B.WD")
+    src.put("app/crm/x/A.java", IMP + "import app.crm.b.B;\nclass A { static final String REL = \"释放\";\n void x(boolean k) { " + entry("\"通过\"") + entry("REL") + entry("B.WD")
         + entry("k ? \"通过\" : \"撤回\"") + entry("\"通过\"", "null") + "\n String action; if (k) { action = \"释放\"; } else { action = \"通过\"; } " + entry("action")
         + "\n /* " + entry("\"注释里的\"") + " */ } }");
     src.put("app/crm/b/B.java", "package app.crm.b; public class B { public static final String WD = \"撤回\"; }");
@@ -335,19 +432,49 @@ class AuditLabelsTest {
     assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x(boolean k) { " + entry("k ? \"通过\" : \"作废\"") + " } }"))).singleElement().asString()
         .contains("「作废」");
     assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { String act = \"通过\"; void x() { " + entry("act") + " } }"))).singleElement().asString()
-        .contains("不是本方法的局部变量");
+        .contains("不是 static final 常量");
+    // PR #18 测试审查 🟡6 的绕过 ①：复合赋值 action += why
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x(String why) { String action = \"通过\"; action += why; " + entry("action") + " } }")))
+        .singleElement().asString().contains("复合赋值");
+  }
+
+  @Test
+  @DisplayName("M8 反例（PR #18 测试审查 🟡6 的绕过 ②③）：同名常量按作用域取最里层的；本文件嵌套类 A.B 不会被别处顶层 B.java 冒充；通配 import 里不唯一、找不到的类都报")
+  void 按作用域找常量() throws IOException {
+    // ② 外层类 ACT 没登记、嵌套类里另有 ACT = 通过：Entry 写在外层类里，用的是外层的
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { static final String ACT = \"没登记\"; void x() { " + entry("ACT")
+        + " } static class In { static final String ACT = \"通过\"; } }"))).singleElement().asString().contains("「没登记」");
+    // 对照：Entry 写在嵌套类里，用嵌套类自己的 ACT
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { static final String ACT = \"没登记\"; static class In { static final String ACT = \"通过\"; void x() { "
+        + entry("ACT") + " } } }"))).isEmpty();
+    // ③ B.WD 指本文件的嵌套类 A.B（没登记），仓库别处有顶层 B.java（登记了）
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { static class B { static final String WD = \"没登记\"; } void x() { " + entry("B.WD") + " } }",
+        "app/crm/b/B.java", "package app.crm.b; public class B { public static final String WD = \"撤回\"; }"))).singleElement().asString().contains("「没登记」");
+    // 没 import 的别的包的类：找不到
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("B.WD") + " } }", "app/crm/b/B.java",
+        "package app.crm.b; public class B { public static final String WD = \"撤回\"; }"))).singleElement().asString().contains("找不到类 B");
+    // 同一个包的不用 import
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("B.WD") + " } }", "app/crm/x/B.java",
+        "package app.crm.x; class B { static final String WD = \"撤回\"; }"))).isEmpty();
+    // 两个通配 import 里都有 B：不唯一
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "import app.crm.b.*; import app.crm.c.*; class A { void x() { " + entry("B.WD") + " } }", "app/crm/b/B.java",
+        "package app.crm.b; public class B { public static final String WD = \"撤回\"; }", "app/crm/c/B.java",
+        "package app.crm.c; public class B { public static final String WD = \"撤回\"; }"))).singleElement().asString().contains("不唯一");
+    // 静态 import 的常量照样算
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "import static app.crm.b.B.WD; class A { void x() { " + entry("WD") + " } }", "app/crm/b/B.java",
+        "package app.crm.b; public class B { public static final String WD = \"没登记的静态\"; }"))).singleElement().asString().contains("「没登记的静态」");
   }
 
   @Test
   @DisplayName("M8 反例：别的类的常量没登记、新动作没登记、只登记了 zh、对象类型没登记、引用的类没有这个常量，都报")
   void 没登记() throws IOException {
-    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("B.NEW") + " } }", "app/crm/b/B.java",
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "import app.crm.b.B;\nclass A { void x() { " + entry("B.NEW") + " } }", "app/crm/b/B.java",
         "package app.crm.b; class B { static final String NEW = \"调账\"; }"))).singleElement().asString().contains("「调账」");
     assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("\"新动作\"") + " } }"))).singleElement().asString().contains("「新动作」");
     assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("\"半个\"") + " } }"))).singleElement().asString().contains("「半个」");
     assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("\"释放\"", "\"withdrawal\"") + " } }"))).singleElement().asString()
         .contains("对象类型「withdrawal」");
-    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + entry("B.NEW") + " } }", "app/crm/b/B.java", "package app.crm.b; class B { }")))
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "import app.crm.b.B;\nclass A { void x() { " + entry("B.NEW") + " } }", "app/crm/b/B.java", "package app.crm.b; class B { }")))
         .singleElement().asString().contains("没有 static final 常量 NEW");
   }
 

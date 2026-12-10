@@ -77,15 +77,22 @@ class AdminParamsUsedTest {
   }
 
   @Test
-  @DisplayName("M7 反例：清单少了接口、少了参数、多了参数、多了不存在的接口，都报；没参数的、POST、不在 /api/admin 下的不进清单")
+  @DisplayName("M7 反例：清单少了接口、少了参数、多了参数、多了不存在的接口，都报；@RequestMapping(GET)、@Controller + @ResponseBody、不写 @RequestParam 的参数、@ModelAttribute 记录的字段都认得出；没参数的、POST、不在 /api/admin 下的不进清单")
   void 反例() {
     var classes = new ClassFileImporter().importPackages("archfixture.params");
     Map<String, List<String>> a = actual(classes);
-    assertThat(a).isEqualTo(Map.of("/api/admin/h1", List.of("a", "b"), "/api/admin/h2/{id}", List.of("k")));
+    assertThat(a).isEqualTo(Map.of("/api/admin/h1", List.of("a", "b"), "/api/admin/h2/{id}", List.of("k"), "/api/admin/h5", List.of("r"),
+        "/api/admin/h6", List.of("s"), "/api/admin/h7", List.of("t", "u", "v")));
     assertThat(problems(a, a)).isEmpty();
-    List<String> bad = problems(a, Map.of("/api/admin/h1", List.of("a"), "/api/admin/nothing", List.of("x")));
+    Map<String, List<String>> listed = new java.util.HashMap<>(a);
+    listed.put("/api/admin/h1", List.of("a"));
+    listed.remove("/api/admin/h2/{id}");
+    listed.put("/api/admin/nothing", List.of("x"));
+    List<String> bad = problems(a, listed);
     assertThat(bad).containsExactlyInAnyOrder("清单里没有接口 /api/admin/h2/{id} [k]", "接口 /api/admin/h1 的参数是 [a, b]，清单写的是 [a]",
         "清单里的 /api/admin/nothing 没有对应的接口（或者它已经没有查询参数）");
-    assertThat(problems(a, Map.of("/api/admin/h1", List.of("a", "b", "c"), "/api/admin/h2/{id}", List.of("k")))).singleElement().asString().contains("[a, b, c]");
+    Map<String, List<String>> more = new java.util.HashMap<>(a);
+    more.put("/api/admin/h1", List.of("a", "b", "c"));
+    assertThat(problems(a, more)).singleElement().asString().contains("[a, b, c]");
   }
 }

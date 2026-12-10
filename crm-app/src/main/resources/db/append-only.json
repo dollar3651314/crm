@@ -1,0 +1,4 @@
+{
+  "_说明": "只增不改不删的表（唯一一份名单，PR #18 运维安全审查 🟢1）：crm-app 的 RuntimeGrants.APPEND_ONLY 启动时读它（只给运行账号 SELECT、INSERT），scripts/check-migrations.mjs 也读它（只许这些表加拦改删触发器）；库里这些表都要有 BEFORE UPDATE、BEFORE DELETE 两个触发器（AppendOnlyTriggersTest）。",
+  "tables": ["audit_log", "approval_step", "staff_notice", "notice_read"]
+}

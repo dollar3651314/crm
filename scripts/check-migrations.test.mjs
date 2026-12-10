@@ -131,22 +131,16 @@ test('审计表只许加 Amos 审过的两个索引（AUDIT_INDEXES，名字和�
   bad('ALTER TABLE audit_log ADD INDEX idx_audit_at (at_utc);', /audit_log/);
 });
 
-test('只增表名单两边一致：check-migrations 的 APPEND_ONLY 和 crm-app RuntimeGrants.APPEND_ONLY（只改一边就红）', async () => {
-  const { APPEND_ONLY } = await import('./check-migrations.mjs');
+test('只增表名单只有一份：check-migrations 读 crm-app 的 db/append-only.json（RuntimeGrants 启动时读同一个文件）；名单坏了就报错、不当成空名单', async () => {
+  const { APPEND_ONLY, APPEND_ONLY_FILE, loadAppendOnly } = await import('./check-migrations.mjs');
+  assert.match(APPEND_ONLY_FILE, /crm-app[\\/]src[\\/]main[\\/]resources[\\/]db[\\/]append-only\.json$/);
+  assert.deepEqual([...APPEND_ONLY].sort(), JSON.parse(readFileSync(APPEND_ONLY_FILE, 'utf8')).tables.sort());
+  assert.ok(APPEND_ONLY.has('audit_log') && APPEND_ONLY.has('notice_read'));
   const java = readFileSync(new URL('../crm-app/src/main/java/app/crm/common/db/RuntimeGrants.java', import.meta.url), 'utf8');
-  const javaSet = appendOnlyOfJava(java);
-  assert.deepEqual([...javaSet].sort(), [...APPEND_ONLY].sort());
-  // 反例：Java 那边少一张、多一张、写在注释里的不算（先确认替换真的改到了，免得反例空转）
-  assert.ok(java.includes(', "notice_read"') && java.includes('"audit_log", '));
-  assert.notDeepEqual([...appendOnlyOfJava(java.replace(', "notice_read"', ''))].sort(), [...APPEND_ONLY].sort());
-  assert.notDeepEqual([...appendOnlyOfJava(java.replace('"audit_log", ', '"audit_log", "x", '))].sort(), [...APPEND_ONLY].sort());
-  assert.deepEqual([...appendOnlyOfJava('// APPEND_ONLY = Set.of("a")\npublic static final Set<String> APPEND_ONLY = Set.of("b");')], ['b']);
+  assert.ok(java.includes('"/db/append-only.json"'), 'RuntimeGrants 要读同一个名单文件');
+  // 反例：tables 缺了、空的、不是数组、表名不合法、不是 JSON，都抛错
+  for (const bad of ['{}', '{"tables": []}', '{"tables": "audit_log"}', '{"tables": ["audit log"]}', '{"tables": [1]}', 'tables: [audit_log]']) {
+    assert.throws(() => loadAppendOnly(bad), undefined, bad);
+  }
+  assert.deepEqual([...loadAppendOnly('{"tables": ["a", "b_1"]}')], ['a', 'b_1']);
 });
-
-/** 从 RuntimeGrants.java 里读 APPEND_ONLY = Set.of("…", …)：先去掉注释，只认这一处声明里的字符串字面量 */
-function appendOnlyOfJava(src) {
-  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-  const m = code.match(/\bSet<String>\s+APPEND_ONLY\s*=\s*Set\.of\(([^)]*)\)/);
-  assert.ok(m, '找不到 RuntimeGrants.APPEND_ONLY 的声明');
-  return new Set([...m[1].matchAll(/"([^"\\]*)"/g)].map((x) => x[1]));
-}

@@ -23,8 +23,17 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_DIR = join(ROOT, 'crm-app', 'src', 'main', 'resources', 'db', 'migration');
-/** 能加"拦改删"触发器的只增表（和 crm-app 的 RuntimeGrants.APPEND_ONLY 一致） */
-export const APPEND_ONLY = new Set(['audit_log', 'approval_step', 'staff_notice', 'notice_read']);
+/** 只增表名单的唯一一份（crm-app 的 RuntimeGrants.APPEND_ONLY 启动时读同一个文件；PR #18 运维安全审查 🟢1） */
+export const APPEND_ONLY_FILE = join(ROOT, 'crm-app', 'src', 'main', 'resources', 'db', 'append-only.json');
+/** 从名单文件读：tables 必须是非空的表名数组，否则抛错（检查失败，不当成空名单放过） */
+export function loadAppendOnly(text) {
+  const j = JSON.parse(text);
+  if (!j || !Array.isArray(j.tables) || j.tables.length === 0) throw new Error('append-only.json 的 tables 要是非空数组');
+  for (const t of j.tables) if (typeof t !== 'string' || !/^[A-Za-z0-9_]{1,32}$/.test(t)) throw new Error(`append-only.json 里的表名不合法：${t}`);
+  return new Set(j.tables);
+}
+/** 能加"拦改删"触发器的只增表 */
+export const APPEND_ONLY = loadAppendOnly(readFileSync(APPEND_ONLY_FILE, 'utf8'));
 const FORBIDDEN_IN_ADD = new Set(['DROP', 'MODIFY', 'CHANGE', 'RENAME', 'ALTER', 'TRUNCATE', 'REPLACE']);
 
 /**

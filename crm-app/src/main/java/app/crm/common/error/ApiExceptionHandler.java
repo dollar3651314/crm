@@ -6,12 +6,14 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
  * 统一错误处理（技术方案 11.9 第 4 条，照 Trading 的 GlobalExceptionHandler）：返回 {@code {code, message, traceId, ...extra}}，不回显输入；
@@ -37,6 +39,20 @@ public class ApiExceptionHandler {
   @ExceptionHandler(HttpMessageNotReadableException.class)
   public ResponseEntity<Map<String, Object>> unreadable(HttpMessageNotReadableException e) {
     return ResponseEntity.badRequest().body(Map.of("code", "BAD_REQUEST", "message", "请求格式不对"));
+  }
+
+  /**
+   * 参数类型不对（size=abc、数字超过 Long 上限……）：Spring 转换失败抛 {@link TypeMismatchException}，原来落到兜底回 500
+   * （PR #18 测试审查 🟡5）。回 400 BAD_PARAM，只说是哪个参数，不回显输入的值。
+   */
+  @ExceptionHandler(TypeMismatchException.class)
+  public ResponseEntity<Map<String, Object>> badParam(TypeMismatchException e) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("code", "BAD_PARAM");
+    String name = e instanceof MethodArgumentTypeMismatchException m ? m.getName() : e.getPropertyName();
+    body.put("message", name == null ? "参数格式不对" : "参数 " + name + " 格式不对");
+    body.put("traceId", MDC.get(TraceIdFilter.MDC_KEY));
+    return ResponseEntity.badRequest().body(body);
   }
 
   /**

@@ -122,6 +122,33 @@ class AuditAppendOnlyTest {
     assertThat(revokes).as("REVOKE 只收 UPDATE、DELETE，不碰 SELECT、INSERT").allMatch(x -> x.startsWith("REVOKE IF EXISTS UPDATE, DELETE ON "));
   }
 
+  @Test
+  @DisplayName("只增表名单和库里的触发器一一对应（PR #18 运维安全审查 🟢1）：名单里每张表都有 BEFORE UPDATE、BEFORE DELETE 两个触发器；反过来，有这两种触发器的表都在名单里")
+  void 只增表都有拦改删触发器() throws Exception {
+    // 用迁移账号看（information_schema.triggers 只列有 TRIGGER 权限的表，运行账号看不全）
+    Map<String, java.util.Set<String>> byTable = new java.util.TreeMap<>();
+    try (Connection c = DriverManager.getConnection(url, migrateUser, migratePassword); Statement st = c.createStatement();
+        var rs = st.executeQuery("SELECT event_object_table, event_manipulation FROM information_schema.triggers WHERE trigger_schema = DATABASE()"
+            + " AND action_timing = 'BEFORE' AND event_manipulation IN ('UPDATE', 'DELETE')")) {
+      while (rs.next()) byTable.computeIfAbsent(rs.getString(1), k -> new java.util.TreeSet<>()).add(rs.getString(2));
+    }
+    assertThat(byTable).as("看到了触发器（账号没看错）").isNotEmpty();
+    for (String t : RuntimeGrants.APPEND_ONLY) assertThat(byTable.get(t)).as(t + " 要有拦改、拦删两个触发器").containsExactlyInAnyOrder("UPDATE", "DELETE");
+    assertThat(byTable.keySet()).as("有拦改删触发器的表都要在只增名单（db/append-only.json）里").isEqualTo(new java.util.TreeSet<>(RuntimeGrants.APPEND_ONLY));
+  }
+
+  @Test
+  @DisplayName("附带信息 extra 也打码（PR #18 运维安全审查 🟢4）：extra、改前改后里嵌套的对象和列表里的敏感字段都只写\"已改\"")
+  void 附带信息也打码() {
+    audit.write(new Entry(Actor.system(), "系统", "x", "mask", "打码测试", Map.of("inner", Map.of("password", "p1")), null,
+        Map.of("token", "t1", "nested", Map.of("totpSecret", "s1", "list", List.of(Map.of("code", "c1"), "keep")), "api", "POST /x"), null, null, false));
+    Map<String, Object> r = jdbc.queryForMap("SELECT before_json, extra_json FROM audit_log WHERE object_type = 'x' AND object_id = 'mask' ORDER BY id DESC LIMIT 1");
+    String all = r.get("before_json") + " " + r.get("extra_json");
+    for (String secret : List.of("p1", "t1", "s1", "c1")) assertThat(all).as(all).doesNotContain("\"" + secret + "\"");
+    assertThat(String.valueOf(r.get("extra_json"))).contains("已改").contains("keep").contains("POST /x");
+    assertThat(String.valueOf(r.get("before_json"))).contains("已改");
+  }
+
   @Autowired
   RuntimeGrants grants;
 

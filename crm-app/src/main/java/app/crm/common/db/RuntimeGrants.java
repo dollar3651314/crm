@@ -30,11 +30,14 @@ import org.springframework.stereotype.Component;
 @Component
 public class RuntimeGrants implements Callback {
   private static final Logger log = LoggerFactory.getLogger(RuntimeGrants.class);
-  /** 只增不改不删的表（approval_step：审批步骤只在通过 / 驳回时写一条，第 1 批 D2；staff_notice、notice_read：站内信和已读记录，第 1 批 D3a） */
-  public static final Set<String> APPEND_ONLY = Set.of("audit_log", "approval_step", "staff_notice", "notice_read");
+  /**
+   * 只增不改不删的表（approval_step：审批步骤只在通过 / 驳回时写一条，第 1 批 D2；staff_notice、notice_read：站内信和已读记录，第 1 批 D3a）。
+   * 名单只有一份：{@code db/append-only.json}，scripts/check-migrations.mjs 读同一个文件（PR #18 运维安全审查 🟢1：原来两边各写一份、测试用正则读 Java 核对）。
+   */
+  static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,32}");
+  public static final Set<String> APPEND_ONLY = loadAppendOnly();
   /** 运行账号只能看的表：Flyway 自己的迁移记录 */
   public static final Set<String> READ_ONLY = Set.of("flyway_schema_history", "permission");
-  static final Pattern NAME = Pattern.compile("[A-Za-z0-9_]{1,32}");
 
   private final String appUser;
   private final String appHost;
@@ -42,6 +45,23 @@ public class RuntimeGrants implements Callback {
   public RuntimeGrants(@Value("${crm.db.app-user:}") String appUser, @Value("${crm.db.app-host:%}") String appHost) {
     this.appUser = appUser.strip();
     this.appHost = appHost.strip();
+  }
+
+  static Set<String> loadAppendOnly() {
+    try (var in = RuntimeGrants.class.getResourceAsStream("/db/append-only.json")) {
+      if (in == null) throw new IllegalStateException("缺少 db/append-only.json");
+      var tables = tools.jackson.databind.json.JsonMapper.builder().build().readTree(in).get("tables");
+      java.util.Set<String> out = new java.util.LinkedHashSet<>();
+      for (var t : tables) {
+        String n = t.asString();
+        if (!NAME.matcher(n).matches()) throw new IllegalStateException("db/append-only.json 里的表名不合法：" + n);
+        out.add(n);
+      }
+      if (out.isEmpty()) throw new IllegalStateException("db/append-only.json 的 tables 是空的");
+      return Set.copyOf(out);
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException("读不了 db/append-only.json", e);
+    }
   }
 
   @Override
