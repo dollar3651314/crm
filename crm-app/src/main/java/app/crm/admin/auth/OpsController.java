@@ -100,7 +100,13 @@ class OpsController {
   @PostMapping("/internal/ops/reset-2fa")
   Map<String, Object> reset2fa(@RequestBody Reset2faReq r, HttpServletRequest req) {
     check(req);
-    long id = reset.byServerCommand(r.staff(), r.operator(), r.reason(), identity(r.identity()));
+    long id;
+    try {
+      id = reset.byServerCommand(r.staff(), r.operator(), r.reason(), identity(r.identity()));
+    } catch (BizException e) {
+      refusedOperator(e, "reset-2fa", r.operator(), r.identity());
+      throw e;
+    }
     return Map.of("ok", true, "staffId", id);
   }
 
@@ -115,7 +121,20 @@ class OpsController {
   @PostMapping("/internal/ops/bootstrap-admin")
   Map<String, Object> bootstrap(@RequestBody BootstrapReq r, HttpServletRequest req) {
     check(req);
-    return staff.bootstrap(r.email(), r.name(), r.operator(), identity(r.identity()));
+    try {
+      return staff.bootstrap(r.email(), r.name(), r.operator(), identity(r.identity()));
+    } catch (BizException e) {
+      refusedOperator(e, "admin-init", r.operator(), r.identity());
+      throw e;
+    }
+  }
+
+  /**
+   * --operator 不合格（没填、超长）被 crm-app 拒掉的，也记一条"拒绝·服务器命令"（宿主机脚本只在它自己拒的时候记；PR #13 运维安全审查 🟢5）。
+   * 业务上的拒绝（没有这个员工、已有在职超管等）照旧只回错误，不在这里记
+   */
+  private void refusedOperator(BizException e, String command, String operator, Map<String, String> rawIdentity) {
+    if ("OPERATOR_REQUIRED".equals(e.code()) || "OPERATOR_TOO_LONG".equals(e.code())) reset.serverRefused(command, operator, e.getMessage(), identity(rawIdentity));
   }
 
   /**

@@ -30,17 +30,25 @@ import org.junit.jupiter.api.Test;
  * 怎么认 SQL（PR #13 测试审查 🟡1，旧检查 8 种写法漏 7 种）：按字符扫源码，认得字符串、字符、文本块，注释只在代码里去掉
  * （字符串里的 {@code //}、{@code /*} 不当注释）；相邻的字符串字面量和同一个文件里的 {@code static final String} 常量用 {@code +} 拼起来再匹配，
  * 拼接中间的变量记成"?"。拼接里用了别的文件的常量、或运行时才拼出来的 SQL 认不出来（只能靠审查）。
+ *
+ * <p>检查不到的（提示，不是防线；PR #13 运维安全审查 🟢3，靠代码审查）：{@code StringBuilder.append} / {@code String.join} 拼出来的 SQL；
+ * 源码里的 Unicode 转义（{@code \u0020FOR}）；子查询里的加锁（{@code (SELECT … FOR UPDATE)} 只要外层写了 OF 就看不出）；
+ * CTE 开头的写语句（{@code WITH … UPDATE}）；别的文件里的常量；ORM / 注解（{@code @Lock}、{@code @Query}）加的锁。
  */
 class LockingReadTest {
   /**
-   * 白名单：会锁到别的表的多表写语句 / 多表加锁读（SQL 片段 → 锁顺序说明）。新加一条要写清楚它先锁哪张表、和全局锁顺序一致。
+   * 白名单：会锁到别的表的多表写语句 / 多表加锁读（整条 SQL → 锁顺序说明）。按整条规范化后的 SQL（空白合成一个空格、去首尾）精确匹配，
+   * 不按片段：片段匹配时在白名单那条后面再 JOIN 一张表也不报（PR #13 运维安全审查 🟢2）。新加一条要写清楚它先锁哪张表、和全局锁顺序一致。
    */
   static final Map<String, String> ALLOWED = Map.of(
-      "UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at",
+      "UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at = ? WHERE s.role_id = ? AND s.status = 'INVITED' AND i.used_at IS NULL"
+          + " AND i.revoked_at IS NULL",
       "首位超管 admin-init（StaffService.bootstrap）：先按 role_id 索引给\"已邀请超管\"的员工行加共享锁，再改他们的邀请行（员工行 → 邀请行，和全局顺序一致；只在没有在职超管时执行）",
-      "INSERT INTO admin_session (token_hash, staff_id, created_at, expires_at, last_active_at, ip, perm_version) SELECT",
+      "INSERT INTO admin_session (token_hash, staff_id, created_at, expires_at, last_active_at, ip, perm_version) SELECT ?, id, ?, ?, ?, ?, perm_version"
+          + " FROM staff WHERE id = ?",
       "登录建会话（AdminAuthService.startSession）：前面已 byIdForUpdate 锁住这个员工行，INSERT…SELECT 再给它加共享锁、插会话行（员工行 → 会话行，和全局顺序一致）",
-      "UPDATE staff SET status = 'ACTIVE', failed_count = 0, locked_until = NULL WHERE id = ? AND status = 'DISABLED' AND EXISTS (SELECT 1 FROM staff_invite",
+      "UPDATE staff SET status = 'ACTIVE', failed_count = 0, locked_until = NULL WHERE id = ? AND status = 'DISABLED' AND EXISTS (SELECT 1 FROM staff_invite i"
+          + " WHERE i.staff_id = staff.id AND i.used_at IS NOT NULL)",
       "恢复员工（StaffService.restore → StaffAuthRepo.restore）：前面 lockTarget 已锁住超管集合（目标是超管时）、角色行、员工行，子查询再给他的邀请行加共享锁（员工行 → 邀请行，和全局顺序一致）");
 
   private static final Pattern BARE_LOCK = Pattern.compile("\\bFOR\\s+(UPDATE|SHARE)\\b(?!\\s+OF\\s+\\w)|\\bLOCK\\s+IN\\s+SHARE\\s+MODE\\b");
@@ -185,7 +193,7 @@ class LockingReadTest {
     for (Sql s : sqls(src)) {
       String q = s.text().replaceAll("\\s+", " ").strip();
       String u = q.toUpperCase();
-      String allow = ALLOWED.keySet().stream().filter(q::contains).findFirst().orElse(null);
+      String allow = ALLOWED.containsKey(q) ? q : null;
       if (BARE_LOCK.matcher(u).find()) out.add(s.line() + " 行：加锁读没写 OF 哪张表：" + q);
       else if (u.matches("^\\(?\\s*(SELECT|WITH)\\b.*") && UNSURE_LOCK.matcher(u).find()) out.add(s.line() + " 行：FOR 后面是拼出来的，看不出锁什么：" + q);
       else if (MULTI_OF.matcher(u).find() || MULTI_WRITE.matcher(u).find()) {
@@ -264,7 +272,13 @@ class LockingReadTest {
     assertThat(bad("static final String F = \"FOR \";\nstatic final String U = \"UPDATE\";\nString q = \"SELECT id FROM role \" + F + U;")).hasSize(1);
     // 单表写语句、白名单里的多表写语句不报
     assertThat(bad("jdbc.update(\"UPDATE admin_session SET perm_version = ? WHERE token_hash = ?\", v, h);")).isEmpty();
-    assertThat(bad("jdbc.update(\"UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at = ? WHERE s.role_id = ?\", now, id);")).isEmpty();
+    assertThat(bad("jdbc.update(\"UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at = ? WHERE s.role_id = ? AND s.status = 'INVITED'\"\n"
+        + "  + \" AND i.used_at IS NULL AND i.revoked_at IS NULL\", now, id);")).as("和白名单整条一样（拆行拼接也算）").isEmpty();
+    // PR #13 运维安全审查 🟢2：白名单按整条精确匹配——白名单那条后面再 JOIN 一张表、或只是它的一段，都要报
+    assertThat(bad("jdbc.update(\"INSERT INTO admin_session (token_hash, staff_id, created_at, expires_at, last_active_at, ip, perm_version)"
+        + " SELECT ?, id, ?, ?, ?, ?, perm_version FROM staff WHERE id = ? JOIN role r ON r.id = staff.role_id\", h, id);")).as("白名单那条后面多 JOIN").hasSize(1);
+    assertThat(bad("jdbc.update(\"UPDATE staff_invite i JOIN staff s ON s.id = i.staff_id SET i.revoked_at = ? WHERE s.role_id = ?\", now, id);"))
+        .as("只是白名单那条的前一段").hasSize(1);
     // 不是 SQL 的字符串不误报
     assertThat(bad("log.info(\"已给运行账号按表授权：普通表 SELECT、INSERT、UPDATE、DELETE\");")).isEmpty();
   }

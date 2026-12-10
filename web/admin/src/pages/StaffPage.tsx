@@ -30,7 +30,10 @@ export interface StaffRow {
   canResendInvite?: boolean;
   canDisable?: boolean;
   canRestore?: boolean;
-  /** 只差"角色已停用"这一条不能恢复时是 ROLE_DISABLED：恢复按钮灰掉、写原因（PR #13 产品审查 🟡2） */
+  /**
+   * 只差一条不能恢复时给原因：ROLE_DISABLED 角色已停用（PR #13 产品审查 🟡2）；HIGH_RISK_ROLE 角色带 ★、自己不是超管（Amos 12-10 默认③）。
+   * 恢复按钮灰掉、下面写原因
+   */
   restoreBlocked?: string | null;
   canChangeRole?: boolean;
   lastSuperAdmin?: boolean;
@@ -43,6 +46,19 @@ interface RoleOption {
   id: number;
   name: string;
   code: string;
+  /** 带 ★ 权限点 */
+  highRisk?: boolean;
+  /** 不是超管时带 ★ 的为 false：选项灰掉（Amos 12-10 默认③，后端执行时再判一次） */
+  assignable?: boolean;
+}
+
+/** 角色下拉的选项：带 ★、自己不能分的灰掉，后面写"★ 只有超管能分" */
+function roleOptions(roles: RoleOption[], t: (k: string) => string) {
+  return roles.map((r) => ({
+    value: r.id,
+    disabled: r.assignable === false,
+    label: r.assignable === false ? `${r.name}（${t('staff.starRoleOnlySa')}）` : r.name,
+  }));
 }
 
 const STATUS_COLOR: Record<string, string> = { INVITED: 'gold', ACTIVE: 'green', DISABLED: 'default', VOIDED: 'purple' };
@@ -213,7 +229,7 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
       </label>
       <label className="field">
         <span className="field-label">{t('staff.role')}</span>
-        <Select<number> aria-label={t('staff.role')} style={{ width: '100%' }} value={roleId} onChange={setRoleId} options={roles.map((r) => ({ value: r.id, label: r.name }))} />
+        <Select<number> aria-label={t('staff.role')} style={{ width: '100%' }} value={roleId} onChange={setRoleId} options={roleOptions(roles, t)} />
       </label>
       <p className="hint">{t('staff.salesLater')}</p>
       <label className="field">
@@ -262,7 +278,7 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
     setModal(null);
     onReload();
   };
-  const blocked = !r.canRestore && r.restoreBlocked === 'ROLE_DISABLED';
+  const blocked = !r.canRestore && (r.restoreBlocked === 'ROLE_DISABLED' || r.restoreBlocked === 'HIGH_RISK_ROLE');
   return (
     <>
       <div className="staff-actions">
@@ -301,7 +317,7 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
         {/* 原因单独一行、限宽可断行：放在按钮旁边会把宽屏列表的操作列撑出屏幕（e2e 1280 宽量出来的） */}
         {blocked && (
           <div className="hint-inline restore-blocked" id={`restore-blocked-${r.id}`} data-testid="restore-blocked">
-            {t('staff.restoreBlocked_ROLE_DISABLED', { role: r.roleName })}
+            {t(`staff.restoreBlocked_${r.restoreBlocked}`, { role: r.roleName })}
           </div>
         )}
       </div>
@@ -328,7 +344,7 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
           <label className="field">
             <span className="field-label">{t('staff.newRole')}</span>
             <Select<number> aria-label={t('staff.newRole')} style={{ width: '100%' }} value={roleId} onChange={setRoleId}
-              options={roles.map((x) => ({ value: x.id, label: x.name }))} />
+              options={roleOptions(roles, t)} />
           </label>
         </ReasonModal>
       )}

@@ -14,9 +14,15 @@
 //   F isMethodNotAllowed() 这类 → 除了成功的几个（isOk / isCreated / isNoContent / is2xxSuccessful），status().isXxx() 都算被拒；
 //   审计：断言里查 audit_log 还不够，要 isEqualTo(被拒之前读的值)，那个值要在被拒之前用同一条 SQL（或同一个辅助方法）读出来；
 //     恒真断言（例如 A：isGreaterThanOrEqualTo(0)）因此不算核对过审计。
+// PR #13 运维安全审查 🟢3 ①②：请求对象放在变量里（var req = post(url)…; perform(req)）、status().is(变量) 也认：
+//   变量在方法里赋值成写请求（post/put/delete/patch/multipart、request(HttpMethod.写)）才算写请求，赋值成 get 之类不算，找不到赋值（参数等）按写请求算；
+//   is(变量) 找变量的赋值，是 4xx（数字或 HttpStatus 常量名）算被拒、2xx 算成功，找不到赋值按被拒算（宁可多查）。
 // **检查不到的（刻意绕过，只能靠审查）**：
 //   A 非审计的副作用用恒真断言核（assertThat(n()).isGreaterThanOrEqualTo(0)）——断言"有没有意义"脚本判断不了；
-//   E 同文件辅助方法里 if (false) { assertThat(…) } 这种永远不执行的断言——不做控制流分析。
+//   E 同文件辅助方法里 if (false) { assertThat(…) } 这种永远不执行的断言——不做控制流分析；
+//   审计"没变"用恒真的写法核（例如被拒前后都读同一个变量：long a = n(); … assertThat(a).isEqualTo(a)），断言里读的和之前读的是不是同一时刻分不出；
+//   请求对象在别的文件、别的类里构造，或经过两层以上的变量 / 方法传递；status().is(…) 的参数是表达式或方法调用（只认变量名和数字）；
+//   assertThrows / try-catch 里断言的拒绝（不走 MockMvc 状态码的写法）；Java 以外的测试（前端、e2e 各有各的约定）。
 //
 // 规则（按每一处被拒判断，不按整条用例）：
 //   ① "写操作被拒"= 写请求（postJson( 或 perform(post|put|delete|patch(）断言了 4xx（isForbidden() 这类、is(4xx)）或 jsonPath("$.code")；
@@ -42,7 +48,29 @@ const OK = /status\(\)\.(?:isOk|isCreated|isNoContent|isAccepted|is2xxSuccessful
 /** status().isXxx()：除了成功的几个，都算被拒（F：isMethodNotAllowed() 这类） */
 const STATUS_IS_OTHER = /status\(\)\.is(?!Ok\(|Created\(|NoContent\(|Accepted\(|2xxSuccessful\(|\()\w+\(\)/;
 /** 写请求语句是不是"被拒"：认得的 4xx 断言；或者不是成功断言、但语句里有 4xx 数字 / 常量名（B：断言写在 lambda 里）、其他 isXxx() */
-const rejected = (st) => REJECT_EXPECT.test(st) || STATUS_IS_OTHER.test(st) || (!OK.test(st) && STATUS_4XX.test(st.replace(/"[^"]*"/g, '""')));
+const rejectedPlain = (st) => REJECT_EXPECT.test(st) || STATUS_IS_OTHER.test(st) || (!OK.test(st) && STATUS_4XX.test(st.replace(/"[^"]*"/g, '""')));
+/** 写请求语句里 status().is(变量)：在方法里找赋值。'reject' / 'ok' / null（没有这种写法） */
+function statusVar(st, body) {
+  const m = st.match(/status\(\)\.is\(\s*([\p{L}_$][\p{L}\p{N}_$]*)\s*\)/u);
+  if (!m) return null;
+  const a = body.match(new RegExp(`\\b${m[1]}\\s*=\\s*([^;]+);`, 'u'));
+  if (!a) return 'reject';
+  if (/\b20\d\b|\b(?:OK|CREATED|NO_CONTENT|ACCEPTED)\b/.test(a[1])) return 'ok';
+  return 'reject';
+}
+const rejected = (st, body = '') => rejectedPlain(st) || statusVar(st, body) === 'reject';
+const isOk = (st, body = '') => OK.test(st) || statusVar(st, body) === 'ok';
+/** perform(变量)：变量在方法里赋值成写请求（或找不到赋值）才算写请求 */
+const PERFORM_VAR = /\bperform\(\s*([\p{L}_$][\p{L}\p{N}_$]*)\s*\)/u;
+const WRITE_BUILDER = /^\s*(?:[\w.]*\.)?(?:(?:post|put|delete|patch|multipart)\(|request\(\s*(?:[\w.]*\.)?HttpMethod\.(?:POST|PUT|DELETE|PATCH)\b)/;
+function writeVar(st, body) {
+  const m = st.match(PERFORM_VAR);
+  if (!m) return null;
+  const a = body.match(new RegExp(`\\b${m[1]}\\s*=\\s*([^;]+);`, 'u'));
+  if (!a) return { name: m[1], init: null };
+  return WRITE_BUILDER.test(a[1]) ? { name: m[1], init: a[1] } : null;
+}
+const isWrite = (st, body = '') => WRITE.test(st) || writeVar(st, body) !== null;
 const HIGH_RISK = /\/api\/admin\/(?:staff|roles)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
 const AUDIT_QUERY = /FROM\s+audit_log\b/i;
@@ -136,6 +164,12 @@ function realAssertions(seg) {
 
 /** 写请求的 URL：字面量就用字面量；是变量就在方法里找它的赋值；找不到返回 null（按员工 / 角色接口算） */
 function urlOf(st, body) {
+  const wv = WRITE.test(st) ? null : writeVar(st, body);
+  if (wv) {
+    // perform(变量)：URL 在变量的赋值里；找不到赋值按员工 / 角色接口算
+    if (!wv.init) return null;
+    st = 'perform(' + wv.init + ')';
+  }
   const m = st.match(/\bpostJson\(\s*([^,]+),|\bperform\(\s*(?:[\w.]*\.)?(?:post|put|delete|patch|multipart)\(\s*([^,)]+)|\brequest\(\s*(?:[\w.]*\.)?HttpMethod\.\w+\s*,\s*([^,)]+)/);
   if (!m) return null;
   const arg = (m[1] ?? m[2] ?? m[3]).trim();
@@ -181,17 +215,17 @@ export function uncheckedRejections(src) {
     const stmts = m.body.split(/;\s*\n/);
     stmts.forEach((st, i) => {
       let write = st;
-      if (WRITE.test(st)) {
-        if (READ_ONLY_POST.test(st) || !rejected(st)) return;
+      if (isWrite(st, m.body)) {
+        if (READ_ONLY_POST.test(st) || !rejected(st, m.body)) return;
       } else if (ASSERT.test(st) && REJECT_GETSTATUS.test(st)) {
         // ⑥ 写请求在前面 andReturn()，这里才断言状态码
-        const prev = stmts.slice(0, i).reverse().find((x) => WRITE.test(x));
+        const prev = stmts.slice(0, i).reverse().find((x) => isWrite(x, m.body));
         if (!prev || READ_ONLY_POST.test(prev)) return;
         write = prev;
       } else return;
       let seg = '';
       for (let j = i + 1; j < stmts.length; j++) {
-        if (WRITE.test(stmts[j]) && OK.test(stmts[j])) break;
+        if (isWrite(stmts[j], m.body) && isOk(stmts[j], m.body)) break;
         seg += stmts[j] + ';\n';
       }
       const checks = realAssertions(expand(seg, helpers)).map((a) => expand(a, helpers));

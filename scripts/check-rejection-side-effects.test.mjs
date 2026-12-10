@@ -188,3 +188,28 @@ test('检查不到的（写在脚本注释里，只能靠审查）：A 非审计
   ].join('\n');
   assert.deepEqual(names(src), []);
 });
+
+test('PR #13 运维安全审查 🟢3①：请求对象放在变量里 perform(req)——赋值成写请求的算，赋值成 get 的不算，找不到赋值的按写请求算', () => {
+  const src = [
+    t('pv1', '    var req = post("/x").content("{}");\n    mvc.perform(req).andExpect(status().isForbidden());'),
+    t('pv2', '    var req = get("/x");\n    mvc.perform(req).andExpect(status().isForbidden());'),
+    t('pv3', '    var req = post("/x").content("{}");\n    mvc.perform(req).andExpect(status().isForbidden());\n    assertThat(n()).isOne();'),
+    '  void send(MockHttpServletRequestBuilder req) throws Exception {\n    mvc.perform(req).andExpect(status().isConflict());\n  }\n',
+    t('pv4', '    var req = MockMvcRequestBuilders.request(HttpMethod.DELETE, "/api/admin/roles/" + id);\n    mvc.perform(req).andExpect(status().isConflict());\n    assertThat(stOf(id)).isEqualTo("ACTIVE");'),
+  ].join('\n');
+  // pv1 没核；pv2 是读请求；send 的参数找不到赋值按写请求算；pv4 是角色接口，没核审计
+  assert.deepEqual(names(src), ['pv1', 'send', 'pv4']);
+});
+
+test('PR #13 运维安全审查 🟢3②：status().is(变量)——变量是 4xx（数字、HttpStatus 常量）算被拒，2xx 算成功，找不到赋值按被拒算', () => {
+  const src = [
+    t('sv1', '    int code = 403;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('sv2', '    int code = HttpStatus.CONFLICT.value();\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    t('sv3', '    int code = 200;\n    postJson("/x", IP, m).andExpect(status().is(code));'),
+    '  void expect(int code) throws Exception {\n    postJson("/x", IP, m).andExpect(status().is(code));\n  }\n',
+    t('sv4', '    int code = 409;\n    postJson("/x", IP, m).andExpect(status().is(code));\n    assertThat(n()).isOne();'),
+    // 2xx 的 is(变量) 算"下一次成功的写请求"：核对写在它后面不算
+    t('sv5', '    int ok = 200;\n    postJson("/x", IP, m).andExpect(status().isConflict());\n    postJson("/x", IP, m2).andExpect(status().is(ok));\n    assertThat(n()).isOne();'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['sv1', 'sv2', 'expect', 'sv5']);
+});

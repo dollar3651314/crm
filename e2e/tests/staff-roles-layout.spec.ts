@@ -290,3 +290,70 @@ for (const width of [390, 1440]) {
     await ctx.close();
   });
 }
+
+// Amos 12-10 默认③：带 ★ 的角色只有超管能分。不是超管的"人事"看到的三处新内容在真浏览器里量（手机 390、宽屏 1440，中英文）：
+// ① 已禁用员工的角色带 ★："恢复"灰掉、下面写原因，原因整段在屏幕内；② 改角色下拉里带 ★ 的选项灰掉、后面写"★ 只有超管能分"，选项在屏幕内；
+// ③ 编辑带 ★ 的角色：数据范围灰掉、下面写原因，在屏幕内；三处整页都不横滑。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：没有灰按钮和原因 → 找不到 restore-blocked；选项没灰；数据范围没灰、找不到 scope-locked。
+const HR = { staffId: 70, name: '刘洁', superAdmin: false, testAdmin: false, perms: ['XT-01'] };
+const STAR_NAME = 'RiskAndFundsOperationsLeadAPAC';
+const STAR_BLOCKED = staff(8, 'DISABLED', { roleName: STAR_NAME, canRestore: false, restoreBlocked: 'HIGH_RISK_ROLE' });
+const CHANGEABLE = staff(2, 'ACTIVE', { canChangeRole: true });
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1440]) {
+    test(`带 ★ 的角色只有超管能分 ${width} 宽（${lang}）：恢复灰掉写原因、改角色选项灰掉、数据范围灰掉写原因，都在屏幕内、不横滑（Amos 12-10 默认③）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+      const page = await ctx.newPage();
+      const zh = lang === 'zh-CN';
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+      await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+      await page.route('**/api/admin/me', (r) => r.fulfill({ json: HR }));
+      await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, STAR_BLOCKED] }));
+      await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
+      await page.route('**/api/admin/staff/8', (r) => r.fulfill({ json: STAR_BLOCKED }));
+      await page.route('**/api/admin/staff/2', (r) => r.fulfill({ json: CHANGEABLE }));
+      await page.route('**/api/admin/staff/roles', (r) =>
+        r.fulfill({ json: [{ id: 4, name: '财务', code: 'fn', highRisk: false, assignable: true }, { id: 30, name: STAR_NAME, code: '', highRisk: true, assignable: false }] }));
+      await page.route('**/api/admin/roles/permissions', (r) => r.fulfill({ json: GROUPS.map((g) => ({ ...g, perms: g.perms.map((p) => ({ ...p, assignable: !p.highRisk })) })) }));
+      await page.route('**/api/admin/roles/20', (r) => r.fulfill({ json: { ...ROLES[2], perms: ['P0-00', 'P2-02'] } }));
+      // ① 恢复灰掉
+      await page.goto('/admin/staff/8');
+      await expect(page.getByTestId('restore-blocked'), label('恢复原因')).toHaveText(zh ? `角色「${STAR_NAME}」带 ★ 权限点：只有超管能恢复` : `Role "${STAR_NAME}" has ★ permissions: only a super admin can restore`);
+      await expect(page.locator('button[aria-describedby="restore-blocked-8"]')).toBeDisabled();
+      await inside(page, '[data-testid="restore-blocked"]', width, label('恢复原因'));
+      await noPageScroll(page, label('详情页'));
+      // ② 改角色下拉
+      await page.goto('/admin/staff/2');
+      await page.getByRole('button', { name: zh ? /改\s*角\s*色/ : 'Change role' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('combobox').click();
+      const opt = page.locator('.ant-select-item-option', { hasText: STAR_NAME });
+      await expect(opt, label('带 ★ 的选项应该灰掉')).toHaveClass(/ant-select-item-option-disabled/);
+      await expect(opt).toContainText(zh ? '★ 只有超管能分' : '★ super admin only');
+      await inside(page, '.ant-select-dropdown', width, label('下拉'));
+      await noPageScroll(page, label('改角色弹窗'));
+      // ③ 编辑带 ★ 的角色：数据范围灰掉
+      await page.goto('/admin/staff/roles/20');
+      await expect(page.getByTestId('scope-locked'), label('数据范围原因')).toHaveText(zh ? '这个角色带 ★ 权限点：数据范围只有超管能改。' : 'This role has ★ permissions: only a super admin can change its data scope.');
+      await expect(page.locator('.role-form .ant-select').first()).toHaveClass(/ant-select-disabled/);
+      await inside(page, '[data-testid="scope-locked"]', width, label('数据范围原因'));
+      await noPageScroll(page, label('编辑角色页'));
+      await ctx.close();
+    });
+  }
+}
+
+// Amos 12-10 默认②：邀请已作废的详情不再写"请联系 Amos"，改成"要用请用同一邮箱新建员工"
+test('邀请已作废的详情：写"要用请用同一邮箱新建员工"，不再叫人联系 Amos（Amos 12-10 默认②）', async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await ctx.newPage();
+  const voided = { ...STAFF[4], voided: { at: '2026-12-10 09:30', by: 'Amos', reason: '首位超管激活时自动作废' } };
+  await open(page, 'zh-CN', '/staff/5');
+  await page.route('**/api/admin/staff/5', (r) => r.fulfill({ json: voided }));
+  await page.reload();
+  await expect(page.getByTestId('voided')).toContainText('要用请用同一邮箱新建员工');
+  await expect(page.getByTestId('voided')).not.toContainText('联系 Amos');
+  await inside(page, '[data-testid="voided"]', 390, '作废说明');
+  await noPageScroll(page, '作废详情');
+  await ctx.close();
+});

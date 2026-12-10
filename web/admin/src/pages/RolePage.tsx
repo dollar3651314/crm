@@ -211,6 +211,9 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
   const total = useMemo(() => (groups ?? []).reduce((a, g) => a + g.perms.length, 0), [groups]);
   if (!can(me, 'XT-01')) return <NoPermission />;
   const lock = !!src?.superAdmin && !copy;
+  // 带 ★ 的角色，不是超管时数据范围灰掉（Amos 12-10 默认③；后端 403 HIGH_RISK_SCOPE）。看的是原来的权限点（★ 非超管也改不了）
+  const starCodes = new Set((groups ?? []).flatMap((g) => g.perms.filter((p) => p.highRisk).map((p) => p.code)));
+  const scopeLocked = !isNew && !copy && !me?.superAdmin && !!src && src.perms.some((c) => starCodes.has(c));
   const presetName = !!src?.builtin && !copy;
   const editing = !isNew && !copy;
   const toggle = (code: string, on: boolean) =>
@@ -270,8 +273,9 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
             </label>
             <label className="field">
               <span className="field-label">{t('role.scopeLabel')}</span>
-              <Select<string> aria-label={t('role.scopeLabel')} style={{ width: '100%' }} disabled={lock} value={scope} onChange={setScope}
+              <Select<string> aria-label={t('role.scopeLabel')} style={{ width: '100%' }} disabled={lock || scopeLocked} value={scope} onChange={setScope}
                 options={SCOPES.map((s) => ({ value: s, label: t(`role.sc.${s}`) }))} />
+              {scopeLocked && !lock && <span className="hint-inline" data-testid="scope-locked">{t('role.starScopeOnlySa')}</span>}
             </label>
           </div>
           <h3 className="role-h3">

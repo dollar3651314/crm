@@ -50,13 +50,18 @@ public class InviteService {
     }
   }
 
-  /** 找到能用的邀请（加锁读员工）：没有、作废 → 无效；用过 → 已激活；过期 → 过期 */
-  private StaffAuthRepo.Staff valid(String token) {
+  /** 不加锁看一眼邀请：没有、作废 → 无效；用过 → 已激活；过期 → 过期 */
+  private StaffAuthRepo.Invite usable(String token) {
     StaffAuthRepo.Invite inv = token == null || token.isBlank() ? null : repo.invite(Tokens.sha256(token.strip()));
     if (inv == null || inv.revokedAt() != null) throw new BizException(404, "INVITE_INVALID", "邀请链接无效（可能已经重发过），请用最新一封邀请邮件里的链接");
     if (inv.usedAt() != null) throw new BizException(409, "INVITE_USED", "已激活，请登录");
     if (!inv.expiresAt().isAfter(now())) throw new BizException(410, "INVITE_EXPIRED", "邀请已过期，请联系超管重发");
-    StaffAuthRepo.Staff s = repo.byIdForUpdate(inv.staffId());
+    return inv;
+  }
+
+  /** 找到能用的邀请（再加锁读员工）：邀请不能用照上面报；员工不是"已邀请" → 已激活 */
+  private StaffAuthRepo.Staff valid(String token) {
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(usable(token).staffId());
     if (s == null || !"INVITED".equals(s.status())) throw new BizException(409, "INVITE_USED", "已激活，请登录");
     return s;
   }
@@ -97,11 +102,15 @@ public class InviteService {
   @Transactional(noRollbackFor = BizException.class)
   public void confirm(String token, String code, String ip) {
     gate(ip);
-    // 全局锁顺序（StaffService.lockTarget）：激活的是超管时会进"在职超管"那一段，先锁在职超管集合，再锁他这一行
-    StaffAuthRepo.Invite peek = token == null || token.isBlank() ? null : repo.invite(Tokens.sha256(token.strip()));
-    StaffAuthRepo.StaffRow who = peek == null ? null : repo.staffRow(peek.staffId());
-    if (who != null && "sa".equals(who.roleCode())) repo.lockActiveSuperAdmins();
+    // 全局锁顺序（StaffService.lockTarget）：激活的是超管时会进"在职超管"那一段，先锁在职超管集合，再锁他这一行。
+    // 无效、作废、用过、过期的链接先报掉，不去锁超管集合（未登录接口，PR #13 运维安全审查 🟢1）
+    StaffAuthRepo.Invite peek = usable(token);
+    StaffAuthRepo.StaffRow who = repo.staffRow(peek.staffId());
+    boolean saLocked = who != null && "sa".equals(who.roleCode());
+    if (saLocked) repo.lockActiveSuperAdmins();
     StaffAuthRepo.Staff s = valid(token);
+    // 看一眼之后、锁住之前被改成了超管：没拿超管集合的锁，照全局顺序作废这次（和 lockTarget 一样，锁后核对），请对方重试
+    if ("sa".equals(s.roleCode()) && !saLocked) throw new BizException(409, "STATE_CHANGED", "账号刚被管理员改过，请刷新后再试");
     if (s.passwordHash() == null || s.totpPendingEnc() == null) throw new BizException(400, "PASSWORD_REQUIRED", "请先设置密码");
     byte[] pending = cipher.decrypt(s.id(), s.totpPendingEnc());
     long step = Totp.verify(pending, code, clock.instant(), null);

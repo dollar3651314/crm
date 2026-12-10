@@ -195,7 +195,7 @@ class RoleAdminTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("AC-14-52 只有 SA1 一个在职超管：禁用自己、把自己改成别的角色、停用\"超管\"角色、去掉\"超管\"的 XT-08 都不让，状态、角色、会话、审计都不变；有第二个超管后 SA1 能禁用他")
+  @DisplayName("AC-14-52 只有 SA1 一个在职超管：禁用自己、把自己改成别的角色（谁都不能改自己的角色）、停用\"超管\"角色、去掉\"超管\"的 XT-08 都不让，状态、角色、会话、审计都不变；有第二个超管后 SA1 能禁用他")
   void AC_14_52_最后一个超管() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     List<Long> others = onlySuperAdmin(sa1.id());
@@ -208,8 +208,9 @@ class RoleAdminTest extends AdminTestSupport {
           .andExpect(jsonPath("$.canChangeRole").value(false));
       postJson("/api/admin/staff/" + sa1.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict())
           .andExpect(jsonPath("$.code").value("LAST_SUPER_ADMIN"));
-      postJson("/api/admin/staff/" + sa1.id() + "/role", OFFICE_IP, req("roleId", roleId("op")), saC).andExpect(status().isConflict())
-          .andExpect(jsonPath("$.code").value("LAST_SUPER_ADMIN"));
+      // 改自己的角色：谁都不能改自己的角色（Amos 12-10 默认③），先于"最后一个超管"被拒；"最后一个超管不能改成别的角色"只剩并发时两个超管互改会碰到（StaffConcurrencyTest）
+      postJson("/api/admin/staff/" + sa1.id() + "/role", OFFICE_IP, req("roleId", roleId("op")), saC).andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("CANNOT_CHANGE_OWN_ROLE"));
       postJson("/api/admin/roles/" + sa + "/disable", OFFICE_IP, req("version", v), saC).andExpect(status().isConflict())
           .andExpect(jsonPath("$.code").value("SUPER_ADMIN_ROLE_LOCKED"));
       List<String> all = Perms_ALL_BUT("XT-08", "SP-06");

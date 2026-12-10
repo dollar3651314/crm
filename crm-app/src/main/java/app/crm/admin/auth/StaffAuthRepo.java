@@ -249,6 +249,15 @@ class StaffAuthRepo {
         + " ORDER BY s.id FOR UPDATE OF s", Long.class, keepId);
   }
 
+  /**
+   * 同一邮箱要新建员工时，把"邀请已作废"的旧记录的 email_lc 换成占位 voided:员工号，腾出唯一索引 uk_staff_email 给新记录
+   *（Amos 12-10 默认②：查重不算作废的，新建生成新记录、旧记录保留）。只改 email_lc：email 列（显示用）、状态、审计都原样保留；
+   * 占位里没有 @，不会和真邮箱撞。只认 VOIDED 行（条件更新）
+   */
+  boolean releaseVoidedEmail(long id) {
+    return jdbc.update("UPDATE staff SET email_lc = CONCAT('voided:', id) WHERE id = ? AND status = 'VOIDED'", id) == 1;
+  }
+
   /** 已邀请的员工作废：改成"邀请已作废"（VOIDED，不算已禁用：不能再激活、不能重发邀请、不能恢复；Amos 12-10 按默认） */
   boolean voidInvited(long id) {
     return jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ? AND status = 'INVITED'", id) == 1;
@@ -300,9 +309,14 @@ class StaffAuthRepo {
     return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'ACTIVE'", id) == 1;
   }
 
-  /** 锁住全部在职超管（禁用、改角色时判"最后一个超管"，两个超管同时互相禁用时串行），返回员工号。只锁员工行（OF s），角色行按全局顺序另锁 */
+  /**
+   * 锁住"超管"那一段（禁用、改角色时判"最后一个超管"，两个超管同时互相禁用时串行），返回在职超管的员工号。只锁员工行（OF s），角色行按全局顺序另锁。
+   * 实际锁的范围：从 idx_staff_role（只有 role_id 一列）进去，REPEATABLE READ 下会给"超管"角色的全部员工行（在职、已邀请、已禁用、作废的都算，
+   * status 不在索引里，要回表才过滤）加 next-key 锁，连同这一段的间隙——别的事务这时不能往"超管"那一段插人或改进来。
+   * 比"只锁在职超管"宽，但都是超管行，功能上无害（推断；PR #13 运维安全审查 🟢4 更正了原来"只锁超管这几行"的说法）
+   */
   List<Long> lockActiveSuperAdmins() {
-    // 从"超管"角色的 role_id 索引进去，只锁超管这几行（JOIN 写法会让优化器扫整张员工表、把扫过的员工行全锁上）
+    // 从"超管"角色的 role_id 索引进去（JOIN 写法会让优化器扫整张员工表、把扫过的员工行全锁上）
     return jdbc.queryForList("SELECT s.id FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') AND s.status = 'ACTIVE'"
         + " ORDER BY s.id FOR UPDATE OF s", Long.class);
   }
@@ -365,6 +379,21 @@ class StaffAuthRepo {
   RoleFull roleForUpdate(long id) {
     List<RoleFull> l = jdbc.query(ROLE_FULL + " WHERE r.id = ? FOR UPDATE OF r", StaffAuthRepo::roleFull, id);
     return l.isEmpty() ? null : l.get(0);
+  }
+
+  /**
+   * 角色的权限点，加共享锁（新建员工、改角色、恢复时判"带不带 ★"用，Amos 12-10 默认③）。调用前已锁住角色行；
+   * 编辑角色也是先锁角色行再改权限点，两边串行，读到的就是最新的（不加锁读会读到事务开始时的快照）。全局顺序：角色行 → 角色权限点
+   */
+  List<String> rolePermsForShare(long roleId) {
+    return jdbc.queryForList("SELECT p.perm_code FROM role_permission p WHERE p.role_id = ? ORDER BY p.perm_code FOR SHARE OF p", String.class, roleId);
+  }
+
+  /** 带这些权限点（任一）的角色号：列表、详情的按钮和"能选的角色"判 ★ 用（只是显示，执行时另加锁再判） */
+  java.util.Set<Long> rolesWithAny(java.util.Collection<String> codes) {
+    if (codes.isEmpty()) return java.util.Set.of();
+    String marks = String.join(",", java.util.Collections.nCopies(codes.size(), "?"));
+    return new java.util.HashSet<>(jdbc.queryForList("SELECT DISTINCT role_id FROM role_permission WHERE perm_code IN (" + marks + ")", Long.class, codes.toArray()));
   }
 
   List<String> rolePerms(long roleId) {

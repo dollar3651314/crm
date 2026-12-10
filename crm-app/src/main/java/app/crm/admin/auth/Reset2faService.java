@@ -59,10 +59,36 @@ public class Reset2faService {
     doReset(staffId, Actor.staff(ctx.staffId(), ctx.name()), reason.strip(), ctx.ip(), Map.of(), ctx.name());
   }
 
+  /**
+   * --operator 最多 64 个字（按码点）：经办人写进 audit_log.actor_name VARCHAR(128)，前面还有"服务器命令·控制台 root（未锁定，仅记录）·"，
+   * 超长会让写审计失败（PR #13 运维安全审查 🟢5）
+   */
+  static final int OPERATOR_MAX = 64;
+  /** 被拒原因（宿主机脚本给的 why）、命令名写进审计前最多留多少个字 */
+  static final int WHY_MAX = 500;
+  static final int COMMAND_MAX = 64;
+
+  /** 服务器命令的 --operator：必填、最多 OPERATOR_MAX 个字。reset-2fa、admin-init 共用 */
+  static void checkOperator(String operator) {
+    if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
+    String o = operator.strip();
+    if (o.codePointCount(0, o.length()) > OPERATOR_MAX) {
+      throw new BizException(400, "OPERATOR_TOO_LONG", "--operator 最多 " + OPERATOR_MAX + " 个字", Map.of("max", OPERATOR_MAX));
+    }
+  }
+
+  /** 按字（码点）截到 max 个，截了在末尾加"…" */
+  static String clip(String s, int max) {
+    if (s == null) return null;
+    String t = s.strip();
+    if (t.codePointCount(0, t.length()) <= max) return t;
+    return t.substring(0, t.offsetByCodePoints(0, max)) + "…";
+  }
+
   /** 服务器命令（宿主机脚本已按允许名单核对过身份）。staffRef 是员工号或邮箱 */
   @Transactional
   public long byServerCommand(String staffRef, String operator, String reason, Map<String, String> identity) {
-    if (operator == null || operator.isBlank()) throw new BizException(400, "OPERATOR_REQUIRED", "--operator 必填");
+    checkOperator(operator);
     Reasons.check(reason, "--reason 必填");
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
         : repo.byEmail(staffRef == null ? "" : staffRef.strip().toLowerCase(Locale.ROOT));
@@ -83,13 +109,18 @@ public class Reset2faService {
     return "服务器命令·" + (console ? (locked ? "控制台 root·" : "控制台 root（未锁定，仅记录）·") : "") + operator.strip();
   }
 
-  /** 服务器命令被拒（宿主机脚本核对不通过）也记一条（13.4"拒绝·服务器命令"） */
+  /**
+   * 服务器命令被拒（宿主机脚本核对不通过，或 crm-app 认为 --operator 不合格）也记一条（13.4"拒绝·服务器命令"）。
+   * 这条一定要写得进去：经办人、命令名、原因按字截短（超长的经办人以前会让写审计失败，宿主机脚本 || true 吞掉，被拒的尝试就没了记录，PR #13 运维安全审查 🟢5）
+   */
   @Transactional
   public void serverRefused(String command, String operator, String why, Map<String, String> identity) {
     Map<String, Object> extra = new LinkedHashMap<>(identity);
-    extra.put("command", command);
-    extra.put("why", why);
-    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, "服务器命令·" + (operator == null || operator.isBlank() ? "（没填）" : operator.strip())),
+    extra.put("command", clip(command, COMMAND_MAX));
+    extra.put("why", clip(why, WHY_MAX));
+    String op = operator == null || operator.isBlank() ? "（没填）" : clip(operator, OPERATOR_MAX);
+    if (operator != null && !operator.isBlank() && !op.equals(operator.strip())) extra.put("operatorTruncated", true);
+    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, "服务器命令·" + op),
         AdminAuthService.CATEGORY, null, null, "拒绝·服务器命令", null, null, extra, null, null, true));
   }
 

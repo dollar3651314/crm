@@ -361,8 +361,13 @@ class StaffConcurrencyTest extends AdminTestSupport {
 
   /** 超管 by 邀请一个新超管，走到"设好密码、还没绑 2FA"：返回 [员工号, 令牌, 2FA 密钥]（激活要再调 invite/confirm） */
   Object[] pendingSuperAdmin(Cookie by, String name) throws Exception {
+    return pending(by, name, "sa");
+  }
+
+  /** 已邀请、设好密码的员工：{员工号, 邀请令牌, 待绑定的 2FA 密钥} */
+  Object[] pending(Cookie by, String name, String roleCode) throws Exception {
     String email = name.toLowerCase() + System.nanoTime() + "@example.test";
-    long id = body(postJson("/api/admin/staff", OFFICE_IP, req("email", email, "name", name, "roleId", roleId("sa")), by).andExpect(status().isOk())).get("id").asLong();
+    long id = body(postJson("/api/admin/staff", OFFICE_IP, req("email", email, "name", name, "roleId", roleId(roleCode)), by).andExpect(status().isOk())).get("id").asLong();
     java.util.regex.Matcher m = java.util.regex.Pattern.compile("/invite#([A-Za-z0-9_-]{43})").matcher(decoded(mailsTo(email).getLast()));
     assertThat(m.find()).isTrue();
     String token = m.group(1);
@@ -446,5 +451,70 @@ class StaffConcurrencyTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT r.code FROM staff s JOIN role r ON r.id = s.role_id WHERE s.email_lc = ?", String.class, email)).isEqualTo("sa");
     assertThat(statusOf(b.id())).isEqualTo("DISABLED");
     assertThat(activeSuperAdmins()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("PR #13 运维安全审查 🟢1：接受邀请时先不加锁看一眼（不是超管），锁住之前他被改成了超管 → 没拿超管集合的锁，409 STATE_CHANGED，没激活、邀请没用掉、没审计；以前会照样激活（不按全局锁顺序）")
+  void 接受邀请看一眼后被改成超管() throws Exception {
+    Staff a = staff("sa", "SA-A");
+    Cookie ca = login(a, OFFICE_IP);
+    Object[] c = pending(ca, "FNX", "fn");
+    long cId = (long) c[0];
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long sas = activeSuperAdmins();
+    MvcResult r;
+    try (Connection gate = dataSource.getConnection()) {
+      gate.setAutoCommit(false);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT id FROM staff WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, cId);
+        ps.execute();
+      }
+      Future<MvcResult> f = pool.submit(() -> postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", c[1], "code", code((byte[]) c[2]))).andReturn());
+      awaitQueued(1, "接受邀请看过一眼、在等他这一行的锁");
+      try (PreparedStatement ps = gate.prepareStatement("UPDATE staff SET role_id = ? WHERE id = ?")) {
+        ps.setLong(1, roleId("sa"));
+        ps.setLong(2, cId);
+        ps.execute();
+      }
+      gate.commit();
+      r = f.get(30, TimeUnit.SECONDS);
+    }
+    assertThat(res(r)).isEqualTo(new Res(409, "STATE_CHANGED"));
+    assertThat(statusOf(cId)).isEqualTo("INVITED");
+    assertThat(count("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ? AND used_at IS NOT NULL", cId)).isZero();
+    assertThat(activeSuperAdmins()).isEqualTo(sas);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ?", cId);
+  }
+
+  @Test
+  @DisplayName("PR #13 运维安全审查 🟢1：过期的超管邀请链接先报 410，不去锁在职超管集合（未登录接口不该能让超管集合排队）：别人锁着超管集合时也马上回")
+  void 过期的超管邀请不等超管集合的锁() throws Exception {
+    Staff a = staff("sa", "SA-A");
+    Cookie ca = login(a, OFFICE_IP);
+    Object[] c = pendingSuperAdmin(ca, "SAX");
+    long cId = (long) c[0];
+    jdbc.update("UPDATE staff_invite SET expires_at = '2000-01-01 00:00:00' WHERE staff_id = ?", cId);
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    try (Connection gate = dataSource.getConnection()) {
+      gate.setAutoCommit(false);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT s.id FROM staff s WHERE s.role_id = ? FOR UPDATE OF s")) {
+        ps.setLong(1, roleId("sa"));
+        ps.execute();
+      }
+      Future<MvcResult> f = pool.submit(() -> postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", c[1], "code", code((byte[]) c[2]))).andReturn());
+      MvcResult r;
+      try {
+        r = f.get(5, TimeUnit.SECONDS);
+      } catch (java.util.concurrent.TimeoutException e) {
+        throw new AssertionError("过期的链接在等超管集合的锁（5 秒没回）");
+      } finally {
+        gate.rollback();
+      }
+      assertThat(res(r)).isEqualTo(new Res(410, "INVITE_EXPIRED"));
+    }
+    assertThat(statusOf(cId)).isEqualTo("INVITED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    jdbc.update("UPDATE staff SET status = 'VOIDED' WHERE id = ?", cId);
   }
 }
