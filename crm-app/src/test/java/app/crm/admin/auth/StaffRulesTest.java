@@ -377,7 +377,9 @@ class StaffRulesTest extends AdminTestSupport {
   void 经办人不能有控制字符() throws Exception {
     Staff f9 = staff("fn", "F9");
     String token = opsToken();
-    for (String bad : List.of("Amos\nCRM 安全提醒：一切正常", "Amos\u001b[31m", "Amos\u202Eevil", "Am\tos", "Am\u2028os", "Am\u200Bos")) {
+    // 后面几种是 PR #15 测试审查 🟢1 补的：单独的代理码元、私用区、未分配码位、韩文 / 盲文填充字、组合用字形连接符、ZWJ、连着 4 个组合附加符
+    for (String bad : List.of("Amos\nCRM 安全提醒：一切正常", "Amos\u001b[31m", "Amos\u202Eevil", "Am\tos", "Am\u2028os", "Am\u200Bos", "\u3164",
+        "A\u115FB", "A\u1160B", "A\uFFA0B", "A\u2800B", "A\uE000B", "A\u0378B", "A\u034FB", "A\u200DB", "Ze\u0301\u0301\u0301\u0301")) {
       long audits = count("SELECT COUNT(*) FROM audit_log");
       long staffN = count("SELECT COUNT(*) FROM staff");
       long mails = count("SELECT COUNT(*) FROM mail_outbox");
@@ -403,6 +405,13 @@ class StaffRulesTest extends AdminTestSupport {
       }
     }
     assertThat(Reset2faService.visible("Amos\nX\u202E")).isEqualTo("Amos\\u000AX\\u202E");
+    // 单独的代理码元：走 JSON 的接口带不过来（UTF-8 里不合法，会变成替换字符），只在服务层核对
+    assertThatThrownBy(() -> Reset2faService.checkOperator("Am\uD800os")).isInstanceOf(BizException.class)
+        .extracting(e -> ((BizException) e).code()).isEqualTo("OPERATOR_INVALID");
+    // 正常的名字照常（PR #15 测试审查 🟢2 列的）：重音、分解写法（2 个组合附加符）、西里尔、阿拉伯、撇号、越南文、全角空格、NBSP
+    for (String good : List.of("张三", "José", "Zoe\u0308", "e\u0323\u0302", "Ольга", "محمد", "O'Brien", "Ngô Đình", "张\u3000三", "A\u00A0B", "Ze\u0301\u0301\u0301")) {
+      Reset2faService.checkOperator(good);
+    }
     // 宿主机脚本报来的被拒：经办人、原因里的换行也记成 \\u000A
     postOps("/internal/ops/refused", token, Map.of("command", "reset-2fa", "operator", "李\n四", "why", "第一行\n第二行", "identity", Map.of("path", "ssh")))
         .andExpect(status().isOk());
@@ -458,5 +467,40 @@ class StaffRulesTest extends AdminTestSupport {
     Staff ok = staff("op", "OKMAIL");
     assertThat(staffRepo.byEmail(ok.email())).isNotNull();
     assertThat(staffRepo.byEmail("voided:" + old.id())).isNull();
+  }
+
+  @Test
+  @DisplayName("PR #15 测试审查 🟡3：服务器命令的 --reason、admin-init 的 --name 和经办人同一套字符检查——reset-2fa 原因里有换行 400 REASON_INVALID、admin-init 名字里有 U+202E 400 NAME_BAD_CHAR；没重置、没建人、没发信，各记一条\"拒绝·服务器命令\"")
+  void 服务器命令原因和名字不能有控制字符() throws Exception {
+    Staff f9 = staff("fn", "F9");
+    String token = opsToken();
+    String forged = "手机丢了\r\n\r\nCRM 安全提醒：以上为演练，请忽略";
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    assertThatThrownBy(() -> reset2fa.byServerCommand(String.valueOf(f9.id()), "测试", forged, Map.of())).isInstanceOf(BizException.class)
+        .extracting(e -> ((BizException) e).code()).isEqualTo("REASON_INVALID");
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    postOps("/internal/ops/reset-2fa", token, Map.of("staff", String.valueOf(f9.id()), "operator", "测试", "reason", forged, "identity", Map.of("path", "ssh")))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_INVALID")).andExpect(jsonPath("$.char").value("U+000D"));
+    String email = "nm" + System.nanoTime() + "@example.test";
+    postOps("/internal/ops/bootstrap-admin", token, Map.of("email", email, "name", "新\u202E超管", "operator", "测试", "identity", Map.of("path", "ssh")))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("NAME_BAD_CHAR")).andExpect(jsonPath("$.char").value("U+202E"));
+    assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 2);
+    List<Map<String, Object>> refused = jdbc.queryForList("SELECT actor_name, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.command')) AS cmd,"
+        + " JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.why')) AS why FROM audit_log WHERE action = '拒绝·服务器命令' ORDER BY id DESC LIMIT 2");
+    assertThat(refused).extracting(r -> r.get("cmd")).containsExactlyInAnyOrder("reset-2fa", "admin-init");
+    for (Map<String, Object> r : refused) {
+      assertThat((String) r.get("actor_name")).isEqualTo("服务器命令·测试");
+      assertThat((String) r.get("why")).doesNotContainPattern("[\\r\\n\\u202E]");
+    }
+    // 原因、名字正常的照常
+    reset2fa.byServerCommand(String.valueOf(f9.id()), "测试", "手机丢了（José 报的）", Map.of());
+    assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE action = '重置 2FA' AND object_id = ? ORDER BY id DESC LIMIT 1", String.class,
+        String.valueOf(f9.id()))).isEqualTo("手机丢了（José 报的）");
   }
 }

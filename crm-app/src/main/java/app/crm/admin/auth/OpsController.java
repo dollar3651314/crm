@@ -130,11 +130,14 @@ class OpsController {
   }
 
   /**
-   * --operator 不合格（没填、超长、有控制 / 格式字符）被 crm-app 拒掉的，也记一条"拒绝·服务器命令"（宿主机脚本只在它自己拒的时候记；PR #13 运维安全审查 🟢5）。
+   * --operator 不合格（没填、超长、有控制 / 格式字符），--reason、--name 有不许的字，被 crm-app 拒掉的，也记一条"拒绝·服务器命令"（宿主机脚本只在它自己拒的时候记；PR #13 运维安全审查 🟢5）。
    * 业务上的拒绝（没有这个员工、已有在职超管等）照旧只回错误，不在这里记
    */
+  /** crm-app 拒掉、要记"拒绝·服务器命令"的错误码：经办人没填 / 超长 / 有不许的字，--reason、--name 有不许的字（PR #15 测试审查 🟡3） */
+  static final java.util.Set<String> REFUSED_AUDITED = java.util.Set.of("OPERATOR_REQUIRED", "OPERATOR_TOO_LONG", "OPERATOR_INVALID", "REASON_INVALID", "NAME_BAD_CHAR");
+
   private void refusedOperator(BizException e, String command, String operator, Map<String, String> rawIdentity) {
-    if ("OPERATOR_REQUIRED".equals(e.code()) || "OPERATOR_TOO_LONG".equals(e.code()) || "OPERATOR_INVALID".equals(e.code())) reset.serverRefused(command, operator, e.getMessage(), identity(rawIdentity));
+    if (REFUSED_AUDITED.contains(e.code())) reset.serverRefused(command, operator, e.getMessage(), identity(rawIdentity));
   }
 
   /**

@@ -443,6 +443,8 @@ public class StaffService {
     if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "--email 格式不对");
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "--name 必填（最多 64 个字）");
+    // 员工名会显示在后台、写进审计和邀请：和经办人同一套字符检查（PR #15 测试审查 🟡3）
+    Reset2faService.checkChars("NAME_BAD_CHAR", "--name", n);
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
     if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
     String lc = normEmail(e);

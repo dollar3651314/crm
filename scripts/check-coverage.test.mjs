@@ -170,7 +170,7 @@ test('绕过：注释掉的用例不算（// 和 /* */，Java 和 JS 都一样�
   assert.equal(stripComments(x).length, x.length);
 });
 
-test('绕过：跳过的用例不算：skip、fixme、todo、xit、describe.skip、用例里调 test.skip()', () => {
+test('跳过的用例不算（字面上带 skip / todo，不标绕过组）：skip、fixme、todo、xit、describe.skip、用例里调 test.skip()', () => {
   notCounted('scripts/s1.test.mjs', "test.skip('AC-01-01 主路径', () => {});");
   notCounted('scripts/s2.test.mjs', "test.fixme('AC-01-01 主路径', async () => {});");
   notCounted('scripts/s3.test.mjs', "it.skip('AC-01-01 主路径', () => {});");
