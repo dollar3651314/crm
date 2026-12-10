@@ -225,7 +225,7 @@ public class StaffService {
   static final String VOIDED = "VOIDED";
 
   private static BizException voided() {
-    return new BizException(409, "INVITE_VOIDED", "这位员工的邀请已作废（首位超管激活时自动作废），不能恢复、不能重发；要用请新建员工");
+    return new BizException(409, "INVITE_VOIDED", "这位员工的邀请已作废（首位超管激活时自动作废），不能恢复、不能重发；同一邮箱暂时不能再新建，请联系 Amos");
   }
 
   /**

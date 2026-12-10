@@ -53,7 +53,9 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
 export function errorText(t: TFunction, e: unknown): string {
   if (e instanceof ApiError) {
     const variant = typeof e.extra.reason === 'string' ? `_${e.extra.reason}` : '';
-    return t([`err.${e.code}${variant}`, `err.${e.code}`], { ...e.extra, defaultValue: e.message || t('err.generic') });
+    // 后端带人数 n 的（ROLE_IN_USE）：按 count 取单复数（英文 member / members）
+    const count = typeof e.extra.n === 'number' ? { count: e.extra.n } : {};
+    return t([`err.${e.code}${variant}`, `err.${e.code}`], { ...e.extra, ...count, defaultValue: e.message || t('err.generic') });
   }
   return t('err.network');
 }

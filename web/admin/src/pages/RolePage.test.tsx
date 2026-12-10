@@ -75,7 +75,7 @@ test('🟡2 邀请已作废：列表里是单独的状态"邀请已作废"，统
   expect(within(table).getAllByText('已禁用')).toHaveLength(1);
   expect(within(screen.getByTestId('kpi-disabled')).getByText('1')).toBeInTheDocument();
   expect(within(screen.getByTestId('kpi-all')).getByText('4')).toBeInTheDocument();
-  expect(screen.getByTestId('kpi-all')).toHaveTextContent('另有 2 个邀请已作废（不算已禁用）');
+  expect(screen.getByTestId('kpi-all')).toHaveTextContent('其中 2 个邀请已作废（不算已禁用）');
   // 标签页：员工 4、角色 4
   expect(screen.getByRole('tab', { name: '员工 4' })).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('tab', { name: '角色 4' })).toBeInTheDocument();
@@ -83,10 +83,10 @@ test('🟡2 邀请已作废：列表里是单独的状态"邀请已作废"，统
   renderAt('/staff/11');
   const v = await screen.findByTestId('voided');
   expect(v).toHaveTextContent('邀请已作废');
-  expect(v).toHaveTextContent('原因：首位超管激活时自动作废；时间：2026-12-10 09:30（服务器时间）；操作人：Amos');
+  expect(v).toHaveTextContent('原因：首位超管激活时自动作废；时间：2026-12-10 09:30（服务器时间）；操作人：Amos。这个邀请不能恢复、不能重发；同一邮箱暂时不能再新建，请联系 Amos。');
   for (const b of ['恢复', '重发邀请', '禁用', '改角色', '重置 2FA']) expect(screen.queryByRole('button', { name: b })).toBeNull();
   await act(() => i18n.changeLanguage('en'));
-  expect(await screen.findByText('Reason: Voided automatically when the first super admin activated. Time: 2026-12-10 09:30 (server time). By: Amos. This invite cannot be restored or resent. Create the staff member again if needed.')).toBeInTheDocument();
+  expect(await screen.findByText('Reason: Voided automatically when the first super admin activated. Time: 2026-12-10 09:30 (server time). By: Amos. This invite cannot be restored or resent, and the same email cannot be used for a new staff member for now. Contact Amos.')).toBeInTheDocument();
   expect(screen.getAllByText('Invite voided').length).toBeGreaterThan(0);
 });
 
@@ -216,6 +216,9 @@ test('角色列表：权限点 n / 总数、数据范围、用的员工、状态
   const old = rows.find((r) => r.textContent?.includes('旧角色'))!;
   expect(old).toHaveTextContent('名下');
   expect(old).toHaveTextContent('已停用');
+  // PR #12 产品审查 🟢2：角色状态是"启用 / 已停用"（不是"生效中"）
+  expect(within(fa).getByText('启用')).toBeInTheDocument();
+  expect(table).not.toHaveTextContent('生效中');
   expect(within(old).getByRole('button', { name: /启\s*用/ })).toBeInTheDocument();
   expect(screen.getByTestId('kpi-roles')).toHaveTextContent('4');
   expect(screen.getByTestId('kpi-roles')).toHaveTextContent('已停用 1 个');
@@ -404,4 +407,57 @@ test('R-14-08 被拒的那次请求是 403 PERM_CHANGED（权限被去掉）：�
   // 新权限没有 XT-01：员工页变成"没有权限"，菜单里没有员工与角色
   expect(await screen.findByText('没有权限')).toBeInTheDocument();
   expect(within(screen.getByRole('navigation', { name: '主菜单' })).queryByRole('link', { name: '员工与角色' })).toBeNull();
+});
+
+// ---------------------------------------------------------------- PR #12 产品审查：英文单复数、IB 申请只认 SP-08、无权限页"回首页"
+
+test('🟡2 🟢1 统计卡"其中 N 个邀请已作废"：英文 1 个是单数 invite、2 个是复数 invites；中文 1 个也对', async () => {
+  const staff = (n: number) => [row(), ...Array.from({ length: n }, (_, i) => row({ id: 30 + i, name: `V${i}`, status: 'VOIDED' }))];
+  let n = 1;
+  loggedIn({ '/api/admin/staff': () => json(staff(n)), '/api/admin/roles': () => json(ROLES) }, SA);
+  const first = renderAt('/staff');
+  expect(await screen.findByTestId('kpi-all')).toHaveTextContent('其中 1 个邀请已作废（不算已禁用）');
+  await act(() => i18n.changeLanguage('en'));
+  expect(screen.getByTestId('kpi-all')).toHaveTextContent('Includes 1 voided invite (not counted as disabled)');
+  first.unmount();
+  n = 2;
+  renderAt('/staff');
+  await vi.waitFor(() => expect(screen.getByTestId('kpi-all')).toHaveTextContent('Includes 2 voided invites (not counted as disabled)'));
+});
+
+test('🟢1 英文单复数：编辑角色的"有员工在用"提示、停用被拒 ROLE_IN_USE 的错误文字，1 个用单数、2 个用复数', async () => {
+  const { ApiError, errorText } = await import('../api');
+  await i18n.changeLanguage('en');
+  const t = i18n.t.bind(i18n);
+  expect(t('role.usersWarn', { count: 1 })).toMatch(/^1 staff member uses this role\./);
+  expect(t('role.usersWarn', { count: 2 })).toMatch(/^2 staff members use this role\./);
+  const err = (n: number) => new ApiError(409, 'ROLE_IN_USE', '先把 n 位员工换成别的角色', { n });
+  expect(errorText(t, err(1))).toBe('First move 1 staff member to another role.');
+  expect(errorText(t, err(2))).toBe('First move 2 staff members to another role.');
+  await i18n.changeLanguage('zh-CN');
+  expect(errorText(i18n.t.bind(i18n), err(3))).toBe('先把 3 位员工换成别的角色');
+});
+
+test('🟡4 IB 申请只认 SP-08：只有 KH-14 的员工菜单里没有"IB 申请"，直接输网址是"没有权限"；点"回首页"回到首页。有 SP-08 的能看', async () => {
+  stubApi({
+    '/api/admin/me': () => json({ staffId: 5, name: '销售', superAdmin: false, testAdmin: false, perms: ['KH-01', 'KH-14'] }),
+    '/api/ping': () => json({ serverOffsetHours: 2 }),
+  });
+  const first = renderAt('/ibapps');
+  expect(await screen.findByText('没有权限')).toBeInTheDocument();
+  expect(within(screen.getByRole('navigation', { name: '主菜单' })).queryByRole('link', { name: 'IB 申请' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: /回\s*首\s*页/ }));
+  expect(screen.getByTestId('where')).toHaveTextContent(/^\/home$/);
+  expect(screen.queryByText('没有权限')).toBeNull();
+  first.unmount();
+  vi.unstubAllGlobals();
+  wide();
+  stubApi({
+    '/api/admin/me': () => json({ staffId: 6, name: '审核', superAdmin: false, testAdmin: false, perms: ['SP-01', 'SP-08'] }),
+    '/api/ping': () => json({ serverOffsetHours: 2 }),
+  });
+  renderAt('/ibapps');
+  expect(await within(await screen.findByRole('navigation', { name: '主菜单' })).findByRole('link', { name: 'IB 申请' })).toBeInTheDocument();
+  expect(screen.queryByText('没有权限')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'IB 申请' })).toBeInTheDocument();
 });

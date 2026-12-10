@@ -46,8 +46,8 @@ export const MENU: MenuGroup[] = [
       { key: 'ibtree', batch: 5, perms: ['IB-01'] },
       { key: 'plans', batch: 5, perms: ['FY-01', 'FY-02', 'FY-03'] },
       { key: 'commission', batch: 5, perms: ['FY-05'] },
-      // IB 申请：审核是 SP-08、发起是 KH-14（推断：原型 PAGEP 是 ib.apps，权限点总表里没有单独的"看 IB 申请"）
-      { key: 'ibapps', batch: 5, perms: ['SP-08', 'KH-14'] },
+      // IB 申请：只认 SP-08（IB 申请审核）。KH-14（发起升级）不给看：会让销售看到全部 IB 申请，数据范围没定义（PR #12 产品审查 🟡4，产品在说明书 31 补）
+      { key: 'ibapps', batch: 5, perms: ['SP-08'] },
       { key: 'mt5', batch: 2, perms: ['MT-01'] },
     ],
   },

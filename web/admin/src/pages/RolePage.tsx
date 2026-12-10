@@ -312,7 +312,7 @@ export function RoleEditPage({ copy = false }: { copy?: boolean }) {
             })}
           </div>
           {!me?.superAdmin && !lock && <p className="hint">{t('role.starOnlySa')}</p>}
-          {editing && src && src.users > 0 && <Alert type="warning" showIcon message={t('role.usersWarn', { n: src.users })} style={{ marginBottom: 12 }} />}
+          {editing && src && src.users > 0 && <Alert type="warning" showIcon message={t('role.usersWarn', { count: src.users })} style={{ marginBottom: 12 }} />}
           {!lock && (
             <>
               <label className="field">

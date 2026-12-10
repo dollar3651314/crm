@@ -67,6 +67,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await open(page, lang, '/staff');
       await expect(page.locator('.ant-table-wrapper tbody tr.ant-table-row')).toHaveCount(STAFF.length);
       await expect(page.getByTestId('kpi-disabled').locator('.v')).toHaveText('1');
+      await expect(page.getByTestId('kpi-all')).toContainText(lang === 'en' ? 'Includes 2 voided invites (not counted as disabled)' : '其中 2 个邀请已作废（不算已禁用）');
       await inside(page, '.lstats .kpi', width, label('员工统计卡'));
       const tops = await page.locator('.lstats .kpi').evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().top)));
       if (width === 390) {
@@ -149,4 +150,35 @@ for (const w of [1280, 1440]) {
     await inside(page, '.staff-table tbody td:last-child button', w, `${w} 员工列表的按钮`);
     await ctx.close();
   });
+}
+
+// PR #12 产品审查 🟢3、🟡4：没有权限的页有"回首页"按钮——手机 390、宽屏 1440，中英文下按钮在首屏内、点了回首页。
+// 只有 KH-14（发起 IB 升级）的员工直接输 IB 申请的网址：IB 申请只认 SP-08，所以是"没有权限"，菜单里也没有"IB 申请"。
+// 对着没修的构建跑过、会失败（PR 里写了结果）：去掉"回首页"按钮 → 找不到按钮。
+const KH14 = { staffId: 5, name: 'Sales', superAdmin: false, testAdmin: false, perms: ['KH-01', 'KH-14'] };
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1440]) {
+    test(`没有权限页 ${width} 宽（${lang}）："回首页"按钮在首屏内，点了回首页；只有 KH-14 看不到 IB 申请（PR #12 产品审查）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+      const page = await ctx.newPage();
+      await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+      await page.route('**/api/admin/me', (r) => r.fulfill({ json: KH14 }));
+      await page.goto('/admin/ibapps');
+      const zh = lang === 'zh-CN';
+      await expect(page.getByText(zh ? '没有权限' : "You don't have permission to view this page").first()).toBeVisible();
+      const back = page.getByRole('button', { name: zh ? /回\s*首\s*页/ : 'Back to home' });
+      await expect(back, `${lang} / ${width}：没找到"回首页"按钮`).toBeVisible();
+      const b = (await back.boundingBox())!;
+      expect(b.x, `${lang} / ${width}：回首页按钮左边出界`).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width, `${lang} / ${width}：回首页按钮右边出界`).toBeLessThanOrEqual(width);
+      expect(b.y + b.height, `${lang} / ${width}：回首页按钮下沿 ${Math.round(b.y + b.height)} 超过窗口高 844`).toBeLessThanOrEqual(844);
+      await noPageScroll(page, `${lang} / ${width} / 没有权限页`);
+      // 菜单里没有 IB 申请（手机菜单收在抽屉里：只看 DOM 里有没有这个链接）
+      await expect(page.locator('a[href="/admin/ibapps"]')).toHaveCount(0);
+      await back.click();
+      await expect(page).toHaveURL(/\/admin\/home$/);
+      await expect(page.getByRole('button', { name: zh ? /回\s*首\s*页/ : 'Back to home' })).toHaveCount(0);
+      await ctx.close();
+    });
+  }
 }

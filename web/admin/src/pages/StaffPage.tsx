@@ -63,10 +63,21 @@ function TwoFa({ r }: { r: StaffRow }) {
   return <>{r.has2fa ? t('staff.bound') : t('staff.unbound')}</>;
 }
 
-/** 没有权限点：不显示内容，显示"无权限"（R-31-01）；直接输网址进来也一样 */
+/** 没有权限点：不显示内容，显示"无权限"（R-31-01）；直接输网址进来也一样。给"回首页"按钮（PR #12 产品审查 🟢3），首页人人都能看 */
 export function NoPermission() {
   const { t } = useTranslation();
-  return <Result status="403" title={t('staff.noPermission')} />;
+  const navigate = useNavigate();
+  return (
+    <Result
+      status="403"
+      title={t('staff.noPermission')}
+      extra={
+        <Button type="primary" onClick={() => navigate('/home')}>
+          {t('staff.backHome')}
+        </Button>
+      }
+    />
+  );
 }
 
 /**
@@ -326,7 +337,7 @@ export function StaffListPage() {
       {rows && (
         <Kpis
           items={[
-            { k: t('staff.kpiAll'), v: rows.length, d: voided ? t('staff.kpiVoided', { n: voided }) : undefined, id: 'all' },
+            { k: t('staff.kpiAll'), v: rows.length, d: voided ? t('staff.kpiVoided', { count: voided }) : undefined, id: 'all' },
             { k: t('staff.st.ACTIVE'), v: n('ACTIVE'), id: 'active' },
             { k: t('staff.kpiInvited'), v: n('INVITED'), id: 'invited' },
             { k: t('staff.st.DISABLED'), v: n('DISABLED'), id: 'disabled' },
