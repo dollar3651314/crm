@@ -1,0 +1,115 @@
+package app.crm.approval.api;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import app.crm.approval.internal.ApprovalRepo;
+import app.crm.approval.internal.ApprovalRepo.TypeRow;
+import app.crm.approval.internal.TestApprovalHandler;
+import app.crm.common.audit.Audit;
+import app.crm.common.docno.DocNoAllocator;
+import app.crm.common.error.BizException;
+import app.crm.common.guard.NonProductionOnly;
+import app.crm.common.guard.ProductionGuard;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.Profile;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+/** 审批中心的单元测试（不起 Spring、不连库）：锁顺序（业务单 → 审批单）、生产里测试类型的几道拦截。 */
+class ApprovalCenterUnitTest {
+  static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 9, 8, 0);
+
+  final ApprovalRepo repo = mock(ApprovalRepo.class);
+  final Audit audit = mock(Audit.class);
+  final DocNoAllocator docNo = mock(DocNoAllocator.class);
+  final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+  final ApprovalTypeHandler handler = mock(ApprovalTypeHandler.class);
+
+  @BeforeEach
+  void tx() {
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+  }
+
+  @AfterEach
+  void noTx() {
+    TransactionSynchronizationManager.setActualTransactionActive(false);
+  }
+
+  ApprovalCenter center(String... profiles) {
+    MockEnvironment env = new MockEnvironment();
+    env.setActiveProfiles(profiles);
+    return new ApprovalCenter(repo, audit, Clock.fixed(Instant.parse("2026-12-09T08:00:00Z"), ZoneOffset.UTC), docNo, events, List.of(handler), env,
+        mock(PlatformTransactionManager.class), 30);
+  }
+
+  static Approval pending(long id, String type) {
+    return new Approval(id, "APR-1", type, "REF-1", "单子", null, Approval.BY_STAFF, 99L, "发起人", Approval.PENDING, null, null, null, NOW.plusDays(1), NOW, null,
+        null, null);
+  }
+
+  @Test
+  @DisplayName("锁顺序（05-5，Amos 12-10 定）：领取时先锁业务单（类型处理器的 lockSubject），再锁审批单（FOR UPDATE OF a）")
+  void 先锁业务单再锁审批单() {
+    when(handler.type()).thenReturn("X");
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    Approval a = pending(1, "X");
+    when(repo.peek(1)).thenReturn(a);
+    when(repo.lockForUpdate(1)).thenReturn(a);
+    when(repo.claim(anyLong(), anyLong(), anyString(), any())).thenReturn(true);
+    Reviewer r = new Reviewer(7, "审核人", "r@example.test", false, Set.of("SP-01", "SP-02"), null, "203.0.113.8");
+    assertThat(center("test").claim(r, 1)).isTrue();
+    InOrder o = inOrder(handler, repo);
+    o.verify(handler).lockSubject(a);
+    o.verify(repo).lockForUpdate(1);
+    o.verify(repo).claim(1, 7, "审核人", NOW);
+  }
+
+  @Test
+  @DisplayName("生产里新建测试审批单 → 403 TEST_TYPE_IN_PRODUCTION：不取单号、不插行、不记审计（即使有人把测试处理器注册进了生产）")
+  void 生产里不能建测试单() {
+    when(handler.type()).thenReturn(TestApprovalHandler.TYPE);
+    when(repo.type(TestApprovalHandler.TYPE)).thenReturn(new TypeRow("TEST", "测试审批", "Test approval", "SP-01", 1440, true, true));
+    ApprovalCenter prod = center("prod");
+    assertThatThrownBy(() -> prod.create(TestApprovalHandler.TYPE, null, "测试", "{}", Approval.BY_STAFF, 1L, "x", null, null))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(403);
+          assertThat(e.code()).isEqualTo("TEST_TYPE_IN_PRODUCTION");
+        });
+    verifyNoInteractions(docNo, audit);
+    verify(repo, never()).insert(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any(), anyString(), any(), any());
+    // 非生产可以建（对照）
+    when(docNo.next(any(), any())).thenReturn("APR-1");
+    when(repo.insert(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any(), anyString(), any(), any())).thenReturn(5L);
+    assertThat(center("test").create(TestApprovalHandler.TYPE, null, "测试", "{}", Approval.BY_STAFF, 1L, "x", Audit.Actor.system(), null))
+        .isEqualTo(5L);
+  }
+
+  @Test
+  @DisplayName("测试类型处理器只在非生产 profile 注册（@Profile 非生产），并带 @NonProductionOnly（生产里被注册进来时 ProductionGuard 拒绝启动）")
+  void 测试处理器只在非生产() {
+    assertThat(TestApprovalHandler.class.getAnnotation(Profile.class).value()).containsExactly(ProductionGuard.NON_PROD);
+    assertThat(TestApprovalHandler.class.isAnnotationPresent(NonProductionOnly.class)).isTrue();
+  }
+}

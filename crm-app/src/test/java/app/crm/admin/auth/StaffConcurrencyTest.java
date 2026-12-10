@@ -7,16 +7,12 @@ import jakarta.servlet.http.Cookie;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -31,19 +27,13 @@ import tools.jackson.databind.JsonNode;
  * 为了让两个请求一定"同时"走到加锁那一步，测试先用另一条数据库连接锁住它们都要锁的那一行（"闸门"），两个请求都排上队后再放开：
  * 这样锁顺序不对、少加锁的写法每次都能暴露出来，而不是碰运气。闸门放开后两个请求谁先谁后不固定，断言只看不变量和返回码集合。
  * "都排上队"不靠睡一会儿：轮询 performance_schema.data_lock_waits，看到两个事务都在等锁（或者第二个根本不用等锁、已经做完）才放开闸门
- * （PR #13 测试审查 🟡4：原来第二个请求靠等 1.5 秒，慢机器上可能变成假并发）。运行账号没有这张表的权限，用迁移账号读
- * （scripts/ci-db-accounts.sh 只给了它 data_lock_waits 的 SELECT；只在 CI 和本机测试库这样建，服务器上不这样建）。
+ * （PR #13 测试审查 🟡4：原来第二个请求靠等 1.5 秒，慢机器上可能变成假并发）。闸门、排队、两个请求的结果这些共用件在 {@link ConcurrencySupport}（第 1 批 D2 抽出来，审批中心的并发用例也用）。
  */
-class StaffConcurrencyTest extends AdminTestSupport {
+class StaffConcurrencyTest extends ConcurrencySupport {
 
-  @Autowired
-  DataSource dataSource;
   @Autowired
   StaffService staffService;
-  @Autowired
-  org.springframework.core.env.Environment env;
 
-  final ExecutorService pool = Executors.newFixedThreadPool(2);
   final List<Long> disabledOthers = new ArrayList<>();
 
   @AfterEach
@@ -51,18 +41,6 @@ class StaffConcurrencyTest extends AdminTestSupport {
     pool.shutdownNow();
     for (long o : disabledOthers) jdbc.update("UPDATE staff SET status = 'ACTIVE' WHERE id = ?", o);
     disabledOthers.clear();
-  }
-
-  long count(String sql, Object... args) {
-    return jdbc.queryForObject(sql, Long.class, args);
-  }
-
-  Map<String, Object> req(Object... kv) {
-    Map<String, Object> m = new LinkedHashMap<>();
-    for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
-    m.putIfAbsent("reason", "并发测试");
-    m.putIfAbsent("confirm", true);
-    return m;
   }
 
   /** 在职超管只留这两个（别的用例留下的先停掉，用完恢复） */
@@ -75,85 +53,6 @@ class StaffConcurrencyTest extends AdminTestSupport {
 
   long activeSuperAdmins() {
     return count("SELECT COUNT(*) FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'");
-  }
-
-  /** 现在有几个事务在等行锁 */
-  long lockWaits() throws java.sql.SQLException {
-    try (Connection c = java.sql.DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
-        env.getProperty("spring.flyway.password", ""));
-        java.sql.Statement st = c.createStatement();
-        java.sql.ResultSet rs = st.executeQuery("SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits")) {
-      rs.next();
-      return rs.getLong(1);
-    }
-  }
-
-  /**
-   * 等到"在等锁的事务 + done 里已经做完的任务"至少 n 个（第二个请求不用等锁就做完了也算到位：那说明它根本不和第一个争锁）。
-   * 20 秒没到位就失败：没排上队就不是真并发，测不出锁顺序。
-   */
-  void awaitQueued(int n, String what, Future<?>... done) throws Exception {
-    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-    while (true) {
-      long waiting = lockWaits();
-      long finished = java.util.Arrays.stream(done).filter(Future::isDone).count();
-      if (waiting + finished >= n) return;
-      if (System.nanoTime() > end) throw new AssertionError(what + "：20 秒内没排上队（在等锁的事务 " + waiting + " 个，做完的 " + finished + " 个）");
-      Thread.sleep(20);
-    }
-  }
-
-  /** 闸门：用另一条连接先拿住两个请求都要的锁 */
-  interface Gate {
-    void hold(Connection c) throws Exception;
-  }
-
-  /** 一个请求的结果：状态码 + 错误码（成功时是 OK） */
-  record Res(int status, String code) {
-    @Override
-    public String toString() {
-      return status + " " + code;
-    }
-  }
-
-  static Res res(MvcResult r) throws Exception {
-    int st = r.getResponse().getStatus();
-    if (st == 200) return new Res(200, "OK");
-    JsonNode b = body(r);
-    return new Res(st, b.path("code").asString());
-  }
-
-  /**
-   * 用另一条连接锁住 gateSql 选中的行（闸门），同时发出两个请求；first 先发、等它排上队再发 second（两个请求的入队顺序固定），
-   * 都排上队后放开闸门，返回两个结果（按 first、second 的顺序）。
-   */
-  List<Res> race(String gateSql, Object gateArg, Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
-    return race(gateSql, List.of(gateArg), first, second);
-  }
-
-  List<Res> race(String gateSql, List<?> gateArgs, Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
-    return race(c -> {
-      try (PreparedStatement ps = c.prepareStatement(gateSql)) {
-        for (int i = 0; i < gateArgs.size(); i++) ps.setObject(i + 1, gateArgs.get(i));
-        ps.execute();
-      }
-    }, first, second);
-  }
-
-  /** 闸门是任意语句（例如插一行占住唯一键）；放开时回滚，闸门做的事不留下 */
-  List<Res> race(Gate g, Callable<MvcResult> first, Callable<MvcResult> second) throws Exception {
-    try (Connection gate = dataSource.getConnection()) {
-      gate.setAutoCommit(false);
-      g.hold(gate);
-      Future<MvcResult> f1 = pool.submit(first);
-      awaitQueued(1, "第一个请求等闸门");
-      assertThat(f1.isDone()).as("闸门没放开时第一个请求应该在排队等锁").isFalse();
-      Future<MvcResult> f2 = pool.submit(second);
-      awaitQueued(2, "第二个请求排在第一个后面（或不用等锁已经做完）", f2);
-      assertThat(f1.isDone()).as("闸门没放开时第一个请求应该还在排队").isFalse();
-      gate.rollback();
-      return List.of(res(f1.get(30, TimeUnit.SECONDS)), res(f2.get(30, TimeUnit.SECONDS)));
-    }
   }
 
   /** 两个超管同时对调：A 对 B、B 对 A 做同一件事（禁用 / 改成别的角色） */
@@ -183,16 +82,6 @@ class StaffConcurrencyTest extends AdminTestSupport {
   @DisplayName("🟡1 两个超管同时互相禁用（A 禁 B、B 禁 A，在职超管只有他们俩）：不死锁、没有 500；一个成功、另一个 409 最后一个超管，剩一个在职超管")
   void 两个超管同时互相禁用() throws Exception {
     swap("disable", req("reason", "互相禁用"));
-  }
-
-  /** 直接调服务层（不经过接口）：返回成功 OK、业务拒绝的错误码，或别的异常的类名 */
-  static String outcome(Future<?> f) throws Exception {
-    try {
-      f.get(30, TimeUnit.SECONDS);
-      return "OK";
-    } catch (java.util.concurrent.ExecutionException e) {
-      return e.getCause() instanceof BizException b ? b.code() : e.getCause().getClass().getSimpleName();
-    }
   }
 
   static AdminContext saCtx(Staff s) {

@@ -12,6 +12,7 @@ import org.springframework.context.EnvironmentAware;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
+import org.springframework.util.ClassUtils;
 
 /**
  * 生产防误用（技术方案 1.3、12.4；照 Trading 的 E2eGuard）。<b>默认按生产对待</b>：只有显式带了 {@code dev}、{@code test}、{@code e2e}、{@code staging}
@@ -26,7 +27,8 @@ import org.springframework.stereotype.Component;
  *   <li>后台会话 Cookie 不带 Secure；邮件服务器指向 mt5-sim 里的 SMTP 模拟；</li>
  *   <li>客户端 IP 的两项没配（PR #8 运维安全复审 🟡2）：{@code crm.net.trusted-proxies}（web 的固定地址）为空 → 所有人都是 web 的地址，白名单和按 IP 限次失效；
  *       {@code crm.net.unreliable-client-ips}（网桥网关）为空 → "取不到真实 IP"的判断悄悄失效；</li>
- *   <li>后台地址 {@code crm.admin.public-url}（{@code CRM_ADMIN_URL}，邀请邮件里的链接）没填或不是 https。</li>
+ *   <li>后台地址 {@code crm.admin.public-url}（{@code CRM_ADMIN_URL}，邀请邮件里的链接）没填或不是 https；</li>
+ *   <li>注册了只给测试环境的 Bean（类上有 {@link NonProductionOnly}，例如测试审批类型的处理器；第 1 批 D2，本来靠 {@code @Profile} 不注册，这是第二道）。</li>
  * </ul>
  */
 @Component
@@ -85,9 +87,26 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
     }
   }
 
+  /** 生产里注册了的只给测试环境的 Bean（类上有 {@link NonProductionOnly}）：每个一条 */
+  public static List<String> testOnlyBeans(ConfigurableListableBeanFactory beanFactory) {
+    List<String> out = new ArrayList<>();
+    for (String name : beanFactory.getBeanDefinitionNames()) {
+      String cls = beanFactory.getBeanDefinition(name).getBeanClassName();
+      if (cls == null) continue;
+      try {
+        Class<?> c = ClassUtils.forName(cls, beanFactory.getBeanClassLoader());
+        if (c.isAnnotationPresent(NonProductionOnly.class)) out.add("生产里注册了只给测试环境的 Bean：" + c.getSimpleName());
+      } catch (ClassNotFoundException | LinkageError e) {
+        // 认不出的类不是我们的，跳过
+      }
+    }
+    return out;
+  }
+
   @Override
   public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
-    List<String> p = problems(env);
+    List<String> p = new ArrayList<>(problems(env));
+    if (isProduction(env)) p.addAll(testOnlyBeans(beanFactory));
     if (!p.isEmpty()) throw new IllegalStateException("拒绝以生产配置启动：" + String.join("；", p));
   }
 }

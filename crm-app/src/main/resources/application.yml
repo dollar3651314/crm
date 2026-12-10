@@ -75,6 +75,9 @@ crm:
     cookie-secure: ${CRM_COOKIE_SECURE:true}
     # 后台的访问地址（邀请邮件里的链接用；不带结尾的 /）。生产必须是 https（ProductionGuard）
     public-url: ${CRM_ADMIN_URL:}
+  approval:
+    # 审批单领取锁定多少分钟（R-16-02，说明书 16.6"领取锁定 30 分钟"；超管改的界面在做设置页时加，Amos 12-10 定第 1 批只做配置项）
+    claim-minutes: 30
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}
