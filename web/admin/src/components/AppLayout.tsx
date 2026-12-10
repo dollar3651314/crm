@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Badge, Button, Tag } from 'antd';
 import { BellOutlined, LogoutOutlined, MenuOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import names from '../../../names.json';
+import { adminName } from '../config/names';
 import { MENU_ITEMS, visibleMenu } from '../config/menu';
 import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
@@ -33,7 +33,7 @@ function useNarrow() {
  * 顶栏右边是登录的员工名和"退出"（第 1 批 B）。未读数、角标第 1 批 E（通知）接上，现在是 0。
  */
 export function AppLayout() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   const current = MENU_ITEMS.find((m) => pathname === `/${m.key}` || pathname.startsWith(`/${m.key}/`));
@@ -65,7 +65,7 @@ export function AppLayout() {
       <nav className="side" aria-label={t('shell.mainMenu')}>
         <div className="brand">
           <span className="lg">CRM</span>
-          {names.admin}
+          {adminName(i18n.language)}
         </div>
         {visibleMenu(me).map((g) => (
           <div key={g.key}>

@@ -60,8 +60,8 @@ public class StaffService {
     return utc == null ? null : ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(MINUTE);
   }
 
-  /** 列表、详情里的一行（时间按服务器时间到分钟） */
-  static Map<String, Object> view(StaffAuthRepo.StaffRow r) {
+  /** 列表、详情里的一行（时间按服务器时间到分钟）。2FA 重置后：24 小时内 resetPending（待重新绑定），过了 resetExpired（已作废，要再重置一次；R-14-11） */
+  Map<String, Object> view(StaffAuthRepo.StaffRow r) {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("id", r.id());
     m.put("name", r.name());
@@ -71,28 +71,30 @@ public class StaffService {
     m.put("roleCode", r.roleCode());
     m.put("status", r.status());
     m.put("has2fa", r.has2fa());
-    m.put("resetPending", r.totpResetAt() != null);
+    boolean expired = r.totpResetAt() != null && !now().isBefore(r.totpResetAt().plus(AdminAuthService.RESET_TTL));
+    m.put("resetPending", r.totpResetAt() != null && !expired);
+    m.put("resetExpired", expired);
     m.put("lastLoginAt", wall(r.lastLoginAt()));
     m.put("createdAt", wall(r.createdAt()));
     return m;
   }
 
   public List<Map<String, Object>> list() {
-    return repo.staffList().stream().map(StaffService::view).toList();
+    return repo.staffList().stream().map(this::view).toList();
   }
 
-  /** 详情：另给这个人能不能点"重置 2FA"（有 XT-09、不是自己、在职，S-Q57、AC-14-64）、能不能重发邀请 */
+  /** 详情：另给这个人能不能点"重置 2FA"（有 XT-09、不是自己、在职、对方是超管时自己也要是超管，S-Q57、AC-14-64）、能不能重发邀请 */
   public Map<String, Object> detail(AdminContext ctx, long id) {
     StaffAuthRepo.StaffRow r = repo.staffRow(id);
     if (r == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     Map<String, Object> m = view(r);
     m.put("self", ctx.staffId() == id);
-    m.put("canReset2fa", ctx.has(Perms.XT_09) && ctx.staffId() != id && "ACTIVE".equals(r.status()));
+    m.put("canReset2fa", ctx.has(Perms.XT_09) && ctx.staffId() != id && "ACTIVE".equals(r.status()) && ("sa".equals(r.roleCode()) ? ctx.superAdmin() : true));
     m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && ("sa".equals(r.roleCode()) ? ctx.superAdmin() : true));
     return m;
   }
 
-  /** 新建员工时能选的角色：启用的；销售类要团队（第 2 批）先不给；"超管"只有超管看得到 */
+  /** 新建员工时能选的角色：启用的；销售类要团队（团队功能第 2 批上线）先不给；"超管"只有超管看得到 */
   public List<Map<String, Object>> assignableRoles(AdminContext ctx) {
     return repo.roles().stream().filter(r -> "ACTIVE".equals(r.status()) && !needsTeam(r.code()) && (ctx.superAdmin() || !"sa".equals(r.code())))
         .map(r -> Map.<String, Object>of("id", r.id(), "name", r.name(), "code", r.code() == null ? "" : r.code())).toList();
@@ -109,7 +111,7 @@ public class StaffService {
 
   private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role) {
     if (role == null || !"ACTIVE".equals(role.status())) throw new BizException(400, "ROLE_INVALID", "角色不存在或已停用");
-    if (needsTeam(role.code())) throw new BizException(400, "TEAM_REQUIRED", "销售类角色要选团队，团队在第 2 批上线后才能选");
+    if (needsTeam(role.code())) throw new BizException(400, "TEAM_REQUIRED", "销售、销售主管要先有团队，团队功能上线后才能新建");
     if ("sa".equals(role.code()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
   }
 
@@ -218,7 +220,7 @@ public class StaffService {
       id = repo.insertStaff(e, lc, n, sa.id(), now());
       action = "首位超管·新建";
     }
-    String actorName = "服务器命令·" + ("console-root".equals(identity.get("path")) ? "控制台 root·" : "") + operator.strip();
+    String actorName = Reset2faService.serverActorName(identity, operator);
     Map<String, Object> after = new LinkedHashMap<>();
     after.put("email", AdminAuthService.maskEmail(lc));
     after.put("name", existing != null ? existing.name() : n);

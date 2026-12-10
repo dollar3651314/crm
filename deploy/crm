@@ -2,11 +2,13 @@
 # crm 服务器工具包（第 0 批最小版，技术方案 13.3、13.4；全版在第 8 批）。只在开发机和 CI 里验证过，没在任何服务器上跑过。
 # 服务器上的命令都由 Amos 执行（智能体没有服务器 SSH）。
 #
-#   crm install [--dry-run]   装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器
+#   crm install [--dry-run] [--harden-loginuid]
+#                             装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器。
+#                             --harden-loginuid 才装 auditd、开内核 --loginuid-immutable（整台机器生效，默认不开）
 #   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库、Redis 只在没起时启动，从不重建），换完等健康检查通过
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
 #                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
-#                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒。核对完进 crm-app 容器重置
+#                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒（loginuid 没锁定时写明"未锁定，仅记录"）。核对完进 crm-app 容器重置
 #   crm admin-init --email <邮箱> --name <姓名> --operator <姓名> --confirm
 #                             建首位超管（一个在职超管都没有时才能用；开发计划 07"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）。
 #                             执行人核对同 reset-2fa；打印一次性的邀请链接（72 小时），打开后设密码、绑 2FA
@@ -47,6 +49,8 @@ alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm 
 run() {
   if [ "$DRY" = 1 ]; then say "[演练] $*"; else "$@"; fi
 }
+# 是不是 root（测试 source 本文件后替换它，让 CI 的普通用户也能跑完 install、reload-web 的主流程，PR #10 测试审查 🟡6）
+is_root() { [ "$(id -u)" = 0 ]; }
 
 # 安装目录按真实路径判断（运维安全审查 🟡1）：不能是 / 或 /opt，不能是别的项目的目录、也不能是它们的上级
 guard_paths() {
@@ -151,8 +155,8 @@ other_projects() {
 
 write_nightly_timer() {
   # 技术方案 13.4：夜间任务链由系统级 crm-nightly.service 跑（不经过允许名单，入口 crm nightly --from-timer 只认这个单元）。
-  # 服务器日 0 点 = 纽约 17:00（技术方案 10.1），定时器按纽约时间写，夏令时自动跟着变；17:05 跑，留 5 分钟给 MT5 那边收尾【推断】
-  say "写 crm-nightly.service / crm-nightly.timer（每天服务器时间 00:05 调一次 crm nightly --from-timer）"
+  # 服务器日 0 点 = 纽约 17:00（技术方案 10.1），定时器按纽约时间写，夏令时自动跟着变；00:20 启动（技术方案 7.2 夜间任务链"1（00:20 启动）"）
+  say "写 crm-nightly.service / crm-nightly.timer（每天服务器时间 00:20 调一次 crm nightly --from-timer）"
   if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-nightly.service、crm-nightly.timer"; return; fi
   cat >"$CRM_SYSTEMD_DIR/crm-nightly.service" <<UNIT
 [Unit]
@@ -164,9 +168,9 @@ ExecStart=$CRM_HOME/crm nightly --from-timer
 UNIT
   cat >"$CRM_SYSTEMD_DIR/crm-nightly.timer" <<UNIT
 [Unit]
-Description=crm: run the nightly chain at 00:05 server time (17:05 New York)
+Description=crm: run the nightly chain at 00:20 server time (17:20 New York)
 [Timer]
-OnCalendar=*-*-* 17:05:00 America/New_York
+OnCalendar=*-*-* 17:20:00 America/New_York
 Persistent=true
 [Install]
 WantedBy=timers.target
@@ -174,12 +178,14 @@ UNIT
 }
 
 # 控制台 root 路径的加固（PR #8 运维安全复审 🟡1）：内核审计开 --loginuid-immutable，已经设好的 loginuid 谁都改不了（root 也不行）。
-# 没开时，root 能把自己的 loginuid 改成 0 冒充"控制台 root"；开了以后 crm 才认控制台 root 路径（见 check_operator）。
-# 注意：这是整台机器的内核设置（对同机的 Trading、TopUP 也生效；只影响"改 loginuid"，不影响登录），要 auditd（开源、系统包）。
+# 没开时，root 能把自己的 loginuid 改成 0 冒充"控制台 root"，所以控制台 root 路径只"仅记录"（审计、安全提醒里写明"未锁定，仅记录"）。
+# 这是整台机器的内核设置（对同机的 Trading、TopUP 也生效；只影响"改 loginuid"，不影响登录），要装 auditd（开源、系统包），
+# 撤销要删规则文件并重启机器。所以默认不开，只有 crm install --harden-loginuid 才做（PR #10 运维安全审查 🔴1；开不开由 Amos 定，第 8 批再议）。
 harden_loginuid() {
   local rules=/etc/audit/rules.d/10-crm-loginuid.rules
   if ! command -v auditctl >/dev/null 2>&1; then
     say "没有 auditd：用系统包安装（开源，只用来锁定 loginuid）"
+    run apt-get update
     run apt-get install -y auditd
   fi
   say "写 $rules（--loginuid-immutable：已经设好的登录身份不能再改）并立即加载"
@@ -187,7 +193,7 @@ harden_loginuid() {
   mkdir -p "$(dirname "$rules")"
   printf '%s\n' '# crm：登录身份（loginuid）设好后不能再改（crm 认"控制台 root"靠它，PR #8 运维安全复审 🟡1）' '--loginuid-immutable' >"$rules"
   augenrules --load >/dev/null 2>&1 || auditctl --loginuid-immutable >/dev/null 2>&1 || true
-  if loginuid_locked; then say "loginuid 已锁定"; else say "提醒：loginuid 还没锁定（看 auditctl -s 的 loginuid_immutable），控制台 root 路径在锁定前一律拒绝；重启一次后再看"; fi
+  if loginuid_locked; then say "loginuid 已锁定"; else say "提醒：loginuid 还没锁定（看 auditctl -s 的 loginuid_immutable），锁定前控制台 root 路径只记录、不算身份证明；重启一次后再看"; fi
 }
 
 # sshd 不许 root 登录（技术方案 13.5；身份核对靠"只有 Amos 一个能 SSH 登录的账号"）。只检查、提醒，不替 Amos 改 sshd 配置
@@ -267,19 +273,30 @@ port_holders() {
 }
 
 # 证书（第 2a 步）：还没有 → 说明 80 只回答验证；有 → 14 天内到期就告警（certbot 自带的定时器到期前 30 天续，续不上才会走到这里）
+# 证书 14 天内到期：记日志告警，并设 cert_expiring（换完镜像后再发安全类提醒邮件）。
+# Let's Encrypt 已不发到期提醒邮件（PR #10 运维安全审查 🟡④），邮件由 crm-app 发给 SECURITY_ALERT_EMAILS，24 小时最多一封
+cert_expiring=""
 check_cert() {
-  local crt="$CRM_HOME/tls/fullchain.pem"
+  local crt="$CRM_HOME/tls/fullchain.pem" end
   if [ ! -s "$crt" ]; then say "提醒：还没有 $1 的证书：web 的 80 只回答证书验证、别的回 503，按项目地图\"环境\"一节申请"; return 0; fi
   if ! command -v openssl >/dev/null 2>&1; then say "提醒：没有 openssl，查不了证书到期时间"; return 0; fi
   if ! openssl x509 -checkend $((14 * 86400)) -noout -in "$crt" >/dev/null 2>&1; then
-    alert "$1 的证书 14 天内到期或已过期（$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null || echo 读不到)）：看 certbot 的续期日志（journalctl -u certbot）"
+    end="$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null || echo 读不到)"
+    alert "$1 的证书 14 天内到期或已过期（$end）：看 certbot 的续期日志（journalctl -u certbot）"
+    cert_expiring="$end"
   fi
+}
+# 让 crm-app 给 SECURITY_ALERT_EMAILS 发证书到期提醒（crm-app 自己按 24 小时限一封）；发不出去只记日志
+cert_mail() {
+  local domain=$1 out
+  out="$(ops_call /internal/ops/cert-expiry "$(json_obj domain "$domain" notAfter "$cert_expiring")" | ops_result | head -n 1)" || out=""
+  [ "$out" = 200 ] || alert "证书到期提醒邮件没发出去（crm-app 回 ${out:-无响应}）"
 }
 
 # 证书拷进 crm 自己的目录，让 web 重新生成配置、重读（certbot deploy-hook 调；第一次申请成功后也会调）
 cmd_reload_web() {
   guard_paths
-  if [ "$(id -u)" != 0 ]; then say "要用 root 运行（sudo crm reload-web）"; exit 2; fi
+  is_root || { say "要用 root 运行（sudo crm reload-web）"; exit 2; }
   local f
   for f in fullchain.pem privkey.pem; do
     [ -s "$CRM_LE_LIVE/$f" ] || { say "✗ 没有 $CRM_LE_LIVE/$f（certbot 要用 --cert-name crm 申请）"; exit 1; }
@@ -302,9 +319,17 @@ cmd_reload_web() {
 }
 
 cmd_install() {
-  [ "${1:-}" = "--dry-run" ] && DRY=1
+  local harden=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) DRY=1 ;;
+      --harden-loginuid) harden=1 ;;
+      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid）"; exit 2 ;;
+    esac
+    shift
+  done
   guard_paths
-  if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then say "要用 root 运行（sudo crm install）"; exit 2; fi
+  if [ "$DRY" = 0 ] && ! is_root; then say "要用 root 运行（sudo crm install）"; exit 2; fi
   install_docker
   say "建 $CRM_HOME"
   run mkdir -p "$CRM_HOME"
@@ -322,9 +347,14 @@ cmd_install() {
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
     run systemctl daemon-reload
     run systemctl enable --now crm-deploy.timer crm-nightly.timer
-    harden_loginuid
   else
-    say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器、不改内核审计设置）"
+    say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器）"
+  fi
+  # 整台机器的内核审计设置：默认不动，--harden-loginuid 才做（PR #10 运维安全审查 🔴1）
+  if [ "$harden" = 1 ]; then
+    if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then harden_loginuid; else say "（测试安装：不改内核审计设置）"; fi
+  else
+    say "没动内核审计设置（loginuid 加固默认不开；要开：crm install --harden-loginuid，会装 auditd、影响整台机器）"
   fi
   check_sshd
   say "完成。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
@@ -346,6 +376,9 @@ cmd_update() {
     dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" -f "$CRM_HOME/compose.public.yml" --env-file "$CRM_HOME/.env")
     # 邀请链接：没单独填 CRM_ADMIN_URL 就用 https://<域名>/admin（调用者环境里的值优先于 .env，所以只在 .env 没填时设）
     [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$domain/admin"
+    # 对公网开了就只走 HTTPS：会话 Cookie 一律带 Secure，不看 .env 里填的是什么（PR #10 运维安全审查 🟡⑥；调用者环境里的值优先于 .env）
+    if [ "$(env_value CRM_COOKIE_SECURE)" = false ]; then say "提醒：.env 里 CRM_COOKIE_SECURE=false，对公网开时不采用，按 true 运行"; fi
+    export CRM_COOKIE_SECURE=true
   fi
   # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
   local verdict
@@ -396,6 +429,7 @@ cmd_update() {
     return 3
   fi
   say "更新完成，健康检查通过"
+  if [ -n "$cert_expiring" ]; then cert_mail "$domain"; fi
 }
 
 # ---------- 服务器命令的执行人核对（技术方案 13.4；PR #8 运维安全 🔴2 改写） ----------
@@ -509,13 +543,14 @@ operators_check_file() {
 operator_name_of() { awk -v login="$1" -v fp="$2" '/^[[:space:]]*(#|$)/ { next } $1 == login && $3 == fp { print $2; exit }' "$(operators_path)"; }
 operator_listed() { awk -v login="$1" '/^[[:space:]]*(#|$)/ { next } $1 == login { f = 1 } END { exit !f }' "$(operators_path)"; }
 
-# 取身份，设好 id_path（ssh-key / console-root / timer / unknown）id_luid id_login id_sudo id_tty id_ssh id_fp
+# 取身份，设好 id_path（ssh-key / console-root / timer / unknown）id_luid id_login id_sudo id_tty id_ssh id_fp id_locked（loginuid 是否已锁定：yes / no）
 identify() {
   local nr
   id_luid="$(login_uid)"
   id_sudo="${SUDO_USER:-}"
   nr="$(tty_nr)"; id_tty="$(tty_name "${nr:-0}")"
   id_login=""; id_fp="无"; id_ssh=0
+  if loginuid_locked; then id_locked=yes; else id_locked=no; fi
   if [ -n "$(sshd_ancestors)" ]; then id_ssh=1; fi
   if [[ "$id_luid" =~ ^[0-9]+$ ]] && [ "$id_luid" != "$UNSET_UID" ]; then id_login="$(uid_name "$id_luid")"; fi
   if [ -n "$id_login" ] && [ "$id_ssh" = 1 ]; then id_fp="$(ssh_fingerprint "$id_login")"; fi
@@ -527,7 +562,7 @@ identify() {
 }
 
 json_obj() { python3 -c 'import json, sys; a = sys.argv[1:]; print(json.dumps(dict(zip(a[::2], a[1::2])), ensure_ascii=False))' "$@"; }
-identity_json() { json_obj path "$id_path" loginUser "${id_login:-无}" loginUid "$id_luid" sudoUser "${id_sudo:-无}" tty "$id_tty" sshKeyFingerprint "$id_fp"; }
+identity_json() { json_obj path "$id_path" loginUser "${id_login:-无}" loginUid "$id_luid" sudoUser "${id_sudo:-无}" tty "$id_tty" sshKeyFingerprint "$id_fp" loginuidLocked "$id_locked"; }
 
 # 进 crm-app 容器调内部接口（容器里用 bash 的 /dev/tcp 发请求；令牌在容器里 /tmp/crm-ops-token，只有能 docker exec 的人读得到）
 ops_call() {
@@ -569,9 +604,14 @@ check_operator() {
   fi
   case "$id_path" in
     console-root)
-      # loginuid 没锁定时 root 能把自己改成 0 冒充控制台（PR #8 运维安全复审 🟡1）：没锁就拒绝
-      loginuid_locked || refuse "$cmd" "$op" "loginuid 没锁定（auditctl -s 里 loginuid_immutable 不是 1），不认控制台 root 路径：先跑 crm install 加审计规则"
-      say "控制台 root（终端 $id_tty）：不过允许名单，执行人按 --operator 记，会发安全类提醒"; return 0 ;;
+      # loginuid 没锁定时 root 能把自己改成 0 冒充控制台（PR #8 运维安全复审 🟡1）。加固默认不开（PR #10 🔴1），
+      # 没锁定时照 PR #8 的做法放行，但审计、安全提醒里写明"未锁定，仅记录"：这条记录不能当身份证明
+      if [ "$id_locked" = yes ]; then
+        say "控制台 root（终端 $id_tty）：不过允许名单，执行人按 --operator 记，会发安全类提醒"
+      else
+        say "控制台 root（终端 $id_tty）：loginuid 未锁定，仅记录（root 能冒充控制台，这条记录不算身份证明）；执行人按 --operator 记，会发安全类提醒"
+      fi
+      return 0 ;;
     timer) refuse "$cmd" "$op" "定时器不能执行 $cmd" ;;
   esac
   [ -n "$id_login" ] || refuse "$cmd" "$op" "取不到登录身份（loginuid 没设：不是在登录会话里执行的，例如 systemd-run、cron）"
@@ -661,7 +701,7 @@ cmd_whoami() {
   say "SSH 公钥指纹：$id_fp"
   case "$id_path" in
     timer) say "路径：定时器（crm-nightly.service）" ;;
-    console-root) if loginuid_locked; then say "路径：控制台 root（不过允许名单；执行 reset-2fa 会发安全类提醒）"; else say "路径：控制台 root，但 loginuid 没锁定（auditctl -s），执行 reset-2fa 会被拒"; fi ;;
+    console-root) if [ "$id_locked" = yes ]; then say "路径：控制台 root（不过允许名单；执行 reset-2fa 会发安全类提醒）"; else say "路径：控制台 root，loginuid 未锁定，仅记录（执行 reset-2fa 放行，审计和安全提醒写明\"未锁定，仅记录\"）"; fi ;;
     ssh-key) say "路径：SSH 公钥登录" ;;
     *) say "路径：不认（不是 SSH 公钥登录、控制台 root 或定时器）" ;;
   esac

@@ -25,7 +25,7 @@ function renderAt(path: string) {
   );
 }
 
-const F9 = { id: 9, name: 'F9', email: 'f9@example.test', roleId: 4, roleName: '财务', roleCode: 'fn', status: 'ACTIVE', has2fa: true, resetPending: false, lastLoginAt: '2026-12-09 10:00', createdAt: '2026-12-01 09:00' };
+const F9 = { id: 9, name: 'F9', email: 'f9@example.test', roleId: 4, roleName: '财务', roleCode: 'fn', status: 'ACTIVE', has2fa: true, resetPending: false, resetExpired: false, lastLoginAt: '2026-12-09 10:00', createdAt: '2026-12-01 09:00' };
 const detail = (over: object = {}) => ({ ...F9, self: false, canReset2fa: true, canResendInvite: false, ...over });
 
 beforeEach(async () => {
@@ -63,6 +63,8 @@ test('AC-14-63 超管给 F9 点"重置 2FA"：不写原因被拦、不勾二次�
   await userEvent.click(await screen.findByRole('button', { name: '重置 2FA' }));
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getByText(/全部登录马上失效/)).toBeInTheDocument();
+  // 提示里不用"他"（产品审查 🟢）
+  expect(dialog.textContent).not.toMatch(/他/);
   const ok = () => within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '重置2FA')!;
   await userEvent.click(ok());
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('原因必填');
@@ -74,7 +76,24 @@ test('AC-14-63 超管给 F9 点"重置 2FA"：不写原因被拦、不勾二次�
   await userEvent.click(ok());
   expect(await screen.findByTestId('done')).toHaveTextContent('已重置');
   expect(bodyOf(f, '/api/admin/staff/9/reset-2fa')).toEqual([{ reason: '手机丢了', confirm: true }]);
-  expect(await screen.findByText('已重置，待重新绑定')).toBeInTheDocument();
+  expect(await screen.findByText('2FA 已重置·待重新绑定')).toBeInTheDocument();
+  expect(screen.queryByText(/他/)).toBeNull();
+});
+
+test('2FA 一栏：重置后待重新绑定、重置已过期（24 小时没绑）在列表和详情都写明；手机上姓名、状态、2FA、角色在前，邮箱不显示（PR #10 产品 🟡2 🟢）', async () => {
+  const pending = { ...F9, id: 10, name: 'F10', email: 'f10@example.test', has2fa: false, resetPending: true };
+  const expired = { ...F9, id: 11, name: 'F11', email: 'f11@example.test', has2fa: false, resetExpired: true };
+  loggedIn({ '/api/admin/staff': () => json([F9, pending, expired]), '/api/admin/staff/11': () => json(detail(expired)) }, SA);
+  const { unmount } = renderAt('/staff');
+  expect(await screen.findByRole('link', { name: 'F11' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.getByText('2FA 已重置·待重新绑定')).toBeInTheDocument();
+  expect(screen.getByText('2FA 重置已过期')).toBeInTheDocument();
+  const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
+  expect(heads.slice(0, 4)).toEqual(['姓名', '状态', '2FA', '角色']);
+  unmount();
+  renderAt('/staff/11');
+  expect(await screen.findByText('f11@example.test')).toBeInTheDocument();
+  expect(screen.getByText('2FA 重置已过期')).toBeInTheDocument();
 });
 
 test('重置 2FA 时后端拒绝（例如越权）：原因显示在弹窗里', async () => {
@@ -125,13 +144,18 @@ test('AC-14-02 员工列表 → 新建员工：邮箱已存在时弹窗里提示
   await userEvent.click(send());
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('邮箱已存在');
   expect(created).toBe(false);
+  const postsOf = () => f.mock.calls.filter(([u, init]) => u === '/api/admin/staff' && (init as RequestInit | undefined)?.method === 'POST');
+  // 被拒的那次只发了一次，发的是 F1 的邮箱（测试审查 🟢）
+  expect(postsOf()).toHaveLength(1);
+  expect(JSON.parse(String((postsOf()[0][1] as RequestInit).body)).email).toBe('F1@Example.com');
   await userEvent.clear(within(dialog).getByLabelText('邮箱'));
   await userEvent.type(within(dialog).getByLabelText('邮箱'), 'f12@example.test');
   await userEvent.click(send());
   expect(await screen.findByRole('button', { name: '重发邀请' }, { timeout: 5000 })).toBeInTheDocument();
   expect(screen.getByTestId('where')).toHaveTextContent('/staff/12');
-  const posts = f.mock.calls.filter(([u, init]) => u === '/api/admin/staff' && (init as RequestInit | undefined)?.method === 'POST');
-  expect(JSON.parse(String((posts[posts.length - 1][1] as RequestInit).body))).toEqual({ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true });
+  const posts = postsOf();
+  expect(posts).toHaveLength(2);
+  expect(JSON.parse(String((posts[1][1] as RequestInit).body))).toEqual({ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true });
 });
 
 // ---------- 接受邀请（/invite#<令牌>） ----------

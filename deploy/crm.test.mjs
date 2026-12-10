@@ -37,13 +37,13 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
     join(bin, 'docker'),
     `#!/bin/sh\ncase "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; cat "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
-      `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl" ;; esac\n` +
+      `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl"; echo "\${CRM_COOKIE_SECURE:-}" >> "${bin}/cookiesecure" ;; esac\n` +
       `if [ "$1" = exec ]; then cat >> "${bin}/execin"; echo >> "${bin}/execin"; cat "${bin}/exec"; exit 0; fi\n` +
       `if [ "$1" = ps ]; then case "$*" in *' -q '*) echo cid123 ;; *) cat "${bin}/ps" ;; esac; fi\nexit 0\n`,
   );
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
-  return { bin, calls: () => read('calls'), adminUrl: () => read('adminurl'), configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  return { bin, calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -55,6 +55,17 @@ function pathWithout() {
   return bin;
 }
 const run = (args, env) => spawnSync(CRM, args, { env: { ...process.env, ...env }, encoding: 'utf8' });
+/**
+ * source 本文件、把 is_root 换成 rootFn（"return 0" / "return 1"）再调 main：CI 是普通用户，install、reload-web 的主流程也要在 CI 里跑完，
+ * 不能因为"不是 root"提前返回就算通过（PR #10 测试审查 🟡6）
+ */
+const asRoot = (args, env, rootFn = 'return 0') =>
+  spawnSync('bash', ['-c', `source "$1"; is_root() { ${rootFn}; }; shift; main "$@"`, '_', CRM, ...args], { env: { ...process.env, ...env }, encoding: 'utf8' });
+/** "没启动、没碰容器"按白名单核对（PR #10 测试审查 🟡4）：docker 的每一次调用都只能是 `docker ps …`（只读），别的一律算碰了 */
+function onlyPs(d, msg = '') {
+  const lines = d.calls().split('\n').filter(Boolean);
+  for (const l of lines) assert.ok(l.startsWith('ps '), `${msg} 除了 docker ps 不该有别的调用：${l}`);
+}
 
 test('演练·已有 Docker：明确走"不碰 Docker 配置"那条路，没有任何一步写 daemon.json 或重启 Docker', () => {
   const home = tmp('crm-home-');
@@ -79,17 +90,13 @@ test('演练·没有 Docker：用系统包装，同样不写 daemon.json', () =>
   assert.doesNotMatch(r.stdout, /\[演练\].*daemon\.json/);
 });
 
-test('真装到临时目录：.env 是 600、密钥留空，复制的只有 compose.yml 和工具本身，compose 不引用仓库目录', (t) => {
-  if (process.getuid && process.getuid() !== 0) {
-    const r = run(['install'], { CRM_HOME: tmp('crm-home-'), CRM_SYSTEMD_DIR: tmp('crm-sd-') });
-    assert.equal(r.status, 2);
-    assert.match(r.stdout, /root/);
-    t.diagnostic('非 root：只测了拒绝');
-    return;
-  }
+test('真装到临时目录：.env 是 600、密钥留空，复制的只有 compose.yml 和工具本身，compose 不引用仓库目录；不是 root → 退出码 2', () => {
+  const no = asRoot(['install'], { CRM_HOME: tmp('crm-home-'), CRM_SYSTEMD_DIR: tmp('crm-sd-') }, 'return 1');
+  assert.equal(no.status, 2);
+  assert.match(no.stdout, /root/);
   const home = tmp('crm-home-');
   const d = fakeDocker();
-  const r = run(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  const r = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
   assert.equal(r.status, 0, r.stderr);
   const env = readFileSync(join(home, '.env'), 'utf8');
   for (const k of ['CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_TOTP_KEY', 'CRM_APP_IMAGE', 'MT5_MANAGER_LOGIN', 'MT5_MANAGER_PASSWORD']) assert.match(env, new RegExp(`^${k}=$`, 'm'));
@@ -99,16 +106,16 @@ test('真装到临时目录：.env 是 600、密钥留空，复制的只有 comp
   assert.doesNotMatch(compose, /^\s*build:/m, '服务器上的 compose 不能引用仓库目录');
   assert.doesNotMatch(compose, /\.\.\//);
   assert.match(readFileSync(join(home, 'crm-deploy.service'), 'utf8'), new RegExp(`ExecStart=${home}/crm update`));
-  // 夜间任务链的定时器：服务器 00:05 = 纽约 17:05（技术方案 10.1、13.4）
+  // 夜间任务链的定时器：服务器 00:20 = 纽约 17:20（技术方案 7.2"1（00:20 启动）"、10.1、13.4）
   assert.match(readFileSync(join(home, 'crm-nightly.service'), 'utf8'), new RegExp(`ExecStart=${home}/crm nightly --from-timer`));
-  assert.match(readFileSync(join(home, 'crm-nightly.timer'), 'utf8'), /^OnCalendar=\*-\*-\* 17:05:00 America\/New_York$/m);
+  assert.match(readFileSync(join(home, 'crm-nightly.timer'), 'utf8'), /^OnCalendar=\*-\*-\* 17:20:00 America\/New_York$/m);
   assert.match(env, /^CRM_ADMIN_URL=$/m);
   // 第 2a 步：对公网开 80 / 443 的叠加文件、证书验证目录、证书副本目录（700）；三个变量留空
   assert.ok(existsSync(join(home, 'compose.public.yml')));
   assert.ok(existsSync(join(home, 'certbot')));
   assert.equal(statSync(join(home, 'tls')).mode & 0o777, 0o700);
   for (const k of ['CRM_WEB_PUBLIC', 'CRM_DOMAIN', 'CRM_COOKIE_SECURE']) assert.match(env, new RegExp(`^${k}=$`, 'm'));
-  assert.match(r.stdout, /不改内核审计设置/);
+  assert.match(r.stdout, /没动内核审计设置/);
   assert.match(r.stdout, /PermitRootLogin|sshd/);
   assert.equal(d.calls(), '', 'install 不启动容器（.env 没填）');
 });
@@ -151,7 +158,7 @@ test('update：Trading 或 TopUP 的容器在跑 → 不启动、记告警（DP-
     const r = update(homeWithEnv({}), d);
     assert.equal(r.status, 0);
     assert.match(r.stdout, /告警：不启动：别的项目正在使用这台机器/);
-    assert.doesNotMatch(d.calls(), /^compose/m);
+    onlyPs(d);
   }
   // crm 自己的容器、名字里带 topup 但不是前缀的，不算
   for (const name of ['crm-crm-app-1 crm', 'mytopup-1 other']) {
@@ -166,7 +173,7 @@ test('update：crm 没起、可用内存低于门槛 → 不启动；门槛可�
   const d = fakeDocker();
   const r = update(home, d);
   assert.match(r.stdout, /可用内存 878 MB，低于门槛 1000 MB/);
-  assert.doesNotMatch(d.calls(), /^compose/m);
+  onlyPs(d);
   const d2 = fakeDocker();
   assert.equal(update(home, d2, { CRM_MIN_AVAILABLE_MB: '800' }).status, 0);
   assert.match(d2.calls(), /^compose/m);
@@ -251,7 +258,9 @@ test('update：读不到解析后的配置（compose config 失败或输出不�
 test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway 有健康检查、web 等 crm-app 健康', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
-    t.skip('这台机器没有 docker compose：由 CI 的 e2e job 跑');
+    // CI 上必须有 docker compose：没有就失败，不跳过（PR #10 测试审查 🟡6）
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
     return;
   }
   const home = homeWithEnv({});
@@ -278,6 +287,13 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   assert.equal(webIp, '172.31.250.10');
   assert.ok(Number(webIp.split('.')[3]) < 128, 'web 的地址要在 ip_range 之外');
   assert.equal(svcs['crm-app'].environment.CRM_TRUSTED_PROXIES, webIp);
+  // Redis 的回归核对（PR #10 测试审查 🟢）：数据上限 3 MB、写满不清键、容器上限 10 MB、被杀后自己重启
+  const rc = svcs.redis.command.join(' ');
+  assert.match(rc, /--maxmemory 3mb/);
+  assert.match(rc, /--maxmemory-policy noeviction/);
+  assert.equal(svcs.redis.mem_limit, String(10 * MB));
+  assert.equal(svcs.redis.memswap_limit, String(10 * MB));
+  assert.equal(svcs.redis.restart, 'on-failure');
 });
 
 test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {
@@ -362,7 +378,7 @@ test('AC-14-65 reset-2fa：SSH 公钥登录、登录名 + 公钥指纹都在允�
     assert.match(d.calls(), /^exec -i cid123 bash -c /m);
     const [body] = d.execIn();
     assert.deepEqual([body.staff, body.operator, body.reason], ['sa1@example.test', 'Amos', '手机丢了']);
-    assert.deepEqual(body.identity, { path: 'ssh-key', loginUser: 'amos', loginUid: '1000', sudoUser: 'amos', tty: 'pts/0', sshKeyFingerprint: fp });
+    assert.deepEqual(body.identity, { path: 'ssh-key', loginUser: 'amos', loginUid: '1000', sudoUser: 'amos', tty: 'pts/0', sshKeyFingerprint: fp, loginuidLocked: 'yes' });
   }
   // 不经 sudo（root 直接 SSH 登录的情况不在这里：root 不在名单）、OpenSSH 老版本只有 sshd 进程名也认
   const d = fakeDocker();
@@ -405,7 +421,7 @@ test('AC-14-65 控制台 root：loginuid 0 + 真控制台终端（tty1 / 串口 
     const r = crm(RESET, sys({ luid: '0', tty, procs: CONSOLE_CHAIN, logs: {}, operators: null }), d);
     assert.equal(r.status, 0, `${name}：${r.stdout}`);
     assert.match(r.stdout, /控制台 root/);
-    assert.deepEqual(d.execIn()[0].identity, { path: 'console-root', loginUser: 'root', loginUid: '0', sudoUser: '无', tty: name, sshKeyFingerprint: '无' });
+    assert.deepEqual(d.execIn()[0].identity, { path: 'console-root', loginUser: 'root', loginUid: '0', sudoUser: '无', tty: name, sshKeyFingerprint: '无', loginuidLocked: 'yes' });
   }
   const refused = [
     // systemd-run --pty：PID 1 起的进程没有 loginuid，终端是 pts
@@ -416,8 +432,6 @@ test('AC-14-65 控制台 root：loginuid 0 + 真控制台终端（tty1 / 串口 
     ['控制台 root 但伪造 SUDO_USER', { luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {} }, { SUDO_USER: 'amos' }, /SUDO_USER=amos 和登录身份 root 不一致/],
     // PR #8 运维安全复审 🟡1：systemd-run 拉起、自己写 loginuid=0、openvt 开真虚拟终端——祖先里没有 login，不算控制台
     ['systemd-run + 自己写 loginuid + openvt', { luid: '0', tty: TTY1, procs: [[100, 90, 'crm'], [90, 1, 'openvt']], logs: {} }, {}, /不是 SSH 登录、也不是控制台 root（登录身份 root，终端 tty1）/],
-    // loginuid 没锁定（没跑 crm install 的审计规则）：控制台 root 路径一律拒绝
-    ['loginuid 没锁定', { luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {}, locked: false }, {}, /loginuid 没锁定/],
   ];
   for (const [why, o, env, re] of refused) {
     const d = fakeDocker();
@@ -426,6 +440,37 @@ test('AC-14-65 控制台 root：loginuid 0 + 真控制台终端（tty1 / 串口 
     assert.match(r.stdout, re, why);
     assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
   }
+});
+
+test('AC-14-65 控制台 root、loginuid 没锁定（默认不开 --harden-loginuid）：照 PR #8 放行，屏幕和传进容器的身份都写明"未锁定，仅记录"（PR #10 运维安全审查 🔴1）', () => {
+  const d = fakeDocker();
+  const r = crm(RESET, sys({ luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {}, operators: null, locked: false }), d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /loginuid 未锁定，仅记录/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/reset-2fa']);
+  assert.deepEqual(d.execIn()[0].identity, { path: 'console-root', loginUser: 'root', loginUid: '0', sudoUser: '无', tty: 'tty1', sshKeyFingerprint: '无', loginuidLocked: 'no' });
+  const w = crm(['whoami'], sys({ luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {}, operators: null, locked: false }), fakeDocker());
+  assert.match(w.stdout, /路径：控制台 root，loginuid 未锁定，仅记录/);
+});
+
+test('install 默认不动整台机器的内核审计设置；--harden-loginuid 才装 auditd（先 apt-get update）、写规则；不认识的选项拒绝（PR #10 运维安全审查 🔴1）', () => {
+  const home = tmp('crm-home-');
+  const d = fakeDocker();
+  let r = run(['install', '--dry-run'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /没动内核审计设置（loginuid 加固默认不开/);
+  for (const l of r.stdout.split('\n').filter((x) => x.startsWith('[演练]'))) assert.doesNotMatch(l, /auditd|augenrules|audit\/rules|apt-get/, l);
+  r = run(['install', '--dry-run', '--harden-loginuid'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /测试安装：不改内核审计设置/);
+  r = run(['install', '--dry-run', '--bogus'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /不认识的选项 --bogus/);
+  // 加固函数本身（演练）：没有 auditctl 时先 apt-get update 再装 auditd，再写规则
+  const h = spawnSync('bash', ['-c', 'source "$1"; DRY=1; harden_loginuid', '_', CRM], { env: { ...process.env, PATH: pathWithout() }, encoding: 'utf8' });
+  const steps = h.stdout.split('\n').filter((l) => l.startsWith('[演练]'));
+  assert.deepEqual(steps.slice(0, 2), ['[演练] apt-get update', '[演练] apt-get install -y auditd'], h.stdout + h.stderr);
+  assert.match(h.stdout, /10-crm-loginuid\.rules/);
 });
 
 test('reset-2fa：不是 root → 退出码 2；没加 --confirm → 只说明后果、不进容器；容器回错 → 显示原因、退出码 1；定时器不能执行', () => {
@@ -595,12 +640,17 @@ test('update·CRM_WEB_PUBLIC=1：叠上 compose.public.yml；CRM_ADMIN_URL 没�
   assert.match(d.configCalls(), /-f .*\/compose\.public\.yml/, '核对 profile 和内存也要按叠加后的配置');
   assert.deepEqual([...new Set(d.adminUrl().split('\n').filter(Boolean))], ['https://crm.quickcome.online/admin']);
   assert.match(r.stdout, /还没有 crm\.quickcome\.online 的证书/);
+  // 对公网开时会话 Cookie 一律带 Secure，.env 里写 false 也不采用（PR #10 运维安全审查 🟡⑥）
+  assert.deepEqual(d.cookieSecure(), ['true']);
   const d2 = fakeDocker('crm-crm-app-1 crm\n');
-  update(publicHome({ CRM_ADMIN_URL: 'https://other.example/admin' }), d2);
+  const r2 = update(publicHome({ CRM_ADMIN_URL: 'https://other.example/admin', CRM_COOKIE_SECURE: 'false' }), d2);
   assert.equal(d2.adminUrl().trim().split('\n').filter(Boolean).length, 0, '.env 里填了就不由脚本另设');
+  assert.deepEqual(d2.cookieSecure(), ['true']);
+  assert.match(r2.stdout, /CRM_COOKIE_SECURE=false，对公网开时不采用/);
   const d3 = fakeDocker('crm-crm-app-1 crm\n');
   update(homeWithEnv({}), d3);
   assert.doesNotMatch(d3.calls(), /compose\.public\.yml/);
+  assert.deepEqual(d3.cookieSecure(), [], '没对公网开时不由脚本设');
 });
 
 test('update·CRM_WEB_PUBLIC=1：域名不合法、没有 compose.public.yml → 拒绝（退出码 2），不碰容器', () => {
@@ -631,7 +681,7 @@ test('update·CRM_WEB_PUBLIC=1：宿主机 80 / 443 被别的容器或进程占�
     assert.equal(r.status, 2, name + r.stdout);
     assert.match(r.stdout, /告警：不启动：宿主机的 80 \/ 443 被别的程序占着/, name);
     assert.match(r.stdout, want, name);
-    assert.doesNotMatch(d.calls(), /^compose/m, name);
+    onlyPs(d, name);
     assert.doesNotMatch(d.calls(), /\b(stop|kill|rm)\b/, `${name}：不替别人停`);
   }
   // crm 自己的 web 已经发布了 80 / 443，Docker 替它开的 docker-proxy 在听：照常更新
@@ -644,7 +694,7 @@ test('update·CRM_WEB_PUBLIC=1：宿主机 80 / 443 被别的容器或进程占�
   assert.equal(update(homeWithEnv({}), d2).status, 0);
 });
 
-test('update·CRM_WEB_PUBLIC=1：证书 14 天内到期 → 告警；还早 → 不告警', () => {
+test('update·CRM_WEB_PUBLIC=1：证书 14 天内到期 → 告警，换完镜像后让 crm-app 发安全类提醒邮件（PR #10 运维安全审查 🟡④）；还早 → 不告警、不发', () => {
   const ok = spawnSync('openssl', ['version'], { encoding: 'utf8' });
   assert.equal(ok.status, 0, 'CI 和开发机上要有 openssl');
   for (const [days, alerts] of [[3, true], [60, false]]) {
@@ -653,30 +703,36 @@ test('update·CRM_WEB_PUBLIC=1：证书 14 天内到期 → 告警；还早 → 
     const g = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', String(days), '-subj', '/CN=crm.quickcome.online',
       '-keyout', join(home, 'tls', 'privkey.pem'), '-out', join(home, 'tls', 'fullchain.pem')], { encoding: 'utf8' });
     assert.equal(g.status, 0, g.stderr);
-    const r = update(home, fakeDocker('crm-crm-app-1 crm\n'));
+    const d = fakeDocker('crm-crm-app-1 crm\n');
+    const r = update(home, d);
     assert.equal(r.status, 0, r.stdout);
-    if (alerts) assert.match(r.stdout, /告警：crm\.quickcome\.online 的证书 14 天内到期/);
-    else assert.doesNotMatch(r.stdout, /证书 14 天内到期|还没有.*证书/);
+    if (alerts) {
+      assert.match(r.stdout, /告警：crm\.quickcome\.online 的证书 14 天内到期/);
+      assert.deepEqual(resetCalls(d), ['/internal/ops/cert-expiry']);
+      const [body] = d.execIn();
+      assert.equal(body.domain, 'crm.quickcome.online');
+      assert.match(body.notAfter, /^notAfter=/);
+      assert.doesNotMatch(r.stdout, /提醒邮件没发出去/);
+    } else {
+      assert.doesNotMatch(r.stdout, /证书 14 天内到期|还没有.*证书/);
+      assert.deepEqual(resetCalls(d), []);
+    }
   }
 });
 
-test('reload-web：把 crm 这一张证书拷到 /opt/crm/tls（私钥 600），再让 web 重新生成配置、重读；没有证书 → 退出码 1；不是 root → 退出码 2', (t) => {
+test('reload-web：把 crm 这一张证书拷到 /opt/crm/tls（私钥 600），再让 web 重新生成配置、重读；没有证书 → 退出码 1；不是 root → 退出码 2', () => {
   const home = tmp('crm-home-');
   const le = tmp('crm-le-');
-  if (process.getuid && process.getuid() !== 0) {
-    const r = run(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le });
-    assert.equal(r.status, 2);
-    assert.match(r.stdout, /root/);
-    t.diagnostic('非 root：只测了拒绝');
-    return;
-  }
+  const no = asRoot(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le }, 'return 1');
+  assert.equal(no.status, 2);
+  assert.match(no.stdout, /root/);
   const d = fakeDocker();
-  let r = run(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le, PATH: `${d.bin}:${process.env.PATH}` });
+  let r = asRoot(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le, PATH: `${d.bin}:${process.env.PATH}` });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /没有 .*fullchain\.pem（certbot 要用 --cert-name crm 申请）/);
   writeFileSync(join(le, 'fullchain.pem'), 'CERT\n');
   writeFileSync(join(le, 'privkey.pem'), 'KEY\n');
-  r = run(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le, PATH: `${d.bin}:${process.env.PATH}` });
+  r = asRoot(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le, PATH: `${d.bin}:${process.env.PATH}` });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(readFileSync(join(home, 'tls', 'privkey.pem'), 'utf8'), 'KEY\n');
   assert.equal(statSync(join(home, 'tls', 'privkey.pem')).mode & 0o777, 0o600);
@@ -688,7 +744,9 @@ test('reload-web：把 crm 这一张证书拷到 /opt/crm/tls（私钥 600），
 test('真实 compose.yml + compose.public.yml 解析后：web 另听 0.0.0.0 的 80 / 443、原来的 127.0.0.1:8081 还在；只挂 ./tls 和 ./certbot，不挂 /etc/letsencrypt；内存核对照样通过', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
-    t.skip('这台机器没有 docker compose：由 CI 的 e2e job 跑');
+    // CI 上必须有 docker compose：没有就失败，不跳过（PR #10 测试审查 🟡6）
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
     return;
   }
   const home = homeWithEnv(PUB);

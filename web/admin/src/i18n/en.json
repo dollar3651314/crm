@@ -109,8 +109,8 @@
     "REASON_REQUIRED": "A reason is required",
     "CONFIRM_REQUIRED": "Please tick the confirmation box",
     "CANNOT_RESET_SELF": "You can't reset your own 2FA. Ask another super admin.",
-    "SUPER_ADMIN_ONLY": "Only a super admin can grant the super admin role",
-    "TEAM_REQUIRED": "Sales roles need a team, available from batch 2",
+    "SUPER_ADMIN_ONLY": "Only a super admin can do this",
+    "TEAM_REQUIRED": "Sales roles need a team; available once the team feature is live",
     "ROLE_INVALID": "The role does not exist or is disabled",
     "NOT_INVITED": "This staff member is already active"
   },
@@ -126,7 +126,7 @@
     "twofa": "2FA",
     "bound": "Bound",
     "unbound": "Not bound",
-    "resetPending": "Reset, waiting to re-bind",
+    "resetPending": "2FA reset · waiting to re-bind",
     "lastLogin": "Last sign-in",
     "createdAt": "Created",
     "st": {
@@ -139,7 +139,7 @@
     "confirmRequired": "Please tick the confirmation box",
     "confirmCheck": "I confirm this high-risk action",
     "fillAll": "Email, name and role are required",
-    "salesLater": "Sales roles need a team; teams arrive in batch 2.",
+    "salesLater": "Sales roles need a team. They can be created once the team feature is available.",
     "reset2fa": "Reset 2FA",
     "reset2faTitle": "Reset 2FA for {{name}}",
     "reset2faWarn": "All of their sessions end immediately. Next sign-in they must verify their email and bind a new authenticator within 24 hours. They and the security alert inbox will be emailed.",
@@ -147,7 +147,8 @@
     "resend": "Resend invitation",
     "resendTitle": "Resend the invitation to {{name}}",
     "resendWarn": "The old link stops working now. The new link is valid for 72 hours.",
-    "resendDone": "New invitation queued."
+    "resendDone": "New invitation queued.",
+    "resetExpired": "2FA reset expired"
   },
   "invite": {
     "title": "{{admin}} · Accept invitation",

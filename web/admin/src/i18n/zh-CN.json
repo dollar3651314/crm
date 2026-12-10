@@ -109,8 +109,8 @@
     "REASON_REQUIRED": "原因必填",
     "CONFIRM_REQUIRED": "请先勾选二次确认",
     "CANNOT_RESET_SELF": "不能重置自己的 2FA，请找另一位超管",
-    "SUPER_ADMIN_ONLY": "只有超管能给员工“超管”角色",
-    "TEAM_REQUIRED": "销售类角色要选团队，团队在第 2 批上线后才能选",
+    "SUPER_ADMIN_ONLY": "只有超管能做这件事（对方是超管或要给超管角色）",
+    "TEAM_REQUIRED": "销售、销售主管要先有团队，团队功能上线后才能新建",
     "ROLE_INVALID": "角色不存在或已停用",
     "NOT_INVITED": "这位员工已经激活，不用重发邀请"
   },
@@ -126,7 +126,7 @@
     "twofa": "2FA",
     "bound": "已绑定",
     "unbound": "未绑定",
-    "resetPending": "已重置，待重新绑定",
+    "resetPending": "2FA 已重置·待重新绑定",
     "lastLogin": "最后登录",
     "createdAt": "新建时间",
     "st": {
@@ -139,15 +139,16 @@
     "confirmRequired": "请先勾选二次确认",
     "confirmCheck": "我已确认这是高危操作",
     "fillAll": "邮箱、姓名、角色都要填",
-    "salesLater": "销售、销售主管要选团队，团队上线（第 2 批）后才能选。",
+    "salesLater": "销售、销售主管要先有团队，团队功能上线后才能新建。",
     "reset2fa": "重置 2FA",
     "reset2faTitle": "重置 {{name}} 的 2FA",
-    "reset2faWarn": "重置后他的全部登录马上失效；下次用密码登录要先验邮箱验证码、再绑新的 2FA，24 小时内没绑好就作废。会给他本人和安全提醒邮箱发邮件。",
+    "reset2faWarn": "重置后这位员工的全部登录马上失效；下次用密码登录要先验邮箱验证码、再绑新的 2FA，24 小时内没绑好就作废。会给这位员工本人和安全提醒邮箱发邮件。",
     "reset2faDone": "已重置，邮件已排队发送",
     "resend": "重发邀请",
     "resendTitle": "重发 {{name}} 的邀请",
     "resendWarn": "旧的邀请链接马上作废，新链接 72 小时内有效。",
-    "resendDone": "新邀请已排队发送"
+    "resendDone": "新邀请已排队发送",
+    "resetExpired": "2FA 重置已过期"
   },
   "invite": {
     "title": "{{admin}} · 接受邀请",

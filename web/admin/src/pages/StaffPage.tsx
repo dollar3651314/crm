@@ -16,6 +16,8 @@ export interface StaffRow {
   status: 'INVITED' | 'ACTIVE' | 'DISABLED';
   has2fa: boolean;
   resetPending: boolean;
+  /** 重置后 24 小时没重新绑，已作废（要再重置一次） */
+  resetExpired: boolean;
   lastLoginAt: string | null;
   createdAt: string | null;
 }
@@ -31,6 +33,14 @@ interface RoleOption {
 }
 
 const STATUS_COLOR: Record<string, string> = { INVITED: 'gold', ACTIVE: 'green', DISABLED: 'default' };
+
+/** 2FA 一栏：已重置待绑 / 重置已过期 / 已绑 / 没绑（列表和详情共用） */
+function TwoFa({ r }: { r: StaffRow }) {
+  const { t } = useTranslation();
+  if (r.resetPending) return <Tag color="orange">{t('staff.resetPending')}</Tag>;
+  if (r.resetExpired) return <Tag color="red">{t('staff.resetExpired')}</Tag>;
+  return <>{r.has2fa ? t('staff.bound') : t('staff.unbound')}</>;
+}
 
 /** 没有权限点：不显示内容，显示"无权限"（R-31-01）；直接输网址进来也一样 */
 export function NoPermission() {
@@ -78,7 +88,7 @@ function ReasonModal({ open, title, warn, okText, onCancel, onOk }: {
     <Modal open={open} title={title} onCancel={onCancel} onOk={() => void submit()} okText={okText} okButtonProps={{ danger: true, loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <Alert type="warning" showIcon message={warn} style={{ marginBottom: 12 }} />
       <label className="field">
-        <span>{t('staff.reason')}</span>
+        <span className="field-label">{t('staff.reason')}</span>
         <Input.TextArea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
       </label>
       <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
@@ -130,20 +140,20 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
   return (
     <Modal open={open} title={t('staff.create')} onCancel={onClose} onOk={() => void submit()} okText={t('staff.sendInvite')} okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
       <label className="field">
-        <span>{t('staff.email')}</span>
+        <span className="field-label">{t('staff.email')}</span>
         <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
       </label>
       <label className="field">
-        <span>{t('staff.name')}</span>
+        <span className="field-label">{t('staff.name')}</span>
         <Input maxLength={64} value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <label className="field">
-        <span>{t('staff.role')}</span>
+        <span className="field-label">{t('staff.role')}</span>
         <Select<number> aria-label={t('staff.role')} style={{ width: '100%' }} value={roleId} onChange={setRoleId} options={roles.map((r) => ({ value: r.id, label: r.name }))} />
       </label>
       <p className="hint">{t('staff.salesLater')}</p>
       <label className="field">
-        <span>{t('staff.reason')}</span>
+        <span className="field-label">{t('staff.reason')}</span>
         <Input.TextArea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
       </label>
       <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
@@ -187,12 +197,13 @@ export function StaffListPage() {
         pagination={false}
         scroll={{ x: 'max-content' }}
         columns={[
+          // 手机上先看到 姓名、状态、2FA、角色；邮箱和最近登录只在平板以上显示（产品审查 🟢）
           { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },
-          { title: t('staff.email'), dataIndex: 'email' },
-          { title: t('staff.role'), dataIndex: 'roleName' },
           { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <Tag color={STATUS_COLOR[v]}>{t(`staff.st.${v}`)}</Tag> },
-          { title: t('staff.twofa'), render: (_, r) => (r.resetPending ? <Tag color="orange">{t('staff.resetPending')}</Tag> : r.has2fa ? t('staff.bound') : t('staff.unbound')) },
-          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => v ?? '—' },
+          { title: t('staff.twofa'), key: 'twofa', render: (_, r) => <TwoFa r={r} /> },
+          { title: t('staff.role'), dataIndex: 'roleName' },
+          { title: t('staff.email'), dataIndex: 'email', responsive: ['md'] },
+          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', responsive: ['md'], render: (v: string | null) => v ?? '—' },
         ]}
       />
       <CreateModal
@@ -255,7 +266,9 @@ export function StaffDetailPage() {
           <Descriptions.Item label={t('staff.status')}>
             <Tag color={STATUS_COLOR[d.status]}>{t(`staff.st.${d.status}`)}</Tag>
           </Descriptions.Item>
-          <Descriptions.Item label={t('staff.twofa')}>{d.resetPending ? t('staff.resetPending') : d.has2fa ? t('staff.bound') : t('staff.unbound')}</Descriptions.Item>
+          <Descriptions.Item label={t('staff.twofa')}>
+            <TwoFa r={d} />
+          </Descriptions.Item>
           <Descriptions.Item label={t('staff.lastLogin')}>{d.lastLoginAt ?? '—'}</Descriptions.Item>
           <Descriptions.Item label={t('staff.createdAt')}>{d.createdAt ?? '—'}</Descriptions.Item>
         </Descriptions>

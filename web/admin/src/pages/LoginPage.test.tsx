@@ -6,6 +6,7 @@ import { App } from '../App';
 import i18n from '../i18n';
 import { safeBack } from '../auth/me';
 import { ME, apiError, bodyOf, json, stubApi, type Handler } from '../testsupport/api';
+import shellCss from '../styles/shell.css?raw';
 
 // jsdom 没有 canvas：二维码换成固定图片，只核对"拿到的 otpauth 地址交给了它"
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async (uri: string) => `data:image/png;base64,${btoa(uri)}`) } }));
@@ -233,4 +234,24 @@ test('连不上服务器：门禁显示"连不上服务器"，不进后台也不
 test('登录后回哪：只认站内路径，外站地址、// 开头、登录页本身一律回首页', () => {
   expect(safeBack('/customers?x=1')).toBe('/customers?x=1');
   for (const bad of [null, '', 'https://evil.example', '//evil.example', '/\\evil.example', '/login?back=/x', 'javascript:alert(1)']) expect(safeBack(bad)).toBe('/home');
+});
+
+test('样式：输入框说明文字单独一行，密码框（Ant Design 外面包的 span）不被".field 下的说明文字"样式套住（PR #10 产品 🟡1）', async () => {
+  const style = document.createElement('style');
+  style.textContent = shellCss;
+  document.head.appendChild(style);
+  try {
+    backend('UNAUTHORIZED');
+    renderAt('/login');
+    const pw = await screen.findByLabelText('密码');
+    const wrapper = pw.closest('.ant-input-affix-wrapper') as HTMLElement;
+    expect(wrapper).not.toBeNull();
+    expect(getComputedStyle(wrapper).display).not.toBe('block');
+    expect(getComputedStyle(wrapper).marginBottom).not.toBe('4px');
+    const label = wrapper.closest('label')!.querySelector('.field-label') as HTMLElement;
+    expect(label).toHaveTextContent('密码');
+    expect(getComputedStyle(label).display).toBe('block');
+  } finally {
+    style.remove();
+  }
 });

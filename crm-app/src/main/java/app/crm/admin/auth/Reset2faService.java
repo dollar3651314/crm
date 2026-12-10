@@ -49,6 +49,11 @@ public class Reset2faService {
       throw new BizException(403, "FORBIDDEN", "没有权限");
     }
     if (ctx.staffId() == staffId) throw new BizException(403, "CANNOT_RESET_SELF", "不能重置自己的 2FA，请找另一位超管");
+    // 对方是超管时只有超管能重置（运维安全复审 🟡5、产品 🟡3，Amos 默认口径）：XT-09 以后可能分给别的角色，不能让他们踢掉超管的全部会话
+    StaffAuthRepo.Staff target = repo.byId(staffId);
+    if (target != null && "sa".equals(target.roleCode()) && !ctx.superAdmin()) {
+      throw new BizException(403, "SUPER_ADMIN_ONLY", "对方是超管，只有超管能重置这位员工的 2FA");
+    }
     if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
     doReset(staffId, Actor.staff(ctx.staffId(), ctx.name()), reason.strip(), ctx.ip(), Map.of(), ctx.name());
@@ -62,11 +67,20 @@ public class Reset2faService {
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
         : repo.byEmail(staffRef == null ? "" : staffRef.strip().toLowerCase(Locale.ROOT));
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
-    // 控制台 root 紧急路径（宿主机脚本按 loginuid = 0 + 真控制台终端认出来，不过允许名单）单独写明，安全提醒里看得出来
-    boolean console = identity != null && "console-root".equals(identity.get("path"));
-    String name = "服务器命令·" + (console ? "控制台 root·" : "") + operator.strip();
+    String name = serverActorName(identity, operator);
     doReset(s.id(), new Actor(Audit.ActorType.SERVER_CMD, null, name), reason.strip(), null, identity, name);
     return s.id();
+  }
+
+  /**
+   * 服务器命令的经办人名字。控制台 root 紧急路径（宿主机脚本按 loginuid = 0 + 真控制台终端认出来，不过允许名单）单独写明，安全提醒里看得出来；
+   * 宿主机没锁定 loginuid（没开 --harden-loginuid，默认不开）时 root 能冒充控制台，再写明"未锁定，仅记录"（PR #10 运维安全审查 🔴1）。
+   * 只有宿主机明确报 loginuidLocked = yes 才算锁定。
+   */
+  static String serverActorName(Map<String, String> identity, String operator) {
+    boolean console = identity != null && "console-root".equals(identity.get("path"));
+    boolean locked = identity != null && "yes".equals(identity.get("loginuidLocked"));
+    return "服务器命令·" + (console ? (locked ? "控制台 root·" : "控制台 root（未锁定，仅记录）·") : "") + operator.strip();
   }
 
   /** 服务器命令被拒（宿主机脚本核对不通过）也记一条（13.4"拒绝·服务器命令"） */

@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Card, Input, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
-import names from '../../../names.json';
+import { adminName } from '../config/names';
 import { api, ApiError, errorText } from '../api';
 import { safeBack } from '../auth/me';
 import { PrefsBar } from '../components/Prefs';
@@ -22,7 +22,7 @@ const SIX = /^\d{6}$/;
  * 右上角有语言、主题切换（PR #8 产品复审 🟡1）。
  */
 export function LoginPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const back = safeBack(params.get('back'));
@@ -128,16 +128,16 @@ export function LoginPage() {
   return (
     <div className="login-wrap">
       <PrefsBar />
-      <Card className="login-card" title={<h1 className="login-title">{t('login.title', { admin: names.admin })}</h1>}>
+      <Card className="login-card" title={<h1 className="login-title">{t('login.title', { admin: adminName(i18n.language) })}</h1>}>
         {info && <Alert type="info" showIcon message={info} style={{ marginBottom: 12 }} />}
         {step === 'password' && (
-          <form onSubmit={onPassword} aria-label={t('login.title', { admin: names.admin })}>
+          <form onSubmit={onPassword} aria-label={t('login.title', { admin: adminName(i18n.language) })}>
             <label className="field">
-              <span>{t('login.email')}</span>
+              <span className="field-label">{t('login.email')}</span>
               <Input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </label>
             <label className="field">
-              <span>{t('login.password')}</span>
+              <span className="field-label">{t('login.password')}</span>
               <Input.Password autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
             </label>
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
@@ -150,7 +150,7 @@ export function LoginPage() {
           <form onSubmit={onTotp}>
             <p>{t('login.totpHint')}</p>
             <label className="field">
-              <span>{t('login.code')}</span>
+              <span className="field-label">{t('login.code')}</span>
               <Input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="123456" value={code} onChange={(e) => setCode(e.target.value.trim())} autoFocus />
             </label>
             {error && <Alert type="error" role="alert" data-testid="login-error" message={error} style={{ marginBottom: 12 }} />}
@@ -172,7 +172,7 @@ export function LoginPage() {
               style={{ marginBottom: 12 }}
             />
             <label className="field">
-              <span>{t('login.mailCode')}</span>
+              <span className="field-label">{t('login.mailCode')}</span>
               <Space.Compact style={{ width: '100%' }}>
                 <Input inputMode="numeric" maxLength={6} placeholder={t('login.sixDigits')} value={mailCode} onChange={(e) => setMailCode(e.target.value.trim())} disabled={!!secret} />
                 <Button onClick={sendMail} disabled={busy || cooldown > 0 || !!secret}>
@@ -192,7 +192,7 @@ export function LoginPage() {
                   </Typography.Paragraph>
                 </div>
                 <label className="field">
-                  <span>{t('login.newCode')}</span>
+                  <span className="field-label">{t('login.newCode')}</span>
                   <Input inputMode="numeric" maxLength={6} placeholder="123456" value={newCode} onChange={(e) => setNewCode(e.target.value.trim())} />
                 </label>
               </>

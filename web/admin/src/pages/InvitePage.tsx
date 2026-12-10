@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Alert, Button, Card, Input, Result, Spin, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import QRCode from 'qrcode';
-import names from '../../../names.json';
+import { adminName } from '../config/names';
 import { api, ApiError, errorText } from '../api';
 import { PrefsBar } from '../components/Prefs';
 
@@ -25,7 +25,7 @@ function tokenFromHash(): string {
  * 链接过期、已重发（旧链接作废）、已激活，按后端的错误码说明。不要会话，和登录页一样先过 IP 白名单。
  */
 export function InvitePage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [token] = useState(tokenFromHash);
   const [info, setInfo] = useState<Info | null>(null);
   const [fatal, setFatal] = useState<ApiError | null>(null);
@@ -107,11 +107,11 @@ export function InvitePage() {
       <form onSubmit={onPassword}>
         <p data-testid="invite-who">{t('invite.who', info)}</p>
         <label className="field">
-          <span>{t('invite.password')}</span>
+          <span className="field-label">{t('invite.password')}</span>
           <Input.Password autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         <label className="field">
-          <span>{t('invite.password2')}</span>
+          <span className="field-label">{t('invite.password2')}</span>
           <Input.Password autoComplete="new-password" value={password2} onChange={(e) => setPassword2(e.target.value)} />
         </label>
         <p className="hint">{t('invite.rule')}</p>
@@ -132,7 +132,7 @@ export function InvitePage() {
           </Typography.Paragraph>
         </div>
         <label className="field">
-          <span>{t('login.newCode')}</span>
+          <span className="field-label">{t('login.newCode')}</span>
           <Input inputMode="numeric" maxLength={6} placeholder="123456" value={code} onChange={(e) => setCode(e.target.value.trim())} />
         </label>
         {error && <Alert type="error" role="alert" data-testid="invite-error" message={error} style={{ marginBottom: 12 }} />}
@@ -145,7 +145,7 @@ export function InvitePage() {
   return (
     <div className="login-wrap">
       <PrefsBar />
-      <Card className="login-card" title={<h1 className="login-title">{t('invite.title', { admin: names.admin })}</h1>}>
+      <Card className="login-card" title={<h1 className="login-title">{t('invite.title', { admin: adminName(i18n.language) })}</h1>}>
         {body}
       </Card>
     </div>

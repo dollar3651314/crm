@@ -15,7 +15,7 @@ async function login(page: Page, s: { email: string; secret: Buffer }) {
   await expect(page).toHaveURL(/\/admin\/home$/);
 }
 
-test('AC-14-02 AC-14-55 超管在员工页新建员工 → 邀请信进假邮箱 → 打开链接设密码、绑 2FA → 新员工能登录；AC-14-64 超管看自己的详情没有"重置 2FA"', async ({ page, browser }) => {
+test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进假邮箱 → 打开链接设密码、绑 2FA → 新员工能登录 → 超管重置新员工的 2FA，对方会话失效；AC-14-64 超管看自己的详情没有"重置 2FA"', async ({ page, browser }) => {
   const sa: Staff = seedStaff('E2E 超管', 'sa');
   await login(page, sa);
 
@@ -85,5 +85,22 @@ test('AC-14-02 AC-14-55 超管在员工页新建员工 → 邀请信进假邮箱
   await login(p2, { email, secret });
   await expect(p2.getByTestId('me-name')).toHaveText('E2E 新财务');
   await expect(p2.getByRole('navigation', { name: '主菜单' }).getByRole('link', { name: '员工与角色' })).toHaveCount(0);
+
+  // ⑦ AC-14-63：超管在新员工的详情页点"重置 2FA"（真按钮、真后端），写原因、勾二次确认 →
+  //    库里 totp_reset_at 有值、2FA 密钥清掉；审计"重置 2FA"是高危；新员工的会话全部失效，再点页面回登录页
+  expect(sql(`SELECT COUNT(*) FROM admin_session WHERE staff_id = ${id} AND revoked_at IS NULL;`)).toBe('1');
+  await page.goto(`/admin/staff/${id}`);
+  await page.getByRole('button', { name: '重置 2FA' }).click();
+  const rd = page.getByRole('dialog');
+  await rd.getByLabel('原因（必填，写进审计）').fill('e2e 手机丢了');
+  await rd.getByRole('checkbox', { name: '我已确认这是高危操作' }).check();
+  await rd.getByRole('button', { name: /重置\s*2FA/ }).click();
+  await expect(page.getByTestId('done')).toHaveText(/已重置/);
+  await expect(page.getByText('2FA 已重置·待重新绑定').first()).toBeVisible();
+  expect(sql(`SELECT totp_reset_at IS NOT NULL, totp_secret_enc IS NULL FROM staff WHERE id = ${id};`)).toBe('1\t1');
+  expect(sql(`SELECT actor_name, reason, high_risk FROM audit_log WHERE object_type = 'staff' AND object_id = '${id}' AND action = '重置 2FA';`)).toBe('E2E 超管\te2e 手机丢了\t1');
+  expect(sql(`SELECT COUNT(*) FROM admin_session WHERE staff_id = ${id} AND revoked_at IS NULL;`)).toBe('0');
+  await p2.goto('/admin/home');
+  await expect(p2).toHaveURL(/\/admin\/login/);
   await ctx.close();
 });

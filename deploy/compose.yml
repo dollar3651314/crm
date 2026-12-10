@@ -113,6 +113,9 @@ services:
     #   有一次（写入端 redis-cli 跑在这个容器里）被 OOM 杀了，而且 compose 没有重启策略、要等 crm update 的下一分钟才拉起来；
     #   降到 3 MB 后连续 6 轮写满（每轮约 1.65 万个限次键）峰值 7.7～8.2 MB、碰上限 0 次、OOM 0，留约 2 MB 给健康检查的 redis-cli。
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "3mb", "--maxmemory-policy", "noeviction", "--io-threads", "1", "--databases", "1"]
+    # 被 OOM 杀了（退出码非 0）马上重启，不用等 crm update 的下一分钟（PR #10 运维安全审查 🟡⑦）。只用 on-failure：
+    # 轮到别的项目时被 docker stop 停掉的（退出码 0）不会自己起来，不破坏"只在轮到 crm 时动"（DP-2）
+    restart: on-failure
     mem_limit: ${CRM_MEM_REDIS:-10m}
     memswap_limit: ${CRM_MEM_REDIS:-10m}
     networks: [crm-net]

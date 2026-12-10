@@ -38,7 +38,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .login-card{width:100%;max-width:420px}
 .login-title{font-size:16px;margin:0}
 .field{display:block;margin-bottom:12px}
-.field>span{display:block;color:var(--muted);font-size:12.5px;margin-bottom:4px}
+.field>.field-label{display:block;color:var(--muted);font-size:12.5px;margin-bottom:4px}
 .login-qr{display:flex;flex-direction:column;align-items:center;gap:6px;margin:8px 0 12px}
 .login-qr img{border-radius:8px;background:#fff;padding:6px}
 .me{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
