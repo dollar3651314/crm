@@ -533,4 +533,69 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     }
     assertThat(jdbc.queryForObject("SELECT result FROM approval_step WHERE approval_id = ?", String.class, id)).isEqualTo("REJECTED");
   }
+
+  @Test
+  @DisplayName("测试单截止选项（产品审查 PR #17 🟡3）：24 小时后（默认，不传也是）→ 平常；3 小时后 → 橙；1 小时前已超时 → 红。截止写进新建审计")
+  void 测试单截止选项() throws Exception {
+    Who i = who("cs", "发起人I");
+    Who k1 = who("cs", "审批人K1");
+    Object[][] cases = {{null, 24 * 60L, "NORMAL"}, {1440, 24 * 60L, "NORMAL"}, {180, 180L, "ORANGE"}, {-60, -60L, "RED"}};
+    for (Object[] c : cases) {
+      Map<String, Object> body = new java.util.HashMap<>(Map.of("summary", "截止 " + c[0]));
+      if (c[0] != null) body.put("deadlineMinutes", c[0]);
+      long id = body(post("/api/admin/approvals/test", i, body).andExpect(status().isOk())).get("id").asLong();
+      var row = jdbc.queryForMap("SELECT deadline_at_utc, created_at FROM approval WHERE id = ?", id);
+      assertThat(Duration.between((java.time.LocalDateTime) row.get("created_at"), (java.time.LocalDateTime) row.get("deadline_at_utc")))
+          .as("%s 分钟", c[0]).isEqualTo(Duration.ofMinutes((Long) c[1]));
+      assertThat(rowIn(getOk("/api/admin/approvals?tab=all", k1), id).get("due").get("state").asString()).as("%s 分钟的颜色", c[0]).isEqualTo(c[2]);
+      assertThat(jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(after_json, '$.deadline')) FROM audit_log WHERE object_type = 'approval' AND object_id = ?"
+          + " AND action = '新建'", String.class, String.valueOf(id))).isNotBlank();
+    }
+  }
+
+  @Test
+  @DisplayName("测试单截止喂坏值：不是 1440 / 180 / -60 的（60、0、1439、1441、-59、-61、很大、很小、小数、字符串）都 400 BAD_DEADLINE（1440.5、\"180\" 不让 Jackson 悄悄转成整数），不建单、不记审计、不占单号")
+  void 测试单截止坏值() throws Exception {
+    Who i = who("cs", "发起人I");
+    long before = count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id());
+    long auditsBefore = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'");
+    long noBefore = count("SELECT COUNT(*) FROM approval");
+    for (Object bad : new Object[] {60, 0, 1439, 1441, -59, -61, 1, -1, Integer.MAX_VALUE, Integer.MIN_VALUE}) {
+      post("/api/admin/approvals/test", i, Map.of("summary", "坏截止", "deadlineMinutes", bad)).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("BAD_DEADLINE"));
+    }
+    for (Object bad : new Object[] {"abc", "1440", "180", 1440.5, 180.0, -60.4, 99999999999L, List.of(1440), Map.of("m", 1440), true}) {
+      post("/api/admin/approvals/test", i, Map.of("summary", "坏截止", "deadlineMinutes", bad)).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("BAD_DEADLINE"));
+    }
+    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id())).isEqualTo(before);
+    assertThat(count("SELECT COUNT(*) FROM approval")).isEqualTo(noBefore);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'")).isEqualTo(auditsBefore);
+    // 对照：好的值能建，单号接着用（坏值没占号）
+    post("/api/admin/approvals/test", i, Map.of("summary", "好截止", "deadlineMinutes", 180)).andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("\"我的待办\"标签数（产品审查 PR #17 🟡6）= 能领的 + 我领取着的；菜单角标 n 只数能领的；自己发起的、别人领的、已结束的都不算")
+  void 我的待办数() throws Exception {
+    Who i = who("cs", "发起人I");
+    Who k1 = who("cs", "审批人K1");
+    Who k2 = who("cs", "审批人K2");
+    newApproval(i);
+    newApproval(i);
+    long mineClaimed = newApproval(i);
+    long othersClaimed = newApproval(i);
+    long done = newApproval(i);
+    newApproval(k1); // K1 自己发起的：不算
+    post("/api/admin/approvals/" + mineClaimed + "/claim", k1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + othersClaimed + "/claim", k2).andExpect(status().isOk());
+    post("/api/admin/approvals/" + done + "/claim", k1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + done + "/approve", k1).andExpect(status().isOk());
+    JsonNode b = getOk("/api/admin/approvals/badge", k1);
+    assertThat(b.get("n").asLong()).as("角标：能领的").isEqualTo(2);
+    assertThat(b.get("mine").asLong()).as("我的待办：能领的 + 我领取着的").isEqualTo(3);
+    JsonNode b2 = getOk("/api/admin/approvals/badge", k2);
+    assertThat(b2.get("n").asLong()).isEqualTo(3);
+    assertThat(b2.get("mine").asLong()).isEqualTo(4);
+  }
 }

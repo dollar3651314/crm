@@ -34,8 +34,8 @@ test('AC-16-53 AC-16-54 AC-16-56 新建测试审批单 → 截止前 4 小时内
   await expect(page).toHaveURL(/\/admin\/approvals\/\d+$/);
   const id = Number(new URL(page.url()).pathname.split('/').pop());
   const no = sql(`SELECT approval_no FROM approval WHERE id = ${id};`);
-  // 自己发起的单不能审
-  await expect(page.getByTestId('why')).toContainText('不能审自己发起的单');
+  // 自己发起的单不能审：顶部提示换一个有审批中心权限的账号来领（产品审查 PR #17 🟡4）
+  await expect(page.getByTestId('self-hint')).toHaveText('你自己不能审自己建的单：请用另一个有审批中心权限的账号领取');
 
   // ② 客服 K 登录：首页待办、菜单角标有数；列表里按截止标色（服务器时间）
   const ctx = await browser.newContext();
@@ -87,4 +87,57 @@ test('AC-16-53 AC-16-54 AC-16-56 新建测试审批单 → 截止前 4 小时内
   expect(sql(`SELECT status, REPLACE(result_reason, '\\n', '|') FROM approval WHERE id = ${id};`)).toBe('REJECTED\t资料不全|请补交');
   expect(sql(`SELECT COUNT(*) FROM approval_step WHERE approval_id = ${id};`)).toBe('1');
   await ctx.close();
+});
+
+test('测试单专用区（产品审查 PR #17 🔴1、🟡3、🟡5）：新建时选"3 小时后" → 详情标橙；模拟挂起两个原因 → 已挂起；逐个解除 → 回到待领取；撤回先确认 → 已撤回', async ({ page }) => {
+  resetRateLimits();
+  const i = seedStaff('E2E 发起人T', 'cs');
+  await login(page, i);
+  await page.goto('/admin/approvals');
+  await page.getByRole('button', { name: '新建测试审批单' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('自动释放要等 30 分钟：领取后 30 分钟内不提交，单子自动回到待领取。')).toBeVisible();
+  await dialog.getByLabel('审什么（必填，最多 200 个字）').fill(`e2e 挂起 ${Date.now()}`);
+  await dialog.getByText('3 小时后（看橙色）').click();
+  await dialog.getByRole('button', { name: /新\s*建/ }).click();
+  await expect(page).toHaveURL(/\/admin\/approvals\/\d+$/);
+  const id = Number(new URL(page.url()).pathname.split('/').pop());
+  expect(sql(`SELECT TIMESTAMPDIFF(MINUTE, created_at, deadline_at_utc) FROM approval WHERE id = ${id};`)).toBe('180');
+  await expect(page.getByTestId('due')).toHaveAttribute('data-state', 'ORANGE');
+
+  const box = page.getByTestId('test-box');
+  await expect(box).toContainText('测试用');
+  await expect(box).toContainText('只在测试环境有');
+  for (const reason of ['风控限制出金', '入金冲正']) {
+    await box.getByRole('button', { name: '模拟挂起' }).click();
+    const d = page.getByRole('dialog');
+    await d.getByLabel('挂起原因（必填，最多 200 个字）').fill(reason);
+    await d.getByRole('button', { name: /模拟挂起/ }).click();
+    await expect(box.getByText(reason)).toBeVisible();
+  }
+  expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('SUSPENDED');
+  expect(sql(`SELECT COUNT(*) FROM approval_suspend WHERE approval_id = ${id} AND removed_at_utc IS NULL;`)).toBe('2');
+  await expect(page.getByTestId('suspends')).toContainText('风控限制出金');
+
+  await box.getByRole('listitem').filter({ hasText: '风控限制出金' }).getByRole('button', { name: '解除这个原因' }).click();
+  await expect(box.getByText('风控限制出金')).toHaveCount(0);
+  expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('SUSPENDED');
+  await box.getByRole('button', { name: '解除这个原因' }).click();
+  await expect(box).toContainText('现在没有挂起原因');
+  await expect(page.getByTestId('suspends')).toHaveCount(0);
+  expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('PENDING');
+  expect(sql(`SELECT GROUP_CONCAT(action ORDER BY id) FROM audit_log WHERE object_type = 'approval' AND object_id = '${id}';`)).toBe('新建,挂起,挂起,解除挂起,解除挂起');
+
+  // 撤回：先弹确认；取消不撤
+  await page.getByRole('button', { name: /^撤\s*回$/ }).click();
+  const confirm = page.getByRole('dialog');
+  await expect(confirm.getByTestId('withdraw-confirm')).toHaveText('撤回后这张单结束，审核人不能再领取或审批，撤回不能恢复');
+  await confirm.getByRole('button', { name: /取\s*消/ }).click();
+  await expect(confirm).toBeHidden();
+  expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('PENDING');
+  await page.locator('#main').getByRole('button', { name: /^撤\s*回$/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^撤\s*回$/ }).click();
+  await expect(page.getByTestId('result')).toContainText('已撤回');
+  expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('WITHDRAWN');
+  await expect(page.getByTestId('test-box')).toHaveCount(0);
 });

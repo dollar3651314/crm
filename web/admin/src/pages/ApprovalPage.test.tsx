@@ -59,7 +59,8 @@ const detail = (over: object = {}) => ({
 });
 
 const routes = (extra: Record<string, Handler> = {}) => ({
-  '/api/admin/approvals/badge': () => json({ n: 2 }),
+  // n = 能领的（菜单角标、首页），mine = 能领的 + 我领取着的（"我的待办"标签，产品审查 PR #17 🟡6）
+  '/api/admin/approvals/badge': () => json({ n: 2, mine: 3 }),
   ...extra,
 });
 
@@ -170,7 +171,7 @@ test('AC-16-56 驳回原因必填：空的、只有空格和看不见的字都�
   expect(bodyOf(f, '/api/admin/approvals/1/reject')).toEqual([{ reason: '资料不全\n请补交护照' }, { reason: '资料不全\n请补交护照' }]);
 });
 
-test('我的待办：标签上是待领取数；只有能领的单能勾选，批量领取提交勾选的单号，显示领到几张、跳过几张', async () => {
+test('我的待办：标签上是"能领的 + 我领取的"（不是角标的只数能领的）；不显示已挂起、已结束两张统计卡；只有能领的单能勾选，批量领取提交勾选的单号，显示领到几张、跳过几张', async () => {
   const f = loggedIn(
     routes({
       '/api/admin/approvals?tab=mine': () =>
@@ -191,7 +192,10 @@ test('我的待办：标签上是待领取数；只有能领的单能勾选，�
   const table = await screen.findByRole('table');
   // 不能审的原因在宽屏的最后一列（jsdom 没有 matchMedia，按窄屏渲染不显示；详情页的用例验原因）
   expect(await within(table).findByText('A4', {}, LONG)).toBeInTheDocument();
-  expect(await screen.findByTestId('tab-n-mine')).toHaveTextContent('2');
+  expect(await screen.findByTestId('tab-n-mine')).toHaveTextContent('3');
+  expect(screen.getByTestId('kpi-pending')).toBeInTheDocument();
+  expect(screen.queryByTestId('kpi-suspended')).toBeNull();
+  expect(screen.queryByTestId('kpi-finished')).toBeNull();
   expect(within(table).getByText('我领取的')).toBeInTheDocument();
   // 按行找勾选框（*ByRole 在大表格里很慢，见 testsupport/user.ts）
   const cb = (no: string) => within(table).getByText(no).closest('tr')!.querySelector<HTMLInputElement>('input[type=checkbox]')!;
@@ -249,10 +253,11 @@ test('详情：别人审核中时写原因、没有领取按钮；已挂起时�
         why: 'FINISHED',
         resultReason: '资料不全',
         finishedAt: '2026-12-09 11:00:00',
+        claimMinutes: 45,
         history: [
           { at: '2026-12-09 10:00:00', actor: '发起人I', actorType: 'STAFF', action: '新建', after: '{}' },
           { at: '2026-12-09 10:01:00', actor: '客服K1', actorType: 'STAFF', action: '领取', after: '{}' },
-          { at: '2026-12-09 10:31:00', actor: '系统', actorType: 'SYSTEM', action: '释放', after: '{"status":"PENDING","why":"TIMEOUT"}' },
+          { at: '2026-12-09 10:46:00', actor: '系统', actorType: 'SYSTEM', action: '释放', after: '{"status":"PENDING","why":"TIMEOUT"}' },
           { at: '2026-12-09 11:00:00', actor: '客服K2', actorType: 'STAFF', action: '驳回', reason: '资料不全', after: '{}' },
         ],
       }),
@@ -268,10 +273,11 @@ test('详情：别人审核中时写原因、没有领取按钮；已挂起时�
   r2.unmount();
   renderAt('/approvals/3');
   expect(await screen.findByTestId('result', {}, LONG)).toHaveTextContent('这张单的结果：已驳回，原因：资料不全');
-  expect(screen.getByText('2026-12-09 10:31:00 · 系统 · 释放（超过 30 分钟没提交）')).toBeInTheDocument();
+  // 分钟数取配置（这里 45），不写死 30（产品审查 🟢3）
+  expect(screen.getByText('2026-12-09 10:46:00 · 系统 · 释放（超过 45 分钟没提交）')).toBeInTheDocument();
 });
 
-test('发起人撤回、放弃领取：按钮按后端的 canWithdraw / claimedByMe 显示，调对应接口；撤回被拒（别人已领取）显示原因', async () => {
+test('发起人撤回：先弹确认（撤回不能恢复），取消不调接口；确认才调；撤回被拒（别人已领取）显示原因；自己建的单顶部提示换账号领取', async () => {
   const f = loggedIn(
     routes({
       '/api/admin/approvals/1': () => json(detail({ canWithdraw: true, canAct: false, why: 'SELF_INITIATED' })),
@@ -281,7 +287,16 @@ test('发起人撤回、放弃领取：按钮按后端的 canWithdraw / claimedB
   );
   const user = setupUser();
   renderAt('/approvals/1');
+  expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('你自己不能审自己建的单：请用另一个有审批中心权限的账号领取');
+  expect(screen.queryByTestId('why')).toBeNull();
   await user.click(await screen.findByRole('button', { name: '撤回' }, LONG));
+  let dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByTestId('withdraw-confirm')).toHaveTextContent('撤回后这张单结束，审核人不能再领取或审批，撤回不能恢复');
+  await user.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+  expect(bodyOf(f, '/api/admin/approvals/1/withdraw')).toEqual([]);
+  await user.click(screen.getByRole('button', { name: '撤回' }));
+  dialog = await screen.findByRole('dialog');
+  await user.click(within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '撤回')!);
   expect(await screen.findByTestId('error')).toHaveTextContent('客服K2 已领取，不能撤回');
   expect(bodyOf(f, '/api/admin/approvals/1/withdraw')).toEqual([{}]);
 });
@@ -317,11 +332,18 @@ test('新建测试审批单：只在后端说能建（非生产）时有按钮�
   const ok = () => within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '新建')!;
   await user.click(ok());
   expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('"审什么"必填');
+  // 截止三选一（默认 24 小时后），提示自动释放要等的分钟数（取配置）、自己建的单自己审不了
+  expect(within(dialog).getByText('自动释放要等 30 分钟：领取后 30 分钟内不提交，单子自动回到待领取。')).toBeInTheDocument();
+  expect(within(dialog).getByTestId('self-hint')).toHaveTextContent('你自己不能审自己建的单');
+  const radios = within(dialog).getAllByRole('radio');
+  expect(radios.map((x) => x.closest('label')!.textContent)).toEqual(['24 小时后（默认）', '3 小时后（看橙色）', '1 小时前已超时（看红色）']);
+  expect(radios[0]).toBeChecked();
   await user.type(within(dialog).getByLabelText('审什么（必填，最多 200 个字）'), '演示单');
+  await user.click(radios[1]);
   await user.click(within(dialog).getByRole('checkbox'));
   await user.click(ok());
   expect(await screen.findByText('演示单', {}, LONG)).toBeInTheDocument();
-  expect(bodyOf(f, '/api/admin/approvals/test')).toEqual([{ summary: '演示单', failOnApprove: true }]);
+  expect(bodyOf(f, '/api/admin/approvals/test')).toEqual([{ summary: '演示单', failOnApprove: true, deadlineMinutes: 180 }]);
   r.unmount();
   loggedIn(routes({ '/api/admin/approvals?tab=mine': () => json(list([], { canCreateTest: false })) }), CS);
   renderAt('/approvals');
@@ -353,4 +375,97 @@ test('没有 SP-01：直接输审批中心、审批单网址显示"没有权限"
   renderAt('/approvals');
   expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
   expect(f.mock.calls.some(([u]) => String(u).startsWith('/api/admin/approvals'))).toBe(false);
+});
+
+test('测试单专用区（产品审查 PR #17 🔴1）：虚线框写明只在测试环境有；模拟挂起要填原因（空的不调接口），调 test-suspend；每条原因后"解除这个原因"调 test-unsuspend；不是测试单、已结束的没有这一块', async () => {
+  let suspends = [{ id: 5, reason: '风控限制出金', at: '2026-12-09 10:05:00', by: '发起人I' }];
+  const f = loggedIn(
+    routes({
+      '/api/admin/approvals/1': () => json(detail({ status: suspends.length ? 'SUSPENDED' : 'PENDING', canAct: false, why: 'SELF_INITIATED', suspends })),
+      '/api/admin/approvals/1/test-suspend': () => json({ suspendId: 6 }),
+      '/api/admin/approvals/1/test-unsuspend/5': () => {
+        suspends = [];
+        return json({ left: 0 });
+      },
+      '/api/admin/approvals/2': () => json(detail({ id: 2, isTest: false })),
+      '/api/admin/approvals/3': () => json(detail({ id: 3, status: 'APPROVED', due: null, canAct: false, why: 'FINISHED', finishedAt: '2026-12-09 11:00:00' })),
+    }),
+    CS,
+  );
+  const user = setupUser();
+  const r1 = renderAt('/approvals/1');
+  const box = await screen.findByTestId('test-box', {}, LONG);
+  expect(box).toHaveTextContent('测试用');
+  expect(box).toHaveTextContent('只在测试环境有');
+  expect(box).toHaveTextContent('风控限制出金');
+  await user.click(within(box).getByRole('button', { name: '模拟挂起' }));
+  const dialog = await screen.findByRole('dialog');
+  const ok = () => within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '模拟挂起')!;
+  await user.click(ok());
+  expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('挂起原因必填');
+  expect(bodyOf(f, '/api/admin/approvals/1/test-suspend')).toEqual([]);
+  await user.type(within(dialog).getByLabelText('挂起原因（必填，最多 200 个字）'), '入金冲正');
+  await user.click(ok());
+  expect(await screen.findByTestId('done')).toHaveTextContent('已挂起');
+  expect(bodyOf(f, '/api/admin/approvals/1/test-suspend')).toEqual([{ reason: '入金冲正' }]);
+  await user.click(within(screen.getByTestId('test-box')).getByRole('button', { name: '解除这个原因' }));
+  expect(await screen.findByText('已解除这个原因')).toBeInTheDocument();
+  expect(bodyOf(f, '/api/admin/approvals/1/test-unsuspend/5')).toEqual([{}]);
+  expect(await within(await screen.findByTestId('test-box')).findByText('现在没有挂起原因')).toBeInTheDocument();
+  r1.unmount();
+  const r2 = renderAt('/approvals/2');
+  expect(await screen.findByText('测试单 A', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('test-box')).toBeNull();
+  r2.unmount();
+  renderAt('/approvals/3');
+  expect(await screen.findByTestId('result', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('test-box')).toBeNull();
+});
+
+test('列表整行单击进详情（产品审查 PR #17 🟡1）：点"审什么"那一格就进；键盘 Tab 到行上按回车也进；点勾选框只勾选、不跳', async () => {
+  loggedIn(
+    routes({
+      '/api/admin/approvals?tab=mine': () => json(list([row({ id: 1, no: 'A1', summary: '点我' }), row({ id: 2, no: 'A2', summary: '按回车' })])),
+      '/api/admin/approvals/1': () => json(detail({ id: 1, no: 'A1', summary: '详情一' })),
+      '/api/admin/approvals/2': () => json(detail({ id: 2, no: 'A2', summary: '详情二' })),
+    }),
+    CS,
+  );
+  const user = setupUser();
+  const r = renderAt('/approvals');
+  const table = await screen.findByRole('table');
+  const tr = (no: string) => within(table).getByText(no).closest('tr')!;
+  await within(table).findByText('A1', {}, LONG);
+  await user.click(tr('A1').querySelector<HTMLInputElement>('input[type=checkbox]')!);
+  expect(tr('A1').querySelector<HTMLInputElement>('input[type=checkbox]')).toBeChecked();
+  expect(screen.queryByText('详情一')).toBeNull();
+  await user.click(within(table).getByText('点我'));
+  expect(await screen.findByText('详情一', {}, LONG)).toBeInTheDocument();
+  r.unmount();
+  renderAt('/approvals');
+  const t2 = await screen.findByRole('table');
+  await within(t2).findByText('A2', {}, LONG);
+  const row2 = within(t2).getByText('A2').closest('tr')!;
+  expect(row2).toHaveAttribute('tabindex', '0');
+  act(() => row2.focus());
+  await user.keyboard('{Enter}');
+  expect(await screen.findByText('详情二', {}, LONG)).toBeInTheDocument();
+});
+
+test('手机宽度（产品审查 PR #17 🟡2、🟢2）：统计缩成一行小字；筛选收进"筛选"按钮，点开才出来；"新建测试审批单"是文字按钮', async () => {
+  vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }));
+  loggedIn(routes({ '/api/admin/approvals?tab=all': () => json(list([row({ id: 1, no: 'A1' }), row({ id: 2, no: 'A2', due: { state: 'RED', seconds: -60, deadline: '2026-12-09 10:00:00' } })])) }), CS);
+  const user = setupUser();
+  renderAt('/approvals?tab=all');
+  const line = await screen.findByTestId('kpi-line', {}, LONG);
+  expect(line).toHaveTextContent('待领取 2 · 已挂起 0 · 审核中 0 · 已超时 1 · 已结束 0');
+  expect(document.querySelector('.lstats')).toBeNull();
+  const filters = document.getElementById('apr-filters')!;
+  expect(filters).not.toBeVisible();
+  const toggle = screen.getByTestId('filters-toggle');
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await user.click(toggle);
+  expect(filters).toBeVisible();
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('button', { name: '新建测试审批单' })).toHaveClass('ant-btn-link');
 });

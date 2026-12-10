@@ -30,7 +30,7 @@ const ROWS = [
   row(3, { status: 'CLAIMED', claimedByName: '客服K1', claimedByMe: true }),
   row(4, { status: 'CLAIMED', claimedByName: 'Customer Service Supervisor K2', canAct: false, why: 'CLAIMED_BY_OTHER' }),
   row(5, { status: 'SUSPENDED', canAct: false, why: 'SUSPENDED' }),
-  row(6, { canAct: false, why: 'SELF_INITIATED' }),
+  row(6, { canAct: false, why: 'SELF_CUSTOMER' }), // 6 号是客户提交的（id % 3 == 0）：原因是"不能审自己作为客户的单"（产品审查 🟢4）
   row(7, { status: 'REJECTED', due: null, finishedAt: '2026-12-09 11:00:00', canAct: false, why: 'FINISHED' }),
 ];
 const LIST = { rows: ROWS, types: [{ type: 'TEST', zh: '测试审批', en: 'Test approval' }], limit: 500, claimMinutes: 30, canCreateTest: true };
@@ -53,7 +53,7 @@ const DETAIL = {
 async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: K }));
-  await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 4 } }));
+  await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 4, mine: 5 } }));
   await page.route((u) => u.pathname === '/api/admin/approvals', (r) => r.fulfill({ json: LIST }));
   await page.route('**/api/admin/approvals/3', (r) => r.fulfill({ json: DETAIL }));
   await page.goto(`/admin${path}`);
@@ -84,8 +84,14 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await open(page, lang, '/approvals?tab=all');
       await expect(page.locator('.apr-table tbody tr.ant-table-row')).toHaveCount(ROWS.length);
       await expect(page.getByTestId('kpi-overdue').locator('.v')).toHaveText('1');
-      await inside(page, '.lstats .kpi', width, label('统计卡'));
-      await inside(page, '.filters > *', width, label('筛选条'));
+      // 手机：统计是一行小字、筛选收在"筛选"按钮后面（产品审查 PR #17 🟡2）；宽屏是统计卡、筛选条
+      await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('统计'));
+      if (width === 390) {
+        await expect(page.locator('#apr-filters')).toBeHidden();
+        await page.getByTestId('filters-toggle').click();
+        await expect(page.locator('#apr-filters')).toBeVisible();
+      }
+      await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await inside(page, '.tabs a', width, label('标签页'));
       await noPageScroll(page, label('列表'));
       const box = page.locator('.apr-table .ant-table-content, .apr-table .ant-table-body').first();
@@ -121,4 +127,21 @@ for (const [w, h] of [[390, 844], [1366, 768]] as const) {
     }
     await ctx.close();
   });
+}
+
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const tab of ['mine', 'all'] as const) {
+    test(`审批列表 390×844（${lang}，${tab}）：不滚动就能看到第一张单整行（产品审查 PR #17 🟡2）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const page = await ctx.newPage();
+      await open(page, lang, tab === 'all' ? '/approvals?tab=all' : '/approvals');
+      const first = page.locator('.apr-table tbody tr.ant-table-row').first();
+      await expect(first).toBeVisible();
+      const b = (await first.boundingBox())!;
+      expect(b.y, `${lang}/${tab}：第一张单上沿 ${Math.round(b.y)}`).toBeGreaterThanOrEqual(0);
+      expect(b.y + b.height, `${lang}/${tab}：第一张单下沿 ${Math.round(b.y + b.height)} 超过第一屏 844`).toBeLessThanOrEqual(844);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      await ctx.close();
+    });
+  }
 }

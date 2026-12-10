@@ -234,6 +234,17 @@ public class ApprovalRepo {
     return n == null ? 0 : n;
   }
 
+  /** "我的待办"标签：这些类型里 staffId 领取着（审核中）的单数 */
+  public long claimedByCount(Collection<String> types, long staffId) {
+    if (types.isEmpty()) return 0;
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'CLAIMED' AND a.claimed_by = ?", Long.class,
+        args.toArray());
+    return n == null ? 0 : n;
+  }
+
   /** 审批记录：审计里这张单的条目（新建、领取、释放、通过、驳回、撤回、挂起、解除挂起），按时间先后 */
   public List<History> history(long id) {
     return jdbc.query("SELECT at_utc, actor_type, actor_name, action, reason, after_json FROM audit_log WHERE object_type = 'approval' AND object_id = ? ORDER BY id",

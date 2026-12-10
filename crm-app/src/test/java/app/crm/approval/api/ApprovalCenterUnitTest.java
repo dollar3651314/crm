@@ -112,4 +112,26 @@ class ApprovalCenterUnitTest {
     assertThat(TestApprovalHandler.class.getAnnotation(Profile.class).value()).containsExactly(ProductionGuard.NON_PROD);
     assertThat(TestApprovalHandler.class.isAnnotationPresent(NonProductionOnly.class)).isTrue();
   }
+
+  @Test
+  @DisplayName("只有测试类型能指定截止（产品审查 PR #17 🟡3）：别的类型带 deadlineMinutes → 400 DEADLINE_NOT_ALLOWED，不取单号、不插行、不记审计；不带就按类型配置")
+  void 别的类型不能指定截止() {
+    when(handler.type()).thenReturn("X");
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    ApprovalCenter c = center("test");
+    for (int m : new int[] {1440, 180, -60}) {
+      assertThatThrownBy(() -> c.create("X", "REF", "单子", "{}", Approval.BY_STAFF, 1L, "x", Audit.Actor.system(), null, m))
+          .isInstanceOfSatisfying(BizException.class, e -> {
+            assertThat(e.status()).isEqualTo(400);
+            assertThat(e.code()).isEqualTo("DEADLINE_NOT_ALLOWED");
+          });
+    }
+    verifyNoInteractions(docNo, audit);
+    verify(repo, never()).insert(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any(), anyString(), any(), any());
+    when(docNo.next(any(), any())).thenReturn("APR-1");
+    when(repo.insert(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any(), anyString(), any(), any())).thenReturn(5L);
+    assertThat(c.create("X", "REF", "单子", "{}", Approval.BY_STAFF, 1L, "x", Audit.Actor.system(), null, null)).isEqualTo(5L);
+    verify(repo).insert(anyString(), anyString(), anyString(), anyString(), any(), anyString(), any(), anyString(), org.mockito.ArgumentMatchers.eq(NOW.plusMinutes(1440)),
+        any());
+  }
 }

@@ -76,8 +76,9 @@ public class ApprovalAdminService {
     return center.list(view(ctx), mine);
   }
 
-  public long badge(AdminContext ctx) {
-    return center.badge(view(ctx));
+  public Map<String, Object> badge(AdminContext ctx) {
+    Reviewer r = view(ctx);
+    return Map.of("n", center.badge(r), "mine", center.mineCount(r));
   }
 
   public Map<String, Object> detail(AdminContext ctx, long id) {
@@ -118,13 +119,13 @@ public class ApprovalAdminService {
 
   // ---------------------------------------------------------------- 测试类型（只在非生产；生产没有 TEST 的处理器，ApprovalCenter 也拒）
 
-  /** 新建一张测试审批单：发起人是自己；failOnApprove = 通过时"原流程"不过（R-16-08） */
+  /** 新建一张测试审批单：发起人是自己；failOnApprove = 通过时"原流程"不过（R-16-08）；deadlineMinutes 空 = 按类型配置（24 小时），否则只能是 1440 / 180 / -60 */
   @Transactional
-  public long createTest(AdminContext ctx, String summary, boolean failOnApprove) {
+  public long createTest(AdminContext ctx, String summary, boolean failOnApprove, Integer deadlineMinutes) {
     String s = text(summary, ApprovalCenter.SUMMARY_MAX, "SUMMARY_REQUIRED", "审什么", false);
     Reviewer r = lockReviewer(ctx);
     String payload = JSON.writeValueAsString(Map.of("failOnApprove", failOnApprove));
-    return center.create("TEST", null, s, payload, "STAFF", r.staffId(), r.name(), Actor.staff(r.staffId(), r.name()), r.ip());
+    return center.create("TEST", null, s, payload, "STAFF", r.staffId(), r.name(), Actor.staff(r.staffId(), r.name()), r.ip(), deadlineMinutes);
   }
 
   /** 测试接口：给一张测试单加挂起原因（第 4 批风控限制、入金冲正接上真的） */

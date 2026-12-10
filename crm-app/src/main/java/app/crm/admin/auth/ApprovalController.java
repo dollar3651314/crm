@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 /**
  * 审批中心（说明书 16，原型 approvals / approval 两页；第 1 批 D2）。都要 SP-01（审批中心查看）；审哪种类型另看类型的审核权限点（在服务里锁住操作人后判）。
@@ -27,7 +28,8 @@ class ApprovalController {
 
   record RejectReq(String reason) {}
 
-  record TestCreateReq(String summary, Boolean failOnApprove) {}
+  /** deadlineMinutes 收原样的 JSON：只认整数（1440.5、"180" 这类不让 Jackson 悄悄转成整数） */
+  record TestCreateReq(String summary, Boolean failOnApprove, JsonNode deadlineMinutes) {}
 
   record SuspendReq(String reason) {}
 
@@ -47,7 +49,7 @@ class ApprovalController {
 
   @GetMapping("/api/admin/approvals/badge")
   Map<String, Object> badge(HttpServletRequest req) {
-    return Map.of("n", svc.badge(AdminContext.of(req)));
+    return svc.badge(AdminContext.of(req));
   }
 
   @GetMapping("/api/admin/approvals/{id}")
@@ -93,10 +95,17 @@ class ApprovalController {
     if (production) throw new BizException(404, "HTTP_404", "没有这个接口");
   }
 
+  /** 没传 / null → 空（按类型配置）；只收 JSON 整数，别的（小数、字符串、数组、超出 int）→ 400 BAD_DEADLINE；是不是那三个值由 ApprovalCenter 判 */
+  static Integer deadlineMinutes(JsonNode n) {
+    if (n == null || n.isNull() || n.isMissingNode()) return null;
+    if (!n.isIntegralNumber() || !n.canConvertToInt()) throw new BizException(400, "BAD_DEADLINE", "截止时间只能选 24 小时后、3 小时后、1 小时前已超时");
+    return n.intValue();
+  }
+
   @PostMapping("/api/admin/approvals/test")
   Map<String, Object> createTest(@RequestBody TestCreateReq r, HttpServletRequest req) {
     nonProdOnly();
-    return Map.of("id", svc.createTest(AdminContext.of(req), r.summary(), Boolean.TRUE.equals(r.failOnApprove())));
+    return Map.of("id", svc.createTest(AdminContext.of(req), r.summary(), Boolean.TRUE.equals(r.failOnApprove()), deadlineMinutes(r.deadlineMinutes())));
   }
 
   @PostMapping("/api/admin/approvals/{id}/test-suspend")

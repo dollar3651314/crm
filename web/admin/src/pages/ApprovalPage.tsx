@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Descriptions, Input, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Input, Modal, Radio, Select, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { REASON_COUNT, codePoints } from '../config/limits';
@@ -128,16 +128,21 @@ function StatusTag({ v }: { v: ApprovalStatus }) {
 /** 不能审的原因（后端 blocker 码） */
 const whyText = (t: TFunction, r: ApprovalRow) => t(`apr.why.${r.why}`, { by: r.claimedByName ?? '' });
 
-/** 新建测试审批单（只在非生产；Amos 12-10 定：用 SP-01，不加新权限点）：审什么 + 是否让原流程检查不过 */
-function CreateTestModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: number) => void }) {
+/** 测试单能选的截止（分钟；后端只认这三个，产品审查 PR #17 🟡3）：24 小时后（默认）/ 3 小时后（看橙色）/ 1 小时前已超时（看红色） */
+export const TEST_DEADLINES = [1440, 180, -60] as const;
+
+/** 新建测试审批单（只在非生产；Amos 12-10 定：用 SP-01，不加新权限点）：审什么 + 截止 + 是否让原流程检查不过 */
+function CreateTestModal({ open, claimMinutes, onClose, onCreated }: { open: boolean; claimMinutes: number; onClose: () => void; onCreated: (id: number) => void }) {
   const { t } = useTranslation();
   const [summary, setSummary] = useState('');
+  const [deadline, setDeadline] = useState<number>(TEST_DEADLINES[0]);
   const [fail, setFail] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (open) {
       setSummary('');
+      setDeadline(TEST_DEADLINES[0]);
       setFail(false);
       setError('');
     }
@@ -147,7 +152,7 @@ function CreateTestModal({ open, onClose, onCreated }: { open: boolean; onClose:
     setBusy(true);
     setError('');
     try {
-      const r = await api<{ id: number }>('/api/admin/approvals/test', { summary: summary.trim(), failOnApprove: fail });
+      const r = await api<{ id: number }>('/api/admin/approvals/test', { summary: summary.trim(), failOnApprove: fail, deadlineMinutes: deadline });
       changed();
       onCreated(r.id);
     } catch (e) {
@@ -163,9 +168,21 @@ function CreateTestModal({ open, onClose, onCreated }: { open: boolean; onClose:
         <span className="field-label">{t('apr.summary')}</span>
         <Input aria-label={t('apr.summary')} count={{ show: true, max: 200, strategy: codePoints }} value={summary} onChange={(e) => setSummary(e.target.value)} />
       </label>
+      <div className="field" role="group" aria-label={t('apr.deadlineOpt')}>
+        <span className="field-label">{t('apr.deadlineOpt')}</span>
+        <Radio.Group value={deadline} onChange={(e) => setDeadline(e.target.value as number)} className="apr-deadlines">
+          {TEST_DEADLINES.map((m) => (
+            <Radio key={m} value={m} data-testid={`deadline-${m}`}>
+              {t(`apr.deadlineM.${m < 0 ? 'm60' : m}`)}
+            </Radio>
+          ))}
+        </Radio.Group>
+        <div className="subtle">{t('apr.deadlineHint', { minutes: claimMinutes })}</div>
+      </div>
       <Checkbox checked={fail} onChange={(e) => setFail(e.target.checked)}>
         {t('apr.failOnApprove')}
       </Checkbox>
+      <Alert type="info" showIcon data-testid="self-hint" message={t('apr.selfHint')} style={{ marginTop: 12 }} />
       {error && <Alert type="error" role="alert" data-testid="modal-error" message={error} style={{ marginTop: 12 }} />}
     </Modal>
   );
@@ -193,6 +210,7 @@ export function ApprovalListPage() {
   const [fSrc, setFSrc] = useState<string | undefined>();
   const [fSt, setFSt] = useState<string | undefined>();
   const [q, setQ] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
   const allowed = can(me, APPROVAL_VIEW_PERM);
   const load = useCallback(() => {
     setError('');
@@ -202,8 +220,9 @@ export function ApprovalListPage() {
         setSelected([]);
       })
       .catch((e: unknown) => setError(aprError(t, e)));
-    api<{ n: number }>('/api/admin/approvals/badge')
-      .then((b) => setMineN(b.n))
+    // 标签上的数 = 能领的 + 我领取着的（产品审查 PR #17 🟡6；菜单角标、首页待办仍是 n = 只数能领的）
+    api<{ n: number; mine: number }>('/api/admin/approvals/badge')
+      .then((b) => setMineN(b.mine))
       .catch(() => setMineN(undefined));
   }, [tab, t]);
   useEffect(() => {
@@ -234,11 +253,26 @@ export function ApprovalListPage() {
     }
   };
   const setTab = (k: 'mine' | 'all') => setParams(k === 'all' ? { tab: 'all' } : {});
+  const go = (r: ApprovalRow) => navigate(`/approvals/${r.id}`);
+  // 统计：我的待办里没有已挂起、已结束的单（只列待领取 + 我领取的），这两张卡总是 0，不显示（产品审查 🟢5）
+  const kpis = [
+    { k: t('apr.st.PENDING'), v: n((r) => r.status === 'PENDING'), id: 'pending' },
+    ...(tab === 'all' ? [{ k: t('apr.st.SUSPENDED'), v: n((r) => r.status === 'SUSPENDED'), id: 'suspended' }] : []),
+    { k: t('apr.st.CLAIMED'), v: n((r) => r.status === 'CLAIMED'), id: 'claimed' },
+    { k: t('apr.kpiOverdue'), v: n((r) => r.due?.state === 'RED'), d: t('apr.kpiOverdueD'), id: 'overdue' },
+    ...(tab === 'all' ? [{ k: t('apr.kpiFinished'), v: n((r) => FINISHED.includes(r.status)), id: 'finished' }] : []),
+  ];
+  const filterN = [fType, fSrc, fSt].filter(Boolean).length + (q.trim() ? 1 : 0);
   return (
     <>
       <div className="ph ph-row">
         <h1>{t('menu.approvals')}</h1>
-        {data?.canCreateTest && <Button onClick={() => setCreating(true)}>{t('apr.createTest')}</Button>}
+        {/* 手机上做成文字按钮，不和标题抢（产品审查 🟢2） */}
+        {data?.canCreateTest && (
+          <Button type={narrow ? 'link' : 'default'} className={narrow ? 'apr-create-link' : undefined} onClick={() => setCreating(true)}>
+            {t('apr.createTest')}
+          </Button>
+        )}
       </div>
       <p className="hint">{t('apr.sub', { minutes: data?.claimMinutes ?? 30 })}</p>
       <div className="tabs" role="tablist">
@@ -251,18 +285,33 @@ export function ApprovalListPage() {
       </div>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} data-testid="error" />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
-      {data && (
-        <Kpis
-          items={[
-            { k: t('apr.st.PENDING'), v: n((r) => r.status === 'PENDING'), id: 'pending' },
-            { k: t('apr.st.SUSPENDED'), v: n((r) => r.status === 'SUSPENDED'), id: 'suspended' },
-            { k: t('apr.st.CLAIMED'), v: n((r) => r.status === 'CLAIMED'), id: 'claimed' },
-            { k: t('apr.kpiOverdue'), v: n((r) => r.due?.state === 'RED'), d: t('apr.kpiOverdueD'), id: 'overdue' },
-            { k: t('apr.kpiFinished'), v: n((r) => FINISHED.includes(r.status)), id: 'finished' },
-          ]}
-        />
+      {/* 手机：统计卡缩成一行小字、筛选收进"筛选"按钮，第一张单在第一屏（产品审查 PR #17 🟡2，390×844） */}
+      {data &&
+        (narrow ? (
+          <p className="kpi-line" data-testid="kpi-line">
+            {kpis.map((x, k) => (
+              <span key={x.id} data-testid={`kpi-${x.id}`} className={x.id === 'overdue' && Number(x.v) > 0 ? 'kpi-red' : undefined}>
+                {k > 0 && ' · '}
+                {x.k} <b className="v">{x.v}</b>
+              </span>
+            ))}
+          </p>
+        ) : (
+          <Kpis items={kpis} />
+        ))}
+      {narrow && (
+        <div className="filters">
+          <Button size="small" aria-expanded={showFilters} aria-controls="apr-filters" onClick={() => setShowFilters((v) => !v)} data-testid="filters-toggle">
+            {filterN ? t('apr.filtersN', { n: filterN }) : t('apr.filters')}
+          </Button>
+          {tab === 'mine' && (
+            <Button size="small" type="primary" disabled={selected.length === 0} onClick={() => void claimBatch()}>
+              {t('apr.claimBatch', { n: selected.length })}
+            </Button>
+          )}
+        </div>
       )}
-      <div className="filters">
+      <div className="filters" id="apr-filters" hidden={narrow && !showFilters}>
         <Input.Search allowClear aria-label={t('apr.search')} placeholder={t('apr.search')} value={q} onChange={(e) => setQ(e.target.value)} className="f-q" />
         <Select allowClear aria-label={t('apr.col.type')} placeholder={t('apr.col.type')} value={fType} onChange={setFType} className="f-sel"
           options={(data?.types ?? []).map((x) => ({ value: x.type, label: i.language.startsWith('en') ? x.en : x.zh }))} />
@@ -270,7 +319,7 @@ export function ApprovalListPage() {
           options={(['STAFF', 'CUSTOMER', 'SYSTEM'] as const).map((x) => ({ value: x, label: t(`apr.src.${x}`) }))} />
         <Select allowClear aria-label={t('apr.col.status')} placeholder={t('apr.col.status')} value={fSt} onChange={setFSt} className="f-sel"
           options={(tab === 'mine' ? (['PENDING', 'CLAIMED'] as const) : (['PENDING', 'CLAIMED', 'SUSPENDED', 'APPROVED', 'REJECTED', 'WITHDRAWN'] as const)).map((x) => ({ value: x, label: t(`apr.st.${x}`) }))} />
-        {tab === 'mine' && (
+        {tab === 'mine' && !narrow && (
           <Button type="primary" disabled={selected.length === 0} onClick={() => void claimBatch()}>
             {t('apr.claimBatch', { n: selected.length })}
           </Button>
@@ -294,7 +343,21 @@ export function ApprovalListPage() {
               }
             : undefined
         }
-        onRow={(r) => ({ onDoubleClick: () => navigate(`/approvals/${r.id}`) })}
+        // 整行单击进详情（各宽度一样，产品审查 PR #17 🟡1）；点勾选框、链接、按钮不算。键盘：Tab 到行上按回车或空格
+        onRow={(r) => ({
+          tabIndex: 0,
+          className: 'apr-row',
+          'aria-label': t('apr.openRow', { no: r.no }),
+          onClick: (e) => {
+            if ((e.target as HTMLElement).closest('a, button, input, label, .ant-table-selection-column')) return;
+            go(r);
+          },
+          onKeyDown: (e) => {
+            if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+            e.preventDefault();
+            go(r);
+          },
+        })}
         columns={[
           // 手机上只留 审什么（下面一行是单号、类型，单号点进详情）、状态、截止；单号、类型、来源、提交人、按钮在平板以上
           // （按 useNarrow 去掉单号、类型两列，不用 antd 的 responsive：两边断点一致，单号总有一处能点）
@@ -349,7 +412,7 @@ export function ApprovalListPage() {
               FINISHED.includes(r.status) ? (
                 <span className="subtle">{t('apr.finished')}</span>
               ) : r.canAct ? (
-                <Button size="small" type="primary" onClick={() => navigate(`/approvals/${r.id}`)}>
+                <Button size="small" type="primary" onClick={() => go(r)}>
                   {t('apr.goReview')}
                 </Button>
               ) : (
@@ -358,7 +421,7 @@ export function ApprovalListPage() {
           },
         ]}
       />
-      <CreateTestModal open={creating} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); navigate(`/approvals/${id}`); }} />
+      <CreateTestModal open={creating} claimMinutes={data?.claimMinutes ?? 30} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); navigate(`/approvals/${id}`); }} />
     </>
   );
 }
@@ -401,12 +464,12 @@ function RejectModal({ open, onClose, onOk }: { open: boolean; onClose: () => vo
 
 const ACTION_KEY: Record<string, string> = { 新建: 'create', 领取: 'claim', 释放: 'release', 通过: 'approve', 驳回: 'reject', 撤回: 'withdraw', 挂起: 'suspend', 解除挂起: 'unsuspend' };
 
-function historyLine(t: TFunction, h: History): string {
+function historyLine(t: TFunction, h: History, minutes: number): string {
   let why = '';
   if (h.action === '释放' && h.after) {
     try {
       const w = (JSON.parse(h.after) as { why?: string }).why;
-      if (w) why = t(`apr.releaseWhy.${w}`, { defaultValue: w });
+      if (w) why = t(`apr.releaseWhy.${w}`, { defaultValue: w, minutes });
     } catch {
       /* 不是 JSON 就不写原因 */
     }
@@ -414,6 +477,74 @@ function historyLine(t: TFunction, h: History): string {
   const actor = h.actorType === 'SYSTEM' ? t('apr.system') : h.actor;
   const act = t(`apr.act.${ACTION_KEY[h.action] ?? 'other'}`, { defaultValue: h.action });
   return [h.at, actor, why ? t('apr.actWhy', { act, why }) : act].join(' · ');
+}
+
+/** 测试单"模拟挂起"：填挂起原因（必填，最多 200 个字；后端再判字符） */
+function SuspendModal({ open, onClose, onOk }: { open: boolean; onClose: () => void; onOk: (reason: string) => Promise<void> }) {
+  const { t } = useTranslation();
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setReason('');
+      setError('');
+    }
+  }, [open]);
+  const submit = async () => {
+    if (!reason.trim()) return setError(t('apr.suspendReasonRequired'));
+    setBusy(true);
+    setError('');
+    try {
+      await onOk(reason.trim());
+    } catch (e) {
+      setError(aprError(t, e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={open} title={t('apr.suspendMock')} onCancel={onClose} onOk={() => void submit()} okText={t('apr.suspendMock')} okButtonProps={{ loading: busy }} cancelText={t('staff.cancel')} destroyOnHidden>
+      <label className="field">
+        <span className="field-label">{t('apr.suspendReason')}</span>
+        <Input aria-label={t('apr.suspendReason')} count={{ show: true, max: 200, strategy: codePoints }} value={reason} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      {error && <Alert type="error" role="alert" data-testid="modal-error" message={error} style={{ marginTop: 12 }} />}
+    </Modal>
+  );
+}
+
+/**
+ * 测试单专用区（产品审查 PR #17 🔴1）：虚线框"测试用"，写明只在测试环境有；"模拟挂起"加一个挂起原因，每条原因后"解除这个原因"。
+ * 调后端 test-suspend / test-unsuspend（生产 404，测试类型在生产也建不出来）。
+ */
+function TestBox({ d, busy, onSuspend, onUnsuspend }: { d: Detail; busy: boolean; onSuspend: () => void; onUnsuspend: (sid: number) => void }) {
+  const { t } = useTranslation();
+  return (
+    <section className="apr-testbox" data-testid="test-box" aria-label={t('apr.testBox')}>
+      <div className="apr-testbox-h">
+        <b>{t('apr.testBox')}</b>
+        <span className="subtle">{t('apr.testBoxHint')}</span>
+      </div>
+      {d.suspends.length > 0 ? (
+        <ul className="apr-testbox-list">
+          {d.suspends.map((s) => (
+            <li key={s.id}>
+              <span className="apr-summary">{s.reason}</span>
+              <Button size="small" disabled={busy} onClick={() => onUnsuspend(s.id)} data-testid={`unsuspend-${s.id}`}>
+                {t('apr.unsuspendOne')}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="subtle">{t('apr.noSuspends')}</div>
+      )}
+      <Button size="small" disabled={busy} onClick={onSuspend} data-testid="suspend-mock" style={{ marginTop: 8 }}>
+        {t('apr.suspendMock')}
+      </Button>
+    </section>
+  );
 }
 
 /**
@@ -429,6 +560,8 @@ export function ApprovalDetailPage() {
   const [done, setDone] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [suspending, setSuspending] = useState(false);
   const [busy, setBusy] = useState(false);
   const allowed = can(me, APPROVAL_VIEW_PERM);
   const load = useCallback(() => {
@@ -463,7 +596,7 @@ export function ApprovalDetailPage() {
           <Link to="/approvals">{t('menu.approvals')}</Link> / {d ? `${d.no} · ${typeName(d, i.language)}` : ''}
         </h1>
         {d?.canWithdraw && (
-          <Button disabled={busy} onClick={() => void act('withdraw', t('apr.withdrawn'))}>
+          <Button disabled={busy} onClick={() => setWithdrawing(true)}>
             {t('apr.withdraw')}
           </Button>
         )}
@@ -518,8 +651,10 @@ export function ApprovalDetailPage() {
               message={d.resultReason ? t('apr.resultWithReason', { st: t(`apr.st.${d.status}`), reason: d.resultReason }) : t('apr.result', { st: t(`apr.st.${d.status}`) })}
             />
           )}
+          {/* 自己建的单：告诉他换一个有审批中心权限的账号来领（产品审查 PR #17 🟡4） */}
+          {open && d.why === 'SELF_INITIATED' && <Alert type="info" showIcon data-testid="self-hint" style={{ marginTop: 12 }} message={t('apr.selfHint')} />}
           {/* 已挂起时上面已经列了原因，不再重复写"你现在不能审" */}
-          {open && !d.canAct && d.why && d.why !== 'SUSPENDED' && (
+          {open && !d.canAct && d.why && d.why !== 'SUSPENDED' && d.why !== 'SELF_INITIATED' && (
             <Alert type="warning" showIcon data-testid="why" style={{ marginTop: 12 }} message={t('apr.cannotAct', { why: whyText(t, d) })} />
           )}
           {open && d.canAct && d.status === 'PENDING' && (
@@ -546,12 +681,20 @@ export function ApprovalDetailPage() {
               </Space>
             </>
           )}
+          {open && d.isTest && (
+            <TestBox
+              d={d}
+              busy={busy}
+              onSuspend={() => setSuspending(true)}
+              onUnsuspend={(sid) => void act(`test-unsuspend/${sid}`, t('apr.unsuspendedOk'))}
+            />
+          )}
           <details className="aphist" style={{ marginTop: 12 }} open>
             <summary>{t('apr.history', { n: d.history.length })}</summary>
             <ol>
               {d.history.map((h, k) => (
                 <li key={k}>
-                  {historyLine(t, h)}
+                  {historyLine(t, h, d.claimMinutes)}
                   {h.reason && <div className="apr-reason">{h.reason}</div>}
                 </li>
               ))}
@@ -573,6 +716,37 @@ export function ApprovalDetailPage() {
       >
         {t('apr.approveConfirm', { no: d?.no ?? '' })}
       </Modal>
+      {/* 撤回不能恢复：先确认（产品审查 PR #17 🟡5） */}
+      <Modal
+        open={withdrawing}
+        title={t('apr.withdrawTitle')}
+        onCancel={() => setWithdrawing(false)}
+        onOk={() => {
+          setWithdrawing(false);
+          void act('withdraw', t('apr.withdrawn'));
+        }}
+        okText={t('apr.withdraw')}
+        okButtonProps={{ danger: true }}
+        cancelText={t('staff.cancel')}
+        destroyOnHidden
+      >
+        <p data-testid="withdraw-confirm">{t('apr.withdrawConfirm', { no: d?.no ?? '' })}</p>
+      </Modal>
+      <SuspendModal
+        open={suspending}
+        onClose={() => setSuspending(false)}
+        onOk={async (reason) => {
+          try {
+            await api(`/api/admin/approvals/${id}/test-suspend`, { reason });
+          } finally {
+            changed();
+            load();
+          }
+          setSuspending(false);
+          setError('');
+          setDone(t('apr.suspendedOk'));
+        }}
+      />
       <RejectModal
         open={rejecting}
         onClose={() => setRejecting(false)}

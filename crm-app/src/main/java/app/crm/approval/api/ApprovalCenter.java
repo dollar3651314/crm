@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,6 +61,12 @@ public class ApprovalCenter {
   /** 驳回原因、挂起原因最多几个字（approval.result_reason、audit_log.reason 是 VARCHAR(500)） */
   public static final int REASON_MAX = 500;
   public static final int SUMMARY_MAX = 200;
+
+  /**
+   * 测试单能选的截止（产品审查 PR #17 🟡3）：24 小时后（默认）/ 3 小时后（看橙色）/ 1 小时前已超时（看红色），单位分钟。
+   * 只有测试类型能指定截止，别的类型一律按类型配置；不在这三个里 → 400 BAD_DEADLINE。
+   */
+  public static final Set<Integer> TEST_DEADLINE_MINUTES = Set.of(1440, 180, -60);
   public static final int SUSPEND_REASON_MAX = 200;
   /** 批量领取一次最多几张 */
   public static final int BATCH_MAX = 100;
@@ -142,6 +149,12 @@ public class ApprovalCenter {
    */
   public long create(String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName, Actor actor,
       String ip) {
+    return create(type, refId, summary, payloadJson, initiatorType, initiatorId, initiatorName, actor, ip, null);
+  }
+
+  /** 同上；deadlineMinutes 不为空时截止 = 现在 + 这么多分钟（可以是负数 = 已超时），只有测试类型能用、只能是 {@link #TEST_DEADLINE_MINUTES} 里的 */
+  public long create(String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName, Actor actor,
+      String ip, Integer deadlineMinutes) {
     requireTx();
     TypeRow t = repo.type(type);
     if (t != null && t.testOnly() && production) throw new BizException(403, "TEST_TYPE_IN_PRODUCTION", "测试审批类型只在测试环境能用");
@@ -149,9 +162,13 @@ public class ApprovalCenter {
     if (k == null) throw new BizException(400, "TYPE_UNAVAILABLE", "没有这种审批类型，或已停用");
     String s = summary == null ? "" : summary.strip();
     if (s.isEmpty() || s.codePointCount(0, s.length()) > SUMMARY_MAX) throw new BizException(400, "SUMMARY_INVALID", "审什么必填（最多 " + SUMMARY_MAX + " 个字）");
+    if (deadlineMinutes != null) {
+      if (!k.row().testOnly()) throw new BizException(400, "DEADLINE_NOT_ALLOWED", "只有测试审批单能指定截止时间");
+      if (!TEST_DEADLINE_MINUTES.contains(deadlineMinutes)) throw new BizException(400, "BAD_DEADLINE", "截止时间只能选 24 小时后、3 小时后、1 小时前已超时");
+    }
     LocalDateTime now = now();
     String no = docNo.next(DocNo.Type.APR, ServerTime.serverDay(now.toInstant(ZoneOffset.UTC)));
-    LocalDateTime deadline = now.plusMinutes(k.row().deadlineMinutes());
+    LocalDateTime deadline = now.plusMinutes(deadlineMinutes != null ? deadlineMinutes : k.row().deadlineMinutes());
     long id = repo.insert(no, type, refId == null ? no : refId, s, payloadJson, initiatorType, initiatorId, initiatorName, deadline, now);
     Map<String, Object> after = new LinkedHashMap<>();
     after.put("no", no);
@@ -521,6 +538,12 @@ public class ApprovalCenter {
   /** 角标、首页待办：能领的单数（待领取、能审的类型、不是自己发起的） */
   public long badge(Reviewer r) {
     return repo.claimableCount(reviewable(r).keySet(), r.staffId());
+  }
+
+  /** "我的待办"标签上的数（产品审查 PR #17 🟡6）：能领的 + 我领取着的（菜单角标、首页待办仍只数能领的） */
+  public long mineCount(Reviewer r) {
+    var types = reviewable(r).keySet();
+    return repo.claimableCount(types, r.staffId()) + repo.claimedByCount(types, r.staffId());
   }
 
   /** 详情：一行 + 审批记录 + 还挂着的原因 + 能点哪些按钮。看不到这种类型、又不是发起人 → 404（不说有没有这张单） */
