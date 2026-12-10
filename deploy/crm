@@ -695,10 +695,10 @@ d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
   say_stop_crm
 }
 
-# 出事时怎么停 crm（PR #11 运维安全复审 🟡B）：先停 crm-deploy.timer，否则它每分钟的 crm update 会马上把 crm-app、web 拉起来
+# 出事时怎么停 crm（PR #11 运维安全复审 🟡B、产品复审 🟢3）：先停用 crm-deploy.timer（disable --now：服务器重启后也不起），否则它每分钟的 crm update 会马上把 crm-app、web 拉起来
 say_stop_crm() {
-  say "  停 crm：sudo systemctl stop crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web"
-  say "  （副作用：后台打不开，自动更新也停了；撤销：sudo systemctl start crm-deploy.timer，一分钟内自己起来）"
+  say "  停 crm：sudo systemctl disable --now crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web"
+  say "  （副作用：后台打不开，自动更新也停了，服务器重启后也不会自己起来；撤销：sudo systemctl enable --now crm-deploy.timer，一分钟内自己起来）"
 }
 
 # 夜间任务链（技术方案 13.4）：只认定时器路径；人手动执行的 status / rerun 第 5 批起才有

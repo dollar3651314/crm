@@ -62,11 +62,11 @@ export function stepNumberProblems(block) {
   return out;
 }
 
-/** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停 crm-deploy.timer */
+/** 停 crm 的命令（docker compose -p crm stop …）所在的那一行没有先停用 crm-deploy.timer（要 disable --now：只 stop 的话服务器重启后定时器又起来，PR #11 产品复审 🟢3） */
 export function stopWithoutTimer(text) {
   return text
     .split('\n')
-    .filter((l) => /docker compose -p crm stop\b/.test(l) && !/systemctl stop crm-deploy\.timer/.test(l))
+    .filter((l) => /docker compose -p crm stop\b/.test(l) && !/systemctl disable --now crm-deploy\.timer/.test(l))
     .map((l) => l.trim().slice(0, 80));
 }
 
@@ -162,16 +162,18 @@ test('反例：步骤号粘在上一行末尾、跳号、重复都会报出来',
 test('让 Amos 停 crm 的地方都先停 crm-deploy.timer（项目地图这一节、deploy/crm 的输出）', () => {
   assert.deepEqual(stopWithoutTimer(section), []);
   assert.deepEqual(stopWithoutTimer(readFileSync(join(root, 'deploy', 'crm'), 'utf8')), []);
-  assert.ok(section.match(/systemctl stop crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
+  assert.ok(section.match(/systemctl disable --now crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/g).length >= 2, '⑨ 和第 4 步都要写');
 });
 
 test('反例：只写 docker compose stop、没停定时器的会报出来；down（拆掉整套的撤销说明）不在此列', () => {
   const md = [
     '  4. 出事了马上 `cd /opt/crm && sudo docker compose -p crm stop crm-app web` 再找研发。',
-    '  5. 出事了 `sudo systemctl stop crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`。',
+    '  5. 出事了 `sudo systemctl disable --now crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`。',
+    '  6. 出事了 `sudo systemctl stop crm-deploy.timer && cd /opt/crm && sudo docker compose -p crm stop crm-app web`（只 stop，重启后又起来）。',
     '#    撤销：cd /opt/crm && docker compose -p crm down（加 -v 连数据库一起删）',
   ].join('\n');
   const p = stopWithoutTimer(md);
-  assert.equal(p.length, 1, JSON.stringify(p));
+  assert.equal(p.length, 2, JSON.stringify(p));
   assert.ok(p[0].startsWith('4. 出事了'));
+  assert.ok(p[1].startsWith('6. 出事了'));
 });

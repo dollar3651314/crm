@@ -126,7 +126,7 @@
     "twofa": "2FA",
     "bound": "Bound",
     "unbound": "Not bound",
-    "resetPending": "2FA reset · waiting to re-bind",
+    "resetPending": "2FA reset\u00a0· waiting to re-bind",
     "lastLogin": "Last sign-in",
     "createdAt": "Created",
     "st": {
@@ -148,7 +148,7 @@
     "resendTitle": "Resend the invitation to {{name}}",
     "resendWarn": "The old link stops working now. The new link is valid for 72 hours.",
     "resendDone": "New invitation queued.",
-    "resetExpired": "2FA reset expired · reset again"
+    "resetExpired": "2FA reset expired\u00a0· reset again"
   },
   "invite": {
     "title": "{{admin}} · Accept invitation",

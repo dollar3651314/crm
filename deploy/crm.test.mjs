@@ -613,7 +613,7 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.match(r.stdout, /http:\/\/127\.0\.0\.1:8081\/admin\/invite#abc/);
   assert.match(r.stdout, /2026-12-13 10:00（服务器时间）前有效、只能用一次，谁先用它设密码、绑 2FA，谁就成为超管/);
   assert.match(r.stdout, /别复制给任何人或 AI；要截图先遮住整条链接/);
-  assert.match(r.stdout, /sudo systemctl stop crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
+  assert.match(r.stdout, /sudo systemctl disable --now crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
   d = fakeDocker();
   assert.equal(crm(['admin-init', '--email', 'a@b.c'], sys(), d).status, 2);
   assert.equal(d.calls(), '', '缺参数：不进容器');
@@ -631,8 +631,8 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin'], '只调了这一次');
   // 你还没激活过却看到"已有在职超管"：说明链接被别人用掉了，告诉 Amos 怎么停 crm（先停 crm-deploy.timer，PR #11 运维安全复审 🟡B）
   assert.match(exists.stdout, /你还没激活过却看到这条，说明链接已被别人用掉：按下面的办法停 crm，再找研发/);
-  assert.match(exists.stdout, /sudo systemctl stop crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
-  assert.match(exists.stdout, /撤销：sudo systemctl start crm-deploy\.timer/);
+  assert.match(exists.stdout, /sudo systemctl disable --now crm-deploy\.timer && cd \/opt\/crm && sudo docker compose -p crm stop crm-app web/);
+  assert.match(exists.stdout, /撤销：sudo systemctl enable --now crm-deploy\.timer/);
   // 别的错误不说这句
   d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 409 \r\nContent-Type: application/json\r\n\r\n{"code":"EMAIL_EXISTS","message":"这个邮箱已经有员工"}' });
   const taken = crm(ADMIN_INIT, sys(), d);

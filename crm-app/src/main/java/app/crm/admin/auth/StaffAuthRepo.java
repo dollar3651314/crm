@@ -250,6 +250,18 @@ class StaffAuthRepo {
     return jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ? AND status = 'INVITED'", id) == 1;
   }
 
+  /** 激活过没有：用掉过邀请链接（设好密码、绑好 2FA 才会用掉，InviteService.confirm）。只看 status 分不出"被禁用的在职员工"和"作废的邀请" */
+  boolean everActivated(long id) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff_invite WHERE staff_id = ? AND used_at IS NOT NULL", Integer.class, id);
+    return n != null && n > 0;
+  }
+
+  /** 恢复：已禁用 → 在职，SQL 里同样要求激活过（双保险，PR #11 产品复审 🟡2③） */
+  boolean restore(long id) {
+    return jdbc.update("UPDATE staff SET status = 'ACTIVE', failed_count = 0, locked_until = NULL WHERE id = ? AND status = 'DISABLED'"
+        + " AND EXISTS (SELECT 1 FROM staff_invite i WHERE i.staff_id = staff.id AND i.used_at IS NOT NULL)", id) == 1;
+  }
+
   /** 重发：这个员工以前的邀请链接全部作废 */
   int revokeInvites(long staffId, LocalDateTime now) {
     return jdbc.update("UPDATE staff_invite SET revoked_at = ? WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", now, staffId);

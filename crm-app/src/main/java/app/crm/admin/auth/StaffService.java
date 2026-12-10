@@ -167,6 +167,27 @@ public class StaffService {
     sendInvite(s.email(), s.name(), token, null);
   }
 
+  /**
+   * 恢复（R-14-10：已禁用 → 在职）。界面和接口在后面"禁用、恢复"那一批加（StaffController 还没有入口），那一批必须调这里，不要另写 SQL
+   * （StaffPageTest 的静态检查盯着：生产代码里把员工改成 ACTIVE 的只许 activate、restore 两处）。
+   * 从没激活过的员工（没用掉过邀请链接，也就是没设好密码、没绑好 2FA；例如首位超管激活后被作废的其余"已邀请"超管）不能恢复：
+   * 只看 status 会把从没设过密码、没绑过 2FA 的行恢复成在职（PR #11 产品复审 🟡2③）。要用就重新邀请。
+   * TODO(禁用、恢复那一批)：加接口（XT-01、原因必填、二次确认、超管行只有超管能恢复），并把这里的拒绝显示到界面上。
+   */
+  @Transactional
+  public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
+    requireReason(reason, confirmed);
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (!"DISABLED".equals(s.status())) throw new BizException(409, "NOT_DISABLED", "这位员工没有被禁用，不用恢复");
+    if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+    if (!repo.everActivated(id) || !repo.restore(id)) {
+      throw new BizException(409, "NEVER_ACTIVATED", "这位员工从没激活过（没设好密码、没绑好 2FA），不能恢复；要用请重新邀请");
+    }
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "恢复", Map.of("status", "DISABLED"),
+        Map.of("status", "ACTIVE"), null, ctx.ip(), reason.strip(), true));
+  }
+
   /** 发一张新的邀请（72 小时），返回令牌原值（只在这里出现一次） */
   String issueInvite(long staffId) {
     String t = Tokens.newToken();
