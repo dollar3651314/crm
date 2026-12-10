@@ -174,6 +174,7 @@ class StaffPageTest extends AdminTestSupport {
         .andExpect(jsonPath("$.passwordSet").value(false));
     postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", token, "password", "onlyletters")).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("PASSWORD_WEAK"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE id = ? AND password_hash IS NULL AND status = 'INVITED'", id)).as("弱密码没存").isOne();
     JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", token, "password", PASSWORD)).andExpect(status().isOk()));
     byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
     // 设了密码、没绑 2FA：密码登录被拒，没有会话，调后台接口 401
@@ -230,6 +231,7 @@ class StaffPageTest extends AdminTestSupport {
         .andExpect(jsonPath("$.code").value("INVITE_INVALID"));
     postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", old, "password", PASSWORD)).andExpect(status().isNotFound())
         .andExpect(jsonPath("$.code").value("INVITE_INVALID"));
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE id = ? AND password_hash IS NULL", id)).as("作废的令牌设不了密码").isOne();
     JsonNode sec = body(postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", fresh, "password", PASSWORD)).andExpect(status().isOk()));
     byte[] secret = Reset2faTest.base32(sec.get("manualKey").asString());
     // 作废的旧令牌拿对的码去绑也不行：404，仍是"已邀请"（PR #10 测试审查 🟡3）
@@ -343,6 +345,8 @@ class StaffPageTest extends AdminTestSupport {
     String t4 = link4.substring(link4.indexOf('#') + 1);
     postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", t3)).andExpect(jsonPath("$.code").value("INVITE_INVALID"));
     postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", t2, "password", PASSWORD)).andExpect(status().isNotFound());
+    assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ? AND password_hash IS NULL AND status = 'INVITED'", email.toLowerCase()))
+        .as("作废的链接设不了密码").isOne();
     // 邮箱已被普通员工占用：409 EMAIL_EXISTS，而且什么都没动——邀请中的超管链接 t4 照样能用，没多出邀请、员工、"首位超管"审计（PR #11 测试审查 🟡B）
     String taken = uniqueEmail("taken");
     jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, created_at) VALUES (?, ?, 'T', ?, 'ACTIVE', NOW())", taken, taken.toLowerCase(), roleId("fn"));
@@ -564,6 +568,7 @@ class StaffPageTest extends AdminTestSupport {
     assertThat(redis.keys("rl:login:2001*").size()).isEqualTo(keysBefore);
     // 别的 /48 不受影响
     postJson("/api/admin/auth/login", "2001:db8:2::1", Map.of("email", "nobody@example.test", "password", "x")).andExpect(status().isUnauthorized());
+    assertThat((long) redis.keys("rl:login:2001*").size()).as("别的 /48 照常计数（建了自己的键）").isGreaterThan(keysBefore);
   }
 
   @org.springframework.beans.factory.annotation.Autowired

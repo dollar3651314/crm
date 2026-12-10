@@ -44,6 +44,14 @@ class RoleAdminTest extends AdminTestSupport {
         .get("id").asLong();
   }
 
+  long audits() {
+    return count("SELECT COUNT(*) FROM audit_log");
+  }
+
+  int permVersion(long staffId) {
+    return jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, staffId);
+  }
+
   int version(long roleId) {
     return jdbc.queryForObject("SELECT version FROM role WHERE id = ?", Integer.class, roleId);
   }
@@ -164,11 +172,23 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT status FROM role WHERE id = ?", String.class, helper)).isEqualTo("DISABLED");
     getAs("/api/admin/staff/roles", OFFICE_IP, saC).andExpect(jsonPath("$[?(@.id == " + helper + ")]").doesNotExist());
     long staffN = count("SELECT COUNT(*) FROM staff");
+    Cookie f9C = login(f9, OFFICE_IP);
+    long audits2 = audits(), invites = count("SELECT COUNT(*) FROM staff_invite");
+    int pv = permVersion(f9.id());
+    long f9Sessions = liveSessions(f9.id());
+    assertThat(f9Sessions).isPositive();
     postJson("/api/admin/staff", OFFICE_IP, req("email", "x" + System.nanoTime() + "@example.test", "name", "X", "roleId", helper), saC)
         .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("ROLE_INVALID"));
-    postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", helper), saC).andExpect(jsonPath("$.code").value("ROLE_INVALID"));
+    postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", helper), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("ROLE_INVALID"));
+    // 副作用（PR #12 测试审查 🟢1，照 AC_14_52）：没建出员工和邀请、F9 角色和权限版本没变、F9 的会话还在、审计条数没变
     assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(invites);
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, f9.id())).isEqualTo(roleId("fn"));
+    assertThat(permVersion(f9.id())).isEqualTo(pv);
+    assertThat(liveSessions(f9.id())).isEqualTo(f9Sessions);
+    getAs("/api/admin/me", OFFICE_IP, f9C).andExpect(status().isOk()).andExpect(header().doesNotExist(AdminInterceptor.PERM_CHANGED_HEADER));
+    assertThat(audits()).isEqualTo(audits2);
     // 再启用
     postJson("/api/admin/roles/" + helper + "/enable", OFFICE_IP, req("version", version(helper)), saC).andExpect(status().isOk());
     assertThat(jdbc.queryForObject("SELECT status FROM role WHERE id = ?", String.class, helper)).isEqualTo("ACTIVE");
@@ -239,8 +259,11 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(version(helper)).isEqualTo(v + 1);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(helper))).isEqualTo(audits);
     // 停用也按版本：旧版本被拒
-    postJson("/api/admin/roles/" + helper + "/disable", OFFICE_IP, req("version", v), c2).andExpect(jsonPath("$.code").value("ROLE_CHANGED"));
+    postJson("/api/admin/roles/" + helper + "/disable", OFFICE_IP, req("version", v), c2).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ROLE_CHANGED"));
     assertThat(jdbc.queryForObject("SELECT status FROM role WHERE id = ?", String.class, helper)).isEqualTo("ACTIVE");
+    assertThat(version(helper)).isEqualTo(v + 1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(helper))).isEqualTo(audits);
   }
 
   @Test
@@ -316,6 +339,8 @@ class RoleAdminTest extends AdminTestSupport {
     long mine = createRole(saC, uniq("临时"), "OWN", "KH-01");
     postJson("/api/admin/roles/" + mine, OFFICE_IP, req("name", "运营", "dataScope", "OWN", "perms", List.of("KH-01"), "version", version(mine)), saC)
         .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ROLE_NAME_EXISTS"));
+    assertThat(jdbc.queryForObject("SELECT data_scope FROM role WHERE id = ?", String.class, mine)).isEqualTo("OWN");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'role' AND object_id = ?", String.valueOf(mine))).isEqualTo(1);
     String nn = uniq("改名后");
     postJson("/api/admin/roles/" + mine, OFFICE_IP, req("name", nn, "dataScope", "TEAM", "perms", List.of("KH-01"), "version", version(mine)), saC)
         .andExpect(status().isOk());
@@ -342,29 +367,48 @@ class RoleAdminTest extends AdminTestSupport {
     jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", hr, h1.id());
     Cookie hC = login(h1, OFFICE_IP);
     Staff sa2 = staff("sa", "SA2");
+    Cookie sa2C = login(sa2, OFFICE_IP);
+    long audits = audits();
+    int pvSa2 = permVersion(sa2.id()), pvF9 = permVersion(f9.id());
     postJson("/api/admin/staff/" + sa2.id() + "/disable", OFFICE_IP, req(), hC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
-    postJson("/api/admin/staff/" + sa2.id() + "/role", OFFICE_IP, req("roleId", roleId("op")), hC).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
-    postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("sa")), hC).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
+    postJson("/api/admin/staff/" + sa2.id() + "/role", OFFICE_IP, req("roleId", roleId("op")), hC).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
+    postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("sa")), hC).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
+    // 副作用（PR #12 测试审查 🟢1，照 AC_14_52）：状态、角色、权限版本没变，SA2 的会话还在、照常能用，审计条数没变
     assertThat(stOf(sa2.id())).isEqualTo("ACTIVE");
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, sa2.id())).isEqualTo(roleId("sa"));
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, f9.id())).isEqualTo(roleId("fn"));
+    assertThat(permVersion(sa2.id())).isEqualTo(pvSa2);
+    assertThat(permVersion(f9.id())).isEqualTo(pvF9);
+    assertThat(liveSessions(sa2.id())).isEqualTo(1);
+    getAs("/api/admin/me", OFFICE_IP, sa2C).andExpect(status().isOk());
+    assertThat(audits()).isEqualTo(audits);
     // 改角色：原因必填、同一个角色不算改、销售类要团队（第 2 批）
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("cs"), "reason", " "), saC).andExpect(jsonPath("$.code").value("REASON_REQUIRED"));
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("fn")), saC).andExpect(jsonPath("$.code").value("SAME_ROLE"));
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("sl")), saC).andExpect(jsonPath("$.code").value("TEAM_REQUIRED"));
     assertThat(jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, f9.id())).isZero();
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, f9.id())).isEqualTo(roleId("fn"));
+    assertThat(audits()).isEqualTo(audits);
     // 禁用：原因必填；已邀请的不能禁用；禁用后再禁用 409；恢复后原密码 + 2FA 能登录
-    postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("confirm", false), saC).andExpect(jsonPath("$.code").value("CONFIRM_REQUIRED"));
+    postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("confirm", false), saC).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("CONFIRM_REQUIRED"));
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");
     Staff inv = staff("fn", "INV1", "INVITED");
-    postJson("/api/admin/staff/" + inv.id() + "/disable", OFFICE_IP, req(), saC).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
+    postJson("/api/admin/staff/" + inv.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
     assertThat(stOf(inv.id())).isEqualTo("INVITED");
+    assertThat(audits()).isEqualTo(audits);
     Cookie f9C = login(f9, OFFICE_IP);
     // f9 是直接插库造的（没走邀请）：补一条用掉的邀请，表示激活过
     jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, used_at) VALUES (?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
         Tokens.sha256(Tokens.newToken()), f9.id());
     postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isOk());
     getAs("/api/admin/me", OFFICE_IP, f9C).andExpect(status().isUnauthorized());
-    postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req(), saC).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
+    long auditsDisabled = audits();
+    postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
+    assertThat(stOf(f9.id())).isEqualTo("DISABLED");
+    assertThat(audits()).isEqualTo(auditsDisabled);
     getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canRestore").value(true)).andExpect(jsonPath("$.canDisable").value(false));
     postJson("/api/admin/staff/" + f9.id() + "/restore", OFFICE_IP, req("reason", "回来了"), saC).andExpect(status().isOk());
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");

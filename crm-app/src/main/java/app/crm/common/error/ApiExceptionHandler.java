@@ -6,6 +6,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.ErrorResponse;
@@ -36,6 +37,21 @@ public class ApiExceptionHandler {
   @ExceptionHandler(HttpMessageNotReadableException.class)
   public ResponseEntity<Map<String, Object>> unreadable(HttpMessageNotReadableException e) {
     return ResponseEntity.badRequest().body(Map.of("code", "BAD_REQUEST", "message", "请求格式不对"));
+  }
+
+  /**
+   * 数据库死锁（MySQL 1213）、等锁超时（1205）：事务已整个回滚，什么都没改；回 409"状态刚被改过，请刷新"，不回 500（PR #12 测试审查 🟡1）。
+   * 已知的锁顺序问题要在代码里改掉（员工禁用 / 改角色先锁在职超管再锁目标），这里只兜底；日志记 WARN 方便发现新的锁顺序问题。
+   */
+  @ExceptionHandler(PessimisticLockingFailureException.class)
+  public ResponseEntity<Map<String, Object>> lockFailed(PessimisticLockingFailureException e) {
+    String trace = MDC.get(TraceIdFilter.MDC_KEY);
+    log.warn("数据库死锁或等锁超时，已回滚：{}（追踪号 {}）", e.getClass().getName(), trace);
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("code", "STATE_CHANGED");
+    body.put("message", "状态刚被改过，请刷新");
+    body.put("traceId", trace);
+    return ResponseEntity.status(409).body(body);
   }
 
   @ExceptionHandler(Exception.class)

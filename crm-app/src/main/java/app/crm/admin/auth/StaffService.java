@@ -154,7 +154,9 @@ public class StaffService {
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
     requireReason(reason, confirmed);
-    StaffAuthRepo.RoleRow role = repo.role(roleId);
+    // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）
+    StaffAuthRepo.RoleFull rf = repo.roleForUpdate(roleId);
+    StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
     checkRole(ctx, role);
     String lc = normEmail(e);
     if (repo.byEmail(lc) != null) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
@@ -237,18 +239,39 @@ public class StaffService {
   @Transactional
   public void disable(AdminContext ctx, long id, String reason, boolean confirmed) {
     requireReason(reason, confirmed);
-    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    Locked l = lockTarget(id);
+    StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
     if (!"ACTIVE".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "只有在职的员工能禁用");
     if ("sa".equals(s.roleCode())) {
       if (!ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能禁用超管");
-      if (repo.lockActiveSuperAdmins().size() <= 1) throw lastSuperAdmin();
+      if (l.activeSa().size() <= 1) throw lastSuperAdmin();
     }
-    if (!repo.disable(id)) throw new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
+    if (!repo.disable(id)) throw stateChanged();
     int sessions = repo.revokeAll(id, now());
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "禁用", Map.of("status", "ACTIVE"),
         Map.of("status", "DISABLED", "sessionsRevoked", sessions), null, ctx.ip(), reason.strip(), true));
+  }
+
+  /** 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null） */
+  private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa) {}
+
+  /**
+   * 锁目标员工。锁的顺序在所有路径上都一样：涉及超管时先锁全部在职超管（{@code lockActiveSuperAdmins}，按员工号），再锁目标这一行。
+   * 以前先锁目标再锁超管：两个超管同时互相禁用（A 禁 B、B 禁 A）各拿一行再等对方 → 死锁，输的一方回 500（PR #12 测试审查 🟡1）。
+   * 先不加锁看一眼目标是不是超管；锁上后又变成了超管（刚被别人改了角色）→ 409 请刷新，不倒过来补锁。
+   */
+  private Locked lockTarget(long id) {
+    StaffAuthRepo.Staff peek = repo.byId(id);
+    List<Long> sas = peek != null && "sa".equals(peek.roleCode()) ? repo.lockActiveSuperAdmins() : null;
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    if (s != null && "sa".equals(s.roleCode()) && sas == null) throw stateChanged();
+    return new Locked(s, sas);
+  }
+
+  private static BizException stateChanged() {
+    return new BizException(409, "STATE_CHANGED", "这位员工的状态刚被改过，请刷新后再试");
   }
 
   private static BizException lastSuperAdmin() {
@@ -263,7 +286,8 @@ public class StaffService {
   @Transactional
   public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
     requireReason(reason, confirmed);
-    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    Locked l = lockTarget(id);
+    StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
     if (!"ACTIVE".equals(s.status()) && !"INVITED".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "已禁用的员工不能改角色，先恢复");
@@ -272,7 +296,7 @@ public class StaffService {
     checkRole(ctx, role == null ? null : new StaffAuthRepo.RoleRow(role.id(), role.code(), role.name(), role.status()));
     StaffAuthRepo.StaffRow before = repo.staffRow(id);
     if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
-    if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && repo.lockActiveSuperAdmins().size() <= 1) throw lastSuperAdmin();
+    if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();
     repo.setRole(id, roleId);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
         Map.of("role", before.roleName()), Map.of("role", role.name()), null, ctx.ip(), reason.strip(), true));

@@ -117,9 +117,11 @@ class AdminLoginTest extends AdminTestSupport {
     postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", st.get("ticket").asString(), "code", c1)).andExpect(status().isOk());
     postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", st.get("ticket").asString(), "code", c1)).andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.code").value("TICKET_INVALID"));
+    assertThat(liveSessions(f9.id())).as("被拒不多出会话").isEqualTo(1);
     JsonNode st2 = passwordStep(f9, OFFICE_IP);
     postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", st2.get("ticket").asString(), "code", c1)).andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.code").value("BAD_TOTP"));
+    assertThat(liveSessions(f9.id())).as("被拒不多出会话").isEqualTo(1);
     // 下一档的码（时钟慢了 30 秒的情况）能用
     JsonNode st3 = passwordStep(f9, OFFICE_IP);
     String next = Totp.codeAt(f9.secret(), Totp.step(clock.instant()) + 1);
@@ -134,6 +136,8 @@ class AdminLoginTest extends AdminTestSupport {
     clock.advance(Duration.ofMinutes(10));
     postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", st.get("ticket").asString(), "code", code(f9))).andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.code").value("TICKET_INVALID"));
+    assertThat(liveSessions(f9.id())).as("过期凭据不建会话").isZero();
+    assertThat(jdbc.queryForObject("SELECT last_login_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
   }
 
   @Test
@@ -228,6 +232,9 @@ class AdminLoginTest extends AdminTestSupport {
           .andExpect(status().isUnauthorized());
     }
     postJson("/api/admin/auth/login", "2001:db8:1:2:ffff::1", Map.of("email", f9.email(), "password", PASSWORD)).andExpect(status().isTooManyRequests());
+    // 被限次：密码对也没往下走（没发登录凭据、没建会话、没记 F9 的登录日志）
+    assertThat(liveSessions(f9.id())).isZero();
+    assertThat(loginResults(f9)).isEmpty();
     postJson("/api/admin/auth/login", "2001:db8:1:3::1", Map.of("email", f9.email(), "password", PASSWORD)).andExpect(status().isOk());
   }
 

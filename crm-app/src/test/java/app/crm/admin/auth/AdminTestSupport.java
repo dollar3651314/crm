@@ -172,6 +172,11 @@ abstract class AdminTestSupport {
     return new Cookie(c.getName(), c.getValue());
   }
 
+  /** 这个员工没失效的会话数（被拒的请求之后核对"没多出会话、没撤掉会话"） */
+  long liveSessions(long staffId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM admin_session WHERE staff_id = ? AND revoked_at IS NULL", Long.class, staffId);
+  }
+
   /** 这个员工的登录日志结果，按时间顺序 */
   List<String> loginResults(Staff s) {
     return jdbc.queryForList("SELECT result FROM login_log WHERE staff_id = ? ORDER BY id", String.class, s.id());

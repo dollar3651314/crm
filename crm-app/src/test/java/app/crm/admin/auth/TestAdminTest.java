@@ -1,5 +1,6 @@
 package app.crm.admin.auth;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -28,6 +30,8 @@ class TestAdminTest {
   WebApplicationContext wac;
   @Autowired
   TestAdmin testAdmin;
+  @Autowired
+  JdbcTemplate jdbc;
   MockMvc mvc;
 
   @BeforeEach
@@ -42,8 +46,14 @@ class TestAdminTest {
     mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, token)).andExpect(status().isOk()).andExpect(jsonPath("$.testAdmin").value(true))
         .andExpect(jsonPath("$.superAdmin").value(false));
     mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, "wrong")).andExpect(status().isUnauthorized());
+    String resets = "SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'";
+    long audits = jdbc.queryForObject(resets, Long.class);
+    long pending = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE totp_reset_at IS NOT NULL", Long.class);
     mvc.perform(post("/api/admin/staff/1/reset-2fa").header(TestAdmin.HEADER, token).contentType("application/json").content("{\"reason\":\"x\",\"confirm\":true}"))
         .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("TEST_ADMIN_FORBIDDEN"));
+    // 被拒：没重置任何人的 2FA、没记"重置 2FA"审计
+    assertThat(jdbc.queryForObject(resets, Long.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE totp_reset_at IS NOT NULL", Long.class)).isEqualTo(pending);
   }
 
   @Test
