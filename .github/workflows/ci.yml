@@ -91,6 +91,8 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
         with:
           node-version: 22
+      - name: 检查脚本的依赖（scripts/package-lock.json 锁定版本、校验 integrity，不跑安装脚本）
+        run: npm ci --prefix scripts --ignore-scripts
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
       - name: 验收对照表静态检查（三栏统计、门禁①②、和 staging 比只能往前走；"真的跑过"在 coverage-run 查）

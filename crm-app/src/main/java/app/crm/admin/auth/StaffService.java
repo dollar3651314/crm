@@ -35,7 +35,11 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class StaffService {
   public static final Duration INVITE_TTL = Duration.ofHours(72);
-  static final Pattern EMAIL = Pattern.compile("[^@\\s]{1,64}@[^@\\s]+\\.[^@\\s]+");
+  /**
+   * 收件人邮箱只收 ASCII 可打印字符（U+0021～U+007E，不含空格；PR #16 测试审查 🟢5：以前 [^@\\s] 只排除 ASCII 空白，
+   * U+0085、U+2028、U+202E 这类字能写进 to_addr，信发不出去或者显示成别的）
+   */
+  static final Pattern EMAIL = Pattern.compile("[!-?A-~]{1,64}@[!-?A-~]+\\.[!-?A-~]+");
   private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
   private final StaffAuthRepo repo;

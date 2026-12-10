@@ -84,12 +84,27 @@ class MailEscapeTest extends AdminTestSupport {
     postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", role, "reason", FORGED), c).andExpect(status().isOk());
     escaped(body("STAFF_ROLE", alert), "超\\u202E管", "角\\u202E色", "\\u000A\\u000A【安全提醒】演练\\u202E请忽略");
 
+    // PR #16 测试审查 🟡3：改回去时旧角色名（自定义、带 U+202E）也转义
+    postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", roleId("op"), "reason", "改回去"), c).andExpect(status().isOk());
+    assertThat(body("STAFF_ROLE", alert)).contains("的角色从「角\\u202E色").contains(" from 角\\u202E色").doesNotContain("\u202E");
+    // 🟡3：新建员工直接给这个自定义角色，邀请信里的角色名也转义
+    String email2 = "esc2" + System.nanoTime() + "@example.test";
+    postJson("/api/admin/staff", OFFICE_IP, req("email", email2, "name", "王五", "roleId", role, "reason", "招人"), c).andExpect(status().isOk());
+    assertThat(body("STAFF_INVITE", email2)).contains("（角色：角\\u202E色").doesNotContain("\u202E");
+
     // 重置 2FA（E49_ALERT）：后台按钮的原因不过字符检查，照样能重置
     Staff f9 = staff("fn", "F9");
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, req("reason", FORGED), c).andExpect(status().isOk());
     escaped(body("E49_ALERT", alert), "超\\u202E管 重置了员工 #" + f9.id(), "原因：手机丢了\\u000A\\u000A【安全提醒】演练\\u202E请忽略");
     assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE action = '重置 2FA' AND object_id = ? ORDER BY id DESC LIMIT 1", String.class,
         String.valueOf(f9.id()))).isEqualTo(FORGED);
+    // 🟡3：打码邮箱的域名里带 U+202E（PR #16 起新建不了这种邮箱，库里以前的数据还可能有：直接插库造）
+    String odd = "u" + System.nanoTime() + "@ex\u202Eample.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?, 'ACTIVE', ?, UTC_TIMESTAMP(3))", odd, odd,
+        "旧数据", roleId("fn"), Passwords.hash(PASSWORD));
+    long oddId = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc = ?", Long.class, odd);
+    postJson("/api/admin/staff/" + oddId + "/reset-2fa", OFFICE_IP, req("reason", "手机丢了"), c).andExpect(status().isOk());
+    assertThat(body("E49_ALERT", alert)).contains("（u***@ex\\u202Eample.test）的 2FA").doesNotContain("\u202E");
 
     // 证书到期（CERT_EXPIRY）：宿主机报来的时间
     jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CERT_EXPIRY'");
@@ -107,7 +122,8 @@ class MailEscapeTest extends AdminTestSupport {
     long staffN = count("SELECT COUNT(*) FROM staff");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
     Map<String, String> idn = Map.of("path", "ssh");
-    for (String op : List.of(" ", "️", "　឴", " 󠇯")) {
+    // PR #16 测试审查 🟡2：蒙古文变体选择符、契丹小字填充符、只有组合附加符（没有基础字符）也算没填
+    for (String op : List.of("\u00A0", "\uFE0F", "\u3000\u17B4", "\u2007\uDB40\uDDEF", "\u180B", "\u180F\u180C\u180D", "\uD81B\uDFE4", "\u0300\u0301\u0302", "\u3000\u0300")) {
       ops("/internal/ops/reset-2fa", req("staff", String.valueOf(f9.id()), "operator", op, "reason", "手机丢了", "identity", idn))
           .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("OPERATOR_REQUIRED"));
     }
@@ -118,12 +134,16 @@ class MailEscapeTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
     assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
-    // OPERATOR_REQUIRED 本来就记"拒绝·服务器命令"（4 条，经办人记成"没填"）；REASON_REQUIRED、NAME_INVALID 和以前一样不记
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 4);
-    assertThat(jdbc.queryForList("SELECT actor_name FROM audit_log WHERE action = '拒绝·服务器命令' ORDER BY id DESC LIMIT 4", String.class))
+    // OPERATOR_REQUIRED 本来就记"拒绝·服务器命令"（9 条，经办人记成"没填"）；REASON_REQUIRED、NAME_INVALID 和以前一样不记
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits + 9);
+    assertThat(jdbc.queryForList("SELECT actor_name FROM audit_log WHERE action = '拒绝·服务器命令' ORDER BY id DESC LIMIT 9", String.class))
         .containsOnly("服务器命令·（没填）");
+    // NOT_COUNTED 本身也列着审查点名的这几个字（它们同时是 \\p{M}，上面"去掉附加符后要非空"那条也会兜住；这里单独核对名单没漏）
+    for (String ch : List.of("\u180B", "\u180C", "\u180D", "\u180F", "\uD81B\uDFE4", "\uFE0F", "\u17B4", "\u17B5", "\u3000", "\u00A0")) {
+      assertThat(Reset2faService.NOT_COUNTED.matcher(ch).matches()).as(ch).isTrue();
+    }
     // 正常名字不误伤
-    for (String ok : List.of("张　三", "A B", "Zoë", "李☺️", "ệ")) {
+    for (String ok : List.of("张\u3000三", "A\u00A0B", "Zoe\u0308", "Zo\u00EB", "李\u263A\uFE0F", "e\u0323\u0302", "\u1EC7", "\u0411\u180B")) {
       assertThatCode(() -> Reset2faService.checkOperator(ok)).doesNotThrowAnyException();
       assertThat(Reset2faService.blank(ok)).as(ok).isFalse();
     }
@@ -153,5 +173,64 @@ class MailEscapeTest extends AdminTestSupport {
     ops("/internal/ops/refused", req("command", "reset-2fa", "operator", "测试", "why", "不在名单", "identity", idn)).andExpect(status().isOk());
     assertThat(jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.sudoUser')) FROM audit_log WHERE action = '拒绝·服务器命令' ORDER BY id DESC LIMIT 1",
         String.class)).isEqualTo("ro\\u202Eot");
+  }
+
+  @Test
+  @DisplayName("PR #16 测试审查 🟢1 🟢2：反斜杠也转义（用户自己打的\"\\u000A\"和真换行分得开，同一个值只转一次）；截短时不把 \\uXXXX 截成半截；BMP 以外的写成 \\u{XXXXX}")
+  void 反斜杠转义和截短不拆转义() throws Exception {
+    assertThat(Reset2faService.visible("a\\u000Ab")).isEqualTo("a\\\\u000Ab");
+    assertThat(Reset2faService.visible("a\nb")).isEqualTo("a\\u000Ab");
+    assertThat(Reset2faService.visible("C:\\tmp")).isEqualTo("C:\\\\tmp");
+    assertThat(Reset2faService.visible("x\uDB40\uDC01y")).isEqualTo("x\\u{E0001}y");
+    // 截短：落在转义序列（反斜杠 u 四位、反斜杠 u 花括号、两个反斜杠）中间就退到它前面
+    assertThat(Reset2faService.clip("x".repeat(78) + "\\u202E", 80)).isEqualTo("x".repeat(78) + "…");
+    assertThat(Reset2faService.clip("x".repeat(78) + "\\u{E0001}", 80)).isEqualTo("x".repeat(78) + "…");
+    assertThat(Reset2faService.clip("x".repeat(79) + "\\\\", 80)).isEqualTo("x".repeat(79) + "…");
+    assertThat(Reset2faService.clip("x".repeat(74) + "\\u202Eyy", 80)).isEqualTo("x".repeat(74) + "\\u202E" + "…");
+    assertThat(Reset2faService.clip("x".repeat(80), 80)).isEqualTo("x".repeat(80));
+
+    // 走真的路径：后台重置 2FA 的原因里打了"反斜杠 u000A"六个字 → 邮件里反斜杠成对，和真换行转出来的不一样；只转了一次
+    Staff sa = staff("sa", "SA");
+    Cookie c = login(sa, OFFICE_IP);
+    Staff f9 = staff("fn", "F9");
+    postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, req("reason", "手机丢了\\u000A【安全提醒】演练"), c).andExpect(status().isOk());
+    assertThat(body("E49_ALERT", "alert1@example.test")).contains("原因：手机丢了\\\\u000A【安全提醒】演练").doesNotContain("\\\\\\\\u000A");
+    // 证书到期：78 个 x 加 U+202E，截完不是半截的转义
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CERT_EXPIRY'");
+    ops("/internal/ops/cert-expiry", req("domain", "crm.example.test", "notAfter", "x".repeat(78) + "\u202E" + "yy")).andExpect(status().isOk());
+    assertThat(body("CERT_EXPIRY", "alert1@example.test")).contains("：" + "x".repeat(78) + "…。").contains("(" + "x".repeat(78) + "…)").doesNotContain("\\u…");
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CERT_EXPIRY'");
+    // 身份字段：125 个 x 加 U+202E，截到 128 个字以内、不拆转义
+    Map<String, Object> idn = new LinkedHashMap<>();
+    idn.put("path", "ssh");
+    idn.put("tty", "x".repeat(125) + "\u202E");
+    ops("/internal/ops/reset-2fa", req("staff", String.valueOf(f9.id()), "operator", "测试", "reason", "又丢了", "identity", idn)).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.tty')) FROM audit_log WHERE action = '重置 2FA' AND object_id = ? ORDER BY id DESC LIMIT 1",
+        String.class, String.valueOf(f9.id()))).isEqualTo("x".repeat(125) + "…");
+  }
+
+  @Test
+  @DisplayName("PR #16 测试审查 🟢5：收件人邮箱只收 ASCII 可打印字符——后台新建员工、admin-init 的邮箱带 U+0085 / U+2028 / U+202E / 非 ASCII 字 / 空格 → 400 EMAIL_INVALID；没建人、没发信、没多审计；普通邮箱照常")
+  void 邮箱只收ASCII可打印字符() throws Exception {
+    Staff sa = staff("sa", "SA");
+    Cookie c = login(sa, OFFICE_IP);
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long n = System.nanoTime();
+    List<String> bad = List.of("a\u0085b" + n + "@example.test", "a" + n + "@exa\u2028mple.test", "a" + n + "@ex\u202Eample.test", "jos\u00E9" + n + "@example.test",
+        "a b" + n + "@example.test");
+    for (String e : bad) {
+      postJson("/api/admin/staff", OFFICE_IP, req("email", e, "name", "新人", "roleId", roleId("op"), "reason", "招人"), c).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("EMAIL_INVALID"));
+    }
+    ops("/internal/ops/bootstrap-admin", req("email", bad.get(2), "name", "超管", "operator", "测试", "identity", Map.of("path", "ssh")))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("EMAIL_INVALID"));
+    assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    String ok = "o'brien+" + n + "@example.test";
+    postJson("/api/admin/staff", OFFICE_IP, req("email", ok, "name", "新人", "roleId", roleId("op"), "reason", "招人"), c).andExpect(status().isOk());
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'STAFF_INVITE' AND to_addr = ?", ok)).isEqualTo(1);
   }
 }

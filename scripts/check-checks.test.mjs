@@ -110,8 +110,8 @@ test('绕过：CI 那一步不在、加条件、吞掉失败、job 级 if、前�
   assert.match(ci(CI.replace(`run: ${RUN_LINE}`, `run: |\n          set +e\n          ${RUN_LINE}`)), /run 只许是这一行/);
   assert.match(ci(CI.replace(`run: ${RUN_LINE}`, `run: |\n          ${RUN_LINE}\n          echo ok`)), /run 只许是这一行/);
   assert.equal(ci(CI.replace(`run: ${RUN_LINE}`, `run: |\n          ${RUN_LINE}`)), '');
-  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', "    runs-on: ubuntu-latest\n    if: github.actor == 'x'\n    steps:\n      - uses")), /job basic 不许有 if/);
-  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', '    runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - uses')), /job basic 不许有 continue-on-error/);
+  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', "    runs-on: ubuntu-latest\n    if: github.actor == 'x'\n    steps:\n      - uses")), /job basic 只许有 .*（多了 if/);
+  assert.match(ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', '    runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - uses')), /job basic 只许有 .*（多了 continue-on-error/);
   assert.match(ci(CI.replace('      - uses: actions/checkout@v4\n', '      - uses: actions/checkout@v4\n      - run: echo "A=1" >> "$GITHUB_ENV"\n')), /GITHUB_ENV/);
   assert.match(ci(CI.replace('needs: [basic]', 'needs: [other]')), /ci-ok 的 needs 里没有 basic/);
 });
@@ -125,7 +125,40 @@ test('绕过：check-checks 自己那一步也按白名单（PR #15 运维安全
   assert.match(ci(CI.replace(`${self}        run: ${SELF_LINE}\n`, '')), /没有跑 node scripts\/check-checks\.mjs 的那一步/);
   // 同一个 job 的问题只报一次
   const twice = ci(CI.replace('    runs-on: ubuntu-latest\n    steps:\n      - uses', "    runs-on: ubuntu-latest\n    if: github.actor == 'x'\n    steps:\n      - uses"));
-  assert.equal(twice.split('\n').filter((l) => /job basic 不许有 if/.test(l)).length, 1);
+  assert.equal(twice.split('\n').filter((l) => /job basic 只许有 .*（多了 if/.test(l)).length, 1);
+});
+
+test('绕过：带引号的键、shell、defaults、合并键 <<、流式写法、锚点（PR #16 测试审查 🟡1 的 ①～⑥：以前用正则认键名，这些都报 0 个问题）', () => {
+  const self = '      - name: 检查脚本的绕过组\n';
+  const tests = '      - name: 检查脚本自己的测试\n';
+  const job = '    runs-on: ubuntu-latest\n    steps:\n      - uses';
+  const cases = [
+    // ① 步骤加 "if": false
+    [CI.replace(self, `${self}        "if": false\n`), /跑 check-checks 的那一步只许有 name、run（多了 if）/],
+    [CI.replace(tests, `${tests}        "if": false\n`), /跑检查脚本测试的那一步只许有 name、run（多了 if）/],
+    // ② 'continue-on-error': true
+    [CI.replace(self, `${self}        'continue-on-error': true\n`), /多了 continue-on-error/],
+    // ③ "shell": "true {0}"（命令被换成 true）
+    [CI.replace(self, `${self}        "shell": "true {0}"\n`), /多了 shell/],
+    [CI.replace(self, `${self}        "shell": "true {0}"\n`), /步骤不许写 shell（jobs\.basic\.steps\[1\]）/],
+    // ④ 顶层 defaults
+    [`defaults:\n  run:\n    shell: "true {0}"\n${CI}`, /不许有 defaults（\.defaults）/],
+    // ⑤ job 级 "continue-on-error"、job 级 defaults
+    [CI.replace(job, `    runs-on: ubuntu-latest\n    "continue-on-error": true\n    steps:\n      - uses`), /job basic 只许有 .*（多了 continue-on-error/],
+    [CI.replace(job, `    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: "true {0}"\n    steps:\n      - uses`), /不许有 defaults（\.jobs\.basic\.defaults）/],
+    // ⑥ 合并键
+    [CI.replace(self, `${self}        <<: {continue-on-error: true}\n`), /不许用合并键 <</],
+    // 别的步骤写 shell 也报
+    [CI.replace('      - uses: actions/checkout@v4\n', '      - uses: actions/checkout@v4\n      - run: echo hi\n        shell: bash\n'), /步骤不许写 shell（jobs\.basic\.steps\[1\]）/],
+    // 流式写法、锚点 / 别名：解析器还原成真正的键
+    [CI.replace(`${self}        run: ${SELF_LINE}\n`, `      - { name: 检查脚本的绕过组, run: ${SELF_LINE}, continue-on-error: true }\n`), /跑 check-checks 的那一步只许有 name、run（多了 continue-on-error）/],
+    [`x-anchor: &bad\n  if: false\n${CI.replace(`${self}        run: ${SELF_LINE}\n`, `      - name: 检查脚本的绕过组\n        run: ${SELF_LINE}\n        x: *bad\n`)}`, /多了 x/],
+    // 重复的键：解析器报错
+    [CI.replace(self, `${self}        run: echo 先\n`), /解析不了/],
+  ];
+  for (const [doc, re] of cases) assert.match(ci(doc), re, doc);
+  // 对照：真正的 ci.yml 写法照常通过
+  assert.equal(ci(CI), '');
 });
 
 test('node-junit.sh 白名单、NODE_OPTIONS（字面上带 skip，不标绕过组）：exit 0、set +e、筛用例、|| fail=1 只在注释里（审查 f 类）', () => {
