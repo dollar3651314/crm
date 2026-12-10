@@ -476,7 +476,8 @@
     "clear": "Clear filters",
     "retry": "Retry",
     "noMatch": "Nothing matches these filters",
-    "noMatchD": "Change the filters, or clear them to see everything"
+    "noMatchD": "Change the filters, or clear them to see everything",
+    "firstPage": "First page"
   },
   "notices": {
     "title": "Notifications",
@@ -563,6 +564,11 @@
     "changed": "changed",
     "emptyD": "Changes to accounts and roles, approval claims, approvals, rejections and more are recorded here. Choose \"All\" to see older records.",
     "emptyFunds": "No funds audit records yet.",
-    "emptyFundsD": "You can see funds records. Deposits, withdrawals, adjustments and more will be recorded here once the funds features are live."
+    "emptyFundsD": "You can see funds records. Deposits, withdrawals, adjustments and more will be recorded here once the funds features are live.",
+    "busy": "Your previous search is still running. Try again in a few seconds."
+  },
+  "safe": {
+    "hidden": "Hidden characters",
+    "hiddenTip": "This text contains characters that change the reading direction or are invisible; they are shown as codes (\\uXXXX)."
   }
 }

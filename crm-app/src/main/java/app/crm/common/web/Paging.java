@@ -50,11 +50,27 @@ public record Paging(int size, Cursor after) {
   }
 
   /**
-   * 游标条件（拼在 WHERE 后面）：倒序取"排在游标后面"的 = 时间更早，或同一时刻 id 更小；正序反过来。没有游标返回空串。
-   * atCol、idCol 是调用方写死的列名（不来自请求）。参数按顺序加进 args。
+   * 游标翻页用的表和列（调用方写成 static final 常量，不来自请求）。游标精确到毫秒，所以时间列必须是 DATETIME(3)：
+   * 换成 DATETIME(6) 同一毫秒里的行会被跳过，换成 DATETIME 同一秒里的会重复——`arch/CursorColumnsTest` 查库核对每个常量（PR #18 复审 🟢5）。
    */
-  public String keyset(String atCol, String idCol, boolean asc, List<Object> args) {
+  public record CursorCols(String table, String alias, String atCol, String idCol) {
+    String at() {
+      return alias + "." + atCol;
+    }
+
+    String id() {
+      return alias + "." + idCol;
+    }
+  }
+
+  /**
+   * 游标条件（拼在 WHERE 后面）：倒序取"排在游标后面"的 = 时间更早，或同一时刻 id 更小；正序反过来。没有游标返回空串。
+   * 参数按顺序加进 args。
+   */
+  public String keyset(CursorCols c, boolean asc, List<Object> args) {
     if (after == null) return "";
+    String atCol = c.at();
+    String idCol = c.id();
     String op = asc ? ">" : "<";
     args.add(java.sql.Timestamp.valueOf(after.at()));
     args.add(java.sql.Timestamp.valueOf(after.at()));

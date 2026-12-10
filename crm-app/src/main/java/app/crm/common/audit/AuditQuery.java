@@ -49,6 +49,8 @@ public class AuditQuery {
   private static final Pattern ACTOR = Pattern.compile("(STAFF|SYSTEM|SERVER_CMD|TEST_ADMIN|CUSTOMER)(?::(\\d{1,18}))?");
   /** 类别、对象类型、动作筛选最多几个字（和关键字一样；🟢6） */
   public static final int FILTER_MAX = 50;
+  /** 游标翻页的列（时间列必须是 DATETIME(3)，见 Paging.CursorCols） */
+  public static final Paging.CursorCols CURSOR = new Paging.CursorCols("audit_log", "a", "at_utc", "id");
   /** 对象编号最多几个字（audit_log.object_id 是 VARCHAR(64)） */
   public static final int OBJECT_ID_MAX = 64;
 
@@ -162,7 +164,7 @@ public class AuditQuery {
     stats.put("from", r.from().toString());
     stats.put("to", r.to().toString());
     List<Object> args = new ArrayList<>(w.args());
-    String keyset = p.keyset("a.at_utc", "a.id", asc, args);
+    String keyset = p.keyset(CURSOR, asc, args);
     args.add(p.fetch());
     String dir = asc ? "ASC" : "DESC";
     List<Paging.Cursor> cursors = new ArrayList<>();

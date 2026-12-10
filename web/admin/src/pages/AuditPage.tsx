@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Input, Select, Table, Tag, Tooltip } from 'antd';
+import { Button, Input, Select, Spin, Table, Tag, Tooltip } from 'antd';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { api, errorText } from '../api';
+import { ApiError, api, errorText } from '../api';
 import { useNarrow } from '../hooks';
 import { Kpis } from '../components/ListBits';
 import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
@@ -182,6 +182,8 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
   const [error, setError] = useState('');
   /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的；🟢5） */
   const seq = useRef(0);
+  /** 请求在路上（换页、换筛选时表格转圈，不让旧的行配着新的页码；PR #18 复审 🟢3） */
+  const [loading, setLoading] = useState(true);
   const [showFilters, setShowFilters] = useState(false);
 
   const range = new URLSearchParams();
@@ -223,14 +225,19 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
     if (after) ps.set('after', after);
     const my = ++seq.current;
     setError('');
+    setLoading(true);
     api<Page<AuditRow, Stats>>(`/api/admin/audit?${ps}`)
       .then((d) => {
         if (my !== seq.current) return;
         setData(d);
+        setLoading(false);
         loaded(page, d.next);
       })
       .catch((e: unknown) => {
-        if (my === seq.current) setError(errorText(t, e));
+        if (my !== seq.current) return;
+        setLoading(false);
+        // 每人同时只跑一个审计查询：429 BUSY 说清楚是"你自己上一个还没完"（PR #18 复审 🟢2），不用通用的"系统繁忙"
+        setError(e instanceof ApiError && e.code === 'BUSY' ? t('audit.busy') : errorText(t, e));
       });
   }, [f, page, after, loaded, t]);
   useEffect(load, [load]);
@@ -328,8 +335,8 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
       {qErr && <p className="field-error" role="alert" data-testid="q-err">{qErr}</p>}
       {s && <RangeHint from={s.from} to={s.to} />}
       {narrow ? (
-        <div className="au-cards" data-testid="au-cards">
-          {data === null && !error && <div className="subtle">…</div>}
+        <div className="au-cards" data-testid="au-cards" aria-busy={loading && !error}>
+          {loading && !error && <Spin className="au-cards-spin" data-testid="cards-loading" />}
           {data && data.items.length === 0 && empty}
           {data?.items.map((r) => (
             <div key={r.id} className="card au-card" data-testid="au-card">
@@ -343,7 +350,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
             </div>
           ))}
           {data && data.total > 0 && (
-            <ListPager className="au-card-pager" total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onPrev={pg.prev} onNext={pg.next}
+            <ListPager className="au-card-pager" total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next}
               onSize={(size) => filter({ size })} />
           )}
         </div>
@@ -352,7 +359,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
           <Table<AuditRow>
             rowKey="id"
             className="apr-table au-table"
-            loading={data === null && !error}
+            loading={loading && !error}
             dataSource={data?.items ?? []}
             scroll={{ x: 1100 }}
             locale={{ emptyText: data ? empty : ' ' }}
@@ -389,7 +396,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
             ]}
           />
           {data && data.total > 0 && (
-            <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
+            <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
           )}
         </div>
       )}

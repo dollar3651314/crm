@@ -152,14 +152,14 @@ test('🟡5 搜索：占位写"搜单号、类型、驳回原因"；1 个字就�
 test('LB-5 分页（测试审查 🟡2 游标）：下一页把上一页给的 next 原样带到 after、不发 page / asOf；"上一页"回到第 1 页不带 after；底部"共 N 条 · 第 x / y 页"', async () => {
   const items = Array.from({ length: 10 }, (_, i) => e39(i + 1, { read: true }));
   const p2 = '/api/admin/notices?size=10&sort=desc&after=1765357200000_1';
-  const f = loggedIn({ [LIST]: () => json(page(items, { total: 23, next: '1765357200000_1' })), [p2]: () => json(page([e39(11, { read: true })], { total: 23 })) });
+  const f = loggedIn({ [LIST]: () => json(page(items, { total: 11, next: '1765357200000_1' })), [p2]: () => json(page([e39(11, { read: true })], { total: 11 })) });
   renderAt('/notices');
-  expect(await screen.findByText('共 23 条 · 第 1 / 3 页', {}, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('共 11 条 · 第 1 / 2 页', {}, LONG)).toBeInTheDocument();
   expect(screen.getByTestId('pager-prev')).toBeDisabled();
   const user = setupUser();
   await user.click(screen.getByTestId('pager-next'));
   expect(await screen.findByText('你发起的测试审批 APR-2026-00011 已通过', {}, LONG)).toBeInTheDocument();
-  expect(screen.getByTestId('pager-total')).toHaveTextContent('共 23 条 · 第 2 / 3 页');
+  expect(screen.getByTestId('pager-total')).toHaveTextContent('共 11 条 · 第 2 / 2 页');
   expect(f.mock.calls.some(([u]) => u === p2)).toBe(true);
   expect(f.mock.calls.some(([u]) => /[?&](page|asOf)=/.test(String(u)))).toBe(false);
   // 最后一页 next 是 null："下一页"不能点
@@ -168,6 +168,63 @@ test('LB-5 分页（测试审查 🟡2 游标）：下一页把上一页给的 n
   await user.click(screen.getByTestId('pager-prev'));
   expect(await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG)).toBeInTheDocument();
   expect(f.mock.calls.filter(([u]) => u === LIST).length).toBe(before + 1);
+});
+
+test('PR #18 复审 🟡2：第 1 → 2 → 3 页再点"上一页"，带的是第 2 页的游标、显示"第 2 / 3 页"、"下一页"能点；🟡1 第 3 页起有"回第 1 页"', async () => {
+  const p = (from: number, n: number) => Array.from({ length: n }, (_, i) => e39(from + i, { read: true }));
+  const c1 = '1765357200000_11';
+  const c2 = '1765357100000_21';
+  const p2 = `${LIST}&after=${c1}`;
+  const p3 = `${LIST}&after=${c2}`;
+  const f = loggedIn({
+    [LIST]: () => json(page(p(1, 10), { total: 23, next: c1 })),
+    [p2]: () => json(page(p(11, 10), { total: 23, next: c2 })),
+    [p3]: () => json(page(p(21, 3), { total: 23 })),
+  });
+  renderAt('/notices');
+  const user = setupUser();
+  await screen.findByText('共 23 条 · 第 1 / 3 页', {}, LONG);
+  expect(screen.queryByTestId('pager-first')).toBeNull();
+  await user.click(screen.getByTestId('pager-next'));
+  await screen.findByText('共 23 条 · 第 2 / 3 页', {}, LONG);
+  expect(screen.queryByTestId('pager-first')).toBeNull();
+  await user.click(screen.getByTestId('pager-next'));
+  await screen.findByText('你发起的测试审批 APR-2026-00023 已通过', {}, LONG);
+  expect(screen.getByTestId('pager-total')).toHaveTextContent('第 3 / 3 页');
+  expect(screen.getByTestId('pager-next')).toBeDisabled();
+  const n2 = f.mock.calls.filter(([u]) => u === p2).length;
+  await user.click(screen.getByTestId('pager-prev'));
+  await screen.findByText('你发起的测试审批 APR-2026-00011 已通过', {}, LONG);
+  expect(f.mock.calls.filter(([u]) => u === p2).length).toBe(n2 + 1);
+  expect(screen.getByTestId('pager-total')).toHaveTextContent('共 23 条 · 第 2 / 3 页');
+  expect(screen.getByTestId('pager-next')).toBeEnabled();
+  // 再到第 3 页，点"回第 1 页"：发不带 after 的第 1 页
+  await user.click(screen.getByTestId('pager-next'));
+  await screen.findByText('你发起的测试审批 APR-2026-00023 已通过', {}, LONG);
+  const n1 = f.mock.calls.filter(([u]) => u === LIST).length;
+  await user.click(screen.getByTestId('pager-first'));
+  await screen.findByText('你发起的测试审批 APR-2026-0001 已通过', {}, LONG);
+  expect(f.mock.calls.filter(([u]) => u === LIST).length).toBe(n1 + 1);
+  expect(screen.getByTestId('pager-total')).toHaveTextContent('共 23 条 · 第 1 / 3 页');
+  expect(screen.queryByTestId('pager-first')).toBeNull();
+});
+
+test('PR #18 复审 🟢3：换页的请求还没回来时表格转圈，不让旧的行配着新的页码', async () => {
+  const c1 = '1765357200000_11';
+  let release: (v: Response) => void = () => {};
+  const slow = new Promise<Response>((r) => { release = r; });
+  loggedIn({ [LIST]: () => json(page(Array.from({ length: 10 }, (_, i) => e39(i + 1, { read: true })), { total: 11, next: c1 })), [`${LIST}&after=${c1}`]: () => slow });
+  renderAt('/notices');
+  await screen.findByText('共 11 条 · 第 1 / 2 页', {}, LONG);
+  expect(document.querySelector('.ant-table-wrapper .ant-spin-spinning')).toBeNull();
+  await setupUser().click(screen.getByTestId('pager-next'));
+  await vi.waitFor(() => expect(document.querySelector('.ant-table-wrapper .ant-spin-spinning')).not.toBeNull(), LONG);
+  await act(async () => {
+    release(json(page([e39(11, { read: true })], { total: 11 })));
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  await screen.findByText('你发起的测试审批 APR-2026-00011 已通过', {}, LONG);
+  await vi.waitFor(() => expect(document.querySelector('.ant-table-wrapper .ant-spin-spinning')).toBeNull(), LONG);
 });
 
 test('🟢5 连着换筛选：先发的请求后回来，不覆盖后发的结果', async () => {
@@ -203,6 +260,15 @@ test('运维安全审查 🟢3：通知里用户填的字（驳回原因）隔�
   renderAt('/notices');
   const cell = await screen.findByText('你发起的测试审批 APR-2026-0006 被驳回：资料\\u202E不全\\u200B', {}, LONG);
   expect(cell.closest('bdi')).not.toBeNull();
+  // 🟢1：后面跟灰色小标签"含隐藏字符"，编码照样保留
+  expect(within(cell.closest('tr') as HTMLElement).getByTestId('hidden-chars')).toHaveTextContent('含隐藏字符');
+});
+
+test('没有控制符的通知不显示"含隐藏字符"', async () => {
+  loggedIn({ [LIST]: () => json(page([e39(6, { read: true }, { result: 'REJECTED', reason: '资料不全' })])) });
+  renderAt('/notices');
+  await screen.findByText('你发起的测试审批 APR-2026-0006 被驳回：资料不全', {}, LONG);
+  expect(screen.queryByTestId('hidden-chars')).toBeNull();
 });
 
 test('LB-6 Q8 筛选只在这次浏览器会话里记：换页回来还在；回到登录页就清掉', async () => {

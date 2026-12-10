@@ -8,7 +8,7 @@ import { useNarrow } from '../hooks';
 import { useMe } from '../auth/me';
 import { Kpis } from '../components/ListBits';
 import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
-import { Bidi, visibleControls } from '../safeText';
+import { Bidi, hasControls, visibleControls } from '../safeText';
 import { useListState } from '../listState';
 import { useCursorPages, type Page } from './listPaging';
 
@@ -53,6 +53,11 @@ function parse(p: string): Record<string, string> {
  * 站内信文案：后端只存参数，按当前语言拼（不存 HTML；React 按文本显示）。参数里用户填的字（驳回原因、单号……）先把双向控制符、
  * 零宽字符变成看得见的 \uXXXX（运维安全审查 🟢3），免得把后面的字倒过来显示。
  */
+/** 参数里有没有方向控制符、零宽字符（noticeText 已经把它们换成 \uXXXX 了，"含隐藏字符"标签要看原文；PR #18 复审 🟢1） */
+export function paramsHaveControls(params: string): boolean {
+  return Object.values(parse(params)).some((v) => typeof v === 'string' && hasControls(v));
+}
+
 export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event' | 'params'>): string {
   const raw = parse(n.params);
   const p: Record<string, string> = {};
@@ -124,6 +129,8 @@ export function NoticeListPage() {
   const [showFilters, setShowFilters] = useState(false);
   /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的；🟢5） */
   const seq = useRef(0);
+  /** 请求在路上（换页、换筛选时表格转圈，不让旧的行配着新的页码；PR #18 复审 🟢3） */
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(() => {
     const ps = new URLSearchParams({ size: String(f.size), sort: f.sort });
@@ -138,14 +145,18 @@ export function NoticeListPage() {
     if (after) ps.set('after', after);
     const my = ++seq.current;
     setError('');
+    setLoading(true);
     api<Page<NoticeRow, Stats>>(`/api/admin/notices?${ps}`)
       .then((d) => {
         if (my !== seq.current) return;
         setData(d);
+        setLoading(false);
         loaded(page, d.next);
       })
       .catch((e: unknown) => {
-        if (my === seq.current) setError(errorText(t, e));
+        if (my !== seq.current) return;
+        setLoading(false);
+        setError(errorText(t, e));
       });
   }, [f, page, after, loaded, t]);
   useEffect(load, [load]);
@@ -252,7 +263,7 @@ export function NoticeListPage() {
           rowKey="id"
           className="apr-table nt-table"
           size={narrow ? 'small' : undefined}
-          loading={data === null && !error}
+          loading={loading && !error}
           dataSource={data?.items ?? []}
           locale={{ emptyText: data ? <ListEmpty filtered={filterN > 0} onClear={clear} title={t('notices.empty')} desc={t('notices.emptyD')} /> : ' ' }}
           pagination={false}
@@ -288,7 +299,7 @@ export function NoticeListPage() {
               key: 'text',
               render: (_: unknown, n) => (
                 <>
-                  <Bidi className="nt-text" text={noticeText(t, i18n.language, n)} />
+                  <Bidi className="nt-text" text={noticeText(t, i18n.language, n)} hidden={paramsHaveControls(n.params)} />
                   {narrow && <div className="subtle">{n.at}</div>}
                 </>
               ),
@@ -302,7 +313,7 @@ export function NoticeListPage() {
           ]}
         />
         {data && data.total > 0 && (
-          <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
+          <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
         )}
       </div>
     </>

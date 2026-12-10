@@ -177,3 +177,4 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .list-pager .ant-select{width:96px}
 /* 用户填的字和外面的方向隔开（运维安全审查 🟢3） */
 .bidi{unicode-bidi:isolate}
+.au-cards-spin{display:block;margin:8px auto}

@@ -84,11 +84,13 @@ export function ErrorRetry({ message, onRetry, id }: { message: string; onRetry:
  * 分页条（LB-5；游标翻页，PR #18 测试审查 🟡2）："共 N 条 · 第 x / y 页"、上一页、下一页、每页 10 / 20 / 50。
  * 只能一页一页翻（下一页从这一页最后一行之后接着取），所以没有页码按钮。
  */
-export function ListPager({ total, page, size, hasNext, onPrev, onNext, onSize, className }: {
+export function ListPager({ total, page, size, hasNext, onFirst, onPrev, onNext, onSize, className }: {
   total: number;
   page: number;
   size: number;
   hasNext: boolean;
+  /** 回第 1 页（第 3 页起才显示：第 2 页点"上一页"就是第 1 页；PR #18 复审 🟡1） */
+  onFirst: () => void;
   onPrev: () => void;
   onNext: () => void;
   onSize: (size: number) => void;
@@ -99,6 +101,7 @@ export function ListPager({ total, page, size, hasNext, onPrev, onNext, onSize, 
   return (
     <div className={className ? `list-pager ${className}` : 'list-pager'} data-testid="pager">
       <span className="subtle" data-testid="pager-total">{t('list.total', { total, page, pages })}</span>
+      {page >= 3 && <Button size="small" onClick={onFirst} data-testid="pager-first">{t('list.firstPage')}</Button>}
       <Button size="small" onClick={onPrev} disabled={page <= 1} data-testid="pager-prev">{t('list.prevPage')}</Button>
       <Button size="small" onClick={onNext} disabled={!hasNext} data-testid="pager-next">{t('list.nextPage')}</Button>
       <Select size="small" value={size} aria-label={t('list.pageSize')} data-testid="pager-size" onChange={onSize}

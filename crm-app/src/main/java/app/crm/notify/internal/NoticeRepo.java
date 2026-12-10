@@ -70,12 +70,15 @@ public class NoticeRepo {
     return w.toString();
   }
 
+  /** 游标翻页的列（时间列必须是 DATETIME(3)，见 Paging.CursorCols） */
+  public static final app.crm.common.web.Paging.CursorCols CURSOR = new app.crm.common.web.Paging.CursorCols("staff_notice", "n", "created_at", "id");
+
   private static final String FROM = " FROM staff_notice n LEFT JOIN notice_read r ON r.staff_id = n.recipient_staff_id AND r.notice_id = n.id";
 
   /** 一页（游标翻页，见 {@link app.crm.common.web.Paging}）：取 p.fetch() 行，多出来的一行说明还有下一页 */
   public List<Row> page(long staffId, Filter f, boolean asc, app.crm.common.web.Paging p) {
     List<Object> args = new ArrayList<>();
-    String w = where(staffId, f, args) + p.keyset("n.created_at", "n.id", asc, args);
+    String w = where(staffId, f, args) + p.keyset(CURSOR, asc, args);
     args.add(p.fetch());
     String dir = asc ? "ASC" : "DESC";
     return jdbc.query("SELECT n.id, n.type, n.event_code, n.params_json, n.object_type, n.object_id, n.created_at, r.read_at" + FROM + w

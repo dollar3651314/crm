@@ -350,3 +350,70 @@ test('🟢5 连着换筛选：先发的请求后回来，不覆盖后发的结�
   });
   expect(screen.getAllByTestId('au-object').map((x) => x.textContent)).toEqual(['员工 王五']);
 });
+
+test('PR #18 复审 🟡2：第 1 → 2 → 3 页再点"上一页"，带第 2 页的游标、"第 2 / 3 页"、"下一页"能点；🟡1 第 3 页起"回第 1 页"', async () => {
+  const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) => row({ id: from + i, objectId: `APR-${from + i}`, objectName: null }));
+  const c1 = '1765357200000_91';
+  const c2 = '1765357100000_81';
+  const p2 = `${LIST}&after=${c1}`;
+  const p3 = `${LIST}&after=${c2}`;
+  const f = loggedIn({
+    [LIST]: () => json(page(rows(100, 10), { total: 23, next: c1 })),
+    [p2]: () => json(page(rows(200, 10), { total: 23, next: c2 })),
+    [p3]: () => json(page(rows(300, 3), { total: 23 })),
+    [OPTS]: opts(),
+  }, SA);
+  renderAt('/audit');
+  await loaded();
+  const user = setupUser();
+  const total = () => screen.getByTestId('pager-total').textContent;
+  expect(total()).toBe('共 23 条 · 第 1 / 3 页');
+  await user.click(screen.getByTestId('pager-next'));
+  await waitFor(() => expect(total()).toBe('共 23 条 · 第 2 / 3 页'));
+  expect(screen.queryByTestId('pager-first')).toBeNull();
+  await user.click(screen.getByTestId('pager-next'));
+  await waitFor(() => expect(total()).toBe('共 23 条 · 第 3 / 3 页'));
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === p3)).toBe(true));
+  expect(screen.getByTestId('pager-first')).toHaveTextContent('回第 1 页');
+  const n2 = f.mock.calls.filter(([u]) => u === p2).length;
+  await user.click(screen.getByTestId('pager-prev'));
+  await waitFor(() => expect(f.mock.calls.filter(([u]) => u === p2).length).toBe(n2 + 1));
+  await waitFor(() => expect(total()).toBe('共 23 条 · 第 2 / 3 页'));
+  await waitFor(() => expect(screen.getByTestId('pager-next')).toBeEnabled());
+  await user.click(screen.getByTestId('pager-next'));
+  await waitFor(() => expect(total()).toBe('共 23 条 · 第 3 / 3 页'));
+  const n1 = f.mock.calls.filter(([u]) => u === LIST).length;
+  await user.click(screen.getByTestId('pager-first'));
+  await waitFor(() => expect(f.mock.calls.filter(([u]) => u === LIST).length).toBe(n1 + 1));
+  await waitFor(() => expect(total()).toBe('共 23 条 · 第 1 / 3 页'));
+  expect(screen.queryByTestId('pager-first')).toBeNull();
+});
+
+test('PR #18 复审 🟢2：审计查询回 429 BUSY，说"上一个查询还没结束，几秒后点重试"（不是通用的"系统繁忙"）；点重试再取', async () => {
+  let n = 0;
+  loggedIn({ [LIST]: () => (++n === 1 ? apiError(429, 'BUSY', '上一个查询还没结束，请稍后再试') : json(page([row()]))), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  const err = await screen.findByTestId('error', {}, LONG);
+  expect(err).toHaveTextContent('上一个查询还没结束，几秒后点重试');
+  expect(err).not.toHaveTextContent('系统繁忙');
+  await setupUser().click(screen.getByTestId('retry'));
+  expect(await loaded()).toHaveTextContent('APR-20261210-0003');
+});
+
+test('PR #18 复审 🟢2 英文：429 BUSY 写 "Your previous search is still running"', async () => {
+  await act(() => i18n.changeLanguage('en'));
+  loggedIn({ [LIST]: () => apiError(429, 'BUSY'), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  expect(await screen.findByTestId('error', {}, LONG)).toHaveTextContent('Your previous search is still running. Try again in a few seconds.');
+});
+
+test('PR #18 复审 🟢1：含控制符的经办人、原因后面有灰色"含隐藏字符"标签，没有的不加', async () => {
+  const evil = row({ actorName: '王‮五', reason: '离职' });
+  loggedIn({ [LIST]: () => json(page([evil, row({ id: 9 })])), [OPTS]: opts() }, SA);
+  renderAt('/audit');
+  const table = await loaded();
+  const rowsEl = within(table).getAllByRole('row').slice(1);
+  expect(within(rowsEl[0]).getAllByTestId('hidden-chars')).toHaveLength(1);
+  expect(within(rowsEl[0]).getByTestId('hidden-chars')).toHaveTextContent('含隐藏字符');
+  expect(within(rowsEl[1]).queryByTestId('hidden-chars')).toBeNull();
+});
