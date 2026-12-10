@@ -94,6 +94,8 @@ class StaffRulesTest extends AdminTestSupport {
     Cookie saC = login(sa1, OFFICE_IP);
     Staff old = staff("sa", "VOID", "VOIDED");
     String typed = "  " + old.email().toUpperCase() + " ";
+    // 邮箱还没被用来新建：详情不给 reusedBy（前端照旧写"要用请用同一邮箱新建员工"）
+    getAs("/api/admin/staff/" + old.id(), OFFICE_IP, saC).andExpect(status().isOk()).andExpect(jsonPath("$.reusedBy").doesNotExist());
     long id = body(postJson("/api/admin/staff", OFFICE_IP, req("email", typed, "name", "新的", "roleId", roleId("op")), saC).andExpect(status().isOk()))
         .get("id").asLong();
     assertThat(id).isNotEqualTo(old.id());
@@ -106,7 +108,10 @@ class StaffRulesTest extends AdminTestSupport {
     assertThat(col("email", old.id())).isEqualTo(old.email());
     assertThat(col("email_lc", old.id())).isEqualTo("voided:" + old.id());
     getAs("/api/admin/staff/" + old.id(), OFFICE_IP, saC).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("VOIDED"))
-        .andExpect(jsonPath("$.email").value(old.email()));
+        .andExpect(jsonPath("$.email").value(old.email()))
+        // PR #14 产品审查 🟡1：按邮箱找到现在用着它的新记录，详情写"已用于新建员工「新的」（#新号）"
+        .andExpect(jsonPath("$.reusedBy.id").value(id)).andExpect(jsonPath("$.reusedBy.name").value("新的"));
+    getAs("/api/admin/staff/" + id, OFFICE_IP, saC).andExpect(jsonPath("$.reusedBy").doesNotExist());
     // 审计：新建员工那条写明顶替了哪条作废的记录
     assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(after_json, '$.voidedBefore') FROM audit_log WHERE action = '新建员工' AND object_id = ?", Long.class,
         String.valueOf(id))).isEqualTo(old.id());
@@ -217,6 +222,13 @@ class StaffRulesTest extends AdminTestSupport {
     assertThat(roleOf(t.id())).isEqualTo(star);
     postJson("/api/admin/staff/" + d.id() + "/restore", OFFICE_IP, req(), saC).andExpect(status().isOk());
     assertThat(col("status", d.id())).isEqualTo("ACTIVE");
+    // PR #14 产品审查 🟡3：T 现在在带 ★ 的角色 → 人事看详情 fromStarRole = true（弹窗提示改走后只有超管能改回来），超管看是 false；
+    // 降级不拦：人事照样能把他改到不带 ★ 的角色，之后 fromStarRole = false
+    getAs("/api/admin/staff/" + t.id(), OFFICE_IP, hC).andExpect(jsonPath("$.fromStarRole").value(true)).andExpect(jsonPath("$.canChangeRole").value(true));
+    getAs("/api/admin/staff/" + t.id(), OFFICE_IP, saC).andExpect(jsonPath("$.fromStarRole").value(false));
+    postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", plain), hC).andExpect(status().isOk());
+    assertThat(roleOf(t.id())).isEqualTo(plain);
+    getAs("/api/admin/staff/" + t.id(), OFFICE_IP, hC).andExpect(jsonPath("$.fromStarRole").value(false));
   }
 
   @Test

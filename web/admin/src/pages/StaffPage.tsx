@@ -36,11 +36,15 @@ export interface StaffRow {
    */
   restoreBlocked?: string | null;
   canChangeRole?: boolean;
+  /** 不是超管、对方现在的角色带 ★：改角色弹窗提示"改走后只有超管能改回来"（PR #14 产品审查 🟡3；照样能改走） */
+  fromStarRole?: boolean;
   lastSuperAdmin?: boolean;
 }
 export interface StaffDetail extends StaffRow {
   /** 邀请已作废的：原因、时间（服务器时间）、谁 */
   voided?: { at: string | null; by: string; reason: string };
+  /** 这个邮箱已经用来新建了员工：现在用着它的那条（后端按邮箱找；PR #14 产品审查 🟡1） */
+  reusedBy?: { id: number; name: string };
 }
 interface RoleOption {
   id: number;
@@ -52,12 +56,12 @@ interface RoleOption {
   assignable?: boolean;
 }
 
-/** 角色下拉的选项：带 ★、自己不能分的灰掉，后面写"★ 只有超管能分" */
+/** 角色下拉的选项：带 ★、自己不能分的灰掉，后面写"（★ 只有超管能分）"（括号在翻译里：中文全角、英文半角，PR #14 产品审查 🟡2） */
 function roleOptions(roles: RoleOption[], t: (k: string) => string) {
   return roles.map((r) => ({
     value: r.id,
     disabled: r.assignable === false,
-    label: r.assignable === false ? `${r.name}（${t('staff.starRoleOnlySa')}）` : r.name,
+    label: r.assignable === false ? `${r.name}${t('staff.starRoleOnlySa')}` : r.name,
   }));
 }
 
@@ -341,6 +345,11 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
         <ReasonModal open danger={false} title={t('staff.changeRoleTitle', { name: r.name })} warn={t('staff.changeRoleWarn')} okText={t('staff.save')} onCancel={close} onRefresh={refresh}
           check={() => (roleId ? '' : t('staff.pickRole'))}
           onOk={(reason) => post('role', { roleId, reason, confirm: true }, t('staff.changeRoleDone', { name: r.name }))()}>
+          {r.fromStarRole && (
+            <div className="hint-inline" data-testid="from-star-role" style={{ marginBottom: 8 }}>
+              {t('staff.fromStarRole', { role: r.roleName })}
+            </div>
+          )}
           <label className="field">
             <span className="field-label">{t('staff.newRole')}</span>
             <Select<number> aria-label={t('staff.newRole')} style={{ width: '100%' }} value={roleId} onChange={setRoleId}
@@ -496,9 +505,25 @@ export function StaffDetailPage() {
           style={{ marginBottom: 12 }}
           message={t('staff.voidedTitle')}
           description={
-            d.voided
-              ? t('staff.voidedDesc', { reason: d.voided.reason === VOID_REASON_ZH ? t('staff.voidedReason') : d.voided.reason, at: d.voided.at ?? '—', by: d.voided.by })
-              : t('staff.voidedReason')
+            <>
+              <div>
+                {d.voided
+                  ? t(d.reusedBy ? 'staff.voidedDescReused' : 'staff.voidedDesc', {
+                      reason: d.voided.reason === VOID_REASON_ZH ? t('staff.voidedReason') : d.voided.reason,
+                      at: d.voided.at ?? '—',
+                      by: d.voided.by,
+                    })
+                  : t('staff.voidedReason')}
+              </div>
+              {/* 邮箱已经用来新建了员工：写是谁并链过去（PR #14 产品审查 🟡1） */}
+              {d.reusedBy && (
+                <div>
+                  <Link to={`/staff/${d.reusedBy.id}`} data-testid="reused-by">
+                    {t('staff.voidedReusedBy', { name: d.reusedBy.name, id: d.reusedBy.id })}
+                  </Link>
+                </div>
+              )}
+            </>
           }
         />
       )}

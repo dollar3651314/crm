@@ -93,7 +93,8 @@ public class StaffService {
   /**
    * 能点哪些按钮（列表、详情共用；后端执行时再判一次）。重置 2FA：有 XT-09、不是自己、在职、对方是超管时自己也要是超管（S-Q57、AC-14-64）。
    * 禁用、恢复、改角色（第 1 批 D1）：最后一个在职超管不能禁用、不能改成别的角色（R-14-09、AC-14-52）；恢复只给激活过的（NEVER_ACTIVATED）；邀请已作废的什么都不能点。
-   * 带 ★ 的角色（Amos 12-10 默认③）：不是超管时不能恢复到它（restoreBlocked = HIGH_RISK_ROLE，按钮灰掉写原因）；谁都不能改自己的角色（不给"改角色"）。
+   * 带 ★ 的角色（Amos 12-10 默认③）：不是超管时不能恢复到它（restoreBlocked = HIGH_RISK_ROLE，按钮灰掉写原因）；谁都不能改自己的角色（不给"改角色"）；
+   * 不是超管、对方现在的角色带 ★ 时 fromStarRole = true（改角色弹窗提示改走后只有超管能改回来，不拦）。
    */
   private Map<String, Object> actions(AdminContext ctx, StaffAuthRepo.StaffRow r, int activeSa, java.util.Set<Long> starRoles) {
     long id = r.id();
@@ -113,6 +114,8 @@ public class StaffService {
     if (restorable && !roleActive) m.put("restoreBlocked", ROLE_DISABLED);
     else if (restorable && !starOk) m.put("restoreBlocked", HIGH_RISK_ROLE);
     m.put("canChangeRole", ctx.has(Perms.XT_01) && ("ACTIVE".equals(r.status()) || "INVITED".equals(r.status())) && saOk && !lastSa && ctx.staffId() != id);
+    // 不是超管、对方现在的角色带 ★：改角色弹窗里提示"改走后只有超管能改回来"（PR #14 产品审查 🟡3；照样能改走，不拦）
+    m.put("fromStarRole", !ctx.superAdmin() && starRoles.contains(r.roleId()));
     return m;
   }
 
@@ -125,6 +128,9 @@ public class StaffService {
     if (VOIDED.equals(r.status())) {
       StaffAuthRepo.VoidInfo v = repo.voidInfo(id);
       if (v != null) m.put("voided", Map.of("at", wall(v.at()), "by", v.by(), "reason", v.reason() == null ? InviteService.VOID_REASON : v.reason()));
+      // 这个邮箱已经用来新建了员工（Amos 12-10 默认②）：按邮箱找现在占着它的那条，详情写"已用于新建员工「名字」（#号）"并链过去（PR #14 产品审查 🟡1）
+      StaffAuthRepo.Staff now = repo.byEmail(normEmail(r.email()));
+      if (now != null && now.id() != id) m.put("reusedBy", Map.of("id", now.id(), "name", now.name()));
     }
     return m;
   }

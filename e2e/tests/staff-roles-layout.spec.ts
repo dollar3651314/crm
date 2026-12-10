@@ -291,6 +291,18 @@ for (const width of [390, 1440]) {
   });
 }
 
+/** sel 整个在 box 里，自己的内容也不溢出（scrollWidth 不超过 clientWidth）：没空格的长英文名不断行时会撑出去 */
+async function within(page: Page, sel: string, box: string, label: string) {
+  const r = await page.locator(sel).first().evaluate((el, b) => {
+    const o = el.getBoundingClientRect();
+    const c = el.closest(b)!.getBoundingClientRect();
+    return { l: o.left - c.left, r: c.right - o.right, sw: el.scrollWidth, cw: el.clientWidth };
+  }, box);
+  expect(r.l, `${label}：左边出了 ${box}`).toBeGreaterThanOrEqual(0);
+  expect(r.r, `${label}：右边出了 ${box}`).toBeGreaterThanOrEqual(-0.5);
+  expect(r.sw, `${label}：内容宽 ${r.sw} 超过自己 ${r.cw}（溢出）`).toBeLessThanOrEqual(r.cw);
+}
+
 // Amos 12-10 默认③：带 ★ 的角色只有超管能分。不是超管的"人事"看到的三处新内容在真浏览器里量（手机 390、宽屏 1440，中英文）：
 // ① 已禁用员工的角色带 ★："恢复"灰掉、下面写原因，原因整段在屏幕内；② 改角色下拉里带 ★ 的选项灰掉、后面写"★ 只有超管能分"，选项在屏幕内；
 // ③ 编辑带 ★ 的角色：数据范围灰掉、下面写原因，在屏幕内；三处整页都不横滑。
@@ -298,7 +310,8 @@ for (const width of [390, 1440]) {
 const HR = { staffId: 70, name: '刘洁', superAdmin: false, testAdmin: false, perms: ['XT-01'] };
 const STAR_NAME = 'RiskAndFundsOperationsLeadAPAC';
 const STAR_BLOCKED = staff(8, 'DISABLED', { roleName: STAR_NAME, canRestore: false, restoreBlocked: 'HIGH_RISK_ROLE' });
-const CHANGEABLE = staff(2, 'ACTIVE', { canChangeRole: true });
+// PR #14 产品审查 🟡3：他现在的角色带 ★（长英文名、没空格）→ 改角色弹窗里多一行提示
+const CHANGEABLE = staff(2, 'ACTIVE', { canChangeRole: true, roleName: STAR_NAME, fromStarRole: true });
 for (const lang of ['zh-CN', 'en'] as const) {
   for (const width of [390, 1440]) {
     test(`带 ★ 的角色只有超管能分 ${width} 宽（${lang}）：恢复灰掉写原因、改角色选项灰掉、数据范围灰掉写原因，都在屏幕内、不横滑（Amos 12-10 默认③）`, async ({ browser }) => {
@@ -329,8 +342,16 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await dialog.getByRole('combobox').click();
       const opt = page.locator('.ant-select-item-option', { hasText: STAR_NAME });
       await expect(opt, label('带 ★ 的选项应该灰掉')).toHaveClass(/ant-select-item-option-disabled/);
-      await expect(opt).toContainText(zh ? '★ 只有超管能分' : '★ super admin only');
+      // PR #14 产品审查 🟡2：括号在翻译里——中文全角、英文半角
+      await expect(opt).toHaveText(zh ? `${STAR_NAME}（★ 只有超管能分）` : `${STAR_NAME} (★ super admin only)`);
       await inside(page, '.ant-select-dropdown', width, label('下拉'));
+      await page.keyboard.press('Escape');
+      // PR #14 产品审查 🟡3：提示整行在弹窗里、不溢出（角色名是没空格的长英文）
+      await expect(dialog.getByTestId('from-star-role'), label('改走提示')).toHaveText(
+        zh ? `他现在的角色「${STAR_NAME}」带 ★ 权限点：改走后只有超管能改回来。` : `Their current role "${STAR_NAME}" has ★ permissions: once changed, only a super admin can change it back.`,
+      );
+      await within(page, '[data-testid="from-star-role"]', '.ant-modal-content', label('改走提示'));
+      await inside(page, '[data-testid="from-star-role"]', width, label('改走提示'));
       await noPageScroll(page, label('改角色弹窗'));
       // ③ 编辑带 ★ 的角色：数据范围灰掉
       await page.goto('/admin/staff/roles/20');
@@ -357,3 +378,32 @@ test('邀请已作废的详情：写"要用请用同一邮箱新建员工"，不
   await noPageScroll(page, '作废详情');
   await ctx.close();
 });
+
+// PR #14 产品审查 🟡1：作废记录的邮箱已用于新建员工 → 详情写"这个邮箱已用于新建员工「名字」（#号）"、链到新记录；名字是没空格的长英文，
+// 手机 390、宽屏 1440，中英文：链接在说明框里、不溢出、整页不横滑；点了到新记录的详情。对着没修的构建跑过、会失败（找不到 reused-by）。
+const REUSED_NAME = 'NewlyInvitedStaffMemberWithAVeryLongName';
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [390, 1440]) {
+    test(`邀请已作废、邮箱已用于新建员工 ${width} 宽（${lang}）：写是谁并链过去，在屏幕内、不溢出（PR #14 产品审查 🟡1）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 844 } });
+      const page = await ctx.newPage();
+      const zh = lang === 'zh-CN';
+      const label = (p: string) => `${lang} / ${width} / ${p}`;
+      const voided = { ...STAFF[4], voided: { at: '2026-12-10 09:30', by: 'Amos', reason: '首位超管激活时自动作废' }, reusedBy: { id: 7, name: REUSED_NAME } };
+      await page.route('**/api/admin/staff/5', (r) => r.fulfill({ json: voided }));
+      await page.route('**/api/admin/staff/7', (r) => r.fulfill({ json: staff(7, 'INVITED', { name: REUSED_NAME }) }));
+      await open(page, lang, '/staff/5');
+      const link = page.getByTestId('reused-by');
+      await expect(link, label('链接')).toHaveText(zh ? `这个邮箱已用于新建员工「${REUSED_NAME}」（#7）` : `This email has been used for a new staff member: ${REUSED_NAME} (#7).`);
+      await expect(page.getByTestId('voided')).not.toContainText(zh ? '要用请用同一邮箱新建员工' : 'To use this email');
+      await within(page, '[data-testid="reused-by"]', '[data-testid="voided"]', label('链接'));
+      await inside(page, '[data-testid="voided"]', width, label('作废说明'));
+      await noPageScroll(page, label('作废详情'));
+      await link.click();
+      await expect(page).toHaveURL(/\/admin\/staff\/7$/);
+      await expect(page.locator('h1')).toContainText(REUSED_NAME);
+      await expect(page.getByTestId('voided')).toHaveCount(0);
+      await ctx.close();
+    });
+  }
+}
