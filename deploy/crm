@@ -12,6 +12,8 @@
 #                             执行人核对同 reset-2fa；打印一次性的邀请链接（72 小时），打开后设密码、绑 2FA
 #   crm nightly --from-timer  只给 crm-nightly.timer 调（技术方案 13.4）：核对是系统级 crm-nightly.service 拉起的，再进容器跑当天的夜间任务链
 #                             （第 1 批还没有任务，只记一条"系统·定时器"审计）。人手动执行一律拒绝；status / rerun 第 5 批起才有
+#   crm reload-web            把 Let's Encrypt 的 crm 证书（/etc/letsencrypt/live/crm）拷到 /opt/crm/tls，再让 web 容器重新生成配置、重读；
+#                             certbot 的 deploy-hook 调它（--cert-name crm，只管这一张证书）。.env 里 CRM_WEB_PUBLIC=1 时才有用
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
 #
@@ -24,12 +26,16 @@
 #   - 起容器前按 compose 解析后的结果核对（PR #6 运维安全 🟡2、🟡3）：profile 白名单、每个容器 mem_limit = memswap_limit、合计 ≤ 950 MB
 #   - compose 项目名必须是 crm、容器名都是 crm- 开头：Trading 的 `trading on` 就是按这个认出 crm 的（Trading PR #98），不能改
 #   - 服务器上只用 compose.yml，从不叠 compose.build.yml（那一层把模拟器的 /sim/ 映射到本机 8095，只给开发机和 CI）
-# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO 只给测试用（换成临时目录、假的内存信息）；执行人核对不认任何环境变量，测试 source 本文件后替换读系统的函数。
+#   - 对公网开 80 / 443（.env 里 CRM_WEB_PUBLIC=1，再叠 compose.public.yml）之前，先查宿主机上有没有别的进程或容器占着 80 / 443
+#     （TopUP、Trading 留下的 Nginx / Caddy 等）：有就拒绝并说是谁，不替别人停（第 2a 步）
+# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO、CRM_LE_LIVE 只给测试用（换成临时目录、假的内存信息）；执行人核对不认任何环境变量，测试 source 本文件后替换读系统的函数。
 set -euo pipefail
 
 CRM_HOME="${CRM_HOME:-/opt/crm}"
 CRM_SYSTEMD_DIR="${CRM_SYSTEMD_DIR:-/etc/systemd/system}"
 CRM_MEMINFO="${CRM_MEMINFO:-/proc/meminfo}"
+# certbot --cert-name crm 的证书目录（只读这一张，不碰 /etc/letsencrypt 里别的证书）
+CRM_LE_LIVE="${CRM_LE_LIVE:-/etc/letsencrypt/live/crm}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY=0
 APP_SERVICES=(mt5-sim mt-gateway crm-app web)
@@ -99,6 +105,11 @@ CRM_TEST_ADMIN_TOKEN_SHA256=
 CRM_REAL_IP_FROM=
 # 后台地址（邀请链接用，到 /admin 为止、不带结尾的 /，例如 https://<域名>/admin）。不填 = http://127.0.0.1:8081/admin（经 SSH 隧道 ssh -L 8081:127.0.0.1:8081 访问）
 CRM_ADMIN_URL=
+# 对公网开 80 / 443（第 2a 步，步骤见项目地图"环境"一节）：CRM_WEB_PUBLIC=1 时 crm update 叠上 compose.public.yml；
+# CRM_DOMAIN 是测试服域名（crm.quickcome.online）；开了 HTTPS 后 CRM_COOKIE_SECURE=true。CRM_ADMIN_URL 不填时自动用 https://<域名>/admin
+CRM_WEB_PUBLIC=
+CRM_DOMAIN=
+CRM_COOKIE_SECURE=
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
@@ -234,6 +245,62 @@ print(f"OK 合计 {mb} MB")
 '
 }
 
+# 域名：小写字母、数字、- 和 . 组成，至少两段，段首段尾不是 -（和 web/tls.sh 同一条规则）
+valid_domain() {
+  [[ "$1" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
+}
+
+# 宿主机 80 / 443 上除了 crm 自己的 web 以外还有谁（第 2a 步）：每行一个"端口 谁"。没有输出 = 可以开。
+#   ① 别的容器发布了 80 / 443（例如 TopUP 的 compose 映射了 80:80、443:443）：按 docker ps 的端口列认，compose 项目是 crm 的不算；
+#   ② 宿主机进程在听（宿主机装的 Nginx、Caddy 等）：按 ss 认；docker-proxy 是 Docker 替容器开的口，已在 ① 里按容器认过，不重复算。
+#   读不到 ss 时当作"有人占着"（不猜）。
+port_holders() {
+  docker ps --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Ports}}' 2>/dev/null \
+    | awk -F'|' '$2 != "crm" && $3 ~ /:(80|443)->/ { print "容器 " $1 }' || true
+  if ! command -v ss >/dev/null 2>&1; then echo "读不到监听端口（没有 ss 命令）"; return 0; fi
+  local p line
+  for p in 80 443; do
+    ss -ltnpH "( sport = :$p )" 2>/dev/null | while read -r line; do
+      case "$line" in *'"docker-proxy"'*) ;; *) echo "端口 $p 进程 $(printf '%s' "$line" | grep -o 'users:(([^)]*))' || echo 未知)" ;; esac
+    done || true
+  done
+}
+
+# 证书（第 2a 步）：还没有 → 说明 80 只回答验证；有 → 14 天内到期就告警（certbot 自带的定时器到期前 30 天续，续不上才会走到这里）
+check_cert() {
+  local crt="$CRM_HOME/tls/fullchain.pem"
+  if [ ! -s "$crt" ]; then say "提醒：还没有 $1 的证书：web 的 80 只回答证书验证、别的回 503，按项目地图\"环境\"一节申请"; return 0; fi
+  if ! command -v openssl >/dev/null 2>&1; then say "提醒：没有 openssl，查不了证书到期时间"; return 0; fi
+  if ! openssl x509 -checkend $((14 * 86400)) -noout -in "$crt" >/dev/null 2>&1; then
+    alert "$1 的证书 14 天内到期或已过期（$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null || echo 读不到)）：看 certbot 的续期日志（journalctl -u certbot）"
+  fi
+}
+
+# 证书拷进 crm 自己的目录，让 web 重新生成配置、重读（certbot deploy-hook 调；第一次申请成功后也会调）
+cmd_reload_web() {
+  guard_paths
+  if [ "$(id -u)" != 0 ]; then say "要用 root 运行（sudo crm reload-web）"; exit 2; fi
+  local f
+  for f in fullchain.pem privkey.pem; do
+    [ -s "$CRM_LE_LIVE/$f" ] || { say "✗ 没有 $CRM_LE_LIVE/$f（certbot 要用 --cert-name crm 申请）"; exit 1; }
+  done
+  mkdir -p "$CRM_HOME/tls"
+  chmod 700 "$CRM_HOME/tls"
+  install -m 644 "$CRM_LE_LIVE/fullchain.pem" "$CRM_HOME/tls/fullchain.pem.new"
+  install -m 600 "$CRM_LE_LIVE/privkey.pem" "$CRM_HOME/tls/privkey.pem.new"
+  mv -f "$CRM_HOME/tls/fullchain.pem.new" "$CRM_HOME/tls/fullchain.pem"
+  mv -f "$CRM_HOME/tls/privkey.pem.new" "$CRM_HOME/tls/privkey.pem"
+  say "✓ 证书已拷到 $CRM_HOME/tls"
+  local web
+  web="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=web | head -n 1)"
+  if [ -z "$web" ]; then say "web 容器没在跑：下次 crm update 起来时就会用上新证书"; return 0; fi
+  if docker exec "$web" sh -c '/docker-entrypoint.d/50-crm-tls.sh && nginx -t -q && nginx -s reload'; then
+    say "✓ web 已重读证书"
+  else
+    alert "web 重读证书失败（看 docker logs $web）"; exit 1
+  fi
+}
+
 cmd_install() {
   [ "${1:-}" = "--dry-run" ] && DRY=1
   guard_paths
@@ -243,6 +310,10 @@ cmd_install() {
   run mkdir -p "$CRM_HOME"
   # 只复制自己用得到的：compose.yml 只引用镜像，不引用仓库目录
   run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
+  run cp "$SRC/compose.public.yml" "$CRM_HOME/compose.public.yml"
+  # 证书验证文件（certbot --webroot 写）、crm 这一张证书的副本（crm reload-web 写，私钥 600）
+  run mkdir -p "$CRM_HOME/certbot" "$CRM_HOME/tls"
+  run chmod 700 "$CRM_HOME/tls"
   run cp "$SRC/crm" "$CRM_HOME/crm"
   run chmod 755 "$CRM_HOME/crm"
   write_env
@@ -265,6 +336,17 @@ cmd_update() {
   for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
   local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
+  # 对公网开 80 / 443（第 2a 步）：CRM_WEB_PUBLIC=1 才叠 compose.public.yml
+  local public=0 domain
+  if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ]; then
+    public=1
+    domain="$(env_value CRM_DOMAIN)"
+    if ! valid_domain "$domain"; then alert "拒绝：CRM_WEB_PUBLIC=1 但 CRM_DOMAIN（${domain:-空}）不是合法的域名"; return 2; fi
+    if [ ! -f "$CRM_HOME/compose.public.yml" ]; then alert "拒绝：没有 $CRM_HOME/compose.public.yml，先重跑 crm install"; return 2; fi
+    dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" -f "$CRM_HOME/compose.public.yml" --env-file "$CRM_HOME/.env")
+    # 邀请链接：没单独填 CRM_ADMIN_URL 就用 https://<域名>/admin（调用者环境里的值优先于 .env，所以只在 .env 没填时设）
+    [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$domain/admin"
+  fi
   # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
   local verdict
   verdict="$("${dc[@]}" config --format json 2>/dev/null | check_resolved)" || true
@@ -289,6 +371,15 @@ cmd_update() {
   local others
   others="$(other_projects)"
   if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
+  if [ "$public" = 1 ]; then
+    local busy
+    busy="$(port_holders)"
+    if [ -n "$busy" ]; then
+      alert "不启动：宿主机的 80 / 443 被别的程序占着（$(echo "$busy" | tr '\n' ' ')）。crm 不替别人停，按项目地图\"环境\"一节先让出端口"
+      return 2
+    fi
+    check_cert "$domain"
+  fi
   # crm 还没起来时，先看可用内存
   if [ -z "$(docker ps --format '{{.Names}}' | grep -E '^crm-crm-app-' || true)" ]; then
     local avail min="${CRM_MIN_AVAILABLE_MB:-1000}"
@@ -591,6 +682,7 @@ main() {
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
     admin-init) shift; cmd_admin_init "$@" ;;
     nightly) shift; cmd_nightly "$@" ;;
+    reload-web) shift; cmd_reload_web ;;
     whoami) shift; cmd_whoami ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;

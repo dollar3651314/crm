@@ -25,6 +25,10 @@ function resolved(over = {}) {
  */
 function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   const bin = tmp('crm-bin-');
+  // 假的 ss：opts.ss = { 80: '…', 443: '…' }（监听表的行）；默认谁都没在听。不用真的 ss，免得开发机上自己的 80 端口影响结果
+  for (const p of ['80', '443']) writeFileSync(join(bin, `ss${p}`), opts.ss?.[p] ?? '');
+  writeFileSync(join(bin, 'ss'), `#!/bin/sh\ncase "$*" in *':80 '*) cat "${bin}/ss80" ;; *':443 '*) cat "${bin}/ss443" ;; esac\n`);
+  chmodSync(join(bin, 'ss'), 0o755);
   writeFileSync(join(bin, 'ps'), psNames);
   if (config !== null) writeFileSync(join(bin, 'config'), config);
   writeFileSync(join(bin, 'exec'), opts.exec ?? 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"ok":true}');
@@ -33,12 +37,13 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
     join(bin, 'docker'),
     `#!/bin/sh\ncase "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; cat "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
+      `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl" ;; esac\n` +
       `if [ "$1" = exec ]; then cat >> "${bin}/execin"; echo >> "${bin}/execin"; cat "${bin}/exec"; exit 0; fi\n` +
       `if [ "$1" = ps ]; then case "$*" in *' -q '*) echo cid123 ;; *) cat "${bin}/ps" ;; esac; fi\nexit 0\n`,
   );
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
-  return { bin, calls: () => read('calls'), configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  return { bin, calls: () => read('calls'), adminUrl: () => read('adminurl'), configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -98,6 +103,11 @@ test('真装到临时目录：.env 是 600、密钥留空，复制的只有 comp
   assert.match(readFileSync(join(home, 'crm-nightly.service'), 'utf8'), new RegExp(`ExecStart=${home}/crm nightly --from-timer`));
   assert.match(readFileSync(join(home, 'crm-nightly.timer'), 'utf8'), /^OnCalendar=\*-\*-\* 17:05:00 America\/New_York$/m);
   assert.match(env, /^CRM_ADMIN_URL=$/m);
+  // 第 2a 步：对公网开 80 / 443 的叠加文件、证书验证目录、证书副本目录（700）；三个变量留空
+  assert.ok(existsSync(join(home, 'compose.public.yml')));
+  assert.ok(existsSync(join(home, 'certbot')));
+  assert.equal(statSync(join(home, 'tls')).mode & 0o777, 0o700);
+  for (const k of ['CRM_WEB_PUBLIC', 'CRM_DOMAIN', 'CRM_COOKIE_SECURE']) assert.match(env, new RegExp(`^${k}=$`, 'm'));
   assert.match(r.stdout, /不改内核审计设置/);
   assert.match(r.stdout, /PermitRootLogin|sshd/);
   assert.equal(d.calls(), '', 'install 不启动容器（.env 没填）');
@@ -565,4 +575,131 @@ test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（log
     assert.equal(crm(args, timer(), d, { INVOCATION_ID: 'abc' }).status, 2, args.join(' '));
     assert.equal(d.calls(), '');
   }
+});
+
+// ---------- 第 2a 步：测试服域名、对公网开 80 / 443 ----------
+const PUB = { CRM_WEB_PUBLIC: '1', CRM_DOMAIN: 'crm.quickcome.online' };
+function publicHome(values = {}) {
+  const home = homeWithEnv({ ...PUB, ...values });
+  writeFileSync(join(home, 'compose.public.yml'), 'services: {}\n');
+  return home;
+}
+
+test('update·CRM_WEB_PUBLIC=1：叠上 compose.public.yml；CRM_ADMIN_URL 没填时用 https://<域名>/admin，填了就不动；没开时照旧只用 compose.yml', () => {
+  const d = fakeDocker('crm-crm-app-1 crm\n');
+  const r = update(publicHome(), d);
+  assert.equal(r.status, 0, r.stdout);
+  const calls = d.calls().split('\n').filter((l) => l.startsWith('compose'));
+  assert.equal(calls.length, 3);
+  for (const c of calls) assert.match(c, /^compose -p crm -f .*\/compose\.yml -f .*\/compose\.public\.yml --env-file .*\/\.env /);
+  assert.match(d.configCalls(), /-f .*\/compose\.public\.yml/, '核对 profile 和内存也要按叠加后的配置');
+  assert.deepEqual([...new Set(d.adminUrl().split('\n').filter(Boolean))], ['https://crm.quickcome.online/admin']);
+  assert.match(r.stdout, /还没有 crm\.quickcome\.online 的证书/);
+  const d2 = fakeDocker('crm-crm-app-1 crm\n');
+  update(publicHome({ CRM_ADMIN_URL: 'https://other.example/admin' }), d2);
+  assert.equal(d2.adminUrl().trim().split('\n').filter(Boolean).length, 0, '.env 里填了就不由脚本另设');
+  const d3 = fakeDocker('crm-crm-app-1 crm\n');
+  update(homeWithEnv({}), d3);
+  assert.doesNotMatch(d3.calls(), /compose\.public\.yml/);
+});
+
+test('update·CRM_WEB_PUBLIC=1：域名不合法、没有 compose.public.yml → 拒绝（退出码 2），不碰容器', () => {
+  for (const dom of ['', 'crm', 'CRM.quickcome.online', 'crm..quickcome.online', '-crm.quickcome.online', 'crm.quickcome.online;id']) {
+    const d = fakeDocker('crm-crm-app-1 crm\n');
+    const r = update(publicHome({ CRM_DOMAIN: dom }), d);
+    assert.equal(r.status, 2, dom);
+    assert.match(r.stdout, /CRM_DOMAIN.*不是合法的域名/, dom);
+    assert.equal(d.calls(), '', dom);
+  }
+  const d = fakeDocker('crm-crm-app-1 crm\n');
+  const r = update(homeWithEnv(PUB), d);
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /没有 .*compose\.public\.yml，先重跑 crm install/);
+  assert.equal(d.calls(), '');
+});
+
+test('update·CRM_WEB_PUBLIC=1：宿主机 80 / 443 被别的容器或进程占着 → 拒绝并说是谁，不替别人停（Amos 2026-12-10）；crm 自己的 web、docker-proxy 不算', () => {
+  const cases = [
+    ['别的项目的容器发布了 443', 'old-proxy|other|0.0.0.0:443->443/tcp, [::]:443->443/tcp\n', {}, /容器 old-proxy/],
+    ['没有 compose 标签的容器发布了 80', 'caddy||0.0.0.0:80->80/tcp\n', {}, /容器 caddy/],
+    ['宿主机 Nginx 在听 80', '', { 80: 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=812,fd=6))\n' }, /端口 80 进程 users:\(\("nginx",pid=812/],
+    ['宿主机 Caddy 在听 443', '', { 443: 'LISTEN 0 4096 *:443 *:* users:(("caddy",pid=90,fd=7))\n' }, /端口 443 进程 users:\(\("caddy"/],
+  ];
+  for (const [name, ps, ss, want] of cases) {
+    const d = fakeDocker(ps, resolved(), { ss });
+    const r = update(publicHome(), d);
+    assert.equal(r.status, 2, name + r.stdout);
+    assert.match(r.stdout, /告警：不启动：宿主机的 80 \/ 443 被别的程序占着/, name);
+    assert.match(r.stdout, want, name);
+    assert.doesNotMatch(d.calls(), /^compose/m, name);
+    assert.doesNotMatch(d.calls(), /\b(stop|kill|rm)\b/, `${name}：不替别人停`);
+  }
+  // crm 自己的 web 已经发布了 80 / 443，Docker 替它开的 docker-proxy 在听：照常更新
+  const d = fakeDocker('crm-web-1|crm|0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp\n', resolved(), { ss: { 80: 'LISTEN 0 4096 0.0.0.0:80 0.0.0.0:* users:(("docker-proxy",pid=5,fd=4))\n' } });
+  const r = update(publicHome(), d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(d.calls(), /^compose/m);
+  // 没开公网时不查 80 / 443（本机、CI 的 Nginx 不影响）
+  const d2 = fakeDocker('crm-crm-app-1 crm\n', resolved(), { ss: { 80: 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=812,fd=6))\n' } });
+  assert.equal(update(homeWithEnv({}), d2).status, 0);
+});
+
+test('update·CRM_WEB_PUBLIC=1：证书 14 天内到期 → 告警；还早 → 不告警', () => {
+  const ok = spawnSync('openssl', ['version'], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, 'CI 和开发机上要有 openssl');
+  for (const [days, alerts] of [[3, true], [60, false]]) {
+    const home = publicHome();
+    mkdirSync(join(home, 'tls'));
+    const g = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', String(days), '-subj', '/CN=crm.quickcome.online',
+      '-keyout', join(home, 'tls', 'privkey.pem'), '-out', join(home, 'tls', 'fullchain.pem')], { encoding: 'utf8' });
+    assert.equal(g.status, 0, g.stderr);
+    const r = update(home, fakeDocker('crm-crm-app-1 crm\n'));
+    assert.equal(r.status, 0, r.stdout);
+    if (alerts) assert.match(r.stdout, /告警：crm\.quickcome\.online 的证书 14 天内到期/);
+    else assert.doesNotMatch(r.stdout, /证书 14 天内到期|还没有.*证书/);
+  }
+});
+
+test('reload-web：把 crm 这一张证书拷到 /opt/crm/tls（私钥 600），再让 web 重新生成配置、重读；没有证书 → 退出码 1；不是 root → 退出码 2', (t) => {
+  const home = tmp('crm-home-');
+  const le = tmp('crm-le-');
+  if (process.getuid && process.getuid() !== 0) {
+    const r = run(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le });
+    assert.equal(r.status, 2);
+    assert.match(r.stdout, /root/);
+    t.diagnostic('非 root：只测了拒绝');
+    return;
+  }
+  const d = fakeDocker();
+  let r = run(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /没有 .*fullchain\.pem（certbot 要用 --cert-name crm 申请）/);
+  writeFileSync(join(le, 'fullchain.pem'), 'CERT\n');
+  writeFileSync(join(le, 'privkey.pem'), 'KEY\n');
+  r = run(['reload-web'], { CRM_HOME: home, CRM_LE_LIVE: le, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(readFileSync(join(home, 'tls', 'privkey.pem'), 'utf8'), 'KEY\n');
+  assert.equal(statSync(join(home, 'tls', 'privkey.pem')).mode & 0o777, 0o600);
+  assert.equal(statSync(join(home, 'tls')).mode & 0o777, 0o700);
+  assert.match(d.calls(), /^ps -q -f label=com\.docker\.compose\.project=crm -f label=com\.docker\.compose\.service=web$/m);
+  assert.match(d.calls(), /^exec cid123 sh -c \/docker-entrypoint\.d\/50-crm-tls\.sh && nginx -t -q && nginx -s reload$/m);
+});
+
+test('真实 compose.yml + compose.public.yml 解析后：web 另听 0.0.0.0 的 80 / 443、原来的 127.0.0.1:8081 还在；只挂 ./tls 和 ./certbot，不挂 /etc/letsencrypt；内存核对照样通过', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    t.skip('这台机器没有 docker compose：由 CI 的 e2e job 跑');
+    return;
+  }
+  const home = homeWithEnv(PUB);
+  const cfg = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(dirname(CRM), 'compose.yml'), '-f', join(dirname(CRM), 'compose.public.yml'), '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8' });
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const web = JSON.parse(cfg.stdout).services.web;
+  const ports = web.ports.map((p) => `${p.host_ip}:${p.published}->${p.target}`).sort();
+  assert.deepEqual(ports, ['0.0.0.0:443->443', '0.0.0.0:80->80', '127.0.0.1:8081->80']);
+  assert.deepEqual(web.volumes.map((v) => [v.target, v.read_only]).sort(), [['/etc/nginx/crm-tls', true], ['/var/www/certbot', true]]);
+  for (const v of web.volumes) assert.doesNotMatch(v.source, /letsencrypt/);
+  assert.equal(web.environment.CRM_DOMAIN, 'crm.quickcome.online');
+  const r = update(publicHome(), fakeDocker('crm-crm-app-1 crm\n', cfg.stdout));
+  assert.equal(r.status, 0, r.stdout);
 });
