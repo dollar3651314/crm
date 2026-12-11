@@ -149,11 +149,21 @@ test('编辑：载入中英两份，改正文后停手就调预览接口，预�
   expect((screen.getByLabelText('正文') as HTMLTextAreaElement).value).toBe('Verification code: {code}.');
 });
 
-test('变量块：点一下把 {code} 插到光标处；必填的变量标"必填"', async () => {
-  loggedIn({ [DETAIL]: () => json(detail({ zh: { subject: 'S', body: 'AB' } })), [PREVIEW]: () => json(preview) }, SA6);
+test('变量块：块里写短名（{code} 验证码）、必填的标"必填"、样例值直接写在块下面（不靠悬停，跟着标签页换语言）；点一下把 {code} 插到光标处', async () => {
+  loggedIn(
+    { [DETAIL]: () => json(detail({ zh: { subject: 'S', body: 'AB' }, optional: ['email'], samples: { code: ['123456', '123456'], email: ['张***@example.test', 'z***@example.test'] } })), [PREVIEW]: () => json(preview) },
+    SA6,
+  );
   renderAt('/settings/templates/STAFF_CODE');
   const body = (await screen.findByLabelText('正文', {}, LONG)) as HTMLTextAreaElement;
-  expect(screen.getByTestId('var-code').textContent).toBe('{code}必填');
+  expect(screen.getByTestId('var-code').textContent).toBe('{code}验证码必填');
+  expect(screen.getByTestId('var-email').textContent).toBe('{email}邮箱');
+  expect(screen.getByTestId('sample-code').textContent).toBe('样例：123456');
+  expect(screen.getByTestId('sample-email').textContent).toBe('样例：张***@example.test');
+  expect(document.querySelector('.ant-tooltip')).toBeNull();
+  await setupUser().click(screen.getByTestId('tab-en'));
+  expect(screen.getByTestId('sample-email').textContent).toBe('样例：z***@example.test');
+  await setupUser().click(screen.getByTestId('tab-zh'));
   body.focus();
   body.setSelectionRange(1, 1);
   body.dispatchEvent(new Event('select', { bubbles: true }));
@@ -213,7 +223,7 @@ test('保存：先查原因、二次确认、有没有改动；发出的请求�
   ]);
 });
 
-test('409 别人刚改过：提示现在是第几版、改动会丢，点"刷新"重新载入最新的文字', async () => {
+test('409 别人刚改过：草稿留着、基础版本换成最新的、右边并排显示对方的版本；再保存带新的版本号；点"放弃我的修改"才载入最新的文字', async () => {
   let v = 3;
   const f = loggedIn({}, SA6);
   f.mockImplementation((url: string, init?: RequestInit) => {
@@ -228,13 +238,111 @@ test('409 别人刚改过：提示现在是第几版、改动会丢，点"刷新
   await user.type(await screen.findByLabelText('正文', {}, LONG), '！');
   await user.type(screen.getByLabelText('原因（必填，写进审计）'), '改');
   await user.click(screen.getByRole('checkbox'));
+  v = 5; // 别人在你编辑时存成了第 5 版
   await user.click(screen.getByTestId('save'));
   const err = await screen.findByTestId('form-error', {}, LONG);
   expect(err.textContent).toContain('现在是第 5 版');
-  v = 5;
-  await user.click(within(err).getByTestId('reload'));
+  expect(err.textContent).toContain('你的修改还在');
+  const theirs = await screen.findByTestId('theirs', {}, LONG);
+  expect(theirs.textContent).toContain('对方的版本（第 5 版 · 中文）');
+  expect(theirs.textContent).toContain('新：{code}');
+  // 草稿没被覆盖；页头换成第 5 版
+  expect((screen.getByLabelText('正文') as HTMLTextAreaElement).value).toBe('验证码：{code}（5 分钟内有效）。！');
+  expect(screen.getByText(/第 5 版/, { selector: 'p.hint' })).toBeTruthy();
+  // 再保存：基础版本是 5
+  await user.click(screen.getByTestId('save'));
+  await waitFor(() => expect(bodyOf(f, DETAIL).slice(-1)[0]).toMatchObject({ baseVersion: 5, zh: { body: '验证码：{code}（5 分钟内有效）。！' } }), LONG);
+  // 放弃我的修改：载入最新的
+  await user.click(within(await screen.findByTestId('form-error', {}, LONG)).getByTestId('reload'));
   await waitFor(() => expect((screen.getByLabelText('正文') as HTMLTextAreaElement).value).toBe('新：{code}'), LONG);
   expect(screen.queryByTestId('form-error')).toBeNull();
+  expect(screen.queryByTestId('theirs')).toBeNull();
+});
+
+test('409 后最新的取不到：草稿照样留着，提示先复制、再"放弃我的修改"', async () => {
+  let n = 0;
+  const f = loggedIn({}, SA6);
+  f.mockImplementation((url: string, init?: RequestInit) => {
+    if (url === DETAIL && init?.body) return Promise.resolve(apiError(409, 'TEMPLATE_CHANGED', '', { version: 6 }));
+    if (url === DETAIL) return Promise.resolve(n++ === 0 ? json(detail()) : apiError(500, 'INTERNAL'));
+    if (url === PREVIEW) return Promise.resolve(json(preview));
+    if (url === '/api/admin/me') return Promise.resolve(json(SA6));
+    return Promise.resolve(json({ status: 'ok', serverOffsetHours: 2 }));
+  });
+  renderAt('/settings/templates/STAFF_CODE');
+  const user = setupUser();
+  await user.type(await screen.findByLabelText('正文', {}, LONG), '！');
+  await user.type(screen.getByLabelText('原因（必填，写进审计）'), '改');
+  await user.click(screen.getByRole('checkbox'));
+  await user.click(screen.getByTestId('save'));
+  const err = await screen.findByTestId('form-error', {}, LONG);
+  await waitFor(() => expect(err.textContent).toContain('最新的文字没取到'), LONG);
+  expect(err.textContent).toContain('第 6 版');
+  expect(screen.queryByTestId('theirs')).toBeNull();
+  expect((screen.getByLabelText('正文') as HTMLTextAreaElement).value).toBe('验证码：{code}（5 分钟内有效）。！');
+});
+
+test('有没保存的修改：点"取消"、菜单先问一句；"留下继续改"不走，"离开，不保存"才走；没改动直接走；关标签页由浏览器问', async () => {
+  loggedIn({ [DETAIL]: () => json(detail()), [PREVIEW]: () => json(preview), [LIST]: () => json({ items: rows }) }, SA6);
+  renderAt('/settings/templates/STAFF_CODE');
+  const user = setupUser();
+  const body = await screen.findByLabelText('正文', {}, LONG);
+  // 没改动：beforeunload 不拦
+  const clean = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(clean);
+  expect(clean.defaultPrevented).toBe(false);
+  await user.type(body, '！');
+  const dirty = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirty);
+  expect(dirty.defaultPrevented).toBe(true);
+  // 取消 → 问；留下
+  await user.click(screen.getByRole('link', { name: '取消' }));
+  const dlg = await screen.findByRole('dialog', {}, LONG);
+  expect(dlg.textContent).toContain('有没保存的修改');
+  await user.click(within(dlg).getByRole('button', { name: '留下继续改' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), LONG);
+  expect((screen.getByLabelText('正文') as HTMLTextAreaElement).value).toContain('！');
+  // 菜单里的链接也问；离开
+  await user.click(screen.getAllByRole('link', { name: '审计日志' })[0]);
+  const dlg2 = await screen.findByRole('dialog', {}, LONG);
+  await user.click(within(dlg2).getByRole('button', { name: '离开，不保存' }));
+  await waitFor(() => expect(screen.queryByLabelText('正文')).toBeNull(), LONG);
+});
+
+test('没改动时点"取消"不问，直接回到列表', async () => {
+  loggedIn({ [DETAIL]: () => json(detail()), [PREVIEW]: () => json(preview), [LIST]: () => json({ items: rows }) }, SA6);
+  renderAt('/settings/templates/STAFF_CODE');
+  await screen.findByLabelText('正文', {}, LONG);
+  await setupUser().click(screen.getByRole('link', { name: '取消' }));
+  expect(await screen.findByRole('table', {}, LONG)).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('"查看修改记录"：跳到审计日志，只看这个模板（对象 = 通知模板 + STAFF_CODE，时间 = 全部）；模板名按界面语言只显示一半', async () => {
+  const AUDIT = '/api/admin/audit?size=10&sort=desc&objectType=template&objectId=STAFF_CODE&span=all';
+  const arow = {
+    id: 9, at: '2026-12-10 09:00:00', actorType: 'STAFF', actorId: 7, actorName: '超管S', category: '系统设置', objectType: 'template', objectId: 'STAFF_CODE',
+    objectName: '重新绑定 2FA 的邮箱验证码 / 2FA re-bind verification code', action: '改通知模板', before: null, after: null, extra: null, ip: null, reason: '统一标点', highRisk: false,
+  };
+  const f = loggedIn(
+    {
+      [DETAIL]: () => json(detail()),
+      [PREVIEW]: () => json(preview),
+      [AUDIT]: () => json({ items: [arow], total: 1, size: 10, next: null, stats: { records: 1, today: 0, highRisk: 0, idViews: 0, from: null, to: null } }),
+      '/api/admin/audit/options?span=all': () => json({ actions: [], actors: [] }),
+    },
+    SA6,
+  );
+  sessionStorage.setItem('crm.list.audit', JSON.stringify({ q: '旧的搜索', sort: 'desc', size: 10, category: '资金' }));
+  renderAt('/settings/templates/STAFF_CODE');
+  const link = await screen.findByTestId('history', {}, LONG);
+  expect(link.textContent).toBe('查看修改记录');
+  await setupUser().click(link);
+  await waitFor(() => expect(f.mock.calls.some(([u]) => u === AUDIT)).toBe(true), LONG);
+  expect(await screen.findByText('重新绑定 2FA 的邮箱验证码', {}, LONG)).toBeTruthy();
+  expect(screen.queryByText(/2FA re-bind verification code/)).toBeNull();
+  expect((screen.getByRole('searchbox', { name: '对象编号' }) as HTMLInputElement).value).toBe('STAFF_CODE');
+  sessionStorage.clear();
 });
 
 test('英文界面：列表、编辑页、字段错误、409 都是英文', async () => {
@@ -256,5 +364,7 @@ test('英文界面：列表、编辑页、字段错误、409 都是英文', asyn
   renderAt('/settings/templates/STAFF_CODE');
   expect((await screen.findByTestId('err-zh.body', {}, LONG)).textContent).toBe('Web addresses are not allowed (x.com). Links can only come from the {link} variable.');
   expect(screen.getByText('Preview (whole email)')).toBeTruthy();
-  expect(screen.getByTestId('var-code').textContent).toBe('{code}Required');
+  expect(screen.getByTestId('var-code').textContent).toBe('{code}CodeRequired');
+  expect(screen.getByTestId('sample-code').textContent).toBe('Example: 123456');
+  expect(screen.getByTestId('history').textContent).toBe('View change history');
 });

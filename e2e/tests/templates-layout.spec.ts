@@ -110,7 +110,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       const label = (p: string) => `${lang} / ${width} / ${p}`;
       await openMocked(page, lang, '/settings/templates/STAFF_INVITE');
       await expect(page.getByTestId('preview-body')).toContainText(LONG_EN);
-      for (const sel of ['.tabs > *', '.tpl-form .field', '.tpl-var', '.tpl-preview', '[data-testid=preview-body]', '[data-testid=tpl-actions]']) {
+      for (const sel of ['.tabs > *', '.tpl-form .field', '.tpl-var', '.tpl-var-sample', '[data-testid=history]', '.tpl-preview', '[data-testid=preview-body]', '[data-testid=tpl-actions]']) {
         await inside(page, sel, width, label(sel));
       }
       await noPageScroll(page, label('编辑页'));

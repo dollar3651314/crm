@@ -34,7 +34,9 @@ INSERT INTO notify_template (template_key, lang, version, subject, body, created
 {link}
 
 链接只能用一次，不要转发给别人。不是你申请的请忽略这封邮件。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('STAFF_INVITE', 'en', 1, 'Invitation to the crm admin console', 'You have been invited to the crm admin console. Open the link before {deadline} (server time) to set your password and bind 2FA:
+  ('STAFF_INVITE', 'en', 1, 'Invitation to the crm admin console', 'Hello {name},
+
+You have been invited to the crm admin console as {role}. Open the link before {deadline} (server time) to set your password and bind 2FA:
 {link}
 
 The link works once. Do not forward it.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
@@ -45,11 +47,11 @@ The link works once. Do not forward it.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('E49_RESET', 'zh', 1, '你的 2FA 已被重置', '你的 crm 内部后台 2FA 已被重置，下次登录要先验邮箱验证码、再重新绑定（24 小时内要绑好，过期要再找超管重置）。不是你申请的请马上联系超管。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('E49_RESET', 'en', 1, 'Your 2FA has been reset', 'Your 2FA for the crm admin console has been reset. Next time you sign in, verify your email and bind a new authenticator within 24 hours. If you did not request this, contact a super admin immediately.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('E49_ALERT', 'zh', 1, '【安全提醒】员工 2FA 被重置', '{operator} 重置了员工 #{staffId}（{email}）的 2FA，原因：{reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('E49_ALERT', 'en', 1, 'Staff 2FA reset', '{operator} reset the 2FA of staff #{staffId}. Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('E49_ALERT', 'en', 1, 'Staff 2FA reset', '{operator} reset the 2FA of staff #{staffId} ({email}). Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('STAFF_NEW', 'zh', 1, '【安全提醒】新建后台员工', '{operator} 新建了员工 #{staffId}（{email}，角色：{role}），原因：{reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('STAFF_NEW', 'en', 1, 'New staff account', '{operator} created staff #{staffId} (role: {role}). Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('STAFF_NEW', 'en', 1, 'New staff account', '{operator} created staff #{staffId} ({email}, role: {role}). Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('STAFF_NEW_INIT', 'zh', 1, '【安全提醒】服务器命令建了首位超管', '{operator} 用服务器命令给 {email} 发了超管邀请（员工 #{staffId}）', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('STAFF_NEW_INIT', 'en', 1, 'First super admin created', '{operator} issued a super admin invitation for staff #{staffId} from the server.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('STAFF_NEW_INIT', 'en', 1, 'First super admin created', '{operator} issued a super admin invitation for {email} (staff #{staffId}) from the server.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('STAFF_ROLE', 'zh', 1, '【安全提醒】后台员工改了角色', '{operator} 把员工 #{staffId} 的角色从「{fromRole}」改成「{toRole}」，原因：{reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('STAFF_ROLE', 'en', 1, 'Staff role changed', '{operator} changed the role of staff #{staffId} from {fromRole} to {toRole}. Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('ROLE_PERMS', 'zh', 1, '【安全提醒】角色加了权限点', '{operator} 给角色「{role}」加了权限点：{perms}，原因：{reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),

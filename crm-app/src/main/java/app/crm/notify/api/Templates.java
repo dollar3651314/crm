@@ -61,7 +61,8 @@ public class Templates {
   private static void who(Map<String, Object> m, TemplateRepo.Row r) {
     m.put("version", r.version());
     m.put("changed", r.version() > 1);
-    m.put("updatedAt", r.at() == null ? null : r.at().toString());
+    // 服务器时间（TZ-4，和审计页同一种写法 yyyy-MM-dd HH:mm:ss；PR #19 产品审查 🟡6：原来直接给 UTC）
+    m.put("updatedAt", r.at() == null ? null : Notices.wall(r.at()));
     m.put("updatedBy", "STAFF".equals(r.byType()) ? r.byName() : null);
   }
 

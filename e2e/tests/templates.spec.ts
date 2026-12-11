@@ -62,6 +62,14 @@ test('TZ-3 TZ-4：超管改"2FA 被重置"的主题 → 网址就近报错 → �
   await body.fill(zhBody);
   await expect(page.getByTestId('err-zh.body')).toHaveCount(0);
 
+  // 有没保存的修改时点"取消"先问：留下继续改 → 文字还在（PR #19 产品审查 🟡7）
+  await body.fill(`${zhBody}！`);
+  await page.getByRole('link', { name: '取消' }).click();
+  await page.getByRole('button', { name: '留下继续改' }).click();
+  await expect(page).toHaveURL(new RegExp(`/admin/settings/templates/${KEY}$`));
+  await expect(body).toHaveValue(`${zhBody}！`);
+  await body.fill(zhBody);
+
   // ③ 改主题 → 预览显示新主题（中英合在一封里） → 原因 + 二次确认 → 保存
   await saveZhSubject(page, newSubject, `e2e 改模板 ${marker}`);
   await expect(page.getByTestId('done')).toContainText(`第 ${v0 + 1} 版`);
@@ -91,6 +99,14 @@ test('TZ-3 TZ-4：超管改"2FA 被重置"的主题 → 网址就近报错 → �
     await q.fill(marker);
     await q.press('Enter');
     await expect(page.locator('.au-table tbody tr.ant-table-row').filter({ hasText: '改通知模板' }).first()).toBeVisible();
+    // 编辑页"查看修改记录"：跳审计日志、只看这个模板，对象显示模板的中文名（PR #19 产品审查 🟡3 🟡4）
+    await page.goto(`/admin/settings/templates/${KEY}`);
+    await page.getByTestId('history').click();
+    await expect(page).toHaveURL(/\/admin\/audit$/);
+    await expect(page.getByRole('searchbox', { name: '对象编号' })).toHaveValue(KEY);
+    const mine = page.locator('.au-table tbody tr.ant-table-row').filter({ hasText: marker });
+    await expect(mine.first()).toContainText('2FA 已被重置（给本人）');
+    await expect(page.locator('.au-table tbody tr.ant-table-row').filter({ hasNotText: '改通知模板' })).toHaveCount(0);
 
     // ⑦ 财务（有 XT-08 审计日志、没有 XT-06）：菜单里有"设置"（设置页的权限点含 XT-08），点进去是占位页、没有"通知模板"标签；直接打开模板地址看到没有权限。
     // 先等菜单画出来（"审计日志"）再判断，不然"数量为 0"在菜单还没画时就会误过（本机第一次就是这样误过、CI 才抓到）

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Input, Space, Spin, Table, Tag, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, Input, Modal, Space, Spin, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
@@ -13,7 +13,10 @@ import { PlaceholderPage } from './PlaceholderPage';
 /**
  * 设置 › 通知模板（原型 v6 settings 页的 tpl 标签；说明书 32 的 TZ-3、TZ-4，技术方案 9.2；第 1 批 D3b）。要 XT-06。
  * 列表：10 个模板（通知 / 发给谁 / 中文主题 / English / 版本）；点"编辑"进编辑页：中文、English 两个标签页，主题、正文、变量块（点一下插到光标处），
- * 右边实时预览（调预览接口，用样例值渲染整封信；有问题就近显示在字段下面）、原因必填 + 二次确认；别人同时改过（409）给"重新载入"。
+ * 右边实时预览（调预览接口，用样例值渲染整封信；有问题就近显示在字段下面）、原因必填 + 二次确认。
+ * PR #19 产品审查第 2 轮：变量块旁写中文 / 英文短名、样例值直接写在块下面（不靠鼠标悬停）；"查看修改记录"跳审计日志（只看这个模板）；
+ * 有没保存的修改时点取消、点菜单或别的站内链接先问一句（关标签页、刷新由浏览器问；浏览器的"后退"键拦不住，BrowserRouter 没有 useBlocker）；
+ * 别人同时改过（409）：留住你的草稿，基础版本换成最新的，右边并排显示对方的版本，你对照后再保存，或者点"放弃我的修改"载入新版本。
  * 设置页现在只有"通知模板"和"审计日志"（跳到 系统 › 审计日志，同一页）；提醒邮箱、账户类型等在后续批次。
  */
 
@@ -223,7 +226,12 @@ function TemplateEdit() {
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [stale, setStale] = useState<number | null>(null);
+  /** 409 后取到的最新版本（对方的文字），并排给你对照；src 也换成它，所以再保存时基础版本是最新的 */
+  const [theirs, setTheirs] = useState<TemplateDetail | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 有没保存的修改时点了站内链接：先停住，问一句；确认离开就放行再点一次 */
+  const [leaving, setLeaving] = useState<HTMLAnchorElement | null>(null);
+  const letGo = useRef(false);
   /** 最后一次光标在哪个字段、哪个位置（点变量块时插到这里） */
   const caret = useRef<{ part: Part; pos: number }>({ part: 'body', pos: -1 });
   const seq = useRef(0);
@@ -232,6 +240,7 @@ function TemplateEdit() {
     setLoadError('');
     setError('');
     setStale(null);
+    setTheirs(null);
     setProblems({});
     api<TemplateDetail>(`/api/admin/mail-templates/${encodeURIComponent(key)}`)
       .then((d) => {
@@ -265,6 +274,47 @@ function TemplateEdit() {
     return () => clearTimeout(timer);
   }, [draft, key, t]);
 
+  const dirty = !!src && !!draft && (['zh', 'en'] as Lang[]).some((l) => draft[l].subject !== src[l].subject || draft[l].body !== src[l].body);
+
+  // 关标签页、刷新：浏览器自己弹"离开此网站？"
+  useEffect(() => {
+    if (!dirty) return;
+    const h = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [dirty]);
+
+  // 站内链接（取消、菜单、铃铛、面包屑、查看修改记录）：在捕获阶段先拦住，问过再放行
+  useEffect(() => {
+    if (!dirty) return;
+    const h = (e: MouseEvent) => {
+      if (letGo.current) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
+      if (!(a instanceof HTMLAnchorElement) || (a.target && a.target !== '_self')) return;
+      if (a.origin !== window.location.origin) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setLeaving(a);
+    };
+    document.addEventListener('click', h, true);
+    return () => document.removeEventListener('click', h, true);
+  }, [dirty]);
+  const leave = () => {
+    const a = leaving;
+    setLeaving(null);
+    if (!a) return;
+    letGo.current = true;
+    try {
+      a.click();
+    } finally {
+      letGo.current = false;
+    }
+  };
+
   if (loadError) return <Alert type="error" showIcon role="alert" message={loadError} />;
   if (!src || !draft) return <Spin />;
 
@@ -288,7 +338,7 @@ function TemplateEdit() {
       </span>
     );
   };
-  const changed = (['zh', 'en'] as Lang[]).some((l) => draft[l].subject !== src[l].subject || draft[l].body !== src[l].body);
+  const changed = dirty;
   const hasProblem = Object.keys(problems).length > 0;
   const tabHas = (l: Lang) => !!problems[`${l}.subject`] || !!problems[`${l}.body`];
 
@@ -308,7 +358,18 @@ function TemplateEdit() {
       });
       navigate('/settings/templates', { replace: true, state: { saved: { name: name(src), version: r.version } } });
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'TEMPLATE_CHANGED') setStale(typeof e.extra.version === 'number' ? e.extra.version : src.version + 1);
+      if (e instanceof ApiError && e.code === 'TEMPLATE_CHANGED') {
+        setStale(typeof e.extra.version === 'number' ? e.extra.version : src.version + 1);
+        // 不覆盖草稿：只取最新版本，换掉基础版本，并排显示对方的文字（取不到就只能"放弃我的修改"重新载入）
+        try {
+          const latest = await api<TemplateDetail>(`/api/admin/mail-templates/${encodeURIComponent(key)}`);
+          setSrc(latest);
+          setTheirs(latest);
+          setStale(latest.version);
+        } catch {
+          setTheirs(null);
+        }
+      }
       if (e instanceof ApiError && e.code === 'TEMPLATE_INVALID' && e.extra.fields) setProblems(e.extra.fields as Problems);
       setError(errorText(t, e));
     } finally {
@@ -325,6 +386,10 @@ function TemplateEdit() {
         </h1>
         <p className="hint" style={{ margin: "4px 0 0" }}>
           {src.audience === 'STAFF' ? t('tpl.toStaff') : t('tpl.toSecurity')} · {t('tpl.version', { n: src.version })}
+          {' · '}
+          <Link to="/audit" state={{ auditFilter: { objectType: 'template', objectId: src.key } }} data-testid="history">
+            {t('tpl.history')}
+          </Link>
           {src.updatedBy && src.updatedAt && (
             <>
               {' · '}
@@ -382,13 +447,18 @@ function TemplateEdit() {
           <div className="tpl-vars" data-testid="tpl-vars">
             <span className="field-label">{t('tpl.vars')}</span>
             {vars.length === 0 && <span className="hint-inline">{t('tpl.noVars')}</span>}
+            {/* 变量名旁写短名，样例值直接写在下面（手机上没有悬停；PR #19 产品审查 🟡1） */}
             {vars.map(({ v, req }) => (
-              <Tooltip key={v} title={t('tpl.sample', { v: src.samples[v]?.[lang === 'zh' ? 0 : 1] ?? '' })}>
+              <div className="tpl-var-item" key={v}>
                 <Button size="small" className={req ? 'tpl-var req' : 'tpl-var'} onClick={() => insert(v)} data-testid={`var-${v}`}>
                   {`{${v}}`}
+                  <span className="tpl-var-name">{t(`tpl.v.${v}`, { defaultValue: '' })}</span>
                   {req && <span className="tpl-req">{t('tpl.required')}</span>}
                 </Button>
-              </Tooltip>
+                <span className="tpl-var-sample" data-testid={`sample-${v}`}>
+                  {t('tpl.sample', { v: src.samples[v]?.[lang === 'zh' ? 0 : 1] ?? '' })}
+                </span>
+              </div>
             ))}
           </div>
         </div>
@@ -396,6 +466,17 @@ function TemplateEdit() {
           <div className="tpl-preview-h">
             <b>{t('tpl.preview')}</b> {previewing && <Spin size="small" />}
           </div>
+          {theirs && (
+            <div className="tpl-theirs" data-testid="theirs">
+              <b>{t('tpl.theirs', { n: theirs.version, lang: lang === 'zh' ? t('tpl.langZh') : 'English' })}</b>
+              <div className="tpl-preview-subject">
+                <bdi>{theirs[lang].subject}</bdi>
+              </div>
+              <pre className="tpl-preview-body">
+                <bdi>{theirs[lang].body}</bdi>
+              </pre>
+            </div>
+          )}
           <p className="hint">{t('tpl.previewHint')}</p>
           {problems._ && <Alert type="error" message={problems._.detail} />}
           {hasProblem && !problems._ && <Alert type="warning" showIcon message={t('tpl.previewBlocked')} data-testid="preview-blocked" />}
@@ -424,12 +505,12 @@ function TemplateEdit() {
             type="error"
             role="alert"
             data-testid="form-error"
-            message={stale ? t('tpl.stale', { n: stale }) : error}
+            message={stale ? t(theirs ? 'tpl.stale' : 'tpl.staleNoLatest', { n: stale }) : error}
             style={{ marginBottom: 8 }}
             action={
               stale ? (
                 <Button size="small" onClick={load} data-testid="reload">
-                  {t('role.reload')}
+                  {t('tpl.discard')}
                 </Button>
               ) : undefined
             }
@@ -442,6 +523,18 @@ function TemplateEdit() {
           </Button>
         </Space>
       </div>
+      <Modal
+        open={!!leaving}
+        title={t('tpl.leaveTitle')}
+        onCancel={() => setLeaving(null)}
+        onOk={leave}
+        okText={t('tpl.leaveOk')}
+        okButtonProps={{ danger: true }}
+        cancelText={t('tpl.leaveStay')}
+        destroyOnHidden
+      >
+        {t('tpl.leaveBody')}
+      </Modal>
     </>
   );
 }

@@ -124,6 +124,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(d.get("optional").toString()).isEqualTo("[\"name\",\"role\"]");
     assertThat(d.get("zh").get("body").asString()).contains("{link}").contains("{deadline}");
     assertThat(d.get("samples").get("link").get(1).asString()).startsWith("https://");
+    // 审计页把"中文名 / English name"按 " / " 拆成两半：模板名里不能有这串字
+    for (TemplateKey k : TemplateKey.values()) assertThat(k.nameZh + k.nameEn).as(k.name()).doesNotContain(" / ");
   }
 
   @Test
@@ -169,7 +171,16 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(alerts.get(0).get("subject")).isEqualTo("【安全提醒】通知模板被改 / Notification template changed");
     assertThat(alert).contains("模板超管 改了通知模板「重新绑定 2FA 的邮箱验证码」（STAFF_CODE，第 " + (v + 1) + " 版），原因：改文案")
         .contains("验证码：{code}\\u000A5 分钟内有效。不是").contains("version " + (v + 1));
+    // 改了的字段写成人话，不写 zh.body 这种代号（PR #19 产品审查 🟡5）
+    assertThat(alert).contains("· 中文正文 改前：").contains("· Chinese body before: ").doesNotContain("zh.body").doesNotContain("中文主题");
     assertThat(outbox()).isEqualTo(o0 + 2);
+    // 审计日志页：按"通知模板 + 模板键"筛得到这一条，对象显示模板的中英文名（PR #19 产品审查 🟡3）；"最后修改"是服务器时间（🟡6）
+    JsonNode au = get("/api/admin/audit?objectType=template&objectId=STAFF_CODE", sa).get("items");
+    assertThat(au.get(0).get("action").asString()).isEqualTo("改通知模板");
+    assertThat(au.get(0).get("objectName").asString()).isEqualTo("重新绑定 2FA 的邮箱验证码 / 2FA re-bind verification code");
+    String at = jdbc.queryForObject("SELECT DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') FROM notify_template WHERE template_key = 'STAFF_CODE' AND version = ? AND lang = 'zh'", String.class, v + 1);
+    assertThat(get(URL + "STAFF_CODE", sa).get("updatedAt").asString()).as("服务器时间（GMT+2 / +3），不是库里的 UTC")
+        .isEqualTo(app.crm.notify.api.Notices.wall(java.time.LocalDateTime.parse(at.replace(' ', 'T')))).isNotEqualTo(at);
     // 发信用新版本：变量换成值，中文在前、英文在后
     mailer.send(TemplateKey.STAFF_CODE, "code-to@example.test", MailVars.of().put("code", "654321"));
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'code-to@example.test' ORDER BY id DESC LIMIT 1", String.class);
@@ -213,7 +224,9 @@ class TemplateAdminTest extends ConcurrencySupport {
     l.add(new Bad("\u0301", "BAD_CHAR", true, List.of()));
     for (String v : List.of("{{code}}", "{ code }", "{Code}", "\uFF5Bcode\uFF5D", "{code", "code}", "${code}")) l.add(new Bad(v, "VAR_SYNTAX"));
     l.add(new Bad("{unknown}", "UNKNOWN_VAR"));
-    for (String v : List.of(" http://x", " www.x.com", " x.com", " x。com")) l.add(new Bad(v, "LINK"));
+    // 网址：全小写的域名不论顶级域名、常见顶级域名不论大小写、全角点也算（PR #19 产品审查 🟡2 改规则后保留的反例）
+    for (String v : List.of(" http://x", " HTTPS://X", " www.x.com", " WWW.X", " x.com", " evil.zone", " X.COM", " Evil.Top", " x．com", " x｡cn", " x.com/a"))
+      l.add(new Bad(v, "LINK"));
     l.add(new Bad("字".repeat(201), "TOO_LONG", false, List.of("zhSubject", "enSubject")));
     l.add(new Bad("字".repeat(4001), "TOO_LONG", false, List.of("zhBody", "enBody")));
     return l;
@@ -265,13 +278,16 @@ class TemplateAdminTest extends ConcurrencySupport {
   @DisplayName("正例：é（一个组合附加符）、越南文两个附加符、200 个表情的主题（按字算，不按 UTF-16）、正文 4000 个字、换行，预览都能过")
   void 正例() throws Exception {
     for (Map<String, String> ok : List.of(Map.of("zhBody", "Café {code}"), Map.of("enBody", "Vie\u0323\u0302t {code}"), Map.of("zhSubject", "😀".repeat(200)),
-        Map.of("zhBody", "{code}" + "字".repeat(3994)), Map.of("enBody", "line1\nline2 {code}"))) {
+        Map.of("zhBody", "{code}" + "字".repeat(3994)), Map.of("enBody", "line1\nline2 {code}"),
+        // 不是网址（PR #19 产品审查 🟡2）：中文句号后面跟英文词、句点后面大写开头的词、和英文常用词同形的国家域名大写写
+        Map.of("zhBody", "请绑定 2FA。Google 验证器 {code}"), Map.of("enBody", "Contact support.If not you {code}"),
+        Map.of("enBody", "Ask support.In the meantime {code}"), Map.of("zhBody", "官网 x。com {code}"), Map.of("enBody", "Version 1.20 {code}"))) {
       preview("STAFF_CODE", draft(seed, ok, null)).andExpect(status().isOk());
     }
     JsonNode p = body(preview("STAFF_INVITE", draft(text("STAFF_INVITE", 1), Map.of(), null)).andExpect(status().isOk()));
     assertThat(p.get("subject").asString()).isEqualTo("邀请你加入 crm 内部后台 / Invitation to the crm admin console");
     assertThat(p.get("body").asString()).startsWith("张三，你好：").contains("https://crm.example.test/invite#示例").contains("https://crm.example.test/invite#sample");
-    assertThat(p.get("en").get("body").asString()).startsWith("You have been invited").doesNotContain("{link}");
+    assertThat(p.get("en").get("body").asString()).startsWith("Hello Zhang San,").contains("as Support.").doesNotContain("{link}");
   }
 
   @Test

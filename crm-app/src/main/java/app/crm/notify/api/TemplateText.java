@@ -31,8 +31,25 @@ public final class TemplateText {
   public static final Pattern NAME = Pattern.compile("[a-z][A-Za-z]{0,31}");
   /** 长得像花括号的字：全角、小写变体、装饰用 */
   static final String LOOKALIKE = "｛｝﹛﹜❴❵︷︸";
-  /** 网址：带协议的、www. 开头的、"字母数字.两个以上字母"（句点也认中文句号和全角点），变量本身先挖掉再查 */
-  static final Pattern LINK = Pattern.compile("(?i)[a-z][a-z0-9+.-]*://|www[.。．｡]|[a-z0-9-]+[.。．｡][a-z]{2,}");
+  /**
+   * 网址（变量本身先挖掉再查）：带协议的（{@code xx://}）、{@code www.} 开头的、和"域名"。域名的点只认英文句点和全角点（{@code .．｡}），
+   * 不认中文句号 {@code 。}（邮件程序不会把它当网址；"请绑定 2FA。Google 验证器"是正常文字，PR #19 产品审查 🟡2）。
+   * 点后面是：全小写的两个以上字母（{@code evil.zone}、{@code evil.com}），或常见顶级域名不论大小写（{@code EVIL.COM}、{@code Evil.Top}）；
+   * 后面不能紧跟字母数字。所以句子里"句点 + 大写开头的词"（{@code support.If not you}）不算网址。
+   * 漏判：大写写的冷门顶级域名（{@code EVIL.ZONE}）；链接本来就只该来自 {@code {link}} 变量，这条规则是防手滑和防最粗的钓鱼改法。
+   */
+  static final Pattern LINK = Pattern.compile("(?i:[a-z][a-z0-9+.-]*://|www[.．｡])"
+      + "|[A-Za-z0-9-]+[.．｡](?:[a-z]{2,}|(?i:" + String.join("|", TLDS()) + "))(?![A-Za-z0-9-])");
+
+  /**
+   * 常见顶级域名（大小写都算网址）：通用的 + 常见国家地区的。故意不放和英文常用词同形的（in、it、me、my、to、us、id、la、so、do、no……），
+   * 免得"support.In the meantime"被误判；这些小写写时照样被前一条"全小写"规则认出来。
+   */
+  private static List<String> TLDS() {
+    return List.of("com", "net", "org", "info", "biz", "io", "co", "app", "dev", "xyz", "top", "shop", "site", "online", "club", "link", "click", "live", "vip",
+        "pro", "tv", "cc", "ws", "icu", "buzz", "fun", "store", "tech", "cn", "hk", "tw", "mo", "jp", "kr", "sg", "uk", "de", "fr", "ru", "ly", "ai", "gg", "vn",
+        "th", "ph", "au", "ca", "br", "mx", "eu", "ae", "cy", "mt", "ch", "nl", "es");
+  }
   private static final Pattern MARK = Pattern.compile("\\p{M}");
 
   /** 一处问题：code 是 EMPTY / TOO_LONG / BAD_CHAR / VAR_SYNTAX / UNKNOWN_VAR / MISSING_VAR / LINK；detail 是变量名、字符（U+XXXX）或上限 */

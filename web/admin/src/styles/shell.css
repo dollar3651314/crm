@@ -202,3 +202,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .tpl-var.req{border-color:var(--primary)}
 .tpl-req{margin-left:4px;color:var(--primary);font-size:11px}
 @media (max-width:860px){.tpl-edit{grid-template-columns:minmax(0,1fr)}}
+/* 变量块：块里写短名，样例值写在块下面（PR #19 产品审查 🟡1） */
+.tpl-var-item{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px;max-width:100%}
+.tpl-var-name{margin-left:4px;color:var(--muted)}
+.tpl-var-sample{font-size:12px;color:var(--muted);max-width:220px;overflow-wrap:anywhere;padding-left:2px}
+.tpl-theirs{border:1px dashed var(--hair);border-radius:6px;padding:8px 10px;margin-bottom:10px}

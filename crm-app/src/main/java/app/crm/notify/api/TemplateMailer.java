@@ -93,8 +93,8 @@ public final class TemplateMailer {
     en.append(op).append(" changed the notification template \"").append(key.nameEn).append("\" (").append(key.name()).append(", version ").append(version)
         .append("). Reason: ").append(why).append("\nChanges (line breaks are shown as \\u000A):");
     for (Change c : changes) {
-      zh.append("\n· ").append(c.field()).append(" 改前：").append(v(c.before(), 4000)).append("\n  改后：").append(v(c.after(), 4000));
-      en.append("\n· ").append(c.field()).append(" before: ").append(v(c.before(), 4000)).append("\n  after: ").append(v(c.after(), 4000));
+      zh.append("\n· ").append(fieldName(c.field(), 0)).append(" 改前：").append(v(c.before(), 4000)).append("\n  改后：").append(v(c.after(), 4000));
+      en.append("\n· ").append(fieldName(c.field(), 1)).append(" before: ").append(v(c.before(), 4000)).append("\n  after: ").append(v(c.after(), 4000));
     }
     zh.append("\n不是你们知道的改动，请马上在后台的审计日志里看是谁改的，并把模板改回去。");
     en.append("\nIf you did not expect this change, check the audit log right away and change the template back.");
@@ -103,6 +103,18 @@ public final class TemplateMailer {
     if (securityAlertEmails.isEmpty()) log.error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 这封提醒没发出去", TEMPLATE_CHANGED_KIND);
     for (String to : securityAlertEmails) outbox.enqueueRaw(TEMPLATE_CHANGED_KIND, to, subject, body);
     return securityAlertEmails.size();
+  }
+
+  /** 提醒里字段写成人话（PR #19 产品审查 🟡5）：zh.subject → 中文主题 / Chinese subject……；不认识的原样（不会出现） */
+  static final Map<String, List<String>> FIELD_NAMES = Map.of(
+      "zh.subject", List.of("中文主题", "Chinese subject"),
+      "zh.body", List.of("中文正文", "Chinese body"),
+      "en.subject", List.of("英文主题", "English subject"),
+      "en.body", List.of("英文正文", "English body"));
+
+  static String fieldName(String field, int lang) {
+    List<String> n = FIELD_NAMES.get(field);
+    return n == null ? field : n.get(lang);
   }
 
   private static String v(String s, int max) {

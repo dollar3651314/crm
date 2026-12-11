@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input, Select, Spin, Table, Tag, Tooltip } from 'antd';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { useNarrow } from '../hooks';
 import { Kpis } from '../components/ListBits';
@@ -169,7 +170,14 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const narrow = useNarrow();
-  const [f, setF] = useListState<Filters>('audit', DEFAULTS);
+  // 别的页带来的筛选（通知模板编辑页的"查看修改记录"：对象 = 这个模板、时间 = 全部；PR #19 产品审查 🟡4）。用一次就从历史记录里清掉
+  const location = useLocation();
+  const navigate = useNavigate();
+  const incoming = (location.state as { auditFilter?: Partial<Filters> } | null)?.auditFilter;
+  const [f, setF] = useListState<Filters>('audit', DEFAULTS, incoming ? { ...CLEARED, span: 'all', ...incoming } : undefined);
+  useEffect(() => {
+    if (incoming) navigate(location.pathname, { replace: true, state: null });
+  }, [incoming, location.pathname, navigate]);
   const pg = useCursorPages();
   const { page, after, loaded, reset } = pg;
   const [q, setQ] = useState(f.q);
