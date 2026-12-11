@@ -1,9 +1,12 @@
 import { expect, test } from '../support/fixtures';
-import { E2E_PASSWORD, base32, mailsTo, nextStep, ops, seedStaff, sql, totp } from '../support/backend';
+import { E2E_PASSWORD, base32, mailsTo, nextStep, ops, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 
 // 后台登录整条路（第 1 批 B）：真的经 Nginx → crm-app → MySQL / Redis，邮件真的发到 mt5-sim 的假邮箱。
 // 不带测试管理员请求头（这里测的就是登录本身）。
 test.setTimeout(120_000);
+// 每个用例先清按 IP 的登录限次（别的登录用例都这么做）：这一个文件跑一遍就要 11 次（每整分钟上限 20），
+// 一分钟内连着跑两遍（--repeat-each、本机重跑）第二遍就被 429"操作太频繁"挡住，结果取决于前面跑了什么、跨没跨整分钟（2026-12-11 实测）。
+test.beforeEach(() => resetRateLimits());
 
 test('AC-14-56 AC-14-63 AC-14-65 打开深链接先去登录页，邮箱 + 密码 + 2FA 后回到原页；服务器命令重置 2FA 后会话失效，重新登录只能先验邮箱验证码、绑新 2FA，绑好再登录回原页', async ({ page }) => {
   const f9 = seedStaff('E2E 财务');
