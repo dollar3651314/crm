@@ -438,12 +438,14 @@ class StarRefusalAuditTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("机器检查的反例（每条只违反一条规则 / 只试一种绕法）：没归类的 403 码红；常量照值归类（本文件、别的类的 Y.X）；错误码是表达式红；状态码不是数字红；"
+  @DisplayName("机器检查的反例（每条只违反一条规则 / 只试一种绕法）：没归类的 403 码红；常量照值归类（本文件、外层类、别的类的 Y.X）；错误码是表达式红；状态码不是数字红；"
       + "写全限定名、括号前加空格、匿名子类、子类构造里 super(403, ...)、子类的子类都照样查；★ 码用 409 抛红；注释和字符串里的不算；BizException 自己的构造不算；解析出错红")
   void 机器检查反例() throws IOException {
     assertThat(scanOne("Runnable f = () -> { throw new BizException(403, \"BRAND_NEW\", \"x\"); };").problems()).singleElement().asString().contains("没归类");
     assertThat(scanOne("static final String X = \"HIGH_RISK_ROLE\"; Runnable f = () -> { throw new BizException(403, X, \"x\"); };").problems()).isEmpty();
     assertThat(scanOne("static final String X = \"BRAND_NEW\"; Runnable f = () -> { throw new BizException(403, X, \"x\"); };").problems()).singleElement().asString().contains("没归类");
+    assertThat(scan(Map.of("A.java", "class A { static final String X = \"HIGH_RISK_ROLE\"; class In { Runnable f = () -> { throw new BizException(403, X, \"x\"); }; } }")).problems())
+        .as("嵌套类用外层类的常量").isEmpty();
     assertThat(scan(Map.of("A.java", "class A { Runnable f = () -> { throw new BizException(403, B.X, \"x\"); }; }", "B.java", "class B { static final String X = \"BRAND_NEW\"; }"))
         .problems()).singleElement().asString().contains("没归类");
     assertThat(scanOne("Runnable f = () -> { throw new BizException(403, code(), \"x\"); };").problems()).singleElement().asString().contains("字面量或字符串常量");

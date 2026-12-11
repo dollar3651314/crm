@@ -3,7 +3,6 @@ package app.crm.arch;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.tree.ImportTree;
 import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.util.JavacTask;
@@ -56,7 +55,6 @@ class ParserFirstTest {
     Map<String, Finding> out = new TreeMap<>();
     for (CompilationUnitTree u : task.parse()) {
       boolean[] f = {false, false};
-      for (ImportTree i : u.getImports()) if (i.getQualifiedIdentifier().toString().startsWith("java.util.regex")) f[1] = true;
       new TreeScanner<Void, Void>() {
         @Override
         public Void visitLiteral(LiteralTree l, Void v) {
@@ -64,6 +62,7 @@ class ParserFirstTest {
           return null;
         }
 
+        /** import 语句（含 java.util.regex.*）和代码里写的全名都是 MemberSelect，一处认 */
         @Override
         public Void visitMemberSelect(MemberSelectTree m, Void v) {
           if (m.toString().startsWith("java.util.regex")) f[1] = true;
@@ -102,12 +101,13 @@ class ParserFirstTest {
   }
 
   @Test
-  @DisplayName("机器检查的反例（每条只违反一条规则）：读生产代码又 import 正则红；写全名 java.util.regex.Pattern 也红；不读生产代码的用正则不报；注释里的 src/main/java 不算；名单里过期的一行红")
+  @DisplayName("机器检查的反例（每条只违反一条规则）：读生产代码又 import 正则（含通配）红；写全名 java.util.regex.Pattern 也红；不读生产代码的用正则不报；注释里的 src/main/java 不算；名单里过期的一行红")
   void 反例() throws IOException {
     String reads = "class A { Object p = java.nio.file.Path.of(\"src/main/java\"); }";
     assertThat(problems(scan(Map.of("A.java", "import java.util.regex.Pattern; " + reads)), Map.of())).singleElement().asString().contains("改用 Java 解析器");
     assertThat(problems(scan(Map.of("A.java", "class A { Object p = java.nio.file.Path.of(\"src/main/java\"); Object r = java.util.regex.Pattern.compile(\"x\"); }")), Map.of()))
         .singleElement().asString().contains("改用 Java 解析器");
+    assertThat(problems(scan(Map.of("A.java", "import java.util.regex.*; " + reads)), Map.of())).singleElement().asString().contains("改用 Java 解析器");
     assertThat(problems(scan(Map.of("A.java", "import java.util.regex.Pattern; class A { }")), Map.of())).isEmpty();
     assertThat(problems(scan(Map.of("A.java", "import java.util.regex.Pattern; class A { /* src/main/java */ }")), Map.of())).isEmpty();
     assertThat(problems(scan(Map.of("A.java", reads)), Map.of("A.java", "以前用过"))).singleElement().asString().contains("删掉这一行");
