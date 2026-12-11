@@ -81,7 +81,10 @@ class MailEntryTest {
     assertThat(who).containsExactlyInAnyOrder("archfixture.mail.MailBypasses$Direct", "archfixture.mail.MailBypasses$MethodRef",
         "archfixture.mail.MailBypasses$Wrapper", "archfixture.mail.MailBypasses$Anonymous", "archfixture.mail.MailBypasses$Anonymous$1",
         "archfixture.mail.MailBypasses$Lambda",
-        "archfixture.mail.TemplateMailer");
+        "archfixture.mail.TemplateMailer", "archfixture.mail.TemplateMailer$Leak");
+    // 把同名类当成"发信入口"再查一遍：它自己豁免，它的嵌套类 Leak 照样报（豁免只按全名，不按前缀）
+    assertThat(dependents(fx, "archfixture.mail.TemplateMailer")).anyMatch(b -> b.startsWith("archfixture.mail.TemplateMailer$Leak："))
+        .noneMatch(b -> b.startsWith("archfixture.mail.TemplateMailer："));
     // 匿名类自己（$1）单独被认出来：真正调用 enqueueRaw 的是它，不只是外层方法的参数类型
     assertThat(bad).anyMatch(b -> b.startsWith("archfixture.mail.MailBypasses$Anonymous$1：") && b.contains("enqueueRaw"));
     // 方法引用单独核对：确实是从方法引用认出来的

@@ -1,6 +1,7 @@
 package app.crm.admin.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -159,6 +160,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(a.get("high_risk")).isIn(true, 1, 1L);
     assertThat(String.valueOf(a.get("av"))).isEqualTo(String.valueOf(v + 1));
     assertThat(a.get("en")).as("英文没改，审计里不放").isNull();
+    assertThat(jdbc.queryForList("SELECT lang FROM notify_template WHERE template_key = 'STAFF_CODE' AND version = ? ORDER BY id", String.class, v + 1))
+        .as("锁顺序：先插中文行、后插英文行").containsExactly("zh", "en");
     // 固定正文的安全提醒：两个提醒邮箱各一封；改后的文字里的换行转义了
     List<Map<String, Object>> alerts = jdbc.queryForList("SELECT to_addr, subject, body FROM mail_outbox WHERE kind = 'TEMPLATE_CHANGED' ORDER BY id DESC LIMIT 2");
     assertThat(alerts).extracting(m -> m.get("to_addr")).containsExactlyInAnyOrder("alert1@example.test", "alert2@example.test");
@@ -341,6 +344,22 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(mail).startsWith("{link}\\u202E\\u000A\\\\，你好：").doesNotContain("\u202E");
     assertThat(mail.split("https://x.test/invite#t", -1)).as("链接只出现在 {link} 的两处（中、英）").hasSize(3);
     assertThat(mail).contains("（角色：" + "r".repeat(200) + "…）");
+    // 调用方少给一个变量是代码写错了：抛出来，不发半封信
+    assertThatThrownBy(() -> mailer.send(TemplateKey.STAFF_INVITE, "render@example.test", MailVars.of().put("name", "N").put("role", "R").put("deadline", "D")))
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("link");
+  }
+
+  @Test
+  @DisplayName("库里的模板写法坏了（只可能绕过接口直接改库）：照样发出、整段原样输出并转义，不展开变量、不发空信")
+  void 坏模板() {
+    int v = version("E49_RESET") + 1;
+    for (String lang : List.of("zh", "en")) {
+      jdbc.update("INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at)"
+          + " VALUES ('E49_RESET', ?, ?, ?, ?, 'SYSTEM', NULL, UTC_TIMESTAMP(3))", lang, v, "S " + lang, "{{x}} \u202E " + lang);
+    }
+    mailer.send(TemplateKey.E49_RESET, "broken@example.test", MailVars.of());
+    String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'broken@example.test' ORDER BY id DESC LIMIT 1", String.class);
+    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n{{x}} \\u202E en");
   }
 
   @Test

@@ -18,4 +18,11 @@ public final class TemplateMailer {
   public void sendRaw(String to, String subject, String body) {
     o.enqueueRaw("X", to, subject, body);
   }
+
+  /** 反例 ⑦：TemplateMailer 的嵌套类也不算 TemplateMailer 自己（只豁免全名完全相同的那一个类） */
+  static final class Leak {
+    static void go(MailOutbox o) {
+      o.enqueueRaw("X", "a@example.test", "s", "b");
+    }
+  }
 }

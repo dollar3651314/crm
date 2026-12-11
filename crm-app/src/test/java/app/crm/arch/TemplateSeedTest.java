@@ -111,6 +111,7 @@ class TemplateSeedTest {
     assertThat(problems(seeds(sql.replaceFirst("\\{code\\}", "｛code｝")))).singleElement().asString().startsWith("STAFF_CODE/zh.body：VAR_SYNTAX");
     assertThat(problems(seeds(sql.replaceFirst("原因：\\{reason\\}'", "'")))).containsExactly("E49_ALERT/zh.body：MISSING_VAR reason");
     assertThat(problems(seeds(sql.replaceFirst("\\{domain\\}", "{domain}{foo}")))).containsExactly("CERT_EXPIRY/zh.body：UNKNOWN_VAR foo");
+    assertThat(problems(seeds(sql.replace("('E49_REBOUND', 'zh', 1,", "('E49_REBOUND', 'zh', 2,")))).containsExactly("E49_REBOUND/zh：种子的版本要是 1");
     String noEn = sql.replaceFirst(",\n  \\('CERT_EXPIRY', 'en'[^\n]*\\)", "");
     assertThat(noEn).isNotEqualTo(sql);
     assertThat(problems(seeds(noEn))).containsExactly("CERT_EXPIRY：种子缺英文");

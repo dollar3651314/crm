@@ -76,6 +76,54 @@ test('没有 XT-06：直接输网址进模板列表、编辑页都是"没有权�
   expect(f.mock.calls.some(([u]) => String(u).startsWith(LIST))).toBe(false);
 });
 
+test('窄屏（390）每个模板一张卡片：名字、编辑、发给谁 · 版本、中英主题；主题里的方向控制符照样显示成 \\u202E 并带"含隐藏字符"', async () => {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    loggedIn({ [LIST]: () => json({ items: rows }) }, SA6);
+    renderAt('/settings/templates');
+    const card = await screen.findByTestId('card-STAFF_CODE', {}, LONG);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(within(card).getByText('验证\\u202E码')).toBeTruthy();
+    expect(within(card).getAllByTestId('hidden-chars')).toHaveLength(1);
+    expect(within(card).getByTestId('ver-STAFF_CODE').textContent).toBe('第 3 版改过');
+    expect(within(card).getByTestId('edit-STAFF_CODE').getAttribute('href')).toBe('/settings/templates/STAFF_CODE');
+  } finally {
+    window.matchMedia = orig;
+  }
+});
+
+test('预览：先发的请求后回来，不覆盖后发的结果（只认最后一次）', async () => {
+  let n = 0;
+  let releaseFirst: () => void = () => {};
+  const first = new Promise<void>((r) => (releaseFirst = r));
+  loggedIn(
+    {
+      [DETAIL]: () => json(detail()),
+      [PREVIEW]: async () => {
+        n += 1;
+        if (n === 1) {
+          await first;
+          return json({ ...preview, subject: '旧的预览' });
+        }
+        return json({ ...preview, subject: `新的预览 ${n}` });
+      },
+    },
+    SA6,
+  );
+  renderAt('/settings/templates/STAFF_CODE');
+  const body = (await screen.findByLabelText('正文', {}, LONG)) as HTMLTextAreaElement;
+  await waitFor(() => expect(n).toBe(1), LONG);
+  await setupUser().type(body, '！');
+  await waitFor(() => expect(screen.getByTestId('preview-subject').textContent).toMatch(/^新的预览 \d$/), LONG);
+  releaseFirst();
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.getByTestId('preview-subject').textContent).toMatch(/^新的预览 \d$/);
+});
+
 test('列表取不到：说出来并给"重试"，重试成功后显示列表', async () => {
   let n = 0;
   loggedIn({ [LIST]: () => (n++ === 0 ? apiError(500, 'INTERNAL') : json({ items: rows })) }, SA6);

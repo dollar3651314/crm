@@ -229,6 +229,10 @@ class StaffPageTest extends AdminTestSupport {
     postJson("/api/admin/staff/" + id + "/resend-invite", OFFICE_IP, Map.of("reason", "过期了", "confirm", true), saC).andExpect(status().isOk());
     String fresh = inviteToken(email);
     assertThat(fresh).isNotEqualTo(old);
+    // 重发的邀请信也写角色名（第 1 批 D3b：以前重发时角色是空的）
+    String roleName = jdbc.queryForObject("SELECT r.name FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ?", String.class, id);
+    var resent = mailsTo(email.toLowerCase()).isEmpty() ? mailsTo(email) : mailsTo(email.toLowerCase());
+    assertThat(decoded(resent.getLast())).contains("（角色：" + roleName + "）");
     postJson("/api/admin/auth/invite/check", OFFICE_IP, Map.of("token", old)).andExpect(status().isNotFound())
         .andExpect(jsonPath("$.code").value("INVITE_INVALID"));
     postJson("/api/admin/auth/invite/password", OFFICE_IP, Map.of("token", old, "password", PASSWORD)).andExpect(status().isNotFound())
