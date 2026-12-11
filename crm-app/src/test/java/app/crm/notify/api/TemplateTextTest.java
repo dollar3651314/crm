@@ -70,4 +70,27 @@ class TemplateTextTest {
     assertThat(TemplateText.TLDS()).doesNotContainAnyElementsOf(TemplateText.FILE_EXTENSIONS);
     assertThat(TemplateText.WORD_TLDS()).doesNotContainAnyElementsOf(TemplateText.FILE_EXTENSIONS);
   }
+
+  @Test
+  @DisplayName("固定结尾算进上限：员工模板正文的最坏长度加上空行和固定结尾（中文 2 + 15 字）；安全提醒模板没有固定结尾、整份不能改")
+  void 固定结尾算进上限() {
+    String tail = TemplateKey.STAFF_CODE.fixedTail("zh");
+    assertThat(tail).isEqualTo("不是你本人操作请马上联系超管。");
+    int left = 20000 - 99 * TemplateText.worstValue("code") - TemplateText.TAIL_SEP.length() - tail.codePointCount(0, tail.length());
+    String ok = "{code}".repeat(99) + "字".repeat(left);
+    assertThat(TemplateText.checkOne(TemplateKey.STAFF_CODE, ok, false, "zh")).isNull();
+    assertThat(TemplateText.checkOne(TemplateKey.STAFF_CODE, ok + "字", false, "zh")).extracting(TemplateText.Problem::code, TemplateText.Problem::detail)
+        .containsExactly("TOO_LONG_RENDERED", "20000");
+    // 不带语言（老的三参数入口）不算结尾，所以同一段能过：证明上面那条是结尾算进去才报的
+    assertThat(TemplateText.checkOne(TemplateKey.STAFF_CODE, ok + "字", false)).isNull();
+    // 主题不加结尾
+    assertThat(TemplateText.checkOne(TemplateKey.STAFF_CODE, "{code}", true, "zh")).isNull();
+    assertThat(TemplateText.check(TemplateKey.STAFF_CODE, new TemplateText.Draft("验证码", ok + "字"), new TemplateText.Draft("Code", "Your code {code}")))
+        .containsOnlyKeys("zh.body");
+    assertThat(TemplateText.withTail(TemplateKey.STAFF_CODE, "正文", "en")).isEqualTo("正文\n\nIf this was not you, contact a superadmin immediately.");
+    assertThat(TemplateText.withTail(TemplateKey.E49_ALERT, "正文", "zh")).isEqualTo("正文");
+    assertThat(TemplateKey.E49_ALERT.fixedTail("zh")).isNull();
+    assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))
+        .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE");
+  }
 }
