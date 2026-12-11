@@ -484,8 +484,14 @@ class TemplateAdminTest extends ConcurrencySupport {
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'tail@example.test' ORDER BY id DESC LIMIT 1", String.class);
     assertThat(mail).isEqualTo(all).endsWith("\n\nIf this was not you, contact a superadmin immediately.");
     // 渲染上限算上固定结尾：正文 {code} 写 99 次（99 × 201 = 19899）+ 85 个字 = 19984，加上空一行和 15 个字的结尾 = 20001 超了；84 个字正好 20000
+    long v0 = versions();
+    long a0 = tplAudits();
+    long o0 = outbox();
     Map<String, Object> b = draft(seed, Map.of("zhBody", "{code}".repeat(99) + "字".repeat(85)), null);
     assertThat(body(preview("STAFF_CODE", b).andExpect(status().isBadRequest())).get("fields").get("zh.body").get("code").asString()).isEqualTo("TOO_LONG_RENDERED");
+    assertThat(versions()).isEqualTo(v0);
+    assertThat(tplAudits()).isEqualTo(a0);
+    assertThat(outbox()).isEqualTo(o0);
     b = draft(seed, Map.of("zhBody", "{code}".repeat(99) + "字".repeat(84)), null);
     preview("STAFF_CODE", b).andExpect(status().isOk());
   }

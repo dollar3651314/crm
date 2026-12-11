@@ -40,6 +40,8 @@
 //   ③ 员工、角色、审批、通知模板的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）、/api/admin/mail-templates（第 1 批 D3b，改模板是高危操作）；URL 是变量且解析不出时也算）被拒：
 //      这一段里还必须有一条断言查了 audit_log；同目录支撑类里包一层的写请求（ApprovalTestSupport.post(url, who, body)）也算写请求，
 //      同目录别的文件里的辅助方法（audits(id) 这类）也展开；
+//   ③b 通知模板的写接口（PR #19 运维安全审查 🟡4）：写请求语句或它调用的辅助方法里（字符串常量换成字面量后）出现 /api/admin/mail-templates，
+//      被拒后除了审计，还要有一条断言查 notify_template 或 mail_outbox 并 isEqualTo(被拒之前用同一条 SQL 读的值)（规则和审计一样）；
 //   ④ 只读的 POST（/api/admin/auth/invite/check）不算写请求；
 //   先去掉注释（认得出字符串、文本块、字符常量里的 // 和 /*）：注释里写的不算核对过。
 // 用法：node scripts/check-rejection-side-effects.mjs [目录…]（默认扫 crm-app/src/test、mt-gateway/src/test）；有问题退出码 1。
@@ -214,24 +216,40 @@ function pureLiteral(arg) {
   return /^"[^"]*"$/.test(j) ? j : null;
 }
 
-/** 一段代码里第一条查 audit_log 的 SQL（去掉空白差异），没有回 null */
-function auditSql(code) {
-  const m = code.match(/"([^"]*\bFROM\s+audit_log\b[^"]*)"/i);
+/** 一段代码里第一条查 table（默认 audit_log）的 SQL（去掉空白差异），没有回 null */
+function auditSql(code, table = 'audit_log') {
+  const m = code.match(new RegExp(`"([^"]*\\bFROM\\s+${table}\\b[^"]*)"`, 'i'));
   return m ? m[1].replace(/\s+/g, ' ').trim() : null;
+}
+
+/** 通知模板接口（PR #19 运维安全审查 🟡4）：被拒后除了审计，还要核模板版本（notify_template）或发件箱（mail_outbox）的条数没变 */
+const MAIL_TEMPLATES = /\/api\/admin\/mail-templates\b/;
+const MAIL_TEMPLATE_TABLES = ['notify_template', 'mail_outbox'];
+
+/** 文件里的字符串常量（static final String URL = "…";）：名字 → 字面量 */
+function stringConstants(src) {
+  return [...src.matchAll(/\bstatic\s+final\s+String\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=\s*("[^"\n]*")\s*;/gu)].map((m) => [m[1], m[2]]);
+}
+
+/** 这次写请求是不是通知模板接口：写请求语句和它调用的辅助方法（展开后）里，把字符串常量换成字面量，出现 /api/admin/mail-templates 就算 */
+function hitsMailTemplates(write, helpers, consts) {
+  let t = expand(write, helpers);
+  for (const [n, lit] of consts) t = t.replace(new RegExp(`(?<![\\p{L}\\p{N}_$.])${n}(?![\\p{L}\\p{N}_$])`, 'gu'), lit);
+  return MAIL_TEMPLATES.test(t);
 }
 
 /**
  * 审计没变的断言：断言（展开辅助方法后）查了 audit_log，并且 isEqualTo(变量) 或 isEqualTo(变量 + 常数)，这个变量在被拒之前赋值、赋值也查 audit_log、SQL 一样。
  * 例：long audits = count("SELECT COUNT(*) FROM audit_log"); … 被拒 … assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
  */
-function auditUnchanged(check, before, helpers) {
-  const sql = auditSql(check);
+function auditUnchanged(check, before, helpers, table = 'audit_log') {
+  const sql = auditSql(check, table);
   // isEqualTo(之前) 或 isEqualTo(之前 + N)（越权被拒会多记一条"越权访问"）
   const v = check.match(/\.isEqualTo\(\s*([\p{L}\p{N}_$]+)\s*(?:\+\s*\d+L?\s*)?\)/u);
   if (!sql || !v) return false;
   for (const st of [...before].reverse()) {
     const a = st.match(new RegExp(`(?:^|[\\s;{(])${v[1]}\\s*=\\s*([\\s\\S]+)$`, 'u'));
-    if (a) return auditSql(expand(a[1], helpers)) === sql;
+    if (a) return auditSql(expand(a[1], helpers), table) === sql;
   }
   return false;
 }
@@ -239,6 +257,7 @@ function auditUnchanged(check, before, helpers) {
 /** 一个 Java 测试文件里没核副作用的被拒写操作：[{ test, line, why }] */
 export function uncheckedRejections(src, pkgHelpers = []) {
   const out = [];
+  const consts = stringConstants(src);
   const all = methods(src);
   const own = new Set(all.map((m) => m.name));
   // 同目录别的文件里的方法也能展开（本文件的同名方法优先）：审计、状态的辅助方法常写在支撑类里
@@ -283,12 +302,18 @@ export function uncheckedRejections(src, pkgHelpers = []) {
       const url = urlOf(write, m.body, writeHelpers);
       const line = st.trim().replace(/\s+/g, ' ').slice(0, 100);
       const where = { test: m.name, line };
+      const mailTpl = hitsMailTemplates(write, helpers, consts);
       if (checks.length === 0) out.push({ ...where, why: '被拒之后、下一次成功的写请求之前没有断言核对副作用（字面量断言不算）' });
-      else if ((url === null || HIGH_RISK.test(url)) && !checks.some((c) => auditUnchanged(c, stmts.slice(0, i), helpers))) {
+      else if ((url === null || HIGH_RISK.test(url) || mailTpl) && !checks.some((c) => auditUnchanged(c, stmts.slice(0, i), helpers))) {
         out.push({
           ...where,
           why: (url === null ? 'URL 是变量、看不出是什么接口，按员工、角色、审批接口算：' : '员工、角色、审批的写接口被拒后')
             + '要有断言查 audit_log 并 isEqualTo(被拒之前用同一条 SQL 读出来的值)',
+        });
+      } else if (mailTpl && !checks.some((c) => MAIL_TEMPLATE_TABLES.some((t) => auditUnchanged(c, stmts.slice(0, i), helpers, t)))) {
+        out.push({
+          ...where,
+          why: '通知模板的写接口被拒后，除了审计还要有断言查 notify_template 或 mail_outbox 的条数并 isEqualTo(被拒之前用同一条 SQL 读出来的值)（多出一个模板版本、一封提醒都是副作用）',
         });
       }
     });
