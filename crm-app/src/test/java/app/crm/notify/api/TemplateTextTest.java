@@ -62,4 +62,12 @@ class TemplateTextTest {
     assertThat(body("{reason}".repeat(39))).isNull();
     assertThat(body("{reason}".repeat(40))).extracting(TemplateText.Problem::code, TemplateText.Problem::detail).containsExactly("TOO_LONG_RENDERED", "20000");
   }
+
+  @Test
+  @DisplayName("文件扩展名（js、md、log、timer……）不当顶级域名：名单里不放，拼正则时也再滤一遍（以后有人往名单里加 md 也不会误伤 README.md）")
+  void 文件扩展名不是顶级域名() {
+    assertThat(TemplateText.alt(List.of("com", "md", "io", "log"))).isEqualTo("com|io");
+    assertThat(TemplateText.TLDS()).doesNotContainAnyElementsOf(TemplateText.FILE_EXTENSIONS);
+    assertThat(TemplateText.WORD_TLDS()).doesNotContainAnyElementsOf(TemplateText.FILE_EXTENSIONS);
+  }
 }

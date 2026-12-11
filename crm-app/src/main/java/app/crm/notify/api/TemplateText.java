@@ -71,7 +71,7 @@ public final class TemplateText {
   }
 
   /** 按长度从长到短排（正则的"或"先试前面的，长的放前面才不会被短的截住），去掉文件扩展名 */
-  private static String alt(List<String> tlds) {
+  static String alt(List<String> tlds) {
     return tlds.stream().filter(t -> !FILE_EXTENSIONS.contains(t)).sorted((a, b) -> b.length() - a.length()).reduce((a, b) -> a + "|" + b).orElseThrow();
   }
 
