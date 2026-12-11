@@ -27,13 +27,15 @@
     "驳回": { "zh": "驳回", "en": "Reject" },
     "撤回": { "zh": "撤回", "en": "Withdraw" },
     "挂起": { "zh": "挂起", "en": "Suspend" },
-    "解除挂起": { "zh": "解除挂起", "en": "Lift suspension" }
+    "解除挂起": { "zh": "解除挂起", "en": "Lift suspension" },
+    "改通知模板": { "zh": "改通知模板", "en": "Edit notification template" }
   },
   "objectTypes": {
     "staff": { "zh": "员工", "en": "Staff" },
     "role": { "zh": "角色", "en": "Role" },
     "approval": { "zh": "审批单", "en": "Approval" },
-    "customer": { "zh": "客户", "en": "Customer" }
+    "customer": { "zh": "客户", "en": "Customer" },
+    "template": { "zh": "通知模板", "en": "Notification template" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
@@ -59,6 +61,11 @@
     "password": { "zh": "密码", "en": "Password" },
     "dataScope": { "zh": "数据范围", "en": "Data scope" },
     "perms": { "zh": "权限点", "en": "Permissions" },
+    "zhSubject": { "zh": "中文主题", "en": "Chinese subject" },
+    "zhBody": { "zh": "中文正文", "en": "Chinese body" },
+    "enSubject": { "zh": "英文主题", "en": "English subject" },
+    "enBody": { "zh": "英文正文", "en": "English body" },
+    "version": { "zh": "版本", "en": "Version" },
     "no": { "zh": "单号", "en": "Number" },
     "type": { "zh": "类型", "en": "Type" },
     "summary": { "zh": "审什么", "en": "Summary" },

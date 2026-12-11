@@ -2,7 +2,7 @@ package app.crm.notify.mail;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import app.crm.notify.api.Mail;
+import app.crm.notify.internal.MailOutbox;
 import app.crm.notify.fake.FakeSmtp;
 import app.crm.testsupport.MutableClock;
 import app.crm.testsupport.TestClockConfig;
@@ -31,7 +31,7 @@ class MailOutboxSenderTest {
   }
 
   @Autowired
-  Mail mail;
+  MailOutbox mail;
   @Autowired
   MailOutboxSender sender;
   @Autowired
@@ -47,7 +47,7 @@ class MailOutboxSenderTest {
     jdbc.update("UPDATE mail_outbox SET status = 'FAILED' WHERE status IN ('PENDING', 'SENDING')");
     SMTP.reset();
     String n = String.valueOf(System.nanoTime());
-    mail.enqueue("TEST", "a" + n + "@example.test", "主题", "正文 123456");
+    mail.enqueueRaw("TEST", "a" + n + "@example.test", "主题", "正文 123456");
     assertThat(sender.flush()).isEqualTo(1);
     assertThat(SMTP.messages).hasSize(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND status = 'SENT' AND body IS NULL", Integer.class, "a" + n + "@example.test"))
@@ -55,7 +55,7 @@ class MailOutboxSenderTest {
 
     SMTP.reset();
     SMTP.failFirst.set(2);
-    mail.enqueue("TEST", "b" + n + "@example.test", "主题", "正文");
+    mail.enqueueRaw("TEST", "b" + n + "@example.test", "主题", "正文");
     assertThat(sender.flush()).isZero();
     clock.advance(Duration.ofSeconds(59));
     assertThat(sender.flush()).isZero(); // 1 分钟没到不重试
@@ -66,7 +66,7 @@ class MailOutboxSenderTest {
 
     SMTP.reset();
     SMTP.failFirst.set(3);
-    mail.enqueue("TEST", "c" + n + "@example.test", "主题", "正文");
+    mail.enqueueRaw("TEST", "c" + n + "@example.test", "主题", "正文");
     sender.flush();
     clock.advance(Duration.ofMinutes(1));
     sender.flush();

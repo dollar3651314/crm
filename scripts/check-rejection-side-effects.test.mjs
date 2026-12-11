@@ -228,6 +228,15 @@ test('绕过：PR #14 测试审查 🟢4：status().is(变量) 的三种漏法�
   assert.deepEqual(names(src), ['mix', 'cmp', 'field', 'fieldOnly', 'rej']);
 });
 
+test('绕过：第 1 批 D3b：通知模板的保存被拒后也要核审计（只核了模板版本数不算）；被拒前后用同一个辅助方法读审计条数算核对过', () => {
+  const src = [
+    t('tp1', '    long v0 = versions();\n    postJson("/api/admin/mail-templates/STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isBadRequest());\n    assertThat(versions()).isEqualTo(v0);'),
+    t('tp2', '    postJson(URL + "STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isConflict());\n    assertThat(versions()).isEqualTo(v0);'),
+    t('tp3', '    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'template\'");\n    postJson("/api/admin/mail-templates/STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isBadRequest());\n    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'template\'")).isEqualTo(a0);'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['tp1', 'tp2']);
+});
+
 test('绕过：PR #17 测试审查 🟢2：审批接口被拒后也要核审计；写请求包在同目录支撑类的辅助方法里（post(url, who, body) → postJson）也认得出，审计辅助方法（audits(id)）在支撑类里也展开', () => {
   // 同目录支撑类（ApprovalTestSupport）里的辅助方法
   const pkg = [

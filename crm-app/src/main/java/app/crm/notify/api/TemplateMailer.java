@@ -1,0 +1,115 @@
+package app.crm.notify.api;
+
+import app.crm.common.text.SafeText;
+import app.crm.notify.internal.MailOutbox;
+import app.crm.notify.internal.TemplateRepo;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+/**
+ * 发邮件的唯一入口（第 1 批 D3b，原来的 {@code Mail}）：按模板键取当前版本的中英模板，变量值一律转义后填进去，往发件箱排一封（和业务同一事务）。
+ * 只有这个类能调 {@link MailOutbox}（机器检查 M1）；业务代码拼不出自定义正文。
+ * <ul>
+ *   <li>{@link #send}：发给员工本人（邀请、验证码、2FA 已重置 / 已重新绑定）。</li>
+ *   <li>{@link #alert}：安全类提醒，发给 {@code SECURITY_ALERT_EMAILS} 里的每个地址（只从环境变量读，后台改不了，11.1、G-4）；没配就不发、记 ERROR。</li>
+ *   <li>{@link #templateChanged}：模板被改的提醒，<b>正文写死在这里、不走模板表</b>（D3 方案 Q5、攻击者走查：后台账号被盗也改不了这封信）。</li>
+ * </ul>
+ * 一封信中英双语（Q3，员工表还没有语言列）：主题 = 中文主题 + " / " + 英文主题，正文 = 中文正文 + 空一行 + 英文正文。
+ * 两种语言来自同一次保存（一条 SQL 取当前版本的两行，K7）。
+ */
+@Component
+public final class TemplateMailer {
+  private static final Logger log = LoggerFactory.getLogger(TemplateMailer.class);
+  public static final String TEMPLATE_CHANGED_KIND = "TEMPLATE_CHANGED";
+
+  private final MailOutbox outbox;
+  private final TemplateRepo repo;
+  private final List<String> securityAlertEmails;
+
+  public TemplateMailer(MailOutbox outbox, TemplateRepo repo, @Value("${crm.security-alert-emails:}") String alertEmails) {
+    this.outbox = outbox;
+    this.repo = repo;
+    this.securityAlertEmails = Arrays.stream(alertEmails.split("[,，;\\s]+")).map(String::strip).filter(s -> s.contains("@")).toList();
+  }
+
+  /** 渲染好的一封（主题、正文） */
+  public record Rendered(String subject, String body) {}
+
+  /** 用当前版本渲染（调用方给齐这个模板的全部变量，少给一个是代码写错了，抛 IllegalStateException） */
+  Rendered render(TemplateKey key, MailVars vars) {
+    for (String n : key.vars()) if (!vars.names().contains(n)) throw new IllegalStateException(key + " 少了变量 " + n);
+    Map<String, TemplateRepo.Row> cur = repo.current(key.name());
+    TemplateRepo.Row zh = cur.get("zh");
+    TemplateRepo.Row en = cur.get("en");
+    if (zh == null || en == null) throw new IllegalStateException("通知模板 " + key + " 缺中文或英文（V6 种子没跑？）");
+    return compose(key, zh.subject(), zh.body(), en.subject(), en.body(), vars);
+  }
+
+  /** 按给的中英模板渲染（预览也用这里，和真发信同一段代码） */
+  static Rendered compose(TemplateKey key, String zhSubject, String zhBody, String enSubject, String enBody, MailVars vars) {
+    String s = TemplateText.render(zhSubject, n -> key.vars().contains(n) ? vars.get(n, "zh") : null) + " / "
+        + TemplateText.render(enSubject, n -> key.vars().contains(n) ? vars.get(n, "en") : null);
+    String b = TemplateText.render(zhBody, n -> key.vars().contains(n) ? vars.get(n, "zh") : null) + "\n\n"
+        + TemplateText.render(enBody, n -> key.vars().contains(n) ? vars.get(n, "en") : null);
+    return new Rendered(s, b);
+  }
+
+  /** 发给员工本人 */
+  public void send(TemplateKey key, String to, MailVars vars) {
+    if (key.audience != TemplateKey.Audience.STAFF) throw new IllegalArgumentException(key + " 是安全提醒，用 alert");
+    Rendered r = render(key, vars);
+    outbox.enqueueRaw(key.kind, to, r.subject(), r.body());
+  }
+
+  /** 安全类提醒：发给 SECURITY_ALERT_EMAILS 里的每个地址，返回发了几封 */
+  public int alert(TemplateKey key, MailVars vars) {
+    if (key.audience != TemplateKey.Audience.SECURITY) throw new IllegalArgumentException(key + " 不是安全提醒，用 send");
+    Rendered r = render(key, vars);
+    // 没配收件人（只可能在非生产：生产没填拒绝启动）时一封都发不出去，记 ERROR 让人看得见（PR #8 运维安全 🟡4）
+    if (securityAlertEmails.isEmpty()) log.error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 这封提醒没发出去", key.kind);
+    for (String to : securityAlertEmails) outbox.enqueueRaw(key.kind, to, r.subject(), r.body());
+    return securityAlertEmails.size();
+  }
+
+  /** 改了的一个字段：名字（zh.subject……）、改前、改后 */
+  public record Change(String field, String before, String after) {}
+
+  /**
+   * 模板被改的安全提醒（固定正文，不可编辑）：谁、改了哪个模板、第几版、原因，附改了的字段的改前改后（转义，每段最多 4000 个字）。
+   * 收件人同 {@link #alert}。返回发了几封。
+   */
+  public int templateChanged(String operator, TemplateKey key, int version, String reason, List<Change> changes) {
+    String op = v(operator, 128);
+    String why = v(reason, 500);
+    StringBuilder zh = new StringBuilder();
+    StringBuilder en = new StringBuilder();
+    zh.append(op).append(" 改了通知模板「").append(key.nameZh).append("」（").append(key.name()).append("，第 ").append(version).append(" 版），原因：").append(why)
+        .append("\n改了的地方（换行显示成 \\u000A）：");
+    en.append(op).append(" changed the notification template \"").append(key.nameEn).append("\" (").append(key.name()).append(", version ").append(version)
+        .append("). Reason: ").append(why).append("\nChanges (line breaks are shown as \\u000A):");
+    for (Change c : changes) {
+      zh.append("\n· ").append(c.field()).append(" 改前：").append(v(c.before(), 4000)).append("\n  改后：").append(v(c.after(), 4000));
+      en.append("\n· ").append(c.field()).append(" before: ").append(v(c.before(), 4000)).append("\n  after: ").append(v(c.after(), 4000));
+    }
+    zh.append("\n不是你们知道的改动，请马上在后台的审计日志里看是谁改的，并把模板改回去。");
+    en.append("\nIf you did not expect this change, check the audit log right away and change the template back.");
+    String subject = "【安全提醒】通知模板被改 / Notification template changed";
+    String body = zh + "\n\n" + en;
+    if (securityAlertEmails.isEmpty()) log.error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 这封提醒没发出去", TEMPLATE_CHANGED_KIND);
+    for (String to : securityAlertEmails) outbox.enqueueRaw(TEMPLATE_CHANGED_KIND, to, subject, body);
+    return securityAlertEmails.size();
+  }
+
+  private static String v(String s, int max) {
+    return s == null ? "—" : SafeText.clip(SafeText.visible(s), max);
+  }
+
+  public List<String> securityAlertEmails() {
+    return securityAlertEmails;
+  }
+}

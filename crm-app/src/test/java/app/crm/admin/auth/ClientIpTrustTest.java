@@ -7,7 +7,7 @@ import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.web.TrustedProxies;
-import app.crm.notify.api.Mail;
+import app.crm.notify.api.TemplateMailer;
 import app.crm.testsupport.MutableClock;
 import app.crm.testsupport.TestClockConfig;
 import java.io.ByteArrayOutputStream;
@@ -57,7 +57,7 @@ class ClientIpTrustTest {
   @Autowired
   Audit audit;
   @Autowired
-  Mail mail;
+  TemplateMailer mail;
   @Autowired
   FixedWindowLimiter limiter;
   @Autowired

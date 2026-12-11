@@ -1,0 +1,83 @@
+package app.crm.notify.api;
+
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 通知模板目录（第 1 批 D3b；D3 方案 Q1：代码里原来写死的 10 段邮件正文，STAFF_NEW 拆成两个键）。目录写在代码里、不进表：
+ * 每个模板键的发件箱类型（{@code mail_outbox.kind}，STAFF_NEW_INIT 仍记 STAFF_NEW，和以前一样）、收件人、名字、必须的变量、可选的变量。
+ * 必须的变量中英两份都要有，删了不让保存（TZ-3"变量不能删"、AC-32-05）；可选的可以删；别的变量一律不让保存。
+ * 库里的种子（V6）和这里对得上由 TemplateSeedTest（机器检查 M3）核对。
+ */
+public enum TemplateKey {
+  STAFF_INVITE("STAFF_INVITE", Audience.STAFF, "邀请新员工", "Staff invitation", List.of("deadline", "link"), List.of("name", "role")),
+  STAFF_CODE("STAFF_CODE", Audience.STAFF, "重新绑定 2FA 的邮箱验证码", "2FA re-bind verification code", List.of("code"), List.of()),
+  E49_REBOUND("E49_REBOUND", Audience.STAFF, "2FA 已重新绑定（给本人）", "2FA re-bound (to the staff member)", List.of(), List.of()),
+  E49_RESET("E49_RESET", Audience.STAFF, "2FA 已被重置（给本人）", "2FA reset (to the staff member)", List.of(), List.of()),
+  E49_ALERT("E49_ALERT", Audience.SECURITY, "安全提醒：员工 2FA 被重置", "Security alert: staff 2FA reset", List.of("operator", "staffId", "reason"), List.of("email")),
+  STAFF_NEW("STAFF_NEW", Audience.SECURITY, "安全提醒：新建后台员工", "Security alert: new staff account", List.of("operator", "staffId", "role", "reason"),
+      List.of("email")),
+  STAFF_NEW_INIT("STAFF_NEW", Audience.SECURITY, "安全提醒：服务器命令建首位超管", "Security alert: first super admin created", List.of("operator", "staffId"),
+      List.of("email")),
+  STAFF_ROLE("STAFF_ROLE", Audience.SECURITY, "安全提醒：员工改了角色", "Security alert: staff role changed",
+      List.of("operator", "staffId", "fromRole", "toRole", "reason"), List.of()),
+  ROLE_PERMS("ROLE_PERMS", Audience.SECURITY, "安全提醒：角色加了权限点", "Security alert: role permissions added", List.of("operator", "role", "perms", "reason"),
+      List.of()),
+  CERT_EXPIRY("CERT_EXPIRY", Audience.SECURITY, "安全提醒：证书快到期", "Security alert: TLS certificate expiring", List.of("domain", "notAfter"), List.of());
+
+  /** 发给谁：员工本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
+  public enum Audience { STAFF, SECURITY }
+
+  /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
+  public static final Map<String, Integer> VAR_MAX = Map.of("reason", 500, "perms", 2000, "link", 1000, "notAfter", 80, "operator", 128);
+  public static final int VAR_MAX_DEFAULT = 200;
+
+  /** 预览用的样例值（中文、英文） */
+  public static final Map<String, List<String>> SAMPLE = Map.ofEntries(
+      Map.entry("name", List.of("张三", "Zhang San")),
+      Map.entry("role", List.of("客服", "Support")),
+      Map.entry("deadline", List.of("2026-12-13 10:00", "2026-12-13 10:00")),
+      Map.entry("link", List.of("https://crm.example.test/invite#示例", "https://crm.example.test/invite#sample")),
+      Map.entry("code", List.of("123456", "123456")),
+      Map.entry("operator", List.of("李四", "Li Si")),
+      Map.entry("staffId", List.of("42", "42")),
+      Map.entry("email", List.of("z***@example.test", "z***@example.test")),
+      Map.entry("reason", List.of("新同事入职", "New hire")),
+      Map.entry("fromRole", List.of("客服", "Support")),
+      Map.entry("toRole", List.of("财务", "Finance")),
+      Map.entry("perms", List.of("ZJ-03、ZJ-04", "ZJ-03, ZJ-04")),
+      Map.entry("domain", List.of("crm.example.test", "crm.example.test")),
+      Map.entry("notAfter", List.of("2026-12-20 00:00 UTC", "2026-12-20 00:00 UTC")));
+
+  public final String kind;
+  public final Audience audience;
+  public final String nameZh;
+  public final String nameEn;
+  public final List<String> required;
+  public final List<String> optional;
+
+  TemplateKey(String kind, Audience audience, String nameZh, String nameEn, List<String> required, List<String> optional) {
+    this.kind = kind;
+    this.audience = audience;
+    this.nameZh = nameZh;
+    this.nameEn = nameEn;
+    this.required = required;
+    this.optional = optional;
+  }
+
+  /** 这个模板能用的全部变量（必须的在前） */
+  public Set<String> vars() {
+    Set<String> s = new LinkedHashSet<>(required);
+    s.addAll(optional);
+    return s;
+  }
+
+  /** 按名字找；没有返回 null（不抛 IllegalArgumentException，接口按 404 处理） */
+  public static TemplateKey of(String name) {
+    if (name == null) return null;
+    for (TemplateKey k : values()) if (k.name().equals(name)) return k;
+    return null;
+  }
+}

@@ -37,7 +37,7 @@
 //      或者一条断言里出现 getStatus() 和 4xx 数字（写请求在前面 andReturn()）；
 //   ② 从它之后到"下一次成功的写请求"（同一条语句里有写请求和 isOk() / is(200)）或方法结尾，中间必须有一条断言（assertThat / assertEquals /
 //      assertTrue / assertFalse），参数不能只是字面量；段里调用的 `Runnable 名字 = () -> {…}`（.run()）和同文件的方法，把内容展开算进去；
-//   ③ 员工、角色、审批的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）；URL 是变量且解析不出时也算）被拒：
+//   ③ 员工、角色、审批、通知模板的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）、/api/admin/mail-templates（第 1 批 D3b，改模板是高危操作）；URL 是变量且解析不出时也算）被拒：
 //      这一段里还必须有一条断言查了 audit_log；同目录支撑类里包一层的写请求（ApprovalTestSupport.post(url, who, body)）也算写请求，
 //      同目录别的文件里的辅助方法（audits(id) 这类）也展开；
 //   ④ 只读的 POST（/api/admin/auth/invite/check）不算写请求；
@@ -92,7 +92,7 @@ const helperWrite = (st, writeHelpers) => !!writeHelpers && writeHelpers.test(st
 /** 调用某个方法：名字前可以带 this. / 对象名. / 类名.（PR #17 运维安全审查 🟡3 ②③：support.post(…)、this.post(…)） */
 const callRe = (names) => new RegExp(`(?<![\\p{L}\\p{N}_$.])(?:[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*\\.\\s*)*(?:${names})\\s*\\(`, 'u');
 const isWrite = (st, body = '', writeHelpers = null) => WRITE.test(st) || writeVar(st, body) !== null || helperWrite(st, writeHelpers);
-const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals)\b/;
+const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals|mail-templates)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
 const AUDIT_QUERY = /FROM\s+audit_log\b/i;
 

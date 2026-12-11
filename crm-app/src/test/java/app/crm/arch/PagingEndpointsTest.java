@@ -58,7 +58,8 @@ class PagingEndpointsTest {
       "/api/admin/notices/badge", "角标数字",
       "/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）",
       "/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）",
-      "/api/admin/staff/roles", "员工页的角色下拉（角色数有限）");
+      "/api/admin/staff/roles", "员工页的角色下拉（角色数有限）",
+      "/api/admin/mail-templates", "通知模板目录（固定 10 个，代码里的 TemplateKey，第 1 批 D3b）");
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
   static final Set<String> EXEMPT = Set.of("/api/admin/staff", "/api/admin/roles", "/api/admin/approvals");

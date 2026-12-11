@@ -6,7 +6,9 @@ import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
-import app.crm.notify.api.Mail;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -29,10 +31,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class Reset2faService {
   private final StaffAuthRepo repo;
   private final Audit audit;
-  private final Mail mail;
+  private final TemplateMailer mail;
   private final Clock clock;
 
-  Reset2faService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock) {
+  Reset2faService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock) {
     this.repo = repo;
     this.audit = audit;
     this.mail = mail;
@@ -75,11 +77,10 @@ public class Reset2faService {
    * 看不见的填充字（韩文 U+3164、U+115F、U+1160、U+FFA0，盲文空白 U+2800）、组合用字形连接符 U+034F。
    * 这些参数写进审计和安全提醒邮件正文：换行能在邮件里伪造出"另一条提醒"，ANSI 转义、方向控制能把终端和界面上的字显示成别的，填充字能让"必填"形同虚设
    */
-  static final java.util.regex.Pattern BAD_OPERATOR_CHAR =
-      java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Co}\\p{Cn}\\u3164\\u115F\\u1160\\uFFA0\\u2800\\u034F]");
+  static final java.util.regex.Pattern BAD_OPERATOR_CHAR = app.crm.common.text.SafeText.BAD_CHAR;
   /** 组合附加符最多连着几个（越南文分解写法要 2 个；再多就是 Zalgo 叠字，把上下行盖住） */
-  static final int MAX_COMBINING_RUN = 3;
-  private static final java.util.regex.Pattern COMBINING_RUN = java.util.regex.Pattern.compile("\\p{M}{" + (MAX_COMBINING_RUN + 1) + ",}");
+  static final int MAX_COMBINING_RUN = app.crm.common.text.SafeText.MAX_COMBINING_RUN;
+  private static final java.util.regex.Pattern COMBINING_RUN = app.crm.common.text.SafeText.COMBINING_RUN;
 
   /**
    * 判"必填"时当成没写的字（PR #15 运维安全审查 🟢1）：空白、U+0020 以外的 Zs 类空格（U+00A0、U+2000～U+200A、U+3000 等）、
@@ -131,46 +132,18 @@ public class Reset2faService {
    * 输出里每个反斜杠都开头一个转义，所以同一个值只能转一次（再转一次反斜杠会翻倍），调用的地方都只转一次（MailEscapeTest 核对）。
    */
   static String visible(String s) {
-    if (s == null) return null;
-    StringBuilder b = new StringBuilder();
-    int run = 0;
-    for (int c : s.codePoints().toArray()) {
-      String ch = new String(Character.toChars(c));
-      boolean mark = ch.matches("\\p{M}");
-      run = mark ? run + 1 : 0;
-      // 不许的字，和连着超过 MAX_COMBINING_RUN 个之后的组合附加符（Zalgo 叠字），都换成 \\uXXXX
-      if (c == '\\') b.append("\\\\");
-      else if (BAD_OPERATOR_CHAR.matcher(ch).matches() || run > MAX_COMBINING_RUN) b.append(c > 0xFFFF ? String.format("\\u{%X}", c) : String.format("\\u%04X", c));
-      else b.appendCodePoint(c);
-    }
-    return b.toString();
+    return app.crm.common.text.SafeText.visible(s);
   }
+
 
   /**
    * 按字（码点）截到 max 个，截了在末尾加"…"。不把 visible 转出来的 \\uXXXX、\\u{…}、\\\\ 截成半截：落在中间就退到它前面再截
    * （PR #16 测试审查 🟢1）
    */
   static String clip(String s, int max) {
-    if (s == null) return null;
-    String t = s.strip();
-    if (t.codePointCount(0, t.length()) <= max) return t;
-    int cut = t.offsetByCodePoints(0, max);
-    for (int i = 0; i < cut; ) {
-      int len = 1;
-      if (t.charAt(i) == '\\' && i + 1 < t.length()) {
-        char n = t.charAt(i + 1);
-        if (n == '\\') len = 2;
-        else if (n == 'u' && i + 2 < t.length() && t.charAt(i + 2) == '{') len = Math.max(t.indexOf('}', i) + 1 - i, 1);
-        else if (n == 'u') len = Math.min(6, t.length() - i);
-      } else len = Character.charCount(t.codePointAt(i));
-      if (i + len > cut) {
-        cut = i;
-        break;
-      }
-      i += len;
-    }
-    return t.substring(0, cut) + "…";
+    return app.crm.common.text.SafeText.clip(s, max);
   }
+
 
   /** 服务器命令（宿主机脚本已按允许名单核对过身份）。staffRef 是员工号或邮箱 */
   @Transactional
@@ -228,12 +201,7 @@ public class Reset2faService {
     repo.useAllTickets(s.id(), now);
     audit.write(new Entry(actor, AdminAuthService.CATEGORY, "staff", String.valueOf(s.id()), "重置 2FA", Map.of("2fa", "已绑定"),
         Map.of("2fa", Audit.CHANGED), identity.isEmpty() ? null : identity, ip, reason, true));
-    mail.enqueue("E49_RESET", s.email(), "你的 2FA 已被重置 / Your 2FA has been reset",
-        "你的 crm 内部后台 2FA 已被重置，下次登录要先验邮箱验证码、再重新绑定（24 小时内要绑好，过期要再找超管重置）。不是你申请的请马上联系超管。\n\n"
-            + "Your 2FA for the crm admin console has been reset. Next time you sign in, verify your email and bind a new authenticator "
-            + "within 24 hours. If you did not request this, contact a super admin immediately.");
-    mail.securityAlert("E49_ALERT", "【安全提醒】员工 2FA 被重置 / Staff 2FA reset",
-        MailText.v(byName) + " 重置了员工 #" + s.id() + "（" + MailText.v(AdminAuthService.maskEmail(s.emailLc())) + "）的 2FA，原因：" + MailText.v(reason) + "\n\n"
-            + MailText.v(byName) + " reset the 2FA of staff #" + s.id() + ". Reason: " + MailText.v(reason));
+    mail.send(TemplateKey.E49_RESET, s.email(), MailVars.of());
+    mail.alert(TemplateKey.E49_ALERT, MailVars.of().put("operator", byName).put("staffId", s.id()).put("email", AdminAuthService.maskEmail(s.emailLc())).put("reason", reason));
   }
 }

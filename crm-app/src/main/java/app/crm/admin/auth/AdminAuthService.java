@@ -11,7 +11,9 @@ import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
 import app.crm.common.web.ClientIp;
 import app.crm.common.web.TrustedProxies;
-import app.crm.notify.api.Mail;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -83,7 +85,7 @@ public class AdminAuthService {
 
   private final StaffAuthRepo repo;
   private final Audit audit;
-  private final Mail mail;
+  private final TemplateMailer mail;
   private final FixedWindowLimiter limiter;
   private final ActivityStore activity;
   private final TotpCipher cipher;
@@ -92,7 +94,7 @@ public class AdminAuthService {
   private final boolean production;
   private final AtomicLong lastWarn = new AtomicLong(Long.MIN_VALUE / 2);
 
-  AdminAuthService(StaffAuthRepo repo, Audit audit, Mail mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock,
+  AdminAuthService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock,
       TrustedProxies proxies, Environment env) {
     this.proxies = proxies;
     this.production = ProductionGuard.isProduction(env);
@@ -364,10 +366,7 @@ public class AdminAuthService {
     String code = Tokens.sixDigits();
     LocalDateTime now = now();
     repo.insertEmailCode(s.id(), Tokens.sha256(code), now, now.plusMinutes(5));
-    mail.enqueue("STAFF_CODE", s.email(), "crm 内部后台：重新绑定 2FA 的邮箱验证码 / Verification code",
-        "你正在重新绑定 crm 内部后台的 2FA，验证码：" + code + "（5 分钟内有效）。不是你本人操作请马上联系超管。\n\n"
-            + "You are re-binding 2FA for the crm admin console. Verification code: " + code + " (valid for 5 minutes). "
-            + "If this was not you, contact a super admin immediately.");
+    mail.send(TemplateKey.STAFF_CODE, s.email(), MailVars.of().put("code", code));
   }
 
   /** 验邮箱验证码：对了才生成新密钥（加密存成"待绑定"），返回扫码地址 */
@@ -409,9 +408,7 @@ public class AdminAuthService {
     repo.rebound(s.id(), cipher.encrypt(s.id(), pending), step);
     audit.write(new Entry(Actor.staff(s.id(), s.name()), CATEGORY, "staff", String.valueOf(s.id()), "重新绑定 2FA", Map.of("2fa", "待重新绑定"),
         Map.of("2fa", Audit.CHANGED), Map.of("emailCode", "已验"), ip, null, false));
-    mail.enqueue("E49_REBOUND", s.email(), "你的 2FA 已重新绑定 / Your 2FA has been re-bound",
-        "你的 crm 内部后台 2FA 已重新绑定。不是你本人操作请马上联系超管。\n\nYour 2FA for the crm admin console has been re-bound. "
-            + "If this was not you, contact a super admin immediately.");
+    mail.send(TemplateKey.E49_REBOUND, s.email(), MailVars.of());
     return Step.totp(ticket(s.id(), "TOTP", ip));
   }
 
