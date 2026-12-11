@@ -13,7 +13,7 @@ test('AC-14-56 AC-14-63 AC-14-65 打开深链接先去登录页，邮箱 + 密�
   await page.getByLabel('邮箱').fill(f9.email);
   await page.getByLabel('密码').fill(E2E_PASSWORD);
   await page.getByRole('button', { name: '下一步' }).click();
-  await expect(page.getByText('已验证密码。请输入 Authenticator 上的 2FA 6 位码。')).toBeVisible();
+  await expect(page.getByText('已验证密码。请输入 Authenticator 上的 2FA 6 位码。', { exact: true })).toBeVisible();
   await page.getByLabel('6 位码').fill(totp(f9.secret));
   await page.getByRole('button', { name: '登录' }).click();
   await expect(page).toHaveURL(/\/admin\/customers\?tab=kyc$/);
@@ -38,7 +38,7 @@ test('AC-14-56 AC-14-63 AC-14-65 打开深链接先去登录页，邮箱 + 密�
   await page.getByLabel('邮箱').fill(f9.email);
   await page.getByLabel('密码').fill(E2E_PASSWORD);
   await page.getByRole('button', { name: '下一步' }).click();
-  await expect(page.getByText('你的 2FA 已被超管重置。先验邮箱验证码，再绑定新的 2FA（24 小时内要绑好）。')).toBeVisible();
+  await expect(page.getByText('你的 2FA 已被超管重置。先验邮箱验证码，再绑定新的 2FA（24 小时内要绑好）。', { exact: true })).toBeVisible();
   await expect(page.getByLabel('6 位码')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '绑定' })).toBeDisabled();
   // 重置通知真的发到了 F9 的邮箱（假邮箱）
@@ -64,7 +64,7 @@ test('AC-14-56 AC-14-63 AC-14-65 打开深链接先去登录页，邮箱 + 密�
   expect(secret.length).toBe(20);
   await page.getByLabel('Authenticator 上的 6 位码').fill(totp(secret));
   await page.getByRole('button', { name: '绑定' }).click();
-  await expect(page.getByText('新的 2FA 已绑好，请输入它上面的 6 位码登录')).toBeVisible();
+  await expect(page.getByText('新的 2FA 已绑好，请输入它上面的 6 位码登录', { exact: true })).toBeVisible();
 
   // ⑤ 同一个 30 秒档的码用过了，等到下一档再登录，回到原页
   await nextStep();

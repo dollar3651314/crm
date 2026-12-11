@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // 审批中心（第 1 批 D2）：真的经 Nginx → crm-app → MySQL。e2e 环境没有可拨的时钟，用 SQL 改截止时间、领取时刻来模拟"过了多久"。
@@ -61,7 +61,7 @@ test('AC-16-53 AC-16-54 AC-16-56 新建测试审批单 → 截止前 4 小时内
   await expect(p2.getByTestId('claim-until')).toBeVisible();
   sql(`UPDATE approval SET claimed_at = claimed_at - INTERVAL 31 MINUTE WHERE id = ${id};`);
   await p2.getByRole('button', { name: /^通\s*过$/ }).click();
-  await p2.getByRole('dialog').getByRole('button', { name: /^通\s*过$/ }).click();
+  await (await shownDialog(p2)).getByRole('button', { name: /^通\s*过$/ }).click();
   await expect(p2.getByTestId('error')).toHaveText('已被释放，请重新领取');
   await expect(p2.getByRole('button', { name: '领取这张单' })).toBeVisible();
   expect(sql(`SELECT status, IFNULL(claimed_by, 'null') FROM approval WHERE id = ${id};`)).toBe('PENDING\tnull');
@@ -73,7 +73,7 @@ test('AC-16-53 AC-16-54 AC-16-56 新建测试审批单 → 截止前 4 小时内
   // ④ AC-16-56：重新领取，驳回不写原因 → 被拦、不调接口；只写空格 → 被拦；写了原因 → 已驳回，结果里有原因
   await p2.getByRole('button', { name: '领取这张单' }).click();
   await p2.getByRole('button', { name: /^驳\s*回$/ }).click();
-  const rej = p2.getByRole('dialog');
+  const rej = await shownDialog(p2);
   await rej.getByRole('button', { name: /^驳\s*回$/ }).click();
   await expect(rej.getByTestId('modal-error')).toHaveText('驳回原因必填');
   await rej.getByLabel('驳回原因（必填，会告诉提交人）').fill('   ');
@@ -95,10 +95,10 @@ test('测试单专用区（产品审查 PR #17 🔴1、🟡3、🟡5）：新建
   await login(page, i);
   await page.goto('/admin/approvals');
   await page.getByRole('button', { name: '新建测试审批单' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('自动释放要等 30 分钟：领取后 30 分钟内不提交，单子自动回到待领取。')).toBeVisible();
+  const dialog = await shownDialog(page);
+  await expect(dialog.getByText('自动释放要等 30 分钟：领取后 30 分钟内不提交，单子自动回到待领取。', { exact: true })).toBeVisible();
   await dialog.getByLabel('审什么（必填，最多 200 个字）').fill(`e2e 挂起 ${Date.now()}`);
-  await dialog.getByText('3 小时后（看橙色）').click();
+  await dialog.getByText('3 小时后（看橙色）', { exact: true }).click();
   await dialog.getByRole('button', { name: /新\s*建/ }).click();
   await expect(page).toHaveURL(/\/admin\/approvals\/\d+$/);
   const id = Number(new URL(page.url()).pathname.split('/').pop());
@@ -108,19 +108,22 @@ test('测试单专用区（产品审查 PR #17 🔴1、🟡3、🟡5）：新建
   const box = page.getByTestId('test-box');
   await expect(box).toContainText('测试用');
   await expect(box).toContainText('只在测试环境有');
+  // 等原因出现在列表里要整句精确匹配：测试用区的说明文字"（风控限制、入金冲正……）"里就有"入金冲正"，子串匹配会立刻通过，
+  // 接口还没提交就去查库（2026-12-11 CI 偶发"期望 2 实际 1"的根因）。弹窗在接口返回后才关，列表在接口返回后重新读详情才有这一条。
   for (const reason of ['风控限制出金', '入金冲正']) {
     await box.getByRole('button', { name: '模拟挂起' }).click();
-    const d = page.getByRole('dialog');
+    const d = await shownDialog(page);
     await d.getByLabel('挂起原因（必填，最多 200 个字）').fill(reason);
     await d.getByRole('button', { name: /模拟挂起/ }).click();
-    await expect(box.getByText(reason)).toBeVisible();
+    await expect(d).toBeHidden();
+    await expect(box.getByText(reason, { exact: true })).toBeVisible();
   }
   expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('SUSPENDED');
   expect(sql(`SELECT COUNT(*) FROM approval_suspend WHERE approval_id = ${id} AND removed_at_utc IS NULL;`)).toBe('2');
   await expect(page.getByTestId('suspends')).toContainText('风控限制出金');
 
   await box.getByRole('listitem').filter({ hasText: '风控限制出金' }).getByRole('button', { name: '解除这个原因' }).click();
-  await expect(box.getByText('风控限制出金')).toHaveCount(0);
+  await expect(box.getByText('风控限制出金', { exact: true })).toHaveCount(0);
   expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('SUSPENDED');
   await box.getByRole('button', { name: '解除这个原因' }).click();
   await expect(box).toContainText('现在没有挂起原因');
@@ -130,13 +133,13 @@ test('测试单专用区（产品审查 PR #17 🔴1、🟡3、🟡5）：新建
 
   // 撤回：先弹确认；取消不撤
   await page.getByRole('button', { name: /^撤\s*回$/ }).click();
-  const confirm = page.getByRole('dialog');
+  const confirm = await shownDialog(page);
   await expect(confirm.getByTestId('withdraw-confirm')).toHaveText('撤回后这张单结束，审核人不能再领取或审批，撤回不能恢复');
   await confirm.getByRole('button', { name: /取\s*消/ }).click();
   await expect(confirm).toBeHidden();
   expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('PENDING');
   await page.locator('#main').getByRole('button', { name: /^撤\s*回$/ }).click();
-  await page.getByRole('dialog').getByRole('button', { name: /^撤\s*回$/ }).click();
+  await (await shownDialog(page)).getByRole('button', { name: /^撤\s*回$/ }).click();
   await expect(page.getByTestId('result')).toContainText('已撤回');
   expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('WITHDRAWN');
   await expect(page.getByTestId('test-box')).toHaveCount(0);

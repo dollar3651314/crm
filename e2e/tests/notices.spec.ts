@@ -54,7 +54,7 @@ test('TZ-8 TZ-9 E-39：审批通过 → 发起人铃铛 1 条未读 → 通知�
   const row = page.getByRole('row').filter({ hasText: text });
   await expect(row).toHaveClass(/nt-unread/);
   await expect(page.getByTestId('kpi-unread').locator('.v')).toHaveText('1');
-  await row.getByText(text).click();
+  await row.getByText(text, { exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/admin/approvals/${id}$`));
   expect(sql(`SELECT COUNT(*) FROM notice_read WHERE staff_id = ${i.id};`)).toBe('1');
   await expect(page.getByTestId('bell')).toHaveAttribute('aria-label', '通知中心（0 条未读）');

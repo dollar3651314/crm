@@ -169,7 +169,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
       await page.goto('/admin/ibapps');
       const zh = lang === 'zh-CN';
-      await expect(page.getByText(zh ? '没有权限' : "You don't have permission to view this page").first()).toBeVisible();
+      await expect(page.getByText(zh ? '没有权限' : "You don't have permission to view this page", { exact: true }).first()).toBeVisible();
       const back = page.getByRole('button', { name: zh ? /回\s*首\s*页/ : 'Back to home' });
       await expect(back, `${lang} / ${width}：没找到"回首页"按钮`).toBeVisible();
       const b = (await back.boundingBox())!;
