@@ -463,9 +463,6 @@ function TemplateEdit() {
           </div>
         </div>
         <div className="tpl-preview" aria-live="polite" data-testid="tpl-preview">
-          <div className="tpl-preview-h">
-            <b>{t('tpl.preview')}</b> {previewing && <Spin size="small" />}
-          </div>
           {theirs && (
             <div className="tpl-theirs" data-testid="theirs">
               <b>{t('tpl.theirs', { n: theirs.version, lang: lang === 'zh' ? t('tpl.langZh') : 'English' })}</b>
@@ -477,6 +474,9 @@ function TemplateEdit() {
               </pre>
             </div>
           )}
+          <div className="tpl-preview-h">
+            <b>{t('tpl.preview')}</b> {previewing && <Spin size="small" />}
+          </div>
           <p className="hint">{t('tpl.previewHint')}</p>
           {problems._ && <Alert type="error" message={problems._.detail} />}
           {hasProblem && !problems._ && <Alert type="warning" showIcon message={t('tpl.previewBlocked')} data-testid="preview-blocked" />}

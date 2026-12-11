@@ -435,3 +435,9 @@ test('通知模板的对象名"中文名 / English name"按界面语言取一半
   expect(objectLabel('en', { ...tpl, objectName: '只有中文' })?.name).toBe('只有中文');
   expect(objectLabel('en', { objectType: 'staff', objectId: '1', objectName: 'A / B' })?.name).toBe('A / B');
 });
+
+test('改通知模板的改动字段写人话：zh.body → 中文正文 / Chinese body，不显示"原始值"', () => {
+  const r = { objectType: 'template', before: '{"version":1,"zh.body":"旧","en.subject":"Old"}', after: '{"version":2,"zh.body":"新","en.subject":"New"}' };
+  expect(changes('zh-CN', r).map((c) => [c.field.text, !!c.field.raw])).toEqual([['版本', false], ['中文正文', false], ['英文主题', false]]);
+  expect(changes('en', r).map((c) => c.field.text)).toEqual(['Version', 'Chinese body', 'English subject']);
+});
