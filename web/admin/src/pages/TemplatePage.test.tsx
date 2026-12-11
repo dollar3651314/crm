@@ -333,9 +333,10 @@ test('"查看修改记录"：跳到审计日志，只看这个模板（对象 = 
     },
     SA6,
   );
-  sessionStorage.setItem('crm.list.audit', JSON.stringify({ q: '旧的搜索', sort: 'desc', size: 10, category: '资金' }));
   renderAt('/settings/templates/STAFF_CODE');
   const link = await screen.findByTestId('history', {}, LONG);
+  // 审计日志页记住的旧筛选（搜索词、类别）：带着筛选跳过来时要清掉，不然请求里多了 q、category 就查不到这个模板
+  sessionStorage.setItem('crm.list.audit', JSON.stringify({ q: '旧的搜索', sort: 'desc', size: 10, category: '资金' }));
   expect(link.textContent).toBe('查看修改记录');
   await setupUser().click(link);
   await waitFor(() => expect(f.mock.calls.some(([u]) => u === AUDIT)).toBe(true), LONG);

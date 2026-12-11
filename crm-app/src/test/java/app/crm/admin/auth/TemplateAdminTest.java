@@ -281,7 +281,9 @@ class TemplateAdminTest extends ConcurrencySupport {
         Map.of("zhBody", "{code}" + "字".repeat(3994)), Map.of("enBody", "line1\nline2 {code}"),
         // 不是网址（PR #19 产品审查 🟡2）：中文句号后面跟英文词、句点后面大写开头的词、和英文常用词同形的国家域名大写写
         Map.of("zhBody", "请绑定 2FA。Google 验证器 {code}"), Map.of("enBody", "Contact support.If not you {code}"),
-        Map.of("enBody", "Ask support.In the meantime {code}"), Map.of("zhBody", "官网 x。com {code}"), Map.of("enBody", "Version 1.20 {code}"))) {
+        Map.of("enBody", "Ask support.In the meantime {code}"), Map.of("zhBody", "官网 x。com {code}"), Map.of("enBody", "Version 1.20 {code}"),
+        // 大写开头的常见顶级域名只在整个词时算（"Coming" 不是 .co）
+        Map.of("enBody", "Thanks.Coming soon {code}"))) {
       preview("STAFF_CODE", draft(seed, ok, null)).andExpect(status().isOk());
     }
     JsonNode p = body(preview("STAFF_INVITE", draft(text("STAFF_INVITE", 1), Map.of(), null)).andExpect(status().isOk()));
