@@ -178,3 +178,27 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 /* 用户填的字和外面的方向隔开（运维安全审查 🟢3） */
 .bidi{unicode-bidi:isolate}
 .au-cards-spin{display:block;margin:8px auto}
+/* 设置 › 通知模板（第 1 批 D3b）：标签页里也用按钮（中文 / English）；编辑页宽屏左右两栏（左边填写、右边预览），窄屏上下排；列表窄屏一条一张卡片，不横滑 */
+.tabs button{padding:10px 12px;color:var(--muted);border:0;border-bottom:2px solid transparent;background:none;white-space:nowrap;font:inherit;font-weight:500;cursor:pointer}
+.tabs button:hover{color:var(--text)}
+.tabs button.on{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+.tab-dot{display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:var(--danger);vertical-align:middle}
+.tpl-changed{margin-left:6px}
+.tpl-table td{overflow-wrap:anywhere}
+.tpl-cards{display:grid;gap:10px}
+.tpl-card{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:10px 12px;min-width:0}
+.tpl-card-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.tpl-card-who{color:var(--muted);font-size:12.5px;margin:2px 0 6px}
+.tpl-card-s{overflow-wrap:anywhere;font-size:13.5px}
+.tpl-lang{display:inline-block;min-width:22px;color:var(--subtle);font-size:12px;font-weight:600}
+.tpl-edit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start;margin-bottom:12px}
+.tpl-form,.tpl-preview{min-width:0}
+.tpl-preview{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:10px 12px}
+.tpl-preview-h{display:flex;gap:8px;align-items:center}
+.tpl-preview-subject{font-weight:600;margin:6px 0;overflow-wrap:anywhere}
+.tpl-preview-body{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13.5px;margin:0;max-height:60vh;overflow-y:auto}
+.tpl-vars{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
+.tpl-vars .field-label{width:100%}
+.tpl-var.req{border-color:var(--primary)}
+.tpl-req{margin-left:4px;color:var(--primary);font-size:11px}
+@media (max-width:860px){.tpl-edit{grid-template-columns:minmax(0,1fr)}}

@@ -146,7 +146,12 @@
     "RANGE_TOO_LONG": "The date range can be at most 12 months. Please shorten it.",
     "BAD_KEYWORD": "Search text must be 2 to 50 characters",
     "BAD_FILTER": "Invalid filter. Refresh the page and try again.",
-    "BAD_SORT": "Invalid sort. Refresh the page and try again."
+    "BAD_SORT": "Invalid sort. Refresh the page and try again.",
+    "TEMPLATE_CHANGED": "Someone else just changed this template (now version {{version}}). Reload it and make your change again.",
+    "TEMPLATE_INVALID": "The template has problems. See the fields marked in red.",
+    "NO_CHANGE": "Nothing has changed, so there is nothing to save.",
+    "REASON_INVALID": "The reason cannot contain line breaks, direction controls or invisible characters (found {{char}}).",
+    "BAD_REQUEST": "The request is incomplete. Refresh the page and try again."
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",
@@ -571,5 +576,45 @@
   "safe": {
     "hidden": "Hidden characters",
     "hiddenTip": "This text contains characters that change the reading direction or are invisible; they are shown as codes (\\uXXXX)."
+  },
+  "tpl": {
+    "tab": "Notification templates",
+    "sub": "Emails sent by the system use the text here. Every change is recorded in the audit log and an alert goes to the security alert addresses.",
+    "listHint": "Each email is bilingual: Chinese first, then English. Words in braces are variables that are replaced with real values when the email is sent.",
+    "colName": "Notification",
+    "colTo": "Sent to",
+    "colZh": "Chinese subject",
+    "colVersion": "Version",
+    "toStaff": "The staff member",
+    "toSecurity": "Security alert addresses",
+    "version": "Version {{n}}",
+    "changed": "Edited",
+    "edit": "Edit",
+    "saved": "\"{{name}}\" was saved as version {{n}}. It applies from the next email.",
+    "lastBy": "Last changed {{at}} by",
+    "rules": "Write variables as {name}. Variables marked \"Required\" cannot be removed. Web addresses are not allowed; links can only come from {link}. Subjects are up to 200 characters on one line; bodies are up to 4,000 characters.",
+    "langZh": "Chinese",
+    "tabHasError": "This tab has problems",
+    "subject": "Subject",
+    "body": "Body",
+    "vars": "Variables (click to insert at the cursor)",
+    "noVars": "This email has no variables",
+    "sample": "Example: {{v}}",
+    "required": "Required",
+    "preview": "Preview (whole email)",
+    "previewHint": "Variables are filled with example values; real emails use real values.",
+    "previewBlocked": "Fix the problems in the template to see the preview.",
+    "confirm": "I confirm I want to change the text of this email (this is audited and sends a security alert).",
+    "stale": "Someone else just changed this template (now version {{n}}). Click \"Reload\" to load the latest text. Your changes will be lost, so copy them first.",
+    "err": {
+      "EMPTY": "Cannot be empty",
+      "TOO_LONG": "Too long: at most {{detail}} characters",
+      "BAD_CHAR": "Contains a character that is not allowed: a line break (subject), control character, direction control, invisible character or stacked marks (found {{detail}})",
+      "VAR_SYNTAX": "A variable is written wrongly. Write it as {name} (single braces, English letters, no spaces). Problem near: {{detail}}",
+      "UNKNOWN_VAR": "This email has no variable {{detail}}",
+      "MISSING_VAR": "The required variable {{detail}} cannot be removed",
+      "LINK": "Web addresses are not allowed ({{detail}}). Links can only come from the {link} variable.",
+      "generic": "There is a problem. Please check."
+    }
   }
 }
