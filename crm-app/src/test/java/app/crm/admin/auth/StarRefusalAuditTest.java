@@ -158,7 +158,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
   StarRefusalAudit starAudit;
 
   @Test
-  @DisplayName("限额按\"人 + 接口 + 结果\"分开（PR #20 审查 🟡2）：同一个人一分钟里先被拒改角色、再禁用超管 SA3、再建带 ★ 的角色，三条都记、各自的对象和结果都在；"
+  @DisplayName("限额按\"人 + 接口 + 结果\"分开（PR #20 审查 🟡2）：同一个人一分钟里先被拒改角色、再禁用超管 SA3、再建带 ★ 的角色、再改 SA3 的角色（同接口不同结果），四条都记、各自的对象和结果都在；"
       + "同一接口又被拒的两次（SA3、SA4）只计数，窗口没过定时补记不写，过了一分钟定时补记一条（2 次、对象 SA3 和 SA4），只补一次；停机时还没写的也补记；不发信、别的审计不变")
   void 限额分开且计数不丢() throws Exception {
     Staff sa1 = staff("sa", "SA1");
@@ -174,8 +174,13 @@ class StarRefusalAuditTest extends AdminTestSupport {
     postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", star), c1).andExpect(status().isForbidden());
     postJson("/api/admin/staff/" + sa3.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
     postJson("/api/admin/roles", OFFICE_IP, req("name", uniq("偷加"), "dataScope", "ALL", "perms", List.of("ZJ-04")), c1).andExpect(status().isForbidden());
+    // 同一个接口、不同的结果（改超管的角色 → SUPER_ADMIN_ONLY）：也单独记
+    postJson("/api/admin/staff/" + sa3.id() + "/role", OFFICE_IP, req("roleId", star), c1).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
     List<Map<String, Object>> rows = starRows(h1.id());
-    assertThat(rows).hasSize(3);
+    assertThat(rows).hasSize(4);
+    assertThat(json(rows.get(3).get("extra")).get("api").asString()).isEqualTo("POST /api/admin/staff/{id}/role");
+    assertThat(json(rows.get(3).get("extra")).get("result").asString()).isEqualTo("SUPER_ADMIN_ONLY");
     assertThat(rows.get(0)).containsEntry("object_id", String.valueOf(t.id()));
     assertThat(json(rows.get(0).get("extra")).get("result").asString()).isEqualTo("HIGH_RISK_ROLE");
     assertThat(rows.get(1)).containsEntry("object_type", "staff").containsEntry("object_id", String.valueOf(sa3.id()));
@@ -186,15 +191,15 @@ class StarRefusalAuditTest extends AdminTestSupport {
     // 同一接口一分钟内又被拒两次：只计数
     postJson("/api/admin/staff/" + sa3.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
     postJson("/api/admin/staff/" + sa4.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
-    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(3);
+    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(4);
     clock.advance(Duration.ofSeconds(30));
     starAudit.flushExpired();
-    assertThat(count(STAR_ROWS, h1.id())).as("窗口没过不补记").isEqualTo(3);
+    assertThat(count(STAR_ROWS, h1.id())).as("窗口没过不补记").isEqualTo(4);
     clock.advance(Duration.ofSeconds(31));
     starAudit.flushExpired();
     rows = starRows(h1.id());
-    assertThat(rows).hasSize(4);
-    Map<String, Object> f = rows.get(3);
+    assertThat(rows).hasSize(5);
+    Map<String, Object> f = rows.get(4);
     assertThat(f).containsEntry("actor_name", "H1").containsEntry("ip", OFFICE_IP).containsEntry("high_risk", true).containsEntry("object_id", null);
     JsonNode fx = json(f.get("extra"));
     assertThat(fx.get("api").asString()).isEqualTo("POST /api/admin/staff/{id}/disable");
@@ -202,19 +207,19 @@ class StarRefusalAuditTest extends AdminTestSupport {
     assertThat(fx.get("notRecordedBefore").asLong()).isEqualTo(2);
     assertThat(fx.get("notRecordedTargets").toString()).isEqualTo("[\"" + sa3.id() + "\",\"" + sa4.id() + "\"]");
     starAudit.flushExpired();
-    assertThat(count(STAR_ROWS, h1.id())).as("只补一次").isEqualTo(4);
+    assertThat(count(STAR_ROWS, h1.id())).as("只补一次").isEqualTo(5);
     // 补记后再被拒：新窗口，马上记，不带之前的计数
     postJson("/api/admin/staff/" + sa4.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
     rows = starRows(h1.id());
-    assertThat(rows).hasSize(5);
-    assertThat(json(rows.get(4).get("extra")).has("notRecordedBefore")).isFalse();
+    assertThat(rows).hasSize(6);
+    assertThat(json(rows.get(5).get("extra")).has("notRecordedBefore")).isFalse();
     // 停机：窗口内还没写的次数也补记（Spring 关闭时调 destroy）
     postJson("/api/admin/staff/" + sa4.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
-    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(5);
+    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(6);
     starAudit.destroy();
     rows = starRows(h1.id());
-    assertThat(rows).hasSize(6);
-    assertThat(json(rows.get(5).get("extra")).get("notRecordedBefore").asLong()).isEqualTo(1);
+    assertThat(rows).hasSize(7);
+    assertThat(json(rows.get(6).get("extra")).get("notRecordedBefore").asLong()).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, sa4.id())).isEqualTo("ACTIVE");
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> ?", StarRefusalAudit.ACTION)).isEqualTo(others);

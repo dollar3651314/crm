@@ -333,6 +333,9 @@ class AuditPageTest extends ApprovalTestSupport {
     JsonNode v = JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"status\":{\"by\":\"张三\"},\"type\":[\"李四\"],\"why\":\"王五说的\","
         + "\"no\":\"赵六\",\"currency\":\"usd 钱七\",\"deadline\":\"2026-12-11T10:00:00\",\"amount\":\"100.50\",\"left\":3,\"approvalsReleased\":true,"
         + "\"suspendId\":null,\"sessionsRevoked\":\"A" + "B".repeat(40) + "\"}"));
+    // why 不在白名单：就算是短的大写串（拼音名字）也藏
+    assertThat(JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"why\":\"ZHANGSAN\",\"type\":\"ZHANGSAN\"}")).toString())
+        .isEqualTo("{\"why\":\"" + h + "\",\"type\":\"ZHANGSAN\"}");
     for (String k : List.of("status", "type", "why", "no", "currency", "sessionsRevoked")) assertThat(v.get(k).asString()).as(k).isEqualTo(h);
     assertThat(v.get("deadline").asString()).isEqualTo("2026-12-11T10:00:00");
     assertThat(v.get("amount").asString()).isEqualTo("100.50");
