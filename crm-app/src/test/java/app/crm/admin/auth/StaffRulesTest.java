@@ -233,7 +233,7 @@ class StaffRulesTest extends AdminTestSupport {
     assertThat(col("status", d.id())).isEqualTo("DISABLED");
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 3);
 
     // 不带 ★ 的：H1 照常能新建、改角色
     long n = body(postJson("/api/admin/staff", OFFICE_IP, req("email", "plain" + System.nanoTime() + "@example.test", "name", "P", "roleId", plain), hC)
@@ -383,7 +383,7 @@ class StaffRulesTest extends AdminTestSupport {
     assertThat(permVersion(m.id())).isEqualTo(pv);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     // 范围不变、只改不带 ★ 的权限点：照常可以（以前就可以）
     postJson("/api/admin/roles/" + star, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("KH-01", "KH-02", "ZJ-04"), "version", v), hC)
         .andExpect(status().isOk());

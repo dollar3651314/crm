@@ -61,10 +61,14 @@ public class AuditQuery {
 
   /**
    * 不是超管时，改前改后、附带信息里只照原样给这些字段（白名单，Amos 2026-12-11：资金类只给经办人名字，别的名字不给）；别的字段的值换成 {@link #HIDDEN}。
-   * 只许放不会是人名、角色名的字段（金额、币种、状态、单号这类）；资金模块（第 4 批）加字段时在这里登记，AuditPageTest 的"资金类名字规则"盯着。
+   * 只许放不会是人名、角色名的字段（金额、币种、状态、单号这类，不放 why 这类自由文字）；资金模块（第 4 批）加字段时在这里登记，AuditPageTest 的"资金类名字规则"盯着。
+   * 白名单字段也只照原样给"短值"（{@link #FUNDS_SHORT}：数字、布尔、null、大写枚举 / 单号 / 金额 / 时间这类短串），对象、数组、别的字符串一样换成 {@link #HIDDEN}
+   * （PR #20 审查 🟡1：字段名在白名单里，套在里面的名字不能跟着出去）。
    */
-  public static final java.util.Set<String> FUNDS_VIEW_KEYS = java.util.Set.of("status", "amount", "currency", "no", "type", "deadline", "why", "left",
+  public static final java.util.Set<String> FUNDS_VIEW_KEYS = java.util.Set.of("status", "amount", "currency", "no", "type", "deadline", "left",
       "suspendId", "approvalsReleased", "sessionsRevoked");
+  /** 白名单字段里能照原样给的字符串：大写字母或数字开头，只含大写字母、数字和 _ . : -，最多 40 个字（DONE、USD、100.50、DEP-0001、2026-12-11T10:00:00） */
+  static final java.util.regex.Pattern FUNDS_SHORT = java.util.regex.Pattern.compile("[A-Z0-9][A-Z0-9_.:\\-]{0,39}");
   /** 藏起来的值（前端 auditText 认这个字，显示"已隐藏 / hidden"） */
   public static final String HIDDEN = "已隐藏";
   private static final tools.jackson.databind.json.JsonMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
@@ -217,7 +221,7 @@ public class AuditQuery {
   }
 
   /**
-   * 不是超管看到的改前改后 / 附带信息：顶层字段只有 {@link #FUNDS_VIEW_KEYS} 里的照原样给，别的字段的值换成 {@link #HIDDEN}（字段名留着，看得出改了什么）；
+   * 不是超管看到的改前改后 / 附带信息：顶层字段只有 {@link #FUNDS_VIEW_KEYS} 里、值又是短值的照原样给，别的字段的值换成 {@link #HIDDEN}（字段名留着，看得出改了什么）；
    * 不是 JSON 对象的整个换成 {@link #HIDDEN}。
    */
   public static String fundsView(String json) {
@@ -226,10 +230,15 @@ public class AuditQuery {
     if (!n.isObject()) return JSON.writeValueAsString(HIDDEN);
     tools.jackson.databind.node.ObjectNode out = JSON.createObjectNode();
     for (var e : n.properties()) {
-      if (FUNDS_VIEW_KEYS.contains(e.getKey())) out.set(e.getKey(), e.getValue());
+      if (FUNDS_VIEW_KEYS.contains(e.getKey()) && shortValue(e.getValue())) out.set(e.getKey(), e.getValue());
       else out.put(e.getKey(), HIDDEN);
     }
     return JSON.writeValueAsString(out);
+  }
+
+  /** 白名单字段的值能不能照原样给：数字、布尔、null、{@link #FUNDS_SHORT} 这样的短串；对象、数组、别的字符串都不行 */
+  private static boolean shortValue(tools.jackson.databind.JsonNode v) {
+    return v.isNumber() || v.isBoolean() || v.isNull() || (v.isString() && FUNDS_SHORT.matcher(v.asString()).matches());
   }
 
   /** 每行加 objectName：按对象类型分组，每种类型批量查一次 */

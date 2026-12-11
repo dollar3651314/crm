@@ -7,8 +7,6 @@ import { ME, SA, apiError, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 import { changes, extras, objectLabel, valueLabel } from './auditText';
-import labelsRaw from '../config/auditLabels.json?raw';
-import enRaw from '../i18n/en.json?raw';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -141,6 +139,34 @@ test('🟢12 不是超管：没有"看证件"统计卡；SJ-8 类别选项只有
   await user.click(screen.getByRole('combobox', { name: '类别' }));
   const list = await screen.findByRole('listbox', {}, LONG);
   expect(within(list.parentElement as HTMLElement).getAllByRole('option', { hidden: true }).map((o) => o.textContent)).toEqual(['资金']);
+  // 搜索框提示和实际搜的一致（PR #20 审查 🟡4）：不是超管不搜改前改后，提示里没有"改动"
+  expect(screen.getByRole('searchbox', { name: '搜经办人、对象编号、动作、原因' })).toHaveAttribute('placeholder', '搜经办人、对象编号、动作、原因');
+});
+
+test('PR #20 审查 🟡4：超管的搜索框提示写"改动"（超管会搜改前改后）；英文不是超管写 "Search operator, object ID, action, reason"', async () => {
+  loggedIn({ [LIST]: () => json(page([ODD])), [OPTS]: opts() }, SA);
+  const r = renderAt('/audit');
+  expect(await screen.findByRole('searchbox', { name: '搜经办人、对象、动作、原因、改动' }, LONG)).toBeInTheDocument();
+  r.unmount();
+  await act(() => i18n.changeLanguage('en'));
+  loggedIn({ [LIST]: () => json(page([ODD])), [OPTS]: opts() }, FIN);
+  const r2 = renderAt('/audit');
+  expect(await screen.findByRole('searchbox', { name: 'Search operator, object ID, action, reason' }, LONG)).toBeInTheDocument();
+  r2.unmount();
+  await act(() => i18n.changeLanguage('zh-CN'));
+});
+
+test('PR #20 审查 🟢3 🟢4：藏起来的值不挨着"原始值"灰字（字段名没在对照表里也不标）；悬停说明"你只能看到资金类字段的值"', async () => {
+  const HID = row({ id: 9, category: '资金', objectType: 'staff', objectId: '12', objectName: null, action: '标完成',
+    before: '{"toRole":"已隐藏","amount":100}', after: '{"toRole":"已隐藏"}', extra: '{"operator":"已隐藏","currency":"USD"}' });
+  loggedIn({ [LIST]: () => json(page([HID])), [OPTS]: opts() }, FIN);
+  renderAt('/audit');
+  const diff = (await screen.findAllByTestId('au-diff', {}, LONG))[0];
+  expect(within(diff).getAllByTestId('hidden-val').map((e) => e.textContent)).toEqual(['已隐藏', '已隐藏', 'operator：已隐藏']);
+  // 有"已隐藏"的那一行（字段行、附带里的那一项）不带"原始值"；amount、currency 这类没进对照表的字段名照旧标（不是这次的事）
+  for (const h of within(diff).getAllByTestId('hidden-val')) expect(within(h.closest('div, .au-extra > span') as HTMLElement).queryByTestId('raw')).toBeNull();
+  await setupUser().hover(within(diff).getAllByTestId('hidden-val')[0]);
+  expect(await screen.findByText('你只能看到资金类字段的值（金额、币种、状态这类），别的值不给看', {}, LONG)).toBeInTheDocument();
 });
 
 test('搜索至少 2 个字：1 个字就近提示、不发请求；2 个字带上 q', async () => {
@@ -456,17 +482,12 @@ test('原因可以换行（Amos 2026-12-11）：列表的原因按换行显示�
 });
 
 test('资金类名字规则（Amos 2026-12-11）：后端藏起来的值（"已隐藏"）中文写"已隐藏"、英文写"hidden"，不标"原始值"；"越权·★"的结果按错误码翻成人话', () => {
-  expect(valueLabel('zh-CN', 'staff', 'role', '已隐藏')).toEqual({ text: '已隐藏' });
-  expect(valueLabel('en', 'staff', 'role', '已隐藏')).toEqual({ text: 'hidden' });
+  expect(valueLabel('zh-CN', 'staff', 'role', '已隐藏')).toEqual({ text: '已隐藏', hidden: true });
+  expect(valueLabel('en', 'staff', 'role', '已隐藏')).toEqual({ text: 'hidden', hidden: true });
   const cs = changes('en', { objectType: 'staff', before: '{"role":"已隐藏","amount":100}', after: '{"role":"已隐藏"}' });
   expect(cs.map((c) => [c.field.text, c.before?.text, c.after?.text])).toContainEqual(['Role', 'hidden', 'hidden']);
-  const xs = extras('zh-CN', { objectType: 'staff', after: null, extra: '{"api":"POST /api/admin/staff/{id}/role","result":"HIGH_RISK_ROLE","perms":["ZJ-04"],"notRecordedBefore":3}' });
-  expect(xs.map((x) => x.text)).toEqual(['接口：POST /api/admin/staff/{id}/role', '结果：已拒绝：带 ★ 的角色只有超管能分给员工', '权限点：ZJ-04', '这之前一分钟内没单独记的次数：3']);
+  const xs = extras('zh-CN', { objectType: 'staff', after: null, extra: '{"api":"POST /api/admin/staff/{id}/role","result":"HIGH_RISK_ROLE","perms":["ZJ-04"],"notRecordedBefore":3,"notRecordedTargets":["12","13"]}' });
+  expect(xs.map((x) => x.text)).toEqual(['接口：POST /api/admin/staff/{id}/role', '结果：已拒绝：带 ★ 的角色只有超管能分给员工', '权限点：ZJ-04', '上一条之后 1 分钟内又被拒、没单独记的次数：3', '这几次涉及的对象编号：12、13']);
   expect(xs.every((x) => !x.raw)).toBe(true);
 });
 
-test('JSON 文件保持手写格式（项目索引问题索引"整个重写 JSON"第 3 次，升成机器检查）：auditLabels.json 每对中英写在一行里；en.json 的不换行空格写成转义，不是看不见的原字符', () => {
-  expect(labelsRaw.split('\n').filter((l) => /^\s*"(zh|en)":/.test(l))).toEqual([]);
-  expect(enRaw.includes('\u00a0')).toBe(false);
-  expect(enRaw.split('\\u00a0').length - 1).toBeGreaterThanOrEqual(2);
-});

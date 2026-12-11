@@ -20,11 +20,15 @@ const SENSITIVE = new Set<string>(labels.sensitive);
 /** 系统经办人名字里"系统·"后面那段（定时器……） */
 const SYSTEM_NAMES: Dict = { 定时器: { zh: '定时器', en: 'Scheduler' } };
 
-/** 一个要显示的值：raw 为 true 时页面加灰字"原始值" */
+/** 一个要显示的值：raw 为 true 时页面加灰字"原始值"；hidden 为 true 时是后端藏起来的值（只看资金类的人看别处的值），页面不标"原始值"、悬停说明为什么 */
 export interface Shown {
   text: string;
   raw?: boolean;
+  hidden?: boolean;
 }
+
+/** 后端藏起来的值（AuditQuery.HIDDEN） */
+export const HIDDEN = '已隐藏';
 
 /** 一行改动：字段名；before 为 undefined 时只显示"字段：值"（新建、附带的上下文）；note 是括号里的补充（释放原因） */
 export interface Change {
@@ -95,6 +99,7 @@ export function valueLabel(lang: string, objectType: string | null, k: string, v
   if (Array.isArray(v)) return { text: v.length ? v.map((x) => valueLabel(lang, objectType, k, x).text).join(en(lang) ? ', ' : '、') : '—' };
   if (typeof v === 'object') return { text: JSON.stringify(v), raw: true };
   const s = String(v);
+  if (s === HIDDEN) return { text: pick(lang, { zh: '已隐藏', en: 'hidden' }), hidden: true };
   for (const d of [VALUES[`${objectType ?? ''}.${k}`], VALUES[`*.${k}`], VALUES['*.*']]) if (has(d, s)) return { text: pick(lang, d[s]) };
   return ENUM_FIELDS.has(k) ? { text: s, raw: true } : { text: s };
 }
@@ -121,6 +126,8 @@ export function changes(lang: string, r: { objectType: string | null; before: st
     else if (inB) c = { key: k, field, before: valueLabel(lang, r.objectType, k, b[k]), after: { text: '—' } };
     else c = { key: k, field, after: valueLabel(lang, r.objectType, k, a[k]) };
     if (k === 'status' && mergeWhy) c.note = valueLabel(lang, r.objectType, 'why', a.why);
+    // 值被藏起来的行：字段名不标"原始值"（PR #20 审查 🟢3：灰字"原始值"挨着"已隐藏"读起来自相矛盾）
+    if (c.before?.hidden || c.after?.hidden) c.field = { text: field.text };
     out.push(c);
   }
   return out;
@@ -139,7 +146,7 @@ export function extras(lang: string, r: { objectType: string | null; after: stri
   for (const [k, v] of Object.entries(x)) {
     const f = fieldLabel(lang, k);
     const val = valueLabel(lang, r.objectType, k, v);
-    out.push({ text: `${f.text}${colon}${val.text}`, raw: f.raw || val.raw });
+    out.push(val.hidden ? { text: `${f.text}${colon}${val.text}`, hidden: true } : { text: `${f.text}${colon}${val.text}`, raw: f.raw || val.raw });
   }
   return out;
 }

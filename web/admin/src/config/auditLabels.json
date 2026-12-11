@@ -92,7 +92,8 @@
     "sshKeyFingerprint": { "zh": "SSH 密钥指纹", "en": "SSH key fingerprint" },
     "loginuidLocked": { "zh": "登录 UID 已锁定", "en": "Login UID locked" },
     "invocationId": { "zh": "调用编号", "en": "Invocation ID" },
-    "notRecordedBefore": { "zh": "这之前一分钟内没单独记的次数", "en": "Earlier denials in that minute not logged separately" }
+    "notRecordedBefore": { "zh": "上一条之后 1 分钟内又被拒、没单独记的次数", "en": "Further denials within 1 minute after the previous entry (not logged separately)" },
+    "notRecordedTargets": { "zh": "这几次涉及的对象编号", "en": "Object IDs in those denials" }
   },
   "values": {
     "staff.status": {

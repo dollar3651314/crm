@@ -533,6 +533,8 @@
     "title": "Audit log",
     "sub": "Who did what, and when. Nobody can edit or delete entries; there is no export in phase 1. Times are server time.",
     "search": "Search operator, object, action, reason, changes",
+    "searchFunds": "Search operator, object ID, action, reason",
+    "hiddenTip": "You can only see funds fields (amount, currency, status, etc.); other values are hidden",
     "qMin": "Enter at least 2 characters",
     "highRisk": "High risk",
     "highRiskOnly": "High risk only",

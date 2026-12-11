@@ -265,13 +265,20 @@ test('PR #8 产品复审 🟡1：登录页、接受邀请页、IP 被拒页都�
   expect(within(screen.getByTestId('prefs-bar')).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
 });
 
-test('谁都不能禁用自己（Amos 2026-12-11）：自己的详情没有"禁用"、顶部说明为什么（中英）；看别人照常有"禁用"、没有这条说明；绕过页面时后端回 CANNOT_DISABLE_SELF 显示在弹窗里', async () => {
+test('谁都不能禁用自己（Amos 2026-12-11）：自己的详情没有"禁用"、顶部说明为什么（中英；超管、最后一个超管看自己也有）；看别人照常有"禁用"、没有这条说明；绕过页面时后端回 CANNOT_DISABLE_SELF 显示在弹窗里', async () => {
   const self = detail({ ...F9, id: 7, name: '刘洁', self: true, canReset2fa: false, canDisable: false, canChangeRole: false });
   loggedIn({ '/api/admin/staff/7': () => json(self) }, ME);
   const r1 = renderAt('/staff/7');
   expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('这是你自己的账号：不能禁用自己、不能改自己的角色');
   expect(screen.queryByRole('button', { name: '禁用' })).toBeNull();
   r1.unmount();
+  // 超管看自己、又是最后一个在职超管：两条都显示（PR #20 审查 🟡5，测试服只有一个超管时照验收步骤也看得到"不能禁用自己"）
+  loggedIn({ '/api/admin/staff/8': () => json(detail({ ...F9, id: 8, name: '超管', self: true, lastSuperAdmin: true, canReset2fa: false, canDisable: false, canChangeRole: false })) }, ME);
+  const r3 = renderAt('/staff/8');
+  expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('不能禁用自己');
+  expect(screen.getByTestId('last-sa-hint')).toHaveTextContent('最后一个在职超管');
+  r3.unmount();
+  loggedIn({ '/api/admin/staff/7': () => json(self) }, ME);
   await act(() => i18n.changeLanguage('en'));
   const r2 = renderAt('/staff/7');
   expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('you cannot disable yourself or change your own role');

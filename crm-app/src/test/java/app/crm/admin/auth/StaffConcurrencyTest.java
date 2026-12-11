@@ -461,7 +461,7 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
     assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email)).isZero();
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
   }
 
@@ -487,7 +487,7 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     assertThat(liveSessions(t.id())).isEqualTo(sessions);
     assertThat(statusOf(t.id())).isEqualTo("ACTIVE");
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
   }
 
@@ -509,7 +509,7 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     assertThat(statusOf(d.id())).isEqualTo("DISABLED");
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, d.id())).isEqualTo(p);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
   }
 

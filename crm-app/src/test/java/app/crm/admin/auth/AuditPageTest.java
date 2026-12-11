@@ -328,6 +328,18 @@ class AuditPageTest extends ApprovalTestSupport {
     // 不是 JSON 对象的整个藏起来；null 还是 null
     assertThat(app.crm.common.audit.AuditQuery.fundsView("[\"张三\"]")).isEqualTo("\"" + app.crm.common.audit.AuditQuery.HIDDEN + "\"");
     assertThat(app.crm.common.audit.AuditQuery.fundsView(null)).isNull();
+    // 反例（PR #20 审查 🟡1）：白名单字段里套的对象、数组、自由文字（含名字）都换成"已隐藏"；why 不在白名单；短值（大写枚举、单号、金额、时间、数字、布尔、null）照给
+    String h = app.crm.common.audit.AuditQuery.HIDDEN;
+    JsonNode v = JSON.readTree(app.crm.common.audit.AuditQuery.fundsView("{\"status\":{\"by\":\"张三\"},\"type\":[\"李四\"],\"why\":\"王五说的\","
+        + "\"no\":\"赵六\",\"currency\":\"usd 钱七\",\"deadline\":\"2026-12-11T10:00:00\",\"amount\":\"100.50\",\"left\":3,\"approvalsReleased\":true,"
+        + "\"suspendId\":null,\"sessionsRevoked\":\"A" + "B".repeat(40) + "\"}"));
+    for (String k : List.of("status", "type", "why", "no", "currency", "sessionsRevoked")) assertThat(v.get(k).asString()).as(k).isEqualTo(h);
+    assertThat(v.get("deadline").asString()).isEqualTo("2026-12-11T10:00:00");
+    assertThat(v.get("amount").asString()).isEqualTo("100.50");
+    assertThat(v.get("left").asInt()).isEqualTo(3);
+    assertThat(v.get("approvalsReleased").asBoolean()).isTrue();
+    assertThat(v.get("suspendId").isNull()).isTrue();
+    assertThat(v.toString()).doesNotContain("张三").doesNotContain("李四").doesNotContain("王五").doesNotContain("赵六").doesNotContain("钱七");
   }
 
   @Test

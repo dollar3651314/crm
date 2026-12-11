@@ -4,8 +4,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sun.source.tree.ClassTree;
+import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.ExpressionTree;
+import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.LiteralTree;
+import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodInvocationTree;
+import com.sun.source.tree.NewClassTree;
+import com.sun.source.tree.Tree;
+import com.sun.source.tree.VariableTree;
+import com.sun.source.util.JavacTask;
+import com.sun.source.util.SourcePositions;
+import com.sun.source.util.TreeScanner;
+import com.sun.source.util.Trees;
 import jakarta.servlet.http.Cookie;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -14,16 +29,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import javax.lang.model.element.Modifier;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.ToolProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
 import tools.jackson.databind.JsonNode;
 
 /**
  * 绕过页面的 ★ 请求被拒 → "越权·★"审计（Amos 2026-12-11，{@link StarRefusalAudit}）：记谁、哪个接口、哪些 ★ 权限点、结果；不发信；
- * 每位员工一分钟最多一条（多出来的计数写进下一条）；被拒这条路上别的都不变（响应、业务数据、会话、发信、别的审计）。
+ * 同一个人、接口、结果一分钟最多一条（多出来的计数写进下一条，或由定时任务 / 停机时补记）；被拒这条路上别的都不变（响应、业务数据、会话、发信、别的审计）。
  * 另有机器检查：生产代码里每个 403 错误码都要归类（算 ★ / 不算 ★），新加的不归类就红。
  */
 class StarRefusalAuditTest extends AdminTestSupport {
@@ -68,8 +91,8 @@ class StarRefusalAuditTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("人事 H1 绕过页面新建员工到 ★ 角色、把人改成 ★ 角色、恢复到 ★ 角色：响应照旧 403 HIGH_RISK_ROLE；只记一条\"越权·★\"（谁、哪个接口、哪些 ★ 权限点、结果，高危），"
-      + "一分钟内后两次只计数；员工、角色、会话、发信、别的审计都没变；过了一分钟再被拒记第二条，写明之前有 2 次没单独记")
+  @DisplayName("人事 H1 绕过页面新建员工到 ★ 角色、两次把人改成 ★ 角色：响应照旧 403 HIGH_RISK_ROLE；两个接口各记一条\"越权·★\"（谁、哪个接口、哪些 ★ 权限点、结果，高危），"
+      + "同一接口一分钟内的第二次只计数；员工、角色、会话、发信、别的审计都没变；过了一分钟再被拒记下一条，写明上一条之后有 2 次没单独记、对象是谁")
   void 带星角色被拒记一条() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Cookie saC = login(sa1, OFFICE_IP);
@@ -94,7 +117,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
     postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", star), hC).andExpect(status().isForbidden());
 
     List<Map<String, Object>> rows = starRows(h1.id());
-    assertThat(rows).hasSize(1);
+    assertThat(rows).hasSize(2);
     Map<String, Object> row = rows.get(0);
     assertThat(row).containsEntry("actor_type", "STAFF").containsEntry("actor_name", "H1").containsEntry("category", AdminAuthService.CATEGORY)
         .containsEntry("ip", OFFICE_IP).containsEntry("reason", null).containsEntry("high_risk", true).containsEntry("object_id", null);
@@ -103,6 +126,8 @@ class StarRefusalAuditTest extends AdminTestSupport {
     assertThat(x.get("perms").get(0).asString()).isEqualTo("ZJ-04");
     assertThat(x.get("result").asString()).isEqualTo("HIGH_RISK_ROLE");
     assertThat(x.has("notRecordedBefore")).isFalse();
+    assertThat(rows.get(1)).containsEntry("object_type", "staff").containsEntry("object_id", String.valueOf(t.id()));
+    assertThat(json(rows.get(1).get("extra")).get("api").asString()).isEqualTo("POST /api/admin/staff/{id}/role");
     // 被拒这条路上别的都没变
     assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
     assertThat(count("SELECT role_id FROM staff WHERE id = ?", t.id())).isEqualTo(plain);
@@ -113,24 +138,100 @@ class StarRefusalAuditTest extends AdminTestSupport {
     // 59 秒：还在一分钟里，不记
     clock.advance(Duration.ofSeconds(59));
     postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", star), hC).andExpect(status().isForbidden());
-    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(1);
-    // 再过 2 秒（离第一条 61 秒）：记第二条，之前有 3 次没单独记；对象是员工 T
+    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(2);
+    // 再过 2 秒（离这个接口的上一条 61 秒）：记下一条，上一条之后有 2 次没单独记，对象都是员工 T
     clock.advance(Duration.ofSeconds(2));
     postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", star), hC).andExpect(status().isForbidden());
     rows = starRows(h1.id());
-    assertThat(rows).hasSize(2);
-    assertThat(rows.get(1)).containsEntry("object_type", "staff").containsEntry("object_id", String.valueOf(t.id()));
-    JsonNode x2 = json(rows.get(1).get("extra"));
+    assertThat(rows).hasSize(3);
+    assertThat(rows.get(2)).containsEntry("object_type", "staff").containsEntry("object_id", String.valueOf(t.id()));
+    JsonNode x2 = json(rows.get(2).get("extra"));
     assertThat(x2.get("api").asString()).isEqualTo("POST /api/admin/staff/{id}/role");
-    assertThat(x2.get("notRecordedBefore").asLong()).isEqualTo(3);
+    assertThat(x2.get("notRecordedBefore").asLong()).isEqualTo(2);
+    assertThat(x2.get("notRecordedTargets").toString()).isEqualTo("[\"" + t.id() + "\"]");
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> ?", StarRefusalAudit.ACTION)).isEqualTo(others);
     assertThat(count("SELECT role_id FROM staff WHERE id = ?", t.id())).isEqualTo(plain);
   }
 
+  @Autowired
+  StarRefusalAudit starAudit;
+
+  @Test
+  @DisplayName("限额按\"人 + 接口 + 结果\"分开（PR #20 审查 🟡2）：同一个人一分钟里先被拒改角色、再禁用超管 SA3、再建带 ★ 的角色，三条都记、各自的对象和结果都在；"
+      + "同一接口又被拒的两次（SA3、SA4）只计数，窗口没过定时补记不写，过了一分钟定时补记一条（2 次、对象 SA3 和 SA4），只补一次；停机时还没写的也补记；不发信、别的审计不变")
+  void 限额分开且计数不丢() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Staff sa3 = staff("sa", "SA3");
+    Staff sa4 = staff("sa", "SA4");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long star = createRole(saC, uniq("带星"), "ALL", "KH-01", "ZJ-04");
+    Staff h1 = hr(saC, "H1");
+    Cookie c1 = login(h1, OFFICE_IP);
+    Staff t = staff("op", "T");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    long others = count("SELECT COUNT(*) FROM audit_log WHERE action <> ?", StarRefusalAudit.ACTION);
+    postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", star), c1).andExpect(status().isForbidden());
+    postJson("/api/admin/staff/" + sa3.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
+    postJson("/api/admin/roles", OFFICE_IP, req("name", uniq("偷加"), "dataScope", "ALL", "perms", List.of("ZJ-04")), c1).andExpect(status().isForbidden());
+    List<Map<String, Object>> rows = starRows(h1.id());
+    assertThat(rows).hasSize(3);
+    assertThat(rows.get(0)).containsEntry("object_id", String.valueOf(t.id()));
+    assertThat(json(rows.get(0).get("extra")).get("result").asString()).isEqualTo("HIGH_RISK_ROLE");
+    assertThat(rows.get(1)).containsEntry("object_type", "staff").containsEntry("object_id", String.valueOf(sa3.id()));
+    assertThat(json(rows.get(1).get("extra")).get("result").asString()).isEqualTo("SUPER_ADMIN_ONLY");
+    assertThat(json(rows.get(2).get("extra")).get("result").asString()).isEqualTo("HIGH_RISK_PERM");
+    assertThat(json(rows.get(2).get("extra")).get("perms").get(0).asString()).isEqualTo("ZJ-04");
+
+    // 同一接口一分钟内又被拒两次：只计数
+    postJson("/api/admin/staff/" + sa3.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
+    postJson("/api/admin/staff/" + sa4.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
+    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(3);
+    clock.advance(Duration.ofSeconds(30));
+    starAudit.flushExpired();
+    assertThat(count(STAR_ROWS, h1.id())).as("窗口没过不补记").isEqualTo(3);
+    clock.advance(Duration.ofSeconds(31));
+    starAudit.flushExpired();
+    rows = starRows(h1.id());
+    assertThat(rows).hasSize(4);
+    Map<String, Object> f = rows.get(3);
+    assertThat(f).containsEntry("actor_name", "H1").containsEntry("ip", OFFICE_IP).containsEntry("high_risk", true).containsEntry("object_id", null);
+    JsonNode fx = json(f.get("extra"));
+    assertThat(fx.get("api").asString()).isEqualTo("POST /api/admin/staff/{id}/disable");
+    assertThat(fx.get("result").asString()).isEqualTo("SUPER_ADMIN_ONLY");
+    assertThat(fx.get("notRecordedBefore").asLong()).isEqualTo(2);
+    assertThat(fx.get("notRecordedTargets").toString()).isEqualTo("[\"" + sa3.id() + "\",\"" + sa4.id() + "\"]");
+    starAudit.flushExpired();
+    assertThat(count(STAR_ROWS, h1.id())).as("只补一次").isEqualTo(4);
+    // 补记后再被拒：新窗口，马上记，不带之前的计数
+    postJson("/api/admin/staff/" + sa4.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
+    rows = starRows(h1.id());
+    assertThat(rows).hasSize(5);
+    assertThat(json(rows.get(4).get("extra")).has("notRecordedBefore")).isFalse();
+    // 停机：窗口内还没写的次数也补记（Spring 关闭时调 destroy）
+    postJson("/api/admin/staff/" + sa4.id() + "/disable", OFFICE_IP, req(), c1).andExpect(status().isForbidden());
+    assertThat(count(STAR_ROWS, h1.id())).isEqualTo(5);
+    starAudit.destroy();
+    rows = starRows(h1.id());
+    assertThat(rows).hasSize(6);
+    assertThat(json(rows.get(5).get("extra")).get("notRecordedBefore").asLong()).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, sa4.id())).isEqualTo("ACTIVE");
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> ?", StarRefusalAudit.ACTION)).isEqualTo(others);
+  }
+
+  @Test
+  @DisplayName("定时补记真的挂在定时任务上（间隔读 crm.admin.star-audit-flush-ms），停机补记挂在 Spring 关闭回调上")
+  void 补记挂上了() throws Exception {
+    Scheduled sch = StarRefusalAudit.class.getDeclaredMethod("flushExpired").getAnnotation(Scheduled.class);
+    assertThat(sch).isNotNull();
+    assertThat(sch.fixedDelayString()).contains("crm.admin.star-audit-flush-ms");
+    assertThat(DisposableBean.class).isAssignableFrom(StarRefusalAudit.class);
+  }
+
   @Test
   @DisplayName("别的 ★ 被拒也记：★ 权限点加进角色（HIGH_RISK_PERM）、改 ★ 角色的数据范围（HIGH_RISK_SCOPE）、禁用超管（SUPER_ADMIN_ONLY）各一条，对象是那个角色 / 员工；"
-      + "一分钟限额按人算（两个人同一分钟各记各的）；不算 ★ 的 403（改自己的角色）不记；角色、范围、超管状态都没变，不发信")
+      + "一分钟限额按人算（三个人同一分钟各记各的）；不算 ★ 的 403（改自己的角色）不记；角色、范围、超管状态都没变，不发信")
   void 别的星被拒也记() throws Exception {
     Staff sa1 = staff("sa", "SA1");
     Staff sa2 = staff("sa", "SA2");
@@ -187,67 +288,178 @@ class StarRefusalAuditTest extends AdminTestSupport {
       "CANNOT_CHANGE_OWN_ROLE", StaffService.CANNOT_DISABLE_SELF, "NO_PERMISSION", "SELF_INITIATED", "SELF_CUSTOMER", "NOT_INITIATOR", "TEST_ONLY",
       "TEST_TYPE_IN_PRODUCTION", "TEMPLATE_LOCKED");
 
-  static final Pattern NEW_BIZ = Pattern.compile("new\\s+BizException\\(\\s*([^,)]*)");
-  static final Pattern CODE_403 = Pattern.compile("new\\s+BizException\\(\\s*403\\s*,\\s*([^,)]*)");
+  /** 扫描结果：问题清单 + 实际抛出的 403 错误码 */
+  record Scan(List<String> problems, Set<String> codes403) {}
 
-  /** 一个源文件里的问题：状态码不是数字字面量、403 的错误码不是字面量也找不到常量、错误码没归类 */
-  static List<String> problems(String file, String src) {
+  /**
+   * 用 JDK 自带的 Java 解析器（javac 的语法树，只解析不编译）读源文件，不用正则（PR #20 审查 🟡3：正则漏了全限定名、括号前的空格、子类的 super(...)、
+   * 注释里的假匹配）。找出所有抛业务错误的地方：{@code new BizException(...)}（不管写不写包名，含匿名子类）、BizException 子类（含子类的子类）构造里的
+   * {@code super(...)}；BizException 自己的构造不算。规则：状态码必须是数字字面量；403 的错误码必须是字面量或字符串常量（本文件的 X，或别的类的 Y.X），
+   * 而且要归类（算 ★ / 不算 ★）；★ 错误码只能用 403 抛（用别的状态抛，被拒时不会记"越权·★"）；解析出错也算问题（不能悄悄跳过一个文件）。
+   */
+  static Scan scan(Map<String, String> sources) throws IOException {
+    JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
     List<String> out = new ArrayList<>();
-    Matcher n = NEW_BIZ.matcher(src);
-    while (n.find()) {
-      if (!n.group(1).strip().matches("\\d{3}")) out.add(file + "：BizException 的状态码要写数字（" + n.group(1).strip() + "），不然查不出哪些是 403");
-    }
-    Matcher m = CODE_403.matcher(src);
-    while (m.find()) {
-      String e = m.group(1).strip();
-      String code = null;
-      if (e.matches("\"[A-Z0-9_]+\"")) code = e.substring(1, e.length() - 1);
-      else if (e.matches("[A-Z][A-Z0-9_]*")) {
-        Matcher c = Pattern.compile("static final String " + e + "\\s*=\\s*\"([A-Z0-9_]+)\"").matcher(src);
-        if (c.find()) code = c.group(1);
+    Set<String> codes = new TreeSet<>();
+    List<JavaFileObject> objs = new ArrayList<>();
+    sources.forEach((name, src) -> objs.add(new SimpleJavaFileObject(URI.create("string:///" + name.replace('\\', '/').replace(' ', '_')), JavaFileObject.Kind.SOURCE) {
+      @Override
+      public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+        return src;
       }
-      if (code == null) out.add(file + "：403 的错误码要写字面量或本文件的常量（" + e + "）");
-      else if (!StarRefusalAudit.STAR_CODES.contains(code) && !NOT_STAR.contains(code)) out.add(file + "：403 " + code + " 没归类：算 ★ 放进 StarRefusalAudit.STAR_CODES，不算放进 NOT_STAR");
+    }));
+    DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
+    JavacTask task = (JavacTask) jc.getTask(null, null, diags, List.of("-proc:none"), null, objs);
+    List<CompilationUnitTree> units = new ArrayList<>();
+    task.parse().forEach(units::add);
+    for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+      if (d.getKind() == Diagnostic.Kind.ERROR) out.add(d.getSource().getName() + "：解析出错（" + d.getMessage(null) + "）");
     }
-    return out;
+    SourcePositions pos = Trees.instance(task).getSourcePositions();
+    // 第一遍：字符串常量（类名.常量名 → 值）、BizException 的子类（按简单类名，算到不再变）
+    Map<String, String> consts = new java.util.HashMap<>();
+    Map<String, String> parents = new java.util.HashMap<>();
+    for (CompilationUnitTree u : units) {
+      new TreeScanner<Void, String>() {
+        @Override
+        public Void visitClass(ClassTree c, String outer) {
+          String name = c.getSimpleName().toString();
+          if (c.getExtendsClause() != null) parents.put(name, last(c.getExtendsClause().toString()));
+          for (Tree m : c.getMembers()) {
+            if (m instanceof VariableTree v && v.getModifiers().getFlags().containsAll(Set.of(Modifier.STATIC, Modifier.FINAL))
+                && v.getInitializer() instanceof LiteralTree l && l.getValue() instanceof String str) consts.put(name + "." + v.getName(), str);
+          }
+          return super.visitClass(c, name);
+        }
+      }.scan(u, null);
+    }
+    Set<String> subs = new java.util.HashSet<>();
+    for (boolean grew = true; grew; ) {
+      grew = false;
+      for (var e : parents.entrySet()) {
+        if ((e.getValue().equals("BizException") || subs.contains(e.getValue())) && subs.add(e.getKey())) grew = true;
+      }
+    }
+    // 第二遍：每个抛出点
+    for (CompilationUnitTree u : units) {
+      String file = u.getSourceFile().getName();
+      new TreeScanner<Void, String>() {
+        /** 参数是外层到里层的类名路径（Outer.Inner），常量从里往外找 */
+        @Override
+        public Void visitClass(ClassTree c, String outer) {
+          String name = c.getSimpleName().toString();
+          return super.visitClass(c, name.isEmpty() ? outer : outer == null ? name : outer + "." + name);
+        }
+
+        @Override
+        public Void visitNewClass(NewClassTree n, String cls) {
+          if (last(n.getIdentifier().toString()).equals("BizException")) check(n, n.getArguments(), cls);
+          return super.visitNewClass(n, cls);
+        }
+
+        @Override
+        public Void visitMethodInvocation(MethodInvocationTree mi, String cls) {
+          if (mi.getMethodSelect() instanceof IdentifierTree id && id.getName().contentEquals("super") && cls != null && subs.contains(last(cls))) check(mi, mi.getArguments(), cls);
+          return super.visitMethodInvocation(mi, cls);
+        }
+
+        void check(Tree at, List<? extends ExpressionTree> args, String cls) {
+          String where = file + ":" + u.getLineMap().getLineNumber(pos.getStartPosition(u, at));
+          if (args.size() < 2) {
+            out.add(where + "：BizException 少了状态码或错误码");
+            return;
+          }
+          ExpressionTree st = args.get(0);
+          if (!(st instanceof LiteralTree l && l.getValue() instanceof Integer status)) {
+            out.add(where + "：BizException 的状态码要写数字（" + st + "），不然查不出哪些是 403");
+            return;
+          }
+          String code = codeOf(args.get(1), cls);
+          if (status == 403) {
+            if (code == null) out.add(where + "：403 的错误码要写字面量或字符串常量（" + args.get(1) + "）");
+            else {
+              codes.add(code);
+              if (!StarRefusalAudit.STAR_CODES.contains(code) && !NOT_STAR.contains(code))
+                out.add(where + "：403 " + code + " 没归类：算 ★ 放进 StarRefusalAudit.STAR_CODES，不算放进 NOT_STAR");
+            }
+          } else if (code != null && StarRefusalAudit.STAR_CODES.contains(code)) {
+            out.add(where + "：★ 错误码 " + code + " 只能用 403 抛（现在是 " + status + "，被拒时不会记\"越权·★\"）");
+          }
+        }
+
+        String codeOf(ExpressionTree e, String cls) {
+          if (e instanceof LiteralTree l && l.getValue() instanceof String str) return str;
+          if (e instanceof IdentifierTree id) {
+            for (String c = cls; c != null; c = c.contains(".") ? c.substring(0, c.lastIndexOf('.')) : null) {
+              String v = consts.get(last(c) + "." + id.getName());
+              if (v != null) return v;
+            }
+            return null;
+          }
+          if (e instanceof MemberSelectTree ms) return consts.get(last(ms.getExpression().toString()) + "." + ms.getIdentifier());
+          return null;
+        }
+      }.scan(u, null);
+    }
+    return new Scan(out, codes);
+  }
+
+  static String last(String dotted) {
+    String t = dotted.replaceAll("<.*>", "").strip();
+    return t.substring(t.lastIndexOf('.') + 1);
+  }
+
+  /** 一段代码放进一个类里扫（反例用） */
+  static Scan scanOne(String body) throws IOException {
+    return scan(Map.of("A.java", "class A { " + body + " }"));
   }
 
   @Test
-  @DisplayName("机器检查（整个生产代码 + 名单）：每个 403 错误码要么算 ★（StarRefusalAudit.STAR_CODES，被拒记\"越权·★\"），要么在\"不算 ★\"名单里；两个名单不重叠、名单里没有用不到的码")
+  @DisplayName("机器检查（整个生产代码 + 名单，用 Java 解析器读）：每个 403 错误码要么算 ★（StarRefusalAudit.STAR_CODES，被拒记\"越权·★\"），要么在\"不算 ★\"名单里；"
+      + "★ 码只能用 403 抛；两个名单不重叠、名单里没有用不到的码（注释里出现的不算用到）")
   void 每个403都归类() throws IOException {
-    List<String> out = new ArrayList<>();
-    Set<String> seen = new TreeSet<>();
+    Map<String, String> sources = new java.util.TreeMap<>();
     try (Stream<Path> files = Files.walk(Path.of("src/main/java"))) {
-      for (Path f : files.filter(x -> x.toString().endsWith(".java")).toList()) {
-        String src = Files.readString(f);
-        out.addAll(problems(f.toString(), src));
-        Matcher m = CODE_403.matcher(src);
-        while (m.find()) {
-          String e = m.group(1).strip();
-          if (e.startsWith("\"")) seen.add(e.replace("\"", ""));
-          else {
-            Matcher c = Pattern.compile("static final String " + e + "\\s*=\\s*\"([A-Z0-9_]+)\"").matcher(src);
-            if (c.find()) seen.add(c.group(1));
-          }
-        }
-      }
+      for (Path f : files.filter(x -> x.toString().endsWith(".java")).toList()) sources.put(f.toString(), Files.readString(f));
     }
-    assertThat(out).isEmpty();
-    assertThat(seen).contains("HIGH_RISK_ROLE", "SUPER_ADMIN_ONLY", "CANNOT_DISABLE_SELF");
+    assertThat(sources.size()).as("扫到的生产代码文件数").isGreaterThan(50);
+    Scan r = scan(sources);
+    assertThat(r.problems()).isEmpty();
+    assertThat(r.codes403()).contains("HIGH_RISK_ROLE", "SUPER_ADMIN_ONLY", "CANNOT_DISABLE_SELF", "IP_DENIED");
     assertThat(StarRefusalAudit.STAR_CODES).doesNotContainAnyElementsOf(NOT_STAR);
     Set<String> listed = new TreeSet<>(StarRefusalAudit.STAR_CODES);
     listed.addAll(NOT_STAR);
-    assertThat(seen).containsAll(listed);
+    assertThat(r.codes403()).containsAll(listed);
   }
 
   @Test
-  @DisplayName("机器检查的反例（每条只违反一条规则）：没归类的 403 码红；常量找得到值就照值归类；错误码是表达式红；状态码不是数字红；归过类的字面量、不是 403 的不报")
-  void 机器检查反例() {
-    assertThat(problems("A", "throw new BizException(403, \"BRAND_NEW\", \"x\");")).singleElement().asString().contains("没归类");
-    assertThat(problems("B", "static final String X = \"HIGH_RISK_ROLE\"; throw new BizException(403, X, \"x\");")).isEmpty();
-    assertThat(problems("C", "static final String X = \"BRAND_NEW\"; throw new BizException(403, X, \"x\");")).singleElement().asString().contains("没归类");
-    assertThat(problems("D", "throw new BizException(403, code(), \"x\");")).singleElement().asString().contains("字面量或本文件的常量");
-    assertThat(problems("E", "throw new BizException(status, \"BRAND_NEW\", \"x\");")).singleElement().asString().contains("状态码要写数字");
-    assertThat(problems("F", "throw new BizException(403, \"FORBIDDEN\", \"x\"); throw new BizException(409, \"BRAND_NEW\", \"x\");")).isEmpty();
+  @DisplayName("机器检查的反例（每条只违反一条规则 / 只试一种绕法）：没归类的 403 码红；常量照值归类（本文件、别的类的 Y.X）；错误码是表达式红；状态码不是数字红；"
+      + "写全限定名、括号前加空格、匿名子类、子类构造里 super(403, ...)、子类的子类都照样查；★ 码用 409 抛红；注释和字符串里的不算；BizException 自己的构造不算；解析出错红")
+  void 机器检查反例() throws IOException {
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(403, \"BRAND_NEW\", \"x\"); };").problems()).singleElement().asString().contains("没归类");
+    assertThat(scanOne("static final String X = \"HIGH_RISK_ROLE\"; Runnable f = () -> { throw new BizException(403, X, \"x\"); };").problems()).isEmpty();
+    assertThat(scanOne("static final String X = \"BRAND_NEW\"; Runnable f = () -> { throw new BizException(403, X, \"x\"); };").problems()).singleElement().asString().contains("没归类");
+    assertThat(scan(Map.of("A.java", "class A { Runnable f = () -> { throw new BizException(403, B.X, \"x\"); }; }", "B.java", "class B { static final String X = \"BRAND_NEW\"; }"))
+        .problems()).singleElement().asString().contains("没归类");
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(403, code(), \"x\"); };").problems()).singleElement().asString().contains("字面量或字符串常量");
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(status, \"BRAND_NEW\", \"x\"); };").problems()).singleElement().asString().contains("状态码要写数字");
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(403, \"FORBIDDEN\", \"x\"); }; Runnable g = () -> { throw new BizException(409, \"BRAND_NEW\", \"x\"); };").problems()).isEmpty();
+    // 审查 🟡3 的几种绕法
+    assertThat(scanOne("Runnable f = () -> { throw new app.crm.common.error.BizException(403, \"BRAND_NEW\", \"x\"); };").problems()).as("全限定名").singleElement().asString().contains("没归类");
+    assertThat(scanOne("Runnable f = () -> { throw new BizException (403, \"BRAND_NEW\", \"x\"); };").problems()).as("括号前空格").singleElement().asString().contains("没归类");
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(\n 403 ,\n \"BRAND_NEW\", \"x\") {}; };").problems()).as("匿名子类、换行").singleElement().asString().contains("没归类");
+    assertThat(scan(Map.of("A.java", "class A extends BizException { A() { super(403, \"BRAND_NEW\", \"x\"); } }")).problems()).as("子类 super").singleElement().asString()
+        .contains("没归类");
+    assertThat(scan(Map.of("A.java", "class A extends B { A() { super(403, \"BRAND_NEW\", \"x\"); } }", "B.java", "class B extends app.crm.common.error.BizException { }"))
+        .problems()).as("子类的子类").singleElement().asString().contains("没归类");
+    assertThat(scan(Map.of("A.java", "class A extends BizException { A(int s) { super(s, \"X\", \"x\"); } }")).problems()).as("子类把状态码当参数").singleElement().asString()
+        .contains("状态码要写数字");
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(409, \"HIGH_RISK_ROLE\", \"x\"); };").problems()).as("★ 码不用 403").singleElement().asString().contains("只能用 403");
+    Scan c = scanOne("// throw new BizException(403, \"TEMPLATE_LOCKED\", \"x\");\n /* new BizException(403, \"BRAND_NEW\") */ String s = \"new BizException(403, \\\"BRAND_NEW\\\"\";");
+    assertThat(c.problems()).as("注释、字符串里的不算问题").isEmpty();
+    assertThat(c.codes403()).as("注释里的也不算用到").isEmpty();
+    assertThat(scan(Map.of("BizException.java", "class BizException { BizException(int s, String c, String m) { this(s, c, m, null); } }")).problems())
+        .as("BizException 自己的构造不算").isEmpty();
+    assertThat(scanOne("Runnable f = () -> { throw new BizException(403, \"FORBIDDEN\", \"x\") };").problems()).as("解析出错").anySatisfy(p -> assertThat(p).contains("解析出错"));
   }
 }
