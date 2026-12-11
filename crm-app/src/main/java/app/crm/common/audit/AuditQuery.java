@@ -28,6 +28,11 @@ import org.springframework.stereotype.Component;
  *
  * <p>对象显示名（PR #18 产品审查 🔴1）：每行加 {@code objectName}（员工名字、APR- 单号……），由各模块登记的 {@link AuditObjectNames} 按对象类型
  * 分组批量查（一页最多 50 行，每种类型一条 IN 查询，不按行逐条查）；数据范围由实现按 {@code superAdmin} 判断，查不到是 null。
+ *
+ * <p><b>只看"资金"类的人能看到哪些名字</b>（Amos 2026-12-11 定，一条规则）：只给<b>资金类记录的经办人名字</b>（每行的 {@code actorName}、
+ * 筛选项里的经办人——筛选项本来就只从资金类记录里取）。别处的员工名、角色名一律不给：{@code objectName}（员工、角色由 AuditNames 不给）、
+ * 改前改后和附带信息里的值（{@link #FUNDS_VIEW_KEYS} 白名单以外的字段换成 {@link #HIDDEN}，名字类的字段不进白名单）。
+ * 关键字也不搜改前改后（不然搜一个名字看有没有结果，就能猜出藏起来的值）。超管不受影响。
  * 排序：按时间，同一时刻按 id（LB-4）。游标翻页见 {@link Paging}（PR #18 测试审查 🟡2：不用快照号，翻页不重复）；总数、统计卡都只算看得到的行。
  *
  * <p>坏参数一律 400（PR #18 测试审查 🟡5、🟢6）：经办人编号最多 18 位；类别、对象类型、动作最多 {@link #FILTER_MAX} 个字，对象编号最多 64 个字。统计卡：记录、今天、高危操作、看证件（SJ-8）。查询超时 {@link #TIMEOUT_SECONDS} 秒。
@@ -53,6 +58,16 @@ public class AuditQuery {
   public static final Paging.CursorCols CURSOR = new Paging.CursorCols("audit_log", "a", "at_utc", "id");
   /** 对象编号最多几个字（audit_log.object_id 是 VARCHAR(64)） */
   public static final int OBJECT_ID_MAX = 64;
+
+  /**
+   * 不是超管时，改前改后、附带信息里只照原样给这些字段（白名单，Amos 2026-12-11：资金类只给经办人名字，别的名字不给）；别的字段的值换成 {@link #HIDDEN}。
+   * 只许放不会是人名、角色名的字段（金额、币种、状态、单号这类）；资金模块（第 4 批）加字段时在这里登记，AuditPageTest 的"资金类名字规则"盯着。
+   */
+  public static final java.util.Set<String> FUNDS_VIEW_KEYS = java.util.Set.of("status", "amount", "currency", "no", "type", "deadline", "why", "left",
+      "suspendId", "approvalsReleased", "sessionsRevoked");
+  /** 藏起来的值（前端 auditText 认这个字，显示"已隐藏 / hidden"） */
+  public static final String HIDDEN = "已隐藏";
+  private static final tools.jackson.databind.json.JsonMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
   /** 谁在查：超管看全部，别人只看资金类 */
   public record Viewer(boolean superAdmin) {}
@@ -128,9 +143,11 @@ public class AuditQuery {
     String like = Like.contains(f.q(), 2);
     if (like != null) {
       String e = Like.ESCAPE;
-      w.append(" AND (a.actor_name LIKE ?" + e + " OR a.object_id LIKE ?" + e + " OR a.action LIKE ?" + e + " OR a.reason LIKE ?" + e
-          + " OR CAST(a.before_json AS CHAR CHARACTER SET utf8mb4) LIKE ?" + e + " OR CAST(a.after_json AS CHAR CHARACTER SET utf8mb4) LIKE ?" + e + ")");
-      for (int i = 0; i < 6; i++) args.add(like);
+      // 不是超管不搜改前改后：那里的名字对他是藏起来的，搜得到就能猜出来（Amos 2026-12-11 资金类名字规则）
+      String json = v.superAdmin() ? " OR CAST(a.before_json AS CHAR CHARACTER SET utf8mb4) LIKE ?" + e + " OR CAST(a.after_json AS CHAR CHARACTER SET utf8mb4) LIKE ?" + e
+          : "";
+      w.append(" AND (a.actor_name LIKE ?" + e + " OR a.object_id LIKE ?" + e + " OR a.action LIKE ?" + e + " OR a.reason LIKE ?" + e + json + ")");
+      for (int i = 0; i < (v.superAdmin() ? 6 : 4); i++) args.add(like);
     }
     return new Where(w.toString(), args);
   }
@@ -182,9 +199,9 @@ public class AuditQuery {
           m.put("objectType", rs.getString("object_type"));
           m.put("objectId", rs.getString("object_id"));
           m.put("action", rs.getString("action"));
-          m.put("before", rs.getString("before_json"));
-          m.put("after", rs.getString("after_json"));
-          m.put("extra", rs.getString("extra_json"));
+          m.put("before", v.superAdmin() ? rs.getString("before_json") : fundsView(rs.getString("before_json")));
+          m.put("after", v.superAdmin() ? rs.getString("after_json") : fundsView(rs.getString("after_json")));
+          m.put("extra", v.superAdmin() ? rs.getString("extra_json") : fundsView(rs.getString("extra_json")));
           m.put("ip", rs.getString("ip"));
           m.put("reason", rs.getString("reason"));
           m.put("highRisk", rs.getBoolean("high_risk"));
@@ -197,6 +214,22 @@ public class AuditQuery {
     }
     addObjectNames(items, v);
     return new Page<>(items, (long) stats.get("records"), p.size(), next, stats);
+  }
+
+  /**
+   * 不是超管看到的改前改后 / 附带信息：顶层字段只有 {@link #FUNDS_VIEW_KEYS} 里的照原样给，别的字段的值换成 {@link #HIDDEN}（字段名留着，看得出改了什么）；
+   * 不是 JSON 对象的整个换成 {@link #HIDDEN}。
+   */
+  public static String fundsView(String json) {
+    if (json == null) return null;
+    tools.jackson.databind.JsonNode n = JSON.readTree(json);
+    if (!n.isObject()) return JSON.writeValueAsString(HIDDEN);
+    tools.jackson.databind.node.ObjectNode out = JSON.createObjectNode();
+    for (var e : n.properties()) {
+      if (FUNDS_VIEW_KEYS.contains(e.getKey())) out.set(e.getKey(), e.getValue());
+      else out.put(e.getKey(), HIDDEN);
+    }
+    return JSON.writeValueAsString(out);
   }
 
   /** 每行加 objectName：按对象类型分组，每种类型批量查一次 */

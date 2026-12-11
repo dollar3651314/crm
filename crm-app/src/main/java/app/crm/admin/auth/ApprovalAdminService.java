@@ -131,7 +131,7 @@ public class ApprovalAdminService {
   /** 测试接口：给一张测试单加挂起原因（第 4 批风控限制、入金冲正接上真的） */
   @Transactional
   public long suspendTest(AdminContext ctx, long id, String reason) {
-    String s = text(reason, ApprovalCenter.SUSPEND_REASON_MAX, "REASON_REQUIRED", "挂起原因", false);
+    String s = text(reason, ApprovalCenter.SUSPEND_REASON_MAX, "REASON_REQUIRED", "挂起原因", true);
     Reviewer r = lockReviewer(ctx);
     requireTestType(r, id);
     return center.suspend(id, s, Actor.staff(r.staffId(), r.name()), r.ip());

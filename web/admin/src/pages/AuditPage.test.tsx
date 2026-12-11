@@ -7,6 +7,8 @@ import { ME, SA, apiError, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 import { changes, extras, objectLabel, valueLabel } from './auditText';
+import labelsRaw from '../config/auditLabels.json?raw';
+import enRaw from '../i18n/en.json?raw';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -441,4 +443,30 @@ test('改通知模板的改动字段写人话：zhBody → 中文正文 / Chines
   const r = { objectType: 'template', before: '{"version":1,"zhBody":"旧","enSubject":"Old"}', after: '{"version":2,"zhBody":"新","enSubject":"New"}' };
   expect(changes('zh-CN', r).map((c) => [c.field.text, !!c.field.raw])).toEqual([['版本', false], ['中文正文', false], ['英文主题', false]]);
   expect(changes('en', r).map((c) => c.field.text)).toEqual(['Version', 'Chinese body', 'English subject']);
+});
+
+test('原因可以换行（Amos 2026-12-11）：列表的原因按换行显示（bdi.bidi-ml），手机卡片也一样', async () => {
+  const multi = row({ reason: '离职交接\n第二行说明' });
+  loggedIn({ [LIST]: () => json(page([multi])), [OPTS]: opts() }, SA);
+  const r = renderAt('/audit');
+  const table = await loaded();
+  const b = table.querySelector('bdi.bidi-ml') as HTMLElement;
+  expect(b.textContent).toBe('离职交接\n第二行说明');
+  r.unmount();
+});
+
+test('资金类名字规则（Amos 2026-12-11）：后端藏起来的值（"已隐藏"）中文写"已隐藏"、英文写"hidden"，不标"原始值"；"越权·★"的结果按错误码翻成人话', () => {
+  expect(valueLabel('zh-CN', 'staff', 'role', '已隐藏')).toEqual({ text: '已隐藏' });
+  expect(valueLabel('en', 'staff', 'role', '已隐藏')).toEqual({ text: 'hidden' });
+  const cs = changes('en', { objectType: 'staff', before: '{"role":"已隐藏","amount":100}', after: '{"role":"已隐藏"}' });
+  expect(cs.map((c) => [c.field.text, c.before?.text, c.after?.text])).toContainEqual(['Role', 'hidden', 'hidden']);
+  const xs = extras('zh-CN', { objectType: 'staff', after: null, extra: '{"api":"POST /api/admin/staff/{id}/role","result":"HIGH_RISK_ROLE","perms":["ZJ-04"],"notRecordedBefore":3}' });
+  expect(xs.map((x) => x.text)).toEqual(['接口：POST /api/admin/staff/{id}/role', '结果：已拒绝：带 ★ 的角色只有超管能分给员工', '权限点：ZJ-04', '这之前一分钟内没单独记的次数：3']);
+  expect(xs.every((x) => !x.raw)).toBe(true);
+});
+
+test('JSON 文件保持手写格式（项目索引问题索引"整个重写 JSON"第 3 次，升成机器检查）：auditLabels.json 每对中英写在一行里；en.json 的不换行空格写成转义，不是看不见的原字符', () => {
+  expect(labelsRaw.split('\n').filter((l) => /^\s*"(zh|en)":/.test(l))).toEqual([]);
+  expect(enRaw.includes('\u00a0')).toBe(false);
+  expect(enRaw.split('\\u00a0').length - 1).toBeGreaterThanOrEqual(2);
 });

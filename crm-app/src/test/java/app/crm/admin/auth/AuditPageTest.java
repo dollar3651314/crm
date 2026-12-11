@@ -270,6 +270,67 @@ class AuditPageTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("资金类名字规则（Amos 2026-12-11，一条规则）：只看资金类的财务看得到资金类记录的经办人名字（每行 actorName、筛选项里的经办人），"
+      + "看不到别处的员工名、角色名（对象名是 null；改前改后、附带信息里白名单以外的值换成\"已隐藏\"，金额、币种、状态照给）；关键字搜不到藏起来的名字；超管什么都看得到")
+  void 资金类名字规则() throws Exception {
+    Who sa = who("sa", "超管SA8");
+    Who f1 = who("fn", "财务F8");
+    Who x = who("cs", "被改的员工X8");
+    Who by = who("fn", "经办人A8");
+    long role = roleId("cs");
+    String tag = "funds-" + System.nanoTime();
+    Actor actor = Actor.staff(by.id(), by.s().name());
+    Map<String, Object> before = new java.util.LinkedHashMap<>();
+    before.put("role", "客服");
+    before.put("name", "被改的员工X8");
+    before.put("amount", 100);
+    audit.write(new Entry(actor, "资金", "staff", String.valueOf(x.id()), tag, before, Map.of("status", "DONE", "toRole", "超管"),
+        Map.of("currency", "USD", "operator", "隐藏的人Q8"), OFFICE_IP, "原因" + tag, false));
+    audit.write(new Entry(actor, "资金", "role", String.valueOf(role), tag, null, null, null, OFFICE_IP, null, false));
+    JsonNode items = list(f1, "?action=" + tag).get("items");
+    assertThat(items).hasSize(2);
+    for (JsonNode it : items) {
+      assertThat(it.get("actorName").asString()).isEqualTo("经办人A8");
+      assertThat(it.get("objectName").isNull()).as("对象名不给").isTrue();
+    }
+    JsonNode row = items.get(1).get("objectType").asString().equals("staff") ? items.get(1) : items.get(0);
+    JsonNode b = JSON.readTree(row.get("before").asString());
+    assertThat(b.get("role").asString()).isEqualTo(app.crm.common.audit.AuditQuery.HIDDEN);
+    assertThat(b.get("name").asString()).isEqualTo(app.crm.common.audit.AuditQuery.HIDDEN);
+    assertThat(b.get("amount").asInt()).isEqualTo(100);
+    JsonNode a = JSON.readTree(row.get("after").asString());
+    assertThat(a.get("status").asString()).isEqualTo("DONE");
+    assertThat(a.get("toRole").asString()).isEqualTo(app.crm.common.audit.AuditQuery.HIDDEN);
+    JsonNode e = JSON.readTree(row.get("extra").asString());
+    assertThat(e.get("currency").asString()).isEqualTo("USD");
+    assertThat(e.get("operator").asString()).isEqualTo(app.crm.common.audit.AuditQuery.HIDDEN);
+    assertThat(row.toString()).doesNotContain("被改的员工X8").doesNotContain("隐藏的人Q8").doesNotContain("\"超管\"");
+    // 筛选项：资金类记录的经办人连名字一起给
+    boolean found = false;
+    for (JsonNode o : options(f1, "").get("actors")) {
+      if (o.get("value").asString().equals("STAFF:" + by.id())) {
+        found = true;
+        assertThat(o.get("name").asString()).isEqualTo("经办人A8");
+      }
+    }
+    assertThat(found).isTrue();
+    // 关键字：财务搜藏起来的名字搜不到；搜经办人名字、原因照常
+    assertThat(list(f1, "?action=" + tag + "&q=" + enc("被改的员工X8")).get("items")).isEmpty();
+    assertThat(list(f1, "?action=" + tag + "&q=" + enc("隐藏的人Q8")).get("items")).isEmpty();
+    assertThat(list(f1, "?action=" + tag + "&q=" + enc("经办人A8")).get("items")).hasSize(2);
+    assertThat(list(f1, "?action=" + tag + "&q=" + enc("原因" + tag)).get("items")).hasSize(1);
+    // 超管：原样、对象名都有、关键字能搜改前改后
+    JsonNode s = list(sa, "?action=" + tag + "&objectType=staff").get("items").get(0);
+    assertThat(s.get("objectName").asString()).isEqualTo("被改的员工X8");
+    assertThat(JSON.readTree(s.get("before").asString()).get("name").asString()).isEqualTo("被改的员工X8");
+    assertThat(JSON.readTree(s.get("extra").asString()).get("operator").asString()).isEqualTo("隐藏的人Q8");
+    assertThat(list(sa, "?action=" + tag + "&q=" + enc("被改的员工X8")).get("items")).hasSize(1);
+    // 不是 JSON 对象的整个藏起来；null 还是 null
+    assertThat(app.crm.common.audit.AuditQuery.fundsView("[\"张三\"]")).isEqualTo("\"" + app.crm.common.audit.AuditQuery.HIDDEN + "\"");
+    assertThat(app.crm.common.audit.AuditQuery.fundsView(null)).isNull();
+  }
+
+  @Test
   @DisplayName("对象显示名批量查（🔴1，不按行逐条查）：一页 50 行、三种类型，每种类型只查一次")
   void 对象显示名批量查() {
     String tag = "batch-" + System.nanoTime();

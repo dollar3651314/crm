@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Descriptions, Input, Modal, Radio, Select, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { Bidi } from '../safeText';
 import type { TFunction } from 'i18next';
 import { REASON_COUNT, codePoints } from '../config/limits';
 import { ApiError, api, errorText } from '../api';
@@ -652,7 +653,10 @@ export function ApprovalDetailPage() {
               description={
                 <ul className="apr-suspends">
                   {d.suspends.map((s) => (
-                    <li key={s.id}>{t('apr.suspendLine', { reason: s.reason, at: s.at, by: s.by })}</li>
+                    <li key={s.id}>
+                      <Bidi multiline text={s.reason} />
+                      {t('apr.suspendMeta', { at: s.at, by: s.by })}
+                    </li>
                   ))}
                 </ul>
               }
@@ -664,7 +668,16 @@ export function ApprovalDetailPage() {
               showIcon
               data-testid="result"
               style={{ marginTop: 12 }}
-              message={d.resultReason ? t('apr.resultWithReason', { st: t(`apr.st.${d.status}`), reason: d.resultReason }) : t('apr.result', { st: t(`apr.st.${d.status}`) })}
+              message={
+                d.resultReason ? (
+                  <>
+                    {t('apr.resultWithReason', { st: t(`apr.st.${d.status}`) })}
+                    <Bidi multiline text={d.resultReason} />
+                  </>
+                ) : (
+                  t('apr.result', { st: t(`apr.st.${d.status}`) })
+                )
+              }
             />
           )}
           {/* 自己建的单：告诉他换一个有审批中心权限的账号来领（产品审查 PR #17 🟡4） */}
@@ -711,7 +724,11 @@ export function ApprovalDetailPage() {
               {d.history.map((h, k) => (
                 <li key={k}>
                   {historyLine(t, h, d.claimMinutes)}
-                  {h.reason && <div className="apr-reason">{h.reason}</div>}
+                  {h.reason && (
+                    <div className="apr-reason">
+                      <Bidi multiline text={h.reason} />
+                    </div>
+                  )}
                 </li>
               ))}
             </ol>

@@ -206,8 +206,9 @@ class RoleAdminTest extends AdminTestSupport {
       long audits = count("SELECT COUNT(*) FROM audit_log");
       getAs("/api/admin/staff/" + sa1.id(), OFFICE_IP, saC).andExpect(jsonPath("$.lastSuperAdmin").value(true)).andExpect(jsonPath("$.canDisable").value(false))
           .andExpect(jsonPath("$.canChangeRole").value(false));
-      postJson("/api/admin/staff/" + sa1.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict())
-          .andExpect(jsonPath("$.code").value("LAST_SUPER_ADMIN"));
+      // 禁用自己：谁都不能禁用自己（Amos 2026-12-11），先于"最后一个超管"被拒；"最后一个超管不能禁用"只剩并发时两个超管互相禁用会碰到（StaffConcurrencyTest）
+      postJson("/api/admin/staff/" + sa1.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.code").value("CANNOT_DISABLE_SELF"));
       // 改自己的角色：谁都不能改自己的角色（Amos 12-10 默认③），先于"最后一个超管"被拒；"最后一个超管不能改成别的角色"只剩并发时两个超管互改会碰到（StaffConcurrencyTest）
       postJson("/api/admin/staff/" + sa1.id() + "/role", OFFICE_IP, req("roleId", roleId("op")), saC).andExpect(status().isForbidden())
           .andExpect(jsonPath("$.code").value("CANNOT_CHANGE_OWN_ROLE"));
@@ -291,7 +292,8 @@ class RoleAdminTest extends AdminTestSupport {
     String name = uniq("财务助理");
     long helper = createRole(saC, name, "ALL", "ZJ-01", "ZJ-03");
     int v = version(helper);
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("ZJ-01", "ZJ-03", "ZJ-04"), "version", v), hC)
         .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HIGH_RISK_PERM")).andExpect(jsonPath("$.perms[0]").value("ZJ-04"));
     postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("ZJ-01"), "version", v), hC)
@@ -302,7 +304,8 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(perms(helper)).containsExactly("ZJ-01", "ZJ-03");
     assertThat(version(helper)).isEqualTo(v);
     assertThat(count("SELECT COUNT(*) FROM role")).isEqualTo(roles);
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
     // 只动非 ★：可以（★ 的 ZJ-03 原样保留）
     postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("ZJ-01", "ZJ-02", "ZJ-03"), "version", v), hC)
         .andExpect(status().isOk());
@@ -334,7 +337,8 @@ class RoleAdminTest extends AdminTestSupport {
     int v = version(helper);
     long roles = count("SELECT COUNT(*) FROM role");
     long rp = count("SELECT COUNT(*) FROM role_permission");
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("KH-01", "XT-06"), "version", v), hC)
         .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HIGH_RISK_PERM")).andExpect(jsonPath("$.perms[0]").value("XT-06"));
     postJson("/api/admin/roles", OFFICE_IP, req("name", uniq("偷偷"), "dataScope", "ALL", "perms", List.of("KH-01", "XT-06")), hC)
@@ -344,7 +348,8 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(count("SELECT COUNT(*) FROM role")).isEqualTo(roles);
     assertThat(count("SELECT COUNT(*) FROM role_permission")).isEqualTo(rp);
     assertThat(count("SELECT COUNT(*) FROM role_permission WHERE perm_code = 'XT-06' AND role_id = ?", helper)).isZero();
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
     // 超管照样能加
     postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("KH-01", "XT-06"), "version", v,
         "reason", "给文案改通知模板", "confirm", true), saC).andExpect(status().isOk());
@@ -414,7 +419,8 @@ class RoleAdminTest extends AdminTestSupport {
     Cookie hC = login(h1, OFFICE_IP);
     Staff sa2 = staff("sa", "SA2");
     Cookie sa2C = login(sa2, OFFICE_IP);
-    long audits = audits();
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     int pvSa2 = permVersion(sa2.id()), pvF9 = permVersion(f9.id());
     postJson("/api/admin/staff/" + sa2.id() + "/disable", OFFICE_IP, req(), hC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SUPER_ADMIN_ONLY"));
     postJson("/api/admin/staff/" + sa2.id() + "/role", OFFICE_IP, req("roleId", roleId("op")), hC).andExpect(status().isForbidden())
@@ -429,14 +435,15 @@ class RoleAdminTest extends AdminTestSupport {
     assertThat(permVersion(f9.id())).isEqualTo(pvF9);
     assertThat(liveSessions(sa2.id())).isEqualTo(1);
     getAs("/api/admin/me", OFFICE_IP, sa2C).andExpect(status().isOk());
-    assertThat(audits()).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"（Amos 2026-12-11，StarRefusalAuditTest）").isGreaterThan(stars0);
     // 改角色：原因必填、同一个角色不算改、销售类要团队（第 2 批）
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("cs"), "reason", " "), saC).andExpect(jsonPath("$.code").value("REASON_REQUIRED"));
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("fn")), saC).andExpect(jsonPath("$.code").value("SAME_ROLE"));
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("sl")), saC).andExpect(jsonPath("$.code").value("TEAM_REQUIRED"));
     assertThat(jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, f9.id())).isZero();
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, f9.id())).isEqualTo(roleId("fn"));
-    assertThat(audits()).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
     // 禁用：原因必填；已邀请的不能禁用；禁用后再禁用 409；恢复后原密码 + 2FA 能登录
     postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req("confirm", false), saC).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("CONFIRM_REQUIRED"));
@@ -444,17 +451,17 @@ class RoleAdminTest extends AdminTestSupport {
     Staff inv = staff("fn", "INV1", "INVITED");
     postJson("/api/admin/staff/" + inv.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
     assertThat(stOf(inv.id())).isEqualTo("INVITED");
-    assertThat(audits()).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
     Cookie f9C = login(f9, OFFICE_IP);
     // f9 是直接插库造的（没走邀请）：补一条用掉的邀请，表示激活过
     jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, used_at) VALUES (?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
         Tokens.sha256(Tokens.newToken()), f9.id());
     postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isOk());
     getAs("/api/admin/me", OFFICE_IP, f9C).andExpect(status().isUnauthorized());
-    long auditsDisabled = audits();
+    long auditsDisabled = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
     postJson("/api/admin/staff/" + f9.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NOT_ACTIVE"));
     assertThat(stOf(f9.id())).isEqualTo("DISABLED");
-    assertThat(audits()).isEqualTo(auditsDisabled);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(auditsDisabled);
     getAs("/api/admin/staff/" + f9.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canRestore").value(true)).andExpect(jsonPath("$.canDisable").value(false));
     postJson("/api/admin/staff/" + f9.id() + "/restore", OFFICE_IP, req("reason", "回来了"), saC).andExpect(status().isOk());
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");

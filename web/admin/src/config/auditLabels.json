@@ -18,6 +18,7 @@
     "启用角色": { "zh": "启用角色", "en": "Enable role" },
     "停用角色": { "zh": "停用角色", "en": "Disable role" },
     "越权访问": { "zh": "越权访问（被拒）", "en": "Unauthorized access (denied)" },
+    "越权·★": { "zh": "越权·★（被拒）", "en": "★ action denied" },
     "拒绝·服务器命令": { "zh": "拒绝服务器命令", "en": "Server command refused" },
     "重置 2FA": { "zh": "重置 2FA", "en": "Reset 2FA" },
     "新建": { "zh": "新建", "en": "Create" },
@@ -90,7 +91,8 @@
     "tty": { "zh": "终端", "en": "TTY" },
     "sshKeyFingerprint": { "zh": "SSH 密钥指纹", "en": "SSH key fingerprint" },
     "loginuidLocked": { "zh": "登录 UID 已锁定", "en": "Login UID locked" },
-    "invocationId": { "zh": "调用编号", "en": "Invocation ID" }
+    "invocationId": { "zh": "调用编号", "en": "Invocation ID" },
+    "notRecordedBefore": { "zh": "这之前一分钟内没单独记的次数", "en": "Earlier denials in that minute not logged separately" }
   },
   "values": {
     "staff.status": {
@@ -132,7 +134,11 @@
       "BAD_PASSWORD": { "zh": "密码不对", "en": "Wrong password" },
       "NOT_ACTIVE": { "zh": "账号没激活或已禁用", "en": "Account not active" },
       "RESET_EXPIRED": { "zh": "2FA 重置已过期", "en": "2FA reset expired" },
-      "BAD_TOTP": { "zh": "2FA 码不对", "en": "Wrong 2FA code" }
+      "BAD_TOTP": { "zh": "2FA 码不对", "en": "Wrong 2FA code" },
+      "HIGH_RISK_ROLE": { "zh": "已拒绝：带 ★ 的角色只有超管能分给员工", "en": "Denied: only a super admin can assign a ★ role" },
+      "HIGH_RISK_PERM": { "zh": "已拒绝：★ 权限点只有超管能分给角色", "en": "Denied: only a super admin can grant ★ permissions" },
+      "HIGH_RISK_SCOPE": { "zh": "已拒绝：带 ★ 的角色只有超管能改数据范围", "en": "Denied: only a super admin can change the data scope of a ★ role" },
+      "SUPER_ADMIN_ONLY": { "zh": "已拒绝：只有超管能做", "en": "Denied: super admin only" }
     },
     "*.emailCode": {
       "已验": { "zh": "已验", "en": "verified" }
@@ -142,6 +148,7 @@
     },
     "*.*": {
       "已改": { "zh": "已改", "en": "changed" },
+      "已隐藏": { "zh": "已隐藏", "en": "hidden" },
       "true": { "zh": "是", "en": "yes" },
       "false": { "zh": "否", "en": "no" }
     }

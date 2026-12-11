@@ -497,6 +497,10 @@ export function StaffDetailPage() {
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
       {done && <Alert type="success" showIcon message={done} style={{ marginBottom: 12 }} data-testid="done" />}
       {d?.lastSuperAdmin && <Alert type="info" showIcon message={t('staff.lastSaHint')} style={{ marginBottom: 12 }} />}
+      {/* 自己的详情页：说明为什么没有"禁用""改角色"（Amos 2026-12-11：谁都不能禁用自己；12-10：谁都不能改自己的角色） */}
+      {d?.self && !d.lastSuperAdmin && (d.status === 'ACTIVE' || d.status === 'INVITED') && (
+        <Alert type="info" showIcon data-testid="self-hint" message={t('staff.selfHint')} style={{ marginBottom: 12 }} />
+      )}
       {d?.status === 'VOIDED' && (
         <Alert
           type="info"
