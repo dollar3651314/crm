@@ -36,6 +36,18 @@ class TemplateStartupCheckTest {
     };
   }
 
+  @Autowired
+  java.time.Clock clock;
+
+  TemplateStartupCheck check(TemplateRepo r) {
+    return new TemplateStartupCheck(r, mailer, jdbc, clock);
+  }
+
+  /** 把以前发过的"模板有问题"提醒都挪到两天前，免得 24 小时一次的限制影响这次用例 */
+  void ageAlerts() {
+    jdbc.update("UPDATE mail_outbox SET created_at = ? WHERE kind = 'TEMPLATE_CHECK'", app.crm.common.time.ClockConfig.utc(clock).minusDays(2));
+  }
+
   long checkMails() {
     return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'TEMPLATE_CHECK'", Long.class);
   }
@@ -67,9 +79,9 @@ class TemplateStartupCheckTest {
         .containsExactly("STAFF_INVITE/zh.body：LINK evil.com");
     assertThat(TemplateStartupCheck.problems(replace(cur, "E49_ALERT", "zh", "提醒", "{operator} {staffId}"))).containsExactly("E49_ALERT/zh.body：MISSING_VAR reason");
     long m0 = checkMails();
-    assertThatThrownBy(() -> new TemplateStartupCheck(fake(replace(cur, "STAFF_CODE", "en", null, null)), mailer).afterSingletonsInstantiated())
+    assertThatThrownBy(() -> check(fake(replace(cur, "STAFF_CODE", "en", null, null))).afterSingletonsInstantiated())
         .isInstanceOf(IllegalStateException.class).hasMessageContaining("拒绝启动").hasMessageContaining("STAFF_CODE 当前版本缺英文");
-    new TemplateStartupCheck(repo, mailer).afterSingletonsInstantiated();
+    check(repo).afterSingletonsInstantiated();
     assertThat(checkMails()).as("库里没问题：不发提醒").isEqualTo(m0);
   }
 
@@ -93,7 +105,7 @@ class TemplateStartupCheckTest {
         "STAFF_CODE/zh.body：MISSING_VAR code", "STAFF_CODE/zh.body：UNKNOWN_VAR nope", "STAFF_CODE/zh.body：MISSING_VAR code", "STAFF_INVITE/en.body：VAR_SYNTAX");
     for (int i = 0; i < bad.size(); i++) {
       var rows = bad.get(i);
-      assertThatThrownBy(() -> new TemplateStartupCheck(fake(rows), mailer).afterSingletonsInstantiated()).as(want.get(i))
+      assertThatThrownBy(() -> check(fake(rows)).afterSingletonsInstantiated()).as(want.get(i))
           .isInstanceOf(IllegalStateException.class).hasMessageContaining("拒绝启动").hasMessageContaining(want.get(i));
     }
     assertThat(checkMails()).isEqualTo(m0);
@@ -108,8 +120,9 @@ class TemplateStartupCheckTest {
     rows = replace(rows, "E49_RESET", "en", "Reset\u202E", "Your 2FA was reset.");
     assertThat(TemplateStartupCheck.problems(rows)).containsExactlyInAnyOrder("STAFF_INVITE/zh.body：LINK evil.com", "STAFF_CODE/zh.body：TOO_LONG_RENDERED 20000",
         "E49_RESET/en.subject：BAD_CHAR U+202E");
+    ageAlerts();
     long m0 = checkMails();
-    new TemplateStartupCheck(fake(rows), mailer).afterSingletonsInstantiated();
+    check(fake(rows)).afterSingletonsInstantiated();
     List<java.util.Map<String, Object>> mails = jdbc.queryForList("SELECT to_addr, subject, body FROM mail_outbox WHERE kind = 'TEMPLATE_CHECK' ORDER BY id DESC LIMIT 2");
     assertThat(checkMails()).isEqualTo(m0 + 2);
     assertThat(mails).extracting(m -> m.get("to_addr")).containsExactlyInAnyOrder("alert1@example.test", "alert2@example.test");
@@ -118,6 +131,12 @@ class TemplateStartupCheckTest {
       assertThat((String) m.get("body")).contains("STAFF_INVITE / zh.body：LINK", "STAFF_CODE / zh.body：TOO_LONG_RENDERED", "E49_RESET / en.subject：BAD_CHAR")
           .doesNotContain("evil.com").doesNotContain("\u202E").contains("不影响发信").contains("mail still goes out");
     }
+    // 24 小时内再启动：不再发（复审 🟢4）；过了 24 小时再发
+    check(fake(rows)).afterSingletonsInstantiated();
+    assertThat(checkMails()).isEqualTo(m0 + 2);
+    ageAlerts();
+    check(fake(rows)).afterSingletonsInstantiated();
+    assertThat(checkMails()).isEqualTo(m0 + 4);
     // 只有告警的也不会被当成拒绝启动
     assertThat(TemplateStartupCheck.findings(rows)).noneMatch(TemplateStartupCheck.Finding::fatal);
     // 别让别的测试的发送任务把这两封捡去发

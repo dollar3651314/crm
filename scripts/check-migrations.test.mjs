@@ -1,8 +1,11 @@
 // scripts/check-migrations.mjs 的测试（node --test scripts/）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { checkSql, checkImmutable, tokenize, byVersion } from './check-migrations.mjs';
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { checkSql, checkImmutable, tokenize, byVersion, fileNameProblem } from './check-migrations.mjs';
 
 const ok = (sql) => assert.deepEqual(checkSql('V2.sql', sql), [], sql);
 const bad = (sql, re) => {
@@ -179,7 +182,7 @@ test('口子 1：只许 UPDATE permission SET high_risk = 0|1 WHERE code = 字�
   bad("UPDATE permission SET high_risk = 1 WHERE code = 'XT-06'; DELETE FROM permission;", /不在白名单/);
 });
 
-const V2 = "CREATE TABLE mail_outbox (id BIGINT NOT NULL AUTO_INCREMENT, subject VARCHAR(200) NOT NULL, body TEXT NULL COMMENT 'x', note VARCHAR(10) NULL DEFAULT 'a', name VARCHAR(10) CHARACTER SET latin1 NULL, kind VARCHAR(32) NOT NULL, PRIMARY KEY (id));";
+const V2 = "CREATE TABLE mail_outbox (id BIGINT NOT NULL AUTO_INCREMENT, subject VARCHAR(200) NOT NULL, body TEXT NULL COMMENT 'x', note VARCHAR(10) NULL DEFAULT 'a', name VARCHAR(10) CHARACTER SET latin1 NULL, kind VARCHAR(32) NOT NULL, attempts INT UNSIGNED NOT NULL DEFAULT 0, PRIMARY KEY (id));";
 const widen = (sql) => checkSql('V7.sql', sql, (() => { const m = new Map(); assert.deepEqual(checkSql('V2.sql', V2, m), []); return m; })());
 test('口子 2：mail_outbox 只放宽的 MODIFY 可以（VARCHAR 改大、改 TEXT / MEDIUMTEXT；TEXT 改 MEDIUMTEXT / LONGTEXT），能否为空和原来一样', () => {
   for (const sql of [
@@ -239,4 +242,62 @@ test('口子 2：缩小、改别的、别的表、找不到原来的定义一律
 
 test('按 Flyway 版本号排：V10 在 V9 后面', () => {
   assert.deepEqual(['V10__b.sql', 'V9__a.sql', 'V2_1__c.sql', 'V2__d.sql'].sort(byVersion), ['V2__d.sql', 'V2_1__c.sql', 'V9__a.sql', 'V10__b.sql']);
+});
+
+// PR #19 第 4 轮复审 🟡1：用一条不生效的语句（IF NOT EXISTS、另一个大小写、另一个库）伪造"原来的定义"，再让 MODIFY 缩小 / 换类型。
+// 两道各自查：同名表不许再建（第一条报错）；就算有人去掉这一道，MODIFY 也按真正的原定义比（第二条报错）。
+test('口子 2 复审 🟡1：伪造原来的定义（X1～X5）都拦，CREATE 和后面的 MODIFY 各报一条', () => {
+  const cases = [
+    // X1 IF NOT EXISTS 伪造成 VARCHAR(10)，再"放宽"到 20（真列是 VARCHAR(200)，等于缩小）
+    ['CREATE TABLE IF NOT EXISTS mail_outbox (subject VARCHAR(10) NOT NULL);\nALTER TABLE mail_outbox MODIFY subject VARCHAR(20) NOT NULL;', /只能改大/],
+    // X2 伪造成可以为空，再改成可以为空
+    ['CREATE TABLE IF NOT EXISTS mail_outbox (subject VARCHAR(10) NULL);\nALTER TABLE mail_outbox MODIFY subject VARCHAR(2200) NULL;', /能不能为空/],
+    // X3 伪造 attempts 是 VARCHAR(1)（真列是 INT UNSIGNED DEFAULT 0）
+    ['CREATE TABLE IF NOT EXISTS mail_outbox (attempts VARCHAR(1) NOT NULL);\nALTER TABLE mail_outbox MODIFY attempts VARCHAR(2) NOT NULL;', /DEFAULT/],
+    // X4 另一个大小写（Linux 上是另一张表）
+    ['CREATE TABLE MAIL_OUTBOX (subject VARCHAR(10) NOT NULL);\nALTER TABLE MAIL_OUTBOX MODIFY subject VARCHAR(20) NOT NULL;', /表名要和原来建表时一样/],
+    // X5 另一个库
+    ['CREATE TABLE IF NOT EXISTS other.mail_outbox (subject VARCHAR(10) NOT NULL);\nALTER TABLE other.mail_outbox MODIFY subject VARCHAR(20) NOT NULL;', /不能带库名/],
+  ];
+  for (const [sql, re] of cases) {
+    const p = widen(sql);
+    assert.equal(p.length, 2, `${sql}\n${p.join('\n')}`);
+    assert.match(p[0], /前面的迁移已经建过同名的表/, sql);
+    assert.match(p[1], re, sql);
+  }
+});
+
+test('口子 2 复审 🟡1：表名带库名、大小写和原来不一样的 MODIFY 拦；另一个写法的 ADD COLUMN 不算进原来的表；同名表不许再建', () => {
+  assert.match(widen('ALTER TABLE crm.mail_outbox MODIFY body MEDIUMTEXT NULL;').join(), /不能带库名/);
+  assert.match(widen('ALTER TABLE `crm`.`mail_outbox` MODIFY body MEDIUMTEXT NULL;').join(), /不能带库名/);
+  assert.match(widen('ALTER TABLE MAIL_OUTBOX MODIFY body MEDIUMTEXT NULL;').join(), /表名要和原来建表时一样/);
+  assert.match(widen('ALTER TABLE Mail_Outbox MODIFY body MEDIUMTEXT NULL;').join(), /表名要和原来建表时一样/);
+  // 反引号不算换写法
+  assert.deepEqual(widen('ALTER TABLE `mail_outbox` MODIFY body MEDIUMTEXT NULL;'), []);
+  // 在 MAIL_OUTBOX（另一张表）上加的列，不能拿来当 mail_outbox 的原定义
+  assert.match(widen('ALTER TABLE MAIL_OUTBOX ADD COLUMN z VARCHAR(1) NOT NULL;\nALTER TABLE mail_outbox MODIFY z VARCHAR(2) NOT NULL;').join(), /找不到/);
+  assert.match(widen('ALTER TABLE other.mail_outbox ADD COLUMN z VARCHAR(1) NOT NULL;\nALTER TABLE mail_outbox MODIFY z VARCHAR(2) NOT NULL;').join(), /找不到/);
+  // 同名表再建：不分大小写、带不带库名、带不带 IF NOT EXISTS
+  for (const sql of ['CREATE TABLE mail_outbox (id INT);', 'CREATE TABLE IF NOT EXISTS `crm`.`mail_outbox` (id INT);', 'CREATE TABLE Mail_Outbox (id INT);']) {
+    assert.match(widen(sql).join(), /前面的迁移已经建过同名的表/, sql);
+  }
+  // 没建过的表照常能建；同一个文件里也一样只许一次
+  assert.deepEqual(widen('CREATE TABLE notify_x (id INT);'), []);
+  assert.match(checkSql('V9.sql', 'CREATE TABLE a (id INT);\nCREATE TABLE IF NOT EXISTS a (id BIGINT);').join(), /已经建过/);
+});
+
+test('复审 🟢2：迁移文件名只认 V<版本>__<说明>.sql，R__ / U__ / 别的名字拦', () => {
+  for (const f of ['V1__doc_seq.sql', 'V2_1__x.sql', 'V10.2__y.sql']) assert.equal(fileNameProblem(f), null, f);
+  for (const f of ['R__views.sql', 'U7__undo.sql', 'V7_mail.sql', 'v8__x.sql', 'V__x.sql', 'notes.sql', 'Vx__a.sql']) assert.match(fileNameProblem(f) ?? '', /只许 V/, f);
+});
+
+test('复审 🟢2：命令行跑整个目录时也拦 R__ 文件（不只是函数）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+  writeFileSync(join(dir, 'V1__a.sql'), 'CREATE TABLE a (id INT);');
+  const okRun = spawnSync(process.execPath, [new URL('./check-migrations.mjs', import.meta.url).pathname, dir], { encoding: 'utf8' });
+  assert.equal(okRun.status, 0, okRun.stdout);
+  writeFileSync(join(dir, 'R__view.sql'), 'CREATE TABLE b (id INT);');
+  const r = spawnSync(process.execPath, [new URL('./check-migrations.mjs', import.meta.url).pathname, dir], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /R__view\.sql：迁移文件名只许 V/);
 });

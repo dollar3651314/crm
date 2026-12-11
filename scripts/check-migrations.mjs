@@ -8,7 +8,9 @@
 //   ALTER TABLE 表 ADD ...[, ADD ...]              （每个子句都要以 ADD 开头；不许 DROP / CHANGE / RENAME / ALTER 列）
 //   两个 Amos 明确同意的窄口子（2026-12-11，第 1 批 D3b PR #19），只为这两种情况，别的照拦：
 //     UPDATE permission SET high_risk = 0|1 WHERE code = 'XX-00'   （给权限点改 ★，checkHighRiskUpdate）
-//     ALTER TABLE mail_outbox MODIFY 列 更大的类型 ...             （只放宽、不缩小、不改能否为空，widenProblem）
+//     ALTER TABLE mail_outbox MODIFY 列 更大的类型 ...             （只放宽、不缩小、不改能否为空，widenProblem；表名不带库名、大小写和原来建表时一样）
+//   同名的表（不分大小写、带不带库名）只许建一次：再建会让"原来的定义"被伪造（PR #19 第 4 轮复审 🟡1）。
+//   迁移文件名只认 Flyway 的版本迁移 V<版本>__<说明>.sql（R__ 可重复迁移、U__ 撤销迁移不许，复审 🟢2）。
 //   INSERT INTO 表 ...                               （不许 ON DUPLICATE KEY UPDATE：那是改旧行）
 //   对 audit_log（带不带库名都算）：只许 CREATE TABLE 和 INSERT（审计只增，第 1 批建表）。
 //   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给只增的表（audit_log、approval_step，后者 PR #17 运维安全审查 🟡5；staff_notice、notice_read，第 1 批 D3a）加"拦改删"的触发器——
@@ -230,13 +232,23 @@ function readColumn(cl) {
   return { col: nameTk.v.toLowerCase(), type: typeTk.v.toUpperCase(), size, notNull, extra, rest };
 }
 
+/** 表名原样（最后一段，不转小写）和带没带库名 */
+function tableRef(toks, pos) {
+  const { name, next } = readName(toks, pos);
+  if (!name) return { name, raw: null, qualified: false, next };
+  let dots = 0;
+  for (let k = pos; k < next; k++) if (toks[k].t === 'punct' && toks[k].v === '.') dots++;
+  return { name, raw: toks[next - 1].v, qualified: dots > 0, next };
+}
+
 /** 把一条语句里建的表、加的列记进 schema（Map<表, Map<列, 定义>>），给后面的 MODIFY 核对用 */
 export function recordSchema(toks, schema) {
   if (W(toks[0], 'CREATE') && W(toks[1], 'TABLE')) {
     let p = 2;
     if (W(toks[p], 'IF')) p += 3;
-    const { name, next } = readName(toks, p);
-    if (!name || toks[next]?.v !== '(') return;
+    const { name, next, raw, qualified } = tableRef(toks, p);
+    // 已经记过的表不覆盖（复审 🟡1：CREATE TABLE IF NOT EXISTS 同名表在 MySQL 里不生效，覆盖了就等于伪造了原来的定义；checkStatement 也会拦）
+    if (!name || toks[next]?.v !== '(' || schema.has(name)) return;
     let depth = 0;
     let end = next;
     for (; end < toks.length; end++) {
@@ -249,13 +261,16 @@ export function recordSchema(toks, schema) {
       const c = readColumn(cl);
       if (c) cols.set(c.col, c);
     }
+    cols.raw = raw;
+    cols.qualified = qualified;
     schema.set(name, cols);
     return;
   }
   if (W(toks[0], 'ALTER') && W(toks[1], 'TABLE')) {
-    const { name, next } = readName(toks, 2);
+    const { name, next, raw, qualified } = tableRef(toks, 2);
     const cols = schema.get(name);
-    if (!cols) return;
+    // 只有写法和原来建表时一模一样（不带库名、大小写一样）才是同一张表；别的写法可能是另一张表，不记
+    if (!cols || qualified || cols.qualified || raw !== cols.raw) return;
     for (const cl of splitClauses(toks.slice(next))) {
       if (W(cl[0], 'ADD')) {
         const body = W(cl[1], 'COLUMN') ? cl.slice(2) : cl.slice(1);
@@ -271,9 +286,13 @@ export function recordSchema(toks, schema) {
 }
 
 /** 一个 MODIFY 子句的问题（没问题返回 null）。schema 没给或找不到原来的列一律拦 */
-function widenProblem(table, cl, schema) {
+function widenProblem(table, cl, schema, ref) {
   const pre = `ALTER TABLE ${table} MODIFY`;
   if (!WIDEN_TABLES.has(table)) return `ALTER TABLE ${table} 里有不是 ADD 的子句（只许加，不许删、改、改名；只放宽的 MODIFY 只许用在 ${[...WIDEN_TABLES].join('、')}）`;
+  // 复审 🟡1：只认不带库名、大小写和原来 CREATE TABLE 一样的表名（Linux 上 MAIL_OUTBOX、other.mail_outbox 是别的表）
+  if (ref.qualified) return `${pre}：表名不能带库名（只放宽的 MODIFY 只认和原来建表时一样的写法）`;
+  const tbl = schema?.get(table);
+  if (tbl && (tbl.qualified || tbl.raw !== ref.raw)) return `${pre}：表名要和原来建表时一样（原来写的是 ${tbl.raw}）`;
   const body = W(cl[1], 'COLUMN') ? cl.slice(2) : cl.slice(1);
   const now = readColumn(body);
   if (!now) return `${pre} 读不懂`;
@@ -310,7 +329,10 @@ function checkStatement(toks, schema) {
       p++;
       if (W(toks[p], 'IF')) p += 3;
       const { name } = readName(toks, p);
-      return name ? null : 'CREATE TABLE 没有表名';
+      if (!name) return 'CREATE TABLE 没有表名';
+      // 复审 🟡1：同名表（不分大小写、带不带库名、带不带 IF NOT EXISTS）前面的迁移已经建过，再建一次要么不生效、要么是另一张同名表，都会让检查记错原来的定义
+      if (schema?.has(name)) return `CREATE TABLE ${name}：前面的迁移已经建过同名的表（IF NOT EXISTS 在 MySQL 里不生效；大小写不同、带库名的是另一张表），不许再建`;
+      return null;
     }
     const unique = W(toks[p], 'UNIQUE');
     if (unique) p++;
@@ -323,13 +345,14 @@ function checkStatement(toks, schema) {
     return `不在白名单里的 CREATE：${head}`;
   }
   if (W(toks[0], 'ALTER') && W(toks[1], 'TABLE')) {
-    const { name, next } = readName(toks, 2);
+    const ref = tableRef(toks, 2);
+    const { name, next } = ref;
     if (!name) return 'ALTER TABLE 没有表名';
     if (name === 'audit_log') return '改 audit_log 的表结构（审计只增；要加列先交审）';
     const clauses = splitClauses(toks.slice(next));
     for (const cl of clauses) {
       if (W(cl[0], 'MODIFY')) {
-        const w = widenProblem(name, cl, schema);
+        const w = widenProblem(name, cl, schema, ref);
         if (w) return w;
         continue;
       }
@@ -369,6 +392,11 @@ export function checkSql(name, sql, schema = new Map()) {
     recordSchema(s, schema);
   }
   return out;
+}
+
+/** 文件名只认版本迁移 V<数字>[._<数字>]__<说明>.sql（复审 🟢2：R__ 可重复迁移 Flyway 最后才跑、每次内容变了就重跑，U__ 是撤销迁移，都不在这套"只加不删"的检查里） */
+export function fileNameProblem(f) {
+  return /^V\d+(?:[._]\d+)*__[^/\\]+\.sql$/.test(f) ? null : `${f}：迁移文件名只许 V<版本>__<说明>.sql（不许 R__ 可重复迁移、U__ 撤销迁移或别的名字）`;
 }
 
 /** 按 Flyway 的版本号排（V10 在 V9 后面），只放宽的 MODIFY 要按顺序读前面的列定义 */
@@ -422,7 +450,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort(byVersion);
   const now = new Map(files.map((f) => [f, readFileSync(join(dir, f), 'utf8')]));
   const schema = new Map();
-  const problems = files.flatMap((f) => checkSql(f, now.get(f), schema));
+  const problems = files.map(fileNameProblem).filter(Boolean);
+  problems.push(...files.flatMap((f) => checkSql(f, now.get(f), schema)));
   if (ref) {
     const base = baseFiles(ref, dir);
     if (base === null) console.log(`${ref} 上还没有迁移目录，这次不查"已有迁移不能改"`);

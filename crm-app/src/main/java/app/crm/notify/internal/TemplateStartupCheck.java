@@ -1,8 +1,10 @@
 package app.crm.notify.internal;
 
+import app.crm.common.time.ClockConfig;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import app.crm.notify.api.TemplateText;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,6 +13,7 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -24,7 +27,7 @@ import org.springframework.stereotype.Component;
  *   <li><b>不影响发信的</b>（网址、展开后太长、看不见的字、空、太长……）→ 记 WARN，给 SECURITY_ALERT_EMAILS 发一封固定正文的提醒
  *       （{@link TemplateMailer#templateCheckWarning}），照常启动。展开后太长的主题由 MailOutbox 截到列宽，不会写库失败。</li>
  * </ul>
- * 每次启动都会再查、再提醒，直到有人在后台把模板改好保存。恢复办法写在项目地图第 29 条。
+ * 每次启动都会再查；提醒 24 小时内最多发一次（复审 🟢4，按发件箱里最近一封 TEMPLATE_CHECK 的时间），直到有人在后台把模板改好保存。恢复办法写在项目地图第 29 条。
  */
 @Component
 class TemplateStartupCheck implements SmartInitializingSingleton {
@@ -35,10 +38,21 @@ class TemplateStartupCheck implements SmartInitializingSingleton {
 
   private final TemplateRepo repo;
   private final TemplateMailer mailer;
+  private final JdbcTemplate jdbc;
+  private final Clock clock;
 
-  TemplateStartupCheck(TemplateRepo repo, TemplateMailer mailer) {
+  TemplateStartupCheck(TemplateRepo repo, TemplateMailer mailer, JdbcTemplate jdbc, Clock clock) {
     this.repo = repo;
     this.mailer = mailer;
+    this.jdbc = jdbc;
+    this.clock = clock;
+  }
+
+  /** 24 小时内发过"模板有问题"的提醒就不再发（PR #19 第 4 轮复审 🟢4：容器反复重启时不连发很多封）；只记日志 */
+  boolean alertedRecently() {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = ? AND created_at >= ?", Long.class,
+        TemplateMailer.TEMPLATE_CHECK_KIND, ClockConfig.utc(clock).minusHours(24));
+    return n != null && n > 0;
   }
 
   /** 一处问题：键、字段（缺行时是 zh / en）、代码、细节（可能是库里的原文，只写日志、不进提醒信） */
@@ -69,6 +83,10 @@ class TemplateStartupCheck implements SmartInitializingSingleton {
     List<Finding> warn = all.stream().filter(f -> !f.fatal()).toList();
     if (warn.isEmpty()) return;
     log.warn("通知模板有不影响发信的问题，照常启动，已给安全提醒邮箱发提醒（见项目地图第 29 条）：{}", String.join("；", warn.stream().map(Finding::full).toList()));
+    if (alertedRecently()) {
+      log.warn("24 小时内已经发过通知模板有问题的提醒，这次不再发");
+      return;
+    }
     mailer.templateCheckWarning(warn.stream().map(Finding::brief).toList());
   }
 
