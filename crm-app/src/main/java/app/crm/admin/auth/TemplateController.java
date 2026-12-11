@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 设置 › 通知模板（说明书 32 的 TZ-3：超管 XT-06 可改，改动进审计，变量不能删；第 1 批 D3b）。要 XT-06（Q4：按权限点，现在只有超管有）。
- * 保存要原因（必填、最多 500 个字、不能有换行和看不见的字）和二次确认；改模板是高危操作（★ 审计 + 固定正文的安全提醒，Q5）。
+ * 保存要原因（{@link Reasons}：必填、最多 500 个字、可以换行、不能有控制字符和看不见的字）和二次确认；改模板是高危操作（★ 审计 + 固定正文的安全提醒，Q5）。
  */
 @RestController
 @RequiresPermission("XT-06")
@@ -49,11 +49,11 @@ class TemplateController {
   @PostMapping("/api/admin/mail-templates/{key}")
   Map<String, Object> save(@PathVariable String key, @RequestBody SaveReq r, HttpServletRequest req) {
     templates.checkEditable(key);
-    Reasons.check(r.reason(), "原因必填");
-    Reset2faService.checkChars("REASON_INVALID", "原因", r.reason().strip());
+    String why = Reasons.check(r.reason(), "原因必填");
+    Reasons.checkChars(why);
     if (!Boolean.TRUE.equals(r.confirm())) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
     AdminContext ctx = AdminContext.of(req);
-    int v = templates.save(new Templates.Editor(ctx.staffId(), ctx.name(), ctx.ip()), key, r.zh(), r.en(), r.baseVersion(), r.reason());
+    int v = templates.save(new Templates.Editor(ctx.staffId(), ctx.name(), ctx.ip()), key, r.zh(), r.en(), r.baseVersion(), why);
     return Map.of("version", v);
   }
 }

@@ -30,6 +30,9 @@ crm:
     # 审批单定时释放不自己跑（用例手动调 ApprovalCenter.releaseExpired，结果确定）
     release-poll-ms: 3600000
     release-initial-delay-ms: 3600000
+  admin:
+    # "越权·★"补记不自己跑（用例手动调 StarRefusalAudit.flushExpired / flushAll，结果确定）
+    star-audit-flush-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   ops:
     token-file: ${java.io.tmpdir}/crm-ops-token-test

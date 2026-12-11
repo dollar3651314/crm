@@ -471,3 +471,35 @@ test('手机宽度（产品审查 PR #17 🟡2、🟢2）：统计缩成一行�
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('button', { name: '新建测试审批单' })).toHaveClass('ant-btn-link');
 });
+
+test('原因可以换行（Amos 2026-12-11）：挂起原因、结果里的驳回原因、审批记录里的原因都按换行显示（bdi 隔开方向、white-space: pre-line），控制符照样看得见', async () => {
+  const d = (over: object) => () => json(detail(over));
+  loggedIn(
+    routes({
+      '/api/admin/approvals/2': d({ id: 2, status: 'SUSPENDED', canAct: false, why: 'SUSPENDED', suspends: [{ id: 7, reason: '风控复核\n第二行', at: '2026-12-09 10:05:00', by: '风控R' }] }),
+      '/api/admin/approvals/3': d({
+        id: 3,
+        status: 'REJECTED',
+        due: null,
+        canAct: false,
+        why: 'FINISHED',
+        resultReason: '资料不全\n缺身份证‮反面',
+        finishedAt: '2026-12-09 11:00:00',
+        history: [{ at: '2026-12-09 11:00:00', actor: '客服K2', actorType: 'STAFF', action: '驳回', reason: '资料不全\n缺身份证‮反面', after: '{}' }],
+      }),
+    }),
+    CS,
+  );
+  const r2 = renderAt('/approvals/2');
+  const sus = await screen.findByTestId('suspends', {}, LONG);
+  const b = sus.querySelector('bdi.bidi-ml') as HTMLElement;
+  expect(b.textContent).toBe('风控复核\n第二行');
+  expect(sus).toHaveTextContent('（风控R · 2026-12-09 10:05:00）');
+  r2.unmount();
+  renderAt('/approvals/3');
+  const result = await screen.findByTestId('result', {}, LONG);
+  expect(result).toHaveTextContent('这张单的结果：已驳回，原因：');
+  expect((result.querySelector('bdi.bidi-ml') as HTMLElement).textContent).toBe('资料不全\n缺身份证\\u202E反面');
+  const hist = document.querySelector('.aphist .apr-reason bdi.bidi-ml') as HTMLElement;
+  expect(hist.textContent).toBe('资料不全\n缺身份证\\u202E反面');
+});

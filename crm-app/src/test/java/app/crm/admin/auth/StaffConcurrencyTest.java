@@ -453,13 +453,15 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     Cookie hC = login(hr(saC), OFFICE_IP);
     String email = "stargate" + System.nanoTime() + "@example.test";
     long staffN = count("SELECT COUNT(*) FROM staff");
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
     Res r = starGate(p, () -> postJson("/api/admin/staff", OFFICE_IP, req("email", email, "name", "Star", "roleId", p), hC).andReturn());
     assertThat(r).isEqualTo(new Res(403, "HIGH_RISK_ROLE"));
     assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN);
     assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email)).isZero();
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
   }
 
@@ -475,7 +477,8 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", from, t.id());
     int pv = jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, t.id());
     long sessions = liveSessions(t.id());
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
     Res r = starGate(p, () -> postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", p), hC).andReturn());
     assertThat(r).isEqualTo(new Res(403, "HIGH_RISK_ROLE"));
@@ -483,7 +486,8 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     assertThat(jdbc.queryForObject("SELECT perm_version FROM staff WHERE id = ?", Integer.class, t.id())).isEqualTo(pv);
     assertThat(liveSessions(t.id())).isEqualTo(sessions);
     assertThat(statusOf(t.id())).isEqualTo("ACTIVE");
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
   }
 
@@ -497,13 +501,15 @@ class StaffConcurrencyTest extends ConcurrencySupport {
     jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", p, d.id());
     jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, used_at) VALUES (?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
         Tokens.sha256(Tokens.newToken()), d.id());
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
     Res r = starGate(p, () -> postJson("/api/admin/staff/" + d.id() + "/restore", OFFICE_IP, req(), hC).andReturn());
     assertThat(r).isEqualTo(new Res(403, "HIGH_RISK_ROLE"));
     assertThat(statusOf(d.id())).isEqualTo("DISABLED");
     assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, d.id())).isEqualTo(p);
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
   }
 

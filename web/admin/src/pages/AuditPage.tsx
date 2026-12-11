@@ -52,6 +52,15 @@ interface Options {
 /** 查不到对照的值：原样显示，后面灰字"原始值"（🔴1） */
 export function RawText({ v }: { v: Shown }) {
   const { t } = useTranslation();
+  // 藏起来的值：虚线下划线 + 悬停说明（PR #20 审查 🟢4：只看到"已隐藏 → 已隐藏"看不出为什么）
+  if (v.hidden)
+    return (
+      <Tooltip title={t('audit.hiddenTip')}>
+        <span className="hidden-val" data-testid="hidden-val" tabIndex={0} aria-label={`${v.text}（${t('audit.hiddenTip')}）`}>
+          <Bidi text={v.text} />
+        </span>
+      </Tooltip>
+    );
   if (!v.raw) return <Bidi text={v.text} />;
   return (
     <>
@@ -316,7 +325,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
         </div>
       )}
       <div className="filters" id="au-filters" hidden={narrow && !showFilters}>
-        <Input.Search allowClear aria-label={t('audit.search')} placeholder={t('audit.search')} value={q} className="f-q f-q-wide" status={qErr ? 'error' : undefined}
+        <Input.Search allowClear aria-label={t(superAdmin ? 'audit.search' : 'audit.searchFunds')} placeholder={t(superAdmin ? 'audit.search' : 'audit.searchFunds')} value={q} className="f-q f-q-wide" status={qErr ? 'error' : undefined}
           onChange={(e) => setQ(e.target.value)} onSearch={search} />
         <Select allowClear aria-label={t('audit.col.category')} placeholder={t('audit.col.category')} value={f.category} className="f-sel"
           onChange={(v) => filter({ category: v })}
@@ -354,7 +363,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
               <div className="subtle"><Bidi text={actorLabel(t, lang, r)} /> · {r.at}</div>
               <div><ObjectCell r={r} /> <span className="subtle">· <RawText v={categoryLabel(lang, r.category)} /></span></div>
               <Changes r={r} />
-              {r.reason && <div className="subtle">{t('audit.col.reason')}{t('audit.colon')}<Bidi text={r.reason} /></div>}
+              {r.reason && <div className="subtle">{t('audit.col.reason')}{t('audit.colon')}<Bidi multiline text={r.reason} /></div>}
             </div>
           ))}
           {data && data.total > 0 && (
@@ -400,7 +409,7 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
               },
               { title: t('audit.col.object'), key: 'object', render: (_: unknown, r) => <ObjectCell r={r} /> },
               { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <Changes r={r} /> },
-              { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <Bidi text={v} /> : '—') },
+              { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <Bidi multiline text={v} /> : '—') },
             ]}
           />
           {data && data.total > 0 && (

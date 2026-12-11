@@ -114,7 +114,8 @@ public class StaffService {
     m.put("canReset2fa", ctx.has(Perms.XT_09) && ctx.staffId() != id && "ACTIVE".equals(r.status()) && saOk);
     m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && saOk);
     m.put("lastSuperAdmin", lastSa);
-    m.put("canDisable", ctx.has(Perms.XT_01) && "ACTIVE".equals(r.status()) && saOk && !lastSa);
+    // 谁都不能禁用自己（Amos 2026-12-11）：不给按钮，接口另回 403 CANNOT_DISABLE_SELF
+    m.put("canDisable", ctx.has(Perms.XT_01) && "ACTIVE".equals(r.status()) && saOk && !lastSa && ctx.staffId() != id);
     // 恢复还要角色是启用的（PR #12 运维安全审查 🟢2）；只差角色这一条时给 restoreBlocked，前端把"恢复"按钮灰掉并写原因（PR #13 产品审查 🟡2）
     boolean restorable = ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id);
     boolean roleActive = "ACTIVE".equals(r.roleStatus());
@@ -180,9 +181,11 @@ public class StaffService {
     return "sl".equals(roleCode) || "slm".equals(roleCode);
   }
 
-  private static void requireReason(String reason, boolean confirmed) {
-    Reasons.check(reason, "原因必填");
+  /** 原因（{@link Reasons#check}：可以换行）+ 二次确认；返回整理好的原因（\r\n 换成 \n、去掉首尾空白），写审计、发邮件都用它 */
+  private static String requireReason(String reason, boolean confirmed) {
+    String r = Reasons.check(reason, "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
+    return r;
   }
 
   private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role) {
@@ -211,7 +214,7 @@ public class StaffService {
     if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）。
     // 全局锁顺序（见 lockTarget）：新建的是超管时先锁在职超管集合，再锁角色，再插员工
     StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
@@ -253,7 +256,7 @@ public class StaffService {
   /** 重发邀请（AC-14-54）：只给"已邀请"的；旧链接作废 */
   @Transactional
   public void resend(AdminContext ctx, long id, String reason, boolean confirmed) {
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -276,7 +279,7 @@ public class StaffService {
    */
   @Transactional
   public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     Locked l = lockTarget(id);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
@@ -319,12 +322,14 @@ public class StaffService {
   /**
    * 禁用（R-14-09，第 1 批 D1；XT-01 ★：原因必填、二次确认、高危审计）：在职 → 已禁用，这个人的会话全部失效。
    * 最后一个在职超管不能禁用（AC-14-52，锁住全部在职超管再数，两个超管同时互相禁用也不会一个都不剩）；超管行只有超管能禁用。
+   * 谁都不能禁用自己，超管也不行（Amos 2026-12-11）：403 CANNOT_DISABLE_SELF，在加锁、改任何东西之前就拒（会话、审批单、审计、邮件都不动）。
    * TODO(第 2 批)：名下有客户、是 IB 对接销售或有未完成跟进的销售 → 拒绝"请先离职交接"（R-12-11、AC-14-53，客户第 2 批才有）。
    * 手上已领取的审批单同一事务释放回待领取（R-14-09、说明书 16.7；第 1 批 D2）：锁顺序 员工行 → 会话行 → 审批单，和领取、审批的"员工行 → 审批单"同向。
    */
   @Transactional
   public void disable(AdminContext ctx, long id, String reason, boolean confirmed) {
-    requireReason(reason, confirmed);
+    String why = requireReason(reason, confirmed);
+    if (ctx.staffId() == id) throw new BizException(403, CANNOT_DISABLE_SELF, "不能禁用自己，请另一位有权限的人来操作");
     Locked l = lockTarget(id);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
@@ -338,8 +343,11 @@ public class StaffService {
     int sessions = repo.revokeAll(id, now());
     int released = approvals.releaseClaimsOf(id, perm -> false, Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_STAFF_DISABLED);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "禁用", Map.of("status", "ACTIVE"),
-        Map.of("status", "DISABLED", "sessionsRevoked", sessions, "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
+        Map.of("status", "DISABLED", "sessionsRevoked", sessions, "approvalsReleased", released), null, ctx.ip(), why, true));
   }
+
+  /** 禁用自己被拒（Amos 2026-12-11） */
+  static final String CANNOT_DISABLE_SELF = "CANNOT_DISABLE_SELF";
 
   /** 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null）；roles 是按顺序锁住的角色行 */
   private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa, Map<Long, StaffAuthRepo.RoleFull> roles) {
@@ -394,7 +402,7 @@ public class StaffService {
    */
   @Transactional
   public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     // 谁都不能改自己的角色，超管也不行（Amos 12-10 默认③）
     if (ctx.staffId() == id) throw new BizException(403, "CANNOT_CHANGE_OWN_ROLE", "不能改自己的角色，请另一位有权限的人来改");
     Locked l = lockTarget(id, roleId);

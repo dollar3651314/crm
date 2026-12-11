@@ -116,9 +116,11 @@ public class RoleService {
     return m;
   }
 
-  private static void requireReason(String reason, boolean confirmed) {
-    Reasons.check(reason, "原因必填");
+  /** 原因（{@link Reasons#check}：可以换行）+ 二次确认；返回整理好的原因 */
+  private static String requireReason(String reason, boolean confirmed) {
+    String r = Reasons.check(reason, "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
+    return r;
   }
 
   /** 校验并规范化：名称去首尾空格、1～64 字；数据范围三选一；权限点至少一个、都认识、不含作废的。一次报出全部问题（C56） */
@@ -165,7 +167,7 @@ public class RoleService {
   @Transactional
   public long create(AdminContext ctx, String name, String scope, List<String> perms, String reason, boolean confirmed) {
     Set<String> ps = validate(name, scope, perms);
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     String n = name.strip();
     Set<String> hi = highRisk(ps);
     if (!ctx.superAdmin() && !hi.isEmpty()) throw highRiskOnlySa(hi);
@@ -194,7 +196,7 @@ public class RoleService {
     if (r == null) throw new BizException(404, "NOT_FOUND", "没有这个角色");
     if ("sa".equals(r.code())) throw superAdminLocked();
     Set<String> ps = validate(name, scope, perms);
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     if (r.version() != version) throw changed();
     String n = name.strip();
     if (r.builtin() && !n.equals(r.name())) throw new BizException(400, "PRESET_NAME", "预置角色不能改名，权限点和数据范围可以改",
@@ -252,7 +254,7 @@ public class RoleService {
     StaffAuthRepo.RoleFull r = repo.roleForUpdate(id);
     if (r == null) throw new BizException(404, "NOT_FOUND", "没有这个角色");
     if ("sa".equals(r.code())) throw superAdminLocked();
-    requireReason(reason, confirmed);
+    reason = requireReason(reason, confirmed);
     if (r.version() != version) throw changed();
     String to = enable ? "ACTIVE" : "DISABLED";
     if (to.equals(r.status())) throw new BizException(409, "ROLE_STATUS_SAME", enable ? "这个角色已经是启用的" : "这个角色已经停用了");

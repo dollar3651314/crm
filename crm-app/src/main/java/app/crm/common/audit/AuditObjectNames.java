@@ -10,6 +10,7 @@ import java.util.Map;
  *
  * <p><b>数据范围</b>：{@code superAdmin} 为 false 时（只能看"资金"类的人），实现只返回看审计这一行本来就能知道的编号类信息，
  * 不返回这个人在别处看不到的名字（例如员工姓名、角色名）；拿不准就不返回，页面显示"类型 #编号"。
+ * 他能看到的名字只有资金类记录的经办人名字（Amos 2026-12-11 的一条规则，见 {@link AuditQuery} 类注释）。
  */
 public interface AuditObjectNames {
   /** 对应 audit_log.object_type 的值（staff、approval……） */

@@ -337,7 +337,9 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     assertThat(statusOf(id)).isEqualTo("SUSPENDED");
     assertThat(claimedBy(id)).isNull();
     assertThat(lastReleaseWhy(id)).isEqualTo("SUSPENDED");
-    long s2 = body(post("/api/admin/approvals/" + id + "/test-suspend", i, Map.of("reason", "入金冲正")).andExpect(status().isOk())).get("suspendId").asLong();
+    // 挂起原因可以换行（Amos 2026-12-11 后台原因规则）：\r\n 存成 \n
+    long s2 = body(post("/api/admin/approvals/" + id + "/test-suspend", i, Map.of("reason", "入金冲正\r\n第二行")).andExpect(status().isOk())).get("suspendId").asLong();
+    assertThat(jdbc.queryForObject("SELECT reason FROM approval_suspend WHERE id = ?", String.class, s2)).isEqualTo("入金冲正\n第二行");
     long a = audits(id);
     JsonNode row = rowIn(getOk("/api/admin/approvals?tab=all", f1), id);
     assertThat(row.get("status").asString()).isEqualTo("SUSPENDED");
