@@ -54,9 +54,13 @@ public final class TemplateMailer {
   static Rendered compose(TemplateKey key, String zhSubject, String zhBody, String enSubject, String enBody, MailVars vars) {
     String s = TemplateText.render(zhSubject, n -> key.vars().contains(n) ? vars.get(n, "zh") : null) + " / "
         + TemplateText.render(enSubject, n -> key.vars().contains(n) ? vars.get(n, "en") : null);
-    String b = TemplateText.withTail(key, TemplateText.render(zhBody, n -> key.vars().contains(n) ? vars.get(n, "zh") : null), "zh") + "\n\n"
-        + TemplateText.withTail(key, TemplateText.render(enBody, n -> key.vars().contains(n) ? vars.get(n, "en") : null), "en");
+    String b = section(key, zhBody, vars, "zh") + "\n\n" + section(key, enBody, vars, "en");
     return new Rendered(s, b);
+  }
+
+  /** 整封信正文里一种语言的那一段：渲染 + 固定结尾。预览按它的长度算固定结尾在整封信里的位置（灰显按位置，不按文字找） */
+  static String section(TemplateKey key, String body, MailVars vars, String lang) {
+    return TemplateText.withTail(key, TemplateText.render(body, n -> key.vars().contains(n) ? vars.get(n, lang) : null), lang);
   }
 
   /** 发给员工本人 */

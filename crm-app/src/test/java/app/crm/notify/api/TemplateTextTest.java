@@ -17,11 +17,18 @@ class TemplateTextTest {
   }
 
   static final List<String> MISSES = List.of("Evil.Zone", "evil.Zone", "192.168.1.10/login", "1.2.3.4", "пример.рф", "例子.com", "例子.中国",
-      "x@EVIL.ZONE", "EVIL.GOV", "evil.EDU", "evil.MOBI", "EVIL.TK", "EVIL.LOL", "ｅｖｉｌ．ｃｏｍ", "evil{reason}.com");
+      "x@EVIL.ZONE", "EVIL.GOV", "evil.EDU", "evil.MOBI", "EVIL.TK", "EVIL.LOL", "ｅｖｉｌ．ｃｏｍ", "evil{reason}.com",
+      // PR #19 第 3 轮复审 🟡1：上一轮改成只认列表里的顶级域名后，这些小写的冷门顶级域名、和文件扩展名同形的都放过了；第 2 轮审定的"点 + 小写字母一律算"恢复后照拦
+      "evil.me", "crm-login.in", "verify.to", "secure.us", "account.it", "paypaz-support.help", "login.email", "crm.security", "admin.support", "evil.cam",
+      "evil.network", "evil.bank", "crm-admin.sh", "reset.md", "EVIL.HELP", "ｒｅｓｅｔ．ｍｄ", "evil.Me.com");
   static final List<String> STILL_BLOCKED = List.of("EVIL.NET.", "xn--80ak6aa92e.com", "evil.COM", "evil.Co", "evil.App", "bit.ly/abc", "T.CO/abc",
-      "mailto:x@evil.com", "https://a.b", "www.example", "evil.com", "crm.app");
-  static final List<String> FALSE_POSITIVES = List.of("Node.js", "README.md", "renewal.log", "certbot.timer", "ID.me", "Go.Live", "ok.thanks", "Hi.you",
-      "done.next", "etc.and", "end.so", "email.no", "evil。com", "v1.2.3", "版本 2.0.1", "3.14", "a.b.c", "config.yml", "data.json", "notes.txt");
+      "mailto:x@evil.com", "https://a.b", "www.example", "evil.com", "crm.app",
+      // 第 3 轮测试审查当误报列的"漏了空格的英文"：和第 2 轮产品审定的规则冲突，按审定的规则照拦（产品接受这类误报，写在项目地图）
+      "ok.thanks", "Hi.you", "done.next", "etc.and", "end.so", "email.no", "ID.me");
+  static final List<String> FALSE_POSITIVES = List.of("Node.js", "README.md", "CHANGELOG.md", "INSTALL.sh", "renewal.log", "certbot.timer", "Go.Live",
+      "evil。com", "v1.2.3", "版本 2.0.1", "3.14", "a.b.c", "config.yml", "data.json", "notes.txt", "FAQ.TXT", "Support.If not you", "Thanks.Coming soon",
+      // 第 3 轮复审 🟢2：编号后面跟中文地名、两个大写开头的词中间漏了空格
+      "负责区域：1.中国 2.香港", "Saved.Work");
 
   @Test
   @DisplayName("审查报告里漏网的网址都报 LINK：首字母大写和全大写的冷门顶级域名、IP 地址、非英文域名、全角字母、变量挖掉后连起来的")
@@ -32,7 +39,7 @@ class TemplateTextTest {
   }
 
   @Test
-  @DisplayName("原来就拦的照拦（含 crm.app：app 是真的顶级域名，和 evil.App 一起拦，写进项目地图）")
+  @DisplayName("原来就拦的照拦（含 crm.app；漏了空格的小写英文 ok.thanks、ID.me 按第 2 轮审定的「点 + 小写字母一律算」照拦，产品接受的误判，写进项目地图）")
   void 原来拦的照拦() {
     for (String s : STILL_BLOCKED) {
       assertThat(body("请看 " + s + " 处理")).as(s).isNotNull().extracting(TemplateText.Problem::code).isEqualTo("LINK");
@@ -40,7 +47,7 @@ class TemplateTextTest {
   }
 
   @Test
-  @DisplayName("审查报告里的误报都能保存：文件扩展名（js、md、log、timer、txt、json、yml）、普通英文词、版本号、中文句号（产品决定放行）")
+  @DisplayName("误报都能保存：紧挨在文件名后面的扩展名（Node.js、renewal.log、README.md）、两个大写开头的词、版本号、中文句号、编号后面的中文地名")
   void 误报的都放行() {
     for (String s : FALSE_POSITIVES) {
       assertThat(body("请看 " + s + " 处理")).as(s).isNull();
@@ -64,7 +71,23 @@ class TemplateTextTest {
   }
 
   @Test
-  @DisplayName("文件扩展名（js、md、log、timer……）不当顶级域名：名单里不放，拼正则时也再滤一遍（以后有人往名单里加 md 也不会误伤 README.md）")
+  @DisplayName("文件名放行只认扩展名：本身是真顶级域名的 md、sh 还要前面是全大写的文件名；带多个点的不算文件名")
+  void 文件名放行() {
+    assertThat(TemplateText.fileName("renewal.log")).isTrue();
+    assertThat(TemplateText.fileName("Node.JS")).isTrue();
+    assertThat(TemplateText.fileName("README.md")).isTrue();
+    assertThat(TemplateText.fileName("reset.md")).isFalse();
+    assertThat(TemplateText.fileName("Readme.md")).isFalse();
+    assertThat(TemplateText.fileName("crm-admin.sh")).isFalse();
+    assertThat(TemplateText.fileName("evil.com")).isFalse();
+    assertThat(TemplateText.fileName("a.b.log")).isFalse();
+    assertThat(TemplateText.fileName("www.")).isFalse();
+    // 前面放行了文件名，后面的网址照样找得到
+    assertThat(body("看 renewal.log 再打开 evil.me")).extracting(TemplateText.Problem::detail).isEqualTo("evil.me");
+  }
+
+  @Test
+  @DisplayName("文件扩展名不进「常见顶级域名」名单（拼正则时也再滤一遍）；是不是网址由小写规则管，文件名靠 fileName 放行")
   void 文件扩展名不是顶级域名() {
     assertThat(TemplateText.alt(List.of("com", "md", "io", "log"))).isEqualTo("com|io");
     assertThat(TemplateText.TLDS()).doesNotContainAnyElementsOf(TemplateText.FILE_EXTENSIONS);
@@ -87,7 +110,7 @@ class TemplateTextTest {
     assertThat(TemplateText.checkOne(TemplateKey.STAFF_CODE, "{code}", true, "zh")).isNull();
     assertThat(TemplateText.check(TemplateKey.STAFF_CODE, new TemplateText.Draft("验证码", ok + "字"), new TemplateText.Draft("Code", "Your code {code}")))
         .containsOnlyKeys("zh.body");
-    assertThat(TemplateText.withTail(TemplateKey.STAFF_CODE, "正文", "en")).isEqualTo("正文\n\nIf this was not you, contact a superadmin immediately.");
+    assertThat(TemplateText.withTail(TemplateKey.STAFF_CODE, "正文", "en")).isEqualTo("正文\n\nIf this was not you, contact a super admin immediately.");
     assertThat(TemplateText.withTail(TemplateKey.E49_ALERT, "正文", "zh")).isEqualTo("正文");
     assertThat(TemplateKey.E49_ALERT.fixedTail("zh")).isNull();
     assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))

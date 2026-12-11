@@ -31,6 +31,8 @@ class TemplateAdminTest extends ConcurrencySupport {
 
   @Autowired
   TemplateMailer mailer;
+  @Autowired
+  app.crm.notify.api.Templates templates;
 
   Cookie sa;
   /** STAFF_CODE 种子的中英主题正文 */
@@ -186,7 +188,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'code-to@example.test' ORDER BY id DESC LIMIT 1", String.class);
     // 正文后面各加固定的一句（运维安全审查 🟡2，后台改不掉）
     assertThat(mail).isEqualTo("验证码：654321\n5 分钟内有效。\n\n不是你本人操作请马上联系超管。" + "\n\n" + seed.get("enBody").replace("{code}", "654321")
-        + "\n\nIf this was not you, contact a superadmin immediately.");
+        + "\n\nIf this was not you, contact a super admin immediately.");
   }
 
   @Test
@@ -231,6 +233,9 @@ class TemplateAdminTest extends ConcurrencySupport {
       l.add(new Bad(v, "LINK"));
     // PR #19 测试审查 🟡4 的漏网（全部名单在 TemplateTextTest）：IP、首字母大写的冷门顶级域名、非英文域名、全角字母、变量挖掉后连起来的
     for (String v : List.of(" 1.2.3.4", " 192.168.1.10/login", " Evil.Zone", " EVIL.GOV", " 例子.com", " пример.рф", " ｅｖｉｌ．ｃｏｍ", " evil{code}.com"))
+      l.add(new Bad(v, "LINK"));
+    // PR #19 第 3 轮复审 🟡1：第 2 轮审定的"点 + 小写字母一律算"恢复后照拦（全部名单在 TemplateTextTest）
+    for (String v : List.of(" evil.me", " verify.to", " paypaz-support.help", " crm-admin.sh", " reset.md", " EVIL.HELP"))
       l.add(new Bad(v, "LINK"));
     // 渲染上限（🔴1）：{code} 渲染后最多 201 个字，主题写 5 次超 1000、正文写 100 次超 20000
     l.add(new Bad("{code}".repeat(5), "TOO_LONG_RENDERED", false, List.of("zhSubject", "enSubject")));
@@ -292,8 +297,8 @@ class TemplateAdminTest extends ConcurrencySupport {
         Map.of("enBody", "Ask support.In the meantime {code}"), Map.of("zhBody", "官网 x。com {code}"), Map.of("enBody", "Version 1.20 {code}"),
         // 大写开头的常见顶级域名只在整个词时算（"Coming" 不是 .co）
         Map.of("enBody", "Thanks.Coming soon {code}"),
-        // PR #19 测试审查 🟡4 的误报：文件扩展名、普通英文词（全部名单在 TemplateTextTest）
-        Map.of("enBody", "See Node.js, README.md, renewal.log, certbot.timer, ID.me, Go.Live, ok.thanks, email.no {code}"))) {
+        // PR #19 测试审查 🟡4 的误报：紧挨在文件名后面的扩展名、两个大写开头的词（全部名单在 TemplateTextTest；漏了空格的小写英文按第 2 轮审定的规则照拦）
+        Map.of("enBody", "See Node.js, README.md, renewal.log, certbot.timer, Go.Live {code}"), Map.of("zhBody", "负责区域：1.中国 2.香港 {code}"))) {
       preview("STAFF_CODE", draft(seed, ok, null)).andExpect(status().isOk());
     }
     JsonNode p = body(preview("STAFF_INVITE", draft(text("STAFF_INVITE", 1), Map.of(), null)).andExpect(status().isOk()));
@@ -388,7 +393,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     mailer.send(TemplateKey.E49_RESET, "broken@example.test", MailVars.of());
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'broken@example.test' ORDER BY id DESC LIMIT 1", String.class);
     // 固定结尾照样加在后面（运维安全审查 🟡2）
-    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n不是你本人操作请马上联系超管。\n\n{{x}} \\u202E en\n\nIf this was not you, contact a superadmin immediately.");
+    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n不是你本人操作请马上联系超管。\n\n{{x}} \\u202E en\n\nIf this was not you, contact a super admin immediately.");
   }
 
   @Test
@@ -458,6 +463,13 @@ class TemplateAdminTest extends ConcurrencySupport {
       b.put("reason", "");
       b.put("confirm", false);
       assertThat(body(save(k, b).andExpect(status().isForbidden())).get("code").asString()).isEqualTo("TEMPLATE_LOCKED");
+      // 第二道（PR #19 第 3 轮复审 🟢1）：绕过接口层直接调 Templates.save 也拦（以后别的入口调 save 时不靠接口层）
+      assertThatThrownBy(() -> templates.save(new app.crm.notify.api.Templates.Editor(1, "超管", "127.0.0.1"), k,
+          new app.crm.notify.api.TemplateText.Draft(t.get("zhSubject"), t.get("zhBody") + "！"), new app.crm.notify.api.TemplateText.Draft(t.get("enSubject"), t.get("enBody")),
+          version(k), "直接调")).as(k).isInstanceOfSatisfying(app.crm.common.error.BizException.class, e -> {
+            assertThat(e.status()).isEqualTo(403);
+            assertThat(e.code()).isEqualTo("TEMPLATE_LOCKED");
+          });
     }
     assertThat(versions()).isEqualTo(v0);
     assertThat(tplAudits()).isEqualTo(a0);
@@ -472,17 +484,31 @@ class TemplateAdminTest extends ConcurrencySupport {
     JsonNode d = get(URL + "E49_REBOUND", sa);
     assertThat(d.get("editable").asBoolean()).isTrue();
     assertThat(d.get("fixedTail").get("zh").asString()).isEqualTo("不是你本人操作请马上联系超管。");
-    assertThat(d.get("fixedTail").get("en").asString()).isEqualTo("If this was not you, contact a superadmin immediately.");
+    assertThat(d.get("fixedTail").get("en").asString()).isEqualTo("If this was not you, contact a super admin immediately.");
     assertThat(d.get("zh").get("body").asString()).as("种子里不再写这一句（不重复）").doesNotContain("联系超管");
     JsonNode p = body(preview("E49_REBOUND", draft(text("E49_REBOUND", version("E49_REBOUND")), Map.of(), null)).andExpect(status().isOk()));
     assertThat(p.get("zh").get("tail").asString()).isEqualTo("不是你本人操作请马上联系超管。");
     assertThat(p.get("zh").get("body").asString()).doesNotContain("联系超管");
     String all = p.get("body").asString();
     assertThat(all.split("不是你本人操作请马上联系超管。", -1)).hasSize(2);
-    assertThat(all.split("If this was not you, contact a superadmin immediately.", -1)).hasSize(2);
+    assertThat(all.split("If this was not you, contact a super admin immediately.", -1)).hasSize(2);
     mailer.send(TemplateKey.E49_REBOUND, "tail@example.test", MailVars.of());
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'tail@example.test' ORDER BY id DESC LIMIT 1", String.class);
-    assertThat(mail).isEqualTo(all).endsWith("\n\nIf this was not you, contact a superadmin immediately.");
+    assertThat(mail).isEqualTo(all).endsWith("\n\nIf this was not you, contact a super admin immediately.");
+    // 固定结尾的位置（PR #19 第 3 轮复审 🟢7）：管理员自己在中英正文里也写了这一句，tailAt 只指中文那段末尾和整封信末尾
+    Map<String, String> t = text("E49_REBOUND", version("E49_REBOUND"));
+    JsonNode q = body(preview("E49_REBOUND", draft(t, Map.of("zhBody", "不是你本人操作请马上联系超管。" + t.get("zhBody"),
+        "enBody", t.get("enBody") + "\n\nIf this was not you, contact a super admin immediately."), null)).andExpect(status().isOk()));
+    String qb = q.get("body").asString();
+    JsonNode at = q.get("tailAt");
+    assertThat(at).hasSize(2);
+    assertThat(qb.substring(at.get(0).get(0).asInt(), at.get(0).get(1).asInt())).isEqualTo("不是你本人操作请马上联系超管。");
+    assertThat(qb.substring(at.get(1).get(0).asInt(), at.get(1).get(1).asInt())).isEqualTo("If this was not you, contact a super admin immediately.");
+    assertThat(at.get(1).get(1).asInt()).isEqualTo(qb.length());
+    assertThat(qb.indexOf("不是你本人操作请马上联系超管。")).as("自己写的那句在前面，不是 tailAt 指的").isLessThan(at.get(0).get(0).asInt());
+    assertThat(qb.substring(at.get(0).get(1).asInt())).startsWith("\n\n").contains("If this was not you");
+    // 安全提醒模板没有固定结尾，tailAt 为空
+    assertThat(body(preview("E49_ALERT", draft(text("E49_ALERT", version("E49_ALERT")), Map.of(), null)).andExpect(status().isOk())).get("tailAt")).isEmpty();
     // 渲染上限算上固定结尾：正文 {code} 写 99 次（99 × 201 = 19899）+ 85 个字 = 19984，加上空一行和 15 个字的结尾 = 20001 超了；84 个字正好 20000
     long v0 = versions();
     long a0 = tplAudits();

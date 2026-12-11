@@ -34,7 +34,7 @@ public enum TemplateKey {
    * 发给员工本人的模板正文后面固定加的一句（中文、英文；Amos 12-11 定，PR #19 运维安全审查 🟡2）：后台改不掉、删不掉，
    * 发信（TemplateMailer）和预览（Templates.preview）都经过 {@link TemplateText#withTail}。发给安全提醒邮箱的模板整份不能改，不加。
    */
-  public static final List<String> FIXED_TAIL = List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a superadmin immediately.");
+  public static final List<String> FIXED_TAIL = List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately.");
 
   /** 后台能不能改：发给安全提醒邮箱（SECURITY）的不能改（运维安全审查 🟡2，Amos 12-11 定） */
   public boolean editable() {

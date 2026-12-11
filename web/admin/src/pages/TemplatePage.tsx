@@ -58,35 +58,27 @@ interface Preview {
   body: string;
   zh?: { tail?: string | null };
   en?: { tail?: string | null };
+  /** 固定结尾在 body 里的位置 [开始, 结束)：中文那段末尾、整封信末尾（后端按发信同一段代码算的） */
+  tailAt?: [number, number][];
 }
 
-/** 整封信里的固定结尾灰着显示（发信和预览是后端同一段代码拼的，这里只按原文找出来上色） */
-function withGreyTail(body: string, tails: (string | null | undefined)[]) {
-  const ts = tails.filter((x): x is string => !!x);
-  if (ts.length === 0) return body;
+/** 整封信里的固定结尾灰着显示：按后端给的位置（中文那段末尾、整封信末尾），不按文字找——管理员自己写了同一句话不会被灰掉（PR #19 第 3 轮复审 🟢7） */
+function withGreyTail(body: string, at: [number, number][] | undefined) {
+  const ok = (at ?? []).filter(([a, b]) => Number.isInteger(a) && Number.isInteger(b) && a >= 0 && a < b && b <= body.length).sort((x, y) => x[0] - y[0]);
+  if (ok.length === 0) return body;
   const out: React.ReactNode[] = [];
-  let rest = body;
-  let n = 0;
-  for (;;) {
-    let at = -1;
-    let hit = '';
-    for (const x of ts) {
-      const i = rest.indexOf(x);
-      if (i >= 0 && (at < 0 || i < at)) {
-        at = i;
-        hit = x;
-      }
-    }
-    if (at < 0) break;
-    out.push(rest.slice(0, at));
+  let pos = 0;
+  ok.forEach(([a, b], n) => {
+    if (a < pos) return;
+    out.push(body.slice(pos, a));
     out.push(
-      <span className="tpl-tail-text" key={n++} data-testid="preview-tail">
-        {hit}
+      <span className="tpl-tail-text" key={n} data-testid="preview-tail">
+        {body.slice(a, b)}
       </span>,
     );
-    rest = rest.slice(at + hit.length);
-  }
-  out.push(rest);
+    pos = b;
+  });
+  out.push(body.slice(pos));
   return out;
 }
 
@@ -489,9 +481,10 @@ function TemplateEdit() {
             <Input
               aria-label={t('tpl.subject')}
               value={draft[lang].subject}
-              count={count(src.subjectMax)}
+              count={locked ? undefined : count(src.subjectMax)}
               status={problems[`${lang}.subject`] ? 'error' : undefined}
               readOnly={locked}
+              className={locked ? 'tpl-ro' : undefined}
               onChange={(e) => set(lang, 'subject', e.target.value)}
               onSelect={track('subject')}
               onFocus={track('subject')}
@@ -504,9 +497,10 @@ function TemplateEdit() {
               aria-label={t('tpl.body')}
               rows={9}
               value={draft[lang].body}
-              count={count(src.bodyMax)}
+              count={locked ? undefined : count(src.bodyMax)}
               status={problems[`${lang}.body`] ? 'error' : undefined}
               readOnly={locked}
+              className={locked ? 'tpl-ro' : undefined}
               onChange={(e) => set(lang, 'body', e.target.value)}
               onSelect={track('body')}
               onFocus={track('body')}
@@ -522,12 +516,12 @@ function TemplateEdit() {
             </div>
           )}
           <div className="tpl-vars" data-testid="tpl-vars">
-            <span className="field-label">{t('tpl.vars')}</span>
+            <span className="field-label">{t(locked ? 'tpl.varsLocked' : 'tpl.vars')}</span>
             {vars.length === 0 && <span className="hint-inline">{t('tpl.noVars')}</span>}
             {/* 变量名旁写短名，样例值直接写在下面（手机上没有悬停；PR #19 产品审查 🟡1） */}
             {vars.map(({ v, req }) => (
               <div className="tpl-var-item" key={v}>
-                <Button size="small" className={req ? 'tpl-var req' : 'tpl-var'} disabled={locked} onClick={() => insert(v)} data-testid={`var-${v}`}>
+                <Button size="small" className={(req ? 'tpl-var req' : 'tpl-var') + (locked ? ' tpl-var-ro' : '')} disabled={locked} onClick={() => insert(v)} data-testid={`var-${v}`}>
                   {`{${v}}`}
                   <span className="tpl-var-name">{t(`tpl.v.${v}`, { defaultValue: '' })}</span>
                   {req && <span className="tpl-req">{t('tpl.required')}</span>}
@@ -563,7 +557,7 @@ function TemplateEdit() {
                 <bdi>{preview.subject}</bdi>
               </div>
               <pre className="tpl-preview-body" data-testid="preview-body">
-                <bdi>{withGreyTail(preview.body, [preview.zh?.tail, preview.en?.tail])}</bdi>
+                <bdi>{withGreyTail(preview.body, preview.tailAt)}</bdi>
               </pre>
             </>
           )}

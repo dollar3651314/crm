@@ -5,7 +5,7 @@
 -- 唯一键 (template_key, lang, version)：两人同时基于同一版保存，后插入的撞唯一键，回 409 TEMPLATE_CHANGED（D3 方案关键决定 5）。
 -- 变量写法 {name}（单花括号），每段用到哪些变量、哪些必须有，以代码里的 notify.api.TemplateKey 为准；种子和它对得上由 TemplateSeedTest（机器检查 M3）核对。
 -- 主题最多 200 个字、正文最多 4000 个字（按字算；列是字符数，utf8mb4）。
--- 发给员工本人的 4 个模板，正文后面由代码固定加"不是你本人操作请马上联系超管。/ If this was not you, contact a superadmin immediately."（TemplateKey.FIXED_TAIL，后台改不掉），种子里不再写这一句；发给安全提醒邮箱的 6 个模板后台不能改（Amos 12-11 定）。
+-- 发给员工本人的 4 个模板，正文后面由代码固定加"不是你本人操作请马上联系超管。/ If this was not you, contact a super admin immediately."（TemplateKey.FIXED_TAIL，后台改不掉），种子里不再写这一句；发给安全提醒邮箱的 6 个模板后台不能改（Amos 12-11 定）。
 
 CREATE TABLE notify_template (
   id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

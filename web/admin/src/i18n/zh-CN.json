@@ -599,6 +599,7 @@
     "subject": "邮件主题",
     "body": "正文",
     "vars": "变量（点一下插到光标处）",
+    "varsLocked": "变量",
     "noVars": "这封信没有变量",
     "sample": "样例：{{v}}",
     "required": "必填",

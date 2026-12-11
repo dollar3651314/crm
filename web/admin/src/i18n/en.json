@@ -599,6 +599,7 @@
     "subject": "Subject",
     "body": "Body",
     "vars": "Variables (click to insert at the cursor)",
+    "varsLocked": "Variables",
     "noVars": "This email has no variables",
     "sample": "Example: {{v}}",
     "required": "Required",

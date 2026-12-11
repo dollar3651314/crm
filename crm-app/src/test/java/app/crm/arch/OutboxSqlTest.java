@@ -35,7 +35,9 @@ import org.junit.jupiter.api.Test;
  *   <li>一个字符串里有几条语句就逐条判（B3 "SELECT …; DELETE …"）；解析不成（单独一个表名、format 模板）一律报；</li>
  *   <li>字符串常量是表名的开头或结尾一段（3 个字以上，如 "mail"、"outbox"、"_template"）也报：B3 的 {@code String.join("_", "mail", "outbox")}。</li>
  * </ul>
- * 看不到的：表名从配置、数据库读出来；碎片短于 3 个字或取中间一段；反射。迁移脚本里的 notify_template 由 M3 {@link TemplateSeedTest} 管。
+ * 看不到的（故意绕过，靠代码审查）：表名从配置、数据库读出来；碎片短于 3 个字或取中间一段（{@code "ma" + "il_outb" + "ox"}）；倒着写再反转
+ * （{@code new StringBuilder("etalpmet_yfiton").reverse()}）；用字符数组、{@code char} 运算拼出来；反射、MethodHandle（PR #19 第 3 轮复审 🟢3）。
+ * 迁移脚本里的 notify_template、mail_outbox 由 M3 {@link TemplateSeedTest} 管（迁移里的动态 SQL 一律不许）。
  */
 class OutboxSqlTest {
   static final List<String> TABLES = List.of("mail_outbox", "notify_template");

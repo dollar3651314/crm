@@ -38,23 +38,30 @@ public final class TemplateText {
   public static final Pattern NAME = Pattern.compile("[a-z][A-Za-z]{0,31}");
   /** 长得像花括号的字：全角、小写变体、装饰用 */
   static final String LOOKALIKE = "｛｝﹛﹜❴❵︷︸";
-  /** 常见文件扩展名：不当顶级域名（{@code certbot.timer}、{@code README.md}）。有几个本来也是国家域名（md、sh），这里让位给文件名 */
+  /**
+   * 常见文件扩展名：紧挨在像文件名的词后面时不算网址（{@code Node.js}、{@code renewal.log}、{@code certbot.timer}、{@code README.md}）。
+   * 只在 {@link #fileName} 里放行，不从网址规则里删（PR #19 第 3 轮复审 🟡1：上一轮把它们从规则里拿掉，连 {@code reset.md} 一起放过了）。
+   */
   static final List<String> FILE_EXTENSIONS = List.of("js", "ts", "md", "log", "timer", "service", "txt", "json", "yml", "yaml", "sh", "conf", "csv", "sql", "xml", "html", "jar", "env");
+  /** 上面这些里本身也是真顶级域名的（摩尔多瓦 .md、圣赫勒拿 .sh）：只在全大写的文件名后面放行（{@code README.md}），{@code reset.md}、{@code crm-admin.sh} 照样算网址 */
+  static final List<String> TLD_EXTENSIONS = List.of("md", "sh");
 
   /**
    * 网址（变量本身先挖掉再查）。链接本来就只该来自 {@code {link}} 变量；这条规则防手滑和防最粗的钓鱼改法，认得出的是：
    * <ul>
    *   <li>带协议的 {@code xx://}、{@code www.} 开头的；</li>
    *   <li>IPv4 地址 {@code 1.2.3.4}（PR #19 测试审查 🟡4：{@code 192.168.1.10/login} 是典型钓鱼写法）；</li>
+   *   <li>"文字 + 点 + 2 个以上小写字母"一律算（第 2 轮产品审定的规则：{@code evil.me}、{@code verify.to}、{@code paypaz-support.help}；
+   *       PR #19 第 3 轮复审 🟡1 恢复）；"全大写的词 + 点 + 2 个以上大写字母"也算（{@code EVIL.HELP}）；</li>
    *   <li>"任意文字（含中文、俄文等）+ 点 + 常见顶级域名"，顶级域名不分大小写（{@link #TLDS}：{@code evil.com}、{@code Evil.Zone}、{@code 例子.com}、
    *       {@code EVIL.GOV}）；和英文单词同形的顶级域名（{@link #WORD_TLDS}：app、live、dev……）在"大写开头的词 + 点 + 大写开头的词"
    *       （{@code Go.Live}，像两句话中间漏了空格）时不算；</li>
    *   <li>"文字 + 点 + 列出来的非英文顶级域名"（{@link #IDN_TLDS}：{@code пример.рф}、{@code 例子.中国}）。</li>
    * </ul>
    * 点只认英文句点和全角点 {@code ．｡}，不认中文句号 {@code 。}（产品决定，"请绑定 2FA。Google 验证器"是正常文字）。全角字母先按 NFKC 换成半角再查一遍
-   * （{@code ｅｖｉｌ．ｃｏｍ}），变量按"挖掉"和"换成空格"各查一遍（{@code evil{code}.com}）。常见文件扩展名不算顶级域名
-   * （{@code Node.js}、{@code README.md}、{@code renewal.log}、{@code certbot.timer}）。
-   * 漏判（写在项目地图）：不在 {@link #TLDS} 里的冷门顶级域名（{@code evil.qwerty}）、中文句号当点（{@code evil。com}）。
+   * （{@code ｅｖｉｌ．ｃｏｍ}），变量按"挖掉"和"换成空格"各查一遍（{@code evil{code}.com}）。紧挨在文件名后面的常见扩展名放行（{@link #fileName}）。
+   * 漏判（写在项目地图）：首字母大写写的冷门顶级域名（{@code Evil.Qwerty}）、中文句号当点（{@code evil。com}）、拆开写（{@code evil . com}）。
+   * 误判（写在项目地图，产品接受）：漏了空格的英文句子 {@code ok.thanks}、{@code ID.me}；版本号 {@code 1.2.3.4} 当成 IP；{@code guide.Edu}。
    */
   static final Pattern LINK = Pattern.compile(linkRegex());
 
@@ -65,9 +72,11 @@ public final class TemplateText {
     String end = "(?![\\p{L}\\p{N}-])";
     return "(?i:[a-z][a-z0-9+.-]*://|www" + dot + ")"
         + "|(?<![\\p{L}\\p{N}.．｡])\\d{1,3}(?:" + dot + "\\d{1,3}){3}" + end
+        + "|" + label + dot + "[a-z]{2,}" + end
+        + "|(?<![\\p{L}\\p{N}-])(?=[\\p{N}-]*\\p{Lu})[\\p{Lu}\\p{N}-]+" + dot + "[A-Z]{2,}" + end
         + "|" + label + dot + "(?i:" + alt(TLDS()) + ")" + end
         + "|(?![\\p{Lu}][\\p{Ll}]*" + dot + "[\\p{Lu}][\\p{Ll}]+" + end + ")" + label + dot + "(?i:" + alt(WORD_TLDS()) + ")" + end
-        + "|" + label + dot + "(?:" + alt(IDN_TLDS()) + ")" + end;
+        + "|(?![\\p{N}]+" + dot + ")" + label + dot + "(?:" + alt(IDN_TLDS()) + ")" + end;
   }
 
   /** 按长度从长到短排（正则的"或"先试前面的，长的放前面才不会被短的截住），去掉文件扩展名 */
@@ -78,14 +87,14 @@ public final class TemplateText {
   /** 常见顶级域名（不分大小写都算）：通用的、常被拿来钓鱼的、常见国家地区的。不放和英文常用词同形的（in、it、me、to、us、so、no、do……），也不放常见文件扩展名 */
   static List<String> TLDS() {
     return List.of("com", "net", "org", "info", "biz", "io", "co", "xyz", "top", "shop", "site", "online", "club", "click", "vip", "icu", "buzz", "cc", "ws", "tv",
-        "zone", "lol", "tk", "ml", "ga", "cf", "gq", "gov", "edu", "mil", "mobi", "work", "loan", "win", "bid", "cyou", "rest",
+        "zone", "lol", "tk", "ml", "ga", "cf", "gq", "gov", "edu", "mil", "mobi", "loan", "win", "bid", "cyou", "rest",
         "cn", "hk", "tw", "mo", "jp", "kr", "sg", "uk", "de", "fr", "ru", "ly", "gg", "vn", "th", "ph", "au", "ca", "br", "mx", "eu", "ae", "cy", "mt", "ch", "nl",
         "es", "pl", "ua", "kz", "su", "pw", "cx", "nu", "ir", "tr", "ro", "se", "dk", "fi", "pt", "gr", "cz", "hu", "nz", "za", "ar", "cl", "pe");
   }
 
   /** 和英文单词同形的顶级域名：一般也算网址，只有"Go.Live"这种两个大写开头的词中间一个点时不算 */
   static List<String> WORD_TLDS() {
-    return List.of("app", "dev", "pro", "link", "live", "store", "tech", "fun", "ai", "page", "cloud", "one", "best", "today", "news", "space", "website", "art");
+    return List.of("app", "dev", "pro", "link", "live", "store", "tech", "fun", "ai", "page", "cloud", "one", "best", "today", "news", "space", "website", "art", "work");
   }
 
   /** 非英文的顶级域名（{@code 例子.中国}、{@code пример.рф}）：只认列出来的，不认"点 + 任意中文"（"1.请先登录"是正常的编号） */
@@ -225,10 +234,22 @@ public final class TemplateText {
     for (String t : List.of(spaced, joined)) {
       for (String u : List.of(t, Normalizer.normalize(t, Normalizer.Form.NFKC))) {
         Matcher l = LINK.matcher(u);
-        if (l.find()) return l.group();
+        while (l.find()) {
+          if (!fileName(l.group())) return l.group();
+        }
       }
     }
     return null;
+  }
+
+  /** 找到的一段是不是"文件名.扩展名"：扩展名在 {@link #FILE_EXTENSIONS} 里；是真顶级域名的（{@link #TLD_EXTENSIONS}）还要前面是全大写的词（README） */
+  static boolean fileName(String hit) {
+    int i = Math.max(hit.lastIndexOf('.'), Math.max(hit.lastIndexOf('．'), hit.lastIndexOf('｡')));
+    if (i <= 0 || i == hit.length() - 1) return false;
+    String name = hit.substring(0, i);
+    String ext = hit.substring(i + 1).toLowerCase(java.util.Locale.ROOT);
+    if (!FILE_EXTENSIONS.contains(ext) || name.indexOf('.') >= 0 || name.indexOf('．') >= 0 || name.indexOf('｡') >= 0) return false;
+    return !TLD_EXTENSIONS.contains(ext) || name.matches("[A-Z][A-Z0-9_-]+");
   }
 
   private static String u(int cp) {

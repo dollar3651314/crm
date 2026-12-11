@@ -131,6 +131,17 @@ public class Templates {
     m.put("body", all.body());
     m.put("zh", part(k, zh, sample, "zh"));
     m.put("en", part(k, en, sample, "en"));
+    // 固定结尾在整封信 body 里的位置 [开始, 结束)（按 UTF-16 下标，和浏览器的字符串下标一致）：中文那段的末尾、整封信的末尾。
+    // 页面按位置灰显，管理员自己写了同一句话也不会被灰掉（PR #19 第 3 轮复审 🟢7）
+    List<int[]> at = new ArrayList<>();
+    String zt = k.fixedTail("zh");
+    String et = k.fixedTail("en");
+    if (zt != null && et != null) {
+      int zl = TemplateMailer.section(k, zh.body(), sample, "zh").length();
+      at.add(new int[] {zl - zt.length(), zl});
+      at.add(new int[] {all.body().length() - et.length(), all.body().length()});
+    }
+    m.put("tailAt", at);
     return m;
   }
 

@@ -210,5 +210,9 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .tpl-tail{margin:-4px 0 12px}
 .tpl-tail-text{color:var(--muted);background:rgba(127,127,127,.12);border-radius:4px;padding:2px 4px;user-select:none}
 div.tpl-tail-text{padding:6px 8px;border:1px dashed var(--hair);overflow-wrap:anywhere}
+/* 只读模板（PR #19 第 3 轮复审 🟢6）：输入框灰底、不能拖大小；变量块不像按钮（不能点） */
+.tpl-ro,.tpl-ro textarea{background:rgba(127,127,127,.10)!important;color:var(--muted)}
+textarea.tpl-ro{resize:none}
+.tpl-var.tpl-var-ro{border-style:dashed;box-shadow:none;cursor:default}
 .tpl-locked{display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex-wrap:wrap}
 .tpl-card .tpl-locked{margin:4px 0 0}

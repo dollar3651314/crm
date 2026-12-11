@@ -81,6 +81,18 @@ class MailOutboxSenderTest {
     clock.advance(Duration.ofMinutes(5));
     sender.flush();
     assertThat(jdbc.queryForObject("SELECT status FROM mail_outbox WHERE to_addr = ?", String.class, "c" + n + "@example.test")).isEqualTo("FAILED");
+    // 放弃了也清空正文，长邮件的 body_long 也清（PR #19 第 3 轮复审 🟢5）
+    SMTP.reset();
+    SMTP.failFirst.set(3);
+    mail.enqueueRaw("TEST", "d" + n + "@example.test", "主题", "😀".repeat(16384));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND body_long IS NOT NULL", Integer.class, "d" + n + "@example.test")).isEqualTo(1);
+    sender.flush();
+    clock.advance(Duration.ofMinutes(1));
+    sender.flush();
+    clock.advance(Duration.ofMinutes(5));
+    sender.flush();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr IN (?, ?) AND status = 'FAILED' AND body IS NULL AND body_long IS NULL", Integer.class,
+        "c" + n + "@example.test", "d" + n + "@example.test")).isEqualTo(2);
   }
 
   /** 解码后的主题、正文（JavaMail 对中文用 base64 / quoted-printable，长主题会折行） */

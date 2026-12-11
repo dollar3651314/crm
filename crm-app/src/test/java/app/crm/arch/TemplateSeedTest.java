@@ -34,6 +34,10 @@ import org.junit.jupiter.api.Test;
  *   <li>INSERT 用 JSqlParser 解析（按列名取值，不按位置猜），每个模板键中文、英文各一行、版本 1、先中文后英文，
  *       每一对都用线上保存时同一个检查（{@link TemplateText#check}）过一遍；目录里有、种子里没有的键也报。</li>
  * </ol>
+ * <p>PR #19 第 3 轮复审：🟡2 Flyway 会扫 db/migration 的子目录，这里也用 {@code Files.walk} 往下扫（文件名记相对路径，{@code sub/V9__x.sql}
+ * 不会被当成 V6）；🟢4 迁移里提到 mail_outbox 的语句只能是 V2 的建表和 V7 那一句加两列；迁移里不许动态 SQL（PREPARE / EXECUTE / DEALLOCATE），
+ * 表名拼出来的语句这里看不见，干脆不许。
+ * <p>看不到的（故意绕过，靠代码审查）：迁移以外的地方（root 直接连库）写的行；Java 代码里的绕过归 M1、M2，见那两个检查的说明。
  * 库里的另一道：应用启动时 {@code TemplateStartupCheck} 核对每个模板键当前版本的中英两行都在、都过 TemplateText.check（不管是哪个迁移写的），
  * {@code TemplateStartupCheckTest} 在 Flyway 跑完的库上跑它。
  */
@@ -83,7 +87,11 @@ class TemplateSeedTest {
 
   /** 去掉反引号后提到 notify_template（带库名也算） */
   static boolean mentions(String st) {
-    return st.replace("`", "").toLowerCase(Locale.ROOT).contains("notify_template");
+    return mentions(st, "notify_template");
+  }
+
+  static boolean mentions(String st, String table) {
+    return st.replace("`", "").toLowerCase(Locale.ROOT).contains(table);
   }
 
   static final Pattern CREATE = Pattern.compile("CREATE TABLE notify_template \\(.*", Pattern.DOTALL);
@@ -91,12 +99,20 @@ class TemplateSeedTest {
       "CREATE TRIGGER notify_template_no_(update|delete) BEFORE (UPDATE|DELETE) ON notify_template FOR EACH ROW\\s+"
           + "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'notify_template is append-only'");
   static final Pattern INSERT = Pattern.compile("INSERT INTO notify_template \\(.*", Pattern.DOTALL);
+  static final String V2_NAME = "V2__staff_login_audit.sql";
+  static final String V7_NAME = "V7__mail_outbox_long.sql";
+  static final Pattern OUTBOX_CREATE = Pattern.compile("CREATE TABLE mail_outbox \\(.*", Pattern.DOTALL);
+  static final Pattern OUTBOX_V7 = Pattern.compile(
+      "ALTER TABLE mail_outbox\\s+ADD COLUMN subject_long MEDIUMTEXT NULL COMMENT '[^']*',\\s+ADD COLUMN body_long MEDIUMTEXT NULL COMMENT '[^']*'");
+  static final Pattern DYNAMIC = Pattern.compile("(?i)^\\s*(PREPARE|EXECUTE|DEALLOCATE)\\b");
 
-  /** 迁移文件名 → 内容 */
+  /** 迁移文件（相对 dir 的路径，子目录里的写成 sub/V9__x.sql）→ 内容；和 Flyway 一样往下扫子目录（PR #19 第 3 轮复审 🟡2） */
   static Map<String, String> migrations(Path dir) throws IOException {
     Map<String, String> out = new TreeMap<>();
-    try (Stream<Path> s = Files.list(dir)) {
-      for (Path p : s.filter(x -> x.toString().endsWith(".sql")).toList()) out.put(p.getFileName().toString(), Files.readString(p));
+    try (Stream<Path> s = Files.walk(dir)) {
+      for (Path p : s.filter(x -> Files.isRegularFile(x) && x.toString().endsWith(".sql")).toList()) {
+        out.put(dir.relativize(p).toString().replace('\\', '/'), Files.readString(p));
+      }
     }
     return out;
   }
@@ -106,8 +122,12 @@ class TemplateSeedTest {
     List<String> bad = new ArrayList<>();
     files.forEach((name, sql) -> {
       for (String st : statements(sql)) {
-        if (!mentions(st)) continue;
         String head = st.length() > 80 ? st.substring(0, 80) + "…" : st;
+        if (DYNAMIC.matcher(st).find()) bad.add(name + "：迁移里不许动态 SQL（表名可以拼出来，检查看不见）：" + head);
+        if (mentions(st, "mail_outbox") && !(name.equals(V2_NAME) && OUTBOX_CREATE.matcher(st).matches() || name.equals(V7_NAME) && OUTBOX_V7.matcher(st).matches())) {
+          bad.add(name + "：迁移里提到 mail_outbox 的语句只能是 V2 的建表和 V7 加两列（发信只能经 TemplateMailer）：" + head);
+        }
+        if (!mentions(st)) continue;
         if (!name.equals(V6_NAME)) {
           bad.add(name + "：只有 V6 能写 notify_template（新版本只能从后台保存，才有审计和提醒）：" + head);
         } else if (!(CREATE.matcher(st).matches() || TRIGGER.matcher(st).matches() || INSERT.matcher(st).matches())) {
@@ -236,5 +256,40 @@ class TemplateSeedTest {
     f.put("V8__x.sql", "-- INSERT INTO notify_template x;\n/* REPLACE INTO notify_template; */\n# notify_template;\nSELECT 'a;b' FROM dual;");
     assertThat(statementProblems(f)).isEmpty();
     assertThat(statements("SELECT 'a;b', `c;d`, \"e;f\"; SELECT 'it''s;'")).containsExactly("SELECT 'a;b', `c;d`, \"e;f\"", "SELECT 'it''s;'");
+  }
+
+  @Test
+  @DisplayName("M3 反例（PR #19 第 3 轮复审 🟡2、🟢3、🟢4）：子目录里的迁移也读到（Flyway 会扫）；迁移里往 mail_outbox 插信、改 V7、拼表名的动态 SQL 都报")
+  void 反例_子目录_发件箱_动态SQL(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+    Map<String, String> real = migrations(MIGRATIONS);
+    for (var e : real.entrySet()) Files.writeString(tmp.resolve(e.getKey()), e.getValue());
+    Files.createDirectories(tmp.resolve("sub"));
+    Files.writeString(tmp.resolve("sub/V9__probe_subdir.sql"), "INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_at) "
+        + "SELECT template_key, lang, 3, subject, body, 'SYSTEM', created_at FROM notify_template WHERE template_key = 'E49_REBOUND';");
+    Map<String, String> f = migrations(tmp);
+    assertThat(f).containsKey("sub/V9__probe_subdir.sql").doesNotContainKey("V9__probe_subdir.sql");
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("sub/V9__probe_subdir.sql：只有 V6 能写 notify_template");
+    // 子目录里放一份同名的 V6 不算 V6
+    f = new TreeMap<>(real);
+    f.put("sub/" + V6_NAME, real.get(V6_NAME));
+    assertThat(statementProblems(f)).isNotEmpty().allSatisfy(p -> assertThat(p).startsWith("sub/" + V6_NAME + "："));
+    // 发件箱：别的迁移插信、建触发器；V7 多改一列
+    f = new TreeMap<>(real);
+    f.put("V8__x.sql", "INSERT INTO `mail_outbox` (kind, to_addr, subject, body, status, next_at, created_at) VALUES ('STAFF_CODE', 'a@b.c', 's', '回复验证码', 'PENDING', NOW(), NOW());");
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V8__x.sql：迁移里提到 mail_outbox 的语句只能是");
+    f.put("V8__x.sql", "CREATE TRIGGER t AFTER INSERT ON staff FOR EACH ROW INSERT INTO crm.mail_outbox (kind) VALUES ('X');");
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V8__x.sql：迁移里提到 mail_outbox");
+    f = new TreeMap<>(real);
+    f.put(V7_NAME, real.get(V7_NAME).replace("ADD COLUMN body_long MEDIUMTEXT NULL", "MODIFY body MEDIUMTEXT NULL, ADD COLUMN body_long MEDIUMTEXT NULL"));
+    assertThat(statementProblems(f)).singleElement().asString().startsWith(V7_NAME + "：迁移里提到 mail_outbox");
+    // V7 那一句后面再接一个改动（删列）也报：整句要一字不差
+    String v7 = real.get(V7_NAME);
+    int semi = v7.lastIndexOf(';');
+    f.put(V7_NAME, v7.substring(0, semi) + ",\n  DROP COLUMN kind" + v7.substring(semi));
+    assertThat(statementProblems(f)).singleElement().asString().startsWith(V7_NAME + "：迁移里提到 mail_outbox");
+    // 动态 SQL：表名拆开拼（复审里插了一版 STAFF_CODE 的写法）
+    f = new TreeMap<>(real);
+    f.put("V8__x.sql", "SET @t = CONCAT('notify', '_tem', 'plate');\nSET @s = CONCAT('INSERT INTO ', @t, ' SELECT 1');\nPREPARE st FROM @s;\nEXECUTE st;\nDEALLOCATE PREPARE st;");
+    assertThat(statementProblems(f)).hasSize(3).allSatisfy(p -> assertThat(p).startsWith("V8__x.sql：迁移里不许动态 SQL"));
   }
 }

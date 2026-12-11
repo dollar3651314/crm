@@ -435,6 +435,12 @@ test('运维安全审查 🟡2：只读模板的详情页能看、能预览，�
   expect(screen.queryByLabelText('原因（必填，写进审计）')).toBeNull();
   expect(screen.queryByText('我确认要改这封邮件的文字（会记入审计并发安全提醒）')).toBeNull();
   expect(screen.getByTestId('back').textContent).toBe('返回列表');
+  // 看起来也是只读（PR #19 第 3 轮复审 🟢6）：灰底、没有字数、标题不说"点一下插入"、变量块不像按钮
+  expect(body.classList.contains('tpl-ro')).toBe(true);
+  expect(document.querySelector('.ant-input-data-count')).toBeNull();
+  expect(screen.getByText('变量', { selector: '.field-label' })).toBeTruthy();
+  expect(screen.queryByText('变量（点一下插到光标处）')).toBeNull();
+  expect(screen.getByTestId('var-reason').classList.contains('tpl-var-ro')).toBe(true);
   expect(screen.queryByTestId('tpl-tail')).toBeNull();
   await waitFor(() => expect(previews).toBe(1), LONG);
   await setupUser().type(body, '改');
@@ -442,17 +448,24 @@ test('运维安全审查 🟡2：只读模板的详情页能看、能预览，�
   expect(bodyOf(f, LOCKED)).toEqual([]);
 });
 
-test('运维安全审查 🟡2：发给员工本人的模板，正文下面灰着显示固定结尾（改不了）；预览里中英两句结尾也灰着', async () => {
-  const tail = { zh: '不是你本人操作请马上联系超管。', en: 'If this was not you, contact a superadmin immediately.' };
+test('运维安全审查 🟡2：发给员工本人的模板，正文下面灰着显示固定结尾（改不了）；预览里中英两句结尾按位置灰着（自己写的同一句不灰）', async () => {
+  const tail = { zh: '不是你本人操作请马上联系超管。', en: 'If this was not you, contact a super admin immediately.' };
+  // 管理员自己在中文正文开头也写了这一句：只有后端 tailAt 指的两处灰显（PR #19 第 3 轮复审 🟢7）
+  const zhSec = `${tail.zh}验证码：123456。\n\n${tail.zh}`;
+  const body = `${zhSec}\n\nVerification code: 123456.\n\n${tail.en}`;
   loggedIn(
     {
       [DETAIL]: () => json(detail({ editable: true, fixedTail: tail })),
       [PREVIEW]: () =>
         json({
           subject: preview.subject,
-          body: `验证码：123456。\n\n${tail.zh}\n\nVerification code: 123456.\n\n${tail.en}`,
+          body,
           zh: { tail: tail.zh },
           en: { tail: tail.en },
+          tailAt: [
+            [zhSec.length - tail.zh.length, zhSec.length],
+            [body.length - tail.en.length, body.length],
+          ],
         }),
     },
     SA6,
@@ -461,7 +474,9 @@ test('运维安全审查 🟡2：发给员工本人的模板，正文下面灰�
   expect((await screen.findByTestId('tpl-tail', {}, LONG)).textContent).toBe('固定结尾（每封信都会加，改不了）' + tail.zh);
   const grey = await screen.findAllByTestId('preview-tail', {}, LONG);
   expect(grey.map((g) => g.textContent)).toEqual([tail.zh, tail.en]);
-  expect(screen.getByTestId('preview-body').textContent).toContain('Verification code: 123456.');
+  expect(screen.getByTestId('preview-body').textContent).toBe(body);
+  // 第一个灰块前面是自己写的那句 + 正文（没被灰掉）
+  expect(grey[0].previousSibling?.textContent).toBe(`${tail.zh}验证码：123456。\n\n`);
   await setupUser().click(screen.getByTestId('tab-en'));
   expect(screen.getByTestId('tpl-tail').textContent).toContain(tail.en);
   expect(screen.getByTestId('save')).toBeTruthy();

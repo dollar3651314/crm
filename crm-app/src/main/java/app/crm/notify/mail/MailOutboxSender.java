@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 发送任务（技术方案 9.1、9.5）：每 2 秒取到期的待发邮件，先把状态从 PENDING 抢成 SENDING（多实例、手动 flush 同时跑也只发一次），
- * 发成功 → SENT 并清空正文（验证码不长期留在库里）；失败 → 1 分钟、5 分钟后各重试一次，第三次还失败 → FAILED。
+ * 发成功 → SENT 并清空正文（验证码不长期留在库里）；失败 → 1 分钟、5 分钟后各重试一次，第三次还失败 → FAILED，也清空正文（两列）。
  * 日志只记邮件编号、类别和失败的异常类型，不记收件人、正文。
  */
 @Component
@@ -73,7 +73,8 @@ public class MailOutboxSender {
           jdbc.update("UPDATE mail_outbox SET status = 'PENDING', attempts = attempts + 1, next_at = ? WHERE id = ?",
               ClockConfig.utc(clock).plusMinutes(RETRY_MINUTES[attempts]), id);
         } else {
-          jdbc.update("UPDATE mail_outbox SET status = 'FAILED', attempts = attempts + 1 WHERE id = ?", id);
+          // 放弃了也清空正文（PR #19 第 3 轮复审 🟢5：验证码、长邮件全文不留在库里，和发成功一样）
+          jdbc.update("UPDATE mail_outbox SET status = 'FAILED', body = NULL, body_long = NULL, attempts = attempts + 1 WHERE id = ?", id);
         }
         log.warn("邮件 {}（{}）没发出去：{}，第 {} 次", id, row.get("kind"), e.getClass().getName(), attempts + 1);
       }

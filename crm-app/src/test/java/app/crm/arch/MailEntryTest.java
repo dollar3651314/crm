@@ -34,7 +34,8 @@ import org.junit.jupiter.api.Test;
  *   <li>只有 {@code notify.api.Templates}（按全名）能调或引用 {@code TemplateRepo.insert}，也没有类继承 TemplateRepo（PR #19 运维安全审查 🟡3：
  *       插模板新版本必须经过保存，才有审计和"模板被改"提醒）。</li>
  * </ol>
- * 看不到的：反射调 enqueueRaw、insert；在 SQL 里直接写 mail_outbox、notify_template（那是 M2 {@link OutboxSqlTest} 管）。
+ * 看不到的（故意绕过，靠代码审查）：反射、{@code MethodHandles.lookup().findVirtual(TemplateRepo.class, "ins" + "ert", …)} 调 enqueueRaw、insert
+ * （方法名拼出来的这里看不见，PR #19 第 3 轮复审 🟢3）；在 SQL 里直接写 mail_outbox、notify_template（那是 M2 {@link OutboxSqlTest} 管）。
  */
 class MailEntryTest {
   static final String OUTBOX = "app.crm.notify.internal.MailOutbox";
@@ -54,7 +55,8 @@ class MailEntryTest {
       "render(" + K + "," + V + ")", "包内：按当前版本渲染，不写发件箱",
       "compose(" + K + "," + S + "," + S + "," + S + "," + S + "," + V + ")", "包内：预览和真发信共用的渲染，不写发件箱",
       "fieldName(" + S + ",int)", "包内：字段的中英文名",
-      "cut(" + S + ",int)", "包内：提醒里改前改后截短");
+      "cut(" + S + ",int)", "包内：提醒里改前改后截短",
+      "section(" + K + "," + S + "," + V + "," + S + ")", "包内：一种语言那一段（渲染 + 固定结尾），预览算固定结尾的位置，不写发件箱");
 
   /** 整个目录导入（不按包名） */
   static JavaClasses importAll(Path root) {
