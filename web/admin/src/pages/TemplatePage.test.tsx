@@ -282,6 +282,35 @@ test('409 后最新的取不到：草稿照样留着，提示先复制、再"放
   expect((screen.getByLabelText('正文') as HTMLTextAreaElement).value).toBe('验证码：{code}（5 分钟内有效）。！');
 });
 
+test('409 手机宽（≤ 860）："放弃我的修改"放在文字下面，宽屏放右边（放右边会把文字挤成一个字一行）', async () => {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    const f = loggedIn({}, SA6);
+    f.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === DETAIL && init?.body) return Promise.resolve(apiError(409, 'TEMPLATE_CHANGED', '', { version: 4 }));
+      if (url === DETAIL) return Promise.resolve(json(detail()));
+      if (url === PREVIEW) return Promise.resolve(json(preview));
+      if (url === '/api/admin/me') return Promise.resolve(json(SA6));
+      return Promise.resolve(json({ status: 'ok', serverOffsetHours: 2 }));
+    });
+    renderAt('/settings/templates/STAFF_CODE');
+    const user = setupUser();
+    await user.type(await screen.findByLabelText('正文', {}, LONG), '！');
+    await user.type(screen.getByLabelText('原因（必填，写进审计）'), '改');
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByTestId('save'));
+    const btn = await screen.findByTestId('reload', {}, LONG);
+    expect(btn.closest('.ant-alert-description')).not.toBeNull();
+    expect(btn.closest('.ant-alert-action')).toBeNull();
+  } finally {
+    window.matchMedia = orig;
+  }
+});
+
 test('有没保存的修改：点"取消"、菜单先问一句；"留下继续改"不走，"离开，不保存"才走；没改动直接走；关标签页由浏览器问', async () => {
   loggedIn({ [DETAIL]: () => json(detail()), [PREVIEW]: () => json(preview), [LIST]: () => json({ items: rows }) }, SA6);
   renderAt('/settings/templates/STAFF_CODE');

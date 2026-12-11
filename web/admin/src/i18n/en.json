@@ -605,7 +605,7 @@
     "previewHint": "Variables are filled with example values; real emails use real values.",
     "previewBlocked": "Fix the problems in the template to see the preview.",
     "confirm": "I confirm I want to change the text of this email (this is audited and sends a security alert).",
-    "stale": "Someone else just changed this template (now version {{n}}). Your changes are kept; their version is shown on the right. Compare and save again (your save builds on version {{n}}), or discard your changes.",
+    "stale": "Someone else just changed this template (now version {{n}}). Your changes are kept; their version is shown in the preview area. Compare and save again (your save builds on version {{n}}), or discard your changes.",
     "staleNoLatest": "Someone else just changed this template (now version {{n}}) and the latest text could not be loaded. Your changes are kept; copy them first, then click \"Discard my changes\" to load the latest.",
     "history": "View change history",
     "discard": "Discard my changes and load the latest",

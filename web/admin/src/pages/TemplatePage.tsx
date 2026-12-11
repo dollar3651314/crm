@@ -212,6 +212,7 @@ export function TemplateEditPage() {
 
 function TemplateEdit() {
   const { t } = useTranslation();
+  const narrow = useNarrow();
   const name = useTemplateName();
   const navigate = useNavigate();
   const { key = '' } = useParams();
@@ -377,6 +378,11 @@ function TemplateEdit() {
     }
   };
 
+  const discard = (
+    <Button size="small" onClick={load} data-testid="reload">
+      {t('tpl.discard')}
+    </Button>
+  );
   const vars = [...src.required.map((v) => ({ v, req: true })), ...src.optional.map((v) => ({ v, req: false }))];
   return (
     <>
@@ -507,13 +513,9 @@ function TemplateEdit() {
             data-testid="form-error"
             message={stale ? t(theirs ? 'tpl.stale' : 'tpl.staleNoLatest', { n: stale }) : error}
             style={{ marginBottom: 8 }}
-            action={
-              stale ? (
-                <Button size="small" onClick={load} data-testid="reload">
-                  {t('tpl.discard')}
-                </Button>
-              ) : undefined
-            }
+            // 手机宽：按钮放到文字下面（放右边会把文字挤成一个字一行，截图里看到的）
+            description={stale && narrow ? discard : undefined}
+            action={stale && !narrow ? discard : undefined}
           />
         )}
         <Space>
