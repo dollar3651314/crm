@@ -5,11 +5,19 @@
 //   前两次升成了做法"按名字找元素尽量 exact: true"，第 3 次改成这个机器检查）。CI basic 跑。
 // 用 TypeScript 编译器 API 解析（typescript 钉在 scripts/package.json；PR #21 审查 🟡1：第一版手写词法扫描能被注释、嵌套对象、{}/2 之类骗过）。
 //
-// 规则：e2e/ 下（不含 node_modules）的 .ts 文件里，调用的属性名是 getByText / getByPlaceholder / getByAltText / getByTitle 时
-//   （含 x['getByText'](…) 写法），必须满足其一：
+// 扫哪些文件（PR #21 第 2 轮复审 🟡2：跟着被检工具自己的收文件规则走，不能比它窄）：
+//   e2e/ 下全部 + 每个 e2e/playwright*.config.ts 里 testDir 指到的目录；后缀 .ts .tsx .mts .cts .js .jsx .mjs .cjs 都收
+//   （Playwright 默认 testMatch 是 **/*.@(spec|test).?(c|m)[jt]s?(x)，被 import 的辅助文件后缀也一样）；点目录照扫，只跳 node_modules。
+//   testDir 从配置里用解析器读（defineConfig({ testDir: '…' }) 的字符串字面量）；读不出来（变量、拼接）就报错，不静默缩小范围。
+//   按后缀选 ScriptKind（tsx → TSX、jsx → JSX、js / mjs / cjs → JS、其余 TS）；解析出错（parseDiagnostics 非空）直接报"解析不了"，不按容错树查。
+//
+// 规则：调用的属性名是 getByText / getByPlaceholder / getByAltText / getByTitle 时（含 x['getByText']、x[('getByText')] 写法），必须满足其一：
 //   ① 第一个参数本身是正则字面量（/…/；以正则开头的表达式如 /a/.source ? x : y 不算）；
-//   ② 第二个参数本身是对象字面量，且它**直接**含 exact: true（属性值就是 true 这个字面量；嵌套对象、第三个参数、函数调用、模板字符串里的都不算）。
-//   这几个名字不当被调用者出现（const g = page.getByText、const { getByText } = page、page.getByText.bind(…)）一律报，免得借别名躲开。
+//   ② 第二个参数本身是对象字面量，**没有展开**（...o 在任何位置都报——后面的展开能把 exact 改回 false），
+//      名字是 exact 的属性**只有一个**（重复键后一个生效），且它就是 exact: true（值是 true 这个字面量）；
+//      计算键（[k]: …）看不出名字，也报；嵌套对象、第三个参数、函数调用、模板字符串里的都不算。第二个参数是变量也报（宁可多报）。
+//   这几个名字不当被调用者出现（const g = page.getByText、const { getByText } = page、const { ['getByText']: g } = page、
+//   ({ getByText: g } = page)、page.getByText.bind(…)）一律报，免得借别名躲开。
 //   这四个方法 Playwright 默认都按子串匹配；getByRole / getByLabel 不在里面（见下面"拦不了"）。
 //
 // 否定断言（expect(…).not.toBeVisible()、toHaveCount(0)）：要的是"子串也不许出现"，精确匹配反而变弱
@@ -18,10 +26,13 @@
 //
 // **这个检查自己能被怎么骗**：
 //   拦了（反例在 .test.mjs）：没写 exact、exact: false、exact 写在注释 / 字符串 / 嵌套对象 / 第三个参数 / 函数调用 / 模板字符串里、
-//     首参以注释开头的非正则、以正则开头的表达式、{}/2 这类词法歧义、取成员当别名、解构、方括号取成员、模板字符串 ${…} 里的调用。
-//   拦不了（只能靠审查）：getByRole 的 name、getByLabel、filter({ hasText })、toContainText 的子串匹配（getByRole 的 name 有八十多处，没一起改）；
-//     正则写得太宽（/入金冲正/ 一样是子串）；否定断言里写了 exact: true；locator('text=…')、:has-text(…) 之类选择器；
-//     动态拼出来的成员名（page['get' + 'ByText']）；第二个参数是变量（const o = { exact: true }; getByText(x, o)）也报——宁可多报。
+//     对象里有展开、exact 重复、计算键、第二个参数是变量、首参以注释开头的非正则、以正则开头的表达式、{}/2 这类词法歧义、
+//     取成员当别名、解构（含计算键、赋值解构）、方括号取成员（含括号包住的字符串）、模板字符串 ${…} 里的调用、
+//     .js / .tsx / .mts / 点目录里的文件、解析不了的文件。
+//   拦不了（只能靠审查）：getByRole 的 name（2026-12-11 数：e2e 里 getByRole 带 name 的 115 处，其中 84 处 name 是字符串、会子串匹配，带 exact 的 4 处；没一起改，记在项目索引第 9 节待办）、getByLabel、
+//     filter({ hasText })、toContainText 的子串匹配；正则写得太宽（/入金冲正/ 一样是子串）；否定断言里写了 exact: true；
+//     locator('text=…')、:has-text(…) 之类选择器；动态拼出来的成员名（page['get' + 'ByText']、page[k]）；
+//     e2e 之外、配置之外另起的 Playwright 配置（命令行 --config 指到别处）。
 // 用法：node scripts/check-e2e-text.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
@@ -30,30 +41,65 @@ import ts from 'typescript';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const NAMES = new Set(['getByText', 'getByPlaceholder', 'getByAltText', 'getByTitle']);
+export const EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 
-/** 成员访问里的名字：a.getByText → getByText；a['getByText'] → getByText；别的 → null */
-function memberName(node) {
-  if (ts.isPropertyAccessExpression(node)) return node.name.text;
-  if (ts.isElementAccessExpression(node) && (ts.isStringLiteral(node.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(node.argumentExpression))) {
-    return node.argumentExpression.text;
-  }
+function scriptKind(name) {
+  if (name.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (name.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (name.endsWith('.js') || name.endsWith('.mjs') || name.endsWith('.cjs')) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+function parse(name, src) {
+  const sf = ts.createSourceFile(name, src, ts.ScriptTarget.Latest, true, scriptKind(name));
+  const diags = sf.parseDiagnostics ?? [];
+  return { sf, error: diags.length ? ts.flattenDiagnosticMessageText(diags[0].messageText, ' ') : null };
+}
+
+/** 去掉括号：('getByText') → 'getByText' */
+function unparen(n) {
+  while (n && ts.isParenthesizedExpression(n)) n = n.expression;
+  return n;
+}
+
+/** 字面量字符串的值（'x'、`x`、('x')），别的 → null */
+function literalText(n) {
+  n = unparen(n);
+  return n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
+}
+
+/** 属性 / 解构的键名：标识符、字符串、计算键里的字面量；看不出来 → null */
+function keyText(k) {
+  if (!k) return null;
+  if (ts.isIdentifier(k) || ts.isStringLiteral(k) || ts.isNumericLiteral(k) || ts.isPrivateIdentifier(k)) return k.text;
+  if (ts.isComputedPropertyName(k)) return literalText(k.expression);
   return null;
 }
 
-/** 对象字面量直接含 exact: true */
-function hasExactTrue(obj) {
-  return obj.properties.some((p) => {
-    if (!ts.isPropertyAssignment(p)) return false;
-    const key = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : null;
-    return key === 'exact' && p.initializer.kind === ts.SyntaxKind.TrueKeyword;
-  });
+/** 成员访问里的名字：a.getByText → getByText；a['getByText']、a[('getByText')] → getByText；别的 → null */
+function memberName(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node)) return literalText(node.argumentExpression);
+  return null;
+}
+
+/** 第二个参数（对象字面量）的问题：null = 合格；'MISSING' = 没有 exact: true；别的 = 具体说明 */
+function exactProblem(obj) {
+  if (obj.properties.some((p) => ts.isSpreadAssignment(p))) return '第二个参数里有展开（...），后面的展开能把 exact 改回 false';
+  if (obj.properties.some((p) => p.name && ts.isComputedPropertyName(p.name) && keyText(p.name) === null)) return '第二个参数里有计算键，看不出是不是 exact';
+  const ex = obj.properties.filter((p) => keyText(p.name) === 'exact');
+  if (ex.length > 1) return 'exact 写了不止一次（后一个生效）';
+  if (ex.length === 0 || !ts.isPropertyAssignment(ex[0]) || ex[0].initializer.kind !== ts.SyntaxKind.TrueKeyword) return 'MISSING';
+  return null;
 }
 
 /** 一个文件的问题：['文件:行：说明'] */
 export function checkSource(name, src) {
-  const sf = ts.createSourceFile(name, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const { sf, error } = parse(name, src);
+  if (error) return [`${name}：解析不了（${error}），这里不按容错树猜`];
   const problems = [];
   const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const alias = (n, k) => problems.push(`${name}:${line(n)}：${k} 被解构或当作键用，这里看不出有没有 exact: true，直接写 页面.${k}(…, { exact: true })`);
   const visit = (node) => {
     const m = memberName(node);
     if (m && NAMES.has(m)) {
@@ -62,15 +108,20 @@ export function checkSource(name, src) {
         problems.push(`${name}:${line(node)}：${m} 没有直接调用（取成员、当别名用），这里看不出有没有 exact: true，直接写 ${m}(…, { exact: true })`);
       } else {
         const [a0, a1] = call.arguments;
-        const ok = (a0 && a0.kind === ts.SyntaxKind.RegularExpressionLiteral) || (a1 && ts.isObjectLiteralExpression(a1) && hasExactTrue(a1));
-        if (!ok) problems.push(`${name}:${line(node)}：${m} 默认按子串匹配（页面上别处的文字含它就算找到），第二个参数写 { exact: true }，或第一个参数直接写正则`);
+        if (!(a0 && a0.kind === ts.SyntaxKind.RegularExpressionLiteral)) {
+          const why = a1 && ts.isObjectLiteralExpression(a1) ? exactProblem(a1) : 'MISSING';
+          if (why === 'MISSING') problems.push(`${name}:${line(node)}：${m} 默认按子串匹配（页面上别处的文字含它就算找到），第二个参数写 { exact: true }，或第一个参数直接写正则`);
+          else if (why) problems.push(`${name}:${line(node)}：${m} 的${why}`);
+        }
       }
     }
     if (ts.isBindingElement(node)) {
-      const key = node.propertyName ?? node.name;
-      if ((ts.isIdentifier(key) || ts.isStringLiteral(key)) && NAMES.has(key.text)) {
-        problems.push(`${name}:${line(node)}：解构出 ${key.text}，这里看不出有没有 exact: true，直接写 页面.${key.text}(…, { exact: true })`);
-      }
+      const k = keyText(node.propertyName ?? node.name);
+      if (k && NAMES.has(k)) alias(node, k);
+    }
+    if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isObjectLiteralExpression(node.parent)) {
+      const k = keyText(node.name);
+      if (k && NAMES.has(k)) alias(node, k);
     }
     ts.forEachChild(node, visit);
   };
@@ -78,20 +129,50 @@ export function checkSource(name, src) {
   return problems;
 }
 
+/** e2e/playwright*.config.* 里 testDir 的字符串字面量；读不出来 → { error } */
+export function configTestDir(name, src) {
+  const { sf, error } = parse(name, src);
+  if (error) return { error: `${name}：解析不了（${error}）` };
+  let dir;
+  let bad = false;
+  const visit = (n) => {
+    if (ts.isPropertyAssignment(n) && keyText(n.name) === 'testDir') {
+      const t = literalText(n.initializer);
+      if (t === null) bad = true;
+      else dir = t;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (bad) return { error: `${name}：testDir 不是字符串字面量，读不出 Playwright 实际扫哪个目录；写成 testDir: '…'` };
+  return { dir: dir ?? '.' };
+}
+
 function walk(dir, acc) {
+  if (!existsSync(dir)) return acc;
   for (const e of readdirSync(dir)) {
-    if (e === 'node_modules' || e.startsWith('.')) continue;
+    if (e === 'node_modules') continue;
     const p = join(dir, e);
     if (statSync(p).isDirectory()) walk(p, acc);
-    else if (p.endsWith('.ts')) acc.push(p);
+    else if (EXTS.some((x) => p.endsWith(x))) acc.push(p);
   }
   return acc;
 }
 
 export function checkRepo(root = ROOT) {
-  const dir = join(root, 'e2e');
-  if (!existsSync(dir)) return ['找不到 e2e/ 目录'];
-  return walk(dir, []).flatMap((f) => checkSource(relative(root, f), readFileSync(f, 'utf8')));
+  const e2e = join(root, 'e2e');
+  if (!existsSync(e2e)) return ['找不到 e2e/ 目录'];
+  const problems = [];
+  const dirs = new Set([e2e]);
+  for (const f of readdirSync(e2e)) {
+    if (!f.startsWith('playwright') || !f.includes('.config.')) continue;
+    const r = configTestDir(`e2e/${f}`, readFileSync(join(e2e, f), 'utf8'));
+    if (r.error) problems.push(r.error);
+    else dirs.add(resolve(e2e, r.dir));
+  }
+  const files = new Set([...dirs].flatMap((d) => walk(d, [])));
+  for (const f of [...files].sort()) problems.push(...checkSource(relative(root, f), readFileSync(f, 'utf8')));
+  return problems;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

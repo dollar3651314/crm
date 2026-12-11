@@ -219,3 +219,23 @@ test('绕过：真仓库入口一定带 HAND_SCAN——没登记的正则脚本�
   const files = { 'scripts/check-new.mjs': 'const r = /x/;', 'scripts/check-new.test.mjs': GOOD.replace('./check-x.mjs', './check-new.mjs').replace('check(', 'check(') };
   assert.match(auditChecks(files, CI, SH, HAND_SCAN).join('\n'), /check-new\.mjs：用了正则/);
 });
+
+test('绕过（PR #21 第 2 轮复审 🟢1）：RegExp 别名、globalThis.RegExp、Reflect.construct、.match / .matchAll / .search 传字符串都算用了正则', () => {
+  const srcs = [
+    'const R = RegExp; const r = R("x");',
+    'const r = new globalThis.RegExp("x");',
+    'const r = Reflect.construct(RegExp, ["x"]);',
+    'const m = s.match("a.b");',
+    'const m = [...s.matchAll("a")];',
+    'const k = s.search("a");',
+  ];
+  for (const src of srcs) assert.match(auditHandScan({ 'scripts/check-a.mjs': src }, {}).join('\n'), /没在 check-checks\.mjs 的 HAND_SCAN 登记理由/, src);
+});
+
+test('绕过（PR #21 第 2 轮复审 🟢1）：不叫 check-*.mjs 的脚本、子目录里的辅助模块也扫；import 到 scripts 外面的报；解析不了的报', () => {
+  assert.match(auditHandScan({ 'scripts/lib/scan.mjs': 'export const r = /x/;' }, {}).join(), /scripts\/lib\/scan\.mjs：用了正则/);
+  assert.match(auditHandScan({ 'scripts/report.mjs': 'const r = /x/;' }, {}).join(), /scripts\/report\.mjs：用了正则/);
+  assert.match(auditHandScan({ 'scripts/check-a.mjs': "import { scan } from '../tools/scan.mjs';" }, {}).join(), /import 了 scripts\/ 外面的本地模块/);
+  assert.match(auditHandScan({ 'scripts/check-a.mjs': 'const x = ;' }, {}).join(), /解析不了/);
+  assert.deepEqual(auditHandScan({ 'scripts/node_modules/x/a.mjs': 'const r = /x/;', 'scripts/check-a.test.mjs': 'const r = /x/;' }, {}), []);
+});
