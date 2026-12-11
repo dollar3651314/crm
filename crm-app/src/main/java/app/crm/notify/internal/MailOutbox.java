@@ -1,7 +1,6 @@
 package app.crm.notify.internal;
 
 import app.crm.common.time.ClockConfig;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -18,26 +17,28 @@ public final class MailOutbox {
   private final JdbcTemplate jdbc;
   private final Clock clock;
 
+  private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MailOutbox.class);
+  /** V7 放宽后的 subject 列：VARCHAR(2100)（按字） */
+  public static final int SUBJECT_COL = 2100;
+
   public MailOutbox(JdbcTemplate jdbc, Clock clock) {
     this.jdbc = jdbc;
     this.clock = clock;
   }
 
-  /** 原来的 subject 列 VARCHAR(200)（按字）、body 列 TEXT（按字节） */
-  static final int SUBJECT_COL = 200;
-  static final int BODY_COL_BYTES = 65_535;
-
   /**
-   * 在当前事务里排一封信（只给 TemplateMailer 用）。装得下原来的列就写原来的列；主题超过 200 字的全文写 subject_long（subject 放前 200 字），
-   * 正文超过 TEXT 的写 body_long（body 留空）。V7，PR #19 测试审查 🔴1：原来装不下直接 Data too long，整笔业务 500。
+   * 在当前事务里排一封信（只给 TemplateMailer 用）。V7 把 subject 放宽到 VARCHAR(2100)、body 放宽到 MEDIUMTEXT（PR #19 测试审查 🔴1；
+   * Amos 2026-12-11 同意用只放宽的 MODIFY），保存模板时又按"每个变量取最长的值"限住了整封信（TemplateText.RENDERED_*_MAX），所以一律写原来的两列。
    */
   public void enqueueRaw(String kind, String to, String subject, String body) {
     var now = ClockConfig.utc(clock);
-    boolean longSubject = subject.codePointCount(0, subject.length()) > SUBJECT_COL;
-    boolean longBody = body != null && body.getBytes(StandardCharsets.UTF_8).length > BODY_COL_BYTES;
-    String shortSubject = longSubject ? subject.substring(0, subject.offsetByCodePoints(0, SUBJECT_COL)) : subject;
-    jdbc.update("INSERT INTO mail_outbox (kind, to_addr, subject, body, subject_long, body_long, status, attempts, next_at, created_at)"
-        + " VALUES (?,?,?,?,?,?, 'PENDING', 0, ?, ?)",
-        kind, to, shortSubject, longBody ? null : body, longSubject ? subject : null, longBody ? body : null, now, now);
+    // 兜底（PR #19 复审 🟡3 默认：启动检查对 TOO_LONG_RENDERED 只告警、照常启动）：有人直接改库写了展开后超长的主题时，截到列宽再写，
+    // 不让 Data too long 把整笔业务（重置 2FA、邀请……）弄成 500。正文 MEDIUMTEXT 装得下模板表能存的最坏情况（4000 字 × 变量最长值），不用截。
+    if (subject.codePointCount(0, subject.length()) > SUBJECT_COL) {
+      log.warn("邮件主题超过发件箱的 {} 字，截短后发出（{}）；检查通知模板", SUBJECT_COL, kind);
+      subject = subject.substring(0, subject.offsetByCodePoints(0, SUBJECT_COL));
+    }
+    jdbc.update("INSERT INTO mail_outbox (kind, to_addr, subject, body, status, attempts, next_at, created_at) VALUES (?,?,?,?, 'PENDING', 0, ?, ?)",
+        kind, to, subject, body, now, now);
   }
 }

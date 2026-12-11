@@ -31,7 +31,7 @@ public final class TemplateText {
   public static final int BODY_MAX = 4000;
   /**
    * 一种语言的主题、正文按"每个变量都是最长的值"渲染后最多几个字（PR #19 测试审查 🔴1）。一封信 = 中文 + 英文，所以发件箱的列要装得下两倍多：
-   * 合起来（中英两段 + 分隔）放进 mail_outbox：主题超过 200 字、正文超过 TEXT（65535 字节）的写进 V7 加的 subject_long、body_long（MEDIUMTEXT，1600 万字节）。主题 1000 是为了"{reason}"（500 字）这种长变量放进主题也能存。
+   * 合起来（中英两段 + 分隔）放进 mail_outbox：V7 把 subject 放宽到 VARCHAR(2100)（中英各 1000 + " / "）、body 放宽到 MEDIUMTEXT（1600 万字节）。主题 1000 是为了"{reason}"（500 字）这种长变量放进主题也能存。
    */
   public static final int RENDERED_SUBJECT_MAX = 1000;
   public static final int RENDERED_BODY_MAX = 20000;

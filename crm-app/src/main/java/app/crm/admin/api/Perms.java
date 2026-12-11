@@ -80,7 +80,7 @@ public final class Perms {
       new Perm("XT-03", "系统参数（含不接受国家名单）", false),
       new Perm("XT-04", "提醒邮箱", true),
       new Perm("XT-05", "应急开关（注册、入金、出金、开户等）", true),
-      new Perm("XT-06", "通知模板", false),
+      new Perm("XT-06", "通知模板", true), // ★：第 1 批 D3b V8（PR #19 运维安全审查 🟡1，Amos 2026-12-11 同意）
       new Perm("XT-07", "标签字典", false),
       new Perm("XT-08", "审计日志查看", false),
       new Perm("XT-09", "重置员工 2FA（P26；不能重置自己的）", true));

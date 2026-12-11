@@ -80,6 +80,35 @@ public final class TemplateMailer {
     return securityAlertEmails.size();
   }
 
+  public static final String TEMPLATE_CHECK_KIND = "TEMPLATE_CHECK";
+
+  /**
+   * 启动检查发现模板有"不影响发信"的问题（网址、展开后太长、看不见的字……；PR #19 复审 🟡3，Amos 2026-12-11 按默认）时的安全提醒。
+   * <b>正文写死在这里、不走模板表</b>；只写模板键、哪个字段、问题代码，不写问题的原文（比如正文里的网址不再转发一遍）。收件人同 {@link #alert}。返回发了几封。
+   */
+  public int templateCheckWarning(List<String> where) {
+    StringBuilder zh = new StringBuilder("应用启动时发现通知模板有问题（不影响发信，已照常启动）。可能有人没经过后台直接改了库里的模板：");
+    StringBuilder en = new StringBuilder("On startup the app found problems in the notification templates (mail still goes out; the app started). Someone may have changed them in the database directly:");
+    int n = 0;
+    for (String w : where) {
+      if (++n > 50) {
+        zh.append("\n……（还有 ").append(where.size() - 50).append(" 处，见应用日志）");
+        en.append("\n... (").append(where.size() - 50).append(" more, see the app log)");
+        break;
+      }
+      String x = v(w, 200);
+      zh.append("\n· ").append(x);
+      en.append("\n· ").append(x);
+    }
+    zh.append("\n请超管在后台打开这些模板改好并保存（会记审计），或者查清是谁直接改了库。");
+    en.append("\nAsk a super admin to open these templates in the admin console, fix and save them (audited), or find out who changed the database.");
+    String subject = "【安全提醒】通知模板有问题 / Notification templates need attention";
+    String body = zh + "\n\n" + en;
+    if (securityAlertEmails.isEmpty()) log.error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 这封提醒没发出去", TEMPLATE_CHECK_KIND);
+    for (String to : securityAlertEmails) outbox.enqueueRaw(TEMPLATE_CHECK_KIND, to, subject, body);
+    return securityAlertEmails.size();
+  }
+
   /** 改了的一个字段：名字（zh.subject……）、改前、改后 */
   public record Change(String field, String before, String after) {}
 

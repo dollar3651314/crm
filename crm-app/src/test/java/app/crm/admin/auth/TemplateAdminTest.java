@@ -393,7 +393,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     mailer.send(TemplateKey.E49_RESET, "broken@example.test", MailVars.of());
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'broken@example.test' ORDER BY id DESC LIMIT 1", String.class);
     // 固定结尾照样加在后面（运维安全审查 🟡2）
-    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n不是你本人操作请马上联系超管。\n\n{{x}} \\u202E en\n\nIf this was not you, contact a super admin immediately.");
+    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n不是你申请的重置请马上联系超管。\n\n{{x}} \\u202E en\n\nIf you did not request this reset, contact a super admin immediately.");
   }
 
   @Test
@@ -486,6 +486,19 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(d.get("fixedTail").get("zh").asString()).isEqualTo("不是你本人操作请马上联系超管。");
     assertThat(d.get("fixedTail").get("en").asString()).isEqualTo("If this was not you, contact a super admin immediately.");
     assertThat(d.get("zh").get("body").asString()).as("种子里不再写这一句（不重复）").doesNotContain("联系超管");
+    // 每个模板一句（复审 🟡4）：重置、邀请各自的文字；邀请信种子里原来的"不是你申请的请忽略这封邮件。"删了
+    JsonNode r = get(URL + "E49_RESET", sa);
+    assertThat(r.get("fixedTail").get("zh").asString()).isEqualTo("不是你申请的重置请马上联系超管。");
+    assertThat(r.get("fixedTail").get("en").asString()).isEqualTo("If you did not request this reset, contact a super admin immediately.");
+    JsonNode inv = get(URL + "STAFF_INVITE", sa);
+    assertThat(inv.get("fixedTail").get("zh").asString()).isEqualTo("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。");
+    assertThat(inv.get("fixedTail").get("en").asString()).isEqualTo("Not expecting this invitation? Do not open the link; just delete this email.");
+    assertThat(jdbc.queryForObject("SELECT body FROM notify_template WHERE template_key = 'STAFF_INVITE' AND lang = 'zh' AND version = 1", String.class))
+        .doesNotContain("不是你申请的请忽略").endsWith("不要转发给别人。");
+    mailer.send(TemplateKey.E49_RESET, "tail-reset@example.test", MailVars.of());
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'tail-reset@example.test' ORDER BY id DESC LIMIT 1", String.class))
+        .contains("\n\n不是你申请的重置请马上联系超管。\n\n").endsWith("\n\nIf you did not request this reset, contact a super admin immediately.")
+        .doesNotContain("不是你本人操作");
     JsonNode p = body(preview("E49_REBOUND", draft(text("E49_REBOUND", version("E49_REBOUND")), Map.of(), null)).andExpect(status().isOk()));
     assertThat(p.get("zh").get("tail").asString()).isEqualTo("不是你本人操作请马上联系超管。");
     assertThat(p.get("zh").get("body").asString()).doesNotContain("联系超管");
@@ -530,7 +543,7 @@ class TemplateAdminTest extends ConcurrencySupport {
         "enBody", "{code}" + "B".repeat(3994));
     long o0 = outbox();
     body(save("STAFF_CODE", draft(seed, big, v)).andExpect(status().isOk()));
-    List<String> alerts = jdbc.queryForList("SELECT COALESCE(body_long, body) FROM mail_outbox WHERE kind = 'TEMPLATE_CHANGED' ORDER BY id DESC LIMIT 2", String.class);
+    List<String> alerts = jdbc.queryForList("SELECT body FROM mail_outbox WHERE kind = 'TEMPLATE_CHANGED' ORDER BY id DESC LIMIT 2", String.class);
     assertThat(outbox()).isEqualTo(o0 + 2);
     for (String a : alerts) {
       // 每项截到 500 个字（{code} 占 6 个）+ "…" + 说明；中文段写中文说明，英文段写英文说明

@@ -81,17 +81,17 @@ class MailOutboxSenderTest {
     clock.advance(Duration.ofMinutes(5));
     sender.flush();
     assertThat(jdbc.queryForObject("SELECT status FROM mail_outbox WHERE to_addr = ?", String.class, "c" + n + "@example.test")).isEqualTo("FAILED");
-    // 放弃了也清空正文，长邮件的 body_long 也清（PR #19 第 3 轮复审 🟢5）
+    // 放弃了也清空正文，长邮件也一样（PR #19 第 3 轮复审 🟢5）
     SMTP.reset();
     SMTP.failFirst.set(3);
     mail.enqueueRaw("TEST", "d" + n + "@example.test", "主题", "😀".repeat(16384));
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND body_long IS NOT NULL", Integer.class, "d" + n + "@example.test")).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT CHAR_LENGTH(body) FROM mail_outbox WHERE to_addr = ?", Integer.class, "d" + n + "@example.test")).isEqualTo(16384);
     sender.flush();
     clock.advance(Duration.ofMinutes(1));
     sender.flush();
     clock.advance(Duration.ofMinutes(5));
     sender.flush();
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr IN (?, ?) AND status = 'FAILED' AND body IS NULL AND body_long IS NULL", Integer.class,
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr IN (?, ?) AND status = 'FAILED' AND body IS NULL", Integer.class,
         "c" + n + "@example.test", "d" + n + "@example.test")).isEqualTo(2);
   }
 
@@ -103,7 +103,7 @@ class MailOutboxSenderTest {
   }
 
   @Test
-  @DisplayName("PR #19 测试审查 🔴1：四段都写到上限、每个变量都是最长的值，真发出去——主题、正文一字不少（长的走 V7 的 subject_long、body_long），发完正文清空")
+  @DisplayName("PR #19 测试审查 🔴1：四段都写到上限、每个变量都是最长的值，真发出去——主题、正文一字不少（V7 放宽后的 subject、body 两列装得下），发完正文清空")
   void 模板和变量都到上限也发得出去() throws Exception {
     clock.set(Instant.parse("2026-12-09T08:00:00Z"));
     jdbc.update("UPDATE mail_outbox SET status = 'FAILED' WHERE status IN ('PENDING', 'SENDING')");
@@ -133,12 +133,10 @@ class MailOutboxSenderTest {
       assertThat(subject.codePointCount(0, subject.length())).isEqualTo(2 * TemplateText.RENDERED_SUBJECT_MAX + 3);
       assertThat(body.codePointCount(0, body.length())).isEqualTo(2 * TemplateText.RENDERED_BODY_MAX + 2);
       assertThat(body.getBytes(StandardCharsets.UTF_8).length).as("比 TEXT 列（65535 字节）长").isGreaterThan(65_535);
-      // 长的写进 subject_long、body_long；subject 留前 200 个字给列表看，body 空着
-      assertThat(jdbc.queryForList("SELECT subject, body, subject_long, body_long FROM mail_outbox WHERE id > ?", id0)).hasSize(2).allSatisfy(r -> {
-        assertThat(r.get("subject_long")).isEqualTo(subject);
-        assertThat(r.get("body_long")).isEqualTo(body);
-        assertThat(r.get("body")).isNull();
-        assertThat((String) r.get("subject")).isEqualTo(subject.substring(0, subject.offsetByCodePoints(0, 200)));
+      // 一字不少地写进原来的两列（V7 放宽：subject VARCHAR(2100)、body MEDIUMTEXT）
+      assertThat(jdbc.queryForList("SELECT subject, body FROM mail_outbox WHERE id > ?", id0)).hasSize(2).allSatisfy(r -> {
+        assertThat(r.get("subject")).isEqualTo(subject);
+        assertThat(r.get("body")).isEqualTo(body);
       });
       assertThat(sender.flush()).isEqualTo(2);
       assertThat(SMTP.messages).hasSize(2);
@@ -147,7 +145,7 @@ class MailOutboxSenderTest {
         assertThat(d[0]).isEqualTo(subject);
         assertThat(d[1].strip()).isEqualTo(body);
       }
-      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE id > ? AND status = 'SENT' AND body IS NULL AND body_long IS NULL", Integer.class, id0))
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE id > ? AND status = 'SENT' AND body IS NULL", Integer.class, id0))
           .isEqualTo(2);
     } finally {
       // 恢复成种子文字（只增表，插一个新版本）
@@ -159,21 +157,22 @@ class MailOutboxSenderTest {
   }
 
   @Test
-  @DisplayName("短的照旧写 subject、body（长列空着）；正文按字节算：TEXT 装得下的不进 body_long")
-  void 短信照旧写原来的列() {
+  @DisplayName("V7 只放宽两列（Amos 2026-12-11 同意的只放宽 MODIFY）：subject VARCHAR(2100) NOT NULL、body MEDIUMTEXT 可以为空，没有另加的长列；长主题、长正文原样写进去；超过列宽的主题截到 2100 字")
+  void V7_放宽两列() {
+    var cols = jdbc.queryForList("SELECT COLUMN_NAME AS c, COLUMN_TYPE AS t, IS_NULLABLE AS n FROM information_schema.COLUMNS"
+        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mail_outbox' AND COLUMN_NAME IN ('subject', 'body', 'subject_long', 'body_long') ORDER BY COLUMN_NAME");
+    assertThat(cols).hasSize(2);
+    assertThat(cols.get(0)).containsEntry("c", "body").containsEntry("t", "mediumtext").containsEntry("n", "YES");
+    assertThat(cols.get(1)).containsEntry("c", "subject").containsEntry("t", "varchar(2100)").containsEntry("n", "NO");
     long id0 = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM mail_outbox", Long.class);
     String n = String.valueOf(System.nanoTime());
-    mail.enqueueRaw("TEST", "s" + n + "@example.test", "主".repeat(200), "😀".repeat(16_383));
-    mail.enqueueRaw("TEST", "t" + n + "@example.test", "主".repeat(201), "😀".repeat(16_384));
-    var rows = jdbc.queryForList("SELECT to_addr, subject, body, subject_long, body_long FROM mail_outbox WHERE id > ? ORDER BY id", id0);
-    assertThat(rows).hasSize(2);
-    assertThat(rows.get(0).get("subject_long")).isNull();
-    assertThat(rows.get(0).get("body_long")).isNull();
-    assertThat(rows.get(0).get("body")).isEqualTo("😀".repeat(16_383));
-    assertThat(rows.get(1).get("subject_long")).isEqualTo("主".repeat(201));
-    assertThat(rows.get(1).get("subject")).isEqualTo("主".repeat(200));
-    assertThat(rows.get(1).get("body_long")).isEqualTo("😀".repeat(16_384));
-    assertThat(rows.get(1).get("body")).isNull();
+    mail.enqueueRaw("TEST", "t" + n + "@example.test", "主".repeat(2003), "😀".repeat(40_002));
+    var row = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE id > ?", id0);
+    assertThat(row.get("subject")).isEqualTo("主".repeat(2003));
+    assertThat(row.get("body")).isEqualTo("😀".repeat(40_002));
+    // 兜底：有人直接改库写了展开后超长的主题（启动检查只告警），截到列宽 2100 字再写，不让 Data too long 弄成整笔 500
+    mail.enqueueRaw("TEST", "u" + n + "@example.test", "主".repeat(2099) + "😀😀", "正文");
+    assertThat(jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE to_addr = ?", String.class, "u" + n + "@example.test")).isEqualTo("主".repeat(2099) + "😀");
     jdbc.update("UPDATE mail_outbox SET status = 'FAILED' WHERE id > ?", id0);
   }
 }

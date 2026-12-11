@@ -31,10 +31,13 @@ public enum TemplateKey {
   public enum Audience { STAFF, SECURITY }
 
   /**
-   * 发给员工本人的模板正文后面固定加的一句（中文、英文；Amos 12-11 定，PR #19 运维安全审查 🟡2）：后台改不掉、删不掉，
-   * 发信（TemplateMailer）和预览（Templates.preview）都经过 {@link TemplateText#withTail}。发给安全提醒邮箱的模板整份不能改，不加。
+   * 发给员工本人的模板正文后面固定加的一句（中文、英文），每个模板一句（PR #19 运维安全审查 🟡2、复审 🟡4；Amos 2026-12-11 定文字，回复"都按默认"）：
+   * 后台改不掉、删不掉，发信（TemplateMailer）和预览（Templates.preview）都经过 {@link TemplateText#withTail}。发给安全提醒邮箱的模板整份不能改，不加。
    */
-  public static final List<String> FIXED_TAIL = List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately.");
+  public static final List<String> TAIL_NOT_YOU = List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately.");
+  public static final List<String> TAIL_RESET = List.of("不是你申请的重置请马上联系超管。", "If you did not request this reset, contact a super admin immediately.");
+  public static final List<String> TAIL_INVITE = List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。",
+      "Not expecting this invitation? Do not open the link; just delete this email.");
 
   /** 后台能不能改：发给安全提醒邮箱（SECURITY）的不能改（运维安全审查 🟡2，Amos 12-11 定） */
   public boolean editable() {
@@ -43,7 +46,13 @@ public enum TemplateKey {
 
   /** 正文后面固定加的一句；不加的返回 null。lang 是 zh / en */
   public String fixedTail(String lang) {
-    return audience == Audience.STAFF ? FIXED_TAIL.get("en".equals(lang) ? 1 : 0) : null;
+    List<String> t = switch (this) {
+      case STAFF_CODE, E49_REBOUND -> TAIL_NOT_YOU;
+      case E49_RESET -> TAIL_RESET;
+      case STAFF_INVITE -> TAIL_INVITE;
+      default -> null;
+    };
+    return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
   }
 
   /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */

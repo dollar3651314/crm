@@ -116,4 +116,27 @@ class TemplateTextTest {
     assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))
         .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE");
   }
+
+  @Test
+  @DisplayName("每个员工模板一句固定结尾（复审 🟡4，Amos 2026-12-11 定文字）：验证码、重新绑定是\"不是你本人操作\"，重置是\"不是你申请的重置\"，邀请是\"没想加入……删掉这封信\"；安全提醒模板都没有")
+  void 每个模板的固定结尾() {
+    java.util.Map<TemplateKey, java.util.List<String>> want = java.util.Map.of(
+        TemplateKey.STAFF_CODE, java.util.List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately."),
+        TemplateKey.E49_REBOUND, java.util.List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately."),
+        TemplateKey.E49_RESET, java.util.List.of("不是你申请的重置请马上联系超管。", "If you did not request this reset, contact a super admin immediately."),
+        TemplateKey.STAFF_INVITE, java.util.List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。", "Not expecting this invitation? Do not open the link; just delete this email."));
+    for (TemplateKey k : TemplateKey.values()) {
+      if (want.containsKey(k)) {
+        assertThat(k.fixedTail("zh")).as(k + " zh").isEqualTo(want.get(k).get(0));
+        assertThat(k.fixedTail("en")).as(k + " en").isEqualTo(want.get(k).get(1));
+        assertThat(k.editable()).isTrue();
+      } else {
+        assertThat(k.fixedTail("zh")).as(k + " 不加").isNull();
+        assertThat(k.fixedTail("en")).isNull();
+        assertThat(k.editable()).isFalse();
+      }
+    }
+    assertThat(TemplateText.withTail(TemplateKey.STAFF_INVITE, "正文", "zh")).isEqualTo("正文\n\n没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。");
+    assertThat(TemplateText.withTail(TemplateKey.E49_RESET, "Body", "en")).isEqualTo("Body\n\nIf you did not request this reset, contact a super admin immediately.");
+  }
 }

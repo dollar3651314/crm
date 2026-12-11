@@ -52,6 +52,7 @@ class MailEntryTest {
       "alert(" + K + "," + V + ")", "按模板发给安全告警邮箱",
       "templateChanged(" + S + "," + K + ",int," + S + ",java.util.List)", "模板被改提醒（正文是固定格式 + 截短的改前改后）",
       "securityAlertEmails()", "只读配置",
+      "templateCheckWarning(java.util.List)", "启动检查发现模板有不影响发信的问题时的提醒（固定正文，只写键、字段、代码）",
       "render(" + K + "," + V + ")", "包内：按当前版本渲染，不写发件箱",
       "compose(" + K + "," + S + "," + S + "," + S + "," + S + "," + V + ")", "包内：预览和真发信共用的渲染，不写发件箱",
       "fieldName(" + S + ",int)", "包内：字段的中英文名",

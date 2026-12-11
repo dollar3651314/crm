@@ -39,8 +39,8 @@ const DETAIL = {
   version: 3,
   zh: { subject: '邀请你加入 crm 内部后台', body: `{name} 你好：\n\n你被邀请为 {role}，请在 {deadline} 前打开下面的链接设置密码：\n{link}\n\n${LONG_EN}` },
   en: { subject: 'You are invited to the crm admin console', body: `Hello {name},\n\nYou have been invited as {role}. Open the link below before {deadline}:\n{link}\n\n${LONG_EN}` },
-  // 员工模板正文下面的固定结尾（灰着、改不了）
-  fixedTail: { zh: '不是你本人操作请马上联系超管。', en: 'If this was not you, contact a super admin immediately.' },
+  // 员工模板正文下面的固定结尾（灰着、改不了；邀请信的那一句，PR #19 复审 🟡4）
+  fixedTail: { zh: '没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。', en: 'Not expecting this invitation? Do not open the link; just delete this email.' },
   required: ['deadline', 'link'],
   optional: ['name', 'role'],
   samples: { name: ['张三', 'Zhang San'], role: ['客服', 'Customer service'], deadline: ['2026-12-12 09:00', '2026-12-12 09:00'], link: ['https://crm.example.test/admin/invite?t=…', 'https://crm.example.test/admin/invite?t=…'] },
