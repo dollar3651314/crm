@@ -1,6 +1,22 @@
 {
   "_说明": "审计日志页的中英对照（PR #18 产品审查 🔴1）。actions 的键是库里存的动作原文（后端 Audit.Entry 的第 5 个参数），每个都要有 zh、en——后端测试 AuditLabelsTest（机器检查 M8）用 Java 解析器扫后端代码核对。values 的键是「对象类型.字段」或「*.字段」（任何对象）。effects 是改后里的附带结果（{{n}} 是数字），写进「附带：」那一行。sensitive 的字段改前一律写「—」、改后写「已改」。",
   "actions": {
+    "提交认证": {
+      "zh": "提交 KYC 认证",
+      "en": "Submit KYC application"
+    },
+    "撤销认证": {
+      "zh": "撤销 KYC 认证",
+      "en": "Revoke KYC verification"
+    },
+    "重置 KYC 驳回次数": {
+      "zh": "重置 KYC 驳回次数",
+      "en": "Reset KYC rejection count"
+    },
+    "查看证件": {
+      "zh": "查看证件照片",
+      "en": "View KYC document"
+    },
     "新建员工": { "zh": "新建员工", "en": "Create staff" },
     "重发邀请": { "zh": "重发邀请", "en": "Resend invite" },
     "恢复": { "zh": "恢复员工", "en": "Restore staff" },
@@ -32,6 +48,14 @@
     "改通知模板": { "zh": "改通知模板", "en": "Edit notification template" }
   },
   "objectTypes": {
+    "kyc_application": {
+      "zh": "KYC 认证申请",
+      "en": "KYC application"
+    },
+    "kyc_doc": {
+      "zh": "KYC 证件",
+      "en": "KYC document"
+    },
     "staff": { "zh": "员工", "en": "Staff" },
     "role": { "zh": "角色", "en": "Role" },
     "approval": { "zh": "审批单", "en": "Approval" },

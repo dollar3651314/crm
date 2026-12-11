@@ -84,6 +84,23 @@ crm:
     # 定时释放多久跑一轮、启动后多久跑第一轮（毫秒，默认都是 60000 = 1 分钟）；测试配置设成 1 小时（用例手动调）
     release-poll-ms: ${CRM_APPROVAL_RELEASE_POLL_MS:60000}
     release-initial-delay-ms: ${CRM_APPROVAL_RELEASE_INITIAL_DELAY_MS:60000}
+  # 证件加密（技术方案 11.2；开发计划 07 第 1 节）：变量名 CRM_DOC_*，值由 Amos 在服务器上生成、另存全部版本，仓库里没有值。
+  # keys 格式 v1:base64,v2:base64；current-key 是当前写入用的版本（不填用最大的）；换密钥时加一个版本、改 current-key，旧版本不能删
+  doc:
+    keys: ${CRM_DOC_KEYS:}
+    current-key: ${CRM_DOC_CURRENT_KEY:0}
+    hmac-key: ${CRM_DOC_HMAC_KEY:}
+  # 证件文件存放目录（加密后的文件，文件名是随机键）
+  kyc:
+    dir: ${CRM_KYC_DIR:./data/kyc}
+  # 注册：不接受注册的国家/地区（ISO 两位，逗号分隔；R-01-04）和默认销售（没有推广链接、国家规则也没配时用）
+  registration:
+    excluded-countries: ${CRM_EXCLUDED_COUNTRIES:KP,CU,IR,SY}
+    default-sales-id: ${CRM_DEFAULT_SALES_ID:0}
+  # 门户 Cookie（客户登录、推广链接落地）：生产由 Nginx 上 HTTPS，Cookie 带 Secure
+  portal:
+    cookie-secure: ${CRM_PORTAL_COOKIE_SECURE:true}
+    public-url: ${CRM_PORTAL_URL:}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}

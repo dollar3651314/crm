@@ -1,0 +1,24 @@
+package app.crm.sales.api;
+
+/**
+ * 销售分配（说明书 12、流程 ①；技术方案 3.5 的第一种"时间段表"）。注册时定第一段：
+ * 推广链接 → 归 IB 自己的销售；没有推广码 → 按国家规则；都没有 → 待分配池（销售为空）。
+ * 第一段的 {@code effective_from_mt5_utc} 为空（P6：客户的第一段不设起点，返佣从注册起算）。
+ * 换销售（交接）在销售模块做，本批只留"补一段"的写法。
+ */
+public interface SalesRules {
+  /** 来源：推广链接归 IB 的销售 */
+  String PROMO = "PROMO";
+  /** 来源：按国家规则（国家 → 销售） */
+  String COUNTRY = "COUNTRY";
+  /** 来源：待分配池（销售为空，运营再分） */
+  String POOL = "POOL";
+  /** 来源：默认销售（没有推广、国家规则也没配） */
+  String DEFAULT = "DEFAULT";
+
+  /**
+   * 定第一段并返回销售（池里返回 null）。promoSalesId 是推广码所属 IB 的销售；country 是注册国家。
+   * 写 {@code sales_assignment_log} 一行，起点为空。
+   */
+  Long firstSegment(long customerId, Long promoSalesId, String country);
+}

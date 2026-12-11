@@ -168,6 +168,24 @@ public final class TemplateMailer {
     return s == null ? "—" : SafeText.clip(SafeText.visible(s), max);
   }
 
+  /**
+   * 发给客户（第 2 批）：模板正文在 {@link CustomerTemplate} 里（不走模板表，原因见那个枚举的注释）。一封中英双语，
+   * 变量值先 {@code SafeText.visible} 转义；客户的语言未知，所以两种语言都发。
+   */
+  public void sendCustomer(CustomerTemplate key, String to, MailVars vars) {
+    for (String n : key.vars) if (!vars.names().contains(n)) throw new IllegalStateException(key + " 少了变量 " + n);
+    String subject = fill(key.subjectZh, key, vars, "zh") + " / " + fill(key.subjectEn, key, vars, "en");
+    String body = fill(key.bodyZh, key, vars, "zh") + "\n\n" + fill(key.bodyEn, key, vars, "en");
+    outbox.enqueueRaw(key.kind, to, subject, body);
+  }
+
+  /** 把 {变量} 换成转义后的值；不认识的 {…} 原样留着（正文是代码里的常量，写错由评审和用例兜） */
+  private static String fill(String text, CustomerTemplate key, MailVars vars, String lang) {
+    String out = text;
+    for (String n : key.vars) out = out.replace("{" + n + "}", SafeText.visible(vars.get(n, lang)));
+    return out;
+  }
+
   public List<String> securityAlertEmails() {
     return securityAlertEmails;
   }

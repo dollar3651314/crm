@@ -1,0 +1,75 @@
+package app.crm.kyc.internal;
+
+import app.crm.approval.api.Approval;
+import app.crm.approval.api.ApprovalTypeHandler;
+import app.crm.approval.api.Reviewer;
+import app.crm.common.error.BizException;
+import app.crm.kyc.api.Kyc.RejectItem;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 审批类型 KYC（说明书 16；技术方案 8.4）。审批中心负责领取、30 分钟、权限、审计；这里只把结果写回 KYC 单和客户。
+ * <p>驳回的逐项原因由后台在调 {@code ApprovalCenter.reject} 之前写进 {@code kyc_reject_item}（同一个事务）：
+ * 审批中心只传一段汇总文字，逐项原因属于 KYC 自己的数据。处理器在 {@link #onRejected} 里读出来，累计次数、满 3 次锁补件。
+ * <p>业务单锁：{@code SELECT … FOR UPDATE} 锁 KYC 单，和审批单的锁顺序一致（业务单 → 审批单）。
+ */
+@Component
+public class KycApprovalHandler implements ApprovalTypeHandler {
+  static final String TYPE = "KYC";
+
+  private final JdbcTemplate jdbc;
+  private final KycService service;
+
+  public KycApprovalHandler(JdbcTemplate jdbc, KycService service) {
+    this.jdbc = jdbc;
+    this.service = service;
+  }
+
+  @Override
+  public String type() {
+    return TYPE;
+  }
+
+  @Override
+  public void lockSubject(Approval a) {
+    jdbc.query("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", rs -> {
+    }, Long.parseLong(a.refId()));
+  }
+
+  @Override
+  public List<Long> involvedCustomers(Approval a) {
+    return List.of(service.customerOf(Long.parseLong(a.refId())));
+  }
+
+  @Override
+  @Transactional
+  public void onApproved(Approval a, Reviewer by) {
+    long id = Long.parseLong(a.refId());
+    if (!"SUBMITTED".equals(service.statusOf(id))) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
+    // 被禁用的客户也能审完：记录认证时刻，状态保持已禁用（AC-02-59）；禁用的客户不发通知
+    boolean notify = !app.crm.customer.api.Customers.DISABLED.equals(customerStatus(id));
+    service.markApproved(id, by.staffId(), by.name(), notify);
+  }
+
+  @Override
+  public boolean notifiesOwnResult() {
+    return true; // KYC 自己给客户发 E-05 / E-06；审批中心不再给员工写 E-39
+  }
+
+  @Override
+  @Transactional
+  public void onRejected(Approval a, Reviewer by, String reason) {
+    long id = Long.parseLong(a.refId());
+    if (!"SUBMITTED".equals(service.statusOf(id))) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
+    List<RejectItem> items = jdbc.query("SELECT item, reason_code, reason_text FROM kyc_reject_item WHERE application_id = ? ORDER BY id",
+        (rs, i) -> new RejectItem(rs.getString(1), rs.getString(2), rs.getString(3)), id);
+    service.markRejected(id, items, reason, !app.crm.customer.api.Customers.DISABLED.equals(customerStatus(id)));
+  }
+
+  private String customerStatus(long applicationId) {
+    return jdbc.queryForObject("SELECT c.status FROM customer c JOIN kyc_application a ON a.customer_id = c.id WHERE a.id = ?", String.class, applicationId);
+  }
+}
