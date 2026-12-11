@@ -1,6 +1,7 @@
 package app.crm.notify.api;
 
 import app.crm.common.text.SafeText;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,31 +29,73 @@ public final class TemplateText {
 
   public static final int SUBJECT_MAX = 200;
   public static final int BODY_MAX = 4000;
+  /**
+   * 一种语言的主题、正文按"每个变量都是最长的值"渲染后最多几个字（PR #19 测试审查 🔴1）。一封信 = 中文 + 英文，所以发件箱的列要装得下两倍多：
+   * 合起来（中英两段 + 分隔）放进 mail_outbox：主题超过 200 字、正文超过 TEXT（65535 字节）的写进 V7 加的 subject_long、body_long（MEDIUMTEXT，1600 万字节）。主题 1000 是为了"{reason}"（500 字）这种长变量放进主题也能存。
+   */
+  public static final int RENDERED_SUBJECT_MAX = 1000;
+  public static final int RENDERED_BODY_MAX = 20000;
   public static final Pattern NAME = Pattern.compile("[a-z][A-Za-z]{0,31}");
   /** 长得像花括号的字：全角、小写变体、装饰用 */
   static final String LOOKALIKE = "｛｝﹛﹜❴❵︷︸";
-  /**
-   * 网址（变量本身先挖掉再查）：带协议的（{@code xx://}）、{@code www.} 开头的、和"域名"。域名的点只认英文句点和全角点（{@code .．｡}），
-   * 不认中文句号 {@code 。}（邮件程序不会把它当网址；"请绑定 2FA。Google 验证器"是正常文字，PR #19 产品审查 🟡2）。
-   * 点后面是：全小写的两个以上字母（{@code evil.zone}、{@code evil.com}），或常见顶级域名不论大小写（{@code EVIL.COM}、{@code Evil.Top}）；
-   * 后面不能紧跟字母数字。所以句子里"句点 + 大写开头的词"（{@code support.If not you}）不算网址。
-   * 漏判：大写写的冷门顶级域名（{@code EVIL.ZONE}）；链接本来就只该来自 {@code {link}} 变量，这条规则是防手滑和防最粗的钓鱼改法。
-   */
-  static final Pattern LINK = Pattern.compile("(?i:[a-z][a-z0-9+.-]*://|www[.．｡])"
-      + "|[A-Za-z0-9-]+[.．｡](?:[a-z]{2,}|(?i:" + String.join("|", TLDS()) + "))(?![A-Za-z0-9-])");
+  /** 常见文件扩展名：不当顶级域名（{@code certbot.timer}、{@code README.md}）。有几个本来也是国家域名（md、sh），这里让位给文件名 */
+  static final List<String> FILE_EXTENSIONS = List.of("js", "ts", "md", "log", "timer", "service", "txt", "json", "yml", "yaml", "sh", "conf", "csv", "sql", "xml", "html", "jar", "env");
 
   /**
-   * 常见顶级域名（大小写都算网址）：通用的 + 常见国家地区的。故意不放和英文常用词同形的（in、it、me、my、to、us、id、la、so、do、no……），
-   * 免得"support.In the meantime"被误判；这些小写写时照样被前一条"全小写"规则认出来。
+   * 网址（变量本身先挖掉再查）。链接本来就只该来自 {@code {link}} 变量；这条规则防手滑和防最粗的钓鱼改法，认得出的是：
+   * <ul>
+   *   <li>带协议的 {@code xx://}、{@code www.} 开头的；</li>
+   *   <li>IPv4 地址 {@code 1.2.3.4}（PR #19 测试审查 🟡4：{@code 192.168.1.10/login} 是典型钓鱼写法）；</li>
+   *   <li>"任意文字（含中文、俄文等）+ 点 + 常见顶级域名"，顶级域名不分大小写（{@link #TLDS}：{@code evil.com}、{@code Evil.Zone}、{@code 例子.com}、
+   *       {@code EVIL.GOV}）；和英文单词同形的顶级域名（{@link #WORD_TLDS}：app、live、dev……）在"大写开头的词 + 点 + 大写开头的词"
+   *       （{@code Go.Live}，像两句话中间漏了空格）时不算；</li>
+   *   <li>"文字 + 点 + 列出来的非英文顶级域名"（{@link #IDN_TLDS}：{@code пример.рф}、{@code 例子.中国}）。</li>
+   * </ul>
+   * 点只认英文句点和全角点 {@code ．｡}，不认中文句号 {@code 。}（产品决定，"请绑定 2FA。Google 验证器"是正常文字）。全角字母先按 NFKC 换成半角再查一遍
+   * （{@code ｅｖｉｌ．ｃｏｍ}），变量按"挖掉"和"换成空格"各查一遍（{@code evil{code}.com}）。常见文件扩展名不算顶级域名
+   * （{@code Node.js}、{@code README.md}、{@code renewal.log}、{@code certbot.timer}）。
+   * 漏判（写在项目地图）：不在 {@link #TLDS} 里的冷门顶级域名（{@code evil.qwerty}）、中文句号当点（{@code evil。com}）。
    */
-  private static List<String> TLDS() {
-    return List.of("com", "net", "org", "info", "biz", "io", "co", "app", "dev", "xyz", "top", "shop", "site", "online", "club", "link", "click", "live", "vip",
-        "pro", "tv", "cc", "ws", "icu", "buzz", "fun", "store", "tech", "cn", "hk", "tw", "mo", "jp", "kr", "sg", "uk", "de", "fr", "ru", "ly", "ai", "gg", "vn",
-        "th", "ph", "au", "ca", "br", "mx", "eu", "ae", "cy", "mt", "ch", "nl", "es");
+  static final Pattern LINK = Pattern.compile(linkRegex());
+
+  /** 拼 {@link #LINK}：L 是"一段文字"（前面不能紧挨着字母数字，免得从词中间开始匹配），DOT 是认的点，END 是后面不能紧跟字母数字 */
+  static String linkRegex() {
+    String label = "(?<![\\p{L}\\p{N}-])[\\p{L}\\p{N}-]+";
+    String dot = "[.．｡]";
+    String end = "(?![\\p{L}\\p{N}-])";
+    return "(?i:[a-z][a-z0-9+.-]*://|www" + dot + ")"
+        + "|(?<![\\p{L}\\p{N}.．｡])\\d{1,3}(?:" + dot + "\\d{1,3}){3}" + end
+        + "|" + label + dot + "(?i:" + alt(TLDS()) + ")" + end
+        + "|(?![\\p{Lu}][\\p{Ll}]*" + dot + "[\\p{Lu}][\\p{Ll}]+" + end + ")" + label + dot + "(?i:" + alt(WORD_TLDS()) + ")" + end
+        + "|" + label + dot + "(?:" + alt(IDN_TLDS()) + ")" + end;
   }
+
+  /** 按长度从长到短排（正则的"或"先试前面的，长的放前面才不会被短的截住），去掉文件扩展名 */
+  private static String alt(List<String> tlds) {
+    return tlds.stream().filter(t -> !FILE_EXTENSIONS.contains(t)).sorted((a, b) -> b.length() - a.length()).reduce((a, b) -> a + "|" + b).orElseThrow();
+  }
+
+  /** 常见顶级域名（不分大小写都算）：通用的、常被拿来钓鱼的、常见国家地区的。不放和英文常用词同形的（in、it、me、to、us、so、no、do……），也不放常见文件扩展名 */
+  static List<String> TLDS() {
+    return List.of("com", "net", "org", "info", "biz", "io", "co", "xyz", "top", "shop", "site", "online", "club", "click", "vip", "icu", "buzz", "cc", "ws", "tv",
+        "zone", "lol", "tk", "ml", "ga", "cf", "gq", "gov", "edu", "mil", "mobi", "work", "loan", "win", "bid", "cyou", "rest",
+        "cn", "hk", "tw", "mo", "jp", "kr", "sg", "uk", "de", "fr", "ru", "ly", "gg", "vn", "th", "ph", "au", "ca", "br", "mx", "eu", "ae", "cy", "mt", "ch", "nl",
+        "es", "pl", "ua", "kz", "su", "pw", "cx", "nu", "ir", "tr", "ro", "se", "dk", "fi", "pt", "gr", "cz", "hu", "nz", "za", "ar", "cl", "pe");
+  }
+
+  /** 和英文单词同形的顶级域名：一般也算网址，只有"Go.Live"这种两个大写开头的词中间一个点时不算 */
+  static List<String> WORD_TLDS() {
+    return List.of("app", "dev", "pro", "link", "live", "store", "tech", "fun", "ai", "page", "cloud", "one", "best", "today", "news", "space", "website", "art");
+  }
+
+  /** 非英文的顶级域名（{@code 例子.中国}、{@code пример.рф}）：只认列出来的，不认"点 + 任意中文"（"1.请先登录"是正常的编号） */
+  static List<String> IDN_TLDS() {
+    return List.of("中国", "中國", "公司", "网络", "網絡", "在线", "网站", "网址", "商城", "集团", "香港", "台湾", "台灣", "新加坡", "рф", "бел", "укр", "срб", "орг", "ком", "сайт", "онлайн", "рус");
+  }
+
   private static final Pattern MARK = Pattern.compile("\\p{M}");
 
-  /** 一处问题：code 是 EMPTY / TOO_LONG / BAD_CHAR / VAR_SYNTAX / UNKNOWN_VAR / MISSING_VAR / LINK；detail 是变量名、字符（U+XXXX）或上限 */
+  /** 一处问题：code 是 EMPTY / TOO_LONG / BAD_CHAR / VAR_SYNTAX / UNKNOWN_VAR / MISSING_VAR / LINK / TOO_LONG_RENDERED；detail 是变量名、字符（U+XXXX）或上限 */
   public record Problem(String code, String detail) {
     public Map<String, Object> json() {
       Map<String, Object> m = new LinkedHashMap<>();
@@ -133,16 +176,42 @@ public final class TemplateText {
     } catch (Syntax e) {
       return new Problem("VAR_SYNTAX", e.getMessage());
     }
-    StringBuilder lit = new StringBuilder();
+    StringBuilder spaced = new StringBuilder();
+    StringBuilder joined = new StringBuilder();
+    long worst = 0;
     for (Piece p : pieces) {
-      if (p.var() == null) lit.append(p.text());
-      else {
+      if (p.var() == null) {
+        spaced.append(p.text());
+        joined.append(p.text());
+        worst += p.text().codePointCount(0, p.text().length());
+      } else {
         if (!key.vars().contains(p.var())) return new Problem("UNKNOWN_VAR", p.var());
-        lit.append(' ');
+        spaced.append(' ');
+        worst += worstValue(p.var());
       }
     }
-    Matcher l = LINK.matcher(lit);
-    if (l.find()) return new Problem("LINK", l.group());
+    String link = link(spaced.toString(), joined.toString());
+    if (link != null) return new Problem("LINK", link);
+    // 变量都按最长的值算（TemplateKey.VAR_MAX，截短后还多一个"…"），渲染后不能超过 RENDERED_*_MAX（PR #19 测试审查 🔴1：
+    // 同一个变量写几百次，发信时撑爆发件箱的列，整笔业务 500）
+    int rmax = subject ? RENDERED_SUBJECT_MAX : RENDERED_BODY_MAX;
+    if (worst > rmax) return new Problem("TOO_LONG_RENDERED", String.valueOf(rmax));
+    return null;
+  }
+
+  /** 一个变量渲染后最多几个字：截短上限 + 截短时加的"…" */
+  static int worstValue(String var) {
+    return TemplateKey.VAR_MAX.getOrDefault(var, TemplateKey.VAR_MAX_DEFAULT) + 1;
+  }
+
+  /** 找网址：变量换成空格、变量直接挖掉各查一遍，每种再把全角字母按 NFKC 换成半角查一遍；找到返回原文里的那一段（NFKC 的返回换过的），没有返回 null */
+  static String link(String spaced, String joined) {
+    for (String t : List.of(spaced, joined)) {
+      for (String u : List.of(t, Normalizer.normalize(t, Normalizer.Form.NFKC))) {
+        Matcher l = LINK.matcher(u);
+        if (l.find()) return l.group();
+      }
+    }
     return null;
   }
 

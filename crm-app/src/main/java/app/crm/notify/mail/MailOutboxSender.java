@@ -55,7 +55,8 @@ public class MailOutboxSender {
     int ok = 0;
     for (long id : ids) {
       if (jdbc.update("UPDATE mail_outbox SET status = 'SENDING' WHERE id = ? AND status = 'PENDING'", id) != 1) continue;
-      var row = jdbc.queryForMap("SELECT kind, to_addr, subject, body, attempts FROM mail_outbox WHERE id = ?", id);
+      // 长邮件的全文在 subject_long / body_long（V7，PR #19 测试审查 🔴1），短的还在原来的列
+      var row = jdbc.queryForMap("SELECT kind, to_addr, COALESCE(subject_long, subject) AS subject, COALESCE(body_long, body) AS body, attempts FROM mail_outbox WHERE id = ?", id);
       try {
         MimeMessage m = sender.createMimeMessage();
         MimeMessageHelper h = new MimeMessageHelper(m, false, StandardCharsets.UTF_8.name());
@@ -64,7 +65,7 @@ public class MailOutboxSender {
         h.setSubject((String) row.get("subject"));
         h.setText(row.get("body") == null ? "" : (String) row.get("body"), false);
         sender.send(m);
-        jdbc.update("UPDATE mail_outbox SET status = 'SENT', body = NULL, sent_at = ?, attempts = attempts + 1 WHERE id = ?", ClockConfig.utc(clock), id);
+        jdbc.update("UPDATE mail_outbox SET status = 'SENT', body = NULL, body_long = NULL, sent_at = ?, attempts = attempts + 1 WHERE id = ?", ClockConfig.utc(clock), id);
         ok++;
       } catch (Exception e) {
         int attempts = ((Number) row.get("attempts")).intValue();

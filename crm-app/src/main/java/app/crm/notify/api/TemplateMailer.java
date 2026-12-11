@@ -80,7 +80,7 @@ public final class TemplateMailer {
   public record Change(String field, String before, String after) {}
 
   /**
-   * 模板被改的安全提醒（固定正文，不可编辑）：谁、改了哪个模板、第几版、原因，附改了的字段的改前改后（转义，每段最多 4000 个字）。
+   * 模板被改的安全提醒（固定正文，不可编辑）：谁、改了哪个模板、第几版、原因，附改了的字段的改前改后（转义，每段最多 {@link #CHANGE_MAX} 个字，超了注明全文见审计日志）。
    * 收件人同 {@link #alert}。返回发了几封。
    */
   public int templateChanged(String operator, TemplateKey key, int version, String reason, List<Change> changes) {
@@ -92,9 +92,11 @@ public final class TemplateMailer {
         .append("\n改了的地方（换行显示成 \\u000A）：");
     en.append(op).append(" changed the notification template \"").append(key.nameEn).append("\" (").append(key.name()).append(", version ").append(version)
         .append("). Reason: ").append(why).append("\nChanges (line breaks are shown as \\u000A):");
+    // 改前改后每段最多 CHANGE_MAX 个字（PR #19 测试审查 🟡1：原来每段 4000 字、中英各写一遍，四个字段都写满时提醒正文超过发件箱的列，保存整笔 500）；
+    // 截掉的写明"全文见审计日志"（审计里存着完整的改前改后）
     for (Change c : changes) {
-      zh.append("\n· ").append(fieldName(c.field(), 0)).append(" 改前：").append(v(c.before(), 4000)).append("\n  改后：").append(v(c.after(), 4000));
-      en.append("\n· ").append(fieldName(c.field(), 1)).append(" before: ").append(v(c.before(), 4000)).append("\n  after: ").append(v(c.after(), 4000));
+      zh.append("\n· ").append(fieldName(c.field(), 0)).append(" 改前：").append(cut(c.before(), 0)).append("\n  改后：").append(cut(c.after(), 0));
+      en.append("\n· ").append(fieldName(c.field(), 1)).append(" before: ").append(cut(c.before(), 1)).append("\n  after: ").append(cut(c.after(), 1));
     }
     zh.append("\n不是你们知道的改动，请马上在后台的审计日志里看是谁改的，并把模板改回去。");
     en.append("\nIf you did not expect this change, check the audit log right away and change the template back.");
@@ -115,6 +117,18 @@ public final class TemplateMailer {
   static String fieldName(String field, int lang) {
     List<String> n = FIELD_NAMES.get(field);
     return n == null ? field : n.get(lang);
+  }
+
+  /** 提醒里每段改前、改后最多几个字 */
+  static final int CHANGE_MAX = 500;
+  static final List<String> CUT_NOTE = List.of("（太长，后面省略，全文见审计日志）", " (truncated; see the audit log for the full text)");
+
+  /** 改前改后：转义后超过 CHANGE_MAX 就截短并注明全文在审计日志 */
+  static String cut(String s, int lang) {
+    if (s == null) return "—";
+    String e = SafeText.visible(s).strip();
+    if (e.codePointCount(0, e.length()) <= CHANGE_MAX) return e;
+    return SafeText.clip(e, CHANGE_MAX) + CUT_NOTE.get(lang);
   }
 
   private static String v(String s, int max) {
