@@ -12,7 +12,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 /** 启动检查 TemplateStartupCheck（PR #19 运维安全审查 🟢2、测试审查 🟡3 的库里检查）：Flyway 跑完的库过得了；缺行、写法不对的拒绝启动。 */
-@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-template-repo")
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-template-startup")
 @ActiveProfiles("test")
 class TemplateStartupCheckTest {
   @Autowired

@@ -24,6 +24,8 @@ const LIST = {
     nameZh,
     nameEn,
     audience,
+    // 发给安全提醒邮箱的只读（PR #19 运维安全审查 🟡2）：窄屏上"只读 + 理由"也不能挤破卡片
+    editable: audience === 'STAFF',
     version: i === 3 ? 4 : 1,
     changed: i === 3,
     updatedAt: i === 3 ? '2026-12-10T09:30:00' : null,
@@ -37,6 +39,8 @@ const DETAIL = {
   version: 3,
   zh: { subject: '邀请你加入 crm 内部后台', body: `{name} 你好：\n\n你被邀请为 {role}，请在 {deadline} 前打开下面的链接设置密码：\n{link}\n\n${LONG_EN}` },
   en: { subject: 'You are invited to the crm admin console', body: `Hello {name},\n\nYou have been invited as {role}. Open the link below before {deadline}:\n{link}\n\n${LONG_EN}` },
+  // 员工模板正文下面的固定结尾（灰着、改不了）
+  fixedTail: { zh: '不是你本人操作请马上联系超管。', en: 'If this was not you, contact a superadmin immediately.' },
   required: ['deadline', 'link'],
   optional: ['name', 'role'],
   samples: { name: ['张三', 'Zhang San'], role: ['客服', 'Customer service'], deadline: ['2026-12-12 09:00', '2026-12-12 09:00'], link: ['https://crm.example.test/admin/invite?t=…', 'https://crm.example.test/admin/invite?t=…'] },
@@ -92,9 +96,11 @@ for (const lang of ['zh-CN', 'en'] as const) {
         await expect(page.locator('.tpl-card')).toHaveCount(10);
         await inside(page, '.tpl-card', width, label('卡片'));
         await inside(page, '.tpl-card > *', width, label('卡片里的行'));
+        await inside(page, '.tpl-locked', width, label('只读标签和理由'));
       } else {
         await expect(page.locator('.tbl-wrap tbody tr.ant-table-row')).toHaveCount(10);
         await inside(page, '.tbl-wrap', width, label('表格容器'));
+        await expect(page.locator('.tpl-locked')).toHaveCount(6);
         const box = page.locator('.tbl-wrap .ant-table-content').first();
         const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
         expect(sw, label(`表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
@@ -110,7 +116,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       const label = (p: string) => `${lang} / ${width} / ${p}`;
       await openMocked(page, lang, '/settings/templates/STAFF_INVITE');
       await expect(page.getByTestId('preview-body')).toContainText(LONG_EN);
-      for (const sel of ['.tabs > *', '.tpl-form .field', '.tpl-var', '.tpl-var-sample', '[data-testid=history]', '.tpl-preview', '[data-testid=preview-body]', '[data-testid=tpl-actions]']) {
+      for (const sel of ['.tabs > *', '.tpl-form .field', '.tpl-var', '.tpl-var-sample', '[data-testid=history]', '.tpl-preview', '[data-testid=preview-body]', '[data-testid=tpl-actions]', '[data-testid=tpl-tail]']) {
         await inside(page, sel, width, label(sel));
       }
       await noPageScroll(page, label('编辑页'));

@@ -432,7 +432,8 @@ test('运维安全审查 🟡2：只读模板的详情页能看、能预览，�
   expect(document.querySelector<HTMLInputElement>('input[aria-label="主题"]')?.readOnly).toBe(true);
   expect((screen.getByTestId('var-reason') as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByTestId('save')).toBeNull();
-  expect(screen.queryByLabelText('原因')).toBeNull();
+  expect(screen.queryByLabelText('原因（必填，写进审计）')).toBeNull();
+  expect(screen.queryByText('我确认要改这封邮件的文字（会记入审计并发安全提醒）')).toBeNull();
   expect(screen.getByTestId('back').textContent).toBe('返回列表');
   expect(screen.queryByTestId('tpl-tail')).toBeNull();
   await waitFor(() => expect(previews).toBe(1), LONG);

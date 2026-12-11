@@ -324,9 +324,12 @@ test('PR #19 运维安全审查 🟡4：通知模板接口被拒后，除了审�
     '  static final String URL = "/api/admin/mail-templates/";\n',
     '  ResultActions save(String key, Object body) throws Exception {\n    return postJson(URL + key, IP, body, sa);\n  }\n',
     t('m4', audit + '    save("STAFF_CODE", b).andExpect(status().isForbidden());\n' + sameAudit),
+    // 同样经辅助方法、网址在常量里（看不出是高危接口），只核了模板版本数、没核审计：也报（通知模板接口按高危算，审计照样要核）
+    t('m5', '    long v = count("SELECT COUNT(*) FROM notify_template");\n    save("STAFF_CODE", b).andExpect(status().isForbidden());\n    assertThat(count("SELECT COUNT(*) FROM notify_template")).isEqualTo(v);'),
     // 员工接口只核审计：照旧不报
     t('ok3', audit + '    postJson("/api/admin/staff/1/disable", IP, m, c).andExpect(status().isForbidden());\n' + sameAudit),
   ].join('\n');
-  assert.deepEqual(names(src), ['m1', 'm2', 'm3', 'm4']);
+  assert.deepEqual(names(src), ['m1', 'm2', 'm3', 'm4', 'm5']);
   assert.match(uncheckedRejections(src)[0].why, /notify_template 或 mail_outbox/);
+  assert.match(uncheckedRejections(src)[4].why, /audit_log/);
 });
