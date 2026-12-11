@@ -51,11 +51,19 @@ export function objectTypeLabel(lang: string, type: string): Shown {
   return has(OBJECT_TYPES, type) ? { text: pick(lang, OBJECT_TYPES[type]) } : { text: type, raw: true };
 }
 
+/** 后端 TemplateAuditNames.SEP，两边要一致 */
+export const TEMPLATE_NAME_SEP = ' / ';
+
 /** 对象：类型 + 名字或单号（后端 objectName）；没有名字写"#编号"；没有对象是 null */
 export function objectLabel(lang: string, r: { objectType: string | null; objectId: string | null; objectName?: string | null }): { type: Shown; name: string } | null {
   if (!r.objectType && !r.objectId) return null;
   const type = r.objectType ? objectTypeLabel(lang, r.objectType) : { text: '—' };
-  const name = r.objectName ?? (r.objectId ? `#${r.objectId}` : '');
+  let name = r.objectName ?? (r.objectId ? `#${r.objectId}` : '');
+  // 通知模板的名字后端给"中文名 / English name"（TemplateAuditNames），按界面语言取一半（PR #19 产品审查 🟡3）
+  if (r.objectType === 'template' && r.objectName) {
+    const i = r.objectName.indexOf(TEMPLATE_NAME_SEP);
+    if (i > 0) name = lang.startsWith('zh') ? r.objectName.slice(0, i) : r.objectName.slice(i + TEMPLATE_NAME_SEP.length);
+  }
   return { type, name };
 }
 

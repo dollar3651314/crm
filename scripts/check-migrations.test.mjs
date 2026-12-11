@@ -1,8 +1,11 @@
 // scripts/check-migrations.mjs 的测试（node --test scripts/）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { checkSql, checkImmutable, tokenize } from './check-migrations.mjs';
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { checkSql, checkImmutable, tokenize, byVersion, fileNameProblem } from './check-migrations.mjs';
 
 const ok = (sql) => assert.deepEqual(checkSql('V2.sql', sql), [], sql);
 const bad = (sql, re) => {
@@ -91,7 +94,8 @@ test('注释里的字不算', () => {
 
 test('仓库里现有的迁移都通过', () => {
   const dir = new URL('../crm-app/src/main/resources/db/migration/', import.meta.url);
-  for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql'))) assert.deepEqual(checkSql(f, readFileSync(new URL(f, dir), 'utf8')), []);
+  const schema = new Map();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort(byVersion)) assert.deepEqual(checkSql(f, readFileSync(new URL(f, dir), 'utf8'), schema), []);
 });
 
 test('staging 上已有的迁移不能改、不能删，只能新加', () => {
@@ -143,4 +147,157 @@ test('只增表名单只有一份：check-migrations 读 crm-app 的 db/append-o
     assert.throws(() => loadAppendOnly(bad), undefined, bad);
   }
   assert.deepEqual([...loadAppendOnly('{"tables": ["a", "b_1"]}')], ['a', 'b_1']);
+});
+
+// ---- Amos 同意的两个窄口子（2026-12-11，第 1 批 D3b PR #19 回复"都按默认"）：只放这两种，每种放宽都有反例 ----
+test('口子 1：只许 UPDATE permission SET high_risk = 0|1 WHERE code = 字面量；别的写法都拦', () => {
+  ok("UPDATE permission SET high_risk = 1 WHERE code = 'XT-06';");
+  ok("update `permission` set `high_risk` = 0 where `code` = 'XT-06';");
+  const why = /只许 UPDATE permission SET high_risk/;
+  for (const sql of [
+    "UPDATE permission SET name = 'x' WHERE code = 'XT-06';", // 别的列
+    "UPDATE permission SET high_risk = 1, name = 'x' WHERE code = 'XT-06';", // 多一列
+    "UPDATE permission SET name = 1 WHERE code = 'XT-06';", // 别的列（值也是 0 / 1）
+    "UPDATE permission SET code = 0 WHERE code = 'XT-06';",
+    "UPDATE role SET high_risk = 1 WHERE code = 'XT-06';", // 别的表
+    "UPDATE crm.permission SET high_risk = 1 WHERE code = 'XT-06';", // 带库名（可能是别的库）
+    "UPDATE other.permission SET high_risk = 1 WHERE code = 'XT-06';",
+    'UPDATE permission SET high_risk = 1;', // 没有 WHERE
+    "UPDATE permission SET high_risk = 1 WHERE code LIKE 'XT-%';", // LIKE
+    "UPDATE permission SET high_risk = 1 WHERE code IN ('XT-06', 'XT-01');", // IN
+    "UPDATE permission SET high_risk = 1 WHERE code = (SELECT code FROM permission LIMIT 1);", // 子查询
+    "UPDATE permission SET high_risk = 1 WHERE code = 'XT-06' OR 1 = 1;", // 多条件
+    "UPDATE permission SET high_risk = 1 WHERE code = 'XT-06' AND name = 'x';",
+    "UPDATE permission SET high_risk = 1 WHERE name = 'XT-06';", // 条件不是 code
+    'UPDATE permission SET high_risk = 2 WHERE code = \'XT-06\';', // 值不是 0 / 1
+    "UPDATE permission SET high_risk = high_risk WHERE code = 'XT-06';",
+    "UPDATE permission SET high_risk = 1 WHERE code = 'XT-06' LIMIT 1;", // 多余的
+    "UPDATE permission SET high_risk = 1 WHERE code = 'XT-06%';", // 不是权限点编号
+    "UPDATE permission SET high_risk = 1 WHERE code = XT;", // 不是字面量
+    "UPDATE permission p, role r SET high_risk = 1 WHERE code = 'XT-06';", // 多表
+    "UPDATE LOW_PRIORITY permission SET high_risk = 1 WHERE code = 'XT-06';",
+  ]) bad(sql, why);
+  // 多条语句：合法的一条后面接别的，后面那条照拦
+  bad("UPDATE permission SET high_risk = 1 WHERE code = 'XT-06'; UPDATE permission SET name = 'x' WHERE code = 'XT-06';", why);
+  bad("UPDATE permission SET high_risk = 1 WHERE code = 'XT-06'; DELETE FROM permission;", /不在白名单/);
+});
+
+const V2 = "CREATE TABLE mail_outbox (id BIGINT NOT NULL AUTO_INCREMENT, subject VARCHAR(200) NOT NULL, body TEXT NULL COMMENT 'x', note VARCHAR(10) NULL DEFAULT 'a', name VARCHAR(10) CHARACTER SET latin1 NULL, kind VARCHAR(32) NOT NULL, attempts INT UNSIGNED NOT NULL DEFAULT 0, PRIMARY KEY (id));";
+const widen = (sql) => checkSql('V7.sql', sql, (() => { const m = new Map(); assert.deepEqual(checkSql('V2.sql', V2, m), []); return m; })());
+test('口子 2：mail_outbox 只放宽的 MODIFY 可以（VARCHAR 改大、改 TEXT / MEDIUMTEXT；TEXT 改 MEDIUMTEXT / LONGTEXT），能否为空和原来一样', () => {
+  for (const sql of [
+    'ALTER TABLE mail_outbox MODIFY subject VARCHAR(2100) NOT NULL;',
+    "ALTER TABLE mail_outbox MODIFY COLUMN subject TEXT NOT NULL COMMENT '中文 / 英文主题', MODIFY COLUMN body MEDIUMTEXT NULL COMMENT '发出后清空';",
+    'ALTER TABLE `mail_outbox` MODIFY subject MEDIUMTEXT NOT NULL, MODIFY body LONGTEXT;',
+    'ALTER TABLE mail_outbox ADD COLUMN x INT NULL, MODIFY body MEDIUMTEXT NULL;',
+  ]) assert.deepEqual(widen(sql), [], sql);
+  // 同一个文件里先建表再放宽也认
+  assert.deepEqual(checkSql('V9.sql', V2 + '\nALTER TABLE mail_outbox MODIFY body MEDIUMTEXT;'), []);
+  // 改过一次以后按新的定义比：TEXT 改成 MEDIUMTEXT 以后不能再改回 TEXT
+  assert.match(checkSql('V9.sql', V2 + '\nALTER TABLE mail_outbox MODIFY body MEDIUMTEXT;\nALTER TABLE mail_outbox MODIFY body TEXT;').join(), /只能放宽/);
+  // VARCHAR(200) 放宽到 2100 以后，再改成 1000 就是缩小（要按放宽后的定义比，不是按最早的 200）
+  assert.match(checkSql('V9.sql', V2 + '\nALTER TABLE mail_outbox MODIFY subject VARCHAR(2100) NOT NULL;\nALTER TABLE mail_outbox MODIFY subject VARCHAR(1000) NOT NULL;').join(), /只能改大/);
+  // 跨文件也一样：V7 放宽、V9 再缩
+  const m = new Map();
+  assert.deepEqual(checkSql('V2.sql', V2, m), []);
+  assert.deepEqual(checkSql('V7.sql', 'ALTER TABLE mail_outbox MODIFY subject VARCHAR(2100) NOT NULL;', m), []);
+  assert.match(checkSql('V9.sql', 'ALTER TABLE mail_outbox MODIFY subject VARCHAR(1000) NOT NULL;', m).join(), /只能改大/);
+});
+
+test('口子 2：缩小、改别的、别的表、找不到原来的定义一律拦', () => {
+  const cases = [
+    ['ALTER TABLE mail_outbox MODIFY subject VARCHAR(100) NOT NULL;', /只能改大/], // 缩小
+    ['ALTER TABLE mail_outbox MODIFY subject VARCHAR(200) NOT NULL;', /只能改大/], // 一样大也不是放宽
+    ['ALTER TABLE mail_outbox MODIFY subject VARCHAR NOT NULL;', /只能改大/],
+    ['ALTER TABLE mail_outbox MODIFY body VARCHAR(70000) NULL;', /只能放宽/], // TEXT 改回 VARCHAR
+    ['ALTER TABLE mail_outbox MODIFY body TINYTEXT NULL;', /只能放宽/], // 缩小
+    ['ALTER TABLE mail_outbox MODIFY body TEXT NULL;', /只能放宽/], // 原样
+    ['ALTER TABLE mail_outbox MODIFY kind INT NOT NULL;', /只能放宽/], // 换类型
+    ['ALTER TABLE mail_outbox MODIFY id BIGINT NOT NULL;', /DEFAULT|只能放宽/], // 原来带 AUTO_INCREMENT
+    ['ALTER TABLE mail_outbox MODIFY subject TEXT;', /能不能为空/], // NOT NULL 变成可以为空
+    ['ALTER TABLE mail_outbox MODIFY subject TEXT NULL;', /能不能为空/],
+    ['ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT NOT NULL;', /能不能为空/], // 可以为空变成 NOT NULL
+    ["ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT NULL DEFAULT 'x';", /多了/], // 加默认值
+    ['ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT CHARACTER SET latin1 NULL;', /多了/], // 改字符集
+    ['ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT NULL COLLATE utf8mb4_general_ci;', /多了/], // 改排序规则
+    ['ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT NULL FIRST;', /多了/], // 改位置
+    ['ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT(10) NULL;', /不写长度/],
+    ['ALTER TABLE mail_outbox MODIFY note VARCHAR(20) NULL;', /DEFAULT/], // 原来有默认值，MODIFY 会丢掉
+    ['ALTER TABLE mail_outbox MODIFY name VARCHAR(20) NULL;', /DEFAULT/], // 原来有字符集
+    ['ALTER TABLE mail_outbox MODIFY nope TEXT NULL;', /找不到/], // 没有这一列
+    ['ALTER TABLE staff MODIFY subject TEXT NOT NULL;', /只许用在 mail_outbox/], // 别的表
+    ['ALTER TABLE crm_other.staff MODIFY body MEDIUMTEXT NULL;', /只许用在 mail_outbox/],
+    ['ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT NULL, DROP COLUMN kind;', /不是 ADD/], // 放宽后面再接删列
+    ['ALTER TABLE mail_outbox CHANGE body body MEDIUMTEXT NULL;', /不是 ADD/], // CHANGE 不算
+    ['ALTER TABLE mail_outbox ADD COLUMN y INT, MODIFY body MEDIUMTEXT NULL, ALTER COLUMN kind SET DEFAULT 1;', /不是 ADD/],
+  ];
+  for (const [sql, re] of cases) {
+    const p = widen(sql);
+    assert.ok(p.length > 0, `应该拦：${sql}`);
+    assert.match(p.join('\n'), re, sql);
+  }
+  // 没给前面的定义（单独查一个文件）：MODIFY 一律拦
+  bad('ALTER TABLE mail_outbox MODIFY body MEDIUMTEXT NULL;', /找不到/);
+});
+
+test('按 Flyway 版本号排：V10 在 V9 后面', () => {
+  assert.deepEqual(['V10__b.sql', 'V9__a.sql', 'V2_1__c.sql', 'V2__d.sql'].sort(byVersion), ['V2__d.sql', 'V2_1__c.sql', 'V9__a.sql', 'V10__b.sql']);
+});
+
+// PR #19 第 4 轮复审 🟡1：用一条不生效的语句（IF NOT EXISTS、另一个大小写、另一个库）伪造"原来的定义"，再让 MODIFY 缩小 / 换类型。
+// 两道各自查：同名表不许再建（第一条报错）；就算有人去掉这一道，MODIFY 也按真正的原定义比（第二条报错）。
+test('口子 2 复审 🟡1：伪造原来的定义（X1～X5）都拦，CREATE 和后面的 MODIFY 各报一条', () => {
+  const cases = [
+    // X1 IF NOT EXISTS 伪造成 VARCHAR(10)，再"放宽"到 20（真列是 VARCHAR(200)，等于缩小）
+    ['CREATE TABLE IF NOT EXISTS mail_outbox (subject VARCHAR(10) NOT NULL);\nALTER TABLE mail_outbox MODIFY subject VARCHAR(20) NOT NULL;', /只能改大/],
+    // X2 伪造成可以为空，再改成可以为空
+    ['CREATE TABLE IF NOT EXISTS mail_outbox (subject VARCHAR(10) NULL);\nALTER TABLE mail_outbox MODIFY subject VARCHAR(2200) NULL;', /能不能为空/],
+    // X3 伪造 attempts 是 VARCHAR(1)（真列是 INT UNSIGNED DEFAULT 0）
+    ['CREATE TABLE IF NOT EXISTS mail_outbox (attempts VARCHAR(1) NOT NULL);\nALTER TABLE mail_outbox MODIFY attempts VARCHAR(2) NOT NULL;', /DEFAULT/],
+    // X4 另一个大小写（Linux 上是另一张表）
+    ['CREATE TABLE MAIL_OUTBOX (subject VARCHAR(10) NOT NULL);\nALTER TABLE MAIL_OUTBOX MODIFY subject VARCHAR(20) NOT NULL;', /表名要和原来建表时一样/],
+    // X5 另一个库
+    ['CREATE TABLE IF NOT EXISTS other.mail_outbox (subject VARCHAR(10) NOT NULL);\nALTER TABLE other.mail_outbox MODIFY subject VARCHAR(20) NOT NULL;', /不能带库名/],
+  ];
+  for (const [sql, re] of cases) {
+    const p = widen(sql);
+    assert.equal(p.length, 2, `${sql}\n${p.join('\n')}`);
+    assert.match(p[0], /前面的迁移已经建过同名的表/, sql);
+    assert.match(p[1], re, sql);
+  }
+});
+
+test('口子 2 复审 🟡1：表名带库名、大小写和原来不一样的 MODIFY 拦；另一个写法的 ADD COLUMN 不算进原来的表；同名表不许再建', () => {
+  assert.match(widen('ALTER TABLE crm.mail_outbox MODIFY body MEDIUMTEXT NULL;').join(), /不能带库名/);
+  assert.match(widen('ALTER TABLE `crm`.`mail_outbox` MODIFY body MEDIUMTEXT NULL;').join(), /不能带库名/);
+  assert.match(widen('ALTER TABLE MAIL_OUTBOX MODIFY body MEDIUMTEXT NULL;').join(), /表名要和原来建表时一样/);
+  assert.match(widen('ALTER TABLE Mail_Outbox MODIFY body MEDIUMTEXT NULL;').join(), /表名要和原来建表时一样/);
+  // 反引号不算换写法
+  assert.deepEqual(widen('ALTER TABLE `mail_outbox` MODIFY body MEDIUMTEXT NULL;'), []);
+  // 在 MAIL_OUTBOX（另一张表）上加的列，不能拿来当 mail_outbox 的原定义
+  assert.match(widen('ALTER TABLE MAIL_OUTBOX ADD COLUMN z VARCHAR(1) NOT NULL;\nALTER TABLE mail_outbox MODIFY z VARCHAR(2) NOT NULL;').join(), /找不到/);
+  assert.match(widen('ALTER TABLE other.mail_outbox ADD COLUMN z VARCHAR(1) NOT NULL;\nALTER TABLE mail_outbox MODIFY z VARCHAR(2) NOT NULL;').join(), /找不到/);
+  // 同名表再建：不分大小写、带不带库名、带不带 IF NOT EXISTS
+  for (const sql of ['CREATE TABLE mail_outbox (id INT);', 'CREATE TABLE IF NOT EXISTS `crm`.`mail_outbox` (id INT);', 'CREATE TABLE Mail_Outbox (id INT);']) {
+    assert.match(widen(sql).join(), /前面的迁移已经建过同名的表/, sql);
+  }
+  // 没建过的表照常能建；同一个文件里也一样只许一次
+  assert.deepEqual(widen('CREATE TABLE notify_x (id INT);'), []);
+  assert.match(checkSql('V9.sql', 'CREATE TABLE a (id INT);\nCREATE TABLE IF NOT EXISTS a (id BIGINT);').join(), /已经建过/);
+});
+
+test('复审 🟢2：迁移文件名只认 V<版本>__<说明>.sql，R__ / U__ / 别的名字拦', () => {
+  for (const f of ['V1__doc_seq.sql', 'V2_1__x.sql', 'V10.2__y.sql']) assert.equal(fileNameProblem(f), null, f);
+  for (const f of ['R__views.sql', 'U7__undo.sql', 'V7_mail.sql', 'v8__x.sql', 'V__x.sql', 'notes.sql', 'Vx__a.sql']) assert.match(fileNameProblem(f) ?? '', /只许 V/, f);
+});
+
+test('复审 🟢2：命令行跑整个目录时也拦 R__ 文件（不只是函数）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mig-'));
+  writeFileSync(join(dir, 'V1__a.sql'), 'CREATE TABLE a (id INT);');
+  const okRun = spawnSync(process.execPath, [new URL('./check-migrations.mjs', import.meta.url).pathname, dir], { encoding: 'utf8' });
+  assert.equal(okRun.status, 0, okRun.stdout);
+  writeFileSync(join(dir, 'R__view.sql'), 'CREATE TABLE b (id INT);');
+  const r = spawnSync(process.execPath, [new URL('./check-migrations.mjs', import.meta.url).pathname, dir], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /R__view\.sql：迁移文件名只许 V/);
 });

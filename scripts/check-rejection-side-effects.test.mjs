@@ -228,6 +228,18 @@ test('绕过：PR #14 测试审查 🟢4：status().is(变量) 的三种漏法�
   assert.deepEqual(names(src), ['mix', 'cmp', 'field', 'fieldOnly', 'rej']);
 });
 
+test('绕过：第 1 批 D3b：通知模板的保存被拒后也要核审计（只核了模板版本数不算）；被拒前后用同一个辅助方法读审计条数算核对过', () => {
+  const src = [
+    t('tp1', '    long v0 = versions();\n    postJson("/api/admin/mail-templates/STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isBadRequest());\n    assertThat(versions()).isEqualTo(v0);'),
+    t('tp2', '    postJson(URL + "STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isConflict());\n    assertThat(versions()).isEqualTo(v0);'),
+    t('tp3', '    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'template\'");\n    postJson("/api/admin/mail-templates/STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isBadRequest());\n    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'template\'")).isEqualTo(a0);'),
+    // tp3 只核了审计：PR #19 运维安全审查 🟡4 起也要报（还要核模板版本数或发件箱）；tp4 两样都核了，不报
+    t('tp4', '    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'template\'");\n    long v0 = count("SELECT COUNT(*) FROM notify_template");\n    postJson("/api/admin/mail-templates/STAFF_CODE", OFFICE_IP, body, sa).andExpect(status().isBadRequest());\n    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'template\'")).isEqualTo(a0);\n    assertThat(count("SELECT COUNT(*) FROM notify_template")).isEqualTo(v0);'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['tp1', 'tp2', 'tp3']);
+  assert.match(uncheckedRejections(src)[2].why, /notify_template 或 mail_outbox/);
+});
+
 test('绕过：PR #17 测试审查 🟢2：审批接口被拒后也要核审计；写请求包在同目录支撑类的辅助方法里（post(url, who, body) → postJson）也认得出，审计辅助方法（audits(id)）在支撑类里也展开', () => {
   // 同目录支撑类（ApprovalTestSupport）里的辅助方法
   const pkg = [
@@ -291,4 +303,33 @@ test('绕过：PR #17 运维安全审查 🟡3：带对象名 / 类名（support
     t('ok2', '    this.post("/api/admin/" + "auth/logout", k2).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo("CLAIMED");'),
   ].join('\n');
   assert.deepEqual(names2(src), ['b2a', 'b2b', 'b3', 'b4', 'b4v', 'b1']);
+});
+
+test('PR #19 运维安全审查 🟡4：通知模板接口被拒后，除了审计还要核 notify_template 或 mail_outbox 的条数——只核审计的报；网址写在常量 + 辅助方法里也认得出；别的接口不受影响', () => {
+  const audit = '    long a = count("SELECT COUNT(*) FROM audit_log");\n';
+  const sameAudit = '    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(a);';
+  const deny = '    postJson("/api/admin/mail-templates/STAFF_CODE", IP, m, c).andExpect(status().isBadRequest());\n';
+  const src = [
+    // 只核了审计：报
+    t('m1', audit + deny + sameAudit),
+    // 核了模板版本数：不报
+    t('ok1', audit + '    long v = count("SELECT COUNT(*) FROM notify_template");\n' + deny + sameAudit + '\n    assertThat(count("SELECT COUNT(*) FROM notify_template")).isEqualTo(v);'),
+    // 核了发件箱（经辅助方法）：不报
+    t('ok2', audit + '    long o = outbox();\n' + deny + sameAudit + '\n    assertThat(outbox()).isEqualTo(o);'),
+    '  long outbox() {\n    return count("SELECT COUNT(*) FROM mail_outbox");\n  }\n',
+    // 模板版本数用恒真断言 / 被拒之后才读：不算
+    t('m2', audit + deny + sameAudit + '\n    assertThat(count("SELECT COUNT(*) FROM notify_template")).isGreaterThanOrEqualTo(0);'),
+    t('m3', audit + deny + sameAudit + '\n    long v = count("SELECT COUNT(*) FROM notify_template");\n    assertThat(count("SELECT COUNT(*) FROM notify_template")).isEqualTo(v);'),
+    // 网址在常量里、写请求包在辅助方法里（TemplateAdminTest 的写法），只核审计：报
+    '  static final String URL = "/api/admin/mail-templates/";\n',
+    '  ResultActions save(String key, Object body) throws Exception {\n    return postJson(URL + key, IP, body, sa);\n  }\n',
+    t('m4', audit + '    save("STAFF_CODE", b).andExpect(status().isForbidden());\n' + sameAudit),
+    // 同样经辅助方法、网址在常量里（看不出是高危接口），只核了模板版本数、没核审计：也报（通知模板接口按高危算，审计照样要核）
+    t('m5', '    long v = count("SELECT COUNT(*) FROM notify_template");\n    save("STAFF_CODE", b).andExpect(status().isForbidden());\n    assertThat(count("SELECT COUNT(*) FROM notify_template")).isEqualTo(v);'),
+    // 员工接口只核审计：照旧不报
+    t('ok3', audit + '    postJson("/api/admin/staff/1/disable", IP, m, c).andExpect(status().isForbidden());\n' + sameAudit),
+  ].join('\n');
+  assert.deepEqual(names(src), ['m1', 'm2', 'm3', 'm4', 'm5']);
+  assert.match(uncheckedRejections(src)[0].why, /notify_template 或 mail_outbox/);
+  assert.match(uncheckedRejections(src)[4].why, /audit_log/);
 });

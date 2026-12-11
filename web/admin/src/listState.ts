@@ -7,8 +7,10 @@ import { useEffect, useState } from 'react';
  */
 const PREFIX = 'crm.list.';
 
-export function useListState<T extends object>(key: string, defaults: T): [T, (patch: Partial<T>) => void] {
+export function useListState<T extends object>(key: string, defaults: T, override?: Partial<T>): [T, (patch: Partial<T>) => void] {
   const [v, setV] = useState<T>(() => {
+    // 从别的页带着筛选跳过来（例如通知模板的"查看修改记录"）：用带来的筛选，不用记住的
+    if (override) return { ...defaults, ...override };
     try {
       const raw = sessionStorage.getItem(PREFIX + key);
       if (raw) return { ...defaults, ...(JSON.parse(raw) as Partial<T>) };

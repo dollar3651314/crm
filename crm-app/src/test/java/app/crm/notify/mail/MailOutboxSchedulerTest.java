@@ -2,7 +2,7 @@ package app.crm.notify.mail;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import app.crm.notify.api.Mail;
+import app.crm.notify.internal.MailOutbox;
 import app.crm.testsupport.TestClockConfig;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
@@ -39,7 +39,7 @@ class MailOutboxSchedulerTest {
   }
 
   @Autowired
-  Mail mail;
+  MailOutbox mail;
   @Autowired
   JdbcTemplate jdbc;
 
@@ -50,7 +50,7 @@ class MailOutboxSchedulerTest {
     long age = System.currentTimeMillis() - Started.at;
     assertThat(age).as("要在后台第一轮（以前是起来后 5 秒）之前放进待发信，否则这条测不出来").isLessThan(4_000);
     String to = "sched" + System.nanoTime() + "@example.test";
-    mail.enqueue("TEST", to, "主题", "正文");
+    mail.enqueueRaw("TEST", to, "主题", "正文");
     while (System.currentTimeMillis() < Started.at + 7_000) Thread.sleep(100);
     Map<String, Object> row = jdbc.queryForMap("SELECT status, attempts FROM mail_outbox WHERE to_addr = ?", to);
     assertThat(row.get("status")).as("起来 7 秒后这封信还没被后台动过").isEqualTo("PENDING");

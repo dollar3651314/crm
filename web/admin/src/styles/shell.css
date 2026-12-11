@@ -178,3 +178,41 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 /* 用户填的字和外面的方向隔开（运维安全审查 🟢3） */
 .bidi{unicode-bidi:isolate}
 .au-cards-spin{display:block;margin:8px auto}
+/* 设置 › 通知模板（第 1 批 D3b）：标签页里也用按钮（中文 / English）；编辑页宽屏左右两栏（左边填写、右边预览），窄屏上下排；列表窄屏一条一张卡片，不横滑 */
+.tabs button{padding:10px 12px;color:var(--muted);border:0;border-bottom:2px solid transparent;background:none;white-space:nowrap;font:inherit;font-weight:500;cursor:pointer}
+.tabs button:hover{color:var(--text)}
+.tabs button.on{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+.tab-dot{display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:var(--danger);vertical-align:middle}
+.tpl-changed{margin-left:6px}
+.tpl-table td{overflow-wrap:anywhere}
+.tpl-cards{display:grid;gap:10px}
+.tpl-card{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:10px 12px;min-width:0}
+.tpl-card-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.tpl-card-who{color:var(--muted);font-size:12.5px;margin:2px 0 6px}
+.tpl-card-s{overflow-wrap:anywhere;font-size:13.5px}
+.tpl-lang{display:inline-block;min-width:22px;color:var(--subtle);font-size:12px;font-weight:600}
+.tpl-edit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start;margin-bottom:12px}
+.tpl-form,.tpl-preview{min-width:0}
+.tpl-preview{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:10px 12px}
+.tpl-preview-h{display:flex;gap:8px;align-items:center}
+.tpl-preview-subject{font-weight:600;margin:6px 0;overflow-wrap:anywhere}
+.tpl-preview-body{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13.5px;margin:0;max-height:60vh;overflow-y:auto}
+.tpl-vars{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px}
+.tpl-vars .field-label{width:100%}
+.tpl-var.req{border-color:var(--primary)}
+.tpl-req{margin-left:4px;color:var(--primary);font-size:11px}
+@media (max-width:860px){.tpl-edit{grid-template-columns:minmax(0,1fr)}}
+/* 变量块：块里写短名，样例值写在块下面（PR #19 产品审查 🟡1） */
+.tpl-var-item{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px;max-width:100%}
+.tpl-var-name{margin-left:4px;color:var(--muted)}
+.tpl-var-sample{font-size:12px;color:var(--muted);max-width:220px;overflow-wrap:anywhere;padding-left:2px}
+.tpl-theirs{border:1px dashed var(--hair);border-radius:6px;padding:8px 10px;margin-bottom:10px}
+.tpl-tail{margin:-4px 0 12px}
+.tpl-tail-text{color:var(--muted);background:rgba(127,127,127,.12);border-radius:4px;padding:2px 4px;user-select:none}
+div.tpl-tail-text{padding:6px 8px;border:1px dashed var(--hair);overflow-wrap:anywhere}
+/* 只读模板（PR #19 第 3 轮复审 🟢6）：输入框灰底、不能拖大小；变量块不像按钮（不能点） */
+.tpl-ro,.tpl-ro textarea{background:rgba(127,127,127,.10)!important;color:var(--muted)}
+textarea.tpl-ro{resize:none}
+.tpl-var.tpl-var-ro{border-style:dashed;box-shadow:none;cursor:default}
+.tpl-locked{display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex-wrap:wrap}
+.tpl-card .tpl-locked{margin:4px 0 0}

@@ -310,6 +310,48 @@ class RoleAdminTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("XT-06 通知模板是 ★（V8，PR #19 运维安全审查 🟡1）：有 XT-01 的非超管把 XT-06 加进角色、新建带 XT-06 的角色 → 403 HIGH_RISK_PERM，角色、权限点、版本、审计都没变；库里和代码里 XT-06 都是 ★；超管能加")
+  void XT06_是星号只有超管能分() throws Exception {
+    assertThat(jdbc.queryForObject("SELECT high_risk FROM permission WHERE code = 'XT-06'", Integer.class)).isEqualTo(1);
+    assertThat(app.crm.admin.api.Perms.BY_CODE.get("XT-06").highRisk()).isTrue();
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long hr = createRole(saC, uniq("人事"), "ALL", "XT-01");
+    Staff h1 = staff("op", "H1");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", hr, h1.id());
+    Cookie hC = login(h1, OFFICE_IP);
+    // 目录里 XT-06 标 ★、非超管勾不了
+    boolean seen = false;
+    for (JsonNode g : body(getAs("/api/admin/roles/permissions", OFFICE_IP, hC).andExpect(status().isOk()))) for (JsonNode p : g.get("perms")) {
+      if (!"XT-06".equals(p.get("code").asString())) continue;
+      seen = true;
+      assertThat(p.get("highRisk").asBoolean()).isTrue();
+      assertThat(p.get("assignable").asBoolean()).isFalse();
+    }
+    assertThat(seen).isTrue();
+    String name = uniq("文案");
+    long helper = createRole(saC, name, "ALL", "KH-01");
+    int v = version(helper);
+    long roles = count("SELECT COUNT(*) FROM role");
+    long rp = count("SELECT COUNT(*) FROM role_permission");
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("KH-01", "XT-06"), "version", v), hC)
+        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HIGH_RISK_PERM")).andExpect(jsonPath("$.perms[0]").value("XT-06"));
+    postJson("/api/admin/roles", OFFICE_IP, req("name", uniq("偷偷"), "dataScope", "ALL", "perms", List.of("KH-01", "XT-06")), hC)
+        .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("HIGH_RISK_PERM")).andExpect(jsonPath("$.perms[0]").value("XT-06"));
+    assertThat(perms(helper)).containsExactly("KH-01");
+    assertThat(version(helper)).isEqualTo(v);
+    assertThat(count("SELECT COUNT(*) FROM role")).isEqualTo(roles);
+    assertThat(count("SELECT COUNT(*) FROM role_permission")).isEqualTo(rp);
+    assertThat(count("SELECT COUNT(*) FROM role_permission WHERE perm_code = 'XT-06' AND role_id = ?", helper)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // 超管照样能加
+    postJson("/api/admin/roles/" + helper, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("KH-01", "XT-06"), "version", v,
+        "reason", "给文案改通知模板", "confirm", true), saC).andExpect(status().isOk());
+    assertThat(perms(helper)).containsExactly("KH-01", "XT-06");
+  }
+
+  @Test
   @DisplayName("新建、编辑角色的校验：一次报出全部问题（名称、数据范围、权限点）；同名 409；作废的 SP-06、不认识的编号拒绝；原因必填、二次确认；预置角色不能改名；被拒都没建出、没改、不记审计")
   void 角色校验() throws Exception {
     Staff sa1 = staff("sa", "SA1");

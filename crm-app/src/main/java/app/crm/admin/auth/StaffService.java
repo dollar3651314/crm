@@ -9,7 +9,9 @@ import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
-import app.crm.notify.api.Mail;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -45,12 +47,12 @@ public class StaffService {
 
   private final StaffAuthRepo repo;
   private final Audit audit;
-  private final Mail mail;
+  private final TemplateMailer mail;
   private final Clock clock;
   private final String publicUrl;
   private final ApprovalCenter approvals;
 
-  StaffService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals) {
+  StaffService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals) {
     this.repo = repo;
     this.approvals = approvals;
     this.audit = audit;
@@ -243,10 +245,8 @@ public class StaffService {
         reason.strip(), true));
     String token = issueInvite(id);
     sendInvite(e, n, token, role.name());
-    mail.securityAlert("STAFF_NEW", "【安全提醒】新建后台员工 / New staff account",
-        MailText.v(ctx.name()) + " 新建了员工 #" + id + "（" + MailText.v(AdminAuthService.maskEmail(lc)) + "，角色：" + MailText.v(role.name()) + "），原因："
-            + MailText.v(reason.strip()) + "\n\n" + MailText.v(ctx.name()) + " created staff #" + id + " (role: " + MailText.v(role.name()) + "). Reason: "
-            + MailText.v(reason.strip()));
+    mail.alert(TemplateKey.STAFF_NEW, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("email", AdminAuthService.maskEmail(lc))
+        .put("role", role.name()).put("reason", reason.strip()));
     return id;
   }
 
@@ -263,7 +263,7 @@ public class StaffService {
     String token = issueInvite(id);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "重发邀请", null,
         Map.of("oldLinksRevoked", revoked), null, ctx.ip(), reason.strip(), true));
-    sendInvite(s.email(), s.name(), token, null);
+    sendInvite(s.email(), s.name(), token, repo.staffRow(id).roleName());
   }
 
   /**
@@ -413,10 +413,8 @@ public class StaffService {
         Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
         Map.of("role", before.roleName()), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
-    mail.securityAlert("STAFF_ROLE", "【安全提醒】后台员工改了角色 / Staff role changed",
-        MailText.v(ctx.name()) + " 把员工 #" + id + " 的角色从「" + MailText.v(before.roleName()) + "」改成「" + MailText.v(role.name()) + "」，原因："
-            + MailText.v(reason.strip()) + "\n\n" + MailText.v(ctx.name()) + " changed the role of staff #" + id + " from " + MailText.v(before.roleName()) + " to "
-            + MailText.v(role.name()) + ". Reason: " + MailText.v(reason.strip()));
+    mail.alert(TemplateKey.STAFF_ROLE, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("fromRole", before.roleName()).put("toRole", role.name())
+        .put("reason", reason.strip()));
   }
 
   /** 发一张新的邀请（72 小时），返回令牌原值（只在这里出现一次） */
@@ -433,15 +431,10 @@ public class StaffService {
   }
 
   private void sendInvite(String to, String name, String token, String roleName) {
-    String link = inviteLink(token);
-    String deadline = wall(now().plus(INVITE_TTL));
-    mail.enqueue("STAFF_INVITE", to, "邀请你加入 crm 内部后台 / Invitation to the crm admin console",
-        MailText.v(name) + "，你好：\n\n你被邀请使用 crm 内部后台" + (roleName == null ? "" : "（角色：" + MailText.v(roleName) + "）") + "。请在 " + deadline
-            + "（服务器时间）前打开下面的链接，设置密码并绑定 2FA（Authenticator），绑好才能登录：\n" + link
-            + "\n\n链接只能用一次，不要转发给别人。不是你申请的请忽略这封邮件。\n\n"
-            + "You have been invited to the crm admin console. Open the link before " + deadline + " (server time) to set your password and bind 2FA:\n"
-            + link + "\n\nThe link works once. Do not forward it.");
+    mail.send(TemplateKey.STAFF_INVITE, to, MailVars.of().put("name", name).put("role", roleName).put("deadline", wall(now().plus(INVITE_TTL)))
+        .put("link", inviteLink(token)));
   }
+
 
   /**
    * 首位超管（服务器命令 {@code crm admin-init}，开发计划 07 第 1 节"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）：
@@ -500,9 +493,7 @@ public class StaffService {
     audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
         identity.isEmpty() ? null : identity, null, null, true));
     String token = issueInvite(id);
-    mail.securityAlert("STAFF_NEW", "【安全提醒】服务器命令建了首位超管 / First super admin created",
-        MailText.v(actorName) + " 用服务器命令给 " + MailText.v(AdminAuthService.maskEmail(lc)) + " 发了超管邀请（员工 #" + id + "）\n\n" + MailText.v(actorName)
-            + " issued a super admin invitation for staff #" + id + " from the server.");
+    mail.alert(TemplateKey.STAFF_NEW_INIT, MailVars.of().put("operator", actorName).put("staffId", id).put("email", AdminAuthService.maskEmail(lc)));
     return Map.of("staffId", id, "link", inviteLink(token), "expiresAt", wall(now().plus(INVITE_TTL)));
   }
 }

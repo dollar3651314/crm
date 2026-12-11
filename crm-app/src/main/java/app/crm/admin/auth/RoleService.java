@@ -8,7 +8,9 @@ import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
-import app.crm.notify.api.Mail;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -57,11 +59,11 @@ public class RoleService {
 
   private final StaffAuthRepo repo;
   private final Audit audit;
-  private final Mail mail;
+  private final TemplateMailer mail;
   private final Clock clock;
   private final ApprovalCenter approvals;
 
-  RoleService(StaffAuthRepo repo, Audit audit, Mail mail, Clock clock, ApprovalCenter approvals) {
+  RoleService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, ApprovalCenter approvals) {
     this.repo = repo;
     this.approvals = approvals;
     this.audit = audit;
@@ -261,9 +263,7 @@ public class RoleService {
   }
 
   private void alertAdded(AdminContext ctx, String role, Collection<String> added, String reason) {
-    mail.securityAlert("ROLE_PERMS", "【安全提醒】角色加了权限点 / Role permissions added",
-        MailText.v(ctx.name()) + " 给角色「" + MailText.v(role) + "」加了权限点：" + MailText.v(String.join("、", added)) + "，原因：" + MailText.v(reason.strip())
-            + "\n\n" + MailText.v(ctx.name()) + " added permissions to role " + MailText.v(role) + ": " + MailText.v(String.join(", ", added)) + ". Reason: "
-            + MailText.v(reason.strip()));
+    mail.alert(TemplateKey.ROLE_PERMS, MailVars.of().put("operator", ctx.name()).put("role", role).put("perms", String.join("、", added), String.join(", ", added))
+        .put("reason", reason.strip()));
   }
 }

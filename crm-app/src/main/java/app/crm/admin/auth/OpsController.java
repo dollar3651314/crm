@@ -13,7 +13,9 @@ import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import app.crm.common.time.ClockConfig;
-import app.crm.notify.api.Mail;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -46,11 +48,11 @@ class OpsController {
   private final StaffService staff;
   private final Audit audit;
   private final byte[] token;
-  private final Mail mail;
+  private final TemplateMailer mail;
   private final JdbcTemplate jdbc;
   private final Clock clock;
 
-  OpsController(Reset2faService reset, StaffService staff, Audit audit, Mail mail, JdbcTemplate jdbc, Clock clock,
+  OpsController(Reset2faService reset, StaffService staff, Audit audit, TemplateMailer mail, JdbcTemplate jdbc, Clock clock,
       @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
     this.reset = reset;
     this.staff = staff;
@@ -172,14 +174,13 @@ class OpsController {
     check(req);
     String domain = r.domain() == null ? "" : r.domain().strip();
     if (!domain.matches("[A-Za-z0-9.-]{1,253}")) throw new BizException(400, "BAD_DOMAIN", "域名不合法");
-    // 宿主机报来的到期时间进邮件正文：和别的模板一样转义（PR #15 运维安全审查 🟡1），再按字截到 80
-    String notAfter = r.notAfter() == null ? "读不到" : Reset2faService.clip(MailText.v(r.notAfter().strip()), 80);
+    String notAfter = r.notAfter() == null ? null : r.notAfter().strip();
     var now = ClockConfig.utc(clock);
     Long recent = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = ? AND created_at > ?", Long.class, CERT_KIND, now.minusHours(24));
     if (recent != null && recent > 0) return Map.of("ok", true, "sent", 0, "throttled", true);
-    int n = mail.securityAlert(CERT_KIND, "【安全提醒】crm 证书快到期 / TLS certificate expiring soon",
-        "crm 的 HTTPS 证书（" + domain + "）14 天内到期或已过期：" + notAfter + "。\n自动续期可能没成功，请在服务器上看 certbot 的续期日志（journalctl -u certbot），按项目地图\"环境\"一节处理。\n"
-            + "The TLS certificate for " + domain + " expires within 14 days (" + notAfter + "). Automatic renewal may have failed; check the certbot renewal log on the server.");
+    // 到期时间是宿主机报来的：和别的变量一样由模板渲染时转义、按字截到 80（TemplateKey.VAR_MAX，PR #15 运维安全审查 🟡1）
+    int n = mail.alert(TemplateKey.CERT_EXPIRY, notAfter == null ? MailVars.of().put("domain", domain).put("notAfter", "读不到", "unknown")
+        : MailVars.of().put("domain", domain).put("notAfter", notAfter));
     return Map.of("ok", true, "sent", n, "throttled", false);
   }
 

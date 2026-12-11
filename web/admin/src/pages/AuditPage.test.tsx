@@ -6,7 +6,7 @@ import i18n from '../i18n';
 import { ME, SA, apiError, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
-import { changes, extras, valueLabel } from './auditText';
+import { changes, extras, objectLabel, valueLabel } from './auditText';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -425,4 +425,20 @@ test('英文界面遇到后端没处理的错误（INTERNAL）写英文，不露
   const err = await screen.findByTestId('error', {}, LONG);
   expect(err).toHaveTextContent('The service is temporarily unavailable. Please try again later.');
   expect(err).not.toHaveTextContent('服务暂时不可用');
+});
+
+test('通知模板的对象名"中文名 / English name"按界面语言取一半；别的类型、没有分隔符的照原样', () => {
+  const tpl = { objectType: 'template', objectId: 'STAFF_CODE', objectName: '重新绑定 2FA 的邮箱验证码 / 2FA re-bind verification code' };
+  expect(objectLabel('zh-CN', tpl)?.name).toBe('重新绑定 2FA 的邮箱验证码');
+  expect(objectLabel('en', tpl)?.name).toBe('2FA re-bind verification code');
+  expect(objectLabel('en', { ...tpl, objectName: null })?.name).toBe('#STAFF_CODE');
+  expect(objectLabel('en', { ...tpl, objectName: '只有中文' })?.name).toBe('只有中文');
+  expect(objectLabel('en', { objectType: 'staff', objectId: '1', objectName: 'A / B' })?.name).toBe('A / B');
+});
+
+// 审计里的键是后端 Templates.diff 写的 zhSubject、zhBody、enSubject、enBody（以前这条用例写的 zh.body 不是真实的键）
+test('改通知模板的改动字段写人话：zhBody → 中文正文 / Chinese body，不显示"原始值"', () => {
+  const r = { objectType: 'template', before: '{"version":1,"zhBody":"旧","enSubject":"Old"}', after: '{"version":2,"zhBody":"新","enSubject":"New"}' };
+  expect(changes('zh-CN', r).map((c) => [c.field.text, !!c.field.raw])).toEqual([['版本', false], ['中文正文', false], ['英文主题', false]]);
+  expect(changes('en', r).map((c) => c.field.text)).toEqual(['Version', 'Chinese body', 'English subject']);
 });
