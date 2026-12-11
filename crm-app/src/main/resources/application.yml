@@ -75,6 +75,8 @@ crm:
     cookie-secure: ${CRM_COOKIE_SECURE:true}
     # 后台的访问地址（邀请邮件里的链接用；不带结尾的 /）。生产必须是 https（ProductionGuard）
     public-url: ${CRM_ADMIN_URL:}
+    # "越权·★"审计：同一个人、接口、结果一分钟只记一条，多出来的次数由定时任务在窗口过后补记；多久看一次（毫秒）。测试配置设成 1 小时（用例手动调）
+    star-audit-flush-ms: 30000
   approval:
     # 审批单领取锁定多少分钟（R-16-02，说明书 16.6"领取锁定 30 分钟"；超管改的界面在做设置页时加，Amos 12-10 定第 1 批只做配置项）
     # 环境变量 CRM_APPROVAL_CLAIM_MINUTES（至少 1；PR #17 运维安全审查 🟡6）

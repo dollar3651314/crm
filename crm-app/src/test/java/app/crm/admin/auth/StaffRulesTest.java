@@ -213,7 +213,8 @@ class StaffRulesTest extends AdminTestSupport {
 
     long staffN = count("SELECT COUNT(*) FROM staff");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     long tSessions = liveSessions(t.id());
     int tPv = permVersion(t.id());
     // 新建到带 ★ 的角色
@@ -231,7 +232,8 @@ class StaffRulesTest extends AdminTestSupport {
     assertThat(liveSessions(t.id())).isEqualTo(tSessions);
     assertThat(col("status", d.id())).isEqualTo("DISABLED");
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 3);
 
     // 不带 ★ 的：H1 照常能新建、改角色
     long n = body(postJson("/api/admin/staff", OFFICE_IP, req("email", "plain" + System.nanoTime() + "@example.test", "name", "P", "roleId", plain), hC)
@@ -285,6 +287,76 @@ class StaffRulesTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("Amos 2026-12-11 后台原因规则：可以换行（\\r\\n 存成 \\n，审计、安全提醒邮件都用整理后的；邮件里换行转成 \\u000A）；按字（码点）数，😀 和换行各算 1 个，正好 500 可以、501 不行；"
+      + "超了 400 REASON_TOO_LONG，什么都没改（这几处原因的字符规则照旧不查，见 MailEscapeTest）")
+  void 后台原因可以换行() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    Cookie saC = login(sa1, OFFICE_IP);
+    long a = createRole(saC, uniq("甲"), "ALL", "KH-01");
+    long b = createRole(saC, uniq("乙"), "ALL", "KH-02");
+    Staff t = staff("op", "T");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", a, t.id());
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", b, "reason", "😀".repeat(400) + "\n" + "字".repeat(100)), saC)
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    assertThat(roleOf(t.id())).isEqualTo(a);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+    postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", b, "reason", "  第一行\r\n【安全提醒】第二行  "), saC).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE object_type = 'staff' AND object_id = ? AND action = '改角色' ORDER BY id DESC LIMIT 1",
+        String.class, String.valueOf(t.id()))).isEqualTo("第一行\n【安全提醒】第二行");
+    String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'STAFF_ROLE' ORDER BY id DESC LIMIT 1", String.class);
+    assertThat(mail).contains("第一行\\u000A【安全提醒】第二行");
+    assertThat(mail.lines()).noneMatch(l -> l.startsWith("【安全提醒】第二行"));
+    // 正好 500 个字：399 个 😀 + 换行 + 100 个字
+    postJson("/api/admin/staff/" + t.id() + "/role", OFFICE_IP, req("roleId", a, "reason", "😀".repeat(399) + "\n" + "字".repeat(100)), saC).andExpect(status().isOk());
+    assertThat(roleOf(t.id())).isEqualTo(a);
+  }
+
+  @Test
+  @DisplayName("Amos 2026-12-11：谁都不能禁用自己——人事 H1、超管 SA1（还有别的在职超管时也不行）禁用自己 403 CANNOT_DISABLE_SELF；状态、会话、权限版本、发信、审计都没变，"
+      + "也不记\"越权·★\"；详情里自己的\"禁用\"不给（canDisable = false），看别人照常给；别人能禁用他")
+  void 不能禁用自己() throws Exception {
+    Staff sa1 = staff("sa", "SA1");
+    staff("sa", "SA2");
+    Cookie saC = login(sa1, OFFICE_IP);
+    Staff h1 = hr(saC);
+    Cookie hC = login(h1, OFFICE_IP);
+    getAs("/api/admin/staff/" + h1.id(), OFFICE_IP, hC).andExpect(jsonPath("$.self").value(true)).andExpect(jsonPath("$.canDisable").value(false));
+    getAs("/api/admin/staff/" + sa1.id(), OFFICE_IP, saC).andExpect(jsonPath("$.self").value(true)).andExpect(jsonPath("$.canDisable").value(false));
+    getAs("/api/admin/staff/" + h1.id(), OFFICE_IP, saC).andExpect(jsonPath("$.canDisable").value(true));
+    boolean listed = false;
+    for (JsonNode r : body(getAs("/api/admin/staff", OFFICE_IP, hC).andExpect(status().isOk()))) {
+      if (r.get("id").asLong() == h1.id()) {
+        listed = true;
+        assertThat(r.get("canDisable").asBoolean()).isFalse();
+      }
+    }
+    assertThat(listed).isTrue();
+    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long mails = count("SELECT COUNT(*) FROM mail_outbox");
+    for (Object[] w : new Object[][] {{h1, hC}, {sa1, saC}}) {
+      Staff s = (Staff) w[0];
+      Cookie c = (Cookie) w[1];
+      int pv = permVersion(s.id());
+      long sessions = liveSessions(s.id());
+      JsonNode r = body(postJson("/api/admin/staff/" + s.id() + "/disable", OFFICE_IP, req(), c).andExpect(status().isForbidden()));
+      assertThat(r.get("code").asString()).isEqualTo("CANNOT_DISABLE_SELF");
+      assertThat(r.get("message").asString()).contains("不能禁用自己");
+      assertThat(col("status", s.id())).isEqualTo("ACTIVE");
+      assertThat(permVersion(s.id())).isEqualTo(pv);
+      assertThat(liveSessions(s.id())).isEqualTo(sessions).isPositive();
+      getAs("/api/admin/staff/" + s.id(), OFFICE_IP, c).andExpect(status().isOk());
+    }
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    // 别人来禁用他：可以
+    postJson("/api/admin/staff/" + h1.id() + "/disable", OFFICE_IP, req(), saC).andExpect(status().isOk());
+    assertThat(col("status", h1.id())).isEqualTo("DISABLED");
+  }
+
+  @Test
   @DisplayName("Amos 12-10 默认③：不是超管不能改带 ★ 角色的数据范围——人事 H1 把\"带星\"从全部改成名下 403 HIGH_RISK_SCOPE，范围、版本、权限点、成员的权限版本、发信、审计都没变；不带 ★ 的角色能改范围；超管能改带 ★ 的")
   void 带星角色的数据范围只有超管能改() throws Exception {
     Staff sa1 = staff("sa", "SA1");
@@ -297,7 +369,8 @@ class StaffRulesTest extends AdminTestSupport {
     Cookie hC = login(h1, OFFICE_IP);
     String name = jdbc.queryForObject("SELECT name FROM role WHERE id = ?", String.class, star);
     int v = jdbc.queryForObject("SELECT version FROM role WHERE id = ?", Integer.class, star);
-    long audits = count("SELECT COUNT(*) FROM audit_log");
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'");
+    long stars0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'");
     long mails = count("SELECT COUNT(*) FROM mail_outbox");
     int pv = permVersion(m.id());
     // ★ 集合不变、只改范围（以前这样能过）；顺带加一个不带 ★ 的权限点也一样被拒
@@ -309,7 +382,8 @@ class StaffRulesTest extends AdminTestSupport {
     assertThat(jdbc.queryForList("SELECT perm_code FROM role_permission WHERE role_id = ? ORDER BY perm_code", String.class, star)).containsExactly("KH-01", "ZJ-04");
     assertThat(permVersion(m.id())).isEqualTo(pv);
     assertThat(count("SELECT COUNT(*) FROM mail_outbox")).isEqualTo(mails);
-    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action <> '越权·★'")).isEqualTo(audits);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '越权·★'")).as("绕过页面的 ★ 请求被拒另记\"越权·★\"：同一个人、接口、结果一分钟一条（StarRefusalAuditTest）").isEqualTo(stars0 + 1);
     // 范围不变、只改不带 ★ 的权限点：照常可以（以前就可以）
     postJson("/api/admin/roles/" + star, OFFICE_IP, req("name", name, "dataScope", "ALL", "perms", List.of("KH-01", "KH-02", "ZJ-04"), "version", v), hC)
         .andExpect(status().isOk());

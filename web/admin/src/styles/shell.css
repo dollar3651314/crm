@@ -155,6 +155,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .au-diff{max-width:30em;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
 .au-extra{color:var(--muted)}
 .raw-tag{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;font-size:11px;line-height:16px;color:var(--muted);background:var(--s2, rgba(127,127,127,.12));white-space:nowrap}
+.hidden-val{border-bottom:1px dotted currentColor;cursor:help}
 .filters .f-q-wide{width:420px}
 .au-obj-name{white-space:nowrap}
 .au-card .au-obj-name{white-space:normal}
@@ -177,6 +178,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .list-pager .ant-select{width:120px}
 /* 用户填的字和外面的方向隔开（运维安全审查 🟢3） */
 .bidi{unicode-bidi:isolate}
+/* 后台填的原因可以换行（Amos 2026-12-11）：按换行显示，长串照样断开 */
+.bidi-ml{white-space:pre-line;overflow-wrap:anywhere}
 .au-cards-spin{display:block;margin:8px auto}
 /* 设置 › 通知模板（第 1 批 D3b）：标签页里也用按钮（中文 / English）；编辑页宽屏左右两栏（左边填写、右边预览），窄屏上下排；列表窄屏一条一张卡片，不横滑 */
 .tabs button{padding:10px 12px;color:var(--muted);border:0;border-bottom:2px solid transparent;background:none;white-space:nowrap;font:inherit;font-weight:500;cursor:pointer}

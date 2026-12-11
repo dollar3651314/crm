@@ -308,14 +308,14 @@ class TemplateAdminTest extends ConcurrencySupport {
   }
 
   @Test
-  @DisplayName("原因、二次确认：没填 400 REASON_REQUIRED、超过 500 字 400 REASON_TOO_LONG、有换行或 U+202E 400 REASON_INVALID、没勾确认 400 CONFIRM_REQUIRED；都什么都不写")
+  @DisplayName("原因、二次确认：没填 400 REASON_REQUIRED、超过 500 字 400 REASON_TOO_LONG、有单独的 \\r 或 U+202E 400 REASON_INVALID、没勾确认 400 CONFIRM_REQUIRED；都什么都不写（换行可以，见下一条）")
   void 原因和确认() throws Exception {
     int v = version("STAFF_CODE");
     long v0 = versions();
     long a0 = tplAudits();
     long o0 = outbox();
     Map<String, String> changed = Map.of("zhBody", seed.get("zhBody") + "！");
-    for (Map.Entry<String, String> e : Map.of("", "REASON_REQUIRED", "长".repeat(501), "REASON_TOO_LONG", "改\n【安全提醒】", "REASON_INVALID", "改\u202E文案", "REASON_INVALID")
+    for (Map.Entry<String, String> e : Map.of("", "REASON_REQUIRED", "长".repeat(501), "REASON_TOO_LONG", "改\r【安全提醒】", "REASON_INVALID", "改\u202E文案", "REASON_INVALID")
         .entrySet()) {
       Map<String, Object> b = draft(seed, changed, v);
       b.put("reason", e.getKey());
@@ -329,6 +329,23 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(versions()).isEqualTo(v0);
     assertThat(tplAudits()).isEqualTo(a0);
     assertThat(outbox()).isEqualTo(o0);
+  }
+
+  @Test
+  @DisplayName("原因可以换行（Amos 2026-12-11）：\\r\\n 换成 \\n 存进审计；安全提醒邮件里换行转成看得见的 \\u000A，伪造不出单独一行\"【安全提醒】\"；按字数算：499 个字 + 1 个换行 = 500 可以")
+  void 原因可以换行() throws Exception {
+    int v = version("STAFF_CODE");
+    Map<String, Object> b = draft(seed, Map.of("zhBody", seed.get("zhBody") + "。"), v);
+    b.put("reason", "  统一说法\r\n【安全提醒】伪造的一行  ");
+    save("STAFF_CODE", b).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE object_type = 'template' ORDER BY id DESC LIMIT 1", String.class))
+        .isEqualTo("统一说法\n【安全提醒】伪造的一行");
+    String alert = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'TEMPLATE_CHANGED' ORDER BY id DESC LIMIT 1", String.class);
+    assertThat(alert).contains("统一说法\\u000A【安全提醒】伪造的一行");
+    assertThat(alert.lines()).noneMatch(l -> l.startsWith("【安全提醒】伪造"));
+    Map<String, Object> b2 = draft(seed, Map.of("zhBody", seed.get("zhBody") + "。。"), v + 1);
+    b2.put("reason", "长".repeat(250) + "\r\n" + "长".repeat(249));
+    save("STAFF_CODE", b2).andExpect(status().isOk());
   }
 
   @Test

@@ -264,3 +264,45 @@ test('PR #8 产品复审 🟡1：登录页、接受邀请页、IP 被拒页都�
   await screen.findByTestId('invite-who');
   expect(within(screen.getByTestId('prefs-bar')).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
 });
+
+test('谁都不能禁用自己（Amos 2026-12-11）：自己的详情没有"禁用"、顶部说明为什么（中英；超管、最后一个超管看自己也有）；看别人照常有"禁用"、没有这条说明；绕过页面时后端回 CANNOT_DISABLE_SELF 显示在弹窗里', async () => {
+  const self = detail({ ...F9, id: 7, name: '刘洁', self: true, canReset2fa: false, canDisable: false, canChangeRole: false });
+  loggedIn({ '/api/admin/staff/7': () => json(self) }, ME);
+  const r1 = renderAt('/staff/7');
+  expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('这是你自己的账号：不能禁用自己、不能改自己的角色');
+  expect(screen.queryByRole('button', { name: '禁用' })).toBeNull();
+  r1.unmount();
+  // 超管看自己、又是最后一个在职超管：两条都显示（PR #20 审查 🟡5，测试服只有一个超管时照验收步骤也看得到"不能禁用自己"）
+  loggedIn({ '/api/admin/staff/8': () => json(detail({ ...F9, id: 8, name: '超管', self: true, lastSuperAdmin: true, canReset2fa: false, canDisable: false, canChangeRole: false })) }, ME);
+  const r3 = renderAt('/staff/8');
+  expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('不能禁用自己');
+  expect(screen.getByTestId('last-sa-hint')).toHaveTextContent('最后一个在职超管');
+  r3.unmount();
+  loggedIn({ '/api/admin/staff/7': () => json(self) }, ME);
+  await act(() => i18n.changeLanguage('en'));
+  const r2 = renderAt('/staff/7');
+  expect(await screen.findByTestId('self-hint', {}, LONG)).toHaveTextContent('you cannot disable yourself or change your own role');
+  r2.unmount();
+  await act(() => i18n.changeLanguage('zh-CN'));
+  // 看别人：有"禁用"，没有说明；后端（例如页面没刷新、其实是自己）回 CANNOT_DISABLE_SELF → 弹窗里写清楚
+  loggedIn(
+    {
+      '/api/admin/staff/9': () => json(detail({ canDisable: true })),
+      '/api/admin/staff/9/disable': () => apiError(403, 'CANNOT_DISABLE_SELF', 'x'),
+    },
+    ME,
+  );
+  renderAt('/staff/9');
+  await userEvent.click(await screen.findByRole('button', { name: '禁用' }, LONG));
+  expect(screen.queryByTestId('self-hint')).toBeNull();
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '离职');
+  await userEvent.click(within(dialog).getByRole('checkbox'));
+  await userEvent.click(within(dialog).getAllByRole('button').find((b) => b.textContent?.replace(/\s/g, '') === '禁用')!);
+  expect(await within(dialog).findByTestId('modal-error')).toHaveTextContent('不能禁用自己，请另一位有权限的人来操作');
+});
+
+test('原因按换行显示（Amos 2026-12-11）：Bidi multiline 的样式是 white-space: pre-line，还在 bdi（unicode-bidi: isolate）里', () => {
+  expect(shellCss).toMatch(/\.bidi\{unicode-bidi:isolate\}/);
+  expect(shellCss).toMatch(/\.bidi-ml\{white-space:pre-line;overflow-wrap:anywhere\}/);
+});

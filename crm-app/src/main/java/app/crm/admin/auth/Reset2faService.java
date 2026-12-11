@@ -56,9 +56,9 @@ public class Reset2faService {
     if (target != null && "sa".equals(target.roleCode()) && !ctx.superAdmin()) {
       throw new BizException(403, "SUPER_ADMIN_ONLY", "对方是超管，只有超管能重置这位员工的 2FA");
     }
-    Reasons.check(reason, "原因必填");
+    String why = Reasons.check(reason, "原因必填");
     if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
-    doReset(staffId, Actor.staff(ctx.staffId(), ctx.name()), reason.strip(), ctx.ip(), Map.of(), ctx.name());
+    doReset(staffId, Actor.staff(ctx.staffId(), ctx.name()), why, ctx.ip(), Map.of(), ctx.name());
   }
 
   /**
@@ -150,9 +150,9 @@ public class Reset2faService {
   public long byServerCommand(String staffRef, String operator, String reason, Map<String, String> identity) {
     checkOperator(operator);
     Reasons.check(reason, "--reason 必填");
-    // 只由看不见的字组成也算没写（🟢1；后台填的原因走 Reasons.check，不动，交产品定）
+    // 只由看不见的字组成也算没写（🟢1）。服务器命令的 --reason 不许换行（下面 checkChars）；后台按钮里填的原因可以换行（Amos 2026-12-11，Reasons）
     if (blank(reason)) throw new BizException(400, "REASON_REQUIRED", "--reason 必填");
-    // --reason 原样进安全提醒邮件正文：和经办人同一套字符检查（PR #15 测试审查 🟡3；后台按钮里填的原因先不管，交产品定）
+    // --reason 原样进安全提醒邮件正文：和经办人同一套字符检查（PR #15 测试审查 🟡3）
     checkChars("REASON_INVALID", "--reason", reason.strip());
     StaffAuthRepo.Staff s = staffRef != null && staffRef.matches("\\d+") ? repo.byId(Long.parseLong(staffRef))
         : repo.byEmail(staffRef == null ? "" : staffRef.strip().toLowerCase(Locale.ROOT));
