@@ -299,7 +299,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
   /**
    * 用 JDK 自带的 Java 解析器（javac 的语法树，只解析不编译）读源文件，不用正则（PR #20 审查 🟡3：正则漏了全限定名、括号前的空格、子类的 super(...)、
    * 注释里的假匹配）。找出所有抛业务错误的地方：{@code new BizException(...)}（不管写不写包名，含匿名子类）、BizException 子类（含子类的子类）构造里的
-   * {@code super(...)}；BizException 自己的构造不算。规则：状态码必须是数字字面量；403 的错误码必须是字面量或字符串常量（本文件的 X，或别的类的 Y.X），
+   * {@code super(...)}；BizException 自己的构造不算。规则：状态码必须是数字字面量；403 的错误码必须是字面量或字符串常量（本文件或外层类的 X，或别的类的 Y.X；常量按全名存，Y 按嵌套类 → import → 同包 → import x.* → 全名去找；参数或局部变量和常量同名时算"不是常量"），
    * 而且要归类（算 ★ / 不算 ★）；★ 错误码只能用 403 抛（用别的状态抛，被拒时不会记"越权·★"）；解析出错也算问题（不能悄悄跳过一个文件）。
    */
   static Scan scan(Map<String, String> sources) throws IOException {
@@ -321,7 +321,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
       if (d.getKind() == Diagnostic.Kind.ERROR) out.add(d.getSource().getName() + "：解析出错（" + d.getMessage(null) + "）");
     }
     SourcePositions pos = Trees.instance(task).getSourcePositions();
-    // 第一遍：字符串常量（类名.常量名 → 值）、BizException 的子类（按简单类名，算到不再变）
+    // 第一遍：字符串常量（全名：包名.外层类.内层类.常量名 → 值；两个包里同名的类不会互相盖掉，复审 🟢1）、BizException 的子类（按简单类名，算到不再变）
     Map<String, String> consts = new java.util.HashMap<>();
     Map<String, String> parents = new java.util.HashMap<>();
     for (CompilationUnitTree u : units) {
@@ -329,14 +329,15 @@ class StarRefusalAuditTest extends AdminTestSupport {
         @Override
         public Void visitClass(ClassTree c, String outer) {
           String name = c.getSimpleName().toString();
+          String path = name.isEmpty() ? outer : join(outer, name);
           if (c.getExtendsClause() != null) parents.put(name, last(c.getExtendsClause().toString()));
           for (Tree m : c.getMembers()) {
-            if (m instanceof VariableTree v && v.getModifiers().getFlags().containsAll(Set.of(Modifier.STATIC, Modifier.FINAL))
-                && v.getInitializer() instanceof LiteralTree l && l.getValue() instanceof String str) consts.put(name + "." + v.getName(), str);
+            if (!name.isEmpty() && m instanceof VariableTree v && v.getModifiers().getFlags().containsAll(Set.of(Modifier.STATIC, Modifier.FINAL))
+                && v.getInitializer() instanceof LiteralTree l && l.getValue() instanceof String str) consts.put(path + "." + v.getName(), str);
           }
-          return super.visitClass(c, name);
+          return super.visitClass(c, path);
         }
-      }.scan(u, null);
+      }.scan(u, pkgOf(u));
     }
     Set<String> subs = new java.util.HashSet<>();
     for (boolean grew = true; grew; ) {
@@ -348,12 +349,50 @@ class StarRefusalAuditTest extends AdminTestSupport {
     // 第二遍：每个抛出点
     for (CompilationUnitTree u : units) {
       String file = u.getSourceFile().getName();
+      String pkg = pkgOf(u);
+      List<String> imports = new ArrayList<>();
+      for (var im : u.getImports()) if (!im.isStatic()) imports.add(im.getQualifiedIdentifier().toString());
+      /** 当前方法、lambda 里的参数和局部变量名（一层一个集合）；同名时它们遮住常量 */
+      java.util.Deque<Set<String>> locals = new java.util.ArrayDeque<>();
       new TreeScanner<Void, String>() {
-        /** 参数是外层到里层的类名路径（Outer.Inner），常量从里往外找 */
+        /** 参数是包名加外层到里层的类名路径（pkg.Outer.Inner），常量从里往外找 */
         @Override
         public Void visitClass(ClassTree c, String outer) {
           String name = c.getSimpleName().toString();
-          return super.visitClass(c, name.isEmpty() ? outer : outer == null ? name : outer + "." + name);
+          return super.visitClass(c, name.isEmpty() ? outer : join(outer, name));
+        }
+
+        @Override
+        public Void visitMethod(com.sun.source.tree.MethodTree m, String cls) {
+          return inScope(m, cls);
+        }
+
+        @Override
+        public Void visitLambdaExpression(com.sun.source.tree.LambdaExpressionTree l, String cls) {
+          return inScope(l, cls);
+        }
+
+        /** 把这个方法 / lambda 里声明的参数和局部变量（含里面各层代码块）都算进当前一层；只会多报不会漏报 */
+        Void inScope(Tree t, String cls) {
+          Set<String> names = new java.util.HashSet<>();
+          new TreeScanner<Void, Void>() {
+            @Override
+            public Void visitVariable(VariableTree v, Void x) {
+              names.add(v.getName().toString());
+              return super.visitVariable(v, x);
+            }
+
+            @Override
+            public Void visitClass(ClassTree c, Void x) {
+              return null;
+            }
+          }.scan(t, null);
+          locals.push(names);
+          try {
+            return t instanceof com.sun.source.tree.MethodTree m ? super.visitMethod(m, cls) : super.visitLambdaExpression((com.sun.source.tree.LambdaExpressionTree) t, cls);
+          } finally {
+            locals.pop();
+          }
         }
 
         @Override
@@ -380,8 +419,12 @@ class StarRefusalAuditTest extends AdminTestSupport {
             return;
           }
           String code = codeOf(args.get(1), cls);
+          // 参数或局部变量和常量同名时，代码里用的是变量（值在运行时才定），不能按常量的值归类
+          boolean shadowed = code != null && args.get(1) instanceof IdentifierTree id && locals.stream().anyMatch(s -> s.contains(id.getName().toString()));
+          if (shadowed) code = null;
           if (status == 403) {
-            if (code == null) out.add(where + "：403 的错误码要写字面量或字符串常量（" + args.get(1) + "）");
+            if (shadowed) out.add(where + "：403 的错误码要写字面量或字符串常量（" + args.get(1) + " 是参数或局部变量，遮住了同名常量）");
+            else if (code == null) out.add(where + "：403 的错误码要写字面量或字符串常量（" + args.get(1) + "）");
             else {
               codes.add(code);
               if (!StarRefusalAudit.STAR_CODES.contains(code) && !NOT_STAR.contains(code))
@@ -395,18 +438,42 @@ class StarRefusalAuditTest extends AdminTestSupport {
         String codeOf(ExpressionTree e, String cls) {
           if (e instanceof LiteralTree l && l.getValue() instanceof String str) return str;
           if (e instanceof IdentifierTree id) {
-            for (String c = cls; c != null; c = c.contains(".") ? c.substring(0, c.lastIndexOf('.')) : null) {
-              String v = consts.get(last(c) + "." + id.getName());
+            for (String c = cls; c != null && !c.equals(pkg); c = c.contains(".") ? c.substring(0, c.lastIndexOf('.')) : null) {
+              String v = consts.get(c + "." + id.getName());
               if (v != null) return v;
             }
             return null;
           }
-          if (e instanceof MemberSelectTree ms) return consts.get(last(ms.getExpression().toString()) + "." + ms.getIdentifier());
+          if (e instanceof MemberSelectTree ms) {
+            String q = ms.getExpression().toString().replaceAll("<.*>", "").strip();
+            String first = q.contains(".") ? q.substring(0, q.indexOf('.')) : q;
+            String rest = q.substring(first.length());
+            // 按 Java 的找法：本类和外层类里的嵌套类 → 单个 import → 同包 → import x.* → 写的就是全名
+            List<String> owners = new ArrayList<>();
+            for (String c = cls; c != null && !c.equals(pkg); c = c.contains(".") ? c.substring(0, c.lastIndexOf('.')) : null) owners.add(c + "." + q);
+            for (String im : imports) if (last(im).equals(first)) owners.add(im + rest);
+            owners.add(join(pkg, q));
+            for (String im : imports) if (im.endsWith(".*")) owners.add(im.substring(0, im.length() - 1) + q);
+            owners.add(q);
+            for (String o : owners) {
+              String v = consts.get(o + "." + ms.getIdentifier());
+              if (v != null) return v;
+            }
+          }
           return null;
         }
-      }.scan(u, null);
+      }.scan(u, pkg);
     }
     return new Scan(out, codes);
+  }
+
+  /** 包名，没有包时是 null */
+  static String pkgOf(CompilationUnitTree u) {
+    return u.getPackageName() == null ? null : u.getPackageName().toString();
+  }
+
+  static String join(String outer, String name) {
+    return outer == null || outer.isEmpty() ? name : outer + "." + name;
   }
 
   static String last(String dotted) {
@@ -438,7 +505,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("机器检查的反例（每条只违反一条规则 / 只试一种绕法）：没归类的 403 码红；常量照值归类（本文件、外层类、别的类的 Y.X）；错误码是表达式红；状态码不是数字红；"
+  @DisplayName("机器检查的反例（每条只违反一条规则 / 只试一种绕法）：没归类的 403 码红；常量照值归类（本文件、外层类、别的类的 Y.X，按包名区分同名类；参数或局部变量遮住同名常量红）；错误码是表达式红；状态码不是数字红；"
       + "写全限定名、括号前加空格、匿名子类、子类构造里 super(403, ...)、子类的子类都照样查；★ 码用 409 抛红；注释和字符串里的不算；BizException 自己的构造不算；解析出错红")
   void 机器检查反例() throws IOException {
     assertThat(scanOne("Runnable f = () -> { throw new BizException(403, \"BRAND_NEW\", \"x\"); };").problems()).singleElement().asString().contains("没归类");
@@ -448,6 +515,23 @@ class StarRefusalAuditTest extends AdminTestSupport {
         .as("嵌套类用外层类的常量").isEmpty();
     assertThat(scan(Map.of("A.java", "class A { Runnable f = () -> { throw new BizException(403, B.X, \"x\"); }; }", "B.java", "class B { static final String X = \"BRAND_NEW\"; }"))
         .problems()).singleElement().asString().contains("没归类");
+    // 复审 🟢1：参数 / 局部变量遮住同名常量；两个包里有同名的类
+    assertThat(scanOne("static final String X = \"HIGH_RISK_ROLE\"; java.util.function.Consumer<String> f = X -> { throw new BizException(403, X, \"x\"); };").problems())
+        .as("lambda 参数遮住常量").singleElement().asString().contains("遮住了同名常量");
+    assertThat(scanOne("static final String X = \"HIGH_RISK_ROLE\"; Runnable f = () -> { String X = \"BRAND_NEW\"; throw new BizException(403, X, \"x\"); };").problems())
+        .as("局部变量遮住常量").singleElement().asString().contains("遮住了同名常量");
+    assertThat(scanOne("static final String X = \"HIGH_RISK_ROLE\"; Runnable f = () -> { String Y = \"BRAND_NEW\"; throw new BizException(403, X, \"x\"); };").problems())
+        .as("别的名字的局部变量不算遮住").isEmpty();
+    Map<String, String> twoB = Map.of("p/B.java", "package p; class B { static final String X = \"BRAND_NEW\"; }", "q/B.java", "package q; public class B { public static final String X = \"HIGH_RISK_ROLE\"; }");
+    Map<String, String> samePkg = new java.util.HashMap<>(twoB);
+    samePkg.put("p/A.java", "package p; class A { Runnable f = () -> { throw new BizException(403, B.X, \"x\"); }; }");
+    assertThat(scan(samePkg).problems()).as("同包的 p.B，不是 q.B").singleElement().asString().contains("没归类");
+    Map<String, String> imported = new java.util.HashMap<>(twoB);
+    imported.put("p/A.java", "package p; import q.B; class A { Runnable f = () -> { throw new BizException(403, B.X, \"x\"); }; }");
+    assertThat(scan(imported).problems()).as("import 了 q.B 就用 q.B").isEmpty();
+    Map<String, String> fullName = new java.util.HashMap<>(twoB);
+    fullName.put("p/A.java", "package p; class A { Runnable f = () -> { throw new BizException(403, q.B.X, \"x\"); }; }");
+    assertThat(scan(fullName).problems()).as("写全名 q.B.X").isEmpty();
     assertThat(scanOne("Runnable f = () -> { throw new BizException(403, code(), \"x\"); };").problems()).singleElement().asString().contains("字面量或字符串常量");
     assertThat(scanOne("Runnable f = () -> { throw new BizException(status, \"BRAND_NEW\", \"x\"); };").problems()).singleElement().asString().contains("状态码要写数字");
     assertThat(scanOne("Runnable f = () -> { throw new BizException(403, \"FORBIDDEN\", \"x\"); }; Runnable g = () -> { throw new BizException(409, \"BRAND_NEW\", \"x\"); };").problems()).isEmpty();

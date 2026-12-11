@@ -10,7 +10,8 @@ import zhRaw from '../i18n/zh-CN.json?raw';
  * 只换键的顺序、格式不变的重写（例如 JS 的 JSON.parse 把数字键挪到前面）查不出来，靠看 diff。
  *
  * 规定格式：两格缩进、"键": 值、最后有一个换行；看不见的空白和控制字符（{@link INVISIBLE}）写成小写 \u 转义，别的字符（中文、标点）原样写。
- * auditLabels.json、adminQueryParams.json 另有两条：每对中英 { "zh": …, "en": … } 写在一行里，字符串数组写在一行里。
+ * auditLabels.json、adminQueryParams.json 另有两条：中英对（有 zh 或 en 键、值都是字符串，不管顺序和键数）写在一行里，字符串数组写在一行里。
+ * 另外核对 en.json 里至少 2 处不换行空格写成转义（PR #11 修过的"2FA reset · waiting to re-bind"这类）。
  */
 
 interface Obj {
@@ -128,7 +129,8 @@ export function formatLabels(v: V, ind = 0): string {
   if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return '[' + v.map((x) => q(x as string)).join(', ') + ']';
   if (isObj(v)) {
     if (!v.e.length) return '{}';
-    if (ind > 0 && v.e.map(([k]) => k).join() === 'zh,en' && v.e.every(([, x]) => typeof x === 'string'))
+    // 中英对：只要有 zh 或 en 键、值都是字符串，就写一行（不管顺序和键数；PR #20 复审 🟡1：旧检查有这条，换写法时丢了）
+    if (ind > 0 && v.e.some(([k]) => k === 'zh' || k === 'en') && v.e.every(([, x]) => typeof x === 'string'))
       return '{ ' + v.e.map(([k, x]) => `${q(k)}: ${q(x as string)}`).join(', ') + ' }';
     return '{\n' + v.e.map(([k, x]) => `${pad}  ${q(k)}: ${formatLabels(x, ind + 1)}`).join(',\n') + `\n${pad}}`;
   }
@@ -136,6 +138,9 @@ export function formatLabels(v: V, ind = 0): string {
 }
 
 const canon = (raw: string, f: (v: V) => string) => f(parseOrdered(raw)) + '\n';
+
+/** en.json 里"2FA reset · waiting to re-bind"这类的不换行空格（PR #11 修过）：至少 2 处，而且写成转义（旧检查的内容，PR #20 复审 🟡1 加回） */
+export const enNbspKept = (raw: string) => raw.split('\\u00a0').length - 1 >= 2 && !raw.includes(String.fromCharCode(0xa0));
 
 test.each([
   ['config/auditLabels.json', labelsRaw, formatLabels],
@@ -164,6 +169,18 @@ test('机器检查的反例（每条只试一种写法）：冒号前多空格�
   expect(canon(labels, formatLabels)).toBe(labels);
   const split = labels.replace('{ "zh": "新建", "en": "Create" }', '{\n      "zh": "新建",\n      "en": "Create"\n    }');
   expect(canon(split, formatLabels)).not.toBe(split);
+  // 中英对写成多行、en 在前也一样（复审 🟡1）；只有一个键的也要一行
+  const enFirst = labels.replace('{ "zh": "新建", "en": "Create" }', '{\n      "en": "Create",\n      "zh": "新建"\n    }');
+  expect(canon(enFirst, formatLabels)).not.toBe(enFirst);
+  const zhOnly = labels.replace('{ "zh": "新建", "en": "Create" }', '{\n      "zh": "新建"\n    }');
+  expect(canon(zhOnly, formatLabels)).not.toBe(zhOnly);
   const arr = labels.replace('["a", "b"]', '[\n    "a",\n    "b"\n  ]');
   expect(canon(arr, formatLabels)).not.toBe(arr);
+});
+
+test('en.json 的不换行空格还在、写成转义（旧检查第 2 项，复审 🟡1）；反例：换成普通空格、写成原字符都红', () => {
+  expect(enNbspKept(enRaw)).toBe(true);
+  expect(enRaw).toContain('"2FA reset\\u00a0· waiting to re-bind"');
+  expect(enNbspKept(enRaw.split('\\u00a0').join(' '))).toBe(false);
+  expect(enNbspKept(enRaw.split('\\u00a0').join(String.fromCharCode(0xa0)))).toBe(false);
 });

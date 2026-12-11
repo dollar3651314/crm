@@ -31,12 +31,13 @@ import org.junit.jupiter.api.Test;
  * 又 import 了 {@code java.util.regex}（或写了 {@code java.util.regex.Pattern} 全名），就算违规，除非登记在 {@link #ALLOW} 里写明理由。
  * 名单要一直有效：登记了的文件必须还在、还在读生产代码、还在用正则（不用了就删掉那一行）。注释里写的不算（解析器不看注释）。
  *
- * <p>拦不住的：不 import、调用 {@code String.matches / replaceAll / split} 这类自带正则的方法读源码；把读源码的路径拼出来（不出现 src/main/java 字面量）。
+ * <p>拦不住的：不 import、调用 {@code String.matches / replaceAll / split}、{@code Scanner.findAll / findInLine} 这类自带正则的方法读源码；
+ * 把正则放进同包的辅助类（这个文件不 import java.util.regex，调辅助类的方法）；把读源码的路径拼出来（不出现 src/main/java 字面量）。
  */
 class ParserFirstTest {
   /** 已有的、用正则但有理由的：理由写清楚它为什么可以不用解析器 */
   static final Map<String, String> ALLOW = Map.of(
-      "app/crm/admin/auth/StaffPageTest.java", "正则只用来从邮件正文取邀请链接、找一句固定的 SQL 片段核对写法，不是归类或白名单检查",
+      "app/crm/admin/auth/StaffPageTest.java", "正则从邮件正文取邀请链接；第 515 行起本身是白名单式检查（生产代码里把员工改成在职的 SQL 只许 activate、restore 两处），只认字面量 'ACTIVE'，写成 SET status = ? 再传参就能绕过——已知缺口，记在《项目索引》第 9 节待办（PR #20 复审 🟢3），改成解析器前先留在名单里",
       "app/crm/arch/AuditScopeTest.java", "M5 第一道（源码粗筛）：只找表名 AUDIT_LOG 出现在哪些文件；第二道 AuditTableRefsTest 读编译后的常量池，不靠正则",
       "app/crm/arch/LockingReadTest.java", "SQL 由按字符的扫描器取出、规则 4 用 JSqlParser 解析；正则只在扫描器取出的单条 SQL 上找关键字（问题索引第 6 次已改）");
 
