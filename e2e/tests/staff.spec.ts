@@ -24,7 +24,7 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   await expect(page.getByRole('navigation', { name: '主菜单' }).getByRole('link', { name: '员工与角色' })).toHaveCount(1);
   await page.goto('/admin/staff');
   await page.getByRole('link', { name: 'E2E 超管' }).first().click();
-  await expect(page.getByText(sa.email)).toBeVisible();
+  await expect(page.getByText(sa.email, { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '重置 2FA' })).toHaveCount(0);
 
   // ② 新建员工：邮箱和自己的只差大小写 → 邮箱已存在（AC-14-02）；换一个邮箱 → 进新员工详情，状态"已邀请"
@@ -43,7 +43,7 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   await dialog.getByLabel('邮箱').fill(email);
   await dialog.getByRole('button', { name: /发\s*邀\s*请/ }).click();
   await expect(page).toHaveURL(/\/admin\/staff\/\d+$/);
-  await expect(page.getByText('已邀请').first()).toBeVisible();
+  await expect(page.getByText('已邀请', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: '重发邀请' })).toBeVisible();
   const id = Number(new URL(page.url()).pathname.split('/').pop());
   expect(sql(`SELECT actor_name, reason, high_risk FROM audit_log WHERE object_type = 'staff' AND object_id = '${id}' AND action = '新建员工';`)).toBe('E2E 超管\te2e 入职\t1');
@@ -73,13 +73,13 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   expect(secret.length).toBe(20);
   await p2.getByLabel('Authenticator 上的 6 位码').fill(totp(secret));
   await p2.getByRole('button', { name: '绑定' }).click();
-  await expect(p2.getByText('已激活，请登录')).toBeVisible();
+  await expect(p2.getByText('已激活，请登录', { exact: true })).toBeVisible();
   expect(sql(`SELECT status FROM staff WHERE id = ${id};`)).toBe('ACTIVE');
 
   // ⑤ 同一个链接再打开 → "已激活，请登录"（链接只能用一次）
   await p2.goto(link);
   await p2.reload();
-  await expect(p2.getByText('已激活，请登录')).toBeVisible();
+  await expect(p2.getByText('已激活，请登录', { exact: true })).toBeVisible();
 
   // ⑥ 新员工用新密码 + 2FA 登录（同一档的码用过了，等下一档）；财务没有 XT-01，菜单里没有"员工与角色"
   await nextStep();
@@ -97,7 +97,7 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   await rd.getByRole('checkbox', { name: '我已确认这是高危操作' }).check();
   await rd.getByRole('button', { name: /重置\s*2FA/ }).click();
   await expect(page.getByTestId('done')).toHaveText(/已重置/);
-  await expect(page.getByText('2FA 已重置·待重新绑定').first()).toBeVisible();
+  await expect(page.getByText('2FA 已重置·待重新绑定', { exact: true }).first()).toBeVisible();
   expect(sql(`SELECT totp_reset_at IS NOT NULL, totp_secret_enc IS NULL FROM staff WHERE id = ${id};`)).toBe('1\t1');
   expect(sql(`SELECT actor_name, reason, high_risk FROM audit_log WHERE object_type = 'staff' AND object_id = '${id}' AND action = '重置 2FA';`)).toBe('E2E 超管\te2e 手机丢了\t1');
   expect(sql(`SELECT COUNT(*) FROM admin_session WHERE staff_id = ${id} AND revoked_at IS NULL;`)).toBe('0');

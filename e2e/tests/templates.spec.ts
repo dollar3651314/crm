@@ -118,7 +118,7 @@ test('TZ-3 TZ-4：超管改"2FA 被重置"的主题 → 网址就近报错 → �
     await expect(p2).toHaveURL(/\/admin\/settings$/);
     await expect(p2.getByRole('tab', { name: '通知模板' })).toHaveCount(0);
     await p2.goto('/admin/settings/templates');
-    await expect(p2.getByText('没有权限').first()).toBeVisible();
+    await expect(p2.getByText('没有权限', { exact: true }).first()).toBeVisible();
     await c2.close();
   } finally {
     // 改回原样（又存一版）

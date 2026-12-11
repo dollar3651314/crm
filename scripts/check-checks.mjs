@@ -40,6 +40,71 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import ts from 'typescript';
+
+/**
+ * 先选解析器（PR #21 审查 🟡1：check-e2e-text 第一版手写词法 + 正则被注释、嵌套对象、{}/2 骗过；《机器检查自己能被绕过》第 14 次；
+ * 第 2 轮复审 🟢1 补全"什么算用了正则"和扫描范围，第 15 次）：
+ * scripts/ 下所有 .mjs（含子目录，不含 .test.mjs 和 node_modules）只要用了正则，就必须在这里登记理由——为什么读的东西没法或不值得用解析器。
+ * "用了正则"（用 TypeScript 编译器 API 解析脚本本身来认，注释和字符串里的不算）：正则字面量；出现 RegExp 这个标识符
+ *   （RegExp(…)、new RegExp(…)、const R = RegExp、globalThis.RegExp、Reflect.construct(RegExp, …) 都算）；调用 .match / .matchAll / .search
+ *   （传字符串也会被隐式转成正则）。名单每一行都要仍然有效：脚本存在、还在用正则、理由至少 10 个字。
+ * 被扫的脚本 import 的本地模块：scripts/ 里的本来就在扫描范围里；import / export from 到 scripts/ 外面（'../…'）的直接报，扫不到的不许引。
+ * 脚本解析出错（parseDiagnostics 非空）直接报"解析不了"。
+ * 新脚本读源码优先用解析器（JS/TS 用 typescript、YAML 用 yaml，都钉在 scripts/package.json），不进这个名单。
+ * 拦不了：不用正则、靠 indexOf / 逐字符循环手写扫描的脚本（看不出来，靠审查）；动态 import(…)、require(…) 拼路径引别处的模块；
+ *   动态拼出来的名字（globalThis['Reg' + 'Exp']、str['mat' + 'ch']）；登记的理由写得不实（靠审查）。
+ */
+export const HAND_SCAN = {
+  'check-checks.mjs': '测试文件的白名单检查是早于本条的手写词法（lex）+ 正则，规则只认一种写法、宁可误报；ci.yml 已用 yaml 解析器、认正则用 typescript。lex 部分改成 TypeScript 编译器 API 记在项目索引第 9 节待办（PR #21 第 2 轮复审 🟢4）',
+  'company-report.mjs': '不读源码：只用一个正则去掉 GITHUB_API_URL 末尾的斜杠，读的是环境变量里的网址',
+  'check-coverage.mjs': '对照表是 JSON（JSON.parse）、报告是 JUnit XML；正则只用来认用例名里的 AC 编号、按行扫 Java / Kotlin / TS 测试源码里的跳过写法做静态兜底，真正的"跑过并通过"按测试报告核对',
+  'check-images.mjs': 'Dockerfile 没有现成的解析器，FROM 行格式固定按行认；yml 里的 image: 也按行认、带变量的一律报错，宁可误报',
+  'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
+  'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',
+  'check-rejection-side-effects.mjs': '扫的是 Java 测试源码，node 里没有可用的 Java 解析器；按方法边界切段后用正则认写请求和断言，认不出的按"要核对副作用"处理，宁可误报',
+};
+
+/** 脚本源码里用到正则的位置（行号）：正则字面量、RegExp(…)、new RegExp(…) */
+export function regexUses(name, src) {
+  const sf = ts.createSourceFile(name, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  if (sf.parseDiagnostics?.length) return { error: ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, ' '), lines: [], outside: [] };
+  const lines = [];
+  const outside = [];
+  const at = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const visit = (n) => {
+    const regexId = ts.isIdentifier(n) && n.text === 'RegExp';
+    const matchCall = ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ['match', 'matchAll', 'search'].includes(n.expression.name.text);
+    if (n.kind === ts.SyntaxKind.RegularExpressionLiteral || regexId || matchCall) lines.push(at(n));
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text.startsWith('../')) outside.push(at(n));
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return { error: null, lines: [...new Set(lines)], outside };
+}
+
+/** files：{ 路径: 内容 }；handScan：登记名单。返回问题清单 */
+export function auditHandScan(files, handScan = HAND_SCAN) {
+  const problems = [];
+  const scripts = Object.keys(files).filter((f) => f.startsWith('scripts/') && f.endsWith('.mjs') && !f.endsWith('.test.mjs') && !f.split('/').includes('node_modules'));
+  const used = {};
+  for (const s of scripts) {
+    const name = s.slice('scripts/'.length);
+    const r = regexUses(name, files[s]);
+    used[name] = r.lines.length > 0;
+    if (r.error) problems.push(`${s}：解析不了（${r.error}），看不出用没用正则`);
+    if (r.outside.length) problems.push(`${s}：第 ${r.outside.join('、')} 行 import 了 scripts/ 外面的本地模块，那里不在"先选解析器"的扫描范围里`);
+    if (r.lines.length && !Object.hasOwn(handScan, name)) {
+      problems.push(`${s}：用了正则（第 ${r.lines.slice(0, 5).join('、')} 行）却没在 check-checks.mjs 的 HAND_SCAN 登记理由；读源码先选解析器（JS/TS 用 typescript、YAML 用 yaml）`);
+    }
+  }
+  for (const [name, why] of Object.entries(handScan)) {
+    if (!(name in used)) problems.push(`HAND_SCAN 里的 ${name} 已经不存在了，删掉这一行`);
+    else if (!used[name]) problems.push(`HAND_SCAN 里的 ${name} 已经不用正则了，删掉这一行`);
+    if (typeof why !== 'string' || [...why.trim()].length < 10) problems.push(`HAND_SCAN 里 ${name} 的理由要写清楚（至少 10 个字）`);
+  }
+  return problems;
+}
 
 export const MARK = '绕过：';
 export const RUN_LINE = 'scripts/node-junit.sh reports scripts/*.test.mjs';
@@ -407,8 +472,8 @@ export function auditCi(ci, runner) {
   return [...new Set(problems)];
 }
 
-/** files：{ 路径: 内容 }（scripts/ 下的文件）；返回问题清单 */
-export function auditChecks(files, ci, runner) {
+/** files：{ 路径: 内容 }（scripts/ 下的文件）；handScan：先选解析器的登记名单（真仓库传 HAND_SCAN，单元测试按需传）；返回问题清单 */
+export function auditChecks(files, ci, runner, handScan = {}) {
   const problems = [];
   const scripts = Object.keys(files).filter((f) => /^scripts\/check-[^/]+\.mjs$/.test(f) && !f.endsWith('.test.mjs')).sort();
   for (const s of scripts) {
@@ -421,16 +486,25 @@ export function auditChecks(files, ci, runner) {
     for (const p of auditTestFile(name, files[test])) problems.push(`${test}：${p}`);
   }
   for (const p of auditCi(ci, runner)) problems.push(p);
+  for (const p of auditHandScan(files, handScan)) problems.push(p);
   return problems;
 }
 
 /** 真仓库 */
 export function auditRepo(root) {
   const files = {};
-  for (const f of readdirSync(join(root, 'scripts'))) if (f.endsWith('.mjs')) files[`scripts/${f}`] = readFileSync(join(root, 'scripts', f), 'utf8');
+  const walk = (rel) => {
+    for (const f of readdirSync(join(root, rel), { withFileTypes: true })) {
+      if (f.name === 'node_modules') continue;
+      const p = `${rel}/${f.name}`;
+      if (f.isDirectory()) walk(p);
+      else if (f.name.endsWith('.mjs')) files[p] = readFileSync(join(root, p), 'utf8');
+    }
+  };
+  walk('scripts');
   const ci = existsSync(join(root, '.github/workflows/ci.yml')) ? readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8') : '';
   const runner = existsSync(join(root, 'scripts/node-junit.sh')) ? readFileSync(join(root, 'scripts/node-junit.sh'), 'utf8') : '';
-  return auditChecks(files, ci, runner);
+  return auditChecks(files, ci, runner, HAND_SCAN);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

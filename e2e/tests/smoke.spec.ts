@@ -60,7 +60,7 @@ test('后台深链接经 Nginx 回落到后台页面，点菜单能换页', asyn
   // 测试管理员没有任何权限点（第 1 批 D1 起每一页都按权限点显示，AC-14-01）：深链接回落到后台页面后显示"没有权限"，菜单只剩首页待办
   await page.goto('/admin/approvals');
   await expect(page.locator('header.topbar .crumb')).toHaveText('审批中心');
-  await expect(page.getByText('没有权限')).toBeVisible();
+  await expect(page.getByText('没有权限', { exact: true })).toBeVisible();
   const nav = page.getByRole('navigation', { name: '主菜单' });
   await expect(nav.getByRole('link')).toHaveText(['首页待办']);
   await nav.getByRole('link', { name: '首页待办' }).click();

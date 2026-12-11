@@ -81,7 +81,7 @@ test('AC-14-01 W⑭-1 主路径：复制"财务"为"财务助理"只留 ZJ-01 �
   const secret = base32(await p2.getByTestId('manual-key').innerText());
   await p2.getByLabel('Authenticator 上的 6 位码').fill(totp(secret));
   await p2.getByRole('button', { name: '绑定' }).click();
-  await expect(p2.getByText('已激活，请登录')).toBeVisible();
+  await expect(p2.getByText('已激活，请登录', { exact: true })).toBeVisible();
   expect(sql(`SELECT status FROM staff WHERE id = ${id};`)).toBe('ACTIVE');
   await nextStep();
   await login(p2, { email, secret });
@@ -89,9 +89,9 @@ test('AC-14-01 W⑭-1 主路径：复制"财务"为"财务助理"只留 ZJ-01 �
   await expect(nav2.getByRole('link')).toHaveText(['首页待办', '资金管理']);
   // 直接输网址进员工页、审批中心：没有权限
   await p2.goto('/admin/staff');
-  await expect(p2.getByText('没有权限')).toBeVisible();
+  await expect(p2.getByText('没有权限', { exact: true })).toBeVisible();
   await p2.goto('/admin/approvals');
-  await expect(p2.getByText('没有权限')).toBeVisible();
+  await expect(p2.getByText('没有权限', { exact: true })).toBeVisible();
   await p2.goto('/admin/home');
   await expect(nav2.getByRole('link')).toHaveText(['首页待办', '资金管理']);
 
