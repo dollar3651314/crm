@@ -55,6 +55,8 @@ public class Templates {
     m.put("nameZh", k.nameZh);
     m.put("nameEn", k.nameEn);
     m.put("audience", k.audience.name());
+    // 发给安全提醒邮箱的不能改（运维安全审查 🟡2）：列表、详情显示只读，保存回 403 TEMPLATE_LOCKED
+    m.put("editable", k.editable());
     return m;
   }
 
@@ -100,6 +102,11 @@ public class Templates {
     Map<String, Object> samples = new LinkedHashMap<>();
     for (String v : k.vars()) samples.put(v, TemplateKey.SAMPLE.get(v));
     m.put("samples", samples);
+    // 正文后面固定加的一句（改不掉，编辑页灰着显示）；没有是 null
+    Map<String, Object> tail = new LinkedHashMap<>();
+    tail.put("zh", k.fixedTail("zh"));
+    tail.put("en", k.fixedTail("en"));
+    m.put("fixedTail", tail);
     m.put("subjectMax", TemplateText.SUBJECT_MAX);
     m.put("bodyMax", TemplateText.BODY_MAX);
     return m;
@@ -122,14 +129,30 @@ public class Templates {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("subject", all.subject());
     m.put("body", all.body());
-    m.put("zh", Map.of("subject", TemplateText.render(zh.subject(), n -> sample.get(n, "zh")), "body", TemplateText.render(zh.body(), n -> sample.get(n, "zh"))));
-    m.put("en", Map.of("subject", TemplateText.render(en.subject(), n -> sample.get(n, "en")), "body", TemplateText.render(en.body(), n -> sample.get(n, "en"))));
+    m.put("zh", part(k, zh, sample, "zh"));
+    m.put("en", part(k, en, sample, "en"));
     return m;
+  }
+
+  /** 预览里一种语言：subject、body（可改的部分渲染后）、tail（固定结尾，没有是 null；整封信 body 里就是 withTail 拼上的这一句） */
+  private static Map<String, Object> part(TemplateKey k, TemplateText.Draft d, MailVars sample, String lang) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("subject", TemplateText.render(d.subject(), n -> sample.get(n, lang)));
+    m.put("body", TemplateText.render(d.body(), n -> sample.get(n, lang)));
+    m.put("tail", k.fixedTail(lang));
+    return m;
+  }
+
+  /** 能不能改：没有这个模板 404；发给安全提醒邮箱的 403 TEMPLATE_LOCKED（接口层在查原因之前先调，save 里再查一遍） */
+  public void checkEditable(String name) {
+    TemplateKey k = key(name);
+    if (!k.editable()) throw new BizException(403, "TEMPLATE_LOCKED", "发给安全提醒邮箱的模板不能改（安全相关的文字固定在代码里）");
   }
 
   /** 保存：返回新版本号。reason 已由接口层查过（必填、长度、字符） */
   @Transactional
   public int save(Editor ed, String name, TemplateText.Draft zh, TemplateText.Draft en, Integer baseVersion, String reason) {
+    checkEditable(name);
     TemplateKey k = key(name);
     if (baseVersion == null) throw new BizException(400, "BAD_REQUEST", "缺 baseVersion（基于第几版改的）");
     validate(k, zh, en);

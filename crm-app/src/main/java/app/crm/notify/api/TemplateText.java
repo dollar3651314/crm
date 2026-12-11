@@ -155,8 +155,22 @@ public final class TemplateText {
     return out;
   }
 
-  /** 查一段（主题或正文）；没问题返回 null */
+  /** 查一段（主题或正文），不算固定结尾；没问题返回 null */
   static Problem checkOne(TemplateKey key, String s, boolean subject) {
+    return checkOne(key, s, subject, null);
+  }
+
+  /** 固定结尾前面的分隔（空一行） */
+  static final String TAIL_SEP = "\n\n";
+
+  /** 正文加上固定结尾（{@link TemplateKey#fixedTail}）；发信、预览都走这里。没有固定结尾的原样返回 */
+  public static String withTail(TemplateKey key, String renderedBody, String lang) {
+    String t = key.fixedTail(lang);
+    return t == null ? renderedBody : renderedBody + TAIL_SEP + t;
+  }
+
+  /** 查一段（主题或正文）；lang 不是 null 时正文的渲染长度算上固定结尾；没问题返回 null */
+  static Problem checkOne(TemplateKey key, String s, boolean subject, String lang) {
     if (s == null || s.isBlank()) return new Problem("EMPTY", null);
     int max = subject ? SUBJECT_MAX : BODY_MAX;
     if (s.codePointCount(0, s.length()) > max) return new Problem("TOO_LONG", String.valueOf(max));
@@ -190,6 +204,8 @@ public final class TemplateText {
         worst += worstValue(p.var());
       }
     }
+    String tail = subject || lang == null ? null : key.fixedTail(lang);
+    if (tail != null) worst += TAIL_SEP.length() + tail.codePointCount(0, tail.length());
     String link = link(spaced.toString(), joined.toString());
     if (link != null) return new Problem("LINK", link);
     // 变量都按最长的值算（TemplateKey.VAR_MAX，截短后还多一个"…"），渲染后不能超过 RENDERED_*_MAX（PR #19 测试审查 🔴1：
@@ -231,8 +247,8 @@ public final class TemplateText {
     for (String lang : List.of("zh", "en")) {
       Draft d = "zh".equals(lang) ? zh : en;
       if (d == null) d = new Draft(null, null);
-      Problem ps = checkOne(key, d.subject(), true);
-      Problem pb = checkOne(key, d.body(), false);
+      Problem ps = checkOne(key, d.subject(), true, lang);
+      Problem pb = checkOne(key, d.body(), false, lang);
       if (ps != null) out.put(lang + ".subject", ps);
       if (pb != null) out.put(lang + ".body", pb);
       if (ps == null && pb == null) {

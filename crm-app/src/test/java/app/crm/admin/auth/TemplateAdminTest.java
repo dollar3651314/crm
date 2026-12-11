@@ -149,7 +149,7 @@ class TemplateAdminTest extends ConcurrencySupport {
   @DisplayName("AC-32-05 只改文字能存：新版本（中英同一个版本号）、高危审计带改前改后、固定正文的安全提醒发给每个提醒邮箱；之后发信用的是新版本")
   void 保存() throws Exception {
     int v = version("STAFF_CODE");
-    String newZh = "验证码：{code}\n5 分钟内有效。不是你本人操作请马上联系超管。";
+    String newZh = "验证码：{code}\n5 分钟内有效。";
     long o0 = outbox();
     JsonNode r = body(save("STAFF_CODE", draft(seed, Map.of("zhBody", newZh), v)).andExpect(status().isOk()));
     assertThat(r.get("version").asInt()).isEqualTo(v + 1);
@@ -170,7 +170,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     String alert = (String) alerts.get(0).get("body");
     assertThat(alerts.get(0).get("subject")).isEqualTo("【安全提醒】通知模板被改 / Notification template changed");
     assertThat(alert).contains("模板超管 改了通知模板「重新绑定 2FA 的邮箱验证码」（STAFF_CODE，第 " + (v + 1) + " 版），原因：改文案")
-        .contains("验证码：{code}\\u000A5 分钟内有效。不是").contains("version " + (v + 1));
+        .contains("验证码：{code}\\u000A5 分钟内有效。").contains("version " + (v + 1));
     // 改了的字段写成人话，不写 zh.body 这种代号（PR #19 产品审查 🟡5）
     assertThat(alert).contains("· 中文正文 改前：").contains("· Chinese body before: ").doesNotContain("zh.body").doesNotContain("中文主题");
     assertThat(outbox()).isEqualTo(o0 + 2);
@@ -184,7 +184,9 @@ class TemplateAdminTest extends ConcurrencySupport {
     // 发信用新版本：变量换成值，中文在前、英文在后
     mailer.send(TemplateKey.STAFF_CODE, "code-to@example.test", MailVars.of().put("code", "654321"));
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'code-to@example.test' ORDER BY id DESC LIMIT 1", String.class);
-    assertThat(mail).isEqualTo("验证码：654321\n5 分钟内有效。不是你本人操作请马上联系超管。" + "\n\n" + seed.get("enBody").replace("{code}", "654321"));
+    // 正文后面各加固定的一句（运维安全审查 🟡2，后台改不掉）
+    assertThat(mail).isEqualTo("验证码：654321\n5 分钟内有效。\n\n不是你本人操作请马上联系超管。" + "\n\n" + seed.get("enBody").replace("{code}", "654321")
+        + "\n\nIf this was not you, contact a superadmin immediately.");
   }
 
   @Test
@@ -227,6 +229,12 @@ class TemplateAdminTest extends ConcurrencySupport {
     // 网址：全小写的域名不论顶级域名、常见顶级域名不论大小写、全角点也算（PR #19 产品审查 🟡2 改规则后保留的反例）
     for (String v : List.of(" http://x", " HTTPS://X", " www.x.com", " WWW.X", " x.com", " evil.zone", " X.COM", " Evil.Top", " x．com", " x｡cn", " x.com/a"))
       l.add(new Bad(v, "LINK"));
+    // PR #19 测试审查 🟡4 的漏网（全部名单在 TemplateTextTest）：IP、首字母大写的冷门顶级域名、非英文域名、全角字母、变量挖掉后连起来的
+    for (String v : List.of(" 1.2.3.4", " 192.168.1.10/login", " Evil.Zone", " EVIL.GOV", " 例子.com", " пример.рф", " ｅｖｉｌ．ｃｏｍ", " evil{code}.com"))
+      l.add(new Bad(v, "LINK"));
+    // 渲染上限（🔴1）：{code} 渲染后最多 201 个字，主题写 5 次超 1000、正文写 100 次超 20000
+    l.add(new Bad("{code}".repeat(5), "TOO_LONG_RENDERED", false, List.of("zhSubject", "enSubject")));
+    l.add(new Bad("{code}".repeat(100), "TOO_LONG_RENDERED", false, List.of("zhBody", "enBody")));
     l.add(new Bad("字".repeat(201), "TOO_LONG", false, List.of("zhSubject", "enSubject")));
     l.add(new Bad("字".repeat(4001), "TOO_LONG", false, List.of("zhBody", "enBody")));
     return l;
@@ -283,7 +291,9 @@ class TemplateAdminTest extends ConcurrencySupport {
         Map.of("zhBody", "请绑定 2FA。Google 验证器 {code}"), Map.of("enBody", "Contact support.If not you {code}"),
         Map.of("enBody", "Ask support.In the meantime {code}"), Map.of("zhBody", "官网 x。com {code}"), Map.of("enBody", "Version 1.20 {code}"),
         // 大写开头的常见顶级域名只在整个词时算（"Coming" 不是 .co）
-        Map.of("enBody", "Thanks.Coming soon {code}"))) {
+        Map.of("enBody", "Thanks.Coming soon {code}"),
+        // PR #19 测试审查 🟡4 的误报：文件扩展名、普通英文词（全部名单在 TemplateTextTest）
+        Map.of("enBody", "See Node.js, README.md, renewal.log, certbot.timer, ID.me, Go.Live, ok.thanks, email.no {code}"))) {
       preview("STAFF_CODE", draft(seed, ok, null)).andExpect(status().isOk());
     }
     JsonNode p = body(preview("STAFF_INVITE", draft(text("STAFF_INVITE", 1), Map.of(), null)).andExpect(status().isOk()));
@@ -377,7 +387,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     }
     mailer.send(TemplateKey.E49_RESET, "broken@example.test", MailVars.of());
     String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'broken@example.test' ORDER BY id DESC LIMIT 1", String.class);
-    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n{{x}} \\u202E en");
+    // 固定结尾照样加在后面（运维安全审查 🟡2）
+    assertThat(mail).isEqualTo("{{x}} \\u202E zh\n\n不是你本人操作请马上联系超管。\n\n{{x}} \\u202E en\n\nIf this was not you, contact a superadmin immediately.");
   }
 
   @Test
@@ -423,5 +434,79 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(r.stream().map(Res::toString).sorted().toList()).containsExactly("200 OK", "409 TEMPLATE_CHANGED");
     assertThat(version("STAFF_CODE")).isEqualTo(v + 1);
     assertThat(tplAudits()).isEqualTo(a0 + 1);
+  }
+
+  @Test
+  @DisplayName("运维安全审查 🟡2（Amos 12-11 定）：发给安全提醒邮箱的 6 个模板只读——列表、详情标 editable=false，详情、预览照常；保存 403 TEMPLATE_LOCKED（先于原因、确认检查），什么都不写")
+  void 安全提醒模板不能改() throws Exception {
+    JsonNode items = get("/api/admin/mail-templates", sa).get("items");
+    List<String> locked = new ArrayList<>();
+    for (JsonNode i : items) if (!i.get("editable").asBoolean()) locked.add(i.get("key").asString());
+    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY");
+    long v0 = versions();
+    long a0 = tplAudits();
+    long o0 = outbox();
+    for (String k : locked) {
+      JsonNode d = get(URL + k, sa);
+      assertThat(d.get("editable").asBoolean()).as(k).isFalse();
+      assertThat(d.get("fixedTail").get("zh").isNull()).as(k + " 不加固定结尾").isTrue();
+      Map<String, String> t = text(k, version(k));
+      preview(k, draft(t, Map.of(), null)).andExpect(status().isOk());
+      Map<String, Object> b = draft(t, Map.of("zhBody", t.get("zhBody") + "！"), version(k));
+      assertThat(body(save(k, b).andExpect(status().isForbidden())).get("code").asString()).as(k).isEqualTo("TEMPLATE_LOCKED");
+      // 原因没填、没勾确认也是 403 TEMPLATE_LOCKED（先说清不能改，不让人填半天）
+      b.put("reason", "");
+      b.put("confirm", false);
+      assertThat(body(save(k, b).andExpect(status().isForbidden())).get("code").asString()).isEqualTo("TEMPLATE_LOCKED");
+    }
+    assertThat(versions()).isEqualTo(v0);
+    assertThat(tplAudits()).isEqualTo(a0);
+    assertThat(outbox()).isEqualTo(o0);
+    // 发给员工本人的 4 个照样能改
+    for (JsonNode i : items) if (i.get("editable").asBoolean()) assertThat(i.get("audience").asString()).isEqualTo("STAFF");
+  }
+
+  @Test
+  @DisplayName("运维安全审查 🟡2：发给员工本人的模板正文后面固定加一句（改不掉）；预览单独给 tail、整封信里中英各一次；详情给 fixedTail；发出去的信和预览同一段代码")
+  void 固定结尾() throws Exception {
+    JsonNode d = get(URL + "E49_REBOUND", sa);
+    assertThat(d.get("editable").asBoolean()).isTrue();
+    assertThat(d.get("fixedTail").get("zh").asString()).isEqualTo("不是你本人操作请马上联系超管。");
+    assertThat(d.get("fixedTail").get("en").asString()).isEqualTo("If this was not you, contact a superadmin immediately.");
+    assertThat(d.get("zh").get("body").asString()).as("种子里不再写这一句（不重复）").doesNotContain("联系超管");
+    JsonNode p = body(preview("E49_REBOUND", draft(text("E49_REBOUND", version("E49_REBOUND")), Map.of(), null)).andExpect(status().isOk()));
+    assertThat(p.get("zh").get("tail").asString()).isEqualTo("不是你本人操作请马上联系超管。");
+    assertThat(p.get("zh").get("body").asString()).doesNotContain("联系超管");
+    String all = p.get("body").asString();
+    assertThat(all.split("不是你本人操作请马上联系超管。", -1)).hasSize(2);
+    assertThat(all.split("If this was not you, contact a superadmin immediately.", -1)).hasSize(2);
+    mailer.send(TemplateKey.E49_REBOUND, "tail@example.test", MailVars.of());
+    String mail = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = 'tail@example.test' ORDER BY id DESC LIMIT 1", String.class);
+    assertThat(mail).isEqualTo(all).endsWith("\n\nIf this was not you, contact a superadmin immediately.");
+    // 渲染上限算上固定结尾：正文 {code} 写 99 次（99 × 201 = 19899）+ 85 个字 = 19984，加上空一行和 15 个字的结尾 = 20001 超了；84 个字正好 20000
+    Map<String, Object> b = draft(seed, Map.of("zhBody", "{code}".repeat(99) + "字".repeat(85)), null);
+    assertThat(body(preview("STAFF_CODE", b).andExpect(status().isBadRequest())).get("fields").get("zh.body").get("code").asString()).isEqualTo("TOO_LONG_RENDERED");
+    b = draft(seed, Map.of("zhBody", "{code}".repeat(99) + "字".repeat(84)), null);
+    preview("STAFF_CODE", b).andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("测试审查 🟡1：四段都写到上限再保存，200；提醒信里每项改前改后超过 500 字截短并写\"全文见审计日志\"，审计里是全文")
+  void 改到上限的提醒截短() throws Exception {
+    int v = version("STAFF_CODE");
+    Map<String, String> big = Map.of("zhSubject", "主".repeat(200), "enSubject", "S".repeat(200), "zhBody", "{code}" + "正".repeat(3994),
+        "enBody", "{code}" + "B".repeat(3994));
+    long o0 = outbox();
+    body(save("STAFF_CODE", draft(seed, big, v)).andExpect(status().isOk()));
+    List<String> alerts = jdbc.queryForList("SELECT COALESCE(body_long, body) FROM mail_outbox WHERE kind = 'TEMPLATE_CHANGED' ORDER BY id DESC LIMIT 2", String.class);
+    assertThat(outbox()).isEqualTo(o0 + 2);
+    for (String a : alerts) {
+      // 每项截到 500 个字（{code} 占 6 个）+ "…" + 说明；中文段写中文说明，英文段写英文说明
+      assertThat(a).contains("{code}" + "正".repeat(494) + "…（太长，后面省略，全文见审计日志）").doesNotContain("正".repeat(495))
+          .contains("{code}" + "B".repeat(494) + "… (truncated; see the audit log for the full text)").doesNotContain("B".repeat(495))
+          .contains("主".repeat(200)).contains("S".repeat(200));
+    }
+    Map<String, Object> au = jdbc.queryForMap("SELECT after_json FROM audit_log WHERE object_type = 'template' AND object_id = 'STAFF_CODE' ORDER BY id DESC LIMIT 1");
+    assertThat(au.get("after_json").toString()).contains("正".repeat(3994));
   }
 }

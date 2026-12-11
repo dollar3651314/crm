@@ -50,12 +50,12 @@ public final class TemplateMailer {
     return compose(key, zh.subject(), zh.body(), en.subject(), en.body(), vars);
   }
 
-  /** 按给的中英模板渲染（预览也用这里，和真发信同一段代码） */
+  /** 按给的中英模板渲染（预览也用这里，和真发信同一段代码）；发给员工本人的正文后面加固定的一句（TemplateText.withTail） */
   static Rendered compose(TemplateKey key, String zhSubject, String zhBody, String enSubject, String enBody, MailVars vars) {
     String s = TemplateText.render(zhSubject, n -> key.vars().contains(n) ? vars.get(n, "zh") : null) + " / "
         + TemplateText.render(enSubject, n -> key.vars().contains(n) ? vars.get(n, "en") : null);
-    String b = TemplateText.render(zhBody, n -> key.vars().contains(n) ? vars.get(n, "zh") : null) + "\n\n"
-        + TemplateText.render(enBody, n -> key.vars().contains(n) ? vars.get(n, "en") : null);
+    String b = TemplateText.withTail(key, TemplateText.render(zhBody, n -> key.vars().contains(n) ? vars.get(n, "zh") : null), "zh") + "\n\n"
+        + TemplateText.withTail(key, TemplateText.render(enBody, n -> key.vars().contains(n) ? vars.get(n, "en") : null), "en");
     return new Rendered(s, b);
   }
 

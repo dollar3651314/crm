@@ -5,6 +5,7 @@
 -- 唯一键 (template_key, lang, version)：两人同时基于同一版保存，后插入的撞唯一键，回 409 TEMPLATE_CHANGED（D3 方案关键决定 5）。
 -- 变量写法 {name}（单花括号），每段用到哪些变量、哪些必须有，以代码里的 notify.api.TemplateKey 为准；种子和它对得上由 TemplateSeedTest（机器检查 M3）核对。
 -- 主题最多 200 个字、正文最多 4000 个字（按字算；列是字符数，utf8mb4）。
+-- 发给员工本人的 4 个模板，正文后面由代码固定加"不是你本人操作请马上联系超管。/ If this was not you, contact a superadmin immediately."（TemplateKey.FIXED_TAIL，后台改不掉），种子里不再写这一句；发给安全提醒邮箱的 6 个模板后台不能改（Amos 12-11 定）。
 
 CREATE TABLE notify_template (
   id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -40,12 +41,12 @@ You have been invited to the crm admin console as {role}. Open the link before {
 {link}
 
 The link works once. Do not forward it.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('STAFF_CODE', 'zh', 1, 'crm 内部后台：重新绑定 2FA 的邮箱验证码', '你正在重新绑定 crm 内部后台的 2FA，验证码：{code}（5 分钟内有效）。不是你本人操作请马上联系超管。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('STAFF_CODE', 'en', 1, 'Verification code', 'You are re-binding 2FA for the crm admin console. Verification code: {code} (valid for 5 minutes). If this was not you, contact a super admin immediately.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('E49_REBOUND', 'zh', 1, '你的 2FA 已重新绑定', '你的 crm 内部后台 2FA 已重新绑定。不是你本人操作请马上联系超管。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('E49_REBOUND', 'en', 1, 'Your 2FA has been re-bound', 'Your 2FA for the crm admin console has been re-bound. If this was not you, contact a super admin immediately.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('E49_RESET', 'zh', 1, '你的 2FA 已被重置', '你的 crm 内部后台 2FA 已被重置，下次登录要先验邮箱验证码、再重新绑定（24 小时内要绑好，过期要再找超管重置）。不是你申请的请马上联系超管。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('E49_RESET', 'en', 1, 'Your 2FA has been reset', 'Your 2FA for the crm admin console has been reset. Next time you sign in, verify your email and bind a new authenticator within 24 hours. If you did not request this, contact a super admin immediately.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('STAFF_CODE', 'zh', 1, 'crm 内部后台：重新绑定 2FA 的邮箱验证码', '你正在重新绑定 crm 内部后台的 2FA，验证码：{code}（5 分钟内有效）。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('STAFF_CODE', 'en', 1, 'Verification code', 'You are re-binding 2FA for the crm admin console. Verification code: {code} (valid for 5 minutes).', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('E49_REBOUND', 'zh', 1, '你的 2FA 已重新绑定', '你的 crm 内部后台 2FA 已重新绑定。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('E49_REBOUND', 'en', 1, 'Your 2FA has been re-bound', 'Your 2FA for the crm admin console has been re-bound.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('E49_RESET', 'zh', 1, '你的 2FA 已被重置', '你的 crm 内部后台 2FA 已被重置，下次登录要先验邮箱验证码、再重新绑定（24 小时内要绑好，过期要再找超管重置）。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('E49_RESET', 'en', 1, 'Your 2FA has been reset', 'Your 2FA for the crm admin console has been reset. Next time you sign in, verify your email and bind a new authenticator within 24 hours.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('E49_ALERT', 'zh', 1, '【安全提醒】员工 2FA 被重置', '{operator} 重置了员工 #{staffId}（{email}）的 2FA，原因：{reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('E49_ALERT', 'en', 1, 'Staff 2FA reset', '{operator} reset the 2FA of staff #{staffId} ({email}). Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('STAFF_NEW', 'zh', 1, '【安全提醒】新建后台员工', '{operator} 新建了员工 #{staffId}（{email}，角色：{role}），原因：{reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),

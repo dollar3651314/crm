@@ -48,6 +48,7 @@ class TemplateController {
 
   @PostMapping("/api/admin/mail-templates/{key}")
   Map<String, Object> save(@PathVariable String key, @RequestBody SaveReq r, HttpServletRequest req) {
+    templates.checkEditable(key);
     Reasons.check(r.reason(), "原因必填");
     Reset2faService.checkChars("REASON_INVALID", "原因", r.reason().strip());
     if (!Boolean.TRUE.equals(r.confirm())) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
