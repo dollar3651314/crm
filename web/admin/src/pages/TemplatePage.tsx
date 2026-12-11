@@ -25,6 +25,8 @@ export interface TemplateRow {
   nameZh: string;
   nameEn: string;
   audience: 'STAFF' | 'SECURITY';
+  /** 发给安全提醒邮箱的是 false：只能查看、预览，不能保存（运维安全审查 🟡2，Amos 12-11 定） */
+  editable?: boolean;
   version?: number;
   changed?: boolean;
   updatedAt?: string | null;
@@ -47,11 +49,45 @@ interface TemplateDetail extends TemplateRow {
   samples: Record<string, [string, string]>;
   subjectMax: number;
   bodyMax: number;
+  /** 正文后面固定加的一句（改不了）；没有是 null */
+  fixedTail?: Record<Lang, string | null>;
 }
 
 interface Preview {
   subject: string;
   body: string;
+  zh?: { tail?: string | null };
+  en?: { tail?: string | null };
+}
+
+/** 整封信里的固定结尾灰着显示（发信和预览是后端同一段代码拼的，这里只按原文找出来上色） */
+function withGreyTail(body: string, tails: (string | null | undefined)[]) {
+  const ts = tails.filter((x): x is string => !!x);
+  if (ts.length === 0) return body;
+  const out: React.ReactNode[] = [];
+  let rest = body;
+  let n = 0;
+  for (;;) {
+    let at = -1;
+    let hit = '';
+    for (const x of ts) {
+      const i = rest.indexOf(x);
+      if (i >= 0 && (at < 0 || i < at)) {
+        at = i;
+        hit = x;
+      }
+    }
+    if (at < 0) break;
+    out.push(rest.slice(0, at));
+    out.push(
+      <span className="tpl-tail-text" key={n++} data-testid="preview-tail">
+        {hit}
+      </span>,
+    );
+    rest = rest.slice(at + hit.length);
+  }
+  out.push(rest);
+  return out;
 }
 
 /** 字段 → 问题（后端 TemplateText.Problem）；字段是 zh.subject、zh.body、en.subject、en.body */
@@ -130,9 +166,17 @@ function TemplateList() {
   );
   const edit = (r: TemplateRow) => (
     <Link to={`/settings/templates/${r.key}`} data-testid={`edit-${r.key}`}>
-      {t('tpl.edit')}
+      {r.editable === false ? t('tpl.view') : t('tpl.edit')}
     </Link>
   );
+  /** 只读的标签 + 一句理由（发给安全提醒邮箱的模板） */
+  const lock = (r: TemplateRow) =>
+    r.editable === false && (
+      <span className="tpl-locked" data-testid={`locked-${r.key}`}>
+        <Tag>{t('tpl.locked')}</Tag>
+        <span className="hint-inline">{t('tpl.lockedReason')}</span>
+      </span>
+    );
   return (
     <>
       <div className="ph">
@@ -167,6 +211,7 @@ function TemplateList() {
               <div className="tpl-card-who">
                 {who(r)} · {ver(r)}
               </div>
+              {lock(r)}
               <div className="tpl-card-s">
                 <span className="tpl-lang">中</span> <Bidi text={r.zhSubject} />
               </div>
@@ -187,7 +232,17 @@ function TemplateList() {
             pagination={false}
             tableLayout="fixed"
             columns={[
-              { title: t('tpl.colName'), key: 'name', width: 170, render: (_, r) => <b>{name(r)}</b> },
+              {
+                title: t('tpl.colName'),
+                key: 'name',
+                width: 190,
+                render: (_, r) => (
+                  <>
+                    <b>{name(r)}</b>
+                    {lock(r)}
+                  </>
+                ),
+              },
               { title: t('tpl.colTo'), key: 'to', width: 130, render: (_, r) => who(r) },
               { title: t('tpl.colZh'), key: 'zh', render: (_, r) => <Bidi text={r.zhSubject} /> },
               { title: 'English', key: 'en', render: (_, r) => <Bidi text={r.enSubject} /> },
@@ -384,6 +439,8 @@ function TemplateEdit() {
     </Button>
   );
   const vars = [...src.required.map((v) => ({ v, req: true })), ...src.optional.map((v) => ({ v, req: false }))];
+  const locked = src.editable === false;
+  const tail = src.fixedTail?.[lang] ?? null;
   return (
     <>
       <div className="ph">
@@ -404,7 +461,11 @@ function TemplateEdit() {
           )}
         </p>
       </div>
-      <Alert type="info" showIcon message={t('tpl.rules')} style={{ marginBottom: 12 }} />
+      {locked ? (
+        <Alert type="warning" showIcon message={t('tpl.lockedHint')} style={{ marginBottom: 12 }} data-testid="locked-hint" />
+      ) : (
+        <Alert type="info" showIcon message={t('tpl.rules')} style={{ marginBottom: 12 }} />
+      )}
       <div className="tpl-edit">
         <div className="tpl-form">
           <div className="tabs" role="tablist">
@@ -430,6 +491,7 @@ function TemplateEdit() {
               value={draft[lang].subject}
               count={count(src.subjectMax)}
               status={problems[`${lang}.subject`] ? 'error' : undefined}
+              readOnly={locked}
               onChange={(e) => set(lang, 'subject', e.target.value)}
               onSelect={track('subject')}
               onFocus={track('subject')}
@@ -444,19 +506,28 @@ function TemplateEdit() {
               value={draft[lang].body}
               count={count(src.bodyMax)}
               status={problems[`${lang}.body`] ? 'error' : undefined}
+              readOnly={locked}
               onChange={(e) => set(lang, 'body', e.target.value)}
               onSelect={track('body')}
               onFocus={track('body')}
             />
             {problemText(`${lang}.body`)}
           </label>
+          {tail && (
+            <div className="tpl-tail" data-testid="tpl-tail">
+              <span className="field-label">{t('tpl.tail')}</span>
+              <div className="tpl-tail-text" aria-readonly="true">
+                {tail}
+              </div>
+            </div>
+          )}
           <div className="tpl-vars" data-testid="tpl-vars">
             <span className="field-label">{t('tpl.vars')}</span>
             {vars.length === 0 && <span className="hint-inline">{t('tpl.noVars')}</span>}
             {/* 变量名旁写短名，样例值直接写在下面（手机上没有悬停；PR #19 产品审查 🟡1） */}
             {vars.map(({ v, req }) => (
               <div className="tpl-var-item" key={v}>
-                <Button size="small" className={req ? 'tpl-var req' : 'tpl-var'} onClick={() => insert(v)} data-testid={`var-${v}`}>
+                <Button size="small" className={req ? 'tpl-var req' : 'tpl-var'} disabled={locked} onClick={() => insert(v)} data-testid={`var-${v}`}>
                   {`{${v}}`}
                   <span className="tpl-var-name">{t(`tpl.v.${v}`, { defaultValue: '' })}</span>
                   {req && <span className="tpl-req">{t('tpl.required')}</span>}
@@ -492,19 +563,23 @@ function TemplateEdit() {
                 <bdi>{preview.subject}</bdi>
               </div>
               <pre className="tpl-preview-body" data-testid="preview-body">
-                <bdi>{preview.body}</bdi>
+                <bdi>{withGreyTail(preview.body, [preview.zh?.tail, preview.en?.tail])}</bdi>
               </pre>
             </>
           )}
         </div>
       </div>
-      <label className="field">
-        <span className="field-label">{t('staff.reason')}</span>
-        <Input.TextArea rows={2} aria-label={t('staff.reason')} count={REASON_COUNT} value={reason} onChange={(e) => setReason(e.target.value)} />
-      </label>
-      <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
-        {t('tpl.confirm')}
-      </Checkbox>
+      {!locked && (
+        <>
+          <label className="field">
+            <span className="field-label">{t('staff.reason')}</span>
+            <Input.TextArea rows={2} aria-label={t('staff.reason')} count={REASON_COUNT} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+          <Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>
+            {t('tpl.confirm')}
+          </Checkbox>
+        </>
+      )}
       <div className="sticky-actions" data-testid="tpl-actions">
         {error && (
           <Alert
@@ -518,12 +593,18 @@ function TemplateEdit() {
             action={stale && !narrow ? discard : undefined}
           />
         )}
-        <Space>
-          <Link to="/settings/templates">{t('staff.cancel')}</Link>
-          <Button type="primary" loading={busy} onClick={() => void save()} data-testid="save">
-            {t('staff.save')}
-          </Button>
-        </Space>
+        {locked ? (
+          <Link to="/settings/templates" data-testid="back">
+            {t('tpl.back')}
+          </Link>
+        ) : (
+          <Space>
+            <Link to="/settings/templates">{t('staff.cancel')}</Link>
+            <Button type="primary" loading={busy} onClick={() => void save()} data-testid="save">
+              {t('staff.save')}
+            </Button>
+          </Space>
+        )}
       </div>
       <Modal
         open={!!leaving}

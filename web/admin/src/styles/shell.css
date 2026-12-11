@@ -207,3 +207,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .tpl-var-name{margin-left:4px;color:var(--muted)}
 .tpl-var-sample{font-size:12px;color:var(--muted);max-width:220px;overflow-wrap:anywhere;padding-left:2px}
 .tpl-theirs{border:1px dashed var(--hair);border-radius:6px;padding:8px 10px;margin-bottom:10px}
+.tpl-tail{margin:-4px 0 12px}
+.tpl-tail-text{color:var(--muted);background:rgba(127,127,127,.12);border-radius:4px;padding:2px 4px;user-select:none}
+div.tpl-tail-text{padding:6px 8px;border:1px dashed var(--hair);overflow-wrap:anywhere}
+.tpl-locked{display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex-wrap:wrap}
+.tpl-card .tpl-locked{margin:4px 0 0}

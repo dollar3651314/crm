@@ -398,3 +398,84 @@ test('英文界面：列表、编辑页、字段错误、409 都是英文', asyn
   expect(screen.getByTestId('sample-code').textContent).toBe('Example: 123456');
   expect(screen.getByTestId('history').textContent).toBe('View change history');
 });
+
+const LOCKED = '/api/admin/mail-templates/E49_ALERT';
+const lockedRows = rows.map((r) => ({ ...r, editable: r.audience === 'STAFF' }));
+
+test('运维安全审查 🟡2：发给安全提醒邮箱的模板在列表里标"只读"并写理由，链接是"查看"；发给员工本人的照样"编辑"', async () => {
+  loggedIn({ [LIST]: () => json({ items: lockedRows }) }, SA6);
+  renderAt('/settings/templates');
+  await screen.findByRole('table', {}, LONG);
+  expect(screen.getByTestId('locked-E49_ALERT').textContent).toBe('只读安全提醒，文字固定');
+  expect(screen.getByTestId('edit-E49_ALERT').textContent).toBe('查看');
+  expect(screen.queryByTestId('locked-STAFF_CODE')).toBeNull();
+  expect(screen.getByTestId('edit-STAFF_CODE').textContent).toBe('编辑');
+});
+
+test('运维安全审查 🟡2：只读模板的详情页能看、能预览，但字段只读、变量块点不了、没有原因 / 二次确认 / 保存，只有"返回列表"', async () => {
+  let previews = 0;
+  const d = {
+    ...detail(),
+    ...lockedRows[2],
+    zhSubject: undefined,
+    editable: false,
+    fixedTail: { zh: null, en: null },
+    zh: { subject: '【安全提醒】员工 2FA 被重置', body: '{operator} 重置了员工 #{staffId} 的 2FA，原因：{reason}' },
+    required: ['operator', 'staffId', 'reason'],
+    samples: { operator: ['李四', 'Li Si'], staffId: ['12', '12'], reason: ['新同事入职', 'New hire'] },
+  };
+  const f = loggedIn({ [LOCKED]: () => json(d), [`${LOCKED}/preview`]: () => (previews++, json(preview)) }, SA6);
+  renderAt('/settings/templates/E49_ALERT');
+  const body = (await screen.findByLabelText('正文', {}, LONG)) as HTMLTextAreaElement;
+  expect(screen.getByTestId('locked-hint').textContent).toContain('不能改');
+  expect(body.readOnly).toBe(true);
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="主题"]')?.readOnly).toBe(true);
+  expect((screen.getByTestId('var-reason') as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByTestId('save')).toBeNull();
+  expect(screen.queryByLabelText('原因')).toBeNull();
+  expect(screen.getByTestId('back').textContent).toBe('返回列表');
+  expect(screen.queryByTestId('tpl-tail')).toBeNull();
+  await waitFor(() => expect(previews).toBe(1), LONG);
+  await setupUser().type(body, '改');
+  expect(body.value).toBe(d.zh.body);
+  expect(bodyOf(f, LOCKED)).toEqual([]);
+});
+
+test('运维安全审查 🟡2：发给员工本人的模板，正文下面灰着显示固定结尾（改不了）；预览里中英两句结尾也灰着', async () => {
+  const tail = { zh: '不是你本人操作请马上联系超管。', en: 'If this was not you, contact a superadmin immediately.' };
+  loggedIn(
+    {
+      [DETAIL]: () => json(detail({ editable: true, fixedTail: tail })),
+      [PREVIEW]: () =>
+        json({
+          subject: preview.subject,
+          body: `验证码：123456。\n\n${tail.zh}\n\nVerification code: 123456.\n\n${tail.en}`,
+          zh: { tail: tail.zh },
+          en: { tail: tail.en },
+        }),
+    },
+    SA6,
+  );
+  renderAt('/settings/templates/STAFF_CODE');
+  expect((await screen.findByTestId('tpl-tail', {}, LONG)).textContent).toBe('固定结尾（每封信都会加，改不了）' + tail.zh);
+  const grey = await screen.findAllByTestId('preview-tail', {}, LONG);
+  expect(grey.map((g) => g.textContent)).toEqual([tail.zh, tail.en]);
+  expect(screen.getByTestId('preview-body').textContent).toContain('Verification code: 123456.');
+  await setupUser().click(screen.getByTestId('tab-en'));
+  expect(screen.getByTestId('tpl-tail').textContent).toContain(tail.en);
+  expect(screen.getByTestId('save')).toBeTruthy();
+});
+
+test('渲染上限、组合表情的提示：TOO_LONG_RENDERED 说清是按变量最长的值算；BAD_CHAR 提到 U+200D 常见于组合表情', async () => {
+  loggedIn(
+    {
+      [DETAIL]: () => json(detail()),
+      [PREVIEW]: () =>
+        apiError(400, 'TEMPLATE_INVALID', '', { fields: { 'zh.body': { code: 'TOO_LONG_RENDERED', detail: '20000' }, 'zh.subject': { code: 'BAD_CHAR', detail: 'U+200D' } } }),
+    },
+    SA6,
+  );
+  renderAt('/settings/templates/STAFF_CODE');
+  expect((await screen.findByTestId('err-zh.body', {}, LONG)).textContent).toContain('变量都按最长的值算，发出去会超过 20000 个字');
+  expect(screen.getByTestId('err-zh.subject').textContent).toContain('组合表情');
+});
