@@ -1,5 +1,6 @@
 package app.crm.common.guard;
 
+import app.crm.common.crypto.DocCrypto;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -83,7 +84,21 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
     if (env.getProperty("crm.net.trusted-proxies", "").isBlank()) out.add("缺变量 CRM_TRUSTED_PROXIES（web 容器的固定地址；不填时客户端 IP 全是 web 的地址）");
     if (env.getProperty("crm.net.unreliable-client-ips", "").isBlank()) out.add("缺变量 CRM_UNRELIABLE_CLIENT_IPS（Docker 网桥网关地址；不填时认不出\"取不到真实 IP\"）");
     if (!env.getProperty("crm.admin.public-url", "").strip().toLowerCase().startsWith("https://")) out.add("CRM_ADMIN_URL（后台地址，邀请链接用）要填 https:// 开头的地址");
+    // 证件加密（PR-③ 返工 🔴3）：统一在这里检查，Bean 里不再自查。DocCrypto.problems 只写变量名、不写值。
+    out.addAll(DocCrypto.problems(env.getProperty("crm.doc.keys", ""), intOf(env.getProperty("crm.doc.current-key", "0")), env.getProperty("crm.doc.hmac-key", "")));
+    // 门户会话 Cookie（PR-③ 返工 🟡2）：客户登录 Cookie 也必须带 Secure
+    if (!"true".equalsIgnoreCase(env.getProperty("crm.portal.cookie-secure", "true").strip())) out.add("生产的门户会话 Cookie 必须带 Secure（crm.portal.cookie-secure=true）");
+    // 不接受的国家 / 地区（Amos 裁决 3）：默认留空，生产必须填
+    if (env.getProperty("crm.registration.excluded-countries", "").isBlank()) out.add("缺变量 CRM_EXCLUDED_COUNTRIES（不接受的国家 / 地区清单，生产必须填）");
     return out;
+  }
+
+  private static int intOf(String v) {
+    try {
+      return Integer.parseInt(v.strip());
+    } catch (RuntimeException e) {
+      return 0;
+    }
   }
 
   private static int base64Length(String v) {

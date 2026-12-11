@@ -57,6 +57,15 @@ test('只覆盖一半的 AC（partial）单独列出来；partial 不能是空�
   assert.match(problems(t), /AC-01-01 的 partial 要写清还差哪一半/);
 });
 
+test('AC 上出现检查不认识的键就报错（PR-③ 审查 🟡4：不要用 "portal" 这种键）', () => {
+  const t = base();
+  t.acs[0].portal = '门户页面等前端';
+  assert.match(problems(t), /AC-01-01 有不认识的键：portal（只认 id、batch、priority、tests、manual、partial、dependsOnInferred、altPath、staging、void）/);
+  delete t.acs[0].portal;
+  t.acs[0].partial = '页面级等前端';
+  assert.deepEqual(check(t, opts()).problems, []);
+});
+
 test('staging 上还没验证的 AC 单独列一行"staging 未验证"，不改三栏统计；staging 要写成"未验证：原因"（PR #10 测试复审 🟡1）', () => {
   const t = base();
   t.acs[0].tests = ['scripts/a.test.mjs'];

@@ -124,6 +124,15 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+  # 证件卷的属主和权限（PR-③ 返工 🔴4）：crm-app 用 uid 10001 跑，命名卷默认是 root 的，先用同一个镜像修一次
+  crm-kyc-init:
+    image: ${CRM_APP_IMAGE:-crm-app:local}
+    user: "0:0"
+    entrypoint: [""]
+    command: ["sh", "-c", "chown -R 10001:10001 /kyc && chmod 700 /kyc"]
+    volumes:
+      - crm-kyc:/kyc
+    restart: "no"
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
     environment:
@@ -136,6 +145,16 @@ services:
       CRM_DB_MIGRATE_PASSWORD: ${CRM_DB_MIGRATE_PASSWORD:?在 .env 里填 CRM_DB_MIGRATE_PASSWORD}
       # 员工 2FA 密钥的加密密钥（32 字节 Base64）：测试服由 Amos 生成填进 .env，CI 每次随机生成；仓库里没有值（PR #8 运维安全 🟡3）
       CRM_TOTP_KEY: ${CRM_TOTP_KEY:?在 .env 里填 CRM_TOTP_KEY}
+      # 证件加密（PR-③ 返工 🔴4）：没有这些变量 crm-app 拒绝启动，KYC 提交会把文件写到容器里（重建就丢）
+      CRM_DOC_KEYS: ${CRM_DOC_KEYS:?在 .env 里填 CRM_DOC_KEYS（crm install 会自动生成）}
+      CRM_DOC_CURRENT_KEY: ${CRM_DOC_CURRENT_KEY:-1}
+      CRM_DOC_HMAC_KEY: ${CRM_DOC_HMAC_KEY:?在 .env 里填 CRM_DOC_HMAC_KEY（crm install 会自动生成）}
+      CRM_KYC_DIR: ${CRM_KYC_DIR:-/var/lib/crm/kyc}
+      # 门户会话 Cookie 与推广链接落地（HTTPS 起来后 CRM_PORTAL_COOKIE_SECURE=true）
+      CRM_PORTAL_COOKIE_SECURE: ${CRM_PORTAL_COOKIE_SECURE:-false}
+      CRM_PORTAL_URL: ${CRM_PORTAL_URL:-}
+      # 不接受注册的国家 / 地区（生产必须按合规清单填；测试环境是规格占位）
+      CRM_EXCLUDED_COUNTRIES: ${CRM_EXCLUDED_COUNTRIES:-US,KP,IR,SY}
       # 只采信 web（Nginx）这一个地址传来的 X-Forwarded-For；网桥网关地址 = 取不到真实客户端 IP
       CRM_TRUSTED_PROXIES: ${CRM_WEB_IP:-172.31.250.10}
       CRM_UNRELIABLE_CLIENT_IPS: ${CRM_NET_GATEWAY:-172.31.250.1}
@@ -154,7 +173,12 @@ services:
       SECURITY_ALERT_EMAILS: ${SECURITY_ALERT_EMAILS:-security-alert@crm.example.test}
       # 测试管理员令牌的 SHA-256（开发计划 07）：不填 = 关；值由 Amos 生成后填进 .env，只存哈希
       CRM_TEST_ADMIN_TOKEN_SHA256: ${CRM_TEST_ADMIN_TOKEN_SHA256:-}
+    volumes:
+      # 证件图（加密后）落在命名卷里：容器重建不丢；属主 1000:1000、权限 700（crm install 建卷时设）
+      - crm-kyc:${CRM_KYC_DIR:-/var/lib/crm/kyc}
     depends_on:
+      crm-kyc-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       redis:
@@ -185,6 +209,10 @@ services:
     networks:
       crm-net:
         ipv4_address: ${CRM_WEB_IP:-172.31.250.10}
+volumes:
+  crm-kyc:
+    name: crm-kyc
+
 networks:
   crm-net:
     name: crm-net

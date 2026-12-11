@@ -1,0 +1,290 @@
+package app.crm.common.crypto;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+/**
+ * 证件加密（技术方案 11.2；说明书 36 的 MG-1～MG-3；开发计划 07 第 1 节）。
+ *
+ * <p><b>算法</b>：AES-256-GCM，每次加密 12 字节随机 nonce；密文第一字节是密钥版本号，后面是 nonce、密文和认证标签。
+ * <b>客户号放进附加认证数据（AAD）</b>：把 A 客户的密文挪到 B 客户名下，解密直接失败（11.2 原文）。
+ *
+ * <p><b>密钥</b>：只从 {@code CRM_DOC_KEYS} 读，格式 {@code v1:<base64>,v2:<base64>}；{@code CRM_DOC_CURRENT_KEY} 指当前写入用哪个版本，不填就用版本号最大的。
+ * 旧版本不能删——旧备份里的证件要用它解（11.2）。仓库、镜像、备份里都不放真密钥；下面两个 {@code TEST_*} 是测试环境的已知假值，
+ * 生产配置里出现就由 {@link app.crm.common.guard.ProductionGuard} 拒绝启动（开发计划 07 第 1 节）。
+ *
+ * <p><b>盲索引</b>：{@code CRM_DOC_HMAC_KEY} 做 HMAC-SHA256，查"同一份证件开了多个客户"（3.8）。索引值先规范化：去空格、连字符，转大写。
+ * HMAC 密钥丢了只能用证件密钥解开再重算（开发计划 07）。
+ *
+ * <p>本类不含业务判断：谁能看、看一次记什么审计，由 KYC 模块和权限点管。
+ */
+@Component
+public class DocCrypto {
+  /** 测试环境用的已知假值：32 字节 0x01 的 Base64（生产出现就拒绝启动）。 */
+  public static final String TEST_KEY_V1 = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+  /** 测试环境用的第二个版本（验证"旧版本还能解"）。 */
+  public static final String TEST_KEY_V2 = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+  /** 测试环境用的 HMAC 假密钥。 */
+  public static final String TEST_HMAC_KEY = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
+  public static final List<String> KNOWN_TEST_VALUES = List.of(TEST_KEY_V1, TEST_KEY_V2, TEST_HMAC_KEY);
+
+  private static final int NONCE = 12;
+  private static final int TAG_BITS = 128;
+  private static final SecureRandom RANDOM = new SecureRandom();
+  private static final HexFormat HEX = HexFormat.of();
+
+  private final Map<Integer, byte[]> keys;
+  private final int current;
+  private final byte[] hmacKey;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public DocCrypto(@Value("${crm.doc.keys:}") String keysSpec, @Value("${crm.doc.current-key:0}") int currentKey,
+      @Value("${crm.doc.hmac-key:}") String hmac) {
+    this.keys = parse(keysSpec);
+    if (this.keys.isEmpty()) throw new IllegalStateException("缺变量 CRM_DOC_KEYS（证件加密密钥，格式 v1:base64,v2:base64）");
+    this.current = currentKey > 0 ? currentKey : this.keys.keySet().stream().max(Integer::compareTo).orElseThrow();
+    if (!this.keys.containsKey(this.current)) throw new IllegalStateException("CRM_DOC_CURRENT_KEY 指的版本 " + this.current + " 不在 CRM_DOC_KEYS 里");
+    this.hmacKey = decode(hmac, "CRM_DOC_HMAC_KEY");
+    if (hmacKey.length != 32) throw new IllegalStateException("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64（openssl rand -base64 32）");
+    // 生产检查统一在 ProductionGuard.problems（把 DocCrypto.problems 接进去），这里不再自查（PR-③ 返工 🔴3）：
+    // 以前拿整串 keysSpec 和单个 Base64 比，永远不命中，生产带测试密钥照常启动。
+  }
+
+  /**
+   * 生产启动检查（开发计划 07 第 1 节）：密钥齐、能解析、当前版本在、HMAC 32 字节，而且不是仓库里的已知假值。空列表 = 没问题。
+   * 只写变量名，不把值写进日志（底线 1）。
+   */
+  public static List<String> problems(String keysSpec, int currentKey, String hmac) {
+    List<String> out = new java.util.ArrayList<>();
+    if (keysSpec == null || keysSpec.isBlank()) {
+      out.add("缺变量 CRM_DOC_KEYS（证件加密密钥）");
+    } else {
+      Map<Integer, byte[]> parsed;
+      try {
+        parsed = parse(keysSpec);
+      } catch (IllegalStateException e) {
+        out.add("CRM_DOC_KEYS 不合法：" + e.getMessage());
+        parsed = Map.of();
+      }
+      int cur = currentKey > 0 ? currentKey : (parsed.isEmpty() ? 0 : parsed.keySet().stream().max(Integer::compareTo).orElse(0));
+      if (!parsed.isEmpty() && !parsed.containsKey(cur)) out.add("CRM_DOC_CURRENT_KEY 指的版本不在 CRM_DOC_KEYS 里");
+      for (String part : keysSpec.split("[,;\\s]+")) {
+        int c = part.indexOf(':');
+        if (c > 0 && KNOWN_TEST_VALUES.contains(part.substring(c + 1))) out.add("CRM_DOC_KEYS 用了仓库里的测试假密钥（生产必须重新生成）");
+      }
+    }
+    if (hmac == null || hmac.isBlank()) {
+      out.add("缺变量 CRM_DOC_HMAC_KEY（证件号盲索引的 HMAC 密钥）");
+    } else if (KNOWN_TEST_VALUES.contains(hmac.strip())) {
+      out.add("CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥（生产必须重新生成）");
+    } else {
+      try {
+        if (java.util.Base64.getDecoder().decode(hmac.strip()).length != 32) out.add("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64（openssl rand -base64 32）");
+      } catch (IllegalArgumentException e) {
+        out.add("CRM_DOC_HMAC_KEY 不是合法的 Base64");
+      }
+    }
+    return out;
+  }
+
+  /** 测试用：直接用现成的密钥字节。 */
+  DocCrypto(Map<Integer, byte[]> keys, int current, byte[] hmacKey) {
+    this.keys = Map.copyOf(keys);
+    this.current = current;
+    this.hmacKey = hmacKey.clone();
+  }
+
+  static Map<Integer, byte[]> parse(String spec) {
+    Map<Integer, byte[]> out = new LinkedHashMap<>();
+    for (String part : spec.split("[,;\\s]+")) {
+      if (part.isBlank()) continue;
+      int colon = part.indexOf(':');
+      if (colon <= 0) throw new IllegalStateException("CRM_DOC_KEYS 的每一项要是 v<版本>:<base64>，这里是\"" + part + "\"");
+      int v;
+      try {
+        v = Integer.parseInt(part.substring(1, colon));
+      } catch (NumberFormatException e) {
+        throw new IllegalStateException("CRM_DOC_KEYS 的密钥版本要是数字：" + part.substring(0, colon));
+      }
+      if (!part.startsWith("v")) throw new IllegalStateException("CRM_DOC_KEYS 的每一项要以 v 开头（例如 v1:...）");
+      // 密文第一个字节存版本号，只能 1～255（0 留给"没写版本"的旧数据，>255 存不进一个字节）
+      if (v < 1 || v > 255) throw new IllegalStateException("CRM_DOC_KEYS 的版本号要在 1～255 之间，这里是 " + v);
+      byte[] key = decode(part.substring(colon + 1), "CRM_DOC_KEYS 的版本 " + v);
+      if (key.length != 32) throw new IllegalStateException("CRM_DOC_KEYS 的版本 " + v + " 要是 32 字节的 Base64（AES-256）");
+      if (out.put(v, key) != null) throw new IllegalStateException("CRM_DOC_KEYS 里版本 " + v + " 重复");
+    }
+    return out;
+  }
+
+  private static byte[] decode(String v, String what) {
+    if (v == null || v.isBlank()) throw new IllegalStateException("缺变量 " + what);
+    try {
+      return java.util.Base64.getDecoder().decode(v.strip());
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(what + " 不是合法的 Base64");
+    }
+  }
+
+  /** 当前写入用的版本号 */
+  public int currentVersion() {
+    return current;
+  }
+
+  /** 某个版本在不在（读旧数据、重加密时用） */
+  public boolean hasVersion(int version) {
+    return keys.containsKey(version);
+  }
+
+  /** 加密一段文本（证件号）。 */
+  public byte[] encrypt(long customerId, String plain) {
+    byte[] key = keys.get(current);
+    byte[] nonce = new byte[NONCE];
+    RANDOM.nextBytes(nonce);
+    try {
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, nonce));
+      c.updateAAD(aad("kyc-doc-no", customerId));
+      byte[] ct = c.doFinal(plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      ByteBuffer out = ByteBuffer.allocate(1 + NONCE + ct.length);
+      out.put((byte) current).put(nonce).put(ct);
+      return out.array();
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("证件号加密失败", e);
+    }
+  }
+
+  /** 解密。客户号对不上、密钥版本不认识都抛 {@link IllegalStateException}（不回落成明文）。 */
+  public String decrypt(long customerId, byte[] stored) {
+    if (stored == null || stored.length < 1 + NONCE + 16) throw new IllegalStateException("证件号密文不完整");
+    int version = stored[0] & 0xff;
+    byte[] key = keys.get(version);
+    if (key == null) throw new IllegalStateException("没有密钥版本 v" + version + "（旧版本不能删，见 11.2）");
+    try {
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, stored, 1, NONCE));
+      c.updateAAD(aad("kyc-doc-no", customerId));
+      return new String(c.doFinal(stored, 1 + NONCE, stored.length - 1 - NONCE), java.nio.charset.StandardCharsets.UTF_8);
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("证件号解密失败（客户号对不上或密文被改过）", e);
+    }
+  }
+
+  /** 盲索引：同一份证件得到同一个值；value 为空抛异常（证件号必填）。 */
+  public String blindIndex(String docNo) {
+    String normalized = normalize(docNo);
+    if (normalized.isEmpty()) throw new IllegalArgumentException("证件号不能为空");
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
+      return HEX.formatHex(mac.doFinal(normalized.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("盲索引计算失败", e);
+    }
+  }
+
+  /** 规范化和盲索引同一套：NFKC（全角转半角、兼容字符归一）、去空格、连字符，转大写。 */
+  public static String normalize(String docNo) {
+    if (docNo == null) return "";
+    return java.text.Normalizer.normalize(docNo, java.text.Normalizer.Form.NFKC).replaceAll("[\\s\\-]", "").toUpperCase(Locale.ROOT);
+  }
+
+  /** 后 4 位（不足 4 位就全给）：显示和人工核对用。 */
+  public static String last4(String docNo) {
+    String n = normalize(docNo);
+    return n.length() <= 4 ? n : n.substring(n.length() - 4);
+  }
+
+  /** 附加认证数据：绑客户号，再绑用途（证件号 / 证件文件），一张证件号密文挪去当文件密文也解不开（PR-③ 返工 🟢） */
+  private static byte[] aad(String purpose, long customerId) {
+    return (purpose + ":customer:" + customerId).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  /**
+   * 加密一个文件到 {@code dir}，返回随机键（{@code 32 位十六进制.enc}）。明文不落盘；先写临时文件再改名，不会留下半个文件。
+   * 大文件按流式加密（10 MB 上限，一次读完也不会占多少内存，但走流式更稳）。
+   */
+  public String encryptFile(long customerId, Path dir, InputStream in) {
+    String name = HEX.formatHex(randomBytes(16)) + ".enc";
+    Path target = dir.resolve(name);
+    byte[] key = keys.get(current);
+    byte[] nonce = new byte[NONCE];
+    RANDOM.nextBytes(nonce);
+    Path tmp = dir.resolve(name + ".tmp");
+    try {
+      Files.createDirectories(dir);
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, nonce));
+      c.updateAAD(aad("kyc-doc-file", customerId));
+      try (OutputStream out = Files.newOutputStream(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+        out.write(current);
+        out.write(nonce);
+        try (var cipherOut = new javax.crypto.CipherOutputStream(out, c)) {
+          in.transferTo(cipherOut);
+        }
+      }
+      Files.move(tmp, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      return name;
+    } catch (GeneralSecurityException | IOException e) {
+      try {
+        Files.deleteIfExists(tmp);
+      } catch (IOException ignore) {
+        // 清理失败不影响主错误
+      }
+      throw new UncheckedIOException(new IOException("证件文件加密失败", e));
+    }
+  }
+
+  /** 解密一个文件（审核人看图时用；调用方负责权限和审计）。 */
+  public void decryptFile(long customerId, Path file, OutputStream out) {
+    try (InputStream in = Files.newInputStream(file)) {
+      byte[] head = in.readNBytes(1 + NONCE);
+      if (head.length < 1 + NONCE) throw new IllegalStateException("证件文件不完整");
+      int version = head[0] & 0xff;
+      byte[] key = keys.get(version);
+      if (key == null) throw new IllegalStateException("没有密钥版本 v" + version);
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, head, 1, NONCE));
+      c.updateAAD(aad("kyc-doc-file", customerId));
+      try (var cipherIn = new javax.crypto.CipherInputStream(in, c)) {
+        cipherIn.transferTo(out);
+      }
+    } catch (GeneralSecurityException | IOException e) {
+      throw new IllegalStateException("证件文件解密失败", e);
+    }
+  }
+
+  /** 盲索引以外的摘要（日志里标"已改"时用，不落值）。 */
+  public static String sha256(byte[] data) {
+    try {
+      return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static byte[] randomBytes(int n) {
+    byte[] b = new byte[n];
+    RANDOM.nextBytes(b);
+    return b;
+  }
+}

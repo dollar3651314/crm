@@ -114,7 +114,8 @@ class TemplateTextTest {
     assertThat(TemplateText.withTail(TemplateKey.E49_ALERT, "正文", "zh")).isEqualTo("正文");
     assertThat(TemplateKey.E49_ALERT.fixedTail("zh")).isNull();
     assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))
-        .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE");
+        .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE", "CUST_CODE", "CUST_REGISTERED",
+            "CUST_IB_NEW_CUSTOMER", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED");
   }
 
   @Test
@@ -124,7 +125,12 @@ class TemplateTextTest {
         TemplateKey.STAFF_CODE, java.util.List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately."),
         TemplateKey.E49_REBOUND, java.util.List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately."),
         TemplateKey.E49_RESET, java.util.List.of("不是你申请的重置请马上联系超管。", "If you did not request this reset, contact a super admin immediately."),
-        TemplateKey.STAFF_INVITE, java.util.List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。", "Not expecting this invitation? Do not open the link; just delete this email."));
+        TemplateKey.STAFF_INVITE, java.util.List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。", "Not expecting this invitation? Do not open the link; just delete this email."),
+        TemplateKey.CUST_CODE, java.util.List.of("不是你本人操作请忽略这封信，也不要把验证码给别人。", "If this was not you, ignore this email and never share the code."),
+        TemplateKey.CUST_REGISTERED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_IB_NEW_CUSTOMER, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_KYC_APPROVED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_KYC_REJECTED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
     for (TemplateKey k : TemplateKey.values()) {
       if (want.containsKey(k)) {
         assertThat(k.fixedTail("zh")).as(k + " zh").isEqualTo(want.get(k).get(0));

@@ -25,6 +25,12 @@ class ProductionGuardTest {
     env.setProperty("crm.net.trusted-proxies", "172.31.250.10");
     env.setProperty("crm.net.unreliable-client-ips", "172.31.250.1");
     env.setProperty("crm.admin.public-url", "https://crm.example.com");
+    // 真格式的证件密钥（各 32 字节，和仓库里的测试假值不同）；这不算放宽，只是把生产配置补全（PR-③ 返工 🔴3）
+    env.setProperty("crm.doc.keys", "v1:" + b64("doc-key-one-for-unit-tests-00001"));
+    env.setProperty("crm.doc.current-key", "1");
+    env.setProperty("crm.doc.hmac-key", b64("doc-hmac-key-for-unit-tests-0001"));
+    env.setProperty("crm.portal.cookie-secure", "true");
+    env.setProperty("crm.registration.excluded-countries", "US,KP,IR,SY");
     return env;
   }
 
@@ -98,6 +104,29 @@ class ProductionGuardTest {
       env.setProperty("crm.admin.totp-key", v);
       assertThat(ProductionGuard.problems(env)).as(v).containsExactly("CRM_TOTP_KEY 要是 32 字节的 Base64（openssl rand -base64 32）");
     }
+  }
+
+  @Test
+  void 生产用了仓库里的测试证件密钥_拒绝启动() {
+    var env = real("prod");
+    env.setProperty("crm.doc.keys", "v1:" + app.crm.common.crypto.DocCrypto.TEST_KEY_V1);
+    assertThat(ProductionGuard.problems(env)).singleElement().asString().contains("CRM_DOC_KEYS 用了仓库里的测试假密钥");
+    var hmac = real("prod");
+    hmac.setProperty("crm.doc.hmac-key", app.crm.common.crypto.DocCrypto.TEST_HMAC_KEY);
+    assertThat(ProductionGuard.problems(hmac)).singleElement().asString().contains("CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥");
+  }
+
+  @Test
+  void 生产没填证件密钥或门户Cookie不带Secure或没填排除国家_逐项拒绝() {
+    var noKeys = real("prod");
+    noKeys.setProperty("crm.doc.keys", "");
+    assertThat(ProductionGuard.problems(noKeys)).anySatisfy(p -> assertThat(p).contains("缺变量 CRM_DOC_KEYS"));
+    var insecure = real("prod");
+    insecure.setProperty("crm.portal.cookie-secure", "false");
+    assertThat(ProductionGuard.problems(insecure)).singleElement().asString().contains("crm.portal.cookie-secure=true");
+    var noCountries = real("prod");
+    noCountries.setProperty("crm.registration.excluded-countries", "");
+    assertThat(ProductionGuard.problems(noCountries)).singleElement().asString().contains("CRM_EXCLUDED_COUNTRIES");
   }
 
   @Test

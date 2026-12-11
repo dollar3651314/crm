@@ -47,17 +47,17 @@ class MailEntryTest {
   private static final String S = "java.lang.String";
 
   /** TemplateMailer 允许的非 private 方法（名字 + 参数类型全名 → 理由）。都不能带自定义主题、正文进发件箱 */
-  static final Map<String, String> MAILER_API = Map.of(
-      "send(" + K + "," + S + "," + V + ")", "按模板发给一个人",
-      "alert(" + K + "," + V + ")", "按模板发给安全告警邮箱",
-      "templateChanged(" + S + "," + K + ",int," + S + ",java.util.List)", "模板被改提醒（正文是固定格式 + 截短的改前改后）",
-      "securityAlertEmails()", "只读配置",
-      "templateCheckWarning(java.util.List)", "启动检查发现模板有不影响发信的问题时的提醒（固定正文，只写键、字段、代码）",
-      "render(" + K + "," + V + ")", "包内：按当前版本渲染，不写发件箱",
-      "compose(" + K + "," + S + "," + S + "," + S + "," + S + "," + V + ")", "包内：预览和真发信共用的渲染，不写发件箱",
-      "fieldName(" + S + ",int)", "包内：字段的中英文名",
-      "cut(" + S + ",int)", "包内：提醒里改前改后截短",
-      "section(" + K + "," + S + "," + V + "," + S + ")", "包内：一种语言那一段（渲染 + 固定结尾），预览算固定结尾的位置，不写发件箱");
+  static final Map<String, String> MAILER_API = Map.ofEntries(
+      Map.entry("send(" + K + "," + S + "," + V + ")", "按模板发给一个人"),
+      Map.entry("alert(" + K + "," + V + ")", "按模板发给安全告警邮箱"),
+      Map.entry("templateChanged(" + S + "," + K + ",int," + S + ",java.util.List)", "模板被改提醒（正文是固定格式 + 截短的改前改后）"),
+      Map.entry("securityAlertEmails()", "只读配置"),
+      Map.entry("templateCheckWarning(java.util.List)", "启动检查发现模板有不影响发信的问题时的提醒（固定正文，只写键、字段、代码）"),
+      Map.entry("render(" + K + "," + V + ")", "包内：按当前版本渲染，不写发件箱"),
+      Map.entry("compose(" + K + "," + S + "," + S + "," + S + "," + S + "," + V + ")", "包内：预览和真发信共用的渲染，不写发件箱"),
+      Map.entry("fieldName(" + S + ",int)", "包内：字段的中英文名"),
+      Map.entry("cut(" + S + ",int)", "包内：提醒里改前改后截短"),
+      Map.entry("section(" + K + "," + S + "," + V + "," + S + ")", "包内：一种语言那一段（渲染 + 固定结尾），预览算固定结尾的位置，不写发件箱"));
 
   /** 整个目录导入（不按包名） */
   static JavaClasses importAll(Path root) {

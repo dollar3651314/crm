@@ -94,6 +94,18 @@ CRM_DB_PASSWORD=
 CRM_DB_MIGRATE_PASSWORD=
 # 2FA 密钥的加密钥匙（openssl rand -base64 32；换了就要所有人重新绑 2FA）
 CRM_TOTP_KEY=
+# 证件加密密钥（安装时在服务器上用 openssl rand -base64 32 生成并写进这里，仓库和对话里都没有值）。
+# CRM_DOC_KEYS 是 v1:<base64>[,v2:<base64>]；换密钥时把新版本加进来、把 CRM_DOC_CURRENT_KEY 指过去，旧版本不能删（旧备份要解）。
+# 换密钥、备份证件卷的步骤见项目地图"环境"一节。
+CRM_DOC_KEYS=
+CRM_DOC_CURRENT_KEY=1
+CRM_DOC_HMAC_KEY=
+# 证件文件卷在容器里的挂载点（命名卷 crm-kyc，属主 1000:1000、权限 700；备份它 = 备份证件图）
+CRM_KYC_DIR=/var/lib/crm/kyc
+# 门户会话 Cookie 带不带 Secure：HTTPS 起来后填 true（生产必须 true，ProductionGuard 会拦）
+CRM_PORTAL_COOKIE_SECURE=false
+# 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：测试环境用规格占位清单，生产必须按合规清单填
+CRM_EXCLUDED_COUNTRIES=US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,SY
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
 # 自己的镜像地址（第 1 批定镜像仓库后填，带版本或 digest）

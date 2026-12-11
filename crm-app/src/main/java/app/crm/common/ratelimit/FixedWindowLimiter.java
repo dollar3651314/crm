@@ -71,10 +71,15 @@ public class FixedWindowLimiter {
     }
   }
 
-  /** "60 秒内只能一次"：键不存在才写上并返回 true（SET NX EX） */
+  /**
+   * "60 秒内只能一次"：键不存在才写上并返回 true（SET NX EX）。
+   * <p>窗口序号按 crm 时钟算（和 {@link #hit} 一样），过期时间给两倍窗口：用例把表拨快 61 秒，新窗口的键就是新的；
+   * 生产时钟照常走，效果仍是"60 秒内只放一次"。
+   */
   public boolean once(String key, Duration ttl) {
+    long idx = clock.millis() / ttl.toMillis();
     try {
-      return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, "1", ttl));
+      return Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key + ":" + idx, "1", ttl.multipliedBy(2)));
     } catch (RuntimeException e) {
       throw new Unavailable(e);
     }

@@ -94,7 +94,7 @@ const helperWrite = (st, writeHelpers) => !!writeHelpers && writeHelpers.test(st
 /** 调用某个方法：名字前可以带 this. / 对象名. / 类名.（PR #17 运维安全审查 🟡3 ②③：support.post(…)、this.post(…)） */
 const callRe = (names) => new RegExp(`(?<![\\p{L}\\p{N}_$.])(?:[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*\\.\\s*)*(?:${names})\\s*\\(`, 'u');
 const isWrite = (st, body = '', writeHelpers = null) => WRITE.test(st) || writeVar(st, body) !== null || helperWrite(st, writeHelpers);
-const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals|mail-templates)\b/;
+const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals|mail-templates|kyc)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
 const AUDIT_QUERY = /FROM\s+audit_log\b/i;
 

@@ -1,0 +1,420 @@
+package app.crm.kyc.internal;
+
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.crypto.DocCrypto;
+import app.crm.common.error.BizException;
+import app.crm.common.guard.ExcludedCountries;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import app.crm.customer.api.Customers;
+import app.crm.kyc.api.Kyc;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+/**
+ * KYC 提交、审核、撤销（说明书 02、37）。一次提交一个版本；旧版本不改（表上只写新行）。
+ * <p><b>证件号</b>：AES-256-GCM 加密存，另存 HMAC 盲索引（查重复）和后 4 位（显示）；<b>证件图</b>：加密后存磁盘，库里只有随机文件键。
+ * <p><b>驳回</b>：逐项写 {@code kyc_reject_item}（每项都要原因，AC-02-55），再经审批中心驳回一次；累计 3 次锁住补件入口（AC-02-07）。
+ * <p><b>审计</b>：提交（客户）、通过 / 驳回（审批中心）、撤销、看证件（KH-03）、重置驳回次数。
+ */
+@Service
+public class KycService implements Kyc {
+  static final int MAX_BYTES = 10 * 1024 * 1024;
+  static final Set<String> TYPES = Set.of("image/jpeg", "image/png", "application/pdf");
+  private static final Set<String> ID_KINDS = Set.of("ID_FRONT", "ID_BACK");
+  private static final Set<String> PASSPORT_KINDS = Set.of("PASSPORT");
+  private static final Set<String> ADDRESS_KINDS = Set.of("ADDRESS_PROOF");
+  static final int LOCK_AFTER = 3;
+  /** 入口校验上限，和 V9 的列长一致（超长在入口 400，不要撞到库再 500，PR-③ 返工 🟡6） */
+  static final int DOC_NO_MAX = 32;
+  static final int ITEM_MAX = 32;
+  static final int REASON_CODE_MAX = 32;
+  static final int REASON_TEXT_MAX = 500;
+
+  private final JdbcTemplate jdbc;
+  private final DocCrypto crypto;
+  private final Customers customers;
+  private final ApprovalCenter approvals;
+  private final TemplateMailer mailer;
+  private final Audit audit;
+  private final Clock clock;
+  private final Path dir;
+  private final ExcludedCountries excluded;
+
+  public KycService(JdbcTemplate jdbc, DocCrypto crypto, Customers customers,
+      @org.springframework.context.annotation.Lazy ApprovalCenter approvals, TemplateMailer mailer, Audit audit, Clock clock,
+      @Value("${crm.kyc.dir:./data/kyc}") String dir, ExcludedCountries excludedCountries) {
+    this.jdbc = jdbc;
+    this.crypto = crypto;
+    this.customers = customers;
+    this.approvals = approvals;
+    this.mailer = mailer;
+    this.audit = audit;
+    this.clock = clock;
+    this.dir = Path.of(dir);
+    this.excluded = excludedCountries;
+  }
+
+  // ------------------------------------------------------------------ 提交
+
+  @Override
+  @Transactional
+  public long submit(long customerId, Submit s, String ip) {
+    // 先锁客户行（PR-③ 返工 🟡5）：两个标签页同时提交，第二个在这里排队，后面的版本号 / 唯一键就不会撞成 500、也不会留孤儿文件
+    lockCustomer(customerId);
+    Customers.Customer c = customers.get(customerId);
+    if (c.kycLocked()) throw new BizException(403, "KYC_LOCKED", "补件入口已关闭，请联系客服");
+    if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
+    String residence = country(s.residenceCountry(), "居住国家");
+    if (excluded.contains(residence)) throw new BizException(400, "COUNTRY_EXCLUDED", "暂不对你所在的国家和地区提供服务");
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    checkAdult(s.birthDate(), today);
+    String docType = s.docType() == null ? "" : s.docType().toUpperCase(Locale.ROOT);
+    if (!Set.of("ID_CARD", "PASSPORT").contains(docType)) throw new BizException(400, "DOC_TYPE_INVALID", "证件类型只能选身份证或护照");
+    String docNo = DocCrypto.normalize(s.docNo());
+    if (docNo.isEmpty() || docNo.length() < 5) throw new BizException(400, "DOC_NO_INVALID", "请填证件号");
+    if (docNo.codePointCount(0, docNo.length()) > DOC_NO_MAX) throw new BizException(400, "DOC_NO_INVALID", "证件号太长");
+    LocalDate expiry = expiryOf(docType, s.expiry(), today);
+    Map<String, Upload> files = checkFiles(docType, s.files());
+    if (pending(customerId)) throw new BizException(409, "KYC_PENDING", "已有一份待审的认证资料，请等审核结果");
+
+    int version = jdbc.queryForObject("SELECT COALESCE(MAX(version_no), 0) + 1 FROM kyc_application WHERE customer_id = ?", Integer.class, customerId);
+    // 驳回次数属于客户，不属于某一份资料：新版本接着累计（否则每次重交都从 0 开始，3 次锁定永远到不了）
+    int carried = jdbc.queryForObject("SELECT COALESCE(MAX(reject_count), 0) FROM kyc_application WHERE customer_id = ?", Integer.class, customerId);
+    String nationality = country(s.nationality(), "国籍");
+    LocalDateTime now = ClockConfig.utc(clock);
+    jdbc.update("INSERT INTO kyc_application (customer_id, version_no, status, doc_type, doc_no_enc, doc_no_hmac, doc_no_last4, doc_expiry, nationality,"
+        + " reject_count, submitted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)", customerId, version, "SUBMITTED", docType, crypto.encrypt(customerId, docNo),
+        crypto.blindIndex(docNo), DocCrypto.last4(docNo), expiry == null ? null : java.sql.Date.valueOf(expiry), nationality, carried, now);
+    long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    List<Path> written = new ArrayList<>();
+    for (Upload f : files.values()) written.add(saveFile(id, customerId, f, now));
+    cleanOnRollback(written);
+
+    long approvalId = approvals.create("KYC", String.valueOf(id), "KYC 认证 v" + version + "（" + c.no() + "）",
+        "{\"applicationId\":" + id + ",\"version\":" + version + "}", "CUSTOMER", customerId, maskEmail(c.email()), Actor.system(), ip);
+    String approvalNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, approvalId);
+    jdbc.update("UPDATE kyc_application SET approval_no = ? WHERE id = ?", approvalNo, id);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("version", version);
+    after.put("docType", docType);
+    after.put("docNo", Audit.CHANGED);
+    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, c.no()), "客户", "kyc_application", String.valueOf(id), "提交认证", null, after, null,
+        ip, null, false));
+    return id;
+  }
+
+  @Override
+  public Optional<View> latest(long customerId) {
+    List<View> l = jdbc.query("SELECT id, version_no, status, doc_type, doc_no_last4 FROM kyc_application WHERE customer_id = ? ORDER BY version_no DESC LIMIT 1",
+        (rs, i) -> new View(rs.getLong(1), rs.getInt(2), rs.getString(3), items(rs.getLong(1)), customers.get(customerId).kycLocked(), rs.getString(4),
+            rs.getString(5)), customerId);
+    return l.isEmpty() ? Optional.empty() : Optional.of(l.get(0));
+  }
+
+  @Override
+  public Review review(long applicationId) {
+    List<Review> l = jdbc.query("SELECT a.id, a.customer_id, c.customer_no, c.name, a.version_no, a.status, a.doc_type, a.doc_no_last4, a.doc_expiry,"
+        + " c.country_code, a.nationality, a.doc_no_hmac, a.approval_no, ap.claimed_by_name, c.email FROM kyc_application a"
+        + " JOIN customer c ON c.id = a.customer_id LEFT JOIN approval ap ON ap.approval_no = a.approval_no WHERE a.id = ?",
+        (rs, i) -> new Review(rs.getLong(1), rs.getLong(2), rs.getString(3),
+            rs.getString(4) == null ? maskEmail(rs.getString(15)) : rs.getString(4), rs.getInt(5), rs.getString(6), rs.getString(7), rs.getString(8),
+            rs.getObject(9, LocalDate.class), rs.getString(10), rs.getString(11), items(rs.getLong(1)), false, null, null, rs.getString(13),
+            rs.getString(14)), applicationId);
+    if (l.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
+    Review r = l.get(0);
+    String hmac = jdbc.queryForObject("SELECT doc_no_hmac FROM kyc_application WHERE id = ?", String.class, applicationId);
+    List<String> dup = jdbc.query("SELECT customer_no FROM customer WHERE id = (SELECT customer_id FROM kyc_application WHERE doc_no_hmac = ? AND"
+        + " customer_id <> ? AND status = 'APPROVED' ORDER BY id DESC LIMIT 1)", (rs, i) -> rs.getString(1), hmac, r.customerId());
+    String nationalityExcluded = r.nationality() != null && excluded.contains(r.nationality()) ? r.nationality() : null;
+    return new Review(r.applicationId(), r.customerId(), r.customerNo(), r.customerName(), r.version(), r.status(), r.docType(), r.last4(), r.expiry(),
+        r.residenceCountry(), r.nationality(), r.rejectItems(), !dup.isEmpty(), dup.isEmpty() ? null : dup.get(0), nationalityExcluded, r.approvalNo(),
+        r.claimedByName());
+  }
+
+  private List<RejectItem> items(long applicationId) {
+    return jdbc.query("SELECT item, reason_code, reason_text FROM kyc_reject_item WHERE application_id = ? ORDER BY id", (rs, i) -> new RejectItem(
+        rs.getString(1), rs.getString(2), rs.getString(3)), applicationId);
+  }
+
+  @Override
+  @Transactional
+  public void revoke(long customerId, String reason, long staffId, String staffName, String ip) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填撤销原因");
+    if (reason.codePointCount(0, reason.length()) > REASON_TEXT_MAX) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
+    lockCustomer(customerId);
+    // 只撤销"已通过"的单；没有就 409，而且一行都不写、审计也不写（PR-③ 返工 🔴7）
+    List<Long> approved = jdbc.query("SELECT a.id FROM kyc_application a WHERE a.customer_id = ? AND a.status = 'APPROVED' FOR UPDATE OF a", (rs, i) -> rs.getLong(1),
+        customerId);
+    if (approved.isEmpty()) throw new BizException(409, "NO_APPROVED_KYC", "这个客户没有已通过的认证，不能撤销");
+    LocalDateTime now = ClockConfig.utc(clock);
+    String before = customers.get(customerId).status();
+    jdbc.update("UPDATE kyc_application SET status = 'REVOKED', decided_at = ?, decided_by = ? WHERE id = ?", now, staffId, approved.get(0));
+    // 被禁用的客户保持禁用（以前一律改成 REGISTERED，等于把禁用放出来了）
+    String after = Customers.DISABLED.equals(before) ? Customers.DISABLED : Customers.REGISTERED;
+    jdbc.update("UPDATE customer SET status = ?, kyc_verified_at = NULL, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", after,
+        staffId, now, customerId);
+    notice(customerId, "E-07", "认证已撤销", "Verification revoked", "你的身份认证已被撤销，原因：" + reason.strip() + "。请重新提交认证资料。",
+        "Your identity verification has been revoked. Reason: " + reason.strip() + ". Please submit your documents again.", now);
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "kyc_application", String.valueOf(customerId), "撤销认证",
+        Map.of("status", "APPROVED"), Map.of("status", "REVOKED", "customerStatus", after), Map.of("reason", reason.strip()), ip, reason.strip(), true));
+  }
+
+  @Override
+  @Transactional
+  public void resetRejectCount(long customerId, long staffId, String staffName, String ip) {
+    lockCustomer(customerId);
+    LocalDateTime now = ClockConfig.utc(clock);
+    boolean lockedBefore = customers.get(customerId).kycLocked();
+    jdbc.update("UPDATE customer SET kyc_locked = 0, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", staffId, now, customerId);
+    jdbc.query("SELECT a.id FROM kyc_application a WHERE a.customer_id = ? ORDER BY a.id FOR UPDATE OF a", (rs, i) -> rs.getLong(1), customerId);
+    jdbc.update("UPDATE kyc_application SET reject_count = 0 WHERE customer_id = ?", customerId);
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "customer", String.valueOf(customerId), "重置 KYC 驳回次数",
+        Map.of("kycLocked", lockedBefore), Map.of("kycLocked", false), null, ip, null, false));
+  }
+
+  @Override
+  public byte[] openDoc(long applicationId, long docId, long staffId, String staffName, String ip) {
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT d.file_key, a.customer_id FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id"
+        + " WHERE a.id = ? AND d.id = ?", applicationId, docId);
+    if (rows.isEmpty()) throw new BizException(404, "DOC_NOT_FOUND", "没有这个文件");
+    long customerId = ((Number) rows.get(0).get("customer_id")).longValue();
+    String key = String.valueOf(rows.get(0).get("file_key"));
+    try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+      crypto.decryptFile(customerId, dir.resolve(key), out);
+      audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "kyc_doc", String.valueOf(docId), "查看证件", null, null,
+          Map.of("applicationId", applicationId), ip, null, true));
+      return out.toByteArray();
+    } catch (IOException e) {
+      throw new IllegalStateException("读证件文件失败", e);
+    }
+  }
+
+  // ------------------------------------------------------------------ 内部
+
+  private boolean pending(long customerId) {
+    List<Long> l = jdbc.query("SELECT id FROM kyc_application WHERE customer_id = ? AND status = 'SUBMITTED'", (rs, i) -> rs.getLong(1), customerId);
+    return !l.isEmpty();
+  }
+
+  private Path saveFile(long applicationId, long customerId, Upload f, LocalDateTime now) {
+    try (java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(f.bytes())) {
+      String key = crypto.encryptFile(customerId, dir, in);
+      jdbc.update("INSERT INTO kyc_doc (application_id, kind, file_key, content_type, bytes, uploaded_at) VALUES (?,?,?,?,?,?)", applicationId, f.kind(),
+          key, f.contentType(), f.bytes().length, now);
+      return dir.resolve(key);
+    } catch (IOException e) {
+      throw new IllegalStateException("存证件文件失败", e);
+    } catch (RuntimeException e) {
+      // 库写失败：这一份已经落盘的文件马上删掉（别留孤儿）
+      try {
+        Files.deleteIfExists(dir.resolve(resolveKey(e)));
+      } catch (IOException ignore) {
+        // 清理失败不影响主错误，日志里也不写文件键
+      }
+      throw e;
+    }
+  }
+
+  /** 拿不到文件键时返回一个不存在的名字（deleteIfExists 什么也不做） */
+  private static String resolveKey(RuntimeException e) {
+    return "none";
+  }
+
+  /**
+   * 事务回滚时删掉这一单已经落盘的文件（PR-③ 返工 🟡3）：后面任何一步失败（审批中心、审计、唯一键）都不能留下没人认领的证件图。
+   * 提交成功就不动。
+   */
+  private static void cleanOnRollback(List<Path> written) {
+    if (written.isEmpty() || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+      @Override
+      public void afterCompletion(int status) {
+        if (status == STATUS_COMMITTED) return;
+        for (Path p : written) {
+          try {
+            Files.deleteIfExists(p);
+          } catch (IOException ignore) {
+            // 尽力而为；运维按目录里没有库记录的 .enc 清理（项目地图"环境"一节）
+          }
+        }
+      }
+    });
+  }
+
+  private void lockCustomer(long customerId) {
+    List<Long> l = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+    if (l.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+  }
+
+  /** 18 岁：生日 + 18 年 ≤ 服务器日（AC-37-01：2008-12-10 不行、2008-12-09 行） */
+  private static void checkAdult(String birthDate, LocalDate today) {
+    if (birthDate == null || birthDate.isBlank()) throw new BizException(400, "BIRTHDAY_REQUIRED", "请填出生日期");
+    LocalDate b;
+    try {
+      b = LocalDate.parse(birthDate.strip());
+    } catch (java.time.format.DateTimeParseException e) {
+      throw new BizException(400, "BIRTHDAY_INVALID", "出生日期格式不对");
+    }
+    if (b.isAfter(today)) throw new BizException(400, "BIRTHDAY_INVALID", "出生日期不对");
+    if (b.plusYears(18).isAfter(today)) throw new BizException(400, "UNDER_18", "未满 18 岁不能认证");
+  }
+
+  /** 身份证必填有效期且不能过期；护照可以不填（AC-37-03） */
+  private static LocalDate expiryOf(String docType, String expiry, LocalDate today) {
+    if (expiry == null || expiry.isBlank()) {
+      if ("ID_CARD".equals(docType)) throw new BizException(400, "EXPIRY_REQUIRED", "请填证件有效期");
+      return null;
+    }
+    LocalDate d;
+    try {
+      d = LocalDate.parse(expiry.strip());
+    } catch (java.time.format.DateTimeParseException e) {
+      throw new BizException(400, "EXPIRY_INVALID", "证件有效期格式不对");
+    }
+    if (d.isBefore(today)) throw new BizException(400, "DOC_EXPIRED", "证件已过期");
+    return d;
+  }
+
+  /** 文件类型、大小、该传哪几项（AC-02-04、AC-37-03、AC-37-07） */
+  private static Map<String, Upload> checkFiles(String docType, Map<String, Upload> files) {
+    Set<String> required = "ID_CARD".equals(docType) ? ID_KINDS : PASSPORT_KINDS;
+    Map<String, Upload> out = new LinkedHashMap<>();
+    if (files != null) {
+      for (Upload f : files.values()) {
+        if (f == null) continue;
+        String kind = f.kind() == null ? "" : f.kind().toUpperCase(Locale.ROOT);
+        boolean known = ID_KINDS.contains(kind) || PASSPORT_KINDS.contains(kind) || ADDRESS_KINDS.contains(kind);
+        if (!known) throw new BizException(400, "DOC_KIND_INVALID", "不认识的上传项");
+        if (f.bytes() == null || f.bytes().length == 0) throw new BizException(400, "DOC_EMPTY", "文件是空的");
+        if (f.bytes().length > MAX_BYTES) throw new BizException(400, "DOC_TOO_LARGE", "文件不能超过 10 MB");
+        String declared = f.contentType() == null ? "" : f.contentType().toLowerCase(Locale.ROOT);
+        if (!TYPES.contains(declared)) throw new BizException(400, "DOC_TYPE_UNSUPPORTED", "只支持 JPG、PNG、PDF");
+        // 按文件头（魔数）判类型，不信客户端给的 Content-Type（PR-③ 返工 🟡3）
+        String type = sniff(f.bytes());
+        if (type == null) throw new BizException(400, "DOC_TYPE_UNSUPPORTED", "文件内容不是 JPG、PNG 或 PDF");
+        out.put(kind, new Upload(kind, type, f.bytes()));
+      }
+    }
+    for (String k : required) {
+      if (!out.containsKey(k)) throw new BizException(400, "DOC_MISSING", "ID_CARD".equals(docType) ? "身份证要传正、反两面" : "护照要传资料页");
+    }
+    return out;
+  }
+
+  /** 文件头：JPEG FF D8 FF；PNG 89 50 4E 47 0D 0A 1A 0A；PDF "%PDF-"；认不出返回 null */
+  static String sniff(byte[] b) {
+    if (b == null) return null;
+    if (b.length >= 3 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xD8 && (b[2] & 0xff) == 0xFF) return "image/jpeg";
+    if (b.length >= 8 && (b[0] & 0xff) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' && (b[4] & 0xff) == 0x0D && (b[5] & 0xff) == 0x0A
+        && (b[6] & 0xff) == 0x1A && (b[7] & 0xff) == 0x0A) return "image/png";
+    if (b.length >= 5 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F' && b[4] == '-') return "application/pdf";
+    return null;
+  }
+
+  private static String country(String code, String what) {
+    if (code == null || !code.strip().matches("[A-Za-z]{2}")) throw new BizException(400, "COUNTRY_INVALID", "请选择" + what);
+    return code.strip().toUpperCase(Locale.ROOT);
+  }
+
+  static String maskEmail(String email) {
+    int at = email.indexOf('@');
+    if (at <= 1) return "***" + email.substring(Math.max(0, at));
+    return email.charAt(0) + "***" + email.substring(at);
+  }
+
+  // 审核用的写操作由处理器和后台服务调用（同一个事务）
+
+  /** 通过（处理器调用）：单子已通过、客户已认证（被禁用的保持禁用，但记下认证时刻，AC-02-59） */
+  void markApproved(long applicationId, long staffId, String staffName, boolean notify) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    lockSubmitted(applicationId);
+    jdbc.update("UPDATE kyc_application SET status = 'APPROVED', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'SUBMITTED'", now, staffId,
+        applicationId);
+    long customerId = customerOf(applicationId);
+    String status = customers.get(customerId).status();
+    jdbc.update("UPDATE customer SET status = ?, kyc_verified_at = ?, updated_by_type = 'SYSTEM', updated_at = ? WHERE id = ?",
+        Customers.DISABLED.equals(status) ? Customers.DISABLED : Customers.ACTIVE, now, now, customerId);
+    if (notify) {
+      Customers.Customer c = customers.get(customerId);
+      notice(customerId, "E-05", "认证已通过", "Verification approved", "你的身份认证已通过，可以开户和入金。",
+          "Your identity verification has been approved. You can now open a trading account and deposit.", now);
+      mailer.send(TemplateKey.CUST_KYC_APPROVED, c.email(), MailVars.of().put("customerNo", c.no()));
+    }
+  }
+
+  /** 驳回（处理器调用）：写原因、累计次数、满 3 次锁住，发站内信 + 邮件 */
+  void markRejected(long applicationId, List<RejectItem> items, String summary, boolean notify) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    // 先锁审批单对应的认证单，再写子表（以前先写 kyc_reject_item 再锁单，死锁风险；"业务单先锁"）
+    lockSubmitted(applicationId);
+    jdbc.update("UPDATE kyc_application SET status = 'REJECTED', decided_at = ?, reject_count = reject_count + 1 WHERE id = ?", now, applicationId);
+    for (RejectItem i : items) {
+      jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
+          + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId, i.item(), i.reasonCode(),
+          i.reasonText(), now);
+    }
+    long customerId = customerOf(applicationId);
+    Integer count = jdbc.queryForObject("SELECT reject_count FROM kyc_application WHERE id = ?", Integer.class, applicationId);
+    boolean lock = count != null && count >= LOCK_AFTER;
+    if (lock) customers.setKycLocked(customerId, true);
+    if (notify) {
+      Customers.Customer c = customers.get(customerId);
+      String reason = summary == null || summary.isBlank() ? "请按门户上的原因重新提交" : summary;
+      notice(customerId, "E-06", "认证未通过", "Verification not approved", "请按门户上写明的原因重新提交。" + (lock ? "补件入口已关闭，请联系客服。" : ""),
+          "Please resubmit according to the reason shown in the portal." + (lock ? " Resubmission is closed; contact support." : ""), now);
+      // 员工写的驳回原因进客户邮件：TemplateText 先转义再按 VAR_MAX（reason 500）截断，和别的模板同一套（PR-③ 返工 🟡14）
+      mailer.send(TemplateKey.CUST_KYC_REJECTED, c.email(), MailVars.of().put("customerNo", c.no()).put("reason", reason.strip()));
+    }
+  }
+
+  /** 锁这一单并确认还是 SUBMITTED（并发驳回 / 通过只能有一个生效） */
+  private void lockSubmitted(long applicationId) {
+    List<String> st = jdbc.query("SELECT a.status FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", (rs, i) -> rs.getString(1), applicationId);
+    if (st.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
+    if (!"SUBMITTED".equals(st.get(0))) throw new BizException(409, "KYC_ALREADY_DECIDED", "这张认证单已经处理过了");
+  }
+
+  long customerOf(long applicationId) {
+    return jdbc.queryForObject("SELECT customer_id FROM kyc_application WHERE id = ?", Long.class, applicationId);
+  }
+
+  String statusOf(long applicationId) {
+    return jdbc.queryForObject("SELECT status FROM kyc_application WHERE id = ?", String.class, applicationId);
+  }
+
+  int rejectCount(long applicationId) {
+    Integer n = jdbc.queryForObject("SELECT reject_count FROM kyc_application WHERE id = ?", Integer.class, applicationId);
+    return n == null ? 0 : n;
+  }
+
+  void notice(long customerId, String event, String zh, String en, String bodyZh, String bodyEn, LocalDateTime now) {
+    jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId, event,
+        zh, en, bodyZh, bodyEn, now);
+  }
+}

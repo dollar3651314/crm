@@ -11,11 +11,11 @@ import java.util.regex.Pattern;
  */
 public final class DocNo {
   /** 类型码。 */
-  public enum Type { DEP, WDR, W2M, M2W, TRF, ADJ, MTA, COM, CWD, OPN, LEV, APR }
+  public enum Type { DEP, WDR, W2M, M2W, TRF, ADJ, MTA, COM, CWD, OPN, LEV, APR, KH }
 
   public static final String COMMENT_PREFIX = "CRM#";
   private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyMMdd");
-  private static final Pattern FORMAT = Pattern.compile("(DEP|WDR|W2M|M2W|TRF|ADJ|MTA|COM|CWD|OPN|LEV|APR)-\\d{6}-\\d{6,}");
+  private static final Pattern FORMAT = Pattern.compile("(DEP|WDR|W2M|M2W|TRF|ADJ|MTA|COM|CWD|OPN|LEV|APR|KH)-\\d{6}-\\d{6,}");
 
   private DocNo() {}
 

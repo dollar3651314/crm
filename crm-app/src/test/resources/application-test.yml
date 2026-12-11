@@ -34,6 +34,17 @@ crm:
     # "越权·★"补记不自己跑（用例手动调 StarRefusalAudit.flushExpired / flushAll，结果确定）
     star-audit-flush-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
+  # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
+  doc:
+    keys: v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=,v2:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    current-key: 2
+    hmac-key: AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=
+  kyc:
+    dir: ${java.io.tmpdir}/crm-kyc-test
+  # 不接受注册的国家 / 地区：测试用规格的占位清单（美国、欧盟 / 欧洲经济区、FATF 高风险）。
+  # 生产默认留空，由 ProductionGuard 要求必须填（Amos 2026-12-11 裁决第 3 条）。
+  registration:
+    excluded-countries: US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,SY
   ops:
     token-file: ${java.io.tmpdir}/crm-ops-token-test
 server:

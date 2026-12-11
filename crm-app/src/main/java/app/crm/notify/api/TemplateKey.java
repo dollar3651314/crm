@@ -25,10 +25,19 @@ public enum TemplateKey {
       List.of("operator", "staffId", "fromRole", "toRole", "reason"), List.of()),
   ROLE_PERMS("ROLE_PERMS", Audience.SECURITY, "安全提醒：角色加了权限点", "Security alert: role permissions added", List.of("operator", "role", "perms", "reason"),
       List.of()),
-  CERT_EXPIRY("CERT_EXPIRY", Audience.SECURITY, "安全提醒：证书快到期", "Security alert: TLS certificate expiring", List.of("domain", "notAfter"), List.of());
+  CERT_EXPIRY("CERT_EXPIRY", Audience.SECURITY, "安全提醒：证书快到期", "Security alert: TLS certificate expiring", List.of("domain", "notAfter"), List.of()),
+  // 客户邮件（第 2 批 PR-③；Amos 2026-12-11 裁决：进模板表，后台可改，安全类保持只读）。
+  // 客户的语言未知，一封中英双语（和员工邮件同一写法）。种子里只有占位变量，正文由后台维护。
+  CUST_CODE("CUST_CODE", Audience.CUSTOMER, "客户：门户验证码", "Customer: portal verification code", List.of("code", "minutes"), List.of()),
+  CUST_REGISTERED("CUST_REGISTERED", Audience.CUSTOMER, "客户：注册成功", "Customer: registration complete", List.of("customerNo"), List.of()),
+  CUST_IB_NEW_CUSTOMER("CUST_IB_NEW_CUSTOMER", Audience.CUSTOMER, "客户：IB 有新客户", "Customer: new customer for IB", List.of("customerNo", "promoCode"),
+      List.of()),
+  CUST_KYC_APPROVED("CUST_KYC_APPROVED", Audience.CUSTOMER, "客户：认证通过", "Customer: verification approved", List.of("customerNo"), List.of()),
+  CUST_KYC_REJECTED("CUST_KYC_REJECTED", Audience.CUSTOMER, "客户：认证未通过", "Customer: verification not approved", List.of("customerNo", "reason"),
+      List.of());
 
-  /** 发给谁：员工本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
-  public enum Audience { STAFF, SECURITY }
+  /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
+  public enum Audience { STAFF, CUSTOMER, SECURITY }
 
   /**
    * 发给员工本人的模板正文后面固定加的一句（中文、英文），每个模板一句（PR #19 运维安全审查 🟡2、复审 🟡4；Amos 2026-12-11 定文字，回复"都按默认"）：
@@ -36,12 +45,20 @@ public enum TemplateKey {
    */
   public static final List<String> TAIL_NOT_YOU = List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately.");
   public static final List<String> TAIL_RESET = List.of("不是你申请的重置请马上联系超管。", "If you did not request this reset, contact a super admin immediately.");
+  /** 客户验证码的固定结尾（客户邮件也进模板表、后台可改，所以也必须有一句固定的安全提示） */
+  public static final List<String> TAIL_CUSTOMER_CODE = List.of("不是你本人操作请忽略这封信，也不要把验证码给别人。",
+      "If this was not you, ignore this email and never share the code.");
+  /** 客户其它邮件的固定结尾 */
+  public static final List<String> TAIL_CUSTOMER = List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately.");
   public static final List<String> TAIL_INVITE = List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。",
       "Not expecting this invitation? Do not open the link; just delete this email.");
 
-  /** 后台能不能改：发给安全提醒邮箱（SECURITY）的不能改（运维安全审查 🟡2，Amos 12-11 定） */
+  /**
+   * 后台能不能改：发给安全提醒邮箱（SECURITY）的不能改（运维安全审查 🟡2，Amos 12-11 定）；
+   * 发给员工本人和客户的都能改（Amos 2026-12-11 裁决：客户邮件进模板表，可编辑；安全类只读）。
+   */
   public boolean editable() {
-    return audience == Audience.STAFF;
+    return audience != Audience.SECURITY;
   }
 
   /** 正文后面固定加的一句；不加的返回 null。lang 是 zh / en */
@@ -50,13 +67,16 @@ public enum TemplateKey {
       case STAFF_CODE, E49_REBOUND -> TAIL_NOT_YOU;
       case E49_RESET -> TAIL_RESET;
       case STAFF_INVITE -> TAIL_INVITE;
+      case CUST_CODE -> TAIL_CUSTOMER_CODE;
+      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_KYC_APPROVED, CUST_KYC_REJECTED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
   }
 
   /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
-  public static final Map<String, Integer> VAR_MAX = Map.of("reason", 500, "perms", 2000, "link", 1000, "notAfter", 80, "operator", 128);
+  public static final Map<String, Integer> VAR_MAX = Map.ofEntries(Map.entry("reason", 500), Map.entry("perms", 2000), Map.entry("link", 1000),
+      Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8));
   public static final int VAR_MAX_DEFAULT = 200;
 
   /** 预览用的样例值（中文、英文） */
@@ -74,7 +94,10 @@ public enum TemplateKey {
       Map.entry("toRole", List.of("财务", "Finance")),
       Map.entry("perms", List.of("ZJ-03、ZJ-04", "ZJ-03, ZJ-04")),
       Map.entry("domain", List.of("crm.example.test", "crm.example.test")),
-      Map.entry("notAfter", List.of("2026-12-20 00:00 UTC", "2026-12-20 00:00 UTC")));
+      Map.entry("notAfter", List.of("2026-12-20 00:00 UTC", "2026-12-20 00:00 UTC")),
+      Map.entry("minutes", List.of("5", "5")),
+      Map.entry("customerNo", List.of("KH-261209-000001", "KH-261209-000001")),
+      Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")));
 
   public final String kind;
   public final Audience audience;

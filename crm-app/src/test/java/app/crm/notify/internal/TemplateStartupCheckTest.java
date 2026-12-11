@@ -1,5 +1,7 @@
 package app.crm.notify.internal;
 
+import app.crm.notify.api.TemplateKey;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -53,10 +55,10 @@ class TemplateStartupCheckTest {
   }
 
   @Test
-  @DisplayName("Flyway 跑完的库：10 个键 × 中英的当前版本都在，都过 TemplateText.check")
+  @DisplayName("Flyway 跑完的库：目录里每个键（按 TemplateKey 数算，不写死 20 行）× 中英的当前版本都在，都过 TemplateText.check")
   void 库里的模板都过检查() {
     List<TemplateRepo.Row> cur = repo.allCurrent();
-    assertThat(cur).hasSize(20);
+    assertThat(cur).hasSize(TemplateKey.values().length * 2);
     assertThat(TemplateStartupCheck.problems(cur)).isEmpty();
   }
 
