@@ -52,8 +52,9 @@ export { expect };
 export type { Page, Request } from '@playwright/test';
 
 /**
- * 页面上那个 antd 弹窗，等它的打开动画放完再交给用例点里面的按钮。
- * 为什么要等（2026-12-11 审批挂起用例偶发失败的第二个根因）：antd 弹窗打开时先挂 `ant-zoom-appear-start`（动画暂停、元素按原尺寸静止不动），
+ * 页面上那个 antd **Modal**（对话框），等它的打开动画放完再交给用例点里面的按钮。
+ * 只认 Modal 用的 `ant-zoom-*` 动画类：Drawer、Popover 之类用别的动画类，这里会直接放行（等不到它们的动画），别拿来等这些（PR #21 审查 🟢4）。
+ * 为什么要等（2026-12-11 本机复现审批挂起用例时另外抓到的问题，**不是** CI 那次"期望 2 实际 1"的原因——那次是 getByText 子串匹配，PR #21 审查 🟢3）：antd 弹窗打开时先挂 `ant-zoom-appear-start`（动画暂停、元素按原尺寸静止不动），
  * 下一步才换成 `ant-zoom-appear-active`，从 scale(0.2) 以触发按钮的位置为原点放大。Playwright 的"可见、稳定"检查在这两步之间就能通过，
  * 算好坐标后动画开始，按钮被缩到别处，鼠标按下 / 抬起落空：点击"完成"了，onOk 却没调（本机限核下 20 次 1 次，撤回确认框）。
  * 动画放完 rc-motion 会去掉 `ant-zoom-*` 类，这里等的是这个状态，不是固定时长。只有一个弹窗时用；关弹窗后用 `expect(…).toBeHidden()`。

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { auditChecks, auditRepo, auditTestFile, auditCi, stripJsComments, blankStrings, topLevelTests, RUNNER, RUN_LINE, SELF_LINE } from './check-checks.mjs';
+import { auditChecks, auditRepo, auditTestFile, auditCi, auditHandScan, HAND_SCAN, stripJsComments, blankStrings, topLevelTests, RUNNER, RUN_LINE, SELF_LINE } from './check-checks.mjs';
 
 const root = join(fileURLToPath(import.meta.url), '..', '..');
 const CI = `jobs:\n  basic:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: 检查脚本的绕过组\n        run: ${SELF_LINE}\n      - name: 检查脚本自己的测试\n        run: ${RUN_LINE}\n      - name: 下一步\n        run: echo ok\n  ci-ok:\n    needs: [basic]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n`;
@@ -194,4 +194,28 @@ test('去注释、去字符串：长度不变；字符串、模板字符串（�
   assert.equal(blankStrings(m).length, m.length);
   assert.match(blankStrings(m), /const y = 1;/);
   assert.match(blankStrings('return /a b/.test(s);'), /^return \/ {3}\/\.test\(s\);$/);
+});
+
+test('先选解析器：真仓库的 HAND_SCAN 名单每行都有效；没用正则的脚本不用登记', () => {
+  const files = { 'scripts/check-a.mjs': "import ts from 'typescript';\n// 注释里的 /x/ 不算\nconst s = 'new RegExp(1)';\n" };
+  assert.deepEqual(auditHandScan(files, {}), []);
+  assert.deepEqual(auditHandScan({ 'scripts/check-a.mjs': 'const r = /x/;' }, { 'check-a.mjs': 'Dockerfile 没有解析器，按行认格式' }), []);
+  assert.ok(Object.keys(HAND_SCAN).length > 0);
+});
+
+test('绕过：用了正则字面量没登记、new RegExp / RegExp(…) 没登记都拦', () => {
+  for (const src of ['const r = /x/;', "const r = new RegExp('x');", "const r = RegExp('x');", 'const r = {}/2; const q = /y/;']) {
+    assert.match(auditHandScan({ 'scripts/check-a.mjs': src }, {}).join('\n'), /没在 check-checks\.mjs 的 HAND_SCAN 登记理由/, src);
+  }
+});
+
+test('绕过：名单里的脚本已删除、已不用正则、理由太短都算无效行', () => {
+  assert.match(auditHandScan({}, { 'check-gone.mjs': '这是一条足够长的登记理由' }).join(), /已经不存在了/);
+  assert.match(auditHandScan({ 'scripts/check-a.mjs': 'const s = 1;' }, { 'check-a.mjs': '这是一条足够长的登记理由' }).join(), /已经不用正则了/);
+  assert.match(auditHandScan({ 'scripts/check-a.mjs': 'const r = /x/;' }, { 'check-a.mjs': '短' }).join(), /至少 10 个字/);
+});
+
+test('绕过：真仓库入口一定带 HAND_SCAN——没登记的正则脚本放进真仓库的文件集也拦', () => {
+  const files = { 'scripts/check-new.mjs': 'const r = /x/;', 'scripts/check-new.test.mjs': GOOD.replace('./check-x.mjs', './check-new.mjs').replace('check(', 'check(') };
+  assert.match(auditChecks(files, CI, SH, HAND_SCAN).join('\n'), /check-new\.mjs：用了正则/);
 });

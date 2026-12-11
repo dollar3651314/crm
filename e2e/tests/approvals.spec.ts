@@ -123,7 +123,8 @@ test('测试单专用区（产品审查 PR #17 🔴1、🟡3、🟡5）：新建
   await expect(page.getByTestId('suspends')).toContainText('风控限制出金');
 
   await box.getByRole('listitem').filter({ hasText: '风控限制出金' }).getByRole('button', { name: '解除这个原因' }).click();
-  await expect(box.getByText('风控限制出金', { exact: true })).toHaveCount(0);
+  // 否定断言用正则（子串语义）：精确匹配反而变弱，"风控限制出金（已解除）"这样的残留也能通过（PR #21 审查 🟢1）
+  await expect(box.getByText(/风控限制出金/)).toHaveCount(0);
   expect(sql(`SELECT status FROM approval WHERE id = ${id};`)).toBe('SUSPENDED');
   await box.getByRole('button', { name: '解除这个原因' }).click();
   await expect(box).toContainText('现在没有挂起原因');
