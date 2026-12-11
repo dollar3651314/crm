@@ -1,0 +1,65 @@
+package app.crm.notify.api;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 模板文字检查 {@link TemplateText#check} 的网址规则和渲染上限（PR #19 测试审查 🔴1、🟡4；纯单元测试，不起 Spring）。
+ * 名单逐条来自审查报告：漏网的都要报 LINK，误报的都要能保存。
+ */
+class TemplateTextTest {
+  /** 查一段正文（E49_ALERT 的正文：变量 operator、staffId、reason、email） */
+  static TemplateText.Problem body(String s) {
+    return TemplateText.checkOne(TemplateKey.E49_ALERT, s, false);
+  }
+
+  static final List<String> MISSES = List.of("Evil.Zone", "evil.Zone", "192.168.1.10/login", "1.2.3.4", "пример.рф", "例子.com", "例子.中国",
+      "x@EVIL.ZONE", "EVIL.GOV", "evil.EDU", "evil.MOBI", "EVIL.TK", "EVIL.LOL", "ｅｖｉｌ．ｃｏｍ", "evil{reason}.com");
+  static final List<String> STILL_BLOCKED = List.of("EVIL.NET.", "xn--80ak6aa92e.com", "evil.COM", "evil.Co", "evil.App", "bit.ly/abc", "T.CO/abc",
+      "mailto:x@evil.com", "https://a.b", "www.example", "evil.com", "crm.app");
+  static final List<String> FALSE_POSITIVES = List.of("Node.js", "README.md", "renewal.log", "certbot.timer", "ID.me", "Go.Live", "ok.thanks", "Hi.you",
+      "done.next", "etc.and", "end.so", "email.no", "evil。com", "v1.2.3", "版本 2.0.1", "3.14", "a.b.c", "config.yml", "data.json", "notes.txt");
+
+  @Test
+  @DisplayName("审查报告里漏网的网址都报 LINK：首字母大写和全大写的冷门顶级域名、IP 地址、非英文域名、全角字母、变量挖掉后连起来的")
+  void 漏网的都报() {
+    for (String s : MISSES) {
+      assertThat(body("请看 " + s + " 处理")).as(s).isNotNull().extracting(TemplateText.Problem::code).isEqualTo("LINK");
+    }
+  }
+
+  @Test
+  @DisplayName("原来就拦的照拦（含 crm.app：app 是真的顶级域名，和 evil.App 一起拦，写进项目地图）")
+  void 原来拦的照拦() {
+    for (String s : STILL_BLOCKED) {
+      assertThat(body("请看 " + s + " 处理")).as(s).isNotNull().extracting(TemplateText.Problem::code).isEqualTo("LINK");
+    }
+  }
+
+  @Test
+  @DisplayName("审查报告里的误报都能保存：文件扩展名（js、md、log、timer、txt、json、yml）、普通英文词、版本号、中文句号（产品决定放行）")
+  void 误报的都放行() {
+    for (String s : FALSE_POSITIVES) {
+      assertThat(body("请看 " + s + " 处理")).as(s).isNull();
+    }
+  }
+
+  @Test
+  @DisplayName("渲染上限：变量按最长的值算；主题 {reason} 写 2 次（2 × 501 > 1000）、正文 {reason} 写 40 次（40 × 501 > 20000）报 TOO_LONG_RENDERED，少一次能保存")
+  void 渲染上限() {
+    assertThat(TemplateText.worstValue("reason")).isEqualTo(501);
+    assertThat(TemplateText.worstValue("staffId")).isEqualTo(201);
+    TemplateText.Problem p = TemplateText.checkOne(TemplateKey.E49_ALERT, "{reason}{reason}", true);
+    assertThat(p).isNotNull();
+    assertThat(p.code()).isEqualTo("TOO_LONG_RENDERED");
+    assertThat(p.detail()).isEqualTo("1000");
+    // 501 + 129 + 201 + 169 = 1000（原文 196 个字，没超 200）
+    assertThat(TemplateText.checkOne(TemplateKey.E49_ALERT, "{reason}{operator}{staffId}" + "a".repeat(169), true)).isNull();
+    assertThat(TemplateText.checkOne(TemplateKey.E49_ALERT, "{reason}{operator}{staffId}" + "a".repeat(170), true)).extracting(TemplateText.Problem::code).isEqualTo("TOO_LONG_RENDERED");
+    assertThat(body("{reason}".repeat(39))).isNull();
+    assertThat(body("{reason}".repeat(40))).extracting(TemplateText.Problem::code, TemplateText.Problem::detail).containsExactly("TOO_LONG_RENDERED", "20000");
+  }
+}

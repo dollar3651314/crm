@@ -1,6 +1,6 @@
 package archfixture.outbox.notify;
 
-/** OutboxSqlTest 的正例：在"允许的包"里写发件箱（反例测试里把 archfixture.outbox.notify 当成允许的包） */
+/** OutboxSqlTest 的正例：反例测试里把这个类（按全名）登记成"只许 INSERT"，它不报 */
 public final class OutboxWriter {
   private OutboxWriter() {}
 

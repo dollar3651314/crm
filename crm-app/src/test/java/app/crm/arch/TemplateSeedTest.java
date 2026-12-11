@@ -10,7 +10,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.expression.StringValue;
@@ -22,46 +26,116 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * 机器检查 M3（第 1 批 D3b，D3 方案）：V6 的种子模板和代码里的目录 {@link TemplateKey} 对得上。
- * 用 JSqlParser 解析 V6 里插 notify_template 的 INSERT（按列名取值，不按位置猜），每个模板键中文、英文各一行、版本 1、先中文后英文，
- * 每一对都用线上保存时同一个检查（{@link TemplateText#check}）过一遍：写法对、没有目录以外的变量、必须的变量都在、没有网址和坏字符。
- * 目录里有、种子里没有的键也报（发信时会因为缺模板失败）。
+ * 机器检查 M3（第 1 批 D3b，D3 方案；PR #19 测试审查 🟡3 改成扫全部迁移）：通知模板只能由 V6 的种子写进库，种子和代码里的目录 {@link TemplateKey} 对得上。
+ * <ol>
+ *   <li>读 db/migration 下全部 .sql（不只读 V6），按语句切开（跳过字符串、反引号、注释里的分号）；去掉注释、反引号后提到 notify_template
+ *       （不分大小写，带库名也算）的语句，只能在 V6 里，而且只能是三种：CREATE TABLE notify_template、两个拦改删的触发器、
+ *       {@code INSERT INTO notify_template (…) VALUES …}（不带 IGNORE、库名、反引号；REPLACE 不行），其余一律报；</li>
+ *   <li>INSERT 用 JSqlParser 解析（按列名取值，不按位置猜），每个模板键中文、英文各一行、版本 1、先中文后英文，
+ *       每一对都用线上保存时同一个检查（{@link TemplateText#check}）过一遍；目录里有、种子里没有的键也报。</li>
+ * </ol>
+ * 库里的另一道：应用启动时 {@code TemplateStartupCheck} 核对每个模板键当前版本的中英两行都在、都过 TemplateText.check（不管是哪个迁移写的），
+ * {@code TemplateStartupCheckTest} 在 Flyway 跑完的库上跑它。
  */
 class TemplateSeedTest {
-  static final Path V6 = Path.of("src/main/resources/db/migration/V6__notify_template.sql");
+  static final Path MIGRATIONS = Path.of("src/main/resources/db/migration");
+  static final Path V6 = MIGRATIONS.resolve("V6__notify_template.sql");
+  static final String V6_NAME = "V6__notify_template.sql";
 
   /** 种子里的一行 */
   record Seed(String key, String lang, long version, String subject, String body) {}
 
-  /** 从迁移脚本里切出 INSERT INTO notify_template 语句（跳过字符串里的分号），用 JSqlParser 解析 */
+  /** 按分号切语句（字符串、反引号、双引号里的分号不算），去掉行注释（两个减号、井号）和块注释 */
+  static List<String> statements(String sql) {
+    List<String> out = new ArrayList<>();
+    StringBuilder cur = new StringBuilder();
+    int n = sql.length();
+    for (int i = 0; i < n; i++) {
+      char c = sql.charAt(i);
+      if (c == '\'' || c == '"' || c == '`') {
+        cur.append(c);
+        for (i++; i < n; i++) {
+          char d = sql.charAt(i);
+          cur.append(d);
+          if (d == '\\' && c != '`' && i + 1 < n) cur.append(sql.charAt(++i));
+          else if (d == c) {
+            if (i + 1 < n && sql.charAt(i + 1) == c) cur.append(sql.charAt(++i));
+            else break;
+          }
+        }
+      } else if ((c == '-' && i + 1 < n && sql.charAt(i + 1) == '-') || c == '#') {
+        while (i < n && sql.charAt(i) != '\n') i++;
+        cur.append('\n');
+      } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {
+        int e = sql.indexOf("*/", i + 2);
+        i = e < 0 ? n : e + 1;
+        cur.append(' ');
+      } else if (c == ';') {
+        if (!cur.toString().isBlank()) out.add(cur.toString().strip());
+        cur.setLength(0);
+      } else {
+        cur.append(c);
+      }
+    }
+    if (!cur.toString().isBlank()) out.add(cur.toString().strip());
+    return out;
+  }
+
+  /** 去掉反引号后提到 notify_template（带库名也算） */
+  static boolean mentions(String st) {
+    return st.replace("`", "").toLowerCase(Locale.ROOT).contains("notify_template");
+  }
+
+  static final Pattern CREATE = Pattern.compile("CREATE TABLE notify_template \\(.*", Pattern.DOTALL);
+  static final Pattern TRIGGER = Pattern.compile(
+      "CREATE TRIGGER notify_template_no_(update|delete) BEFORE (UPDATE|DELETE) ON notify_template FOR EACH ROW\\s+"
+          + "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'notify_template is append-only'");
+  static final Pattern INSERT = Pattern.compile("INSERT INTO notify_template \\(.*", Pattern.DOTALL);
+
+  /** 迁移文件名 → 内容 */
+  static Map<String, String> migrations(Path dir) throws IOException {
+    Map<String, String> out = new TreeMap<>();
+    try (Stream<Path> s = Files.list(dir)) {
+      for (Path p : s.filter(x -> x.toString().endsWith(".sql")).toList()) out.put(p.getFileName().toString(), Files.readString(p));
+    }
+    return out;
+  }
+
+  /** 全部迁移里提到 notify_template 但不是 V6 那三种写法的语句 */
+  static List<String> statementProblems(Map<String, String> files) {
+    List<String> bad = new ArrayList<>();
+    files.forEach((name, sql) -> {
+      for (String st : statements(sql)) {
+        if (!mentions(st)) continue;
+        String head = st.length() > 80 ? st.substring(0, 80) + "…" : st;
+        if (!name.equals(V6_NAME)) {
+          bad.add(name + "：只有 V6 能写 notify_template（新版本只能从后台保存，才有审计和提醒）：" + head);
+        } else if (!(CREATE.matcher(st).matches() || TRIGGER.matcher(st).matches() || INSERT.matcher(st).matches())) {
+          bad.add(name + "：提到 notify_template 的语句只能是建表、两个触发器、INSERT INTO notify_template (…)：" + head);
+        }
+      }
+    });
+    return bad;
+  }
+
+  /** V6 里的种子行（只取上面认可的 INSERT） */
   static List<Seed> seeds(String sql) throws Exception {
     List<Seed> out = new ArrayList<>();
-    int from = 0;
-    while (true) {
-      int i = indexOfIgnoreCase(sql, "INSERT INTO notify_template", from);
-      if (i < 0) return out;
-      int end = i;
-      boolean q = false;
-      for (; end < sql.length(); end++) {
-        char c = sql.charAt(end);
-        if (c == '\'') q = !q;
-        else if (c == ';' && !q) break;
-      }
-      Insert ins = (Insert) CCJSqlParserUtil.parse(sql.substring(i, end));
+    for (String st : statements(sql)) {
+      if (!INSERT.matcher(st).matches()) continue;
+      Insert ins = (Insert) CCJSqlParserUtil.parse(st);
       List<String> cols = ins.getColumns().stream().map(Column::getColumnName).toList();
       ExpressionList<?> rows = ins.getValues().getExpressions();
-      for (Expression row : rows) {
+      // 只有一行时 JSqlParser 直接给这一行的值，不套一层
+      List<?> all = !rows.isEmpty() && !(rows.get(0) instanceof List<?>) ? List.of(rows) : rows;
+      for (Object row : all) {
         List<?> vals = (List<?>) row;
         Map<String, Object> m = new LinkedHashMap<>();
         for (int c = 0; c < cols.size(); c++) m.put(cols.get(c), vals.get(c));
         out.add(new Seed(str(m.get("template_key")), str(m.get("lang")), ((LongValue) m.get("version")).getValue(), str(m.get("subject")), str(m.get("body"))));
       }
-      from = end;
     }
-  }
-
-  private static int indexOfIgnoreCase(String s, String what, int from) {
-    return s.toLowerCase(java.util.Locale.ROOT).indexOf(what.toLowerCase(java.util.Locale.ROOT), from);
+    return out;
   }
 
   private static String str(Object e) {
@@ -96,8 +170,12 @@ class TemplateSeedTest {
   }
 
   @Test
-  @DisplayName("M3：V6 种子 = 目录的 10 个键 × 中英，版本 1，先中文后英文，每份都过保存时的检查（必须变量都在、没有别的变量）")
+  @DisplayName("M3：全部迁移里只有 V6 提到 notify_template（建表、触发器、种子）；V6 种子 = 目录的 10 个键 × 中英，版本 1，先中文后英文，每份都过保存时的检查")
   void 种子和目录一致() throws Exception {
+    Map<String, String> files = migrations(MIGRATIONS);
+    assertThat(files).as("读的是整个目录").containsKeys("V1__doc_seq.sql", V6_NAME).hasSizeGreaterThanOrEqualTo(7);
+    assertThat(statementProblems(files)).isEmpty();
+    assertThat(statements(files.get(V6_NAME)).stream().filter(TemplateSeedTest::mentions)).as("V6：建表、两个触发器、一条种子").hasSize(4);
     List<Seed> s = seeds(Files.readString(V6));
     assertThat(s).hasSize(TemplateKey.values().length * 2);
     assertThat(problems(s)).isEmpty();
@@ -126,5 +204,37 @@ class TemplateSeedTest {
     lines[zh] = b;
     lines[zh + 1] = a;
     assertThat(problems(seeds(String.join("\n", lines)))).containsExactly("STAFF_CODE：英文要紧跟在中文后面（先中文后英文）");
+  }
+
+  @Test
+  @DisplayName("M3 反例（PR #19 测试审查 🟡3）：V6 末尾多插一版钓鱼邀请信，表名加反引号、带库名、INSERT IGNORE、REPLACE、放进新的 V7 都报；V6 改出别的语句也报；注释里写的不算")
+  void 反例_写法和位置() throws Exception {
+    Map<String, String> files = migrations(MIGRATIONS);
+    String v6 = files.get(V6_NAME);
+    String row = " (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES "
+        + "('STAFF_INVITE', 'zh', 2, '邀请', '访问 evil.com 登录 {link} {role} {deadline}', 'SYSTEM', NULL, UTC_TIMESTAMP(3));";
+    for (String head : List.of("INSERT INTO `notify_template`", "INSERT INTO crm_test.notify_template", "INSERT IGNORE INTO notify_template",
+        "REPLACE INTO notify_template", "insert into `crm`.`NOTIFY_TEMPLATE`")) {
+      Map<String, String> f = new TreeMap<>(files);
+      f.put(V6_NAME, v6 + "\n" + head + row + "\n");
+      assertThat(statementProblems(f)).as(head).singleElement().asString().startsWith(V6_NAME + "：提到 notify_template 的语句只能是");
+    }
+    // 照规矩写的第 2 版：写法过了，种子检查报版本
+    assertThat(problems(seeds(v6 + "\nINSERT INTO notify_template" + row))).contains("STAFF_INVITE/zh：种子的版本要是 1", "STAFF_INVITE/zh：重复");
+    // 放进新的迁移文件
+    Map<String, String> f = new TreeMap<>(files);
+    f.put("V8__x.sql", "INSERT INTO notify_template" + row);
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V8__x.sql：只有 V6 能写 notify_template");
+    f.put("V8__x.sql", "UPDATE notify_template SET body = 'x';");
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V8__x.sql：");
+    // V6 里加 DROP TRIGGER
+    f = new TreeMap<>(files);
+    f.put(V6_NAME, v6 + "\nDROP TRIGGER notify_template_no_update;\n");
+    assertThat(statementProblems(f)).singleElement().asString().contains("DROP TRIGGER");
+    // 注释、字符串里的分号不切断语句；注释里提到表名不算
+    f = new TreeMap<>(files);
+    f.put("V8__x.sql", "-- INSERT INTO notify_template x;\n/* REPLACE INTO notify_template; */\n# notify_template;\nSELECT 'a;b' FROM dual;");
+    assertThat(statementProblems(f)).isEmpty();
+    assertThat(statements("SELECT 'a;b', `c;d`, \"e;f\"; SELECT 'it''s;'")).containsExactly("SELECT 'a;b', `c;d`, \"e;f\"", "SELECT 'it''s;'");
   }
 }

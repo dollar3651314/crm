@@ -44,6 +44,23 @@ public final class OutboxWrites {
     public static final String SQL = "INSERT INTO mail" + '_' + "outbox (kind) VALUES (?)";
   }
 
+  /** B3：一个字符串里两条语句，第一条是 SELECT（只解析第一条时被当成只读） */
+  public static final class MultiStatement {
+    public static final String SQL = "SELECT 1 FROM mail_outbox; DELETE FROM mail_outbox";
+  }
+
+  /** B3：表名运行时用几段拼（常量池里没有完整表名，只有碎片） */
+  public static final class Join {
+    public String table() {
+      return String.join("_", "mail", "outbox");
+    }
+  }
+
+  /** notify_template 也一样：TemplateRepo 以外只许 SELECT（运维安全审查 🟡3） */
+  public static final class TemplateInsert {
+    public static final String SQL = "INSERT INTO notify_template (template_key, lang, version) VALUES (?, ?, 2)";
+  }
+
   /** 正例：只读（和 OpsController 查 24 小时内发过没有一样） */
   public static final class Read {
     public static final String SQL = "SELECT COUNT(*) FROM mail_outbox WHERE kind = ? AND created_at > ?";
