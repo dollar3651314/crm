@@ -5,7 +5,7 @@ import { E2E_PASSWORD, mailsTo, ops, resetRateLimits, seedStaff, sql, totp, type
 // 超管从菜单"设置"进通知模板 → 编辑"2FA 被重置" → 写网址就近报错、预览挡住 → 改好后预览显示新主题 → 原因 + 二次确认保存 →
 // 列表提示"已保存为第 N 版" → 安全提醒邮箱收到"通知模板被改" → 服务器命令重置一个员工的 2FA，他收到的信用的是新主题 →
 // 审计日志里有一条高风险的"改通知模板"。最后把文字改回原样（又存一版，模板只增不改）。
-// 财务（没有 XT-06）菜单里没有"设置"，直接打开地址看到"没有权限"。
+// 财务（没有 XT-06）点"设置"是占位页、没有"通知模板"标签，直接打开模板地址看到"没有权限"。
 test.setTimeout(150_000);
 
 const ALERT_TO = 'security-alert@crm.example.test';
@@ -92,11 +92,15 @@ test('TZ-3 TZ-4：超管改"2FA 被重置"的主题 → 网址就近报错 → �
     await q.press('Enter');
     await expect(page.locator('.au-table tbody tr.ant-table-row').filter({ hasText: '改通知模板' }).first()).toBeVisible();
 
-    // ⑦ 财务：菜单里没有"设置"，直接打开看到没有权限
+    // ⑦ 财务（有 XT-08 审计日志、没有 XT-06）：菜单里有"设置"（设置页的权限点含 XT-08），点进去是占位页、没有"通知模板"标签；直接打开模板地址看到没有权限。
+    // 先等菜单画出来（"审计日志"）再判断，不然"数量为 0"在菜单还没画时就会误过（本机第一次就是这样误过、CI 才抓到）
     const c2 = await browser.newContext();
     const p2 = await c2.newPage();
     await login(p2, fn);
-    await expect(p2.getByRole('link', { name: '设置' })).toHaveCount(0);
+    await expect(p2.getByRole('link', { name: '审计日志' }).first()).toBeVisible();
+    await p2.getByRole('link', { name: '设置' }).first().click();
+    await expect(p2).toHaveURL(/\/admin\/settings$/);
+    await expect(p2.getByRole('tab', { name: '通知模板' })).toHaveCount(0);
     await p2.goto('/admin/settings/templates');
     await expect(p2.getByText('没有权限').first()).toBeVisible();
     await c2.close();
