@@ -116,7 +116,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     List<String> keys = new ArrayList<>();
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
-        "ROLE_PERMS", "CERT_EXPIRY");
+        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
     assertThat(list.get(4).get("audience").asString()).isEqualTo("SECURITY");
@@ -285,6 +285,32 @@ class TemplateAdminTest extends ConcurrencySupport {
         assertThat(tplAudits()).isEqualTo(a0);
       }
     }
+  }
+
+  @Test
+  @DisplayName("PR #23 联合审查 🟢 验证码类的信（STAFF_CODE、CUST_CODE）主题里放 {code}：中英文各试，保存、预览都 400 CODE_IN_SUBJECT 指到主题，什么都不写；正文里放照常能存")
+  void 验证码不许放主题() throws Exception {
+    long v0 = versions();
+    long a0 = tplAudits();
+    for (String key : List.of("STAFF_CODE", "CUST_CODE")) {
+      Map<String, String> base = text(key, version(key));
+      for (String f : List.of("zhSubject", "enSubject")) {
+        for (String subject : List.of("{code}", "验证码 {code}", "Your code: {code}")) {
+          Map<String, Object> body = draft(base, Map.of(f, subject), version(key));
+          JsonNode p = body(preview(key, body).andExpect(status().isBadRequest()));
+          assertThat(p.get("fields").get(field(f)).get("code").asString()).as("预览 %s %s %s", key, f, subject).isEqualTo("CODE_IN_SUBJECT");
+          JsonNode r = body(save(key, body).andExpect(status().isBadRequest()));
+          assertThat(r.get("fields").get(field(f)).get("code").asString()).as("保存 %s %s %s", key, f, subject).isEqualTo("CODE_IN_SUBJECT");
+          assertThat(r.get("fields").get(field(f)).get("detail").asString()).isEqualTo("code");
+          assertThat(versions()).isEqualTo(v0);
+          assertThat(tplAudits()).isEqualTo(a0);
+        }
+      }
+    }
+    // 对照：同样的改法放在正文里照常能存（规则只管主题）
+    Map<String, String> base = text("CUST_CODE", version("CUST_CODE"));
+    save("CUST_CODE", draft(base, Map.of("zhBody", "验证码 {code}，{minutes} 分钟内有效。"), version("CUST_CODE"))).andExpect(status().isOk());
+    assertThat(versions()).isEqualTo(v0 + 2);
   }
 
   @Test
@@ -491,8 +517,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(versions()).isEqualTo(v0);
     assertThat(tplAudits()).isEqualTo(a0);
     assertThat(outbox()).isEqualTo(o0);
-    // 发给员工本人的 4 个照样能改
-    for (JsonNode i : items) if (i.get("editable").asBoolean()) assertThat(i.get("audience").asString()).isEqualTo("STAFF");
+    // 发给员工本人的 4 个和发给客户的 5 个照样能改（安全提醒仍然只读）
+    for (JsonNode i : items) if (i.get("editable").asBoolean()) assertThat(i.get("audience").asString()).isIn("STAFF", "CUSTOMER");
   }
 
   @Test

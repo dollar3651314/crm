@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
  *       控制字符、方向控制、零宽字符等（{@code SafeText.BAD_CHAR}）、连着超过 3 个组合附加符、行首单独的组合附加符都不许；
  *       不许写网址（链接只能来自 {@code {link}} 变量：防止后台账号被盗后把邀请信改成钓鱼链接，D3 方案攻击者走查）。</li>
  *   <li>每种语言的主题 + 正文合起来要用到全部必须的变量；用到目录以外的变量不让保存。</li>
+ *   <li>验证码类的信（STAFF_CODE、CUST_CODE）主题里不许放 {@code {code}}：主题会出现在锁屏和通知栏里。</li>
  * </ul>
  */
 public final class TemplateText {
@@ -36,6 +37,8 @@ public final class TemplateText {
   public static final int RENDERED_SUBJECT_MAX = 1000;
   public static final int RENDERED_BODY_MAX = 20000;
   public static final Pattern NAME = Pattern.compile("[a-z][A-Za-z]{0,31}");
+  /** 验证码类的信：主题里不许出现 {@code {code}}（{@link #check} 报 CODE_IN_SUBJECT） */
+  static final Set<TemplateKey> CODE_KEYS = Set.of(TemplateKey.STAFF_CODE, TemplateKey.CUST_CODE);
   /** 长得像花括号的字：全角、小写变体、装饰用 */
   static final String LOOKALIKE = "｛｝﹛﹜❴❵︷︸";
   /**
@@ -104,7 +107,7 @@ public final class TemplateText {
 
   private static final Pattern MARK = Pattern.compile("\\p{M}");
 
-  /** 一处问题：code 是 EMPTY / TOO_LONG / BAD_CHAR / VAR_SYNTAX / UNKNOWN_VAR / MISSING_VAR / LINK / TOO_LONG_RENDERED；detail 是变量名、字符（U+XXXX）或上限 */
+  /** 一处问题：code 是 EMPTY / TOO_LONG / BAD_CHAR / VAR_SYNTAX / UNKNOWN_VAR / MISSING_VAR / LINK / TOO_LONG_RENDERED / CODE_IN_SUBJECT（验证码类的信主题里有 {code}）；detail 是变量名、字符（U+XXXX）或上限 */
   public record Problem(String code, String detail) {
     public Map<String, Object> json() {
       Map<String, Object> m = new LinkedHashMap<>();
@@ -269,6 +272,8 @@ public final class TemplateText {
       Draft d = "zh".equals(lang) ? zh : en;
       if (d == null) d = new Draft(null, null);
       Problem ps = checkOne(key, d.subject(), true, lang);
+      // 验证码类的信，主题里不许放 {code}（PR #23 联合审查 🟢）：主题会显示在锁屏、通知栏、邮件列表里，别人瞄一眼就拿到验证码
+      if (ps == null && CODE_KEYS.contains(key) && vars(d.subject()).contains("code")) ps = new Problem("CODE_IN_SUBJECT", "code");
       Problem pb = checkOne(key, d.body(), false, lang);
       if (ps != null) out.put(lang + ".subject", ps);
       if (pb != null) out.put(lang + ".body", pb);

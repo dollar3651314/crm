@@ -360,7 +360,15 @@ jobs:
           echo "::add-mask::$tok"
           echo "CRM_E2E_TEST_ADMIN_TOKEN=$tok" >> "$GITHUB_ENV"
           sha=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
-          CRM_DB_PASSWORD=$pw CRM_DB_MIGRATE_PASSWORD=$mig CRM_TOTP_KEY=$totp CRM_TEST_ADMIN_TOKEN_SHA256=$sha docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
+          # 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：compose 里是必填，这里每次随机生成，只进环境、不进仓库和日志
+          dockey=$(openssl rand -base64 32)
+          echo "::add-mask::$dockey"
+          echo "CRM_DOC_KEYS=v1:$dockey" >> "$GITHUB_ENV"
+          echo "CRM_DOC_CURRENT_KEY=1" >> "$GITHUB_ENV"
+          hmackey=$(openssl rand -base64 32)
+          echo "::add-mask::$hmackey"
+          echo "CRM_DOC_HMAC_KEY=$hmackey" >> "$GITHUB_ENV"
+          CRM_DB_PASSWORD=$pw CRM_DB_MIGRATE_PASSWORD=$mig CRM_TOTP_KEY=$totp CRM_TEST_ADMIN_TOKEN_SHA256=$sha CRM_DOC_KEYS="v1:$dockey" CRM_DOC_CURRENT_KEY=1 CRM_DOC_HMAC_KEY=$hmackey docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
       - name: 等 crm-app 起来（迁移跑完才会回 200）
         run: |
           for i in $(seq 1 90); do
@@ -392,12 +400,17 @@ jobs:
           if-no-files-found: error
       - name: 失败时打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1）
         if: failure()
+        # 只用 docker 命令，不用 docker compose：compose 要先解析 compose.yml 里的必填变量（CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV），
+        # 以前这一步自己就报"缺变量"退出，什么日志都没打出来（第 2 批 PR-③ 收尾发现）
         run: |
-          docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml ps -a
+          docker ps -a --filter label=com.docker.compose.project=crm
           for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
             docker inspect -f '{{.Name}} 重启={{.RestartCount}} OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$c"
           done
-          docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml logs --no-color --tail 200
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c（最后 200 行）"
+            docker logs --tail 200 "$c" 2>&1
+          done
       # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
       - name: 失败时去掉含测试管理员令牌的 trace
         if: failure()

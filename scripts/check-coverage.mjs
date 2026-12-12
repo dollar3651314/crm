@@ -341,6 +341,7 @@ export function check(table, opts = {}) {
   const pinned = opts.pinned !== false;
   const problems = [];
   const report = [];
+  const KNOWN_AC_KEYS = new Set(['id', 'batch', 'priority', 'tests', 'manual', 'partial', 'dependsOnInferred', 'altPath', 'staging', 'void']);
   const acs = new Map();
   for (const a of table.acs || []) {
     if (!/^AC-\d{2}-\d{2}$/.test(a.id)) problems.push(`AC 编号格式不对：${a.id}`);
@@ -351,6 +352,10 @@ export function check(table, opts = {}) {
     } else if (!Number.isInteger(a.batch) || a.batch < 0 || a.batch > 8) problems.push(`${a.id} 的 batch 不对：${a.batch}`);
     if (!['P0', 'P1', 'P2'].includes(a.priority) && !a.void) problems.push(`${a.id} 的优先级不对：${a.priority}`);
     if (!Array.isArray(a.tests)) problems.push(`${a.id} 的 tests 要是数组`);
+    for (const k of Object.keys(a)) {
+      if (k.startsWith('_')) continue;
+      if (!KNOWN_AC_KEYS.has(k)) problems.push(`${a.id} 有不认识的键：${k}（只认 ${[...KNOWN_AC_KEYS].join('、')}）`);
+    }
     if ('partial' in a && (typeof a.partial !== 'string' || !a.partial.trim())) problems.push(`${a.id} 的 partial 要写清还差哪一半、在哪一批补`);
     if ('staging' in a && (typeof a.staging !== 'string' || !/^未验证：\S/.test(a.staging))) problems.push(`${a.id} 的 staging 要写成"未验证：原因"`);
     a._auto = false;

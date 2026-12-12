@@ -63,9 +63,9 @@ public final class TemplateMailer {
     return TemplateText.withTail(key, TemplateText.render(body, n -> key.vars().contains(n) ? vars.get(n, lang) : null), lang);
   }
 
-  /** 发给员工本人 */
+  /** 发给员工本人或客户本人（客户邮件的正文在同一个模板表里，Amos 2026-12-11 裁决） */
   public void send(TemplateKey key, String to, MailVars vars) {
-    if (key.audience != TemplateKey.Audience.STAFF) throw new IllegalArgumentException(key + " 是安全提醒，用 alert");
+    if (key.audience == TemplateKey.Audience.SECURITY) throw new IllegalArgumentException(key + " 是安全提醒，用 alert");
     Rendered r = render(key, vars);
     outbox.enqueueRaw(key.kind, to, r.subject(), r.body());
   }

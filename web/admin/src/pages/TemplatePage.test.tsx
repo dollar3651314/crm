@@ -5,6 +5,7 @@ import { App } from '../App';
 import i18n from '../i18n';
 import { ME, apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
+import { audienceText } from './TemplatePage';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -64,6 +65,32 @@ test('TZ-3 入口：有 XT-06 的人点"设置"进通知模板列表（10 个里
   expect(within(tabs).getByRole('tab', { name: '通知模板' }).getAttribute('aria-selected')).toBe('true');
   expect(within(tabs).getByRole('tab', { name: '审计日志' }).getAttribute('href')).toBe('/audit');
   expect(screen.getByTestId('edit-STAFF_CODE').getAttribute('href')).toBe('/settings/templates/STAFF_CODE');
+});
+
+test('客户模板（第 2 批 PR-③ 起）：列表和编辑页的"发给谁"显示"客户本人"，不冒充"安全提醒邮箱"（第 2 轮 🟡6）', async () => {
+  const cust = { key: 'CUST_CODE', nameZh: '客户注册验证码', nameEn: 'Customer sign-up code', audience: 'CUSTOMER', version: 1, changed: false, zhSubject: '验证码', enSubject: 'Verification code' };
+  loggedIn({ [LIST]: () => json({ items: [...rows, cust] }) }, SA6);
+  const { unmount } = renderAt('/settings');
+  const table = await screen.findByRole('table', {}, LONG);
+  const tr = within(table).getByText('客户注册验证码').closest('tr') as HTMLElement;
+  expect(within(tr).getByText('客户本人')).toBeTruthy();
+  expect(within(table).getAllByText('安全提醒邮箱')).toHaveLength(1);
+  unmount();
+  await i18n.changeLanguage('en');
+  renderAt('/settings');
+  const t2 = await screen.findByRole('table', {}, LONG);
+  const tr2 = within(t2).getByText('Customer sign-up code').closest('tr') as HTMLElement;
+  expect(within(tr2).getByText('The customer')).toBeTruthy();
+});
+
+test('audienceText：三种都有中英文，认不得的原样显示', async () => {
+  const t = i18n.getFixedT('zh-CN');
+  expect(audienceText(t, 'STAFF')).toBe('员工本人');
+  expect(audienceText(t, 'CUSTOMER')).toBe('客户本人');
+  expect(audienceText(t, 'SECURITY')).toBe('安全提醒邮箱');
+  expect(audienceText(t, 'OTHER')).toBe('OTHER');
+  const e = i18n.getFixedT('en');
+  expect(audienceText(e, 'CUSTOMER')).toBe('The customer');
 });
 
 test('没有 XT-06：直接输网址进模板列表、编辑页都是"没有权限"，不调模板接口；只有别的设置权限点的人点"设置"看到占位页', async () => {

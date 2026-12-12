@@ -70,6 +70,19 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(409).body(body);
   }
 
+  /**
+   * 上传超过 {@code spring.servlet.multipart.max-file-size}（10 MB）/ {@code max-request-size}：Tomcat 解析 multipart 时就拒，还没进控制器。
+   * 回 413 + 和控制器同一句话（第 2 轮 🟡3：以前经 Nginx 回 HTML、不经 Nginx 回通用的 HTTP_413）。
+   */
+  @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+  public ResponseEntity<Map<String, Object>> tooLarge(org.springframework.web.multipart.MaxUploadSizeExceededException e) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("code", "DOC_TOO_LARGE");
+    body.put("message", "单个文件不能超过 10 MB，一次提交合计不能超过 45 MB");
+    body.put("traceId", MDC.get(TraceIdFilter.MDC_KEY));
+    return ResponseEntity.status(413).body(body);
+  }
+
   @ExceptionHandler(Exception.class)
   public ResponseEntity<Map<String, Object>> other(Exception e) {
     String trace = MDC.get(TraceIdFilter.MDC_KEY);

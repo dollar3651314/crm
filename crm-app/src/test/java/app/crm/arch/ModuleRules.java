@@ -14,7 +14,7 @@ import java.util.List;
  */
 final class ModuleRules {
   static final List<String> MODULES = List.of("identity", "customer", "tradeacct", "funds", "payment", "mtsync", "ib", "rebate", "sales",
-      "approval", "recon", "risk", "notify", "admin");
+      "approval", "recon", "risk", "notify", "admin", "kyc");
 
   private ModuleRules() {}
 

@@ -95,6 +95,21 @@ class TemplateTextTest {
   }
 
   @Test
+  @DisplayName("PR #23 联合审查 🟢 验证码类的信主题里不许放 {code}：STAFF_CODE、CUST_CODE 中英文都报 CODE_IN_SUBJECT（只报主题）；正文里放、别的信不受影响")
+  void 验证码不许放主题() {
+    for (TemplateKey k : List.of(TemplateKey.STAFF_CODE, TemplateKey.CUST_CODE)) {
+      String body = k == TemplateKey.CUST_CODE ? "验证码 {code}，{minutes} 分钟内有效。" : "验证码 {code}";
+      assertThat(TemplateText.check(k, new TemplateText.Draft("验证码 {code}", body), new TemplateText.Draft("Code", body)))
+          .containsOnlyKeys("zh.subject").extractingByKey("zh.subject").extracting(TemplateText.Problem::code, TemplateText.Problem::detail)
+          .containsExactly("CODE_IN_SUBJECT", "code");
+      assertThat(TemplateText.check(k, new TemplateText.Draft("验证码", body), new TemplateText.Draft("{code}", body))).containsOnlyKeys("en.subject");
+      assertThat(TemplateText.check(k, new TemplateText.Draft("验证码", body), new TemplateText.Draft("Code", body))).as("正文里放照常能过").isEmpty();
+    }
+    // 只有这两种信受这条规则管
+    assertThat(TemplateText.CODE_KEYS).containsExactlyInAnyOrder(TemplateKey.STAFF_CODE, TemplateKey.CUST_CODE);
+  }
+
+  @Test
   @DisplayName("固定结尾算进上限：员工模板正文的最坏长度加上空行和固定结尾（中文 2 + 15 字）；安全提醒模板没有固定结尾、整份不能改")
   void 固定结尾算进上限() {
     String tail = TemplateKey.STAFF_CODE.fixedTail("zh");
@@ -114,7 +129,8 @@ class TemplateTextTest {
     assertThat(TemplateText.withTail(TemplateKey.E49_ALERT, "正文", "zh")).isEqualTo("正文");
     assertThat(TemplateKey.E49_ALERT.fixedTail("zh")).isNull();
     assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))
-        .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE");
+        .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE", "CUST_CODE", "CUST_REGISTERED",
+            "CUST_IB_NEW_CUSTOMER", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED");
   }
 
   @Test
@@ -124,7 +140,12 @@ class TemplateTextTest {
         TemplateKey.STAFF_CODE, java.util.List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately."),
         TemplateKey.E49_REBOUND, java.util.List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately."),
         TemplateKey.E49_RESET, java.util.List.of("不是你申请的重置请马上联系超管。", "If you did not request this reset, contact a super admin immediately."),
-        TemplateKey.STAFF_INVITE, java.util.List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。", "Not expecting this invitation? Do not open the link; just delete this email."));
+        TemplateKey.STAFF_INVITE, java.util.List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。", "Not expecting this invitation? Do not open the link; just delete this email."),
+        TemplateKey.CUST_CODE, java.util.List.of("不是你本人操作请忽略这封信，也不要把验证码给别人。", "If this was not you, ignore this email and never share the code."),
+        TemplateKey.CUST_REGISTERED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_IB_NEW_CUSTOMER, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_KYC_APPROVED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_KYC_REJECTED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
     for (TemplateKey k : TemplateKey.values()) {
       if (want.containsKey(k)) {
         assertThat(k.fixedTail("zh")).as(k + " zh").isEqualTo(want.get(k).get(0));

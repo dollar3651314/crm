@@ -34,6 +34,19 @@ crm:
     # "越权·★"补记不自己跑（用例手动调 StarRefusalAudit.flushExpired / flushAll，结果确定）
     star-audit-flush-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
+  # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
+  doc:
+    keys: v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=,v2:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    current-key: 2
+    hmac-key: AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=
+  kyc:
+    dir: ${java.io.tmpdir}/crm-kyc-test
+  # 不接受注册的国家 / 地区：仓库里<b>唯一</b>写了清单的地方（第 2 轮 🟡5），只给 crm-app 的单元 / 接口测试用——
+  # AC-01-55、KYC 的居住国家 / 国籍用例要有被拒的国家才测得到。清单照说明书的规格占位（美国、欧盟 / 欧洲经济区、FATF 高风险），不是合规结论。
+  # 别处一律默认空（application.yml、compose、crm install 的 .env 模板）：生产由 ProductionGuard 要求必须填，测试服填什么由 Amos 定
+  # （Amos 2026-12-11 裁决第 3 条）。
+  registration:
+    excluded-countries: US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,SY
   ops:
     token-file: ${java.io.tmpdir}/crm-ops-token-test
 server:

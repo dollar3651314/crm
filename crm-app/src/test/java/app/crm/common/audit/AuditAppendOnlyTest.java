@@ -107,7 +107,7 @@ class AuditAppendOnlyTest {
   @Test
   @DisplayName("只对只增的表收回改删（D3a 超出要求第 4 条）：REVOKE 只出现在 APPEND_ONLY 的表上、每张一条、排在它的 GRANT 前面；普通表、只读表一条 REVOKE 都没有")
   void 只收回只增表的改删() {
-    List<String> tables = List.of("approval", "approval_step", "audit_log", "flyway_schema_history", "notice_read", "notify_template", "permission", "staff", "staff_notice");
+    List<String> tables = List.of("approval", "approval_step", "audit_log", "flyway_schema_history", "notice_read", "notify_template", "permission", "staff", "staff_notice", "wallet_ledger");
     List<String> st = RuntimeGrants.statements("crm", tables, "crm", "%");
     List<String> revokes = st.stream().filter(x -> x.startsWith("REVOKE")).toList();
     assertThat(revokes).hasSize(RuntimeGrants.APPEND_ONLY.size());
