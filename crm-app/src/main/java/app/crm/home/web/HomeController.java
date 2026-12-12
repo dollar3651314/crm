@@ -2,6 +2,7 @@ package app.crm.home.web;
 
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.LoginOnly;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.Perms;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.home.internal.HomeTodoService;
@@ -22,6 +23,7 @@ class HomeController {
   }
 
   @LoginOnly
+  @NoDataScope("待办列的是待领取审批单的张数（只按审批类型的权限点，和审批列表一样，带客户的单按归属过滤见项目索引第 9 节）、没绑 2FA 的员工、没填的提醒邮箱类别，不列客户")
   @GetMapping("/api/admin/home/todos")
   Map<String, Object> todos(HttpServletRequest req) {
     return svc.view(AdminContext.of(req));

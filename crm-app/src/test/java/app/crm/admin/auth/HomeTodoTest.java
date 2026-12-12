@@ -130,6 +130,40 @@ class HomeTodoTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("来源 2 没绑 2FA（PR #26 联合审查 🟢4）：已邀请但邀请链接全被作废的，标题是\"请重发邀请\"、没有截止；看的人重发不了（对方是超管、自己不是）就不给；真的重发邀请以后回到\"还没绑 2FA\"、截止 = 新链接到期")
+  void 邀请链接全作废的待办能处理() throws Exception {
+    LocalDateTime t0 = LocalDateTime.ofInstant(T0, ZoneOffset.UTC);
+    Staff cs = staff("cs", "链接全作废", "INVITED");
+    jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?)", String.format("r%063d", cs.id()),
+        cs.id(), t0.minusHours(1), t0.plusHours(71), t0.minusMinutes(30));
+    Staff sa = staff("sa", "超管链接全作废", "INVITED");
+    jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?)", String.format("r%063d", sa.id()),
+        sa.id(), t0.minusHours(1), t0.plusHours(71), t0.minusMinutes(30));
+
+    Who hr = who(role("todo_resend", "XT-01"), "管员工不是超管");
+    JsonNode b = todos(hr);
+    JsonNode it = byLink(b, "/staff/" + cs.id());
+    assertThat(it.get("source").asString()).isEqualTo("STAFF_2FA");
+    assertThat(it.get("titleZh").asString()).isEqualTo("员工\"链接全作废\"没有有效的邀请链接，请重发邀请");
+    assertThat(it.get("titleEn").asString()).isEqualTo("Staff \"链接全作废\" has no valid invite link; resend the invite");
+    assertThat(it.get("dueAt").isNull()).as("没有截止").isTrue();
+    assertThat(it.get("overdue").asBoolean()).isFalse();
+    assertThat(b.get("items").valueStream().filter(n -> n.get("link").asString().equals("/staff/" + sa.id())).toList())
+        .as("对方是超管、看的人不是超管：重发不了，不给这条").isEmpty();
+
+    Who boss = who("sa", "看待办的超管");
+    assertThat(byLink(todos(boss), "/staff/" + sa.id()).get("titleZh").asString()).as("超管能重发，给").isEqualTo("员工\"超管链接全作废\"没有有效的邀请链接，请重发邀请");
+
+    // 照着待办去员工页重发邀请：这条变回"还没绑 2FA"，截止 = 新链接到期（72 小时）
+    postJson("/api/admin/staff/" + cs.id() + "/resend-invite", OFFICE_IP, Map.of("reason", "链接作废了重发", "confirm", true), hr.c()).andExpect(status().isOk());
+    LocalDateTime exp = jdbc.queryForObject("SELECT MAX(expires_at) FROM staff_invite WHERE staff_id = ? AND revoked_at IS NULL AND used_at IS NULL",
+        LocalDateTime.class, cs.id());
+    JsonNode after = byLink(todos(hr), "/staff/" + cs.id());
+    assertThat(after.get("titleZh").asString()).isEqualTo("员工\"链接全作废\"还没绑 2FA");
+    assertThat(after.get("dueAt").asString()).isEqualTo(wall(exp));
+  }
+
+  @Test
   @DisplayName("来源 3 提醒邮箱（D4-c 接上）：有 XT-04 的人看到\"提醒邮箱有 N 类没填\"，N 随填的类别减少，6 类都填了就没有这一条；没有 XT-04 看不到")
   void 提醒邮箱待办() throws Exception {
     Who can = who(role("todo_alert", "XT-04"), "管提醒邮箱的");

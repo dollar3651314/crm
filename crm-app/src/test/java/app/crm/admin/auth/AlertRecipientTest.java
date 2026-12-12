@@ -413,6 +413,64 @@ class AlertRecipientTest extends ApprovalTestSupport {
     }
   }
 
+  /** 某个 id 之后的 ALERT_CHANGED：被加的那个邮箱 → 这封安全提醒的收件人（按 id 排） */
+  Map<String, List<String>> changedByEmail(long afterId, String... added) {
+    Map<String, List<String>> out = new HashMap<>();
+    for (Map<String, Object> m : jdbc.queryForList("SELECT to_addr, body FROM mail_outbox WHERE kind = 'ALERT_CHANGED' AND id > ? ORDER BY id", afterId)) {
+      String body = (String) m.get("body");
+      List<String> hit = java.util.Arrays.stream(added).filter(e -> body.contains("添加了提醒收件人 " + e)).toList();
+      assertThat(hit).as("每封安全提醒只说一个被加的邮箱：" + body).hasSize(1);
+      out.computeIfAbsent(hit.get(0), k -> new ArrayList<>()).add((String) m.get("to_addr"));
+    }
+    return out;
+  }
+
+  @Test
+  @DisplayName("并发往同一类加两个不同的邮箱（PR #26 联合审查 🟡4）：添加先锁住这一类，后到的排在先到的后面，\"改之前的收件人\"含先到的那个；这一类已有邮箱、还是空的两种各 5 轮，两个都成功，两封安全提醒的收件人精确")
+  void 并发加两个不同邮箱改之前的收件人精确() throws Exception {
+    Who can = keeper("并发加不同一");
+    Who can2 = keeper("并发加不同二");
+    for (int round = 0; round < 5; round++) {
+      // 这一类已有 1 个：闸门锁住它，两个添加都排在闸门后面；放开后先排上的先做完，后一个看到 seed + x
+      jdbc.update("DELETE FROM alert_recipient");
+      String seed = "seed" + round + "@example.test";
+      String x = "x" + round + "@example.test";
+      String y = "y" + round + "@example.test";
+      addMailOk(can, "SIG", seed);
+      long before = mailId();
+      List<Res> r = race("SELECT id FROM alert_recipient WHERE category = ? FOR UPDATE", "SIG", () -> addMail(can, "SIG", x).andReturn(),
+          () -> addMail(can2, "SIG", y).andReturn());
+      assertThat(r.stream().map(Res::toString).toList()).as("第 %d 轮（已有邮箱）", round).containsExactly("200 OK", "200 OK");
+      Map<String, List<String>> got = changedByEmail(before, x, y);
+      List<String> first = new ArrayList<>(SECURITY);
+      first.add(seed);
+      List<String> second = new ArrayList<>(first);
+      second.add(x);
+      assertThat(got).as("第 %d 轮（已有邮箱）：先排上的 x 改之前只有 seed，后到的 y 改之前是 seed + x", round).isEqualTo(Map.of(x, first, y, second));
+      assertThat(jdbc.queryForList("SELECT email FROM alert_recipient WHERE category = 'SIG' ORDER BY id", String.class)).containsExactly(seed, x, y);
+
+      // 这一类还是空的：闸门先插一行再回滚，两个添加都等它；放开后两边只锁得到"空位"，插入时 MySQL 判一方死锁，那一方整个重来、看到先提交的那个
+      jdbc.update("DELETE FROM alert_recipient");
+      String p = "p" + round + "@example.test";
+      String q = "q" + round + "@example.test";
+      long before2 = mailId();
+      List<Res> r2 = race(c -> {
+        try (var ps = c.prepareStatement("INSERT INTO alert_recipient (category, email, created_at) VALUES ('RECON', 'gate@example.test', UTC_TIMESTAMP(3))")) {
+          ps.execute();
+        }
+      }, () -> addMail(can, "RECON", p).andReturn(), () -> addMail(can2, "RECON", q).andReturn());
+      assertThat(r2.stream().map(Res::toString).toList()).as("第 %d 轮（空的一类）：两个都成功，不会被当成重复", round).containsExactly("200 OK", "200 OK");
+      Map<String, List<String>> got2 = changedByEmail(before2, p, q);
+      List<String> withP = new ArrayList<>(SECURITY);
+      withP.add(p);
+      List<String> withQ = new ArrayList<>(SECURITY);
+      withQ.add(q);
+      assertThat(got2).as("第 %d 轮（空的一类）：先提交的那个改之前没有人，后提交的改之前是先提交的那个", round)
+          .isIn(Map.of(p, SECURITY, q, withP), Map.of(q, SECURITY, p, withQ));
+      assertThat(jdbc.queryForList("SELECT email FROM alert_recipient WHERE category = 'RECON' ORDER BY email", String.class)).containsExactly(p, q);
+    }
+  }
+
   @Test
   @DisplayName("两个模板只读：属于安全类（editable = false），模板表里中英各一行第 1 版")
   void 模板只读() {

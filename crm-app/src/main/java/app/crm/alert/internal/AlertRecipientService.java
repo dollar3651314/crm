@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>新加的发一封测试邮件"已加入 crm 提醒"（ALERT_TEST），状态取发件箱那封信的最终结果：PENDING 发送中 / SENT 已发 / FAILED 发送失败；
  *       发不出去邮箱照样保存，FAILED 的可以重发。</li>
  *   <li>每类至少 1 个：删最后一个 409 LAST_ONE。删之前锁住这一类的全部行再数（锁定读，不用 COUNT(*)），两个并发删同一类最后两个只有一个成功。</li>
+ *   <li>添加也先锁住这一类（PR #26 联合审查 🟡4），"改之前的收件人"取锁到的；两个人同时往同一类加，后到的排在先到的后面，安全提醒的收件人含先到的那个。</li>
  *   <li>添加、删除都在<b>同一个事务</b>里：写表、高危审计、安全提醒"提醒收件人被改"（ALERT_CHANGED，发给 SECURITY_ALERT_EMAILS 和这一类改之前的收件人）
  *       一起提交或一起回滚（发件箱本来就是在当前事务里排信）。被拒的请求（400 / 403 / 404 / 409）在事务里抛出，什么都不留。</li>
  * </ul>
@@ -101,10 +102,11 @@ public class AlertRecipientService {
     AlertCategory category = category(categoryCode);
     String email = email(rawEmail);
     LocalDateTime now = ClockConfig.utc(clock);
-    long id = tx.execute(st -> {
-      List<String> before = repo.emailsOf(category.name());
+    long id = withDeadlockRetry(() -> tx.execute(st -> {
+      // 先锁住这一类（PR #26 联合审查 🟡4）：两个人同时往同一类加，后到的等先到的提交，"改之前的收件人"读到的是先到的加完以后的
+      List<String> before = repo.lockCategory(category.name()).stream().map(AlertRecipientRepo.Locked::email).toList();
       if (before.contains(email)) throw duplicate();
-      // 两个人同时加同一个邮箱：后插的等先插的提交后撞唯一键（或被判死锁），都按"已经在这一类里了"回 409
+      // 同一个邮箱被别人刚插进来（还没提交时就锁不到它）：撞唯一键，按"已经在这一类里了"回 409
       long newId = repo.insert(category.name(), email, ctx.staffId(), now);
       if (newId < 0) throw duplicate();
       long mailId = mailer.sendTracked(TemplateKey.ALERT_TEST, email, MailVars.of().put("category", category.nameZh(), category.nameEn()));
@@ -116,7 +118,7 @@ public class AlertRecipientService {
           Map.of("total", before.size() + 1), ip, null, true));
       alertChanged(ctx, true, category, email, before);
       return newId;
-    });
+    }));
     AlertRecipientRepo.Row row = repo.byId(id);
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("id", id);
@@ -161,6 +163,25 @@ public class AlertRecipientService {
     });
     AlertRecipientRepo.Row after = repo.byId(id);
     return Map.of("testStatus", status(after == null ? null : after.mailStatus()));
+  }
+
+  /** 添加最多试几次（遇到死锁整个事务重来） */
+  static final int ADD_TRIES = 3;
+
+  /**
+   * 遇到死锁整个事务重来（最多 {@link #ADD_TRIES} 次）。为什么会死锁：这一类还没有邮箱时，锁这一类只能锁住"这一段空位"（间隙锁），
+   * 两个人的间隙锁不互斥、都锁到了，再各自插入时互相等对方的间隙锁，MySQL 判一方死锁、回滚它整个事务。重来时先到的已经提交，
+   * 后到的锁这一类就会看到它（改之前的收件人含先到的那个；同一个邮箱就 409 DUPLICATE）。死锁时事务已整个回滚，表、审计、发件箱都没留，可以安全重来。
+   * 试满了照常抛出（统一错误处理回 409 STATE_CHANGED，请刷新再试）。
+   */
+  static <T> T withDeadlockRetry(java.util.function.Supplier<T> work) {
+    for (int i = 1; ; i++) {
+      try {
+        return work.get();
+      } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+        if (i >= ADD_TRIES || AlertRecipientRepo.mysqlError(e) != AlertRecipientRepo.DEADLOCK) throw e;
+      }
+    }
   }
 
   /** 安全提醒"提醒收件人被改"：SECURITY_ALERT_EMAILS + 这一类改之前的收件人（删除时含被删的那个；添加时不含新加的，新加的收到的是测试邮件） */

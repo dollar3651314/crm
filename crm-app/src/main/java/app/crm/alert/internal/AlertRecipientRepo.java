@@ -3,7 +3,6 @@ package app.crm.alert.internal;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
@@ -47,7 +46,7 @@ class AlertRecipientRepo {
     return jdbc.queryForList("SELECT DISTINCT a.category FROM alert_recipient a", String.class);
   }
 
-  /** 锁住一类的全部行（按 id 排）：并发删到最后一个时排队，后到的看到锁住时的行数（AC-08-56）。不能用普通 SELECT / COUNT(*)（读的是事务快照） */
+  /** 锁住一类的全部行（按 id 排）：并发删到最后一个时排队，后到的看到锁住时的行数（AC-08-56）；添加时取"改之前的收件人"（PR #26 联合审查 🟡4）。不能用普通 SELECT / COUNT(*)（读的是事务快照） */
   List<Locked> lockCategory(String category) {
     return jdbc.query("SELECT a.id, a.email FROM alert_recipient a WHERE a.category = ? ORDER BY a.id FOR UPDATE OF a",
         (rs, i) -> new Locked(rs.getLong("id"), rs.getString("email")), category);
@@ -60,18 +59,15 @@ class AlertRecipientRepo {
   }
 
   /**
-   * 插一行，返回 id；同一类里已有这个邮箱（别人刚加了同一个）返回 -1。三方同时插同一个唯一键时（例如用例的闸门 + 两个添加），InnoDB 等唯一键的
-   * 两方都先拿共享锁、再要排它锁，其中一方会被判死锁、整个事务已回滚：那也是"别人同时加了同一个"，同样返回 -1（和 TemplateRepo.insert 同一做法）。
-   * 等锁超时不算（照常抛出）。
+   * 插一行，返回 id；同一类里已有这个邮箱（别人刚加了同一个、还没提交时锁这一类锁不到它）返回 -1。
+   * 死锁、等锁超时照常抛出：添加由 {@code AlertRecipientService.withDeadlockRetry} 整个事务重来（PR #26 联合审查 🟡4 以前死锁也算"重复"，
+   * 两个人同时往空的一类加两个不同的邮箱会被误报成"已经在这一类里了"）。
    */
   long insert(String category, String email, long staffId, LocalDateTime now) {
     try {
       return doInsert(category, email, staffId, now);
     } catch (DuplicateKeyException e) {
       return -1;
-    } catch (PessimisticLockingFailureException e) {
-      if (mysqlError(e) == DEADLOCK) return -1;
-      throw e;
     }
   }
 
@@ -104,11 +100,6 @@ class AlertRecipientRepo {
 
   int delete(long id) {
     return jdbc.update("DELETE FROM alert_recipient WHERE id = ?", id);
-  }
-
-  /** 这一类现在的邮箱（按 id 排；添加时取"改之前的收件人"用，和插入在同一事务里） */
-  List<String> emailsOf(String category) {
-    return jdbc.queryForList("SELECT a.email FROM alert_recipient a WHERE a.category = ? ORDER BY a.id", String.class, category);
   }
 
   /** JDBC 驱动对 BIGINT UNSIGNED 可能给 Long 也可能给 BigInteger，统一成 Long */
