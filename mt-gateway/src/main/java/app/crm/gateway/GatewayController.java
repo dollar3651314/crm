@@ -24,7 +24,7 @@ public class GatewayController {
   private final DealFinder deals;
   private final String token;
 
-  GatewayController(Mt5Client client, DealFinder deals, @Value("${GATEWAY_SERVICE_TOKEN:}") String token) {
+  GatewayController(Mt5Client client, DealFinder deals, @Value("${mt-gateway.service-token:${GATEWAY_SERVICE_TOKEN:}}") String token) {
     this.client = client;
     this.deals = deals;
     this.token = token == null ? "" : token.strip();

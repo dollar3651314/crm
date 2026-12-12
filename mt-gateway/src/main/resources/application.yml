@@ -14,6 +14,8 @@ mt-gateway:
   manager-password: ${MT5_MANAGER_PASSWORD:}
   timeout: 10s
   # 对 MT5 的保护（技术方案 4.1；都是推断值，实测后改环境变量）
+  # 内部接口服务令牌：值只来自环境变量，仓库不写（生产必须非空）
+  service-token: ${GATEWAY_SERVICE_TOKEN:}
   limits:
     max-concurrent: ${GATEWAY_MAX_CONCURRENT:4}
     per-second: ${GATEWAY_PER_SECOND:20}
