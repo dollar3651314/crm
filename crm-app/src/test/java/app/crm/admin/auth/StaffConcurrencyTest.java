@@ -317,6 +317,7 @@ class StaffConcurrencyTest extends ConcurrencySupport {
    * 锁顺序机器检查初跑查出的 A 类（Amos 2026-12-12 定改代码）：首位超管激活时作废其余"已邀请"超管，以前在锁住自己的员工行之后
    * 另锁一次超管那一段（otherInvitedSuperAdmins，"员工行 → 超管集合"）；现在一开始锁整段（lockSuperAdminRows）并用锁住时的结果。
    * 两个已邀请的超管同时激活，两个方向各 5 轮：先排队的激活、另一个被作废（409 INVITE_USED），不死锁，正好一个在职超管、两条审计。
+   * <p>只防回归、证明不了修复（PR #24 联合审查 🟡2：这几个用例在 staging 旧代码上也全过）；旧写法由 {@code LockOrderTest}（锁顺序机器检查）拦。
    */
   void twoInvitedActivate(boolean firstC1) throws Exception {
     for (int i = 0; i < 5; i++) {
