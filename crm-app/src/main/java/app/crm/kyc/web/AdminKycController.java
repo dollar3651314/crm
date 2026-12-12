@@ -4,6 +4,7 @@ import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.ApprovalDecisions;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.error.BizException;
+import app.crm.common.text.SafeText;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
 import app.crm.kyc.api.Kyc;
@@ -79,9 +80,19 @@ public class AdminKycController {
       // 每项都要写原因（AC-02-55）；原因码和补充说明都写；长度和 V9 列长一致（超长在入口 400，不撞库 500）
       if (i.item() == null || i.item().isBlank()) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不能为空");
       if (i.item().strip().length() > ITEM_MAX) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项太长");
+      // 驳回项、原因代码会原样给客户看（门户认证页 rejectItems）：只许英文字母、数字、下划线（ID_FRONT、BLURRY 这类代码；PR #25 联合审查 🟡2）
+      if (!code(i.item().strip())) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项只能是英文字母、数字、下划线");
       if (i.reasonCode() != null && i.reasonCode().strip().length() > REASON_CODE_MAX) throw new BizException(400, "REJECT_REASON_INVALID", "原因代码太长");
+      if (i.reasonCode() != null && !i.reasonCode().isBlank() && !code(i.reasonCode().strip())) {
+        throw new BizException(400, "REJECT_REASON_INVALID", "原因代码只能是英文字母、数字、下划线");
+      }
       if (i.reasonText() != null && i.reasonText().codePointCount(0, i.reasonText().length()) > REASON_TEXT_MAX) {
         throw new BizException(400, "REJECT_REASON_INVALID", "补充说明最多 500 个字");
+      }
+      // 补充说明可以换行，别的和驳回原因同一套规则（控制字符、方向控制符、看不见的字、叠字）
+      String bad = i.reasonText() == null ? null : SafeText.firstBad(i.reasonText().replace("\r\n", "\n").replace('\n', ' '));
+      if (bad != null) {
+        throw new BizException(400, "REJECT_REASON_INVALID", "补充说明不能有控制字符、方向控制符或看不见的字（发现 " + bad + "）", Map.<String, Object>of("char", bad));
       }
       if ((i.reasonCode() == null || i.reasonCode().isBlank()) && (i.reasonText() == null || i.reasonText().isBlank())) {
         throw new BizException(400, "REJECT_REASON_REQUIRED", "每项都要写原因");
@@ -126,7 +137,17 @@ public class AdminKycController {
     return Map.of("ok", true);
   }
 
-  /** 这张审批单对应的认证单号；不是 KYC 的单、没有这张单都 404（不加锁） */
+  /** 驳回项、原因代码：只许英文字母、数字、下划线（不用正则逐字判） */
+  static boolean code(String v) {
+    if (v.isEmpty()) return false;
+    for (int k = 0; k < v.length(); k++) {
+      char c = v.charAt(k);
+      if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+  }
+
+    /** 这张审批单对应的认证单号；不是 KYC 的单、没有这张单都 404（不加锁） */
   private Long kycApplicationOf(long approvalId) {
     List<java.util.Map<String, Object>> rows = jdbc.queryForList("SELECT type, ref_id FROM approval WHERE id = ?", approvalId);
     if (rows.isEmpty() || !"KYC".equals(rows.get(0).get("type"))) throw new BizException(404, "NOT_FOUND", "没有这张认证单");

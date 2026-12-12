@@ -537,6 +537,39 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("PR #25 🟡2 逐项原因会给客户看：驳回项、原因代码只许英文字母数字下划线，补充说明和驳回原因同一套字符规则（控制字符、方向控制符、零宽字、叠字都 400），什么都不留；补充说明可以换行")
+  void 逐项原因有控制字符() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服逐项");
+    long rejectAudits = audits(approval, "驳回");
+    long all = audits(approval);
+    String[][] bad = {
+        {"ID_FRONT\u202E", "BLURRY", "看不清", "REJECT_ITEM_INVALID"},
+        {"ID FRONT", "BLURRY", "看不清", "REJECT_ITEM_INVALID"},
+        {"身份证正面", "BLURRY", "看不清", "REJECT_ITEM_INVALID"},
+        {"ID_FRONT", "BLUR\u0007", "看不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "BLURRY\u200B", "看不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "BLURRY", "看不清\u202E请联系", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "BLURRY", "看\u0000不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "BLURRY", "看\u200B不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "BLURRY", "a\u0301\u0301\u0301\u0301", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "BLURRY", "第一行\u2028第二行", "REJECT_REASON_INVALID"},
+    };
+    for (String[] b : bad) {
+      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody(b[0], b[1], b[2], "看不清")).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value(b[3]));
+    }
+    noRejectSideEffects(cid, app, approval, rejectAudits, "逐项原因有坏字符");
+    assertThat(audits(approval)).as("被拒的都不记审计").isEqualTo(all);
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "第一行\r\n第二行", "看不清")).andExpect(status().isOk());
+    assertThat(statusOf(approval)).isEqualTo("REJECTED");
+    assertThat(jdbc.queryForObject("SELECT reason_text FROM kyc_reject_item WHERE application_id = ?", String.class, app)).contains("第二行");
+  }
+
+  @Test
   @DisplayName("🟡9 真并发：同一客户两个标签页同时提交认证，一个成功、一个 409 KYC_PENDING，只有一张单、一张审批单")
   void 并发提交() throws Exception {
     long cid = customer();

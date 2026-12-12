@@ -18,6 +18,20 @@ public final class SafeText {
   public static final Pattern COMBINING_RUN = Pattern.compile("\\p{M}{" + (MAX_COMBINING_RUN + 1) + ",}");
 
   /**
+   * 第一个不合格的字（BAD_CHAR 里的、或连着超过 MAX_COMBINING_RUN 个组合附加符的开头），写成 U+XXXX；都合格返回 null。
+   * 和后台员工名、驳回原因（admin.auth 的 checkChars / ApprovalAdminService.text）同一套规则，给不能依赖 admin 内部类的模块用
+   * （KYC 驳回的逐项原因，PR #25 联合审查 🟡2）。多行文字调用前先把换行换成空格。
+   */
+  public static String firstBad(String value) {
+    if (value == null) return null;
+    java.util.regex.Matcher m = BAD_CHAR.matcher(value);
+    if (m.find()) return String.format("U+%04X", value.codePointAt(m.start()));
+    java.util.regex.Matcher c = COMBINING_RUN.matcher(value);
+    if (c.find()) return String.format("U+%04X", value.codePointAt(c.start()));
+    return null;
+  }
+
+  /**
    * 不许的字、过长的组合附加符串换成看得见的 \\uXXXX（BMP 以外写成 \\u{XXXXX}）；反斜杠本身写成 \\\\。
    * 输出里每个反斜杠都开头一个转义，所以同一个值只能转一次。
    */

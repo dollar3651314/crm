@@ -241,10 +241,10 @@ class LockOrderTest {
   @Test
   @DisplayName("★循环 反例：while 循环、forEach 的 lambda 也走两遍")
   void 循环第二圈_while和forEach() {
-    String w = "class Svc { Db db;\n @Transactional void entry() {\n int i = 0;\n while (i++ < 3) {\n " + CUSTOMER + "\n " + APPROVAL + "\n }\n }\n}\n";
-    one(run(w), LockOrder.R_ORDER, "「审批单」", "「客户行」");
-    String f = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) {\n ids.forEach(id -> {\n " + CUSTOMER + "\n " + APPROVAL + "\n });\n }\n}\n";
-    one(run(f), LockOrder.R_ORDER, "「审批单」", "「客户行」");
+    String w = "class Svc { Db db;\n @Transactional void entry() {\n int i = 0;\n while (i++ < 3) {\n " + CUSTOMER + " // C\n " + APPROVAL + " // A\n }\n }\n}\n";
+    one(run(w), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(w, "// A"), at(w, "// C"), "fx.Svc#entry");
+    String f = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) {\n ids.forEach(id -> {\n " + CUSTOMER + " // C\n " + APPROVAL + " // A\n });\n }\n}\n";
+    one(run(f), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(f, "// A"), at(f, "// C"), "fx.Svc#entry");
   }
 
   @Test
@@ -285,7 +285,7 @@ class LockOrderTest {
     one(run(pass), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(pass, "void lockCustomer"));
     String kept = "class Later { Db db; java.util.function.Consumer<Long> kept;\n void later(long id, java.util.function.Consumer<Long> then) { kept = then; " + APPROVAL + " }\n}\n"
         + "class Svc { Db db; Later c;\n @Transactional void entry() { c.later(1L, id -> { " + CUSTOMER + " }); }\n}\n";
-    one(run(kept), LockOrder.R_ORDER, "「审批单」", "「客户行」");
+    one(run(kept), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(kept, "void later"), at(kept, "@Transactional void entry"), "fx.Svc#entry");
   }
 
   @Test
@@ -303,10 +303,10 @@ class LockOrderTest {
   void 事件监听() {
     String plain = EVENTS + "class L { Db db;\n @org.springframework.context.event.EventListener void on(Ev e) { " + CUSTOMER + " }\n}\n"
         + "class Svc { Db db; org.springframework.context.ApplicationEventPublisher events;\n @Transactional void entry() { " + APPROVAL + " events.publishEvent(new Ev()); }\n}\n";
-    one(run(plain), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(plain, "void on(Ev e)"), "fx.Svc#entry");
+    one(run(plain), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(plain, "@Transactional void entry"), at(plain, "void on(Ev e)"), "fx.Svc#entry");
     String tx = EVENTS + "class L { Db db;\n @org.springframework.context.event.EventListener @Transactional void on(Ev e) { " + CUSTOMER + " }\n}\n"
         + "class Svc { Db db; org.springframework.context.ApplicationEventPublisher events;\n @Transactional void entry() { " + APPROVAL + " events.publishEvent(new Ev()); }\n}\n";
-    one(run(tx), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(tx, "void on(Ev e)"));
+    one(run(tx), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(tx, "@Transactional void entry"), at(tx, "void on(Ev e)"), "fx.Svc#entry");
   }
 
   @Test
@@ -321,14 +321,83 @@ class LockOrderTest {
   }
 
   @Test
-  @DisplayName("★事务外的加锁读：从不在事务里的方法（controller）出发，调到 @Transactional 才算进事务；事务外执行的加锁读按规则 5 报")
-  void 事务外() {
-    String svc = "class Svc { Db db; Tx t;\n void controller() { t.run(id -> { " + CUSTOMER + " }); " + KYC + " }\n}\n"
+  @DisplayName("★事务外 反例①（只违反规则 1）：controller 不在事务里，调到 @Transactional 的 run 才进事务；run 锁审批单后调回 controller 传进去的 lambda 锁客户行")
+  void 事务外_调到事务方法才进事务() {
+    String svc = "class Svc { Db db; Tx t;\n void controller() { t.run(id -> { " + CUSTOMER + " }); }\n}\n"
         + "class Tx { Db db; @Transactional void run(java.util.function.LongConsumer f) { " + APPROVAL + " f.accept(1L); } }\n";
-    List<String> p = run(svc).problems();
-    assertThat(p).as(p.toString()).hasSize(2);
-    assertThat(p).anyMatch(x -> x.contains(LockOrder.R_ORDER) && x.contains("「审批单」") && x.contains("「客户行」") && x.contains("fx.Svc#controller"));
-    assertThat(p).anyMatch(x -> x.contains(LockOrder.R_ENTRY) && x.contains(at(svc, "void controller")) && x.contains("走不到任何事务入口"));
+    one(run(svc), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(svc, "class Tx"), at(svc, "void controller"), "fx.Svc#controller");
+  }
+
+  @Test
+  @DisplayName("★事务外 反例②（只违反规则 5）：controller 在事务外先锁审批单、再调 @Transactional 锁客户行——事务外的加锁读不计层（不报规则 1），它自己走不到事务入口按规则 5 报")
+  void 事务外_加锁读不计层() {
+    String svc = "class Svc { Db db; Tx t;\n void controller() {\n " + APPROVAL + " // A\n t.cust(); }\n}\n"
+        + "class Tx { Db db; @Transactional void cust() { " + CUSTOMER + " } }\n";
+    one(run(svc), LockOrder.R_ENTRY, at(svc, "// A"), "fx.Svc#controller", "走不到任何事务入口");
+  }
+
+  // ------------------------------------------------------------------ PR #25 联合审查 🟡1、🟢2、🟢3：stream 链、局部变量里的 lambda、只执行一次的库方法
+
+  @Test
+  @DisplayName("★stream 链 反例：ids.stream().peek(锁客户行).forEach(锁审批单) 运行时按元素交错（和批量领取死锁同形），链上各段合成一个循环体走两遍；lambda 写法一样")
+  void stream链_各段合成循环体() {
+    String ref = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) { ids.stream().peek(this::lockCustomer).forEach(this::lockApproval); }\n"
+        + " void lockCustomer(long id) { " + CUSTOMER + " }\n void lockApproval(long id) { " + APPROVAL + " }\n}\n";
+    one(run(ref), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(ref, "void lockApproval"), at(ref, "void lockCustomer"), "fx.Svc#entry");
+    String lam = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) {\n ids.stream()\n .map(id -> { " + CUSTOMER + " return id; }) // C\n"
+        + " .filter(id -> id > 0)\n .forEach(id -> { " + APPROVAL + " }); // A\n }\n}\n";
+    one(run(lam), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(lam, "// A"), at(lam, "// C"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("★stream 链 不报：链上只锁同一层（排好序逐张锁审批单）；Optional 链（只执行一次）按顺序锁客户行 → 审批单")
+  void stream链_不报() {
+    String svc = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) { ids.stream().sorted().distinct().forEach(this::lockApproval); }\n"
+        + " @Transactional void one(java.util.Optional<Long> id) { id.map(this::lockCustomer).ifPresent(this::lockApproval); }\n"
+        + " long lockCustomer(long id) { " + CUSTOMER + " return id; }\n void lockApproval(long id) { " + APPROVAL + " }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("★局部变量里的 lambda 反例：Consumer f = 锁客户行; c.reject(id, f) 按直接传参处理，在 reject 锁好审批单之后展开（以前按定义的位置算，漏报）；方法引用、局部变量直接 f.accept 一样")
+  void 局部变量lambda() {
+    String lam = CENTER + "class Svc { Db db; Center c;\n @Transactional void entry() {\n java.util.function.Consumer<Long> f = id -> { " + CUSTOMER + " }; // C\n c.reject(1L, f);\n }\n}\n";
+    one(run(lam), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(lam, "FROM approval a"), at(lam, "// C"), "fx.Svc#entry");
+    String ref = CENTER + "class Svc { Db db; Center c;\n @Transactional void entry() {\n java.util.function.Consumer<Long> g = this::lockCustomer;\n c.pass(1L, g);\n }\n"
+        + " void lockCustomer(long id) { " + CUSTOMER + " }\n}\n";
+    one(run(ref), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(ref, "void lockCustomer"), "fx.Svc#entry");
+    String direct = "class Svc { Db db;\n @Transactional void entry() {\n java.util.function.LongConsumer f = id -> { " + CUSTOMER + " }; // C\n " + APPROVAL + " // A\n f.accept(1L);\n }\n}\n";
+    one(run(direct), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(direct, "// A"), at(direct, "// C"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("★局部变量里的 lambda 不报：定义在锁客户行之前、交给 reject 后只锁审批步骤（以前按定义的位置算会误报）；从没用到的照旧按定义的位置算（在锁客户行之前，不报）")
+  void 局部变量lambda_不报() {
+    String svc = CENTER + "class Svc { Db db; Center c;\n @Transactional void entry() {\n"
+        + " java.util.function.Consumer<Long> f = id -> db.query(\"SELECT s.id FROM approval_step s WHERE s.approval_id = ? FOR UPDATE OF s\", id);\n"
+        + " java.util.function.Consumer<Long> unused = id -> { " + CUSTOMER + " };\n"
+        + " " + CUSTOMER + "\n c.reject(1L, f);\n }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("★只执行一次的库方法不报：Optional.ifPresent、OptionalInt.ifPresent、Map.computeIfAbsent、Map.merge、Objects.requireNonNullElseGet 里按顺序锁客户行 → 审批单，只走一遍（以前走两遍误报）")
+  void 只执行一次的库方法_不报() {
+    String svc = "class Svc { Db db;\n @Transactional void opt(java.util.Optional<Long> o) { o.ifPresent(id -> { cust(id); appr(id); }); }\n"
+        + " @Transactional void map(java.util.HashMap<Long, Long> m) { m.computeIfAbsent(1L, k -> { cust(k); appr(k); return k; }); }\n"
+        + " @Transactional void merge(java.util.Map<Long, Long> m) { m.merge(1L, 2L, (x, y) -> { cust(x); appr(y); return x; }); }\n"
+        + " @Transactional long objs(Long v) { return java.util.Objects.requireNonNullElseGet(v, () -> { cust(1L); appr(1L); return 1L; }); }\n"
+        + " @Transactional void optInt(java.util.OptionalInt o) { o.ifPresent(id -> { cust(id); appr(id); }); }\n"
+        + " void cust(long id) { " + CUSTOMER + " }\n void appr(long id) { " + APPROVAL + " }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("★只执行一次的库方法 反例：名单外的库方法（List.forEach）同样的 lambda 照样走两遍报第二圈")
+  void 只执行一次的库方法_名单外照报() {
+    String svc = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) { ids.forEach(id -> { cust(id); appr(id); }); }\n"
+        + " void cust(long id) { " + CUSTOMER + " }\n void appr(long id) { " + APPROVAL + " }\n}\n";
+    one(run(svc), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(svc, "void appr"), at(svc, "void cust"), "fx.Svc#entry");
   }
 
   // ------------------------------------------------------------------ 不该报的

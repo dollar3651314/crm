@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,6 +31,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 public class ApprovalAdminService implements ApprovalDecisions {
   private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ApprovalAdminService.class);
+  /** 批量领取里某一张碰上数据库忙（等锁超时、死锁、查询超时）时的原因码：这一张没领，可以再试 */
+  public static final String BUSY = "BUSY";
   private final StaffAuthRepo repo;
   private final ApprovalCenter center;
   private final TransactionTemplate tx;
@@ -110,7 +114,18 @@ public class ApprovalAdminService implements ApprovalDecisions {
     tx.executeWithoutResult(st -> lockReviewer(ctx));
     List<Long> sorted = ApprovalCenter.batchIds(ids);
     List<String> codes = new ArrayList<>();
-    for (long id : sorted) codes.add(tx.execute(st -> center.claimOne(lockReviewer(ctx), id)));
+    for (long id : sorted) {
+      String code;
+      try {
+        code = tx.execute(st -> center.claimOne(lockReviewer(ctx), id));
+      } catch (TransientDataAccessException e) {
+        // 这一张等锁超时、被选为死锁牺牲方、查询超时（PR #25 联合审查 🟢1）：这一张的事务已回滚，记 BUSY 接着领下一张，
+        // 不让整个请求报错、看不出前面已经领到哪几张（每张单独提交）
+        log.warn("批量领取审批单 {} 时数据库忙，跳过：{}", id, ApprovalCenter.errorText(e));
+        code = BUSY;
+      }
+      codes.add(code);
+    }
     return ApprovalCenter.batchResult(sorted, codes);
   }
 

@@ -73,7 +73,7 @@ import javax.tools.ToolProvider;
  *   <li>{@link #R_COMPILE}</li>
  * </ol>
  *
- * <p><b>怎么走调用链</b>（PR #24 联合审查 🟡1 后补的四样标了 ★，每样有一个只违反一条规则的反例和一个不该报的用例，LockOrderTest）：
+ * <p><b>怎么走调用链</b>（PR #24 联合审查 🟡1 后补的四样、PR #25 联合审查 🟡1 / 🟢2 / 🟢3 补的三样标了 ★，每样有只违反一条规则的反例和不该报的用例，LockOrderTest）：
  * <ul>
  *   <li>方法体里的调用、{@code new}、加锁读按在源码里<b>结束的位置</b>排先后（参数先于调用本身，{@code a().b()} 里 a 先于 b）；
  *       调到生产代码里的方法就进去接着走（递归的跳过）。调接口 / 可以被覆盖的方法时，生产代码里每一个覆盖它的实现都算可能，各自走一遍、取锁到的最高层。
@@ -85,10 +85,18 @@ import javax.tools.ToolProvider;
  *         <li>作为参数交给<b>生产代码</b>里的方法：记成被调方法那个参数的值，被调方法里调这个参数（{@code afterLocked.accept(a)}）的地方才展开，
  *             带着被调方法当时已经锁到的层；被调方法把它再传给别的方法照样跟着走。被调方法既没调它、也没把它传出去（存进字段、只调它的 default 方法等）
  *             看不出什么时候执行：保守处理，在被调方法<b>结束的地方</b>展开，带着被调方法锁到的层。</li>
- *         <li>作为参数交给<b>库方法</b>（{@code forEach}、stream、{@code jdbc.query} 等）：在这次调用的地方展开，<b>走两遍</b>（可能被调多次）。</li>
+ *         <li>作为参数交给<b>库方法</b>（{@code forEach}、stream、{@code jdbc.query} 等）：在这次调用的地方展开，<b>走两遍</b>（可能被调多次）。
+ *             ★ <b>同一条调用链</b>（{@code ids.stream().peek(this::lockCustomer).forEach(this::lockApproval)}，后一段的接收者就是前一段的调用）上
+ *             每一段库方法的 lambda / 方法引用按段的先后合成一个循环体，在链尾展开、走两遍（stream 运行时按元素交错执行，和批量领取死锁同形）；</li>
+ *         <li>★ <b>只执行一次的库方法走一遍</b>：{@link #ONCE_TYPES}（{@code Optional}、{@code OptionalInt / Long / Double}、{@code Objects} 的全部方法）、
+ *             {@code Map} 及其子类型的 {@link #ONCE_MAP_METHODS}（{@code computeIfAbsent / computeIfPresent / compute / merge}）。
+ *             一条链上有一段不在名单里就整条走两遍（{@code list.stream().filter(f).findFirst().ifPresent(g)} 按两遍算，宁可多报）。名单外的库方法一律走两遍。</li>
  *         <li>交给 {@code TransactionTemplate.execute / executeWithoutResult}：只走一遍；外面没有事务时这是一个新事务（从空状态走、走完锁都放了），
  *             外面已经在事务里时并进外层事务（带着外层的锁）。所以"循环里每张单一个 {@code tx.execute}"不算一个事务锁多张。</li>
- *         <li>不是直接作为参数（赋给变量、作为返回值）：按它在源码里出现的位置算（看不出什么时候执行）。</li>
+ *         <li>★ <b>有效 final 的局部变量</b>里的 lambda / 方法引用（{@code Consumer<Long> f = id -> ...; c.reject(id, f);}）：按直接传参处理；
+ *             直接调它（{@code f.accept(x)}）按调用的地方展开。这个变量被重新赋值、有别的用法（作为返回值、存进字段、调它的 default 方法如 {@code andThen}），
+ *             或者一次都没用到的，退回下一条。</li>
+ *         <li>不是直接作为参数（赋给字段、作为返回值、上面退回的局部变量）：按它在源码里出现的位置算（看不出什么时候执行）。</li>
  *       </ul></li>
  *   <li>★ <b>同步事件监听</b>：{@code publishEvent(x)} 的地方，把参数类型对得上的 {@code @EventListener} 方法（不含 {@code @TransactionalEventListener}、
  *       {@code @Async} 的）当作在这里调用展开，带着发布方已经持有的锁；监听器自己带 {@code @Transactional}（并进发布方的事务）也一样。
@@ -101,10 +109,13 @@ import javax.tools.ToolProvider;
  * <ul>
  *   <li>只按"层"比，不按行比——同一层里先锁哪一行（多张审批单按单号排）由 {@code LockingReadTest} 规则 4 管；</li>
  *   <li>分支（if / else、try / catch）按源码先后都算走到（宁可多报）；</li>
+ *   <li>同一条调用链里中间有终结操作再接着调的（{@code ids.stream().map(f).toList().forEach(g)}：运行时 f 全部执行完才执行 g）也按交错算（宁可多报）；
+ *       链拆成几个语句、中间用局部变量接着的（{@code Stream<Long> s = ids.stream().peek(f); s.forEach(g);}）不合并，各段各自走两遍（会漏报）；</li>
  *   <li>{@code UPDATE / INSERT / DELETE} 本身加的行锁、外键检查加的共享锁不算（只看加锁读）；</li>
  *   <li><b>反射</b>（{@code Method.invoke}、按名字找 bean）调起来的链看不到；{@code @Async}、{@code @TransactionalEventListener}、定时任务、
  *       MQ 之类框架调起来的也看不到入口——这种加锁读走不到任何事务入口，会按规则 5 报，要在 {@link Registry#extraEntries} 登记（登记后从空状态走）；</li>
- *   <li>lambda / 方法引用先存进变量或字段、以后再调：按出现的位置或被调方法结束的地方算，不一定是真正执行的时刻；
+ *   <li>lambda / 方法引用先存进<b>字段</b>（包括构造参数存进字段、在另一个方法里调）、被重新赋值的局部变量、作为返回值传出去以后再调：
+ *       按出现的位置或被调方法结束的地方算，不一定是真正执行的时刻；
  *       {@code @EventListener} 用 {@code classes} 属性指定事件类型（方法没有参数）的、发布 {@code PayloadApplicationEvent} 的不认；</li>
  *   <li>同一个类里自己调自己带 {@code @Transactional} 的方法（不经过 Spring 代理，运行时不开事务）这里按开了事务算；</li>
  *   <li>同一事务里锁过某一行、后面又锁"更低层"但其实是已经锁着的同一行也会报（要么改代码顺序，要么交 Amos 定，不在这里开例外）。</li>
@@ -194,6 +205,9 @@ final class LockOrder {
     TypeMirror published;
     VariableElement param;
     MInfo body;
+    /** 同一条调用链（{@code a.stream().peek(f).forEach(g)}）里排在它前面的调用；chained = 它后面还接着调用（库方法的 lambda 留到链尾一起展开） */
+    List<Event> chain = List.of();
+    boolean chained;
 
     Event(Kind kind, long pos, String where) {
       this.kind = kind;
@@ -242,6 +256,9 @@ final class LockOrder {
       "org.springframework.transaction.support.TransactionTemplate", "org.springframework.transaction.support.TransactionOperations");
   private static final Set<String> TX_ANNOTATIONS = Set.of(
       "org.springframework.transaction.annotation.Transactional", "jakarta.transaction.Transactional");
+  /** 只执行一次的库方法（见 {@link Walker#once}；文件头"怎么走调用链"） */
+  static final Set<String> ONCE_TYPES = Set.of("java.util.Optional", "java.util.OptionalInt", "java.util.OptionalLong", "java.util.OptionalDouble", "java.util.Objects");
+  static final Set<String> ONCE_MAP_METHODS = Set.of("computeIfAbsent", "computeIfPresent", "compute", "merge");
   private static final String EVENT_LISTENER = "org.springframework.context.event.EventListener";
   private static final String ASYNC = "org.springframework.scheduling.annotation.Async";
   private static final Set<String> PUBLISHERS = Set.of("org.springframework.context.ApplicationEventPublisher", "org.springframework.context.ApplicationContext",
@@ -286,9 +303,12 @@ final class LockOrder {
     List<MInfo> bodies = new ArrayList<>();
     Set<VariableElement> usedParams = new HashSet<>();
     List<String> orphans = new ArrayList<>();
+    Map<VariableElement, Object> localFns = new HashMap<>();
     for (CompilationUnitTree cu : units) {
       String file = cu.getSourceFile().toUri().getPath().substring(1);
-      new Collector(cu, file, trees, elements, methods, bodies, usedParams, orphans).scan(cu, null);
+      Collector c = new Collector(cu, file, trees, elements, methods, bodies, usedParams, orphans, localFns);
+      c.scan(cu, null);
+      c.finish();
     }
     Map<String, List<MInfo>> byName = new HashMap<>();
     for (MInfo m : methods.values()) byName.computeIfAbsent(m.el.getSimpleName().toString(), k -> new ArrayList<>()).add(m);
@@ -317,7 +337,7 @@ final class LockOrder {
     }
 
     // 沿调用链走：先从事务入口（报错里的"入口"写它），再从其余每个方法（不在事务里，调到 @Transactional / tx.execute 才进事务）
-    Walker w = new Walker(methods, byName, elements, types, sites, reg, problems, usedParams);
+    Walker w = new Walker(methods, byName, elements, types, sites, reg, problems, usedParams, localFns);
     for (MInfo m : methods.values()) if (m.entry()) w.walk(m, null, m.tx || m.extra, Map.of(), new ArrayDeque<>(), m);
     for (MInfo m : methods.values()) if (!m.entry()) w.walk(m, null, false, Map.of(), new ArrayDeque<>(), m);
 
@@ -467,9 +487,21 @@ final class LockOrder {
     private final Map<Tree, Object> fnArgs = new HashMap<>();
     /** 指向方法参数的标识符 */
     private final Map<Tree, VariableElement> paramIds = new HashMap<>();
+    /** 局部变量 = lambda / 方法引用（{@code Consumer<Long> f = id -> ...;}）：变量 → lambda 体（MInfo）或引用的方法；没被重新赋值、只被直接传参或调用时才留着 */
+    private final Map<VariableElement, Object> localFns;
+    /** 留不住时（被重新赋值、作为返回值 / 存进字段等别的用法）退回"按定义的位置执行一次"的事件，以及它所在的体 */
+    private final Map<VariableElement, Event> fallback = new LinkedHashMap<>();
+    private final Map<VariableElement, MInfo> fallbackIn = new HashMap<>();
+    private final Set<VariableElement> reassigned = new HashSet<>();
+    /** 指向上面那种局部变量的标识符；handled = 直接传参或调抽象方法的用法 */
+    private final Map<Tree, VariableElement> localIds = new HashMap<>();
+    private final Set<Tree> handled = new HashSet<>();
+    /** 调用 → 事件（认同一条调用链用） */
+    private final Map<Tree, Event> invEvents = new HashMap<>();
 
     Collector(CompilationUnitTree cu, String file, Trees trees, Elements elements, Map<ExecutableElement, MInfo> methods, List<MInfo> bodies,
-        Set<VariableElement> usedParams, List<String> orphans) {
+        Set<VariableElement> usedParams, List<String> orphans, Map<VariableElement, Object> localFns) {
+      this.localFns = localFns;
       this.cu = cu;
       this.file = file;
       this.trees = trees;
@@ -629,21 +661,69 @@ final class LockOrder {
       } finally {
         cur.pop();
       }
+      Event e = new Event(Kind.INLINE, end(n), where(n));
+      e.body = b;
+      VariableElement local = localInit(n);
       if (isArg(n)) {
         fnArgs.put(n, b);
+      } else if (local != null) {
+        localFns.put(local, b);
+        fallback.put(local, e);
+        fallbackIn.put(local, method());
       } else {
-        Event e = new Event(Kind.INLINE, end(n), where(n));
-        e.body = b;
         method().events.add(e);
       }
       return null;
     }
 
+    /** 这个 lambda / 方法引用是不是局部变量的初始值（{@code Consumer<Long> f = ...;}）；是就返回那个变量 */
+    private VariableElement localInit(Tree n) {
+      TreePath parent = getCurrentPath().getParentPath();
+      if (parent == null || !(parent.getLeaf() instanceof VariableTree vt) || vt.getInitializer() != n) return null;
+      return trees.getElement(parent) instanceof VariableElement ve && ve.getKind() == ElementKind.LOCAL_VARIABLE ? ve : null;
+    }
+
+    /** 一个文件收完：留不住的局部 lambda / 方法引用退回按定义的位置执行一次 */
+    void finish() {
+      for (Map.Entry<VariableElement, Event> f : fallback.entrySet()) {
+        VariableElement ve = f.getKey();
+        // 被重新赋值、有别的用法（返回、存进字段、调 default 方法……），或者一次都没用到（保守：照旧当作在定义处执行，免得里面的加锁读变成"走不到入口"）
+        boolean escapes = reassigned.contains(ve);
+        boolean used = false;
+        for (Map.Entry<Tree, VariableElement> id : localIds.entrySet()) {
+          if (id.getValue() != ve) continue;
+          used = true;
+          if (!handled.contains(id.getKey())) escapes = true;
+        }
+        if (!used) escapes = true;
+        if (escapes) {
+          localFns.remove(ve);
+          fallbackIn.get(ve).events.add(f.getValue());
+        }
+      }
+    }
+
+    @Override
+    public Void visitAssignment(com.sun.source.tree.AssignmentTree node, Void v) {
+      if (trees.getElement(new TreePath(getCurrentPath(), node.getVariable())) instanceof VariableElement ve && ve.getKind() == ElementKind.LOCAL_VARIABLE) reassigned.add(ve);
+      return super.visitAssignment(node, v);
+    }
+
     @Override
     public Void visitMemberReference(MemberReferenceTree node, Void v) {
       Element e = trees.getElement(getCurrentPath());
-      if (inMethod() && isArg(node) && e instanceof ExecutableElement x) fnArgs.put(node, x);
-      else call(node, e, List.of());
+      VariableElement local = inMethod() && e instanceof ExecutableElement ? localInit(node) : null;
+      if (inMethod() && isArg(node) && e instanceof ExecutableElement x) {
+        fnArgs.put(node, x);
+      } else if (local != null) {
+        Event ev = call(node, e, List.of());
+        method().events.remove(ev);
+        localFns.put(local, e);
+        fallback.put(local, ev);
+        fallbackIn.put(local, method());
+      } else {
+        call(node, e, List.of());
+      }
       return super.visitMemberReference(node, v);
     }
 
@@ -651,6 +731,7 @@ final class LockOrder {
     public Void visitIdentifier(IdentifierTree node, Void v) {
       Element e = trees.getElement(getCurrentPath());
       if (e instanceof VariableElement ve && ve.getKind() == ElementKind.PARAMETER) paramIds.put(node, ve);
+      if (e instanceof VariableElement ve && localFns.containsKey(ve) && fallback.containsKey(ve)) localIds.put(node, ve);
       if (e instanceof VariableElement ve && ve.getConstantValue() instanceof String) string(node);
       return super.visitIdentifier(node, v);
     }
@@ -673,6 +754,10 @@ final class LockOrder {
           f = paramIds.get(t);
           usedParams.add((VariableElement) f);
         }
+        if (f == null && localIds.get(t) != null) {
+          f = localIds.get(t);
+          handled.add(t);
+        }
         as.add(f);
       }
       ev.args = as;
@@ -694,12 +779,27 @@ final class LockOrder {
     public Void visitMethodInvocation(MethodInvocationTree node, Void v) {
       Element e = trees.getElement(getCurrentPath());
       super.visitMethodInvocation(node, v);
-      call(node, e, node.getArguments());
+      Event self = call(node, e, node.getArguments());
+      if (self != null) {
+        invEvents.put(node, self);
+        // 同一条调用链：a.stream().peek(f).forEach(g) 的 forEach 记下前面的 stream、peek
+        if (node.getMethodSelect() instanceof MemberSelectTree ms && invEvents.get(strip(ms.getExpression())) instanceof Event inner) {
+          List<Event> ch = new ArrayList<>(inner.chain);
+          ch.add(inner);
+          self.chain = ch;
+          inner.chained = true;
+        }
+      }
       // 调函数式参数：afterLocked.accept(a)（接口的抽象方法；default 方法看不出调没调它，不算用到，按"被调方法结束的地方"展开）
       if (inMethod() && e instanceof ExecutableElement x && x.getModifiers().contains(Modifier.ABSTRACT) && node.getMethodSelect() instanceof MemberSelectTree ms) {
-        VariableElement p = paramIds.get(strip(ms.getExpression()));
+        ExpressionTree recv = strip(ms.getExpression());
+        VariableElement p = paramIds.get(recv);
+        if (p != null) usedParams.add(p);
+        if (p == null && localIds.get(recv) != null) {
+          p = localIds.get(recv);
+          handled.add(recv);
+        }
         if (p != null) {
-          usedParams.add(p);
           Event ev = new Event(Kind.PARAM, end(node), where(node));
           ev.param = p;
           method().events.add(ev);
@@ -821,9 +921,14 @@ final class LockOrder {
     final Set<String> reported = new LinkedHashSet<>();
     final Map<ExecutableElement, List<MInfo>> targets = new HashMap<>();
     final Map<Object, Integer> ids = new IdentityHashMap<>();
+    final Map<VariableElement, Object> localFns;
+    final TypeMirror mapType;
 
     Walker(Map<ExecutableElement, MInfo> methods, Map<String, List<MInfo>> byName, Elements elements, Types types, Map<Event, Site> sites, Registry reg,
-        List<String> problems, Set<VariableElement> usedParams) {
+        List<String> problems, Set<VariableElement> usedParams, Map<VariableElement, Object> localFns) {
+      this.localFns = localFns;
+      TypeElement map = elements.getTypeElement("java.util.Map");
+      this.mapType = map == null ? null : types.erasure(map.asType());
       this.methods = methods;
       this.byName = byName;
       this.elements = elements;
@@ -883,7 +988,7 @@ final class LockOrder {
           case CALL -> s = call(e, s, inTx, env, stack, entry);
           case PARAM -> {
             State best = s;
-            for (Bound b : env.getOrDefault(e.param, List.of())) best = max(best, expand(b, s, inTx, stack, entry));
+            for (Bound b : resolve(e.param, env)) best = max(best, expand(b, s, inTx, stack, entry));
             s = best;
           }
           case LOOP -> {
@@ -939,8 +1044,17 @@ final class LockOrder {
     List<Bound> resolve(Object a, Map<VariableElement, List<Bound>> env) {
       if (a instanceof MInfo body) return List.of(new Bound(body, env));
       if (a instanceof ExecutableElement x) return List.of(new Bound(x, Map.of()));
+      if (a instanceof VariableElement p && localFns.get(p) instanceof Object f) return resolve(f, env);
       if (a instanceof VariableElement p) return env.getOrDefault(p, List.of());
       return List.of();
+    }
+
+    /** 只执行一次（最多一次）的库方法：Optional / OptionalInt / OptionalLong / OptionalDouble 的全部方法、Objects 的全部方法，
+     * Map 及其子类型的 computeIfAbsent / computeIfPresent / compute / merge */
+    boolean once(ExecutableElement x) {
+      if (!(x.getEnclosingElement() instanceof TypeElement t)) return false;
+      if (ONCE_TYPES.contains(t.getQualifiedName().toString())) return true;
+      return ONCE_MAP_METHODS.contains(x.getSimpleName().toString()) && mapType != null && types.isSubtype(types.erasure(t.asType()), mapType);
     }
 
     State call(Event e, State s, boolean inTx, Map<VariableElement, List<Bound>> env, Deque<MInfo> stack, MInfo entry) {
@@ -959,23 +1073,39 @@ final class LockOrder {
         }
         best = max(best, enter(t, s, inTx, tenv, stack, entry));
       }
-      if (ts.isEmpty()) {
-        // 交给库方法的 lambda / 方法引用：在这次调用的地方执行
+      if (ts.isEmpty() && e.txTemplate) {
+        // TransactionTemplate：只执行一次；外面没有事务 → 新事务（从空状态走、走完锁都放了），有 → 并进外层
         List<Bound> fns = new ArrayList<>();
         for (Object a : e.args) if (a != null) fns.addAll(resolve(a, env));
-        if (!fns.isEmpty() && e.txTemplate) {
-          // TransactionTemplate：只执行一次；外面没有事务 → 新事务（从空状态走、走完锁都放了），有 → 并进外层
+        if (!fns.isEmpty()) {
           State start = inTx ? s : null;
           State r = start;
           for (Bound b : fns) r = max(r, expand(b, start, true, stack, entry));
           best = inTx ? max(best, r) : s;
-        } else if (!fns.isEmpty()) {
-          // forEach、stream 等可能调多次：走两遍
+        }
+      } else if (!e.chained) {
+        // 交给库方法的 lambda / 方法引用：在这次调用的地方执行。同一条调用链（a.stream().peek(f).forEach(g)）上每一段库方法的
+        // lambda / 方法引用合成一个循环体（按段的先后），运行时按元素交错执行；链上有一段可能调多次就走两遍，全是只执行一次的库方法（ONCE）走一遍
+        List<Event> segs = new ArrayList<>(e.chain);
+        segs.add(e);
+        List<List<Bound>> body = new ArrayList<>();
+        boolean once = true;
+        for (Event g : segs) {
+          if (g.txTemplate || !targets(g.target).isEmpty()) continue;
+          List<Bound> fns = new ArrayList<>();
+          for (Object a : g.args) if (a != null) fns.addAll(resolve(a, env));
+          if (fns.isEmpty()) continue;
+          body.add(fns);
+          if (!once(g.target)) once = false;
+        }
+        if (!body.isEmpty()) {
           State r = s;
-          for (int pass = 0; pass < 2; pass++) {
-            State next = r;
-            for (Bound b : fns) next = max(next, expand(b, r, inTx, stack, entry));
-            r = next;
+          for (int pass = 0; pass < (once ? 1 : 2); pass++) {
+            for (List<Bound> fns : body) {
+              State next = r;
+              for (Bound b : fns) next = max(next, expand(b, r, inTx, stack, entry));
+              r = next;
+            }
           }
           best = max(best, r);
         }

@@ -202,9 +202,9 @@ class StaffPageTest extends AdminTestSupport {
     clock.advance(Duration.ofSeconds(30));
     Cookie c = login(new Staff(id, email, secret, "F9"), OFFICE_IP);
     getAs("/api/admin/me", OFFICE_IP, c).andExpect(status().isOk()).andExpect(jsonPath("$.staffId").value(id));
-    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE object_id = ? ORDER BY id", String.class, String.valueOf(id)))
+    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE object_type = 'staff' AND object_id = ? ORDER BY id", String.class, String.valueOf(id)))
         .containsExactly("新建员工", "登录失败", "接受邀请"); // 中间那条是"已邀请"时用密码登录被拒（NOT_ACTIVE）
-    assertThat(jdbc.queryForObject("SELECT high_risk FROM audit_log WHERE object_id = ? AND action = '新建员工'", Boolean.class, String.valueOf(id))).isTrue();
+    assertThat(jdbc.queryForObject("SELECT high_risk FROM audit_log WHERE object_type = 'staff' AND object_id = ? AND action = '新建员工'", Boolean.class, String.valueOf(id))).isTrue();
   }
 
   @Test
@@ -327,7 +327,7 @@ class StaffPageTest extends AdminTestSupport {
     String link1 = r.get("link").asString();
     assertThat(link1).startsWith("http://127.0.0.1:8081/admin/invite#");
     assertThat(mailsTo(email.toLowerCase())).as("链接只打印在终端上，不发邮件").isEmpty();
-    var a = jdbc.queryForMap("SELECT actor_name, action, high_risk, extra_json FROM audit_log WHERE object_id = ? ORDER BY id DESC LIMIT 1", String.valueOf(sid));
+    var a = jdbc.queryForMap("SELECT actor_name, action, high_risk, extra_json FROM audit_log WHERE object_type = 'staff' AND object_id = ? ORDER BY id DESC LIMIT 1", String.valueOf(sid));
     assertThat(a.get("actor_name")).isEqualTo("服务器命令·Amos");
     assertThat(a.get("action")).isEqualTo("首位超管·新建");
     assertThat(a.get("high_risk")).isEqualTo(true);
