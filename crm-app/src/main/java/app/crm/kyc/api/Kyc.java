@@ -15,7 +15,76 @@ import java.util.Optional;
  */
 public interface Kyc {
   /** 提交时的一个文件（控制器从 multipart 读出来，明文只在内存里） */
-  record Upload(String kind, String contentType, byte[] bytes) {}
+  /**
+   * 提交时的一个文件。≤1 MB 的在内存里；更大的由控制器先落到临时文件（🔴E），加密时再流式读，
+   * 不把 10 MB 整个读进堆——3 个客户同时传也不会把 crm-app 顶到 cgroup 上限被杀。
+   */
+  final class Upload {
+    private final String kind;
+    private final String contentType;
+    private final byte[] bytes;
+    private final java.nio.file.Path temp;
+    private final long size;
+
+    public Upload(String kind, String contentType, byte[] bytes) {
+      this.kind = kind;
+      this.contentType = contentType;
+      this.bytes = bytes;
+      this.temp = null;
+      this.size = bytes == null ? 0 : bytes.length;
+    }
+
+    /** 大文件走这里：临时文件由控制器建好（owner only, 600），提交结束后 deleteTemp() 删掉 */
+    public Upload(String kind, String contentType, java.nio.file.Path temp, long size) {
+      this.kind = kind;
+      this.contentType = contentType;
+      this.bytes = null;
+      this.temp = temp;
+      this.size = size;
+    }
+
+    public String kind() {
+      return kind;
+    }
+
+    public String contentType() {
+      return contentType;
+    }
+
+    public long size() {
+      return size;
+    }
+
+    /** 只在内存里时非 null；走临时文件的返回 null */
+    public byte[] bytes() {
+      return bytes;
+    }
+
+    public java.io.InputStream open() throws java.io.IOException {
+      return bytes != null ? new java.io.ByteArrayInputStream(bytes) : java.nio.file.Files.newInputStream(temp);
+    }
+
+    /** 只读开头 n 个字节判魔数，不把整份读进来 */
+    public byte[] head(int n) throws java.io.IOException {
+      if (bytes != null) return java.util.Arrays.copyOf(bytes, Math.min(n, bytes.length));
+      try (java.io.InputStream in = java.nio.file.Files.newInputStream(temp)) {
+        return in.readNBytes(n);
+      }
+    }
+
+    public Upload withType(String type) {
+      return bytes != null ? new Upload(kind, type, bytes) : new Upload(kind, type, temp, size);
+    }
+
+    public void deleteTemp() {
+      if (temp == null) return;
+      try {
+        java.nio.file.Files.deleteIfExists(temp);
+      } catch (java.io.IOException ignore) {
+        // 临时文件删不掉不影响提交结果，操作系统也会清
+      }
+    }
+  }
 
   /** 一次提交：证件信息、出生日期（只用来判 18 岁，不存）、居住国家、国籍、文件 */
   record Submit(String docType, String docNo, String expiry, String birthDate, String residenceCountry, String nationality, Map<String, Upload> files) {}

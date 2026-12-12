@@ -113,6 +113,15 @@ test('真装到临时目录：.env 是 600、密钥留空，复制的只有 comp
   assert.equal(r.status, 0, r.stderr);
   const env = readFileSync(join(home, '.env'), 'utf8');
   for (const k of ['CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_TOTP_KEY', 'CRM_APP_IMAGE', 'MT5_MANAGER_LOGIN', 'MT5_MANAGER_PASSWORD']) assert.match(env, new RegExp(`^${k}=$`, 'm'));
+  // 证件密钥由 install 在服务器本机生成（第 2 轮审查 🔴B）：v1:<32 字节 Base64>、HMAC 32 字节 Base64；值不打印
+  const keys = env.match(/^CRM_DOC_KEYS=(.*)$/m)[1];
+  const hmac = env.match(/^CRM_DOC_HMAC_KEY=(.*)$/m)[1];
+  assert.match(keys, /^v1:[A-Za-z0-9+/]{43}=$/);
+  assert.match(hmac, /^[A-Za-z0-9+/]{43}=$/);
+  assert.match(env, /^CRM_DOC_CURRENT_KEY=1$/m);
+  assert.ok(!r.stdout.includes(keys.slice(3)) && !r.stdout.includes(hmac), '密钥不能出现在安装输出里');
+  assert.equal(Buffer.from(keys.slice(3), 'base64').length, 32);
+  assert.equal(Buffer.from(hmac, 'base64').length, 32);
   assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
   assert.ok(existsSync(join(home, 'crm')) && existsSync(join(home, 'compose.yml')));
   const compose = readFileSync(join(home, 'compose.yml'), 'utf8');
@@ -151,7 +160,7 @@ test('安装目录按真实路径判断：别的项目目录、它们的上级�
 
 function homeWithEnv(values) {
   const home = tmp('crm-home-');
-  const all = { CRM_DB_PASSWORD: 'x', CRM_DB_MIGRATE_PASSWORD: 'y', CRM_TOTP_KEY: 'k', CRM_MT5_SIM_IMAGE: 'i', CRM_GATEWAY_IMAGE: 'i', CRM_APP_IMAGE: 'i', CRM_WEB_IMAGE: 'i', ...values };
+  const all = { CRM_DB_PASSWORD: 'x', CRM_DB_MIGRATE_PASSWORD: 'y', CRM_TOTP_KEY: 'k', CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_HMAC_KEY: 'aG1hYw==', CRM_MT5_SIM_IMAGE: 'i', CRM_GATEWAY_IMAGE: 'i', CRM_APP_IMAGE: 'i', CRM_WEB_IMAGE: 'i', ...values };
   writeFileSync(join(home, '.env'), Object.entries(all).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
   writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
   return home;
@@ -895,4 +904,40 @@ test('反例：机器检查认得出跨行、没空格、退出码 ≥ 3、ok(st
   const p = rejectionsWithoutSideEffectCheck(src);
   assert.deepEqual(p.map((x) => x[0]), ['h', 'i', 'j', 'k', 'l', 'm'], p.join('\n'));
   assert.equal(stripComments("a('http://x'); // b\n/* c */d"), "a('http://x'); \nd");
+});
+
+test('install 重跑：.env 已存在时证件密钥一个字节都不动，缺的才补（第 2 轮审查 🔴B）', () => {
+  // 已有值：重装不覆盖
+  const home = tmp('crm-home-');
+  const keepKeys = `v1:${Buffer.alloc(32, 7).toString('base64')},v2:${Buffer.alloc(32, 8).toString('base64')}`;
+  const keepHmac = Buffer.alloc(32, 9).toString('base64');
+  writeFileSync(join(home, '.env'), `CRM_DOC_KEYS=${keepKeys}\nCRM_DOC_CURRENT_KEY=2\nCRM_DOC_HMAC_KEY=${keepHmac}\n`);
+  const d = fakeDocker();
+  const r = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const env = readFileSync(join(home, '.env'), 'utf8');
+  assert.match(env, new RegExp(`^CRM_DOC_KEYS=${keepKeys.replace(/[+/=]/g, '\\$&')}$`, 'm'));
+  assert.match(env, new RegExp(`^CRM_DOC_HMAC_KEY=${keepHmac.replace(/[+/=]/g, '\\$&')}$`, 'm'));
+  assert.match(env, /^CRM_DOC_CURRENT_KEY=2$/m, '已有版本号不能被改回 1');
+
+  // 只有 HMAC、缺 KEYS：补 KEYS，HMAC 原样
+  const home2 = tmp('crm-home-');
+  writeFileSync(join(home2, '.env'), `CRM_DOC_HMAC_KEY=${keepHmac}\n`);
+  const r2 = asRoot(['install'], { CRM_HOME: home2, CRM_SYSTEMD_DIR: home2, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+  const env2 = readFileSync(join(home2, '.env'), 'utf8');
+  assert.match(env2, /^CRM_DOC_KEYS=v1:[A-Za-z0-9+/]{43}=$/m);
+  assert.match(env2, new RegExp(`^CRM_DOC_HMAC_KEY=${keepHmac.replace(/[+/=]/g, '\\$&')}$`, 'm'));
+  assert.equal(statSync(join(home2, '.env')).mode & 0o777, 0o600);
+});
+
+test('update：证件密钥没填就跳过，不去起容器（第 2 轮审查 🔴B）', () => {
+  for (const k of ['CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY']) {
+    const d = fakeDocker();
+    const r = update(homeWithEnv({ [k]: '' }), d);
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, new RegExp(`跳过：.env 还没填[^\\n]*${k}`));
+    assert.equal(d.calls(), '');
+    assert.equal(d.configCalls(), '');
+  }
 });

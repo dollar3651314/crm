@@ -223,10 +223,10 @@ public class KycService implements Kyc {
   }
 
   private Path saveFile(long applicationId, long customerId, Upload f, LocalDateTime now) {
-    try (java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(f.bytes())) {
+    try (java.io.InputStream in = f.open()) {
       String key = crypto.encryptFile(customerId, dir, in);
       jdbc.update("INSERT INTO kyc_doc (application_id, kind, file_key, content_type, bytes, uploaded_at) VALUES (?,?,?,?,?,?)", applicationId, f.kind(),
-          key, f.contentType(), f.bytes().length, now);
+          key, f.contentType(), f.size(), now);
       return dir.resolve(key);
     } catch (IOException e) {
       throw new IllegalStateException("存证件文件失败", e);
@@ -311,8 +311,8 @@ public class KycService implements Kyc {
         String kind = f.kind() == null ? "" : f.kind().toUpperCase(Locale.ROOT);
         boolean known = ID_KINDS.contains(kind) || PASSPORT_KINDS.contains(kind) || ADDRESS_KINDS.contains(kind);
         if (!known) throw new BizException(400, "DOC_KIND_INVALID", "不认识的上传项");
-        if (f.bytes() == null || f.bytes().length == 0) throw new BizException(400, "DOC_EMPTY", "文件是空的");
-        if (f.bytes().length > MAX_BYTES) throw new BizException(400, "DOC_TOO_LARGE", "文件不能超过 10 MB");
+        if (f.size() <= 0) throw new BizException(400, "DOC_EMPTY", "文件是空的");
+        if (f.size() > MAX_BYTES) throw new BizException(400, "DOC_TOO_LARGE", "文件不能超过 10 MB");
         String declared = f.contentType() == null ? "" : f.contentType().toLowerCase(Locale.ROOT);
         if (!TYPES.contains(declared)) throw new BizException(400, "DOC_TYPE_UNSUPPORTED", "只支持 JPG、PNG、PDF");
         // 按文件头（魔数）判类型，不信客户端给的 Content-Type（PR-③ 返工 🟡3）

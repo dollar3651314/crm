@@ -25,7 +25,9 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 门户注册、登录、找回密码（说明书 01 的 R-01-01～R-01-14）。
@@ -52,12 +54,14 @@ public class PortalAuthService implements PortalAuth {
   private final TemplateMailer mailer;
   private final FixedWindowLimiter limiter;
   private final JdbcTemplate jdbc;
+  private final TransactionTemplate tx;
   private final Clock clock;
   private final ExcludedCountries excluded;
   private final String portalUrl;
 
   public PortalAuthService(Customers customers, Wallets wallets, PromoCodes promos, SalesRules sales, EmailCodes codes, PortalSessions sessions,
-      TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, Clock clock, ExcludedCountries excluded,
+      TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock,
+      ExcludedCountries excluded,
       @Value("${crm.portal.public-url:}") String portalUrl) {
     this.customers = customers;
     this.wallets = wallets;
@@ -69,23 +73,24 @@ public class PortalAuthService implements PortalAuth {
     this.mailer = mailer;
     this.limiter = limiter;
     this.jdbc = jdbc;
+    this.tx = new TransactionTemplate(txm);
     this.clock = clock;
     this.excluded = excluded;
     this.portalUrl = portalUrl;
   }
 
   @Override
-  @Transactional
   public void sendRegisterCode(String email, String ip) {
     String emailLc = emailLc(email);
-    codes.guardProbe(emailLc, ip, "reg-code");
-    if (customers.byEmailLc(emailLc) != null) throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
-    String code = codes.issue(emailLc, EmailCodes.REGISTER, ip);
-    sendCode(email, code);
+    tx.executeWithoutResult(s -> {
+      codes.guardProbe(emailLc, ip, "reg-code");
+      if (customers.byEmailLc(emailLc) != null) throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
+      String code = codes.issue(emailLc, EmailCodes.REGISTER, ip);
+      sendCode(email, code);
+    });
   }
 
   @Override
-  @Transactional
   public SignedIn register(Registration r, String ip) {
     String emailLc = emailLc(r.email());
     codes.guardProbe(emailLc, ip, "reg");
@@ -104,27 +109,29 @@ public class PortalAuthService implements PortalAuth {
     Long parentIb = used == null ? null : used.customerId();
     String promoCode = used == null ? null : used.code();
 
-    LocalDateTime now = ClockConfig.utc(clock);
-    long id;
-    try {
-      id = customers.create(new NewCustomer(r.email().strip(), emailLc, ENCODER.encode(password), country, name, parentIb, null, refSource, promoCode, ip, now));
-    } catch (DuplicateKeyException e) {
-      throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
-    }
-    customers.markEmailVerified(id, now);
-    Long salesId = sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
-    wallets.createBoth(id);
-    signAgreements(id, now, ip);
-    codes.consumeAll(emailLc, EmailCodes.REGISTER);
-    String no = customers.get(id).no();
-    customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
-    mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", no));
-    notifyIb(parentIb, no, promoCode);
-    return new SignedIn(sessions.issue(id, ip), id, no, salesId);
+    // 建客户到发会话放在一个事务里；验证码校验在上面、事务外（🔴D）
+    return tx.execute(status -> {
+      LocalDateTime now = ClockConfig.utc(clock);
+      long id;
+      try {
+        id = customers.create(new NewCustomer(r.email().strip(), emailLc, ENCODER.encode(password), country, name, parentIb, null, refSource, promoCode, ip, now));
+      } catch (DuplicateKeyException e) {
+        throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
+      }
+      customers.markEmailVerified(id, now);
+      Long salesId = sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
+      wallets.createBoth(id);
+      signAgreements(id, now, ip);
+      codes.consumeAll(emailLc, EmailCodes.REGISTER);
+      String no = customers.get(id).no();
+      customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
+      mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", no));
+      notifyIb(parentIb, no, promoCode);
+        return new SignedIn(sessions.issue(id, ip), id, no, salesId);
+    });
   }
 
   @Override
-  @Transactional
   public SignedIn login(String email, String password, String ip) {
     String emailLc = emailLc(email);
     LocalDateTime now = ClockConfig.utc(clock);
@@ -134,27 +141,31 @@ public class PortalAuthService implements PortalAuth {
     if (c == null) {
       ENCODER.matches(password == null ? "" : password, DUMMY_HASH);
       failures.record(null, emailLc, ip, "NO_ACCOUNT", now);
-      throw new BizException(401, "BAD_CREDENTIALS", "邮箱或密码不对");
+      throw badCredentials();
     }
     if (customers.locked(c, now)) {
-      long minutes = Math.max(1, Duration.between(now, c.lockedUntil()).toMinutes() + 1);
+      // 锁上了也不说（Amos 2026-12-12 裁决 2）：照样计数，回同一句 401
       failures.record(c.id(), emailLc, ip, "LOCKED", now);
-      throw new BizException(423, "LOCKED", "密码错误次数太多，请 " + minutes + " 分钟后再试", Map.of("minutes", minutes));
+      throw badCredentials();
     }
     if (!ENCODER.matches(password == null ? "" : password, passwordHash(c.id()))) {
-      LocalDateTime until = failures.record(c.id(), emailLc, ip, "WRONG_PASSWORD", now);
-      if (until != null) {
-        throw new BizException(423, "LOCKED", "密码错误次数太多，请 15 分钟后再试", Map.of("minutes", 15));
-      }
-      throw new BizException(401, "BAD_CREDENTIALS", "邮箱或密码不对");
+      failures.record(c.id(), emailLc, ip, "WRONG_PASSWORD", now);
+      throw badCredentials();
     }
     if (Customers.DISABLED.equals(c.status())) {
       sessions.revokeAll(c.id());
       throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     }
-    customers.loginOk(c.id(), now);
-    log(emailLc, c.id(), ip, true, null, now);
-    return new SignedIn(sessions.issue(c.id(), ip), c.id(), c.no(), c.salesId());
+    return tx.execute(status -> {
+      customers.loginOk(c.id(), now);
+      log(emailLc, c.id(), ip, true, null, now);
+      return new SignedIn(sessions.issue(c.id(), ip), c.id(), c.no(), c.salesId());
+    });
+  }
+
+  /** 登录失败一律 401 + 同一句话：分不出是邮箱没注册、密码错还是被锁（Amos 2026-12-12 裁决 2） */
+  private static BizException badCredentials() {
+    return new BizException(401, "BAD_CREDENTIALS", "邮箱或密码错误，或尝试太多次请稍后再试");
   }
 
   @Override
@@ -179,7 +190,6 @@ public class PortalAuthService implements PortalAuth {
    * 因为 resetPassword 最后找不到客户也回 CODE_INVALID）、同样 60 秒间隔，回应一律 {@code {sent:true}}，不上不下 409 / 404。
    */
   @Override
-  @Transactional
   public void sendResetCode(String email, String ip) {
     String emailLc = emailLc(email);
     codes.guardProbe(emailLc, ip, "reset-code");
@@ -188,18 +198,19 @@ public class PortalAuthService implements PortalAuth {
   }
 
   @Override
-  @Transactional
   public void resetPassword(String email, String code, String newPassword, String ip) {
     String emailLc = emailLc(email);
     codes.guardProbe(emailLc, ip, "reset");
     String password = password(newPassword);
     codes.verify(emailLc, EmailCodes.RESET, code, ip);
-    Customers.Customer c = customers.byEmailLc(emailLc);
-    if (c == null) throw new BizException(400, "CODE_INVALID", "验证码不对");
-    jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", ENCODER.encode(password),
-        ClockConfig.utc(clock), c.id());
-    sessions.revokeAll(c.id());
-    codes.consumeAll(emailLc, EmailCodes.RESET);
+    tx.executeWithoutResult(s2 -> {
+      Customers.Customer c = customers.byEmailLc(emailLc);
+      if (c == null) throw new BizException(400, "CODE_INVALID", "验证码不对");
+      jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", ENCODER.encode(password),
+          ClockConfig.utc(clock), c.id());
+      sessions.revokeAll(c.id());
+      codes.consumeAll(emailLc, EmailCodes.RESET);
+    });
   }
 
   /** 同一 IP 每分钟最多试 20 次登录，汇总层每分钟 60 次；被拦下的不验密码、不计账号错误次数（AC-01-66） */

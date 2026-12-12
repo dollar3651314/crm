@@ -188,10 +188,12 @@ class PortalRegisterTest extends PortalTestSupport {
       postJson("/api/portal/auth/login", Map.of("email", email, "password", "wrong-pass-1")).andExpect(status().isUnauthorized())
           .andExpect(jsonPath("$.code").value("BAD_CREDENTIALS"));
     }
-    postJson("/api/portal/auth/login", Map.of("email", email, "password", "wrong-pass-1")).andExpect(status().isLocked())
-        .andExpect(jsonPath("$.code").value("LOCKED"));
-    postJson("/api/portal/auth/login", Map.of("email", email, "password", PASSWORD)).andExpect(status().isLocked())
-        .andExpect(jsonPath("$.code").value("LOCKED"));
+    // Amos 2026-12-12 裁决 2：锁了也回 401，不告诉对方是密码错还是被锁
+    String unified = "邮箱或密码错误，或尝试太多次请稍后再试";
+    postJson("/api/portal/auth/login", Map.of("email", email, "password", "wrong-pass-1")).andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value("BAD_CREDENTIALS")).andExpect(jsonPath("$.message").value(unified));
+    postJson("/api/portal/auth/login", Map.of("email", email, "password", PASSWORD)).andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value("BAD_CREDENTIALS")).andExpect(jsonPath("$.message").value(unified));
     assertThat(jdbc.queryForList("SELECT reason FROM customer_login_log WHERE customer_id = ? ORDER BY id", String.class, id))
         .containsSubsequence("WRONG_PASSWORD", "LOCKED");
 

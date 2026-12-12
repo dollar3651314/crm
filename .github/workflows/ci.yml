@@ -360,7 +360,15 @@ jobs:
           echo "::add-mask::$tok"
           echo "CRM_E2E_TEST_ADMIN_TOKEN=$tok" >> "$GITHUB_ENV"
           sha=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
-          CRM_DB_PASSWORD=$pw CRM_DB_MIGRATE_PASSWORD=$mig CRM_TOTP_KEY=$totp CRM_TEST_ADMIN_TOKEN_SHA256=$sha docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
+          # 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：compose 里是必填，这里每次随机生成，只进环境、不进仓库和日志
+          dockey=$(openssl rand -base64 32)
+          echo "::add-mask::$dockey"
+          echo "CRM_DOC_KEYS=v1:$dockey" >> "$GITHUB_ENV"
+          echo "CRM_DOC_CURRENT_KEY=1" >> "$GITHUB_ENV"
+          hmackey=$(openssl rand -base64 32)
+          echo "::add-mask::$hmackey"
+          echo "CRM_DOC_HMAC_KEY=$hmackey" >> "$GITHUB_ENV"
+          CRM_DB_PASSWORD=$pw CRM_DB_MIGRATE_PASSWORD=$mig CRM_TOTP_KEY=$totp CRM_TEST_ADMIN_TOKEN_SHA256=$sha CRM_DOC_KEYS="v1:$dockey" CRM_DOC_CURRENT_KEY=1 CRM_DOC_HMAC_KEY=$hmackey docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
       - name: 等 crm-app 起来（迁移跑完才会回 200）
         run: |
           for i in $(seq 1 90); do

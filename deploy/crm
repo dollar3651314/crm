@@ -77,10 +77,46 @@ install_docker() {
   run systemctl enable --now docker
 }
 
+# 在 .env 里改一行（存在就替换、不存在就追加）；只在变量为空时用，绝不覆盖已有值
+env_set() {
+  local env="$CRM_HOME/.env" name="$1" value="$2" tmp
+  tmp="$(mktemp "${env}.XXXXXX")"
+  if grep -qE "^$name=" "$env" 2>/dev/null; then
+    awk -v n="$name" -v v="$value" 'BEGIN{done=0} $0 ~ "^"n"=" {print n"="v; done=1; next} {print} END{if(!done) print n"="v}' "$env" >"$tmp"
+  else
+    cat "$env" >"$tmp"
+    printf '%s=%s\n' "$name" "$value" >>"$tmp"
+  fi
+  chmod 600 "$tmp"
+  mv "$tmp" "$env"
+}
+
+# 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：安装时在服务器本机生成，只写 .env、不打印；已经有值的一律不动。
+# .env 是第一次安装写的空模板，也可能已经由 Amos 填过——这里只补空。
+ensure_doc_keys() {
+  local env="$CRM_HOME/.env" gen=0 key hmac
+  [ -f "$env" ] || return 0
+  if [ "$DRY" = 1 ]; then say "[演练] 缺证件密钥时在本机生成并写进 .env"; return 0; fi
+  if [ -z "$(env_value CRM_DOC_KEYS)" ]; then
+    key="$(openssl rand -base64 32)" || { say "生成 CRM_DOC_KEYS 失败（openssl 不可用？）"; return 1; }
+    env_set CRM_DOC_KEYS "v1:$key"
+    gen=1
+  fi
+  if [ -z "$(env_value CRM_DOC_CURRENT_KEY)" ]; then env_set CRM_DOC_CURRENT_KEY 1; fi
+  if [ -z "$(env_value CRM_DOC_HMAC_KEY)" ]; then
+    hmac="$(openssl rand -base64 32)" || { say "生成 CRM_DOC_HMAC_KEY 失败（openssl 不可用？）"; return 1; }
+    env_set CRM_DOC_HMAC_KEY "$hmac"
+    gen=1
+  fi
+  chmod 600 "$env"
+  if [ "$gen" = 1 ]; then say "证件密钥已在服务器上生成并写进 $env（不打印；备份数据库时这份 .env 也要一起备份）"; else say "证件密钥已存在，没动"; fi
+}
+
 write_env() {
   local env="$CRM_HOME/.env"
   if [ -e "$env" ] && [ "$DRY" = 0 ]; then
-    say "已有 $env，不覆盖"
+    say "已有 $env，不覆盖（只补空的证件密钥）"
+    ensure_doc_keys
     return
   fi
   say "写 .env 空模板（权限 600；值由 Amos 在服务器上填，外部密钥在测试环境保持空）"
@@ -100,12 +136,13 @@ CRM_TOTP_KEY=
 CRM_DOC_KEYS=
 CRM_DOC_CURRENT_KEY=1
 CRM_DOC_HMAC_KEY=
-# 证件文件卷在容器里的挂载点（命名卷 crm-kyc，属主 1000:1000、权限 700；备份它 = 备份证件图）
+# 证件文件卷在容器里的挂载点（命名卷 crm-kyc，属主 10001:10001、权限 700（镜像里 crm-app/Dockerfile 建好，命名卷第一次挂载继承）；备份它 = 备份证件图）
 CRM_KYC_DIR=/var/lib/crm/kyc
 # 门户会话 Cookie 带不带 Secure：HTTPS 起来后填 true（生产必须 true，ProductionGuard 会拦）
 CRM_PORTAL_COOKIE_SECURE=false
-# 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：测试环境用规格占位清单，生产必须按合规清单填
-CRM_EXCLUDED_COUNTRIES=US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,SY
+# 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认必须空（Amos 2026-12-11 裁决③）。
+# 测试服要占位清单时，用项目地图"测试环境的占位清单"那一份，自己填进来；生产必须按合规清单填
+CRM_EXCLUDED_COUNTRIES=
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
 # 自己的镜像地址（第 1 批定镜像仓库后填，带版本或 digest）
@@ -131,6 +168,8 @@ MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
 ENV
   )
+  chmod 600 "$env"
+  ensure_doc_keys
 }
 
 write_timer() {
@@ -375,13 +414,13 @@ cmd_install() {
     say "没动内核审计设置（loginuid 加固默认不开；要开：crm install --harden-loginuid，会装 auditd、影响整台机器）"
   fi
   check_sshd
-  say "完成。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
+  say "完成。证件密钥已在服务器上生成（CRM_DOC_KEYS / CRM_DOC_HMAC_KEY，不打印）。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
 }
 
 cmd_update() {
   guard_paths
   local missing=() v
-  for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+  for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
   local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
   # 对公网开 80 / 443（第 2a 步）：CRM_WEB_PUBLIC=1 才叠 compose.public.yml
