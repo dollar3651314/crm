@@ -74,10 +74,32 @@ public final class TemplateMailer {
   public int alert(TemplateKey key, MailVars vars) {
     if (key.audience != TemplateKey.Audience.SECURITY) throw new IllegalArgumentException(key + " 不是安全提醒，用 send");
     Rendered r = render(key, vars);
-    // 没配收件人（只可能在非生产：生产没填拒绝启动）时一封都发不出去，记 ERROR 让人看得见（PR #8 运维安全 🟡4）
     if (securityAlertEmails.isEmpty()) log.error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 这封提醒没发出去", key.kind);
     for (String to : securityAlertEmails) outbox.enqueueRaw(key.kind, to, r.subject(), r.body());
     return securityAlertEmails.size();
+  }
+
+  /**
+   * 发给指定的一个地址，返回发件箱那封信的 id（D4-c 的测试邮件要按 id 查最终状态）。只允许安全类模板。
+   */
+  public long sendToId(TemplateKey key, String to, MailVars vars) {
+    if (key.audience != TemplateKey.Audience.SECURITY) throw new IllegalArgumentException(key + " 只能走 send");
+    if (to == null || !to.contains("@")) throw new IllegalArgumentException("收件地址不对");
+    Rendered r = render(key, vars);
+    return outbox.enqueueRaw(key.kind, to.strip(), r.subject(), r.body());
+  }
+
+  /**
+   * 发给指定的几个人（D4-c：提醒收件人被改时要发给 SECURITY_ALERT_EMAILS <b>和改之前的收件人</b>，
+   * 而 {@link #alert} 只发环境变量里的那一份）。只允许安全类模板；地址去重、空地址丢掉。
+   */
+  public int sendTo(TemplateKey key, java.util.Collection<String> to, MailVars vars) {
+    if (key.audience != TemplateKey.Audience.SECURITY) throw new IllegalArgumentException(key + " 只能走 send");
+    Rendered r = render(key, vars);
+    java.util.Set<String> clean = new java.util.LinkedHashSet<>();
+    if (to != null) for (String t : to) if (t != null && t.contains("@")) clean.add(t.strip());
+    for (String t : clean) outbox.enqueueRaw(key.kind, t, r.subject(), r.body());
+    return clean.size();
   }
 
   public static final String TEMPLATE_CHECK_KIND = "TEMPLATE_CHECK";

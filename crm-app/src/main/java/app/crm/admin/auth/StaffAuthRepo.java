@@ -163,6 +163,12 @@ class StaffAuthRepo {
   }
 
   /** 员工所在角色的权限点（超管不靠这里，按全部算）。角色停用了就一个都没有（PR #12 运维安全审查 🟢2：恢复也会拦，这里是第二道） */
+  /** 本人角色上的数据范围（R-31-02）；角色被停了也照样给，认证那边会先卡状态 */
+  String dataScopeOf(long staffId) {
+    List<String> l = jdbc.queryForList("SELECT r.data_scope FROM role r JOIN staff s ON s.role_id = r.id WHERE s.id = ?", String.class, staffId);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
   List<String> permsOf(long staffId) {
     return jdbc.queryForList("SELECT rp.perm_code FROM role_permission rp JOIN staff s ON s.role_id = rp.role_id JOIN role r ON r.id = s.role_id"
         + " WHERE s.id = ? AND r.status = 'ACTIVE'", String.class, staffId);
@@ -178,19 +184,20 @@ class StaffAuthRepo {
   // ---------------------------------------------------------------- 员工页、邀请（第 1 批 C）
 
   record StaffRow(long id, String email, String name, long roleId, String roleName, String roleCode, String status, boolean has2fa,
-      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt, String roleStatus) {}
+      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt, String roleStatus, String dataScope) {}
 
   record RoleRow(long id, String code, String name, String status) {}
 
   record Invite(String hash, long staffId, LocalDateTime expiresAt, LocalDateTime usedAt, LocalDateTime revokedAt) {}
 
   private static final String ROW_COLS = "s.id, s.email, s.name, s.role_id, r.name AS role_name, r.code AS role_code, s.status,"
-      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at, r.status AS role_status";
+      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at, r.status AS role_status, r.data_scope";
 
   private static StaffRow row(ResultSet rs, int i) throws SQLException {
     return new StaffRow(rs.getLong("id"), rs.getString("email"), rs.getString("name"), rs.getLong("role_id"), rs.getString("role_name"),
         rs.getString("role_code"), rs.getString("status"), rs.getBoolean("has2fa"), rs.getObject("totp_reset_at", LocalDateTime.class),
-        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class), rs.getString("role_status"));
+        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class), rs.getString("role_status"),
+        rs.getString("data_scope"));
   }
 
   List<StaffRow> staffList() {

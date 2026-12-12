@@ -59,4 +59,8 @@ The link works once. Do not forward it.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('ROLE_PERMS', 'en', 1, 'Role permissions added', '{operator} added permissions to role {role}: {perms}. Reason: {reason}', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('CERT_EXPIRY', 'zh', 1, '【安全提醒】crm 证书快到期', 'crm 的 HTTPS 证书（{domain}）14 天内到期或已过期：{notAfter}。
 自动续期可能没成功，请在服务器上看 certbot 的续期日志（journalctl -u certbot），按项目地图"环境"一节处理。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('CERT_EXPIRY', 'en', 1, 'TLS certificate expiring soon', 'The TLS certificate for {domain} expires within 14 days ({notAfter}). Automatic renewal may have failed; check the certbot renewal log on the server.', 'SYSTEM', NULL, UTC_TIMESTAMP(3));
+  ('CERT_EXPIRY', 'en', 1, 'TLS certificate expiring soon', 'The TLS certificate for {domain} expires within 14 days ({notAfter}). Automatic renewal may have failed; check the certbot renewal log on the server.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('ALERT_TEST', 'zh', 1, '已加入 crm 提醒', '你的邮箱已加入 crm 的「{category}」提醒收件人。这是一封测试邮件，收到即说明能正常收信。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('ALERT_TEST', 'en', 1, 'Added to crm alerts', 'Your address is now on the recipient list for crm alerts ({category}). This is a test email; receiving it means delivery works.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('ALERT_CHANGED', 'zh', 1, '安全提醒：提醒收件人被改', '{operator} 在「{category}」{action}了提醒收件人 {email}。若不是本人操作，请立即检查设置。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('ALERT_CHANGED', 'en', 1, 'Security alert: alert recipients changed', '{operator} {action} the alert recipient {email} for {category}. If this was not you, check the settings now.', 'SYSTEM', NULL, UTC_TIMESTAMP(3));

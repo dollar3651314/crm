@@ -34,7 +34,10 @@ public enum TemplateKey {
       List.of()),
   CUST_KYC_APPROVED("CUST_KYC_APPROVED", Audience.CUSTOMER, "客户：认证通过", "Customer: verification approved", List.of("customerNo"), List.of()),
   CUST_KYC_REJECTED("CUST_KYC_REJECTED", Audience.CUSTOMER, "客户：认证未通过", "Customer: verification not approved", List.of("customerNo", "reason"),
-      List.of());
+      List.of()),
+  ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
+  ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
+      List.of("operator", "action", "category", "email"), List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
@@ -89,6 +92,8 @@ public enum TemplateKey {
       Map.entry("operator", List.of("李四", "Li Si")),
       Map.entry("staffId", List.of("42", "42")),
       Map.entry("email", List.of("z***@example.test", "z***@example.test")),
+      Map.entry("category", List.of("MT5 异常", "MT5 anomaly")),
+      Map.entry("action", List.of("添加", "added")),
       Map.entry("reason", List.of("新同事入职", "New hire")),
       Map.entry("fromRole", List.of("客服", "Support")),
       Map.entry("toRole", List.of("财务", "Finance")),

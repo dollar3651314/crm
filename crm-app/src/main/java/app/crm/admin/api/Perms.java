@@ -14,7 +14,9 @@ public final class Perms {
   public record Perm(String code, String name, boolean highRisk) {}
 
   public static final String XT_01 = "XT-01";
+  public static final String XT_04 = "XT-04";
   public static final String XT_09 = "XT-09";
+  public static final String ZJ_02 = "ZJ-02";
 
   public static final List<Perm> ALL = List.of(
       new Perm("KH-01", "看客户列表和档案概况", false),

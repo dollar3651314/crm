@@ -628,6 +628,12 @@ public class ApprovalCenter {
     return repo.claimableCount(reviewable(r).keySet(), r.staffId());
   }
 
+  /** 能领的单里最早的截止时间（D4-b 首页待办要拿它排序、标超时）；没有可领的单返回 null */
+  public String earliestClaimableDeadline(Reviewer r) {
+    var t = repo.earliestClaimableDeadline(reviewable(r).keySet(), r.staffId());
+    return t == null ? null : wall(t);
+  }
+
   /** "我的待办"标签上的数（产品审查 PR #17 🟡6）：能领的 + 我领取着的（菜单角标、首页待办仍只数能领的） */
   public long mineCount(Reviewer r) {
     var types = reviewable(r).keySet();
