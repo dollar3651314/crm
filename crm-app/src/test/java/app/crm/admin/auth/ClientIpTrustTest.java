@@ -19,9 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -78,13 +78,13 @@ class ClientIpTrustTest {
     jdbc.update("DELETE FROM admin_ip_allow");
   }
 
-  /** 从指定的本机地址（127.0.0.1 / 127.0.0.2）发一个登录请求，带上 X-Forwarded-For；返回 HTTP 状态码 */
   /** 白名单行是本用例插的（note='测试'），跑完删掉：否则后面的用例在"白名单非空"的状态下跑，登录/后台请求全被 IP 拒（PR-③ 返工发现） */
   @AfterEach
   void cleanWhitelist() {
     jdbc.update("DELETE FROM admin_ip_allow WHERE note = '测试'");
   }
 
+  /** 从指定的本机地址（127.0.0.1 / 127.0.0.2）发一个登录请求，带上 X-Forwarded-For；返回 HTTP 状态码 */
   int login(String from, String xff, String email) throws Exception {
     String body = "{\"email\":\"" + email + "\",\"password\":\"x\"}";
     byte[] b = body.getBytes(StandardCharsets.UTF_8);

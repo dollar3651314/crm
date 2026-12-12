@@ -88,23 +88,41 @@ public class DocCrypto {
       }
       int cur = currentKey > 0 ? currentKey : (parsed.isEmpty() ? 0 : parsed.keySet().stream().max(Integer::compareTo).orElse(0));
       if (!parsed.isEmpty() && !parsed.containsKey(cur)) out.add("CRM_DOC_CURRENT_KEY 指的版本不在 CRM_DOC_KEYS 里");
-      for (String part : keysSpec.split("[,;\\s]+")) {
-        int c = part.indexOf(':');
-        if (c > 0 && KNOWN_TEST_VALUES.contains(part.substring(c + 1))) out.add("CRM_DOC_KEYS 用了仓库里的测试假密钥（生产必须重新生成）");
+      // 按解码后的字节比（第 2 轮 🟡4）：以前按字符串比，去掉末尾的 =、换个版本号前缀就绕过去了；全 0、同一个字节重复这类低熵密钥也拒
+      for (var e : parsed.entrySet()) {
+        if (isTestKey(e.getValue())) out.add("CRM_DOC_KEYS 用了仓库里的测试假密钥（版本 " + e.getKey() + "；生产必须重新生成）");
+        else if (lowEntropy(e.getValue())) out.add("CRM_DOC_KEYS 太简单（版本 " + e.getKey() + "：字节重复太多，不像随机生成的；用 openssl rand -base64 32）");
       }
     }
     if (hmac == null || hmac.isBlank()) {
       out.add("缺变量 CRM_DOC_HMAC_KEY（证件号盲索引的 HMAC 密钥）");
-    } else if (KNOWN_TEST_VALUES.contains(hmac.strip())) {
-      out.add("CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥（生产必须重新生成）");
     } else {
       try {
-        if (java.util.Base64.getDecoder().decode(hmac.strip()).length != 32) out.add("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64（openssl rand -base64 32）");
+        byte[] h = java.util.Base64.getDecoder().decode(hmac.strip());
+        if (isTestKey(h)) out.add("CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥（生产必须重新生成）");
+        else if (h.length != 32) out.add("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64（openssl rand -base64 32）");
+        else if (lowEntropy(h)) out.add("CRM_DOC_HMAC_KEY 太简单（字节重复太多，不像随机生成的；用 openssl rand -base64 32）");
       } catch (IllegalArgumentException e) {
         out.add("CRM_DOC_HMAC_KEY 不是合法的 Base64");
       }
     }
     return out;
+  }
+
+  /** 解码后和仓库里任何一个测试假值的字节相同（不管写法：去掉 =、换版本号、换行） */
+  static boolean isTestKey(byte[] key) {
+    for (String t : KNOWN_TEST_VALUES) if (MessageDigest.isEqual(java.util.Base64.getDecoder().decode(t), key)) return true;
+    return false;
+  }
+
+  /**
+   * 低熵：32 字节里不同的字节值少于 16 个。openssl rand 出来的 32 字节平均约 30 个不同值，少于 16 个的概率小到可以忽略；
+   * 全 0、同一个字节重复、两三个字节来回重复这类"手敲的"密钥都会被拦下。
+   */
+  static boolean lowEntropy(byte[] key) {
+    java.util.Set<Byte> distinct = new java.util.HashSet<>();
+    for (byte b : key) distinct.add(b);
+    return distinct.size() < 16;
   }
 
   /** 测试用：直接用现成的密钥字节。 */
@@ -235,7 +253,13 @@ public class DocCrypto {
       Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
       c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, nonce));
       c.updateAAD(aad("kyc-doc-file", customerId));
-      try (OutputStream out = Files.newOutputStream(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+      // 文件权限 600（第 2 轮 🟢7）：建文件时就带上，不看进程的 umask；属组是进程的主组（镜像里 crm 用户的 crm 组，Dockerfile）
+      try {
+        Files.createFile(tmp, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+      } catch (UnsupportedOperationException e) {
+        Files.createFile(tmp); // 非 POSIX 文件系统（开发机 Windows）
+      }
+      try (OutputStream out = Files.newOutputStream(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
         out.write(current);
         out.write(nonce);
         try (var cipherOut = new javax.crypto.CipherOutputStream(out, c)) {

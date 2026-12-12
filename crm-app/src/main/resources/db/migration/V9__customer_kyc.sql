@@ -255,8 +255,8 @@ INSERT INTO approval_type (type, name_zh, name_en, review_perm, deadline_minutes
 -- ON DUPLICATE KEY / INSERT … SELECT 一律拒绝（机器检查 M3，反例见 TemplateSeedTest 和项目地图约定第 9 条）。
 -- 客户邮件因此和员工邮件同一套：后台可改（发给客户的），有审计、网址检查、变量截断。安全类模板仍只读。
 INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES
-  ('CUST_CODE', 'zh', 1, '【crm】你的验证码：{code}', '{code} 是你的 crm 门户验证码，{minutes} 分钟内有效。不是本人操作请忽略这封邮件，也不要转给别人。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
-  ('CUST_CODE', 'en', 1, 'Your crm verification code: {code}', '{code} is your crm portal verification code. It expires in {minutes} minutes. If this was not you, ignore this email and do not forward it.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('CUST_CODE', 'zh', 1, '验证码', '{code} 是你的 crm 门户验证码，{minutes} 分钟内有效。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
+  ('CUST_CODE', 'en', 1, 'Verification code', '{code} is your crm portal verification code. It expires in {minutes} minutes.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('CUST_REGISTERED', 'zh', 1, '【crm】注册成功，客户号 {customerNo}', '你的 crm 账户已建好，客户号 {customerNo}。下一步是身份认证，认证通过后才能开户和入金。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('CUST_REGISTERED', 'en', 1, 'Your crm account is ready: {customerNo}', 'Your crm account is ready. Customer no.: {customerNo}. Next step is identity verification; you can open a trading account and deposit after it is approved.', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('CUST_IB_NEW_CUSTOMER', 'zh', 1, '【crm】你的推广链接带来新客户 {customerNo}', '新客户 {customerNo} 通过你的推广链接注册，可以在 IB 门户查看。推广码：{promoCode}。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),

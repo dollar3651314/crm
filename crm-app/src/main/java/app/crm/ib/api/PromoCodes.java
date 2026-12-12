@@ -1,7 +1,9 @@
 package app.crm.ib.api;
 
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * IB 推广码和推广链接（说明书 01 的 R-01-01～R-01-03、10；流程 ⑦；AC-01-51～54）。
@@ -22,8 +24,21 @@ public interface PromoCodes {
   /** 按推广码找；空串、不存在、IB 停用都返回空（不抛错，AC-01-54 要能照常提交） */
   Optional<Resolved> resolve(String code);
 
-  /** 记一次链接落地，返回要写进 Cookie 的令牌；code 无效也记（点了才会有"最后一次"），但注册时解析会当没填 */
-  String remember(String code, String ip);
+  /** 推广码的格式：IB + 8 位十六进制（大写；{@link #codeFor} 只生成这种） */
+  Pattern FORMAT = Pattern.compile("IB[0-9A-F]{8}");
+
+  /** 去空白、转大写后符合 {@link #FORMAT} 的码；空、太长、格式不对返回空（第 2 轮 🟡7：以前超过 24 个字直接 500） */
+  static Optional<String> normalize(String code) {
+    if (code == null || code.length() > 64) return Optional.empty();
+    String c = code.strip().toUpperCase(Locale.ROOT);
+    return FORMAT.matcher(c).matches() ? Optional.of(c) : Optional.empty();
+  }
+
+  /**
+   * 记一次链接落地，返回要写进 Cookie 的令牌。<b>码无效（格式不对、不存在、IB 停用）不落库、返回空</b>（第 2 轮 🟡7：
+   * 以前无效码也记，不登录就能一直往库里写）；调用方据此不改 Cookie，之前点过的有效链接照旧生效。
+   */
+  Optional<String> remember(String code, String ip);
 
   /** Cookie 里的令牌 → 当时点的那个码（30 天内有效）；过期、认不出返回空 */
   Optional<Resolved> fromToken(String token);

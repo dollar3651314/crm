@@ -35,8 +35,11 @@ public interface PortalAuth {
   /** 发找回密码的验证码（限流口径和注册一组："不登录的"各 10 封，AC-01-65；不论邮箱是否注册，回应、计数、耗时一致） */
   void sendResetCode(String email, String ip);
 
-  /** 推广链接落地：记一次点击（30 天），返回要写进 Cookie 的令牌（PR-③ 返工 🟡8：以前只有用例调用，Cookie 不会写） */
-  String rememberPromo(String code, String ip);
+  /**
+   * 推广链接落地：记一次点击（30 天），返回要写进 Cookie 的令牌（PR-③ 返工 🟡8：以前只有用例调用，Cookie 不会写）。
+   * 按 IP 限次（同一 IP 每分钟 {@code 30}、汇总层每分钟 {@code 120}，超了 429，Redis 不可用 503）；码无效不落库、返回空（第 2 轮 🟡7）。
+   */
+  java.util.Optional<String> rememberPromo(String code, String ip);
 
   /** 用验证码改密码：成功后把该客户所有会话撤销 */
   void resetPassword(String email, String code, String newPassword, String ip);

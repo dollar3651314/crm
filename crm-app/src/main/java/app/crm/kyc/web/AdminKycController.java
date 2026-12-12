@@ -70,15 +70,16 @@ public class AdminKycController {
     if (body.reason() != null && body.reason().codePointCount(0, body.reason().length()) > REASON_TEXT_MAX) {
       throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     }
-    // 业务单先锁：锁审批单，顺便确认还是待处理（已经通过 / 驳回的不再写驳回项）
-    // 只按主键锁一行（锁顺序检查要求；类型锁住之后再核对，不是 KYC 的单一个字段都不碰）
+    // 全局锁顺序：业务单（客户行 → 认证单）→ 审批单（第 2 轮 🟡2）。以前先锁审批单再由审批中心锁认证单、再改客户，
+    // 和"通过"（审批中心：业务单 → 审批单）、"重置驳回次数"（客户 → 认证单）方向相反，会死锁。
+    // 先不加锁看一眼是哪张认证单（审批单的类型、ref_id 建好就不变），按顺序锁上之后再核对状态
+    Long applicationId = kycApplicationOf(approvalId);
+    kyc.lockForReview(applicationId);
     List<java.util.Map<String, Object>> rows = jdbc.queryForList("SELECT a.status, a.type FROM approval a WHERE a.id = ? FOR UPDATE OF a", approvalId);
-    if (rows.isEmpty() || !"KYC".equals(rows.get(0).get("type"))) throw new BizException(404, "NOT_FOUND", "没有这张认证单");
     String status = String.valueOf(rows.get(0).get("status"));
     if (!"PENDING".equals(status) && !"CLAIMED".equals(status) && !"SUSPENDED".equals(status)) {
       throw new BizException(409, "APPROVAL_ALREADY_DECIDED", "这张审批单已经处理过了");
     }
-    Long applicationId = jdbc.queryForObject("SELECT CAST(ref_id AS UNSIGNED) FROM approval WHERE id = ?", Long.class, approvalId);
     LocalDateTime now = ClockConfig.utc(clock);
     for (RejectItem i : body.items()) {
       // 每项都要写原因（AC-02-55）；原因码和补充说明都写；长度和 V9 列长一致（超长在入口 400，不撞库 500）
@@ -125,6 +126,17 @@ public class AdminKycController {
     AdminContext ctx = AdminContext.of(req);
     kyc.resetRejectCount(customerId, ctx.staffId(), ctx.name(), ClientIp.of(req));
     return Map.of("ok", true);
+  }
+
+  /** 这张审批单对应的认证单号；不是 KYC 的单、没有这张单都 404（不加锁） */
+  private Long kycApplicationOf(long approvalId) {
+    List<java.util.Map<String, Object>> rows = jdbc.queryForList("SELECT type, ref_id FROM approval WHERE id = ?", approvalId);
+    if (rows.isEmpty() || !"KYC".equals(rows.get(0).get("type"))) throw new BizException(404, "NOT_FOUND", "没有这张认证单");
+    try {
+      return Long.parseLong(String.valueOf(rows.get(0).get("ref_id")));
+    } catch (NumberFormatException e) {
+      throw new BizException(404, "NOT_FOUND", "没有这张认证单");
+    }
   }
 
   /** 审批中心要的 Reviewer：员工号、名字、邮箱、超管、权限点、关联客户号、IP */

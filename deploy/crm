@@ -16,6 +16,7 @@
 #                             （第 1 批还没有任务，只记一条"系统·定时器"审计）。人手动执行一律拒绝；status / rerun 第 5 批起才有
 #   crm reload-web            把 Let's Encrypt 的 crm 证书（/etc/letsencrypt/live/crm）拷到 /opt/crm/tls，再让 web 容器重新生成配置、重读；
 #                             certbot 的 deploy-hook 调它（--cert-name crm，只管这一张证书）。.env 里 CRM_WEB_PUBLIC=1 时才有用
+#   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
 #
@@ -136,12 +137,11 @@ CRM_TOTP_KEY=
 CRM_DOC_KEYS=
 CRM_DOC_CURRENT_KEY=1
 CRM_DOC_HMAC_KEY=
-# 证件文件卷在容器里的挂载点（命名卷 crm-kyc，属主 10001:10001、权限 700（镜像里 crm-app/Dockerfile 建好，命名卷第一次挂载继承）；备份它 = 备份证件图）
-CRM_KYC_DIR=/var/lib/crm/kyc
+# 证件文件在命名卷 crm-kyc 里（容器内 /var/lib/crm/kyc，compose 里写死、不在这里配；属主 crm、权限 700；备份它 = 备份证件图）
 # 门户会话 Cookie 带不带 Secure：HTTPS 起来后填 true（生产必须 true，ProductionGuard 会拦）
 CRM_PORTAL_COOKIE_SECURE=false
-# 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认必须空（Amos 2026-12-11 裁决③）。
-# 测试服要占位清单时，用项目地图"测试环境的占位清单"那一份，自己填进来；生产必须按合规清单填
+# 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认空（Amos 2026-12-11 裁决③），空 = 不拦任何国家。
+# 测试服要不要填、填哪些由 Amos 定；生产必须按合规清单填（没填 crm-app 拒绝启动）
 CRM_EXCLUDED_COUNTRIES=
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
@@ -771,6 +771,31 @@ cmd_nightly() {
   alert "夜间任务链失败（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
 }
 
+# 孤儿证件文件核对（第 2 轮 🟡10）：只读，不删任何文件。删不删由人看过清单再决定（项目地图"证件文件"一节）
+cmd_kyc_orphans() {
+  local out
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm kyc-orphans）"; exit 2; }
+  out="$(ops_call /internal/ops/kyc-orphans '{}')" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  printf '%s' "$out" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+code = parts[1] if len(parts) > 1 else "000"
+try: r = json.loads(body)
+except Exception: r = {}
+if code != "200":
+    print("✗ 核对失败（%s）：%s" % (code, r.get("message", "")))
+    sys.exit(1)
+print("证件目录 %s：磁盘上 %d 个文件，库里 %d 条记录（只列出，不删除）" % (r["dir"], r["filesOnDisk"], r["rowsInDb"]))
+for key, title in (("noRow", "没有库记录的文件（进程在落盘和提交之间被杀）"), ("temp", "写到一半的临时文件"),
+                   ("recent", "最近 10 分钟内写的、库里还没有（可能正在提交，先别动）"), ("missing", "库里有、磁盘上没有")):
+    items = r.get(key) or []
+    print("%s：%d 个" % (title, len(items)))
+    for name in items: print("  " + name)
+'
+}
+
 cmd_whoami() {
   identify
   local list name
@@ -802,6 +827,7 @@ main() {
     nightly) shift; cmd_nightly "$@" ;;
     reload-web) shift; cmd_reload_web ;;
     whoami) shift; cmd_whoami ;;
+    kyc-orphans) shift; cmd_kyc_orphans ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac

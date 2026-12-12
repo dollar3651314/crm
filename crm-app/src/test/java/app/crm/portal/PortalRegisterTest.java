@@ -114,8 +114,8 @@ class PortalRegisterTest extends PortalTestSupport {
   void 推广码优先级() throws Exception {
     Ib first = ib("ib1");
     Ib second = ib("ib2");
-    String token1 = promos.remember(first.code(), PORTAL_IP);
-    String token2 = promos.remember(second.code(), PORTAL_IP);
+    String token1 = promos.remember(first.code(), PORTAL_IP).orElseThrow();
+    String token2 = promos.remember(second.code(), PORTAL_IP).orElseThrow();
 
     // 链接：先点 ib1 再点 ib2 → 算 ib2（最后一次为准）
     String email = uniqueEmail("promo");

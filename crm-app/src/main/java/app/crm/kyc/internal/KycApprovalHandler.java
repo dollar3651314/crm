@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 审批类型 KYC（说明书 16；技术方案 8.4）。审批中心负责领取、30 分钟、权限、审计；这里只把结果写回 KYC 单和客户。
  * <p>驳回的逐项原因由后台在调 {@code ApprovalCenter.reject} 之前写进 {@code kyc_reject_item}（同一个事务）：
  * 审批中心只传一段汇总文字，逐项原因属于 KYC 自己的数据。处理器在 {@link #onRejected} 里读出来，累计次数、满 3 次锁补件。
- * <p>业务单锁：{@code SELECT … FOR UPDATE} 锁 KYC 单，和审批单的锁顺序一致（业务单 → 审批单）。
+ * <p>业务单锁：客户行 → KYC 单（{@link KycService#lockForReview}），然后审批中心才锁审批单（业务单 → 审批单）。
  */
 @Component
 public class KycApprovalHandler implements ApprovalTypeHandler {
@@ -33,10 +33,13 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
     return TYPE;
   }
 
+  /**
+   * 业务单 = 客户行 + 认证单，<b>先锁客户、后锁认证单</b>（第 2 轮 🟡2）：提交、撤销、重置驳回次数都是"客户 → 认证单"；
+   * 以前这里只锁认证单，第 3 次驳回要在认证单之后去改客户的 kyc_locked，和"重置驳回次数"（客户 → 认证单）对调，5 次测 5 次死锁回 500。
+   */
   @Override
   public void lockSubject(Approval a) {
-    jdbc.query("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", rs -> {
-    }, Long.parseLong(a.refId()));
+    service.lockForReview(Long.parseLong(a.refId()));
   }
 
   @Override

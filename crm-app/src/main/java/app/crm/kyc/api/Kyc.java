@@ -114,6 +114,21 @@ public interface Kyc {
   /** 重置驳回次数（KH-04，AC-02-07）：清 kyc_locked、把累计驳回次数记 0，并记一条审计 */
   void resetRejectCount(long customerId, long staffId, String staffName, String ip);
 
+  /** 审核前按全局顺序锁住业务单：客户行 → 这张认证单（要在调用方的事务里调；审批单在它之后锁） */
+  void lockForReview(long applicationId);
+
+  /**
+   * 孤儿证件文件核对的结果（{@code crm kyc-orphans}，第 2 轮 🟡10）：只列文件名（随机键），不删除、不解密。
+   * @param noRow 磁盘上有、库里没有记录的 {@code .enc}（进程在落盘和提交之间被杀）
+   * @param temp 加密写到一半留下的 {@code .enc.tmp}
+   * @param recent 最近 10 分钟内写的、库里还没有的（可能正在提交，先别动）
+   * @param missing 库里有记录、磁盘上没有的文件
+   */
+  record OrphanReport(String dir, int filesOnDisk, int rowsInDb, List<String> noRow, List<String> temp, List<String> recent, List<String> missing) {}
+
+  /** 核对证件目录和 kyc_doc：只列出，不删除 */
+  OrphanReport orphans();
+
   /** 读取证件图（KH-03）：每次写审计；返回明文字节，调用方直接写响应，不缓存 */
   byte[] openDoc(long applicationId, long docId, long staffId, String staffName, String ip);
 }

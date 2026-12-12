@@ -137,8 +137,8 @@ class PortalReworkTest extends PortalTestSupport {
     String email = uniqueEmail("revoke");
     long id = seedVerifiedCustomer(email, PASSWORD, "TH", LocalDateTime.parse("2026-01-01T00:00:00"));
     Map<String, Kyc.Upload> files = new HashMap<>();
-    files.put("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1}));
-    files.put("ID_BACK", new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 2}));
+    files.put("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1}));
+    files.put("ID_BACK", new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 2}));
     long app = kyc.submit(id, new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files), PORTAL_IP);
     long staff = staff("撤销审核员");
     // 直接置为已通过（本用例只验撤销；通过流程的用例在 PortalKycTest）
@@ -165,8 +165,8 @@ class PortalReworkTest extends PortalTestSupport {
     long id = jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, email.toLowerCase());
     assertThat(jdbc.queryForObject("SELECT name FROM customer WHERE id = ?", String.class, id)).isEqualTo("王小明");
     Map<String, Kyc.Upload> files = new HashMap<>();
-    files.put("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 5}));
-    files.put("ID_BACK", new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 6}));
+    files.put("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 5}));
+    files.put("ID_BACK", new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 6}));
     long app = kyc.submit(id, new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files), PORTAL_IP);
     assertThat(kyc.review(app).customerName()).isEqualTo("王小明");
   }
@@ -202,5 +202,143 @@ class PortalReworkTest extends PortalTestSupport {
   private String code(String email) throws Exception {
     postJson("/api/portal/auth/code", Map.of("email", email, "purpose", "register")).andExpect(status().isOk());
     return codeSentTo(email);
+  }
+
+  /** 从指定 IP 发请求（限次按 IP 计，PORTAL_IP 之外的地址用这个） */
+  private int statusFrom(String ip, org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder b) throws Exception {
+    return mvc.perform(b.with(r -> {
+      r.setRemoteAddr(ip);
+      return r;
+    })).andReturn().getResponse().getStatus();
+  }
+
+  private String seedIb(String prefix) {
+    long ibCustomer = seedVerifiedCustomer(uniqueEmail(prefix), PASSWORD, "TH", LocalDateTime.parse("2026-01-01T00:00:00"));
+    String promo = "IB" + String.format("%08X", Math.abs(System.nanoTime() % 0xFFFFFFFFL));
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at) VALUES (?, NULL, 1, ?, 'ACTIVE',"
+        + " UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", ibCustomer, promo);
+    return promo;
+  }
+
+  @Test
+  @DisplayName("第 2 轮 🟡7 推广链接落地：码超长不再 500；格式不对、不存在的码不落库、不动 Cookie；之前点过的有效链接照旧生效")
+  void 推广落地_无效码不落库() throws Exception {
+    String valid = seedIb("ibvalid");
+    int before = jdbc.queryForObject("SELECT COUNT(*) FROM promo_link", Integer.class);
+    for (String bad : List.of("IB" + "A".repeat(23), "x".repeat(5000), "IB1234", "IB12345G", "IB-1234567", "IBFFFFFFFF0", "ib 1234 5678", "' OR 1=1 --",
+        "IB00000000", "")) {
+      var r = getAs("/api/portal/auth/promo?code=" + java.net.URLEncoder.encode(bad, java.nio.charset.StandardCharsets.UTF_8)).andExpect(status().isOk())
+          .andReturn();
+      assertThat(body(r).get("ok").asBoolean()).as(bad).isFalse();
+      assertThat(r.getResponse().getHeaders("Set-Cookie")).as(bad).isEmpty();
+    }
+    getAs("/api/portal/auth/promo").andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM promo_link", Integer.class)).as("无效码一行也不写").isEqualTo(before);
+    // 先点有效链接，再点无效的：Cookie 不被覆盖，注册仍算有效链接的
+    Cookie c = getAs("/api/portal/auth/promo?code=" + valid).andExpect(status().isOk()).andReturn().getResponse().getCookie("crm_promo");
+    assertThat(c).isNotNull();
+    assertThat(getAs("/api/portal/auth/promo?code=IB0000000X", c).andReturn().getResponse().getHeaders("Set-Cookie")).isEmpty();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM promo_link", Integer.class)).isEqualTo(before + 1);
+    // 注册时手填超长的码：当没填，不 500
+    String email = uniqueEmail("longpromo");
+    String code = code(email);
+    postJson("/api/portal/auth/register", reg(email, code, "张三", "IB" + "9".repeat(40)), c).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT promo_code FROM customer WHERE email_lc = ?", String.class, email.toLowerCase())).isEqualTo(valid);
+  }
+
+  @Test
+  @DisplayName("第 2 轮 🟡7 推广链接落地按 IP 限次：同一 IP 第 31 次 429；换 /24 里的别的地址合计到 120 次后也 429（汇总层）；别的网段不受影响")
+  void 推广落地_按IP限次() throws Exception {
+    String valid = seedIb("iblimit");
+    var url = "/api/portal/auth/promo?code=" + valid;
+    int before = jdbc.queryForObject("SELECT COUNT(*) FROM promo_link", Integer.class);
+    List<Integer> one = new java.util.ArrayList<>();
+    for (int i = 0; i < 51; i++) one.add(statusFrom("203.0.113.10", org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url)));
+    assertThat(one.subList(0, 30)).containsOnly(200);
+    assertThat(one.subList(30, 51)).containsOnly(429);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM promo_link", Integer.class)).as("51 次只写 30 行").isEqualTo(before + 30);
+    // 同一个 /24 里换地址：汇总层每分钟 120（已用掉 51 次计数，再 69 次放行，之后一律 429）
+    int ok = 0;
+    int limited = 0;
+    for (int host = 11; host < 16; host++) {
+      for (int i = 0; i < 20; i++) {
+        int st = statusFrom("203.0.113." + host, org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url));
+        if (st == 200) ok++;
+        else if (st == 429) limited++;
+      }
+    }
+    assertThat(ok).isEqualTo(69);
+    assertThat(limited).isEqualTo(31);
+    // IPv6：同一个 /48 里换 /64 也一样合计
+    int v6ok = 0;
+    for (int net = 0; net < 7; net++) {
+      for (int i = 0; i < 20; i++) {
+        if (statusFrom("2001:db8:7:" + net + "::" + (i + 1), org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url)) == 200) v6ok++;
+      }
+    }
+    assertThat(v6ok).as("IPv6 /48 汇总层每分钟 120").isEqualTo(120);
+    assertThat(statusFrom("198.51.100.200", org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url))).as("别的网段不受影响").isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("第 2 轮 🟡9 登录的汇总层限次：同一 /24 换 4 个地址各 15 次后，第 5 个地址第 1 次就 429；IPv6 同一 /48 换 /64 也一样；被拦下的不验密码")
+  void 登录_汇总层限次() throws Exception {
+    for (String[] net : new String[][] {{"192.0.2.", ""}, {"2001:db8:9:", "::1"}}) {
+      List<Integer> got = new java.util.ArrayList<>();
+      for (int host = 1; host <= 4; host++) {
+        for (int i = 0; i < 15; i++) {
+          String ip = net[1].isEmpty() ? net[0] + host : net[0] + host + net[1];
+          got.add(statusFrom(ip, org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/portal/auth/login")
+              .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+              .content("{\"email\":\"" + uniqueEmail("nobody") + "\",\"password\":\"Wrong-pass-1\"}")));
+        }
+      }
+      assertThat(got).as(net[0]).containsOnly(401);
+      String fifth = net[1].isEmpty() ? net[0] + 5 : net[0] + 5 + net[1];
+      assertThat(statusFrom(fifth, org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/portal/auth/login")
+          .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+          .content("{\"email\":\"" + uniqueEmail("nobody") + "\",\"password\":\"Wrong-pass-1\"}"))).as(net[0] + " 汇总层").isEqualTo(429);
+    }
+  }
+
+  @Test
+  @DisplayName("第 2 轮 🟡9 会话空闲超时：12 小时内有活动就一直有效（最后活动时刻往后推）；超过 12 小时没活动 → 401 并撤销；绝对 7 天到期不因活动延长")
+  void 会话空闲超时() throws Exception {
+    String email = uniqueEmail("idle");
+    long id = seedVerifiedCustomer(email, PASSWORD, "TH", LocalDateTime.parse("2026-01-01T00:00:00"));
+    String token = auth.login(email, PASSWORD, PORTAL_IP).token();
+    Cookie c = new Cookie("crm_portal", token);
+    clock.advance(java.time.Duration.ofHours(11).plusMinutes(59));
+    getAs("/api/portal/auth/me", c).andExpect(status().isOk());
+    clock.advance(java.time.Duration.ofHours(11).plusMinutes(59));
+    getAs("/api/portal/auth/me", c).andExpect(status().isOk());
+    clock.advance(java.time.Duration.ofHours(12).plusSeconds(1));
+    getAs("/api/portal/auth/me", c).andExpect(status().isUnauthorized());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_session WHERE customer_id = ? AND revoked_at IS NOT NULL", Integer.class, id))
+        .isEqualTo(1);
+    // 绝对 7 天：每 11 小时活动一次，到第 7 天照样失效
+    String t2 = auth.login(email, PASSWORD, PORTAL_IP).token();
+    Cookie c2 = new Cookie("crm_portal", t2);
+    for (int i = 0; i < 15; i++) {
+      clock.advance(java.time.Duration.ofHours(11));
+      getAs("/api/portal/auth/me", c2).andExpect(status().isOk());
+    }
+    clock.advance(java.time.Duration.ofHours(4));
+    getAs("/api/portal/auth/me", c2).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("第 2 轮 🟢1 客户验证码邮件：主题只有\"验证码\"，验证码只在正文；\"不是本人操作\"只出现一次（固定结尾那句）")
+  void 验证码不进主题() throws Exception {
+    String email = uniqueEmail("subject");
+    String code = code(email);
+    var msg = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new java.util.Properties()),
+        new java.io.ByteArrayInputStream(mailsTo(email).getLast().data().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    assertThat(msg.getSubject()).isEqualTo("验证码 / Verification code").doesNotContain(code);
+    String body = String.valueOf(msg.getContent());
+    assertThat(body.split(code, -1)).as("中英正文各一次").hasSize(3);
+    assertThat(body.split("不是你本人操作", -1)).hasSize(2);
+    assertThat(body).doesNotContain("不是本人操作请忽略");
+    assertThat(body.split("If this was not you", -1)).hasSize(2);
   }
 }

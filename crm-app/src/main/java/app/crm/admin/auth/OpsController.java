@@ -51,9 +51,11 @@ class OpsController {
   private final TemplateMailer mail;
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final app.crm.kyc.api.Kyc kyc;
 
-  OpsController(Reset2faService reset, StaffService staff, Audit audit, TemplateMailer mail, JdbcTemplate jdbc, Clock clock,
+  OpsController(Reset2faService reset, StaffService staff, Audit audit, TemplateMailer mail, JdbcTemplate jdbc, Clock clock, app.crm.kyc.api.Kyc kyc,
       @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
+    this.kyc = kyc;
     this.reset = reset;
     this.staff = staff;
     this.audit = audit;
@@ -185,4 +187,14 @@ class OpsController {
   }
 
   static final String CERT_KIND = "CERT_EXPIRY";
+
+  /**
+   * 孤儿证件文件核对（{@code crm kyc-orphans}，第 2 轮 🟡10）：只列出、不删除；只返回文件名（随机键）和数量，不碰内容。
+   * 删不删、怎么删由人看过清单再决定（项目地图"证件文件"一节）。
+   */
+  @PostMapping("/internal/ops/kyc-orphans")
+  app.crm.kyc.api.Kyc.OrphanReport kycOrphans(HttpServletRequest req) {
+    check(req);
+    return kyc.orphans();
+  }
 }

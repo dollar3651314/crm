@@ -591,6 +591,7 @@
     "colZh": "中文主题",
     "colVersion": "版本",
     "toStaff": "员工本人",
+    "toCustomer": "客户本人",
     "toSecurity": "安全提醒邮箱",
     "version": "第 {{n}} 版",
     "changed": "改过",

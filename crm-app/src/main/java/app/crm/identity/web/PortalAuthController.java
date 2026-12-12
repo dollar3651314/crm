@@ -78,11 +78,15 @@ public class PortalAuthController {
 
   /**
    * 推广链接落地（AC-01-51、52）：?code=IB… 记一次点击（30 天），写 {@code crm_promo} Cookie（HttpOnly，SameSite=Lax）。
-   * 码无效也记（"最后一次点击"的顺序不能乱），注册时解析会当没填。
+   * 码无效（格式不对、不存在、IB 停用）不落库、不动 Cookie，回 {@code {ok:false}}：之前点过的有效链接照旧算"最后一次"（第 2 轮 🟡7）。
+   * 按 IP 限次，超了 429。
    */
   @GetMapping("/promo")
-  public Map<String, Object> promo(@org.springframework.web.bind.annotation.RequestParam String code, HttpServletRequest req, HttpServletResponse res) {
-    String token = auth.rememberPromo(code, ip(req));
+  public Map<String, Object> promo(@org.springframework.web.bind.annotation.RequestParam(required = false) String code, HttpServletRequest req,
+      HttpServletResponse res) {
+    java.util.Optional<String> remembered = auth.rememberPromo(code, ip(req));
+    if (remembered.isEmpty()) return Map.of("ok", false);
+    String token = remembered.get();
     res.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from("crm_promo", token).httpOnly(true).secure(sessions.secure()).sameSite("Lax").path("/")
         .maxAge(app.crm.ib.api.PromoCodes.REMEMBER).build().toString());
     return Map.of("ok", true);

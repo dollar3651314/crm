@@ -83,7 +83,10 @@ export function base32(s: string): Buffer {
  * 测限次本身的用例（login.spec 的连错锁定）不调。
  */
 export function resetRateLimits(): void {
-  execFileSync('docker', ['exec', container('redis'), 'sh', '-c', "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"], { encoding: 'utf8' });
+  // rl:* 是后台（员工）的限次；门户的是 vc:*（发码、验证码、防探测）、lg:*（客户登录）、promo:*（推广落地），第 2 批 PR-③ 起一起清
+  for (const pattern of ['rl:*', 'vc:*', 'lg:*', 'promo:*']) {
+    execFileSync('docker', ['exec', container('redis'), 'sh', '-c', `redis-cli --scan --pattern '${pattern}' | xargs -r redis-cli del >/dev/null`], { encoding: 'utf8' });
+  }
 }
 
 /** 等到下一个 30 秒档（2FA 码用过一次同一档不能再用） */

@@ -24,7 +24,7 @@ export interface TemplateRow {
   key: string;
   nameZh: string;
   nameEn: string;
-  audience: 'STAFF' | 'SECURITY';
+  audience: 'STAFF' | 'CUSTOMER' | 'SECURITY';
   /** 发给安全提醒邮箱的是 false：只能查看、预览，不能保存（运维安全审查 🟡2，Amos 12-11 定） */
   editable?: boolean;
   version?: number;
@@ -115,6 +115,14 @@ export function SettingsIndex() {
   return <PlaceholderPage menuKey="settings" batch={1} />;
 }
 
+/** 发给谁：员工本人、客户本人（第 2 批 PR-③ 起有客户模板，第 2 轮 🟡6）、安全提醒邮箱；认不得的值原样显示，不冒充成别的。 */
+export function audienceText(t: (k: string) => string, audience: string): string {
+  if (audience === 'STAFF') return t('tpl.toStaff');
+  if (audience === 'CUSTOMER') return t('tpl.toCustomer');
+  if (audience === 'SECURITY') return t('tpl.toSecurity');
+  return audience;
+}
+
 export function useTemplateName() {
   const { i18n } = useTranslation();
   return (r: { nameZh: string; nameEn: string }) => (i18n.language.startsWith('zh') ? r.nameZh : r.nameEn);
@@ -145,7 +153,7 @@ function TemplateList() {
       live = false;
     };
   }, [t, tries]);
-  const who = (r: TemplateRow) => (r.audience === 'STAFF' ? t('tpl.toStaff') : t('tpl.toSecurity'));
+  const who = (r: TemplateRow) => audienceText(t, r.audience);
   const ver = (r: TemplateRow) => (
     <span data-testid={`ver-${r.key}`}>
       {t('tpl.version', { n: r.version ?? 1 })}
@@ -440,7 +448,7 @@ function TemplateEdit() {
           <Link to="/settings/templates">{t('tpl.tab')}</Link> / {name(src)}
         </h1>
         <p className="hint" style={{ margin: "4px 0 0" }}>
-          {src.audience === 'STAFF' ? t('tpl.toStaff') : t('tpl.toSecurity')} · {t('tpl.version', { n: src.version })}
+          {audienceText(t, src.audience)} · {t('tpl.version', { n: src.version })}
           {' · '}
           <Link to="/audit" state={{ auditFilter: { objectType: 'template', objectId: src.key } }} data-testid="history">
             {t('tpl.history')}

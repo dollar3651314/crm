@@ -2,7 +2,7 @@ package app.crm.kyc.web;
 
 import app.crm.common.error.BizException;
 import app.crm.common.web.ClientIp;
-import app.crm.identity.web.PortalCustomerId;
+import app.crm.identity.api.PortalCustomerId;
 import app.crm.kyc.api.Kyc;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -22,14 +22,23 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/portal/kyc")
 public class PortalKycController {
-  /** 全局同时最多 2 个 KYC 提交（🔴E）：解析 multipart、落临时盘、加密写盘都很吃内存，排队比被杀好 */
-  private static final java.util.concurrent.Semaphore IN_FLIGHT = new java.util.concurrent.Semaphore(2);
+  /**
+   * 全局同时最多 2 个 KYC 提交（🔴E）。multipart 在进控制器之前已由 Tomcat 解析完：{@code spring.servlet.multipart.file-size-threshold: 0}
+   * 时每个文件一边收一边写进临时目录（不进堆），这里只限"复制临时文件、加密写盘、写库"这一段同时进行的个数。
+   */
+  static final int MAX_IN_FLIGHT = 2;
+  private final java.util.concurrent.Semaphore inFlight = new java.util.concurrent.Semaphore(MAX_IN_FLIGHT);
   private static final long IN_MEMORY_LIMIT = 1024 * 1024;
 
   private final Kyc kyc;
 
   public PortalKycController(Kyc kyc) {
     this.kyc = kyc;
+  }
+
+  /** 只给用例用：占住闸门，验证"满了立刻 503、不排队" */
+  public java.util.concurrent.Semaphore inFlightForTests() {
+    return inFlight;
   }
 
   @GetMapping
@@ -59,14 +68,9 @@ public class PortalKycController {
       @RequestParam String birthDate, @RequestParam String country, @RequestParam String nationality, @RequestParam(required = false) MultipartFile front,
       @RequestParam(required = false) MultipartFile back, @RequestParam(required = false) MultipartFile passport,
       @RequestParam(required = false) MultipartFile addressProof, HttpServletRequest req) {
-    boolean acquired;
-    try {
-      acquired = IN_FLIGHT.tryAcquire(30, java.util.concurrent.TimeUnit.SECONDS);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new BizException(503, "BUSY", "系统忙，请稍后再试");
-    }
-    if (!acquired) throw new BizException(503, "BUSY", "系统忙，请稍后再试");
+    // 拿不到就立刻 503，不排队（第 3 轮 🔴F 核对）：以前 tryAcquire(30 秒)，排队的请求各占一个 Tomcat 线程，
+    // 十几个同时提交就把 SERVER_TOMCAT_THREADS_MAX（20）个线程全占住，登录、心跳都进不来
+    if (!inFlight.tryAcquire()) throw new BizException(503, "BUSY", "提交的人太多，请稍后再试");
     Map<String, Kyc.Upload> files = new LinkedHashMap<>();
     try {
       put(files, "ID_FRONT", front);
@@ -77,7 +81,7 @@ public class PortalKycController {
       return Map.of("applicationId", id, "status", "SUBMITTED");
     } finally {
       for (Kyc.Upload u : files.values()) u.deleteTemp();
-      IN_FLIGHT.release();
+      inFlight.release();
     }
   }
 

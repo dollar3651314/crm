@@ -116,6 +116,52 @@ class ProductionGuardTest {
     assertThat(ProductionGuard.problems(hmac)).singleElement().asString().contains("CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥");
   }
 
+  /** 32 个同样的字节 */
+  static String repeated(int b) {
+    byte[] k = new byte[32];
+    java.util.Arrays.fill(k, (byte) b);
+    return java.util.Base64.getEncoder().encodeToString(k);
+  }
+
+  @Test
+  void 生产的证件密钥换个写法也认得出测试假值_低熵密钥也拒() {
+    String v1 = app.crm.common.crypto.DocCrypto.TEST_KEY_V1;
+    String hm = app.crm.common.crypto.DocCrypto.TEST_HMAC_KEY;
+    // 第 2 轮 🟡4 审查用的三种绕法：去掉末尾的 =、换个版本号前缀、全 0；另加同一个字节重复、两个字节来回重复
+    String two = java.util.Base64.getEncoder().encodeToString("abababababababababababababababab".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    java.util.Map<String, String> keys = new java.util.LinkedHashMap<>();
+    keys.put("v1:" + v1.replace("=", ""), "CRM_DOC_KEYS 用了仓库里的测试假密钥（版本 1");
+    keys.put("v2:" + v1, "CRM_DOC_KEYS 用了仓库里的测试假密钥（版本 2");
+    keys.put("v1:" + hm, "CRM_DOC_KEYS 用了仓库里的测试假密钥（版本 1");
+    keys.put("v1:" + repeated(0), "CRM_DOC_KEYS 太简单（版本 1");
+    keys.put("v1:" + repeated(0x5a), "CRM_DOC_KEYS 太简单（版本 1");
+    keys.put("v1:" + two, "CRM_DOC_KEYS 太简单（版本 1");
+    for (var e : keys.entrySet()) {
+      var env = real("prod");
+      env.setProperty("crm.doc.keys", e.getKey());
+      env.setProperty("crm.doc.current-key", e.getKey().substring(1, 2));
+      assertThat(ProductionGuard.problems(env)).as(e.getKey()).singleElement().asString().startsWith(e.getValue());
+    }
+    java.util.Map<String, String> hmacs = new java.util.LinkedHashMap<>();
+    hmacs.put(hm.replace("=", ""), "CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥");
+    hmacs.put(v1, "CRM_DOC_HMAC_KEY 用了仓库里的测试假密钥");
+    hmacs.put(repeated(0), "CRM_DOC_HMAC_KEY 太简单");
+    hmacs.put(two, "CRM_DOC_HMAC_KEY 太简单");
+    for (var e : hmacs.entrySet()) {
+      var env = real("prod");
+      env.setProperty("crm.doc.hmac-key", e.getKey());
+      assertThat(ProductionGuard.problems(env)).as(e.getKey()).singleElement().asString().startsWith(e.getValue());
+    }
+    // 正常随机生成的照样能启动（每次随机，不放常量）
+    var ok = real("prod");
+    byte[] r = new byte[32];
+    new java.security.SecureRandom().nextBytes(r);
+    ok.setProperty("crm.doc.keys", "v1:" + java.util.Base64.getEncoder().encodeToString(r));
+    new java.security.SecureRandom().nextBytes(r);
+    ok.setProperty("crm.doc.hmac-key", java.util.Base64.getEncoder().encodeToString(r));
+    assertThat(ProductionGuard.problems(ok)).isEmpty();
+  }
+
   @Test
   void 生产没填证件密钥或门户Cookie不带Secure或没填排除国家_逐项拒绝() {
     var noKeys = real("prod");

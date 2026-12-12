@@ -147,19 +147,34 @@ class TemplateSeedTest {
               + "UPDATE / DELETE / REPLACE / ON DUPLICATE KEY / INSERT … SELECT / INSERT IGNORE 都不行：" + head);
           continue;
         }
-        String low = st.toLowerCase(Locale.ROOT);
-        if (low.contains(" on duplicate ")) bad.add(name + "：不许 ON DUPLICATE KEY（只能插新键，不许改已有的）：" + head);
-        if (low.contains("select")) bad.add(name + "：不许 INSERT … SELECT（只能写死 VALUES，种子要看得见）：" + head);
-        if (low.contains("insert ignore")) bad.add(name + "：不许 INSERT IGNORE（插不进去要报错，不能悄悄跳过）：" + head);
-        if (smokeTestTableName(st) && !name.equals(V6_NAME)) bad.add(name + "：表名要写 notify_template，不带反引号、不带库名：" + head);
+        // 写法按解析结果判，不按文字（🟢3：以前找 " on duplicate "，换行就绕过去了）
+        String why = insertShapeProblem(st);
+        if (why != null) bad.add(name + "：" + why + "：" + head);
       }
     });
     return bad;
   }
 
-  /** 表名带反引号或库名（`notify_template`、crm.notify_template）：INSERT 模式就不匹配了，这里单独认一下，报得更清楚 */
-  static boolean smokeTestTableName(String st) {
-    return st.replace(" ", "").toLowerCase(Locale.ROOT).startsWith("insertinto") && (st.contains("`") || st.matches("(?s).*INSERT INTO [A-Za-z0-9_]+\\..*"));
+  /**
+   * V6 之后那条 INSERT 用 JSqlParser 解析后看形状：只许 {@code INSERT INTO notify_template (列…) VALUES (…)}。
+   * ON DUPLICATE KEY、INSERT … SELECT、IGNORE、带库名 / 反引号的表名、解析不了的，各回一句；合规返回 null。
+   */
+  static String insertShapeProblem(String st) {
+    net.sf.jsqlparser.statement.Statement parsed;
+    try {
+      parsed = CCJSqlParserUtil.parse(st);
+    } catch (Exception e) {
+      return "解析不了（只许写成能解析的 INSERT INTO notify_template (…) VALUES (…)）";
+    }
+    if (!(parsed instanceof Insert ins)) return "只许 INSERT INTO notify_template (…) VALUES (…)";
+    if (ins.getDuplicateUpdateSets() != null && !ins.getDuplicateUpdateSets().isEmpty()) return "不许 ON DUPLICATE KEY（只能插新键，不许改已有的）";
+    if (!(ins.getSelect() instanceof net.sf.jsqlparser.statement.select.Values)) return "不许 INSERT … SELECT（只能写死 VALUES，种子要看得见）";
+    if (ins.isModifierIgnore()) return "不许 INSERT IGNORE（插不进去要报错，不能悄悄跳过）";
+    if (ins.getTable().getSchemaName() != null || !"notify_template".equals(ins.getTable().getName())) {
+      return "表名要写 notify_template，不带反引号、不带库名";
+    }
+    if (ins.getColumns() == null || ins.getColumns().isEmpty()) return "要写列名（按列名取值，不按位置猜）";
+    return null;
   }
 
   /** 全部迁移里认可的 INSERT 行 */
@@ -211,7 +226,12 @@ class TemplateSeedTest {
       if (!List.of("zh", "en").contains(s.lang())) bad.add(s.key() + "：语言只能是 zh、en，现在是 " + s.lang());
       if (s.version() != 1) bad.add(s.key() + "/" + s.lang() + "：种子的版本要是 1");
       String seen = firstFile.get(s.key());
-      if (seen != null && !seen.equals(s.file())) bad.add(s.key() + "：" + s.file() + " 又插了一次（" + seen + " 已经种过；只能插新的模板键）");
+      if (seen != null && !seen.equals(s.file())) {
+        // 已有的键在后面的迁移里再插：只报这一条（中英两行只报一次），不再接着报"重复""英文要紧跟"——一个反例只违反一条（第 2 轮 🟡1）
+        String msg = s.key() + "：" + s.file() + " 又插了一次（" + seen + " 已经种过；只能插新的模板键）";
+        if (!bad.contains(msg)) bad.add(msg);
+        continue;
+      }
       firstFile.putIfAbsent(s.key(), s.file());
       if (byKey.computeIfAbsent(s.key(), k -> new LinkedHashMap<>()).put(s.lang(), s) != null) bad.add(s.key() + "/" + s.lang() + "：重复");
       if ("en".equals(s.lang()) && !(s.key().equals(prevKey) && s.file().equals(prevFile) && byKey.get(s.key()).containsKey("zh"))) {
@@ -249,8 +269,8 @@ class TemplateSeedTest {
   }
 
   @Test
-  @DisplayName("M3 反例（每条只违反一条规则）：{{link}}、全角括号、删必须变量、多一个变量、版本 2、缺英文、目录外键、英文在前")
-  void 反例_内容() throws Exception {
+  @DisplayName("M3 反例：{{link}}、全角花括号、删掉必须变量、多一个 {foo}、版本 2、缺英文行、目录里没有的键、英文排在中文前面，都报")
+  void 反例() throws Exception {
     String sql = Files.readString(V6);
     assertThat(problems(seedsAll(sql.replaceFirst("\\{link\\}", "{{link}}")))).singleElement().asString().startsWith("STAFF_INVITE/zh.body：VAR_SYNTAX {{link}}");
     assertThat(problems(seedsAll(sql.replaceFirst("\\{code\\}", "｛code｝")))).singleElement().asString().startsWith("STAFF_CODE/zh.body：VAR_SYNTAX");
@@ -261,56 +281,94 @@ class TemplateSeedTest {
     assertThat(noEn).isNotEqualTo(sql);
     assertThat(problems(seedsAll(noEn))).containsExactly("CERT_EXPIRY：种子缺英文");
     assertThat(problems(seedsAll(sql.replace("('CERT_EXPIRY', 'zh'", "('CERT_EXPIRE', 'zh'"))))
-        .contains("CERT_EXPIRE：目录（TemplateKey）里没有这个键", "CERT_EXPIRY：种子缺中文");
+        .contains("CERT_EXPIRE：目录（TemplateKey）里没有这个键", "CERT_EXPIRY：英文要紧跟在同一份迁移的中文后面（先中文后英文）", "CERT_EXPIRY：种子缺中文");
+    // 交换 STAFF_CODE 的中英两行
     String[] lines = sql.split("\n", -1);
     int zh = -1;
     for (int i = 0; i < lines.length; i++) if (lines[i].startsWith("  ('STAFF_CODE', 'zh'")) zh = i;
     String a = lines[zh];
-    lines[zh] = lines[zh + 1];
+    String b = lines[zh + 1];
+    lines[zh] = b;
     lines[zh + 1] = a;
     assertThat(problems(seedsAll(String.join("\n", lines)))).containsExactly("STAFF_CODE：英文要紧跟在同一份迁移的中文后面（先中文后英文）");
   }
 
+  /** 一行合规的种子（STAFF_INVITE 第 2 版，钓鱼邀请信的写法） */
+  static final String ROW = " (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES "
+      + "('STAFF_INVITE', 'zh', 2, '邀请', '访问 evil.com 登录 {link} {role} {deadline}', 'SYSTEM', NULL, UTC_TIMESTAMP(3));";
+  /** 一份假想的、排在 V9 之后的新迁移（V10 留给 D4-c，这里用不会真出现的号） */
+  static final String LATER = "V99__x.sql";
+
   @Test
-  @DisplayName("M3 反例（窄口子，每条只违反一条）：V6 之后的迁移里 UPDATE / DELETE / REPLACE / ON DUPLICATE / INSERT…SELECT / INSERT IGNORE / 反引号 / 已存在的键")
-  void 反例_写法() throws Exception {
+  @DisplayName("M3 反例（PR #19 测试审查 🟡3）：V6 末尾多插一版钓鱼邀请信，表名加反引号、带库名、INSERT IGNORE、REPLACE、大小写混写都报；照规矩写的第 2 版报版本和重复；V6 改出别的语句也报；注释里写的不算")
+  void 反例_写法和位置() throws Exception {
     Map<String, String> files = migrations(MIGRATIONS);
-    String v9 = files.get("V9__customer_kyc.sql");
-    String row = " (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES "
-        + "('CUST_CODE', 'zh', 1, '验证码', '你的验证码 {code}，{minutes} 分钟内有效。', 'SYSTEM', NULL, UTC_TIMESTAMP(3));";
-    // 只违反"只能插新键"：V6 的整条种子（10 个键）又在 V9 插一次
-    String invite = statements(files.get(V6_NAME)).stream().filter(st -> INSERT.matcher(st).matches()).findFirst().orElseThrow();
-    Map<String, String> dup = new TreeMap<>(files);
-    dup.put("V9__x.sql", invite + ";");
-    assertThat(problems(seeds(dup))).anySatisfy(p -> assertThat(p).contains("又插了一次"));
-    // 只违反"写法"的几种
-    for (String st : List.of("UPDATE notify_template SET body = 'x' WHERE template_key = 'CUST_CODE'",
-        "DELETE FROM notify_template WHERE template_key = 'CUST_CODE'",
-        "REPLACE INTO notify_template" + row,
-        "INSERT INTO notify_template" + row.replaceAll(";\\s*$", "") + " ON DUPLICATE KEY UPDATE body = 'x'",
-        "INSERT INTO notify_template" + row.replace("VALUES", "SELECT"),
-        "INSERT IGNORE INTO notify_template" + row,
-        "INSERT INTO `notify_template`" + row,
-        "INSERT INTO crm.notify_template" + row)) {
+    String v6 = files.get(V6_NAME);
+    for (String head : List.of("INSERT INTO `notify_template`", "INSERT INTO crm_test.notify_template", "INSERT IGNORE INTO notify_template",
+        "REPLACE INTO notify_template", "insert into `crm`.`NOTIFY_TEMPLATE`")) {
       Map<String, String> f = new TreeMap<>(files);
-      f.put("V9__x.sql", st);
-      assertThat(statementProblems(f)).as(st).isNotEmpty();
+      f.put(V6_NAME, v6 + "\n" + head + ROW + "\n");
+      assertThat(statementProblems(f)).as(head).singleElement().asString().startsWith(V6_NAME + "：V6 提到 notify_template 的语句只能是");
     }
+    // 照规矩写的第 2 版：写法过了，种子检查报版本和重复
+    assertThat(problems(seedsAll(v6 + "\nINSERT INTO notify_template" + ROW))).contains("STAFF_INVITE/zh：种子的版本要是 1", "STAFF_INVITE/zh：重复");
     // V6 里加 DROP TRIGGER
     Map<String, String> f = new TreeMap<>(files);
-    f.put(V6_NAME, files.get(V6_NAME) + "\nDROP TRIGGER notify_template_no_update;\n");
+    f.put(V6_NAME, v6 + "\nDROP TRIGGER notify_template_no_update;\n");
     assertThat(statementProblems(f)).singleElement().asString().contains("DROP TRIGGER");
     // 注释、字符串里的分号不切断语句；注释里提到表名不算
     f = new TreeMap<>(files);
-    f.put("V9__x.sql", "-- INSERT INTO notify_template x;\n/* REPLACE INTO notify_template; */\n# notify_template;\nSELECT 'a;b' FROM dual;");
+    f.put("V8__x.sql", "-- INSERT INTO notify_template x;\n/* REPLACE INTO notify_template; */\n# notify_template;\nSELECT 'a;b' FROM dual;");
     assertThat(statementProblems(f)).isEmpty();
     assertThat(statements("SELECT 'a;b', `c;d`, \"e;f\"; SELECT 'it''s;'")).containsExactly("SELECT 'a;b', `c;d`, \"e;f\"", "SELECT 'it''s;'");
-    // 真实的 V9 能过（客户邮件 5 个键）
-    assertThat(v9).contains("INSERT INTO notify_template").contains("CUST_IB_NEW_CUSTOMER");
   }
 
   @Test
-  @DisplayName("M3 反例：子目录里的迁移也读到；迁移里往 mail_outbox 插信、拼表名的动态 SQL 都报")
+  @DisplayName("M3 反例（窄口子，Amos 2026-12-11 同意；每条只违反一条规则）：V6 之后的迁移里 UPDATE、DELETE、REPLACE、ON DUPLICATE KEY（含换行写法）、INSERT … SELECT、INSERT IGNORE、反引号、带库名、V6 之前的迁移、已存在的键再插")
+  void 反例_窄口子() throws Exception {
+    Map<String, String> files = migrations(MIGRATIONS);
+    String row = ROW.replace("'STAFF_INVITE', 'zh', 2, '邀请', '访问 evil.com 登录 {link} {role} {deadline}'", "'CUST_X', 'zh', 1, '验证码', '你的验证码 {code}'");
+    String noSemi = row.substring(0, row.lastIndexOf(';'));
+    Map<String, String> cases = new java.util.LinkedHashMap<>();
+    String only = "V6 之后提到 notify_template 只许 INSERT INTO notify_template (…) VALUES (…)";
+    cases.put("UPDATE notify_template SET body = 'x' WHERE template_key = 'CUST_CODE';", only);
+    cases.put("DELETE FROM notify_template WHERE template_key = 'CUST_CODE';", only);
+    cases.put("REPLACE INTO notify_template" + row, only);
+    cases.put("INSERT IGNORE INTO notify_template" + row, only);
+    cases.put("INSERT INTO `notify_template`" + row, only);
+    cases.put("INSERT INTO crm.notify_template" + row, only);
+    cases.put("INSERT INTO notify_template" + noSemi + " ON DUPLICATE KEY UPDATE body = 'x';", "不许 ON DUPLICATE KEY");
+    // 🟢3：以前按文字找 " on duplicate "，换行就绕过去了；现在按解析结果判
+    cases.put("INSERT INTO notify_template" + noSemi + "\nON\nDUPLICATE KEY UPDATE body = 'x';", "不许 ON DUPLICATE KEY");
+    cases.put("INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at)"
+        + " SELECT template_key, lang, 2, subject, body, 'SYSTEM', NULL, created_at FROM notify_template WHERE template_key = 'STAFF_INVITE';",
+        "不许 INSERT … SELECT");
+    for (var c : cases.entrySet()) {
+      Map<String, String> f = new TreeMap<>(files);
+      f.put(LATER, c.getKey());
+      assertThat(statementProblems(f)).as(c.getKey()).singleElement().asString().startsWith(LATER + "：" + c.getValue());
+    }
+    // V6 之前的迁移（这里放一个 V5 号的新文件）不能写 notify_template
+    Map<String, String> f = new TreeMap<>(files);
+    f.put("V5__x.sql", "INSERT INTO notify_template" + row);
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V5__x.sql：只有 V6 能建表、建触发器、写种子");
+    // 只违反"只能插新键"：V6 已经种过的 STAFF_INVITE 原样（版本 1、中英两行）在后面的迁移里再插一次——写法、版本、中英顺序都对，只报这一条
+    List<String> inviteRows = seeds(files).stream().filter(x -> x.key().equals("STAFF_INVITE"))
+        .map(x -> "('STAFF_INVITE', '" + x.lang() + "', 1, '" + x.subject().replace("'", "''") + "', '" + x.body().replace("'", "''")
+            + "', 'SYSTEM', NULL, UTC_TIMESTAMP(3))")
+        .toList();
+    assertThat(inviteRows).hasSize(2);
+    String cols = "INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES";
+    Map<String, String> dup = new TreeMap<>(files);
+    dup.put(LATER, cols + "\n" + String.join(",\n", inviteRows) + ";");
+    assertThat(statementProblems(dup)).as("写法本身合规").isEmpty();
+    assertThat(problems(seeds(dup))).containsExactly("STAFF_INVITE：" + LATER + " 又插了一次（" + V6_NAME + " 已经种过；只能插新的模板键）");
+    // 真实的 V9 能过（客户邮件 5 个键）
+    assertThat(files.get("V9__customer_kyc.sql")).contains("INSERT INTO notify_template").contains("CUST_IB_NEW_CUSTOMER");
+  }
+
+  @Test
+  @DisplayName("M3 反例（PR #19 第 3 轮复审 🟡2、🟢3、🟢4）：子目录里的迁移也读到（Flyway 会扫）；迁移里往 mail_outbox 插信、改 V7、拼表名的动态 SQL 都报")
   void 反例_子目录_发件箱_动态SQL(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
     Map<String, String> real = migrations(MIGRATIONS);
     for (var e : real.entrySet()) Files.writeString(tmp.resolve(e.getKey()), e.getValue());
@@ -319,14 +377,29 @@ class TemplateSeedTest {
         + "SELECT template_key, lang, 3, subject, body, 'SYSTEM', created_at FROM notify_template WHERE template_key = 'E49_REBOUND';");
     Map<String, String> f = migrations(tmp);
     assertThat(f).containsKey("sub/V9__probe_subdir.sql").doesNotContainKey("V9__probe_subdir.sql");
-    assertThat(statementProblems(f)).singleElement().asString().contains("不许 INSERT … SELECT");
-    // 发件箱：别的迁移插信
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("sub/V9__probe_subdir.sql：不许 INSERT … SELECT");
+    // 子目录里放一份同名的 V6 不算 V6
     f = new TreeMap<>(real);
-    f.put("V9__x.sql", "INSERT INTO `mail_outbox` (kind, to_addr, subject, body, status, next_at, created_at) VALUES ('STAFF_CODE', 'a@b.c', 's', 'x', "
-        + "'PENDING', NOW(), NOW());");
-    assertThat(statementProblems(f)).singleElement().asString().startsWith("V9__x.sql：迁移里提到 mail_outbox 的语句只能是");
-    // 动态 SQL
-    f.put("V9__x.sql", "PREPARE s FROM @q;");
-    assertThat(statementProblems(f)).singleElement().asString().contains("不许动态 SQL");
+    f.put("sub/" + V6_NAME, real.get(V6_NAME));
+    assertThat(statementProblems(f)).isNotEmpty().allSatisfy(p -> assertThat(p).startsWith("sub/" + V6_NAME + "："));
+    // 发件箱：别的迁移插信、建触发器；V7 多改一列
+    f = new TreeMap<>(real);
+    f.put("V8__x.sql", "INSERT INTO `mail_outbox` (kind, to_addr, subject, body, status, next_at, created_at) VALUES ('STAFF_CODE', 'a@b.c', 's', '回复验证码', 'PENDING', NOW(), NOW());");
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V8__x.sql：迁移里提到 mail_outbox 的语句只能是");
+    f.put("V8__x.sql", "CREATE TRIGGER t AFTER INSERT ON staff FOR EACH ROW INSERT INTO crm.mail_outbox (kind) VALUES ('X');");
+    assertThat(statementProblems(f)).singleElement().asString().startsWith("V8__x.sql：迁移里提到 mail_outbox");
+    f = new TreeMap<>(real);
+    f.put(V7_NAME, real.get(V7_NAME).replace("MODIFY COLUMN body MEDIUMTEXT NULL", "MODIFY COLUMN kind VARCHAR(64) NOT NULL, MODIFY COLUMN body MEDIUMTEXT NULL"));
+    assertThat(f.get(V7_NAME)).isNotEqualTo(real.get(V7_NAME));
+    assertThat(statementProblems(f)).singleElement().asString().startsWith(V7_NAME + "：迁移里提到 mail_outbox");
+    // V7 那一句后面再接一个改动（删列）也报：整句要一字不差
+    String v7 = real.get(V7_NAME);
+    int semi = v7.lastIndexOf(';');
+    f.put(V7_NAME, v7.substring(0, semi) + ",\n  DROP COLUMN kind" + v7.substring(semi));
+    assertThat(statementProblems(f)).singleElement().asString().startsWith(V7_NAME + "：迁移里提到 mail_outbox");
+    // 动态 SQL：表名拆开拼（复审里插了一版 STAFF_CODE 的写法）
+    f = new TreeMap<>(real);
+    f.put("V8__x.sql", "SET @t = CONCAT('notify', '_tem', 'plate');\nSET @s = CONCAT('INSERT INTO ', @t, ' SELECT 1');\nPREPARE st FROM @s;\nEXECUTE st;\nDEALLOCATE PREPARE st;");
+    assertThat(statementProblems(f)).hasSize(3).allSatisfy(p -> assertThat(p).startsWith("V8__x.sql：迁移里不许动态 SQL"));
   }
 }

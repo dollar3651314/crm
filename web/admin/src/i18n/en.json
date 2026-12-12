@@ -591,6 +591,7 @@
     "colZh": "Chinese subject",
     "colVersion": "Version",
     "toStaff": "The staff member",
+    "toCustomer": "The customer",
     "toSecurity": "Security alert addresses",
     "version": "Version {{n}}",
     "changed": "Edited",

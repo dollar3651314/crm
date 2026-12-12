@@ -11,6 +11,9 @@ spring:
       # KYC 证件：单文件 10 MB（说明书 02 的 AC-02-04），一次提交最多 4 个文件；MockMvc 不走这个上限，e2e 才看得出
       max-file-size: 10MB
       max-request-size: 45MB
+      # 解析阶段不把文件读进堆（第 3 轮 🔴F 核对）：阈值 0 = 每个文件部分从第一个字节起就写进临时目录（Tomcat 的 work 目录，在容器的磁盘上，
+      # 不是 tmpfs），控制器再按大小决定读进内存（≤1 MB）还是走临时文件。和 Spring Boot 的默认值一样，写明是为了不被人改大
+      file-size-threshold: 0B
 
   datasource:
     url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}

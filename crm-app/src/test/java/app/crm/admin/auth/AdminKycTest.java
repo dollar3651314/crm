@@ -1,0 +1,357 @@
+package app.crm.admin.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import app.crm.customer.api.Customers;
+import app.crm.funds.api.Wallets;
+import app.crm.kyc.api.Kyc;
+import app.crm.kyc.internal.KycService;
+import app.crm.sales.api.SalesRules;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.web.servlet.ResultActions;
+
+/**
+ * 后台 {@code /api/admin/kyc}（第 2 轮 🟡9、🟡2）：
+ * <ul>
+ *   <li>权限点：看审核页、驳回要 SP-02，看证件 KH-03，重置驳回次数 KH-04，撤销认证 KH-13；没有的 403，库、审计、文件都不变；有的照常做并记审计；</li>
+ *   <li>驳回项、原因的长度：和 V9 的列长一致，超长在入口 400，不撞库 500，也不留下半截驳回项；</li>
+ *   <li>真并发（闸门 + data_lock_waits）：第 3 次驳回 vs 重置驳回次数（以前 5 次测 5 次死锁回 500）、通过 vs 驳回、提交 vs 驳回。</li>
+ * </ul>
+ */
+class AdminKycTest extends ApprovalTestSupport {
+  private static final AtomicLong SEQ = new AtomicLong(System.nanoTime() % 1_000_000_000L);
+
+  @Autowired
+  KycService kyc;
+  @Autowired
+  Customers customers;
+  @Autowired
+  Wallets wallets;
+  @Autowired
+  SalesRules sales;
+  @Autowired
+  OpsController opsController;
+
+  /** 这套上下文自己的服务器命令令牌（不读文件，见 OpsController.tokenForTests） */
+  String opsToken() {
+    return opsController.tokenForTests();
+  }
+
+  long customer() {
+    String email = "kyc-admin" + SEQ.incrementAndGet() + "@example.test";
+    LocalDateTime at = LocalDateTime.parse("2026-01-01T00:00:00");
+    long id = customers.create(new Customers.NewCustomer(email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
+    customers.markEmailVerified(id, at);
+    wallets.createBoth(id);
+    sales.firstSegment(id, null, "TH");
+    return id;
+  }
+
+  Kyc.Submit idCard() {
+    Map<String, Kyc.Upload> m = new LinkedHashMap<>();
+    for (String k : List.of("ID_FRONT", "ID_BACK")) {
+      m.put(k, new Kyc.Upload(k, "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 9, 8, 7, (byte) k.length()}));
+    }
+    return new Kyc.Submit("ID_CARD", "11010119900101" + (1000 + SEQ.incrementAndGet() % 9000), "2030-12-31", "1990-01-01", "TH", "TH", m);
+  }
+
+  long submit(long customerId) {
+    return kyc.submit(customerId, idCard(), "198.51.100.7");
+  }
+
+  long approvalOf(long applicationId) {
+    return count("SELECT id FROM approval WHERE type = 'KYC' AND ref_id = ?", String.valueOf(applicationId));
+  }
+
+  long firstDoc(long applicationId) {
+    return count("SELECT MIN(id) FROM kyc_doc WHERE application_id = ?", applicationId);
+  }
+
+  long kycAudits(String action) {
+    return count("SELECT COUNT(*) FROM audit_log WHERE action = ?", action);
+  }
+
+  long rejectItems(long applicationId) {
+    return count("SELECT COUNT(*) FROM kyc_reject_item WHERE application_id = ?", applicationId);
+  }
+
+  String appStatus(long applicationId) {
+    return jdbc.queryForObject("SELECT status FROM kyc_application WHERE id = ?", String.class, applicationId);
+  }
+
+  Map<String, Object> customerRow(long id) {
+    return jdbc.queryForMap("SELECT status, kyc_locked, kyc_verified_at FROM customer WHERE id = ?", id);
+  }
+
+  ResultActions getKyc(String path, Who by) throws Exception {
+    return mvc.perform(get(path).with(r -> {
+      r.setRemoteAddr(OFFICE_IP);
+      return r;
+    }).cookie(by.c()));
+  }
+
+  static Map<String, Object> rejectBody(String item, String code, String text, String reason) {
+    Map<String, Object> i = new LinkedHashMap<>();
+    i.put("item", item);
+    i.put("reasonCode", code);
+    i.put("reasonText", text);
+    Map<String, Object> b = new LinkedHashMap<>();
+    b.put("items", List.of(i));
+    b.put("reason", reason);
+    return b;
+  }
+
+  @Test
+  @DisplayName("AC-02-05 🟡9 权限点：没有 SP-02 / KH-03 / KH-04 / KH-13 的（财务）一律 403，认证单、客户、驳回项、审计都不变")
+  void 没有权限点一律403() throws Exception {
+    Who fn = who("fn", "财务小张");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    long doc = firstDoc(app);
+    Map<String, Object> custBefore = customerRow(cid);
+    long viewAudits = kycAudits("查看证件");
+    long revokeAudits = kycAudits("撤销认证");
+    long resetAudits = kycAudits("重置 KYC 驳回次数");
+    long rejectAudits = audits(approval);
+
+    getKyc("/api/admin/kyc/" + app, fn).andExpect(status().isForbidden());
+    getKyc("/api/admin/kyc/" + app + "/doc/" + doc, fn).andExpect(status().isForbidden());
+    assertThat(kycAudits("查看证件")).as("没看到就不记查看证件").isEqualTo(viewAudits);
+    post("/api/admin/kyc/approvals/" + approval + "/reject", fn, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isForbidden());
+    assertThat(rejectItems(app)).isZero();
+    assertThat(appStatus(app)).isEqualTo("SUBMITTED");
+    assertThat(statusOf(approval)).isEqualTo("PENDING");
+    assertThat(audits(approval)).isEqualTo(rejectAudits);
+    post("/api/admin/kyc/customers/" + cid + "/revoke", fn, Map.of("reason", "测试")).andExpect(status().isForbidden());
+    assertThat(kycAudits("撤销认证")).isEqualTo(revokeAudits);
+    post("/api/admin/kyc/customers/" + cid + "/reset-reject", fn).andExpect(status().isForbidden());
+    assertThat(kycAudits("重置 KYC 驳回次数")).isEqualTo(resetAudits);
+    assertThat(customerRow(cid)).isEqualTo(custBefore);
+  }
+
+  @Test
+  @DisplayName("AC-02-05 🟡9 有权限点的（客服）：看审核页、看证件（每次记审计）、逐项驳回（审批单 REJECTED、驳回项入库、客户收到 E-06）、重置、撤销都记审计")
+  void 有权限点照常做并记审计() throws Exception {
+    Who cs = who("cs", "客服小王");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+
+    getKyc("/api/admin/kyc/" + app, cs).andExpect(status().isOk()).andExpect(jsonPath("$.customerName").value("李四"))
+        .andExpect(jsonPath("$.approvalNo").isNotEmpty());
+    long viewAudits = kycAudits("查看证件");
+    getKyc("/api/admin/kyc/" + app + "/doc/" + firstDoc(app), cs).andExpect(status().isOk());
+    getKyc("/api/admin/kyc/" + app + "/doc/" + firstDoc(app), cs).andExpect(status().isOk());
+    assertThat(kycAudits("查看证件")).as("看一次记一次").isEqualTo(viewAudits + 2);
+
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "照片看不清", "正面看不清")).andExpect(status().isOk());
+    assertThat(statusOf(approval)).isEqualTo("REJECTED");
+    assertThat(appStatus(app)).isEqualTo("REJECTED");
+    assertThat(rejectItems(app)).isEqualTo(1);
+    assertThat(audits(approval, "驳回")).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-06'", cid)).isEqualTo(1);
+
+    long resetAudits = kycAudits("重置 KYC 驳回次数");
+    post("/api/admin/kyc/customers/" + cid + "/reset-reject", cs).andExpect(status().isOk());
+    assertThat(kycAudits("重置 KYC 驳回次数")).isEqualTo(resetAudits + 1);
+    assertThat(count("SELECT MAX(reject_count) FROM kyc_application WHERE customer_id = ?", cid)).isZero();
+
+    // 通过后再撤销
+    long app2 = submit(cid);
+    long approval2 = approvalOf(app2);
+    post("/api/admin/approvals/" + approval2 + "/claim", cs).andExpect(status().isOk());
+    post("/api/admin/approvals/" + approval2 + "/approve", cs).andExpect(status().isOk());
+    assertThat(customerRow(cid).get("status")).isEqualTo("ACTIVE");
+    long revokeAudits = kycAudits("撤销认证");
+    post("/api/admin/kyc/customers/" + cid + "/revoke", cs, Map.of("reason", "证件是别人的")).andExpect(status().isOk());
+    assertThat(kycAudits("撤销认证")).isEqualTo(revokeAudits + 1);
+    assertThat(customerRow(cid).get("status")).isEqualTo("REGISTERED");
+  }
+
+  @Test
+  @DisplayName("🟡9 驳回项、原因长度和 V9 列长一致：项名 33 字、原因代码 33 字、补充说明 501 字、汇总原因 501 字、没写原因、没勾项都 400，不留半截驳回项")
+  void 驳回项长度() throws Exception {
+    Who cs = who("cs", "客服小李");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    long auditsBefore = audits(approval);
+    String s33 = "A".repeat(33);
+    String t501 = "字".repeat(501);
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody(s33, "BLURRY", "x", "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_ITEM_INVALID"));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", s33, "x", "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_REASON_INVALID"));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", t501, "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_REASON_INVALID"));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "x", t501)).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", " ", " ", "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_REASON_REQUIRED"));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, Map.of("items", List.of(), "reason", "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_ITEMS_REQUIRED"));
+    assertThat(rejectItems(app)).as("被拒的都不留驳回项").isZero();
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+    assertThat(appStatus(app)).isEqualTo("SUBMITTED");
+    assertThat(audits(approval)).isEqualTo(auditsBefore);
+    // 刚好到上限的能过：项名 32、原因代码 32、补充说明 500、汇总原因 500
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("B".repeat(32), "C".repeat(32), "字".repeat(500), "字".repeat(500)))
+        .andExpect(status().isOk());
+    assertThat(rejectItems(app)).isEqualTo(1);
+  }
+
+  /** 一位客服领好这张单，返回客服 */
+  Who claimed(long approval, String name) throws Exception {
+    Who cs = who("cs", name);
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    return cs;
+  }
+
+  /** 累计驳回到 2 次，再交第 3 份、领好，返回 [客户, 第 3 份, 审批单] */
+  long[] twoRejections(Who cs) throws Exception {
+    long cid = customer();
+    for (int i = 0; i < 2; i++) {
+      long app = submit(cid);
+      long approval = approvalOf(app);
+      post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isOk());
+    }
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    return new long[] {cid, app, approval};
+  }
+
+  @Test
+  @DisplayName("🟡2 真并发：第 3 次驳回先排队、重置驳回次数后排队（闸门卡认证单），两个都 200，不死锁；最后客户被锁（驳回在后生效）")
+  void 第三次驳回对重置_驳回在前() throws Exception {
+    Who cs = who("cs", "客服甲");
+    long[] x = twoRejections(cs);
+    var r = race("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", x[1],
+        () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs, rejectBody("ID_BACK", "BLURRY", "看不清", "看不清")).andReturn(),
+        () -> post("/api/admin/kyc/customers/" + x[0] + "/reset-reject", cs).andReturn());
+    assertThat(r).as("改前：死锁，输的一方 409 STATE_CHANGED（审查实测 5 次 5 次）").extracting(Object::toString).containsExactly("200 OK", "200 OK");
+    assertThat(appStatus(x[1])).isEqualTo("REJECTED");
+    // 客户行先被驳回拿到：驳回做完（第 3 次，锁上）后重置才进来，重置把锁打开、次数清零
+    assertThat(customerRow(x[0]).get("kyc_locked")).isEqualTo(false);
+    assertThat(count("SELECT MAX(reject_count) FROM kyc_application WHERE customer_id = ?", x[0])).isZero();
+  }
+
+  @Test
+  @DisplayName("🟡2 真并发：重置驳回次数先排队、第 3 次驳回后排队，两个都 200；重置在前，驳回只算 1 次、不锁")
+  void 第三次驳回对重置_重置在前() throws Exception {
+    Who cs = who("cs", "客服乙");
+    long[] x = twoRejections(cs);
+    var r = race("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", x[1],
+        () -> post("/api/admin/kyc/customers/" + x[0] + "/reset-reject", cs).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs, rejectBody("ID_BACK", "BLURRY", "看不清", "看不清")).andReturn());
+    assertThat(r).extracting(Object::toString).containsExactly("200 OK", "200 OK");
+    assertThat(customerRow(x[0]).get("kyc_locked")).isEqualTo(false);
+    assertThat(count("SELECT reject_count FROM kyc_application WHERE id = ?", x[1])).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("🟡9 真并发：同一张单通过和驳回同时提交，只有一个生效（另一个 409），没有 500；客户状态和单子一致")
+  void 通过对驳回() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服丙");
+    var r = race("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", cid,
+        () -> post("/api/admin/approvals/" + approval + "/approve", cs).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andReturn());
+    assertThat(r.get(0).toString()).isEqualTo("200 OK");
+    assertThat(r.get(1).status()).as(r.toString()).isEqualTo(409);
+    assertThat(appStatus(app)).isEqualTo("APPROVED");
+    assertThat(statusOf(approval)).isEqualTo("APPROVED");
+    assertThat(customerRow(cid).get("status")).isEqualTo("ACTIVE");
+    assertThat(rejectItems(app)).as("输的一方不留驳回项").isZero();
+  }
+
+  @Test
+  @DisplayName("🟡9 真并发：同一客户两个标签页同时提交认证，一个成功、一个 409 KYC_PENDING，只有一张单、一张审批单")
+  void 并发提交() throws Exception {
+    long cid = customer();
+    java.util.concurrent.Callable<Object> one = () -> {
+      try {
+        return kyc.submit(cid, idCard(), "198.51.100.7");
+      } catch (app.crm.common.error.BizException e) {
+        return e.code();
+      }
+    };
+    try (java.sql.Connection gate = dataSource.getConnection()) {
+      gate.setAutoCommit(false);
+      try (var ps = gate.prepareStatement("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c")) {
+        ps.setLong(1, cid);
+        ps.execute();
+      }
+      var f1 = pool.submit(one);
+      awaitQueued(1, "第一个提交等客户行");
+      var f2 = pool.submit(one);
+      awaitQueued(2, "第二个提交排在后面", f2);
+      gate.rollback();
+      List<Object> got = List.of(f1.get(30, java.util.concurrent.TimeUnit.SECONDS), f2.get(30, java.util.concurrent.TimeUnit.SECONDS));
+      assertThat(got.get(0)).isInstanceOf(Long.class);
+      assertThat(got.get(1)).isEqualTo("KYC_PENDING");
+    }
+    assertThat(count("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", cid)).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM approval a JOIN kyc_application k ON a.ref_id = CAST(k.id AS CHAR) AND a.type = 'KYC' WHERE k.customer_id = ?", cid))
+        .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("第 2 轮 🟡10 孤儿证件文件核对：没有库记录的 .enc、写到一半的 .tmp、最近 10 分钟内的、库里有但磁盘上没有的各列一类；只列出，一个文件都不删；入口要令牌；🟢7 证件文件权限 600")
+  void 孤儿证件文件只列出不删除() throws Exception {
+    clock.set(java.time.Instant.now());
+    long app = submit(customer());
+    List<String> keys = jdbc.queryForList("SELECT file_key FROM kyc_doc WHERE application_id = ? ORDER BY id", String.class, app);
+    assertThat(keys).hasSize(2);
+    java.nio.file.Path dir = java.nio.file.Path.of(kyc.orphans().dir());
+    for (String k : keys) {
+      assertThat(java.nio.file.Files.getPosixFilePermissions(dir.resolve(k))).as("🟢7 只有属主能读写")
+          .isEqualTo(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+    }
+    String tag = Long.toHexString(System.nanoTime());
+    java.nio.file.Path orphan = dir.resolve("orphan" + tag + ".enc");
+    java.nio.file.Path half = dir.resolve("half" + tag + ".enc.tmp");
+    java.nio.file.Path fresh = dir.resolve("fresh" + tag + ".enc");
+    java.nio.file.attribute.FileTime hourAgo = java.nio.file.attribute.FileTime.from(clock.instant().minus(java.time.Duration.ofHours(1)));
+    for (java.nio.file.Path p : List.of(orphan, half, fresh)) java.nio.file.Files.write(p, new byte[] {1, 2, 3});
+    java.nio.file.Files.setLastModifiedTime(orphan, hourAgo);
+    java.nio.file.Files.setLastModifiedTime(half, hourAgo);
+    java.nio.file.Path gone = dir.resolve(keys.get(1));
+    byte[] goneBytes = java.nio.file.Files.readAllBytes(gone);
+    java.nio.file.Files.delete(gone);
+    try {
+      Kyc.OrphanReport r = kyc.orphans();
+      assertThat(r.noRow()).contains(orphan.getFileName().toString()).doesNotContain(keys.get(0), half.getFileName().toString(), fresh.getFileName().toString());
+      assertThat(r.temp()).contains(half.getFileName().toString()).doesNotContain(orphan.getFileName().toString());
+      assertThat(r.recent()).contains(fresh.getFileName().toString()).doesNotContain(orphan.getFileName().toString());
+      assertThat(r.missing()).contains(keys.get(1)).doesNotContain(keys.get(0));
+      assertThat(java.nio.file.Files.exists(orphan) && java.nio.file.Files.exists(half) && java.nio.file.Files.exists(fresh)).as("只列出，不删除").isTrue();
+      // 服务器命令的入口：令牌对才回清单；令牌不对 404，同样不删
+      var ok = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/kyc-orphans").header("X-Crm-Ops", opsToken())
+          .contentType("application/json").content("{}")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+      assertThat(ok).contains(orphan.getFileName().toString(), half.getFileName().toString(), keys.get(1)).doesNotContain("\"" + keys.get(0) + "\"");
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/kyc-orphans").header("X-Crm-Ops", "wrong")
+          .contentType("application/json").content("{}")).andExpect(status().isNotFound());
+      assertThat(java.nio.file.Files.exists(orphan) && java.nio.file.Files.exists(half) && java.nio.file.Files.exists(fresh)).isTrue();
+    } finally {
+      java.nio.file.Files.write(gone, goneBytes);
+      for (java.nio.file.Path p : List.of(orphan, half, fresh)) java.nio.file.Files.deleteIfExists(p);
+    }
+  }
+}

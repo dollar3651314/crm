@@ -223,17 +223,21 @@ public class KycService implements Kyc {
   }
 
   private Path saveFile(long applicationId, long customerId, Upload f, LocalDateTime now) {
+    String key;
     try (java.io.InputStream in = f.open()) {
-      String key = crypto.encryptFile(customerId, dir, in);
+      key = crypto.encryptFile(customerId, dir, in);
+    } catch (IOException e) {
+      throw new IllegalStateException("存证件文件失败", e);
+    }
+    try {
       jdbc.update("INSERT INTO kyc_doc (application_id, kind, file_key, content_type, bytes, uploaded_at) VALUES (?,?,?,?,?,?)", applicationId, f.kind(),
           key, f.contentType(), f.size(), now);
       return dir.resolve(key);
-    } catch (IOException e) {
-      throw new IllegalStateException("存证件文件失败", e);
     } catch (RuntimeException e) {
-      // 库写失败：这一份已经落盘的文件马上删掉（别留孤儿）
+      // 库写失败：这一份已经落盘的文件马上删掉（别留孤儿）。以前文件键在 try 块里、catch 拿不到，删的是不存在的 "none"，
+      // 文件照样留下（第 2 轮 🟡10 核对时发现）
       try {
-        Files.deleteIfExists(dir.resolve(resolveKey(e)));
+        Files.deleteIfExists(dir.resolve(key));
       } catch (IOException ignore) {
         // 清理失败不影响主错误，日志里也不写文件键
       }
@@ -241,9 +245,40 @@ public class KycService implements Kyc {
     }
   }
 
-  /** 拿不到文件键时返回一个不存在的名字（deleteIfExists 什么也不做） */
-  private static String resolveKey(RuntimeException e) {
-    return "none";
+  /** 最近这么久内写的文件可能是正在提交的单（事务还没提交），孤儿核对单独列出来、提醒先别动 */
+  static final java.time.Duration ORPHAN_GRACE = java.time.Duration.ofMinutes(10);
+
+  /**
+   * 孤儿证件文件核对（第 2 轮 🟡10，{@code crm kyc-orphans}）：<b>只列出，不删除</b>。进程在"文件已落盘、事务没提交"之间被杀，
+   * 回滚清理（{@link #cleanOnRollback}）不会跑，就会留下没有库记录的 {@code .enc}；加密写到一半被杀留下 {@code .enc.tmp}。
+   * 反过来，库里有记录、磁盘上没有文件的也列出来（卷丢了、被手工删了）。只返回文件名（随机键），不碰内容、不解密。
+   */
+  @Override
+  public OrphanReport orphans() {
+    Set<String> known = new java.util.HashSet<>(jdbc.queryForList("SELECT file_key FROM kyc_doc", String.class));
+    List<String> noRow = new ArrayList<>();
+    List<String> temp = new ArrayList<>();
+    List<String> recent = new ArrayList<>();
+    Set<String> onDisk = new java.util.HashSet<>();
+    java.time.Instant cutoff = clock.instant().minus(ORPHAN_GRACE);
+    if (Files.isDirectory(dir)) {
+      try (var s = Files.list(dir)) {
+        for (Path p : s.sorted().toList()) {
+          String name = p.getFileName().toString();
+          if (!Files.isRegularFile(p)) continue;
+          onDisk.add(name);
+          if (known.contains(name)) continue;
+          boolean fresh = Files.getLastModifiedTime(p).toInstant().isAfter(cutoff);
+          if (fresh) recent.add(name);
+          else if (name.endsWith(".tmp")) temp.add(name);
+          else noRow.add(name);
+        }
+      } catch (IOException e) {
+        throw new java.io.UncheckedIOException("读不了证件目录", e);
+      }
+    }
+    List<String> missing = known.stream().filter(k -> !onDisk.contains(k)).sorted().toList();
+    return new OrphanReport(dir.toAbsolutePath().toString(), onDisk.size(), known.size(), noRow, temp, recent, missing);
   }
 
   /**
@@ -265,6 +300,18 @@ public class KycService implements Kyc {
         }
       }
     });
+  }
+
+  /**
+   * 审核（通过 / 驳回）前按全局顺序锁：<b>客户行 → 这张认证单</b>（第 2 轮 🟡2），和提交、撤销、重置驳回次数同向。
+   * 客户号先不加锁读出来（认证单的 customer_id 建好就不变），锁上客户后再锁认证单。
+   */
+  @Override
+  public void lockForReview(long applicationId) {
+    List<Long> owner = jdbc.query("SELECT customer_id FROM kyc_application WHERE id = ?", (rs, i) -> rs.getLong(1), applicationId);
+    if (owner.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
+    lockCustomer(owner.get(0));
+    jdbc.query("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", (rs, i) -> rs.getLong(1), applicationId);
   }
 
   private void lockCustomer(long customerId) {
@@ -315,10 +362,12 @@ public class KycService implements Kyc {
         if (f.size() > MAX_BYTES) throw new BizException(400, "DOC_TOO_LARGE", "文件不能超过 10 MB");
         String declared = f.contentType() == null ? "" : f.contentType().toLowerCase(Locale.ROOT);
         if (!TYPES.contains(declared)) throw new BizException(400, "DOC_TYPE_UNSUPPORTED", "只支持 JPG、PNG、PDF");
-        // 按文件头（魔数）判类型，不信客户端给的 Content-Type（PR-③ 返工 🟡3）
-        String type = sniff(f.bytes());
+        // 按文件头（魔数）判类型，不信客户端给的 Content-Type（PR-③ 返工 🟡3）。
+        // 只读开头 8 个字节：大于 1 MB 的上传在临时文件里，bytes() 是 null（第 3 轮 🔴F：以前 sniff(f.bytes()) 把所有大于 1 MB 的证件都拒了）；
+        // withType 保留临时文件（以前用 bytes() 重建 Upload，临时文件丢了）
+        String type = sniff(head(f));
         if (type == null) throw new BizException(400, "DOC_TYPE_UNSUPPORTED", "文件内容不是 JPG、PNG 或 PDF");
-        out.put(kind, new Upload(kind, type, f.bytes()));
+        out.put(kind, f.withType(type));
       }
     }
     for (String k : required) {
@@ -327,14 +376,39 @@ public class KycService implements Kyc {
     return out;
   }
 
-  /** 文件头：JPEG FF D8 FF；PNG 89 50 4E 47 0D 0A 1A 0A；PDF "%PDF-"；认不出返回 null */
+  /** 判型要读的字节数（PNG 签名 8 字节最长） */
+  static final int SNIFF_BYTES = 8;
+
+  private static byte[] head(Upload f) {
+    try {
+      return f.head(SNIFF_BYTES);
+    } catch (IOException e) {
+      throw new BizException(400, "UPLOAD_FAILED", "文件读不出来，请重试");
+    }
+  }
+
+  /**
+   * 文件头（🟢4 加强：以前 JPEG 只看前 3 个字节）：
+   * <ul>
+   *   <li>JPEG：FF D8 FF + 一个合法的段标记（E0～EF 的 APPn、DB 量化表、C0 / C2 帧头、C4 哈夫曼表、FE 注释）；</li>
+   *   <li>PNG：完整 8 字节签名 89 50 4E 47 0D 0A 1A 0A；</li>
+   *   <li>PDF："%PDF-" + 版本号"1." 或 "2."。</li>
+   * </ul>
+   * 认不出返回 null。
+   */
   static String sniff(byte[] b) {
     if (b == null) return null;
-    if (b.length >= 3 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xD8 && (b[2] & 0xff) == 0xFF) return "image/jpeg";
+    if (b.length >= 4 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xD8 && (b[2] & 0xff) == 0xFF && jpegMarker(b[3] & 0xff)) return "image/jpeg";
     if (b.length >= 8 && (b[0] & 0xff) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' && (b[4] & 0xff) == 0x0D && (b[5] & 0xff) == 0x0A
         && (b[6] & 0xff) == 0x1A && (b[7] & 0xff) == 0x0A) return "image/png";
-    if (b.length >= 5 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F' && b[4] == '-') return "application/pdf";
+    if (b.length >= 7 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F' && b[4] == '-' && (b[5] == '1' || b[5] == '2') && b[6] == '.') {
+      return "application/pdf";
+    }
     return null;
+  }
+
+  private static boolean jpegMarker(int m) {
+    return (m >= 0xE0 && m <= 0xEF) || m == 0xDB || m == 0xC0 || m == 0xC2 || m == 0xC4 || m == 0xFE;
   }
 
   private static String country(String code, String what) {

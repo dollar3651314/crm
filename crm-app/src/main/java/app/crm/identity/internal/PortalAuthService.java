@@ -170,8 +170,27 @@ public class PortalAuthService implements PortalAuth {
 
   @Override
   @Transactional
-  public String rememberPromo(String code, String ip) {
+  public java.util.Optional<String> rememberPromo(String code, String ip) {
+    // 先限次再查库（第 2 轮 🟡7）：不登录的接口，不限次就能一直打库
+    try {
+      // 和登录一样先计汇总层：超了直接拒、不再给每个地址建键（Redis 里的键数有上限）
+      FixedWindowLimiter.Result w = limiter.hit("promo:ipw:" + ClientIp.wideKey(ip), PROMO_WIDE_PER_MINUTE, Duration.ofMinutes(1));
+      if (!w.allowed()) throw promoTooFrequent(w.retryAfterSeconds());
+      FixedWindowLimiter.Result r = limiter.hit("promo:ip:" + ClientIp.rateKey(ip), PROMO_IP_PER_MINUTE, Duration.ofMinutes(1));
+      if (!r.allowed()) throw promoTooFrequent(r.retryAfterSeconds());
+    } catch (FixedWindowLimiter.Unavailable e) {
+      throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
+    }
     return promos.remember(code, ip);
+  }
+
+  /** 推广链接落地的限次：同一 IP（IPv4 一个地址、IPv6 /64）每分钟、汇总层（IPv4 /24、IPv6 /48）每分钟 */
+  static final int PROMO_IP_PER_MINUTE = 30;
+  static final int PROMO_WIDE_PER_MINUTE = 120;
+
+  private static BizException promoTooFrequent(long seconds) {
+    long minutes = Math.max(1, (seconds + 59) / 60);
+    return new BizException(429, "TOO_FREQUENT", "操作太频繁，请 " + minutes + " 分钟后再试", Map.of("retryAfter", seconds));
   }
 
   @Override

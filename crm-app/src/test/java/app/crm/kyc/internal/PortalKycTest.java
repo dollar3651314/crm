@@ -96,13 +96,13 @@ class PortalKycTest extends PortalTestSupport {
     Kyc.Submit onlyFront = new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files("ID_FRONT"));
     assertThatThrownBy(() -> service.submit(id, onlyFront, PORTAL_IP)).extracting(e -> ((BizException) e).code()).isEqualTo("DOC_MISSING");
     Map<String, Kyc.Upload> gif = Map.of("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/gif", new byte[] {1}), "ID_BACK",
-        new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}));
+        new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}));
     Kyc.Submit badType = new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", gif);
     assertThatThrownBy(() -> service.submit(id, badType, PORTAL_IP)).extracting(e -> ((BizException) e).code())
         .isEqualTo("DOC_TYPE_UNSUPPORTED");
     byte[] big = new byte[10 * 1024 * 1024 + 1];
     Map<String, Kyc.Upload> huge = Map.of("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", big), "ID_BACK",
-        new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}));
+        new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}));
     Kyc.Submit tooBig = new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", huge);
     assertThatThrownBy(() -> service.submit(id, tooBig, PORTAL_IP)).extracting(e -> ((BizException) e).code()).isEqualTo("DOC_TOO_LARGE");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, id)).as("被拒的都不留单").isZero();
@@ -165,8 +165,8 @@ class PortalKycTest extends PortalTestSupport {
     params.put("birthDate", "1990-01-01");
     params.put("country", "TH");
     params.put("nationality", "TH");
-    Map<String, MockMultipartFile> uploads = Map.of("front", new MockMultipartFile("front", "front.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1, 2, 3}),
-        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 4, 5, 6}));
+    Map<String, MockMultipartFile> uploads = Map.of("front", new MockMultipartFile("front", "front.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2, 3}),
+        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6}));
     postMultipart("/api/portal/kyc", params, uploads, session).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUBMITTED"));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Integer.class, id)).isEqualTo(1);
     getAs("/api/portal/kyc", session).andExpect(jsonPath("$.status").value("SUBMITTED")).andExpect(jsonPath("$.canEdit").value(false));

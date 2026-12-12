@@ -32,23 +32,25 @@ public class PromoRepo implements PromoCodes {
 
   @Override
   public Optional<Resolved> resolve(String code) {
-    if (code == null || code.isBlank()) return Optional.empty();
+    Optional<String> c = PromoCodes.normalize(code);
+    if (c.isEmpty()) return Optional.empty();
     List<Resolved> l = jdbc.query("SELECT n.customer_id, n.promo_code, c.sales_id FROM ib_node n JOIN customer c ON c.id = n.customer_id"
         + " WHERE n.promo_code = ? AND n.status = 'ACTIVE'", (rs, i) -> new Resolved(rs.getLong(1), rs.getString(2), rs.getObject(3, Long.class)),
-        code.strip().toUpperCase(java.util.Locale.ROOT));
+        c.get());
     return l.isEmpty() ? Optional.empty() : Optional.of(l.get(0));
   }
 
   @Override
-  public String remember(String code, String ip) {
+  public Optional<String> remember(String code, String ip) {
+    // 码无效不落库（第 2 轮 🟡7）：格式不对、不存在、IB 停用都返回空，调用方不改 Cookie
+    Optional<Resolved> r = resolve(code);
+    if (r.isEmpty()) return Optional.empty();
     String token = HEX.formatHex(random());
     LocalDateTime now = ClockConfig.utc(clock);
-    // 码无效也记：注册时解析会按"没这个码"处理，但"最后一次点击"的顺序不能乱（AC-01-51）
-    Long ibId = resolve(code).map(Resolved::customerId).orElse(0L);
     jdbc.update("INSERT INTO promo_link (token_hash, promo_code, ib_id, first_seen, expires_at) VALUES (?,?,?,?,?)",
-        DocCrypto.sha256(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-        code == null ? "" : code.strip().toUpperCase(java.util.Locale.ROOT), ibId, now, now.plus(PromoCodes.REMEMBER));
-    return token;
+        DocCrypto.sha256(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)), r.get().code(), r.get().customerId(), now,
+        now.plus(PromoCodes.REMEMBER));
+    return Optional.of(token);
   }
 
   @Override

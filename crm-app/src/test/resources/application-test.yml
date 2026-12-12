@@ -41,8 +41,10 @@ crm:
     hmac-key: AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=
   kyc:
     dir: ${java.io.tmpdir}/crm-kyc-test
-  # 不接受注册的国家 / 地区：测试用规格的占位清单（美国、欧盟 / 欧洲经济区、FATF 高风险）。
-  # 生产默认留空，由 ProductionGuard 要求必须填（Amos 2026-12-11 裁决第 3 条）。
+  # 不接受注册的国家 / 地区：仓库里<b>唯一</b>写了清单的地方（第 2 轮 🟡5），只给 crm-app 的单元 / 接口测试用——
+  # AC-01-55、KYC 的居住国家 / 国籍用例要有被拒的国家才测得到。清单照说明书的规格占位（美国、欧盟 / 欧洲经济区、FATF 高风险），不是合规结论。
+  # 别处一律默认空（application.yml、compose、crm install 的 .env 模板）：生产由 ProductionGuard 要求必须填，测试服填什么由 Amos 定
+  # （Amos 2026-12-11 裁决第 3 条）。
   registration:
     excluded-countries: US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,SY
   ops:

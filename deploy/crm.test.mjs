@@ -931,6 +931,35 @@ test('install 重跑：.env 已存在时证件密钥一个字节都不动，缺�
   assert.equal(statSync(join(home2, '.env')).mode & 0o777, 0o600);
 });
 
+test('install 重跑：.env 里有 CRM_DOC_KEYS= / CRM_DOC_HMAC_KEY= 但值为空 → 原地补上（同一行、只一行、别的行不动）；再跑一次不改、两次都不打印值（第 3 轮 🔴B）', () => {
+  const home = tmp('crm-home-');
+  const before = ['# 说明', 'CRM_DB_PASSWORD=keep-db', 'CRM_DOC_KEYS=', 'CRM_DOC_CURRENT_KEY=', 'CRM_DOC_HMAC_KEY=', 'CRM_TOTP_KEY=keep-totp', ''].join('\n');
+  writeFileSync(join(home, '.env'), before);
+  const d = fakeDocker();
+  const r = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const lines = readFileSync(join(home, '.env'), 'utf8').split('\n');
+  assert.equal(lines.length, before.split('\n').length, '没有在末尾另加一行');
+  assert.equal(lines[0], '# 说明');
+  assert.equal(lines[1], 'CRM_DB_PASSWORD=keep-db');
+  assert.match(lines[2], /^CRM_DOC_KEYS=v1:[A-Za-z0-9+/]{43}=$/, '在原来那一行补上');
+  assert.equal(lines[3], 'CRM_DOC_CURRENT_KEY=1');
+  assert.match(lines[4], /^CRM_DOC_HMAC_KEY=[A-Za-z0-9+/]{43}=$/);
+  assert.equal(lines[5], 'CRM_TOTP_KEY=keep-totp');
+  for (const k of ['CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY', 'CRM_DOC_CURRENT_KEY']) assert.equal(lines.filter((l) => l.startsWith(`${k}=`)).length, 1, `${k} 只能有一行`);
+  const keys = lines[2].slice('CRM_DOC_KEYS=v1:'.length);
+  const hmac = lines[4].slice('CRM_DOC_HMAC_KEY='.length);
+  assert.ok(!(r.stdout + r.stderr).includes(keys) && !(r.stdout + r.stderr).includes(hmac), '第一次不打印值');
+  assert.match(r.stdout, /证件密钥已在服务器上生成/);
+  const after1 = readFileSync(join(home, '.env'), 'utf8');
+  const r2 = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+  assert.equal(readFileSync(join(home, '.env'), 'utf8'), after1, '重跑一个字节都不动');
+  assert.ok(!(r2.stdout + r2.stderr).includes(keys) && !(r2.stdout + r2.stderr).includes(hmac), '重跑也不打印值');
+  assert.match(r2.stdout, /证件密钥已存在，没动/);
+  assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
+});
+
 test('update：证件密钥没填就跳过，不去起容器（第 2 轮审查 🔴B）', () => {
   for (const k of ['CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY']) {
     const d = fakeDocker();
@@ -940,4 +969,28 @@ test('update：证件密钥没填就跳过，不去起容器（第 2 轮审查 �
     assert.equal(d.calls(), '');
     assert.equal(d.configCalls(), '');
   }
+});
+
+test('kyc-orphans（第 2 轮 🟡10）：只调 /internal/ops/kyc-orphans 一次、只列出不删除；不是 root → 退出码 2、不进容器；容器回错 → 退出码 1', () => {
+  const report = { dir: '/var/lib/crm/kyc', filesOnDisk: 4, rowsInDb: 2, noRow: ['aa.enc'], temp: ['bb.enc.tmp'], recent: [], missing: ['cc.enc'] };
+  let d = fakeDocker('', resolved(), { exec: `HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n${JSON.stringify(report)}` });
+  const r = crm(['kyc-orphans'], sys(), d);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /磁盘上 4 个文件，库里 2 条记录（只列出，不删除）/);
+  assert.match(r.stdout, /没有库记录的文件（进程在落盘和提交之间被杀）：1 个\n {2}aa\.enc/);
+  assert.match(r.stdout, /写到一半的临时文件：1 个\n {2}bb\.enc\.tmp/);
+  assert.match(r.stdout, /库里有、磁盘上没有：1 个\n {2}cc\.enc/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/kyc-orphans'], '只发这一个请求');
+  for (const l of d.calls().split('\n').filter(Boolean)) assert.doesNotMatch(l, /\brm\b|delete|unlink/i, `不该有删除：${l}`);
+  d = fakeDocker();
+  assert.equal(crm(['kyc-orphans'], sys({ ruid: 1000 }), d).status, 2);
+  assert.equal(d.calls(), '');
+  d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 404 \r\nContent-Type: application/json\r\n\r\n{"code":"HTTP_404","message":"没有这个接口"}' });
+  const r2 = crm(['kyc-orphans'], sys(), d);
+  assert.equal(r2.status, 1);
+  assert.match(r2.stdout, /✗ 核对失败（404）：没有这个接口/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/kyc-orphans'], '失败也不重试、不调别的');
+  const text = readFileSync(CRM, 'utf8');
+  const fn = text.slice(text.indexOf('cmd_kyc_orphans() {'), text.indexOf('cmd_whoami() {'));
+  assert.doesNotMatch(fn, /\brm\b|find .*-delete|unlink/, 'kyc-orphans 的代码里不该有删除');
 });
