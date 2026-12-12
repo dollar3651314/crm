@@ -313,6 +313,54 @@ class StaffConcurrencyTest extends ConcurrencySupport {
         .isEqualTo(audits + 2);
   }
 
+  /**
+   * 锁顺序机器检查初跑查出的 A 类（Amos 2026-12-12 定改代码）：首位超管激活时作废其余"已邀请"超管，以前在锁住自己的员工行之后
+   * 另锁一次超管那一段（otherInvitedSuperAdmins，"员工行 → 超管集合"）；现在一开始锁整段（lockSuperAdminRows）并用锁住时的结果。
+   * 两个已邀请的超管同时激活，两个方向各 5 轮：先排队的激活、另一个被作废（409 INVITE_USED），不死锁，正好一个在职超管、两条审计。
+   */
+  void twoInvitedActivate(boolean firstC1) throws Exception {
+    for (int i = 0; i < 5; i++) {
+      // 每轮清一次限次计数（登录、接受邀请按 IP 每分钟限次，5 轮会超）
+      redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+        c.serverCommands().flushDb();
+        return null;
+      });
+      Staff a = staff("sa", "SA-L" + i);
+      Cookie ca = login(a, OFFICE_IP);
+      Object[] c1 = pendingSuperAdmin(ca, "SAL1X" + i);
+      Object[] c2 = pendingSuperAdmin(ca, "SAL2X" + i);
+      long id1 = (long) c1[0];
+      long id2 = (long) c2[0];
+      onlySuperAdmins(a.id(), a.id());
+      jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", a.id());
+      assertThat(activeSuperAdmins()).isZero();
+      long audits = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id IN (?, ?)", String.valueOf(id1), String.valueOf(id2));
+      Callable<Object> k1 = () -> postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", c1[1], "code", code((byte[]) c1[2]))).andReturn();
+      Callable<Object> k2 = () -> postJson("/api/admin/auth/invite/confirm", OFFICE_IP, Map.of("token", c2[1], "code", code((byte[]) c2[2]))).andReturn();
+      List<Res> r = race("SELECT id FROM staff WHERE id IN (?, ?) FOR UPDATE", List.of(id1, id2), firstC1 ? k1 : k2, firstC1 ? k2 : k1);
+      String round = "第 " + (i + 1) + " 轮 " + r;
+      assertThat(r).as(round).containsExactly(new Res(200, "OK"), new Res(409, "INVITE_USED"));
+      assertThat(List.of(statusOf(id1), statusOf(id2))).as(round).isEqualTo(firstC1 ? List.of("ACTIVE", "VOIDED") : List.of("VOIDED", "ACTIVE"));
+      assertThat(activeSuperAdmins()).as(round).isOne();
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'staff' AND object_id IN (?, ?)", String.valueOf(id1), String.valueOf(id2)))
+          .as(round).isEqualTo(audits + 2);
+      // 下一轮要从"没有在职超管"开始：这一轮激活的那位停掉（测试员工，不恢复）
+      jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id IN (?, ?) AND status = 'ACTIVE'", id1, id2);
+    }
+  }
+
+  @Test
+  @DisplayName("A 类（锁顺序机器检查初跑）：两个已邀请的超管同时激活，C1 先排队，5 轮：C1 激活、C2 被作废，不死锁")
+  void 两个已邀请的超管同时激活_五轮_C1在前() throws Exception {
+    twoInvitedActivate(true);
+  }
+
+  @Test
+  @DisplayName("A 类（锁顺序机器检查初跑）：两个已邀请的超管同时激活，C2 先排队，5 轮：C2 激活、C1 被作废，不死锁")
+  void 两个已邀请的超管同时激活_五轮_C2在前() throws Exception {
+    twoInvitedActivate(false);
+  }
+
   @Test
   @DisplayName("🟡3 新建超管员工和超管禁用另一个超管同时进行：新建超管先锁在职超管集合再锁\"超管\"角色，不死锁，两个都成功（去掉预锁：新建拿着角色行等插进\"超管\"那一段，禁用拿着那一段等角色行，死锁）")
   void 新建超管和禁用超管同时进行() throws Exception {

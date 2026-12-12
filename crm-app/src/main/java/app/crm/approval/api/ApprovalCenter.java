@@ -186,8 +186,8 @@ public class ApprovalCenter {
 
   // ------------------------------------------------------------------ 领取、释放
 
-  /** 先不加锁看一眼（找类型好先锁业务单），再锁业务单、锁审批单 */
-  private record Locked(Approval a, Kind k) {}
+  /** 先不加锁看一眼（找类型好先锁业务单），再锁业务单、锁审批单；subject 是类型处理器锁业务单时返回的（交回 onApproved / onRejected） */
+  private record Locked(Approval a, Kind k, Object subject) {}
 
   /**
    * 这个人看不看得到这张单：能审这种类型，或者是发起人。看不到的单，详情、领取、批量领取、通过、驳回、放弃、撤回一律 404，和"没有这张单"一样
@@ -207,9 +207,9 @@ public class ApprovalCenter {
     Kind k = kind(peek.type());
     if (k == null) throw notFound();
     if (r != null && !visible(r, peek, k)) throw notFound();
-    k.handler().lockSubject(peek);
+    Object subject = k.handler().lockSubject(peek);
     Approval a = repo.lockForUpdate(id);
-    return new Locked(a, k);
+    return new Locked(a, k, subject);
   }
 
   private static BizException notFound() {
@@ -419,7 +419,7 @@ public class ApprovalCenter {
     if (!repo.finish(id, Approval.APPROVED, r.staffId(), null, now)) throw stateChanged();
     repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, null, now);
     try {
-      l.k().handler().onApproved(a, r);
+      l.k().handler().onApproved(a, r, l.subject());
     } catch (BizException e) {
       throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
     }
@@ -430,14 +430,24 @@ public class ApprovalCenter {
 
   /** 驳回（R-16-05）：原因必填（调用方已校验字符；这里再判空和长度） */
   public void reject(Reviewer r, long id, String reason) {
+    reject(r, id, reason, a -> {});
+  }
+
+  /**
+   * 驳回，带一步"锁好之后、交回原流程之前"的调用方动作（KYC 驳回写逐项原因 kyc_reject_item，处理器 onRejected 再读它）。
+   * 业务单、审批单由这里按 业务单 → 审批单 锁一次、核对完状态才调 afterLocked；调用方自己不要先去锁业务单或审批单
+   * （以前 KYC 驳回接口先自己锁 客户行 → 认证单 → 审批单，再进这里又锁一遍，层序上是"审批单 → 客户行"，锁顺序机器检查初跑查出，Amos 2026-12-12 定改）。
+   */
+  public void reject(Reviewer r, long id, String reason, java.util.function.Consumer<Approval> afterLocked) {
     requireTx();
     String why = checkReason(reason, REASON_MAX);
     Locked l = forDecision(r, id);
     Approval a = l.a();
+    afterLocked.accept(a);
     LocalDateTime now = now();
     if (!repo.finish(id, Approval.REJECTED, r.staffId(), why, now)) throw stateChanged();
     repo.insertStep(id, r.staffId(), r.name(), Approval.REJECTED, why, now);
-    l.k().handler().onRejected(a, r, why);
+    l.k().handler().onRejected(a, r, why, l.subject());
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "驳回", Map.of("status", Approval.CLAIMED),
         Map.of("status", Approval.REJECTED), null, r.ip(), why, false));
     events.publishEvent(finished(l.k(), a, Approval.REJECTED, r.staffId(), why));

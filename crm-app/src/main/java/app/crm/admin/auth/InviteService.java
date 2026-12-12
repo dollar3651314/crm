@@ -7,6 +7,7 @@ import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -107,7 +108,8 @@ public class InviteService {
     StaffAuthRepo.Invite peek = usable(token);
     StaffAuthRepo.StaffRow who = repo.staffRow(peek.staffId());
     boolean saLocked = who != null && "sa".equals(who.roleCode());
-    if (saLocked) repo.lockActiveSuperAdmins();
+    // 锁住整段超管行，并记下锁住时谁是"已邀请"（下面首位超管作废其余邀请用这份结果，不在锁员工行之后再去锁超管那一段）
+    List<StaffAuthRepo.SaRow> saRows = saLocked ? repo.lockSuperAdminRows() : List.of();
     StaffAuthRepo.Staff s = valid(token);
     // 看一眼之后、锁住之前被改成了超管：没拿超管集合的锁，照全局顺序作废这次（和 lockTarget 一样，锁后核对），请对方重试
     if ("sa".equals(s.roleCode()) && !saLocked) throw new BizException(409, "STATE_CHANGED", "账号刚被管理员改过，请刷新后再试");
@@ -129,7 +131,9 @@ public class InviteService {
     // 或互相等对方的行锁、一边死锁回滚后重试；不会多停掉在职的人（voidInvited 只改 INVITED 行）。admin-init 同一时刻只有一条有效链接，
     // 所以 bootstrap 场景碰不到，可以接受（PR #11 运维安全终审 🟢4）
     if ("sa".equals(s.roleCode()) && repo.activeSuperAdmins() == 1) {
-      for (long other : repo.otherInvitedSuperAdmins(s.id())) {
+      // 其余"已邀请"的超管：取上面锁住时的结果（这些行一直锁着，只有本事务能改；自己这一行刚激活，按员工号排除）
+      List<Long> others = saRows.stream().filter(r -> r.id() != s.id() && "INVITED".equals(r.status())).map(StaffAuthRepo.SaRow::id).toList();
+      for (long other : others) {
         repo.revokeInvites(other, now);
         // 作废后是单独的状态"邀请已作废"（VOIDED），不算已禁用、不能恢复（Amos 12-10 按默认）；详情里的原因、时间、经办人取这一条审计
         if (repo.voidInvited(other)) {

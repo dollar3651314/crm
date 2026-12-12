@@ -188,14 +188,19 @@ public class StaffService {
     return r;
   }
 
-  private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role) {
+  /**
+   * perms：这个角色的权限点，调用方已按全局锁顺序（角色行 → 角色权限点 → 员工行）在锁员工行之前共享锁读好；
+   * 不是超管时必须给（锁顺序机器检查 LockOrderTest 初跑查出：以前在这里、锁住员工行之后才去锁权限点，Amos 2026-12-12 定改代码）
+   */
+  private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role, List<String> perms) {
     if (role == null || !"ACTIVE".equals(role.status())) throw new BizException(400, "ROLE_INVALID", "角色不存在或已停用");
     if (needsTeam(role.code())) throw new BizException(400, "TEAM_REQUIRED", "销售、销售主管要先有团队，团队功能上线后才能新建");
     if ("sa".equals(role.code()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
     // 带 ★ 权限点的角色只有超管能分给员工：新建、改角色、恢复都走这里（Amos 12-10 默认③；以前只拦"超管"角色，PR #12 运维安全审查 🟡1）。
-    // role 是调用方已锁住的角色行，权限点再加共享锁读（和编辑角色串行）
+    // role 是调用方已锁住的角色行，perms 是调用方在锁员工行之前共享锁读好的权限点（和编辑角色串行）
     if (!ctx.superAdmin()) {
-      List<String> hi = repo.rolePermsForShare(role.id()).stream().filter(HIGH_RISK_CODES::contains).toList();
+      if (perms == null) throw new IllegalStateException("checkRole：不是超管时调用方要先按锁顺序读好角色权限点");
+      List<String> hi = perms.stream().filter(HIGH_RISK_CODES::contains).toList();
       if (!hi.isEmpty()) {
         throw new BizException(403, HIGH_RISK_ROLE, "角色「" + role.name() + "」带 ★ 权限点（" + String.join("、", hi) + "），只有超管能分给员工",
             Map.<String, Object>of("role", role.name(), "perms", hi));
@@ -221,7 +226,8 @@ public class StaffService {
     if (peekRole != null && "sa".equals(peekRole.code())) repo.lockActiveSuperAdmins();
     StaffAuthRepo.RoleFull rf = repo.roleForUpdate(roleId);
     StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
-    checkRole(ctx, role);
+    // 角色行 → 角色权限点（共享锁），之后才插员工
+    checkRole(ctx, role, rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId));
     String lc = normEmail(e);
     StaffAuthRepo.Staff same = repo.byEmail(lc);
     Long replaced = null;
@@ -280,7 +286,8 @@ public class StaffService {
   @Transactional
   public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
     reason = requireReason(reason, confirmed);
-    Locked l = lockTarget(id);
+    // 不是超管时要判角色带不带 ★：权限点在锁员工行之前锁（角色行 → 角色权限点 → 员工行）
+    Locked l = lockTarget(id, !ctx.superAdmin());
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -289,7 +296,7 @@ public class StaffService {
     // 恢复也要看角色：角色在他被禁用期间停用了，不能带着停用角色的权限回到在职（PR #12 运维安全审查 🟢2；permsOf 也按角色状态过滤，第二道）
     StaffAuthRepo.RoleRow role = l.role(s.roleId());
     if (role != null && !"ACTIVE".equals(role.status())) throw restoreRoleDisabled(role.name());
-    checkRole(ctx, role);
+    checkRole(ctx, role, l.perms());
     if (!repo.everActivated(id)) {
       throw new BizException(409, "NEVER_ACTIVATED", "这位员工从没激活过（没设好密码、没绑好 2FA），不能恢复；要用请重新邀请");
     }
@@ -330,7 +337,7 @@ public class StaffService {
   public void disable(AdminContext ctx, long id, String reason, boolean confirmed) {
     String why = requireReason(reason, confirmed);
     if (ctx.staffId() == id) throw new BizException(403, CANNOT_DISABLE_SELF, "不能禁用自己，请另一位有权限的人来操作");
-    Locked l = lockTarget(id);
+    Locked l = lockTarget(id, false);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -349,8 +356,11 @@ public class StaffService {
   /** 禁用自己被拒（Amos 2026-12-11） */
   static final String CANNOT_DISABLE_SELF = "CANNOT_DISABLE_SELF";
 
-  /** 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null）；roles 是按顺序锁住的角色行 */
-  private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa, Map<Long, StaffAuthRepo.RoleFull> roles) {
+  /**
+   * 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null）；roles 是按顺序锁住的角色行；
+   * perms 是要读权限点时（withPerms）在锁员工行之前共享锁读到的角色权限点（要改成的角色，没有就是他现在的角色；角色不存在时为空列表），不读时为 null
+   */
+  private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa, Map<Long, StaffAuthRepo.RoleFull> roles, List<String> perms) {
     StaffAuthRepo.RoleRow role(long roleId) {
       StaffAuthRepo.RoleFull r = roles.get(roleId);
       return r == null ? null : new StaffAuthRepo.RoleRow(r.id(), r.code(), r.name(), r.status());
@@ -359,14 +369,14 @@ public class StaffService {
 
   /**
    * 锁目标员工。全局锁顺序（所有写员工、角色的路径都照这个顺序，PR #12 测试审查 🟡1、运维安全审查 🟡2）：
-   * ① 在职超管集合（目标是超管时，{@code lockActiveSuperAdmins}，按员工号）→ ② 角色行（目标现在的角色 + 要改成的角色，按角色号从小到大）→ ③ 员工行。
+   * ① 在职超管集合（目标是超管时，{@code lockActiveSuperAdmins}，按员工号）→ ② 角色行（目标现在的角色 + 要改成的角色，按角色号从小到大）→ ③ 角色权限点（要判 ★ / 能不能审时，共享锁）→ ④ 员工行。
    * 编辑 / 停用角色是"角色 → 这个角色下的员工"，新建员工是"角色 → 插员工"，都和这里同向，所以不会互相等成一个圈。
    * 以前反着：先锁目标再锁超管（两个超管互相禁用死锁），锁员工时 JOIN 顺带锁了他的角色行（编辑角色、两人互换角色死锁）。
    * 先不加锁看一眼目标是谁、在哪个角色；锁上后角色变了或变成了超管（刚被别人改过）→ 409 请刷新，不倒过来补锁。
    */
-  private Locked lockTarget(long id, long... alsoRoles) {
+  private Locked lockTarget(long id, boolean withPerms, long... alsoRoles) {
     StaffAuthRepo.StaffRow peek = repo.staffRow(id);
-    if (peek == null) return new Locked(null, null, Map.of());
+    if (peek == null) return new Locked(null, null, Map.of(), null);
     // 目标是超管，或要把他改成超管（会插进"超管"那一段索引，lockActiveSuperAdmins 锁着那一段）→ 先锁在职超管集合
     boolean toSa = false;
     for (long r : alsoRoles) {
@@ -382,9 +392,12 @@ public class StaffService {
       StaffAuthRepo.RoleFull rf = repo.roleForUpdate(r);
       if (rf != null) roles.put(r, rf);
     }
+    // ③ 角色权限点（共享锁）：在员工行之前，和审批人 ApprovalAdminService、编辑角色同向（锁顺序机器检查初跑查出，Amos 2026-12-12 定）
+    long permRole = alsoRoles.length > 0 ? alsoRoles[0] : peek.roleId();
+    List<String> perms = !withPerms ? null : roles.containsKey(permRole) ? repo.rolePermsForShare(permRole) : List.of();
     StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
     if (s == null || s.roleId() != peek.roleId() || ("sa".equals(s.roleCode()) && sas == null)) throw stateChanged();
-    return new Locked(s, sas, roles);
+    return new Locked(s, sas, roles, perms);
   }
 
   private static BizException stateChanged() {
@@ -398,26 +411,27 @@ public class StaffService {
   /**
    * 改员工的角色（R-14-08，第 1 批 D1；XT-01 ★）：一个员工一个角色；只能选启用的角色；"超管"只有超管能给，超管行只有超管能改；
    * 最后一个在职超管不能改成别的角色。权限版本 +1：对方下一次请求就按新权限，并提示"权限已变更"。改前改后进审计（R-14-04）。
-   * 手上已领取、新角色不能审的审批单同一事务释放（R-14-08；第 1 批 D2）：新角色的权限点在已锁住的角色行下共享锁读，锁顺序 角色行 → 员工行 → 审批单。
+   * 手上已领取、新角色不能审的审批单同一事务释放（R-14-08；第 1 批 D2）：新角色的权限点在已锁住的角色行下、锁员工行之前共享锁读，锁顺序 角色行 → 角色权限点 → 员工行 → 审批单。
    */
   @Transactional
   public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
     reason = requireReason(reason, confirmed);
     // 谁都不能改自己的角色，超管也不行（Amos 12-10 默认③）
     if (ctx.staffId() == id) throw new BizException(403, "CANNOT_CHANGE_OWN_ROLE", "不能改自己的角色，请另一位有权限的人来改");
-    Locked l = lockTarget(id, roleId);
+    // 新角色的权限点（判 ★、判还能不能审手上的单）在锁员工行之前锁：角色行 → 角色权限点 → 员工行
+    Locked l = lockTarget(id, true, roleId);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
     if (!"ACTIVE".equals(s.status()) && !"INVITED".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "已禁用的员工不能改角色，先恢复");
     if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能改超管的角色");
     StaffAuthRepo.RoleRow role = l.role(roleId);
-    checkRole(ctx, role);
+    checkRole(ctx, role, l.perms());
     StaffAuthRepo.StaffRow before = repo.staffRow(id);
     if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
     if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();
     repo.setRole(id, roleId);
-    int released = approvals.releaseClaimsOf(id, ApprovalAdminService.canReview("sa".equals(role.code()), repo.rolePermsForShare(roleId)),
+    int released = approvals.releaseClaimsOf(id, ApprovalAdminService.canReview("sa".equals(role.code()), l.perms()),
         Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
         Map.of("role", before.roleName()), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));

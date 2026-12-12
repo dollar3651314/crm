@@ -13,8 +13,15 @@ public interface ApprovalTypeHandler {
   /** 类型码（approval_type.type） */
   String type();
 
-  /** 先锁业务单（例如出金单 FOR UPDATE OF w），技术方案 05-5"先锁出金单，再锁审批单"。没有业务单的类型不用实现 */
-  default void lockSubject(Approval a) {}
+  /**
+   * 先锁业务单（例如出金单 FOR UPDATE OF w），技术方案 05-5"先锁出金单，再锁审批单"。没有业务单的类型不用实现。
+   * 返回锁住时读到的东西（处理器自己定的类型，可以为 null），审批中心原样交回 {@link #onApproved} / {@link #onRejected}：
+   * 后面要用业务单的状态就用这一份，<b>不要在锁审批单之后再对业务单加锁读</b>（层序上是"审批单 → 业务单"，锁顺序机器检查 LockOrderTest 会报；
+   * 初跑查出 KYC 通过 / 驳回时重锁认证单，Amos 2026-12-12 定改成传结果）
+   */
+  default Object lockSubject(Approval a) {
+    return null;
+  }
 
   /**
    * 这张单涉及的客户号：审批人不能是其中任何一位客户本人（R-16-06、技术方案 8.5；员工档案关联的客户号，第 2 批再加邮箱相同）。
@@ -25,9 +32,9 @@ public interface ApprovalTypeHandler {
 
   /**
    * 通过：交回原流程（R-16-08）。原流程这一刻的校验不过就抛 {@link app.crm.common.error.BizException}：整个事务回滚，
-   * 单子留在审核中，审批中心回 409 HANDLER_REJECTED 并带上原因。
+   * 单子留在审核中，审批中心回 409 HANDLER_REJECTED 并带上原因。subject 是 {@link #lockSubject} 锁住时返回的那一份。
    */
-  void onApproved(Approval a, Reviewer by);
+  void onApproved(Approval a, Reviewer by, Object subject);
 
   /**
    * 通过 / 驳回时这种类型自己发通知吗（说明书 32 的 E-39："各类型按自己的事件发（E-05、E-06、E-10、E-14……）；没有单独事件的通知提交人站内信"）。
@@ -36,8 +43,8 @@ public interface ApprovalTypeHandler {
    */
   boolean notifiesOwnResult();
 
-  /** 驳回（原因已校验必填）：交回原流程 */
-  default void onRejected(Approval a, Reviewer by, String reason) {}
+  /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
+  default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 
   /** 撤回 */
   default void onWithdrawn(Approval a) {}

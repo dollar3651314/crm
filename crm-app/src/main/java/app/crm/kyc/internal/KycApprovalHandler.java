@@ -38,8 +38,16 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
    * 以前这里只锁认证单，第 3 次驳回要在认证单之后去改客户的 kyc_locked，和"重置驳回次数"（客户 → 认证单）对调，5 次测 5 次死锁回 500。
    */
   @Override
-  public void lockSubject(Approval a) {
-    service.lockForReview(Long.parseLong(a.refId()));
+  public Object lockSubject(Approval a) {
+    return service.lockForReview(Long.parseLong(a.refId()));
+  }
+
+  /** 审批中心交回的、本事务锁住的认证单；不是这张单的（没先 lockSubject）直接报错，不退回去重锁 */
+  private static KycService.ReviewLock locked(Approval a, Object subject) {
+    if (!(subject instanceof KycService.ReviewLock lk) || lk.applicationId() != Long.parseLong(a.refId())) {
+      throw new IllegalStateException("审批中心没有先调 lockSubject 锁住这张认证单");
+    }
+    return lk;
   }
 
   @Override
@@ -49,12 +57,13 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
 
   @Override
   @Transactional
-  public void onApproved(Approval a, Reviewer by) {
-    long id = Long.parseLong(a.refId());
-    if (!"SUBMITTED".equals(service.statusOf(id))) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
+  public void onApproved(Approval a, Reviewer by, Object subject) {
+    KycService.ReviewLock lk = locked(a, subject);
+    long id = lk.applicationId();
+    if (!"SUBMITTED".equals(lk.status())) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
     // 被禁用的客户也能审完：记录认证时刻，状态保持已禁用（AC-02-59）；禁用的客户不发通知
     boolean notify = !app.crm.customer.api.Customers.DISABLED.equals(customerStatus(id));
-    service.markApproved(id, by.staffId(), by.name(), notify);
+    service.markApproved(lk, by.staffId(), by.name(), notify);
   }
 
   @Override
@@ -64,12 +73,13 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
 
   @Override
   @Transactional
-  public void onRejected(Approval a, Reviewer by, String reason) {
-    long id = Long.parseLong(a.refId());
-    if (!"SUBMITTED".equals(service.statusOf(id))) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
+  public void onRejected(Approval a, Reviewer by, String reason, Object subject) {
+    KycService.ReviewLock lk = locked(a, subject);
+    long id = lk.applicationId();
+    if (!"SUBMITTED".equals(lk.status())) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
     List<RejectItem> items = jdbc.query("SELECT item, reason_code, reason_text FROM kyc_reject_item WHERE application_id = ? ORDER BY id",
         (rs, i) -> new RejectItem(rs.getString(1), rs.getString(2), rs.getString(3)), id);
-    service.markRejected(id, items, reason, !app.crm.customer.api.Customers.DISABLED.equals(customerStatus(id)));
+    service.markRejected(lk, items, reason, !app.crm.customer.api.Customers.DISABLED.equals(customerStatus(id)));
   }
 
   private String customerStatus(long applicationId) {

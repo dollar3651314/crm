@@ -48,7 +48,7 @@ public class TestApprovalHandler implements ApprovalTypeHandler {
   }
 
   @Override
-  public void onApproved(Approval a, Reviewer by) {
+  public void onApproved(Approval a, Reviewer by, Object subject) {
     if (failOnApprove(a.payloadJson())) throw new BizException(409, "TEST_CHECK_FAILED", "测试类型模拟原流程这一刻的校验不过（例如余额、上限变了）");
   }
 }
