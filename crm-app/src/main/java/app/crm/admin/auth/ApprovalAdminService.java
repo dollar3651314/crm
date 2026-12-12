@@ -94,14 +94,10 @@ public class ApprovalAdminService implements ApprovalDecisions {
     return Map.of("n", center.badge(r), "mine", center.mineCount(r));
   }
 
-  /** 能领的单数（首页待办用，D4-b） */
-  public long claimable(AdminContext ctx) {
-    return center.badge(view(ctx));
-  }
-
-  /** 能领的单里最早的截止时间（首页待办按它排序；没有可领的单返回 null） */
-  public String earliestClaimableDeadline(AdminContext ctx) {
-    return center.earliestClaimableDeadline(view(ctx));
+  /** 首页待办的审批那一条：能领的单数和最早截止（第 1 批 D4-b）。测试管理员不能审批，没有这一条 */
+  public ApprovalCenter.ClaimableSummary claimableSummary(AdminContext ctx) {
+    if (ctx.testAdmin()) return new ApprovalCenter.ClaimableSummary(0, null);
+    return center.claimableSummary(view(ctx));
   }
 
   public Map<String, Object> detail(AdminContext ctx, long id) {

@@ -13,25 +13,37 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 设置 › 提醒邮箱（D4-c；需求 08 的 R-08-12、AC-08-56；技术方案 09 的 9.1、9.3）。
+ * 设置 › 提醒邮箱（第 1 批 D4-c；需求 08 的 R-08-12、AC-08-56，32 的 E-32；技术方案 09 的 9.3、04 的 4.9）。
  *
- * <p>规则：每类至少 1 个（删最后一个回 409）；邮箱格式不对当场 400；新加的先发一封测试邮件，
- * 状态按发件箱那封信的最终结果（PENDING 发送中 / SENT 已发 / FAILED 发送失败），发不出去邮箱照样保存；
- * 每次改动记高危审计，并发“提醒收件人被改”安全提醒给 {@code SECURITY_ALERT_EMAILS} 和改之前的收件人。
- * 并发删同一类的最后一个：先 {@code SELECT … FOR UPDATE} 锁这一类，再数、再删，两个请求排队，只有一个成功。
- * 被拒绝的请求在写任何东西之前就返回（校验全在事务外）。
+ * <ul>
+ *   <li>邮箱去掉首尾空格、转小写后入库（A@x 和 a@x 算同一个；🟡1）；规则同员工邮箱（可见 ASCII）；最多 {@link #EMAIL_MAX} 个字（和列长一致），格式不对当场 400；同一类重复 409。</li>
+ *   <li>新加的发一封测试邮件"已加入 crm 提醒"（ALERT_TEST），状态取发件箱那封信的最终结果：PENDING 发送中 / SENT 已发 / FAILED 发送失败；
+ *       发不出去邮箱照样保存，FAILED 的可以重发。</li>
+ *   <li>每类至少 1 个：删最后一个 409 LAST_ONE。删之前锁住这一类的全部行再数（锁定读，不用 COUNT(*)），两个并发删同一类最后两个只有一个成功。</li>
+ *   <li>添加、删除都在<b>同一个事务</b>里：写表、高危审计、安全提醒"提醒收件人被改"（ALERT_CHANGED，发给 SECURITY_ALERT_EMAILS 和这一类改之前的收件人）
+ *       一起提交或一起回滚（发件箱本来就是在当前事务里排信）。被拒的请求（400 / 403 / 404 / 409）在事务里抛出，什么都不留。</li>
+ * </ul>
+ * 事务里不调 REQUIRES_NEW（项目地图第 4 节第 33 条）；只锁 alert_recipient 一张表（全局锁顺序的"提醒邮箱"层，第 34 条）。
  */
 @Service
 public class AlertRecipientService {
-  static final String CATEGORY = "系统";
+  static final String AUDIT_CATEGORY = "系统";
   static final String OBJECT = "alert_recipient";
-  private static final int EMAIL_MAX = 254;
+  static final String ACT_ADD = "添加提醒邮箱";
+  static final String ACT_DELETE = "删除提醒邮箱";
+  static final String ACT_RETRY = "重发测试邮件";
+  /** 邮箱最多几个字（RFC 5321 的地址上限），和 V10 的 email VARCHAR(254) 一致 */
+  public static final int EMAIL_MAX = 254;
+  /** 和员工邮箱同一条规则（StaffService.EMAIL）：可见 ASCII、本地部分最多 64 个、域名带点；不许空格、控制字符、全角字 */
+  static final Pattern EMAIL = Pattern.compile("[!-?A-~]{1,64}@[!-?A-~]+\\.[!-?A-~]+");
 
   private final AlertRecipientRepo repo;
   private final TemplateMailer mailer;
@@ -47,7 +59,7 @@ public class AlertRecipientService {
     this.tx = new TransactionTemplate(txm);
   }
 
-  /** 页面结构：6 类固定顺序，每类带邮箱和测试邮件状态；另附安全类收件人（只读，来自环境变量） */
+  /** 页面：6 类固定顺序，每类带邮箱和测试邮件状态；另附安全类收件人（只读，来自环境变量 SECURITY_ALERT_EMAILS） */
   public Map<String, Object> view() {
     Map<String, List<Map<String, Object>>> byCat = new LinkedHashMap<>();
     for (AlertCategory c : AlertCategory.values()) byCat.put(c.name(), new ArrayList<>());
@@ -72,81 +84,92 @@ public class AlertRecipientService {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("categories", cats);
     out.put("securityEmails", mailer.securityAlertEmails());
+    out.put("emailMax", EMAIL_MAX);
     return out;
   }
 
-  /** 没有填任何邮箱的类别（首页待办第 3 个来源用） */
+  /** 一个邮箱都没填的类别（首页待办第 3 个来源；和页面同一份数据） */
   public List<AlertCategory> emptyCategories() {
-    List<String> filled = repo.list().stream().map(AlertRecipientRepo.Row::category).distinct().toList();
+    List<String> filled = repo.filledCategories();
     List<AlertCategory> out = new ArrayList<>();
     for (AlertCategory c : AlertCategory.values()) if (!filled.contains(c.name())) out.add(c);
     return out;
   }
 
+  /** 添加：返回新行的 id 和测试邮件状态（刚排进发件箱，是 PENDING） */
   public Map<String, Object> add(String categoryCode, String rawEmail, AdminContext ctx, String ip) {
-    AlertCategory category = AlertCategory.of(categoryCode).orElseThrow(() -> new BizException(400, "CATEGORY_INVALID", "类别不对"));
+    AlertCategory category = category(categoryCode);
     String email = email(rawEmail);
-    List<String> before = repo.emailsOf(category.name());
-    if (before.contains(email)) throw new BizException(409, "DUPLICATE", "这个邮箱已经在这一类里了");
     LocalDateTime now = ClockConfig.utc(clock);
     long id = tx.execute(st -> {
+      List<String> before = repo.emailsOf(category.name());
+      if (before.contains(email)) throw duplicate();
+      // 两个人同时加同一个邮箱：后插的等先插的提交后撞唯一键（或被判死锁），都按"已经在这一类里了"回 409
       long newId = repo.insert(category.name(), email, ctx.staffId(), now);
-      long mailId = sendTest(category, email);
+      if (newId < 0) throw duplicate();
+      long mailId = mailer.sendTracked(TemplateKey.ALERT_TEST, email, MailVars.of().put("category", category.nameZh(), category.nameEn()));
       repo.setTestMail(newId, mailId);
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), CATEGORY, OBJECT, String.valueOf(newId), "添加提醒邮箱",
-          null, Map.of("category", category.name(), "email", email), null, ip, null, true));
+      Map<String, Object> after = new LinkedHashMap<>();
+      after.put("category", category.name());
+      after.put("email", email);
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AUDIT_CATEGORY, OBJECT, String.valueOf(newId), ACT_ADD, null, after,
+          Map.of("total", before.size() + 1), ip, null, true));
+      alertChanged(ctx, true, category, email, before);
       return newId;
     });
-    alertChanged(ctx, "添加", category, email, before);
     AlertRecipientRepo.Row row = repo.byId(id);
-    return Map.of("id", id, "testStatus", status(row == null ? null : row.mailStatus()));
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("id", id);
+    out.put("testStatus", status(row == null ? null : row.mailStatus()));
+    return out;
   }
 
   public void delete(long id, AdminContext ctx, String ip) {
-    String[] info = tx.execute(st -> {
+    tx.executeWithoutResult(st -> {
       AlertRecipientRepo.Row row = repo.byId(id);
-      if (row == null) throw new BizException(404, "NOT_FOUND", "这个邮箱已经被删了");
-      // 锁住这一类再数：两个并发删同一个“最后一个”时排队，后到的会看到 1 个，回 409
-      List<Long> ids = repo.lockCategory(row.category());
-      // 用锁定读的结果判断,不能再用 COUNT(*):普通 SELECT 走事务快照,两个并发请求都看到 2 行会都放行
-      if (!ids.contains(id)) throw new BizException(404, "NOT_FOUND", "这条已经被删了");
-      if (ids.size() <= 1) throw new BizException(409, "LAST_ONE", "每类至少留 1 个");
-      List<String> before = repo.emailsOf(row.category());
+      if (row == null) throw notFound();
+      AlertCategory category = category(row.category());
+      // 锁住这一类再数：两个并发删同一类的最后两个时排队，后到的看到锁住时只剩 1 个，回 409
+      List<AlertRecipientRepo.Locked> locked = repo.lockCategory(row.category());
+      if (locked.stream().noneMatch(l -> l.id() == id)) throw notFound();
+      if (locked.size() <= 1) throw new BizException(409, "LAST_ONE", "每类至少留 1 个邮箱");
+      List<String> before = locked.stream().map(AlertRecipientRepo.Locked::email).toList();
       repo.delete(id);
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), CATEGORY, OBJECT, String.valueOf(id), "删除提醒邮箱",
-          Map.of("category", row.category(), "email", row.email()), null, Map.of("left", ids.size() - 1), ip, null, true));
-      return new String[] { row.category(), row.email(), String.join("\u0000", before) };
+      Map<String, Object> was = new LinkedHashMap<>();
+      was.put("category", category.name());
+      was.put("email", row.email());
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AUDIT_CATEGORY, OBJECT, String.valueOf(id), ACT_DELETE, was, null,
+          Map.of("total", before.size() - 1), ip, null, true));
+      alertChanged(ctx, false, category, row.email(), before);
     });
-    AlertCategory cat = AlertCategory.of(info[0]).orElse(null);
-    if (cat != null) alertChanged(ctx, "删除", cat, info[1], List.of(info[2].split("\u0000")));
   }
 
+  /** 重发测试邮件：只有上一封"发送失败"的能重发（发送中的再发会重复），返回新的测试邮件状态 */
   public Map<String, Object> retry(long id, AdminContext ctx, String ip) {
-    AlertRecipientRepo.Row row = repo.byId(id);
-    if (row == null) throw new BizException(404, "NOT_FOUND", "这个邮箱已经被删了");
-    AlertCategory cat = AlertCategory.of(row.category()).orElseThrow(() -> new BizException(400, "CATEGORY_INVALID", "类别不对"));
-    long mailId = sendTest(cat, row.email());
-    repo.setTestMail(id, mailId);
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), CATEGORY, OBJECT, String.valueOf(id), "重发测试邮件", null, null,
-        Map.of("category", cat.name(), "email", row.email()), ip, null, false));
+    tx.executeWithoutResult(st -> {
+      AlertRecipientRepo.Row row = repo.lockOne(id);
+      if (row == null) throw notFound();
+      if (!"FAILED".equals(status(row.mailStatus()))) throw new BizException(409, "NOT_FAILED", "测试邮件没有发送失败，不用重发");
+      AlertCategory category = category(row.category());
+      long mailId = mailer.sendTracked(TemplateKey.ALERT_TEST, row.email(), MailVars.of().put("category", category.nameZh(), category.nameEn()));
+      repo.setTestMail(id, mailId);
+      Map<String, Object> extra = new LinkedHashMap<>();
+      extra.put("category", category.name());
+      extra.put("email", row.email());
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AUDIT_CATEGORY, OBJECT, String.valueOf(id), ACT_RETRY, null, null, extra, ip,
+          null, false));
+    });
     AlertRecipientRepo.Row after = repo.byId(id);
     return Map.of("testStatus", status(after == null ? null : after.mailStatus()));
   }
 
-  /** 发一封测试邮件，返回发件箱那封信的 id（状态后面按这个 id 查） */
-  private long sendTest(AlertCategory category, String email) {
-    return mailer.sendToId(TemplateKey.ALERT_TEST, email, MailVars.of().put("category", category.nameZh()));
+  /** 安全提醒"提醒收件人被改"：SECURITY_ALERT_EMAILS + 这一类改之前的收件人（删除时含被删的那个；添加时不含新加的，新加的收到的是测试邮件） */
+  private void alertChanged(AdminContext ctx, boolean added, AlertCategory category, String email, List<String> before) {
+    mailer.alertAlso(TemplateKey.ALERT_CHANGED, before, MailVars.of().put("operator", ctx.name()).put("action", added ? "添加" : "删除", added ? "added" : "removed")
+        .put("category", category.nameZh(), category.nameEn()).put("email", email));
   }
 
-  /** 改动之后发安全提醒：环境变量里的收件人 + 这一类改之前的收件人（去重由 sendTo 做） */
-  private void alertChanged(AdminContext ctx, String action, AlertCategory category, String email, List<String> before) {
-    List<String> to = new ArrayList<>(mailer.securityAlertEmails());
-    to.addAll(before);
-    to.add(email);
-    mailer.sendTo(TemplateKey.ALERT_CHANGED, to, MailVars.of().put("operator", ctx.name()).put("action", action)
-        .put("category", category.nameZh()).put("email", email));
-  }
-
+  /** 发件箱状态 → 页面上的测试邮件状态：没发过 NONE；PENDING / SENDING 都算发送中 */
   static String status(String mailStatus) {
     if (mailStatus == null) return "NONE";
     return switch (mailStatus) {
@@ -156,12 +179,24 @@ public class AlertRecipientService {
     };
   }
 
-  /** 邮箱：去掉首尾空格；长度和列一致（254）；格式不对当场 400 */
+  static AlertCategory category(String code) {
+    return AlertCategory.of(code).orElseThrow(() -> new BizException(400, "CATEGORY_INVALID", "提醒类别不对"));
+  }
+
+  /** 邮箱：去掉首尾空格、转小写；空的、超过 254 个字、格式不对 400 EMAIL_INVALID */
   static String email(String raw) {
     String e = raw == null ? "" : raw.strip();
     if (e.isEmpty()) throw new BizException(400, "EMAIL_INVALID", "请填邮箱");
-    if (e.length() > EMAIL_MAX) throw new BizException(400, "EMAIL_INVALID", "邮箱最多 254 个字符");
-    if (!e.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
-    return e;
+    if (e.length() > EMAIL_MAX) throw new BizException(400, "EMAIL_INVALID", "邮箱最多 " + EMAIL_MAX + " 个字符");
+    if (!EMAIL.matcher(e).matches()) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对，例：name@example.com");
+    return e.toLowerCase(Locale.ROOT);
+  }
+
+  private static BizException duplicate() {
+    return new BizException(409, "DUPLICATE", "这个邮箱已经在这一类里了");
+  }
+
+  private static BizException notFound() {
+    return new BizException(404, "NOT_FOUND", "这个邮箱已经被删了");
   }
 }

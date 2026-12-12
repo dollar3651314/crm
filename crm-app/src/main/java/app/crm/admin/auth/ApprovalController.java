@@ -1,6 +1,7 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
@@ -41,6 +42,8 @@ class ApprovalController {
     this.production = ProductionGuard.isProduction(env);
   }
 
+  @NoDataScope("现在只按审批类型的权限点（SP-0x）过滤；带客户的单（KYC）按客户归属过滤（R-31-02、TZ-9）还没做，"
+      + "等数据范围接客户的批次改成 @DataScoped（项目索引第 9 节待办）")
   @GetMapping("/api/admin/approvals")
   Map<String, Object> list(@RequestParam(defaultValue = "mine") String tab, HttpServletRequest req) {
     if (!"mine".equals(tab) && !"all".equals(tab)) throw new BizException(400, "BAD_TAB", "tab 只能是 mine 或 all");

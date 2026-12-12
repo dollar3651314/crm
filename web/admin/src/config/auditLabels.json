@@ -33,7 +33,10 @@
     "撤回": { "zh": "撤回", "en": "Withdraw" },
     "挂起": { "zh": "挂起", "en": "Suspend" },
     "解除挂起": { "zh": "解除挂起", "en": "Lift suspension" },
-    "改通知模板": { "zh": "改通知模板", "en": "Edit notification template" }
+    "改通知模板": { "zh": "改通知模板", "en": "Edit notification template" },
+    "添加提醒邮箱": { "zh": "添加提醒邮箱", "en": "Add alert recipient" },
+    "删除提醒邮箱": { "zh": "删除提醒邮箱", "en": "Remove alert recipient" },
+    "重发测试邮件": { "zh": "重发测试邮件", "en": "Resend test email" }
   },
   "objectTypes": {
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
@@ -42,7 +45,8 @@
     "role": { "zh": "角色", "en": "Role" },
     "approval": { "zh": "审批单", "en": "Approval" },
     "customer": { "zh": "客户", "en": "Customer" },
-    "template": { "zh": "通知模板", "en": "Notification template" }
+    "template": { "zh": "通知模板", "en": "Notification template" },
+    "alert_recipient": { "zh": "提醒邮箱", "en": "Alert recipient" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
@@ -61,6 +65,8 @@
     "role": { "zh": "角色", "en": "Role" },
     "name": { "zh": "名字", "en": "Name" },
     "email": { "zh": "邮箱", "en": "Email" },
+    "category": { "zh": "类别", "en": "Category" },
+    "total": { "zh": "这一类的邮箱数", "en": "Addresses in this category" },
     "voidedBefore": { "zh": "腾出邮箱的作废记录", "en": "Voided record that freed the email" },
     "activatedBy": { "zh": "激活的超管", "en": "Activated by" },
     "2fa": { "zh": "2FA", "en": "2FA" },

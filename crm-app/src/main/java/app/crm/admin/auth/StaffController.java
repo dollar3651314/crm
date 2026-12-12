@@ -1,6 +1,7 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.Perms;
 import app.crm.admin.api.RequiresPermission;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 员工与角色页（说明书 14，权限点 XT-01 员工与角色；重置 2FA 是 XT-09）。禁用、恢复、改角色、角色管理是第 1 批 D1。 */
@@ -35,9 +37,10 @@ class StaffController {
     this.roles = roles;
   }
 
+  @NoDataScope("员工列表按 XT-01 权限点隔离，列的是员工不是客户；dataScope 参数是按员工角色上的数据范围筛选，不是看的人的范围")
   @RequiresPermission(Perms.XT_01)
   @GetMapping("/api/admin/staff")
-  List<Map<String, Object>> list(@org.springframework.web.bind.annotation.RequestParam(required = false) String dataScope, HttpServletRequest req) {
+  List<Map<String, Object>> list(@RequestParam(required = false) String dataScope, HttpServletRequest req) {
     return staff.list(AdminContext.of(req), dataScope);
   }
 
@@ -97,6 +100,7 @@ class StaffController {
 
   // ---------------------------------------------------------------- 角色（第 1 批 D1）
 
+  @NoDataScope("角色列表按 XT-01 权限点隔离，列的是角色不是客户")
   @RequiresPermission(Perms.XT_01)
   @GetMapping("/api/admin/roles")
   List<Map<String, Object>> roleList() {

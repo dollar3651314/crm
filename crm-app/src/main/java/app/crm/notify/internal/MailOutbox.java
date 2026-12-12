@@ -29,6 +29,7 @@ public final class MailOutbox {
   /**
    * 在当前事务里排一封信（只给 TemplateMailer 用）。V7 把 subject 放宽到 VARCHAR(2100)、body 放宽到 MEDIUMTEXT（PR #19 测试审查 🔴1；
    * Amos 2026-12-11 同意用只放宽的 MODIFY），保存模板时又按"每个变量取最长的值"限住了整封信（TemplateText.RENDERED_*_MAX），所以一律写原来的两列。
+   * 返回这封信在发件箱的 id（第 1 批 D4-c：提醒邮箱的测试邮件按它取最终状态）。
    */
   public long enqueueRaw(String kind, String to, String subject, String body) {
     var now = ClockConfig.utc(clock);
@@ -39,7 +40,7 @@ public final class MailOutbox {
       subject = subject.substring(0, subject.offsetByCodePoints(0, SUBJECT_COL));
     }
     String subj = subject;
-    org.springframework.jdbc.support.GeneratedKeyHolder keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    var keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
     jdbc.update(con -> {
       var ps = con.prepareStatement("INSERT INTO mail_outbox (kind, to_addr, subject, body, status, attempts, next_at, created_at)"
           + " VALUES (?,?,?,?, 'PENDING', 0, ?, ?)", java.sql.Statement.RETURN_GENERATED_KEYS);
@@ -52,6 +53,7 @@ public final class MailOutbox {
       return ps;
     }, keys);
     Number id = keys.getKey();
-    return id == null ? 0L : id.longValue();
+    if (id == null) throw new IllegalStateException("发件箱没有返回新信的 id");
+    return id.longValue();
   }
 }

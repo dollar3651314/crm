@@ -1,10 +1,10 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.audit.AuditQuery;
 import app.crm.common.web.Paging;
-import app.crm.admin.api.NoDataScope;
 import app.crm.common.web.Paging.Page;
 import app.crm.common.web.PerStaffGate;
 import jakarta.servlet.http.HttpServletRequest;

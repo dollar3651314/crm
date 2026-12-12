@@ -37,7 +37,8 @@
 //      或者一条断言里出现 getStatus() 和 4xx 数字（写请求在前面 andReturn()）；
 //   ② 从它之后到"下一次成功的写请求"（同一条语句里有写请求和 isOk() / is(200)）或方法结尾，中间必须有一条断言（assertThat / assertEquals /
 //      assertTrue / assertFalse），参数不能只是字面量；段里调用的 `Runnable 名字 = () -> {…}`（.run()）和同文件的方法，把内容展开算进去；
-//   ③ 员工、角色、审批、通知模板的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）、/api/admin/mail-templates（第 1 批 D3b，改模板是高危操作）；URL 是变量且解析不出时也算）被拒：
+//   ③ 员工、角色、审批、通知模板的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）、/api/admin/mail-templates（第 1 批 D3b，改模板是高危操作）、/api/admin/kyc、
+//      /api/admin/alert-recipients（第 1 批 D4-c，改提醒收件人是高危操作）；URL 是变量且解析不出时也算）被拒：
 //      这一段里还必须有一条断言查了 audit_log；同目录支撑类里包一层的写请求（ApprovalTestSupport.post(url, who, body)）也算写请求，
 //      同目录别的文件里的辅助方法（audits(id) 这类）也展开；
 //   ③b 通知模板的写接口（PR #19 运维安全审查 🟡4）：写请求语句或它调用的辅助方法里（字符串常量换成字面量后）出现 /api/admin/mail-templates，

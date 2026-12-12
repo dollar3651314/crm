@@ -628,10 +628,12 @@ public class ApprovalCenter {
     return repo.claimableCount(reviewable(r).keySet(), r.staffId());
   }
 
-  /** 能领的单里最早的截止时间（D4-b 首页待办要拿它排序、标超时）；没有可领的单返回 null */
-  public String earliestClaimableDeadline(Reviewer r) {
-    var t = repo.earliestClaimableDeadline(reviewable(r).keySet(), r.staffId());
-    return t == null ? null : wall(t);
+  /** 首页待办的审批那一条（第 1 批 D4-b）：能领的单数（和 {@link #badge} 同一批单）、其中最早的截止时刻（UTC，没有可领的单时是 null） */
+  public record ClaimableSummary(long count, LocalDateTime earliestDeadlineUtc) {}
+
+  public ClaimableSummary claimableSummary(Reviewer r) {
+    var c = repo.claimable(reviewable(r).keySet(), r.staffId());
+    return new ClaimableSummary(c.count(), c.earliestDeadline());
   }
 
   /** "我的待办"标签上的数（产品审查 PR #17 🟡6）：能领的 + 我领取着的（菜单角标、首页待办仍只数能领的） */

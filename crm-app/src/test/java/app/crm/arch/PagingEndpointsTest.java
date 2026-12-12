@@ -60,9 +60,9 @@ class PagingEndpointsTest {
       "/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）",
       "/api/admin/staff/roles", "员工页的角色下拉（角色数有限）",
       "/api/admin/mail-templates", "通知模板目录（固定 10 个，代码里的 TemplateKey，第 1 批 D3b）",
-      "/api/admin/home/todos", "首页待办（固定 3 条，不分页；第 1 批 D4-b）",
-      "/api/admin/home/dashboard", "首页看板框架（固定 4 张卡；第 1 批 D4-b）",
-      "/api/admin/alert-recipients", "提醒邮箱设置（6 类固定，不分页；第 1 批 D4-c）");
+      "/api/admin/home/todos", "首页待办（第 1 批 D4-b：审批合成一条、没绑 2FA 的员工每人一条、提醒邮箱一条，条数随员工数，量小）",
+      "/api/admin/home/dashboard", "首页看板框架（固定 4 张卡，一个对象；第 1 批 D4-b）",
+      "/api/admin/alert-recipients", "提醒邮箱设置（固定 6 类，每类几个邮箱，一个对象；第 1 批 D4-c）");
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
   static final Set<String> EXEMPT = Set.of("/api/admin/staff", "/api/admin/roles", "/api/admin/approvals");

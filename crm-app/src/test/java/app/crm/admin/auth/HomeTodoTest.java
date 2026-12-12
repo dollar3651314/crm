@@ -3,31 +3,39 @@ package app.crm.admin.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.util.Iterator;
+import app.crm.common.time.ServerTime;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 首页待办与看板（任务书第 1 批 D4-b）。
- *
- * <p>要求"每个来源至少一对用例：有权限能看到 / 没权限看不到"，三个来源各三条，另外加排序与看板权限两条。
- * 断言都用 {@code singleElement()}/{@code noneMatch}，不写"至少一条"这种松断言——列错人时也要红。
+ * 首页待办和看板框架（第 1 批 D4-b）。三个来源各一对"有权限看得到、没权限看不到"；时间、链接、标题精确断言；排序和超时由服务器判。
+ * 库里有别的用例留下的员工（已邀请的很多），2FA 来源按本用例建的员工的链接筛出来再断言。
  */
 class HomeTodoTest extends ApprovalTestSupport {
+  static final DateTimeFormatter WALL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-  /** 造一个只带给定权限点的角色（内置角色的权限表会变，用例不能靠它） */
   private int seq;
 
-  /** 造一个只带给定权限点的角色，返回真正落库的角色代码（带随机后缀，同一个类跑几遍都不撞唯一键） */
+  /** 只带给定权限点的角色，返回角色代码 */
   String role(String code, String... perms) {
     String real = code + "_" + (++seq) + "_" + (System.nanoTime() % 100000);
     jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", real, real);
     long id = roleId(real);
     for (String p : perms) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?,?)", id, p);
     return real;
+  }
+
+  @BeforeEach
+  void clean() {
+    jdbc.update("DELETE FROM alert_recipient");
   }
 
   JsonNode todos(Who w) throws Exception {
@@ -38,96 +46,161 @@ class HomeTodoTest extends ApprovalTestSupport {
     return body.get("items").valueStream().map(n -> n.get("source").asString()).toList();
   }
 
-  static JsonNode item(JsonNode body, String source) {
-    Iterator<JsonNode> it = body.get("items").values().iterator();
-    JsonNode found = null;
-    while (it.hasNext()) {
-      JsonNode n = it.next();
-      if (source.equals(n.get("source").asString())) {
-        assertThat(found).as("来源 %s 只应出现一条", source).isNull();
-        found = n;
-      }
-    }
-    assertThat(found).as("没有 %s 这条待办", source).isNotNull();
-    return found;
+  /** 某个来源的全部待办 */
+  static List<JsonNode> of(JsonNode body, String source) {
+    return body.get("items").valueStream().filter(n -> source.equals(n.get("source").asString())).toList();
+  }
+
+  static JsonNode byLink(JsonNode body, String link) {
+    List<JsonNode> l = body.get("items").valueStream().filter(n -> link.equals(n.get("link").asString())).toList();
+    assertThat(l).as(link).hasSize(1);
+    return l.get(0);
+  }
+
+  static String wall(LocalDateTime utc) {
+    return ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(WALL);
+  }
+
+  LocalDateTime earliestPending() {
+    return jdbc.queryForObject("SELECT MIN(deadline_at_utc) FROM approval WHERE status = 'PENDING'", LocalDateTime.class);
   }
 
   @Test
-  @DisplayName("审批待办：能领的人看得到合成一条，看不到别人单子的人一条都没有")
-  void approvalTodoNeedsClaimable() throws Exception {
+  @DisplayName("来源 1 审批：能审的人看到合成的一条\"待领取审批单 N 张\"，截止 = 最早那张的截止，过了截止 overdue；没有审批权限点、或者单子都是自己发起的，看不到这一条")
+  void 审批待办() throws Exception {
     Who sa = who("sa", "首页超管");
-    // 一张给 op 领的测试单（发起人是超管，所以 op 能领、超管自己领不了）
-    post("/api/admin/approvals/test", sa, Map.of("summary", "首页待办用")).andExpect(status().isOk());
-    Who can = who("op", "审批运营");
-    JsonNode b = todos(can);
-    JsonNode it = item(b, "APPROVAL");
-    assertThat(it.get("titleZh").asString()).contains("待领取审批 1 张");
-    assertThat(it.get("dueAt").isNull()).isFalse();
-    assertThat(it.get("level").asString()).isEqualTo("WARN");
+    post("/api/admin/approvals/test", sa, Map.of("summary", "首页待办一")).andExpect(status().isOk());
+    clock.set(T0.plusSeconds(600));
+    sa = relogin(sa);
+    post("/api/admin/approvals/test", sa, Map.of("summary", "首页待办二")).andExpect(status().isOk());
+    LocalDateTime due = earliestPending();
 
-    // 只有 KH-01 的人没有任何审批权限点：看不到这条（连"0 张"都不出现）
-    var kh = role("todo_kh", "KH-01");
-    Who blind = who(kh, "只看客户");
+    Who can = who(role("todo_sp", "SP-01"), "能审的");
+    List<JsonNode> l = of(todos(can), "APPROVAL");
+    assertThat(l).hasSize(1);
+    JsonNode it = l.get(0);
+    assertThat(it.get("titleZh").asString()).isEqualTo("待领取审批单 2 张");
+    assertThat(it.get("titleEn").asString()).isEqualTo("2 approvals waiting to be claimed");
+    assertThat(it.get("dueAt").asString()).as("最早那张的截止（服务器时间）").isEqualTo(wall(due));
+    assertThat(it.get("overdue").asBoolean()).isFalse();
+    assertThat(it.get("link").asString()).isEqualTo("/approvals");
+
+    Who blind = who(role("todo_nosp", "KH-01", "XT-08"), "没有审批权限");
     assertThat(sources(todos(blind))).doesNotContain("APPROVAL");
+    assertThat(sources(todos(sa))).as("两张都是超管自己发起的，自己领不了").doesNotContain("APPROVAL");
+
+    // 过了截止：服务器判超时
+    clock.set(due.toInstant(ZoneOffset.UTC).plusSeconds(1));
+    can = relogin(can);
+    JsonNode late = of(todos(can), "APPROVAL").get(0);
+    assertThat(late.get("overdue").asBoolean()).isTrue();
+    assertThat(late.get("dueAt").asString()).isEqualTo(wall(due));
   }
 
   @Test
-  @DisplayName("2FA 待办：有 XT-01 才看得到，且名字来自真员工表")
-  void twoFactorTodoNeedsStaffPerm() throws Exception {
-    String nomfa = "nomfa" + System.nanoTime() + "@example.test";
-    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?, 'ACTIVE', ?, UTC_TIMESTAMP(3))",
-        nomfa, nomfa, "没绑二步", roleId("sl"), Passwords.hash(PASSWORD));
-    var staffRole = role("todo_staff", "XT-01");
-    Who can = who(staffRole, "管员工的");
-    JsonNode it = item(todos(can), "STAFF_2FA");
-    assertThat(it.get("titleZh").asString()).contains("没绑 2FA");
+  @DisplayName("来源 2 没绑 2FA：有 XT-01 的人看到每个没绑的员工一条（已邀请的截止 = 邀请到期、2FA 被重置的截止 = 重置后 24 小时、过了算超时），链接到员工详情；已禁用的不算；没有 XT-01 看不到")
+  void 没绑2FA待办() throws Exception {
+    Staff invited = staff("cs", "已邀请没绑", "INVITED");
+    LocalDateTime inviteExp = LocalDateTime.ofInstant(T0, ZoneOffset.UTC).plusHours(72);
+    jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at) VALUES (?, ?, ?, ?)", String.format("%064d", invited.id()),
+        invited.id(), LocalDateTime.ofInstant(T0, ZoneOffset.UTC), inviteExp);
+    Staff reset = staff("cs", "重置了没绑");
+    LocalDateTime resetAt = LocalDateTime.ofInstant(T0, ZoneOffset.UTC).minusHours(30);
+    jdbc.update("UPDATE staff SET totp_secret_enc = NULL, totp_reset_at = ? WHERE id = ?", resetAt, reset.id());
+    Staff disabled = staff("cs", "禁用了没绑", "DISABLED");
+    jdbc.update("UPDATE staff SET totp_secret_enc = NULL WHERE id = ?", disabled.id());
 
-    var auditRole = role("todo_audit", "XT-08");
-    Who blind = who(auditRole, "看审计的");
+    Who can = who(role("todo_staff", "XT-01"), "管员工的");
+    JsonNode b = todos(can);
+    JsonNode i1 = byLink(b, "/staff/" + invited.id());
+    assertThat(i1.get("source").asString()).isEqualTo("STAFF_2FA");
+    assertThat(i1.get("titleZh").asString()).isEqualTo("员工\"已邀请没绑\"还没绑 2FA");
+    assertThat(i1.get("titleEn").asString()).isEqualTo("Staff \"已邀请没绑\" has not set up 2FA yet");
+    assertThat(i1.get("dueAt").asString()).isEqualTo(wall(inviteExp));
+    assertThat(i1.get("overdue").asBoolean()).isFalse();
+    JsonNode i2 = byLink(b, "/staff/" + reset.id());
+    assertThat(i2.get("titleZh").asString()).isEqualTo("员工\"重置了没绑\"还没绑 2FA");
+    assertThat(i2.get("dueAt").asString()).isEqualTo(wall(resetAt.plusHours(24)));
+    assertThat(i2.get("overdue").asBoolean()).as("重置满 24 小时还没绑").isTrue();
+    assertThat(b.get("items").valueStream().filter(n -> n.get("link").asString().equals("/staff/" + disabled.id())).toList()).as("已禁用的不算").isEmpty();
+    assertThat(b.get("items").valueStream().filter(n -> n.get("link").asString().equals("/staff/" + can.id())).toList()).as("绑了 2FA 的不算").isEmpty();
+
+    Who blind = who(role("todo_nostaff", "XT-08", "XT-04"), "看审计的");
     assertThat(sources(todos(blind))).doesNotContain("STAFF_2FA");
   }
 
   @Test
-  @DisplayName("提醒邮箱待办：有 XT-04 才看得到，6 类全空时写明几类")
-  void alertMailTodoNeedsAlertPerm() throws Exception {
-    var alertRole = role("todo_alert", "XT-04");
-    Who can = who(alertRole, "管提醒邮箱的");
-    JsonNode it = item(todos(can), "ALERT_MAIL");
-    assertThat(it.get("titleZh").asString()).contains("类没填").contains("发不出去");
+  @DisplayName("来源 3 提醒邮箱（D4-c 接上）：有 XT-04 的人看到\"提醒邮箱有 N 类没填\"，N 随填的类别减少，6 类都填了就没有这一条；没有 XT-04 看不到")
+  void 提醒邮箱待办() throws Exception {
+    Who can = who(role("todo_alert", "XT-04"), "管提醒邮箱的");
+    List<JsonNode> l = of(todos(can), "ALERT_MAIL");
+    assertThat(l).hasSize(1);
+    assertThat(l.get(0).get("titleZh").asString()).isEqualTo("提醒邮箱有 6 类没填，这类提醒发不出去");
+    assertThat(l.get(0).get("titleEn").asString()).isEqualTo("6 alert categories have no recipient; those alerts cannot be sent");
+    assertThat(l.get(0).get("dueAt").isNull()).isTrue();
+    assertThat(l.get(0).get("overdue").asBoolean()).isFalse();
+    assertThat(l.get(0).get("link").asString()).isEqualTo("/settings/alert-recipients");
 
-    var plainRole = role("todo_plain", "KH-01");
-    Who blind = who(plainRole, "普通客服");
+    List<String> cats = List.of("MT5", "RECON", "UNK", "NORULE", "PAYOUT", "SIG");
+    for (int i = 0; i < cats.size(); i++) {
+      postJson("/api/admin/alert-recipients", OFFICE_IP, Map.of("category", cats.get(i), "email", "x" + i + "@example.test"), can.c()).andExpect(status().isOk());
+      List<JsonNode> now = of(todos(can), "ALERT_MAIL");
+      int left = cats.size() - i - 1;
+      if (left == 0) assertThat(now).as("6 类都填了").isEmpty();
+      else assertThat(now).singleElement().extracting(n -> n.get("titleZh").asString()).isEqualTo("提醒邮箱有 " + left + " 类没填，这类提醒发不出去");
+    }
+    jdbc.update("DELETE FROM alert_recipient WHERE category = 'SIG'");
+    assertThat(of(todos(can), "ALERT_MAIL")).singleElement().extracting(n -> n.get("titleEn").asString())
+        .isEqualTo("1 alert category has no recipient; those alerts cannot be sent");
+
+    Who blind = who(role("todo_noalert", "KH-01", "XT-01", "ZJ-02"), "普通客服");
     assertThat(sources(todos(blind))).doesNotContain("ALERT_MAIL");
   }
 
   @Test
-  @DisplayName("排序：有截止的那条排在没截止的前面")
-  void sortedByDue() throws Exception {
+  @DisplayName("排序：按截止升序（已超时的在最前），没有截止的排最后；三个来源都有权限的人（含超管）都看得到三种")
+  void 排序和超管() throws Exception {
     Who sa = who("sa", "排序超管");
-    var allRole = role("todo_all", "SP-01", "XT-01", "XT-04", "ZJ-02");
-    Who all = who(allRole, "样样都有");
     post("/api/admin/approvals/test", sa, Map.of("summary", "排序用")).andExpect(status().isOk());
+    Staff reset = staff("cs", "排序重置");
+    jdbc.update("UPDATE staff SET totp_secret_enc = NULL, totp_reset_at = ? WHERE id = ?", LocalDateTime.ofInstant(T0, ZoneOffset.UTC).minusHours(30), reset.id());
+    Who all = who(role("todo_all", "SP-01", "XT-01", "XT-04"), "样样都有");
     JsonNode b = todos(all);
-    List<String> src = sources(b);
-    assertThat(src).first().isEqualTo("APPROVAL");
-    assertThat(src).contains("STAFF_2FA", "ALERT_MAIL");
+    List<String> mine = new ArrayList<>();
+    for (JsonNode n : b.get("items")) {
+      String link = n.get("link").asString();
+      if (link.equals("/staff/" + reset.id()) || link.equals("/approvals") || link.equals("/settings/alert-recipients")) mine.add(link);
+    }
+    assertThat(mine).containsExactly("/staff/" + reset.id(), "/approvals", "/settings/alert-recipients");
+    // 整个列表：有截止的按截止升序，没有截止的都在后面
+    List<String> dues = b.get("items").valueStream().map(n -> n.get("dueAt").isNull() ? null : n.get("dueAt").asString()).toList();
+    int firstNull = dues.indexOf(null);
+    List<String> withDue = firstNull < 0 ? dues : dues.subList(0, firstNull);
+    assertThat(withDue).isSorted();
+    if (firstNull >= 0) assertThat(dues.subList(firstNull, dues.size())).containsOnlyNulls();
+    assertThat(b.get("now").asString()).isEqualTo(wall(LocalDateTime.ofInstant(T0, ZoneOffset.UTC)));
+
+    Who other = who(role("todo_sp2", "SP-01"), "另一个能审的");
+    assertThat(sources(todos(sa))).contains("STAFF_2FA", "ALERT_MAIL").doesNotContain("APPROVAL");
+    assertThat(sources(todos(other))).containsExactly("APPROVAL");
   }
 
   @Test
-  @DisplayName("看板：没有 ZJ-02 是 403，有 ZJ-02 拿到框架（数字全 null）")
-  void dashboardNeedsDailyReportPerm() throws Exception {
-    var noZj = role("todo_no_zj", "KH-01");
-    Who blind = who(noZj, "没日报权限");
+  @DisplayName("看板框架：没有 ZJ-02 是 403；有 ZJ-02 拿到 4 张卡（位置固定、数字全是 null、还没就绪），超管也能看")
+  void 看板只给ZJ02() throws Exception {
+    Who blind = who(role("todo_no_zj", "KH-01", "XT-01", "XT-04", "SP-01"), "没日报权限");
     getAs("/api/admin/home/dashboard", OFFICE_IP, blind.c()).andExpect(status().isForbidden());
 
-    var zjRole = role("todo_zj", "ZJ-02");
-    Who can = who(zjRole, "看日报的");
+    Who can = who(role("todo_zj", "ZJ-02"), "看日报的");
     JsonNode b = body(getAs("/api/admin/home/dashboard", OFFICE_IP, can.c()).andExpect(status().isOk()));
-    assertThat(b.get("implemented").asBoolean()).isFalse();
-    assertThat(b.get("cards").size()).isEqualTo(4);
-    for (JsonNode c : b.get("cards")) {
-      assertThat(c.get("value").isNull()).isTrue();
-      assertThat(c.get("state").asString()).isEqualTo("NOT_CONNECTED");
-    }
+    assertThat(b.get("source").asString()).isEqualTo("DAILY_REPORT");
+    assertThat(b.get("ready").asBoolean()).isFalse();
+    assertThat(b.get("snapshotAt").isNull()).isTrue();
+    assertThat(b.get("cards").valueStream().map(c -> c.get("key").asString()).toList()).containsExactly("deposit", "withdrawal", "netDeposit", "registrations");
+    assertThat(b.get("cards").valueStream().map(c -> c.get("titleZh").asString()).toList()).containsExactly("今天入金", "今天出金", "今天净入金", "今天新注册");
+    for (JsonNode c : b.get("cards")) assertThat(c.get("value").isNull()).as(c.get("key").asString()).isTrue();
+    assertThat(sources(todos(can))).as("只有 ZJ-02 的人没有待办").isEmpty();
+
+    getAs("/api/admin/home/dashboard", OFFICE_IP, who("sa", "超管看看板").c()).andExpect(status().isOk());
   }
 }

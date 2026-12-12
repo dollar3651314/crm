@@ -240,17 +240,20 @@ public class ApprovalRepo {
     return n == null ? 0 : n;
   }
 
-  /** "我的待办"标签：这些类型里 staffId 领取着（审核中）的单数 */
-  /** 能领的最早截止时间（D4-b）；没有返回 null */
-  public LocalDateTime earliestClaimableDeadline(Collection<String> types, long staffId) {
-    if (types.isEmpty()) return null;
+  /** 能领的单数和其中最早的截止时刻（UTC），一条 SQL 取（首页待办，第 1 批 D4-b）：条件和 {@link #claimableCount} 一样；没有可领的单时截止是 null */
+  public record Claimable(long count, LocalDateTime earliestDeadline) {}
+
+  public Claimable claimable(Collection<String> types, long staffId) {
+    if (types.isEmpty()) return new Claimable(0, null);
     String marks = String.join(",", Collections.nCopies(types.size(), "?"));
     List<Object> args = new java.util.ArrayList<>(types);
     args.add(staffId);
-    return jdbc.queryForObject("SELECT MIN(a.deadline_at_utc) FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'PENDING'"
-        + " AND NOT (a.initiator_type = 'STAFF' AND a.initiator_id = ?)", LocalDateTime.class, args.toArray());
+    return jdbc.queryForObject("SELECT COUNT(*) AS n, MIN(a.deadline_at_utc) AS due FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'PENDING'"
+        + " AND NOT (a.initiator_type = 'STAFF' AND a.initiator_id = ?)",
+        (rs, i) -> new Claimable(rs.getLong("n"), rs.getObject("due", LocalDateTime.class)), args.toArray());
   }
 
+  /** "我的待办"标签：这些类型里 staffId 领取着（审核中）的单数 */
   public long claimedByCount(Collection<String> types, long staffId) {
     if (types.isEmpty()) return 0;
     String marks = String.join(",", Collections.nCopies(types.size(), "?"));

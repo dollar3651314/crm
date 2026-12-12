@@ -1,10 +1,13 @@
 package app.crm.home.internal;
 
 import app.crm.admin.api.AdminContext;
-import app.crm.admin.api.Perms;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
 import app.crm.home.api.TodoItem;
 import app.crm.home.api.TodoSource;
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -14,89 +17,86 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 /**
- * 首页：待办（D4-b）。
+ * 首页：待办 + 经营看板框架（第 1 批 D4-b）。
  *
- * <p>只做"把各来源的待办合起来"，不自己判断权限——每个 {@link TodoSource} 自己按 {@link AdminContext} 过滤，
- * 这样以后加来源不用改这里，也不会出现"首页能看到、点进去 403"。
+ * <p>待办：把各模块的 {@link TodoSource} 合起来。先按来源的 {@link TodoSource#perms()} 筛（一个都没有就不调这个来源），
+ * 来源里再按更细的权限过滤。按截止时刻升序，没有截止的排最后；同一时刻按来源编号、标题，结果稳定。
+ * "超时"由服务器按自己的时钟判（{@code overdue}），前端不用本机时钟。
  *
- * <p>排序：按截止时间升序，没有截止的排最后（同一时刻按来源编号，保证结果稳定、用例可断言）。
+ * <p>看板：只给有 ZJ-02（日报查看）的人（控制器上卡）。这一批只有框架——4 张卡的位置和"数字来自日报快照"，数字一律 null，
+ * 日报上线后接（第 1 批 D4-b"数据接口只放接口定义和测试"）。不查任何业务表。
  */
 @Service
 public class HomeTodoService {
-  private static final DateTimeFormatter WALL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+  static final DateTimeFormatter WALL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+  /** 看板的 4 张卡（原型 homeDash：今天入金、今天出金、今天净入金、今天新注册），顺序就是页面上的位置 */
+  static final List<String[]> CARDS = List.of(new String[] {"deposit", "今天入金", "Deposits today"},
+      new String[] {"withdrawal", "今天出金", "Withdrawals today"}, new String[] {"netDeposit", "今天净入金", "Net deposits today"},
+      new String[] {"registrations", "今天新注册", "New registrations today"});
 
   private final List<TodoSource> sources;
+  private final Clock clock;
 
-  HomeTodoService(List<TodoSource> sources) {
-    // 顺序固定下来：Spring 注入的顺序不作数，页面和用例都靠它
+  HomeTodoService(List<TodoSource> sources, Clock clock) {
     List<TodoSource> l = new ArrayList<>(sources);
     l.sort(Comparator.comparing(TodoSource::source));
+    for (TodoSource s : l) if (s.perms() == null || s.perms().isEmpty()) throw new IllegalStateException("待办来源 " + s.source() + " 没写要的权限点");
     this.sources = List.copyOf(l);
+    this.clock = clock;
   }
 
-  /** 首页待办（按截止排序，超时的由前端按 dueAt &lt; now 标红） */
+  /** 本人能看的待办，按截止排好 */
   public List<TodoItem> todos(AdminContext ctx) {
     List<TodoItem> all = new ArrayList<>();
-    for (TodoSource s : sources) all.addAll(s.items(ctx));
-    all.sort(Comparator.comparing(HomeTodoService::due).thenComparing(TodoItem::source));
+    for (TodoSource s : sources) {
+      if (s.perms().stream().noneMatch(ctx::has)) continue;
+      all.addAll(s.items(ctx));
+    }
+    all.sort(Comparator.comparing(TodoItem::dueUtc, Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(TodoItem::source)
+        .thenComparing(TodoItem::titleZh));
     return List.copyOf(all);
   }
 
-  /** 首页返回体：待办列表 + 服务器现在（前端据此判断"超时"，不用本机时钟） */
+  /** 首页待办的返回体：items（时间按服务器时间到秒，overdue = 已过截止）、now（服务器现在） */
   public Map<String, Object> view(AdminContext ctx) {
-    Map<String, Object> m = new LinkedHashMap<>();
+    LocalDateTime now = ClockConfig.utc(clock);
     List<Map<String, Object>> items = new ArrayList<>();
     for (TodoItem t : todos(ctx)) {
       Map<String, Object> row = new LinkedHashMap<>();
       row.put("source", t.source());
       row.put("titleZh", t.titleZh());
       row.put("titleEn", t.titleEn());
-      row.put("dueAt", t.dueAt());
+      row.put("dueAt", wall(t.dueUtc()));
+      row.put("overdue", t.dueUtc() != null && now.isAfter(t.dueUtc()));
       row.put("link", t.link());
-      row.put("level", t.level());
       items.add(row);
     }
-    m.put("items", items);
-    m.put("now", app.crm.common.time.ServerTime.toWall(java.time.Instant.now()).format(WALL));
-    return m;
-  }
-
-  /**
-   * 看板（D4-b 只做框架）：只给有 {@link Perms#ZJ_02}（日报查看）的人；数字一律 {@code null}，前端显示"待接入"。
-   * 任务书明确"看板只给 ZJ-02、只做框架与接口定义"，所以这里不查任何业务表——别为了填数字去猜字段。
-   */
-  public Map<String, Object> dashboard(AdminContext ctx) {
     Map<String, Object> m = new LinkedHashMap<>();
-    List<Map<String, Object>> cards = new ArrayList<>();
-    cards.add(card("dailyReport", "日报", "Daily report"));
-    cards.add(card("deposit", "今日入金", "Deposits today"));
-    cards.add(card("withdraw", "今日出金", "Withdrawals today"));
-    cards.add(card("newCustomers", "今日新客户", "New customers today"));
-    m.put("cards", cards);
-    m.put("implemented", false);
-    m.put("noteZh", "看板只做了框架：数据接口还没接，数字显示“—”");
-    m.put("noteEn", "Dashboard skeleton only: data sources are not connected yet");
+    m.put("items", items);
+    m.put("now", wall(now));
     return m;
   }
 
-  private static Map<String, Object> card(String key, String zh, String en) {
-    Map<String, Object> c = new LinkedHashMap<>();
-    c.put("key", key);
-    c.put("titleZh", zh);
-    c.put("titleEn", en);
-    c.put("value", null);
-    c.put("state", "NOT_CONNECTED");
-    return c;
-  }
-
-  private static LocalDateTime due(TodoItem t) {
-    if (t.dueAt() == null || t.dueAt().isBlank()) return LocalDateTime.MAX;
-    try {
-      return LocalDateTime.parse(t.dueAt(), WALL);
-    } catch (RuntimeException e) {
-      // 来源给了看不懂的时间：当"没有截止"排最后，别让它把首页整个 500
-      return LocalDateTime.MAX;
+  /** 看板框架：卡片位置和数据来源说明，数字全是 null（日报还没上线） */
+  public Map<String, Object> dashboard() {
+    List<Map<String, Object>> cards = new ArrayList<>();
+    for (String[] c : CARDS) {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("key", c[0]);
+      m.put("titleZh", c[1]);
+      m.put("titleEn", c[2]);
+      m.put("value", null);
+      cards.add(m);
     }
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("source", "DAILY_REPORT");
+    m.put("ready", false);
+    m.put("snapshotAt", null);
+    m.put("cards", cards);
+    return m;
   }
 
+  static String wall(LocalDateTime utc) {
+    return utc == null ? null : ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(WALL);
+  }
 }

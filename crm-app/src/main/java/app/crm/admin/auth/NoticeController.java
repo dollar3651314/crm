@@ -1,9 +1,9 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.LoginOnly;
 import app.crm.common.web.Paging;
-import app.crm.admin.api.NoDataScope;
 import app.crm.common.web.Paging.Page;
 import app.crm.notify.api.Notices;
 import jakarta.servlet.http.HttpServletRequest;
