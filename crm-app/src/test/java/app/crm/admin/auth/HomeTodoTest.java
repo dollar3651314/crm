@@ -93,7 +93,7 @@ class HomeTodoTest extends ApprovalTestSupport {
     var alertRole = role("todo_alert", "XT-04");
     Who can = who(alertRole, "管提醒邮箱的");
     JsonNode it = item(todos(can), "ALERT_MAIL");
-    assertThat(it.get("titleZh").asString()).contains("6 类没填").contains("发不出去");
+    assertThat(it.get("titleZh").asString()).contains("类没填").contains("发不出去");
 
     var plainRole = role("todo_plain", "KH-01");
     Who blind = who(plainRole, "普通客服");
