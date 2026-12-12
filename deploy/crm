@@ -78,9 +78,12 @@ install_docker() {
   run systemctl enable --now docker
 }
 
-# 在 .env 里改一行（存在就替换、不存在就追加）；只在变量为空时用，绝不覆盖已有值
-env_set() {
-  local env="$CRM_HOME/.env" name="$1" value="$2" tmp
+# 在 .env 里改一行（存在就替换、不存在就追加）；只在变量为空时用，绝不覆盖已有值。
+# 函数体在子 shell 里跑、EXIT 时删临时文件（PR #23 联合审查 🟢）：中途哪一步失败（set -e 退出），都不在 /opt/crm 留下 .env.<随机后缀> 临时文件
+# （里面可能已经有刚生成的密钥）；成功时 mv 已经把它挪走，rm -f 什么也不删
+env_set() (
+  local env="$CRM_HOME/.env" name="$1" value="$2" tmp=""
+  trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi' EXIT
   tmp="$(mktemp "${env}.XXXXXX")"
   if grep -qE "^$name=" "$env" 2>/dev/null; then
     awk -v n="$name" -v v="$value" 'BEGIN{done=0} $0 ~ "^"n"=" {print n"="v; done=1; next} {print} END{if(!done) print n"="v}' "$env" >"$tmp"
@@ -90,7 +93,7 @@ env_set() {
   fi
   chmod 600 "$tmp"
   mv "$tmp" "$env"
-}
+)
 
 # 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：安装时在服务器本机生成，只写 .env、不打印；已经有值的一律不动。
 # .env 是第一次安装写的空模板，也可能已经由 Amos 填过——这里只补空。

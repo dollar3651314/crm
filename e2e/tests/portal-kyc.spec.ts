@@ -55,18 +55,21 @@ function kycForm(front: Buffer, back: Buffer) {
 
 test.beforeEach(() => resetRateLimits());
 
-test('AC-02-01 AC-02-04 经 Nginx：注册后提交两张 8 MB 的身份证照片能成功（以前整站 12 MB 上限，两张 6 MB 就被挡成 HTML 的 413）', async ({ request }) => {
+// 正面 8 MB 走"大于 1 MB"那条路（控制器边读边加密），反面约 500 KB 走"小于 1 MB"那条路（读进内存）：一次提交两条路都经 Nginx 走到（PR #23 联合审查 🟢）。
+// 以前整站 12 MB 上限那个回退由下面"10 MB + 1 字节 + 10 MB + 10 MB"那条守着（30 MB 的请求要能到 crm-app、回它的 JSON 413）
+const BACK_SMALL = 500 * 1024;
+test('AC-02-01 AC-02-04 经 Nginx：注册后提交正面 8 MB、反面约 500 KB 的身份证照片能成功（大于、小于 1 MB 两条路都走到），存下来的大小一致', async ({ request }) => {
   const email = await register(request, 'kyc8m');
   const me = await request.get('/api/portal/auth/me');
   expect(me.status()).toBe(200);
-  const res = await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(8 * MB), jpeg(8 * MB)), timeout: 60_000 });
+  const res = await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(8 * MB), jpeg(BACK_SMALL)), timeout: 60_000 });
   expect(res.status(), await res.text()).toBe(200);
   const body = await res.json();
   expect(body.status).toBe('SUBMITTED');
   const rows = sql(
     `SELECT d.kind, d.bytes FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id JOIN customer c ON c.id = a.customer_id WHERE c.email_lc = '${email.toLowerCase()}' ORDER BY d.kind;`,
   );
-  expect(rows.split('\n')).toEqual([`ID_BACK\t${8 * MB}`, `ID_FRONT\t${8 * MB}`]);
+  expect(rows.split('\n')).toEqual([`ID_BACK\t${BACK_SMALL}`, `ID_FRONT\t${8 * MB}`]);
   const view = await request.get('/api/portal/kyc');
   expect(view.status()).toBe(200);
   expect((await view.json()).status).toBe('SUBMITTED');

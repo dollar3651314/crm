@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,7 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 门户注册、登录、找回密码（说明书 01 的 R-01-01～R-01-14）。
- * <p>注册一个事务里做完：验证码 → 客户 → 销售第一段 → 两个钱包（0.00）→ 协议 → 站内信 / 邮件 → 会话。
+ * <p>注册：验证码、取客户号、算 BCrypt 都在事务外（不拿着连接再借第二个、不拿着连接算 70 毫秒，PR #23 联合审查 🟡1），
+ * 然后一个事务里做完：客户 → 销售第一段 → 两个钱包（0.00）→ 协议 → 站内信 / 邮件 → 会话。
  * 同样的邮箱两个标签页同时提交：验证码只能用一次（第二个人 CODE_INVALID），邮箱唯一键是第二道（AC-01-58）。
  * <p>密码：至少 8 位、同时有字母和数字（R-01-07）；只存 BCrypt。发验证码失败（邮件服务）不回滚已发的码——那条码还能用。
  *
@@ -58,6 +60,8 @@ public class PortalAuthService implements PortalAuth {
   private final Clock clock;
   private final ExcludedCountries excluded;
   private final String portalUrl;
+  /** 登录比对密码用的；平时就是 {@link #ENCODER}，用例换成计数的（三种失败都要算一次 BCrypt，耗时一样） */
+  private PasswordEncoder encoder = ENCODER;
 
   public PortalAuthService(Customers customers, Wallets wallets, PromoCodes promos, SalesRules sales, EmailCodes codes, PortalSessions sessions,
       TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock,
@@ -77,6 +81,11 @@ public class PortalAuthService implements PortalAuth {
     this.clock = clock;
     this.excluded = excluded;
     this.portalUrl = portalUrl;
+  }
+
+  /** 只给用例用：换掉登录比对密码的编码器（数 matches 调了几次） */
+  void encoderForTests(PasswordEncoder e) {
+    this.encoder = e;
   }
 
   @Override
@@ -109,12 +118,17 @@ public class PortalAuthService implements PortalAuth {
     Long parentIb = used == null ? null : used.customerId();
     String promoCode = used == null ? null : used.code();
 
-    // 建客户到发会话放在一个事务里；验证码校验在上面、事务外（🔴D）
+    // 建客户到发会话放在一个事务里；验证码校验在上面、事务外（🔴D）。
+    // 客户号、密码哈希也在事务外先算好（PR #23 联合审查 🟡1）：取号是独立事务（REQUIRES_NEW），在事务里取一个请求要占两个连接，
+    // Hikari 10 个连接、Tomcat 20 个线程时十来个人同时注册就把连接池占满、全部卡 30 秒回 500；BCrypt 约 70 毫秒，放在事务里也白占着连接。
+    // 先取的号在后面失败时（邮箱撞了等）作废，单号允许有空洞（DocNoAllocator）
+    LocalDateTime now = ClockConfig.utc(clock);
+    String customerNo = customers.allocateNo(now);
+    String passwordHash = ENCODER.encode(password);
     return tx.execute(status -> {
-      LocalDateTime now = ClockConfig.utc(clock);
       long id;
       try {
-        id = customers.create(new NewCustomer(r.email().strip(), emailLc, ENCODER.encode(password), country, name, parentIb, null, refSource, promoCode, ip, now));
+        id = customers.create(new NewCustomer(customerNo, r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
       } catch (DuplicateKeyException e) {
         throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
       }
@@ -127,7 +141,7 @@ public class PortalAuthService implements PortalAuth {
       customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
       mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", no));
       notifyIb(parentIb, no, promoCode);
-        return new SignedIn(sessions.issue(id, ip), id, no, salesId);
+      return new SignedIn(sessions.issue(id, ip), id, no, salesId);
     });
   }
 
@@ -139,16 +153,18 @@ public class PortalAuthService implements PortalAuth {
     Customers.Customer c = customers.byEmailLc(emailLc);
     // 账号不存在也走一次 BCrypt，响应时间一样（不能靠时间猜邮箱）
     if (c == null) {
-      ENCODER.matches(password == null ? "" : password, DUMMY_HASH);
+      encoder.matches(password == null ? "" : password, DUMMY_HASH);
       failures.record(null, emailLc, ip, "NO_ACCOUNT", now);
       throw badCredentials();
     }
     if (customers.locked(c, now)) {
-      // 锁上了也不说（Amos 2026-12-12 裁决 2）：照样计数，回同一句 401
+      // 锁上了也不说（Amos 2026-12-12 裁决 2）：锁定照旧生效，只记一行 LOCKED 日志（不加失败次数、不顺延锁），回同一句 401。
+      // 也照样算一次 BCrypt、结果丢掉（PR #23 联合审查 🟡3）：以前直接返回，比"密码错"快约 70 毫秒，靠耗时就能看出这个邮箱存在而且被锁了
+      encoder.matches(password == null ? "" : password, DUMMY_HASH);
       failures.record(c.id(), emailLc, ip, "LOCKED", now);
       throw badCredentials();
     }
-    if (!ENCODER.matches(password == null ? "" : password, passwordHash(c.id()))) {
+    if (!encoder.matches(password == null ? "" : password, passwordHash(c.id()))) {
       failures.record(c.id(), emailLc, ip, "WRONG_PASSWORD", now);
       throw badCredentials();
     }
@@ -222,10 +238,12 @@ public class PortalAuthService implements PortalAuth {
     codes.guardProbe(emailLc, ip, "reset");
     String password = password(newPassword);
     codes.verify(emailLc, EmailCodes.RESET, code, ip);
+    // BCrypt 在事务外算好（同注册，PR #23 联合审查 🟡1）：不在拿着连接的时候算 70 毫秒
+    String passwordHash = ENCODER.encode(password);
     tx.executeWithoutResult(s2 -> {
       Customers.Customer c = customers.byEmailLc(emailLc);
       if (c == null) throw new BizException(400, "CODE_INVALID", "验证码不对");
-      jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", ENCODER.encode(password),
+      jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", passwordHash,
           ClockConfig.utc(clock), c.id());
       sessions.revokeAll(c.id());
       codes.consumeAll(emailLc, EmailCodes.RESET);

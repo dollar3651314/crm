@@ -102,7 +102,7 @@ class PortalHttpTest {
     var encoder = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(10);
     String email = prefix + SEQ.incrementAndGet() + "@example.test";
     LocalDateTime at = LocalDateTime.parse("2026-01-01T00:00:00");
-    long id = customers.create(new Customers.NewCustomer(email, email, encoder.encode(PASSWORD), "TH", null, null, null, "NATURAL", null, "127.0.0.1", at));
+    long id = customers.create(new Customers.NewCustomer(customers.allocateNo(at), email, email, encoder.encode(PASSWORD), "TH", null, null, null, "NATURAL", null, "127.0.0.1", at));
     customers.markEmailVerified(id, at);
     wallets.createBoth(id);
     sales.firstSegment(id, null, "TH");
@@ -293,6 +293,36 @@ class PortalHttpTest {
     // 12 次失败都落了库：5 次锁一次、计数清零，后面锁住期间的照常记（LOCKED），登录日志 12 行
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_login_log WHERE customer_id = ? AND ok = 0", Long.class, victim)).isEqualTo(12);
     assertThat(jdbc.queryForObject("SELECT locked_until IS NOT NULL FROM customer WHERE id = ?", Boolean.class, victim)).as("错 5 次锁上了").isTrue();
+  }
+
+  @Test
+  @DisplayName("PR #23 联合审查 🟡1：12 个人同时用正确的验证码注册，全部 200、没有 500，12 个客户号各不相同；同时另一个客户的正常登录不被拖慢（< 3 秒）")
+  void 十二个并发成功注册() throws Exception {
+    long other = customer("normal");
+    // 12 个邮箱各一条有效的注册验证码（直接写库：同一 IP 每分钟只能发 10 封，发码不是这条用例要测的）
+    String code = "246810";
+    String hash = app.crm.common.crypto.DocCrypto.sha256(code.getBytes(StandardCharsets.UTF_8));
+    List<String> emails = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      String email = "regc" + SEQ.incrementAndGet() + "@example.test";
+      emails.add(email);
+      jdbc.update("INSERT INTO customer_email_code (email_lc, purpose, code_hash, sent_at, expires_at, ip) VALUES (?, 'REGISTER', ?, ?, ?, '127.0.0.1')", email,
+          hash, java.sql.Timestamp.valueOf("2026-12-09 08:00:00"), java.sql.Timestamp.valueOf("2026-12-09 08:05:00"));
+    }
+    java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger();
+    long[] normal = new long[1];
+    long t0 = System.nanoTime();
+    List<HttpResponse<String>> rs = together(12, () -> postJson("/api/portal/auth/register", "{\"email\":\"" + emails.get(next.getAndIncrement())
+        + "\",\"code\":\"" + code + "\",\"password\":\"" + PASSWORD + "\",\"country\":\"TH\",\"terms\":true,\"risk\":true}"),
+        () -> normal[0] = normalLoginMillis(emailOf(other)));
+    long ms = (System.nanoTime() - t0) / 1_000_000;
+    // 以前（取号 REQUIRES_NEW + BCrypt 都在注册事务里）：一个请求占两个连接，Hikari 10 个连接被占满，等 30 秒后回 500
+    assertThat(rs).extracting(HttpResponse::statusCode).as(rs.stream().map(HttpResponse::body).toList().toString()).containsOnly(200);
+    assertThat(ms).as("不排队等连接（以前卡 30 秒）").isLessThan(20_000);
+    assertThat(normal[0]).as("别人的正常登录不被拖慢").isLessThan(3_000);
+    List<String> nos = new ArrayList<>();
+    for (String e : emails) nos.add(jdbc.queryForObject("SELECT customer_no FROM customer WHERE email_lc = ?", String.class, e));
+    assertThat(nos).as("12 个客户都建好了、客户号不重复").hasSize(12).doesNotHaveDuplicates();
   }
 
   @Test

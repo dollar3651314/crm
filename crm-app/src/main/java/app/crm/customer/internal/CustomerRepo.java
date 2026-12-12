@@ -12,6 +12,7 @@ import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 客户表（说明书 30 的 3.9）。只改状态，不删；邮箱唯一键建在小写值上（3.1）。 */
 @Component
@@ -32,9 +33,20 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public String allocateNo(LocalDateTime atUtc) {
+    // 取号是 REQUIRES_NEW：外层有事务时会再借一个连接（一个请求两个连接），所以只许在事务外调（PR #23 联合审查 🟡1）
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("客户号要在事务外取（取号是独立事务，在事务里取一个请求会占两个连接）");
+    }
+    LocalDateTime at = atUtc == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : atUtc;
+    return docNo.next(DocNo.Type.KH, ServerTime.serverDay(at.toInstant(ZoneOffset.UTC)));
+  }
+
+  @Override
   public long create(NewCustomer c) {
+    if (c.customerNo() == null || c.customerNo().isBlank()) throw new IllegalArgumentException("客户号要先用 allocateNo 在事务外取好");
     LocalDateTime now = c.now() == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : c.now();
-    String no = docNo.next(DocNo.Type.KH, ServerTime.serverDay(now.toInstant(ZoneOffset.UTC)));
+    String no = c.customerNo();
     jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, parent_ib_id, sales_id, ref_source,"
         + " promo_code, register_ip, created_at, updated_by_type, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CUSTOMER',?)",
         no, c.email(), c.emailLc(), c.name(), c.passwordHash(), c.countryCode(), REGISTERED, c.parentIbId(), c.salesId(), c.refSource(), c.promoCode(), c.ip(),

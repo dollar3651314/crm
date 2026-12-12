@@ -9,9 +9,11 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 登录失败要落下去：失败次数、锁定时间、登录日志。
  *
- * <p><b>必须独立事务</b>：{@code PortalAuthService.login} 是 {@code @Transactional}，失败时抛 {@code BizException} 让整个事务回滚——
- * 如果不另起事务，失败次数和锁定时间会跟请求一起回滚，"错 5 次锁 15 分钟"就永远不会生效（AC-01-60，本批用例发现）。
- * 所以这里用 {@code REQUIRES_NEW}：先提交计数和日志，再把错误抛给调用方。
+ * <p><b>独立事务（{@code REQUIRES_NEW}）</b>：失败次数和锁定时间一定要先提交、再把错误抛给调用方。最早 {@code PortalAuthService.login}
+ * 整个是 {@code @Transactional}，失败时抛 {@code BizException} 让事务回滚，计数跟着回滚，"错 5 次锁 15 分钟"永远不生效（AC-01-60）。
+ * <p>现在 {@code login} 不再包外层事务（第 2 轮 🔴D）：比对密码、记失败都在事务外，只有登录成功那几步另开一个事务。
+ * {@code REQUIRES_NEW} 留着兜底——万一以后有人在事务里调，计数也不会被回滚。但<b>不要在外层事务里调它</b>：那样一个请求要占两个连接，
+ * 并发一高就把连接池占满（第 2 轮 🔴D 实测 12 个并发错误登录卡 30 秒；PR #23 联合审查 🟡1 注册路径同类第 2 次）。
  */
 @Component
 public class LoginFailures {

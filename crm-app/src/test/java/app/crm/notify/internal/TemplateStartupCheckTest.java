@@ -120,8 +120,9 @@ class TemplateStartupCheckTest {
     List<TemplateRepo.Row> rows = replace(cur, "STAFF_INVITE", "zh", "邀请", "访问 evil.com 登录 {link} {role} {deadline}");
     rows = replace(rows, "STAFF_CODE", "zh", "验证码 {code}", "{code}".repeat(99) + "字".repeat(100));
     rows = replace(rows, "E49_RESET", "en", "Reset\u202E", "Your 2FA was reset.");
+    // 主题里的 {code}（PR #23 联合审查 🟢 新加的 CODE_IN_SUBJECT）也只告警、照常启动：库里已有的旧模板不会因为这条新规则起不来
     assertThat(TemplateStartupCheck.problems(rows)).containsExactlyInAnyOrder("STAFF_INVITE/zh.body：LINK evil.com", "STAFF_CODE/zh.body：TOO_LONG_RENDERED 20000",
-        "E49_RESET/en.subject：BAD_CHAR U+202E");
+        "STAFF_CODE/zh.subject：CODE_IN_SUBJECT code", "E49_RESET/en.subject：BAD_CHAR U+202E");
     ageAlerts();
     long m0 = checkMails();
     check(fake(rows)).afterSingletonsInstantiated();
@@ -130,7 +131,7 @@ class TemplateStartupCheckTest {
     assertThat(mails).extracting(m -> m.get("to_addr")).containsExactlyInAnyOrder("alert1@example.test", "alert2@example.test");
     for (var m : mails) {
       assertThat((String) m.get("subject")).isEqualTo("【安全提醒】通知模板有问题 / Notification templates need attention");
-      assertThat((String) m.get("body")).contains("STAFF_INVITE / zh.body：LINK", "STAFF_CODE / zh.body：TOO_LONG_RENDERED", "E49_RESET / en.subject：BAD_CHAR")
+      assertThat((String) m.get("body")).contains("STAFF_INVITE / zh.body：LINK", "STAFF_CODE / zh.body：TOO_LONG_RENDERED", "STAFF_CODE / zh.subject：CODE_IN_SUBJECT", "E49_RESET / en.subject：BAD_CHAR")
           .doesNotContain("evil.com").doesNotContain("\u202E").contains("不影响发信").contains("mail still goes out");
     }
     // 24 小时内再启动：不再发（复审 🟢4）；过了 24 小时再发

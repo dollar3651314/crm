@@ -180,7 +180,7 @@ class PortalRegisterTest extends PortalTestSupport {
   }
 
   @Test
-  @DisplayName("AC-01-60 AC-01-66 密码错 5 次锁 15 分钟：锁住期间对的密码也 423，登录日志记 LOCKED")
+  @DisplayName("AC-01-60 AC-01-66 密码错 5 次锁 15 分钟：锁住期间对的密码也回 401 BAD_CREDENTIALS（和密码错同一句话），登录日志先 WRONG_PASSWORD 后 LOCKED；16 分钟后能登录")
   void 错误5次锁定() throws Exception {
     String email = uniqueEmail("lock");
     long id = seedVerifiedCustomer(email, PASSWORD, "TH", java.time.LocalDateTime.parse("2026-01-01T00:00:00"));

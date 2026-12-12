@@ -652,6 +652,7 @@
       "MISSING_VAR": "The required variable {{detail}} cannot be removed",
       "LINK": "Web addresses are not allowed ({{detail}}). Links can only come from the {link} variable.",
       "TOO_LONG_RENDERED": "With every variable at its longest value the email would exceed {{detail}} characters. Use long variables (such as {reason}) fewer times or remove some text.",
+      "CODE_IN_SUBJECT": "Do not put {code} in the subject of a verification-code email: subjects show on lock screens and notifications. Keep the code in the body.",
       "generic": "There is a problem. Please check."
     }
   }

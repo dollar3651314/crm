@@ -14,16 +14,23 @@ import java.util.Optional;
  * 证件图在磁盘上加密（{@code DocCrypto}），库里只有随机文件键；能看的权限点是 KH-03，每次看写审计（3.8）。
  */
 public interface Kyc {
-  /** 提交时的一个文件（控制器从 multipart 读出来，明文只在内存里） */
   /**
-   * 提交时的一个文件。≤1 MB 的在内存里；更大的由控制器先落到临时文件（🔴E），加密时再流式读，
-   * 不把 10 MB 整个读进堆——3 个客户同时传也不会把 crm-app 顶到 cgroup 上限被杀。
+   * 提交时的一个文件。≤1 MB 的在内存里；更大的不读进堆，加密时边读边写（🔴E）——3 个客户同时传也不会把 crm-app 顶到 cgroup 上限被杀。
+   * 大文件有两种来源：门户控制器直接给 multipart 那一份的输入流（{@link Source}，Tomcat 已经按 {@code file-size-threshold: 0} 写在它的临时目录里，
+   * 不再另拷一份明文，PR #23 联合审查 🟢）；或者一个临时文件（{@code Path}，调用方建、{@link #deleteTemp} 删）。
    */
   final class Upload {
+    /** 每次调用都从头给一个新的输入流（判类型读开头 8 字节一次、加密再读一次） */
+    @FunctionalInterface
+    public interface Source {
+      java.io.InputStream open() throws java.io.IOException;
+    }
+
     private final String kind;
     private final String contentType;
     private final byte[] bytes;
     private final java.nio.file.Path temp;
+    private final Source source;
     private final long size;
 
     public Upload(String kind, String contentType, byte[] bytes) {
@@ -31,15 +38,27 @@ public interface Kyc {
       this.contentType = contentType;
       this.bytes = bytes;
       this.temp = null;
+      this.source = null;
       this.size = bytes == null ? 0 : bytes.length;
     }
 
-    /** 大文件走这里：临时文件由控制器建好（owner only, 600），提交结束后 deleteTemp() 删掉 */
+    /** 走临时文件：调用方建好（owner only, 600），提交结束后 deleteTemp() 删掉 */
     public Upload(String kind, String contentType, java.nio.file.Path temp, long size) {
       this.kind = kind;
       this.contentType = contentType;
       this.bytes = null;
       this.temp = temp;
+      this.source = null;
+      this.size = size;
+    }
+
+    /** 走输入流（门户控制器给 multipart 的那一份）：不落第二份明文，也没有要删的临时文件 */
+    public Upload(String kind, String contentType, Source source, long size) {
+      this.kind = kind;
+      this.contentType = contentType;
+      this.bytes = null;
+      this.temp = null;
+      this.source = source;
       this.size = size;
     }
 
@@ -61,19 +80,21 @@ public interface Kyc {
     }
 
     public java.io.InputStream open() throws java.io.IOException {
-      return bytes != null ? new java.io.ByteArrayInputStream(bytes) : java.nio.file.Files.newInputStream(temp);
+      if (bytes != null) return new java.io.ByteArrayInputStream(bytes);
+      return source != null ? source.open() : java.nio.file.Files.newInputStream(temp);
     }
 
     /** 只读开头 n 个字节判魔数，不把整份读进来 */
     public byte[] head(int n) throws java.io.IOException {
       if (bytes != null) return java.util.Arrays.copyOf(bytes, Math.min(n, bytes.length));
-      try (java.io.InputStream in = java.nio.file.Files.newInputStream(temp)) {
+      try (java.io.InputStream in = open()) {
         return in.readNBytes(n);
       }
     }
 
     public Upload withType(String type) {
-      return bytes != null ? new Upload(kind, type, bytes) : new Upload(kind, type, temp, size);
+      if (bytes != null) return new Upload(kind, type, bytes);
+      return source != null ? new Upload(kind, type, source, size) : new Upload(kind, type, temp, size);
     }
 
     public void deleteTemp() {

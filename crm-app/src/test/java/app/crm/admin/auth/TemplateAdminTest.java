@@ -288,6 +288,32 @@ class TemplateAdminTest extends ConcurrencySupport {
   }
 
   @Test
+  @DisplayName("PR #23 联合审查 🟢 验证码类的信（STAFF_CODE、CUST_CODE）主题里放 {code}：中英文各试，保存、预览都 400 CODE_IN_SUBJECT 指到主题，什么都不写；正文里放照常能存")
+  void 验证码不许放主题() throws Exception {
+    long v0 = versions();
+    long a0 = tplAudits();
+    for (String key : List.of("STAFF_CODE", "CUST_CODE")) {
+      Map<String, String> base = text(key, version(key));
+      for (String f : List.of("zhSubject", "enSubject")) {
+        for (String subject : List.of("{code}", "验证码 {code}", "Your code: {code}")) {
+          Map<String, Object> body = draft(base, Map.of(f, subject), version(key));
+          JsonNode p = body(preview(key, body).andExpect(status().isBadRequest()));
+          assertThat(p.get("fields").get(field(f)).get("code").asString()).as("预览 %s %s %s", key, f, subject).isEqualTo("CODE_IN_SUBJECT");
+          JsonNode r = body(save(key, body).andExpect(status().isBadRequest()));
+          assertThat(r.get("fields").get(field(f)).get("code").asString()).as("保存 %s %s %s", key, f, subject).isEqualTo("CODE_IN_SUBJECT");
+          assertThat(r.get("fields").get(field(f)).get("detail").asString()).isEqualTo("code");
+          assertThat(versions()).isEqualTo(v0);
+          assertThat(tplAudits()).isEqualTo(a0);
+        }
+      }
+    }
+    // 对照：同样的改法放在正文里照常能存（规则只管主题）
+    Map<String, String> base = text("CUST_CODE", version("CUST_CODE"));
+    save("CUST_CODE", draft(base, Map.of("zhBody", "验证码 {code}，{minutes} 分钟内有效。"), version("CUST_CODE"))).andExpect(status().isOk());
+    assertThat(versions()).isEqualTo(v0 + 2);
+  }
+
+  @Test
   @DisplayName("正例：é（一个组合附加符）、越南文两个附加符、200 个表情的主题（按字算，不按 UTF-16）、正文 4000 个字、换行，预览都能过")
   void 正例() throws Exception {
     for (Map<String, String> ok : List.of(Map.of("zhBody", "Café {code}"), Map.of("enBody", "Vie\u0323\u0302t {code}"), Map.of("zhSubject", "😀".repeat(200)),

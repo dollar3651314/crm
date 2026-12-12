@@ -652,6 +652,7 @@
       "MISSING_VAR": "必填的变量 {{detail}} 不能删",
       "LINK": "不能写网址（{{detail}}），链接只能用 {link} 变量",
       "TOO_LONG_RENDERED": "变量都按最长的值算，发出去会超过 {{detail}} 个字：少用几次长变量（如 {reason}）或删掉一些文字",
+      "CODE_IN_SUBJECT": "验证码类的信主题里不能放 {code}：主题会显示在锁屏和通知栏里，验证码只放在正文",
       "generic": "有问题，请检查"
     }
   }

@@ -216,7 +216,7 @@ networks:
 volumes:
   crm-mysql:
     name: crm-mysql
-  # 证件图（加密后）；属主 10001:10001、权限 700 由镜像里的目录继承，不再需要 init 容器
+  # 证件图（加密后）；属主 crm:crm（用户号 10001，组号由系统分配，见 crm-app/Dockerfile）、权限 700 由镜像里的目录继承，不再需要 init 容器
   crm-kyc:
     name: crm-kyc
 configs:

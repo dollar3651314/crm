@@ -112,9 +112,11 @@ public class KycService implements Kyc {
         + " reject_count, submitted_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)", customerId, version, "SUBMITTED", docType, crypto.encrypt(customerId, docNo),
         crypto.blindIndex(docNo), DocCrypto.last4(docNo), expiry == null ? null : java.sql.Date.valueOf(expiry), nationality, carried, now);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    // 回滚清理先注册、再写文件（PR #23 联合审查 🟡2）：以前写完全部文件才注册，第 2 个文件写失败时第 1 个 .enc 没人删，留成孤儿。
+    // 传的是可变 list，写成一个加一个；回滚时删 list 里已经有的
     List<Path> written = new ArrayList<>();
-    for (Upload f : files.values()) written.add(saveFile(id, customerId, f, now));
     cleanOnRollback(written);
+    for (Upload f : files.values()) written.add(saveFile(id, customerId, f, now));
 
     long approvalId = approvals.create("KYC", String.valueOf(id), "KYC 认证 v" + version + "（" + c.no() + "）",
         "{\"applicationId\":" + id + ",\"version\":" + version + "}", "CUSTOMER", customerId, maskEmail(c.email()), Actor.system(), ip);
@@ -283,10 +285,10 @@ public class KycService implements Kyc {
 
   /**
    * 事务回滚时删掉这一单已经落盘的文件（PR-③ 返工 🟡3）：后面任何一步失败（审批中心、审计、唯一键）都不能留下没人认领的证件图。
-   * 提交成功就不动。
+   * 提交成功就不动。written 是可变的，要在写文件<b>之前</b>注册、后面写一个加一个（PR #23 联合审查 🟡2）。
    */
   private static void cleanOnRollback(List<Path> written) {
-    if (written.isEmpty() || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
       @Override
       public void afterCompletion(int status) {

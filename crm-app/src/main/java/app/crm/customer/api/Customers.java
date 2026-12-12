@@ -18,11 +18,21 @@ public interface Customers {
   record Customer(long id, String no, String email, String name, String countryCode, String status, Long parentIbId, Long salesId, boolean kycLocked,
       int failedCount, LocalDateTime lockedUntil, LocalDateTime createdAt) {}
 
-  /** 注册时写进去的东西；parentIbId、salesId、promoCode 由注册流程按推广链接算好 */
-  record NewCustomer(String email, String emailLc, String passwordHash, String countryCode, String name, Long parentIbId, Long salesId, String refSource,
-      String promoCode, String ip, LocalDateTime now) {}
+  /**
+   * 注册时写进去的东西；parentIbId、salesId、promoCode 由注册流程按推广链接算好。
+   * <p>{@code customerNo} 由调用方先用 {@link #allocateNo} 取好、{@code passwordHash} 先算好再进事务（PR #23 联合审查 🟡1）：
+   * 取号是独立事务（{@code REQUIRES_NEW}），在外层事务里取会让一个请求同时占两个连接；BCrypt 约 70 毫秒，放在事务里就白占着连接。
+   */
+  record NewCustomer(String customerNo, String email, String emailLc, String passwordHash, String countryCode, String name, Long parentIbId, Long salesId,
+      String refSource, String promoCode, String ip, LocalDateTime now) {}
 
-  /** 新建（客户号在同一事务里按服务器日取号）；邮箱唯一键冲突抛 DuplicateKeyException，由调用方转成"已注册" */
+  /**
+   * 取一个客户号（按 {@code atUtc} 的服务器日）。<b>要在事务外调</b>：取号自己是一个独立事务（号可以有空洞，不能重复），
+   * 在外层事务里调就是一个请求占两个连接，十几个并发就能把连接池占满（PR #23 联合审查 🟡1）；在事务里调直接抛 IllegalStateException。
+   */
+  String allocateNo(LocalDateTime atUtc);
+
+  /** 新建（客户号由调用方先取好，见 {@link NewCustomer}）；邮箱唯一键冲突抛 DuplicateKeyException，由调用方转成"已注册" */
   long create(NewCustomer c);
 
   /** 按小写邮箱找；没有返回 null */

@@ -50,7 +50,7 @@ class AdminKycTest extends ApprovalTestSupport {
   long customer() {
     String email = "kyc-admin" + SEQ.incrementAndGet() + "@example.test";
     LocalDateTime at = LocalDateTime.parse("2026-01-01T00:00:00");
-    long id = customers.create(new Customers.NewCustomer(email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
+    long id = customers.create(new Customers.NewCustomer(customers.allocateNo(at), email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
     customers.markEmailVerified(id, at);
     wallets.createBoth(id);
     sales.firstSegment(id, null, "TH");
@@ -236,7 +236,7 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("🟡2 真并发：第 3 次驳回先排队、重置驳回次数后排队（闸门卡认证单），两个都 200，不死锁；最后客户被锁（驳回在后生效）")
+  @DisplayName("🟡2 真并发：第 3 次驳回先排队、重置驳回次数后排队（闸门卡认证单），两个都 200，不死锁；驳回先生效（单子 REJECTED），重置在后把锁打开、累计驳回次数清零")
   void 第三次驳回对重置_驳回在前() throws Exception {
     Who cs = who("cs", "客服甲");
     long[] x = twoRejections(cs);

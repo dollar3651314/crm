@@ -24,7 +24,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class PortalKycController {
   /**
    * 全局同时最多 2 个 KYC 提交（🔴E）。multipart 在进控制器之前已由 Tomcat 解析完：{@code spring.servlet.multipart.file-size-threshold: 0}
-   * 时每个文件一边收一边写进临时目录（不进堆），这里只限"复制临时文件、加密写盘、写库"这一段同时进行的个数。
+   * 时每个文件一边收一边写进临时目录（不进堆），这里只限"读 multipart 那一份、加密写盘、写库"这一段同时进行的个数（大文件不再另拷临时文件，PR #23 联合审查 🟢）。
    */
   static final int MAX_IN_FLIGHT = 2;
   private final java.util.concurrent.Semaphore inFlight = new java.util.concurrent.Semaphore(MAX_IN_FLIGHT);
@@ -87,29 +87,16 @@ public class PortalKycController {
 
   private static void put(Map<String, Kyc.Upload> out, String kind, MultipartFile f) {
     if (f == null || f.isEmpty()) return;
-    try {
-      if (f.getSize() <= IN_MEMORY_LIMIT) {
-        out.put(kind, new Kyc.Upload(kind, f.getContentType(), f.getBytes()));
-        return;
-      }
-      // 大文件：先落临时文件（只有属主能读），KycService 加密时再流式读，堆里只留缓冲
-      java.nio.file.Path temp = java.nio.file.Files.createTempFile("kyc-upload-", ".bin");
+    if (f.getSize() <= IN_MEMORY_LIMIT) {
       try {
-        try (java.io.InputStream in = f.getInputStream()) {
-          java.nio.file.Files.copy(in, temp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        }
-        try {
-          java.nio.file.Files.setPosixFilePermissions(temp, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
-        } catch (UnsupportedOperationException ignore) {
-          // 非 POSIX 文件系统（开发机 Windows）跳过
-        }
-        out.put(kind, new Kyc.Upload(kind, f.getContentType(), temp, f.getSize()));
+        out.put(kind, new Kyc.Upload(kind, f.getContentType(), f.getBytes()));
       } catch (IOException e) {
-        java.nio.file.Files.deleteIfExists(temp);
         throw new BizException(400, "UPLOAD_FAILED", "文件读不出来，请重试");
       }
-    } catch (IOException e) {
-      throw new BizException(400, "UPLOAD_FAILED", "文件读不出来，请重试");
+      return;
     }
+    // 大文件：直接用 multipart 那一份的输入流，判类型、加密时边读边写（PR #23 联合审查 🟢）。file-size-threshold 是 0，
+    // Tomcat 收的时候已经写在它自己的临时目录（请求结束它删）；以前这里再拷一份明文到 /tmp，多一份要删的明文、多写一遍磁盘
+    out.put(kind, new Kyc.Upload(kind, f.getContentType(), f::getInputStream, f.getSize()));
   }
 }

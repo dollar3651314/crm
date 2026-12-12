@@ -960,6 +960,34 @@ test('install 重跑：.env 里有 CRM_DOC_KEYS= / CRM_DOC_HMAC_KEY= 但值为�
   assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
 });
 
+test('env_set 中途失败（mv、awk 出错）：不在 CRM_HOME 留下 .env.<随机后缀> 临时文件，.env 原样；成功时也不留（PR #23 联合审查 🟢）', () => {
+  const envSet = (home, bin, name, value) =>
+    spawnSync('bash', ['-c', 'source "$1"; env_set "$2" "$3"', '_', CRM, name, value], {
+      env: { ...process.env, CRM_HOME: home, PATH: bin ? `${bin}:${process.env.PATH}` : process.env.PATH },
+      encoding: 'utf8',
+    });
+  const before = 'CRM_DB_PASSWORD=keep-db\nCRM_DOC_KEYS=\n';
+  for (const [broken, name] of [['mv', 'CRM_DOC_HMAC_KEY'], ['awk', 'CRM_DOC_KEYS']]) {
+    // awk 只在"已有这一行、原地替换"时用到，mv 两条路都用到
+    const home = tmp('crm-home-');
+    writeFileSync(join(home, '.env'), before);
+    const bin = tmp('crm-broken-');
+    writeFileSync(join(bin, broken), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(bin, broken), 0o755);
+    const r = envSet(home, bin, name, 'v1:secret-value');
+    assert.notEqual(r.status, 0, `${broken} 坏了应该失败：${r.stdout}${r.stderr}`);
+    assert.deepEqual(readdirSync(home), ['.env'], `${broken} 失败后不留临时文件`);
+    assert.equal(readFileSync(join(home, '.env'), 'utf8'), before, '.env 一个字节都不动');
+  }
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), before);
+  const ok = envSet(home, null, 'CRM_DOC_KEYS', 'v1:abc');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(readdirSync(home), ['.env']);
+  assert.equal(readFileSync(join(home, '.env'), 'utf8'), 'CRM_DB_PASSWORD=keep-db\nCRM_DOC_KEYS=v1:abc\n');
+  assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
+});
+
 test('update：证件密钥没填就跳过，不去起容器（第 2 轮审查 🔴B）', () => {
   for (const k of ['CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY']) {
     const d = fakeDocker();
