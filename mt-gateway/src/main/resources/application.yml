@@ -13,6 +13,15 @@ mt-gateway:
   manager-login: ${MT5_MANAGER_LOGIN:}
   manager-password: ${MT5_MANAGER_PASSWORD:}
   timeout: 10s
+  # 对 MT5 的保护（技术方案 4.1；都是推断值，实测后改环境变量）
+  limits:
+    max-concurrent: ${GATEWAY_MAX_CONCURRENT:4}
+    per-second: ${GATEWAY_PER_SECOND:20}
+    connect-timeout: 3s
+    fund-read-timeout: 10s
+    query-read-timeout: 15s
+    batch-read-timeout: 60s
+    probe-interval: 60s
   # 允许转给 MT5 的命令（白名单）。group/total 起的最后 9 个是"推断实现"的批量接口（技术方案 4.4 第 14～21 项），等官方文档核对
   commands:
     - auth/start
