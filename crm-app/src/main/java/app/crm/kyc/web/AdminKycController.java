@@ -28,8 +28,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 后台认证审核（说明书 02.6；流程 ⑯）。领取、通过走通用的审批接口（所以 K2 能看见"K1 审核中"，AC-02-05）；
- * 驳回要带逐项原因，走这里：{@link #reject} 先锁审批单、再写 {@code kyc_reject_item}、最后让审批中心驳回，同一个事务
- * （PR-③ 返工 🟡5：以前先写子表再锁单，并发驳回有死锁风险，也违反"业务单先锁"）。
+ * 驳回要带逐项原因，走这里：{@link #reject} 交审批中心按 客户行 → 认证单 → 审批单 锁好、核对完状态，锁好之后再写 {@code kyc_reject_item}、
+ * 由处理器驳回，同一个事务（PR-③ 返工 🟡5：以前先写子表再锁单，并发驳回有死锁风险，也违反"业务单先锁"；锁顺序机器检查初跑后不再自己先锁一遍）。
  * <p>看证件图要 KH-03（销售没有任何入口，MG-8）；撤销认证 KH-13；重置驳回次数 KH-04。
  * <p>时间一律用注入的 {@link Clock}（以前用 {@code Clock.systemUTC()}，用例拨不了表）。
  */
@@ -70,17 +70,11 @@ public class AdminKycController {
     if (body.reason() != null && body.reason().codePointCount(0, body.reason().length()) > REASON_TEXT_MAX) {
       throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     }
-    // 全局锁顺序：业务单（客户行 → 认证单）→ 审批单（第 2 轮 🟡2）。以前先锁审批单再由审批中心锁认证单、再改客户，
-    // 和"通过"（审批中心：业务单 → 审批单）、"重置驳回次数"（客户 → 认证单）方向相反，会死锁。
-    // 先不加锁看一眼是哪张认证单（审批单的类型、ref_id 建好就不变），按顺序锁上之后再核对状态
+    // 全局锁顺序：业务单（客户行 → 认证单）→ 审批单（第 2 轮 🟡2），由审批中心锁一次：
+    // 以前这里先自己锁 客户行 → 认证单 → 审批单，再进审批中心又锁一遍（层序上是"审批单 → 客户行"），锁顺序机器检查初跑查出，Amos 2026-12-12 定改。
+    // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（不碰库），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
+    // 锁好之后才写逐项原因（处理器 onRejected 再读它们），同一个事务
     Long applicationId = kycApplicationOf(approvalId);
-    kyc.lockForReview(applicationId);
-    List<java.util.Map<String, Object>> rows = jdbc.queryForList("SELECT a.status, a.type FROM approval a WHERE a.id = ? FOR UPDATE OF a", approvalId);
-    String status = String.valueOf(rows.get(0).get("status"));
-    if (!"PENDING".equals(status) && !"CLAIMED".equals(status) && !"SUSPENDED".equals(status)) {
-      throw new BizException(409, "APPROVAL_ALREADY_DECIDED", "这张审批单已经处理过了");
-    }
-    LocalDateTime now = ClockConfig.utc(clock);
     for (RejectItem i : body.items()) {
       // 每项都要写原因（AC-02-55）；原因码和补充说明都写；长度和 V9 列长一致（超长在入口 400，不撞库 500）
       if (i.item() == null || i.item().isBlank()) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不能为空");
@@ -92,11 +86,15 @@ public class AdminKycController {
       if ((i.reasonCode() == null || i.reasonCode().isBlank()) && (i.reasonText() == null || i.reasonText().isBlank())) {
         throw new BizException(400, "REJECT_REASON_REQUIRED", "每项都要写原因");
       }
-      jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
-          + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId,
-          i.item().strip().toUpperCase(Locale.ROOT), i.reasonCode(), i.reasonText(), now);
     }
-    approvals.reject(reviewer(req), approvalId, body.reason());
+    LocalDateTime now = ClockConfig.utc(clock);
+    approvals.reject(reviewer(req), approvalId, body.reason(), a -> {
+      for (RejectItem i : body.items()) {
+        jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
+            + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId,
+            i.item().strip().toUpperCase(Locale.ROOT), i.reasonCode(), i.reasonText(), now);
+      }
+    });
     return Map.of("ok", true);
   }
 

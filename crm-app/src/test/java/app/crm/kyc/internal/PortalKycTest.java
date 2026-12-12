@@ -114,7 +114,7 @@ class PortalKycTest extends PortalTestSupport {
     long id = newCustomer();
     for (int i = 1; i <= 3; i++) {
       long appId = service.submit(id, idCard("1990-01-01", "2030-12-31"), PORTAL_IP);
-      service.markRejected(appId, List.of(new Kyc.RejectItem("ID_FRONT", "BLURRY", "照片看不清")), "照片看不清", true);
+      service.markRejected(service.lockForReview(appId), List.of(new Kyc.RejectItem("ID_FRONT", "BLURRY", "照片看不清")), "照片看不清", true);
       assertThat(jdbc.queryForObject("SELECT reject_count FROM kyc_application WHERE id = ?", Integer.class, appId)).isEqualTo(i);
       assertThat(jdbc.queryForObject("SELECT kyc_locked FROM customer WHERE id = ?", Boolean.class, id)).isEqualTo(i >= 3);
     }
@@ -132,7 +132,7 @@ class PortalKycTest extends PortalTestSupport {
   void 通过与撤销() throws Exception {
     long id = newCustomer();
     long appId = service.submit(id, idCard("1990-01-01", "2030-12-31"), PORTAL_IP);
-    service.markApproved(appId, staff("审核员"), "审核员", true);
+    service.markApproved(service.lockForReview(appId), staff("审核员"), "审核员", true);
     Map<String, Object> c = jdbc.queryForMap("SELECT status, kyc_verified_at FROM customer WHERE id = ?", id);
     assertThat(c.get("status")).isEqualTo("ACTIVE");
     assertThat(c.get("kyc_verified_at")).isNotNull();

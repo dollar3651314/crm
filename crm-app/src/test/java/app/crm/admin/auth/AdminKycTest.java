@@ -281,6 +281,84 @@ class AdminKycTest extends ApprovalTestSupport {
     assertThat(rejectItems(app)).as("输的一方不留驳回项").isZero();
   }
 
+  /**
+   * 锁顺序机器检查初跑查出的 A 类（Amos 2026-12-12 定改代码）：KYC 驳回接口以前自己先锁 客户行 → 认证单 → 审批单，再进审批中心又锁一遍；
+   * 通过 / 驳回交回处理器时又重锁认证单。现在由审批中心锁一次、把锁住的认证单（KycService.ReviewLock）交回处理器。
+   * 真并发两个方向各 5 轮（闸门卡客户行）：先排队的生效，另一个 409，没有 500、不死锁；单子、审批单、客户状态、驳回项一致。
+   */
+  void approveVsReject(boolean approveFirst) throws Exception {
+    for (int i = 0; i < 5; i++) {
+      // 每轮清一次限次计数（登录、接受邀请按 IP 每分钟限次，5 轮会超）
+      redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+        c.serverCommands().flushDb();
+        return null;
+      });
+      long cid = customer();
+      long app = submit(cid);
+      long approval = approvalOf(app);
+      Who cs = claimed(approval, "客服锁序" + i);
+      Object custBefore = customerRow(cid).get("status");
+      java.util.concurrent.Callable<Object> approve = () -> post("/api/admin/approvals/" + approval + "/approve", cs).andReturn();
+      java.util.concurrent.Callable<Object> reject = () -> post("/api/admin/kyc/approvals/" + approval + "/reject", cs,
+          rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andReturn();
+      var r = race("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", cid, approveFirst ? approve : reject, approveFirst ? reject : approve);
+      String round = "第 " + (i + 1) + " 轮 " + r;
+      assertThat(r.get(0).toString()).as(round).isEqualTo("200 OK");
+      assertThat(r.get(1).status()).as(round).isEqualTo(409);
+      assertThat(appStatus(app)).as(round).isEqualTo(approveFirst ? "APPROVED" : "REJECTED");
+      assertThat(statusOf(approval)).as(round).isEqualTo(approveFirst ? "APPROVED" : "REJECTED");
+      assertThat(customerRow(cid).get("status")).as(round).isEqualTo(approveFirst ? "ACTIVE" : custBefore);
+      assertThat(rejectItems(app)).as(round + "：驳回项只在驳回生效时留下").isEqualTo(approveFirst ? 0 : 1);
+    }
+  }
+
+  @Test
+  @DisplayName("A 类（锁顺序机器检查初跑）：通过在前、驳回在后，5 轮：通过生效、驳回 409，不死锁、不留驳回项")
+  void 通过对驳回_五轮_通过在前() throws Exception {
+    approveVsReject(true);
+  }
+
+  @Test
+  @DisplayName("A 类（锁顺序机器检查初跑）：驳回在前、通过在后，5 轮：驳回生效、通过 409，不死锁")
+  void 通过对驳回_五轮_驳回在前() throws Exception {
+    approveVsReject(false);
+  }
+
+  /** 第 3 次驳回 vs 重置驳回次数，两个方向各 5 轮（闸门卡认证单）：两个都 200，不死锁；结果按谁先排队 */
+  void rejectVsReset(boolean rejectFirst) throws Exception {
+    for (int i = 0; i < 5; i++) {
+      // 每轮清一次限次计数（登录、接受邀请按 IP 每分钟限次，5 轮会超）
+      redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+        c.serverCommands().flushDb();
+        return null;
+      });
+      Who cs = who("cs", "客服锁序重置" + i);
+      long[] x = twoRejections(cs);
+      java.util.concurrent.Callable<Object> reject = () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs,
+          rejectBody("ID_BACK", "BLURRY", "看不清", "看不清")).andReturn();
+      java.util.concurrent.Callable<Object> reset = () -> post("/api/admin/kyc/customers/" + x[0] + "/reset-reject", cs).andReturn();
+      var r = race("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", x[1], rejectFirst ? reject : reset, rejectFirst ? reset : reject);
+      String round = "第 " + (i + 1) + " 轮 " + r;
+      assertThat(r).as(round).extracting(Object::toString).containsExactly("200 OK", "200 OK");
+      assertThat(appStatus(x[1])).as(round).isEqualTo("REJECTED");
+      assertThat(customerRow(x[0]).get("kyc_locked")).as(round).isEqualTo(false);
+      if (rejectFirst) assertThat(count("SELECT MAX(reject_count) FROM kyc_application WHERE customer_id = ?", x[0])).as(round).isZero();
+      else assertThat(count("SELECT reject_count FROM kyc_application WHERE id = ?", x[1])).as(round).isEqualTo(1);
+    }
+  }
+
+  @Test
+  @DisplayName("A 类（锁顺序机器检查初跑）：第 3 次驳回在前、重置驳回次数在后，5 轮：两个都 200，不死锁，重置在后把锁打开、次数清零")
+  void 驳回对重置_五轮_驳回在前() throws Exception {
+    rejectVsReset(true);
+  }
+
+  @Test
+  @DisplayName("A 类（锁顺序机器检查初跑）：重置驳回次数在前、第 3 次驳回在后，5 轮：两个都 200，不死锁，驳回只算 1 次、不锁")
+  void 驳回对重置_五轮_重置在前() throws Exception {
+    rejectVsReset(false);
+  }
+
   @Test
   @DisplayName("🟡9 真并发：同一客户两个标签页同时提交认证，一个成功、一个 409 KYC_PENDING，只有一张单、一张审批单")
   void 并发提交() throws Exception {

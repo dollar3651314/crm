@@ -308,13 +308,21 @@ public class KycService implements Kyc {
    * 审核（通过 / 驳回）前按全局顺序锁：<b>客户行 → 这张认证单</b>（第 2 轮 🟡2），和提交、撤销、重置驳回次数同向。
    * 客户号先不加锁读出来（认证单的 customer_id 建好就不变），锁上客户后再锁认证单。
    */
-  @Override
-  public void lockForReview(long applicationId) {
+  ReviewLock lockForReview(long applicationId) {
     List<Long> owner = jdbc.query("SELECT customer_id FROM kyc_application WHERE id = ?", (rs, i) -> rs.getLong(1), applicationId);
     if (owner.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
     lockCustomer(owner.get(0));
-    jdbc.query("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", (rs, i) -> rs.getLong(1), applicationId);
+    List<String> st = jdbc.query("SELECT a.status FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", (rs, i) -> rs.getString(1), applicationId);
+    if (st.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
+    return new ReviewLock(applicationId, owner.get(0), st.get(0));
   }
+
+  /**
+   * 审核前锁住的业务单（{@link #lockForReview} 的结果）：认证单号、客户号、加锁读到的认证单状态。审批中心把它原样交回处理器，
+   * 通过 / 驳回直接用这一份，不在锁审批单之后再去锁认证单（锁顺序机器检查初跑查出"审批单 → 认证单"重锁，Amos 2026-12-12 定改成传结果）。
+   * 只有本包能造（拿到它 = 本事务已按 客户行 → 认证单 锁住这两行）。
+   */
+  record ReviewLock(long applicationId, long customerId, String status) {}
 
   private void lockCustomer(long customerId) {
     List<Long> l = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
@@ -426,10 +434,10 @@ public class KycService implements Kyc {
 
   // 审核用的写操作由处理器和后台服务调用（同一个事务）
 
-  /** 通过（处理器调用）：单子已通过、客户已认证（被禁用的保持禁用，但记下认证时刻，AC-02-59） */
-  void markApproved(long applicationId, long staffId, String staffName, boolean notify) {
+  /** 通过（处理器调用，lk 是本事务锁住的认证单）：单子已通过、客户已认证（被禁用的保持禁用，但记下认证时刻，AC-02-59） */
+  void markApproved(ReviewLock lk, long staffId, String staffName, boolean notify) {
     LocalDateTime now = ClockConfig.utc(clock);
-    lockSubmitted(applicationId);
+    long applicationId = requireSubmitted(lk);
     jdbc.update("UPDATE kyc_application SET status = 'APPROVED', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'SUBMITTED'", now, staffId,
         applicationId);
     long customerId = customerOf(applicationId);
@@ -445,10 +453,10 @@ public class KycService implements Kyc {
   }
 
   /** 驳回（处理器调用）：写原因、累计次数、满 3 次锁住，发站内信 + 邮件 */
-  void markRejected(long applicationId, List<RejectItem> items, String summary, boolean notify) {
+  void markRejected(ReviewLock lk, List<RejectItem> items, String summary, boolean notify) {
     LocalDateTime now = ClockConfig.utc(clock);
-    // 先锁审批单对应的认证单，再写子表（以前先写 kyc_reject_item 再锁单，死锁风险；"业务单先锁"）
-    lockSubmitted(applicationId);
+    // 认证单在锁审批单之前已锁住（lk），这里直接用锁住时读到的状态，再写子表（以前先写 kyc_reject_item 再锁单，死锁风险；"业务单先锁"）
+    long applicationId = requireSubmitted(lk);
     jdbc.update("UPDATE kyc_application SET status = 'REJECTED', decided_at = ?, reject_count = reject_count + 1 WHERE id = ?", now, applicationId);
     for (RejectItem i : items) {
       jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
@@ -469,19 +477,14 @@ public class KycService implements Kyc {
     }
   }
 
-  /** 锁这一单并确认还是 SUBMITTED（并发驳回 / 通过只能有一个生效） */
-  private void lockSubmitted(long applicationId) {
-    List<String> st = jdbc.query("SELECT a.status FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", (rs, i) -> rs.getString(1), applicationId);
-    if (st.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
-    if (!"SUBMITTED".equals(st.get(0))) throw new BizException(409, "KYC_ALREADY_DECIDED", "这张认证单已经处理过了");
+  /** 锁住时这一单还是 SUBMITTED（并发驳回 / 通过只能有一个生效：后到的在 lockForReview 等锁，拿到锁时读到的已是新状态）；返回认证单号 */
+  private static long requireSubmitted(ReviewLock lk) {
+    if (!"SUBMITTED".equals(lk.status())) throw new BizException(409, "KYC_ALREADY_DECIDED", "这张认证单已经处理过了");
+    return lk.applicationId();
   }
 
   long customerOf(long applicationId) {
     return jdbc.queryForObject("SELECT customer_id FROM kyc_application WHERE id = ?", Long.class, applicationId);
-  }
-
-  String statusOf(long applicationId) {
-    return jdbc.queryForObject("SELECT status FROM kyc_application WHERE id = ?", String.class, applicationId);
   }
 
   int rejectCount(long applicationId) {

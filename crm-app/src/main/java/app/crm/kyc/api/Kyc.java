@@ -135,9 +135,6 @@ public interface Kyc {
   /** 重置驳回次数（KH-04，AC-02-07）：清 kyc_locked、把累计驳回次数记 0，并记一条审计 */
   void resetRejectCount(long customerId, long staffId, String staffName, String ip);
 
-  /** 审核前按全局顺序锁住业务单：客户行 → 这张认证单（要在调用方的事务里调；审批单在它之后锁） */
-  void lockForReview(long applicationId);
-
   /**
    * 孤儿证件文件核对的结果（{@code crm kyc-orphans}，第 2 轮 🟡10）：只列文件名（随机键），不删除、不解密。
    * @param noRow 磁盘上有、库里没有记录的 {@code .enc}（进程在落盘和提交之间被杀）

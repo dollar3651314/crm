@@ -249,10 +249,18 @@ class StaffAuthRepo {
         + " AND i.used_at IS NULL AND i.revoked_at IS NULL", now, saRoleId);
   }
 
-  /** 除了 keepId 以外，"已邀请、还没激活"的超管（返回员工号，并锁住这些行） */
-  List<Long> otherInvitedSuperAdmins(long keepId) {
-    return jdbc.queryForList("SELECT s.id FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') AND s.status = 'INVITED' AND s.id <> ?"
-        + " ORDER BY s.id FOR UPDATE OF s", Long.class, keepId);
+  /** "超管"那一段的一行：员工号、加锁读到的状态 */
+  record SaRow(long id, String status) {}
+
+  /**
+   * 接受超管邀请时锁住"超管"那一段的全部员工行（在职、已邀请、已禁用、作废的都算），返回员工号和锁住时的状态。
+   * 和 {@link #lockActiveSuperAdmins} 从同一个 idx_staff_role 进去、锁同一段（那条 status 不在索引里，RR 下本来就锁整段），
+   * 只是把已邀请的也返回：首位超管激活后要作废的"其余已邀请超管"直接从这里取，不再在锁住员工行之后另锁一次
+   * （以前的 otherInvitedSuperAdmins 是"员工行 → 超管集合"，锁顺序机器检查初跑查出，Amos 2026-12-12 定改代码）
+   */
+  List<SaRow> lockSuperAdminRows() {
+    return jdbc.query("SELECT s.id, s.status FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') ORDER BY s.id FOR UPDATE OF s",
+        (rs, i) -> new SaRow(rs.getLong(1), rs.getString(2)));
   }
 
   /**
