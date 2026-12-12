@@ -56,6 +56,7 @@ class TableOwnershipTest {
       Map.entry("customer_session", "identity"),
       Map.entry("ib_node", "ib"), Map.entry("promo_link", "ib"),
       Map.entry("kyc_application", "kyc"), Map.entry("kyc_doc", "kyc"), Map.entry("kyc_reject_item", "kyc"),
+      Map.entry("mt_login_pool", "tradeacct"),
       Map.entry("mail_outbox", "notify"), Map.entry("notice_read", "notify"), Map.entry("notify_template", "notify"), Map.entry("staff_notice", "notify"),
       Map.entry("sales_assignment_log", "sales"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"));
