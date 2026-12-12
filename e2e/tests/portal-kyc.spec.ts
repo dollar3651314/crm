@@ -72,12 +72,22 @@ test('AC-02-01 AC-02-04 经 Nginx：注册后提交两张 8 MB 的身份证照�
   expect((await view.json()).status).toBe('SUBMITTED');
 });
 
-test('AC-02-04 经 Nginx：单张 10 MB + 1 字节被拒（crm-app 回 JSON 的 413 DOC_TOO_LARGE），不留单', async ({ request }) => {
+// 每次 10 秒内必须回（第 3 轮收尾 CI 上抓到的卡死）：Nginx 到 crm-app 用 HTTP/1.0 时，crm-app 不等读完就回的 413 没有长度、
+// 靠关连接表示结束，而它要先把剩下的请求体读掉才关；Nginx 收到回应就不再送——两边互相等，到 60 秒超时再 504。
+// 修法是 web/nginx.conf 证件上传那段的 proxy_http_version 1.1。变异实测（去掉这一行）：后面只跟 1 MB 时约 1/12 卡住，
+// 后面再跟 20 MB 时约 7/10 卡住，所以除了 1 次"10 MB + 1 字节 + 1 MB"，再发 3 次"10 MB + 1 字节 + 10 MB + 10 MB"，漏掉回退的概率约 3%
+test('AC-02-04 经 Nginx：单张 10 MB + 1 字节被拒（crm-app 回 JSON 的 413 DOC_TOO_LARGE），连发 4 次都立即回，不留单', async ({ request }) => {
+  test.setTimeout(90_000);
   const email = await register(request, 'kyc10m1');
-  const res = await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(10 * MB + 1), jpeg(1 * MB)), timeout: 60_000 });
-  expect(res.status()).toBe(413);
-  expect(res.headers()['content-type']).toContain('application/json');
-  expect((await res.json()).code).toBe('DOC_TOO_LARGE');
+  for (let i = 0; i < 4; i++) {
+    const form = i === 0
+      ? kycForm(jpeg(10 * MB + 1), jpeg(1 * MB))
+      : { ...kycForm(jpeg(10 * MB + 1), jpeg(10 * MB)), passport: { name: 'p.jpg', mimeType: 'image/jpeg', buffer: jpeg(10 * MB) } };
+    const res = await request.post('/api/portal/kyc', { multipart: form, timeout: 10_000 });
+    expect(res.status(), `第 ${i + 1} 次`).toBe(413);
+    expect(res.headers()['content-type']).toContain('application/json');
+    expect((await res.json()).code).toBe('DOC_TOO_LARGE');
+  }
   expect(sql(`SELECT COUNT(*) FROM kyc_application a JOIN customer c ON c.id = a.customer_id WHERE c.email_lc = '${email.toLowerCase()}';`)).toBe('0');
 });
 
