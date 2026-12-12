@@ -241,6 +241,16 @@ public class ApprovalRepo {
   }
 
   /** "我的待办"标签：这些类型里 staffId 领取着（审核中）的单数 */
+  /** 能领的最早截止时间（D4-b）；没有返回 null */
+  public LocalDateTime earliestClaimableDeadline(Collection<String> types, long staffId) {
+    if (types.isEmpty()) return null;
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    return jdbc.queryForObject("SELECT MIN(a.deadline_at_utc) FROM approval a WHERE a.type IN (" + marks + ") AND a.status = 'PENDING'"
+        + " AND NOT (a.initiator_type = 'STAFF' AND a.initiator_id = ?)", LocalDateTime.class, args.toArray());
+  }
+
   public long claimedByCount(Collection<String> types, long staffId) {
     if (types.isEmpty()) return 0;
     String marks = String.join(",", Collections.nCopies(types.size(), "?"));

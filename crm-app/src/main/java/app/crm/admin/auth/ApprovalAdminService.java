@@ -81,6 +81,16 @@ public class ApprovalAdminService {
     return Map.of("n", center.badge(r), "mine", center.mineCount(r));
   }
 
+  /** 能领的单数（首页待办用，D4-b） */
+  public long claimable(AdminContext ctx) {
+    return center.badge(view(ctx));
+  }
+
+  /** 能领的单里最早的截止时间（首页待办按它排序；没有可领的单返回 null） */
+  public String earliestClaimableDeadline(AdminContext ctx) {
+    return center.earliestClaimableDeadline(view(ctx));
+  }
+
   public Map<String, Object> detail(AdminContext ctx, long id) {
     return center.detail(view(ctx), id);
   }

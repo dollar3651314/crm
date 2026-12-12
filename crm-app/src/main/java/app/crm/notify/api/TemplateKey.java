@@ -25,7 +25,10 @@ public enum TemplateKey {
       List.of("operator", "staffId", "fromRole", "toRole", "reason"), List.of()),
   ROLE_PERMS("ROLE_PERMS", Audience.SECURITY, "安全提醒：角色加了权限点", "Security alert: role permissions added", List.of("operator", "role", "perms", "reason"),
       List.of()),
-  CERT_EXPIRY("CERT_EXPIRY", Audience.SECURITY, "安全提醒：证书快到期", "Security alert: TLS certificate expiring", List.of("domain", "notAfter"), List.of());
+  CERT_EXPIRY("CERT_EXPIRY", Audience.SECURITY, "安全提醒：证书快到期", "Security alert: TLS certificate expiring", List.of("domain", "notAfter"), List.of()),
+  ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
+  ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
+      List.of("operator", "action", "category", "email"), List.of());
 
   /** 发给谁：员工本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, SECURITY }
@@ -69,6 +72,8 @@ public enum TemplateKey {
       Map.entry("operator", List.of("李四", "Li Si")),
       Map.entry("staffId", List.of("42", "42")),
       Map.entry("email", List.of("z***@example.test", "z***@example.test")),
+      Map.entry("category", List.of("MT5 异常", "MT5 anomaly")),
+      Map.entry("action", List.of("添加", "added")),
       Map.entry("reason", List.of("新同事入职", "New hire")),
       Map.entry("fromRole", List.of("客服", "Support")),
       Map.entry("toRole", List.of("财务", "Finance")),

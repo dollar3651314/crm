@@ -85,14 +85,24 @@ public class StaffService {
     m.put("resetExpired", expired);
     m.put("lastLoginAt", wall(r.lastLoginAt()));
     m.put("createdAt", wall(r.createdAt()));
+    m.put("dataScope", r.dataScope());
     return m;
   }
 
   /** 列表：每行另带能点哪些按钮（宽屏列表行里的"改角色 / 禁用 / 恢复 / 重发邀请"，原型 v6；手机上在详情页点） */
   public List<Map<String, Object>> list(AdminContext ctx) {
+    return list(ctx, null);
+  }
+
+  /** D4-a1：员工列表按角色上的数据范围筛（ALL / TEAM / OWN），不传就是全部 */
+  public List<Map<String, Object>> list(AdminContext ctx, String dataScope) {
+    String want = dataScope == null || dataScope.isBlank() ? null : dataScope.trim().toUpperCase(java.util.Locale.ROOT);
+    if (want != null && !java.util.Set.of("ALL", "TEAM", "OWN").contains(want)) {
+      throw new BizException(400, "DATA_SCOPE_INVALID", "数据范围只能是 ALL、TEAM、OWN");
+    }
     int activeSa = repo.activeSuperAdmins();
     java.util.Set<Long> star = starRoles();
-    return repo.staffList().stream().map(r -> {
+    return repo.staffList().stream().filter(r -> want == null || want.equalsIgnoreCase(r.dataScope())).map(r -> {
       Map<String, Object> m = view(r);
       m.putAll(actions(ctx, r, activeSa, star));
       return m;

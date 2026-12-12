@@ -444,7 +444,7 @@ public class AdminAuthService {
     activity.set(hash, nowI);
     if (ses.lastActiveAt().plusMinutes(1).isBefore(now)) repo.touch(hash, now);
     // 权限点每次请求都从库里读（不缓存）：改了角色或角色的权限点，下一次请求就按新的（R-14-08、R-31-03）
-    return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false);
+    return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false, repo.dataScopeOf(s.id()));
   }
 
   /** 这次请求是不是改了角色或角色的权限点之后的第一次（是就把会话的权限版本同步过来，只提示一次；技术方案 8.2"权限已变更"） */

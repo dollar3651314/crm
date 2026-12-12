@@ -37,8 +37,8 @@ class StaffController {
 
   @RequiresPermission(Perms.XT_01)
   @GetMapping("/api/admin/staff")
-  List<Map<String, Object>> list(HttpServletRequest req) {
-    return staff.list(AdminContext.of(req));
+  List<Map<String, Object>> list(@org.springframework.web.bind.annotation.RequestParam(required = false) String dataScope, HttpServletRequest req) {
+    return staff.list(AdminContext.of(req), dataScope);
   }
 
   @RequiresPermission(Perms.XT_01)
