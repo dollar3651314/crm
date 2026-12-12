@@ -1,9 +1,8 @@
 package app.crm.kyc.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.ApprovalDecisions;
 import app.crm.admin.api.RequiresPermission;
-import app.crm.approval.api.ApprovalCenter;
-import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
@@ -18,7 +17,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,6 +28,9 @@ import org.springframework.web.bind.annotation.RestController;
  * 后台认证审核（说明书 02.6；流程 ⑯）。领取、通过走通用的审批接口（所以 K2 能看见"K1 审核中"，AC-02-05）；
  * 驳回要带逐项原因，走这里：{@link #reject} 交审批中心按 客户行 → 认证单 → 审批单 锁好、核对完状态，锁好之后再写 {@code kyc_reject_item}、
  * 由处理器驳回，同一个事务（PR-③ 返工 🟡5：以前先写子表再锁单，并发驳回有死锁风险，也违反"业务单先锁"；锁顺序机器检查初跑后不再自己先锁一遍）。
+ * <p>驳回和"通过"走同一条路径 {@link ApprovalDecisions}（后台的 ApprovalAdminService，PR #24 联合审查 🟡3）：以前这里用请求上下文自己拼审批人——
+ * 没锁审批人（角色行 → 角色权限点 → 员工行，驳回前被禁用 / 降权照样能驳）、关联客户号传 null（自己的单也能驳）、
+ * 领取过期时整个事务回滚（"放回待领取"没落库）、原因没查控制字符。现在事务由 ApprovalDecisions 开，这个类不加 {@code @Transactional}。
  * <p>看证件图要 KH-03（销售没有任何入口，MG-8）；撤销认证 KH-13；重置驳回次数 KH-04。
  * <p>时间一律用注入的 {@link Clock}（以前用 {@code Clock.systemUTC()}，用例拨不了表）。
  */
@@ -41,11 +42,11 @@ public class AdminKycController {
   static final int REASON_TEXT_MAX = 500;
 
   private final Kyc kyc;
-  private final ApprovalCenter approvals;
+  private final ApprovalDecisions approvals;
   private final JdbcTemplate jdbc;
   private final Clock clock;
 
-  public AdminKycController(Kyc kyc, ApprovalCenter approvals, JdbcTemplate jdbc, Clock clock) {
+  public AdminKycController(Kyc kyc, ApprovalDecisions approvals, JdbcTemplate jdbc, Clock clock) {
     this.kyc = kyc;
     this.approvals = approvals;
     this.jdbc = jdbc;
@@ -64,7 +65,6 @@ public class AdminKycController {
 
   @PostMapping("/approvals/{approvalId}/reject")
   @RequiresPermission("SP-02")
-  @Transactional
   public Map<String, Object> reject(@PathVariable long approvalId, @RequestBody RejectRequest body, HttpServletRequest req) {
     if (body == null || body.items() == null || body.items().isEmpty()) throw new BizException(400, "REJECT_ITEMS_REQUIRED", "请勾选要驳回的项");
     if (body.reason() != null && body.reason().codePointCount(0, body.reason().length()) > REASON_TEXT_MAX) {
@@ -88,7 +88,7 @@ public class AdminKycController {
       }
     }
     LocalDateTime now = ClockConfig.utc(clock);
-    approvals.reject(reviewer(req), approvalId, body.reason(), a -> {
+    approvals.reject(AdminContext.of(req), approvalId, body.reason(), a -> {
       for (RejectItem i : body.items()) {
         jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
             + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId,
@@ -135,11 +135,5 @@ public class AdminKycController {
     } catch (NumberFormatException e) {
       throw new BizException(404, "NOT_FOUND", "没有这张认证单");
     }
-  }
-
-  /** 审批中心要的 Reviewer：员工号、名字、邮箱、超管、权限点、关联客户号、IP */
-  private static Reviewer reviewer(HttpServletRequest req) {
-    AdminContext c = AdminContext.of(req);
-    return new Reviewer(c.staffId(), c.name(), c.email(), c.superAdmin(), c.perms(), null, ClientIp.of(req));
   }
 }

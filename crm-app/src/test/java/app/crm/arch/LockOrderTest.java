@@ -226,6 +226,111 @@ class LockOrderTest {
     one(run(svc), LockOrder.R_COMPILE, at(svc, "NoSuchClass"));
   }
 
+  // ------------------------------------------------------------------ PR #24 联合审查 🟡1 补的四样：每样反例（只违反规则 1，正好报一条）+ 不该报的
+
+  static final String TX = "org.springframework.transaction.support.TransactionTemplate tx;\n";
+
+  @Test
+  @DisplayName("★循环 反例：一个事务里循环逐张\"锁客户行 → 锁审批单\"，第二圈的客户行排在第一圈的审批单之后（批量领取以前的写法，ApprovalCenter.claimBatch:285）")
+  void 循环第二圈() {
+    String svc = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) {\n for (long id : ids) {\n cust(id); // C\n appr(id); // A\n }\n }\n"
+        + " void cust(long id) { " + CUSTOMER + " }\n void appr(long id) { " + APPROVAL + " }\n}\n";
+    one(run(svc), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(svc, "void appr"), at(svc, "void cust"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("★循环 反例：while 循环、forEach 的 lambda 也走两遍")
+  void 循环第二圈_while和forEach() {
+    String w = "class Svc { Db db;\n @Transactional void entry() {\n int i = 0;\n while (i++ < 3) {\n " + CUSTOMER + "\n " + APPROVAL + "\n }\n }\n}\n";
+    one(run(w), LockOrder.R_ORDER, "「审批单」", "「客户行」");
+    String f = "class Svc { Db db;\n @Transactional void entry(java.util.List<Long> ids) {\n ids.forEach(id -> {\n " + CUSTOMER + "\n " + APPROVAL + "\n });\n }\n}\n";
+    one(run(f), LockOrder.R_ORDER, "「审批单」", "「客户行」");
+  }
+
+  @Test
+  @DisplayName("★循环 不报：循环里每张单一个 tx.execute（外面没有事务，每张单一个新事务，现在的批量领取）；集合表达式、初始化只算一次；循环里只锁同一层")
+  void 循环_不报() {
+    String svc = "class Svc { Db db; " + TX + " void batch(java.util.List<Long> ids) {\n for (long id : ids) tx.execute(s -> { cust(id); appr(id); return 1; });\n }\n"
+        + " @Transactional void entry(java.util.List<Long> ids) {\n for (long id : custs(ids)) { appr(id); }\n }\n"
+        + " @Transactional void entry2() {\n for (int i = first(); i < 3; i++) { appr(i); }\n }\n"
+        + " java.util.List<Long> custs(java.util.List<Long> ids) { " + CUSTOMER + " return ids; }\n int first() { " + CUSTOMER + " return 0; }\n"
+        + " void cust(long id) { " + CUSTOMER + " }\n void appr(long id) { " + APPROVAL + " }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("★循环 反例：外面已经在事务里时，循环里的 tx.execute 并进外层事务，照样报第二圈")
+  void 循环_事务模板并进外层() {
+    String svc = "class Svc { Db db; " + TX + " @Transactional void batch(java.util.List<Long> ids) {\n for (long id : ids) tx.execute(s -> { cust(id); appr(id); return 1; });\n }\n"
+        + " void cust(long id) { " + CUSTOMER + " }\n void appr(long id) { " + APPROVAL + " }\n}\n";
+    one(run(svc), LockOrder.R_ORDER, "「审批单」", "「客户行」", "fx.Svc#batch");
+  }
+
+  /** 审批中心的形状：reject(id, afterLocked) 先锁审批单，锁好之后才调 afterLocked */
+  static final String CENTER = "class Center { Db db;\n void reject(long id, java.util.function.Consumer<Long> afterLocked) {\n " + APPROVAL + "\n afterLocked.accept(id);\n }\n"
+      + " void rejectQuietly(long id) { reject(id, x -> {}); }\n"
+      + " void pass(long id, java.util.function.Consumer<Long> then) { reject(id, then); }\n}\n";
+
+  @Test
+  @DisplayName("★延后执行的 lambda 反例：reject(…, afterLocked) 的 lambda 写在调用处，但在被调方锁好审批单之后才执行——里面锁客户行要报（以前按源码位置排，漏报）")
+  void 延后lambda() {
+    String svc = CENTER + "class Svc { Db db; Center c;\n @Transactional void entry() {\n c.reject(1L, id -> {\n " + CUSTOMER + " // C\n });\n }\n}\n";
+    one(run(svc), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(svc, "// C"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("★延后执行的方法引用反例：经一层转手（pass → reject）照样跟到调用点；被调方只存起来不调的，保守在被调方结束的地方展开")
+  void 延后方法引用_转手和存起来() {
+    String pass = CENTER + "class Svc { Db db; Center c;\n @Transactional void entry() { c.pass(1L, this::lockCustomer); }\n void lockCustomer(long id) { " + CUSTOMER + " }\n}\n";
+    one(run(pass), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(pass, "void lockCustomer"));
+    String kept = "class Later { Db db; java.util.function.Consumer<Long> kept;\n void later(long id, java.util.function.Consumer<Long> then) { kept = then; " + APPROVAL + " }\n}\n"
+        + "class Svc { Db db; Later c;\n @Transactional void entry() { c.later(1L, id -> { " + CUSTOMER + " }); }\n}\n";
+    one(run(kept), LockOrder.R_ORDER, "「审批单」", "「客户行」");
+  }
+
+  @Test
+  @DisplayName("★延后执行的 lambda 不报：afterLocked 里只锁更后面的层（审批步骤）或不加锁；被调方调 afterLocked 之前先锁客户行再锁审批单")
+  void 延后lambda_不报() {
+    String svc = CENTER + "class Svc { Db db; Center c;\n @Transactional void entry() {\n " + CUSTOMER + "\n c.reject(1L, id -> db.query(\"SELECT s.id FROM approval_step s WHERE s.approval_id = ? FOR UPDATE OF s\", id));\n }\n"
+        + " @Transactional void quiet() { " + CUSTOMER + " c.rejectQuietly(2L); }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
+
+  static final String EVENTS = "class Ev {}\nclass OtherEv {}\n";
+
+  @Test
+  @DisplayName("★同步事件监听反例：锁审批单之后 publishEvent，同步 @EventListener 里锁客户行要报（以前当成没人调 / 从空状态走）；监听器自带 @Transactional 也一样")
+  void 事件监听() {
+    String plain = EVENTS + "class L { Db db;\n @org.springframework.context.event.EventListener void on(Ev e) { " + CUSTOMER + " }\n}\n"
+        + "class Svc { Db db; org.springframework.context.ApplicationEventPublisher events;\n @Transactional void entry() { " + APPROVAL + " events.publishEvent(new Ev()); }\n}\n";
+    one(run(plain), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(plain, "void on(Ev e)"), "fx.Svc#entry");
+    String tx = EVENTS + "class L { Db db;\n @org.springframework.context.event.EventListener @Transactional void on(Ev e) { " + CUSTOMER + " }\n}\n"
+        + "class Svc { Db db; org.springframework.context.ApplicationEventPublisher events;\n @Transactional void entry() { " + APPROVAL + " events.publishEvent(new Ev()); }\n}\n";
+    one(run(tx), LockOrder.R_ORDER, "「审批单」", "「客户行」", at(tx, "void on(Ev e)"));
+  }
+
+  @Test
+  @DisplayName("★同步事件监听不报：监听别的事件类型的不展开；监听器只锁更后面的层；@TransactionalEventListener（提交后才执行）不带发布方的锁")
+  void 事件监听_不报() {
+    String svc = EVENTS + "class L { Db db;\n @org.springframework.context.event.EventListener @Transactional void other(OtherEv e) { " + CUSTOMER + " }\n"
+        + " @org.springframework.context.event.EventListener void on(Ev e) { db.query(\"SELECT s.id FROM approval_step s WHERE s.approval_id = 1 FOR UPDATE OF s\"); }\n"
+        + " @org.springframework.transaction.event.TransactionalEventListener @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)"
+        + " void after(Ev e) { " + CUSTOMER + " }\n}\n"
+        + "class Svc { Db db; org.springframework.context.ApplicationEventPublisher events;\n @Transactional void entry() { " + APPROVAL + " events.publishEvent(new Ev()); }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("★事务外的加锁读：从不在事务里的方法（controller）出发，调到 @Transactional 才算进事务；事务外执行的加锁读按规则 5 报")
+  void 事务外() {
+    String svc = "class Svc { Db db; Tx t;\n void controller() { t.run(id -> { " + CUSTOMER + " }); " + KYC + " }\n}\n"
+        + "class Tx { Db db; @Transactional void run(java.util.function.LongConsumer f) { " + APPROVAL + " f.accept(1L); } }\n";
+    List<String> p = run(svc).problems();
+    assertThat(p).as(p.toString()).hasSize(2);
+    assertThat(p).anyMatch(x -> x.contains(LockOrder.R_ORDER) && x.contains("「审批单」") && x.contains("「客户行」") && x.contains("fx.Svc#controller"));
+    assertThat(p).anyMatch(x -> x.contains(LockOrder.R_ENTRY) && x.contains(at(svc, "void controller")) && x.contains("走不到任何事务入口"));
+  }
+
   // ------------------------------------------------------------------ 不该报的
 
   @Test

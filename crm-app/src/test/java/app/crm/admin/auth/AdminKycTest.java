@@ -284,7 +284,9 @@ class AdminKycTest extends ApprovalTestSupport {
   /**
    * 锁顺序机器检查初跑查出的 A 类（Amos 2026-12-12 定改代码）：KYC 驳回接口以前自己先锁 客户行 → 认证单 → 审批单，再进审批中心又锁一遍；
    * 通过 / 驳回交回处理器时又重锁认证单。现在由审批中心锁一次、把锁住的认证单（KycService.ReviewLock）交回处理器。
-   * 真并发两个方向各 5 轮（闸门卡客户行）：先排队的生效，另一个 409，没有 500、不死锁；单子、审批单、客户状态、驳回项一致。
+   * 真并发两个方向各 5 轮（闸门卡客户行）：先排队的生效，另一个 409 FINISHED，没有 500、不死锁；单子、审批单、客户状态、驳回项一致。
+   * <p>这组和下面"驳回对重置"五轮只防回归、证明不了修复（PR #24 联合审查 🟡2：在 staging 旧代码上也全过——旧写法重锁的是本事务已锁着的同一行，
+   * 碰不出死锁）；旧写法由 {@code LockOrderTest}（锁顺序机器检查）拦。能证明修复的是"批量领取单号交错"那条（旧代码 5 轮 5 次死锁）。
    */
   void approveVsReject(boolean approveFirst) throws Exception {
     for (int i = 0; i < 5; i++) {
@@ -305,6 +307,7 @@ class AdminKycTest extends ApprovalTestSupport {
       String round = "第 " + (i + 1) + " 轮 " + r;
       assertThat(r.get(0).toString()).as(round).isEqualTo("200 OK");
       assertThat(r.get(1).status()).as(round).isEqualTo(409);
+      assertThat(r.get(1).code()).as(round + "：后到的一方看到单子已结束（PR #24 联合审查 🟡2，精确到错误码）").isEqualTo("FINISHED");
       assertThat(appStatus(app)).as(round).isEqualTo(approveFirst ? "APPROVED" : "REJECTED");
       assertThat(statusOf(approval)).as(round).isEqualTo(approveFirst ? "APPROVED" : "REJECTED");
       assertThat(customerRow(cid).get("status")).as(round).isEqualTo(approveFirst ? "ACTIVE" : custBefore);
@@ -357,6 +360,180 @@ class AdminKycTest extends ApprovalTestSupport {
   @DisplayName("A 类（锁顺序机器检查初跑）：重置驳回次数在前、第 3 次驳回在后，5 轮：两个都 200，不死锁，驳回只算 1 次、不锁")
   void 驳回对重置_五轮_重置在前() throws Exception {
     rejectVsReset(false);
+  }
+
+  /** 交一份认证、领好、驳回，返回这张（已结束的）审批单 */
+  long rejectedApproval(long cid, Who cs) throws Exception {
+    long approval = approvalOf(submit(cid));
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isOk());
+    return approval;
+  }
+
+  org.springframework.test.web.servlet.MvcResult claimBatch(Who k, List<Long> ids) {
+    try {
+      return post("/api/admin/approvals/claim-batch", k, Map.of("ids", ids)).andReturn();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * PR #24 联合审查 🟡1（锁顺序检查"循环只走一遍"漏报的存量）：批量领取以前在<b>一个事务里</b>按单号逐张"锁业务单 → 锁审批单"，
+   * 第二张单的客户行排在第一张单的审批单之后（循环第二圈回头锁低层）。两个客户 X、Y 各有一张已驳回的旧单和一张新交的单，单号 X1 &lt; Y1 &lt; X2 &lt; Y2；
+   * K1 批量领 [X1, Y2]、K2 批量领 [Y1, X2]：K1 拿着客户 X 等客户 Y，K2 拿着客户 Y 等客户 X → 死锁（旧代码 5 轮 5 次，输的一方整批回 409 STATE_CHANGED）。
+   * 闸门卡 X1 的审批单：K1 锁好客户 X、认证单 X1 后在闸门上排队；K2 锁好客户 Y、做完 Y1，到 X2 去等客户 X；两个都在等锁后放开闸门。
+   * 现在每张单单独一个事务（ApprovalAdminService.claimBatch），一个事务里只锁一张单的业务单和审批单：两个都 200，各领到 1 张、跳过 1 张（AC-16-52 的语义）。
+   */
+  @Test
+  @DisplayName("🟡1 真并发 5 轮：两个批量领取单号交错（[X1, Y2] 和 [Y1, X2]，X1、Y1 已驳回），每张单单独一个事务、不死锁：两个都 200，各领到 1 张、跳过 1 张（旧代码一个事务锁多张 → 死锁 409）")
+  void 批量领取单号交错不死锁() throws Exception {
+    for (int i = 0; i < 5; i++) {
+      redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+        c.serverCommands().flushDb();
+        return null;
+      });
+      Who cs = who("cs", "客服驳回" + i);
+      Who k1 = who("cs", "客服批量甲" + i);
+      Who k2 = who("cs", "客服批量乙" + i);
+      long x = customer();
+      long y = customer();
+      long x1 = rejectedApproval(x, cs);
+      long y1 = rejectedApproval(y, cs);
+      long x2 = approvalOf(submit(x));
+      long y2 = approvalOf(submit(y));
+      assertThat(List.of(x1, y1, x2, y2)).as("单号 X1 < Y1 < X2 < Y2").isSorted();
+      var ra = new java.util.concurrent.atomic.AtomicReference<org.springframework.test.web.servlet.MvcResult>();
+      var rb = new java.util.concurrent.atomic.AtomicReference<org.springframework.test.web.servlet.MvcResult>();
+      List<Res> r = race("SELECT a.id FROM approval a WHERE a.id = ? FOR UPDATE OF a", x1,
+          () -> ra.updateAndGet(o -> claimBatch(k1, List.of(x1, y2))), () -> rb.updateAndGet(o -> claimBatch(k2, List.of(y1, x2))));
+      String round = "第 " + (i + 1) + " 轮 " + r;
+      assertThat(r).as(round + "：不死锁（死锁时输的一方整批回滚成 409 STATE_CHANGED）").extracting(Object::toString).containsExactly("200 OK", "200 OK");
+      for (var n : List.of(body(ra.get()), body(rb.get()))) {
+        assertThat(n.get("claimed").asInt()).as(round).isEqualTo(1);
+        assertThat(n.get("skipped").asInt()).as(round).isEqualTo(1);
+      }
+      assertThat(claimedBy(y2)).as(round).isEqualTo(k1.id());
+      assertThat(claimedBy(x2)).as(round).isEqualTo(k2.id());
+      assertThat(statusOf(x1)).as(round).isEqualTo("REJECTED");
+      assertThat(statusOf(y1)).as(round).isEqualTo("REJECTED");
+      assertThat(audits(x2, "领取")).as(round).isEqualTo(1);
+      assertThat(audits(y2, "领取")).as(round).isEqualTo(1);
+    }
+  }
+
+  // ------------------------------------------------------------------ PR #24 联合审查 🟡3：KYC 驳回走和"通过"同一条路径（ApprovalDecisions）
+
+  /** 驳回被拒后什么都没留下：没有驳回项、认证单还是 SUBMITTED、审批单不是 REJECTED、驳回审计条数没变（rejectAudits 是被拒之前读的）、没有 E-06 */
+  void noRejectSideEffects(long cid, long app, long approval, long rejectAudits, String why) {
+    assertThat(rejectItems(app)).as(why + "：不留驳回项").isZero();
+    assertThat(appStatus(app)).as(why).isEqualTo("SUBMITTED");
+    assertThat(statusOf(approval)).as(why).isNotEqualTo("REJECTED");
+    assertThat(audits(approval, "驳回")).as(why).isEqualTo(rejectAudits);
+    assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-06'", cid)).as(why).isZero();
+  }
+
+  /** 超管新建一个带 SP-01、SP-02（KYC 的审核权限点）的角色，放一位员工进去、领好这张单 */
+  record Custom(long role, Who t) {}
+
+  Custom reviewerInNewRole(Who sa, long approval) throws Exception {
+    long role = body(post("/api/admin/roles", sa, Map.of("name", "认证审核员" + System.nanoTime() % 1_000_000, "dataScope", "ALL", "perms",
+        List.of("SP-01", "SP-02", "KH-01"), "reason", "测试", "confirm", true)).andExpect(status().isOk())).get("id").asLong();
+    Staff t = staff("cs", "认证审核员T");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", role, t.id());
+    Who w = new Who(t, login(t, OFFICE_IP));
+    post("/api/admin/approvals/" + approval + "/claim", w).andExpect(status().isOk());
+    return new Custom(role, w);
+  }
+
+  @Test
+  @DisplayName("🟡3 驳回前审批人被禁用（禁用先排队、驳回后排队，闸门卡审批人的员工行）：驳回在锁审批人时等禁用提交、看到已禁用 → 401，什么都不留（以前不锁审批人，照样驳回成功）")
+  void 驳回前审批人被禁用() throws Exception {
+    Who sa = who("sa", "超管禁用");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Custom c = reviewerInNewRole(sa, approval);
+    long rejectAudits = audits(approval, "驳回");
+    List<Res> r = race("SELECT s.id FROM staff s WHERE s.id = ? FOR UPDATE OF s", c.t().id(),
+        () -> post("/api/admin/staff/" + c.t().id() + "/disable", sa, req()).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", c.t(), rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andReturn());
+    assertThat(r).as("禁用成功；驳回看到已禁用").extracting(Object::toString).containsExactly("200 OK", "401 UNAUTHORIZED");
+    noRejectSideEffects(cid, app, approval, rejectAudits, "被禁用的人驳回");
+    assertThat(statusOf(approval)).as("禁用把他手上的单放回待领取").isEqualTo("PENDING");
+    assertThat(lastReleaseWhy(approval)).isEqualTo("STAFF_DISABLED");
+  }
+
+  @Test
+  @DisplayName("🟡3 驳回前审批人被降权（收回 SP-02 先排队、驳回后排队，闸门卡角色行）：驳回在锁角色行时等编辑提交、按新权限点看不到这张单 → 404，什么都不留（以前用请求上下文里的旧权限点照样驳回）")
+  void 驳回前审批人被降权() throws Exception {
+    Who sa = who("sa", "超管降权");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Custom c = reviewerInNewRole(sa, approval);
+    String name = jdbc.queryForObject("SELECT name FROM role WHERE id = ?", String.class, c.role());
+    int v = jdbc.queryForObject("SELECT version FROM role WHERE id = ?", Integer.class, c.role());
+    Map<String, Object> edit = Map.of("name", name, "dataScope", "ALL", "perms", List.of("SP-01", "KH-01"), "version", v, "reason", "收回认证审核", "confirm", true);
+    long rejectAudits = audits(approval, "驳回");
+    List<Res> r = race("SELECT r.id FROM role r WHERE r.id = ? FOR UPDATE OF r", c.role(), () -> post("/api/admin/roles/" + c.role(), sa, edit).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", c.t(), rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andReturn());
+    assertThat(r).as("编辑角色成功；驳回按新权限点看不到这张单").extracting(Object::toString).containsExactly("200 OK", "404 NOT_FOUND");
+    noRejectSideEffects(cid, app, approval, rejectAudits, "降权后驳回");
+    assertThat(statusOf(approval)).isEqualTo("PENDING");
+    assertThat(lastReleaseWhy(approval)).isEqualTo("PERM_CHANGED");
+  }
+
+  @Test
+  @DisplayName("🟡3 审批人档案关联的客户号就是被审的客户（领取之后才关联上）：驳回 403 SELF_CUSTOMER，什么都不留（以前关联客户号传 null，自己的单也能驳）")
+  void 驳回自己作为客户的单() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服本人");
+    jdbc.update("UPDATE staff SET linked_customer_id = ? WHERE id = ?", cid, cs.id());
+    long rejectAudits = audits(approval, "驳回");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SELF_CUSTOMER"));
+    noRejectSideEffects(cid, app, approval, rejectAudits, "驳回自己的单");
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+  }
+
+  @Test
+  @DisplayName("🟡3 领取正好满 30 分钟时驳回：409 CLAIM_EXPIRED，单子放回待领取这一步落库（一条释放审计、TIMEOUT），没有驳回项（以前整个事务回滚，释放没落库）")
+  void 驳回时领取已过期() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服过期");
+    clock.set(clock.instant().plus(java.time.Duration.ofMinutes(30)));
+    Who k = relogin(cs);
+    long rejectAudits = audits(approval, "驳回");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", k, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("CLAIM_EXPIRED"));
+    noRejectSideEffects(cid, app, approval, rejectAudits, "过期后驳回");
+    assertThat(statusOf(approval)).as("放回待领取落库了").isEqualTo("PENDING");
+    assertThat(claimedBy(approval)).isNull();
+    assertThat(audits(approval, "释放")).isEqualTo(1);
+    assertThat(lastReleaseWhy(approval)).isEqualTo("TIMEOUT");
+  }
+
+  @Test
+  @DisplayName("🟡3 驳回原因里有控制字符、方向控制符：400 REASON_BAD_CHAR（和通用驳回同一套字符检查），什么都不留；换行可以")
+  void 驳回原因有控制字符() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服字符");
+    long rejectAudits = audits(approval, "驳回");
+    for (String bad : List.of("看不清\u0007", "看不清\u202E", "看\u0000不清")) {
+      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", bad)).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value("REASON_BAD_CHAR"));
+    }
+    noRejectSideEffects(cid, app, approval, rejectAudits, "原因有控制字符");
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "正面\n看不清")).andExpect(status().isOk());
+    assertThat(statusOf(approval)).isEqualTo("REJECTED");
   }
 
   @Test

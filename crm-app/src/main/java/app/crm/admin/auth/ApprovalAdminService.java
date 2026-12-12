@@ -1,17 +1,23 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.ApprovalDecisions;
+import app.crm.approval.api.Approval;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.approval.api.ClaimExpiredException;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.error.BizException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -19,16 +25,19 @@ import tools.jackson.databind.json.JsonMapper;
  * 在锁内核对他在职、角色没变、这一刻的权限点，再交给 {@link ApprovalCenter}（接着锁业务单 → 审批单）。
  * 这样"编辑角色去掉权限点 / 改员工角色 / 禁用员工"和"领取 / 审批"串行：前者先做完，后者看到的是新权限；后者先做完，前者在同一个事务里把他手上的单释放掉。
  * 写进审计的文字（驳回原因、测试单的"审什么"、挂起原因）在这里按员工名同一套规则查字符（控制字符、方向控制符、看不见的字），驳回原因可以换行。
+ * 别的模块的后台接口（KYC 驳回）经 {@link ApprovalDecisions} 走同一条路径（PR #24 联合审查 🟡3）。
  */
 @Service
-public class ApprovalAdminService {
+public class ApprovalAdminService implements ApprovalDecisions {
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private final StaffAuthRepo repo;
   private final ApprovalCenter center;
+  private final TransactionTemplate tx;
 
-  ApprovalAdminService(StaffAuthRepo repo, ApprovalCenter center) {
+  ApprovalAdminService(StaffAuthRepo repo, ApprovalCenter center, PlatformTransactionManager txm) {
     this.repo = repo;
     this.center = center;
+    this.tx = new TransactionTemplate(txm);
   }
 
   /** 角色的权限点能不能审某种类型（审核权限点 + SP-01；超管全部能审）：释放手上的单时按它判断 */
@@ -90,9 +99,19 @@ public class ApprovalAdminService {
     return center.claim(lockReviewer(ctx), id);
   }
 
-  @Transactional
+  /**
+   * 批量领取（R-16-03、AC-16-52）：<b>每张单单独一个事务</b>，事务里先锁操作人、再领这一张（PR #24 联合审查 🟡1）。
+   * 以前整批一个事务：第二张单的客户行排在第一张单的审批单之后，两个单号交错的批量领取互相等客户行死锁（AdminKycTest 真并发 5 轮 5 次）。
+   * 现在一个事务里只锁一张单的业务单和审批单，和单张领取一样。领不到的跳过；操作人中途被禁用 / 改了角色时，下一张在锁操作人时被拒（401 / 403），
+   * 已经领到的那几张由禁用 / 改角色在它自己的事务里释放（和单张领取先后发生时一样）。先单独锁一次操作人：身份不对时和以前一样先回 401 / 403，再看单号。
+   * 这个方法本身不开事务（不加 @Transactional），不然每张单的事务会并进外层、又变回一个事务锁多张。
+   */
   public Map<String, Object> claimBatch(AdminContext ctx, List<Long> ids) {
-    return center.claimBatch(lockReviewer(ctx), ids);
+    tx.executeWithoutResult(st -> lockReviewer(ctx));
+    List<Long> sorted = ApprovalCenter.batchIds(ids);
+    List<String> codes = new ArrayList<>();
+    for (long id : sorted) codes.add(tx.execute(st -> center.claimOne(lockReviewer(ctx), id)));
+    return ApprovalCenter.batchResult(sorted, codes);
   }
 
   @Transactional
@@ -110,6 +129,14 @@ public class ApprovalAdminService {
   public void reject(AdminContext ctx, long id, String reason) {
     String r = text(reason, ApprovalCenter.REASON_MAX, "REASON_REQUIRED", "驳回原因", true);
     center.reject(lockReviewer(ctx), id, r);
+  }
+
+  /** 带"锁好之后"动作的驳回（KYC 驳回写逐项原因）：和上面同一条路径——查原因字符、锁操作人（带关联客户号）、领取过期放回要提交 */
+  @Override
+  @Transactional(noRollbackFor = ClaimExpiredException.class)
+  public void reject(AdminContext ctx, long id, String reason, Consumer<Approval> afterLocked) {
+    String r = text(reason, ApprovalCenter.REASON_MAX, "REASON_REQUIRED", "驳回原因", true);
+    center.reject(lockReviewer(ctx), id, r, afterLocked);
   }
 
   @Transactional

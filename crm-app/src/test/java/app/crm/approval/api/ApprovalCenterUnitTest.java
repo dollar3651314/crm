@@ -188,7 +188,9 @@ class ApprovalCenterUnitTest {
       assertThat(e.status()).isEqualTo(404);
       assertThat(e.code()).isEqualTo("NOT_FOUND");
     }
-    assertThat(c.claimBatch(r, List.of(1L)).get("items")).asList().singleElement().isEqualTo(java.util.Map.of("id", 1L, "code", "NOT_FOUND"));
+    // 批量领取每张单单独一个事务（PR #24 联合审查 🟡1）：每张走 claimOne，结果按 batchResult 拼；断言和以前一样（这一张跳过、原因 NOT_FOUND）
+    assertThat(ApprovalCenter.batchResult(List.of(1L), List.of(c.claimOne(r, 1L))).get("items")).asList().singleElement()
+        .isEqualTo(java.util.Map.of("id", 1L, "code", "NOT_FOUND"));
     verify(handler, never()).lockSubject(any());
     verify(repo, never()).lockForUpdate(anyLong());
     verifyNoInteractions(audit);
