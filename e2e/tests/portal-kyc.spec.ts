@@ -299,6 +299,8 @@ test('经 Nginx（PR #29 第 2 轮 🟡2）：速度够（约 16 KB/s）但传�
   expect(s, `${s} 秒后回 408`).toBeLessThan(126);
 });
 
+// 只覆盖 HTTP/1.1（这里的连接都是明文 HTTP/1.1，带 Content-Length）。HTTP/2 下不带长度、超过上限的请求，Nginx 回 413 之前会写一次临时文件
+// （最多一个缓冲，内存上没有影响；PR #29 第 5 轮复审 🟢，记录，不另测）。
 test('经 Nginx（PR #29 第 2 轮 🟡1）：请求体超过 16 KB 后停住，Nginx 不写临时文件——证件上传边收边转，别的接口 64 KB 以内放内存', async ({ playwright }) => {
   const me = await newCustomer(playwright, 'temp');
   const me2 = await newCustomer(playwright, 'temp2');

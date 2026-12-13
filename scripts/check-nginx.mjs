@@ -35,7 +35,7 @@
 //     另写正则 location 或 ^~ /api/portal/ 之类绕开、location 里套 if / include、BUSY / 401 不带 traceId、某个 proxy_pass 不传 X-Trace-Id、
 //     请求头超时和缓冲调大、worker_connections 调大或删掉；$crm_has_body 不看协议（tls.sh 开着 http2 时另报一条）、http.conf 里关缓冲 / 写临时文件 / satisfy / include、
 //     tls.sh 的 server 块里写上限、关缓冲、limit_conn 之类。
-//   拦不了（靠审查和 e2e）：web/tls.sh 只按上面列的指令名逐行找（它是 shell 脚本，不按 Nginx 语法解析），换个写法（变量拼出指令名）看不见；
+//   拦不了（靠审查和 e2e）：web/tls.sh 只按上面列的指令名逐行找（它是 shell 脚本，不按 Nginx 语法解析），换个写法看不见——例如变量拼出指令名，或用 printf 拼接时指令名前面紧挨着 \n（`printf '...;\nlimit_conn ...'`，这一行里 limit_conn 前面是 n 不是空白，正则就查不到）；
 //     镜像自带的 nginx.conf 里覆盖这些设置；HTTP/2 下"没登录 401"由 scripts/web-tls-check.sh ⑥ 用真 Nginx 核（CI e2e job 跑）；
 //     **路径分类**：Nginx 按解码、合并斜杠后的路径挑 location，带分号的路径（/api/admin;x/staff）在 Nginx 眼里不是 /api/admin/ 前缀、落进免登录的 /api/，
 //     而 Spring 去掉分号参数后可能路由到后台接口——Nginx 的分类和后端路由不保证一致，这里的上限、会话查询只是挡流量的前一道，

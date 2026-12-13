@@ -165,8 +165,10 @@ const chars = (s: string) => [...s].length;
  */
 export const Q_MAX_BYTES = 1000;
 const qBytes = (vals: string[]) => vals.reduce((n, v) => n + encodeURIComponent(v.trim()).length, 0);
-/** 输入框本身的字数上限：防止一下粘进几万字；真正的限制是上面的字节数 */
-const Q_MAX_CHARS = 300;
+/** 输入框本身的字数上限（showCount 显示出来）：防止一下粘进几万字；合起来的限制是上面的字节数 */
+export const Q_MAX_CHARS = 300;
+/** 字节上限折成汉字（一个汉字网址编码后 9 字节）：提示里的数字由这两个常量插值，不写死在文案里（PR #29 第 5 轮，C140） */
+export const Q_MAX_CJK = Math.floor(Q_MAX_BYTES / 9);
 
 export function DataList<T extends object, S, F extends ListState>(props: DataListProps<T, S, F>) {
   return props.state ? <DataListView {...props} state={props.state} /> : <DataListOwnState {...props} />;
@@ -198,10 +200,10 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   const textKeys = useMemo(() => filters.filter((d) => d.kind === 'search' || d.kind === 'text').map((d) => (d as { key: StrKey<F> }).key), [filters]);
   const [drafts, setDrafts] = useState<Record<string, string>>(() => Object.fromEntries(textKeys.map((k) => [k, (f[k] as string | undefined) ?? ''])));
   const [draftErr, setDraftErr] = useState('');
-  /** 这个框换成 v 以后，所有搜索框合起来超没超字节上限；超了就近提示、不发请求 */
+  /** 这个框换成 v 以后，所有搜索框合起来超没超字节上限；别的框按框里的字算（含还没回车的），超了就近提示、不发请求 */
   const tooLongQ = (key: string, v: string) => {
     if (qBytes(textKeys.map((k) => (k === key ? v : (drafts[k] ?? '')))) <= Q_MAX_BYTES) return false;
-    setDraftErr(t('dl.qTooLong'));
+    setDraftErr(t('dl.qTooLong', { perBox: Q_MAX_CHARS, maxCjk: Q_MAX_CJK }));
     return true;
   };
   const textVals = textKeys.map((k) => (f[k] as string | undefined) ?? '').join('\0');
@@ -340,6 +342,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
               <Input.Search key={d.key} allowClear aria-label={d.label} placeholder={d.label} value={drafts[d.key] ?? ''} className={d.className ?? 'f-q f-q-wide'}
                 status={draftErr ? 'error' : undefined} onChange={(e) => setDrafts((o) => ({ ...o, [d.key]: e.target.value }))}
                 maxLength={Q_MAX_CHARS}
+                showCount
                 onSearch={(v) => {
                   const x = v.trim();
                   if (tooLongQ(d.key, x)) return;
@@ -355,7 +358,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
           return (
             <Input.Search key={d.key} allowClear aria-label={d.label} placeholder={off && d.disabledHint ? d.disabledHint : d.label} value={drafts[d.key] ?? ''}
               className={d.className ?? 'f-sel'} disabled={off} data-testid={d.testId}
-              maxLength={Q_MAX_CHARS} onChange={(e) => setDrafts((o) => ({ ...o, [d.key]: e.target.value }))}
+              maxLength={Q_MAX_CHARS} showCount onChange={(e) => setDrafts((o) => ({ ...o, [d.key]: e.target.value }))}
               onSearch={(v) => {
                 if (tooLongQ(d.key, v.trim())) return;
                 setDraftErr('');

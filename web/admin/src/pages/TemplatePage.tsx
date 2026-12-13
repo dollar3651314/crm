@@ -94,6 +94,14 @@ type Part = 'subject' | 'body';
  * 设置页的标签（现在做好的三个，顺序照原型 v6：提醒邮箱、……、通知模板、审计日志）：提醒邮箱要 XT-04（第 1 批 D4-c），
  * 通知模板要 XT-06，审计日志要 XT-08（跳到审计日志页）。没有对应权限点的标签不显示。
  */
+
+/**
+ * 预览、保存被 web 的 Nginx 以 413 REQUEST_TOO_LARGE 挡下时，模板页自己的提示（PR #29 第 5 轮产品审查 🟡1）：
+ * 全局的 err.REQUEST_TOO_LARGE 只说"超过系统上限"，这里说清"正文每种语言最多 N 字"；N 用页面计数器同一个 bodyMax 插值，不写死（C140）。
+ */
+function tooLargeText(t: (k: string, o?: Record<string, unknown>) => string, e: unknown, bodyMax: number | undefined) {
+  return e instanceof ApiError && e.code === 'REQUEST_TOO_LARGE' && bodyMax ? t('tpl.tooLarge', { max: bodyMax }) : undefined;
+}
 export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' }) {
   const { t } = useTranslation();
   const me = useMe();
@@ -292,6 +300,7 @@ function TemplateEdit() {
   const navigate = useNavigate();
   const { key = '' } = useParams();
   const [src, setSrc] = useState<TemplateDetail | null>(null);
+  const bodyMax = src?.bodyMax;
   const [draft, setDraft] = useState<Record<Lang, Draft> | null>(null);
   const [lang, setLang] = useState<Lang>('zh');
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -343,12 +352,12 @@ function TemplateEdit() {
           if (my !== seq.current) return;
           setPreview(null);
           if (e instanceof ApiError && e.code === 'TEMPLATE_INVALID' && e.extra.fields) setProblems(e.extra.fields as Problems);
-          else setProblems({ _: { code: 'PREVIEW_FAILED', detail: errorText(t, e) } });
+          else setProblems({ _: { code: 'PREVIEW_FAILED', detail: tooLargeText(t, e, bodyMax) ?? errorText(t, e) } });
         })
         .finally(() => my === seq.current && setPreviewing(false));
     }, 400);
     return () => clearTimeout(timer);
-  }, [draft, key, t]);
+  }, [draft, key, t, bodyMax]);
 
   const dirty = !!src && !!draft && (['zh', 'en'] as Lang[]).some((l) => draft[l].subject !== src[l].subject || draft[l].body !== src[l].body);
 
@@ -447,7 +456,7 @@ function TemplateEdit() {
         }
       }
       if (e instanceof ApiError && e.code === 'TEMPLATE_INVALID' && e.extra.fields) setProblems(e.extra.fields as Problems);
-      setError(errorText(t, e));
+      setError(tooLargeText(t, e, src?.bodyMax) ?? errorText(t, e));
     } finally {
       setBusy(false);
     }
