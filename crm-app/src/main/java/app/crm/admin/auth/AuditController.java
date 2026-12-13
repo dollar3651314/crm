@@ -1,6 +1,7 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.audit.AuditQuery;
 import app.crm.common.web.Paging;
@@ -32,6 +33,7 @@ class AuditController {
     return new AuditQuery.Viewer(AdminContext.of(req).superAdmin());
   }
 
+  @NoDataScope("审计日志按权限点隔离（XT-08、非超管只看资金类），不按客户归属")
   @GetMapping("/api/admin/audit")
   Page<Map<String, Object>> list(@RequestParam(required = false) String category, @RequestParam(required = false) String actor,
       @RequestParam(required = false) String objectType, @RequestParam(required = false) String objectId, @RequestParam(required = false) String action,

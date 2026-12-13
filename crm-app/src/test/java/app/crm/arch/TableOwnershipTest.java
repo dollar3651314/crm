@@ -46,6 +46,7 @@ class TableOwnershipTest {
 
   /** 表 → 归属模块（common 也算一个："公共"表由 common 里的唯一入口写） */
   static final Map<String, String> OWNER = Map.ofEntries(
+      Map.entry("alert_recipient", "alert"),
       Map.entry("admin_ip_allow", "admin"), Map.entry("admin_login_ticket", "admin"), Map.entry("admin_session", "admin"), Map.entry("login_log", "admin"),
       Map.entry("permission", "admin"), Map.entry("role", "admin"), Map.entry("role_permission", "admin"), Map.entry("staff", "admin"),
       Map.entry("staff_email_code", "admin"), Map.entry("staff_invite", "admin"),

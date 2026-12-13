@@ -9,6 +9,7 @@ import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
+import app.crm.common.web.DataScope;
 import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
@@ -85,18 +86,35 @@ public class StaffService {
     m.put("resetExpired", expired);
     m.put("lastLoginAt", wall(r.lastLoginAt()));
     m.put("createdAt", wall(r.createdAt()));
+    // 角色上的数据范围（第 1 批 D4-a1）：和认证时同一套解析，库里的值认不出按 OWN 显示（和真正生效的一致）
+    m.put("dataScope", DataScope.of(r.dataScope()).name());
     return m;
   }
 
   /** 列表：每行另带能点哪些按钮（宽屏列表行里的"改角色 / 禁用 / 恢复 / 重发邀请"，原型 v6；手机上在详情页点） */
   public List<Map<String, Object>> list(AdminContext ctx) {
+    return list(ctx, null);
+  }
+
+  /**
+   * 员工列表按角色上的数据范围筛（第 1 批 D4-a1）：ALL / TEAM / OWN（大小写不论），不传或空着就是全部；别的值 400 DATA_SCOPE_INVALID
+   * （筛选参数是人点出来的，拼错了要说出来，不按 OWN 悄悄筛）。比的是解析后的值，和列表里显示的"数据范围"一致。
+   */
+  public List<Map<String, Object>> list(AdminContext ctx, String dataScope) {
+    DataScope want = dataScopeFilter(dataScope);
     int activeSa = repo.activeSuperAdmins();
     java.util.Set<Long> star = starRoles();
-    return repo.staffList().stream().map(r -> {
+    return repo.staffList().stream().filter(r -> want == null || want == DataScope.of(r.dataScope())).map(r -> {
       Map<String, Object> m = view(r);
       m.putAll(actions(ctx, r, activeSa, star));
       return m;
     }).toList();
+  }
+
+  static DataScope dataScopeFilter(String v) {
+    if (v == null || v.isBlank()) return null;
+    for (DataScope d : DataScope.values()) if (d.name().equalsIgnoreCase(v.strip())) return d;
+    throw new BizException(400, "DATA_SCOPE_INVALID", "数据范围只能是 ALL、TEAM、OWN");
   }
 
   /**

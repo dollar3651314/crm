@@ -94,6 +94,12 @@ public class ApprovalAdminService implements ApprovalDecisions {
     return Map.of("n", center.badge(r), "mine", center.mineCount(r));
   }
 
+  /** 首页待办的审批那一条：能领的单数和最早截止（第 1 批 D4-b）。测试管理员不能审批，没有这一条 */
+  public ApprovalCenter.ClaimableSummary claimableSummary(AdminContext ctx) {
+    if (ctx.testAdmin()) return new ApprovalCenter.ClaimableSummary(0, null);
+    return center.claimableSummary(view(ctx));
+  }
+
   public Map<String, Object> detail(AdminContext ctx, long id) {
     return center.detail(view(ctx), id);
   }

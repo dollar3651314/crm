@@ -240,6 +240,18 @@ test('绕过：第 1 批 D3b：通知模板的保存被拒后也要核审计（�
   assert.match(uncheckedRejections(src)[2].why, /notify_template 或 mail_outbox/);
 });
 
+test('绕过：第 1 批 D4-c：提醒邮箱接口（/api/admin/alert-recipients，加、删、重发）是高风险名单里的，被拒后只核了行数不算，要核审计（被拒前后同一条 SQL）', () => {
+  const src = [
+    t('ar1', '    long r0 = rows();\n    postJson("/api/admin/alert-recipients", OFFICE_IP, body, c).andExpect(status().isBadRequest());\n    assertThat(rows()).isEqualTo(r0);'),
+    t('ar2', '    long r0 = rows();\n    mvc.perform(delete("/api/admin/alert-recipients/" + id).cookie(c)).andExpect(status().isConflict());\n    assertThat(rows()).isEqualTo(r0);'),
+    t('ar3', '    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'alert_recipient\'");\n    postJson("/api/admin/alert-recipients/" + id + "/retry", OFFICE_IP, body, c).andExpect(status().isConflict());\n    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'alert_recipient\'")).isEqualTo(a0);'),
+    // 对照：不在名单里的接口只核行数也算核对过
+    t('other', '    long r0 = rows();\n    postJson("/api/admin/notices/read", OFFICE_IP, body, c).andExpect(status().isBadRequest());\n    assertThat(rows()).isEqualTo(r0);'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['ar1', 'ar2']);
+  assert.match(uncheckedRejections(src)[0].why, /audit_log/);
+});
+
 test('绕过：PR #17 测试审查 🟢2：审批接口被拒后也要核审计；写请求包在同目录支撑类的辅助方法里（post(url, who, body) → postJson）也认得出，审计辅助方法（audits(id)）在支撑类里也展开', () => {
   // 同目录支撑类（ApprovalTestSupport）里的辅助方法
   const pkg = [

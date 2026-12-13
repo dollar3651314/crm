@@ -80,6 +80,37 @@ public final class TemplateMailer {
     return securityAlertEmails.size();
   }
 
+  /** 能用 {@link #sendTracked} 发给指定地址的模板（只有提醒邮箱的测试邮件，第 1 批 D4-c） */
+  static final java.util.Set<TemplateKey> TRACKED = java.util.EnumSet.of(TemplateKey.ALERT_TEST);
+  /** 能用 {@link #alertAlso} 在安全提醒收件人之外再发给几个地址的模板（只有"提醒收件人被改"，技术方案 4.9：同时发给改之前的收件人） */
+  static final java.util.Set<TemplateKey> ALSO = java.util.EnumSet.of(TemplateKey.ALERT_CHANGED);
+
+  /**
+   * 按模板发给一个指定地址，返回发件箱那封信的 id（第 1 批 D4-c：提醒邮箱的测试邮件，页面按这个 id 取发件箱的最终状态）。
+   * 只许 {@link #TRACKED} 里的模板（正文只读），和业务同一事务。
+   */
+  public long sendTracked(TemplateKey key, String to, MailVars vars) {
+    if (!TRACKED.contains(key)) throw new IllegalArgumentException(key + " 不能发给指定地址，用 send / alert");
+    if (to == null || !to.contains("@")) throw new IllegalArgumentException("收件地址不对");
+    Rendered r = render(key, vars);
+    return outbox.enqueueRaw(key.kind, to.strip(), r.subject(), r.body());
+  }
+
+  /**
+   * 安全类提醒，收件人 = {@code SECURITY_ALERT_EMAILS} 加上 also 里的地址（第 1 批 D4-c，技术方案 4.9"改提醒收件人也发安全类提醒，并且同时发给改之前的收件人"）。
+   * 只许 {@link #ALSO} 里的模板；地址按小写去重、不像邮箱的丢掉，安全提醒收件人在前。返回发了几封。
+   */
+  public int alertAlso(TemplateKey key, java.util.Collection<String> also, MailVars vars) {
+    if (!ALSO.contains(key)) throw new IllegalArgumentException(key + " 只能发给安全提醒收件人，用 alert");
+    Rendered r = render(key, vars);
+    if (securityAlertEmails.isEmpty()) log.error("没有安全类提醒收件人（SECURITY_ALERT_EMAILS 为空）：{} 只发给了改之前的收件人", key.kind);
+    java.util.Map<String, String> to = new java.util.LinkedHashMap<>();
+    for (String t : securityAlertEmails) to.putIfAbsent(t.strip().toLowerCase(java.util.Locale.ROOT), t.strip());
+    if (also != null) for (String t : also) if (t != null && t.contains("@")) to.putIfAbsent(t.strip().toLowerCase(java.util.Locale.ROOT), t.strip());
+    for (String t : to.values()) outbox.enqueueRaw(key.kind, t, r.subject(), r.body());
+    return to.size();
+  }
+
   public static final String TEMPLATE_CHECK_KIND = "TEMPLATE_CHECK";
 
   /**

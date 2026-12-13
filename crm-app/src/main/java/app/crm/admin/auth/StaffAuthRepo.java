@@ -162,6 +162,12 @@ class StaffAuthRepo {
     jdbc.update("UPDATE staff_email_code SET used_at = ? WHERE id = ?", now, id);
   }
 
+  /** 本人角色上的数据范围（R-31-02，第 1 批 D4-a1）；角色停用了也照样给（停用的角色没有权限点，看不到任何列表）；没有这个员工返回 null（按 OWN 算） */
+  String dataScopeOf(long staffId) {
+    List<String> l = jdbc.queryForList("SELECT r.data_scope FROM role r JOIN staff s ON s.role_id = r.id WHERE s.id = ?", String.class, staffId);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
   /** 员工所在角色的权限点（超管不靠这里，按全部算）。角色停用了就一个都没有（PR #12 运维安全审查 🟢2：恢复也会拦，这里是第二道） */
   List<String> permsOf(long staffId) {
     return jdbc.queryForList("SELECT rp.perm_code FROM role_permission rp JOIN staff s ON s.role_id = rp.role_id JOIN role r ON r.id = s.role_id"
@@ -178,19 +184,38 @@ class StaffAuthRepo {
   // ---------------------------------------------------------------- 员工页、邀请（第 1 批 C）
 
   record StaffRow(long id, String email, String name, long roleId, String roleName, String roleCode, String status, boolean has2fa,
-      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt, String roleStatus) {}
+      LocalDateTime totpResetAt, LocalDateTime lastLoginAt, LocalDateTime createdAt, String roleStatus, String dataScope) {}
 
   record RoleRow(long id, String code, String name, String status) {}
 
   record Invite(String hash, long staffId, LocalDateTime expiresAt, LocalDateTime usedAt, LocalDateTime revokedAt) {}
 
   private static final String ROW_COLS = "s.id, s.email, s.name, s.role_id, r.name AS role_name, r.code AS role_code, s.status,"
-      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at, r.status AS role_status";
+      + " s.totp_secret_enc IS NOT NULL AS has2fa, s.totp_reset_at, s.last_login_at, s.created_at, r.status AS role_status, r.data_scope";
 
   private static StaffRow row(ResultSet rs, int i) throws SQLException {
     return new StaffRow(rs.getLong("id"), rs.getString("email"), rs.getString("name"), rs.getLong("role_id"), rs.getString("role_name"),
         rs.getString("role_code"), rs.getString("status"), rs.getBoolean("has2fa"), rs.getObject("totp_reset_at", LocalDateTime.class),
-        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class), rs.getString("role_status"));
+        rs.getObject("last_login_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class), rs.getString("role_status"),
+        rs.getString("data_scope"));
+  }
+
+  /**
+   * 还没绑 2FA 的员工（首页待办，第 1 批 D4-b）：已邀请（还没激活）的，和在职但 2FA 被重置、还没重新绑的。按 id 排。
+   * inviteExpiresAt：已邀请的那条有效邀请（没用、没作废）的到期时刻，没有就是 null；totpResetAt：重置的时刻。
+   */
+  /**
+   * 没绑 2FA 的员工（首页待办）。inviteExpiresAt = 没用过、没作废的邀请里最晚的到期时刻（过期的也算，过期了就是超时）；
+   * 一条都没有（全被作废了）就是 null。roleCode 用来判看的人能不能对他重发邀请（超管只有超管能邀请）。
+   */
+  record No2fa(long id, String name, String status, String roleCode, LocalDateTime inviteExpiresAt, LocalDateTime totpResetAt) {}
+
+  List<No2fa> without2fa() {
+    return jdbc.query("SELECT s.id, s.name, s.status, r.code AS role_code, s.totp_reset_at,"
+        + " (SELECT MAX(i.expires_at) FROM staff_invite i WHERE i.staff_id = s.id AND i.used_at IS NULL AND i.revoked_at IS NULL) AS invite_expires_at"
+        + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.totp_secret_enc IS NULL AND s.status IN ('INVITED', 'ACTIVE') ORDER BY s.id",
+        (rs, i) -> new No2fa(rs.getLong("id"), rs.getString("name"), rs.getString("status"), rs.getString("role_code"),
+            rs.getObject("invite_expires_at", LocalDateTime.class), rs.getObject("totp_reset_at", LocalDateTime.class)));
   }
 
   List<StaffRow> staffList() {

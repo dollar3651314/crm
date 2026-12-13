@@ -4,6 +4,7 @@
     "/api/admin/approvals": ["tab"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
     "/api/admin/audit/options": ["from", "span", "to"],
-    "/api/admin/notices": ["after", "from", "q", "read", "size", "sort", "span", "to", "type"]
+    "/api/admin/notices": ["after", "from", "q", "read", "size", "sort", "span", "to", "type"],
+    "/api/admin/staff": ["dataScope"]
   }
 }

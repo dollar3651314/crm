@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -17,6 +18,7 @@ import java.util.Set;
 import java.util.stream.BaseStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.MethodIntrospector;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
@@ -32,6 +34,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.SessionAttribute;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
  * 机器检查 M4（第 1 批 D3a，D3 方案；PR #17 运维审查要列表分页，"从第一个就分页"）：后台的列表接口都分页。读编译后的类（ArchUnit 导入 + 反射读注解），
@@ -43,12 +47,15 @@ import org.springframework.web.bind.annotation.SessionAttribute;
  *       要么在 {@link #EXEMPT}（D3 之前就有、还没分页的列表；只减不增，补了分页就删掉）；</li>
  *   <li>两张表里的每一条都要对得上一个真的接口（代码删了、改了就删掉登记），EXEMPT 不许比现在多。</li>
  * </ol>
- * 怎么算"GET 接口"（PR #18 测试审查 🟡6 改）：类上有 {@code @Controller}（含 {@code @RestController}）、方法上的合并 {@code @RequestMapping}
- * （{@code @GetMapping} 本身就是它）方法为空或含 GET；路径 = 类上的前缀 × 方法上的路径。
+ * 怎么算"GET 接口"（PR #18 测试审查 🟡6、PR #26 联合审查 🟡2 改）：具体的（不是抽象类、接口）{@code @Controller}（含 {@code @RestController}）类，
+ * 用 Spring MVC 自己的 {@code RequestMappingHandlerMapping} 算出的映射（见 {@link Mappings}：父类、接口上的映射、组合注解都认，路径按 Spring 的规则合并），
+ * 方法为空或含 GET。
  * 怎么算"查询参数"：除了 {@code @PathVariable}、{@code @RequestBody}、{@code @RequestHeader}、{@code @CookieValue}、{@code @RequestAttribute}、
  * {@code @SessionAttribute} 和 Servlet 自己的对象（请求、响应、会话）以外的参数都算——不写 {@code @RequestParam} 的简单参数、
  * {@code @ModelAttribute} 或不加注解的记录 / 对象（Spring 按它的字段从查询串绑定，就把字段都算上）。
- * 看不到的：返回 {@code Object} / {@code ResponseEntity<?>} 再在运行时塞列表的、不在 {@code /api/admin} 下的接口（门户的接口随门户批次加进来）。
+ * 看不到的：返回 {@code Object} / {@code ResponseEntity<?>} 再在运行时塞列表的、不在 {@code /api/admin} 下的接口（门户的接口随门户批次加进来）；
+ * 不经注解注册的接口（{@code RouterFunction}、手写 {@code HandlerMapping}、Servlet）；运行时配置的路径前缀（{@code configurePathMatch} 的 addPathPrefix，现在没用）；
+ * 查询参数只看 Spring 调的那个方法自己的参数注解（参数注解只写在接口方法上的认不出）。
  */
 class PagingEndpointsTest {
   /** 不是列表的 GET 接口（路径 → 理由） */
@@ -59,29 +66,53 @@ class PagingEndpointsTest {
       "/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）",
       "/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）",
       "/api/admin/staff/roles", "员工页的角色下拉（角色数有限）",
-      "/api/admin/mail-templates", "通知模板目录（固定 10 个，代码里的 TemplateKey，第 1 批 D3b）");
+      "/api/admin/mail-templates", "通知模板目录（固定 17 个，代码里的 TemplateKey：员工和安全提醒 10 个、客户 5 个、提醒邮箱 2 个）",
+      "/api/admin/home/todos", "首页待办（第 1 批 D4-b：审批合成一条、没绑 2FA 的员工每人一条、提醒邮箱一条，条数随员工数，量小）",
+      "/api/admin/home/dashboard", "首页看板框架（固定 4 张卡，一个对象；第 1 批 D4-b）",
+      "/api/admin/alert-recipients", "提醒邮箱设置（固定 6 类，每类几个邮箱，一个对象；第 1 批 D4-c）");
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
   static final Set<String> EXEMPT = Set.of("/api/admin/staff", "/api/admin/roles", "/api/admin/approvals");
   static final int EXEMPT_MAX = 3;
 
-  record Endpoint(String path, Method m) {}
+  /** 一个 GET 接口：路径、Spring 会调的方法（可能是父类、接口上声明的）、处理它的控制器类 */
+  record Endpoint(String path, Method m, Class<?> handler) {}
+
+  /**
+   * 借 Spring MVC 自己的 {@link RequestMappingHandlerMapping} 算映射（PR #26 联合审查 🟡2：以前自己 getDeclaredMethods + 字符串拼路径，
+   * 父类 / 接口上的映射扫不到，类上 "/api" + 方法上 "admin/x" 拼成 "/apiadmin/x"）。和应用启动时注册接口是同一段代码：
+   * 方法按 {@link MethodIntrospector#selectMethods} 沿父类、接口取，注解按合并语义找（组合注解、接口上的注解都认），路径用 PathPatternParser 合并。
+   */
+  static final class Mappings extends RequestMappingHandlerMapping {
+    Mappings() {
+      afterPropertiesSet();
+    }
+
+    @Override
+    protected void initHandlerMethods() {
+      // 不从 Spring 上下文里找 bean：只用它算映射
+    }
+
+    Map<Method, RequestMappingInfo> of(Class<?> c) {
+      return MethodIntrospector.selectMethods(c, (MethodIntrospector.MetadataLookup<RequestMappingInfo>) m -> getMappingForMethod(m, c));
+    }
+  }
 
   static List<Endpoint> endpoints(Iterable<JavaClass> classes) {
+    Mappings mappings = new Mappings();
     List<Endpoint> out = new ArrayList<>();
     for (JavaClass jc : classes) {
       Class<?> c = jc.reflect();
-      if (!AnnotatedElementUtils.hasAnnotation(c, Controller.class)) continue;
-      RequestMapping base = AnnotatedElementUtils.findMergedAnnotation(c, RequestMapping.class);
-      List<String> prefixes = base == null || base.path().length == 0 ? List.of("") : List.of(base.path());
-      for (Method m : c.getDeclaredMethods()) {
-        RequestMapping g = AnnotatedElementUtils.findMergedAnnotation(m, RequestMapping.class);
-        if (g == null) continue;
-        if (g.method().length > 0 && !List.of(g.method()).contains(RequestMethod.GET)) continue;
-        List<String> paths = g.path().length == 0 ? List.of("") : List.of(g.path());
-        for (String pre : prefixes) for (String p : paths) out.add(new Endpoint(pre + p, m));
+      // Spring 只把具体的控制器类注册成接口；抽象类、接口上的映射由实现它的控制器带出来
+      if (c.isInterface() || Modifier.isAbstract(c.getModifiers()) || !AnnotatedElementUtils.hasAnnotation(c, Controller.class)) continue;
+      for (var e : mappings.of(c).entrySet()) {
+        RequestMappingInfo info = e.getValue();
+        Set<RequestMethod> ms = info.getMethodsCondition().getMethods();
+        if (!ms.isEmpty() && !ms.contains(RequestMethod.GET)) continue;
+        for (String p : info.getPatternValues()) out.add(new Endpoint(p, e.getKey(), c));
       }
     }
+    out.sort(java.util.Comparator.comparing(Endpoint::path));
     return out;
   }
 
@@ -123,7 +154,7 @@ class PagingEndpointsTest {
     for (Endpoint e : endpoints(classes)) {
       if (!e.path().startsWith("/api/admin")) continue;
       Class<?> rt = e.m().getReturnType();
-      String where = e.path() + "（" + e.m().getDeclaringClass().getSimpleName() + "#" + e.m().getName() + "）";
+      String where = e.path() + "（" + e.handler().getSimpleName() + "#" + e.m().getName() + "）";
       boolean registered = notList.containsKey(e.path()) || exempt.contains(e.path());
       if (registered) used.add(e.path());
       if (rt == Paging.Page.class) {
@@ -152,17 +183,18 @@ class PagingEndpointsTest {
   }
 
   @Test
-  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 只有页码、只少 after、还收页码、带路径变量返回数组、Stream、路径写在类上、@RequestMapping(GET)、不写方法的 @RequestMapping、@Controller + @ResponseBody、@ModelAttribute 对象里带页码，都报；正例（含不写注解的查询对象）、POST 不报")
+  @DisplayName("M4 反例：直接返回 List、返回 Map 没登记、Page 只有页码、只少 after、还收页码、带路径变量返回数组、Stream、路径写在类上、@RequestMapping(GET)、不写方法的 @RequestMapping、@Controller + @ResponseBody、@ModelAttribute 对象里带页码，都报；父类上的映射、类上 /api + 方法上相对路径、接口上的映射、组合注解（PR #26 联合审查 🟡2）也报；正例（含不写注解的查询对象）、POST 不报")
   void 反例() {
     var classes = new ClassFileImporter().importPackages("archfixture.paging");
     List<String> bad = problems(classes, Map.of(), Set.of(), new HashSet<>());
-    for (String f : List.of("f1", "f2", "f3", "f4/{id}/history", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12")) {
+    for (String f : List.of("f1", "f2", "f3", "f4/{id}/history", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16")) {
       assertThat(bad).as(f).anyMatch(s -> s.startsWith("/api/admin/" + f + "（"));
     }
     assertThat(bad).anyMatch(s -> s.startsWith("/api/admin/f8（") && s.contains("还收 page"));
     assertThat(bad).as("对象参数的字段也算").anyMatch(s -> s.startsWith("/api/admin/f12（") && s.contains("还收 page"));
     assertThat(bad).noneMatch(s -> s.contains("/api/admin/g1")).noneMatch(s -> s.contains("/api/ping2")).noneMatch(s -> s.contains("/api/admin/g2")).noneMatch(s -> s.contains("/api/admin/g3"));
-    assertThat(bad).as("f3 两条：缺 size、after，又收 page").hasSize(13);
+    assertThat(bad).as("PR #26 联合审查 🟡2：类上 /api + 方法上 admin/x 按 Spring 合并，不拼成 /apiadmin/x").noneMatch(s -> s.startsWith("/apiadmin"));
+    assertThat(bad).as("f3 两条：缺 size、after，又收 page；f13～f16 各一条").hasSize(17);
   }
 
   @Test

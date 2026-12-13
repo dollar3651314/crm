@@ -44,7 +44,7 @@ class TestAdminTest {
   void 测试管理员() throws Exception {
     String token = TOKEN;
     mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, token)).andExpect(status().isOk()).andExpect(jsonPath("$.testAdmin").value(true))
-        .andExpect(jsonPath("$.superAdmin").value(false));
+        .andExpect(jsonPath("$.superAdmin").value(false)).andExpect(jsonPath("$.dataScope").value("OWN"));
     mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, "wrong")).andExpect(status().isUnauthorized());
     long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'", Long.class);
     long pending = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE totp_reset_at IS NOT NULL", Long.class);

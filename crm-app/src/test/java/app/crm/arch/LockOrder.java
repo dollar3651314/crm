@@ -148,7 +148,8 @@ final class LockOrder {
       new Level("客户行", Set.of("customer")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
-      new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend")));
+      new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend")),
+      new Level("提醒邮箱", Set.of("alert_recipient")));
 
   /** 同表多层的加锁点：方法（类的二进制名#方法名）→ 层名 */
   static final Map<String, String> SITES = Map.of(
