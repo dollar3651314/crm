@@ -146,7 +146,7 @@ test('R-08-12 / E-32 添加：发去首尾空格的邮箱；成功后提示"会�
   window.removeEventListener(ALERTS_CHANGED_EVENT, heard);
 });
 
-test('添加被后端拒（409 DUPLICATE、400 EMAIL_INVALID 带后端的话）：就近显示，输入框留着', async () => {
+test('添加被后端拒（409 DUPLICATE、400 EMAIL_INVALID）：就近显示 i18n 的话（不显示后端的中文 message），输入框留着', async () => {
   let resp: () => Response = () => apiError(409, 'DUPLICATE', '这个邮箱已经在这一类里了');
   loggedIn({ [URL]: (init) => (init?.method === 'POST' ? resp() : json(view())) }, SA);
   const user = setupUser();
@@ -157,10 +157,27 @@ test('添加被后端拒（409 DUPLICATE、400 EMAIL_INVALID 带后端的话）�
   await user.click(within(row).getByRole('button', { name: '添加' }));
   expect(await within(row).findByTestId('ar-err-SIG', {}, LONG)).toHaveTextContent('这个邮箱已经在这一类里了');
   expect(input).toHaveValue('x@example.test');
-  resp = () => apiError(400, 'EMAIL_INVALID', '邮箱最多 254 个字符');
+  resp = () => apiError(400, 'EMAIL_INVALID', '后端的话：邮箱最多 254 个字符');
   await user.click(within(row).getByRole('button', { name: '添加' }));
-  await waitFor(() => expect(within(row).getByTestId('ar-err-SIG')).toHaveTextContent('邮箱最多 254 个字符'));
+  await waitFor(() => expect(within(row).getByTestId('ar-err-SIG')).toHaveTextContent('邮箱格式不对，例：name@example.com'));
+  expect(within(row).getByTestId('ar-err-SIG')).not.toHaveTextContent('后端的话');
   expect(screen.queryByTestId('alert-done')).toBeNull();
+});
+
+test('英文界面：后端回 400 EMAIL_INVALID（message 是中文）时显示英文提示，不冒中文（D4-3 第 2 轮 🟢7）', async () => {
+  await i18n.changeLanguage('en');
+  try {
+    loggedIn({ [URL]: (init) => (init?.method === 'POST' ? apiError(400, 'EMAIL_INVALID', '邮箱格式不对，例：name@example.com') : json(view())) }, SA);
+    const user = setupUser();
+    renderAt('/settings/alert-recipients');
+    const row = await screen.findByTestId('ar-SIG', {}, LONG);
+    await user.type(within(row).getByRole('textbox'), 'x@example.test');
+    await user.click(within(row).getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(within(row).getByTestId('ar-err-SIG')).toHaveTextContent('Invalid email address, e.g. name@example.com'));
+    expect(within(row).getByTestId('ar-err-SIG').textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    await i18n.changeLanguage('zh-CN');
+  }
 });
 
 test('AC-08-56 每类至少留 1 个：只剩 1 个时点 × 直接提示"每类至少留 1 个邮箱"、不发请求；有 2 个时先二次确认再删，删完提示、重取列表、通知首页', async () => {

@@ -561,7 +561,7 @@ test('D4-3 ALERT_TEST 详情页：头部和只读提示都写"刚加的提醒邮
   r.unmount();
   await i18n.changeLanguage('en');
   renderAt('/settings/templates/ALERT_TEST');
-  expect((await screen.findByTestId('locked-hint', {}, LONG)).textContent).toContain('This template goes to: The newly added alert address.');
+  expect((await screen.findByTestId('locked-hint', {}, LONG)).textContent).toContain("Recipients — The newly added alert address. This template's wording is fixed");
 });
 
 test('recipientsOf / audienceText：有 recipients 用 recipients（老后端没这个字段时退回 audience）；两个新的收件对象都有中英文', async () => {

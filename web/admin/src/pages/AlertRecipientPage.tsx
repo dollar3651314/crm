@@ -61,8 +61,8 @@ export function checkEmail(t: TFunction, raw: string, max: number, existing: str
 
 function alertErr(t: TFunction, e: unknown): string {
   if (e instanceof ApiError && ['LAST_ONE', 'DUPLICATE', 'NOT_FOUND', 'NOT_FAILED', 'EMAIL_INVALID'].includes(e.code)) {
-    // EMAIL_INVALID：后端的话更具体（空的 / 太长 / 格式），有就用后端的
-    if (e.code === 'EMAIL_INVALID' && e.message) return e.message;
+    // 一律走 i18n，不直接显示后端的中文 message（D4-3 第 2 轮 🟢7：英文界面会冒出中文）。EMAIL_INVALID 到这里时前端已经查过空的、太长、格式，
+    // 只剩前后端规则对不上的情况，统一说"邮箱格式不对"
     return t(`alert.err.${e.code}`);
   }
   return errorText(t, e);

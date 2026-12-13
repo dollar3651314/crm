@@ -5,7 +5,7 @@ import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staf
 // 超管登录 → 首页"提醒邮箱有 N 类没填"，按钮"去填提醒邮箱"跳到设置 › 提醒邮箱 → 格式不对就地提示（不发请求） →
 // 给"TopUP 回调验签失败"加一个邮箱 → 假邮箱收到测试邮件"已加入 crm 提醒"，页面状态变"测试邮件已发" →
 // 安全提醒邮箱收到"提醒收件人被改" → 删这一类唯一的邮箱被拦（每类至少留 1 个）→ 再加一个后删掉（二次确认） →
-// 回首页，待办变成 N-1 类（或没有了），菜单角标跟着变。最后删掉本用例加的行（只删 e2e- 开头的测试邮箱）。
+// 回首页，待办变成 N-1 类（或没有了），菜单角标跟着变。最后只删本次运行加的行（`${tag}-` 开头的测试邮箱，D4-3 第 2 轮 🟢5）。
 // 财务（没有 XT-04）直接打开提醒邮箱地址是"没有权限"，首页没有这条待办。
 test.setTimeout(150_000);
 
@@ -32,9 +32,8 @@ test('R-08-12 AC-08-56 E-32：首页"提醒邮箱有 N 类没填" → 去填 →
   const first = `${tag}-a@example.test`;
   const second = `${tag}-b@example.test`;
   try {
-    // 这一类先清空（只删本测试留下的 e2e- 邮箱；别的数据不碰），保证"没填的类"里有它
-    sql(`DELETE FROM alert_recipient WHERE email LIKE 'e2e-%';`);
-    expect(Number(sql(`SELECT COUNT(*) FROM alert_recipient WHERE category = '${CAT}';`)), `测试库里 ${CAT} 已有非 e2e 的提醒邮箱`).toBe(0);
+    // 这一类要是空的（"没填的类"里有它）。不替别人清数据：以前的运行留下的、别人加的都不删，有就直接报错
+    expect(Number(sql(`SELECT COUNT(*) FROM alert_recipient WHERE category = '${CAT}';`)), `测试库里 ${CAT} 已有提醒邮箱，这个用例要求它是空的`).toBe(0);
     const n0 = emptyCount();
     const sa = seedStaff('E2E 提醒邮箱超管', 'sa');
     const fn = seedStaff('E2E 提醒邮箱财务', 'fn');
@@ -120,6 +119,7 @@ test('R-08-12 AC-08-56 E-32：首页"提醒邮箱有 N 类没填" → 去填 →
     await expect(p2.getByText('没有权限', { exact: true })).toBeVisible();
     await ctx.close();
   } finally {
-    sql(`DELETE FROM alert_recipient WHERE email LIKE 'e2e-%';`);
+    // 只删本次运行加的（tag 每次不同）
+    sql(`DELETE FROM alert_recipient WHERE email LIKE '${tag}-%';`);
   }
 });

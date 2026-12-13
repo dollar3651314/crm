@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '../support/fixtures';
+import { expectGoodContrast } from '../support/contrast';
 import { expectNoLayoutProblems } from '../support/layout';
 
 // 首页待办 + 经营看板框架（第 1 批 D4-b）、设置 › 提醒邮箱（D4-c）在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
@@ -15,10 +16,14 @@ const TODOS = {
   items: [
     { source: 'APPROVAL', titleZh: '待领取审批单 12 张', titleEn: '12 approvals waiting to be claimed', dueAt: '2026-12-10 09:40:00', overdue: true, link: '/approvals', actionZh: '去审批中心领取', actionEn: 'Go to approvals' },
     { source: 'TWO_FACTOR', titleZh: `员工"${LONG_NAME}"还没绑 2FA`, titleEn: `Staff "${LONG_NAME}" has not set up 2FA yet`, dueAt: '2026-12-10 15:00:00', overdue: false, link: '/staff/9', actionZh: '去员工与角色', actionEn: 'Go to staff' },
-    { source: 'TWO_FACTOR', titleZh: '员工"王小明明明明"没有有效的邀请链接，请重发邀请', titleEn: 'Staff "王小明明明明" has no valid invite link; resend the invite', dueAt: null, overdue: false, link: '/staff/10', actionZh: '去重发邀请', actionEn: 'Resend the invite' },
-    { source: 'ALERT', titleZh: '提醒邮箱有 4 类没填，这类提醒发不出去', titleEn: '4 alert categories have no recipients; those alerts cannot be sent', dueAt: '2026-12-13 10:00:00', overdue: false, link: '/settings/alert-recipients', actionZh: '去填提醒邮箱', actionEn: 'Add alert recipients' },
+    { source: 'TWO_FACTOR', titleZh: '员工"王小明明明明"还没绑 2FA', titleEn: 'Staff "王小明明明明" has not set up 2FA yet', dueAt: '2026-12-13 10:00:00', overdue: false, link: '/staff/10', actionZh: '去员工与角色', actionEn: 'Go to staff' },
+    // 和后端一致（D4-3 第 2 轮 🟢6）：AlertRecipientTodoSource 不给截止时间，HomeTodoService 按截止排、没有截止的排最后
+    { source: 'ALERT', titleZh: '提醒邮箱有 4 类没填，这类提醒发不出去', titleEn: '4 alert categories have no recipient; those alerts cannot be sent', dueAt: null, overdue: false, link: '/settings/alert-recipients', actionZh: '去填提醒邮箱', actionEn: 'Add alert recipients' },
   ],
 };
+// 审批角标和待办里"待领取审批单 12 张"同一个数；空首页时两边都是 0
+const APPROVALS_BADGE = { n: 12, mine: 12 };
+const NO_APPROVALS = { n: 0, mine: 0 };
 const DASH = {
   ready: false,
   snapshotAt: null,
@@ -47,11 +52,17 @@ const ALERTS = {
   emailMax: 254,
 };
 
-async function open(page: Page, lang: 'zh-CN' | 'en', path: string, todos: object = TODOS) {
-  await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+async function open(page: Page, lang: 'zh-CN' | 'en', path: string, todos: object = TODOS, theme: 'light' | 'dark' = 'light') {
+  await page.addInitScript(
+    ([l, th]) => {
+      localStorage.setItem('crm-admin-lang', l);
+      localStorage.setItem('crm-admin-theme', th);
+    },
+    [lang, theme],
+  );
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
-  await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 12, mine: 12 } }));
+  await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: todos === TODOS ? APPROVALS_BADGE : NO_APPROVALS }));
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: todos }));
   await page.route('**/api/admin/home/dashboard', (r) => r.fulfill({ json: DASH }));
   // 测试邮件"发送中"会每 5 秒重取，固定数据一直是同一份
@@ -87,11 +98,28 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(page.locator('[data-testid=home-dash] .kpi')).toHaveCount(4);
       // 菜单角标 = 待办数（390 宽菜单收起，只在宽屏查）
       if (width > 860) await expect(page.getByTestId('home-badge')).toContainText('4');
-      // 截止颜色：已超时红、24 小时内橙、没有截止灰
+      // 截止颜色：已超时红、24 小时内橙、更远（还剩 3 天）灰、没有截止灰；没有截止的（提醒邮箱）排最后
       const dues = page.getByTestId('todo-due');
       await expect(dues.nth(0)).toHaveClass(/red/);
       await expect(dues.nth(1)).toHaveClass(/orange/);
       await expect(dues.nth(2)).toHaveClass(/muted/);
+      await expect(dues.nth(2)).toHaveText(lang === 'en' ? '3 d left' : '还剩 3 天');
+      await expect(dues.nth(3)).toHaveClass(/muted/);
+      await expect(dues.nth(3)).toHaveText(lang === 'en' ? 'No deadline' : '没有截止时间');
+      await expect(page.getByTestId('todo-row').last()).toContainText(lang === 'en' ? '4 alert categories' : '提醒邮箱有 4 类没填');
+      // 灰 = 浏览器里真的是 --muted 的颜色，和红、橙不同
+      const colors = await dues.evaluateAll((es) => es.map((e) => getComputedStyle(e).color));
+      const muted = await page.evaluate(() => {
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--muted)';
+        document.body.append(probe);
+        const c = getComputedStyle(probe).color;
+        probe.remove();
+        return c;
+      });
+      expect(colors[2], label('更远的截止是灰色')).toBe(muted);
+      expect(colors[3], label('没有截止是灰色')).toBe(muted);
+      expect(new Set([colors[0], colors[1], muted]).size, label('红、橙、灰三种颜色不同')).toBe(3);
       await noPageScroll(page, label('首页'));
       await inside(page, '[data-testid=home-hero], .hero-btn', width, label('hero'), 2);
       await inside(page, '[data-testid=todo-row], [data-testid=todo-row] > :not(.todo-break)', width, label('其余待办'), 3 * 3);
@@ -110,6 +138,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await open(page, lang, '/home', { now: NOW, items: [] });
       await expect(page.getByTestId('home-empty')).toContainText(lang === 'en' ? 'Nothing to do right now' : '现在没事要做');
       await expect(page.getByTestId('home-badge')).toHaveCount(0);
+      // 审批角标和待办一致：没有待领取的审批单，菜单上也没有审批角标（390 宽菜单收起，只在宽屏查）
+      if (width > 860) await expect(page.locator('.mi-badge')).toHaveCount(0);
       await noPageScroll(page, `${lang} / ${width} / 空首页`);
       await expectNoLayoutProblems(page, `${lang} / ${width} / 空首页`);
       await ctx.close();
@@ -138,6 +168,27 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, '[data-testid=ar-err-SIG]', width, label('错误提示'));
       await noPageScroll(page, label('提醒邮箱 + 错误提示'));
       await expectNoLayoutProblems(page, label('提醒邮箱'));
+      await ctx.close();
+    });
+  }
+}
+
+// D4-3 第 2 轮（🟡2、🟢1）：亮色、暗色都查 .ant-tag 和主按钮的文字对比度（support/contrast.ts，≥ 4.5:1）。
+// 首页有主按钮（hero 的"去审批中心领取"、其余待办每行的小按钮），提醒邮箱有三种测试邮件状态标签（发送中 / 已发 / 发送失败）、"还没填"标签。
+// 对着没修的构建跑过：亮色"测试邮件已发"2.21、"发送中"2.57，暗色主按钮白字约 2.5，都会失败。
+for (const theme of ['light', 'dark'] as const) {
+  for (const lang of ['zh-CN', 'en'] as const) {
+    test(`文字对比度（${theme} / ${lang}）：首页、提醒邮箱的标签和主按钮都 ≥ 4.5:1`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await ctx.newPage();
+      await open(page, lang, '/home', TODOS, theme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(page.locator('.hero-btn.ant-btn-primary')).toHaveCount(1);
+      await expectGoodContrast(page, `${theme} / ${lang} / 首页`);
+      await page.goto('/admin/settings/alert-recipients');
+      // 发送中、已发（2 个）、发送失败
+      await expect(page.getByTestId('test-status')).toHaveCount(4);
+      await expectGoodContrast(page, `${theme} / ${lang} / 提醒邮箱`);
       await ctx.close();
     });
   }

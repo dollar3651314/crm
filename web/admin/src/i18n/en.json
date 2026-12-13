@@ -657,7 +657,7 @@
     "lockedReason": "Security alert, fixed wording",
     "lockedReasonAlert": "Alert list test email, fixed wording",
     "view": "View",
-    "lockedHint": "This template goes to: {{who}}. Its wording is fixed in the code and cannot be edited (view and preview only).",
+    "lockedHint": "Recipients — {{who}}. This template's wording is fixed in the code and cannot be edited (view and preview only).",
     "tail": "Fixed ending (added to every email, cannot be changed)",
     "back": "Back to the list",
     "v": {

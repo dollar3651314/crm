@@ -133,3 +133,50 @@ test('排版检查正例（按实际宽度）：110px 格子里的全大写英�
   await page.setContent(WIDE_CHARS);
   expect(await layoutProblems(page)).toEqual([]);
 });
+
+// D4-3 第 2 轮（🟡1）：以前把 inline-block 也当成一块，"已绑"和"定"各包一个 inline-block、每个字一个 inline-block、
+// .ant-tag 里"在""职"各一个 inline-block，折成 2 行都报 0 条。现在光秃秃的 inline-block（没有内边距、边框、外边距、底色）不算边界。
+const IB = 'style="display:inline-block"';
+const INLINE_BLOCK = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
+<table style="table-layout:fixed;width:600px;border-collapse:collapse"><thead><tr>
+  <th style="width:480px">邮箱</th><th style="width:60px">2FA</th><th style="width:60px">状态</th>
+</tr></thead><tbody><tr>
+  <td>a@example.test</td>
+  <td style="padding:0 16px"><span ${IB}>已绑</span><span ${IB}>定</span></td>
+  <td style="padding:0 16px">${[...'已绑定'].map((c) => `<span ${IB}>${c}</span>`).join('')}</td>
+</tr></tbody></table>
+<span class="ant-tag" style="display:inline-block;width:16px;padding:0 4px;border:1px solid #999"><span ${IB}>在</span><span ${IB}>职</span></span>
+</body></html>`;
+
+test('排版检查反例（inline-block 拆字）："已绑"+"定"两个 inline-block、每个字一个 inline-block，折成 2 行都报', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(INLINE_BLOCK);
+  const p = await layoutProblems(page, { scope: 'table' });
+  expect(p.filter((s) => s.startsWith('词"已绑定"被拆成 2 行')).length, p.join('\n')).toBe(2);
+  expect(p.filter((s) => s.startsWith('短词"已绑定"折成 2 行')).length, p.join('\n')).toBe(2);
+  expect(p.filter((s) => !/^(词|短词)"已绑定"/.test(s)), p.join('\n')).toEqual([]);
+});
+
+test('排版检查反例（tag 里 inline-block）：.ant-tag 里"在""职"各一个 inline-block、逐字竖排，报"在职"被拆', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(INLINE_BLOCK);
+  const p = await layoutProblems(page);
+  expect(p.filter((s) => s.startsWith('词"在职"被拆成 2 行')).length, p.join('\n')).toBe(1);
+});
+
+// 正例：两个相邻的 .ant-tag（有内边距、边框、外边距，看得出是两个框）在窄格里一个一行，不当成一个词"超管审批员"
+const TAGS = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
+<table style="table-layout:fixed;width:600px;border-collapse:collapse"><thead><tr>
+  <th style="width:500px">邮箱</th><th style="width:100px">角色</th>
+</tr></thead><tbody><tr>
+  <td>a@example.test</td>
+  <td style="padding:0 8px">${['超管', '审批员'].map((t) => `<span class="ant-tag" style="display:inline-block;padding:0 7px;border:1px solid #999;margin-right:8px">${t}</span>`).join('')}</td>
+</tr></tbody></table></body></html>`;
+
+test('排版检查正例（相邻的 tag）：两个 .ant-tag 在窄格里各占一行，不报', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(TAGS);
+  const tops = await page.locator('td .ant-tag').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size, '两个 tag 应该各占一行').toBe(2);
+  expect(await layoutProblems(page)).toEqual([]);
+});

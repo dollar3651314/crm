@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '../support/fixtures';
+import { expectGoodContrast } from '../support/contrast';
 import { expectNoLayoutProblems } from '../support/layout';
 
 // 员工与角色（第 1 批 D1）在手机 390 和宽屏 1440、中文和英文下的实际排版：在真浏览器里量，不只看 CSS 属性。
@@ -30,8 +31,14 @@ const GROUPS = ['customer', 'approval', 'funds', 'rebate', 'ib', 'mt5', 'sales',
   perms: [0, 1, 2, 3].map((k) => ({ code: `P${i}-0${k}`, name: k === 1 ? '重新计算"跳过·数据不完整"的成交（P20）以及一段很长的说明文字' : `权限点 ${i}-${k}`, highRisk: k === 2, assignable: true })),
 }));
 
-async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
-  await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+async function open(page: Page, lang: 'zh-CN' | 'en', path: string, theme: 'light' | 'dark' = 'light') {
+  await page.addInitScript(
+    ([l, th]) => {
+      localStorage.setItem('crm-admin-lang', l);
+      localStorage.setItem('crm-admin-theme', th);
+    },
+    [lang, theme],
+  );
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
@@ -436,4 +443,21 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await ctx.close();
     });
   }
+}
+
+// D4-3 第 2 轮（🟡2、🟢1）：员工列表的状态标签（在职 / 已邀请 / 已禁用 / 2FA 已重置）、角色列表的标签和主按钮，亮色暗色都 ≥ 4.5:1。
+// 对着没修的构建跑过：亮色"在职"绿 3.37、"已邀请"金 2.76、"2FA 已重置"橙 3.34 都会失败。
+for (const theme of ['light', 'dark'] as const) {
+  test(`员工与角色的文字对比度（${theme}）：状态标签、主按钮 ≥ 4.5:1`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    await open(page, 'zh-CN', '/staff', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('.staff-table .ant-tag').first()).toBeVisible();
+    await expectGoodContrast(page, `${theme} / 员工列表`);
+    await page.goto('/admin/staff/roles');
+    await expect(page.locator('.role-table tbody tr.ant-table-row')).toHaveCount(ROLES.length);
+    await expectGoodContrast(page, `${theme} / 角色列表`);
+    await ctx.close();
+  });
 }

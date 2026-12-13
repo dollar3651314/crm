@@ -1,8 +1,11 @@
 import { expect, type Page } from '@playwright/test';
+import { contrastProblems } from './contrast';
 
 // 通用排版检查（第 1 批 D4-2 PR #27 联合审查；C165：窄屏 / 宽屏排版出问题已经多次，改成机器检查）。
 // 在真浏览器里量页面上看得见的元素，报四类问题。文字一律按"整个元素 / 整个格子"的文字算（D4-3，PR #27 复审 🟡2）：
-// 先把元素里所有文本节点的字按文档顺序连起来、逐字量位置，再判断——把一个词拆成几个 span / b（每个字包一层）不影响结果。
+// 先把元素里所有文本节点的字按文档顺序连起来、逐字量位置，再判断。拆成几个 inline 的 span / b、或者几个光秃秃的 inline-block
+// （没有左右内边距、边框、外边距、底色）都按一个词算，不影响结果；拆成几个块（div、display:block、flex / grid 项、表格单元格），
+// 或者拆进几个看得出是单独一个框的 inline-block（像两个 .ant-tag），就当成几个词——那在页面上本来就是分开的几块。
 //   ① 词被拆到两行：
 //      - 表头、标签、按钮、表单说明、统计卡标题、卡片标题、标签页里，2～14 个字的词（连续的汉字，或连续的字母数字）跨了两行（"数据范/围"、"在/职"）。
 //        更长的串本来就允许折行（没空格的长英文），不查。
@@ -13,8 +16,15 @@ import { expect, type Page } from '@playwright/test';
 //   ④ 正文被挤成竖条（PR #27 第 3 轮复审起）：td 里一段文字被"挤着折行"成 ≥ 3 行、而最宽的一行也不到 7 个字宽（按实际渲染宽度，
 //      1 个字宽 = 1em，即这段字的字号；D4-3 🟢3：以前按字母个数估，全大写英文、粗体数字每个字比估的宽，会误报；不取平均，免得开头、结尾的短行把正常折行的长串拉成"竖条"）。
 //      "挤着折行" = 这一行剩下的空位放不下下一行开头的那个词（浏览器是因为放不下才折的）；块和块之间的换行（动作 / ★ / 类别 各占一块）不算，
-//      所以几块本来就分行的短字不报。查不到的：每个字单独放进一个块元素（div / display:block）里——那是有意竖排，不在这里查。
-// 反例页面在 tests/layout-check.spec.ts：故意做坏的表格和标签（含英文、中文挤压表格、拆成多个元素、短词折 2 行），证明都抓得到；正例证明不误报。
+//      所以几块本来就分行的短字不报。
+// 查不到的（有意不查，或者规则管不到）：
+//   - 每个字单独放进一个块元素（div / display:block）或一个带边框、内边距的 inline-block 里——那是有意竖排或分开的几块，不在这里查。
+//   - "已绑定 在职"这种中间带空格、合成一块的格子：整块超过 8 个字宽，不按短词查，"已绑/定 在职"折成两行不报（④ 要 ≥ 3 行）。
+//   - 全角字母、全角数字（"ＡＢＣＤ"）：既不算汉字也不算字母数字，不成词。表头、标签、按钮里折 2 行不报；数据格里超过 8 个字宽
+//     （4 个全角字以上）的只折 2 行也不报（④ 要 ≥ 3 行）。
+//   - 钱包地址这类没空格的长串放进 100px 左右的格子会被 ③ 或 ④ 报出来——那是真问题（格子给窄了或没加省略），改页面，不改这里的规则。
+// 反例页面在 tests/layout-check.spec.ts：故意做坏的表格和标签（含英文、中文挤压表格、拆成多个元素、短词折 2 行、inline-block 拆字、
+// tag 里 inline-block），证明都抓得到；正例证明不误报（含两个相邻的 .ant-tag 折行）。
 export const WORD_SELECTORS = [
   'th',
   '.ant-tag',
@@ -64,11 +74,19 @@ export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Prom
         block: Element;
         gap: boolean;
       }
+      // "块"= 词的边界：block、flex / grid 项、表格单元格，以及看得出是单独一个框的 inline-block（有左右内边距、边框、外边距或底色，
+      // 像 .ant-tag）。光秃秃的 inline-block（没有这些）只是把字包了一层，不算边界（D4-3 第 2 轮 🟡1："已绑"和"定"各包一个
+      // inline-block、每个字一个 inline-block、.ant-tag 里"在""职"各一个 inline-block，以前都当成两块、报 0 条）
+      const boxed = (s: CSSStyleDeclaration) =>
+        ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth', 'marginLeft', 'marginRight'].some(
+          (k) => parseFloat(s[k as 'paddingLeft']) > 0,
+        ) || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(s.backgroundColor);
       const blockOf = (n: Node): Element => {
         let el = n.parentElement;
         while (el) {
-          const d = getComputedStyle(el).display;
-          if (d !== 'inline' && d !== 'contents') return el;
+          const s = getComputedStyle(el);
+          const d = s.display;
+          if (d !== 'inline' && d !== 'contents' && !(d === 'inline-block' && !boxed(s))) return el;
           el = el.parentElement;
         }
         return document.documentElement;
@@ -212,8 +230,8 @@ export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Prom
   );
 }
 
-/** 断言没有排版问题；失败时把问题清单（最多 10 条）写进报错 */
+/** 断言没有排版问题，顺带查 .ant-tag、主按钮的文字对比度（support/contrast.ts）；失败时把问题清单（最多 10 条）写进报错 */
 export async function expectNoLayoutProblems(page: Page, label: string, opts: LayoutOptions = {}) {
-  const p = await layoutProblems(page, opts);
+  const p = [...(await layoutProblems(page, opts)), ...(await contrastProblems(page, { scope: opts.scope }))];
   expect(p, `${label}：${p.length} 处排版问题\n${p.slice(0, 10).join('\n')}`).toEqual([]);
 }
