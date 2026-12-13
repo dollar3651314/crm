@@ -409,6 +409,12 @@ test('PR #27 联合审查 🟡1 手机宽度（≤ 860）员工列表每人一�
   const lines = (c: HTMLElement) => Array.from(c.children).map((x) => x.textContent?.replace(/\s+/g, ' ').trim());
   expect(lines(cards[1])).toEqual(['T1 在职', `2FA：${t1.has2fa ? '已绑定' : '没绑'}`, `角色：${t1.roleName}`, '数据范围：本团队']);
   expect(within(cards[0]).getByTestId('scope-cell')).toHaveTextContent('全部');
+  // 2FA、角色、数据范围三行：标签灰（.subtle）、值正文色（行本身不是 .subtle）（PR #27 第 3 轮复审 🟢E）
+  for (const line of Array.from(cards[1].children).slice(1)) {
+    expect(line).not.toHaveClass('subtle');
+    expect(line.firstElementChild).toHaveClass('subtle');
+    expect(line.firstElementChild?.textContent).toMatch(/^(2FA|角色|数据范围)：$/);
+  }
   expect(within(cards[1]).getByRole('link', { name: 'T1' })).toHaveAttribute('href', '/staff/21');
   const user = setupUser();
   await user.click(screen.getByRole('combobox', { name: '数据范围' }));
@@ -417,9 +423,61 @@ test('PR #27 联合审查 🟡1 手机宽度（≤ 860）员工列表每人一�
   sessionStorage.clear();
 });
 
+test('PR #27 第 3 轮复审 🟢E 手机宽度员工列表加载中是骨架屏（和 DataList 一样），不是空框', async () => {
+  narrowScreen();
+  loggedIn({ '/api/admin/staff': () => new Promise(() => {}), '/api/admin/roles': () => json([]) }, SA);
+  renderAt('/staff');
+  const sk = await screen.findByTestId('list-skeleton', {}, LONG);
+  expect(sk.querySelector('.ant-skeleton')).not.toBeNull();
+  expect(screen.queryAllByTestId('staff-card')).toHaveLength(0);
+});
+
 test('PR #27 联合审查 🟡1、🟢3：数据范围一列表头、单元格都不折行（.ant-table .dl-nowrap）；空状态标题用正文颜色', () => {
   expect(shellCss).toMatch(/\.ant-table \.dl-nowrap\{white-space:nowrap\}/);
   expect(shellCss).toMatch(/\.empty b\{color:var\(--text\)\}/);
-  // 不许整表单元格都"可任意折行"（🔴1 审计日志宽屏被挤成逐字竖排）
-  expect(shellCss).not.toMatch(/\.dl-table[^{]*\.ant-table-cell\{[^}]*overflow-wrap:anywhere/);
+  // 不许整表单元格都"可任意折行"（🔴1 审计日志宽屏被挤成逐字竖排）：见下一条（PR #27 第 3 轮复审 🟢C 放宽了匹配）
+  expect(cellWrapRules(shellCss)).toEqual([]);
+});
+
+/**
+ * 找出"让 DataList 表格的格子可以任意断开"的 CSS 规则：选择器里有 DataList 的表格（.dl-table，以及只给 DataList 用的 .au-table、.nt-table），
+ * 并且落在格子上（td、th、.ant-table-cell、tr、tbody、thead、table、整张 .ant-table——这些都会继承到格子），声明里有
+ * overflow-wrap / word-wrap: anywhere 或 break-word、word-break: break-all 或 break-word。@media 里的也算；注释不算。
+ * 不算：落在格子里某个块上的（.au-name 等，页面自己标、自己给最小宽度）。
+ */
+function cellWrapRules(css: string): string[] {
+  const out: string[] = [];
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const m of noComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const body = m[2].replace(/\s+/g, '');
+    if (!/(overflow-wrap|word-wrap):(anywhere|break-word)|word-break:(break-all|break-word)/i.test(body)) continue;
+    for (const sel of m[1].split(',').map((x) => x.trim().replace(/^@media[^{]*$/, ''))) {
+      if (!/\.(dl|au|nt)-table\b/.test(sel)) continue;
+      // 最后一段（真正被选中的元素）是格子或整张表 → 会让格子断开
+      const last = sel.split(/[\s>+~]+/).filter(Boolean).pop() ?? '';
+      if (/^(td|th|tr|tbody|thead|table)\b|\.ant-table(-cell|-tbody|-thead|-row|-container|-content)?\b|\.(dl|au|nt)-table\b/.test(last)) out.push(`${sel}{${m[2].trim()}}`);
+    }
+  }
+  return out;
+}
+
+test('PR #27 第 3 轮复审 🟢C：cellWrapRules 抓得到各种写法的"格子可任意断开"（反例），不误报落在格子里块上的规则（正例）', () => {
+  const bad = [
+    '.dl-table td{overflow-wrap:anywhere}',
+    '.dl-table .ant-table .ant-table-cell{overflow-wrap: anywhere}',
+    '.dl-table th{word-break:break-all}',
+    '@media (min-width:861px){.x{color:red}.au-table .ant-table-tbody > tr > td{word-break: break-all}}',
+    '.nt-table tbody{overflow-wrap:break-word}',
+    '.dl-table{word-wrap:anywhere}',
+    '.a, .dl-table .ant-table{word-break:break-word}',
+  ];
+  for (const b of bad) expect(cellWrapRules(b), b).toHaveLength(1);
+  const ok = [
+    '.au-table .au-name{overflow-wrap:anywhere}',
+    '.dl-table td{white-space:nowrap}',
+    '/* .dl-table td{overflow-wrap:anywhere} */',
+    '.staff-table .ant-table .staff-role{overflow-wrap:anywhere}',
+    '.dl-card{overflow-wrap:anywhere;word-break:break-word}',
+  ];
+  for (const g of ok) expect(cellWrapRules(g), g).toEqual([]);
 });

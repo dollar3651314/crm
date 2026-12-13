@@ -146,14 +146,23 @@ for (const lang of ['zh-CN', 'en'] as const) {
         await inside(page, '.au-card > *', width, label('审计卡片里的行'));
       } else {
         await expect(page.locator('.au-table tbody tr.ant-table-row')).toHaveCount(10);
+        // PR #27 联合审查 🔴1：宽屏有长串的行时"改了什么""原因"被挤成一两个字宽、逐字竖排——通用排版检查（词不拆两行、格子 ≥ 56px、
+        // 不超出格子、正文不被挤成竖条）放在"不横滑"之前，单独就能让变异变红（第 3 轮复审：要不靠表头、不靠语言）
+        await expectNoLayoutProblems(page, label('审计日志排版'));
         // 审计列多：表格只许在自己的容器里横滑（D3 方案），容器在屏幕内
         await inside(page, '.tbl-wrap', width, label('审计表格容器'));
+        // PR #27 第 3 轮复审 🟡B：1280 / 1440 宽六列都看得全，容器和表格都不横滑（以前 1280 宽"原因"一半在可视区外）
+        for (const sel of ['.au-table .ant-table-content', '.tbl-wrap']) {
+          const [sw, cw] = await page.locator(sel).first().evaluate((el) => [el.scrollWidth, el.clientWidth]);
+          expect(sw, label(`审计表格 ${sel} 内容宽 ${sw} 超过可见宽 ${cw}，要横滑`)).toBeLessThanOrEqual(cw);
+        }
+        await expect(page.locator('.au-table thead th')).toHaveCount(6);
+        await inside(page, '.au-table thead th', width, label('审计表头（六列都在屏幕内）'));
       }
+      if (width === 390) await expectNoLayoutProblems(page, label('审计日志排版'));
       await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('审计统计'));
       await inside(page, '[data-testid=pager] > *', width, label('审计分页条'));
       await noPageScroll(page, label('审计日志'));
-      // PR #27 联合审查 🔴1：宽屏有长串的行时"改了什么""原因"被挤成一两个字宽、逐字竖排——每个格子 ≥ 56px，表头、标签、按钮里的词不拆两行
-      await expectNoLayoutProblems(page, label('审计日志排版'));
 
       await page.goto('/admin/notices');
       await expect(items(page, width)).toHaveCount(10);

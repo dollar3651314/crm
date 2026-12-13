@@ -97,6 +97,16 @@ function ObjectCell({ r }: { r: AuditRow }) {
   );
 }
 
+/** 时间：日期、时分秒各一块，宽屏表格里可以分两行 */
+function AtCell({ v }: { v: string }) {
+  const [d, tm] = v.split(' ');
+  return (
+    <span className="au-at">
+      <span>{d}</span> {tm && <span>{tm}</span>}
+    </span>
+  );
+}
+
 /** 改了什么：逐字段一行；"附带："一行 */
 function Changes({ r }: { r: AuditRow }) {
   const { t, i18n } = useTranslation();
@@ -269,7 +279,6 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
         range={(s) => ({ from: s.from, to: s.to })}
         empty={{ title: t(superAdmin ? 'audit.empty' : 'audit.emptyFunds'), desc: t(superAdmin ? 'audit.emptyD' : 'audit.emptyFundsD') }}
         tableClassName="apr-table au-table"
-        tableProps={{ scroll: { x: 1100 } }}
         card={{
           className: 'au-card',
           testId: 'au-card',
@@ -288,7 +297,8 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
           ),
         }}
         columns={[
-          { title: t('audit.col.at'), dataIndex: 'at', className: 'nowrap', sortable: true },
+          // 日期、时间分两行（各自不折）：1280 宽六列都放得下、不用横滑（PR #27 第 3 轮复审 🟡B：以前这一列 189px，"原因"一半在可视区外）
+          { title: t('audit.col.at'), dataIndex: 'at', className: 'au-at-col', sortable: true, render: (v: string) => <AtCell v={v} /> },
           // 经办人、对象是名字类：长名字在定宽里折行（PR #27 联合审查 🔴1 的修法之一），不把改动、原因挤出屏幕
           { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <div className="au-name"><Bidi text={actorLabel(t, lang, r)} />{r.ip && <div className="subtle">{r.ip}</div>}</div> },
           {

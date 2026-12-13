@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Descriptions, Empty, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Empty, Input, Modal, Result, Select, Skeleton, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { REASON_COUNT } from '../config/limits';
 import { ApiError, api, errorText } from '../api';
@@ -434,7 +434,9 @@ export function StaffListPage() {
       {narrow ? (
         <div className="dl-cards staff-cards" data-testid="staff-cards">
           {rows === null && !error ? (
-            <div className="dl-skeleton" data-testid="list-skeleton" aria-busy="true" />
+            <div className="dl-skeleton" data-testid="list-skeleton" aria-busy="true">
+              <Skeleton active title={false} paragraph={{ rows: 6 }} />
+            </div>
           ) : rows !== null && rows.length === 0 ? (
             f.dataScope ? <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
           ) : (
@@ -443,9 +445,10 @@ export function StaffListPage() {
                 <div className="staff-card-1">
                   <Link className="dl-card-title" to={`/staff/${r.id}`}>{r.name}</Link> <StatusTag v={r.status} />
                 </div>
-                <div className="subtle">{t('staff.twofa')}{t('audit.colon')}<TwoFa r={r} /></div>
-                <div data-testid="staff-card-role">{t('staff.role')}{t('audit.colon')}{r.roleName}</div>
-                <div className="subtle">{t('role.scope')}{t('audit.colon')}<DataScopeLabel v={r.dataScope} /></div>
+                {/* 标签灰、值正文色（三行一样，PR #27 第 3 轮复审 🟢E） */}
+                <div><span className="subtle">{t('staff.twofa')}{t('audit.colon')}</span><TwoFa r={r} /></div>
+                <div data-testid="staff-card-role"><span className="subtle">{t('staff.role')}{t('audit.colon')}</span>{r.roleName}</div>
+                <div><span className="subtle">{t('role.scope')}{t('audit.colon')}</span><DataScopeLabel v={r.dataScope} /></div>
               </div>
             ))
           )}
@@ -468,7 +471,8 @@ export function StaffListPage() {
           // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
           dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
           { title: t('staff.email'), dataIndex: 'email' },
-          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => v ?? '—' },
+          // 日期、时分各自不折（英文 1280 宽"2026-12-09 10:00"会在连字符处折成 3 行，第 3 轮排版检查抓到的）
+          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => (v ? <span className="au-at">{v.split(' ').map((x, i) => <span key={i}>{i > 0 && ' '}{x}</span>)}</span> : '—') },
           {
             title: t('staff.actions'),
             key: 'actions',

@@ -153,7 +153,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .range-hint{margin:-4px 0 8px}
 /* 审计表列多：表格在自己的容器里横滑，页面不横滑 */
 .tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
-.au-table .au-act{min-width:9em;overflow-wrap:anywhere}
+.au-table .au-act{min-width:7em;overflow-wrap:anywhere}
 .au-table .au-act .ant-tag{margin:2px 0}
 .au-diff{max-width:30em;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
 .au-extra{color:var(--muted)}
@@ -250,8 +250,12 @@ textarea.tpl-ro{resize:none}
 /* 空状态标题：在表格占位里会继承 Ant Design 的浅灰（对比度不够，🟢3），改用正文颜色 */
 .empty b{color:var(--text)}
 /* 审计日志宽屏：改动、原因两列的最小宽度（单元格里包一层块，撑住这一列的最小内容宽；PR #27 联合审查 🔴1） */
-.au-table .au-diff{min-width:220px}
-.au-table .au-why{min-width:140px}
-.au-table .au-name{min-width:120px;max-width:16em;overflow-wrap:anywhere}
+.au-table .au-diff{min-width:200px}
+.au-table .au-why{min-width:120px}
+.au-table .au-name{min-width:130px;max-width:16em;overflow-wrap:anywhere}
 /* 定宽里的对象名要能折行，不然溢出压到"改了什么"上（截图看到的；support/layout.ts 的"内容超出格子"量这个） */
 .au-table .au-name .au-obj-name{white-space:normal}
+/* 审计时间列（员工列表"最后登录"也用）：日期、时分秒各自不折，中间可以换行（1280 宽六列不横滑，PR #27 第 3 轮复审 🟡B）；六列最小宽度合计约 970px，1280 宽容器 988px（实测） */
+.au-at>span{white-space:nowrap}
+/* 时间列表头"时间（服务器）"只在括号前换行，不把"服务器"拆开 */
+.au-table th.au-at-col{word-break:keep-all}

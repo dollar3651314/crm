@@ -100,7 +100,15 @@ test('示例页 出错在开发模式（StrictMode 取数跑两次）也看得�
   await new Promise((ok) => setTimeout(ok, 400));
   expect(screen.getByTestId('error')).toBeInTheDocument();
   expect(screen.queryByText('C10001')).toBeNull();
-  await setupUser().click(screen.getByTestId('retry'));
+  // 点错误框里的文字不算重试：还是出错（PR #27 第 3 轮复审 🟢D）
+  const user = setupUser();
+  await user.click(screen.getByText('出错了，请稍后再试', { exact: true }));
+  // 再用别的方式重取一次（搜索）：没点过"重试"，照样出错
+  await user.type(screen.getByPlaceholderText('搜客户号、姓名', { exact: true }), 'C1{Enter}');
+  await new Promise((ok) => setTimeout(ok, 400));
+  expect(screen.getByTestId('error')).toBeInTheDocument();
+  expect(screen.queryByText('C10001')).toBeNull();
+  await user.click(screen.getByTestId('retry'));
   expect(await screen.findByText('C10001', {}, LONG)).toBeInTheDocument();
 });
 

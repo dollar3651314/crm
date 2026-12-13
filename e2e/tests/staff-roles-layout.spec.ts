@@ -158,6 +158,8 @@ for (const w of [1280, 1440]) {
     const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
     expect(sw, `${w}：员工表格内容宽 ${sw} 超过可见宽 ${cw}`).toBeLessThanOrEqual(cw);
     await inside(page, '.staff-table tbody td:last-child button', w, `${w} 员工列表的按钮`);
+    // 第 3 轮：通用排版检查（英文 1280 宽"最后登录"曾在连字符处折成 3 行）
+    await expectNoLayoutProblems(page, `${w} 员工列表排版（en）`);
     await ctx.close();
   });
 }

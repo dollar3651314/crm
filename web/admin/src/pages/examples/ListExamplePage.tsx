@@ -148,7 +148,8 @@ export default function ListExamplePage() {
   const status = (v: string) => <Tag color={COLOR[v]}>{t(`ex.st.${v}`)}</Tag>;
   return (
     <div data-example={EXAMPLE_MARKER} onClickCapture={(e) => {
-      if ((e.target as HTMLElement).closest('[data-testid="error"]')) retried.current = true;
+      // 只认"重试"按钮；点错误框里别的地方（文字、关闭）不算重试（PR #27 第 3 轮复审 🟢D）
+      if ((e.target as HTMLElement).closest('[data-testid="retry"]')) retried.current = true;
     }}>
       <div className="ph">
         <h1>{t('ex.title')}</h1>
