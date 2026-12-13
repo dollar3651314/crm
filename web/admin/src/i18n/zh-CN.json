@@ -488,6 +488,18 @@
     "noMatchD": "换个筛选条件，或者清除筛选看全部",
     "firstPage": "回第 1 页"
   },
+  "dl": {
+    "scopeHint": "数据范围：{{scope}} · 列表和统计只算你能看的",
+    "qMin": "搜索至少输 {{n}} 个字",
+    "rangeTooLong": "自定义时间最长 12 个月，请缩短（没有查）",
+    "selected": "已选 {{n}} 条",
+    "selectRow": "选这一行",
+    "batchOk": "确认",
+    "batchConfirm": "确定对选中的 {{n}} 条执行\"{{action}}\"？只处理这一页勾选的。",
+    "batchResult": "成功 {{ok}} 条，失败 {{failed}} 条",
+    "batchAllOk": "成功 {{ok}} 条",
+    "batchFail": "{{id}}：{{reason}}"
+  },
   "notices": {
     "title": "通知中心",
     "sub": "发给你的站内信：只有你自己看得到。点一条标为已读并打开对应的页。默认显示全部时间（和铃铛的未读数一致）。",

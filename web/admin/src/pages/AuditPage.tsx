@@ -1,17 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Input, Select, Spin, Table, Tag, Tooltip } from 'antd';
+import { useEffect, useState } from 'react';
+import { Tag, Tooltip } from 'antd';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
-import { useNarrow } from '../hooks';
-import { Kpis } from '../components/ListBits';
-import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
+import { DataList, type FilterDef, type ListState } from '../components/DataList';
+import { ErrorRetry, spanParams } from '../components/ListFilters';
 import { Bidi, visibleControls } from '../safeText';
 import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { useListState } from '../listState';
-import { useCursorPages, type Page } from './listPaging';
 import { OBJECT_TYPE_KEYS, actionLabel, actionOptions, categoryLabel, changes, extras, objectLabel, objectTypeLabel, systemSuffix, type Shown } from './auditText';
 
 export interface AuditRow {
@@ -141,7 +139,7 @@ function Changes({ r }: { r: AuditRow }) {
   );
 }
 
-interface Filters {
+interface Filters extends ListState {
   q: string;
   category?: string;
   actor?: string;
@@ -149,11 +147,6 @@ interface Filters {
   objectId?: string;
   action?: string;
   highRisk?: string;
-  span?: Span;
-  from?: string;
-  to?: string;
-  sort: 'desc' | 'asc';
-  size: number;
 }
 
 const DEFAULTS: Filters = { q: '', sort: 'desc', size: 10 };
@@ -163,7 +156,7 @@ const CLEARED: Partial<Filters> = {
 };
 
 /**
- * 审计日志（L12，原型 v6 audit 页；说明书 33 的 SJ-6、SJ-8，说明书 35 的列表规则；第 1 批 D3a，PR #18 产品审查改）。要 XT-08。
+ * 审计日志（L12，原型 v6 audit 页；说明书 33 的 SJ-6、SJ-8，说明书 35 的列表规则；第 1 批 D3a，PR #18 产品审查改；第 1 批 D4-2 改用 DataList，行为不变）。要 XT-08。
  * 只能看：谁都不能改、不能删，第一期没有导出。不是超管只看"资金"类（后端强制，前端只是类别选项跟着少，也不显示"看证件"统计卡）。
  * 一行写成人话：动作、对象、改了什么按 config/auditLabels.json 翻成当前语言（auditText.ts），查不到的原样 + 灰字"原始值"。
  * 统计卡 记录 / 今天 / 高危操作 / 看证件（只超管）；筛搜索（≥ 2 个字）、类别、经办人、对象（类型 + 编号）、动作、高危、时间
@@ -178,33 +171,20 @@ export function AuditListPage() {
 function AuditList({ superAdmin }: { superAdmin: boolean }) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
-  const narrow = useNarrow();
   // 别的页带来的筛选（通知模板编辑页的"查看修改记录"：对象 = 这个模板、时间 = 全部；PR #19 产品审查 🟡4）：只用带来的，记住的旧筛选不要（useListState 的 override）；用一次就从历史记录里清掉
   const location = useLocation();
   const navigate = useNavigate();
   const incoming = (location.state as { auditFilter?: Partial<Filters> } | null)?.auditFilter;
-  const [f, setF] = useListState<Filters>('audit', DEFAULTS, incoming ? { span: 'all', ...incoming } : undefined);
+  const state = useListState<Filters>('audit', DEFAULTS, incoming ? { span: 'all', ...incoming } : undefined);
+  const span = state[0];
   useEffect(() => {
     if (incoming) navigate(location.pathname, { replace: true, state: null });
   }, [incoming, location.pathname, navigate]);
-  const pg = useCursorPages();
-  const { page, after, loaded, reset } = pg;
-  const [q, setQ] = useState(f.q);
-  const [qErr, setQErr] = useState('');
-  const [objId, setObjId] = useState(f.objectId ?? '');
-  const [data, setData] = useState<Page<AuditRow, Stats> | null>(null);
   const [opts, setOpts] = useState<Options | null>(null);
   const [optsErr, setOptsErr] = useState('');
   const [optsTry, setOptsTry] = useState(0);
-  const [error, setError] = useState('');
-  /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的；🟢5） */
-  const seq = useRef(0);
-  /** 请求在路上（换页、换筛选时表格转圈，不让旧的行配着新的页码；PR #18 复审 🟢3） */
-  const [loading, setLoading] = useState(true);
-  const [showFilters, setShowFilters] = useState(false);
-
   const range = new URLSearchParams();
-  const sp = spanParams(f);
+  const sp = spanParams(span);
   for (const k of ['span', 'from', 'to'] as const) {
     const v = sp[k];
     if (v) range.set(k, v);
@@ -227,7 +207,8 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
     };
   }, [rangeKey, optsTry, t]);
 
-  const load = useCallback(() => {
+  /** 这一次请求的网址（参数按名字 set，机器检查 M7 读这里） */
+  const url = (f: Filters, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size), sort: f.sort });
     for (const k of ['category', 'actor', 'objectType', 'objectId', 'action', 'highRisk'] as const) {
       const v = f[k];
@@ -240,123 +221,62 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
     }
     if (f.q.trim()) ps.set('q', f.q.trim());
     if (after) ps.set('after', after);
-    const my = ++seq.current;
-    setError('');
-    setLoading(true);
-    api<Page<AuditRow, Stats>>(`/api/admin/audit?${ps}`)
-      .then((d) => {
-        if (my !== seq.current) return;
-        setData(d);
-        setLoading(false);
-        loaded(page, d.next);
-      })
-      .catch((e: unknown) => {
-        if (my !== seq.current) return;
-        setLoading(false);
-        // 每人同时只跑一个审计查询：429 BUSY 说清楚是"你自己上一个还没完"（PR #18 复审 🟢2），不用通用的"系统繁忙"
-        setError(e instanceof ApiError && e.code === 'BUSY' ? t('audit.busy') : errorText(t, e));
-      });
-  }, [f, page, after, loaded, t]);
-  useEffect(load, [load]);
+    return `/api/admin/audit?${ps}`;
+  };
 
-  const filter = (patch: Partial<Filters>) => {
-    setF(patch);
-    reset();
-  };
-  const clear = () => {
-    setQ('');
-    setQErr('');
-    setObjId('');
-    filter(CLEARED);
-  };
-  const search = (v: string) => {
-    const s = v.trim();
-    // 按字（码点）数，和后端一样：一个表情是 1 个字（🟢4）
-    if ([...s].length === 1) {
-      setQErr(t('audit.qMin'));
-      return;
-    }
-    setQErr('');
-    filter({ q: s });
-  };
-  const s = data?.stats;
-  const kpis = s
-    ? [
-        { k: t('audit.kpi.records'), v: s.records, id: 'records' },
-        { k: t('audit.kpi.today'), v: s.today, id: 'today' },
-        { k: t('audit.kpi.highRisk'), v: s.highRisk, id: 'highRisk' },
-        // 看证件只有超管看得到（别人只看资金类，这个数永远是 0；🟢12）
-        ...(superAdmin ? [{ k: t('audit.kpi.idViews'), v: s.idViews, id: 'idViews' }] : []),
-      ]
-    : [];
-  const filterN = [f.category, f.actor, f.objectType, f.action, f.highRisk, f.span].filter(Boolean).length + (f.q ? 1 : 0);
-  const filtered = filterN > 0;
-  const empty = (
-    <ListEmpty filtered={filtered} onClear={clear} title={t(superAdmin ? 'audit.empty' : 'audit.emptyFunds')}
-      desc={t(superAdmin ? 'audit.emptyD' : 'audit.emptyFundsD')} />
-  );
   const star = (r: AuditRow) => r.highRisk && <Tag color="red" className="au-star" data-testid="high-risk">★ {t('audit.highRiskTag')}</Tag>;
+  const filters: FilterDef<Filters>[] = [
+    { kind: 'search', key: 'q', label: t(superAdmin ? 'audit.search' : 'audit.searchFunds'), minChars: 2, minMsg: t('audit.qMin') },
+    { kind: 'select', key: 'category', label: t('audit.col.category'), options: (opts?.categories ?? []).map((c) => ({ value: c, label: categoryLabel(lang, c).text })) },
+    {
+      kind: 'select', key: 'actor', label: t('audit.col.actor'), showSearch: true,
+      options: (opts?.actors ?? []).map((a) => ({ value: a.value, label: visibleControls(actorLabel(t, lang, { actorType: a.type, actorName: a.name })) })),
+    },
+    {
+      kind: 'select', key: 'objectType', label: t('audit.objType'), testId: 'obj-type',
+      options: OBJECT_TYPE_KEYS.map((k) => ({ value: k, label: objectTypeLabel(lang, k).text })),
+      patch: (v, f) => ({ objectType: v, objectId: v ? f.objectId : undefined }),
+    },
+    { kind: 'text', key: 'objectId', label: t('audit.objId'), disabledHint: t('audit.objIdNeedsType'), disabled: (f) => !f.objectType, testId: 'obj-id', className: 'f-sel f-objid', counted: false },
+    { kind: 'select', key: 'action', label: t('audit.col.action'), showSearch: true, options: actionOptions(lang, opts?.actions ?? []) },
+    { kind: 'select', key: 'highRisk', label: t('audit.highRisk'), options: [{ value: 'true', label: t('audit.highRiskOnly') }, { value: 'false', label: t('audit.highRiskNot') }] },
+    { kind: 'span', fallback: '30d', allLabel: t('list.spanAll12') },
+  ];
   return (
     <>
       <div className="ph">
         <h1>{t('audit.title')}</h1>
       </div>
       <p className="hint">{t('audit.sub')}</p>
-      {error && <ErrorRetry message={error} onRetry={load} />}
-      {optsErr && <ErrorRetry id="opts-error" message={t('audit.optsFailed', { msg: optsErr })} onRetry={() => setOptsTry((n) => n + 1)} />}
-      {s &&
-        (narrow ? (
-          <p className="kpi-line" data-testid="kpi-line">
-            {kpis.map((x, k) => (
-              <span key={x.id} data-testid={`kpi-${x.id}`} className={x.id === 'highRisk' && x.v ? 'kpi-red' : undefined}>
-                {k > 0 && ' · '}
-                {x.k} <b className="v">{x.v}</b>
-              </span>
-            ))}
-          </p>
-        ) : (
-          <Kpis items={kpis} />
-        ))}
-      {narrow && (
-        <div className="filters">
-          <Button size="small" aria-expanded={showFilters} aria-controls="au-filters" onClick={() => setShowFilters((v) => !v)} data-testid="filters-toggle">
-            {filterN ? t('apr.filtersN', { n: filterN }) : t('apr.filters')}
-          </Button>
-        </div>
-      )}
-      <div className="filters" id="au-filters" hidden={narrow && !showFilters}>
-        <Input.Search allowClear aria-label={t(superAdmin ? 'audit.search' : 'audit.searchFunds')} placeholder={t(superAdmin ? 'audit.search' : 'audit.searchFunds')} value={q} className="f-q f-q-wide" status={qErr ? 'error' : undefined}
-          onChange={(e) => setQ(e.target.value)} onSearch={search} />
-        <Select allowClear aria-label={t('audit.col.category')} placeholder={t('audit.col.category')} value={f.category} className="f-sel"
-          onChange={(v) => filter({ category: v })}
-          options={(opts?.categories ?? []).map((c) => ({ value: c, label: categoryLabel(lang, c).text }))} />
-        <Select allowClear showSearch optionFilterProp="label" aria-label={t('audit.col.actor')} placeholder={t('audit.col.actor')} value={f.actor} className="f-sel"
-          onChange={(v) => filter({ actor: v })}
-          options={(opts?.actors ?? []).map((a) => ({ value: a.value, label: visibleControls(actorLabel(t, lang, { actorType: a.type, actorName: a.name })) }))} />
-        <Select allowClear aria-label={t('audit.objType')} placeholder={t('audit.objType')} value={f.objectType} className="f-sel" data-testid="obj-type"
-          onChange={(v) => {
-            if (!v) setObjId('');
-            filter({ objectType: v, objectId: v ? f.objectId : undefined });
-          }}
-          options={OBJECT_TYPE_KEYS.map((k) => ({ value: k, label: objectTypeLabel(lang, k).text }))} />
-        <Input.Search allowClear aria-label={t('audit.objId')} placeholder={f.objectType ? t('audit.objId') : t('audit.objIdNeedsType')} value={objId}
-          className="f-sel f-objid" disabled={!f.objectType} data-testid="obj-id"
-          onChange={(e) => setObjId(e.target.value)} onSearch={(v) => filter({ objectId: v.trim() || undefined })} />
-        <Select allowClear showSearch optionFilterProp="label" aria-label={t('audit.col.action')} placeholder={t('audit.col.action')} value={f.action} className="f-sel"
-          onChange={(v) => filter({ action: v })} options={actionOptions(lang, opts?.actions ?? [])} />
-        <Select allowClear aria-label={t('audit.highRisk')} placeholder={t('audit.highRisk')} value={f.highRisk} className="f-sel"
-          onChange={(v) => filter({ highRisk: v })}
-          options={[{ value: 'true', label: t('audit.highRiskOnly') }, { value: 'false', label: t('audit.highRiskNot') }]} />
-        <SpanFilter value={f} fallback="30d" allLabel={t('list.spanAll12')} onChange={(v) => filter(v)} />
-      </div>
-      {qErr && <p className="field-error" role="alert" data-testid="q-err">{qErr}</p>}
-      {s && <RangeHint from={s.from} to={s.to} />}
-      {narrow ? (
-        <div className="au-cards" data-testid="au-cards" aria-busy={loading && !error}>
-          {loading && !error && <Spin className="au-cards-spin" data-testid="cards-loading" />}
-          {data && data.items.length === 0 && empty}
-          {data?.items.map((r) => (
-            <div key={r.id} className="card au-card" data-testid="au-card">
+      <DataList<AuditRow, Stats, Filters>
+        id="audit"
+        url={url}
+        defaults={DEFAULTS}
+        cleared={CLEARED}
+        state={state}
+        filters={filters}
+        rowKey={(r) => r.id}
+        // 每人同时只跑一个审计查询：429 BUSY 说清楚是"你自己上一个还没完"（PR #18 复审 🟢2），不用通用的"系统繁忙"
+        errorMessage={(e) => (e instanceof ApiError && e.code === 'BUSY' ? t('audit.busy') : undefined)}
+        above={optsErr && <ErrorRetry id="opts-error" message={t('audit.optsFailed', { msg: optsErr })} onRetry={() => setOptsTry((n) => n + 1)} />}
+        kpis={(s) => [
+          { k: t('audit.kpi.records'), v: s.records, id: 'records' },
+          { k: t('audit.kpi.today'), v: s.today, id: 'today' },
+          { k: t('audit.kpi.highRisk'), v: s.highRisk, id: 'highRisk', red: true },
+          // 看证件只有超管看得到（别人只看资金类，这个数永远是 0；🟢12）
+          ...(superAdmin ? [{ k: t('audit.kpi.idViews'), v: s.idViews, id: 'idViews' }] : []),
+        ]}
+        range={(s) => ({ from: s.from, to: s.to })}
+        empty={{ title: t(superAdmin ? 'audit.empty' : 'audit.emptyFunds'), desc: t(superAdmin ? 'audit.emptyD' : 'audit.emptyFundsD') }}
+        tableClassName="apr-table au-table"
+        tableProps={{ scroll: { x: 1100 } }}
+        card={{
+          className: 'au-card',
+          testId: 'au-card',
+          listClassName: 'au-cards',
+          listTestId: 'au-cards',
+          render: (r) => (
+            <>
               <div className="au-card-1">
                 <b><RawText v={actionLabel(lang, r.action)} /></b> {star(r)}
               </div>
@@ -364,59 +284,28 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
               <div><ObjectCell r={r} /> <span className="subtle">· <RawText v={categoryLabel(lang, r.category)} /></span></div>
               <Changes r={r} />
               {r.reason && <div className="subtle">{t('audit.col.reason')}{t('audit.colon')}<Bidi multiline text={r.reason} /></div>}
-            </div>
-          ))}
-          {data && data.total > 0 && (
-            <ListPager className="au-card-pager" total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next}
-              onSize={(size) => filter({ size })} />
-          )}
-        </div>
-      ) : (
-        <div className="tbl-wrap">
-          <Table<AuditRow>
-            rowKey="id"
-            className="apr-table au-table"
-            loading={loading && !error}
-            dataSource={data?.items ?? []}
-            scroll={{ x: 1100 }}
-            locale={{ emptyText: data ? empty : ' ' }}
-            pagination={false}
-            onChange={(_p, _f, sorter) => {
-              const o = Array.isArray(sorter) ? sorter[0]?.order : sorter.order;
-              const next = o === 'ascend' ? 'asc' : 'desc';
-              if (next !== f.sort) filter({ sort: next });
-            }}
-            columns={[
-              {
-                title: t('audit.col.at'),
-                dataIndex: 'at',
-                className: 'nowrap',
-                sorter: true,
-                sortOrder: f.sort === 'asc' ? 'ascend' : 'descend',
-                sortDirections: ['descend', 'ascend', 'descend'],
-              },
-              { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <span><Bidi text={actorLabel(t, lang, r)} />{r.ip && <div className="subtle">{r.ip}</div>}</span> },
-              {
-                title: t('audit.col.action'),
-                key: 'action',
-                render: (_: unknown, r) => (
-                  <div className="au-act">
-                    <span><RawText v={actionLabel(lang, r.action)} /></span>
-                    {r.highRisk && <div>{star(r)}</div>}
-                    <div className="subtle"><RawText v={categoryLabel(lang, r.category)} /></div>
-                  </div>
-                ),
-              },
-              { title: t('audit.col.object'), key: 'object', render: (_: unknown, r) => <ObjectCell r={r} /> },
-              { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <Changes r={r} /> },
-              { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <Bidi multiline text={v} /> : '—') },
-            ]}
-          />
-          {data && data.total > 0 && (
-            <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
-          )}
-        </div>
-      )}
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('audit.col.at'), dataIndex: 'at', className: 'nowrap', sortable: true },
+          { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <span><Bidi text={actorLabel(t, lang, r)} />{r.ip && <div className="subtle">{r.ip}</div>}</span> },
+          {
+            title: t('audit.col.action'),
+            key: 'action',
+            render: (_: unknown, r) => (
+              <div className="au-act">
+                <span><RawText v={actionLabel(lang, r.action)} /></span>
+                {r.highRisk && <div>{star(r)}</div>}
+                <div className="subtle"><RawText v={categoryLabel(lang, r.category)} /></div>
+              </div>
+            ),
+          },
+          { title: t('audit.col.object'), key: 'object', render: (_: unknown, r) => <ObjectCell r={r} /> },
+          { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <Changes r={r} /> },
+          { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <Bidi multiline text={v} /> : '—') },
+        ]}
+      />
     </>
   );
 }

@@ -306,3 +306,80 @@ test('原因按换行显示（Amos 2026-12-11）：Bidi multiline 的样式是 w
   expect(shellCss).toMatch(/\.bidi\{unicode-bidi:isolate\}/);
   expect(shellCss).toMatch(/\.bidi-ml\{white-space:pre-line;overflow-wrap:anywhere\}/);
 });
+
+/** 宽屏（≥ 768 的 md 断点成立、不是 ≤ 860 的手机）：antd 的 responsive 列按 matchMedia 显示（setupTests 的默认替身一律不匹配，md 列不出来） */
+function wide() {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: /min-width/.test(q), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  onTestFinished(() => {
+    window.matchMedia = orig;
+  });
+}
+
+test('第 1 批 D4-2 员工列表"数据范围"一列：角色上的数据范围（全部 / 本团队 / 名下），后端没给的写"—"；详情页也有；英文', async () => {
+  wide();
+  const t1 = { ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' };
+  const o1 = { ...F9, id: 22, name: 'O1', email: 'o1@example.test', dataScope: 'OWN' };
+  loggedIn({ '/api/admin/staff': () => json([{ ...F9, dataScope: 'ALL' }, t1, o1, { ...F9, id: 23, name: 'N1', email: 'n1@example.test' }]), '/api/admin/roles': () => json([]), '/api/admin/staff/21': () => json(detail(t1)) }, SA);
+  const r = renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
+  expect(heads.slice(0, 5)).toEqual(['姓名', '状态', '2FA', '角色', '数据范围']);
+  const table = screen.getByRole('table');
+  const cell = (name: string) => within(within(table).getByRole('link', { name }).closest('tr') as HTMLElement).getAllByRole('cell')[4].textContent;
+  expect([cell('F9'), cell('T1'), cell('O1'), cell('N1')]).toEqual(['全部', '本团队', '名下', '—']);
+  r.unmount();
+  const d = renderAt('/staff/21');
+  expect(await screen.findByText('t1@example.test', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('数据范围').closest('tr')).toHaveTextContent('数据范围本团队');
+  d.unmount();
+  await i18n.changeLanguage('en');
+  renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)[4]).toBe('Data scope');
+  expect(screen.getAllByTestId('scope-cell').map((x) => x.textContent)).toEqual(['All', 'My team', 'Own customers']);
+});
+
+test('第 1 批 D4-2 员工列表按数据范围筛：选"本团队"发 dataScope=TEAM；筛完没人写"没有符合筛选条件的结果"、给"清除筛选"，点了回到不带参数的请求；筛选记在这次会话', async () => {
+  sessionStorage.clear();
+  const team = '/api/admin/staff?dataScope=TEAM';
+  const own = '/api/admin/staff?dataScope=OWN';
+  const f = loggedIn({
+    '/api/admin/staff': () => json([F9, { ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' }]),
+    [team]: () => json([{ ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' }]),
+    [own]: () => json([]),
+    '/api/admin/roles': () => json([]),
+  }, SA);
+  const r = renderAt('/staff');
+  await screen.findByRole('link', { name: 'F9' }, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '数据范围' }));
+  await screen.findByRole('listbox', {}, LONG);
+  const shown = Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')).map((o) => o.getAttribute('title'));
+  expect(shown).toEqual(['全部', '本团队', '名下']);
+  await user.click(await screen.findByTitle('本团队', {}, LONG));
+  await vi.waitFor(() => expect(screen.queryByRole('link', { name: 'F9' })).toBeNull(), LONG);
+  expect(screen.getByRole('link', { name: 'T1' })).toBeInTheDocument();
+  expect(f.mock.calls.map(([u]) => u)).toContain(team);
+  // 统计卡按筛选后的结果（LB-3）
+  expect(screen.getByTestId('kpi-all')).toHaveTextContent('1');
+  r.unmount();
+  // 记在这次会话：回来还是"本团队"
+  f.mockClear();
+  const r2 = renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  expect(f.mock.calls.map(([u]) => u)).toContain(team);
+  expect(f.mock.calls.map(([u]) => u)).not.toContain('/api/admin/staff');
+  await user.click(screen.getByRole('combobox', { name: '数据范围' }));
+  await user.click(await screen.findByTitle('名下', {}, LONG));
+  expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+  f.mockClear();
+  await user.click(screen.getByTestId('clear-filters'));
+  await screen.findByRole('link', { name: 'F9' }, LONG);
+  expect(f.mock.calls.map(([u]) => u)).toContain('/api/admin/staff');
+  r2.unmount();
+  sessionStorage.clear();
+});

@@ -7,6 +7,9 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis, StaffTabs } from '../components/ListBits';
+import { DataScopeLabel, dataScopeColumn, dataScopeOptions } from '../components/DataList';
+import { ListEmpty } from '../components/ListFilters';
+import { useListState } from '../listState';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -24,6 +27,8 @@ export interface StaffRow {
   resetExpired: boolean;
   lastLoginAt: string | null;
   createdAt: string | null;
+  /** 角色上的数据范围（第 1 批 D4-1 后端给；列表"数据范围"一列和筛选，D4-2） */
+  dataScope?: 'ALL' | 'TEAM' | 'OWN';
   /** 能点哪些按钮（后端按权限点、状态、最后一个超管算好；执行时后端再判一次） */
   self?: boolean;
   canReset2fa?: boolean;
@@ -363,7 +368,9 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
 
 /**
  * 员工列表（L11）：上面"员工 / 角色"两个标签页，统计卡（员工、在职、已邀请（没绑 2FA）、已禁用；邀请已作废的不算已禁用），
- * 宽屏每行有按钮（改角色、禁用、恢复、重发邀请、重置 2FA，原型 v6）；手机上点姓名进详情页操作。筛选、分页在后面的批次（说明书 35）。
+ * 宽屏每行有按钮（改角色、禁用、恢复、重发邀请、重置 2FA，原型 v6）；手机上点姓名进详情页操作。
+ * 第 1 批 D4-2：加"数据范围"一列（角色上的：全部 / 本团队 / 名下；宽屏才有，手机在详情页看）和按数据范围筛（后端参数 dataScope，筛选记在这次浏览器会话）；
+ * 统计卡按筛选后的结果算（LB-3）。其余筛选、分页在后面的批次（说明书 35；员工列表这次不改用 DataList，任务书 D4-a2）。
  */
 export function StaffListPage() {
   const { t } = useTranslation();
@@ -375,11 +382,17 @@ export function StaffListPage() {
   const [done, setDone] = useState('');
   const [creating, setCreating] = useState(false);
   const [roleN, setRoleN] = useState<number | undefined>();
+  const [f, setF] = useListState<{ dataScope?: string }>('staff', {});
   const load = useCallback(() => {
-    api<StaffRow[]>('/api/admin/staff')
+    // 参数按名字 set（机器检查 M7）；不筛时网址不带问号
+    const ps = new URLSearchParams();
+    if (f.dataScope) ps.set('dataScope', f.dataScope);
+    const qs = ps.toString();
+    setError('');
+    api<StaffRow[]>(`/api/admin/staff${qs ? `?${qs}` : ''}`)
       .then(setRows)
       .catch((e: unknown) => setError(errorText(t, e)));
-  }, [t]);
+  }, [t, f.dataScope]);
   useEffect(() => {
     if (!can(me, 'XT-01')) return;
     load();
@@ -412,6 +425,10 @@ export function StaffListPage() {
           ]}
         />
       )}
+      <div className="filters">
+        <Select allowClear aria-label={t('role.scope')} placeholder={t('role.scope')} value={f.dataScope} className="f-sel" data-testid="scope-filter"
+          onChange={(v: string | undefined) => setF({ dataScope: v })} options={dataScopeOptions(t)} />
+      </div>
       {/* 手机宽度：紧凑行距、不按内容撑宽（不横滑），单元格里的长文字换行，四列都在屏幕内（PR #11 产品复审 🟡1，390 宽 e2e 量实际排版）。
           宽屏也不按内容撑宽：每行有按钮那一列后，1280、1440 宽横向滚动才看得到按钮（做法 02 C45，第 1 批 D1 e2e 量出来的） */}
       <Table<StaffRow>
@@ -421,12 +438,16 @@ export function StaffListPage() {
         loading={rows === null && !error}
         dataSource={rows ?? []}
         pagination={false}
+        locale={f.dataScope ? { emptyText: <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> } : undefined}
         columns={[
           // 手机上先看到 姓名、状态、2FA、角色；邮箱、最近登录、按钮只在平板以上显示（产品审查 🟢）
           { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },
           { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <StatusTag v={v} /> },
           { title: t('staff.twofa'), key: 'twofa', render: (_, r) => <TwoFa r={r} /> },
-          { title: t('staff.role'), dataIndex: 'roleName' },
+          // 角色名可能是一长串英文：宽屏只让这一列折行、定宽，别的列不折（第 1 批 D4-2 多了数据范围一列，1280 宽英文才放得下按钮）
+          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: narrow ? undefined : 200 },
+          // 数据范围（D4-2）：宽屏才有，手机上 4 列放不下（390 宽 e2e 量四列），在详情页看
+          dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope, { responsive: ['md'] }),
           { title: t('staff.email'), dataIndex: 'email', responsive: ['md'] },
           { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', responsive: ['md'], render: (v: string | null) => v ?? '—' },
           {
@@ -537,6 +558,9 @@ export function StaffDetailPage() {
           <Descriptions.Item label={t('staff.name')}>{d.name}</Descriptions.Item>
           <Descriptions.Item label={t('staff.email')}>{d.email}</Descriptions.Item>
           <Descriptions.Item label={t('staff.role')}>{d.roleName}</Descriptions.Item>
+          <Descriptions.Item label={t('role.scope')}>
+            <DataScopeLabel v={d.dataScope} />
+          </Descriptions.Item>
           <Descriptions.Item label={t('staff.status')}>
             <StatusTag v={d.status} />
           </Descriptions.Item>

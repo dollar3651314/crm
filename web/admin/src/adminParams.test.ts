@@ -16,10 +16,7 @@ import { join, relative } from 'node:path';
 import manifest from './config/adminQueryParams.json';
 
 /** 不用前端发的参数（"接口 参数" → 理由）；每条都要对得上清单 */
-const ALLOW: Record<string, string> = {
-  // 第 1 批 D4-1 只做后端；员工列表的"数据范围"筛选由 D4-2（DataList）接上，接上后删掉这一条
-  '/api/admin/staff dataScope': '第 1 批 D4-2 前端接上（员工列表数据范围筛选）',
-};
+const ALLOW: Record<string, string> = {};
 
 /** vitest 在 web/admin 下跑 */
 const SRC = join(process.cwd(), 'src');

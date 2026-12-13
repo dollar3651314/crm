@@ -1,16 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Input, Popconfirm, Select, Table, Tag } from 'antd';
+import { Alert, Button, Popconfirm, Tag } from 'antd';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
-import { useNarrow } from '../hooks';
 import { useMe } from '../auth/me';
-import { Kpis } from '../components/ListBits';
-import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, spanParams, type Span } from '../components/ListFilters';
+import { DataList, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
+import { ErrorRetry, spanParams } from '../components/ListFilters';
 import { Bidi, hasControls, visibleControls } from '../safeText';
-import { useListState } from '../listState';
-import { useCursorPages, type Page } from './listPaging';
 
 /** 站内信有变化（标已读、全部标已读）：顶栏铃铛重取未读数 */
 export const NOTICES_CHANGED_EVENT = 'crm:notices-changed';
@@ -95,44 +92,32 @@ export function useNoticeBadge(): number {
   return n;
 }
 
-interface Filters {
+interface Filters extends ListState {
   type?: string;
   read?: string;
   q: string;
-  span?: Span;
-  from?: string;
-  to?: string;
-  sort: 'desc' | 'asc';
-  size: number;
 }
 
+const DEFAULTS: Filters = { q: '', sort: 'desc', size: 10 };
 const CLEARED: Partial<Filters> = { type: undefined, read: undefined, q: '', span: undefined, from: undefined, to: undefined };
 
 /**
- * 通知中心（L23，原型 notices 页；说明书 32 的 TZ-8、TZ-9；第 1 批 D3a，PR #18 产品审查改）：自己的站内信。筛类型、已读，
+ * 通知中心（L23，原型 notices 页；说明书 32 的 TZ-8、TZ-9；第 1 批 D3a，PR #18 产品审查改；第 1 批 D4-2 改用 DataList）：自己的站内信。筛类型、已读，
  * 搜单号、类型、驳回原因（≥ 2 个字）；时间默认"全部"——LB-2 例外（🟡6）：和铃铛的全部未读、"全部标已读"同一口径，
  * 快捷 今天 / 近 7 天 / 近 30 天、自定义照常；
- * 统计卡 未读 / 今天 / 全部（按筛选后的全部结果）；未读加粗；点一条标已读并打开对应的页；全部标已读（页面里二次确认）。服务端分页 + 快照号。
+ * 统计卡 未读 / 今天 / 全部（按筛选后的全部结果）；未读加粗；点一条标已读并打开对应的页；全部标已读（页面里二次确认）。服务端游标分页。
+ * 手机宽度（≤ 860）每条一张卡片（LB-13，任务书 D4-a2；以前是小号表格）：类型 + 时间、内容（未读加粗）、已读状态，整张卡片可点。
  */
 export function NoticeListPage() {
   const { t, i18n } = useTranslation();
-  const narrow = useNarrow();
   const navigate = useNavigate();
-  const [f, setF] = useListState<Filters>('notices', { q: '', sort: 'desc', size: 10 });
-  const pg = useCursorPages();
-  const { page, after, loaded, reset } = pg;
-  const [q, setQ] = useState(f.q);
-  const [qErr, setQErr] = useState('');
-  const [data, setData] = useState<Page<NoticeRow, Stats> | null>(null);
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
-  const [showFilters, setShowFilters] = useState(false);
-  /** 只认最后一次请求的结果（连着换筛选时，慢的旧响应不覆盖新的；🟢5） */
-  const seq = useRef(0);
-  /** 请求在路上（换页、换筛选时表格转圈，不让旧的行配着新的页码；PR #18 复审 🟢3） */
-  const [loading, setLoading] = useState(true);
+  const [unread, setUnread] = useState(0);
+  const list = useRef<DataListHandle | null>(null);
 
-  const load = useCallback(() => {
+  /** 这一次请求的网址（参数按名字 set，机器检查 M7 读这里） */
+  const url = (f: Filters, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size), sort: f.sort });
     if (f.type) ps.set('type', f.type);
     if (f.read) ps.set('read', f.read);
@@ -143,43 +128,7 @@ export function NoticeListPage() {
       if (v) ps.set(k, v);
     }
     if (after) ps.set('after', after);
-    const my = ++seq.current;
-    setError('');
-    setLoading(true);
-    api<Page<NoticeRow, Stats>>(`/api/admin/notices?${ps}`)
-      .then((d) => {
-        if (my !== seq.current) return;
-        setData(d);
-        setLoading(false);
-        loaded(page, d.next);
-      })
-      .catch((e: unknown) => {
-        if (my !== seq.current) return;
-        setLoading(false);
-        setError(errorText(t, e));
-      });
-  }, [f, page, after, loaded, t]);
-  useEffect(load, [load]);
-
-  /** 筛选变了回第 1 页（LB-5） */
-  const filter = (patch: Partial<Filters>) => {
-    setF(patch);
-    reset();
-  };
-  const clear = () => {
-    setQ('');
-    setQErr('');
-    filter(CLEARED);
-  };
-  const search = (v: string) => {
-    const x = v.trim();
-    // 按字（码点）数，和后端一样：一个表情是 1 个字（🟢4）
-    if ([...x].length === 1) {
-      setQErr(t('notices.qMin'));
-      return;
-    }
-    setQErr('');
-    filter({ q: x });
+    return `/api/admin/notices?${ps}`;
   };
   const open = async (n: NoticeRow) => {
     try {
@@ -190,7 +139,7 @@ export function NoticeListPage() {
       return;
     }
     if (n.objectType === 'approval' && n.objectId) navigate(`/approvals/${n.objectId}`);
-    else load();
+    else list.current?.reload();
   };
   const readAll = async () => {
     setError('');
@@ -198,124 +147,100 @@ export function NoticeListPage() {
       const r = await api<{ marked: number }>('/api/admin/notices/read-all', {});
       setDone(t('notices.readAllDone', { n: r.marked }));
       changed();
-      if (page === 1) load();
-      else reset();
+      list.current?.refresh();
     } catch (e) {
       setError(errorText(t, e));
     }
   };
-  const s = data?.stats;
-  const kpis = s
-    ? [
-        { k: t('notices.kpi.unread'), v: s.unread, id: 'unread' },
-        { k: t('notices.kpi.today'), v: s.today, id: 'today' },
-        { k: t('notices.kpi.all'), v: s.all, id: 'all' },
-      ]
-    : [];
-  const filterN = [f.type, f.read, f.span].filter(Boolean).length + (f.q.trim() ? 1 : 0);
+  const typeTag = (v: string) => <Tag color={TYPE_COLOR[v]}>{t(`notices.type.${v}`)}</Tag>;
+  const status = (v: boolean) => (v ? <span className="subtle">{t('notices.read.read')}</span> : <Tag color="blue">{t('notices.read.unread')}</Tag>);
+  const filters: FilterDef<Filters>[] = [
+    { kind: 'search', key: 'q', label: t('notices.search'), minChars: 2, minMsg: t('notices.qMin') },
+    { kind: 'select', key: 'type', label: t('notices.col.type'), options: NOTICE_TYPES.map((x) => ({ value: x, label: t(`notices.type.${x}`) })) },
+    { kind: 'select', key: 'read', label: t('notices.col.status'), options: (['unread', 'read'] as const).map((x) => ({ value: x, label: t(`notices.read.${x}`) })) },
+    // 默认"全部"：LB-2 例外（🟡6），见上面的说明
+    { kind: 'span', fallback: 'all' },
+  ];
   return (
     <>
       <div className="ph ph-row">
         <h1>{t('notices.title')}</h1>
-        {!!s?.unread && (
+        {!!unread && (
           <Popconfirm title={t('notices.readAllConfirm')} okText={t('notices.readAll')} cancelText={t('notices.cancel')} onConfirm={() => void readAll()}>
             <Button data-testid="read-all">{t('notices.readAll')}</Button>
           </Popconfirm>
         )}
       </div>
       <p className="hint">{t('notices.sub')}</p>
-      {error && <ErrorRetry message={error} onRetry={load} />}
-      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
-      {s &&
-        (narrow ? (
-          <p className="kpi-line" data-testid="kpi-line">
-            {kpis.map((x, k) => (
-              <span key={x.id} data-testid={`kpi-${x.id}`}>
-                {k > 0 && ' · '}
-                {x.k} <b className="v">{x.v}</b>
-              </span>
-            ))}
-          </p>
-        ) : (
-          <Kpis items={kpis} />
-        ))}
-      {narrow && (
-        <div className="filters">
-          <Button size="small" aria-expanded={showFilters} aria-controls="nt-filters" onClick={() => setShowFilters((v) => !v)} data-testid="filters-toggle">
-            {filterN ? t('apr.filtersN', { n: filterN }) : t('apr.filters')}
-          </Button>
-        </div>
-      )}
-      <div className="filters" id="nt-filters" hidden={narrow && !showFilters}>
-        <Input.Search allowClear aria-label={t('notices.search')} placeholder={t('notices.search')} value={q} className="f-q f-q-wide"
-          status={qErr ? 'error' : undefined} onChange={(e) => setQ(e.target.value)} onSearch={search} />
-        <Select allowClear aria-label={t('notices.col.type')} placeholder={t('notices.col.type')} value={f.type} className="f-sel" onChange={(v) => filter({ type: v })}
-          options={NOTICE_TYPES.map((x) => ({ value: x, label: t(`notices.type.${x}`) }))} />
-        <Select allowClear aria-label={t('notices.col.status')} placeholder={t('notices.col.status')} value={f.read} className="f-sel" onChange={(v) => filter({ read: v })}
-          options={(['unread', 'read'] as const).map((x) => ({ value: x, label: t(`notices.read.${x}`) }))} />
-        {/* 默认"全部"：LB-2 例外（🟡6），见上面的说明 */}
-        <SpanFilter value={f} fallback="all" onChange={(v) => filter(v)} />
-      </div>
-      {qErr && <p className="field-error" role="alert" data-testid="q-err">{qErr}</p>}
-      {s && <RangeHint from={s.from} to={s.to} />}
-      <div className="tbl-wrap">
-        <Table<NoticeRow>
-          rowKey="id"
-          className="apr-table nt-table"
-          size={narrow ? 'small' : undefined}
-          loading={loading && !error}
-          dataSource={data?.items ?? []}
-          locale={{ emptyText: data ? <ListEmpty filtered={filterN > 0} onClear={clear} title={t('notices.empty')} desc={t('notices.emptyD')} /> : ' ' }}
-          pagination={false}
-          onChange={(_p, _f, sorter) => {
-            const o = Array.isArray(sorter) ? sorter[0]?.order : sorter.order;
-            const next = o === 'ascend' ? 'asc' : 'desc';
-            if (next !== f.sort) filter({ sort: next });
-          }}
-          onRow={(n) => ({
-            tabIndex: 0,
-            className: `apr-row${n.read ? '' : ' nt-unread'}`,
-            'aria-label': noticeText(t, i18n.language, n),
-            onClick: () => void open(n),
-            onKeyDown: (e) => {
-              if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
-              e.preventDefault();
-              void open(n);
-            },
-          })}
-          columns={[
-            { title: t('notices.col.type'), dataIndex: 'type', className: 'nowrap', render: (v: string) => <Tag color={TYPE_COLOR[v]}>{t(`notices.type.${v}`)}</Tag> },
-            {
-              title: t('notices.col.at'),
-              dataIndex: 'at',
-              className: 'nowrap',
-              responsive: ['md'],
-              sorter: true,
-              sortOrder: f.sort === 'asc' ? 'ascend' : 'descend',
-              sortDirections: ['descend', 'ascend', 'descend'],
-            },
-            {
-              title: t('notices.col.text'),
-              key: 'text',
-              render: (_: unknown, n) => (
-                <>
-                  <Bidi className="nt-text" text={noticeText(t, i18n.language, n)} hidden={paramsHaveControls(n.params)} />
-                  {narrow && <div className="subtle">{n.at}</div>}
-                </>
-              ),
-            },
-            {
-              title: t('notices.col.status'),
-              dataIndex: 'read',
-              className: 'nowrap',
-              render: (v: boolean) => (v ? <span className="subtle">{t('notices.read.read')}</span> : <Tag color="blue">{t('notices.read.unread')}</Tag>),
-            },
-          ]}
-        />
-        {data && data.total > 0 && (
-          <ListPager total={data.total} page={page} size={f.size} hasNext={pg.hasNext} onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size })} />
-        )}
-      </div>
+      <DataList<NoticeRow, Stats, Filters>
+        id="notices"
+        handle={list}
+        url={url}
+        defaults={DEFAULTS}
+        cleared={CLEARED}
+        filters={filters}
+        rowKey={(n) => n.id}
+        onData={(d) => {
+          setUnread(d.stats.unread);
+          setError('');
+        }}
+        above={
+          <>
+            {/* 标已读、全部标已读出错：和列表出错一样带"重试"（重取这一页） */}
+            {error && (
+              <ErrorRetry message={error} onRetry={() => {
+                setError('');
+                list.current?.reload();
+              }} />
+            )}
+            {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+          </>
+        }
+        kpis={(s) => [
+          { k: t('notices.kpi.unread'), v: s.unread, id: 'unread' },
+          { k: t('notices.kpi.today'), v: s.today, id: 'today' },
+          { k: t('notices.kpi.all'), v: s.all, id: 'all' },
+        ]}
+        range={(s) => ({ from: s.from, to: s.to })}
+        empty={{ title: t('notices.empty'), desc: t('notices.emptyD') }}
+        tableClassName="apr-table nt-table"
+        rowProps={(n) => ({
+          tabIndex: 0,
+          className: `apr-row${n.read ? '' : ' nt-unread'}`,
+          'aria-label': noticeText(t, i18n.language, n),
+          onClick: () => void open(n),
+          onKeyDown: (e) => {
+            if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+            e.preventDefault();
+            void open(n);
+          },
+        })}
+        card={{
+          className: 'nt-card',
+          testId: 'nt-card',
+          listClassName: 'nt-cards',
+          render: (n) => (
+            <>
+              <div className="nt-card-1">
+                {typeTag(n.type)}
+                <span className="subtle">{n.at}</span>
+              </div>
+              <Bidi className="nt-text" text={noticeText(t, i18n.language, n)} hidden={paramsHaveControls(n.params)} />
+              <div>{status(n.read)}</div>
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('notices.col.type'), dataIndex: 'type', className: 'nowrap', render: (v: string) => typeTag(v) },
+          { title: t('notices.col.at'), dataIndex: 'at', className: 'nowrap', responsive: ['md'], sortable: true },
+          {
+            title: t('notices.col.text'),
+            key: 'text',
+            render: (_: unknown, n) => <Bidi className="nt-text" text={noticeText(t, i18n.language, n)} hidden={paramsHaveControls(n.params)} />,
+          },
+          { title: t('notices.col.status'), dataIndex: 'read', className: 'nowrap', render: (v: boolean) => status(v) },
+        ]}
+      />
     </>
   );
 }

@@ -2,7 +2,8 @@ import { expect, test, type Page } from '../support/fixtures';
 
 // 通知中心、审计日志（第 1 批 D3a）在手机 390 和宽屏 1440、中文和英文下的实际排版：页面、样式、Nginx 是真的；接口换成固定数据
 // （要凑出长英文、长 JSON、各种类别和经办人，真库里一次凑不齐）。核对：整页不横滑；统计、筛选条在屏幕内；
-// 通知表格不横滑；审计表格列多，宽屏只许在自己的容器里横滑（D3 方案）；390 宽审计改成卡片（PR #18 产品审查 🟡2），卡片不横滑。
+// 通知表格不横滑；审计表格列多，宽屏只许在自己的容器里横滑（D3 方案）；390 宽审计改成卡片（PR #18 产品审查 🟡2），卡片不横滑；
+// 第 1 批 D4-2 两页改用 DataList 后，390 宽通知也是每条一张卡片（LB-13），卡片不横滑。
 
 const SA = { staffId: 1, name: 'SA1', superAdmin: true, testAdmin: false, perms: ['XT-01', 'XT-08'] };
 const LONG_EN = 'WithdrawalVerificationForCustomerAccountNumber51002993WithoutSpaces';
@@ -81,8 +82,15 @@ for (const lang of ['zh-CN', 'en'] as const) {
       const page = await ctx.newPage();
       const label = (p: string) => `${lang} / ${width} / ${p}`;
       await openMocked(page, lang, '/notices');
-      await expect(page.locator('.nt-table tbody tr.ant-table-row')).toHaveCount(10);
-      await expect(page.locator('.nt-table tbody tr.nt-unread')).toHaveCount(3);
+      // 第 1 批 D4-2 改用 DataList：390 宽每条一张卡片（LB-13），宽屏照旧是表格；条数、未读数的断言两边一样
+      if (width === 390) {
+        await expect(page.getByTestId('nt-card')).toHaveCount(10);
+        await expect(page.locator('.nt-card.nt-unread')).toHaveCount(3);
+        await expect(page.locator('.nt-table')).toHaveCount(0);
+      } else {
+        await expect(page.locator('.nt-table tbody tr.ant-table-row')).toHaveCount(10);
+        await expect(page.locator('.nt-table tbody tr.nt-unread')).toHaveCount(3);
+      }
       await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('统计'));
       if (width === 390) {
         await expect(page.locator('#nt-filters')).toBeHidden();
@@ -91,10 +99,18 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await inside(page, '.topbar .bell', width, label('铃铛'));
       await noPageScroll(page, label('通知中心'));
-      const box = page.locator('.nt-table .ant-table-content').first();
-      const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
-      expect(sw, label(`表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
-      await inside(page, '.nt-table tbody tr.ant-table-row td', width, label('单元格'));
+      if (width === 390) {
+        // 卡片和卡片里的每一块（类型 + 时间、内容、状态）都在屏幕内：没空格的长英文驳回原因换行，不撑宽
+        await inside(page, '.nt-card', width, label('卡片'));
+        await inside(page, '.nt-card > *', width, label('卡片里的行'));
+        const [sw, cw] = await page.locator('.nt-cards').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+        expect(sw, label(`卡片列表内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+      } else {
+        const box = page.locator('.nt-table .ant-table-content').first();
+        const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+        expect(sw, label(`表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+        await inside(page, '.nt-table tbody tr.ant-table-row td', width, label('单元格'));
+      }
       await inside(page, '[data-testid=pager]', width, label('分页条'));
       await ctx.close();
     });

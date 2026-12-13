@@ -86,8 +86,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
         expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
         await expect(page.locator('.staff-table thead th')).toHaveCount(4);
       } else {
-        // 宽屏：每行有按钮那一列
-        await expect(page.locator('.staff-table thead th')).toHaveCount(7);
+        // 宽屏：每行有按钮那一列；第 1 批 D4-2 加了"数据范围"一列（7 → 8）
+        await expect(page.locator('.staff-table thead th')).toHaveCount(8);
       }
 
       // ② 角色列表：表格不横滑（手机）、每行角色名在屏幕内（含没空格的长英文角色名）
