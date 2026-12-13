@@ -237,4 +237,27 @@ class HomeTodoTest extends ApprovalTestSupport {
 
     getAs("/api/admin/home/dashboard", OFFICE_IP, who("sa", "超管看看板").c()).andExpect(status().isOk());
   }
+
+  @Test
+  @DisplayName("D4-3 去处理的按钮文字：每个来源给中英两份（审批\"去审批中心领取\"、没绑 2FA\"去员工与角色\"、邀请链接全作废\"去重发邀请\"、提醒邮箱\"去填提醒邮箱\"），前端照抄不拼")
+  void 去处理按钮文字() throws Exception {
+    Who sa = who("sa", "按钮超管");
+    post("/api/admin/approvals/test", sa, Map.of("summary", "按钮用")).andExpect(status().isOk());
+    Staff reset = staff("cs", "按钮重置");
+    jdbc.update("UPDATE staff SET totp_secret_enc = NULL, totp_reset_at = ? WHERE id = ?", LocalDateTime.ofInstant(T0, ZoneOffset.UTC).minusHours(1), reset.id());
+    LocalDateTime t0 = LocalDateTime.ofInstant(T0, ZoneOffset.UTC);
+    Staff voided = staff("cs", "按钮作废", "INVITED");
+    jdbc.update("INSERT INTO staff_invite (token_hash, staff_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?)", String.format("b%063d", voided.id()),
+        voided.id(), t0.minusHours(1), t0.plusHours(71), t0.minusMinutes(30));
+    Who all = who(role("todo_btn", "SP-01", "XT-01", "XT-04"), "按钮样样有");
+    JsonNode b = todos(all);
+    JsonNode ap = byLink(b, "/approvals");
+    assertThat(List.of(ap.get("actionZh").asString(), ap.get("actionEn").asString())).containsExactly("去审批中心领取", "Go to approvals");
+    JsonNode tf = byLink(b, "/staff/" + reset.id());
+    assertThat(List.of(tf.get("actionZh").asString(), tf.get("actionEn").asString())).containsExactly("去员工与角色", "Go to staff");
+    JsonNode vo = byLink(b, "/staff/" + voided.id());
+    assertThat(List.of(vo.get("actionZh").asString(), vo.get("actionEn").asString())).containsExactly("去重发邀请", "Resend the invite");
+    JsonNode al = byLink(b, "/settings/alert-recipients");
+    assertThat(List.of(al.get("actionZh").asString(), al.get("actionEn").asString())).containsExactly("去填提醒邮箱", "Add alert recipients");
+  }
 }

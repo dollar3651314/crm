@@ -42,6 +42,6 @@ class ApprovalTodoSource implements TodoSource {
     if (c.count() <= 0) return List.of();
     long n = c.count();
     return List.of(new TodoItem(SOURCE, "待领取审批单 " + n + " 张", n + (n == 1 ? " approval" : " approvals") + " waiting to be claimed",
-        c.earliestDeadlineUtc(), "/approvals"));
+        c.earliestDeadlineUtc(), "/approvals", "去审批中心领取", "Go to approvals"));
   }
 }

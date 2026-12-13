@@ -47,11 +47,12 @@ class TwoFactorTodoSource implements TodoSource {
         // canResendInvite 同一条）就不给这条，免得留一条谁也处理不掉的待办
         if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) continue;
         out.add(new TodoItem(SOURCE, "员工\"" + s.name() + "\"没有有效的邀请链接，请重发邀请", "Staff \"" + s.name() + "\" has no valid invite link; resend the invite",
-            null, "/staff/" + s.id()));
+            null, "/staff/" + s.id(), "去重发邀请", "Resend the invite"));
         continue;
       }
       LocalDateTime due = invited ? s.inviteExpiresAt() : s.totpResetAt() == null ? null : s.totpResetAt().plus(AdminAuthService.RESET_TTL);
-      out.add(new TodoItem(SOURCE, "员工\"" + s.name() + "\"还没绑 2FA", "Staff \"" + s.name() + "\" has not set up 2FA yet", due, "/staff/" + s.id()));
+      out.add(new TodoItem(SOURCE, "员工\"" + s.name() + "\"还没绑 2FA", "Staff \"" + s.name() + "\" has not set up 2FA yet", due, "/staff/" + s.id(), "去员工与角色",
+          "Go to staff"));
     }
     return out;
   }

@@ -1,6 +1,6 @@
 // 内部后台：登录页 + 外壳（菜单、顶栏、中英切换、浅色 / 深色）+ 路由。名字只在 web/names.json 写一次。
 // 业务页按开发计划分批做；没做的页是占位页。登录（第 1 批 B）：除了 /login、/invite（接受邀请），每一页都先过登录门禁；
-// 菜单、按钮按 /api/admin/me 的权限点显示（第 1 批 C，R-31-01）。首页待办、审批中心第 1 批 D2；通知中心（/notices，人人有，不在菜单里，从顶栏铃铛进）、审计日志第 1 批 D3a；设置 › 通知模板（/settings/templates）第 1 批 D3b。
+// 菜单、按钮按 /api/admin/me 的权限点显示（第 1 批 C，R-31-01）。首页待办、审批中心第 1 批 D2；通知中心（/notices，人人有，不在菜单里，从顶栏铃铛进）、审计日志第 1 批 D3a；设置 › 通知模板（/settings/templates）第 1 批 D3b；首页待办改成按各模块的待办合起来、设置 › 提醒邮箱（/settings/alert-recipients）第 1 批 D4-b、D4-c。
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
@@ -16,6 +16,7 @@ import { HomePage } from './pages/HomePage';
 import { NoticeListPage } from './pages/NoticePage';
 import { AuditListPage } from './pages/AuditPage';
 import { SettingsIndex, TemplateEditPage, TemplateListPage } from './pages/TemplatePage';
+import { AlertRecipientPage } from './pages/AlertRecipientPage';
 
 /**
  * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
@@ -52,6 +53,7 @@ export function App() {
         <Route path="/notices" element={<NoticeListPage />} />
         <Route path="/audit" element={<AuditListPage />} />
         <Route path="/settings" element={<SettingsIndex />} />
+        <Route path="/settings/alert-recipients" element={<AlertRecipientPage />} />
         <Route path="/settings/templates" element={<TemplateListPage />} />
         <Route path="/settings/templates/:key" element={<TemplateEditPage />} />
         {ListExamplePage && (

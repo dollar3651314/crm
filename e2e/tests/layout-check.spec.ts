@@ -80,3 +80,56 @@ test('排版检查反例（中文 1440 挤压表格）："改动"81px、"原因"
   expect(p.filter((s) => !s.startsWith('正文被挤成竖条')), p.join('\n')).toEqual([]);
   expect(p.filter((s) => s.startsWith('正文被挤成竖条')).map((s) => s.replace(/^.*：<td[^>]*>/, '').slice(0, 3)), p.join('\n')).toEqual(['状态：', '已核对']);
 });
+
+// D4-3（PR #27 复审 🟡2）：第④类以前按单个文本节点算，每个字包一层 span / b 后 60～70px 的窄格也不报；只折 2 行的短词（"已绑/定"）也漏。
+// 下面的表照员工列表 1280 中文的样子做：表头短、格子都 ≥ 56px。
+const SPLIT = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
+<table style="table-layout:fixed;width:1000px;border-collapse:collapse"><thead><tr>
+  <th style="width:758px">时间</th><th style="width:66px">改动</th><th style="width:66px">原因</th><th style="width:110px">IP</th>
+</tr></thead><tbody><tr>
+  <td>2026-12-10 09:58:00</td>
+  <td>${[...'状态：在职变成已禁用，附带下线了三个登录会话'].map((c) => `<span>${c}</span>`).join('')}</td>
+  <td style="overflow-wrap:anywhere">${[...'Verified withdrawal request'].map((c) => (c === ' ' ? ' ' : `<b>${c}</b>`)).join('')}</td>
+  <td>203.0.113.45</td>
+</tr></tbody></table></body></html>`;
+const SHORT = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
+<table style="table-layout:fixed;width:600px;border-collapse:collapse"><thead><tr>
+  <th style="width:420px">邮箱</th><th style="width:60px">2FA</th><th style="width:60px">名字</th><th style="width:60px">状态</th>
+</tr></thead><tbody><tr>
+  <td>a@example.test</td><td style="padding:0 16px">已绑定</td><td style="padding:0 16px">Staff 1</td><td style="padding:0 16px"><span>已</span><span>绑</span><span>定</span></td>
+</tr></tbody></table></body></html>`;
+
+test('排版检查反例（拆成多个元素）：每个字包一层 span / b 的窄格照样按整格算，"改动""原因"两格报"正文被挤成竖条"', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(SPLIT);
+  const p = await layoutProblems(page);
+  expect(p.filter((s) => s.startsWith('正文被挤成竖条')).map((s) => s.replace(/^.*：<td[^>]*>/, '').slice(0, 3)), p.join('\n')).toEqual(['状态：', 'Ver']);
+  expect(p.filter((s) => !s.startsWith('正文被挤成竖条')), p.join('\n')).toEqual([]);
+});
+
+test('排版检查反例（短词折 2 行）："已绑定"折成"已绑/定"（含拆成 3 个 span 的写法）、"Staff 1"折成两行都报；只折 2 行的不算竖条', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(SHORT);
+  const p = await layoutProblems(page);
+  expect(p.filter((s) => s.startsWith('正文被挤成竖条')), p.join('\n')).toEqual([]);
+  expect(p.filter((s) => s.startsWith('词"已绑定"被拆成 2 行')).length, p.join('\n')).toBe(2);
+  expect(p.filter((s) => s.startsWith('短词"已绑定"折成 2 行')).length, p.join('\n')).toBe(2);
+  expect(p.some((s) => s.startsWith('短词"Staff1"折成 2 行')), p.join('\n')).toBe(true);
+});
+
+// D4-3（PR #27 复审 🟢3）：以前按字母个数估宽度（汉字 2、其余 1），全大写英文、粗体数字每个字比估的宽，110px 的格子每行不到 12 个"字"就误报。
+// 现在按实际渲染宽度（最宽的一行不到 7em 才算），这两格每行约 7.6em，不报。
+const WIDE_CHARS = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
+<table style="table-layout:fixed;width:700px;border-collapse:collapse"><thead><tr>
+  <th style="width:480px">时间</th><th style="width:110px">Code</th><th style="width:110px">Amount</th>
+</tr></thead><tbody><tr>
+  <td>2026-12-10 09:58:00</td>
+  <td style="overflow-wrap:anywhere">WITHDRAWALVERIFICATIONMANDATORYDOCUMENTREVIEW</td>
+  <td style="overflow-wrap:anywhere;font-weight:700">4111111111111111222233334444555566667777</td>
+</tr></tbody></table></body></html>`;
+
+test('排版检查正例（按实际宽度）：110px 格子里的全大写英文、粗体数字折成几行不算"被挤成竖条"', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(WIDE_CHARS);
+  expect(await layoutProblems(page)).toEqual([]);
+});

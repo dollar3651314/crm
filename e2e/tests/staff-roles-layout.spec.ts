@@ -35,6 +35,8 @@ async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+  // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+  await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
   await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
   await page.route('**/api/admin/roles/permissions', (r) => r.fulfill({ json: GROUPS }));
@@ -177,6 +179,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: KH14 }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+      await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.goto('/admin/ibapps');
       const zh = lang === 'zh-CN';
       await expect(page.getByText(zh ? '没有权限' : "You don't have permission to view this page", { exact: true }).first()).toBeVisible();
@@ -235,6 +239,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+      await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, BLOCKED] }));
       await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
       await page.route('**/api/admin/staff/7', (r) => r.fulfill({ json: BLOCKED }));
@@ -282,6 +288,8 @@ for (const width of [390, 1440]) {
     await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
     // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
     await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+    // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+    await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
     await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
     await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
     await page.route('**/api/admin/staff/1', (r) => r.fulfill({ json: STAFF[0] }));
@@ -341,6 +349,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: HR }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+      await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, STAR_BLOCKED] }));
       await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
       await page.route('**/api/admin/staff/8', (r) => r.fulfill({ json: STAR_BLOCKED }));

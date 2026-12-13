@@ -259,3 +259,59 @@ textarea.tpl-ro{resize:none}
 .au-at>span{white-space:nowrap}
 /* 时间列表头"时间（服务器）"只在括号前换行，不把"服务器"拆开 */
 .au-table th.au-at-col{word-break:keep-all}
+/* 首页待办（第 1 批 D4-b，规则取自原型 v6 的 .hero / .todo / .empty / .dash / .kpis）：最上面一条"现在最该做的事"配大按钮，下面"其余待办"；
+   截止已超时红、24 小时内橙、更远灰（原型 dueText） */
+.hero{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--hero-bg);border:1px solid var(--hero-border);border-radius:16px;padding:18px 20px;box-shadow:var(--shadow)}
+.hero-main{min-width:0;flex:1 1 260px}
+.hero .t{font-size:16px;font-weight:600;margin:2px 0 4px;overflow-wrap:anywhere}
+.hero .hero-btn{min-height:46px;padding:10px 22px;font-size:15px;border-radius:12px}
+.home-due{font-size:12.5px;font-weight:600;white-space:nowrap}
+.home-due.red{color:var(--danger)}
+.home-due.orange{color:var(--warn)}
+.home-due.muted{color:var(--muted)}
+.home-rest{margin-top:12px}
+.home-rest h2,.dash-h h2,.home-empty h2{font-size:15px;font-weight:600;margin:0}
+.home-rest h2{margin-bottom:4px}
+.todo{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--hair);flex-wrap:wrap}
+.todo:last-child{border-bottom:0;padding-bottom:0}
+.todo .tmain{flex:1;min-width:180px;overflow-wrap:anywhere}
+.todo-break{display:none}
+@media (max-width:860px){.todo{row-gap:6px}.todo-break{display:block;flex-basis:100%;height:0}}
+.home-empty{text-align:center;padding:36px 16px;color:var(--muted)}
+.home-empty .icon{width:44px;height:44px;border-radius:50%;margin:0 auto 8px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;background:var(--primary-soft);color:var(--primary)}
+.home-empty h2{color:var(--text);margin-bottom:4px}
+.home-empty p{margin:0}
+.dash{margin-top:16px}
+.dash-h{display:flex;align-items:baseline;gap:8px 12px;flex-wrap:wrap;margin-bottom:12px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}
+.kpis .kpi{padding:12px}
+.kpis .kpi .v{font-size:18px}
+.kpis .kpi .v small{font-family:var(--sans);font-size:12px;font-weight:500;color:var(--gold);margin-left:4px;letter-spacing:0}
+@media (max-width:860px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .hero{padding:16px}
+  .hero .hero-btn{width:auto}
+}
+/* 设置 › 提醒邮箱（第 1 批 D4-c，原型 recipEditor：每类一行，左边类别名 + 邮箱小块，右边"加一个邮箱"；手机上输入框另起一行） */
+.ar-row{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--hair);flex-wrap:wrap}
+.ar-row:last-child{border-bottom:0}
+.ar-main{flex:1 1 320px;min-width:0}
+.ar-name{font-weight:600}
+.ar-empty{margin-left:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.chip{display:inline-flex;gap:4px;align-items:center;border:1px solid var(--hair);border-radius:999px;padding:2px 4px 2px 10px;font-size:12.5px;background:var(--s2);max-width:100%;overflow-wrap:anywhere;flex-wrap:wrap}
+.chip .ant-tag{margin:0}
+.chip-x{border:0;background:none;color:var(--muted);cursor:pointer;font-size:15px;line-height:1;padding:0 4px;min-width:32px;min-height:32px}
+.chip-x:hover{color:var(--danger)}
+.ar-add{display:flex;gap:8px;align-items:flex-start;min-width:0}
+.ar-add .ar-input{flex:1;min-width:0}
+.ar-add-wrap{display:flex;flex-direction:column;gap:4px;flex:0 1 300px;min-width:0}
+.ar-sec{margin:0 0 8px;overflow-wrap:anywhere}
+@media (max-width:860px){
+  .ar-add-wrap{flex:1 1 100%}
+}
+/* 员工列表宽屏的姓名、2FA 两列（PR #27 复审 🟡1）：表头不折（dl-nowrap），格子里的块宽度 = 不折行时的宽度，到上限才折；
+   white-space 回到 normal（dl-nowrap 管的是表头和格子本身，块里的长名字到上限要能折） */
+.staff-table .ant-table .cell-fit{display:block;width:max-content;max-width:14em;white-space:normal;overflow-wrap:anywhere}
+.staff-table .ant-table .cell-fit-2fa{max-width:10em}
+.staff-table .ant-table .cell-min-role{display:block;min-width:8em}

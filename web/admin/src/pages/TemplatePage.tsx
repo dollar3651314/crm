@@ -17,7 +17,7 @@ import { PlaceholderPage } from './PlaceholderPage';
  * PR #19 产品审查第 2 轮：变量块旁写中文 / 英文短名、样例值直接写在块下面（不靠鼠标悬停）；"查看修改记录"跳审计日志（只看这个模板）；
  * 有没保存的修改时点取消、点菜单或别的站内链接先问一句（关标签页、刷新由浏览器问；浏览器的"后退"键拦不住，BrowserRouter 没有 useBlocker）；
  * 别人同时改过（409）：留住你的草稿，基础版本换成最新的，右边并排显示对方的版本，你对照后再保存，或者点"放弃我的修改"载入新版本。
- * 设置页现在只有"通知模板"和"审计日志"（跳到 系统 › 审计日志，同一页）；提醒邮箱、账户类型等在后续批次。
+ * 设置页现在有"提醒邮箱"（第 1 批 D4-c，AlertRecipientPage）、"通知模板"和"审计日志"（跳到 系统 › 审计日志，同一页）；账户类型等在后续批次。
  */
 
 export interface TemplateRow {
@@ -25,6 +25,8 @@ export interface TemplateRow {
   nameZh: string;
   nameEn: string;
   audience: 'STAFF' | 'CUSTOMER' | 'SECURITY';
+  /** 真实收件人（第 1 批 D4-3）：audience 之外还有 ALERT_NEW（刚加的提醒邮箱）、SECURITY_AND_ALERT（安全提醒邮箱 + 这一类原来的收件人） */
+  recipients?: string;
   /** 发给安全提醒邮箱的是 false：只能查看、预览，不能保存（运维安全审查 🟡2，Amos 12-11 定） */
   editable?: boolean;
   version?: number;
@@ -88,12 +90,20 @@ type Problems = Record<string, { code: string; detail?: string }>;
 type Lang = 'zh' | 'en';
 type Part = 'subject' | 'body';
 
-/** 设置页的标签（现在做好的两个）：通知模板要 XT-06，审计日志要 XT-08（跳到审计日志页） */
-export function SettingsTabs({ tab }: { tab: 'tpl' }) {
+/**
+ * 设置页的标签（现在做好的三个，顺序照原型 v6：提醒邮箱、……、通知模板、审计日志）：提醒邮箱要 XT-04（第 1 批 D4-c），
+ * 通知模板要 XT-06，审计日志要 XT-08（跳到审计日志页）。没有对应权限点的标签不显示。
+ */
+export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' }) {
   const { t } = useTranslation();
   const me = useMe();
   return (
     <div className="tabs" role="tablist">
+      {can(me, 'XT-04') && (
+        <Link to="/settings/alert-recipients" role="tab" aria-selected={tab === 'mail'} className={tab === 'mail' ? 'on' : ''}>
+          {t('alert.tab')}
+        </Link>
+      )}
       {can(me, 'XT-06') && (
         <Link to="/settings/templates" role="tab" aria-selected={tab === 'tpl'} className={tab === 'tpl' ? 'on' : ''}>
           {t('tpl.tab')}
@@ -108,20 +118,30 @@ export function SettingsTabs({ tab }: { tab: 'tpl' }) {
   );
 }
 
-/** /settings：有 XT-06 就进通知模板；没有的（只有别的设置权限点）看占位页 */
+/** /settings：进第一个看得到的标签——有 XT-04 进提醒邮箱（原型默认标签），否则有 XT-06 进通知模板；都没有的（只有别的设置权限点）看占位页 */
 export function SettingsIndex() {
   const me = useMe();
+  if (can(me, 'XT-04')) return <Navigate to="/settings/alert-recipients" replace />;
   if (can(me, 'XT-06')) return <Navigate to="/settings/templates" replace />;
   return <PlaceholderPage menuKey="settings" batch={1} />;
 }
 
-/** 发给谁：员工本人、客户本人（第 2 批 PR-③ 起有客户模板，第 2 轮 🟡6）、安全提醒邮箱；认不得的值原样显示，不冒充成别的。 */
+/**
+ * 发给谁：员工本人、客户本人（第 2 批 PR-③ 起有客户模板，第 2 轮 🟡6）、安全提醒邮箱；认不得的值原样显示，不冒充成别的。
+ * 第 1 批 D4-3：提醒邮箱的两个模板按后端的 recipients 写真实收件人——测试邮件发给刚加的提醒邮箱（ALERT_NEW），
+ * "提醒收件人被改"发给安全提醒邮箱 + 这一类原来的收件人（SECURITY_AND_ALERT）；以前都按 audience 写成"安全提醒邮箱"（D4-1 研发自查）。
+ */
 export function audienceText(t: (k: string) => string, audience: string): string {
   if (audience === 'STAFF') return t('tpl.toStaff');
   if (audience === 'CUSTOMER') return t('tpl.toCustomer');
   if (audience === 'SECURITY') return t('tpl.toSecurity');
+  if (audience === 'ALERT_NEW') return t('tpl.toAlertNew');
+  if (audience === 'SECURITY_AND_ALERT') return t('tpl.toSecurityAndAlert');
   return audience;
 }
+
+/** 一个模板的真实收件人（后端 recipients；老接口没有这个字段时按 audience） */
+export const recipientsOf = (r: { audience: string; recipients?: string }) => r.recipients ?? r.audience;
 
 export function useTemplateName() {
   const { i18n } = useTranslation();
@@ -153,7 +173,7 @@ function TemplateList() {
       live = false;
     };
   }, [t, tries]);
-  const who = (r: TemplateRow) => audienceText(t, r.audience);
+  const who = (r: TemplateRow) => audienceText(t, recipientsOf(r));
   const ver = (r: TemplateRow) => (
     <span data-testid={`ver-${r.key}`}>
       {t('tpl.version', { n: r.version ?? 1 })}
@@ -174,7 +194,7 @@ function TemplateList() {
     r.editable === false && (
       <span className="tpl-locked" data-testid={`locked-${r.key}`}>
         <Tag>{t('tpl.locked')}</Tag>
-        <span className="hint-inline">{t('tpl.lockedReason')}</span>
+        <span className="hint-inline">{t(recipientsOf(r) === 'ALERT_NEW' ? 'tpl.lockedReasonAlert' : 'tpl.lockedReason')}</span>
       </span>
     );
   return (
@@ -448,7 +468,7 @@ function TemplateEdit() {
           <Link to="/settings/templates">{t('tpl.tab')}</Link> / {name(src)}
         </h1>
         <p className="hint" style={{ margin: "4px 0 0" }}>
-          {audienceText(t, src.audience)} · {t('tpl.version', { n: src.version })}
+          {audienceText(t, recipientsOf(src))} · {t('tpl.version', { n: src.version })}
           {' · '}
           <Link to="/audit" state={{ auditFilter: { objectType: 'template', objectId: src.key } }} data-testid="history">
             {t('tpl.history')}
@@ -462,7 +482,7 @@ function TemplateEdit() {
         </p>
       </div>
       {locked ? (
-        <Alert type="warning" showIcon message={t('tpl.lockedHint')} style={{ marginBottom: 12 }} data-testid="locked-hint" />
+        <Alert type="warning" showIcon message={t('tpl.lockedHint', { who: audienceText(t, recipientsOf(src)) })} style={{ marginBottom: 12 }} data-testid="locked-hint" />
       ) : (
         <Alert type="info" showIcon message={t('tpl.rules')} style={{ marginBottom: 12 }} />
       )}

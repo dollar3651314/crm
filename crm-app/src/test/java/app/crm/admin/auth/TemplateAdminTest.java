@@ -131,6 +131,24 @@ class TemplateAdminTest extends ConcurrencySupport {
   }
 
   @Test
+  @DisplayName("D4-3 收件对象：页面\"发给谁\"按 recipients 写——提醒邮箱的测试邮件发给刚加的地址（ALERT_NEW），\"提醒收件人被改\"发给安全提醒邮箱 + 这一类改之前的收件人（SECURITY_AND_ALERT），别的就是 audience；列表、详情一致")
+  void 收件对象() throws Exception {
+    JsonNode list = get("/api/admin/mail-templates", sa).get("items");
+    Map<String, String> want = new java.util.LinkedHashMap<>();
+    for (TemplateKey k : TemplateKey.values()) want.put(k.name(), k.audience.name());
+    want.put("ALERT_TEST", "ALERT_NEW");
+    want.put("ALERT_CHANGED", "SECURITY_AND_ALERT");
+    Map<String, String> got = new java.util.LinkedHashMap<>();
+    for (JsonNode r : list) got.put(r.get("key").asString(), r.get("recipients").asString());
+    assertThat(got).containsExactlyEntriesOf(want);
+    // audience 不变（还是 SECURITY：管只读、管走哪个发信入口）
+    for (JsonNode r : list) if (r.get("key").asString().startsWith("ALERT_")) assertThat(r.get("audience").asString()).isEqualTo("SECURITY");
+    assertThat(get(URL + "ALERT_TEST", sa).get("recipients").asString()).isEqualTo("ALERT_NEW");
+    assertThat(get(URL + "ALERT_CHANGED", sa).get("recipients").asString()).isEqualTo("SECURITY_AND_ALERT");
+    assertThat(get(URL + "E49_ALERT", sa).get("recipients").asString()).isEqualTo("SECURITY");
+  }
+
+  @Test
   @DisplayName("没有 XT-06：列表、详情、预览、保存都 403，模板版本、模板审计、发件箱都没变")
   void 没有权限() throws Exception {
     Cookie fn = login(staff("fn", "财务无模板权限"), OFFICE_IP);

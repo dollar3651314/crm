@@ -21,10 +21,13 @@ export const UNAUTHORIZED_EVENT = 'crm:unauthorized';
  */
 export const PERM_CHANGED_EVENT = 'crm:perm-changed';
 
-/** 调后台接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌 */
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+/**
+ * 调后台接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌。
+ * method 只用来发 DELETE（不带正文；第 1 批 D4-c 删提醒邮箱），错误、401、权限已变更的处理和 GET / POST 一样。
+ */
+export async function api<T>(path: string, body?: unknown, method?: 'DELETE'): Promise<T> {
   const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
+    method: method ?? (body === undefined ? 'GET' : 'POST'),
     credentials: 'same-origin',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),

@@ -64,6 +64,23 @@ public enum TemplateKey {
     return audience != Audience.SECURITY;
   }
 
+  /**
+   * 页面上"发给谁"写什么（第 1 批 D4-3，D4-1 研发自查：ALERT_TEST、ALERT_CHANGED 为了只读归在 SECURITY，通知模板页就把它们写成"安全提醒邮箱"，
+   * 实际收件人不是这样）。和 {@link #audience} 分开：audience 管能不能改、走哪个发信入口；这里只管说清楚真实收件人（需求 32 的 E-32、技术方案 4.9）：
+   * <ul>
+   *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
+   *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
+   *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
+   * </ul>
+   */
+  public String recipients() {
+    return switch (this) {
+      case ALERT_TEST -> "ALERT_NEW";
+      case ALERT_CHANGED -> "SECURITY_AND_ALERT";
+      default -> audience.name();
+    };
+  }
+
   /** 正文后面固定加的一句；不加的返回 null。lang 是 zh / en */
   public String fixedTail(String lang) {
     List<String> t = switch (this) {

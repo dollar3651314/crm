@@ -1,15 +1,20 @@
 import { expect, type Page } from '@playwright/test';
 
 // 通用排版检查（第 1 批 D4-2 PR #27 联合审查；C165：窄屏 / 宽屏排版出问题已经多次，改成机器检查）。
-// 在真浏览器里量页面上看得见的元素，报三类问题：
-//   ① 词被拆到两行：表头、标签、按钮、表单说明、统计卡标题、卡片标题里，2～14 个字的词（连续的汉字，或连续的字母数字）
-//      用 Range 量每个字所在的行，跨了两行就算（"数据范/围"、"在/职"）。更长的串本来就允许折行（没空格的长英文），不查。
+// 在真浏览器里量页面上看得见的元素，报四类问题。文字一律按"整个元素 / 整个格子"的文字算（D4-3，PR #27 复审 🟡2）：
+// 先把元素里所有文本节点的字按文档顺序连起来、逐字量位置，再判断——把一个词拆成几个 span / b（每个字包一层）不影响结果。
+//   ① 词被拆到两行：
+//      - 表头、标签、按钮、表单说明、统计卡标题、卡片标题、标签页里，2～14 个字的词（连续的汉字，或连续的字母数字）跨了两行（"数据范/围"、"在/职"）。
+//        更长的串本来就允许折行（没空格的长英文），不查。
+//      - 表格数据格里，短块（一块不超过 8 个字宽：汉字算 2、其余算 1）里 2～4 个字的短词跨了两行（"已绑/定"），以及整格只有一点字却折了行（"Staff/1"）。
+//        长句子里的汉字本来就能在任意两个字之间折，不按词查；词不跨块（"释放"和下一行的类别"审批"不是一个词）。同一格已经报了④就不再逐词报。
 //   ② 表格的格子太窄：看得见的 th / td 宽度小于 minCell（默认 56px）。勾选列、展开列、Ant Design 量宽度用的隐藏行不算。
 //   ③ 内容超出格子：td / th 里的内容比格子宽（不折行的长串压到隔壁列上），scrollWidth > clientWidth。
-//   ④ 正文被挤成竖条（PR #27 第 3 轮复审：只靠 ①② 时英文挤压表格报 0 条、中文 81px 的列也不报）：td 里的每一段文字（一个文本节点）
-//      折成 ≥ 3 行、而每行平均不到 12 个字宽（汉字算 2、其余算 1），就算——不看表头、不看语言、不看格子宽多少 px。
-//      一段文字自己折行才算：动作 / ★ / 类别这种本来就分几行的短块（每段一行）不报。
-// 反例页面在 tests/layout-check.spec.ts：故意做坏的表格和标签（含英文、中文挤压表格），证明这四类都抓得到。
+//   ④ 正文被挤成竖条（PR #27 第 3 轮复审起）：td 里一段文字被"挤着折行"成 ≥ 3 行、而最宽的一行也不到 7 个字宽（按实际渲染宽度，
+//      1 个字宽 = 1em，即这段字的字号；D4-3 🟢3：以前按字母个数估，全大写英文、粗体数字每个字比估的宽，会误报；不取平均，免得开头、结尾的短行把正常折行的长串拉成"竖条"）。
+//      "挤着折行" = 这一行剩下的空位放不下下一行开头的那个词（浏览器是因为放不下才折的）；块和块之间的换行（动作 / ★ / 类别 各占一块）不算，
+//      所以几块本来就分行的短字不报。查不到的：每个字单独放进一个块元素（div / display:block）里——那是有意竖排，不在这里查。
+// 反例页面在 tests/layout-check.spec.ts：故意做坏的表格和标签（含英文、中文挤压表格、拆成多个元素、短词折 2 行），证明都抓得到；正例证明不误报。
 export const WORD_SELECTORS = [
   'th',
   '.ant-tag',
@@ -46,40 +51,119 @@ export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Prom
         const t = (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 30);
         return `<${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? ` class="${el.className.split(/\s+/).slice(0, 3).join(' ')}"` : ''}>${t}`;
       };
-      // ① 词被拆到两行
-      const WORD = /[㐀-鿿豈-﫿]{2,14}|[A-Za-z0-9]{2,14}/g;
+      const CJK1 = /[㐀-鿿豈-﫿]/;
+      const WIDE = /[㐀-鿿豈-﫿　-〿＀-￯]/;
+      const ALNUM = /[A-Za-z0-9]/;
+
+      // 一个元素里看得见的每个字（跳过空白），按文档顺序：字、位置、所在的块（最近的非 inline 祖先）、前面隔没隔空白
+      interface Ch {
+        c: string;
+        left: number;
+        right: number;
+        top: number;
+        block: Element;
+        gap: boolean;
+      }
+      const blockOf = (n: Node): Element => {
+        let el = n.parentElement;
+        while (el) {
+          const d = getComputedStyle(el).display;
+          if (d !== 'inline' && d !== 'contents') return el;
+          el = el.parentElement;
+        }
+        return document.documentElement;
+      };
+      const charsOf = (el: Element): Ch[] => {
+        const cs: Ch[] = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let gap = false;
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const text = n.textContent ?? '';
+          let block: Element | null = null;
+          for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (/\s/.test(c)) {
+              gap = true;
+              continue;
+            }
+            const r = document.createRange();
+            r.setStart(n, i);
+            r.setEnd(n, i + 1);
+            const rect = r.getBoundingClientRect();
+            if (rect.width === 0) continue;
+            block ??= blockOf(n);
+            cs.push({ c, left: rect.left, right: rect.right, top: rect.top, block, gap });
+            gap = false;
+          }
+        }
+        return cs;
+      };
+      // 分行：按文档顺序，位置往下（或换了块）就算新的一行
+      const linesOf = (cs: Ch[]): Ch[][] => {
+        const lines: Ch[][] = [];
+        for (const ch of cs) {
+          const last = lines[lines.length - 1];
+          const prev = last?.[last.length - 1];
+          if (prev && Math.abs(ch.top - prev.top) <= 2 && ch.block === prev.block) last.push(ch);
+          else lines.push([ch]);
+        }
+        return lines;
+      };
+      // 两个字是不是同一个词（中间没空白，都是字母数字；汉字之间浏览器本来就能断，每个汉字自成一词）
+      const sameWord = (a: Ch, b: Ch) => !b.gap && ALNUM.test(a.c) && ALNUM.test(b.c);
+      const contentRight = new Map<Element, number>();
+      const rightOf = (el: Element) => {
+        let v = contentRight.get(el);
+        if (v === undefined) {
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          v = r.right - parseFloat(s.paddingRight) - parseFloat(s.borderRightWidth);
+          contentRight.set(el, v);
+        }
+        return v;
+      };
+      // 第 i 行折到下一行是不是"挤着折的"：同一个块里，这一行剩下的空位放不下下一行开头的那个词
+      const softWrap = (lines: Ch[][], i: number) => {
+        const a = lines[i];
+        const b = lines[i + 1];
+        if (!b || a[0].block !== b[0].block) return false;
+        let end = 0;
+        while (end + 1 < b.length && sameWord(b[end], b[end + 1])) end++;
+        const word = b[end].right - b[0].left;
+        const room = rightOf(a[0].block) - a[a.length - 1].right;
+        return room < word + 1;
+      };
+      const units = (cs: Ch[]) => cs.reduce((n, ch) => n + (WIDE.test(ch.c) ? 2 : 1), 0);
+      const lineCount = (cs: Ch[]) => cs.filter((t, i) => i === 0 || Math.abs(t.top - cs[i - 1].top) > 2).length;
+
+      // ① 词被拆到两行：在整个元素的字里找词（拆成几个 span 也连得起来），量词里每个字所在的行
+      const splitWords = (el: Element, cs: Ch[], minLen: number, maxLen: number) => {
+        let i = 0;
+        while (i < cs.length) {
+          const kind = CJK1.test(cs[i].c) ? 'cjk' : ALNUM.test(cs[i].c) ? 'alnum' : '';
+          if (!kind) {
+            i++;
+            continue;
+          }
+          let j = i + 1;
+          // 词不跨块："释放"和下面一行的类别"审批"各在一个块里，连起来不是一个词
+          while (j < cs.length && !cs[j].gap && cs[j].block === cs[j - 1].block && (kind === 'cjk' ? CJK1.test(cs[j].c) : ALNUM.test(cs[j].c))) j++;
+          const w = cs.slice(i, j);
+          if (w.length >= minLen && w.length <= maxLen) {
+            const lines = lineCount(w);
+            if (lines > 1) out.push(`词"${w.map((x) => x.c).join('')}"被拆成 ${lines} 行：${name(el)}`);
+          }
+          i = j;
+        }
+      };
       const seen = new Set<Element>();
       for (const el of Array.from(root.querySelectorAll(wordSel))) {
         if (!visible(el)) continue;
         // 外层元素已经查过（按钮里的 label 等）就不重复报
         if (Array.from(seen).some((s) => s.contains(el))) continue;
         seen.add(el);
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-          const text = n.textContent ?? '';
-          for (const m of text.matchAll(WORD)) {
-            const w = m[0];
-            const start = m.index ?? 0;
-            // 前后紧挨着同类字符的不是独立的词（比如 20 个字母的长串的一截）
-            const before = text[start - 1] ?? '';
-            const after = text[start + w.length] ?? '';
-            const sameKind = (c: string) => (/[A-Za-z0-9]/.test(w[0]) ? /[A-Za-z0-9]/.test(c) : /[㐀-鿿豈-﫿]/.test(c));
-            if ((before && sameKind(before)) || (after && sameKind(after))) continue;
-            const tops: number[] = [];
-            for (let i = 0; i < w.length; i++) {
-              const r = document.createRange();
-              r.setStart(n, start + i);
-              r.setEnd(n, start + i + 1);
-              const rect = r.getBoundingClientRect();
-              if (rect.width > 0) tops.push(rect.top);
-            }
-            if (tops.length < 2) continue;
-            const lines = tops.filter((t, i) => i === 0 || Math.abs(t - tops[i - 1]) > 2).length;
-            if (lines > 1) out.push(`词"${w}"被拆成 ${lines} 行：${name(el)}`);
-          }
-        }
+        splitWords(el, charsOf(el), 2, 14);
       }
-      const CJK = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/;
       // ② 表格的格子太窄
       for (const cell of Array.from(root.querySelectorAll('th, td'))) {
         if (!visible(cell)) continue;
@@ -89,30 +173,37 @@ export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Prom
         if (w < minCell) out.push(`格子宽 ${Math.round(w)}px < ${minCell}px：${name(cell)}`);
         // ③ 内容超出格子
         if (cell.scrollWidth > cell.clientWidth + 1) out.push(`内容超出格子 ${cell.scrollWidth - cell.clientWidth}px：${name(cell)}`);
-        // ④ 正文被挤成竖条（只看数据格）
+        // ④ 正文被挤成竖条（只看数据格；整格的字一起算）
         if (cell.tagName !== 'TD') continue;
-        const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-          const text = n.textContent ?? '';
-          let units = 0;
-          const tops: number[] = [];
-          for (let i = 0; i < text.length; i++) {
-            const c = text[i];
-            if (/\s/.test(c)) continue;
-            const r = document.createRange();
-            r.setStart(n, i);
-            r.setEnd(n, i + 1);
-            const rect = r.getBoundingClientRect();
-            if (rect.width === 0) continue;
-            units += CJK.test(c) ? 2 : 1;
-            tops.push(rect.top);
+        const cs = charsOf(cell);
+        if (cs.length === 0) continue;
+        const lines = linesOf(cs);
+        let squeezed = false;
+        // 一串"挤着折行"连起来的行算一段
+        for (let i = 0; i < lines.length && !squeezed; ) {
+          let j = i;
+          while (softWrap(lines, j)) j++;
+          const run = lines.slice(i, j + 1);
+          if (run.length >= 3) {
+            const em = parseFloat(getComputedStyle(run[0][0].block).fontSize) || 14;
+            // 按这段里最宽的一行算（≈ 这段字能用的宽度）：取平均会被开头 / 结尾的短行拉低，长串在 165px 的格子里正常折行也会误报
+            const widest = Math.max(...run.map((l) => l[l.length - 1].right - l[0].left)) / em;
+            if (widest < 7) {
+              const n = run.reduce((k, l) => k + l.length, 0);
+              out.push(`正文被挤成竖条：一段 ${n} 个字折成 ${run.length} 行（最宽的一行约 ${widest.toFixed(1)} 个字宽），格子宽 ${Math.round(w)}px：${name(cell)}`);
+              squeezed = true;
+            }
           }
-          tops.sort((a, b) => a - b);
-          const lines = tops.filter((t, i) => i === 0 || t - tops[i - 1] > 2).length;
-          if (lines >= 3 && units / lines < 12) {
-            out.push(`正文被挤成竖条：一段 ${units} 个字宽折成 ${lines} 行（每行约 ${Math.round(units / lines)}），格子宽 ${Math.round(w)}px：${name(cell)}`);
-            break;
-          }
+          i = j + 1;
+        }
+        if (squeezed) continue;
+        // ① 的数据格部分：短块（一块不超过 8 个字宽，像状态、"已绑定"、"释放审批"）里 2～4 个字的词跨行、整格只有一点字却折了行。
+        // 长句子里的汉字本来就能在任意两个字之间折（"释放了 12 张/审批单"），不按词查
+        const byBlock = new Map<Element, Ch[]>();
+        for (const ch of cs) byBlock.set(ch.block, [...(byBlock.get(ch.block) ?? []), ch]);
+        for (const part of byBlock.values()) if (units(part) <= 8) splitWords(cell, part, 2, 4);
+        if (units(cs) <= 8 && lines.some((_, i) => softWrap(lines, i))) {
+          out.push(`短词"${cs.map((x) => x.c).join('')}"折成 ${lines.length} 行：${name(cell)}`);
         }
       }
       return out;

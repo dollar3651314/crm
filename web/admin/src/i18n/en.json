@@ -149,7 +149,7 @@
     "BAD_FILTER": "Invalid filter. Refresh the page and try again.",
     "BAD_SORT": "Invalid sort. Refresh the page and try again.",
     "TEMPLATE_CHANGED": "Someone else just changed this template (now version {{version}}). Reload it and make your change again.",
-    "TEMPLATE_LOCKED": "Templates sent to the security alert addresses cannot be edited (the security wording is fixed in the code)",
+    "TEMPLATE_LOCKED": "This template is read-only and cannot be edited (the security wording is fixed in the code)",
     "TEMPLATE_INVALID": "The template has problems. See the fields marked in red.",
     "NO_CHANGE": "Nothing has changed, so there is nothing to save.",
     "REASON_INVALID": "The reason cannot contain control, direction or invisible characters (line breaks are fine; found {{char}}).",
@@ -457,11 +457,29 @@
     }
   },
   "home": {
-    "approvals": "Approvals to claim",
-    "approvalsGo": "Open the approval center",
-    "approvalsNone": "Nothing to claim right now",
+    "sub": "Sorted by deadline; overdue items in red.",
+    "first": "Do this first",
+    "rest": "Other to-dos ({{n}})",
+    "go": "Open",
     "nothing": "Nothing to do right now",
-    "later": "Other to-dos (fund exceptions, MT5 alerts, …) are added in the batches that build those modules."
+    "nothingDesc": "New items arrive with new approvals, MT5 alerts or fund exceptions; this page and the badge update together.",
+    "loadFailed": "Could not load the to-dos",
+    "retry": "Retry",
+    "badge": "{{n}} to-dos on the home page",
+    "dueNone": "No deadline",
+    "overMin": "{{n}} min overdue",
+    "overH": "{{n}} h overdue",
+    "overD": "{{n}} d overdue",
+    "leftMin": "{{n}} min left",
+    "leftH": "{{n}} h left",
+    "leftD": "{{n}} d left",
+    "dash": "Business dashboard",
+    "dashNote": "Figures come from the daily report snapshot (server time) and match the Daily report page; see Funds for live status.",
+    "dashAsOf": "Data as of {{at}} (server time)",
+    "dashWaiting": "Shown once the daily report goes live",
+    "dashFailed": "Could not load the dashboard",
+    "unitUsd": "USD",
+    "unitPeople": "people"
   },
   "list": {
     "range": "Date range",
@@ -605,6 +623,8 @@
     "toStaff": "The staff member",
     "toCustomer": "The customer",
     "toSecurity": "Security alert addresses",
+    "toAlertNew": "The newly added alert address",
+    "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
     "version": "Version {{n}}",
     "changed": "Edited",
     "edit": "Edit",
@@ -635,8 +655,9 @@
     "leaveStay": "Stay and keep editing",
     "locked": "Read-only",
     "lockedReason": "Security alert, fixed wording",
+    "lockedReasonAlert": "Alert list test email, fixed wording",
     "view": "View",
-    "lockedHint": "This template goes to the security alert addresses. Its wording is fixed in the code and cannot be edited (view and preview only).",
+    "lockedHint": "This template goes to: {{who}}. Its wording is fixed in the code and cannot be edited (view and preview only).",
     "tail": "Fixed ending (added to every email, cannot be changed)",
     "back": "Back to the list",
     "v": {
@@ -666,6 +687,45 @@
       "TOO_LONG_RENDERED": "With every variable at its longest value the email would exceed {{detail}} characters. Use long variables (such as {reason}) fewer times or remove some text.",
       "CODE_IN_SUBJECT": "Do not put {code} in the subject of a verification-code email: subjects show on lock screens and notifications. Keep the code in the body.",
       "generic": "There is a problem. Please check."
+    }
+  },
+  "alert": {
+    "tab": "Alert emails",
+    "sub": "Every change is recorded in the audit log.",
+    "title": "Alert emails",
+    "intro": "Alerts go to the addresses listed here. Each category can have several and must keep at least 1. Alert emails are bilingual (Chinese first, then English). A newly added address gets a \"You are now on a crm alert list\" test email.",
+    "security": "Security alerts always go to {{list}} and are not set here (SECURITY_ALERT_EMAILS on the server).",
+    "securityNone": "Security alerts always go to the addresses in SECURITY_ALERT_EMAILS on the server (not set yet) and are not set here.",
+    "empty": "Not set yet: these alerts cannot be sent",
+    "placeholder": "Add an address",
+    "inputLabel": "Add an address to \"{{name}}\"",
+    "add": "Add",
+    "del": "Remove {{email}}",
+    "delTitle": "Remove this alert address?",
+    "delBody": "{{email}} will stop receiving \"{{name}}\" alerts. The change is audited and a security alert is sent.",
+    "delOk": "Remove",
+    "cancel": "Cancel",
+    "added": "Saved. {{email}} will get a test email",
+    "deleted": "Removed {{email}}; recorded in the audit log",
+    "retried": "Test email sent again to {{email}}",
+    "retry": "Resend test email",
+    "st": {
+      "PENDING": "Test email sending",
+      "SENT": "Test email sent",
+      "FAILED": "Test email failed"
+    },
+    "loadFailed": "Could not load the alert emails",
+    "reload": "Retry",
+    "err": {
+      "EMPTY": "Enter an email address",
+      "TOO_LONG": "At most {{max}} characters (now {{n}})",
+      "FORMAT": "Invalid email address, e.g. name@example.com",
+      "EXISTS": "This address is already in this category",
+      "LAST_ONE": "Each category must keep at least 1 address",
+      "DUPLICATE": "This address is already in this category",
+      "NOT_FOUND": "This address was already removed; the list is refreshed",
+      "NOT_FAILED": "The test email did not fail; no need to resend",
+      "EMAIL_INVALID": "Invalid email address, e.g. name@example.com"
     }
   }
 }
