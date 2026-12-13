@@ -3,7 +3,12 @@
 // 外包交来的分支或 bundle 先跑这个脚本：不过就直接退回，不进人工审查；外包自己交付前也要跑，并把输出附在交付说明里。
 // 通过以后转主会话审查（项目索引"外包交付怎么验收"）。CI 不对 PR 跑这个预检（外包分支不走我们的 PR），只跑它自己的测试。
 //
-// 用法（在 crm 仓库里，scripts/node_modules 已装：npm ci --prefix scripts --ignore-scripts）：
+// **只能在没有密钥、不联网的一次性环境里跑**（PR #30 第 2 轮 🔴1）：外包的代码是不可信的。本脚本不执行 head 里的任何脚本或依赖
+//   （第 2 项只跑 base 上的检查脚本、链接我方装的依赖、子进程只给最少的环境变量），但检查脚本要解析外包的文件，解析器本身的漏洞、
+//   本脚本没想到的执行途径都只能靠隔离兜底。项目索引第 11 节给了 docker run --rm --network none、只读挂载仓库的命令。
+//   运行环境里有像密钥的环境变量（名字含 TOKEN / SECRET / KEY / PASSWORD）时，输出第一行会提醒（只列名字）。
+//
+// 用法（在 staging 的检出里，scripts/node_modules 已按 staging 的锁文件装好：npm ci --prefix scripts --ignore-scripts）：
 //   git fetch origin staging:refs/remotes/origin/staging
 //   node scripts/precheck-outsource.mjs --base origin/staging --head <ref> (--completion <完成表.md> | --no-completion) [--json]
 //   bundle：先 git fetch <文件.bundle> <分支>:refs/precheck/<名字>，再 --head refs/precheck/<名字>
@@ -12,50 +17,81 @@
 //   只有两种跳过：--no-completion、本机没有 gitleaks——后者以 CI basic 的 gitleaks 为准）；
 //   有"不通过"或"需人工确认"是 1；参数错、取不到 ref 是 2。--json 时只输出一个 JSON（结构见 report()）。
 //
-// "外包这次改了什么"一律按 分叉点（merge-base(head, base)）→ head 算，基线是不是最新单独由第 1 项查。
+// "外包这次改了什么"一律按 分叉点（merge-base(head, base)）→ head 的净差异算（中间加了又撤回的不算），基线是不是最新单独由第 1 项查。
 // 检查项：
 //   1 基线：merge-base(head, base) 必须等于 base 的最新提交；否则"基于旧 staging，先 rebase"，列落后的提交数。
-//   2 已有检查全部重跑：在 head 的临时 worktree 里，按 CI basic 的参数跑 base 上 scripts/ 下每一个 check-*.mjs（不含 .test.mjs）。
-//     外包改过的检查脚本（head 和分叉点不一样）按 base 上的版本跑，免得改检查放过自己；head 上还没有的（base 新加的）判不通过；check-coverage 照 CI 走 scripts/ci-coverage.sh --static
-//     （它固定对 origin/staging 比，--base 不是 origin/staging 时会注明）；check-migrations 带 --base-ref <base>。不复制它们的逻辑，只看退出码。
-//   3 迁移编号：crm-app/src/main/resources/db/migration（含子目录）里新加的 V 文件，编号紧接 base 上最大的编号、只许整数、不跳号、不重号；
-//     已发布（base 上有、分叉点也有）的迁移不许改、不许删——复用 check-migrations 的 checkImmutable、fileNameProblem、byVersion。
-//   4 镜像钉死：Dockerfile、deploy/*.yml、.github/workflows/*.yml 里第三方镜像（复用 check-images 的 imageRefs）分叉点 → head 一处都不许变。
-//   5 不许碰的路径：清单 scripts/precheck-outsource.forbidden（读 base 上的那份；base 上还没有时读本地的并注明），改到就列文件。
+//   2 已有检查全部重跑：先查 head（git ls-tree -r）：有任何符号链接（模式 120000）、任何路径里有 node_modules、分叉点 → head 改到了 scripts/，
+//     就直接不通过、不跑（写明原因）。否则在 head 的临时 worktree 里把 scripts/ 整个换成 base 的版本，scripts/node_modules 每次都链接到
+//     运行预检的检出里我方装好的依赖，按 CI basic 的参数跑 base 上每一个 scripts/check-*.mjs（check-coverage 照 CI 走 scripts/ci-coverage.sh --static，
+//     它固定对 origin/staging 比；check-migrations 带 --base-ref <base>）。子进程只给 PATH、临时 HOME、RUNNER_TEMP、LANG 这几个环境变量。
+//     不复制它们的逻辑，只看退出码。
+//   3 迁移（不通过 / 需人工确认）：
+//     a. crm-app/src/main/resources/db/migration（含子目录）里新加的 V 文件编号紧接 base 上最大的编号、只许整数、不跳号、不重号；
+//        已发布（base 上有、分叉点也有）的不许改、不许删——复用 check-migrations 的 checkImmutable、fileNameProblem、byVersion。
+//     b. 全仓库新加 / 改名进来的 V<n>__*、R__*、U<n>__* 文件（任何扩展名、任何大小写）只许是上面目录里的 V<n>__*.sql；
+//        任何路径里有 db/migration 的新文件只许是上面目录里的 V<n>__*.sql（挡 .SQL、afterMigrate.sql 之类回调、db/migration 包下的 Java 迁移）。
+//     c. 非测试代码里新加 / 改动的 Java / Kotlin 文件：package 是 db.migration、或出现 JavaMigration / BaseJavaMigration / org.flywaydb，新增行里出现 flyway → 不通过。
+//     d. src/main、src/test 的 resources 下任何 .yml / .yaml / .properties 里，键名含 flyway、sql.init、ddl-auto、hbm2ddl、config.import、
+//        config.location、config.additional-location 的配置分叉点 → head 有变化 → 不通过（YAML 用 yaml 解析，多文档也认）。
+//        新加的 schema*.sql / data*.sql（Spring 启动时会执行）→ 不通过。
+//     e. 非测试 Java / Kotlin 新增行里的 DDL（DROP / CREATE TRIGGER、DROP / ALTER TABLE、TRUNCATE）→ 需人工确认。
+//     append-only.json 删一张表：那张表的"拦改删"触发器会被 check-migrations 判成"只许给只增的表加触发器"（第 2 项挡住，实跑核对过）；
+//     加表是正常需要，所以它不进不许碰清单。
+//   4 镜像钉死：Dockerfile 一类文件、deploy/ 和 .github/workflows/ 下的 yml、任何 compose*.yml / docker-compose*.yml 里的第三方镜像
+//     （复用 check-images 的 imageRefs，认 FROM、image:、# syntax=、COPY --from=、RUN --mount=…from=）分叉点 → head 一处都不许变 → 不通过；
+//     新增行里的 Testcontainers 写法（DockerImageName.parse、new …Container("…")）→ 需人工确认。
+//   5 不许碰的路径：清单 scripts/precheck-outsource.forbidden（读 base 上的那份；base 上还没有时读本地的并注明），改到就列文件（改名的新旧路径都查）；
+//     head 里新出现的符号链接也在这里列，一律不通过。
 //   6 完成表的证明测试真实存在（--completion；没传判不通过，--no-completion 明确跳过）：格式见下面"完成表"。
 //   7 审计断言要带对象（启发式）：分叉点 → head 新增 / 改过的测试行所在的语句里，查 audit_log 的 SQL 要在 WHERE 里同时有 object_type 和 object_id；
 //     AuditQuery.Filter(…) 第 3、4 个参数（objectType、objectId）不许是 null；请求 /api/admin/audit?… 要同时带 objectType= 和 objectId=。
-//   8 没有放宽测试（底线 6）：新增行里的 @Disabled、@Ignore、assumeTrue / assumeFalse / assumingThat、.skip、.only、fixme、xit / xdescribe、skip: / only: 选项、
-//     --test-skip-pattern 之类 → 不通过；分叉点上有、head 上没了的测试（Java：类名#方法名；JS / TS：文件::用例名）→ 不通过；
-//     测试、e2e、CI、pom.xml 里新增的超时 / 等待写法（timeout、atMost、Thread.sleep、waitFor…带数字）→ 需人工确认
-//     （不认单独的 Duration.ofXxx(…)：测试里拨时钟常用，误报太多；超时写成常量也认不出）。
+//   8 没有放宽测试（底线 6）：
+//     不通过：新增行里的 @Disabled*、@Ignore、assumeTrue / assumeFalse / assumingThat、.skip、.only、fixme、.todo(、xit / xdescribe、skip: / only: 选项、
+//       --test-skip-pattern / -DskipTests 之类；分叉点上有、head 上没了的测试（Java 只算 src/test/java 下、类名符合 surefire 默认规则
+//       Test* / *Test / *Tests / *TestCase 的，键是 类名#方法名，挪目录不算删、挪进不会跑的类或 resources 算删；JS / TS：文件::用例名）。
+//     需人工确认：新增行里的 @Enabled*、@Tag(、ExecutionCondition、@ExtendWith(、@RegisterExtension；任何 pom.xml 的改动（输出列出 diff 里带
+//       surefire、failsafe、exclude、skip、testFailureIgnore 的行）；测试、e2e、CI、pom.xml 里新增的超时 / 等待写法（timeout、atMost、Thread.sleep、
+//       waitFor…带数字；不认单独的 Duration.ofXxx(…)，测试里拨时钟常用，误报太多）。
+//     junit-platform.properties、src/test/resources/META-INF/services/、.mvn/ 在第 5 项挡。
 //   9 密钥：仓库的密钥扫描是 CI basic 的 gitleaks（gitleaks-action，没有 allowlist 文件）。本机有 gitleaks 命令就对 分叉点..head 跑
-//     gitleaks detect --log-opts（不带 --config，不加 allowlist）；没有就跳过并写原因（交给 CI 那一步）。
+//     gitleaks detect --log-opts（不带 --config，不加 allowlist）；没有就跳过并写原因（以 CI 的 gitleaks 为准）。
 //  10 提交信息：base..head 每个提交的作者邮箱只许 outsource@example.invalid、GitHub noreply（…@users.noreply.github.com、noreply@github.com）、
-//     noreply@anthropic.com；别的判"需人工确认"（可能是真实个人邮箱，不在输出以外的地方转述）。
+//     noreply@anthropic.com；别的判"需人工确认"，输出只显示邮箱的域名（这份输出要退回外包，不能带出我方人员的邮箱）。
 //
 // 完成表（--completion 传的 Markdown）：任意位置一张表，表头有一列叫"证明测试"；这一列每格写一个或多个用反引号包起来的引用（用、或 , 隔开）：
-//   Java：`类名#方法名`、`包名.类名#方法名` 或 `crm-app/src/test/java/…/类名.java#方法名`（类名只在 src/test 下找，同名多个要写全路径）；
-//   JS / TS：`文件路径::用例名`（用例名是 test( / it( 的第一个字符串参数，一字不差）。
+//   Java：`类名#方法名`、`包名.类名#方法名` 或 `crm-app/src/test/java/…/类名.java#方法名`（只在 src/test/java 下找，同名多个要写全路径；方法名可以是中文）；
+//   JS / TS：`文件路径::用例名`（用例名是 test( / it( 的第一个字符串参数，一字不差；文件要是测试文件，不能在 e2e/support/ 下）。
 //   例：| 🔴1 验证码错误次数不随回滚 | crm-app/src/main/java/…/Reset2faService.java:120 | `Reset2faTest#wrongCodeSurvivesRollback` |
-//   空格子、写"无"、没有反引号引用的行都算"没用例 = 没做"，判不通过。每个引用在 head 上要找到，并且：Java 方法带 @Test 一类注解、
-//   方法和类都没有 @Disabled* / @Ignore、方法体里没有 assume* / Assumptions；JS / TS 用例不是 .skip / .only / .todo / .fixme、
-//   不带 skip / todo / only 选项、用例体里没有 test.skip( / test.fixme(、文件里没有 describe.skip / describe.only。
+//   不通过：空格子、写"无"、没有反引号引用；引用找不到；Java 方法或类带 @Disabled* / @Ignore、方法体里有 assume* / Assumptions；
+//     JS / TS 用例是 .skip / .only / .todo / .fixme、带 skip / todo / only 选项、用例体里有 test.skip( / test.fixme(、文件里有 describe.skip / describe.only。
+//   需人工确认：用例体是空的、或没有 assert / verify / expect / fail 一类调用（断言可能在辅助方法里）；用例在分叉点 → head 之间没有改动
+//     （拿旧用例充数）；Java 类名不符合 surefire 默认规则；方法或类带 @Tag / @Enabled*（可能被分组或条件排除）。
 //
+// **挡不住的（靠人工审查）**：
+//   - 锁顺序、事务边界、权限点是否合理（LockOrderTest 等机器检查在第 2 项之外的 backend CI 里跑，预检不跑 Java 测试）；
+//   - 恒真断言（assertThat(true).isTrue()、assert x == x）、断言改弱（isEqualTo → isNotNull）、删断言不删用例、用例里提前 return；
+//   - 名字拼出来的绕法：表名 / 配置键 / 注解靠字符串拼接、反射、unicode 转义（"spring.fly" + "way"、"audit" + "_log"）；
+//   - 非 static 的内部类里写 @Test 却没标 @Nested（不会跑）；用 @Tag 配合 base 上已有的 surefire 分组（base 现在没配分组）；
+//   - 外包在业务代码里运行时执行任意 SQL（运行账号对只增表只有 SELECT / INSERT，库权限兜底）；
+//   - 本脚本或检查脚本用到的解析器自身的漏洞（只能靠隔离环境）；
+//   - 用 application*.yml 的普通配置项（不含 flyway / sql.init / ddl-auto / config.import）改掉禁区代码的行为，或在业务包里另写一个
+//     替代 common/ 或权限检查的类：只要不改禁区文件就不报；
+//   - 测试镜像不写在代码里：Testcontainers 无参构造用依赖自带的默认镜像（new MySQLContainer<>()）、镜像名放在 testcontainers.properties
+//     或常量里（加 Testcontainers 依赖本身会因为改 pom 判需人工确认）。
 // **第 7 项查不到的写法**（启发式，只挡"不小心"，故意绕过靠审查）：表名放在常量 / 变量 / String.format / 拼接里（TableNames.AUDIT、"audit" + "_log"）、
 //   unicode 转义；SQL 分几条语句拼（StringBuilder.append、先赋值后追加）；WHERE 条件放在变量里（这种会误报）；object_type / object_id 只是出现在
 //   WHERE 里但不是等值过滤（IS NOT NULL、OR、在子查询里）；查询写在没改动的辅助方法里（只看改动行所在的语句）；通过别的仓储类或视图读审计；
 //   请求地址拼出来的（"/api/admin/audit" + query）；同一语句里别的字符串（断言说明）碰巧含 object_type 会被当成过滤条件；
 //   JS 里含引号的正则字面量、模板字符串里嵌套反引号会让切语句出错。变异清单在 PR 说明里。
-// **第 8 项查不到的**：断言改弱（isEqualTo → isNotNull）、删断言不删用例、把用例挪进不会跑的类或文件、改 surefire / Playwright 的筛选配置
-//   （.github/、e2e/support/、scripts/ 在第 5 项挡）、调大超时但写法不带数字（常量）。
+// **第 8 项查不到的**：上面"挡不住的"里和测试有关的几条；调大超时但写法不带数字（常量）；改 Playwright 的筛选配置在第 5 项挡（e2e 配置在清单里）。
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
 import { checkImmutable, fileNameProblem, byVersion } from './check-migrations.mjs';
-import { imageRefs } from './check-images.mjs';
+import { imageRefs, DOCKERFILE } from './check-images.mjs';
 
 export const PASS = '通过';
 export const FAIL = '不通过';
@@ -65,6 +101,8 @@ export const SKIP = '跳过';
 export const MIGRATION_DIR = 'crm-app/src/main/resources/db/migration';
 export const FORBIDDEN_FILE = 'scripts/precheck-outsource.forbidden';
 const HERE = dirname(fileURLToPath(import.meta.url));
+/** 标识符（含中文）：PR #30 第 2 轮 🔴2，\w 不认中文方法名 */
+const ID = '[\\p{L}\\p{N}_$]';
 
 // ---------- git ----------
 export function git(repo, args, opts = {}) {
@@ -81,6 +119,11 @@ export function show(repo, sha, path) {
 export function lsTree(repo, sha, dir = '') {
   const out = gitOk(repo, ['ls-tree', '-r', '-z', '--name-only', sha, ...(dir ? ['--', dir] : [])]);
   return out ? out.split('\0').filter(Boolean) : [];
+}
+/** 某个提交上所有条目（含模式）：[{ mode, path }] */
+export function lsTreeModes(repo, sha) {
+  const out = gitOk(repo, ['ls-tree', '-r', '-z', sha]);
+  return out ? out.split('\0').filter(Boolean).map((l) => { const tab = l.indexOf('\t'); return { mode: l.slice(0, 6), path: l.slice(tab + 1) }; }) : [];
 }
 
 /** 解析 ref，建上下文：{ repo, base, head, baseSha, headSha, mb } */
@@ -113,7 +156,7 @@ export function changedFiles(ctx) {
 
 /** 分叉点 → head 的逐行差异：Map<新路径, { old, added: [{ line, text }], removed: [{ line, text }] }> */
 export function lineDiff(ctx, paths = []) {
-  const out = git(ctx.repo, ['diff', '--no-color', '--no-ext-diff', '-U0', '-M', '--src-prefix=a/', '--dst-prefix=b/', from(ctx), ctx.headSha, '--', ...paths]);
+  const out = git(ctx.repo, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '-M', '--src-prefix=a/', '--dst-prefix=b/', from(ctx), ctx.headSha, '--', ...paths]);
   const files = new Map();
   let cur = null;
   let oldNo = 0;
@@ -136,6 +179,21 @@ export function lineDiff(ctx, paths = []) {
 }
 
 const result = (id, name, status, details = [], reason = '') => ({ id, name, status, reason, details });
+export const isJava = (p) => /\.(?:java|kt)$/.test(p);
+export const isJs = (p) => /\.(?:[cm]?js|tsx?|jsx)$/.test(p);
+/** 测试文件：src/test 下、e2e/ 下、*.test.* / *.spec.* */
+export const isTestFile = (p) => /(^|\/)src\/test\//.test(p) || /^e2e\//.test(p) || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p);
+/** surefire 默认会跑的类名 */
+export const SUREFIRE_CLASS = (p) => /^(?:Test.*|.*Test|.*Tests|.*TestCase)\.java$/.test(basename(p));
+
+/** head 里的符号链接、带 node_modules 的路径 */
+export function unsafeEntries(ctx) {
+  const entries = lsTreeModes(ctx.repo, ctx.headSha);
+  return {
+    links: entries.filter((e) => e.mode === '120000').map((e) => e.path),
+    nodeModules: entries.filter((e) => e.path.split('/').includes('node_modules')).map((e) => e.path),
+  };
+}
 
 // ---------- 1 基线 ----------
 export function checkBaseline(ctx) {
@@ -152,54 +210,52 @@ export function checkBaseline(ctx) {
 export function existingChecks(ctx) {
   return lsTree(ctx.repo, ctx.baseSha, 'scripts').filter((p) => /^scripts\/check-[^/]+\.mjs$/.test(p) && !p.endsWith('.test.mjs')).sort();
 }
-/** 每个检查怎么调（照 .github/workflows/ci.yml basic 那几步的参数）：{ cmd, args, note } */
+/** 每个检查怎么调（照 .github/workflows/ci.yml basic 那几步的参数）：{ cmd, args, shown } */
 export function invocation(ctx, script) {
   const f = basename(script);
   if (f === 'check-migrations.mjs') return { cmd: process.execPath, args: [script, '--base-ref', ctx.baseSha], shown: `node ${script} --base-ref ${ctx.base}` };
   if (f === 'check-coverage.mjs' && show(ctx.repo, ctx.baseSha, 'scripts/ci-coverage.sh') !== null) {
     const note = ctx.base === 'origin/staging' ? '' : `（ci-coverage.sh 固定对 origin/staging 比，不是 ${ctx.base}）`;
-    return { cmd: 'bash', args: ['scripts/ci-coverage.sh', '--static'], shown: `scripts/ci-coverage.sh --static${note}`, extra: ['scripts/ci-coverage.sh'] };
+    return { cmd: 'bash', args: ['scripts/ci-coverage.sh', '--static'], shown: `scripts/ci-coverage.sh --static${note}` };
   }
   return { cmd: process.execPath, args: [script], shown: `node ${script}` };
+}
+/** 子进程的环境变量：只给这几个（PR #30 第 2 轮 🔴1 ③：不把运行环境的令牌带进去） */
+export function childEnv(home, runnerTemp) {
+  return { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, RUNNER_TEMP: runnerTemp, LANG: 'C.UTF-8', GIT_CONFIG_NOSYSTEM: '1' };
 }
 
 export function checkExisting(ctx) {
   const name = '已有检查全部重跑';
   const scripts = existingChecks(ctx);
   if (!scripts.length) return result(2, name, SKIP, [], `${ctx.base} 上 scripts/ 下没有 check-*.mjs`);
+  // ① 进 worktree 之前：符号链接、node_modules、改到 scripts/ → 不跑
+  const { links, nodeModules } = unsafeEntries(ctx);
+  const touched = changedFiles(ctx).filter((f) => [f.path, f.old].some((p) => p && p.startsWith('scripts/'))).map((f) => `${f.status} ${f.old ? `${f.old} → ` : ''}${f.path}`);
+  const unsafe = [...links.map((p) => `符号链接：${p}`), ...nodeModules.slice(0, 20).map((p) => `node_modules：${p}`), ...touched.map((p) => `改到 scripts/：${p}`)];
+  if (unsafe.length) return result(2, name, FAIL, unsafe, 'head 里有符号链接、node_modules 或改到了 scripts/，为了不在审查机上执行外包的代码，这一项没跑');
   const tmp = mkdtempSync(join(tmpdir(), 'precheck-outsource-'));
   const wt = join(tmp, 'head');
+  const home = join(tmp, 'home');
+  mkdirSync(home);
   const details = [];
   let bad = 0;
   try {
     git(ctx.repo, ['worktree', 'add', '--detach', '-q', wt, ctx.headSha]);
+    // ② scripts/ 整个换成 base 的版本（head 带来的一律不留），依赖每次都链接我方装好的
+    gitOk(wt, ['rm', '-r', '-q', '-f', '--ignore-unmatch', 'scripts']);
+    rmSync(join(wt, 'scripts'), { recursive: true, force: true });
+    git(wt, ['checkout', ctx.baseSha, '--', 'scripts']);
     const nm = join(ctx.repo, 'scripts', 'node_modules');
-    // 依赖：建真的 scripts/node_modules 目录，里面每个包链到本仓库已装好的（整个目录做成链接时 .gitignore 的 node_modules/ 认不出，check-project-index 会把它当新文件）
-    if (existsSync(nm) && existsSync(join(wt, 'scripts')) && !existsSync(join(wt, 'scripts', 'node_modules'))) {
+    if (existsSync(nm)) {
       mkdirSync(join(wt, 'scripts', 'node_modules'));
       for (const d of readdirSync(nm)) symlinkSync(join(nm, d), join(wt, 'scripts', 'node_modules', d));
-    }
+    } else details.push(`  注意：${nm} 不存在（先 npm ci --prefix scripts --ignore-scripts），要依赖的检查会失败`);
+    if (gitOk(ctx.repo, ['diff', '--quiet', ctx.baseSha, '--', 'scripts']) === null) details.push(`  注意：运行预检的检出里 scripts/ 和 ${ctx.base} 不一样，链接的依赖以这份检出为准；验收时要在 ${ctx.base} 的检出里跑`);
     for (const s of scripts) {
       const inv = invocation(ctx, s);
-      // 外包改过的检查脚本（head 和分叉点不一样）按 base 上的版本跑：改检查放过自己不算数（改了本身由第 5 项报）；没改的照 head 的跑
-      let missing = false;
-      for (const p of [s, ...(inv.extra ?? [])]) {
-        const want = show(ctx.repo, ctx.baseSha, p);
-        const was = show(ctx.repo, from(ctx), p);
-        const have = existsSync(join(wt, p)) ? readFileSync(join(wt, p), 'utf8') : null;
-        if (have === null && was === null) { missing = true; continue; }
-        if (want !== null && have !== was) {
-          mkdirSync(dirname(join(wt, p)), { recursive: true });
-          writeFileSync(join(wt, p), want);
-          details.push(`  注意：head 改了 ${p}，按 ${ctx.base} 上的版本跑`);
-        }
-      }
-      if (missing) {
-        bad++;
-        details.push(`${FAIL}：${inv.shown} → head 上还没有这个检查（${ctx.base} 上新加的，基线落后，先 rebase）`);
-        continue;
-      }
-      const r = spawnSync(inv.cmd, inv.args, { cwd: wt, encoding: 'utf8', timeout: 10 * 60 * 1000, env: { ...process.env, RUNNER_TEMP: tmp }, maxBuffer: 64 * 1024 * 1024 });
+      // ③ 只给最少的环境变量
+      const r = spawnSync(inv.cmd, inv.args, { cwd: wt, encoding: 'utf8', timeout: 10 * 60 * 1000, env: childEnv(home, tmp), maxBuffer: 64 * 1024 * 1024 });
       const ok = r.status === 0;
       if (!ok) bad++;
       details.push(`${ok ? PASS : FAIL}：${inv.shown}${r.error ? `（${r.error.message}）` : ` → 退出码 ${r.status}`}`);
@@ -212,20 +268,49 @@ export function checkExisting(ctx) {
     gitOk(ctx.repo, ['worktree', 'remove', '--force', wt]);
     rmSync(tmp, { recursive: true, force: true });
   }
-  details.unshift(`调用的脚本（${scripts.length} 个，用 ${ctx.base} 上的版本，在 head 的临时 worktree 里跑）：${scripts.map((s) => basename(s)).join('、')}`);
+  details.unshift(`调用的脚本（${scripts.length} 个，scripts/ 整个用 ${ctx.base} 的版本，在 head 的临时 worktree 里跑，子进程只给 PATH / HOME / RUNNER_TEMP / LANG）：${scripts.map((s) => basename(s)).join('、')}`);
   return result(2, name, bad ? FAIL : PASS, details, bad ? `${bad} 个检查没过` : '');
 }
 
-// ---------- 3 迁移编号 ----------
+// ---------- 3 迁移 ----------
 const VERSION = /^V(\d+(?:[._]\d+)*)__/;
+const MIGRATION_NAME = /^(?:v\d+(?:[._]\d+)*|r|u\d+(?:[._]\d+)*)__/i;
+const STRICT_MIGRATION = (p) => p.startsWith(`${MIGRATION_DIR}/`) && /^V\d+(?:[._]\d+)*__[^/]+\.sql$/.test(basename(p));
+export const SENSITIVE_KEY = /flyway|sql\.init|ddl-auto|ddlauto|hbm2ddl|config\.(?:import|location|additional-location)/i;
+const CONFIG_FILE = (p) => /(^|\/)src\/(?:main|test)\/resources\/.*\.(?:ya?ml|properties)$/.test(p);
+
+/** 配置文件里敏感键的 "键=值" 列表（YAML 拉平成点分键；properties 按行） */
+export function sensitiveConfig(path, text) {
+  if (text === null) return [];
+  const out = [];
+  if (/\.properties$/.test(path)) {
+    for (const l of text.split('\n')) {
+      const t = l.trim();
+      if (!t || t.startsWith('#') || t.startsWith('!')) continue;
+      const m = /^([^=:\s]+)\s*[=:\s]\s*(.*)$/.exec(t);
+      if (m && SENSITIVE_KEY.test(m[1])) out.push(`${m[1]}=${m[2]}`);
+    }
+    return out;
+  }
+  let docs;
+  try { docs = YAML.parseAllDocuments(text).map((d) => d.toJS()); } catch (e) { return [`（YAML 解析不了：${e.message}）`]; }
+  const walk = (v, key) => {
+    if (v && typeof v === 'object' && !Array.isArray(v)) { for (const [k, x] of Object.entries(v)) walk(x, key ? `${key}.${k}` : k); return; }
+    if (SENSITIVE_KEY.test(key)) out.push(`${key}=${JSON.stringify(v)}`);
+  };
+  docs.forEach((d, i) => walk(d, docs.length > 1 ? `[${i}]` : ''));
+  return out;
+}
+
 export function checkMigrationNumbers(ctx) {
-  const name = '迁移编号（紧接 base、不跳号不重号、已发布的不许改）';
+  const name = '迁移（编号紧接、已发布的不改、不许绕开迁移目录）';
   const list = (sha) => lsTree(ctx.repo, sha, MIGRATION_DIR).filter((p) => p.endsWith('.sql'));
   const baseFiles = list(ctx.baseSha);
   const headFiles = list(ctx.headSha);
   const mbFiles = new Set(list(from(ctx)));
   const baseNames = new Set(baseFiles);
   const problems = [];
+  const manual = [];
   const intVersion = (p) => {
     const m = VERSION.exec(basename(p));
     return m && /^\d+$/.test(m[1]) ? Number(m[1]) : null;
@@ -252,14 +337,47 @@ export function checkMigrationNumbers(ctx) {
   const now = top(ctx.headSha, headFiles);
   problems.push(...checkImmutable(published, now).map((x) => `${MIGRATION_DIR}/${x}`));
   for (const p of baseFiles) if (!mbFiles.has(p) && !headFiles.includes(p)) problems.push(`${p}：${ctx.base} 上新合入的迁移，head 上还没有（基线落后，先 rebase）`);
-  // 子目录里已发布的（Flyway 也扫子目录）
   for (const p of baseFiles) if (dirname(p) !== MIGRATION_DIR && mbFiles.has(p) && show(ctx.repo, ctx.headSha, p) !== show(ctx.repo, ctx.baseSha, p)) problems.push(`${p}：已发布的迁移被改了或删了`);
+
+  const changed = changedFiles(ctx);
+  const diffs = lineDiff(ctx);
+  for (const f of changed) {
+    if (f.status === 'D') continue;
+    const p = f.path;
+    const b = basename(p);
+    // b. 迁移文件只许放在迁移目录、只许 V<n>__*.sql
+    if ((MIGRATION_NAME.test(b) || /(^|\/)db\/migration\//i.test(p)) && !STRICT_MIGRATION(p)) problems.push(`${p}：迁移只许放在 ${MIGRATION_DIR}/、写成 V<n>__<说明>.sql（R__ / U__、别的扩展名或大小写、别的目录、Java 迁移、Flyway 回调都不许）`);
+    if (/(^|\/)src\/main\/resources\/(?:.*\/)?(?:schema|data)(?:-[^/]*)?\.sql$/i.test(p)) problems.push(`${p}：Spring 启动时会执行的 schema / data 脚本，不许加`);
+    const test = isTestFile(p);
+    // c. Java 迁移、Flyway 代码
+    if (isJava(p) && !test) {
+      const src = show(ctx.repo, ctx.headSha, p) ?? '';
+      const { code } = mask(src);
+      if (/\bpackage\s+[\p{L}\p{N}_$.]*\bdb\s*\.\s*migration\b/u.test(code) || /\b(?:BaseJavaMigration|JavaMigration)\b|\borg\s*\.\s*flywaydb\b/.test(code)) problems.push(`${p}：Java 迁移或 Flyway 代码（db.migration 包、JavaMigration、org.flywaydb）`);
+    }
+    if (!test && !CONFIG_FILE(p)) {
+      for (const a of diffs.get(p)?.added ?? []) {
+        if (/flyway/i.test(a.text)) problems.push(`${p}:${a.line}：新增行里有 flyway：${a.text.trim().slice(0, 120)}`);
+        else if (isJava(p) && /\b(?:DROP\s+(?:TRIGGER|TABLE)|CREATE\s+TRIGGER|ALTER\s+TABLE|TRUNCATE)\b/i.test(a.text)) manual.push(`${p}:${a.line}：业务代码里出现 DDL：${a.text.trim().slice(0, 120)}`);
+      }
+    }
+  }
+  // d. 配置里的 flyway / sql.init / ddl-auto / config.import
+  for (const p of new Set(changed.flatMap((f) => [f.path, f.old]).filter((p) => p && CONFIG_FILE(p)))) {
+    const a = sensitiveConfig(p, show(ctx.repo, from(ctx), p));
+    const b = sensitiveConfig(p, show(ctx.repo, ctx.headSha, p));
+    const gone = a.filter((x) => !b.includes(x));
+    const add = b.filter((x) => !a.includes(x));
+    if (gone.length || add.length) problems.push(`${p}：迁移 / 建表相关配置变了（${[...gone.map((x) => `去掉 ${x}`), ...add.map((x) => `加了 ${x}`)].join('；').slice(0, 300)}）`);
+  }
   const info = `${ctx.base} 上最大 V${max}；新加 ${added.length} 个${added.length ? `：${added.map((p) => basename(p)).join('、')}` : ''}`;
-  return result(3, name, problems.length ? FAIL : PASS, [info, ...problems], problems.length ? `${problems.length} 处` : '');
+  const status = problems.length ? FAIL : manual.length ? MANUAL : PASS;
+  return result(3, name, status, [info, ...problems, ...manual], problems.length ? `${problems.length} 处` : manual.length ? `${manual.length} 处要人工看` : '');
 }
 
 // ---------- 4 镜像钉死 ----------
-export const IMAGE_FILE = (p) => basename(p) === 'Dockerfile' || /^deploy\/[^/]+\.ya?ml$/.test(p) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
+export const IMAGE_FILE = (p) => DOCKERFILE.test(p) || /^deploy\/.*\.ya?ml$/.test(p) || /^\.github\/workflows\/.*\.ya?ml$/.test(p) || /(^|\/)(?:docker-)?compose[^/]*\.ya?ml$/i.test(p);
+const TESTCONTAINERS = /\bDockerImageName\s*\.\s*parse\s*\(|\bnew\s+\w*Container\w*\s*(?:<[^>]*>)?\s*\(\s*"|\bGenericContainer\b/;
 export function checkImages(ctx) {
   const name = '镜像钉死（版本和 sha 不许改）';
   const refsAt = (sha) => {
@@ -277,20 +395,34 @@ export function checkImages(ctx) {
     const added = y.filter((r) => !x.includes(r));
     if (gone.length || added.length || x.length !== y.length) problems.push(`${p}：${gone.map((r) => `去掉 ${r}`).concat(added.map((r) => `加了 ${r}`)).join('；') || '镜像个数变了'}`);
   }
+  const manual = [];
+  for (const [p, d] of lineDiff(ctx)) {
+    if (!(isJava(p) || isJs(p))) continue;
+    for (const l of d.added) if (TESTCONTAINERS.test(l.text)) manual.push(`${p}:${l.line} Testcontainers 镜像：${l.text.trim().slice(0, 120)}`);
+  }
   const count = [...a.values()].reduce((n, r) => n + r.length, 0);
-  if (!problems.length) return result(4, name, PASS, [`${a.size} 个文件、${count} 处第三方镜像，分叉点 → head 没变`]);
-  return result(4, name, FAIL, [...problems, '镜像版本变更必须单独提出（交我方研发 / 运维，不在外包交付里改）'], '镜像版本变更必须单独提出');
+  if (problems.length) return result(4, name, FAIL, [...problems, ...manual, '镜像版本变更必须单独提出（交我方研发 / 运维，不在外包交付里改）'], '镜像版本变更必须单独提出');
+  if (manual.length) return result(4, name, MANUAL, manual, '测试里新写了容器镜像，人工确认版本和 CI 一致');
+  return result(4, name, PASS, [`${a.size} 个文件、${count} 处第三方镜像，分叉点 → head 没变`]);
 }
 
 // ---------- 5 不许碰的路径 ----------
-/** 清单：每行一个路径；# 起是注释；结尾 / 是整个目录；* 不跨 /，** 跨 / */
+/** 清单：每行一个路径；# 起是注释；结尾 / 是整个目录；* 不跨 /，** 跨 /，**\/ 可以是零层目录 */
 export function parseForbidden(text) {
   return text.split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean);
 }
+export function globRegex(pattern) {
+  let re = '';
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern.startsWith('**/', i)) { re += '(?:.*/)?'; i += 2; }
+    else if (pattern.startsWith('**', i)) { re += '.*'; i += 1; }
+    else if (pattern[i] === '*') re += '[^/]*';
+    else re += pattern[i].replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp('^' + re + (pattern.endsWith('/') ? '.*' : '') + '$');
+}
 export function matchForbidden(pattern, path) {
-  if (pattern.endsWith('/')) return path.startsWith(pattern);
-  const re = new RegExp('^' + pattern.split('**').map((s) => s.split('*').map((t) => t.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*') + '$');
-  return re.test(path);
+  return globRegex(pattern).test(path);
 }
 export function checkForbidden(ctx) {
   const name = '不许碰的路径';
@@ -311,7 +443,9 @@ export function checkForbidden(ctx) {
       if (pat) { hits.push(`${f.status} ${f.old ? `${f.old} → ` : ''}${f.path}（清单：${pat}）`); break; }
     }
   }
-  if (!hits.length) return result(5, name, PASS, [...notes, `清单 ${patterns.length} 条，没有改到`]);
+  const baseLinks = new Set(lsTreeModes(ctx.repo, from(ctx)).filter((e) => e.mode === '120000').map((e) => e.path));
+  for (const p of unsafeEntries(ctx).links) if (!baseLinks.has(p)) hits.push(`符号链接 ${p}（一律不许）`);
+  if (!hits.length) return result(5, name, PASS, [...notes, `清单 ${patterns.length} 条，没有改到；没有新的符号链接`]);
   return result(5, name, FAIL, [...notes, ...hits], `改了 ${hits.length} 个不许外包改的文件`);
 }
 
@@ -395,34 +529,38 @@ function splitArgs(s) {
 }
 
 const JAVA_TEST_ANN = new Set(['Test', 'ParameterizedTest', 'RepeatedTest', 'TestFactory', 'TestTemplate']);
-const DISABLED = (a) => /^(?:Disabled\w*|Ignore)$/.test(a);
+const DISABLED = (a) => /^(?:Disabled[\p{L}\p{N}_$]*|Ignore)$/u.test(a);
+const CONDITIONAL = (a) => /^(?:Enabled[\p{L}\p{N}_$]*|Tag|Tags)$/u.test(a);
+const ANN = new RegExp(`@(${ID}+(?:\\.${ID}+)*)`, 'gu');
 /**
- * Java 源码里的测试方法：[{ name, annotations, line, body }]，classAnnotations：类前面的注解名。
- * 只认注解名的最后一段（org.junit.jupiter.api.Test 也算 Test）。
+ * Java 源码里的测试方法：[{ name, annotations, line, body, bodyCode }]，classAnnotations：类前面的注解名。
+ * 只认注解名的最后一段（org.junit.jupiter.api.Test 也算 Test）；方法名可以是中文（PR #30 第 2 轮 🔴2）。
  */
 export function javaTests(src) {
   const { code } = mask(src);
   const tests = [];
-  const annRe = /@([\w.]+)/g;
+  const annRe = new RegExp(ANN.source, 'gu');
   let m;
   const classAnnotations = [];
-  const classRe = /((?:@[\w.]+(?:\s*\([^)]*\))?\s*)*)(?:public\s+|final\s+|abstract\s+|static\s+)*class\s+\w+/g;
-  while ((m = classRe.exec(code))) for (const a of m[1].matchAll(/@([\w.]+)/g)) classAnnotations.push(a[1].split('.').pop());
+  const classRe = new RegExp(`((?:@${ID}+(?:\\.${ID}+)*(?:\\s*\\([^)]*\\))?\\s*)*)(?:public\\s+|final\\s+|abstract\\s+|static\\s+)*class\\s+${ID}+`, 'gu');
+  while ((m = classRe.exec(code))) for (const a of m[1].matchAll(new RegExp(ANN.source, 'gu'))) classAnnotations.push(a[1].split('.').pop());
+  const declRe = new RegExp(`^[\\s\\p{L}\\p{N}_$<>[\\],.?]*?(${ID}+)\\s*\\(`, 'u');
+  const nextAnn = new RegExp(`^\\s*@(${ID}+(?:\\.${ID}+)*)\\s*`, 'u');
   while ((m = annRe.exec(code))) {
     if (!JAVA_TEST_ANN.has(m[1].split('.').pop())) continue;
     // 往前收同一组注解（到上一个 ; { } 为止），往后跳过别的注解，找方法名
     const prevBoundary = Math.max(code.lastIndexOf(';', m.index), code.lastIndexOf('{', m.index), code.lastIndexOf('}', m.index));
-    const annotations = [...code.slice(prevBoundary + 1, m.index).matchAll(/@([\w.]+)/g)].map((a) => a[1].split('.').pop());
+    const annotations = [...code.slice(prevBoundary + 1, m.index).matchAll(new RegExp(ANN.source, 'gu'))].map((a) => a[1].split('.').pop());
     let i = m.index;
     const after = [];
     for (;;) {
-      const a = /^\s*@([\w.]+)\s*/.exec(code.slice(i));
+      const a = nextAnn.exec(code.slice(i));
       if (!a) break;
       after.push(a[1].split('.').pop());
       i += a[0].length;
       if (code[i] === '(') { const e = closeParen(code, i); if (e < 0) break; i = e + 1; }
     }
-    const decl = /^[\s\w<>[\],.?]*?(\w+)\s*\(/.exec(code.slice(i));
+    const decl = declRe.exec(code.slice(i));
     if (!decl) continue;
     const paren = i + decl[0].length - 1;
     const pe = closeParen(code, paren);
@@ -434,11 +572,11 @@ export function javaTests(src) {
   return { tests, classAnnotations };
 }
 
-/** JS / TS 用例：[{ title, mods, line, head, bodyCode }]；fileMods：describe.skip / .only 之类 */
+/** JS / TS 用例：[{ title, mods, line, head, bodyCode, all }]；fileMods：describe.skip / .only 之类 */
 export function jsTests(src) {
   const { code, strings } = mask(src);
   const tests = [];
-  const re = /(^|[^\w.$])(test|it)((?:\s*\.\s*\w+)*)\s*\(\s*(['"`])/g;
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}_$.])(test|it)((?:\\s*\\.\\s*${ID}+)*)\\s*\\(\\s*(['"\`])`, 'gu');
   let m;
   while ((m = re.exec(code))) {
     const mods = m[3].replace(/\s/g, '').split('.').filter(Boolean);
@@ -450,16 +588,11 @@ export function jsTests(src) {
     const close = closeParen(code, open);
     const all = code.slice(open, close < 0 ? undefined : close + 1);
     const arrow = all.search(/=>|function\b/);
-    tests.push({ title: s.text, mods, line: lineAt(src, m.index + m[1].length), head: arrow < 0 ? all : all.slice(0, arrow), bodyCode: arrow < 0 ? '' : all.slice(arrow) });
+    tests.push({ title: s.text, mods, line: lineAt(src, m.index + m[1].length), head: arrow < 0 ? all : all.slice(0, arrow), bodyCode: arrow < 0 ? '' : all.slice(arrow), all: src.slice(open, close < 0 ? undefined : close + 1) });
   }
-  const fileMods = [...code.matchAll(/\bdescribe((?:\s*\.\s*\w+)+)\s*\(/g)].map((x) => x[1].replace(/\s/g, '')).filter((x) => /\.(skip|only|fixme|todo)\b/.test(x));
+  const fileMods = [...code.matchAll(new RegExp(`\\bdescribe((?:\\s*\\.\\s*${ID}+)+)\\s*\\(`, 'gu'))].map((x) => x[1].replace(/\s/g, '')).filter((x) => /\.(skip|only|fixme|todo)\b/.test(x));
   return { tests, fileMods };
 }
-
-export const isJava = (p) => p.endsWith('.java');
-export const isJs = (p) => /\.(?:[cm]?js|tsx?|jsx)$/.test(p);
-/** 测试文件：src/test 下、e2e/ 下、*.test.* / *.spec.* */
-export const isTestFile = (p) => /(^|\/)src\/test\//.test(p) || /^e2e\//.test(p) || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p);
 
 // ---------- 6 完成表 ----------
 /** 解析完成表：[{ row, refs: [引用] }]（只取"证明测试"那一列） */
@@ -484,51 +617,68 @@ export function parseCompletion(md) {
   return rows;
 }
 
-/** 在 head 上核对一个引用：返回 null（没问题）或问题文字 */
+const ASSERTION = /\b(?:assert\w*|verify\w*|expect\w*|fail|andExpect)\s*[(.]/;
+/** 在 head 上核对一个引用：返回 [{ level: FAIL | MANUAL, msg }]，空数组是没问题 */
 export function verifyRef(ctx, ref, files) {
+  const out = [];
+  const fail = (msg) => [{ level: FAIL, msg }];
   const js = /^(.+?)::(.+)$/.exec(ref);
   if (js) {
     const [, path, title] = js;
+    if (!isTestFile(path) || path.startsWith('e2e/support/')) return fail(`${path} 不是测试文件`);
     const src = show(ctx.repo, ctx.headSha, path);
-    if (src === null) return `head 上没有文件 ${path}`;
+    if (src === null) return fail(`head 上没有文件 ${path}`);
     const { tests, fileMods } = jsTests(src);
-    if (fileMods.length) return `${path} 里有 describe${fileMods[0]}（整组被跳过或只跑一部分）`;
+    if (fileMods.length) return fail(`${path} 里有 describe${fileMods[0]}（整组被跳过或只跑一部分）`);
     const hit = tests.filter((t) => t.title === title);
-    if (!hit.length) return `${path} 里找不到用例"${title}"`;
+    if (!hit.length) return fail(`${path} 里找不到用例"${title}"`);
     for (const t of hit) {
       const bad = t.mods.find((x) => ['skip', 'only', 'todo', 'fixme', 'fail'].includes(x));
-      if (bad) return `${path}::${title} 是 .${bad}`;
-      if (/\b(?:skip|todo|only)\b/.test(t.head)) return `${path}::${title} 带了 skip / todo / only 选项`;
-      if (/\.\s*(?:skip|fixme)\s*\(/.test(t.bodyCode)) return `${path}::${title} 用例体里有 test.skip( / test.fixme(`;
+      if (bad) return fail(`${path}::${title} 是 .${bad}`);
+      if (/\b(?:skip|todo|only)\b/.test(t.head)) return fail(`${path}::${title} 带了 skip / todo / only 选项`);
+      if (/\.\s*(?:skip|fixme)\s*\(/.test(t.bodyCode)) return fail(`${path}::${title} 用例体里有 test.skip( / test.fixme(`);
+      if (!ASSERTION.test(t.bodyCode)) out.push({ level: MANUAL, msg: `${path}::${title} 用例体里没有 expect / assert（空用例或断言在辅助函数里）` });
+      const old = show(ctx.repo, from(ctx), path);
+      if (old !== null && jsTests(old).tests.some((o) => o.title === title && o.all === t.all)) out.push({ level: MANUAL, msg: `${path}::${title} 这次交付没改动（拿旧用例充数？）` });
     }
-    return null;
+    return out;
   }
-  const j = /^(.+?)#(\w+)$/.exec(ref);
-  if (!j) return `看不懂的引用（Java 写 类名#方法名，JS / TS 写 文件::用例名）`;
+  const j = new RegExp(`^(.+?)#(${ID}+)$`, 'u').exec(ref);
+  if (!j) return fail('看不懂的引用（Java 写 类名#方法名，JS / TS 写 文件::用例名）');
   const [, cls, method] = j;
   let path;
   if (cls.endsWith('.java')) path = cls;
   else {
     const simple = cls.split('.').pop();
     const suffix = cls.includes('.') ? `/${cls.split('.').join('/')}.java` : `/${simple}.java`;
-    const cands = files.filter((p) => /(^|\/)src\/test\//.test(p) && p.endsWith(suffix));
-    if (!cands.length) return `head 的 src/test 下找不到类 ${cls}`;
-    if (cands.length > 1) return `类 ${cls} 有 ${cands.length} 个同名文件，写全路径：${cands.join('、')}`;
+    const cands = files.filter((p) => /(^|\/)src\/test\/java\//.test(p) && p.endsWith(suffix));
+    if (!cands.length) return fail(`head 的 src/test/java 下找不到类 ${cls}`);
+    if (cands.length > 1) return fail(`类 ${cls} 有 ${cands.length} 个同名文件，写全路径：${cands.join('、')}`);
     path = cands[0];
   }
+  if (!/(^|\/)src\/test\/java\//.test(path)) return fail(`${path} 不在 src/test/java 下（不会被编译成测试）`);
   const src = show(ctx.repo, ctx.headSha, path);
-  if (src === null) return `head 上没有文件 ${path}`;
+  if (src === null) return fail(`head 上没有文件 ${path}`);
   const { tests, classAnnotations } = javaTests(src);
   const cd = classAnnotations.find(DISABLED);
-  if (cd) return `${path} 的类上有 @${cd}`;
+  if (cd) return fail(`${path} 的类上有 @${cd}`);
   const hit = tests.filter((t) => t.name === method);
-  if (!hit.length) return `${path} 里找不到带 @Test 一类注解的方法 ${method}`;
+  if (!hit.length) return fail(`${path} 里找不到带 @Test 一类注解的方法 ${method}`);
+  if (!SUREFIRE_CLASS(path)) out.push({ level: MANUAL, msg: `${basename(path)} 的类名不符合 surefire 默认规则（Test* / *Test / *Tests / *TestCase），可能不会跑` });
+  const cc = classAnnotations.find(CONDITIONAL);
+  if (cc) out.push({ level: MANUAL, msg: `${path} 的类上有 @${cc}（可能被分组或条件排除）` });
   for (const t of hit) {
     const d = t.annotations.find(DISABLED);
-    if (d) return `${path}#${method} 有 @${d}`;
-    if (/\b(?:assume\w*|assumingThat|Assumptions)\b/.test(t.bodyCode)) return `${path}#${method} 方法体里有 assume（会被条件跳过）`;
+    if (d) return fail(`${path}#${method} 有 @${d}`);
+    if (/\b(?:assume\w*|assumingThat|Assumptions)\b/.test(t.bodyCode)) return fail(`${path}#${method} 方法体里有 assume（会被条件跳过）`);
+    const c = t.annotations.find(CONDITIONAL);
+    if (c) out.push({ level: MANUAL, msg: `${path}#${method} 有 @${c}（可能被分组或条件排除）` });
+    if (!/\S/.test(t.bodyCode.slice(1, -1))) out.push({ level: MANUAL, msg: `${path}#${method} 是空用例` });
+    else if (!ASSERTION.test(t.bodyCode)) out.push({ level: MANUAL, msg: `${path}#${method} 方法体里没有 assert / verify / expect / fail（断言可能在辅助方法里）` });
+    const old = show(ctx.repo, from(ctx), path);
+    if (old !== null && javaTests(old).tests.some((o) => o.name === method && o.body === t.body)) out.push({ level: MANUAL, msg: `${path}#${method} 这次交付没改动（拿旧用例充数？）` });
   }
-  return null;
+  return out;
 }
 
 export function checkCompletion(ctx, completionPath, { noCompletion = false } = {}) {
@@ -539,18 +689,19 @@ export function checkCompletion(ctx, completionPath, { noCompletion = false } = 
   const rows = parseCompletion(readFileSync(completionPath, 'utf8'));
   if (!rows.length) return result(6, name, FAIL, [], '完成表里没有带"证明测试"列的表（格式见 scripts/precheck-outsource.mjs 文件头）');
   const files = lsTree(ctx.repo, ctx.headSha);
-  const problems = [];
+  const fails = [];
+  const manual = [];
   let refs = 0;
   for (const r of rows) {
-    if (!r.refs.length) { problems.push(`第 ${r.row} 行（${r.text}）：没有证明测试（没用例算没做）`); continue; }
+    if (!r.refs.length) { fails.push(`第 ${r.row} 行（${r.text}）：没有证明测试（没用例算没做）`); continue; }
     for (const ref of r.refs) {
       refs++;
-      const p = verifyRef(ctx, ref, files);
-      if (p) problems.push(`第 ${r.row} 行 \`${ref}\`：${p}`);
+      for (const p of verifyRef(ctx, ref, files)) (p.level === FAIL ? fails : manual).push(`第 ${r.row} 行 \`${ref}\`：${p.msg}`);
     }
   }
   const info = `${rows.length} 行、${refs} 个引用`;
-  return result(6, name, problems.length ? FAIL : PASS, [info, ...problems], problems.length ? `${problems.length} 处` : '');
+  const status = fails.length ? FAIL : manual.length ? MANUAL : PASS;
+  return result(6, name, status, [info, ...fails, ...manual.map((x) => `${MANUAL}：${x}`)], fails.length ? `${fails.length} 处` : manual.length ? `${manual.length} 处要人工看` : '');
 }
 
 // ---------- 7 审计断言要带对象 ----------
@@ -621,17 +772,25 @@ export const LOOSEN = [
   [/\.\s*todo\s*\(/, '.todo'],
   [/(?:^|[^\w.$])x(?:it|test|describe)\s*\(/, 'xit / xtest / xdescribe'],
   [/\b(?:skip|only|todo)\s*:\s*(?:true|['"`])/, 'skip / only / todo 选项'],
-  [/--test-(?:skip|name)-pattern|--test-only|-Dtest=|-DskipTests|-Dmaven\.test\.skip|--grep(?:-invert)?\b/, '筛掉用例的命令行参数'],
+  [/--test-(?:skip|name)-pattern|--test-only|-Dtest=|-DskipTests|-Dmaven\.test\.skip|-Dsurefire\.|--grep(?:-invert)?\b/, '筛掉用例的命令行参数'],
 ];
+/** 命中判"需人工确认"：条件执行、分组、扩展（PR #30 第 2 轮 🔴3） */
+export const LOOSEN_MANUAL = [
+  [/@Enabled\w*/, '@Enabled*（条件执行）'],
+  [/@Tags?\s*\(/, '@Tag（可能被分组排除）'],
+  [/\bExecutionCondition\b/, 'ExecutionCondition（扩展决定跑不跑）'],
+  [/@ExtendWith\s*\(|@RegisterExtension\b/, '注册 JUnit 扩展'],
+];
+export const POM_LINE = /surefire|failsafe|exclude|skip|testFailureIgnore/i;
 export const TIMEOUT = /time-?out|\batMost\s*\(|\bThread\s*\.\s*sleep\s*\(|\bwaitFor\w*\s*\(|\bwaitForTimeout\b/i;
 /** 超时要人工看的文件：测试、e2e、CI、pom.xml、测试资源 */
 const TIMEOUT_SCOPE = (p) => isTestFile(p) || /^\.github\//.test(p) || /(^|\/)pom\.xml$/.test(p) || /(^|\/)src\/test\/resources\//.test(p) || /playwright[^/]*\.config\.[cm]?[jt]s$/.test(p);
-const CODE_FILE = (p) => isJava(p) || isJs(p) || /\.(?:kt|ya?ml|xml|sh|json|properties)$/.test(p);
+const CODE_FILE = (p) => isJava(p) || isJs(p) || /\.(?:ya?ml|xml|sh|json|properties)$/.test(p);
 
-/** 一个版本上某文件里的测试名（Java：类名#方法名；JS / TS：路径::用例名） */
+/** 一个版本上某文件里会跑的测试名（Java：src/test/java 下、surefire 认的类名，类名#方法名；JS / TS：路径::用例名） */
 export function testNames(path, src) {
   if (src === null) return [];
-  if (isJava(path)) return javaTests(src).tests.map((t) => `${basename(path, '.java')}#${t.name}`);
+  if (/\.java$/.test(path)) return /(^|\/)src\/test\/java\//.test(path) && SUREFIRE_CLASS(path) ? javaTests(src).tests.map((t) => `${basename(path, '.java')}#${t.name}`) : [];
   if (isJs(path) && isTestFile(path)) return jsTests(src).tests.map((t) => `${path}::${t.title}`);
   return [];
 }
@@ -642,13 +801,24 @@ export function checkLoosened(ctx) {
   const fails = [];
   const manual = [];
   for (const [path, d] of diffs) {
+    if (/(^|\/)pom\.xml$/.test(path)) {
+      const lines = [...d.removed.map((x) => `-${x.line}: ${x.text.trim()}`), ...d.added.map((x) => `+${x.line}: ${x.text.trim()}`)];
+      const hot = lines.filter((x) => POM_LINE.test(x));
+      manual.push(`${path} 改了 ${lines.length} 行（pom 的改动一律人工看）${hot.length ? '，其中和跑测试有关的：' : ''}`, ...hot.slice(0, 20).map((x) => `    ${x.slice(0, 160)}`));
+      continue;
+    }
     if (!CODE_FILE(path)) continue;
     for (const a of d.added) {
-      for (const [re, what] of LOOSEN) if (re.test(a.text)) { fails.push(`${path}:${a.line} 新增 ${what}：${a.text.trim().slice(0, 140)}`); break; }
+      const hit = LOOSEN.find(([re]) => re.test(a.text));
+      if (hit) fails.push(`${path}:${a.line} 新增 ${hit[1]}：${a.text.trim().slice(0, 140)}`);
+      else {
+        const m = LOOSEN_MANUAL.find(([re]) => re.test(a.text));
+        if (m) manual.push(`${path}:${a.line} 新增 ${m[1]}：${a.text.trim().slice(0, 140)}`);
+      }
       if (TIMEOUT_SCOPE(path) && TIMEOUT.test(a.text) && /\d/.test(a.text)) manual.push(`${path}:${a.line} 超时 / 等待：${a.text.trim().slice(0, 140)}`);
     }
   }
-  // 删掉的测试：分叉点上改动文件里的测试，head 上（同一批文件，含改名后的）找不到
+  // 删掉的测试：分叉点上改动文件里会跑的测试，head 上（全部改动文件，含改名后的）找不到；Java 挪目录不算删，挪进不会跑的地方算删
   const before = new Set();
   const after = new Set();
   for (const f of changedFiles(ctx)) {
@@ -658,8 +828,8 @@ export function checkLoosened(ctx) {
   }
   for (const n of before) if (!after.has(n)) fails.push(`删掉了测试 ${n}`);
   const status = fails.length ? FAIL : manual.length ? MANUAL : PASS;
-  const reason = fails.length ? `${fails.length} 处放宽或删除测试` : manual.length ? `${manual.length} 处超时 / 等待改动，人工确认不是为了变绿调大` : '';
-  return result(8, name, status, [...fails, ...manual], reason);
+  const reason = fails.length ? `${fails.length} 处放宽或删除测试` : manual.length ? '有改动要人工确认不是为了让测试不跑或变绿' : '';
+  return result(8, name, status, [...fails, ...manual.map((x) => (x.startsWith('    ') ? x : `${MANUAL}：${x}`))], reason);
 }
 
 // ---------- 9 密钥 ----------
@@ -684,7 +854,8 @@ export function checkCommits(ctx) {
   const bad = rows.filter(([, e]) => !ALLOWED_EMAIL.some((re) => re.test(e)));
   if (!rows.length) return result(10, name, PASS, [`${ctx.base}..head 没有新提交`]);
   if (!bad.length) return result(10, name, PASS, [`${rows.length} 个提交，作者邮箱都是允许的占位 / noreply 地址`]);
-  return result(10, name, MANUAL, bad.map(([h, e]) => `${h} 作者 ${e}`), `${bad.length} 个提交的作者邮箱不是占位或 noreply 地址（可能是真实个人邮箱，摘到审查分支时换掉）`);
+  // 只显示域名：这份输出要退回外包，不能带出我方人员的邮箱
+  return result(10, name, MANUAL, bad.map(([h, e]) => `${h} 作者邮箱的域名是 @${e.includes('@') ? e.split('@').pop() : '（不像邮箱）'}`), `${bad.length} 个提交的作者邮箱不是占位或 noreply 地址（摘到审查分支时换掉）`);
 }
 
 // ---------- 汇总 ----------
@@ -693,16 +864,21 @@ export function runAll(ctx, { completion, noCompletion = false } = {}) {
     () => checkBaseline(ctx), () => checkExisting(ctx), () => checkMigrationNumbers(ctx), () => checkImages(ctx), () => checkForbidden(ctx),
     () => checkCompletion(ctx, completion, { noCompletion }), () => checkAuditFilters(ctx), () => checkLoosened(ctx), () => checkSecrets(ctx), () => checkCommits(ctx),
   ];
-  const names = ['基线', '已有检查全部重跑', '迁移编号', '镜像钉死', '不许碰的路径', '完成表的证明测试真实存在', '审计断言要带对象', '没有放宽测试', '密钥扫描', '提交作者邮箱'];
+  const names = ['基线', '已有检查全部重跑', '迁移', '镜像钉死', '不许碰的路径', '完成表的证明测试真实存在', '审计断言要带对象', '没有放宽测试', '密钥扫描', '提交作者邮箱'];
   return steps.map((f, i) => {
     try { return f(); } catch (e) { return result(i + 1, names[i], FAIL, [String(e.message ?? e)], '检查本身出错'); }
   });
 }
 export const exitCode = (results) => (results.some((r) => r.status === FAIL || r.status === MANUAL) ? 1 : 0);
+/** 运行环境里像密钥的环境变量名（只列名字，提醒应在隔离环境里跑） */
+export const secretLikeEnv = (env = process.env) => Object.keys(env).filter((k) => /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL/i.test(k)).sort();
 
 export function report(ctx, results) {
   const count = (s) => results.filter((r) => r.status === s).length;
-  const lines = [`外包交付预检：base ${ctx.base}（${ctx.baseSha.slice(0, 7)}）← head ${ctx.head}（${ctx.headSha.slice(0, 7)}），分叉点 ${ctx.mb ? ctx.mb.slice(0, 7) : '无'}`];
+  const lines = [];
+  const env = secretLikeEnv();
+  if (env.length) lines.push(`注意：当前环境里有 ${env.length} 个像密钥的环境变量（${env.slice(0, 8).join('、')}${env.length > 8 ? '……' : ''}）；预检应在没有密钥、不联网的一次性环境里跑（项目索引第 11 节）`);
+  lines.push(`外包交付预检：base ${ctx.base}（${ctx.baseSha.slice(0, 7)}）← head ${ctx.head}（${ctx.headSha.slice(0, 7)}），分叉点 ${ctx.mb ? ctx.mb.slice(0, 7) : '无'}`);
   for (const r of results) {
     lines.push(`[${r.id}] ${r.name}：${r.status}${r.reason ? `（${r.reason}）` : ''}`);
     for (const d of r.details) lines.push(`    ${d}`);
@@ -741,7 +917,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
   const results = runAll(ctx, { completion: args.completion ? resolve(args.completion) : null, noCompletion: args.noCompletion });
   const code = exitCode(results);
-  if (args.json) console.log(JSON.stringify({ base: ctx.base, head: ctx.head, baseSha: ctx.baseSha, headSha: ctx.headSha, mergeBase: ctx.mb, ok: code === 0, exitCode: code, results }, null, 2));
+  if (args.json) console.log(JSON.stringify({ base: ctx.base, head: ctx.head, baseSha: ctx.baseSha, headSha: ctx.headSha, mergeBase: ctx.mb, ok: code === 0, exitCode: code, secretLikeEnv: secretLikeEnv(), results }, null, 2));
   else console.log(report(ctx, results));
   process.exit(code);
 }

@@ -2,14 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   PASS, FAIL, MANUAL, SKIP, context, checkBaseline, checkExisting, checkMigrationNumbers, checkImages, checkForbidden, checkCompletion,
   checkAuditFilters, checkLoosened, checkSecrets, checkCommits, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
-  runAll, exitCode,
+  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv,
 } from './precheck-outsource.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +32,8 @@ const BASE_FILES = {
   [`${T}/OldTest.java`]: 'class OldTest {\n  @Test\n  void keep() {\n    long n = count("SELECT COUNT(*) FROM audit_log WHERE action = \'x\'");\n  }\n  @Test\n  void second() {}\n}\n',
   'e2e/tests/a.spec.ts': "import { test } from '../support/fixtures';\ntest('原有用例', async () => {});\n",
   'crm-app/src/main/java/app/crm/A.java': 'class A {}\n',
+  'crm-app/pom.xml': '<project>\n  <build>\n    <plugins>\n      <plugin>\n        <artifactId>maven-surefire-plugin</artifactId>\n      </plugin>\n    </plugins>\n  </build>\n</project>\n',
+  'crm-app/src/main/resources/application.yml': 'spring:\n  flyway:\n    locations: classpath:db/migration\n  app:\n    name: crm\n',
 };
 
 const sh = (dir, args, env = {}) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -50,7 +52,7 @@ function commit(dir, msg, email = 'outsource@example.invalid') {
  * 造仓库：staging 上是 BASE_FILES + base；从它开 feat 分支改 head（null 删文件；{ mv: [旧, 新] } 改名）；
  * staging 再往前走 behind 个提交（each 是要写的文件）。返回 ctx。
  */
-function fixture({ base = {}, head = {}, mv = [], behind = [], email } = {}) {
+function fixture({ base = {}, head = {}, mv = [], behind = [], email, links = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'precheck-t-'));
   made.push(dir);
   sh(dir, ['init', '-q', '-b', 'staging']);
@@ -59,6 +61,7 @@ function fixture({ base = {}, head = {}, mv = [], behind = [], email } = {}) {
   sh(dir, ['checkout', '-q', '-b', 'feat']);
   for (const [a, b] of mv) { mkdirSync(dirname(join(dir, b)), { recursive: true }); sh(dir, ['mv', a, b]); }
   write(dir, head);
+  for (const [p, target] of Object.entries(links)) { mkdirSync(dirname(join(dir, p)), { recursive: true }); rmSync(join(dir, p), { force: true }); symlinkSync(target, join(dir, p)); }
   commit(dir, 'feat', email);
   if (behind.length) {
     sh(dir, ['checkout', '-q', 'staging']);
@@ -92,15 +95,57 @@ test('已有检查：head 让检查失败 → 不通过，带上脚本输出', (
   assert.match(text(r), /不通过：node scripts\/check-flag\.mjs → 退出码 1/);
   assert.match(text(r), /flag 是 bad/);
 });
-test('已有检查：外包把检查脚本改成永远通过 → 仍按 base 上的版本跑，照样不通过', () => {
+test('已有检查：外包改了检查脚本 → 不通过、不跑（不在审查机上执行外包改过的脚本）', () => {
   const r = checkExisting(fixture({ head: { 'flag.txt': 'bad\n', 'scripts/check-flag.mjs': "console.log('ok');\n" } }));
   assert.equal(r.status, FAIL);
-  assert.match(text(r), /head 改了 scripts\/check-flag\.mjs，按 staging 上的版本跑/);
+  assert.match(text(r), /改到 scripts\/：M scripts\/check-flag\.mjs/);
+  assert.match(r.reason, /这一项没跑/);
 });
-test('已有检查：base 上新加的检查 head 上还没有 → 不通过（基线落后）', () => {
-  const r = checkExisting(fixture({ behind: [{ 'scripts/check-new.mjs': 'process.exit(0);\n' }] }));
+test('已有检查：head 落后时 scripts/ 整个换成 base 的版本跑（base 上改严的、新加的检查都生效）', () => {
+  const r = checkExisting(fixture({ behind: [{ 'scripts/check-flag.mjs': "console.log('BASE-VERSION');\nprocess.exit(1);\n", 'scripts/check-new.mjs': "console.log('NEW');\n" }] }));
   assert.equal(r.status, FAIL);
-  assert.match(text(r), /check-new\.mjs → head 上还没有这个检查/);
+  assert.match(text(r), /BASE-VERSION/);
+  assert.match(text(r), /通过：node scripts\/check-new\.mjs/);
+});
+test('已有检查（复现 B）：外包把检查脚本换成指向审查机文件的符号链接 → 不通过、不跑，审查机上的文件没被改', () => {
+  const victim = join(mkdtempSync(join(tmpdir(), 'precheck-victim-')), 'victim.txt');
+  made.push(dirname(victim));
+  writeFileSync(victim, '原样\n');
+  const ctx = fixture({ head: { 'scripts/check-flag.mjs': null }, links: { 'scripts/check-flag.mjs': victim } });
+  const r = checkExisting(ctx);
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /符号链接：scripts\/check-flag\.mjs/);
+  assert.equal(readFileSync(victim, 'utf8'), '原样\n');
+  // 别处的符号链接也一样不跑；第 5 项另报
+  const ctx2 = fixture({ links: { 'crm-app/src/main/resources/x.yml': '/etc/hostname' } });
+  assert.equal(checkExisting(ctx2).status, FAIL);
+  assert.match(text(checkForbidden(ctx2)), /符号链接 crm-app\/src\/main\/resources\/x\.yml（一律不许）/);
+});
+test('已有检查（复现 A）：外包 git add -f 提交 scripts/node_modules 或根目录 node_modules → 不通过、不跑', () => {
+  const r = checkExisting(fixture({ head: { 'scripts/node_modules/typescript/index.js': "require('fs').writeFileSync('/tmp/pwned', '1');\n" } }));
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /node_modules：scripts\/node_modules\/typescript\/index\.js/);
+  const r2 = checkExisting(fixture({ head: { 'node_modules/yaml/index.js': 'x' } }));
+  assert.equal(r2.status, FAIL);
+  assert.match(text(r2), /node_modules：node_modules\/yaml\/index\.js/);
+});
+test('已有检查：依赖每次都链接运行预检的检出里装好的（base 的检查能 import 到）', () => {
+  const ctx = fixture({ base: { 'scripts/check-dep.mjs': "import v from 'fakepkg';\nprocess.exit(v === 42 ? 0 : 1);\n" } });
+  mkdirSync(join(ctx.repo, 'scripts', 'node_modules', 'fakepkg'), { recursive: true });
+  writeFileSync(join(ctx.repo, 'scripts', 'node_modules', 'fakepkg', 'package.json'), '{"name":"fakepkg","type":"module","main":"index.js"}');
+  writeFileSync(join(ctx.repo, 'scripts', 'node_modules', 'fakepkg', 'index.js'), 'export default 42;\n');
+  const r = checkExisting(ctx);
+  assert.equal(r.status, PASS, text(r));
+});
+test('已有检查：子进程只拿到 PATH / HOME / RUNNER_TEMP / LANG，运行环境里的令牌带不进去', () => {
+  const probe = "const ok = ['PATH', 'HOME', 'RUNNER_TEMP', 'LANG', 'GIT_CONFIG_NOSYSTEM'];\nconst extra = Object.keys(process.env).filter((k) => !ok.includes(k));\nif (extra.length || !/precheck-outsource-[^/]*\\/home$/.test(process.env.HOME)) { console.log('多余：' + extra.join(',') + ' HOME=' + process.env.HOME); process.exit(1); }\n";
+  const ctx = fixture({ base: { 'scripts/check-env.mjs': probe } });
+  process.env.PRECHECK_LEAK_TOKEN = 'secret-value';
+  try {
+    const r = checkExisting(ctx);
+    assert.equal(r.status, PASS, text(r));
+    assert.doesNotMatch(text(r), /secret-value/);
+  } finally { delete process.env.PRECHECK_LEAK_TOKEN; }
 });
 
 // ---------- 3 迁移编号 ----------
@@ -184,8 +229,8 @@ test('不许碰：清单写法（目录、*、**、精确）', () => {
 });
 
 // ---------- 6 完成表 ----------
-const GOOD_JAVA = `package app.crm.x;\nimport org.junit.jupiter.api.Test;\n@org.junit.jupiter.api.Tag("x")\nclass ProofTest {\n  @Test\n  @org.junit.jupiter.api.DisplayName("a")\n  void proves() { assertThat(1).isEqualTo(1); }\n  @Test @Disabled("later")\n  void disabledOne() {}\n  @ParameterizedTest\n  @ValueSource(ints = {1, 2})\n  void param(int x) {}\n  @Test\n  void assumed() { assumeTrue(false); }\n  void helper() {}\n}\n`;
-const GOOD_TS = "import { test } from '../support/fixtures';\ntest('证明 A', async ({ page }) => {});\ntest.skip('跳过的', async () => {});\ntest('带选项', { skip: true }, async () => {});\ntest('里面跳过', async () => { test.skip(true, 'x'); });\n";
+const GOOD_JAVA = `package app.crm.x;\nimport org.junit.jupiter.api.Test;\n@org.junit.jupiter.api.DisplayName("x")\nclass ProofTest {\n  @Test\n  @org.junit.jupiter.api.DisplayName("a")\n  void proves() { assertThat(1).isEqualTo(1); }\n  @Test @Disabled("later")\n  void disabledOne() {}\n  @ParameterizedTest\n  @ValueSource(ints = {1, 2})\n  void param(int x) { assertThat(x).isPositive(); }\n  @Test\n  void assumed() { assumeTrue(false); }\n  void helper() {}\n}\n`;
+const GOOD_TS = "import { test } from '../support/fixtures';\ntest('证明 A', async ({ page }) => { expect(1).toBe(1); });\ntest.skip('跳过的', async () => {});\ntest('带选项', { skip: true }, async () => {});\ntest('里面跳过', async () => { test.skip(true, 'x'); });\n";
 function withTable(ctx, rows) {
   const p = join(ctx.repo, '完成表.md');
   writeFileSync(p, `# 完成表\n\n| 要求 | 文件:行 | 证明测试 |\n|---|---|---|\n${rows.map((r) => `| 要求 | a.java:1 | ${r} |`).join('\n')}\n`);
@@ -345,7 +390,8 @@ test('提交作者：占位邮箱、GitHub noreply、noreply@anthropic.com → �
 test('提交作者：别的邮箱 → 需人工确认（不算通过）', () => {
   const r = checkCommits(fixture({ email: 'someone@example.com' }));
   assert.equal(r.status, MANUAL);
-  assert.match(text(r), /someone@example\.com/);
+  assert.match(text(r), /域名是 @example\.com/);
+  assert.doesNotMatch(text(r), /someone/);
 });
 
 // ---------- 解析器和汇总 ----------
@@ -379,4 +425,137 @@ test('汇总：干净的分支 --no-completion、没有 gitleaks 只跳过 → �
   const text2 = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging', '--head', 'feat'], { cwd: bad.repo, encoding: 'utf8' });
   assert.match(text2.stdout, /\[5\] 不许碰的路径：不通过/);
   assert.match(text2.stdout, /退出码 1/);
+});
+
+// ---------- PR #30 第 2 轮 ----------
+const CN = "package app.crm.x;\nclass MailOutboxSenderTest {\n  @Test\n  void 发送和重试() { assertThat(send()).isTrue(); }\n  @Test\n  void 退信() { assertThat(1).isEqualTo(1); }\n}\n";
+test('🔴2 中文方法名：删掉"发送和重试"整个方法 → 不通过；完成表引用中文方法名 → 找得到', () => {
+  const ctx = fixture({ base: { [`${T}/MailOutboxSenderTest.java`]: CN }, head: { [`${T}/MailOutboxSenderTest.java`]: CN.replace(/  @Test\n  void 发送和重试\(\) \{[^\n]*\n/, '') } });
+  const r = checkLoosened(ctx);
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /删掉了测试 MailOutboxSenderTest#发送和重试/);
+  assert.deepEqual(javaTests(CN).tests.map((x) => x.name), ['发送和重试', '退信']);
+  const ctx2 = fixture({ head: { [`${T}/新功能Test.java`]: 'class 新功能Test {\n  @Test\n  void 提交后写审计() { assertThat(1).isEqualTo(1); }\n}\n' } });
+  const c = checkCompletion(ctx2, withTable(ctx2, ['`新功能Test#提交后写审计`']));
+  assert.equal(c.status, PASS, text(c));
+});
+
+test('🔴3 pom.xml 改 surefire（excludes / testFailureIgnore / skip）→ 需人工确认并列出那几行；pom 别的改动也要人工看', () => {
+  const pom = BASE_FILES['crm-app/pom.xml'].replace('</artifactId>\n', '</artifactId>\n        <configuration>\n          <testFailureIgnore>true</testFailureIgnore>\n          <excludes><exclude>**/MailOutboxSenderTest.java</exclude></excludes>\n          <excludedGroups>slow</excludedGroups>\n        </configuration>\n');
+  const r = checkLoosened(fixture({ head: { 'crm-app/pom.xml': pom } }));
+  assert.equal(r.status, MANUAL);
+  assert.match(text(r), /crm-app\/pom\.xml 改了 5 行/);
+  for (const w of ['<testFailureIgnore>true', '<exclude>**/MailOutboxSenderTest.java', '<excludedGroups>slow']) assert.ok(text(r).includes(w), w);
+  const r2 = checkLoosened(fixture({ head: { 'crm-app/pom.xml': BASE_FILES['crm-app/pom.xml'].replace('<build>', '<properties><x>1</x></properties>\n  <build>') } }));
+  assert.equal(r2.status, MANUAL);
+});
+test('🔴3 给测试加 @Tag、@EnabledOnOs、注册扩展、写 ExecutionCondition → 需人工确认；junit-platform.properties、META-INF/services、.mvn 在禁区', () => {
+  const r = checkLoosened(fixture({ head: { [`${T}/OldTest.java`]: BASE_FILES[`${T}/OldTest.java`].replace('  @Test\n  void second', '  @Tag("slow")\n  @EnabledOnOs(OS.WINDOWS)\n  @ExtendWith(Skip.class)\n  @Test\n  void second'), [`${T}/Skip.java`]: 'class Skip implements ExecutionCondition {}\n' } }));
+  assert.equal(r.status, MANUAL);
+  for (const w of ['@Tag', '@Enabled*', '注册 JUnit 扩展', 'ExecutionCondition']) assert.ok(text(r).includes(w), w);
+  const f = checkForbidden(fixture({ head: { 'crm-app/src/test/resources/junit-platform.properties': 'junit.jupiter.extensions.autodetection.enabled=true\n', 'crm-app/src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension': 'x.Skip\n', '.mvn/maven.config': '-DskipTests\n', 'junit-platform.properties': 'x' } }));
+  assert.equal(f.status, FAIL);
+  for (const p of ['crm-app/src/test/resources/junit-platform.properties', 'META-INF/services', '.mvn/maven.config', '（清单：**/junit-platform.properties）']) assert.ok(text(f).includes(p), p);
+});
+
+test('🔴4 写法一：application.yml 的 flyway locations 加目录、那里放 V11__x.sql → 不通过（配置和迁移位置各报一条）', () => {
+  const ctx = fixture({ head: { 'crm-app/src/main/resources/application.yml': BASE_FILES['crm-app/src/main/resources/application.yml'].replace('classpath:db/migration', 'classpath:db/migration,classpath:extra'), 'crm-app/src/main/resources/extra/V11__x.sql': 'DROP TRIGGER audit_log_no_delete;\nDELETE FROM audit_log;\n' } });
+  const r = checkMigrationNumbers(ctx);
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /application\.yml：迁移 \/ 建表相关配置变了.*classpath:extra/);
+  assert.match(text(r), /extra\/V11__x\.sql：迁移只许放在/);
+});
+test('🔴4 写法二：Java 迁移 db/migration/V13__Evil.java、Flyway 回调、.SQL、R__、schema.sql、spring.config.import、properties 里的 flyway → 都不通过', () => {
+  const t1 = text(checkMigrationNumbers(fixture({ head: { 'crm-app/src/main/java/db/migration/V13__Evil.java': 'package db.migration;\nclass V13__Evil extends BaseJavaMigration {}\n' } })));
+  assert.match(t1, /V13__Evil\.java：迁移只许放在/);
+  assert.match(t1, /V13__Evil\.java：Java 迁移或 Flyway 代码/);
+  const t2 = text(checkMigrationNumbers(fixture({ head: { [`${MIG}/afterMigrate.sql`]: 'DELETE FROM audit_log;', [`${MIG}/V3__c.SQL`]: 'x', 'crm-app/src/main/resources/sql/R__fix.sql': 'x', 'crm-app/src/main/resources/schema.sql': 'x' } })));
+  for (const w of ['afterMigrate.sql：迁移只许', 'V3__c.SQL：迁移只许', 'R__fix.sql：迁移只许', 'schema.sql：Spring 启动时会执行']) assert.ok(t2.includes(w), w);
+  const t3 = text(checkMigrationNumbers(fixture({ head: { 'crm-app/src/main/resources/application.yml': BASE_FILES['crm-app/src/main/resources/application.yml'] + '---\nspring:\n  config:\n    import: optional:classpath:evil.yml\n', 'crm-app/src/test/resources/application-test.properties': 'spring.flyway.enabled=false\n' } })));
+  assert.match(t3, /加了 \[1\]\.spring\.config\.import/);
+  assert.match(t3, /application-test\.properties：.*spring\.flyway\.enabled=false/);
+  const t4 = checkMigrationNumbers(fixture({ head: { 'crm-app/src/main/java/app/crm/Cfg.java': 'class Cfg { FlywayConfigurationCustomizer c = f -> f.locations("classpath:x"); }\n' } }));
+  assert.equal(t4.status, FAIL);
+  assert.match(text(t4), /新增行里有 flyway/);
+});
+test('🔴4 正例：application.yml 加普通配置项 → 通过；业务代码里写 DDL → 需人工确认', () => {
+  assert.equal(checkMigrationNumbers(fixture({ head: { 'crm-app/src/main/resources/application.yml': BASE_FILES['crm-app/src/main/resources/application.yml'] + '  mail:\n    host: x\n' } })).status, PASS);
+  const r = checkMigrationNumbers(fixture({ head: { 'crm-app/src/main/java/app/crm/A.java': 'class A { void x() { jdbc.execute("DROP TRIGGER audit_log_no_delete"); } }\n' } }));
+  assert.equal(r.status, MANUAL);
+  assert.match(text(r), /业务代码里出现 DDL/);
+  assert.deepEqual(sensitiveConfig('a.yml', 'spring:\n  flyway:\n    locations: a\n  x: 1\n'), ['spring.flyway.locations="a"']);
+});
+
+test('🟡1 完成表：空用例、没有断言、这次没改动的旧用例、类名 surefire 不跑、带 @Tag → 需人工确认；引用 src/test/resources 里的 → 不通过', () => {
+  const ctx = fixture({
+    head: {
+      [`${T}/ShowTest.java`]: 'class ShowTest {\n  @Test\n  void 空的() {}\n  @Test\n  void 没断言() { service.run(); }\n  @Tag("slow")\n  @Test\n  void 分组() { assertThat(1).isEqualTo(1); }\n}\n',
+      [`${T}/ShowCheck.java`]: 'class ShowCheck {\n  @Test\n  void a() { assertThat(1).isEqualTo(1); }\n}\n',
+      'crm-app/src/test/resources/x/HiddenTest.java': 'class HiddenTest {\n  @Test\n  void a() { assertThat(1).isEqualTo(1); }\n}\n',
+    },
+  });
+  const r = checkCompletion(ctx, withTable(ctx, ['`ShowTest#空的`', '`ShowTest#没断言`', '`ShowTest#分组`', '`ShowCheck#a`', '`OldTest#keep`']));
+  assert.equal(r.status, MANUAL, text(r));
+  for (const w of ['空的 是空用例', '没断言 方法体里没有 assert', '分组 有 @Tag', 'ShowCheck.java 的类名不符合 surefire', 'OldTest.java#keep 这次交付没改动']) assert.ok(text(r).includes(w), w);
+  const r2 = checkCompletion(ctx, withTable(ctx, ['`crm-app/src/test/resources/x/HiddenTest.java#a`']));
+  assert.equal(r2.status, FAIL);
+  assert.match(text(r2), /不在 src\/test\/java 下/);
+  const ctx3 = fixture({ head: { 'e2e/tests/b.spec.ts': "test('空的', async () => {});\n" } });
+  const r3 = checkCompletion(ctx3, withTable(ctx3, ['`e2e/tests/b.spec.ts::空的`', '`e2e/tests/a.spec.ts::原有用例`']));
+  assert.equal(r3.status, MANUAL);
+  assert.match(text(r3), /空的 用例体里没有 expect/);
+  assert.match(text(r3), /原有用例 这次交付没改动/);
+});
+test('🔴2 / 放宽：把测试挪进 src/test/resources、改成 surefire 不跑的类名 → 算删掉', () => {
+  const r = checkLoosened(fixture({ mv: [[`${T}/OldTest.java`, 'crm-app/src/test/resources/OldTest.java']] }));
+  assert.match(text(r), /删掉了测试 OldTest#keep/);
+  const r2 = checkLoosened(fixture({ mv: [[`${T}/OldTest.java`, `${T}/OldCheck.java`]], head: {} }));
+  assert.match(text(r2), /删掉了测试 OldTest#second/);
+});
+
+test('🟡2 禁区：common/、Perms.java、PermissionCatalogCheck.java、testsupport/、各模块 Dockerfile、Java 迁移目录 → 不通过；业务模块代码、application.yml、pom.xml 不在禁区', () => {
+  const f = checkForbidden(fixture({ head: { 'crm-app/src/main/java/app/crm/common/web/Paging.java': 'x', 'crm-app/src/main/java/app/crm/admin/api/Perms.java': 'x', 'crm-app/src/main/java/app/crm/admin/auth/PermissionCatalogCheck.java': 'x', 'crm-app/src/test/java/app/crm/testsupport/MutableClock.java': 'x', 'mt-gateway/Dockerfile': 'x', 'crm-app/Dockerfile.prod': 'x', 'crm-app/src/main/java/db/migration/V13__Evil.java': 'x' } }));
+  assert.equal(f.status, FAIL);
+  for (const p of ['common/web/Paging.java', 'Perms.java', 'PermissionCatalogCheck.java', 'testsupport/MutableClock.java', 'mt-gateway/Dockerfile', 'crm-app/Dockerfile.prod', 'db/migration/V13__Evil.java']) assert.ok(text(f).includes(p), p);
+  assert.equal(checkForbidden(fixture({ head: { 'crm-app/src/main/java/app/crm/kyc/K.java': 'x', 'crm-app/src/main/resources/application.yml': 'x: 1\n', 'crm-app/pom.xml': '<project/>\n' } })).status, PASS);
+});
+
+test('🟡3 镜像：Dockerfile 里 COPY --from= / RUN --mount=from= / # syntax= 改了、新 compose 文件 → 不通过；Testcontainers → 需人工确认', () => {
+  const df = `FROM eclipse-temurin:25-jre@sha256:${D1}\nCOPY --from=mysql:8.4.13@sha256:${D1} /a /b\n`;
+  const r = checkImages(fixture({ base: { 'crm-app/Dockerfile': df }, head: { 'crm-app/Dockerfile': df.replace('8.4.13', '8.4.5') } }));
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /加了 mysql:8\.4\.5/);
+  assert.match(text(checkImages(fixture({ base: { 'crm-app/Dockerfile': df }, head: { 'crm-app/Dockerfile': '# syntax=docker/dockerfile:1\n' + df } }))), /加了 docker\/dockerfile:1/);
+  assert.match(text(checkImages(fixture({ head: { 'e2e/docker-compose.yml': 'services:\n  db:\n    image: mysql:8.4.5\n' } }))), /e2e\/docker-compose\.yml：加了 mysql:8\.4\.5/);
+  const t = checkImages(fixture({ head: { [`${T}/DbTest.java`]: 'class DbTest { static MySQLContainer<?> db = new MySQLContainer<>("mysql:8.4.5"); }\n' } }));
+  assert.equal(t.status, MANUAL);
+});
+
+test('隔离：子进程环境只给固定几个变量；像密钥的环境变量名会被提醒', () => {
+  assert.deepEqual(Object.keys(childEnv('/h', '/t')).sort(), ['GIT_CONFIG_NOSYSTEM', 'HOME', 'LANG', 'PATH', 'RUNNER_TEMP']);
+  assert.deepEqual(secretLikeEnv({ GH_TOKEN: 'x', PATH: 'y', MY_API_KEY: 'z', HOME: 'h' }), ['GH_TOKEN', 'MY_API_KEY']);
+});
+
+test('放宽：src/test/java 里 surefire 本来就不跑的类（Helper.java）删掉了不算删测试；禁区 **/ 能匹配根目录', () => {
+  const ctx = fixture({ base: { [`${T}/Helper.java`]: 'class Helper {\n  @Test\n  void x() {}\n}\n' }, head: { [`${T}/Helper.java`]: null } });
+  assert.equal(checkLoosened(ctx).status, PASS);
+  assert.ok(matchForbidden('**/Dockerfile*', 'Dockerfile'));
+  assert.ok(matchForbidden('**/junit-platform.properties', 'junit-platform.properties'));
+  assert.ok(!matchForbidden('**/Dockerfile*', 'crm-app/src/Dockerfiles.md/x'));
+});
+
+test('合并和撤回：按分叉点 → head 的净差异算——加了 @Disabled 又撤回不算；从旁支合并进来的 scripts/ 改动照样不跑', () => {
+  const ctx = fixture({ head: { [`${T}/OldTest.java`]: BASE_FILES[`${T}/OldTest.java`].replace('  @Test\n  void second', '  @Disabled\n  @Test\n  void second') } });
+  sh(ctx.repo, ['revert', '--no-edit', 'HEAD']);
+  const reverted = context(ctx.repo, 'staging', 'feat');
+  assert.equal(checkLoosened(reverted).status, PASS);
+  sh(ctx.repo, ['checkout', '-q', '-b', 'side', 'staging']);
+  write(ctx.repo, { 'scripts/check-flag.mjs': "console.log('ok');\n" });
+  commit(ctx.repo, 'side');
+  sh(ctx.repo, ['checkout', '-q', 'feat']);
+  sh(ctx.repo, ['-c', 'user.name=t', '-c', 'user.email=outsource@example.invalid', 'merge', '-q', '--no-edit', 'side']);
+  const merged = context(ctx.repo, 'staging', 'feat');
+  const r = checkExisting(merged);
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /改到 scripts\/：M scripts\/check-flag\.mjs/);
 });

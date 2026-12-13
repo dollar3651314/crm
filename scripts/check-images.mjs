@@ -14,15 +14,38 @@ const PINNED = /^([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9._-]+)@sha256:([0-9a-f]{64})
 /** 自己的镜像：变量名 CRM_…_IMAGE，默认值是本机构建的 crm-…:local */
 const OWN = /^\$\{CRM_[A-Z0-9_]+_IMAGE:-crm-[a-z0-9-]+:local\}$/;
 
-/** 从一个文件的文本里取出镜像引用：[{ ref, line }] */
+/** Dockerfile 一类的文件名（Dockerfile、Dockerfile.prod、Containerfile、x.dockerfile） */
+export const DOCKERFILE = /(^|\/)(?:Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
+/**
+ * 从一个文件的文本里取出镜像引用：[{ ref, where }]。
+ * 所有文件：FROM、image:。Dockerfile 一类的文件还认（PR #30 第 2 轮 🟡3）：解析器指令 # syntax=（拉的是前端镜像）、
+ * COPY / ADD --from=、RUN --mount=…,from=（--from 写的是镜像名时也会去拉）；--from 写前面 FROM … AS 定义过的阶段名、或阶段序号时不算镜像。
+ */
 export function imageRefs(name, text) {
   const out = [];
+  const stages = new Set();
+  const docker = DOCKERFILE.test(name);
   text.split('\n').forEach((l, i) => {
-    const m = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/i.exec(l) || /^\s*image:\s*["']?([^"'\s#]+)/.exec(l);
-    if (!m) return;
-    const ref = m[1];
-    if (OWN.test(ref) || ref === 'scratch') return;
-    out.push({ ref, where: `${name}:${i + 1}` });
+    const add = (ref) => {
+      if (!ref || OWN.test(ref) || ref === 'scratch' || stages.has(ref.toLowerCase()) || /^\d+$/.test(ref)) return;
+      out.push({ ref, where: `${name}:${i + 1}` });
+    };
+    if (docker) {
+      const syn = /^\s*#\s*syntax\s*=\s*(\S+)/i.exec(l);
+      if (syn) { add(syn[1]); return; }
+    }
+    const from = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i.exec(l);
+    if (from) {
+      add(from[1]);
+      if (from[2]) stages.add(from[2].toLowerCase());
+      return;
+    }
+    if (docker) {
+      for (const m of l.matchAll(/(?:^|\s)--from=["']?([^"'\s]+)/gi)) add(m[1]);
+      for (const m of l.matchAll(/--mount=\S*?\bfrom=["']?([^"',\s]+)/gi)) add(m[1]);
+    }
+    const img = /^\s*image:\s*["']?([^"'\s#]+)/.exec(l);
+    if (img) add(img[1]);
   });
   return out;
 }
@@ -55,7 +78,7 @@ function files() {
       if (['node_modules', 'target', 'dist', '.git'].includes(f)) continue;
       const p = join(d, f);
       if (statSync(p).isDirectory()) walk(p);
-      else if (f === 'Dockerfile') out.push(p);
+      else if (DOCKERFILE.test(f)) out.push(p);
     }
   };
   walk(ROOT);

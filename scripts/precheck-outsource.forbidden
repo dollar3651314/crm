@@ -38,3 +38,35 @@ crm-app/src/test/java/archfixture/
 crm-app/src/test/java/app/crm/admin/auth/CursorColumnsTest.java
 crm-app/src/test/java/app/crm/admin/auth/LockOrderConcurrencyTest.java
 crm-app/src/test/java/app/crm/admin/auth/StarRefusalAuditTest.java
+
+# ---- PR #30 第 2 轮（审查 🔴3、🔴4、🟡2）----
+# 通用组件、权限点、测试支撑：做法 06 第 1 条"通用组件、权限点留在我方"。核对过外包正常要改的东西不在里面：
+#   新模块的审计对象名由各模块实现 AuditObjectNames（不改 common/audit）；新错误码、新权限点要找我方加（任务书里写明）。
+crm-app/src/main/java/app/crm/common/
+crm-app/src/main/java/app/crm/admin/api/Perms.java
+crm-app/src/main/java/app/crm/admin/auth/PermissionCatalogCheck.java
+# 测试用的可拨时钟等（MutableClock、TestClockConfig）：所有测试共用，改了会让别的用例的时间假设失效
+crm-app/src/test/java/app/crm/testsupport/
+# 镜像构建文件：四个 Dockerfile（web/Dockerfile 已在 web/ 里）、以后新加的 Dockerfile.* / Containerfile、.dockerignore；外包不改镜像
+**/Dockerfile*
+**/Containerfile*
+**/*.dockerfile
+**/.dockerignore
+# 让测试不跑或失败不算的配置（审查 🔴3）：Maven 包装和全局参数（.mvn/maven.config 能写 -DskipTests）、JUnit 平台配置
+# （扩展自动注册、条件停用）、ServiceLoader 注册的扩展、ArchUnit 的配置（能冻结规则）。pom.xml 不进清单：外包加依赖是正常需要，由第 8 项判"需人工确认"
+.mvn/
+mvnw
+mvnw.cmd
+**/junit-platform.properties
+**/src/test/resources/META-INF/services/
+**/archunit*.properties
+# Java 迁移（审查 🔴4）：Flyway 会扫 classpath 上 db.migration 包里的 Java 类；迁移只许 SQL 文件（第 3 项另有全仓库检查）
+crm-app/src/main/java/db/
+**/src/main/java/**/db/migration/
+# e2e 的依赖和跑法：package.json 的 test 脚本能改跑哪些用例、Playwright 版本由我方升级
+e2e/package.json
+e2e/package-lock.json
+# 不进清单的（写明理由）：
+#   pom.xml —— 第 8 项"需人工确认"并列出 surefire / failsafe / exclude / skip / testFailureIgnore 的行；
+#   application*.yml —— 新增配置项是正常需要；其中 flyway / sql.init / ddl-auto / config.import 的改动由第 3 项判不通过；
+#   crm-app/src/main/resources/db/append-only.json —— 加只增表是正常需要；删一张表时那张表的触发器会被 check-migrations 拦（第 2 项，实跑核对过）。
