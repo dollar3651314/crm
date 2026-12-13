@@ -193,7 +193,7 @@
   {"id": "AC-08-53", "batch": 5, "priority": "P1", "dependsOnInferred": true, "tests": []},
   {"id": "AC-08-54", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": []},
   {"id": "AC-08-55", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": []},
-  {"id": "AC-08-56", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/admin/auth/AlertRecipientTest.java"], "partial": "后端（删最后一个 409、并发删只成功一个）有 AlertRecipientTest；页面上的提示等第 1 批 D4-3 提醒邮箱页 + 页面测试补"},
+  {"id": "AC-08-56", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/admin/auth/AlertRecipientTest.java", "web/admin/src/pages/AlertRecipientPage.test.tsx", "e2e/tests/alerts.spec.ts"]},
   {"id": "AC-08-57", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": []},
   {"id": "AC-08-58", "batch": 2, "priority": "P1", "dependsOnInferred": true, "tests": []},
   {"id": "AC-08-59", "batch": 5, "priority": "P0", "dependsOnInferred": true, "tests": []},

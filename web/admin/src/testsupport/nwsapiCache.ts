@@ -4,8 +4,8 @@
  * 缓存刚好被挤空，每条规则每次都重新编译，一次 getComputedStyle 要 20～40 毫秒。
  * *ByRole 查询要逐个元素判断可见性（getComputedStyle），一次查询就要 0.5～1 秒，长用例贴着 20 秒上限。
  *
- * 这里把 jsdom 两个 nwsapi 实例的 4 个缓存换成不设上限的 Map。缓存里放的是"选择器文字 → 编译好的匹配函数"，
- * 不放匹配结果，所以匹配结果和原来完全一样，只是不再重复编译。一个测试文件一个 jsdom 文档，缓存跟着文档走。
+ * 这里把 jsdom 两个 nwsapi 实例的 4 个缓存换成不设上限的 Map。缓存里主要放"选择器文字 → 编译好的匹配函数"；
+ * selectResolvers 会留着上一次的结果（.results），但不复用——nwsapi 每次查询都按当前文档重新算，所以匹配结果和原来完全一样，只是不再重复编译（D4-3，PR #27 复审 🟢4）。一个测试文件一个 jsdom 文档，缓存跟着文档走。
  * 返回换掉了几个缓存（正常是 8 个）；setupTests 不是 8 就报错，jsdom 或 nwsapi 升级改了内部结构时马上知道。
  */
 type Cache = { get(k: string): unknown; has(k: string): boolean; set(k: string, v: unknown): unknown; clear(): void; size(): number };

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Descriptions, Empty, Input, Modal, Result, Select, Skeleton, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -463,16 +463,21 @@ export function StaffListPage() {
         pagination={false}
         locale={f.dataScope ? { emptyText: <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> } : undefined}
         columns={[
-          { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },
+          // 姓名、2FA 两列给够宽度（PR #27 复审 🟡1：1280 宽中文"Staff 1"折成两行、"已绑定"拆成"已绑/定"）：格子里包一层 .cell-fit，
+          // 宽度 = 不折行时的宽度，超过上限（姓名 14em、2FA 10em）才折——短的不被挤折，没空格的长名字也不把表格撑宽
+          { title: t('staff.name'), dataIndex: 'name', className: 'dl-nowrap', render: (v: string, r) => <Link className="cell-fit cell-fit-name" to={`/staff/${r.id}`}>{v}</Link> },
           { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <StatusTag v={v} /> },
-          { title: t('staff.twofa'), key: 'twofa', render: (_, r) => <TwoFa r={r} /> },
+          { title: t('staff.twofa'), key: 'twofa', className: 'dl-nowrap', render: (_, r) => <span className="cell-fit cell-fit-2fa"><TwoFa r={r} /></span> },
           // 角色名可能是一长串英文：宽屏只让这一列折行、定宽，别的列不折（第 1 批 D4-2 多了数据范围一列，1280 宽英文才放得下按钮）
-          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200 },
+          // D4-3：姓名、2FA 按内容宽以后，1280 英文的自动表格布局把长角色名挤到 109px（每行 5 个字母）；格子里包一层最小 8em 的块，
+          // 挤不动角色列，宽度从最后登录（日期、时分可以分两行）那边来
+          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200, render: (v: string) => <span className="cell-min-role">{v}</span> },
           // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
           dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
           { title: t('staff.email'), dataIndex: 'email' },
           // 日期、时分各自不折（英文 1280 宽"2026-12-09 10:00"会在连字符处折成 3 行，第 3 轮排版检查抓到的）
-          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => (v ? <span className="au-at">{v.split(' ').map((x, i) => <span key={i}>{i > 0 && ' '}{x}</span>)}</span> : '—') },
+          // D4-3：空格放在两段中间（以前放在第二段里面，不折行的段里的空格不算折行点，日期和时分其实从来分不开）
+          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => (v ? <span className="au-at">{v.split(' ').map((x, i) => <Fragment key={i}>{i > 0 && ' '}<span>{x}</span></Fragment>)}</span> : '—') },
           {
             title: t('staff.actions'),
             key: 'actions',

@@ -386,6 +386,8 @@ jobs:
         env:
           # 读不到模拟器的推断标记计数就让用例失败（运行时推断核对不能静默失效）
           CRM_E2E_INFERRED_REQUIRED: "1"
+          # e2e 进容器改库前要求显式给项目名（e2e/support/backend.ts 的 localStackRefusal；D4-3 第 2 轮 🟢5），和上面 docker compose -p crm 一致
+          CRM_E2E_COMPOSE_PROJECT: crm
         run: npx playwright test
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）

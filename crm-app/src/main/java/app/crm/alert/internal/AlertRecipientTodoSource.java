@@ -40,6 +40,7 @@ class AlertRecipientTodoSource implements TodoSource {
     if (empty.isEmpty()) return List.of();
     int n = empty.size();
     return List.of(new TodoItem(SOURCE, "提醒邮箱有 " + n + " 类没填，这类提醒发不出去",
-        n + (n == 1 ? " alert category has" : " alert categories have") + " no recipient; those alerts cannot be sent", null, "/settings/alert-recipients"));
+        n + (n == 1 ? " alert category has" : " alert categories have") + " no recipient; those alerts cannot be sent", null, "/settings/alert-recipients",
+        "去填提醒邮箱", "Add alert recipients"));
   }
 }

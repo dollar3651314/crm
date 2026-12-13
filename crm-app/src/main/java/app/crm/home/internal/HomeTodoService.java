@@ -69,6 +69,9 @@ public class HomeTodoService {
       row.put("dueAt", wall(t.dueUtc()));
       row.put("overdue", t.dueUtc() != null && now.isAfter(t.dueUtc()));
       row.put("link", t.link());
+      // 去处理的按钮文字（D4-3：原型每条待办的按钮写"去做什么"）；来源没给就是 null，前端写"去处理"
+      row.put("actionZh", t.actionZh());
+      row.put("actionEn", t.actionEn());
       items.add(row);
     }
     Map<String, Object> m = new LinkedHashMap<>();

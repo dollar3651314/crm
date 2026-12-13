@@ -1,4 +1,4 @@
-// e2e 直接碰后端的几件事（只对本机 / CI 用 Docker Compose 起的整套）：
+// e2e 直接碰后端的几件事（只对本机 / CI 用 Docker Compose 起的整套；不是本机地址、没显式设项目名就拒绝，见 localStackRefusal）：
 //   - 造员工：docker exec 进 mysql 容器写 staff（密码是下面固定的测试密码的 BCrypt；2FA 密钥用 CRM_TOTP_KEY 加密：起整套时随机生成、同一个值也给了 crm-app，仓库里没有）
 //   - 服务器命令进容器的那一半：docker exec 进 crm-app 容器，用容器里的令牌调 /internal/ops/…（和 deploy/crm 的 ops_call 一样）
 //   - 读假邮箱：mt5-sim 的 GET /sim/mails（compose.build.yml 把 8095 映射到本机）
@@ -7,7 +7,26 @@
 import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
-const PROJECT = process.env.CRM_E2E_COMPOSE_PROJECT || 'crm';
+const LOCAL_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
+/**
+ * 进容器改库、调 /internal/ops、清 Redis 之前的保护（D4-3 第 2 轮 🟢5）：只对本机起的整套做。
+ * 默认项目名 crm 和测试服上的一样，有人把 CRM_E2E_BASE_URL 指到测试服、或者直接在测试服上跑，会改到真实库。所以：
+ *   - 地址（CRM_E2E_BASE_URL，不设就是 playwright.config.ts 的默认 http://127.0.0.1:8081）不是 127.0.0.1 / localhost / [::1]，拒绝；
+ *   - 没有显式设 CRM_E2E_COMPOSE_PROJECT（CI 设成 crm，本机设成自己起整套时的 -p 项目名），拒绝。
+ * 返回拒绝原因（null = 可以）。每次调用时读环境变量，测试里可以换着设。
+ */
+export function localStackRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
+  const base = env.CRM_E2E_BASE_URL || 'http://127.0.0.1:8081';
+  let host: string;
+  try {
+    host = new URL(base).hostname;
+  } catch {
+    return `不在本机整套上，拒绝进容器改库：CRM_E2E_BASE_URL 不是合法地址（${base}）`;
+  }
+  if (!LOCAL_HOSTS.includes(host)) return `不在本机整套上，拒绝进容器改库：CRM_E2E_BASE_URL 的主机是 ${host}，只允许 ${LOCAL_HOSTS.join(' / ')}`;
+  if (!env.CRM_E2E_COMPOSE_PROJECT) return '拒绝进容器改库：没有显式设 CRM_E2E_COMPOSE_PROJECT（本机起整套时用的 compose 项目名；CI 设成 crm）';
+  return null;
+}
 const SIM = process.env.CRM_E2E_SIM_URL || 'http://127.0.0.1:8095';
 /** 2FA 加密钥匙：和 crm-app 用的同一个 CRM_TOTP_KEY（CI 起整套时随机生成；本机跑先 export 同一个值再 docker compose up）。PR #8 运维安全 🟡3：不用仓库里的常量 */
 function totpKey(): Buffer {
@@ -20,7 +39,9 @@ export const E2E_PASSWORD = 'e2e-only-Passw0rd!';
 const E2E_PASSWORD_BCRYPT = '$2a$10$oe.h.Nzl9ThsdaW1DQTJpOculJloUYLinMj4wZ6PkERiXphqDVoce';
 
 const container = (service: string) => {
-  const id = execFileSync('docker', ['ps', '-q', '-f', `label=com.docker.compose.project=${PROJECT}`, '-f', `label=com.docker.compose.service=${service}`], { encoding: 'utf8' }).trim().split('\n')[0];
+  const refusal = localStackRefusal();
+  if (refusal) throw new Error(refusal);
+  const id = execFileSync('docker', ['ps', '-q', '-f', `label=com.docker.compose.project=${process.env.CRM_E2E_COMPOSE_PROJECT}`, '-f', `label=com.docker.compose.service=${service}`], { encoding: 'utf8' }).trim().split('\n')[0];
   if (!id) throw new Error(`${service} 容器没在跑`);
   return id;
 };

@@ -149,7 +149,7 @@
     "BAD_FILTER": "筛选条件不对，请刷新页面再试",
     "BAD_SORT": "排序参数不对，请刷新页面再试",
     "TEMPLATE_CHANGED": "别人刚改过这个模板（现在是第 {{version}} 版），请重新载入再改",
-    "TEMPLATE_LOCKED": "发给安全提醒邮箱的模板不能改（安全相关的文字固定在代码里）",
+    "TEMPLATE_LOCKED": "这个模板只读，不能改（安全相关的文字固定在代码里）",
     "TEMPLATE_INVALID": "模板有问题，看标红的字段",
     "NO_CHANGE": "没有改动，不用保存",
     "REASON_INVALID": "原因里不能有控制字符、方向控制符或看不见的字（可以换行；发现 {{char}}）",
@@ -457,11 +457,29 @@
     }
   },
   "home": {
-    "approvals": "待领取的审批单",
-    "approvalsGo": "去审批中心领取",
-    "approvalsNone": "现在没有要领的单",
+    "sub": "按截止时间排，超时标红。",
+    "first": "现在最该做的事",
+    "rest": "其余待办（{{n}}）",
+    "go": "去处理",
     "nothing": "现在没事要做",
-    "later": "资金异常、MT5 提醒等其他待办在接上那些模块的批次加进来。"
+    "nothingDesc": "下一件预计在新的审批单、MT5 提醒或资金异常出现时进来，这里和角标会一起更新。",
+    "loadFailed": "待办取不到",
+    "retry": "重试",
+    "badge": "首页待办 {{n}} 件",
+    "dueNone": "没有截止时间",
+    "overMin": "已超时 {{n}} 分钟",
+    "overH": "已超时 {{n}} 小时",
+    "overD": "已超时 {{n}} 天",
+    "leftMin": "还剩 {{n}} 分钟",
+    "leftH": "还剩 {{n}} 小时",
+    "leftD": "还剩 {{n}} 天",
+    "dash": "经营看板",
+    "dashNote": "数字来自日报快照（服务器时间），和\"日报\"页一致；资金单的实时状态看资金管理。",
+    "dashAsOf": "数据截至 {{at}}（服务器时间）",
+    "dashWaiting": "日报上线后显示",
+    "dashFailed": "看板取不到",
+    "unitUsd": "USD",
+    "unitPeople": "人"
   },
   "list": {
     "range": "日期范围",
@@ -605,6 +623,8 @@
     "toStaff": "员工本人",
     "toCustomer": "客户本人",
     "toSecurity": "安全提醒邮箱",
+    "toAlertNew": "刚加的提醒邮箱",
+    "toSecurityAndAlert": "安全提醒邮箱 + 这一类原来的收件人",
     "version": "第 {{n}} 版",
     "changed": "改过",
     "edit": "编辑",
@@ -635,8 +655,9 @@
     "leaveStay": "留下继续改",
     "locked": "只读",
     "lockedReason": "安全提醒，文字固定",
+    "lockedReasonAlert": "提醒邮箱的测试邮件，文字固定",
     "view": "查看",
-    "lockedHint": "这个模板发给安全提醒邮箱，文字固定在代码里，不能改（只能查看和预览）。",
+    "lockedHint": "这个模板发给{{who}}，文字固定在代码里，不能改（只能查看和预览）。",
     "tail": "固定结尾（每封信都会加，改不了）",
     "back": "返回列表",
     "v": {
@@ -666,6 +687,45 @@
       "TOO_LONG_RENDERED": "变量都按最长的值算，发出去会超过 {{detail}} 个字：少用几次长变量（如 {reason}）或删掉一些文字",
       "CODE_IN_SUBJECT": "验证码类的信主题里不能放 {code}：主题会显示在锁屏和通知栏里，验证码只放在正文",
       "generic": "有问题，请检查"
+    }
+  },
+  "alert": {
+    "tab": "提醒邮箱",
+    "sub": "改动都记入审计日志。",
+    "title": "提醒邮箱",
+    "intro": "各种提醒发到这里填的邮箱，每类可以填多个、至少留 1 个。提醒邮件中英双语（同一封先中文后英文）。新加的邮箱会收到一封\"已加入 crm 提醒\"的测试邮件。",
+    "security": "安全类提醒固定发给 {{list}}，不在这里配（服务器上的 SECURITY_ALERT_EMAILS）。",
+    "securityNone": "安全类提醒固定发给服务器上 SECURITY_ALERT_EMAILS 里的地址（现在没填），不在这里配。",
+    "empty": "还没填，这类提醒发不出去",
+    "placeholder": "加一个邮箱",
+    "inputLabel": "给\"{{name}}\"加邮箱",
+    "add": "添加",
+    "del": "删掉 {{email}}",
+    "delTitle": "删掉这个提醒邮箱？",
+    "delBody": "删掉后 {{email}} 不再收到\"{{name}}\"提醒。改动记审计日志，并发安全提醒。",
+    "delOk": "删掉",
+    "cancel": "取消",
+    "added": "已保存；{{email}} 会收到一封测试邮件",
+    "deleted": "已删掉 {{email}}，已记审计日志",
+    "retried": "已重发测试邮件到 {{email}}",
+    "retry": "重发测试邮件",
+    "st": {
+      "PENDING": "测试邮件发送中",
+      "SENT": "测试邮件已发",
+      "FAILED": "测试邮件发送失败"
+    },
+    "loadFailed": "提醒邮箱取不到",
+    "reload": "重试",
+    "err": {
+      "EMPTY": "请填邮箱",
+      "TOO_LONG": "邮箱最多 {{max}} 个字符（现在 {{n}} 个）",
+      "FORMAT": "邮箱格式不对，例：name@example.com",
+      "EXISTS": "这个邮箱已经在这一类里了",
+      "LAST_ONE": "每类至少留 1 个邮箱",
+      "DUPLICATE": "这个邮箱已经在这一类里了",
+      "NOT_FOUND": "这个邮箱已经被删了，已刷新",
+      "NOT_FAILED": "测试邮件没有发送失败，不用重发",
+      "EMAIL_INVALID": "邮箱格式不对，例：name@example.com"
     }
   }
 }

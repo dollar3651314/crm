@@ -353,18 +353,22 @@ test('新建测试审批单：只在后端说能建（非生产）时有按钮�
   expect(screen.queryByRole('button', { name: '新建测试审批单' })).toBeNull();
 });
 
-test('R-12 首页待办只放审批：有 SP-01 的看到"待领取的审批单"张数，菜单"审批中心"带角标；没有 SP-01 的看不到这张卡、不调接口', async () => {
-  const f = loggedIn(routes({ '/api/admin/approvals/badge': () => json({ n: 3 }) }), CS);
+test('R-12 首页待办（第 1 批 D4-b 起按各模块的待办合起来，审批合成一条）：有 SP-01 的看到"待领取审批单 3 张"排在最上面、按钮进审批中心，菜单"审批中心"带角标 3、"首页待办"带角标 1；没有 SP-01 的看不到审批这一条、不调审批接口', async () => {
+  const todo = { source: 'APPROVAL', titleZh: '待领取审批单 3 张', titleEn: '3 approvals waiting to be claimed', dueAt: '2026-12-10 10:00:00', overdue: false, link: '/approvals', actionZh: '去审批中心领取', actionEn: 'Go to approvals' };
+  const f = loggedIn(routes({ '/api/admin/approvals/badge': () => json({ n: 3 }), '/api/admin/home/todos': () => json({ items: [todo], now: '2026-12-10 08:00:00' }) }), CS);
   const r = renderAt('/home');
-  expect(await screen.findByTestId('home-approvals', {}, LONG)).toHaveTextContent('待领取的审批单3');
+  const hero = await screen.findByTestId('home-hero', {}, LONG);
+  expect(within(hero).getByTestId('hero-title')).toHaveTextContent('待领取审批单 3 张');
+  expect(within(hero).getByRole('button', { name: '去审批中心领取' })).toBeInTheDocument();
   const nav = screen.getByRole('navigation', { name: '主菜单' });
   expect(within(nav).getByRole('link', { name: /审批中心/ })).toHaveTextContent('审批中心3');
+  expect(within(nav).getByRole('link', { name: /首页待办/ })).toHaveTextContent('首页待办1');
   r.unmount();
   vi.unstubAllGlobals();
-  const g = loggedIn({}, { ...ME, perms: ['ZJ-01'] });
+  const g = loggedIn({ '/api/admin/home/todos': () => json({ items: [], now: '2026-12-10 08:00:00' }) }, { ...ME, perms: ['ZJ-01'] });
   renderAt('/home');
   expect(await screen.findByText('现在没事要做', {}, LONG)).toBeInTheDocument();
-  expect(screen.queryByTestId('home-approvals')).toBeNull();
+  expect(screen.queryByTestId('home-hero')).toBeNull();
   expect(g.mock.calls.some(([u]) => String(u).startsWith('/api/admin/approvals'))).toBe(false);
   expect(f).toHaveBeenCalled();
 });

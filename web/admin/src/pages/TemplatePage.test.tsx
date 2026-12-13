@@ -5,7 +5,7 @@ import { App } from '../App';
 import i18n from '../i18n';
 import { ME, apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
-import { audienceText } from './TemplatePage';
+import { audienceText, recipientsOf } from './TemplatePage';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -521,4 +521,56 @@ test('渲染上限、组合表情的提示：TOO_LONG_RENDERED 说清是按变�
   renderAt('/settings/templates/STAFF_CODE');
   expect((await screen.findByTestId('err-zh.body', {}, LONG)).textContent).toContain('变量都按最长的值算，发出去会超过 20000 个字');
   expect(screen.getByTestId('err-zh.subject').textContent).toContain('组合表情');
+});
+
+const ALERT_ROWS = [
+  ...lockedRows,
+  { key: 'ALERT_TEST', nameZh: '已加入 crm 提醒', nameEn: 'You are now on a crm alert list', audience: 'SECURITY', recipients: 'ALERT_NEW', editable: false, version: 1, changed: false, zhSubject: '已加入 crm 提醒', enSubject: 'Added to crm alerts' },
+  { key: 'ALERT_CHANGED', nameZh: '安全提醒：提醒收件人被改', nameEn: 'Security alert: alert recipients changed', audience: 'SECURITY', recipients: 'SECURITY_AND_ALERT', editable: false, version: 1, changed: false, zhSubject: '安全提醒：提醒收件人被改', enSubject: 'Security alert: alert recipients changed' },
+];
+
+test('D4-3 ALERT_TEST 收件对象：列表"发给谁"按后端 recipients 显示——测试邮件发给"刚加的提醒邮箱"、改动提醒发给"安全提醒邮箱 + 这一类原来的收件人"，不再一律写"安全提醒邮箱"；只读理由也分开写', async () => {
+  loggedIn({ [LIST]: () => json({ items: ALERT_ROWS }) }, SA6);
+  renderAt('/settings/templates');
+  const table = await screen.findByRole('table', {}, LONG);
+  const rowOf = (key: string) => within(table).getByTestId(`edit-${key}`).closest('tr') as HTMLElement;
+  expect(within(rowOf('ALERT_TEST')).getByText('刚加的提醒邮箱')).toBeTruthy();
+  expect(within(rowOf('ALERT_TEST')).queryByText('安全提醒邮箱')).toBeNull();
+  expect(within(rowOf('ALERT_CHANGED')).getByText('安全提醒邮箱 + 这一类原来的收件人')).toBeTruthy();
+  expect(within(rowOf('E49_ALERT')).getByText('安全提醒邮箱')).toBeTruthy();
+  expect(screen.getByTestId('locked-ALERT_TEST').textContent).toBe('只读提醒邮箱的测试邮件，文字固定');
+  expect(screen.getByTestId('locked-ALERT_CHANGED').textContent).toBe('只读安全提醒，文字固定');
+});
+
+test('D4-3 ALERT_TEST 详情页：头部和只读提示都写"刚加的提醒邮箱"；英文界面同样', async () => {
+  const URL_T = '/api/admin/mail-templates/ALERT_TEST';
+  const d = {
+    ...detail(),
+    ...ALERT_ROWS[3],
+    zhSubject: undefined,
+    fixedTail: { zh: null, en: null },
+    zh: { subject: '已加入 crm 提醒', body: '你的邮箱已加入 crm 的「{category}」提醒收件人。' },
+    en: { subject: 'Added to crm alerts', body: 'Your address is now on the recipient list for crm alerts ({category}).' },
+    required: ['category'],
+    samples: { category: ['MT5 异常', 'MT5 alerts'] },
+  };
+  loggedIn({ [URL_T]: () => json(d), [`${URL_T}/preview`]: () => json(preview) }, SA6);
+  const r = renderAt('/settings/templates/ALERT_TEST');
+  expect((await screen.findByTestId('locked-hint', {}, LONG)).textContent).toBe('这个模板发给刚加的提醒邮箱，文字固定在代码里，不能改（只能查看和预览）。');
+  expect(screen.getAllByText(/刚加的提醒邮箱 · 第 1 版/).length).toBeGreaterThan(0);
+  r.unmount();
+  await i18n.changeLanguage('en');
+  renderAt('/settings/templates/ALERT_TEST');
+  expect((await screen.findByTestId('locked-hint', {}, LONG)).textContent).toContain("Recipients — The newly added alert address. This template's wording is fixed");
+});
+
+test('recipientsOf / audienceText：有 recipients 用 recipients（老后端没这个字段时退回 audience）；两个新的收件对象都有中英文', async () => {
+  expect(recipientsOf({ audience: 'SECURITY', recipients: 'ALERT_NEW' })).toBe('ALERT_NEW');
+  expect(recipientsOf({ audience: 'STAFF' })).toBe('STAFF');
+  const t = i18n.getFixedT('zh-CN');
+  expect(audienceText(t, 'ALERT_NEW')).toBe('刚加的提醒邮箱');
+  expect(audienceText(t, 'SECURITY_AND_ALERT')).toBe('安全提醒邮箱 + 这一类原来的收件人');
+  const e = i18n.getFixedT('en');
+  expect(audienceText(e, 'ALERT_NEW')).toBe('The newly added alert address');
+  expect(audienceText(e, 'SECURITY_AND_ALERT')).toBe("Security alert addresses + the category's previous recipients");
 });
