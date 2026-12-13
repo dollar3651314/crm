@@ -98,6 +98,7 @@
     "EMAIL_CODE_EXPIRED": "The code has expired. Send a new one.",
     "EMAIL_CODE_REQUIRED": "Verify the email code first.",
     "INTERNAL": "The service is temporarily unavailable. Please try again later.",
+    "REQUEST_TOO_LARGE": "The content is too long (over the server limit of 64 KB). Each language of a notification template body can be at most 4000 characters. Please shorten it and try again.",
     "BUSY": "The system is busy. Please try again later.",
     "NOT_ACTIVE_DISABLED": "This account is disabled.",
     "NOT_ACTIVE_INVITED": "Not activated yet: open the invitation email to set a password and bind 2FA.",

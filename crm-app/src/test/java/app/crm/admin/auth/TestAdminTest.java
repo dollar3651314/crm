@@ -56,6 +56,14 @@ class TestAdminTest {
   }
 
   @Test
+  @DisplayName("会话查询（PR #29 第 3 轮 🟡1，Nginx 在读后台请求体之前问）：测试管理员令牌对 → 204（随后的接口照样按允许列表 403）；不对 → 401 UNAUTHORIZED")
+  void 会话查询() throws Exception {
+    mvc.perform(get("/api/admin/auth/session").header(TestAdmin.HEADER, TOKEN)).andExpect(status().isNoContent());
+    mvc.perform(get("/api/admin/auth/session").header(TestAdmin.HEADER, "wrong")).andExpect(status().isUnauthorized())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("X-Crm-Code", "UNAUTHORIZED"));
+  }
+
+  @Test
   @DisplayName("没带非生产 profile（按生产对待）时就算配了哈希也不开（生产另由 ProductionGuard 拒绝启动）")
   void 生产不开() {
     var env = new org.springframework.mock.env.MockEnvironment();

@@ -498,6 +498,8 @@ cmd_update() {
 # web（Nginx）被 OOM 杀、重启过就告警（PR #29 第 2 轮 🟢1）：compose 里 web 是 restart: unless-stopped，被杀了会被拉起来、健康检查照样绿，
 # 不告警就没人知道。每次 update 记下 web 容器的"容器号 重启次数 OOMKilled"到 $CRM_HOME/.web-watch，下一次比：
 # 同一个容器重启次数变多、或者 OOMKilled 是 true（上次不是）→ 走 alert（打印 + 系统日志）。容器换了（换镜像重建）就从头记，不告警。
+# 重启次数变小（中间被清零过）：清零后又有重启就告警；每次都把这次读到的记成新基线（PR #29 第 3 轮 🟢3）。
+# 告警现在只打印 + 写系统日志，还没接邮件（项目索引第 9 节，部署时接）。
 # 读不到（还没装、docker inspect 失败）什么都不做；只读，不碰容器。
 web_watch() {
   local id state prev cid restarts oom pcid prestarts poom
@@ -513,6 +515,9 @@ web_watch() {
     alert "web 被 OOM 杀过（容器 ${cid:0:12}，共重启 $restarts 次）：看 docker inspect、docker logs，内存预算见项目地图第 4 节第 13 条"
   elif [ "$pcid" = "$cid" ] && [ "$restarts" -gt "$prestarts" ]; then
     alert "web 上次检查以来重启了 $((restarts - prestarts)) 次（容器 ${cid:0:12}，共 $restarts 次）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+  elif [ "$pcid" = "$cid" ] && [ "$restarts" -lt "$prestarts" ] && [ "$restarts" -gt 0 ]; then
+    # 重启次数变小 = 中间被清零过（例如手动 docker restart），之后又重启了：按清零后的次数告警，基线随后重新记（PR #29 第 3 轮 🟢3）
+    alert "web 的重启次数从 $prestarts 变成 $restarts（中间被清零过，例如手动重启），清零后又重启了 $restarts 次（容器 ${cid:0:12}）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
   elif [ "$pcid" != "$cid" ] && [ "$restarts" -gt 0 ]; then
     alert "web 重启过 $restarts 次（容器 ${cid:0:12}，第一次看到这个容器）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
   fi

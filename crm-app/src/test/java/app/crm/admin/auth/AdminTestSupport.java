@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -84,6 +85,15 @@ abstract class AdminTestSupport {
     jdbc.update("DELETE FROM admin_ip_allow");
     sender.flush();
     SMTP.reset();
+  }
+
+  /**
+   * 白名单不留给下一个测试类：TestAdminTest 等不继承这里、不会先清表，前面留下的白名单会让它们的请求 403
+   * （PR #29 第 3 轮变异时发现：AdminSessionCheckTest 的"白名单外"排在 TestAdminTest 前面跑就红）。
+   */
+  @AfterEach
+  void clearIpAllow() {
+    jdbc.update("DELETE FROM admin_ip_allow");
   }
 
   /** 一个员工：编号、邮箱、2FA 密钥明文（测试里算动态码用） */

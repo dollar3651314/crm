@@ -127,6 +127,23 @@ export function webBodyTempFiles(): string[] {
   return lines.filter((l) => !l.startsWith('#worker '));
 }
 
+/**
+ * 从整套里别的容器（每个容器一个地址）往 web 的 Nginx 开挂住的请求（PR #29 第 3 轮 🟡1：多个地址一起占 Nginx 的名额）。
+ * 每个容器后台开 conns 个连接，各发 POST path 的请求头（声明 declared 字节）+ first 字节请求体，之后每 5 秒补 1 个字节（Nginx 的读超时是两次收到数据之间），
+ * 补 rounds 次后自己断开。容器里只用 bash 的 /dev/tcp 和 coreutils（crm-app、mt-gateway、mt5-sim、mysql 镜像都有），不往容器里装东西、不留文件。
+ * 返回各容器的地址（给断言写说明用）。
+ */
+export function holdFromContainers(services: string[], o: { path: string; conns: number; declared: number; first: number; rounds: number }): string[] {
+  const one = `exec 3<>/dev/tcp/web/80 || exit 0; printf 'POST ${o.path} HTTP/1.1\\r\\nHost: web\\r\\nContent-Type: application/json\\r\\nContent-Length: ${o.declared}\\r\\n\\r\\n' >&3; ` +
+    `head -c ${o.first} /dev/zero | tr '\\0' a >&3; for k in $(seq ${o.rounds}); do sleep 5; printf a >&3 || exit 0; done`;
+  const script = `for i in $(seq ${o.conns}); do ( ${one} ) & done; wait`;
+  return services.map((svc) => {
+    const id = container(svc);
+    execFileSync('docker', ['exec', '-d', id, 'bash', '-c', script]);
+    return execFileSync('docker', ['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}', id], { encoding: 'utf8' }).trim();
+  });
+}
+
 /** 在 mysql 容器里执行 SQL，返回结果（制表符分隔、无表头） */
 export function sql(statement: string): string {
   return execFileSync('docker', ['exec', '-i', container('mysql'), 'sh', '-c', 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql --default-character-set=utf8mb4 -ucrm crm -N -B'], { input: statement, encoding: 'utf8' }).trim();

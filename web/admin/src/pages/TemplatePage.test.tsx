@@ -216,6 +216,32 @@ test('AC-32-05 删掉必填变量：预览接口 400 TEMPLATE_INVALID，字段�
   expect(screen.getByTestId('err-en.subject').textContent).toContain('发现 U+202E');
 });
 
+test('PR #29 第 3 轮 🟢5：正文超长时预览、保存被 Web 的 Nginx 挡下（413 REQUEST_TOO_LARGE，超过 64 KB），提示写清楚"太长、正文每种语言最多 4000 字"，不是通用的"出错了"', async () => {
+  const TOO_LARGE = () => apiError(413, 'REQUEST_TOO_LARGE', '提交的内容太大');
+  const f = loggedIn({ [DETAIL]: () => json(detail()), [PREVIEW]: TOO_LARGE }, SA6);
+  f.mockImplementation((url: string, init?: RequestInit) => {
+    if (url === DETAIL && init?.body) return Promise.resolve(TOO_LARGE());
+    const routes: Record<string, () => Response> = {
+      '/api/admin/me': () => json(SA6),
+      '/api/ping': () => json({ status: 'ok', serverOffsetHours: 2 }),
+      [DETAIL]: () => json(detail()),
+      [PREVIEW]: TOO_LARGE,
+    };
+    const h = routes[url];
+    return h ? Promise.resolve(h()) : Promise.reject(new TypeError(`no route ${url}`));
+  });
+  renderAt('/settings/templates/STAFF_CODE');
+  const user = setupUser();
+  expect(await screen.findByText(/提交的内容太长（超过服务器的 64 KB 上限）。通知模板的正文每种语言最多 4000 字/, {}, LONG)).toBeTruthy();
+  await user.type(await screen.findByLabelText('正文', {}, LONG), '！');
+  await user.type(screen.getByLabelText('原因（必填，写进审计）'), '加长');
+  await user.click(screen.getByRole('checkbox'));
+  await user.click(screen.getByTestId('save'));
+  await waitFor(() => expect(screen.getByTestId('form-error').textContent).toContain('正文每种语言最多 4000 字'));
+  await i18n.changeLanguage('en');
+  expect(i18n.t('err.REQUEST_TOO_LARGE')).toContain('at most 4000 characters');
+});
+
 test('保存：先查原因、二次确认、有没有改动；发出的请求带中英草稿、基于的版本、原因；成功回到列表并提示"已保存为第 4 版"', async () => {
   const f = loggedIn({ [DETAIL]: () => json(detail()), [PREVIEW]: () => json(preview), [LIST]: () => json({ items: rows }) }, SA6);
   f.mockImplementation((url: string, init?: RequestInit) => {

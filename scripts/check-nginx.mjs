@@ -1,26 +1,36 @@
 #!/usr/bin/env node
 // web 的 Nginx 配置里"不许悄悄去掉"的几条（PR #29 第 2 轮 🟡1：e2e 单独抓不住——去掉 proxy_request_buffering off 后
-// cgroup v1 上 e2e 永远绿、v2 上偶发红；所以改成读配置的机器检查，CI basic 跑）。读 web/nginx.conf（location）和 web/http.conf（区、map）。
+// cgroup v1 上 e2e 永远绿、v2 上偶发红；所以改成读配置的机器检查，CI basic 跑）。读 web/nginx.conf（location）、web/http.conf（区、map、请求头）
+// 和 web/Dockerfile（worker_connections）。第 3 轮按"/api/ 分三类"改写（理由在 nginx.conf 开头）。
 //
 // 查的东西：
-//   证件上传 location = /api/portal/kyc：要有 auth_request（指向一个 internal、不带请求体、不判请求体大小（client_max_body_size 0）、
-//     转给 /api/portal/auth/session 的 location），
-//     要用 try_files 跳到一个命名 location；自己不许有 limit_conn（limit_conn 在登录检查之前算数，没登录的也会占名额）。
-//   那个命名 location：proxy_request_buffering off、proxy_http_version 1.1、client_body_timeout（≤ 15s）、两个 limit_conn
-//     （一个按 $binary_remote_addr 的区、一个按"全站一个计数"的区：键是 map 出来的常量）、limit_conn_status 503、error_page 503 跳到回 BUSY 的 location。
-//   location /api/：client_max_body_size ≤ 64k、client_body_buffer_size ≥ client_max_body_size（整个请求体放内存、不写临时文件）、
-//     client_body_timeout（≤ 15s）、同样两个 limit_conn + 503；不许关缓冲（关了慢请求会占住 Tomcat 线程，评估见 nginx.conf）。
-//   追踪号：每个 proxy_pass 的 location 都 proxy_set_header X-Trace-Id $request_id；回 BUSY 的 location 响应体里带 "traceId":"$request_id"（🟢3）。
-//   /api 下面不许再有别的 location（前缀、^~ 都算），整个文件不许有正则 location：新加的会绕开上面的上限，要加先改这个检查。上面几个 location 里不许有 if、include（看不见里面）。
+//   免登录的 location /api/、/api/admin/auth/、/api/portal/auth/（写成 ^~ 也认）：client_max_body_size ≤ 4k、client_body_buffer_size ≥ 上限、
+//     client_body_timeout ≤ 10s、只有一个按 $binary_remote_addr 的 limit_conn（**不许有全站区**：没登录的人会拿它锁死别人）、503 跳 BUSY、要 proxy_pass。
+//   要登录的 location /api/admin/、/api/portal/：auth_request 指向对的会话查询 location；自己不许有 limit_conn；try_files 跳到命名 location，
+//     那里 client_max_body_size ≤ 64k、缓冲 ≥ 上限、读超时 ≤ 15s、两个 limit_conn（按 IP 一个；全站一个，键是 $crm_has_body，后台和门户不同区）、503 跳 BUSY；
+//     error_page 401 = @…，那个 location 回 401 JSON、带 traceId。
+//   会话查询 location：internal、proxy_pass_request_body off、client_max_body_size 0、转给对应的 /api/admin|portal/auth/session；
+//     里面只许有一个 if，而且只能是 if ($crm_has_body = "") { return 204; }（不带请求体的直接放行）。
+//   $crm_has_body：http.conf 里 map "$http_content_length:$http_transfer_encoding" $crm_has_body，只有 "~^0*:$" → "" 和 default → 非空常量两条。
+//   证件上传 = /api/portal/kyc：auth_request 同上（门户）、limit_req（区按 $binary_remote_addr）、自己不许有 limit_conn；try_files 跳去的命名 location：
+//     proxy_request_buffering off、proxy_http_version 1.1、client_max_body_size、读超时 ≤ 15s、两个 limit_conn（按 IP 的键只给带请求体的：
+//     map $crm_has_body → "" / $binary_remote_addr；全站的键 $crm_has_body）、503 跳 BUSY。
+//   全文件：proxy_request_buffering off 只许出现在证件上传那个命名 location；不许 client_body_in_file_only、satisfy；顶层不许 include；
+//     /api 下面只许上面这几个 location（前缀、^~、= 都算），不许正则 location；查的这些 location 里不许 include，除会话查询那一种 if 外不许 if。
+//   请求头（http.conf）：client_header_timeout ≤ 10s；large_client_header_buffers 块数 × 块大小 ≤ 8k。
+//   Dockerfile：有一行 RUN sed 把 worker_connections 改成 ≤ 512 的数（并 grep 核对）。
+//   追踪号：每个 proxy_pass 的 location 都 proxy_set_header X-Trace-Id $request_id；BUSY、401 的 JSON 带 "traceId":"$request_id"。
 //
 // 怎么读：按 Nginx 的语法手写的分词（# 注释、单双引号、反斜杠转义、; { }），不用正则；注释里、引号里的字不会被当成指令。
 // **这个检查自己能被怎么骗**：
-//   拦了（反例在 .test.mjs）：指令写在注释里、写成 on、挪到别的 location、只留一个 limit_conn、两个 limit_conn 用同一个区、
-//     全站区的键换成可能为空的变量、limit_conn 挪回精确 location、/api/ 上限调大或缓冲调小、/api/ 关缓冲、去掉 auth_request、
-//     auth_request 指向的 location 不是 internal、带请求体或沿用外面的 1 MB 上限、另写一个正则 location（~ ^/a.i/ 这种看不出是 /api 的也拦）或 ^~ /api/portal/ 绕开、location 里套 if / include、
-//     BUSY 不带 traceId、某个 proxy_pass 不传 X-Trace-Id。
-//   拦不了（靠审查和 e2e）：server 块（web/tls.sh 生成）里覆盖这些设置；Dockerfile 不拷这两个文件或拷错位置；
-//     数值本身合不合理（只查上限，不查 2 和 4 这类数选得对不对）；crm-app 那边 /api/portal/auth/session 的实现对不对（PortalHttpTest 测）。
+//   拦了（反例在 .test.mjs）：指令写在注释里、写成 on、挪到别的 location、少一个或多一个 limit_conn、两个 limit_conn 用同一个区、全站区的键换成别的变量、
+//     $crm_has_body 的 map 改了源或多了分支、limit_conn 挪回外面的 location、免登录的加回全站区、去掉 auth_request、会话查询 location 不是 internal、
+//     带请求体、沿用 1 MB、转错地址、if 改成别的条件、上限调大或缓冲调小、关缓冲（含别的 location 里关）、client_body_in_file_only、satisfy、顶层 include、
+//     另写正则 location 或 ^~ /api/portal/ 之类绕开、location 里套 if / include、BUSY / 401 不带 traceId、某个 proxy_pass 不传 X-Trace-Id、
+//     请求头超时和缓冲调大、worker_connections 调大或删掉。
+//   拦不了（靠审查和 e2e）：server 块（web/tls.sh 生成）和镜像自带的 nginx.conf 里覆盖这些设置；Dockerfile 不拷这两个文件或拷错位置；
+//     **数值本身合不合理**——只查上限（4k、64k、15s、10s、16k、512），不查 16、32、2、4、每秒 5 个这些名额选得对不对、内存够不够（那是实测的事，
+//     见项目地图第 4 节第 13 条）；Dockerfile 只认 sed 那一行的写法，换成 COPY 一整份 nginx.conf 就看不见；crm-app 的会话查询实现对不对（AdminSessionCheckTest、PortalHttpTest 测）。
 // 用法：node scripts/check-nginx.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -108,129 +118,238 @@ export function seconds(s) {
   return num === '' ? NaN : Number(num) * (mul || 1);
 }
 
+const PUBLIC_BODY_MAX = 4 * 1024;
+const PUBLIC_TIMEOUT_MAX = 10;
 const API_BODY_MAX = 64 * 1024;
 const TIMEOUT_MAX = 15;
+const HEADER_TIMEOUT_MAX = 10;
+const HEADER_BUFFERS_MAX = 8 * 1024;
+const WORKER_CONNECTIONS_MAX = 512;
+const PUBLIC = ['/api/', '/api/admin/auth/', '/api/portal/auth/'];
+const PROTECTED = [['/api/admin/', '/api/admin/auth/session'], ['/api/portal/', '/api/portal/auth/session']];
+const KYC = '= /api/portal/kyc';
 
-/** 查 nginx.conf（站点）+ http.conf（区），返回问题清单 */
-export function checkNginx(siteText, httpText) {
+/** 查 nginx.conf（站点）+ http.conf（区）+ Dockerfile，返回问题清单 */
+export function checkNginx(siteText, httpText, dockerText = '') {
   const problems = [];
   let site;
   let http;
   try { site = parse(siteText); } catch (e) { return [`web/nginx.conf 解析不了：${e.message}`]; }
   try { http = parse(httpText); } catch (e) { return [`web/http.conf 解析不了：${e.message}`]; }
   const locations = site.filter((d) => d.name === 'location');
-  const key = (d) => d.args.join(' ');
+  // location 的"名字"：^~ /x 和 /x 是同一类前缀（PR #29 第 3 轮 🟢1：以前 ^~ /api/ 被当成另开的 location 误报）
+  const key = (d) => (d.args[0] === '^~' ? d.args.slice(1) : d.args).join(' ');
   const loc = (k) => locations.find((d) => key(d) === k);
   const all = (d, name) => (d.children ?? []).filter((x) => x.name === name);
   const one = (d, name) => all(d, name)[0];
   const arg = (d, name) => one(d, name)?.args[0];
+  const httpArg = (name) => http.find((x) => x.name === name)?.args;
 
-  // 区：名字 → 键；map：变量 → [{ from, to }]
+  // 区：名字 → 键；map：变量 → { source, entries: [{ from, to }] }
   const zones = new Map();
   for (const d of http.filter((x) => x.name === 'limit_conn_zone')) {
     const z = d.args.find((a) => a.startsWith('zone='));
     if (z) zones.set(z.slice(5).split(':')[0], d.args[0]);
   }
+  const reqZones = new Map();
+  for (const d of http.filter((x) => x.name === 'limit_req_zone')) {
+    const z = d.args.find((a) => a.startsWith('zone='));
+    if (z) reqZones.set(z.slice(5).split(':')[0], d.args[0]);
+  }
   const maps = new Map();
-  for (const d of http.filter((x) => x.name === 'map')) maps.set(d.args[1], (d.children ?? []).map((x) => ({ from: x.name, to: x.args[0] })));
-  const isConstant = (v) => {
-    const m = maps.get(v);
-    return !!m && m.length === 1 && m[0].from === 'default' && typeof m[0].to === 'string' && m[0].to !== '' && !m[0].to.includes('$');
+  for (const d of http.filter((x) => x.name === 'map')) maps.set(d.args[1], { source: d.args[0], entries: (d.children ?? []).map((x) => ({ from: x.name, to: x.args[0], n: x.args.length })) });
+  // $crm_has_body："不带请求体"（Content-Length 空或 0、没有 Transfer-Encoding）→ 空串，别的 → 非空常量
+  const hasBody = maps.get('$crm_has_body');
+  const hasBodyOk = !!hasBody && hasBody.source === '$http_content_length:$http_transfer_encoding' && hasBody.entries.length === 2
+    && hasBody.entries.some((e) => e.from === '~^0*:$' && e.to === '' && e.n === 1)
+    && hasBody.entries.some((e) => e.from === 'default' && typeof e.to === 'string' && e.to !== '' && !e.to.includes('$') && e.n === 1);
+  if (!hasBodyOk) problems.push('web/http.conf 的 $crm_has_body 要正好是 map "$http_content_length:$http_transfer_encoding" $crm_has_body { "~^0*:$" ""; default 1; }（不带请求体 → 空、不计数、不问会话）');
+  const BODY = '$crm_has_body';
+  // 证件上传按 IP 的键：只给带请求体的
+  const kycIpKeyOk = (k) => {
+    const m = maps.get(k);
+    return !!m && m.source === BODY && m.entries.length === 2 && m.entries.some((e) => e.from === '' && e.to === '' && e.n === 1)
+      && m.entries.some((e) => e.from === 'default' && e.to === '$binary_remote_addr' && e.n === 1);
   };
 
-  const noHidden = (d, where) => {
-    for (const x of d.children ?? []) if (x.name === 'if' || x.name === 'include') problems.push(`${where} 里有 ${x.name}（第 ${x.line} 行）：里面的设置这里看不见，不许用`);
+  const busyTargets = new Set();
+  const unauthTargets = new Set();
+  const CHECKED = new Set();
+  /** 看不见的东西：include 一律不许；if 只许会话查询那一种 */
+  const noHidden = (d, where, allowIf = false) => {
+    CHECKED.add(d);
+    for (const x of d.children ?? []) {
+      if (x.name === 'include') problems.push(`${where} 里有 include（第 ${x.line} 行）：里面的设置这里看不见，不许用`);
+      if (x.name === 'if') {
+        const okIf = allowIf && x.args.join(' ') === '($crm_has_body = )' && (x.children ?? []).length === 1 && x.children[0].name === 'return' && x.children[0].args.join(' ') === '204';
+        if (!okIf) problems.push(`${where} 里有 if（第 ${x.line} 行）：只许会话查询里的 if ($crm_has_body = "") { return 204; }`);
+      }
+    }
   };
-  /** 两个 limit_conn：一个按客户端地址、一个全站一个计数；超了 503 跳到回 BUSY 的 location */
-  const limits = (d, where) => {
-    const lc = all(d, 'limit_conn');
-    if (lc.length !== 2) { problems.push(`${where} 要正好两个 limit_conn（按 IP 一个、全站一个），现在 ${lc.length} 个`); return; }
-    const keys = lc.map((x) => zones.get(x.args[0]));
-    if (lc[0].args[0] === lc[1].args[0]) problems.push(`${where} 的两个 limit_conn 用了同一个区 ${lc[0].args[0]}`);
-    if (keys.some((k) => k === undefined)) problems.push(`${where} 的 limit_conn 用了 web/http.conf 里没有的区`);
-    if (!keys.includes('$binary_remote_addr')) problems.push(`${where} 没有按客户端地址（$binary_remote_addr）的 limit_conn`);
-    if (!keys.some((k) => k !== undefined && isConstant(k))) problems.push(`${where} 没有全站一个计数的 limit_conn（区的键要是 map 出来、只有 default 一个非空常量的变量；键为空的请求 Nginx 不计数）`);
-    for (const x of lc) if (!(Number(x.args[1]) > 0)) problems.push(`${where} 的 limit_conn ${x.args[0]} 数不对`);
+  const status503 = (d, where) => {
     if (arg(d, 'limit_conn_status') !== '503') problems.push(`${where} 要 limit_conn_status 503`);
     const ep = all(d, 'error_page').find((x) => x.args[0] === '503');
     if (!ep || ep.args[1] !== '=' || !ep.args[2]?.startsWith('@')) problems.push(`${where} 要 error_page 503 = @…（回 JSON 的 BUSY）`);
     else busyTargets.add(ep.args[2]);
   };
-  const timeout = (d, where) => {
-    const t = seconds(arg(d, 'client_body_timeout'));
-    if (!(t <= TIMEOUT_MAX)) problems.push(`${where} 要 client_body_timeout 而且不超过 ${TIMEOUT_MAX}s`);
+  /** 两个 limit_conn：一个按客户端地址（ipKey 判键）、一个全站（键 $crm_has_body）；返回全站区的名字 */
+  const limits = (d, where, ipKey = (k) => k === '$binary_remote_addr') => {
+    const lc = all(d, 'limit_conn');
+    status503(d, where);
+    if (lc.length !== 2) { problems.push(`${where} 要正好两个 limit_conn（按 IP 一个、全站一个），现在 ${lc.length} 个`); return undefined; }
+    if (lc[0].args[0] === lc[1].args[0]) problems.push(`${where} 的两个 limit_conn 用了同一个区 ${lc[0].args[0]}`);
+    const keys = lc.map((x) => zones.get(x.args[0]));
+    if (keys.some((k) => k === undefined)) problems.push(`${where} 的 limit_conn 用了 web/http.conf 里没有的区`);
+    if (!keys.some((k) => k !== undefined && ipKey(k))) problems.push(`${where} 没有按客户端地址的 limit_conn（区的键不对）`);
+    const whole = lc.find((x) => zones.get(x.args[0]) === BODY);
+    if (!whole) problems.push(`${where} 没有全站一个计数的 limit_conn（区的键要是 $crm_has_body：只算带请求体的，键为空的请求 Nginx 不计数）`);
+    for (const x of lc) if (!(Number(x.args[1]) > 0)) problems.push(`${where} 的 limit_conn ${x.args[0]} 数不对`);
+    return whole?.args[0];
   };
-  const busyTargets = new Set();
+  const timeout = (d, where, max) => {
+    const t = seconds(arg(d, 'client_body_timeout'));
+    if (!(t <= max)) problems.push(`${where} 要 client_body_timeout 而且不超过 ${max}s`);
+  };
+  const bodyInMemory = (d, where, max) => {
+    const m = size(arg(d, 'client_max_body_size'));
+    const b = size(arg(d, 'client_body_buffer_size'));
+    if (!(m <= max)) problems.push(`${where} 的 client_max_body_size 要写、而且不超过 ${max / 1024}k（现在 ${arg(d, 'client_max_body_size') ?? '没写'}）`);
+    if (!(b >= m)) problems.push(`${where} 的 client_body_buffer_size 要不小于 client_max_body_size（整个请求体放内存、不写临时文件），现在 ${arg(d, 'client_body_buffer_size') ?? '没写'}`);
+  };
+  /** auth_request 指向的会话查询 location */
+  const session = (d, where, path) => {
+    const ar = arg(d, 'auth_request');
+    if (!ar || ar === 'off') { problems.push(`${where} 要 auth_request（读请求体之前先查登录）`); return; }
+    const a = loc(`= ${ar}`);
+    if (!a) { problems.push(`auth_request 指向的 ${ar} 没有对应的 location = ${ar}`); return; }
+    noHidden(a, `location = ${ar}`, true);
+    if (!one(a, 'internal')) problems.push(`location = ${ar} 要 internal（外面访问不到）`);
+    if (arg(a, 'proxy_pass_request_body') !== 'off') problems.push(`location = ${ar} 要 proxy_pass_request_body off（查登录不带请求体）`);
+    if (arg(a, 'client_max_body_size') !== '0') problems.push(`location = ${ar} 要 client_max_body_size 0（子请求也按主请求的长度判上限，不写就按外面的 1 MB，大上传在这里 413、登录检查当出错回 500）`);
+    if (!(arg(a, 'proxy_pass') ?? '').endsWith(path)) problems.push(`location = ${ar} 要转给 crm-app 的 ${path}（${where} 用的）`);
+    const ep = all(d, 'error_page').find((x) => x.args[0] === '401');
+    if (!ep || ep.args[1] !== '=' || !ep.args[2]?.startsWith('@')) problems.push(`${where} 要 error_page 401 = @…（回 JSON 的 401）`);
+    else unauthTargets.add(ep.args[2]);
+  };
+  /** try_files 跳去的命名 location */
+  const target = (d, where) => {
+    const tf = one(d, 'try_files');
+    const t = tf?.args[tf.args.length - 1];
+    if (!t?.startsWith('@')) { problems.push(`${where} 要用 try_files 跳到一个命名 location（连接数上限写在那里）`); return undefined; }
+    const up = loc(t);
+    if (!up) problems.push(`try_files 跳到的 ${t} 没有对应的 location`);
+    return up && [up, `location ${t}`];
+  };
 
-  // /api 下面只许这几个 location
-  const KNOWN = new Set(['/api/', '= /api/portal/kyc']);
+  // /api 下面只许这几个 location；不许正则 location
+  const KNOWN = new Set([...PUBLIC, ...PROTECTED.map(([p]) => p), KYC, '= /_crm_portal_session', '= /_crm_admin_session']);
   for (const d of locations) {
     const k = key(d);
     if (d.args[0] === '~' || d.args[0] === '~*') {
-      problems.push(`location ${k}（第 ${d.line} 行）是正则 location：正则比前缀先匹配，可能盖住 /api 的设置，不许用`);
+      problems.push(`location ${d.args.join(' ')}（第 ${d.line} 行）是正则 location：正则比前缀先匹配，可能盖住 /api 的设置，不许用`);
       continue;
     }
     if (KNOWN.has(k)) continue;
     const path = d.args[d.args.length - 1] ?? '';
-    if (path.includes('/api') || path.includes('api/')) problems.push(`location ${k}（第 ${d.line} 行）落在 /api 下面：会绕开 /api/ 和证件上传的上限；要加先改 scripts/check-nginx.mjs`);
+    if (path.includes('/api') || path.includes('api/')) problems.push(`location ${d.args.join(' ')}（第 ${d.line} 行）落在 /api 下面：会绕开 /api 的上限；要加先改 scripts/check-nginx.mjs`);
   }
 
-  // /api/
-  const api = loc('/api/');
-  if (!api) problems.push('没有 location /api/');
-  else {
-    noHidden(api, 'location /api/');
-    const max = size(arg(api, 'client_max_body_size'));
-    const buf = size(arg(api, 'client_body_buffer_size'));
-    if (!(max <= API_BODY_MAX)) problems.push(`location /api/ 的 client_max_body_size 要写、而且不超过 64k（现在 ${arg(api, 'client_max_body_size') ?? '没写'}）`);
-    if (!(buf >= max)) problems.push(`location /api/ 的 client_body_buffer_size 要不小于 client_max_body_size（整个请求体放内存、不写临时文件），现在 ${arg(api, 'client_body_buffer_size') ?? '没写'}`);
-    if (arg(api, 'proxy_request_buffering') === 'off') problems.push('location /api/ 不许关缓冲（proxy_request_buffering off）：慢请求会一直占着 Tomcat 线程');
-    timeout(api, 'location /api/');
-    limits(api, 'location /api/');
+  // 全文件：不缓冲只许证件上传那一处；不许写临时文件、satisfy；顶层不许 include
+  let kycTarget;
+  const walk = (list, inLoc) => {
+    for (const d of list) {
+      if (d.name === 'proxy_request_buffering' && d.args[0] === 'off' && inLoc !== kycTarget) problems.push(`第 ${d.line} 行关了缓冲（proxy_request_buffering off）：只许证件上传那个 location 关（别处关了慢请求会一直占着 Tomcat 线程）`);
+      if (d.name === 'client_body_in_file_only') problems.push(`第 ${d.line} 行有 client_body_in_file_only：请求体写临时文件，算在 web 的内存里`);
+      if (d.name === 'satisfy') problems.push(`第 ${d.line} 行有 satisfy：satisfy any 会让 auth_request 失效`);
+      if (d.children) walk(d.children, d.name === 'location' ? d : inLoc);
+    }
+  };
+  for (const d of site) if (d.name === 'include') problems.push(`nginx.conf 顶层有 include（第 ${d.line} 行）：里面的设置这里看不见，不许用`);
+
+  // 免登录的
+  for (const p of PUBLIC) {
+    const d = loc(p);
+    const w = `location ${p}`;
+    if (!d) { problems.push(`没有 ${w}`); continue; }
+    noHidden(d, w);
+    bodyInMemory(d, w, PUBLIC_BODY_MAX);
+    timeout(d, w, PUBLIC_TIMEOUT_MAX);
+    const lc = all(d, 'limit_conn');
+    if (lc.length !== 1 || zones.get(lc[0].args[0]) !== '$binary_remote_addr') problems.push(`${w} 要正好一个按 $binary_remote_addr 的 limit_conn，不许有全站区（没登录的人能拿全站区锁死别人）`);
+    status503(d, w);
+    if (!one(d, 'proxy_pass')) problems.push(`${w} 要 proxy_pass`);
+    if (one(d, 'auth_request')) problems.push(`${w} 是免登录的接口，不该有 auth_request`);
   }
+
+  // 要登录的
+  const wholeZones = [];
+  for (const [p, path] of PROTECTED) {
+    const d = loc(p);
+    const w = `location ${p}`;
+    if (!d) { problems.push(`没有 ${w}`); continue; }
+    noHidden(d, w);
+    if (all(d, 'limit_conn').length) problems.push(`${w} 自己不许有 limit_conn（在登录检查之前算数，没登录的也占名额）：写在 try_files 跳到的命名 location 里`);
+    if (!(size(arg(d, 'client_max_body_size')) <= API_BODY_MAX)) problems.push(`${w} 的 client_max_body_size 要写、而且不超过 64k`);
+    session(d, w, path);
+    const t = target(d, w);
+    if (t) {
+      const [up, uw] = t;
+      noHidden(up, uw);
+      bodyInMemory(up, uw, API_BODY_MAX);
+      timeout(up, uw, TIMEOUT_MAX);
+      const z = limits(up, uw);
+      if (z) wholeZones.push([z, uw]);
+      if (!one(up, 'proxy_pass')) problems.push(`${uw} 要 proxy_pass`);
+    }
+  }
+  if (wholeZones.length === 2 && wholeZones[0][0] === wholeZones[1][0]) problems.push(`${wholeZones[0][1]} 和 ${wholeZones[1][1]} 的全站区是同一个 ${wholeZones[0][0]}：后台和门户要分开（门户客户自己能注册，挤满了不能连带后台）`);
 
   // 证件上传
-  const kyc = loc('= /api/portal/kyc');
-  if (!kyc) problems.push('没有 location = /api/portal/kyc');
+  const kyc = loc(KYC);
+  if (!kyc) problems.push(`没有 location ${KYC}`);
   else {
-    noHidden(kyc, 'location = /api/portal/kyc');
-    if (all(kyc, 'limit_conn').length) problems.push('location = /api/portal/kyc 自己不许有 limit_conn（在登录检查之前算数，没登录的也占名额）：写在 try_files 跳到的命名 location 里');
-    const ar = arg(kyc, 'auth_request');
-    if (!ar || ar === 'off') problems.push('location = /api/portal/kyc 要 auth_request（读请求体之前先查登录）');
-    else {
-      const a = loc(`= ${ar}`);
-      if (!a) problems.push(`auth_request 指向的 ${ar} 没有对应的 location = ${ar}`);
-      else {
-        if (!one(a, 'internal')) problems.push(`location = ${ar} 要 internal（外面访问不到）`);
-        if (arg(a, 'proxy_pass_request_body') !== 'off') problems.push(`location = ${ar} 要 proxy_pass_request_body off（查登录不带请求体）`);
-        if (arg(a, 'client_max_body_size') !== '0') problems.push(`location = ${ar} 要 client_max_body_size 0（子请求也按主请求的长度判上限，不写就按外面的 1 MB，大上传在这里 413、登录检查当出错回 500）`);
-        if (!(arg(a, 'proxy_pass') ?? '').endsWith('/api/portal/auth/session')) problems.push(`location = ${ar} 要转给 crm-app 的 /api/portal/auth/session`);
-      }
-    }
-    const tf = one(kyc, 'try_files');
-    const target = tf?.args[tf.args.length - 1];
-    if (!target?.startsWith('@')) problems.push('location = /api/portal/kyc 要用 try_files 跳到一个命名 location（连接数上限写在那里）');
-    else {
-      const up = loc(target);
-      if (!up) problems.push(`try_files 跳到的 ${target} 没有对应的 location`);
-      else {
-        const w = `location ${target}`;
-        noHidden(up, w);
-        if (arg(up, 'proxy_request_buffering') !== 'off') problems.push(`${w} 要 proxy_request_buffering off（先缓冲时 30 MB 写进临时目录、算在 web 的 16 MB 里，被 OOM 杀）`);
-        if (arg(up, 'proxy_http_version') !== '1.1') problems.push(`${w} 要 proxy_http_version 1.1（不缓冲时转分块上传要 1.1；1.0 下 413 会卡 60 秒）`);
-        if (!one(up, 'proxy_pass')) problems.push(`${w} 要 proxy_pass`);
-        if (!(size(arg(up, 'client_max_body_size')) > 0)) problems.push(`${w} 要写 client_max_body_size（分块上传在这里边收边判）`);
-        timeout(up, w);
-        limits(up, w);
-      }
+    const w = `location ${KYC}`;
+    noHidden(kyc, w);
+    if (all(kyc, 'limit_conn').length) problems.push(`${w} 自己不许有 limit_conn（在登录检查之前算数，没登录的也占名额）：写在 try_files 跳到的命名 location 里`);
+    const lr = one(kyc, 'limit_req');
+    const lrZone = lr?.args.find((a) => a.startsWith('zone='))?.slice(5);
+    if (!lr || reqZones.get(lrZone) !== '$binary_remote_addr') problems.push(`${w} 要按 $binary_remote_addr 的 limit_req（限"问会话"的次数，和上传名额分开）`);
+    session(kyc, w, '/api/portal/auth/session');
+    const t = target(kyc, w);
+    if (t) {
+      const [up, uw] = t;
+      kycTarget = up;
+      noHidden(up, uw);
+      if (arg(up, 'proxy_request_buffering') !== 'off') problems.push(`${uw} 要 proxy_request_buffering off（先缓冲时 30 MB 写进临时目录、算在 web 的 16 MB 里，被 OOM 杀）`);
+      if (arg(up, 'proxy_http_version') !== '1.1') problems.push(`${uw} 要 proxy_http_version 1.1（不缓冲时转分块上传要 1.1；1.0 下 413 会卡 60 秒）`);
+      if (!one(up, 'proxy_pass')) problems.push(`${uw} 要 proxy_pass`);
+      if (!(size(arg(up, 'client_max_body_size')) > 0)) problems.push(`${uw} 要写 client_max_body_size（分块上传在这里边收边判）`);
+      timeout(up, uw, TIMEOUT_MAX);
+      limits(up, uw, kycIpKeyOk);
     }
   }
+  walk(site, undefined);
+
+  // 请求头、worker_connections
+  const ht = seconds(httpArg('client_header_timeout')?.[0]);
+  if (!(ht <= HEADER_TIMEOUT_MAX)) problems.push(`web/http.conf 要 client_header_timeout 而且不超过 ${HEADER_TIMEOUT_MAX}s（请求头没收完的连接 limit_conn 管不到）`);
+  const lb = httpArg('large_client_header_buffers');
+  if (!lb || !(Number(lb[0]) * size(lb[1]) <= HEADER_BUFFERS_MAX)) problems.push(`web/http.conf 要 large_client_header_buffers 而且块数 × 块大小不超过 8k（默认 4 × 8k）`);
+  let wc;
+  for (const line of dockerText.split('\n')) {
+    const at = line.indexOf('worker_connections  ');
+    if (!line.trimStart().startsWith('RUN sed') || at < 0 || !line.includes('grep -q')) continue;
+    let num = '';
+    for (const ch of line.slice(at + 'worker_connections  '.length)) { if (ch >= '0' && ch <= '9') num += ch; else break; }
+    if (num) wc = Number(num);
+  }
+  if (!(wc <= WORKER_CONNECTIONS_MAX)) problems.push(`web/Dockerfile 要用 RUN sed 把 worker_connections 改成不超过 ${WORKER_CONNECTIONS_MAX} 的数并 grep 核对（镜像默认 1024；请求头没收完的连接只能靠它兜住）`);
 
   // 追踪号
   for (const d of locations) {
     if (!one(d, 'proxy_pass')) continue;
     const ok = all(d, 'proxy_set_header').some((x) => x.args[0].toLowerCase() === 'x-trace-id' && x.args[1] === '$request_id');
-    if (!ok) problems.push(`location ${key(d)}（第 ${d.line} 行）转给 crm-app 时要 proxy_set_header X-Trace-Id $request_id（和 BUSY 回的 traceId 同一个值）`);
+    if (!ok) problems.push(`location ${d.args.join(' ')}（第 ${d.line} 行）转给 crm-app 时要 proxy_set_header X-Trace-Id $request_id（和 BUSY 回的 traceId 同一个值）`);
   }
   for (const t of busyTargets) {
     const b = loc(t);
@@ -239,16 +358,24 @@ export function checkNginx(siteText, httpText) {
       problems.push(`${t} 要 return 503 带 "code":"BUSY" 和 "traceId":"$request_id" 的 JSON`);
     }
   }
+  for (const t of unauthTargets) {
+    const b = loc(t);
+    const ret = b && one(b, 'return');
+    if (!ret || ret.args[0] !== '401' || !(ret.args[1] ?? '').includes('"traceId":"$request_id"') || !(ret.args[1] ?? '').includes('"code":')) {
+      problems.push(`${t} 要 return 401 带 "code" 和 "traceId":"$request_id" 的 JSON`);
+    }
+  }
   return [...new Set(problems)];
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  const problems = checkNginx(readFileSync(join(root, 'web/nginx.conf'), 'utf8'), readFileSync(join(root, 'web/http.conf'), 'utf8'));
+  const read = (f) => readFileSync(join(root, f), 'utf8');
+  const problems = checkNginx(read('web/nginx.conf'), read('web/http.conf'), read('web/Dockerfile'));
   if (problems.length) {
     console.error(`web 的 Nginx 配置有 ${problems.length} 处问题：`);
     for (const p of problems) console.error(`  - ${p}`);
     process.exit(1);
   }
-  console.log('web 的 Nginx 配置：证件上传不缓冲 + 先查登录 + 两个连接数上限、/api/ 64 KB 上限 + 两个连接数上限、追踪号，都在');
+  console.log('web 的 Nginx 配置：免登录的 4 KB + 按 IP、要登录的先查会话 + 64 KB + 两个上限、证件上传不缓冲 + 先查登录 + 两个上限、请求头和连接数、追踪号，都在');
 }

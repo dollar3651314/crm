@@ -391,6 +391,10 @@ class PortalHttpTest {
     HttpResponse<String> bad = HTTP.send(HttpRequest.newBuilder(uri("/api/portal/auth/session")).header("Cookie", PortalSessions.COOKIE + "=nope").GET().build(),
         HttpResponse.BodyHandlers.ofString());
     assertThat(bad.statusCode()).isEqualTo(401);
+    // PR #29 第 3 轮：401 的码放在 X-Crm-Code 头，Nginx 照抄进它回的 JSON
+    assertThat(none.headers().firstValue("X-Crm-Code")).hasValue("NOT_SIGNED_IN");
+    assertThat(bad.headers().firstValue("X-Crm-Code")).hasValue("NOT_SIGNED_IN");
+    assertThat(in.headers().firstValue("X-Crm-Code")).isEmpty();
   }
 
   @Test

@@ -59,17 +59,18 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  */
 class PagingEndpointsTest {
   /** 不是列表的 GET 接口（路径 → 理由） */
-  static final Map<String, String> NOT_LIST = Map.of(
-      "/api/admin/me", "我是谁（一个对象）",
-      "/api/admin/approvals/badge", "角标数字",
-      "/api/admin/notices/badge", "角标数字",
-      "/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）",
-      "/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）",
-      "/api/admin/staff/roles", "员工页的角色下拉（角色数有限）",
-      "/api/admin/mail-templates", "通知模板目录（固定 17 个，代码里的 TemplateKey：员工和安全提醒 10 个、客户 5 个、提醒邮箱 2 个）",
-      "/api/admin/home/todos", "首页待办（第 1 批 D4-b：审批合成一条、没绑 2FA 的员工每人一条、提醒邮箱一条，条数随员工数，量小）",
-      "/api/admin/home/dashboard", "首页看板框架（固定 4 张卡，一个对象；第 1 批 D4-b）",
-      "/api/admin/alert-recipients", "提醒邮箱设置（固定 6 类，每类几个邮箱，一个对象；第 1 批 D4-c）");
+  static final Map<String, String> NOT_LIST = Map.ofEntries(
+      Map.entry("/api/admin/me", "我是谁（一个对象）"),
+      Map.entry("/api/admin/approvals/badge", "角标数字"),
+      Map.entry("/api/admin/notices/badge", "角标数字"),
+      Map.entry("/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）"),
+      Map.entry("/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）"),
+      Map.entry("/api/admin/staff/roles", "员工页的角色下拉（角色数有限）"),
+      Map.entry("/api/admin/mail-templates", "通知模板目录（固定 17 个，代码里的 TemplateKey：员工和安全提醒 10 个、客户 5 个、提醒邮箱 2 个）"),
+      Map.entry("/api/admin/home/todos", "首页待办（第 1 批 D4-b：审批合成一条、没绑 2FA 的员工每人一条、提醒邮箱一条，条数随员工数，量小）"),
+      Map.entry("/api/admin/home/dashboard", "首页看板框架（固定 4 张卡，一个对象；第 1 批 D4-b）"),
+      Map.entry("/api/admin/alert-recipients", "提醒邮箱设置（固定 6 类，每类几个邮箱，一个对象；第 1 批 D4-c）"),
+      Map.entry("/api/admin/auth/session", "会话查询（204 / 401 / 403，没有响应体；给 web 的 Nginx auth_request 用，PR #29 第 3 轮）"));
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
   static final Set<String> EXEMPT = Set.of("/api/admin/staff", "/api/admin/roles", "/api/admin/approvals");

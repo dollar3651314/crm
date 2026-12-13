@@ -1,4 +1,4 @@
-// scripts/check-nginx.mjs 的测试（node --test scripts/）。反例都是在真的 web/nginx.conf、web/http.conf 上改一处，看检查报不报。
+// scripts/check-nginx.test.mjs 是 scripts/check-nginx.mjs 的测试（node --test scripts/）。反例都是在真的 web/nginx.conf、web/http.conf、web/Dockerfile 上改一处，看检查报不报。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -6,19 +6,33 @@ import { checkNginx, parse, size, seconds, tokens } from './check-nginx.mjs';
 
 const SITE = readFileSync(new URL('../web/nginx.conf', import.meta.url), 'utf8');
 const HTTP = readFileSync(new URL('../web/http.conf', import.meta.url), 'utf8');
+const DOCKER = readFileSync(new URL('../web/Dockerfile', import.meta.url), 'utf8');
 
 /** 把 SITE 里的 from（必须正好出现一次）换成 to，跑检查，返回问题清单拼成的一行 */
 function site(from, to) {
   assert.equal(SITE.split(from).length, 2, `改不了：${from} 在 nginx.conf 里不是正好一处`);
-  return checkNginx(SITE.replace(from, to), HTTP).join('\n');
+  return checkNginx(SITE.replace(from, to), HTTP, DOCKER).join('\n');
+}
+/** 在 head（必须正好一处，通常是 "location xxx {"）后面第一次出现的 from 换成 to */
+function siteIn(head, from, to) {
+  assert.equal(SITE.split(head).length, 2, `找不到唯一的 ${head}`);
+  const at = SITE.indexOf(head);
+  const i = SITE.indexOf(from, at);
+  const end = SITE.indexOf('\n}\n', at);
+  assert.ok(i > at && i < end, `${head} 里没有 ${from}`);
+  return checkNginx(SITE.slice(0, i) + to + SITE.slice(i + from.length), HTTP, DOCKER).join('\n');
 }
 function httpConf(from, to) {
   assert.equal(HTTP.split(from).length, 2, `改不了：${from} 在 http.conf 里不是正好一处`);
-  return checkNginx(SITE, HTTP.replace(from, to)).join('\n');
+  return checkNginx(SITE, HTTP.replace(from, to), DOCKER).join('\n');
+}
+function docker(from, to) {
+  assert.equal(DOCKER.split(from).length, 2, `改不了：${from} 在 Dockerfile 里不是正好一处`);
+  return checkNginx(SITE, HTTP, DOCKER.replace(from, to)).join('\n');
 }
 
 test('仓库里现在的配置通过', () => {
-  assert.deepEqual(checkNginx(SITE, HTTP), []);
+  assert.deepEqual(checkNginx(SITE, HTTP, DOCKER), []);
 });
 
 test('分词：注释、引号里的字不算指令；引号里的 # 和 ; 原样保留', () => {
@@ -40,14 +54,29 @@ test('大小、时长的单位', () => {
   assert.equal(seconds('15'), 15);
 });
 
-test('绕过：证件上传去掉不缓冲——删掉、写成 on、只留在注释里都拦', () => {
+test('写成 location ^~ /api/ 和 location /api/ 一样认（PR #29 第 3 轮 🟢1：以前误报"落在 /api 下面"）', () => {
+  assert.deepEqual(checkNginx(SITE.replace('location /api/ {', 'location ^~ /api/ {'), HTTP, DOCKER), []);
+  assert.deepEqual(checkNginx(SITE.replace('location /api/portal/ {', 'location ^~ /api/portal/ {'), HTTP, DOCKER), []);
+});
+
+test('绕过：证件上传去掉不缓冲——删掉、写成 on、只留在注释里、写进字符串都拦', () => {
   assert.match(site('  proxy_request_buffering off;\n', ''), /proxy_request_buffering off/);
   assert.match(site('  proxy_request_buffering off;\n', '  proxy_request_buffering on;\n'), /proxy_request_buffering off/);
   assert.match(site('  proxy_request_buffering off;\n', '  # proxy_request_buffering off;\n'), /proxy_request_buffering off/);
   assert.match(site('  proxy_request_buffering off;\n', '  set $x "proxy_request_buffering off;";\n'), /proxy_request_buffering off/);
 });
 
-test('绕过：证件上传的超时、HTTP 1.1、连接数上限', () => {
+test('绕过：别的 location 关缓冲、client_body_in_file_only、satisfy、顶层 include（PR #29 第 3 轮 🟢1）', () => {
+  assert.match(siteIn('location @admin_api {', '  client_body_timeout 15s;\n', '  client_body_timeout 15s;\n  proxy_request_buffering off;\n'), /关了缓冲/);
+  assert.match(siteIn('location /api/admin/auth/ {', '  client_body_timeout 10s;\n', '  client_body_timeout 10s;\n  proxy_request_buffering off;\n'), /关了缓冲/);
+  assert.match(site('location /admin/ {', 'location /admin/ {\n  proxy_request_buffering off;'), /关了缓冲/);
+  assert.match(siteIn('location @portal_api {', '  client_body_timeout 15s;\n', '  client_body_timeout 15s;\n  client_body_in_file_only clean;\n'), /client_body_in_file_only/);
+  assert.match(site('client_max_body_size 1m;\n', 'client_max_body_size 1m;\nclient_body_in_file_only on;\n'), /client_body_in_file_only/);
+  assert.match(site('location /admin/ {', 'location /admin/ {\n  satisfy any;'), /satisfy/);
+  assert.match(site('client_max_body_size 1m;\n', 'client_max_body_size 1m;\ninclude /etc/nginx/extra.conf;\n'), /顶层有 include/);
+});
+
+test('绕过：证件上传的超时、HTTP 1.1、连接数上限、限次', () => {
   const kycTimeout = '  proxy_request_buffering off;\n  client_body_timeout 15s;\n';
   assert.match(site(kycTimeout, '  proxy_request_buffering off;\n'), /client_body_timeout/);
   assert.match(site(kycTimeout, '  proxy_request_buffering off;\n  client_body_timeout 60s;\n'), /client_body_timeout/);
@@ -56,49 +85,76 @@ test('绕过：证件上传的超时、HTTP 1.1、连接数上限', () => {
   assert.match(site('  limit_conn crm_kyc_ip 2;\n', ''), /正好两个 limit_conn/);
   assert.match(site('  limit_conn crm_kyc_all 4;\n', '  limit_conn crm_kyc_ip 4;\n'), /同一个区/);
   assert.match(site('  limit_conn crm_kyc_all 4;\n', '  limit_conn crm_kyc_nope 4;\n'), /没有的区/);
-  assert.match(site('  limit_conn crm_kyc_ip 2;\n  limit_conn crm_kyc_all 4;\n  limit_conn_status 503;\n  error_page 503 = @busy;\n  error_page 413 = @doc_too_large;\n  proxy_pass',
-    '  limit_conn crm_kyc_ip 2;\n  limit_conn crm_kyc_all 4;\n  error_page 413 = @doc_too_large;\n  proxy_pass'), /limit_conn_status 503/);
+  assert.match(siteIn('location @kyc_upload {', '  limit_conn_status 503;\n', ''), /limit_conn_status 503/);
+  // 🟢2：问会话的次数
+  assert.match(site('  limit_req zone=crm_kyc_auth burst=20 nodelay;\n', ''), /limit_req/);
+  assert.match(httpConf('limit_req_zone $binary_remote_addr zone=crm_kyc_auth', 'limit_req_zone $crm_has_body zone=crm_kyc_auth'), /limit_req/);
 });
 
-test('绕过：全站区的键换成可能为空的变量、map 加了别的分支，都不算"全站一个计数"', () => {
-  assert.match(httpConf('limit_conn_zone $crm_whole_site zone=crm_kyc_all:1m;', 'limit_conn_zone $server_name zone=crm_kyc_all:1m;'), /全站一个计数/);
-  assert.match(httpConf('  default all;\n', '  default all;\n  example.test "";\n'), /全站一个计数/);
-  assert.match(httpConf('  default all;\n', '  default $host;\n'), /全站一个计数/);
-  assert.match(httpConf('limit_conn_zone $binary_remote_addr zone=crm_kyc_ip:1m;', 'limit_conn_zone $remote_port zone=crm_kyc_ip:1m;'), /客户端地址/);
+test('绕过：证件上传按 IP 的键改回谁都算（GET 看状态也占上传名额，🟢6）、全站区换成别的键', () => {
+  assert.match(httpConf('limit_conn_zone $crm_kyc_ip_key zone=crm_kyc_ip:1m;', 'limit_conn_zone $binary_remote_addr zone=crm_kyc_ip:1m;'), /@kyc_upload 没有按客户端地址/);
+  assert.match(httpConf('  default $binary_remote_addr;\n', '  default $remote_port;\n'), /@kyc_upload 没有按客户端地址/);
+  assert.match(httpConf('limit_conn_zone $crm_has_body zone=crm_kyc_all:1m;', 'limit_conn_zone $server_name zone=crm_kyc_all:1m;'), /@kyc_upload 没有全站一个计数/);
+  assert.match(httpConf('limit_conn_zone $binary_remote_addr zone=crm_api_ip:1m;', 'limit_conn_zone $remote_port zone=crm_api_ip:1m;'), /@admin_api 没有按客户端地址/);
 });
 
-test('绕过：limit_conn 挪回精确 location（没登录的也占名额）、去掉 auth_request、登录检查的 location 不是 internal、带请求体或沿用 1 MB 上限', () => {
-  assert.match(site('  auth_request /_crm_portal_session;\n', '  auth_request /_crm_portal_session;\n  limit_conn crm_kyc_ip 2;\n'), /自己不许有 limit_conn/);
-  assert.match(site('  auth_request /_crm_portal_session;\n', ''), /要 auth_request/);
-  assert.match(site('  auth_request /_crm_portal_session;\n', '  auth_request off;\n'), /要 auth_request/);
-  assert.match(site('  internal;\n', ''), /internal/);
-  assert.match(site('  proxy_pass_request_body off;\n', ''), /proxy_pass_request_body off/);
-  // 子请求沿用外面的 1 MB：大于 1 MB 的上传登录检查 413、回 500（PR #29 第 2 轮实测发现）
-  assert.match(site('  client_max_body_size 0;\n', ''), /client_max_body_size 0/);
-  assert.match(site('  client_max_body_size 0;\n', '  client_max_body_size 1m;\n'), /client_max_body_size 0/);
-  assert.match(site('proxy_pass http://crm-app:8080/api/portal/auth/session;', 'proxy_pass http://crm-app:8080/api/portal/auth/me;'), /auth\/session/);
-  assert.match(site('  try_files /__crm_kyc_upload__ @kyc_upload;\n', '  proxy_pass http://crm-app:8080;\n'), /try_files/);
+test('绕过：$crm_has_body 的 map 改了源、多了分支、"不带"那条改了（第 3 轮 🟡1：GET 也能带请求体，只能按长度判）', () => {
+  assert.match(httpConf('map "$http_content_length:$http_transfer_encoding" $crm_has_body {', 'map $request_method $crm_has_body {'), /crm_has_body 要正好是/);
+  assert.match(httpConf('  "~^0*:$" "";\n', '  "~^0*:$" "";\n  GET "";\n'), /crm_has_body 要正好是/);
+  assert.match(httpConf('  "~^0*:$" "";\n', '  "~^[0-9]*:$" "";\n'), /crm_has_body 要正好是/);
+  assert.match(httpConf('  default 1;\n', '  default $host;\n'), /crm_has_body 要正好是/);
 });
 
-test('绕过：/api/ 上限调大、缓冲比上限小、关缓冲、去掉超时或连接数上限', () => {
-  assert.match(site('  client_max_body_size 64k;\n', '  client_max_body_size 1m;\n'), /不超过 64k/);
-  assert.match(site('  client_max_body_size 64k;\n', ''), /不超过 64k/);
-  assert.match(site('  client_body_buffer_size 64k;\n', '  client_body_buffer_size 16k;\n'), /client_body_buffer_size/);
-  assert.match(site('  client_body_buffer_size 64k;\n', '  client_body_buffer_size 64k;\n  proxy_request_buffering off;\n'), /不许关缓冲/);
-  assert.match(site('  limit_conn crm_api_all 64;\n', ''), /location \/api\/ 要正好两个 limit_conn/);
-  assert.match(site('  client_body_buffer_size 64k;\n  client_body_timeout 15s;\n', '  client_body_buffer_size 64k;\n'), /location \/api\/ 要 client_body_timeout/);
+test('绕过：免登录的接口加回全站区、上限调大、缓冲比上限小、超时调长、去掉按 IP 的上限、加 auth_request（🟡1）', () => {
+  const pub = 'location /api/portal/auth/ {';
+  assert.match(siteIn(pub, '  limit_conn crm_pub_ip 16;\n', '  limit_conn crm_pub_ip 16;\n  limit_conn crm_admin_all 64;\n'), /不许有全站区/);
+  assert.match(siteIn(pub, '  limit_conn crm_pub_ip 16;\n', '  limit_conn crm_admin_all 16;\n'), /不许有全站区/);
+  assert.match(siteIn(pub, '  limit_conn crm_pub_ip 16;\n', ''), /不许有全站区/);
+  assert.match(siteIn(pub, '  client_max_body_size 4k;\n', '  client_max_body_size 64k;\n'), /不超过 4k/);
+  assert.match(siteIn('location /api/admin/auth/ {', '  client_body_buffer_size 4k;\n', '  client_body_buffer_size 1k;\n'), /client_body_buffer_size/);
+  assert.match(siteIn('location /api/ {', '  client_body_timeout 10s;\n', '  client_body_timeout 15s;\n'), /不超过 10s/);
+  assert.match(siteIn(pub, '  limit_conn_status 503;\n', '  limit_conn_status 503;\n  auth_request /_crm_portal_session;\n'), /不该有 auth_request/);
 });
 
-test('绕过：在 /api 下面另开 location、正则 location、location 里套 if / include', () => {
-  assert.match(site('location /admin/ {', 'location ^~ /api/portal/ { proxy_pass http://crm-app:8080; proxy_set_header X-Trace-Id $request_id; }\nlocation /admin/ {'), /落在 \/api 下面/);
+test('绕过：要登录的接口把 limit_conn 挪回外面、去掉 auth_request、会话查询转错、两边共用一个全站区、上限调大（🟡1）', () => {
+  assert.match(siteIn('location /api/admin/ {', '  auth_request /_crm_admin_session;\n', '  auth_request /_crm_admin_session;\n  limit_conn crm_api_ip 16;\n'), /location \/api\/admin\/ 自己不许有 limit_conn/);
+  assert.match(site('  auth_request /_crm_admin_session;\n', ''), /location \/api\/admin\/ 要 auth_request/);
+  assert.match(siteIn('location /api/portal/ {', '  auth_request /_crm_portal_session;\n', '  auth_request /_crm_admin_session;\n'), /要转给 crm-app 的 \/api\/portal\/auth\/session/);
+  assert.match(site('  limit_conn crm_portal_all 32;\n', '  limit_conn crm_admin_all 32;\n'), /全站区是同一个/);
+  assert.match(site('  limit_conn crm_admin_all 32;\n', ''), /@admin_api 要正好两个 limit_conn/);
+  assert.match(siteIn('location @portal_api {', '  client_max_body_size 64k;\n', '  client_max_body_size 1m;\n'), /不超过 64k/);
+  assert.match(siteIn('location /api/admin/ {', '  error_page 401 = @admin_unauth;\n', ''), /error_page 401/);
+  assert.match(siteIn('location /api/admin/ {', '  try_files /__crm_admin_api__ @admin_api;\n', '  proxy_pass http://crm-app:8080;\n  proxy_set_header X-Trace-Id $request_id;\n'), /try_files/);
+});
+
+test('绕过：会话查询 location 不是 internal、带请求体、沿用 1 MB、if 改成别的条件或多做事', () => {
+  const sess = 'location = /_crm_admin_session {';
+  assert.match(siteIn(sess, '  internal;\n', ''), /internal/);
+  assert.match(siteIn(sess, '  proxy_pass_request_body off;\n', ''), /proxy_pass_request_body off/);
+  assert.match(siteIn('location = /_crm_portal_session {', '  client_max_body_size 0;\n', '  client_max_body_size 1m;\n'), /client_max_body_size 0/);
+  assert.match(siteIn(sess, '  if ($crm_has_body = "") {\n', '  if ($request_method = GET) {\n'), /里有 if/);
+  assert.match(siteIn(sess, '    return 204;\n', '    return 204;\n    set $x 1;\n'), /里有 if/);
+  assert.match(siteIn('location @admin_api {', '  client_body_timeout 15s;\n', '  client_body_timeout 15s;\n  if ($crm_has_body = "") { return 204; }\n'), /里有 if/);
+  assert.match(siteIn('location = /api/portal/kyc {', '  auth_request /_crm_portal_session;\n', '  auth_request /_crm_portal_session;\n  include /etc/nginx/x.conf;\n'), /里有 include/);
+});
+
+test('绕过：在 /api 下面另开 location、正则 location', () => {
+  assert.match(site('location /admin/ {', 'location ^~ /api/portal/x/ { proxy_pass http://crm-app:8080; proxy_set_header X-Trace-Id $request_id; }\nlocation /admin/ {'), /落在 \/api 下面/);
   assert.match(site('location /admin/ {', 'location = /api/portal/auth/login { proxy_pass http://crm-app:8080; proxy_set_header X-Trace-Id $request_id; }\nlocation /admin/ {'), /落在 \/api 下面/);
   assert.match(site('location /admin/ {', 'location ~ ^/a.i/ { proxy_pass http://crm-app:8080; proxy_set_header X-Trace-Id $request_id; }\nlocation /admin/ {'), /正则 location/);
-  assert.match(site('  client_body_buffer_size 64k;\n', '  client_body_buffer_size 64k;\n  if ($http_x) { set $y 1; }\n'), /里有 if/);
-  assert.match(site('  proxy_http_version 1.1;\n', '  proxy_http_version 1.1;\n  include /etc/nginx/extra.conf;\n'), /里有 include/);
 });
 
-test('绕过：BUSY 不带 traceId、某个转发不传 X-Trace-Id', () => {
-  assert.match(site(',"traceId":"$request_id"}\';\n}\nlocation @kyc_unauth', '}\';\n}\nlocation @kyc_unauth'), /traceId/);
-  const apiTrace = '  proxy_set_header X-Trace-Id $request_id;\n  error_page 413 = @too_large;\n';
-  assert.match(site(apiTrace, '  error_page 413 = @too_large;\n'), /location \/api\/.*X-Trace-Id/);
+test('绕过：请求头超时和缓冲调大、worker_connections 调大或删掉（🟡2）', () => {
+  assert.match(httpConf('client_header_timeout 10s;', 'client_header_timeout 60s;'), /client_header_timeout/);
+  assert.match(httpConf('client_header_timeout 10s;', '# client_header_timeout 10s;'), /client_header_timeout/);
+  assert.match(httpConf('large_client_header_buffers 4 2k;', 'large_client_header_buffers 4 4k;'), /large_client_header_buffers/);
+  assert.match(httpConf('large_client_header_buffers 4 2k;', ''), /large_client_header_buffers/);
+  assert.match(docker("worker_connections  256;/' /etc/nginx/nginx.conf && grep -q '^ *worker_connections  256;'", "worker_connections  1024;/' /etc/nginx/nginx.conf && grep -q '^ *worker_connections  1024;'"), /worker_connections/);
+  assert.match(docker("RUN sed -i 's/^\\( *\\)worker_connections", "# RUN sed -i 's/^\\( *\\)worker_connections"), /worker_connections/);
+});
+
+test('绕过：BUSY、401 不带 traceId、某个转发不传 X-Trace-Id', () => {
+  assert.match(site('"提交的人太多，请稍后再试","traceId":"$request_id"}', '"提交的人太多，请稍后再试"}'), /traceId/);
+  assert.match(site('"code":"$crm_admin_401","message":"请重新登录","traceId":"$request_id"}', '"code":"$crm_admin_401","message":"请重新登录"}'), /@admin_unauth 要 return 401/);
+  assert.match(siteIn('location @portal_api {', '  proxy_set_header X-Trace-Id $request_id;\n', ''), /@portal_api.*X-Trace-Id/);
 });

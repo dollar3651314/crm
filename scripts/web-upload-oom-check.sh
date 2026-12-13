@@ -13,6 +13,7 @@
 #   --mem 12m：把上限再调低。
 # 用法：sudo scripts/web-upload-oom-check.sh <web 镜像> <网络> [--tmpfs] [--mem 16m]
 #      sudo scripts/web-upload-oom-check.sh <web 镜像> <网络> --path <路径> [--conns 24] [--bytes 1040000] [--hold 20] [--drip 秒] [--ips 1] [--tmpfs] [--mem 16m]
+#      sudo scripts/web-upload-oom-check.sh <web 镜像> <网络> --half-header [--conns 2000] [--line 1900] [--lines 3] [--hold 30] [--drip 5] [--mem 16m]
 # --path 换成"挂住的连接"（PR #29 第 2 轮 🔴1、🟡2）：同时开 --conns 个连接 POST 到 <路径>，请求头声明的长度比实际送的多 1 字节，
 #   每个送 --bytes 字节后停住（--drip N：之后每 N 秒再送 1 个字节，模拟"慢慢传"，声明的长度相应加上这些字节，挂满也送不完），挂 --hold 秒；期间每 0.2 秒采样内存，
 #   挂到一半时发一个正常请求（探针；--ips 大于 1 时从另一个地址发）看还进不进得去。最后打印每个连接收到的状态码和在第几秒收到（"-" = 挂满也没回，"关" = 没回应就断了）。
@@ -20,22 +21,30 @@
 #   用来测"全站"上限；默认 1 个地址。路径是 /api/portal/kyc 时按 multipart 发，否则按 JSON 发。
 #   CRM_OOMCHECK_COOKIE：挂住的连接带的门户会话（测试环境自己登录拿的，不要用生产的）；CRM_OOMCHECK_PROBE_COOKIE：探针带的（另一个客户）。
 #   例：修复前 docker build 一份 staging 上的 web（oomt-web:before），修复后用本分支的（oomt-web:local），网络是整套的网络名
+# --half-header（PR #29 第 3 轮 🟡2）："请求头没发完"的连接：同时开 --conns 个连接（默认 2000），每个发请求行 + --lines 行（默认 3）每行约 --line 字节
+#   （默认 1900，要比 large_client_header_buffers 的块小，不然 Nginx 直接 400）的请求头，再发半行就停住，之后每 --drip 秒（默认 5）补 1 个字节，挂 --hold 秒。
+#   这种连接还没进任何 location，limit_conn 管不到，只有 worker_connections、client_header_timeout、large_client_header_buffers 管得到。
+#   用 node 开连接（一个进程开几千个；脚本会先把打开文件数上限调到 65536）。打印连上 / 被 Nginx 关掉 / 收到的回应，挂到一半时
+#   还开着几个、探针（GET /api/ping）进不进得去，以及内存峰值。例：修复前 --line 7900（默认 4 × 8k），修复后 --line 1900（4 × 2k）。
 # 退出码：0 = 没被杀、容器还在跑；1 = 被 OOM 杀或容器退出；2 = 用法错、环境不对。结束时删掉临时容器和临时文件。
 set -euo pipefail
 image=${1:-}; net=${2:-}
 if [ -z "$image" ] || [ -z "$net" ]; then echo "用法：$0 <web 镜像> <网络> [--tmpfs] [--mem 16m] [--path 路径 ...]（见文件开头）" >&2; exit 2; fi
 shift 2
-tmpfs=0; mem=16m; path=; conns=24; bytes=1040000; hold=20; drip=0; ips=1
+tmpfs=0; mem=16m; path=; conns=; bytes=1040000; hold=; drip=; ips=1; half=0; line=1900; lines=3
 num() { case "$2" in '' | *[!0-9]*) echo "$1 后面要给数字" >&2; exit 2 ;; esac; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --tmpfs) tmpfs=1; shift ;;
     --mem) mem=${2:?--mem 后面要给大小}; shift 2 ;;
     --path) path=${2:?--path 后面要给路径}; case "$path" in /api/*) ;; *) echo "--path 要以 /api/ 开头" >&2; exit 2 ;; esac; shift 2 ;;
-    --conns | --bytes | --hold | --drip | --ips) num "$1" "${2:-}"; declare "${1#--}=$2"; shift 2 ;;
+    --half-header) half=1; shift ;;
+    --conns | --bytes | --hold | --drip | --ips | --line | --lines) num "$1" "${2:-}"; declare "${1#--}=$2"; shift 2 ;;
     *) echo "不认识的参数：$1" >&2; exit 2 ;;
   esac
 done
+if [ "$half" = 1 ]; then conns=${conns:-2000}; hold=${hold:-30}; drip=${drip:-5}; else conns=${conns:-24}; hold=${hold:-20}; drip=${drip:-0}; fi
+if [ "$half" = 1 ] && [ -n "$path" ]; then echo "--half-header 和 --path 只能选一个" >&2; exit 2; fi
 [ "$(id -u)" = 0 ] || { echo "要用 root 跑（读宿主机的 cgroup）" >&2; exit 2; }
 docker network inspect "$net" >/dev/null 2>&1 || { echo "没有网络 $net（先把整套起来）" >&2; exit 2; }
 name=crm-oomcheck-$$
@@ -83,11 +92,56 @@ finish() { # 打印结果、判断死活
   sampled=$(cat "$dir/max" 2>/dev/null || echo 0)
   st=$(docker inspect -f 'OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$name")
   echo "结果：$st；采样最高 $(( sampled / 1024 ))KB；cgroup 记的峰值 $([ -n "$peak" ] && echo "$(( peak / 1024 ))KB" || echo '读不到（容器已退出）')；碰上限 ${hit:-读不到} 次"
-  if [ "${1:-0}" = 1 ] || ! alive; then docker logs --tail 5 "$name" 2>&1 | sed 's/^/  日志：/'; echo "✗ web 被杀或退出了"; exit 1; fi
+  if [ "${1:-0}" = 1 ] || ! alive; then docker logs --tail 5 "$name" 2>&1 | sed 's/^/  日志：/'; echo "✗ web（或它的工作进程）被 OOM 杀了，或者退出了"; exit 1; fi
   echo "✓ web 没被杀"
   exit 0
 }
-alive() { [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; }
+# 活着 = 容器在跑而且没有进程被 OOM 杀过：Nginx 的工作进程被内核杀了，主进程会再拉一个，容器照样"在跑"，
+# 但那个进程上的连接全断了（PR #29 第 3 轮实测：修复前半个请求头的连接把工作进程挤爆，OOMKilled=true、状态 running）
+alive() { [ "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$name" 2>/dev/null)" = "true false" ]; }
+
+if [ "$half" = 1 ]; then
+  command -v node >/dev/null || { echo "--half-header 要 node" >&2; exit 2; }
+  ulimit -n 65536 2>/dev/null || true
+  echo "请求头没发完的连接：$conns 个，每个请求行 + $lines 行约 $line 字节的请求头 + 半行后停住，之后每 $drip 秒补 1 个字节，挂 $hold 秒"
+  node - "$port" "$conns" "$line" "$lines" "$hold" "$drip" <<'NODE'
+const net = require('net');
+const http = require('http');
+const [port, conns, line, lines, hold, drip] = process.argv.slice(2).map(Number);
+let connected = 0, failed = 0;
+const answers = {};
+const socks = [];
+for (let i = 0; i < conns; i++) {
+  const s = net.connect(port, '127.0.0.1');
+  s.on('connect', () => {
+    connected++;
+    let h = 'GET /api/ping HTTP/1.1\r\nHost: oomcheck\r\n';
+    for (let k = 0; k < lines; k++) { const name = `X-Pad-${k}: `; h += name + 'a'.repeat(Math.max(1, line - name.length - 2)) + '\r\n'; }
+    s.write(h + 'X-Last: a');
+  });
+  s.on('data', (d) => { const c = d.toString('latin1').slice(9, 12); answers[c] = (answers[c] || 0) + 1; s.destroy(); });
+  s.on('error', () => { if (!s.connecting) return; failed++; });
+  socks.push(s);
+}
+const t = setInterval(() => { for (const s of socks) if (!s.destroyed && !s.connecting) s.write('a'); }, drip * 1000);
+const openNow = () => socks.filter((s) => !s.destroyed && !s.readableEnded).length;
+setTimeout(() => {
+  const at = openNow();
+  http.get({ host: '127.0.0.1', port, path: '/api/ping', timeout: 5000 }, (r) => { console.log(`  第 ${hold / 2} 秒：还开着 ${at} 个；探针 GET /api/ping：${r.statusCode}`); r.resume(); })
+    .on('error', (e) => console.log(`  第 ${hold / 2} 秒：还开着 ${at} 个；探针 GET /api/ping：连不上（${e.code || e.message}）`))
+    .on('timeout', function () { this.destroy(new Error('5 秒没回')); });
+}, (hold * 1000) / 2);
+setTimeout(() => {
+  clearInterval(t);
+  const closedByServer = socks.filter((s) => s.readableEnded).length;
+  console.log(`  连上 ${connected} 个、连不上 ${failed} 个；结束时还开着 ${openNow()} 个，被 Nginx 关掉 ${closedByServer} 个；收到的回应：${JSON.stringify(answers)}`);
+  for (const s of socks) s.destroy();
+  setTimeout(() => process.exit(0), 300);
+}, hold * 1000);
+NODE
+  alive || finish 1
+  finish 0
+fi
 
 if [ -n "$path" ]; then
   if [ "$path" = /api/portal/kyc ]; then

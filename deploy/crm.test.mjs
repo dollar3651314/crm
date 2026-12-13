@@ -222,7 +222,7 @@ test('update：正常时数据库、Redis 只"没起才启动、从不重建"，
   assert.match(r.stdout, /更新完成，健康检查通过/);
 });
 
-test('update（PR #29 第 2 轮 🟢1）：web 重启次数变多、被 OOM 杀过 → 告警；第一次看到、没变化、换了新容器（重启 0 次）、读不到 → 不告警', () => {
+test('update（PR #29 第 2 轮 🟢1、第 3 轮 🟢3）：web 重启次数变多、被 OOM 杀过、清零后又重启 → 告警；第一次看到、没变化、换了新容器（重启 0 次）、只是清零、读不到 → 不告警', () => {
   const home = homeWithEnv({});
   const d = fakeDocker('crm-crm-app-1\n', resolved(), { inspect: 'aaa111 0 false\n' });
   const alerts = () => update(home, d).stdout.split('\n').filter((l) => l.includes('告警：web'));
@@ -246,6 +246,15 @@ test('update（PR #29 第 2 轮 🟢1）：web 重启次数变多、被 OOM 杀�
   assert.deepEqual(alerts(), [], '换了新容器、重启 0 次');
   d.setInspect('ccc333 1 false\n');
   assert.match(alerts().join(), /告警：web 重启过 1 次（容器 ccc333，第一次看到这个容器）/);
+  // 🟢3：重启次数变小（被清零过）之后又重启了 → 告警；只是变小、还是 0 → 不告警，基线改成 0
+  d.setInspect('ccc333 0 false\n');
+  assert.deepEqual(alerts(), [], '清零、没再重启');
+  assert.equal(readFileSync(join(home, '.web-watch'), 'utf8'), 'ccc333 0 false\n');
+  d.setInspect('ccc333 3 false\n');
+  assert.match(alerts().join(), /告警：web 上次检查以来重启了 3 次/);
+  d.setInspect('ccc333 1 false\n');
+  assert.match(alerts().join(), /告警：web 的重启次数从 3 变成 1（中间被清零过/);
+  assert.deepEqual(alerts(), [], '基线已改成 1，不重复告');
   d.setInspect('ccc333 x false\n');
   assert.deepEqual(alerts(), [], '读出来的不对就不管');
   rmSync(join(d.bin, 'inspect'));
