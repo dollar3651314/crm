@@ -1,0 +1,73 @@
+# 外包不许改的路径（scripts/precheck-outsource.mjs 第 5 项读 staging 上的这一份；外包分支里改它不算数）。
+# 写法：每行一个；结尾 / 是整个目录；* 不跨 /，** 跨 /；# 起是注释；? 开头的行改了判"需人工确认"（外包正常交付也会改，但要我方看过）。
+# 依据：研发做法 06《外包派工标准》第 1 条（前端、跨模块、公共机器检查留在我方）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
+#      2026-12-13 派工要求；路径按 staging 0724d55 上实际存在的文件和《项目索引》第 1.1、6 节里标"机器检查"的条目核对过。
+
+# 前端：原型对照、中英文、亮暗色、排版都在我方（含 web/admin 里的 M7 前端一半、jsonFormat 机器检查）
+web/
+
+# CI 和部署：ci.yml、staging-e2e、deploy/compose*.yml、deploy/crm 和它的测试
+.github/
+deploy/
+
+# scripts/ 整个目录：全是机器检查（check-*.mjs 及其测试）、CI 跑测试的入口（node-junit.sh、ci-coverage.sh）、
+# 部署和运维脚本的测试（paste-block、staging-e2e-guard、real-ip、web-tls、scrub-traces）、检查脚本的依赖锁、本预检脚本和这份清单；
+# 没有一个是后端业务代码，外包没有理由改
+scripts/
+
+# 密钥扫描的放行配置（仓库现在没有；不许外包新增 allowlist）
+.gitleaks.toml
+.gitleaksignore
+
+# 项目索引检查的配置（改 include / exclude 就能让 check-project-index 少查）
+项目索引.config.json
+
+# e2e 公共支撑和检查器本身：统一入口、造数据、排版 / 对比度检查；检查器的正反例用例；改库保护；Playwright 配置（超时、筛选）
+e2e/support/
+e2e/tests/layout-check.spec.ts
+e2e/tests/contrast-check.spec.ts
+e2e/tests/backend-guard.spec.ts
+e2e/playwright.config.ts
+e2e/playwright.staging.config.ts
+
+# 后端公共机器检查：arch/ 下是 M1～M9、LockOrderTest、LockingReadTest、ModuleBoundaryTest、TableOwnershipTest、ParserFirstTest 等；
+# archfixture/ 是这些检查的正反例
+crm-app/src/test/java/app/crm/arch/
+crm-app/src/test/java/archfixture/
+# arch/ 以外、《项目索引》第 6 节标"机器检查"的：游标列 DATETIME(3)、锁顺序真并发、越权·★ 和 403 错误码归类
+crm-app/src/test/java/app/crm/admin/auth/CursorColumnsTest.java
+crm-app/src/test/java/app/crm/admin/auth/LockOrderConcurrencyTest.java
+crm-app/src/test/java/app/crm/admin/auth/StarRefusalAuditTest.java
+
+# ---- PR #30 第 2 轮（审查 🔴3、🔴4、🟡2）----
+# 通用组件、权限点：做法 06 第 1 条"通用组件、权限点留在我方"。但两次真实外包交付都正常改过这两处——65aeed9 改 common/docno/DocNo.java
+#   （DocNo.Type 加 KH）、加 common/crypto/DocCrypto.java；72707cb 改 Perms.java（加权限点）、加 common/web/DataScope.java——所以只判
+#   "需人工确认"（PR #30 第 3 轮 🟡3 c）。权限点目录的机器检查 PermissionCatalogCheck 仍不许改。
+? crm-app/src/main/java/app/crm/common/
+? crm-app/src/main/java/app/crm/admin/api/Perms.java
+crm-app/src/main/java/app/crm/admin/auth/PermissionCatalogCheck.java
+# 测试用的可拨时钟等（MutableClock、TestClockConfig）：所有测试共用，改了会让别的用例的时间假设失效
+crm-app/src/test/java/app/crm/testsupport/
+# 镜像构建文件：四个 Dockerfile（web/Dockerfile 已在 web/ 里）、以后新加的 Dockerfile.* / Containerfile、.dockerignore；外包不改镜像
+**/Dockerfile*
+**/Containerfile*
+**/*.dockerfile
+**/.dockerignore
+# 让测试不跑或失败不算的配置（审查 🔴3）：Maven 包装和全局参数（.mvn/maven.config 能写 -DskipTests）、JUnit 平台配置
+# （扩展自动注册、条件停用）、ServiceLoader 注册的扩展、ArchUnit 的配置（能冻结规则）。pom.xml 不进清单：外包加依赖是正常需要，由第 8 项判"需人工确认"
+.mvn/
+mvnw
+mvnw.cmd
+**/junit-platform.properties
+**/src/test/resources/META-INF/services/
+**/archunit*.properties
+# Java 迁移（审查 🔴4）：Flyway 会扫 classpath 上 db.migration 包里的 Java 类；迁移只许 SQL 文件（第 3 项另有全仓库检查）
+crm-app/src/main/java/db/
+**/src/main/java/**/db/migration/
+# e2e 的依赖和跑法：package.json 的 test 脚本能改跑哪些用例、Playwright 版本由我方升级
+e2e/package.json
+e2e/package-lock.json
+# 不进清单的（写明理由）：
+#   pom.xml —— 第 8 项"需人工确认"并列出 surefire / failsafe / exclude / skip / testFailureIgnore 的行；
+#   application*.yml —— 新增配置项是正常需要；其中 flyway / sql.init / ddl-auto / config.import 的改动由第 3 项判不通过；
+#   crm-app/src/main/resources/db/append-only.json —— 加只增表是正常需要；删一张表时那张表的触发器会被 check-migrations 拦（第 2 项，实跑核对过）。
