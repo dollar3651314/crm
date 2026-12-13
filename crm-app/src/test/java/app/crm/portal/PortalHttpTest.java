@@ -49,6 +49,8 @@ import org.springframework.test.context.ActiveProfiles;
  *   <li>第 3 轮 🔴F：大于 1 MB 的证件走临时文件，以前 {@code sniff(f.bytes())} 拿到 null，所有大于 1 MB 的都回 400；
  *       四种大小（小于 1 MB、大于 1 MB、刚好 10 MB、10 MB + 1 字节）各一条，都是真的 multipart；存下来的文件解开和原文一字不差，临时文件删干净。</li>
  *   <li>第 3 轮 🔴F 核对：KYC 并发闸满了立刻 503，不排队占 Tomcat 线程。</li>
+ *   <li>PR #29 第 2 轮 🟡2：证件上传没登录不读请求体、立刻 401；同一客户第二个上传立刻 409；传得太慢（过了宽限期平均低于最低速度）、
+ *       太久（超过总时长）都被断开（408），线程放出来。这一套把总时长、宽限期调短（6 秒、2 秒），规则本身见 UploadPaceTest。</li>
  *   <li>第 2 轮 🔴D：同一 IP 12 个并发错误登录、16 个并发错误验证码都不出 500，同时另一个正常请求不被拖慢（以前 REQUIRES_NEW 在持有外层连接时再借一个，
  *       Hikari 10 个连接被占满，全部卡 30 秒、3 个 500，别人的请求被拖到 27 秒）。</li>
  * </ul>
@@ -56,7 +58,8 @@ import org.springframework.test.context.ActiveProfiles;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     // 另一套 Spring 上下文：服务器命令令牌文件单独一个名字（OpsTokenFileIsolationTest）
-    properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-portal-http", "server.tomcat.threads.max=20"})
+    properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-portal-http", "server.tomcat.threads.max=20",
+        "crm.kyc.upload.max-seconds=6", "crm.kyc.upload.grace-seconds=2"})
 @ActiveProfiles("test")
 @Import(TestClockConfig.class)
 class PortalHttpTest {
@@ -87,6 +90,8 @@ class PortalHttpTest {
   PortalKycController kycController;
   @Autowired
   MailOutboxSender sender;
+  @Autowired
+  app.crm.kyc.web.KycUploadGuard uploadGuard;
 
   @BeforeEach
   void setUp() {
@@ -341,5 +346,144 @@ class PortalHttpTest {
     assertThat(normal[0]).as("别人的正常登录不被拖慢").isLessThan(3_000);
     assertThat(jdbc.queryForObject("SELECT tries FROM customer_email_code WHERE email_lc = ? ORDER BY id DESC LIMIT 1", Integer.class, email)).isEqualTo(5);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE email_lc = ?", Long.class, email)).isZero();
+  }
+
+
+  /** 直接开 TCP 连接发上传：请求头声明 declared 字节，先发 first 字节，之后由调用方慢慢发或者不发 */
+  java.net.Socket rawUpload(String token, int declared, int first) throws Exception {
+    java.net.Socket so = new java.net.Socket("127.0.0.1", port);
+    so.setSoTimeout(15_000);
+    String head = "POST /api/portal/kyc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=----crmslow\r\nContent-Length: " + declared
+        + "\r\n" + (token == null ? "" : "Cookie: " + PortalSessions.COOKIE + "=" + token + "\r\n") + "\r\n";
+    so.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
+    so.getOutputStream().write(("------crmslow\r\nContent-Disposition: form-data; name=\"front\"; filename=\"a.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+        .getBytes(StandardCharsets.US_ASCII));
+    so.getOutputStream().write(new byte[first]);
+    so.getOutputStream().flush();
+    return so;
+  }
+
+  /** 读回应（读到连接关为止；服务器关连接时请求体没收完会回 RST，算关了）；连接一直不关会在 15 秒后超时、用例失败 */
+  static String readAll(java.net.Socket so) throws Exception {
+    java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    try {
+      for (int n; (n = so.getInputStream().read(buf)) >= 0;) got.write(buf, 0, n);
+    } catch (java.net.SocketTimeoutException e) {
+      throw new AssertionError("连接没关：" + got.toString(StandardCharsets.UTF_8), e);
+    } catch (java.net.SocketException e) {
+      // Connection reset：已经关了
+    }
+    return got.toString(StandardCharsets.UTF_8);
+  }
+
+  @Test
+  @DisplayName("PR #29 第 2 轮 🟡2：/api/portal/auth/session 登录了 204、没登录 401、令牌不对 401，都没有响应体（Web 的 Nginx 上传前用它查登录）")
+  void 会话查询() throws Exception {
+    long id = customer("sess");
+    String token = sessions.issue(id, "127.0.0.1");
+    HttpResponse<String> in = HTTP.send(HttpRequest.newBuilder(uri("/api/portal/auth/session")).header("Cookie", PortalSessions.COOKIE + "=" + token).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(in.statusCode()).isEqualTo(204);
+    HttpResponse<String> none = HTTP.send(HttpRequest.newBuilder(uri("/api/portal/auth/session")).GET().build(), HttpResponse.BodyHandlers.ofString());
+    assertThat(none.statusCode()).isEqualTo(401);
+    assertThat(none.body()).isEmpty();
+    HttpResponse<String> bad = HTTP.send(HttpRequest.newBuilder(uri("/api/portal/auth/session")).header("Cookie", PortalSessions.COOKIE + "=nope").GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(bad.statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  @DisplayName("PR #29 第 2 轮 🟡2：没登录的证件上传不等请求体，立刻 401 并关连接（以前 Tomcat 先把 multipart 读完才轮到登录检查）")
+  void 没登录立刻401() throws Exception {
+    long t0 = System.nanoTime();
+    try (java.net.Socket so = rawUpload(null, 20 * MB, 1024)) {
+      String r = readAll(so);
+      long ms = (System.nanoTime() - t0) / 1_000_000;
+      assertThat(r).startsWith("HTTP/1.1 401").contains("\"code\":\"NOT_SIGNED_IN\"").contains("\"traceId\":\"");
+      assertThat(ms).as("没等剩下的 20 MB").isLessThan(3_000);
+    }
+  }
+
+  @Test
+  @DisplayName("PR #29 第 2 轮 🟡2：同一个客户第二个上传立刻 409 UPLOAD_IN_PROGRESS；第一个结束后照常能传")
+  void 同一客户只能传一个() throws Exception {
+    long id = customer("one");
+    String token = sessions.issue(id, "127.0.0.1");
+    try (java.net.Socket first = rawUpload(token, 5 * MB, 64 * 1024)) {
+      // 等第一个进了关（服务器收到请求头、开始读请求体）
+      long deadline = System.nanoTime() + 5_000_000_000L;
+      while (!uploadGuard.uploadingForTests(id) && System.nanoTime() < deadline) Thread.onSpinWait();
+      assertThat(uploadGuard.uploadingForTests(id)).as("第一个已经在传").isTrue();
+      HttpResponse<String> second = submitKyc(token, jpeg(1000, 7), jpeg(1000, 8));
+      assertThat(second.statusCode()).as(second.body()).isEqualTo(409);
+      assertThat(second.body()).contains("\"code\":\"UPLOAD_IN_PROGRESS\"");
+    }
+    long deadline = System.nanoTime() + 10_000_000_000L;
+    while (uploadGuard.uploadingForTests(id) && System.nanoTime() < deadline) Thread.sleep(50);
+    assertThat(submitKyc(token, jpeg(1000, 9), jpeg(1000, 10)).statusCode()).as("第一个断了以后能再传").isEqualTo(200);
+  }
+
+  @Test
+  @DisplayName("PR #29 第 2 轮 🟡2：过了宽限期平均速度太低（每 0.5 秒 100 字节）被断开，回 408、连接关掉，不再占线程")
+  void 太慢被断() throws Exception {
+    long id = customer("slow");
+    long t0 = System.nanoTime();
+    String r;
+    try (java.net.Socket so = rawUpload(sessions.issue(id, "127.0.0.1"), 5 * MB, 100)) {
+      r = drip(so, 100, 500, 20_000);
+    }
+    long ms = (System.nanoTime() - t0) / 1_000_000;
+    assertThat(r).as(r).startsWith("HTTP/1.1 408");
+    assertThat(ms).as("宽限期 2 秒后就断，不等到总时长 6 秒").isBetween(1_900L, 5_000L);
+    assertThat(uploadGuard.uploadingForTests(id)).as("同一客户的上传名额放出来了").isFalse();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, id)).isZero();
+  }
+
+  @Test
+  @DisplayName("PR #29 第 2 轮 🟡2：速度够（每 0.25 秒 8 KB ≈ 32 KB/s）但超过总时长也被断开，回 408")
+  void 太久被断() throws Exception {
+    long id = customer("long");
+    long t0 = System.nanoTime();
+    String r;
+    try (java.net.Socket so = rawUpload(sessions.issue(id, "127.0.0.1"), 20 * MB, 8 * 1024)) {
+      r = drip(so, 8 * 1024, 250, 30_000);
+    }
+    long ms = (System.nanoTime() - t0) / 1_000_000;
+    assertThat(r).as(r).startsWith("HTTP/1.1 408");
+    assertThat(ms).as("总时长 6 秒").isBetween(5_900L, 9_000L);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, id)).isZero();
+  }
+
+  /** 每 everyMs 毫秒发 chunk 字节，直到服务器回应并关连接（返回回应），或者过了 limitMs（返回已读到的） */
+  static String drip(java.net.Socket so, int chunk, long everyMs, long limitMs) throws Exception {
+    long end = System.nanoTime() + limitMs * 1_000_000L;
+    so.setSoTimeout((int) everyMs);
+    java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    while (System.nanoTime() < end) {
+      try {
+        int n = so.getInputStream().read(buf);
+        if (n < 0) break;
+        got.write(buf, 0, n);
+        continue;
+      } catch (java.net.SocketTimeoutException e) {
+        // 还没回应：接着发
+      }
+      try {
+        so.getOutputStream().write(new byte[chunk]);
+        so.getOutputStream().flush();
+      } catch (java.io.IOException e) {
+        // 服务器已经关了写的方向：把剩下的回应读完
+        so.setSoTimeout(5_000);
+        try {
+          for (int n; (n = so.getInputStream().read(buf)) >= 0;) got.write(buf, 0, n);
+        } catch (java.io.IOException ignored) {
+          // 连接被重置：回应可能已经在 got 里
+        }
+        break;
+      }
+    }
+    return got.toString(StandardCharsets.UTF_8);
   }
 }

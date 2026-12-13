@@ -69,13 +69,15 @@ test('对比度检查反例（贴着阈值、半透明字、内层字色、半�
 
 const HIDDEN = `<!doctype html><html><body style="font:14px sans-serif;margin:0;background:#fff">
 <span class="ant-tag" style="visibility:hidden;color:#eee;background:#fff">整个隐藏</span>
+<span class="ant-tag" style="visibility:collapse;color:#eee;background:#fff">折叠</span>
+<span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="visibility:collapse;color:#eee">折叠的浅字</span></span>
 <span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="visibility:hidden;color:#eee">隐藏的浅字</span></span>
 <span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="display:none;color:#eee">不显示的浅字</span></span>
 <span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="display:none"><b style="color:#eee">祖先不显示</b></span></span>
 <span class="ant-tag" style="display:inline-block;width:0;height:0;overflow:hidden;padding:0;border:0;color:#eee;background:#fff">宽高为 0</span>
 </body></html>`;
 
-test('对比度检查正例（隐藏的不查）：visibility:hidden 的标签、标签里 visibility:hidden 或 display:none（自己或祖先）的浅色字、宽高为 0 的标签都不报', async ({ page }) => {
+test('对比度检查正例（隐藏的不查）：visibility:hidden 或 collapse 的标签、标签里 visibility:hidden / collapse 或 display:none（自己或祖先）的浅色字、宽高为 0 的标签都不报（collapse：PR #29 第 2 轮 🟢4，只认 hidden 的写法会漏）', async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 400 });
   await page.setContent(HIDDEN);
   expect(await contrastProblems(page)).toEqual([]);

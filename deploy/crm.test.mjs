@@ -26,7 +26,7 @@ function resolved(over = {}) {
 /**
  * 假的 docker：把参数记到 calls 文件（compose config 单独记，不算"碰容器"）；`docker ps` 输出 ps 文件的内容（`ps -q` 给一个假容器号），
  * `compose … config` 输出 config（null = 命令失败）；`docker exec` 把标准输入（发给容器里接口的 JSON）追加到 execin、输出 opts.exec（HTTP 响应原文）；
- * 参数里含 opts.fail 的命令返回 1。
+ * 参数里含 opts.fail 的命令返回 1；`docker inspect` 输出 opts.inspect（没给 = 命令失败），之后可用 setInspect 换。
  */
 function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   const bin = tmp('crm-bin-');
@@ -44,11 +44,13 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       `echo "$*" >> "${bin}/calls"\n` +
       `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl"; echo "\${CRM_COOKIE_SECURE:-}" >> "${bin}/cookiesecure" ;; esac\n` +
       `if [ "$1" = exec ]; then cat >> "${bin}/execin"; echo >> "${bin}/execin"; cat "${bin}/exec"; exit 0; fi\n` +
+      `if [ "$1" = inspect ]; then [ -f "${bin}/inspect" ] || exit 1; cat "${bin}/inspect"; exit 0; fi\n` +
       `if [ "$1" = ps ]; then case "$*" in *' -q '*) echo cid123 ;; *) cat "${bin}/ps" ;; esac; fi\nexit 0\n`,
   );
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
-  return { bin, calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  if (opts.inspect !== undefined) writeFileSync(join(bin, 'inspect'), opts.inspect);
+  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -218,6 +220,39 @@ test('update：正常时数据库、Redis 只"没起才启动、从不重建"，
   assert.match(calls[2], /up -d --no-deps --wait --wait-timeout 240 mt5-sim mt-gateway crm-app web$/);
   for (const c of calls) assert.match(c, /^compose -p crm -f .*\/compose\.yml --env-file .*\/\.env /);
   assert.match(r.stdout, /更新完成，健康检查通过/);
+});
+
+test('update（PR #29 第 2 轮 🟢1）：web 重启次数变多、被 OOM 杀过 → 告警；第一次看到、没变化、换了新容器（重启 0 次）、读不到 → 不告警', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker('crm-crm-app-1\n', resolved(), { inspect: 'aaa111 0 false\n' });
+  const alerts = () => update(home, d).stdout.split('\n').filter((l) => l.includes('告警：web'));
+  assert.deepEqual(alerts(), [], '第一次看到、重启 0 次');
+  assert.equal(readFileSync(join(home, '.web-watch'), 'utf8'), 'aaa111 0 false\n');
+  assert.match(d.calls(), /^ps -a -q --filter label=com\.docker\.compose\.project=crm --filter label=com\.docker\.compose\.service=web$/m);
+  assert.match(d.calls(), /^inspect -f \{\{\.Id\}\} \{\{\.RestartCount\}\} \{\{\.State\.OOMKilled\}\} cid123$/m);
+  // 换镜像前查一次（上次以来有没有被杀），等健康通过后再查一次（换镜像、等健康那段时间里有没有被杀）
+  const order = d.calls().split('\n').filter((l) => /^inspect |up -d --no-recreate mysql redis|--wait /.test(l)).map((l) => (l.startsWith('inspect') ? 'inspect' : l.includes('--wait') ? 'wait' : 'db'));
+  assert.deepEqual(order, ['inspect', 'db', 'wait', 'inspect']);
+  assert.deepEqual(alerts(), [], '没变化');
+  d.setInspect('aaa111 2 false\n');
+  const r = alerts();
+  assert.equal(r.length, 1, r.join('\n'));
+  assert.match(r[0], /^告警：web 上次检查以来重启了 2 次（容器 aaa111，共 2 次）/);
+  assert.deepEqual(alerts(), [], '告过一次、没再变就不再告');
+  d.setInspect('aaa111 2 true\n');
+  assert.match(alerts().join(), /告警：web 被 OOM 杀过（容器 aaa111，共重启 2 次）/);
+  assert.deepEqual(alerts(), [], 'OOMKilled 一直是 true 不重复告');
+  d.setInspect('bbb222 0 false\n');
+  assert.deepEqual(alerts(), [], '换了新容器、重启 0 次');
+  d.setInspect('ccc333 1 false\n');
+  assert.match(alerts().join(), /告警：web 重启过 1 次（容器 ccc333，第一次看到这个容器）/);
+  d.setInspect('ccc333 x false\n');
+  assert.deepEqual(alerts(), [], '读出来的不对就不管');
+  rmSync(join(d.bin, 'inspect'));
+  const last = update(home, d);
+  assert.equal(last.status, 0, last.stdout);
+  assert.doesNotMatch(last.stdout, /告警：web/);
+  assert.match(last.stdout, /更新完成，健康检查通过/, 'docker inspect 失败不影响更新');
 });
 
 test('update：换镜像后健康检查没通过（compose up --wait 失败）→ 告警、退出码 3（反向）', () => {

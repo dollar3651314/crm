@@ -1,5 +1,5 @@
 import { expect, test } from '../support/fixtures';
-import { containerState, mailsTo, resetRateLimits, sql } from '../support/backend';
+import { containerState, mailsTo, resetRateLimits, sql, webBodyTempFiles } from '../support/backend';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 
@@ -95,7 +95,7 @@ test('AC-02-04 经 Nginx：单张 10 MB + 1 字节被拒（crm-app 回 JSON 的 
   expect(sql(`SELECT COUNT(*) FROM kyc_application a JOIN customer c ON c.id = a.customer_id WHERE c.email_lc = '${email.toLowerCase()}';`)).toBe('0');
 });
 
-test('AC-02-04 经 Nginx：一次提交超过 45 MB 由 Nginx 挡下，回的也是 JSON（不是 Nginx 的 HTML 页面）；别的接口仍是 1 MB 上限', async ({ request }) => {
+test('AC-02-04 经 Nginx：一次提交超过 45 MB 由 Nginx 挡下，回的也是 JSON（不是 Nginx 的 HTML 页面）；别的接口上限 64 KB（PR #29 第 2 轮 🔴1）', async ({ request }) => {
   await register(request, 'kyc46m');
   const big = await request.post('/api/portal/kyc', {
     multipart: { ...kycForm(jpeg(10 * MB), jpeg(10 * MB)), passport: { name: 'p.jpg', mimeType: 'image/jpeg', buffer: jpeg(10 * MB) }, addressProof: { name: 'a.jpg', mimeType: 'image/jpeg', buffer: jpeg(17 * MB) } },
@@ -108,60 +108,223 @@ test('AC-02-04 经 Nginx：一次提交超过 45 MB 由 Nginx 挡下，回的也
   expect(login.status()).toBe(413);
   expect(login.headers()['content-type']).toContain('application/json');
   expect((await login.json()).code).toBe('REQUEST_TOO_LARGE');
+  // 正好 64 KB 能过 Nginx（到了 crm-app，回它的 401），多 1 个字节就是 413。最大的正常请求（通知模板，最坏约 53 KB）在这以内，依据见 web/nginx.conf
+  const body = (n: number) => { const head = '{"email":"x@example.test","password":"'; return head + 'p'.repeat(n - head.length - 2) + '"}'; };
+  const at = await request.post('/api/portal/auth/login', { data: body(64 * 1024), headers: { 'content-type': 'application/json' } });
+  expect(at.status(), await at.text()).toBe(401);
+  const over = await request.post('/api/portal/auth/login', { data: body(64 * 1024 + 1), headers: { 'content-type': 'application/json' } });
+  expect(over.status()).toBe(413);
+  expect((await over.json()).code).toBe('REQUEST_TOO_LARGE');
 });
 
 // web 被 OOM 杀的修复（PR #28 复审，CI run 49093327289）：/api/portal/kyc 不再由 Nginx 先缓冲请求体（proxy_request_buffering off），
 // 边收边转会一直占着 crm-app 的 Tomcat 线程，所以同一个 IP 同时最多 2 个、两次收到数据之间超过 15 秒就断（web/nginx.conf）。
-// 下面直接开 TCP 连接、只发一点请求体就停住，模拟慢上传；不登录（Nginx 这一层在登录检查之前）。
+// PR #29 第 2 轮 🟡2：Nginx 读请求体之前先问 crm-app 登录了没有（auth_request），没登录的立刻 401、不占名额；
+// crm-app 再按客户限同时 1 个、限上传总时长 120 秒和"过了 10 秒平均不低于 10 KB/s"（KycUploadGuard、SlowUploadValve）。
+// 下面直接开 TCP 连接、只发一点请求体就停住（或慢慢发），模拟慢上传。
 const BASE = new URL(process.env.CRM_E2E_BASE_URL || 'http://127.0.0.1:8081');
-/** 发一个 POST /api/portal/kyc 的请求头 + 1 KB 请求体（声明 20 MB），然后停住；返回连接和"收到的全部字节 / 关连接"的 Promise */
-function stalledUpload() {
+interface Held {
+  sock: net.Socket;
+  /** 收到第一段回应（状态行）时：回应文字和时刻 */
+  answered: Promise<{ text: string; at: number }>;
+  /** 连接关掉时：收到的全部回应和时刻 */
+  closed: Promise<{ text: string; at: number }>;
+  /** 收到的回应（到目前为止） */
+  text: () => string;
+}
+/** 开一个 TCP 连接发 POST 请求头（声明 declared 字节）+ 开头 first 字节的请求体，然后停住 */
+function rawPost(path: string, opts: { cookie?: string; declared: number; first: number; type?: string }): Held {
   const sock = net.connect(Number(BASE.port || 80), BASE.hostname);
   const chunks: Buffer[] = [];
+  const text = () => Buffer.concat(chunks).toString('utf8');
+  let answer: (v: { text: string; at: number }) => void = () => {};
+  const answered = new Promise<{ text: string; at: number }>((r) => (answer = r));
   const closed = new Promise<{ text: string; at: number }>((resolve) => {
-    sock.on('data', (d) => chunks.push(d));
+    sock.on('data', (d) => {
+      chunks.push(d);
+      answer({ text: text(), at: Date.now() });
+    });
     sock.on('error', () => {});
-    sock.on('close', () => resolve({ text: Buffer.concat(chunks).toString('utf8'), at: Date.now() }));
+    sock.on('close', () => {
+      answer({ text: text(), at: Date.now() });
+      resolve({ text: text(), at: Date.now() });
+    });
   });
+  const kyc = path === '/api/portal/kyc';
+  const lead = kyc ? `--x\r\nContent-Disposition: form-data; name="front"; filename="f.jpg"\r\nContent-Type: image/jpeg\r\n\r\n` : '{"email":"x@example.test","password":"';
   sock.write(
-    `POST /api/portal/kyc HTTP/1.1\r\nHost: ${BASE.host}\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: ${20 * MB}\r\n\r\n` +
-      `--x\r\nContent-Disposition: form-data; name="front"; filename="f.jpg"\r\nContent-Type: image/jpeg\r\n\r\n` +
-      'a'.repeat(1024),
+    `POST ${path} HTTP/1.1\r\nHost: ${BASE.host}\r\nContent-Type: ${opts.type ?? (kyc ? 'multipart/form-data; boundary=x' : 'application/json')}\r\n` +
+      `Content-Length: ${opts.declared}\r\n${opts.cookie ? `Cookie: crm_portal=${opts.cookie}\r\n` : ''}\r\n` + lead + 'a'.repeat(Math.max(0, opts.first - lead.length)),
   );
-  return { sock, closed };
+  return { sock, answered, closed, text };
 }
+/** 登录了的证件上传：声明 20 MB，先发 first 字节后停住 */
+const stalledUpload = (cookie: string, first = 1024) => rawPost('/api/portal/kyc', { cookie, declared: 20 * MB, first });
+/** 每 everyMs 毫秒再发 bytes 个字节，直到连接关掉 */
+function drip(h: Held, bytes: number, everyMs: number) {
+  const t = setInterval(() => { if (!h.sock.destroyed) h.sock.write('a'.repeat(bytes)); }, everyMs);
+  void h.closed.then(() => clearInterval(t));
+  return t;
+}
+/** 新开一个请求上下文、注册一个客户，返回它的门户会话（Cookie 的值） */
+async function newCustomer(playwright: import('@playwright/test').PlaywrightWorkerArgs['playwright'], tag: string) {
+  const ctx = await playwright.request.newContext({ baseURL: BASE.origin });
+  await register(ctx, tag);
+  const cookie = (await ctx.storageState()).cookies.find((c) => c.name === 'crm_portal')?.value;
+  expect(cookie, '注册后有门户会话').toBeTruthy();
+  return { ctx, cookie: cookie! };
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-test('经 Nginx：同一个 IP 已有 2 个证件上传在传时，第 3 个立即回 503 + JSON 的 BUSY（不排队、不占 crm-app 的线程）', async ({ request }) => {
-  const held = [stalledUpload(), stalledUpload()];
+test('经 Nginx：同一个 IP 已有 2 个证件上传在传时，第 3 个立即回 503 + JSON 的 BUSY（带 traceId），不排队、不占 crm-app 的线程', async ({ playwright }) => {
+  // crm-app 每个客户同时只收 1 个上传，所以占住 Nginx 的 2 个名额要 2 个客户；第 3 个人来传
+  const a = await newCustomer(playwright, 'busya');
+  const b = await newCustomer(playwright, 'busyb');
+  const c = await newCustomer(playwright, 'busyc');
+  const held = [stalledUpload(a.cookie), stalledUpload(b.cookie)];
   try {
     // 两个连接都进了 location（Nginx 已经开始往 crm-app 转）再发第 3 个
-    await new Promise((r) => setTimeout(r, 1000));
+    await sleep(1000);
     const t0 = Date.now();
-    const res = await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 });
+    const res = await c.ctx.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 });
     expect(res.status(), await res.text()).toBe(503);
     expect(res.headers()['content-type']).toContain('application/json');
-    expect((await res.json()).code).toBe('BUSY');
+    const body = await res.json();
+    expect(body.code).toBe('BUSY');
+    // 🟢3：带追踪号，是 Nginx 的 $request_id（32 位十六进制；转给 crm-app 的 X-Trace-Id 也是它，scripts/check-nginx.mjs 查配置）
+    expect(body.traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(Date.now() - t0, '应立即回，不排队').toBeLessThan(5_000);
   } finally {
     for (const h of held) h.sock.destroy();
   }
-  // 那两个断开以后名额放回：没登录的上传又能走到 crm-app（回的是它的 401，不是 Nginx 的 BUSY）
+  // 那两个断开以后名额放回：第 3 个人能传了
   await expect
-    .poll(async () => (await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 })).status(), { timeout: 10_000 })
-    .not.toBe(503);
+    .poll(async () => (await c.ctx.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 })).status(), { timeout: 10_000 })
+    .toBe(200);
+  for (const x of [a, b, c]) await x.ctx.dispose();
 });
 
-test('经 Nginx：证件上传 15 秒没有新数据就被 Nginx 断开（client_body_timeout），慢上传不能一直占着连接', async () => {
-  test.setTimeout(45_000);
+test('经 Nginx（PR #29 第 2 轮 🟡2）：没登录的证件上传立刻 401 + JSON，不等请求体、不占上传名额——3 个没登录的挂着时登录了的照样能传', async ({ playwright }) => {
+  const held = [0, 1, 2].map(() => rawPost('/api/portal/kyc', { declared: 20 * MB, first: 1024 }));
+  const me = await newCustomer(playwright, 'unauth');
+  try {
+    for (const h of held) {
+      const t0 = Date.now();
+      const { text, at } = await h.answered;
+      expect(text, text).toMatch(/^HTTP\/1\.1 401/);
+      expect(text).toContain('"code":"NOT_SIGNED_IN"');
+      expect(text).toMatch(/"traceId":"[0-9a-f]{32}"/);
+      expect(at - t0, '立刻回，不等剩下的 20 MB').toBeLessThan(3_000);
+    }
+    const res = await me.ctx.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 });
+    expect(res.status(), await res.text()).toBe(200);
+  } finally {
+    for (const h of held) h.sock.destroy();
+    await me.ctx.dispose();
+  }
+});
+
+test('经 Nginx（PR #29 第 2 轮 🟡2）：同一个客户第 2 个上传立刻回 409 UPLOAD_IN_PROGRESS', async ({ playwright }) => {
+  const me = await newCustomer(playwright, 'twice');
+  const first = stalledUpload(me.cookie);
+  try {
+    await sleep(1000);
+    const res = await me.ctx.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 });
+    expect(res.status(), await res.text()).toBe(409);
+    expect((await res.json()).code).toBe('UPLOAD_IN_PROGRESS');
+  } finally {
+    first.sock.destroy();
+    await me.ctx.dispose();
+  }
+});
+
+test('经 Nginx：证件上传 15 秒没有新数据就被 Nginx 断开（client_body_timeout），慢上传不能一直占着连接', async ({ playwright }) => {
+  test.setTimeout(60_000);
+  const me = await newCustomer(playwright, 'idle');
   const t0 = Date.now();
-  const h = stalledUpload();
+  const h = stalledUpload(me.cookie);
   const timer = setTimeout(() => h.sock.destroy(), 30_000);
   const { at } = await h.closed;
   clearTimeout(timer);
+  await me.ctx.dispose();
   const s = (at - t0) / 1000;
   // 14 秒以上（是 15 秒的超时断的，不是立即被拒）、30 秒以内（不是我们自己 destroy 的）
   expect(s, `${s} 秒后断开`).toBeGreaterThan(14);
   expect(s, `${s} 秒后断开`).toBeLessThan(29);
+});
+
+test('经 Nginx（PR #29 第 2 轮 🟡2）：每 2 秒只来 100 字节的上传（每次都在 Nginx 的 15 秒以内），过了 10 秒平均低于 10 KB/s 被 crm-app 断开、回 408', async ({ playwright }) => {
+  test.setTimeout(60_000);
+  const me = await newCustomer(playwright, 'slow');
+  const t0 = Date.now();
+  const h = stalledUpload(me.cookie);
+  drip(h, 100, 2_000);
+  const timer = setTimeout(() => h.sock.destroy(), 30_000);
+  const { text, at } = await h.answered;
+  clearTimeout(timer);
+  h.sock.destroy();
+  await me.ctx.dispose();
+  const s = (at - t0) / 1000;
+  expect(text, text).toMatch(/^HTTP\/1\.1 408/);
+  // 10 秒宽限期后第一次收到数据时断（≤ 12 秒），早于 Nginx 的 15 秒
+  expect(s, `${s} 秒后回 408`).toBeGreaterThan(9.5);
+  expect(s, `${s} 秒后回 408`).toBeLessThan(14);
+});
+
+test('经 Nginx（PR #29 第 2 轮 🟡2）：速度够（约 16 KB/s）但传了 120 秒还没完的上传被 crm-app 断开、回 408', async ({ playwright }) => {
+  test.setTimeout(170_000);
+  const me = await newCustomer(playwright, 'long');
+  const t0 = Date.now();
+  const h = stalledUpload(me.cookie, 16 * 1024);
+  drip(h, 16 * 1024, 1_000);
+  const timer = setTimeout(() => h.sock.destroy(), 150_000);
+  const { text, at } = await h.answered;
+  clearTimeout(timer);
+  h.sock.destroy();
+  await me.ctx.dispose();
+  const s = (at - t0) / 1000;
+  expect(text, text).toMatch(/^HTTP\/1\.1 408/);
+  expect(s, `${s} 秒后回 408`).toBeGreaterThan(119);
+  expect(s, `${s} 秒后回 408`).toBeLessThan(126);
+});
+
+test('经 Nginx（PR #29 第 2 轮 🟡1）：请求体超过 16 KB 后停住，Nginx 不写临时文件——证件上传边收边转，别的接口 64 KB 以内放内存', async ({ playwright }) => {
+  const me = await newCustomer(playwright, 'temp');
+  expect(webBodyTempFiles(), '开始前没有').toEqual([]);
+  // 证件上传：送 64 KB 后停住（缓冲开着时 Nginx 会先把它写进 client_temp）
+  const up = stalledUpload(me.cookie, 64 * 1024);
+  // 别的接口：送 60 KB（大于默认缓冲 16 KB、小于 64 KB）后停住
+  const api = rawPost('/api/portal/auth/login', { declared: 63 * 1024, first: 60 * 1024 });
+  try {
+    await sleep(2000);
+    expect(up.text(), '证件上传还在传（没被拒）').toBe('');
+    expect(api.text(), '登录请求还在等请求体（没被拒）').toBe('');
+    expect(webBodyTempFiles(), 'web 没打开请求体临时文件').toEqual([]);
+  } finally {
+    up.sock.destroy();
+    api.sock.destroy();
+    await me.ctx.dispose();
+  }
+});
+
+test('经 Nginx（PR #29 第 2 轮 🔴1、🟢3）：同一个 IP 已有 16 个接口请求在收请求体时，第 17 个立即回 503 BUSY（带 traceId）；断开后恢复', async ({ request }) => {
+  const held = Array.from({ length: 16 }, () => rawPost('/api/portal/auth/login', { declared: 1000, first: 100 }));
+  try {
+    await sleep(1000);
+    const res = await request.post('/api/portal/auth/login', { data: { email: 'x@example.test', password: 'x' }, timeout: 10_000 });
+    expect(res.status(), await res.text()).toBe(503);
+    const body = await res.json();
+    expect(body.code).toBe('BUSY');
+    expect(body.traceId).toMatch(/^[0-9a-f]{32}$/);
+  } finally {
+    for (const h of held) h.sock.destroy();
+  }
+  await expect
+    .poll(async () => (await request.post('/api/portal/auth/login', { data: { email: 'x@example.test', password: 'x' }, timeout: 10_000 })).status(), { timeout: 10_000 })
+    .toBe(401);
+  // 转给 crm-app 的追踪号是 Nginx 的 $request_id：客户自己带的 X-Trace-Id 被换掉（crm-app 回的是 32 位十六进制，不是客户带的）
+  const own = await request.post('/api/portal/auth/login', { data: { email: 'x@example.test', password: 'x' }, headers: { 'x-trace-id': 'e2eclienttrace0001' } });
+  expect(own.headers()['x-trace-id']).toMatch(/^[0-9a-f]{32}$/);
 });
 
 // 放在本文件最后：上面几条（含 30 MB 连发、慢上传）跑完，web 没被 OOM 杀、也没重启过（restart: unless-stopped 会把被杀的拉起来，

@@ -83,6 +83,26 @@ public class ApiExceptionHandler {
     return ResponseEntity.status(413).body(body);
   }
 
+  /**
+   * 证件上传太慢、太久（PR #29 第 2 轮 🟡2，{@code app.crm.kyc.web.SlowUploadValve}）：Tomcat 读请求体时已回 408 并关连接，
+   * 这里只是不让它落到兜底、按 500 记 ERROR 日志；别的 multipart 解析失败照旧走兜底（和以前一样）。
+   */
+  @ExceptionHandler(org.springframework.web.multipart.MultipartException.class)
+  public ResponseEntity<Map<String, Object>> badMultipart(org.springframework.web.multipart.MultipartException e) {
+    String trace = MDC.get(TraceIdFilter.MDC_KEY);
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof java.net.SocketTimeoutException) {
+        log.info("证件上传太慢被断开：{}（追踪号 {}）", t.getMessage(), trace);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", "UPLOAD_TOO_SLOW");
+        body.put("message", "上传太慢或太久，请换个网络或压缩照片后重试");
+        body.put("traceId", trace);
+        return ResponseEntity.status(408).body(body);
+      }
+    }
+    return other(e);
+  }
+
   @ExceptionHandler(Exception.class)
   public ResponseEntity<Map<String, Object>> other(Exception e) {
     String trace = MDC.get(TraceIdFilter.MDC_KEY);

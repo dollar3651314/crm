@@ -106,6 +106,27 @@ export function containerState(service: string): { oomKilled: boolean; restarts:
   return { oomKilled: oom === 'true', restarts: Number(restarts), running: running === 'true' };
 }
 
+/**
+ * web 的 Nginx 有没有把请求体写进临时文件（PR #29 第 2 轮 🟡1）：Nginx 建完临时文件马上删掉文件名、只留打开的句柄，
+ * 所以看各进程打开的文件里有没有指向 /var/cache/nginx/client_temp 的（再加上目录里现有的文件）。返回找到的，空 = 没有。
+ * 以 nginx 用户进容器读工作进程的 /proc/<pid>/fd：用 root 进去反而读不到（没有 CAP_SYS_PTRACE，readlink 静默失败、永远"没有"，
+ * 第一版就是这样，变异时去掉不缓冲也是绿的）。所以还要求每个工作进程至少读出 1 个句柄，读不出就报错，不当成"没有"。
+ */
+export function webBodyTempFiles(): string[] {
+  const out = execFileSync('docker', ['exec', '-u', 'nginx', container('web'), 'sh', '-c',
+    'find /var/cache/nginx/client_temp -type f 2>/dev/null; ' +
+    'for p in /proc/[0-9]*; do grep -q "^nginx: worker" "$p/cmdline" 2>/dev/null || continue; n=0; ' +
+    'for f in "$p"/fd/*; do l=$(readlink "$f" 2>/dev/null) || continue; n=$((n+1)); case "$l" in */client_temp/*) echo "$f -> $l";; esac; done; ' +
+    'echo "#worker ${p#/proc/} $n"; done; true'],
+  { encoding: 'utf8' }).trim();
+  const lines = out ? out.split('\n') : [];
+  const workers = lines.filter((l) => l.startsWith('#worker '));
+  if (workers.length === 0 || workers.some((w) => w.endsWith(' 0'))) {
+    throw new Error(`读不到 web 工作进程打开的文件，没法判断有没有临时文件：${workers.join('；') || '没找到工作进程'}`);
+  }
+  return lines.filter((l) => !l.startsWith('#worker '));
+}
+
 /** 在 mysql 容器里执行 SQL，返回结果（制表符分隔、无表头） */
 export function sql(statement: string): string {
   return execFileSync('docker', ['exec', '-i', container('mysql'), 'sh', '-c', 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql --default-character-set=utf8mb4 -ucrm crm -N -B'], { input: statement, encoding: 'utf8' }).trim();

@@ -5,24 +5,34 @@
 # 被杀了就停在那儿看得见），然后对它的 /api/portal/kyc 发：
 #   ① 连发 4 次约 30 MB（10 MB + 1 字节、10 MB、10 MB 三个文件，和 e2e 那条一样，crm-app 回 413 DOC_TOO_LARGE）；
 #   ② 2 个并发 × 3 轮；③ 4 个并发 1 轮（同一个 IP 超过 2 个时修好的配置回 503 BUSY）。
-# 不登录：Nginx 先缓冲请求体的那一步在登录检查之前，没登录的人一样能打（复审第 2 条）。
+# 不登录（PR #29 第 2 轮起 web 在读请求体之前先查登录，没登录的这里直接 401；要压上传本体，用 CRM_OOMCHECK_COOKIE 带一个测试环境的门户会话）。
 # 每 0.2 秒读一次临时容器的 cgroup 用量（含页缓存）记最高值，结束时再读 cgroup 自己记的峰值；打印每次的 HTTP 状态、是否被 OOM 杀。
 # 把条件调到最严（只在验证时这样，不改 compose.yml）：
 #   --tmpfs：把 Nginx 的请求体临时目录 /var/cache/nginx/client_temp 挂成 tmpfs（写进去的字节直接算容器内存）——cgroup v1 的开发机上
 #            不这样复现不出来（v1 不像 v2 那样把脏页回写卡在容器上限上）；
 #   --mem 12m：把上限再调低。
 # 用法：sudo scripts/web-upload-oom-check.sh <web 镜像> <网络> [--tmpfs] [--mem 16m]
+#      sudo scripts/web-upload-oom-check.sh <web 镜像> <网络> --path <路径> [--conns 24] [--bytes 1040000] [--hold 20] [--drip 秒] [--ips 1] [--tmpfs] [--mem 16m]
+# --path 换成"挂住的连接"（PR #29 第 2 轮 🔴1、🟡2）：同时开 --conns 个连接 POST 到 <路径>，请求头声明的长度比实际送的多 1 字节，
+#   每个送 --bytes 字节后停住（--drip N：之后每 N 秒再送 1 个字节，模拟"慢慢传"，声明的长度相应加上这些字节，挂满也送不完），挂 --hold 秒；期间每 0.2 秒采样内存，
+#   挂到一半时发一个正常请求（探针；--ips 大于 1 时从另一个地址发）看还进不进得去。最后打印每个连接收到的状态码和在第几秒收到（"-" = 挂满也没回，"关" = 没回应就断了）。
+#   --ips K：连接轮流用 K 个不同的客户端地址（临时容器的 CRM_REAL_IP_FROM 设成网络网关，连接带 X-Forwarded-For: 10.77.0.x），
+#   用来测"全站"上限；默认 1 个地址。路径是 /api/portal/kyc 时按 multipart 发，否则按 JSON 发。
+#   CRM_OOMCHECK_COOKIE：挂住的连接带的门户会话（测试环境自己登录拿的，不要用生产的）；CRM_OOMCHECK_PROBE_COOKIE：探针带的（另一个客户）。
 #   例：修复前 docker build 一份 staging 上的 web（oomt-web:before），修复后用本分支的（oomt-web:local），网络是整套的网络名
 # 退出码：0 = 没被杀、容器还在跑；1 = 被 OOM 杀或容器退出；2 = 用法错、环境不对。结束时删掉临时容器和临时文件。
 set -euo pipefail
 image=${1:-}; net=${2:-}
-[ -n "$image" ] && [ -n "$net" ] || { echo "用法：$0 <web 镜像> <网络> [--tmpfs] [--mem 16m]" >&2; exit 2; }
+if [ -z "$image" ] || [ -z "$net" ]; then echo "用法：$0 <web 镜像> <网络> [--tmpfs] [--mem 16m] [--path 路径 ...]（见文件开头）" >&2; exit 2; fi
 shift 2
-tmpfs=0; mem=16m
+tmpfs=0; mem=16m; path=; conns=24; bytes=1040000; hold=20; drip=0; ips=1
+num() { case "$2" in '' | *[!0-9]*) echo "$1 后面要给数字" >&2; exit 2 ;; esac; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --tmpfs) tmpfs=1; shift ;;
     --mem) mem=${2:?--mem 后面要给大小}; shift 2 ;;
+    --path) path=${2:?--path 后面要给路径}; case "$path" in /api/*) ;; *) echo "--path 要以 /api/ 开头" >&2; exit 2 ;; esac; shift 2 ;;
+    --conns | --bytes | --hold | --drip | --ips) num "$1" "${2:-}"; declare "${1#--}=$2"; shift 2 ;;
     *) echo "不认识的参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -32,10 +42,17 @@ name=crm-oomcheck-$$
 port=${CRM_OOMCHECK_PORT:-18089}
 dir=$(mktemp -d)
 sampler=
+# shellcheck disable=SC2329,SC2317 # 由下一行的 trap 调用
 cleanup() { [ -n "$sampler" ] && kill "$sampler" 2>/dev/null; docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$dir"; }
 trap cleanup EXIT
 
 args=(-d --name "$name" --network "$net" --memory "$mem" --memory-swap "$mem" -p "127.0.0.1:$port:80")
+# 多个客户端地址：经端口映射进来的连接在 Nginx 看来来自网络网关，只认网关传来的 X-Forwarded-For
+if [ "$ips" -gt 1 ]; then
+  gw=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$net")
+  [ -n "$gw" ] || { echo "读不到网络 $net 的网关" >&2; exit 2; }
+  args+=(-e "CRM_REAL_IP_FROM=$gw")
+fi
 # 目录的属主、权限和镜像里一样（nginx 用户写），只是放进内存
 [ "$tmpfs" = 1 ] && args+=(--tmpfs "/var/cache/nginx/client_temp:rw,size=64m,mode=1777")
 docker run "${args[@]}" "$image" >/dev/null
@@ -49,22 +66,90 @@ else
   v=1; cg=/sys/fs/cgroup/memory/docker/$id; [ -d "$cg" ] || cg=$(find /sys/fs/cgroup/memory -maxdepth 3 -type d -name "*$id*" | head -1)
   cur_f=memory.usage_in_bytes; peak_f=memory.max_usage_in_bytes
 fi
-[ -n "$cg" ] && [ -d "$cg" ] || { echo "找不到容器的 cgroup 目录" >&2; exit 2; }
+if [ -z "$cg" ] || [ ! -d "$cg" ]; then echo "找不到容器的 cgroup 目录" >&2; exit 2; fi
 echo "内核 $(uname -r)，cgroup v$v；镜像 $image；上限 $mem（含交换同值）；请求体临时目录挂 tmpfs：$([ $tmpfs = 1 ] && echo 是 || echo 否)"
 echo "启动后用量 $(( $(cat "$cg/$cur_f") / 1024 ))KB"
 # 采样：容器被杀后 cgroup 目录会消失，所以最高值写进文件
 ( max=0; while u=$(cat "$cg/$cur_f" 2>/dev/null); do [ "$u" -gt "$max" ] && { max=$u; echo "$max" > "$dir/max"; }; sleep 0.2; done ) &
 sampler=$!
 
+finish() { # 打印结果、判断死活
+  sleep 0.5
+  kill "$sampler" 2>/dev/null || true; sampler=
+  peak=$(cat "$cg/$peak_f" 2>/dev/null || true)
+  # 碰上限次数：内核在上限处回收过几次（页缓存被挤掉）；v1 是 failcnt（及含交换的 memsw.failcnt），v2 是 memory.events 的 max。
+  # 2026-12-13 开发机（内核 6.18、cgroup v1）实测：峰值已经顶到 16384 KB 时这两个计数仍是 0，v1 上以"峰值是否到上限"为准
+  if [ $v = 2 ]; then hit=$(awk '$1=="max"{print $2}' "$cg/memory.events" 2>/dev/null || true); else hit="$(cat "$cg/memory.failcnt" 2>/dev/null || echo ?) / 含交换 $(cat "$cg/memory.memsw.failcnt" 2>/dev/null || echo ?)"; fi
+  sampled=$(cat "$dir/max" 2>/dev/null || echo 0)
+  st=$(docker inspect -f 'OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$name")
+  echo "结果：$st；采样最高 $(( sampled / 1024 ))KB；cgroup 记的峰值 $([ -n "$peak" ] && echo "$(( peak / 1024 ))KB" || echo '读不到（容器已退出）')；碰上限 ${hit:-读不到} 次"
+  if [ "${1:-0}" = 1 ] || ! alive; then docker logs --tail 5 "$name" 2>&1 | sed 's/^/  日志：/'; echo "✗ web 被杀或退出了"; exit 1; fi
+  echo "✓ web 没被杀"
+  exit 0
+}
+alive() { [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; }
+
+if [ -n "$path" ]; then
+  if [ "$path" = /api/portal/kyc ]; then
+    ctype='multipart/form-data; boundary=oomcheck'
+    lead=$'--oomcheck\r\nContent-Disposition: form-data; name="front"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'
+  else
+    ctype='application/json'; lead='{"email":"'
+  fi
+  echo "挂住的连接：$conns 个 → $path，每个送 $bytes 字节后停住$([ "$drip" -gt 0 ] && echo "、之后每 $drip 秒 1 个字节")，挂 $hold 秒；客户端地址 $ips 个；带会话：$([ -n "${CRM_OOMCHECK_COOKIE:-}" ] && echo 是 || echo 否)"
+  t0=$(date +%s%N)
+  hang() { # 第几个
+    local i=$1 xff='' ck='' start now got
+    [ "$ips" -gt 1 ] && xff="X-Forwarded-For: 10.77.0.$(( i % ips + 1 ))"$'\r\n'
+    [ -n "${CRM_OOMCHECK_COOKIE:-}" ] && ck="Cookie: crm_portal=$CRM_OOMCHECK_COOKIE"$'\r\n'
+    exec 3<>"/dev/tcp/127.0.0.1/$port" || { echo "连不上@0" > "$dir/hang-$i"; return; }
+    start=$(date +%s)
+    {
+      printf 'POST %s HTTP/1.1\r\nHost: oomcheck\r\nContent-Type: %s\r\nContent-Length: %d\r\n%s%s\r\n%s' "$path" "$ctype" $(( ${#lead} + bytes + 1 + (drip > 0 ? hold / drip + 1 : 0) )) "$xff" "$ck" "$lead"
+      head -c "$bytes" /dev/zero | tr '\0' 'a'
+    } >&3 2>/dev/null || true
+    while now=$(date +%s); [ $(( now - start )) -lt "$hold" ]; do
+      # 已经有回应了（被拒、被断）就不再挂；没回应就关了的记"关"（timeout 超时退出码是 124，读到连接关是 0）
+      if got=$(timeout 1 head -c 12 <&3 2>/dev/null); then
+        [ -n "$got" ] && got=${got#HTTP/1.1 } || got=关
+        echo "$got@$(( ( $(date +%s%N) - t0 ) / 1000000000 ))" > "$dir/hang-$i"; exec 3>&-; return
+      fi
+      [ "$drip" -gt 0 ] && [ $(( (now - start) % drip )) = 0 ] && { printf 'a' >&3 2>/dev/null || true; }
+    done
+    echo "-@$hold" > "$dir/hang-$i"; exec 3>&-
+  }
+  pids=()
+  for i in $(seq 1 "$conns"); do hang "$i" & pids+=($!); done
+  sleep $(( hold / 2 ))
+  probe_xff=(); [ "$ips" -gt 1 ] && probe_xff=(-H "X-Forwarded-For: 10.77.1.1")
+  probe_ck=(); [ -n "${CRM_OOMCHECK_PROBE_COOKIE:-}" ] && probe_ck=(-H "Cookie: crm_portal=$CRM_OOMCHECK_PROBE_COOKIE")
+  if [ "$path" = /api/portal/kyc ]; then
+    { printf '\xff\xd8\xff\xe0'; head -c 2000 /dev/urandom; } > "$dir/p.jpg"
+    probe=$(curl -sS --noproxy '*' --max-time 10 -o "$dir/body-probe" -w '%{http_code}' "${probe_xff[@]}" "${probe_ck[@]}" "http://127.0.0.1:$port$path" \
+      -F docType=ID_CARD -F docNo=OOMCHECK2 -F expiry=2035-12-31 -F birthDate=1990-01-01 -F country=TH -F nationality=TH \
+      -F "front=@$dir/p.jpg;type=image/jpeg" -F "back=@$dir/p.jpg;type=image/jpeg" 2>/dev/null || printf '（连不上）')
+  else
+    probe=$(curl -sS --noproxy '*' --max-time 10 -o "$dir/body-probe" -w '%{http_code}' "${probe_xff[@]}" "${probe_ck[@]}" -H 'Content-Type: application/json' \
+      --data '{"email":"probe@example.test","password":"x"}' "http://127.0.0.1:$port$path" 2>/dev/null || printf '（连不上）')
+  fi
+  echo "  探针（第 $(( hold / 2 )) 秒、$([ "$ips" -gt 1 ] && echo "另一个地址 10.77.1.1" || echo "同一个地址")）：$probe$([ -s "$dir/body-probe" ] && printf '(%s)' "$(grep -o '"code":"[A-Z_]*"' "$dir/body-probe" | head -1 | cut -d'"' -f4)")"
+  wait "${pids[@]}" 2>/dev/null || true
+  res=(); for i in $(seq 1 "$conns"); do res+=("$(cat "$dir/hang-$i" 2>/dev/null || echo '?')"); done
+  echo "  各连接（状态码@第几秒）：${res[*]}"
+  echo "  汇总：$(printf '%s\n' "${res[@]}" | cut -d@ -f1 | sort | uniq -c | awk '{printf "%s×%s ", $2, $1}')"
+  alive || finish 1
+  finish 0
+fi
+
 # 三个文件：开头是 JPEG 的魔数，后面随机
 mk() { { printf '\xff\xd8\xff\xe0'; head -c $(( $1 - 4 )) /dev/urandom; } > "$dir/$2"; }
 mk $((10 * 1048576 + 1)) a.jpg; mk $((10 * 1048576)) b.jpg; mk $((10 * 1048576)) c.jpg
+post_ck=(); [ -n "${CRM_OOMCHECK_COOKIE:-}" ] && post_ck=(-H "Cookie: crm_portal=$CRM_OOMCHECK_COOKIE")
 post() {
-  curl -sS --noproxy '*' --max-time 30 -o "$dir/body-$1" -w '%{http_code}' "http://127.0.0.1:$port/api/portal/kyc" \
+  curl -sS --noproxy '*' --max-time 30 -o "$dir/body-$1" -w '%{http_code}' "${post_ck[@]}" "http://127.0.0.1:$port/api/portal/kyc" \
     -F docType=ID_CARD -F docNo=OOMCHECK1 -F expiry=2035-12-31 -F birthDate=1990-01-01 -F country=TH -F nationality=TH \
     -F "front=@$dir/a.jpg;type=image/jpeg" -F "back=@$dir/b.jpg;type=image/jpeg" -F "passport=@$dir/c.jpg;type=image/jpeg" 2>/dev/null || printf '（连不上）'
 }
-alive() { [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; }
 code() { printf '%s' "$1"; [ -s "$dir/body-$2" ] && printf '(%s)' "$(grep -o '"code":"[A-Z_]*"' "$dir/body-$2" | head -1 | cut -d'"' -f4)"; }
 
 dead=0
@@ -81,14 +166,4 @@ echo "① 连发 4 次（每次约 30 MB）"
 for k in 1 2 3 4; do round "连发$k" 1 || break; done
 if [ $dead = 0 ]; then echo "② 2 个并发 × 3 轮"; for k in 1 2 3; do round "并发2-$k" 2 || break; done; fi
 if [ $dead = 0 ]; then echo "③ 4 个并发 1 轮"; round "并发4" 4 || true; fi
-sleep 0.5
-kill "$sampler" 2>/dev/null || true; sampler=
-peak=$(cat "$cg/$peak_f" 2>/dev/null || true)
-# 碰上限次数：内核在上限处回收过几次（页缓存被挤掉）；v1 是 failcnt（及含交换的 memsw.failcnt），v2 是 memory.events 的 max。
-# 2026-12-13 开发机（内核 6.18、cgroup v1）实测：峰值已经顶到 16384 KB 时这两个计数仍是 0，v1 上以"峰值是否到上限"为准
-if [ $v = 2 ]; then hit=$(awk '$1=="max"{print $2}' "$cg/memory.events" 2>/dev/null || true); else hit="$(cat "$cg/memory.failcnt" 2>/dev/null || echo ?) / 含交换 $(cat "$cg/memory.memsw.failcnt" 2>/dev/null || echo ?)"; fi
-sampled=$(cat "$dir/max" 2>/dev/null || echo 0)
-st=$(docker inspect -f 'OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$name")
-echo "结果：$st；采样最高 $(( sampled / 1024 ))KB；cgroup 记的峰值 $([ -n "$peak" ] && echo "$(( peak / 1024 ))KB" || echo '读不到（容器已退出）')；碰上限 ${hit:-读不到} 次"
-if [ $dead = 1 ] || ! alive; then docker logs --tail 5 "$name" 2>&1 | sed 's/^/  日志：/'; echo "✗ web 被杀或退出了"; exit 1; fi
-echo "✓ web 没被杀"
+finish "$dead"

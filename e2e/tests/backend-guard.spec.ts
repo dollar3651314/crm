@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // D4-3 第 2 轮 🟢5：e2e 进容器改库前的保护。默认 compose 项目名 crm 和测试服一样，指到别的地址或没显式设项目名时，
-// sql / ops / resetRateLimits 一律拒绝，连 docker 都不调（报的是保护的原因，不是 docker 的错）。不连浏览器、不改库。
+// sql / ops / resetRateLimits 一律拒绝（报的是保护的原因，不是 docker 的错）。都不连浏览器、不改库。各条调不调 docker、连不连整套（PR #29 第 2 轮 🟢7 写清）：
+//   - 地址、项目名、标签、docker 地址的判断：纯函数，不调 docker；
+//   - DOCKER_HOST / docker context 指向远程：拒绝发生在调 docker ps 之前；只在临时 DOCKER_CONFIG 里用本机 docker 命令建、选 context（只写那个临时目录，不连远程）；
+//   - 最后一条"保护恢复后照常能用"：连本机整套跑一次 SELECT 1（只读），所以要整套起着。
 
 const LOCAL = { CRM_E2E_COMPOSE_PROJECT: 'crm' };
 
@@ -101,6 +104,8 @@ test('改库保护（PR #28 复审）：DOCKER_HOST 或 docker context 指向远
     }
     rmSync(cfg, { recursive: true, force: true });
   }
-  // 恢复后照常能用（本机整套）
+});
+
+test('改库保护：上一条改过的 DOCKER_HOST / DOCKER_CONTEXT / DOCKER_CONFIG 恢复后，本机整套照常能用（连整套、只读 SELECT 1）', () => {
   expect(sql('SELECT 1;')).toBe('1');
 });

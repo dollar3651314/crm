@@ -105,6 +105,15 @@ public class PortalAuthController {
     return Map.of("ok", true);
   }
 
+  /**
+   * 只答"登录了没有"（PR #29 第 2 轮 🟡2）：登录了 204，没有 401，没有响应体。Web 的 Nginx 在证件上传读请求体之前用 {@code auth_request} 问这里，
+   * 没登录的上传不占 Nginx 的上传名额、不进 crm-app。比 {@code /me} 轻：不查客户和钱包。
+   */
+  @GetMapping("/session")
+  public ResponseEntity<Void> session(@CookieValue(name = PortalSessions.COOKIE, required = false) String token) {
+    return auth.customerOf(token).isPresent() ? ResponseEntity.noContent().build() : ResponseEntity.status(401).build();
+  }
+
   @GetMapping("/me")
   public Map<String, Object> me(@CookieValue(name = PortalSessions.COOKIE, required = false) String token) {
     Long id = auth.customerOf(token).orElseThrow(() -> new BizException(401, "NOT_SIGNED_IN", "请先登录"));
