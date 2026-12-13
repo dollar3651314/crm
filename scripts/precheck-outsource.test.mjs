@@ -546,14 +546,14 @@ test('放宽：src/test/java 里 surefire 本来就不跑的类（Helper.java）
 
 test('合并和撤回：按分叉点 → head 的净差异算——加了 @Disabled 又撤回不算；从旁支合并进来的 scripts/ 改动照样不跑', () => {
   const ctx = fixture({ head: { [`${T}/OldTest.java`]: BASE_FILES[`${T}/OldTest.java`].replace('  @Test\n  void second', '  @Disabled\n  @Test\n  void second') } });
-  sh(ctx.repo, ['revert', '--no-edit', 'HEAD']);
+  sh(ctx.repo, ['-c', 'user.name=t', '-c', 'user.email=outsource@example.invalid', '-c', 'commit.gpgsign=false', 'revert', '--no-edit', 'HEAD']);
   const reverted = context(ctx.repo, 'staging', 'feat');
   assert.equal(checkLoosened(reverted).status, PASS);
   sh(ctx.repo, ['checkout', '-q', '-b', 'side', 'staging']);
   write(ctx.repo, { 'scripts/check-flag.mjs': "console.log('ok');\n" });
   commit(ctx.repo, 'side');
   sh(ctx.repo, ['checkout', '-q', 'feat']);
-  sh(ctx.repo, ['-c', 'user.name=t', '-c', 'user.email=outsource@example.invalid', 'merge', '-q', '--no-edit', 'side']);
+  sh(ctx.repo, ['-c', 'user.name=t', '-c', 'user.email=outsource@example.invalid', '-c', 'commit.gpgsign=false', 'merge', '-q', '--no-edit', 'side']);
   const merged = context(ctx.repo, 'staging', 'feat');
   const r = checkExisting(merged);
   assert.equal(r.status, FAIL);
