@@ -383,3 +383,43 @@ test('第 1 批 D4-2 员工列表按数据范围筛：选"本团队"发 dataScop
   r2.unmount();
   sessionStorage.clear();
 });
+
+/** 手机宽度（≤ 860px）：useNarrow 读 matchMedia */
+function narrowScreen() {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  onTestFinished(() => {
+    window.matchMedia = orig;
+  });
+}
+
+test('PR #27 联合审查 🟡1 手机宽度（≤ 860）员工列表每人一张卡片（LB-13）：姓名 + 状态，2FA、角色、数据范围各一行，没有表格；筛完没人给"清除筛选"', async () => {
+  narrowScreen();
+  sessionStorage.clear();
+  const t1 = { ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' };
+  loggedIn({ '/api/admin/staff': () => json([{ ...F9, dataScope: 'ALL' }, t1]), '/api/admin/staff?dataScope=OWN': () => json([]), '/api/admin/roles': () => json([]) }, SA);
+  renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  expect(screen.queryByRole('table')).toBeNull();
+  const cards = screen.getAllByTestId('staff-card');
+  expect(cards).toHaveLength(2);
+  const lines = (c: HTMLElement) => Array.from(c.children).map((x) => x.textContent?.replace(/\s+/g, ' ').trim());
+  expect(lines(cards[1])).toEqual(['T1 在职', `2FA：${t1.has2fa ? '已绑定' : '没绑'}`, `角色：${t1.roleName}`, '数据范围：本团队']);
+  expect(within(cards[0]).getByTestId('scope-cell')).toHaveTextContent('全部');
+  expect(within(cards[1]).getByRole('link', { name: 'T1' })).toHaveAttribute('href', '/staff/21');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '数据范围' }));
+  await user.click(await screen.findByTitle('名下', {}, LONG));
+  expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+  sessionStorage.clear();
+});
+
+test('PR #27 联合审查 🟡1、🟢3：数据范围一列表头、单元格都不折行（.ant-table .dl-nowrap）；空状态标题用正文颜色', () => {
+  expect(shellCss).toMatch(/\.ant-table \.dl-nowrap\{white-space:nowrap\}/);
+  expect(shellCss).toMatch(/\.empty b\{color:var\(--text\)\}/);
+  // 不许整表单元格都"可任意折行"（🔴1 审计日志宽屏被挤成逐字竖排）
+  expect(shellCss).not.toMatch(/\.dl-table[^{]*\.ant-table-cell\{[^}]*overflow-wrap:anywhere/);
+});

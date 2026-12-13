@@ -4,7 +4,7 @@ import i18n from '../i18n';
 import { MeContext, type Me } from '../auth/me';
 import { ME, apiError, json, stubApi } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
-import { clearListState } from '../listState';
+import { clearListState, useListState } from '../listState';
 import { DataList, dataScopeColumn, rangeTooLong, type DataListProps, type FilterDef, type ListState } from './DataList';
 import { spanParams } from './ListFilters';
 
@@ -265,6 +265,40 @@ test('AC-35-02 页面：记住的自定义范围超过 12 个月时不发列表�
   await screen.findByText('客户1', {}, LONG);
   expect(calls(f)).toContain(edge);
   expect(screen.queryByTestId('range-err')).toBeNull();
+});
+
+test('AC-35-02 先有数据、再改成超过 12 个月：旧的行、统计、范围小字、分页都不显示（不能翻），只有就近提示；改回 12 个月内照常查（PR #27 联合审查 🟡2）', async () => {
+  const edge = `${BASE}&from=2025-12-09&to=2026-12-09`;
+  const over = `${BASE}&from=2025-12-01&to=2026-12-09`;
+  const f = stubApi({ [BASE]: () => json(page(rows(1, 10), { total: 23, next: '1765357200000_10' })), [edge]: () => json(page(rows(31, 1))), [over]: () => json(page(rows(41, 1))) });
+  let set: (p: Partial<F>) => void = () => {};
+  function Host() {
+    const st = useListState<F>('dl-test', { q: '', sort: 'desc', size: 10 });
+    set = st[1];
+    return <DataList<Row, Stats, F> {...props({ state: st })} />;
+  }
+  render(
+    <Providers>
+      <MeContext.Provider value={{ ...ME, dataScope: 'OWN' }}>
+        <Host />
+      </MeContext.Provider>
+    </Providers>,
+  );
+  await screen.findByText('客户1', {}, LONG);
+  expect(total()).toBe('共 23 条 · 第 1 / 3 页');
+  expect(screen.getByTestId('kpi-total')).toBeInTheDocument();
+  act(() => set({ span: 'custom', from: '2025-12-01', to: '2026-12-09' }));
+  expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('自定义时间最长 12 个月，请缩短（没有查）');
+  expect(screen.queryByText('客户1')).toBeNull();
+  expect(screen.queryByTestId('kpi-total')).toBeNull();
+  expect(screen.queryByTestId('range-hint')).toBeNull();
+  expect(screen.queryByTestId('pager-total')).toBeNull();
+  expect(screen.queryByRole('button', { name: /下一页/ })).toBeNull();
+  expect(calls(f)).not.toContain(over);
+  act(() => set({ from: '2025-12-09' }));
+  await screen.findByText('客户31', {}, LONG);
+  expect(screen.queryByTestId('range-err')).toBeNull();
+  expect(calls(f)).toContain(edge);
 });
 
 test('LB-8 空状态一："还没有数据"——页面给的说明和去做的按钮，没有"清除筛选"', async () => {

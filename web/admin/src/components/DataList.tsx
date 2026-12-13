@@ -260,11 +260,13 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   };
   const filterN = filters.filter(countOf).length;
   const filtered = filterN > 0 || filters.some((d) => d.kind === 'text' && !!f[d.key]);
-  const s = data?.stats;
+  // 自定义超过 12 个月（没有查）：不显示上一次的行、统计、分页，免得看着像新范围的结果还能翻页（PR #27 联合审查 🟡2）
+  const view = tooLong ? null : data;
+  const s = view?.stats;
   const ks = s && kpis ? kpis(s) : [];
   const filtersId = `${id}-filters`;
-  const rows = data?.items ?? [];
-  const emptyNode = data && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action} /> : null;
+  const rows = view?.items ?? [];
+  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action} /> : null;
 
   const sortCol = (c: DataListColumn<T>): ColumnType<T> => {
     const { sortable, ...rest } = c;
@@ -272,8 +274,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
     return { ...rest, sorter: true, sortOrder: f.sort === 'asc' ? 'ascend' : 'descend', sortDirections: ['descend', 'ascend', 'descend'] };
   };
 
-  const pager = data && data.total > 0 && (
-    <ListPager className={narrow ? 'dl-card-pager' : undefined} total={data.total} page={page} size={f.size} hasNext={pg.hasNext}
+  const pager = view && view.total > 0 && (
+    <ListPager className={narrow ? 'dl-card-pager' : undefined} total={view.total} page={page} size={f.size} hasNext={pg.hasNext}
       onFirst={pg.reset} onPrev={pg.prev} onNext={pg.next} onSize={(size) => filter({ size } as Partial<F>)} />
   );
   const selectedRows = rows.filter((r) => selected.includes(rowKey(r)));
@@ -346,13 +348,13 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       {/* ③ 批量条：勾选后出现（LB-9） */}
       {batch && <BatchBar actions={batch} rows={selectedRows} onDone={reload} />}
       {/* ④ 表格 / 手机卡片；第一次取数用骨架屏 */}
-      {!data && loading && !tooLong ? (
+      {!view && loading && !tooLong ? (
         <div className="dl-skeleton" data-testid="list-skeleton" aria-busy="true">
           <Skeleton active title={false} paragraph={{ rows: 6 }} />
         </div>
       ) : narrow ? (
         <div className={`dl-cards ${card.listClassName ?? ''}`} data-testid={card.listTestId ?? 'dl-cards'} aria-busy={loading && !error}>
-          {loading && !error && data && <Spin className="au-cards-spin" data-testid="cards-loading" />}
+          {loading && !error && view && <Spin className="au-cards-spin" data-testid="cards-loading" />}
           {emptyNode}
           {rows.map((r) => {
             const k = rowKey(r);
@@ -370,7 +372,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
           {pager}
         </div>
       ) : (
-        data && (
+        view && (
           <div className="tbl-wrap">
             <Table<T>
               rowKey={rowKey}
@@ -476,7 +478,7 @@ export function DataScopeLabel({ v }: { v?: string | null }) {
 }
 
 export function dataScopeColumn<T>(title: string, get: (r: T) => string | null | undefined, extra: Partial<ColumnType<T>> = {}): DataListColumn<T> {
-  return { title, key: 'dataScope', className: 'nowrap', render: (_: unknown, r: T) => <DataScopeLabel v={get(r)} />, ...extra };
+  return { title, key: 'dataScope', className: 'nowrap dl-nowrap', render: (_: unknown, r: T) => <DataScopeLabel v={get(r)} />, ...extra };
 }
 
 /** 按数据范围筛选的下拉选项（全部 / 本团队 / 名下） */

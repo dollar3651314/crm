@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Empty, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { REASON_COUNT } from '../config/limits';
 import { ApiError, api, errorText } from '../api';
@@ -429,27 +429,46 @@ export function StaffListPage() {
         <Select allowClear aria-label={t('role.scope')} placeholder={t('role.scope')} value={f.dataScope} className="f-sel" data-testid="scope-filter"
           onChange={(v: string | undefined) => setF({ dataScope: v })} options={dataScopeOptions(t)} />
       </div>
-      {/* 手机宽度：紧凑行距、不按内容撑宽（不横滑），单元格里的长文字换行，四列都在屏幕内（PR #11 产品复审 🟡1，390 宽 e2e 量实际排版）。
-          宽屏也不按内容撑宽：每行有按钮那一列后，1280、1440 宽横向滚动才看得到按钮（做法 02 C45，第 1 批 D1 e2e 量出来的） */}
+      {/* 手机宽度（≤ 860）每人一张卡片（LB-13，PR #27 联合审查 🟡1）：姓名 + 状态，2FA、角色、数据范围各一行；按钮在详情页。
+          以前是 4 列小号表格，390 宽表头、状态、2FA 会被逐字折断 */}
+      {narrow ? (
+        <div className="dl-cards staff-cards" data-testid="staff-cards">
+          {rows === null && !error ? (
+            <div className="dl-skeleton" data-testid="list-skeleton" aria-busy="true" />
+          ) : rows !== null && rows.length === 0 ? (
+            f.dataScope ? <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          ) : (
+            (rows ?? []).map((r) => (
+              <div key={r.id} className="card dl-card staff-card" data-testid="staff-card">
+                <div className="staff-card-1">
+                  <Link className="dl-card-title" to={`/staff/${r.id}`}>{r.name}</Link> <StatusTag v={r.status} />
+                </div>
+                <div className="subtle">{t('staff.twofa')}{t('audit.colon')}<TwoFa r={r} /></div>
+                <div data-testid="staff-card-role">{t('staff.role')}{t('audit.colon')}{r.roleName}</div>
+                <div className="subtle">{t('role.scope')}{t('audit.colon')}<DataScopeLabel v={r.dataScope} /></div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+      /* 宽屏不按内容撑宽：每行有按钮那一列后，1280、1440 宽横向滚动才看得到按钮（做法 02 C45，第 1 批 D1 e2e 量出来的） */
       <Table<StaffRow>
         rowKey="id"
         className="staff-table"
-        size={narrow ? 'small' : undefined}
         loading={rows === null && !error}
         dataSource={rows ?? []}
         pagination={false}
         locale={f.dataScope ? { emptyText: <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> } : undefined}
         columns={[
-          // 手机上先看到 姓名、状态、2FA、角色；邮箱、最近登录、按钮只在平板以上显示（产品审查 🟢）
           { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },
           { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <StatusTag v={v} /> },
           { title: t('staff.twofa'), key: 'twofa', render: (_, r) => <TwoFa r={r} /> },
           // 角色名可能是一长串英文：宽屏只让这一列折行、定宽，别的列不折（第 1 批 D4-2 多了数据范围一列，1280 宽英文才放得下按钮）
-          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: narrow ? undefined : 200 },
-          // 数据范围（D4-2）：宽屏才有，手机上 4 列放不下（390 宽 e2e 量四列），在详情页看
-          dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope, { responsive: ['md'] }),
-          { title: t('staff.email'), dataIndex: 'email', responsive: ['md'] },
-          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', responsive: ['md'], render: (v: string | null) => v ?? '—' },
+          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200 },
+          // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
+          dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
+          { title: t('staff.email'), dataIndex: 'email' },
+          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => v ?? '—' },
           {
             title: t('staff.actions'),
             key: 'actions',
@@ -463,6 +482,7 @@ export function StaffListPage() {
           },
         ]}
       />
+      )}
       <CreateModal
         open={creating}
         onClose={() => setCreating(false)}

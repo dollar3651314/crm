@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '../support/fixtures';
+import { expectNoLayoutProblems } from '../support/layout';
 
 // 通用列表组件 DataList（第 1 批 D4-2，任务书 D4-a2）在真浏览器里：1280 / 1440 / 390 三个宽度、没空格的长串、往回翻、筛选回第 1 页；
 // 员工列表的"数据范围"一列和筛选。页面、样式、Nginx 是真的；接口换成固定数据（要凑 3 页、长串、各种数据范围，真库里一次凑不齐）。
@@ -151,6 +152,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('审计统计'));
       await inside(page, '[data-testid=pager] > *', width, label('审计分页条'));
       await noPageScroll(page, label('审计日志'));
+      // PR #27 联合审查 🔴1：宽屏有长串的行时"改了什么""原因"被挤成一两个字宽、逐字竖排——每个格子 ≥ 56px，表头、标签、按钮里的词不拆两行
+      await expectNoLayoutProblems(page, label('审计日志排版'));
 
       await page.goto('/admin/notices');
       await expect(items(page, width)).toHaveCount(10);
@@ -165,24 +168,30 @@ for (const lang of ['zh-CN', 'en'] as const) {
       if (width === 390) await page.getByTestId('filters-toggle').click();
       await inside(page, '.filters:not([hidden]) > *', width, label('通知筛选条'));
       await noPageScroll(page, label('通知中心'));
+      await expectNoLayoutProblems(page, label('通知中心排版'));
       await ctx.close();
     });
   }
 }
 
 for (const width of WIDTHS) {
-  test(`员工列表"数据范围" ${width} 宽：宽屏多一列（全部 / 本团队 / 名下）、表格不横滑、按钮在屏幕内；手机仍是 4 列；按数据范围筛发 dataScope`, async ({ browser }) => {
+  test(`员工列表"数据范围" ${width} 宽：宽屏多一列（全部 / 本团队 / 名下）、表格不横滑、按钮在屏幕内；手机每人一张卡片；词不拆两行、格子不过窄；按数据范围筛发 dataScope`, async ({ browser }) => {
     const ctx = await browser.newContext({ viewport: { width, height: 900 } });
     const page = await ctx.newPage();
     const seen = await open(page, 'zh-CN', '/staff');
     const label = (p: string) => `${width} / ${p}`;
-    await expect(page.locator('.staff-table tbody tr.ant-table-row')).toHaveCount(4);
-    const box = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
-    const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
-    expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
+    // PR #27 联合审查 🟡1：手机（≤ 860）每人一张卡片（LB-13），以前 4 列小号表格的表头、状态、2FA 被逐字折断
+    const rowsOf = () => (width === 390 ? page.getByTestId('staff-card') : page.locator('.staff-table tbody tr.ant-table-row'));
+    await expect(rowsOf()).toHaveCount(4);
     if (width === 390) {
-      await expect(page.locator('.staff-table thead th')).toHaveCount(4);
+      await expect(page.locator('.staff-table')).toHaveCount(0);
+      await expect(page.getByTestId('scope-cell')).toHaveText(['全部', '本团队', '名下', '本团队']);
+      await inside(page, '.staff-card', width, label('员工卡片'));
+      await inside(page, '.staff-card > *', width, label('员工卡片里的行'));
     } else {
+      const box = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
+      const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
       await expect(page.locator('.staff-table thead th')).toHaveCount(8);
       await expect(page.locator('.staff-table thead th').nth(4)).toHaveText('数据范围');
       await expect(page.getByTestId('scope-cell')).toHaveText(['全部', '本团队', '名下', '本团队']);
@@ -191,7 +200,8 @@ for (const width of WIDTHS) {
     await inside(page, '[data-testid=scope-filter]', width, label('数据范围筛选'));
     await page.getByRole('combobox', { name: '数据范围', exact: true }).click();
     await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle('本团队', { exact: true }).click();
-    await expect(page.locator('.staff-table tbody tr.ant-table-row')).toHaveCount(2);
+    await expectNoLayoutProblems(page, label('员工列表排版（筛选前）'));
+    await expect(rowsOf()).toHaveCount(2);
     expect(seen[seen.length - 1], label('筛选请求')).toBe('?dataScope=TEAM');
     await noPageScroll(page, label('员工列表'));
     await ctx.close();

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '../support/fixtures';
+import { expectNoLayoutProblems } from '../support/layout';
 
 // 通知中心、审计日志（第 1 批 D3a）在手机 390 和宽屏 1440、中文和英文下的实际排版：页面、样式、Nginx 是真的；接口换成固定数据
 // （要凑出长英文、长 JSON、各种类别和经办人，真库里一次凑不齐）。核对：整页不横滑；统计、筛选条在屏幕内；
@@ -99,6 +100,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await inside(page, '.topbar .bell', width, label('铃铛'));
       await noPageScroll(page, label('通知中心'));
+      // 词不拆两行、格子不过窄（PR #27 联合审查：通用排版检查，support/layout.ts）
+      await expectNoLayoutProblems(page, label('通知中心排版'));
       if (width === 390) {
         // 卡片和卡片里的每一块（类型 + 时间、内容、状态）都在屏幕内：没空格的长英文驳回原因换行，不撑宽
         await inside(page, '.nt-card', width, label('卡片'));
@@ -136,6 +139,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       }
       await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await noPageScroll(page, label('审计日志'));
+      await expectNoLayoutProblems(page, label('审计日志排版'));
       await inside(page, '[data-testid=pager]', width, label('分页条'));
       if (width === 390) {
         // 卡片：第一行做了什么 + ★，卡片和里面的每一行都在屏幕内（长英文换行，不撑宽）

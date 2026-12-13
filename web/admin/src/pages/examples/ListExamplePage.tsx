@@ -110,12 +110,13 @@ export default function ListExamplePage() {
   const [sp, setSp] = useSearchParams();
   const state = (EXAMPLE_STATES as readonly string[]).includes(sp.get('state') ?? '') ? (sp.get('state') as State) : 'normal';
   const store = useRef<Row[]>(exampleRows());
-  const tries = useRef(0);
+  // "出错"：点"重试"之前一直失败。以前按"第 1 次失败"算，开发模式 StrictMode 把取数跑两次，第 2 次就成功了，看不到出错（PR #27 联合审查 🟢1）
+  const retried = useRef(false);
   const fetcher = useMemo(() => {
-    tries.current = 0;
+    retried.current = false;
     return (url: string): Promise<Page<Row, Stats>> => {
       if (state === 'loading') return new Promise(() => {});
-      if (state === 'error' && tries.current++ === 0) return Promise.reject(new ApiError(503, 'UNAVAILABLE', ''));
+      if (state === 'error' && !retried.current) return Promise.reject(new ApiError(503, 'UNAVAILABLE', ''));
       const rows = state === 'empty' ? [] : store.current;
       return new Promise((ok) => setTimeout(() => ok(fakeFetch(rows, url)), 120));
     };
@@ -146,7 +147,9 @@ export default function ListExamplePage() {
   ];
   const status = (v: string) => <Tag color={COLOR[v]}>{t(`ex.st.${v}`)}</Tag>;
   return (
-    <div data-example={EXAMPLE_MARKER}>
+    <div data-example={EXAMPLE_MARKER} onClickCapture={(e) => {
+      if ((e.target as HTMLElement).closest('[data-testid="error"]')) retried.current = true;
+    }}>
       <div className="ph">
         <h1>{t('ex.title')}</h1>
       </div>

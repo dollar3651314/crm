@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../../Providers';
@@ -79,6 +80,26 @@ test('示例页 加载中是骨架屏；出错有"重试"，点了恢复', async
   r.unmount();
   renderAt('/_examples/list?state=error');
   expect(await screen.findByTestId('error', {}, LONG)).toHaveTextContent('出错了，请稍后再试');
+  await setupUser().click(screen.getByTestId('retry'));
+  expect(await screen.findByText('C10001', {}, LONG)).toBeInTheDocument();
+});
+
+test('示例页 出错在开发模式（StrictMode 取数跑两次）也看得到：点"重试"之前一直出错，点了才恢复（PR #27 联合审查 🟢1）', async () => {
+  loggedIn({}, { ...ME, dataScope: 'OWN' });
+  render(
+    <StrictMode>
+      <MemoryRouter initialEntries={['/_examples/list?state=error']}>
+        <Providers>
+          <App />
+        </Providers>
+      </MemoryRouter>
+    </StrictMode>,
+  );
+  expect(await screen.findByTestId('error', {}, LONG)).toHaveTextContent('出错了，请稍后再试');
+  // 两次取数都回来以后还是出错、没有数据
+  await new Promise((ok) => setTimeout(ok, 400));
+  expect(screen.getByTestId('error')).toBeInTheDocument();
+  expect(screen.queryByText('C10001')).toBeNull();
   await setupUser().click(screen.getByTestId('retry'));
   expect(await screen.findByText('C10001', {}, LONG)).toBeInTheDocument();
 });

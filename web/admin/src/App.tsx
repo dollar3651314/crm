@@ -18,10 +18,11 @@ import { AuditListPage } from './pages/AuditPage';
 import { SettingsIndex, TemplateEditPage, TemplateListPage } from './pages/TemplatePage';
 
 /**
- * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。生产构建 MODE 是 production，这个条件在构建时算成 false，
- * 示例页的模块整个不进包（examplesBuild.test.ts 构建一次生产包核对，另构建一次 test 模式当反例）。
+ * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
+ * 以后加别的构建模式（staging 等）默认没有示例页。别的模式这个条件在构建时算成 false，示例页的模块整个不进包
+ * （examplesBuild.test.ts 构建生产包、staging 模式包核对，另构建一次 test 模式当反例）。
  */
-const ListExamplePage = import.meta.env.MODE !== 'production' ? lazy(() => import('./pages/examples/ListExamplePage')) : null;
+const ListExamplePage = import.meta.env.MODE === 'development' || import.meta.env.MODE === 'test' ? lazy(() => import('./pages/examples/ListExamplePage')) : null;
 
 /** 已经做好的页（不用占位页） */
 const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings']);

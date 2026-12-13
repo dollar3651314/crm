@@ -34,6 +34,12 @@ test('生产构建（vite build，MODE = production）的包里没有示例页�
   for (const m of MARKS) expect(prod.includes(m), `生产构建里出现了 ${m}`).toBe(false);
 }, 120_000);
 
+test('别的构建模式（staging）的包里也没有示例页：条件是白名单（只有 development、test），不是"不是 production"（PR #27 联合审查 🟢2）', async () => {
+  const stg = await bundle('staging');
+  expect(stg).toContain('/api/admin/audit');
+  for (const m of MARKS) expect(stg.includes(m), `staging 构建里出现了 ${m}`).toBe(false);
+}, 120_000);
+
 test('反例：test 模式构建的包里有示例页（记号、路由、示例文字都在），检查不是空转', async () => {
   const t = await bundle('test');
   for (const m of MARKS) expect(t.includes(m), `test 构建里没有 ${m}`).toBe(true);

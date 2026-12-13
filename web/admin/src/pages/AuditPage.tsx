@@ -289,7 +289,8 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
         }}
         columns={[
           { title: t('audit.col.at'), dataIndex: 'at', className: 'nowrap', sortable: true },
-          { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <span><Bidi text={actorLabel(t, lang, r)} />{r.ip && <div className="subtle">{r.ip}</div>}</span> },
+          // 经办人、对象是名字类：长名字在定宽里折行（PR #27 联合审查 🔴1 的修法之一），不把改动、原因挤出屏幕
+          { title: t('audit.col.actor'), key: 'actor', render: (_: unknown, r) => <div className="au-name"><Bidi text={actorLabel(t, lang, r)} />{r.ip && <div className="subtle">{r.ip}</div>}</div> },
           {
             title: t('audit.col.action'),
             key: 'action',
@@ -301,9 +302,10 @@ function AuditList({ superAdmin }: { superAdmin: boolean }) {
               </div>
             ),
           },
-          { title: t('audit.col.object'), key: 'object', render: (_: unknown, r) => <ObjectCell r={r} /> },
-          { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <Changes r={r} /> },
-          { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <Bidi multiline text={v} /> : '—') },
+          { title: t('audit.col.object'), key: 'object', render: (_: unknown, r) => <div className="au-name"><ObjectCell r={r} /></div> },
+          // 改动、原因里会有没空格的长串（可以任意折行）：给最小宽度，不然宽屏这两列被挤成一两个字宽、逐字竖排（PR #27 联合审查 🔴1）；表格在自己的容器里横滑
+          { title: t('audit.col.diff'), key: 'diff', render: (_: unknown, r) => <div className="au-diff"><Changes r={r} /></div> },
+          { title: t('audit.col.reason'), dataIndex: 'reason', render: (v: string | null) => (v ? <div className="au-why"><Bidi multiline text={v} /></div> : '—') },
         ]}
       />
     </>
