@@ -3,7 +3,12 @@ import { expect, type Page } from '@playwright/test';
 // 文字对比度检查（D4-3 第 2 轮 🟡2、🟢1）：页面上看得见的 .ant-tag 和主按钮（.ant-btn-primary，禁用的不算），
 // 字色和它实际落在上面的底色（从字所在的元素往外一层层叠半透明底色，直到不透明为止）的对比度要 ≥ 4.5:1（WCAG AA 正文）。
 // 颜色一律交给浏览器换算成 sRGB（canvas 填色再读回），color-mix()、oklab() 这类写法也能算。
-// 背景图、渐变、透明度（opacity）、阴影不算——用到这些的地方这里查不准，要人看截图。
+// 跳过：宽高为 0 的元素、visibility 不是 visible 的带字元素（按带字的那个元素判，外层隐藏、里面改回 visible 的照样查）、不渲染的字（自己或任一层祖先 display:none，PR #28 复审：以前会被误报）。
+// 查不到的（这里算不准，要人看截图）：
+//   - ::before / ::after 生成的字（不是文本节点，走不到）和它们画的底色；
+//   - 不是祖先、而是靠绝对定位 / 固定定位 / 负 z-index 叠在字下面的底色（底色只沿 DOM 祖先一层层往外找，找不到就按白色算）；
+//   - 背景图、渐变、透明度（opacity）、阴影、mix-blend-mode、滤镜；
+//   - 字号、粗细不分：一律按正文的 4.5:1，大字本来 3:1 就够的也按 4.5 查（宁可多报）。
 // 已经接进 expectNoLayoutProblems（support/layout.ts）：每个排版检查都顺带查一遍；亮色、暗色都跑的在 tests/home-alerts-layout.spec.ts、tests/contrast-check.spec.ts。
 export const CONTRAST_SELECTORS = ['.ant-tag', '.ant-btn-primary:not(:disabled)'].join(', ');
 export const MIN_CONTRAST = 4.5;
@@ -46,13 +51,21 @@ export async function contrastProblems(page: Page, opts: { scope?: string; min?:
       const out: string[] = [];
       for (const el of Array.from(root.querySelectorAll(sel))) {
         const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0 || getComputedStyle(el).visibility === 'hidden') continue;
+        // visibility 不在这里判：它会被子元素改回 visible（隐藏的标签里 visibility:visible 的字照样显示），按每个带字元素判
+        if (r.width === 0 || r.height === 0) continue;
         // 元素里每个直接带字的元素（字可能在里面的 span 里，颜色也可能不同）
         const owners = new Set<Element>();
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) if ((n.textContent ?? '').trim() && n.parentElement) owners.add(n.parentElement);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!(n.textContent ?? '').trim() || !n.parentElement) continue;
+          // 不渲染的字（自己或祖先 display:none）没有排版框，不查
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          if (range.getClientRects().length === 0) continue;
+          owners.add(n.parentElement);
+        }
         for (const o of owners) {
-          if (getComputedStyle(o).visibility === 'hidden') continue;
+          if (getComputedStyle(o).visibility !== 'visible') continue;
           const bg = bgOf(o);
           const fg = over(rgba(getComputedStyle(o).color), bg);
           const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);

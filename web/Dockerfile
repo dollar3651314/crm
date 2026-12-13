@@ -5,6 +5,8 @@ FROM nginx:1.28.3-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a1714
 RUN sed -i 's/^worker_processes .*/worker_processes  2;/' /etc/nginx/nginx.conf && grep -q '^worker_processes  2;' /etc/nginx/nginx.conf
 # 站点内容（location）放 crm-site.conf；server 块（只听 80，或域名 + HTTPS）由 tls.sh 启动时生成到 conf.d/default.conf
 COPY nginx.conf /etc/nginx/crm-site.conf
+# http 级别的设置：证件上传的连接数区、只听 127.0.0.1:8079 的健康检查（web 被 OOM 杀的修复，PR #28 复审）
+COPY http.conf /etc/nginx/conf.d/crm-http.conf
 COPY --chmod=755 tls.sh /docker-entrypoint.d/50-crm-tls.sh
 # 上一层代理的地址由环境变量 CRM_REAL_IP_FROM 给（默认空 = 不认任何 X-Forwarded-For），启动时生成配置
 COPY --chmod=755 real-ip.sh /docker-entrypoint.d/40-crm-real-ip.sh

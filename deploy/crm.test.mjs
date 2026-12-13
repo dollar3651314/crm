@@ -288,7 +288,7 @@ test('update：读不到解析后的配置（compose config 失败或输出不�
   }
 });
 
-test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway 有健康检查、web 等 crm-app 健康', (t) => {
+test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
     // CI 上必须有 docker compose：没有就失败，不跳过（PR #10 测试审查 🟡6）
@@ -327,6 +327,13 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   assert.equal(svcs.redis.mem_limit, String(10 * MB));
   assert.equal(svcs.redis.memswap_limit, String(10 * MB));
   assert.equal(svcs.redis.restart, 'on-failure');
+  // web（PR #28 复审：CI 上被 OOM 杀后一直没起来）：被杀后自己起来、有健康检查（只访问容器里 127.0.0.1:8079 的 /healthz），上限仍是 16 MB、不用交换
+  assert.equal(svcs.web.restart, 'unless-stopped');
+  assert.deepEqual(svcs.web.healthcheck.test, ['CMD', 'wget', '-q', '-O', '/dev/null', '-T', '3', 'http://127.0.0.1:8079/healthz']);
+  assert.equal(svcs.web.mem_limit, String(16 * MB));
+  assert.equal(svcs.web.memswap_limit, String(16 * MB));
+  // 整套合计仍是 950 MB（不靠 update 的输出：通过时它不打印合计）
+  assert.equal(Object.values(svcs).reduce((n, v) => n + Number(v.mem_limit), 0), 950 * MB);
 });
 
 test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {

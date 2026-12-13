@@ -482,7 +482,7 @@ cmd_update() {
   # 数据库、Redis：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
   "${dc[@]}" up -d --no-recreate mysql redis
   "${dc[@]}" pull "${APP_SERVICES[@]}"
-  # 换完等健康检查通过（PR #6 测试 🟡）：crm-app、mt-gateway 在 compose 里有健康检查，--wait 等到 healthy 才返回，超时或不健康就告警
+  # 换完等健康检查通过（PR #6 测试 🟡）：crm-app、mt-gateway、web（PR #28 复审起）在 compose 里有健康检查，--wait 等到 healthy 才返回，超时或不健康就告警
   local wait_s="${CRM_HEALTH_WAIT_S:-240}"
   if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${APP_SERVICES[@]}"; then
     alert "换镜像后 ${wait_s} 秒内健康检查没通过（看 docker compose -p crm ps 和 logs crm-app）"

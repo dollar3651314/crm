@@ -1,4 +1,5 @@
-// e2e 直接碰后端的几件事（只对本机 / CI 用 Docker Compose 起的整套；不是本机地址、没显式设项目名就拒绝，见 localStackRefusal）：
+// e2e 直接碰后端的几件事（只对本机 / CI 用 Docker Compose 起的整套；不是本机地址、没显式设项目名、docker 连的不是本机、
+// 项目名是 crm 而容器不是用 compose.build.yml 起的，都拒绝，见 localStackRefusal、endpointRefusal、labelRefusal）：
 //   - 造员工：docker exec 进 mysql 容器写 staff（密码是下面固定的测试密码的 BCrypt；2FA 密钥用 CRM_TOTP_KEY 加密：起整套时随机生成、同一个值也给了 crm-app，仓库里没有）
 //   - 服务器命令进容器的那一半：docker exec 进 crm-app 容器，用容器里的令牌调 /internal/ops/…（和 deploy/crm 的 ops_call 一样）
 //   - 读假邮箱：mt5-sim 的 GET /sim/mails（compose.build.yml 把 8095 映射到本机）
@@ -8,11 +9,14 @@ import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const LOCAL_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
+/** 服务器上的 compose 项目名（项目地图第 4 节第 10 条：固定 crm，不能改）；本机、CI 用它时要多一道核对，见 serverProjectRefusal */
+const SERVER_PROJECT = 'crm';
 /**
- * 进容器改库、调 /internal/ops、清 Redis 之前的保护（D4-3 第 2 轮 🟢5）：只对本机起的整套做。
- * 默认项目名 crm 和测试服上的一样，有人把 CRM_E2E_BASE_URL 指到测试服、或者直接在测试服上跑，会改到真实库。所以：
+ * 进容器改库、调 /internal/ops、清 Redis 之前的保护，只看环境变量的那一半（D4-3 第 2 轮 🟢5；PR #28 复审加 DOCKER_HOST）：只对本机起的整套做。
  *   - 地址（CRM_E2E_BASE_URL，不设就是 playwright.config.ts 的默认 http://127.0.0.1:8081）不是 127.0.0.1 / localhost / [::1]，拒绝；
- *   - 没有显式设 CRM_E2E_COMPOSE_PROJECT（CI 设成 crm，本机设成自己起整套时的 -p 项目名），拒绝。
+ *   - 没有显式设 CRM_E2E_COMPOSE_PROJECT（自己起整套时 docker compose -p 的项目名），拒绝；
+ *   - DOCKER_HOST 设了、又不是本机的 unix 套接字（tcp://、ssh:// 等，哪怕写的是 127.0.0.1：可能是到服务器的隧道），拒绝。
+ * docker context 指向远程、项目名是 crm 时的容器标签，要调 docker 才知道，见 endpointRefusal、labelRefusal（container() 里按这个顺序查）。
  * 返回拒绝原因（null = 可以）。每次调用时读环境变量，测试里可以换着设。
  */
 export function localStackRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -24,8 +28,55 @@ export function localStackRefusal(env: NodeJS.ProcessEnv = process.env): string 
     return `不在本机整套上，拒绝进容器改库：CRM_E2E_BASE_URL 不是合法地址（${base}）`;
   }
   if (!LOCAL_HOSTS.includes(host)) return `不在本机整套上，拒绝进容器改库：CRM_E2E_BASE_URL 的主机是 ${host}，只允许 ${LOCAL_HOSTS.join(' / ')}`;
-  if (!env.CRM_E2E_COMPOSE_PROJECT) return '拒绝进容器改库：没有显式设 CRM_E2E_COMPOSE_PROJECT（本机起整套时用的 compose 项目名；CI 设成 crm）';
+  if (!env.CRM_E2E_COMPOSE_PROJECT) return '拒绝进容器改库：没有显式设 CRM_E2E_COMPOSE_PROJECT（本机起整套时 docker compose -p 用的项目名）';
+  if (env.DOCKER_HOST) {
+    const r = dockerEndpointRefusal(env.DOCKER_HOST);
+    if (r) return `${r}（来自环境变量 DOCKER_HOST）`;
+  }
   return null;
+}
+
+/** docker 连的是不是本机：只认 unix:// 套接字（Windows 本机是 npipe://）。tcp://、ssh:// 一律拒绝——指向 127.0.0.1 的 tcp 也可能是到服务器的隧道 */
+export function dockerEndpointRefusal(endpoint: string): string | null {
+  if (/^unix:\/\/\/./.test(endpoint) || /^npipe:\/\/\/\/\.\/pipe\/./.test(endpoint)) return null;
+  return `不在本机整套上，拒绝进容器改库：docker 连的是 ${endpoint || '（空）'}，只允许本机的 unix:// 套接字`;
+}
+
+/**
+ * 项目名是 crm（和服务器上的一样）时多一道：容器必须是用 compose.build.yml 从源码构建起来的（本机、CI 都是这样起；服务器上从来不用这份，
+ * 只用 compose.yml，见项目地图第 4 节第 10 条）。看的是 compose 自己写在容器上的标签 com.docker.compose.project.config_files（逗号分隔的完整路径）。
+ * 其他项目名不查这一条（服务器上只有 crm）。labels 是 docker inspect 出来的容器标签。
+ */
+export function serverProjectRefusal(project: string, labels: Record<string, string> | null | undefined): string | null {
+  if (project !== SERVER_PROJECT) return null;
+  const files = (labels?.['com.docker.compose.project.config_files'] ?? '').split(',').map((f) => f.trim().split(/[\\/]/).pop());
+  if (files.includes('compose.build.yml')) return null;
+  return `拒绝进容器改库：项目名 ${project} 和服务器上的一样，而这个容器不是用 deploy/compose.build.yml 起的（容器标签 com.docker.compose.project.config_files 里没有它）。本机自己起整套请换一个项目名，并用同一个名字设 CRM_E2E_COMPOSE_PROJECT`;
+}
+
+/** 当前 docker 连的地址：DOCKER_HOST 设了就是它；没设时是 docker context 里选中的那个（DOCKER_CONTEXT 或 docker context use 选的） */
+function currentDockerEndpoint(): string {
+  return execFileSync('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], { encoding: 'utf8' }).trim();
+}
+// 同一组环境变量只查一次（每条 sql 都调 docker 太慢）；换了 DOCKER_HOST / DOCKER_CONTEXT / DOCKER_CONFIG 就重查
+const checkedEndpoints = new Map<string, string | null>();
+const checkedContainers = new Map<string, string | null>();
+/** docker 连的地址（含 docker context）是不是本机：在调任何 docker ps / exec 之前查。返回拒绝原因（null = 可以） */
+function endpointRefusal(): string | null {
+  const key = [process.env.DOCKER_HOST, process.env.DOCKER_CONTEXT, process.env.DOCKER_CONFIG].join('\n');
+  if (!checkedEndpoints.has(key)) {
+    const r = dockerEndpointRefusal(currentDockerEndpoint());
+    checkedEndpoints.set(key, r && `${r}（docker context：${process.env.DOCKER_CONTEXT || '当前选中的'}）`);
+  }
+  return checkedEndpoints.get(key)!;
+}
+/** 项目名是 crm 时核对容器标签（见 serverProjectRefusal）；每个容器只查一次 */
+function labelRefusal(id: string): string | null {
+  if (!checkedContainers.has(id)) {
+    const labels = JSON.parse(execFileSync('docker', ['inspect', '--format', '{{json .Config.Labels}}', id], { encoding: 'utf8' }));
+    checkedContainers.set(id, serverProjectRefusal(process.env.CRM_E2E_COMPOSE_PROJECT!, labels));
+  }
+  return checkedContainers.get(id)!;
 }
 const SIM = process.env.CRM_E2E_SIM_URL || 'http://127.0.0.1:8095';
 /** 2FA 加密钥匙：和 crm-app 用的同一个 CRM_TOTP_KEY（CI 起整套时随机生成；本机跑先 export 同一个值再 docker compose up）。PR #8 运维安全 🟡3：不用仓库里的常量 */
@@ -38,13 +89,22 @@ function totpKey(): Buffer {
 export const E2E_PASSWORD = 'e2e-only-Passw0rd!';
 const E2E_PASSWORD_BCRYPT = '$2a$10$oe.h.Nzl9ThsdaW1DQTJpOculJloUYLinMj4wZ6PkERiXphqDVoce';
 
-const container = (service: string) => {
-  const refusal = localStackRefusal();
+const container = (service: string, all = false) => {
+  const refusal = localStackRefusal() ?? endpointRefusal();
   if (refusal) throw new Error(refusal);
-  const id = execFileSync('docker', ['ps', '-q', '-f', `label=com.docker.compose.project=${process.env.CRM_E2E_COMPOSE_PROJECT}`, '-f', `label=com.docker.compose.service=${service}`], { encoding: 'utf8' }).trim().split('\n')[0];
+  const id = execFileSync('docker', ['ps', ...(all ? ['-a'] : []), '-q', '-f', `label=com.docker.compose.project=${process.env.CRM_E2E_COMPOSE_PROJECT}`, '-f', `label=com.docker.compose.service=${service}`], { encoding: 'utf8' }).trim().split('\n')[0];
   if (!id) throw new Error(`${service} 容器没在跑`);
+  const r = labelRefusal(id);
+  if (r) throw new Error(r);
   return id;
 };
+
+/** 容器有没有被 OOM 杀过、重启过几次、现在在不在跑（只读 docker inspect；被杀后停着的也找得到） */
+export function containerState(service: string): { oomKilled: boolean; restarts: number; running: boolean } {
+  const raw = execFileSync('docker', ['inspect', '--format', '{{json .State.OOMKilled}} {{.RestartCount}} {{json .State.Running}}', container(service, true)], { encoding: 'utf8' }).trim();
+  const [oom, restarts, running] = raw.split(' ');
+  return { oomKilled: oom === 'true', restarts: Number(restarts), running: running === 'true' };
+}
 
 /** 在 mysql 容器里执行 SQL，返回结果（制表符分隔、无表头） */
 export function sql(statement: string): string {

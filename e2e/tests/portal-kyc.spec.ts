@@ -1,5 +1,6 @@
 import { expect, test } from '../support/fixtures';
-import { mailsTo, resetRateLimits, sql } from '../support/backend';
+import { containerState, mailsTo, resetRateLimits, sql } from '../support/backend';
+import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 
 // 门户"注册 + KYC"经 Nginx 走一遍（第 2 批 PR-③ 第 2 轮 🟡3、🟡9）：只用接口（门户的认证页面还没交付），
@@ -107,4 +108,65 @@ test('AC-02-04 经 Nginx：一次提交超过 45 MB 由 Nginx 挡下，回的也
   expect(login.status()).toBe(413);
   expect(login.headers()['content-type']).toContain('application/json');
   expect((await login.json()).code).toBe('REQUEST_TOO_LARGE');
+});
+
+// web 被 OOM 杀的修复（PR #28 复审，CI run 49093327289）：/api/portal/kyc 不再由 Nginx 先缓冲请求体（proxy_request_buffering off），
+// 边收边转会一直占着 crm-app 的 Tomcat 线程，所以同一个 IP 同时最多 2 个、两次收到数据之间超过 15 秒就断（web/nginx.conf）。
+// 下面直接开 TCP 连接、只发一点请求体就停住，模拟慢上传；不登录（Nginx 这一层在登录检查之前）。
+const BASE = new URL(process.env.CRM_E2E_BASE_URL || 'http://127.0.0.1:8081');
+/** 发一个 POST /api/portal/kyc 的请求头 + 1 KB 请求体（声明 20 MB），然后停住；返回连接和"收到的全部字节 / 关连接"的 Promise */
+function stalledUpload() {
+  const sock = net.connect(Number(BASE.port || 80), BASE.hostname);
+  const chunks: Buffer[] = [];
+  const closed = new Promise<{ text: string; at: number }>((resolve) => {
+    sock.on('data', (d) => chunks.push(d));
+    sock.on('error', () => {});
+    sock.on('close', () => resolve({ text: Buffer.concat(chunks).toString('utf8'), at: Date.now() }));
+  });
+  sock.write(
+    `POST /api/portal/kyc HTTP/1.1\r\nHost: ${BASE.host}\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: ${20 * MB}\r\n\r\n` +
+      `--x\r\nContent-Disposition: form-data; name="front"; filename="f.jpg"\r\nContent-Type: image/jpeg\r\n\r\n` +
+      'a'.repeat(1024),
+  );
+  return { sock, closed };
+}
+
+test('经 Nginx：同一个 IP 已有 2 个证件上传在传时，第 3 个立即回 503 + JSON 的 BUSY（不排队、不占 crm-app 的线程）', async ({ request }) => {
+  const held = [stalledUpload(), stalledUpload()];
+  try {
+    // 两个连接都进了 location（Nginx 已经开始往 crm-app 转）再发第 3 个
+    await new Promise((r) => setTimeout(r, 1000));
+    const t0 = Date.now();
+    const res = await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 });
+    expect(res.status(), await res.text()).toBe(503);
+    expect(res.headers()['content-type']).toContain('application/json');
+    expect((await res.json()).code).toBe('BUSY');
+    expect(Date.now() - t0, '应立即回，不排队').toBeLessThan(5_000);
+  } finally {
+    for (const h of held) h.sock.destroy();
+  }
+  // 那两个断开以后名额放回：没登录的上传又能走到 crm-app（回的是它的 401，不是 Nginx 的 BUSY）
+  await expect
+    .poll(async () => (await request.post('/api/portal/kyc', { multipart: kycForm(jpeg(1024), jpeg(1024)), timeout: 10_000 })).status(), { timeout: 10_000 })
+    .not.toBe(503);
+});
+
+test('经 Nginx：证件上传 15 秒没有新数据就被 Nginx 断开（client_body_timeout），慢上传不能一直占着连接', async () => {
+  test.setTimeout(45_000);
+  const t0 = Date.now();
+  const h = stalledUpload();
+  const timer = setTimeout(() => h.sock.destroy(), 30_000);
+  const { at } = await h.closed;
+  clearTimeout(timer);
+  const s = (at - t0) / 1000;
+  // 14 秒以上（是 15 秒的超时断的，不是立即被拒）、30 秒以内（不是我们自己 destroy 的）
+  expect(s, `${s} 秒后断开`).toBeGreaterThan(14);
+  expect(s, `${s} 秒后断开`).toBeLessThan(29);
+});
+
+// 放在本文件最后：上面几条（含 30 MB 连发、慢上传）跑完，web 没被 OOM 杀、也没重启过（restart: unless-stopped 会把被杀的拉起来，
+// 后面的用例照样能过，所以要单独查）
+test('经 Nginx：证件上传的用例跑完，web 容器没被 OOM 杀、没重启过', () => {
+  const st = containerState('web');
+  expect(st, JSON.stringify(st)).toEqual({ oomKilled: false, restarts: 0, running: true });
 });
