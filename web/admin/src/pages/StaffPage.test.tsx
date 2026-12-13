@@ -306,3 +306,178 @@ test('原因按换行显示（Amos 2026-12-11）：Bidi multiline 的样式是 w
   expect(shellCss).toMatch(/\.bidi\{unicode-bidi:isolate\}/);
   expect(shellCss).toMatch(/\.bidi-ml\{white-space:pre-line;overflow-wrap:anywhere\}/);
 });
+
+/** 宽屏（≥ 768 的 md 断点成立、不是 ≤ 860 的手机）：antd 的 responsive 列按 matchMedia 显示（setupTests 的默认替身一律不匹配，md 列不出来） */
+function wide() {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: /min-width/.test(q), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  onTestFinished(() => {
+    window.matchMedia = orig;
+  });
+}
+
+test('第 1 批 D4-2 员工列表"数据范围"一列：角色上的数据范围（全部 / 本团队 / 名下），后端没给的写"—"；详情页也有；英文', async () => {
+  wide();
+  const t1 = { ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' };
+  const o1 = { ...F9, id: 22, name: 'O1', email: 'o1@example.test', dataScope: 'OWN' };
+  loggedIn({ '/api/admin/staff': () => json([{ ...F9, dataScope: 'ALL' }, t1, o1, { ...F9, id: 23, name: 'N1', email: 'n1@example.test' }]), '/api/admin/roles': () => json([]), '/api/admin/staff/21': () => json(detail(t1)) }, SA);
+  const r = renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  const heads = screen.getAllByRole('columnheader').map((h) => h.textContent);
+  expect(heads.slice(0, 5)).toEqual(['姓名', '状态', '2FA', '角色', '数据范围']);
+  const table = screen.getByRole('table');
+  const cell = (name: string) => within(within(table).getByRole('link', { name }).closest('tr') as HTMLElement).getAllByRole('cell')[4].textContent;
+  expect([cell('F9'), cell('T1'), cell('O1'), cell('N1')]).toEqual(['全部', '本团队', '名下', '—']);
+  r.unmount();
+  const d = renderAt('/staff/21');
+  expect(await screen.findByText('t1@example.test', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('数据范围').closest('tr')).toHaveTextContent('数据范围本团队');
+  d.unmount();
+  await i18n.changeLanguage('en');
+  renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)[4]).toBe('Data scope');
+  expect(screen.getAllByTestId('scope-cell').map((x) => x.textContent)).toEqual(['All', 'My team', 'Own customers']);
+});
+
+test('第 1 批 D4-2 员工列表按数据范围筛：选"本团队"发 dataScope=TEAM；筛完没人写"没有符合筛选条件的结果"、给"清除筛选"，点了回到不带参数的请求；筛选记在这次会话', async () => {
+  sessionStorage.clear();
+  const team = '/api/admin/staff?dataScope=TEAM';
+  const own = '/api/admin/staff?dataScope=OWN';
+  const f = loggedIn({
+    '/api/admin/staff': () => json([F9, { ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' }]),
+    [team]: () => json([{ ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' }]),
+    [own]: () => json([]),
+    '/api/admin/roles': () => json([]),
+  }, SA);
+  const r = renderAt('/staff');
+  await screen.findByRole('link', { name: 'F9' }, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '数据范围' }));
+  await screen.findByRole('listbox', {}, LONG);
+  const shown = Array.from(document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')).map((o) => o.getAttribute('title'));
+  expect(shown).toEqual(['全部', '本团队', '名下']);
+  await user.click(await screen.findByTitle('本团队', {}, LONG));
+  await vi.waitFor(() => expect(screen.queryByRole('link', { name: 'F9' })).toBeNull(), LONG);
+  expect(screen.getByRole('link', { name: 'T1' })).toBeInTheDocument();
+  expect(f.mock.calls.map(([u]) => u)).toContain(team);
+  // 统计卡按筛选后的结果（LB-3）
+  expect(screen.getByTestId('kpi-all')).toHaveTextContent('1');
+  r.unmount();
+  // 记在这次会话：回来还是"本团队"
+  f.mockClear();
+  const r2 = renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  expect(f.mock.calls.map(([u]) => u)).toContain(team);
+  expect(f.mock.calls.map(([u]) => u)).not.toContain('/api/admin/staff');
+  await user.click(screen.getByRole('combobox', { name: '数据范围' }));
+  await user.click(await screen.findByTitle('名下', {}, LONG));
+  expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+  f.mockClear();
+  await user.click(screen.getByTestId('clear-filters'));
+  await screen.findByRole('link', { name: 'F9' }, LONG);
+  expect(f.mock.calls.map(([u]) => u)).toContain('/api/admin/staff');
+  r2.unmount();
+  sessionStorage.clear();
+});
+
+/** 手机宽度（≤ 860px）：useNarrow 读 matchMedia */
+function narrowScreen() {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  onTestFinished(() => {
+    window.matchMedia = orig;
+  });
+}
+
+test('PR #27 联合审查 🟡1 手机宽度（≤ 860）员工列表每人一张卡片（LB-13）：姓名 + 状态，2FA、角色、数据范围各一行，没有表格；筛完没人给"清除筛选"', async () => {
+  narrowScreen();
+  sessionStorage.clear();
+  const t1 = { ...F9, id: 21, name: 'T1', email: 't1@example.test', dataScope: 'TEAM' };
+  loggedIn({ '/api/admin/staff': () => json([{ ...F9, dataScope: 'ALL' }, t1]), '/api/admin/staff?dataScope=OWN': () => json([]), '/api/admin/roles': () => json([]) }, SA);
+  renderAt('/staff');
+  await screen.findByRole('link', { name: 'T1' }, LONG);
+  expect(screen.queryByRole('table')).toBeNull();
+  const cards = screen.getAllByTestId('staff-card');
+  expect(cards).toHaveLength(2);
+  const lines = (c: HTMLElement) => Array.from(c.children).map((x) => x.textContent?.replace(/\s+/g, ' ').trim());
+  expect(lines(cards[1])).toEqual(['T1 在职', `2FA：${t1.has2fa ? '已绑定' : '没绑'}`, `角色：${t1.roleName}`, '数据范围：本团队']);
+  expect(within(cards[0]).getByTestId('scope-cell')).toHaveTextContent('全部');
+  // 2FA、角色、数据范围三行：标签灰（.subtle）、值正文色（行本身不是 .subtle）（PR #27 第 3 轮复审 🟢E）
+  for (const line of Array.from(cards[1].children).slice(1)) {
+    expect(line).not.toHaveClass('subtle');
+    expect(line.firstElementChild).toHaveClass('subtle');
+    expect(line.firstElementChild?.textContent).toMatch(/^(2FA|角色|数据范围)：$/);
+  }
+  expect(within(cards[1]).getByRole('link', { name: 'T1' })).toHaveAttribute('href', '/staff/21');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '数据范围' }));
+  await user.click(await screen.findByTitle('名下', {}, LONG));
+  expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+  sessionStorage.clear();
+});
+
+test('PR #27 第 3 轮复审 🟢E 手机宽度员工列表加载中是骨架屏（和 DataList 一样），不是空框', async () => {
+  narrowScreen();
+  loggedIn({ '/api/admin/staff': () => new Promise(() => {}), '/api/admin/roles': () => json([]) }, SA);
+  renderAt('/staff');
+  const sk = await screen.findByTestId('list-skeleton', {}, LONG);
+  expect(sk.querySelector('.ant-skeleton')).not.toBeNull();
+  expect(screen.queryAllByTestId('staff-card')).toHaveLength(0);
+});
+
+test('PR #27 联合审查 🟡1、🟢3：数据范围一列表头、单元格都不折行（.ant-table .dl-nowrap）；空状态标题用正文颜色', () => {
+  expect(shellCss).toMatch(/\.ant-table \.dl-nowrap\{white-space:nowrap\}/);
+  expect(shellCss).toMatch(/\.empty b\{color:var\(--text\)\}/);
+  // 不许整表单元格都"可任意折行"（🔴1 审计日志宽屏被挤成逐字竖排）：见下一条（PR #27 第 3 轮复审 🟢C 放宽了匹配）
+  expect(cellWrapRules(shellCss)).toEqual([]);
+});
+
+/**
+ * 找出"让 DataList 表格的格子可以任意断开"的 CSS 规则：选择器里有 DataList 的表格（.dl-table，以及只给 DataList 用的 .au-table、.nt-table），
+ * 并且落在格子上（td、th、.ant-table-cell、tr、tbody、thead、table、整张 .ant-table——这些都会继承到格子），声明里有
+ * overflow-wrap / word-wrap: anywhere 或 break-word、word-break: break-all 或 break-word。@media 里的也算；注释不算。
+ * 不算：落在格子里某个块上的（.au-name 等，页面自己标、自己给最小宽度）。
+ */
+function cellWrapRules(css: string): string[] {
+  const out: string[] = [];
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const m of noComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const body = m[2].replace(/\s+/g, '');
+    if (!/(overflow-wrap|word-wrap):(anywhere|break-word)|word-break:(break-all|break-word)/i.test(body)) continue;
+    for (const sel of m[1].split(',').map((x) => x.trim().replace(/^@media[^{]*$/, ''))) {
+      if (!/\.(dl|au|nt)-table\b/.test(sel)) continue;
+      // 最后一段（真正被选中的元素）是格子或整张表 → 会让格子断开
+      const last = sel.split(/[\s>+~]+/).filter(Boolean).pop() ?? '';
+      if (/^(td|th|tr|tbody|thead|table)\b|\.ant-table(-cell|-tbody|-thead|-row|-container|-content)?\b|\.(dl|au|nt)-table\b/.test(last)) out.push(`${sel}{${m[2].trim()}}`);
+    }
+  }
+  return out;
+}
+
+test('PR #27 第 3 轮复审 🟢C：cellWrapRules 抓得到各种写法的"格子可任意断开"（反例），不误报落在格子里块上的规则（正例）', () => {
+  const bad = [
+    '.dl-table td{overflow-wrap:anywhere}',
+    '.dl-table .ant-table .ant-table-cell{overflow-wrap: anywhere}',
+    '.dl-table th{word-break:break-all}',
+    '@media (min-width:861px){.x{color:red}.au-table .ant-table-tbody > tr > td{word-break: break-all}}',
+    '.nt-table tbody{overflow-wrap:break-word}',
+    '.dl-table{word-wrap:anywhere}',
+    '.a, .dl-table .ant-table{word-break:break-word}',
+  ];
+  for (const b of bad) expect(cellWrapRules(b), b).toHaveLength(1);
+  const ok = [
+    '.au-table .au-name{overflow-wrap:anywhere}',
+    '.dl-table td{white-space:nowrap}',
+    '/* .dl-table td{overflow-wrap:anywhere} */',
+    '.staff-table .ant-table .staff-role{overflow-wrap:anywhere}',
+    '.dl-card{overflow-wrap:anywhere;word-break:break-word}',
+  ];
+  for (const g of ok) expect(cellWrapRules(g), g).toEqual([]);
+});

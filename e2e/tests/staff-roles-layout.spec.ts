@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '../support/fixtures';
+import { expectNoLayoutProblems } from '../support/layout';
 
 // 员工与角色（第 1 批 D1）在手机 390 和宽屏 1440、中文和英文下的实际排版：在真浏览器里量，不只看 CSS 属性。
 // 页面、样式、Nginx 都是真的；只把"我是谁"、员工、角色、权限点几个接口换成固定数据（要凑出长角色名、没空格的长英文名、邀请已作废等状态，真库里没有）。
@@ -67,7 +68,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
 
       // ① 员工列表：统计卡 4 张都在屏幕内；手机两列（第 1、2 张同一行，第 3 张换行），宽屏一行 4 张；"已禁用"是 1（邀请已作废的 2 个不算）
       await open(page, lang, '/staff');
-      await expect(page.locator('.ant-table-wrapper tbody tr.ant-table-row')).toHaveCount(STAFF.length);
+      // 第 1 批 D4-2（PR #27 联合审查 🟡1）：手机每人一张卡片（LB-13），宽屏照旧是表格；人数两边一样精确比
+      await expect(width === 390 ? page.getByTestId('staff-card') : page.locator('.ant-table-wrapper tbody tr.ant-table-row')).toHaveCount(STAFF.length);
       await expect(page.getByTestId('kpi-disabled').locator('.v')).toHaveText('1');
       await expect(page.getByTestId('kpi-all')).toContainText(lang === 'en' ? 'Includes 2 voided invites (not counted as disabled)' : '其中 2 个邀请已作废（不算已禁用）');
       await inside(page, '.lstats .kpi', width, label('员工统计卡'));
@@ -82,13 +84,19 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await noPageScroll(page, label('员工列表'));
       const staffBox = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
       if (width === 390) {
+        // 以前是 4 列小号表格（量表格不横滑）；改成卡片后量每张卡片、卡片里每一行都在屏幕内，并且没有表格
+        await expect(page.locator('.staff-table')).toHaveCount(0);
+        await inside(page, '.staff-card', width, label('员工卡片'));
+        await inside(page, '.staff-card > *', width, label('员工卡片里的行'));
+      } else {
         const [sw, cw] = await staffBox.evaluate((el) => [el.scrollWidth, el.clientWidth]);
         expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
-        await expect(page.locator('.staff-table thead th')).toHaveCount(4);
-      } else {
-        // 宽屏：每行有按钮那一列
-        await expect(page.locator('.staff-table thead th')).toHaveCount(7);
+        // 宽屏：每行有按钮那一列；第 1 批 D4-2 加了"数据范围"一列（7 → 8）
+        await expect(page.locator('.staff-table thead th')).toHaveCount(8);
       }
+
+      // 词不拆两行、格子不过窄（PR #27 联合审查：通用排版检查，support/layout.ts）
+      await expectNoLayoutProblems(page, label('员工列表排版'));
 
       // ② 角色列表：表格不横滑（手机）、每行角色名在屏幕内（含没空格的长英文角色名）
       await page.goto('/admin/staff/roles');
@@ -150,6 +158,8 @@ for (const w of [1280, 1440]) {
     const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
     expect(sw, `${w}：员工表格内容宽 ${sw} 超过可见宽 ${cw}`).toBeLessThanOrEqual(cw);
     await inside(page, '.staff-table tbody td:last-child button', w, `${w} 员工列表的按钮`);
+    // 第 3 轮：通用排版检查（英文 1280 宽"最后登录"曾在连字符处折成 3 行）
+    await expectNoLayoutProblems(page, `${w} 员工列表排版（en）`);
     await ctx.close();
   });
 }

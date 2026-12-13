@@ -340,3 +340,31 @@ test('测试管理员不取铃铛未读数（没有员工号）', async () => {
   await screen.findByRole('link', { name: '通知中心（0 条未读）' }, LONG);
   expect(f.mock.calls.some(([u]) => u === '/api/admin/notices/badge')).toBe(false);
 });
+
+test('第 1 批 D4-2 手机宽度（≤ 860）每条一张卡片（LB-13，以前是小号表格）：类型 + 时间、内容、已读状态；未读的加 nt-unread；点卡片标已读并打开审批单', async () => {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    const f = loggedIn({
+      [LIST]: () => json(page([e39(5), e39(6, { read: true })])),
+      '/api/admin/notices/5/read': () => json({ ok: true }),
+      '/api/admin/notices/badge': () => json({ unread: 1 }),
+    });
+    renderAt('/notices');
+    const cards = await screen.findAllByTestId('nt-card', {}, LONG);
+    expect(cards).toHaveLength(2);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(Array.from(cards[0].children).map((c) => c.textContent)).toEqual(['审批2026-12-10 09:00:00', '你发起的测试审批 APR-2026-0005 已通过', '未读']);
+    expect(cards[0]).toHaveClass('nt-unread');
+    expect(cards[1]).not.toHaveClass('nt-unread');
+    expect(cards[1]).toHaveAttribute('aria-label', '你发起的测试审批 APR-2026-0006 已通过');
+    await setupUser().click(cards[0]);
+    await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/approvals/5'), LONG);
+    expect(bodyOf(f, '/api/admin/notices/5/read')).toHaveLength(1);
+  } finally {
+    window.matchMedia = orig;
+  }
+});

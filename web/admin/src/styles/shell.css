@@ -55,7 +55,10 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .ph-row h1{min-width:0;overflow-wrap:anywhere}
 .hint{color:var(--muted);font-size:12.5px;margin:-4px 0 12px}
 /* 表格里较长的状态标签（"2FA 已重置·待重新绑定"等）可以换行，手机 390 宽时不把后面的列挤出去（PR #10 产品复审 🟢1） */
-.ant-tag.tag-wrap{white-space:normal;max-width:10em;line-height:1.4;margin-inline-end:0}
+.ant-tag.tag-wrap{white-space:normal;word-break:keep-all;max-width:10em;line-height:1.4;margin-inline-end:0}
+/* 员工列表加了"数据范围"一列后（第 1 批 D4-2），1280 宽英文的长角色名不折行会把表格撑出 56px、按钮要横滑才看得到（做法 02 C45，e2e 量出来的）：只让角色这一列定宽折行；
+   不能整表都 anywhere（1440 宽姓名、状态、邮箱会被逐字折断）；多一层 .ant-table：Ant Design 自己的 overflow-wrap 同权重且后插入，会盖掉两层的写法 */
+.staff-table .ant-table .staff-role{overflow-wrap:anywhere}
 /* 手机宽度的员工列表：单元格里的长文字（姓名、角色名、英文标签）换行，2FA 标签再窄一点（PR #11 产品复审 🟡1） */
 @media (max-width:860px){
   .staff-table .ant-table-cell{word-break:break-word;overflow-wrap:anywhere}
@@ -150,7 +153,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .range-hint{margin:-4px 0 8px}
 /* 审计表列多：表格在自己的容器里横滑，页面不横滑 */
 .tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
-.au-table .au-act{min-width:9em;overflow-wrap:anywhere}
+.au-table .au-act{min-width:7em;overflow-wrap:anywhere}
 .au-table .au-act .ant-tag{margin:2px 0}
 .au-diff{max-width:30em;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
 .au-extra{color:var(--muted)}
@@ -219,3 +222,40 @@ textarea.tpl-ro{resize:none}
 .tpl-var.tpl-var-ro{border-style:dashed;box-shadow:none;cursor:default}
 .tpl-locked{display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex-wrap:wrap}
 .tpl-card .tpl-locked{margin:4px 0 0}
+/* 通用列表组件 DataList（第 1 批 D4-2，说明书 35）：数据范围提示、骨架屏、批量条；手机（≤ 860）每行一张卡片（LB-13），卡片里长串断行、不撑宽 */
+.dl{min-width:0}
+.dl-scope{margin:-4px 0 8px}
+.dl-skeleton{background:var(--s1);border:1px solid var(--hair);border-radius:14px;padding:16px;margin-bottom:12px}
+.dl-cards{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dl-card{padding:12px;display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.dl-card.apr-row{cursor:pointer}
+.dl-card:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.dl-card-check{align-self:flex-start}
+.dl-card-pager{margin-top:8px;display:flex;flex-wrap:wrap;justify-content:flex-end}
+.dl-batch{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;margin-bottom:8px;border:1px solid var(--primary);border-radius:10px;background:var(--s1)}
+.dl-batch-fails{margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere}
+.nt-card-1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.nt-card-1 .ant-tag{margin:0}
+.nt-card .nt-text{overflow-wrap:anywhere}
+.nt-card.nt-unread{box-shadow:inset 3px 0 0 var(--primary),var(--shadow)}
+.nt-card.nt-unread .nt-text{font-weight:600;color:var(--text)}
+/* DataList 示例页（只在非生产构建）：状态切换条在手机上只在自己的框里横滑 */
+.ex-states{min-width:0;max-width:100%;overflow-x:auto}
+/* PR #27 联合审查：表格单元格不统一设"可任意折行"——宽屏审计日志里一行有长串时，"改了什么""原因"两列会被挤成一两个字宽、逐字竖排（🔴1）；
+   表格在自己的容器里横滑（.tbl-wrap），只有页面自己标的列折行。"数据范围"表头和单元格都不折（🟡1，以前 td.nowrap 只管单元格，表头折成"数据范/围"） */
+.ant-table .dl-nowrap{white-space:nowrap}
+/* 员工列表手机卡片（≤ 860，LB-13）：姓名 + 状态一行，长名字折行 */
+.staff-card-1{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.staff-card .dl-card-title{font-weight:600}
+/* 空状态标题：在表格占位里会继承 Ant Design 的浅灰（对比度不够，🟢3），改用正文颜色 */
+.empty b{color:var(--text)}
+/* 审计日志宽屏：改动、原因两列的最小宽度（单元格里包一层块，撑住这一列的最小内容宽；PR #27 联合审查 🔴1） */
+.au-table .au-diff{min-width:200px}
+.au-table .au-why{min-width:120px}
+.au-table .au-name{min-width:130px;max-width:16em;overflow-wrap:anywhere}
+/* 定宽里的对象名要能折行，不然溢出压到"改了什么"上（截图看到的；support/layout.ts 的"内容超出格子"量这个） */
+.au-table .au-name .au-obj-name{white-space:normal}
+/* 审计时间列（员工列表"最后登录"也用）：日期、时分秒各自不折，中间可以换行（1280 宽六列不横滑，PR #27 第 3 轮复审 🟡B）；六列最小宽度合计约 970px，1280 宽容器 988px（实测） */
+.au-at>span{white-space:nowrap}
+/* 时间列表头"时间（服务器）"只在括号前换行，不把"服务器"拆开 */
+.au-table th.au-at-col{word-break:keep-all}

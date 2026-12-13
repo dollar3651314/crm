@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Descriptions, Input, Modal, Result, Select, Space, Table, Tag, type ModalProps } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Empty, Input, Modal, Result, Select, Skeleton, Space, Table, Tag, type ModalProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { REASON_COUNT } from '../config/limits';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis, StaffTabs } from '../components/ListBits';
+import { DataScopeLabel, dataScopeColumn, dataScopeOptions } from '../components/DataList';
+import { ListEmpty } from '../components/ListFilters';
+import { useListState } from '../listState';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
 export interface StaffRow {
@@ -24,6 +27,8 @@ export interface StaffRow {
   resetExpired: boolean;
   lastLoginAt: string | null;
   createdAt: string | null;
+  /** 角色上的数据范围（第 1 批 D4-1 后端给；列表"数据范围"一列和筛选，D4-2） */
+  dataScope?: 'ALL' | 'TEAM' | 'OWN';
   /** 能点哪些按钮（后端按权限点、状态、最后一个超管算好；执行时后端再判一次） */
   self?: boolean;
   canReset2fa?: boolean;
@@ -363,7 +368,9 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
 
 /**
  * 员工列表（L11）：上面"员工 / 角色"两个标签页，统计卡（员工、在职、已邀请（没绑 2FA）、已禁用；邀请已作废的不算已禁用），
- * 宽屏每行有按钮（改角色、禁用、恢复、重发邀请、重置 2FA，原型 v6）；手机上点姓名进详情页操作。筛选、分页在后面的批次（说明书 35）。
+ * 宽屏每行有按钮（改角色、禁用、恢复、重发邀请、重置 2FA，原型 v6）；手机上点姓名进详情页操作。
+ * 第 1 批 D4-2：加"数据范围"一列（角色上的：全部 / 本团队 / 名下；宽屏才有，手机在详情页看）和按数据范围筛（后端参数 dataScope，筛选记在这次浏览器会话）；
+ * 统计卡按筛选后的结果算（LB-3）。其余筛选、分页在后面的批次（说明书 35；员工列表这次不改用 DataList，任务书 D4-a2）。
  */
 export function StaffListPage() {
   const { t } = useTranslation();
@@ -375,11 +382,17 @@ export function StaffListPage() {
   const [done, setDone] = useState('');
   const [creating, setCreating] = useState(false);
   const [roleN, setRoleN] = useState<number | undefined>();
+  const [f, setF] = useListState<{ dataScope?: string }>('staff', {});
   const load = useCallback(() => {
-    api<StaffRow[]>('/api/admin/staff')
+    // 参数按名字 set（机器检查 M7）；不筛时网址不带问号
+    const ps = new URLSearchParams();
+    if (f.dataScope) ps.set('dataScope', f.dataScope);
+    const qs = ps.toString();
+    setError('');
+    api<StaffRow[]>(`/api/admin/staff${qs ? `?${qs}` : ''}`)
       .then(setRows)
       .catch((e: unknown) => setError(errorText(t, e)));
-  }, [t]);
+  }, [t, f.dataScope]);
   useEffect(() => {
     if (!can(me, 'XT-01')) return;
     load();
@@ -412,23 +425,54 @@ export function StaffListPage() {
           ]}
         />
       )}
-      {/* 手机宽度：紧凑行距、不按内容撑宽（不横滑），单元格里的长文字换行，四列都在屏幕内（PR #11 产品复审 🟡1，390 宽 e2e 量实际排版）。
-          宽屏也不按内容撑宽：每行有按钮那一列后，1280、1440 宽横向滚动才看得到按钮（做法 02 C45，第 1 批 D1 e2e 量出来的） */}
+      <div className="filters">
+        <Select allowClear aria-label={t('role.scope')} placeholder={t('role.scope')} value={f.dataScope} className="f-sel" data-testid="scope-filter"
+          onChange={(v: string | undefined) => setF({ dataScope: v })} options={dataScopeOptions(t)} />
+      </div>
+      {/* 手机宽度（≤ 860）每人一张卡片（LB-13，PR #27 联合审查 🟡1）：姓名 + 状态，2FA、角色、数据范围各一行；按钮在详情页。
+          以前是 4 列小号表格，390 宽表头、状态、2FA 会被逐字折断 */}
+      {narrow ? (
+        <div className="dl-cards staff-cards" data-testid="staff-cards">
+          {rows === null && !error ? (
+            <div className="dl-skeleton" data-testid="list-skeleton" aria-busy="true">
+              <Skeleton active title={false} paragraph={{ rows: 6 }} />
+            </div>
+          ) : rows !== null && rows.length === 0 ? (
+            f.dataScope ? <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          ) : (
+            (rows ?? []).map((r) => (
+              <div key={r.id} className="card dl-card staff-card" data-testid="staff-card">
+                <div className="staff-card-1">
+                  <Link className="dl-card-title" to={`/staff/${r.id}`}>{r.name}</Link> <StatusTag v={r.status} />
+                </div>
+                {/* 标签灰、值正文色（三行一样，PR #27 第 3 轮复审 🟢E） */}
+                <div><span className="subtle">{t('staff.twofa')}{t('audit.colon')}</span><TwoFa r={r} /></div>
+                <div data-testid="staff-card-role"><span className="subtle">{t('staff.role')}{t('audit.colon')}</span>{r.roleName}</div>
+                <div><span className="subtle">{t('role.scope')}{t('audit.colon')}</span><DataScopeLabel v={r.dataScope} /></div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+      /* 宽屏不按内容撑宽：每行有按钮那一列后，1280、1440 宽横向滚动才看得到按钮（做法 02 C45，第 1 批 D1 e2e 量出来的） */
       <Table<StaffRow>
         rowKey="id"
         className="staff-table"
-        size={narrow ? 'small' : undefined}
         loading={rows === null && !error}
         dataSource={rows ?? []}
         pagination={false}
+        locale={f.dataScope ? { emptyText: <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> } : undefined}
         columns={[
-          // 手机上先看到 姓名、状态、2FA、角色；邮箱、最近登录、按钮只在平板以上显示（产品审查 🟢）
           { title: t('staff.name'), dataIndex: 'name', render: (v: string, r) => <Link to={`/staff/${r.id}`}>{v}</Link> },
           { title: t('staff.status'), dataIndex: 'status', render: (v: string) => <StatusTag v={v} /> },
           { title: t('staff.twofa'), key: 'twofa', render: (_, r) => <TwoFa r={r} /> },
-          { title: t('staff.role'), dataIndex: 'roleName' },
-          { title: t('staff.email'), dataIndex: 'email', responsive: ['md'] },
-          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', responsive: ['md'], render: (v: string | null) => v ?? '—' },
+          // 角色名可能是一长串英文：宽屏只让这一列折行、定宽，别的列不折（第 1 批 D4-2 多了数据范围一列，1280 宽英文才放得下按钮）
+          { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200 },
+          // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
+          dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
+          { title: t('staff.email'), dataIndex: 'email' },
+          // 日期、时分各自不折（英文 1280 宽"2026-12-09 10:00"会在连字符处折成 3 行，第 3 轮排版检查抓到的）
+          { title: t('staff.lastLogin'), dataIndex: 'lastLoginAt', render: (v: string | null) => (v ? <span className="au-at">{v.split(' ').map((x, i) => <span key={i}>{i > 0 && ' '}{x}</span>)}</span> : '—') },
           {
             title: t('staff.actions'),
             key: 'actions',
@@ -442,6 +486,7 @@ export function StaffListPage() {
           },
         ]}
       />
+      )}
       <CreateModal
         open={creating}
         onClose={() => setCreating(false)}
@@ -537,6 +582,9 @@ export function StaffDetailPage() {
           <Descriptions.Item label={t('staff.name')}>{d.name}</Descriptions.Item>
           <Descriptions.Item label={t('staff.email')}>{d.email}</Descriptions.Item>
           <Descriptions.Item label={t('staff.role')}>{d.roleName}</Descriptions.Item>
+          <Descriptions.Item label={t('role.scope')}>
+            <DataScopeLabel v={d.dataScope} />
+          </Descriptions.Item>
           <Descriptions.Item label={t('staff.status')}>
             <StatusTag v={d.status} />
           </Descriptions.Item>
