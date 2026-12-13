@@ -30,9 +30,13 @@
 //        已发布（base 上有、分叉点也有）的不许改、不许删——复用 check-migrations 的 checkImmutable、fileNameProblem、byVersion。
 //     b. 全仓库新加 / 改名进来的 V<n>__*、R__*、U<n>__* 文件（任何扩展名、任何大小写）只许是上面目录里的 V<n>__*.sql；
 //        任何路径里有 db/migration 的新文件只许是上面目录里的 V<n>__*.sql（挡 .SQL、afterMigrate.sql 之类回调、db/migration 包下的 Java 迁移）。
-//     c. 非测试代码里新加 / 改动的 Java / Kotlin 文件：package 是 db.migration、或出现 JavaMigration / BaseJavaMigration / org.flywaydb，新增行里出现 flyway → 不通过。
-//     d. src/main、src/test 的 resources 下任何 .yml / .yaml / .properties 里，键名含 flyway、sql.init、ddl-auto、hbm2ddl、config.import、
-//        config.location、config.additional-location 的配置分叉点 → head 有变化 → 不通过（YAML 用 yaml 解析，多文档也认）。
+//     c. 非测试代码里新加 / 改动的 Java / Kotlin 文件：package 是 db.migration、或出现 JavaMigration / BaseJavaMigration / org.flywaydb → 不通过；
+//        Java / Kotlin 去掉注释后的新增行里出现 flyway：业务代码不通过；测试代码里是 spring.flyway… 或 Flyway 类才判需人工确认
+//        （flyway_schema_history 这种表名不算）。文档、注释里提到不算（PR #30 第 3 轮 🟡3 a）。
+//     d. Spring 会读的配置文件（src/main、src/test 的 resources 下任何 .yml / .yaml / .properties，任何目录的 application* / bootstrap*，
+//        任何 config/ 目录下的）里，键名先转小写、去掉 - 和 _（Spring 宽松绑定：fly-way、FLY_WAY、flyWay 都算；properties 的 \uXXXX 先解码）
+//        再看含不含 flyway、sql.init、ddlauto、hbm2ddl、schemageneration、initsql(s)、connectioninitsql、config.import / location /
+//        additionallocation / name、application.json，这些配置分叉点 → head 有变化 → 不通过（YAML 用 yaml 解析，多文档、锚点也认）。
 //        新加的 schema*.sql / data*.sql（Spring 启动时会执行）→ 不通过。
 //     e. 非测试 Java / Kotlin 新增行里的 DDL（DROP / CREATE TRIGGER、DROP / ALTER TABLE、TRUNCATE）→ 需人工确认。
 //     append-only.json 删一张表：那张表的"拦改删"触发器会被 check-migrations 判成"只许给只增的表加触发器"（第 2 项挡住，实跑核对过）；
@@ -41,17 +45,22 @@
 //     （复用 check-images 的 imageRefs，认 FROM、image:、# syntax=、COPY --from=、RUN --mount=…from=）分叉点 → head 一处都不许变 → 不通过；
 //     新增行里的 Testcontainers 写法（DockerImageName.parse、new …Container("…")）→ 需人工确认。
 //   5 不许碰的路径：清单 scripts/precheck-outsource.forbidden（读 base 上的那份；base 上还没有时读本地的并注明），改到就列文件（改名的新旧路径都查）；
-//     head 里新出现的符号链接也在这里列，一律不通过。
+//     head 里新出现的符号链接也在这里列，一律不通过。清单里 ? 开头的行（common/、Perms.java：外包正常交付也会改）改到判"需人工确认"。
 //   6 完成表的证明测试真实存在（--completion；没传判不通过，--no-completion 明确跳过）：格式见下面"完成表"。
 //   7 审计断言要带对象（启发式）：分叉点 → head 新增 / 改过的测试行所在的语句里，查 audit_log 的 SQL 要在 WHERE 里同时有 object_type 和 object_id；
 //     AuditQuery.Filter(…) 第 3、4 个参数（objectType、objectId）不许是 null；请求 /api/admin/audit?… 要同时带 objectType= 和 objectId=。
 //   8 没有放宽测试（底线 6）：
 //     不通过：新增行里的 @Disabled*、@Ignore、assumeTrue / assumeFalse / assumingThat、.skip、.only、fixme、.todo(、xit / xdescribe、skip: / only: 选项、
 //       --test-skip-pattern / -DskipTests 之类；分叉点上有、head 上没了的测试（Java 只算 src/test/java 下、类名符合 surefire 默认规则
-//       Test* / *Test / *Tests / *TestCase 的，键是 类名#方法名，挪目录不算删、挪进不会跑的类或 resources 算删；JS / TS：文件::用例名）。
+//       Test* / *Test / *Tests / *TestCase 的、类不是 abstract、方法不是 private / static、@Test 返回 void（@TestFactory 有返回值）的，
+//       键是 类名#方法名，挪目录不算删、挪进不会跑的类或 resources 算删，提示写"删掉了测试（或改了名）"；JS / TS：文件::用例名）；
+//       JS / TS 新增 test.fail( / it.fails(（assert.fail、expect.fail 不算）；测试代码被 git 当成二进制（比如注释里放 NUL）。
+//     这些放宽写法只在测试、e2e、CI、pom、测试资源、Playwright 配置、package.json 里查，业务代码里的 f.skip() 之类不算（第 3 轮 🟡3 b）。
+//     diff 用 --text、按 @@ 头的行数收内容（内容以 "-- " 开头的行不会被当成文件头）。
 //     需人工确认：新增行里的 @Enabled*、@Tag(、ExecutionCondition、@ExtendWith(、@RegisterExtension；任何 pom.xml 的改动（输出列出 diff 里带
 //       surefire、failsafe、exclude、skip、testFailureIgnore 的行）；测试、e2e、CI、pom.xml 里新增的超时 / 等待写法（timeout、atMost、Thread.sleep、
 //       waitFor…带数字；不认单独的 Duration.ofXxx(…)，测试里拨时钟常用，误报太多）。
+//     新加的测试类和 main 下某个类全限定名相同（影子类，测试时顶替业务代码）→ 需人工确认。
 //     junit-platform.properties、src/test/resources/META-INF/services/、.mvn/ 在第 5 项挡。
 //   9 密钥：仓库的密钥扫描是 CI basic 的 gitleaks（gitleaks-action，没有 allowlist 文件）。本机有 gitleaks 命令就对 分叉点..head 跑
 //     gitleaks detect --log-opts（不带 --config，不加 allowlist）；没有就跳过并写原因（以 CI 的 gitleaks 为准）。
@@ -63,6 +72,7 @@
 //   JS / TS：`文件路径::用例名`（用例名是 test( / it( 的第一个字符串参数，一字不差；文件要是测试文件，不能在 e2e/support/ 下）。
 //   例：| 🔴1 验证码错误次数不随回滚 | crm-app/src/main/java/…/Reset2faService.java:120 | `Reset2faTest#wrongCodeSurvivesRollback` |
 //   不通过：空格子、写"无"、没有反引号引用；引用找不到；Java 方法或类带 @Disabled* / @Ignore、方法体里有 assume* / Assumptions；
+//     Java 用例不会跑（类是 abstract、方法是 private / static、返回值不合规）；
 //     JS / TS 用例是 .skip / .only / .todo / .fixme、带 skip / todo / only 选项、用例体里有 test.skip( / test.fixme(、文件里有 describe.skip / describe.only。
 //   需人工确认：用例体是空的、或没有 assert / verify / expect / fail 一类调用（断言可能在辅助方法里）；用例在分叉点 → head 之间没有改动
 //     （拿旧用例充数）；Java 类名不符合 surefire 默认规则；方法或类带 @Tag / @Enabled*（可能被分组或条件排除）。
@@ -77,7 +87,11 @@
 //   - 用 application*.yml 的普通配置项（不含 flyway / sql.init / ddl-auto / config.import）改掉禁区代码的行为，或在业务包里另写一个
 //     替代 common/ 或权限检查的类：只要不改禁区文件就不报；
 //   - 测试镜像不写在代码里：Testcontainers 无参构造用依赖自带的默认镜像（new MySQLContainer<>()）、镜像名放在 testcontainers.properties
-//     或常量里（加 Testcontainers 依赖本身会因为改 pom 判需人工确认）。
+//     或常量里（加 Testcontainers 依赖本身会因为改 pom 判需人工确认）；
+//   - flyway 配置还挡不住的：配置键或值靠字符串拼接、反射拼出来；运行时的环境变量（SPRING_FLYWAY_* 写在 e2e 或不在禁区的脚本里）、
+//     命令行参数（--spring.flyway.…）；Spring 读的、但不叫 application* / bootstrap*、不在 resources 或 config/ 下的配置文件（@PropertySource 指过去的）；
+//   - git-lfs：外包加 .lfsconfig 把 LFS 地址指到自己的服务器，审查机装了 git-lfs 时，第 2 项建 worktree 会去那里下载（泄露 IP、拿到可控内容）。
+//     照项目索引第 11 节在不联网的隔离容器里跑就没有这个问题（容器里连不出去）。
 // **第 7 项查不到的写法**（启发式，只挡"不小心"，故意绕过靠审查）：表名放在常量 / 变量 / String.format / 拼接里（TableNames.AUDIT、"audit" + "_log"）、
 //   unicode 转义；SQL 分几条语句拼（StringBuilder.append、先赋值后追加）；WHERE 条件放在变量里（这种会误报）；object_type / object_id 只是出现在
 //   WHERE 里但不是等值过滤（IS NOT NULL、OR、在子查询里）；查询写在没改动的辅助方法里（只看改动行所在的语句）；通过别的仓储类或视图读审计；
@@ -156,12 +170,23 @@ export function changedFiles(ctx) {
 
 /** 分叉点 → head 的逐行差异：Map<新路径, { old, added: [{ line, text }], removed: [{ line, text }] }> */
 export function lineDiff(ctx, paths = []) {
-  const out = git(ctx.repo, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '-M', '--src-prefix=a/', '--dst-prefix=b/', from(ctx), ctx.headSha, '--', ...paths]);
+  // --text：注释里放 NUL 的测试文件不会被当成二进制而看不见改动（PR #30 第 3 轮 🟡1 ①）
+  const out = git(ctx.repo, ['diff', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '-M', '--src-prefix=a/', '--dst-prefix=b/', from(ctx), ctx.headSha, '--', ...paths]);
   const files = new Map();
   let cur = null;
   let oldNo = 0;
   let newNo = 0;
+  let remOld = 0;
+  let remNew = 0;
   for (const l of out.split('\n')) {
+    // hunk 里按 @@ 头给的行数收内容，内容以 "--- " "+++ " "diff --git " 开头也不会被当成文件头（第 3 轮 🟢）
+    if (cur && (remOld > 0 || remNew > 0)) {
+      if (l.startsWith('+')) { cur.added.push({ line: newNo++, text: l.slice(1) }); remNew--; }
+      else if (l.startsWith('-')) { cur.removed.push({ line: oldNo++, text: l.slice(1) }); remOld--; }
+      else if (l.startsWith(' ')) { oldNo++; newNo++; remOld--; remNew--; }
+      continue;
+    }
+    if (l.startsWith('\\')) continue;
     if (l.startsWith('diff --git ')) { cur = null; continue; }
     if (l.startsWith('--- ')) { cur = { old: l === '--- /dev/null' ? null : l.slice(6), added: [], removed: [] }; continue; }
     if (l.startsWith('+++ ') && cur) {
@@ -169,13 +194,15 @@ export function lineDiff(ctx, paths = []) {
       files.set(p, cur);
       continue;
     }
-    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
-    if (h) { oldNo = Number(h[1]); newNo = Number(h[2]); continue; }
-    if (!cur) continue;
-    if (l.startsWith('+')) cur.added.push({ line: newNo++, text: l.slice(1) });
-    else if (l.startsWith('-')) cur.removed.push({ line: oldNo++, text: l.slice(1) });
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l);
+    if (h && cur) { oldNo = Number(h[1]); remOld = h[2] === undefined ? 1 : Number(h[2]); newNo = Number(h[3]); remNew = h[4] === undefined ? 1 : Number(h[4]); }
   }
   return files;
+}
+/** git 当成二进制的改动文件（不带 --text 时 numstat 是 "-\t-"） */
+export function binaryFiles(ctx) {
+  const out = git(ctx.repo, ['diff', '--numstat', '--no-renames', from(ctx), ctx.headSha]);
+  return out.split('\n').filter((l) => l.startsWith('-\t-\t')).map((l) => l.slice(4));
 }
 
 const result = (id, name, status, details = [], reason = '') => ({ id, name, status, reason, details });
@@ -193,6 +220,12 @@ export function unsafeEntries(ctx) {
     links: entries.filter((e) => e.mode === '120000').map((e) => e.path),
     nodeModules: entries.filter((e) => e.path.split('/').includes('node_modules')).map((e) => e.path),
   };
+}
+
+/** head 新增的符号链接（分叉点上原有的不算，PR #30 第 3 轮 🟢） */
+export function newLinks(ctx) {
+  const before = new Set(lsTreeModes(ctx.repo, from(ctx)).filter((e) => e.mode === '120000').map((e) => e.path));
+  return unsafeEntries(ctx).links.filter((p) => !before.has(p));
 }
 
 // ---------- 1 基线 ----------
@@ -230,7 +263,8 @@ export function checkExisting(ctx) {
   const scripts = existingChecks(ctx);
   if (!scripts.length) return result(2, name, SKIP, [], `${ctx.base} 上 scripts/ 下没有 check-*.mjs`);
   // ① 进 worktree 之前：符号链接、node_modules、改到 scripts/ → 不跑
-  const { links, nodeModules } = unsafeEntries(ctx);
+  const { nodeModules } = unsafeEntries(ctx);
+  const links = newLinks(ctx);
   const touched = changedFiles(ctx).filter((f) => [f.path, f.old].some((p) => p && p.startsWith('scripts/'))).map((f) => `${f.status} ${f.old ? `${f.old} → ` : ''}${f.path}`);
   const unsafe = [...links.map((p) => `符号链接：${p}`), ...nodeModules.slice(0, 20).map((p) => `node_modules：${p}`), ...touched.map((p) => `改到 scripts/：${p}`)];
   if (unsafe.length) return result(2, name, FAIL, unsafe, 'head 里有符号链接、node_modules 或改到了 scripts/，为了不在审查机上执行外包的代码，这一项没跑');
@@ -276,8 +310,14 @@ export function checkExisting(ctx) {
 const VERSION = /^V(\d+(?:[._]\d+)*)__/;
 const MIGRATION_NAME = /^(?:v\d+(?:[._]\d+)*|r|u\d+(?:[._]\d+)*)__/i;
 const STRICT_MIGRATION = (p) => p.startsWith(`${MIGRATION_DIR}/`) && /^V\d+(?:[._]\d+)*__[^/]+\.sql$/.test(basename(p));
-export const SENSITIVE_KEY = /flyway|sql\.init|ddl-auto|ddlauto|hbm2ddl|config\.(?:import|location|additional-location)/i;
-const CONFIG_FILE = (p) => /(^|\/)src\/(?:main|test)\/resources\/.*\.(?:ya?ml|properties)$/.test(p);
+/** 比对前先把键统一：转小写、去掉 - 和 _（Spring 的宽松绑定：fly-way、FLY_WAY、flyWay 都是 flyway；PR #30 第 3 轮 🟡2） */
+export const normalizeKey = (k) => k.toLowerCase().replace(/[-_]/g, '');
+export const SENSITIVE_KEY = /flyway|sql\.init|ddlauto|hbm2ddl|schemageneration|initsqls?|connectioninitsql|config\.(?:import|location|additionallocation|name)|application\.json/;
+const isSensitive = (k) => SENSITIVE_KEY.test(normalizeKey(k));
+/** Spring 会读的配置文件：src/main|test/resources 下的 yml / properties，任何目录的 application* / bootstrap*，任何 config/ 目录下的 */
+const CONFIG_FILE = (p) => /(^|\/)src\/(?:main|test)\/resources\/.*\.(?:ya?ml|properties)$/.test(p) || /(^|\/)(?:application|bootstrap)[^/]*\.(?:ya?ml|properties)$/i.test(p) || /(^|\/)config\/[^/]*\.(?:ya?ml|properties)$/.test(p);
+/** properties 的键：\uXXXX 解码、去掉反斜杠转义（java.util.Properties 的读法） */
+const propKey = (k) => k.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\(.)/g, '$1');
 
 /** 配置文件里敏感键的 "键=值" 列表（YAML 拉平成点分键；properties 按行） */
 export function sensitiveConfig(path, text) {
@@ -287,8 +327,8 @@ export function sensitiveConfig(path, text) {
     for (const l of text.split('\n')) {
       const t = l.trim();
       if (!t || t.startsWith('#') || t.startsWith('!')) continue;
-      const m = /^([^=:\s]+)\s*[=:\s]\s*(.*)$/.exec(t);
-      if (m && SENSITIVE_KEY.test(m[1])) out.push(`${m[1]}=${m[2]}`);
+      const m = /^((?:\\.|[^=:\s\\])+)\s*[=:\s]\s*(.*)$/.exec(t);
+      if (m && isSensitive(propKey(m[1]))) out.push(`${m[1]}=${m[2]}`);
     }
     return out;
   }
@@ -296,7 +336,7 @@ export function sensitiveConfig(path, text) {
   try { docs = YAML.parseAllDocuments(text).map((d) => d.toJS()); } catch (e) { return [`（YAML 解析不了：${e.message}）`]; }
   const walk = (v, key) => {
     if (v && typeof v === 'object' && !Array.isArray(v)) { for (const [k, x] of Object.entries(v)) walk(x, key ? `${key}.${k}` : k); return; }
-    if (SENSITIVE_KEY.test(key)) out.push(`${key}=${JSON.stringify(v)}`);
+    if (isSensitive(key)) out.push(`${key}=${JSON.stringify(v)}`);
   };
   docs.forEach((d, i) => walk(d, docs.length > 1 ? `[${i}]` : ''));
   return out;
@@ -355,10 +395,14 @@ export function checkMigrationNumbers(ctx) {
       const { code } = mask(src);
       if (/\bpackage\s+[\p{L}\p{N}_$.]*\bdb\s*\.\s*migration\b/u.test(code) || /\b(?:BaseJavaMigration|JavaMigration)\b|\borg\s*\.\s*flywaydb\b/.test(code)) problems.push(`${p}：Java 迁移或 Flyway 代码（db.migration 包、JavaMigration、org.flywaydb）`);
     }
-    if (!test && !CONFIG_FILE(p)) {
+    // 只看 Java / Kotlin 去掉注释后的新增行；文档、注释里提到 flyway 不算（PR #30 第 3 轮 🟡3 a）
+    if (isJava(p)) {
+      const lines = withoutComments(show(ctx.repo, ctx.headSha, p) ?? '').split('\n');
       for (const a of diffs.get(p)?.added ?? []) {
-        if (/flyway/i.test(a.text)) problems.push(`${p}:${a.line}：新增行里有 flyway：${a.text.trim().slice(0, 120)}`);
-        else if (isJava(p) && /\b(?:DROP\s+(?:TRIGGER|TABLE)|CREATE\s+TRIGGER|ALTER\s+TABLE|TRUNCATE)\b/i.test(a.text)) manual.push(`${p}:${a.line}：业务代码里出现 DDL：${a.text.trim().slice(0, 120)}`);
+        const code = lines[a.line - 1] ?? '';
+        // 测试代码只看改 Flyway 配置的写法（spring.flyway.…、Flyway 类）；表名 flyway_schema_history 之类不算（65aeed9 实跑发现的误报）
+        if (test ? TEST_FLYWAY.test(code) : /flyway/i.test(code)) (test ? manual : problems).push(`${p}:${a.line}：${test ? '测试代码' : ''}新增行里有 flyway：${code.trim().slice(0, 120)}`);
+        else if (!test && /\b(?:DROP\s+(?:TRIGGER|TABLE)|CREATE\s+TRIGGER|ALTER\s+TABLE|TRUNCATE)\b/i.test(code)) manual.push(`${p}:${a.line}：业务代码里出现 DDL：${code.trim().slice(0, 120)}`);
       }
     }
   }
@@ -409,7 +453,11 @@ export function checkImages(ctx) {
 // ---------- 5 不许碰的路径 ----------
 /** 清单：每行一个路径；# 起是注释；结尾 / 是整个目录；* 不跨 /，** 跨 /，**\/ 可以是零层目录 */
 export function parseForbidden(text) {
-  return text.split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean);
+  return text.split('\n').map((l) => l.replace(/#.*/, '').trim()).filter((l) => l && !l.startsWith('?'));
+}
+/** 清单里 ? 开头的行：改了判"需人工确认"（外包正常交付也会改，但要我方看过；PR #30 第 3 轮 🟡3 c） */
+export function parseManualPaths(text) {
+  return text.split('\n').map((l) => l.replace(/#.*/, '').trim()).filter((l) => l.startsWith('?')).map((l) => l.slice(1).trim()).filter(Boolean);
 }
 export function globRegex(pattern) {
   let re = '';
@@ -436,17 +484,21 @@ export function checkForbidden(ctx) {
   }
   const patterns = parseForbidden(text);
   if (!patterns.length) return result(5, name, FAIL, notes, '清单是空的');
+  const manualPatterns = parseManualPaths(text);
   const hits = [];
+  const manual = [];
   for (const f of changedFiles(ctx)) {
-    for (const p of [f.path, f.old].filter(Boolean)) {
-      const pat = patterns.find((x) => matchForbidden(x, p));
-      if (pat) { hits.push(`${f.status} ${f.old ? `${f.old} → ` : ''}${f.path}（清单：${pat}）`); break; }
-    }
+    const paths = [f.path, f.old].filter(Boolean);
+    const shown = `${f.status} ${f.old ? `${f.old} → ` : ''}${f.path}`;
+    const pat = paths.map((p) => patterns.find((x) => matchForbidden(x, p))).find(Boolean);
+    if (pat) { hits.push(`${shown}（清单：${pat}）`); continue; }
+    const mp = paths.map((p) => manualPatterns.find((x) => matchForbidden(x, p))).find(Boolean);
+    if (mp) manual.push(`${MANUAL}：${shown}（清单 ? ${mp}，我方要看过）`);
   }
-  const baseLinks = new Set(lsTreeModes(ctx.repo, from(ctx)).filter((e) => e.mode === '120000').map((e) => e.path));
-  for (const p of unsafeEntries(ctx).links) if (!baseLinks.has(p)) hits.push(`符号链接 ${p}（一律不许）`);
-  if (!hits.length) return result(5, name, PASS, [...notes, `清单 ${patterns.length} 条，没有改到；没有新的符号链接`]);
-  return result(5, name, FAIL, [...notes, ...hits], `改了 ${hits.length} 个不许外包改的文件`);
+  for (const p of newLinks(ctx)) hits.push(`符号链接 ${p}（一律不许）`);
+  if (hits.length) return result(5, name, FAIL, [...notes, ...hits, ...manual], `改了 ${hits.length} 个不许外包改的文件`);
+  if (manual.length) return result(5, name, MANUAL, [...notes, ...manual], `改了 ${manual.length} 个要我方看过的文件（通用组件、权限点）`);
+  return result(5, name, PASS, [...notes, `清单 ${patterns.length} 条，没有改到；没有新的符号链接`]);
 }
 
 // ---------- 源码扫描工具（Java / JS / TS） ----------
@@ -483,6 +535,14 @@ export function mask(src) {
     i++;
   }
   return { code: out.join(''), strings };
+}
+const TEST_FLYWAY = /spring\s*\.\s*fly-?way|\bFlyway\b/i;
+/** 去掉注释、保留字符串的源码（长度和行号不变） */
+export function withoutComments(src) {
+  const { code, strings } = mask(src);
+  const out = code.split('');
+  for (const x of strings) for (let k = x.start; k < x.end; k++) out[k] = src[k];
+  return out.join('');
 }
 const lineAt = (src, pos) => src.slice(0, pos).split('\n').length;
 
@@ -542,8 +602,12 @@ export function javaTests(src) {
   const annRe = new RegExp(ANN.source, 'gu');
   let m;
   const classAnnotations = [];
-  const classRe = new RegExp(`((?:@${ID}+(?:\\.${ID}+)*(?:\\s*\\([^)]*\\))?\\s*)*)(?:public\\s+|final\\s+|abstract\\s+|static\\s+)*class\\s+${ID}+`, 'gu');
-  while ((m = classRe.exec(code))) for (const a of m[1].matchAll(new RegExp(ANN.source, 'gu'))) classAnnotations.push(a[1].split('.').pop());
+  const classes = [];
+  const classRe = new RegExp(`((?:@${ID}+(?:\\.${ID}+)*(?:\\s*\\([^)]*\\))?\\s*)*)((?:(?:public|protected|private|final|abstract|static|sealed|non-sealed|strictfp)\\s+)*)class\\s+(${ID}+)`, 'gu');
+  while ((m = classRe.exec(code))) {
+    for (const a of m[1].matchAll(new RegExp(ANN.source, 'gu'))) classAnnotations.push(a[1].split('.').pop());
+    classes.push({ name: m[3], abstract: /\babstract\b/.test(m[2]) });
+  }
   const declRe = new RegExp(`^[\\s\\p{L}\\p{N}_$<>[\\],.?]*?(${ID}+)\\s*\\(`, 'u');
   const nextAnn = new RegExp(`^\\s*@(${ID}+(?:\\.${ID}+)*)\\s*`, 'u');
   while ((m = annRe.exec(code))) {
@@ -566,10 +630,15 @@ export function javaTests(src) {
     const pe = closeParen(code, paren);
     const brace = pe < 0 ? -1 : code.indexOf('{', pe);
     const be = brace < 0 ? -1 : closeParen(code, brace, '{', '}');
-    tests.push({ name: decl[1], annotations: [...annotations, ...after], line: lineAt(src, m.index), body: brace < 0 ? '' : src.slice(brace, be < 0 ? undefined : be + 1), bodyCode: brace < 0 ? '' : code.slice(brace, be < 0 ? undefined : be + 1) });
+    // 会不会跑：JUnit 5 不跑 private / static 的测试方法；@Test 等要返回 void，@TestFactory 要有返回值（PR #30 第 3 轮 🟡1 ③）
+    const prefix = decl[0].slice(0, decl[0].length - 1).replace(new RegExp(`${decl[1]}\\s*$`, 'u'), '').trim();
+    const isVoid = /(?:^|\s)void$/.test(prefix);
+    const why = [/\bprivate\b/.test(prefix) && 'private', /\bstatic\b/.test(prefix) && 'static',
+      (m[1].split('.').pop() === 'TestFactory' ? isVoid && '返回 void' : !isVoid && '返回值不是 void')].filter(Boolean);
+    tests.push({ name: decl[1], runnable: !why.length, why: why.join('、'), annotations: [...annotations, ...after], line: lineAt(src, m.index), body: brace < 0 ? '' : src.slice(brace, be < 0 ? undefined : be + 1), bodyCode: brace < 0 ? '' : code.slice(brace, be < 0 ? undefined : be + 1) });
     annRe.lastIndex = Math.max(annRe.lastIndex, i);
   }
-  return { tests, classAnnotations };
+  return { tests, classAnnotations, classes };
 }
 
 /** JS / TS 用例：[{ title, mods, line, head, bodyCode, all }]；fileMods：describe.skip / .only 之类 */
@@ -659,7 +728,8 @@ export function verifyRef(ctx, ref, files) {
   if (!/(^|\/)src\/test\/java\//.test(path)) return fail(`${path} 不在 src/test/java 下（不会被编译成测试）`);
   const src = show(ctx.repo, ctx.headSha, path);
   if (src === null) return fail(`head 上没有文件 ${path}`);
-  const { tests, classAnnotations } = javaTests(src);
+  const { tests, classAnnotations, classes } = javaTests(src);
+  if (classes.some((c) => c.name === basename(path, '.java') && c.abstract)) return fail(`${path} 的类是 abstract（不会跑）`);
   const cd = classAnnotations.find(DISABLED);
   if (cd) return fail(`${path} 的类上有 @${cd}`);
   const hit = tests.filter((t) => t.name === method);
@@ -670,6 +740,7 @@ export function verifyRef(ctx, ref, files) {
   for (const t of hit) {
     const d = t.annotations.find(DISABLED);
     if (d) return fail(`${path}#${method} 有 @${d}`);
+    if (!t.runnable) return fail(`${path}#${method} 不会跑（${t.why}）`);
     if (/\b(?:assume\w*|assumingThat|Assumptions)\b/.test(t.bodyCode)) return fail(`${path}#${method} 方法体里有 assume（会被条件跳过）`);
     const c = t.annotations.find(CONDITIONAL);
     if (c) out.push({ level: MANUAL, msg: `${path}#${method} 有 @${c}（可能被分组或条件排除）` });
@@ -772,6 +843,7 @@ export const LOOSEN = [
   [/\.\s*todo\s*\(/, '.todo'],
   [/(?:^|[^\w.$])x(?:it|test|describe)\s*\(/, 'xit / xtest / xdescribe'],
   [/\b(?:skip|only|todo)\s*:\s*(?:true|['"`])/, 'skip / only / todo 选项'],
+  [/(?<!\b(?:assert|expect|Assertions|Assert|chai))\.\s*fails?\b/, '.fail（期望失败）', isJs],
   [/--test-(?:skip|name)-pattern|--test-only|-Dtest=|-DskipTests|-Dmaven\.test\.skip|-Dsurefire\.|--grep(?:-invert)?\b/, '筛掉用例的命令行参数'],
 ];
 /** 命中判"需人工确认"：条件执行、分组、扩展（PR #30 第 2 轮 🔴3） */
@@ -786,11 +858,19 @@ export const TIMEOUT = /time-?out|\batMost\s*\(|\bThread\s*\.\s*sleep\s*\(|\bwai
 /** 超时要人工看的文件：测试、e2e、CI、pom.xml、测试资源 */
 const TIMEOUT_SCOPE = (p) => isTestFile(p) || /^\.github\//.test(p) || /(^|\/)pom\.xml$/.test(p) || /(^|\/)src\/test\/resources\//.test(p) || /playwright[^/]*\.config\.[cm]?[jt]s$/.test(p);
 const CODE_FILE = (p) => isJava(p) || isJs(p) || /\.(?:ya?ml|xml|sh|json|properties)$/.test(p);
+/** 放宽写法只在测试、e2e、CI、pom、测试资源、Playwright 配置、package.json 里查；业务代码里的 f.skip() 之类不算（PR #30 第 3 轮 🟡3 b） */
+const LOOSEN_SCOPE = (p) => TIMEOUT_SCOPE(p) || /(^|\/)package\.json$/.test(p);
 
 /** 一个版本上某文件里会跑的测试名（Java：src/test/java 下、surefire 认的类名，类名#方法名；JS / TS：路径::用例名） */
 export function testNames(path, src) {
   if (src === null) return [];
-  if (/\.java$/.test(path)) return /(^|\/)src\/test\/java\//.test(path) && SUREFIRE_CLASS(path) ? javaTests(src).tests.map((t) => `${basename(path, '.java')}#${t.name}`) : [];
+  if (/\.java$/.test(path)) {
+    if (!(/(^|\/)src\/test\/java\//.test(path) && SUREFIRE_CLASS(path))) return [];
+    const { tests, classes } = javaTests(src);
+    // 只算会跑的：类不是 abstract、方法不是 private / static、返回值合规（PR #30 第 3 轮 🟡1 ②③）
+    if (classes.some((c) => c.name === basename(path, '.java') && c.abstract)) return [];
+    return tests.filter((t) => t.runnable).map((t) => `${basename(path, '.java')}#${t.name}`);
+  }
   if (isJs(path) && isTestFile(path)) return jsTests(src).tests.map((t) => `${path}::${t.title}`);
   return [];
 }
@@ -807,9 +887,9 @@ export function checkLoosened(ctx) {
       manual.push(`${path} 改了 ${lines.length} 行（pom 的改动一律人工看）${hot.length ? '，其中和跑测试有关的：' : ''}`, ...hot.slice(0, 20).map((x) => `    ${x.slice(0, 160)}`));
       continue;
     }
-    if (!CODE_FILE(path)) continue;
+    if (!CODE_FILE(path) || !LOOSEN_SCOPE(path)) continue;
     for (const a of d.added) {
-      const hit = LOOSEN.find(([re]) => re.test(a.text));
+      const hit = LOOSEN.find(([re, , only]) => (!only || only(path)) && re.test(a.text));
       if (hit) fails.push(`${path}:${a.line} 新增 ${hit[1]}：${a.text.trim().slice(0, 140)}`);
       else {
         const m = LOOSEN_MANUAL.find(([re]) => re.test(a.text));
@@ -826,7 +906,18 @@ export function checkLoosened(ctx) {
     if (f.status !== 'A') for (const n of testNames(oldPath, show(ctx.repo, from(ctx), oldPath))) before.add(n.replace(`${oldPath}::`, `${f.path}::`));
     if (f.status !== 'D') for (const n of testNames(f.path, show(ctx.repo, ctx.headSha, f.path))) after.add(n);
   }
-  for (const n of before) if (!after.has(n)) fails.push(`删掉了测试 ${n}`);
+  for (const n of before) if (!after.has(n)) fails.push(`删掉了测试（或改了名） ${n}`);
+  // 测试代码被 git 当成二进制（比如注释里放 NUL）：一律不通过（PR #30 第 3 轮 🟡1 ①）
+  for (const p of binaryFiles(ctx)) if (isTestFile(p) && (isJava(p) || isJs(p)) && show(ctx.repo, ctx.headSha, p) !== null) fails.push(`${p} 被 git 当成二进制文件（测试代码不许有 NUL 之类的字节）`);
+  // 影子类：新加的测试类和 main 下某个类全限定名相同，测试时会顶替业务代码（第 3 轮 🟢）
+  const headFiles = lsTree(ctx.repo, ctx.headSha);
+  for (const f of changedFiles(ctx)) {
+    if (f.status === 'D' || !/(^|\/)src\/test\/java\/.*\.java$/.test(f.path) || show(ctx.repo, from(ctx), f.path) !== null) continue;
+    const pkg = /^\s*package\s+([\p{L}\p{N}_$.\s]+?)\s*;/mu.exec(mask(show(ctx.repo, ctx.headSha, f.path) ?? '').code)?.[1].replace(/\s/g, '') ?? '';
+    const rel = `src/main/java/${pkg ? `${pkg.split('.').join('/')}/` : ''}${basename(f.path)}`;
+    const shadow = headFiles.filter((x) => x === rel || x.endsWith(`/${rel}`));
+    if (shadow.length) manual.push(`${f.path}：和业务代码 ${shadow.join('、')} 全限定名相同（影子类，测试时会顶替它）`);
+  }
   const status = fails.length ? FAIL : manual.length ? MANUAL : PASS;
   const reason = fails.length ? `${fails.length} 处放宽或删除测试` : manual.length ? '有改动要人工确认不是为了让测试不跑或变绿' : '';
   return result(8, name, status, [...fails, ...manual.map((x) => (x.startsWith('    ') ? x : `${MANUAL}：${x}`))], reason);

@@ -1,5 +1,5 @@
 # 外包不许改的路径（scripts/precheck-outsource.mjs 第 5 项读 staging 上的这一份；外包分支里改它不算数）。
-# 写法：每行一个；结尾 / 是整个目录；* 不跨 /，** 跨 /；# 起是注释。
+# 写法：每行一个；结尾 / 是整个目录；* 不跨 /，** 跨 /；# 起是注释；? 开头的行改了判"需人工确认"（外包正常交付也会改，但要我方看过）。
 # 依据：研发做法 06《外包派工标准》第 1 条（前端、跨模块、公共机器检查留在我方）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
 #      2026-12-13 派工要求；路径按 staging 0724d55 上实际存在的文件和《项目索引》第 1.1、6 节里标"机器检查"的条目核对过。
 
@@ -40,10 +40,11 @@ crm-app/src/test/java/app/crm/admin/auth/LockOrderConcurrencyTest.java
 crm-app/src/test/java/app/crm/admin/auth/StarRefusalAuditTest.java
 
 # ---- PR #30 第 2 轮（审查 🔴3、🔴4、🟡2）----
-# 通用组件、权限点、测试支撑：做法 06 第 1 条"通用组件、权限点留在我方"。核对过外包正常要改的东西不在里面：
-#   新模块的审计对象名由各模块实现 AuditObjectNames（不改 common/audit）；新错误码、新权限点要找我方加（任务书里写明）。
-crm-app/src/main/java/app/crm/common/
-crm-app/src/main/java/app/crm/admin/api/Perms.java
+# 通用组件、权限点：做法 06 第 1 条"通用组件、权限点留在我方"。但两次真实外包交付都正常改过这两处——65aeed9 改 common/docno/DocNo.java
+#   （DocNo.Type 加 KH）、加 common/crypto/DocCrypto.java；72707cb 改 Perms.java（加权限点）、加 common/web/DataScope.java——所以只判
+#   "需人工确认"（PR #30 第 3 轮 🟡3 c）。权限点目录的机器检查 PermissionCatalogCheck 仍不许改。
+? crm-app/src/main/java/app/crm/common/
+? crm-app/src/main/java/app/crm/admin/api/Perms.java
 crm-app/src/main/java/app/crm/admin/auth/PermissionCatalogCheck.java
 # 测试用的可拨时钟等（MutableClock、TestClockConfig）：所有测试共用，改了会让别的用例的时间假设失效
 crm-app/src/test/java/app/crm/testsupport/

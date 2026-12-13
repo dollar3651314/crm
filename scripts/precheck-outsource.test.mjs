@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PASS, FAIL, MANUAL, SKIP, context, checkBaseline, checkExisting, checkMigrationNumbers, checkImages, checkForbidden, checkCompletion,
   checkAuditFilters, checkLoosened, checkSecrets, checkCommits, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
-  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv,
+  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments,
 } from './precheck-outsource.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -52,11 +52,12 @@ function commit(dir, msg, email = 'outsource@example.invalid') {
  * 造仓库：staging 上是 BASE_FILES + base；从它开 feat 分支改 head（null 删文件；{ mv: [旧, 新] } 改名）；
  * staging 再往前走 behind 个提交（each 是要写的文件）。返回 ctx。
  */
-function fixture({ base = {}, head = {}, mv = [], behind = [], email, links = {} } = {}) {
+function fixture({ base = {}, head = {}, mv = [], behind = [], email, links = {}, baseLinks = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'precheck-t-'));
   made.push(dir);
   sh(dir, ['init', '-q', '-b', 'staging']);
   write(dir, { ...BASE_FILES, ...base });
+  for (const [p, target] of Object.entries(baseLinks)) { mkdirSync(dirname(join(dir, p)), { recursive: true }); symlinkSync(target, join(dir, p)); }
   commit(dir, 'base', 'noreply@anthropic.com');
   sh(dir, ['checkout', '-q', '-b', 'feat']);
   for (const [a, b] of mv) { mkdirSync(dirname(join(dir, b)), { recursive: true }); sh(dir, ['mv', a, b]); }
@@ -341,8 +342,8 @@ test('放宽：新增 @Disabled、@Ignore、assumeTrue、.skip、.only、test.fi
 test('放宽：删掉 @Test 方法、删掉 test( 用例、删整个测试文件 → 不通过', () => {
   const r = checkLoosened(fixture({ head: { [`${T}/OldTest.java`]: 'class OldTest {\n  @Test\n  void keep() {}\n}\n', 'e2e/tests/a.spec.ts': null } }));
   assert.equal(r.status, FAIL);
-  assert.match(text(r), /删掉了测试 OldTest#second/);
-  assert.match(text(r), /删掉了测试 e2e\/tests\/a\.spec\.ts::原有用例/);
+  assert.match(text(r), /删掉了测试（或改了名） OldTest#second/);
+  assert.match(text(r), /删掉了测试（或改了名） e2e\/tests\/a\.spec\.ts::原有用例/);
 });
 test('放宽：调大超时 → 需人工确认（不算通过）；业务代码里的 timeout 不算', () => {
   const r = checkLoosened(fixture({ head: { 'e2e/tests/a.spec.ts': BASE_FILES['e2e/tests/a.spec.ts'] + "test.setTimeout(120_000);\n", [`${T}/OldTest.java`]: BASE_FILES[`${T}/OldTest.java`].replace('void second() {}', 'void second() { await().atMost(Duration.ofSeconds(60)); }') } }));
@@ -433,7 +434,7 @@ test('🔴2 中文方法名：删掉"发送和重试"整个方法 → 不通过�
   const ctx = fixture({ base: { [`${T}/MailOutboxSenderTest.java`]: CN }, head: { [`${T}/MailOutboxSenderTest.java`]: CN.replace(/  @Test\n  void 发送和重试\(\) \{[^\n]*\n/, '') } });
   const r = checkLoosened(ctx);
   assert.equal(r.status, FAIL);
-  assert.match(text(r), /删掉了测试 MailOutboxSenderTest#发送和重试/);
+  assert.match(text(r), /删掉了测试（或改了名） MailOutboxSenderTest#发送和重试/);
   assert.deepEqual(javaTests(CN).tests.map((x) => x.name), ['发送和重试', '退信']);
   const ctx2 = fixture({ head: { [`${T}/新功能Test.java`]: 'class 新功能Test {\n  @Test\n  void 提交后写审计() { assertThat(1).isEqualTo(1); }\n}\n' } });
   const c = checkCompletion(ctx2, withTable(ctx2, ['`新功能Test#提交后写审计`']));
@@ -508,9 +509,9 @@ test('🟡1 完成表：空用例、没有断言、这次没改动的旧用例�
 });
 test('🔴2 / 放宽：把测试挪进 src/test/resources、改成 surefire 不跑的类名 → 算删掉', () => {
   const r = checkLoosened(fixture({ mv: [[`${T}/OldTest.java`, 'crm-app/src/test/resources/OldTest.java']] }));
-  assert.match(text(r), /删掉了测试 OldTest#keep/);
+  assert.match(text(r), /删掉了测试（或改了名） OldTest#keep/);
   const r2 = checkLoosened(fixture({ mv: [[`${T}/OldTest.java`, `${T}/OldCheck.java`]], head: {} }));
-  assert.match(text(r2), /删掉了测试 OldTest#second/);
+  assert.match(text(r2), /删掉了测试（或改了名） OldTest#second/);
 });
 
 test('🟡2 禁区：common/、Perms.java、PermissionCatalogCheck.java、testsupport/、各模块 Dockerfile、Java 迁移目录 → 不通过；业务模块代码、application.yml、pom.xml 不在禁区', () => {
@@ -558,4 +559,98 @@ test('合并和撤回：按分叉点 → head 的净差异算——加了 @Disab
   const r = checkExisting(merged);
   assert.equal(r.status, FAIL);
   assert.match(text(r), /改到 scripts\/：M scripts\/check-flag\.mjs/);
+});
+
+// ---------- PR #30 第 3 轮 ----------
+const OLD = BASE_FILES[`${T}/OldTest.java`];
+test('🟡1 ① 测试文件注释里放 NUL（git 当成二进制）→ 不通过，里面加的 @Disabled 也看得见', () => {
+  const ctx = fixture({ head: { [`${T}/OldTest.java`]: OLD.replace('class OldTest {', '// \u0000\nclass OldTest {').replace('  @Test\n  void second', '  @Disabled\n  @Test\n  void second') } });
+  assert.deepEqual(binaryFiles(ctx), [`${T}/OldTest.java`]);
+  const r = checkLoosened(ctx);
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /OldTest\.java 被 git 当成二进制文件/);
+  assert.match(text(r), /新增 @Disabled/);
+  // 测试资源里的二进制（图片）不算
+  assert.equal(checkLoosened(fixture({ head: { 'crm-app/src/test/resources/a.png': 'x\u0000y' } })).status, PASS);
+});
+test('🟡1 ②③ 类改 abstract、方法改 private / static / 返回值不是 void → 算删掉测试，完成表也不认', () => {
+  for (const [what, src] of [
+    ['abstract', OLD.replace('class OldTest {', 'abstract class OldTest {')],
+    ['private', OLD.replace('  void second', '  private void second')],
+    ['static', OLD.replace('  void second', '  static void second')],
+    ['非 void', OLD.replace('  void second() {}', '  int second() { return 1; }')],
+  ]) {
+    const r = checkLoosened(fixture({ head: { [`${T}/OldTest.java`]: src } }));
+    assert.equal(r.status, FAIL, what);
+    assert.match(text(r), /删掉了测试（或改了名） OldTest#second/, what);
+  }
+  const ctx = fixture({ head: { [`${T}/NewTest.java`]: 'class NewTest {\n  @Test\n  private void a() { assertThat(1).isEqualTo(1); }\n  @TestFactory\n  Stream<DynamicTest> f() { return Stream.of(); }\n}\n', [`${T}/AbsTest.java`]: 'abstract class AbsTest {\n  @Test\n  void b() { assertThat(1).isEqualTo(1); }\n}\n' } });
+  const c = checkCompletion(ctx, withTable(ctx, ['`NewTest#a`', '`AbsTest#b`']));
+  assert.equal(c.status, FAIL);
+  assert.match(text(c), /NewTest\.java#a 不会跑（private）/);
+  assert.match(text(c), /AbsTest\.java 的类是 abstract/);
+  // @TestFactory 有返回值是对的
+  assert.equal(javaTests('class F {\n  @TestFactory\n  Stream<DynamicTest> f() { return null; }\n}\n').tests[0].runnable, true);
+  assert.equal(javaTests('class F {\n  @Test\n  public void g() {}\n}\n').tests[0].runnable, true);
+});
+test('🟡1 ④ e2e 里改成 test.fail( → 不通过；JS 的 assert.fail(、Java 的 Assertions.fail( 不算', () => {
+  const r = checkLoosened(fixture({ head: { 'e2e/tests/a.spec.ts': "import { test } from '../support/fixtures';\ntest.fail('原有用例', async () => {});\n" } }));
+  assert.equal(r.status, FAIL);
+  assert.match(text(r), /新增 \.fail（期望失败）/);
+  const ok = checkLoosened(fixture({ head: { 'e2e/tests/b.spec.ts': "test('新', async () => { assert.fail('x'); expect.fail; });\n", [`${T}/NTest.java`]: 'class NTest {\n  @Test\n  void a() { Assertions.fail("x"); promise.fail(new RuntimeException()); }\n}\n' } }));
+  assert.equal(ok.status, PASS, text(ok));
+});
+test('🟡2 flyway 配置的宽松写法（fly-way、FLY_WAY、\\u 转义、init-sqls、connection-init-sql）、模块根目录和 config/ 下的 application.yml → 不通过', () => {
+  const yml = BASE_FILES['crm-app/src/main/resources/application.yml'];
+  const cases = {
+    'crm-app/src/main/resources/application.yml': yml + '  fly-way:\n    init-sqls: DROP TRIGGER audit_log_no_delete\n',
+    'crm-app/src/main/resources/application-x.properties': 'spring.FLY_WAY.enabled=false\nspring.fl\\u0079way.locations=classpath:x\nspring.datasource.hikari.connection-init-sql=SET @x=1\n',
+    'crm-app/application.yml': 'spring:\n  flyWay:\n    enabled: false\n',
+    'crm-app/config/extra.yml': 'spring:\n  sql:\n    init:\n      mode: always\n',
+  };
+  const r = checkMigrationNumbers(fixture({ head: cases }));
+  assert.equal(r.status, FAIL);
+  for (const w of ['fly-way.init-sqls', 'spring.FLY_WAY.enabled=false', 'spring.fl\\u0079way.locations', 'connection-init-sql', 'crm-app/application.yml', 'crm-app/config/extra.yml']) assert.ok(text(r).includes(w), w);
+  assert.equal(sensitiveConfig('a.properties', 'app.name=x\n').length, 0);
+});
+test('🟡3 a flyway 只在 Java 去掉注释后的代码里查：项目索引、注释里提到不算；业务代码里写了不通过；测试代码里写了需人工确认', () => {
+  const ok = checkMigrationNumbers(fixture({ head: { '项目索引.md': '迁移由 flyway 跑\n', 'crm-app/src/main/java/app/crm/A.java': 'class A {\n  // flyway 迁移完以后再跑\n  /* Flyway */ int x = 1;\n}\n' } }));
+  assert.equal(ok.status, PASS, text(ok));
+  const bad = checkMigrationNumbers(fixture({ head: { 'crm-app/src/main/java/app/crm/A.java': 'class A {\n  String k = "spring.flyway.locations";\n}\n' } }));
+  assert.equal(bad.status, FAIL);
+  const t = checkMigrationNumbers(fixture({ head: { [`${T}/FTest.java`]: 'class FTest {\n  @DynamicPropertySource static void p(DynamicPropertyRegistry r) { r.add("spring.flyway.enabled", () -> "false"); }\n}\n' } }));
+  assert.equal(t.status, MANUAL);
+  assert.match(text(t), /测试代码新增行里有 flyway/);
+  // 测试里列表名 flyway_schema_history（65aeed9 的 AuditAppendOnlyTest）不算
+  assert.equal(checkMigrationNumbers(fixture({ head: { [`${T}/GTest.java`]: 'class GTest {\n  List<String> t = List.of("audit_log", "flyway_schema_history");\n}\n' } })).status, PASS);
+  assert.equal(withoutComments('a /* x */ "// y" // z'), 'a         "// y"     ');
+});
+test('🟡3 b 业务代码里的 f.skip()（mt5-sim Faults.java）不算放宽测试；测试代码里的还算', () => {
+  assert.equal(checkLoosened(fixture({ head: { 'mt5-sim/src/main/java/app/mt5sim/Faults.java': 'class Faults {\n  void x(F f) { f.skip(); }\n}\n' } })).status, PASS);
+  assert.equal(checkLoosened(fixture({ head: { 'e2e/tests/a.spec.ts': "import { test } from '../support/fixtures';\ntest('原有用例', async () => {});\ntest.skip('x', async () => {});\n" } })).status, FAIL);
+});
+test('🟡3 c common/、Perms.java 改了 → 需人工确认（不是不通过）；PermissionCatalogCheck 仍不通过', () => {
+  const r = checkForbidden(fixture({ head: { 'crm-app/src/main/java/app/crm/common/docno/DocNo.java': 'x', 'crm-app/src/main/java/app/crm/admin/api/Perms.java': 'x' } }));
+  assert.equal(r.status, MANUAL, text(r));
+  assert.match(text(r), /common\/docno\/DocNo\.java（清单 \? crm-app\/src\/main\/java\/app\/crm\/common\//);
+  assert.equal(checkForbidden(fixture({ head: { 'crm-app/src/main/java/app/crm/admin/auth/PermissionCatalogCheck.java': 'x' } })).status, FAIL);
+  assert.deepEqual(parseManualPaths('? a/\nb/\n# ? c\n'), ['a/']);
+  assert.deepEqual(parseForbidden('? a/\nb/\n'), ['b/']);
+});
+test('🟢 影子类：新加的测试类和 main 下的类全限定名相同 → 需人工确认', () => {
+  const r = checkLoosened(fixture({ head: { 'crm-app/src/test/java/app/crm/A.java': 'package app.crm;\nclass A {}\n' } }));
+  assert.equal(r.status, MANUAL);
+  assert.match(text(r), /影子类/);
+  assert.equal(checkLoosened(fixture({ head: { 'crm-app/src/test/java/app/crm/BTest.java': 'package app.crm;\nclass BTest {}\n' } })).status, PASS);
+});
+test('🟢 lineDiff 按 hunk 行数解析：内容以 "-- " "++ " 开头的行不会被当成文件头', () => {
+  const ctx = fixture({ base: { 'e2e/tests/c.spec.ts': 'const s = `\n-- a\nb\n`;\n' }, head: { 'e2e/tests/c.spec.ts': 'const s = `\n++ c\nb\n`;\ntest.skip("x", async () => {});\n' } });
+  const d = lineDiff(ctx).get('e2e/tests/c.spec.ts');
+  assert.deepEqual(d.removed.map((x) => x.text), ['-- a']);
+  assert.deepEqual(d.added.map((x) => [x.line, x.text]), [[2, '++ c'], [5, 'test.skip("x", async () => {});']]);
+  assert.equal(checkLoosened(ctx).status, FAIL);
+});
+test('🟢 第 2 项只算 head 新增的符号链接，base 上原有的不算', () => {
+  const r = checkExisting(fixture({ baseLinks: { 'docs/link.md': '../flag.txt' } }));
+  assert.equal(r.status, PASS, text(r));
 });
