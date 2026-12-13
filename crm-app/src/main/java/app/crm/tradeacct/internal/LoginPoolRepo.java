@@ -54,9 +54,9 @@ public class LoginPoolRepo implements LoginPool {
   @Override
   @Transactional
   public void markUsed(long login) {
-    int n = jdbc.update("UPDATE mt_login_pool SET status = 'USED', used_at = ?, updated_at = ? WHERE login = ? AND status IN ('SENT','RESERVED')",
+    int n = jdbc.update("UPDATE mt_login_pool SET status = 'USED', used_at = ?, updated_at = ? WHERE login = ? AND status IN ('SENT','RESERVED','UNKNOWN')",
         now(), now(), login);
-    if (n != 1) throw new BizException(409, "POOL_STATE_CONFLICT", "号池状态不是 SENT/RESERVED，不能标记已用：" + login);
+    if (n != 1) throw new BizException(409, "POOL_STATE_CONFLICT", "号池状态不能标记已用：" + login);
   }
 
   @Override
@@ -78,9 +78,9 @@ public class LoginPoolRepo implements LoginPool {
   }
 
   private void transitionReason(long login, String to, String reason) {
-    int n = jdbc.update("UPDATE mt_login_pool SET status = ?, void_reason = ?, updated_at = ? WHERE login = ? AND status IN ('RESERVED','SENT')",
+    int n = jdbc.update("UPDATE mt_login_pool SET status = ?, void_reason = ?, updated_at = ? WHERE login = ? AND status IN ('RESERVED','SENT','UNKNOWN')",
         to, reason == null || reason.isBlank() ? null : reason.substring(0, Math.min(64, reason.length())), now(), login);
-    if (n != 1) throw new BizException(409, "POOL_STATE_CONFLICT", "号池状态不是 RESERVED/SENT，不能转 " + to + "：" + login);
+    if (n != 1) throw new BizException(409, "POOL_STATE_CONFLICT", "号池状态不能转 " + to + "：" + login);
   }
 
   @Override
