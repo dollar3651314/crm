@@ -221,11 +221,14 @@ test('完成表：类上 @Disabled、JS 的 .skip / skip 选项 / 用例体里 t
   assert.match(t, /没有证明测试（没用例算没做）/);
   assert.match(t, /head 上没有文件 e2e\/tests\/none\.spec\.ts/);
 });
-test('完成表：没传 → 跳过并写原因；传了但没有"证明测试"列 → 不通过', () => {
+test('完成表：没传 → 不通过（外包交付必须附完成表）；--no-completion → 跳过并写"已明确跳过"；传了但没有"证明测试"列 → 不通过', () => {
   const ctx = fixture();
   const r = checkCompletion(ctx, null);
-  assert.equal(r.status, SKIP);
-  assert.ok(r.reason.length > 5);
+  assert.equal(r.status, FAIL);
+  assert.match(r.reason, /外包交付必须附完成表/);
+  const s = checkCompletion(ctx, null, { noCompletion: true });
+  assert.equal(s.status, SKIP);
+  assert.match(s.reason, /已明确跳过/);
   const p = join(ctx.repo, 'x.md');
   writeFileSync(p, '| a | b |\n|---|---|\n| 1 | 2 |\n');
   assert.equal(checkCompletion(ctx, p).status, FAIL);
@@ -332,6 +335,7 @@ test('密钥：gitleaks 发现 → 不通过；本机没有 gitleaks → 跳过�
   const s = withPath(dirname(process.execPath), () => checkSecrets(ctx));
   assert.equal(s.status, SKIP);
   assert.match(s.reason, /本机没有 gitleaks/);
+  assert.match(s.reason, /以 CI 的 gitleaks 为准/);
 });
 
 // ---------- 10 提交作者 ----------
@@ -350,11 +354,14 @@ test('Java 测试方法：注解带括号和花括号、全限定注解名、注
   assert.deepEqual(tests.map((t) => t.name), ['real', 'rep']);
   assert.deepEqual(jsTests("test.describe('g', () => {});\nit('x', () => {});\nregex.test('y');\n").tests.map((t) => t.title), ['x']);
 });
-test('汇总：干净的外包分支退出码 0（没传完成表、没有 gitleaks 只跳过）；有一项不通过就是 1；CLI --json', () => {
+test('汇总：干净的分支 --no-completion、没有 gitleaks 只跳过 → 退出码 0；不传完成表 → 1；有一项不通过就是 1；CLI --json', () => {
   const ctx = fixture({ head: { [`${MIG}/V3__c.sql`]: 'CREATE TABLE c (id INT);\n', [`${T}/NewTest.java`]: 'class NewTest {\n  @Test void a() {}\n}\n' } });
-  const results = withPath(dirname(process.execPath) + ':/usr/bin:/bin', () => runAll(ctx));
+  const results = withPath(dirname(process.execPath) + ':/usr/bin:/bin', () => runAll(ctx, { noCompletion: true }));
   assert.deepEqual(results.map((r) => r.status), [PASS, PASS, PASS, PASS, PASS, SKIP, PASS, PASS, SKIP, PASS], results.map(text).join('\n'));
   assert.equal(exitCode(results), 0);
+  const noTable = withPath(dirname(process.execPath) + ':/usr/bin:/bin', () => runAll(ctx));
+  assert.equal(noTable[5].status, FAIL);
+  assert.equal(exitCode(noTable), 1);
   assert.equal(exitCode([...results, { status: MANUAL }]), 1);
   const bad = fixture({ head: { 'web/x.ts': 'x' } });
   const r = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging', '--head', 'feat', '--json'], { cwd: bad.repo, encoding: 'utf8' });
@@ -364,6 +371,11 @@ test('汇总：干净的外包分支退出码 0（没传完成表、没有 gitle
   assert.equal(j.results.find((x) => x.id === 5).status, FAIL);
   const usage = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging'], { cwd: bad.repo, encoding: 'utf8' });
   assert.equal(usage.status, 2);
+  const both = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging', '--head', 'feat', '--completion', 'x.md', '--no-completion'], { cwd: bad.repo, encoding: 'utf8' });
+  assert.equal(both.status, 2);
+  assert.match(both.stderr, /只能二选一/);
+  const skipped = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging', '--head', 'feat', '--no-completion'], { cwd: bad.repo, encoding: 'utf8' });
+  assert.match(skipped.stdout, /\[6\] 完成表的证明测试真实存在：跳过（已明确跳过/);
   const text2 = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging', '--head', 'feat'], { cwd: bad.repo, encoding: 'utf8' });
   assert.match(text2.stdout, /\[5\] 不许碰的路径：不通过/);
   assert.match(text2.stdout, /退出码 1/);

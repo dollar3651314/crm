@@ -5,9 +5,11 @@
 //
 // 用法（在 crm 仓库里，scripts/node_modules 已装：npm ci --prefix scripts --ignore-scripts）：
 //   git fetch origin staging:refs/remotes/origin/staging
-//   node scripts/precheck-outsource.mjs --base origin/staging --head <ref> [--completion <完成表.md>] [--json]
+//   node scripts/precheck-outsource.mjs --base origin/staging --head <ref> (--completion <完成表.md> | --no-completion) [--json]
 //   bundle：先 git fetch <文件.bundle> <分支>:refs/precheck/<名字>，再 --head refs/precheck/<名字>
-//   输出中文，每项"通过 / 不通过 / 需人工确认 / 跳过（写原因）"。退出码：没有"不通过""需人工确认"才是 0（跳过不算失败，但原因照列）；
+//   外包交付必须带 --completion（没传判不通过）；--no-completion 只给我方自己用，第 6 项写"已明确跳过"。两个都传是参数错。
+//   输出中文，每项"通过 / 不通过 / 需人工确认 / 跳过（写原因）"。退出码：没有"不通过""需人工确认"才是 0（跳过不算失败，但原因照列；
+//   只有两种跳过：--no-completion、本机没有 gitleaks——后者以 CI basic 的 gitleaks 为准）；
 //   有"不通过"或"需人工确认"是 1；参数错、取不到 ref 是 2。--json 时只输出一个 JSON（结构见 report()）。
 //
 // "外包这次改了什么"一律按 分叉点（merge-base(head, base)）→ head 算，基线是不是最新单独由第 1 项查。
@@ -20,7 +22,7 @@
 //     已发布（base 上有、分叉点也有）的迁移不许改、不许删——复用 check-migrations 的 checkImmutable、fileNameProblem、byVersion。
 //   4 镜像钉死：Dockerfile、deploy/*.yml、.github/workflows/*.yml 里第三方镜像（复用 check-images 的 imageRefs）分叉点 → head 一处都不许变。
 //   5 不许碰的路径：清单 scripts/precheck-outsource.forbidden（读 base 上的那份；base 上还没有时读本地的并注明），改到就列文件。
-//   6 完成表的证明测试真实存在（--completion）：格式见下面"完成表"。
+//   6 完成表的证明测试真实存在（--completion；没传判不通过，--no-completion 明确跳过）：格式见下面"完成表"。
 //   7 审计断言要带对象（启发式）：分叉点 → head 新增 / 改过的测试行所在的语句里，查 audit_log 的 SQL 要在 WHERE 里同时有 object_type 和 object_id；
 //     AuditQuery.Filter(…) 第 3、4 个参数（objectType、objectId）不许是 null；请求 /api/admin/audit?… 要同时带 objectType= 和 objectId=。
 //   8 没有放宽测试（底线 6）：新增行里的 @Disabled、@Ignore、assumeTrue / assumeFalse / assumingThat、.skip、.only、fixme、xit / xdescribe、skip: / only: 选项、
@@ -529,9 +531,10 @@ export function verifyRef(ctx, ref, files) {
   return null;
 }
 
-export function checkCompletion(ctx, completionPath) {
+export function checkCompletion(ctx, completionPath, { noCompletion = false } = {}) {
   const name = '完成表的证明测试真实存在';
-  if (!completionPath) return result(6, name, SKIP, [], '没传 --completion（外包交付必须带完成表；主会话验收时要传）');
+  if (noCompletion) return result(6, name, SKIP, [], '已明确跳过（--no-completion，只限我方自己用；外包交付必须附完成表）');
+  if (!completionPath) return result(6, name, FAIL, [], '外包交付必须附完成表（--completion <完成表.md>；我方自己用时可加 --no-completion 明确跳过）');
   if (!existsSync(completionPath)) return result(6, name, FAIL, [], `找不到完成表 ${completionPath}`);
   const rows = parseCompletion(readFileSync(completionPath, 'utf8'));
   if (!rows.length) return result(6, name, FAIL, [], '完成表里没有带"证明测试"列的表（格式见 scripts/precheck-outsource.mjs 文件头）');
@@ -663,7 +666,7 @@ export function checkLoosened(ctx) {
 export function checkSecrets(ctx) {
   const name = '密钥扫描';
   const v = spawnSync('gitleaks', ['version'], { encoding: 'utf8' });
-  if (v.error || v.status !== 0) return result(9, name, SKIP, [], '本机没有 gitleaks 命令；仓库的密钥扫描是 CI basic 的 gitleaks-action（.github/workflows/ci.yml），交给 CI，或装好 gitleaks 后重跑本脚本');
+  if (v.error || v.status !== 0) return result(9, name, SKIP, [], '本机没有 gitleaks 命令，以 CI 的 gitleaks 为准（.github/workflows/ci.yml basic 的 gitleaks-action）；装好 gitleaks 后重跑本脚本会在本机扫');
   const range = ctx.mb && ctx.mb !== ctx.headSha ? `${ctx.mb}..${ctx.headSha}` : ctx.headSha;
   const r = spawnSync('gitleaks', ['detect', '--source', ctx.repo, `--log-opts=${range}`, '--redact', '--no-banner', '--exit-code', '1'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-15);
@@ -685,10 +688,10 @@ export function checkCommits(ctx) {
 }
 
 // ---------- 汇总 ----------
-export function runAll(ctx, { completion } = {}) {
+export function runAll(ctx, { completion, noCompletion = false } = {}) {
   const steps = [
     () => checkBaseline(ctx), () => checkExisting(ctx), () => checkMigrationNumbers(ctx), () => checkImages(ctx), () => checkForbidden(ctx),
-    () => checkCompletion(ctx, completion), () => checkAuditFilters(ctx), () => checkLoosened(ctx), () => checkSecrets(ctx), () => checkCommits(ctx),
+    () => checkCompletion(ctx, completion, { noCompletion }), () => checkAuditFilters(ctx), () => checkLoosened(ctx), () => checkSecrets(ctx), () => checkCommits(ctx),
   ];
   const names = ['基线', '已有检查全部重跑', '迁移编号', '镜像钉死', '不许碰的路径', '完成表的证明测试真实存在', '审计断言要带对象', '没有放宽测试', '密钥扫描', '提交作者邮箱'];
   return steps.map((f, i) => {
@@ -710,16 +713,18 @@ export function report(ctx, results) {
 }
 
 function parseArgs(argv) {
-  const a = { json: false };
+  const a = { json: false, noCompletion: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--json') a.json = true;
+    else if (k === '--no-completion') a.noCompletion = true;
     else if (k === '--base' || k === '--head' || k === '--completion') {
       if (i + 1 >= argv.length) throw new Error(`${k} 后面要跟值`);
       a[k.slice(2)] = argv[++i];
     } else throw new Error(`不认识的参数 ${k}`);
   }
   if (!a.base || !a.head) throw new Error('要 --base 和 --head');
+  if (a.noCompletion && a.completion) throw new Error('--completion 和 --no-completion 只能二选一');
   return a;
 }
 
@@ -731,10 +736,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     const repo = git(process.cwd(), ['rev-parse', '--show-toplevel']).trim();
     ctx = context(repo, args.base, args.head);
   } catch (e) {
-    console.error(`用法：node scripts/precheck-outsource.mjs --base origin/staging --head <ref> [--completion <完成表.md>] [--json]\n${e.message}`);
+    console.error(`用法：node scripts/precheck-outsource.mjs --base origin/staging --head <ref> (--completion <完成表.md> | --no-completion) [--json]\n${e.message}`);
     process.exit(2);
   }
-  const results = runAll(ctx, { completion: args.completion ? resolve(args.completion) : null });
+  const results = runAll(ctx, { completion: args.completion ? resolve(args.completion) : null, noCompletion: args.noCompletion });
   const code = exitCode(results);
   if (args.json) console.log(JSON.stringify({ base: ctx.base, head: ctx.head, baseSha: ctx.baseSha, headSha: ctx.headSha, mergeBase: ctx.mb, ok: code === 0, exitCode: code, results }, null, 2));
   else console.log(report(ctx, results));
