@@ -1,0 +1,40 @@
+# 外包不许改的路径（scripts/precheck-outsource.mjs 第 5 项读 staging 上的这一份；外包分支里改它不算数）。
+# 写法：每行一个；结尾 / 是整个目录；* 不跨 /，** 跨 /；# 起是注释。
+# 依据：研发做法 06《外包派工标准》第 1 条（前端、跨模块、公共机器检查留在我方）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
+#      2026-12-13 派工要求；路径按 staging 0724d55 上实际存在的文件和《项目索引》第 1.1、6 节里标"机器检查"的条目核对过。
+
+# 前端：原型对照、中英文、亮暗色、排版都在我方（含 web/admin 里的 M7 前端一半、jsonFormat 机器检查）
+web/
+
+# CI 和部署：ci.yml、staging-e2e、deploy/compose*.yml、deploy/crm 和它的测试
+.github/
+deploy/
+
+# scripts/ 整个目录：全是机器检查（check-*.mjs 及其测试）、CI 跑测试的入口（node-junit.sh、ci-coverage.sh）、
+# 部署和运维脚本的测试（paste-block、staging-e2e-guard、real-ip、web-tls、scrub-traces）、检查脚本的依赖锁、本预检脚本和这份清单；
+# 没有一个是后端业务代码，外包没有理由改
+scripts/
+
+# 密钥扫描的放行配置（仓库现在没有；不许外包新增 allowlist）
+.gitleaks.toml
+.gitleaksignore
+
+# 项目索引检查的配置（改 include / exclude 就能让 check-project-index 少查）
+项目索引.config.json
+
+# e2e 公共支撑和检查器本身：统一入口、造数据、排版 / 对比度检查；检查器的正反例用例；改库保护；Playwright 配置（超时、筛选）
+e2e/support/
+e2e/tests/layout-check.spec.ts
+e2e/tests/contrast-check.spec.ts
+e2e/tests/backend-guard.spec.ts
+e2e/playwright.config.ts
+e2e/playwright.staging.config.ts
+
+# 后端公共机器检查：arch/ 下是 M1～M9、LockOrderTest、LockingReadTest、ModuleBoundaryTest、TableOwnershipTest、ParserFirstTest 等；
+# archfixture/ 是这些检查的正反例
+crm-app/src/test/java/app/crm/arch/
+crm-app/src/test/java/archfixture/
+# arch/ 以外、《项目索引》第 6 节标"机器检查"的：游标列 DATETIME(3)、锁顺序真并发、越权·★ 和 403 错误码归类
+crm-app/src/test/java/app/crm/admin/auth/CursorColumnsTest.java
+crm-app/src/test/java/app/crm/admin/auth/LockOrderConcurrencyTest.java
+crm-app/src/test/java/app/crm/admin/auth/StarRefusalAuditTest.java
