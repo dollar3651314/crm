@@ -1,4 +1,4 @@
-// scripts/check-nginx.test.mjs 是 scripts/check-nginx.mjs 的测试（node --test scripts/）。反例都是在真的 web/nginx.conf、web/http.conf、web/Dockerfile 上改一处，看检查报不报。
+// scripts/check-nginx.test.mjs 是 scripts/check-nginx.mjs 的测试（node --test scripts/）。反例都是在真的 web/nginx.conf、web/http.conf、web/Dockerfile、web/tls.sh 上改一处，看检查报不报。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -7,11 +7,12 @@ import { checkNginx, parse, size, seconds, tokens } from './check-nginx.mjs';
 const SITE = readFileSync(new URL('../web/nginx.conf', import.meta.url), 'utf8');
 const HTTP = readFileSync(new URL('../web/http.conf', import.meta.url), 'utf8');
 const DOCKER = readFileSync(new URL('../web/Dockerfile', import.meta.url), 'utf8');
+const TLS = readFileSync(new URL('../web/tls.sh', import.meta.url), 'utf8');
 
 /** 把 SITE 里的 from（必须正好出现一次）换成 to，跑检查，返回问题清单拼成的一行 */
 function site(from, to) {
   assert.equal(SITE.split(from).length, 2, `改不了：${from} 在 nginx.conf 里不是正好一处`);
-  return checkNginx(SITE.replace(from, to), HTTP, DOCKER).join('\n');
+  return checkNginx(SITE.replace(from, to), HTTP, DOCKER, TLS).join('\n');
 }
 /** 在 head（必须正好一处，通常是 "location xxx {"）后面第一次出现的 from 换成 to */
 function siteIn(head, from, to) {
@@ -20,25 +21,31 @@ function siteIn(head, from, to) {
   const i = SITE.indexOf(from, at);
   const end = SITE.indexOf('\n}\n', at);
   assert.ok(i > at && i < end, `${head} 里没有 ${from}`);
-  return checkNginx(SITE.slice(0, i) + to + SITE.slice(i + from.length), HTTP, DOCKER).join('\n');
+  return checkNginx(SITE.slice(0, i) + to + SITE.slice(i + from.length), HTTP, DOCKER, TLS).join('\n');
 }
 function httpConf(from, to) {
   assert.equal(HTTP.split(from).length, 2, `改不了：${from} 在 http.conf 里不是正好一处`);
-  return checkNginx(SITE, HTTP.replace(from, to), DOCKER).join('\n');
+  return checkNginx(SITE, HTTP.replace(from, to), DOCKER, TLS).join('\n');
+}
+function tls(from, to, http = HTTP) {
+  assert.equal(TLS.split(from).length, 2, `改不了：${from} 在 tls.sh 里不是正好一处`);
+  return checkNginx(SITE, http, DOCKER, TLS.replace(from, to)).join('\n');
 }
 function docker(from, to) {
   assert.equal(DOCKER.split(from).length, 2, `改不了：${from} 在 Dockerfile 里不是正好一处`);
-  return checkNginx(SITE, HTTP, DOCKER.replace(from, to)).join('\n');
+  return checkNginx(SITE, HTTP, DOCKER.replace(from, to), TLS).join('\n');
 }
 
 test('仓库里现在的配置通过', () => {
-  assert.deepEqual(checkNginx(SITE, HTTP, DOCKER), []);
+  assert.deepEqual(checkNginx(SITE, HTTP, DOCKER, TLS), []);
 });
 
 test('分词：注释、引号里的字不算指令；引号里的 # 和 ; 原样保留', () => {
   const d = parse('a "x # y;" z; # b c;\nlocation /p { return 200 \'{"k":"v"}\'; }');
   assert.deepEqual(d.map((x) => x.name), ['a', 'location']);
   assert.deepEqual(d[0].args, ['x # y;', 'z']);
+  // 反斜杠和 Nginx 一样：\" \\ 去掉转义，别的（正则里的 \.）原样保留（第 4 轮）
+  assert.deepEqual(tokens('"~^a\\.b" "x\\"y" c\\\\d').map((t) => t.v), ['~^a\\.b', 'x"y', 'c\\d']);
   assert.equal(d[1].children[0].args[1], '{"k":"v"}');
   assert.throws(() => tokens('a "b;'), /引号没有配对/);
   assert.throws(() => parse('location / { a;'), /少了一个/);
@@ -99,10 +106,37 @@ test('绕过：证件上传按 IP 的键改回谁都算（GET 看状态也占上
 });
 
 test('绕过：$crm_has_body 的 map 改了源、多了分支、"不带"那条改了（第 3 轮 🟡1：GET 也能带请求体，只能按长度判）', () => {
-  assert.match(httpConf('map "$http_content_length:$http_transfer_encoding" $crm_has_body {', 'map $request_method $crm_has_body {'), /crm_has_body 要正好是/);
-  assert.match(httpConf('  "~^0*:$" "";\n', '  "~^0*:$" "";\n  GET "";\n'), /crm_has_body 要正好是/);
-  assert.match(httpConf('  "~^0*:$" "";\n', '  "~^[0-9]*:$" "";\n'), /crm_has_body 要正好是/);
+  const src = 'map "$server_protocol:$http_content_length:$http_transfer_encoding" $crm_has_body {';
+  assert.match(httpConf(src, 'map $request_method $crm_has_body {'), /crm_has_body 要正好是/);
+  assert.match(httpConf('  "~^HTTP/1\\.[01]:0*:$" "";\n', '  "~^HTTP/1\\.[01]:0*:$" "";\n  GET "";\n'), /crm_has_body 要正好是/);
+  assert.match(httpConf('  "~^HTTP/1\\.[01]:0*:$" "";\n', '  "~^HTTP/1\\.[01]:[0-9]*:$" "";\n'), /crm_has_body 要正好是/);
   assert.match(httpConf('  default 1;\n', '  default $host;\n'), /crm_has_body 要正好是/);
+});
+
+test('绕过：$crm_has_body 不看协议（第 4 轮 🔴1：HTTP/2 不带 Content-Length 也能送请求体）、协议写成任意、正则里的 \\. 写成 .', () => {
+  const noProto = (h) => h.replace('map "$server_protocol:$http_content_length:$http_transfer_encoding" $crm_has_body {', 'map "$http_content_length:$http_transfer_encoding" $crm_has_body {')
+    .replace('  "~^HTTP/1\\.[01]:0*:$" "";\n', '  "~^0*:$" "";\n');
+  const r = checkNginx(SITE, noProto(HTTP), DOCKER, TLS).join('\n');
+  assert.match(r, /crm_has_body 要正好是/);
+  assert.match(r, /tls\.sh 第 \d+ 行开了 HTTP\/2/);
+  assert.match(httpConf('  "~^HTTP/1\\.[01]:0*:$" "";\n', '  "~^[^:]*:0*:$" "";\n'), /crm_has_body 要正好是/);
+  assert.match(httpConf('  "~^HTTP/1\\.[01]:0*:$" "";\n', '  "~^HTTP/1.[01]:0*:$" "";\n'), /crm_has_body 要正好是/);
+  // tls.sh 换个写法开 HTTP/2、HTTP/3 也认得出来
+  assert.match(tls('  http2 on;\n', '  listen 8443 ssl http2;\n', noProto(HTTP)), /开了 HTTP\/2/);
+  assert.match(tls('  http2 on;\n', '  listen 443 quic reuseport;\n', noProto(HTTP)), /开了 HTTP\/2/);
+  // 注释里的不算
+  assert.doesNotMatch(tls('  http2 on;\n', '  # http2 on;\n', noProto(HTTP)), /开了 HTTP\/2/);
+});
+
+test('绕过：http.conf、tls.sh 里写关缓冲、写临时文件、satisfy、include、上限（第 4 轮 🔴1：以前只查 nginx.conf）', () => {
+  assert.match(httpConf('client_header_timeout 10s;', 'client_header_timeout 10s;\nproxy_request_buffering off;'), /关了缓冲/);
+  assert.match(httpConf('client_header_timeout 10s;', 'client_header_timeout 10s;\nclient_body_in_file_only on;'), /client_body_in_file_only/);
+  assert.match(httpConf('client_header_timeout 10s;', 'client_header_timeout 10s;\nsatisfy any;'), /satisfy/);
+  assert.match(httpConf('client_header_timeout 10s;', 'client_header_timeout 10s;\ninclude /etc/nginx/x.conf;'), /http\.conf 顶层有 include/);
+  for (const d of ['proxy_request_buffering off;', 'client_max_body_size 100m;', 'limit_conn crm_pub_ip 1000;', 'satisfy any;', 'large_client_header_buffers 8 64k;']) {
+    assert.match(tls('  http2 on;\n', `  http2 on;\n  ${d}\n`), /web\/tls\.sh 第 \d+ 行有/, d);
+  }
+  assert.doesNotMatch(tls('  http2 on;\n', '  http2 on;\n  # client_max_body_size 100m;\n'), /web\/tls\.sh 第 \d+ 行有/);
 });
 
 test('绕过：免登录的接口加回全站区、上限调大、缓冲比上限小、超时调长、去掉按 IP 的上限、加 auth_request（🟡1）', () => {
@@ -149,7 +183,7 @@ test('绕过：请求头超时和缓冲调大、worker_connections 调大或删�
   assert.match(httpConf('client_header_timeout 10s;', '# client_header_timeout 10s;'), /client_header_timeout/);
   assert.match(httpConf('large_client_header_buffers 4 2k;', 'large_client_header_buffers 4 4k;'), /large_client_header_buffers/);
   assert.match(httpConf('large_client_header_buffers 4 2k;', ''), /large_client_header_buffers/);
-  assert.match(docker("worker_connections  256;/' /etc/nginx/nginx.conf && grep -q '^ *worker_connections  256;'", "worker_connections  1024;/' /etc/nginx/nginx.conf && grep -q '^ *worker_connections  1024;'"), /worker_connections/);
+  assert.match(docker("worker_connections  64;/' /etc/nginx/nginx.conf && grep -q '^ *worker_connections  64;'", "worker_connections  128;/' /etc/nginx/nginx.conf && grep -q '^ *worker_connections  128;'"), /worker_connections/);
   assert.match(docker("RUN sed -i 's/^\\( *\\)worker_connections", "# RUN sed -i 's/^\\( *\\)worker_connections"), /worker_connections/);
 });
 

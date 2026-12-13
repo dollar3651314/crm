@@ -11,14 +11,20 @@
 //     error_page 401 = @…，那个 location 回 401 JSON、带 traceId。
 //   会话查询 location：internal、proxy_pass_request_body off、client_max_body_size 0、转给对应的 /api/admin|portal/auth/session；
 //     里面只许有一个 if，而且只能是 if ($crm_has_body = "") { return 204; }（不带请求体的直接放行）。
-//   $crm_has_body：http.conf 里 map "$http_content_length:$http_transfer_encoding" $crm_has_body，只有 "~^0*:$" → "" 和 default → 非空常量两条。
+//   $crm_has_body：http.conf 里 map "$server_protocol:$http_content_length:$http_transfer_encoding" $crm_has_body，只有 "~^HTTP/1\.[01]:0*:$" → ""
+//     和 default → 非空常量两条。**前提是 HTTP/2（第 4 轮 🔴1）**：HTTP/2、HTTP/3 的请求体可以不带 Content-Length，也没有 Transfer-Encoding，
+//     只看这两个头会把它们当成"不带请求体"（放行会话查询、不计数）；所以只有 HTTP/1.x 能判成"不带"，别的协议一律算"带"。
+//     web/tls.sh 生成的 server 块开了 http2 / http3 / quic 时，map 的源不是以 $server_protocol 开头就报（map 本身也一律要求上面这个写法）。
+//   web/tls.sh（server 块）：不许写 proxy_request_buffering、client_body_in_file_only、satisfy、client_max_body_size、client_body_buffer_size、
+//     client_header_timeout、large_client_header_buffers、limit_conn、limit_req、auth_request（会盖掉或绕开 location 里的设置）。
 //   证件上传 = /api/portal/kyc：auth_request 同上（门户）、limit_req（区按 $binary_remote_addr）、自己不许有 limit_conn；try_files 跳去的命名 location：
 //     proxy_request_buffering off、proxy_http_version 1.1、client_max_body_size、读超时 ≤ 15s、两个 limit_conn（按 IP 的键只给带请求体的：
 //     map $crm_has_body → "" / $binary_remote_addr；全站的键 $crm_has_body）、503 跳 BUSY。
-//   全文件：proxy_request_buffering off 只许出现在证件上传那个命名 location；不许 client_body_in_file_only、satisfy；顶层不许 include；
+//   全文件（nginx.conf 和 http.conf 都查，第 4 轮 🔴1：以前只查 nginx.conf，http.conf 里写 proxy_request_buffering off 照样放行）：
+//     proxy_request_buffering off 只许出现在证件上传那个命名 location；不许 client_body_in_file_only、satisfy；两个文件顶层都不许 include；
 //     /api 下面只许上面这几个 location（前缀、^~、= 都算），不许正则 location；查的这些 location 里不许 include，除会话查询那一种 if 外不许 if。
 //   请求头（http.conf）：client_header_timeout ≤ 10s；large_client_header_buffers 块数 × 块大小 ≤ 8k。
-//   Dockerfile：有一行 RUN sed 把 worker_connections 改成 ≤ 512 的数（并 grep 核对）。
+//   Dockerfile：有一行 RUN sed 把 worker_connections 改成 ≤ 64 的数（并 grep 核对；第 4 轮：HTTPS 下 2 × 128 个半请求头连接就把工作进程挤爆）。
 //   追踪号：每个 proxy_pass 的 location 都 proxy_set_header X-Trace-Id $request_id；BUSY、401 的 JSON 带 "traceId":"$request_id"。
 //
 // 怎么读：按 Nginx 的语法手写的分词（# 注释、单双引号、反斜杠转义、; { }），不用正则；注释里、引号里的字不会被当成指令。
@@ -27,14 +33,22 @@
 //     $crm_has_body 的 map 改了源或多了分支、limit_conn 挪回外面的 location、免登录的加回全站区、去掉 auth_request、会话查询 location 不是 internal、
 //     带请求体、沿用 1 MB、转错地址、if 改成别的条件、上限调大或缓冲调小、关缓冲（含别的 location 里关）、client_body_in_file_only、satisfy、顶层 include、
 //     另写正则 location 或 ^~ /api/portal/ 之类绕开、location 里套 if / include、BUSY / 401 不带 traceId、某个 proxy_pass 不传 X-Trace-Id、
-//     请求头超时和缓冲调大、worker_connections 调大或删掉。
-//   拦不了（靠审查和 e2e）：server 块（web/tls.sh 生成）和镜像自带的 nginx.conf 里覆盖这些设置；Dockerfile 不拷这两个文件或拷错位置；
-//     **数值本身合不合理**——只查上限（4k、64k、15s、10s、16k、512），不查 16、32、2、4、每秒 5 个这些名额选得对不对、内存够不够（那是实测的事，
+//     请求头超时和缓冲调大、worker_connections 调大或删掉；$crm_has_body 不看协议（tls.sh 开着 http2 时另报一条）、http.conf 里关缓冲 / 写临时文件 / satisfy / include、
+//     tls.sh 的 server 块里写上限、关缓冲、limit_conn 之类。
+//   拦不了（靠审查和 e2e）：web/tls.sh 只按上面列的指令名逐行找（它是 shell 脚本，不按 Nginx 语法解析），换个写法（变量拼出指令名）看不见；
+//     镜像自带的 nginx.conf 里覆盖这些设置；HTTP/2 下"没登录 401"由 scripts/web-tls-check.sh ⑥ 用真 Nginx 核（CI e2e job 跑）；
+//     **路径分类**：Nginx 按解码、合并斜杠后的路径挑 location，带分号的路径（/api/admin;x/staff）在 Nginx 眼里不是 /api/admin/ 前缀、落进免登录的 /api/，
+//     而 Spring 去掉分号参数后可能路由到后台接口——Nginx 的分类和后端路由不保证一致，这里的上限、会话查询只是挡流量的前一道，
+//     真正的登录、权限关口在 crm-app（拦截器、KycUploadGuard）；Dockerfile 不拷这两个文件或拷错位置；
+//     **数值本身合不合理**——只查上限（4k、64k、15s、10s、8k、64），不查 16、32、2、4、每秒 5 个这些名额选得对不对、内存够不够（那是实测的事，
 //     见项目地图第 4 节第 13 条）；Dockerfile 只认 sed 那一行的写法，换成 COPY 一整份 nginx.conf 就看不见；crm-app 的会话查询实现对不对（AdminSessionCheckTest、PortalHttpTest 测）。
 // 用法：node scripts/check-nginx.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/** 反斜杠后面那个字：和 Nginx 一样只认 \" \' \\ \t \r \n，别的保留反斜杠（正则里的 \. 原样留下，第 4 轮） */
+const unescape = (c) => ({ '"': '"', "'": "'", '\\': '\\', t: '\t', r: '\r', n: '\n' })[c] ?? '\\' + c;
 
 /** 分词：返回 [{ t: 'word' | ';' | '{' | '}', v, line }]；# 到行尾是注释（引号里的 # 不算） */
 export function tokens(text) {
@@ -55,7 +69,7 @@ export function tokens(text) {
       if (d === '"' || d === "'") {
         i++;
         while (i < text.length && text[i] !== d) {
-          if (text[i] === '\\' && i + 1 < text.length) i++;
+          if (text[i] === '\\' && i + 1 < text.length) { v += unescape(text[i + 1]); i += 2; continue; }
           if (text[i] === '\n') line++;
           v += text[i++];
         }
@@ -64,7 +78,7 @@ export function tokens(text) {
         continue;
       }
       if (space(d) || d === ';' || d === '{' || d === '}') break;
-      if (d === '\\' && i + 1 < text.length) i++;
+      if (d === '\\' && i + 1 < text.length) { v += unescape(text[i + 1]); i += 2; continue; }
       v += text[i++];
     }
     out.push({ t: 'word', v, line: at });
@@ -124,13 +138,13 @@ const API_BODY_MAX = 64 * 1024;
 const TIMEOUT_MAX = 15;
 const HEADER_TIMEOUT_MAX = 10;
 const HEADER_BUFFERS_MAX = 8 * 1024;
-const WORKER_CONNECTIONS_MAX = 512;
+const WORKER_CONNECTIONS_MAX = 64;
 const PUBLIC = ['/api/', '/api/admin/auth/', '/api/portal/auth/'];
 const PROTECTED = [['/api/admin/', '/api/admin/auth/session'], ['/api/portal/', '/api/portal/auth/session']];
 const KYC = '= /api/portal/kyc';
 
 /** 查 nginx.conf（站点）+ http.conf（区）+ Dockerfile，返回问题清单 */
-export function checkNginx(siteText, httpText, dockerText = '') {
+export function checkNginx(siteText, httpText, dockerText = '', tlsText = '') {
   const problems = [];
   let site;
   let http;
@@ -160,10 +174,18 @@ export function checkNginx(siteText, httpText, dockerText = '') {
   for (const d of http.filter((x) => x.name === 'map')) maps.set(d.args[1], { source: d.args[0], entries: (d.children ?? []).map((x) => ({ from: x.name, to: x.args[0], n: x.args.length })) });
   // $crm_has_body："不带请求体"（Content-Length 空或 0、没有 Transfer-Encoding）→ 空串，别的 → 非空常量
   const hasBody = maps.get('$crm_has_body');
-  const hasBodyOk = !!hasBody && hasBody.source === '$http_content_length:$http_transfer_encoding' && hasBody.entries.length === 2
-    && hasBody.entries.some((e) => e.from === '~^0*:$' && e.to === '' && e.n === 1)
+  const hasBodyOk = !!hasBody && hasBody.source === '$server_protocol:$http_content_length:$http_transfer_encoding' && hasBody.entries.length === 2
+    && hasBody.entries.some((e) => e.from === '~^HTTP/1\\.[01]:0*:$' && e.to === '' && e.n === 1)
     && hasBody.entries.some((e) => e.from === 'default' && typeof e.to === 'string' && e.to !== '' && !e.to.includes('$') && e.n === 1);
-  if (!hasBodyOk) problems.push('web/http.conf 的 $crm_has_body 要正好是 map "$http_content_length:$http_transfer_encoding" $crm_has_body { "~^0*:$" ""; default 1; }（不带请求体 → 空、不计数、不问会话）');
+  if (!hasBodyOk) problems.push('web/http.conf 的 $crm_has_body 要正好是 map "$server_protocol:$http_content_length:$http_transfer_encoding" $crm_has_body { "~^HTTP/1\\.[01]:0*:$" ""; default 1; }（只有 HTTP/1.x 不带长度才算不带请求体：HTTP/2 的请求体可以不带 Content-Length）');
+  // web/tls.sh：开了 HTTP/2、HTTP/3 时 map 必须把非 HTTP/1.x 当成带请求体；server 块里不许盖掉 location 的设置（逐行找指令名，跳过注释）
+  const tlsLines = tlsText.split('\n').map((l, i) => ({ l: l.replace(/^\s*#.*$/, ''), n: i + 1 }));
+  const h2 = tlsLines.find(({ l }) => /\bhttp2\s+on\b|\blisten\b[^;]*\b(http2|quic)\b|\bhttp3\s+on\b/.test(l));
+  if (h2 && !(hasBody?.source ?? '').startsWith('$server_protocol:')) problems.push(`web/tls.sh 第 ${h2.n} 行开了 HTTP/2 或 HTTP/3：$crm_has_body 的 map 要按 $server_protocol 把非 HTTP/1.x 一律当成带请求体（HTTP/2 不带 Content-Length 也能送请求体）`);
+  for (const { l, n } of tlsLines) {
+    const m = l.match(/(?:^|[\s{;])(proxy_request_buffering|client_body_in_file_only|satisfy|client_max_body_size|client_body_buffer_size|client_header_timeout|large_client_header_buffers|limit_conn|limit_req|auth_request)\s/);
+    if (m) problems.push(`web/tls.sh 第 ${n} 行有 ${m[1]}：server 块里会盖掉或绕开 nginx.conf / http.conf 的设置，改那两个文件`);
+  }
   const BODY = '$crm_has_body';
   // 证件上传按 IP 的键：只给带请求体的
   const kycIpKeyOk = (k) => {
@@ -256,15 +278,16 @@ export function checkNginx(siteText, httpText, dockerText = '') {
 
   // 全文件：不缓冲只许证件上传那一处；不许写临时文件、satisfy；顶层不许 include
   let kycTarget;
-  const walk = (list, inLoc) => {
+  const walk = (list, inLoc, file) => {
     for (const d of list) {
-      if (d.name === 'proxy_request_buffering' && d.args[0] === 'off' && inLoc !== kycTarget) problems.push(`第 ${d.line} 行关了缓冲（proxy_request_buffering off）：只许证件上传那个 location 关（别处关了慢请求会一直占着 Tomcat 线程）`);
-      if (d.name === 'client_body_in_file_only') problems.push(`第 ${d.line} 行有 client_body_in_file_only：请求体写临时文件，算在 web 的内存里`);
-      if (d.name === 'satisfy') problems.push(`第 ${d.line} 行有 satisfy：satisfy any 会让 auth_request 失效`);
-      if (d.children) walk(d.children, d.name === 'location' ? d : inLoc);
+      if (d.name === 'proxy_request_buffering' && d.args[0] === 'off' && inLoc !== kycTarget) problems.push(`${file} 第 ${d.line} 行关了缓冲（proxy_request_buffering off）：只许证件上传那个 location 关（别处关了慢请求会一直占着 Tomcat 线程）`);
+      if (d.name === 'client_body_in_file_only') problems.push(`${file} 第 ${d.line} 行有 client_body_in_file_only：请求体写临时文件，算在 web 的内存里`);
+      if (d.name === 'satisfy') problems.push(`${file} 第 ${d.line} 行有 satisfy：satisfy any 会让 auth_request 失效`);
+      if (d.children) walk(d.children, d.name === 'location' ? d : inLoc, file);
     }
   };
   for (const d of site) if (d.name === 'include') problems.push(`nginx.conf 顶层有 include（第 ${d.line} 行）：里面的设置这里看不见，不许用`);
+  for (const d of http) if (d.name === 'include') problems.push(`http.conf 顶层有 include（第 ${d.line} 行）：里面的设置这里看不见，不许用`);
 
   // 免登录的
   for (const p of PUBLIC) {
@@ -328,7 +351,8 @@ export function checkNginx(siteText, httpText, dockerText = '') {
       limits(up, uw, kycIpKeyOk);
     }
   }
-  walk(site, undefined);
+  walk(site, undefined, 'web/nginx.conf');
+  walk(http, undefined, 'web/http.conf');
 
   // 请求头、worker_connections
   const ht = seconds(httpArg('client_header_timeout')?.[0]);
@@ -371,7 +395,7 @@ export function checkNginx(siteText, httpText, dockerText = '') {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const read = (f) => readFileSync(join(root, f), 'utf8');
-  const problems = checkNginx(read('web/nginx.conf'), read('web/http.conf'), read('web/Dockerfile'));
+  const problems = checkNginx(read('web/nginx.conf'), read('web/http.conf'), read('web/Dockerfile'), read('web/tls.sh'));
   if (problems.length) {
     console.error(`web 的 Nginx 配置有 ${problems.length} 处问题：`);
     for (const p of problems) console.error(`  - ${p}`);

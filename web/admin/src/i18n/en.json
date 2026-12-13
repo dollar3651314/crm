@@ -510,6 +510,7 @@
   "dl": {
     "scopeHint": "Data scope: {{scope}} · lists and totals only count what you can see",
     "qMin": "Enter at least {{n}} characters to search",
+    "qTooLong": "Search text is too long: all search boxes together allow about 1000 letters (about 110 Chinese characters). Please shorten it (not searched).",
     "rangeTooLong": "A custom range can be at most 12 months. Please shorten it (not searched).",
     "selected": "{{n}} selected",
     "selectRow": "Select row",

@@ -158,6 +158,15 @@ export function rangeTooLong(f: Pick<ListState, 'span' | 'from' | 'to'>): boolea
 
 /** 按"字"（码点）数 */
 const chars = (s: string) => [...s].length;
+/**
+ * 搜索框合起来最多多少字节（按网址编码后算，PR #29 第 4 轮 🟢2）：关键字放在请求网址里，web 的 Nginx 一行请求头（含请求行）最长 2 KB
+ * （web/http.conf 的 large_client_header_buffers 4 2k），超了整个请求 400、页面只能显示"出错了"。路径和别的参数留 1 KB，关键字合计 1000 字节：
+ * 一个汉字编码后 9 字节，约 110 个汉字；英文、数字 1 字节。
+ */
+export const Q_MAX_BYTES = 1000;
+const qBytes = (vals: string[]) => vals.reduce((n, v) => n + encodeURIComponent(v.trim()).length, 0);
+/** 输入框本身的字数上限：防止一下粘进几万字；真正的限制是上面的字节数 */
+const Q_MAX_CHARS = 300;
 
 export function DataList<T extends object, S, F extends ListState>(props: DataListProps<T, S, F>) {
   return props.state ? <DataListView {...props} state={props.state} /> : <DataListOwnState {...props} />;
@@ -189,6 +198,12 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   const textKeys = useMemo(() => filters.filter((d) => d.kind === 'search' || d.kind === 'text').map((d) => (d as { key: StrKey<F> }).key), [filters]);
   const [drafts, setDrafts] = useState<Record<string, string>>(() => Object.fromEntries(textKeys.map((k) => [k, (f[k] as string | undefined) ?? ''])));
   const [draftErr, setDraftErr] = useState('');
+  /** 这个框换成 v 以后，所有搜索框合起来超没超字节上限；超了就近提示、不发请求 */
+  const tooLongQ = (key: string, v: string) => {
+    if (qBytes(textKeys.map((k) => (k === key ? v : (drafts[k] ?? '')))) <= Q_MAX_BYTES) return false;
+    setDraftErr(t('dl.qTooLong'));
+    return true;
+  };
   const textVals = textKeys.map((k) => (f[k] as string | undefined) ?? '').join('\0');
   useEffect(() => {
     setDrafts(Object.fromEntries(textKeys.map((k) => [k, (f[k] as string | undefined) ?? ''])));
@@ -324,8 +339,10 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
             return (
               <Input.Search key={d.key} allowClear aria-label={d.label} placeholder={d.label} value={drafts[d.key] ?? ''} className={d.className ?? 'f-q f-q-wide'}
                 status={draftErr ? 'error' : undefined} onChange={(e) => setDrafts((o) => ({ ...o, [d.key]: e.target.value }))}
+                maxLength={Q_MAX_CHARS}
                 onSearch={(v) => {
                   const x = v.trim();
+                  if (tooLongQ(d.key, x)) return;
                   if (d.minChars && x && chars(x) < d.minChars) {
                     setDraftErr(d.minMsg ?? t('dl.qMin', { n: d.minChars }));
                     return;
@@ -338,7 +355,12 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
           return (
             <Input.Search key={d.key} allowClear aria-label={d.label} placeholder={off && d.disabledHint ? d.disabledHint : d.label} value={drafts[d.key] ?? ''}
               className={d.className ?? 'f-sel'} disabled={off} data-testid={d.testId}
-              onChange={(e) => setDrafts((o) => ({ ...o, [d.key]: e.target.value }))} onSearch={(v) => filter({ [d.key]: v.trim() || undefined } as Partial<F>)} />
+              maxLength={Q_MAX_CHARS} onChange={(e) => setDrafts((o) => ({ ...o, [d.key]: e.target.value }))}
+              onSearch={(v) => {
+                if (tooLongQ(d.key, v.trim())) return;
+                setDraftErr('');
+                filter({ [d.key]: v.trim() || undefined } as Partial<F>);
+              }} />
           );
         })}
       </div>

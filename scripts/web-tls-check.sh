@@ -3,7 +3,9 @@
 # 用自签证书 + CRM_DOMAIN=crm.quickcome.online 另起一个 web 容器（接在 crm-net 上，crm-app 的地址解析得到），然后核对：
 #   ① nginx -t 通过；② https://域名/ 回 200，带 HSTS max-age=3600、不带 includeSubDomains / preload；
 #   ③ http 任意 Host 都 301 到 https://<固定域名>（不用请求里的 Host）；④ 证书验证路径 /.well-known/acme-challenge/ 在 80 上直接回文件；
-#   ⑤ 用 IP、用别的域名（SNI）握手被拒。
+#   ⑤ 用 IP、用别的域名（SNI）握手被拒；
+#   ⑥ HTTP/2（PR #29 第 4 轮 🔴1）：不带 Content-Length 的 POST（请求体用 DATA 帧送）没登录时后台、证件上传都立刻 401 + JSON，
+#      不转给 crm-app、不读请求体；HTTP/2 的 GET 照常（/api/ping 200；有 CRM_E2E_TEST_ADMIN_TOKEN 时测试管理员 GET /api/admin/me 200）。
 # 不连外网、不碰真证书；结束时删掉临时容器和临时目录。用法：scripts/web-tls-check.sh [镜像，默认 crm-web:local] [网络，默认 crm-net]
 set -euo pipefail
 image=${1:-crm-web:local}
@@ -67,4 +69,48 @@ rejected() {
 rejected "用 IP" "https://127.0.0.1:$https_port/"
 rejected "用别的域名（SNI）" --resolve "other.example:$https_port:127.0.0.1" "https://other.example:$https_port/"
 echo "✓ ⑤ 用 IP、别的域名握手都被拒"
+# ⑥ HTTP/2：用 node 的 http2 客户端发 POST，不带 Content-Length（请求体走 DATA 帧），送一部分后停住不结束——
+#   修复前 Nginx 把它当"不带请求体"，不问会话、等着读完请求体（15 秒读超时）；修复后读请求体之前就 401。所以"5 秒内收到 Nginx 自己回的 401"才算过：
+#   证件上传修复前也是 401，但那是转到 crm-app 后 KycUploadGuard 回的（Nginx 的名额没计数），带 crm-app 加的 X-Trace-Id 响应头，Nginx 自己回的没有。
+h2post() { # 路径 先送的字节数 期望的 code
+  local path=$1 n=$2 want=$3 out
+  # shellcheck disable=SC2016 # 单引号里是 node 的代码，$ 不该由 bash 展开
+  out=$(node -e '
+    const h2 = require("node:http2"); const fs = require("node:fs");
+    const [ca, host, port, path, n] = process.argv.slice(1);
+    const s = h2.connect(`https://127.0.0.1:${port}`, { ca: fs.readFileSync(ca), servername: host });
+    s.on("error", (e) => { console.log(`连接出错 ${e.message}`); process.exit(0); });
+    const t0 = Date.now();
+    const r = s.request({ ":method": "POST", ":path": path, ":authority": host, "content-type": "application/json" });
+    r.write(Buffer.alloc(Number(n), 97)); // 不 end()：请求体没送完、也没有 Content-Length
+    let status = 0, body = "", from = "Nginx";
+    r.on("response", (h) => { status = h[":status"]; if (h["x-trace-id"]) from = "crm-app"; });
+    r.on("data", (d) => { body += d; });
+    r.on("end", () => { console.log(`${status} ${from} ${Date.now() - t0} ${body}`); s.destroy(); process.exit(0); });
+    r.on("error", (e) => { console.log(`${status || "出错"} ${Date.now() - t0} ${e.message} ${body}`); s.destroy(); process.exit(0); });
+    setTimeout(() => { console.log(`超时 ${Date.now() - t0} 5 秒内没有回应`); s.destroy(); process.exit(0); }, 5000);
+  ' "$dir/tls/fullchain.pem" "$domain" "$https_port" "$path" "$n") || fail "HTTP/2 POST $path：node 没跑起来"
+  local code=${out%% *} who
+  who=$(cut -d' ' -f2 <<<"$out")
+  if [ "$code" != 401 ] || [ "$who" != Nginx ]; then echo "  ✗ HTTP/2 不带长度的 POST $path（先送 $n 字节后停住，没登录）应在 5 秒内由 Nginx 回 401，实际：$(head -c 300 <<<"$out")"; h2bad=1; return; fi
+  grep -q "\"code\":\"$want\"" <<<"$out" || { echo "  ✗ HTTP/2 POST $path 的 401 不是 $want：$(head -c 300 <<<"$out")"; h2bad=1; }
+}
+h2bad=0
+h2post /api/admin/staff 30000 UNAUTHORIZED
+h2post /api/portal/kyc 30000 NOT_SIGNED_IN
+h2post /api/portal/e2e-no-such-api 30000 NOT_SIGNED_IN
+[ "$h2bad" = 0 ] || fail "HTTP/2 不带长度的 POST 没被挡在读请求体之前（http.conf 的 \$crm_has_body 要把非 HTTP/1.x 当成带请求体）"
+h2=("${c[@]}" --http2 --cacert "$dir/tls/fullchain.pem" --resolve "$domain:$https_port:127.0.0.1")
+ver=$("${h2[@]}" -o /dev/null -w '%{http_code} %{http_version}' "https://$domain:$https_port/api/ping") || fail "HTTP/2 GET /api/ping 连不上"
+[ "$ver" = "200 2" ] || fail "HTTP/2 GET /api/ping 应为 200（HTTP/2），实际 $ver"
+if [ -n "${CRM_E2E_TEST_ADMIN_TOKEN:-}" ]; then
+  ver=$("${h2[@]}" -o /dev/null -w '%{http_code} %{http_version}' -H "X-Crm-Test-Admin: $CRM_E2E_TEST_ADMIN_TOKEN" "https://$domain:$https_port/api/admin/me") || fail "HTTP/2 GET /api/admin/me 连不上"
+  [ "$ver" = "200 2" ] || fail "HTTP/2 测试管理员 GET /api/admin/me 应为 200，实际 $ver（HTTP/2 下 GET 也问会话，这里不该被挡）"
+  me="，测试管理员 GET /api/admin/me 200"
+elif [ -n "${CI:-}" ]; then
+  fail "CI 上要有 CRM_E2E_TEST_ADMIN_TOKEN（HTTP/2 下测试管理员 GET 那条不能跳过）"
+else
+  me="（本机没给 CRM_E2E_TEST_ADMIN_TOKEN，测试管理员那条没跑）"
+fi
+echo "✓ ⑥ HTTP/2 不带长度、送了一半的 POST 没登录 5 秒内 401（后台、证件上传、门户其余接口），GET /api/ping 200$me"
 echo "web 的 HTTPS 配置核对通过（$image）"

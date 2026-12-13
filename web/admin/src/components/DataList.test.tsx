@@ -367,6 +367,29 @@ test('关键字至少 2 个字（按字算，表情 1 个字）：少了就近�
   expect(screen.queryByTestId('q-err')).toBeNull();
 });
 
+test('PR #29 第 4 轮 🟢2：关键字按网址编码后超过 1000 字节就近提示、不发请求（Nginx 一行请求头最长 2 KB，超了整个请求 400）；1000 字节以内照常查', async () => {
+  const q = `${BASE}&q=${encodeURIComponent('客'.repeat(111))}`;
+  const f = stubApi({ [BASE]: () => json(page(rows(1, 1))), [q]: () => json(page([row(3)])) });
+  show();
+  await screen.findByText('客户1', {}, LONG);
+  const box = screen.getByRole('searchbox', { name: '搜姓名' });
+  expect(box).toHaveAttribute('maxlength', '300');
+  const user = setupUser();
+  // 112 个汉字 = 1008 字节（每个编码后 9 字节）
+  await user.click(box);
+  await user.paste('客'.repeat(112));
+  await user.keyboard('{Enter}');
+  expect(await screen.findByTestId('q-err', {}, LONG)).toHaveTextContent('搜索内容太长');
+  expect(calls(f).some((u) => u.includes('q='))).toBe(false);
+  // 111 个 = 999 字节：照常查
+  await user.clear(box);
+  await user.paste('客'.repeat(111));
+  await user.keyboard('{Enter}');
+  await screen.findByText('客户3', {}, LONG);
+  expect(screen.queryByTestId('q-err')).toBeNull();
+  expect(calls(f)).toContain(q);
+});
+
 test('LB-9 批量：只勾当前页；确认写清条数；结果"成功 1 条，失败 1 条"和失败原因；换页清掉勾选', async () => {
   const c1 = '1765357200000_91';
   stubApi({
