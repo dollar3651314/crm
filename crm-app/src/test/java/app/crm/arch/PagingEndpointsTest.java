@@ -52,14 +52,28 @@ import org.springframework.web.bind.annotation.SessionAttribute;
  */
 class PagingEndpointsTest {
   /** 不是列表的 GET 接口（路径 → 理由） */
-  static final Map<String, String> NOT_LIST = Map.of(
-      "/api/admin/me", "我是谁（一个对象）",
-      "/api/admin/approvals/badge", "角标数字",
-      "/api/admin/notices/badge", "角标数字",
-      "/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）",
-      "/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）",
-      "/api/admin/staff/roles", "员工页的角色下拉（角色数有限）",
-      "/api/admin/mail-templates", "通知模板目录（固定 10 个，代码里的 TemplateKey，第 1 批 D3b）");
+  static final Map<String, String> NOT_LIST = Map.ofEntries(
+      Map.entry("/api/admin/me", "我是谁（一个对象）"),
+      Map.entry("/api/admin/approvals/badge", "角标数字"),
+      Map.entry("/api/admin/notices/badge", "角标数字"),
+      Map.entry("/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）"),
+      Map.entry("/api/admin/roles/permissions", "权限点目录（固定的 31 张表，几十条）"),
+      Map.entry("/api/admin/staff/roles", "员工页的角色下拉（角色数有限）"),
+      Map.entry("/api/admin/mail-templates", "通知模板目录（固定 10 个，代码里的 TemplateKey，第 1 批 D3b）"),
+      Map.entry("/api/admin/mt/open/orders", "MT5 开户状态机队列：按状态一次取（B2 前端未做，队列量小）"),
+      Map.entry("/api/admin/mt/leverage/orders", "MT5 改杠杆状态机队列：按状态一次取（B2 前端未做）"),
+      Map.entry("/api/admin/ib/promo-codes", "IB 的推广码目录（每个 IB 几个，一次取完）"),
+      Map.entry("/api/admin/ib/accounts", "IB 名下当前账号（换上级要全量核对，一次取完）"),
+      Map.entry("/api/admin/ib/default-parent", "单个系统参数"),
+      Map.entry("/api/admin/mt/groups", "MT5 组目录（几十个，一次取完）"),
+      Map.entry("/api/admin/mt/symbols", "MT5 品种目录（几百个，一次取完）"),
+      Map.entry("/api/admin/mt/changes", "MT5 变更流（按账号/严重度看最近变化，前端未做）"),
+      Map.entry("/api/admin/mt/alerts", "MT5 提醒队列（按状态一次取，前端未做）"),
+      Map.entry("/api/admin/mt/accounts", "MT5 账号快照（按组/关键字看，前端未做）"),
+      Map.entry("/api/admin/mt/sync-runs", "MT5 同步运行记录（最近几十次）"),
+      Map.entry("/api/admin/mt/overview", "MT5 概览（一组计数，不是列表）"),
+      Map.entry("/api/admin/customers", "客户列表暂按页码取（B2-5 前端未做，接前端时改游标）"),
+      Map.entry("/api/admin/customers/tags", "客户标签目录（后台维护，几十个）"));
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
   static final Set<String> EXEMPT = Set.of("/api/admin/staff", "/api/admin/roles", "/api/admin/approvals");

@@ -56,7 +56,12 @@ class TableOwnershipTest {
       Map.entry("customer_session", "identity"),
       Map.entry("ib_node", "ib"), Map.entry("promo_link", "ib"),
       Map.entry("kyc_application", "kyc"), Map.entry("kyc_doc", "kyc"), Map.entry("kyc_reject_item", "kyc"),
-      Map.entry("mt_login_pool", "tradeacct"),
+      Map.entry("mt_login_pool", "tradeacct"), Map.entry("mt_open_order", "tradeacct"), Map.entry("mt_leverage_order", "tradeacct"),
+      Map.entry("mt_group", "mtsync"), Map.entry("mt_symbol", "mtsync"), Map.entry("mt_account", "mtsync"), Map.entry("mt_sync_run", "mtsync"),
+      Map.entry("mt_change", "mtsync"), Map.entry("mt_alert", "mtsync"),
+      Map.entry("customer_tag", "customer"), Map.entry("customer_tag_link", "customer"), Map.entry("customer_follow_up", "customer"),
+      Map.entry("customer_handover", "customer"), Map.entry("promo_code", "customer"), Map.entry("ib_account_owner", "customer"),
+      Map.entry("sys_param", "common"),
       Map.entry("mail_outbox", "notify"), Map.entry("notice_read", "notify"), Map.entry("notify_template", "notify"), Map.entry("staff_notice", "notify"),
       Map.entry("sales_assignment_log", "sales"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"));
@@ -67,7 +72,10 @@ class TableOwnershipTest {
       "kyc -> customer", "KYC 通过 / 撤销 / 重置驳回次数改 status、kyc_verified_at、kyc_locked：和认证单在同一事务、同一把客户行锁里",
       "sales -> customer", "分配销售改 sales_id（SalesRepo）：和分配日志同一事务",
       "identity -> customer_notice", "IB 收到新客户的站内信（PortalAuthService.notifyIb）：customer 模块还没有站内信的 api",
-      "kyc -> customer_notice", "KYC 结果的站内信（KycService）：customer 模块还没有站内信的 api");
+      "kyc -> customer_notice", "KYC 结果的站内信（KycService）：customer 模块还没有站内信的 api",
+      "customer -> sales_assignment_log", "客户档案分配销售、离职交接要补归属流水（CustomerProfileService）：和改 customer.sales_id 同一事务",
+      "customer -> sys_param", "IB 默认上级存在 sys_param（IbPromoService）：common 还没有系统参数的 api",
+      "tradeacct -> sys_param", "暂停开户开关存在 sys_param（MtOpenService）：common 还没有系统参数的 api");
 
   /** 一处写表："模块 -> 表" 和位置 */
   record Write(String module, String table, String where) {

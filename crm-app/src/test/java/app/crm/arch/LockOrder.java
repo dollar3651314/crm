@@ -101,6 +101,7 @@ final class LockOrder {
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
       new Level("认证单", Set.of("kyc_application")),
+      new Level("MT5 改杠杆单", Set.of("mt_leverage_order")),
       new Level("审批单", Set.of("approval")),
       new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend")),
       new Level("MT5 登录号池", Set.of("mt_login_pool")));
