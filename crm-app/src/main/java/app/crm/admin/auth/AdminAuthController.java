@@ -5,8 +5,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Duration;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,6 +23,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/auth")
 class AdminAuthController {
+  private static final Logger log = LoggerFactory.getLogger(AdminAuthController.class);
+  /** 会话查询回 401 / 403 时用这个响应头带错误码，Web 的 Nginx 用 auth_request_set 取出来写进它回给浏览器的 JSON */
+  static final String CODE_HEADER = "X-Crm-Code";
+
   record PasswordReq(String email, String password) {}
 
   record TicketReq(String ticket, String code) {}
@@ -27,12 +35,36 @@ class AdminAuthController {
 
   private final AdminAuthService auth;
   private final InviteService invites;
+  private final TestAdmin testAdmin;
   private final boolean secure;
 
-  AdminAuthController(AdminAuthService auth, InviteService invites, @Value("${crm.admin.cookie-secure:true}") boolean secure) {
+  AdminAuthController(AdminAuthService auth, InviteService invites, TestAdmin testAdmin, @Value("${crm.admin.cookie-secure:true}") boolean secure) {
     this.auth = auth;
     this.invites = invites;
+    this.testAdmin = testAdmin;
     this.secure = secure;
+  }
+
+  /**
+   * 只答"这个请求能不能进后台"（PR #29 第 3 轮 🟡1）：Web 的 Nginx 对带请求体的后台请求在读请求体之前用 {@code auth_request} 问这里，
+   * 没登录的人就不能挂着请求体占后台的名额。顺序和 {@link AdminInterceptor} 一样：先 IP 白名单（不在 → 403 IP_DENIED），再测试管理员请求头，
+   * 再会话（无效 → 401 + 和拦截器一样的错误码）；都过了 204。没有响应体，错误码放在 {@value #CODE_HEADER} 头里。
+   * 只读：不作废空闲的会话、不刷新活跃时间、不消费"权限已变更"。取不到真实 IP（生产入口代理没配好）时放行，让随后的请求照原样回 503。
+   */
+  @GetMapping("/session")
+  ResponseEntity<Void> session(HttpServletRequest req) {
+    String ip = ClientIp.of(req);
+    try {
+      if (!auth.ipAllowed(ip)) {
+        log.warn("后台请求的 IP 不在白名单（会话查询，{}）", req.getHeader("X-Original-URI"));
+        return ResponseEntity.status(403).header(CODE_HEADER, "IP_DENIED").build();
+      }
+    } catch (app.crm.common.error.BizException e) {
+      return ResponseEntity.noContent().build();
+    }
+    String test = req.getHeader(TestAdmin.HEADER);
+    String problem = test != null ? (testAdmin.matches(test) ? null : "UNAUTHORIZED") : auth.sessionProblem(AdminInterceptor.token(req));
+    return problem == null ? ResponseEntity.noContent().build() : ResponseEntity.status(401).header(CODE_HEADER, problem).build();
   }
 
   // 接受邀请（R-14-06）：令牌放在请求体里，不放网址

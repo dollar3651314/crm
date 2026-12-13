@@ -447,6 +447,25 @@ public class AdminAuthService {
     return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false, repo.dataScopeOf(s.id()));
   }
 
+  /**
+   * 只看会话还有没有效，不改任何东西（PR #29 第 3 轮 🟡1，给 Web 的 Nginx 在读请求体之前问）：有效回 null，无效回和 {@link #authenticate} 一样的错误码。
+   * 和 authenticate 的区别：空闲超时只判不作废、不刷新活跃时间（真正的作废和刷新留给随后的那次请求）。
+   */
+  public String sessionProblem(String token) {
+    if (token == null || token.isBlank()) return "UNAUTHORIZED";
+    String hash = Tokens.sha256(token);
+    StaffAuthRepo.Session ses = repo.session(hash);
+    if (ses == null) return "UNAUTHORIZED";
+    if (ses.revokedAt() != null) return "SESSION_REVOKED";
+    if (!now().isBefore(ses.expiresAt())) return "SESSION_EXPIRED";
+    Instant last = activity.get(hash);
+    if (last == null) last = ses.lastActiveAt().toInstant(ZoneOffset.UTC);
+    if (Duration.between(last, clock.instant()).compareTo(IDLE) >= 0) return "SESSION_IDLE";
+    StaffAuthRepo.Staff s = repo.byId(ses.staffId());
+    if (s == null || !"ACTIVE".equals(s.status())) return "SESSION_REVOKED";
+    return null;
+  }
+
   /** 这次请求是不是改了角色或角色的权限点之后的第一次（是就把会话的权限版本同步过来，只提示一次；技术方案 8.2"权限已变更"） */
   public boolean takePermChanged(String sessionHash) {
     return sessionHash != null && repo.takePermChanged(sessionHash);

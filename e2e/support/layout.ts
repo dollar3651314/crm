@@ -3,8 +3,9 @@ import { contrastProblems } from './contrast';
 
 // 通用排版检查（第 1 批 D4-2 PR #27 联合审查；C165：窄屏 / 宽屏排版出问题已经多次，改成机器检查）。
 // 在真浏览器里量页面上看得见的元素，报四类问题。文字一律按"整个元素 / 整个格子"的文字算（D4-3，PR #27 复审 🟡2）：
-// 先把元素里所有文本节点的字按文档顺序连起来、逐字量位置，再判断。拆成几个 inline 的 span / b、或者几个光秃秃的 inline-block
-// （没有左右内边距、边框、外边距、底色）都按一个词算，不影响结果；拆成几个块（div、display:block、flex / grid 项、表格单元格），
+// 先把元素里所有文本节点的字按文档顺序连起来、逐字量位置，再判断。拆成几个 inline 的 span / b、或者几个光秃秃的 inline-block /
+// inline-flex / inline-grid（没有看得见的框：≥ 1px 的有色边框、≥ 1px 的左右内边距或外边距、不透明度 > 0 的底色、画得出来的 box-shadow）
+// 都按一个词算，不影响结果；拆成几个块（div、display:block、flex / grid 项、表格单元格），
 // 或者拆进几个看得出是单独一个框的 inline-block（像两个 .ant-tag），就当成几个词——那在页面上本来就是分开的几块。
 //   ① 词被拆到两行：
 //      - 表头、标签、按钮、表单说明、统计卡标题、卡片标题、标签页里，2～14 个字的词（连续的汉字，或连续的字母数字）跨了两行（"数据范/围"、"在/职"）。
@@ -19,12 +20,15 @@ import { contrastProblems } from './contrast';
 //      所以几块本来就分行的短字不报。
 // 查不到的（有意不查，或者规则管不到）：
 //   - 每个字单独放进一个块元素（div / display:block）或一个带边框、内边距的 inline-block 里——那是有意竖排或分开的几块，不在这里查。
+//   - 只用 outline、背景图 / 渐变、::before / ::after 画出来的框：不认，这样的 inline-block 当光秃的（会按一个词算，可能多报）。
+//   - inline-flex / inline-grid 里面的子元素会被浏览器变成 flex / grid 项（display 变成 block），按块算，不和外面的字连成词。
 //   - "已绑定 在职"这种中间带空格、合成一块的格子：整块超过 8 个字宽，不按短词查，"已绑/定 在职"折成两行不报（④ 要 ≥ 3 行）。
 //   - 全角字母、全角数字（"ＡＢＣＤ"）：既不算汉字也不算字母数字，不成词。表头、标签、按钮里折 2 行不报；数据格里超过 8 个字宽
 //     （4 个全角字以上）的只折 2 行也不报（④ 要 ≥ 3 行）。
 //   - 钱包地址这类没空格的长串放进 100px 左右的格子会被 ③ 或 ④ 报出来——那是真问题（格子给窄了或没加省略），改页面，不改这里的规则。
 // 反例页面在 tests/layout-check.spec.ts：故意做坏的表格和标签（含英文、中文挤压表格、拆成多个元素、短词折 2 行、inline-block 拆字、
-// tag 里 inline-block），证明都抓得到；正例证明不误报（含两个相邻的 .ant-tag 折行）。
+// tag 里 inline-block、透明边框 / 0.5px 内边距 / 全透明底色 / 光秃 inline-flex 拆字），证明都抓得到；正例证明不误报
+// （含两个相邻的 .ant-tag 折行、只有边框 / 内边距 / 外边距 / 底色 / 阴影其中一样的框、光秃 inline-block 挨着阴影框）。
 export const WORD_SELECTORS = [
   'th',
   '.ant-tag',
@@ -74,19 +78,58 @@ export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Prom
         block: Element;
         gap: boolean;
       }
-      // "块"= 词的边界：block、flex / grid 项、表格单元格，以及看得出是单独一个框的 inline-block（有左右内边距、边框、外边距或底色，
-      // 像 .ant-tag）。光秃秃的 inline-block（没有这些）只是把字包了一层，不算边界（D4-3 第 2 轮 🟡1："已绑"和"定"各包一个
-      // inline-block、每个字一个 inline-block、.ant-tag 里"在""职"各一个 inline-block，以前都当成两块、报 0 条）
+      // "块"= 词的边界：block、flex / grid 项、表格单元格，以及看得出是单独一个框的 inline-block / inline-flex / inline-grid（像 .ant-tag）。
+      // 光秃秃的（没有看得见的框）只是把字包了一层，不算边界（D4-3 第 2 轮 🟡1："已绑"和"定"各包一个 inline-block、每个字一个 inline-block、
+      // .ant-tag 里"在""职"各一个 inline-block，以前都当成两块、报 0 条）。
+      // "看得见的框"只认（PR #28 复审：以前只要有一点内边距、透明边框、全透明底色就算框，这几种写法能躲开检查）：
+      //   - 任一边的边框 ≥ 1px 且颜色不透明度 > 0（透明边框不算）；
+      //   - 左或右内边距 ≥ 1px（0.5px 不算）、左或右外边距 ≥ 1px（字和字之间空出来了，看得出是两块）；
+      //   - 底色不透明度 > 0（rgba(255,255,255,0) 这类全透明的不算，不只认 transparent 和 rgba(0, 0, 0, 0) 两种写法）；
+      //   - box-shadow 画出来的框（颜色不透明度 > 0，偏移、模糊、扩散任一 ≥ 1px；PR #28 复审：光秃 inline-block 紧挨着用阴影画框的元素被误报）。
+      const alpha = (c: string) => {
+        if (!c || c === 'transparent') return 0;
+        const m = /^rgba?\(([^)]*)\)$/.exec(c.trim());
+        if (!m) return 1; // 别的写法（color(...) 等）当不透明：宁可当成框、少报，不误报
+        const parts = m[1].split(/[\s,/]+/).filter(Boolean);
+        if (parts.length < 4) return 1;
+        const a = parts[3];
+        return a.endsWith('%') ? parseFloat(a) / 100 : parseFloat(a);
+      };
+      const px = (v: string) => parseFloat(v) || 0;
+      const shadowVisible = (v: string) => {
+        if (!v || v === 'none') return false;
+        // 多个阴影用顶层逗号分开（rgb(...) 里的逗号不算）
+        const shadows: string[] = [];
+        let depth = 0;
+        let cur = '';
+        for (const ch of v) {
+          if (ch === '(') depth++;
+          if (ch === ')') depth--;
+          if (ch === ',' && depth === 0) {
+            shadows.push(cur);
+            cur = '';
+          } else cur += ch;
+        }
+        shadows.push(cur);
+        return shadows.some((sh) => {
+          const color = /rgba?\([^)]*\)/.exec(sh)?.[0] ?? 'rgb(0, 0, 0)';
+          const lens = sh.replace(/rgba?\([^)]*\)/, '').match(/-?[\d.]+px/g) ?? [];
+          return alpha(color) > 0 && lens.some((l) => Math.abs(parseFloat(l)) >= 1);
+        });
+      };
       const boxed = (s: CSSStyleDeclaration) =>
-        ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth', 'marginLeft', 'marginRight'].some(
-          (k) => parseFloat(s[k as 'paddingLeft']) > 0,
-        ) || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(s.backgroundColor);
+        (['Top', 'Right', 'Bottom', 'Left'] as const).some((side) => px(s[`border${side}Width`]) >= 1 && alpha(s[`border${side}Color`]) > 0) ||
+        ['paddingLeft', 'paddingRight', 'marginLeft', 'marginRight'].some((k) => px(s[k as 'paddingLeft']) >= 1) ||
+        alpha(s.backgroundColor) > 0 ||
+        shadowVisible(s.boxShadow);
+      // 光秃的 inline-flex、inline-grid 和光秃的 inline-block 一样处理（PR #28 复审）
+      const INLINE_BOX = ['inline-block', 'inline-flex', 'inline-grid'];
       const blockOf = (n: Node): Element => {
         let el = n.parentElement;
         while (el) {
           const s = getComputedStyle(el);
           const d = s.display;
-          if (d !== 'inline' && d !== 'contents' && !(d === 'inline-block' && !boxed(s))) return el;
+          if (d !== 'inline' && d !== 'contents' && !(INLINE_BOX.includes(d) && !boxed(s))) return el;
           el = el.parentElement;
         }
         return document.documentElement;

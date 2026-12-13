@@ -3,7 +3,7 @@
 # 原则：不需要任何密钥（外部服务用替身：mt5-sim、假 TopUP、SMTP 模拟）。照 Trading 的 ci.yml。
 # job（技术方案 12.7）：
 #   changes：PR 上按改动路径决定跑哪些 job；没跑的显示"跳过"，ci-ok 把"跳过"当作通过（这是"不需要跑"，不是跳过失败的测试）；push 和手动运行全部都跑
-#   basic：项目索引检查、验收对照表静态检查（三栏统计、门禁①②、只能往前走）、迁移脚本检查（白名单、已有迁移不能改）、镜像钉 digest 检查、脚本自己的测试、密钥扫描
+#   basic：项目索引检查、验收对照表静态检查（三栏统计、门禁①②、只能往前走）、迁移脚本检查（白名单、已有迁移不能改）、镜像钉 digest 检查、web 的 Nginx 配置检查、脚本自己的测试、密钥扫描
 #   main-ancestor：staging 上"main 是不是祖先"
 #   mt5-sim：MT5 模拟器测试
 #   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
@@ -105,6 +105,8 @@ jobs:
         run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
+      - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）
+        run: node scripts/check-nginx.mjs
       - name: e2e 按文字找元素要精确匹配（getByText 要写 exact 为 true 或用正则；Playwright 默认子串匹配，同类第 3 次，C165 ③）
         run: node scripts/check-e2e-text.mjs
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）

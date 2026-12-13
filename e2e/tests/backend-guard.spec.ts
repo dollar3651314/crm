@@ -1,8 +1,15 @@
 import { expect, test } from '../support/fixtures';
-import { localStackRefusal, resetRateLimits, sql } from '../support/backend';
+import { dockerEndpointRefusal, localStackRefusal, resetRateLimits, serverProjectRefusal, sql } from '../support/backend';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // D4-3 第 2 轮 🟢5：e2e 进容器改库前的保护。默认 compose 项目名 crm 和测试服一样，指到别的地址或没显式设项目名时，
-// sql / ops / resetRateLimits 一律拒绝，连 docker 都不调（报的是保护的原因，不是 docker 的错）。不连浏览器、不改库。
+// sql / ops / resetRateLimits 一律拒绝（报的是保护的原因，不是 docker 的错）。都不连浏览器、不改库。各条调不调 docker、连不连整套（PR #29 第 2 轮 🟢7 写清）：
+//   - 地址、项目名、标签、docker 地址的判断：纯函数，不调 docker；
+//   - DOCKER_HOST / docker context 指向远程：拒绝发生在调 docker ps 之前；只在临时 DOCKER_CONFIG 里用本机 docker 命令建、选 context（只写那个临时目录，不连远程）；
+//   - 最后一条"保护恢复后照常能用"：连本机整套跑一次 SELECT 1（只读），所以要整套起着。
 
 const LOCAL = { CRM_E2E_COMPOSE_PROJECT: 'crm' };
 
@@ -19,6 +26,36 @@ test('改库保护：本机地址 + 显式项目名才放行；测试服地址�
   // 没显式设项目名（空串也算没设），哪怕地址是本机
   expect(localStackRefusal({})).toMatch(/没有显式设 CRM_E2E_COMPOSE_PROJECT/);
   expect(localStackRefusal({ CRM_E2E_COMPOSE_PROJECT: '' })).toMatch(/没有显式设 CRM_E2E_COMPOSE_PROJECT/);
+  // PR #28 复审：报错不再教人"设成 crm"（那是服务器上的项目名）
+  expect(localStackRefusal({})).not.toMatch(/设成 crm/);
+});
+
+test('改库保护（PR #28 复审）：DOCKER_HOST 指向远程（tcp、ssh，含指向 127.0.0.1 的 tcp 隧道）拒绝；本机 unix 套接字放行', () => {
+  expect(localStackRefusal({ ...LOCAL, DOCKER_HOST: 'unix:///var/run/docker.sock' })).toBeNull();
+  expect(localStackRefusal({ ...LOCAL, DOCKER_HOST: 'unix:///run/user/1000/docker.sock' })).toBeNull();
+  for (const h of ['ssh://deploy@203.0.113.10', 'tcp://203.0.113.10:2376', 'tcp://127.0.0.1:2375', 'tcp://localhost:2375', 'http://127.0.0.1:2375', 'unix://', 'fd://']) {
+    expect(localStackRefusal({ ...LOCAL, DOCKER_HOST: h }), h).toMatch(/拒绝进容器改库：docker 连的是 .*只允许本机的 unix:\/\/ 套接字（来自环境变量 DOCKER_HOST）/);
+  }
+  expect(dockerEndpointRefusal('unix:///var/run/docker.sock')).toBeNull();
+  expect(dockerEndpointRefusal('npipe:////./pipe/docker_engine')).toBeNull();
+  expect(dockerEndpointRefusal('')).toMatch(/docker 连的是 （空）/);
+  expect(dockerEndpointRefusal('ssh://u@crm.example.test')).toMatch(/docker 连的是 ssh:\/\/u@crm\.example\.test/);
+});
+
+test('改库保护（PR #28 复审）：项目名是 crm 时，容器标签里的 compose 文件必须有 compose.build.yml；别的项目名不查这一条', () => {
+  const lbl = (files: string) => ({ 'com.docker.compose.project': 'crm', 'com.docker.compose.project.config_files': files });
+  // CI、本机按项目地图起的整套
+  expect(serverProjectRefusal('crm', lbl('/home/runner/work/crm/crm/deploy/compose.yml,/home/runner/work/crm/crm/deploy/compose.build.yml'))).toBeNull();
+  expect(serverProjectRefusal('crm', lbl('C:\\src\\crm\\deploy\\compose.yml,C:\\src\\crm\\deploy\\compose.build.yml'))).toBeNull();
+  // 服务器上的样子（只有 compose.yml，或再叠 compose.public.yml）、名字像但不是、没有标签
+  for (const files of ['/opt/crm/compose.yml', '/opt/crm/compose.yml,/opt/crm/compose.public.yml', '/opt/crm/compose.yml,/opt/crm/compose.build.yml.bak', '/opt/crm/xcompose.build.yml', '']) {
+    expect(serverProjectRefusal('crm', lbl(files)), files).toMatch(/项目名 crm 和服务器上的一样，而这个容器不是用 deploy\/compose\.build\.yml 起的/);
+  }
+  expect(serverProjectRefusal('crm', {})).toMatch(/不是用 deploy\/compose\.build\.yml 起的/);
+  expect(serverProjectRefusal('crm', null)).toMatch(/不是用 deploy\/compose\.build\.yml 起的/);
+  expect(serverProjectRefusal('crm', lbl('/opt/crm/compose.yml'))).not.toMatch(/设成 crm/);
+  // 别的项目名（本机自己起的）不查标签
+  expect(serverProjectRefusal('crm-mine', lbl('/opt/crm/compose.yml'))).toBeNull();
 });
 
 test('改库保护：拒绝时 sql、resetRateLimits 直接抛保护的原因，不调 docker', () => {
@@ -40,4 +77,35 @@ test('改库保护：拒绝时 sql、resetRateLimits 直接抛保护的原因，
   } finally {
     restore();
   }
+});
+
+test('改库保护（PR #28 复审）：DOCKER_HOST 或 docker context 指向远程时，sql、resetRateLimits 拒绝（docker context 只在本机读配置，不连远程）', () => {
+  const keys = ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG'] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  // 临时的 docker 配置目录：建一个指向远程的 context，不碰本机真正的 ~/.docker
+  const cfg = mkdtempSync(join(tmpdir(), 'crm-e2e-docker-'));
+  try {
+    process.env.DOCKER_HOST = 'ssh://deploy@203.0.113.10';
+    expect(() => sql('DELETE FROM alert_recipient;')).toThrow(/docker 连的是 ssh:\/\/deploy@203\.0\.113\.10.*（来自环境变量 DOCKER_HOST）/);
+    delete process.env.DOCKER_HOST;
+    execFileSync('docker', ['context', 'create', 'crm-e2e-remote', '--docker', 'host=ssh://deploy@203.0.113.10'], { env: { ...process.env, DOCKER_CONFIG: cfg }, stdio: 'ignore' });
+    process.env.DOCKER_CONFIG = cfg;
+    process.env.DOCKER_CONTEXT = 'crm-e2e-remote';
+    expect(() => sql('DELETE FROM alert_recipient;')).toThrow(/docker 连的是 ssh:\/\/deploy@203\.0\.113\.10.*（docker context：crm-e2e-remote）/);
+    expect(() => resetRateLimits()).toThrow(/docker 连的是 ssh:/);
+    // 没设 DOCKER_CONTEXT、用 docker context use 选中的也一样
+    delete process.env.DOCKER_CONTEXT;
+    execFileSync('docker', ['context', 'use', 'crm-e2e-remote'], { env: { ...process.env, DOCKER_CONFIG: cfg }, stdio: 'ignore' });
+    expect(() => sql('DELETE FROM alert_recipient;')).toThrow(/docker 连的是 ssh:.*（docker context：当前选中的）/);
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    rmSync(cfg, { recursive: true, force: true });
+  }
+});
+
+test('改库保护：上一条改过的 DOCKER_HOST / DOCKER_CONTEXT / DOCKER_CONFIG 恢复后，本机整套照常能用（连整套、只读 SELECT 1）', () => {
+  expect(sql('SELECT 1;')).toBe('1');
 });

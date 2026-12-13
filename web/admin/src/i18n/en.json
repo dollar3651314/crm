@@ -98,6 +98,7 @@
     "EMAIL_CODE_EXPIRED": "The code has expired. Send a new one.",
     "EMAIL_CODE_REQUIRED": "Verify the email code first.",
     "INTERNAL": "The service is temporarily unavailable. Please try again later.",
+    "REQUEST_TOO_LARGE": "The content is too long and exceeds the system limit. Please shorten it and try again.",
     "BUSY": "The system is busy. Please try again later.",
     "NOT_ACTIVE_DISABLED": "This account is disabled.",
     "NOT_ACTIVE_INVITED": "Not activated yet: open the invitation email to set a password and bind 2FA.",
@@ -509,6 +510,7 @@
   "dl": {
     "scopeHint": "Data scope: {{scope}} · lists and totals only count what you can see",
     "qMin": "Enter at least {{n}} characters to search",
+    "qTooLong": "Search text is too long: up to {{perBox}} characters per box, and about {{maxCjk}} Chinese characters across all search boxes. Please shorten it (not searched).",
     "rangeTooLong": "A custom range can be at most 12 months. Please shorten it (not searched).",
     "selected": "{{n}} selected",
     "selectRow": "Select row",
@@ -613,6 +615,7 @@
     "hiddenTip": "This text contains characters that change the reading direction or are invisible; they are shown as codes (\\uXXXX)."
   },
   "tpl": {
+    "tooLarge": "The body is too long: at most {{max}} characters per language (see the counter at the bottom right of the box). Please shorten it and try again.",
     "tab": "Notification templates",
     "sub": "Emails sent by the system use the text here. Every change is recorded in the audit log and an alert goes to the security alert addresses.",
     "listHint": "Each email is bilingual: Chinese first, then English. Words in braces are variables that are replaced with real values when the email is sent.",

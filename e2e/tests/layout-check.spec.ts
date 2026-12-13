@@ -164,13 +164,15 @@ test('排版检查反例（tag 里 inline-block）：.ant-tag 里"在""职"各�
   expect(p.filter((s) => s.startsWith('词"在职"被拆成 2 行')).length, p.join('\n')).toBe(1);
 });
 
-// 正例：两个相邻的 .ant-tag（有内边距、边框、外边距，看得出是两个框）在窄格里一个一行，不当成一个词"超管审批员"
+// 正例：两个相邻的 .ant-tag（有内边距、边框、外边距，看得出是两个框）在窄格里一个一行，不当成一个词"超管财务"。
+// PR #28 复审：以前用"超管 + 审批员"，连起来 5 个字、10 个字宽，超过短块的 8 个字宽，就算检查把两个 tag 当成一个词也不报——正例抓不住"框不算边界"的变异；
+// 换成"超管 + 财务"（合起来 8 个字宽）后，那种变异会报"超管财务"被拆
 const TAGS = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
 <table style="table-layout:fixed;width:600px;border-collapse:collapse"><thead><tr>
   <th style="width:500px">邮箱</th><th style="width:100px">角色</th>
 </tr></thead><tbody><tr>
   <td>a@example.test</td>
-  <td style="padding:0 8px">${['超管', '审批员'].map((t) => `<span class="ant-tag" style="display:inline-block;padding:0 7px;border:1px solid #999;margin-right:8px">${t}</span>`).join('')}</td>
+  <td style="padding:0 8px">${['超管', '财务'].map((t) => `<span class="ant-tag" style="display:inline-block;padding:0 7px;border:1px solid #999;margin-right:8px">${t}</span>`).join('')}</td>
 </tr></tbody></table></body></html>`;
 
 test('排版检查正例（相邻的 tag）：两个 .ant-tag 在窄格里各占一行，不报', async ({ page }) => {
@@ -178,5 +180,68 @@ test('排版检查正例（相邻的 tag）：两个 .ant-tag 在窄格里各占
   await page.setContent(TAGS);
   const tops = await page.locator('td .ant-tag').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
   expect(new Set(tops).size, '两个 tag 应该各占一行').toBe(2);
+  expect(await layoutProblems(page)).toEqual([]);
+});
+
+// PR #28 复审：只有"看得见的框"才算词的边界。下面每页一个 64px 的格子（左右内边距 16px，内容宽 32px，放得下一个两字块、放不下两个），
+// 放两个两字的 inline 盒子"超管""财务"，各折一行。
+const pair = (style: string) => `<!doctype html><html><body style="font:14px sans-serif;margin:0">
+<table style="table-layout:fixed;width:600px;border-collapse:collapse"><thead><tr>
+  <th style="width:536px">邮箱</th><th style="width:64px">角色</th>
+</tr></thead><tbody><tr>
+  <td>a@example.test</td>
+  <td style="padding:0 16px">${['超管', '财务'].map((t) => `<span style="${style}">${t}</span>`).join('')}</td>
+</tr></tbody></table></body></html>`;
+
+// 反例：看不见的"框"不算边界，两个盒子按一个词"超管财务"算，折成两行要报
+const INVISIBLE_BOXES: [string, string][] = [
+  ['透明边框', 'display:inline-block;border:1px solid transparent'],
+  ['0.5px 内边距', 'display:inline-block;padding:0 0.5px'],
+  ['全透明的白底 rgba(255,255,255,0)', 'display:inline-block;background:rgba(255,255,255,0)'],
+  ['光秃的 inline-flex', 'display:inline-flex'],
+  ['光秃的 inline-grid', 'display:inline-grid'],
+  ['透明阴影', 'display:inline-block;box-shadow:0 0 0 1px transparent'],
+  ['偏移、模糊、扩散都是 0 的阴影', 'display:inline-block;box-shadow:0 0 0 0 #999'],
+];
+for (const [label, style] of INVISIBLE_BOXES) {
+  test(`排版检查反例（看不见的框）：${label}的两个盒子按一个词算，"超管财务"折成两行被报`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.setContent(pair(style));
+    const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    expect(new Set(tops).size, '两个盒子应该各占一行').toBe(2);
+    const p = await layoutProblems(page);
+    expect(p.filter((x) => x.startsWith('词"超管财务"被拆成 2 行')).length, p.join('\n')).toBe(1);
+  });
+}
+
+// 正例：只有其中一样看得见的框（边框、内边距、外边距、底色、阴影），两个盒子就是两块，各占一行不报；
+// 光秃的 inline-block 紧挨着用 box-shadow 画框的元素也不报（PR #28 复审指出的误报）
+const VISIBLE_BOXES: [string, string][] = [
+  ['1px 灰边框', 'display:inline-block;border:1px solid #999'],
+  ['1px 内边距', 'display:inline-block;padding:0 1px'],
+  ['1px 外边距', 'display:inline-block;margin-right:1px'],
+  ['不透明度 0.04 的底色', 'display:inline-block;background:rgba(0,0,0,0.04)'],
+  ['box-shadow 画的框', 'display:inline-block;box-shadow:0 0 0 1px #999'],
+  // 浏览器对 oklch() 写的颜色原样返回（不换成 rgb），认不出的颜色写法要当成看得见
+  ['oklch() 写颜色的边框', 'display:inline-block;border:1px solid oklch(60% 0 0)'],
+];
+for (const [label, style] of VISIBLE_BOXES) {
+  test(`排版检查正例（看得见的框）：只有${label}的两个盒子各占一行，不报`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.setContent(pair(style));
+    const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    expect(new Set(tops).size, '两个盒子应该各占一行').toBe(2);
+    expect(await layoutProblems(page)).toEqual([]);
+  });
+}
+
+test('排版检查正例（光秃 inline-block 挨着阴影框）："超管"是光秃的 inline-block、"财务"用 box-shadow 画框，各占一行不报', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.setContent(
+    pair('display:inline-block').replace(/<span style="display:inline-block">财务<\/span>/, '<span style="display:inline-block;box-shadow:0 0 0 1px #d9d9d9">财务</span>'),
+  );
+  expect(await page.locator('td span').nth(1).evaluate((e) => getComputedStyle(e).boxShadow)).toContain('1px');
+  const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size, '两个盒子应该各占一行').toBe(2);
   expect(await layoutProblems(page)).toEqual([]);
 });

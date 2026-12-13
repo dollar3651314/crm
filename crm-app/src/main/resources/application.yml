@@ -102,6 +102,12 @@ crm:
   # 证件文件存放目录（加密后的文件，文件名是随机键）
   kyc:
     dir: ${CRM_KYC_DIR:./data/kyc}
+    # 证件上传的慢速保护（PR #29 第 2 轮 🟡2，SlowUploadValve）：从收完请求头起，超过 max-seconds 断；过了 grace-seconds 平均速度低于
+    # min-bytes-per-second 断（都回 408）。120 秒传完 45 MB 上限要 ≈ 3 Mbps 上行，常见的 2～3 个 5 MB 照片 ≈ 1 Mbps；更慢的网络要分几次传或压缩照片
+    upload:
+      max-seconds: 120
+      grace-seconds: 10
+      min-bytes-per-second: 10240
   # 注册：不接受注册的国家/地区（ISO 两位，逗号分隔；R-01-04）和默认销售（没有推广链接、国家规则也没配时用）
   registration:
     excluded-countries: ${CRM_EXCLUDED_COUNTRIES:}

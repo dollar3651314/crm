@@ -38,3 +38,47 @@ test('对比度检查正例：深一档的标签字色、暗色主按钮深色�
   await page.setContent(GOOD);
   expect(await contrastProblems(page)).toEqual([]);
 });
+
+// PR #28 复审：贴着阈值的反例 + 每种变异各一个对应的反例 / 正例（变异清单和结果在 PR 说明里）
+const EDGE = `<!doctype html><html><body style="font:14px sans-serif;margin:0;background:#fff">
+<span class="ant-tag" style="color:#389e0d;background:#f6ffed">已通过</span>
+<span class="ant-tag" style="color:rgba(0,0,0,0.3);background:#fff">半透明字</span>
+<span class="ant-tag" style="color:#000;background:#fff">外层黑字<span style="color:#bbb">内层浅字</span></span>
+<div style="background:#000"><span class="ant-tag" style="color:#fff;background:rgba(255,255,255,0.7)">半透明白底</span></div>
+<span class="ant-tag" style="visibility:hidden;color:#000;background:#fff"><span style="visibility:visible;color:#ccc">改回可见</span></span>
+</body></html>`;
+
+test('对比度检查反例（贴着阈值、半透明字、内层字色、半透明底、隐藏标签里改回可见的字）：#389e0d 配 #f6ffed（3.37:1）、30% 黑字叠白底、外层黑字里的浅色 span、黑底上 70% 白底配白字、visibility:hidden 标签里 visibility:visible 的浅字都被抓到', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 400 });
+  await page.setContent(EDGE);
+  const p = await contrastProblems(page);
+  const ratio = (text: string) => Number(/对比度 ([\d.]+):1/.exec(p.find((s) => s.includes(`>${text}（`)) ?? '')?.[1]);
+  expect(p.length, p.join('\n')).toBe(5);
+  // 阈值附近：比 4.5 低 1.13，阈值改成 3 就漏
+  expect(ratio('已通过'), p.join('\n')).toBeCloseTo(3.37, 2);
+  // 字色要先叠到底色上（30% 黑叠白 ≈ #b3b3b3，约 2.1:1）；不叠就按纯黑算成 21:1
+  expect(ratio('半透明字'), p.join('\n')).toBeLessThan(2.5);
+  // 只看外层元素的字色就会漏掉里面的浅色 span（外层黑字本身 21:1，不报）
+  expect(ratio('内层浅字'), p.join('\n')).toBeLessThan(2.5);
+  expect(p.some((s) => s.includes('>外层黑字')), p.join('\n')).toBe(false);
+  // 半透明底要叠到外层的黑底上（≈ #b3b3b3，白字约 2.1:1）；只取不透明的那层就按黑底算成 21:1
+  expect(ratio('半透明白底'), p.join('\n')).toBeLessThan(2.5);
+  // visibility 会被子元素改回 visible：外层隐藏不等于里面的字看不见
+  expect(ratio('改回可见'), p.join('\n')).toBeLessThan(2);
+});
+
+const HIDDEN = `<!doctype html><html><body style="font:14px sans-serif;margin:0;background:#fff">
+<span class="ant-tag" style="visibility:hidden;color:#eee;background:#fff">整个隐藏</span>
+<span class="ant-tag" style="visibility:collapse;color:#eee;background:#fff">折叠</span>
+<span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="visibility:collapse;color:#eee">折叠的浅字</span></span>
+<span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="visibility:hidden;color:#eee">隐藏的浅字</span></span>
+<span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="display:none;color:#eee">不显示的浅字</span></span>
+<span class="ant-tag" style="color:#237804;background:#f6ffed">已发<span style="display:none"><b style="color:#eee">祖先不显示</b></span></span>
+<span class="ant-tag" style="display:inline-block;width:0;height:0;overflow:hidden;padding:0;border:0;color:#eee;background:#fff">宽高为 0</span>
+</body></html>`;
+
+test('对比度检查正例（隐藏的不查）：visibility:hidden 或 collapse 的标签、标签里 visibility:hidden / collapse 或 display:none（自己或祖先）的浅色字、宽高为 0 的标签都不报（collapse：PR #29 第 2 轮 🟢4，只认 hidden 的写法会漏）', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 400 });
+  await page.setContent(HIDDEN);
+  expect(await contrastProblems(page)).toEqual([]);
+});
