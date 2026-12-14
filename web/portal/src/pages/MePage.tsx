@@ -73,7 +73,9 @@ export function MePage() {
           <Wrap>{me.email}</Wrap>
         </Descriptions.Item>
         <Descriptions.Item label={t('me.country')}>{countryName(me.country, i18n.language)}</Descriptions.Item>
-        <Descriptions.Item label={t('me.kyc')}>{view ? t(`me.kyc_${kycState(view, me.kycLocked)}`) : '…'}</Descriptions.Item>
+        <Descriptions.Item label={t('me.kyc')}>
+          <span data-testid="me-kyc">{view ? t(`me.kyc_${kycState(view, me.kycLocked)}`) : '…'}</span>
+        </Descriptions.Item>
         <Descriptions.Item label={t('me.referrer')}>{me.referrer ? <Wrap>{me.referrer}</Wrap> : t('me.none')}</Descriptions.Item>
         <Descriptions.Item label={t('me.manager')}>
           <Wrap>

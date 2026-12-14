@@ -11,3 +11,14 @@ export const PASSWORD_MAX = 64; // PortalAuthService.password
 export const EMAIL_MAX = 254; // PortalAuthService.emailLc
 export const NAME_MAX = 64; // PortalAuthService.name（码点）
 export const SUPPORT_EMAIL = 'support@example.invalid'; // 占位：客服邮箱等 Amos 定（待统一修复）
+
+// ---- 认证页（第 2 批 F2）：上传上限、慢网时长，limits.test.ts 读后端源码和 web/nginx.conf 核对
+export const KYC_FILE_MAX_MB = 10; // KycService.MAX_BYTES
+export const KYC_TOTAL_MAX_MB = 45; // web/nginx.conf 证件上传 location 的 client_max_body_size
+export const KYC_UPLOAD_MAX_SECONDS = 120; // application.yml crm.kyc.upload.max-seconds（SlowUploadValve，超了 408）
+export const KYC_LOCK_AFTER = 3; // KycService.LOCK_AFTER
+export const KYC_NAME_MAX = 100; // KycService.NAME_MAX（码点）
+export const KYC_ADDRESS_MAX = 255; // KycService.ADDRESS_MAX（码点）
+export const KYC_PHONE_MAX = 32; // KycService.PHONE_MAX
+export const KYC_DOC_NO_MAX = 32; // KycService.DOC_NO_MAX
+export const KYC_MIN_AGE = 18; // KycService.checkAdult

@@ -39,7 +39,17 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 .home-kyc{margin:12px 0 16px}
 .home-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .big-num{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
-.kyc-skeleton .kyc-steps{margin-top:16px}
+.kyc-page{max-width:720px}
+.kyc-page .kyc-steps{margin:16px 0 20px}
+.kyc-section{display:flex;flex-direction:column;gap:4px}
+.kyc-section .ant-checkbox-wrapper{margin:6px 0}
+.kyc-nav{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.kyc-hint{color:var(--muted);font-size:13px}
+.kyc-file{display:block;max-width:100%;font-size:14px}
+.kyc-reasons{margin:4px 0;padding-left:20px}
+.kyc-accepted{color:var(--muted);font-size:13px}
+.kyc-summary{padding-left:20px;margin:8px 0 12px}
+.kyc-progress{display:flex;flex-direction:column;gap:6px;margin:8px 0}
 .me-info{margin-top:12px}
 .me-info .ant-descriptions-item-label{white-space:nowrap;width:1%}
 .cust-no{font-family:var(--mono,monospace);font-size:16px;letter-spacing:.04em;margin-right:8px}
@@ -56,4 +66,5 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
   /* 375 宽时操作条固定在底部 */
   .sticky-actions{position:sticky;bottom:0;z-index:10;margin:0 -16px;padding:12px 16px;border-top:1px solid var(--hair)}
   .ptop .brand-name{display:none}
+  .kyc-nav .ant-btn{flex:1}
 }

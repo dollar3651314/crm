@@ -1,5 +1,8 @@
 import authSrc from '../../../../crm-app/src/main/java/app/crm/identity/internal/PortalAuthService.java?raw';
 import codesSrc from '../../../../crm-app/src/main/java/app/crm/identity/internal/EmailCodes.java?raw';
+import kycSrc from '../../../../crm-app/src/main/java/app/crm/kyc/internal/KycService.java?raw';
+import appYml from '../../../../crm-app/src/main/resources/application.yml?raw';
+import nginxConf from '../../../nginx.conf?raw';
 import * as L from './limits';
 
 // C108：文案里的数字和后端同一个数，读后端源码核对（改了后端这里会红）
@@ -20,4 +23,19 @@ test('密码 8～64、邮箱 254、姓名 64 和后端一致', () => {
   expect(auth.match(/p\.length\(\) > (\d+)\)/)?.[1]).toBe(String(L.PASSWORD_MAX));
   expect(auth.match(/e\.length\(\) > (\d+)\)/)?.[1]).toBe(String(L.EMAIL_MAX));
   expect(auth.match(/codePointCount\(0, v\.length\(\)\) > (\d+)\)/)?.[1]).toBe(String(L.NAME_MAX));
+});
+
+test('认证页：单文件 10 MB、一次 45 MB、120 秒、驳回 3 次锁、资料长度、18 岁和后端 / Nginx 一致', () => {
+  expect(kycSrc.match(/static final int MAX_BYTES = (\d+) \* 1024 \* 1024;/)?.[1]).toBe(String(L.KYC_FILE_MAX_MB));
+  expect(kycSrc.match(/static final int LOCK_AFTER = (\d+);/)?.[1]).toBe(String(L.KYC_LOCK_AFTER));
+  expect(kycSrc.match(/static final int NAME_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_NAME_MAX));
+  expect(kycSrc.match(/static final int ADDRESS_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_ADDRESS_MAX));
+  expect(kycSrc.match(/static final int PHONE_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_PHONE_MAX));
+  expect(kycSrc.match(/static final int DOC_NO_MAX = (\d+);/)?.[1]).toBe(String(L.KYC_DOC_NO_MAX));
+  expect(kycSrc.match(/b\.plusYears\((\d+)\)\.isAfter\(today\)/)?.[1]).toBe(String(L.KYC_MIN_AGE));
+  expect(appYml.match(/upload:\s*\n\s*max-seconds: (\d+)/)?.[1]).toBe(String(L.KYC_UPLOAD_MAX_SECONDS));
+  // 证件上传那两段（location = /api/portal/kyc 和 @kyc_upload）的上限
+  const kyc = [...nginxConf.matchAll(/client_max_body_size (\d+)m;/g)].map((m) => m[1]);
+  expect(kyc.length).toBeGreaterThan(0);
+  expect(new Set(kyc.filter((x) => x !== '1'))).toEqual(new Set([String(L.KYC_TOTAL_MAX_MB)]));
 });

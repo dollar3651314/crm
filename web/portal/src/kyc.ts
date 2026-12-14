@@ -9,6 +9,14 @@ export interface KycView {
   rejectItems?: { item: string; reasonCode: string; reasonText: string | null }[];
   submittedAtUtc?: string | null;
   decidedAtUtc?: string | null;
+  // 第 2 批 F2 用到的：下一次提交要填的项（补件时只有被驳回的）、证件类型、还没签当前版本的协议、当前协议版本
+  version?: number;
+  docType?: string;
+  last4?: string;
+  openItems?: string[];
+  requiredSlots?: string[];
+  agreementsNeeded?: boolean;
+  agreementVersions?: Record<string, string>;
 }
 
 /** 首页、认证页的认证状态 */

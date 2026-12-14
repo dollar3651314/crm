@@ -34,7 +34,12 @@
     "EMAIL_TAKEN": "这个邮箱已注册，去登录",
     "EMAIL_INVALID": "邮箱格式不对",
     "PASSWORD_WEAK": "至少 {{min}} 位，同时有字母和数字",
-    "NOT_SIGNED_IN": "登录已过期，请重新登录"
+    "NOT_SIGNED_IN": "登录已过期，请重新登录",
+    "UNDER_18": "未满 {{min}} 岁不能认证",
+    "DOC_EXPIRED": "证件已过期",
+    "PHONE_INVALID": "手机号格式不对",
+    "DOC_NO_INVALID": "请填正确的证件号",
+    "AGREEMENT_REQUIRED": "请先阅读并勾选条款和风险揭示"
   },
   "reg": {
     "title": "注册",
@@ -109,15 +114,82 @@
   },
   "kyc": {
     "title": "身份认证",
-    "step1": "资料",
-    "step1Desc": "姓名、出生日期、国籍、居住国家、地址、手机、证件信息",
-    "step2": "协议",
-    "step2Desc": "阅读并勾选条款和风险揭示",
-    "step3": "证件",
-    "step3Desc": "证件照片、自拍、地址证明",
-    "step4": "确认",
-    "step4Desc": "核对后提交，审核结果会发邮件",
-    "comingSoon": "认证表单下一版上线，现在只能查看状态"
+    "s": {
+      "profile": "资料",
+      "agree": "协议",
+      "files": "证件",
+      "confirm": "确认"
+    },
+    "f": {
+      "fullName": "姓名",
+      "fullNameHint": "和证件上一致",
+      "birthDate": "出生日期",
+      "nationality": "国籍",
+      "country": "居住国家",
+      "address": "居住地址",
+      "phone": "手机",
+      "docType": "证件类型",
+      "docNo": "证件号",
+      "expiry": "证件有效期"
+    },
+    "docType": {
+      "ID_CARD": "身份证",
+      "PASSPORT": "护照"
+    },
+    "v": {
+      "required": "必填",
+      "tooLong": "最多 {{max}} 个字"
+    },
+    "next": "下一步",
+    "back": "上一步",
+    "submit": "提交",
+    "resubmit": "重新提交",
+    "agreeIntro": "请阅读并勾选下面两份文件，我们会记下你同意的版本。",
+    "agreeTerms": "我已阅读并同意《客户协议》（{{v}}）",
+    "agreeRisk": "我已阅读并了解《风险揭示》（{{v}}）",
+    "slot": {
+      "ID_FRONT": "身份证有照片的一面，四角完整、字看得清",
+      "ID_BACK": "身份证另一面",
+      "PASSPORT": "护照有照片的资料页",
+      "SELFIE": "本人正脸自拍，不戴帽子和墨镜",
+      "ADDRESS_PROOF": "3 个月内的水电费单、银行对账单等，上面有你的姓名和地址"
+    },
+    "file": {
+      "rules": "每个文件不超过 {{maxMb}} MB，一次合计不超过 {{totalMb}} MB；只支持 JPG、PNG、PDF",
+      "tooBig": "文件 {{size}} MB，超过 {{maxMb}} MB 上限",
+      "badType": "只支持 JPG、PNG、PDF",
+      "empty": "文件是空的",
+      "missing": "请选择文件"
+    },
+    "confirmIntro": "请核对后提交。提交后审核期间不能改资料，结果会发邮件和站内信。",
+    "confirmRework": "只提交下面这几项，其余沿用上一次提交的资料。",
+    "up": {
+      "starting": "已传 {{pct}}%",
+      "progress": "已传 {{pct}}%，约剩 {{sec}} 秒",
+      "slow": "网络较慢，可能传不完（上限 {{maxSeconds}} 秒）。可以换个网络后再提交",
+      "dropped": "上传太慢或超过 {{maxSeconds}} 秒被中断。你选的文件还在，换个网络后点「重新提交」",
+      "tooLarge": "单个文件不能超过 {{maxMb}} MB，一次合计不能超过 {{totalMb}} MB",
+      "cancel": "取消",
+      "cancelled": "已取消，你选的文件还在"
+    },
+    "err": {
+      "UPLOAD_IN_PROGRESS": "你有一次提交还在上传（可能在另一个页面），等它结束再试",
+      "KYC_PENDING": "资料已提交，正在审核",
+      "KYC_LOCKED": "已经驳回 {{lockAfter}} 次，补件入口已关闭，请联系客服 {{supportEmail}}",
+      "DOC_MISSING": "缺少{{item}}",
+      "KYC_ITEM_NOT_REJECTED": "{{item}}没有被驳回，不用重传，请刷新页面",
+      "AGREEMENT_OUTDATED": "协议已更新，请刷新页面重新阅读并勾选",
+      "DOC_TYPE_UNSUPPORTED": "只支持 JPG、PNG、PDF"
+    },
+    "pendingMsg": "审核期间不能改资料，结果会发邮件和站内信",
+    "pendingSubmitted": "已提交 {{time}}",
+    "pendingReview": "审核中",
+    "pendingDone": "认证完成",
+    "approvedAt": "已认证 · {{time}} 通过",
+    "locked": "已经驳回 {{lockAfter}} 次，补件入口已关闭，请联系客服 {{supportEmail}}",
+    "rejectedTitle": "认证没通过，请按下面的原因只改被驳回的项",
+    "rejectLine": "{{item}}：{{reason}}",
+    "accepted": "已通过，不用重传：{{items}}"
   },
   "me": {
     "title": "我的",
