@@ -35,8 +35,9 @@ async function gotoWatchingPing(page: Page, path: string) {
 // 冒烟：Nginx → 两个前端、Nginx → crm-app（→ 数据库迁移已跑完才会起来）都通。
 test('外部门户和内部后台能打开', async ({ page }) => {
   let ping = await gotoWatchingPing(page, '/');
-  // 客户看到的是经纪商品牌，不是内部叫法"外部门户"
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(names.portalBrand);
+  // 客户看到的是经纪商品牌，不是内部叫法"外部门户"（第 2 批 F1 起门户首页要登录，没登录落到登录页；品牌在顶栏）
+  await expect(page).toHaveURL(/\/login\?next=%2F$/);
+  await expect(page.getByRole('banner')).toContainText(names.portalBrand);
   await expect(page).toHaveTitle(names.portalBrand);
   // 顶栏右侧的服务器时区标记，偏移取自后端（Amos 2026-12-09 定）
   await expect(page.getByTestId('server-tz')).toHaveText(/^服务器时间 GMT\+[23]$/);
