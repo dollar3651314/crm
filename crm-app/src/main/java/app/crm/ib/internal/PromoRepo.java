@@ -30,13 +30,14 @@ public class PromoRepo implements PromoCodes {
     this.clock = clock;
   }
 
+  /** 码不存在、节点停用、<b>IB 的客户账号被禁用</b>（AC-01-04，B1）都当无效 */
   @Override
   public Optional<Resolved> resolve(String code) {
     Optional<String> c = PromoCodes.normalize(code);
     if (c.isEmpty()) return Optional.empty();
-    List<Resolved> l = jdbc.query("SELECT n.customer_id, n.promo_code, c.sales_id FROM ib_node n JOIN customer c ON c.id = n.customer_id"
-        + " WHERE n.promo_code = ? AND n.status = 'ACTIVE'", (rs, i) -> new Resolved(rs.getLong(1), rs.getString(2), rs.getObject(3, Long.class)),
-        c.get());
+    List<Resolved> l = jdbc.query("SELECT n.customer_id, n.promo_code, c.sales_id, c.name, c.email FROM ib_node n JOIN customer c ON c.id = n.customer_id"
+        + " WHERE n.promo_code = ? AND n.status = 'ACTIVE' AND c.status <> 'DISABLED'", (rs, i) -> new Resolved(rs.getLong(1), rs.getString(2),
+        rs.getObject(3, Long.class), rs.getString(4), rs.getString(5)), c.get());
     return l.isEmpty() ? Optional.empty() : Optional.of(l.get(0));
   }
 

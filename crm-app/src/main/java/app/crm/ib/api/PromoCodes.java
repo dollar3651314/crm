@@ -18,10 +18,13 @@ public interface PromoCodes {
   /** 链接记多久（AC-01-52：30 天） */
   Duration REMEMBER = Duration.ofDays(30);
 
-  /** 一个有效的推广码：IB 的<b>客户号</b>（ib_node.customer_id，不是节点号）、码（大写）、这个 IB 自己的销售（没有就是空） */
-  record Resolved(long customerId, String code, Long ownerSalesId) {}
+  /**
+   * 一个有效的推广码：IB 的<b>客户号</b>（ib_node.customer_id，不是节点号）、码（大写）、这个 IB 自己的销售（没有就是空）、
+   * IB 的姓名和邮箱（只用来算打码名 {@code MaskedName}，不往外给）
+   */
+  record Resolved(long customerId, String code, Long ownerSalesId, String ibName, String ibEmail) {}
 
-  /** 按推广码找；空串、不存在、IB 停用都返回空（不抛错，AC-01-54 要能照常提交） */
+  /** 按推广码找；空串、不存在、IB 节点停用、IB 的客户账号被禁用（AC-01-04）都返回空（不抛错，AC-01-54 要能照常提交） */
   Optional<Resolved> resolve(String code);
 
   /** 推广码的格式：IB + 8 位十六进制（大写；{@link #codeFor} 只生成这种） */

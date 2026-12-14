@@ -10,15 +10,42 @@ import java.util.Optional;
  * 所有方法都在调用方的事务里跑（注册一次建客户 + 两个钱包 + 一段分配，不能只成功一半）。
  */
 public interface PortalAuth {
-  /** 注册结果：会话令牌（原值只在 Cookie 里）；客户号和分到的销售给页面用 */
-  record SignedIn(String token, long customerId, String customerNo, Long salesId) {}
+  /** 注册 / 登录结果：会话令牌（原值只在 Cookie 里）；客户号给页面用。<b>不带销售 id</b>（G12、C162：内部 id 不出门户） */
+  record SignedIn(String token, long customerId, String customerNo) {}
 
-  /** 注册提交的东西；promoCode 是手填的码，promoToken 是推广链接记在 Cookie 里的令牌（手填优先，AC-01-53） */
+  /**
+   * 注册提交的东西；promoCode 是提交的码，promoToken 是推广链接记在 Cookie 里的令牌。promoVia 只许空或 {@code LINK}
+   * （前端 /promo 失败时把网址里的码当 promoCode 提交并带 LINK，来源记推广链接而不是手填，G1 / 方案 6.2"来源"）；lang 只许空、zh、en（R-01-09）。
+   */
   record Registration(String email, String code, String password, String countryCode, String name, String promoCode, String promoToken,
-      boolean acceptedTerms, boolean acceptedRisk) {}
+      String promoVia, String lang, boolean acceptedTerms, boolean acceptedRisk) {}
 
-  /** 发注册验证码（同一邮箱 60 秒 1 次、每小时 10 封；同一 IP 每分钟 10 封、每小时 100 封，11.7；回应计入防探测限次） */
-  void sendRegisterCode(String email, String ip);
+  /** 推荐人（G1）：打码名和码；不带客户号、邮箱、内部 id */
+  record Referrer(String maskedName, String promoCode) {}
+
+  /** 注册页要的常量（G3、D5）：不接受的国家、验证码几分钟有效、几秒后能重发 */
+  record Config(java.util.List<String> excludedCountries, int codeExpireMinutes, int resendSeconds) {}
+
+  /** "我的"（G6）：姓名、推荐人打码名（自然流量为空）、客户经理（待分配为空）、门户语言 */
+  record Profile(String name, String referrerMaskedName, String managerName, String managerEmail, String lang) {}
+
+  /**
+   * 发注册验证码（同一邮箱 60 秒 1 次、每小时 10 封；同一 IP 每分钟 10 封、每小时 100 封，11.7；回应计入防探测限次）。
+   * country 不是空就先查（G3）：格式不对 400 COUNTRY_INVALID，在不接受名单里 400 COUNTRY_EXCLUDED，都不发码、不建验证码记录
+   */
+  void sendRegisterCode(String email, String country, String ip);
+
+  /** 按推广链接 Cookie 的令牌回当前推荐人（G1）；没有、过期、码已无效（含 IB 被禁用，AC-01-04）回空。按 IP 限次（同 /promo） */
+  Optional<Referrer> referrer(String promoToken, String ip);
+
+  /** 注册页常量（G3） */
+  Config config();
+
+  /** 切换门户语言（R-01-09）；只许 zh / en，别的 400 LANG_INVALID */
+  void setLang(long customerId, String lang);
+
+  /** "我的"要的资料（G6） */
+  Profile profile(long customerId);
 
   /** 注册：验证码 → 客户 → 销售分配 → 两个钱包 → 协议 → 会话 */
   SignedIn register(Registration r, String ip);

@@ -14,6 +14,13 @@ public interface Customers {
   /** 已禁用（客服禁用；认证结果照记，解禁后回到认证过的状态，AC-02-59） */
   String DISABLED = "DISABLED";
 
+  /** 注册来源（ref_source，第 2 批 B1）：推广链接（Cookie，或 /promo 失败时前端带 promoVia=LINK 提交的码） */
+  String REF_LINK = "PROMO_LINK";
+  /** 注册来源：客户手填的推广码 */
+  String REF_CODE = "PROMO_CODE";
+  /** 注册来源：自然流量（没有有效的推广码） */
+  String REF_NATURAL = "NATURAL";
+
   /** 客户的公开视图（不含密码哈希、证件号这类不给别的模块看的东西） */
   record Customer(long id, String no, String email, String name, String countryCode, String status, Long parentIbId, Long salesId, boolean kycLocked,
       int failedCount, LocalDateTime lockedUntil, LocalDateTime createdAt) {}
@@ -49,6 +56,12 @@ public interface Customers {
 
   /** 连错 3 次驳回后锁住补件入口（AC-02-07）；后台重置后放开 */
   void setKycLocked(long id, boolean locked);
+
+  /** 门户语言（R-01-09，B1）：只许 zh / en；注册时、客户切换语言时写 */
+  void setPortalLang(long id, String lang);
+
+  /** 门户语言；没记过（B1 之前注册的）是 null */
+  String portalLang(long id);
 
   /** 改状态（客服禁用 / 解禁） */
   void setStatus(long id, String status, String byType, Long byId, LocalDateTime atUtc);

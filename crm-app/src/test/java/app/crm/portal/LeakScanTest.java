@@ -15,6 +15,15 @@ import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 
 /**
  * {@link LeakScan} 的反例（PR #31 审查 🟡1～🟡3、🟡5 的绕过写法逐条复现：每条在旧扫描下是绿的，现在必须被认出来）。不连库、不起 Spring。
+ * B1 起加上 PR #31 事后核对的 🟡1（函数式路由）、🟡2（分隔符 {@code _./}、URL 编码）、🟡5（随机令牌误报）；审查点名的每种写法再补两种同类写法。
+ *
+ * <p><b>查不到</b>（扫描只认字面，这些靠审查）：
+ * <ul>
+ *   <li>Base64（或别的编码、加密、哈希）后的号：{@code QzhNM1FaN0tEMlg2}；</li>
+ *   <li>把一个号拆进几个字段：{@code {"a":"C8M3","b":"QZ7KD2X6"}}，每个字段单看都不是号；</li>
+ *   <li>内部 id 放在不像 id 的键名下：{@code {"owner":12}}、{@code {"ref":12}}、{@code {"seq":12}}（键名规则只认 id / ids 结尾）；</li>
+ *   <li>小写前缀又不带分隔符的旧号：{@code kh261209000001}（为了不和小写十六进制令牌撞，见 {@link LeakScan#SEQUENTIAL}）。</li>
+ * </ul>
  */
 class LeakScanTest {
   static final long SELF = 1L;
@@ -142,5 +151,101 @@ class LeakScanTest {
     assertThat(LeakScan.varsHolding(List.of("固定 C8M3QZ7KD2X6 {x}"), "固定 C8M3QZ7KD2X6 y", no)).containsExactly("（模板原文）");
     assertThat(LeakScan.varsHolding(parts, "你的推广链接带来新客户 某某\n结尾 C8M3QZ7KD2X6", no)).containsExactly("（模板外）");
     assertThat(LeakScan.varsHolding(List.of("完全不一样的模板 {a}。"), "C8M3QZ7KD2X6", no)).containsExactly("?");
+  }
+  @Test
+  @DisplayName("B1 核对 🟡2 单号分隔符：下划线、点、斜杠也认（每种再补大小写混写、不换行空格）；日期时间、电话不算")
+  void 单号分隔符() {
+    for (String t : List.of("KH_261209_000001", "KH.261209.000001", "KH/261209/000001", "kh_261209_000001", "Kh.261209/000001", "KH\u00A0261209\u00A0000001",
+        "DP-261209-000123")) {
+      assertThat(text("单号 " + t + " 已受理")).as(t).containsExactly("SEQUENTIAL mail→A");
+    }
+    assertThat(text("2026-12-09 08:00:00")).isEmpty();
+    assertThat(text("+66 812345678901")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("B1 核对 🟡2 比对前先 URL 解码：%XX 写法、只编码分隔符、编码两层、加号；旧号同样；解不开的 % 不报错")
+  void URL编码() {
+    for (String t : List.of("%43%38%4D%33%51%5A%37%4B%44%32%58%36", "C8M3%2DQZ7K%2DD2X6", "%2543%2538M3QZ7KD2X6", "c8m3%20qz7k%20d2x6",
+        "owner%3DC8M3QZ7KD2X6")) {
+      assertThat(text("x?q=" + t)).as(t).containsExactly("OTHER_NO mail→A");
+    }
+    assertThat(text("x?no=KH%2D261209%2D000001")).containsExactly("SEQUENTIAL mail→A");
+    assertThat(text("x?no=kh%5F261209%5F000001")).containsExactly("SEQUENTIAL mail→A");
+    assertThat(text("100% 完成，C0000000000Z")).as("半截 % + 本人的号").isEmpty();
+    assertThat(text("%E4%BD%A0%E5%A5%BD")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("B1 核对 🟡2 查不到的写法（文件头清单）真的查不到：Base64、拆进几个字段、不像 id 的键名——写在这里是为了清单和实际一致")
+  void 查不到的写法() {
+    String b64 = java.util.Base64.getEncoder().encodeToString("C8M3QZ7KD2X6".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    assertThat(body("{\"x\":\"" + b64 + "\"}")).isEmpty();
+    assertThat(body("{\"a\":\"C8M3\",\"b\":\"QZ7KD2X6\"}")).isEmpty();
+    assertThat(body("{\"owner\":12,\"ref\":13,\"seq\":14}")).isEmpty();
+    assertThat(text("kh261209000001")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("B1 核对 🟡5 随机令牌不误报：小写十六进制（会话、推广 Cookie 的格式）和 Base64URL（后台令牌）各 20 万个，放在 Set-Cookie 里扫，命中 0；旧写法对同一批有命中")
+  void 随机令牌不误报() {
+    java.security.SecureRandom rnd = new java.security.SecureRandom();
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    java.util.regex.Pattern old = java.util.regex.Pattern.compile("(?<![A-Za-z0-9])[A-Za-z]{2,3}[-\\s\\u00A0]?\\d{6}[-\\s\\u00A0]?\\d{6,}(?![0-9])");
+    int hits = 0;
+    int oldHits = 0;
+    for (int i = 0; i < 200_000; i++) {
+      byte[] b = new byte[32];
+      rnd.nextBytes(b);
+      // 开头固定成"两个 a～f 字母 + 12 位数字"的一半样本：专门造旧写法会撞的令牌
+      String h = hex.formatHex(b);
+      if (i % 2 == 0) h = "ab" + String.format("%012d", Math.floorMod(rnd.nextLong(), 1_000_000_000_000L)) + h.substring(14);
+      String cookie = "crm_portal=" + h + "; Path=/; HttpOnly; SameSite=Lax";
+      String b64 = "crm_admin=" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b) + "; Path=/";
+      if (LeakScan.SEQUENTIAL.matcher(cookie).find()) hits++;
+      if (LeakScan.SEQUENTIAL.matcher(b64).find()) hits++;
+      if (old.matcher(cookie).find()) oldHits++;
+    }
+    assertThat(hits).isZero();
+    assertThat(oldHits).as("旧写法确实会撞（证明这条测试测得到）").isPositive();
+    // 同时大写前缀照样认
+    assertThat(text("KH261209000001")).containsExactly("SEQUENTIAL mail→A");
+  }
+
+  static org.springframework.web.servlet.function.ServerResponse ok(org.springframework.web.servlet.function.ServerRequest r) {
+    return org.springframework.web.servlet.function.ServerResponse.ok().build();
+  }
+
+  @Test
+  @DisplayName("B1 核对 🟡1 函数式路由：门户路径上的（直接写、嵌套拼出来、通配能长成、大小写）报；看不出路径的（自定义谓词、或、非、静态资源）也报；后台路径不报")
+  void 函数式路由() {
+    var GET = (java.util.function.Function<String, org.springframework.web.servlet.function.RequestPredicate>) org.springframework.web.servlet.function.RequestPredicates::GET;
+    var path = (java.util.function.Function<String, org.springframework.web.servlet.function.RequestPredicate>) org.springframework.web.servlet.function.RequestPredicates::path;
+    java.util.Map<String, org.springframework.web.servlet.function.RouterFunction<?>> bad = new java.util.LinkedHashMap<>();
+    bad.put("直接写", org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/api/portal/x"), LeakScanTest::ok));
+    bad.put("嵌套拼出来", org.springframework.web.servlet.function.RouterFunctions.nest(path.apply("/api"),
+        org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/portal/x"), LeakScanTest::ok)));
+    bad.put("两层嵌套", org.springframework.web.servlet.function.RouterFunctions.nest(path.apply("/api"),
+        org.springframework.web.servlet.function.RouterFunctions.nest(path.apply("/portal"),
+            org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/x"), LeakScanTest::ok))));
+    bad.put("通配", org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/{seg}/portal/x"), LeakScanTest::ok));
+    bad.put("全通配", org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/**"), LeakScanTest::ok));
+    bad.put("大小写", org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/API/Portal/x"), LeakScanTest::ok));
+    bad.put("自定义谓词", org.springframework.web.servlet.function.RouterFunctions.route(r -> true, LeakScanTest::ok));
+    bad.put("或", org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/api/admin/x").or(GET.apply("/api/admin/y")), LeakScanTest::ok));
+    bad.put("非", org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/api/admin/x").negate(), LeakScanTest::ok));
+    bad.put("没有路径", org.springframework.web.servlet.function.RouterFunctions.route(org.springframework.web.servlet.function.RequestPredicates.method(
+        org.springframework.http.HttpMethod.GET), LeakScanTest::ok));
+    bad.put("静态资源", org.springframework.web.servlet.function.RouterFunctions.resources("/static/**",
+        new org.springframework.core.io.ClassPathResource("static/")));
+    bad.put("嵌套用自定义谓词", org.springframework.web.servlet.function.RouterFunctions.nest(r -> true,
+        org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/x"), LeakScanTest::ok)));
+    for (var e : bad.entrySet()) assertThat(LeakScan.functionalPortalRoutes(e.getValue())).as(e.getKey()).isNotEmpty();
+    var fine = org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/api/admin/x"), LeakScanTest::ok)
+        .and(org.springframework.web.servlet.function.RouterFunctions.nest(path.apply("/api/admin"),
+            org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/y").and(
+                org.springframework.web.servlet.function.RequestPredicates.accept(org.springframework.http.MediaType.APPLICATION_JSON)), LeakScanTest::ok)))
+        .and(org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/api/ping"), LeakScanTest::ok));
+    assertThat(LeakScan.functionalPortalRoutes(fine)).isEmpty();
   }
 }

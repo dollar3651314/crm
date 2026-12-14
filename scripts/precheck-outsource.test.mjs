@@ -220,6 +220,17 @@ test('不许碰：外包在分支里清空清单不算数（读 staging 上的�
   const r2 = checkForbidden(fixture({ base: { 'e2e/support/layout.ts': 'x\n' }, mv: [['e2e/support/layout.ts', 'crm-app/layout.ts']] }));
   assert.match(text(r2), /R e2e\/support\/layout\.ts → crm-app\/layout\.ts（清单：e2e\/support\/）/);
 });
+test('不许碰（PR #31 事后核对 🟡4）：编号泄露的契约测试、扫描逻辑、扫描反例、随机源检查都报', () => {
+  const files = ['portal/ExternalIdLeakContractTest.java', 'portal/LeakScan.java', 'portal/LeakScanTest.java', 'customer/internal/CustomerNoRandomSourceTest.java']
+    .map((f) => `crm-app/src/test/java/app/crm/${f}`);
+  for (const f of files) {
+    const r = checkForbidden(fixture({ head: { [f]: 'class X {}\n' } }));
+    assert.equal(r.status, FAIL, f);
+    assert.ok(text(r).includes(f), f);
+  }
+  // 同目录别的测试（外包自己的）照常能改
+  assert.equal(checkForbidden(fixture({ head: { 'crm-app/src/test/java/app/crm/portal/PortalKycTest.java': 'class X {}\n' } })).status, PASS);
+});
 test('不许碰：清单写法（目录、*、**、精确）', () => {
   assert.ok(matchForbidden('web/', 'web/a/b.ts'));
   assert.ok(!matchForbidden('web/', 'webx/a.ts'));

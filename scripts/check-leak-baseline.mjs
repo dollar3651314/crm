@@ -5,13 +5,13 @@
 //   BASELINE = Set.of("…", …)：写死的基线；PENDING = Map.of("键", "在哪个 PR 修", …)：还没修的已知问题。
 // 规则：
 //   ① 两张表各声明一次，参数只许是字符串字面量（常量、拼接、方法调用一律报——看不出内容就不知道有没有变多）；基线里不许重复；
-//   ② PENDING 的每个键都在 BASELINE 里（Java 测试运行时也查一遍）；
+//   ② PENDING 的键和 BASELINE 完全一样（B1 核对 🟡3：修好的两边一起删；只删 PENDING 不删基线，以后就能从 PENDING 加回来；Java 测试运行时也查一遍）；
 //   ③ 和 --base-ref 上同一个文件的 BASELINE 比：只能变少，多一行（含改字，等于删一行加一行）就报。要加须按底线 6 报 Amos。
 //      base 上还没有这个文件或这张表（第一次引入）就只查 ①②，并打印出来。--base-ref 必须给、取不到这个 ref 直接失败。
 // 怎么读 Java：手写词法（node 里没有可用的 Java 解析器）：认得 // 和 /* */ 注释、字符串、文本块、字符字面量，注释和字符串里的字不当代码；
 //   只看 "BASELINE = Set.of(" 和 "PENDING = Map.of(" 这两串词。不用正则。
 // **这个检查自己能被怎么骗**：
-//   拦了（反例在 .test.mjs）：往基线加一行、改一行的字、PENDING 加一行不在基线里的键、基线写成常量 / 拼接 / 方法调用、
+//   拦了（反例在 .test.mjs）：往基线加一行、改一行的字、PENDING 加一行不在基线里的键、PENDING 删了基线没删、基线写成常量 / 拼接 / 方法调用、
 //     把表改名或删掉（"找不到"）、写在注释或字符串里冒充、声明两次、基线里重复。
 //   拦不了（靠审查）：先在一个 PR 里删掉整个测试文件合进 staging、下一个 PR 再加回更长的基线（base 上没有就当第一次引入）；
 //     改契约测试的扫描逻辑让问题不再被认出来（扫描逻辑的反例在 LeakScanTest）；Java 里的 Unicode 转义（"）拼出的字符串。
@@ -149,6 +149,9 @@ export function checkBaseline(headSrc, baseSrc) {
     seen.add(x);
   }
   for (const k of head.pending) if (!seen.has(k)) problems.push(`PENDING 加了基线里没有的一行（只许删不许加；要加须按底线 6 报 Amos）：${k}`);
+  // B1 核对 🟡3：两者完全一样——修好的从两边一起删；基线里留着、PENDING 删了的，以后就能从 PENDING 加回来（基线没变少，上面一条拦不住）
+  const pend = new Set(head.pending);
+  for (const x of seen) if (!pend.has(x)) problems.push(`BASELINE 有、PENDING 没有（修好了就两边一起删）：${x}`);
   if (baseSrc == null) {
     notes.push('base 上还没有这个文件：第一次引入，只查当前文件');
     return { problems, notes };
@@ -191,5 +194,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(`编号泄露的已知问题只许删不许加，${problems.length} 处：\n  ${problems.join('\n  ')}`);
     process.exit(1);
   }
-  console.log('编号泄露的已知问题没有变多（PENDING ⊆ BASELINE ⊆ base 上的 BASELINE）');
+  console.log('编号泄露的已知问题没有变多（PENDING 的键 = BASELINE ⊆ base 上的 BASELINE）');
 }

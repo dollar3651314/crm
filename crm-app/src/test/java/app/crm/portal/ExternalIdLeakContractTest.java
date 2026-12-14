@@ -45,12 +45,13 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  *   <li>不是本人的客户号：比对前把文本规范化（全角折半角、转大写、去掉一切非字母数字），小写、连字符或空格分段的写法都认。</li>
  * </ol>
  * 门户接口清单从 Spring 的路由表里取：新加的 {@code /api/portal/**} 接口没写进这里的调用就红；<b>没写 HTTP 方法的门户接口直接红</b>
- * （什么方法都接，清单查不全；PR #31 审查 🟡1）。
+ * （什么方法都接，清单查不全；PR #31 审查 🟡1）；<b>门户路径上不许有函数式路由</b>（{@code RouterFunction} 不在注解路由表里，B1 核对 🟡1，{@link #门户没有函数式路由}）。
  *
- * <p><b>已知还没修的</b>（{@link #PENDING}）：方案里排在 B1、B2 修。规则是<b>只许删、不许加</b>（项目地图约定第 38 条；要加须按底线 6 报 Amos）：
+ * <p><b>已知还没修的</b>（{@link #PENDING}）：方案里排在 B2 修（B1 的 4 行已修好删掉）。规则是<b>只许删、不许加</b>（项目地图约定第 38 条；要加须按底线 6 报 Amos）：
  * <ul>
  *   <li>它们必须仍然出现，修掉以后这里也会红，逼着把那一行删掉；</li>
- *   <li>PENDING 必须是 {@link #BASELINE} 的子集；BASELINE 写死在这里，只能变少——{@code scripts/check-leak-baseline.mjs} 拿它和 staging 上的比，多一行就红（CI basic）。</li>
+ *   <li>PENDING 的键和 {@link #BASELINE} <b>完全一样</b>（B1 核对 🟡3：修好的从两边一起删，删掉的不能再从 PENDING 加回来）；BASELINE 写死在这里，
+ *       只能变少——{@code scripts/check-leak-baseline.mjs} 拿它和 staging 上的比，多一行、或两者不一致就红（CI basic）。</li>
  * </ul>
  * 不是放宽：B0 之前没有这条测试。
  *
@@ -65,19 +66,11 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
    * 只许写字符串字面量）。由谁删见 PENDING 和项目索引待办。
    */
   static final Set<String> BASELINE = Set.of(
-      "KEY POST /api/portal/auth/register salesId",
-      "KEY POST /api/portal/auth/login salesId",
-      "KEY POST /api/portal/kyc applicationId",
-      "OTHER_NO mail→IB CUST_IB_NEW_CUSTOMER{customerNo}",
-      "OTHER_NO notice→IB");
+      "KEY POST /api/portal/kyc applicationId");
 
-  /** 方案已排期的已知问题：键 → 在哪个 PR 修。必须是 BASELINE 的子集（只许删、不许加） */
+  /** 方案已排期的已知问题：键 → 在哪个 PR 修。键和 BASELINE 完全一样（只许两边一起删） */
   static final Map<String, String> PENDING = Map.of(
-      "KEY POST /api/portal/auth/register salesId", "B1（G12 去掉 salesId）",
-      "KEY POST /api/portal/auth/login salesId", "B1（G12 去掉 salesId）",
-      "KEY POST /api/portal/kyc applicationId", "B2（去掉 applicationId）",
-      "OTHER_NO mail→IB CUST_IB_NEW_CUSTOMER{customerNo}", "B1（IB 新客户通知改打码名、新模板键）",
-      "OTHER_NO notice→IB", "B1（IB 新客户站内信改打码名）");
+      "KEY POST /api/portal/kyc applicationId", "B2（去掉 applicationId）");
 
   @Autowired
   @Qualifier("requestMappingHandlerMapping")
@@ -136,15 +129,34 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(promoCookie).isNotNull();
     err("GET /api/portal/auth/promo", null, getAs("/api/portal/auth/promo?code=IBNOTEXIST1"));
 
+    // B1：推荐人（有效 Cookie 回打码名，失效的回空）、注册页常量（Accept 不对 406 当出错那次）
+    call("GET /api/portal/auth/referrer", null, getAs("/api/portal/auth/referrer", promoCookie)).andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.promoCode").value(promo));
+    err("GET /api/portal/auth/referrer", null, getAs("/api/portal/auth/referrer", new Cookie("crm_promo", "0".repeat(64)))).andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.referrer").isEmpty());
+    call("GET /api/portal/auth/config", null, getAs("/api/portal/auth/config")).andExpect(status().isOk());
+    err("GET /api/portal/auth/config", null, mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/portal/auth/config")
+        .accept(org.springframework.http.MediaType.IMAGE_PNG))).andExpect(status().isNotAcceptable());
+
     // A：走推广链接注册（先一次错码，再成功）
     String aEmail = uniqueEmail("leak-a");
     err("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", "not-an-email", "purpose", "register")))
         .andExpect(status().isBadRequest());
     assertThat(mailsTo("not-an-email")).as("邮箱不对：没发信").isEmpty();
-    call("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", aEmail, "purpose", "register"))).andExpect(status().isOk());
+    err("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", aEmail, "purpose", "register", "country", "KP")))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_email_code WHERE email_lc = ?", Integer.class, aEmail.toLowerCase(Locale.ROOT)))
+        .as("不接受的国家：没建验证码记录").isZero();
+    call("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", aEmail, "purpose", "register", "country", "TH")))
+        .andExpect(status().isOk());
     String aCode = codeSentTo(aEmail);
     String wrong = aCode.equals("000000") ? "111111" : "000000";
     err("POST /api/portal/auth/register", null, postJson("/api/portal/auth/register", reg(aEmail, wrong), promoCookie)).andExpect(status().isBadRequest());
+    Map<String, Object> badVia = reg(aEmail, aCode);
+    badVia.put("promoVia", "ib");
+    err("POST /api/portal/auth/register", null, postJson("/api/portal/auth/register", badVia, promoCookie)).andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE email_lc = ?", Integer.class, aEmail.toLowerCase(Locale.ROOT))).as("promoVia 不对：没建客户")
+        .isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE email_lc = ?", Integer.class, aEmail.toLowerCase(Locale.ROOT))).as("错码：没建客户").isZero();
     var regA = postJson("/api/portal/auth/register", reg(aEmail, aCode), promoCookie).andExpect(status().isOk());
     long a = idOf(aEmail);
@@ -163,6 +175,12 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("GET /api/portal/auth/me", a, getAs("/api/portal/auth/me", sessionA)).andExpect(status().isOk());
     call("GET /api/portal/auth/me", b, getAs("/api/portal/auth/me", sessionB)).andExpect(status().isOk());
     err("GET /api/portal/auth/me", null, getAs("/api/portal/auth/me")).andExpect(status().isUnauthorized());
+    call("POST /api/portal/auth/lang", a, postJson("/api/portal/auth/lang", Map.of("lang", "en"), sessionA)).andExpect(status().isOk());
+    err("POST /api/portal/auth/lang", a, postJson("/api/portal/auth/lang", Map.of("lang", "fr"), sessionA)).andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT portal_lang FROM customer WHERE id = ?", String.class, a)).as("语言不对：没改").isEqualTo("en");
+    err("POST /api/portal/auth/lang", null, postJson("/api/portal/auth/lang", Map.of("lang", "zh"))).andExpect(status().isUnauthorized());
+    assertThat(jdbc.queryForObject("SELECT portal_lang FROM customer WHERE id = ?", String.class, a)).as("没登录：没改").isEqualTo("en");
+    call("GET /api/portal/auth/me", a, getAs("/api/portal/auth/me", sessionA)).andExpect(status().isOk());
     call("GET /api/portal/auth/session", a, getAs("/api/portal/auth/session", sessionA)).andExpect(status().isNoContent());
     err("GET /api/portal/auth/session", null, getAs("/api/portal/auth/session")).andExpect(status().isUnauthorized());
 
@@ -249,9 +267,26 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
   }
 
   @Test
-  @DisplayName("C162 PR #31 🟡5 PENDING 只许删不许加：每一行都在写死的基线里（基线只能变少由 check-leak-baseline 管）")
-  void PENDING不超出基线() {
-    assertThat(BASELINE).as("基线").containsAll(PENDING.keySet());
+  @DisplayName("C162 PR #31 🟡5、B1 核对 🟡3 PENDING 只许删不许加：键和写死的基线完全一样（修好的两边一起删；基线只能变少由 check-leak-baseline 管）")
+  void PENDING等于基线() {
+    assertThat(new TreeSet<>(PENDING.keySet())).as("PENDING 的键 = 基线").isEqualTo(new TreeSet<>(BASELINE));
+  }
+
+  @Autowired
+  org.springframework.context.ApplicationContext ctx;
+
+  @Test
+  @DisplayName("B1 核对 🟡1 门户路径上没有函数式路由（RouterFunction 不在注解路由表里，\"每个门户接口都调到\"管不到它）：容器里所有 RouterFunction 和 RouterFunctionMapping 都查")
+  void 门户没有函数式路由() {
+    List<String> bad = new ArrayList<>();
+    for (var e : ctx.getBeansOfType(org.springframework.web.servlet.function.RouterFunction.class).entrySet()) {
+      for (String b : LeakScan.functionalPortalRoutes(e.getValue())) bad.add(e.getKey() + "：" + b);
+    }
+    for (var e : ctx.getBeansOfType(org.springframework.web.servlet.function.support.RouterFunctionMapping.class).entrySet()) {
+      var fn = e.getValue().getRouterFunction();
+      if (fn != null) for (String b : LeakScan.functionalPortalRoutes(fn)) bad.add(e.getKey() + "：" + b);
+    }
+    assertThat(bad).isEmpty();
   }
 
   /**

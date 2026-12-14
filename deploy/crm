@@ -144,7 +144,8 @@ CRM_DOC_HMAC_KEY=
 # 门户会话 Cookie 带不带 Secure：HTTPS 起来后填 true（生产必须 true，ProductionGuard 会拦）
 CRM_PORTAL_COOKIE_SECURE=false
 # 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认空（Amos 2026-12-11 裁决③），空 = 不拦任何国家。
-# 测试服要不要填、填哪些由 Amos 定；生产必须按合规清单填（没填 crm-app 拒绝启动）
+# 测试服填 K-8 名单（方案第 4 版 D15，见项目地图"部署"一节）：US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM
+# 生产必须按合规清单填（没填 crm-app 拒绝启动）
 CRM_EXCLUDED_COUNTRIES=
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
