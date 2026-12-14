@@ -113,7 +113,6 @@ public class PortalAuthService implements PortalAuth {
     String name = name(r.name());
     String lang = lang(r.lang(), true);
     boolean viaLink = promoVia(r.promoVia());
-    if (!r.acceptedTerms() || !r.acceptedRisk()) throw new BizException(400, "AGREEMENT_REQUIRED", "请先阅读并勾选条款和风险揭示");
     if (customers.byEmailLc(emailLc) != null) throw emailTaken();
     try {
       codes.verify(emailLc, EmailCodes.REGISTER, r.code(), ip);
@@ -148,7 +147,6 @@ public class PortalAuthService implements PortalAuth {
       if (lang != null) customers.setPortalLang(id, lang);
       sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
       wallets.createBoth(id);
-      signAgreements(id, now, ip);
       codes.consumeAll(emailLc, EmailCodes.REGISTER);
       String no = customers.get(id).no();
       customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
@@ -374,12 +372,6 @@ public class PortalAuthService implements PortalAuth {
   private String passwordHash(long customerId) {
     List<String> l = jdbc.query("SELECT password_hash FROM customer WHERE id = ?", (rs, i) -> rs.getString(1), customerId);
     return l.isEmpty() ? DUMMY_HASH : l.get(0);
-  }
-
-  private void signAgreements(long customerId, LocalDateTime now, String ip) {
-    for (String agreement : List.of("TERMS", "RISK")) {
-      jdbc.update("INSERT INTO customer_agreement (customer_id, agreement, version, accepted_at, ip) VALUES (?,?,?,?,?)", customerId, agreement, "v1", now, ip);
-    }
   }
 
   private void customerNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn, LocalDateTime now) {

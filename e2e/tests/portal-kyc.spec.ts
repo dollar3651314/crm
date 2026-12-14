@@ -35,11 +35,14 @@ async function register(request: import('@playwright/test').APIRequestContext, t
     }, { timeout: 15_000 })
     .not.toBe('');
   const reg = await request.post('/api/portal/auth/register', {
-    data: { email, code, password: PASSWORD, country: 'TH', name: '端到端', terms: true, risk: true },
+    data: { email, code, password: PASSWORD, country: 'TH', name: '端到端' },
   });
   expect(reg.status(), await reg.text()).toBe(200);
   return email;
 }
+
+const SELFIE_BYTES = 20 * 1024;
+const ADDR_BYTES = 30 * 1024;
 
 function kycForm(front: Buffer, back: Buffer) {
   return {
@@ -49,8 +52,16 @@ function kycForm(front: Buffer, back: Buffer) {
     birthDate: '1990-01-01',
     country: 'TH',
     nationality: 'TH',
+    // B2：姓名、地址、手机必填；协议在 KYC 提交时签（D1，版本 v1）；自拍、地址证明必传（各一张小图，SELFIE_BYTES / ADDR_BYTES）
+    fullName: '端到端',
+    address: '1 Test Road, Bangkok',
+    phone: '+66812345678',
+    terms: 'v1',
+    risk: 'v1',
     front: { name: 'front.jpg', mimeType: 'image/jpeg', buffer: front },
     back: { name: 'back.jpg', mimeType: 'image/jpeg', buffer: back },
+    selfie: { name: 'selfie.jpg', mimeType: 'image/jpeg', buffer: jpeg(SELFIE_BYTES) },
+    addressProof: { name: 'addr.jpg', mimeType: 'image/jpeg', buffer: jpeg(ADDR_BYTES) },
   };
 }
 
@@ -70,7 +81,7 @@ test('AC-02-01 AC-02-04 经 Nginx：注册后提交正面 8 MB、反面约 500 K
   const rows = sql(
     `SELECT d.kind, d.bytes FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id JOIN customer c ON c.id = a.customer_id WHERE c.email_lc = '${email.toLowerCase()}' ORDER BY d.kind;`,
   );
-  expect(rows.split('\n')).toEqual([`ID_BACK\t${BACK_SMALL}`, `ID_FRONT\t${8 * MB}`]);
+  expect(rows.split('\n')).toEqual([`ADDRESS_PROOF\t${ADDR_BYTES}`, `ID_BACK\t${BACK_SMALL}`, `ID_FRONT\t${8 * MB}`, `SELFIE\t${SELFIE_BYTES}`]);
   const view = await request.get('/api/portal/kyc');
   expect(view.status()).toBe(200);
   expect((await view.json()).status).toBe('SUBMITTED');

@@ -16,9 +16,10 @@ public interface PortalAuth {
   /**
    * 注册提交的东西；promoCode 是提交的码，promoToken 是推广链接记在 Cookie 里的令牌。promoVia 只许空或 {@code LINK}
    * （前端 /promo 失败时把网址里的码当 promoCode 提交并带 LINK，来源记推广链接而不是手填，G1 / 方案 6.2"来源"）；lang 只许空、zh、en（R-01-09）。
+   * 协议（条款、风险揭示）不在注册时勾，挪到 KYC 提交（D1，B2）。
    */
   record Registration(String email, String code, String password, String countryCode, String name, String promoCode, String promoToken,
-      String promoVia, String lang, boolean acceptedTerms, boolean acceptedRisk) {}
+      String promoVia, String lang) {}
 
   /** 推荐人（G1）：打码名和码；不带客户号、邮箱、内部 id */
   record Referrer(String maskedName, String promoCode) {}

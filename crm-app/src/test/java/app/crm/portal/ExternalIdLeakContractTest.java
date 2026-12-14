@@ -1,6 +1,10 @@
 package app.crm.portal;
 
+import app.crm.kyc.internal.KycTestHooks;
+import app.crm.kyc.api.Kyc;
+import app.crm.kyc.KycSamples;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.crm.customer.api.CustomerNo;
@@ -61,16 +65,17 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * 这些靠审查。
  */
 class ExternalIdLeakContractTest extends PortalTestSupport {
+  @Autowired
+  app.crm.kyc.internal.KycService kycService;
+
   /**
    * 基线：B0 合并时已知没修的全部问题。<b>只许删行、不许加行、不许改字</b>（check-leak-baseline 拿它和 staging 上的比；
    * 只许写字符串字面量）。由谁删见 PENDING 和项目索引待办。
    */
-  static final Set<String> BASELINE = Set.of(
-      "KEY POST /api/portal/kyc applicationId");
+  static final Set<String> BASELINE = Set.of();
 
   /** 方案已排期的已知问题：键 → 在哪个 PR 修。键和 BASELINE 完全一样（只许两边一起删） */
-  static final Map<String, String> PENDING = Map.of(
-      "KEY POST /api/portal/kyc applicationId", "B2（去掉 applicationId）");
+  static final Map<String, String> PENDING = Map.of();
 
   @Autowired
   @Qualifier("requestMappingHandlerMapping")
@@ -194,14 +199,31 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     params.put("birthDate", "1990-01-01");
     params.put("country", "TH");
     params.put("nationality", "TH");
+    params.put("fullName", KycSamples.NAME);
+    params.put("address", KycSamples.ADDRESS);
+    params.put("phone", KycSamples.PHONE);
+    params.put("terms", Kyc.AGREEMENTS.get("TERMS"));
+    params.put("risk", Kyc.AGREEMENTS.get("RISK"));
     Map<String, MockMultipartFile> uploads = Map.of(
         "front", new MockMultipartFile("front", "front.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2, 3}),
-        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6}));
+        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6}),
+        "selfie", new MockMultipartFile("selfie", "selfie.jpg", "image/jpeg", KycSamples.jpeg(16)),
+        "addressProof", new MockMultipartFile("addressProof", "addr.jpg", "image/jpeg", KycSamples.jpeg(24)));
     Map<String, String> bad = new HashMap<>(params);
     bad.put("birthDate", "2020-01-01");
     err("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", bad, uploads, sessionA)).andExpect(status().isBadRequest());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Integer.class, a)).as("未满 18：没建 KYC 单").isZero();
     call("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", params, uploads, sessionA)).andExpect(status().isOk());
+    call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk());
+    // B2：驳回（站内信、邮件带后端生成的中英总原因）→ 门户看驳回项 → 补件（传了没被驳回的项 400、只传被驳回的 200）→ 再看
+    long appA = jdbc.queryForObject("SELECT id FROM kyc_application WHERE customer_id = ? ORDER BY id DESC LIMIT 1", Long.class, a);
+    KycTestHooks.reject(kycService, appA, List.of(new Kyc.RejectItem("SELFIE", "OTHER", "请露出整张脸")));
+    call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk()).andExpect(jsonPath("$.openItems[0]").value("SELFIE"));
+    long apps = jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, a);
+    err("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", Map.of(), Map.of("front", uploads.get("front"), "selfie", uploads.get("selfie")), sessionA))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("KYC_ITEM_NOT_REJECTED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, a)).as("补件被拒：没建新版本").isEqualTo(apps);
+    call("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", Map.of(), Map.of("selfie", uploads.get("selfie")), sessionA)).andExpect(status().isOk());
     call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk());
 
     // 登录（错一次、对一次）

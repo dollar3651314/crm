@@ -107,18 +107,32 @@ public interface Kyc {
     }
   }
 
-  /** 一次提交：证件信息、出生日期（只用来判 18 岁，不存）、居住国家、国籍、文件 */
-  record Submit(String docType, String docNo, String expiry, String birthDate, String residenceCountry, String nationality, Map<String, Upload> files) {}
+  /** 当前要签的协议版本（D1：协议从注册挪到 KYC 提交，B2）。改版另排（D4 / G9），改这里的版本号即可；已签过当前版本的补件不用再签 */
+  Map<String, String> AGREEMENTS = Map.of("TERMS", "v1", "RISK", "v1");
 
-  /** 门户看到的申请：状态、可以补传的项、驳回原因、是否被锁 */
-  record View(long id, int version, String status, List<RejectItem> rejectItems, boolean locked, String docType, String last4) {}
+  /**
+   * 一次提交。出生日期只用来判 18 岁、不存；{@code terms} / {@code risk} 是客户勾选时看到的协议版本（没签过当前版本时必填，要等于 {@link #AGREEMENTS}）。
+   * 补件（上一版被驳回）时只给被驳回的项：没被驳回的文件和字段从上一版沿用，这里留空（G5）。
+   */
+  record Submit(String docType, String docNo, String expiry, String birthDate, String residenceCountry, String nationality, String fullName,
+      String address, String phone, String terms, String risk, Map<String, Upload> files) {}
+
+  /**
+   * 门户看到的申请：状态、驳回原因、是否被锁；{@code openItems} 是下一次提交要填的项（驳回项码，补件时只有被驳回的；没有上一版 / 已撤销是全部），
+   * {@code agreementsNeeded} = 还没签当前版本的协议。
+   */
+  record View(int version, String status, List<RejectItem> rejectItems, boolean locked, String docType, String last4, List<String> openItems,
+      boolean agreementsNeeded, java.time.LocalDateTime submittedAt, java.time.LocalDateTime decidedAt) {}
 
   record RejectItem(String item, String reasonCode, String reasonText) {}
 
-  /** 审核页要看的（不含完整证件号；完整证件号要走 KH-03 单独取的接口并记审计） */
+  /** 审核页的一个文件（G8）：docId 用来取文件（KH-03） */
+  record Doc(long docId, String kind, String contentType, long size) {}
+
+  /** 审核页要看的（不含完整证件号；完整证件号要走 KH-03 单独取的接口并记审计）；G8 加文件清单、驳回次数、姓名 / 地址 / 手机 / 这一版的居住国家 */
   record Review(long applicationId, long customerId, String customerNo, String customerName, int version, String status, String docType, String last4,
       LocalDate expiry, String residenceCountry, String nationality, List<RejectItem> rejectItems, boolean duplicateSuspected, String duplicateCustomerNo,
-      String nationalityExcluded, String approvalNo, String claimedByName) {}
+      String nationalityExcluded, String approvalNo, String claimedByName, String fullName, String address, String phone, List<Doc> docs, int rejectCount) {}
 
   /** 提交；返回 KYC 单号（application id）。校验不过抛 400，同时不会留下半张单和文件 */
   long submit(long customerId, Submit s, String ip);
@@ -146,6 +160,12 @@ public interface Kyc {
 
   /** 核对证件目录和 kyc_doc：只列出，不删除 */
   OrphanReport orphans();
+
+  /**
+   * 清理这个客户的证件资料（D11 ①：<b>只按客户整体</b>，不按版本删——补件后几版共用同一个文件）：删磁盘上的全部证件文件、记 {@code kyc_doc.purged_at}，
+   * 姓名、地址、手机三列置空。后台入口、权限点、审计随客户档案 PR（"清理证件资料"）；返回删掉的文件个数。
+   */
+  int purgeCustomerDocs(long customerId);
 
   /** 读取证件图（KH-03）：每次写审计；返回明文字节，调用方直接写响应，不缓存 */
   byte[] openDoc(long applicationId, long docId, long staffId, String staffName, String ip);

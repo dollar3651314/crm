@@ -2,6 +2,7 @@ package app.crm.portal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import app.crm.kyc.KycSamples;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.Wallets;
 import app.crm.identity.internal.PortalSessions;
@@ -160,6 +161,9 @@ class PortalHttpTest {
     return HttpRequest.BodyPublishers.ofByteArrays(parts);
   }
 
+  static final int SELFIE_BYTES = 2000;
+  static final int ADDRESS_BYTES = 3000;
+
   HttpResponse<String> submitKyc(String token, byte[] front, byte[] back) throws Exception {
     Map<String, String> fields = new LinkedHashMap<>();
     fields.put("docType", "ID_CARD");
@@ -168,9 +172,17 @@ class PortalHttpTest {
     fields.put("birthDate", "1990-01-01");
     fields.put("country", "TH");
     fields.put("nationality", "TH");
+    fields.put("fullName", KycSamples.NAME);
+    fields.put("address", KycSamples.ADDRESS);
+    fields.put("phone", KycSamples.PHONE);
+    fields.put("terms", Kyc.AGREEMENTS.get("TERMS"));
+    fields.put("risk", Kyc.AGREEMENTS.get("RISK"));
     Map<String, byte[]> files = new LinkedHashMap<>();
     files.put("front", front);
     files.put("back", back);
+    // B2 起自拍、地址证明必传：两个小文件（大小固定，四种大小用例按这两个数核对落库大小）
+    files.put("selfie", jpeg(SELFIE_BYTES, 31));
+    files.put("addressProof", jpeg(ADDRESS_BYTES, 37));
     String boundary = "----crm" + UUID.randomUUID();
     HttpRequest req = HttpRequest.newBuilder(uri("/api/portal/kyc")).timeout(Duration.ofSeconds(60))
         .header("Content-Type", "multipart/form-data; boundary=" + boundary).header("Cookie", PortalSessions.COOKIE + "=" + token)
@@ -210,7 +222,7 @@ class PortalHttpTest {
       assertThat(got.get("ID_FRONT")).as("正面解开和原文一样").isEqualTo(front);
       assertThat(got.get("ID_BACK")).as("反面解开和原文一样").isEqualTo(back);
       assertThat(jdbc.queryForList("SELECT bytes FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id WHERE a.customer_id = ? ORDER BY d.id",
-          Long.class, id)).containsExactly((long) sizes[0], (long) sizes[1]);
+          Long.class, id)).containsExactly((long) sizes[0], (long) sizes[1], (long) SELFIE_BYTES, (long) ADDRESS_BYTES);
     }
     long id = customer("size");
     HttpResponse<String> r = submitKyc(sessions.issue(id, "127.0.0.1"), jpeg(10 * MB + 1, 1), jpeg(1000, 2));

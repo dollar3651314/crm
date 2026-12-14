@@ -39,7 +39,7 @@ class RegisterRaceUnitTest {
       LocalDateTime.parse("2026-01-01T00:00:00"));
 
   PortalAuth.Registration reg() {
-    return new PortalAuth.Registration("a@b.test", "000000", "Portal-pass-9", "TH", null, null, null, null, null, true, true);
+    return new PortalAuth.Registration("a@b.test", "000000", "Portal-pass-9", "TH", null, null, null, null, null);
   }
 
   @Test

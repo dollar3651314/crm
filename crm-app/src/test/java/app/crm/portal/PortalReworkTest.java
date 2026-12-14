@@ -1,5 +1,6 @@
 package app.crm.portal;
 
+import app.crm.kyc.KycSamples;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -148,7 +149,7 @@ class PortalReworkTest extends PortalTestSupport {
     Map<String, Kyc.Upload> files = new HashMap<>();
     files.put("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1}));
     files.put("ID_BACK", new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 2}));
-    long app = kyc.submit(id, new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files), PORTAL_IP);
+    long app = kyc.submit(id, KycSamples.of("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files), PORTAL_IP);
     long staff = staff("撤销审核员");
     // 直接置为已通过（本用例只验撤销；通过流程的用例在 PortalKycTest）
     jdbc.update("UPDATE kyc_application SET status = 'APPROVED', decided_at = UTC_TIMESTAMP(3), decided_by = ? WHERE id = ?", staff, app);
@@ -176,7 +177,7 @@ class PortalReworkTest extends PortalTestSupport {
     Map<String, Kyc.Upload> files = new HashMap<>();
     files.put("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 5}));
     files.put("ID_BACK", new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 6}));
-    long app = kyc.submit(id, new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files), PORTAL_IP);
+    long app = kyc.submit(id, KycSamples.of("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files), PORTAL_IP);
     assertThat(kyc.review(app).customerName()).isEqualTo("王小明");
   }
 

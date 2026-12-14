@@ -8,6 +8,7 @@ import app.crm.common.text.SafeText;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
 import app.crm.kyc.api.Kyc;
+import app.crm.kyc.api.KycReject;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -68,42 +69,51 @@ public class AdminKycController {
   @RequiresPermission("SP-02")
   public Map<String, Object> reject(@PathVariable long approvalId, @RequestBody RejectRequest body, HttpServletRequest req) {
     if (body == null || body.items() == null || body.items().isEmpty()) throw new BizException(400, "REJECT_ITEMS_REQUIRED", "请勾选要驳回的项");
-    if (body.reason() != null && body.reason().codePointCount(0, body.reason().length()) > REASON_TEXT_MAX) {
-      throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
-    }
     // 全局锁顺序：业务单（客户行 → 认证单）→ 审批单（第 2 轮 🟡2），由审批中心锁一次：
     // 以前这里先自己锁 客户行 → 认证单 → 审批单，再进审批中心又锁一遍（层序上是"审批单 → 客户行"），锁顺序机器检查初跑查出，Amos 2026-12-12 定改。
-    // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（不碰库），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
+    // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（证件类型建单后不变，不加锁读），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
     // 锁好之后才写逐项原因（处理器 onRejected 再读它们），同一个事务
     Long applicationId = kycApplicationOf(approvalId);
+    String docType = jdbc.queryForObject("SELECT doc_type FROM kyc_application WHERE id = ?", String.class, applicationId);
+    List<String> allowed = KycReject.itemsFor(docType);
+    List<KycReject.Entry> entries = new java.util.ArrayList<>();
+    java.util.Set<String> seen = new java.util.HashSet<>();
     for (RejectItem i : body.items()) {
-      // 每项都要写原因（AC-02-55）；原因码和补充说明都写；长度和 V9 列长一致（超长在入口 400，不撞库 500）
-      if (i.item() == null || i.item().isBlank()) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不能为空");
-      if (i.item().strip().length() > ITEM_MAX) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项太长");
-      // 驳回项、原因代码会原样给客户看（门户认证页 rejectItems）：只许英文字母、数字、下划线（ID_FRONT、BLURRY 这类代码；PR #25 联合审查 🟡2）
-      if (!code(i.item().strip())) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项只能是英文字母、数字、下划线");
-      if (i.reasonCode() != null && i.reasonCode().strip().length() > REASON_CODE_MAX) throw new BizException(400, "REJECT_REASON_INVALID", "原因代码太长");
-      if (i.reasonCode() != null && !i.reasonCode().isBlank() && !code(i.reasonCode().strip())) {
-        throw new BizException(400, "REJECT_REASON_INVALID", "原因代码只能是英文字母、数字、下划线");
+      if (i == null) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不能为空");
+      // 驳回项、原因码只认 KycReject 的清单（B2）：先查只有英文字母、数字、下划线再转大写（土耳其 ı、全角字母这类转大写后会"变成"清单里的码，先拦）
+      String item = i.item() == null ? "" : i.item().strip();
+      if (item.length() > ITEM_MAX || !code(item)) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不在清单里，请刷新页面");
+      item = item.toUpperCase(Locale.ROOT);
+      if (!allowed.contains(item)) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不在清单里，请刷新页面", Map.<String, Object>of("item", item));
+      // 同一项写两次：以前后一条悄悄盖掉前一条
+      if (!seen.add(item)) throw new BizException(400, "REJECT_ITEM_INVALID", "同一项只能驳回一次", Map.<String, Object>of("item", item));
+      // 每项都要选原因码（AC-02-55；以前码可空，kyc_reject_item.reason_code NOT NULL，只写说明会 500）
+      String reason = i.reasonCode() == null ? "" : i.reasonCode().strip();
+      if (reason.isEmpty()) throw new BizException(400, "REJECT_REASON_REQUIRED", "每项都要选原因", Map.<String, Object>of("item", item));
+      if (reason.length() > REASON_CODE_MAX || !code(reason)) throw new BizException(400, "REJECT_REASON_INVALID", "原因不在清单里，请刷新页面");
+      reason = reason.toUpperCase(Locale.ROOT);
+      if (!KycReject.isReason(reason)) throw new BizException(400, "REJECT_REASON_INVALID", "原因不在清单里，请刷新页面", Map.<String, Object>of("reason", reason));
+      String text = i.reasonText() == null || i.reasonText().isBlank() ? null : i.reasonText().strip();
+      if (KycReject.OTHER.equals(reason) && text == null) {
+        throw new BizException(400, "REJECT_REASON_REQUIRED", "选了\"其他\"要写补充说明", Map.<String, Object>of("item", item));
       }
-      if (i.reasonText() != null && i.reasonText().codePointCount(0, i.reasonText().length()) > REASON_TEXT_MAX) {
-        throw new BizException(400, "REJECT_REASON_INVALID", "补充说明最多 500 个字");
+      if (text != null && text.codePointCount(0, text.length()) > REASON_TEXT_MAX) {
+        throw new BizException(400, "REJECT_REASON_INVALID", "补充说明最多 500 个字", Map.<String, Object>of("max", REASON_TEXT_MAX));
       }
       // 补充说明可以换行，别的和驳回原因同一套规则（控制字符、方向控制符、看不见的字、叠字）
-      String bad = i.reasonText() == null ? null : SafeText.firstBad(i.reasonText().replace("\r\n", "\n").replace('\n', ' '));
+      String bad = text == null ? null : SafeText.firstBad(text.replace("\r\n", "\n").replace('\n', ' '));
       if (bad != null) {
         throw new BizException(400, "REJECT_REASON_INVALID", "补充说明不能有控制字符、方向控制符或看不见的字（发现 " + bad + "）", Map.<String, Object>of("char", bad));
       }
-      if ((i.reasonCode() == null || i.reasonCode().isBlank()) && (i.reasonText() == null || i.reasonText().isBlank())) {
-        throw new BizException(400, "REJECT_REASON_REQUIRED", "每项都要写原因");
-      }
+      entries.add(new KycReject.Entry(item, reason, text));
     }
     LocalDateTime now = ClockConfig.utc(clock);
-    approvals.reject(AdminContext.of(req), approvalId, body.reason(), a -> {
-      for (RejectItem i : body.items()) {
+    // 总原因由后端生成（B2，前端不拼；请求里的 reason 不再用）：审批单上记中文"项：原因"，补充说明在 kyc_reject_item 里
+    approvals.reject(AdminContext.of(req), approvalId, KycReject.summary(entries, "zh", false), a -> {
+      for (KycReject.Entry e : entries) {
         jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
-            + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId,
-            i.item().strip().toUpperCase(Locale.ROOT), i.reasonCode(), i.reasonText(), now);
+            + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId, e.item(), e.reasonCode(),
+            e.reasonText(), now);
       }
     });
     return Map.of("ok", true);

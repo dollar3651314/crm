@@ -1,5 +1,6 @@
 package app.crm.kyc.internal;
 
+import app.crm.kyc.KycSamples;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -47,7 +48,7 @@ class PortalKycTest extends PortalTestSupport {
   }
 
   Kyc.Submit idCard(String birth, String expiry) {
-    return new Kyc.Submit("ID_CARD", "110101199001011234", expiry, birth, "TH", "TH", files("ID_FRONT", "ID_BACK"));
+    return KycSamples.of("ID_CARD", "110101199001011234", expiry, birth, "TH", "TH", files("ID_FRONT", "ID_BACK"));
   }
 
   @Test
@@ -66,7 +67,7 @@ class PortalKycTest extends PortalTestSupport {
     assertThat(crypto.decrypt(id, enc)).as("能用客户号解开，且就是原文").isEqualTo("110101199001011234");
     String approvalNo = String.valueOf(row.get("approval_no"));
     assertThat(jdbc.queryForObject("SELECT type FROM approval WHERE approval_no = ?", String.class, approvalNo)).isEqualTo("KYC");
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ?", Integer.class, appId)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ?", Integer.class, appId)).as("B2：正反 + 自拍 + 地址证明").isEqualTo(4);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '提交认证' AND object_id = ?", Integer.class, String.valueOf(appId)))
         .isEqualTo(1);
     assertThatThrownBy(() -> service.submit(id, idCard("1990-01-01", "2030-12-31"), PORTAL_IP)).isInstanceOf(BizException.class)
@@ -93,17 +94,17 @@ class PortalKycTest extends PortalTestSupport {
         .isEqualTo("EXPIRY_REQUIRED");
     assertThatThrownBy(() -> service.submit(id, idCard("1990-01-01", "2026-12-08"), PORTAL_IP)).extracting(e -> ((BizException) e).code())
         .isEqualTo("DOC_EXPIRED");
-    Kyc.Submit onlyFront = new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files("ID_FRONT"));
+    Kyc.Submit onlyFront = KycSamples.of("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", files("ID_FRONT"));
     assertThatThrownBy(() -> service.submit(id, onlyFront, PORTAL_IP)).extracting(e -> ((BizException) e).code()).isEqualTo("DOC_MISSING");
     Map<String, Kyc.Upload> gif = Map.of("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/gif", new byte[] {1}), "ID_BACK",
         new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}));
-    Kyc.Submit badType = new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", gif);
+    Kyc.Submit badType = KycSamples.of("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", gif);
     assertThatThrownBy(() -> service.submit(id, badType, PORTAL_IP)).extracting(e -> ((BizException) e).code())
         .isEqualTo("DOC_TYPE_UNSUPPORTED");
     byte[] big = new byte[10 * 1024 * 1024 + 1];
     Map<String, Kyc.Upload> huge = Map.of("ID_FRONT", new Kyc.Upload("ID_FRONT", "image/jpeg", big), "ID_BACK",
         new Kyc.Upload("ID_BACK", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}));
-    Kyc.Submit tooBig = new Kyc.Submit("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", huge);
+    Kyc.Submit tooBig = KycSamples.of("ID_CARD", "110101199001011234", "2030-12-31", "1990-01-01", "TH", "TH", huge);
     assertThatThrownBy(() -> service.submit(id, tooBig, PORTAL_IP)).extracting(e -> ((BizException) e).code()).isEqualTo("DOC_TOO_LARGE");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, id)).as("被拒的都不留单").isZero();
   }
@@ -113,18 +114,19 @@ class PortalKycTest extends PortalTestSupport {
   void 三次驳回锁定() throws Exception {
     long id = newCustomer();
     for (int i = 1; i <= 3; i++) {
-      long appId = service.submit(id, idCard("1990-01-01", "2030-12-31"), PORTAL_IP);
-      service.markRejected(service.lockForReview(appId), List.of(new Kyc.RejectItem("ID_FRONT", "BLURRY", "照片看不清")), "照片看不清", true);
+      // 第 2、3 次是补件：只重传被驳回的正面（B2 G5）
+      long appId = service.submit(id, i == 1 ? idCard("1990-01-01", "2030-12-31") : KycSamples.resubmitFiles(files("ID_FRONT")), PORTAL_IP);
+      service.markRejected(service.lockForReview(appId), List.of(new Kyc.RejectItem("ID_FRONT", "UNREADABLE", "照片看不清")), "照片看不清", true);
       assertThat(jdbc.queryForObject("SELECT reject_count FROM kyc_application WHERE id = ?", Integer.class, appId)).isEqualTo(i);
       assertThat(jdbc.queryForObject("SELECT kyc_locked FROM customer WHERE id = ?", Boolean.class, id)).isEqualTo(i >= 3);
     }
-    assertThatThrownBy(() -> service.submit(id, idCard("1990-01-01", "2030-12-31"), PORTAL_IP)).extracting(e -> ((BizException) e).code())
+    assertThatThrownBy(() -> service.submit(id, KycSamples.resubmitFiles(files("ID_FRONT")), PORTAL_IP)).extracting(e -> ((BizException) e).code())
         .isEqualTo("KYC_LOCKED");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-06'", Integer.class, id)).isEqualTo(3);
 
     service.resetRejectCount(id, staff("客服小王"), "客服小王", PORTAL_IP);
     assertThat(jdbc.queryForObject("SELECT kyc_locked FROM customer WHERE id = ?", Boolean.class, id)).isFalse();
-    assertThat(service.submit(id, idCard("1990-01-01", "2030-12-31"), PORTAL_IP)).isPositive();
+    assertThat(service.submit(id, KycSamples.resubmitFiles(files("ID_FRONT")), PORTAL_IP)).isPositive();
   }
 
   @Test
@@ -165,8 +167,15 @@ class PortalKycTest extends PortalTestSupport {
     params.put("birthDate", "1990-01-01");
     params.put("country", "TH");
     params.put("nationality", "TH");
+    params.put("fullName", KycSamples.NAME);
+    params.put("address", KycSamples.ADDRESS);
+    params.put("phone", KycSamples.PHONE);
+    params.put("terms", Kyc.AGREEMENTS.get("TERMS"));
+    params.put("risk", Kyc.AGREEMENTS.get("RISK"));
     Map<String, MockMultipartFile> uploads = Map.of("front", new MockMultipartFile("front", "front.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2, 3}),
-        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6}));
+        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6}),
+        "selfie", new MockMultipartFile("selfie", "selfie.jpg", "image/jpeg", KycSamples.jpeg(16)),
+        "addressProof", new MockMultipartFile("addressProof", "addr.pdf", "application/pdf", "%PDF-1.4 x".getBytes()));
     postMultipart("/api/portal/kyc", params, uploads, session).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUBMITTED"));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Integer.class, id)).isEqualTo(1);
     getAs("/api/portal/kyc", session).andExpect(jsonPath("$.status").value("SUBMITTED")).andExpect(jsonPath("$.canEdit").value(false));
@@ -181,7 +190,7 @@ class PortalKycTest extends PortalTestSupport {
         .isEqualTo("BIRTHDAY_INVALID");
     assertThatThrownBy(() -> service.submit(id, idCard(LocalDate.now().plusYears(1).toString(), "2030-12-31"), PORTAL_IP))
         .extracting(e -> ((BizException) e).code()).isEqualTo("BIRTHDAY_INVALID");
-    Kyc.Submit shortNo = new Kyc.Submit("ID_CARD", "12", "2030-12-31", "1990-01-01", "TH", "TH", files("ID_FRONT", "ID_BACK"));
+    Kyc.Submit shortNo = KycSamples.of("ID_CARD", "12", "2030-12-31", "1990-01-01", "TH", "TH", files("ID_FRONT", "ID_BACK"));
     assertThatThrownBy(() -> service.submit(id, shortNo, PORTAL_IP)).extracting(e -> ((BizException) e).code())
         .isEqualTo("DOC_NO_INVALID");
   }
