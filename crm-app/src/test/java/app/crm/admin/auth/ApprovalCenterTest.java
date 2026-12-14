@@ -211,12 +211,12 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     assertThat(audits(id)).isEqualTo(a);
     // 500 个字（😀 按 1 个字算）刚好可以
     String ok500 = "😀".repeat(500);
-    long approvalsBefore = count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id());
+    long approvalsBefore = count("SELECT COUNT(*) FROM approval WHERE initiator_type = 'STAFF' AND initiator_id = ?", i.id());
     for (String bad : new String[] {"审‮什么", "审\u0000什么", "审什么\n第二行", "", "　"}) {
       post("/api/admin/approvals/test", i, Map.of("summary", bad)).andExpect(status().isBadRequest());
     }
     post("/api/admin/approvals/test", i, Map.of("summary", "字".repeat(201))).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("SUMMARY_TOO_LONG"));
-    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id())).isEqualTo(approvalsBefore);
+    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_type = 'STAFF' AND initiator_id = ?", i.id())).isEqualTo(approvalsBefore);
     for (String bad : new String[] {"风控‮", "", "字".repeat(201)}) {
       post("/api/admin/approvals/" + id + "/test-suspend", i, Map.of("reason", bad)).andExpect(status().isBadRequest());
     }
@@ -500,7 +500,7 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     mvcGet("/api/admin/approvals", rk).andExpect(status().isForbidden());
     post("/api/admin/approvals/test", rk, Map.of("summary", "x")).andExpect(status().isForbidden());
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问'", rk.id())).isEqualTo(denied + 2);
-    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", rk.id())).isZero();
+    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_type = 'STAFF' AND initiator_id = ?", rk.id())).isZero();
 
     // 截止时间最早的排最前（"我的待办"按截止近 → 远）：先把时钟拨早一天建单，免得被别的用例的单挤出前 500 条
     clock.set(T0.minus(Duration.ofDays(1)));
@@ -594,7 +594,7 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     // 单号分配是 REQUIRES_NEW（回滚也不退号）：坏值之前先建一张记下单号，坏值之后再建一张，单号必须正好是下一个（PR #17 测试审查 🟢1）
     long lastGood = newApproval(i);
     String lastNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, lastGood);
-    long before = count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id());
+    long before = count("SELECT COUNT(*) FROM approval WHERE initiator_type = 'STAFF' AND initiator_id = ?", i.id());
     long auditsBefore = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'");
     long noBefore = count("SELECT COUNT(*) FROM approval");
     for (Object bad : new Object[] {60, 0, 1439, 1441, -59, -61, 1, -1, Integer.MAX_VALUE, Integer.MIN_VALUE}) {
@@ -605,7 +605,7 @@ class ApprovalCenterTest extends ApprovalTestSupport {
       post("/api/admin/approvals/test", i, Map.of("summary", "坏截止", "deadlineMinutes", bad)).andExpect(status().isBadRequest())
           .andExpect(jsonPath("$.code").value("BAD_DEADLINE"));
     }
-    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_id = ?", i.id())).isEqualTo(before);
+    assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_type = 'STAFF' AND initiator_id = ?", i.id())).isEqualTo(before);
     assertThat(count("SELECT COUNT(*) FROM approval")).isEqualTo(noBefore);
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval'")).isEqualTo(auditsBefore);
     // 对照：好的值能建，单号正好是坏值之前那张的下一个（坏值没占号）
