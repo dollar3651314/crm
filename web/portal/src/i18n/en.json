@@ -34,7 +34,12 @@
     "EMAIL_TAKEN": "This email is already registered. Sign in",
     "EMAIL_INVALID": "Invalid email address",
     "PASSWORD_WEAK": "At least {{min}} characters, with letters and numbers",
-    "NOT_SIGNED_IN": "Your session has expired. Please sign in again."
+    "NOT_SIGNED_IN": "Your session has expired. Please sign in again.",
+    "UNDER_18": "You must be {{min}} or older.",
+    "DOC_EXPIRED": "This ID has expired.",
+    "PHONE_INVALID": "Invalid mobile number",
+    "DOC_NO_INVALID": "Please enter a valid ID number",
+    "AGREEMENT_REQUIRED": "Please read and accept the agreements first"
   },
   "reg": {
     "title": "Sign up",
@@ -109,15 +114,82 @@
   },
   "kyc": {
     "title": "Identity verification",
-    "step1": "Details",
-    "step1Desc": "Name, date of birth, nationality, country, address, mobile, ID",
-    "step2": "Agreements",
-    "step2Desc": "Read and accept the terms and risk disclosure",
-    "step3": "Documents",
-    "step3Desc": "ID photos, selfie, proof of address",
-    "step4": "Confirm",
-    "step4Desc": "Review and submit; we'll email the result",
-    "comingSoon": "The verification form is coming in the next release. You can view your status for now."
+    "s": {
+      "profile": "Details",
+      "agree": "Agreements",
+      "files": "Documents",
+      "confirm": "Confirm"
+    },
+    "f": {
+      "fullName": "Full name",
+      "fullNameHint": "As on your ID",
+      "birthDate": "Date of birth",
+      "nationality": "Nationality",
+      "country": "Country of residence",
+      "address": "Address",
+      "phone": "Mobile",
+      "docType": "ID type",
+      "docNo": "ID number",
+      "expiry": "Expiry date"
+    },
+    "docType": {
+      "ID_CARD": "ID card",
+      "PASSPORT": "Passport"
+    },
+    "v": {
+      "required": "Required",
+      "tooLong": "Up to {{max}} characters"
+    },
+    "next": "Next",
+    "back": "Back",
+    "submit": "Submit",
+    "resubmit": "Resubmit",
+    "agreeIntro": "Please read and accept both documents. We record the versions you accept.",
+    "agreeTerms": "I have read and agree to the Client Agreement ({{v}})",
+    "agreeRisk": "I have read and understand the Risk Disclosure ({{v}})",
+    "slot": {
+      "ID_FRONT": "The side with your photo, all four corners visible and readable",
+      "ID_BACK": "The other side of your ID card",
+      "PASSPORT": "The passport page with your photo",
+      "SELFIE": "A clear selfie of your face, no hat or sunglasses",
+      "ADDRESS_PROOF": "A utility bill or bank statement from the last 3 months showing your name and address"
+    },
+    "file": {
+      "rules": "Each file max {{maxMb}} MB, {{totalMb}} MB per submission. JPG, PNG or PDF only.",
+      "tooBig": "File is {{size}} MB (max {{maxMb}} MB)",
+      "badType": "JPG, PNG or PDF only",
+      "empty": "The file is empty",
+      "missing": "Please choose a file"
+    },
+    "confirmIntro": "Please check and submit. You can't edit while under review; we'll email you the result.",
+    "confirmRework": "Only the items below will be submitted; everything else stays as last time.",
+    "up": {
+      "starting": "Uploaded {{pct}}%",
+      "progress": "Uploaded {{pct}}%, about {{sec}}s left",
+      "slow": "Your connection is slow and may not finish within {{maxSeconds}}s. Try a faster network.",
+      "dropped": "Upload too slow or over {{maxSeconds}}s. Your files are kept — try another network and resubmit.",
+      "tooLarge": "Each file max {{maxMb}} MB; {{totalMb}} MB per submission.",
+      "cancel": "Cancel",
+      "cancelled": "Cancelled. Your files are kept."
+    },
+    "err": {
+      "UPLOAD_IN_PROGRESS": "Another upload is still in progress (maybe in another tab).",
+      "KYC_PENDING": "Already submitted and under review.",
+      "KYC_LOCKED": "Rejected {{lockAfter}} times. Please contact {{supportEmail}}.",
+      "DOC_MISSING": "Missing: {{item}}",
+      "KYC_ITEM_NOT_REJECTED": "{{item}} was not rejected — no need to upload it again. Please refresh.",
+      "AGREEMENT_OUTDATED": "The agreements were updated. Please refresh and accept them again.",
+      "DOC_TYPE_UNSUPPORTED": "JPG, PNG or PDF only"
+    },
+    "pendingMsg": "You can't edit while under review. We'll email you the result.",
+    "pendingSubmitted": "Submitted {{time}}",
+    "pendingReview": "Under review",
+    "pendingDone": "Verified",
+    "approvedAt": "Verified on {{time}}",
+    "locked": "Rejected {{lockAfter}} times. Please contact {{supportEmail}}.",
+    "rejectedTitle": "Not approved. Please fix only the items below.",
+    "rejectLine": "{{item}}: {{reason}}",
+    "accepted": "Accepted, no need to re-upload: {{items}}"
   },
   "me": {
     "title": "Me",

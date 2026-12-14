@@ -132,7 +132,7 @@ test('登录失败（含锁定）统一一句；停用带客服邮箱', async ()
   await waitFor(() => expect(screen.getByTestId('login-error')).toHaveTextContent('账号已停用，请联系客服 support@example.invalid'));
 });
 
-test('已登录打开登录页去首页；首页未认证显示"去认证"，点了进只读骨架页', async () => {
+test('已登录打开登录页去首页；首页未认证显示"去认证"，点了进认证页第 1 步（资料）', async () => {
   mockApi({ 'GET /api/portal/auth/me': { body: ME }, 'GET /api/portal/kyc': { body: { status: 'NONE', canEdit: true } } });
   renderAt('/login');
   await waitFor(() => expect(where()).toBe('/'));
@@ -140,8 +140,8 @@ test('已登录打开登录页去首页；首页未认证显示"去认证"，点
   expect(screen.getByText('还没有 MT5 账号，认证通过后可以开户')).toBeInTheDocument();
   expect(screen.getByText('正在为你安排客户经理')).toBeInTheDocument();
   await userEvent.click(screen.getByTestId('go-kyc'));
-  expect(await screen.findByTestId('kyc-skeleton')).toBeInTheDocument();
-  expect(screen.getByTestId('kyc-coming')).toBeInTheDocument();
+  expect(await screen.findByTestId('kyc-form')).toBeInTheDocument();
+  expect(screen.getByTestId('step-profile')).toBeInTheDocument();
 });
 
 test.each([

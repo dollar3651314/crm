@@ -87,13 +87,13 @@ test('AC-01-01 AC-01-51 主路径（真界面，经 Nginx）：推广链接 → 
   await page.getByLabel('密码').fill(PASSWORD);
   await page.getByRole('button', { name: /^登\s?录$/ }).click();
 
-  // ④ 首页（未认证）："去认证" → 只读骨架页
+  // ④ 首页（未认证）："去认证" → 认证页第 1 步（F2 起是表单，原来是只读骨架页）
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByTestId('kyc-state')).toContainText('先完成身份认证');
   await expect(page.getByText('还没有 MT5 账号，认证通过后可以开户', { exact: true })).toBeVisible();
   await expect(page.getByTestId('manager').first()).toContainText(`林销售 · ${sales.email}`);
   await page.getByTestId('go-kyc').click();
-  await expect(page.getByTestId('kyc-skeleton')).toBeVisible();
+  await expect(page.getByTestId('step-profile')).toBeVisible();
 
   // ⑤ 我的：客户号按 4-4-4 分段、复制的是原值；推荐人打码名；客户经理姓名 + 工作邮箱
   await page.getByRole('link', { name: '我的' }).click();
