@@ -315,3 +315,17 @@ textarea.tpl-ro{resize:none}
 .staff-table .ant-table .cell-fit{display:block;width:max-content;max-width:14em;white-space:normal;overflow-wrap:anywhere}
 .staff-table .ant-table .cell-fit-2fa{max-width:10em}
 .staff-table .ant-table .cell-min-role{display:block;min-width:8em}
+/* 第 2 批 F3：KYC 审核块、大图弹层（水印、不能拖存）、按项驳回框、批量领取逐张结果 */
+.kyc-block{margin-top:16px;border-top:1px solid var(--hair);padding-top:12px}
+.kyc-title{font-size:16px;margin:0 0 8px}
+.kyc-docs{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.kyc-viewer{position:relative;min-height:200px;display:flex;flex-direction:column;align-items:center;overflow:auto;max-height:75vh;user-select:none;-webkit-user-select:none}
+.kyc-viewer img,.kyc-viewer canvas{max-width:100%;height:auto;display:block;pointer-events:none}
+.kyc-pdf{display:flex;flex-direction:column;gap:8px;width:100%;align-items:center}
+.kyc-watermark{position:absolute;inset:0;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;pointer-events:none;overflow:hidden}
+.kyc-watermark span{transform:rotate(-24deg);color:rgba(200,30,30,.28);font-size:14px;font-weight:700;white-space:nowrap;padding:24px}
+.kyc-rej{display:flex;flex-direction:column;gap:10px}
+.kyc-rej-row{display:grid;grid-template-columns:140px minmax(0,180px) minmax(0,1fr);gap:8px;align-items:start}
+.kyc-rej-errs{margin:0;padding-left:18px}
+.apr-skips{margin:4px 0 0;padding-left:18px}
+@media (max-width:860px){.kyc-rej-row{grid-template-columns:minmax(0,1fr)}}
