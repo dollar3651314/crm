@@ -18,10 +18,18 @@ const src = (baseline, pending) =>
 
 const BASE = src('"A", "B", "C"', '"A", "B1", "B", "B1", "C", "B2"');
 
-test('正例：和 base 一样、删一行（基线和 PENDING 一起删）、只删 PENDING', () => {
+test('正例：和 base 一样、删一行（基线和 PENDING 一起删）、删到只剩一行', () => {
   assert.deepEqual(checkBaseline(BASE, BASE).problems, []);
   assert.deepEqual(checkBaseline(src('"A", "C"', '"A", "B1", "C", "B2"'), BASE).problems, []);
-  assert.deepEqual(checkBaseline(src('"A", "B", "C"', '"A", "B1"'), BASE).problems, []);
+  assert.deepEqual(checkBaseline(src('"C"', '"C", "B2"'), BASE).problems, []);
+});
+
+test('绕过（B1 核对 🟡3）：只删 PENDING 不删基线（以后就能从 PENDING 加回来）；同类：PENDING 删光、删两行', () => {
+  assert.deepEqual(checkBaseline(src('"A", "B", "C"', '"A", "B1", "C", "B2"'), BASE).problems, ['BASELINE 有、PENDING 没有（修好了就两边一起删）：B']);
+  assert.deepEqual(checkBaseline(src('"A", "B", "C"', ''), BASE).problems, ['A', 'B', 'C'].map((x) => `BASELINE 有、PENDING 没有（修好了就两边一起删）：${x}`));
+  assert.deepEqual(checkBaseline(src('"A", "B", "C"', '"A", "B1"'), BASE).problems, ['B', 'C'].map((x) => `BASELINE 有、PENDING 没有（修好了就两边一起删）：${x}`));
+  // 第一次引入（base 上没有）也查
+  assert.equal(checkBaseline(src('"A", "B"', '"A", "1"'), null).problems.length, 1);
 });
 
 test('正例：base 上还没有这个文件（第一次引入）只查当前文件', () => {
@@ -31,18 +39,18 @@ test('正例：base 上还没有这个文件（第一次引入）只查当前文
 });
 
 test('绕过：往基线加一行', () => {
-  const r = checkBaseline(src('"A", "B", "C", "D"', '"A", "B1", "D", "B1"'), BASE);
+  const r = checkBaseline(src('"A", "B", "C", "D"', '"A", "1", "B", "1", "C", "1", "D", "1"'), BASE);
   assert.deepEqual(r.problems, ['BASELINE 比 base 多了一行（只许删不许加；要加须按底线 6 报 Amos）：D']);
 });
 
 test('绕过：改基线一行的字（等于删一行加一行）', () => {
-  const r = checkBaseline(src('"A", "B", "C2"', '"A", "B1"'), BASE);
+  const r = checkBaseline(src('"A", "B", "C2"', '"A", "1", "B", "1", "C2", "1"'), BASE);
   assert.equal(r.problems.length, 1);
   assert.match(r.problems[0], /多了一行.*C2/);
 });
 
 test('绕过：PENDING 加一行不在基线里的键', () => {
-  const r = checkBaseline(src('"A", "B", "C"', '"A", "B1", "X", "B1"'), BASE);
+  const r = checkBaseline(src('"A", "B", "C"', '"A", "1", "B", "1", "C", "1", "X", "1"'), BASE);
   assert.deepEqual(r.problems, ['PENDING 加了基线里没有的一行（只许删不许加；要加须按底线 6 报 Amos）：X']);
 });
 
@@ -81,7 +89,7 @@ test('绕过：命令行不给 --base-ref（不许悄悄只查一半）、ref �
     git('branch', 'base');
     assert.throws(() => main(['--base-ref', 'no-such-ref'], dir), /取不到 no-such-ref/);
     assert.deepEqual(main(['--base-ref', 'base'], dir).problems, []);
-    writeFileSync(join(dir, FILE), src('"A", "B", "C", "D"', '"A", "B1"'));
+    writeFileSync(join(dir, FILE), src('"A", "B", "C", "D"', '"A", "1", "B", "1", "C", "1", "D", "1"'));
     assert.deepEqual(main(['--base-ref', 'base'], dir).problems, ['BASELINE 比 base 多了一行（只许删不许加；要加须按底线 6 报 Amos）：D']);
   } finally {
     rmSync(dir, { recursive: true, force: true });

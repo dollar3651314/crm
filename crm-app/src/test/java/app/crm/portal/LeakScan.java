@@ -25,8 +25,20 @@ final class LeakScan {
 
   static final JsonMapper JSON = JsonMapper.builder().build();
 
-  /** 类型-日期-序号：旧客户号和所有 DocNo 单号；不分大小写，三段之间可以是连字符、空白或什么都不写（前后不能紧挨字母数字） */
-  static final Pattern SEQUENTIAL = Pattern.compile("(?<![A-Za-z0-9])[A-Za-z]{2,3}[-\\s\\u00A0]?\\d{6}[-\\s\\u00A0]?\\d{6,}(?![0-9])");
+  /** 单号三段之间认的分隔符：连字符、下划线、点、斜杠、空白、不换行空格（B1 核对 🟡2 加了 {@code _./}） */
+  static final String SEP = "[-_./\\s\\u00A0]";
+
+  /**
+   * 类型-日期-序号：旧客户号和所有 DocNo 单号（前后不能紧挨字母数字）。两种写法（B1 核对 🟡5）：
+   * <ul>
+   *   <li>前缀大写：分隔符可以不写（{@code KH261209000001}、{@code KH-261209-000001}）；</li>
+   *   <li>前缀小写或大小写混写：三段之间必须有分隔符（{@code kh-261209-000001}、{@code Kh_261209_000001}）。</li>
+   * </ul>
+   * 为什么不再"不分大小写、分隔符可以不写"：会话、推广 Cookie 的令牌是小写十六进制，开头碰上 2～3 个 a～f 再跟 12 位数字就误报
+   * （约两千分之一，契约测试偶发红）。小写又不带分隔符的旧号（{@code kh261209000001}）因此认不出，写在 LeakScanTest 文件头"查不到"里。
+   */
+  static final Pattern SEQUENTIAL = Pattern.compile("(?<![A-Za-z0-9])(?:[A-Z]{2,3}" + SEP + "?\\d{6}" + SEP + "?\\d{6,}|[A-Za-z]{2,3}" + SEP
+      + "\\d{6}" + SEP + "\\d{6,})(?![0-9])");
   static final Pattern UUID32 = Pattern.compile("[0-9a-f]{32}");
 
   /**
@@ -52,9 +64,35 @@ final class LeakScan {
     return Normalizer.normalize(s, Normalizer.Form.NFKC).toUpperCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
   }
 
-  /** 一段文字：日期序号编号、不是本人的客户号 */
+  /**
+   * URL 解码（B1 核对 🟡2）：{@code %43%38…}、{@code C8M3%2DQZ7K} 这种写法先解开再比对；最多解 3 层（{@code %2543} 解两次才是 C），
+   * 解不开（半截的 {@code %}）就停在上一层。返回原文和每一层解出来的文字。
+   */
+  static List<String> decodings(String text) {
+    List<String> out = new ArrayList<>();
+    out.add(text);
+    String cur = text;
+    for (int i = 0; i < 3 && cur.indexOf('%') >= 0; i++) {
+      String next;
+      try {
+        next = java.net.URLDecoder.decode(cur.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8);
+      } catch (IllegalArgumentException e) {
+        break;
+      }
+      if (next.equals(cur)) break;
+      out.add(next);
+      cur = next;
+    }
+    return out;
+  }
+
+  /** 一段文字：日期序号编号、不是本人的客户号（原文和 URL 解码后的每一层都看） */
   static void scanText(String where, String text, Long self, Map<Long, String> nos, Set<String> found) {
     if (text == null || text.isEmpty()) return;
+    for (String layer : decodings(text)) scanLayer(where, layer, self, nos, found);
+  }
+
+  private static void scanLayer(String where, String text, Long self, Map<Long, String> nos, Set<String> found) {
     if (SEQUENTIAL.matcher(text).find()) found.add("SEQUENTIAL " + where);
     String t = norm(text);
     for (var e : nos.entrySet()) {
@@ -110,6 +148,96 @@ final class LeakScan {
       scanText("HEADER " + endpoint + " " + h, h, self, nos, found);
       for (String v : values) scanText("HEADER " + endpoint + " " + h, v, self, nos, found);
     }
+  }
+
+  /**
+   * 函数式路由（{@code RouterFunction}，B1 核对 🟡1）：门户路径上不许有。{@link #portal} 只看注解路由表，函数式路由不在里面，
+   * 契约测试的"每个门户接口都调到"管不到它，所以直接禁。返回每条可能落到 {@code /api/portal} 的路由的说明；
+   * 看不出路径的（自定义谓词、或 / 非、静态资源、不认识的路由）一律算——宁可误报。
+   */
+  static List<String> functionalPortalRoutes(org.springframework.web.servlet.function.RouterFunction<?> fn) {
+    List<String> bad = new ArrayList<>();
+    java.util.Deque<List<String>> prefixes = new java.util.ArrayDeque<>();
+    prefixes.push(List.of(""));
+    fn.accept(new org.springframework.web.servlet.function.RouterFunctions.Visitor() {
+      @Override
+      public void startNested(org.springframework.web.servlet.function.RequestPredicate p) {
+        List<String> inner = paths(p);
+        List<String> next = new ArrayList<>();
+        for (String outer : prefixes.peek()) {
+          if (outer == null || inner == null || inner.isEmpty()) next.add(null);
+          else for (String i : inner) next.add(outer + i);
+        }
+        prefixes.push(next);
+      }
+
+      @Override
+      public void endNested(org.springframework.web.servlet.function.RequestPredicate p) {
+        prefixes.pop();
+      }
+
+      @Override
+      public void route(org.springframework.web.servlet.function.RequestPredicate p, org.springframework.web.servlet.function.HandlerFunction<?> h) {
+        List<String> own = paths(p);
+        for (String outer : prefixes.peek()) {
+          if (outer == null || own == null || own.isEmpty()) {
+            bad.add("看不出路径 " + p);
+            continue;
+          }
+          for (String o : own) if (mayHitPortal(outer + o)) bad.add("门户路径 " + outer + o);
+        }
+      }
+
+      @Override
+      public void resources(java.util.function.Function<org.springframework.web.servlet.function.ServerRequest,
+          java.util.Optional<org.springframework.core.io.Resource>> f) {
+        bad.add("静态资源路由 " + f);
+      }
+
+      @Override
+      public void attributes(Map<String, Object> attributes) {}
+
+      @Override
+      public void unknown(org.springframework.web.servlet.function.RouterFunction<?> r) {
+        bad.add("不认识的路由 " + r);
+      }
+    });
+    return bad;
+  }
+
+  /** 谓词里的路径；有"或""非"、不认识的谓词就回 null（看不出来） */
+  static List<String> paths(org.springframework.web.servlet.function.RequestPredicate p) {
+    List<String> out = new ArrayList<>();
+    boolean[] unclear = {false};
+    p.accept(new org.springframework.web.servlet.function.RequestPredicates.Visitor() {
+      public void method(Set<org.springframework.http.HttpMethod> methods) {}
+      public void path(String pattern) { out.add(pattern); }
+      public void pathExtension(String extension) {}
+      public void header(String name, String value) {}
+      public void param(String name, String value) {}
+      public void version(String version) {}
+      public void startAnd() {}
+      public void and() {}
+      public void endAnd() {}
+      public void startOr() { unclear[0] = true; }
+      public void or() { unclear[0] = true; }
+      public void endOr() { unclear[0] = true; }
+      public void startNegate() { unclear[0] = true; }
+      public void endNegate() { unclear[0] = true; }
+      public void unknown(org.springframework.web.servlet.function.RequestPredicate x) { unclear[0] = true; }
+    });
+    return unclear[0] ? null : out;
+  }
+
+  /** 路径模式可能落到 /api/portal：取第一个通配（{@code { * ?}）之前的字面部分，不分大小写，它以 /api/portal 开头，或者还能长成 /api/portal */
+  static boolean mayHitPortal(String pattern) {
+    String lit = pattern.toLowerCase(Locale.ROOT);
+    for (char c : new char[] {'{', '*', '?'}) {
+      int i = lit.indexOf(c);
+      if (i >= 0) lit = lit.substring(0, i);
+    }
+    boolean wild = lit.length() < pattern.length();
+    return lit.startsWith("/api/portal") || (wild && "/api/portal".startsWith(lit));
   }
 
   /** 路由表里的门户接口：endpoints 是"方法 路径"；noMethod 是没写 HTTP 方法的路径（🟡1：什么方法都接，清单查不全，直接判红） */

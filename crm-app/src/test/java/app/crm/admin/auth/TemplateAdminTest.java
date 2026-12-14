@@ -116,7 +116,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     List<String> keys = new ArrayList<>();
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
-        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "ALERT_TEST", "ALERT_CHANGED");
+        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "ALERT_TEST", "ALERT_CHANGED");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
     assertThat(list.get(4).get("audience").asString()).isEqualTo("SECURITY");

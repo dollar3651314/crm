@@ -107,6 +107,18 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public void setPortalLang(long id, String lang) {
+    if (!"zh".equals(lang) && !"en".equals(lang)) throw new IllegalArgumentException("门户语言只许 zh / en");
+    jdbc.update("UPDATE customer SET portal_lang = ?, updated_at = ? WHERE id = ?", lang, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id);
+  }
+
+  @Override
+  public String portalLang(long id) {
+    List<String> l = jdbc.query("SELECT portal_lang FROM customer WHERE id = ?", (rs, n) -> rs.getString(1), id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  @Override
   public void setStatus(long id, String status, String byType, Long byId, LocalDateTime atUtc) {
     jdbc.update("UPDATE customer SET status = ?, updated_by_type = ?, updated_by = ?, updated_at = ? WHERE id = ?", status, byType, byId, atUtc, id);
   }

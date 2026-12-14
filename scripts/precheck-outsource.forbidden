@@ -38,6 +38,11 @@ crm-app/src/test/java/archfixture/
 crm-app/src/test/java/app/crm/admin/auth/CursorColumnsTest.java
 crm-app/src/test/java/app/crm/admin/auth/LockOrderConcurrencyTest.java
 crm-app/src/test/java/app/crm/admin/auth/StarRefusalAuditTest.java
+# 编号泄露（C162）的机器检查和它的反例（PR #31 事后核对 🟡4）：契约测试、扫描逻辑、扫描反例、客户号随机源检查
+crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java
+crm-app/src/test/java/app/crm/portal/LeakScan.java
+crm-app/src/test/java/app/crm/portal/LeakScanTest.java
+crm-app/src/test/java/app/crm/customer/internal/CustomerNoRandomSourceTest.java
 
 # ---- PR #30 第 2 轮（审查 🔴3、🔴4、🟡2）----
 # 通用组件、权限点：做法 06 第 1 条"通用组件、权限点留在我方"。但两次真实外包交付都正常改过这两处——65aeed9 改 common/docno/DocNo.java

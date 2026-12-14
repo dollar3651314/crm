@@ -112,7 +112,7 @@ class PortalReworkTest extends PortalTestSupport {
   }
 
   @Test
-  @DisplayName("🔴6 邮件收件人：IB 收到 CUST_IB_NEW_CUSTOMER（含新客户号），客户本人收到 CUST_REGISTERED，别人一条都没有")
+  @DisplayName("🔴6 邮件收件人：IB 收到 CUST_IB_NEW_REFERRAL（B1 G12：只有新客户打码名和推广码，不含客户号、邮箱、姓名），客户本人收到 CUST_REGISTERED，别人一条都没有")
   void 新客户通知发给IB本人和客户本人() throws Exception {
     String ibEmail = uniqueEmail("ib");
     long ibCustomer = seedVerifiedCustomer(ibEmail, PASSWORD, "TH", LocalDateTime.parse("2026-01-01T00:00:00"));
@@ -124,7 +124,16 @@ class PortalReworkTest extends PortalTestSupport {
     var r = postJson("/api/portal/auth/register", reg(email, code, "李四", promo)).andExpect(status().isOk());
     String no = body(r).get("customerNo").asString();
 
-    assertThat(mailsTo(ibEmail)).anySatisfy(m -> assertThat(decoded(m)).contains(no));
+    // B1（G12、C162）：IB 收到的是新客户的打码名（李**），不是客户号；模板键换成 CUST_IB_NEW_REFERRAL，旧键不再发
+    assertThat(mailsTo(ibEmail)).anySatisfy(m -> assertThat(decoded(m)).contains("李**").contains(promo));
+    assertThat(mailsTo(ibEmail)).allSatisfy(m -> assertThat(decoded(m)).doesNotContain(no).doesNotContain(app.crm.customer.api.CustomerNo.display(no))
+        .doesNotContain(email).doesNotContain("李四"));
+    assertThat(jdbc.queryForList("SELECT kind FROM mail_outbox WHERE to_addr = ?", String.class, ibEmail)).containsExactly("CUST_IB_NEW_REFERRAL");
+    // 只数这条用例自己的收件人：测试库在本机会复用，全库计数会被别的运行（例如变异）留下的行带红
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'CUST_IB_NEW_CUSTOMER' AND to_addr IN (?, ?)", Integer.class, ibEmail,
+        email)).as("旧键不再发送").isZero();
+    var notice = jdbc.queryForMap("SELECT body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", ibCustomer);
+    assertThat(notice.values()).allSatisfy(v -> assertThat((String) v).contains("李**").doesNotContain(no).doesNotContain("李四"));
     assertThat(mailsTo(email)).as("客户本人的欢迎信里是分段显示的客户号（B0）").anySatisfy(m -> assertThat(decoded(m)).contains(app.crm.customer.api.CustomerNo.display(no)));
     assertThat(mailsTo(ibEmail)).as("IB 的信是「有新客户」，不是验证码").allSatisfy(m -> assertThat(decoded(m)).doesNotContain("验证码"));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", Integer.class, ibCustomer))
