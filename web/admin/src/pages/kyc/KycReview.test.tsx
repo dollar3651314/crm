@@ -237,14 +237,15 @@ test('AC-16-52 批量领取：逐张写跳过原因', async () => {
   expect(within(done).getByTestId('batch-skips')).toHaveTextContent('APR-B 跳过：别人已领取');
 });
 
-test('pdf.js 以 isEvalSupported:false、enableXfa:false 调用，只画前 10 页；读不出走错误提示', async () => {
+test('pdf.js 以 isEvalSupported:false、enableXfa:false 调用，不画注释层，只画前 10 页；读不出走错误提示', async () => {
   const pages: number[] = [];
+  const renders: Array<{ annotationMode?: number }> = [];
   const getDocument = vi.fn(() => ({
     promise: Promise.resolve({
       numPages: 25,
       getPage: (n: number) => {
         pages.push(n);
-        return Promise.resolve({ getViewport: () => ({ width: 10, height: 10 }), render: () => ({ promise: Promise.resolve(), cancel: () => {} }) });
+        return Promise.resolve({ getViewport: () => ({ width: 10, height: 10 }), render: (o: { annotationMode?: number }) => (renders.push(o), { promise: Promise.resolve(), cancel: () => {} }) });
       },
       destroy: () => Promise.resolve(),
     }),
@@ -259,6 +260,8 @@ test('pdf.js 以 isEvalSupported:false、enableXfa:false 调用，只画前 10 �
   expect(getDocument.mock.calls[0]).toEqual([expect.objectContaining({ isEvalSupported: false, enableXfa: false })]);
   expect(PDF_OPTIONS).toMatchObject({ isEvalSupported: false, enableXfa: false });
   expect(box.querySelectorAll('canvas')).toHaveLength(10);
+  // 不画注释层（链接、表单）：annotationMode 0 = DISABLE
+  expect(renders.map((o) => o.annotationMode)).toEqual(Array(10).fill(0));
   expect(onError).not.toHaveBeenCalled();
   const bad = Promise.resolve({ GlobalWorkerOptions: { workerPort: null }, getDocument: () => ({ promise: Promise.reject(new Error('bad pdf')), destroy: () => Promise.resolve() }) } as unknown as PdfLib);
   renderPdf(new ArrayBuffer(4), document.createElement('div'), onError, bad);
