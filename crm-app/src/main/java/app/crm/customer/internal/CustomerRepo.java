@@ -24,8 +24,6 @@ public class CustomerRepo implements Customers {
 
   /** 撞客户号唯一键时最多插几次（每次撞的概率约 10⁻⁹，5 次只是兜底） */
   static final int MAX_ATTEMPTS = 5;
-  /** 客户号唯一键的名字（V9）：只有撞它才换号重试，撞邮箱唯一键照旧抛给调用方 */
-  static final String UK_CUSTOMER_NO = "uk_customer_no";
   private static final Logger log = LoggerFactory.getLogger(CustomerRepo.class);
 
   private final JdbcTemplate jdbc;
@@ -44,14 +42,14 @@ public class CustomerRepo implements Customers {
     for (int attempt = 1;; attempt++) {
       String no = numbers.next();
       try {
-        // InnoDB 唯一键冲突只回滚这一条语句，外层事务还能接着用（CustomerNoDbTest 在真 MySQL 上证明）
+        // InnoDB 唯一键冲突只回滚这一条语句，外层事务还能接着用（CustomerNoClashTest 在真 MySQL 上证明）
         jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, parent_ib_id, sales_id, ref_source,"
             + " promo_code, register_ip, created_at, updated_by_type, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CUSTOMER',?)",
             no, c.email(), c.emailLc(), c.name(), c.passwordHash(), c.countryCode(), REGISTERED, c.parentIbId(), c.salesId(), c.refSource(), c.promoCode(), c.ip(),
             now, now);
         break;
       } catch (DuplicateKeyException e) {
-        if (!clashedOnCustomerNo(e)) throw e;
+        if (!clashedOnCustomerNo(c.emailLc(), no)) throw e;
         if (attempt >= MAX_ATTEMPTS) {
           log.error("CUSTOMER_NO_EXHAUSTED 客户号连撞 {} 次，放弃注册（不该发生：查随机数来源）", attempt);
           throw new CustomerNoExhaustedException(attempt);
@@ -64,17 +62,15 @@ public class CustomerRepo implements Customers {
   }
 
   /**
-   * 撞的是不是客户号唯一键：只看驱动的 SQLException，消息<b>以</b> {@code for key 'customer.uk_customer_no'} <b>结尾</b>
-   * （MySQL 8 的格式是 {@code Duplicate entry '值' for key '表.键名'}）。不用"包含"：撞邮箱时消息里带着客户填的邮箱，
-   * 邮箱里写上这串字就能让"邮箱已注册"变成重试 5 次回 500（CustomerNoDbTest 有这条反例）。
+   * 撞的是不是客户号唯一键（PR #31 审查 🟢2：不靠 MySQL 错误消息的英文格式）。先按邮箱查：这个邮箱已经有客户就是撞邮箱，照旧抛（注册翻成 409 EMAIL_TAKEN）；
+   * 再按这次插的客户号查：有就是撞号，换号重试；都没有（别的唯一键）也照旧抛。
+   * 两次都是加锁读（当前读）：可重复读隔离级别下普通 SELECT 读的是本事务第一次读时的快照，看不到快照之后别人刚提交的那一行，
+   * 会把撞号误判成"不是撞号"、回 409（CustomerNoClashTest 在真 MySQL 上有这条反例）。撞唯一键时 InnoDB 已给撞到的那一行加了共享锁，
+   * 这里锁的就是它；邮箱不存在时会多一个邮箱索引上的间隙锁，只在撞号这条极少走的路上出现。
    */
-  static boolean clashedOnCustomerNo(DuplicateKeyException e) {
-    for (Throwable t = e; t != null; t = t.getCause()) {
-      if (t instanceof java.sql.SQLException && t.getMessage() != null && t.getMessage().endsWith("for key 'customer." + UK_CUSTOMER_NO + "'")) {
-        return true;
-      }
-    }
-    return false;
+  boolean clashedOnCustomerNo(String emailLc, String no) {
+    if (!jdbc.queryForList("SELECT c.id FROM customer c WHERE c.email_lc = ? FOR SHARE OF c", Long.class, emailLc).isEmpty()) return false;
+    return !jdbc.queryForList("SELECT c.id FROM customer c WHERE c.customer_no = ? FOR SHARE OF c", Long.class, no).isEmpty();
   }
 
   @Override

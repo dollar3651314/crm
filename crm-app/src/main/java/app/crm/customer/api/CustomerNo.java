@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 /**
  * 客户号（C162：对外编号不可推算；Amos 2026-12-13 定第 2 批就换）。
  *
- * <p><b>格式</b>：{@code C} + 10 个随机字符 + 1 个校验字符，共 12 个字符，如 {@code C8M3QZ7KD2XH}。
+ * <p><b>格式</b>：{@code C} + 10 个随机字符 + 1 个校验字符，共 12 个字符，如 {@code C8M3QZ7KD2X6}。
  * 字符集是 Crockford Base32（{@code 0-9} 和去掉 {@code I L O U} 的大写字母，共 32 个）。随机部分 50 位，由调用方给的
  * {@link RandomGenerator}（生产是 {@code SecureRandom}）生成：<b>不含日期、序号，也不由自增 id 推出</b>，看多少个号都推不出注册量和先后。
  * 列 {@code customer_no VARCHAR(16)} 不能改宽（迁移白名单只许 ADD），邮件变量 {@code customerNo} 也截在 16，所以定 12 个字符。

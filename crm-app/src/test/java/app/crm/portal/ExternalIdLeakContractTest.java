@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.crm.customer.api.CustomerNo;
+import app.crm.notify.api.TemplateKey;
 import jakarta.servlet.http.Cookie;
 import java.lang.reflect.RecordComponent;
 import java.time.LocalDateTime;
@@ -16,7 +17,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,39 +25,59 @@ import org.springframework.core.MethodParameter;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
-import tools.jackson.databind.JsonNode;
 
 /**
  * 编号泄露契约测试（C162；PR-③ 方案 6.3.3；B0 建骨架，B1、B2 扩）。
  *
  * <p>造三个客户（IB、走 IB 推广链接注册的 A、自然注册的 B），把门户的<b>每一个</b>接口都调一遍（每个至少一次正常、一次出错），
- * 再扫全部响应体、响应头（{@code Location}、{@code Set-Cookie}、{@code X-Trace-Id}、{@code X-Crm-*}）、发给这三人的邮件和站内信。出现下面任何一种就红：
+ * 再扫全部响应正文（按文本整段扫；能按 JSON 解析的再扫键名，顶层是数组也扫）、<b>所有</b>响应头（名字和值）、发给这三人的邮件和站内信。
+ * 出现下面任何一种就红（扫描逻辑在 {@link LeakScan}，审查的绕过写法逐条写成了反例，见 LeakScanTest）：
  * <ol>
- *   <li>JSON 键是 {@code id} 或以 {@code Id} 结尾（内部自增 id）；{@code traceId} 例外，但值必须是随机 UUID；</li>
- *   <li>"类型-日期-序号"格式的编号（旧客户号 {@code KH-261209-000001}、所有 DocNo 单号）——看两个就能推出量；</li>
- *   <li>不是本人的客户号（新格式按分段和不分段两种写法都认）。</li>
+ *   <li>JSON 键名、响应头名像内部 id：不分大小写以 id / ids 结尾（{@code customerId}、{@code ownerSalesID}、{@code customer_id}）；
+ *       {@code traceId} 键和 {@code X-Trace-Id} 头例外，但值必须是随机 32 位十六进制；</li>
+ *   <li>"类型-日期-序号"格式的编号（旧客户号 {@code KH-261209-000001}、所有 DocNo 单号），不分大小写、分隔符可以是连字符 / 空白 / 不写——看两个就能推出量；</li>
+ *   <li>不是本人的客户号：比对前把文本规范化（全角折半角、转大写、去掉一切非字母数字），小写、连字符或空格分段的写法都认。</li>
  * </ol>
- * 门户接口清单从 Spring 的路由表里取：新加的 {@code /api/portal/**} 接口没写进这里的调用就红，防止以后漏扫。
+ * 门户接口清单从 Spring 的路由表里取：新加的 {@code /api/portal/**} 接口没写进这里的调用就红；<b>没写 HTTP 方法的门户接口直接红</b>
+ * （什么方法都接，清单查不全；PR #31 审查 🟡1）。
  *
- * <p><b>已知还没修的</b>（{@link #PENDING}）：方案里排在 B1、B2 修。它们必须<b>仍然出现</b>，修掉以后这里也会红，逼着把这一行删掉——
- * 这张表只会变短。不是放宽：B0 之前没有这条测试。
+ * <p><b>已知还没修的</b>（{@link #PENDING}）：方案里排在 B1、B2 修。规则是<b>只许删、不许加</b>（项目地图约定第 38 条；要加须按底线 6 报 Amos）：
+ * <ul>
+ *   <li>它们必须仍然出现，修掉以后这里也会红，逼着把那一行删掉；</li>
+ *   <li>PENDING 必须是 {@link #BASELINE} 的子集；BASELINE 写死在这里，只能变少——{@code scripts/check-leak-baseline.mjs} 拿它和 staging 上的比，多一行就红（CI basic）。</li>
+ * </ul>
+ * 不是放宽：B0 之前没有这条测试。
+ *
+ * <p>"客户号不当凭证"那条（{@link #客户号不当凭证}）是<b>启发式检查</b>（PR #31 审查 🟡6），只看名字。查不到的写法：
+ * 参数或字段叫 {@code no}、{@code number}、{@code code}、{@code ref} 之类不带 customerNo 的名字；用 {@code Map}、{@code JsonNode}、{@code String}
+ * 接整个请求体再自己取；用普通类（不是 record）或嵌套 record 接请求体；从请求头、Cookie、路径片段里取（{@code @PathVariable} 只在名字带 customerNo 时认得出）。
+ * 这些靠审查。
  */
 class ExternalIdLeakContractTest extends PortalTestSupport {
-  /** 方案已排期的已知问题：键 → 在哪个 PR 修 */
+  /**
+   * 基线：B0 合并时已知没修的全部问题。<b>只许删行、不许加行、不许改字</b>（check-leak-baseline 拿它和 staging 上的比；
+   * 只许写字符串字面量）。由谁删见 PENDING 和项目索引待办。
+   */
+  static final Set<String> BASELINE = Set.of(
+      "KEY POST /api/portal/auth/register salesId",
+      "KEY POST /api/portal/auth/login salesId",
+      "KEY POST /api/portal/kyc applicationId",
+      "OTHER_NO mail→IB CUST_IB_NEW_CUSTOMER{customerNo}",
+      "OTHER_NO notice→IB");
+
+  /** 方案已排期的已知问题：键 → 在哪个 PR 修。必须是 BASELINE 的子集（只许删、不许加） */
   static final Map<String, String> PENDING = Map.of(
       "KEY POST /api/portal/auth/register salesId", "B1（G12 去掉 salesId）",
       "KEY POST /api/portal/auth/login salesId", "B1（G12 去掉 salesId）",
       "KEY POST /api/portal/kyc applicationId", "B2（去掉 applicationId）",
-      "OTHER_NO mail→IB", "B1（IB 新客户通知改打码名、新模板键）",
+      "OTHER_NO mail→IB CUST_IB_NEW_CUSTOMER{customerNo}", "B1（IB 新客户通知改打码名、新模板键）",
       "OTHER_NO notice→IB", "B1（IB 新客户站内信改打码名）");
-
-  /** 类型-日期-序号：旧客户号和所有 DocNo 单号（前后不能紧挨字母数字） */
-  static final Pattern SEQUENTIAL = Pattern.compile("(?<![A-Za-z0-9])[A-Z]{2,3}-\\d{6}-\\d{6,}(?![0-9])");
 
   @Autowired
   @Qualifier("requestMappingHandlerMapping")
@@ -192,16 +212,18 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("POST /api/portal/auth/logout", b, postJson("/api/portal/auth/logout", Map.of(), sessionB)).andExpect(status().isOk());
     assertThat(sessionA2).isNotNull();
 
-    // ---- 路由表里的门户接口都调过、每个都有一次出错调用
-    Set<String> portal = portalEndpoints();
+    // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
+    LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
+    assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();
+    assertThat(portal.noMethod()).as("门户接口要写明 HTTP 方法（不写就什么方法都接，这里的清单查不全）").isEmpty();
     Set<String> called = new TreeSet<>();
     Set<String> failedOnce = new TreeSet<>();
     for (Call c : calls) {
       called.add(c.endpoint());
       if (c.errorCase()) failedOnce.add(c.endpoint());
     }
-    assertThat(called).as("门户接口要全部调到（新接口请加进这条测试）").containsAll(portal);
-    assertThat(failedOnce).as("每个门户接口至少一次出错调用").containsAll(portal);
+    assertThat(called).as("门户接口要全部调到（新接口请加进这条测试）").containsAll(portal.endpoints());
+    assertThat(failedOnce).as("每个门户接口至少一次出错调用").containsAll(portal.endpoints());
 
     // ---- 扫
     Map<Long, String> nos = new LinkedHashMap<>();
@@ -209,21 +231,15 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(nos.values()).as("B0 起新注册的都是新格式").allSatisfy(n -> assertThat(CustomerNo.isNew(n)).as(n).isTrue());
     Set<String> found = new LinkedHashSet<>();
     for (Call c : calls) {
-      String body = c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
-      if (!body.isBlank() && body.startsWith("{")) scanJson(c.endpoint(), JSON.readTree(body), c.self(), nos, found);
-      for (String h : c.res().getHeaderNames()) {
-        if (h.equalsIgnoreCase("Location") || h.equalsIgnoreCase("Set-Cookie") || h.equalsIgnoreCase("X-Trace-Id")
-            || h.toLowerCase(Locale.ROOT).startsWith("x-crm-")) {
-          for (String v : c.res().getHeaders(h)) scanText("HEADER " + c.endpoint() + " " + h, v, c.self(), nos, found);
-        }
-      }
+      LeakScan.scanBody(c.endpoint(), c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), c.self(), nos, found);
+      LeakScan.scanHeaders(c.endpoint(), c.res(), c.self(), nos, found);
     }
     Map<String, Long> people = Map.of(ibEmail, ib, aEmail, a, bEmail, b);
     for (var e : people.entrySet()) {
       String who = e.getValue() == ib ? "IB" : e.getValue() == a ? "A" : "B";
-      for (var m : mailsTo(e.getKey())) scanText("mail→" + who, decoded(m), e.getValue(), nos, found);
+      for (var m : mailsTo(e.getKey())) scanMail("mail→" + who, e.getKey(), decoded(m), e.getValue(), nos, found);
       for (var n : jdbc.queryForList("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ?", e.getValue())) {
-        for (Object v : n.values()) scanText("notice→" + who, String.valueOf(v), e.getValue(), nos, found);
+        for (Object v : n.values()) LeakScan.scanText("notice→" + who, String.valueOf(v), e.getValue(), nos, found);
       }
     }
     Set<String> unexpected = new TreeSet<>(found);
@@ -232,51 +248,50 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(found).as("PENDING 里的已经修好了：把那一行删掉").containsAll(PENDING.keySet());
   }
 
-  void scanJson(String endpoint, JsonNode n, Long self, Map<Long, String> nos, Set<String> found) {
-    if (n.isObject()) {
-      for (var e : n.properties()) {
-        String k = e.getKey();
-        if (k.equals("traceId")) {
-          // 追踪号是每个请求随机的 UUID（TraceIdFilter），不是内部 id；只要它还是随机的 32 位十六进制就放过
-          // （MockMvc 不挂过滤器时是 null）
-          if (!e.getValue().isNull() && !e.getValue().asString().matches("[0-9a-f]{32}")) found.add("KEY " + endpoint + " traceId 不是随机 UUID");
-        } else if (k.equals("id") || k.endsWith("Id")) {
-          found.add("KEY " + endpoint + " " + k);
+  @Test
+  @DisplayName("C162 PR #31 🟡5 PENDING 只许删不许加：每一行都在写死的基线里（基线只能变少由 check-leak-baseline 管）")
+  void PENDING不超出基线() {
+    assertThat(BASELINE).as("基线").containsAll(PENDING.keySet());
+  }
+
+  /**
+   * 一封邮件：先按文本扫；出现别人的客户号时拆细到"哪个模板的哪个变量"（🟡5）。模板按发件箱里同一收件人、同一主题那封的 kind 认，
+   * 模板原文取当前版本的中英主题和正文。
+   */
+  void scanMail(String where, String to, String text, Long self, Map<Long, String> nos, Set<String> found) {
+    Set<String> local = new LinkedHashSet<>();
+    LeakScan.scanText(where, text, self, nos, local);
+    for (String f : local) {
+      if (!f.startsWith("OTHER_NO ")) {
+        found.add(f);
+        continue;
+      }
+      int nl = text.indexOf('\n');
+      String subject = nl < 0 ? text : text.substring(0, nl);
+      List<String> kinds = jdbc.queryForList("SELECT DISTINCT kind FROM mail_outbox WHERE LOWER(to_addr) = ? AND subject = ?", String.class,
+          to.toLowerCase(Locale.ROOT), subject);
+      if (kinds.size() != 1) {
+        found.add("OTHER_NO " + where + " 认不出模板" + kinds);
+        continue;
+      }
+      List<String> parts = new ArrayList<>();
+      for (TemplateKey k : TemplateKey.values()) {
+        if (!k.kind.equals(kinds.getFirst())) continue;
+        for (var row : jdbc.queryForList("SELECT subject, body FROM notify_template WHERE template_key = ? AND version = (SELECT MAX(version) FROM notify_template"
+            + " WHERE template_key = ?)", k.name(), k.name())) {
+          parts.add((String) row.get("subject"));
+          parts.add((String) row.get("body"));
         }
-        scanJson(endpoint, e.getValue(), self, nos, found);
       }
-    } else if (n.isArray()) {
-      for (JsonNode x : n) scanJson(endpoint, x, self, nos, found);
-    } else if (n.isString()) {
-      scanText(endpoint, n.asString(), self, nos, found);
-    }
-  }
-
-  static void scanText(String where, String text, Long self, Map<Long, String> nos, Set<String> found) {
-    if (text == null) return;
-    if (SEQUENTIAL.matcher(text).find()) found.add("SEQUENTIAL " + where);
-    for (var e : nos.entrySet()) {
-      if (e.getKey().equals(self)) continue;
-      String no = e.getValue();
-      if (text.contains(no) || text.contains(CustomerNo.display(no))) found.add("OTHER_NO " + where);
-    }
-  }
-
-  /** 路由表里的 /api/portal/** 接口（方法 + 路径） */
-  Set<String> portalEndpoints() {
-    Set<String> out = new TreeSet<>();
-    for (Map.Entry<RequestMappingInfo, HandlerMethod> e : mappings.getHandlerMethods().entrySet()) {
-      for (String path : e.getKey().getPatternValues()) {
-        if (!path.startsWith("/api/portal")) continue;
-        for (var m : e.getKey().getMethodsCondition().getMethods()) out.add(m.name() + " " + path);
+      for (var e : nos.entrySet()) {
+        if (e.getKey().equals(self) || !LeakScan.norm(text).contains(LeakScan.norm(e.getValue()))) continue;
+        for (String v : LeakScan.varsHolding(parts, text, e.getValue())) found.add("OTHER_NO " + where + " " + kinds.getFirst() + "{" + v + "}");
       }
     }
-    assertThat(out).as("路由表里找得到门户接口").isNotEmpty();
-    return out;
   }
 
   @Test
-  @DisplayName("C162 B0 客户号不是身份凭证：门户接口没有一个以客户号作入参（参数名、@RequestParam、请求体记录的字段）")
+  @DisplayName("C162 B0 客户号不是身份凭证（启发式，只看名字）：门户接口没有一个以客户号作入参（参数名、@RequestParam、@PathVariable、请求体 record 的字段）")
   void 客户号不当凭证() {
     List<String> bad = new ArrayList<>();
     for (Map.Entry<RequestMappingInfo, HandlerMethod> e : mappings.getHandlerMethods().entrySet()) {
@@ -287,6 +302,8 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         names.add(p.getParameterName());
         RequestParam rp = p.getParameterAnnotation(RequestParam.class);
         if (rp != null) names.add(rp.value());
+        PathVariable pv = p.getParameterAnnotation(PathVariable.class);
+        if (pv != null) names.add(pv.value());
         if (p.hasParameterAnnotation(RequestBody.class) && p.getParameterType().isRecord()) {
           for (RecordComponent rc : p.getParameterType().getRecordComponents()) names.add(rc.getName());
         }
