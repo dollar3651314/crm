@@ -1,0 +1,69 @@
+import type { TFunction } from 'i18next';
+import { PASSWORD_MIN } from './config/limits';
+
+/** 后端回的错误：{code, message, ...extra, traceId}（crm-app ApiExceptionHandler；Nginx 的 401 / 503 也是这个形状） */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly extra: Record<string, unknown> = {},
+    readonly traceId: string | null = null,
+  ) {
+    super(message);
+  }
+}
+
+/** 已登录页面里接口回 401（会话过期、被踢）时发这个事件；外壳据此带着原页去登录页（方案 3 通用规则） */
+export const UNAUTHORIZED_EVENT = 'crm-portal:unauthorized';
+
+/** 调门户接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌 */
+export async function api<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    credentials: 'same-origin',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* 没有正文 */
+  }
+  if (!res.ok) {
+    const { code, message, traceId, ...extra } = (data ?? {}) as Record<string, unknown>;
+    const err = new ApiError(
+      res.status,
+      typeof code === 'string' ? code : `HTTP_${res.status}`,
+      typeof message === 'string' ? message : '',
+      extra,
+      typeof traceId === 'string' ? traceId : null,
+    );
+    // 登录、注册、找回这些接口本身回 401 是"密码不对"，不是会话过期；/me 由守卫自己判断
+    if (res.status === 401 && !path.startsWith('/api/portal/auth/')) window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    throw err;
+  }
+  return data as T;
+}
+
+/** 429 的"x 分钟"：retryAfter 秒向上取整成分钟（方案 3 通用规则：前端分不出是哪种限流，一律通用） */
+export function retryMinutes(e: ApiError): number {
+  const s = Number(e.extra.retryAfter);
+  return Number.isFinite(s) && s > 0 ? Math.ceil(s / 60) : 1;
+}
+
+/**
+ * 错误提示：按"接口场景 + 错误码"取翻译。scene 用来区分 503 LIMITER_UNAVAILABLE 在发码 / 提交时的两句话；
+ * CODE_INVALID 按 reason 分三句。没有对应翻译就用通用句，不直接显示后端的中文（英文界面也要对）。
+ */
+export function errorText(t: TFunction, e: unknown, scene: 'code' | 'submit' | 'other' = 'other'): string {
+  if (!(e instanceof ApiError)) return t('err.network');
+  if (e.status === 429) return t('err.TOO_FREQUENT', { minutes: retryMinutes(e) });
+  if (e.code === 'LIMITER_UNAVAILABLE') return t(scene === 'code' ? 'err.LIMITER_code' : 'err.LIMITER_submit');
+  if (e.code === 'BUSY') return t('err.BUSY');
+  if (e.status === 413) return t('err.REQUEST_TOO_LARGE');
+  if (e.status >= 500) return t('err.server', { traceId: e.traceId ?? '—' });
+  const variant = typeof e.extra.reason === 'string' ? `_${e.extra.reason}` : '';
+  return t([`err.${e.code}${variant}`, `err.${e.code}`, 'err.generic'], { min: PASSWORD_MIN, ...e.extra });
+}
