@@ -10,6 +10,7 @@ import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis } from '../components/ListBits';
 import { NoPermission } from './StaffPage';
+import { KycRejectModal, KycReviewBlock, type KycReviewData } from './kyc/KycReview';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
 export const APPROVAL_VIEW_PERM = 'SP-01';
@@ -207,6 +208,7 @@ export function ApprovalListPage() {
   const [mineN, setMineN] = useState<number | undefined>();
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
+  const [skips, setSkips] = useState<{ no: string; why: string }[]>([]);
   const [selected, setSelected] = useState<number[]>([]);
   const [creating, setCreating] = useState(false);
   const [fType, setFType] = useState<string | undefined>();
@@ -246,9 +248,13 @@ export function ApprovalListPage() {
   const claimBatch = async () => {
     setError('');
     setDone('');
+    setSkips([]);
     try {
-      const r = await api<{ claimed: number; skipped: number }>('/api/admin/approvals/claim-batch', { ids: selected });
+      const r = await api<{ claimed: number; skipped: number; items?: { id: number; code: string }[] }>('/api/admin/approvals/claim-batch', { ids: selected });
       setDone(t('apr.batchDone', { claimed: r.claimed, skipped: r.skipped }));
+      // 逐张写跳过原因（AC-16-52、界面清单 A4）：单号取自当前列表，原因按码翻译
+      const noOf = new Map((data?.rows ?? []).map((x) => [x.id, x.no]));
+      setSkips((r.items ?? []).filter((x) => x.code !== 'OK').map((x) => ({ no: noOf.get(x.id) ?? `#${x.id}`, why: t([`apr.skip.${x.code}`, 'apr.skip.OTHER'], { code: x.code }) })));
       changed();
       load();
     } catch (e) {
@@ -287,7 +293,26 @@ export function ApprovalListPage() {
         ))}
       </div>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} data-testid="error" />}
-      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+      {done && (
+        <Alert
+          type="success"
+          showIcon
+          closable
+          message={done}
+          description={
+            skips.length > 0 ? (
+              <ul className="apr-skips" data-testid="batch-skips">
+                {skips.map((x) => (
+                  <li key={x.no}>{t('apr.skipLine', { no: x.no, why: x.why })}</li>
+                ))}
+              </ul>
+            ) : undefined
+          }
+          style={{ marginBottom: 12 }}
+          data-testid="done"
+          onClose={() => setDone('')}
+        />
+      )}
       {/* 手机：统计卡缩成一行小字、筛选收进"筛选"按钮，第一张单在第一屏（产品审查 PR #17 🟡2，390×844） */}
       {data &&
         (narrow ? (
@@ -580,6 +605,8 @@ export function ApprovalDetailPage() {
   const [withdrawing, setWithdrawing] = useState(false);
   const [suspending, setSuspending] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [kyc, setKyc] = useState<KycReviewData | null>(null);
+  const [kycKey, setKycKey] = useState(0);
   const allowed = can(me, APPROVAL_VIEW_PERM);
   const load = useCallback(() => {
     api<Detail>(`/api/admin/approvals/${id}`)
@@ -603,6 +630,7 @@ export function ApprovalDetailPage() {
       setBusy(false);
       changed();
       load();
+      setKycKey((k) => k + 1);
     }
   };
   const open = d && !FINISHED.includes(d.status);
@@ -643,6 +671,7 @@ export function ApprovalDetailPage() {
             {d.claimedByName && d.status === 'CLAIMED' && <Descriptions.Item label={t('apr.claimer')}>{d.claimedByName}</Descriptions.Item>}
             {d.finishedAt && <Descriptions.Item label={t('apr.finishedAt')}>{d.finishedAt}</Descriptions.Item>}
           </Descriptions>
+          {d.type === 'KYC' && d.refId && <KycReviewBlock reload={kycKey} refId={d.refId} onData={setKyc} />}
           {d.suspends.length > 0 && (
             <Alert
               type="warning"
@@ -780,8 +809,30 @@ export function ApprovalDetailPage() {
           setDone(t('apr.suspendedOk'));
         }}
       />
+      {d?.type === 'KYC' && (
+        <KycRejectModal
+          open={rejecting}
+          approvalId={d.id}
+          docType={kyc?.docType ?? 'ID_CARD'}
+          rejectCount={kyc?.rejectCount ?? 0}
+          onClose={() => setRejecting(false)}
+          onStale={() => {
+            changed();
+            load();
+            setKycKey((k) => k + 1);
+          }}
+          onDone={() => {
+            setRejecting(false);
+            setError('');
+            setDone(t('apr.rejected'));
+            changed();
+            load();
+            setKycKey((k) => k + 1);
+          }}
+        />
+      )}
       <RejectModal
-        open={rejecting}
+        open={rejecting && d?.type !== 'KYC'}
         onClose={() => setRejecting(false)}
         onOk={async (reason) => {
           try {

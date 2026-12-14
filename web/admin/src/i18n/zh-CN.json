@@ -455,7 +455,20 @@
       "NOT_FOUND": "没有这张审批单，或你看不到它",
       "TEST_ADMIN_FORBIDDEN": "测试管理员不能审批",
       "TEST_TYPE_IN_PRODUCTION": "生产环境不能建测试审批单"
-    }
+    },
+    "skip": {
+      "ALREADY_CLAIMED": "别人已领取",
+      "SUSPENDED": "已挂起",
+      "WITHDRAWN": "已撤回",
+      "FINISHED": "已结束",
+      "SELF_INITIATED": "不能审自己的单",
+      "SELF_CUSTOMER": "不能审自己的单",
+      "NO_PERMISSION": "你现在不能审这种单",
+      "NOT_FOUND": "单子不存在",
+      "BUSY": "数据库忙，可再领一次",
+      "OTHER": "领不到（{{code}}）"
+    },
+    "skipLine": "{{no}} 跳过：{{why}}"
   },
   "home": {
     "sub": "按截止时间排，超时标红。",
@@ -729,6 +742,57 @@
       "NOT_FOUND": "这个邮箱已经被删了，已刷新",
       "NOT_FAILED": "测试邮件没有发送失败，不用重发",
       "EMAIL_INVALID": "邮箱格式不对，例：name@example.com"
+    }
+  },
+  "kyc": {
+    "title": "KYC 审核",
+    "noReviewPerm": "你没有 KYC 审核权限（SP-02）",
+    "docHint": "点开查看（每次都会记审计）",
+    "duplicate": "疑似重复：客户号 {{no}} 已用同一证件认证，请人工判断",
+    "natExcluded": "证件国家在不接受名单里（{{country}}）",
+    "lockWarn": "已驳回 {{n}} 次：再驳回，客户门户将关闭补件，需客服在客户档案重置",
+    "versionN": "第 {{version}} 次提交，已驳回 {{n}} 次",
+    "lastRejected": "上次驳回的项",
+    "watermark": "内部资料 · {{name}} · {{time}}",
+    "f": {
+      "customerNo": "客户号",
+      "fullName": "姓名",
+      "version": "提交",
+      "docType": "证件类型",
+      "docNo": "证件号",
+      "expiry": "有效期",
+      "nationality": "国籍",
+      "residence": "居住国家",
+      "address": "地址",
+      "phone": "手机"
+    },
+    "docType": {
+      "ID_CARD": "身份证",
+      "PASSPORT": "护照"
+    },
+    "rej": {
+      "title": "按项驳回",
+      "ok": "确认驳回",
+      "pickOne": "至少勾一项",
+      "pickReason": "每项都要选原因",
+      "otherText": "选了\"其他\"要写补充说明",
+      "reasonPh": "选原因（必填）",
+      "reasonOf": "{{item}}的原因",
+      "textPh": "补充说明（选填）",
+      "textRequired": "补充说明（选了\"其他\"必填）",
+      "textOf": "{{item}}的补充说明"
+    },
+    "err": {
+      "FORBIDDEN": "你没有查看证件的权限（KH-03），请找超管开通",
+      "unreadable": "文件读不出来，请联系研发",
+      "unreadableTrace": "文件读不出来（追踪号 {{traceId}}），请联系研发",
+      "typeNotAllowed": "文件类型不对，不显示",
+      "REJECT_REASON_REQUIRED": "每项都要选原因",
+      "REJECT_REASON_INVALID": "原因不在清单里，请刷新页面",
+      "REJECT_ITEM_INVALID": "驳回项不在清单里，请刷新页面",
+      "REJECT_ITEMS_REQUIRED": "至少勾一项",
+      "NOT_CLAIMED": "这张单不在你手上（可能已被释放），请刷新",
+      "HANDLER_REJECTED": "不能通过：这张认证单不在待审状态，请刷新"
     }
   }
 }
