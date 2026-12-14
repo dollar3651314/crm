@@ -240,6 +240,9 @@ class LeakScanTest {
         new org.springframework.core.io.ClassPathResource("static/")));
     bad.put("嵌套用自定义谓词", org.springframework.web.servlet.function.RouterFunctions.nest(r -> true,
         org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/x"), LeakScanTest::ok)));
+    // 自定义谓词能改写嵌套里看到的路径（RequestPredicate.nest 可以返回换了路径的请求），所以和路径"且"在一起也算看不出
+    bad.put("嵌套谓词带自定义部分", org.springframework.web.servlet.function.RouterFunctions.nest(path.apply("/api/admin").and(r -> true),
+        org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/x"), LeakScanTest::ok)));
     for (var e : bad.entrySet()) assertThat(LeakScan.functionalPortalRoutes(e.getValue())).as(e.getKey()).isNotEmpty();
     var fine = org.springframework.web.servlet.function.RouterFunctions.route(GET.apply("/api/admin/x"), LeakScanTest::ok)
         .and(org.springframework.web.servlet.function.RouterFunctions.nest(path.apply("/api/admin"),

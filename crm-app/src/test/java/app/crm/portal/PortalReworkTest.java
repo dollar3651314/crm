@@ -129,7 +129,9 @@ class PortalReworkTest extends PortalTestSupport {
     assertThat(mailsTo(ibEmail)).allSatisfy(m -> assertThat(decoded(m)).doesNotContain(no).doesNotContain(app.crm.customer.api.CustomerNo.display(no))
         .doesNotContain(email).doesNotContain("李四"));
     assertThat(jdbc.queryForList("SELECT kind FROM mail_outbox WHERE to_addr = ?", String.class, ibEmail)).containsExactly("CUST_IB_NEW_REFERRAL");
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'CUST_IB_NEW_CUSTOMER'", Integer.class)).as("旧键不再发送").isZero();
+    // 只数这条用例自己的收件人：测试库在本机会复用，全库计数会被别的运行（例如变异）留下的行带红
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'CUST_IB_NEW_CUSTOMER' AND to_addr IN (?, ?)", Integer.class, ibEmail,
+        email)).as("旧键不再发送").isZero();
     var notice = jdbc.queryForMap("SELECT body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", ibCustomer);
     assertThat(notice.values()).allSatisfy(v -> assertThat((String) v).contains("李**").doesNotContain(no).doesNotContain("李四"));
     assertThat(mailsTo(email)).as("客户本人的欢迎信里是分段显示的客户号（B0）").anySatisfy(m -> assertThat(decoded(m)).contains(app.crm.customer.api.CustomerNo.display(no)));
