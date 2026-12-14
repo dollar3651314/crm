@@ -62,7 +62,8 @@ class PortalRegisterTest extends PortalTestSupport {
     String code = sendCode(email);
     var r = postJson("/api/portal/auth/register", reg(email.toUpperCase(), code, PASSWORD, "TH")).andExpect(status().isOk());
     JsonNode b = body(r);
-    assertThat(b.get("customerNo").asString()).matches("KH-\\d{6}-\\d{6}");
+    assertThat(b.get("customerNo").asString()).as("客户号是新格式（B0）：C + 11 个 Crockford Base32 字符、校验字符对").matches("C[0-9A-HJKMNP-TV-Z]{11}")
+        .satisfies(n -> assertThat(app.crm.customer.api.CustomerNo.isNew(n)).isTrue());
     Cookie session = r.andReturn().getResponse().getCookie("crm_portal");
     assertThat(session).as("注册后直接登录（会话 Cookie）").isNotNull();
 

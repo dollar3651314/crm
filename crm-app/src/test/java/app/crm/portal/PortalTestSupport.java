@@ -76,7 +76,7 @@ public abstract class PortalTestSupport {
   protected long seedVerifiedCustomer(String email, String password, String countryCode, java.time.LocalDateTime atUtc) {
     var encoder = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(10);
     String lc = email.strip().toLowerCase(java.util.Locale.ROOT);
-    long id = customers.create(new Customers.NewCustomer(customers.allocateNo(atUtc), email.strip(), lc, encoder.encode(password), countryCode, null, null, null, "NATURAL", null,
+    long id = customers.create(new Customers.NewCustomer(email.strip(), lc, encoder.encode(password), countryCode, null, null, null, "NATURAL", null,
         "127.0.0.1", atUtc));
     customers.markEmailVerified(id, atUtc);
     wallets.createBoth(id);

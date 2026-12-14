@@ -20,19 +20,16 @@ public interface Customers {
 
   /**
    * 注册时写进去的东西；parentIbId、salesId、promoCode 由注册流程按推广链接算好。
-   * <p>{@code customerNo} 由调用方先用 {@link #allocateNo} 取好、{@code passwordHash} 先算好再进事务（PR #23 联合审查 🟡1）：
-   * 取号是独立事务（{@code REQUIRES_NEW}），在外层事务里取会让一个请求同时占两个连接；BCrypt 约 70 毫秒，放在事务里就白占着连接。
+   * <p>客户号不由调用方给：{@link #create} 自己生成（{@link CustomerNo}，随机、不查库）。{@code passwordHash} 先算好再进事务
+   * （PR #23 联合审查 🟡1：BCrypt 约 70 毫秒，放在事务里就白占着连接）。
    */
-  record NewCustomer(String customerNo, String email, String emailLc, String passwordHash, String countryCode, String name, Long parentIbId, Long salesId,
+  record NewCustomer(String email, String emailLc, String passwordHash, String countryCode, String name, Long parentIbId, Long salesId,
       String refSource, String promoCode, String ip, LocalDateTime now) {}
 
   /**
-   * 取一个客户号（按 {@code atUtc} 的服务器日）。<b>要在事务外调</b>：取号自己是一个独立事务（号可以有空洞，不能重复），
-   * 在外层事务里调就是一个请求占两个连接，十几个并发就能把连接池占满（PR #23 联合审查 🟡1）；在事务里调直接抛 IllegalStateException。
+   * 新建，客户号在这里生成（{@link CustomerNo}）：撞了客户号唯一键就换一个号重插，最多 5 次，用完抛 {@link CustomerNoExhaustedException}（回 500）。
+   * 邮箱唯一键冲突照旧抛 DuplicateKeyException，由调用方转成"已注册"。生成号不查库，所以可以在事务里调（不借第二个连接）。
    */
-  String allocateNo(LocalDateTime atUtc);
-
-  /** 新建（客户号由调用方先取好，见 {@link NewCustomer}）；邮箱唯一键冲突抛 DuplicateKeyException，由调用方转成"已注册" */
   long create(NewCustomer c);
 
   /** 按小写邮箱找；没有返回 null */

@@ -50,7 +50,7 @@ class AdminKycTest extends ApprovalTestSupport {
   long customer() {
     String email = "kyc-admin" + SEQ.incrementAndGet() + "@example.test";
     LocalDateTime at = LocalDateTime.parse("2026-01-01T00:00:00");
-    long id = customers.create(new Customers.NewCustomer(customers.allocateNo(at), email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
+    long id = customers.create(new Customers.NewCustomer(email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
     customers.markEmailVerified(id, at);
     wallets.createBoth(id);
     sales.firstSegment(id, null, "TH");

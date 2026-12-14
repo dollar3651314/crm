@@ -8,14 +8,16 @@ import java.util.regex.Pattern;
  * 单号（技术方案 3.6）：{@code 类型码-服务器日-序号}，序号至少 6 位、不够补零，超过 999,999 自动变 7 位（不设上限、不因单号拒单）。
  * 写进 MT5 备注是 {@code CRM#单号}，6 位序号时 21 个字符、7 位时 22 个，都在 31 以内（31 的上限是【推断】，上线前实测）。
  * 取号见 {@link DocNoAllocator}（{@code doc_seq} 表行锁）。
+ * <p>客户号不再用这套（第 2 批 B0，C162）：日期 + 序号能推出注册量，改成随机的 {@link app.crm.customer.api.CustomerNo}；库里旧的 KH 计数行留着不用。
+ * 其他单号（出入金等）会被客户看到的，第一个资金 PR 开工前另定（PR-③ 方案 6.3.6）。
  */
 public final class DocNo {
   /** 类型码。 */
-  public enum Type { DEP, WDR, W2M, M2W, TRF, ADJ, MTA, COM, CWD, OPN, LEV, APR, KH }
+  public enum Type { DEP, WDR, W2M, M2W, TRF, ADJ, MTA, COM, CWD, OPN, LEV, APR }
 
   public static final String COMMENT_PREFIX = "CRM#";
   private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyMMdd");
-  private static final Pattern FORMAT = Pattern.compile("(DEP|WDR|W2M|M2W|TRF|ADJ|MTA|COM|CWD|OPN|LEV|APR|KH)-\\d{6}-\\d{6,}");
+  private static final Pattern FORMAT = Pattern.compile("(DEP|WDR|W2M|M2W|TRF|ADJ|MTA|COM|CWD|OPN|LEV|APR)-\\d{6}-\\d{6,}");
 
   private DocNo() {}
 

@@ -9,6 +9,7 @@ import app.crm.common.error.BizException;
 import app.crm.common.guard.ExcludedCountries;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
+import app.crm.customer.api.CustomerNo;
 import app.crm.customer.api.Customers;
 import app.crm.kyc.api.Kyc;
 import app.crm.notify.api.MailVars;
@@ -448,7 +449,7 @@ public class KycService implements Kyc {
       Customers.Customer c = customers.get(customerId);
       notice(customerId, "E-05", "认证已通过", "Verification approved", "你的身份认证已通过，可以开户和入金。",
           "Your identity verification has been approved. You can now open a trading account and deposit.", now);
-      mailer.send(TemplateKey.CUST_KYC_APPROVED, c.email(), MailVars.of().put("customerNo", c.no()));
+      mailer.send(TemplateKey.CUST_KYC_APPROVED, c.email(), MailVars.of().put("customerNo", CustomerNo.display(c.no())));
     }
   }
 
@@ -473,7 +474,7 @@ public class KycService implements Kyc {
       notice(customerId, "E-06", "认证未通过", "Verification not approved", "请按门户上写明的原因重新提交。" + (lock ? "补件入口已关闭，请联系客服。" : ""),
           "Please resubmit according to the reason shown in the portal." + (lock ? " Resubmission is closed; contact support." : ""), now);
       // 员工写的驳回原因进客户邮件：TemplateText 先转义再按 VAR_MAX（reason 500）截断，和别的模板同一套（PR-③ 返工 🟡14）
-      mailer.send(TemplateKey.CUST_KYC_REJECTED, c.email(), MailVars.of().put("customerNo", c.no()).put("reason", reason.strip()));
+      mailer.send(TemplateKey.CUST_KYC_REJECTED, c.email(), MailVars.of().put("customerNo", CustomerNo.display(c.no())).put("reason", reason.strip()));
     }
   }
 

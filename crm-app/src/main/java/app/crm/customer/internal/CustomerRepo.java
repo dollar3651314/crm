@@ -1,18 +1,18 @@
 package app.crm.customer.internal;
 
-import app.crm.common.docno.DocNo;
-import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
-import app.crm.common.time.ServerTime;
+import app.crm.customer.api.CustomerNoExhaustedException;
 import app.crm.customer.api.Customers;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 客户表（说明书 30 的 3.9）。只改状态，不删；邮箱唯一键建在小写值上（3.1）。 */
 @Component
@@ -22,37 +22,59 @@ public class CustomerRepo implements Customers {
       rs.getBoolean("kyc_locked"), rs.getInt("failed_count"), rs.getObject("locked_until", LocalDateTime.class),
       rs.getObject("created_at", LocalDateTime.class));
 
+  /** 撞客户号唯一键时最多插几次（每次撞的概率约 10⁻⁹，5 次只是兜底） */
+  static final int MAX_ATTEMPTS = 5;
+  /** 客户号唯一键的名字（V9）：只有撞它才换号重试，撞邮箱唯一键照旧抛给调用方 */
+  static final String UK_CUSTOMER_NO = "uk_customer_no";
+  private static final Logger log = LoggerFactory.getLogger(CustomerRepo.class);
+
   private final JdbcTemplate jdbc;
-  private final DocNoAllocator docNo;
+  private final CustomerNoGenerator numbers;
   private final Clock clock;
 
-  public CustomerRepo(JdbcTemplate jdbc, DocNoAllocator docNo, Clock clock) {
+  public CustomerRepo(JdbcTemplate jdbc, CustomerNoGenerator numbers, Clock clock) {
     this.jdbc = jdbc;
-    this.docNo = docNo;
+    this.numbers = numbers;
     this.clock = clock;
   }
 
   @Override
-  public String allocateNo(LocalDateTime atUtc) {
-    // 取号是 REQUIRES_NEW：外层有事务时会再借一个连接（一个请求两个连接），所以只许在事务外调（PR #23 联合审查 🟡1）
-    if (TransactionSynchronizationManager.isActualTransactionActive()) {
-      throw new IllegalStateException("客户号要在事务外取（取号是独立事务，在事务里取一个请求会占两个连接）");
-    }
-    LocalDateTime at = atUtc == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : atUtc;
-    return docNo.next(DocNo.Type.KH, ServerTime.serverDay(at.toInstant(ZoneOffset.UTC)));
-  }
-
-  @Override
   public long create(NewCustomer c) {
-    if (c.customerNo() == null || c.customerNo().isBlank()) throw new IllegalArgumentException("客户号要先用 allocateNo 在事务外取好");
     LocalDateTime now = c.now() == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : c.now();
-    String no = c.customerNo();
-    jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, parent_ib_id, sales_id, ref_source,"
-        + " promo_code, register_ip, created_at, updated_by_type, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CUSTOMER',?)",
-        no, c.email(), c.emailLc(), c.name(), c.passwordHash(), c.countryCode(), REGISTERED, c.parentIbId(), c.salesId(), c.refSource(), c.promoCode(), c.ip(),
-        now, now);
+    for (int attempt = 1;; attempt++) {
+      String no = numbers.next();
+      try {
+        // InnoDB 唯一键冲突只回滚这一条语句，外层事务还能接着用（CustomerNoDbTest 在真 MySQL 上证明）
+        jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, parent_ib_id, sales_id, ref_source,"
+            + " promo_code, register_ip, created_at, updated_by_type, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CUSTOMER',?)",
+            no, c.email(), c.emailLc(), c.name(), c.passwordHash(), c.countryCode(), REGISTERED, c.parentIbId(), c.salesId(), c.refSource(), c.promoCode(), c.ip(),
+            now, now);
+        break;
+      } catch (DuplicateKeyException e) {
+        if (!clashedOnCustomerNo(e)) throw e;
+        if (attempt >= MAX_ATTEMPTS) {
+          log.error("CUSTOMER_NO_EXHAUSTED 客户号连撞 {} 次，放弃注册（不该发生：查随机数来源）", attempt);
+          throw new CustomerNoExhaustedException(attempt);
+        }
+        log.warn("CUSTOMER_NO_CLASH 客户号撞了第 {} 次，换一个重插", attempt);
+      }
+    }
     Long id = jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, c.emailLc());
     return id == null ? 0 : id;
+  }
+
+  /**
+   * 撞的是不是客户号唯一键：只看驱动的 SQLException，消息<b>以</b> {@code for key 'customer.uk_customer_no'} <b>结尾</b>
+   * （MySQL 8 的格式是 {@code Duplicate entry '值' for key '表.键名'}）。不用"包含"：撞邮箱时消息里带着客户填的邮箱，
+   * 邮箱里写上这串字就能让"邮箱已注册"变成重试 5 次回 500（CustomerNoDbTest 有这条反例）。
+   */
+  static boolean clashedOnCustomerNo(DuplicateKeyException e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof java.sql.SQLException && t.getMessage() != null && t.getMessage().endsWith("for key 'customer." + UK_CUSTOMER_NO + "'")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override
