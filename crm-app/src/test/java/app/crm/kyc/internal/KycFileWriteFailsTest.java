@@ -1,5 +1,6 @@
 package app.crm.kyc.internal;
 
+import app.crm.kyc.KycSamples;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -57,7 +58,7 @@ class KycFileWriteFailsTest extends PortalTestSupport {
     for (String k : List.of("ID_FRONT", "ID_BACK")) {
       m.put(k, new Kyc.Upload(k, "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6, (byte) k.length()}));
     }
-    return new Kyc.Submit("ID_CARD", "110101199001014321", "2030-12-31", "1990-01-01", "TH", "TH", m);
+    return KycSamples.of("ID_CARD", "110101199001014321", "2030-12-31", "1990-01-01", "TH", "TH", m);
   }
 
   @Test
@@ -75,11 +76,11 @@ class KycFileWriteFailsTest extends PortalTestSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Integer.class, id)).as("整笔回滚").isZero();
     assertThat(filesInDir()).as("第 1 个 .enc 也删掉（以前留成孤儿）").isEmpty();
 
-    // 对照：不注入时同一个客户照常提交，两个文件都在（证明上面"目录是空的"不是因为根本没写）
+    // 对照：不注入时同一个客户照常提交，四个文件都在（证明上面"目录是空的"不是因为根本没写；B2 起多了自拍、地址证明）
     reset(crypto);
     long app = service.submit(id, idCard(), PORTAL_IP);
     List<String> keys = jdbc.queryForList("SELECT file_key FROM kyc_doc WHERE application_id = ? ORDER BY id", String.class, app);
-    assertThat(keys).hasSize(2);
+    assertThat(keys).hasSize(4);
     assertThat(filesInDir()).containsExactlyInAnyOrderElementsOf(keys);
   }
 }

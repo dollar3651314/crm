@@ -53,10 +53,10 @@ class TableOwnershipTest {
       Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"),
       Map.entry("audit_log", "common"), Map.entry("doc_seq", "common"),
       Map.entry("customer", "customer"), Map.entry("customer_notice", "customer"),
-      Map.entry("customer_agreement", "identity"), Map.entry("customer_email_code", "identity"), Map.entry("customer_login_log", "identity"),
+      Map.entry("customer_agreement", "kyc"), Map.entry("customer_email_code", "identity"), Map.entry("customer_login_log", "identity"),
       Map.entry("customer_session", "identity"),
       Map.entry("ib_node", "ib"), Map.entry("promo_link", "ib"),
-      Map.entry("kyc_application", "kyc"), Map.entry("kyc_doc", "kyc"), Map.entry("kyc_reject_item", "kyc"),
+      Map.entry("kyc_application", "kyc"), Map.entry("kyc_doc", "kyc"), Map.entry("kyc_doc_use", "kyc"), Map.entry("kyc_reject_item", "kyc"),
       Map.entry("mail_outbox", "notify"), Map.entry("notice_read", "notify"), Map.entry("notify_template", "notify"), Map.entry("staff_notice", "notify"),
       Map.entry("sales_assignment_log", "sales"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"));

@@ -47,8 +47,7 @@ class PortalRegisterTest extends PortalTestSupport {
     m.put("password", password);
     m.put("country", country);
     m.put("name", "张三");
-    m.put("terms", true);
-    m.put("risk", true);
+    // D1（B2）：注册不再勾协议，不带 terms / risk
     return m;
   }
 
@@ -79,7 +78,8 @@ class PortalRegisterTest extends PortalTestSupport {
     long id = ((Number) c.get("id")).longValue();
     assertThat(jdbc.queryForList("SELECT kind, balance FROM wallet WHERE customer_id = ? ORDER BY kind", id)).hasSize(2)
         .allSatisfy(w -> assertThat(String.valueOf(w.get("balance"))).isEqualTo("0.00"));
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_agreement WHERE customer_id = ?", Integer.class, id)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_agreement WHERE customer_id = ?", Integer.class, id))
+        .as("D1（B2）：协议挪到 KYC 提交时签，注册不写协议记录（以前断言 2 条）").isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", Integer.class, id)).isEqualTo(1);
     // 验证码用过就作废，再拿它注册第二个邮箱不行
     String other = uniqueEmail("reg2");

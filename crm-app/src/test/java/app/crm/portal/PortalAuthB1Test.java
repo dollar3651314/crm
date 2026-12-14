@@ -321,7 +321,7 @@ class PortalAuthB1Test extends PortalTestSupport {
         fs.add(ex.submit(() -> {
           go.await();
           try {
-            auth.register(new PortalAuth.Registration(email, code, PASSWORD, "TH", "张三", null, null, null, null, true, true), PORTAL_IP);
+            auth.register(new PortalAuth.Registration(email, code, PASSWORD, "TH", "张三", null, null, null, null), PORTAL_IP);
             return "OK";
           } catch (BizException e) {
             return e.status() + " " + e.code();

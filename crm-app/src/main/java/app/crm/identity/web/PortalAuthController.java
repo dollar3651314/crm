@@ -47,7 +47,7 @@ public class PortalAuthController {
 
   /** promoVia 只认 LINK（前端 /promo 失败时带上，B1 来源三种）；lang 只认 zh / en（G6） */
   public record RegisterRequest(String email, String code, String password, String country, String name, String promoCode, String promoVia,
-      String lang, Boolean terms, Boolean risk) {}
+      String lang) {}
 
   public record LangRequest(String lang) {}
 
@@ -67,7 +67,7 @@ public class PortalAuthController {
   @PostMapping("/register")
   public ResponseEntity<Map<String, Object>> register(@RequestBody RegisterRequest r, HttpServletRequest req, HttpServletResponse res) {
     PortalAuth.SignedIn in = auth.register(new PortalAuth.Registration(r.email(), r.code(), r.password(), r.country(), r.name(), r.promoCode(),
-        cookie(req, "crm_promo"), r.promoVia(), r.lang(), Boolean.TRUE.equals(r.terms()), Boolean.TRUE.equals(r.risk())), ip(req));
+        cookie(req, "crm_promo"), r.promoVia(), r.lang()), ip(req));
     res.addHeader(HttpHeaders.SET_COOKIE, sessionCookie(in.token()).toString());
     res.addHeader(HttpHeaders.SET_COOKIE, clearCookie("crm_promo").toString());
     return ResponseEntity.ok(body(in));
