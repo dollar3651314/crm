@@ -5,6 +5,7 @@ import app.crm.common.guard.ExcludedCountries;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
+import app.crm.customer.api.CustomerNo;
 import app.crm.customer.api.Customers;
 import app.crm.customer.api.Customers.NewCustomer;
 import app.crm.funds.api.Wallets;
@@ -119,16 +120,14 @@ public class PortalAuthService implements PortalAuth {
     String promoCode = used == null ? null : used.code();
 
     // 建客户到发会话放在一个事务里；验证码校验在上面、事务外（🔴D）。
-    // 客户号、密码哈希也在事务外先算好（PR #23 联合审查 🟡1）：取号是独立事务（REQUIRES_NEW），在事务里取一个请求要占两个连接，
-    // Hikari 10 个连接、Tomcat 20 个线程时十来个人同时注册就把连接池占满、全部卡 30 秒回 500；BCrypt 约 70 毫秒，放在事务里也白占着连接。
-    // 先取的号在后面失败时（邮箱撞了等）作废，单号允许有空洞（DocNoAllocator）
+    // 密码哈希在事务外先算好（PR #23 联合审查 🟡1）：BCrypt 约 70 毫秒，放在事务里白占着连接。
+    // 客户号由 customers.create 在事务里生成（随机、不查库，不借第二个连接；撞号它自己换号重试，用完回 500 不会变成 EMAIL_TAKEN）
     LocalDateTime now = ClockConfig.utc(clock);
-    String customerNo = customers.allocateNo(now);
     String passwordHash = ENCODER.encode(password);
     return tx.execute(status -> {
       long id;
       try {
-        id = customers.create(new NewCustomer(customerNo, r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
+        id = customers.create(new NewCustomer(r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
       } catch (DuplicateKeyException e) {
         throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
       }
@@ -139,7 +138,7 @@ public class PortalAuthService implements PortalAuth {
       codes.consumeAll(emailLc, EmailCodes.REGISTER);
       String no = customers.get(id).no();
       customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
-      mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", no));
+      mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", CustomerNo.display(no)));
       notifyIb(parentIb, no, promoCode);
       return new SignedIn(sessions.issue(id, ip), id, no, salesId);
     });

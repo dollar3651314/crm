@@ -118,7 +118,7 @@ public enum TemplateKey {
       Map.entry("domain", List.of("crm.example.test", "crm.example.test")),
       Map.entry("notAfter", List.of("2026-12-20 00:00 UTC", "2026-12-20 00:00 UTC")),
       Map.entry("minutes", List.of("5", "5")),
-      Map.entry("customerNo", List.of("KH-261209-000001", "KH-261209-000001")),
+      Map.entry("customerNo", List.of("C8M3 QZ7K D2X6", "C8M3 QZ7K D2X6")),
       Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")));
 
   public final String kind;

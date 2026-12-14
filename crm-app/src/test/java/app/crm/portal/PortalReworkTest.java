@@ -125,7 +125,7 @@ class PortalReworkTest extends PortalTestSupport {
     String no = body(r).get("customerNo").asString();
 
     assertThat(mailsTo(ibEmail)).anySatisfy(m -> assertThat(decoded(m)).contains(no));
-    assertThat(mailsTo(email)).anySatisfy(m -> assertThat(decoded(m)).contains(no));
+    assertThat(mailsTo(email)).as("客户本人的欢迎信里是分段显示的客户号（B0）").anySatisfy(m -> assertThat(decoded(m)).contains(app.crm.customer.api.CustomerNo.display(no)));
     assertThat(mailsTo(ibEmail)).as("IB 的信是「有新客户」，不是验证码").allSatisfy(m -> assertThat(decoded(m)).doesNotContain("验证码"));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", Integer.class, ibCustomer))
         .isEqualTo(1);
