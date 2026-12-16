@@ -64,6 +64,15 @@ public class SalesRepo implements SalesRules {
     return sales;
   }
 
+  @Override
+  public void newSegment(long customerId, Long salesId, String source) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    jdbc.update("UPDATE sales_assignment_log SET effective_to_mt5_utc = ? WHERE customer_id = ? AND effective_to_mt5_utc IS NULL", now, customerId);
+    jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
+        + " VALUES (?,?,?,?,NULL,?)", customerId, salesId, source, now, now);
+    jdbc.update("UPDATE customer SET sales_id = ?, updated_at = ? WHERE id = ?", salesId, now, customerId);
+  }
+
   private boolean exists(long staffId) {
     List<Long> l = jdbc.query("SELECT id FROM staff WHERE id = ?", (rs, i) -> rs.getLong(1), staffId);
     return !l.isEmpty();

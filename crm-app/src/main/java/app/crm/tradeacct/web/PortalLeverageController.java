@@ -1,0 +1,114 @@
+package app.crm.tradeacct.web;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
+import app.crm.admin.api.RequiresPermission;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.web.ClientIp;
+import app.crm.common.web.Paging;
+import app.crm.identity.api.PortalCustomerId;
+import app.crm.tradeacct.internal.MtLeverageService;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 门户改杠杆（B2-4）：提交进审批，查询自己的单。 */
+@RestController
+@RequestMapping("/api/portal/leverage")
+public class PortalLeverageController {
+  private final MtLeverageService service;
+
+  public PortalLeverageController(MtLeverageService service) {
+    this.service = service;
+  }
+
+  public record Apply(long login, int leverage, String reason) {}
+
+  @GetMapping
+  public Map<String, Object> list() {
+    Map<String, Object> m = new LinkedHashMap<>();
+    // 🔴1：门户不给自增 id / LEV 单号，只给登录号、前后杠杆、状态、时间
+    m.put("orders", service.orders(PortalCustomerId.current(), false, null, 50).stream().map(r -> {
+      Map<String, Object> o = new LinkedHashMap<>();
+      o.put("login", r.get("login"));
+      o.put("from", r.get("from"));
+      o.put("to", r.get("to"));
+      o.put("status", r.get("status"));
+      o.put("createdAt", r.get("createdAt"));
+      o.put("finishedAt", r.get("finishedAt"));
+      return o;
+    }).toList());
+    return m;
+  }
+
+  @PostMapping
+  public Map<String, Object> apply(@RequestBody Apply req, HttpServletRequest http) {
+    Map<String, Object> r = service.apply(PortalCustomerId.current(), req.login(), req.leverage(), req.reason(), ClientIp.of(http));
+    // 🔴1：提交结果只给前后杠杆和状态，不回 orderId / orderNo / approvalId
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("from", r.get("from"));
+    m.put("to", r.get("to"));
+    // 档位内直接改（R-15-01），档位外等审核
+    boolean direct = Boolean.TRUE.equals(r.get("direct"));
+    m.put("status", direct ? "PROCESSING" : "PENDING");
+    m.put("message", direct ? "已提交，正在修改" : "已提交，等待审核");
+    return m;
+  }
+}
+
+/** 后台改杠杆单（B2-4）：列表 SP-03 可看；状态不明人工核对 / 标结果要 SP-09。 */
+@RestController
+@RequestMapping("/api/admin/mt/leverage")
+class AdminLeverageController {
+  private final MtLeverageService service;
+  private final Audit audit;
+
+  AdminLeverageController(MtLeverageService service, Audit audit) {
+    this.service = service;
+    this.audit = audit;
+  }
+
+  @NoDataScope("改杠杆单：审批/核对队列按单据状态取，审核人不按客户数据范围")
+  @GetMapping("/orders")
+  @RequiresPermission("SP-03")
+  public Paging.Page<Map<String, Object>> orders(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
+    List<Map<String, Object>> rows = service.orders(0, true, before, p.size() + 1);
+    boolean more = rows.size() > p.size();
+    List<Map<String, Object>> items = more ? rows.subList(0, p.size()) : rows;
+    String next = more && !items.isEmpty() ? String.valueOf(items.get(items.size() - 1).get("id")) : null;
+    return new Paging.Page<>(items, items.size(), p.size(), next, Map.of());
+  }
+
+  @PostMapping("/orders/{id}/check")
+  @RequiresPermission("SP-09")
+  public Map<String, Object> check(@PathVariable long id, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    Map<String, Object> r = service.check(id);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_leverage_order", String.valueOf(id), "核对改杠杆结果",
+        Map.of(), Map.of("status", r.get("status")), Map.of(), ClientIp.of(req), null, true));
+    return r;
+  }
+
+  @PostMapping("/orders/{id}/manual")
+  @RequiresPermission("SP-09")
+  public Map<String, Object> manual(@PathVariable long id, @RequestBody Map<String, String> body, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    String status = body == null ? null : body.get("status");
+    service.manual(id, status);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_leverage_order", String.valueOf(id), "人工标改杠杆结果",
+        Map.of(), Map.of("status", status == null ? "" : status.toUpperCase()), Map.of(), ClientIp.of(req), null, true));
+    return Map.of("ok", true);
+  }
+}

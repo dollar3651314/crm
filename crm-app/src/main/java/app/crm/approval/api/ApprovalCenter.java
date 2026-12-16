@@ -160,6 +160,27 @@ public class ApprovalCenter {
   /** 同上；deadlineMinutes 不为空时截止 = 现在 + 这么多分钟（可以是负数 = 已超时），只有测试类型能用、只能是 {@link #TEST_DEADLINE_MINUTES} 里的 */
   public long create(String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName, Actor actor,
       String ip, Integer deadlineMinutes) {
+    return doCreate(null, type, refId, summary, payloadJson, initiatorType, initiatorId, initiatorName, actor, ip, deadlineMinutes);
+  }
+
+  /**
+   * 事务外先取一个审批单号（项目地图第 4 节第 33 条：取号是 {@code REQUIRES_NEW}，在业务事务里取会一个请求占两个连接）。
+   * 取了没用上（业务判重失败）只是空一个号。在事务里调直接抛。
+   */
+  public String allocateNo() {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("审批单号要在事务外取（第 33 条）");
+    return docNo.next(DocNo.Type.APR, ServerTime.serverDay(now().toInstant(ZoneOffset.UTC)));
+  }
+
+  /** 用事务外取好的单号（{@link #allocateNo}）建单；别的和 {@link #create(String, String, String, String, String, Long, String, Actor, String)} 一样 */
+  public long createWithNo(String no, String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName,
+      Actor actor, String ip) {
+    if (no == null || no.isBlank()) throw new IllegalArgumentException("审批单号为空");
+    return doCreate(no, type, refId, summary, payloadJson, initiatorType, initiatorId, initiatorName, actor, ip, null);
+  }
+
+  private long doCreate(String preNo, String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName,
+      Actor actor, String ip, Integer deadlineMinutes) {
     requireTx();
     TypeRow t = repo.type(type);
     if (t != null && t.testOnly() && production) throw new BizException(403, "TEST_TYPE_IN_PRODUCTION", "测试审批类型只在测试环境能用");
@@ -172,7 +193,7 @@ public class ApprovalCenter {
       if (!TEST_DEADLINE_MINUTES.contains(deadlineMinutes)) throw new BizException(400, "BAD_DEADLINE", "截止时间只能选 24 小时后、3 小时后、1 小时前已超时");
     }
     LocalDateTime now = now();
-    String no = docNo.next(DocNo.Type.APR, ServerTime.serverDay(now.toInstant(ZoneOffset.UTC)));
+    String no = preNo != null ? preNo : docNo.next(DocNo.Type.APR, ServerTime.serverDay(now.toInstant(ZoneOffset.UTC)));
     LocalDateTime deadline = now.plusMinutes(deadlineMinutes != null ? deadlineMinutes : k.row().deadlineMinutes());
     long id = repo.insert(no, type, refId == null ? no : refId, s, payloadJson, initiatorType, initiatorId, initiatorName, deadline, now);
     Map<String, Object> after = new LinkedHashMap<>();

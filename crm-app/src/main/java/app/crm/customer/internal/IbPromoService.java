@@ -1,0 +1,120 @@
+package app.crm.customer.internal;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * IB 账号归属与默认上级（B2-6）。第 2 轮 🔴E：不再自建 promo_code 表，推广码沿用 ib 模块的 {@code PromoCodes}（码跟 IB 节点走）。
+ * 🔴F：换归属先建 {@code MT_OWN} 审批单，IB-03 通过后才关旧段、开新段。
+ */
+@Service
+public class IbPromoService {
+  public static final String DEFAULT_PARENT_KEY = "IB_DEFAULT_PARENT";
+  public static final String OWNER_TYPE = "MT_OWN";
+
+  private final JdbcTemplate jdbc;
+  private final Audit audit;
+  private final ApprovalCenter approvals;
+  private final Clock clock;
+
+  public IbPromoService(JdbcTemplate jdbc, Audit audit, @Lazy ApprovalCenter approvals, Clock clock) {
+    this.jdbc = jdbc;
+    this.audit = audit;
+    this.approvals = approvals;
+    this.clock = clock;
+  }
+
+  private void requireIb(long ibId) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM ib_node WHERE id = ? AND status = 'ACTIVE'", Integer.class, ibId);
+    if (n == null || n == 0) throw new BizException(404, "IB_NOT_FOUND", "IB 不存在或已暂停");
+  }
+
+  public String defaultParent() {
+    List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key = ?", (rs, i) -> rs.getString(1), DEFAULT_PARENT_KEY);
+    return v.isEmpty() ? "" : v.get(0);
+  }
+
+  @Transactional
+  public void setDefaultParent(AdminContext ctx, String customerNo, String reason) {
+    Long id = null;
+    if (customerNo != null && !customerNo.isBlank()) {
+      List<Long> ids = jdbc.queryForList("SELECT id FROM customer WHERE customer_no = ?", Long.class, customerNo.strip());
+      if (ids.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户号不存在");
+      id = ids.get(0);
+      Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", Integer.class, id);
+      if (n == null || n == 0) throw new BizException(400, "NOT_AN_IB", "这个客户还不是 IB");
+    }
+    jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE param_value = VALUES(param_value), updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)",
+        DEFAULT_PARENT_KEY, id == null ? "" : String.valueOf(id), ClockConfig.utc(clock), ctx.staffId());
+    audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), "IB 结构", "sys_param", DEFAULT_PARENT_KEY, "改默认上级",
+        Map.of("value", defaultParent()), Map.of("value", id == null ? "" : id), Map.of(), ctx.ip(), reason, true));
+  }
+
+  /** 账号当前归属；没有段返回 null */
+  public Map<String, Object> owner(long login) {
+    List<Map<String, Object>> rows = jdbc.query(
+        "SELECT o.login, o.ib_id, c.name AS ib_name, o.effective_from FROM ib_account_owner o JOIN ib_node n ON n.id = o.ib_id"
+            + " JOIN customer c ON c.id = n.customer_id WHERE o.login = ? AND o.effective_to IS NULL",
+        (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("login", rs.getLong(1));
+          m.put("ibId", rs.getLong(2));
+          m.put("ibName", rs.getString(3));
+          m.put("effectiveFrom", String.valueOf(rs.getTimestamp(4).toLocalDateTime()));
+          return m;
+        }, login);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  public List<Map<String, Object>> accountsOf(long ibId) {
+    return jdbc.query("SELECT login, effective_from FROM ib_account_owner WHERE ib_id = ? AND effective_to IS NULL ORDER BY login",
+        (rs, i) -> Map.of("login", rs.getLong(1), "effectiveFrom", String.valueOf(rs.getTimestamp(2).toLocalDateTime())), ibId);
+  }
+
+  /** 换上级 / 改单个账号归属（IB-02 发起）：只建审批单，IB-03 通过后才生效（🔴F） */
+  @Transactional
+  public Map<String, Object> assignOwner(AdminContext ctx, long login, long ibId, String reason) {
+    requireIb(ibId);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE login = ?", Integer.class, login);
+    if (n == null || n == 0) throw new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在");
+    String why = reason == null ? "" : reason.strip();
+    if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "换归属要写原因");
+    jdbc.update("INSERT INTO ib_owner_request (login, ib_id, status, reason, created_by, created_at) VALUES (?,?,'PENDING',?,?,?)",
+        login, ibId, why, ctx.staffId(), ClockConfig.utc(clock));
+    long reqId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    Map<String, Object> before = owner(login);
+    approvals.create(OWNER_TYPE, String.valueOf(reqId), "账号 " + login + " 归属改为 " + ibId + "（申请 " + reqId + "）",
+        "{\"login\":" + login + ",\"ibId\":" + ibId + "}", "STAFF", ctx.staffId(), ctx.name(),
+        new Actor(Audit.ActorType.STAFF, ctx.staffId(), ctx.name()), ctx.ip());
+    audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), "IB 结构", "ib_account_owner", String.valueOf(login), "申请改账号归属",
+        before == null ? Map.of() : Map.of("ibId", before.get("ibId")), Map.of("ibId", ibId), Map.of("request", reqId), ctx.ip(), why, true));
+    return Map.of("status", "PENDING", "login", login);
+  }
+
+  /** 审批通过后真正写段（MtOwnerApprovalHandler 调，同一个事务） */
+  public void applyOwner(long requestId, long login, long ibId) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    jdbc.update("UPDATE ib_account_owner SET effective_to = ? WHERE login = ? AND effective_to IS NULL", now, login);
+    jdbc.update("INSERT INTO ib_account_owner (login, ib_id, effective_from, effective_to, created_at) VALUES (?,?,?,NULL,?)", login, ibId, now, now);
+    jdbc.update("UPDATE ib_owner_request SET status='APPROVED', finished_at=? WHERE id=?", now, requestId);
+    audit.write(new Audit.Entry(Actor.system(), "IB 结构", "ib_account_owner", String.valueOf(login), "改账号归属生效",
+        Map.of(), Map.of("ibId", ibId), Map.of("request", requestId), null, null, true));
+  }
+
+  public void finishRequest(long requestId, String status) {
+    jdbc.update("UPDATE ib_owner_request SET status=?, finished_at=? WHERE id=? AND status='PENDING'", status, ClockConfig.utc(clock), requestId);
+  }
+}

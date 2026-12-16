@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.Customers;
 import app.crm.notify.api.TemplateKey;
 import jakarta.servlet.http.Cookie;
 import java.lang.reflect.RecordComponent;
@@ -116,6 +117,13 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
 
   String noOf(long id) {
     return jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, id);
+  }
+
+  /** 某个 MT5 账号"改 MT5 主密码 / 只读密码"的审计条数（result 不为空时只数这个结果的） */
+  long mtPasswordAudits(long login, String result) {
+    String sql = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_account' AND object_id = ? AND action IN ('改 MT5 主密码', '改 MT5 只读密码')";
+    if (result == null) return jdbc.queryForObject(sql, Long.class, String.valueOf(login));
+    return jdbc.queryForObject(sql + " AND JSON_UNQUOTE(JSON_EXTRACT(after_json, '$.result')) = ?", Long.class, String.valueOf(login), result);
   }
 
   @Test
@@ -252,6 +260,74 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("POST /api/portal/auth/logout", b, postJson("/api/portal/auth/logout", Map.of(), sessionB)).andExpect(status().isOk());
     assertThat(sessionA2).isNotNull();
 
+    // ---- B2-3 交易账号（含账号类型）、B2-4 改杠杆（外包门户接口，我方补登记；第 2 轮推广页接口已删）：用已认证的 IB 登录
+    Cookie sessionIb = postJson("/api/portal/auth/login", Map.of("email", ibEmail, "password", PASSWORD)).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+    assertThat(sessionIb).as("IB 登录拿到会话").isNotNull();
+    call("GET /api/portal/accounts/types", ib, getAs("/api/portal/accounts/types", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts/types", null, getAs("/api/portal/accounts/types")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts", null, getAs("/api/portal/accounts")).andExpect(status().isUnauthorized());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "NO_SUCH_TYPE", "leverage", 100), sessionIb)).andExpect(status().is4xxClientError());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isConflict()); // 还没过 KYC
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
+    customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
+    // 测试里没配网关地址：开户按"确定没发出"退回，照样扫回应
+    call("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isOk()); // 种子客户没填姓名：审计按客户号兜底（第 2 轮 🔴I），不再 500
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    // 号池是全库共用的（LoginPoolDbTest 假定全是空闲）：把这次开户占掉的号还回去
+    jdbc.update("UPDATE mt_login_pool SET status = 'FREE', reserved_at = NULL, sent_at = NULL, used_at = NULL, void_reason = NULL, opened_order_id = NULL"
+        + " WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id = ? AND login IS NOT NULL)", ib);
+
+    // 改杠杆两条路都走一遍：档位内直接发（STANDARD 的 200），档位外进审批（300）。两个账号，免得第一张单没结束挡住第二张
+    // 种子客户没填姓名：审批发起人按客户号兜底（第 3 轮 🔴I），不再给 IB 补姓名
+    assertThat(jdbc.queryForObject("SELECT name FROM customer WHERE id = ?", String.class, ib)).as("IB 没填姓名").isNull();
+    long mtLogin = 9_000_000L + Math.floorMod(System.nanoTime(), 900_000L);
+    long mtLogin2 = mtLogin + 1;
+    for (long l : List.of(mtLogin, mtLogin2)) {
+      jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, account_type_code, leverage, balance, credit, status, synced_at)"
+          + " VALUES (?, ?, ?, 'STANDARD', 100, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3))", l, ib, "real\\standard");
+    }
+    err("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 100, "reason", "杠杆没变"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login = ?", Long.class, mtLogin)).as("改杠杆被拒：没建单").isZero();
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 200, "reason", "编号契约"), sessionIb))
+        .andExpect(status().isOk());
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin2, "leverage", 300, "reason", "编号契约·审批"), sessionIb))
+        .andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type = 'MT_LEV' AND ref_id IN (SELECT order_no FROM mt_leverage_order WHERE login = ?)",
+        Long.class, mtLogin2)).as("档位外的进了审批").isEqualTo(1L);
+    call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
+    // 有账号快照后再查一次账号列表（账号行要出现，且只带类型代码 / 名称，不带 MT5 组名）
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.accounts[?(@.login == " + mtLogin + ")].type").value("STANDARD"));
+
+    // CU-08 改 MT5 密码：别人的 / 不存在的登录号 404，类型不对、密码太弱 400；本人账号在测试里没网关 → 502，照样扫回应
+    // 被拒的 4 次都在调网关之前：不记审计（只有真去改了才记，成功失败都记）
+    String pw = "/api/portal/accounts/%d/password";
+    long pwBefore = mtPasswordAudits(mtLogin, null);
+    long otherBefore = mtPasswordAudits(1L, null);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(1L), Map.of("type", "main", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(mtPasswordAudits(1L, null)).as("别人的 / 不存在的账号：不记审计").isEqualTo(otherBefore);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "trade", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("类型不对：不记审计").isEqualTo(pwBefore);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "main", "password", "short"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("密码太弱：不记审计").isEqualTo(pwBefore);
+    err("POST /api/portal/accounts/{login}/password", null, postJson(pw.formatted(mtLogin), Map.of("type", "main", "password", "Abcdef12")))
+        .andExpect(status().isUnauthorized());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("没登录：不记审计").isEqualTo(pwBefore);
+    long failedBefore = mtPasswordAudits(mtLogin, "FAILED");
+    call("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "investor", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().is5xxServerError());
+    assertThat(mtPasswordAudits(mtLogin, "FAILED")).as("真去改了（这里没配网关、没改成）：记一条结果 FAILED 的审计").isEqualTo(failedBefore + 1);
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();
@@ -280,6 +356,15 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
       for (var m : mailsTo(e.getKey())) scanMail("mail→" + who, e.getKey(), decoded(m), e.getValue(), nos, found);
       for (var n : jdbc.queryForList("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ?", e.getValue())) {
         for (Object v : n.values()) LeakScan.scanText("notice→" + who, String.valueOf(v), e.getValue(), nos, found);
+      }
+    }
+    // B2-3：门户不出现 MT5 组名（原样或 JSON 转义后的反斜杠），只给我方的类型代码 / 名称
+    List<String> groups = jdbc.queryForList("SELECT mt_group FROM mt_account_type UNION SELECT group_name FROM mt_account WHERE customer_id = ?", String.class, ib);
+    assertThat(groups).as("有组名可查").isNotEmpty();
+    for (Call c : calls) {
+      String body = c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+      for (String g : groups) {
+        assertThat(body).as(c.endpoint() + " 回应里不能有 MT5 组名 " + g).doesNotContain(g).doesNotContain(g.replace("\\", "\\\\"));
       }
     }
     Set<String> unexpected = new TreeSet<>(found);

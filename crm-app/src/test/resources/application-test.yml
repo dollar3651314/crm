@@ -5,6 +5,11 @@ spring:
     # 运行账号和迁移账号分开（和服务器一样）：CI 的 backend job 先用 root 建好这两个账号，本机照 CI 那一步建
     username: ${CRM_DB_USER:crm_app}
     password: ${CRM_DB_PASSWORD:}
+    hikari:
+      # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）
+      maximum-pool-size: 5
+      minimum-idle: 0
+      idle-timeout: 10000
   flyway:
     user: ${CRM_DB_MIGRATE_USER:crm_migrate}
     password: ${CRM_DB_MIGRATE_PASSWORD:}
@@ -33,6 +38,11 @@ crm:
   admin:
     # "越权·★"补记不自己跑（用例手动调 StarRefusalAudit.flushExpired / flushAll，结果确定）
     star-audit-flush-ms: 3600000
+  mt:
+    # MT5 开户 / 改杠杆的恢复扫描不自己跑（用例手动调 MtOpenService.markStale / recheckUnknown、MtLeverageService.scanStale，结果确定）；
+    # 主配置是启动 30 秒后第一轮（MtOpenJob、MtLeverageJob），接线由 MtRecoveryJobsTest 核对
+    open-scan-initial-delay-ms: 3600000
+    leverage-scan-initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
   doc:

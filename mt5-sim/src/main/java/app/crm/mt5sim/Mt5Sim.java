@@ -167,6 +167,12 @@ public class Mt5Sim {
    */
   public synchronized Map<String, Object> balance(long login, int type, double amount, String comment, boolean checkMargin,
       String source) {
+    return balance(login, type, amount, comment, checkMargin, source, null);
+  }
+
+  /** 余额操作；visibleAfterSeconds > 0 时钱先入账、成交晚 N 秒才出现在查询结果里（模拟延迟成交、对账靠轮询补）。 */
+  public synchronized Map<String, Object> balance(long login, int type, double amount, String comment, boolean checkMargin,
+      String source, Long visibleAfterSeconds) {
     Model.User u = user(login);
     if (type != Model.DEAL_BALANCE && type != Model.DEAL_CREDIT) throw new Mt5Error(Mt5Error.PARAMS, "type 只支持 2（余额）和 3（赠金）");
     if (amount == 0 || !Double.isFinite(amount)) throw new Mt5Error(Mt5Error.PARAMS, "金额要是非 0 的有限数");
@@ -188,7 +194,10 @@ public class Mt5Sim {
     d.profit = round2(amount);
     d.comment = c;
     deals.add(d);
-    publishDeal(d, source);
+    long after = visibleAfterSeconds == null ? 0 : Math.max(0L, visibleAfterSeconds);
+    d.visibleAtUtcMs = after <= 0 ? 0 : clock.nowUtc().toEpochMilli() + after * 1000;
+    if (d.visibleAtUtcMs == 0) publishDeal(d, source);
+    else if ("on_visible".equals(delayedEvents)) pendingEvents.add(d);
     Map<String, Object> answer = new LinkedHashMap<>();
     answer.put("ticket", d.deal);
     return answer;

@@ -3,7 +3,7 @@
 # 本机、CI 从源码构建时再叠一层 compose.build.yml：
 #   docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
 # 命名一律 crm- 开头（compose 项目名 crm、网络、数据卷），和同一台机器上的其他项目分开（开发计划 DP-2 第 ③ 条）。
-# 密钥：这里没有任何值。CRM_DB_PASSWORD、CRM_DB_MIGRATE_PASSWORD、CRM_TOTP_KEY 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用。
+# 密钥：这里没有任何值。CRM_DB_PASSWORD、CRM_DB_MIGRATE_PASSWORD、CRM_TOTP_KEY、GATEWAY_SERVICE_TOKEN 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用。
 # 数据库两个账号（PR #8 测试审查 🔴1）：迁移账号 crm_migrate（crm 库全部权限，只在 crm-app 启动跑迁移时用）、运行账号 crm（迁移跑完按表授权：
 #   普通表 SELECT / INSERT / UPDATE / DELETE，审计表只有 SELECT / INSERT；没有库级权限，TRUNCATE、DROP、ALTER、建删触发器都做不了）。
 #   两个账号由下面 configs 里的初始化脚本在第一次建库时建（mysql 镜像的 /docker-entrypoint-initdb.d）；已经建过库的数据卷不会再跑，要按项目地图第 9 条手动改。
@@ -12,15 +12,16 @@
 #   测试服怎么进来（宿主机反向代理 / SSH 隧道）等 Amos 定；在那之前，经 Docker 端口映射进来的请求在 crm-app 看来都是网桥网关地址（CRM_NET_GATEWAY），
 #   crm-app 认得出"取不到真实 IP"：生产拒绝登录并告警，测试环境放行并告警（白名单、按 IP 限次这时按网关地址算，不可靠）。
 # 第三方镜像钉到版本 + digest（运维安全审查 🟡2）；自己的镜像地址由 .env 给（第 1 批定镜像仓库），不填时用本机构建的 :local。
-# 内存（开发计划 DP-2 第 ⑦ 条、C75）：整套合计 ≤ 950 MB（测试服可用约 1,050 MB 减 Docker 预留；Amos 2026-12-09 定测试服整台给 crm 后暂时保留，测试服实测后再议）。
+# 内存（开发计划 DP-2 第 ⑦ 条、C75）：整套合计 ≤ 966 MB（测试服可用约 1,050 MB 减 Docker 预留；Amos 2026-12-09 定测试服整台给 crm 后暂时保留 950，测试服实测后再议；
+#   Amos 2026-12-16 定（PR #38 e2e 真开户后元空间 OOM）：crm-app 元空间上限 80m → 96m、容器上限 300m → 316m，合计 950 → 966，其他容器不变）。
 #   每个容器 mem_limit = memswap_limit（不用交换分区：JVM 被换出去会卡死 GC，宁可超限被杀重启）；
 #   JVM 各区（堆、元空间、代码缓存、直接内存、线程栈）显式写在 JAVA_TOOL_OPTIONS，按 2 核算；数都能在 .env 改（CRM_MEM_*、CRM_JVM_*）。
 #   每个 JVM 都按"堆 + 元空间 + 代码缓存 + 直接内存 + 线程数 × 栈 + 约 30 MB 本机开销 ≤ mem_limit"定（PR #6 运维安全 🔴1）：
 #   JVM 先在自己的上限处报 OOM 并退出（ExitOnOutOfMemoryError），不等内核按 cgroup 杀；Tomcat 线程数也封顶（SERVER_TOMCAT_THREADS_MAX）。
-#     crm-app    128 + 80 + 32 + 8 + 40 × 0.5 + 30 = 298 ≤ 300
+#     crm-app    128 + 96 + 32 + 8 + 40 × 0.5 + 30 = 314 ≤ 316（元空间 PR #38 真开户后实测已用约 64～65 MB，后续类加载顶破 80，Amos 2026-12-16 定放到 96）
 #     mt-gateway  64 + 52 + 28 + 8 + 36 × 0.25 + 30 = 191 ≤ 192（代码缓存实测 20 MB，满了只会停 JIT、悄悄变慢，所以从元空间挪 4 MB 给它；元空间实测 38）
 #     mt5-sim     56 + 56 + 16 + 4 + 36 × 0.25 + 30 = 171 ≤ 176（只做测试替身：只开 C1 编译器，代码缓存小）
-#   分配：mysql 256 + crm-app 300 + mt-gateway 192 + mt5-sim 176 + redis 10 + web 16 = 950（第 1 批加 Redis）。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
+#   分配：mysql 256 + crm-app 316 + mt-gateway 192 + mt5-sim 176 + redis 10 + web 16 = 966（第 1 批加 Redis；crm-app 316 是 Amos 2026-12-16 定，PR #38）。实测方法和结果见项目地图第 4 节第 13 条（scripts/measure-memory.sh）。
 #   .env 里改了 CRM_JVM_*（整串替换默认值）或 CRM_MEM_* 就要按 scripts/measure-memory.sh 的说明重测，`crm update` 每次会提醒。
 #   mysql 自己的内存用启动参数压住（照 Trading deploy/kit 的实测参数）；mysqldump 跑在 mysql 容器里，也算进它的上限。
 #   redis 只放登录限次计数、验证码限次、后台会话最后活动时刻（都带过期时间，丢了有兜底），不落盘；数据上限 3 MB（第 1 批 C 压测后从 4 MB 降下来，见下面 redis 的说明），写满不清键（noeviction，见下面 redis 的说明）。
@@ -95,6 +96,9 @@ services:
       GATEWAY_ADDRESS: 0.0.0.0
       SERVER_TOMCAT_THREADS_MAX: "16"
       MT5_URL: http://mt5-sim:8095
+      # crm-app 调网关要带的服务令牌（两边同一个值）：服务器上 crm install / crm update 在 .env 里生成，CI 每次随机生成；仓库里没有值。
+      # 没有它网关对 crm-app 一律回 503，开户、改杠杆、改密码全走不通（B2-2～B2-8 第 3 轮：以前 compose 没传，e2e 也没真开过户）
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
     depends_on: [mt5-sim]
     mem_limit: ${CRM_MEM_GATEWAY:-192m}
     memswap_limit: ${CRM_MEM_GATEWAY:-192m}
@@ -128,7 +132,7 @@ services:
   crm-app:
     image: ${CRM_APP_IMAGE:-crm-app:local}
     environment:
-      JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=80m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
       SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging}
       CRM_DB_URL: jdbc:mysql://mysql:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
       CRM_DB_USER: crm
@@ -156,6 +160,7 @@ services:
       # 会话 Cookie 带不带 Secure：测试服开了 HTTPS（deploy/compose.public.yml）后在 .env 填 true；本机、CI 是 HTTP，默认 false
       CRM_COOKIE_SECURE: ${CRM_COOKIE_SECURE:-false}
       CRM_GATEWAY_URL: http://mt-gateway:8090
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis
       # 邮件发到 mt5-sim 里的假邮箱（明文 SMTP、不登录）；生产不许指向 mt5-sim（ProductionGuard）
@@ -186,8 +191,8 @@ services:
       retries: 3
     # 被 cgroup 杀掉（比如上传把内存打满、exit 137）后自己起来，不用等 crm update 的下一分钟（第 2 轮审查 🔴E，Amos 2026-12-12 定）
     restart: unless-stopped
-    mem_limit: ${CRM_MEM_APP:-300m}
-    memswap_limit: ${CRM_MEM_APP:-300m}
+    mem_limit: ${CRM_MEM_APP:-316m}
+    memswap_limit: ${CRM_MEM_APP:-316m}
     networks: [crm-net]
   web:
     image: ${CRM_WEB_IMAGE:-crm-web:local}
@@ -209,7 +214,7 @@ services:
       retries: 3
     # 被 cgroup 杀掉（exit 137，CI run 49093327289 里上传连发时出过）后自己起来，不用等 crm update 的下一分钟；和 crm-app 一样（PR #28 复审）
     restart: unless-stopped
-    # 16 MB 不变（整套合计仍是 950）：证件上传不再由 Nginx 先缓冲进临时文件（web/nginx.conf），实测见项目地图第 4 节第 13 条
+    # 16 MB 不变（整套合计 966：2026-12-16 只放宽了 crm-app）：证件上传不再由 Nginx 先缓冲进临时文件（web/nginx.conf），实测见项目地图第 4 节第 13 条
     mem_limit: ${CRM_MEM_WEB:-16m}
     memswap_limit: ${CRM_MEM_WEB:-16m}
     networks:

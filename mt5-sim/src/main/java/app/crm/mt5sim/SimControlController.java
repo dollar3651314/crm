@@ -93,7 +93,7 @@ public class SimControlController {
   public Map<String, Object> adminBalance(@RequestBody Map<String, Object> b) {
     Object c = b.getOrDefault("comment", "manual");
     return WebApiController.ok(sim.balance(num(b, "login").longValue(), Model.DEAL_BALANCE, num(b, "amount").doubleValue(),
-        c.toString(), false, "manager"));
+        c.toString(), false, "manager", lng(b, "visibleAfterSeconds")));
   }
 
   /** MT5 后台直接改组 / 杠杆 / 备注（不经过 crm）：{login, group?, leverage?, comment?} */

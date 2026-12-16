@@ -22,6 +22,9 @@ public interface SalesRules {
    */
   Long firstSegment(long customerId, Long promoSalesId, String country);
 
+  /** 换销售/交接时补一段：先关当前段（effective_to），再开新段（起点用注入时钟的 MT5 UTC 秒） */
+  void newSegment(long customerId, Long salesId, String source);
+
   /** 客户经理（门户"我的"显示，G6）：在职销售的姓名、邮箱 */
   record Manager(String name, String email) {}
 
