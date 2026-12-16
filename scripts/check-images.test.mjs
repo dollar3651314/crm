@@ -34,3 +34,17 @@ test('绕过：只放过自己镜像的变量写法；第三方镜像借变量�
   assert.match(checkRefs(imageRefs('Dockerfile', 'ARG BASE=nginx\nFROM ${BASE}')).join(), /用变量指定镜像/);
   assert.deepEqual(checkRefs(imageRefs('compose.yml', '    image: ${CRM_MT5_SIM_IMAGE:-crm-mt5-sim:local}')), []);
 });
+
+test('绕过：Dockerfile 里 # syntax=、COPY --from=、RUN --mount=…from= 写的镜像也要钉死（PR #30 第 2 轮 🟡3）', () => {
+  const df = `# syntax=docker/dockerfile:1\nFROM eclipse-temurin:25-jre@sha256:${D1} AS build\nCOPY --from=mysql:8.4.5 /x /y\nRUN --mount=type=bind,from=redis:7,source=/a,target=/b true\nCOPY --from=build /app /app\nCOPY --from=0 /a /b\n`;
+  const refs = imageRefs('crm-app/Dockerfile', df).map((r) => r.ref);
+  assert.deepEqual(refs, ['docker/dockerfile:1', `eclipse-temurin:25-jre@sha256:${D1}`, 'mysql:8.4.5', 'redis:7']);
+  const problems = checkRefs(imageRefs('crm-app/Dockerfile', df)).join('\n');
+  for (const r of ['docker/dockerfile:1', 'mysql:8.4.5', 'redis:7']) assert.match(problems, new RegExp(`${r.replace(/[.]/g, '\\.')} 没有钉到`), r);
+});
+
+test('Dockerfile.prod、Containerfile 也算 Dockerfile；yml 里的 --from= 不算', () => {
+  assert.equal(imageRefs('web/Dockerfile.prod', 'COPY --from=nginx:1 /a /b').length, 1);
+  assert.equal(imageRefs('x/Containerfile', '# syntax=docker/dockerfile:1').length, 1);
+  assert.equal(imageRefs('.github/workflows/ci.yml', '      - run: docker build --from=x .').length, 0);
+});

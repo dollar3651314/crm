@@ -41,7 +41,11 @@ test('AC-16-53 AC-16-54 AC-16-56 新建测试审批单 → 截止前 4 小时内
   const ctx = await browser.newContext();
   const p2 = await ctx.newPage();
   await login(p2, k);
-  await expect(p2.getByTestId('home-approvals')).toBeVisible();
+  // 第 1 批 D4-b 起首页待办换成原型的"现在最该做的事 + 其余待办"：审批合成一条"待领取审批单 N 张"（在 hero 或其余待办里），按钮"去审批中心领取"；菜单"首页待办"带角标
+  const approvalTodo = p2.locator('[data-testid=hero-title], [data-testid=todo-row]').filter({ hasText: /待领取审批单 \d+ 张/ });
+  await expect(approvalTodo).toHaveCount(1);
+  await expect(p2.getByRole('button', { name: '去审批中心领取' })).toBeVisible();
+  await expect(p2.getByTestId('home-badge')).toBeVisible();
   for (const [shift, state, text] of [
     ['INTERVAL 5 HOUR', 'NORMAL', /^剩 4 小时/],
     ['INTERVAL 3 HOUR', 'ORANGE', /^剩 2 小时/],

@@ -12,6 +12,7 @@ import { Prefs } from './Prefs';
 import { api } from '../api';
 import { useMe, usePermNotice } from '../auth/me';
 import { useApprovalBadge } from '../pages/HomePage';
+import { TodoProvider, useTodoLoader } from '../pages/homeTodos';
 import { useNoticeBadge } from '../pages/NoticePage';
 import { clearListState } from '../listState';
 
@@ -20,6 +21,8 @@ import { clearListState } from '../listState';
  * 后台外壳（照 Trading web/admin 的 AppLayout 结构，外观照原型 v6）：左侧深色菜单（分组、当前页高亮、角标），
  * 顶栏（手机上的菜单按钮、当前页名、服务器时区标记、通知铃铛和未读数、语言、主题；手机宽度下语言、主题在侧栏底部），右边是页面。
  * 顶栏右边是登录的员工名和"退出"（第 1 批 B）。铃铛的未读数是自己的站内信未读条数（第 1 批 D3a，每分钟重取；点进通知中心）；审批中心的角标是待领取的单数（第 1 批 D2）。
+ * 首页待办的角标是待办件数（原型菜单"首页待办"右边的红数字；第 1 批 D4-b）：待办在这里取一次，经 TodoProvider 给首页，角标和首页列表是同一次请求的结果，
+ * 每分钟一次、打开首页时、审批或提醒邮箱改了以后一起重取（审批中心的角标也跟着同一时刻重取）。
  */
 export function AppLayout() {
   const { t, i18n } = useTranslation();
@@ -33,6 +36,8 @@ export function AppLayout() {
   const notice = usePermNotice();
   const navigate = useNavigate();
   const approvalsN = useApprovalBadge();
+  const todos = useTodoLoader(!!me, true);
+  const todoN = todos.data?.items.length;
   const logout = async () => {
     try {
       await api('/api/admin/auth/logout', {});
@@ -54,6 +59,7 @@ export function AppLayout() {
     </span>
   );
   return (
+    <TodoProvider value={todos}>
     <div className={`app${open ? ' side-open' : ''}`}>
       <nav className="side" aria-label={t('shell.mainMenu')}>
         <div className="brand">
@@ -68,6 +74,7 @@ export function AppLayout() {
                 <MenuIcon menuKey={m.key} />
                 {t(`menu.${m.key}`)}
                 {m.key === 'approvals' && !!approvalsN && <Badge className="mi-badge" count={approvalsN} size="small" title={t('shell.approvalsBadge', { n: approvalsN })} />}
+                {m.key === 'home' && !!todoN && <Badge className="mi-badge" count={todoN} size="small" title={t('home.badge', { n: todoN })} data-testid="home-badge" />}
               </NavLink>
             ))}
           </div>
@@ -112,5 +119,6 @@ export function AppLayout() {
         </main>
       </div>
     </div>
+    </TodoProvider>
   );
 }

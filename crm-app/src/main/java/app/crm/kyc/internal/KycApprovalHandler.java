@@ -79,6 +79,9 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
     if (!"SUBMITTED".equals(lk.status())) throw new BizException(409, "KYC_STATE", "这张认证单不在待审状态");
     List<RejectItem> items = jdbc.query("SELECT item, reason_code, reason_text FROM kyc_reject_item WHERE application_id = ? ORDER BY id",
         (rs, i) -> new RejectItem(rs.getString(1), rs.getString(2), rs.getString(3)), id);
+    // 没有驳回项 = 走了审批中心的通用驳回（只有一段文字）。B2 起补件只收被驳回的项，没有驳回项的单子客户什么都不用传就能再交一版，
+    // 所以 KYC 只能在审核页逐项驳回（POST /api/admin/kyc/approvals/{id}/reject 先写驳回项再进这里）
+    if (items.isEmpty()) throw new BizException(400, "REJECT_ITEMS_REQUIRED", "KYC 要在审核页逐项驳回：勾选驳回项并选原因");
     service.markRejected(lk, items, reason, !app.crm.customer.api.Customers.DISABLED.equals(customerStatus(id)));
   }
 

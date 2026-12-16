@@ -68,4 +68,12 @@ public class SalesRepo implements SalesRules {
     List<Long> l = jdbc.query("SELECT id FROM staff WHERE id = ?", (rs, i) -> rs.getLong(1), staffId);
     return !l.isEmpty();
   }
+
+  @Override
+  public java.util.Optional<Manager> manager(Long salesId) {
+    if (salesId == null) return java.util.Optional.empty();
+    List<Manager> l = jdbc.query("SELECT name, email FROM staff WHERE id = ? AND status = 'ACTIVE'", (rs, i) -> new Manager(rs.getString(1), rs.getString(2)),
+        salesId);
+    return l.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(l.get(0));
+  }
 }

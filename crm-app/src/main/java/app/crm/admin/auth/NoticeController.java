@@ -1,6 +1,7 @@
 package app.crm.admin.auth;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.LoginOnly;
 import app.crm.common.web.Paging;
 import app.crm.common.web.Paging.Page;
@@ -26,6 +27,7 @@ class NoticeController {
     this.notices = notices;
   }
 
+  @NoDataScope("站内信按收件员工本人过滤（staff_id = 自己），与客户数据范围无关")
   @GetMapping("/api/admin/notices")
   Page<Map<String, Object>> list(@RequestParam(required = false) String type, @RequestParam(required = false) String read,
       @RequestParam(required = false) String q, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to,

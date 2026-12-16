@@ -5,8 +5,10 @@ import app.crm.common.guard.ExcludedCountries;
 import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
+import app.crm.customer.api.CustomerNo;
 import app.crm.customer.api.Customers;
 import app.crm.customer.api.Customers.NewCustomer;
+import app.crm.customer.api.MaskedName;
 import app.crm.funds.api.Wallets;
 import app.crm.ib.api.PromoCodes;
 import app.crm.identity.api.PortalAuth;
@@ -34,7 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 门户注册、登录、找回密码（说明书 01 的 R-01-01～R-01-14）。
  * <p>注册：验证码、取客户号、算 BCrypt 都在事务外（不拿着连接再借第二个、不拿着连接算 70 毫秒，PR #23 联合审查 🟡1），
  * 然后一个事务里做完：客户 → 销售第一段 → 两个钱包（0.00）→ 协议 → 站内信 / 邮件 → 会话。
- * 同样的邮箱两个标签页同时提交：验证码只能用一次（第二个人 CODE_INVALID），邮箱唯一键是第二道（AC-01-58）。
+ * 同样的邮箱两个标签页同时提交：验证码只能用一次，后到的验码失败时邮箱已注册就回 409 EMAIL_TAKEN（AC-01-58，B1）；邮箱唯一键是第二道。
  * <p>密码：至少 8 位、同时有字母和数字（R-01-07）；只存 BCrypt。发验证码失败（邮件服务）不回滚已发的码——那条码还能用。
  *
  * <p><b>防探测（PR-③ 返工 🔴2，Amos 2026-12-11 裁决第 1 条）</b>：注册发码、注册提交、找回密码三处都先走
@@ -89,7 +91,9 @@ public class PortalAuthService implements PortalAuth {
   }
 
   @Override
-  public void sendRegisterCode(String email, String ip) {
+  public void sendRegisterCode(String email, String country, String ip) {
+    // G3：国家先查（不查库、不发码、不建验证码记录，AC-01-55）；没带国家的照旧（提交注册时还会再查一次）
+    if (country != null) excludedCheck(country(country));
     String emailLc = emailLc(email);
     tx.executeWithoutResult(s -> {
       codes.guardProbe(emailLc, ip, "reg-code");
@@ -104,44 +108,51 @@ public class PortalAuthService implements PortalAuth {
     String emailLc = emailLc(r.email());
     codes.guardProbe(emailLc, ip, "reg");
     String country = country(r.countryCode());
-    if (excluded.contains(country)) throw new BizException(400, "COUNTRY_EXCLUDED", "暂不对你所在的国家和地区提供服务");
+    excludedCheck(country);
     String password = password(r.password());
     String name = name(r.name());
-    if (!r.acceptedTerms() || !r.acceptedRisk()) throw new BizException(400, "AGREEMENT_REQUIRED", "请先阅读并勾选条款和风险揭示");
-    if (customers.byEmailLc(emailLc) != null) throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
-    codes.verify(emailLc, EmailCodes.REGISTER, r.code(), ip);
+    String lang = lang(r.lang(), true);
+    boolean viaLink = promoVia(r.promoVia());
+    if (customers.byEmailLc(emailLc) != null) throw emailTaken();
+    try {
+      codes.verify(emailLc, EmailCodes.REGISTER, r.code(), ip);
+    } catch (BizException e) {
+      // AC-01-58：两个标签页同时提交，先到的用掉了验证码；后到的验码失败时邮箱已经注册了 → 回"已注册"（不是"验证码不对"）。
+      // 不多泄露什么：上面已经对已注册的邮箱回 409 了
+      if ("CODE_INVALID".equals(e.code()) && takenByRaceWinner(emailLc)) throw emailTaken();
+      throw e;
+    }
 
-    // 推广码：手填优先（D-Q6、AC-01-53）；手填的不存在就当没填，再看链接（AC-01-54）；都没有 = 自然流量
+    // 推广码：提交的码优先（D-Q6、AC-01-53）；不存在、无效（含 IB 被禁用，AC-01-04）就当没填，再看链接 Cookie（AC-01-54）；都没有 = 自然流量。
+    // 来源三种（B1）：提交的码带 promoVia=LINK（前端 /promo 失败时）或来自 Cookie → 推广链接；提交的码不带 → 手填推广码
     PromoCodes.Resolved fromBody = promos.resolve(r.promoCode()).orElse(null);
     PromoCodes.Resolved used = fromBody != null ? fromBody : promos.fromToken(r.promoToken()).orElse(null);
-    String refSource = used == null ? "NATURAL" : "PROMO";
+    String refSource = used == null ? Customers.REF_NATURAL : fromBody != null && !viaLink ? Customers.REF_CODE : Customers.REF_LINK;
     Long parentIb = used == null ? null : used.customerId();
     String promoCode = used == null ? null : used.code();
 
     // 建客户到发会话放在一个事务里；验证码校验在上面、事务外（🔴D）。
-    // 客户号、密码哈希也在事务外先算好（PR #23 联合审查 🟡1）：取号是独立事务（REQUIRES_NEW），在事务里取一个请求要占两个连接，
-    // Hikari 10 个连接、Tomcat 20 个线程时十来个人同时注册就把连接池占满、全部卡 30 秒回 500；BCrypt 约 70 毫秒，放在事务里也白占着连接。
-    // 先取的号在后面失败时（邮箱撞了等）作废，单号允许有空洞（DocNoAllocator）
+    // 密码哈希在事务外先算好（PR #23 联合审查 🟡1）：BCrypt 约 70 毫秒，放在事务里白占着连接。
+    // 客户号由 customers.create 在事务里生成（随机、不查库，不借第二个连接；撞号它自己换号重试，用完回 500 不会变成 EMAIL_TAKEN）
     LocalDateTime now = ClockConfig.utc(clock);
-    String customerNo = customers.allocateNo(now);
     String passwordHash = ENCODER.encode(password);
     return tx.execute(status -> {
       long id;
       try {
-        id = customers.create(new NewCustomer(customerNo, r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
+        id = customers.create(new NewCustomer(r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
       } catch (DuplicateKeyException e) {
-        throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
+        throw emailTaken();
       }
       customers.markEmailVerified(id, now);
-      Long salesId = sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
+      if (lang != null) customers.setPortalLang(id, lang);
+      sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
       wallets.createBoth(id);
-      signAgreements(id, now, ip);
       codes.consumeAll(emailLc, EmailCodes.REGISTER);
       String no = customers.get(id).no();
       customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
-      mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", no));
-      notifyIb(parentIb, no, promoCode);
-      return new SignedIn(sessions.issue(id, ip), id, no, salesId);
+      mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", CustomerNo.display(no)));
+      notifyIb(parentIb, MaskedName.of(name, r.email().strip()), promoCode);
+      return new SignedIn(sessions.issue(id, ip), id, no);
     });
   }
 
@@ -175,8 +186,56 @@ public class PortalAuthService implements PortalAuth {
     return tx.execute(status -> {
       customers.loginOk(c.id(), now);
       log(emailLc, c.id(), ip, true, null, now);
-      return new SignedIn(sessions.issue(c.id(), ip), c.id(), c.no(), c.salesId());
+      return new SignedIn(sessions.issue(c.id(), ip), c.id(), c.no());
     });
+  }
+
+  /** 先到的请求验码后还要算 BCrypt、开事务建客户（约 100 毫秒）：后到的最多等这么久看它建好没有 */
+  static final Duration RACE_WAIT = Duration.ofSeconds(3);
+  static final Duration RACE_POLL = Duration.ofMillis(100);
+  /** 码被验对用掉多久以内才算"可能有别的请求正在建客户" */
+  static final Duration RACE_RECENT = Duration.ofSeconds(30);
+
+  /**
+   * AC-01-58：验码失败后，邮箱已经注册了就算"已注册"。码是 {@link #RACE_RECENT} 内被别的请求验对用掉的（{@link EmailCodes#consumedRecently}），
+   * 而客户还没建好，就等先到的那个（最多 {@link #RACE_WAIT}）。码不对、过期、错满作废的（最近一条没被验对用掉）不等。
+   */
+  private boolean takenByRaceWinner(String emailLc) {
+    if (customers.byEmailLc(emailLc) != null) return true;
+    if (!codes.consumedRecently(emailLc, EmailCodes.REGISTER, RACE_RECENT)) return false;
+    long deadline = System.nanoTime() + RACE_WAIT.toNanos();
+    while (System.nanoTime() < deadline) {
+      try {
+        Thread.sleep(RACE_POLL.toMillis());
+      } catch (InterruptedException ie) {
+        Thread.currentThread().interrupt();
+        return false;
+      }
+      if (customers.byEmailLc(emailLc) != null) return true;
+    }
+    return false;
+  }
+
+  private static BizException emailTaken() {
+    return new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
+  }
+
+  private void excludedCheck(String country) {
+    if (excluded.contains(country)) throw new BizException(400, "COUNTRY_EXCLUDED", "暂不对你所在的国家和地区提供服务");
+  }
+
+  /** 门户语言：只许 zh / en（R-01-09）；allowNull 时空就是没给 */
+  static String lang(String lang, boolean allowNull) {
+    if (lang == null && allowNull) return null;
+    if ("zh".equals(lang) || "en".equals(lang)) return lang;
+    throw new BizException(400, "LANG_INVALID", "语言只能是中文或英文");
+  }
+
+  /** promoVia 只认空和 LINK（方案 6.2"来源"），别的 400 */
+  static boolean promoVia(String via) {
+    if (via == null) return false;
+    if ("LINK".equals(via)) return true;
+    throw new BizException(400, "PROMO_VIA_INVALID", "推广来源不对");
   }
 
   /** 登录失败一律 401 + 同一句话：分不出是邮箱没注册、密码错还是被锁（Amos 2026-12-12 裁决 2） */
@@ -188,16 +247,59 @@ public class PortalAuthService implements PortalAuth {
   @Transactional
   public java.util.Optional<String> rememberPromo(String code, String ip) {
     // 先限次再查库（第 2 轮 🟡7）：不登录的接口，不限次就能一直打库
+    anonLimit("promo", ip);
+    return promos.remember(code, ip);
+  }
+
+  /** 不登录的推广类接口按 IP 限次：和登录一样先计汇总层，超了直接拒、不再给每个地址建键（Redis 里的键数有上限）；Redis 不可用 503 */
+  private void anonLimit(String prefix, String ip) {
     try {
-      // 和登录一样先计汇总层：超了直接拒、不再给每个地址建键（Redis 里的键数有上限）
-      FixedWindowLimiter.Result w = limiter.hit("promo:ipw:" + ClientIp.wideKey(ip), PROMO_WIDE_PER_MINUTE, Duration.ofMinutes(1));
+      FixedWindowLimiter.Result w = limiter.hit(prefix + ":ipw:" + ClientIp.wideKey(ip), PROMO_WIDE_PER_MINUTE, Duration.ofMinutes(1));
       if (!w.allowed()) throw promoTooFrequent(w.retryAfterSeconds());
-      FixedWindowLimiter.Result r = limiter.hit("promo:ip:" + ClientIp.rateKey(ip), PROMO_IP_PER_MINUTE, Duration.ofMinutes(1));
+      FixedWindowLimiter.Result r = limiter.hit(prefix + ":ip:" + ClientIp.rateKey(ip), PROMO_IP_PER_MINUTE, Duration.ofMinutes(1));
       if (!r.allowed()) throw promoTooFrequent(r.retryAfterSeconds());
     } catch (FixedWindowLimiter.Unavailable e) {
       throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
     }
-    return promos.remember(code, ip);
+  }
+
+  @Override
+  public java.util.Optional<Referrer> referrer(String promoToken, String ip) {
+    // 没带 Cookie 不查库也不计数：注册页每次打开都会问一次
+    if (promoToken == null || promoToken.isBlank()) return java.util.Optional.empty();
+    anonLimit("ref", ip);
+    return promos.fromToken(promoToken).map(r -> new Referrer(MaskedName.of(r.ibName(), r.ibEmail()), r.code()));
+  }
+
+  /** 发码后多少秒能重发（{@link EmailCodes} 里同一邮箱 60 秒间隔） */
+  static final int RESEND_SECONDS = 60;
+
+  @Override
+  public Config config() {
+    return new Config(excluded.codes().stream().sorted().toList(), EmailCodes.EXPIRE_MINUTES, RESEND_SECONDS);
+  }
+
+  @Override
+  @Transactional
+  public void setLang(long customerId, String lang) {
+    customers.setPortalLang(customerId, lang(lang, false));
+  }
+
+  @Override
+  public Profile profile(long customerId) {
+    Customers.Customer c = customers.get(customerId);
+    String referrer = null;
+    if (c.parentIbId() != null) {
+      try {
+        Customers.Customer ib = customers.get(c.parentIbId());
+        referrer = MaskedName.of(ib.name(), ib.email());
+      } catch (BizException e) {
+        referrer = null;
+      }
+    }
+    var m = sales.manager(c.salesId());
+    return new Profile(c.name(), referrer, m.map(SalesRules.Manager::name).orElse(null), m.map(SalesRules.Manager::email).orElse(null),
+        customers.portalLang(customerId));
   }
 
   /** 推广链接落地的限次：同一 IP（IPv4 一个地址、IPv6 /64）每分钟、汇总层（IPv4 /24、IPv6 /48）每分钟 */
@@ -242,7 +344,7 @@ public class PortalAuthService implements PortalAuth {
     String passwordHash = ENCODER.encode(password);
     tx.executeWithoutResult(s2 -> {
       Customers.Customer c = customers.byEmailLc(emailLc);
-      if (c == null) throw new BizException(400, "CODE_INVALID", "验证码不对");
+      if (c == null) throw EmailCodes.invalid(EmailCodes.WRONG);
       jdbc.update("UPDATE customer SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?", passwordHash,
           ClockConfig.utc(clock), c.id());
       sessions.revokeAll(c.id());
@@ -272,12 +374,6 @@ public class PortalAuthService implements PortalAuth {
     return l.isEmpty() ? DUMMY_HASH : l.get(0);
   }
 
-  private void signAgreements(long customerId, LocalDateTime now, String ip) {
-    for (String agreement : List.of("TERMS", "RISK")) {
-      jdbc.update("INSERT INTO customer_agreement (customer_id, agreement, version, accepted_at, ip) VALUES (?,?,?,?,?)", customerId, agreement, "v1", now, ip);
-    }
-  }
-
   private void customerNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn, LocalDateTime now) {
     jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId,
         event, titleZh, titleEn, bodyZh, bodyEn, now);
@@ -287,7 +383,7 @@ public class PortalAuthService implements PortalAuth {
    * IB 收到站内信 + 邮件（AC-01-01）。<b>收件人是 IB 本人</b>（{@code promo_link.ib_id} 指向 ib_node，解析出来的是 IB 的客户号）：
    * 以前把 ib_node.id 当客户号，新客户的客户号会发给一个无关客户（PR-③ 返工 🔴6）。节点对应的客户不存在时只记日志，不影响注册。
    */
-  private void notifyIb(Long ibCustomerId, String newNo, String promoCode) {
+  private void notifyIb(Long ibCustomerId, String maskedName, String promoCode) {
     if (ibCustomerId == null) return;
     Customers.Customer ib;
     try {
@@ -296,9 +392,10 @@ public class PortalAuthService implements PortalAuth {
       org.slf4j.LoggerFactory.getLogger(PortalAuthService.class).warn("IB 节点对应的客户不存在，跳过新客户通知（ibCustomerId={}）", ibCustomerId);
       return;
     }
-    customerNotice(ibCustomerId, "E-01", "你有新客户注册", "You have a new customer", "新客户 " + newNo + " 已通过你的推广链接注册。",
-        "A new customer " + newNo + " registered through your promotion link.", ClockConfig.utc(clock));
-    mailer.send(TemplateKey.CUST_IB_NEW_CUSTOMER, ib.email(), MailVars.of().put("customerNo", newNo).put("promoCode", promoCode == null ? "—" : promoCode));
+    // 不带新客户的客户号（C162、G12）：只给打码名；邮件用新模板键 CUST_IB_NEW_REFERRAL（旧键 CUST_IB_NEW_CUSTOMER 不再发送）
+    customerNotice(ibCustomerId, "E-01", "你有新客户注册", "You have a new customer", "新客户 " + maskedName + " 已通过你的推广链接注册。",
+        "A new customer " + maskedName + " registered through your promotion link.", ClockConfig.utc(clock));
+    mailer.send(TemplateKey.CUST_IB_NEW_REFERRAL, ib.email(), MailVars.of().put("maskedName", maskedName).put("promoCode", promoCode == null ? "—" : promoCode));
   }
 
   private void sendCode(String email, String code) {

@@ -30,11 +30,17 @@ public enum TemplateKey {
   // 客户的语言未知，一封中英双语（和员工邮件同一写法）。种子里只有占位变量，正文由后台维护。
   CUST_CODE("CUST_CODE", Audience.CUSTOMER, "客户：门户验证码", "Customer: portal verification code", List.of("code", "minutes"), List.of()),
   CUST_REGISTERED("CUST_REGISTERED", Audience.CUSTOMER, "客户：注册成功", "Customer: registration complete", List.of("customerNo"), List.of()),
-  CUST_IB_NEW_CUSTOMER("CUST_IB_NEW_CUSTOMER", Audience.CUSTOMER, "客户：IB 有新客户", "Customer: new customer for IB", List.of("customerNo", "promoCode"),
+  // B1 起不再发送（C162：通知里不带新客户的客户号）；种子在 V9 改不了，键留着，后台照常能看
+  CUST_IB_NEW_CUSTOMER("CUST_IB_NEW_CUSTOMER", Audience.CUSTOMER, "客户：IB 有新客户（旧，已停发）", "Customer: new customer for IB (old, no longer sent)",
+      List.of("customerNo", "promoCode"), List.of()),
+  CUST_IB_NEW_REFERRAL("CUST_IB_NEW_REFERRAL", Audience.CUSTOMER, "客户：IB 有新客户", "Customer: new referral for IB", List.of("maskedName", "promoCode"),
       List.of()),
   CUST_KYC_APPROVED("CUST_KYC_APPROVED", Audience.CUSTOMER, "客户：认证通过", "Customer: verification approved", List.of("customerNo"), List.of()),
   CUST_KYC_REJECTED("CUST_KYC_REJECTED", Audience.CUSTOMER, "客户：认证未通过", "Customer: verification not approved", List.of("customerNo", "reason"),
-      List.of());
+      List.of()),
+  ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
+  ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
+      List.of("operator", "action", "category", "email"), List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
@@ -61,6 +67,23 @@ public enum TemplateKey {
     return audience != Audience.SECURITY;
   }
 
+  /**
+   * 页面上"发给谁"写什么（第 1 批 D4-3，D4-1 研发自查：ALERT_TEST、ALERT_CHANGED 为了只读归在 SECURITY，通知模板页就把它们写成"安全提醒邮箱"，
+   * 实际收件人不是这样）。和 {@link #audience} 分开：audience 管能不能改、走哪个发信入口；这里只管说清楚真实收件人（需求 32 的 E-32、技术方案 4.9）：
+   * <ul>
+   *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
+   *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
+   *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
+   * </ul>
+   */
+  public String recipients() {
+    return switch (this) {
+      case ALERT_TEST -> "ALERT_NEW";
+      case ALERT_CHANGED -> "SECURITY_AND_ALERT";
+      default -> audience.name();
+    };
+  }
+
   /** 正文后面固定加的一句；不加的返回 null。lang 是 zh / en */
   public String fixedTail(String lang) {
     List<String> t = switch (this) {
@@ -68,7 +91,7 @@ public enum TemplateKey {
       case E49_RESET -> TAIL_RESET;
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
-      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_KYC_APPROVED, CUST_KYC_REJECTED -> TAIL_CUSTOMER;
+      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
@@ -76,7 +99,7 @@ public enum TemplateKey {
 
   /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
   public static final Map<String, Integer> VAR_MAX = Map.ofEntries(Map.entry("reason", 500), Map.entry("perms", 2000), Map.entry("link", 1000),
-      Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8));
+      Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8), Map.entry("maskedName", 8));
   public static final int VAR_MAX_DEFAULT = 200;
 
   /** 预览用的样例值（中文、英文） */
@@ -89,6 +112,8 @@ public enum TemplateKey {
       Map.entry("operator", List.of("李四", "Li Si")),
       Map.entry("staffId", List.of("42", "42")),
       Map.entry("email", List.of("z***@example.test", "z***@example.test")),
+      Map.entry("category", List.of("MT5 异常", "MT5 anomaly")),
+      Map.entry("action", List.of("添加", "added")),
       Map.entry("reason", List.of("新同事入职", "New hire")),
       Map.entry("fromRole", List.of("客服", "Support")),
       Map.entry("toRole", List.of("财务", "Finance")),
@@ -96,8 +121,9 @@ public enum TemplateKey {
       Map.entry("domain", List.of("crm.example.test", "crm.example.test")),
       Map.entry("notAfter", List.of("2026-12-20 00:00 UTC", "2026-12-20 00:00 UTC")),
       Map.entry("minutes", List.of("5", "5")),
-      Map.entry("customerNo", List.of("KH-261209-000001", "KH-261209-000001")),
-      Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")));
+      Map.entry("customerNo", List.of("C8M3 QZ7K D2X6", "C8M3 QZ7K D2X6")),
+      Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")),
+      Map.entry("maskedName", List.of("张**", "Z**")));
 
   public final String kind;
   public final Audience audience;

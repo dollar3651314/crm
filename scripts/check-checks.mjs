@@ -59,9 +59,11 @@ export const HAND_SCAN = {
   'check-checks.mjs': '测试文件的白名单检查是早于本条的手写词法（lex）+ 正则，规则只认一种写法、宁可误报；ci.yml 已用 yaml 解析器、认正则用 typescript。lex 部分改成 TypeScript 编译器 API 记在项目索引第 9 节待办（PR #21 第 2 轮复审 🟢4）',
   'company-report.mjs': '不读源码：只用一个正则去掉 GITHUB_API_URL 末尾的斜杠，读的是环境变量里的网址',
   'check-coverage.mjs': '对照表是 JSON（JSON.parse）、报告是 JUnit XML；正则只用来认用例名里的 AC 编号、按行扫 Java / Kotlin / TS 测试源码里的跳过写法做静态兜底，真正的"跑过并通过"按测试报告核对',
+  'check-nginx.mjs': 'Nginx 配置用按 Nginx 语法手写的分词器读（没有现成的 node 解析器）；正则只用在 web/tls.sh 上：它是 shell 脚本、Nginx 配置在 heredoc 里，没有可用的 shell 解析器，按行（去掉注释）找 http2 / quic 和不许写的指令名，宁可误报（第 4 轮）',
   'check-images.mjs': 'Dockerfile 没有现成的解析器，FROM 行格式固定按行认；yml 里的 image: 也按行认、带变量的一律报错，宁可误报',
   'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
   'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',
+  'precheck-outsource.mjs': '外包交付预检：读的是 git diff 的文本、Markdown 完成表、Java 测试源码（node 里没有可用的 Java 解析器），JS / TS 测试和 Java 共用一套先去掉注释和字符串再按行认的扫描；审计、放宽测试两项明说是启发式，查不到的写法列在文件头',
   'check-rejection-side-effects.mjs': '扫的是 Java 测试源码，node 里没有可用的 Java 解析器；按方法边界切段后用正则认写请求和断言，认不出的按"要核对副作用"处理，宁可误报',
 };
 

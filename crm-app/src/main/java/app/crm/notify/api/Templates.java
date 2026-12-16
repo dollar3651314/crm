@@ -55,6 +55,8 @@ public class Templates {
     m.put("nameZh", k.nameZh);
     m.put("nameEn", k.nameEn);
     m.put("audience", k.audience.name());
+    // 真实收件人（D4-3）：提醒邮箱的两个模板不全是发给安全提醒邮箱的，页面"发给谁"按这个写
+    m.put("recipients", k.recipients());
     // 发给安全提醒邮箱的不能改（运维安全审查 🟡2）：列表、详情显示只读，保存回 403 TEMPLATE_LOCKED
     m.put("editable", k.editable());
     return m;
@@ -157,7 +159,7 @@ public class Templates {
   /** 能不能改：没有这个模板 404；发给安全提醒邮箱的 403 TEMPLATE_LOCKED（接口层在查原因之前先调，save 里再查一遍） */
   public void checkEditable(String name) {
     TemplateKey k = key(name);
-    if (!k.editable()) throw new BizException(403, "TEMPLATE_LOCKED", "发给安全提醒邮箱的模板不能改（安全相关的文字固定在代码里）");
+    if (!k.editable()) throw new BizException(403, "TEMPLATE_LOCKED", "这个模板只读，不能改（安全相关的文字固定在代码里）");
   }
 
   /** 保存：返回新版本号。reason 已由接口层查过（必填、长度、字符） */

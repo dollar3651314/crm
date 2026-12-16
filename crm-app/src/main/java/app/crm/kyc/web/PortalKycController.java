@@ -4,6 +4,7 @@ import app.crm.common.error.BizException;
 import app.crm.common.web.ClientIp;
 import app.crm.identity.api.PortalCustomerId;
 import app.crm.kyc.api.Kyc;
+import app.crm.kyc.api.KycReject;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.LinkedHashMap;
@@ -16,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 门户认证页（说明书 02）。提交走 multipart：字段 + 文件（身份证正反 / 护照资料页 / 地址证明）。
+ * 门户认证页（说明书 02）。提交走 multipart：字段 + 文件（身份证正反 / 护照资料页 / 自拍 / 地址证明）。
  * 认证页打开时先查 {@code GET}：待审就显示"审核中，资料不可改"（AC-02-53），驳回就只给被驳回的那几项补传（AC-02-01）。
  */
 @RestController
@@ -45,10 +46,13 @@ public class PortalKycController {
   public Map<String, Object> view() {
     var latest = kyc.latest(PortalCustomerId.current());
     Map<String, Object> m = new LinkedHashMap<>();
+    m.put("agreementVersions", Kyc.AGREEMENTS);
     if (latest.isEmpty()) {
       m.put("status", "NONE");
       m.put("canEdit", true);
-      m.put("requiredSlots", java.util.List.of("ID_FRONT", "ID_BACK"));
+      m.put("agreementsNeeded", true);
+      m.put("requiredSlots", KycReject.filesFor("ID_CARD"));
+      m.put("openItems", KycReject.itemsFor("ID_CARD"));
       return m;
     }
     var v = latest.get();
@@ -57,16 +61,28 @@ public class PortalKycController {
     m.put("docType", v.docType());
     m.put("last4", v.last4());
     m.put("locked", v.locked());
-    m.put("canEdit", "REJECTED".equals(v.status()) && !v.locked());
+    // 已撤销可以重新提交（G10，后端本来就允许）；被驳回、没锁可以补件
+    m.put("canEdit", ("REJECTED".equals(v.status()) && !v.locked()) || "REVOKED".equals(v.status()));
+    m.put("agreementsNeeded", v.agreementsNeeded());
     m.put("rejectItems", v.rejectItems());
-    m.put("requiredSlots", "ID_CARD".equals(v.docType()) ? java.util.List.of("ID_FRONT", "ID_BACK") : java.util.List.of("PASSPORT"));
+    m.put("openItems", v.openItems());
+    m.put("requiredSlots", KycReject.filesFor(v.docType()));
+    m.put("submittedAtUtc", v.submittedAt());
+    m.put("decidedAtUtc", v.decidedAt());
     return m;
   }
 
+  /**
+   * 提交。补件（上一版被驳回）时只给被驳回的项：个人资料没被驳回就不带那些字段，没被驳回的文件不传（G5）；所以字段一律可选，必填由 KycService 按情况判。
+   * 回应不带认证单号（C162：内部编号不出门户，PENDING 里归 B2 的那一行）。
+   */
   @PostMapping
-  public Map<String, Object> submit(@RequestParam String docType, @RequestParam String docNo, @RequestParam(required = false) String expiry,
-      @RequestParam String birthDate, @RequestParam String country, @RequestParam String nationality, @RequestParam(required = false) MultipartFile front,
-      @RequestParam(required = false) MultipartFile back, @RequestParam(required = false) MultipartFile passport,
+  public Map<String, Object> submit(@RequestParam(required = false) String docType, @RequestParam(required = false) String docNo,
+      @RequestParam(required = false) String expiry, @RequestParam(required = false) String birthDate, @RequestParam(required = false) String country,
+      @RequestParam(required = false) String nationality, @RequestParam(required = false) String fullName, @RequestParam(required = false) String address,
+      @RequestParam(required = false) String phone, @RequestParam(required = false) String terms, @RequestParam(required = false) String risk,
+      @RequestParam(required = false) MultipartFile front, @RequestParam(required = false) MultipartFile back,
+      @RequestParam(required = false) MultipartFile passport, @RequestParam(required = false) MultipartFile selfie,
       @RequestParam(required = false) MultipartFile addressProof, HttpServletRequest req) {
     // 拿不到就立刻 503，不排队（第 3 轮 🔴F 核对）：以前 tryAcquire(30 秒)，排队的请求各占一个 Tomcat 线程，
     // 十几个同时提交就把 SERVER_TOMCAT_THREADS_MAX（20）个线程全占住，登录、心跳都进不来
@@ -76,9 +92,11 @@ public class PortalKycController {
       put(files, "ID_FRONT", front);
       put(files, "ID_BACK", back);
       put(files, "PASSPORT", passport);
+      put(files, "SELFIE", selfie);
       put(files, "ADDRESS_PROOF", addressProof);
-      long id = kyc.submit(PortalCustomerId.current(), new Kyc.Submit(docType, docNo, expiry, birthDate, country, nationality, files), ClientIp.of(req));
-      return Map.of("applicationId", id, "status", "SUBMITTED");
+      kyc.submit(PortalCustomerId.current(),
+          new Kyc.Submit(docType, docNo, expiry, birthDate, country, nationality, fullName, address, phone, terms, risk, files), ClientIp.of(req));
+      return Map.of("status", "SUBMITTED");
     } finally {
       for (Kyc.Upload u : files.values()) u.deleteTemp();
       inFlight.release();

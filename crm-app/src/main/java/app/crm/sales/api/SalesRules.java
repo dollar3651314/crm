@@ -21,4 +21,10 @@ public interface SalesRules {
    * 写 {@code sales_assignment_log} 一行，起点为空。
    */
   Long firstSegment(long customerId, Long promoSalesId, String country);
+
+  /** 客户经理（门户"我的"显示，G6）：在职销售的姓名、邮箱 */
+  record Manager(String name, String email) {}
+
+  /** 这个销售（staff.id）在职就回姓名、邮箱；空、不存在、不在职回空（门户显示"待分配"） */
+  java.util.Optional<Manager> manager(Long salesId);
 }

@@ -45,6 +45,8 @@ public class EmailCodes {
   static final int VERIFY_WIDE_PER_MINUTE = 60;
   static final int EXPIRE_MINUTES = 5;
   static final int MAX_TRIES = 5;
+  /** 验证码输入最长 64 个字符（方案 5.1 输入上限） */
+  static final int MAX_CODE_INPUT = 64;
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private final JdbcTemplate jdbc;
@@ -110,28 +112,30 @@ public class EmailCodes {
   }
 
   /**
-   * 校验：取这个邮箱这种用途最近一条没用掉的码；没有 → 400；过期 → 400（AC-01-57）；错 5 次 → 作废（AC-01-56）；
+   * 校验：取这个邮箱这种用途最近一条没用掉的码；没有 → 400 USED_UP；过期 → 400 EXPIRED（AC-01-57）；错 5 次 → 作废 USED_UP（AC-01-56）；
    * 对不上 → 次数 +1（独立事务，外层回滚也不丢），第 5 次时作废并提示"已失效"。
    * <p>用掉这一条改成条件更新 {@code WHERE used_at IS NULL AND tries < 5}：两个人同时输对，只有一个人能改成。
    */
   public void verify(String emailLc, String purpose, String code, String ip) {
     verifyIpLimit(ip);
+    // 输入上限（方案 5.1）：超过 64 个字符的码不可能对，不查库、不算一次尝试
+    if (code != null && code.length() > MAX_CODE_INPUT) throw invalid(WRONG);
     List<Row> rows = jdbc.query("SELECT id, code_hash, expires_at, tries, used_at FROM customer_email_code WHERE email_lc = ? AND purpose = ?"
         + " ORDER BY id DESC LIMIT 1", (rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4),
         rs.getObject(5, LocalDateTime.class)), emailLc, purpose);
-    if (rows.isEmpty() || rows.get(0).usedAt() != null) throw invalid("验证码已失效，请重新发送");
+    if (rows.isEmpty() || rows.get(0).usedAt() != null) throw invalid(USED_UP);
     Row r = rows.get(0);
     LocalDateTime now = ClockConfig.utc(clock);
-    if (!r.expiresAt().isAfter(now)) throw invalid("验证码已过期");
-    if (r.tries() >= MAX_TRIES) throw invalid("验证码已失效，请重新发送");
+    if (!r.expiresAt().isAfter(now)) throw invalid(EXPIRED);
+    if (r.tries() >= MAX_TRIES) throw invalid(USED_UP);
     byte[] given = DocCrypto.sha256((code == null ? "" : code.strip()).getBytes(StandardCharsets.UTF_8)).getBytes(StandardCharsets.US_ASCII);
     byte[] stored = r.codeHash().getBytes(StandardCharsets.US_ASCII);
     if (!MessageDigest.isEqual(given, stored)) {
       int tries = attempts.fail(r.id(), MAX_TRIES, now);
-      throw invalid(tries >= MAX_TRIES ? "验证码已失效，请重新发送" : "验证码不对");
+      throw invalid(tries >= MAX_TRIES ? USED_UP : WRONG);
     }
     int changed = jdbc.update("UPDATE customer_email_code SET used_at = ? WHERE id = ? AND used_at IS NULL AND tries < ?", now, r.id(), MAX_TRIES);
-    if (changed != 1) throw invalid("验证码已失效，请重新发送");
+    if (changed != 1) throw invalid(USED_UP);
   }
 
   /** 同一地址每分钟最多猜 20 次（汇总层 60 次）；Redis 挂了按"不发码不放行"同一口径拒（11.7） */
@@ -149,8 +153,31 @@ public class EmailCodes {
     jdbc.update("UPDATE customer_email_code SET used_at = ? WHERE email_lc = ? AND purpose = ? AND used_at IS NULL", ClockConfig.utc(clock), emailLc, purpose);
   }
 
-  private static BizException invalid(String message) {
-    return new BizException(400, "CODE_INVALID", message);
+  /**
+   * 这个邮箱这种用途最近一条码是不是刚被<b>用掉</b>（{@code used_at} 在 {@code within} 之内）。错满 5 次作废的码 {@code used_at} 是空的，不算；
+   * 注册成功后 {@link #consumeAll} 也会写 {@code used_at}，那时邮箱已经注册了，调用方先看邮箱、用不到这里。
+   * AC-01-58 用：两个请求同时拿同一个码注册，后到的验码失败时先到的可能还在建客户。
+   */
+  public boolean consumedRecently(String emailLc, String purpose, Duration within) {
+    LocalDateTime since = ClockConfig.utc(clock).minus(within);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT used_at FROM customer_email_code WHERE email_lc = ? AND purpose = ? ORDER BY id DESC LIMIT 1) t"
+        + " WHERE t.used_at IS NOT NULL AND t.used_at >= ?", Integer.class, emailLc, purpose, since);
+    return n != null && n > 0;
+  }
+
+  /** CODE_INVALID 的原因（G4，B1）：码不对 / 过期 / 已失效（用掉、错满 5 次、没发过） */
+  public static final String WRONG = "WRONG";
+  public static final String EXPIRED = "EXPIRED";
+  public static final String USED_UP = "USED_UP";
+
+  /** 400 CODE_INVALID，正文带 {@code reason}（前端按它选文案：重填 / 重发） */
+  public static BizException invalid(String reason) {
+    String message = switch (reason) {
+      case WRONG -> "验证码不对";
+      case EXPIRED -> "验证码已过期，请重新发送";
+      default -> "验证码已失效，请重新发送";
+    };
+    return new BizException(400, "CODE_INVALID", message, Map.of("reason", reason));
   }
 
   record Row(long id, String codeHash, LocalDateTime expiresAt, int tries, LocalDateTime usedAt) {}

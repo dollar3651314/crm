@@ -26,7 +26,7 @@ function resolved(over = {}) {
 /**
  * 假的 docker：把参数记到 calls 文件（compose config 单独记，不算"碰容器"）；`docker ps` 输出 ps 文件的内容（`ps -q` 给一个假容器号），
  * `compose … config` 输出 config（null = 命令失败）；`docker exec` 把标准输入（发给容器里接口的 JSON）追加到 execin、输出 opts.exec（HTTP 响应原文）；
- * 参数里含 opts.fail 的命令返回 1。
+ * 参数里含 opts.fail 的命令返回 1；`docker inspect` 输出 opts.inspect（没给 = 命令失败），之后可用 setInspect 换。
  */
 function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   const bin = tmp('crm-bin-');
@@ -44,11 +44,13 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       `echo "$*" >> "${bin}/calls"\n` +
       `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl"; echo "\${CRM_COOKIE_SECURE:-}" >> "${bin}/cookiesecure" ;; esac\n` +
       `if [ "$1" = exec ]; then cat >> "${bin}/execin"; echo >> "${bin}/execin"; cat "${bin}/exec"; exit 0; fi\n` +
+      `if [ "$1" = inspect ]; then [ -f "${bin}/inspect" ] || exit 1; cat "${bin}/inspect"; exit 0; fi\n` +
       `if [ "$1" = ps ]; then case "$*" in *' -q '*) echo cid123 ;; *) cat "${bin}/ps" ;; esac; fi\nexit 0\n`,
   );
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
-  return { bin, calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  if (opts.inspect !== undefined) writeFileSync(join(bin, 'inspect'), opts.inspect);
+  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -220,6 +222,48 @@ test('update：正常时数据库、Redis 只"没起才启动、从不重建"，
   assert.match(r.stdout, /更新完成，健康检查通过/);
 });
 
+test('update（PR #29 第 2 轮 🟢1、第 3 轮 🟢3）：web 重启次数变多、被 OOM 杀过、清零后又重启 → 告警；第一次看到、没变化、换了新容器（重启 0 次）、只是清零、读不到 → 不告警', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker('crm-crm-app-1\n', resolved(), { inspect: 'aaa111 0 false\n' });
+  const alerts = () => update(home, d).stdout.split('\n').filter((l) => l.includes('告警：web'));
+  assert.deepEqual(alerts(), [], '第一次看到、重启 0 次');
+  assert.equal(readFileSync(join(home, '.web-watch'), 'utf8'), 'aaa111 0 false\n');
+  assert.match(d.calls(), /^ps -a -q --filter label=com\.docker\.compose\.project=crm --filter label=com\.docker\.compose\.service=web$/m);
+  assert.match(d.calls(), /^inspect -f \{\{\.Id\}\} \{\{\.RestartCount\}\} \{\{\.State\.OOMKilled\}\} cid123$/m);
+  // 换镜像前查一次（上次以来有没有被杀），等健康通过后再查一次（换镜像、等健康那段时间里有没有被杀）
+  const order = d.calls().split('\n').filter((l) => /^inspect |up -d --no-recreate mysql redis|--wait /.test(l)).map((l) => (l.startsWith('inspect') ? 'inspect' : l.includes('--wait') ? 'wait' : 'db'));
+  assert.deepEqual(order, ['inspect', 'db', 'wait', 'inspect']);
+  assert.deepEqual(alerts(), [], '没变化');
+  d.setInspect('aaa111 2 false\n');
+  const r = alerts();
+  assert.equal(r.length, 1, r.join('\n'));
+  assert.match(r[0], /^告警：web 上次检查以来重启了 2 次（容器 aaa111，共 2 次）/);
+  assert.deepEqual(alerts(), [], '告过一次、没再变就不再告');
+  d.setInspect('aaa111 2 true\n');
+  assert.match(alerts().join(), /告警：web 被 OOM 杀过（容器 aaa111，共重启 2 次）/);
+  assert.deepEqual(alerts(), [], 'OOMKilled 一直是 true 不重复告');
+  d.setInspect('bbb222 0 false\n');
+  assert.deepEqual(alerts(), [], '换了新容器、重启 0 次');
+  d.setInspect('ccc333 1 false\n');
+  assert.match(alerts().join(), /告警：web 重启过 1 次（容器 ccc333，第一次看到这个容器）/);
+  // 🟢3：重启次数变小（被清零过）之后又重启了 → 告警；只是变小、还是 0 → 不告警，基线改成 0
+  d.setInspect('ccc333 0 false\n');
+  assert.deepEqual(alerts(), [], '清零、没再重启');
+  assert.equal(readFileSync(join(home, '.web-watch'), 'utf8'), 'ccc333 0 false\n');
+  d.setInspect('ccc333 3 false\n');
+  assert.match(alerts().join(), /告警：web 上次检查以来重启了 3 次/);
+  d.setInspect('ccc333 1 false\n');
+  assert.match(alerts().join(), /告警：web 的重启次数从 3 变成 1（中间被清零过/);
+  assert.deepEqual(alerts(), [], '基线已改成 1，不重复告');
+  d.setInspect('ccc333 x false\n');
+  assert.deepEqual(alerts(), [], '读出来的不对就不管');
+  rmSync(join(d.bin, 'inspect'));
+  const last = update(home, d);
+  assert.equal(last.status, 0, last.stdout);
+  assert.doesNotMatch(last.stdout, /告警：web/);
+  assert.match(last.stdout, /更新完成，健康检查通过/, 'docker inspect 失败不影响更新');
+});
+
 test('update：换镜像后健康检查没通过（compose up --wait 失败）→ 告警、退出码 3（反向）', () => {
   const d = fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { fail: '--wait' });
   const r = update(homeWithEnv({}), d, { CRM_HEALTH_WAIT_S: '30' });
@@ -288,7 +332,7 @@ test('update：读不到解析后的配置（compose config 失败或输出不�
   }
 });
 
-test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway 有健康检查、web 等 crm-app 健康', (t) => {
+test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
     // CI 上必须有 docker compose：没有就失败，不跳过（PR #10 测试审查 🟡6）
@@ -327,6 +371,13 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   assert.equal(svcs.redis.mem_limit, String(10 * MB));
   assert.equal(svcs.redis.memswap_limit, String(10 * MB));
   assert.equal(svcs.redis.restart, 'on-failure');
+  // web（PR #28 复审：CI 上被 OOM 杀后一直没起来）：被杀后自己起来、有健康检查（只访问容器里 127.0.0.1:8079 的 /healthz），上限仍是 16 MB、不用交换
+  assert.equal(svcs.web.restart, 'unless-stopped');
+  assert.deepEqual(svcs.web.healthcheck.test, ['CMD', 'wget', '-q', '-O', '/dev/null', '-T', '3', 'http://127.0.0.1:8079/healthz']);
+  assert.equal(svcs.web.mem_limit, String(16 * MB));
+  assert.equal(svcs.web.memswap_limit, String(16 * MB));
+  // 整套合计仍是 950 MB（不靠 update 的输出：通过时它不打印合计）
+  assert.equal(Object.values(svcs).reduce((n, v) => n + Number(v.mem_limit), 0), 950 * MB);
 });
 
 test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {

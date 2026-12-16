@@ -42,10 +42,14 @@ public class PortalAuthController {
     this.wallets = wallets;
   }
 
-  public record CodeRequest(String email, String purpose) {}
+  /** country 只在注册发码时看（G3）：在不接受名单里 400、不发码 */
+  public record CodeRequest(String email, String purpose, String country) {}
 
-  public record RegisterRequest(String email, String code, String password, String country, String name, String promoCode, Boolean terms,
-      Boolean risk) {}
+  /** promoVia 只认 LINK（前端 /promo 失败时带上，B1 来源三种）；lang 只认 zh / en（G6） */
+  public record RegisterRequest(String email, String code, String password, String country, String name, String promoCode, String promoVia,
+      String lang) {}
+
+  public record LangRequest(String lang) {}
 
   public record LoginRequest(String email, String password) {}
 
@@ -55,7 +59,7 @@ public class PortalAuthController {
   public Map<String, Object> code(@RequestBody CodeRequest r, HttpServletRequest req) {
     String purpose = r.purpose() == null ? "register" : r.purpose();
     if ("reset".equals(purpose)) auth.sendResetCode(r.email(), ip(req));
-    else if ("register".equals(purpose)) auth.sendRegisterCode(r.email(), ip(req));
+    else if ("register".equals(purpose)) auth.sendRegisterCode(r.email(), r.country(), ip(req));
     else throw new BizException(400, "BAD_PURPOSE", "没有这种验证码");
     return Map.of("sent", true);
   }
@@ -63,7 +67,7 @@ public class PortalAuthController {
   @PostMapping("/register")
   public ResponseEntity<Map<String, Object>> register(@RequestBody RegisterRequest r, HttpServletRequest req, HttpServletResponse res) {
     PortalAuth.SignedIn in = auth.register(new PortalAuth.Registration(r.email(), r.code(), r.password(), r.country(), r.name(), r.promoCode(),
-        cookie(req, "crm_promo"), Boolean.TRUE.equals(r.terms()), Boolean.TRUE.equals(r.risk())), ip(req));
+        cookie(req, "crm_promo"), r.promoVia(), r.lang()), ip(req));
     res.addHeader(HttpHeaders.SET_COOKIE, sessionCookie(in.token()).toString());
     res.addHeader(HttpHeaders.SET_COOKIE, clearCookie("crm_promo").toString());
     return ResponseEntity.ok(body(in));
@@ -92,6 +96,38 @@ public class PortalAuthController {
     return Map.of("ok", true);
   }
 
+  /**
+   * 注册页显示"推荐人：R**"（G1、AC-01-01）：按 {@code crm_promo} Cookie 回当前推荐人的打码名和推广码（注册页自动填码）。
+   * 只回打码名，不回邮箱、客户号（C162）；没有 Cookie 或已失效回 {@code {referrer:null}}。带 Cookie 时按 IP 限次（429 / 503）。
+   */
+  @GetMapping("/referrer")
+  public Map<String, Object> referrer(HttpServletRequest req) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    auth.referrer(cookie(req, "crm_promo"), ip(req)).ifPresentOrElse(r -> {
+      m.put("referrer", r.maskedName());
+      m.put("promoCode", r.promoCode());
+    }, () -> {
+      m.put("referrer", null);
+      m.put("promoCode", null);
+    });
+    return m;
+  }
+
+  /** 注册页要的常量（G3、D5）：不接受的国家、验证码有效分钟数、重发间隔秒数。不用登录、不查库 */
+  @GetMapping("/config")
+  public Map<String, Object> config() {
+    PortalAuth.Config c = auth.config();
+    return Map.of("excludedCountries", c.excludedCountries(), "codeExpireMinutes", c.codeExpireMinutes(), "resendSeconds", c.resendSeconds());
+  }
+
+  /** 登录后切换语言（G6）：记进 customer.portal_lang，以后发信按它。要登录 */
+  @PostMapping("/lang")
+  public Map<String, Object> lang(@CookieValue(name = PortalSessions.COOKIE, required = false) String token, @RequestBody LangRequest r) {
+    long id = signedIn(token);
+    auth.setLang(id, r.lang());
+    return Map.of("ok", true);
+  }
+
   @PostMapping("/logout")
   public ResponseEntity<Map<String, Object>> logout(@CookieValue(name = PortalSessions.COOKIE, required = false) String token, HttpServletResponse res) {
     auth.logout(token);
@@ -105,10 +141,21 @@ public class PortalAuthController {
     return Map.of("ok", true);
   }
 
+  /**
+   * 只答"登录了没有"（PR #29 第 2 轮 🟡2）：登录了 204，没有 401，没有响应体。Web 的 Nginx 在证件上传读请求体之前用 {@code auth_request} 问这里，
+   * 没登录的上传不占 Nginx 的上传名额、不进 crm-app。比 {@code /me} 轻：不查客户和钱包。PR #29 第 3 轮起门户所有带请求体的请求都先问这里；
+   * 401 带 {@code X-Crm-Code: NOT_SIGNED_IN}，Nginx 照抄进它回的 JSON。
+   */
+  @GetMapping("/session")
+  public ResponseEntity<Void> session(@CookieValue(name = PortalSessions.COOKIE, required = false) String token) {
+    return auth.customerOf(token).isPresent() ? ResponseEntity.noContent().build() : ResponseEntity.status(401).header("X-Crm-Code", "NOT_SIGNED_IN").build();
+  }
+
   @GetMapping("/me")
   public Map<String, Object> me(@CookieValue(name = PortalSessions.COOKIE, required = false) String token) {
-    Long id = auth.customerOf(token).orElseThrow(() -> new BizException(401, "NOT_SIGNED_IN", "请先登录"));
+    long id = signedIn(token);
     Customers.Customer c = customers.get(id);
+    PortalAuth.Profile p = auth.profile(id);
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("customerNo", c.no());
     m.put("email", c.email());
@@ -117,13 +164,21 @@ public class PortalAuthController {
     m.put("kycLocked", c.kycLocked());
     m.put("mainBalance", wallets.balance(id, Wallets.MAIN));
     m.put("commissionBalance", wallets.balance(id, Wallets.COMMISSION));
+    // G6：姓名、推荐人打码名（自然流量为空）、客户经理（待分配为空）、门户语言（没记过为空）
+    m.put("name", p.name());
+    m.put("referrer", p.referrerMaskedName());
+    m.put("accountManager", p.managerName() == null ? null : Map.of("name", p.managerName(), "email", p.managerEmail()));
+    m.put("lang", p.lang());
     return m;
+  }
+
+  private long signedIn(String token) {
+    return auth.customerOf(token).orElseThrow(() -> new BizException(401, "NOT_SIGNED_IN", "请先登录"));
   }
 
   private Map<String, Object> body(PortalAuth.SignedIn in) {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("customerNo", in.customerNo());
-    m.put("salesId", in.salesId());
     m.put("next", "kyc");
     return m;
   }

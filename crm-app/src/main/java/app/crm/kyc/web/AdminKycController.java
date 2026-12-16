@@ -1,13 +1,14 @@
 package app.crm.kyc.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.ApprovalDecisions;
 import app.crm.admin.api.RequiresPermission;
-import app.crm.approval.api.ApprovalCenter;
-import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
+import app.crm.common.text.SafeText;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
 import app.crm.kyc.api.Kyc;
+import app.crm.kyc.api.KycReject;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -18,7 +19,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,6 +30,9 @@ import org.springframework.web.bind.annotation.RestController;
  * 后台认证审核（说明书 02.6；流程 ⑯）。领取、通过走通用的审批接口（所以 K2 能看见"K1 审核中"，AC-02-05）；
  * 驳回要带逐项原因，走这里：{@link #reject} 交审批中心按 客户行 → 认证单 → 审批单 锁好、核对完状态，锁好之后再写 {@code kyc_reject_item}、
  * 由处理器驳回，同一个事务（PR-③ 返工 🟡5：以前先写子表再锁单，并发驳回有死锁风险，也违反"业务单先锁"；锁顺序机器检查初跑后不再自己先锁一遍）。
+ * <p>驳回和"通过"走同一条路径 {@link ApprovalDecisions}（后台的 ApprovalAdminService，PR #24 联合审查 🟡3）：以前这里用请求上下文自己拼审批人——
+ * 没锁审批人（角色行 → 角色权限点 → 员工行，驳回前被禁用 / 降权照样能驳）、关联客户号传 null（自己的单也能驳）、
+ * 领取过期时整个事务回滚（"放回待领取"没落库）、原因没查控制字符。现在事务由 ApprovalDecisions 开，这个类不加 {@code @Transactional}。
  * <p>看证件图要 KH-03（销售没有任何入口，MG-8）；撤销认证 KH-13；重置驳回次数 KH-04。
  * <p>时间一律用注入的 {@link Clock}（以前用 {@code Clock.systemUTC()}，用例拨不了表）。
  */
@@ -41,11 +44,11 @@ public class AdminKycController {
   static final int REASON_TEXT_MAX = 500;
 
   private final Kyc kyc;
-  private final ApprovalCenter approvals;
+  private final ApprovalDecisions approvals;
   private final JdbcTemplate jdbc;
   private final Clock clock;
 
-  public AdminKycController(Kyc kyc, ApprovalCenter approvals, JdbcTemplate jdbc, Clock clock) {
+  public AdminKycController(Kyc kyc, ApprovalDecisions approvals, JdbcTemplate jdbc, Clock clock) {
     this.kyc = kyc;
     this.approvals = approvals;
     this.jdbc = jdbc;
@@ -64,35 +67,53 @@ public class AdminKycController {
 
   @PostMapping("/approvals/{approvalId}/reject")
   @RequiresPermission("SP-02")
-  @Transactional
   public Map<String, Object> reject(@PathVariable long approvalId, @RequestBody RejectRequest body, HttpServletRequest req) {
     if (body == null || body.items() == null || body.items().isEmpty()) throw new BizException(400, "REJECT_ITEMS_REQUIRED", "请勾选要驳回的项");
-    if (body.reason() != null && body.reason().codePointCount(0, body.reason().length()) > REASON_TEXT_MAX) {
-      throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
-    }
     // 全局锁顺序：业务单（客户行 → 认证单）→ 审批单（第 2 轮 🟡2），由审批中心锁一次：
     // 以前这里先自己锁 客户行 → 认证单 → 审批单，再进审批中心又锁一遍（层序上是"审批单 → 客户行"），锁顺序机器检查初跑查出，Amos 2026-12-12 定改。
-    // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（不碰库），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
+    // 现在：先不加锁核对是不是 KYC 单、逐项检查入参（证件类型建单后不变，不加锁读），再交审批中心按顺序锁好、核对状态（已结束、撤回、挂起、不是自己领着的都在那里拒），
     // 锁好之后才写逐项原因（处理器 onRejected 再读它们），同一个事务
     Long applicationId = kycApplicationOf(approvalId);
+    String docType = jdbc.queryForObject("SELECT doc_type FROM kyc_application WHERE id = ?", String.class, applicationId);
+    List<String> allowed = KycReject.itemsFor(docType);
+    List<KycReject.Entry> entries = new java.util.ArrayList<>();
+    java.util.Set<String> seen = new java.util.HashSet<>();
     for (RejectItem i : body.items()) {
-      // 每项都要写原因（AC-02-55）；原因码和补充说明都写；长度和 V9 列长一致（超长在入口 400，不撞库 500）
-      if (i.item() == null || i.item().isBlank()) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不能为空");
-      if (i.item().strip().length() > ITEM_MAX) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项太长");
-      if (i.reasonCode() != null && i.reasonCode().strip().length() > REASON_CODE_MAX) throw new BizException(400, "REJECT_REASON_INVALID", "原因代码太长");
-      if (i.reasonText() != null && i.reasonText().codePointCount(0, i.reasonText().length()) > REASON_TEXT_MAX) {
-        throw new BizException(400, "REJECT_REASON_INVALID", "补充说明最多 500 个字");
+      if (i == null) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不能为空");
+      // 驳回项、原因码只认 KycReject 的清单（B2）：先查只有英文字母、数字、下划线再转大写（土耳其 ı、全角字母这类转大写后会"变成"清单里的码，先拦）
+      String item = i.item() == null ? "" : i.item().strip();
+      if (item.length() > ITEM_MAX || !code(item)) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不在清单里，请刷新页面");
+      item = item.toUpperCase(Locale.ROOT);
+      if (!allowed.contains(item)) throw new BizException(400, "REJECT_ITEM_INVALID", "驳回项不在清单里，请刷新页面", Map.<String, Object>of("item", item));
+      // 同一项写两次：以前后一条悄悄盖掉前一条
+      if (!seen.add(item)) throw new BizException(400, "REJECT_ITEM_INVALID", "同一项只能驳回一次", Map.<String, Object>of("item", item));
+      // 每项都要选原因码（AC-02-55；以前码可空，kyc_reject_item.reason_code NOT NULL，只写说明会 500）
+      String reason = i.reasonCode() == null ? "" : i.reasonCode().strip();
+      if (reason.isEmpty()) throw new BizException(400, "REJECT_REASON_REQUIRED", "每项都要选原因", Map.<String, Object>of("item", item));
+      if (reason.length() > REASON_CODE_MAX || !code(reason)) throw new BizException(400, "REJECT_REASON_INVALID", "原因不在清单里，请刷新页面");
+      reason = reason.toUpperCase(Locale.ROOT);
+      if (!KycReject.isReason(reason)) throw new BizException(400, "REJECT_REASON_INVALID", "原因不在清单里，请刷新页面", Map.<String, Object>of("reason", reason));
+      String text = i.reasonText() == null || i.reasonText().isBlank() ? null : i.reasonText().strip();
+      if (KycReject.OTHER.equals(reason) && text == null) {
+        throw new BizException(400, "REJECT_REASON_REQUIRED", "选了\"其他\"要写补充说明", Map.<String, Object>of("item", item));
       }
-      if ((i.reasonCode() == null || i.reasonCode().isBlank()) && (i.reasonText() == null || i.reasonText().isBlank())) {
-        throw new BizException(400, "REJECT_REASON_REQUIRED", "每项都要写原因");
+      if (text != null && text.codePointCount(0, text.length()) > REASON_TEXT_MAX) {
+        throw new BizException(400, "REJECT_REASON_INVALID", "补充说明最多 500 个字", Map.<String, Object>of("max", REASON_TEXT_MAX));
       }
+      // 补充说明可以换行，别的和驳回原因同一套规则（控制字符、方向控制符、看不见的字、叠字）
+      String bad = text == null ? null : SafeText.firstBad(text.replace("\r\n", "\n").replace('\n', ' '));
+      if (bad != null) {
+        throw new BizException(400, "REJECT_REASON_INVALID", "补充说明不能有控制字符、方向控制符或看不见的字（发现 " + bad + "）", Map.<String, Object>of("char", bad));
+      }
+      entries.add(new KycReject.Entry(item, reason, text));
     }
     LocalDateTime now = ClockConfig.utc(clock);
-    approvals.reject(reviewer(req), approvalId, body.reason(), a -> {
-      for (RejectItem i : body.items()) {
+    // 总原因由后端生成（B2，前端不拼；请求里的 reason 不再用）：审批单上记中文"项：原因"，补充说明在 kyc_reject_item 里
+    approvals.reject(AdminContext.of(req), approvalId, KycReject.summary(entries, "zh", false), a -> {
+      for (KycReject.Entry e : entries) {
         jdbc.update("INSERT INTO kyc_reject_item (application_id, item, reason_code, reason_text, at_utc) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE"
-            + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId,
-            i.item().strip().toUpperCase(Locale.ROOT), i.reasonCode(), i.reasonText(), now);
+            + " reason_code = VALUES(reason_code), reason_text = VALUES(reason_text), at_utc = VALUES(at_utc)", applicationId, e.item(), e.reasonCode(),
+            e.reasonText(), now);
       }
     });
     return Map.of("ok", true);
@@ -126,7 +147,17 @@ public class AdminKycController {
     return Map.of("ok", true);
   }
 
-  /** 这张审批单对应的认证单号；不是 KYC 的单、没有这张单都 404（不加锁） */
+  /** 驳回项、原因代码：只许英文字母、数字、下划线（不用正则逐字判） */
+  static boolean code(String v) {
+    if (v.isEmpty()) return false;
+    for (int k = 0; k < v.length(); k++) {
+      char c = v.charAt(k);
+      if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    }
+    return true;
+  }
+
+    /** 这张审批单对应的认证单号；不是 KYC 的单、没有这张单都 404（不加锁） */
   private Long kycApplicationOf(long approvalId) {
     List<java.util.Map<String, Object>> rows = jdbc.queryForList("SELECT type, ref_id FROM approval WHERE id = ?", approvalId);
     if (rows.isEmpty() || !"KYC".equals(rows.get(0).get("type"))) throw new BizException(404, "NOT_FOUND", "没有这张认证单");
@@ -135,11 +166,5 @@ public class AdminKycController {
     } catch (NumberFormatException e) {
       throw new BizException(404, "NOT_FOUND", "没有这张认证单");
     }
-  }
-
-  /** 审批中心要的 Reviewer：员工号、名字、邮箱、超管、权限点、关联客户号、IP */
-  private static Reviewer reviewer(HttpServletRequest req) {
-    AdminContext c = AdminContext.of(req);
-    return new Reviewer(c.staffId(), c.name(), c.email(), c.superAdmin(), c.perms(), null, ClientIp.of(req));
   }
 }

@@ -16,9 +16,11 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * 第 2 批：外部门户注册（说明书 01）。只经 HTTP 和库断言，不看实现类。
- * <p>覆盖 AC-01-01（注册成功：客户、两个钱包、协议、站内信、会话）、AC-01-04（密码规则）、AC-01-05（验证码 60 秒 1 次）、
+ * <p>覆盖 AC-01-01（注册成功：客户、两个钱包、协议、站内信、会话）、R-01-07（密码规则）、AC-01-56（验证码 60 秒 1 次）、
  * AC-01-51/52/53/54（推广链接最后一次为准、手填优先、码不存在按自然流量）、AC-01-55（不接受的国家拒绝）、
  * AC-01-58（同邮箱重复注册）、AC-01-60/66（错 5 次锁 15 分钟、锁住期间不再验密码）。
+ * <p>B1 起编号对照按方案第 4 版改正（原来标成 AC-01-04 / AC-01-05 的两条其实是 R-01-07 / AC-01-56）；AC-01-04、AC-01-05、AC-01-58 并发、
+ * G1 / G3 / G4 / G6 的新用例在 {@link PortalAuthB1Test}。
  */
 class PortalRegisterTest extends PortalTestSupport {
   @Autowired
@@ -45,8 +47,7 @@ class PortalRegisterTest extends PortalTestSupport {
     m.put("password", password);
     m.put("country", country);
     m.put("name", "张三");
-    m.put("terms", true);
-    m.put("risk", true);
+    // D1（B2）：注册不再勾协议，不带 terms / risk
     return m;
   }
 
@@ -62,7 +63,8 @@ class PortalRegisterTest extends PortalTestSupport {
     String code = sendCode(email);
     var r = postJson("/api/portal/auth/register", reg(email.toUpperCase(), code, PASSWORD, "TH")).andExpect(status().isOk());
     JsonNode b = body(r);
-    assertThat(b.get("customerNo").asString()).matches("KH-\\d{6}-\\d{6}");
+    assertThat(b.get("customerNo").asString()).as("客户号是新格式（B0）：C + 11 个 Crockford Base32 字符、校验字符对").matches("C[0-9A-HJKMNP-TV-Z]{11}")
+        .satisfies(n -> assertThat(app.crm.customer.api.CustomerNo.isNew(n)).isTrue());
     Cookie session = r.andReturn().getResponse().getCookie("crm_portal");
     assertThat(session).as("注册后直接登录（会话 Cookie）").isNotNull();
 
@@ -76,7 +78,8 @@ class PortalRegisterTest extends PortalTestSupport {
     long id = ((Number) c.get("id")).longValue();
     assertThat(jdbc.queryForList("SELECT kind, balance FROM wallet WHERE customer_id = ? ORDER BY kind", id)).hasSize(2)
         .allSatisfy(w -> assertThat(String.valueOf(w.get("balance"))).isEqualTo("0.00"));
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_agreement WHERE customer_id = ?", Integer.class, id)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_agreement WHERE customer_id = ?", Integer.class, id))
+        .as("D1（B2）：协议挪到 KYC 提交时签，注册不写协议记录（以前断言 2 条）").isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", Integer.class, id)).isEqualTo(1);
     // 验证码用过就作废，再拿它注册第二个邮箱不行
     String other = uniqueEmail("reg2");
@@ -87,7 +90,7 @@ class PortalRegisterTest extends PortalTestSupport {
   }
 
   @Test
-  @DisplayName("AC-01-04 密码至少 8 位、同时有字母和数字；不满足不建客户")
+  @DisplayName("R-01-07 密码至少 8 位、同时有字母和数字；不满足不建客户")
   void 密码规则() throws Exception {
     for (String weak : new String[] {"Ab1", "abcdefgh", "12345678"}) {
       String email = uniqueEmail("weak");
@@ -99,7 +102,7 @@ class PortalRegisterTest extends PortalTestSupport {
   }
 
   @Test
-  @DisplayName("AC-01-05 同一个邮箱 60 秒内只能发一封验证码，第二封 429 且不再发信")
+  @DisplayName("AC-01-56 同一个邮箱 60 秒内只能发一封验证码，第二封 429 且不再发信")
   void 验证码60秒1次() throws Exception {
     String email = uniqueEmail("code");
     sendCode(email);
@@ -123,6 +126,8 @@ class PortalRegisterTest extends PortalTestSupport {
     postJson("/api/portal/auth/register", reg(email, code, PASSWORD, "TH"), new Cookie("crm_promo", token2)).andExpect(status().isOk());
     Long parent = jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE email_lc = ?", Long.class, email.toLowerCase());
     assertThat(parent).as("parent_ib_id 存 IB 的客户号（ib_node.customer_id），不是节点号").isEqualTo(second.customerId());
+    assertThat(jdbc.queryForObject("SELECT ref_source FROM customer WHERE email_lc = ?", String.class, email.toLowerCase())).as("B1 来源：推广链接（Cookie）")
+        .isEqualTo("PROMO_LINK");
 
     // 手填 ib1 + 链接 ib2 → 算 ib1（手填优先）
     String email2 = uniqueEmail("promo2");
@@ -132,6 +137,8 @@ class PortalRegisterTest extends PortalTestSupport {
     postJson("/api/portal/auth/register", body2, new Cookie("crm_promo", token2)).andExpect(status().isOk());
     assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE email_lc = ?", Long.class, email2.toLowerCase())).isEqualTo(first.customerId());
     assertThat(jdbc.queryForObject("SELECT promo_code FROM customer WHERE email_lc = ?", String.class, email2.toLowerCase())).isEqualTo(first.code());
+    assertThat(jdbc.queryForObject("SELECT ref_source FROM customer WHERE email_lc = ?", String.class, email2.toLowerCase())).as("B1 来源：手填推广码")
+        .isEqualTo("PROMO_CODE");
 
     // 30 天过去：链接不算了（AC-01-52）
     clock.set(T0.plus(java.time.Duration.ofDays(31)));

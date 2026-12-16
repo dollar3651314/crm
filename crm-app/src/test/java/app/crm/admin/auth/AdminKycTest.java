@@ -1,5 +1,6 @@
 package app.crm.admin.auth;
 
+import app.crm.kyc.KycSamples;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -50,7 +51,7 @@ class AdminKycTest extends ApprovalTestSupport {
   long customer() {
     String email = "kyc-admin" + SEQ.incrementAndGet() + "@example.test";
     LocalDateTime at = LocalDateTime.parse("2026-01-01T00:00:00");
-    long id = customers.create(new Customers.NewCustomer(customers.allocateNo(at), email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
+    long id = customers.create(new Customers.NewCustomer(email, email, "x", "TH", "李四", null, null, "NATURAL", null, "127.0.0.1", at));
     customers.markEmailVerified(id, at);
     wallets.createBoth(id);
     sales.firstSegment(id, null, "TH");
@@ -62,11 +63,16 @@ class AdminKycTest extends ApprovalTestSupport {
     for (String k : List.of("ID_FRONT", "ID_BACK")) {
       m.put(k, new Kyc.Upload(k, "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 9, 8, 7, (byte) k.length()}));
     }
-    return new Kyc.Submit("ID_CARD", "11010119900101" + (1000 + SEQ.incrementAndGet() % 9000), "2030-12-31", "1990-01-01", "TH", "TH", m);
+    return KycSamples.of("ID_CARD", "11010119900101" + (1000 + SEQ.incrementAndGet() % 9000), "2030-12-31", "1990-01-01", "TH", "TH", m);
   }
 
+  /** 交一份；上一份被驳回时按 B2 补件：只重传被驳回的那几项文件（G5） */
   long submit(long customerId) {
-    return kyc.submit(customerId, idCard(), "198.51.100.7");
+    List<String> rejected = jdbc.queryForList("SELECT r.item FROM kyc_reject_item r WHERE r.application_id = (SELECT a.id FROM kyc_application a"
+        + " WHERE a.customer_id = ? AND a.status = 'REJECTED' AND a.version_no = (SELECT MAX(b.version_no) FROM kyc_application b WHERE b.customer_id = ?))",
+        String.class, customerId, customerId);
+    if (rejected.isEmpty()) return kyc.submit(customerId, idCard(), "198.51.100.7");
+    return kyc.submit(customerId, KycSamples.resubmitFiles(KycSamples.files(rejected.toArray(String[]::new))), "198.51.100.7");
   }
 
   long approvalOf(long applicationId) {
@@ -128,7 +134,7 @@ class AdminKycTest extends ApprovalTestSupport {
     getKyc("/api/admin/kyc/" + app, fn).andExpect(status().isForbidden());
     getKyc("/api/admin/kyc/" + app + "/doc/" + doc, fn).andExpect(status().isForbidden());
     assertThat(kycAudits("查看证件")).as("没看到就不记查看证件").isEqualTo(viewAudits);
-    post("/api/admin/kyc/approvals/" + approval + "/reject", fn, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isForbidden());
+    post("/api/admin/kyc/approvals/" + approval + "/reject", fn, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andExpect(status().isForbidden());
     assertThat(rejectItems(app)).isZero();
     assertThat(appStatus(app)).isEqualTo("SUBMITTED");
     assertThat(statusOf(approval)).isEqualTo("PENDING");
@@ -138,6 +144,27 @@ class AdminKycTest extends ApprovalTestSupport {
     post("/api/admin/kyc/customers/" + cid + "/reset-reject", fn).andExpect(status().isForbidden());
     assertThat(kycAudits("重置 KYC 驳回次数")).isEqualTo(resetAudits);
     assertThat(customerRow(cid)).isEqualTo(custBefore);
+  }
+
+  @Test
+  @DisplayName("B2：KYC 单不能走审批中心的通用驳回（只有一段文字、没有驳回项）——400 REJECT_ITEMS_REQUIRED，审批单、认证单、站内信都不变；以前会变成\"驳回了但没有要补的项\"，客户什么都不传就能再交一版")
+  void 通用驳回不收KYC() throws Exception {
+    Who cs = who("cs", "客服小通");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    long auditsBefore = audits(approval);
+    post("/api/admin/approvals/" + approval + "/reject", cs, Map.of("reason", "材料不全")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_ITEMS_REQUIRED"));
+    assertThat(statusOf(approval)).as("还是领取着、没结束").isEqualTo("CLAIMED");
+    assertThat(audits(approval)).as("不记驳回审计").isEqualTo(auditsBefore);
+    assertThat(appStatus(app)).isEqualTo("SUBMITTED");
+    assertThat(rejectItems(app)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-06'", cid)).isZero();
+    // 逐项驳回照常
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("SELFIE", "UNREADABLE", null, null)).andExpect(status().isOk());
+    assertThat(appStatus(app)).isEqualTo("REJECTED");
   }
 
   @Test
@@ -156,7 +183,7 @@ class AdminKycTest extends ApprovalTestSupport {
     assertThat(kycAudits("查看证件")).as("看一次记一次").isEqualTo(viewAudits + 2);
 
     post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
-    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "照片看不清", "正面看不清")).andExpect(status().isOk());
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "照片看不清", "正面看不清")).andExpect(status().isOk());
     assertThat(statusOf(approval)).isEqualTo("REJECTED");
     assertThat(appStatus(app)).isEqualTo("REJECTED");
     assertThat(rejectItems(app)).isEqualTo(1);
@@ -191,14 +218,17 @@ class AdminKycTest extends ApprovalTestSupport {
     long auditsBefore = audits(approval);
     String s33 = "A".repeat(33);
     String t501 = "字".repeat(501);
-    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody(s33, "BLURRY", "x", "x")).andExpect(status().isBadRequest())
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody(s33, "UNREADABLE", "x", "x")).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("REJECT_ITEM_INVALID"));
     post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", s33, "x", "x")).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("REJECT_REASON_INVALID"));
-    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", t501, "x")).andExpect(status().isBadRequest())
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", t501, "x")).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("REJECT_REASON_INVALID"));
-    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "x", t501)).andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.code").value("REASON_TOO_LONG"));
+    // B2：原因码只认清单（以前任何字母数字都收）；请求里的总原因 reason 不再使用（后端生成），原来这里断言它超长 400，改成断言清单外的码 400
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "x", "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_REASON_INVALID"));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("SELFIE_X", "UNREADABLE", "x", "x")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_ITEM_INVALID"));
     post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", " ", " ", "x")).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("REJECT_REASON_REQUIRED"));
     post("/api/admin/kyc/approvals/" + approval + "/reject", cs, Map.of("items", List.of(), "reason", "x")).andExpect(status().isBadRequest())
@@ -207,8 +237,8 @@ class AdminKycTest extends ApprovalTestSupport {
     assertThat(statusOf(approval)).isEqualTo("CLAIMED");
     assertThat(appStatus(app)).isEqualTo("SUBMITTED");
     assertThat(audits(approval)).isEqualTo(auditsBefore);
-    // 刚好到上限的能过：项名 32、原因代码 32、补充说明 500、汇总原因 500
-    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("B".repeat(32), "C".repeat(32), "字".repeat(500), "字".repeat(500)))
+    // 刚好到上限的能过：补充说明 500（B2 起项和原因码只认清单，长度上限只剩补充说明；请求里的汇总原因不再使用，写多长都不影响）
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "OTHER", "字".repeat(500), "字".repeat(501)))
         .andExpect(status().isOk());
     assertThat(rejectItems(app)).isEqualTo(1);
   }
@@ -227,7 +257,7 @@ class AdminKycTest extends ApprovalTestSupport {
       long app = submit(cid);
       long approval = approvalOf(app);
       post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
-      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andExpect(status().isOk());
+      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andExpect(status().isOk());
     }
     long app = submit(cid);
     long approval = approvalOf(app);
@@ -241,7 +271,7 @@ class AdminKycTest extends ApprovalTestSupport {
     Who cs = who("cs", "客服甲");
     long[] x = twoRejections(cs);
     var r = race("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", x[1],
-        () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs, rejectBody("ID_BACK", "BLURRY", "看不清", "看不清")).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs, rejectBody("ID_BACK", "UNREADABLE", "看不清", "看不清")).andReturn(),
         () -> post("/api/admin/kyc/customers/" + x[0] + "/reset-reject", cs).andReturn());
     assertThat(r).as("改前：死锁，输的一方 409 STATE_CHANGED（审查实测 5 次 5 次）").extracting(Object::toString).containsExactly("200 OK", "200 OK");
     assertThat(appStatus(x[1])).isEqualTo("REJECTED");
@@ -257,7 +287,7 @@ class AdminKycTest extends ApprovalTestSupport {
     long[] x = twoRejections(cs);
     var r = race("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", x[1],
         () -> post("/api/admin/kyc/customers/" + x[0] + "/reset-reject", cs).andReturn(),
-        () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs, rejectBody("ID_BACK", "BLURRY", "看不清", "看不清")).andReturn());
+        () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs, rejectBody("ID_BACK", "UNREADABLE", "看不清", "看不清")).andReturn());
     assertThat(r).extracting(Object::toString).containsExactly("200 OK", "200 OK");
     assertThat(customerRow(x[0]).get("kyc_locked")).isEqualTo(false);
     assertThat(count("SELECT reject_count FROM kyc_application WHERE id = ?", x[1])).isEqualTo(1);
@@ -272,7 +302,7 @@ class AdminKycTest extends ApprovalTestSupport {
     Who cs = claimed(approval, "客服丙");
     var r = race("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", cid,
         () -> post("/api/admin/approvals/" + approval + "/approve", cs).andReturn(),
-        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andReturn());
+        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andReturn());
     assertThat(r.get(0).toString()).isEqualTo("200 OK");
     assertThat(r.get(1).status()).as(r.toString()).isEqualTo(409);
     assertThat(appStatus(app)).isEqualTo("APPROVED");
@@ -284,7 +314,9 @@ class AdminKycTest extends ApprovalTestSupport {
   /**
    * 锁顺序机器检查初跑查出的 A 类（Amos 2026-12-12 定改代码）：KYC 驳回接口以前自己先锁 客户行 → 认证单 → 审批单，再进审批中心又锁一遍；
    * 通过 / 驳回交回处理器时又重锁认证单。现在由审批中心锁一次、把锁住的认证单（KycService.ReviewLock）交回处理器。
-   * 真并发两个方向各 5 轮（闸门卡客户行）：先排队的生效，另一个 409，没有 500、不死锁；单子、审批单、客户状态、驳回项一致。
+   * 真并发两个方向各 5 轮（闸门卡客户行）：先排队的生效，另一个 409 FINISHED，没有 500、不死锁；单子、审批单、客户状态、驳回项一致。
+   * <p>这组和下面"驳回对重置"五轮只防回归、证明不了修复（PR #24 联合审查 🟡2：在 staging 旧代码上也全过——旧写法重锁的是本事务已锁着的同一行，
+   * 碰不出死锁）；旧写法由 {@code LockOrderTest}（锁顺序机器检查）拦。能证明修复的是"批量领取单号交错"那条（旧代码 5 轮 5 次死锁）。
    */
   void approveVsReject(boolean approveFirst) throws Exception {
     for (int i = 0; i < 5; i++) {
@@ -300,11 +332,12 @@ class AdminKycTest extends ApprovalTestSupport {
       Object custBefore = customerRow(cid).get("status");
       java.util.concurrent.Callable<Object> approve = () -> post("/api/admin/approvals/" + approval + "/approve", cs).andReturn();
       java.util.concurrent.Callable<Object> reject = () -> post("/api/admin/kyc/approvals/" + approval + "/reject", cs,
-          rejectBody("ID_FRONT", "BLURRY", "看不清", "看不清")).andReturn();
+          rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andReturn();
       var r = race("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", cid, approveFirst ? approve : reject, approveFirst ? reject : approve);
       String round = "第 " + (i + 1) + " 轮 " + r;
       assertThat(r.get(0).toString()).as(round).isEqualTo("200 OK");
       assertThat(r.get(1).status()).as(round).isEqualTo(409);
+      assertThat(r.get(1).code()).as(round + "：后到的一方看到单子已结束（PR #24 联合审查 🟡2，精确到错误码）").isEqualTo("FINISHED");
       assertThat(appStatus(app)).as(round).isEqualTo(approveFirst ? "APPROVED" : "REJECTED");
       assertThat(statusOf(approval)).as(round).isEqualTo(approveFirst ? "APPROVED" : "REJECTED");
       assertThat(customerRow(cid).get("status")).as(round).isEqualTo(approveFirst ? "ACTIVE" : custBefore);
@@ -335,7 +368,7 @@ class AdminKycTest extends ApprovalTestSupport {
       Who cs = who("cs", "客服锁序重置" + i);
       long[] x = twoRejections(cs);
       java.util.concurrent.Callable<Object> reject = () -> post("/api/admin/kyc/approvals/" + x[2] + "/reject", cs,
-          rejectBody("ID_BACK", "BLURRY", "看不清", "看不清")).andReturn();
+          rejectBody("ID_BACK", "UNREADABLE", "看不清", "看不清")).andReturn();
       java.util.concurrent.Callable<Object> reset = () -> post("/api/admin/kyc/customers/" + x[0] + "/reset-reject", cs).andReturn();
       var r = race("SELECT a.id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", x[1], rejectFirst ? reject : reset, rejectFirst ? reset : reject);
       String round = "第 " + (i + 1) + " 轮 " + r;
@@ -357,6 +390,212 @@ class AdminKycTest extends ApprovalTestSupport {
   @DisplayName("A 类（锁顺序机器检查初跑）：重置驳回次数在前、第 3 次驳回在后，5 轮：两个都 200，不死锁，驳回只算 1 次、不锁")
   void 驳回对重置_五轮_重置在前() throws Exception {
     rejectVsReset(false);
+  }
+
+  /** 交一份认证、领好、驳回，返回这张（已结束的）审批单 */
+  long rejectedApproval(long cid, Who cs) throws Exception {
+    long approval = approvalOf(submit(cid));
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andExpect(status().isOk());
+    return approval;
+  }
+
+  org.springframework.test.web.servlet.MvcResult claimBatch(Who k, List<Long> ids) {
+    try {
+      return post("/api/admin/approvals/claim-batch", k, Map.of("ids", ids)).andReturn();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * PR #24 联合审查 🟡1（锁顺序检查"循环只走一遍"漏报的存量）：批量领取以前在<b>一个事务里</b>按单号逐张"锁业务单 → 锁审批单"，
+   * 第二张单的客户行排在第一张单的审批单之后（循环第二圈回头锁低层）。两个客户 X、Y 各有一张已驳回的旧单和一张新交的单，单号 X1 &lt; Y1 &lt; X2 &lt; Y2；
+   * K1 批量领 [X1, Y2]、K2 批量领 [Y1, X2]：K1 拿着客户 X 等客户 Y，K2 拿着客户 Y 等客户 X → 死锁（旧代码 5 轮 5 次，输的一方整批回 409 STATE_CHANGED）。
+   * 闸门卡 X1 的审批单：K1 锁好客户 X、认证单 X1 后在闸门上排队；K2 锁好客户 Y、做完 Y1，到 X2 去等客户 X；两个都在等锁后放开闸门。
+   * 现在每张单单独一个事务（ApprovalAdminService.claimBatch），一个事务里只锁一张单的业务单和审批单：两个都 200，各领到 1 张、跳过 1 张（AC-16-52 的语义）。
+   */
+  @Test
+  @DisplayName("🟡1 真并发 5 轮：两个批量领取单号交错（[X1, Y2] 和 [Y1, X2]，X1、Y1 已驳回），每张单单独一个事务、不死锁：两个都 200，各领到 1 张、跳过 1 张（旧代码一个事务锁多张 → 死锁 409）")
+  void 批量领取单号交错不死锁() throws Exception {
+    for (int i = 0; i < 5; i++) {
+      redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+        c.serverCommands().flushDb();
+        return null;
+      });
+      Who cs = who("cs", "客服驳回" + i);
+      Who k1 = who("cs", "客服批量甲" + i);
+      Who k2 = who("cs", "客服批量乙" + i);
+      long x = customer();
+      long y = customer();
+      long x1 = rejectedApproval(x, cs);
+      long y1 = rejectedApproval(y, cs);
+      long x2 = approvalOf(submit(x));
+      long y2 = approvalOf(submit(y));
+      assertThat(List.of(x1, y1, x2, y2)).as("单号 X1 < Y1 < X2 < Y2").isSorted();
+      var ra = new java.util.concurrent.atomic.AtomicReference<org.springframework.test.web.servlet.MvcResult>();
+      var rb = new java.util.concurrent.atomic.AtomicReference<org.springframework.test.web.servlet.MvcResult>();
+      List<Res> r = race("SELECT a.id FROM approval a WHERE a.id = ? FOR UPDATE OF a", x1,
+          () -> ra.updateAndGet(o -> claimBatch(k1, List.of(x1, y2))), () -> rb.updateAndGet(o -> claimBatch(k2, List.of(y1, x2))));
+      String round = "第 " + (i + 1) + " 轮 " + r;
+      assertThat(r).as(round + "：不死锁（死锁时输的一方整批回滚成 409 STATE_CHANGED）").extracting(Object::toString).containsExactly("200 OK", "200 OK");
+      for (var n : List.of(body(ra.get()), body(rb.get()))) {
+        assertThat(n.get("claimed").asInt()).as(round).isEqualTo(1);
+        assertThat(n.get("skipped").asInt()).as(round).isEqualTo(1);
+      }
+      assertThat(claimedBy(y2)).as(round).isEqualTo(k1.id());
+      assertThat(claimedBy(x2)).as(round).isEqualTo(k2.id());
+      assertThat(statusOf(x1)).as(round).isEqualTo("REJECTED");
+      assertThat(statusOf(y1)).as(round).isEqualTo("REJECTED");
+      assertThat(audits(x2, "领取")).as(round).isEqualTo(1);
+      assertThat(audits(y2, "领取")).as(round).isEqualTo(1);
+    }
+  }
+
+  // ------------------------------------------------------------------ PR #24 联合审查 🟡3：KYC 驳回走和"通过"同一条路径（ApprovalDecisions）
+
+  /** 驳回被拒后什么都没留下：没有驳回项、认证单还是 SUBMITTED、审批单不是 REJECTED、驳回审计条数没变（rejectAudits 是被拒之前读的）、没有 E-06 */
+  void noRejectSideEffects(long cid, long app, long approval, long rejectAudits, String why) {
+    assertThat(rejectItems(app)).as(why + "：不留驳回项").isZero();
+    assertThat(appStatus(app)).as(why).isEqualTo("SUBMITTED");
+    assertThat(statusOf(approval)).as(why).isNotEqualTo("REJECTED");
+    assertThat(audits(approval, "驳回")).as(why).isEqualTo(rejectAudits);
+    assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-06'", cid)).as(why).isZero();
+  }
+
+  /** 超管新建一个带 SP-01、SP-02（KYC 的审核权限点）的角色，放一位员工进去、领好这张单 */
+  record Custom(long role, Who t) {}
+
+  Custom reviewerInNewRole(Who sa, long approval) throws Exception {
+    long role = body(post("/api/admin/roles", sa, Map.of("name", "认证审核员" + System.nanoTime() % 1_000_000, "dataScope", "ALL", "perms",
+        List.of("SP-01", "SP-02", "KH-01"), "reason", "测试", "confirm", true)).andExpect(status().isOk())).get("id").asLong();
+    Staff t = staff("cs", "认证审核员T");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", role, t.id());
+    Who w = new Who(t, login(t, OFFICE_IP));
+    post("/api/admin/approvals/" + approval + "/claim", w).andExpect(status().isOk());
+    return new Custom(role, w);
+  }
+
+  @Test
+  @DisplayName("🟡3 驳回前审批人被禁用（禁用先排队、驳回后排队，闸门卡审批人的员工行）：驳回在锁审批人时等禁用提交、看到已禁用 → 401，什么都不留（以前不锁审批人，照样驳回成功）")
+  void 驳回前审批人被禁用() throws Exception {
+    Who sa = who("sa", "超管禁用");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Custom c = reviewerInNewRole(sa, approval);
+    long rejectAudits = audits(approval, "驳回");
+    List<Res> r = race("SELECT s.id FROM staff s WHERE s.id = ? FOR UPDATE OF s", c.t().id(),
+        () -> post("/api/admin/staff/" + c.t().id() + "/disable", sa, req()).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", c.t(), rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andReturn());
+    assertThat(r).as("禁用成功；驳回看到已禁用").extracting(Object::toString).containsExactly("200 OK", "401 UNAUTHORIZED");
+    noRejectSideEffects(cid, app, approval, rejectAudits, "被禁用的人驳回");
+    assertThat(statusOf(approval)).as("禁用把他手上的单放回待领取").isEqualTo("PENDING");
+    assertThat(lastReleaseWhy(approval)).isEqualTo("STAFF_DISABLED");
+  }
+
+  @Test
+  @DisplayName("🟡3 驳回前审批人被降权（收回 SP-02 先排队、驳回后排队，闸门卡角色行）：驳回在锁角色行时等编辑提交、按新权限点看不到这张单 → 404，什么都不留（以前用请求上下文里的旧权限点照样驳回）")
+  void 驳回前审批人被降权() throws Exception {
+    Who sa = who("sa", "超管降权");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Custom c = reviewerInNewRole(sa, approval);
+    String name = jdbc.queryForObject("SELECT name FROM role WHERE id = ?", String.class, c.role());
+    int v = jdbc.queryForObject("SELECT version FROM role WHERE id = ?", Integer.class, c.role());
+    Map<String, Object> edit = Map.of("name", name, "dataScope", "ALL", "perms", List.of("SP-01", "KH-01"), "version", v, "reason", "收回认证审核", "confirm", true);
+    long rejectAudits = audits(approval, "驳回");
+    List<Res> r = race("SELECT r.id FROM role r WHERE r.id = ? FOR UPDATE OF r", c.role(), () -> post("/api/admin/roles/" + c.role(), sa, edit).andReturn(),
+        () -> post("/api/admin/kyc/approvals/" + approval + "/reject", c.t(), rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andReturn());
+    assertThat(r).as("编辑角色成功；驳回按新权限点看不到这张单").extracting(Object::toString).containsExactly("200 OK", "404 NOT_FOUND");
+    noRejectSideEffects(cid, app, approval, rejectAudits, "降权后驳回");
+    assertThat(statusOf(approval)).isEqualTo("PENDING");
+    assertThat(lastReleaseWhy(approval)).isEqualTo("PERM_CHANGED");
+  }
+
+  @Test
+  @DisplayName("🟡3 审批人档案关联的客户号就是被审的客户（领取之后才关联上）：驳回 403 SELF_CUSTOMER，什么都不留（以前关联客户号传 null，自己的单也能驳）")
+  void 驳回自己作为客户的单() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服本人");
+    jdbc.update("UPDATE staff SET linked_customer_id = ? WHERE id = ?", cid, cs.id());
+    long rejectAudits = audits(approval, "驳回");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value("SELF_CUSTOMER"));
+    noRejectSideEffects(cid, app, approval, rejectAudits, "驳回自己的单");
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+  }
+
+  @Test
+  @DisplayName("🟡3 领取正好满 30 分钟时驳回：409 CLAIM_EXPIRED，单子放回待领取这一步落库（一条释放审计、TIMEOUT），没有驳回项（以前整个事务回滚，释放没落库）")
+  void 驳回时领取已过期() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服过期");
+    clock.set(clock.instant().plus(java.time.Duration.ofMinutes(30)));
+    Who k = relogin(cs);
+    long rejectAudits = audits(approval, "驳回");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", k, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("CLAIM_EXPIRED"));
+    noRejectSideEffects(cid, app, approval, rejectAudits, "过期后驳回");
+    assertThat(statusOf(approval)).as("放回待领取落库了").isEqualTo("PENDING");
+    assertThat(claimedBy(approval)).isNull();
+    assertThat(audits(approval, "释放")).isEqualTo(1);
+    assertThat(lastReleaseWhy(approval)).isEqualTo("TIMEOUT");
+  }
+
+  @Test
+  @DisplayName("🟡3 → B2：请求里的总原因不再使用——带控制字符、方向控制符也进不了审批单和客户的信；审批单记后端按清单生成的中文总原因，客户的信是中英两份")
+  void 驳回原因有控制字符() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服字符");
+    String email = jdbc.queryForObject("SELECT email FROM customer WHERE id = ?", String.class, cid);
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清\u202E请联系 evil@x.test"))
+        .andExpect(status().isOk());
+    assertThat(statusOf(approval)).isEqualTo("REJECTED");
+    assertThat(jdbc.queryForObject("SELECT result_reason FROM approval WHERE id = ?", String.class, approval)).isEqualTo("证件正面：看不清");
+    String body = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'CUST_KYC_REJECTED' AND to_addr = ? ORDER BY id DESC LIMIT 1", String.class,
+        email);
+    assertThat(body).contains("证件正面：看不清（看不清）").contains("ID front: Unreadable (看不清)").doesNotContain("\u202E").doesNotContain("evil@x.test");
+  }
+
+  @Test
+  @DisplayName("PR #25 🟡2 逐项原因会给客户看：驳回项、原因代码只许英文字母数字下划线，补充说明和驳回原因同一套字符规则（控制字符、方向控制符、零宽字、叠字都 400），什么都不留；补充说明可以换行")
+  void 逐项原因有控制字符() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服逐项");
+    long rejectAudits = audits(approval, "驳回");
+    long all = audits(approval);
+    String[][] bad = {
+        {"ID_FRONT\u202E", "UNREADABLE", "看不清", "REJECT_ITEM_INVALID"},
+        {"ID FRONT", "UNREADABLE", "看不清", "REJECT_ITEM_INVALID"},
+        {"身份证正面", "UNREADABLE", "看不清", "REJECT_ITEM_INVALID"},
+        {"ID_FRONT", "BLUR\u0007", "看不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "UNREADABLE\u200B", "看不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "UNREADABLE", "看不清\u202E请联系", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "UNREADABLE", "看\u0000不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "UNREADABLE", "看\u200B不清", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "UNREADABLE", "a\u0301\u0301\u0301\u0301", "REJECT_REASON_INVALID"},
+        {"ID_FRONT", "UNREADABLE", "第一行\u2028第二行", "REJECT_REASON_INVALID"},
+    };
+    for (String[] b : bad) {
+      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody(b[0], b[1], b[2], "看不清")).andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.code").value(b[3]));
+    }
+    noRejectSideEffects(cid, app, approval, rejectAudits, "逐项原因有坏字符");
+    assertThat(audits(approval)).as("被拒的都不记审计").isEqualTo(all);
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, rejectBody("ID_FRONT", "UNREADABLE", "第一行\r\n第二行", "看不清")).andExpect(status().isOk());
+    assertThat(statusOf(approval)).isEqualTo("REJECTED");
+    assertThat(jdbc.queryForObject("SELECT reason_text FROM kyc_reject_item WHERE application_id = ?", String.class, app)).contains("第二行");
   }
 
   @Test
@@ -396,7 +635,7 @@ class AdminKycTest extends ApprovalTestSupport {
     clock.set(java.time.Instant.now());
     long app = submit(customer());
     List<String> keys = jdbc.queryForList("SELECT file_key FROM kyc_doc WHERE application_id = ? ORDER BY id", String.class, app);
-    assertThat(keys).hasSize(2);
+    assertThat(keys).as("B2：身份证正反 + 自拍 + 地址证明").hasSize(4);
     java.nio.file.Path dir = java.nio.file.Path.of(kyc.orphans().dir());
     for (String k : keys) {
       assertThat(java.nio.file.Files.getPosixFilePermissions(dir.resolve(k))).as("🟢7 只有属主能读写")
@@ -431,5 +670,75 @@ class AdminKycTest extends ApprovalTestSupport {
       java.nio.file.Files.write(gone, goneBytes);
       for (java.nio.file.Path p : List.of(orphan, half, fresh)) java.nio.file.Files.deleteIfExists(p);
     }
+  }
+
+  static Map<String, Object> item(String item, String code, String text) {
+    Map<String, Object> i = new LinkedHashMap<>();
+    i.put("item", item);
+    i.put("reasonCode", code);
+    i.put("reasonText", text);
+    return i;
+  }
+
+  @Test
+  @DisplayName("AC-02-55（后端：原因码为空 / 不在清单 → 400，不写库、不 500）B2 驳回清单：原因码必填、只认清单（全角、零宽、土耳其 ı / İ 转大写后\"变成\"清单里的码都拦）；驳回项只认这种证件有的、同一项两次拦；选\"其他\"要写说明；都不留驳回项、不发信；小写照收；审批单记后端生成的总原因")
+  void 驳回清单校验() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who cs = claimed(approval, "客服清单");
+    long rejectAudits = audits(approval, "驳回");
+    java.util.List<Object[]> bad = new java.util.ArrayList<>();
+    bad.add(new Object[] {List.of(item("SELFIE", null, "x")), "REJECT_REASON_REQUIRED"});
+    bad.add(new Object[] {List.of(item("SELFIE", "", "x")), "REJECT_REASON_REQUIRED"});
+    bad.add(new Object[] {List.of(item("SELFIE", "BLURRY", "x")), "REJECT_REASON_INVALID"});
+    bad.add(new Object[] {List.of(item("SELFIE", "\uFF35NREADABLE", "x")), "REJECT_REASON_INVALID"});
+    bad.add(new Object[] {List.of(item("SELFIE", "UNREADABLE\u200B", "x")), "REJECT_REASON_INVALID"});
+    bad.add(new Object[] {List.of(item("SELFIE", "M\u0131SMATCH", "x")), "REJECT_REASON_INVALID"});
+    bad.add(new Object[] {List.of(item("PASSPORT", "UNREADABLE", "x")), "REJECT_ITEM_INVALID"});
+    bad.add(new Object[] {List.of(item("PHOTO", "UNREADABLE", "x")), "REJECT_ITEM_INVALID"});
+    bad.add(new Object[] {List.of(item("SELF\u0131E", "UNREADABLE", "x")), "REJECT_ITEM_INVALID"});
+    bad.add(new Object[] {List.of(item("SELF\u0130E", "UNREADABLE", "x")), "REJECT_ITEM_INVALID"});
+    bad.add(new Object[] {List.of(item(null, "UNREADABLE", "x")), "REJECT_ITEM_INVALID"});
+    bad.add(new Object[] {List.of(item("SELFIE", "UNREADABLE", null), item("selfie", "EXPIRED", null)), "REJECT_ITEM_INVALID"});
+    bad.add(new Object[] {List.of(item("SELFIE", "OTHER", null)), "REJECT_REASON_REQUIRED"});
+    bad.add(new Object[] {List.of(item("SELFIE", "OTHER", "   ")), "REJECT_REASON_REQUIRED"});
+    bad.add(new Object[] {List.of(item("ID_FRONT", "UNREADABLE", null), item("SELFIE", "OTHER", "")), "REJECT_REASON_REQUIRED"});
+    for (Object[] b : bad) {
+      Map<String, Object> body = new LinkedHashMap<>();
+      body.put("items", b[0]);
+      post("/api/admin/kyc/approvals/" + approval + "/reject", cs, body).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(b[1]));
+    }
+    Map<String, Object> nullItem = new LinkedHashMap<>();
+    nullItem.put("items", java.util.Arrays.asList((Object) null));
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, nullItem).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REJECT_ITEM_INVALID"));
+    noRejectSideEffects(cid, app, approval, rejectAudits, "清单外的项 / 码");
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+    assertThat(count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'CUST_KYC_REJECTED' AND to_addr = (SELECT email FROM customer WHERE id = ?)", cid)).isZero();
+
+    // 审核页（G8）：文件清单、驳回次数、姓名
+    getKyc("/api/admin/kyc/" + app, cs).andExpect(status().isOk()).andExpect(jsonPath("$.docs.length()").value(4))
+        .andExpect(jsonPath("$.docs[2].kind").value("SELFIE")).andExpect(jsonPath("$.rejectCount").value(0))
+        .andExpect(jsonPath("$.fullName").value(KycSamples.NAME));
+
+    Map<String, Object> ok = new LinkedHashMap<>();
+    ok.put("items", List.of(item(" selfie ", "other", "请露出整张脸"), item("id_front", "unreadable", null)));
+    ok.put("reason", "前端拼的总原因不再使用");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", cs, ok).andExpect(status().isOk());
+    assertThat(jdbc.queryForList("SELECT CONCAT(item, ' ', reason_code) FROM kyc_reject_item WHERE application_id = ? ORDER BY item", String.class, app))
+        .containsExactly("ID_FRONT UNREADABLE", "SELFIE OTHER");
+    assertThat(jdbc.queryForObject("SELECT result_reason FROM approval WHERE id = ?", String.class, approval)).isEqualTo("证件正面：看不清；自拍：其他");
+  }
+
+  @Test
+  @DisplayName("B2 驳回清单和前端要核对的写法：两张表的码、顺序定死（前端 kycReject.ts 读 KycReject.java 核对；这里改了前端那条也要改）")
+  void 驳回清单定死() {
+    assertThat(app.crm.kyc.api.KycReject.ITEMS).extracting(app.crm.kyc.api.KycReject.Label::code)
+        .containsExactly("ID_FRONT", "ID_BACK", "PASSPORT", "SELFIE", "ADDRESS_PROOF", "PROFILE");
+    assertThat(app.crm.kyc.api.KycReject.REASONS).extracting(app.crm.kyc.api.KycReject.Label::code)
+        .containsExactly("UNREADABLE", "EXPIRED", "MISMATCH", "MISSING", "COUNTRY_EXCLUDED", "OTHER");
+    assertThat(app.crm.kyc.api.KycReject.itemsFor("ID_CARD")).containsExactly("ID_FRONT", "ID_BACK", "SELFIE", "ADDRESS_PROOF", "PROFILE");
+    assertThat(app.crm.kyc.api.KycReject.itemsFor("PASSPORT")).containsExactly("PASSPORT", "SELFIE", "ADDRESS_PROOF", "PROFILE");
   }
 }

@@ -272,26 +272,39 @@ public class ApprovalCenter {
     return true;
   }
 
-  /** 批量领取（R-16-03）：按单号从小到大逐张领（多张审批单之间也按同一顺序加锁）；领不到的跳过，返回每张的结果 */
-  public Map<String, Object> claimBatch(Reviewer r, List<Long> ids) {
-    requireTx();
+  /**
+   * 批量领取（R-16-03、AC-16-52）的单号：去重、从小到大排；空的、带空单号的、超过 {@link #BATCH_MAX} 张的 400。不碰库。
+   * <p><b>每张单单独一个事务</b>（PR #24 联合审查 🟡1）：调用方（后台的 {@code ApprovalAdminService.claimBatch}）按这里排好的顺序，
+   * 每张单开一个事务、在里面锁操作人再调 {@link #claimOne}。以前整批在一个事务里逐张"锁业务单 → 锁审批单"，第二张单的业务单（客户行）
+   * 排在第一张单的审批单之后，两个单号交错的批量领取会互相等客户行死锁（真并发用例 5 轮 5 次，AdminKycTest）。领不到的跳过，和以前一样。
+   */
+  public static List<Long> batchIds(List<Long> ids) {
     if (ids == null || ids.isEmpty()) throw new BizException(400, "IDS_REQUIRED", "请先勾选单子");
     // {"ids":[null]} 排序会抛空指针回 500（PR #17 运维安全审查 🟢6）
     if (ids.stream().anyMatch(java.util.Objects::isNull)) throw new BizException(400, "IDS_INVALID", "单号不能为空");
     List<Long> sorted = ids.stream().distinct().sorted().toList();
     if (sorted.size() > BATCH_MAX) throw new BizException(400, "TOO_MANY", "一次最多领取 " + BATCH_MAX + " 张", Map.<String, Object>of("max", BATCH_MAX));
+    return sorted;
+  }
+
+  /** 批量领取里的一张（在调用方为这一张开的事务里调）：领到返回 OK，领不到返回原因码（跳过，不抛） */
+  public String claimOne(Reviewer r, long id) {
+    requireTx();
+    try {
+      claim(r, id);
+      return "OK";
+    } catch (BizException e) {
+      return e.code();
+    }
+  }
+
+  /** 批量领取的结果：领到几张、跳过几张、每张的原因码（codes 和 sorted 一一对应） */
+  public static Map<String, Object> batchResult(List<Long> sorted, List<String> codes) {
     int ok = 0;
     List<Map<String, Object>> items = new ArrayList<>();
-    for (long id : sorted) {
-      String code;
-      try {
-        claim(r, id);
-        code = "OK";
-        ok++;
-      } catch (BizException e) {
-        code = e.code();
-      }
-      items.add(Map.<String, Object>of("id", id, "code", code));
+    for (int i = 0; i < sorted.size(); i++) {
+      if ("OK".equals(codes.get(i))) ok++;
+      items.add(Map.<String, Object>of("id", sorted.get(i), "code", codes.get(i)));
     }
     return Map.<String, Object>of("claimed", ok, "skipped", sorted.size() - ok, "items", items);
   }
@@ -613,6 +626,14 @@ public class ApprovalCenter {
   /** 角标、首页待办：能领的单数（待领取、能审的类型、不是自己发起的） */
   public long badge(Reviewer r) {
     return repo.claimableCount(reviewable(r).keySet(), r.staffId());
+  }
+
+  /** 首页待办的审批那一条（第 1 批 D4-b）：能领的单数（和 {@link #badge} 同一批单）、其中最早的截止时刻（UTC，没有可领的单时是 null） */
+  public record ClaimableSummary(long count, LocalDateTime earliestDeadlineUtc) {}
+
+  public ClaimableSummary claimableSummary(Reviewer r) {
+    var c = repo.claimable(reviewable(r).keySet(), r.staffId());
+    return new ClaimableSummary(c.count(), c.earliestDeadline());
   }
 
   /** "我的待办"标签上的数（产品审查 PR #17 🟡6）：能领的 + 我领取着的（菜单角标、首页待办仍只数能领的） */

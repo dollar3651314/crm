@@ -55,7 +55,10 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .ph-row h1{min-width:0;overflow-wrap:anywhere}
 .hint{color:var(--muted);font-size:12.5px;margin:-4px 0 12px}
 /* 表格里较长的状态标签（"2FA 已重置·待重新绑定"等）可以换行，手机 390 宽时不把后面的列挤出去（PR #10 产品复审 🟢1） */
-.ant-tag.tag-wrap{white-space:normal;max-width:10em;line-height:1.4;margin-inline-end:0}
+.ant-tag.tag-wrap{white-space:normal;word-break:keep-all;max-width:10em;line-height:1.4;margin-inline-end:0}
+/* 员工列表加了"数据范围"一列后（第 1 批 D4-2），1280 宽英文的长角色名不折行会把表格撑出 56px、按钮要横滑才看得到（做法 02 C45，e2e 量出来的）：只让角色这一列定宽折行；
+   不能整表都 anywhere（1440 宽姓名、状态、邮箱会被逐字折断）；多一层 .ant-table：Ant Design 自己的 overflow-wrap 同权重且后插入，会盖掉两层的写法 */
+.staff-table .ant-table .staff-role{overflow-wrap:anywhere}
 /* 手机宽度的员工列表：单元格里的长文字（姓名、角色名、英文标签）换行，2FA 标签再窄一点（PR #11 产品复审 🟡1） */
 @media (max-width:860px){
   .staff-table .ant-table-cell{word-break:break-word;overflow-wrap:anywhere}
@@ -150,7 +153,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);font-varia
 .range-hint{margin:-4px 0 8px}
 /* 审计表列多：表格在自己的容器里横滑，页面不横滑 */
 .tbl-wrap{min-width:0;max-width:100%;overflow-x:auto}
-.au-table .au-act{min-width:9em;overflow-wrap:anywhere}
+.au-table .au-act{min-width:7em;overflow-wrap:anywhere}
 .au-table .au-act .ant-tag{margin:2px 0}
 .au-diff{max-width:30em;overflow-wrap:anywhere;font-size:12px;line-height:1.6}
 .au-extra{color:var(--muted)}
@@ -219,3 +222,110 @@ textarea.tpl-ro{resize:none}
 .tpl-var.tpl-var-ro{border-style:dashed;box-shadow:none;cursor:default}
 .tpl-locked{display:inline-flex;align-items:center;gap:4px;margin-left:6px;flex-wrap:wrap}
 .tpl-card .tpl-locked{margin:4px 0 0}
+/* 通用列表组件 DataList（第 1 批 D4-2，说明书 35）：数据范围提示、骨架屏、批量条；手机（≤ 860）每行一张卡片（LB-13），卡片里长串断行、不撑宽 */
+.dl{min-width:0}
+.dl-scope{margin:-4px 0 8px}
+.dl-skeleton{background:var(--s1);border:1px solid var(--hair);border-radius:14px;padding:16px;margin-bottom:12px}
+.dl-cards{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dl-card{padding:12px;display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.dl-card.apr-row{cursor:pointer}
+.dl-card:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.dl-card-check{align-self:flex-start}
+.dl-card-pager{margin-top:8px;display:flex;flex-wrap:wrap;justify-content:flex-end}
+.dl-batch{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;margin-bottom:8px;border:1px solid var(--primary);border-radius:10px;background:var(--s1)}
+.dl-batch-fails{margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere}
+.nt-card-1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.nt-card-1 .ant-tag{margin:0}
+.nt-card .nt-text{overflow-wrap:anywhere}
+.nt-card.nt-unread{box-shadow:inset 3px 0 0 var(--primary),var(--shadow)}
+.nt-card.nt-unread .nt-text{font-weight:600;color:var(--text)}
+/* DataList 示例页（只在非生产构建）：状态切换条在手机上只在自己的框里横滑 */
+.ex-states{min-width:0;max-width:100%;overflow-x:auto}
+/* PR #27 联合审查：表格单元格不统一设"可任意折行"——宽屏审计日志里一行有长串时，"改了什么""原因"两列会被挤成一两个字宽、逐字竖排（🔴1）；
+   表格在自己的容器里横滑（.tbl-wrap），只有页面自己标的列折行。"数据范围"表头和单元格都不折（🟡1，以前 td.nowrap 只管单元格，表头折成"数据范/围"） */
+.ant-table .dl-nowrap{white-space:nowrap}
+/* 员工列表手机卡片（≤ 860，LB-13）：姓名 + 状态一行，长名字折行 */
+.staff-card-1{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.staff-card .dl-card-title{font-weight:600}
+/* 空状态标题：在表格占位里会继承 Ant Design 的浅灰（对比度不够，🟢3），改用正文颜色 */
+.empty b{color:var(--text)}
+/* 审计日志宽屏：改动、原因两列的最小宽度（单元格里包一层块，撑住这一列的最小内容宽；PR #27 联合审查 🔴1） */
+.au-table .au-diff{min-width:200px}
+.au-table .au-why{min-width:120px}
+.au-table .au-name{min-width:130px;max-width:16em;overflow-wrap:anywhere}
+/* 定宽里的对象名要能折行，不然溢出压到"改了什么"上（截图看到的；support/layout.ts 的"内容超出格子"量这个） */
+.au-table .au-name .au-obj-name{white-space:normal}
+/* 审计时间列（员工列表"最后登录"也用）：日期、时分秒各自不折，中间可以换行（1280 宽六列不横滑，PR #27 第 3 轮复审 🟡B）；六列最小宽度合计约 970px，1280 宽容器 988px（实测） */
+.au-at>span{white-space:nowrap}
+/* 时间列表头"时间（服务器）"只在括号前换行，不把"服务器"拆开 */
+.au-table th.au-at-col{word-break:keep-all}
+/* 首页待办（第 1 批 D4-b，规则取自原型 v6 的 .hero / .todo / .empty / .dash / .kpis）：最上面一条"现在最该做的事"配大按钮，下面"其余待办"；
+   截止已超时红、24 小时内橙、更远灰（原型 dueText） */
+.hero{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--hero-bg);border:1px solid var(--hero-border);border-radius:16px;padding:18px 20px;box-shadow:var(--shadow)}
+.hero-main{min-width:0;flex:1 1 260px}
+.hero .t{font-size:16px;font-weight:600;margin:2px 0 4px;overflow-wrap:anywhere}
+.hero .hero-btn{min-height:46px;padding:10px 22px;font-size:15px;border-radius:12px}
+.home-due{font-size:12.5px;font-weight:600;white-space:nowrap}
+.home-due.red{color:var(--danger)}
+.home-due.orange{color:var(--warn)}
+.home-due.muted{color:var(--muted)}
+.home-rest{margin-top:12px}
+.home-rest h2,.dash-h h2,.home-empty h2{font-size:15px;font-weight:600;margin:0}
+.home-rest h2{margin-bottom:4px}
+.todo{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--hair);flex-wrap:wrap}
+.todo:last-child{border-bottom:0;padding-bottom:0}
+.todo .tmain{flex:1;min-width:180px;overflow-wrap:anywhere}
+.todo-break{display:none}
+@media (max-width:860px){.todo{row-gap:6px}.todo-break{display:block;flex-basis:100%;height:0}}
+.home-empty{text-align:center;padding:36px 16px;color:var(--muted)}
+.home-empty .icon{width:44px;height:44px;border-radius:50%;margin:0 auto 8px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;background:var(--primary-soft);color:var(--primary)}
+.home-empty h2{color:var(--text);margin-bottom:4px}
+.home-empty p{margin:0}
+.dash{margin-top:16px}
+.dash-h{display:flex;align-items:baseline;gap:8px 12px;flex-wrap:wrap;margin-bottom:12px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}
+.kpis .kpi{padding:12px}
+.kpis .kpi .v{font-size:18px}
+.kpis .kpi .v small{font-family:var(--sans);font-size:12px;font-weight:500;color:var(--gold);margin-left:4px;letter-spacing:0}
+@media (max-width:860px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .hero{padding:16px}
+  .hero .hero-btn{width:auto}
+}
+/* 设置 › 提醒邮箱（第 1 批 D4-c，原型 recipEditor：每类一行，左边类别名 + 邮箱小块，右边"加一个邮箱"；手机上输入框另起一行） */
+.ar-row{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--hair);flex-wrap:wrap}
+.ar-row:last-child{border-bottom:0}
+.ar-main{flex:1 1 320px;min-width:0}
+.ar-name{font-weight:600}
+.ar-empty{margin-left:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.chip{display:inline-flex;gap:4px;align-items:center;border:1px solid var(--hair);border-radius:999px;padding:2px 4px 2px 10px;font-size:12.5px;background:var(--s2);max-width:100%;overflow-wrap:anywhere;flex-wrap:wrap}
+.chip .ant-tag{margin:0}
+.chip-x{border:0;background:none;color:var(--muted);cursor:pointer;font-size:15px;line-height:1;padding:0 4px;min-width:32px;min-height:32px}
+.chip-x:hover{color:var(--danger)}
+.ar-add{display:flex;gap:8px;align-items:flex-start;min-width:0}
+.ar-add .ar-input{flex:1;min-width:0}
+.ar-add-wrap{display:flex;flex-direction:column;gap:4px;flex:0 1 300px;min-width:0}
+.ar-sec{margin:0 0 8px;overflow-wrap:anywhere}
+@media (max-width:860px){
+  .ar-add-wrap{flex:1 1 100%}
+}
+/* 员工列表宽屏的姓名、2FA 两列（PR #27 复审 🟡1）：表头不折（dl-nowrap），格子里的块宽度 = 不折行时的宽度，到上限才折；
+   white-space 回到 normal（dl-nowrap 管的是表头和格子本身，块里的长名字到上限要能折） */
+.staff-table .ant-table .cell-fit{display:block;width:max-content;max-width:14em;white-space:normal;overflow-wrap:anywhere}
+.staff-table .ant-table .cell-fit-2fa{max-width:10em}
+.staff-table .ant-table .cell-min-role{display:block;min-width:8em}
+/* 第 2 批 F3：KYC 审核块、大图弹层（水印、不能拖存）、按项驳回框、批量领取逐张结果 */
+.kyc-block{margin-top:16px;border-top:1px solid var(--hair);padding-top:12px}
+.kyc-title{font-size:16px;margin:0 0 8px}
+.kyc-docs{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.kyc-viewer{position:relative;min-height:200px;display:flex;flex-direction:column;align-items:center;overflow:auto;max-height:75vh;user-select:none;-webkit-user-select:none}
+.kyc-viewer img,.kyc-viewer canvas{max-width:100%;height:auto;display:block;pointer-events:none}
+.kyc-pdf{display:flex;flex-direction:column;gap:8px;width:100%;align-items:center}
+.kyc-watermark{position:absolute;inset:0;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;pointer-events:none;overflow:hidden}
+.kyc-watermark span{transform:rotate(-24deg);color:rgba(200,30,30,.28);font-size:14px;font-weight:700;white-space:nowrap;padding:24px}
+.kyc-rej{display:flex;flex-direction:column;gap:10px}
+.kyc-rej-row{display:grid;grid-template-columns:140px minmax(0,180px) minmax(0,1fr);gap:8px;align-items:start}
+.kyc-rej-errs{margin:0;padding-left:18px}
+.apr-skips{margin:4px 0 0;padding-left:18px}
+@media (max-width:860px){.kyc-rej-row{grid-template-columns:minmax(0,1fr)}}

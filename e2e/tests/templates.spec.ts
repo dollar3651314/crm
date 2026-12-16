@@ -46,8 +46,10 @@ test('TZ-3 TZ-4：超管改"2FA 被重置"的主题 → 网址就近报错 → �
   const newSubject = `你的 2FA 已被重置（${marker}）`;
 
   await login(page, sa);
-  // ① 菜单"设置" → /settings 自动进通知模板
+  // ① 菜单"设置" → 第 1 批 D4-c 起超管（有 XT-04）先进"提醒邮箱"（原型设置页的第一个标签）→ 点"通知模板"标签进模板列表
   await page.getByRole('link', { name: '设置' }).first().click();
+  await expect(page).toHaveURL(/\/admin\/settings\/alert-recipients$/);
+  await page.getByRole('tab', { name: '通知模板' }).click();
   await expect(page).toHaveURL(/\/admin\/settings\/templates$/);
   await expect(page.getByTestId(`ver-${KEY}`)).toContainText(`第 ${v0} 版`);
   await page.getByTestId(`edit-${KEY}`).click();

@@ -1,38 +1,54 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from './Providers';
-import { App } from './App';
+import { AppRoutes } from './App';
 import i18n from './i18n';
 import names from '../../names.json';
+import { ANON, CONFIG, ME, mockApi } from './test/mockApi';
 
-function renderApp() {
+function Where() {
+  const loc = useLocation();
+  return <output data-testid="where">{loc.pathname + loc.search}</output>;
+}
+
+function renderAt(path: string) {
   return render(
     <Providers>
-      <App />
+      <MemoryRouter initialEntries={[path]}>
+        <AppRoutes />
+        <Where />
+      </MemoryRouter>
     </Providers>,
   );
 }
 
+const where = () => screen.getByTestId('where').textContent;
+
 beforeEach(async () => {
+  localStorage.clear();
   await i18n.changeLanguage('zh-CN');
 });
+afterEach(() => vi.unstubAllGlobals());
 
-test('外壳能渲染，客户看到的是经纪商品牌，不是内部叫法"外部门户"', () => {
+test('外壳：客户看到的是经纪商品牌，不是内部叫法"外部门户"', async () => {
   expect(names.portal).toBe('外部门户');
-  renderApp();
-  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(names.portalBrand);
+  mockApi({ 'GET /api/portal/auth/me': ANON, 'GET /api/portal/auth/config': CONFIG, 'GET /api/portal/auth/referrer': { body: { referrer: null, promoCode: null } } });
+  renderAt('/login');
+  expect(await screen.findByRole('heading', { level: 1, name: '登录' })).toBeInTheDocument();
   expect(screen.getByRole('banner')).toHaveTextContent(names.portalBrand);
   expect(document.body).not.toHaveTextContent(names.portal);
-  expect(screen.getByText('门户页面还没做')).toBeInTheDocument();
 });
 
-test('中英切换框架：点按钮切英文、再切回中文，选择记在浏览器里', async () => {
-  renderApp();
+test('中英切换：点按钮切英文、再切回中文，选择记在浏览器里', async () => {
+  mockApi({ 'GET /api/portal/auth/me': ANON });
+  renderAt('/login');
+  await screen.findByRole('heading', { name: '登录' });
   await userEvent.click(screen.getByRole('button', { name: '切换到英文' }));
-  expect(await screen.findByText('Portal pages are not built yet')).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   expect(localStorage.getItem('crm-portal-lang')).toBe('en');
   await userEvent.click(screen.getByRole('button', { name: 'Switch to Chinese' }));
-  expect(await screen.findByText('门户页面还没做')).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: '登录' })).toBeInTheDocument();
   expect(localStorage.getItem('crm-portal-lang')).toBe('zh-CN');
 });
 
@@ -44,19 +60,143 @@ test('中英两份翻译的键一样（漏翻会拦）', async () => {
   expect(keys(en).sort()).toEqual(keys(zh).sort());
 });
 
-test('顶栏：EN 按钮左边的"服务器时间 GMT+2"，偏移取自后端；格式不对就不显示（Amos 2026-12-09 定）', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ serverOffsetHours: 2 }))));
-  const { unmount } = renderApp();
+test('顶栏：语言按钮左边的"服务器时间 GMT+2"，偏移取自后端；格式不对就不显示（Amos 2026-12-09 定）', async () => {
+  mockApi({ 'GET /api/portal/auth/me': ANON, 'GET /api/ping': { body: { serverOffsetHours: 2 } } });
+  const { unmount } = renderAt('/login');
   const tag = await screen.findByTestId('server-tz');
   expect(tag).toHaveTextContent('服务器时间 GMT+2');
   const btn = screen.getByRole('button', { name: '切换到英文' });
   expect(tag.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   unmount();
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ serverOffsetHours: '2' }))));
-  renderApp();
+  mockApi({ 'GET /api/portal/auth/me': ANON, 'GET /api/ping': { body: { serverOffsetHours: '2' } } });
+  renderAt('/login');
   await act(async () => {});
   expect(screen.queryByTestId('server-tz')).toBeNull();
   warn.mockRestore();
-  vi.unstubAllGlobals();
+});
+
+test('守卫：没登录打开 /me、/kyc 带着原页去登录页', async () => {
+  mockApi({ 'GET /api/portal/auth/me': ANON });
+  renderAt('/me?tab=1');
+  await waitFor(() => expect(where()).toBe('/login?next=%2Fme%3Ftab%3D1'));
+});
+
+test('登录成功回原页；next 是外站地址时回首页', async () => {
+  let signedIn = false;
+  const calls = mockApi({
+    'GET /api/portal/auth/me': () => (signedIn ? { body: ME } : ANON),
+    'POST /api/portal/auth/login': () => {
+      signedIn = true;
+      return { body: { ok: true } };
+    },
+    'GET /api/portal/kyc': { body: { status: 'NONE', canEdit: true } },
+  });
+  renderAt('/login?next=%2Fme');
+  await userEvent.type(await screen.findByLabelText('邮箱'), 'demo@example.invalid');
+  await userEvent.type(screen.getByLabelText('密码'), 'Passw0rd!x');
+  await userEvent.click(screen.getByRole('button', { name: /^登\s?录$/ }));
+  await waitFor(() => expect(where()).toBe('/me'));
+  expect(calls.find((c) => c.path.endsWith('/login'))?.body).toEqual({ email: 'demo@example.invalid', password: 'Passw0rd!x' });
+});
+
+test('登录：next=//evil.example 不跳外站', async () => {
+  let signedIn = false;
+  mockApi({
+    'GET /api/portal/auth/me': () => (signedIn ? { body: ME } : ANON),
+    'POST /api/portal/auth/login': () => {
+      signedIn = true;
+      return { body: { ok: true } };
+    },
+    'GET /api/portal/kyc': { body: { status: 'NONE', canEdit: true } },
+  });
+  renderAt('/login?next=%2F%2Fevil.example');
+  await userEvent.type(await screen.findByLabelText('邮箱'), 'demo@example.invalid');
+  await userEvent.type(screen.getByLabelText('密码'), 'Passw0rd!x');
+  await userEvent.click(screen.getByRole('button', { name: /^登\s?录$/ }));
+  await waitFor(() => expect(where()).toBe('/'));
+});
+
+test('登录失败（含锁定）统一一句；停用带客服邮箱', async () => {
+  let n = 0;
+  mockApi({
+    'GET /api/portal/auth/me': ANON,
+    'POST /api/portal/auth/login': () => (++n === 1 ? { status: 401, body: { code: 'BAD_CREDENTIALS' } } : { status: 403, body: { code: 'CUSTOMER_DISABLED' } }),
+  });
+  renderAt('/login');
+  await userEvent.type(await screen.findByLabelText('邮箱'), 'demo@example.invalid');
+  await userEvent.type(screen.getByLabelText('密码'), 'Passw0rd!x');
+  await userEvent.click(screen.getByRole('button', { name: /^登\s?录$/ }));
+  expect(await screen.findByTestId('login-error')).toHaveTextContent('邮箱或密码错误，或尝试太多次请稍后再试');
+  await userEvent.click(screen.getByRole('button', { name: /^登\s?录$/ }));
+  await waitFor(() => expect(screen.getByTestId('login-error')).toHaveTextContent('账号已停用，请联系客服 support@example.invalid'));
+});
+
+test('已登录打开登录页去首页；首页未认证显示"去认证"，点了进认证页第 1 步（资料）', async () => {
+  mockApi({ 'GET /api/portal/auth/me': { body: ME }, 'GET /api/portal/kyc': { body: { status: 'NONE', canEdit: true } } });
+  renderAt('/login');
+  await waitFor(() => expect(where()).toBe('/'));
+  expect(await screen.findByTestId('kyc-state')).toHaveTextContent('先完成身份认证');
+  expect(screen.getByText('还没有 MT5 账号，认证通过后可以开户')).toBeInTheDocument();
+  expect(screen.getByText('正在为你安排客户经理')).toBeInTheDocument();
+  await userEvent.click(screen.getByTestId('go-kyc'));
+  expect(await screen.findByTestId('kyc-form')).toBeInTheDocument();
+  expect(screen.getByTestId('step-profile')).toBeInTheDocument();
+});
+
+test.each([
+  [{ status: 'SUBMITTED' }, false, '认证审核中', '看进度'],
+  [{ status: 'REJECTED', locked: false }, false, '认证没通过，请按原因补传', '去补件'],
+  [{ status: 'REJECTED', locked: true }, false, '请联系客服 support@example.invalid', null],
+  [{ status: 'REJECTED', locked: false }, true, '请联系客服', null],
+  [{ status: 'REVOKED' }, false, '认证已撤销，请重新提交资料', '去认证'],
+  [{ status: 'APPROVED' }, false, '已认证', null],
+])('首页认证状态 %o kycLocked=%s → %s', async (kyc, kycLocked, text, btn) => {
+  mockApi({ 'GET /api/portal/auth/me': { body: { ...ME, kycLocked } }, 'GET /api/portal/kyc': { body: { canEdit: false, ...kyc } } });
+  renderAt('/');
+  const alert = await screen.findByTestId('kyc-state');
+  expect(alert).toHaveTextContent(text);
+  if (btn) expect(alert.querySelector('button')).toHaveTextContent(btn);
+  else expect(alert.querySelector('button')).toBeNull();
+});
+
+test('我的：客户号分段显示、可复制原值；客户经理显示销售姓名和工作邮箱；自然流量推荐人"无"', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  mockApi({
+    'GET /api/portal/auth/me': { body: { ...ME, accountManager: { name: '王销售', email: 'sales@example.invalid' } } },
+    'GET /api/portal/kyc': { body: { status: 'NONE', canEdit: true } },
+  });
+  renderAt('/me');
+  expect(await screen.findByTestId('customer-no')).toHaveTextContent('C8M3 QZ7K D2X6');
+  await userEvent.click(screen.getByRole('button', { name: '复制' }));
+  expect(writeText).toHaveBeenCalledWith('C8M3QZ7KD2X6');
+  expect(await screen.findByText('已复制客户号')).toBeInTheDocument();
+  expect(screen.getByTestId('manager')).toHaveTextContent('王销售 · sales@example.invalid');
+  const refRow = screen.getByText('推荐人').closest('tr');
+  expect(refRow).toHaveTextContent('无');
+});
+
+test('我的：切深色主题写进浏览器并设 data-theme；退出接口失败也回登录页', async () => {
+  mockApi({ 'GET /api/portal/auth/me': { body: ME }, 'GET /api/portal/kyc': { body: { status: 'NONE', canEdit: true } }, 'POST /api/portal/auth/logout': { status: 500 } });
+  renderAt('/me');
+  await userEvent.click(await screen.findByText('深色'));
+  expect(localStorage.getItem('crm-portal-theme')).toBe('dark');
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  await userEvent.click(screen.getByTestId('logout'));
+  await waitFor(() => expect(where()).toBe('/login'));
+});
+
+test('会话过期：已登录页面里接口回 401，带着原页去登录页并提示"登录已过期"', async () => {
+  let expired = false;
+  mockApi({
+    'GET /api/portal/auth/me': () => (expired ? ANON : { body: ME }),
+    'GET /api/portal/kyc': () => (expired ? ANON : { body: { status: 'NONE', canEdit: true } }),
+  });
+  renderAt('/');
+  await screen.findByTestId('kyc-state');
+  expired = true;
+  await userEvent.click(screen.getByRole('link', { name: '认证' }));
+  await waitFor(() => expect(where()).toBe('/login?expired=1&next=%2Fkyc'));
+  expect(await screen.findByTestId('expired')).toHaveTextContent('登录已过期，请重新登录');
 });

@@ -44,7 +44,7 @@ class TestAdminTest {
   void 测试管理员() throws Exception {
     String token = TOKEN;
     mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, token)).andExpect(status().isOk()).andExpect(jsonPath("$.testAdmin").value(true))
-        .andExpect(jsonPath("$.superAdmin").value(false));
+        .andExpect(jsonPath("$.superAdmin").value(false)).andExpect(jsonPath("$.dataScope").value("OWN"));
     mvc.perform(get("/api/admin/me").header(TestAdmin.HEADER, "wrong")).andExpect(status().isUnauthorized());
     long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'", Long.class);
     long pending = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE totp_reset_at IS NOT NULL", Long.class);
@@ -53,6 +53,14 @@ class TestAdminTest {
     // 被拒：没重置任何人的 2FA、没记"重置 2FA"审计
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'", Long.class)).isEqualTo(audits);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE totp_reset_at IS NOT NULL", Long.class)).isEqualTo(pending);
+  }
+
+  @Test
+  @DisplayName("会话查询（PR #29 第 3 轮 🟡1，Nginx 在读后台请求体之前问）：测试管理员令牌对 → 204（随后的接口照样按允许列表 403）；不对 → 401 UNAUTHORIZED")
+  void 会话查询() throws Exception {
+    mvc.perform(get("/api/admin/auth/session").header(TestAdmin.HEADER, TOKEN)).andExpect(status().isNoContent());
+    mvc.perform(get("/api/admin/auth/session").header(TestAdmin.HEADER, "wrong")).andExpect(status().isUnauthorized())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("X-Crm-Code", "UNAUTHORIZED"));
   }
 
   @Test

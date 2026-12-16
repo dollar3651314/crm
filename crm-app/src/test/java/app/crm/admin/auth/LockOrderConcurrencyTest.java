@@ -18,6 +18,8 @@ import org.springframework.beans.factory.annotation.Autowired;
  * 真并发：和"编辑这个角色、给它加 ★ 权限点"同时进行，两个方向各 5 轮（闸门卡角色行，先排队的先做）：不死锁、没有 500；
  * 编辑在前时改角色 / 恢复读到的是加了 ★ 之后的权限点（不是超管的操作人被拒 403 HIGH_RISK_ROLE），编辑在后时两个都成功。
  * 直接调服务层（和 StaffConcurrencyTest 的"两个超管同时互相改角色"一样），让两个事务真的同时争锁。
+ * <p><b>这些用例只防回归，证明不了修复</b>（PR #24 联合审查 🟡2：审查在 staging 旧代码上跑，这里的用例也全过）：旧写法里重锁的是同一事务已经锁着的行，
+ * 真并发碰不出死锁；旧写法由 {@code LockOrderTest}（锁顺序机器检查）拦。
  */
 class LockOrderConcurrencyTest extends ConcurrencySupport {
   static final int ROUNDS = 5;

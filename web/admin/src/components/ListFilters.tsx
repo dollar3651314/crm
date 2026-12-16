@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Alert, Button, DatePicker, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
@@ -50,9 +51,9 @@ export function RangeHint({ from, to }: { from: string | null; to: string }) {
 }
 
 /**
- * 空状态（LB-8；🟡4）：没有筛选 → "从来没有数据"那一种（页面自己的说明）；有筛选 → "没有符合筛选的结果" + "清除筛选"按钮。
+ * 空状态（LB-8；🟡4）：没有筛选 → "从来没有数据"那一种（页面自己的说明，可带"去做"的按钮 action，第 1 批 D4-2）；有筛选 → "没有符合筛选的结果" + "清除筛选"按钮。
  */
-export function ListEmpty({ filtered, title, desc, onClear }: { filtered: boolean; title: string; desc: string; onClear: () => void }) {
+export function ListEmpty({ filtered, title, desc, onClear, action }: { filtered: boolean; title: string; desc: string; onClear: () => void; action?: ReactNode }) {
   const { t } = useTranslation();
   if (filtered) {
     return (
@@ -67,6 +68,7 @@ export function ListEmpty({ filtered, title, desc, onClear }: { filtered: boolea
     <div className="empty" data-testid="empty-never">
       <b>{title}</b>
       <div className="subtle">{desc}</div>
+      {action && <div style={{ marginTop: 8 }}>{action}</div>}
     </div>
   );
 }

@@ -130,7 +130,7 @@ class TemplateTextTest {
     assertThat(TemplateKey.E49_ALERT.fixedTail("zh")).isNull();
     assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))
         .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE", "CUST_CODE", "CUST_REGISTERED",
-            "CUST_IB_NEW_CUSTOMER", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED");
+            "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED");
   }
 
   @Test
@@ -144,6 +144,7 @@ class TemplateTextTest {
         TemplateKey.CUST_CODE, java.util.List.of("不是你本人操作请忽略这封信，也不要把验证码给别人。", "If this was not you, ignore this email and never share the code."),
         TemplateKey.CUST_REGISTERED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
         TemplateKey.CUST_IB_NEW_CUSTOMER, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
+        TemplateKey.CUST_IB_NEW_REFERRAL, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
         TemplateKey.CUST_KYC_APPROVED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
         TemplateKey.CUST_KYC_REJECTED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
     for (TemplateKey k : TemplateKey.values()) {

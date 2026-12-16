@@ -1,18 +1,18 @@
 package app.crm.customer.internal;
 
-import app.crm.common.docno.DocNo;
-import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
-import app.crm.common.time.ServerTime;
+import app.crm.customer.api.CustomerNoExhaustedException;
 import app.crm.customer.api.Customers;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 客户表（说明书 30 的 3.9）。只改状态，不删；邮箱唯一键建在小写值上（3.1）。 */
 @Component
@@ -22,37 +22,55 @@ public class CustomerRepo implements Customers {
       rs.getBoolean("kyc_locked"), rs.getInt("failed_count"), rs.getObject("locked_until", LocalDateTime.class),
       rs.getObject("created_at", LocalDateTime.class));
 
+  /** 撞客户号唯一键时最多插几次（每次撞的概率约 10⁻⁹，5 次只是兜底） */
+  static final int MAX_ATTEMPTS = 5;
+  private static final Logger log = LoggerFactory.getLogger(CustomerRepo.class);
+
   private final JdbcTemplate jdbc;
-  private final DocNoAllocator docNo;
+  private final CustomerNoGenerator numbers;
   private final Clock clock;
 
-  public CustomerRepo(JdbcTemplate jdbc, DocNoAllocator docNo, Clock clock) {
+  public CustomerRepo(JdbcTemplate jdbc, CustomerNoGenerator numbers, Clock clock) {
     this.jdbc = jdbc;
-    this.docNo = docNo;
+    this.numbers = numbers;
     this.clock = clock;
   }
 
   @Override
-  public String allocateNo(LocalDateTime atUtc) {
-    // 取号是 REQUIRES_NEW：外层有事务时会再借一个连接（一个请求两个连接），所以只许在事务外调（PR #23 联合审查 🟡1）
-    if (TransactionSynchronizationManager.isActualTransactionActive()) {
-      throw new IllegalStateException("客户号要在事务外取（取号是独立事务，在事务里取一个请求会占两个连接）");
-    }
-    LocalDateTime at = atUtc == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : atUtc;
-    return docNo.next(DocNo.Type.KH, ServerTime.serverDay(at.toInstant(ZoneOffset.UTC)));
-  }
-
-  @Override
   public long create(NewCustomer c) {
-    if (c.customerNo() == null || c.customerNo().isBlank()) throw new IllegalArgumentException("客户号要先用 allocateNo 在事务外取好");
     LocalDateTime now = c.now() == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : c.now();
-    String no = c.customerNo();
-    jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, parent_ib_id, sales_id, ref_source,"
-        + " promo_code, register_ip, created_at, updated_by_type, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CUSTOMER',?)",
-        no, c.email(), c.emailLc(), c.name(), c.passwordHash(), c.countryCode(), REGISTERED, c.parentIbId(), c.salesId(), c.refSource(), c.promoCode(), c.ip(),
-        now, now);
+    for (int attempt = 1;; attempt++) {
+      String no = numbers.next();
+      try {
+        // InnoDB 唯一键冲突只回滚这一条语句，外层事务还能接着用（CustomerNoClashTest 在真 MySQL 上证明）
+        jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, parent_ib_id, sales_id, ref_source,"
+            + " promo_code, register_ip, created_at, updated_by_type, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'CUSTOMER',?)",
+            no, c.email(), c.emailLc(), c.name(), c.passwordHash(), c.countryCode(), REGISTERED, c.parentIbId(), c.salesId(), c.refSource(), c.promoCode(), c.ip(),
+            now, now);
+        break;
+      } catch (DuplicateKeyException e) {
+        if (!clashedOnCustomerNo(c.emailLc(), no)) throw e;
+        if (attempt >= MAX_ATTEMPTS) {
+          log.error("CUSTOMER_NO_EXHAUSTED 客户号连撞 {} 次，放弃注册（不该发生：查随机数来源）", attempt);
+          throw new CustomerNoExhaustedException(attempt);
+        }
+        log.warn("CUSTOMER_NO_CLASH 客户号撞了第 {} 次，换一个重插", attempt);
+      }
+    }
     Long id = jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, c.emailLc());
     return id == null ? 0 : id;
+  }
+
+  /**
+   * 撞的是不是客户号唯一键（PR #31 审查 🟢2：不靠 MySQL 错误消息的英文格式）。先按邮箱查：这个邮箱已经有客户就是撞邮箱，照旧抛（注册翻成 409 EMAIL_TAKEN）；
+   * 再按这次插的客户号查：有就是撞号，换号重试；都没有（别的唯一键）也照旧抛。
+   * 两次都是加锁读（当前读）：可重复读隔离级别下普通 SELECT 读的是本事务第一次读时的快照，看不到快照之后别人刚提交的那一行，
+   * 会把撞号误判成"不是撞号"、回 409（CustomerNoClashTest 在真 MySQL 上有这条反例）。撞唯一键时 InnoDB 已给撞到的那一行加了共享锁，
+   * 这里锁的就是它；邮箱不存在时会多一个邮箱索引上的间隙锁，只在撞号这条极少走的路上出现。
+   */
+  boolean clashedOnCustomerNo(String emailLc, String no) {
+    if (!jdbc.queryForList("SELECT c.id FROM customer c WHERE c.email_lc = ? FOR SHARE OF c", Long.class, emailLc).isEmpty()) return false;
+    return !jdbc.queryForList("SELECT c.id FROM customer c WHERE c.customer_no = ? FOR SHARE OF c", Long.class, no).isEmpty();
   }
 
   @Override
@@ -86,6 +104,18 @@ public class CustomerRepo implements Customers {
   @Override
   public void setKycLocked(long id, boolean locked) {
     jdbc.update("UPDATE customer SET kyc_locked = ?, updated_at = ? WHERE id = ?", locked, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id);
+  }
+
+  @Override
+  public void setPortalLang(long id, String lang) {
+    if (!"zh".equals(lang) && !"en".equals(lang)) throw new IllegalArgumentException("门户语言只许 zh / en");
+    jdbc.update("UPDATE customer SET portal_lang = ?, updated_at = ? WHERE id = ?", lang, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id);
+  }
+
+  @Override
+  public String portalLang(long id) {
+    List<String> l = jdbc.query("SELECT portal_lang FROM customer WHERE id = ?", (rs, n) -> rs.getString(1), id);
+    return l.isEmpty() ? null : l.get(0);
   }
 
   @Override

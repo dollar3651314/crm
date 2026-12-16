@@ -29,8 +29,9 @@ public final class MailOutbox {
   /**
    * 在当前事务里排一封信（只给 TemplateMailer 用）。V7 把 subject 放宽到 VARCHAR(2100)、body 放宽到 MEDIUMTEXT（PR #19 测试审查 🔴1；
    * Amos 2026-12-11 同意用只放宽的 MODIFY），保存模板时又按"每个变量取最长的值"限住了整封信（TemplateText.RENDERED_*_MAX），所以一律写原来的两列。
+   * 返回这封信在发件箱的 id（第 1 批 D4-c：提醒邮箱的测试邮件按它取最终状态）。
    */
-  public void enqueueRaw(String kind, String to, String subject, String body) {
+  public long enqueueRaw(String kind, String to, String subject, String body) {
     var now = ClockConfig.utc(clock);
     // 兜底（PR #19 复审 🟡3 默认：启动检查对 TOO_LONG_RENDERED 只告警、照常启动）：有人直接改库写了展开后超长的主题时，截到列宽再写，
     // 不让 Data too long 把整笔业务（重置 2FA、邀请……）弄成 500。正文 MEDIUMTEXT 装得下模板表能存的最坏情况（4000 字 × 变量最长值），不用截。
@@ -38,7 +39,21 @@ public final class MailOutbox {
       log.warn("邮件主题超过发件箱的 {} 字，截短后发出（{}）；检查通知模板", SUBJECT_COL, kind);
       subject = subject.substring(0, subject.offsetByCodePoints(0, SUBJECT_COL));
     }
-    jdbc.update("INSERT INTO mail_outbox (kind, to_addr, subject, body, status, attempts, next_at, created_at) VALUES (?,?,?,?, 'PENDING', 0, ?, ?)",
-        kind, to, subject, body, now, now);
+    String subj = subject;
+    var keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    jdbc.update(con -> {
+      var ps = con.prepareStatement("INSERT INTO mail_outbox (kind, to_addr, subject, body, status, attempts, next_at, created_at)"
+          + " VALUES (?,?,?,?, 'PENDING', 0, ?, ?)", java.sql.Statement.RETURN_GENERATED_KEYS);
+      ps.setString(1, kind);
+      ps.setString(2, to);
+      ps.setString(3, subj);
+      ps.setString(4, body);
+      ps.setObject(5, now);
+      ps.setObject(6, now);
+      return ps;
+    }, keys);
+    Number id = keys.getKey();
+    if (id == null) throw new IllegalStateException("发件箱没有返回新信的 id");
+    return id.longValue();
   }
 }

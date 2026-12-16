@@ -280,7 +280,11 @@ class TemplateSeedTest {
     assertThat(s).hasSize(TemplateKey.values().length * 2);
     assertThat(problems(s)).isEmpty();
     // 客户邮件模板确实在 V6 之后的迁移里（不是又塞回 V6）
-    assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct()).containsExactly("V9__customer_kyc.sql");
+    assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct())
+        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql");
+    // B1（G12）：新模板键 CUST_IB_NEW_REFERRAL 只在 V11 里插、中英各一行；V11 不碰旧键
+    assertThat(s.stream().filter(x -> x.file().equals("V11__portal_lang_ib_referral.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("CUST_IB_NEW_REFERRAL/zh", "CUST_IB_NEW_REFERRAL/en");
   }
 
   @Test
@@ -393,12 +397,13 @@ class TemplateSeedTest {
             + "', 'SYSTEM', NULL, UTC_TIMESTAMP(3))")
         .toList();
     String cols = "INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES";
-    // 故意用按文件名排的 TreeMap 传进去（V10 在 V6 前面）：seeds 自己按版本号遍历
+    // 故意用按文件名排的 TreeMap 传进去（V100 在 V6 前面）：seeds 自己按版本号遍历。
+    // 第 1 批 D4-c 起真的有 V10 了（V10__alert_recipient.sql），假的迁移改叫 V100（按文件名排仍在最前面、按版本号排在最后，用意不变）
     Map<String, String> byName = new TreeMap<>(files);
-    byName.put("V10__x.sql", cols + "\n" + String.join(",\n", inviteRows) + ";");
-    assertThat(byName.keySet().iterator().next()).as("按文件名排时 V10 在最前面").isEqualTo("V10__x.sql");
+    byName.put("V100__x.sql", cols + "\n" + String.join(",\n", inviteRows) + ";");
+    assertThat(byName.keySet().iterator().next()).as("按文件名排时 V100 在最前面").isEqualTo("V100__x.sql");
     assertThat(statementProblems(byName)).as("写法本身合规").isEmpty();
-    assertThat(problems(seeds(byName))).containsExactly("STAFF_INVITE：V10__x.sql 又插了一次（" + V6_NAME + " 已经种过；只能插新的模板键）");
+    assertThat(problems(seeds(byName))).containsExactly("STAFF_INVITE：V100__x.sql 又插了一次（" + V6_NAME + " 已经种过；只能插新的模板键）");
     assertThat(migrations(MIGRATIONS).keySet()).as("读目录也按版本号排").startsWith("V1__doc_seq.sql", "V2__staff_login_audit.sql");
   }
 

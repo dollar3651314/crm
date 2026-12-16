@@ -26,6 +26,7 @@
 #   redis 只放登录限次计数、验证码限次、后台会话最后活动时刻（都带过期时间，丢了有兜底），不落盘；数据上限 3 MB（第 1 批 C 压测后从 4 MB 降下来，见下面 redis 的说明），写满不清键（noeviction，见下面 redis 的说明）。
 # 健康检查（PR #6 测试 🟡）：crm-app、mt-gateway 用镜像里现成的 bash 的 /dev/tcp 发一个 HTTP 请求看是不是 200，不装 curl、不另起 JVM；
 #   一次检查是一个很小的 bash 进程（约 2 MB、几毫秒），算在各自容器的上限里，不另占预算。web 等 crm-app 健康了再起；`crm update` 换镜像后等健康。
+#   web 用镜像里 busybox 的 wget 访问只在容器里听的 127.0.0.1:8079/healthz（PR #28 复审）。
 name: crm
 services:
   mysql:
@@ -198,6 +199,17 @@ services:
     environment:
       # 上一层代理（宿主机反向代理等）的地址，逗号分隔；只有从这些地址来的 X-Forwarded-For 才认。默认空 = 谁的都不认
       CRM_REAL_IP_FROM: ${CRM_REAL_IP_FROM:-}
+    # 健康检查（PR #28 复审）：busybox 的 wget 访问只听容器里 127.0.0.1:8079 的 /healthz（web/http.conf），不经 80、不转给 crm-app；
+    # 一次检查是一个很小的 wget 进程（不到 1 MB、几毫秒），算在 web 的 16 MB 里。crm update 的 --wait 也等它健康
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:8079/healthz"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    # 被 cgroup 杀掉（exit 137，CI run 49093327289 里上传连发时出过）后自己起来，不用等 crm update 的下一分钟；和 crm-app 一样（PR #28 复审）
+    restart: unless-stopped
+    # 16 MB 不变（整套合计仍是 950）：证件上传不再由 Nginx 先缓冲进临时文件（web/nginx.conf），实测见项目地图第 4 节第 13 条
     mem_limit: ${CRM_MEM_WEB:-16m}
     memswap_limit: ${CRM_MEM_WEB:-16m}
     networks:

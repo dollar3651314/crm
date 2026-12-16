@@ -98,6 +98,7 @@
     "EMAIL_CODE_EXPIRED": "验证码已失效，请重新发送",
     "EMAIL_CODE_REQUIRED": "请先验邮箱验证码",
     "INTERNAL": "服务暂时不可用，请稍后再试",
+    "REQUEST_TOO_LARGE": "提交的内容太长，超过了系统上限，请删减后再试",
     "BUSY": "系统繁忙，请稍后再试",
     "NOT_ACTIVE_DISABLED": "这个账号已被禁用，不能登录",
     "NOT_ACTIVE_INVITED": "还没激活：请先打开邀请邮件设置密码并绑 2FA",
@@ -149,7 +150,7 @@
     "BAD_FILTER": "筛选条件不对，请刷新页面再试",
     "BAD_SORT": "排序参数不对，请刷新页面再试",
     "TEMPLATE_CHANGED": "别人刚改过这个模板（现在是第 {{version}} 版），请重新载入再改",
-    "TEMPLATE_LOCKED": "发给安全提醒邮箱的模板不能改（安全相关的文字固定在代码里）",
+    "TEMPLATE_LOCKED": "这个模板只读，不能改（安全相关的文字固定在代码里）",
     "TEMPLATE_INVALID": "模板有问题，看标红的字段",
     "NO_CHANGE": "没有改动，不用保存",
     "REASON_INVALID": "原因里不能有控制字符、方向控制符或看不见的字（可以换行；发现 {{char}}）",
@@ -454,14 +455,45 @@
       "NOT_FOUND": "没有这张审批单，或你看不到它",
       "TEST_ADMIN_FORBIDDEN": "测试管理员不能审批",
       "TEST_TYPE_IN_PRODUCTION": "生产环境不能建测试审批单"
-    }
+    },
+    "skip": {
+      "ALREADY_CLAIMED": "别人已领取",
+      "SUSPENDED": "已挂起",
+      "WITHDRAWN": "已撤回",
+      "FINISHED": "已结束",
+      "SELF_INITIATED": "不能审自己的单",
+      "SELF_CUSTOMER": "不能审自己的单",
+      "NO_PERMISSION": "你现在不能审这种单",
+      "NOT_FOUND": "单子不存在",
+      "BUSY": "数据库忙，可再领一次",
+      "OTHER": "领不到（{{code}}）"
+    },
+    "skipLine": "{{no}} 跳过：{{why}}"
   },
   "home": {
-    "approvals": "待领取的审批单",
-    "approvalsGo": "去审批中心领取",
-    "approvalsNone": "现在没有要领的单",
+    "sub": "按截止时间排，超时标红。",
+    "first": "现在最该做的事",
+    "rest": "其余待办（{{n}}）",
+    "go": "去处理",
     "nothing": "现在没事要做",
-    "later": "资金异常、MT5 提醒等其他待办在接上那些模块的批次加进来。"
+    "nothingDesc": "下一件预计在新的审批单、MT5 提醒或资金异常出现时进来，这里和角标会一起更新。",
+    "loadFailed": "待办取不到",
+    "retry": "重试",
+    "badge": "首页待办 {{n}} 件",
+    "dueNone": "没有截止时间",
+    "overMin": "已超时 {{n}} 分钟",
+    "overH": "已超时 {{n}} 小时",
+    "overD": "已超时 {{n}} 天",
+    "leftMin": "还剩 {{n}} 分钟",
+    "leftH": "还剩 {{n}} 小时",
+    "leftD": "还剩 {{n}} 天",
+    "dash": "经营看板",
+    "dashNote": "数字来自日报快照（服务器时间），和\"日报\"页一致；资金单的实时状态看资金管理。",
+    "dashAsOf": "数据截至 {{at}}（服务器时间）",
+    "dashWaiting": "日报上线后显示",
+    "dashFailed": "看板取不到",
+    "unitUsd": "USD",
+    "unitPeople": "人"
   },
   "list": {
     "range": "日期范围",
@@ -487,6 +519,19 @@
     "noMatch": "没有符合筛选条件的结果",
     "noMatchD": "换个筛选条件，或者清除筛选看全部",
     "firstPage": "回第 1 页"
+  },
+  "dl": {
+    "scopeHint": "数据范围：{{scope}} · 列表和统计只算你能看的",
+    "qMin": "搜索至少输 {{n}} 个字",
+    "qTooLong": "搜索内容太长：每个框最多 {{perBox}} 字，所有搜索框合起来最多约 {{maxCjk}} 个汉字，请删减（没有查）",
+    "rangeTooLong": "自定义时间最长 12 个月，请缩短（没有查）",
+    "selected": "已选 {{n}} 条",
+    "selectRow": "选这一行",
+    "batchOk": "确认",
+    "batchConfirm": "确定对选中的 {{n}} 条执行\"{{action}}\"？只处理这一页勾选的。",
+    "batchResult": "成功 {{ok}} 条，失败 {{failed}} 条",
+    "batchAllOk": "成功 {{ok}} 条",
+    "batchFail": "{{id}}：{{reason}}"
   },
   "notices": {
     "title": "通知中心",
@@ -583,6 +628,7 @@
     "hiddenTip": "这段文字里有会改变显示方向或看不见的字符，已经显示成编码（\\uXXXX）"
   },
   "tpl": {
+    "tooLarge": "正文太长：每种语言最多 {{max}} 字（看输入框右下角的字数），请删减后再试",
     "tab": "通知模板",
     "sub": "系统发出的邮件用这里的文字。改动都记入审计日志，并给安全提醒邮箱发一封提醒。",
     "listHint": "每封邮件中英双语：先中文、后英文。花括号里的是变量，发信时换成真实的值。",
@@ -593,6 +639,8 @@
     "toStaff": "员工本人",
     "toCustomer": "客户本人",
     "toSecurity": "安全提醒邮箱",
+    "toAlertNew": "刚加的提醒邮箱",
+    "toSecurityAndAlert": "安全提醒邮箱 + 这一类原来的收件人",
     "version": "第 {{n}} 版",
     "changed": "改过",
     "edit": "编辑",
@@ -623,8 +671,9 @@
     "leaveStay": "留下继续改",
     "locked": "只读",
     "lockedReason": "安全提醒，文字固定",
+    "lockedReasonAlert": "提醒邮箱的测试邮件，文字固定",
     "view": "查看",
-    "lockedHint": "这个模板发给安全提醒邮箱，文字固定在代码里，不能改（只能查看和预览）。",
+    "lockedHint": "这个模板发给{{who}}，文字固定在代码里，不能改（只能查看和预览）。",
     "tail": "固定结尾（每封信都会加，改不了）",
     "back": "返回列表",
     "v": {
@@ -654,6 +703,96 @@
       "TOO_LONG_RENDERED": "变量都按最长的值算，发出去会超过 {{detail}} 个字：少用几次长变量（如 {reason}）或删掉一些文字",
       "CODE_IN_SUBJECT": "验证码类的信主题里不能放 {code}：主题会显示在锁屏和通知栏里，验证码只放在正文",
       "generic": "有问题，请检查"
+    }
+  },
+  "alert": {
+    "tab": "提醒邮箱",
+    "sub": "改动都记入审计日志。",
+    "title": "提醒邮箱",
+    "intro": "各种提醒发到这里填的邮箱，每类可以填多个、至少留 1 个。提醒邮件中英双语（同一封先中文后英文）。新加的邮箱会收到一封\"已加入 crm 提醒\"的测试邮件。",
+    "security": "安全类提醒固定发给 {{list}}，不在这里配（服务器上的 SECURITY_ALERT_EMAILS）。",
+    "securityNone": "安全类提醒固定发给服务器上 SECURITY_ALERT_EMAILS 里的地址（现在没填），不在这里配。",
+    "empty": "还没填，这类提醒发不出去",
+    "placeholder": "加一个邮箱",
+    "inputLabel": "给\"{{name}}\"加邮箱",
+    "add": "添加",
+    "del": "删掉 {{email}}",
+    "delTitle": "删掉这个提醒邮箱？",
+    "delBody": "删掉后 {{email}} 不再收到\"{{name}}\"提醒。改动记审计日志，并发安全提醒。",
+    "delOk": "删掉",
+    "cancel": "取消",
+    "added": "已保存；{{email}} 会收到一封测试邮件",
+    "deleted": "已删掉 {{email}}，已记审计日志",
+    "retried": "已重发测试邮件到 {{email}}",
+    "retry": "重发测试邮件",
+    "st": {
+      "PENDING": "测试邮件发送中",
+      "SENT": "测试邮件已发",
+      "FAILED": "测试邮件发送失败"
+    },
+    "loadFailed": "提醒邮箱取不到",
+    "reload": "重试",
+    "err": {
+      "EMPTY": "请填邮箱",
+      "TOO_LONG": "邮箱最多 {{max}} 个字符（现在 {{n}} 个）",
+      "FORMAT": "邮箱格式不对，例：name@example.com",
+      "EXISTS": "这个邮箱已经在这一类里了",
+      "LAST_ONE": "每类至少留 1 个邮箱",
+      "DUPLICATE": "这个邮箱已经在这一类里了",
+      "NOT_FOUND": "这个邮箱已经被删了，已刷新",
+      "NOT_FAILED": "测试邮件没有发送失败，不用重发",
+      "EMAIL_INVALID": "邮箱格式不对，例：name@example.com"
+    }
+  },
+  "kyc": {
+    "title": "KYC 审核",
+    "noReviewPerm": "你没有 KYC 审核权限（SP-02）",
+    "docHint": "点开查看（每次都会记审计）",
+    "duplicate": "疑似重复：客户号 {{no}} 已用同一证件认证，请人工判断",
+    "natExcluded": "证件国家在不接受名单里（{{country}}）",
+    "lockWarn": "已驳回 {{n}} 次：再驳回，客户门户将关闭补件，需客服在客户档案重置",
+    "versionN": "第 {{version}} 次提交，已驳回 {{n}} 次",
+    "lastRejected": "上次驳回的项",
+    "watermark": "内部资料 · {{name}} · {{time}}",
+    "f": {
+      "customerNo": "客户号",
+      "fullName": "姓名",
+      "version": "提交",
+      "docType": "证件类型",
+      "docNo": "证件号",
+      "expiry": "有效期",
+      "nationality": "国籍",
+      "residence": "居住国家",
+      "address": "地址",
+      "phone": "手机"
+    },
+    "docType": {
+      "ID_CARD": "身份证",
+      "PASSPORT": "护照"
+    },
+    "rej": {
+      "title": "按项驳回",
+      "ok": "确认驳回",
+      "pickOne": "至少勾一项",
+      "pickReason": "每项都要选原因",
+      "otherText": "选了\"其他\"要写补充说明",
+      "reasonPh": "选原因（必填）",
+      "reasonOf": "{{item}}的原因",
+      "textPh": "补充说明（选填）",
+      "textRequired": "补充说明（选了\"其他\"必填）",
+      "textOf": "{{item}}的补充说明"
+    },
+    "err": {
+      "FORBIDDEN": "你没有查看证件的权限（KH-03），请找超管开通",
+      "unreadable": "文件读不出来，请联系研发",
+      "unreadableTrace": "文件读不出来（追踪号 {{traceId}}），请联系研发",
+      "typeNotAllowed": "文件类型不对，不显示",
+      "REJECT_REASON_REQUIRED": "每项都要选原因",
+      "REJECT_REASON_INVALID": "原因不在清单里，请刷新页面",
+      "REJECT_ITEM_INVALID": "驳回项不在清单里，请刷新页面",
+      "REJECT_ITEMS_REQUIRED": "至少勾一项",
+      "NOT_CLAIMED": "这张单不在你手上（可能已被释放），请刷新",
+      "HANDLER_REJECTED": "不能通过：这张认证单不在待审状态，请刷新"
     }
   }
 }

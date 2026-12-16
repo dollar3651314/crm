@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '../support/fixtures';
+import { expectGoodContrast } from '../support/contrast';
+import { expectNoLayoutProblems } from '../support/layout';
 
 // 员工与角色（第 1 批 D1）在手机 390 和宽屏 1440、中文和英文下的实际排版：在真浏览器里量，不只看 CSS 属性。
 // 页面、样式、Nginx 都是真的；只把"我是谁"、员工、角色、权限点几个接口换成固定数据（要凑出长角色名、没空格的长英文名、邀请已作废等状态，真库里没有）。
@@ -29,11 +31,19 @@ const GROUPS = ['customer', 'approval', 'funds', 'rebate', 'ib', 'mt5', 'sales',
   perms: [0, 1, 2, 3].map((k) => ({ code: `P${i}-0${k}`, name: k === 1 ? '重新计算"跳过·数据不完整"的成交（P20）以及一段很长的说明文字' : `权限点 ${i}-${k}`, highRisk: k === 2, assignable: true })),
 }));
 
-async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
-  await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
+async function open(page: Page, lang: 'zh-CN' | 'en', path: string, theme: 'light' | 'dark' = 'light') {
+  await page.addInitScript(
+    ([l, th]) => {
+      localStorage.setItem('crm-admin-lang', l);
+      localStorage.setItem('crm-admin-theme', th);
+    },
+    [lang, theme],
+  );
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+  // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+  await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
   await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
   await page.route('**/api/admin/roles/permissions', (r) => r.fulfill({ json: GROUPS }));
@@ -67,7 +77,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
 
       // ① 员工列表：统计卡 4 张都在屏幕内；手机两列（第 1、2 张同一行，第 3 张换行），宽屏一行 4 张；"已禁用"是 1（邀请已作废的 2 个不算）
       await open(page, lang, '/staff');
-      await expect(page.locator('.ant-table-wrapper tbody tr.ant-table-row')).toHaveCount(STAFF.length);
+      // 第 1 批 D4-2（PR #27 联合审查 🟡1）：手机每人一张卡片（LB-13），宽屏照旧是表格；人数两边一样精确比
+      await expect(width === 390 ? page.getByTestId('staff-card') : page.locator('.ant-table-wrapper tbody tr.ant-table-row')).toHaveCount(STAFF.length);
       await expect(page.getByTestId('kpi-disabled').locator('.v')).toHaveText('1');
       await expect(page.getByTestId('kpi-all')).toContainText(lang === 'en' ? 'Includes 2 voided invites (not counted as disabled)' : '其中 2 个邀请已作废（不算已禁用）');
       await inside(page, '.lstats .kpi', width, label('员工统计卡'));
@@ -82,13 +93,19 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await noPageScroll(page, label('员工列表'));
       const staffBox = page.locator('.staff-table .ant-table-content, .staff-table .ant-table-body').first();
       if (width === 390) {
+        // 以前是 4 列小号表格（量表格不横滑）；改成卡片后量每张卡片、卡片里每一行都在屏幕内，并且没有表格
+        await expect(page.locator('.staff-table')).toHaveCount(0);
+        await inside(page, '.staff-card', width, label('员工卡片'));
+        await inside(page, '.staff-card > *', width, label('员工卡片里的行'));
+      } else {
         const [sw, cw] = await staffBox.evaluate((el) => [el.scrollWidth, el.clientWidth]);
         expect(sw, label(`员工表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
-        await expect(page.locator('.staff-table thead th')).toHaveCount(4);
-      } else {
-        // 宽屏：每行有按钮那一列
-        await expect(page.locator('.staff-table thead th')).toHaveCount(7);
+        // 宽屏：每行有按钮那一列；第 1 批 D4-2 加了"数据范围"一列（7 → 8）
+        await expect(page.locator('.staff-table thead th')).toHaveCount(8);
       }
+
+      // 词不拆两行、格子不过窄（PR #27 联合审查：通用排版检查，support/layout.ts）
+      await expectNoLayoutProblems(page, label('员工列表排版'));
 
       // ② 角色列表：表格不横滑（手机）、每行角色名在屏幕内（含没空格的长英文角色名）
       await page.goto('/admin/staff/roles');
@@ -150,6 +167,8 @@ for (const w of [1280, 1440]) {
     const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
     expect(sw, `${w}：员工表格内容宽 ${sw} 超过可见宽 ${cw}`).toBeLessThanOrEqual(cw);
     await inside(page, '.staff-table tbody td:last-child button', w, `${w} 员工列表的按钮`);
+    // 第 3 轮：通用排版检查（英文 1280 宽"最后登录"曾在连字符处折成 3 行）
+    await expectNoLayoutProblems(page, `${w} 员工列表排版（en）`);
     await ctx.close();
   });
 }
@@ -167,6 +186,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: KH14 }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+      await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.goto('/admin/ibapps');
       const zh = lang === 'zh-CN';
       await expect(page.getByText(zh ? '没有权限' : "You don't have permission to view this page", { exact: true }).first()).toBeVisible();
@@ -225,6 +246,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+      await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, BLOCKED] }));
       await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
       await page.route('**/api/admin/staff/7', (r) => r.fulfill({ json: BLOCKED }));
@@ -272,6 +295,8 @@ for (const width of [390, 1440]) {
     await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
     // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
     await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+    // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+    await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
     await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
     await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
     await page.route('**/api/admin/staff/1', (r) => r.fulfill({ json: STAFF[0] }));
@@ -331,6 +356,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: HR }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
+      await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, STAR_BLOCKED] }));
       await page.route('**/api/admin/roles', (r) => r.fulfill({ json: ROLES }));
       await page.route('**/api/admin/staff/8', (r) => r.fulfill({ json: STAR_BLOCKED }));
@@ -416,4 +443,21 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await ctx.close();
     });
   }
+}
+
+// D4-3 第 2 轮（🟡2、🟢1）：员工列表的状态标签（在职 / 已邀请 / 已禁用 / 2FA 已重置）、角色列表的标签和主按钮，亮色暗色都 ≥ 4.5:1。
+// 对着没修的构建跑过：亮色"在职"绿 3.37、"已邀请"金 2.76、"2FA 已重置"橙 3.34 都会失败。
+for (const theme of ['light', 'dark'] as const) {
+  test(`员工与角色的文字对比度（${theme}）：状态标签、主按钮 ≥ 4.5:1`, async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    await open(page, 'zh-CN', '/staff', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('.staff-table .ant-tag').first()).toBeVisible();
+    await expectGoodContrast(page, `${theme} / 员工列表`);
+    await page.goto('/admin/staff/roles');
+    await expect(page.locator('.role-table tbody tr.ant-table-row')).toHaveCount(ROLES.length);
+    await expectGoodContrast(page, `${theme} / 角色列表`);
+    await ctx.close();
+  });
 }

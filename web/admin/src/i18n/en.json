@@ -98,6 +98,7 @@
     "EMAIL_CODE_EXPIRED": "The code has expired. Send a new one.",
     "EMAIL_CODE_REQUIRED": "Verify the email code first.",
     "INTERNAL": "The service is temporarily unavailable. Please try again later.",
+    "REQUEST_TOO_LARGE": "The content is too long and exceeds the system limit. Please shorten it and try again.",
     "BUSY": "The system is busy. Please try again later.",
     "NOT_ACTIVE_DISABLED": "This account is disabled.",
     "NOT_ACTIVE_INVITED": "Not activated yet: open the invitation email to set a password and bind 2FA.",
@@ -149,7 +150,7 @@
     "BAD_FILTER": "Invalid filter. Refresh the page and try again.",
     "BAD_SORT": "Invalid sort. Refresh the page and try again.",
     "TEMPLATE_CHANGED": "Someone else just changed this template (now version {{version}}). Reload it and make your change again.",
-    "TEMPLATE_LOCKED": "Templates sent to the security alert addresses cannot be edited (the security wording is fixed in the code)",
+    "TEMPLATE_LOCKED": "This template is read-only and cannot be edited (the security wording is fixed in the code)",
     "TEMPLATE_INVALID": "The template has problems. See the fields marked in red.",
     "NO_CHANGE": "Nothing has changed, so there is nothing to save.",
     "REASON_INVALID": "The reason cannot contain control, direction or invisible characters (line breaks are fine; found {{char}}).",
@@ -454,14 +455,45 @@
       "NOT_FOUND": "No such approval, or you can't see it",
       "TEST_ADMIN_FORBIDDEN": "The test admin can't review approvals",
       "TEST_TYPE_IN_PRODUCTION": "Test approvals can't be created in production"
-    }
+    },
+    "skip": {
+      "ALREADY_CLAIMED": "Claimed by someone else",
+      "SUSPENDED": "Suspended",
+      "WITHDRAWN": "Withdrawn",
+      "FINISHED": "Finished",
+      "SELF_INITIATED": "Can't review your own",
+      "SELF_CUSTOMER": "Can't review your own",
+      "NO_PERMISSION": "No longer permitted",
+      "NOT_FOUND": "Not found",
+      "BUSY": "Database busy, try again",
+      "OTHER": "Not claimed ({{code}})"
+    },
+    "skipLine": "{{no}} skipped: {{why}}"
   },
   "home": {
-    "approvals": "Approvals to claim",
-    "approvalsGo": "Open the approval center",
-    "approvalsNone": "Nothing to claim right now",
+    "sub": "Sorted by deadline; overdue items in red.",
+    "first": "Do this first",
+    "rest": "Other to-dos ({{n}})",
+    "go": "Open",
     "nothing": "Nothing to do right now",
-    "later": "Other to-dos (fund exceptions, MT5 alerts, …) are added in the batches that build those modules."
+    "nothingDesc": "New items arrive with new approvals, MT5 alerts or fund exceptions; this page and the badge update together.",
+    "loadFailed": "Could not load the to-dos",
+    "retry": "Retry",
+    "badge": "{{n}} to-dos on the home page",
+    "dueNone": "No deadline",
+    "overMin": "{{n}} min overdue",
+    "overH": "{{n}} h overdue",
+    "overD": "{{n}} d overdue",
+    "leftMin": "{{n}} min left",
+    "leftH": "{{n}} h left",
+    "leftD": "{{n}} d left",
+    "dash": "Business dashboard",
+    "dashNote": "Figures come from the daily report snapshot (server time) and match the Daily report page; see Funds for live status.",
+    "dashAsOf": "Data as of {{at}} (server time)",
+    "dashWaiting": "Shown once the daily report goes live",
+    "dashFailed": "Could not load the dashboard",
+    "unitUsd": "USD",
+    "unitPeople": "people"
   },
   "list": {
     "range": "Date range",
@@ -487,6 +519,19 @@
     "noMatch": "Nothing matches these filters",
     "noMatchD": "Change the filters, or clear them to see everything",
     "firstPage": "First page"
+  },
+  "dl": {
+    "scopeHint": "Data scope: {{scope}} · lists and totals only count what you can see",
+    "qMin": "Enter at least {{n}} characters to search",
+    "qTooLong": "Search text is too long: up to {{perBox}} characters per box, and about {{maxCjk}} Chinese characters across all search boxes. Please shorten it (not searched).",
+    "rangeTooLong": "A custom range can be at most 12 months. Please shorten it (not searched).",
+    "selected": "{{n}} selected",
+    "selectRow": "Select row",
+    "batchOk": "Confirm",
+    "batchConfirm": "Apply \"{{action}}\" to the {{n}} selected rows? Only rows ticked on this page are included.",
+    "batchResult": "{{ok}} succeeded, {{failed}} failed",
+    "batchAllOk": "{{ok}} succeeded",
+    "batchFail": "{{id}}: {{reason}}"
   },
   "notices": {
     "title": "Notifications",
@@ -583,6 +628,7 @@
     "hiddenTip": "This text contains characters that change the reading direction or are invisible; they are shown as codes (\\uXXXX)."
   },
   "tpl": {
+    "tooLarge": "The body is too long: at most {{max}} characters per language (see the counter at the bottom right of the box). Please shorten it and try again.",
     "tab": "Notification templates",
     "sub": "Emails sent by the system use the text here. Every change is recorded in the audit log and an alert goes to the security alert addresses.",
     "listHint": "Each email is bilingual: Chinese first, then English. Words in braces are variables that are replaced with real values when the email is sent.",
@@ -593,6 +639,8 @@
     "toStaff": "The staff member",
     "toCustomer": "The customer",
     "toSecurity": "Security alert addresses",
+    "toAlertNew": "The newly added alert address",
+    "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
     "version": "Version {{n}}",
     "changed": "Edited",
     "edit": "Edit",
@@ -623,8 +671,9 @@
     "leaveStay": "Stay and keep editing",
     "locked": "Read-only",
     "lockedReason": "Security alert, fixed wording",
+    "lockedReasonAlert": "Alert list test email, fixed wording",
     "view": "View",
-    "lockedHint": "This template goes to the security alert addresses. Its wording is fixed in the code and cannot be edited (view and preview only).",
+    "lockedHint": "Recipients — {{who}}. This template's wording is fixed in the code and cannot be edited (view and preview only).",
     "tail": "Fixed ending (added to every email, cannot be changed)",
     "back": "Back to the list",
     "v": {
@@ -654,6 +703,96 @@
       "TOO_LONG_RENDERED": "With every variable at its longest value the email would exceed {{detail}} characters. Use long variables (such as {reason}) fewer times or remove some text.",
       "CODE_IN_SUBJECT": "Do not put {code} in the subject of a verification-code email: subjects show on lock screens and notifications. Keep the code in the body.",
       "generic": "There is a problem. Please check."
+    }
+  },
+  "alert": {
+    "tab": "Alert emails",
+    "sub": "Every change is recorded in the audit log.",
+    "title": "Alert emails",
+    "intro": "Alerts go to the addresses listed here. Each category can have several and must keep at least 1. Alert emails are bilingual (Chinese first, then English). A newly added address gets a \"You are now on a crm alert list\" test email.",
+    "security": "Security alerts always go to {{list}} and are not set here (SECURITY_ALERT_EMAILS on the server).",
+    "securityNone": "Security alerts always go to the addresses in SECURITY_ALERT_EMAILS on the server (not set yet) and are not set here.",
+    "empty": "Not set yet: these alerts cannot be sent",
+    "placeholder": "Add an address",
+    "inputLabel": "Add an address to \"{{name}}\"",
+    "add": "Add",
+    "del": "Remove {{email}}",
+    "delTitle": "Remove this alert address?",
+    "delBody": "{{email}} will stop receiving \"{{name}}\" alerts. The change is audited and a security alert is sent.",
+    "delOk": "Remove",
+    "cancel": "Cancel",
+    "added": "Saved. {{email}} will get a test email",
+    "deleted": "Removed {{email}}; recorded in the audit log",
+    "retried": "Test email sent again to {{email}}",
+    "retry": "Resend test email",
+    "st": {
+      "PENDING": "Test email sending",
+      "SENT": "Test email sent",
+      "FAILED": "Test email failed"
+    },
+    "loadFailed": "Could not load the alert emails",
+    "reload": "Retry",
+    "err": {
+      "EMPTY": "Enter an email address",
+      "TOO_LONG": "At most {{max}} characters (now {{n}})",
+      "FORMAT": "Invalid email address, e.g. name@example.com",
+      "EXISTS": "This address is already in this category",
+      "LAST_ONE": "Each category must keep at least 1 address",
+      "DUPLICATE": "This address is already in this category",
+      "NOT_FOUND": "This address was already removed; the list is refreshed",
+      "NOT_FAILED": "The test email did not fail; no need to resend",
+      "EMAIL_INVALID": "Invalid email address, e.g. name@example.com"
+    }
+  },
+  "kyc": {
+    "title": "KYC review",
+    "noReviewPerm": "You don't have KYC review permission (SP-02)",
+    "docHint": "Open to view (every view is logged)",
+    "duplicate": "Possible duplicate: {{no}} was verified with the same ID",
+    "natExcluded": "ID country is on the excluded list ({{country}})",
+    "lockWarn": "Rejected {{n}} times: one more rejection locks the customer out until reset.",
+    "versionN": "Submission #{{version}}, rejected {{n}} times",
+    "lastRejected": "Items rejected last time",
+    "watermark": "Internal · {{name}} · {{time}}",
+    "f": {
+      "customerNo": "Customer",
+      "fullName": "Name",
+      "version": "Submission",
+      "docType": "ID type",
+      "docNo": "ID number",
+      "expiry": "Expiry",
+      "nationality": "Nationality",
+      "residence": "Residence",
+      "address": "Address",
+      "phone": "Mobile"
+    },
+    "docType": {
+      "ID_CARD": "ID card",
+      "PASSPORT": "Passport"
+    },
+    "rej": {
+      "title": "Reject items",
+      "ok": "Reject",
+      "pickOne": "Pick at least one item",
+      "pickReason": "Choose a reason for each item",
+      "otherText": "Describe \"Other\"",
+      "reasonPh": "Reason (required)",
+      "reasonOf": "Reason for {{item}}",
+      "textPh": "Note (optional)",
+      "textRequired": "Note (required for \"Other\")",
+      "textOf": "Note for {{item}}"
+    },
+    "err": {
+      "FORBIDDEN": "You don't have permission to view IDs (KH-03). Ask a super admin.",
+      "unreadable": "Can't open this file. Contact engineering.",
+      "unreadableTrace": "Can't open this file (trace {{traceId}}). Contact engineering.",
+      "typeNotAllowed": "Unsupported file type; not shown",
+      "REJECT_REASON_REQUIRED": "Choose a reason for each item",
+      "REJECT_REASON_INVALID": "Reason not recognised, please refresh",
+      "REJECT_ITEM_INVALID": "Item not recognised, please refresh",
+      "REJECT_ITEMS_REQUIRED": "Pick at least one item",
+      "NOT_CLAIMED": "This item isn't claimed by you (it may have been released). Refresh.",
+      "HANDLER_REJECTED": "Can't approve: this application is no longer pending. Refresh."
     }
   }
 }

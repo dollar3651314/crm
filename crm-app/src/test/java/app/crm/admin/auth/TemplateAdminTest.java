@@ -116,7 +116,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     List<String> keys = new ArrayList<>();
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
-        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED");
+        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "ALERT_TEST", "ALERT_CHANGED");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
     assertThat(list.get(4).get("audience").asString()).isEqualTo("SECURITY");
@@ -128,6 +128,24 @@ class TemplateAdminTest extends ConcurrencySupport {
     assertThat(d.get("samples").get("link").get(1).asString()).startsWith("https://");
     // 审计页把"中文名 / English name"按 " / " 拆成两半：模板名里不能有这串字
     for (TemplateKey k : TemplateKey.values()) assertThat(k.nameZh + k.nameEn).as(k.name()).doesNotContain(" / ");
+  }
+
+  @Test
+  @DisplayName("D4-3 收件对象：页面\"发给谁\"按 recipients 写——提醒邮箱的测试邮件发给刚加的地址（ALERT_NEW），\"提醒收件人被改\"发给安全提醒邮箱 + 这一类改之前的收件人（SECURITY_AND_ALERT），别的就是 audience；列表、详情一致")
+  void 收件对象() throws Exception {
+    JsonNode list = get("/api/admin/mail-templates", sa).get("items");
+    Map<String, String> want = new java.util.LinkedHashMap<>();
+    for (TemplateKey k : TemplateKey.values()) want.put(k.name(), k.audience.name());
+    want.put("ALERT_TEST", "ALERT_NEW");
+    want.put("ALERT_CHANGED", "SECURITY_AND_ALERT");
+    Map<String, String> got = new java.util.LinkedHashMap<>();
+    for (JsonNode r : list) got.put(r.get("key").asString(), r.get("recipients").asString());
+    assertThat(got).containsExactlyEntriesOf(want);
+    // audience 不变（还是 SECURITY：管只读、管走哪个发信入口）
+    for (JsonNode r : list) if (r.get("key").asString().startsWith("ALERT_")) assertThat(r.get("audience").asString()).isEqualTo("SECURITY");
+    assertThat(get(URL + "ALERT_TEST", sa).get("recipients").asString()).isEqualTo("ALERT_NEW");
+    assertThat(get(URL + "ALERT_CHANGED", sa).get("recipients").asString()).isEqualTo("SECURITY_AND_ALERT");
+    assertThat(get(URL + "E49_ALERT", sa).get("recipients").asString()).isEqualTo("SECURITY");
   }
 
   @Test
@@ -490,7 +508,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     JsonNode items = get("/api/admin/mail-templates", sa).get("items");
     List<String> locked = new ArrayList<>();
     for (JsonNode i : items) if (!i.get("editable").asBoolean()) locked.add(i.get("key").asString());
-    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY");
+    // 第 1 批 D4-c 加了两个只读模板（提醒邮箱的测试邮件、"提醒收件人被改"安全提醒），排在最后
+    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "ALERT_TEST", "ALERT_CHANGED");
     long v0 = versions();
     long a0 = tplAudits();
     long o0 = outbox();
