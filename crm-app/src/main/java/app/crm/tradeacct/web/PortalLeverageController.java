@@ -22,7 +22,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 门户改杠杆（B2-4）：提交进审批，查询自己的单。 */
+/**
+ * 门户改杠杆（B2-4）：提交进审批，查询自己的单，撤回还没人领取的待审单（AC-15-53）。
+ * 列表每张单另给：{@code failReason}（失败的大白话原因分类 MT5_REFUSED / MANUAL，AC-15-06）、{@code rejectReason}（客服驳回写的原因，AC-15-04 b）、
+ * {@code withdrawable}（待审且审批单还没人领取）、{@code reviewing}（待审但客服已领取或挂起：撤回按钮灰，写"客服已在处理"）。
+ */
 @RestController
 @RequestMapping("/api/portal/leverage")
 public class PortalLeverageController {
@@ -46,6 +50,13 @@ public class PortalLeverageController {
       o.put("status", r.get("status"));
       o.put("createdAt", r.get("createdAt"));
       o.put("finishedAt", r.get("finishedAt"));
+      String st = String.valueOf(r.get("status"));
+      String error = r.get("error") == null ? "" : String.valueOf(r.get("error"));
+      o.put("failReason", "REFUSED".equals(st) ? (error.startsWith("MT5_REFUSED") ? "MT5_REFUSED" : "MANUAL") : null);
+      o.put("rejectReason", "REJECTED".equals(st) ? r.get("rejectReason") : null);
+      boolean pending = "PENDING".equals(st);
+      o.put("withdrawable", pending && "PENDING".equals(r.get("approvalStatus")));
+      o.put("reviewing", pending && !"PENDING".equals(r.get("approvalStatus")));
       return o;
     }).toList());
     return m;
@@ -63,6 +74,13 @@ public class PortalLeverageController {
     m.put("status", direct ? "PROCESSING" : "PENDING");
     m.put("message", direct ? "已提交，正在修改" : "已提交，等待审核");
     return m;
+  }
+
+  /** 撤回这个账号待审的改杠杆单（AC-15-53）：没人领取才能撤；客服已领取 409 NOT_WITHDRAWABLE；没有待审的单 / 别人的账号 404 */
+  @PostMapping("/{login}/withdraw")
+  public Map<String, Object> withdraw(@PathVariable long login, HttpServletRequest http) {
+    service.withdraw(PortalCustomerId.current(), login, ClientIp.of(http));
+    return Map.of("ok", true, "message", "已撤回");
   }
 }
 

@@ -34,7 +34,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p><b>顺序</b>：事务里占号（FREE → RESERVED → SENT）并写开户单，<b>提交之后</b>才调 {@code user/add}；网络调用不占事务、不占连接。
  * 成功 → 号 USED + 账号快照 + 记本方变更；明确拒绝 → 号 VOID；超时 / 其它 → 号 UNKNOWN，单据 UNKNOWN，<b>只查不重发</b>。
  *
- * <p><b>暂停开户</b>：{@code sys_param.MT_OPEN_PAUSED=1} 时门户直接 409，后台仍可人工核对已有单。
+ * <p><b>暂停开户</b>（R-03-03、AC-03-06）：{@code sys_param.MT_OPEN_PAUSED=1}（人工开关）<b>或网关报 MT5 连接断开</b>
+ * （{@link MtGatewayClient#connected}，缓存 10 秒）时门户显示"开户暂停中"，开户直接 409 MT_OPEN_PAUSED、不建单、不占号；后台仍可人工核对已有单。
+ *
+ * <p><b>通知</b>（E-08、E-09、3.6，{@link TradeNotices}）：开户成功（直接、复查查到、人工核对查到、人工标已开户）给客户站内信 + 邮件、上级 IB 站内信；
+ * 没成功（MT5 拒绝、确定没发出、人工作废）、转不明给客户站内信；改 MT5 密码成功给客户站内信。都和单据改状态同一个事务。
+ * 开户成功时账号快照写开户时间 {@code opened_at} = 开户单发给 MT5 的时刻。
  *
  * <p><b>密码</b>：主密码、投资者（只读）密码各随机生成一个（两个不同），只在开户结果里出现一次，不入库（库只存 MT5 登录号）；
  * 门户不回初始密码，客户开户成功后在门户自己设（CU-08 / R-03-12，{@link #changePassword}，经网关 {@code user/change_password}）。
@@ -72,10 +77,12 @@ public class MtOpenService {
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final TradeNotices notices;
   private final SecureRandom random = new SecureRandom();
 
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, Clock clock, PlatformTransactionManager txm) {
+      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices) {
+    this.notices = notices;
     this.jdbc = jdbc;
     this.pool = pool;
     this.types = types;
@@ -107,13 +114,15 @@ public class MtOpenService {
     String g = group == null ? "" : group.strip();
     if (g.isEmpty() || g.length() > 64) throw new BizException(400, "GROUP_REQUIRED", "请选择账号类型");
     if (lev < LEV_MIN || lev > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 1000 之间");
-    if (paused()) throw new BizException(409, "MT_OPEN_PAUSED", "开户暂时关闭，请稍后再试或联系客服");
+    if (manualPaused()) throw new BizException(409, "MT_OPEN_PAUSED", "开户暂时关闭，请稍后再试或联系客服");
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
     if (banned(customerId)) throw new BizException(409, "MT_OPEN_BANNED", "风控禁止开新账号，请联系客服");
     // 先不加锁看一眼（满了就不取单号）；真正的判断在开户事务里锁住客户行之后再数一次（🟡3）
     if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
+    // R-03-03：MT5 连接断开 → 开户暂停中，不建单（放在认证、上限这些客户自己能改的检查之后：先告诉客户他自己的问题）
+    if (!gateway.connected()) throw new BizException(409, "MT_OPEN_PAUSED", "交易服务器暂时连不上，开户暂停中，请稍后再试");
 
     // 🟡1：单号在开户事务外取（DocNo 分配不占业务事务连接），事务内只写单
     String no = docNo.next(DocNo.Type.OPN, ServerTime.serverDay(clock.instant()));
@@ -125,7 +134,7 @@ public class MtOpenService {
     return r;
   }
 
-  private record Pending(long id, String no, long login, String group, int leverage, String typeCode) {}
+  private record Pending(long id, String no, long login, String group, int leverage, String typeCode, long customerId, LocalDateTime sentAt) {}
 
   /**
    * 事务一：锁客户行 → 数账号 → 占号 → 写开户单，提交后才允许调 MT5；单号由调用方在事务外取好（🟡1）。
@@ -140,7 +149,7 @@ public class MtOpenService {
     jdbc.update("INSERT INTO mt_open_order (order_no, customer_id, group_name, leverage, status, login, created_at, sent_at, account_type_code)"
         + " VALUES (?,?,?,?,?,?,?,?,?)", no, customerId, group, leverage, "SENDING", login, now, now, typeCode);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-    return new Pending(id, no, login, group, leverage, typeCode);
+    return new Pending(id, no, login, group, leverage, typeCode, customerId, now);
   }
 
   /** 正常的账号 + 还没结论的开户单（发送中 / 不明 / 待人工）：开户成功的单已经变成账号，不会数两次 */
@@ -177,6 +186,7 @@ public class MtOpenService {
         tx.executeWithoutResult(st -> {
           jdbc.update("UPDATE mt_open_order SET status='REFUSED', error_code=?, finished_at=? WHERE id=?", e.code(), ClockConfig.utc(clock), p.id());
           pool.markVoid(p.login(), e.code());
+          notices.openFailed(p.customerId(), TradeNotices.OpenFail.GATEWAY);
         });
         return new Result(p.id(), p.no(), p.login(), null, "REFUSED", e.code());
       }
@@ -186,9 +196,10 @@ public class MtOpenService {
       tx.executeWithoutResult(st -> {
         jdbc.update("UPDATE mt_open_order SET status='DONE', retcode=?, finished_at=? WHERE id=?", r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markUsed(p.login());
-        sync.upsertLocalAccount(p.login(), customerIdOf(p.id()), p.typeCode(), p.group(), p.leverage());
-        writeOwnerSegment(p.login(), customerIdOf(p.id()));
+        sync.upsertLocalAccount(p.login(), p.customerId(), p.typeCode(), p.group(), p.leverage(), p.sentAt());
+        writeOwnerSegment(p.login(), p.customerId());
         sync.noteLocalChange("ACCOUNT", p.login(), "login", null, String.valueOf(p.login()), p.no());
+        notices.opened(p.customerId(), p.login());
       });
       return new Result(p.id(), p.no(), p.login(), password, "DONE", null);
     }
@@ -197,6 +208,7 @@ public class MtOpenService {
         jdbc.update("UPDATE mt_open_order SET status='REFUSED', retcode=?, error_code='MT5_REFUSED', finished_at=? WHERE id=?",
             r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markVoid(p.login(), "MT5 拒绝 " + r.retcode());
+        notices.openFailed(p.customerId(), TradeNotices.OpenFail.MT5_REFUSED);
       });
       return new Result(p.id(), p.no(), p.login(), null, "REFUSED", "MT5_REFUSED/" + r.retcode());
     }
@@ -207,6 +219,7 @@ public class MtOpenService {
     tx.executeWithoutResult(st -> {
       jdbc.update("UPDATE mt_open_order SET status='UNKNOWN', error_code=?, checked_at=? WHERE id=?", why, ClockConfig.utc(clock), p.id());
       pool.markUnknown(p.login(), why);
+      notices.openPending(p.customerId());
     });
     log.warn("开户结果不明：单 {} 登录号 {}，{}", p.no(), p.login(), why);
     return new Result(p.id(), p.no(), p.login(), null, "UNKNOWN", why);
@@ -228,11 +241,6 @@ public class MtOpenService {
   private boolean banned(long customerId) {
     List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), "MT_OPEN_BANNED_" + customerId);
     return !v.isEmpty() && "1".equals(v.get(0));
-  }
-
-  private long customerIdOf(long orderId) {
-    Long id = jdbc.queryForObject("SELECT customer_id FROM mt_open_order WHERE id=?", Long.class, orderId);
-    return id == null ? 0 : id;
   }
 
   // ------------------------------------------------------------------ 不明核对
@@ -279,11 +287,12 @@ public class MtOpenService {
     return Boolean.TRUE.equals(done);
   }
 
-  /** 开户成功的后半段（核对查到、人工标成功共用）：号已用、账号快照、归属段 */
+  /** 开户成功的后半段（核对查到、人工标成功共用）：号已用、账号快照（开户时间 = 发出时刻）、归属段、通知（E-08） */
   private void finishDone(Order o) {
     pool.markUsed(o.login());
-    sync.upsertLocalAccount(o.login(), o.customerId(), o.typeCode(), o.group(), o.leverage());
+    sync.upsertLocalAccount(o.login(), o.customerId(), o.typeCode(), o.group(), o.leverage(), o.sentAt() == null ? ClockConfig.utc(clock) : o.sentAt());
     writeOwnerSegment(o.login(), o.customerId());
+    notices.opened(o.customerId(), o.login());
   }
 
   /** 人工标结果（SP-04）：只能从 不明 / 待人工 改；DONE 同时把号标已用、落快照、写归属段，REFUSED 作废号 */
@@ -301,6 +310,7 @@ public class MtOpenService {
         finishDone(o);
       } else {
         pool.markVoid(o.login(), "人工核对：MT5 没有这个号");
+        notices.openFailed(o.customerId(), TradeNotices.OpenFail.VOID);
       }
     });
   }
@@ -320,7 +330,11 @@ public class MtOpenService {
         tx.executeWithoutResult(st -> {
           int changed = jdbc.update("UPDATE mt_open_order SET status='UNKNOWN', error_code='SENDING_TIMEOUT', checked_at=? WHERE id=? AND status='SENDING'",
               ClockConfig.utc(clock), id);
-          if (changed == 1) pool.markUnknown(login, "发送后超 30 秒没有结果");
+          if (changed == 1) {
+            pool.markUnknown(login, "发送后超 30 秒没有结果");
+            Long cid = jdbc.queryForObject("SELECT customer_id FROM mt_open_order WHERE id=?", Long.class, id);
+            if (cid != null) notices.openPending(cid);
+          }
         });
         n++;
       } catch (RuntimeException e) {
@@ -371,9 +385,25 @@ public class MtOpenService {
 
   // ------------------------------------------------------------------ 查询 / 开关
 
+  /** 门户看到的"开户暂停中"（R-03-03）：人工开关关了，或 MT5 连接断开 */
   public boolean paused() {
+    return manualPaused() || !gateway.connected();
+  }
+
+  /** 网关报 MT5 连得上吗（缓存 10 秒） */
+  public boolean gatewayConnected() {
+    return gateway.connected();
+  }
+
+  /** 只看人工开关（sys_param.MT_OPEN_PAUSED；后台开户单页显示的是这个） */
+  public boolean manualPaused() {
     List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), PAUSE_KEY);
     return !v.isEmpty() && "1".equals(v.get(0));
+  }
+
+  /** MT5 服务器名（配置项，门户显示）；没配是 null */
+  public String serverName() {
+    return notices.serverName();
   }
 
   public void setPaused(boolean paused, long staffId) {
@@ -480,6 +510,7 @@ public class MtOpenService {
         Map.of("retcode", retcode == null ? "" : retcode), ip, null, true));
     if ("REJECTED".equals(result)) throw new BizException(400, "PASSWORD_REJECTED", "密码不符合 MT5 的要求，密码没有改");
     if (!"DONE".equals(result)) throw new BizException(502, "PASSWORD_CHANGE_FAILED", "暂时没改成，请稍后再试");
+    notices.passwordChanged(customerId, login, "main".equals(t));
   }
 
   /** 初始口令 12 位：字母（去掉易混 il1o0）+ 数字，保证至少 1 个字母和 1 位数字（退回 🔴A，不再出现全字母/全数字） */

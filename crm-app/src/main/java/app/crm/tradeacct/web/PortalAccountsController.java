@@ -4,7 +4,9 @@ import app.crm.common.web.ClientIp;
 import app.crm.identity.api.PortalCustomerId;
 import app.crm.mtsync.api.MtSync;
 import app.crm.tradeacct.internal.AccountTypeService;
+import app.crm.tradeacct.internal.MtLiveService;
 import app.crm.tradeacct.internal.MtOpenService;
+import app.crm.tradeacct.internal.TradeNotices;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +21,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 门户交易账号页（B2-3）。第 2 轮 🔴1/🟡2：回应只给客户能用的东西——登录号、状态、我方账号类型（码和名称）；
  * 不返回开户单自增 id、OPN 单号、初始密码、<b>MT5 组名</b>（组是我方内部配置）。密码由客户自己设：{@code POST /{login}/password}（CU-08）。
+ * <p>第 2 批开户缺口：账号列表加 {@code openedAt}（开户时间，UTC，前端按服务器时区显示）、{@code equity} 净值、{@code positions} 持仓数、{@code liveAt}（这两个数从 MT5 取的时刻，
+ * UTC；取不到三项都是 null，{@link MtLiveService}）；整体加 {@code serverName}（MT5 服务器名，配置项）；{@code paused} 同时反映人工开关和网关断开（AC-03-06）；
+ * 开户单加 {@code failReason}（没成功的大白话原因分类：MT5_REFUSED / GATEWAY / VOID）。
  */
 @RestController
 @RequestMapping("/api/portal/accounts")
@@ -26,8 +31,10 @@ public class PortalAccountsController {
   private final MtOpenService open;
   private final MtSync sync;
   private final AccountTypeService types;
+  private final MtLiveService live;
 
-  public PortalAccountsController(MtOpenService open, MtSync sync, AccountTypeService types) {
+  public PortalAccountsController(MtOpenService open, MtSync sync, AccountTypeService types, MtLiveService live) {
+    this.live = live;
     this.open = open;
     this.sync = sync;
     this.types = types;
@@ -60,6 +67,10 @@ public class PortalAccountsController {
       o.put("credit", a.get("credit"));
       o.put("status", a.get("status"));
       o.put("openedAt", a.get("openedAt"));
+      MtLiveService.Live l = "ACTIVE".equals(a.get("status")) ? live.of(((Number) a.get("login")).longValue()) : null;
+      o.put("equity", l == null ? null : l.equity());
+      o.put("positions", l == null ? null : l.positions());
+      o.put("liveAt", l == null ? null : l.at());
       return o;
     }).toList());
     m.put("orders", open.customerOrders(customerId).stream().map(r -> {
@@ -70,6 +81,7 @@ public class PortalAccountsController {
       o.put("status", r.get("status"));
       o.put("login", r.get("login"));
       o.put("createdAt", r.get("createdAt"));
+      o.put("failReason", "REFUSED".equals(r.get("status")) ? TradeNotices.openFail((String) r.get("error")).name() : null);
       o.put("message", switch (String.valueOf(r.get("status"))) {
         case "DONE" -> "已开户";
         case "REFUSED" -> "开户未成功";
@@ -79,6 +91,7 @@ public class PortalAccountsController {
       return o;
     }).toList());
     m.put("paused", open.paused());
+    m.put("serverName", open.serverName());
     return m;
   }
 

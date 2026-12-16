@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from './Providers';
@@ -196,7 +196,7 @@ test('会话过期：已登录页面里接口回 401，带着原页去登录页�
   renderAt('/');
   await screen.findByTestId('kyc-state');
   expired = true;
-  await userEvent.click(screen.getByRole('link', { name: '认证' }));
+  await userEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('link', { name: '认证' }));
   await waitFor(() => expect(where()).toBe('/login?expired=1&next=%2Fkyc'));
   expect(await screen.findByTestId('expired')).toHaveTextContent('登录已过期，请重新登录');
 });

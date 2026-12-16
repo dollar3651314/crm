@@ -95,6 +95,11 @@ public class Mt5Client {
     return sessionReady;
   }
 
+  /** 探活失败时标成断开（{@link SessionProbe}）：下一次调用先重新握手 */
+  public void markLost() {
+    sessionReady = false;
+  }
+
   public String lastHandshake() {
     return lastHandshake;
   }

@@ -88,6 +88,48 @@ public class MtGatewayClient {
     }
   }
 
+  /** 网关状态缓存多久（毫秒）：门户每次读交易账号页都看一眼，不让每个请求都去问网关 */
+  static final long STATUS_CACHE_MS = 10_000;
+  private volatile long statusAt = Long.MIN_VALUE;
+  private volatile boolean statusOk;
+
+  /**
+   * 网关和 MT5 现在连得上吗（R-03-03、AC-03-06：连接断开时门户显示"开户暂停中"、不建单）：问 mt-gateway 的 {@code /internal/status}，
+   * 回 200 且 {@code connected=true} 才算连上；网关没配、连不上、超时（2 秒）、令牌不对、回别的都算断开。结果缓存 {@link #STATUS_CACHE_MS}。
+   * 网关每 60 秒探一次 MT5（断开时也重新握手），所以 MT5 断开后最多约 70 秒这里才变成断开，恢复同样。
+   */
+  public boolean connected() {
+    long now = System.nanoTime() / 1_000_000;
+    if (statusAt != Long.MIN_VALUE && now - statusAt < STATUS_CACHE_MS) return statusOk;
+    boolean ok = false;
+    if (!baseUrl.isEmpty() && !token.isEmpty()) {
+      try {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/status")).header("X-Gateway-Token", token)
+            .timeout(Duration.ofSeconds(2)).GET().build();
+        HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+        ok = res.statusCode() == 200 && json.readTree(res.body()).path("connected").asBoolean(false);
+      } catch (java.io.IOException | tools.jackson.core.JacksonException e) {
+        ok = false;
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        ok = false;
+      }
+    }
+    // 只在变化时记一行（断开期间每 10 秒问一次，不刷日志）
+    if (statusAt == Long.MIN_VALUE ? !ok : ok != statusOk) {
+      if (ok) log.info("mt-gateway 状态：MT5 已连上");
+      else log.warn("mt-gateway 状态：MT5 连接断开（或网关不通），门户显示暂停开户");
+    }
+    statusOk = ok;
+    statusAt = now;
+    return ok;
+  }
+
+  /** 测试用：忘掉缓存的网关状态，下一次 {@link #connected} 重新问 */
+  public void forgetStatus() {
+    statusAt = Long.MIN_VALUE;
+  }
+
   /** 按单号在 MT5 余额成交里找备注完全相等的记录（4.2）；查询失败由上层安排下一轮，不抛假结论。 */
   @SuppressWarnings("unchecked")
   public List<Map<String, Object>> findDeals(long login, String remark, long fromEpoch, long toEpoch) {

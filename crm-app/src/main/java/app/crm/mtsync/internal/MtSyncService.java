@@ -301,12 +301,13 @@ public class MtSyncService implements MtSync {
 
   @Override
   @Transactional
-  public void upsertLocalAccount(long login, long customerId, String typeCode, String group, int leverage) {
+  public void upsertLocalAccount(long login, long customerId, String typeCode, String group, int leverage, LocalDateTime openedAt) {
     LocalDateTime now = ClockConfig.utc(clock);
-    jdbc.update("INSERT INTO mt_account (login, customer_id, account_type_code, group_name, leverage, balance, credit, status, synced_at) VALUES (?,?,?,?,?,0,0,'ACTIVE',?)"
+    jdbc.update("INSERT INTO mt_account (login, customer_id, account_type_code, group_name, leverage, balance, credit, status, opened_at, synced_at)"
+        + " VALUES (?,?,?,?,?,0,0,'ACTIVE',?,?)"
         + " ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id), account_type_code=VALUES(account_type_code), group_name=VALUES(group_name),"
-        + " leverage=VALUES(leverage), synced_at=VALUES(synced_at)",
-        login, customerId, typeCode, group, leverage, now);
+        + " leverage=VALUES(leverage), opened_at=COALESCE(opened_at, VALUES(opened_at)), synced_at=VALUES(synced_at)",
+        login, customerId, typeCode, group, leverage, openedAt, now);
   }
 
   @Override

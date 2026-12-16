@@ -5,7 +5,7 @@ import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import i18n from '../i18n';
 import { ME, mockApi, type Call, type Reply } from '../test/mockApi';
-import { atLimit, mt5PasswordProblem, pendingLeverage, slotsInUse, withinTier, type AccountsView } from '../accounts';
+import { atLimit, mt5PasswordProblem, needsMarginConfirm, openBlocked, pendingLeverage, slotsInUse, withinTier, type AccountsView } from '../accounts';
 
 // 交易账号页（第 2 批门户：开户 B2-3、改杠杆 B2-4、改 MT5 密码 CU-08）。只测门户这一半：页面怎么显示、发什么请求、什么时候不发；
 // 开户 / 改杠杆的后端状态机（不明、重查、转人工、重发）由 crm-app 的 MtOpenDbTest、MtLeverageDbTest、MtRecoveryJobsTest 管。
@@ -23,9 +23,12 @@ const ACC = (login: number, extra: Record<string, unknown> = {}) => ({
   credit: 0,
   status: 'ACTIVE',
   openedAt: '2026-12-15T08:00:00',
+  equity: 1234.5,
+  positions: 0,
+  liveAt: '2026-12-16T08:00:00',
   ...extra,
 });
-const VIEW = (v: Partial<AccountsView> = {}) => ({ body: { accounts: [], orders: [], paused: false, ...v } });
+const VIEW = (v: Partial<AccountsView> = {}) => ({ body: { accounts: [], orders: [], paused: false, serverName: null, ...v } });
 
 function backend(routes: Record<string, Reply> = {}, kyc: Reply = { body: APPROVED }): Call[] {
   return mockApi({
@@ -138,7 +141,7 @@ test('AC-03-09 改只读密码：MT5 拒绝时显示"密码没有改"，没改�
 
 test('AC-03-05 已有 5 个：按钮灰、提示上限；名额含还没结论的开户单，已停用的不算', async () => {
   const accounts = [1, 2, 3, 4].map((i) => ACC(5100010 + i));
-  const v = { accounts: [...accounts, ACC(5100019, { status: 'DISABLED' })], orders: [{ type: 'STANDARD', typeNameZh: '标准账户', typeNameEn: 'Standard', status: 'MANUAL', login: 5100020, createdAt: null }], paused: false };
+  const v = { accounts: [...accounts, ACC(5100019, { status: 'DISABLED' })], orders: [{ type: 'STANDARD', typeNameZh: '标准账户', typeNameEn: 'Standard', status: 'MANUAL', login: 5100020, createdAt: null }], paused: false, serverName: null };
   expect(slotsInUse(v)).toBe(5);
   expect(atLimit(v)).toBe(true);
   expect(atLimit({ ...v, orders: [] })).toBe(false);
@@ -180,7 +183,7 @@ test('AC-03-51 风控禁开新账号：提示"暂不能开户，请联系客服"
   expect(await within(dlg).findByTestId('open-error')).toHaveTextContent('暂不能开户，请联系客服');
 });
 
-test('AC-03-01 AC-03-53 开户结果不明：页面显示"开户处理中"和预留的登录号，按钮变"开户处理中…"不能再点；转待人工后写"客服会联系你"', async () => {
+test('AC-03-01 AC-03-53 开户结果不明：页面显示"开户处理中"和预留的登录号，按钮照样能再开（需求 03 第 3.7 节、S-Q17）；转待人工后写"客服会联系你"', async () => {
   let st = 'UNKNOWN';
   const calls = backend({
     'GET /api/portal/accounts': () => VIEW({ orders: [{ type: 'STANDARD', typeNameZh: '标准账户', typeNameEn: 'Standard', status: st, login: 5100040, createdAt: '2026-12-16T08:00:00' }] }),
@@ -188,8 +191,10 @@ test('AC-03-01 AC-03-53 开户结果不明：页面显示"开户处理中"和预
   });
   renderAt();
   expect(await screen.findByTestId('acc-opening')).toHaveTextContent('你的登录号 5100040 已预留');
-  expect(screen.getByTestId('acc-open')).toBeDisabled();
-  expect(screen.getByTestId('acc-open')).toHaveTextContent('开户处理中…');
+  // 状态不明时客户再开一个：允许（需求 03 第 3.7 节，S-Q17）；不明的单已经算进名额（acc-count 1 / 5）
+  expect(screen.getByTestId('acc-open')).toBeEnabled();
+  expect(screen.getByTestId('acc-open')).toHaveTextContent('开 MT5 账号');
+  expect(screen.getByTestId('acc-count')).toHaveTextContent('已开 1 / 5');
   expect(within(screen.getByTestId('open-orders')).getByText('处理中')).toBeInTheDocument();
   st = 'MANUAL';
   await userEvent.click(screen.getByTestId('acc-refresh'));
@@ -336,4 +341,188 @@ test('读账号失败：页内错误 + 重试', async () => {
   expect(await screen.findByTestId('load-error')).toHaveTextContent('t-1');
   await userEvent.click(screen.getByRole('button', { name: '重试' }));
   expect(await screen.findByTestId('acc-5100090')).toBeInTheDocument();
+});
+
+const ORDER = (status: string, extra: Record<string, unknown> = {}) => ({ type: 'STANDARD', typeNameZh: '标准账户', typeNameEn: 'Standard', status, login: 5100100, createdAt: null, ...extra });
+
+test('AC-03-01 开户单还在处理时可以再开一个（需求 03 第 3.7 节、S-Q17）：按钮能点、真的发第二个开户请求；只有暂停或名额满才灰', async () => {
+  const v: AccountsView = { accounts: [], orders: [ORDER('UNKNOWN')], paused: false, serverName: null };
+  expect(openBlocked(v)).toBe(false);
+  expect(openBlocked({ ...v, paused: true })).toBe(true);
+  expect(openBlocked({ ...v, orders: [1, 2, 3, 4, 5].map(() => ORDER('SENDING')) })).toBe(true);
+  const calls = backend({
+    'GET /api/portal/accounts': VIEW({ orders: [ORDER('UNKNOWN')] }),
+    'POST /api/portal/accounts': { body: { status: 'DONE', login: 5100101 } },
+  });
+  renderAt();
+  await screen.findByTestId('acc-opening');
+  await userEvent.click(screen.getByTestId('acc-open'));
+  await userEvent.click(within(await screen.findByRole('dialog')).getByTestId('open-submit'));
+  expect(await screen.findByTestId('acc-new-login')).toHaveTextContent('5100101');
+  expect(posts(calls, '/api/portal/accounts')).toHaveLength(1);
+});
+
+test('AC-03-03 账号卡片：显示服务器名、开户时间（服务器时间）、净值、持仓笔数；取不到净值 / 持仓写"—"，没配服务器名不显示那一行', async () => {
+  backend({
+    'GET /api/portal/accounts': VIEW({
+      serverName: 'Broker-Live',
+      accounts: [ACC(5100110, { equity: 1500.25, positions: 2 }), ACC(5100111, { equity: null, positions: null, liveAt: null })],
+    }),
+  });
+  renderAt();
+  const a = await screen.findByTestId('acc-5100110');
+  expect(within(a).getByTestId('acc-server')).toHaveTextContent('Broker-Live');
+  expect(within(a).getByTestId('acc-equity')).toHaveTextContent('1,500.25');
+  expect(within(a).getByTestId('acc-positions')).toHaveTextContent('2');
+  // 开户时间 2026-12-15 08:00 UTC，服务器 GMT+2 → 10:00
+  await waitFor(() => expect(within(a).getByTestId('acc-opened-at')).toHaveTextContent('2026-12-15 10:00'));
+  const b = screen.getByTestId('acc-5100111');
+  expect(within(b).getByTestId('acc-equity')).toHaveTextContent('—');
+  expect(within(b).getByTestId('acc-positions')).toHaveTextContent('—');
+});
+
+test('AC-03-03 没配服务器名：卡片上不显示"服务器"这一行', async () => {
+  backend({ 'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100112)] }) });
+  renderAt();
+  const a = await screen.findByTestId('acc-5100112');
+  expect(within(a).queryByTestId('acc-server')).toBeNull();
+});
+
+test('AC-03-06 交易服务器连不上（后端 paused=true）：显示"开户暂停中"，按钮灰，不发开户请求', async () => {
+  const calls = backend({ 'GET /api/portal/accounts': VIEW({ paused: true, accounts: [ACC(5100113, { equity: null, positions: null })] }) });
+  renderAt();
+  expect(await screen.findByTestId('acc-paused')).toHaveTextContent('开户暂停中');
+  expect(screen.getByTestId('acc-open')).toBeDisabled();
+  expect(posts(calls, '/api/portal/accounts')).toHaveLength(0);
+});
+
+test('AC-03-02 开户单没成功：按原因写大白话（交易服务器拒绝 / 连不上 / 客服作废）', async () => {
+  backend({
+    'GET /api/portal/accounts': VIEW({
+      orders: [ORDER('REFUSED', { failReason: 'MT5_REFUSED' }), ORDER('REFUSED', { failReason: 'GATEWAY' }), ORDER('REFUSED', { failReason: 'VOID' })],
+    }),
+  });
+  renderAt();
+  const list = await screen.findByTestId('open-orders');
+  const why = within(list).getAllByTestId('open-fail-reason').map((x) => x.textContent);
+  expect(why).toEqual([
+    expect.stringContaining('交易服务器拒绝了这次开户'),
+    expect.stringContaining('暂时连不上交易服务器'),
+    expect.stringContaining('客服核对后确认没有开成'),
+  ]);
+});
+
+test('AC-15-03 有 1 笔持仓：点提交先出"保证金会变化"确认框，取消不发请求；确认后才提交', async () => {
+  expect(needsMarginConfirm({ positions: 0 })).toBe(false);
+  expect(needsMarginConfirm({ positions: 1 })).toBe(true);
+  expect(needsMarginConfirm({ positions: null })).toBe(true);
+  const calls = backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100120, { positions: 1 })] }),
+    'POST /api/portal/leverage': { body: { from: 100, to: 200, status: 'PROCESSING' } },
+  });
+  renderAt();
+  await userEvent.click(await screen.findByTestId('acc-lev-btn'));
+  const dlg = await screen.findByRole('dialog');
+  await userEvent.click(within(dlg).getByRole('radio', { name: '1:200' }));
+  await userEvent.click(within(dlg).getByTestId('lev-submit'));
+  expect((await screen.findAllByText('改杠杆后保证金会变化')).length).toBeGreaterThan(0);
+  expect(screen.getByText(/这个账号现在有 1 笔持仓/)).toBeInTheDocument();
+  await userEvent.click(screen.getAllByRole('button', { name: /^取\s?消$/ }).pop()!);
+  await waitFor(() => expect(screen.queryByText(/这个账号现在有 1 笔持仓/)).toBeNull());
+  expect(posts(calls, '/api/portal/leverage')).toHaveLength(0);
+  await userEvent.click(within(dlg).getByTestId('lev-submit'));
+  await userEvent.click(await screen.findByRole('button', { name: '确定提交' }));
+  await waitFor(() => expect(posts(calls, '/api/portal/leverage')).toHaveLength(1));
+  expect(posts(calls, '/api/portal/leverage')[0].body).toEqual({ login: 5100120, leverage: 200 });
+});
+
+test('AC-15-03 读不到持仓（交易服务器连不上）也先确认，确认前不发改杠杆请求', async () => {
+  const calls = backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100121, { positions: null, equity: null })] }),
+    'POST /api/portal/leverage': { body: { from: 100, to: 200, status: 'PROCESSING' } },
+  });
+  renderAt();
+  await userEvent.click(await screen.findByTestId('acc-lev-btn'));
+  const dlg = await screen.findByRole('dialog');
+  await userEvent.click(within(dlg).getByRole('radio', { name: '1:200' }));
+  await userEvent.click(within(dlg).getByTestId('lev-submit'));
+  expect(await screen.findByText(/暂时读不到这个账号的持仓/)).toBeInTheDocument();
+  expect(posts(calls, '/api/portal/leverage')).toHaveLength(0);
+});
+
+test('AC-15-53 a 待审还没人领取：能撤回，确认后发撤回请求并刷新；b 客服已领取：撤回按钮灰，写"客服已在处理"', async () => {
+  let withdrawn = false;
+  const calls = backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100130), ACC(5100131)] }),
+    'GET /api/portal/leverage': () => ({
+      body: {
+        orders: [
+          { login: 5100130, from: 100, to: 1000, status: withdrawn ? 'WITHDRAWN' : 'PENDING', createdAt: null, finishedAt: null, withdrawable: !withdrawn, reviewing: false },
+          { login: 5100131, from: 100, to: 300, status: 'PENDING', createdAt: null, finishedAt: null, withdrawable: false, reviewing: true },
+        ],
+      },
+    }),
+    'POST /api/portal/leverage/5100130/withdraw': () => {
+      withdrawn = true;
+      return { body: { ok: true } };
+    },
+  });
+  renderAt();
+  const rows = await screen.findAllByTestId('lev-order');
+  // b) 已领取
+  expect(within(rows[1]).getByTestId('lev-withdraw')).toBeDisabled();
+  expect(within(rows[1]).getByTestId('lev-reviewing')).toHaveTextContent('客服已在处理');
+  // a) 没人领取：撤回 → 确认框 → 发请求
+  await userEvent.click(within(rows[0]).getByTestId('lev-withdraw'));
+  expect((await screen.findAllByText('撤回 MT5 5100130 改成 1:1000 的申请？')).length).toBeGreaterThan(0); // 确认框标题（antd 会渲染两处）
+  await userEvent.click(screen.getAllByRole('button', { name: /^撤\s?回$/ }).pop()!);
+  await waitFor(() => expect(posts(calls, '/api/portal/leverage/5100130/withdraw')).toHaveLength(1));
+  expect(await screen.findByText('已撤回，可以重新提交')).toBeInTheDocument();
+  await waitFor(() => expect(within(screen.getAllByTestId('lev-order')[0]).getByText('已撤回')).toBeInTheDocument());
+  expect(within(screen.getAllByTestId('lev-order')[0]).queryByTestId('lev-withdraw')).toBeNull();
+});
+
+test('AC-15-53 b 撤回时客服刚领取（后端 409 NOT_WITHDRAWABLE）：提示"客服已在处理，不能撤回"并刷新', async () => {
+  let n = 0;
+  backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100132)] }),
+    'GET /api/portal/leverage': () => {
+      n++;
+      return { body: { orders: [{ login: 5100132, from: 100, to: 1000, status: 'PENDING', createdAt: null, finishedAt: null, withdrawable: n === 1, reviewing: n > 1 }] } };
+    },
+    'POST /api/portal/leverage/5100132/withdraw': { status: 409, body: { code: 'NOT_WITHDRAWABLE', message: 'x' } },
+  });
+  renderAt();
+  await userEvent.click(await screen.findByTestId('lev-withdraw'));
+  await userEvent.click((await screen.findAllByRole('button', { name: /^撤\s?回$/ })).pop()!);
+  expect(await screen.findByText('客服已在处理，不能撤回')).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId('lev-reviewing')).toBeInTheDocument());
+});
+
+test('AC-15-06 AC-15-04 b 改杠杆失败写大白话原因、驳回写客服给的原因', async () => {
+  backend({
+    'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100140)] }),
+    'GET /api/portal/leverage': {
+      body: {
+        orders: [
+          { login: 5100140, from: 100, to: 500, status: 'REFUSED', createdAt: null, finishedAt: null, failReason: 'MT5_REFUSED' },
+          { login: 5100140, from: 100, to: 400, status: 'REFUSED', createdAt: null, finishedAt: null, failReason: 'MANUAL' },
+          { login: 5100140, from: 100, to: 300, status: 'REJECTED', createdAt: null, finishedAt: null, rejectReason: '近期交易风险较高' },
+        ],
+      },
+    },
+  });
+  renderAt();
+  const list = await screen.findByTestId('lev-orders');
+  const fails = within(list).getAllByTestId('lev-fail-reason').map((x) => x.textContent);
+  expect(fails).toEqual([expect.stringContaining('交易服务器拒绝了这次修改，杠杆还是 1:100'), expect.stringContaining('客服核对后确认没有改成')]);
+  expect(within(list).getByTestId('lev-reject-reason')).toHaveTextContent('驳回原因：近期交易风险较高');
+});
+
+test('手机宽度底部标签栏（照原型）：登录后有"底部菜单"四项、当前页高亮', async () => {
+  backend();
+  renderAt();
+  const bar = await screen.findByRole('navigation', { name: '底部菜单' });
+  expect(within(bar).getAllByRole('link').map((a) => a.textContent)).toEqual(['首页', '认证', '交易账号', '我的']);
+  expect(within(bar).getByRole('link', { name: '交易账号' })).toHaveClass('active');
 });

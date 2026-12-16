@@ -74,6 +74,8 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
     jdbc.update("UPDATE mt_leverage_order SET status='REJECTED', finished_at=? WHERE id=?", ClockConfig.utc(clock), o.get("id"));
     // 🟡7：拒绝后把本方这条待对账记录作废，别留在窗口里把外部真改动吞掉（经 mtsync 的 api）
     service.voidLocalChanges(a.refId());
+    // E-10、AC-15-04 b：驳回给客户站内信，带原因
+    service.rejected((Long) o.get("id"), reason);
   }
 
   @Override
@@ -83,8 +85,9 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
     service.voidLocalChanges(a.refId());
   }
 
+  /** 结果通知由改杠杆自己发给客户（E-10：完成 / 失败在发 MT5 之后，驳回在 {@link #onRejected}）；发起人是客户，通知中心本来也不给发 E-39 */
   @Override
   public boolean notifiesOwnResult() {
-    return false;
+    return true;
   }
 }

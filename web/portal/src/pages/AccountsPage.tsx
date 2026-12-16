@@ -8,6 +8,8 @@ import {
   atLimit,
   money,
   mt5PasswordProblem,
+  needsMarginConfirm,
+  openBlocked as openBlockedOf,
   pendingLeverage,
   slotsInUse,
   typeName,
@@ -94,7 +96,8 @@ function Verified() {
   const limit = atLimit(view);
   const inProgress = view.orders.filter((o) => OPEN_IN_PROGRESS.includes(o.status));
   const pend = pendingLeverage(lev);
-  const openBlocked = view.paused || limit || inProgress.length > 0;
+  // 开户单还在处理时照样能再开（需求 03 第 3.7 节、S-Q17）；处理中的单已经算进名额
+  const openBlocked = openBlockedOf(view);
 
   return (
     <div className="acc-page">
@@ -130,7 +133,7 @@ function Verified() {
             {t('acc.refresh')}
           </Button>
           <Button type="primary" disabled={openBlocked} onClick={() => setOpening(true)} data-testid="acc-open">
-            {inProgress.length > 0 ? t('acc.opening') : t('acc.open')}
+            {t('acc.open')}
           </Button>
         </span>
       </div>
@@ -144,12 +147,21 @@ function Verified() {
       ) : (
         <div className="acc-grid">
           {view.accounts.map((a) => (
-            <AccountCard key={a.login} a={a} zh={zh} offset={offset} pend={pend.get(a.login)} onLev={() => setLevFor(a)} onPwd={() => setPwdFor(a)} />
+            <AccountCard
+              key={a.login}
+              a={a}
+              zh={zh}
+              offset={offset}
+              serverName={view.serverName}
+              pend={pend.get(a.login)}
+              onLev={() => setLevFor(a)}
+              onPwd={() => setPwdFor(a)}
+            />
           ))}
         </div>
       )}
 
-      <OrderList orders={view.orders} lev={lev} zh={zh} offset={offset} />
+      <OrderList orders={view.orders} lev={lev} zh={zh} offset={offset} onChanged={() => void reload()} />
 
       {opening && (
         <OpenModal
@@ -184,6 +196,7 @@ function AccountCard({
   a,
   zh,
   offset,
+  serverName,
   pend,
   onLev,
   onPwd,
@@ -191,6 +204,7 @@ function AccountCard({
   a: Account;
   zh: boolean;
   offset: number | null;
+  serverName: string | null;
   pend: LeverageOrder | undefined;
   onLev: () => void;
   onPwd: () => void;
@@ -219,12 +233,26 @@ function AccountCard({
           <dl className="acct-kv">
             <dt>{t('acc.type')}</dt>
             <dd>{typeName({ type: a.type, typeNameZh: a.typeNameZh, typeNameEn: a.typeNameEn }, zh)}</dd>
+            {serverName && (
+              <>
+                <dt>{t('acc.server')}</dt>
+                <dd data-testid="acc-server">{serverName}</dd>
+              </>
+            )}
             <dt>{t('acc.balance')}</dt>
             <dd className="num" data-testid="acc-balance">
               {money(a.balance)}
             </dd>
             <dt>{t('acc.credit')}</dt>
             <dd className="num">{money(a.credit)}</dd>
+            <dt>{t('acc.equity')}</dt>
+            <dd className="num" data-testid="acc-equity">
+              {money(a.equity)}
+            </dd>
+            <dt>{t('acc.positions')}</dt>
+            <dd className="num" data-testid="acc-positions">
+              {a.positions ?? '—'}
+            </dd>
             <dt>{t('acc.leverage')}</dt>
             <dd data-testid="acc-leverage">
               {a.leverage ? `1:${a.leverage}` : '—'}
@@ -237,7 +265,7 @@ function AccountCard({
             {a.openedAt && (
               <>
                 <dt>{t('acc.openedAt')}</dt>
-                <dd>{serverTimeText(a.openedAt, offset)}</dd>
+                <dd data-testid="acc-opened-at">{serverTimeText(a.openedAt, offset)}</dd>
               </>
             )}
           </dl>
@@ -271,7 +299,19 @@ const LEV_LABEL: Record<string, string> = {
 const TAG_COLOR: Record<string, string> = { processing: 'processing', review: 'warning', manual: 'warning', done: 'success', refused: 'error', rejected: 'error', withdrawn: 'default' };
 
 /** 开户单、改杠杆记录（最近的在前；后端各给最近 20 / 50 张） */
-function OrderList({ orders, lev, zh, offset }: { orders: OpenOrder[]; lev: LeverageOrder[]; zh: boolean; offset: number | null }) {
+function OrderList({
+  orders,
+  lev,
+  zh,
+  offset,
+  onChanged,
+}: {
+  orders: OpenOrder[];
+  lev: LeverageOrder[];
+  zh: boolean;
+  offset: number | null;
+  onChanged: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <div className="acc-lists">
@@ -289,6 +329,11 @@ function OrderList({ orders, lev, zh, offset }: { orders: OpenOrder[]; lev: Leve
                   <span className="acct-muted">
                     {t('acc.loginLabel')} {o.login ?? '—'} · {serverTimeText(o.createdAt, offset)}
                   </span>
+                  {o.status === 'REFUSED' && o.failReason && (
+                    <span className="acc-why" data-testid="open-fail-reason">
+                      {t(`acc.openFail.${o.failReason}`, { defaultValue: t('acc.openFail.VOID') })}
+                    </span>
+                  )}
                 </div>
                 <Tag color={TAG_COLOR[k]}>{t(`acc.openSt.${k}`)}</Tag>
               </div>
@@ -310,6 +355,17 @@ function OrderList({ orders, lev, zh, offset }: { orders: OpenOrder[]; lev: Leve
                     MT5 {o.login} · 1:{o.from} → 1:{o.to}
                   </b>
                   <span className="acct-muted">{serverTimeText(o.createdAt, offset)}</span>
+                  {o.status === 'REFUSED' && o.failReason && (
+                    <span className="acc-why" data-testid="lev-fail-reason">
+                      {t(`acc.levFail.${o.failReason}`, { defaultValue: t('acc.levFail.MANUAL'), from: o.from })}
+                    </span>
+                  )}
+                  {o.status === 'REJECTED' && (
+                    <span className="acc-why" data-testid="lev-reject-reason">
+                      {t('acc.levRejectReason', { reason: o.rejectReason || '—' })}
+                    </span>
+                  )}
+                  {o.status === 'PENDING' && (o.withdrawable || o.reviewing) && <WithdrawLeverage o={o} onDone={onChanged} />}
                 </div>
                 <Tag color={TAG_COLOR[k]}>{t(`acc.levSt.${k}`)}</Tag>
               </div>
@@ -318,6 +374,54 @@ function OrderList({ orders, lev, zh, offset }: { orders: OpenOrder[]; lev: Leve
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * 撤回待审的改杠杆单（需求 15 第 3.7 节、S-Q21、AC-15-53）：还没人领取 → 能撤回；客服已领取 → 按钮灰，写"客服已在处理"。
+ * 先确认再发；后端判定已领取（409 NOT_WITHDRAWABLE）时提示并刷新。
+ */
+function WithdrawLeverage({ o, onDone }: { o: LeverageOrder; onDone: () => void }) {
+  const { t } = useTranslation();
+  const { message, modal } = AntApp.useApp();
+  const [busy, setBusy] = useState(false);
+  if (o.reviewing) {
+    return (
+      <span className="acc-withdraw">
+        <Button size="small" disabled data-testid="lev-withdraw">
+          {t('acc.withdraw')}
+        </Button>
+        <span className="acct-muted" data-testid="lev-reviewing">
+          {t('acc.reviewing')}
+        </span>
+      </span>
+    );
+  }
+  const go = () =>
+    modal.confirm({
+      title: t('acc.withdrawTitle', { login: o.login, to: o.to }),
+      content: t('acc.withdrawDesc', { from: o.from }),
+      okText: t('acc.withdraw'),
+      cancelText: t('acc.cancel'),
+      onOk: async () => {
+        setBusy(true);
+        try {
+          await api(`/api/portal/leverage/${o.login}/withdraw`, {});
+          message.success(t('acc.withdrawDone'));
+        } catch (e) {
+          message.error(accError(t, e));
+        } finally {
+          setBusy(false);
+          onDone();
+        }
+      },
+    });
+  return (
+    <span className="acc-withdraw">
+      <Button size="small" loading={busy} onClick={go} data-testid="lev-withdraw">
+        {t('acc.withdraw')}
+      </Button>
+    </span>
   );
 }
 
@@ -412,7 +516,7 @@ function OpenModal({
 /** 改杠杆：档内直接改（R-15-01），档外 / 其他杠杆走审核（R-15-02）；已有没结束的单后端回 LEVERAGE_PENDING（R-15-04） */
 function LeverageModal({ a, types, onClose, onDone }: { a: Account; types: AccountType[]; onClose: () => void; onDone: () => void }) {
   const { t } = useTranslation();
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const tiers = (types.find((x) => x.code === a.type)?.tiers ?? []).filter((x) => x !== a.leverage);
   const [choice, setChoice] = useState<number | 'other' | undefined>(tiers[0] ?? 'other');
   const [other, setOther] = useState<number | null>(null);
@@ -428,6 +532,23 @@ function LeverageModal({ a, types, onClose, onDone }: { a: Account; types: Accou
         : to === a.leverage
           ? t('acc.err.LEVERAGE_SAME')
           : null;
+
+  /** 有持仓（或持仓数没取到）先弹"保证金会变化"确认框，确认后才提交；取消不发请求、不建单（R-15-03、AC-15-03） */
+  function confirmThenSubmit() {
+    if (busy || !to || bad) return;
+    if (!needsMarginConfirm(a)) {
+      void submit();
+      return;
+    }
+    modal.confirm({
+      title: t('acc.levConfirmTitle'),
+      content:
+        a.positions === null || a.positions === undefined ? t('acc.levConfirmUnknown', { to }) : t('acc.levConfirmBody', { n: a.positions, to }),
+      okText: t('acc.levConfirmOk'),
+      cancelText: t('acc.cancel'),
+      onOk: () => void submit(),
+    });
+  }
 
   async function submit() {
     if (busy || !to || bad) return;
@@ -455,7 +576,7 @@ function LeverageModal({ a, types, onClose, onDone }: { a: Account; types: Accou
         <Button key="c" onClick={onClose} disabled={busy}>
           {t('acc.cancel')}
         </Button>,
-        <Button key="o" type="primary" loading={busy} disabled={!to || Boolean(bad)} onClick={() => void submit()} data-testid="lev-submit">
+        <Button key="o" type="primary" loading={busy} disabled={!to || Boolean(bad)} onClick={confirmThenSubmit} data-testid="lev-submit">
           {t('acc.confirm')}
         </Button>,
       ]}
