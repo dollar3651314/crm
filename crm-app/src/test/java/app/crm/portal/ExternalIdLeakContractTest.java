@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.Customers;
 import app.crm.notify.api.TemplateKey;
 import jakarta.servlet.http.Cookie;
 import java.lang.reflect.RecordComponent;
@@ -251,6 +252,44 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("POST /api/portal/auth/logout", null, postJson("/api/portal/auth/logout", Map.of()));
     call("POST /api/portal/auth/logout", b, postJson("/api/portal/auth/logout", Map.of(), sessionB)).andExpect(status().isOk());
     assertThat(sessionA2).isNotNull();
+
+    // ---- B2-3 交易账号、B2-4 改杠杆、B2-6 推广页（外包第 2 版的门户接口，我方补登记）：用已认证的 IB 登录
+    Cookie sessionIb = postJson("/api/portal/auth/login", Map.of("email", ibEmail, "password", PASSWORD)).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+    assertThat(sessionIb).as("IB 登录拿到会话").isNotNull();
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts", null, getAs("/api/portal/accounts")).andExpect(status().isUnauthorized());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("group", "", "leverage", 100), sessionIb)).andExpect(status().isBadRequest());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("group", "real\\standard", "leverage", 100), sessionIb))
+        .andExpect(status().isConflict()); // 还没过 KYC
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
+    customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
+    jdbc.update("UPDATE customer SET name = ? WHERE id = ? AND name IS NULL", "编号契约IB", ib); // 种子客户没姓名，开户的审计要姓名
+    // 测试里没配网关地址：开户按"确定没发出"退回，回应照样带单据，正好扫它
+    call("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("group", "real\\standard", "leverage", 100), sessionIb))
+        .andExpect(status().isOk());
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    // 号池是全库共用的（LoginPoolDbTest 假定全是空闲）：把这次开户占掉的号还回去
+    jdbc.update("UPDATE mt_login_pool SET status = 'FREE', reserved_at = NULL, sent_at = NULL, used_at = NULL, void_reason = NULL, opened_order_id = NULL"
+        + " WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id = ? AND login IS NOT NULL)", ib);
+
+    long mtLogin = 9_000_000L + Math.floorMod(System.nanoTime(), 900_000L);
+    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (?, ?, ?, 100, 0, 0,"
+        + " 'ACTIVE', UTC_TIMESTAMP(3))", mtLogin, ib, "real\\standard");
+    err("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 100, "reason", "杠杆没变"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login = ?", Long.class, mtLogin)).as("改杠杆被拒：没建单").isZero();
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 200, "reason", "编号契约"), sessionIb))
+        .andExpect(status().isOk());
+    call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
+
+    String promoCode = "IB" + String.format("%08X", Math.floorMod(System.nanoTime() * 31, 0xFFFFFFFFL));
+    jdbc.update("INSERT INTO promo_code (code, ib_id, group_name, status, created_at) SELECT ?, id, NULL, 'ACTIVE', UTC_TIMESTAMP(3) FROM ib_node WHERE customer_id = ?",
+        promoCode, ib);
+    call("GET /api/portal/promo/{code}", ib, getAs("/api/portal/promo/" + promoCode, sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/promo/{code}", ib, getAs("/api/portal/promo/IBNOTEXIST1", sessionIb)).andExpect(status().isNotFound());
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
