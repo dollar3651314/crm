@@ -26,7 +26,8 @@
 #   - 不读、不挂载 /opt/trading、/opt/topup；安装目录按真实路径判断（../、软链接都认得出）
 #   - .env 里的外部密钥全部留空（测试环境外部都是替身）
 #   - 只在轮到 crm 时动：看到 Trading、TopUP 的容器在跑就不启动、记告警；启动前可用内存要 ≥ CRM_MIN_AVAILABLE_MB（默认 1000）
-#   - 起容器前按 compose 解析后的结果核对（PR #6 运维安全 🟡2、🟡3）：profile 白名单、每个容器 mem_limit = memswap_limit、合计 ≤ 950 MB
+#   - 起容器前按 compose 解析后的结果核对（PR #6 运维安全 🟡2、🟡3）：profile 白名单、每个容器 mem_limit = memswap_limit、合计 ≤ 966 MB
+#     （950 → 966 是 Amos 2026-12-16 定：PR #38 e2e 真开户后 crm-app 元空间 OOM，crm-app 300 → 316，其他容器不变）
 #   - compose 项目名必须是 crm、容器名都是 crm- 开头：Trading 的 `trading on` 就是按这个认出 crm 的（Trading PR #98），不能改
 #   - 服务器上只用 compose.yml，从不叠 compose.build.yml（那一层把模拟器的 /sim/ 映射到本机 8095，只给开发机和 CI）
 #   - 对公网开 80 / 443（.env 里 CRM_WEB_PUBLIC=1，再叠 compose.public.yml）之前，先查宿主机上有没有别的进程或容器占着 80 / 443
@@ -43,7 +44,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY=0
 APP_SERVICES=(mt5-sim mt-gateway crm-app web)
 IMAGE_VARS=(CRM_MT5_SIM_IMAGE CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
-MEM_TOTAL_MAX_MB=950
+MEM_TOTAL_MAX_MB=966
 
 say() { printf '%s\n' "$*"; }
 alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }

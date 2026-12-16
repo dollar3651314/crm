@@ -18,7 +18,7 @@ const MB = 1048576;
 const COOKIE_PLACEHOLDER = 'COOKIE_SECURE_FROM_ENV';
 function resolved(over = {}) {
   const svc = (mem, profile) => ({ mem_limit: mem * MB, memswap_limit: mem * MB, ...(profile ? { environment: { SPRING_PROFILES_ACTIVE: profile } } : {}) });
-  const s = { mysql: svc(256), redis: svc(10), 'mt5-sim': svc(176, 'test'), 'mt-gateway': svc(192, 'staging'), 'crm-app': svc(300, 'staging'), web: svc(16) };
+  const s = { mysql: svc(256), redis: svc(10), 'mt5-sim': svc(176, 'test'), 'mt-gateway': svc(192, 'staging'), 'crm-app': svc(316, 'staging'), web: svc(16) };
   s['crm-app'].environment.CRM_COOKIE_SECURE = COOKIE_PLACEHOLDER;
   for (const [k, v] of Object.entries(over)) s[k] = { ...s[k], ...v };
   return JSON.stringify({ name: 'crm', services: s });
@@ -327,14 +327,14 @@ test('update：按 compose 解析后的配置核对 profile 白名单（这份�
   }
 });
 
-test('update：内存上限按解析后的值核对——每个服务 mem_limit = memswap_limit，合计 ≤ 950 MB', () => {
+test('update：内存上限按解析后的值核对——每个服务 mem_limit = memswap_limit，合计 ≤ 966 MB', () => {
   const bad = [
-    [{}, /合计 950 MB/, true],
-    [{ web: { mem_limit: 17 * MB, memswap_limit: 17 * MB } }, /内存上限合计 951 MB，超过 950 MB/, false],
-    [{ redis: { mem_limit: 11 * MB, memswap_limit: 11 * MB } }, /内存上限合计 951 MB，超过 950 MB/, false],
+    [{}, /合计 966 MB/, true],
+    [{ web: { mem_limit: 17 * MB, memswap_limit: 17 * MB } }, /内存上限合计 967 MB，超过 966 MB/, false],
+    [{ redis: { mem_limit: 11 * MB, memswap_limit: 11 * MB } }, /内存上限合计 967 MB，超过 966 MB/, false],
     [{ mysql: { memswap_limit: 512 * MB } }, /mysql 的 memswap_limit 和 mem_limit 不一样/, false],
     [{ web: { mem_limit: null } }, /web 没有 mem_limit/, false],
-    [{ web: { mem_limit: '16m', memswap_limit: '16m' } }, /合计 950 MB/, true],
+    [{ web: { mem_limit: '16m', memswap_limit: '16m' } }, /合计 966 MB/, true],
   ];
   for (const [over, re, ok] of bad) {
     const d = fakeDocker('crm-crm-app-1\n', resolved(over));
@@ -359,7 +359,7 @@ test('update：读不到解析后的配置（compose config 失败或输出不�
   }
 });
 
-test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
+test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 966 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
     // CI 上必须有 docker compose：没有就失败，不跳过（PR #10 测试审查 🟡6）
@@ -403,8 +403,8 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   assert.deepEqual(svcs.web.healthcheck.test, ['CMD', 'wget', '-q', '-O', '/dev/null', '-T', '3', 'http://127.0.0.1:8079/healthz']);
   assert.equal(svcs.web.mem_limit, String(16 * MB));
   assert.equal(svcs.web.memswap_limit, String(16 * MB));
-  // 整套合计仍是 950 MB（不靠 update 的输出：通过时它不打印合计）
-  assert.equal(Object.values(svcs).reduce((n, v) => n + Number(v.mem_limit), 0), 950 * MB);
+  // 整套合计 966 MB（Amos 2026-12-16 定，PR #38）（不靠 update 的输出：通过时它不打印合计）
+  assert.equal(Object.values(svcs).reduce((n, v) => n + Number(v.mem_limit), 0), 966 * MB);
 });
 
 test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {
