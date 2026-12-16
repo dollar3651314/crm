@@ -744,6 +744,28 @@
       "EMAIL_INVALID": "邮箱格式不对，例：name@example.com"
     }
   },
+  "switch": {
+    "tab": "应急开关",
+    "title": "入金开关",
+    "hint": "关闭后门户不再显示入金地址；每次开 / 关都记一条 ★ 审计日志（操作人、时间、IP、原因）。",
+    "enabled": "入金开启",
+    "paused": "入金暂停",
+    "reasonLabel": "当前暂停原因",
+    "reasonEmpty": "—",
+    "chainsLabel": "支持网络",
+    "closeTitle": "关闭入金",
+    "closeReasonLabel": "暂停原因（必填）",
+    "closeReasonPlaceholder": "写给客户看：为什么暂停、预计什么时候恢复",
+    "openOk": "已开启入金",
+    "closeOk": "已关闭入金",
+    "closeSubmit": "确认关闭",
+    "auditNote": "审计记录包含操作人、时间、IP 与原因。",
+    "chainNames": {
+      "TRC20": "TRC20（波场）",
+      "ERC20": "ERC20（以太坊）",
+      "BSC": "BSC（币安智能链）"
+    }
+  },
   "kyc": {
     "title": "KYC 审核",
     "noReviewPerm": "你没有 KYC 审核权限（SP-02）",

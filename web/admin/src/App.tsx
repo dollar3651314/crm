@@ -17,6 +17,7 @@ import { NoticeListPage } from './pages/NoticePage';
 import { AuditListPage } from './pages/AuditPage';
 import { SettingsIndex, TemplateEditPage, TemplateListPage } from './pages/TemplatePage';
 import { AlertRecipientPage } from './pages/AlertRecipientPage';
+import { DepositSwitchPage } from './pages/DepositSwitchPage';
 
 /**
  * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
@@ -54,6 +55,7 @@ export function App() {
         <Route path="/audit" element={<AuditListPage />} />
         <Route path="/settings" element={<SettingsIndex />} />
         <Route path="/settings/alert-recipients" element={<AlertRecipientPage />} />
+        <Route path="/settings/deposit" element={<DepositSwitchPage />} />
         <Route path="/settings/templates" element={<TemplateListPage />} />
         <Route path="/settings/templates/:key" element={<TemplateEditPage />} />
         {ListExamplePage && (

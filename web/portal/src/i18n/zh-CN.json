@@ -11,6 +11,9 @@
     "kyc": "认证",
     "me": "我的",
     "accounts": "交易账号",
+    "deposit": "入金",
+    "transferSoon": "划转",
+    "withdrawSoon": "出金",
     "tabLabel": "底部菜单"
   },
   "common": {
@@ -23,6 +26,9 @@
     "LIMITER_submit": "系统繁忙，你的资料没有提交，请稍后再试",
     "BUSY": "现在使用的人太多，请稍后重试",
     "REQUEST_TOO_LARGE": "提交的内容太长",
+    "KYC_REQUIRED": "认证通过后才能查看入金地址",
+    "ADDRESS_TEMPORARY": "入金地址暂时取不到，请稍后重试",
+    "CHAIN_INVALID": "当前网络不支持，请换一个",
     "server": "服务暂时不可用（追踪号 {{traceId}}）",
     "generic": "操作没有成功，请检查后重试",
     "COUNTRY_EXCLUDED": "暂不对你所在的国家和地区提供服务",
@@ -118,6 +124,35 @@
     "viewAccounts": "看账号",
     "mt5Count_one": "{{count}} 个 MT5 账号",
     "mt5Count_other": "{{count}} 个 MT5 账号"
+  },
+  "deposit": {
+    "title": "入金",
+    "sub": "把 USDT 转到专属地址，到账后进钱包余额",
+    "chainLabel": "转账网络",
+    "addressLabel": "专属 USDT 入金地址（长期有效）",
+    "copy": "复制地址",
+    "copied": "已复制",
+    "ruleChain": "只转 {{coin}}-{{chain}}；转错币种或网络可能无法退回",
+    "ruleAmount": "不用提前填金额，转多少按多少入账",
+    "ruleNetwork": "到账时间由网络确认数决定，通常几分钟到几十分钟",
+    "waitTitle": "等待到账",
+    "waitHint": "转账发起后，收到链上确认状态才会更新；请勿重复转账。",
+    "recentTitle": "最近入金",
+    "recentEmpty": "还没有入金记录",
+    "recentHint": "收到链上确认后，这里会显示最近一笔入金（下一批开放列表）。",
+    "kycTitle": "认证通过后才能入金",
+    "kycHint": "先完成身份认证；认证通过后才能看到专属入金地址。",
+    "goKyc": "去认证",
+    "pausedTitle": "入金暂时暂停",
+    "pausedHint": "暂停原因：{{reason}}。恢复后再转账，避免资金不到账。",
+    "failTitle": "暂时取不到入金地址",
+    "failHint": "支付通道开地址失败，请稍后重试。",
+    "retry": "重新获取",
+    "chainNames": {
+      "TRC20": "TRC20（波场）",
+      "ERC20": "ERC20（以太坊）",
+      "BSC": "BSC（币安智能链）"
+    }
   },
   "kyc": {
     "title": "身份认证",

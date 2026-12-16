@@ -744,6 +744,28 @@
       "EMAIL_INVALID": "Invalid email address, e.g. name@example.com"
     }
   },
+  "switch": {
+    "tab": "Emergency switches",
+    "title": "Deposit switch",
+    "hint": "When off, the portal hides deposit addresses. Every on/off change writes a ★ audit entry (operator, time, IP, reason).",
+    "enabled": "Deposits enabled",
+    "paused": "Deposits paused",
+    "reasonLabel": "Current pause reason",
+    "reasonEmpty": "—",
+    "chainsLabel": "Supported networks",
+    "closeTitle": "Pause deposits",
+    "closeReasonLabel": "Pause reason (required)",
+    "closeReasonPlaceholder": "Shown to customers: why deposits pause and when they resume",
+    "openOk": "Deposits are now enabled",
+    "closeOk": "Deposits are now paused",
+    "closeSubmit": "Confirm pause",
+    "auditNote": "The audit entry records the operator, time, IP and reason.",
+    "chainNames": {
+      "TRC20": "TRC20 (Tron)",
+      "ERC20": "ERC20 (Ethereum)",
+      "BSC": "BSC (BNB Smart Chain)"
+    }
+  },
   "kyc": {
     "title": "KYC review",
     "noReviewPerm": "You don't have KYC review permission (SP-02)",
