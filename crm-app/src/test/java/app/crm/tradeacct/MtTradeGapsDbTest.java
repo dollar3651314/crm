@@ -232,7 +232,7 @@ class MtTradeGapsDbTest {
   }
 
   @Test
-  @DisplayName("TZ-7：已禁用的客户不发站内信、不发邮件（开户成功后才禁用的那一刻也一样，看的是写通知时的状态）")
+  @DisplayName("TZ-7：开户后客户被禁用，再改 MT5 密码不发站内信（看的是写通知时的状态；开户成功时已禁用不发邮件那条路径未测）")
   void disabledGetsNothing() {
     MtOpenService.Result r = open.openByType(customerId, "STANDARD", 100, null);
     customers.setStatus(customerId, Customers.DISABLED, "STAFF", 1L, LocalDateTime.now());
@@ -278,7 +278,7 @@ class MtTradeGapsDbTest {
   }
 
   @Test
-  @DisplayName("AC-15-01 / AC-15-04 a 超档位申请（种子 STANDARD 档位 100/200/500/1000，用 1:300）→ 审批通过 → 发送成功：单完成、杠杆 1:300、客户收到站内信")
+  @DisplayName("AC-15-04 a 超档位申请（种子 STANDARD 档位 100/200/500/1000，用 1:300）→ 审批通过 → 发送成功：单完成、杠杆 1:300、客户收到站内信")
   void approvedDoneNotifies() {
     long login = account(100);
     Map<String, Object> r = lev.apply(customerId, login, 300, null, null);

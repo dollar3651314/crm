@@ -436,7 +436,7 @@ test('AC-15-03 有 1 笔持仓：点提交先出"保证金会变化"确认框，
   expect(posts(calls, '/api/portal/leverage')[0].body).toEqual({ login: 5100120, leverage: 200 });
 });
 
-test('AC-15-03 读不到持仓（交易服务器连不上）也先确认；确定没有持仓直接提交', async () => {
+test('AC-15-03 读不到持仓（交易服务器连不上）也先确认，确认前不发改杠杆请求', async () => {
   const calls = backend({
     'GET /api/portal/accounts': VIEW({ accounts: [ACC(5100121, { positions: null, equity: null })] }),
     'POST /api/portal/leverage': { body: { from: 100, to: 200, status: 'PROCESSING' } },
@@ -519,7 +519,7 @@ test('AC-15-06 AC-15-04 b 改杠杆失败写大白话原因、驳回写客服给
   expect(within(list).getByTestId('lev-reject-reason')).toHaveTextContent('驳回原因：近期交易风险较高');
 });
 
-test('手机宽度底部标签栏（照原型）：登录后有"底部菜单"四项、当前页高亮；没登录不显示', async () => {
+test('手机宽度底部标签栏（照原型）：登录后有"底部菜单"四项、当前页高亮', async () => {
   backend();
   renderAt();
   const bar = await screen.findByRole('navigation', { name: '底部菜单' });
