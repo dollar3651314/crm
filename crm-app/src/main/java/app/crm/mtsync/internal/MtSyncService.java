@@ -68,13 +68,27 @@ public class MtSyncService implements MtSync {
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
       return new Run(runId, kind, c.accounts, c.groups, c.symbols, c.changes, "OK", null);
     } catch (RuntimeException e) {
-      // 同步失败：整轮已回滚，单独记 FAILED；给后台看的只有一句话，不带堆栈、不带 SQL
-      String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+      // 同步失败：整轮已回滚，单独记 FAILED；给后台看的只有一句话，不带堆栈、不带 SQL（🟢2）
+      String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
       log.warn("MT5 同步失败：{}", msg);
       return new Run(runId, kind, 0, 0, 0, 0, "FAILED", msg);
     }
+  }
+
+  /** 后台失败原因只放异常类别或一句人话；SQL 片段、堆栈行、驱动技术信息不带进 mt_sync_run.error（🟢2） */
+  private static String safeFailure(RuntimeException e) {
+    String raw = e.getMessage();
+    if (raw != null && !raw.isBlank() && looksHuman(raw)) return raw.trim();
+    return e.getClass().getSimpleName();
+  }
+
+  private static boolean looksHuman(String s) {
+    String t = s.toLowerCase(java.util.Locale.ROOT);
+    if (t.matches(".*(select |insert into|update |delete from| where | join | at org\\.|at java\\.|sqlstate|syntax error| CommunicationsException|Communications link).*")) return false;
+    for (int i = 0; i < s.length(); i++) if (s.charAt(i) >= 0x4E00) return true;
+    return false;
   }
 
   private record Counters(int accounts, int groups, int symbols, int changes) {}

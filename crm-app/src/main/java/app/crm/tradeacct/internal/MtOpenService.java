@@ -16,6 +16,8 @@ import app.crm.tradeacct.api.LoginPool;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,9 +84,11 @@ public class MtOpenService {
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
 
-    Pending p = tx.execute(st -> create(customerId, g, lev, c.email()));
+    // 🟡1：单号在开户事务外取（DocNo 分配不占业务事务连接），事务内只写单
+    String no = docNo.next(DocNo.Type.OPN, ServerTime.serverDay(clock.instant()));
+    Pending p = tx.execute(st -> create(customerId, g, lev, c.email(), no));
     Result r = send(p, c.email());
-    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, c.name()), "MT5", "mt_open_order", String.valueOf(p.id()), "开户",
+    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, actorName(c)), "MT5", "mt_open_order", String.valueOf(p.id()), "开户",
         Map.of(), Map.of("login", p.login(), "group", g, "leverage", lev, "status", r.status()),
         Map.of("orderNo", p.no(), "error", r.error() == null ? "" : r.error()), ip, null, true));
     return r;
@@ -92,9 +96,8 @@ public class MtOpenService {
 
   private record Pending(long id, String no, long login, String group, int leverage) {}
 
-  /** 事务一：开户单 + 占号，提交后才允许调 MT5 */
-  private Pending create(long customerId, String group, int leverage, String email) {
-    String no = docNo.next(DocNo.Type.OPN, ServerTime.serverDay(clock.instant()));
+  /** 事务一：开户单 + 占号，提交后才允许调 MT5；单号由调用方在事务外取好（🟡1） */
+  private Pending create(long customerId, String group, int leverage, String email, String no) {
     long login = pool.claimReserved();
     pool.markSent(login);
     LocalDateTime now = ClockConfig.utc(clock);
@@ -112,7 +115,9 @@ public class MtOpenService {
     params.put("group", p.group());
     params.put("leverage", p.leverage());
     params.put("name", shortName(email));
-    params.put("password", password);
+    // 🔴A：MT5 主密码 / 投资人密码两个参数；本机同一口令下发，真实网关由反代遮罩（部署项我方负责）
+    params.put("pass_main", password);
+    params.put("pass_investor", password);
     params.put("comment", "CRM#" + p.no());
     GatewayResult r;
     try {
@@ -206,7 +211,9 @@ public class MtOpenService {
     if (!"UNKNOWN".equals(o.get("status"))) throw new BizException(409, "ORDER_STATE", "只有状态不明的单能人工标结果");
     long login = (Long) o.get("login");
     tx.executeWithoutResult(st -> {
-      jdbc.update("UPDATE mt_open_order SET status=?, checked_at=?, finished_at=? WHERE id=?", s, ClockConfig.utc(clock), ClockConfig.utc(clock), orderId);
+      int n = jdbc.update("UPDATE mt_open_order SET status=?, checked_at=?, finished_at=? WHERE id=? AND status='UNKNOWN'",
+          s, ClockConfig.utc(clock), ClockConfig.utc(clock), orderId);
+      if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明的单能人工标结果");
       if ("DONE".equals(s)) {
         pool.markUsed(login);
         sync.upsertLocalAccount(login, customerIdOf(orderId), groupOf(orderId), leverageOf(orderId));
@@ -305,12 +312,25 @@ public class MtOpenService {
     return v == null ? 100 : v;
   }
 
+  /** 初始口令 12 位：字母（去掉易混 il1o0）+ 数字，保证至少 1 个字母和 1 位数字（退回 🔴A，不再出现全字母/全数字） */
   private static String password() {
-    String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    String letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    String digits = "23456789";
     SecureRandom r = new SecureRandom();
-    StringBuilder b = new StringBuilder();
-    for (int i = 0; i < 12; i++) b.append(alphabet.charAt(r.nextInt(alphabet.length())));
+    List<Character> ch = new ArrayList<>(12);
+    for (int i = 0; i < 10; i++) ch.add(letters.charAt(r.nextInt(letters.length())));
+    ch.add(digits.charAt(r.nextInt(digits.length())));
+    ch.add(letters.charAt(r.nextInt(letters.length())));
+    Collections.shuffle(ch, r);
+    StringBuilder b = new StringBuilder(12);
+    for (Character c : ch) b.append(c);
     return b.toString();
+  }
+
+  /** 审计人员名兜底（🔴I）：客户名空白时用客户号，保证 actor_name 非空 */
+  private static String actorName(Customers.Customer c) {
+    String n = c.name();
+    return n == null || n.isBlank() ? c.no() : n;
   }
 
   private static String shortName(String email) {

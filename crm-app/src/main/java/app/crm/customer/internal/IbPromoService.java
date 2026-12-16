@@ -3,7 +3,9 @@ package app.crm.customer.internal;
 import app.crm.admin.api.AdminContext;
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,10 +27,12 @@ public class IbPromoService {
 
   private final JdbcTemplate jdbc;
   private final Audit audit;
+  private final Clock clock;
 
-  public IbPromoService(JdbcTemplate jdbc, Audit audit) {
+  public IbPromoService(JdbcTemplate jdbc, Audit audit, Clock clock) {
     this.jdbc = jdbc;
     this.audit = audit;
+    this.clock = clock;
   }
 
   private static String newCode() {
@@ -51,7 +55,7 @@ public class IbPromoService {
       String c = newCode();
       try {
         jdbc.update("INSERT INTO promo_code (code, ib_id, group_name, status, created_by, created_at) VALUES (?,?,?,'ACTIVE',?,?)",
-            c, ibId, groupName == null || groupName.isBlank() ? null : groupName.strip(), ctx.staffId(), LocalDateTime.now());
+            c, ibId, groupName == null || groupName.isBlank() ? null : groupName.strip(), ctx.staffId(), ClockConfig.utc(clock));
         code = c;
       } catch (DuplicateKeyException ignore) {
         // 换一个再试
@@ -81,7 +85,7 @@ public class IbPromoService {
 
   @Transactional
   public void disable(AdminContext ctx, String code) {
-    int n = jdbc.update("UPDATE promo_code SET status = 'DISABLED', disabled_at = ? WHERE code = ? AND status = 'ACTIVE'", LocalDateTime.now(), code);
+    int n = jdbc.update("UPDATE promo_code SET status = 'DISABLED', disabled_at = ? WHERE code = ? AND status = 'ACTIVE'", ClockConfig.utc(clock), code);
     if (n == 0) throw new BizException(404, "PROMO_CODE_NOT_FOUND", "推广码不存在或已停用");
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "IB", "promo_code", code, "停用推广码",
         Map.of("status", "ACTIVE"), Map.of("status", "DISABLED"), Map.of(), ctx.ip(), null, false));
@@ -132,7 +136,7 @@ public class IbPromoService {
       if (n == null || n == 0) throw new BizException(400, "NOT_AN_IB", "这个客户还不是 IB");
     }
     jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE param_value = VALUES(param_value), updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)",
-        DEFAULT_PARENT_KEY, id == null ? "" : String.valueOf(id), LocalDateTime.now(), ctx.staffId());
+        DEFAULT_PARENT_KEY, id == null ? "" : String.valueOf(id), ClockConfig.utc(clock), ctx.staffId());
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "IB", "sys_param", DEFAULT_PARENT_KEY, "改默认上级",
         Map.of("value", defaultParent()), Map.of("value", id == null ? "" : id), Map.of(), ctx.ip(), reason, true));
   }
@@ -164,7 +168,7 @@ public class IbPromoService {
     requireIb(ibId);
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE login = ?", Integer.class, login);
     if (n == null || n == 0) throw new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在");
-    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime now = ClockConfig.utc(clock);
     Map<String, Object> before = owner(login);
     jdbc.update("UPDATE ib_account_owner SET effective_to = ? WHERE login = ? AND effective_to IS NULL", now, login);
     jdbc.update("INSERT INTO ib_account_owner (login, ib_id, effective_from, effective_to, created_at) VALUES (?,?,?,NULL,?)", login, ibId, now, now);
