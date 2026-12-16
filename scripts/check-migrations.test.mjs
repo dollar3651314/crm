@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkSql, checkImmutable, tokenize, byVersion, fileNameProblem } from './check-migrations.mjs';
+import { checkSql, checkImmutable, tokenize, byVersion, fileNameProblem, checkReserved } from './check-migrations.mjs';
 
 const ok = (sql) => assert.deepEqual(checkSql('V2.sql', sql), [], sql);
 const bad = (sql, re) => {
@@ -300,4 +300,23 @@ test('复审 🟢2：命令行跑整个目录时也拦 R__ 文件（不只是函
   const r = spawnSync(process.execPath, [new URL('./check-migrations.mjs', import.meta.url).pathname, dir], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   assert.match(r.stdout, /R__view\.sql：迁移文件名只许 V/);
+});
+
+const RES = { 22: '外包 B3-1', 23: '外包 B3-2' };
+const base21 = new Set(['V20__a.sql', 'V21__b.sql']);
+test('预留号：外包分支用预留号可以；我方不新加迁移时不管', () => {
+  assert.deepEqual(checkReserved(base21, new Set([...base21, 'V22__deposit.sql']), RES, 'outsource/b3-1-deposit'), []);
+  assert.deepEqual(checkReserved(base21, base21, RES, 'claude/dev-crm-x'), []);
+  // 预留号都合进来了以后，我方接着用 V24 可以
+  const all = new Set([...base21, 'V22__a.sql', 'V23__b.sql']);
+  assert.deepEqual(checkReserved(all, new Set([...all, 'V24__c.sql']), RES, 'claude/dev-crm-x'), []);
+});
+test('绕过：我方用预留号、用比没合进来的预留号更大的号、用 V22_1 小版本都拦', () => {
+  const now = (f) => new Set([...base21, f]);
+  assert.match(checkReserved(base21, now('V22__x.sql'), RES, 'claude/dev-crm-x').join('\n'), /V22 预留给外包 B3-1/);
+  assert.match(checkReserved(base21, now('V22_1__x.sql'), RES, 'claude/dev-crm-x').join('\n'), /V22 预留给外包 B3-1/);
+  assert.match(checkReserved(base21, now('V29__x.sql'), RES, 'claude/dev-crm-x').join('\n'), /V22 预留给外包 B3-1、还没合进来/);
+  // 分支名里带 outsource 但不是 outsource/ 开头的不算外包
+  assert.match(checkReserved(base21, now('V22__x.sql'), RES, 'claude/outsource/x').join('\n'), /V22 预留/);
+  assert.equal(checkReserved(base21, now('V22__x.sql'), RES, '').length, 1);
 });

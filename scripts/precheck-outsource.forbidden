@@ -91,6 +91,8 @@ mvnw.cmd
 **/archunit*.properties
 # Java 迁移（审查 🔴4）：Flyway 会扫 classpath 上 db.migration 包里的 Java 类；迁移只许 SQL 文件（第 3 项另有全仓库检查）
 crm-app/src/main/java/db/
+# 预留迁移号表（2026-12-16，check-migrations 的 checkReserved 读）：外包改了就能给自己腾号或挤掉我方
+crm-app/src/main/resources/db/migration-reserved.json
 **/src/main/java/**/db/migration/
 # e2e 的依赖和跑法：package.json 的 test 脚本能改跑哪些用例、Playwright 版本由我方升级
 e2e/package.json
