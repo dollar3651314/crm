@@ -255,6 +255,18 @@ test('绕过（PR #44 审查 🔴1）：前端机器检查、.npmrc、.env 不�
     assert.match(text(r), /关掉类型 \/ lint 检查/, line);
   }
 });
+test('绕过（PR #44 复核 🔴）：.mts 里 @ts-nocheck、新建 .jsx / .js / .d.ts、eslint 行内配置都不通过', () => {
+  const r1 = checkLoosened(fixture({ head: { 'web/admin/src/x.mts': '// @ts-nocheck\nexport const a = (b) => b;\n' } }));
+  assert.equal(r1.status, FAIL);
+  assert.match(text(r1), /关掉类型 \/ lint 检查/);
+  for (const f of ['web/admin/src/pages/Evil.jsx', 'web/portal/src/evil.js', 'web/admin/src/shim.d.ts', 'web/admin/src/a.cts']) {
+    const r = checkLoosened(fixture({ head: { [f]: 'export default 1;\n' } }));
+    assert.equal(r.status, FAIL, f);
+    assert.match(text(r), /只许 \.ts \/ \.tsx/, f);
+  }
+  const r3 = checkLoosened(fixture({ head: { 'web/admin/src/pages/FundsPage.tsx': '/* eslint react-hooks/rules-of-hooks: off */\nexport const x = 1;\n' } }));
+  assert.equal(r3.status, FAIL);
+});
 test('预检调 check-migrations 带 --outsource（PR #44 审查 🔴2：外包用预留号不被当成我方分支拦）', () => {
   const ctx = fixture({ head: {} });
   assert.ok(invocation(ctx, 'scripts/check-migrations.mjs').args.includes('--outsource'));
