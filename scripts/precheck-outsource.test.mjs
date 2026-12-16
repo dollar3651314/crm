@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PASS, FAIL, MANUAL, SKIP, context, checkBaseline, checkExisting, checkMigrationNumbers, checkImages, checkForbidden, checkCompletion,
   checkAuditFilters, checkLoosened, checkSecrets, checkCommits, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
-  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments,
+  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments, invocation,
 } from './precheck-outsource.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -203,20 +203,20 @@ test('不许碰：只改后端业务代码和自己的测试 → 通过', () => 
   const r = checkForbidden(fixture({ head: { 'crm-app/src/main/java/app/crm/A.java': 'class A { int x; }\n', [`${T}/NewTest.java`]: 'class NewTest {}\n' } }));
   assert.equal(r.status, PASS, text(r));
 });
-test('不许碰：前端、检查脚本、e2e/support、LockOrderTest、M 检查、.github、deploy 都报出文件', () => {
+test('不许碰：Web 服务器配置、检查脚本、e2e/support、LockOrderTest、M 检查、.github、deploy 都报出文件', () => {
   const r = checkForbidden(fixture({
     head: {
-      'web/admin/src/App.tsx': 'x', 'scripts/check-flag.mjs': '//', 'e2e/support/fixtures.ts': 'x', 'crm-app/src/test/java/app/crm/arch/LockOrderTest.java': 'x',
+      'web/nginx.conf': 'x', 'scripts/check-flag.mjs': '//', 'e2e/support/fixtures.ts': 'x', 'crm-app/src/test/java/app/crm/arch/LockOrderTest.java': 'x',
       'crm-app/src/test/java/app/crm/arch/DataScopeEndpointsTest.java': 'x', '.github/workflows/ci.yml': 'x', 'deploy/compose.yml': 'x', '.gitleaks.toml': 'x',
     },
   }));
   assert.equal(r.status, FAIL);
-  for (const f of ['web/admin/src/App.tsx', 'scripts/check-flag.mjs', 'e2e/support/fixtures.ts', 'LockOrderTest.java', 'DataScopeEndpointsTest.java', '.github/workflows/ci.yml', 'deploy/compose.yml', '.gitleaks.toml']) assert.ok(text(r).includes(f), f);
+  for (const f of ['web/nginx.conf', 'scripts/check-flag.mjs', 'e2e/support/fixtures.ts', 'LockOrderTest.java', 'DataScopeEndpointsTest.java', '.github/workflows/ci.yml', 'deploy/compose.yml', '.gitleaks.toml']) assert.ok(text(r).includes(f), f);
 });
 test('不许碰：外包在分支里清空清单不算数（读 staging 上的那份）；改名挪出去也按原路径报', () => {
-  const r = checkForbidden(fixture({ head: { 'scripts/precheck-outsource.forbidden': '# 空\n', 'web/x.ts': 'x' } }));
+  const r = checkForbidden(fixture({ head: { 'scripts/precheck-outsource.forbidden': '# 空\n', 'web/nginx.conf': 'x' } }));
   assert.equal(r.status, FAIL);
-  assert.match(text(r), /web\/x\.ts/);
+  assert.match(text(r), /web\/nginx\.conf/);
   const r2 = checkForbidden(fixture({ base: { 'e2e/support/layout.ts': 'x\n' }, mv: [['e2e/support/layout.ts', 'crm-app/layout.ts']] }));
   assert.match(text(r2), /R e2e\/support\/layout\.ts → crm-app\/layout\.ts（清单：e2e\/support\/）/);
 });
@@ -230,6 +230,46 @@ test('不许碰（PR #31 事后核对 🟡4）：编号泄露的契约测试、�
   }
   // 同目录别的测试（外包自己的）照常能改
   assert.equal(checkForbidden(fixture({ head: { 'crm-app/src/test/java/app/crm/portal/PortalKycTest.java': 'class X {}\n' } })).status, PASS);
+});
+test('不许碰（2026-12-16 第 3 批起外包做页面）：页面代码通过；构建 / lint 配置、测试支撑、前端机器检查不通过；依赖、主题、登记文件要人工确认', () => {
+  const ok = checkForbidden(fixture({ head: { 'web/admin/src/pages/FundsPage.tsx': 'x', 'web/admin/src/pages/FundsPage.test.tsx': 'x', 'web/portal/src/pages/WalletPage.tsx': 'x', 'web/admin/src/App.tsx': 'x', 'e2e/tests/funds.spec.ts': 'x' } }));
+  assert.equal(ok.status, PASS, text(ok));
+  for (const f of ['web/admin/vite.config.ts', 'web/portal/eslint.config.js', 'web/admin/src/setupTests.ts', 'web/admin/src/testsupport/api.ts', 'web/portal/src/test/mockApi.ts', 'web/admin/src/config/jsonFormat.test.ts', 'web/portal/src/formNoValidate.test.ts', 'web/tls.sh']) {
+    const r = checkForbidden(fixture({ head: { [f]: 'x' } }));
+    assert.equal(r.status, FAIL, f);
+    assert.ok(text(r).includes(f), f);
+  }
+  for (const f of ['web/admin/package.json', 'web/portal/tsconfig.json', 'web/admin/src/adminParams.test.ts', 'web/admin/src/config/auditLabels.json', 'web/shell/tokens.css']) {
+    assert.equal(checkForbidden(fixture({ head: { [f]: 'x' } })).status, MANUAL, f);
+  }
+});
+test('绕过（PR #44 审查 🔴1）：前端机器检查、.npmrc、.env 不通过；安全相关前端代码要人工确认；页面里加 @ts-nocheck / eslint-disable 不通过', () => {
+  for (const f of ['web/admin/src/config/limits.test.tsx', 'web/admin/src/examplesBuild.test.ts', 'web/portal/src/theme.test.ts', 'web/admin/.npmrc', 'web/portal/.env.production']) {
+    const r = checkForbidden(fixture({ head: { [f]: 'x' } }));
+    assert.equal(r.status, FAIL, f);
+  }
+  for (const f of ['web/portal/src/lib/safeNext.ts', 'web/admin/src/auth/me.ts', 'web/portal/src/session.tsx']) assert.equal(checkForbidden(fixture({ head: { [f]: 'x' } })).status, MANUAL, f);
+  for (const line of ['// @ts-nocheck', '/* eslint-disable */', 'const a = 1; // @ts-ignore', '// @ts-expect-error']) {
+    const r = checkLoosened(fixture({ head: { 'web/admin/src/pages/FundsPage.tsx': `${line}\nexport const x = 1;\n` } }));
+    assert.equal(r.status, FAIL, line);
+    assert.match(text(r), /关掉类型 \/ lint 检查/, line);
+  }
+});
+test('绕过（PR #44 复核 🔴）：.mts 里 @ts-nocheck、新建 .jsx / .js / .d.ts、eslint 行内配置都不通过', () => {
+  const r1 = checkLoosened(fixture({ head: { 'web/admin/src/x.mts': '// @ts-nocheck\nexport const a = (b) => b;\n' } }));
+  assert.equal(r1.status, FAIL);
+  assert.match(text(r1), /关掉类型 \/ lint 检查/);
+  for (const f of ['web/admin/src/pages/Evil.jsx', 'web/portal/src/evil.js', 'web/admin/src/shim.d.ts', 'web/admin/src/a.cts']) {
+    const r = checkLoosened(fixture({ head: { [f]: 'export default 1;\n' } }));
+    assert.equal(r.status, FAIL, f);
+    assert.match(text(r), /只许 \.ts \/ \.tsx/, f);
+  }
+  const r3 = checkLoosened(fixture({ head: { 'web/admin/src/pages/FundsPage.tsx': '/* eslint react-hooks/rules-of-hooks: off */\nexport const x = 1;\n' } }));
+  assert.equal(r3.status, FAIL);
+});
+test('预检调 check-migrations 带 --outsource（PR #44 审查 🔴2：外包用预留号不被当成我方分支拦）', () => {
+  const ctx = fixture({ head: {} });
+  assert.ok(invocation(ctx, 'scripts/check-migrations.mjs').args.includes('--outsource'));
 });
 test('不许碰：清单写法（目录、*、**、精确）', () => {
   assert.ok(matchForbidden('web/', 'web/a/b.ts'));
@@ -421,7 +461,7 @@ test('汇总：干净的分支 --no-completion、没有 gitleaks 只跳过 → �
   assert.equal(noTable[5].status, FAIL);
   assert.equal(exitCode(noTable), 1);
   assert.equal(exitCode([...results, { status: MANUAL }]), 1);
-  const bad = fixture({ head: { 'web/x.ts': 'x' } });
+  const bad = fixture({ head: { 'web/http.conf': 'x' } });
   const r = spawnSync(process.execPath, [join(HERE, 'precheck-outsource.mjs'), '--base', 'staging', '--head', 'feat', '--json'], { cwd: bad.repo, encoding: 'utf8' });
   assert.equal(r.status, 1, r.stderr);
   const j = JSON.parse(r.stdout);

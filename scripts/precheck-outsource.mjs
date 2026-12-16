@@ -246,7 +246,8 @@ export function existingChecks(ctx) {
 /** 每个检查怎么调（照 .github/workflows/ci.yml basic 那几步的参数）：{ cmd, args, shown } */
 export function invocation(ctx, script) {
   const f = basename(script);
-  if (f === 'check-migrations.mjs') return { cmd: process.execPath, args: [script, '--base-ref', ctx.baseSha], shown: `node ${script} --base-ref ${ctx.base}` };
+  // --outsource：预检只给外包交付用，预留迁移号不按"我方分支"拦（PR #44 审查 🔴2：子进程没有 GITHUB_HEAD_REF、临时 worktree 是分离 HEAD）
+  if (f === 'check-migrations.mjs') return { cmd: process.execPath, args: [script, '--base-ref', ctx.baseSha, '--outsource'], shown: `node ${script} --base-ref ${ctx.base} --outsource` };
   if (f === 'check-coverage.mjs' && show(ctx.repo, ctx.baseSha, 'scripts/ci-coverage.sh') !== null) {
     const note = ctx.base === 'origin/staging' ? '' : `（ci-coverage.sh 固定对 origin/staging 比，不是 ${ctx.base}）`;
     return { cmd: 'bash', args: ['scripts/ci-coverage.sh', '--static'], shown: `scripts/ci-coverage.sh --static${note}` };
@@ -856,6 +857,11 @@ export const LOOSEN_MANUAL = [
 export const POM_LINE = /surefire|failsafe|exclude|skip|testFailureIgnore/i;
 export const TIMEOUT = /time-?out|\batMost\s*\(|\bThread\s*\.\s*sleep\s*\(|\bwaitFor\w*\s*\(|\bwaitForTimeout\b/i;
 /** 超时要人工看的文件：测试、e2e、CI、pom.xml、测试资源 */
+// 关掉类型 / lint 检查的注释：@ts-nocheck / ignore / expect-error、eslint-disable、eslint 行内配置（/* eslint 规则: off */）（PR #44 复核 🔴）
+const WEB_SUPPRESS = /@ts-(?:nocheck|ignore|expect-error)\b|eslint-disable|\/\*\s*eslint\s+[^*]*:/;
+const WEB_CODE = (p) => /^web\/.*\.(?:[cm]?[jt]sx?|[cm]ts)$/.test(p);
+// web/ 下只许写 .ts / .tsx：.js / .jsx / .mjs / .cjs / .mts / .cts 不过 tsc 或 eslint，.d.ts 能 declare module 把它们接进来
+const WEB_UNCHECKED = (p) => /^web\/.*(?:\.[cm]?jsx?|\.[cm]ts|\.d\.ts)$/.test(p);
 const TIMEOUT_SCOPE = (p) => isTestFile(p) || /^\.github\//.test(p) || /(^|\/)pom\.xml$/.test(p) || /(^|\/)src\/test\/resources\//.test(p) || /playwright[^/]*\.config\.[cm]?[jt]s$/.test(p);
 const CODE_FILE = (p) => isJava(p) || isJs(p) || /\.(?:ya?ml|xml|sh|json|properties)$/.test(p);
 /** 放宽写法只在测试、e2e、CI、pom、测试资源、Playwright 配置、package.json 里查；业务代码里的 f.skip() 之类不算（PR #30 第 3 轮 🟡3 b） */
@@ -881,6 +887,10 @@ export function checkLoosened(ctx) {
   const fails = [];
   const manual = [];
   for (const [path, d] of diffs) {
+    // 前端代码（v3 起外包能改页面）：新增 @ts-nocheck / @ts-ignore / @ts-expect-error / eslint-disable 会让整段不做类型或 lint 检查（PR #44 审查 🔴1）
+    if (WEB_CODE(path)) {
+      for (const a of d.added) if (WEB_SUPPRESS.test(a.text)) fails.push(`${path}:${a.line} 新增关掉类型 / lint 检查的注释：${a.text.trim().slice(0, 140)}`);
+    }
     if (/(^|\/)pom\.xml$/.test(path)) {
       const lines = [...d.removed.map((x) => `-${x.line}: ${x.text.trim()}`), ...d.added.map((x) => `+${x.line}: ${x.text.trim()}`)];
       const hot = lines.filter((x) => POM_LINE.test(x));
@@ -897,6 +907,11 @@ export function checkLoosened(ctx) {
       }
       if (TIMEOUT_SCOPE(path) && TIMEOUT.test(a.text) && /\d/.test(a.text)) manual.push(`${path}:${a.line} 超时 / 等待：${a.text.trim().slice(0, 140)}`);
     }
+  }
+  for (const f of changedFiles(ctx)) {
+    if (f.status === 'D' || !WEB_UNCHECKED(f.path)) continue;
+    if (f.status === 'A' || f.status?.startsWith('R') || f.status?.startsWith('C')) fails.push(`${f.path}：web/ 下新文件只许 .ts / .tsx（.js / .jsx / .mts / .cts 不做类型或 lint 检查，.d.ts 能把它们接进来）`);
+    else manual.push(`${f.path} 改了（声明文件或非 ts 文件，看是不是在绕开类型检查）`);
   }
   // 删掉的测试：分叉点上改动文件里会跑的测试，head 上（全部改动文件，含改名后的）找不到；Java 挪目录不算删，挪进不会跑的地方算删
   const before = new Set();
