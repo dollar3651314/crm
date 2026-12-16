@@ -57,25 +57,53 @@ function initOf(src, name) {
 const strings = (arr) => (arr && ts.isArrayLiteralExpression(arr) ? arr.elements.filter(ts.isStringLiteralLike).map((e) => e.text) : []);
 const propName = (p) => (p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : undefined);
 
+const NOT_PAGES = ['PlaceholderPage', 'NotFoundPage'];
+
 /** 后台页面：MENU 里每页（batch 必须是数字字面量）、DONE 里的 key 必须真有 path="/key" 的路由（PR #39 审查 🟡1：只写进 DONE 不做页面骗不过） */
 export function adminPages(menuSrc, appSrc) {
   const errors = [];
   const doneInit = initOf(appSrc, 'DONE');
   if (!doneInit || !ts.isNewExpression(doneInit)) errors.push('App.tsx 里找不到 const DONE = new Set([...])（改名了要同步改本脚本）');
   const done = new Set(doneInit && ts.isNewExpression(doneInit) ? strings(doneInit.arguments?.[0]) : []);
+  // 只认 <Route path="/x" element={<真页面 />}>：element 的组件要从 ./pages/ 导入，且不是占位页、404、跳转（PR #41 审查 🟡1）
   const routes = new Set();
   const sf = ts.createSourceFile('App.tsx', appSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const pageComps = new Set();
+  for (const st of sf.statements) {
+    if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text.startsWith('./pages/')) {
+      const nb = st.importClause?.namedBindings;
+      if (st.importClause?.name) pageComps.add(st.importClause.name.text);
+      if (nb && ts.isNamedImports(nb)) for (const e of nb.elements) pageComps.add(e.name.text);
+    }
+  }
+  for (const k of NOT_PAGES) pageComps.delete(k);
+  const strAttr = (init) => {
+    if (!init) return undefined;
+    if (ts.isStringLiteral(init)) return init.text;
+    if (ts.isJsxExpression(init) && init.expression && ts.isStringLiteralLike(init.expression)) return init.expression.text;
+    return undefined;
+  };
   const visitApp = (n) => {
-    if (ts.isJsxAttribute(n) && n.name.getText(sf) === 'path' && n.initializer && ts.isStringLiteral(n.initializer)) routes.add(n.initializer.text);
+    const open = ts.isJsxSelfClosingElement(n) ? n : ts.isJsxElement(n) ? n.openingElement : undefined;
+    if (open && open.tagName.getText(sf) === 'Route') {
+      const attrs = Object.fromEntries(open.attributes.properties.filter(ts.isJsxAttribute).map((a) => [a.name.getText(sf), a.initializer]));
+      const path = strAttr(attrs.path);
+      const el = attrs.element && ts.isJsxExpression(attrs.element) ? attrs.element.expression : undefined;
+      const tag = el && (ts.isJsxSelfClosingElement(el) ? el.tagName : ts.isJsxElement(el) ? el.openingElement.tagName : undefined);
+      if (path && tag && pageComps.has(tag.getText(sf))) routes.add(path);
+    }
     ts.forEachChild(n, visitApp);
   };
   visitApp(sf);
   const pages = [];
   const visit = (n) => {
     if (ts.isObjectLiteralExpression(n)) {
+      // 简写、展开、计算键读不出来，一律报错，不静默丢页（PR #41 审查 🟡2）
+      if (n.properties.some((p) => !ts.isPropertyAssignment(p) || propName(p) === undefined)) errors.push(`menu.ts 的 MENU 里有简写、展开或计算键（${n.getText().slice(0, 60)}），本脚本读不出来，请写成 key: '...', batch: 数字`);
       const props = Object.fromEntries(n.properties.filter(ts.isPropertyAssignment).map((p) => [propName(p), p.initializer]));
-      if (props.key && ts.isStringLiteralLike(props.key) && props.batch) {
-        if (!ts.isNumericLiteral(props.batch)) errors.push(`menu.ts 里 ${props.key.text} 的 batch 不是数字字面量`);
+      if (props.key && !props.items) {
+        if (!ts.isStringLiteralLike(props.key)) errors.push(`menu.ts 里有一页的 key 不是字符串字面量`);
+        else if (!props.batch || !ts.isNumericLiteral(props.batch)) errors.push(`menu.ts 里 ${props.key.text} 的 batch 不是数字字面量`);
         else pages.push({ key: props.key.text, batch: Number(props.batch.text), done: done.has(props.key.text) });
       }
     }
@@ -94,7 +122,9 @@ export function adminPages(menuSrc, appSrc) {
 export function allowKeys(src) {
   const allow = initOf(src, 'ALLOW');
   if (!allow || !ts.isObjectLiteralExpression(allow)) throw new Error('adminParams.test.ts 里找不到 const ALLOW = {...}（改名了要同步改本脚本）');
-  return allow.properties.map(propName).filter(Boolean);
+  // 展开、计算键会被读成空，让"ALLOW 非空"那关失效，所以直接报错（PR #41 审查 🟡3）
+  for (const p of allow.properties) if (!ts.isPropertyAssignment(p) || propName(p) === undefined) throw new Error(`adminParams.test.ts 的 ALLOW 里有展开或计算键（${p.getText().slice(0, 60)}），本脚本读不出来`);
+  return allow.properties.map(propName);
 }
 
 export function problems(table, stats, pages, allow) {

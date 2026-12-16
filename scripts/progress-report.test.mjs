@@ -22,7 +22,7 @@ const table = (ready) => ({
   ],
 });
 const menu = "export const MENU = [{ key: 'work', items: [{ key: 'home', batch: 1 }, { key: 'customers', batch: 2, perms: ['KH-01'] }] }, { key: 'f', items: [{ key: 'funds', batch: 3 }] }];\n// 注释里的 { key: 'fake', batch: 1 } 不算";
-const app = (done, routes) => `const DONE = new Set([${done.map((d) => `'${d}'`).join(', ')}]);\nconst x = <>${routes.map((r) => `<Route path="/${r}" element={<P />} />`).join('')}</>;`;
+const app = (done, routes) => `import { P } from './pages/P';\nimport { PlaceholderPage } from './pages/PlaceholderPage';\nconst DONE = new Set([${done.map((d) => `'${d}'`).join(', ')}]);\nconst x = <>${routes.map((r) => `<Route path="/${r}" element={<P />} />`).join('')}</>;`;
 const allow = "const ALLOW: Record<string, string> = {\n  '/api/admin/x q': B27,\n  '/api/admin/x size': B27,\n};";
 
 test('AC 统计和 check-coverage 同一口径：完整 / 有条件 / 人工 / 一半 / 没覆盖（文件不存在、用例名没编号、partial 没用例都算没覆盖）/ 作废不算', () => {
@@ -49,6 +49,25 @@ test('绕过：只把 key 写进 DONE、没有 path="/key" 的路由 → 报错�
   assert.match(pages.errors.join('\n'), /DONE 里的 customers 没有 path="\/customers" 的真页面路由/);
   const t = table([]);
   assert.ok(problems(t, acStats(t, opts), pages, []).some((x) => x.includes('customers')));
+});
+
+test('绕过：DONE 的路由指向占位页、跳转、非 ./pages/ 组件，或 DONE 有不在菜单里的 key → 报错（PR #41 审查 🟡1）', () => {
+  const base = app(['home', 'customers'], ['home']);
+  for (const el of ['<PlaceholderPage menuKey="customers" batch={2} />', '<Navigate to="/home" />', '<Q />']) {
+    const errs = adminPages(menu, `${base}\nconst y = <Route path="/customers" element={${el}} />;`).errors.join('\n');
+    assert.match(errs, /DONE 里的 customers 没有 path="\/customers" 的真页面路由/, el);
+  }
+  assert.match(adminPages(menu, `${base}\nconst y = <div path="/customers" />;`).errors.join('\n'), /customers 没有/);
+  assert.deepEqual(adminPages(menu, `${base}\nconst y = <Route path={'/customers'} element={<P />} />;`).errors, []);
+  assert.match(adminPages(menu, app(['home', 'ghost'], ['home', 'ghost'])).errors.join('\n'), /DONE 里的 ghost 不在菜单里/);
+});
+
+test('绕过：MENU 里写简写、展开，ALLOW 里写展开、计算键 → 报错，不静默丢页（PR #41 审查 🟡2、🟡3）', () => {
+  assert.match(adminPages("export const MENU = [{ key: 'w', items: [{ key: 'customers', batch }] }];", app([], [])).errors.join('\n'), /简写、展开或计算键/);
+  assert.match(adminPages("export const MENU = [{ key: 'w', items: [{ ...base, key: 'customers' }] }];", app([], [])).errors.join('\n'), /简写、展开或计算键/);
+  assert.match(adminPages("export const MENU = [{ key: 'w', items: [{ key: 'customers' }] }];", app([], [])).errors.join('\n'), /batch 不是数字字面量/);
+  assert.throws(() => allowKeys('const ALLOW = { ...OTHER };'), /展开或计算键/);
+  assert.throws(() => allowKeys("const ALLOW = { [K]: 'x' };"), /展开或计算键/);
 });
 
 test('绕过：batch 写成变量、MENU / DONE / ALLOW 改名 → 报错，不当成"全通过"', () => {
