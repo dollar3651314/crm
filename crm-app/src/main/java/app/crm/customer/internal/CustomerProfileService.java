@@ -63,9 +63,19 @@ public class CustomerProfileService {
     return keep + "***" + email.substring(at);
   }
 
-  /** 列表：q（客户号 / 邮箱 / 姓名）、status、tagId、hasFollowUp；分页用页码（后台列表，量不大） */
+  /** 兼容旧调用（不按销售筛） */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Integer size,
       String after) {
+    return list(ctx, q, status, tagId, hasFollowUp, null, null, size, after);
+  }
+
+  /**
+   * 列表：q（客户号 / 邮箱 / 姓名）、status、tagId、hasFollowUp、salesId（某位销售名下）、unassigned（待分配池：没有销售）。
+   * 按 id 倒序；游标是"注册时间_id"（Paging.Cursor，后台第 2 批页面：原来回的是光 id，第 2 页带回去 400 BAD_PAGE），翻页只按 id 比。
+   * 统计卡：verified = 筛选后已认证的人数（kyc_verified_at 不空）。行里带销售名、上级 IB 名、认证时间、最后登录、最近一次跟进。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
+      Boolean unassigned, Integer size, String after) {
     Paging p = Paging.of(size, after);
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
@@ -73,10 +83,6 @@ public class CustomerProfileService {
     DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
     where.append(" AND ").append(scope.sql());
     args.addAll(scope.args());
-    if (before != null) {
-      where.append(" AND c.id < ?");
-      args.add(before);
-    }
     if (q != null && !q.isBlank()) {
       // 🟢4：客户号精确；姓名只做前缀（邮箱只在有 KH-02 时另走专用查询，不在列表模糊搜）
       String key = q.strip();
@@ -97,13 +103,31 @@ public class CustomerProfileService {
     } else if (Boolean.FALSE.equals(hasFollowUp)) {
       where.append(" AND NOT EXISTS (SELECT 1 FROM customer_follow_up f WHERE f.customer_id = c.id)");
     }
-    Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + where, Integer.class, args.toArray());
+    if (salesId != null) {
+      where.append(" AND c.sales_id = ?");
+      args.add(salesId);
+    }
+    if (Boolean.TRUE.equals(unassigned)) where.append(" AND c.sales_id IS NULL");
+    // 总数、统计卡不受游标影响：游标条件最后拼、只进取这一页的查询（原来带着游标数，第 2 页的"共 N 条"会变少）
+    List<Object> countArgs = new ArrayList<>(args);
+    String countWhere = where.toString();
+    if (before != null) {
+      where.append(" AND c.id < ?");
+      args.add(before);
+    }
+    Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere, Integer.class, countArgs.toArray());
+    Integer verified = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere + " AND c.kyc_verified_at IS NOT NULL", Integer.class,
+        countArgs.toArray());
     List<Object> pageArgs = new ArrayList<>(args);
     pageArgs.add(p.size() + 1);
     List<Map<String, Object>> items = jdbc.query(
         "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.parent_ib_id, c.created_at,"
-            + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags"
-            + " FROM customer c" + where + " ORDER BY c.id DESC LIMIT ?",
+            + " c.ref_source, c.kyc_verified_at, c.last_login_at, s.name AS sales_name, pc.name AS parent_ib_name,"
+            + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags,"
+            + " (SELECT f.content FROM customer_follow_up f WHERE f.customer_id = c.id ORDER BY f.created_at DESC, f.id DESC LIMIT 1) AS last_fu,"
+            + " (SELECT MAX(f.created_at) FROM customer_follow_up f WHERE f.customer_id = c.id) AS last_fu_at"
+            + " FROM customer c LEFT JOIN staff s ON s.id = c.sales_id LEFT JOIN ib_node pn ON pn.id = c.parent_ib_id"
+            + " LEFT JOIN customer pc ON pc.id = pn.customer_id" + where + " ORDER BY c.id DESC LIMIT ?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong("id"));
@@ -116,13 +140,44 @@ public class CustomerProfileService {
           m.put("parentIbId", rs.getObject("parent_ib_id"));
           m.put("tags", rs.getString("tags") == null ? List.of() : List.of(rs.getString("tags").split(",")));
           m.put("createdAt", String.valueOf(rs.getTimestamp("created_at").toLocalDateTime()));
+          m.put("refSource", rs.getString("ref_source"));
+          m.put("salesName", rs.getString("sales_name"));
+          m.put("parentIbName", rs.getString("parent_ib_name"));
+          m.put("kycVerifiedAt", time(rs.getTimestamp("kyc_verified_at")));
+          m.put("lastLoginAt", time(rs.getTimestamp("last_login_at")));
+          m.put("lastFollowUp", rs.getString("last_fu"));
+          m.put("lastFollowUpAt", time(rs.getTimestamp("last_fu_at")));
           return m;
         }, pageArgs.toArray());
-    Map<String, Object> out = new LinkedHashMap<>();
     boolean more = items.size() > p.size();
     List<Map<String, Object>> pageItems = more ? items.subList(0, p.size()) : items;
-    String next = more && !pageItems.isEmpty() ? String.valueOf(((Number) pageItems.get(pageItems.size() - 1).get("id")).longValue()) : null;
-    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of());
+    String next = null;
+    if (more && !pageItems.isEmpty()) {
+      Map<String, Object> last = pageItems.get(pageItems.size() - 1);
+      next = new Paging.Cursor(LocalDateTime.parse((String) last.get("createdAt")), ((Number) last.get("id")).longValue()).encode();
+    }
+    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of("verified", verified == null ? 0 : verified));
+  }
+
+  private static String time(java.sql.Timestamp ts) {
+    return ts == null ? null : String.valueOf(ts.toLocalDateTime());
+  }
+
+  /**
+   * 分配、交接用的销售下拉（后台第 2 批页面）：角色带 XS-02（写跟进）或 XS-03 的员工，加上现在名下有客户的员工（已离职的也在，离职交接要选）；
+   * 超管不算销售。按姓名排；status 原样给，前端"接手人"只列在职的。
+   */
+  public List<Map<String, Object>> salesOptions() {
+    return jdbc.query("SELECT s.id, s.name, s.status FROM staff s WHERE s.status IN ('ACTIVE','DISABLED') AND ("
+        + " EXISTS (SELECT 1 FROM role_permission rp WHERE rp.role_id = s.role_id AND rp.perm_code IN ('XS-02','XS-03'))"
+        + " OR EXISTS (SELECT 1 FROM customer c WHERE c.sales_id = s.id)) ORDER BY s.name, s.id",
+        (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("id", rs.getLong(1));
+          m.put("name", rs.getString(2));
+          m.put("status", rs.getString(3));
+          return m;
+        });
   }
 
   public Map<String, Object> detail(AdminContext ctx, long id) {
@@ -143,9 +198,17 @@ public class CustomerProfileService {
       m.put("kycLocked", rs.getBoolean("kyc_locked"));
       m.put("kycVerifiedAt", rs.getObject("kyc_verified_at") == null ? null : String.valueOf(rs.getTimestamp("kyc_verified_at").toLocalDateTime()));
       m.put("createdAt", String.valueOf(rs.getTimestamp("created_at").toLocalDateTime()));
+      m.put("lastLoginAt", time(rs.getTimestamp("last_login_at")));
       return m;
     }, id);
     if (c == null) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
+    // 后台第 2 批页面：销售名、上级 IB（默认上级）的名字、这位客户自己是不是 IB（是就给 ib_node.id，档案里看名下账号、默认上级）
+    c.put("salesName", c.get("salesId") == null ? null
+        : jdbc.query("SELECT name FROM staff WHERE id = ?", rs -> rs.next() ? rs.getString(1) : null, c.get("salesId")));
+    c.put("parentIbName", c.get("parentIbId") == null ? null
+        : jdbc.query("SELECT pc.name FROM ib_node n JOIN customer pc ON pc.id = n.customer_id WHERE n.id = ?", rs -> rs.next() ? rs.getString(1) : null,
+            c.get("parentIbId")));
+    c.put("ibId", jdbc.query("SELECT id FROM ib_node WHERE customer_id = ?", rs -> rs.next() ? rs.getLong(1) : null, id));
     if (!ctx.has("KH-02")) c.put("email", maskEmail((String) c.get("email")));
     c.put("tags", jdbc.query("SELECT t.id, t.name FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = ? ORDER BY t.name",
         (rs, i) -> Map.of("id", rs.getLong(1), "name", rs.getString(2)), id));

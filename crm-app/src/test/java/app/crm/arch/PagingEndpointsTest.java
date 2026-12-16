@@ -70,6 +70,7 @@ class PagingEndpointsTest {
       Map.entry("/api/admin/home/todos", "首页待办（第 1 批 D4-b：审批合成一条、没绑 2FA 的员工每人一条、提醒邮箱一条，条数随员工数，量小）"),
       Map.entry("/api/admin/home/dashboard", "首页看板框架（固定 4 张卡，一个对象；第 1 批 D4-b）"),
       Map.entry("/api/admin/alert-recipients", "提醒邮箱设置（固定 6 类，每类几个邮箱，一个对象；第 1 批 D4-c）"),
+      Map.entry("/api/admin/customers/sales-options", "销售下拉（角色带 XS-02 / XS-03 或名下有客户的员工，人数有限；后台第 2 批客户页面）"),
       Map.entry("/api/admin/auth/session", "会话查询（204 / 401 / 403，没有响应体；给 web 的 Nginx auth_request 用，PR #29 第 3 轮）"));
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
