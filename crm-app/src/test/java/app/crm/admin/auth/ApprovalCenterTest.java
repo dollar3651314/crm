@@ -265,7 +265,7 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     post("/api/admin/approvals/" + id + "/claim", f2).andExpect(status().isOk());
     assertThat(claimedBy(id)).isEqualTo(f2.id());
     assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND id > (SELECT MAX(id) FROM audit_log"
-        + " WHERE object_type = 'approval' AND object_id = ? AND action = '领取' AND actor_id = ?) ORDER BY id", String.class, String.valueOf(id), String.valueOf(id),
+        + " WHERE object_type = 'approval' AND object_id = ? AND action = '领取' AND actor_type = 'STAFF' AND actor_id = ?) ORDER BY id", String.class, String.valueOf(id), String.valueOf(id),
         f1.id())).containsExactly("释放", "领取");
   }
 
@@ -496,10 +496,10 @@ class ApprovalCenterTest extends ApprovalTestSupport {
   @DisplayName("权限：没有 SP-01 的员工（风控）看不到审批中心（403，记越权访问）；列表只列自己能审的类型；\"我的待办\" = 待领取 + 自己领取的，别人领的、已结束的只在\"全部\"")
   void 权限和两个标签() throws Exception {
     Who rk = who("rk", "风控R");
-    long denied = count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问'", rk.id());
+    long denied = count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", rk.id());
     mvcGet("/api/admin/approvals", rk).andExpect(status().isForbidden());
     post("/api/admin/approvals/test", rk, Map.of("summary", "x")).andExpect(status().isForbidden());
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问'", rk.id())).isEqualTo(denied + 2);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", rk.id())).isEqualTo(denied + 2);
     assertThat(count("SELECT COUNT(*) FROM approval WHERE initiator_type = 'STAFF' AND initiator_id = ?", rk.id())).isZero();
 
     // 截止时间最早的排最前（"我的待办"按截止近 → 远）：先把时钟拨早一天建单，免得被别的用例的单挤出前 500 条

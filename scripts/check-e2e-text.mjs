@@ -33,6 +33,16 @@
 //     filter({ hasText })、toContainText 的子串匹配；正则写得太宽（/入金冲正/ 一样是子串）；否定断言里写了 exact: true；
 //     locator('text=…')、:has-text(…) 之类选择器；动态拼出来的成员名（page['get' + 'ByText']、page[k]）；
 //     e2e 之外、配置之外另起的 Playwright 配置（命令行 --config 指到别处）。
+//
+// **第二条规则：弹窗不许直接 getByRole('dialog') 再操作或量坐标**（C165 ③：同类第 2 次——PR #21 approvals.spec 弹窗动画中点击落空、
+//   PR #43 staff-roles-layout.spec 动画中量坐标"计数压到勾选框"；已升做法"点 Modal 里的按钮前用 shownDialog"还犯，第 2 次改成机器检查）：
+//   getByRole 的第一个参数是 'dialog' / 'alertdialog'（含 x['getByRole']、模板字符串、括号）→ 报"用 e2e/support/fixtures.ts 的 shownDialog(页面)"，
+//   只有两种放行：① e2e/support/fixtures.ts 里 shownDialog 函数自己；② 断言弹窗**不在**：getByRole('dialog') 直接是 expect(…) 的参数，
+//   后面紧跟 .toBeHidden() / .toHaveCount(0) / .not.toBeVisible() / .not.toBeAttached()（关弹窗后等它消失，不点、不量）。
+//   getByRole 的第一个参数不是字面量（变量、拼接、带 ${…} 的模板）也报（看不出是不是 dialog）；getByRole 不直接调用（取成员当别名、解构、bind）也报；
+//   locator(…) / frameLocator(…) 的字面量参数里含 dialog 或 ant-modal（'[role=dialog]'、'role=dialog'、'.ant-modal'）也报。
+//   拦不了（只能靠审查）：shownDialog 拿到弹窗后又自己 locator('..') 往上找；getByTestId 指到弹窗外壳上的 data-testid；
+//     getByLabel / getByText 找弹窗标题再往上走；动态拼出来的成员名（page['getBy' + 'Role']）；Drawer 之类不是 Modal 的弹层（shownDialog 等不到它们的动画）。
 // 用法：node scripts/check-e2e-text.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
@@ -93,6 +103,84 @@ function exactProblem(obj) {
   return null;
 }
 
+export const DIALOG_ROLES = new Set(['dialog', 'alertdialog']);
+/** 断言"弹窗不在"的写法：expect(getByRole('dialog')) 后面紧跟的匹配器 */
+const ABSENT = new Set(['toBeHidden', 'toHaveCount']);
+const ABSENT_NOT = new Set(['toBeVisible', 'toBeAttached']);
+/** shownDialog 自己所在的文件（只有这里的 shownDialog 函数体能直接 getByRole('dialog')） */
+export const FIXTURES = 'e2e/support/fixtures.ts';
+
+/** 这个 getByRole('dialog') 调用是不是"断言弹窗不在"：expect(它).toBeHidden() 之类 */
+function isAbsentAssert(call) {
+  let p = call.parent;
+  while (p && ts.isParenthesizedExpression(p)) p = p.parent;
+  if (!p || !ts.isCallExpression(p) || unparen(p.arguments[0]) !== call && p.arguments[0] !== call) return false;
+  const callee = unparen(p.expression);
+  if (!(ts.isIdentifier(callee) && callee.text === 'expect') || p.arguments.length !== 1) return false;
+  const m1 = p.parent;
+  if (!m1 || !ts.isPropertyAccessExpression(m1) || m1.expression !== p) return false;
+  let matcher = m1;
+  let negated = false;
+  if (m1.name.text === 'not') {
+    const m2 = m1.parent;
+    if (!m2 || !ts.isPropertyAccessExpression(m2) || m2.expression !== m1) return false;
+    matcher = m2;
+    negated = true;
+  }
+  const mc = matcher.parent;
+  if (!mc || !ts.isCallExpression(mc) || mc.expression !== matcher) return false;
+  const name = matcher.name.text;
+  if (negated) return ABSENT_NOT.has(name);
+  if (!ABSENT.has(name)) return false;
+  if (name === 'toHaveCount') {
+    const a = unparen(mc.arguments[0]);
+    return !!a && ts.isNumericLiteral(a) && a.text === '0';
+  }
+  return mc.arguments.length === 0 || name === 'toBeHidden';
+}
+
+/** 节点是不是在 fixtures.ts 的 shownDialog 函数里 */
+function insideShownDialog(name, node) {
+  if (name !== FIXTURES) return false;
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isFunctionDeclaration(p) && p.name && p.name.text === 'shownDialog') return true;
+  }
+  return false;
+}
+
+/** 第二条规则：弹窗（见文件头） */
+function dialogProblems(name, sf, node, problems, line) {
+  const m = memberName(node);
+  const say = (n, why) => problems.push(`${name}:${line(n)}：${why}——改用 await shownDialog(页面)（e2e/support/fixtures.ts，等打开动画放完再点、再量）；关弹窗后断言 expect(…getByRole('dialog')).toBeHidden()`);
+  if (m === 'getByRole') {
+    const call = node.parent;
+    if (!call || !ts.isCallExpression(call) || call.expression !== node) {
+      say(node, 'getByRole 没有直接调用（取成员、当别名用），看不出找的是不是弹窗');
+      return;
+    }
+    const a0 = call.arguments[0];
+    const t = a0 ? literalText(a0) : null;
+    if (t === null) {
+      say(node, 'getByRole 的第一个参数不是字面量，看不出找的是不是弹窗（role 直接写字符串）');
+      return;
+    }
+    if (!DIALOG_ROLES.has(t.trim().toLowerCase())) return;
+    if (insideShownDialog(name, node) || isAbsentAssert(call)) return;
+    say(node, `直接 getByRole('${t}') 拿弹窗，打开动画还没放完就点或量坐标会落空`);
+    return;
+  }
+  if (m === 'locator' || m === 'frameLocator') {
+    const call = node.parent;
+    if (!call || !ts.isCallExpression(call) || call.expression !== node) return;
+    for (const a of call.arguments) {
+      const t = literalText(a);
+      if (t === null) continue;
+      const low = t.toLowerCase();
+      if (low.includes('dialog') || low.includes('ant-modal')) say(node, `${m}('${t}') 用选择器拿弹窗`);
+    }
+  }
+}
+
 /** 一个文件的问题：['文件:行：说明'] */
 export function checkSource(name, src) {
   const { sf, error } = parse(name, src);
@@ -101,6 +189,7 @@ export function checkSource(name, src) {
   const line = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const alias = (n, k) => problems.push(`${name}:${line(n)}：${k} 被解构或当作键用，这里看不出有没有 exact: true，直接写 页面.${k}(…, { exact: true })`);
   const visit = (node) => {
+    dialogProblems(name, sf, node, problems, line);
     const m = memberName(node);
     if (m && NAMES.has(m)) {
       const call = node.parent;
@@ -118,10 +207,14 @@ export function checkSource(name, src) {
     if (ts.isBindingElement(node)) {
       const k = keyText(node.propertyName ?? node.name);
       if (k && NAMES.has(k)) alias(node, k);
+      if (k === 'getByRole') problems.push(`${name}:${line(node)}：getByRole 被解构，看不出找的是不是弹窗；直接写 页面.getByRole(…)，弹窗用 shownDialog(页面)`);
     }
     if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isObjectLiteralExpression(node.parent)) {
       const k = keyText(node.name);
       if (k && NAMES.has(k)) alias(node, k);
+      if (k === 'getByRole' && ts.isObjectLiteralExpression(node.parent) && ts.isBinaryExpression(node.parent.parent ?? node)) {
+        problems.push(`${name}:${line(node)}：getByRole 被赋值解构，看不出找的是不是弹窗；直接写 页面.getByRole(…)，弹窗用 shownDialog(页面)`);
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -178,8 +271,8 @@ export function checkRepo(root = ROOT) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const problems = checkRepo();
   if (problems.length) {
-    console.error(`e2e 按文字找元素要精确匹配，${problems.length} 处：\n  ${problems.join('\n  ')}`);
+    console.error(`e2e 按文字找元素要精确匹配、弹窗用 shownDialog，${problems.length} 处：\n  ${problems.join('\n  ')}`);
     process.exit(1);
   }
-  console.log('e2e 的 getByText / getByPlaceholder / getByAltText / getByTitle 都是精确匹配或正则');
+  console.log('e2e 的 getByText / getByPlaceholder / getByAltText / getByTitle 都是精确匹配或正则；弹窗都经 shownDialog 拿');
 }

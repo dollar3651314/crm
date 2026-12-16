@@ -168,7 +168,7 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("AC-02-05 🟡9 有权限点的（客服）：看审核页、看证件（每次记审计）、逐项驳回（审批单 REJECTED、驳回项入库、客户收到 E-06）、重置、撤销都记审计")
+  @DisplayName("AC-02-05、AC-02-07（重置驳回次数记一条审计、次数清零） 🟡9 有权限点的（客服）：看审核页、看证件（每次记审计）、逐项驳回（审批单 REJECTED、驳回项入库、客户收到 E-06）、重置、撤销都记审计")
   void 有权限点照常做并记审计() throws Exception {
     Who cs = who("cs", "客服小王");
     long cid = customer();
@@ -740,5 +740,72 @@ class AdminKycTest extends ApprovalTestSupport {
         .containsExactly("UNREADABLE", "EXPIRED", "MISMATCH", "MISSING", "COUNTRY_EXCLUDED", "OTHER");
     assertThat(app.crm.kyc.api.KycReject.itemsFor("ID_CARD")).containsExactly("ID_FRONT", "ID_BACK", "SELFIE", "ADDRESS_PROOF", "PROFILE");
     assertThat(app.crm.kyc.api.KycReject.itemsFor("PASSPORT")).containsExactly("PASSPORT", "SELFIE", "ADDRESS_PROOF", "PROFILE");
+  }
+  @Test
+  @DisplayName("档案缺口 AC-36-01：有 KH-03 的（客服）点\"看完整号码\"拿到交的那个证件号，每次记一条高危审计\"查看证件\"（看了什么：完整证件号）；没有 KH-03 的（财务）403、不记；档案块只给后 4 位")
+  void ac3601看完整证件号() throws Exception {
+    Who cs = who("cs", "客服看号");
+    Who fn = who("fn", "财务看号");
+    long cid = customer();
+    String docNo = "11010119900101" + (1000 + SEQ.incrementAndGet() % 9000);
+    Map<String, Kyc.Upload> m = new LinkedHashMap<>();
+    for (String k : List.of("ID_FRONT", "ID_BACK")) m.put(k, KycSamples.upload(k));
+    long app = kyc.submit(cid, KycSamples.of("ID_CARD", docNo, "2030-12-31", "1990-01-01", "TH", "TH", m), "198.51.100.7");
+
+    getKyc("/api/admin/kyc/customers/" + cid + "/archive", cs).andExpect(status().isOk())
+        .andExpect(jsonPath("$.kyc.last4").value(docNo.substring(docNo.length() - 4)))
+        .andExpect(jsonPath("$.kyc.status").value("SUBMITTED"));
+    String q = "SELECT COUNT(*) FROM audit_log WHERE action = '查看证件' AND object_type = 'kyc_application' AND object_id = ?"
+        + " AND high_risk = 1 AND JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.what')) = '完整证件号'";
+    long viewed = kycAudits("查看证件");
+    post("/api/admin/kyc/customers/" + cid + "/doc-no", fn).andExpect(status().isForbidden());
+    assertThat(kycAudits("查看证件")).as("被拒不记").isEqualTo(viewed);
+    assertThat(count(q, String.valueOf(app))).isZero();
+    post("/api/admin/kyc/customers/" + cid + "/doc-no", cs).andExpect(status().isOk()).andExpect(jsonPath("$.docNo").value(docNo));
+    post("/api/admin/kyc/customers/" + cid + "/doc-no", cs).andExpect(status().isOk());
+    assertThat(count(q, String.valueOf(app))).as("看一次记一次").isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("档案缺口 AC-36-09：清理证件资料要 KH-18（客服 403）、原因必填（400 REASON_REQUIRED）；超管写原因清理后证件文件标已清理、证件号没了（再看 410 DOC_PURGED）、档案留\"曾认证\"，记一条高危审计\"清理证件资料\"带原因；再清 409 ALREADY_PURGED")
+  void ac3609清理证件资料() throws Exception {
+    Who cs = who("cs", "客服清理");
+    Who sa = who("sa", "超管清理");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    post("/api/admin/approvals/" + approval + "/claim", cs).andExpect(status().isOk());
+    post("/api/admin/approvals/" + approval + "/approve", cs).andExpect(status().isOk());
+    String q = "SELECT COUNT(*) FROM audit_log WHERE action = '清理证件资料' AND object_type = 'customer' AND object_id = ? AND high_risk = 1";
+    long docs = count("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ? AND purged_at IS NULL", app);
+    assertThat(docs).isPositive();
+
+    long purgeAudits = kycAudits("清理证件资料");
+    post("/api/admin/kyc/customers/" + cid + "/purge", cs, Map.of("reason", "客户要求")).andExpect(status().isForbidden());
+    assertThat(count("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ? AND purged_at IS NULL", app)).as("没有 KH-18：文件不动").isEqualTo(docs);
+    assertThat(kycAudits("清理证件资料")).as("没有 KH-18：不记").isEqualTo(purgeAudits);
+    post("/api/admin/kyc/customers/" + cid + "/purge", sa, Map.of("reason", "  ")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("REASON_REQUIRED"));
+    assertThat(count("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ? AND purged_at IS NULL", app)).as("没写原因：文件不动").isEqualTo(docs);
+    assertThat(kycAudits("清理证件资料")).as("没写原因：不记").isEqualTo(purgeAudits);
+
+    post("/api/admin/kyc/customers/" + cid + "/purge", sa, Map.of("reason", "客户销户满 5 年")).andExpect(status().isOk())
+        .andExpect(jsonPath("$.files").value((int) docs));
+    assertThat(count("SELECT COUNT(*) FROM kyc_doc WHERE application_id = ? AND purged_at IS NULL", app)).isZero();
+    assertThat(count("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ? AND (LENGTH(doc_no_enc) > 0 OR doc_no_last4 <> '')", cid)).isZero();
+    assertThat(count(q, String.valueOf(cid))).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE action = '清理证件资料' AND object_id = ? ORDER BY id DESC LIMIT 1", String.class,
+        String.valueOf(cid))).isEqualTo("客户销户满 5 年");
+    long viewed = kycAudits("查看证件");
+    post("/api/admin/kyc/customers/" + cid + "/doc-no", sa).andExpect(status().isGone()).andExpect(jsonPath("$.code").value("DOC_PURGED"));
+    assertThat(kycAudits("查看证件")).as("看不到就不记查看证件").isEqualTo(viewed);
+    getKyc("/api/admin/kyc/customers/" + cid + "/archive", sa).andExpect(status().isOk())
+        .andExpect(jsonPath("$.kyc.purgedAt").isNotEmpty()).andExpect(jsonPath("$.kyc.verifiedAt").isNotEmpty())
+        .andExpect(jsonPath("$.kyc.last4").doesNotExist());
+    assertThat(customerRow(cid).get("kyc_verified_at")).as("曾认证记录不动").isNotNull();
+    long purgedOnce = kycAudits("清理证件资料");
+    post("/api/admin/kyc/customers/" + cid + "/purge", sa, Map.of("reason", "再清一次")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("ALREADY_PURGED"));
+    assertThat(kycAudits("清理证件资料")).as("再清不再记").isEqualTo(purgedOnce);
   }
 }

@@ -50,7 +50,7 @@ import tools.jackson.databind.JsonNode;
  * 另有机器检查：生产代码里每个 403 错误码都要归类（算 ★ / 不算 ★），新加的不归类就红。
  */
 class StarRefusalAuditTest extends AdminTestSupport {
-  static final String STAR_ROWS = "SELECT COUNT(*) FROM audit_log WHERE action = '" + StarRefusalAudit.ACTION + "' AND actor_id = ?";
+  static final String STAR_ROWS = "SELECT COUNT(*) FROM audit_log WHERE action = '" + StarRefusalAudit.ACTION + "' AND actor_type = 'STAFF' AND actor_id = ?";
 
   long count(String sql, Object... args) {
     return jdbc.queryForObject(sql, Long.class, args);
@@ -83,7 +83,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
 
   List<Map<String, Object>> starRows(long staffId) {
     return jdbc.queryForList("SELECT actor_type, actor_name, category, object_type, object_id, ip, reason, high_risk, CAST(extra_json AS CHAR) AS extra"
-        + " FROM audit_log WHERE action = ? AND actor_id = ? ORDER BY id", StarRefusalAudit.ACTION, staffId);
+        + " FROM audit_log WHERE action = ? AND actor_type = 'STAFF' AND actor_id = ? ORDER BY id", StarRefusalAudit.ACTION, staffId);
   }
 
   static JsonNode json(Object s) {

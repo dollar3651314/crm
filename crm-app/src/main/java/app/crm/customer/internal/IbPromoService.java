@@ -82,7 +82,7 @@ public class IbPromoService {
   /** 账号当前归属；没有段返回 null */
   public Map<String, Object> owner(long login) {
     List<Map<String, Object>> rows = jdbc.query(
-        "SELECT o.login, o.ib_id, c.name AS ib_name, o.effective_from FROM ib_account_owner o JOIN ib_node n ON n.id = o.ib_id"
+        "SELECT o.login, o.ib_id, c.name AS ib_name, o.effective_from, c.customer_no, n.promo_code FROM ib_account_owner o JOIN ib_node n ON n.id = o.ib_id"
             + " JOIN customer c ON c.id = n.customer_id WHERE o.login = ? AND o.effective_to IS NULL",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -90,9 +90,30 @@ public class IbPromoService {
           m.put("ibId", rs.getLong(2));
           m.put("ibName", rs.getString(3));
           m.put("effectiveFrom", String.valueOf(rs.getTimestamp(4).toLocalDateTime()));
+          // 页面显示用客户号 / 推广码（PR #43 审查 🟡），ibId 只留给接口调用
+          m.put("ibNo", rs.getString(5));
+          m.put("ibPromoCode", rs.getString(6));
           return m;
         }, login);
     return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  /**
+   * 页面上填的新上级 → ib_node.id：先按 IB 本人的客户号（CustomerNo.normalize：分段、大小写、易混字符都认）找，再按推广码（存大写）找；都找不到 400 IB_NOT_FOUND。
+   */
+  public long resolveIb(String ref) {
+    StringBuilder b = new StringBuilder();
+    for (char ch : ref.strip().toCharArray()) if (ch != ' ' && ch != '-') b.append(Character.toUpperCase(ch));
+    String key = b.toString();
+    var no = app.crm.customer.api.CustomerNo.normalize(ref);
+    if (no.isPresent()) {
+      List<Long> byNo = jdbc.query("SELECT n.id FROM ib_node n JOIN customer c ON c.id = n.customer_id WHERE c.customer_no = ?", (rs, i) -> rs.getLong(1),
+          no.get());
+      if (!byNo.isEmpty()) return byNo.get(0);
+    }
+    List<Long> byPromo = jdbc.query("SELECT id FROM ib_node WHERE promo_code = ?", (rs, i) -> rs.getLong(1), key);
+    if (!byPromo.isEmpty()) return byPromo.get(0);
+    throw new app.crm.common.error.BizException(400, "IB_NOT_FOUND", "没有这个 IB：请填 IB 的客户号或推广码");
   }
 
   public List<Map<String, Object>> accountsOf(long ibId) {

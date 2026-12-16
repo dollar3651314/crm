@@ -272,7 +272,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
         .andExpect(status().isConflict()); // 还没过 KYC
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_type = 'CUSTOMER' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
     customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
     // 测试里没配网关地址 = MT5 连接断开：开户暂停中、不建单（R-03-03、AC-03-06，第 2 批开户缺口起；以前是建单后按"确定没发出"退回），照样扫回应
     err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))

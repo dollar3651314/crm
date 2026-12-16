@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { pdf, png } from '../support/kycFiles';
 import { randomBytes } from 'node:crypto';
@@ -104,7 +104,7 @@ test('AC-16-52 AC-36-01 后台 KYC 审核主路径（真界面）：批量领取
   expect(docRequests).toEqual([]);
 
   // ③ 点开自拍：大图有水印、没有下载链接；审计多一条"查看证件"
-  const audits = () => Number(sql(`SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND action = '查看证件' AND actor_id = ${k1.id};`));
+  const audits = () => Number(sql(`SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND action = '查看证件' AND actor_type = 'STAFF' AND actor_id = ${k1.id};`));
   const before = audits();
   await block.getByTestId('doc-SELFIE').click();
   const viewer = page.getByTestId('doc-viewer');
@@ -112,7 +112,7 @@ test('AC-16-52 AC-36-01 后台 KYC 审核主路径（真界面）：批量领取
   await expect(viewer.getByTestId('watermark')).toContainText('内部资料 · E2E 审核K1');
   await expect(viewer.getByRole('link')).toHaveCount(0);
   expect(audits()).toBe(before + 1);
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await (await shownDialog(page)).getByRole('button', { name: 'Close' }).click();
   await expect(viewer).toHaveCount(0);
 
   // ④ 点开 PDF 地址证明：pdf.js 在 CSP 下跑起来、画成 canvas（不是 <object> / <iframe>）
@@ -120,7 +120,7 @@ test('AC-16-52 AC-36-01 后台 KYC 审核主路径（真界面）：批量领取
   await expect(viewer.locator('canvas.kyc-pdf-page')).toHaveCount(1, { timeout: 15_000 });
   await expect(viewer.locator('iframe, object, embed')).toHaveCount(0);
   await expect(viewer.getByTestId('doc-error')).toHaveCount(0);
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await (await shownDialog(page)).getByRole('button', { name: 'Close' }).click();
   await expect(viewer).toHaveCount(0);
 
   // ⑤ 按项驳回自拍（原因必填，选"看不清"）
@@ -146,7 +146,7 @@ test('AC-16-52 AC-36-01 后台 KYC 审核主路径（真界面）：批量领取
   await page.getByRole('button', { name: '领取这张单' }).click();
   await expect(page.getByTestId('claim-until')).toBeVisible();
   await page.getByRole('button', { name: /^通\s?过$/ }).click();
-  await page.getByRole('dialog').getByRole('button', { name: /^通\s?过$/ }).click();
+  await (await shownDialog(page)).getByRole('button', { name: /^通\s?过$/ }).click();
   await expect(page.getByTestId('done')).toHaveText('已通过');
   expect(sql(`SELECT status FROM kyc_application WHERE id = ${app2};`)).toBe('APPROVED');
   await expect.poll(async () => (await mailsTo(a.email)).filter((m) => m.text.includes('认证已通过') || m.text.includes('Verification approved')).length, { timeout: 30_000 }).toBe(1);

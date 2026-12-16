@@ -50,6 +50,9 @@ web/portal/src/lib/safeNext.test.ts
 ? web/portal/src/theme.ts
 ? web/admin/src/adminParams.test.ts
 ? web/admin/src/config/adminQueryParams.json
+? web/admin/src/config/adminEndpoints.json
+# 后台接口入口的豁免表（check-admin-entries，只许删不许加）：外包加一条就等于给自己的接口免了页面入口
+web/admin/src/config/adminEntryExempt.json
 ? web/admin/src/config/auditLabels.json
 
 # CI 和部署：ci.yml、staging-e2e、deploy/compose*.yml、deploy/crm 和它的测试

@@ -221,7 +221,7 @@ test('原因框最多 500 个字（D1 收尾 🟢4，前后端同一上限）：
   });
   await open(page, 'zh-CN', '/staff');
   await page.getByRole('row').filter({ has: page.getByText('Staff 1', { exact: true }) }).getByRole('button', { name: /禁\s*用/ }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = await shownDialog(page);
   const box = dialog.locator('textarea');
   await box.fill('字'.repeat(600));
   expect([...(await box.inputValue())].length, '原因框应该只留 500 个字').toBe(500);
@@ -376,7 +376,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       // ② 改角色下拉
       await page.goto('/admin/staff/2');
       await page.getByRole('button', { name: zh ? /改\s*角\s*色/ : 'Change role' }).click();
-      const dialog = page.getByRole('dialog');
+      const dialog = await shownDialog(page);
       await dialog.getByRole('combobox').click();
       const opt = page.locator('.ant-select-item-option', { hasText: STAR_NAME });
       await expect(opt, label('带 ★ 的选项应该灰掉')).toHaveClass(/ant-select-item-option-disabled/);

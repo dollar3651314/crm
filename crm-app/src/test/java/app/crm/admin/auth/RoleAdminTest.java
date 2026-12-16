@@ -405,12 +405,12 @@ class RoleAdminTest extends AdminTestSupport {
     Staff f9 = staff("fn", "F9");
     Staff op = staff("op", "OP1");
     Cookie opC = login(op, OFFICE_IP);
-    long denied = count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()));
+    long denied = count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()));
     for (String act : List.of("disable", "restore")) {
       postJson("/api/admin/staff/" + f9.id() + "/" + act, OFFICE_IP, req(), opC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
     }
     postJson("/api/admin/staff/" + f9.id() + "/role", OFFICE_IP, req("roleId", roleId("cs")), opC).andExpect(status().isForbidden());
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()))).isEqualTo(denied + 3);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问' AND object_id = ?", op.id(), String.valueOf(f9.id()))).isEqualTo(denied + 3);
     assertThat(stOf(f9.id())).isEqualTo("ACTIVE");
     // 有 XT-01 的人事：超管行不能禁用、不能改角色，也不能把人改成超管
     long hr = createRole(saC, uniq("人事"), "ALL", "XT-01");

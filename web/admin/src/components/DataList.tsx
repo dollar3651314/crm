@@ -96,6 +96,8 @@ export interface BatchAction<T> {
   form?: ReactNode;
   /** 点确认时先校验 form：回错误文字就不执行，留在确认框里显示 */
   check?: () => string | undefined;
+  /** 现在不能做的原因（例如夏令时切换那一小时，AC-12-52）：有就把批量按钮置灰、原因写在按钮的 title 里 */
+  disabledReason?: string;
 }
 
 export interface DataListHandle {
@@ -469,7 +471,7 @@ function BatchBar<T>({ actions, rows, onDone }: { actions: BatchAction<T>[]; row
         <div className="dl-batch" data-testid="batch-bar">
           <span>{t('dl.selected', { n: rows.length })}</span>
           {actions.map((a) => (
-            <Button key={a.key} size="small" danger={a.danger} onClick={() => { setErr(''); setResult(null); setAct(a); }} data-testid={`batch-${a.key}`}>
+            <Button key={a.key} size="small" danger={a.danger} disabled={!!a.disabledReason} title={a.disabledReason} onClick={() => { setErr(''); setResult(null); setAct(a); }} data-testid={`batch-${a.key}`}>
               {a.label}
             </Button>
           ))}

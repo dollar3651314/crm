@@ -167,7 +167,13 @@
     "TEMPLATE_INVALID": "The template has problems. See the fields marked in red.",
     "NO_CHANGE": "Nothing has changed, so there is nothing to save.",
     "REASON_INVALID": "The reason cannot contain control, direction or invisible characters (line breaks are fine; found {{char}}).",
-    "BAD_REQUEST": "The request is incomplete. Refresh the page and try again."
+    "BAD_REQUEST": "The request is incomplete. Refresh the page and try again.",
+    "SALES_CHANGED": "The customer's salesperson has changed. Please refresh.",
+    "DST_SWITCHING": "DST switch in progress. Please try after 09:00.",
+    "DOC_PURGED": "ID documents were purged; the number is gone.",
+    "ALREADY_PURGED": "ID documents are already purged.",
+    "NO_KYC": "This customer has no KYC to purge.",
+    "KYC_NOT_FOUND": "This customer has not submitted KYC yet."
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",
@@ -877,9 +883,9 @@
     "ownerMoveWarn": "This creates an approval; nothing changes until it is approved.",
     "ownerSubmit": "Submit for approval",
     "ownerDone": "Submitted: account {{login}} changes parent after approval",
-    "ibNo": "New parent IB number",
-    "pickIb": "Enter the new parent's IB number",
-    "ibTitle": "This customer is an IB (no. {{id}})",
+    "ibNo": "New parent IB's customer no. or promo code",
+    "pickIb": "Enter the new parent IB's customer no. or promo code",
+    "ibTitle": "This customer is an IB (promo code {{code}})",
     "ibAccounts": "Trading accounts under this IB",
     "ibNoAccounts": "No trading accounts under this IB yet.",
     "since": "since {{at}}",
@@ -901,7 +907,57 @@
     "fuSave": "Save",
     "fuEmpty": "Please write the notes",
     "fuDone": "Follow-up saved",
-    "fuHint": "Follow-ups can only be added, not deleted; up to 2000 characters; newest first."
+    "fuHint": "Follow-ups can only be added, not deleted; up to 2000 characters; newest first.",
+    "ibNoPh": "e.g. C8M3 QZ7K D2XH or IB1A2B3C4D",
+    "dstFreeze": "DST switch in progress. Please try after 09:00.",
+    "kyc": {
+      "title": "KYC",
+      "none": "No KYC submitted yet.",
+      "status": "Status",
+      "docType": "ID type",
+      "docNo": "ID number",
+      "showFull": "Show full number",
+      "audited": "Logged (hides in 30 s)",
+      "docHint": "The ID number is masked; every full view is written to the audit log.",
+      "docGone": "Purged",
+      "submitted": "Submitted",
+      "decided": "Reviewed",
+      "verified": "Verified before",
+      "neverVerified": "Never verified",
+      "rejects": "Rejections so far",
+      "reset": "Reset rejections",
+      "resetTitle": "Reset rejections for {{name}}",
+      "resetWarn": "Clears the rejection count and unlocks KYC so the customer can resubmit. Logged in the audit log.",
+      "resetDone": "Rejections reset",
+      "purge": "Purge ID documents…",
+      "purgeTitle": "Purge ID documents (high-risk, KH-18)",
+      "purgeWarn": "Deletes the ID files, ID number, selfie and proof of address. Keeps the \"verified before\" record (time, reviewer) and the audit log. Cannot be undone.",
+      "purgeOk": "Purge",
+      "purgeDone": "ID documents purged ({{n}} files); logged",
+      "purged": "ID documents were purged at {{at}} (reason in the audit log); only the \"verified before\" record is kept.",
+      "revoke": "Revoke verification…",
+      "revokeTitle": "Revoke KYC for {{name}} (high-risk)",
+      "revokeWarn": "The customer goes back to \"registered\"; existing accounts and funds stay. Logged in the audit log.",
+      "revokeOk": "Revoke",
+      "revokeDone": "Verification revoked",
+      "st": {
+        "SUBMITTED": "Under review",
+        "APPROVED": "Verified",
+        "REJECTED": "Rejected",
+        "REVOKED": "Revoked"
+      }
+    },
+    "mt5": {
+      "title": "Changed in MT5",
+      "line": "{{kind}} of {{login}} changed from {{before}} to {{after}} (found {{at}}); CRM synced from MT5",
+      "kind": {
+        "ACCOUNT": "Account",
+        "BALANCE": "Balance",
+        "CREDIT": "Credit",
+        "GROUP": "Group",
+        "LEVERAGE": "Leverage"
+      }
+    }
   },
   "asg": {
     "sub": "Customers with a parent go to the IB's salesperson; organic ones follow the country rules, the rest go to the pool. Changes take effect at the moment you confirm.",
@@ -925,7 +981,11 @@
     "hoCheck": "I have checked: hand all of them over (high-risk)",
     "hoSubmit": "Confirm handover",
     "hoPick": "Pick the leaver and who takes over",
-    "hoDone": "Handed over: {{n}} customers from {{from}} to {{to}}"
+    "hoDone": "Handed over: {{n}} customers from {{from}} to {{to}}",
+    "hoList": "Handover checklist",
+    "hoIbs": "IBs this salesperson looks after",
+    "hoFus": "Open follow-ups",
+    "hoNoData": "Not tracked yet (needs new columns)"
   },
   "fu": {
     "titleOwn": "My follow-ups",

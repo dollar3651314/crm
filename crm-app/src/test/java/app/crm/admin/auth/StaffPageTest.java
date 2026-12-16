@@ -98,7 +98,7 @@ class StaffPageTest extends AdminTestSupport {
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), hC).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("FORBIDDEN"));
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'")).as("被拒不记重置审计").isEqualTo(resets);
-    var a = jdbc.queryForMap("SELECT action, extra_json FROM audit_log WHERE actor_id = ? AND object_id = ?", h1.id(), String.valueOf(f9.id()));
+    var a = jdbc.queryForMap("SELECT action, extra_json FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND object_id = ?", h1.id(), String.valueOf(f9.id()));
     assertThat(a.get("action")).isEqualTo("越权访问");
     assertThat(String.valueOf(a.get("extra_json"))).contains("XT-09").contains("POST /api/admin/staff/{id}/reset-2fa");
     assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();

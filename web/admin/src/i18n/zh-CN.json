@@ -167,7 +167,13 @@
     "TEMPLATE_INVALID": "模板有问题，看标红的字段",
     "NO_CHANGE": "没有改动，不用保存",
     "REASON_INVALID": "原因里不能有控制字符、方向控制符或看不见的字（可以换行；发现 {{char}}）",
-    "BAD_REQUEST": "请求不完整，请刷新页面再试"
+    "BAD_REQUEST": "请求不完整，请刷新页面再试",
+    "SALES_CHANGED": "客户销售已变，请刷新",
+    "DST_SWITCHING": "夏令时切换中，请 09:00 后再批",
+    "DOC_PURGED": "证件资料已清理，看不到证件号",
+    "ALREADY_PURGED": "证件资料已经清理过了",
+    "NO_KYC": "这个客户没有认证资料，不用清理",
+    "KYC_NOT_FOUND": "这个客户还没交认证资料"
   },
   "staff": {
     "noPermission": "没有权限",
@@ -877,9 +883,9 @@
     "ownerMoveWarn": "提交后生成一张审批单，批准后才生效。",
     "ownerSubmit": "提交审批",
     "ownerDone": "已提交审批：交易账号 {{login}} 改上级，批准后生效",
-    "ibNo": "新上级的 IB 编号",
-    "pickIb": "请填新上级的 IB 编号",
-    "ibTitle": "这位客户是 IB（编号 {{id}}）",
+    "ibNo": "新上级 IB 的客户号或推广码",
+    "pickIb": "请填新上级 IB 的客户号或推广码",
+    "ibTitle": "这位客户是 IB（推广码 {{code}}）",
     "ibAccounts": "归属这位 IB 的交易账号",
     "ibNoAccounts": "还没有交易账号归属这位 IB。",
     "since": "自 {{at}} 起",
@@ -901,7 +907,57 @@
     "fuSave": "保存跟进",
     "fuEmpty": "请写跟进内容",
     "fuDone": "跟进已保存",
-    "fuHint": "跟进只能追加、不能删，最多 2000 字；按时间倒序。"
+    "fuHint": "跟进只能追加、不能删，最多 2000 字；按时间倒序。",
+    "ibNoPh": "例：C8M3 QZ7K D2XH 或 IB1A2B3C4D",
+    "dstFreeze": "夏令时切换中，请 09:00 后再批",
+    "kyc": {
+      "title": "KYC 资料",
+      "none": "客户还没交 KYC 资料。",
+      "status": "认证状态",
+      "docType": "证件类型",
+      "docNo": "证件号",
+      "showFull": "看完整号码",
+      "audited": "已记审计（30 秒后收起）",
+      "docHint": "证件号默认打码；看完整号码每次记审计日志。",
+      "docGone": "已清理",
+      "submitted": "提交时间",
+      "decided": "审核",
+      "verified": "曾认证",
+      "neverVerified": "没有认证过",
+      "rejects": "累计驳回次数",
+      "reset": "重置驳回次数",
+      "resetTitle": "重置 {{name}} 的驳回次数",
+      "resetWarn": "驳回次数清零、解开认证锁，客户可以重新补件；记审计日志。",
+      "resetDone": "已重置驳回次数",
+      "purge": "清理证件资料…",
+      "purgeTitle": "清理证件资料（高危，KH-18）",
+      "purgeWarn": "删掉证件文件、证件号、自拍和地址证明；保留\"曾认证\"记录（认证时间、审核人）和审计。审计日志不会删。不能撤回。",
+      "purgeOk": "确认清理",
+      "purgeDone": "已清理证件资料（{{n}} 个文件），审计已记",
+      "purged": "证件资料已于 {{at}} 被清理（原因已进审计）；只保留\"曾认证\"记录。",
+      "revoke": "撤销认证…",
+      "revokeTitle": "撤销 {{name}} 的认证（高危）",
+      "revokeWarn": "撤销后客户回到\"已注册\"，已开的账号和资金不动；记审计日志。",
+      "revokeOk": "确认撤销",
+      "revokeDone": "已撤销认证",
+      "st": {
+        "SUBMITTED": "审核中",
+        "APPROVED": "已认证",
+        "REJECTED": "已驳回",
+        "REVOKED": "已撤销"
+      }
+    },
+    "mt5": {
+      "title": "MT5 侧修改",
+      "line": "{{login}} 的{{kind}}从 {{before}} 改成 {{after}}（{{at}} 发现）；crm 已照 MT5 同步",
+      "kind": {
+        "ACCOUNT": "账号",
+        "BALANCE": "余额",
+        "CREDIT": "信用",
+        "GROUP": "用户组",
+        "LEVERAGE": "杠杆"
+      }
+    }
   },
   "asg": {
     "sub": "有上级的客户跟 IB 的销售；自然流量按国家规则分，都不中的进待分配池。以确认那一刻为界：之前的业绩留原销售，之后算新销售。",
@@ -925,7 +981,11 @@
     "hoCheck": "我已核对，确认把以上客户全部交给接手人（高危）",
     "hoSubmit": "确认交接",
     "hoPick": "请选离职的销售和接手人",
-    "hoDone": "已交接：{{from}} 名下 {{n}} 位客户交给 {{to}}"
+    "hoDone": "已交接：{{from}} 名下 {{n}} 位客户交给 {{to}}",
+    "hoList": "交接前核对清单",
+    "hoIbs": "作为对接销售的 IB",
+    "hoFus": "没做完的跟进",
+    "hoNoData": "还没有这项数据（要先加库表字段）"
   },
   "fu": {
     "titleOwn": "我的跟进",
