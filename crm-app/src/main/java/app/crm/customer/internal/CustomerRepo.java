@@ -102,6 +102,20 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn) {
+    List<String> st = jdbc.query("SELECT status FROM customer WHERE id = ?", (rs, i) -> rs.getString(1), customerId);
+    if (st.isEmpty() || DISABLED.equals(st.get(0))) return false;
+    jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId, event,
+        clip(titleZh, 200), clip(titleEn, 200), clip(bodyZh, 2000), clip(bodyEn, 2000), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    return true;
+  }
+
+  private static String clip(String s, int max) {
+    if (s == null) return "";
+    return s.codePointCount(0, s.length()) <= max ? s : s.substring(0, s.offsetByCodePoints(0, max));
+  }
+
+  @Override
   public void setKycLocked(long id, boolean locked) {
     jdbc.update("UPDATE customer SET kyc_locked = ?, updated_at = ? WHERE id = ?", locked, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), id);
   }

@@ -78,6 +78,7 @@ class MtLeverageDbTest {
     jdbc.update("DELETE FROM approval WHERE type='MT_LEV'");
     jdbc.update("DELETE FROM mt_account WHERE login >= 8200000 AND login < 8300000");
     jdbc.update("DELETE FROM mt_change");
+    jdbc.update("DELETE FROM customer_notice WHERE customer_id IN (SELECT id FROM customer WHERE email_lc LIKE 'levkh-%@example.test')");
     jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'levkh-%@example.test'");
   }
 
@@ -103,7 +104,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("审批中不能重复提交；杠杆没变直接拒")
+  @DisplayName("AC-15-05 审批中不能重复提交；杠杆没变直接拒")
   void duplicateBlocked() {
     service.apply(customerId, 8_200_001L, 200, null, null);
     assertThatThrownBy(() -> service.apply(customerId, 8_200_001L, 300, null, null))
@@ -113,7 +114,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("审批通过：提交之后才发送，成功 DONE，本方变更记为 CRM")
+  @DisplayName("AC-15-04 a 审批通过：提交之后才发送，成功 DONE，本方变更记为 CRM")
   void approvedThenSent() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
     long orderId = (Long) r.get("orderId");
@@ -128,7 +129,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("明确拒绝：单 REFUSED，不再重发")
+  @DisplayName("AC-15-06 明确拒绝：单 REFUSED，不再重发")
   void refused() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
     long orderId = (Long) r.get("orderId");
@@ -153,7 +154,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("驳回：单 REJECTED，终态；不能再人工改")
+  @DisplayName("AC-15-04 b 驳回：单 REJECTED，终态；不能再人工改")
   void rejected() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
     long id = (Long) r.get("orderId");
@@ -167,7 +168,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("🔴G：SENDING 超 30 秒扫描转 UNKNOWN")
+  @DisplayName("AC-15-54 b 🔴G：SENDING 超 30 秒扫描转 UNKNOWN")
   void staleSendingBecomesUnknown() {
     jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, created_at, sent_at)"
         + " VALUES ('LEV-T-STALE',?,8200001,100,200,'SENDING',?,?)", customerId, LocalDateTime.now().minusMinutes(5), LocalDateTime.now().minusMinutes(5));
@@ -192,7 +193,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("🟡6 / R-15-01：账号类型档位内直接改——不建审批单，提交后发 user/update（只带 login、leverage），完成并更新快照")
+  @DisplayName("AC-15-51 🟡6 / R-15-01：账号类型档位内直接改——不建审批单，提交后发 user/update（只带 login、leverage），完成并更新快照")
   void withinTierGoesStraightThrough() {
     typed("STANDARD");
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 500, null, "127.0.0.1");
@@ -242,7 +243,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("🔴G：已通过超过 60 秒还没发出去的扫描重发；不明的查询后发出 30 分钟还不明转待人工，待人工能人工标完成")
+  @DisplayName("AC-15-07 🔴G：已通过超过 60 秒还没发出去的扫描重发；不明的查询后发出 30 分钟还不明转待人工，待人工能人工标完成")
   void scanResendsApprovedAndEscalatesUnknown() {
     jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, created_at, approved_at)"
         + " VALUES ('LEV-T-APPR',?,8200001,100,200,'APPROVED',UTC_TIMESTAMP(3) - INTERVAL 2 MINUTE,UTC_TIMESTAMP(3) - INTERVAL 2 MINUTE)", customerId);
@@ -267,7 +268,7 @@ class MtLeverageDbTest {
   }
 
   @Test
-  @DisplayName("🔴G：不明的单 MT5 里已是目标杠杆 → 扫描转完成，不进待人工")
+  @DisplayName("AC-15-51 🔴G：不明的单 MT5 里已是目标杠杆 → 扫描转完成，不进待人工")
   void scanFindsTargetLeverage() {
     jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, created_at, approved_at, sent_at)"
         + " VALUES ('LEV-T-UNK2',?,8200001,100,200,'UNKNOWN',UTC_TIMESTAMP(3) - INTERVAL 40 MINUTE,UTC_TIMESTAMP(3) - INTERVAL 40 MINUTE,"

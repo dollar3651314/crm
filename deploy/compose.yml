@@ -160,6 +160,8 @@ services:
       # 会话 Cookie 带不带 Secure：测试服开了 HTTPS（deploy/compose.public.yml）后在 .env 填 true；本机、CI 是 HTTP，默认 false
       CRM_COOKIE_SECURE: ${CRM_COOKIE_SECURE:-false}
       CRM_GATEWAY_URL: http://mt-gateway:8090
+      # 门户"交易账号"页和开户邮件里给客户看的 MT5 服务器名（非密钥）；这套编排只连 mt5-sim，默认就写模拟器的名字，接真实 MT5 时在 .env 改成券商的服务器名
+      CRM_MT5_SERVER_NAME: ${CRM_MT5_SERVER_NAME:-crm-mt5-sim}
       GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis

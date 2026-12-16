@@ -75,6 +75,7 @@ class MtOpenDbTest {
     jdbc.update("DELETE FROM mt_open_order");
     jdbc.update("DELETE FROM mt_account WHERE customer_id IS NOT NULL AND customer_id > 0");
     jdbc.update("UPDATE mt_login_pool SET status='FREE', reserved_at=NULL, sent_at=NULL, used_at=NULL, void_reason=NULL, opened_order_id=NULL WHERE status <> 'FREE'");
+    jdbc.update("DELETE FROM customer_notice WHERE customer_id IN (SELECT id FROM customer WHERE email_lc LIKE 'openkh-%@example.test' OR email LIKE 'openKH-%@example.test')");
     jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'openkh-%@example.test' OR email LIKE 'openKH-%@example.test'");
   }
 
@@ -83,7 +84,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("成功：单据 DONE、号 USED、账号快照落库、密码只给一次")
+  @DisplayName("AC-03-03 成功：单据 DONE、号 USED、账号快照落库、密码只给一次")
   void success() {
     activate();
     MtOpenService.Result r = open.open(customerId, "real\\standard", 200, "127.0.0.1");
@@ -100,7 +101,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("明确拒绝：单据 REFUSED、号 VOID，不产生账号")
+  @DisplayName("AC-03-02 明确拒绝：单据 REFUSED、号 VOID，不产生账号")
   void refused() {
     activate();
     GW.addMode.set("REFUSED");
@@ -113,7 +114,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("结果不明：单据 UNKNOWN、号 UNKNOWN；人工核对查到就转成功，不重发")
+  @DisplayName("AC-03-08 结果不明：单据 UNKNOWN、号 UNKNOWN；人工核对查到就转成功，不重发")
   void unknownThenChecked() {
     activate();
     GW.addMode.set("UNKNOWN");
@@ -132,7 +133,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("发的太久没结果：扫描转不明")
+  @DisplayName("AC-03-53 发的太久没结果：扫描转不明")
   void staleBecomesUnknown() {
     activate();
     GW.addMode.set("UNKNOWN");
@@ -144,7 +145,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("暂停开户：409 MT_OPEN_PAUSED，不占号")
+  @DisplayName("AC-03-06 暂停开户：409 MT_OPEN_PAUSED，不占号")
   void paused() {
     activate();
     open.setPaused(true, 1);
@@ -155,14 +156,14 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("未认证客户不能开户：403 KYC_REQUIRED")
+  @DisplayName("AC-03-04 未认证客户不能开户：403 KYC_REQUIRED")
   void kycRequired() {
     assertThatThrownBy(() -> open.open(customerId, "real\\standard", 100, null))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("KYC_REQUIRED"));
   }
 
   @Test
-  @DisplayName("人工标结果：不明单可标成功 / 作废，其它状态不许再标")
+  @DisplayName("AC-03-01 人工标结果：不明单可标成功 / 作废，其它状态不许再标")
   void manualOnlyFromUnknown() {
     activate();
     GW.addMode.set("UNKNOWN");
@@ -192,7 +193,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("🟡3：已有 5 个账号时第 6 个拒绝，错误码 ACCOUNT_LIMIT")
+  @DisplayName("AC-03-05 🟡3：已有 5 个账号时第 6 个拒绝，错误码 ACCOUNT_LIMIT")
   void sixthAccountRejected() {
     activate();
     for (int i = 0; i < 5; i++) {
@@ -216,6 +217,7 @@ class MtOpenDbTest {
     String actor = jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE object_type='mt_open_order' AND object_id=? ORDER BY id DESC LIMIT 1",
         String.class, String.valueOf(r.orderId()));
     assertThat(actor).isEqualTo(no);
+    jdbc.update("DELETE FROM customer_notice WHERE customer_id=?", id);
     jdbc.update("DELETE FROM customer WHERE id=?", id);
   }
 
@@ -248,7 +250,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("CU-08：别人的账号、不存在的账号一律 404（不调网关）；密码不合策略 400 不调网关；MT5 拒绝 400 PASSWORD_REJECTED；不明 502")
+  @DisplayName("AC-03-09 CU-08：别人的账号、不存在的账号一律 404（不调网关）；密码不合策略 400 不调网关；MT5 拒绝 400 PASSWORD_REJECTED；不明 502")
   void changePasswordRefusals() {
     activate();
     MtOpenService.Result mine = open.openByType(customerId, "STANDARD", 100, null);
@@ -344,7 +346,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("R-03-09：不明的单每 5 分钟按登录号查，查不到保持不明；发出 30 分钟还查不到转待人工；待人工可以人工标结果")
+  @DisplayName("AC-03-01 R-03-09：不明的单每 5 分钟按登录号查，查不到保持不明；发出 30 分钟还查不到转待人工；待人工可以人工标结果")
   void unknownRecheckThenManual() {
     activate();
     GW.addMode.set("UNKNOWN");
@@ -380,7 +382,7 @@ class MtOpenDbTest {
   }
 
   @Test
-  @DisplayName("R-03-09 / 🟡3：自动复查查到了 = 已开户：号已用、快照带类型码、写上级 IB 归属段")
+  @DisplayName("AC-03-52 R-03-09 / 🟡3：自动复查查到了 = 已开户：号已用、快照带类型码、写上级 IB 归属段")
   void recheckFoundWritesSnapshotAndOwner() {
     activate();
     long ib = withParentIb();

@@ -16,7 +16,47 @@ import { ForgotPage } from './pages/ForgotPage';
 import { HomePage } from './pages/HomePage';
 import { MePage } from './pages/MePage';
 import { KycPage } from './pages/KycPage';
+import { AccountsPage } from './pages/AccountsPage';
 import { LoadError } from './pages/common';
+
+/** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
+const TAB_ICONS: Record<string, ReactNode> = {
+  home: (
+    <>
+      <path d="M3 10.5 12 3l9 7.5" />
+      <path d="M5 9.5V21h14V9.5" />
+      <path d="M10 21v-6h4v6" />
+    </>
+  ),
+  kyc: (
+    <>
+      <path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z" />
+      <path d="m8.5 12 2.5 2.5 4.5-5" />
+    </>
+  ),
+  accounts: (
+    <>
+      <rect x="3" y="4" width="18" height="7" rx="2" />
+      <rect x="3" y="13" width="18" height="7" rx="2" />
+      <path d="M7 7.5h.01" />
+      <path d="M7 16.5h.01" />
+    </>
+  ),
+  me: (
+    <>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21c.9-4.2 4-6.5 8-6.5s7.1 2.3 8 6.5" />
+    </>
+  ),
+};
+
+/** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份 */
+const NAV_ITEMS: { to: string; key: string; end?: boolean }[] = [
+  { to: '/', key: 'home', end: true },
+  { to: '/kyc', key: 'kyc' },
+  { to: '/accounts', key: 'accounts' },
+  { to: '/me', key: 'me' },
+];
 
 function Shell({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
@@ -38,11 +78,11 @@ function Shell({ children }: { children: ReactNode }) {
         </Link>
         {signedIn && (
           <nav className="pnav" aria-label={t('nav.label')}>
-            <NavLink to="/" end>
-              {t('nav.home')}
-            </NavLink>
-            <NavLink to="/kyc">{t('nav.kyc')}</NavLink>
-            <NavLink to="/me">{t('nav.me')}</NavLink>
+            {NAV_ITEMS.map((n) => (
+              <NavLink key={n.key} to={n.to} end={n.end}>
+                {t(`nav.${n.key}`)}
+              </NavLink>
+            ))}
           </nav>
         )}
         <ServerTimeTag />
@@ -50,7 +90,19 @@ function Shell({ children }: { children: ReactNode }) {
           {t('shell.switchTo')}
         </Button>
       </header>
-      <main className="pmain">{children}</main>
+      <main className={signedIn ? 'pmain with-tabbar' : 'pmain'}>{children}</main>
+      {signedIn && (
+        <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
+          {NAV_ITEMS.map((n) => (
+            <NavLink key={n.key} to={n.to} end={n.end}>
+              <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {TAB_ICONS[n.key]}
+              </svg>
+              <span>{t(`nav.${n.key}`)}</span>
+            </NavLink>
+          ))}
+        </nav>
+      )}
     </>
   );
 }
@@ -149,6 +201,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <KycPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/accounts"
+            element={
+              <Guard>
+                <AccountsPage />
               </Guard>
             }
           />

@@ -81,7 +81,7 @@ class GatewayContractTest {
   }
 
   @Test
-  @DisplayName("错误码白名单：3/13/10019 算确定没执行，其它非 0 码算不明；查询类非 0 算失败")
+  @DisplayName("AC-03-53 a AC-15-54 a 错误码白名单：3/13/10019 算确定没执行，其它非 0 码算不明；查询类非 0 算失败")
   void refusalWhitelist() throws Exception {
     var c = client();
     for (String code : List.of("3 Invalid params", "13 Invalid account", "10019 No money")) {
@@ -106,6 +106,19 @@ class GatewayContractTest {
     assertThat(c.sessionReady()).isFalse();
     assertThat(c.execute("time/server", Map.of()).outcome()).isEqualTo(Outcomes.Outcome.DONE);
     assertThat(c.sessionReady()).isTrue();
+  }
+
+  @Test
+  @DisplayName("AC-03-06 会话探活：刚启动没握手也探，探通算连上；连不上标成断开（/internal/status 据此回 connected）")
+  void probeHandshakesAndMarksLost() {
+    var c = client();
+    assertThat(c.sessionReady()).isFalse();
+    new SessionProbe(c).probe();
+    assertThat(c.sessionReady()).isTrue();
+
+    var down = new Mt5Client(props("http://127.0.0.1:1"), limits(Duration.ofSeconds(5)), false);
+    new SessionProbe(down).probe();
+    assertThat(down.sessionReady()).isFalse();
   }
 
   @Test

@@ -8,5 +8,5 @@
 | `05-资金与钱包` 5.1 | `fund_tx`、类型、按类型的迁移表、每次状态变化同事务审计 | `FundTxDbTest#createDeposit`、`#transferStateMachine`、`#parentStateMachine`、`#depositHasNoTransition`、`#transitionWritesAudit`、`#transitionRollsBackWithCaller` |
 | `05-资金与钱包` 5.2 | 请求编号唯一键、撞键回滚后新事务查、内容一致返回第一次、不一致"请求编号已用过"、提交人隔离 | `FundTxDbTest#sameRequestSameContentReturnsFirst`、`#sameRequestDifferentContentRejected`、`#differentSubmittersSameRequestAreIndependent`、`#sameRequestConcurrentOnlyOne` |
 | `05-资金与钱包` 5.3 | credit / freeze / unfreeze / settleFrozen / claw / debit、欠款、流水、站内信、数据库约束 | 见 `完成表-B3-2.md` 5.3 各行；另 `WalletDebtNoticeDbTest#creditRepaysDebtAndNotifies`、`#databaseConstraintsRejectBadRows` |
-| `03-数据模型` 3.10 | `fund_tx` 字段、唯一键、索引 | `FundTxDbTest#createDeposit`；迁移 `V22__fund_tx.sql` |
+| `03-数据模型` 3.10 | `fund_tx` 字段、唯一键、索引 | `FundTxDbTest#createDeposit`；迁移 `V23__fund_tx.sql` |
 | 后续块的 AC | B3-3 入金回调、B3-5 划转、B3-6 互转使用本块的 `FundTxService` / `WalletOps` | 本块不冒充完成；B3-3 起在自己的完成表登记 |

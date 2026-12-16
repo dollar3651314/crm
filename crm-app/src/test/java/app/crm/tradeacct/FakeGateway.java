@@ -31,13 +31,17 @@ final class FakeGateway {
       "user/add", Set.of("login", "group", "leverage", "name", "email", "pass_main", "pass_investor", "comment"),
       "user/get", Set.of("login"),
       "user/update", Set.of("login", "group", "leverage", "name", "comment"),
-      "user/change_password", Set.of("login", "type", "password"));
+      "user/change_password", Set.of("login", "type", "password"),
+      "user/account/get", Set.of("login"),
+      "position/get_total", Set.of("login"));
   /** 命令 → 必填参数（模拟器缺了就报参数错） */
   static final Map<String, Set<String>> REQUIRED = Map.of(
       "user/add", Set.of("group", "leverage", "pass_main", "pass_investor"),
       "user/get", Set.of("login"),
       "user/update", Set.of("login"),
-      "user/change_password", Set.of("login", "type", "password"));
+      "user/change_password", Set.of("login", "type", "password"),
+      "user/account/get", Set.of("login"),
+      "position/get_total", Set.of("login"));
   static final Set<String> FUND = Set.of("trade/balance", "user/add", "user/update");
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -53,6 +57,11 @@ final class FakeGateway {
   final AtomicBoolean exists = new AtomicBoolean(false);
   /** user/get 回的杠杆 */
   final AtomicInteger leverage = new AtomicInteger(0);
+  /** {@code /internal/status} 回的 connected（MT5 连没连上，AC-03-06） */
+  final AtomicBoolean connected = new AtomicBoolean(true);
+  /** user/account/get 回的净值、position/get_total 回的持仓数 */
+  final AtomicReference<String> equity = new AtomicReference<>("0.00");
+  final AtomicInteger positions = new AtomicInteger(0);
   /** 收到的每次调用：命令 + 参数 */
   final List<Map<String, Object>> calls = new CopyOnWriteArrayList<>();
   /** 参数不对的调用（应该一直是空的） */
@@ -67,6 +76,7 @@ final class FakeGateway {
     }
     server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
     server.createContext("/internal/mt5/call", this::handle);
+    server.createContext("/internal/status", this::status);
     server.start();
   }
 
@@ -84,6 +94,9 @@ final class FakeGateway {
     passwordMode.set("DONE");
     exists.set(false);
     leverage.set(0);
+    connected.set(true);
+    equity.set("0.00");
+    positions.set(0);
     calls.clear();
     badParams.clear();
   }
@@ -98,6 +111,19 @@ final class FakeGateway {
   @SuppressWarnings("unchecked")
   private static Map<String, Object> asMap(Object o) {
     return (Map<String, Object>) o;
+  }
+
+  private void status(HttpExchange ex) throws IOException {
+    try (ex) {
+      if (!token.equals(ex.getRequestHeaders().getFirst("X-Gateway-Token"))) {
+        ex.sendResponseHeaders(401, -1);
+        return;
+      }
+      byte[] b = ("{\"connected\":" + connected.get() + ",\"lastHandshake\":\"\"}").getBytes(StandardCharsets.UTF_8);
+      ex.getResponseHeaders().add("Content-Type", "application/json");
+      ex.sendResponseHeaders(200, b.length);
+      ex.getResponseBody().write(b);
+    }
   }
 
   private void handle(HttpExchange ex) throws IOException {
@@ -139,6 +165,8 @@ final class FakeGateway {
             case "UNKNOWN" -> result("UNKNOWN", "", "{}");
             default -> result("DONE", "0", "{}");
           };
+          case "user/account/get" -> result("DONE", "0", "{\"Login\":" + params.get("login") + ",\"Equity\":" + equity.get() + "}");
+          case "position/get_total" -> result("DONE", "0", "{\"total\":" + positions.get() + "}");
           default -> result("FAILED", "3 Invalid parameters", "{}");
         };
       }
