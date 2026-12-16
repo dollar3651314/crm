@@ -65,7 +65,7 @@ public class TopUpClient {
     try {
       return call("POST", "/api/v1/orders", body, "addr-" + customerId + "-" + providerChain(crmChain) + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
     } catch (BizException e) {
-      if (e.status() == 403) return null; // order_mode_disabled：地址已生成
+      if (e.status() == 409) return null; // order_mode_disabled：地址已生成
       throw e;
     }
   }
@@ -102,7 +102,7 @@ public class TopUpClient {
       if (res.statusCode() == 401) throw new BizException(502, "TOPUP_SIGNATURE", "TopUP 拒绝签名");
       if (res.statusCode() == 409) throw new BizException(502, "TOPUP_IDEMPOTENCY", "TopUP 请求编号冲突");
       if (res.statusCode() >= 500) throw new BizException(502, "TOPUP_UNAVAILABLE", "TopUP 暂时不可用");
-      if (res.statusCode() == 403) throw new BizException(403, "TOPUP_ORDER_MODE", "TopUP 未开订单模式");
+      if (res.statusCode() == 403) throw new BizException(409, "TOPUP_ORDER_MODE", "TopUP 未开订单模式");
       if (res.statusCode() != 200) throw new BizException(502, "TOPUP_BAD_STATUS", "TopUP HTTP " + res.statusCode());
       return json.readTree(res.body());
     } catch (java.net.ConnectException | java.net.http.HttpConnectTimeoutException e) {

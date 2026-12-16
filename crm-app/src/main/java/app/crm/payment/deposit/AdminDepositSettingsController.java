@@ -3,8 +3,6 @@ package app.crm.payment.deposit;
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.RequiresPermission;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -23,21 +21,19 @@ public class AdminDepositSettingsController {
     this.service = service;
   }
 
+  public record View(boolean enabled, String reason, java.util.List<String> chains) {}
+
   @GetMapping
   @RequiresPermission("XT-05")
-  public Map<String, Object> get() {
-    Map<String, Object> m = new LinkedHashMap<>();
-    m.put("enabled", service.enabled());
-    m.put("reason", service.pauseReason());
-    m.put("chains", DepositAddressService.CHAINS);
-    return m;
+  public View get() {
+    return new View(service.enabled(), service.pauseReason(), DepositAddressService.CHAINS);
   }
 
   @PutMapping
   @RequiresPermission("XT-05")
-  public Map<String, Object> put(@RequestBody Toggle b, HttpServletRequest req) {
+  public View put(@RequestBody Toggle b, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
     service.setEnabled(ctx.staffId(), ctx.name(), ctx.ip(), Boolean.TRUE.equals(b == null ? null : b.enabled()), b == null ? null : b.reason());
-    return Map.of("enabled", service.enabled(), "reason", service.pauseReason());
+    return get();
   }
 }
