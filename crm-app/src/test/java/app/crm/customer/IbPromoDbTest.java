@@ -115,8 +115,11 @@ class IbPromoDbTest {
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND"));
     service.setDefaultParent(ctx(), "KH-IB-0001", "默认上级");
     assertThat(service.defaultParent()).isEqualTo(String.valueOf(ibCustomer));
+    // 后台第 2 批页面：查询接口回的是客户号（不是库里存的 id 冒充客户号）
+    assertThat(service.defaultParentItem()).containsEntry("customerId", String.valueOf(ibCustomer)).containsEntry("customerNo", "KH-IB-0001");
     service.setDefaultParent(ctx(), null, "清空");
     assertThat(service.defaultParent()).isEmpty();
+    assertThat(service.defaultParentItem()).containsEntry("customerId", "").containsEntry("customerNo", "");
   }
 
   @Test

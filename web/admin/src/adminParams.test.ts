@@ -20,19 +20,6 @@ const B27 = 'B2-7 后台页面未做（外包第 2 版 web/ 在禁区，待 Amos
 
 /** 不用前端发的参数（"接口 参数" → 理由）；每条都要对得上清单 */
 const ALLOW: Record<string, string> = {
-  '/api/admin/customers after': B27,
-  '/api/admin/customers hasFollowUp': B27,
-  '/api/admin/customers q': B27,
-  '/api/admin/customers size': B27,
-  '/api/admin/customers status': B27,
-  '/api/admin/customers tagId': B27,
-  '/api/admin/customers/tags after': B27,
-  '/api/admin/customers/tags size': B27,
-  '/api/admin/ib/accounts after': B27,
-  '/api/admin/ib/accounts ibId': B27,
-  '/api/admin/ib/accounts size': B27,
-  '/api/admin/ib/default-parent after': B27,
-  '/api/admin/ib/default-parent size': B27,
   '/api/admin/mt/account-types after': B27,
   '/api/admin/mt/account-types size': B27,
   '/api/admin/mt/accounts after': B27,

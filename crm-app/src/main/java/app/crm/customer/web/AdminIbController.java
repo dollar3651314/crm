@@ -58,7 +58,8 @@ public class AdminIbController {
   @RequiresPermission("IB-01")
   public Paging.Page<Map<String, Object>> defaultParent(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after) {
-    Map<String, Object> item = Map.of("customerNo", service.defaultParent());
+    // 库里存的是客户 id（setDefaultParent 按客户号查到 id 再存）；原来把 id 当 customerNo 回，后台第 2 批页面改成两样都给
+    Map<String, Object> item = service.defaultParentItem();
     return new Paging.Page<>(List.of(item), 1, 1, null, Map.of());
   }
 

@@ -64,16 +64,17 @@ afterEach(() => {
 
 test('AC-14-56 空闲 30 分钟后点页面：去登录页并说明原因；邮箱 + 密码 → 2FA → 回到原来那一页（带查询参数）', async () => {
   const f = backend('SESSION_IDLE');
-  renderAt('/customers?tab=kyc');
+  // 原来用 /customers（占位页）；客户页第 2 批做好了（标题随数据范围变），换成还是占位页的 /mt5，测的仍是"回到原页、带查询参数"
+  renderAt('/mt5?tab=kyc');
   expect(await screen.findByText('30 分钟没有操作，请重新登录（登录后回到原页）')).toBeInTheDocument();
-  expect(where()).toBe('/login?back=%2Fcustomers%3Ftab%3Dkyc&reason=SESSION_IDLE');
+  expect(where()).toBe('/login?back=%2Fmt5%3Ftab%3Dkyc&reason=SESSION_IDLE');
   await typePassword();
   expect(bodyOf(f, '/api/admin/auth/login')).toEqual([{ email: 'f9@example.test', password: 'Passw0rd!x' }]);
   expect(await screen.findByText('已验证密码。请输入 Authenticator 上的 2FA 6 位码。')).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText('6 位码'), '123456');
   await userEvent.click(screen.getByRole('button', { name: '登录' }));
-  expect(await screen.findByRole('heading', { name: '客户' })).toBeInTheDocument();
-  expect(where()).toBe('/customers?tab=kyc');
+  expect(await screen.findByRole('heading', { name: 'MT5 基础信息' })).toBeInTheDocument();
+  expect(where()).toBe('/mt5?tab=kyc');
   expect(bodyOf(f, '/api/admin/auth/totp')).toEqual([{ ticket: 'tk-1', code: '123456' }]);
   expect(screen.getByTestId('me-name')).toHaveTextContent('刘洁');
 });
