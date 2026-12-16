@@ -47,6 +47,22 @@ public class IbPromoService {
     return v.isEmpty() ? "" : v.get(0);
   }
 
+  /** 默认上级：customerId（库里存的值，空串 = 没设）、customerNo、name（查不到是空串） */
+  public Map<String, Object> defaultParentItem() {
+    String v = defaultParent();
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("customerId", v);
+    m.put("customerNo", "");
+    m.put("name", "");
+    if (!v.isEmpty()) {
+      jdbc.query("SELECT customer_no, name FROM customer WHERE id = ?", rs -> {
+        m.put("customerNo", rs.getString(1));
+        m.put("name", rs.getString(2) == null ? "" : rs.getString(2));
+      }, Long.parseLong(v));
+    }
+    return m;
+  }
+
   @Transactional
   public void setDefaultParent(AdminContext ctx, String customerNo, String reason) {
     Long id = null;

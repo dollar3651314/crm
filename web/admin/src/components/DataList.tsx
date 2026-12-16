@@ -92,6 +92,10 @@ export interface BatchAction<T> {
   danger?: boolean;
   /** 选中的行（只会是当前页的）→ 结果：成功几条、失败的每条和原因 */
   run: (rows: T[]) => Promise<BatchResult>;
+  /** 确认框里条数上面的输入（批量分配的"分给谁"、批量打标签的"哪个标签"；后台第 2 批客户页面加） */
+  form?: ReactNode;
+  /** 点确认时先校验 form：回错误文字就不执行，留在确认框里显示 */
+  check?: () => string | undefined;
 }
 
 export interface DataListHandle {
@@ -439,12 +443,16 @@ function BatchBar<T>({ actions, rows, onDone }: { actions: BatchAction<T>[]; row
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [result, setResult] = useState<BatchResult | null>(null);
+  // 确认框打开期间页面重渲染（form 里的下拉改了值）：按 key 取这一次渲染的动作，form、check、run 都用最新的
+  const cur = act ? (actions.find((a) => a.key === act.key) ?? act) : null;
   const run = async () => {
-    if (!act) return;
+    if (!act || !cur) return;
+    const bad = cur.check?.();
+    if (bad) return setErr(bad);
     setBusy(true);
     setErr('');
     try {
-      const r = await act.run(rows);
+      const r = await cur.run(rows);
       setResult(r);
       setAct(null);
       onDone();
@@ -469,6 +477,7 @@ function BatchBar<T>({ actions, rows, onDone }: { actions: BatchAction<T>[]; row
       )}
       <Modal open={!!act} title={act?.label} okText={t('dl.batchOk')} cancelText={t('notices.cancel')} okButtonProps={{ danger: act?.danger, loading: busy }}
         onCancel={() => setAct(null)} onOk={() => void run()} destroyOnHidden>
+        {cur?.form}
         <p data-testid="batch-confirm">{t('dl.batchConfirm', { n: rows.length, action: act?.label ?? '' })}</p>
         {err && <Alert type="error" role="alert" message={err} data-testid="batch-error" />}
       </Modal>

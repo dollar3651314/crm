@@ -41,8 +41,16 @@ public class CustomerProfileController {
   @DataScoped
   public app.crm.common.web.Paging.Page<Map<String, Object>> list(@RequestParam(required = false) String q, @RequestParam(required = false) String status,
       @RequestParam(required = false) Long tagId, @RequestParam(required = false) Boolean hasFollowUp,
+      @RequestParam(required = false) Long salesId, @RequestParam(required = false) Boolean unassigned,
       @RequestParam(required = false) Integer size, @RequestParam(required = false) String after, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, size, after);
+    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, salesId, unassigned, size, after);
+  }
+
+  /** 分配、交接、按销售筛选用的销售下拉（后台第 2 批页面加；人数有限，不分页） */
+  @GetMapping("/sales-options")
+  @RequiresPermission("KH-01")
+  public Map<String, Object> salesOptions() {
+    return Map.of("items", service.salesOptions());
   }
 
   @GetMapping("/tags")

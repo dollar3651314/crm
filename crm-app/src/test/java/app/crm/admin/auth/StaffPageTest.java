@@ -156,7 +156,7 @@ class StaffPageTest extends AdminTestSupport {
     Staff sa1 = staff("sa", "SA1");
     Cookie fC = login(f1, OFFICE_IP);
     getAs("/api/admin/staff", OFFICE_IP, fC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
-    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_id = ?", String.class, f1.id())).containsExactly("越权访问");
+    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", String.class, f1.id())).containsExactly("越权访问");
     getAs("/api/admin/me", OFFICE_IP, fC).andExpect(jsonPath("$.perms").isArray());
     JsonNode me = body(getAs("/api/admin/me", OFFICE_IP, fC));
     assertThat(me.get("perms").toString()).contains("ZJ-01").contains("XT-08").doesNotContain("XT-01").doesNotContain("XT-09");
