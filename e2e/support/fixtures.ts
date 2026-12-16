@@ -49,7 +49,7 @@ export const test = base.extend<{ inferredHits: void }>({
 });
 
 export { expect };
-export type { Page, Request } from '@playwright/test';
+export type { Locator, Page, Request } from '@playwright/test';
 
 /**
  * 页面上那个 antd **Modal**（对话框），等它的打开动画放完再交给用例点里面的按钮。

@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 // 文字对比度检查（D4-3 第 2 轮 🟡2、🟢1）：页面上看得见的 .ant-tag 和主按钮（.ant-btn-primary，禁用的不算），
 // 字色和它实际落在上面的底色（从字所在的元素往外一层层叠半透明底色，直到不透明为止）的对比度要 ≥ 4.5:1（WCAG AA 正文）。
@@ -13,10 +13,12 @@ import { expect, type Page } from '@playwright/test';
 export const CONTRAST_SELECTORS = ['.ant-tag', '.ant-btn-primary:not(:disabled)'].join(', ');
 export const MIN_CONTRAST = 4.5;
 
-export async function contrastProblems(page: Page, opts: { scope?: string; min?: number } = {}): Promise<string[]> {
+export async function contrastProblems(page: Page, opts: { scope?: string | Locator; min?: number } = {}): Promise<string[]> {
+  const scopeEl = typeof opts.scope === 'object' ? await opts.scope.elementHandle() : null;
+  const scope = typeof opts.scope === 'string' ? opts.scope : null;
   return page.evaluate(
-    ({ sel, scope, min }) => {
-      const root: ParentNode = scope ? document.querySelector(scope) ?? document : document;
+    ({ sel, scope, scopeEl, min }) => {
+      const root: ParentNode = (scopeEl as Element | null) ?? (scope ? document.querySelector(scope) ?? document : document);
       const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
       ctx.canvas.width = ctx.canvas.height = 1;
       // 任意 CSS 颜色 → [r, g, b, a]（0～255，a 是 0～1）
@@ -79,11 +81,11 @@ export async function contrastProblems(page: Page, opts: { scope?: string; min?:
       }
       return out;
     },
-    { sel: CONTRAST_SELECTORS, scope: opts.scope ?? null, min: opts.min ?? MIN_CONTRAST },
+    { sel: CONTRAST_SELECTORS, scope, scopeEl, min: opts.min ?? MIN_CONTRAST },
   );
 }
 
-export async function expectGoodContrast(page: Page, label: string, opts: { scope?: string } = {}) {
+export async function expectGoodContrast(page: Page, label: string, opts: { scope?: string | Locator } = {}) {
   const p = await contrastProblems(page, opts);
   expect(p, `${label}：${p.length} 处对比度不够\n${p.slice(0, 10).join('\n')}`).toEqual([]);
 }

@@ -1,4 +1,4 @@
-import { expect, shownDialog, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Locator, type Page } from '../support/fixtures';
 import { expectGoodContrast } from '../support/contrast';
 import { expectNoLayoutProblems } from '../support/layout';
 
@@ -326,14 +326,20 @@ for (const width of [390, 1440]) {
 }
 
 /** sel 整个在 box 里，自己的内容也不溢出（scrollWidth 不超过 clientWidth）：没空格的长英文名不断行时会撑出去 */
-async function within(page: Page, sel: string, box: string, label: string) {
-  const r = await page.locator(sel).first().evaluate((el, b) => {
-    const o = el.getBoundingClientRect();
-    const c = el.closest(b)!.getBoundingClientRect();
-    return { l: o.left - c.left, r: c.right - o.right, sw: el.scrollWidth, cw: el.clientWidth };
-  }, box);
-  expect(r.l, `${label}：左边出了 ${box}`).toBeGreaterThanOrEqual(0);
-  expect(r.r, `${label}：右边出了 ${box}`).toBeGreaterThanOrEqual(-0.5);
+async function within(page: Page, sel: string, box: string | Locator, label: string) {
+  // box 是选择器（往上找最近的祖先）或 Locator（弹窗用 shownDialog 返回的那个，不在字符串里写弹窗选择器）
+  const boxEl = typeof box === 'string' ? null : await box.elementHandle();
+  const boxName = typeof box === 'string' ? box : '弹窗';
+  const r = await page.locator(sel).first().evaluate(
+    (el, { b, be }) => {
+      const o = el.getBoundingClientRect();
+      const c = ((be as Element | null) ?? el.closest(b!)!).getBoundingClientRect();
+      return { l: o.left - c.left, r: c.right - o.right, sw: el.scrollWidth, cw: el.clientWidth };
+    },
+    { b: typeof box === 'string' ? box : null, be: boxEl },
+  );
+  expect(r.l, `${label}：左边出了 ${boxName}`).toBeGreaterThanOrEqual(0);
+  expect(r.r, `${label}：右边出了 ${boxName}`).toBeGreaterThanOrEqual(-0.5);
   expect(r.sw, `${label}：内容宽 ${r.sw} 超过自己 ${r.cw}（溢出）`).toBeLessThanOrEqual(r.cw);
 }
 
@@ -388,7 +394,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(dialog.getByTestId('from-star-role'), label('改走提示')).toHaveText(
         zh ? `他现在的角色「${STAR_NAME}」带 ★ 权限点：改走后只有超管能改回来。` : `Their current role "${STAR_NAME}" has ★ permissions: once changed, only a super admin can change it back.`,
       );
-      await within(page, '[data-testid="from-star-role"]', '.ant-modal-content', label('改走提示'));
+      await within(page, '[data-testid="from-star-role"]', dialog, label('改走提示'));
       await inside(page, '[data-testid="from-star-role"]', width, label('改走提示'));
       await noPageScroll(page, label('改角色弹窗'));
       // ③ 编辑带 ★ 的角色：数据范围灰掉

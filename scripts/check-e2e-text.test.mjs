@@ -182,6 +182,28 @@ test('绕过：伪装成"断言不在"——toBeVisible、not.toBeHidden、toHav
   assert.equal(checkSource('e2e/tests/x.spec.ts', "async function shownDialog(page) { return page.getByRole('dialog'); }").length, 1);
 });
 
+// PR #45 审查 🟡：选择器不经过 locator 字面量参数也能拿到弹窗
+test('绕过：弹窗选择器先存进常量、waitForSelector、page.click、page.$、模板字面量的静态部分，都拦', () => {
+  assert.equal(count("const SEL = '.ant-modal'; await page.locator(SEL).click();"), 1);
+  assert.equal(count("await page.waitForSelector('.ant-modal-wrap');"), 1);
+  assert.equal(count("await page.click('.ant-modal button');"), 1);
+  assert.equal(count("const d = await page.$('[role=dialog]');"), 1);
+  assert.equal(count("const d = await page.$('[role=\"alertdialog\"]');"), 1);
+  assert.equal(count("await page.locator(`${root} .ant-modal-footer button`).click();"), 1);
+  assert.equal(count("await page.locator(`${root}[role = dialog]`).click();"), 1);
+  assert.equal(count("await expectNoLayoutProblems(page, 'x', { scope: '.ANT-MODAL' });"), 1);
+});
+
+test('弹窗选择器 正例：断言不在 expect(page.locator(\'.ant-modal\')).toBeHidden() 放行；shownDialog 自己放行；Locator 当 scope 不报；别的 ant- 类不管', () => {
+  assert.equal(count("await expect(page.locator('.ant-modal')).toBeHidden();"), 0);
+  assert.equal(count("await expect(page.locator('.ant-modal-wrap')).toHaveCount(0);"), 0);
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function shownDialog(page) { return page.locator('.ant-modal'); }").length, 0);
+  assert.equal(count("const d = await shownDialog(page); await expectNoLayoutProblems(page, 'x', { scope: d });"), 0);
+  assert.equal(count("await page.locator('.ant-select-dropdown').click();"), 0);
+  // 断言不在之后又拿来点：照样拦
+  assert.equal(count("await page.locator('.ant-modal').click();"), 1);
+});
+
 test('仓库里现在的 e2e 全部通过', () => {
   assert.deepEqual(checkRepo(), []);
 });

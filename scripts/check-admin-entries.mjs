@@ -23,7 +23,8 @@
 //     前面多一段（/x/api/admin/…）；豁免加一条、改一条的键、理由太短、豁免了不存在的接口、豁免了已经调了的接口；清单文件缺失或为空；没给 --base-ref。
 //   拦不了（只能靠审查）：调用写在页面永远走不到的地方（死代码、永远为假的条件、没被 import 的文件）；按钮存在但没给有权限的人显示；
 //     GET 接口的网址写成字面量却没真发出去（②的口径）；网址整段来自后端返回或用户输入（算不出形状就当没调，只会多报）；
-//     先在一个 PR 里删掉整个豁免文件合进 staging、下一个 PR 再加回更长的（base 上没有就当第一次引入）；动态拼出的函数名（window['ap' + 'i']）。
+//     动态拼出的函数名（window['ap' + 'i']）；在页面文件里自己定义一个 function api(){}（或同名的箭头函数）再调用它冒充发请求——这里只认名字叫 api / fetch 的调用，
+//     不核对它是不是 src/api 里那个真发请求的函数。
 // 用法：node scripts/check-admin-entries.mjs --base-ref origin/staging（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';

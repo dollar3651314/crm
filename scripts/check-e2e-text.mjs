@@ -40,7 +40,9 @@
 //   只有两种放行：① e2e/support/fixtures.ts 里 shownDialog 函数自己；② 断言弹窗**不在**：getByRole('dialog') 直接是 expect(…) 的参数，
 //   后面紧跟 .toBeHidden() / .toHaveCount(0) / .not.toBeVisible() / .not.toBeAttached()（关弹窗后等它消失，不点、不量）。
 //   getByRole 的第一个参数不是字面量（变量、拼接、带 ${…} 的模板）也报（看不出是不是 dialog）；getByRole 不直接调用（取成员当别名、解构、bind）也报；
-//   locator(…) / frameLocator(…) 的字面量参数里含 dialog 或 ant-modal（'[role=dialog]'、'role=dialog'、'.ant-modal'）也报。
+//   locator(…) / frameLocator(…) 的字面量参数里含 dialog 也报；**任何**字符串字面量（含模板字面量的静态部分）只要含 ant-modal 或 role=dialog / role=alertdialog
+//   就报（PR #45 审查 🟡：const SEL = '.ant-modal' 再 locator(SEL)、waitForSelector、page.click('.ant-modal button')、page.$('[role=dialog]')），
+//   只放行 shownDialog 函数自己和"断言弹窗不在"（expect(page.locator('.ant-modal')).toBeHidden() 之类）。
 //   拦不了（只能靠审查）：shownDialog 拿到弹窗后又自己 locator('..') 往上找；getByTestId 指到弹窗外壳上的 data-testid；
 //     getByLabel / getByText 找弹窗标题再往上走；动态拼出来的成员名（page['getBy' + 'Role']）；Drawer 之类不是 Modal 的弹层（shownDialog 等不到它们的动画）。
 // 用法：node scripts/check-e2e-text.mjs（在仓库根目录）；有问题退出码 1。
@@ -176,10 +178,44 @@ function dialogProblems(name, sf, node, problems, line) {
       const t = literalText(a);
       if (t === null) continue;
       const low = t.toLowerCase();
-      if (low.includes('dialog') || low.includes('ant-modal')) say(node, `${m}('${t}') 用选择器拿弹窗`);
+      // 含 ant-modal / role=dialog 的由下面"任何字面量"那条报，这里只补 'dialog' 标签选择器之类
+      if (low.includes('dialog') && !DIALOG_SELECTOR.test(low) && !isAbsentAssert(call)) say(node, `${m}('${t}') 用选择器拿弹窗`);
     }
+    return;
+  }
+  // PR #45 审查 🟡：任何字符串字面量（含模板字面量的静态部分）含 ant-modal 或 role=dialog 都报——
+  //   覆盖 const SEL = '.ant-modal' 再 locator(SEL)、waitForSelector、page.click('.ant-modal button')、page.$('[role=dialog]')
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+    const low = node.text.toLowerCase();
+    if (!DIALOG_SELECTOR.test(low)) return;
+    if (insideShownDialog(name, node)) return;
+    // 断言弹窗不在：expect(page.locator('.ant-modal')).toBeHidden()
+    let lit = node;
+    if (!ts.isStringLiteral(lit) && !ts.isNoSubstitutionTemplateLiteral(lit)) lit = lit.parent && ts.isTemplateSpan(lit.parent) ? lit.parent.parent : lit.parent;
+    let arg = lit;
+    while (arg.parent && ts.isParenthesizedExpression(arg.parent)) arg = arg.parent;
+    const call = arg.parent;
+    if (call && ts.isCallExpression(call) && call.arguments.includes(arg) && isAbsentAssert(call)) return;
+    say(node, `字符串里写了弹窗选择器（'${node.text}'），等不到打开动画`);
   }
 }
+
+/** 选择器里拿弹窗的写法：.ant-modal（含 ant-modal-wrap 等）、role=dialog / role="alertdialog"（含 [role=…]、= 两边有空格）；参数已经是小写 */
+const DIALOG_SELECTOR = {
+  test(low) {
+    if (low.includes('ant-modal')) return true;
+    for (let i = low.indexOf('role'); i >= 0; i = low.indexOf('role', i + 1)) {
+      let j = i + 4;
+      while (low[j] === ' ') j++;
+      if (low[j] !== '=') continue;
+      j++;
+      while (low[j] === ' ') j++;
+      if (low[j] === '"' || low[j] === "'") j++;
+      if (low.startsWith('dialog', j) || low.startsWith('alertdialog', j)) return true;
+    }
+    return false;
+  },
+};
 
 /** 一个文件的问题：['文件:行：说明'] */
 export function checkSource(name, src) {

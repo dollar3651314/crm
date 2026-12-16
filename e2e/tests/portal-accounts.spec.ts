@@ -243,8 +243,8 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
       await expect(page.getByTestId('tabbar')).toBeVisible({ visible: width <= 760 });
       await expect(page.locator('.ptop .pnav')).toBeVisible({ visible: width > 760 });
       await page.getByTestId(`acc-${login}`).getByTestId('acc-pwd-btn').click();
-      await shownDialog(page);
-      await expectNoLayoutProblems(page, `改密码弹窗 ${width} ${theme}`, { scope: '.ant-modal' });
+      const pwdDialog = await shownDialog(page);
+      await expectNoLayoutProblems(page, `改密码弹窗 ${width} ${theme}`, { scope: pwdDialog });
     }
   }
   // 英文界面：导航四项最长（Verification、Accounts），390 宽时顶栏不能压住 LOGO、不能把语言按钮挤出屏幕
