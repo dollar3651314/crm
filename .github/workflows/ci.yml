@@ -101,6 +101,8 @@ jobs:
         run: node scripts/check-project-index.mjs
       - name: 验收对照表静态检查（三栏统计、门禁①②、和 staging 比只能往前走；"真的跑过"在 coverage-run 查）
         run: scripts/ci-coverage.sh --static
+      - name: 进度门禁（要交 Amos 验收的批次：AC 全有用例、没有只覆盖一半、后台没有占位页、ALLOW 为空；Amos 2026-12-16"别再丢功能"）
+        run: node scripts/progress-report.mjs --check
       - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
         run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 编号泄露契约测试的已知问题只许删不许加（基线和 staging 比；PR #31 审查 🟡5）
