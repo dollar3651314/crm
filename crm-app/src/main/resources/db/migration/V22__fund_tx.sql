@@ -1,0 +1,43 @@
+-- B3-2：资金单（技术方案 3.10、5.1、5.2）。本批先放入金、钱包↔MT5、互转父/子单的类型，
+-- 其余类型留枚举不实现；状态迁移在 FundTxService 的表里，不在表里的迁移直接抛错。
+CREATE TABLE fund_tx (
+  id                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  tx_no              VARCHAR(32)     NOT NULL COMMENT '单号（前缀 + 服务器日 + 序号）',
+  type               VARCHAR(24)     NOT NULL,
+  status             VARCHAR(24)     NOT NULL,
+  customer_id        BIGINT UNSIGNED NULL,
+  login              BIGINT UNSIGNED NULL,
+  amount             DECIMAL(18,2)   NULL,
+  wallet_kind        VARCHAR(16)     NULL COMMENT 'MAIN / COMMISSION',
+  request_id         VARCHAR(64)     NULL,
+  submitter_kind     VARCHAR(16)     NULL COMMENT 'CUSTOMER / STAFF',
+  submitter_id       BIGINT UNSIGNED NULL,
+  provider           VARCHAR(32)     NULL,
+  provider_event_id  VARCHAR(64)     NULL,
+  mt5_deal           VARCHAR(64)     NULL,
+  paid_raw           VARCHAR(64)     NULL,
+  paid_amount        DECIMAL(18,2)   NULL,
+  provider_fee       DECIMAL(18,2)   NULL,
+  parent_tx_id       BIGINT UNSIGNED NULL,
+  source             VARCHAR(16)     NULL,
+  payout_no          VARCHAR(64)     NULL,
+  payout_attempt     INT             NULL,
+  to_chain           VARCHAR(16)     NULL,
+  to_address         VARCHAR(128)    NULL,
+  sent_at_utc        DATETIME(3)     NULL,
+  server_day         DATE            NULL,
+  reversed           TINYINT(1)      NOT NULL DEFAULT 0,
+  reason             VARCHAR(500)    NULL,
+  created_at         DATETIME(3)     NOT NULL,
+  updated_at         DATETIME(3)     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_fund_tx_no (tx_no),
+  UNIQUE KEY uk_fund_tx_request (submitter_kind, submitter_id, request_id),
+  UNIQUE KEY uk_fund_tx_provider_event (provider, provider_event_id),
+  KEY idx_fund_tx_customer (customer_id, id),
+  KEY idx_fund_tx_type_status (type, status, id),
+  KEY idx_fund_tx_day (server_day, type),
+  KEY idx_fund_tx_parent (parent_tx_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='资金单（5.1）';
+
+ALTER TABLE wallet_ledger MODIFY COLUMN kind VARCHAR(16) NOT NULL COMMENT 'CREDIT 入账 / REPAY 还欠款 / FREEZE 冻结 / UNFREEZE 解冻 / SETTLE 结算 / CLAWBACK 扣回 / DEBIT 扣钱';

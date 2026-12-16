@@ -1,0 +1,268 @@
+package app.crm.funds.internal;
+
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.AuditQuery;
+import app.crm.common.docno.DocNoAllocator;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import app.crm.funds.api.FundTx;
+import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.FundTxStatus;
+import app.crm.funds.api.FundTxType;
+import app.crm.funds.api.NewFundTx;
+import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * B3-2 资金单：建单、按类型的迁移表、request_id 防重复、每次状态变化同一事务写审计（技术方案 5.1、5.2）。
+ *
+ * <p>撞唯一键的处理按 5.2：<b>先回滚，再开新事务查</b>。建单本身用 {@link TransactionTemplate} 包住，
+ * 撞键时 Spring 已经把那个事务回滚掉，catch 里再用新的 transaction template 查第一次那张，避免可重复读下看不到对方刚提交的行。
+ */
+@Service
+public class FundTxServiceImpl implements FundTxService {
+  /** 每个类型一张允许的迁移表；不在表里 = 直接抛错。入金只有"已到账"，不能迁移。 */
+  private static final Map<FundTxType, Map<FundTxStatus, Set<FundTxStatus>>> ALLOWED = Map.of(
+      FundTxType.DEPOSIT, Map.of(),
+      FundTxType.WALLET_TO_MT5, transfer(),
+      FundTxType.TRANSFER_CHILD, transfer(),
+      FundTxType.MT5_TO_WALLET, Map.of(
+          FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED, FundTxStatus.UNKNOWN),
+          FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
+          FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED)),
+      FundTxType.TRANSFER_PARENT, Map.of(
+          FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.PARTIAL,
+              FundTxStatus.PARTIAL_DEBT_REPAID, FundTxStatus.FAILED)));
+
+  private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
+    return Map.of(
+        FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED,
+            FundTxStatus.FAILED_VOID, FundTxStatus.UNKNOWN),
+        FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
+        FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED),
+        FundTxStatus.FAILED_VOID, EnumSet.of(FundTxStatus.DONE));
+  }
+
+  private static final String COLS = "id, tx_no, type, status, customer_id, login, amount, wallet_kind, request_id,"
+      + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
+      + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, sent_at_utc, server_day, reversed,"
+      + " reason, created_at, updated_at";
+
+  private final JdbcTemplate jdbc;
+  private final DocNoAllocator docNo;
+  private final Audit audit;
+  private final java.time.Clock clock;
+  private final TransactionTemplate tx;
+
+  public FundTxServiceImpl(JdbcTemplate jdbc, DocNoAllocator docNo, Audit audit, java.time.Clock clock,
+      PlatformTransactionManager txm) {
+    this.jdbc = jdbc;
+    this.docNo = docNo;
+    this.audit = audit;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(txm);
+  }
+
+  @Override
+  public FundTx create(NewFundTx cmd) {
+    validate(cmd);
+    // 单号在事务外取：业务回滚也不回收号（技术方案 3.6，号可以有空洞、不能重复）。
+    String no = docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant()));
+    try {
+      return tx.execute(s -> insert(cmd, no));
+    } catch (DuplicateKeyException e) {
+      return duplicate(cmd, e);
+    }
+  }
+
+  /** 撞键后在新事务里查第一次那张；内容一致原样返回，不一致报"请求编号已用过"。 */
+  private FundTx duplicate(NewFundTx cmd, DuplicateKeyException original) {
+    FundTx first = null;
+    if (cmd.requestId() != null) {
+      first = tx.execute(s -> byRequest(cmd.submitterKind(), cmd.submitterId(), cmd.requestId()));
+    }
+    if (first == null && cmd.provider() != null && cmd.providerEventId() != null) {
+      first = tx.execute(s -> byProviderEvent(cmd.provider(), cmd.providerEventId()));
+    }
+    if (first == null) throw original;
+    if (!sameContent(first, cmd)) {
+      throw new BizException(409, REQUEST_ID_USED, "请求编号已用过");
+    }
+    return first;
+  }
+
+  private FundTx insert(NewFundTx c, String no) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    FundTxStatus status = c.type() == FundTxType.DEPOSIT ? FundTxStatus.RECEIVED : FundTxStatus.PROCESSING;
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, request_id,"
+            + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
+            + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at)"
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        no, c.type().name(), status.name(), c.customerId(), c.login(), c.amount(), c.walletKind(), c.requestId(),
+        c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), c.paidAmount(),
+        c.providerFee(), c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(),
+        ServerTime.serverDay(clock.instant()), c.reason(), now, now);
+    long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    auditCreate(id, c.actor(), c.reason(), status, no, c.type(), c.amount());
+    return byId(id);
+  }
+
+  @Override
+  @Transactional
+  public FundTx transition(long id, FundTxStatus to, Audit.Actor actor, String reason) {
+    FundTx before = byId(id);
+    if (before == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
+    Set<FundTxStatus> allowed = ALLOWED.getOrDefault(before.type(), Map.of()).get(before.status());
+    if (to == null || allowed == null || !allowed.contains(to)) {
+      throw new BizException(409, TRANSITION_INVALID,
+          "资金单不能从 " + before.status() + " 变成 " + (to == null ? "空" : to));
+    }
+    // 条件更新代替行锁：只有状态还是读到的那个才改，两个并发迁移只有一个成功。
+    int n = jdbc.update("UPDATE fund_tx SET status=?, reason=COALESCE(?, reason), updated_at=? WHERE id=? AND status=?",
+        to.name(), reason, ClockConfig.utc(clock), id, before.status().name());
+    if (n == 0) {
+      FundTx now = byId(id);
+      if (now == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
+      throw new BizException(409, STATE_CHANGED, "资金单状态已变化，请刷新");
+    }
+    auditTransition(id, actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
+    return byId(id);
+  }
+
+  private void auditCreate(long id, Audit.Actor actor, String reason, FundTxStatus status, String txNo, FundTxType type,
+      BigDecimal amount) {
+    Map<String, Object> after = after(status, txNo, type, amount);
+    audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
+        String.valueOf(id), "创建资金单", null, after, null, null, reason, false));
+  }
+
+  private void auditTransition(long id, Audit.Actor actor, String reason, FundTxStatus from, FundTxStatus to, String txNo,
+      FundTxType type, BigDecimal amount) {
+    Map<String, Object> before = new LinkedHashMap<>();
+    before.put("status", from.name());
+    Map<String, Object> after = after(to, txNo, type, amount);
+    audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
+        String.valueOf(id), "资金单状态变更", before, after, null, null, reason, false));
+  }
+
+  private static Map<String, Object> after(FundTxStatus status, String txNo, FundTxType type, BigDecimal amount) {
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("txNo", txNo);
+    after.put("type", type.name());
+    after.put("status", status.name());
+    if (amount != null) after.put("amount", amount.toPlainString());
+    return after;
+  }
+
+  @Override
+  public FundTx byId(long id) {
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE id=?", this::map, id);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  @Override
+  public FundTx byRequest(String submitterKind, long submitterId, String requestId) {
+    if (submitterKind == null || requestId == null) return null;
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE submitter_kind=? AND submitter_id=? AND request_id=?",
+        this::map, submitterKind, submitterId, requestId);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  @Override
+  public FundTx byProviderEvent(String provider, String eventId) {
+    if (provider == null || eventId == null) return null;
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE provider=? AND provider_event_id=?",
+        this::map, provider, eventId);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  private FundTx map(ResultSet rs, int rowNum) throws SQLException {
+    java.sql.Date day = rs.getDate("server_day");
+    return new FundTx(
+        rs.getLong("id"),
+        rs.getString("tx_no"),
+        FundTxType.valueOf(rs.getString("type")),
+        FundTxStatus.valueOf(rs.getString("status")),
+        rs.getObject("customer_id", Long.class),
+        rs.getObject("login", Long.class),
+        rs.getBigDecimal("amount"),
+        rs.getString("wallet_kind"),
+        rs.getString("request_id"),
+        rs.getString("submitter_kind"),
+        rs.getObject("submitter_id", Long.class),
+        rs.getString("provider"),
+        rs.getString("provider_event_id"),
+        rs.getString("mt5_deal"),
+        rs.getString("paid_raw"),
+        rs.getBigDecimal("paid_amount"),
+        rs.getBigDecimal("provider_fee"),
+        rs.getObject("parent_tx_id", Long.class),
+        rs.getString("source"),
+        rs.getString("payout_no"),
+        rs.getObject("payout_attempt", Integer.class),
+        rs.getString("to_chain"),
+        rs.getString("to_address"),
+        rs.getObject("sent_at_utc", LocalDateTime.class),
+        day == null ? null : day.toLocalDate(),
+        rs.getBoolean("reversed"),
+        rs.getString("reason"),
+        rs.getObject("created_at", LocalDateTime.class),
+        rs.getObject("updated_at", LocalDateTime.class));
+  }
+
+  private static void validate(NewFundTx c) {
+    if (!c.type().implemented()) {
+      throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
+    }
+    if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");
+    if (c.amount() == null || c.amount().signum() <= 0 || c.amount().scale() > 2) {
+      throw new BizException(400, AMOUNT_INVALID, "金额必须大于 0、最多两位小数");
+    }
+    if (c.walletKind() != null && !"MAIN".equals(c.walletKind()) && !"COMMISSION".equals(c.walletKind())) {
+      throw new BizException(400, "WALLET_KIND_INVALID", "钱包类型只能是 MAIN / COMMISSION");
+    }
+    if ((c.requestId() == null) != (c.submitterId() == null)) {
+      throw new BizException(400, REQUEST_INVALID, "请求编号和提交人必须一起给");
+    }
+    if (c.requestId() != null) {
+      if (!"CUSTOMER".equals(c.submitterKind()) && !"STAFF".equals(c.submitterKind())) {
+        throw new BizException(400, REQUEST_INVALID, "提交人类型只能是 CUSTOMER / STAFF");
+      }
+      if (c.requestId().isBlank() || c.requestId().length() > 64) {
+        throw new BizException(400, REQUEST_INVALID, "请求编号不能为空、最多 64 个字符");
+      }
+    }
+    if (c.login() != null && c.login() <= 0) throw new BizException(400, "LOGIN_INVALID", "账号必须是正整数");
+  }
+
+  private static boolean sameContent(FundTx first, NewFundTx c) {
+    return first.type() == c.type()
+        && Objects.equals(first.customerId(), c.customerId())
+        && Objects.equals(first.login(), c.login())
+        && cmp(first.amount(), c.amount())
+        && Objects.equals(first.walletKind(), c.walletKind())
+        && Objects.equals(first.toChain(), c.toChain())
+        && Objects.equals(first.toAddress(), c.toAddress())
+        && Objects.equals(first.parentTxId(), c.parentTxId());
+  }
+
+  private static boolean cmp(BigDecimal a, BigDecimal b) {
+    return a == null ? b == null : b != null && a.compareTo(b) == 0;
+  }
+}
