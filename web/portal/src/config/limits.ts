@@ -22,3 +22,10 @@ export const KYC_ADDRESS_MAX = 255; // KycService.ADDRESS_MAX（码点）
 export const KYC_PHONE_MAX = 32; // KycService.PHONE_MAX
 export const KYC_DOC_NO_MAX = 32; // KycService.DOC_NO_MAX
 export const KYC_MIN_AGE = 18; // KycService.checkAdult
+
+// ---- 交易账号页（第 2 批 B2 门户）：limits.test.ts 读 MtOpenService.java / MtLeverageService.java 核对
+export const MT5_PASSWORD_MIN = 8; // MtOpenService.PASSWORD_MIN
+export const MT5_PASSWORD_MAX = 16; // MtOpenService.PASSWORD_MAX
+export const MT5_ACCOUNT_LIMIT = 5; // MtOpenService.ACCOUNT_LIMIT（正常账号 + 还没结论的开户单）
+export const LEVERAGE_MIN = 1; // MtLeverageService.LEV_MIN
+export const LEVERAGE_MAX = 1000; // MtLeverageService.LEV_MAX

@@ -16,6 +16,7 @@ import { ForgotPage } from './pages/ForgotPage';
 import { HomePage } from './pages/HomePage';
 import { MePage } from './pages/MePage';
 import { KycPage } from './pages/KycPage';
+import { AccountsPage } from './pages/AccountsPage';
 import { LoadError } from './pages/common';
 
 function Shell({ children }: { children: ReactNode }) {
@@ -42,6 +43,7 @@ function Shell({ children }: { children: ReactNode }) {
               {t('nav.home')}
             </NavLink>
             <NavLink to="/kyc">{t('nav.kyc')}</NavLink>
+            <NavLink to="/accounts">{t('nav.accounts')}</NavLink>
             <NavLink to="/me">{t('nav.me')}</NavLink>
           </nav>
         )}
@@ -149,6 +151,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <KycPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/accounts"
+            element={
+              <Guard>
+                <AccountsPage />
               </Guard>
             }
           />
