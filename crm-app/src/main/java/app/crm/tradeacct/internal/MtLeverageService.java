@@ -66,9 +66,11 @@ public class MtLeverageService {
   private final Audit audit;
   private final java.time.Clock clock;
   private final TransactionTemplate tx;
+  private final TradeNotices notices;
 
   public MtLeverageService(JdbcTemplate jdbc, @org.springframework.context.annotation.Lazy ApprovalCenter approvals, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, java.time.Clock clock, PlatformTransactionManager txm) {
+      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices) {
+    this.notices = notices;
     this.jdbc = jdbc;
     this.approvals = approvals;
     this.customers = customers;
@@ -209,7 +211,7 @@ public class MtLeverageService {
     tx.executeWithoutResult(st -> {
       jdbc.update("UPDATE mt_leverage_order SET status=?, retcode=?, error_code=?, finished_at=? WHERE id=?",
           status, null, error, "UNKNOWN".equals(status) ? null : ClockConfig.utc(clock), orderId);
-      afterResult(orderId, status);
+      afterResult(orderId, status, false);
     });
     audit.write(new Entry(Actor.system(), "风控", "mt_leverage_order", String.valueOf(orderId), "改杠杆结果",
         Map.of(), Map.of("status", status), Map.of("error", error == null ? "" : error), null, null, "UNKNOWN".equals(status)));
@@ -218,12 +220,34 @@ public class MtLeverageService {
   /**
    * 有了结论之后、和改单状态同一个事务：DONE 更新账号快照杠杆（🟡10，门户不再显示旧值）；REFUSED 把本方待对账记录作废（🟡7）。
    */
-  private void afterResult(long orderId, String status) {
+  private void afterResult(long orderId, String status, boolean manual) {
     Map<String, Object> row = jdbc.query("SELECT login, to_leverage, order_no FROM mt_leverage_order WHERE id=?", rs -> rs.next()
         ? Map.of("login", rs.getLong(1), "lev", rs.getInt(2), "no", rs.getString(3)) : null, orderId);
     if (row == null) return;
     if ("DONE".equals(status)) jdbc.update("UPDATE mt_account SET leverage=? WHERE login=?", row.get("lev"), row.get("login"));
     if ("REFUSED".equals(status)) sync.voidLocalChanges((String) row.get("no"));
+    // E-10 / 15.6：完成、失败给客户站内信（不明不发，等有结论）
+    if ("DONE".equals(status)) notices.leverageDone(orderId);
+    if ("REFUSED".equals(status)) notices.leverageFailed(orderId, manual);
+  }
+
+  /** 审批驳回（处理器调，和审批同一个事务）：客户站内信带客服写的原因（E-10、AC-15-04 b） */
+  void rejected(long orderId, String reason) {
+    notices.leverageRejected(orderId, reason);
+  }
+
+  /**
+   * 客户撤回自己待审的改杠杆单（15.3、15.7、S-Q21、AC-15-53）：只有"待审"而且审批单还没人领取时能撤；客服已领取 → 409 NOT_WITHDRAWABLE（"客服已在处理"）。
+   * 门户不给单号，按登录号找这个账号那张待审的单（同一账号同时只有一张没结束的单，R-15-04）。别人的账号、没有待审的单一律 404。
+   * 审批单经 {@link ApprovalCenter#withdrawByCustomer} 撤回（锁顺序：改杠杆单 → 审批单，和审批一样由处理器先锁业务单）；改杠杆单改 WITHDRAWN 在处理器的 onWithdrawn 里。
+   */
+  public void withdraw(long customerId, long login, String ip) {
+    Customers.Customer c = customers.get(customerId);
+    List<String> nos = jdbc.query("SELECT order_no FROM mt_leverage_order WHERE customer_id=? AND login=? AND status='PENDING' ORDER BY id DESC LIMIT 1",
+        (rs, i) -> rs.getString(1), customerId, login);
+    if (nos.isEmpty()) throw new BizException(404, "ORDER_NOT_FOUND", "这个账号没有待审的改杠杆单");
+    String who = actorName(c);
+    tx.executeWithoutResult(st -> approvals.withdrawByCustomer(TYPE, nos.get(0), customerId, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip));
   }
 
   /** 人工核对（SP-09）：查 {@code user/get} 的杠杆与目标一致就算成功；不一致 / 查不到仍是原状态（不明 / 待人工） */
@@ -263,7 +287,7 @@ public class MtLeverageService {
     tx.executeWithoutResult(st -> {
       int n = jdbc.update("UPDATE mt_leverage_order SET status=?, finished_at=? WHERE id=? AND status IN ('UNKNOWN','MANUAL')", s, ClockConfig.utc(clock), orderId);
       if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明 / 待人工的单能人工标结果");
-      afterResult(orderId, s);
+      afterResult(orderId, s, true);
     });
   }
 
@@ -310,8 +334,10 @@ public class MtLeverageService {
   }
 
   public List<Map<String, Object>> orders(long customerId, boolean admin, Long beforeId, int limit) {
+    // 审批单（只读，取驳回原因、有没有人领取）：档外的单才有；门户按它判断能不能撤回（AC-15-53）
     String sql = "SELECT o.id, o.order_no, o.login, o.from_leverage, o.to_leverage, o.status, o.reason, o.error_code, o.created_at, o.finished_at,"
-        + " c.customer_no, c.name FROM mt_leverage_order o LEFT JOIN customer c ON c.id=o.customer_id"
+        + " c.customer_no, c.name, a.status, a.result_reason FROM mt_leverage_order o LEFT JOIN customer c ON c.id=o.customer_id"
+        + " LEFT JOIN approval a ON a.type='" + TYPE + "' AND a.ref_id=o.order_no"
         + (admin ? " WHERE 1=1" : " WHERE o.customer_id=?") + (beforeId == null ? "" : " AND o.id < " + beforeId) + " ORDER BY o.id DESC LIMIT " + limit;
     return jdbc.query(sql, (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
@@ -325,6 +351,8 @@ public class MtLeverageService {
       m.put("error", rs.getString(8));
       m.put("createdAt", rs.getTimestamp(9).toLocalDateTime());
       m.put("finishedAt", rs.getTimestamp(10) == null ? null : rs.getTimestamp(10).toLocalDateTime());
+      m.put("approvalStatus", rs.getString(13));
+      m.put("rejectReason", rs.getString(14));
       if (admin) {
         m.put("customerNo", rs.getString(11));
         m.put("customerName", rs.getString(12));

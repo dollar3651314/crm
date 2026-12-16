@@ -274,9 +274,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
     customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
-    // 测试里没配网关地址：开户按"确定没发出"退回，照样扫回应
-    call("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
-        .andExpect(status().isOk()); // 种子客户没填姓名：审计按客户号兜底（第 2 轮 🔴I），不再 500
+    // 测试里没配网关地址 = MT5 连接断开：开户暂停中、不建单（R-03-03、AC-03-06，第 2 批开户缺口起；以前是建单后按"确定没发出"退回），照样扫回应
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MT_OPEN_PAUSED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("网关断开：没建开户单").isZero();
     call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
     // 号池是全库共用的（LoginPoolDbTest 假定全是空闲）：把这次开户占掉的号还回去
     jdbc.update("UPDATE mt_login_pool SET status = 'FREE', reserved_at = NULL, sent_at = NULL, used_at = NULL, void_reason = NULL, opened_order_id = NULL"
@@ -302,6 +303,16 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         Long.class, mtLogin2)).as("档位外的进了审批").isEqualTo(1L);
     call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
     err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
+    // AC-15-53 撤回：没有待审单的账号 404；档外那张待审、没人领取 → 撤回成功（回应里没有单号、审批单号）
+    long auditsBeforeWithdraw = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+    err("POST /api/portal/leverage/{login}/withdraw", ib, postJson("/api/portal/leverage/" + mtLogin + "/withdraw", Map.of(), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status = 'WITHDRAWN' AND login IN (?, ?)", Long.class, mtLogin, mtLogin2))
+        .as("被拒的撤回没有撤掉任何单").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).as("被拒的撤回不记审计").isEqualTo(auditsBeforeWithdraw);
+    call("POST /api/portal/leverage/{login}/withdraw", ib, postJson("/api/portal/leverage/" + mtLogin2 + "/withdraw", Map.of(), sessionIb))
+        .andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE login = ?", String.class, mtLogin2)).isEqualTo("WITHDRAWN");
     // 有账号快照后再查一次账号列表（账号行要出现，且只带类型代码 / 名称，不带 MT5 组名）
     call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk())
         .andExpect(jsonPath("$.accounts[?(@.login == " + mtLogin + ")].type").value("STANDARD"));

@@ -65,4 +65,10 @@ public interface Customers {
 
   /** 改状态（客服禁用 / 解禁） */
   void setStatus(long id, String status, String byType, Long byId, LocalDateTime atUtc);
+
+  /**
+   * 给客户（含 IB 本人）写一条门户站内信（customer_notice，说明书 32 的 TZ-1；第 2 批开户 / 改杠杆 / 改 MT5 密码起经这里写，
+   * 不再跨模块直接写表）。标题最多 200 字、正文最多 2000 字（表的列宽），超了截短。已禁用的客户不写（TZ-7），返回 false。
+   */
+  boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn);
 }

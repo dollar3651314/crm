@@ -281,7 +281,10 @@ class TemplateSeedTest {
     assertThat(problems(s)).isEmpty();
     // 客户邮件模板确实在 V6 之后的迁移里（不是又塞回 V6）
     assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct())
-        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql");
+        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql");
+    // 第 2 批开户缺口：开户成功邮件 CUST_MT_OPENED 只在 V21 里插、中英各一行
+    assertThat(s.stream().filter(x -> x.file().equals("V21__mt_open_notice.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("CUST_MT_OPENED/zh", "CUST_MT_OPENED/en");
     // B1（G12）：新模板键 CUST_IB_NEW_REFERRAL 只在 V11 里插、中英各一行；V11 不碰旧键
     assertThat(s.stream().filter(x -> x.file().equals("V11__portal_lang_ib_referral.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_IB_NEW_REFERRAL/zh", "CUST_IB_NEW_REFERRAL/en");

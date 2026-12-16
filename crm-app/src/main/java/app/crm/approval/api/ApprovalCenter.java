@@ -506,7 +506,26 @@ public class ApprovalCenter {
     // 先判看不看得到（看不到 → 404，和详情一致），再判是不是发起人（看得到、不是发起人 → 403），都在锁业务单之前（🟡1）
     if (pk == null || !visible(r, peek, pk)) throw notFound();
     if (!peek.initiatedByStaff(r.staffId())) throw new BizException(403, "NOT_INITIATOR", "只有发起人能撤回");
-    Locked l = lock(id, r);
+    doWithdraw(lock(id, r), Actor.staff(r.staffId(), r.name()), r.name(), r.ip(), false);
+  }
+
+  /**
+   * 客户撤回自己发起的单（门户；第 2 批改杠杆 AC-15-53、15.7"还没人领取 → 能撤回；已领取 → 不能"）。按类型 + 关联对象找单
+   * （门户不给审批单号）；不是这位客户发起的、没有这张单一律 404。能不能撤和员工撤回同一套判断（处理器的 {@link ApprovalTypeHandler#withdrawableIn}，
+   * 默认只有待领取；领取已过期的先放回再判）。锁顺序同 {@link #withdraw}：处理器先锁业务单，再锁审批单。要在调用方的事务里调。
+   */
+  public void withdrawByCustomer(String type, String refId, long customerId, Actor actor, String ip) {
+    requireTx();
+    Long id = repo.idByRef(type, refId);
+    Approval peek = id == null ? null : repo.peek(id);
+    if (peek == null || kind(peek.type()) == null) throw notFound();
+    if (!Approval.BY_CUSTOMER.equals(peek.initiatorType()) || peek.initiatorId() == null || peek.initiatorId() != customerId) throw notFound();
+    doWithdraw(lock(id, null), actor, actor.name(), ip, true);
+  }
+
+  /** 撤回的共同部分（锁好之后）：状态判断、解除挂起、改状态、交回处理器、审计、结果事件。byCustomer：回应里不带领取的员工名（不给客户看员工姓名） */
+  private void doWithdraw(Locked l, Actor actor, String byName, String ip, boolean byCustomer) {
+    long id = l.a().id();
     Approval a = l.a();
     if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
     if (a.finished()) throw refuse("FINISHED", a);
@@ -516,17 +535,18 @@ public class ApprovalCenter {
       a = repo.lockForUpdate(id);
     }
     if (!l.k().handler().withdrawableIn(a.status())) {
+      if (byCustomer) throw new BizException(409, "NOT_WITHDRAWABLE", Approval.CLAIMED.equals(a.status()) ? "客服已在处理，不能撤回" : "现在不能撤回");
       throw new BizException(409, "NOT_WITHDRAWABLE", Approval.CLAIMED.equals(a.status()) ? a.claimedByName() + " 已领取，不能撤回" : "现在不能撤回",
           a.claimedByName() == null ? Map.of() : Map.<String, Object>of("by", a.claimedByName()));
     }
     LocalDateTime now = now();
     if (Approval.SUSPENDED.equals(a.status())) {
-      for (Suspend s : repo.activeSuspendsForUpdate(id)) repo.removeSuspend(s.id(), r.name(), now);
+      for (Suspend s : repo.activeSuspendsForUpdate(id)) repo.removeSuspend(s.id(), byName, now);
     }
     if (!repo.withdraw(id, a.status(), now)) throw stateChanged();
     l.k().handler().onWithdrawn(a);
-    audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "撤回", Map.of("status", a.status()),
-        Map.of("status", Approval.WITHDRAWN), null, r.ip(), null, false));
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "撤回", Map.of("status", a.status()),
+        Map.of("status", Approval.WITHDRAWN), null, ip, null, false));
     events.publishEvent(finished(l.k(), a, Approval.WITHDRAWN, null, null));
   }
 

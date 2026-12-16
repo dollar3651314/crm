@@ -24,7 +24,13 @@ export interface Account {
   credit: number | string | null;
   /** ACTIVE 正常；别的值都按"已停用"显示 */
   status: string | null;
+  /** 开户时间（UTC，按服务器时区显示）；老账号可能没有 */
   openedAt: string | null;
+  /** 净值、持仓笔数：打开页面时从 MT5 取（后端缓存 10 秒）；交易服务器连不上时都是 null（显示"—"），AC-15-03 */
+  equity?: number | string | null;
+  positions?: number | null;
+  /** 上面两个数取到的时刻（UTC） */
+  liveAt?: string | null;
 }
 
 /** 开户单状态：SENDING 发送中、UNKNOWN 状态不明、MANUAL 待人工、DONE 已开户、REFUSED 未成功（MT5 拒绝 / 人工作废） */
@@ -38,12 +44,17 @@ export interface OpenOrder {
   status: OpenStatus | string;
   login: number | null;
   createdAt: string | null;
+  /** 没成功的原因分类（只有 REFUSED 有）：MT5_REFUSED 交易服务器拒绝、GATEWAY 连不上、VOID 客服核对后作废 */
+  failReason?: 'MT5_REFUSED' | 'GATEWAY' | 'VOID' | string | null;
 }
 
 export interface AccountsView {
   accounts: Account[];
   orders: OpenOrder[];
+  /** 开户暂停：人工开关，或交易服务器连不上（AC-03-06） */
   paused: boolean;
+  /** MT5 服务器名（配置项）；没配是 null，页面不显示这一行 */
+  serverName: string | null;
 }
 
 /** 改杠杆单状态：PENDING 待审、APPROVED 已通过待发、SENDING 发送中、UNKNOWN 不明、MANUAL 待人工、DONE、REFUSED、REJECTED、WITHDRAWN */
@@ -54,6 +65,14 @@ export interface LeverageOrder {
   status: string;
   createdAt: string | null;
   finishedAt: string | null;
+  /** 没改成的原因分类（只有 REFUSED 有，AC-15-06）：MT5_REFUSED 交易服务器拒绝、MANUAL 客服核对后标失败 */
+  failReason?: 'MT5_REFUSED' | 'MANUAL' | string | null;
+  /** 客服驳回时写的原因（只有 REJECTED 有，AC-15-04 b） */
+  rejectReason?: string | null;
+  /** 待审且还没人领取：可以撤回（AC-15-53 a） */
+  withdrawable?: boolean;
+  /** 待审但客服已领取：撤回按钮灰、写"客服已在处理"（AC-15-53 b） */
+  reviewing?: boolean;
 }
 
 /** POST /api/portal/accounts 的回应 */
@@ -83,6 +102,22 @@ export function slotsInUse(v: AccountsView): number {
 
 export function atLimit(v: AccountsView): boolean {
   return slotsInUse(v) >= MT5_ACCOUNT_LIMIT;
+}
+
+/**
+ * "开 MT5 账号"按钮灰不灰：暂停或名额满。开户单还在处理（发送中 / 不明 / 待人工）时照样能再开——
+ * 需求 03 第 3.7 节"状态不明时客户再开一个：允许；状态不明的单占一个名额"（推断，S-Q17），后端也允许；处理中的单已经算进名额。
+ */
+export function openBlocked(v: AccountsView): boolean {
+  return v.paused || atLimit(v);
+}
+
+/**
+ * 改杠杆要不要先弹"保证金会变化"确认框（R-15-03、AC-15-03）：有持仓要；持仓数没取到（交易服务器连不上）也要——
+ * 取不到时按"可能有持仓"处理（最保守）。确定没有持仓（0）才直接提交。
+ */
+export function needsMarginConfirm(a: Pick<Account, 'positions'>): boolean {
+  return a.positions === null || a.positions === undefined || a.positions > 0;
 }
 
 /** 每个登录号还没结束的那张改杠杆单（最新的在前，取第一张） */
@@ -126,7 +161,7 @@ export function money(v: number | string | null | undefined): string {
   return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/** 读交易账号页要的三份数据：账号 + 开户单 + 暂停开关、可选账号类型、改杠杆单。有处理中的单时每 30 秒自动重读 */
+/** 读交易账号页要的三份数据：账号 + 开户单 + 暂停开关 + 服务器名、可选账号类型、改杠杆单。有处理中的单时每 30 秒自动重读 */
 export function useAccounts() {
   const [view, setView] = useState<AccountsView | null>(null);
   const [types, setTypes] = useState<AccountType[]>([]);
@@ -143,7 +178,7 @@ export function useAccounts() {
         api<{ orders: LeverageOrder[] }>('/api/portal/leverage'),
       ]);
       if (!alive.current) return;
-      setView({ accounts: v.accounts ?? [], orders: v.orders ?? [], paused: Boolean(v.paused) });
+      setView({ accounts: v.accounts ?? [], orders: v.orders ?? [], paused: Boolean(v.paused), serverName: v.serverName || null });
       setTypes(t.items ?? []);
       setLev(l.orders ?? []);
       setError(null);

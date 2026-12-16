@@ -159,6 +159,32 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   // 账号的上级 = C（第一段归属）
   expect(sql(`SELECT ib_id FROM ib_account_owner WHERE login = ${login} AND effective_to IS NULL;`)).toBe(ibId);
   await expect(page.getByTestId('open-orders')).toContainText('已开户');
+  // 卡片上有服务器名（compose 默认 crm-mt5-sim）和开户时间
+  await expect(page.getByTestId(`acc-${login}`).getByTestId('acc-server')).toHaveText('crm-mt5-sim');
+  await expect(page.getByTestId(`acc-${login}`).getByTestId('acc-opened-at')).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+  // AC-03-03 通知：客户收到开户站内信和邮件（只写登录号和服务器名，没有密码）；上级 C 收到站内信（打码名，不写登录号），没有邮件
+  const cid = sql(`SELECT id FROM customer WHERE email_lc = ${q(email)};`);
+  const ibCid = sql(`SELECT customer_id FROM ib_node WHERE id = ${ibId};`);
+  expect(sql(`SELECT title_zh FROM customer_notice WHERE customer_id = ${cid} AND event = 'E-08';`)).toBe('MT5 账号已开通');
+  expect(sql(`SELECT body_zh FROM customer_notice WHERE customer_id = ${cid} AND event = 'E-08';`)).toContain(`登录号：${login}，服务器：crm-mt5-sim`);
+  const ibNote = sql(`SELECT body_zh FROM customer_notice WHERE customer_id = ${ibCid} AND event = 'E-08';`);
+  expect(ibNote).toContain('你名下的客户');
+  expect(ibNote).not.toContain(String(login));
+  expect(ibNote).not.toContain('Budi Account');
+  let openedMail = '';
+  await expect
+    .poll(async () => {
+      const m = (await mailsTo(email)).find((x) => x.subject.includes('MT5 交易账号已开通'));
+      openedMail = m ? `${m.subject}\n${m.text}` : '';
+      return openedMail;
+    }, { timeout: 30_000 })
+    .not.toBe('');
+  expect(openedMail).toContain(String(login));
+  expect(openedMail).toContain('crm-mt5-sim');
+  expect(openedMail).not.toMatch(/密码[:：]/);
+  const ibEmail = sql(`SELECT email FROM customer WHERE id = ${ibCid};`);
+  expect((await mailsTo(ibEmail)).filter((x) => x.subject.includes('MT5'))).toEqual([]);
 
   // ⑥ 开户成功卡片里设主密码 Abc12345（AC-03-03）：模拟器认新密码，页面不回显
   const done = page.getByTestId('acc-open-done');
@@ -167,6 +193,13 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   await expect(page.getByTestId('acc-open-done')).toHaveCount(0);
   expect((await simCall('user/check_password', { login, type: 'main', password: 'Abc12345' })).retcode).toBe('0 Done');
   await expect(page.locator('body')).not.toContainText('Abc12345');
+  // AC-03-03：客户收到"主密码已修改"站内信；站内信、发件箱、审计、假邮箱里都查不到这个密码
+  expect(sql(`SELECT title_zh FROM customer_notice WHERE customer_id = ${cid} AND event = 'MT5_PASSWORD';`)).toBe('MT5 主密码已修改');
+  const like = q('%Abc12345%');
+  expect(sql(`SELECT COUNT(*) FROM customer_notice WHERE body_zh LIKE ${like} OR body_en LIKE ${like} OR title_zh LIKE ${like};`)).toBe('0');
+  expect(sql(`SELECT COUNT(*) FROM mail_outbox WHERE body LIKE ${like} OR subject LIKE ${like};`)).toBe('0');
+  expect(sql(`SELECT COUNT(*) FROM audit_log WHERE after_json LIKE ${like} OR extra_json LIKE ${like} OR before_json LIKE ${like};`)).toBe('0');
+  expect((await mailsTo(email)).filter((m) => m.text.includes('Abc12345') || m.subject.includes('Abc12345'))).toEqual([]);
 
   // ⑦ 档内改杠杆 1:200：提示直接修改，提交后卡片显示 1:200，模拟器杠杆 200
   await page.getByTestId(`acc-${login}`).getByTestId('acc-lev-btn').click();
@@ -206,6 +239,9 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
       }
       await page.goto('/accounts');
       await headerFits(page, `${width} ${theme} 中文`);
+      // 手机宽度：导航在底部标签栏（照原型），顶栏不放导航；宽屏相反
+      await expect(page.getByTestId('tabbar')).toBeVisible({ visible: width <= 760 });
+      await expect(page.locator('.ptop .pnav')).toBeVisible({ visible: width > 760 });
       await page.getByTestId(`acc-${login}`).getByTestId('acc-pwd-btn').click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await expectNoLayoutProblems(page, `改密码弹窗 ${width} ${theme}`, { scope: '.ant-modal' });
@@ -224,17 +260,26 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   }
 });
 
-/** 顶栏：LOGO、每个导航项、时区标记、语言按钮都完整在屏幕里，两两不重叠（body 有 overflow-x:hidden，横滑检查看不出顶栏被挤出去） */
+/**
+ * 顶栏 + 底部标签栏：LOGO、每个导航项、时区标记、语言按钮都完整在屏幕里，两两不重叠（body 有 overflow-x:hidden，横滑检查看不出顶栏被挤出去）。
+ * 导航项宽屏在顶栏（.pnav），手机宽度（≤ 760px）在底部标签栏（.tabbar，照原型），只量看得见的那一组；四个导航项必须都看得见。
+ */
 async function headerFits(page: Page, label: string) {
   await expect(page.getByTestId('server-tz')).toBeVisible();
   const boxes = await page.evaluate(() =>
-    [...document.querySelectorAll('.ptop .lg, .ptop .pnav a, .ptop .server-tz, .ptop > .ant-btn')].map((el) => {
-      const r = el.getBoundingClientRect();
-      return { t: (el.textContent ?? '').trim(), l: r.left, r: r.right, top: r.top, b: r.bottom, w: window.innerWidth };
-    }),
+    [...document.querySelectorAll('.ptop .lg, .ptop .pnav a, .ptop .server-tz, .ptop > .ant-btn, .tabbar a')]
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { t: (el.textContent ?? '').trim(), nav: el.matches('.pnav a, .tabbar a'), l: r.left, r: r.right, top: r.top, b: r.bottom, w: window.innerWidth, h: window.innerHeight, shown: r.width > 0 && r.height > 0 };
+      })
+      .filter((x) => x.shown),
   );
   expect(boxes.length, label).toBeGreaterThanOrEqual(7);
-  for (const x of boxes) expect(x.l >= 0 && x.r <= x.w + 0.5, `${label}：顶栏「${x.t}」超出屏幕（${x.l}～${x.r} / ${x.w}）`).toBe(true);
+  expect(boxes.filter((x) => x.nav).length, `${label}：看得见的导航项`).toBe(4);
+  for (const x of boxes) {
+    expect(x.l >= 0 && x.r <= x.w + 0.5, `${label}：顶栏「${x.t}」超出屏幕（${x.l}～${x.r} / ${x.w}）`).toBe(true);
+    expect(x.top >= 0 && x.b <= x.h + 0.5, `${label}：「${x.t}」超出屏幕上下（${x.top}～${x.b} / ${x.h}）`).toBe(true);
+  }
   for (let i = 0; i < boxes.length; i++)
     for (let j = i + 1; j < boxes.length; j++) {
       const a = boxes[i];

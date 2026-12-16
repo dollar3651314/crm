@@ -38,6 +38,8 @@ public enum TemplateKey {
   CUST_KYC_APPROVED("CUST_KYC_APPROVED", Audience.CUSTOMER, "客户：认证通过", "Customer: verification approved", List.of("customerNo"), List.of()),
   CUST_KYC_REJECTED("CUST_KYC_REJECTED", Audience.CUSTOMER, "客户：认证未通过", "Customer: verification not approved", List.of("customerNo", "reason"),
       List.of()),
+  // 开户成功（说明书 32 的 E-08、03 的 3.6 / R-03-13：只写登录号和服务器，不写密码；第 2 批开户缺口，V21 种子）
+  CUST_MT_OPENED("CUST_MT_OPENED", Audience.CUSTOMER, "客户：MT5 账号已开通", "Customer: MT5 account opened", List.of("login", "server"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
       List.of("operator", "action", "category", "email"), List.of());
@@ -91,7 +93,7 @@ public enum TemplateKey {
       case E49_RESET -> TAIL_RESET;
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
-      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED -> TAIL_CUSTOMER;
+      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
@@ -99,7 +101,8 @@ public enum TemplateKey {
 
   /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
   public static final Map<String, Integer> VAR_MAX = Map.ofEntries(Map.entry("reason", 500), Map.entry("perms", 2000), Map.entry("link", 1000),
-      Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8), Map.entry("maskedName", 8));
+      Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8), Map.entry("maskedName", 8),
+      Map.entry("login", 20), Map.entry("server", 64));
   public static final int VAR_MAX_DEFAULT = 200;
 
   /** 预览用的样例值（中文、英文） */
@@ -123,7 +126,9 @@ public enum TemplateKey {
       Map.entry("minutes", List.of("5", "5")),
       Map.entry("customerNo", List.of("C8M3 QZ7K D2X6", "C8M3 QZ7K D2X6")),
       Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")),
-      Map.entry("maskedName", List.of("张**", "Z**")));
+      Map.entry("maskedName", List.of("张**", "Z**")),
+      Map.entry("login", List.of("8000123", "8000123")),
+      Map.entry("server", List.of("Broker-Live", "Broker-Live")));
 
   public final String kind;
   public final Audience audience;

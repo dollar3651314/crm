@@ -10,7 +10,8 @@
     "home": "Home",
     "kyc": "Verification",
     "me": "Me",
-    "accounts": "Accounts"
+    "accounts": "Accounts",
+    "tabLabel": "Bottom menu"
   },
   "common": {
     "retry": "Retry"
@@ -236,7 +237,6 @@
     "count": "Opened {{used}} / {{limit}} (incl. ones being opened; disabled ones not counted)",
     "refresh": "Refresh",
     "open": "Open MT5 account",
-    "opening": "Opening…",
     "limit": "You already have {{limit}} live accounts (the limit). Contact support for more.",
     "none": "No MT5 account yet",
     "noneDesc": "Open a live account; after a deposit you can trade in the MT5 terminal.",
@@ -336,7 +336,31 @@
       "PASSWORD_WEAK": "Use {{min}}–{{max}} characters with at least 1 letter and 1 digit, no spaces",
       "PASSWORD_REJECTED": "MT5 did not accept this password. Nothing changed.",
       "PASSWORD_CHANGE_FAILED": "Not changed yet. Please try again later.",
-      "PASSWORD_TYPE_INVALID": "Choose master or investor password"
+      "PASSWORD_TYPE_INVALID": "Choose master or investor password",
+      "NOT_WITHDRAWABLE": "Support is already handling it, so it cannot be withdrawn",
+      "ORDER_NOT_FOUND": "Nothing to withdraw. Please refresh."
+    },
+    "server": "Server",
+    "equity": "Equity",
+    "positions": "Open positions",
+    "levConfirmTitle": "Your margin will change",
+    "levConfirmBody": "This account has {{n}} open position(s). After changing to 1:{{to}}, the margin they use will change. Submit anyway?",
+    "levConfirmUnknown": "We can't read this account's positions right now. If it has open positions, the margin they use will change at 1:{{to}}. Submit anyway?",
+    "levConfirmOk": "Submit",
+    "withdraw": "Withdraw",
+    "withdrawTitle": "Withdraw the request to change MT5 {{login}} to 1:{{to}}?",
+    "withdrawDesc": "Your leverage stays at 1:{{from}}. You can submit again later.",
+    "withdrawDone": "Withdrawn. You can submit again.",
+    "reviewing": "Support is handling it",
+    "levFail": {
+      "MT5_REFUSED": "The trading server declined the change. Leverage is still 1:{{from}}; you can submit again.",
+      "MANUAL": "Support checked and the change did not go through. Leverage is still 1:{{from}}; you can submit again."
+    },
+    "levRejectReason": "Reason: {{reason}}",
+    "openFail": {
+      "MT5_REFUSED": "The trading server declined it and no account was opened. You can open again (you will get a new login).",
+      "GATEWAY": "We couldn't reach the trading server, so no account was opened. Please try later.",
+      "VOID": "Support checked and it was not opened. The slot is free; you can open again."
     }
   }
 }

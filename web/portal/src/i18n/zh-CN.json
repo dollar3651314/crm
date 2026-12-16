@@ -10,7 +10,8 @@
     "home": "首页",
     "kyc": "认证",
     "me": "我的",
-    "accounts": "交易账号"
+    "accounts": "交易账号",
+    "tabLabel": "底部菜单"
   },
   "common": {
     "retry": "重试"
@@ -236,7 +237,6 @@
     "count": "已开 {{used}} / {{limit}}（含正在开的，已停用的不算）",
     "refresh": "刷新",
     "open": "开 MT5 账号",
-    "opening": "开户处理中…",
     "limit": "已经有 {{limit}} 个真实账号（上限），暂时不能再开。需要更多请联系客服。",
     "none": "还没有 MT5 账号",
     "noneDesc": "开一个真实账号，入金后就能在 MT5 终端交易。",
@@ -336,7 +336,31 @@
       "PASSWORD_WEAK": "密码要 {{min}}～{{max}} 位，至少 1 个字母和 1 位数字，不能有空格",
       "PASSWORD_REJECTED": "密码不符合 MT5 的要求，密码没有改",
       "PASSWORD_CHANGE_FAILED": "暂时没改成，密码没变，请稍后再试",
-      "PASSWORD_TYPE_INVALID": "请选择要改主密码还是只读密码"
+      "PASSWORD_TYPE_INVALID": "请选择要改主密码还是只读密码",
+      "NOT_WITHDRAWABLE": "客服已在处理，不能撤回",
+      "ORDER_NOT_FOUND": "没有可以撤回的申请，请刷新页面"
+    },
+    "server": "服务器",
+    "equity": "净值",
+    "positions": "持仓（笔）",
+    "levConfirmTitle": "改杠杆后保证金会变化",
+    "levConfirmBody": "这个账号现在有 {{n}} 笔持仓。改成 1:{{to}} 后，占用的保证金会跟着变化。确定提交吗？",
+    "levConfirmUnknown": "暂时读不到这个账号的持仓。如果有持仓，改成 1:{{to}} 后占用的保证金会跟着变化。确定提交吗？",
+    "levConfirmOk": "确定提交",
+    "withdraw": "撤回",
+    "withdrawTitle": "撤回 MT5 {{login}} 改成 1:{{to}} 的申请？",
+    "withdrawDesc": "撤回后杠杆还是 1:{{from}}，之后可以重新提交。",
+    "withdrawDone": "已撤回，可以重新提交",
+    "reviewing": "客服已在处理",
+    "levFail": {
+      "MT5_REFUSED": "交易服务器拒绝了这次修改，杠杆还是 1:{{from}}，可以重新提交",
+      "MANUAL": "客服核对后确认没有改成，杠杆还是 1:{{from}}，可以重新提交"
+    },
+    "levRejectReason": "驳回原因：{{reason}}",
+    "openFail": {
+      "MT5_REFUSED": "交易服务器拒绝了这次开户，没有开出账号；可以重新开户（会换一个新的登录号）",
+      "GATEWAY": "暂时连不上交易服务器，这次没有开户；请稍后再试",
+      "VOID": "客服核对后确认没有开成，名额已经释放，可以重新开户"
     }
   }
 }

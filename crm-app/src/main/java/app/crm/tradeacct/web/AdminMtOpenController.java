@@ -46,7 +46,7 @@ public class AdminMtOpenController {
     boolean more = rows.size() > p.size();
     List<Map<String, Object>> items = more ? rows.subList(0, p.size()) : rows;
     String next = more && !items.isEmpty() ? String.valueOf(items.get(items.size() - 1).get("id")) : null;
-    return new Paging.Page<>(items, items.size(), p.size(), next, Map.of("paused", open.paused()));
+    return new Paging.Page<>(items, items.size(), p.size(), next, Map.of("paused", open.manualPaused(), "connected", open.gatewayConnected()));
   }
 
   @PostMapping("/orders/{id}/check")

@@ -116,6 +116,10 @@ crm:
   portal:
     cookie-secure: ${CRM_PORTAL_COOKIE_SECURE:true}
     public-url: ${CRM_PORTAL_URL:}
+  # MT5 服务器名（客户在 MT5 终端里选的那一项，不是密钥）：门户交易账号页、开户成功的站内信和邮件里显示（R-03-13、3.5）。
+  # 没配显示"—"；测试编排 deploy/compose.yml 默认填模拟器的名字
+  mt:
+    server-name: ${CRM_MT5_SERVER_NAME:}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}

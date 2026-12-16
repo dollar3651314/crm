@@ -98,6 +98,12 @@ public class ApprovalRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
+  /** 按类型 + 关联对象找审批单号（门户撤回用；同一个关联对象只建过一张）；没有返回 null */
+  public Long idByRef(String type, String refId) {
+    List<Long> l = jdbc.queryForList("SELECT id FROM approval WHERE type = ? AND ref_id = ? ORDER BY id DESC LIMIT 1", Long.class, type, refId);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
   /** 加锁读审批单（只锁这一行） */
   public Approval lockForUpdate(long id) {
     List<Approval> l = jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.id = ? FOR UPDATE OF a", ApprovalRepo::row, id);

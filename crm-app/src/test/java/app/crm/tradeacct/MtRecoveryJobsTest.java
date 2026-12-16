@@ -89,7 +89,7 @@ class MtRecoveryJobsTest {
   }
 
   @Test
-  @DisplayName("调一次两个定时任务：改杠杆、开户停在发送中超 30 秒的都转不明（开户的号池也跟着转）")
+  @DisplayName("AC-03-53 / AC-15-54 调一次两个定时任务：改杠杆、开户停在发送中超 30 秒的都转不明（开户的号池也跟着转）")
   void jobsRunTheScans() throws Exception {
     String email = "jobs" + System.nanoTime() + "@example.test";
     long cid = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "定时任务用例", null, null, "自然流量", null,
@@ -111,6 +111,7 @@ class MtRecoveryJobsTest {
       jdbc.update("DELETE FROM mt_leverage_order WHERE order_no = 'LEV-T-JOB'");
       jdbc.update("DELETE FROM mt_open_order WHERE order_no = 'OPN-T-JOB'");
       jdbc.update("UPDATE mt_login_pool SET status = 'FREE', reserved_at = NULL, sent_at = NULL, used_at = NULL, void_reason = NULL WHERE login = ?", login);
+      jdbc.update("DELETE FROM customer_notice WHERE customer_id = ?", cid);
       jdbc.update("DELETE FROM customer WHERE id = ?", cid);
     }
   }
