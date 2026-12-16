@@ -20,8 +20,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/ib")
 public class AdminIbController {
-  public record CodeReq(Long ibId, String group) {}
-
   public record OwnerReq(Long ibId, String reason) {}
 
   public record DefaultParentReq(String customerNo, String reason) {}
@@ -30,29 +28,6 @@ public class AdminIbController {
 
   public AdminIbController(IbPromoService service) {
     this.service = service;
-  }
-
-  @NoDataScope("推广码：按 IB 查，IB 由参数指定，不按员工客户范围")
-  @GetMapping("/promo-codes")
-  @RequiresPermission("IB-01")
-  public Paging.Page<Map<String, Object>> codes(@RequestParam(required = false) Long ibId, @RequestParam(required = false) Integer size,
-      @RequestParam(required = false) String after) {
-    var all = service.codes(ibId);
-    return new Paging.Page<>(all, all.size(), all.size(), null, Map.of());
-  }
-
-  @PostMapping("/promo-codes")
-  @RequiresPermission("IB-01")
-  public Map<String, Object> create(@RequestBody CodeReq body, HttpServletRequest req) {
-    if (body == null || body.ibId() == null) throw new app.crm.common.error.BizException(400, "IB_REQUIRED", "要选 IB");
-    return service.createCode(AdminContext.of(req), body.ibId(), body.group());
-  }
-
-  @PostMapping("/promo-codes/{code}/disable")
-  @RequiresPermission("IB-01")
-  public Map<String, Object> disable(@PathVariable String code, HttpServletRequest req) {
-    service.disable(AdminContext.of(req), code);
-    return Map.of("ok", true);
   }
 
   @GetMapping("/accounts/{login}/owner")
@@ -88,7 +63,7 @@ public class AdminIbController {
   }
 
   @PostMapping("/default-parent")
-  @RequiresPermission("IB-02")
+  @RequiresPermission("XT-03")
   public Map<String, Object> setDefaultParent(@RequestBody DefaultParentReq body, HttpServletRequest req) {
     service.setDefaultParent(AdminContext.of(req), body == null ? null : body.customerNo(), body == null ? null : body.reason());
     return Map.of("ok", true);

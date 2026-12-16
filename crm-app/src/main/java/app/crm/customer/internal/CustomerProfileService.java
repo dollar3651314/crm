@@ -5,6 +5,9 @@ import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
 import app.crm.common.web.DataScope;
 import app.crm.common.web.Paging;
+import app.crm.common.time.ClockConfig;
+import app.crm.sales.api.SalesRules;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,10 +26,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class CustomerProfileService {
   private final JdbcTemplate jdbc;
   private final Audit audit;
+  private final SalesRules sales;
+  private final Clock clock;
 
-  public CustomerProfileService(JdbcTemplate jdbc, Audit audit) {
+  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock) {
     this.jdbc = jdbc;
     this.audit = audit;
+    this.sales = sales;
+    this.clock = clock;
   }
 
   /** 当前员工的数据范围：ALL / OWN（TEAM 先按 OWN） */
@@ -71,11 +78,11 @@ public class CustomerProfileService {
       args.add(before);
     }
     if (q != null && !q.isBlank()) {
-      where.append(" AND (c.customer_no LIKE ? OR c.email_lc LIKE ? OR c.name LIKE ?)");
-      String like = "%" + q.strip() + "%";
-      args.add(like);
-      args.add(like);
-      args.add(like);
+      // 🟢4：客户号精确；姓名只做前缀（邮箱只在有 KH-02 时另走专用查询，不在列表模糊搜）
+      String key = q.strip();
+      where.append(" AND (c.customer_no = ? OR c.name LIKE ?)");
+      args.add(key);
+      args.add(key + "%");
     }
     if (status != null && !status.isBlank()) {
       where.append(" AND c.status = ?");
@@ -169,11 +176,11 @@ public class CustomerProfileService {
   @Transactional
   public void addTag(AdminContext ctx, long customerId, List<Long> tagIds) {
     checkScope(ctx, customerId);
-    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime now = ClockConfig.utc(clock);
     for (Long tagId : tagIds) {
       jdbc.update("INSERT IGNORE INTO customer_tag_link (customer_id, tag_id, created_at, created_by) VALUES (?,?,?,?)", customerId, tagId, now, ctx.staffId());
     }
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户", "customer", String.valueOf(customerId), "打标签",
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(customerId), "打标签",
         Map.of(), Map.of("tagIds", tagIds), Map.of(), ctx.ip(), null, false));
   }
 
@@ -181,7 +188,7 @@ public class CustomerProfileService {
   public void removeTag(AdminContext ctx, long customerId, long tagId) {
     checkScope(ctx, customerId);
     jdbc.update("DELETE FROM customer_tag_link WHERE customer_id = ? AND tag_id = ?", customerId, tagId);
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户", "customer", String.valueOf(customerId), "去标签",
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(customerId), "去标签",
         Map.of("tagId", tagId), Map.of(), Map.of(), ctx.ip(), null, false));
   }
 
@@ -192,12 +199,12 @@ public class CustomerProfileService {
     if (text.isEmpty()) throw new BizException(400, "FOLLOW_UP_EMPTY", "跟进内容不能为空");
     if (text.length() > 2000) throw new BizException(400, "FOLLOW_UP_TOO_LONG", "跟进内容最多 2000 字");
     jdbc.update("INSERT INTO customer_follow_up (customer_id, staff_id, content, created_at) VALUES (?,?,?,?)",
-        customerId, ctx.staffId(), text, LocalDateTime.now());
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户", "customer", String.valueOf(customerId), "写跟进",
+        customerId, ctx.staffId(), text, ClockConfig.utc(clock));
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(customerId), "写跟进",
         Map.of(), Map.of("chars", text.length()), Map.of(), ctx.ip(), null, false));
   }
 
-  /** 分配销售 / 批量改销售（XS-04）：写 customer.sales_id，并给每个客户补一段归属流水 */
+  /** 分配销售 / 批量改销售（XS-04）：先锁客户行，按数据范围校验，再让 sales 模块补段（🔴D、🟡11） */
   @Transactional
   public Map<String, Object> assign(AdminContext ctx, List<Long> customerIds, Long salesId, String reason) {
     if (customerIds == null || customerIds.isEmpty()) throw new BizException(400, "CUSTOMER_IDS_EMPTY", "要选客户");
@@ -206,39 +213,37 @@ public class CustomerProfileService {
       Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id = ? AND status = 'ACTIVE'", Integer.class, salesId);
       if (n == null || n == 0) throw new BizException(400, "SALES_NOT_FOUND", "销售不存在或已停用");
     }
-    LocalDateTime now = LocalDateTime.now();
+    List<Long> ids = customerIds.stream().distinct().sorted().toList();
     int changed = 0;
-    for (Long cid : customerIds) {
+    for (Long cid : ids) {
+      jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
+      checkScope(ctx, cid);
       Object raw = jdbc.query("SELECT sales_id FROM customer WHERE id = ?", rs -> rs.next() ? rs.getObject(1) : null, cid);
       Long before = raw == null ? null : ((Number) raw).longValue();
-      int n = jdbc.update("UPDATE customer SET sales_id = ?, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", salesId, ctx.staffId(), now, cid);
-      if (n == 0) continue;
-      jdbc.update("UPDATE sales_assignment_log SET effective_to_mt5_utc = ? WHERE customer_id = ? AND effective_to_mt5_utc IS NULL", now, cid);
-      jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_server, effective_from_offset, created_at) VALUES (?,?,?,?,?,?)",
-          cid, salesId, "ADMIN", now.toLocalDate().toString(), 0, now);
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户", "customer", String.valueOf(cid), "改销售",
+      sales.newSegment(cid, salesId, "ADMIN");
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(cid), "改销售",
           Map.of("salesId", before == null ? "" : before), Map.of("salesId", salesId == null ? "" : salesId), Map.of(), ctx.ip(), reason, true));
       changed++;
     }
     return Map.of("changed", changed);
   }
 
-  /** 离职交接（XS-07）：把 fromStaff 名下所有客户转给 toStaff，记一行交接单 */
+  /** 离职交接（XS-07）：校验接手人在职，按 id 升序锁客户行，再让 sales 模块补段（🔴D、🟡11） */
   @Transactional
   public Map<String, Object> handover(AdminContext ctx, long fromStaff, long toStaff, String reason) {
     if (fromStaff == toStaff) throw new BizException(400, "SAME_STAFF", "交接双方不能是同一个人");
     if (reason == null || reason.strip().isEmpty()) throw new BizException(400, "REASON_REQUIRED", "交接要写原因");
-    LocalDateTime now = LocalDateTime.now();
-    List<Long> ids = jdbc.queryForList("SELECT id FROM customer WHERE sales_id = ?", Long.class, fromStaff);
+    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id=? AND status='ACTIVE'", Integer.class, toStaff);
+    if (active == null || active == 0) throw new BizException(400, "STAFF_NOT_ACTIVE", "接手人不存在或已离职");
+    List<Long> ids = jdbc.queryForList("SELECT id FROM customer WHERE sales_id = ? ORDER BY id", Long.class, fromStaff);
     for (Long cid : ids) {
-      jdbc.update("UPDATE customer SET sales_id = ?, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", toStaff, ctx.staffId(), now, cid);
-      jdbc.update("UPDATE sales_assignment_log SET effective_to_mt5_utc = ? WHERE customer_id = ? AND effective_to_mt5_utc IS NULL", now, cid);
-      jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_server, effective_from_offset, created_at) VALUES (?,?,?,?,?,?)",
-          cid, toStaff, "HANDOVER", now.toLocalDate().toString(), 0, now);
+      jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
+      sales.newSegment(cid, toStaff, "HANDOVER");
     }
+    LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
         fromStaff, toStaff, ids.size(), reason.strip(), ctx.staffId(), now);
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户", "customer_handover", String.valueOf(toStaff), "离职交接",
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer_handover", String.valueOf(toStaff), "离职交接",
         Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", ids.size()), Map.of(), ctx.ip(), reason.strip(), true));
     return Map.of("customers", ids.size(), "fromStaff", fromStaff, "toStaff", toStaff);
   }

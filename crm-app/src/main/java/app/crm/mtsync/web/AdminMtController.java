@@ -61,8 +61,8 @@ public class AdminMtController {
   @RequiresPermission("MT-02")
   public Map<String, Object> syncNow(HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
-    MtSync.Run r = sync.sync("MANUAL");
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "mt_sync_run", String.valueOf(r.id()), "立即同步",
+    MtSync.Run r = service.syncAsync();
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_sync_run", String.valueOf(r.id()), "立即同步",
         Map.of(), Map.of("result", r.result(), "accounts", r.accounts(), "changes", r.changes()),
         Map.of("trigger", "MANUAL"), ClientIp.of(req), null, false));
     Map<String, Object> m = new LinkedHashMap<>();
@@ -73,7 +73,7 @@ public class AdminMtController {
     m.put("symbols", r.symbols());
     m.put("changes", r.changes());
     m.put("error", r.error());
-    if ("FAILED".equals(r.result())) m.put("message", "同步失败：" + r.error());
+    if ("FAILED".equals(r.result())) m.put("message", "同步已在后台开始");
     return m;
   }
 
@@ -218,7 +218,7 @@ public class AdminMtController {
       if (exists == 0) throw new BizException(404, "ALERT_NOT_FOUND", "没有这条提醒");
       return Map.of("ok", true, "already", true);
     }
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "mt_alert", String.valueOf(id), "处理 MT5 提醒",
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_alert", String.valueOf(id), "处理 MT5 提醒",
         Map.of("status", "OPEN"), Map.of("status", "ACK"), Map.of(), ClientIp.of(req), null, false));
     return Map.of("ok", true);
   }

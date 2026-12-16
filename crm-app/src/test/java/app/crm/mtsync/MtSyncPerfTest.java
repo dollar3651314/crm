@@ -26,7 +26,7 @@ import org.springframework.test.context.DynamicPropertySource;
  * B2-8 性能冒烟：4000 个账号连续同步 3 轮，每轮 ≤ 90 秒（技术方案 04-3）。
  * 本机用假网关（只回目录数据）+ 真 MySQL 8.4；真实 MT5 网关的耗时见交付说明。结果打印到 stdout。
  */
-@SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-perf", "mt.gateway.token=test-token", "mt.sync.initial-delay-ms=3600000"})
+@SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-perf", "mt.gateway.token=test-token", "crm.mt.sync-initial-delay-ms=3600000"})
 @ActiveProfiles("test")
 class MtSyncPerfTest {
   static final int ACCOUNTS = 4000;
@@ -125,6 +125,7 @@ class MtSyncPerfTest {
       assertThat(run.result()).isEqualTo("OK");
       assertThat(run.accounts()).isEqualTo(ACCOUNTS);
       assertThat(ms).isLessThan(90_000);
+      assertThat(run.changes()).as("稳定后每轮变更数应为 0").isZero();
     }
   }
 }

@@ -13,6 +13,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -45,6 +48,8 @@ public class MtSyncService implements MtSync {
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final AtomicBoolean running = new AtomicBoolean(false);
+  private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
 
   public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm) {
     this.jdbc = jdbc;
@@ -58,6 +63,43 @@ public class MtSyncService implements MtSync {
 
   @Override
   public Run sync(String trigger) {
+    if (!running.compareAndSet(false, true)) throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
+    try {
+      return syncOnce(trigger);
+    } finally {
+      running.set(false);
+    }
+  }
+
+  /** 后台“立即同步”：只落 RUNNING 记录就返回，真正同步在后台线程（🟡9） */
+  public Run syncAsync() {
+    if (!running.compareAndSet(false, true)) throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
+    LocalDateTime now = ClockConfig.utc(clock);
+    jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES ('MANUAL',?,'RUNNING')", now);
+    long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    async.submit(() -> {
+      try {
+        syncInBackground(runId);
+      } finally {
+        running.set(false);
+      }
+    });
+    return new Run(runId, "MANUAL", 0, 0, 0, 0, "RUNNING", null);
+  }
+
+  private void syncInBackground(long runId) {
+    try {
+      Counters c = tx.execute(st -> syncInTx());
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
+          ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
+    } catch (RuntimeException e) {
+      String msg = safeFailure(e);
+      if (msg.length() > 480) msg = msg.substring(0, 480);
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+    }
+  }
+
+  private Run syncOnce(String trigger) {
     LocalDateTime now = ClockConfig.utc(clock);
     String kind = "MANUAL".equals(trigger) ? "MANUAL" : "SCHEDULE";
     jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES (?,?,?)", kind, now, "RUNNING");
@@ -107,8 +149,10 @@ public class MtSyncService implements MtSync {
           s.symbol(), s.description(), s.path(), s.digits(), now);
     }
     List<MtDirectory.Account> accounts = dir.accounts();
+    List<String> managed = jdbc.queryForList("SELECT DISTINCT mt_group FROM mt_account_type", String.class);
+    if (!managed.isEmpty()) accounts = accounts.stream().filter(a -> managed.contains(a.group())).toList();
     // 第一次同步是建档：只落快照，不把全部老账号当成"刚出现"报一遍
-    boolean first = count("SELECT COUNT(*) FROM mt_account") == 0;
+    boolean first = count("SELECT COUNT(*) FROM mt_sync_run WHERE result='OK'") == 0;
     int changes = 0;
     for (MtDirectory.Account a : accounts) changes += apply(a, now, first);
     return new Counters(accounts.size(), groups.size(), symbols.size(), changes);
@@ -119,19 +163,20 @@ public class MtSyncService implements MtSync {
     Map<String, Object> old = jdbc.query("SELECT group_name, leverage, balance, credit FROM mt_account WHERE login = ?",
         rs -> rs.next() ? row(rs.getString(1), rs.getObject(2), rs.getBigDecimal(3), rs.getBigDecimal(4)) : null, a.login());
     if (old == null) {
+      if (!first) {
+        // 🟡8：不认识的账号不自动建档、不直接告警，写待对账差量（source=RECON），由人工/对账批处理
+        jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT',?,'login',NULL,?,'RECON','LOW','NEW',?)",
+            a.login(), String.valueOf(a.login()), now);
+        return 0;
+      }
       jdbc.update("INSERT INTO mt_account (login, group_name, leverage, balance, credit, status, opened_at, synced_at) VALUES (?,?,?,?,?,?,?,?)",
           a.login(), a.group(), a.leverage(), a.balance(), a.credit(), "ACTIVE", a.openedAt(), now);
-      // 新号：本方刚开的（有 CRM 开户记录）不告警；来路不明的号提示一次（黄）。建档那一轮不报
-      if (!first && consumeLocal("ACCOUNT", a.login(), "login", String.valueOf(a.login())) == null) {
-        record("ACCOUNT", a.login(), "login", null, String.valueOf(a.login()), "MEDIUM", "MT5 出现一个本系统没有记录的账号");
-      }
-      return first ? 0 : 1;
+      return 0;
     }
     int n = 0;
     n += diff("GROUP", a.login(), "group", (String) old.get("group_name"), a.group(), "MEDIUM", "账号组被改");
     n += diff("LEVERAGE", a.login(), "leverage", str(old.get("leverage")), str(a.leverage()), "MEDIUM", "杠杆被改");
-    n += diff("BALANCE", a.login(), "balance", money(old.get("balance")), money(a.balance()), "HIGH", "余额被直接改动");
-    n += diff("CREDIT", a.login(), "credit", money(old.get("credit")), money(a.credit()), "HIGH", "信用被直接改动");
+    // 🔴C：余额、信用只更新快照，不生成变更/提醒（4.2 日对账负责）
     jdbc.update("UPDATE mt_account SET group_name=?, leverage=?, balance=?, credit=?, synced_at=? WHERE login=?",
         a.group(), a.leverage(), a.balance(), a.credit(), now, a.login());
     return n;
@@ -165,7 +210,7 @@ public class MtSyncService implements MtSync {
     if (alert == null) alert = newAlert(kind, severity, login, field, before, after, whatZh, now);
     else jdbc.update("UPDATE mt_alert SET status='OPEN' WHERE id=?", alert.id); // 合并：主人还开着
     jdbc.update("UPDATE mt_change SET alert_id=? WHERE id=?", alert.id, changeId);
-    audit.write(new Entry(Actor.system(), "MT5", "mt_change", String.valueOf(changeId), "记录 MT5 变更",
+    audit.write(new Entry(Actor.system(), "风控", "mt_change", String.valueOf(changeId), "记录 MT5 变更",
         Map.of("before", before == null ? "" : before), Map.of("after", after == null ? "" : after),
         Map.of("kind", kind, "login", login, "severity", severity, "alert", alert.id), null, null, "HIGH".equals(severity)));
   }

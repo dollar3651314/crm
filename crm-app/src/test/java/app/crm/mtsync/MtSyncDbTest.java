@@ -106,40 +106,32 @@ class MtSyncDbTest {
   }
 
   @Test
-  @DisplayName("MT5 外部直接改余额：一条红提醒、变更记录 source=MT5，余额快照跟着更新")
+  @DisplayName("MT5 外部直接改余额：不告警（🔴C 规则：余额走日对账），快照更新")
   void externalBalanceChangeIsHighAlert() {
     dir.accounts.add(acc(8_100_011L, "real\\standard", 100, "1000.00"));
     sync.sync("MANUAL");
     dir.accounts.set(0, acc(8_100_011L, "real\\standard", 100, "1500.00"));
     MtSync.Run r = sync.sync("MANUAL");
-    assertThat(r.changes()).isEqualTo(1);
-    var row = jdbc.queryForMap("SELECT kind, source, severity, before_value, after_value, status FROM mt_change WHERE login=8100011");
-    assertThat(row.get("kind")).isEqualTo("BALANCE");
-    assertThat(row.get("source")).isEqualTo("MT5");
-    assertThat(row.get("severity")).isEqualTo("HIGH");
-    assertThat(row.get("before_value")).isEqualTo("1000");
-    assertThat(row.get("after_value")).isEqualTo("1500");
-    var alert = jdbc.queryForMap("SELECT level, category, status FROM mt_alert");
-    assertThat(alert.get("level")).isEqualTo("HIGH");
-    assertThat(alert.get("category")).isEqualTo("BALANCE");
-    assertThat(alert.get("status")).isEqualTo("OPEN");
+    assertThat(r.changes()).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100011", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class)).isZero();
     assertThat(jdbc.queryForObject("SELECT balance FROM mt_account WHERE login=8100011", BigDecimal.class)).isEqualByComparingTo("1500.00");
   }
 
   @Test
-  @DisplayName("本方操作先记 CRM，同步看到同样变化只认账不告警")
+  @DisplayName("本方改杠杆先记 CRM，同步看到同样变化只认账不告警")
   void localChangeIsAcknowledged() {
     dir.accounts.add(acc(8_100_021L, "real\\standard", 100, "1000.00"));
     sync.sync("MANUAL");
-    sync.noteLocalChange("BALANCE", 8_100_021L, "balance", "1000", "1200", "DEP-261213-000001");
-    dir.accounts.set(0, acc(8_100_021L, "real\\standard", 100, "1200.00"));
+    sync.noteLocalChange("LEVERAGE", 8_100_021L, "leverage", "100", "200", "LEV-261213-000001");
+    dir.accounts.set(0, acc(8_100_021L, "real\\standard", 200, "1000.00"));
     MtSync.Run r = sync.sync("MANUAL");
     assertThat(r.changes()).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class)).isZero();
     var row = jdbc.queryForMap("SELECT source, status, order_ref FROM mt_change WHERE login=8100021");
     assertThat(row.get("source")).isEqualTo("CRM");
     assertThat(row.get("status")).isEqualTo("ACK");
-    assertThat(row.get("order_ref")).isEqualTo("DEP-261213-000001");
+    assertThat(row.get("order_ref")).isEqualTo("LEV-261213-000001");
   }
 
   @Test

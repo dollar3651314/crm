@@ -37,13 +37,30 @@ public class PortalLeverageController {
   @GetMapping
   public Map<String, Object> list() {
     Map<String, Object> m = new LinkedHashMap<>();
-    m.put("orders", service.orders(PortalCustomerId.current(), false, null, 50));
+    // 🔴1：门户不给自增 id / LEV 单号，只给登录号、前后杠杆、状态、时间
+    m.put("orders", service.orders(PortalCustomerId.current(), false, null, 50).stream().map(r -> {
+      Map<String, Object> o = new LinkedHashMap<>();
+      o.put("login", r.get("login"));
+      o.put("from", r.get("from"));
+      o.put("to", r.get("to"));
+      o.put("status", r.get("status"));
+      o.put("createdAt", r.get("createdAt"));
+      o.put("finishedAt", r.get("finishedAt"));
+      return o;
+    }).toList());
     return m;
   }
 
   @PostMapping
   public Map<String, Object> apply(@RequestBody Apply req, HttpServletRequest http) {
-    return service.apply(PortalCustomerId.current(), req.login(), req.leverage(), req.reason(), ClientIp.of(http));
+    Map<String, Object> r = service.apply(PortalCustomerId.current(), req.login(), req.leverage(), req.reason(), ClientIp.of(http));
+    // 🔴1：提交结果只给前后杠杆和状态，不回 orderId / orderNo / approvalId
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("from", r.get("from"));
+    m.put("to", r.get("to"));
+    m.put("status", "PENDING");
+    m.put("message", "已提交，等待审核");
+    return m;
   }
 }
 
@@ -77,7 +94,7 @@ class AdminLeverageController {
   public Map<String, Object> check(@PathVariable long id, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
     Map<String, Object> r = service.check(id);
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "mt_leverage_order", String.valueOf(id), "核对改杠杆结果",
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_leverage_order", String.valueOf(id), "核对改杠杆结果",
         Map.of(), Map.of("status", r.get("status")), Map.of(), ClientIp.of(req), null, true));
     return r;
   }
@@ -88,7 +105,7 @@ class AdminLeverageController {
     AdminContext ctx = AdminContext.of(req);
     String status = body == null ? null : body.get("status");
     service.manual(id, status);
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "mt_leverage_order", String.valueOf(id), "人工标改杠杆结果",
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_leverage_order", String.valueOf(id), "人工标改杠杆结果",
         Map.of(), Map.of("status", status == null ? "" : status.toUpperCase()), Map.of(), ClientIp.of(req), null, true));
     return Map.of("ok", true);
   }

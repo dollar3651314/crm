@@ -54,7 +54,7 @@ public class AdminMtOpenController {
   public Map<String, Object> check(@PathVariable long id, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
     Map<String, Object> r = open.check(id);
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "mt_open_order", String.valueOf(id), "核对开户结果",
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_open_order", String.valueOf(id), "核对开户结果",
         Map.of(), Map.of("status", r.get("status")), Map.of(), ClientIp.of(req), null, true));
     return r;
   }
@@ -65,20 +65,21 @@ public class AdminMtOpenController {
     AdminContext ctx = AdminContext.of(req);
     String status = body == null ? null : body.get("status");
     open.manual(id, status);
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "mt_open_order", String.valueOf(id), "人工标开户结果",
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_open_order", String.valueOf(id), "人工标开户结果",
         Map.of(), Map.of("status", status == null ? "" : status.toUpperCase()), Map.of("source", "人工核对"), ClientIp.of(req), null, true));
     return Map.of("ok", true);
   }
 
   @PostMapping("/pause")
-  @RequiresPermission("SP-04")
+  @RequiresPermission("XT-05")
   public Map<String, Object> pause(@RequestBody Map<String, Object> body, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
     boolean paused = body != null && Boolean.parseBoolean(String.valueOf(body.get("paused")));
     String reason = body == null || body.get("reason") == null ? "" : String.valueOf(body.get("reason")).strip();
+    if (reason.isEmpty()) throw new app.crm.common.error.BizException(400, "REASON_REQUIRED", "暂停/恢复开户要写原因");
     open.setPaused(paused, ctx.staffId());
-    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "MT5", "sys_param", MtOpenService.PAUSE_KEY, paused ? "暂停开户" : "恢复开户",
-        Map.of(), Map.of("paused", paused), Map.of(), ClientIp.of(req), reason.isEmpty() ? null : reason, true));
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "sys_param", MtOpenService.PAUSE_KEY, paused ? "暂停开户" : "恢复开户",
+        Map.of(), Map.of("paused", paused), Map.of("reason", reason), ClientIp.of(req), reason, true));
     return Map.of("paused", paused);
   }
 }

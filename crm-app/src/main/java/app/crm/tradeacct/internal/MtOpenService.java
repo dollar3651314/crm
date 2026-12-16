@@ -45,10 +45,11 @@ public class MtOpenService {
   static final int LEV_MIN = 1;
   static final int LEV_MAX = 2000;
   /** 发了超过这么久还没结果，当作不明（技术方案 4.3 的启动扫描） */
-  static final int STALE_SECONDS = 60;
+  static final int STALE_SECONDS = 30;
 
   private final JdbcTemplate jdbc;
   private final LoginPool pool;
+  private final AccountTypeService types;
   private final Customers customers;
   private final MtGatewayClient gateway;
   private final MtSync sync;
@@ -58,10 +59,11 @@ public class MtOpenService {
   private final TransactionTemplate tx;
   private final SecureRandom random = new SecureRandom();
 
-  public MtOpenService(JdbcTemplate jdbc, LoginPool pool, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
+  public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
       Audit audit, Clock clock, PlatformTransactionManager txm) {
     this.jdbc = jdbc;
     this.pool = pool;
+    this.types = types;
     this.customers = customers;
     this.gateway = gateway;
     this.sync = sync;
@@ -74,37 +76,51 @@ public class MtOpenService {
   /** 开户结果：password 只在成功时给一次，之后任何接口都不返回 */
   public record Result(long orderId, String orderNo, Long login, String password, String status, String error) {}
 
+  /** 门户开户：只选账号类型，组由类型决定，杠杆必须在档位内（第 2 轮 🔴B） */
+  public Result openByType(long customerId, String typeCode, Integer leverage, String ip) {
+    int lev = leverage == null ? 100 : leverage;
+    AccountTypeService.Type t = types.resolveForOpen(typeCode, lev);
+    return doOpen(customerId, t.group(), lev, t.code(), ip);
+  }
+
+  /** 旧入口：后台/测试直接指定组（不校验类型）；门户走 {@link #openByType} */
   public Result open(long customerId, String group, Integer leverage, String ip) {
+    return doOpen(customerId, group, leverage == null ? 100 : leverage, null, ip);
+  }
+
+  private Result doOpen(long customerId, String group, int lev, String typeCode, String ip) {
     String g = group == null ? "" : group.strip();
     if (g.isEmpty() || g.length() > 64) throw new BizException(400, "GROUP_REQUIRED", "请选择账号类型");
-    int lev = leverage == null ? 100 : leverage;
     if (lev < LEV_MIN || lev > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 2000 之间");
     if (paused()) throw new BizException(409, "MT_OPEN_PAUSED", "开户暂时关闭，请稍后再试或联系客服");
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
+    if (banned(customerId)) throw new BizException(409, "MT_OPEN_BANNED", "风控禁止开新账号，请联系客服");
+    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE customer_id=? AND status='ACTIVE'", Integer.class, customerId);
+    if (active != null && active >= 5) throw new BizException(409, "ACCOUNT_LIMIT", "每个客户最多 5 个交易账号");
 
     // 🟡1：单号在开户事务外取（DocNo 分配不占业务事务连接），事务内只写单
     String no = docNo.next(DocNo.Type.OPN, ServerTime.serverDay(clock.instant()));
-    Pending p = tx.execute(st -> create(customerId, g, lev, c.email(), no));
+    Pending p = tx.execute(st -> create(customerId, g, lev, c.email(), no, typeCode));
     Result r = send(p, c.email());
-    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, actorName(c)), "MT5", "mt_open_order", String.valueOf(p.id()), "开户",
+    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, actorName(c)), "风控", "mt_open_order", String.valueOf(p.id()), "开户",
         Map.of(), Map.of("login", p.login(), "group", g, "leverage", lev, "status", r.status()),
         Map.of("orderNo", p.no(), "error", r.error() == null ? "" : r.error()), ip, null, true));
     return r;
   }
 
-  private record Pending(long id, String no, long login, String group, int leverage) {}
+  private record Pending(long id, String no, long login, String group, int leverage, String typeCode) {}
 
   /** 事务一：开户单 + 占号，提交后才允许调 MT5；单号由调用方在事务外取好（🟡1） */
-  private Pending create(long customerId, String group, int leverage, String email, String no) {
+  private Pending create(long customerId, String group, int leverage, String email, String no, String typeCode) {
     long login = pool.claimReserved();
     pool.markSent(login);
     LocalDateTime now = ClockConfig.utc(clock);
-    jdbc.update("INSERT INTO mt_open_order (order_no, customer_id, group_name, leverage, status, login, created_at, sent_at)"
-        + " VALUES (?,?,?,?,?,?,?,?)", no, customerId, group, leverage, "SENDING", login, now, now);
+    jdbc.update("INSERT INTO mt_open_order (order_no, customer_id, group_name, leverage, status, login, created_at, sent_at, account_type_code)"
+        + " VALUES (?,?,?,?,?,?,?,?,?)", no, customerId, group, leverage, "SENDING", login, now, now, typeCode);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-    return new Pending(id, no, login, group, leverage);
+    return new Pending(id, no, login, group, leverage, typeCode);
   }
 
   /** 事务二之外：调 MT5，再按结果落库（每段落一个短事务） */
@@ -138,6 +154,7 @@ public class MtOpenService {
         jdbc.update("UPDATE mt_open_order SET status='DONE', retcode=?, finished_at=? WHERE id=?", r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markUsed(p.login());
         sync.upsertLocalAccount(p.login(), customerIdOf(p.id()), p.group(), p.leverage());
+        writeOwnerSegment(p.login(), customerIdOf(p.id()));
         sync.noteLocalChange("ACCOUNT", p.login(), "login", null, String.valueOf(p.login()), p.no());
       });
       return new Result(p.id(), p.no(), p.login(), password, "DONE", null);
@@ -160,6 +177,22 @@ public class MtOpenService {
     });
     log.warn("开户结果不明：单 {} 登录号 {}，{}", p.no(), p.login(), why);
     return new Result(p.id(), p.no(), p.login(), null, "UNKNOWN", why);
+  }
+
+  /** 开户成功后按客户的上级 IB 写当前归属段（🟡3 / 🔴D 共用段写法） */
+  private void writeOwnerSegment(long login, long customerId) {
+    Long ib = jdbc.query("SELECT parent_ib_id FROM customer WHERE id=?", rs -> rs.next() ? rs.getObject(1, Long.class) : null, customerId);
+    if (ib == null) return;
+    LocalDateTime now = ClockConfig.utc(clock);
+    Integer has = jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=? AND effective_to IS NULL", Integer.class, login);
+    if (has != null && has > 0) return;
+    jdbc.update("INSERT INTO ib_account_owner (login, ib_id, effective_from, effective_to, created_at) VALUES (?,?,?,NULL,?)", login, ib, now, now);
+  }
+
+  /** 风控禁开：sys_param 里按客户单独置 1（风控批次前的最小实现） */
+  private boolean banned(long customerId) {
+    List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), "MT_OPEN_BANNED_" + customerId);
+    return !v.isEmpty() && "1".equals(v.get(0));
   }
 
   private long customerIdOf(long orderId) {
@@ -238,7 +271,7 @@ public class MtOpenService {
         tx.executeWithoutResult(st -> {
           jdbc.update("UPDATE mt_open_order SET status='UNKNOWN', error_code='SENDING_TIMEOUT', checked_at=? WHERE id=? AND status='SENDING'",
               ClockConfig.utc(clock), id);
-          pool.markUnknown(login, "发送后超 60 秒没有结果");
+          pool.markUnknown(login, "发送后超 30 秒没有结果");
         });
         n++;
       } catch (RuntimeException e) {
@@ -267,7 +300,7 @@ public class MtOpenService {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong(1));
           m.put("orderNo", rs.getString(2));
-          m.put("group", rs.getString(3));
+          m.put("type", rs.getString(3));
           m.put("leverage", rs.getInt(4));
           m.put("status", rs.getString(5));
           m.put("login", rs.getObject(6));

@@ -15,6 +15,7 @@ CREATE TABLE mt_open_order (
   order_no    VARCHAR(24)     NOT NULL COMMENT '开户单号 OPN-服务器日-序号',
   customer_id BIGINT UNSIGNED NOT NULL,
   group_name  VARCHAR(64)     NOT NULL COMMENT '开户组（账号类型）',
+  account_type_code VARCHAR(32) NULL COMMENT '开户时选的账号类型（V19 的类型码）',
   leverage    INT             NOT NULL,
   status      VARCHAR(24)     NOT NULL COMMENT 'SENDING 发送中 / DONE 已开户 / REFUSED 明确拒绝 / UNKNOWN 状态不明 / MANUAL 待人工',
   login       BIGINT UNSIGNED NULL COMMENT 'MT5 登录号（预留即写，失败作废）',

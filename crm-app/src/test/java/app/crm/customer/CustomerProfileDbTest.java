@@ -139,7 +139,7 @@ class CustomerProfileDbTest {
   @Test
   @DisplayName("分配销售写归属流水；离职交接整批转并记交接单")
   void assignAndHandover() {
-    service.assign(ctx(allStaff, "XS-04"), List.of(c1), otherStaff, "补分配");
+    service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), otherStaff, "补分配");
     assertThat(((Number) jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c1)).longValue()).isEqualTo(otherStaff);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id=? AND effective_to_mt5_utc IS NULL", Integer.class, c1)).isEqualTo(1);
 

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import app.crm.admin.api.AdminContext;
 import app.crm.common.error.BizException;
 import app.crm.customer.internal.IbPromoService;
+import app.crm.ib.api.PromoCodes;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Set;
@@ -18,18 +19,19 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
-/** B2-6：推广码生成/停用/落地页、组校验、账号归属分段。 */
+/** B2-6：推广码沿用 ib 模块、账号归属走审批、默认上级。 */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-ib")
 @ActiveProfiles("test")
 class IbPromoDbTest {
   @Autowired
   IbPromoService service;
   @Autowired
+  PromoCodes promoCodes;
+  @Autowired
   JdbcTemplate jdbc;
 
   long ibNodeId;
   long ibCustomer;
-  String code;
 
   @BeforeEach
   void setUp() {
@@ -48,7 +50,7 @@ class IbPromoDbTest {
   }
 
   private void clean() {
-    jdbc.update("DELETE FROM promo_code");
+    jdbc.update("DELETE FROM ib_owner_request");
     jdbc.update("DELETE FROM ib_account_owner");
     jdbc.update("DELETE FROM mt_account WHERE login = 8300001");
     jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE customer_no LIKE 'KH-IB-%'");
@@ -68,41 +70,42 @@ class IbPromoDbTest {
   }
 
   @Test
-  @DisplayName("生成推广码：IB+8 位十六进制、可重复取；落地页返回 IB 与组")
-  void createAndPage() {
-    Map<String, Object> r = service.createCode(ctx(), ibNodeId, "real\\standard");
-    code = (String) r.get("code");
+  @DisplayName("推广码沿用 ib_node.promo_code：IB+8 位十六进制，停用 IB 即无效")
+  void promoCodeComesFromIbNode() {
+    String code = promoCodes.codeFor(ibNodeId);
     assertThat(code).matches("IB[0-9A-F]{8}");
-    Map<String, Object> page = service.promoPage(code.toLowerCase());
-    assertThat(page.get("ibId")).isEqualTo(ibNodeId);
-    assertThat(page.get("group")).isEqualTo("real\\standard");
-    assertThat(page.get("link")).isEqualTo("/r/" + code);
+    assertThat(promoCodes.resolve(code)).isPresent();
+    jdbc.update("UPDATE ib_node SET status='DISABLED' WHERE id=?", ibNodeId);
+    assertThat(promoCodes.resolve(code)).isEmpty();
   }
 
   @Test
-  @DisplayName("停用后落地页 404；组不匹配拒绝")
-  void disableAndGroup() {
-    code = (String) service.createCode(ctx(), ibNodeId, "real\\standard").get("code");
-    assertThatThrownBy(() -> service.resolve(code, "real\\ecn"))
-        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("PROMO_GROUP_MISMATCH"));
-    service.disable(ctx(), code);
-    assertThatThrownBy(() -> service.promoPage(code))
-        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("PROMO_CODE_NOT_FOUND"));
+  @DisplayName("换归属只建 PENDING 审批，不改现有段")
+  void ownerNeedsApproval() {
+    service.assignOwner(ctx(), 8_300_001L, ibNodeId, "首挂");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_owner_request WHERE status='PENDING'", Integer.class)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001", Integer.class)).isZero();
   }
 
   @Test
-  @DisplayName("账号归属：换 IB 关旧段开新段，历史保留")
+  @DisplayName("归属审批通过：关旧段开新段，历史保留")
   void ownerSegments() {
     long second = customer("KH-IB-0002", "ib2@example.test");
     jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, status, became_ib_at_utc, created_at) VALUES (?,?,2,'ACTIVE',?,?)",
         second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
     long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
-
-    service.assignOwner(ctx(), 8_300_001L, ibNodeId, "首挂");
-    service.assignOwner(ctx(), 8_300_001L, secondNode, "换上级");
+    long first = request(8_300_001L, ibNodeId);
+    service.applyOwner(first, 8_300_001L, ibNodeId);
+    long next = request(8_300_001L, secondNode);
+    service.applyOwner(next, 8_300_001L, secondNode);
     assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(secondNode);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001", Integer.class)).isEqualTo(2);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001 AND effective_to IS NULL", Integer.class)).isEqualTo(1);
+  }
+
+  private long request(long login, long ib) {
+    jdbc.update("INSERT INTO ib_owner_request (login, ib_id, status, reason, created_at) VALUES (?,?,'PENDING','测试',?)", login, ib, LocalDateTime.now());
+    return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
   }
 
   @Test
