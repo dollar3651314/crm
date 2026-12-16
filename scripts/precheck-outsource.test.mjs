@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PASS, FAIL, MANUAL, SKIP, context, checkBaseline, checkExisting, checkMigrationNumbers, checkImages, checkForbidden, checkCompletion,
   checkAuditFilters, checkLoosened, checkSecrets, checkCommits, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
-  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments,
+  runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments, invocation,
 } from './precheck-outsource.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -242,6 +242,22 @@ test('不许碰（2026-12-16 第 3 批起外包做页面）：页面代码通过
   for (const f of ['web/admin/package.json', 'web/portal/tsconfig.json', 'web/admin/src/adminParams.test.ts', 'web/admin/src/config/auditLabels.json', 'web/shell/tokens.css']) {
     assert.equal(checkForbidden(fixture({ head: { [f]: 'x' } })).status, MANUAL, f);
   }
+});
+test('绕过（PR #44 审查 🔴1）：前端机器检查、.npmrc、.env 不通过；安全相关前端代码要人工确认；页面里加 @ts-nocheck / eslint-disable 不通过', () => {
+  for (const f of ['web/admin/src/config/limits.test.tsx', 'web/admin/src/examplesBuild.test.ts', 'web/portal/src/theme.test.ts', 'web/admin/.npmrc', 'web/portal/.env.production']) {
+    const r = checkForbidden(fixture({ head: { [f]: 'x' } }));
+    assert.equal(r.status, FAIL, f);
+  }
+  for (const f of ['web/portal/src/lib/safeNext.ts', 'web/admin/src/auth/me.ts', 'web/portal/src/session.tsx']) assert.equal(checkForbidden(fixture({ head: { [f]: 'x' } })).status, MANUAL, f);
+  for (const line of ['// @ts-nocheck', '/* eslint-disable */', 'const a = 1; // @ts-ignore', '// @ts-expect-error']) {
+    const r = checkLoosened(fixture({ head: { 'web/admin/src/pages/FundsPage.tsx': `${line}\nexport const x = 1;\n` } }));
+    assert.equal(r.status, FAIL, line);
+    assert.match(text(r), /关掉类型 \/ lint 检查/, line);
+  }
+});
+test('预检调 check-migrations 带 --outsource（PR #44 审查 🔴2：外包用预留号不被当成我方分支拦）', () => {
+  const ctx = fixture({ head: {} });
+  assert.ok(invocation(ctx, 'scripts/check-migrations.mjs').args.includes('--outsource'));
 });
 test('不许碰：清单写法（目录、*、**、精确）', () => {
   assert.ok(matchForbidden('web/', 'web/a/b.ts'));

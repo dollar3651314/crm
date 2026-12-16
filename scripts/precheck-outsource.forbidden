@@ -17,6 +17,29 @@ web/admin/src/testsupport/
 web/portal/src/test/
 web/admin/src/config/jsonFormat.test.ts
 web/portal/src/formNoValidate.test.ts
+# PR #44 审查 🔴1：同一类的前端机器检查（前后端上限一致 C108、驳回清单比对、示例页不进生产构建、主题对比度、客户号格式、站内跳转白名单）
+web/admin/src/config/limits.test.tsx
+web/admin/src/config/kycReject.test.ts
+web/admin/src/examplesBuild.test.ts
+web/admin/src/serverTime.test.ts
+web/portal/src/config/limits.test.ts
+web/portal/src/config/kycItems.test.ts
+web/portal/src/theme.test.ts
+web/portal/src/lib/customerNo.test.ts
+web/portal/src/lib/safeNext.test.ts
+# 包管理和构建环境：.npmrc 能换源、.env* 能改构建时的配置
+**/.npmrc
+**/.env
+**/.env.*
+# 安全相关的前端代码：改了要我方看（开放跳转、XSS、会话、上传、菜单权限）
+? web/portal/src/lib/safeNext.ts
+? web/admin/src/safeText.tsx
+? web/admin/src/api.ts
+? web/portal/src/api.ts
+? web/admin/src/auth/
+? web/portal/src/session.tsx
+? web/portal/src/kycUpload.ts
+? web/admin/src/config/menu.ts
 ? web/*/package.json
 ? web/*/package-lock.json
 ? web/*/tsconfig*.json

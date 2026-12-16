@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkSql, checkImmutable, tokenize, byVersion, fileNameProblem, checkReserved } from './check-migrations.mjs';
+import { checkSql, checkImmutable, tokenize, byVersion, fileNameProblem, checkReserved, checkNewerThanBase } from './check-migrations.mjs';
 
 const ok = (sql) => assert.deepEqual(checkSql('V2.sql', sql), [], sql);
 const bad = (sql, re) => {
@@ -319,4 +319,9 @@ test('绕过：我方用预留号、用比没合进来的预留号更大的号�
   // 分支名里带 outsource 但不是 outsource/ 开头的不算外包
   assert.match(checkReserved(base21, now('V22__x.sql'), RES, 'claude/outsource/x').join('\n'), /V22 预留/);
   assert.equal(checkReserved(base21, now('V22__x.sql'), RES, '').length, 1);
+});
+test('绕过：新迁移版本小于基准最大版本（V22 合进来后加 V21_1）拦；大于的放行', () => {
+  const base = new Set(['V21__a.sql', 'V22__b.sql']);
+  assert.match(checkNewerThanBase(base, new Set([...base, 'V21_1__x.sql'])).join('\n'), /V21_1__x\.sql：新迁移的版本要大于基准上最大的 V22__b\.sql/);
+  assert.deepEqual(checkNewerThanBase(base, new Set([...base, 'V23__x.sql'])), []);
 });

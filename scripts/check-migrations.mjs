@@ -448,6 +448,14 @@ export function checkReserved(baseNames, nowNames, reserved, headRef) {
   return out;
 }
 
+/** 新加的迁移版本必须大于基准上最大的版本（PR #44 审查 🟡1：V22 合进来后再加 V21_1 会让 Flyway 乱序，测试服启动失败）。所有分支都管 */
+export function checkNewerThanBase(baseNames, nowNames) {
+  const old = [...baseNames].filter((f) => /^V\d/.test(f)).sort(byVersion);
+  const top = old[old.length - 1];
+  if (!top) return [];
+  return [...nowNames].filter((f) => !baseNames.has(f) && /^V\d/.test(f) && byVersion(f, top) < 0).map((f) => `${f}：新迁移的版本要大于基准上最大的 ${top}（Flyway 不许乱序）`);
+}
+
 /** 基准上的迁移文件。取不到 ref 直接抛错（CI 失败）；ref 上确实没有这个目录才返回 null。 */
 function baseFiles(ref, dir) {
   const rel = relative(ROOT, dir).split('\\').join('/');
@@ -469,6 +477,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const args = process.argv.slice(2);
   const bi = args.indexOf('--base-ref');
   const ref = bi >= 0 ? args.splice(bi, 2)[1] : null;
+  const oi = args.indexOf('--outsource');
+  const outsource = oi >= 0 && Boolean(args.splice(oi, 1));
   const dir = args[0] ? resolve(args[0]) : DEFAULT_DIR;
   if (!existsSync(dir)) {
     console.log(`没有迁移目录：${dir}`);
@@ -484,9 +494,20 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     if (base === null) console.log(`${ref} 上还没有迁移目录，这次不查"已有迁移不能改"`);
     else {
       problems.push(...checkImmutable(base, now));
-      const rf = join(dirname(dir), 'migration-reserved.json');
-      const reserved = existsSync(rf) ? JSON.parse(readFileSync(rf, 'utf8')).reserved ?? {} : {};
-      const head = process.env.GITHUB_HEAD_REF || execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+      problems.push(...checkNewerThanBase(new Set(base.keys()), new Set(now.keys())));
+      // 预留表读基准上的那份（PR #44 审查 🟡2：同一个 PR 里删预留项再占号骗不过）；工作区改了表只提示
+      const rel = relative(ROOT, join(dirname(dir), 'migration-reserved.json')).split('\\').join('/');
+      let baseTable = null;
+      try {
+        baseTable = execFileSync('git', ['show', `${ref}:${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      } catch {
+        baseTable = null;
+      }
+      const rf = join(ROOT, rel);
+      const table = baseTable ?? (existsSync(rf) ? readFileSync(rf, 'utf8') : null);
+      if (baseTable !== null && existsSync(rf) && readFileSync(rf, 'utf8') !== baseTable) console.log(`注意：本分支改了 ${rel}，这次按 ${ref} 上的那份查；改预留表要通知外包新号`);
+      const reserved = table ? JSON.parse(table).reserved ?? {} : {};
+      const head = outsource ? 'outsource/precheck' : process.env.GITHUB_HEAD_REF || execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
       problems.push(...checkReserved(new Set(base.keys()), new Set(now.keys()), reserved, head));
     }
   }
