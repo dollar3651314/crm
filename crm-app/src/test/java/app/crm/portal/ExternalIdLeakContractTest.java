@@ -119,6 +119,13 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     return jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, id);
   }
 
+  /** 某个 MT5 账号"改 MT5 主密码 / 只读密码"的审计条数（result 不为空时只数这个结果的） */
+  long mtPasswordAudits(long login, String result) {
+    String sql = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_account' AND object_id = ? AND action IN ('改 MT5 主密码', '改 MT5 只读密码')";
+    if (result == null) return jdbc.queryForObject(sql, Long.class, String.valueOf(login));
+    return jdbc.queryForObject(sql + " AND JSON_UNQUOTE(JSON_EXTRACT(after_json, '$.result')) = ?", Long.class, String.valueOf(login), result);
+  }
+
   @Test
   @DisplayName("C162 B0 编号泄露契约：门户每个接口（正常 + 出错）、响应头、邮件、站内信里没有内部 id、日期序号编号、别人的客户号")
   void 对外不出现可推算的编号() throws Exception {
@@ -276,8 +283,8 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         + " WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id = ? AND login IS NOT NULL)", ib);
 
     // 改杠杆两条路都走一遍：档位内直接发（STANDARD 的 200），档位外进审批（300）。两个账号，免得第一张单没结束挡住第二张
-    // 审批路径的发起人姓名还是直接用 c.name()（第 2 轮 🔴I 只修了审计），没姓名会 500——已记给审查，这里先给 IB 补个姓名
-    jdbc.update("UPDATE customer SET name = ? WHERE id = ? AND name IS NULL", "编号契约IB", ib);
+    // 种子客户没填姓名：审批发起人按客户号兜底（第 3 轮 🔴I），不再给 IB 补姓名
+    assertThat(jdbc.queryForObject("SELECT name FROM customer WHERE id = ?", String.class, ib)).as("IB 没填姓名").isNull();
     long mtLogin = 9_000_000L + Math.floorMod(System.nanoTime(), 900_000L);
     long mtLogin2 = mtLogin + 1;
     for (long l : List.of(mtLogin, mtLogin2)) {
@@ -295,6 +302,31 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         Long.class, mtLogin2)).as("档位外的进了审批").isEqualTo(1L);
     call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
     err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
+    // 有账号快照后再查一次账号列表（账号行要出现，且只带类型代码 / 名称，不带 MT5 组名）
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.accounts[?(@.login == " + mtLogin + ")].type").value("STANDARD"));
+
+    // CU-08 改 MT5 密码：别人的 / 不存在的登录号 404，类型不对、密码太弱 400；本人账号在测试里没网关 → 502，照样扫回应
+    // 被拒的 4 次都在调网关之前：不记审计（只有真去改了才记，成功失败都记）
+    String pw = "/api/portal/accounts/%d/password";
+    long pwBefore = mtPasswordAudits(mtLogin, null);
+    long otherBefore = mtPasswordAudits(1L, null);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(1L), Map.of("type", "main", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(mtPasswordAudits(1L, null)).as("别人的 / 不存在的账号：不记审计").isEqualTo(otherBefore);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "trade", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("类型不对：不记审计").isEqualTo(pwBefore);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "main", "password", "short"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("密码太弱：不记审计").isEqualTo(pwBefore);
+    err("POST /api/portal/accounts/{login}/password", null, postJson(pw.formatted(mtLogin), Map.of("type", "main", "password", "Abcdef12")))
+        .andExpect(status().isUnauthorized());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("没登录：不记审计").isEqualTo(pwBefore);
+    long failedBefore = mtPasswordAudits(mtLogin, "FAILED");
+    call("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "investor", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().is5xxServerError());
+    assertThat(mtPasswordAudits(mtLogin, "FAILED")).as("真去改了（这里没配网关、没改成）：记一条结果 FAILED 的审计").isEqualTo(failedBefore + 1);
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
@@ -324,6 +356,15 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
       for (var m : mailsTo(e.getKey())) scanMail("mail→" + who, e.getKey(), decoded(m), e.getValue(), nos, found);
       for (var n : jdbc.queryForList("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ?", e.getValue())) {
         for (Object v : n.values()) LeakScan.scanText("notice→" + who, String.valueOf(v), e.getValue(), nos, found);
+      }
+    }
+    // B2-3：门户不出现 MT5 组名（原样或 JSON 转义后的反斜杠），只给我方的类型代码 / 名称
+    List<String> groups = jdbc.queryForList("SELECT mt_group FROM mt_account_type UNION SELECT group_name FROM mt_account WHERE customer_id = ?", String.class, ib);
+    assertThat(groups).as("有组名可查").isNotEmpty();
+    for (Call c : calls) {
+      String body = c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+      for (String g : groups) {
+        assertThat(body).as(c.endpoint() + " 回应里不能有 MT5 组名 " + g).doesNotContain(g).doesNotContain(g.replace("\\", "\\\\"));
       }
     }
     Set<String> unexpected = new TreeSet<>(found);

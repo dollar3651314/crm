@@ -53,4 +53,25 @@ class AccountTypeDbTest {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account_type WHERE code='T_PRO' AND name_zh='专业'", Integer.class)).isGreaterThanOrEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='mt_account_type' AND object_id='T_PRO'", Integer.class)).isGreaterThanOrEqualTo(1);
   }
+
+  @Test
+  @DisplayName("🔴B：种子里可见的类型，组名都是 mt5-sim 认的组、档位都在 1～1000；组对不上的种子不可见；超管存 2000 档被拒")
+  void seedsMatchSimulator() throws Exception {
+    Set<String> simGroups = RepoFiles.simGroups();
+    assertThat(simGroups).as("mt5-sim 的组").contains("real\\standard");
+    var seeds = jdbc.queryForList("SELECT code, mt_group, leverage_tiers, CAST(visible AS SIGNED) AS visible FROM mt_account_type WHERE code NOT LIKE 'T_%'");
+    assertThat(seeds).as("有种子").isNotEmpty();
+    for (var r : seeds) {
+      String code = (String) r.get("code");
+      boolean visible = ((Number) r.get("visible")).intValue() == 1;
+      for (String t : ((String) r.get("leverage_tiers")).split(",")) {
+        assertThat(Integer.parseInt(t.trim())).as(code + " 的档位").isBetween(1, 1000);
+      }
+      if (!simGroups.contains((String) r.get("mt_group"))) assertThat(visible).as(code + " 的组 mt5-sim 没有：不能可见").isFalse();
+    }
+    assertThat(seeds).as("至少有一个可见类型").anySatisfy(r -> assertThat(((Number) r.get("visible")).intValue()).isEqualTo(1));
+    assertThatThrownBy(() -> service.save(ctx(), "T_BIG", "大杠杆", "Big", "real\\standard", List.of(100, 2000), true, 9, "测试"))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("LEVERAGE_TIER_RANGE"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account_type WHERE code='T_BIG'", Integer.class)).isZero();
+  }
 }

@@ -3,7 +3,7 @@
 # 本机、CI 从源码构建时再叠一层 compose.build.yml：
 #   docker compose -p crm -f deploy/compose.yml -f deploy/compose.build.yml up -d --build
 # 命名一律 crm- 开头（compose 项目名 crm、网络、数据卷），和同一台机器上的其他项目分开（开发计划 DP-2 第 ③ 条）。
-# 密钥：这里没有任何值。CRM_DB_PASSWORD、CRM_DB_MIGRATE_PASSWORD、CRM_TOTP_KEY 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用。
+# 密钥：这里没有任何值。CRM_DB_PASSWORD、CRM_DB_MIGRATE_PASSWORD、CRM_TOTP_KEY、GATEWAY_SERVICE_TOKEN 从 .env 来（服务器上由 Amos 填，CI 每次随机生成）；MySQL root 密码随机生成、谁都不用。
 # 数据库两个账号（PR #8 测试审查 🔴1）：迁移账号 crm_migrate（crm 库全部权限，只在 crm-app 启动跑迁移时用）、运行账号 crm（迁移跑完按表授权：
 #   普通表 SELECT / INSERT / UPDATE / DELETE，审计表只有 SELECT / INSERT；没有库级权限，TRUNCATE、DROP、ALTER、建删触发器都做不了）。
 #   两个账号由下面 configs 里的初始化脚本在第一次建库时建（mysql 镜像的 /docker-entrypoint-initdb.d）；已经建过库的数据卷不会再跑，要按项目地图第 9 条手动改。
@@ -95,6 +95,9 @@ services:
       GATEWAY_ADDRESS: 0.0.0.0
       SERVER_TOMCAT_THREADS_MAX: "16"
       MT5_URL: http://mt5-sim:8095
+      # crm-app 调网关要带的服务令牌（两边同一个值）：服务器上 crm install / crm update 在 .env 里生成，CI 每次随机生成；仓库里没有值。
+      # 没有它网关对 crm-app 一律回 503，开户、改杠杆、改密码全走不通（B2-2～B2-8 第 3 轮：以前 compose 没传，e2e 也没真开过户）
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
     depends_on: [mt5-sim]
     mem_limit: ${CRM_MEM_GATEWAY:-192m}
     memswap_limit: ${CRM_MEM_GATEWAY:-192m}
@@ -156,6 +159,7 @@ services:
       # 会话 Cookie 带不带 Secure：测试服开了 HTTPS（deploy/compose.public.yml）后在 .env 填 true；本机、CI 是 HTTP，默认 false
       CRM_COOKIE_SECURE: ${CRM_COOKIE_SECURE:-false}
       CRM_GATEWAY_URL: http://mt-gateway:8090
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis
       # 邮件发到 mt5-sim 里的假邮箱（明文 SMTP、不登录）；生产不许指向 mt5-sim（ProductionGuard）

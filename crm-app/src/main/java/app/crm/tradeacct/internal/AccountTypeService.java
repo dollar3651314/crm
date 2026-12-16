@@ -15,7 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 开户账号类型（第 2 轮 🔴B）：名称、MT5 组、杠杆档位、客户是否可见，超管维护、★审计。
- * 客户开户只选类型和档位内的杠杆，组由类型决定。
+ * 客户开户只选类型和档位内的杠杆，组由类型决定。杠杆档只许 1～1000（和 MT5 / mt5-sim 一致）。门户只看类型码和名称（{@link #portalView}），不看组。
  */
 @Service
 public class AccountTypeService {
@@ -62,7 +62,10 @@ public class AccountTypeService {
     String en = nameEn == null ? "" : nameEn.strip();
     String g = group == null ? "" : group.strip();
     if (zh.isEmpty() || en.isEmpty() || g.isEmpty()) throw new BizException(400, "TYPE_FIELDS_REQUIRED", "名称和 MT5 组都要填");
-    List<Integer> ts = tiers == null ? List.of() : tiers.stream().filter(x -> x != null && x > 0 && x <= 2000).distinct().sorted().toList();
+    if (tiers != null && tiers.stream().anyMatch(x -> x != null && (x < MtOpenService.LEV_MIN || x > MtOpenService.LEV_MAX))) {
+      throw new BizException(400, "LEVERAGE_TIER_RANGE", "杠杆档位要在 1～" + MtOpenService.LEV_MAX + " 之间（MT5 不收更高的）");
+    }
+    List<Integer> ts = tiers == null ? List.of() : tiers.stream().filter(x -> x != null).distinct().sorted().toList();
     if (ts.isEmpty()) throw new BizException(400, "LEVERAGE_TIERS_REQUIRED", "至少要有一个杠杆档位");
     List<Map<String, Object>> old = jdbc.query("SELECT name_zh, name_en, mt_group, leverage_tiers, visible, sort FROM mt_account_type WHERE code=?",
         (rs, i) -> Map.of("nameZh", rs.getString(1), "nameEn", rs.getString(2), "group", rs.getString(3), "tiers", rs.getString(4),
@@ -94,6 +97,17 @@ public class AccountTypeService {
     return l;
   }
 
+  /** 门户看的账号类型：类型码、名称、可选杠杆。<b>不给 MT5 组</b>（组名是我方内部配置，客户只认我方类型） */
+  public Map<String, Object> portalView(Type t) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("code", t.code());
+    m.put("nameZh", t.nameZh());
+    m.put("nameEn", t.nameEn());
+    m.put("tiers", t.tiers());
+    return m;
+  }
+
+  /** 后台（XT-02 维护页）看的账号类型：带 MT5 组 */
   public Map<String, Object> view(Type t) {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("code", t.code());

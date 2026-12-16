@@ -58,7 +58,9 @@
     "改杠杆结果": { "zh": "改杠杆结果", "en": "Leverage change result" },
     "立即同步": { "zh": "立即同步 MT5", "en": "Sync MT5 now" },
     "处理 MT5 提醒": { "zh": "处理 MT5 提醒", "en": "Handle MT5 alert" },
-    "记录 MT5 变更": { "zh": "记录 MT5 变更", "en": "Record MT5 change" }
+    "记录 MT5 变更": { "zh": "记录 MT5 变更", "en": "Record MT5 change" },
+    "改 MT5 主密码": { "zh": "客户改 MT5 主密码", "en": "Customer changed MT5 master password" },
+    "改 MT5 只读密码": { "zh": "客户改 MT5 只读密码", "en": "Customer changed MT5 investor password" }
   },
   "objectTypes": {
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
@@ -77,7 +79,8 @@
     "mt_account_type": { "zh": "MT5 账号类型", "en": "MT5 account type" },
     "mt_sync_run": { "zh": "MT5 同步批次", "en": "MT5 sync run" },
     "mt_alert": { "zh": "MT5 提醒", "en": "MT5 alert" },
-    "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" }
+    "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" },
+    "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

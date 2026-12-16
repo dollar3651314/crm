@@ -47,9 +47,11 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
     return rows.get(0);
   }
 
+  /** 涉及的客户 = 这个 MT5 账号的主人（customer_id，不是登录号；🔴F）。账号还没落快照（没有主人）时为空 */
   @Override
   public List<Long> involvedCustomers(Approval a) {
-    return jdbc.query("SELECT login FROM ib_owner_request WHERE id=?", (rs, i) -> rs.getLong(1), Long.parseLong(a.refId()));
+    return jdbc.query("SELECT m.customer_id FROM ib_owner_request r JOIN mt_account m ON m.login = r.login WHERE r.id = ? AND m.customer_id IS NOT NULL",
+        (rs, i) -> rs.getLong(1), Long.parseLong(a.refId()));
   }
 
   @Override

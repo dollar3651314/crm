@@ -71,20 +71,30 @@ public class MtSyncService implements MtSync {
     }
   }
 
-  /** 后台“立即同步”：只落 RUNNING 记录就返回，真正同步在后台线程（🟡9） */
+  /**
+   * 后台“立即同步”：只落 RUNNING 记录就返回，真正同步在后台线程（🟡9）。
+   * 落 RUNNING 失败、或交给后台线程失败时，互斥标记在 finally 里复位（不然以后每次都 409 SYNC_RUNNING，直到重启）；
+   * 交出去以后由后台线程跑完复位。互斥只在本进程内（AtomicBoolean），多实例的局限见项目地图"已知限制"。
+   */
   public Run syncAsync() {
     if (!running.compareAndSet(false, true)) throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
-    LocalDateTime now = ClockConfig.utc(clock);
-    jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES ('MANUAL',?,'RUNNING')", now);
-    long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-    async.submit(() -> {
-      try {
-        syncInBackground(runId);
-      } finally {
-        running.set(false);
-      }
-    });
-    return new Run(runId, "MANUAL", 0, 0, 0, 0, "RUNNING", null);
+    boolean handedOver = false;
+    try {
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES ('MANUAL',?,'RUNNING')", now);
+      long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+      async.submit(() -> {
+        try {
+          syncInBackground(runId);
+        } finally {
+          running.set(false);
+        }
+      });
+      handedOver = true;
+      return new Run(runId, "MANUAL", 0, 0, 0, 0, "RUNNING", null);
+    } finally {
+      if (!handedOver) running.set(false);
+    }
   }
 
   private void syncInBackground(long runId) {
@@ -149,36 +159,68 @@ public class MtSyncService implements MtSync {
           s.symbol(), s.description(), s.path(), s.digits(), now);
     }
     List<MtDirectory.Account> accounts = dir.accounts();
-    List<String> managed = jdbc.queryForList("SELECT DISTINCT mt_group FROM mt_account_type", String.class);
-    if (!managed.isEmpty()) accounts = accounts.stream().filter(a -> managed.contains(a.group())).toList();
+    // 🟡8：受管的 = 在我方账号类型的组里，或者已经在 mt_account 里（被 MT5 后台挪到别的组的老账号照样比对，组变化要报出来）
+    TypeMap types = typeMap();
+    java.util.Set<Long> known = new java.util.HashSet<>(jdbc.queryForList("SELECT login FROM mt_account", Long.class));
+    if (!types.byGroup.isEmpty()) accounts = accounts.stream().filter(a -> types.byGroup.containsKey(a.group()) || known.contains(a.login())).toList();
+    // 待对账的不明账号每个只留一条还没处理的 RECON 记录（🟡8：以前每轮都插一条）
+    java.util.Set<Long> reconOpen = new java.util.HashSet<>(
+        jdbc.queryForList("SELECT DISTINCT login FROM mt_change WHERE source='RECON' AND status='NEW'", Long.class));
     // 第一次同步是建档：只落快照，不把全部老账号当成"刚出现"报一遍
     boolean first = count("SELECT COUNT(*) FROM mt_sync_run WHERE result='OK'") == 0;
     int changes = 0;
-    for (MtDirectory.Account a : accounts) changes += apply(a, now, first);
+    for (MtDirectory.Account a : accounts) changes += apply(a, now, first, types, reconOpen);
     return new Counters(accounts.size(), groups.size(), symbols.size(), changes);
   }
 
+  /** 我方账号类型：组 → 类型码（同一个组配了几个类型时取排序最前的），类型码 → 组 */
+  private record TypeMap(Map<String, String> byGroup, Map<String, String> groupOf) {
+    /** 账号现在的组对应的类型码：原来的类型还是这个组就不动，否则换成这个组的类型；组不是我方类型的 → null */
+    String codeFor(String group, String current) {
+      if (current != null && java.util.Objects.equals(groupOf.get(current), group)) return current;
+      return byGroup.get(group);
+    }
+  }
+
+  private TypeMap typeMap() {
+    Map<String, String> byGroup = new LinkedHashMap<>();
+    Map<String, String> groupOf = new LinkedHashMap<>();
+    jdbc.query("SELECT code, mt_group FROM mt_account_type ORDER BY sort, code", rs -> {
+      groupOf.put(rs.getString(1), rs.getString(2));
+      byGroup.putIfAbsent(rs.getString(2), rs.getString(1));
+    });
+    return new TypeMap(byGroup, groupOf);
+  }
+
   /** 一个账号：新号插入；老号逐字段比对。返回值是本轮认掉的变更条数（含本方操作） */
-  private int apply(MtDirectory.Account a, LocalDateTime now, boolean first) {
-    Map<String, Object> old = jdbc.query("SELECT group_name, leverage, balance, credit FROM mt_account WHERE login = ?",
-        rs -> rs.next() ? row(rs.getString(1), rs.getObject(2), rs.getBigDecimal(3), rs.getBigDecimal(4)) : null, a.login());
+  private int apply(MtDirectory.Account a, LocalDateTime now, boolean first, TypeMap types, java.util.Set<Long> reconOpen) {
+    Map<String, Object> old = jdbc.query("SELECT group_name, leverage, balance, credit, account_type_code FROM mt_account WHERE login = ?",
+        rs -> {
+          if (!rs.next()) return null;
+          Map<String, Object> m = row(rs.getString(1), rs.getObject(2), rs.getBigDecimal(3), rs.getBigDecimal(4));
+          m.put("type", rs.getString(5));
+          return m;
+        }, a.login());
     if (old == null) {
       if (!first) {
-        // 🟡8：不认识的账号不自动建档、不直接告警，写待对账差量（source=RECON），由人工/对账批处理
-        jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT',?,'login',NULL,?,'RECON','LOW','NEW',?)",
-            a.login(), String.valueOf(a.login()), now);
+        // 🟡8：不认识的账号不自动建档、不直接告警，写待对账差量（source=RECON），由人工/对账批处理；同一个号还有没处理的就不再插
+        if (reconOpen.add(a.login())) {
+          jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT',?,'login',NULL,?,'RECON','LOW','NEW',?)",
+              a.login(), String.valueOf(a.login()), now);
+        }
         return 0;
       }
-      jdbc.update("INSERT INTO mt_account (login, group_name, leverage, balance, credit, status, opened_at, synced_at) VALUES (?,?,?,?,?,?,?,?)",
-          a.login(), a.group(), a.leverage(), a.balance(), a.credit(), "ACTIVE", a.openedAt(), now);
+      jdbc.update("INSERT INTO mt_account (login, account_type_code, group_name, leverage, balance, credit, status, opened_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?)",
+          a.login(), types.codeFor(a.group(), null), a.group(), a.leverage(), a.balance(), a.credit(), "ACTIVE", a.openedAt(), now);
       return 0;
     }
     int n = 0;
     n += diff("GROUP", a.login(), "group", (String) old.get("group_name"), a.group(), "MEDIUM", "账号组被改");
     n += diff("LEVERAGE", a.login(), "leverage", str(old.get("leverage")), str(a.leverage()), "MEDIUM", "杠杆被改");
     // 🔴C：余额、信用只更新快照，不生成变更/提醒（4.2 日对账负责）
-    jdbc.update("UPDATE mt_account SET group_name=?, leverage=?, balance=?, credit=?, synced_at=? WHERE login=?",
-        a.group(), a.leverage(), a.balance(), a.credit(), now, a.login());
+    // 🔴B：账号类型跟着组走（MT5 后台改了组，类型码换成新组对应的我方类型；不是我方类型的组 → 空）
+    jdbc.update("UPDATE mt_account SET account_type_code=?, group_name=?, leverage=?, balance=?, credit=?, synced_at=? WHERE login=?",
+        types.codeFor(a.group(), (String) old.get("type")), a.group(), a.leverage(), a.balance(), a.credit(), now, a.login());
     return n;
   }
 
@@ -252,19 +294,28 @@ public class MtSyncService implements MtSync {
 
   @Override
   @Transactional
-  public void upsertLocalAccount(long login, long customerId, String group, int leverage) {
+  public void voidLocalChanges(String ref) {
+    if (ref == null || ref.isBlank()) return;
+    jdbc.update("UPDATE mt_change SET status='IGNORED', handled_at=? WHERE source='CRM' AND order_ref=? AND status='NEW'", ClockConfig.utc(clock), cut(ref));
+  }
+
+  @Override
+  @Transactional
+  public void upsertLocalAccount(long login, long customerId, String typeCode, String group, int leverage) {
     LocalDateTime now = ClockConfig.utc(clock);
-    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (?,?,?,?,0,0,'ACTIVE',?)"
-        + " ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id), group_name=VALUES(group_name), leverage=VALUES(leverage), synced_at=VALUES(synced_at)",
-        login, customerId, group, leverage, now);
+    jdbc.update("INSERT INTO mt_account (login, customer_id, account_type_code, group_name, leverage, balance, credit, status, synced_at) VALUES (?,?,?,?,?,0,0,'ACTIVE',?)"
+        + " ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id), account_type_code=VALUES(account_type_code), group_name=VALUES(group_name),"
+        + " leverage=VALUES(leverage), synced_at=VALUES(synced_at)",
+        login, customerId, typeCode, group, leverage, now);
   }
 
   @Override
   public List<Map<String, Object>> accountsOf(long customerId) {
-    return jdbc.query("SELECT login, group_name, leverage, balance, credit, status, opened_at FROM mt_account WHERE customer_id=? ORDER BY login",
+    return jdbc.query("SELECT login, group_name, leverage, balance, credit, status, opened_at, account_type_code FROM mt_account WHERE customer_id=? ORDER BY login",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("login", rs.getLong(1));
+          m.put("typeCode", rs.getString(8));
           m.put("group", rs.getString(2));
           m.put("leverage", (Integer) rs.getObject(3));
           m.put("balance", rs.getBigDecimal(4));

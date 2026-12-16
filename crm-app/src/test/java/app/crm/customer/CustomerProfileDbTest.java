@@ -156,4 +156,60 @@ class CustomerProfileDbTest {
     assertThat(service.list(buildCtx(allStaff, "ALL"), "alice@example.test", null, null, null, 20, null).items()).isEmpty();
     assertThat(service.list(buildCtx(allStaff, "ALL"), "ali", null, null, null, 20, null).items()).isEmpty();
   }
+
+  /** 一个客户的销售归属段，按开始先后（effective_from 相同的按 id） */
+  private List<Map<String, Object>> segments(long customerId) {
+    return jdbc.queryForList("SELECT id, sales_id, effective_from_mt5_utc f, effective_to_mt5_utc t FROM sales_assignment_log WHERE customer_id=?"
+        + " ORDER BY effective_from_mt5_utc, id", customerId);
+  }
+
+  @Test
+  @DisplayName("🔴D：分配、再分配、离职交接后，销售归属段首尾相接（上一段的止 = 下一段的起）、不重叠，只有最后一段开着")
+  void salesSegmentsAreContinuous() {
+    service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), otherStaff, "第一次");
+    service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), ownStaff, "改回");
+    service.handover(ctx(allStaff, "XS-07"), ownStaff, allStaff, "离职");
+    List<Map<String, Object>> seg = segments(c1);
+    assertThat(seg).hasSize(3);
+    assertThat(seg.stream().map(m -> ((Number) m.get("sales_id")).longValue()).toList()).containsExactly(otherStaff, ownStaff, allStaff);
+    for (int i = 0; i < seg.size(); i++) {
+      Object f = seg.get(i).get("f");
+      Object t = seg.get(i).get("t");
+      assertThat(f).as("第 %d 段有起点", i + 1).isNotNull();
+      if (i < seg.size() - 1) {
+        assertThat(t).as("第 %d 段已关", i + 1).isNotNull();
+        assertThat(t).as("第 %d 段的止 = 第 %d 段的起（连续）", i + 1, i + 2).isEqualTo(seg.get(i + 1).get("f"));
+        assertThat(((java.time.LocalDateTime) f)).as("第 %d 段起 ≤ 止（不倒挂）", i + 1).isBeforeOrEqualTo((java.time.LocalDateTime) t);
+      } else {
+        assertThat(t).as("只有最后一段开着").isNull();
+      }
+    }
+    // 不重叠：任意两段 [f, t) 没有交集（开着的段 t 当无穷大）
+    for (int i = 0; i < seg.size(); i++) {
+      for (int j = i + 1; j < seg.size(); j++) {
+        java.time.LocalDateTime ti = (java.time.LocalDateTime) seg.get(i).get("t");
+        java.time.LocalDateTime fj = (java.time.LocalDateTime) seg.get(j).get("f");
+        assertThat(ti).as("第 %d 段和第 %d 段不重叠", i + 1, j + 1).isNotNull();
+        assertThat(ti).as("第 %d 段和第 %d 段不重叠", i + 1, j + 1).isBeforeOrEqualTo(fj);
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("🟡11：OWN 范围的人给别人名下的客户改销售 → 404（和没有这个客户一样），销售和归属段都不动")
+  void assignOutOfScopeIs404() {
+    Object before = jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c2);
+    int segs = jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id=?", Integer.class, c2);
+    assertThatThrownBy(() -> service.assign(ctx(ownStaff, "XS-04"), List.of(c2), ownStaff, "越权"))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(404);
+          assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND");
+        });
+    assertThat(jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c2)).isEqualTo(before);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id=?", Integer.class, c2)).isEqualTo(segs);
+    // 自己名下 + 别人名下一起提交：整批回滚，自己名下的那个也不动
+    assertThatThrownBy(() -> service.assign(ctx(ownStaff, "XS-04"), List.of(c1, c2), otherStaff, "夹带"))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
+    assertThat(((Number) jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c1)).longValue()).isEqualTo(ownStaff);
+  }
 }

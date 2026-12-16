@@ -170,15 +170,84 @@ class MtSyncDbTest {
     MtSync.Run r = svc.syncAsync();
     assertThat(r.result()).isEqualTo("RUNNING");
     assertThat(jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id())).isIn("RUNNING", "OK");
-    for (int i = 0; i < 100; i++) {
-      String st = jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id());
-      if (!"RUNNING".equals(st)) return;
+    String st = "RUNNING";
+    for (int i = 0; i < 100 && "RUNNING".equals(st); i++) {
       try {
         Thread.sleep(100);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        return;
+        break;
       }
+      st = jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id());
     }
+    assertThat(st).as("后台线程跑完：这一轮 OK（10 秒内）").isEqualTo("OK");
+    assertThat(jdbc.queryForObject("SELECT finished_at IS NOT NULL FROM mt_sync_run WHERE id=?", Boolean.class, r.id())).isTrue();
+    // 跑完互斥标记复位：再点一次照样能同步
+    assertThat(sync.sync("MANUAL").result()).isEqualTo("OK");
+  }
+
+  @Test
+  @DisplayName("🟡9：立即同步落 RUNNING 失败时互斥标记复位（finally），下一次不会一直 409 SYNC_RUNNING")
+  void syncAsyncResetsFlagWhenInsertFails() {
+    org.springframework.transaction.PlatformTransactionManager txm = ctx.getBean(org.springframework.transaction.PlatformTransactionManager.class);
+    java.util.concurrent.atomic.AtomicBoolean broken = new java.util.concurrent.atomic.AtomicBoolean(true);
+    JdbcTemplate flaky = new JdbcTemplate(jdbc.getDataSource()) {
+      @Override
+      public int update(String sql, Object... args) {
+        if (broken.get() && sql.startsWith("INSERT INTO mt_sync_run")) throw new org.springframework.dao.TransientDataAccessResourceException("库暂时写不进");
+        return super.update(sql, args);
+      }
+    };
+    app.crm.mtsync.internal.MtSyncService svc = new app.crm.mtsync.internal.MtSyncService(flaky, dir, ctx.getBean(app.crm.common.audit.Audit.class),
+        java.time.Clock.systemUTC(), txm);
+    org.assertj.core.api.Assertions.assertThatThrownBy(svc::syncAsync).isInstanceOf(org.springframework.dao.TransientDataAccessResourceException.class);
+    // 没复位的话这里是 409 SYNC_RUNNING
+    org.assertj.core.api.Assertions.assertThatThrownBy(svc::syncAsync).isInstanceOf(org.springframework.dao.TransientDataAccessResourceException.class);
+    broken.set(false);
+    assertThat(svc.sync("MANUAL").result()).isEqualTo("OK");
+  }
+
+  @Test
+  @DisplayName("🔴B：建档按组写我方账号类型码；MT5 后台改组后类型码跟着换（不是我方类型的组 → 空）")
+  void typeCodeFollowsGroup() {
+    dir.accounts.add(acc(8_100_051L, "real\\standard", 100, "0"));
+    sync.sync("MANUAL");
+    assertThat(jdbc.queryForObject("SELECT account_type_code FROM mt_account WHERE login=8100051", String.class)).isEqualTo("STANDARD");
+    dir.accounts.set(0, acc(8_100_051L, "real\\ecn", 100, "0"));
+    sync.sync("MANUAL");
+    assertThat(jdbc.queryForObject("SELECT account_type_code FROM mt_account WHERE login=8100051", String.class)).isEqualTo("ECN");
+    dir.accounts.set(0, acc(8_100_051L, "demo\\standard", 100, "0"));
+    sync.sync("MANUAL");
+    assertThat(jdbc.queryForObject("SELECT account_type_code FROM mt_account WHERE login=8100051", String.class)).isNull();
+  }
+
+  @Test
+  @DisplayName("🟡8：受管 = 在我方类型的组里 或 已在 mt_account 里——老账号被挪到别的组照样比对报黄；不认识又不在受管组的不管")
+  void managedFilterKeepsKnownAccounts() {
+    dir.accounts.add(acc(8_100_061L, "real\\standard", 100, "0"));
+    sync.sync("MANUAL");
+    dir.accounts.set(0, acc(8_100_061L, "demo\\standard", 100, "0"));
+    dir.accounts.add(acc(8_100_062L, "demo\\standard", 100, "0"));
+    MtSync.Run r = sync.sync("MANUAL");
+    assertThat(r.changes()).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT group_name FROM mt_account WHERE login=8100061", String.class)).isEqualTo("demo\\standard");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100061 AND kind='GROUP' AND source='MT5'", Long.class)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100062", Long.class)).as("不受管的新号不记").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE login=8100062", Long.class)).isZero();
+  }
+
+  @Test
+  @DisplayName("🟡8：受管组里不认识的账号每轮只留一条没处理的 RECON 记录，处理掉以后再出现才再记")
+  void reconRowsAreNotDuplicated() {
+    dir.accounts.add(acc(8_100_071L, "real\\standard", 100, "0"));
+    sync.sync("MANUAL");
+    dir.accounts.add(acc(8_100_072L, "real\\standard", 100, "0"));
+    sync.sync("MANUAL");
+    sync.sync("MANUAL");
+    sync.sync("MANUAL");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100072 AND source='RECON'", Long.class)).isEqualTo(1);
+    jdbc.update("UPDATE mt_change SET status='ACK' WHERE login=8100072");
+    sync.sync("MANUAL");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100072 AND source='RECON' AND status='NEW'", Long.class)).isEqualTo(1);
   }
 }
