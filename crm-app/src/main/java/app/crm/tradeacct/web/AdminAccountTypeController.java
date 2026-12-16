@@ -3,6 +3,7 @@ package app.crm.tradeacct.web;
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
+import app.crm.common.error.BizException;
 import app.crm.common.web.Paging;
 import app.crm.tradeacct.internal.AccountTypeService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -32,8 +33,21 @@ public class AdminAccountTypeController {
   @GetMapping
   @RequiresPermission("MT-01")
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    int sz = size == null ? Paging.DEFAULT_SIZE : size;
+    if (!Paging.SIZES.contains(sz)) throw new BizException(400, "BAD_PAGE", "每页只能是 10、20、50 条");
+    // 类型就几种（平台配置），按 排序号、类型码 排好在内存里翻页：after = 上一页最后一个类型码；对不上的游标 400
     var all = service.list(false).stream().map(service::view).toList();
-    return new Paging.Page<>(all, all.size(), all.size(), null, Map.of());
+    int from = 0;
+    if (after != null && !after.isBlank()) {
+      String code = after.strip();
+      int at = -1;
+      for (int i = 0; i < all.size(); i++) if (code.equals(all.get(i).get("code"))) at = i;
+      if (at < 0) throw new BizException(400, "BAD_PAGE", "翻页位置不合法");
+      from = at + 1;
+    }
+    List<Map<String, Object>> items = all.subList(from, Math.min(all.size(), from + sz));
+    String next = from + sz < all.size() && !items.isEmpty() ? String.valueOf(items.get(items.size() - 1).get("code")) : null;
+    return new Paging.Page<>(items, all.size(), sz, next, Map.of());
   }
 
   @PostMapping("/{code}")

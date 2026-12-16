@@ -173,7 +173,18 @@
     "DOC_PURGED": "证件资料已清理，看不到证件号",
     "ALREADY_PURGED": "证件资料已经清理过了",
     "NO_KYC": "这个客户没有认证资料，不用清理",
-    "KYC_NOT_FOUND": "这个客户还没交认证资料"
+    "KYC_NOT_FOUND": "这个客户还没交认证资料",
+    "SYNC_RUNNING": "同步正在跑，完成后再试",
+    "ORDER_STATE": "单子状态已经变了（只有状态不明 / 待人工核对的单能人工标结果），请刷新",
+    "CHECK_FAILED": "查询 MT5 失败，稍后再试",
+    "BAD_STATUS": "状态不对",
+    "TYPE_CODE_INVALID": "类型码只能是大写字母、数字、下划线",
+    "TYPE_FIELDS_REQUIRED": "名称和 MT5 组都要填",
+    "LEVERAGE_TIER_RANGE": "杠杆档位要在 1～1000 之间（MT5 不收更高的）",
+    "LEVERAGE_TIERS_REQUIRED": "至少要有一个杠杆档位",
+    "ALERT_NOT_FOUND": "没有这条提醒",
+    "ORDER_NOT_FOUND": "没有这张单",
+    "LOGIN_INVALID": "登录号只能是数字"
   },
   "staff": {
     "noPermission": "没有权限",
@@ -999,5 +1010,238 @@
     "never": "还没跟进",
     "empty": "还没有客户",
     "emptyD": "名下有客户后会出现在这里。"
+  },
+  "mt": {
+    "sub": "crm 只读 MT5 的镜像：每 15 分钟同步一次，异常修改会出提醒；开户单、改杠杆单在 MT5 没回结果时在这里人工核对。",
+    "syncNow": "立即同步",
+    "syncing": "同步中…",
+    "neverSynced": "还没有同步过。",
+    "runningSince": "同步中（{{at}} 开始），完成后这里和列表一起更新",
+    "lastOk": "上次同步：{{at}} 成功",
+    "every15": "每 15 分钟自动同步一次",
+    "syncFailed": "MT5 同步失败（{{at}}）",
+    "syncFailedD": "原因：{{why}}。镜像没有改动，下一轮会自动再试；成功一次后这条红条消失。",
+    "unknownWhy": "没有记下原因",
+    "trigger": {
+      "SCHEDULE": "定时同步",
+      "MANUAL": "手动同步"
+    },
+    "result": {
+      "OK": "成功",
+      "FAILED": "失败",
+      "RUNNING": "运行中"
+    },
+    "tab": {
+      "overview": "概览",
+      "accounts": "账号",
+      "sync": "同步记录",
+      "alerts": "提醒",
+      "changes": "变更记录",
+      "groups": "用户组",
+      "symbols": "产品",
+      "types": "账户类型",
+      "open": "开户单",
+      "leverage": "改杠杆单"
+    },
+    "kpi": {
+      "accounts": "MT5 账号",
+      "groups": "用户组",
+      "symbols": "产品",
+      "openAlerts": "待处理提醒",
+      "openAlertsD": "高级 {{high}} · 中级 {{medium}}",
+      "overdue": "超 24 小时没处理",
+      "overdueD": "标红的提醒"
+    },
+    "goAlerts": "去看提醒",
+    "goChanges": "看变更记录",
+    "acc": {
+      "search": "搜登录号、客户号或姓名",
+      "login": "登录号",
+      "group": "用户组",
+      "customer": "客户",
+      "noCustomer": "没对上客户",
+      "type": "账户类型",
+      "leverage": "杠杆",
+      "balance": "余额",
+      "credit": "信用",
+      "status": "状态",
+      "opened": "开户时间",
+      "total": "账号",
+      "empty": "还没有 MT5 账号",
+      "emptyD": "客户开户成功、或同步到 crm 管的组里的账号后会出现在这里。"
+    },
+    "accSt": {
+      "ACTIVE": "正常",
+      "DISABLED": "MT5 已禁用"
+    },
+    "runs": {
+      "hint": "每次同步一行；中途断了整次作废、镜像不动（失败），下一轮重来。",
+      "started": "开始",
+      "finished": "结束",
+      "trigger": "方式",
+      "result": "结果",
+      "what": "拉到",
+      "error": "失败原因",
+      "counts": "账号 {{accounts}} · 组 {{groups}} · 产品 {{symbols}} · 变更 {{changes}}",
+      "empty": "还没有同步记录",
+      "emptyD": "定时同步每 15 分钟跑一次；也可以点\"立即同步\"。"
+    },
+    "alert": {
+      "hint": "高级（合约大小、点值、小数位变化等）立即发邮件；中级同类 1 小时合并一封。超 24 小时没处理标红。",
+      "status": "状态",
+      "level": "级别",
+      "what": "发现了什么",
+      "found": "发现于",
+      "ack": "标已处理",
+      "acked": "已标已处理：{{what}}",
+      "overdue": "超 24 小时",
+      "total": "提醒",
+      "high": "高级",
+      "overdueN": "超 24 小时",
+      "empty": "没有提醒",
+      "emptyD": "同步发现 MT5 里的异常修改时会出现在这里。"
+    },
+    "alertSt": {
+      "OPEN": "待处理",
+      "ACK": "已处理"
+    },
+    "level": {
+      "HIGH": "高",
+      "MEDIUM": "中"
+    },
+    "chg": {
+      "hint": "同步逐字段比对 MT5 和 crm，有变化记一行（对象、字段、前值、后值、发现时间）；手动同步也记一行（谁、何时、结果）。",
+      "source": "来源",
+      "severity": "级别",
+      "at": "发现时间",
+      "kindT": "对象",
+      "what": "改了什么",
+      "ref": "单号",
+      "total": "变更",
+      "empty": "还没有变更记录",
+      "emptyD": "同步发现变化、或点了\"立即同步\"后会出现在这里。",
+      "manualSync": "手动同步 · {{by}} · {{result}}",
+      "kind": {
+        "ACCOUNT": "账号",
+        "BALANCE": "余额",
+        "CREDIT": "信用",
+        "GROUP": "用户组",
+        "LEVERAGE": "杠杆",
+        "SYNC": "同步"
+      },
+      "field": {
+        "leverage": "杠杆",
+        "group": "用户组",
+        "balance": "余额",
+        "credit": "信用",
+        "login": "登录号"
+      },
+      "src": {
+        "MT5": "MT5 侧修改",
+        "CRM": "crm 操作",
+        "RECON": "待对账"
+      },
+      "sev": {
+        "HIGH": "高（资金）",
+        "MEDIUM": "中",
+        "LOW": "低"
+      }
+    },
+    "grp": {
+      "hint": "用户组直接来自 MT5，crm 不建；每次同步全量拉。",
+      "name": "用户组",
+      "currency": "结算货币",
+      "margin": "保证金模式",
+      "leverage": "默认杠杆",
+      "synced": "同步于",
+      "total": "用户组",
+      "empty": "还没有同步到用户组",
+      "emptyD": "同步一次后会出现在这里。"
+    },
+    "sym": {
+      "hint": "产品直接来自 MT5，crm 不建；产品组 = 产品所在的最末一级路径。",
+      "symbol": "产品",
+      "path": "路径（产品组）",
+      "desc": "说明",
+      "digits": "小数位",
+      "total": "产品",
+      "empty": "还没有同步到产品"
+    },
+    "orderSt": {
+      "SENDING": "发送中",
+      "DONE": "已完成",
+      "REFUSED": "没成功",
+      "UNKNOWN": "状态不明",
+      "MANUAL": "待人工核对",
+      "PENDING": "待审核",
+      "APPROVED": "已通过待发送",
+      "REJECTED": "已驳回",
+      "WITHDRAWN": "已撤回"
+    },
+    "manual": {
+      "check": "查 MT5",
+      "found": "{{what}}：MT5 里查到了，已按成功收尾",
+      "notFound": "{{what}}：MT5 里还没查到，状态仍是\"{{status}}\"",
+      "marked": "{{what}}：已{{status}}"
+    },
+    "open": {
+      "hint": "MT5 超时或回了不认识的码时单子\"状态不明\"，系统每 5 分钟按登录号查，30 分钟还查不到转\"待人工核对\"。请先到 MT5 后台按登录号核对，再标结果。开户请求不会重发。",
+      "status": "状态",
+      "no": "单号",
+      "created": "建单时间",
+      "manualN": "待人工核对",
+      "unknownN": "状态不明",
+      "empty": "没有开户单",
+      "emptyD": "客户在门户开户后会出现在这里。",
+      "markDone": "标已开户",
+      "markVoid": "标作废",
+      "markDoneWarn": "确认 MT5 后台查得到登录号 {{login}}？标已开户后建账号、写上级 IB 归属，客户收到\"开户成功\"站内信和邮件。",
+      "markVoidWarn": "确认 MT5 后台查不到登录号 {{login}}？标作废后这次开户结束、名额释放、登录号作废，客户收到\"开户没成功\"站内信。",
+      "paused": "开户已暂停",
+      "running": "开户正常",
+      "pause": "暂停开户…",
+      "resume": "恢复开户…",
+      "pauseWarn": "暂停后门户的\"开 MT5 账号\"按钮变灰，新的开户请求被拒；在途的单子照常处理。记审计日志。",
+      "resumeWarn": "恢复后客户又能在门户开户。记审计日志。",
+      "pausedDone": "已暂停开户",
+      "resumedDone": "已恢复开户",
+      "disconnected": "网关报 MT5 断开：门户开户自动暂停，恢复连接后自动放开。"
+    },
+    "lev": {
+      "hint": "档位内的改杠杆直接发；档位外先在审批中心审核。MT5 没回结果时单子\"状态不明\"，系统按账号查杠杆，30 分钟还不明转\"待人工核对\"。",
+      "change": "杠杆",
+      "reason": "客户写的用途",
+      "empty": "没有改杠杆单",
+      "emptyD": "客户在门户改杠杆后会出现在这里。",
+      "markDone": "标已完成",
+      "markFail": "标没改成",
+      "markDoneWarn": "确认 MT5 后台里账号 {{login}} 的杠杆已是 1:{{to}}？标已完成后 crm 按新杠杆更新，客户收到\"杠杆已修改\"站内信。",
+      "markFailWarn": "确认 MT5 后台里账号 {{login}} 的杠杆还是 1:{{from}}？标没改成后单子结束、杠杆不变，客户收到\"没改成\"站内信，可以重新提交。"
+    },
+    "type": {
+      "hint": "门户开户只能选\"客户能看到\"的类型；改杠杆时档位内直接改、档位外要审核。MT5 组名只在后台显示。",
+      "add": "新增账户类型",
+      "edit": "编辑",
+      "editTitle": "编辑账户类型 {{code}}",
+      "warn": "改了以后门户开户、改杠杆立刻按新设置走；组名要和 MT5 里的一字不差，不然开户会被拒。记审计日志（高危）。",
+      "save": "保存",
+      "saved": "已保存账户类型 {{code}}",
+      "code": "类型码",
+      "name": "名称",
+      "nameZh": "中文名",
+      "nameEn": "英文名",
+      "group": "MT5 组",
+      "tiers": "杠杆档位",
+      "sort": "排序",
+      "visible": "客户能看到（门户开户可选）",
+      "visibleT": "客户能看到",
+      "shown": "能看到",
+      "hidden": "隐藏",
+      "badCode": "类型码只能是大写字母开头的大写字母、数字、下划线（2～32 位）",
+      "required": "中文名、英文名、MT5 组都要填",
+      "badTiers": "杠杆档位写 1～1000 的整数，用逗号隔开",
+      "empty": "还没有账户类型",
+      "emptyD": "新增账户类型后门户才能开户。"
+    }
   }
 }

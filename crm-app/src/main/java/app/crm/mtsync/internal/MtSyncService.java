@@ -4,6 +4,7 @@ import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.time.ClockConfig;
+import app.crm.common.web.Paging;
 import app.crm.mtsync.api.MtDirectory;
 import app.crm.mtsync.api.MtSync;
 import java.math.BigDecimal;
@@ -77,6 +78,14 @@ public class MtSyncService implements MtSync {
    * 交出去以后由后台线程跑完复位。互斥只在本进程内（AtomicBoolean），多实例的局限见项目地图"已知限制"。
    */
   public Run syncAsync() {
+    return syncAsync(null);
+  }
+
+  /**
+   * 同上，带点"立即同步"的员工：跑完在变更记录里记一条"手动同步"（谁、何时、结果；R-08-11、AC-08-02）——
+   * kind = SYNC、login 为空、after_value = OK / FAILED、handled_by = 这位员工、状态直接是已处理（ACK，不进对账、不出提醒）。
+   */
+  public Run syncAsync(Long staffId) {
     if (!running.compareAndSet(false, true)) throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
     boolean handedOver = false;
     try {
@@ -85,7 +94,7 @@ public class MtSyncService implements MtSync {
       long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
       async.submit(() -> {
         try {
-          syncInBackground(runId);
+          syncInBackground(runId, staffId);
         } finally {
           running.set(false);
         }
@@ -97,15 +106,23 @@ public class MtSyncService implements MtSync {
     }
   }
 
-  private void syncInBackground(long runId) {
+  private void syncInBackground(long runId, Long staffId) {
+    String result;
     try {
       Counters c = tx.execute(st -> syncInTx());
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
+      result = "OK";
     } catch (RuntimeException e) {
       String msg = safeFailure(e);
       if (msg.length() > 480) msg = msg.substring(0, 480);
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      result = "FAILED";
+    }
+    if (staffId != null) {
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, order_ref, severity, status, detected_at, handled_by, handled_at)"
+          + " VALUES ('SYNC',NULL,'manual',NULL,?,'CRM',?,'LOW','ACK',?,?,?)", result, "RUN#" + runId, now, staffId, now);
     }
   }
 
@@ -408,34 +425,47 @@ public class MtSyncService implements MtSync {
     return n == null ? 0 : n;
   }
 
-  /** 变更记录（游标翻页由控制器做；这里只按条件查一页） */
-  public List<Map<String, Object>> changes(String source, String severity, Long login, Long beforeId, int limit) {
-    StringBuilder sql = new StringBuilder("SELECT id, kind, login, field, before_value, after_value, source, order_ref, severity, status, detected_at,"
-        + " alert_id FROM mt_change WHERE 1=1");
+  /** 变更记录的游标列（按发现时间倒序，同一时刻按编号；arch/CursorColumnsTest 查库核对是 DATETIME(3)） */
+  public static final Paging.CursorCols CHANGE_CURSOR = new Paging.CursorCols("mt_change", "c", "detected_at", "id");
+
+  /** 变更记录筛选后的总条数（列表"共 N 条"） */
+  public long countChanges(String source, String severity, Long login) {
     List<Object> args = new ArrayList<>();
+    String where = changeFilter(source, severity, login, args);
+    return count("SELECT COUNT(*) FROM mt_change c WHERE 1=1" + where, args.toArray());
+  }
+
+  private static String changeFilter(String source, String severity, Long login, List<Object> args) {
+    StringBuilder sql = new StringBuilder();
     if (source != null && !source.isBlank()) {
-      sql.append(" AND source = ?");
-      args.add(source);
+      sql.append(" AND c.source = ?");
+      args.add(source.strip().toUpperCase());
     }
     if (severity != null && !severity.isBlank()) {
-      sql.append(" AND severity = ?");
-      args.add(severity);
+      sql.append(" AND c.severity = ?");
+      args.add(severity.strip().toUpperCase());
     }
     if (login != null) {
-      sql.append(" AND login = ?");
+      sql.append(" AND c.login = ?");
       args.add(login);
     }
-    if (beforeId != null) {
-      sql.append(" AND id < ?");
-      args.add(beforeId);
-    }
-    sql.append(" ORDER BY detected_at DESC, id DESC LIMIT ?");
+    return sql.toString();
+  }
+
+  /** 变更记录的一页（按（发现时间, id）倒序，游标是 Paging 的"毫秒_编号"；以前按 id 接着取、回的游标第 2 页 400） */
+  public List<Map<String, Object>> changes(String source, String severity, Long login, Paging page, int limit) {
+    List<Object> args = new ArrayList<>();
+    StringBuilder sql = new StringBuilder("SELECT c.id, c.kind, c.login, c.field, c.before_value, c.after_value, c.source, c.order_ref, c.severity, c.status,"
+        + " c.detected_at, c.alert_id, s.name AS by_name FROM mt_change c LEFT JOIN staff s ON s.id = c.handled_by WHERE 1=1");
+    sql.append(changeFilter(source, severity, login, args));
+    sql.append(page.keyset(CHANGE_CURSOR, false, args));
+    sql.append(" ORDER BY c.detected_at DESC, c.id DESC LIMIT ?");
     args.add(limit);
     return jdbc.query(sql.toString(), (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("id", rs.getLong("id"));
       m.put("kind", rs.getString("kind"));
-      m.put("login", rs.getLong("login"));
+      m.put("login", rs.getObject("login") == null ? null : rs.getLong("login"));
       m.put("field", rs.getString("field"));
       m.put("before", rs.getString("before_value"));
       m.put("after", rs.getString("after_value"));
@@ -444,6 +474,7 @@ public class MtSyncService implements MtSync {
       m.put("severity", rs.getString("severity"));
       m.put("status", rs.getString("status"));
       m.put("at", rs.getTimestamp("detected_at").toLocalDateTime());
+      m.put("by", rs.getString("by_name"));
       return m;
     }, args.toArray());
   }

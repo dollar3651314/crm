@@ -1,0 +1,361 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Providers } from '../Providers';
+import { App } from '../App';
+import i18n from '../i18n';
+import { ME, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
+import { LONG, setupUser } from '../testsupport/user';
+import { clearListState } from '../listState';
+import { parseTiers, type MtOverview, type SyncRun } from './MtPage';
+
+// 后台 MT5 页面（第 2 批 B2-7）：标签按权限点、同步状态条、提醒处理、变更记录里的手动同步、开户单 / 改杠杆单人工核对、账户类型
+vi.setConfig({ testTimeout: 20_000 });
+
+function Where() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="where">{pathname + search}</output>;
+}
+function renderAt(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Providers>
+        <App />
+        <Where />
+      </Providers>
+    </MemoryRouter>,
+  );
+}
+const where = () => screen.getByTestId('where').textContent;
+
+/** 运营：看 MT5、立即同步、处理提醒 */
+const OP = { ...ME, name: '运营甲', perms: ['MT-01', 'MT-02', 'MT-03'] };
+/** 客服：看开户单 / 改杠杆单、人工核对（没有 MT-01） */
+const CS = { ...ME, name: '客服乙', perms: ['SP-01', 'SP-03', 'SP-04', 'SP-09'] };
+
+const run = (over: Partial<SyncRun> = {}): SyncRun => ({
+  id: 9, trigger: 'SCHEDULE', startedAt: '2026-12-16T08:00:00', finishedAt: '2026-12-16T08:00:05', accounts: 3, groups: 2, symbols: 5, changes: 1, result: 'OK', error: null, ...over,
+});
+const overview = (last: SyncRun | null, over: Partial<MtOverview> = {}): MtOverview => ({ accounts: 3, groups: 2, symbols: 5, openHigh: 1, openMedium: 2, overdue: 1, lastSync: last, ...over });
+const page = (items: object[], over: object = {}) => ({ items, total: items.length, size: 10, next: null, stats: {}, ...over });
+const OVERVIEW = '/api/admin/mt/overview';
+
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN');
+  clearListState();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test('标签按权限点：客服（没有 MT-01）进 /mt5 转到开户单，只看得到开户单、改杠杆单，不取概览；直接输账号标签、不存在的标签显示"没有权限"', async () => {
+  const f = loggedIn({ '/api/admin/mt/open/orders?size=10': () => json(page([], { stats: { paused: false, connected: true, manual: 0, unknown: 0 } })) }, CS);
+  const { unmount } = renderAt('/mt5');
+  await waitFor(() => expect(where()).toBe('/mt5/open'), LONG);
+  const tabs = await screen.findByTestId('mt-tabs', {}, LONG);
+  expect(within(tabs).getAllByRole('tab').map((a) => a.textContent)).toEqual(['开户单', '改杠杆单']);
+  expect(within(tabs).getByRole('tab', { name: '开户单' })).toHaveAttribute('aria-selected', 'true');
+  expect(within(screen.getByRole('navigation', { name: '主菜单' })).getByRole('link', { name: 'MT5 基础信息' })).toBeInTheDocument();
+  // 客服没有 MT-02：没有"立即同步"；没有 MT-01：没有同步状态条、不取概览
+  expect(screen.queryByTestId('mt-sync')).toBeNull();
+  expect(screen.queryByTestId('mt-sync-bar')).toBeNull();
+  expect(f.mock.calls.some(([u]) => u === OVERVIEW)).toBe(false);
+  unmount();
+  for (const path of ['/mt5/accounts', '/mt5/nope']) {
+    const r = renderAt(path);
+    expect(await screen.findByText('没有权限', {}, LONG), path).toBeInTheDocument();
+    r.unmount();
+  }
+  // 运营：概览 + 8 个看 MT5 的标签，没有开户单、改杠杆单（没有 SP-01、SP-03）
+  loggedIn({ [OVERVIEW]: () => json(overview(run())) }, OP);
+  renderAt('/mt5');
+  const t2 = await screen.findByTestId('mt-tabs', {}, LONG);
+  expect(within(t2).getAllByRole('tab').map((a) => a.textContent?.replace(/\d+$/, ''))).toEqual(['概览', '账号', '同步记录', '提醒', '变更记录', '用户组', '产品', '账户类型']);
+  expect(await screen.findByTestId('kpi-accounts', {}, LONG)).toHaveTextContent('3');
+  expect(screen.getByTestId('kpi-open')).toHaveTextContent('高级 1 · 中级 2');
+  expect(within(t2).getByRole('tab', { name: /提醒/ })).toHaveTextContent('提醒3');
+});
+
+test('R-08-03 同步失败：状态条整条红色，写失败时间、原因和"下一轮会再试"', async () => {
+  loggedIn({ [OVERVIEW]: () => json(overview(run({ result: 'FAILED', error: 'MT5 连不上（超时）', finishedAt: '2026-12-16T08:15:30' }))) }, OP);
+  renderAt('/mt5');
+  const bar = await screen.findByTestId('mt-sync-failed', {}, LONG);
+  expect(bar).toHaveTextContent('MT5 同步失败（2026-12-16 08:15:30）');
+  expect(bar).toHaveTextContent('原因：MT5 连不上（超时）。镜像没有改动，下一轮会自动再试');
+  expect(screen.queryByTestId('mt-sync-bar')).toBeNull();
+});
+
+test('R-08-11 立即同步：POST /api/admin/mt/sync；跑的时候按钮置灰写"同步中…"，跑完恢复、状态条写上次成功', async () => {
+  let state: 'OK' | 'RUNNING' | 'DONE' = 'OK';
+  const f = loggedIn({
+    [OVERVIEW]: () => {
+      if (state === 'RUNNING') return json(overview(run({ id: 10, trigger: 'MANUAL', result: 'RUNNING', finishedAt: null })));
+      if (state === 'DONE') return json(overview(run({ id: 10, trigger: 'MANUAL', startedAt: '2026-12-16T09:00:00', finishedAt: '2026-12-16T09:00:04' })));
+      return json(overview(run()));
+    },
+    '/api/admin/mt/sync': () => {
+      state = 'RUNNING';
+      return json({ run: 10, result: 'RUNNING' });
+    },
+  }, OP);
+  renderAt('/mt5');
+  const bar = await screen.findByTestId('mt-sync-bar', {}, LONG);
+  expect(bar).toHaveTextContent('上次同步：2026-12-16 08:00:05 成功');
+  const btn = screen.getByTestId('mt-sync');
+  expect(btn).toBeEnabled();
+  const user = setupUser();
+  await user.click(btn);
+  await waitFor(() => expect(screen.getByTestId('mt-sync')).toBeDisabled(), LONG);
+  expect(screen.getByTestId('mt-sync')).toHaveTextContent('同步中…');
+  expect(bodyOf(f, '/api/admin/mt/sync')).toEqual([{}]);
+  state = 'DONE';
+  await waitFor(() => expect(screen.getByTestId('mt-sync')).toBeEnabled(), LONG);
+  expect(screen.getByTestId('mt-sync-bar')).toHaveTextContent('上次同步：2026-12-16 09:00:04 成功 · 手动同步');
+});
+
+test('立即同步时上一次还没跑完（SYNC_RUNNING）：提示、不报成功', async () => {
+  loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    '/api/admin/mt/sync': () => json({ code: 'SYNC_RUNNING', message: 'x', traceId: 't' }, 409),
+  }, OP);
+  renderAt('/mt5');
+  const user = setupUser();
+  await user.click(await screen.findByTestId('mt-sync', {}, LONG));
+  expect(await screen.findByTestId('mt-sync-msg', {}, LONG)).toBeInTheDocument();
+});
+
+const alert = (id: number, over: object = {}) => ({
+  id, level: 'HIGH', category: 'SYMBOL', titleZh: `产品 EURUSD 合约大小变了 ${id}`, titleEn: `EURUSD contract size changed ${id}`, bodyZh: '100000 → 10000', bodyEn: '100000 → 10000',
+  status: 'OPEN', createdAt: '2026-12-14T08:00:00', ackAt: null, overdue: true, ...over,
+});
+
+test('提醒：超 24 小时的标红；统计卡高级 / 超时数；点"标已处理"发 POST ack、提示、重取；没有 MT-03 不显示按钮', async () => {
+  let acked = false;
+  const LIST = '/api/admin/mt/alerts?size=10&status=OPEN';
+  const f = loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    [LIST]: () => json(acked ? page([alert(6, { overdue: false, level: 'MEDIUM' })], { stats: { high: 0, overdue: 0 } }) : page([alert(5), alert(6, { overdue: false, level: 'MEDIUM' })], { stats: { high: 1, overdue: 1 } })),
+    '/api/admin/mt/alerts/5/ack': () => {
+      acked = true;
+      return json({ ok: true });
+    },
+  }, OP);
+  const { unmount } = renderAt('/mt5/alerts');
+  const table = await screen.findByRole('table', {}, LONG);
+  await within(table).findByText('产品 EURUSD 合约大小变了 5', {}, LONG);
+  expect(within(table).getByTestId('overdue-5')).toHaveTextContent('2026-12-14 08:00:00 · 超 24 小时');
+  expect(within(table).getByTestId('overdue-5')).toHaveClass('red');
+  expect(within(table).queryByTestId('overdue-6')).toBeNull();
+  expect(screen.getByTestId('kpi-total')).toHaveTextContent('2');
+  expect(screen.getByTestId('kpi-high')).toHaveTextContent('1');
+  expect(screen.getByTestId('kpi-overdue')).toHaveTextContent('1');
+  const user = setupUser();
+  await user.click(within(table).getByTestId('ack-5'));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已标已处理：产品 EURUSD 合约大小变了 5');
+  expect(bodyOf(f, '/api/admin/mt/alerts/5/ack')).toEqual([{}]);
+  await waitFor(() => expect(screen.queryByText('产品 EURUSD 合约大小变了 5')).toBeNull(), LONG);
+  unmount();
+  loggedIn({ [OVERVIEW]: () => json(overview(run())), [LIST]: () => json(page([alert(5)])) }, { ...OP, perms: ['MT-01'] });
+  renderAt('/mt5/alerts');
+  await screen.findByText('产品 EURUSD 合约大小变了 5', {}, LONG);
+  expect(screen.queryByTestId('ack-5')).toBeNull();
+});
+
+test('变更记录：手动同步那一行写"手动同步 · 谁 · 结果"，字段变更写"字段：前值 → 后值"；按登录号筛发 login=', async () => {
+  const chg = (id: number, over: object) => ({ id, kind: 'LEVERAGE', login: 5100231, field: 'leverage', before: '100', after: '500', source: 'MT5', orderRef: null, severity: 'MEDIUM', status: 'OPEN', at: '2026-12-16T08:00:00', by: null, ...over });
+  loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    '/api/admin/mt/changes?size=20': () => json(page([chg(2, { kind: 'SYNC', login: null, field: 'manual', before: null, after: 'OK', source: 'CRM', orderRef: 'RUN#10', severity: 'LOW', status: 'ACK', by: '运营甲' }), chg(1, {})])),
+    '/api/admin/mt/changes?size=20&login=5100231': () => json(page([chg(1, {})])),
+  }, OP);
+  renderAt('/mt5/changes');
+  const table = await screen.findByRole('table', {}, LONG);
+  expect(await within(table).findByTestId('chg-2', {}, LONG)).toHaveTextContent('手动同步 · 运营甲 · 成功');
+  expect(within(table).getByTestId('chg-1')).toHaveTextContent('杠杆：100 → 500');
+  expect(within(table).getByText('RUN#10')).toBeInTheDocument();
+  const user = setupUser();
+  await user.type(screen.getByTestId('chg-login'), '5100231{Enter}');
+  await waitFor(() => expect(within(screen.getByRole('table')).queryByTestId('chg-2')).toBeNull(), LONG);
+  expect(within(screen.getByRole('table')).getByTestId('chg-1')).toBeInTheDocument();
+});
+
+const openOrder = (id: number, over: object = {}) => ({
+  id, orderNo: `MO-${id}`, customerId: 7, customerNo: 'KH-20261216-0007', customerName: '客户七', group: 'real\\standard', type: 'STD', leverage: 100,
+  status: 'MANUAL', login: 5100231, retcode: null, error: 'MT5 超时', createdAt: '2026-12-16T08:00:00', sentAt: null, finishedAt: null, ...over,
+});
+
+test('AC-03-01 客服从待办进 /mt5/open?status=MANUAL：只取待人工核对的单；标已开户要写原因、勾确认，发 POST manual {status: DONE, reason}；状态不明 / 已完成的单不给按钮', async () => {
+  let marked = false;
+  const LIST = '/api/admin/mt/open/orders?size=10&status=MANUAL';
+  const f = loggedIn({
+    [LIST]: () => json(marked ? page([], { stats: { paused: false, connected: true, manual: 0, unknown: 0 } }) : page([openOrder(11), openOrder(12, { status: 'DONE' })], { stats: { paused: false, connected: true, manual: 1, unknown: 0 } })),
+    '/api/admin/mt/open/orders/11/manual': () => {
+      marked = true;
+      return json({ status: 'DONE' });
+    },
+  }, CS);
+  renderAt('/mt5/open?status=MANUAL');
+  const table = await screen.findByRole('table', {}, LONG);
+  await within(table).findByText('MO-11', {}, LONG);
+  expect(screen.getByTestId('kpi-manual')).toHaveTextContent('1');
+  expect(within(table).queryByTestId('done-12')).toBeNull();
+  // 客服没有 XT-05：看得到开户正常 / 已暂停，没有暂停按钮
+  expect(screen.getByTestId('open-pause')).toHaveTextContent('开户正常');
+  expect(screen.queryByTestId('open-pause-btn')).toBeNull();
+  const user = setupUser();
+  await user.click(within(table).getByTestId('done-11'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('标已开户 · MO-11');
+  expect(dialog).toHaveTextContent('确认 MT5 后台查得到登录号 5100231？');
+  await user.click(within(dialog).getByRole('button', { name: '标已开户' }));
+  expect(await within(dialog).findByText('原因必填', {}, LONG)).toBeInTheDocument();
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'MT5 后台查到 5100231');
+  await user.click(within(dialog).getByRole('button', { name: '标已开户' }));
+  expect(await within(dialog).findByText('请先勾选二次确认', {}, LONG)).toBeInTheDocument();
+  expect(bodyOf(f, '/api/admin/mt/open/orders/11/manual')).toEqual([]);
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '标已开户' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('MO-11：已标已开户');
+  expect(bodyOf(f, '/api/admin/mt/open/orders/11/manual')).toEqual([{ status: 'DONE', reason: 'MT5 后台查到 5100231' }]);
+  await waitFor(() => expect(screen.queryByText('MO-11')).toBeNull(), LONG);
+});
+
+test('开户单"查 MT5"：只查不重发，查不到时写还是什么状态；暂停开户（XT-05）写原因发 {paused: true, reason}', async () => {
+  let paused = false;
+  const LIST = '/api/admin/mt/open/orders?size=10';
+  const f = loggedIn({
+    [LIST]: () => json(page([openOrder(11, { status: 'UNKNOWN' })], { stats: { paused, connected: true, manual: 0, unknown: 1 } })),
+    '/api/admin/mt/open/orders/11/check': () => json({ status: 'UNKNOWN', changed: false }),
+    '/api/admin/mt/open/pause': () => {
+      paused = true;
+      return json({ paused: true });
+    },
+  }, { ...CS, perms: [...CS.perms, 'XT-05'] });
+  renderAt('/mt5/open');
+  const table = await screen.findByRole('table', {}, LONG);
+  const user = setupUser();
+  await user.click(await within(table).findByTestId('check-11', {}, LONG));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('MO-11：MT5 里还没查到，状态仍是"状态不明"');
+  expect(bodyOf(f, '/api/admin/mt/open/orders/11/check')).toEqual([{}]);
+  await user.click(screen.getByTestId('open-pause-btn'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'MT5 维护');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '暂停开户…' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已暂停开户');
+  expect(bodyOf(f, '/api/admin/mt/open/pause')).toEqual([{ paused: true, reason: 'MT5 维护' }]);
+  await waitFor(() => expect(screen.getByTestId('open-pause')).toHaveTextContent('开户已暂停'), LONG);
+});
+
+const levOrder = (id: number, over: object = {}) => ({
+  id, orderNo: `LV-${id}`, customerId: 7, customerNo: 'KH-20261216-0007', customerName: '客户七', login: 5100231, from: 100, to: 500, status: 'MANUAL', reason: '做短线',
+  error: 'MT5 超时', createdAt: '2026-12-16T08:00:00', finishedAt: null, approvalStatus: null, rejectReason: null, ...over,
+});
+
+test('改杠杆单：SP-09 标没改成发 {status: REFUSED, reason}；只有 SP-03（能看不能核对）不显示按钮', async () => {
+  const LIST = '/api/admin/mt/leverage/orders?size=10';
+  const f = loggedIn({
+    [LIST]: () => json(page([levOrder(21)], { stats: { manual: 1, unknown: 0 } })),
+    '/api/admin/mt/leverage/orders/21/manual': () => json({ status: 'REFUSED' }),
+  }, CS);
+  const { unmount } = renderAt('/mt5/leverage');
+  const table = await screen.findByRole('table', {}, LONG);
+  await within(table).findByText('LV-21', {}, LONG);
+  expect(within(table).getByText('1:100 → 1:500')).toBeInTheDocument();
+  expect(screen.getByTestId('kpi-manual')).toHaveTextContent('1');
+  const user = setupUser();
+  await user.click(within(table).getByTestId('refuse-21'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('确认 MT5 后台里账号 5100231 的杠杆还是 1:100？');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'MT5 里还是 1:100');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '标没改成' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('LV-21：已标没改成');
+  expect(bodyOf(f, '/api/admin/mt/leverage/orders/21/manual')).toEqual([{ status: 'REFUSED', reason: 'MT5 里还是 1:100' }]);
+  unmount();
+  loggedIn({ [LIST]: () => json(page([levOrder(21)], { stats: { manual: 1, unknown: 0 } })) }, { ...CS, perms: ['SP-03'] });
+  renderAt('/mt5/leverage');
+  await screen.findByText('LV-21', {}, LONG);
+  expect(screen.queryByTestId('refuse-21')).toBeNull();
+  expect(screen.queryByTestId('done-21')).toBeNull();
+});
+
+test('账户类型：XT-02 新增；档位不对、必填没填时前端拦下不发；填好写原因发 POST（类型码转大写、档位排好去重）', async () => {
+  const LIST = '/api/admin/mt/account-types?size=10';
+  const STD = { code: 'STD', nameZh: '标准', nameEn: 'Standard', group: 'real\\standard', tiers: [100, 200, 500], visible: true, sort: 1 };
+  const f = loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    [LIST]: () => json(page([STD])),
+    '/api/admin/mt/account-types/VIP': () => json({ ok: true }),
+  }, { ...OP, perms: ['MT-01', 'XT-02'] });
+  renderAt('/mt5/types');
+  const table = await screen.findByRole('table', {}, LONG);
+  const row = (await within(table).findByText('STD', {}, LONG)).closest('tr') as HTMLElement;
+  expect(row).toHaveTextContent('1:100、1:200、1:500');
+  expect(row).toHaveTextContent('能看到');
+  const user = setupUser();
+  await user.click(screen.getByTestId('type-add'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  await user.type(within(dialog).getByLabelText('类型码'), 'vip');
+  await user.type(within(dialog).getByLabelText('中文名'), '贵宾');
+  await user.type(within(dialog).getByLabelText('英文名'), 'VIP');
+  await user.type(within(dialog).getByLabelText('MT5 组'), 'real\\vip');
+  await user.type(within(dialog).getByLabelText('杠杆档位'), '500, 2000');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '新开 VIP 类型');
+  await user.click(within(dialog).getByRole('checkbox', { name: '我已确认这是高危操作' }));
+  await user.click(within(dialog).getByRole('button', { name: '保存' }));
+  expect(await within(dialog).findByText('杠杆档位写 1～1000 的整数，用逗号隔开', {}, LONG)).toBeInTheDocument();
+  expect(bodyOf(f, '/api/admin/mt/account-types/VIP')).toEqual([]);
+  await user.clear(within(dialog).getByLabelText('杠杆档位'));
+  await user.type(within(dialog).getByLabelText('杠杆档位'), '500，100 500');
+  await user.click(within(dialog).getByRole('checkbox', { name: '客户能看到（门户开户可选）' }));
+  await user.click(within(dialog).getByRole('button', { name: '保存' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已保存账户类型 VIP');
+  expect(bodyOf(f, '/api/admin/mt/account-types/VIP')).toEqual([{ nameZh: '贵宾', nameEn: 'VIP', group: 'real\\vip', tiers: [100, 500], visible: true, sort: 0, reason: '新开 VIP 类型' }]);
+});
+
+test('账户类型：没有 XT-02 只能看，没有新增、编辑按钮', async () => {
+  loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    '/api/admin/mt/account-types?size=10': () => json(page([{ code: 'STD', nameZh: '标准', nameEn: 'Standard', group: 'real\\standard', tiers: [100], visible: false, sort: 1 }])),
+  }, OP);
+  renderAt('/mt5/types');
+  await screen.findByText('STD', {}, LONG);
+  expect(screen.queryByTestId('type-add')).toBeNull();
+  expect(screen.queryByTestId('type-edit-STD')).toBeNull();
+  expect(screen.getByText('隐藏')).toBeInTheDocument();
+});
+
+test('账号、用户组、产品、同步记录：各取自己的接口，列表写登录号对上的客户、组、杠杆、余额', async () => {
+  const routes: Record<string, Handler> = {
+    [OVERVIEW]: () => json(overview(run())),
+    '/api/admin/mt/accounts?size=20': () => json(page([{ login: 5100231, customerId: 7, customerNo: 'KH-20261216-0007', customerName: '客户七', group: 'real\\standard', typeCode: 'STD', leverage: 100, balance: 1234.5, credit: 0, status: 'ACTIVE', openedAt: '2026-12-16T08:00:00' }])),
+    '/api/admin/mt/groups?size=20': () => json(page([{ name: 'real\\standard', currency: 'USD', marginMode: 'RETAIL', leverageDefault: 100, syncedAt: '2026-12-16T08:00:00' }])),
+    '/api/admin/mt/symbols?size=20': () => json(page([{ symbol: 'EURUSD', description: 'Euro vs USD', path: 'Forex\\Major', digits: 5 }])),
+    '/api/admin/mt/sync-runs?size=10': () => json(page([run({ result: 'FAILED', error: 'MT5 连不上' })])),
+  };
+  loggedIn(routes, OP);
+  const cases: [string, string[]][] = [
+    ['/mt5/accounts', ['5100231', '客户七', 'real\\standard', 'STD', '1:100', '1,234.50', '正常']],
+    ['/mt5/groups', ['real\\standard', 'USD', 'RETAIL', '1:100']],
+    ['/mt5/symbols', ['EURUSD', 'Forex\\Major', 'Euro vs USD', '5']],
+    ['/mt5/sync', ['定时同步', '失败', '账号 3 · 组 2 · 产品 5 · 变更 1', 'MT5 连不上']],
+  ];
+  for (const [path, texts] of cases) {
+    const r = renderAt(path);
+    const table = await screen.findByRole('table', {}, LONG);
+    const tr = await waitFor(() => {
+      const rows = within(table).getAllByRole('row');
+      expect(rows.length).toBeGreaterThan(1);
+      return rows[1];
+    }, LONG);
+    for (const s of texts) expect(tr, `${path} ${s}`).toHaveTextContent(s);
+    r.unmount();
+  }
+});
+
+test('parseTiers：逗号（中英）、空格隔开都认；去重排序；有不是 1～1000 整数的回 null', () => {
+  expect(parseTiers('500, 100，200 100')).toEqual([100, 200, 500]);
+  expect(parseTiers('')).toBeNull();
+  expect(parseTiers('100, 0')).toBeNull();
+  expect(parseTiers('100, 1001')).toBeNull();
+  expect(parseTiers('100, 1.5')).toBeNull();
+  expect(parseTiers('1, 1000')).toEqual([1, 1000]);
+});

@@ -345,3 +345,10 @@ tr.click,.dl-card.click{cursor:pointer}
 @media (max-width:860px){.cust-grid{grid-template-columns:minmax(0,1fr)}}
 /* 客户档案概况：标签列不折（390 宽"客户号""注册时间"被挤成两行，e2e 排版检查抓到的），值列自己折 */
 .cust-grid .ant-descriptions-item-label{white-space:nowrap}
+/* 后台 MT5 页面（第 2 批 B2-7）：同步状态条、超 24 小时没处理的提醒标红、开户暂停条、账户类型标题行 */
+.mt-syncbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.mt-pause,.row.between{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:12px}
+.row.between .hint{margin:0}
+.red{color:var(--danger)}
+tr.row-overdue>td{background:color-mix(in srgb,var(--danger) 8%,transparent)}
+td .row-actions{margin-top:0}

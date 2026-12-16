@@ -9,11 +9,13 @@ import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
+import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
 import app.crm.mtsync.api.GatewayResult;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.mtsync.api.MtSync;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -331,6 +333,53 @@ public class MtLeverageService {
           id, now.minusMinutes(MANUAL_AFTER_MINUTES));
     }
     return n;
+  }
+
+  /** 后台改杠杆单列表的游标列（按建单时间倒序，同一时刻按编号） */
+  public static final Paging.CursorCols ORDER_CURSOR = new Paging.CursorCols("mt_leverage_order", "o", "created_at", "id");
+
+  public long countAll() {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order", Long.class);
+    return n == null ? 0 : n;
+  }
+
+  public long countStatus(String status) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status=?", Long.class, status);
+    return n == null ? 0 : n;
+  }
+
+  /** 后台改杠杆单的一页（全部客户；按（建单时间, id）倒序，游标是 Paging 的"毫秒_编号"） */
+  public List<Map<String, Object>> adminOrders(Paging page, int limit) {
+    List<Object> args = new ArrayList<>();
+    String keyset = page.keyset(ORDER_CURSOR, false, args);
+    args.add(limit);
+    return jdbc.query(ORDER_SELECT + " WHERE 1=1" + keyset + " ORDER BY o.created_at DESC, o.id DESC LIMIT ?", (rs, i) -> orderRow(rs, true), args.toArray());
+  }
+
+  private static final String ORDER_SELECT = "SELECT o.id, o.order_no, o.login, o.from_leverage, o.to_leverage, o.status, o.reason, o.error_code, o.created_at, o.finished_at,"
+      + " c.customer_no, c.name, a.status, a.result_reason, o.customer_id FROM mt_leverage_order o LEFT JOIN customer c ON c.id=o.customer_id"
+      + " LEFT JOIN approval a ON a.type='" + TYPE + "' AND a.ref_id=o.order_no";
+
+  private static Map<String, Object> orderRow(java.sql.ResultSet rs, boolean admin) throws java.sql.SQLException {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", rs.getLong(1));
+    m.put("orderNo", rs.getString(2));
+    m.put("login", rs.getLong(3));
+    m.put("from", rs.getInt(4));
+    m.put("to", rs.getInt(5));
+    m.put("status", rs.getString(6));
+    m.put("reason", rs.getString(7));
+    m.put("error", rs.getString(8));
+    m.put("createdAt", rs.getTimestamp(9).toLocalDateTime());
+    m.put("finishedAt", rs.getTimestamp(10) == null ? null : rs.getTimestamp(10).toLocalDateTime());
+    m.put("approvalStatus", rs.getString(13));
+    m.put("rejectReason", rs.getString(14));
+    if (admin) {
+      m.put("customerId", rs.getLong(15));
+      m.put("customerNo", rs.getString(11));
+      m.put("customerName", rs.getString(12));
+    }
+    return m;
   }
 
   public List<Map<String, Object>> orders(long customerId, boolean admin, Long beforeId, int limit) {

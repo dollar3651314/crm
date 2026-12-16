@@ -59,11 +59,12 @@ test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资�
 });
 
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
-  // 审批中心第 1 批 D2 已做好（不再是占位页），换成第 2 批的"客户"；客户页第 2 批也做好了，再换成第 2 批还没做的"MT5 基础信息"
-  renderAt('/mt5');
-  expect(await screen.findByRole('link', { name: 'MT5 基础信息' })).toHaveClass('on');
-  expect(screen.getByRole('heading', { name: 'MT5 基础信息' })).toBeInTheDocument();
-  expect(screen.getByText('按开发计划第 2 批做。')).toBeInTheDocument();
+  // 审批中心第 1 批 D2 已做好（不再是占位页），换成第 2 批的"客户"；客户页第 2 批也做好了，换成"MT5 基础信息"；
+  // MT5 页第 2 批也做好了（第 2 批没有占位页了），再换成第 3 批的"资金管理"
+  renderAt('/funds');
+  expect(await screen.findByRole('link', { name: '资金管理' })).toHaveClass('on');
+  expect(screen.getByRole('heading', { name: '资金管理' })).toBeInTheDocument();
+  expect(screen.getByText('按开发计划第 3 批做。')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('link', { name: '返佣方案' }));
   expect(await screen.findByRole('heading', { name: '返佣方案' })).toBeInTheDocument();
   expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
@@ -149,13 +150,14 @@ test('顶栏时区标记：每小时重取失败时保留上一次的值，不�
 test('手机宽度（≤ 860px）：语言、主题从顶栏挪到侧栏底部，顶栏留给页名（PR #6 产品复审）', async () => {
   const mq = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
   vi.stubGlobal('matchMedia', vi.fn(() => mq));
-  renderAt('/mt5');
+  // 原来用 /mt5（占位页）；MT5 页第 2 批做好了，换成还是占位页的 /funds，测的仍是顶栏与侧栏的分工
+  renderAt('/funds');
   const nav = await screen.findByRole('navigation', { name: '主菜单' });
   const banner = screen.getByRole('banner');
   expect(within(nav).getByRole('combobox', { name: '语言' })).toBeInTheDocument();
   expect(within(nav).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
   expect(within(banner).queryByRole('combobox')).toBeNull();
-  expect(within(banner).getByText('MT5 基础信息')).toBeInTheDocument();
+  expect(within(banner).getByText('资金管理')).toBeInTheDocument();
   // 登录的员工名和"退出"也在侧栏底部（第 1 批 B）
   expect(within(nav).getByTestId('me-name')).toHaveTextContent('刘洁');
   expect(within(nav).getByRole('button', { name: /退出/ })).toBeInTheDocument();
