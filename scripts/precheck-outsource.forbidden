@@ -1,10 +1,33 @@
 # 外包不许改的路径（scripts/precheck-outsource.mjs 第 5 项读 staging 上的这一份；外包分支里改它不算数）。
 # 写法：每行一个；结尾 / 是整个目录；* 不跨 /，** 跨 /；# 起是注释；? 开头的行改了判"需人工确认"（外包正常交付也会改，但要我方看过）。
-# 依据：研发做法 06《外包派工标准》第 1 条（前端、跨模块、公共机器检查留在我方）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
+# 依据：研发做法 06《外包派工标准》第 1 条（跨模块、公共机器检查留在我方；前端 2026-12-16 起放开，见下）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
 #      2026-12-13 派工要求；路径按 staging 0724d55 上实际存在的文件和《项目索引》第 1.1、6 节里标"机器检查"的条目核对过。
 
-# 前端：原型对照、中英文、亮暗色、排版都在我方（含 web/admin 里的 M7 前端一半、jsonFormat 机器检查）
-web/
+# 前端（2026-12-16 Amos 定：第 3 批起外包连页面一起做，页面代码放开）。仍不许碰的：Web 服务器和安全配置、
+# 前端的构建 / 测试 / lint 配置（能让用例不跑或放宽规则）、测试支撑、前端机器检查；要改的依赖、主题、登记文件判"需人工确认"
+web/nginx.conf
+web/http.conf
+web/real-ip.sh
+web/tls.sh
+web/*/vite.config.*
+web/*/vitest.config.*
+web/*/eslint.config.*
+web/*/src/setupTests.ts
+web/admin/src/testsupport/
+web/portal/src/test/
+web/admin/src/config/jsonFormat.test.ts
+web/portal/src/formNoValidate.test.ts
+? web/*/package.json
+? web/*/package-lock.json
+? web/*/tsconfig*.json
+? web/*/index.html
+? web/names.json
+? web/shell/
+? web/admin/src/theme.ts
+? web/portal/src/theme.ts
+? web/admin/src/adminParams.test.ts
+? web/admin/src/config/adminQueryParams.json
+? web/admin/src/config/auditLabels.json
 
 # CI 和部署：ci.yml、staging-e2e、deploy/compose*.yml、deploy/crm 和它的测试
 .github/
