@@ -13,6 +13,7 @@ import app.crm.customer.api.Customers;
 import app.crm.mtsync.api.GatewayResult;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.mtsync.api.MtSync;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 改杠杆（B2-4，说明书 15；技术方案 05-2）。客户提交 → 审批（SP-03）→ 通过后发 {@code user/update}。
  *
  * <p>状态：PENDING →（审批通过）APPROVED → SENDING → DONE / REFUSED / UNKNOWN；审批驳回 REJECTED，撤回 WITHDRAWN。
- * 一个账号同时只能有一张待审 / 处理中的单（AC-16-03）。结果不明只查询、不重发，人工核对走 SP-09。
+ * 一个账号同时只能有一张待审 / 处理中 / 不明 / 待人工的单（R-15-04）：锁客户行、数在途单、插入在<b>同一个事务</b>里，
+ * 单号（LEV、审批单 APR）都在事务外先取好（第 33 条：事务里不借第二个连接），锁顺序 客户行 → 审批单（第 34 条）。
+ * 结果不明只查询、不重发，人工核对走 SP-09。
+ *
+ * <p>状态：档位内直接 APPROVED（R-15-01），档位外 PENDING 等审批；单子失败 / 被驳回 / 撤回 / 人工标失败时，把本方待对账记录作废（🟡7）。
+ * 恢复扫描（{@link MtLeverageJob} 每分钟调 {@link #scanStale}）：已通过 60 秒还没发出去的重发；发出 30 秒没结果转不明；
+ * 不明的每 5 分钟查一次 {@code user/get}，发出 30 分钟还不明转待人工（MANUAL，R-15-07）。
  *
  * <p>发送在审批通过的事务<b>提交之后</b>（{@link TransactionSynchronization#afterCommit}），网络调用不占审批事务；
  * 发送前先把自己的变更记成 CRM（{@link MtSync#noteLocalChange}），B2-2 同步不会把自己的改杠杆当成外部篡改。
@@ -39,11 +46,16 @@ public class MtLeverageService {
   private static final Logger log = LoggerFactory.getLogger(MtLeverageService.class);
   public static final String TYPE = "MT_LEV";
   static final int LEV_MIN = 1;
-  static final int LEV_MAX = 2000;
+  /** 杠杆上限跟 mt5-sim / MT5 一致：1～1000（🔴B：去掉 2000 档） */
+  static final int LEV_MAX = 1000;
   /** SENDING 超过这么久转 UNKNOWN（🔴G） */
   static final int SEND_STALE_SECONDS = 30;
+  /** APPROVED 超过这么久还没发出去，扫描重发（提交后发送那一步没跑成） */
+  static final int RESEND_SECONDS = 60;
   /** UNKNOWN 自动按账号查的间隔 */
   static final int UNKNOWN_CHECK_MINUTES = 5;
+  /** 发出后多久还不明就转待人工（R-15-07） */
+  static final int MANUAL_AFTER_MINUTES = 30;
 
   private final JdbcTemplate jdbc;
   private final ApprovalCenter approvals;
@@ -68,9 +80,12 @@ public class MtLeverageService {
     this.tx = new TransactionTemplate(txm);
   }
 
-  /** 客户提交改杠杆：记单 + 建审批单，同一个事务 */
+  /**
+   * 客户提交改杠杆。顺序：校验 → 事务外取 LEV 单号（档位外再取一个审批单号）→ 一个事务里：锁客户行、数这个账号的在途单、插入单据、
+   * 档位外建审批单 / 档位内登记"提交后发送"。两个请求同时提交同一个账号，在客户行上排队，后一个数得到前一个刚插的单，回 409（🟡5）。
+   */
   public Map<String, Object> apply(long customerId, long login, int to, String reason, String ip) {
-    if (to < LEV_MIN || to > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 2000 之间");
+    if (to < LEV_MIN || to > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 1000 之间");
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     Map<String, Object> acc = sync.accountsOf(customerId).stream().filter(a -> ((Number) a.get("login")).longValue() == login).findFirst()
@@ -79,28 +94,30 @@ public class MtLeverageService {
     if (from == to) throw new BizException(400, "LEVERAGE_SAME", "杠杆没有变化");
     String why = reason == null ? "" : reason.strip();
     if (why.length() > 500) throw new BizException(400, "REASON_TOO_LONG", "理由最多 500 个字");
-    // 🟡5：在事务里先锁客户行再判重，防两个请求同时数到 0
-    tx.executeWithoutResult(st -> {
-      jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
-      Long pending = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login=? AND status IN ('PENDING','APPROVED','SENDING','UNKNOWN')",
-          Long.class, login);
-      if (pending != null && pending > 0) throw new BizException(409, "LEVERAGE_PENDING", "这个账号有一张还没结束的改杠杆单");
-    });
-
-    String no = docNo.next(DocNo.Type.LEV, ServerTime.serverDay(clock.instant()));
-    Map<String, Object> result = new LinkedHashMap<>();
+    // 先不加锁看一眼：已经有在途单就不取单号（真正的判断在下面的事务里）
+    if (pendingOf(login) > 0) throw pending();
     boolean direct = withinTier(login, to);
+    String who = actorName(c);
+
+    // 第 33 条：两个单号都在事务外取（DocNoAllocator.next 是 REQUIRES_NEW）
+    String no = docNo.next(DocNo.Type.LEV, ServerTime.serverDay(clock.instant()));
+    String approvalNo = direct ? null : approvals.allocateNo();
+    Map<String, Object> result = new LinkedHashMap<>();
     tx.executeWithoutResult(st -> {
-      jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, reason, created_at)"
-          + " VALUES (?,?,?,?,?,?,?,?)", no, customerId, login, from, to, direct ? "APPROVED" : "PENDING", why.isEmpty() ? null : why, ClockConfig.utc(clock));
+      // 🟡5：锁、数、插在同一个事务里
+      jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+      if (pendingOf(login) > 0) throw pending();
+      jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, reason, created_at, approved_at)"
+          + " VALUES (?,?,?,?,?,?,?,?,?)", no, customerId, login, from, to, direct ? "APPROVED" : "PENDING", why.isEmpty() ? null : why, ClockConfig.utc(clock),
+          direct ? ClockConfig.utc(clock) : null);
       long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
       if (direct) {
-        jdbc.update("UPDATE mt_leverage_order SET approved_at=? WHERE id=?", ClockConfig.utc(clock), id);
         sendAfterCommit(id);
       } else {
         String payload = "{\"login\":" + login + ",\"from\":" + from + ",\"to\":" + to + "}";
-        long approvalId = approvals.create(TYPE, no, "改杠杆 " + login + "：" + from + " → " + to + "（" + no + "）", payload,
-            "CUSTOMER", customerId, c.name(), new Actor(Audit.ActorType.CUSTOMER, customerId, c.name()), ip);
+        // 🔴I：发起人名字和审计一样兜底（客户没填姓名用客户号），不再直接用 c.name()
+        long approvalId = approvals.createWithNo(approvalNo, TYPE, no, "改杠杆 " + login + "：" + from + " → " + to + "（" + no + "）", payload,
+            "CUSTOMER", customerId, who, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip);
         result.put("approvalId", approvalId);
       }
       result.put("orderId", id);
@@ -109,9 +126,25 @@ public class MtLeverageService {
       result.put("to", to);
       result.put("direct", direct);
     });
-    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, actorName(c)), "风控", "mt_leverage_order", String.valueOf(result.get("orderId")),
+    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, who), "风控", "mt_leverage_order", String.valueOf(result.get("orderId")),
         "申请改杠杆", Map.of("leverage", from), Map.of("leverage", to), Map.of("orderNo", no), ip, null, false));
     return result;
+  }
+
+  /** 这个账号还没结束的改杠杆单（待审、已通过待发、发送中、不明、待人工） */
+  private long pendingOf(long login) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login=? AND status IN ('PENDING','APPROVED','SENDING','UNKNOWN','MANUAL')",
+        Long.class, login);
+    return n == null ? 0 : n;
+  }
+
+  private static BizException pending() {
+    return new BizException(409, "LEVERAGE_PENDING", "这个账号有一张还没结束的改杠杆单");
+  }
+
+  /** 这张单（单号）的本方待对账记录作废（驳回、撤回时审批处理器调；🟡7） */
+  public void voidLocalChanges(String orderNo) {
+    sync.voidLocalChanges(orderNo);
   }
 
   /** 档位内直改：账号类型存在且 to 在档位里（🔴B/🟡6） */
@@ -176,18 +209,24 @@ public class MtLeverageService {
     tx.executeWithoutResult(st -> {
       jdbc.update("UPDATE mt_leverage_order SET status=?, retcode=?, error_code=?, finished_at=? WHERE id=?",
           status, null, error, "UNKNOWN".equals(status) ? null : ClockConfig.utc(clock), orderId);
-      if ("DONE".equals(status)) {
-        // 🟡10：发送成功同一个事务里更新账号快照杠杆，门户不再显示旧值
-        Map<String, Object> row = jdbc.query("SELECT login, to_leverage FROM mt_leverage_order WHERE id=?", rs -> rs.next()
-          ? Map.of("login", rs.getLong(1), "lev", rs.getInt(2)) : null, orderId);
-        if (row != null) jdbc.update("UPDATE mt_account SET leverage=? WHERE login=?", row.get("lev"), row.get("login"));
-      }
+      afterResult(orderId, status);
     });
     audit.write(new Entry(Actor.system(), "风控", "mt_leverage_order", String.valueOf(orderId), "改杠杆结果",
         Map.of(), Map.of("status", status), Map.of("error", error == null ? "" : error), null, null, "UNKNOWN".equals(status)));
   }
 
-  /** 人工核对（SP-09）：查 {@code user/get} 的杠杆与目标一致就算成功；不一致 / 查不到仍不明 */
+  /**
+   * 有了结论之后、和改单状态同一个事务：DONE 更新账号快照杠杆（🟡10，门户不再显示旧值）；REFUSED 把本方待对账记录作废（🟡7）。
+   */
+  private void afterResult(long orderId, String status) {
+    Map<String, Object> row = jdbc.query("SELECT login, to_leverage, order_no FROM mt_leverage_order WHERE id=?", rs -> rs.next()
+        ? Map.of("login", rs.getLong(1), "lev", rs.getInt(2), "no", rs.getString(3)) : null, orderId);
+    if (row == null) return;
+    if ("DONE".equals(status)) jdbc.update("UPDATE mt_account SET leverage=? WHERE login=?", row.get("lev"), row.get("login"));
+    if ("REFUSED".equals(status)) sync.voidLocalChanges((String) row.get("no"));
+  }
+
+  /** 人工核对（SP-09）：查 {@code user/get} 的杠杆与目标一致就算成功；不一致 / 查不到仍是原状态（不明 / 待人工） */
   public Map<String, Object> check(long orderId) {
     Map<String, Object> o = jdbc.query("SELECT login, to_leverage, status FROM mt_leverage_order WHERE id=?", rs -> {
       if (!rs.next()) return null;
@@ -198,7 +237,8 @@ public class MtLeverageService {
       return m;
     }, orderId);
     if (o == null) throw new BizException(404, "ORDER_NOT_FOUND", "没有这张改杠杆单");
-    if (!"UNKNOWN".equals(o.get("status"))) return Map.of("status", o.get("status"), "changed", false);
+    if (!"UNKNOWN".equals(o.get("status")) && !"MANUAL".equals(o.get("status"))) return Map.of("status", o.get("status"), "changed", false);
+    jdbc.update("UPDATE mt_leverage_order SET checked_at=? WHERE id=?", ClockConfig.utc(clock), orderId);
     GatewayResult r;
     try {
       r = gateway.call("user/get", Map.of("login", o.get("login")));
@@ -213,34 +253,58 @@ public class MtLeverageService {
       }
       jdbc.update("UPDATE mt_leverage_order SET retcode=? WHERE id=?", String.valueOf(lev), orderId);
     }
-    return Map.of("status", "UNKNOWN", "changed", false);
+    return Map.of("status", o.get("status"), "changed", false);
   }
 
-  /** 人工标结果（SP-09）：只从 UNKNOWN 改 DONE / REFUSED */
+  /** 人工标结果（SP-09）：只从 不明 / 待人工 改 DONE / REFUSED；和自动结论一样，DONE 更新快照、REFUSED 作废本方待对账记录 */
   public void manual(long orderId, String status) {
     String s = status == null ? "" : status.toUpperCase();
     if (!"DONE".equals(s) && !"REFUSED".equals(s)) throw new BizException(400, "BAD_STATUS", "只能标完成或失败");
-    int n = jdbc.update("UPDATE mt_leverage_order SET status=?, finished_at=? WHERE id=? AND status='UNKNOWN'", s, ClockConfig.utc(clock), orderId);
-    if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明的单能人工标结果");
+    tx.executeWithoutResult(st -> {
+      int n = jdbc.update("UPDATE mt_leverage_order SET status=?, finished_at=? WHERE id=? AND status IN ('UNKNOWN','MANUAL')", s, ClockConfig.utc(clock), orderId);
+      if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明 / 待人工的单能人工标结果");
+      afterResult(orderId, s);
+    });
   }
 
-  /** 定时扫描（🔴G）：SENDING 超 30 秒转 UNKNOWN；UNKNOWN 每 5 分钟按账号查一次，30 分钟仍不明交人工 */
+  /**
+   * 定时扫描（🔴G，{@link MtLeverageJob} 每分钟调）。返回这一轮动过的单数。
+   * <ol>
+   *   <li>APPROVED 超过 60 秒还没发：重发（{@link #send} 用条件更新认领，和"提交后发送"同时跑也只发一次）；</li>
+   *   <li>SENDING 超过 30 秒：转 UNKNOWN（R-15-07：服务卡住的只查不重发）；</li>
+   *   <li>UNKNOWN 每 5 分钟按账号查一次 {@code user/get}，已是目标杠杆 = 完成；发出 30 分钟还不明 → 待人工（MANUAL）。</li>
+   * </ol>
+   */
   public int scanStale() {
     int n = 0;
+    LocalDateTime now = ClockConfig.utc(clock);
+    List<Long> approved = jdbc.query("SELECT id FROM mt_leverage_order WHERE status='APPROVED' AND approved_at < ? ORDER BY id LIMIT 50",
+        (rs, i) -> rs.getLong(1), now.minusSeconds(RESEND_SECONDS));
+    for (Long id : approved) {
+      try {
+        if (!"APPROVED".equals(send(id))) n++;
+      } catch (RuntimeException e) {
+        log.warn("改杠杆单 {} 重发失败：{}，下一轮再试", id, e.getMessage());
+      }
+    }
     List<Long> ids = jdbc.query("SELECT id FROM mt_leverage_order WHERE status='SENDING' AND sent_at < ?",
-        (rs, i) -> rs.getLong(1), ClockConfig.utc(clock).minusSeconds(SEND_STALE_SECONDS));
+        (rs, i) -> rs.getLong(1), now.minusSeconds(SEND_STALE_SECONDS));
     for (Long id : ids) {
       n += jdbc.update("UPDATE mt_leverage_order SET status='UNKNOWN', error_code='SENDING_TIMEOUT' WHERE id=? AND status='SENDING'", id);
     }
-    List<Long> unknown = jdbc.query("SELECT id FROM mt_leverage_order WHERE status='UNKNOWN' AND created_at < ? ORDER BY id LIMIT 50",
-        (rs, i) -> rs.getLong(1), ClockConfig.utc(clock).minusMinutes(UNKNOWN_CHECK_MINUTES));
+    List<Long> unknown = jdbc.query("SELECT id FROM mt_leverage_order WHERE status='UNKNOWN' AND (checked_at IS NULL OR checked_at < ?) ORDER BY id LIMIT 50",
+        (rs, i) -> rs.getLong(1), now.minusMinutes(UNKNOWN_CHECK_MINUTES));
     for (Long id : unknown) {
       try {
-        check(id);
-        n++;
-      } catch (RuntimeException ignore) {
-        // 下一轮再查
+        if (Boolean.TRUE.equals(check(id).get("changed"))) {
+          n++;
+          continue;
+        }
+      } catch (RuntimeException e) {
+        log.warn("改杠杆单 {} 查询失败：{}，下一轮再查", id, e.getMessage());
       }
+      n += jdbc.update("UPDATE mt_leverage_order SET status='MANUAL' WHERE id=? AND status='UNKNOWN' AND COALESCE(sent_at, approved_at, created_at) < ?",
+          id, now.minusMinutes(MANUAL_AFTER_MINUTES));
     }
     return n;
   }

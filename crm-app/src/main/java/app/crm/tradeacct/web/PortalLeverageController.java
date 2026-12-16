@@ -58,8 +58,10 @@ public class PortalLeverageController {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("from", r.get("from"));
     m.put("to", r.get("to"));
-    m.put("status", "PENDING");
-    m.put("message", "已提交，等待审核");
+    // 档位内直接改（R-15-01），档位外等审核
+    boolean direct = Boolean.TRUE.equals(r.get("direct"));
+    m.put("status", direct ? "PROCESSING" : "PENDING");
+    m.put("message", direct ? "已提交，正在修改" : "已提交，等待审核");
     return m;
   }
 }

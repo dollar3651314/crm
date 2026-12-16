@@ -18,7 +18,7 @@ const MB = 1048576;
 const COOKIE_PLACEHOLDER = 'COOKIE_SECURE_FROM_ENV';
 function resolved(over = {}) {
   const svc = (mem, profile) => ({ mem_limit: mem * MB, memswap_limit: mem * MB, ...(profile ? { environment: { SPRING_PROFILES_ACTIVE: profile } } : {}) });
-  const s = { mysql: svc(256), redis: svc(10), 'mt5-sim': svc(176, 'test'), 'mt-gateway': svc(192, 'staging'), 'crm-app': svc(300, 'staging'), web: svc(16) };
+  const s = { mysql: svc(256), redis: svc(10), 'mt5-sim': svc(176, 'test'), 'mt-gateway': svc(192, 'staging'), 'crm-app': svc(316, 'staging'), web: svc(16) };
   s['crm-app'].environment.CRM_COOKIE_SECURE = COOKIE_PLACEHOLDER;
   for (const [k, v] of Object.entries(over)) s[k] = { ...s[k], ...v };
   return JSON.stringify({ name: 'crm', services: s });
@@ -121,6 +121,11 @@ test('真装到临时目录：.env 是 600、密钥留空，复制的只有 comp
   assert.match(keys, /^v1:[A-Za-z0-9+/]{43}=$/);
   assert.match(hmac, /^[A-Za-z0-9+/]{43}=$/);
   assert.match(env, /^CRM_DOC_CURRENT_KEY=1$/m);
+  // 网关服务令牌（B2-2～B2-8 第 3 轮）：同样在服务器本机生成，64 位十六进制，只有一行、不打印
+  const gw = env.match(/^GATEWAY_SERVICE_TOKEN=(.*)$/m)[1];
+  assert.match(gw, /^[0-9a-f]{64}$/);
+  assert.equal(env.split('\n').filter((l) => l.startsWith('GATEWAY_SERVICE_TOKEN=')).length, 1);
+  assert.ok(!r.stdout.includes(gw), '网关服务令牌不能出现在安装输出里');
   assert.ok(!r.stdout.includes(keys.slice(3)) && !r.stdout.includes(hmac), '密钥不能出现在安装输出里');
   assert.equal(Buffer.from(keys.slice(3), 'base64').length, 32);
   assert.equal(Buffer.from(hmac, 'base64').length, 32);
@@ -162,12 +167,34 @@ test('安装目录按真实路径判断：别的项目目录、它们的上级�
 
 function homeWithEnv(values) {
   const home = tmp('crm-home-');
-  const all = { CRM_DB_PASSWORD: 'x', CRM_DB_MIGRATE_PASSWORD: 'y', CRM_TOTP_KEY: 'k', CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_HMAC_KEY: 'aG1hYw==', CRM_MT5_SIM_IMAGE: 'i', CRM_GATEWAY_IMAGE: 'i', CRM_APP_IMAGE: 'i', CRM_WEB_IMAGE: 'i', ...values };
+  const all = { CRM_DB_PASSWORD: 'x', CRM_DB_MIGRATE_PASSWORD: 'y', CRM_TOTP_KEY: 'k', CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_HMAC_KEY: 'aG1hYw==', GATEWAY_SERVICE_TOKEN: 'g', CRM_MT5_SIM_IMAGE: 'i', CRM_GATEWAY_IMAGE: 'i', CRM_APP_IMAGE: 'i', CRM_WEB_IMAGE: 'i', ...values };
   writeFileSync(join(home, '.env'), Object.entries(all).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
   writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
   return home;
 }
 const update = (home, d, extra = {}) => run(['update'], { CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), PATH: `${d.bin}:${process.env.PATH}`, ...extra });
+
+test('update：已装好的 .env 没有网关服务令牌（B2-2～B2-8 第 3 轮新加）→ update 在本机补上（原行、64 位十六进制、不打印），再跑不改', () => {
+  for (const line of ['', '=']) {
+    const home = homeWithEnv({ CRM_APP_IMAGE: '' });
+    const path = join(home, '.env');
+    const base = readFileSync(path, 'utf8').replace(/^GATEWAY_SERVICE_TOKEN=.*\n/m, line ? 'GATEWAY_SERVICE_TOKEN=\n' : '');
+    writeFileSync(path, base);
+    const d = fakeDocker();
+    const r = update(home, d);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const env = readFileSync(path, 'utf8');
+    const tok = env.match(/^GATEWAY_SERVICE_TOKEN=(.*)$/m)[1];
+    assert.match(tok, /^[0-9a-f]{64}$/, line ? '空值原行补上' : '没有这一行时补一行');
+    assert.equal(env.split('\n').filter((l) => l.startsWith('GATEWAY_SERVICE_TOKEN=')).length, 1);
+    assert.ok(!(r.stdout + r.stderr).includes(tok), '不打印值');
+    assert.match(r.stdout, /网关服务令牌已在服务器上生成/);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    const r2 = update(home, d);
+    assert.equal(readFileSync(path, 'utf8'), env, '再跑不改');
+    assert.doesNotMatch(r2.stdout, /网关服务令牌已在服务器上生成/);
+  }
+});
 
 test('update：.env 没填齐只记日志、不碰容器', () => {
   const d = fakeDocker();
@@ -300,14 +327,14 @@ test('update：按 compose 解析后的配置核对 profile 白名单（这份�
   }
 });
 
-test('update：内存上限按解析后的值核对——每个服务 mem_limit = memswap_limit，合计 ≤ 950 MB', () => {
+test('update：内存上限按解析后的值核对——每个服务 mem_limit = memswap_limit，合计 ≤ 966 MB', () => {
   const bad = [
-    [{}, /合计 950 MB/, true],
-    [{ web: { mem_limit: 17 * MB, memswap_limit: 17 * MB } }, /内存上限合计 951 MB，超过 950 MB/, false],
-    [{ redis: { mem_limit: 11 * MB, memswap_limit: 11 * MB } }, /内存上限合计 951 MB，超过 950 MB/, false],
+    [{}, /合计 966 MB/, true],
+    [{ web: { mem_limit: 17 * MB, memswap_limit: 17 * MB } }, /内存上限合计 967 MB，超过 966 MB/, false],
+    [{ redis: { mem_limit: 11 * MB, memswap_limit: 11 * MB } }, /内存上限合计 967 MB，超过 966 MB/, false],
     [{ mysql: { memswap_limit: 512 * MB } }, /mysql 的 memswap_limit 和 mem_limit 不一样/, false],
     [{ web: { mem_limit: null } }, /web 没有 mem_limit/, false],
-    [{ web: { mem_limit: '16m', memswap_limit: '16m' } }, /合计 950 MB/, true],
+    [{ web: { mem_limit: '16m', memswap_limit: '16m' } }, /合计 966 MB/, true],
   ];
   for (const [over, re, ok] of bad) {
     const d = fakeDocker('crm-crm-app-1\n', resolved(over));
@@ -332,7 +359,7 @@ test('update：读不到解析后的配置（compose config 失败或输出不�
   }
 });
 
-test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 950 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
+test('真实 compose.yml 按默认值解析后能通过核对（profile staging/test，合计 966 MB），crm-app、mt-gateway、web 有健康检查、web 等 crm-app 健康、web 被杀后自己起来', (t) => {
   const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
   if (has.status !== 0) {
     // CI 上必须有 docker compose：没有就失败，不跳过（PR #10 测试审查 🟡6）
@@ -376,8 +403,8 @@ test('真实 compose.yml 按默认值解析后能通过核对（profile staging/
   assert.deepEqual(svcs.web.healthcheck.test, ['CMD', 'wget', '-q', '-O', '/dev/null', '-T', '3', 'http://127.0.0.1:8079/healthz']);
   assert.equal(svcs.web.mem_limit, String(16 * MB));
   assert.equal(svcs.web.memswap_limit, String(16 * MB));
-  // 整套合计仍是 950 MB（不靠 update 的输出：通过时它不打印合计）
-  assert.equal(Object.values(svcs).reduce((n, v) => n + Number(v.mem_limit), 0), 950 * MB);
+  // 整套合计 966 MB（Amos 2026-12-16 定，PR #38）（不靠 update 的输出：通过时它不打印合计）
+  assert.equal(Object.values(svcs).reduce((n, v) => n + Number(v.mem_limit), 0), 966 * MB);
 });
 
 test('update：.env 里自定义了 CRM_JVM_* 或 CRM_MEM_* → 照常启动，但打印警告"请重测"（PR #6 运维安全 🟡C）', () => {
@@ -984,7 +1011,7 @@ test('install 重跑：.env 已存在时证件密钥一个字节都不动，缺�
 
 test('install 重跑：.env 里有 CRM_DOC_KEYS= / CRM_DOC_HMAC_KEY= 但值为空 → 原地补上（同一行、只一行、别的行不动）；再跑一次不改、两次都不打印值（第 3 轮 🔴B）', () => {
   const home = tmp('crm-home-');
-  const before = ['# 说明', 'CRM_DB_PASSWORD=keep-db', 'CRM_DOC_KEYS=', 'CRM_DOC_CURRENT_KEY=', 'CRM_DOC_HMAC_KEY=', 'CRM_TOTP_KEY=keep-totp', ''].join('\n');
+  const before = ['# 说明', 'CRM_DB_PASSWORD=keep-db', 'CRM_DOC_KEYS=', 'CRM_DOC_CURRENT_KEY=', 'CRM_DOC_HMAC_KEY=', 'CRM_TOTP_KEY=keep-totp', 'GATEWAY_SERVICE_TOKEN=', ''].join('\n');
   writeFileSync(join(home, '.env'), before);
   const d = fakeDocker();
   const r = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
@@ -997,16 +1024,18 @@ test('install 重跑：.env 里有 CRM_DOC_KEYS= / CRM_DOC_HMAC_KEY= 但值为�
   assert.equal(lines[3], 'CRM_DOC_CURRENT_KEY=1');
   assert.match(lines[4], /^CRM_DOC_HMAC_KEY=[A-Za-z0-9+/]{43}=$/);
   assert.equal(lines[5], 'CRM_TOTP_KEY=keep-totp');
-  for (const k of ['CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY', 'CRM_DOC_CURRENT_KEY']) assert.equal(lines.filter((l) => l.startsWith(`${k}=`)).length, 1, `${k} 只能有一行`);
+  assert.match(lines[6], /^GATEWAY_SERVICE_TOKEN=[0-9a-f]{64}$/, '网关服务令牌也在原行补上');
+  for (const k of ['CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY', 'CRM_DOC_CURRENT_KEY', 'GATEWAY_SERVICE_TOKEN']) assert.equal(lines.filter((l) => l.startsWith(`${k}=`)).length, 1, `${k} 只能有一行`);
   const keys = lines[2].slice('CRM_DOC_KEYS=v1:'.length);
   const hmac = lines[4].slice('CRM_DOC_HMAC_KEY='.length);
-  assert.ok(!(r.stdout + r.stderr).includes(keys) && !(r.stdout + r.stderr).includes(hmac), '第一次不打印值');
+  const gw = lines[6].slice('GATEWAY_SERVICE_TOKEN='.length);
+  assert.ok(!(r.stdout + r.stderr).includes(keys) && !(r.stdout + r.stderr).includes(hmac) && !(r.stdout + r.stderr).includes(gw), '第一次不打印值');
   assert.match(r.stdout, /证件密钥已在服务器上生成/);
   const after1 = readFileSync(join(home, '.env'), 'utf8');
   const r2 = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
   assert.equal(r2.status, 0, r2.stderr + r2.stdout);
   assert.equal(readFileSync(join(home, '.env'), 'utf8'), after1, '重跑一个字节都不动');
-  assert.ok(!(r2.stdout + r2.stderr).includes(keys) && !(r2.stdout + r2.stderr).includes(hmac), '重跑也不打印值');
+  assert.ok(!(r2.stdout + r2.stderr).includes(keys) && !(r2.stdout + r2.stderr).includes(hmac) && !(r2.stdout + r2.stderr).includes(gw), '重跑也不打印值');
   assert.match(r2.stdout, /证件密钥已存在，没动/);
   assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
 });

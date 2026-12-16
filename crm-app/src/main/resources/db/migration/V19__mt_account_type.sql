@@ -18,7 +18,9 @@ CREATE TABLE mt_account_type (
 
 ALTER TABLE mt_account ADD COLUMN account_type_code VARCHAR(32) NULL COMMENT '开户时选的账号类型' AFTER customer_id;
 
+-- 种子和 mt5-sim 对得上（复审 🔴B）：模拟器只有 demo\standard、real\standard、real\ecn 三个组，杠杆只收 1～1000。
+-- 真实 MT5 的组名由 Amos 实测后在后台（XT-02）改；PRO 的组 real\pro 在模拟器里没有，先不给客户看（visible=0），免得开户必被拒。
 INSERT INTO mt_account_type (code, name_zh, name_en, mt_group, leverage_tiers, visible, sort, created_at) VALUES
- ('STANDARD', '标准账户', 'Standard', 'real\\standard', '100,200,500,1000,2000', 1, 10, UTC_TIMESTAMP(3)),
- ('PRO', '专业账户', 'Pro', 'real\\pro', '100,200,500', 1, 20, UTC_TIMESTAMP(3)),
+ ('STANDARD', '标准账户', 'Standard', 'real\\standard', '100,200,500,1000', 1, 10, UTC_TIMESTAMP(3)),
+ ('PRO', '专业账户', 'Pro', 'real\\pro', '100,200,500', 0, 20, UTC_TIMESTAMP(3)),
  ('ECN', 'ECN 账户', 'ECN', 'real\\ecn', '100,200', 0, 30, UTC_TIMESTAMP(3));

@@ -118,4 +118,18 @@ class IbPromoDbTest {
     service.setDefaultParent(ctx(), null, "清空");
     assertThat(service.defaultParent()).isEmpty();
   }
+
+  @Test
+  @DisplayName("🔴F：归属审批涉及的客户是账号主人的 customer_id，不是登录号")
+  void ownerApprovalInvolvesAccountOwner() {
+    long reqId = request(8_300_001L, ibNodeId);
+    app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service);
+    app.crm.approval.api.Approval a = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属", null,
+        "STAFF", 1L, "tester", "PENDING", null, null, null, null, null, null, null, null);
+    assertThat(h.involvedCustomers(a)).containsExactly(ibCustomer);
+    assertThat(h.involvedCustomers(a)).doesNotContain(8_300_001L);
+    // 账号还没有主人（没落快照）：不涉及任何客户
+    jdbc.update("UPDATE mt_account SET customer_id = NULL WHERE login = 8300001");
+    assertThat(h.involvedCustomers(a)).isEmpty();
+  }
 }

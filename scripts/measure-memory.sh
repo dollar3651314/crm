@@ -7,7 +7,7 @@
 #          读 VM.native_memory summary，打印 Total committed（用它核对"约 30 MB 本机开销"的估计）和堆、元空间、类、线程、代码缓存、GC 等各区提交量。
 #          注意（PR #6 运维安全 🟡B）：
 #          ① 在 .env 里写 CRM_JVM_* 会**整串替换** compose.yml 里的默认值，漏抄一项上限实测就失真。要整串照抄默认值、只在末尾加 NMT，例如：
-#             CRM_JVM_APP=-Xms64m -Xmx128m -XX:MaxMetaspaceSize=80m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
+#             CRM_JVM_APP=-Xms64m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
 #             CRM_JVM_GATEWAY=-Xms32m -Xmx64m -XX:MaxMetaspaceSize=52m -XX:ReservedCodeCacheSize=28m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
 #             CRM_JVM_SIM=-Xms32m -Xmx56m -XX:MaxMetaspaceSize=56m -XX:ReservedCodeCacheSize=16m -XX:TieredStopAtLevel=1 -XX:MaxDirectMemorySize=4m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000 -XX:NativeMemoryTracking=summary
 #             （以 deploy/compose.yml 里当时的默认值为准；NMT 自己约占 3～4 MB）。测完把这三行从 .env 删掉，让 crm update 换回默认值。

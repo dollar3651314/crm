@@ -72,17 +72,15 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
   public void onRejected(Approval a, Reviewer by, String reason, Object subject) {
     Map<String, Object> o = (Map<String, Object>) subject;
     jdbc.update("UPDATE mt_leverage_order SET status='REJECTED', finished_at=? WHERE id=?", ClockConfig.utc(clock), o.get("id"));
-    // 🟡7：拒绝后把本方这条待对账记录作废，别留在窗口里把外部真改动吞掉
-    jdbc.update("UPDATE mt_change SET status='IGNORED', handled_at=? WHERE source='CRM' AND order_ref=? AND status='NEW'",
-        ClockConfig.utc(clock), a.refId());
+    // 🟡7：拒绝后把本方这条待对账记录作废，别留在窗口里把外部真改动吞掉（经 mtsync 的 api）
+    service.voidLocalChanges(a.refId());
   }
 
   @Override
   public void onWithdrawn(Approval a) {
     jdbc.update("UPDATE mt_leverage_order SET status='WITHDRAWN', finished_at=? WHERE order_no=? AND status='PENDING'",
         ClockConfig.utc(clock), a.refId());
-    jdbc.update("UPDATE mt_change SET status='IGNORED', handled_at=? WHERE source='CRM' AND order_ref=? AND status='NEW'",
-        ClockConfig.utc(clock), a.refId());
+    service.voidLocalChanges(a.refId());
   }
 
   @Override

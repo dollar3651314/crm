@@ -17,9 +17,12 @@ public interface MtSync {
   /** 本方操作的变更先记一条 {@code mt_change}（source=CRM），同步时用来对账，避免把自己的操作当成外部改动告警 */
   void noteLocalChange(String kind, long login, String field, String before, String after, String ref);
 
-  /** 开户成功后落账号快照（客户、组、杠杆）；余额等下一轮同步补 */
-  void upsertLocalAccount(long login, long customerId, String group, int leverage);
+  /** 本方单据失败 / 被驳回 / 撤回 / 人工标失败时，把这张单（ref）还没对上的本方记录作废（IGNORED），免得留在对账窗口里把外部真改动吞掉（🟡7） */
+  void voidLocalChanges(String ref);
 
-  /** 某个客户的交易账号（门户“我的交易账号”用；别的模块不直接读 mt_account） */
+  /** 开户成功后落账号快照（客户、我方账号类型、组、杠杆）；余额等下一轮同步补。typeCode 可空（后台直接指定组的旧入口） */
+  void upsertLocalAccount(long login, long customerId, String typeCode, String group, int leverage);
+
+  /** 某个客户的交易账号（门户“我的交易账号”用；别的模块不直接读 mt_account）。每行有 login、typeCode（我方账号类型码，可空）、group（MT5 组，只给后台和内部用，门户不回）、leverage…… */
   java.util.List<java.util.Map<String, Object>> accountsOf(long customerId);
 }
