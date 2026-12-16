@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.Customers;
 import app.crm.notify.api.TemplateKey;
 import jakarta.servlet.http.Cookie;
 import java.lang.reflect.RecordComponent;
@@ -251,6 +252,49 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("POST /api/portal/auth/logout", null, postJson("/api/portal/auth/logout", Map.of()));
     call("POST /api/portal/auth/logout", b, postJson("/api/portal/auth/logout", Map.of(), sessionB)).andExpect(status().isOk());
     assertThat(sessionA2).isNotNull();
+
+    // ---- B2-3 交易账号（含账号类型）、B2-4 改杠杆（外包门户接口，我方补登记；第 2 轮推广页接口已删）：用已认证的 IB 登录
+    Cookie sessionIb = postJson("/api/portal/auth/login", Map.of("email", ibEmail, "password", PASSWORD)).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+    assertThat(sessionIb).as("IB 登录拿到会话").isNotNull();
+    call("GET /api/portal/accounts/types", ib, getAs("/api/portal/accounts/types", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts/types", null, getAs("/api/portal/accounts/types")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts", null, getAs("/api/portal/accounts")).andExpect(status().isUnauthorized());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "NO_SUCH_TYPE", "leverage", 100), sessionIb)).andExpect(status().is4xxClientError());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isConflict()); // 还没过 KYC
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
+    customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
+    // 测试里没配网关地址：开户按"确定没发出"退回，照样扫回应
+    call("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isOk()); // 种子客户没填姓名：审计按客户号兜底（第 2 轮 🔴I），不再 500
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    // 号池是全库共用的（LoginPoolDbTest 假定全是空闲）：把这次开户占掉的号还回去
+    jdbc.update("UPDATE mt_login_pool SET status = 'FREE', reserved_at = NULL, sent_at = NULL, used_at = NULL, void_reason = NULL, opened_order_id = NULL"
+        + " WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id = ? AND login IS NOT NULL)", ib);
+
+    // 改杠杆两条路都走一遍：档位内直接发（STANDARD 的 200），档位外进审批（300）。两个账号，免得第一张单没结束挡住第二张
+    // 审批路径的发起人姓名还是直接用 c.name()（第 2 轮 🔴I 只修了审计），没姓名会 500——已记给审查，这里先给 IB 补个姓名
+    jdbc.update("UPDATE customer SET name = ? WHERE id = ? AND name IS NULL", "编号契约IB", ib);
+    long mtLogin = 9_000_000L + Math.floorMod(System.nanoTime(), 900_000L);
+    long mtLogin2 = mtLogin + 1;
+    for (long l : List.of(mtLogin, mtLogin2)) {
+      jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, account_type_code, leverage, balance, credit, status, synced_at)"
+          + " VALUES (?, ?, ?, 'STANDARD', 100, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3))", l, ib, "real\\standard");
+    }
+    err("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 100, "reason", "杠杆没变"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login = ?", Long.class, mtLogin)).as("改杠杆被拒：没建单").isZero();
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 200, "reason", "编号契约"), sessionIb))
+        .andExpect(status().isOk());
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin2, "leverage", 300, "reason", "编号契约·审批"), sessionIb))
+        .andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type = 'MT_LEV' AND ref_id IN (SELECT order_no FROM mt_leverage_order WHERE login = ?)",
+        Long.class, mtLogin2)).as("档位外的进了审批").isEqualTo(1L);
+    call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());

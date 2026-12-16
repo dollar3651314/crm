@@ -15,8 +15,53 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import manifest from './config/adminQueryParams.json';
 
+/** B2-7 后台页面（客户、IB 推广与归属、MT5）还没做：外包第 2 版因 web/ 在禁区清单没做，待 Amos 裁决；页面做出来时删掉对应的条目 */
+const B27 = 'B2-7 后台页面未做（外包第 2 版 web/ 在禁区，待 Amos 裁决），接口先上；页面做出来时删掉这条';
+
 /** 不用前端发的参数（"接口 参数" → 理由）；每条都要对得上清单 */
-const ALLOW: Record<string, string> = {};
+const ALLOW: Record<string, string> = {
+  '/api/admin/customers after': B27,
+  '/api/admin/customers hasFollowUp': B27,
+  '/api/admin/customers q': B27,
+  '/api/admin/customers size': B27,
+  '/api/admin/customers status': B27,
+  '/api/admin/customers tagId': B27,
+  '/api/admin/customers/tags after': B27,
+  '/api/admin/customers/tags size': B27,
+  '/api/admin/ib/accounts after': B27,
+  '/api/admin/ib/accounts ibId': B27,
+  '/api/admin/ib/accounts size': B27,
+  '/api/admin/ib/default-parent after': B27,
+  '/api/admin/ib/default-parent size': B27,
+  '/api/admin/mt/account-types after': B27,
+  '/api/admin/mt/account-types size': B27,
+  '/api/admin/mt/accounts after': B27,
+  '/api/admin/mt/accounts group': B27,
+  '/api/admin/mt/accounts keyword': B27,
+  '/api/admin/mt/accounts login': B27,
+  '/api/admin/mt/accounts size': B27,
+  '/api/admin/mt/alerts after': B27,
+  '/api/admin/mt/alerts size': B27,
+  '/api/admin/mt/alerts status': B27,
+  '/api/admin/mt/changes after': B27,
+  '/api/admin/mt/changes login': B27,
+  '/api/admin/mt/changes severity': B27,
+  '/api/admin/mt/changes size': B27,
+  '/api/admin/mt/changes source': B27,
+  '/api/admin/mt/groups after': B27,
+  '/api/admin/mt/groups size': B27,
+  '/api/admin/mt/leverage/orders after': B27,
+  '/api/admin/mt/leverage/orders size': B27,
+  '/api/admin/mt/open/orders after': B27,
+  '/api/admin/mt/open/orders size': B27,
+  '/api/admin/mt/open/orders status': B27,
+  '/api/admin/mt/overview after': B27,
+  '/api/admin/mt/overview size': B27,
+  '/api/admin/mt/symbols after': B27,
+  '/api/admin/mt/symbols size': B27,
+  '/api/admin/mt/sync-runs after': B27,
+  '/api/admin/mt/sync-runs size': B27,
+};
 
 /** vitest 在 web/admin 下跑 */
 const SRC = join(process.cwd(), 'src');
