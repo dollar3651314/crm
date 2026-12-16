@@ -45,7 +45,7 @@
   {"id": "AC-02-04", "batch": 2, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/kyc/internal/PortalKycTest.java", "crm-app/src/test/java/app/crm/portal/PortalHttpTest.java", "e2e/tests/portal-kyc.spec.ts", "web/portal/src/pages/KycPage.test.tsx"], "partial": "后端和经 Nginx 的上限有用例；F2 门户选 11 MB 文件前端先提示、不发请求有单测；方案里的同名 e2e（看 POST 没发）没做（F2 只做主流程）"},
   {"id": "AC-02-05", "batch": 2, "priority": "P1", "tests": []},
   {"id": "AC-02-06", "batch": 2, "priority": "P1", "tests": []},
-  {"id": "AC-02-07", "batch": 2, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/kyc/internal/PortalKycTest.java", "web/portal/src/pages/KycPage.test.tsx"]},
+  {"id": "AC-02-07", "batch": 2, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/kyc/internal/PortalKycTest.java", "web/portal/src/pages/KycPage.test.tsx"], "partial": "门户一半（重置后可再提交，PortalKycTest / KycPage.test）有；还差：后台客户档案\"重置驳回次数\"按钮（接口 POST /api/admin/kyc/customers/{id}/reset-reject 已有，KH-04），页面没入口（PR #43 审查 🔴1）"},
   {"id": "AC-02-51", "batch": 3, "priority": "P0", "tests": []},
   {"id": "AC-02-52", "batch": 3, "priority": "P0", "tests": []},
   {"id": "AC-02-53", "batch": 2, "priority": "P1", "tests": ["web/portal/src/pages/KycPage.test.tsx"]},

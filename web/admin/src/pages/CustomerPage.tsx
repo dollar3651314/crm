@@ -159,7 +159,7 @@ function useTags(enabled = true): TagOption[] {
   return tags;
 }
 
-/** 批量改销售（XS-04）：一次 POST /assign，后端整批一个事务（一个生效时刻，AC-12-56）；回改了几位 */
+/** 批量改销售（XS-04）：一次 POST /assign，后端整批一个事务；注意后端现在每位客户各取一次当前时间，还不是 AC-12-56 要的"同一生效时刻"（PR #43 审查 🔴2，待补）；回改了几位 */
 export async function assignSales(ids: number[], salesId: number, reason?: string): Promise<BatchResult> {
   const r = await api<{ changed: number }>('/api/admin/customers/assign', { customerIds: ids, salesId, reason: reason ?? '' });
   return { ok: r.changed, failed: [] };
