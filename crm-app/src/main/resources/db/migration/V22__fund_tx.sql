@@ -40,4 +40,3 @@ CREATE TABLE fund_tx (
   KEY idx_fund_tx_parent (parent_tx_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='资金单（5.1）';
 
-ALTER TABLE wallet_ledger MODIFY COLUMN kind VARCHAR(16) NOT NULL COMMENT 'CREDIT 入账 / REPAY 还欠款 / FREEZE 冻结 / UNFREEZE 解冻 / SETTLE 结算 / CLAWBACK 扣回 / DEBIT 扣钱';
