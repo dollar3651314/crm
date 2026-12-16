@@ -80,7 +80,7 @@ public class MtOpenService {
     if (paused()) throw new BizException(409, "MT_OPEN_PAUSED", "开户暂时关闭，请稍后再试或联系客服");
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
-    if (!Customers.ACTIVE.equals(c.status())) throw new BizException(403, "KYC_REQUIRED", "认证通过后才能开交易账号");
+    if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
 
     Pending p = tx.execute(st -> create(customerId, g, lev, c.email()));
     Result r = send(p, c.email());
@@ -271,11 +271,11 @@ public class MtOpenService {
         }, customerId);
   }
 
-  public List<Map<String, Object>> orders(String status) {
+  public List<Map<String, Object>> orders(String status, Long beforeId, int limit) {
     String st = status == null || status.isBlank() ? null : status.toUpperCase();
     String sql = "SELECT o.id, o.order_no, o.customer_id, c.customer_no, c.name, o.group_name, o.leverage, o.status, o.login, o.retcode, o.error_code,"
         + " o.created_at, o.sent_at, o.finished_at FROM mt_open_order o LEFT JOIN customer c ON c.id=o.customer_id"
-        + (st == null ? "" : " WHERE o.status=?") + " ORDER BY o.id DESC LIMIT 200";
+        + (st == null ? " WHERE 1=1" : " WHERE o.status=?") + (beforeId == null ? "" : " AND o.id < " + beforeId) + " ORDER BY o.id DESC LIMIT " + limit;
     return jdbc.query(sql, (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("id", rs.getLong(1));

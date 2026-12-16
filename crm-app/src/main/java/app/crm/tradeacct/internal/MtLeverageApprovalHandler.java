@@ -37,7 +37,7 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
   @Override
   public Object lockSubject(Approval a) {
     List<Map<String, Object>> rows = jdbc.query("SELECT o.id, o.customer_id, o.login, o.from_leverage, o.to_leverage, o.status FROM mt_leverage_order o"
-        + " WHERE o.order_no=? FOR UPDATE OF o", (rs, i) -> {
+        + " WHERE o.order_no=?", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong(1));
           m.put("customer", rs.getLong(2));

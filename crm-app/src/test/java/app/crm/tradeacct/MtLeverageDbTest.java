@@ -88,9 +88,8 @@ class MtLeverageDbTest {
     clean();
     MODE.set("DONE");
     LEV.set(0);
-    String no = customers.allocateNo(LocalDateTime.of(2026, 12, 13, 2, 0));
-    String email = "lev" + no + "@example.test";
-    customerId = customers.create(new Customers.NewCustomer(no, email, email.toLowerCase(), "$2a$10$abcdefghijklmnopqrstuv", "CN", "杠杆用例",
+    String email = "lev" + System.nanoTime() + "@example.test";
+    customerId = customers.create(new Customers.NewCustomer(email, email.toLowerCase(), "$2a$10$abcdefghijklmnopqrstuv", "CN", "杠杆用例",
         null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 13, 2, 0)));
     customers.setStatus(customerId, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.now());
     jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (?,?,?,?,0,0,'ACTIVE',?)",

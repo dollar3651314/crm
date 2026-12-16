@@ -1,6 +1,7 @@
 package app.crm.customer.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.DataScoped;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.customer.internal.CustomerProfileService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -37,16 +38,20 @@ public class CustomerProfileController {
 
   @GetMapping
   @RequiresPermission("KH-01")
-  public Map<String, Object> list(@RequestParam(required = false) String q, @RequestParam(required = false) String status,
+  @DataScoped
+  public app.crm.common.web.Paging.Page<Map<String, Object>> list(@RequestParam(required = false) String q, @RequestParam(required = false) String status,
       @RequestParam(required = false) Long tagId, @RequestParam(required = false) Boolean hasFollowUp,
-      @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, page, size);
+      @RequestParam(required = false) Integer size, @RequestParam(required = false) String after, HttpServletRequest req) {
+    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, size, after);
   }
 
   @GetMapping("/tags")
   @RequiresPermission("KH-01")
-  public Map<String, Object> tags() {
-    return Map.of("items", service.tags());
+  @app.crm.admin.api.NoDataScope("客户标签目录：后台维护的固定小目录，不按客户数据范围")
+  public app.crm.common.web.Paging.Page<Map<String, Object>> tags(@RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after) {
+    var all = service.tags();
+    return new app.crm.common.web.Paging.Page<>(all, all.size(), all.size(), null, Map.of());
   }
 
   @GetMapping("/{id}")

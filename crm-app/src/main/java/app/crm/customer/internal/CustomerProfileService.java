@@ -3,6 +3,8 @@ package app.crm.customer.internal;
 import app.crm.admin.api.AdminContext;
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
+import app.crm.common.web.DataScope;
+import app.crm.common.web.Paging;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -38,9 +40,11 @@ public class CustomerProfileService {
   }
 
   private void checkScope(AdminContext ctx, long customerId) {
-    if ("ALL".equals(scopeOf(ctx))) return;
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE id = ? AND sales_id = ?", Integer.class, customerId, ctx.staffId());
-    if (n == null || n == 0) throw new BizException(403, "OUT_OF_DATA_SCOPE", "这个客户不在你的数据范围内");
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Object> args = new ArrayList<>(scope.args());
+    args.add(customerId);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id = ?", Integer.class, args.toArray());
+    if (n == null || n == 0) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
   }
 
   static String maskEmail(String email) {
@@ -53,14 +57,18 @@ public class CustomerProfileService {
   }
 
   /** 列表：q（客户号 / 邮箱 / 姓名）、status、tagId、hasFollowUp；分页用页码（后台列表，量不大） */
-  public Map<String, Object> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, int page, int size) {
-    int p = Math.max(1, page);
-    int sz = Math.min(100, Math.max(10, size));
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Integer size,
+      String after) {
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
     List<Object> args = new ArrayList<>();
-    if (!"ALL".equals(scopeOf(ctx))) {
-      where.append(" AND c.sales_id = ?");
-      args.add(ctx.staffId());
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    where.append(" AND ").append(scope.sql());
+    args.addAll(scope.args());
+    if (before != null) {
+      where.append(" AND c.id < ?");
+      args.add(before);
     }
     if (q != null && !q.isBlank()) {
       where.append(" AND (c.customer_no LIKE ? OR c.email_lc LIKE ? OR c.name LIKE ?)");
@@ -84,12 +92,11 @@ public class CustomerProfileService {
     }
     Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + where, Integer.class, args.toArray());
     List<Object> pageArgs = new ArrayList<>(args);
-    pageArgs.add(sz);
-    pageArgs.add((p - 1) * sz);
+    pageArgs.add(p.size() + 1);
     List<Map<String, Object>> items = jdbc.query(
         "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.parent_ib_id, c.created_at,"
             + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags"
-            + " FROM customer c" + where + " ORDER BY c.id DESC LIMIT ? OFFSET ?",
+            + " FROM customer c" + where + " ORDER BY c.id DESC LIMIT ?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong("id"));
@@ -105,11 +112,10 @@ public class CustomerProfileService {
           return m;
         }, pageArgs.toArray());
     Map<String, Object> out = new LinkedHashMap<>();
-    out.put("items", items);
-    out.put("total", total == null ? 0 : total);
-    out.put("page", p);
-    out.put("size", sz);
-    return out;
+    boolean more = items.size() > p.size();
+    List<Map<String, Object>> pageItems = more ? items.subList(0, p.size()) : items;
+    String next = more && !pageItems.isEmpty() ? String.valueOf(((Number) pageItems.get(pageItems.size() - 1).get("id")).longValue()) : null;
+    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of());
   }
 
   public Map<String, Object> detail(AdminContext ctx, long id) {

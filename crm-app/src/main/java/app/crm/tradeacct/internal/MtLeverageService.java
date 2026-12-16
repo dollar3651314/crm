@@ -185,10 +185,10 @@ public class MtLeverageService {
     if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明的单能人工标结果");
   }
 
-  public List<Map<String, Object>> orders(long customerId, boolean admin) {
+  public List<Map<String, Object>> orders(long customerId, boolean admin, Long beforeId, int limit) {
     String sql = "SELECT o.id, o.order_no, o.login, o.from_leverage, o.to_leverage, o.status, o.reason, o.error_code, o.created_at, o.finished_at,"
         + " c.customer_no, c.name FROM mt_leverage_order o LEFT JOIN customer c ON c.id=o.customer_id"
-        + (admin ? "" : " WHERE o.customer_id=?") + " ORDER BY o.id DESC LIMIT 200";
+        + (admin ? " WHERE 1=1" : " WHERE o.customer_id=?") + (beforeId == null ? "" : " AND o.id < " + beforeId) + " ORDER BY o.id DESC LIMIT " + limit;
     return jdbc.query(sql, (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("id", rs.getLong(1));

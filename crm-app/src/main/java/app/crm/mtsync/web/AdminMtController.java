@@ -1,6 +1,7 @@
 package app.crm.mtsync.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
@@ -8,6 +9,7 @@ import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.ClientIp;
+import app.crm.common.web.Paging;
 import app.crm.mtsync.api.MtSync;
 import app.crm.mtsync.internal.MtSyncService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -46,10 +48,13 @@ public class AdminMtController {
     this.clock = clock;
   }
 
+  @NoDataScope("MT5 概览：平台级计数，不按客户数据范围")
   @GetMapping("/overview")
   @RequiresPermission("MT-01")
-  public Map<String, Object> overview() {
-    return service.overview();
+  public Paging.Page<Map<String, Object>> overview(@RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after) {
+    Map<String, Object> o = service.overview();
+    return new Paging.Page<>(List.of(o), 1, 1, null, o);
   }
 
   @PostMapping("/sync")
@@ -72,10 +77,11 @@ public class AdminMtController {
     return m;
   }
 
+  @NoDataScope("MT5 组目录：平台级配置，不按客户数据范围")
   @GetMapping("/groups")
   @RequiresPermission("MT-01")
-  public List<Map<String, Object>> groups() {
-    return jdbc.query("SELECT name, currency, margin_mode, leverage_default, synced_at FROM mt_group ORDER BY name", (rs, i) -> {
+  public Paging.Page<Map<String, Object>> groups(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    List<Map<String, Object>> all = jdbc.query("SELECT name, currency, margin_mode, leverage_default, synced_at FROM mt_group ORDER BY name", (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("name", rs.getString(1));
       m.put("currency", rs.getString(2));
@@ -84,12 +90,14 @@ public class AdminMtController {
       m.put("syncedAt", rs.getTimestamp(5).toLocalDateTime());
       return m;
     });
+    return new Paging.Page<>(all, all.size(), all.size(), null, Map.of());
   }
 
+  @NoDataScope("MT5 品种目录：平台级配置，不按客户数据范围")
   @GetMapping("/symbols")
   @RequiresPermission("MT-01")
-  public List<Map<String, Object>> symbols() {
-    return jdbc.query("SELECT symbol, description, path, digits FROM mt_symbol ORDER BY symbol", (rs, i) -> {
+  public Paging.Page<Map<String, Object>> symbols(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    List<Map<String, Object>> all = jdbc.query("SELECT symbol, description, path, digits FROM mt_symbol ORDER BY symbol", (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("symbol", rs.getString(1));
       m.put("description", rs.getString(2));
@@ -97,11 +105,13 @@ public class AdminMtController {
       m.put("digits", (Integer) rs.getObject(4));
       return m;
     });
+    return new Paging.Page<>(all, all.size(), all.size(), null, Map.of());
   }
 
+  @NoDataScope("MT5 账号快照：按登录号/组查，属平台运维，不对应某个员工名下")
   @GetMapping("/accounts")
   @RequiresPermission("MT-01")
-  public Map<String, Object> accounts(@RequestParam(required = false) String login, @RequestParam(required = false) String group,
+  public Paging.Page<Map<String, Object>> accounts(@RequestParam(required = false) String login, @RequestParam(required = false) String group,
       @RequestParam(required = false) String keyword, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
     int sz = size == null ? 20 : size;
     if (sz != 10 && sz != 20 && sz != 50) throw new BizException(400, "BAD_PAGE", "每页只能是 10、20、50 条");
@@ -155,23 +165,32 @@ public class AdminMtController {
       m.put("openedAt", rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toLocalDateTime());
       return m;
     }, args.toArray());
-    return page(rows, sz, r -> ((Number) r.get("login")).longValue());
+    return pageOf(rows, sz, r -> ((Number) r.get("login")).longValue());
   }
 
+  @NoDataScope("MT5 变更流：平台运维排障用，不按客户数据范围")
   @GetMapping("/changes")
   @RequiresPermission("MT-01")
-  public List<Map<String, Object>> changes(@RequestParam(required = false) String source, @RequestParam(required = false) String severity,
-      @RequestParam(required = false) Long login) {
-    return service.changes(source, severity, login, 200);
+  public Paging.Page<Map<String, Object>> changes(@RequestParam(required = false) String source, @RequestParam(required = false) String severity,
+      @RequestParam(required = false) Long login, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
+    List<Map<String, Object>> rows = service.changes(source, severity, login, before, p.size() + 1);
+    return pageOf(rows, p.size(), r -> ((Number) r.get("id")).longValue());
   }
 
+  @NoDataScope("MT5 提醒队列：平台运维用，不按客户数据范围")
   @GetMapping("/alerts")
   @RequiresPermission("MT-01")
-  public Map<String, Object> alerts(@RequestParam(required = false) String status) {
+  public Paging.Page<Map<String, Object>> alerts(@RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after) {
     String st = status == null || status.isBlank() ? "OPEN" : status.toUpperCase();
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
     LocalDateTime overdueBefore = ClockConfig.utc(clock).minusHours(MtSyncService.ALERT_OVERDUE_HOURS);
-    return Map.of("items", jdbc.query("SELECT id, level, category, title_zh, title_en, status, created_at, ack_at,"
-        + " (status='OPEN' AND created_at < ?) AS overdue FROM mt_alert WHERE status = ? ORDER BY level='HIGH' DESC, id DESC LIMIT 200",
+    List<Map<String, Object>> rows = jdbc.query("SELECT id, level, category, title_zh, title_en, status, created_at, ack_at,"
+        + " (status='OPEN' AND created_at < ?) AS overdue FROM mt_alert WHERE status = ?" + (before == null ? "" : " AND id < " + before)
+        + " ORDER BY level='HIGH' DESC, id DESC LIMIT " + (p.size() + 1),
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong(1));
@@ -184,7 +203,8 @@ public class AdminMtController {
           m.put("ackAt", rs.getTimestamp(8) == null ? null : rs.getTimestamp(8).toLocalDateTime());
           m.put("overdue", rs.getBoolean(9));
           return m;
-        }, overdueBefore, st));
+        }, overdueBefore, st);
+    return pageOf(rows, p.size(), r -> ((Number) r.get("id")).longValue());
   }
 
   @PostMapping("/alerts/{id}/ack")
@@ -204,10 +224,14 @@ public class AdminMtController {
   }
 
   /** 同步历史（最近 50 次），后台"立即同步"后核对用 */
+  @NoDataScope("MT5 同步记录：平台运维用，不按客户数据范围")
   @GetMapping("/sync-runs")
   @RequiresPermission("MT-01")
-  public List<Map<String, Object>> runs() {
-    return jdbc.query("SELECT id, trigger_kind, started_at, finished_at, accounts, changes_count, result, error FROM mt_sync_run ORDER BY id DESC LIMIT 50",
+  public Paging.Page<Map<String, Object>> runs(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
+    List<Map<String, Object>> rows = jdbc.query("SELECT id, trigger_kind, started_at, finished_at, accounts, changes_count, result, error FROM mt_sync_run"
+        + (before == null ? "" : " WHERE id < " + before) + " ORDER BY id DESC LIMIT " + (p.size() + 1),
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong(1));
@@ -220,6 +244,15 @@ public class AdminMtController {
           m.put("error", rs.getString(8));
           return m;
         });
+    return pageOf(rows, p.size(), r -> ((Number) r.get("id")).longValue());
+  }
+
+  private static Paging.Page<Map<String, Object>> pageOf(List<Map<String, Object>> rows, int size,
+      java.util.function.Function<Map<String, Object>, Long> idOf) {
+    boolean more = rows.size() > size;
+    List<Map<String, Object>> items = more ? rows.subList(0, size) : rows;
+    String next = more && !items.isEmpty() ? String.valueOf(idOf.apply(items.get(items.size() - 1))) : null;
+    return new Paging.Page<>(items, items.size(), size, next, Map.of());
   }
 
   private static Map<String, Object> page(List<Map<String, Object>> rows, int size, java.util.function.Function<Map<String, Object>, Long> idOf) {

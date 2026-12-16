@@ -1,13 +1,16 @@
 package app.crm.tradeacct.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.web.ClientIp;
+import app.crm.common.web.Paging;
 import app.crm.tradeacct.internal.MtOpenService;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,10 +35,18 @@ public class AdminMtOpenController {
     this.audit = audit;
   }
 
+  @NoDataScope("开户单：审批/核对队列按单据状态取，审核人不按客户数据范围")
   @GetMapping("/orders")
   @RequiresPermission("SP-01")
-  public Map<String, Object> orders(@RequestParam(required = false) String status) {
-    return Map.of("items", open.orders(status), "paused", open.paused());
+  public Paging.Page<Map<String, Object>> orders(@RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after) {
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
+    List<Map<String, Object>> rows = open.orders(status, before, p.size() + 1);
+    boolean more = rows.size() > p.size();
+    List<Map<String, Object>> items = more ? rows.subList(0, p.size()) : rows;
+    String next = more && !items.isEmpty() ? String.valueOf(items.get(items.size() - 1).get("id")) : null;
+    return new Paging.Page<>(items, items.size(), p.size(), next, Map.of("paused", open.paused()));
   }
 
   @PostMapping("/orders/{id}/check")

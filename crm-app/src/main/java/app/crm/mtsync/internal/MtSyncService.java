@@ -298,7 +298,7 @@ public class MtSyncService implements MtSync {
   }
 
   /** 变更记录（游标翻页由控制器做；这里只按条件查一页） */
-  public List<Map<String, Object>> changes(String source, String severity, Long login, int limit) {
+  public List<Map<String, Object>> changes(String source, String severity, Long login, Long beforeId, int limit) {
     StringBuilder sql = new StringBuilder("SELECT id, kind, login, field, before_value, after_value, source, order_ref, severity, status, detected_at,"
         + " alert_id FROM mt_change WHERE 1=1");
     List<Object> args = new ArrayList<>();
@@ -313,6 +313,10 @@ public class MtSyncService implements MtSync {
     if (login != null) {
       sql.append(" AND login = ?");
       args.add(login);
+    }
+    if (beforeId != null) {
+      sql.append(" AND id < ?");
+      args.add(beforeId);
     }
     sql.append(" ORDER BY detected_at DESC, id DESC LIMIT ?");
     args.add(limit);

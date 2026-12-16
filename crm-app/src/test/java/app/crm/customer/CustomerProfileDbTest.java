@@ -79,23 +79,27 @@ class CustomerProfileDbTest {
   }
 
   private AdminContext ctx(long staffId, String... perms) {
-    return new AdminContext(staffId, "s" + staffId, "x@example.test", null, Set.of(perms), "127.0.0.1", "hash", false);
+    return buildCtx(staffId, "OWN", perms);
+  }
+
+  private AdminContext buildCtx(long staffId, String scope, String... perms) {
+    return new AdminContext(staffId, "s" + staffId, "x@example.test", null, Set.of(perms), "127.0.0.1", "hash", false, scope);
   }
 
   @Test
   @DisplayName("数据范围：OWN 只看名下，ALL 看全部；列表邮箱打码")
   void scopeAndMask() {
-    Map<String, Object> own = service.list(ctx(ownStaff, "KH-01"), null, null, null, null, 1, 20);
-    assertThat(own.get("total")).isEqualTo(1);
+    var own = service.list(ctx(ownStaff, "KH-01"), null, null, null, null, 20, null);
+    assertThat(own.total()).isEqualTo(1);
     @SuppressWarnings("unchecked")
-    List<Map<String, Object>> items = (List<Map<String, Object>>) own.get("items");
+    List<Map<String, Object>> items = own.items();
     assertThat(items.get(0).get("email")).isEqualTo("al***@example.test");
 
-    Map<String, Object> all = service.list(ctx(allStaff, "KH-01"), null, null, null, null, 1, 20);
-    assertThat(((Number) all.get("total")).intValue()).isGreaterThanOrEqualTo(2);
+    var all = service.list(buildCtx(allStaff, "ALL", "KH-01"), null, null, null, null, 20, null);
+    assertThat(all.total()).isGreaterThanOrEqualTo(2);
 
     assertThatThrownBy(() -> service.detail(ctx(ownStaff, "KH-01"), c2))
-        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("OUT_OF_DATA_SCOPE"));
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND"));
   }
 
   @Test
@@ -116,8 +120,8 @@ class CustomerProfileDbTest {
     service.addTag(ctx(ownStaff, "KH-11"), c1, List.of(tag));
     service.addTag(ctx(ownStaff, "KH-11"), c1, List.of(tag));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_tag_link WHERE customer_id=?", Integer.class, c1)).isEqualTo(1);
-    Map<String, Object> r = service.list(ctx(ownStaff, "KH-01"), null, null, tag, null, 1, 20);
-    assertThat(r.get("total")).isEqualTo(1);
+    var r = service.list(ctx(ownStaff, "KH-01"), null, null, tag, null, 20, null);
+    assertThat(r.total()).isEqualTo(1);
     service.removeTag(ctx(ownStaff, "KH-11"), c1, tag);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_tag_link WHERE customer_id=?", Integer.class, c1)).isZero();
   }
@@ -129,7 +133,7 @@ class CustomerProfileDbTest {
     assertThat(service.followUps(c1).get(0).get("content")).isEqualTo("第一次电话");
     assertThatThrownBy(() -> service.addFollowUp(ctx(ownStaff, "XS-02"), c1, "   "))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("FOLLOW_UP_EMPTY"));
-    assertThat(((Number) service.list(ctx(ownStaff, "KH-01"), null, null, null, true, 1, 20).get("total")).intValue()).isEqualTo(1);
+    assertThat(service.list(ctx(ownStaff, "KH-01"), null, null, null, true, 20, null).total()).isEqualTo(1);
   }
 
   @Test

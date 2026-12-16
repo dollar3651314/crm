@@ -1,20 +1,24 @@
 package app.crm.tradeacct.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.web.ClientIp;
+import app.crm.common.web.Paging;
 import app.crm.identity.api.PortalCustomerId;
 import app.crm.tradeacct.internal.MtLeverageService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -33,7 +37,7 @@ public class PortalLeverageController {
   @GetMapping
   public Map<String, Object> list() {
     Map<String, Object> m = new LinkedHashMap<>();
-    m.put("orders", service.orders(PortalCustomerId.current(), false));
+    m.put("orders", service.orders(PortalCustomerId.current(), false, null, 50));
     return m;
   }
 
@@ -55,10 +59,17 @@ class AdminLeverageController {
     this.audit = audit;
   }
 
+  @NoDataScope("改杠杆单：审批/核对队列按单据状态取，审核人不按客户数据范围")
   @GetMapping("/orders")
   @RequiresPermission("SP-03")
-  public Map<String, Object> orders() {
-    return Map.of("items", service.orders(0, true));
+  public Paging.Page<Map<String, Object>> orders(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    Paging p = Paging.of(size, after);
+    Long before = p.after() == null ? null : p.after().id();
+    List<Map<String, Object>> rows = service.orders(0, true, before, p.size() + 1);
+    boolean more = rows.size() > p.size();
+    List<Map<String, Object>> items = more ? rows.subList(0, p.size()) : rows;
+    String next = more && !items.isEmpty() ? String.valueOf(items.get(items.size() - 1).get("id")) : null;
+    return new Paging.Page<>(items, items.size(), p.size(), next, Map.of());
   }
 
   @PostMapping("/orders/{id}/check")

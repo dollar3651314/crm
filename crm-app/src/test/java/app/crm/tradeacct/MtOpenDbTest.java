@@ -93,8 +93,8 @@ class MtOpenDbTest {
     MODE.set("DONE");
     EXISTS.set(false);
     open.setPaused(false, 0);
-    String no = customers.allocateNo(LocalDateTime.of(2026, 12, 13, 1, 0));
-    customerId = customers.create(new Customers.NewCustomer(no, "open" + no + "@example.test", ("open" + no + "@example.test").toLowerCase(),
+    String email = "open" + System.nanoTime() + "@example.test";
+    customerId = customers.create(new Customers.NewCustomer(email, email.toLowerCase(),
         "$2a$10$abcdefghijklmnopqrstuv", "CN", "开户用例", null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 13, 1, 0)));
   }
 
