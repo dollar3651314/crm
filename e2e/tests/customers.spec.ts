@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -71,7 +71,7 @@ test('AC-12-01 后台客户主路径（真后端）：运营在客户列表搜�
 
   // ② 改销售给 S（原因 + 二次确认）
   await page.getByTestId('change-sales').click();
-  const dlg = page.getByRole('dialog');
+  const dlg = await shownDialog(page);
   await dlg.getByRole('combobox', { name: '分给' }).click();
   await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option').filter({ hasText: new RegExp(`^销售B2C${tag}$`) }).click();
   await dlg.getByLabel('原因（必填，写进审计）').fill('e2e 分配');
@@ -81,7 +81,7 @@ test('AC-12-01 后台客户主路径（真后端）：运营在客户列表搜�
   await expect(ov.getByTestId('cust-sales')).toHaveText(`销售B2C${tag}`);
   expect(sql(`SELECT sales_id FROM customer WHERE id = ${id};`)).toBe(String(s.id));
   expect(Number(sql(`SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id = ${id} AND sales_id = ${s.id} AND effective_to_mt5_utc IS NULL;`))).toBe(1);
-  expect(Number(sql(`SELECT COUNT(*) FROM audit_log WHERE object_type = 'customer' AND object_id = '${id}' AND action = '改销售' AND actor_id = ${op.id};`))).toBe(1);
+  expect(Number(sql(`SELECT COUNT(*) FROM audit_log WHERE object_type = 'customer' AND object_id = '${id}' AND action = '改销售' AND actor_type = 'STAFF' AND actor_id = ${op.id};`))).toBe(1);
   await opCtx.close();
 
   // ③ 销售 S：客户列表只看名下（就这一位），点进档案写跟进
@@ -94,7 +94,7 @@ test('AC-12-01 后台客户主路径（真后端）：运营在客户列表搜�
   await expect(sp.getByTestId('kpi-total')).toContainText('客户总数1');
   await sp.locator('.dl-table').getByRole('link', { name: `客户B2C${tag}`, exact: true }).click();
   await sp.getByTestId('fu-add').click();
-  const fu = sp.getByRole('dialog');
+  const fu = await shownDialog(sp);
   await fu.getByLabel('跟进内容').fill(`已电话 ${tag}，周五再联系`);
   await fu.getByRole('button', { name: '保存跟进' }).click();
   await expect(sp.getByTestId('done')).toHaveText('跟进已保存');

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { expectGoodContrast } from '../support/contrast';
 import { expectNoLayoutProblems } from '../support/layout';
 
@@ -302,7 +302,8 @@ for (const width of [390, 1440]) {
     await page.route('**/api/admin/staff/1', (r) => r.fulfill({ json: STAFF[0] }));
     await page.goto('/admin/staff/1');
     await page.getByRole('button', { name: /禁\s*用/ }).click();
-    const dialog = page.getByRole('dialog');
+    // 等弹窗的放大动画放完再量坐标（第 2 批后台客户页面 PR CI 偶发红：动画中量到的勾选框在缩放后的位置，上沿 141 < 计数下沿 303）
+    const dialog = await shownDialog(page);
     const box = dialog.getByRole('textbox', { name: '原因（必填，写进审计）' });
     const count = dialog.locator('.ant-input-data-count');
     await expect(count).toHaveText('0 / 500');
