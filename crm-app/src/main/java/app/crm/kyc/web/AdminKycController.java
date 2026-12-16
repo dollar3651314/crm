@@ -147,6 +147,47 @@ public class AdminKycController {
     return Map.of("ok", true);
   }
 
+  /**
+   * 客户档案的"个人资料 / KYC"块（后台第 2 批档案缺口；KH-02 看个人资料，证件号只给后 4 位）。按数据范围：名下的人只看名下客户，范围外和不存在一样 404。
+   * 没交过 KYC 回 {@code {"kyc": null}}。
+   */
+  @GetMapping("/customers/{customerId}/archive")
+  @RequiresPermission("KH-02")
+  public Map<String, Object> archive(@PathVariable long customerId, HttpServletRequest req) {
+    inScope(AdminContext.of(req), customerId);
+    Map<String, Object> out = new java.util.HashMap<>();
+    out.put("kyc", kyc.archive(customerId).orElse(null));
+    return out;
+  }
+
+  /** 看完整证件号（AC-36-01，KH-03）：每次记一条高危审计"查看证件"；前端显示 30 秒后收起 */
+  @PostMapping("/customers/{customerId}/doc-no")
+  @RequiresPermission("KH-03")
+  public Map<String, Object> docNo(@PathVariable long customerId, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    inScope(ctx, customerId);
+    return Map.of("docNo", kyc.fullDocNo(customerId, ctx.staffId(), ctx.name(), ClientIp.of(req)));
+  }
+
+  /** 清理证件资料（AC-36-09，KH-18 ★，S-Q48）：原因必填，删证件文件和证件号，留"曾认证"记录，记高危审计 */
+  @PostMapping("/customers/{customerId}/purge")
+  @RequiresPermission("KH-18")
+  public Map<String, Object> purge(@PathVariable long customerId, @RequestBody(required = false) Map<String, String> body, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    inScope(ctx, customerId);
+    int n = kyc.purgeByAdmin(customerId, body == null ? null : body.get("reason"), ctx.staffId(), ctx.name(), ClientIp.of(req));
+    return Map.of("files", n);
+  }
+
+  /** 客户在不在这个员工的数据范围里（和客户档案同一口径：c.sales_id）；不在、不存在都 404 */
+  private void inScope(AdminContext ctx, long customerId) {
+    app.crm.common.web.DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Object> args = new java.util.ArrayList<>(scope.args());
+    args.add(customerId);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id = ?", Integer.class, args.toArray());
+    if (n == null || n == 0) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
+  }
+
   /** 驳回项、原因代码：只许英文字母、数字、下划线（不用正则逐字判） */
   static boolean code(String v) {
     if (v.isEmpty()) return false;

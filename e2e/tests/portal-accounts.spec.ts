@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -143,7 +143,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
 
   // ⑤ 开户：类型 STANDARD（只有这一个可选，自动选中）、杠杆 1:100 → 开户成功，页面只给登录号
   await page.getByTestId('acc-open').click();
-  const openDlg = page.getByRole('dialog');
+  const openDlg = await shownDialog(page);
   await expect(openDlg.getByText('标准账户', { exact: true })).toBeVisible();
   await openDlg.getByText('1:100', { exact: true }).click();
   await openDlg.getByTestId('open-submit').click();
@@ -203,7 +203,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
 
   // ⑦ 档内改杠杆 1:200：提示直接修改，提交后卡片显示 1:200，模拟器杠杆 200
   await page.getByTestId(`acc-${login}`).getByTestId('acc-lev-btn').click();
-  const levDlg = page.getByRole('dialog');
+  const levDlg = await shownDialog(page);
   await levDlg.getByText('1:200', { exact: true }).click();
   await expect(levDlg.getByTestId('lev-mode')).toContainText('提交后直接修改');
   await levDlg.getByTestId('lev-submit').click();
@@ -216,7 +216,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
 
   // ⑧ 改只读密码：模拟器认新的只读密码，主密码不变
   await page.getByTestId(`acc-${login}`).getByTestId('acc-pwd-btn').click();
-  const pwdDlg = page.getByRole('dialog');
+  const pwdDlg = await shownDialog(page);
   await pwdDlg.getByText('只读密码', { exact: true }).click();
   const inv = `Inv${randomBytes(3).toString('hex')}7`;
   await fillPassword(pwdDlg, '新的只读密码', inv);
@@ -243,8 +243,8 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
       await expect(page.getByTestId('tabbar')).toBeVisible({ visible: width <= 760 });
       await expect(page.locator('.ptop .pnav')).toBeVisible({ visible: width > 760 });
       await page.getByTestId(`acc-${login}`).getByTestId('acc-pwd-btn').click();
-      await expect(page.getByRole('dialog')).toBeVisible();
-      await expectNoLayoutProblems(page, `改密码弹窗 ${width} ${theme}`, { scope: '.ant-modal' });
+      const pwdDialog = await shownDialog(page);
+      await expectNoLayoutProblems(page, `改密码弹窗 ${width} ${theme}`, { scope: pwdDialog });
     }
   }
   // 英文界面：导航四项最长（Verification、Accounts），390 宽时顶栏不能压住 LOGO、不能把语言按钮挤出屏幕

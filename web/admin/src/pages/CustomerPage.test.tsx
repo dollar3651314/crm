@@ -35,6 +35,7 @@ const row = (id: number, over: object = {}) => ({
   salesName: '张三',
   parentIbId: 5,
   parentIbName: '林代理',
+  parentIbNo: 'C8M3QZ7KD2X6',
   tags: [],
   createdAt: '2026-12-09T11:00',
   refSource: 'PROMO_LINK',
@@ -188,14 +189,15 @@ test('批量分配销售：确认框选"分给"（只列在职的），一次 PO
   await user.click(await screen.findByTitle('李四', {}, LONG));
   await user.click(within(dialog).getByRole('button', { name: /确\s*认/ }));
   expect(await screen.findByTestId('batch-result', {}, LONG)).toHaveTextContent('成功 2 条');
-  expect(bodyOf(f, '/api/admin/customers/assign')).toEqual([{ customerIds: [1, 2], salesId: 32, reason: '' }]);
+  // AC-12-60：带上每位客户页面上看到的销售
+  expect(bodyOf(f, '/api/admin/customers/assign')).toEqual([{ customerIds: [1, 2], salesId: 32, reason: '', expectedSales: { 1: 31, 2: 31 } }]);
 });
 
-test('AC-35-05 客户列表选每页 50、筛状态，去别的页再回来还在；退出登录（清掉记住的筛选）后恢复默认每页 10、不筛', async () => {
+test('AC-35-05 客户列表选每页 50、筛"已认证"（verified=true），去别的页再回来还在；退出登录（清掉记住的筛选）后恢复默认每页 10、不筛', async () => {
   const f = loggedIn({
     [LIST]: () => json(page([row(1)])),
     '/api/admin/customers?size=50': () => json(page([row(1)])),
-    '/api/admin/customers?size=50&status=ACTIVE': () => json(page([row(5)])),
+    '/api/admin/customers?size=50&verified=true': () => json(page([row(5)])),
     [TAGS]: tags,
     [SALES]: sales,
     '/api/admin/home/todos': () => json({ items: [] }),
@@ -206,15 +208,15 @@ test('AC-35-05 客户列表选每页 50、筛状态，去别的页再回来还�
   await user.click(screen.getByRole('combobox', { name: '每页条数' }));
   await user.click(await screen.findByTitle('50 条/页', {}, LONG));
   await waitFor(() => expect(calls(f)).toContain('/api/admin/customers?size=50'), LONG);
-  await user.click(screen.getByRole('combobox', { name: '状态' }));
-  await user.click(await screen.findByTitle('正常', {}, LONG));
+  await user.click(screen.getByRole('combobox', { name: '认证' }));
+  await user.click(await screen.findByTitle('已认证', {}, LONG));
   await screen.findByText('客户5', {}, LONG);
   first.unmount();
   f.mockClear();
-  // 回来（同一次浏览器会话）：直接按记住的每页 50 + 状态取
+  // 回来（同一次浏览器会话）：直接按记住的每页 50 + 已认证取
   const again = renderAt('/customers');
   await screen.findByText('客户5', {}, LONG);
-  expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?'))).toEqual(['/api/admin/customers?size=50&status=ACTIVE']);
+  expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?'))).toEqual(['/api/admin/customers?size=50&verified=true']);
   again.unmount();
   // 退出登录时清掉（AppLayout 退出调 clearListState）：重新进来是默认
   clearListState();
@@ -237,19 +239,24 @@ test('客户档案：概况（默认上级、销售、认证、来源 + 推广�
   loggedIn({
     '/api/admin/customers/7': () => json({ ...DETAIL, email: 'ri***@example.test' }),
     [TAGS]: tags,
-    '/api/admin/ib/accounts/5100231/owner': () => json({ owner: { login: 5100231, ibId: 6, ibName: '周代理' } }),
+    '/api/admin/ib/accounts/5100231/owner': () => json({ owner: { login: 5100231, ibId: 6, ibName: '周代理', ibNo: 'CZZZZ0000001', ibPromoCode: 'IB00000006' } }),
   }, { ...OP, perms: ['KH-01', 'KH-11', 'IB-01'] });
   renderAt('/customers/7');
   const ov = await screen.findByTestId('cust-overview', {}, LONG);
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('客户 / 客户7 · 客户档案');
-  expect(within(ov).getByTestId('cust-parent')).toHaveTextContent('林代理 IB 5');
+  // PR #43 审查 🟡：上级 IB 显示客户号，不显示内部 id
+  expect(within(ov).getByTestId('cust-parent')).toHaveTextContent('林代理 C8M3QZ7KD2X6');
+  expect(within(ov).getByTestId('cust-parent')).not.toHaveTextContent('IB 5');
   expect(within(ov).getByTestId('cust-sales')).toHaveTextContent('张三');
   expect(ov).toHaveTextContent('推广链接 · IB1A2B3C4D');
   expect(ov).toHaveTextContent('已认证 2026-12-09 12:00:00');
   expect(within(ov).getByTestId('cust-email')).toHaveTextContent('ri***@example.test');
   expect(ov).toHaveTextContent('邮箱已打码');
   expect(within(screen.getByTestId('cust-tags')).getByText('重点客户')).toBeInTheDocument();
-  expect(await screen.findByTestId('owner-5100231', {}, LONG)).toHaveTextContent('周代理 IB 6');
+  expect(await screen.findByTestId('owner-5100231', {}, LONG)).toHaveTextContent('周代理 CZZZZ0000001');
+  expect(screen.getByTestId('owner-5100231')).not.toHaveTextContent('IB 6');
+  // 没有 KH-02：没有 KYC 资料块
+  expect(screen.queryByTestId('cust-kyc')).toBeNull();
   expect(screen.getByTestId('fu-item')).toHaveTextContent('已电话，周五再联系');
   expect(screen.getByTestId('fu-item')).toHaveTextContent('张三 · 2026-12-10 09:00:00');
   // 没有 XS-02 / XS-04 / IB-02：没有写跟进、改销售、改账号上级
@@ -300,7 +307,7 @@ test('客户档案：改销售（原因 + 确认，只列在职的、不列现�
   await user.click(within(dialog).getByRole('checkbox'));
   await user.click(within(dialog).getByRole('button', { name: '改销售' }));
   expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已改给 李四');
-  expect(bodyOf(f, '/api/admin/customers/assign')).toEqual([{ customerIds: [7], salesId: 32, reason: '客户要求换人' }]);
+  expect(bodyOf(f, '/api/admin/customers/assign')).toEqual([{ customerIds: [7], salesId: 32, reason: '客户要求换人', expectedSales: { 7: 31 } }]);
 
   await user.click(screen.getByRole('combobox', { name: '标签' }));
   await user.click(await screen.findByTitle('VIP 意向', {}, LONG));
@@ -311,18 +318,19 @@ test('客户档案：改销售（原因 + 确认，只列在职的、不列现�
 
   await user.click(screen.getByTestId('owner-move-5100231'));
   dialog = await screen.findByRole('dialog', {}, LONG);
-  await user.type(within(dialog).getByLabelText('新上级的 IB 编号'), '6');
+  // PR #43 审查 🟡：填 IB 的客户号或推广码，不填内部 id
+  await user.type(within(dialog).getByLabelText('新上级 IB 的客户号或推广码'), ' C8M3 QZ7K D2X6 ');
   await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '客户要求');
   await user.click(within(dialog).getByRole('checkbox'));
   await user.click(within(dialog).getByRole('button', { name: '提交审批' }));
   expect(await screen.findByText('已提交审批：交易账号 5100231 改上级，批准后生效', {}, LONG)).toBeInTheDocument();
-  expect(bodyOf(f, '/api/admin/ib/accounts/5100231/owner')).toEqual([{ ibId: 6, reason: '客户要求' }]);
+  expect(bodyOf(f, '/api/admin/ib/accounts/5100231/owner')).toEqual([{ ib: 'C8M3 QZ7K D2X6', reason: '客户要求' }]);
 });
 
 test('客户档案（这位客户是 IB）：列出归属这位 IB 的账号、系统默认上级是不是它；XT-03 设为默认上级发客户号', async () => {
   let dp = { customerId: '', customerNo: '', name: '' };
   const f = loggedIn({
-    '/api/admin/customers/7': () => json({ ...DETAIL, ibId: 5 }),
+    '/api/admin/customers/7': () => json({ ...DETAIL, ibId: 5, ibPromoCode: 'IB0000AAAA' }),
     [TAGS]: tags,
     [SALES]: sales,
     '/api/admin/ib/accounts/5100231/owner': () => json({ owner: {} }),
@@ -335,7 +343,7 @@ test('客户档案（这位客户是 IB）：列出归属这位 IB 的账号、�
   }, OP);
   renderAt('/customers/7');
   const ib = await screen.findByTestId('cust-ib', {}, LONG);
-  expect(within(ib).getByRole('heading', { level: 2 })).toHaveTextContent('这位客户是 IB（编号 5）');
+  expect(within(ib).getByRole('heading', { level: 2 })).toHaveTextContent('这位客户是 IB（推广码 IB0000AAAA）');
   expect(await within(ib).findByTestId('ib-accounts', {}, LONG)).toHaveTextContent('5100300 自 2026-12-01 00:00 起');
   expect(await within(ib).findByTestId('dp-no', {}, LONG)).toHaveTextContent('没有设');
   const user = setupUser();
@@ -346,4 +354,205 @@ test('客户档案（这位客户是 IB）：列出归属这位 IB 的账号、�
   await user.click(within(dialog).getByRole('button', { name: /保\s*存/ }));
   expect(await within(ib).findByTestId('dp-yes', {}, LONG)).toHaveTextContent('就是这位 IB');
   expect(bodyOf(f, '/api/admin/ib/default-parent')).toEqual([{ customerNo: DETAIL.customerNo, reason: '自然流量挂这里' }]);
+});
+
+test('AC-35-05 客户列表按"已认证"筛：认证下拉选"已认证"发 verified=true，列表和总数换成后端回的；再选"未认证"发 verified=false', async () => {
+  const f = loggedIn({
+    [LIST]: () => json(page([row(1), row(2, { kycVerifiedAt: null })], { total: 2 })),
+    [`${LIST}&verified=true`]: () => json(page([row(1)], { total: 1 })),
+    [`${LIST}&verified=false`]: () => json(page([row(2, { kycVerifiedAt: null })], { total: 1 })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  await screen.findByText('客户2', {}, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '认证' }));
+  await user.click(await screen.findByTitle('已认证', {}, LONG));
+  await waitFor(() => expect(screen.queryByText('客户2')).toBeNull(), LONG);
+  expect(calls(f)).toContain(`${LIST}&verified=true`);
+  expect(screen.getByText('客户1')).toBeInTheDocument();
+  await user.click(screen.getByRole('combobox', { name: '认证' }));
+  await user.click(await screen.findByTitle('未认证', {}, LONG));
+  await screen.findByText('客户2', {}, LONG);
+  expect(calls(f)).toContain(`${LIST}&verified=false`);
+});
+
+test('AC-12-60 档案里改销售时别人刚改过：后端 409 SALES_CHANGED → 红框"客户销售已变，请刷新"+"刷新"按钮，点刷新关弹窗、重取档案', async () => {
+  let n = 0;
+  const f = loggedIn({
+    '/api/admin/customers/7': () => {
+      n++;
+      return json(DETAIL);
+    },
+    [TAGS]: tags,
+    [SALES]: sales,
+    '/api/admin/ib/accounts/5100231/owner': () => json({ owner: {} }),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: null }),
+    '/api/admin/customers/assign': () => apiError(409, 'SALES_CHANGED', '客户销售已变，请刷新', { customerId: 7 }),
+  }, OP);
+  renderAt('/customers/7');
+  const user = setupUser();
+  await user.click(await screen.findByTestId('change-sales', {}, LONG));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  await user.click(within(dialog).getByRole('combobox', { name: '分给' }));
+  await user.click(await screen.findByTitle('李四', {}, LONG));
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '换人');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '改销售' }));
+  const err = await within(dialog).findByTestId('modal-error', {}, LONG);
+  expect(err).toHaveTextContent('客户销售已变，请刷新');
+  expect(bodyOf(f, '/api/admin/customers/assign')).toEqual([{ customerIds: [7], salesId: 32, reason: '换人', expectedSales: { 7: 31 } }]);
+  const before = n;
+  await user.click(within(err).getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(n).toBe(before + 1), LONG);
+  expect(screen.queryByTestId('done')).toBeNull();
+});
+
+test('AC-12-51 档案里夏令时切换那一小时（sales-options 回 dstFreeze）："改销售"置灰并写原因', async () => {
+  loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    [TAGS]: tags,
+    [SALES]: () => json({ items: [{ id: 32, name: '李四', status: 'ACTIVE' }], dstFreeze: true }),
+    '/api/admin/ib/accounts/5100231/owner': () => json({ owner: {} }),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: null }),
+  }, OP);
+  renderAt('/customers/7');
+  const ov = await screen.findByTestId('cust-overview', {}, LONG);
+  expect(await within(ov).findByTestId('dst-freeze', {}, LONG)).toHaveTextContent('夏令时切换中，请 09:00 后再批');
+  expect(within(ov).getByTestId('change-sales')).toBeDisabled();
+});
+
+const ARCHIVE = {
+  applicationId: 70, version: 2, status: 'APPROVED', docType: 'ID_CARD', last4: '1234', submittedAt: '2026-12-08T10:00:00', decidedAt: '2026-12-08T11:00:00',
+  decidedByName: '客服小王', rejectCount: 1, fullName: '客户7', address: null, phone: null, purgedAt: null, verifiedAt: '2026-12-08T11:00:00', verifiedByName: '客服小王',
+};
+/** 客服：看 KYC、看完整证件号、重置驳回次数、撤销认证 */
+const CS = { ...ME, name: '客服小王', perms: ['KH-01', 'KH-02', 'KH-03', 'KH-04', 'KH-13'], dataScope: 'ALL' };
+
+test('AC-36-01 档案 KYC 资料块：证件号默认只显示后 4 位；有 KH-03 点"看完整号码"→ POST doc-no，显示完整号码和"已记审计"；没有 KH-03 不给按钮', async () => {
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }),
+    '/api/admin/kyc/customers/7/doc-no': () => json({ docNo: '110101199001011234' }),
+  }, CS);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-kyc', {}, LONG);
+  expect(await within(card).findByTestId('kyc-docno', {}, LONG)).toHaveTextContent('**** **** 1234');
+  expect(card).toHaveTextContent('已认证');
+  expect(within(card).getByTestId('kyc-verified')).toHaveTextContent('2026-12-08 11:00:00 · 客服小王');
+  const user = setupUser();
+  await user.click(within(card).getByTestId('kyc-docno-show'));
+  await waitFor(() => expect(within(card).getByTestId('kyc-docno')).toHaveTextContent('110101199001011234'), LONG);
+  expect(within(card).getByTestId('kyc-docno-audited')).toHaveTextContent('已记审计');
+  expect(f.mock.calls.filter(([u, i]) => u === '/api/admin/kyc/customers/7/doc-no' && (i as RequestInit).method === 'POST')).toHaveLength(1);
+});
+
+test('AC-36-01 看完整号码 30 秒后自动收起，回到只显示后 4 位', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    loggedIn({
+      '/api/admin/customers/7': () => json(DETAIL),
+      '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }),
+      '/api/admin/kyc/customers/7/doc-no': () => json({ docNo: '110101199001011234' }),
+    }, CS);
+    renderAt('/customers/7');
+    const card = await screen.findByTestId('cust-kyc', {}, LONG);
+    const btn = await within(card).findByTestId('kyc-docno-show', {}, LONG);
+    btn.click();
+    await waitFor(() => expect(within(card).getByTestId('kyc-docno')).toHaveTextContent('110101199001011234'), LONG);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await waitFor(() => expect(within(card).getByTestId('kyc-docno')).toHaveTextContent('**** **** 1234'), LONG);
+    expect(within(card).queryByTestId('kyc-docno-audited')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('AC-02-02 档案"撤销认证…"（KH-13，客户已认证才有）：写原因、勾确认 → POST revoke 带原因 → 提示已撤销；没有 KH-13 不给按钮', async () => {
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }),
+    '/api/admin/kyc/customers/7/revoke': () => json({ ok: true }),
+  }, CS);
+  const { unmount } = renderAt('/customers/7');
+  const user = setupUser();
+  await user.click(await screen.findByTestId('kyc-revoke', {}, LONG));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('撤销后客户回到"已注册"');
+  await user.click(within(dialog).getByRole('button', { name: '确认撤销' }));
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('原因必填');
+  expect(bodyOf(f, '/api/admin/kyc/customers/7/revoke')).toEqual([]);
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '证件是别人的');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认撤销' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已撤销认证');
+  expect(bodyOf(f, '/api/admin/kyc/customers/7/revoke')).toEqual([{ reason: '证件是别人的' }]);
+  unmount();
+  loggedIn({ '/api/admin/customers/7': () => json(DETAIL), '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }) }, { ...CS, perms: ['KH-01', 'KH-02'] });
+  renderAt('/customers/7');
+  await screen.findByTestId('cust-kyc', {}, LONG);
+  expect(screen.queryByTestId('kyc-revoke')).toBeNull();
+  expect(screen.queryByTestId('kyc-docno-show')).toBeNull();
+  expect(screen.queryByTestId('kyc-reset')).toBeNull();
+});
+
+test('AC-02-07 档案"重置驳回次数"（KH-04，认证已锁或驳回过才有）：确认 → POST reset-reject → 提示已重置、重取 KYC 资料', async () => {
+  let n = 0;
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json({ ...DETAIL, kycLocked: true, kycVerifiedAt: null }),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: n++ === 0 ? { ...ARCHIVE, status: 'REJECTED', rejectCount: 3, verifiedAt: null } : { ...ARCHIVE, status: 'REJECTED', rejectCount: 0, verifiedAt: null } }),
+    '/api/admin/kyc/customers/7/reset-reject': () => json({ ok: true }),
+  }, CS);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-kyc', {}, LONG);
+  expect(await within(card).findByTestId('kyc-rejects', {}, LONG)).toHaveTextContent('3');
+  expect(card).toHaveTextContent('认证已锁');
+  expect(screen.queryByTestId('kyc-revoke')).toBeNull();
+  const user = setupUser();
+  await user.click(within(card).getByTestId('kyc-reset'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  await user.click(within(dialog).getByRole('button', { name: '重置驳回次数' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已重置驳回次数');
+  expect(f.mock.calls.filter(([u, i]) => u === '/api/admin/kyc/customers/7/reset-reject' && (i as RequestInit).method === 'POST')).toHaveLength(1);
+  await waitFor(() => expect(within(card).getByTestId('kyc-rejects')).toHaveTextContent('0'), LONG);
+});
+
+test('AC-36-09 档案"清理证件资料…"（KH-18）：原因必填、勾确认 → POST purge 带原因 → 提示清理了几个文件；之后写"已清理"、留"曾认证"、不再给看完整号码和清理按钮', async () => {
+  let purged = false;
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: purged ? { ...ARCHIVE, last4: null, purgedAt: '2026-12-16T09:00:00' } : ARCHIVE }),
+    '/api/admin/kyc/customers/7/purge': () => {
+      purged = true;
+      return json({ files: 4 });
+    },
+  }, { ...CS, perms: [...CS.perms, 'KH-18'] });
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-kyc', {}, LONG);
+  const user = setupUser();
+  await user.click(await within(card).findByTestId('kyc-purge', {}, LONG));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('保留"曾认证"记录');
+  await user.click(within(dialog).getByRole('button', { name: '确认清理' }));
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('原因必填');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '销户满 5 年');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认清理' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已清理证件资料（4 个文件）');
+  expect(bodyOf(f, '/api/admin/kyc/customers/7/purge')).toEqual([{ reason: '销户满 5 年' }]);
+  expect(await within(card).findByTestId('kyc-purged', {}, LONG)).toHaveTextContent('证件资料已于 2026-12-16 09:00:00 被清理');
+  expect(within(card).getByTestId('kyc-verified')).toHaveTextContent('2026-12-08 11:00:00 · 客服小王');
+  expect(within(card).queryByTestId('kyc-docno-show')).toBeNull();
+  expect(within(card).queryByTestId('kyc-purge')).toBeNull();
+});
+
+test('AC-15-02 档案顶上 MT5 侧修改黄条：每条写登录号、改了什么、从什么改成什么、发现时间，"crm 已照 MT5 同步"', async () => {
+  loggedIn({
+    '/api/admin/customers/7': () => json({ ...DETAIL, mt5Changes: [{ login: 5100231, kind: 'LEVERAGE', before: '100', after: '500', detectedAt: '2026-12-15T08:00:00' }] }),
+  }, SL);
+  renderAt('/customers/7');
+  const bar = await screen.findByTestId('mt5-changes', {}, LONG);
+  expect(bar).toHaveTextContent('MT5 侧修改：5100231 的杠杆从 100 改成 500（2026-12-15 08:00:00 发现）；crm 已照 MT5 同步');
+  expect(bar.querySelector('.ant-alert-warning')).not.toBeNull();
 });

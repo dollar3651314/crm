@@ -25,6 +25,13 @@ public interface SalesRules {
   /** 换销售/交接时补一段：先关当前段（effective_to），再开新段（起点用注入时钟的 MT5 UTC 秒） */
   void newSegment(long customerId, Long salesId, String source);
 
+  /**
+   * 条件换段（AC-12-56、AC-12-60）：只有客户现在的销售还是 {@code expected}（都为空也算相等）才换，起点 = 调用方给的 {@code at}
+   * （批量改销售整批取一次时间，所有新段同一个生效时刻）。先按条件改 customer.sales_id（条件更新），改到了才关旧段、开新段；
+   * 没改到（别人先改了）返回 false、一行不写。调用方先锁好客户行。
+   */
+  boolean newSegmentIf(long customerId, Long expected, Long salesId, String source, java.time.LocalDateTime at);
+
   /** 客户经理（门户"我的"显示，G6）：在职销售的姓名、邮箱 */
   record Manager(String name, String email) {}
 

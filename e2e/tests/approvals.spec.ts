@@ -27,7 +27,7 @@ test('AC-16-53 AC-16-54 AC-16-56 新建测试审批单 → 截止前 4 小时内
   await login(page, i);
   await page.goto('/admin/approvals');
   await page.getByRole('button', { name: '新建测试审批单' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = await shownDialog(page);
   const summary = `e2e 测试单 ${Date.now()}`;
   await dialog.getByLabel('审什么（必填，最多 200 个字）').fill(summary);
   await dialog.getByRole('button', { name: /新\s*建/ }).click();

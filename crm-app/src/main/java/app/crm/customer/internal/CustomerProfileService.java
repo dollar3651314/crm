@@ -54,6 +54,39 @@ public class CustomerProfileService {
     if (n == null || n == 0) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
   }
 
+  /**
+   * 打开档案 / 调档案接口时的数据范围检查（AC-31-02）：客户存在但不在范围里 → 单独事务记一条审计"越权访问"（接口、原因"不在数据范围"），
+   * 再回和"不存在"一样的 404（不让人探出客户存在）。只在不开事务的读接口里用（{@link Audit#writeAlone} 借第二个连接，事务里不许调，约定第 33 条）；
+   * 搜索只是搜不到，不记（AC-31-02）。
+   */
+  public void checkVisible(AdminContext ctx, long customerId, String api) {
+    try {
+      checkScope(ctx, customerId);
+    } catch (BizException e) {
+      Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE id = ?", Integer.class, customerId);
+      if (exists != null && exists > 0) {
+        audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), DENIED_CATEGORY, "customer", String.valueOf(customerId), "越权访问",
+            null, null, Map.of("api", api, "why", "不在数据范围"), ctx.ip(), null, false));
+      }
+      throw e;
+    }
+  }
+
+  /** 越权访问审计的类别：和权限点被拒（AdminInterceptor）同一个 */
+  static final String DENIED_CATEGORY = "账号与权限";
+
+  /** 夏令时结束那一小时（34 的 T-11，S-Q32，AC-12-51～54）：分配、批量改销售、离职交接的确认都拒；写跟进等不产生生效时刻的照常（AC-12-55） */
+  private void checkDst() {
+    if (app.crm.common.time.ServerTime.inDstEndHour(clock.instant())) {
+      throw new BizException(409, "DST_SWITCHING", "夏令时切换中，请 09:00 后再批");
+    }
+  }
+
+  /** 现在是不是夏令时结束那一小时（前端把确认按钮置灰用） */
+  public boolean dstFreeze() {
+    return app.crm.common.time.ServerTime.inDstEndHour(clock.instant());
+  }
+
   static String maskEmail(String email) {
     if (email == null || email.isEmpty()) return "";
     int at = email.indexOf('@');
@@ -66,7 +99,13 @@ public class CustomerProfileService {
   /** 兼容旧调用（不按销售筛） */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Integer size,
       String after) {
-    return list(ctx, q, status, tagId, hasFollowUp, null, null, size, after);
+    return list(ctx, q, status, tagId, hasFollowUp, null, null, null, size, after);
+  }
+
+  /** 兼容旧调用（不按"已认证"筛） */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
+      Boolean unassigned, Integer size, String after) {
+    return list(ctx, q, status, tagId, hasFollowUp, salesId, unassigned, null, size, after);
   }
 
   /**
@@ -75,7 +114,7 @@ public class CustomerProfileService {
    * 统计卡：verified = 筛选后已认证的人数（kyc_verified_at 不空）。行里带销售名、上级 IB 名、认证时间、最后登录、最近一次跟进。
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
-      Boolean unassigned, Integer size, String after) {
+      Boolean unassigned, Boolean verified, Integer size, String after) {
     Paging p = Paging.of(size, after);
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
@@ -108,6 +147,9 @@ public class CustomerProfileService {
       args.add(salesId);
     }
     if (Boolean.TRUE.equals(unassigned)) where.append(" AND c.sales_id IS NULL");
+    // AC-35-05：按"已认证"筛（kyc_verified_at 不空；false = 还没认证）
+    if (Boolean.TRUE.equals(verified)) where.append(" AND c.kyc_verified_at IS NOT NULL");
+    else if (Boolean.FALSE.equals(verified)) where.append(" AND c.kyc_verified_at IS NULL");
     // 总数、统计卡不受游标影响：游标条件最后拼、只进取这一页的查询（原来带着游标数，第 2 页的"共 N 条"会变少）
     List<Object> countArgs = new ArrayList<>(args);
     String countWhere = where.toString();
@@ -116,13 +158,13 @@ public class CustomerProfileService {
       args.add(before);
     }
     Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere, Integer.class, countArgs.toArray());
-    Integer verified = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere + " AND c.kyc_verified_at IS NOT NULL", Integer.class,
+    Integer verifiedCnt = jdbc.queryForObject("SELECT COUNT(*) FROM customer c" + countWhere + " AND c.kyc_verified_at IS NOT NULL", Integer.class,
         countArgs.toArray());
     List<Object> pageArgs = new ArrayList<>(args);
     pageArgs.add(p.size() + 1);
     List<Map<String, Object>> items = jdbc.query(
         "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.parent_ib_id, c.created_at,"
-            + " c.ref_source, c.kyc_verified_at, c.last_login_at, s.name AS sales_name, pc.name AS parent_ib_name,"
+            + " c.ref_source, c.kyc_verified_at, c.last_login_at, s.name AS sales_name, pc.name AS parent_ib_name, pc.customer_no AS parent_ib_no,"
             + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags,"
             + " (SELECT f.content FROM customer_follow_up f WHERE f.customer_id = c.id ORDER BY f.created_at DESC, f.id DESC LIMIT 1) AS last_fu,"
             + " (SELECT MAX(f.created_at) FROM customer_follow_up f WHERE f.customer_id = c.id) AS last_fu_at"
@@ -143,6 +185,7 @@ public class CustomerProfileService {
           m.put("refSource", rs.getString("ref_source"));
           m.put("salesName", rs.getString("sales_name"));
           m.put("parentIbName", rs.getString("parent_ib_name"));
+          m.put("parentIbNo", rs.getString("parent_ib_no"));
           m.put("kycVerifiedAt", time(rs.getTimestamp("kyc_verified_at")));
           m.put("lastLoginAt", time(rs.getTimestamp("last_login_at")));
           m.put("lastFollowUp", rs.getString("last_fu"));
@@ -156,7 +199,7 @@ public class CustomerProfileService {
       Map<String, Object> last = pageItems.get(pageItems.size() - 1);
       next = new Paging.Cursor(LocalDateTime.parse((String) last.get("createdAt")), ((Number) last.get("id")).longValue()).encode();
     }
-    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of("verified", verified == null ? 0 : verified));
+    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of("verified", verifiedCnt == null ? 0 : verifiedCnt));
   }
 
   private static String time(java.sql.Timestamp ts) {
@@ -181,7 +224,7 @@ public class CustomerProfileService {
   }
 
   public Map<String, Object> detail(AdminContext ctx, long id) {
-    checkScope(ctx, id);
+    checkVisible(ctx, id, "GET /api/admin/customers/{id}");
     Map<String, Object> c = jdbc.query("SELECT * FROM customer WHERE id = ?", rs -> {
       if (!rs.next()) return null;
       Map<String, Object> m = new LinkedHashMap<>();
@@ -205,16 +248,32 @@ public class CustomerProfileService {
     // 后台第 2 批页面：销售名、上级 IB（默认上级）的名字、这位客户自己是不是 IB（是就给 ib_node.id，档案里看名下账号、默认上级）
     c.put("salesName", c.get("salesId") == null ? null
         : jdbc.query("SELECT name FROM staff WHERE id = ?", rs -> rs.next() ? rs.getString(1) : null, c.get("salesId")));
-    c.put("parentIbName", c.get("parentIbId") == null ? null
-        : jdbc.query("SELECT pc.name FROM ib_node n JOIN customer pc ON pc.id = n.customer_id WHERE n.id = ?", rs -> rs.next() ? rs.getString(1) : null,
-            c.get("parentIbId")));
+    // 上级 IB 显示名字 + 客户号（PR #43 审查 🟡：不再给人看 ib_node 的内部 id）
+    List<String[]> parent = c.get("parentIbId") == null ? List.of()
+        : jdbc.query("SELECT pc.name, pc.customer_no FROM ib_node n JOIN customer pc ON pc.id = n.customer_id WHERE n.id = ?",
+            (rs, i) -> new String[] {rs.getString(1), rs.getString(2)}, c.get("parentIbId"));
+    c.put("parentIbName", parent.isEmpty() ? null : parent.get(0)[0]);
+    c.put("parentIbNo", parent.isEmpty() ? null : parent.get(0)[1]);
     c.put("ibId", jdbc.query("SELECT id FROM ib_node WHERE customer_id = ?", rs -> rs.next() ? rs.getLong(1) : null, id));
+    c.put("ibPromoCode", jdbc.query("SELECT promo_code FROM ib_node WHERE customer_id = ?", rs -> rs.next() ? rs.getString(1) : null, id));
     if (!ctx.has("KH-02")) c.put("email", maskEmail((String) c.get("email")));
     c.put("tags", jdbc.query("SELECT t.id, t.name FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = ? ORDER BY t.name",
         (rs, i) -> Map.of("id", rs.getLong(1), "name", rs.getString(2)), id));
     c.put("followUps", followUps(id));
     c.put("accounts", jdbc.query("SELECT login, group_name, leverage, status FROM mt_account WHERE customer_id = ? ORDER BY login",
         (rs, i) -> Map.of("login", rs.getLong(1), "group", rs.getString(2), "leverage", rs.getInt(3), "status", rs.getString(4)), id));
+    // AC-15-02：近 30 天 MT5 侧直接改了这位客户账号的（同步发现的外部改动，mt_change.source = MT5），档案顶上黄条；最多 5 条
+    c.put("mt5Changes", jdbc.query("SELECT ch.login, ch.kind, ch.before_value, ch.after_value, ch.detected_at FROM mt_change ch"
+        + " JOIN mt_account a ON a.login = ch.login WHERE a.customer_id = ? AND ch.source = 'MT5' AND ch.detected_at >= ?"
+        + " ORDER BY ch.detected_at DESC, ch.id DESC LIMIT 5", (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("login", rs.getLong(1));
+          m.put("kind", rs.getString(2));
+          m.put("before", rs.getString(3));
+          m.put("after", rs.getString(4));
+          m.put("detectedAt", time(rs.getTimestamp(5)));
+          return m;
+        }, id, ClockConfig.utc(clock).minusDays(30)));
     return c;
   }
 
@@ -267,9 +326,24 @@ public class CustomerProfileService {
         Map.of(), Map.of("chars", text.length()), Map.of(), ctx.ip(), null, false));
   }
 
-  /** 分配销售 / 批量改销售（XS-04）：先锁客户行，按数据范围校验，再让 sales 模块补段（🔴D、🟡11） */
+  /** 兼容旧调用：不核对改前的销售。自己调自己走不到代理，这里也要开事务（不然整批回滚失效，🟡11） */
   @Transactional
   public Map<String, Object> assign(AdminContext ctx, List<Long> customerIds, Long salesId, String reason) {
+    return assign(ctx, customerIds, salesId, reason, null);
+  }
+
+  /**
+   * 分配销售 / 批量改销售（XS-04）：先锁客户行，按数据范围校验，再让 sales 模块补段（🔴D、🟡11）。
+   * <ul>
+   *   <li>AC-12-56：整批只取一次当前时间，所有新段同一个生效时刻；</li>
+   *   <li>AC-12-60：{@code expectedSales}（客户 id → 页面打开时看到的销售，null = 待分配池）里有的客户，现在的销售不是它就整批 409 SALES_CHANGED
+   *       "客户销售已变，请刷新"，一个都不改；sales 模块那边再按条件更新（sales_id <=> 改前）；</li>
+   *   <li>AC-12-51、52：夏令时结束那一小时整批 409 DST_SWITCHING。</li>
+   * </ul>
+   */
+  @Transactional
+  public Map<String, Object> assign(AdminContext ctx, List<Long> customerIds, Long salesId, String reason, Map<Long, Long> expectedSales) {
+    checkDst();
     if (customerIds == null || customerIds.isEmpty()) throw new BizException(400, "CUSTOMER_IDS_EMPTY", "要选客户");
     if (customerIds.size() > 200) throw new BizException(400, "TOO_MANY_CUSTOMERS", "一次最多 200 个客户");
     if (salesId != null) {
@@ -277,13 +351,18 @@ public class CustomerProfileService {
       if (n == null || n == 0) throw new BizException(400, "SALES_NOT_FOUND", "销售不存在或已停用");
     }
     List<Long> ids = customerIds.stream().distinct().sorted().toList();
+    LocalDateTime at = ClockConfig.utc(clock);
     int changed = 0;
     for (Long cid : ids) {
       jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
       checkScope(ctx, cid);
       Object raw = jdbc.query("SELECT sales_id FROM customer WHERE id = ?", rs -> rs.next() ? rs.getObject(1) : null, cid);
       Long before = raw == null ? null : ((Number) raw).longValue();
-      sales.newSegment(cid, salesId, "ADMIN");
+      boolean check = expectedSales != null && expectedSales.containsKey(cid);
+      Long expected = check ? expectedSales.get(cid) : before;
+      if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", at)) {
+        throw new BizException(409, "SALES_CHANGED", "客户销售已变，请刷新", Map.<String, Object>of("customerId", cid));
+      }
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(cid), "改销售",
           Map.of("salesId", before == null ? "" : before), Map.of("salesId", salesId == null ? "" : salesId), Map.of(), ctx.ip(), reason, true));
       changed++;
@@ -294,20 +373,37 @@ public class CustomerProfileService {
   /** 离职交接（XS-07）：校验接手人在职，按 id 升序锁客户行，再让 sales 模块补段（🔴D、🟡11） */
   @Transactional
   public Map<String, Object> handover(AdminContext ctx, long fromStaff, long toStaff, String reason) {
+    checkDst();
     if (fromStaff == toStaff) throw new BizException(400, "SAME_STAFF", "交接双方不能是同一个人");
     if (reason == null || reason.strip().isEmpty()) throw new BizException(400, "REASON_REQUIRED", "交接要写原因");
     Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id=? AND status='ACTIVE'", Integer.class, toStaff);
     if (active == null || active == 0) throw new BizException(400, "STAFF_NOT_ACTIVE", "接手人不存在或已离职");
     List<Long> ids = jdbc.queryForList("SELECT id FROM customer WHERE sales_id = ? ORDER BY id", Long.class, fromStaff);
+    // 整次交接同一个生效时刻（和批量改销售同一口径，AC-12-56）；锁住之后已经不归他的（别人刚改走）跳过
+    LocalDateTime now = ClockConfig.utc(clock);
+    int moved = 0;
     for (Long cid : ids) {
       jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
-      sales.newSegment(cid, toStaff, "HANDOVER");
+      if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", now)) moved++;
     }
-    LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
-        fromStaff, toStaff, ids.size(), reason.strip(), ctx.staffId(), now);
+        fromStaff, toStaff, moved, reason.strip(), ctx.staffId(), now);
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer_handover", String.valueOf(toStaff), "离职交接",
-        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", ids.size()), Map.of(), ctx.ip(), reason.strip(), true));
-    return Map.of("customers", ids.size(), "fromStaff", fromStaff, "toStaff", toStaff);
+        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved), Map.of(), ctx.ip(), reason.strip(), true));
+    return Map.of("customers", moved, "fromStaff", fromStaff, "toStaff", toStaff);
+  }
+
+  /**
+   * 离职交接的核对清单（AC-12-54、R-12-11）：确认之前列出名下客户数。R-12-11 还要"作为对接销售的 IB 数""未完成跟进数"——
+   * IB 的对接销售、跟进的完成状态库里还没有列（要迁移，等外包 B3-1 合并后取号），这里回 null，页面写"还没有这项数据"。
+   */
+  public Map<String, Object> handoverPreview(long fromStaff) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE sales_id = ?", Integer.class, fromStaff);
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("customers", n == null ? 0 : n);
+    m.put("ibs", null);
+    m.put("openFollowUps", null);
+    m.put("dstFreeze", dstFreeze());
+    return m;
   }
 }

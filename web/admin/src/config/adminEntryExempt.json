@@ -1,0 +1,24 @@
+{
+  "_说明": "页面暂时不调的后台接口（scripts/check-admin-entries.mjs，C165 ③《后端有能力界面没入口》第 3 次）：每条写明理由（至少 10 个字）；和 staging 上的比只许删不许加——页面做出来就删掉对应的条目，要加新的先报 Amos。",
+  "exempt": {
+    "GET /api/admin/auth/session": "不给页面用：Nginx 的 auth_request 子请求（/_crm_admin_session）在转发带请求体的后台请求前先问会话，见 web/nginx.conf",
+    "GET /api/admin/mt/account-types": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/accounts": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/alerts": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/changes": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/groups": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/leverage/orders": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/open/orders": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/overview": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/symbols": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "GET /api/admin/mt/sync-runs": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/account-types/{code}": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/alerts/{id}/ack": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/leverage/orders/{id}/check": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/leverage/orders/{id}/manual": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/open/orders/{id}/check": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/open/orders/{id}/manual": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/open/pause": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条",
+    "POST /api/admin/mt/sync": "B2-7 后台 MT5 页面（开户单、改杠杆单、同步、提醒、账号类型）还没做，接口先上；进度表把 mt 列为占位页，页面做出来时删掉这条"
+  }
+}

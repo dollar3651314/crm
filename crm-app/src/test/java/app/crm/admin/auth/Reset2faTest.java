@@ -117,7 +117,7 @@ class Reset2faTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, sa1.id())).isTrue();
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), hC).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("FORBIDDEN"));
-    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_id = ? AND object_id = ?", String.class, h1.id(), String.valueOf(f9.id())))
+    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND object_id = ?", String.class, h1.id(), String.valueOf(f9.id())))
         .containsExactly("越权访问");
     assertThat(count("SELECT COUNT(*) FROM audit_log")).as("越权只多记一条\"越权访问\"").isEqualTo(audits + 1);
     assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();

@@ -26,7 +26,7 @@ class MtOpenPauseTest extends AdminTestSupport {
   }
 
   long audits(long staffId) {
-    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'sys_param' AND object_id = ? AND actor_id = ? AND action IN ('暂停开户','恢复开户')",
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'sys_param' AND object_id = ? AND actor_type = 'STAFF' AND actor_id = ? AND action IN ('暂停开户','恢复开户')",
         Long.class, KEY, staffId);
   }
 
@@ -47,7 +47,7 @@ class MtOpenPauseTest extends AdminTestSupport {
 
     postJson("/api/admin/mt/open/pause", OFFICE_IP, Map.of("paused", true, "reason", "MT5 维护", "confirm", true), c).andExpect(status().isOk());
     assertThat(paused()).isEqualTo("1");
-    var row = jdbc.queryForMap("SELECT reason, high_risk FROM audit_log WHERE object_type = 'sys_param' AND object_id = ? AND actor_id = ? AND action = '暂停开户'",
+    var row = jdbc.queryForMap("SELECT reason, high_risk FROM audit_log WHERE object_type = 'sys_param' AND object_id = ? AND actor_type = 'STAFF' AND actor_id = ? AND action = '暂停开户'",
         KEY, sa.id());
     assertThat(row.get("reason")).isEqualTo("MT5 维护");
     assertThat(row.get("high_risk")).isIn(true, 1, 1L);
