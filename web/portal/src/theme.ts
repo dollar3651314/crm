@@ -13,11 +13,27 @@ const dark = { bg: '#070b14', s1: '#0d1422', text: '#e8eef8', primary: '#2dd4bf'
 // 暗色主按钮：底是品牌色 #2dd4bf（亮），白字只有约 2.5:1；和后台（web/admin/src/theme.ts）一样用原型的深色字（tokens.css 的 --on-primary:#04201c）。
 // 危险按钮的底 #fb7185 也亮，白字同样不够，一起用深色字（PR #28 复审）
 const darkButton = { primaryColor: '#04201c', dangerColor: '#04201c' };
+// 标签字色（第 2 批交易账号页起门户也有状态标签；e2e/support/contrast.ts 对 .ant-tag 逐个算 ≥ 4.5:1，亮暗都跑）：照后台 web/admin/src/theme.ts 同一组值——
+// antd 默认的浅色标签字色不够（success 2.2、cyan 3.4、processing 2.6……），换成同色系更深的一档；暗色紫、极客蓝、红换更亮的一档。只改 Tag 组件
+const lightTag = {
+  green7: '#237804',
+  orange7: '#ad4e00',
+  gold7: '#874d00',
+  volcano7: '#ad2102',
+  cyan7: '#006d75',
+  lime7: '#3f6600',
+  yellow7: '#876800',
+  colorSuccess: '#237804',
+  colorInfo: '#135f56',
+  colorInfoBg: '#e6f4f1',
+  colorWarning: '#874d00',
+};
+const darkTag = { purple7: '#ab7ae0', geekblue7: '#7f9ef3', red7: '#f37370' };
 
 export function buildAntdTheme(name: ThemeName): ThemeConfig {
   const t = name === 'dark' ? dark : light;
   return {
-    components: name === 'dark' ? { Button: darkButton } : undefined,
+    components: name === 'dark' ? { Button: darkButton, Tag: darkTag } : { Tag: lightTag },
     algorithm: name === 'dark' ? antdThemes.darkAlgorithm : antdThemes.defaultAlgorithm,
     token: {
       colorPrimary: t.primary,
