@@ -49,7 +49,8 @@ export const MENU: MenuGroup[] = [
       { key: 'commission', batch: 5, perms: ['FY-05'] },
       // IB 申请：只认 SP-08（IB 申请审核）。KH-14（发起升级）不给看：会让销售看到全部 IB 申请，数据范围没定义（PR #12 产品审查 🟡4，产品在说明书 31 补）
       { key: 'ibapps', batch: 5, perms: ['SP-08'] },
-      { key: 'mt5', batch: 2, perms: ['MT-01'] },
+      // MT5：MT-01 看基础信息；客服没有 MT-01，但要处理待人工核对的开户单（SP-04）、改杠杆单（SP-09），所以这两个也进得来（页面里按标签再判；后台 MT5 页面第 2 批，偏离原型已在 PR 里单列）
+      { key: 'mt5', batch: 2, perms: ['MT-01', 'SP-04', 'SP-09'] },
     ],
   },
   {

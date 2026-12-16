@@ -67,6 +67,9 @@ public class AccountTypeService {
     }
     List<Integer> ts = tiers == null ? List.of() : tiers.stream().filter(x -> x != null).distinct().sorted().toList();
     if (ts.isEmpty()) throw new BizException(400, "LEVERAGE_TIERS_REQUIRED", "至少要有一个杠杆档位");
+    // ★ 高危：原因必填（和后台页面同一条规则，C108；后台 MT5 页面第 2 批加）
+    String why = reason == null ? "" : reason.strip();
+    if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "改账号类型要写原因");
     List<Map<String, Object>> old = jdbc.query("SELECT name_zh, name_en, mt_group, leverage_tiers, visible, sort FROM mt_account_type WHERE code=?",
         (rs, i) -> Map.of("nameZh", rs.getString(1), "nameEn", rs.getString(2), "group", rs.getString(3), "tiers", rs.getString(4),
             "visible", rs.getBoolean(5), "sort", rs.getInt(6)), c);
@@ -80,7 +83,7 @@ public class AccountTypeService {
     }
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_account_type", c, old.isEmpty() ? "新增账号类型" : "改账号类型",
         old.isEmpty() ? Map.of() : old.get(0), Map.of("nameZh", zh, "group", g, "tiers", tierText, "visible", Boolean.TRUE.equals(visible)),
-        Map.of(), ctx.ip(), reason, true));
+        Map.of(), ctx.ip(), why, true));
     return Map.of("code", c, "ok", true);
   }
 

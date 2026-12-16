@@ -1,0 +1,1099 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
+import { Alert, Button, Checkbox, Input, InputNumber, Tag } from 'antd';
+import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
+import { ApiError, api, errorText } from '../api';
+import { can, useMe, type Me } from '../auth/me';
+import { Kpis } from '../components/ListBits';
+import { DataList, type DataListColumn, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
+import { NoPermission, ReasonModal } from './StaffPage';
+import { at } from './CustomerPage';
+import { refreshHome } from './homeTodos';
+
+/**
+ * 后台 MT5 页面（第 2 批 B2-7；原型 v6 的 mt5 页"MT5 基础信息"，说明书 03、08、15、31）。一页多个标签，标签就是路由 /mt5/<标签>：
+ * - 概览（/mt5）、账号、同步记录、提醒、变更记录、用户组、产品、账户类型：看要 MT-01；"立即同步"要 MT-02，处理提醒要 MT-03，改账户类型要 XT-02 ★；
+ * - 开户单（/mt5/open）：看要 SP-01，核对 / 人工标结果要 SP-04 ★，暂停 / 恢复开户要 XT-05 ★；
+ * - 改杠杆单（/mt5/leverage）：看要 SP-03，核对 / 人工标结果要 SP-09 ★。
+ * 菜单"MT5 基础信息"有 MT-01、SP-04、SP-09 任一个就显示（客服没有 MT-01，也要能处理待人工核对的单子；偏离原型——原型把这两种单放在审批中心，
+ * 我方后端的这两种单不进审批中心，要进得加审批类型的迁移，PR 里单列）。没有的标签不显示；直接输网址进来显示"无权限"。
+ * 上方同步状态条（有 MT-01 才有）：上次同步时间和结果；失败时整条红色写原因和"下一轮会再试"（R-08-03、AC-08-04 的页面一半），正在跑时"立即同步"置灰（R-08-11、AC-08-02）。
+ * ★ 操作一律写原因 + 勾选确认（ReasonModal），原因进审计。MT5 组名只在后台显示（门户不出现）。
+ * 还没有的（要加库表列，等外包 B3-1 合并后取迁移号）：提醒"已忽略（原因必填）"（mt_alert 没有原因列，现在只有"标已处理"）。
+ */
+
+/** 后端 /api/admin/mt/overview */
+export interface MtOverview {
+  accounts: number;
+  groups: number;
+  symbols: number;
+  openHigh: number;
+  openMedium: number;
+  overdue: number;
+  lastSync: SyncRun | null;
+}
+
+export interface SyncRun {
+  id: number;
+  trigger: string;
+  startedAt: string;
+  finishedAt: string | null;
+  accounts: number;
+  groups?: number;
+  symbols?: number;
+  changes: number;
+  result: string;
+  error: string | null;
+}
+
+interface AccountRow {
+  login: number;
+  customerId: number | null;
+  customerNo: string | null;
+  customerName: string | null;
+  group: string | null;
+  typeCode: string | null;
+  leverage: number | null;
+  balance: number;
+  credit: number;
+  status: string;
+  openedAt: string | null;
+}
+
+interface AlertRow {
+  id: number;
+  level: string;
+  category: string;
+  titleZh: string;
+  titleEn: string;
+  bodyZh?: string;
+  bodyEn?: string;
+  status: string;
+  createdAt: string;
+  ackAt: string | null;
+  overdue: boolean;
+}
+
+interface ChangeRow {
+  id: number;
+  kind: string;
+  login: number | null;
+  field: string;
+  before: string | null;
+  after: string | null;
+  source: string;
+  orderRef: string | null;
+  severity: string;
+  status: string;
+  at: string;
+  by: string | null;
+}
+
+interface GroupRow {
+  name: string;
+  currency: string | null;
+  marginMode: string | null;
+  leverageDefault: number | null;
+  syncedAt: string;
+}
+
+interface SymbolRow {
+  symbol: string;
+  description: string | null;
+  path: string | null;
+  digits: number | null;
+}
+
+interface OpenOrder {
+  id: number;
+  orderNo: string;
+  customerId: number;
+  customerNo: string | null;
+  customerName: string | null;
+  group: string;
+  type: string | null;
+  leverage: number;
+  status: string;
+  login: number | null;
+  retcode: string | null;
+  error: string | null;
+  createdAt: string;
+  sentAt: string | null;
+  finishedAt: string | null;
+}
+
+interface LevOrder {
+  id: number;
+  orderNo: string;
+  customerId?: number;
+  customerNo?: string | null;
+  customerName?: string | null;
+  login: number;
+  from: number;
+  to: number;
+  status: string;
+  reason: string | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  approvalStatus: string | null;
+  rejectReason: string | null;
+}
+
+interface AccountType {
+  code: string;
+  nameZh: string;
+  nameEn: string;
+  group: string;
+  tiers: number[];
+  visible: boolean;
+  sort: number;
+}
+
+/** 标签：键 = 路由段（概览是空串）；看它要的权限点 */
+const TABS: { key: string; perm: string }[] = [
+  { key: '', perm: 'MT-01' },
+  { key: 'accounts', perm: 'MT-01' },
+  { key: 'sync', perm: 'MT-01' },
+  { key: 'alerts', perm: 'MT-01' },
+  { key: 'changes', perm: 'MT-01' },
+  { key: 'groups', perm: 'MT-01' },
+  { key: 'symbols', perm: 'MT-01' },
+  { key: 'types', perm: 'MT-01' },
+  { key: 'open', perm: 'SP-01' },
+  { key: 'leverage', perm: 'SP-03' },
+];
+
+/** 菜单看得到、但要按标签再判权限（MT-01 / SP-04 / SP-09 任一个进得来，见 menu.ts） */
+export function MtPage() {
+  const me = useMe();
+  const { tab = '' } = useParams();
+  const def = TABS.find((x) => x.key === tab);
+  if (!def) return <NoPermission />;
+  const visible = TABS.filter((x) => can(me, x.perm));
+  if (!can(me, def.perm)) {
+    // /mt5 进来但没有 MT-01（客服）：去第一个能看的标签
+    if (tab === '' && visible.length > 0) return <Navigate to={`/mt5/${visible[0].key}`} replace />;
+    return <NoPermission />;
+  }
+  return <Mt me={me} tab={tab} tabs={visible.map((x) => x.key)} />;
+}
+
+function Mt({ me, tab, tabs }: { me: Me | null; tab: string; tabs: string[] }) {
+  const { t } = useTranslation();
+  const mt01 = can(me, 'MT-01');
+  const sync = useSyncState(mt01);
+  return (
+    <>
+      <div className="ph ph-row">
+        <h1>{t('menu.mt5')}</h1>
+        {can(me, 'MT-02') && (
+          <Button type="primary" onClick={() => void sync.start()} disabled={sync.running} loading={sync.running} data-testid="mt-sync">
+            {sync.running ? t('mt.syncing') : t('mt.syncNow')}
+          </Button>
+        )}
+      </div>
+      <p className="hint">{t('mt.sub')}</p>
+      {mt01 && <SyncBar s={sync} />}
+      <MtTabs tab={tab} tabs={tabs} alerts={sync.overview ? sync.overview.openHigh + sync.overview.openMedium : undefined} />
+      {tab === '' && <OverviewTab s={sync} />}
+      {tab === 'accounts' && <AccountsTab />}
+      {tab === 'sync' && <RunsTab version={sync.version} />}
+      {tab === 'alerts' && <AlertsTab me={me} onChanged={sync.reload} version={sync.version} />}
+      {tab === 'changes' && <ChangesTab version={sync.version} />}
+      {tab === 'groups' && <GroupsTab version={sync.version} />}
+      {tab === 'symbols' && <SymbolsTab version={sync.version} />}
+      {tab === 'types' && <TypesTab me={me} />}
+      {tab === 'open' && <OpenTab me={me} />}
+      {tab === 'leverage' && <LeverageTab me={me} />}
+    </>
+  );
+}
+
+function MtTabs({ tab, tabs, alerts }: { tab: string; tabs: string[]; alerts?: number }) {
+  const { t } = useTranslation();
+  return (
+    <div className="tabs mt-tabs" role="tablist" data-testid="mt-tabs">
+      {tabs.map((k) => (
+        <Link key={k || 'overview'} to={k ? `/mt5/${k}` : '/mt5'} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''}>
+          {t(`mt.tab.${k || 'overview'}`)}
+          {k === 'alerts' && alerts !== undefined && alerts > 0 && <span className="tab-n">{alerts}</span>}
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+interface SyncState {
+  overview: MtOverview | null;
+  error: unknown;
+  running: boolean;
+  message: string;
+  /** 每次同步跑完 +1：列表跟着重取 */
+  version: number;
+  start: () => Promise<void>;
+  reload: () => void;
+}
+
+/** 概览 + 立即同步：点了以后每 1.5 秒问一次概览，直到这一次同步不再是"运行中" */
+function useSyncState(enabled: boolean): SyncState {
+  const { t } = useTranslation();
+  const [overview, setOverview] = useState<MtOverview | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [waiting, setWaiting] = useState(false);
+  const [message, setMessage] = useState('');
+  const [version, setVersion] = useState(0);
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((n) => n + 1), []);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    api<MtOverview>('/api/admin/mt/overview')
+      .then((o) => {
+        if (!live) return;
+        setOverview(o);
+        setError(null);
+      })
+      .catch((e: unknown) => live && setError(e));
+    return () => {
+      live = false;
+    };
+  }, [enabled, tick]);
+  const lastRunning = overview?.lastSync?.result === 'RUNNING';
+  const running = waiting || lastRunning;
+  // 正在跑：隔一会儿再问；跑完了列表重取、首页待办（提醒条数）跟着变
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+      const h = setTimeout(reload, 1500);
+      return () => clearTimeout(h);
+    }
+    if (wasRunning.current) {
+      wasRunning.current = false;
+      setVersion((v) => v + 1);
+      refreshHome();
+    }
+    return undefined;
+  }, [running, tick, reload]);
+  const start = async () => {
+    setMessage('');
+    try {
+      await api<{ run: number; result: string }>('/api/admin/mt/sync', {});
+      setWaiting(true);
+      // 同步已在后台开始：等概览里这一次变成成功 / 失败
+      setTimeout(() => setWaiting(false), 1200);
+      reload();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'SYNC_RUNNING') reload();
+      setMessage(errorText(t, e));
+    }
+  };
+  return { overview, error, running, message, version, start, reload };
+}
+
+function SyncBar({ s }: { s: SyncState }) {
+  const { t } = useTranslation();
+  const last = s.overview?.lastSync;
+  if (s.error && !s.overview) return <Alert type="error" showIcon message={errorText(t, s.error)} style={{ marginBottom: 12 }} action={<Button size="small" onClick={s.reload}>{t('list.retry')}</Button>} />;
+  // 概览还没回来：先不写"还没有同步过"（免得一闪而过的错话）
+  if (!s.overview) return null;
+  return (
+    <>
+      {s.message && <Alert type="error" showIcon closable message={s.message} style={{ marginBottom: 12 }} data-testid="mt-sync-msg" />}
+      {last && last.result === 'FAILED' ? (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="mt-sync-failed"
+          style={{ marginBottom: 12 }}
+          message={t('mt.syncFailed', { at: at(last.finishedAt ?? last.startedAt) })}
+          description={t('mt.syncFailedD', { why: last.error || t('mt.unknownWhy') })}
+        />
+      ) : (
+        <div className="card mt-syncbar" data-testid="mt-sync-bar">
+          {!last && <span>{t('mt.neverSynced')}</span>}
+          {last && last.result === 'RUNNING' && <b>{t('mt.runningSince', { at: at(last.startedAt) })}</b>}
+          {last && last.result === 'OK' && (
+            <span>
+              <b>{t('mt.lastOk', { at: at(last.finishedAt ?? last.startedAt) })}</b>
+              <span className="subtle"> · {t(`mt.trigger.${last.trigger}`, { defaultValue: last.trigger })} · {t('mt.every15')}</span>
+            </span>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function OverviewTab({ s }: { s: SyncState }) {
+  const { t } = useTranslation();
+  const o = s.overview;
+  if (!o) return null;
+  return (
+    <section className="card" data-testid="mt-overview">
+      <Kpis
+        items={[
+          { id: 'accounts', k: t('mt.kpi.accounts'), v: o.accounts },
+          { id: 'groups', k: t('mt.kpi.groups'), v: o.groups },
+          { id: 'symbols', k: t('mt.kpi.symbols'), v: o.symbols },
+          { id: 'open', k: t('mt.kpi.openAlerts'), v: o.openHigh + o.openMedium, d: t('mt.kpi.openAlertsD', { high: o.openHigh, medium: o.openMedium }) },
+          { id: 'overdue', k: t('mt.kpi.overdue'), v: o.overdue, d: t('mt.kpi.overdueD') },
+        ]}
+      />
+      <p className="hint">
+        <Link to="/mt5/alerts">{t('mt.goAlerts')}</Link> · <Link to="/mt5/changes">{t('mt.goChanges')}</Link>
+      </p>
+    </section>
+  );
+}
+
+/** 状态标签（各列表共用）：认不得的原样 */
+function St({ ns, v, color }: { ns: string; v: string; color?: Record<string, string> }) {
+  const { t } = useTranslation();
+  return <Tag color={color?.[v]} className="tag-wrap">{t(`mt.${ns}.${v}`, { defaultValue: v })}</Tag>;
+}
+
+const ORDER_COLOR: Record<string, string> = { DONE: 'green', REFUSED: 'red', REJECTED: 'red', UNKNOWN: 'gold', MANUAL: 'orange', SENDING: 'cyan', APPROVED: 'cyan', PENDING: 'cyan', WITHDRAWN: 'default' };
+
+function Customer({ id, no, name }: { id?: number | null; no?: string | null; name?: string | null }) {
+  if (!id || !no) return <span className="subtle">—</span>;
+  return (
+    <div>
+      <Link to={`/customers/${id}`}>{name || no}</Link>
+      <div className="subtle mono">{no}</div>
+    </div>
+  );
+}
+
+/** 统计卡要的"共 N 条"：kpis 只拿得到 stats，total 由 onData 记下来（同 FollowPage） */
+function useTotal(): [number, (d: { total: number }) => void] {
+  const [total, setTotal] = useState(0);
+  return [total, (d) => setTotal(d.total)];
+}
+
+const money = (v: number | null | undefined) => (v === null || v === undefined ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
+// ------------------------------------------------------------------ 账号
+
+interface AccF extends ListState {
+  keyword: string;
+  login: string;
+  group: string;
+}
+const ACC_DEFAULTS: AccF = { keyword: '', login: '', group: '', sort: 'desc', size: 20 };
+
+function AccountsTab() {
+  const { t } = useTranslation();
+  const [total, onTotal] = useTotal();
+  const url = (f: AccF, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (f.keyword.trim()) ps.set('keyword', f.keyword.trim());
+    if (f.login.trim()) ps.set('login', f.login.trim());
+    if (f.group.trim()) ps.set('group', f.group.trim());
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/accounts?${ps}`;
+  };
+  const filters: FilterDef<AccF>[] = [
+    { kind: 'search', key: 'keyword', label: t('mt.acc.search') },
+    { kind: 'text', key: 'login', label: t('mt.acc.login'), testId: 'acc-login' },
+    { kind: 'text', key: 'group', label: t('mt.acc.group'), testId: 'acc-group' },
+  ];
+  return (
+    <section className="card">
+      <DataList<AccountRow, object, AccF>
+        id="mt-accounts"
+        url={url}
+        defaults={ACC_DEFAULTS}
+        cleared={{ keyword: '', login: '', group: '' }}
+        filters={filters}
+        rowKey={(r) => r.login}
+        onData={onTotal}
+        kpis={() => [{ id: 'total', k: t('mt.acc.total'), v: total }]}
+        empty={{ title: t('mt.acc.empty'), desc: t('mt.acc.emptyD') }}
+        card={{
+          testId: 'acc-card',
+          render: (r) => (
+            <>
+              <div><b className="mono">{r.login}</b> <St ns="accSt" v={r.status} color={{ ACTIVE: 'green', DISABLED: 'red' }} /></div>
+              <div className="subtle">{r.customerNo ?? t('mt.acc.noCustomer')} · <span className="mono">{r.group ?? '—'}</span> · 1:{r.leverage ?? '—'}</div>
+              <div>{t('mt.acc.balance')} {money(r.balance)} · {t('mt.acc.credit')} {money(r.credit)}</div>
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.acc.login'), dataIndex: 'login', className: 'mono dl-nowrap' },
+          { title: t('mt.acc.customer'), key: 'c', render: (_: unknown, r: AccountRow) => (r.customerId ? <Customer id={r.customerId} no={r.customerNo} name={r.customerName} /> : <span className="subtle">{t('mt.acc.noCustomer')}</span>) },
+          { title: t('mt.acc.group'), dataIndex: 'group', className: 'mono', render: (v: string | null) => v ?? '—' },
+          { title: t('mt.acc.type'), dataIndex: 'typeCode', className: 'dl-nowrap', render: (v: string | null) => v ?? '—' },
+          { title: t('mt.acc.leverage'), dataIndex: 'leverage', className: 'dl-nowrap', render: (v: number | null) => (v ? `1:${v}` : '—') },
+          { title: t('mt.acc.balance'), dataIndex: 'balance', className: 'num dl-nowrap', render: (v: number) => money(v) },
+          { title: t('mt.acc.credit'), dataIndex: 'credit', className: 'num dl-nowrap', render: (v: number) => money(v) },
+          { title: t('mt.acc.status'), dataIndex: 'status', render: (v: string) => <St ns="accSt" v={v} color={{ ACTIVE: 'green', DISABLED: 'red' }} /> },
+          { title: t('mt.acc.opened'), dataIndex: 'openedAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },
+        ]}
+      />
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 同步记录
+
+const PLAIN: ListState = { sort: 'desc', size: 10 };
+
+function RunsTab({ version }: { version: number }) {
+  const { t } = useTranslation();
+  const url = (f: ListState, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/sync-runs?${ps}`;
+  };
+  const result = (r: SyncRun) => <St ns="result" v={r.result} color={{ OK: 'green', FAILED: 'red', RUNNING: 'cyan' }} />;
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.runs.hint')}</p>
+      <DataList<SyncRun, object, ListState>
+        key={version}
+        id="mt-runs"
+        url={url}
+        defaults={PLAIN}
+        cleared={{}}
+        filters={[]}
+        rowKey={(r) => r.id}
+        empty={{ title: t('mt.runs.empty'), desc: t('mt.runs.emptyD') }}
+        card={{
+          testId: 'run-card',
+          render: (r) => (
+            <>
+              <div>{at(r.startedAt)} {result(r)}</div>
+              <div className="subtle">{t(`mt.trigger.${r.trigger}`, { defaultValue: r.trigger })} · {t('mt.runs.counts', { accounts: r.accounts, groups: r.groups ?? 0, symbols: r.symbols ?? 0, changes: r.changes })}</div>
+              {r.error && <div className="red">{r.error}</div>}
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.runs.started'), dataIndex: 'startedAt', className: 'dl-nowrap', render: (v: string) => at(v) },
+          { title: t('mt.runs.finished'), dataIndex: 'finishedAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },
+          { title: t('mt.runs.trigger'), dataIndex: 'trigger', className: 'dl-nowrap', render: (v: string) => t(`mt.trigger.${v}`, { defaultValue: v }) },
+          { title: t('mt.runs.result'), key: 'r', render: (_: unknown, r: SyncRun) => result(r) },
+          { title: t('mt.runs.what'), key: 'n', render: (_: unknown, r: SyncRun) => t('mt.runs.counts', { accounts: r.accounts, groups: r.groups ?? 0, symbols: r.symbols ?? 0, changes: r.changes }) },
+          { title: t('mt.runs.error'), dataIndex: 'error', render: (v: string | null) => v || '—' },
+        ]}
+      />
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 提醒
+
+interface AlertF extends ListState {
+  status: string;
+}
+const ALERT_DEFAULTS: AlertF = { status: 'OPEN', sort: 'desc', size: 10 };
+
+function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () => void; version: number }) {
+  const { t, i18n } = useTranslation();
+  const canAck = can(me, 'MT-03');
+  const [total, onTotal] = useTotal();
+  const ref = useRef<DataListHandle | null>(null);
+  const [done, setDone] = useState('');
+  const [err, setErr] = useState('');
+  const zh = i18n.language.startsWith('zh');
+  const url = (f: AlertF, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    ps.set('status', f.status || 'OPEN');
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/alerts?${ps}`;
+  };
+  const ack = async (r: AlertRow) => {
+    setErr('');
+    try {
+      await api(`/api/admin/mt/alerts/${r.id}/ack`, {});
+      setDone(t('mt.alert.acked', { what: zh ? r.titleZh : r.titleEn }));
+      ref.current?.reload();
+      onChanged();
+      refreshHome();
+    } catch (e) {
+      setErr(errorText(t, e));
+    }
+  };
+  const level = (r: AlertRow) => <St ns="level" v={r.level} color={{ HIGH: 'red', MEDIUM: 'gold' }} />;
+  const ackBtn = (r: AlertRow) =>
+    canAck && r.status === 'OPEN' ? (
+      <Button size="small" onClick={() => void ack(r)} data-testid={`ack-${r.id}`}>
+        {t('mt.alert.ack')}
+      </Button>
+    ) : null;
+  const when = (r: AlertRow) => (
+    <span className={r.overdue ? 'red' : undefined} data-testid={r.overdue ? `overdue-${r.id}` : undefined}>
+      {at(r.createdAt)}
+      {r.overdue && ` · ${t('mt.alert.overdue')}`}
+    </span>
+  );
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.alert.hint')}</p>
+      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+      {err && <Alert type="error" showIcon closable message={err} style={{ marginBottom: 12 }} onClose={() => setErr('')} />}
+      <DataList<AlertRow, { high?: number; overdue?: number }, AlertF>
+        key={version}
+        id="mt-alerts"
+        url={url}
+        handle={ref}
+        defaults={ALERT_DEFAULTS}
+        cleared={{ status: 'OPEN' }}
+        filters={[{ kind: 'select', key: 'status', label: t('mt.alert.status'), options: ['OPEN', 'ACK'].map((v) => ({ value: v, label: t(`mt.alertSt.${v}`) })), testId: 'alert-status' }]}
+        rowKey={(r) => r.id}
+        onData={onTotal}
+        kpis={(s) => [
+          { id: 'total', k: t('mt.alert.total'), v: total },
+          { id: 'high', k: t('mt.alert.high'), v: s.high ?? 0, red: (s.high ?? 0) > 0 },
+          { id: 'overdue', k: t('mt.alert.overdueN'), v: s.overdue ?? 0, red: (s.overdue ?? 0) > 0 },
+        ]}
+        rowProps={(r) => ({ className: r.overdue ? 'row-overdue' : undefined })}
+        empty={{ title: t('mt.alert.empty'), desc: t('mt.alert.emptyD') }}
+        card={{
+          testId: 'alert-card',
+          render: (r) => (
+            <>
+              <div>{level(r)} <b>{zh ? r.titleZh : r.titleEn}</b></div>
+              <div className="subtle">{when(r)} · {t(`mt.alertSt.${r.status}`, { defaultValue: r.status })}</div>
+              {ackBtn(r)}
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.alert.level'), key: 'lv', className: 'dl-nowrap', render: (_: unknown, r: AlertRow) => level(r) },
+          { title: t('mt.alert.what'), key: 'w', render: (_: unknown, r: AlertRow) => <div><b>{zh ? r.titleZh : r.titleEn}</b>{(zh ? r.bodyZh : r.bodyEn) && <div className="subtle">{zh ? r.bodyZh : r.bodyEn}</div>}</div> },
+          { title: t('mt.alert.found'), key: 'at', className: 'dl-nowrap', render: (_: unknown, r: AlertRow) => when(r) },
+          { title: t('mt.alert.status'), dataIndex: 'status', className: 'dl-nowrap', render: (v: string, r: AlertRow) => (v === 'ACK' ? `${t('mt.alertSt.ACK')} ${at(r.ackAt)}` : t('mt.alertSt.OPEN')) },
+          ...(canAck ? [{ title: t('staff.actions'), key: 'act', className: 'dl-nowrap', render: (_: unknown, r: AlertRow) => ackBtn(r) ?? <span className="subtle">—</span> }] : []),
+        ]}
+      />
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 变更记录
+
+interface ChangeF extends ListState {
+  source?: string;
+  severity?: string;
+  login: string;
+}
+// 下拉筛选没选时是 undefined（antd 的 Select 才显示占位文字），同 AuditPage
+const CHANGE_DEFAULTS: ChangeF = { source: undefined, severity: undefined, login: '', sort: 'desc', size: 20 };
+
+/** 一行变更的"改了什么"：手动同步写"手动同步 · 谁 · 结果"，别的写字段 前值 → 后值 */
+function changeText(t: TFunction, r: ChangeRow): ReactNode {
+  if (r.kind === 'SYNC') return t('mt.chg.manualSync', { by: r.by ?? '—', result: t(`mt.result.${r.after ?? ''}`, { defaultValue: r.after ?? '' }) });
+  return `${t(`mt.chg.field.${r.field}`, { defaultValue: r.field })}：${r.before ?? '—'} → ${r.after ?? '—'}`;
+}
+
+function ChangesTab({ version }: { version: number }) {
+  const { t } = useTranslation();
+  const [total, onTotal] = useTotal();
+  const url = (f: ChangeF, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (f.source) ps.set('source', f.source);
+    if (f.severity) ps.set('severity', f.severity);
+    if (f.login.trim()) ps.set('login', f.login.trim());
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/changes?${ps}`;
+  };
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.chg.hint')}</p>
+      <DataList<ChangeRow, object, ChangeF>
+        key={version}
+        id="mt-changes"
+        url={url}
+        defaults={CHANGE_DEFAULTS}
+        cleared={{ source: undefined, severity: undefined, login: '' }}
+        filters={[
+          { kind: 'select', key: 'source', label: t('mt.chg.source'), options: ['MT5', 'CRM', 'RECON'].map((v) => ({ value: v, label: t(`mt.chg.src.${v}`) })), testId: 'chg-source' },
+          { kind: 'select', key: 'severity', label: t('mt.chg.severity'), options: ['HIGH', 'MEDIUM', 'LOW'].map((v) => ({ value: v, label: t(`mt.chg.sev.${v}`) })), testId: 'chg-severity' },
+          { kind: 'text', key: 'login', label: t('mt.acc.login'), testId: 'chg-login' },
+        ]}
+        rowKey={(r) => r.id}
+        onData={onTotal}
+        kpis={() => [{ id: 'total', k: t('mt.chg.total'), v: total }]}
+        empty={{ title: t('mt.chg.empty'), desc: t('mt.chg.emptyD') }}
+        card={{
+          testId: 'chg-card',
+          render: (r) => (
+            <>
+              <div>{at(r.at)} · {t(`mt.chg.kind.${r.kind}`, { defaultValue: r.kind })}{r.login ? <span className="mono"> {r.login}</span> : null}</div>
+              <div data-testid={`chg-${r.id}`}>{changeText(t, r)}</div>
+              <div className="subtle">{t(`mt.chg.src.${r.source}`, { defaultValue: r.source })}</div>
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.chg.at'), dataIndex: 'at', className: 'dl-nowrap', render: (v: string) => at(v) },
+          { title: t('mt.chg.kindT'), dataIndex: 'kind', className: 'dl-nowrap', render: (v: string) => t(`mt.chg.kind.${v}`, { defaultValue: v }) },
+          { title: t('mt.acc.login'), dataIndex: 'login', className: 'mono dl-nowrap', render: (v: number | null) => v ?? '—' },
+          { title: t('mt.chg.what'), key: 'w', render: (_: unknown, r: ChangeRow) => <span data-testid={`chg-${r.id}`}>{changeText(t, r)}</span> },
+          { title: t('mt.chg.source'), dataIndex: 'source', className: 'dl-nowrap', render: (v: string) => t(`mt.chg.src.${v}`, { defaultValue: v }) },
+          { title: t('mt.chg.ref'), dataIndex: 'orderRef', className: 'mono', render: (v: string | null) => v ?? '—' },
+        ]}
+      />
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 用户组、产品
+
+function GroupsTab({ version }: { version: number }) {
+  const { t } = useTranslation();
+  const [total, onTotal] = useTotal();
+  const url = (f: ListState, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/groups?${ps}`;
+  };
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.grp.hint')}</p>
+      <DataList<GroupRow, object, ListState>
+        key={version}
+        id="mt-groups"
+        url={url}
+        defaults={{ sort: 'desc', size: 20 }}
+        cleared={{}}
+        filters={[]}
+        rowKey={(r) => r.name}
+        onData={onTotal}
+        kpis={() => [{ id: 'total', k: t('mt.grp.total'), v: total }]}
+        empty={{ title: t('mt.grp.empty'), desc: t('mt.grp.emptyD') }}
+        card={{ testId: 'grp-card', render: (r) => (<><div className="mono"><b>{r.name}</b></div><div className="subtle">{r.currency ?? '—'} · {t('mt.grp.synced')} {at(r.syncedAt)}</div></>) }}
+        columns={[
+          { title: t('mt.grp.name'), dataIndex: 'name', className: 'mono' },
+          { title: t('mt.grp.currency'), dataIndex: 'currency', render: (v: string | null) => v ?? '—' },
+          { title: t('mt.grp.margin'), dataIndex: 'marginMode', render: (v: string | null) => v ?? '—' },
+          { title: t('mt.grp.leverage'), dataIndex: 'leverageDefault', render: (v: number | null) => (v ? `1:${v}` : '—') },
+          { title: t('mt.grp.synced'), dataIndex: 'syncedAt', className: 'dl-nowrap', render: (v: string) => at(v) },
+        ]}
+      />
+    </section>
+  );
+}
+
+function SymbolsTab({ version }: { version: number }) {
+  const { t } = useTranslation();
+  const [total, onTotal] = useTotal();
+  const url = (f: ListState, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/symbols?${ps}`;
+  };
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.sym.hint')}</p>
+      <DataList<SymbolRow, object, ListState>
+        key={version}
+        id="mt-symbols"
+        url={url}
+        defaults={{ sort: 'desc', size: 20 }}
+        cleared={{}}
+        filters={[]}
+        rowKey={(r) => r.symbol}
+        onData={onTotal}
+        kpis={() => [{ id: 'total', k: t('mt.sym.total'), v: total }]}
+        empty={{ title: t('mt.sym.empty'), desc: t('mt.grp.emptyD') }}
+        card={{ testId: 'sym-card', render: (r) => (<><div className="mono"><b>{r.symbol}</b></div><div className="subtle"><span className="mono">{r.path ?? '—'}</span> · {t('mt.sym.digits')} {r.digits ?? '—'}</div></>) }}
+        columns={[
+          { title: t('mt.sym.symbol'), dataIndex: 'symbol', className: 'mono dl-nowrap' },
+          { title: t('mt.sym.path'), dataIndex: 'path', className: 'mono', render: (v: string | null) => v ?? '—' },
+          { title: t('mt.sym.desc'), dataIndex: 'description', render: (v: string | null) => v ?? '—' },
+          { title: t('mt.sym.digits'), dataIndex: 'digits', className: 'dl-nowrap', render: (v: number | null) => v ?? '—' },
+        ]}
+      />
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 开户单、改杠杆单：人工核对
+
+type CheckResult = { status: string; changed: boolean };
+
+/** 开户单的两个接口（网址写成字面量模板，后台入口检查 check-admin-entries 认得出来） */
+const OPEN_API = {
+  check: (id: number) => api<CheckResult>(`/api/admin/mt/open/orders/${id}/check`, {}),
+  manual: (id: number, status: string, reason: string) => api(`/api/admin/mt/open/orders/${id}/manual`, { status, reason }),
+};
+/** 改杠杆单的两个接口 */
+const LEV_API = {
+  check: (id: number) => api<CheckResult>(`/api/admin/mt/leverage/orders/${id}/check`, {}),
+  manual: (id: number, status: string, reason: string) => api(`/api/admin/mt/leverage/orders/${id}/manual`, { status, reason }),
+};
+
+/** 查 MT5 / 人工标结果 的按钮和弹窗（开户单、改杠杆单共用）。核对只查不重发；人工标是 ★：原因必填、勾选确认 */
+function ManualActions({ calls, id, label, onDone, okLabel, failLabel, okText, failText }: {
+  calls: typeof OPEN_API;
+  id: number;
+  label: string;
+  onDone: (msg: string) => void;
+  okLabel: string;
+  failLabel: string;
+  okText: string;
+  failText: string;
+}) {
+  const { t } = useTranslation();
+  const [mark, setMark] = useState<'DONE' | 'REFUSED' | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const check = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await calls.check(id);
+      onDone(r.changed ? t('mt.manual.found', { what: label }) : t('mt.manual.notFound', { what: label, status: t(`mt.orderSt.${r.status}`, { defaultValue: r.status }) }));
+    } catch (e) {
+      setErr(errorText(t, e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="row-actions">
+      <Button size="small" onClick={() => void check()} loading={busy} data-testid={`check-${id}`}>{t('mt.manual.check')}</Button>
+      <Button size="small" onClick={() => setMark('DONE')} data-testid={`done-${id}`}>{okLabel}</Button>
+      <Button size="small" danger onClick={() => setMark('REFUSED')} data-testid={`refuse-${id}`}>{failLabel}</Button>
+      {err && <div className="red" role="alert">{err}</div>}
+      <ReasonModal
+        open={mark !== null}
+        title={`${mark === 'DONE' ? okLabel : failLabel} · ${label}`}
+        warn={mark === 'DONE' ? okText : failText}
+        okText={mark === 'DONE' ? okLabel : failLabel}
+        danger={mark === 'REFUSED'}
+        onCancel={() => setMark(null)}
+        onOk={async (reason) => {
+          if (mark) await calls.manual(id, mark, reason);
+          setMark(null);
+          onDone(t('mt.manual.marked', { what: label, status: mark === 'DONE' ? okLabel : failLabel }));
+          refreshHome();
+        }}
+      />
+    </div>
+  );
+}
+
+interface OpenF extends ListState {
+  status?: string;
+}
+
+function OpenTab({ me }: { me: Me | null }) {
+  const { t } = useTranslation();
+  const location = useLocation();
+  const initial = new URLSearchParams(location.search).get('status');
+  const canMark = can(me, 'SP-04');
+  const ref = useRef<DataListHandle | null>(null);
+  const [done, setDone] = useState('');
+  const [meta, setMeta] = useState<{ paused?: boolean; connected?: boolean; manual?: number; unknown?: number }>({});
+  const [pauseOpen, setPauseOpen] = useState(false);
+  const url = (f: OpenF, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (f.status) ps.set('status', f.status);
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/open/orders?${ps}`;
+  };
+  const after = (msg: string) => {
+    setDone(msg);
+    ref.current?.reload();
+  };
+  const actions = (r: OpenOrder) =>
+    canMark && (r.status === 'UNKNOWN' || r.status === 'MANUAL') ? (
+      <ManualActions calls={OPEN_API} id={r.id} label={r.orderNo} onDone={after}
+        okLabel={t('mt.open.markDone')} failLabel={t('mt.open.markVoid')} okText={t('mt.open.markDoneWarn', { login: r.login ?? '—' })} failText={t('mt.open.markVoidWarn', { login: r.login ?? '—' })} />
+    ) : null;
+  const status = (r: OpenOrder) => <St ns="orderSt" v={r.status} color={ORDER_COLOR} />;
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.open.hint')}</p>
+      {meta.connected === false && <Alert type="error" showIcon message={t('mt.open.disconnected')} style={{ marginBottom: 12 }} data-testid="open-disconnected" />}
+      {meta.paused !== undefined && (
+        <div className="row between mt-pause" data-testid="open-pause">
+          <span>{meta.paused ? <Tag color="red">{t('mt.open.paused')}</Tag> : <Tag color="green">{t('mt.open.running')}</Tag>}</span>
+          {can(me, 'XT-05') && (
+            <Button danger={!meta.paused} onClick={() => setPauseOpen(true)} data-testid="open-pause-btn">
+              {meta.paused ? t('mt.open.resume') : t('mt.open.pause')}
+            </Button>
+          )}
+        </div>
+      )}
+      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+      <DataList<OpenOrder, { paused?: boolean; connected?: boolean; manual?: number; unknown?: number }, OpenF>
+        id="mt-open"
+        url={url}
+        handle={ref}
+        defaults={{ status: undefined, sort: 'desc', size: 10 }}
+        initial={initial ? { status: initial } : undefined}
+        cleared={{ status: undefined }}
+        filters={[{ kind: 'select', key: 'status', label: t('mt.open.status'), options: ['MANUAL', 'UNKNOWN', 'SENDING', 'DONE', 'REFUSED'].map((v) => ({ value: v, label: t(`mt.orderSt.${v}`) })), testId: 'open-status' }]}
+        rowKey={(r) => r.id}
+        onData={(d) => setMeta(d.stats ?? {})}
+        kpis={(s) => [
+          { id: 'manual', k: t('mt.open.manualN'), v: s.manual ?? 0, red: (s.manual ?? 0) > 0 },
+          { id: 'unknown', k: t('mt.open.unknownN'), v: s.unknown ?? 0 },
+        ]}
+        empty={{ title: t('mt.open.empty'), desc: t('mt.open.emptyD') }}
+        card={{
+          testId: 'open-card',
+          render: (r) => (
+            <>
+              <div><b className="mono">{r.orderNo}</b> {status(r)}</div>
+              <div className="subtle">{r.customerNo ?? '—'} · {r.type ?? r.group} · 1:{r.leverage} · {t('mt.acc.login')} {r.login ?? '—'}</div>
+              <div className="subtle">{at(r.createdAt)}{r.error ? ` · ${r.error}` : ''}</div>
+              {actions(r)}
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.open.no'), dataIndex: 'orderNo', className: 'mono dl-nowrap' },
+          { title: t('mt.acc.customer'), key: 'c', render: (_: unknown, r: OpenOrder) => <Customer id={r.customerId} no={r.customerNo} name={r.customerName} /> },
+          { title: t('mt.acc.type'), key: 'type', render: (_: unknown, r: OpenOrder) => <div>{r.type ?? '—'}<div className="subtle mono">{r.group}</div></div> },
+          { title: t('mt.acc.leverage'), dataIndex: 'leverage', className: 'dl-nowrap', render: (v: number) => `1:${v}` },
+          { title: t('mt.acc.login'), dataIndex: 'login', className: 'mono dl-nowrap', render: (v: number | null) => v ?? '—' },
+          { title: t('mt.open.status'), key: 'st', render: (_: unknown, r: OpenOrder) => <div>{status(r)}{r.error && <div className="subtle">{r.error}</div>}</div> },
+          { title: t('mt.open.created'), dataIndex: 'createdAt', className: 'dl-nowrap', render: (v: string) => at(v) },
+          ...(canMark ? [{ title: t('staff.actions'), key: 'act', className: 'dl-nowrap', render: (_: unknown, r: OpenOrder) => actions(r) ?? <span className="subtle">—</span> }] : []),
+        ]}
+      />
+      <ReasonModal
+        open={pauseOpen}
+        title={meta.paused ? t('mt.open.resume') : t('mt.open.pause')}
+        warn={meta.paused ? t('mt.open.resumeWarn') : t('mt.open.pauseWarn')}
+        okText={meta.paused ? t('mt.open.resume') : t('mt.open.pause')}
+        danger={!meta.paused}
+        onCancel={() => setPauseOpen(false)}
+        onOk={async (reason) => {
+          const r = await api<{ paused: boolean }>('/api/admin/mt/open/pause', { paused: !meta.paused, reason });
+          setPauseOpen(false);
+          setDone(r.paused ? t('mt.open.pausedDone') : t('mt.open.resumedDone'));
+          ref.current?.reload();
+        }}
+      />
+    </section>
+  );
+}
+
+function LeverageTab({ me }: { me: Me | null }) {
+  const { t } = useTranslation();
+  const canMark = can(me, 'SP-09');
+  const ref = useRef<DataListHandle | null>(null);
+  const [done, setDone] = useState('');
+  const url = (f: ListState, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/leverage/orders?${ps}`;
+  };
+  const after = (msg: string) => {
+    setDone(msg);
+    ref.current?.reload();
+  };
+  const actions = (r: LevOrder) =>
+    canMark && (r.status === 'UNKNOWN' || r.status === 'MANUAL') ? (
+      <ManualActions calls={LEV_API} id={r.id} label={r.orderNo} onDone={after}
+        okLabel={t('mt.lev.markDone')} failLabel={t('mt.lev.markFail')} okText={t('mt.lev.markDoneWarn', { login: r.login, to: r.to })} failText={t('mt.lev.markFailWarn', { login: r.login, from: r.from })} />
+    ) : null;
+  const status = (r: LevOrder) => <St ns="orderSt" v={r.status} color={ORDER_COLOR} />;
+  const why = (r: LevOrder) => r.rejectReason || r.error || '';
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.lev.hint')}</p>
+      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+      <DataList<LevOrder, { manual?: number; unknown?: number }, ListState>
+        id="mt-leverage"
+        url={url}
+        handle={ref}
+        defaults={PLAIN}
+        cleared={{}}
+        filters={[]}
+        rowKey={(r) => r.id}
+        kpis={(s) => [
+          { id: 'manual', k: t('mt.open.manualN'), v: s.manual ?? 0, red: (s.manual ?? 0) > 0 },
+          { id: 'unknown', k: t('mt.open.unknownN'), v: s.unknown ?? 0 },
+        ]}
+        empty={{ title: t('mt.lev.empty'), desc: t('mt.lev.emptyD') }}
+        card={{
+          testId: 'lev-card',
+          render: (r) => (
+            <>
+              <div><b className="mono">{r.orderNo}</b> {status(r)}</div>
+              <div className="subtle">{r.customerNo ?? '—'} · <span className="mono">{r.login}</span> · 1:{r.from} → 1:{r.to}</div>
+              {why(r) && <div className="subtle">{why(r)}</div>}
+              {actions(r)}
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.open.no'), dataIndex: 'orderNo', className: 'mono dl-nowrap' },
+          { title: t('mt.acc.customer'), key: 'c', render: (_: unknown, r: LevOrder) => <Customer id={r.customerId} no={r.customerNo} name={r.customerName} /> },
+          { title: t('mt.acc.login'), dataIndex: 'login', className: 'mono dl-nowrap' },
+          { title: t('mt.lev.change'), key: 'ch', className: 'dl-nowrap', render: (_: unknown, r: LevOrder) => `1:${r.from} → 1:${r.to}` },
+          { title: t('mt.open.status'), key: 'st', render: (_: unknown, r: LevOrder) => <div>{status(r)}{why(r) && <div className="subtle">{why(r)}</div>}</div> },
+          { title: t('mt.lev.reason'), dataIndex: 'reason', render: (v: string | null) => v || '—' },
+          { title: t('mt.open.created'), dataIndex: 'createdAt', className: 'dl-nowrap', render: (v: string) => at(v) },
+          ...(canMark ? [{ title: t('staff.actions'), key: 'act', className: 'dl-nowrap', render: (_: unknown, r: LevOrder) => actions(r) ?? <span className="subtle">—</span> }] : []),
+        ]}
+      />
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ 账户类型
+
+/** 杠杆档位输入"100, 200, 500" → [100, 200, 500]；有不是 1～1000 整数的回 null（和后端 LEVERAGE_TIER_RANGE 同一条规则） */
+export function parseTiers(s: string): number[] | null {
+  const parts = s.split(/[,，\s]+/).filter(Boolean);
+  if (parts.length === 0) return null;
+  const out: number[] = [];
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 1 || n > 1000) return null;
+    out.push(n);
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+const CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
+
+function TypeModal({ row, onClose, onSaved }: { row: AccountType | 'new' | null; onClose: () => void; onSaved: (code: string) => void }) {
+  const { t } = useTranslation();
+  const isNew = row === 'new';
+  const [code, setCode] = useState('');
+  const [nameZh, setNameZh] = useState('');
+  const [nameEn, setNameEn] = useState('');
+  const [group, setGroup] = useState('');
+  const [tiers, setTiers] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [sort, setSort] = useState<number | null>(0);
+  useEffect(() => {
+    if (!row) return;
+    const r = row === 'new' ? null : row;
+    setCode(r?.code ?? '');
+    setNameZh(r?.nameZh ?? '');
+    setNameEn(r?.nameEn ?? '');
+    setGroup(r?.group ?? '');
+    setTiers(r ? r.tiers.join(', ') : '');
+    setVisible(r?.visible ?? false);
+    setSort(r?.sort ?? 0);
+  }, [row]);
+  const check = () => {
+    const bad: string[] = [];
+    if (isNew && !CODE_RE.test(code.trim().toUpperCase())) bad.push(t('mt.type.badCode'));
+    if (!nameZh.trim() || !nameEn.trim() || !group.trim()) bad.push(t('mt.type.required'));
+    if (!parseTiers(tiers)) bad.push(t('mt.type.badTiers'));
+    return bad.join('；');
+  };
+  return (
+    <ReasonModal
+      open={row !== null}
+      title={isNew ? t('mt.type.add') : t('mt.type.editTitle', { code })}
+      warn={t('mt.type.warn')}
+      okText={t('mt.type.save')}
+      danger={false}
+      check={check}
+      onCancel={onClose}
+      onOk={async (reason) => {
+        const c = code.trim().toUpperCase();
+        await api(`/api/admin/mt/account-types/${encodeURIComponent(c)}`, { nameZh: nameZh.trim(), nameEn: nameEn.trim(), group: group.trim(), tiers: parseTiers(tiers), visible, sort: sort ?? 0, reason });
+        onSaved(c);
+      }}
+    >
+      {isNew && (
+        <label className="field">
+          <span className="field-label">{t('mt.type.code')}</span>
+          <Input aria-label={t('mt.type.code')} value={code} maxLength={32} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="VIP" />
+        </label>
+      )}
+      <label className="field">
+        <span className="field-label">{t('mt.type.nameZh')}</span>
+        <Input aria-label={t('mt.type.nameZh')} value={nameZh} maxLength={64} onChange={(e) => setNameZh(e.target.value)} />
+      </label>
+      <label className="field">
+        <span className="field-label">{t('mt.type.nameEn')}</span>
+        <Input aria-label={t('mt.type.nameEn')} value={nameEn} maxLength={64} onChange={(e) => setNameEn(e.target.value)} />
+      </label>
+      <label className="field">
+        <span className="field-label">{t('mt.type.group')}</span>
+        <Input aria-label={t('mt.type.group')} className="mono" value={group} maxLength={64} onChange={(e) => setGroup(e.target.value)} />
+      </label>
+      <label className="field">
+        <span className="field-label">{t('mt.type.tiers')}</span>
+        <Input aria-label={t('mt.type.tiers')} value={tiers} onChange={(e) => setTiers(e.target.value)} placeholder="100, 200, 500" />
+      </label>
+      <label className="field">
+        <span className="field-label">{t('mt.type.sort')}</span>
+        <InputNumber aria-label={t('mt.type.sort')} value={sort} min={0} max={9999} precision={0} onChange={(v) => setSort(v)} />
+      </label>
+      <Checkbox checked={visible} onChange={(e) => setVisible(e.target.checked)} style={{ marginBottom: 12 }}>{t('mt.type.visible')}</Checkbox>
+    </ReasonModal>
+  );
+}
+
+function TypesTab({ me }: { me: Me | null }) {
+  const { t, i18n } = useTranslation();
+  const canEdit = can(me, 'XT-02');
+  const ref = useRef<DataListHandle | null>(null);
+  const [edit, setEdit] = useState<AccountType | 'new' | null>(null);
+  const [done, setDone] = useState('');
+  const zh = i18n.language.startsWith('zh');
+  const url = (f: ListState, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/account-types?${ps}`;
+  };
+  const tiers = (r: AccountType) => r.tiers.map((x) => `1:${x}`).join('、');
+  const editBtn = (r: AccountType) => (canEdit ? <Button size="small" onClick={() => setEdit(r)} data-testid={`type-edit-${r.code}`}>{t('mt.type.edit')}</Button> : null);
+  return (
+    <section className="card">
+      <div className="row between">
+        <p className="hint">{t('mt.type.hint')}</p>
+        {canEdit && <Button onClick={() => setEdit('new')} data-testid="type-add">{t('mt.type.add')}</Button>}
+      </div>
+      {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
+      <DataList<AccountType, object, ListState>
+        id="mt-types"
+        url={url}
+        handle={ref}
+        defaults={PLAIN}
+        cleared={{}}
+        filters={[]}
+        rowKey={(r) => r.code}
+        empty={{ title: t('mt.type.empty'), desc: t('mt.type.emptyD') }}
+        card={{
+          testId: 'type-card',
+          render: (r) => (
+            <>
+              <div><b>{zh ? r.nameZh : r.nameEn}</b> <span className="subtle mono">{r.code}</span> {r.visible ? <Tag color="green">{t('mt.type.shown')}</Tag> : <Tag>{t('mt.type.hidden')}</Tag>}</div>
+              <div className="subtle"><span className="mono">{r.group}</span> · {tiers(r)}</div>
+              {editBtn(r)}
+            </>
+          ),
+        }}
+        columns={[
+          { title: t('mt.type.code'), dataIndex: 'code', className: 'mono dl-nowrap' },
+          { title: t('mt.type.name'), key: 'n', render: (_: unknown, r: AccountType) => <div>{r.nameZh}<div className="subtle">{r.nameEn}</div></div> },
+          { title: t('mt.type.group'), dataIndex: 'group', className: 'mono' },
+          { title: t('mt.type.tiers'), key: 'tiers', render: (_: unknown, r: AccountType) => tiers(r) },
+          { title: t('mt.type.visibleT'), dataIndex: 'visible', className: 'dl-nowrap', render: (v: boolean) => (v ? <Tag color="green">{t('mt.type.shown')}</Tag> : <Tag>{t('mt.type.hidden')}</Tag>) },
+          { title: t('mt.type.sort'), dataIndex: 'sort', className: 'dl-nowrap' },
+          ...(canEdit ? [{ title: t('staff.actions'), key: 'act', className: 'dl-nowrap', render: (_: unknown, r: AccountType) => editBtn(r) } as DataListColumn<AccountType>] : []),
+        ]}
+      />
+      <TypeModal
+        row={edit}
+        onClose={() => setEdit(null)}
+        onSaved={(code) => {
+          setEdit(null);
+          setDone(t('mt.type.saved', { code }));
+          ref.current?.reload();
+        }}
+      />
+    </section>
+  );
+}

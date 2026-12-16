@@ -41,12 +41,17 @@ public class AdminMtOpenController {
   public Paging.Page<Map<String, Object>> orders(@RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after) {
     Paging p = Paging.of(size, after);
-    Long before = p.after() == null ? null : p.after().id();
-    List<Map<String, Object>> rows = open.orders(status, before, p.size() + 1);
+    List<Map<String, Object>> rows = open.orders(status, p, p.fetch());
     boolean more = rows.size() > p.size();
     List<Map<String, Object>> items = more ? rows.subList(0, p.size()) : rows;
-    String next = more && !items.isEmpty() ? String.valueOf(items.get(items.size() - 1).get("id")) : null;
-    return new Paging.Page<>(items, items.size(), p.size(), next, Map.of("paused", open.manualPaused(), "connected", open.gatewayConnected()));
+    // 游标是 Paging 的"毫秒_编号"（以前只回 id，第 2 页 400）
+    String next = null;
+    if (more && !items.isEmpty()) {
+      Map<String, Object> last = items.get(items.size() - 1);
+      next = new Paging.Cursor((java.time.LocalDateTime) last.get("createdAt"), ((Number) last.get("id")).longValue()).encode();
+    }
+    return new Paging.Page<>(items, open.countOrders(status), p.size(), next,
+        Map.of("paused", open.manualPaused(), "connected", open.gatewayConnected(), "manual", open.countOrders("MANUAL"), "unknown", open.countOrders("UNKNOWN")));
   }
 
   @PostMapping("/orders/{id}/check")
@@ -64,9 +69,12 @@ public class AdminMtOpenController {
   public Map<String, Object> manual(@PathVariable long id, @RequestBody Map<String, String> body, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
     String status = body == null ? null : body.get("status");
+    // SP-04 / SP-09 是 ★：原因必填、写进审计（后台 MT5 页面第 2 批加，和页面同一条规则）
+    String reason = body == null || body.get("reason") == null ? "" : body.get("reason").strip();
+    if (reason.isEmpty()) throw new app.crm.common.error.BizException(400, "REASON_REQUIRED", "人工标结果要写原因");
     open.manual(id, status);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_open_order", String.valueOf(id), "人工标开户结果",
-        Map.of(), Map.of("status", status == null ? "" : status.toUpperCase()), Map.of("source", "人工核对"), ClientIp.of(req), null, true));
+        Map.of(), Map.of("status", status == null ? "" : status.toUpperCase()), Map.of("source", "人工核对"), ClientIp.of(req), reason, true));
     return Map.of("ok", true);
   }
 
