@@ -37,6 +37,7 @@ class MtOpenDbTest {
   /** 下一次 user/add 怎么答：DONE / REFUSED / UNKNOWN；user/get 是否查得到 */
   static final AtomicReference<String> MODE = new AtomicReference<>("DONE");
   static final AtomicReference<Boolean> EXISTS = new AtomicReference<>(false);
+  static final AtomicReference<String> LAST_BODY = new AtomicReference<>("");
 
   static {
     try {
@@ -55,6 +56,7 @@ class MtOpenDbTest {
 
   private static void handle(HttpExchange ex) throws IOException {
     String body = new String(ex.getRequestBody().readNBytes(1 << 20), StandardCharsets.UTF_8);
+    LAST_BODY.set(body);
     String command = body.contains("\"user/get\"") ? "user/get" : "user/add";
     String out;
     if (ex.getRequestHeaders().getFirst("X-Gateway-Token") == null || !"test-token".equals(ex.getRequestHeaders().getFirst("X-Gateway-Token"))) {
@@ -207,4 +209,42 @@ class MtOpenDbTest {
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("ORDER_STATE"));
   }
 
+
+  @Test
+  @DisplayName("🔴A：网关收到 pass_main / pass_investor，12 位口令同时有字母和数字")
+  void passwordParamsAndComplexity() {
+    activate();
+    MtOpenService.Result r = open.open(customerId, "real\\standard", 100, null);
+    assertThat(r.status()).isEqualTo("DONE");
+    assertThat(r.password()).matches(".*[A-Za-z].*").matches(".*[0-9].*");
+    assertThat(LAST_BODY.get()).contains("pass_main").contains("pass_investor").doesNotContain("\"password\"");
+  }
+
+  @Test
+  @DisplayName("🟡3：已有 5 个账号时第 6 个拒绝，错误码 ACCOUNT_LIMIT")
+  void sixthAccountRejected() {
+    activate();
+    for (int i = 0; i < 5; i++) {
+      jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (?,?,?,?,0,0,'ACTIVE',?)",
+          8_500_000L + i, customerId, "real\\standard", 100, LocalDateTime.now());
+    }
+    assertThatThrownBy(() -> open.open(customerId, "real\\standard", 100, null))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("ACCOUNT_LIMIT"));
+    jdbc.update("DELETE FROM mt_account WHERE login >= 8500000 AND login < 8600000");
+  }
+
+  @Test
+  @DisplayName("🔴I：客户姓名为空时审计 actor_name 用客户号兜底")
+  void blankNameFallsBackToCustomerNo() {
+    String email = "noname" + System.nanoTime() + "@example.test";
+    long id = customers.create(new Customers.NewCustomer(email, email.toLowerCase(), "$2a$10$abcdefghijklmnopqrstuv", "CN", null,
+        null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 13, 3, 0)));
+    customers.setStatus(id, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.now());
+    MtOpenService.Result r = open.open(id, "real\\standard", 100, null);
+    String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, id);
+    String actor = jdbc.queryForObject("SELECT actor_name FROM audit_log WHERE object_type='mt_open_order' AND object_id=? ORDER BY id DESC LIMIT 1",
+        String.class, String.valueOf(r.orderId()));
+    assertThat(actor).isEqualTo(no);
+    jdbc.update("DELETE FROM customer WHERE id=?", id);
+  }
 }

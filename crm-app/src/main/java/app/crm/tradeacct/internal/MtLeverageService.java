@@ -232,7 +232,7 @@ public class MtLeverageService {
     for (Long id : ids) {
       n += jdbc.update("UPDATE mt_leverage_order SET status='UNKNOWN', error_code='SENDING_TIMEOUT' WHERE id=? AND status='SENDING'", id);
     }
-    List<Long> unknown = jdbc.query("SELECT id FROM mt_leverage_order WHERE status='UNKNOWN' AND (checked_at IS NULL OR checked_at < ?) ORDER BY id LIMIT 50",
+    List<Long> unknown = jdbc.query("SELECT id FROM mt_leverage_order WHERE status='UNKNOWN' AND created_at < ? ORDER BY id LIMIT 50",
         (rs, i) -> rs.getLong(1), ClockConfig.utc(clock).minusMinutes(UNKNOWN_CHECK_MINUTES));
     for (Long id : unknown) {
       try {

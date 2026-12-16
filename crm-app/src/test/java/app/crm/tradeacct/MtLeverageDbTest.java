@@ -193,4 +193,23 @@ class MtLeverageDbTest {
     });
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("REJECTED");
   }
+
+  @Test
+  @DisplayName("🔴G：SENDING 超 30 秒扫描转 UNKNOWN")
+  void staleSendingBecomesUnknown() {
+    jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, created_at, sent_at)"
+        + " VALUES ('LEV-T-STALE',?,8200001,100,200,'SENDING',?,?)", customerId, LocalDateTime.now().minusMinutes(5), LocalDateTime.now().minusMinutes(5));
+    assertThat(service.scanStale()).isGreaterThanOrEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE order_no='LEV-T-STALE'", String.class)).isEqualTo("UNKNOWN");
+  }
+
+  @Test
+  @DisplayName("🟡10：发送成功同事务更新账号快照杠杆")
+  void doneUpdatesSnapshot() {
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    long id = (Long) r.get("orderId");
+    jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", id);
+    assertThat(service.send(id)).isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT leverage FROM mt_account WHERE login=8200001", Integer.class)).isEqualTo(200);
+  }
 }

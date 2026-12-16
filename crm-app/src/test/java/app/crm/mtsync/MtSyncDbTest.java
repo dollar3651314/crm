@@ -67,6 +67,8 @@ class MtSyncDbTest {
   FakeDir dir;
   @Autowired
   JdbcTemplate jdbc;
+  @Autowired
+  org.springframework.context.ApplicationContext ctx;
 
   @BeforeEach
   void clean() {
@@ -159,5 +161,24 @@ class MtSyncDbTest {
     assertThat(r.error()).contains("网关连不上");
     assertThat(jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id())).isEqualTo("FAILED");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account", Long.class)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("🟡9：立即同步先返回 RUNNING，不占请求线程")
+  void syncAsyncReturnsRunning() {
+    app.crm.mtsync.internal.MtSyncService svc = ctx.getBean(app.crm.mtsync.internal.MtSyncService.class);
+    MtSync.Run r = svc.syncAsync();
+    assertThat(r.result()).isEqualTo("RUNNING");
+    assertThat(jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id())).isIn("RUNNING", "OK");
+    for (int i = 0; i < 100; i++) {
+      String st = jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id());
+      if (!"RUNNING".equals(st)) return;
+      try {
+        Thread.sleep(100);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
   }
 }
