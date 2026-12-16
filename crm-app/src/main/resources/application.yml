@@ -66,6 +66,11 @@ crm:
   # 支付：topup（真实 TopUP）或 fake（假 TopUP，只在开发、CI、测试环境）。默认是真的：忘了设 profile 也不会用到假的（ProductionGuard 默认按生产检查）
   payment:
     mode: ${CRM_PAYMENT_MODE:topup}
+    topup:
+      # TopUP 开放 API（B3-1 起用）：地址和密钥由 Amos 部署时填，仓库里没有值
+      url: ${CRM_TOPUP_URL:}
+      key: ${CRM_TOPUP_KEY:}
+      secret: ${CRM_TOPUP_SECRET:}
   # 邮件：smtp 或 fake（SMTP 模拟）
   mail:
     mode: ${CRM_MAIL_MODE:smtp}
