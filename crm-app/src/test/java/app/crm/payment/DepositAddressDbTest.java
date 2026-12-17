@@ -84,7 +84,7 @@ class DepositAddressDbTest {
 
   @Test
   @Tag("AC-04-02")
-  @DisplayName("未认证不给地址，也不落库")
+  @DisplayName("AC-04-02 未认证不给地址，也不落库")
   void kycRequired() {
     jdbc.update("UPDATE customer SET status='PENDING' WHERE id=?", customerId);
     assertThatThrownBy(() -> service.address(customerId, "ERC20"))
@@ -94,7 +94,7 @@ class DepositAddressDbTest {
 
   @Test
   @Tag("AC-04-03")
-  @DisplayName("开关关：不给地址并给原因；开回来还能取")
+  @DisplayName("AC-04-03 开关关：不给地址并给原因；开回来还能取")
   void switchHidesAddress() {
     service.setEnabled(1, "tester", null, false, "维护");
     assertThat(service.enabled()).isFalse();
@@ -114,7 +114,7 @@ class DepositAddressDbTest {
 
   @Test
   @Tag("AC-04-04")
-  @DisplayName("TopUP 出错：502、稍后重试、不建地址；恢复后能取且之后相同")
+  @DisplayName("AC-04-04 TopUP 出错：502、稍后重试、不建地址；恢复后能取且之后相同")
   void providerErrorThenRecover() {
     TOPUP.down = true;
     assertThatThrownBy(() -> service.address(customerId, "TRC20"))
