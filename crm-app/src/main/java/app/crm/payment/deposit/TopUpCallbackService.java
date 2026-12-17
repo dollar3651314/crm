@@ -100,7 +100,6 @@ public class TopUpCallbackService {
       return Map.of("accepted", true, "duplicate", true, "result", result, "fundTxId", existing.id());
     }
 
-    wallets.createBoth(customer.id());
     String no = docNo.next(FundTxType.DEPOSIT.docNoType(), ServerTime.serverDay(clock.instant()));
     NewFundTx cmd = NewFundTx.of(FundTxType.DEPOSIT).customer(customer.id()).amount(paid)
         .provider("TOPUP", eventId).paid(paidRaw.toPlainString(), paid, fee).source("CALLBACK")
@@ -108,6 +107,9 @@ public class TopUpCallbackService {
     FundTx saved;
     try {
       saved = tx.execute(s -> {
+        // 同一客户的钱包只建一次：先锁客户行，避免 8 线程同时 INSERT wallet 撞唯一键死锁
+        jdbc.queryForObject("SELECT id FROM customer WHERE id=? FOR UPDATE", Long.class, customer.id());
+        wallets.createBoth(customer.id());
         FundTx fund = funds.createInTx(cmd);
         wallet.credit(customer.id(), "MAIN", paid, fund.id());
         markFirstDeposit(customer, fund, data);
