@@ -259,8 +259,8 @@ test('开户单"查 MT5"：只查不重发，查不到时写还是什么状态�
   expect(screen.queryByTestId('open-pause-btn')).toBeNull();
 });
 
-test('AC-01-06 设置 › 应急开关（XT-05）：关注册要写原因、勾确认，发 {paused: true, reason}，行里写访客看到的原因；关开户发 {paused: true, reason}；打开发 {paused: false, reason}；没有 XT-05 显示没有权限', async () => {
-  const st = { register: { paused: false, reason: '' }, open: { paused: false } };
+test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原因、勾确认，发 {paused: true, reason}，行里写访客看到的原因；关开户发 {paused: true, reason}；打开发 {paused: false, reason}；入金一行关/开发 {enabled, reason}，关后行里写入金原因；没有 XT-05 显示没有权限', async () => {
+  const st = { register: { paused: false, reason: '' }, open: { paused: false }, deposit: { enabled: true, reason: '', chains: ['TRC20', 'ERC20', 'BSC'] } };
   const f = loggedIn({
     '/api/admin/register/switch': (init) => {
       if (init?.method === 'POST') {
@@ -273,6 +273,13 @@ test('AC-01-06 设置 › 应急开关（XT-05）：关注册要写原因、勾�
       if (init?.method === 'POST') st.open = { paused: (JSON.parse(String(init.body)) as { paused: boolean }).paused };
       return json(st.open);
     },
+    '/api/admin/settings/deposit': (init) => {
+      if (init?.method === 'PUT') {
+        const b = JSON.parse(String(init.body)) as { enabled: boolean; reason: string };
+        st.deposit = { ...st.deposit, enabled: b.enabled, reason: b.enabled ? '' : b.reason };
+      }
+      return json(st.deposit);
+    },
   }, { ...ME, perms: ['XT-05'] });
   const { unmount } = renderAt('/settings');
   await waitFor(() => expect(where()).toBe('/settings/switches'), LONG);
@@ -280,6 +287,10 @@ test('AC-01-06 设置 › 应急开关（XT-05）：关注册要写原因、勾�
   expect(reg).toHaveTextContent('注册（含自然流量注册）');
   expect(reg).toHaveTextContent('开');
   expect(screen.getByRole('tab', { name: '应急开关' })).toHaveAttribute('aria-selected', 'true');
+  // B3-1：入金是这一页的第三行（注册、开户之后），显示"开"
+  const dep = await screen.findByTestId('sw-deposit', {}, LONG);
+  expect(dep).toHaveTextContent('入金');
+  expect(dep).toHaveTextContent('开');
   const user = setupUser();
   await user.click(screen.getByTestId('sw-register-btn'));
   let dialog = await screen.findByRole('dialog', {}, LONG);
@@ -306,6 +317,22 @@ test('AC-01-06 设置 › 应急开关（XT-05）：关注册要写原因、勾�
   await user.click(within(dialog).getByRole('button', { name: '打开' }));
   await waitFor(() => expect(screen.queryByTestId('sw-register-reason')).toBeNull(), LONG);
   expect(bodyOf(f, '/api/admin/register/switch')).toEqual([{ paused: true, reason: '系统维护至 18:00' }, { paused: false, reason: '维护完了' }]);
+  // 入金：关掉 → PUT {enabled:false, reason}，行里显示原因；再打开 → PUT {enabled:true, reason:''}
+  await user.click(await screen.findByTestId('sw-deposit-btn'));
+  dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('这里写的原因会原样显示在门户入金页上');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'TopUP 维护中');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '关掉…' }));
+  expect(await screen.findByTestId('sw-deposit-reason', {}, LONG)).toHaveTextContent('关闭原因（访客看到的）：TopUP 维护中');
+  expect(bodyOf(f, '/api/admin/settings/deposit')).toEqual([{ enabled: false, reason: 'TopUP 维护中' }]);
+  await user.click(screen.getByTestId('sw-deposit-btn'));
+  dialog = await screen.findByRole('dialog', {}, LONG);
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '维护完了');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '打开' }));
+  await waitFor(() => expect(screen.queryByTestId('sw-deposit-reason')).toBeNull(), LONG);
+  expect(bodyOf(f, '/api/admin/settings/deposit')).toEqual([{ enabled: false, reason: 'TopUP 维护中' }, { enabled: true, reason: '' }]);
   unmount();
   loggedIn({}, { ...ME, perms: ['XT-02'] });
   renderAt('/settings/switches');

@@ -54,6 +54,8 @@
     "恢复开户": { "zh": "恢复自动开户", "en": "Resume account opening" },
     "关闭注册": { "zh": "关闭注册（应急开关）", "en": "Close sign-up (emergency switch)" },
     "打开注册": { "zh": "打开注册（应急开关）", "en": "Reopen sign-up (emergency switch)" },
+    "关入金": { "zh": "关闭入金（应急开关）", "en": "Pause deposits (emergency switch)" },
+    "开入金": { "zh": "打开入金（应急开关）", "en": "Resume deposits (emergency switch)" },
     "确认 MT5 提醒无需处理": { "zh": "确认 MT5 提醒无需处理", "en": "Dismiss MT5 alert (no action needed)" },
     "开户": { "zh": "开 MT5 交易账号", "en": "Open MT5 trading account" },
     "新增账号类型": { "zh": "新增 MT5 账号类型", "en": "Create MT5 account type" },
@@ -64,7 +66,9 @@
     "处理 MT5 提醒": { "zh": "处理 MT5 提醒", "en": "Handle MT5 alert" },
     "记录 MT5 变更": { "zh": "记录 MT5 变更", "en": "Record MT5 change" },
     "改 MT5 主密码": { "zh": "客户改 MT5 主密码", "en": "Customer changed MT5 master password" },
-    "改 MT5 只读密码": { "zh": "客户改 MT5 只读密码", "en": "Customer changed MT5 investor password" }
+    "改 MT5 只读密码": { "zh": "客户改 MT5 只读密码", "en": "Customer changed MT5 investor password" },
+    "创建资金单": { "zh": "创建资金单", "en": "Create funding order" },
+    "资金单状态变更": { "zh": "资金单状态变更", "en": "Funding order status change" }
   },
   "objectTypes": {
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
@@ -84,7 +88,8 @@
     "mt_sync_run": { "zh": "MT5 同步批次", "en": "MT5 sync run" },
     "mt_alert": { "zh": "MT5 提醒", "en": "MT5 alert" },
     "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" },
-    "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" }
+    "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
+    "fund_tx": { "zh": "资金单", "en": "Funding order" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

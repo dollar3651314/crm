@@ -23,9 +23,9 @@ export const PERM_CHANGED_EVENT = 'crm:perm-changed';
 
 /**
  * 调后台接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌。
- * method 只用来发 DELETE（不带正文；第 1 批 D4-c 删提醒邮箱），错误、401、权限已变更的处理和 GET / POST 一样。
+ * method 只用来发 PUT（B3-1 入金开关）和 DELETE（第 1 批 D4-c 删提醒邮箱），错误、401、权限已变更的处理和 GET / POST 一样。
  */
-export async function api<T>(path: string, body?: unknown, method?: 'DELETE'): Promise<T> {
+export async function api<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE'): Promise<T> {
   const res = await fetch(path, {
     method: method ?? (body === undefined ? 'GET' : 'POST'),
     credentials: 'same-origin',

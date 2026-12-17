@@ -17,6 +17,7 @@ import { HomePage } from './pages/HomePage';
 import { MePage } from './pages/MePage';
 import { KycPage } from './pages/KycPage';
 import { AccountsPage } from './pages/AccountsPage';
+import { DepositPage } from './pages/DepositPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -42,6 +43,26 @@ const TAB_ICONS: Record<string, ReactNode> = {
       <path d="M7 16.5h.01" />
     </>
   ),
+  deposit: (
+    <>
+      <path d="M12 3v11" />
+      <path d="m8 10 4 4 4-4" />
+      <path d="M5 20h14" />
+    </>
+  ),
+  transferSoon: (
+    <>
+      <path d="M4 8h13l-3-3" />
+      <path d="M20 16H7l3 3" />
+    </>
+  ),
+  withdrawSoon: (
+    <>
+      <path d="M12 21V10" />
+      <path d="m8 14 4-4 4 4" />
+      <path d="M5 4h14" />
+    </>
+  ),
   me: (
     <>
       <circle cx="12" cy="8" r="4" />
@@ -50,11 +71,15 @@ const TAB_ICONS: Record<string, ReactNode> = {
   ),
 };
 
-/** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份 */
-const NAV_ITEMS: { to: string; key: string; end?: boolean }[] = [
+/** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份。
+ * soon=true 的只在宽屏导航占位（划转 / 出金后续批次做，本批不实现、不可点），底部标签栏不显示。 */
+const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean }[] = [
   { to: '/', key: 'home', end: true },
   { to: '/kyc', key: 'kyc' },
+  { to: '/deposit', key: 'deposit' },
   { to: '/accounts', key: 'accounts' },
+  { soon: true, key: 'transferSoon' },
+  { soon: true, key: 'withdrawSoon' },
   { to: '/me', key: 'me' },
 ];
 
@@ -78,12 +103,18 @@ function Shell({ children }: { children: ReactNode }) {
         </Link>
         {signedIn && (
           <nav className="pnav" aria-label={t('nav.label')}>
-            {NAV_ITEMS.map((n) => (
-              <NavLink key={n.key} to={n.to} end={n.end}>
+          {NAV_ITEMS.map((n) =>
+            n.soon ? (
+              <span key={n.key} className="nav-soon" aria-disabled="true" title={t('deposit.recentHint')}>
+                {t(`nav.${n.key}`)}
+              </span>
+            ) : (
+              <NavLink key={n.key} to={n.to!} end={n.end}>
                 {t(`nav.${n.key}`)}
               </NavLink>
-            ))}
-          </nav>
+            ),
+          )}
+        </nav>
         )}
         <ServerTimeTag />
         <Button size="small" aria-label={t('shell.switchToLabel')} onClick={switchLang}>
@@ -93,8 +124,8 @@ function Shell({ children }: { children: ReactNode }) {
       <main className={signedIn ? 'pmain with-tabbar' : 'pmain'}>{children}</main>
       {signedIn && (
         <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
-          {NAV_ITEMS.map((n) => (
-            <NavLink key={n.key} to={n.to} end={n.end}>
+          {NAV_ITEMS.filter((n) => !n.soon).map((n) => (
+            <NavLink key={n.key} to={n.to!} end={n.end}>
               <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {TAB_ICONS[n.key]}
               </svg>
@@ -209,6 +240,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <AccountsPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/deposit"
+            element={
+              <Guard>
+                <DepositPage />
               </Guard>
             }
           />
