@@ -1,0 +1,135 @@
+package app.crm.recon;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import app.crm.customer.api.Customers;
+import app.crm.recon.api.ReconDiffs;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+
+/**
+ * 第 3 批 B3-4 我方登记：recon 的 api 记对账差异（recon_diff，唯一 (server_day, party, diff_type, ref_no)，重跑只更新不新增，技术方案 7.3）。
+ * 表在外包 B3-4 的 V25 里建：本分支单独基于 staging 时这个类红，合进外包分支后绿。
+ */
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-recon-diffs")
+@ActiveProfiles("test")
+class ReconDiffsDbTest {
+  @Autowired
+  ReconDiffs diffs;
+  @Autowired
+  Customers customers;
+  @Autowired
+  JdbcTemplate jdbc;
+
+  private long customer() {
+    String email = "recon-" + System.nanoTime() + "@example.test";
+    return customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "对账客户",
+        null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 17, 2, 0)));
+  }
+
+  private ReconDiffs.NewDiff missing(LocalDate day, String ev, long c, String detail) {
+    return new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_MISSING, ev, c, null, null, new BigDecimal("100.12"),
+        "100.123456", detail);
+  }
+
+  private long rows(String ref) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no = ?", Long.class, ref);
+  }
+
+  @Test
+  @DisplayName("连记两轮同一条差异：第一次 true、第二次 false，只有一行；seen_count = 2，状态 / 金额 / 说明保持第一次的")
+  void twoRoundsOneRow() {
+    long c = customer();
+    String ev = "ev-" + System.nanoTime();
+    LocalDate day = LocalDate.of(2026, 12, 17);
+    assertThat(diffs.record(missing(day, ev, c, "第一轮"))).isTrue();
+    assertThat(diffs.record(missing(day, ev, c, "第二轮"))).isFalse();
+    assertThat(rows(ev)).isEqualTo(1);
+    Map<String, Object> r = jdbc.queryForMap("SELECT party, diff_type, status, seen_count, customer_id, fund_tx_id, crm_amount, party_amount,"
+        + " party_amount_raw, detail, CAST(server_day AS CHAR) AS day, found_at_utc, last_seen_at_utc FROM recon_diff WHERE ref_no = ?", ev);
+    assertThat(r.get("party")).isEqualTo("TOPUP");
+    assertThat(r.get("diff_type")).isEqualTo("TOPUP_MISSING");
+    assertThat(r.get("status")).isEqualTo(ReconDiffs.OPEN);
+    assertThat(((Number) r.get("seen_count")).intValue()).isEqualTo(2);
+    assertThat(((Number) r.get("customer_id")).longValue()).isEqualTo(c);
+    assertThat(r.get("fund_tx_id")).isNull();
+    assertThat(r.get("crm_amount")).isNull();
+    assertThat((BigDecimal) r.get("party_amount")).isEqualByComparingTo("100.12");
+    assertThat(r.get("party_amount_raw")).isEqualTo("100.123456");
+    assertThat(r.get("detail")).isEqualTo("第一轮");
+    assertThat(r.get("day")).isEqualTo("2026-12-17");
+    assertThat(r.get("found_at_utc")).isNotNull();
+    assertThat(r.get("last_seen_at_utc")).isNotNull();
+  }
+
+  @Test
+  @DisplayName("唯一键四个部分任一不同就是另一条：换服务器日、换类型各多一行")
+  void keyParts() {
+    long c = customer();
+    String ev = "ev-" + System.nanoTime();
+    assertThat(diffs.record(missing(LocalDate.of(2026, 12, 17), ev, c, null))).isTrue();
+    assertThat(diffs.record(missing(LocalDate.of(2026, 12, 18), ev, c, null))).isTrue();
+    assertThat(diffs.record(new ReconDiffs.NewDiff(LocalDate.of(2026, 12, 17), ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_REVERSED, ev, c, null,
+        new BigDecimal("100.12"), null, null, "冲正"))).isTrue();
+    assertThat(rows(ev)).isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("参数不合法（日子 / 对账方 / 类型 / 关联号为空、对账方不认识、关联号超长）：抛错、不写；说明超长截到 500 字")
+  void badInput() {
+    long c = customer();
+    String ev = "ev-" + System.nanoTime();
+    LocalDate day = LocalDate.of(2026, 12, 17);
+    assertThatThrownBy(() -> diffs.record(missing(null, ev, c, null))).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> diffs.record(new ReconDiffs.NewDiff(day, "BANK", ReconDiffs.TOPUP_MISSING, ev, c, null, null, null, null, null)))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> diffs.record(new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_TOPUP, " ", ev, c, null, null, null, null, null)))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> diffs.record(missing(day, "", c, null))).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> diffs.record(missing(day, "x".repeat(129), c, null))).isInstanceOf(IllegalArgumentException.class);
+    assertThat(rows(ev)).isZero();
+    assertThat(diffs.record(missing(day, ev, c, "长".repeat(600)))).isTrue();
+    assertThat(jdbc.queryForObject("SELECT CHAR_LENGTH(detail) FROM recon_diff WHERE ref_no = ?", Integer.class, ev)).isEqualTo(500);
+  }
+
+  @Test
+  @DisplayName("两轮扫描并发记同一条差异（8 线程，真多线程 5 轮）：只有 1 个返回 true，只有一行，seen_count = 8")
+  void concurrentOneRow() throws Exception {
+    long c = customer();
+    for (int round = 0; round < 5; round++) {
+      String ev = "ev-" + System.nanoTime() + "-" + round;
+      ExecutorService pool = Executors.newFixedThreadPool(8);
+      CountDownLatch go = new CountDownLatch(1);
+      List<Future<Boolean>> fs = new ArrayList<>();
+      for (int i = 0; i < 8; i++) {
+        fs.add(pool.submit(() -> {
+          go.await();
+          return diffs.record(missing(LocalDate.of(2026, 12, 17), ev, c, null));
+        }));
+      }
+      go.countDown();
+      int news = 0;
+      for (Future<Boolean> f : fs) if (f.get(30, TimeUnit.SECONDS)) news++;
+      pool.shutdown();
+      assertThat(news).as("第 %d 轮", round).isEqualTo(1);
+      assertThat(rows(ev)).as("第 %d 轮", round).isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE ref_no = ?", Integer.class, ev)).as("第 %d 轮", round).isEqualTo(8);
+    }
+  }
+}

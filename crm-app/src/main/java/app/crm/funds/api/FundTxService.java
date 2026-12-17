@@ -24,6 +24,19 @@ public interface FundTxService {
   /** 状态迁移；不在允许表里 409 TRANSITION_INVALID。actor 写审计，reason 也写审计。 */
   FundTx transition(long id, FundTxStatus to, Audit.Actor actor, String reason);
 
+  /**
+   * 入金单标"已冲正"（第 3 批 B3-4 登记；说明书 04 的 4.3 / R-04-13：冲正是加标记、不改状态，钱由财务走扣回调账，这里不动钱包）。
+   * 条件更新 {@code reversed = 0 → 1}（不加锁读，和 {@link #transition} 同一做法），同一事务写审计"入金冲正"（对象 {@code fund_tx}）。
+   * 返回 true = 这次标上的；false = 已经标过（重复的 {@code deposit.reversed}，调用方只记回调记录，不再记差异、写业绩、发通知）。
+   * 没有这张单 404 {@link #FUND_TX_NOT_FOUND}；不是入金单 409 {@link #TRANSITION_INVALID}。
+   *
+   * <p><b>调用顺序</b>（冲正回调同一个事务里）：{@code Customers.lockForUpdate}（客户行）→ <b>本方法</b> → {@code Customers.clearFirstDeposit}
+   * → {@code ReconDiffs.record} → {@code PerfEvents.record}。必须在调用方事务里调（和后面几步同进同退），否则抛 {@code IllegalTransactionStateException}。
+   *
+   * @param reason 写进审计的原因（例如"TopUP 冲正 事件号 …"，最多 500 字）
+   */
+  boolean markReversed(long id, Audit.Actor actor, String reason);
+
   /** 按编号查；没有返回 null。 */
   FundTx byId(long id);
 

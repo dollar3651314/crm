@@ -31,7 +31,10 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 第 3 批 B3-3 我方登记：customer 的 api 记首次入金（技术方案 5.7：同一事务先锁客户行，ftd_deposit_id 为空才写）。 */
+/**
+ * 第 3 批 B3-3 我方登记：customer 的 api 记首次入金（技术方案 5.7：同一事务先锁客户行，ftd_deposit_id 为空才写）；
+ * B3-4 我方登记：冲正掉 FTD 时清空（只清"就是这一笔"的，之后下一笔成为新的 FTD，R-04-13）。
+ */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-first-deposit")
 @ActiveProfiles("test")
 class FirstDepositDbTest {
@@ -95,6 +98,40 @@ class FirstDepositDbTest {
     assertThatThrownBy(() -> tx.executeWithoutResult(s -> customers.lockForUpdate(-1L)))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
     assertThatThrownBy(() -> tx.executeWithoutResult(s -> customers.markFirstDeposit(-1L, 1L, LocalDateTime.of(2026, 12, 17, 3, 0))))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
+  }
+
+  @Test
+  @DisplayName("冲正清 FTD：别的入金返回 false、不改；就是 FTD 那一笔返回 true、两列清空，再清一次 false；之后下一笔记首次入金返回 true")
+  void clearThenNextBecomesFirst() {
+    long c = customer();
+    long d1 = deposit(c);
+    long d2 = deposit(c);
+    long d3 = deposit(c);
+    TransactionTemplate tx = new TransactionTemplate(txm);
+    LocalDateTime at = LocalDateTime.of(2026, 12, 17, 3, 4, 5);
+    tx.execute(s -> customers.markFirstDeposit(c, d1, at));
+    assertThat(Boolean.TRUE.equals(tx.execute(s -> customers.clearFirstDeposit(c, d2)))).isFalse();
+    assertThat(((Number) ftd(c).get("ftd_deposit_id")).longValue()).isEqualTo(d1);
+    assertThat(Boolean.TRUE.equals(tx.execute(s -> customers.clearFirstDeposit(c, d1)))).isTrue();
+    assertThat(ftd(c).get("ftd_deposit_id")).isNull();
+    assertThat(ftd(c).get("ftd_at_utc")).isNull();
+    assertThat(Boolean.TRUE.equals(tx.execute(s -> customers.clearFirstDeposit(c, d1)))).isFalse();
+    assertThat(Boolean.TRUE.equals(tx.execute(s -> customers.markFirstDeposit(c, d3, at.plusHours(2))))).isTrue();
+    assertThat(((Number) ftd(c).get("ftd_deposit_id")).longValue()).isEqualTo(d3);
+    assertThat(ftd(c).get("ftd_at_utc")).isEqualTo("2026-12-17 05:04:05");
+  }
+
+  @Test
+  @DisplayName("清 FTD 不在事务里调抛错、不改；没有这个客户 404")
+  void clearRequiresTransaction() {
+    long c = customer();
+    long d = deposit(c);
+    TransactionTemplate tx = new TransactionTemplate(txm);
+    tx.execute(s -> customers.markFirstDeposit(c, d, LocalDateTime.of(2026, 12, 17, 3, 0)));
+    assertThatThrownBy(() -> customers.clearFirstDeposit(c, d)).isInstanceOf(IllegalTransactionStateException.class);
+    assertThat(((Number) ftd(c).get("ftd_deposit_id")).longValue()).isEqualTo(d);
+    assertThatThrownBy(() -> tx.executeWithoutResult(s -> customers.clearFirstDeposit(-1L, d)))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
   }
 

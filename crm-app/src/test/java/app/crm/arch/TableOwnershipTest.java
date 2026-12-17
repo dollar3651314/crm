@@ -72,7 +72,10 @@ class TableOwnershipTest {
       Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"),
       // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
       // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
-      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"));
+      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"),
+      // 第 3 批 B3-4 登记（V25）：对账差异归 recon（1.4"recon 管对账批次、差异、调账"、7.3 / 7.4）。补漏扫描、冲正回调在 payment，
+      // 写差异经 recon.api.ReconDiffs，不加 payment → recon_diff 例外；标已冲正经 FundTxService.markReversed、清 FTD 经 Customers.clearFirstDeposit
+      Map.entry("recon_diff", "recon"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(

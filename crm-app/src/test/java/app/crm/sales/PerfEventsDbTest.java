@@ -61,6 +61,20 @@ class PerfEventsDbTest {
   }
 
   @Test
+  @DisplayName("B3-4 冲正：入金冲正、首次入金冲正两条负数照写（amount = −金额，source_id = 被冲正的入金单号）；同一笔再冲正返回 false、不多一行")
+  void reversedNegative() {
+    long c = customer();
+    String src = "DEP-" + System.nanoTime();
+    Instant at = Instant.parse("2026-12-17T05:00:00Z");
+    assertThat(perf.record(PerfEvents.DEPOSIT_REVERSED, src, c, null, null, at, new BigDecimal("-100.12"))).isTrue();
+    assertThat(perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, src, c, null, null, at, new BigDecimal("-100.12"))).isTrue();
+    assertThat(perf.record(PerfEvents.DEPOSIT_REVERSED, src, c, null, null, at, new BigDecimal("-100.12"))).isFalse();
+    List<Map<String, Object>> r = jdbc.queryForList("SELECT event_type, amount FROM perf_event WHERE source_id = ? ORDER BY event_type", src);
+    assertThat(r).extracting(m -> m.get("event_type")).containsExactly("DEPOSIT_REVERSED", "FIRST_DEPOSIT_REVERSED");
+    for (Map<String, Object> m : r) assertThat((BigDecimal) m.get("amount")).isEqualByComparingTo("-100.12");
+  }
+
+  @Test
   @DisplayName("类型、来源为空或超长：抛错、不写")
   void badInput() {
     long c = customer();
