@@ -69,7 +69,9 @@
     "改 MT5 只读密码": { "zh": "客户改 MT5 只读密码", "en": "Customer changed MT5 investor password" },
     "创建资金单": { "zh": "创建资金单", "en": "Create funding order" },
     "资金单状态变更": { "zh": "资金单状态变更", "en": "Funding order status change" },
-    "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" }
+    "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
+    "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
+    "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" }
   },
   "objectTypes": {
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
@@ -150,7 +152,8 @@
     "invocationId": { "zh": "调用编号", "en": "Invocation ID" },
     "notRecordedBefore": { "zh": "上一条之后 1 分钟内又被拒、没单独记的次数", "en": "Further denials within 1 minute after the previous entry (not logged separately)" },
     "notRecordedTargets": { "zh": "这几次涉及的对象编号", "en": "Object IDs in those denials" },
-    "reversed": { "zh": "已冲正", "en": "Reversed" }
+    "reversed": { "zh": "已冲正", "en": "Reversed" },
+    "mt5Deal": { "zh": "MT5 成交号", "en": "MT5 deal" }
   },
   "values": {
     "staff.status": {

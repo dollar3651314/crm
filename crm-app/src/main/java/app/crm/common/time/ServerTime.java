@@ -75,6 +75,14 @@ public final class ServerTime {
     return offsetHours(dayStartUtc(day)) == 3 && offsetHours(dayEndUtc(day)) == 2;
   }
 
+  /**
+   * UTC 时刻 → MT5 的时间秒数（"墙上时间当 UTC 数出来的秒数"），给 {@code deal/get_page} 这类按服务器时间查的接口用（技术方案 4.2 第 4 条
+   * "墙上时间按 10.3 换算"、10.3"UTC → 墙上时间唯一"）。和 mt5-sim {@code ServerClock.toServerSeconds} 同一口径：UTC 秒 + 当时的偏移（2 或 3 小时）。
+   */
+  public static long toMt5Seconds(Instant utc) {
+    return toWall(utc).toEpochSecond(ZoneOffset.UTC);
+  }
+
   /** MT5 给的时间（"墙上时间当 UTC 数出来的秒数"）→ 墙上时间。 */
   public static LocalDateTime fromMt5Seconds(long serverSeconds) {
     return LocalDateTime.ofEpochSecond(serverSeconds, 0, ZoneOffset.UTC);

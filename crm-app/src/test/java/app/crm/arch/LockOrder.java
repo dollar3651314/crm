@@ -146,6 +146,11 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // 第 3 批 B3-5 派工前登记：划转 / 互转的资金单（技术方案 4.2 第 1 条"原子认领：fund_tx 在一个事务里 SELECT … FOR UPDATE"、4.1 末尾"处理回包时先锁单、看当前状态"）
+      // 排在钱包之前：认领 / 处理结果都是"先锁单看状态 → 再调 WalletOps（freeze / settleFrozen / unfreeze / credit）"，而 WalletOps 每个函数自己锁钱包行
+      // （契约 A 第 2 条，接口不能改），钱包排在前面就只能"锁钱包 → 锁单 → 再锁钱包"，同一事务重锁低层会被规则 1 报。
+      // 出金单（第 4 批）技术方案 5.5 续写的是"钱包行 → 出金单"，和这里相反：到时 fund_tx 在钱包之后再登记一层、锁它的方法进 SITES（规则 3），这里不预先加。
+      new Level("资金单", Set.of("fund_tx")),
       // 第 3 批 B3-2 登记（项目地图第 34 条外包 85f9114 已按这个位置写）：技术方案 5.5 续"钱包行 → 出金单 → 审批单 → 挂起原因行"，5.7 第一次入金"先锁客户行"，所以在客户行之后、审批单之前
       new Level("钱包", Set.of("wallet")),
       new Level("认证单", Set.of("kyc_application")),

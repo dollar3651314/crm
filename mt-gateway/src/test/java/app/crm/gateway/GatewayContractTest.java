@@ -211,6 +211,48 @@ class GatewayContractTest {
     assertThat(finder.byRemark(700001, "CRM#NOPE", DealFinder.now() - 172800, DealFinder.now() + 172800)).isEmpty();
   }
 
+  /** 服务器时间秒数，按 NY_PLUS_7（纽约 + 7 小时；和 crm-app {@code ServerTime.toMt5Seconds} 同一规则，技术方案 10.3） */
+  static long serverSeconds(java.time.Instant utc) {
+    return utc.getEpochSecond() + java.time.ZoneId.of("America/New_York").getRules().getOffset(utc).getTotalSeconds() + 7 * 3600;
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  @DisplayName("B3-5 登记：模拟器时区非 0（冬令 +2、夏令 +3），按 [现在 − 10 分钟, 现在] 换成服务器时间秒去找，能找到刚发的余额 deal；照旧传 UTC 秒找不到")
+  void findByRemarkServerTimeWindow() throws Exception {
+    var simBean = sim.getBean(app.crm.mt5sim.Mt5Sim.class);
+    var clock = sim.getBean(app.crm.mt5sim.ServerClock.class);
+    var c = client();
+    var ctl = new GatewayController(c, new DealFinder(c), "s3cret");
+    long login = 700101;
+    try {
+      for (String at : List.of("2026-12-17T08:00:00Z", "2026-07-01T08:00:00Z")) {
+        java.time.Instant now = java.time.Instant.parse(at);
+        clock.fixAt(now);
+        simBean.userAdd(login, "real\\standard", 100, "Window " + at, "w" + login + "@example.invalid", "Main1234", "Inv12345", null);
+        String remark = "CRM#W2M-" + (at.startsWith("2026-12") ? "261217" : "260701") + "-000001";
+        // 真接口：/api/trade/balance，参数名 balance（不是 amount），type 2 = 余额
+        var sent = c.execute("trade/balance", Map.of("login", login, "type", 2, "balance", "100.00", "comment", remark));
+        assertThat(sent.done()).as("trade/balance " + sent.retcode()).isTrue();
+        int offsetHours = (int) ((serverSeconds(now) - now.getEpochSecond()) / 3600);
+        assertThat(offsetHours).as(at + " 的服务器时区偏移").isEqualTo(at.startsWith("2026-12") ? 2 : 3);
+
+        java.time.Instant from = now.minus(java.time.Duration.ofMinutes(10));
+        Map<String, Object> ok = ctl.find("s3cret", Map.of("login", login, "remark", remark, "from", serverSeconds(from), "to", serverSeconds(now)));
+        var found = (List<Map<String, Object>>) ok.get("found");
+        assertThat(found).as(at + "：按服务器时间秒的窗口找到刚发的那笔").hasSize(1);
+        assertThat(found.get(0)).containsEntry("comment", remark).containsEntry("profit", 100.0).containsEntry("action", "2")
+            .containsEntry("time", serverSeconds(now));
+
+        Map<String, Object> utc = ctl.find("s3cret", Map.of("login", login, "remark", remark, "from", from.getEpochSecond(), "to", now.getEpochSecond()));
+        assertThat((List<?>) utc.get("found")).as(at + "：照旧传 UTC 秒，窗口比成交早 " + offsetHours + " 小时，找不到（这就是要修的问题）").isEmpty();
+        login++;
+      }
+    } finally {
+      clock.useSystem();
+    }
+  }
+
   static void balance(long login, double amount, String comment) throws Exception {
     String body = "{\"login\":" + login + ",\"amount\":" + amount + ",\"comment\":\"" + comment + "\"}";
     HTTP.send(HttpRequest.newBuilder(URI.create(simUrl + "/sim/admin/balance")).header("Content-Type", "application/json")
