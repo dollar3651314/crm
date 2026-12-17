@@ -61,7 +61,7 @@ class AdminDepositSwitchHttpTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT param_value FROM sys_param WHERE param_key = 'DEPOSIT_PAUSE_REASON'", String.class))
         .isEqualTo("TopUP 维护");
     var row = jdbc.queryForMap("SELECT reason, high_risk FROM audit_log WHERE object_type = 'sys_param' AND object_id = 'DEPOSIT_ENABLED'"
-        + " AND action = '关入金' AND actor_type = 'STAFF' AND actor_id = ?", sa.id());
+        + " AND action = '关入金' AND actor_type = 'STAFF' AND actor_id = ? AND actor_name = ?", sa.id(), sa.name());
     assertThat(row.get("reason")).isEqualTo("TopUP 维护");
     assertThat(row.get("high_risk")).isIn(true, 1, 1L);
 

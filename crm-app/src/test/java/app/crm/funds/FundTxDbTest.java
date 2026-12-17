@@ -80,6 +80,25 @@ class FundTxDbTest {
   }
 
   @Test
+  @DisplayName("外层事务里重复提交：撞唯一键只回滚建单那层，外层事务不被标成只能回滚，返回第一次那张、外层后续写入照常提交")
+  void duplicateInsideOuterTransaction() {
+    long c = customer();
+    String req = "outer-" + UUID.randomUUID();
+    NewFundTx cmd = deposit(c, req, "50.00");
+    FundTx first = service.create(cmd);
+    FundTx again = new TransactionTemplate(txm).execute(s -> {
+      FundTx r = service.create(cmd);
+      jdbc.update("UPDATE customer SET name='外层仍在' WHERE id=?", c);
+      return r;
+    });
+    assertThat(again.id()).as("返回第一次那张").isEqualTo(first.id());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=? AND request_id=?", Integer.class, c, req))
+        .as("只有 1 张单").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT name FROM customer WHERE id=?", String.class, c))
+        .as("外层事务没被标成只能回滚，后续写入提交了").isEqualTo("外层仍在");
+  }
+
+  @Test
   @DisplayName("同一提交人同一请求编号并发 8 线程 × 5 轮：只有 1 张单、8 次拿到同一个单号")
   void sameRequestConcurrentOnlyOne() throws Exception {
     long c = customer();

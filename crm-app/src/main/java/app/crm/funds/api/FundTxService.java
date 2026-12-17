@@ -18,6 +18,9 @@ public interface FundTxService {
   /** 建单。同一提交人同一请求编号：内容一致原样返回第一次那张；内容不一致 409 REQUEST_ID_USED"请求编号已用过"。 */
   FundTx create(NewFundTx cmd);
 
+  /** 在调用方已经打开的事务里建单：回调入账等需要把建单和钱包记账放在同一事务；撞唯一键由调用方接住后另开事务查重。 */
+  FundTx createInTx(NewFundTx cmd);
+
   /** 状态迁移；不在允许表里 409 TRANSITION_INVALID。actor 写审计，reason 也写审计。 */
   FundTx transition(long id, FundTxStatus to, Audit.Actor actor, String reason);
 

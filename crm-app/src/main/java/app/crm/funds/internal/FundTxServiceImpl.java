@@ -26,14 +26,16 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * B3-2 资金单：建单、按类型的迁移表、request_id 防重复、每次状态变化同一事务写审计（技术方案 5.1、5.2）。
  *
- * <p>撞唯一键的处理按 5.2：<b>先回滚，再开新事务查</b>。建单本身用 {@link TransactionTemplate} 包住，
- * 撞键时 Spring 已经把那个事务回滚掉，catch 里再用新的 transaction template 查第一次那张，避免可重复读下看不到对方刚提交的行。
+ * <p>撞唯一键的处理按 5.2：<b>先回滚，再开新事务查</b>。建单本身放在 REQUIRES_NEW 的 {@link TransactionTemplate} 里，
+ * 被外层事务调用时撞键只回滚建单这一层、外层不会被标成只能回滚；catch 里再用新的 REQUIRES_NEW 事务查第一次那张，
+ * 避免可重复读下看不到对方刚提交的行。
  */
 @Service
 public class FundTxServiceImpl implements FundTxService {
@@ -68,7 +70,7 @@ public class FundTxServiceImpl implements FundTxService {
   private final DocNoAllocator docNo;
   private final Audit audit;
   private final java.time.Clock clock;
-  private final TransactionTemplate tx;
+  private final TransactionTemplate txNew;
 
   public FundTxServiceImpl(JdbcTemplate jdbc, DocNoAllocator docNo, Audit audit, java.time.Clock clock,
       PlatformTransactionManager txm) {
@@ -76,7 +78,9 @@ public class FundTxServiceImpl implements FundTxService {
     this.docNo = docNo;
     this.audit = audit;
     this.clock = clock;
-    this.tx = new TransactionTemplate(txm);
+    // 建单单独一个事务：被外层事务调用时撞唯一键只回滚这一层，外层不会被标成只能回滚（5.2）
+    this.txNew = new TransactionTemplate(txm);
+    this.txNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
   @Override
@@ -85,20 +89,27 @@ public class FundTxServiceImpl implements FundTxService {
     // 单号在事务外取：业务回滚也不回收号（技术方案 3.6，号可以有空洞、不能重复）。
     String no = docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant()));
     try {
-      return tx.execute(s -> insert(cmd, no));
+      return txNew.execute(s -> insert(cmd, no));
     } catch (DuplicateKeyException e) {
       return duplicate(cmd, e);
     }
+  }
+
+  @Override
+  public FundTx createInTx(NewFundTx cmd) {
+    validate(cmd);
+    String no = cmd.txNo() == null ? docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant())) : cmd.txNo();
+    return insert(cmd, no);
   }
 
   /** 撞键后在新事务里查第一次那张；内容一致原样返回，不一致报"请求编号已用过"。 */
   private FundTx duplicate(NewFundTx cmd, DuplicateKeyException original) {
     FundTx first = null;
     if (cmd.requestId() != null) {
-      first = tx.execute(s -> byRequest(cmd.submitterKind(), cmd.submitterId(), cmd.requestId()));
+      first = txNew.execute(s -> byRequest(cmd.submitterKind(), cmd.submitterId(), cmd.requestId()));
     }
     if (first == null && cmd.provider() != null && cmd.providerEventId() != null) {
-      first = tx.execute(s -> byProviderEvent(cmd.provider(), cmd.providerEventId()));
+      first = txNew.execute(s -> byProviderEvent(cmd.provider(), cmd.providerEventId()));
     }
     if (first == null) throw original;
     if (!sameContent(first, cmd)) {
