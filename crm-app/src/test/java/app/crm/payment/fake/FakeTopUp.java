@@ -274,6 +274,11 @@ public final class FakeTopUp implements AutoCloseable {
   /** 生成一个签好名的回调，交给接收方或者攒起来 */
   public Callback emit(String type, Object data) {
     String id = "evt_" + TopUpSigner.signCallback("evt", String.valueOf(seq.incrementAndGet()), type).substring(0, 16);
+    return emit(type, id, data);
+  }
+
+  /** 指定事件号发一个回调（到账回调的事件号由 TopUP 生成，和到账编号无关） */
+  public Callback emit(String type, String id, Object data) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("id", id);
     payload.put("type", type);
@@ -337,6 +342,7 @@ public final class FakeTopUp implements AutoCloseable {
     data.put("chain", d.chain());
     data.put("txid", d.txid());
     data.put("amount", money(d.amount()));
+    data.put("time", wall.instant().toString());
     data.put("reason", reason);
     return emit("deposit.reversed", data);
   }

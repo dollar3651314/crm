@@ -25,9 +25,11 @@ import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -154,6 +156,26 @@ public class FundTxServiceImpl implements FundTxService {
     }
     auditTransition(id, actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
     return byId(id);
+  }
+
+  @Override
+  public boolean markReversed(long id, Audit.Actor actor, String reason) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalTransactionStateException("入金单标已冲正必须在调用方事务里调用");
+    }
+    int n = jdbc.update("UPDATE fund_tx SET reversed = 1, updated_at = ? WHERE id = ? AND type = ? AND reversed = 0",
+        ClockConfig.utc(clock), id, FundTxType.DEPOSIT.name());
+    FundTx after = byId(id);
+    if (after == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
+    if (after.type() != FundTxType.DEPOSIT) throw new BizException(409, TRANSITION_INVALID, "只有入金单能标已冲正");
+    if (n == 0) return false;
+    Map<String, Object> before = new LinkedHashMap<>();
+    before.put("reversed", false);
+    Map<String, Object> now = after(after.status(), after.txNo(), after.type(), after.amount());
+    now.put("reversed", true);
+    audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
+        String.valueOf(id), "入金冲正", before, now, null, null, reason, false));
+    return true;
   }
 
   private void auditCreate(long id, Audit.Actor actor, String reason, FundTxStatus status, String txNo, FundTxType type,

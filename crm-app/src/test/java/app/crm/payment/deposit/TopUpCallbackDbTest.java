@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import app.crm.common.error.BizException;
+import app.crm.common.time.ServerTime;
 import app.crm.payment.fake.FakeTopUp;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,14 +25,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.scheduling.annotation.Scheduled;
 
 /** B3-3：TopUP 主路回调验签、金额取舍、事件号去重、同一事务入账、首次入金通知记录。 */
-@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-callback")
+@SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-callback", "crm.payment.recon.enabled=true", "crm.payment.recon.scan-ms=3600000", "crm.payment.recon.scan-initial-delay-ms=3600000"})
 @ActiveProfiles("test")
 class TopUpCallbackDbTest {
   static final FakeTopUp TOPUP = new FakeTopUp("test-key", "test-secret");
@@ -52,6 +56,10 @@ class TopUpCallbackDbTest {
   DepositAddressService addresses;
   @Autowired
   JdbcTemplate jdbc;
+  @Autowired
+  TopUpReconScan scan;
+  @Autowired
+  ApplicationContext ctx;
 
   @BeforeEach
   void setUp() {
@@ -286,4 +294,137 @@ class TopUpCallbackDbTest {
       addresses.setEnabled(sales, "B3-3 测试运营", "127.0.0.1", true, "测试结束恢复");
     }
   }
+
+  @Test
+  @DisplayName("AC-04-13 冲正：单子标已冲正、差异 1 行、负的 DEPOSIT_REVERSED + FIRST_DEPOSIT_REVERSED、FTD 清空、客户站内信，钱包余额不变")
+  void reversedDepositFullFlow() {
+    long c = newCustomer("TRC20");
+    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "100.00").orElseThrow();
+    callback.handle(cb.body(), cb.headers());
+    long fundId = jdbc.queryForObject("SELECT id FROM fund_tx WHERE provider_event_id=?", Long.class, cb.eventId());
+    String txNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id=?", String.class, fundId);
+    long depositId = TOPUP.deposits.get(0).id();
+    assertThat(cb.eventId()).as("到账事件号是 evt_…，不是到账编号").startsWith("evt_").isNotEqualTo(String.valueOf(depositId));
+    BigDecimal walletBefore = jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c);
+    assertThat(walletBefore).as("入金后钱包余额").isEqualByComparingTo("100.00");
+    int ledgerBefore = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger wl JOIN wallet w ON w.id=wl.wallet_id WHERE w.customer_id=?",
+        Integer.class, c);
+    FakeTopUp.Callback rev = TOPUP.reverseDeposit(TOPUP.deposits.get(0), "chain_reorg");
+    Map<String, Object> out = callback.handle(rev.body(), rev.headers());
+    assertThat(out.get("reversed")).isEqualTo(true);
+
+    assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id=?", Boolean.class, fundId)).isTrue();
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, fundId)).isEqualTo("RECEIVED");
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
+        .as("冲正不扣钱").isEqualByComparingTo("100.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger wl JOIN wallet w ON w.id=wl.wallet_id WHERE w.customer_id=?",
+        Integer.class, c)).as("冲正不写流水").isEqualTo(ledgerBefore);
+    Map<String, Object> diff = jdbc.queryForMap("SELECT party, diff_type, ref_no, crm_amount FROM recon_diff WHERE ref_no=?", txNo);
+    assertThat(diff.get("party")).isEqualTo("TOPUP");
+    assertThat(diff.get("diff_type")).isEqualTo("TOPUP_REVERSED");
+    assertThat((BigDecimal) diff.get("crm_amount")).isEqualByComparingTo("100.00");
+    assertThat(jdbc.queryForObject("SELECT amount FROM perf_event WHERE event_type='DEPOSIT_REVERSED' AND source_id=?", BigDecimal.class, txNo))
+        .isEqualByComparingTo("-100.00");
+    assertThat(jdbc.queryForObject("SELECT amount FROM perf_event WHERE event_type='FIRST_DEPOSIT_REVERSED' AND source_id=?", BigDecimal.class, txNo))
+        .isEqualByComparingTo("-100.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM perf_event WHERE event_type='FIRST_DEPOSIT_REVERSED' AND source_id=?", Integer.class, txNo))
+        .isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT ftd_deposit_id FROM customer WHERE id=?", Long.class, c)).isNull();
+    String body = jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? AND event='E-41'", String.class, c);
+    assertThat(body).contains("100.00").doesNotContain(txNo);
+
+    FakeTopUp.Callback again = TOPUP.redeliver(rev);
+    Map<String, Object> dup = callback.handle(again.body(), again.headers());
+    assertThat(dup.get("reversed")).isEqualTo(false);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no=?", Integer.class, txNo)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM perf_event WHERE source_id=? AND event_type LIKE '%REVERSED'", Integer.class, txNo))
+        .isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-41'", Integer.class, c)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
+        .as("重复冲正后余额仍不变").isEqualByComparingTo("100.00");
+    assertThat(jdbc.queryForObject("SELECT ftd_deposit_id FROM customer WHERE id=?", Long.class, c)).isNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger wl JOIN wallet w ON w.id=wl.wallet_id WHERE w.customer_id=?",
+        Integer.class, c)).as("重复冲正后流水仍不变").isEqualTo(ledgerBefore);
+  }
+
+  @Test
+  @DisplayName("补漏扫描：TopUP 有、crm 没有 → 只记一条 TOPUP_MISSING（服务器日用到账时刻）；连跑两轮行数不变，不入账、不动钱包")
+  void reconScanRecordsMissingOnce() {
+    long bookedCustomer = newCustomer("TRC20");
+    FakeTopUp.Callback booked = TOPUP.deposit("tron", address(bookedCustomer, "TRC20"), "10.00").orElseThrow();
+    callback.handle(booked.body(), booked.headers());
+    BigDecimal walletBefore = jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, bookedCustomer);
+    long c = newCustomer("TRC20");
+    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "88.00").orElseThrow();
+    FakeTopUp.Deposit missing = TOPUP.deposits.get(TOPUP.deposits.size() - 1);
+    String refNo = String.valueOf(missing.id());
+    assertThat(cb.eventId()).as("到账事件号是 evt_…，不是到账编号").startsWith("evt_").isNotEqualTo(refNo);
+    scan.run();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type='TOPUP_MISSING'", Integer.class,
+        bookedCustomer)).as("已入账的到账不能被扫描成缺失").isZero();
+    Map<String, Object> diff = jdbc.queryForMap("SELECT server_day, diff_type, ref_no, customer_id, fund_tx_id, party_amount FROM recon_diff WHERE ref_no=?",
+        refNo);
+    assertThat(diff.get("diff_type")).isEqualTo("TOPUP_MISSING");
+    assertThat(((Number) diff.get("customer_id")).longValue()).isEqualTo(c);
+    assertThat(diff.get("fund_tx_id")).isNull();
+    assertThat((BigDecimal) diff.get("party_amount")).isEqualByComparingTo("88.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).isZero();
+    scan.run();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE ref_no=?", Integer.class, refNo)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT seen_count FROM recon_diff WHERE ref_no=?", Integer.class, refNo)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger wl JOIN wallet w ON w.id=wl.wallet_id WHERE w.customer_id=?", Integer.class, c))
+        .as("扫描不加钱、不写流水").isZero();
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, bookedCustomer))
+        .as("扫描不动已有钱包").isEqualByComparingTo(walletBefore);
+  }
+
+  @Test
+  @DisplayName("到账事件号 evt_… 与到账编号不同：冲正按（链、交易哈希）找原单，已入账的到账不被扫描成缺失")
+  void eventIdDiffersFromDepositId() {
+    long c = newCustomer("TRC20");
+    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "12.00").orElseThrow();
+    FakeTopUp.Deposit d = TOPUP.deposits.get(0);
+    assertThat(cb.eventId()).as("到账事件号是 evt_…").startsWith("evt_");
+    assertThat(cb.eventId()).as("事件号和到账编号不同").isNotEqualTo(String.valueOf(d.id()));
+    callback.handle(cb.body(), cb.headers());
+    scan.run();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type='TOPUP_MISSING'", Integer.class, c))
+        .as("已入账的到账按链 + 交易哈希对上，不记缺失").isZero();
+    FakeTopUp.Callback rev = TOPUP.reverseDeposit(d, "reorg");
+    assertThat(rev.body()).contains("\"deposit_id\":\"" + d.id() + "\"");
+    assertThat(callback.handle(rev.body(), rev.headers()).get("reversed")).isEqualTo(true);
+    long fundId = jdbc.queryForObject("SELECT id FROM fund_tx WHERE provider_event_id=?", Long.class, cb.eventId());
+    assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id=?", Boolean.class, fundId)).isTrue();
+  }
+
+  @Test
+  @DisplayName("补漏扫描跨日：D 日到账、D+1 日扫描，server_day 是 D")
+  void reconScanUsesDepositServerDay() {
+    long c = newCustomer("TRC20");
+    String customerNo = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c);
+    LocalDate d = ServerTime.serverDay(Instant.now()).minusDays(1);
+    Instant at = ServerTime.dayStartUtc(d).plusSeconds(3600);
+    long id = 8_000_000_000L + (System.nanoTime() % 1_000_000_000L);
+    String txid = "0x-cross-day-" + id;
+    TOPUP.deposits.add(new FakeTopUp.Deposit(id, customerNo, "tron", address(c, "TRC20"), txid, new BigDecimal("5.00"), BigDecimal.ZERO, at));
+    scan.run();
+    Map<String, Object> diff = jdbc.queryForMap(
+        "SELECT DATE_FORMAT(server_day,'%Y-%m-%d') AS day, diff_type, party_amount FROM recon_diff WHERE ref_no=?", String.valueOf(id));
+    assertThat(diff.get("diff_type")).isEqualTo("TOPUP_MISSING");
+    assertThat(diff.get("day")).isEqualTo(d.toString());
+    assertThat((BigDecimal) diff.get("party_amount")).isEqualByComparingTo("5.00");
+  }
+
+  @Test
+  @DisplayName("补漏扫描登记进调度器：默认 6 小时一轮、启动后 60 秒内第一轮")
+  void reconScanIsScheduled() throws Exception {
+    Scheduled s = TopUpReconScan.class.getMethod("run").getAnnotation(Scheduled.class);
+    assertThat(s.fixedDelayString()).isEqualTo("${crm.payment.recon.scan-ms:21600000}");
+    assertThat(s.initialDelayString()).isEqualTo("${crm.payment.recon.scan-initial-delay-ms:60000}");
+    boolean registered = ctx.getBeansOfType(org.springframework.scheduling.config.ScheduledTaskHolder.class).values().stream()
+        .flatMap(h -> h.getScheduledTasks().stream())
+        .anyMatch(t -> t.getTask().getRunnable().toString().contains("TopUpReconScan"));
+    assertThat(registered).as("容器里登记了 TopUpReconScan#run").isTrue();
+  }
+
 }

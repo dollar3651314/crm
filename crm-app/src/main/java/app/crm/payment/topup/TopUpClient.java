@@ -70,6 +70,12 @@ public class TopUpClient {
     }
   }
 
+  /** 某客户在 TopUP 的到账列表（补漏扫描用；items[].id 就是回调事件号） */
+  public JsonNode deposits(String customerId) {
+    return call("GET", "/api/v1/deposits?customer_id=" + java.net.URLEncoder.encode(customerId, java.nio.charset.StandardCharsets.UTF_8), null,
+        "deposits-" + customerId + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+  }
+
   /** 从客户视图里取某条链的地址 */
   public String addressOf(JsonNode customer, String crmChain) {
     String provider = providerChain(crmChain);
@@ -85,7 +91,7 @@ public class TopUpClient {
   private JsonNode call(String method, String path, Map<String, ?> body, String idem) {
     if (baseUrl.isEmpty()) throw new BizException(503, "TOPUP_URL_MISSING", "TopUP 地址未配置");
     if (apiKey.isEmpty() || secret.isEmpty()) throw new BizException(503, "TOPUP_KEY_MISSING", "TopUP 密钥未配置");
-    String raw = json.writeValueAsString(body);
+    String raw = body == null ? "" : json.writeValueAsString(body);
     String ts = String.valueOf(clock.instant().getEpochSecond());
     String sig = TopUpSigner.signRequest(secret, ts, method, path, raw);
     try {
