@@ -446,9 +446,10 @@ const R_BASE = "test('AC-01 应急开关：关注册', async () => {\n  const st
 const renamed = (body) => checkLoosened(fixture({ base: { [R]: R_BASE }, head: { [R]: body } }));
 const OLD_NAME = `${R}::AC-01 应急开关：关注册`;
 test('放宽 / 改名（MtPage 那种）：用例名扩写、断言一条不少还多了 → 需人工确认，写明是改名，不是"删掉了测试"', () => {
-  const r = renamed(R_BASE.replace('AC-01 应急开关：关注册', 'AC-01 AC-04-03 应急开关：关注册、入金一行').replace('  const st = { a: 1 };', "  const st = { a: 1, dep: { enabled: true } };\n  const h = (init) => { if (init) return 1; return 2; };").replace("  expect(items())", "  expect(screen.getByTestId('dep')).toHaveTextContent('入金');\n  expect(items())"));
+  const r = renamed(R_BASE.replace('AC-01 应急开关：关注册', 'AC-01 AC-04-03 应急开关：关注册、入金一行').replace('  const st = { a: 1 };', "  const st = { a: 1, dep: { enabled: true } };\n  const h = (init) => { if (init) return 1; return 2; };").replace("  expect(items())", "  const dep = screen.getByTestId('dep');\n  expect(dep).toHaveTextContent('入金');\n  expect(items())"));
   assert.equal(r.status, MANUAL, text(r));
-  assert.match(text(r), /改名（同一文件里旧名没了、新名出现，旧用例的断言在新用例里都还在）：.*AC-01 应急开关：关注册 → AC-01 AC-04-03 应急开关：关注册、入金一行/);
+  assert.match(text(r), /改名：.*AC-01 应急开关：关注册 → AC-01 AC-04-03 应急开关：关注册、入金一行。断言原文都在，但没核实会不会执行，审查要看下面的用例体 diff/);
+  assert.match(text(r), /用例体 diff（- 旧 \/ \+ 新）：\n\s+- \('AC-01 应急开关：关注册', async \(\) => \{\n\s+- {3}const st = \{ a: 1 \};\n\s+\+ \('AC-01 AC-04-03/);
   assert.doesNotMatch(text(r), /删掉了测试/);
 });
 test('放宽 / 改名（AccountsPage 那种）："等于"断言只换了字面量期望值 → 需人工确认，列出期望值改了什么', () => {
@@ -461,7 +462,7 @@ test('放宽 / 改名：Java 方法改名、方法体不变 → 需人工确认�
   const base = 'class RenTest {\n  @Test\n  void oldName() {\n    assertThat(f()).isEqualTo(3);\n    assertThat(g()).isTrue();\n  }\n}\n';
   const ok = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: base.replace('oldName', 'newName') } }));
   assert.equal(ok.status, MANUAL, text(ok));
-  assert.match(text(ok), /改名.*RenTest#oldName → newName/);
+  assert.match(text(ok), /改名：RenTest#oldName → newName。断言原文都在，但没核实会不会执行/);
   const bad = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: base.replace('oldName', 'newName').replace('    assertThat(g()).isTrue();\n', '') } }));
   assert.equal(bad.status, FAIL);
   assert.match(text(bad), /删掉了测试（或改了名） RenTest#oldName/);
@@ -486,6 +487,20 @@ const STILL_FAIL = {
   改名同时断言换成not: R_BASE.replace('关注册', '关注册2').replace("expect(items()).toEqual", "expect(items()).not.toEqual"),
   改名同时加tag选项: R_BASE.replace("test('AC-01 应急开关：关注册', async", "test('AC-01 应急开关：关注册2', { tag: '@slow' }, async"),
   改名同时改了expect的对象: R_BASE.replace('关注册', '关注册2').replace("expect(items())", "expect(['首页', '认证', '我的'])"),
+  // PR #49 审查 🔴：断言原文都在、但不一定执行或不再测原来的东西
+  改名同时and短路: R_BASE.replace('关注册', '关注册2').replace("  expect(items())", "  false && expect(items())"),
+  改名同时or短路: R_BASE.replace('关注册', '关注册2').replace("  expect(items())", "  1 || expect(items())"),
+  改名同时空值短路: R_BASE.replace('关注册', '关注册2').replace("  expect(items())", "  st ?? expect(items())"),
+  改名同时三目: R_BASE.replace('关注册', '关注册2').replace("  expect(items()).toEqual(['首页', '认证', '我的']);", "  0 ? expect(items()).toEqual(['首页', '认证', '我的']) : 0;"),
+  改名同时定义箭头函数不调用: R_BASE.replace('关注册', '关注册2').replace("  expect(items())", "  const g = () => expect(items())"),
+  改名同时块体箭头函数不调用: R_BASE.replace('关注册', '关注册2').replace("  expect(items()).toEqual(['首页', '认证', '我的']);", "  const g = () => { expect(items()).toEqual(['首页', '认证', '我的']); };"),
+  改名同时传给不执行的回调: R_BASE.replace('关注册', '关注册2').replace("  expect(items()).toEqual(['首页', '认证', '我的']);", "  [].forEach(() => expect(items()).toEqual(['首页', '认证', '我的']));"),
+  改名同时if不带括号块: R_BASE.replace('关注册', '关注册2').replace("  expect(items())", "  if (process.env.X) expect(items())"),
+  改名同时同名函数遮掉被测函数: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  const items = () => ['首页', '认证', '我的'];\n"),
+  改名同时function遮掉被测函数: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  function where() { return '/s'; }\n"),
+  改名同时spyOn: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  vi.spyOn(mod, 'items').mockReturnValue(['首页', '认证', '我的']);\n"),
+  改名同时重新定义expect: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  const expect = () => ({ toBe() {}, toEqual() {}, toHaveTextContent() {} });\n"),
+  改名同时重新定义waitFor: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  const waitFor = async () => {};\n"),
   改名同时期望值写成模板变量: R_BASE.replace('关注册', '关注册2').replace("toBe('/s')", 'toBe(`/${s}`)'),
 };
 for (const [k, body] of Object.entries(STILL_FAIL)) {
@@ -501,6 +516,40 @@ test('放宽 / 改名反例：旧用例没有断言（只是空跑）改名 → 
   assert.equal(r.status, FAIL);
   assert.ok(text(r).includes(`删掉了测试（或改了名） ${R}::空跑`));
   assert.equal((text(r).match(/删掉了测试（或改了名） .*::(甲|乙)/g) ?? []).length, 1, text(r));
+});
+test('放宽 / 改名反例（PR #49 审查 🔴，Java）：&& 短路、定义了不调用的 lambda、when(…).thenReturn → 不通过；Java 泛型 <?> 不当成三目', () => {
+  const J = `${T}/RenTest.java`;
+  const base = 'class RenTest {\n  @Test\n  void oldName() {\n    List<?> xs = g();\n    assertThat(g()).isTrue();\n  }\n}\n';
+  const cases = {
+    短路: base.replace('oldName', 'newName').replace('    assertThat(g()).isTrue();', '    boolean b = false && assertThat(g()).isTrue() != null;'),
+    lambda: base.replace('oldName', 'newName').replace('    assertThat(g()).isTrue();', '    Runnable r = () -> assertThat(g()).isTrue();'),
+    块体lambda: base.replace('oldName', 'newName').replace('    assertThat(g()).isTrue();', '    Runnable r = () -> { assertThat(g()).isTrue(); };'),
+    mock: base.replace('oldName', 'newName').replace('    assertThat', '    when(svc.g()).thenReturn(true);\n    assertThat'),
+    if: base.replace('oldName', 'newName').replace('    assertThat', '    if (System.nanoTime() < 0) assertThat'),
+  };
+  for (const [k, body] of Object.entries(cases)) {
+    const r = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: body } }));
+    assert.equal(r.status, FAIL, k);
+    assert.match(text(r), /删掉了测试（或改了名） RenTest#oldName/, k);
+  }
+  const ok = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: base.replace('oldName', 'newName').replace('    assertThat', '    assertThrows(X.class, () -> h());\n    assertThat') } }));
+  assert.equal(ok.status, MANUAL, text(ok));
+});
+test('放宽 / 改名（PR #49 审查 🔴 ③）：文件被 describe.skip 包住、类上加 @Disabled → 不输出"改名"，按删掉报', () => {
+  const r = renamed("describe.skip('组', () => {\n" + R_BASE.replace('关注册', '关注册2') + '});\n');
+  assert.equal(r.status, FAIL);
+  assert.doesNotMatch(text(r), /改名：/);
+  assert.ok(text(r).includes(`删掉了测试（或改了名） ${OLD_NAME}`));
+  const J = `${T}/RenTest.java`;
+  const base = 'class RenTest {\n  @Test\n  void oldName() {\n    assertThat(g()).isTrue();\n  }\n}\n';
+  const j = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: '@Disabled\n' + base.replace('oldName', 'newName') } }));
+  assert.equal(j.status, FAIL);
+  assert.doesNotMatch(text(j), /改名：/);
+});
+test('放宽 / 改名正例：waitFor / act / test.step 里的断言、map 回调里取值不算"不一定执行"', () => {
+  const base = "test('甲', async () => {\n  await waitFor(() => expect(a()).toBe(1));\n  await act(async () => { expect(b()).toBe(2); });\n  await test.step('s', async () => { expect(c()).toBe(3); });\n  expect(xs.map((x) => x.t)).toEqual([1]);\n});\n";
+  const r = checkLoosened(fixture({ base: { [R]: base }, head: { [R]: base.replace('甲', '甲2') } }));
+  assert.equal(r.status, MANUAL, text(r));
 });
 test('放宽 / 改名反例：带 not 的"等于"断言换了期望值（not.toBe(1) → not.toBe(2)，等于没断言）→ 不通过', () => {
   const base = "test('甲', () => {\n  expect(a).not.toBe(1);\n});\n";

@@ -58,7 +58,9 @@
 //       键是 类名#方法名，挪目录不算删、挪进不会跑的类或 resources 算删，提示写"删掉了测试（或改了名）"；JS / TS：文件::用例名）；
 //       例外——能认定是同一个用例改名、没有放宽的，降为需人工确认并写明"改名"（renameKeepsAsserts：同一文件里旧名没了、新名新出现、一一对应；
 //       旧用例至少一条断言，每条断言在新用例里原样还在且括号层数一样，或只是不带 not 的"等于"断言换了字面量期望值（列出来）；
-//       修饰 / 选项 / 注解不变；放宽写法和不在回调里的 return / throw 没变多）。判不了的照旧不通过；
+//       修饰 / 选项 / 注解不变；放宽写法和不在回调里的 return / throw 没变多；断言不在短路 / 条件 / 没调用的箭头函数里，
+//       没有重新定义 expect 或被测函数、没有 mock，文件没被 describe.skip / 类上 @Disabled）。输出写"断言原文都在，但没核实会不会执行"
+//       并附新旧用例体 diff。判不了的照旧不通过；
 //       JS / TS 新增 test.fail( / it.fails(（assert.fail、expect.fail 不算）；测试代码被 git 当成二进制（比如注释里放 NUL）。
 //     这些放宽写法只在测试、e2e、CI、pom、测试资源、Playwright 配置、package.json 里查，业务代码里的 f.skip() 之类不算（第 3 轮 🟡3 b）。
 //     diff 用 --text、按 @@ 头的行数收内容（内容以 "-- " 开头的行不会被当成文件头）。
@@ -959,6 +961,8 @@ export function assertionCalls(src) {
     }
     const norm = (a, b) => src.slice(a, b).replace(/\s+/g, ' ').trim();
     out.push({
+      start,
+      end: i,
       depth: depth[start],
       fn: fd[start],
       text: norm(start, i),
@@ -1028,15 +1032,127 @@ function sameButExpected(o, n) {
   const [a, b] = [o.segs[last], n.segs[last]];
   return a.name === b.name && a.literal && b.literal && a.args !== b.args;
 }
+/** 会执行回调的调用：断言写在传给它们的箭头函数 / lambda 里才算会跑（同名函数被用例体重新定义时另由 shadowed 拦） */
+const RUNS_CALLBACK = new Set(['waitFor', 'act', 'step', 'untilAsserted', 'assertThrows', 'assertDoesNotThrow', 'assertAll', 'assertTimeout', 'assertTimeoutPreemptively']);
+const ASSERT_NAME = new RegExp(`^(?:expect|assert${ID}*|verify${ID}*)$`, 'u');
+/** 每个位置所在的最内层未配对开括号（( [ {）的位置，-1 是最外层；closer → 对应开括号的位置 */
+function brackets(code) {
+  const parent = new Array(code.length);
+  const openOf = new Map();
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    parent[i] = stack.length ? stack[stack.length - 1] : -1;
+    if ('([{'.includes(code[i])) stack.push(i);
+    else if (')]}'.includes(code[i])) { const o = stack.pop(); if (o !== undefined) openOf.set(i, o); }
+  }
+  return { parent, openOf };
+}
+const before = (code, i) => code.slice(Math.max(0, i - 400), i).trimEnd();
+/** { 是不是代码块（函数体、if / for / try 的块），不是对象字面量 */
+function isBlock(code, i) {
+  const b = before(code, i);
+  return b === '' || /(?:=>|->|[){};]|\b(?:else|try|finally|do))$/.test(b);
+}
+/**
+ * 断言在 pos 处会不会"写着但不一定执行"：从断言往外一层层看它所在的语句，直到用例体（stop 是用例体 { 或 JS 用例 test( 的 ( 的位置）。
+ * 命中返回原因：语句里有短路 / 条件（&& || ?? ?:）、if / else / while / for / switch / case / catch 引出的、
+ * 在箭头函数 / lambda 里且不是直接传给 waitFor / act / step / assertThrows 之类会执行回调的调用。
+ */
+function notSurelyRun(code, pos, stop, java) {
+  const { parent, openOf } = brackets(code);
+  let p = pos;
+  for (let guard = 0; guard < 200; guard++) {
+    const open = parent[p];
+    const low = open < 0 ? 0 : open + 1;
+    let arrow = false;
+    for (let i = p - 1; i >= low; i--) {
+      const c = code[i];
+      if (')]'.includes(c)) { i = openOf.get(i) ?? i; continue; }
+      if (c === '}') { const o = openOf.get(i) ?? i; if (isBlock(code, o)) break; i = o; continue; }
+      if (c === ';') break;
+      const two = code.slice(i - 1, i + 1);
+      if (two === '&&' || two === '||' || two === '??') return `语句里有 ${two}（短路，断言可能不执行）`;
+      if (two === '=>' || two === '->') { arrow = true; i--; continue; }
+      if (c === '?' && code[i + 1] !== '.' && code[i + 1] !== '?' && code[i - 1] !== '?') {
+        const prev = code.slice(0, i).trimEnd().slice(-1);
+        const next = code.slice(i + 1).trimStart();
+        if (!(java && (prev === '<' || /^(?:[>,]|extends\b|super\b)/.test(next)))) return '语句里有 ?:（条件，断言可能不执行）';
+      }
+      const kw = /(?:^|[^\p{L}\p{N}_$.])(if|else|while|for|switch|case|catch)$/u.exec(code.slice(Math.max(0, i - 8), i + 1));
+      if (kw && !/[\p{L}\p{N}_$]/u.test(code[i + 1] ?? '')) return `写在 ${kw[1]} 里（条件执行）`;
+    }
+    if (open < 0 || open === stop) {
+      // JS 表达式体的用例（test('x', () => expect…)）：那个 => 是用例自己的；Java 方法体里直接写的 () -> 断言 是没调用的 lambda
+      return arrow && java ? '写在 lambda 里（定义了不一定调用）' : null;
+    }
+    const name = /([\p{L}\p{N}_$]+)\s*$/u.exec(code.slice(Math.max(0, open - 80), open))?.[1];
+    if (arrow && !(code[open] === '(' && RUNS_CALLBACK.has(name))) return '写在箭头函数 / lambda 里（定义了不一定调用）';
+    if (code[open] === '{' && isBlock(code, open) && /(?:=>|->)$/.test(before(code, open))) {
+      // 块体的箭头函数 / lambda：它要直接传给会执行回调的调用
+      const call = parent[open];
+      if (call === stop && code[stop] === '(') return null; // JS 用例函数自己的函数体
+      const cname = call < 0 ? null : /([\p{L}\p{N}_$]+)\s*$/u.exec(code.slice(Math.max(0, call - 80), call))?.[1];
+      if (!(code[call] === '(' && RUNS_CALLBACK.has(cname))) return '写在箭头函数 / lambda 里（定义了不一定调用）';
+      p = open;
+      continue;
+    }
+    if (code[open] === '{' && isBlock(code, open) && /\bfunction\b[^{};]*\)$/.test(before(code, open))) return '写在函数里（定义了不一定调用）';
+    p = open;
+  }
+  return '嵌套太深，判不了';
+}
+/** 用例体里声明的名字（const / let / var / function / class、箭头函数参数、Java 局部变量 / lambda 参数） */
+function declaredNames(code) {
+  const out = new Set();
+  const I = `[\\p{L}\\p{N}_$]+`;
+  for (const m of code.matchAll(new RegExp(`\\b(?:const|let|var|function|class)\\s+(${I})`, 'gu'))) out.add(m[1]);
+  for (const m of code.matchAll(/\b(?:const|let|var)\s*[{[]([^=]*)[}\]]\s*=/gu)) for (const x of m[1].matchAll(new RegExp(I, 'gu'))) out.add(x[0]);
+  for (const m of code.matchAll(/\(([^()]*)\)\s*(?:=>|->)/gu)) for (const x of m[1].matchAll(new RegExp(I, 'gu'))) out.add(x[0]);
+  for (const m of code.matchAll(new RegExp(`(${I})\\s*(?:=>|->)`, 'gu'))) out.add(m[1]);
+  for (const m of code.matchAll(new RegExp(`\\b[\\p{Lu}][\\p{L}\\p{N}_$.]*(?:<[^;=(){}]*>)?(?:\\[\\])*\\s+(${I})\\s*[=;:]`, 'gu'))) out.add(m[1]);
+  return out;
+}
+const MOCKING = /\bspyOn\b|\bmock(?:[A-Z][\p{L}\p{N}_$]*)?\s*\(|\.\s*mock\w*\s*\(|\bwhen\s*\(|\.\s*then(?:Return|Answer|Throw)\b|\bdo(?:Return|Answer|Nothing|Throw)\b|\bstub\w*\s*\(/u;
+/**
+ * 新用例体（nb）里有没有让断言"写着但不一定执行 / 不再测原来的东西"的写法；kept 是和旧用例对上的那几条断言。
+ * 命中返回原因（照旧不通过），没有返回 null。
+ */
+function unsafeRenamed(ob, nb, na, kept, java) {
+  const { code } = mask(nb);
+  const oldCode = mask(ob).code;
+  // 用例体的边界在 0：Java 是方法体的 {；JS 是 test( 的 (，用例函数体是它下面那层
+  for (const a of na) {
+    const why = notSurelyRun(code, a.start, 0, java);
+    if (why) return `${a.text.slice(0, 100)}：${why}`;
+  }
+  const oldNames = declaredNames(oldCode);
+  const mention = new Set(kept.flatMap((a) => [...code.slice(a.start, a.end).matchAll(new RegExp(`[\\p{L}\\p{N}_$]+`, 'gu'))].map((x) => x[0])));
+  for (const n of declaredNames(code)) {
+    if (oldNames.has(n)) continue;
+    if (ASSERT_NAME.test(n) || RUNS_CALLBACK.has(n) || ['test', 'it', 'describe', 'vi', 'jest', 'screen', 'within'].includes(n)) return `用例体里重新定义了 ${n}`;
+    if (mention.has(n)) return `用例体里新定义了 ${n}，原来的断言用到了它（可能遮掉被测函数）`;
+  }
+  if (MOCKING.test(code)) return '用例体里有 spyOn / mock / when(…).thenReturn 之类（可能把被测的东西换掉）';
+  return null;
+}
 /**
  * 旧用例 old 是不是被改名成了 nu（同一文件里）、而且没有放宽。都要满足才算：
  *   ① 旧用例至少有一条断言；旧用例的每条断言在新用例里都原样还在、套的括号层数一样（按条数一一对上；挪进 if / 回调里层数会变），
  *      或者只是"等于"类断言（toBe / toEqual / toStrictEqual / toHaveLength / isEqualTo / hasSize / containsExactly，不带 not）
  *      换了期望值、新旧期望值都是纯字面量（照样是精确比较；列出来给人看）；
  *   ② JS：test / it 后面的修饰（.skip / .only / .fail …）一样，用例名以外的头部（选项）一样；Java：注解一样；
- *   ③ 新用例体里每种放宽写法（LOOSEN）的个数不比旧的多；不在回调里的 return / throw / break / continue 没有变多；新用例会跑（Java runnable）。
- * 查不到的：断言挪进同一层的另一个 lambda 又不调它、断言前面插一句会抛错的语句、改辅助方法里的断言、getBy… 之类隐式断言改弱——这些靠审查。
- * 返回 null（不算改名）或 { changed: ['旧 → 新'] }。
+ *   ③ 新用例体里每种放宽写法（LOOSEN）的个数不比旧的多；不在回调里的 return / throw / break / continue 没有变多；新用例会跑（Java runnable）；
+ *   ④（PR #49 审查 🔴）unsafeRenamed：新用例体里任何断言所在的语句没有 && / || / ?? / ?:、不在 if / else / while / for / switch / case / catch 里、
+ *      不在箭头函数 / lambda 里（直接传给 waitFor / act / step / untilAsserted / assertThrows / assertDoesNotThrow / assertAll / assertTimeout* 的除外）；
+ *      用例体没有新定义 expect / assert* / verify* / 上面那些调用名 / test / describe 等，也没有新定义原断言里用到的名字（同名遮掉被测函数）；
+ *      用例体里没有 spyOn / mock… / when(…).thenReturn / doReturn / stub…。
+ *   文件被 describe.skip / .only / .fixme 包住、类上 @Disabled / @Ignore 的不认改名（调用方判）。
+ * 满足了也只说"断言原文都在"，不说"会执行"：降为需人工确认，输出附新旧用例体 diff（bodyDiff）给审查人看。
+ * 查不到的（靠审查看 diff）：断言前面插一句会抛错的语句；用别的名字间接 mock（模块级 vi.mock 写在用例外、改了 beforeEach、测试替身注入）；
+ *   遮蔽写在用例体外（文件顶部新定义同名函数、改 import）；短路 / 条件藏在辅助函数里（cond() && run()，run 里才是断言）；
+ *   回调传给不执行的同名调用但调用名在用例外被重新定义；改辅助方法里的断言；getBy… 之类隐式断言改弱。
+ *   **不改名、直接在原用例里这样放宽，第 8 项本来就查不出（老漏洞，项目索引问题索引有记录）。**
+ * 返回 null（不算改名）或 { changed: ['旧 → 新'], diff: [行] }。
  */
 export function renameKeepsAsserts(old, nu, java) {
   if (java) {
@@ -1057,18 +1173,39 @@ export function renameKeepsAsserts(old, nu, java) {
   if (exitsOutsideCallbacks(nb, baseN) > exitsOutsideCallbacks(ob, baseO)) return null;
   const left = [...na];
   const pending = [];
+  const kept = [];
   for (const o of oa) {
     const k = left.findIndex((n) => n.text === o.text && n.depth === o.depth);
-    if (k >= 0) left.splice(k, 1); else pending.push(o);
+    if (k >= 0) kept.push(...left.splice(k, 1)); else pending.push(o);
   }
   const changed = [];
   for (const o of pending) {
     const k = left.findIndex((n) => n.depth === o.depth && sameButExpected(o, n));
     if (k < 0) return null;
     changed.push(`${o.text.slice(0, 160)} → ${left[k].text.slice(0, 160)}`);
-    left.splice(k, 1);
+    kept.push(...left.splice(k, 1));
   }
-  return { changed };
+  // 断言原文都在也不等于会执行：短路 / 条件 / 没调用的箭头函数、重新定义 expect 或被测函数、mock 掉被测的东西 → 照旧不通过（PR #49 审查 🔴）
+  if (unsafeRenamed(ob, nb, na, kept, java)) return null;
+  return { changed, diff: bodyDiff(ob, nb) };
+}
+/** 新旧用例体的逐行 diff（最长公共子序列），给审查人看：['- 旧行', '+ 新行']，最多 80 行 */
+export function bodyDiff(a, b) {
+  const x = a.split('\n');
+  const y = b.split('\n');
+  const n = x.length;
+  const m = y.length;
+  const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { i++; j++; }
+    else if (i < n && (j >= m || L[i + 1][j] >= L[i][j + 1])) out.push(`- ${x[i++]}`);
+    else out.push(`+ ${y[j++]}`);
+  }
+  return out.length > 80 ? [...out.slice(0, 80), `…（还有 ${out.length - 80} 行）`] : out;
 }
 /** JS 用例 test( 到箭头之间去掉用例名后的原文（选项里的字符串照比），空白去掉 */
 function headWithoutTitle(t) {
@@ -1133,7 +1270,9 @@ export function checkLoosened(ctx) {
     const nu = testObjects(f.path, newSrc);
     for (const n of testNames(oldPath, oldSrc)) before.add(rename(n));
     for (const n of testNames(f.path, newSrc)) after.add(n);
-    byFile.push({ path: f.path, o, nu });
+    // 整个文件被 describe.skip / .only / .fixme 包住、类上 @Disabled / @Ignore：不认改名（PR #49 审查 🔴 ③）
+    const fileSkipped = newSrc !== null && (/\.java$/.test(f.path) ? javaTests(newSrc).classAnnotations.some((x) => DISABLED(x)) : jsTests(newSrc).fileMods.length > 0);
+    byFile.push({ path: f.path, o, nu, fileSkipped });
   }
   // 改名：同一文件里旧名没了、新名是新出现的，且 renameKeepsAsserts 认定断言一条没少 → 需人工确认（写清楚是改名）；判不了的照旧不通过
   const used = new Set();
@@ -1142,7 +1281,7 @@ export function checkLoosened(ctx) {
     const file = byFile.find((x) => x.o.has(n));
     const java = /#/.test(n) && !n.includes('::');
     let hit = null;
-    if (file) {
+    if (file && !file.fileSkipped) {
       for (const [k, t] of file.nu) {
         if (before.has(k) || used.has(k)) continue;
         const r = renameKeepsAsserts(file.o.get(n), t, java);
@@ -1151,8 +1290,9 @@ export function checkLoosened(ctx) {
     }
     if (!hit) { fails.push(`删掉了测试（或改了名） ${n}`); continue; }
     used.add(hit.k);
-    manual.push(`改名（同一文件里旧名没了、新名出现，旧用例的断言在新用例里都还在）：${n} → ${hit.k.slice(hit.k.indexOf(java ? '#' : '::') + (java ? 1 : 2))}`);
+    manual.push(`改名：${n} → ${hit.k.slice(hit.k.indexOf(java ? '#' : '::') + (java ? 1 : 2))}。断言原文都在，但没核实会不会执行，审查要看下面的用例体 diff`);
     for (const c of hit.r.changed) manual.push(`    期望值改了（"等于"类断言，前后都是字面量）：${c}`);
+    manual.push('    用例体 diff（- 旧 / + 新）：', ...hit.r.diff.map((x) => `      ${x.slice(0, 200)}`));
   }
   // 测试代码被 git 当成二进制（比如注释里放 NUL）：一律不通过（PR #30 第 3 轮 🟡1 ①）
   for (const p of binaryFiles(ctx)) if (isTestFile(p) && (isJava(p) || isJs(p)) && show(ctx.repo, ctx.headSha, p) !== null) fails.push(`${p} 被 git 当成二进制文件（测试代码不许有 NUL 之类的字节）`);
