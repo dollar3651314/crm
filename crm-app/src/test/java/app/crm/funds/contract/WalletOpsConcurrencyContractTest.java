@@ -20,7 +20,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
 
 /** 契约 A：同一钱包 8 线程 × 5 轮真并发，不丢更新、不超冻（技术方案 5.3"锁钱包行"）。我方写，外包原样放进仓库、不许改。 */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-wallet-a-concurrency")
 @ActiveProfiles("test")
 class WalletOpsConcurrencyContractTest extends WalletContractSupport {
   static final int THREADS = 8;
