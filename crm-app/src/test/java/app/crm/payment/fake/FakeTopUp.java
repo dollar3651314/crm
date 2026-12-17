@@ -124,6 +124,7 @@ public final class FakeTopUp implements AutoCloseable {
   public final Map<String, Map<String, String>> customers = new ConcurrentHashMap<>();
   public final Map<String, Withdrawal> withdrawals = new ConcurrentHashMap<>();
   public final List<Deposit> deposits = new CopyOnWriteArrayList<>();
+  private final Map<Long, String> depositEvents = new ConcurrentHashMap<>();
   public final List<Callback> pending = new CopyOnWriteArrayList<>();
   /** 收到的请求（方法 + 路径），测试核对"只提交了一次"等 */
   public final List<String> requests = new CopyOnWriteArrayList<>();
@@ -174,6 +175,7 @@ public final class FakeTopUp implements AutoCloseable {
     customers.clear();
     withdrawals.clear();
     deposits.clear();
+    depositEvents.clear();
     pending.clear();
     requests.clear();
     idem.clear();
@@ -237,7 +239,10 @@ public final class FakeTopUp implements AutoCloseable {
     data.put("credited", money(amt));
     data.put("order_no", null);
     data.put("time", d.time().toString());
-    return Optional.of(emit("deposit", data));
+    // 到账事件号 = TopUP 的到账 id：补漏扫描按 deposits[].id 对 fund_tx.provider_event_id
+    Callback cb = emit("deposit", String.valueOf(d.id()), data);
+    depositEvents.put(d.id(), cb.eventId());
+    return Optional.of(cb);
   }
 
   /**
@@ -274,6 +279,11 @@ public final class FakeTopUp implements AutoCloseable {
   /** 生成一个签好名的回调，交给接收方或者攒起来 */
   public Callback emit(String type, Object data) {
     String id = "evt_" + TopUpSigner.signCallback("evt", String.valueOf(seq.incrementAndGet()), type).substring(0, 16);
+    return emit(type, id, data);
+  }
+
+  /** 指定事件号发一个回调（到账要用 TopUP 的到账 id 当事件号） */
+  public Callback emit(String type, String id, Object data) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("id", id);
     payload.put("type", type);
@@ -332,7 +342,7 @@ public final class FakeTopUp implements AutoCloseable {
     deposits.remove(d);
     available = available.subtract(d.amount());
     Map<String, Object> data = new LinkedHashMap<>();
-    data.put("deposit_id", String.valueOf(d.id()));
+    data.put("deposit_id", depositEvents.getOrDefault(d.id(), String.valueOf(d.id())));
     data.put("customer_id", d.customerId());
     data.put("chain", d.chain());
     data.put("txid", d.txid());
