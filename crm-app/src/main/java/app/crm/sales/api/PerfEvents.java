@@ -12,6 +12,13 @@ public interface PerfEvents {
   String DEPOSIT = "DEPOSIT";
   /** 首次入金：source_id = 入金单号（冲正后 FTD 可以换成下一笔，R-04-13） */
   String FIRST_DEPOSIT = "FIRST_DEPOSIT";
+  /**
+   * 入金冲正（第 3 批 B3-4 登记；技术方案 7.7、说明书 R-04-13）：冲正那一刻写，amount = −被冲正那笔的入账金额，source_id = 被冲正的入金单号，
+   * 记给冲正那一刻的销售（{@code Customers.get(id).salesId()}）；同一笔重复冲正被唯一键挡住（返回 false）。
+   */
+  String DEPOSIT_REVERSED = "DEPOSIT_REVERSED";
+  /** 首次入金冲正（第 3 批 B3-4 登记）：被冲正的是当前 FTD（{@code Customers.clearFirstDeposit} 返回 true）时同一刻再写，amount、source_id 同 {@link #DEPOSIT_REVERSED} */
+  String FIRST_DEPOSIT_REVERSED = "FIRST_DEPOSIT_REVERSED";
 
   /**
    * 写一条业绩事件。同一 {@code (eventType, sourceId)} 已经有了（重放、补发）返回 false，不算错，也不改已有的那行；
@@ -22,7 +29,7 @@ public interface PerfEvents {
    * @param salesId 写入时客户的销售（之后不改，7.7）；待分配池里的客户为 null
    * @param teamId 写入时销售的团队；还没有团队时为 null
    * @param eventAt 事件时刻（入金 = 到账时刻），写 {@code event_mt5_utc}，并按它算 {@code server_day}
-   * @param amount 金额（入金 = 实付入账金额，到分）
+   * @param amount 金额（入金 = 实付入账金额，到分；冲正两类是负数）
    */
   boolean record(String eventType, String sourceId, long customerId, Long salesId, Long teamId, Instant eventAt, BigDecimal amount);
 }

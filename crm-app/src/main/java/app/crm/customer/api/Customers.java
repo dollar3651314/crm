@@ -82,7 +82,7 @@ public interface Customers {
   /**
    * 记首次入金（技术方案 5.7"第一次入金：同一事务（先锁客户行）在 {@code ftd_deposit_id} 为空时写它和 {@code ftd_at_utc}"；第 3 批 B3-3 登记）。
    * 先锁客户行，再只在 {@code ftd_deposit_id IS NULL} 时写这两列；返回 true = 这笔就是首次入金（调用方据此写首次入金业绩事件、发首次入金通知），
-   * false = 客户已经有首次入金，什么都没改。冲正清空 FTD 由 B3-4 另加方法，这里不管。
+   * false = 客户已经有首次入金，什么都没改。冲正清空 FTD 见 {@link #clearFirstDeposit}。
    *
    * <p><b>调用顺序</b>（回调入账同一个事务里，按全局锁顺序"客户行 → 钱包"）：{@link #lockForUpdate} → 建钱包 → 建入金单
    * → <b>本方法</b> → {@code WalletOps.credit}。本方法也锁客户行，所以一定要在 {@code credit}（锁钱包行）之前调，放在后面 {@code LockOrderTest} 规则 1 报逆序。
@@ -92,4 +92,18 @@ public interface Customers {
    * @param atUtc 到账时刻（UTC）
    */
   boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc);
+
+  /**
+   * 冲正掉首次入金时清空 FTD（技术方案 5.7"冲正掉 FTD 那一笔时两列清空，下一笔到账的入金成为新的 FTD"、7.7、说明书 R-04-13；第 3 批 B3-4 登记）。
+   * 先锁客户行，只在 {@code ftd_deposit_id = depositId} 时把 {@code ftd_deposit_id}、{@code ftd_at_utc} 清空；返回 true = 被冲正的就是当前 FTD
+   * （调用方据此再写一条"首次入金冲正"业绩事件），false = 这笔不是当前 FTD（或已经清过），什么都没改。不往回改冲正前已有的别的入金。
+   *
+   * <p><b>调用顺序</b>（冲正回调同一个事务里）：{@link #lockForUpdate} → {@code FundTxService.markReversed}（返回 false 说明已冲正过，到此为止）
+   * → <b>本方法</b> → {@code ReconDiffs.record}（"TopUP 冲正"）→ {@code PerfEvents.record}（入金冲正；本方法返回 true 时再写首次入金冲正）。
+   * 冲正不动钱、不锁钱包；本方法锁的是"客户行"层，同一事务里锁钱包（或更后面的层）之后再调，{@code LockOrderTest} 规则 1 报逆序。
+   * 必须在事务里调，否则抛 {@code IllegalTransactionStateException}；没有这个客户回 404。
+   *
+   * @param depositId 被冲正的入金单 id（{@code fund_tx.id}）
+   */
+  boolean clearFirstDeposit(long id, long depositId);
 }

@@ -125,9 +125,15 @@ public class CustomerRepo implements Customers {
     return jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL", atUtc, depositId, id) == 1;
   }
 
+  @Override
+  public boolean clearFirstDeposit(long id, long depositId) {
+    lockForUpdate(id);
+    return jdbc.update("UPDATE customer SET ftd_at_utc = NULL, ftd_deposit_id = NULL WHERE id = ? AND ftd_deposit_id = ?", id, depositId) == 1;
+  }
+
   private static void requireTx() {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-      throw new IllegalTransactionStateException("客户行加锁、记首次入金必须在调用方事务里调用");
+      throw new IllegalTransactionStateException("客户行加锁、记 / 清首次入金必须在调用方事务里调用");
     }
   }
 
