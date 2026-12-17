@@ -173,10 +173,10 @@ class LockOrderTest {
   }
 
   @Test
-  @DisplayName("规则 2 反例：锁了全局锁顺序里没有的表（wallet）")
+  @DisplayName("规则 2 反例：锁了全局锁顺序里没有的表（造的表名 unlisted_demo；B3-2 起 wallet 已登记成\"钱包\"层，不再拿它当反例）")
   void 未登记的表() {
-    String svc = "class Svc { Db db;\n @Transactional void entry() { db.query(\"SELECT w.id FROM wallet w WHERE w.id = ? FOR UPDATE OF w\"); }\n}\n";
-    one(run(svc), LockOrder.R_TABLE, "wallet", at(svc, "wallet"));
+    String svc = "class Svc { Db db;\n @Transactional void entry() { db.query(\"SELECT w.id FROM unlisted_demo w WHERE w.id = ? FOR UPDATE OF w\"); }\n}\n";
+    one(run(svc), LockOrder.R_TABLE, "unlisted_demo", at(svc, "unlisted_demo"));
   }
 
   @Test

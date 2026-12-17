@@ -273,7 +273,20 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(status().isConflict()); // 还没过 KYC
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_type = 'CUSTOMER' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
+    // B3-1 入金地址（外包门户接口，我方补登记）：没登录 401、链不对 400、还没认证 409 KYC_REQUIRED
+    err("GET /api/portal/deposit/address", null, getAs("/api/portal/deposit/address?chain=TRC20")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=XRP", sessionIb)).andExpect(status().isBadRequest());
+    err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=TRC20", sessionIb)).andExpect(status().isConflict());
     customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
+    // 认证后：TRC20 先放一个已有地址（测试里没配 TopUP，不去取），正常回应照样扫；ERC20 没有地址、要去 TopUP 取 → 502，出错回应也扫
+    String depAddr = "T" + java.util.stream.IntStream.range(0, 33)
+        .mapToObj(i -> String.valueOf("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".charAt(java.util.concurrent.ThreadLocalRandom.current().nextInt(49))))
+        .collect(java.util.stream.Collectors.joining());
+    jdbc.update("INSERT INTO deposit_address (customer_id, chain, address, provider, created_at) VALUES (?, 'TRC20', ?, 'TOPUP', UTC_TIMESTAMP(3))", ib, depAddr);
+    call("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=TRC20", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.address").value(depAddr));
+    err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=ERC20", sessionIb)).andExpect(status().is5xxServerError());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM deposit_address WHERE customer_id = ? AND chain = 'ERC20'", Long.class, ib)).as("TopUP 取不到：不落库").isZero();
     // 测试里没配网关地址 = MT5 连接断开：开户暂停中、不建单（R-03-03、AC-03-06，第 2 批开户缺口起；以前是建单后按"确定没发出"退回），照样扫回应
     err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
         .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MT_OPEN_PAUSED"));
