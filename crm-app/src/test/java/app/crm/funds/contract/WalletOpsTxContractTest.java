@@ -14,7 +14,7 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 契约 A：事务规矩（WalletOps 文档第 1～3 条）。我方写，外包原样放进仓库、不许改。 */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-wallet-a-tx")
 @ActiveProfiles("test")
 class WalletOpsTxContractTest extends WalletContractSupport {
 

@@ -11,7 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 /** 契约 A：六个函数的每个分支（技术方案 5.3）。我方写，外包原样放进仓库、不许改。 */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-wallet-a")
 @ActiveProfiles("test")
 class WalletOpsContractTest extends WalletContractSupport {
 
