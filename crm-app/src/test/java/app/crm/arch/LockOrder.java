@@ -146,6 +146,8 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // 第 3 批 B3-2 登记（项目地图第 34 条外包 85f9114 已按这个位置写）：技术方案 5.5 续"钱包行 → 出金单 → 审批单 → 挂起原因行"，5.7 第一次入金"先锁客户行"，所以在客户行之后、审批单之前
+      new Level("钱包", Set.of("wallet")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
       new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend")),
