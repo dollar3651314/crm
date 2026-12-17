@@ -22,8 +22,10 @@
 //   1 基线：merge-base(head, base) 必须等于 base 的最新提交；否则"基于旧 staging，先 rebase"，列落后的提交数。
 //   2 已有检查全部重跑：先查 head（git ls-tree -r）：有任何符号链接（模式 120000）、任何路径里有 node_modules、分叉点 → head 改到了 scripts/，
 //     就直接不通过、不跑（写明原因）。否则在 head 的临时 worktree 里把 scripts/ 整个换成 base 的版本，scripts/node_modules 每次都链接到
-//     运行预检的检出里我方装好的依赖，按 CI basic 的参数跑 base 上每一个 scripts/check-*.mjs（check-coverage 照 CI 走 scripts/ci-coverage.sh --static，
-//     它固定对 origin/staging 比；check-migrations 带 --base-ref <base>）。子进程只给 PATH、临时 HOME、RUNNER_TEMP、LANG 这几个环境变量。
+//     运行预检的检出里我方装好的依赖，跑 base 上每一个 scripts/check-*.mjs。参数直接读 base 上 .github/workflows/ci.yml 的 basic 那几步
+//     （ciBasicSteps；参数里的 origin/staging 换成 base 的提交，check-coverage 照 CI 走 scripts/ci-coverage.sh --static，它固定对 origin/staging 比；
+//     预检只额外给 check-migrations 加 --outsource）；basic 里没有的检查不带参数跑、输出里注明。以前参数是这里另抄的一份，
+//     check-leak-baseline、check-admin-entries 漏了 --base-ref，每次固定"不通过"（《待统一修复清单》B1）。子进程只给 PATH、临时 HOME、RUNNER_TEMP、LANG 这几个环境变量。
 //     不复制它们的逻辑，只看退出码。
 //   3 迁移（不通过 / 需人工确认）：
 //     a. crm-app/src/main/resources/db/migration（含子目录）里新加的 V 文件编号紧接 base 上最大的编号、只许整数、不跳号、不重号；
@@ -54,6 +56,11 @@
 //       --test-skip-pattern / -DskipTests 之类；分叉点上有、head 上没了的测试（Java 只算 src/test/java 下、类名符合 surefire 默认规则
 //       Test* / *Test / *Tests / *TestCase 的、类不是 abstract、方法不是 private / static、@Test 返回 void（@TestFactory 有返回值）的，
 //       键是 类名#方法名，挪目录不算删、挪进不会跑的类或 resources 算删，提示写"删掉了测试（或改了名）"；JS / TS：文件::用例名）；
+//       例外——能认定是同一个用例改名、没有放宽的，降为需人工确认并写明"改名"（renameKeepsAsserts：同一文件里旧名没了、新名新出现、一一对应；
+//       旧用例至少一条断言，每条断言在新用例里原样还在且括号层数一样，或只是不带 not 的"等于"断言换了字面量期望值（列出来）；
+//       修饰 / 选项 / 注解不变；放宽写法和不在回调里的 return / throw 没变多；断言不在短路 / 条件 / 没调用的箭头函数里，
+//       没有重新定义 expect 或被测函数、没有 mock，文件没被 describe.skip / 类上 @Disabled）。输出写"断言原文都在，但没核实会不会执行"
+//       并附新旧用例体 diff。判不了的照旧不通过；
 //       JS / TS 新增 test.fail( / it.fails(（assert.fail、expect.fail 不算）；测试代码被 git 当成二进制（比如注释里放 NUL）。
 //     这些放宽写法只在测试、e2e、CI、pom、测试资源、Playwright 配置、package.json 里查，业务代码里的 f.skip() 之类不算（第 3 轮 🟡3 b）。
 //     diff 用 --text、按 @@ 头的行数收内容（内容以 "-- " 开头的行不会被当成文件头）。
@@ -243,16 +250,56 @@ export function checkBaseline(ctx) {
 export function existingChecks(ctx) {
   return lsTree(ctx.repo, ctx.baseSha, 'scripts').filter((p) => /^scripts\/check-[^/]+\.mjs$/.test(p) && !p.endsWith('.test.mjs')).sort();
 }
-/** 每个检查怎么调（照 .github/workflows/ci.yml basic 那几步的参数）：{ cmd, args, shown } */
+export const CI_FILE = '.github/workflows/ci.yml';
+/**
+ * CI basic 里每个检查是怎么调的（B1：以前预检自己抄参数，check-leak-baseline、check-admin-entries 漏了 --base-ref，固定误报"不通过"）。
+ * 读 ci.yml（预检读 base 上的那份），只认 jobs.basic.steps[].run 里整行是 `node scripts/check-X.mjs 参数…` 或
+ * `scripts/ci-coverage.sh 参数…`（算 check-coverage.mjs 的）的行，参数只许字母数字和 ./=-，别的写法不认（当没写）。
+ * 返回 Map<检查文件名, { cmd: 'node' | 'bash', file, args }>；ci.yml 没有、解析不了、没有 basic 返回空 Map。
+ */
+export function ciBasicSteps(ciText) {
+  const map = new Map();
+  if (!ciText) return map;
+  let doc;
+  try { doc = YAML.parse(ciText); } catch { return map; }
+  const steps = doc?.jobs?.basic?.steps;
+  if (!Array.isArray(steps)) return map;
+  for (const st of steps) {
+    if (typeof st?.run !== 'string') continue;
+    for (const line of st.run.split('\n').map((x) => x.trim())) {
+      const m = /^(node|bash)?\s*(scripts\/(?:check-[\w-]+\.mjs|ci-coverage\.sh))((?:\s+[\w./=-]+)*)$/.exec(line);
+      if (!m) continue;
+      const file = m[2];
+      const isCov = file === 'scripts/ci-coverage.sh';
+      if (!isCov && m[1] !== 'node') continue;
+      if (isCov && m[1] === 'node') continue;
+      const key = isCov ? 'check-coverage.mjs' : basename(file);
+      if (!map.has(key)) map.set(key, { cmd: isCov ? 'bash' : 'node', file, args: m[3].trim() ? m[3].trim().split(/\s+/) : [] });
+    }
+  }
+  return map;
+}
+/**
+ * 每个检查怎么调：{ cmd, args, shown }。参数一律从 base 上 ci.yml basic 那几步读（ciBasicSteps），不在这里另抄一份；
+ * 参数里的 origin/staging 换成 base 的提交（显示时写 --base）。预检只额外给 check-migrations 加 --outsource。
+ * ci.yml basic 里没有的检查按不带参数跑，并在显示里注明。
+ */
 export function invocation(ctx, script) {
   const f = basename(script);
+  if (!ctx.ciBasic) ctx.ciBasic = ciBasicSteps(show(ctx.repo, ctx.baseSha, CI_FILE));
+  const ci = ctx.ciBasic.get(f);
   // --outsource：预检只给外包交付用，预留迁移号不按"我方分支"拦（PR #44 审查 🔴2：子进程没有 GITHUB_HEAD_REF、临时 worktree 是分离 HEAD）
-  if (f === 'check-migrations.mjs') return { cmd: process.execPath, args: [script, '--base-ref', ctx.baseSha, '--outsource'], shown: `node ${script} --base-ref ${ctx.base} --outsource` };
-  if (f === 'check-coverage.mjs' && show(ctx.repo, ctx.baseSha, 'scripts/ci-coverage.sh') !== null) {
-    const note = ctx.base === 'origin/staging' ? '' : `（ci-coverage.sh 固定对 origin/staging 比，不是 ${ctx.base}）`;
-    return { cmd: 'bash', args: ['scripts/ci-coverage.sh', '--static'], shown: `scripts/ci-coverage.sh --static${note}` };
+  const extra = f === 'check-migrations.mjs' ? ['--outsource'] : [];
+  if (!ci) {
+    return { cmd: process.execPath, args: [script, ...extra], shown: `node ${[script, ...extra].join(' ')}（${CI_FILE} basic 里没有这一步，按不带参数跑）` };
   }
-  return { cmd: process.execPath, args: [script], shown: `node ${script}` };
+  const args = ci.args.map((a) => (a === 'origin/staging' ? ctx.baseSha : a));
+  const shownArgs = ci.args.map((a) => (a === 'origin/staging' ? ctx.base : a));
+  if (ci.cmd === 'bash') {
+    const note = ctx.base === 'origin/staging' ? '' : `（ci-coverage.sh 固定对 origin/staging 比，不是 ${ctx.base}）`;
+    return { cmd: 'bash', args: [ci.file, ...args], shown: `${[ci.file, ...shownArgs].join(' ')}${note}` };
+  }
+  return { cmd: process.execPath, args: [script, ...args, ...extra], shown: `node ${[script, ...shownArgs, ...extra].join(' ')}` };
 }
 /** 子进程的环境变量：只给这几个（PR #30 第 2 轮 🔴1 ③：不把运行环境的令牌带进去） */
 export function childEnv(home, runnerTemp) {
@@ -881,6 +928,303 @@ export function testNames(path, src) {
   return [];
 }
 
+// ---------- 8 的改名判定（B1 同批：改名被当成"删掉了测试"，固定误报） ----------
+/**
+ * 用例里的断言调用：从 expect / assert* / verify* 起，连同后面的 .xxx(…) 链取到整条表达式（在 mask 后的代码上配括号，原文取字）。
+ * 返回 [{ text（空白压成一个空格）, segs: [{ name, args }] }]；segs[0] 是开头那个调用。断言在辅助方法里、靠 getBy… 抛错的隐式断言不算。
+ */
+export function assertionCalls(src) {
+  const { code, strings } = mask(src);
+  const depth = nesting(code);
+  const fd = fnDepth(code);
+  const out = [];
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}_$.])(expect|assert${ID}*|verify${ID}*)\\s*(?=[(.])`, 'gu');
+  let m;
+  while ((m = re.exec(code))) {
+    const start = m.index + m[1].length;
+    let i = start + m[2].length;
+    const segs = [{ name: m[2], args: null }];
+    for (;;) {
+      let j = i;
+      while (/\s/.test(code[j] ?? '')) j++;
+      if (code[j] === '(') {
+        const e = closeParen(code, j);
+        if (e < 0) break;
+        segs[segs.length - 1].args = { start: j + 1, end: e };
+        i = e + 1;
+        continue;
+      }
+      const dot = new RegExp(`^\\.\\s*(${ID}+)`, 'u').exec(code.slice(j));
+      if (!dot) break;
+      segs.push({ name: dot[1], args: null });
+      i = j + dot[0].length;
+    }
+    const norm = (a, b) => src.slice(a, b).replace(/\s+/g, ' ').trim();
+    out.push({
+      start,
+      end: i,
+      depth: depth[start],
+      fn: fd[start],
+      text: norm(start, i),
+      segs: segs.map((x) => ({ name: x.name, args: x.args ? norm(x.args.start, x.args.end) : null, literal: x.args ? literalOnly(code, strings, x.args.start, x.args.end) : false })),
+    });
+  }
+  return out;
+}
+/** 每个位置前面还没配上的 ( [ { 个数（在 mask 后的代码上数） */
+function nesting(code) {
+  const d = new Array(code.length + 1);
+  let n = 0;
+  for (let i = 0; i < code.length; i++) {
+    d[i] = n;
+    if ('([{'.includes(code[i])) n++;
+    else if (')]}'.includes(code[i])) n--;
+  }
+  d[code.length] = n;
+  return d;
+}
+/**
+ * 每个位置套在几层"函数体"里：{ 前面是 => / -> / function …(…) 的算函数体（回调、mock 处理函数）。
+ * 用来区分"测试自己提前 return"（让后面的断言不跑）和"回调里的 return"（正常写法）。
+ */
+function fnDepth(code) {
+  const d = new Array(code.length + 1);
+  const stack = [];
+  let n = 0;
+  for (let i = 0; i < code.length; i++) {
+    d[i] = n;
+    const c = code[i];
+    if (c === '{') {
+      const before = code.slice(Math.max(0, i - 400), i).trimEnd();
+      const fn = /(?:=>|->)$/.test(before) || /\bfunction\b[^{};]*\)$/.test(before);
+      stack.push(fn);
+      if (fn) n++;
+    } else if (c === '}') { if (stack.pop()) n--; }
+  }
+  d[code.length] = n;
+  return d;
+}
+/** 用例体里和断言同在一层函数里的 return / throw / break / continue 个数（在嵌套回调里的不算；baseFn 是断言所在的最外层函数层数） */
+function exitsOutsideCallbacks(src, baseFn) {
+  const { code } = mask(src);
+  const fd = fnDepth(code);
+  let n = 0;
+  for (const x of code.matchAll(/(^|[^\p{L}\p{N}_$.])(return|throw|break|continue)(?![\p{L}\p{N}_$])/gu)) if (fd[x.index + x[1].length] <= baseFn) n++;
+  return n;
+}
+/** code[a, b) 是不是只有字面量（字符串、数字、true / false / null / undefined、由它们组成的数组和对象，对象键可以是标识符）；模板字符串里有 ${…} 不算 */
+function literalOnly(code, strings, a, b) {
+  if (strings.some((x) => x.start >= a && x.start < b && code[x.start] === '`' && x.text.includes('${'))) return false;
+  const t = code.slice(a, b)
+    .replace(/(['"`])\s*\1/g, ' ')
+    .replace(new RegExp(`(${ID}+)\\s*:`, 'gu'), ' ')
+    .replace(/\b(?:true|false|null|undefined)\b/g, ' ')
+    .replace(/-?\b\d[\d_]*(?:\.\d+)?\b/g, ' ');
+  return /^[\s[\]{},]*$/.test(t);
+}
+/** 只换了期望值的"等于"断言（期望值前后都是字面量，同样严格）；带 not 的不算 */
+const EXACT = new Set(['toBe', 'toEqual', 'toStrictEqual', 'toHaveLength', 'isEqualTo', 'hasSize', 'containsExactly']);
+function sameButExpected(o, n) {
+  if (o.segs.length !== n.segs.length) return false;
+  const last = o.segs.length - 1;
+  if (!EXACT.has(o.segs[last].name) || o.segs.some((x) => x.name === 'not' || /^isNot/.test(x.name))) return false;
+  for (let k = 0; k < last; k++) if (o.segs[k].name !== n.segs[k].name || o.segs[k].args !== n.segs[k].args) return false;
+  const [a, b] = [o.segs[last], n.segs[last]];
+  return a.name === b.name && a.literal && b.literal && a.args !== b.args;
+}
+/** 会执行回调的调用：断言写在传给它们的箭头函数 / lambda 里才算会跑（同名函数被用例体重新定义时另由 shadowed 拦） */
+const RUNS_CALLBACK = new Set(['waitFor', 'act', 'step', 'untilAsserted', 'assertThrows', 'assertDoesNotThrow', 'assertAll', 'assertTimeout', 'assertTimeoutPreemptively']);
+const ASSERT_NAME = new RegExp(`^(?:expect|assert${ID}*|verify${ID}*)$`, 'u');
+/** 每个位置所在的最内层未配对开括号（( [ {）的位置，-1 是最外层；closer → 对应开括号的位置 */
+function brackets(code) {
+  const parent = new Array(code.length);
+  const openOf = new Map();
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    parent[i] = stack.length ? stack[stack.length - 1] : -1;
+    if ('([{'.includes(code[i])) stack.push(i);
+    else if (')]}'.includes(code[i])) { const o = stack.pop(); if (o !== undefined) openOf.set(i, o); }
+  }
+  return { parent, openOf };
+}
+const before = (code, i) => code.slice(Math.max(0, i - 400), i).trimEnd();
+/** { 是不是代码块（函数体、if / for / try 的块），不是对象字面量 */
+function isBlock(code, i) {
+  const b = before(code, i);
+  return b === '' || /(?:=>|->|[){};]|\b(?:else|try|finally|do))$/.test(b);
+}
+/**
+ * 断言在 pos 处会不会"写着但不一定执行"：从断言往外一层层看它所在的语句，直到用例体（stop 是用例体 { 或 JS 用例 test( 的 ( 的位置）。
+ * 命中返回原因：语句里有短路 / 条件（&& || ?? ?:）、if / else / while / for / switch / case / catch 引出的、
+ * 在箭头函数 / lambda 里且不是直接传给 waitFor / act / step / assertThrows 之类会执行回调的调用。
+ */
+function notSurelyRun(code, pos, stop, java) {
+  const { parent, openOf } = brackets(code);
+  let p = pos;
+  for (let guard = 0; guard < 200; guard++) {
+    const open = parent[p];
+    const low = open < 0 ? 0 : open + 1;
+    let arrow = false;
+    for (let i = p - 1; i >= low; i--) {
+      const c = code[i];
+      if (')]'.includes(c)) { i = openOf.get(i) ?? i; continue; }
+      if (c === '}') { const o = openOf.get(i) ?? i; if (isBlock(code, o)) break; i = o; continue; }
+      if (c === ';') break;
+      const two = code.slice(i - 1, i + 1);
+      if (two === '&&' || two === '||' || two === '??') return `语句里有 ${two}（短路，断言可能不执行）`;
+      if (two === '=>' || two === '->') { arrow = true; i--; continue; }
+      if (c === '?' && code[i + 1] !== '.' && code[i + 1] !== '?' && code[i - 1] !== '?') {
+        const prev = code.slice(0, i).trimEnd().slice(-1);
+        const next = code.slice(i + 1).trimStart();
+        if (!(java && (prev === '<' || /^(?:[>,]|extends\b|super\b)/.test(next)))) return '语句里有 ?:（条件，断言可能不执行）';
+      }
+      const kw = /(?:^|[^\p{L}\p{N}_$.])(if|else|while|for|switch|case|catch)$/u.exec(code.slice(Math.max(0, i - 8), i + 1));
+      if (kw && !/[\p{L}\p{N}_$]/u.test(code[i + 1] ?? '')) return `写在 ${kw[1]} 里（条件执行）`;
+    }
+    if (open < 0 || open === stop) {
+      // JS 表达式体的用例（test('x', () => expect…)）：那个 => 是用例自己的；Java 方法体里直接写的 () -> 断言 是没调用的 lambda
+      return arrow && java ? '写在 lambda 里（定义了不一定调用）' : null;
+    }
+    const name = /([\p{L}\p{N}_$]+)\s*$/u.exec(code.slice(Math.max(0, open - 80), open))?.[1];
+    if (arrow && !(code[open] === '(' && RUNS_CALLBACK.has(name))) return '写在箭头函数 / lambda 里（定义了不一定调用）';
+    if (code[open] === '{' && isBlock(code, open) && /(?:=>|->)$/.test(before(code, open))) {
+      // 块体的箭头函数 / lambda：它要直接传给会执行回调的调用
+      const call = parent[open];
+      if (call === stop && code[stop] === '(') return null; // JS 用例函数自己的函数体
+      const cname = call < 0 ? null : /([\p{L}\p{N}_$]+)\s*$/u.exec(code.slice(Math.max(0, call - 80), call))?.[1];
+      if (!(code[call] === '(' && RUNS_CALLBACK.has(cname))) return '写在箭头函数 / lambda 里（定义了不一定调用）';
+      p = open;
+      continue;
+    }
+    if (code[open] === '{' && isBlock(code, open) && /\bfunction\b[^{};]*\)$/.test(before(code, open))) return '写在函数里（定义了不一定调用）';
+    p = open;
+  }
+  return '嵌套太深，判不了';
+}
+/** 用例体里声明的名字（const / let / var / function / class、箭头函数参数、Java 局部变量 / lambda 参数） */
+function declaredNames(code) {
+  const out = new Set();
+  const I = `[\\p{L}\\p{N}_$]+`;
+  for (const m of code.matchAll(new RegExp(`\\b(?:const|let|var|function|class)\\s+(${I})`, 'gu'))) out.add(m[1]);
+  for (const m of code.matchAll(/\b(?:const|let|var)\s*[{[]([^=]*)[}\]]\s*=/gu)) for (const x of m[1].matchAll(new RegExp(I, 'gu'))) out.add(x[0]);
+  for (const m of code.matchAll(/\(([^()]*)\)\s*(?:=>|->)/gu)) for (const x of m[1].matchAll(new RegExp(I, 'gu'))) out.add(x[0]);
+  for (const m of code.matchAll(new RegExp(`(${I})\\s*(?:=>|->)`, 'gu'))) out.add(m[1]);
+  for (const m of code.matchAll(new RegExp(`\\b[\\p{Lu}][\\p{L}\\p{N}_$.]*(?:<[^;=(){}]*>)?(?:\\[\\])*\\s+(${I})\\s*[=;:]`, 'gu'))) out.add(m[1]);
+  return out;
+}
+const MOCKING = /\bspyOn\b|\bmock(?:[A-Z][\p{L}\p{N}_$]*)?\s*\(|\.\s*mock\w*\s*\(|\bwhen\s*\(|\.\s*then(?:Return|Answer|Throw)\b|\bdo(?:Return|Answer|Nothing|Throw)\b|\bstub\w*\s*\(/u;
+/**
+ * 新用例体（nb）里有没有让断言"写着但不一定执行 / 不再测原来的东西"的写法；kept 是和旧用例对上的那几条断言。
+ * 命中返回原因（照旧不通过），没有返回 null。
+ */
+function unsafeRenamed(ob, nb, na, kept, java) {
+  const { code } = mask(nb);
+  const oldCode = mask(ob).code;
+  // 用例体的边界在 0：Java 是方法体的 {；JS 是 test( 的 (，用例函数体是它下面那层
+  for (const a of na) {
+    const why = notSurelyRun(code, a.start, 0, java);
+    if (why) return `${a.text.slice(0, 100)}：${why}`;
+  }
+  const oldNames = declaredNames(oldCode);
+  const mention = new Set(kept.flatMap((a) => [...code.slice(a.start, a.end).matchAll(new RegExp(`[\\p{L}\\p{N}_$]+`, 'gu'))].map((x) => x[0])));
+  for (const n of declaredNames(code)) {
+    if (oldNames.has(n)) continue;
+    if (ASSERT_NAME.test(n) || RUNS_CALLBACK.has(n) || ['test', 'it', 'describe', 'vi', 'jest', 'screen', 'within'].includes(n)) return `用例体里重新定义了 ${n}`;
+    if (mention.has(n)) return `用例体里新定义了 ${n}，原来的断言用到了它（可能遮掉被测函数）`;
+  }
+  if (MOCKING.test(code)) return '用例体里有 spyOn / mock / when(…).thenReturn 之类（可能把被测的东西换掉）';
+  return null;
+}
+/**
+ * 旧用例 old 是不是被改名成了 nu（同一文件里）、而且没有放宽。都要满足才算：
+ *   ① 旧用例至少有一条断言；旧用例的每条断言在新用例里都原样还在、套的括号层数一样（按条数一一对上；挪进 if / 回调里层数会变），
+ *      或者只是"等于"类断言（toBe / toEqual / toStrictEqual / toHaveLength / isEqualTo / hasSize / containsExactly，不带 not）
+ *      换了期望值、新旧期望值都是纯字面量（照样是精确比较；列出来给人看）；
+ *   ② JS：test / it 后面的修饰（.skip / .only / .fail …）一样，用例名以外的头部（选项）一样；Java：注解一样；
+ *   ③ 新用例体里每种放宽写法（LOOSEN）的个数不比旧的多；不在回调里的 return / throw / break / continue 没有变多；新用例会跑（Java runnable）；
+ *   ④（PR #49 审查 🔴）unsafeRenamed：新用例体里任何断言所在的语句没有 && / || / ?? / ?:、不在 if / else / while / for / switch / case / catch 里、
+ *      不在箭头函数 / lambda 里（直接传给 waitFor / act / step / untilAsserted / assertThrows / assertDoesNotThrow / assertAll / assertTimeout* 的除外）；
+ *      用例体没有新定义 expect / assert* / verify* / 上面那些调用名 / test / describe 等，也没有新定义原断言里用到的名字（同名遮掉被测函数）；
+ *      用例体里没有 spyOn / mock… / when(…).thenReturn / doReturn / stub…。
+ *   文件被 describe.skip / .only / .fixme 包住、类上 @Disabled / @Ignore 的不认改名（调用方判）。
+ * 满足了也只说"断言原文都在"，不说"会执行"：降为需人工确认，输出附新旧用例体 diff（bodyDiff）给审查人看。
+ * 查不到的（靠审查看 diff）：断言前面插一句会抛错的语句；用别的名字间接 mock（模块级 vi.mock 写在用例外、改了 beforeEach、测试替身注入）；
+ *   遮蔽写在用例体外（文件顶部新定义同名函数、改 import）；短路 / 条件藏在辅助函数里（cond() && run()，run 里才是断言）；
+ *   回调传给不执行的同名调用但调用名在用例外被重新定义；改辅助方法里的断言；getBy… 之类隐式断言改弱。
+ *   **不改名、直接在原用例里这样放宽，第 8 项本来就查不出（老漏洞，项目索引问题索引有记录）。**
+ * 返回 null（不算改名）或 { changed: ['旧 → 新'], diff: [行] }。
+ */
+export function renameKeepsAsserts(old, nu, java) {
+  if (java) {
+    if (!nu.runnable || [...old.annotations].sort().join() !== [...nu.annotations].sort().join()) return null;
+  } else if (old.mods.join('.') !== nu.mods.join('.') || headWithoutTitle(old) !== headWithoutTitle(nu)) return null;
+  const ob = java ? old.body : old.all;
+  const nb = java ? nu.body : nu.all;
+  for (const [re] of LOOSEN) {
+    const cnt = (t) => t.split('\n').filter((l) => re.test(l)).length;
+    if (cnt(nb) > cnt(ob)) return null;
+  }
+  const oa = assertionCalls(ob);
+  const na = assertionCalls(nb);
+  if (!oa.length) return null;
+  // 和断言同在一层函数里（不在回调里）不许多出 return / throw / break / continue（提前退出让后面的断言不跑）
+  const baseO = Math.min(...oa.map((x) => x.fn));
+  const baseN = na.length ? Math.min(...na.map((x) => x.fn)) : baseO;
+  if (exitsOutsideCallbacks(nb, baseN) > exitsOutsideCallbacks(ob, baseO)) return null;
+  const left = [...na];
+  const pending = [];
+  const kept = [];
+  for (const o of oa) {
+    const k = left.findIndex((n) => n.text === o.text && n.depth === o.depth);
+    if (k >= 0) kept.push(...left.splice(k, 1)); else pending.push(o);
+  }
+  const changed = [];
+  for (const o of pending) {
+    const k = left.findIndex((n) => n.depth === o.depth && sameButExpected(o, n));
+    if (k < 0) return null;
+    changed.push(`${o.text.slice(0, 160)} → ${left[k].text.slice(0, 160)}`);
+    kept.push(...left.splice(k, 1));
+  }
+  // 断言原文都在也不等于会执行：短路 / 条件 / 没调用的箭头函数、重新定义 expect 或被测函数、mock 掉被测的东西 → 照旧不通过（PR #49 审查 🔴）
+  if (unsafeRenamed(ob, nb, na, kept, java)) return null;
+  return { changed, diff: bodyDiff(ob, nb) };
+}
+/** 新旧用例体的逐行 diff（最长公共子序列），给审查人看：['- 旧行', '+ 新行']，最多 80 行 */
+export function bodyDiff(a, b) {
+  const x = a.split('\n');
+  const y = b.split('\n');
+  const n = x.length;
+  const m = y.length;
+  const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { i++; j++; }
+    else if (i < n && (j >= m || L[i + 1][j] >= L[i][j + 1])) out.push(`- ${x[i++]}`);
+    else out.push(`+ ${y[j++]}`);
+  }
+  return out.length > 80 ? [...out.slice(0, 80), `…（还有 ${out.length - 80} 行）`] : out;
+}
+/** JS 用例 test( 到箭头之间去掉用例名后的原文（选项里的字符串照比），空白去掉 */
+function headWithoutTitle(t) {
+  const q1 = t.head.search(/['"`]/);
+  const q2 = q1 < 0 ? -1 : t.head.indexOf(t.head[q1], q1 + 1);
+  const raw = t.all.slice(0, t.head.length);
+  return (q2 < 0 ? raw : raw.slice(0, q1) + raw.slice(q2 + 1)).replace(/\s+/g, '');
+}
+/** 某文件某版本上的用例对象：Map<测试名, 用例>（名字和 testNames 一样） */
+function testObjects(path, src) {
+  const map = new Map();
+  if (src === null) return map;
+  const names = new Set(testNames(path, src));
+  if (/\.java$/.test(path)) {
+    for (const t of javaTests(src).tests) { const k = `${basename(path, '.java')}#${t.name}`; if (names.has(k) && !map.has(k)) map.set(k, t); }
+  } else for (const t of jsTests(src).tests) { const k = `${path}::${t.title}`; if (names.has(k) && !map.has(k)) map.set(k, t); }
+  return map;
+}
+
 export function checkLoosened(ctx) {
   const name = '没有放宽测试（底线 6）';
   const diffs = lineDiff(ctx);
@@ -916,12 +1260,40 @@ export function checkLoosened(ctx) {
   // 删掉的测试：分叉点上改动文件里会跑的测试，head 上（全部改动文件，含改名后的）找不到；Java 挪目录不算删，挪进不会跑的地方算删
   const before = new Set();
   const after = new Set();
+  const byFile = [];
   for (const f of changedFiles(ctx)) {
     const oldPath = f.old ?? f.path;
-    if (f.status !== 'A') for (const n of testNames(oldPath, show(ctx.repo, from(ctx), oldPath))) before.add(n.replace(`${oldPath}::`, `${f.path}::`));
-    if (f.status !== 'D') for (const n of testNames(f.path, show(ctx.repo, ctx.headSha, f.path))) after.add(n);
+    const oldSrc = f.status === 'A' ? null : show(ctx.repo, from(ctx), oldPath);
+    const newSrc = f.status === 'D' ? null : show(ctx.repo, ctx.headSha, f.path);
+    const rename = (n) => n.replace(`${oldPath}::`, `${f.path}::`);
+    const o = new Map([...testObjects(oldPath, oldSrc)].map(([k, v]) => [rename(k), v]));
+    const nu = testObjects(f.path, newSrc);
+    for (const n of testNames(oldPath, oldSrc)) before.add(rename(n));
+    for (const n of testNames(f.path, newSrc)) after.add(n);
+    // 整个文件被 describe.skip / .only / .fixme 包住、类上 @Disabled / @Ignore：不认改名（PR #49 审查 🔴 ③）
+    const fileSkipped = newSrc !== null && (/\.java$/.test(f.path) ? javaTests(newSrc).classAnnotations.some((x) => DISABLED(x)) : jsTests(newSrc).fileMods.length > 0);
+    byFile.push({ path: f.path, o, nu, fileSkipped });
   }
-  for (const n of before) if (!after.has(n)) fails.push(`删掉了测试（或改了名） ${n}`);
+  // 改名：同一文件里旧名没了、新名是新出现的，且 renameKeepsAsserts 认定断言一条没少 → 需人工确认（写清楚是改名）；判不了的照旧不通过
+  const used = new Set();
+  for (const n of before) {
+    if (after.has(n)) continue;
+    const file = byFile.find((x) => x.o.has(n));
+    const java = /#/.test(n) && !n.includes('::');
+    let hit = null;
+    if (file && !file.fileSkipped) {
+      for (const [k, t] of file.nu) {
+        if (before.has(k) || used.has(k)) continue;
+        const r = renameKeepsAsserts(file.o.get(n), t, java);
+        if (r) { hit = { k, r }; break; }
+      }
+    }
+    if (!hit) { fails.push(`删掉了测试（或改了名） ${n}`); continue; }
+    used.add(hit.k);
+    manual.push(`改名：${n} → ${hit.k.slice(hit.k.indexOf(java ? '#' : '::') + (java ? 1 : 2))}。断言原文都在，但没核实会不会执行，审查要看下面的用例体 diff`);
+    for (const c of hit.r.changed) manual.push(`    期望值改了（"等于"类断言，前后都是字面量）：${c}`);
+    manual.push('    用例体 diff（- 旧 / + 新）：', ...hit.r.diff.map((x) => `      ${x.slice(0, 200)}`));
+  }
   // 测试代码被 git 当成二进制（比如注释里放 NUL）：一律不通过（PR #30 第 3 轮 🟡1 ①）
   for (const p of binaryFiles(ctx)) if (isTestFile(p) && (isJava(p) || isJs(p)) && show(ctx.repo, ctx.headSha, p) !== null) fails.push(`${p} 被 git 当成二进制文件（测试代码不许有 NUL 之类的字节）`);
   // 影子类：新加的测试类和 main 下某个类全限定名相同，测试时会顶替业务代码（第 3 轮 🟢）
