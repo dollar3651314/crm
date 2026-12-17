@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, chmodSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import {
   PASS, FAIL, MANUAL, SKIP, context, checkBaseline, checkExisting, checkMigrationNumbers, checkImages, checkForbidden, checkCompletion,
   checkAuditFilters, checkLoosened, checkSecrets, checkCommits, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
   runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments, invocation,
+  ciBasicSteps, assertionCalls, renameKeepsAsserts,
 } from './precheck-outsource.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +29,7 @@ const BASE_FILES = {
   [`${MIG}/V1__a.sql`]: 'CREATE TABLE a (id INT);\n',
   [`${MIG}/V2__b.sql`]: 'CREATE TABLE b (id INT);\n',
   'deploy/compose.yml': `services:\n  mysql:\n    image: mysql:8.4.13@sha256:${D1}\n  web:\n    image: \${CRM_WEB_IMAGE:-crm-web:local}\n`,
-  '.github/workflows/ci.yml': `jobs:\n  b:\n    services:\n      mysql:\n        image: mysql:8.4.13@sha256:${D1}\n      redis:\n        image: redis:7.4.7-alpine@sha256:${D2}\n`,
+  '.github/workflows/ci.yml': `jobs:\n  basic:\n    steps:\n      - run: node scripts/check-flag.mjs\n  b:\n    services:\n      mysql:\n        image: mysql:8.4.13@sha256:${D1}\n      redis:\n        image: redis:7.4.7-alpine@sha256:${D2}\n`,
   [`${T}/OldTest.java`]: 'class OldTest {\n  @Test\n  void keep() {\n    long n = count("SELECT COUNT(*) FROM audit_log WHERE action = \'x\'");\n  }\n  @Test\n  void second() {}\n}\n',
   'e2e/tests/a.spec.ts': "import { test } from '../support/fixtures';\ntest('原有用例', async () => {});\n",
   'crm-app/src/main/java/app/crm/A.java': 'class A {}\n',
@@ -267,6 +268,49 @@ test('绕过（PR #44 复核 🔴）：.mts 里 @ts-nocheck、新建 .jsx / .js 
   const r3 = checkLoosened(fixture({ head: { 'web/admin/src/pages/FundsPage.tsx': '/* eslint react-hooks/rules-of-hooks: off */\nexport const x = 1;\n' } }));
   assert.equal(r3.status, FAIL);
 });
+test('已有检查（B1 误报）：参数照 base 上 ci.yml basic 那一步传——要 --base-ref 的检查拿到 base，能跑过', () => {
+  const need = "const i = process.argv.indexOf('--base-ref');\nif (i < 0 || !process.argv[i + 1]) { console.log('要给 --base-ref'); process.exit(1); }\nimport { execFileSync } from 'node:child_process';\nexecFileSync('git', ['rev-parse', '--verify', process.argv[i + 1] + '^{commit}']);\nconsole.log('ok');\n";
+  const ci = "jobs:\n  basic:\n    steps:\n      - run: node scripts/check-flag.mjs\n      - name: 要基准\n        run: node scripts/check-need.mjs --base-ref origin/staging\n";
+  const r = checkExisting(fixture({ base: { 'scripts/check-need.mjs': need, '.github/workflows/ci.yml': ci } }));
+  assert.equal(r.status, PASS, text(r));
+  assert.match(text(r), /通过：node scripts\/check-need\.mjs --base-ref staging → 退出码 0/);
+  // 对照：ci.yml basic 里没写这一步 → 按不带参数跑，照样报出来（不会悄悄放过），显示里注明
+  const r2 = checkExisting(fixture({ base: { 'scripts/check-need.mjs': need } }));
+  assert.equal(r2.status, FAIL);
+  assert.match(text(r2), /不通过：node scripts\/check-need\.mjs（\.github\/workflows\/ci\.yml basic 里没有这一步，按不带参数跑）/);
+});
+test('已有检查（B1）：真仓库里每个 scripts/check-*.mjs 都在 ci.yml basic 里，预检传的参数和 CI 一字不差（以后新加检查不会再漏参数）', () => {
+  const ciText = readFileSync(join(HERE, '..', '.github/workflows/ci.yml'), 'utf8');
+  const ctx = { repo: join(HERE, '..'), base: 'origin/staging', baseSha: 'BASESHA', ciBasic: ciBasicSteps(ciText) };
+  const checks = readdirSync(HERE).filter((f) => /^check-[^/]+\.mjs$/.test(f) && !f.endsWith('.test.mjs')).sort();
+  assert.ok(checks.length >= 10);
+  // CI basic 里本来就不跑、预检照旧不带参数跑的（写明原因；它进了 CI 这条用例会提醒删掉这一行）
+  const NOT_IN_CI = { 'check-rejection-side-effects.mjs': '一直没进 CI basic（只跑它的 .test.mjs），预检不带参数跑；要不要进 CI 另议，记在《待统一修复清单》' };
+  for (const f of checks) {
+    if (NOT_IN_CI[f]) {
+      assert.ok(!ctx.ciBasic.has(f), `${f} 已经进了 ci.yml basic，把它从 NOT_IN_CI 删掉`);
+      assert.deepEqual(invocation(ctx, `scripts/${f}`).args, [`scripts/${f}`]);
+      continue;
+    }
+    assert.ok(ctx.ciBasic.has(f), `${f} 不在 ci.yml basic 里（新加检查要进 CI basic，预检按那一步的参数跑）`);
+    const inv = invocation(ctx, `scripts/${f}`);
+    const shown = inv.shown.replace(/ --outsource$/, '');
+    // 和 ci.yml 原文对照（不经过 ciBasicSteps）：那一行 run: 一字不差
+    assert.ok(ciText.split('\n').some((l) => l.trim() === `run: ${shown}`), `${f}：预检跑的是「${shown}」，ci.yml basic 里没有一样的 run 行`);
+    assert.ok(!inv.args.includes('origin/staging'), `${f}：origin/staging 要换成 base 的提交`);
+  }
+  for (const f of ['check-leak-baseline.mjs', 'check-admin-entries.mjs', 'check-migrations.mjs']) {
+    const a = invocation(ctx, `scripts/${f}`).args;
+    assert.equal(a[a.indexOf('--base-ref') + 1], 'BASESHA', f);
+  }
+});
+test('ciBasicSteps：只认 basic 里整行 node scripts/check-*.mjs / scripts/ci-coverage.sh，带 || true、别的 job 里的都不认', () => {
+  const m = ciBasicSteps("jobs:\n  basic:\n    steps:\n      - run: node scripts/check-a.mjs --base-ref origin/staging\n      - run: |\n          node scripts/check-b.mjs || true\n          scripts/ci-coverage.sh --static\n  other:\n    steps:\n      - run: node scripts/check-c.mjs\n");
+  assert.deepEqual([...m.keys()].sort(), ['check-a.mjs', 'check-coverage.mjs']);
+  assert.deepEqual(m.get('check-a.mjs').args, ['--base-ref', 'origin/staging']);
+  assert.equal(ciBasicSteps(null).size, 0);
+  assert.equal(ciBasicSteps('jobs: [').size, 0);
+});
 test('预检调 check-migrations 带 --outsource（PR #44 审查 🔴2：外包用预留号不被当成我方分支拦）', () => {
   const ctx = fixture({ head: {} });
   assert.ok(invocation(ctx, 'scripts/check-migrations.mjs').args.includes('--outsource'));
@@ -396,6 +440,85 @@ test('放宽：删掉 @Test 方法、删掉 test( 用例、删整个测试文件
   assert.match(text(r), /删掉了测试（或改了名） OldTest#second/);
   assert.match(text(r), /删掉了测试（或改了名） e2e\/tests\/a\.spec\.ts::原有用例/);
 });
+// ---------- 8 改名（B1 同批误报：外包把用例名扩写，原断言都在，以前报"删掉了测试"） ----------
+const R = 'web/admin/src/pages/R.test.tsx';
+const R_BASE = "test('AC-01 应急开关：关注册', async () => {\n  const st = { a: 1 };\n  render(st);\n  expect(screen.getByTestId('x')).toHaveTextContent('开');\n  await waitFor(() => expect(where()).toBe('/s'), LONG);\n  expect(items()).toEqual(['首页', '认证', '我的']);\n});\n";
+const renamed = (body) => checkLoosened(fixture({ base: { [R]: R_BASE }, head: { [R]: body } }));
+const OLD_NAME = `${R}::AC-01 应急开关：关注册`;
+test('放宽 / 改名（MtPage 那种）：用例名扩写、断言一条不少还多了 → 需人工确认，写明是改名，不是"删掉了测试"', () => {
+  const r = renamed(R_BASE.replace('AC-01 应急开关：关注册', 'AC-01 AC-04-03 应急开关：关注册、入金一行').replace('  const st = { a: 1 };', "  const st = { a: 1, dep: { enabled: true } };\n  const h = (init) => { if (init) return 1; return 2; };").replace("  expect(items())", "  expect(screen.getByTestId('dep')).toHaveTextContent('入金');\n  expect(items())"));
+  assert.equal(r.status, MANUAL, text(r));
+  assert.match(text(r), /改名（同一文件里旧名没了、新名出现，旧用例的断言在新用例里都还在）：.*AC-01 应急开关：关注册 → AC-01 AC-04-03 应急开关：关注册、入金一行/);
+  assert.doesNotMatch(text(r), /删掉了测试/);
+});
+test('放宽 / 改名（AccountsPage 那种）："等于"断言只换了字面量期望值 → 需人工确认，列出期望值改了什么', () => {
+  const r = renamed(R_BASE.replace('关注册', '关注册（五项）').replace("['首页', '认证', '我的']", "['首页', '认证', '入金', '我的']"));
+  assert.equal(r.status, MANUAL, text(r));
+  assert.match(text(r), /期望值改了.*\['首页', '认证', '我的'\]\) → .*\['首页', '认证', '入金', '我的'\]\)/);
+});
+test('放宽 / 改名：Java 方法改名、方法体不变 → 需人工确认；改名同时删一条断言 → 不通过', () => {
+  const J = `${T}/RenTest.java`;
+  const base = 'class RenTest {\n  @Test\n  void oldName() {\n    assertThat(f()).isEqualTo(3);\n    assertThat(g()).isTrue();\n  }\n}\n';
+  const ok = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: base.replace('oldName', 'newName') } }));
+  assert.equal(ok.status, MANUAL, text(ok));
+  assert.match(text(ok), /改名.*RenTest#oldName → newName/);
+  const bad = checkLoosened(fixture({ base: { [J]: base }, head: { [J]: base.replace('oldName', 'newName').replace('    assertThat(g()).isTrue();\n', '') } }));
+  assert.equal(bad.status, FAIL);
+  assert.match(text(bad), /删掉了测试（或改了名） RenTest#oldName/);
+});
+// 反例：下面每一种都必须仍然"不通过"，并且报的是"删掉了测试（或改了名）"
+const STILL_FAIL = {
+  删用例: '',
+  改名同时删一条断言: R_BASE.replace('关注册', '关注册2').replace("  expect(screen.getByTestId('x')).toHaveTextContent('开');\n", ''),
+  改名同时改成skip: R_BASE.replace("test('AC-01 应急开关：关注册'", "test.skip('AC-01 应急开关：关注册2'"),
+  改名同时改成fixme: R_BASE.replace("test('AC-01 应急开关：关注册'", "test.fixme('AC-01 应急开关：关注册2'"),
+  改名同时加skip选项: R_BASE.replace("test('AC-01 应急开关：关注册', async", "test('AC-01 应急开关：关注册2', { skip: true }, async"),
+  改名同时把toEqual换成toContain: R_BASE.replace('关注册', '关注册2').replace("toEqual(['首页', '认证', '我的'])", "toContain('首页')"),
+  改名同时把toBe换成toMatch: R_BASE.replace('关注册', '关注册2').replace("toBe('/s')", "toMatch(/s/)"),
+  改名同时期望值换成非字面量: R_BASE.replace('关注册', '关注册2').replace("toEqual(['首页', '认证', '我的'])", "toEqual(expect.arrayContaining(['首页']))"),
+  改名同时toHaveTextContent改字: R_BASE.replace('关注册', '关注册2').replace("toHaveTextContent('开')", "toHaveTextContent('')"),
+  改名同时断言挪进if: R_BASE.replace('关注册', '关注册2').replace("  expect(items()).toEqual(['首页', '认证', '我的']);\n", "  if (process.env.X) { expect(items()).toEqual(['首页', '认证', '我的']); }\n"),
+  改名同时提前return: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  return;\n"),
+  改名同时加if提前return: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  if (process.env.CI) return;\n"),
+  改名同时加if块提前return: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  if (process.env.CI) { return; }\n"),
+  改名同时throw: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  throw new Error('x');\n"),
+  改名同时加test_skip调用: R_BASE.replace('关注册', '关注册2').replace("  render(st);\n", "  render(st);\n  test.skip(true, 'x');\n"),
+  改名同时断言换成not: R_BASE.replace('关注册', '关注册2').replace("expect(items()).toEqual", "expect(items()).not.toEqual"),
+  改名同时加tag选项: R_BASE.replace("test('AC-01 应急开关：关注册', async", "test('AC-01 应急开关：关注册2', { tag: '@slow' }, async"),
+  改名同时改了expect的对象: R_BASE.replace('关注册', '关注册2').replace("expect(items())", "expect(['首页', '认证', '我的'])"),
+  改名同时期望值写成模板变量: R_BASE.replace('关注册', '关注册2').replace("toBe('/s')", 'toBe(`/${s}`)'),
+};
+for (const [k, body] of Object.entries(STILL_FAIL)) {
+  test(`放宽 / 改名反例：${k} → 仍然不通过`, () => {
+    const r = renamed(body);
+    assert.equal(r.status, FAIL, text(r));
+    assert.ok(text(r).includes(`删掉了测试（或改了名） ${OLD_NAME}`), text(r));
+  });
+}
+test('放宽 / 改名反例：旧用例没有断言（只是空跑）改名 → 不通过；一个新用例不能顶两个旧用例', () => {
+  const base = "test('空跑', async () => {\n  render();\n});\ntest('甲', () => {\n  expect(a).toBe(1);\n});\ntest('乙', () => {\n  expect(a).toBe(1);\n});\n";
+  const r = checkLoosened(fixture({ base: { [R]: base }, head: { [R]: "test('空跑2', async () => {\n  render();\n});\ntest('丙', () => {\n  expect(a).toBe(1);\n});\n" } }));
+  assert.equal(r.status, FAIL);
+  assert.ok(text(r).includes(`删掉了测试（或改了名） ${R}::空跑`));
+  assert.equal((text(r).match(/删掉了测试（或改了名） .*::(甲|乙)/g) ?? []).length, 1, text(r));
+});
+test('放宽 / 改名反例：带 not 的"等于"断言换了期望值（not.toBe(1) → not.toBe(2)，等于没断言）→ 不通过', () => {
+  const base = "test('甲', () => {\n  expect(a).not.toBe(1);\n});\n";
+  const r = checkLoosened(fixture({ base: { [R]: base }, head: { [R]: "test('甲2', () => {\n  expect(a).not.toBe(2);\n});\n" } }));
+  assert.equal(r.status, FAIL);
+  assert.ok(text(r).includes(`删掉了测试（或改了名） ${R}::甲`));
+});
+test('改名判定的单元：assertionCalls 取整条链和层数；renameKeepsAsserts 认 toEqual 换字面量、不认换成变量', () => {
+  const a = assertionCalls("test('x', () => {\n  expect(a.b('q')).toEqual(['a', 1, { k: null }]);\n  waitFor(() => expect(f).toBeNull());\n});\n");
+  assert.deepEqual(a.map((x) => x.text), ["expect(a.b('q')).toEqual(['a', 1, { k: null }])", 'expect(f).toBeNull()']);
+  assert.ok(a[1].depth > a[0].depth);
+  assert.equal(a[0].segs[1].literal, true);
+  const t = (src) => jsTests(src).tests[0];
+  assert.ok(renameKeepsAsserts(t("test('a', () => { expect(x).toEqual([1]); });"), t("test('b', () => { expect(x).toEqual([1, 2]); });"), false));
+  assert.equal(renameKeepsAsserts(t("test('a', () => { expect(x).toEqual([1]); });"), t("test('b', () => { expect(x).toEqual(S); });"), false), null);
+  assert.equal(renameKeepsAsserts(t("test('a', () => { expect(x).toEqual([1]); });"), t("test('b', () => { expect(y).toEqual([1]); });"), false), null);
+});
+
 test('放宽：调大超时 → 需人工确认（不算通过）；业务代码里的 timeout 不算', () => {
   const r = checkLoosened(fixture({ head: { 'e2e/tests/a.spec.ts': BASE_FILES['e2e/tests/a.spec.ts'] + "test.setTimeout(120_000);\n", [`${T}/OldTest.java`]: BASE_FILES[`${T}/OldTest.java`].replace('void second() {}', 'void second() { await().atMost(Duration.ofSeconds(60)); }') } }));
   assert.equal(r.status, MANUAL);
