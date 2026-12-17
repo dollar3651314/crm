@@ -31,7 +31,8 @@ public class AdminAccountTypeController {
 
   @NoDataScope("账号类型：平台级配置，不按客户数据范围")
   @GetMapping
-  @RequiresPermission("MT-01")
+  // #46 偏离第 2 条：账户类型挪到 设置 › 账户类型（原型），看和改都按 XT-02"账户类型（含杠杆档位）"，和设置菜单对齐（以前看要 MT-01）
+  @RequiresPermission("XT-02")
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
     int sz = size == null ? Paging.DEFAULT_SIZE : size;
     if (!Paging.SIZES.contains(sz)) throw new BizException(400, "BAD_PAGE", "每页只能是 10、20、50 条");

@@ -10,17 +10,19 @@ import { DataList, type DataListColumn, type DataListHandle, type FilterDef, typ
 import { NoPermission, ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { refreshHome } from './homeTodos';
+import { notifyMtSyncChanged } from '../components/MtSyncBanner';
 
 /**
  * 后台 MT5 页面（第 2 批 B2-7；原型 v6 的 mt5 页"MT5 基础信息"，说明书 03、08、15、31）。一页多个标签，标签就是路由 /mt5/<标签>：
- * - 概览（/mt5）、账号、同步记录、提醒、变更记录、用户组、产品、账户类型：看要 MT-01；"立即同步"要 MT-02，处理提醒要 MT-03，改账户类型要 XT-02 ★；
- * - 开户单（/mt5/open）：看要 SP-01，核对 / 人工标结果要 SP-04 ★，暂停 / 恢复开户要 XT-05 ★；
- * - 改杠杆单（/mt5/leverage）：看要 SP-03，核对 / 人工标结果要 SP-09 ★。
- * 菜单"MT5 基础信息"有 MT-01、SP-04、SP-09 任一个就显示（客服没有 MT-01，也要能处理待人工核对的单子；偏离原型——原型把这两种单放在审批中心，
- * 我方后端的这两种单不进审批中心，要进得加审批类型的迁移，PR 里单列）。没有的标签不显示；直接输网址进来显示"无权限"。
- * 上方同步状态条（有 MT-01 才有）：上次同步时间和结果；失败时整条红色写原因和"下一轮会再试"（R-08-03、AC-08-04 的页面一半），正在跑时"立即同步"置灰（R-08-11、AC-08-02）。
+ * - 概览（/mt5）、账号、同步记录、提醒、变更记录、用户组、产品组、产品：看要 MT-01；"立即同步"要 MT-02，处理提醒（标已处理、确认无需处理）要 MT-03；
+ *   标签最后一个"提醒邮箱"是去 设置 › 提醒邮箱 的入口（有 XT-04 才显示）；
+ * - 开户单（/mt5/open）：看要 SP-01，核对 / 人工标结果要 SP-04 ★；
+ * - 改杠杆单（/mt5/leverage）：看要 SP-03，核对 / 人工标结果要 SP-09 ★；首页待办带 ?status=MANUAL 进来只列待人工的。
+ * 第 2 批收尾（#46 的 7 处偏离改回原型，Amos 定）：菜单"MT5 基础信息"只给 MT-01（客服不显示）；客服从首页待办进开户单 / 改杠杆单
+ * （原型放在审批中心，要新审批类型 = 要迁移，先保留在这里）；账户类型挪到 设置 › 账户类型，暂停开户挪到 设置 › 应急开关；
+ * 同步失败的红条挪到整个后台顶部（components/MtSyncBanner，AC-08-04），这里只留同步状态条。
  * ★ 操作一律写原因 + 勾选确认（ReasonModal），原因进审计。MT5 组名只在后台显示（门户不出现）。
- * 还没有的（要加库表列，等外包 B3-1 合并后取迁移号）：提醒"已忽略（原因必填）"（mt_alert 没有原因列，现在只有"标已处理"）。
+ * 还没有的（要加库表列，等外包 B3-1 合并后取迁移号）：提醒"确认无需处理"的原因只在审计里（mt_alert 没有原因列，列表不显示原因）。
  */
 
 /** 后端 /api/admin/mt/overview */
@@ -96,6 +98,16 @@ interface GroupRow {
   marginMode: string | null;
   leverageDefault: number | null;
   syncedAt: string;
+  /** 镜像里这个组的账号数 */
+  accounts?: number;
+  /** 返佣配了没有：返佣方案第 5 批才有，后端现在一律 NONE（未配） */
+  rebate?: string;
+}
+
+interface PgroupRow {
+  name: string;
+  symbols: number;
+  list: string[];
 }
 
 interface SymbolRow {
@@ -159,13 +171,13 @@ const TABS: { key: string; perm: string }[] = [
   { key: 'alerts', perm: 'MT-01' },
   { key: 'changes', perm: 'MT-01' },
   { key: 'groups', perm: 'MT-01' },
+  { key: 'pgroups', perm: 'MT-01' },
   { key: 'symbols', perm: 'MT-01' },
-  { key: 'types', perm: 'MT-01' },
   { key: 'open', perm: 'SP-01' },
   { key: 'leverage', perm: 'SP-03' },
 ];
 
-/** 菜单看得到、但要按标签再判权限（MT-01 / SP-04 / SP-09 任一个进得来，见 menu.ts） */
+/** 菜单只给 MT-01（见 menu.ts）；开户单、改杠杆单的标签按 SP-01 / SP-03 再判，客服从首页待办直接进 */
 export function MtPage() {
   const me = useMe();
   const { tab = '' } = useParams();
@@ -196,22 +208,22 @@ function Mt({ me, tab, tabs }: { me: Me | null; tab: string; tabs: string[] }) {
       </div>
       <p className="hint">{t('mt.sub')}</p>
       {mt01 && <SyncBar s={sync} />}
-      <MtTabs tab={tab} tabs={tabs} alerts={sync.overview ? sync.overview.openHigh + sync.overview.openMedium : undefined} />
+      <MtTabs tab={tab} tabs={tabs} alerts={sync.overview ? sync.overview.openHigh + sync.overview.openMedium : undefined} mailLink={mt01 && can(me, 'XT-04')} />
       {tab === '' && <OverviewTab s={sync} />}
       {tab === 'accounts' && <AccountsTab />}
       {tab === 'sync' && <RunsTab version={sync.version} />}
       {tab === 'alerts' && <AlertsTab me={me} onChanged={sync.reload} version={sync.version} />}
       {tab === 'changes' && <ChangesTab version={sync.version} />}
       {tab === 'groups' && <GroupsTab version={sync.version} />}
+      {tab === 'pgroups' && <PgroupsTab version={sync.version} />}
       {tab === 'symbols' && <SymbolsTab version={sync.version} />}
-      {tab === 'types' && <TypesTab me={me} />}
       {tab === 'open' && <OpenTab me={me} />}
       {tab === 'leverage' && <LeverageTab me={me} />}
     </>
   );
 }
 
-function MtTabs({ tab, tabs, alerts }: { tab: string; tabs: string[]; alerts?: number }) {
+function MtTabs({ tab, tabs, alerts, mailLink }: { tab: string; tabs: string[]; alerts?: number; mailLink?: boolean }) {
   const { t } = useTranslation();
   return (
     <div className="tabs mt-tabs" role="tablist" data-testid="mt-tabs">
@@ -221,6 +233,12 @@ function MtTabs({ tab, tabs, alerts }: { tab: string; tabs: string[]; alerts?: n
           {k === 'alerts' && alerts !== undefined && alerts > 0 && <span className="tab-n">{alerts}</span>}
         </Link>
       ))}
+      {/* 原型的"提醒邮箱"标签：设置页已经有，这里给一个入口（#46 偏离第 4 条） */}
+      {mailLink && (
+        <Link to="/settings/alert-recipients" role="tab" aria-selected={false} data-testid="mt-mail-link">
+          {t('mt.tab.mail')}
+        </Link>
+      )}
     </div>
   );
 }
@@ -274,6 +292,7 @@ function useSyncState(enabled: boolean): SyncState {
       wasRunning.current = false;
       setVersion((v) => v + 1);
       refreshHome();
+      notifyMtSyncChanged();
     }
     return undefined;
   }, [running, tick, reload]);
@@ -303,14 +322,11 @@ function SyncBar({ s }: { s: SyncState }) {
     <>
       {s.message && <Alert type="error" showIcon closable message={s.message} style={{ marginBottom: 12 }} data-testid="mt-sync-msg" />}
       {last && last.result === 'FAILED' ? (
-        <Alert
-          type="error"
-          showIcon
-          data-testid="mt-sync-failed"
-          style={{ marginBottom: 12 }}
-          message={t('mt.syncFailed', { at: at(last.finishedAt ?? last.startedAt) })}
-          description={t('mt.syncFailedD', { why: last.error || t('mt.unknownWhy') })}
-        />
+        // 失败的红条在整个后台顶部（MtSyncBanner，AC-08-04）；这里只写一句，不重复一条红条
+        <div className="card mt-syncbar" data-testid="mt-sync-bar">
+          <b className="red">{t('mt.lastFailed', { at: at(last.finishedAt ?? last.startedAt) })}</b>
+          <span className="subtle"> · {t('mt.every15')}</span>
+        </div>
       ) : (
         <div className="card mt-syncbar" data-testid="mt-sync-bar">
           {!last && <span>{t('mt.neverSynced')}</span>}
@@ -489,8 +505,13 @@ function RunsTab({ version }: { version: number }) {
 
 interface AlertF extends ListState {
   status: string;
+  level?: string;
+  q: string;
 }
-const ALERT_DEFAULTS: AlertF = { status: 'OPEN', sort: 'desc', size: 10 };
+const ALERT_DEFAULTS: AlertF = { status: 'OPEN', level: undefined, q: '', sort: 'desc', size: 10 };
+
+/** 原型"去配规则"：客户被挪进没配返佣的组、出现新产品这类提醒，处理办法是去返佣方案配规则（返佣方案页第 5 批做，现在是占位页） */
+const RULE_CATEGORIES = new Set(['GROUP', 'SYMBOL']);
 
 function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () => void; version: number }) {
   const { t, i18n } = useTranslation();
@@ -500,9 +521,12 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
   const [done, setDone] = useState('');
   const [err, setErr] = useState('');
   const zh = i18n.language.startsWith('zh');
+  const [ignoring, setIgnoring] = useState<AlertRow | null>(null);
   const url = (f: AlertF, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
     ps.set('status', f.status || 'OPEN');
+    if (f.level) ps.set('level', f.level);
+    if (f.q.trim()) ps.set('q', f.q.trim());
     if (after) ps.set('after', after);
     return `/api/admin/mt/alerts?${ps}`;
   };
@@ -521,9 +545,19 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
   const level = (r: AlertRow) => <St ns="level" v={r.level} color={{ HIGH: 'red', MEDIUM: 'gold' }} />;
   const ackBtn = (r: AlertRow) =>
     canAck && r.status === 'OPEN' ? (
-      <Button size="small" onClick={() => void ack(r)} data-testid={`ack-${r.id}`}>
-        {t('mt.alert.ack')}
-      </Button>
+      <span className="row-actions">
+        {RULE_CATEGORIES.has(r.category) && (
+          <Link to="/plans" data-testid={`rule-${r.id}`}>
+            {t('mt.alert.goRule')}
+          </Link>
+        )}{' '}
+        <Button size="small" onClick={() => void ack(r)} data-testid={`ack-${r.id}`}>
+          {t('mt.alert.ack')}
+        </Button>{' '}
+        <Button size="small" onClick={() => setIgnoring(r)} data-testid={`ignore-${r.id}`}>
+          {t('mt.alert.ignore')}
+        </Button>
+      </span>
     ) : null;
   const when = (r: AlertRow) => (
     <span className={r.overdue ? 'red' : undefined} data-testid={r.overdue ? `overdue-${r.id}` : undefined}>
@@ -542,8 +576,12 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
         url={url}
         handle={ref}
         defaults={ALERT_DEFAULTS}
-        cleared={{ status: 'OPEN' }}
-        filters={[{ kind: 'select', key: 'status', label: t('mt.alert.status'), options: ['OPEN', 'ACK'].map((v) => ({ value: v, label: t(`mt.alertSt.${v}`) })), testId: 'alert-status' }]}
+        cleared={{ status: 'OPEN', level: undefined, q: '' }}
+        filters={[
+          { kind: 'search', key: 'q', label: t('mt.alert.search') },
+          { kind: 'select', key: 'level', label: t('mt.alert.level'), options: ['HIGH', 'MEDIUM'].map((v) => ({ value: v, label: t(`mt.level.${v}`) })), testId: 'alert-level' },
+          { kind: 'select', key: 'status', label: t('mt.alert.status'), options: ['OPEN', 'ACK'].map((v) => ({ value: v, label: t(`mt.alertSt.${v}`) })), testId: 'alert-status' },
+        ]}
         rowKey={(r) => r.id}
         onData={onTotal}
         kpis={(s) => [
@@ -567,9 +605,26 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
           { title: t('mt.alert.level'), key: 'lv', className: 'dl-nowrap', render: (_: unknown, r: AlertRow) => level(r) },
           { title: t('mt.alert.what'), key: 'w', render: (_: unknown, r: AlertRow) => <div><b>{zh ? r.titleZh : r.titleEn}</b>{(zh ? r.bodyZh : r.bodyEn) && <div className="subtle">{zh ? r.bodyZh : r.bodyEn}</div>}</div> },
           { title: t('mt.alert.found'), key: 'at', className: 'dl-nowrap', render: (_: unknown, r: AlertRow) => when(r) },
-          { title: t('mt.alert.status'), dataIndex: 'status', className: 'dl-nowrap', render: (v: string, r: AlertRow) => (v === 'ACK' ? `${t('mt.alertSt.ACK')} ${at(r.ackAt)}` : t('mt.alertSt.OPEN')) },
+          { title: t('mt.alert.status'), dataIndex: 'status', className: 'dl-nowrap', render: (v: string, r: AlertRow) => (v === 'OPEN' ? t('mt.alertSt.OPEN') : `${t(`mt.alertSt.${v}`, { defaultValue: v })} ${at(r.ackAt)}`) },
           ...(canAck ? [{ title: t('staff.actions'), key: 'act', className: 'dl-nowrap', render: (_: unknown, r: AlertRow) => ackBtn(r) ?? <span className="subtle">—</span> }] : []),
         ]}
+      />
+      <ReasonModal
+        open={ignoring !== null}
+        title={t('mt.alert.ignore')}
+        warn={ignoring ? t('mt.alert.ignoreWarn', { what: zh ? ignoring.titleZh : ignoring.titleEn }) : ''}
+        okText={t('mt.alert.ignore')}
+        danger={false}
+        onCancel={() => setIgnoring(null)}
+        onOk={async (reason) => {
+          if (!ignoring) return;
+          await api(`/api/admin/mt/alerts/${ignoring.id}/ignore`, { reason });
+          setDone(t('mt.alert.ignored', { what: zh ? ignoring.titleZh : ignoring.titleEn }));
+          setIgnoring(null);
+          ref.current?.reload();
+          onChanged();
+          refreshHome();
+        }}
       />
     </section>
   );
@@ -587,6 +642,7 @@ const CHANGE_DEFAULTS: ChangeF = { source: undefined, severity: undefined, login
 
 /** 一行变更的"改了什么"：手动同步写"手动同步 · 谁 · 结果"，别的写字段 前值 → 后值 */
 function changeText(t: TFunction, r: ChangeRow): ReactNode {
+  if (r.kind === 'SYNC' && r.field === 'schedule') return t('mt.chg.skipped');
   if (r.kind === 'SYNC') return t('mt.chg.manualSync', { by: r.by ?? '—', result: t(`mt.result.${r.after ?? ''}`, { defaultValue: r.after ?? '' }) });
   return `${t(`mt.chg.field.${r.field}`, { defaultValue: r.field })}：${r.before ?? '—'} → ${r.after ?? '—'}`;
 }
@@ -648,6 +704,8 @@ function ChangesTab({ version }: { version: number }) {
 function GroupsTab({ version }: { version: number }) {
   const { t } = useTranslation();
   const [total, onTotal] = useTotal();
+  // 返佣方案第 5 批才有：后端一律 NONE，这里写"未配 → 成交记 0"（原型的写法）
+  const rebate = (r: GroupRow) => (r.rebate === 'SET' ? <Tag color="green">{t('mt.grp.rebateSet')}</Tag> : <Tag color="gold">{t('mt.grp.rebateNone')}</Tag>);
   const url = (f: ListState, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
     if (after) ps.set('after', after);
@@ -665,15 +723,51 @@ function GroupsTab({ version }: { version: number }) {
         filters={[]}
         rowKey={(r) => r.name}
         onData={onTotal}
-        kpis={() => [{ id: 'total', k: t('mt.grp.total'), v: total }]}
+        kpis={() => [{ id: 'total', k: t('mt.grp.total'), v: total }, { id: 'norebate', k: t('mt.grp.noRebate'), v: total, d: t('mt.grp.noRebateD') }]}
         empty={{ title: t('mt.grp.empty'), desc: t('mt.grp.emptyD') }}
-        card={{ testId: 'grp-card', render: (r) => (<><div className="mono"><b>{r.name}</b></div><div className="subtle">{r.currency ?? '—'} · {t('mt.grp.synced')} {at(r.syncedAt)}</div></>) }}
+        card={{ testId: 'grp-card', render: (r) => (<><div className="mono"><b>{r.name}</b> {rebate(r)}</div><div className="subtle">{t('mt.grp.accounts')} {r.accounts ?? 0} · {r.currency ?? '—'} · {t('mt.grp.synced')} {at(r.syncedAt)}</div></>) }}
         columns={[
           { title: t('mt.grp.name'), dataIndex: 'name', className: 'mono' },
+          { title: t('mt.grp.accounts'), dataIndex: 'accounts', className: 'num dl-nowrap', render: (v: number | undefined) => v ?? 0 },
+          { title: t('mt.grp.rebate'), key: 'rebate', className: 'dl-nowrap', render: (_: unknown, r: GroupRow) => rebate(r) },
           { title: t('mt.grp.currency'), dataIndex: 'currency', render: (v: string | null) => v ?? '—' },
           { title: t('mt.grp.margin'), dataIndex: 'marginMode', render: (v: string | null) => v ?? '—' },
           { title: t('mt.grp.leverage'), dataIndex: 'leverageDefault', render: (v: number | null) => (v ? `1:${v}` : '—') },
           { title: t('mt.grp.synced'), dataIndex: 'syncedAt', className: 'dl-nowrap', render: (v: string) => at(v) },
+        ]}
+      />
+    </section>
+  );
+}
+
+/** 产品组（原型"产品组"标签）：产品组 = 品种所在的最末一级路径，直接来自 MT5，crm 不建（FL-Q14） */
+function PgroupsTab({ version }: { version: number }) {
+  const { t } = useTranslation();
+  const [total, onTotal] = useTotal();
+  const url = (f: ListState, after: string | null) => {
+    const ps = new URLSearchParams({ size: String(f.size) });
+    if (after) ps.set('after', after);
+    return `/api/admin/mt/symbol-groups?${ps}`;
+  };
+  return (
+    <section className="card">
+      <p className="hint">{t('mt.pg.hint')}</p>
+      <DataList<PgroupRow, object, ListState>
+        key={version}
+        id="mt-pgroups"
+        url={url}
+        defaults={{ sort: 'desc', size: 20 }}
+        cleared={{}}
+        filters={[]}
+        rowKey={(r) => r.name}
+        onData={onTotal}
+        kpis={() => [{ id: 'total', k: t('mt.pg.total'), v: total }]}
+        empty={{ title: t('mt.pg.empty'), desc: t('mt.grp.emptyD') }}
+        card={{ testId: 'pg-card', render: (r) => (<><div className="mono"><b>{r.name}</b> · {t('mt.pg.count', { n: r.symbols })}</div><div className="subtle mono">{r.list.join('、')}</div></>) }}
+        columns={[
+          { title: t('mt.pg.name'), dataIndex: 'name', className: 'mono dl-nowrap' },
+          { title: t('mt.pg.symbols'), dataIndex: 'symbols', className: 'num dl-nowrap' },
+          { title: t('mt.pg.list'), key: 'list', className: 'mono', render: (_: unknown, r: PgroupRow) => r.list.join('、') },
         ]}
       />
     </section>
@@ -792,7 +886,6 @@ function OpenTab({ me }: { me: Me | null }) {
   const ref = useRef<DataListHandle | null>(null);
   const [done, setDone] = useState('');
   const [meta, setMeta] = useState<{ paused?: boolean; connected?: boolean; manual?: number; unknown?: number }>({});
-  const [pauseOpen, setPauseOpen] = useState(false);
   const url = (f: OpenF, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
     if (f.status) ps.set('status', f.status);
@@ -813,14 +906,11 @@ function OpenTab({ me }: { me: Me | null }) {
     <section className="card">
       <p className="hint">{t('mt.open.hint')}</p>
       {meta.connected === false && <Alert type="error" showIcon message={t('mt.open.disconnected')} style={{ marginBottom: 12 }} data-testid="open-disconnected" />}
+      {/* 暂停开户的开关挪到 设置 › 应急开关（#46 偏离第 3 条）；这里只显示现在的状态 */}
       {meta.paused !== undefined && (
         <div className="row between mt-pause" data-testid="open-pause">
           <span>{meta.paused ? <Tag color="red">{t('mt.open.paused')}</Tag> : <Tag color="green">{t('mt.open.running')}</Tag>}</span>
-          {can(me, 'XT-05') && (
-            <Button danger={!meta.paused} onClick={() => setPauseOpen(true)} data-testid="open-pause-btn">
-              {meta.paused ? t('mt.open.resume') : t('mt.open.pause')}
-            </Button>
-          )}
+          {can(me, 'XT-05') && <Link to="/settings/switches" data-testid="open-pause-link">{t('mt.open.goSwitches')}</Link>}
         </div>
       )}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
@@ -861,31 +951,21 @@ function OpenTab({ me }: { me: Me | null }) {
           ...(canMark ? [{ title: t('staff.actions'), key: 'act', className: 'dl-nowrap', render: (_: unknown, r: OpenOrder) => actions(r) ?? <span className="subtle">—</span> }] : []),
         ]}
       />
-      <ReasonModal
-        open={pauseOpen}
-        title={meta.paused ? t('mt.open.resume') : t('mt.open.pause')}
-        warn={meta.paused ? t('mt.open.resumeWarn') : t('mt.open.pauseWarn')}
-        okText={meta.paused ? t('mt.open.resume') : t('mt.open.pause')}
-        danger={!meta.paused}
-        onCancel={() => setPauseOpen(false)}
-        onOk={async (reason) => {
-          const r = await api<{ paused: boolean }>('/api/admin/mt/open/pause', { paused: !meta.paused, reason });
-          setPauseOpen(false);
-          setDone(r.paused ? t('mt.open.pausedDone') : t('mt.open.resumedDone'));
-          ref.current?.reload();
-        }}
-      />
     </section>
   );
 }
 
 function LeverageTab({ me }: { me: Me | null }) {
   const { t } = useTranslation();
+  const location = useLocation();
+  const initial = new URLSearchParams(location.search).get('status');
   const canMark = can(me, 'SP-09');
   const ref = useRef<DataListHandle | null>(null);
   const [done, setDone] = useState('');
-  const url = (f: ListState, after: string | null) => {
+  // #46 审查：首页待办"改杠杆单 N 张待人工核对"带 ?status=MANUAL 进来，只列待人工的（和开户单一样）
+  const url = (f: OpenF, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
+    if (f.status) ps.set('status', f.status);
     if (after) ps.set('after', after);
     return `/api/admin/mt/leverage/orders?${ps}`;
   };
@@ -904,13 +984,14 @@ function LeverageTab({ me }: { me: Me | null }) {
     <section className="card">
       <p className="hint">{t('mt.lev.hint')}</p>
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
-      <DataList<LevOrder, { manual?: number; unknown?: number }, ListState>
+      <DataList<LevOrder, { manual?: number; unknown?: number }, OpenF>
         id="mt-leverage"
         url={url}
         handle={ref}
-        defaults={PLAIN}
-        cleared={{}}
-        filters={[]}
+        defaults={{ status: undefined, sort: 'desc', size: 10 }}
+        initial={initial ? { status: initial } : undefined}
+        cleared={{ status: undefined }}
+        filters={[{ kind: 'select', key: 'status', label: t('mt.open.status'), options: ['MANUAL', 'UNKNOWN', 'PENDING', 'SENDING', 'DONE', 'REFUSED', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`mt.orderSt.${v}`) })), testId: 'lev-status' }]}
         rowKey={(r) => r.id}
         kpis={(s) => [
           { id: 'manual', k: t('mt.open.manualN'), v: s.manual ?? 0, red: (s.manual ?? 0) > 0 },
@@ -1035,7 +1116,8 @@ function TypeModal({ row, onClose, onSaved }: { row: AccountType | 'new' | null;
   );
 }
 
-function TypesTab({ me }: { me: Me | null }) {
+/** 账户类型列表 + 新增 / 编辑（设置 › 账户类型用，#46 偏离第 2 条从 MT5 页挪过去） */
+export function TypesTab({ me }: { me: Me | null }) {
   const { t, i18n } = useTranslation();
   const canEdit = can(me, 'XT-02');
   const ref = useRef<DataListHandle | null>(null);

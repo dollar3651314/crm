@@ -175,7 +175,7 @@ test('后台 MT5 每个标签：亮、暗主题 × 1440 / 1366 / 768 / 390 宽�
   await login(p0, sa);
   const state = await ctx0.storageState();
   await ctx0.close();
-  const tabs = ['', 'accounts', 'sync', 'alerts', 'changes', 'groups', 'symbols', 'types', 'open', 'leverage'];
+  const tabs = ['', 'accounts', 'sync', 'alerts', 'changes', 'groups', 'pgroups', 'symbols', 'open', 'leverage'];
   for (const theme of ['light', 'dark'] as const) {
     for (const vp of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
       const ctx = await browser.newContext({ viewport: vp, storageState: state });
@@ -187,7 +187,8 @@ test('后台 MT5 每个标签：亮、暗主题 × 1440 / 1366 / 768 / 390 宽�
         await expect(p.getByRole('heading', { name: 'MT5 基础信息', exact: true, level: 1 })).toBeVisible();
         if (tab) await expect(p.getByTestId('datalist')).toBeVisible();
         else await expect(p.getByTestId('mt-overview')).toBeVisible();
-        await expect(p.getByTestId('mt-sync-bar').or(p.getByTestId('mt-sync-failed'))).toBeVisible();
+        // 同步失败的红条在整个后台顶部（MtSyncBanner），MT5 页自己的状态条一直在
+        await expect(p.getByTestId('mt-sync-bar')).toBeVisible();
         await expect(p.locator('.ant-skeleton, .ant-spin-spinning')).toHaveCount(0);
         await expectNoLayoutProblems(p, `${theme} / ${vp.width} / mt5 ${tab || 'overview'}`);
         await p.screenshot({ path: test.info().outputPath(`mt5-${tab || 'overview'}-${theme}-${vp.width}.png`), fullPage: true });

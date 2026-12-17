@@ -44,6 +44,8 @@
     "AGREEMENT_REQUIRED": "Please read and accept the agreements first"
   },
   "reg": {
+    "paused": "Sign-up is temporarily closed. Existing clients can still log in.",
+    "pausedNoWhy": "Sign-up is temporarily closed",
     "title": "Sign up",
     "refNone": "Direct sign-up: no referrer needed; enter a code below if you have one",
     "refBy": "Referred by {{name}}",

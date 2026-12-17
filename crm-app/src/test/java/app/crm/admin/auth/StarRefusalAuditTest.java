@@ -292,8 +292,8 @@ class StarRefusalAuditTest extends AdminTestSupport {
   static final Set<String> NOT_STAR = Set.of("FORBIDDEN", "PERM_CHANGED", "IP_DENIED", "NOT_ACTIVE", "RESET_EXPIRED", "TEST_ADMIN_FORBIDDEN", "CANNOT_RESET_SELF",
       "CANNOT_CHANGE_OWN_ROLE", StaffService.CANNOT_DISABLE_SELF, "NO_PERMISSION", "SELF_INITIATED", "SELF_CUSTOMER", "NOT_INITIATOR", "TEST_ONLY",
       "TEST_TYPE_IN_PRODUCTION", "TEMPLATE_LOCKED",
-      // 客户侧被拒不算 ★（Amos 2026-12-11 裁决第 4 条）：门户账号停用、KYC 补件入口被锁
-      "CUSTOMER_DISABLED", "KYC_LOCKED");
+      // 客户侧被拒不算 ★（Amos 2026-12-11 裁决第 4 条）：门户账号停用、KYC 补件入口被锁、注册被应急开关关了（AC-01-06，访客被拒）
+      "CUSTOMER_DISABLED", "KYC_LOCKED", "REGISTER_PAUSED");
 
   /** 扫描结果：问题清单 + 实际抛出的 403 错误码 */
   record Scan(List<String> problems, Set<String> codes403) {}

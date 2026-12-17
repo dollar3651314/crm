@@ -1029,7 +1029,8 @@
     "result": {
       "OK": "Succeeded",
       "FAILED": "Failed",
-      "RUNNING": "Running"
+      "RUNNING": "Running",
+      "SKIPPED": "Skipped"
     },
     "tab": {
       "overview": "Overview",
@@ -1041,7 +1042,9 @@
       "symbols": "Symbols",
       "types": "Account types",
       "open": "Account openings",
-      "leverage": "Leverage changes"
+      "leverage": "Leverage changes",
+      "pgroups": "Symbol groups",
+      "mail": "Alert emails ↗"
     },
     "kpi": {
       "accounts": "MT5 accounts",
@@ -1099,11 +1102,17 @@
       "high": "High",
       "overdueN": "Over 24 h",
       "empty": "No alerts",
-      "emptyD": "Alerts appear here when the sync finds unusual changes in MT5."
+      "emptyD": "Alerts appear here when the sync finds unusual changes in MT5.",
+      "search": "Search alerts",
+      "goRule": "Set up rules",
+      "ignore": "No action needed",
+      "ignoreWarn": "Mark \"{{what}}\" as no action needed: it counts as handled and the reason goes into the audit log (the list does not show the reason yet).",
+      "ignored": "Marked as no action needed: {{what}}"
     },
     "alertSt": {
       "OPEN": "Open",
-      "ACK": "Handled"
+      "ACK": "Handled",
+      "IGNORED": "No action needed"
     },
     "level": {
       "HIGH": "High",
@@ -1145,7 +1154,8 @@
         "HIGH": "High (funds)",
         "MEDIUM": "Medium",
         "LOW": "Low"
-      }
+      },
+      "skipped": "Scheduled sync skipped (a manual sync was running)"
     },
     "grp": {
       "hint": "Groups come straight from MT5; CRM does not create them. Every sync fetches all of them.",
@@ -1156,7 +1166,13 @@
       "synced": "Synced",
       "total": "Groups",
       "empty": "No groups synced yet",
-      "emptyD": "They appear here after the first sync."
+      "emptyD": "They appear here after the first sync.",
+      "accounts": "Accounts",
+      "rebate": "Rebate",
+      "rebateSet": "Set",
+      "rebateNone": "Not set → trades count 0",
+      "noRebate": "No rebate set",
+      "noRebateD": "All groups count as not set until rebate plans ship (batch 5)"
     },
     "sym": {
       "hint": "Symbols come straight from MT5; CRM does not create them. The symbol group is the last level of the path.",
@@ -1205,7 +1221,8 @@
       "resumeWarn": "Customers can open accounts in the portal again. Logged in the audit log.",
       "pausedDone": "Account openings paused",
       "resumedDone": "Account openings resumed",
-      "disconnected": "The gateway reports MT5 disconnected: portal openings are paused automatically and resume when it reconnects."
+      "disconnected": "The gateway reports MT5 disconnected: portal openings are paused automatically and resume when it reconnects.",
+      "goSwitches": "Go to Settings › Emergency switches"
     },
     "lev": {
       "hint": "Changes within the tiers are sent at once; others are reviewed in the approval centre first. If MT5 never answers the order is \"unknown\"; the system checks the leverage and after 30 minutes moves it to \"needs manual check\".",
@@ -1242,6 +1259,40 @@
       "badTiers": "Leverage tiers: whole numbers 1–1000, separated by commas",
       "empty": "No account types yet",
       "emptyD": "Customers can open accounts once a type is added."
+    },
+    "lastFailed": "Last sync: {{at}} failed (see the red bar at the top)",
+    "goRuns": "View sync runs",
+    "pg": {
+      "hint": "A symbol group is the last level of the symbol path in MT5; crm does not create them (FL-Q14).",
+      "total": "Symbol groups",
+      "empty": "No symbols synced yet",
+      "count": "{{n}} symbols",
+      "name": "Symbol group (MT5 path)",
+      "symbols": "Symbols",
+      "list": "Symbol list"
     }
+  },
+  "sw": {
+    "tab": "Emergency switches",
+    "typesTab": "Account types",
+    "typesSub": "Account types and leverage tiers customers can pick when opening an account; changes need a reason and go into the audit log.",
+    "sub": "When a switch is off, new requests are refused and in-flight orders carry on; switches and reasons go into the audit log.",
+    "register": "Sign-up (incl. organic sign-up)",
+    "registerD": "When off, the portal sign-up page shows your reason and no code or sign-up can be sent; existing customers can still sign in.",
+    "open": "Account opening",
+    "openD": "When off, new account opening requests are refused (\"account opening is temporarily closed\"); submitted orders carry on.",
+    "reason": "Reason shown to visitors: {{why}}",
+    "on": "On",
+    "off": "Off",
+    "turnOn": "Turn on",
+    "turnOff": "Turn off…",
+    "turnOnTitle": "Turn on \"{{what}}\"",
+    "turnOffTitle": "Turn off \"{{what}}\"",
+    "turnOnWarn": "It takes effect immediately; the reason goes into the audit log.",
+    "registerOffWarn": "The reason is shown as-is on the portal sign-up page (up to 200 characters), e.g. \"Maintenance until 18:00\".",
+    "openOffWarn": "New account opening requests will be refused; submitted orders carry on.",
+    "offDone": "Turned off \"{{what}}\"",
+    "onDone": "Turned on \"{{what}}\"",
+    "foot": "Switches for deposits, withdrawals, transfers and commission payouts come with batches 3-5."
   }
 }

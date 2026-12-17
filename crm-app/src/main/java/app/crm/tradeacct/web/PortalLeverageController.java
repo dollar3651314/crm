@@ -99,9 +99,11 @@ class AdminLeverageController {
   @NoDataScope("改杠杆单：审批/核对队列按单据状态取，审核人不按客户数据范围")
   @GetMapping("/orders")
   @RequiresPermission("SP-03")
-  public Paging.Page<Map<String, Object>> orders(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+  public Paging.Page<Map<String, Object>> orders(@RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after) {
     Paging p = Paging.of(size, after);
-    List<Map<String, Object>> rows = service.adminOrders(p, p.fetch());
+    // #46 审查：首页待办"改杠杆单 N 张待人工核对"带 ?status=MANUAL 进来，只列待人工的（和开户单一样）
+    List<Map<String, Object>> rows = service.adminOrders(status, p, p.fetch());
     boolean more = rows.size() > p.size();
     List<Map<String, Object>> items = more ? rows.subList(0, p.size()) : rows;
     // 游标是 Paging 的"毫秒_编号"（以前只回 id，第 2 页 400）
@@ -110,7 +112,7 @@ class AdminLeverageController {
       Map<String, Object> last = items.get(items.size() - 1);
       next = new Paging.Cursor((java.time.LocalDateTime) last.get("createdAt"), ((Number) last.get("id")).longValue()).encode();
     }
-    return new Paging.Page<>(items, service.countAll(), p.size(), next, Map.of("manual", service.countStatus("MANUAL"), "unknown", service.countStatus("UNKNOWN")));
+    return new Paging.Page<>(items, service.countOrders(status), p.size(), next, Map.of("manual", service.countStatus("MANUAL"), "unknown", service.countStatus("UNKNOWN")));
   }
 
   @PostMapping("/orders/{id}/check")

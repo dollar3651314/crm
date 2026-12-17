@@ -23,6 +23,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -85,14 +86,18 @@ public class AdminMtController {
     List<Object> args = new java.util.ArrayList<>();
     if (from != null) args.add(from);
     args.add(sz + 1);
-    List<Map<String, Object>> rows = jdbc.query("SELECT name, currency, margin_mode, leverage_default, synced_at FROM mt_group"
-        + (from == null ? "" : " WHERE name > ?") + " ORDER BY name LIMIT ?", (rs, i) -> {
+    // #46 偏离第 5 条（原型的用户组列表）：加"账号数"（镜像里这个组的账号）和"返佣"——返佣方案第 5 批才有，现在没有数据源，一律"未配"（rebate = NONE）
+    List<Map<String, Object>> rows = jdbc.query("SELECT g.name, g.currency, g.margin_mode, g.leverage_default, g.synced_at,"
+        + " (SELECT COUNT(*) FROM mt_account a WHERE a.group_name = g.name) FROM mt_group g"
+        + (from == null ? "" : " WHERE g.name > ?") + " ORDER BY g.name LIMIT ?", (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("name", rs.getString(1));
       m.put("currency", rs.getString(2));
       m.put("marginMode", rs.getString(3));
       m.put("leverageDefault", (Integer) rs.getObject(4));
       m.put("syncedAt", rs.getTimestamp(5).toLocalDateTime());
+      m.put("accounts", rs.getLong(6));
+      m.put("rebate", "NONE");
       return m;
     }, args.toArray());
     return byName(rows, sz, "name", count("SELECT COUNT(*) FROM mt_group"));
@@ -117,6 +122,34 @@ public class AdminMtController {
       return m;
     }, args.toArray());
     return byName(rows, sz, "symbol", count("SELECT COUNT(*) FROM mt_symbol"));
+  }
+
+  /**
+   * 产品组（#46 偏离第 4 条，原型的"产品组"标签）：产品组 = 品种所在的最末一级路径，直接来自 MT5（FL-Q14），crm 不建。
+   * 按产品组名翻页（游标 = 上一页最后一个组名）；每组列产品数和产品代码。
+   */
+  @NoDataScope("MT5 产品组：平台级配置，不按客户数据范围")
+  @GetMapping("/symbol-groups")
+  @RequiresPermission("MT-01")
+  public Paging.Page<Map<String, Object>> symbolGroups(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    int sz = pageSize(size);
+    java.util.TreeMap<String, List<String>> groups = new java.util.TreeMap<>();
+    jdbc.query("SELECT symbol, path FROM mt_symbol ORDER BY symbol", rs -> {
+      String path = rs.getString(2) == null ? "" : rs.getString(2);
+      String g = path.contains("\\") ? path.substring(path.lastIndexOf('\\') + 1) : path;
+      groups.computeIfAbsent(g.isEmpty() ? "—" : g, k -> new ArrayList<>()).add(rs.getString(1));
+    });
+    java.util.SortedMap<String, List<String>> rest = after == null || after.isBlank() ? groups : groups.tailMap(after, false);
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Map.Entry<String, List<String>> e : rest.entrySet()) {
+      if (rows.size() > sz) break;
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("name", e.getKey());
+      m.put("symbols", e.getValue().size());
+      m.put("list", e.getValue().size() > 50 ? e.getValue().subList(0, 50) : e.getValue());
+      rows.add(m);
+    }
+    return byName(rows, sz, "name", groups.size());
   }
 
   @NoDataScope("MT5 账号快照：按登录号/组查，属平台运维，不对应某个员工名下")
@@ -196,20 +229,30 @@ public class AdminMtController {
   @NoDataScope("MT5 提醒队列：平台运维用，不按客户数据范围")
   @GetMapping("/alerts")
   @RequiresPermission("MT-01")
-  public Paging.Page<Map<String, Object>> alerts(@RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
-      @RequestParam(required = false) String after) {
+  public Paging.Page<Map<String, Object>> alerts(@RequestParam(required = false) String status, @RequestParam(required = false) String level,
+      @RequestParam(required = false) String q, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
     String st = status == null || status.isBlank() ? "OPEN" : status.strip().toUpperCase();
     if (!"OPEN".equals(st) && !"ACK".equals(st)) throw new BizException(400, "BAD_STATUS", "状态只能是待处理或已处理");
+    // #46 偏离第 6 条（原型的提醒列表）：按级别筛、搜提醒内容；"已处理"里含"确认无需处理"（IGNORED）
+    String lv = level == null || level.isBlank() ? null : level.strip().toUpperCase();
+    if (lv != null && !"HIGH".equals(lv) && !"MEDIUM".equals(lv)) throw new BizException(400, "BAD_LEVEL", "级别只能是高级或中级");
+    String like = app.crm.common.web.Like.contains(q, 1);
+    String where = ("OPEN".equals(st) ? " WHERE a.status = 'OPEN'" : " WHERE a.status IN ('ACK','IGNORED')") + (lv == null ? "" : " AND a.level = ?")
+        + (like == null ? "" : " AND (a.title_zh LIKE ?" + app.crm.common.web.Like.ESCAPE + " OR a.title_en LIKE ?" + app.crm.common.web.Like.ESCAPE
+            + " OR a.body_zh LIKE ?" + app.crm.common.web.Like.ESCAPE + " OR a.body_en LIKE ?" + app.crm.common.web.Like.ESCAPE + ")");
+    List<Object> filter = new ArrayList<>();
+    if (lv != null) filter.add(lv);
+    if (like != null) for (int i = 0; i < 4; i++) filter.add(like);
     Paging p = Paging.of(size, after);
     LocalDateTime overdueBefore = ClockConfig.utc(clock).minusHours(MtSyncService.ALERT_OVERDUE_HOURS);
     List<Object> args = new ArrayList<>();
     args.add(overdueBefore);
-    args.add(st);
+    args.addAll(filter);
     String keyset = p.keyset(ALERT_CURSOR, false, args);
     args.add(p.fetch());
     // 按发现时间倒序（同一时刻按编号）：游标翻页要排序键和游标一致；高级的条数在概览和统计卡里另给
     List<Map<String, Object>> rows = jdbc.query("SELECT a.id, a.level, a.category, a.title_zh, a.title_en, a.status, a.created_at, a.ack_at,"
-        + " (a.status='OPEN' AND a.created_at < ?) AS overdue, a.body_zh, a.body_en FROM mt_alert a WHERE a.status = ?" + keyset
+        + " (a.status='OPEN' AND a.created_at < ?) AS overdue, a.body_zh, a.body_en FROM mt_alert a" + where + keyset
         + " ORDER BY a.created_at DESC, a.id DESC LIMIT ?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -227,9 +270,13 @@ public class AdminMtController {
           return m;
         }, args.toArray());
     Map<String, Object> stats = new LinkedHashMap<>();
-    stats.put("high", count("SELECT COUNT(*) FROM mt_alert WHERE status = ? AND level = 'HIGH'", st));
-    stats.put("overdue", count("SELECT COUNT(*) FROM mt_alert WHERE status = 'OPEN' AND status = ? AND created_at < ?", st, overdueBefore));
-    Paging.Page<Map<String, Object>> page = pageOf(rows, p.size(), count("SELECT COUNT(*) FROM mt_alert WHERE status = ?", st), "createdAt");
+    Object[] fa = filter.toArray();
+    List<Object> hi = new ArrayList<>(filter);
+    stats.put("high", count("SELECT COUNT(*) FROM mt_alert a" + where + " AND a.level = 'HIGH'", hi.toArray()));
+    List<Object> od = new ArrayList<>(filter);
+    od.add(overdueBefore);
+    stats.put("overdue", count("SELECT COUNT(*) FROM mt_alert a" + where + " AND a.status = 'OPEN' AND a.created_at < ?", od.toArray()));
+    Paging.Page<Map<String, Object>> page = pageOf(rows, p.size(), count("SELECT COUNT(*) FROM mt_alert a" + where, fa), "createdAt");
     return new Paging.Page<>(page.items(), page.total(), page.size(), page.next(), stats);
   }
 
@@ -246,6 +293,28 @@ public class AdminMtController {
     }
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_alert", String.valueOf(id), "处理 MT5 提醒",
         Map.of("status", "OPEN"), Map.of("status", "ACK"), Map.of(), ClientIp.of(req), null, false));
+    return Map.of("ok", true);
+  }
+
+  /**
+   * 确认无需处理（原型的"确认无需处理"、AC-08-55）：原因必填（最多 200 字），状态改 IGNORED，算已处理；原因记在高危以外的审计里
+   * （提醒表还没有原因列，列表显示原因要加列，等迁移号）。
+   */
+  @PostMapping("/alerts/{id}/ignore")
+  @RequiresPermission("MT-03")
+  public Map<String, Object> ignore(@PathVariable long id, @RequestBody(required = false) Map<String, String> body, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    String reason = body == null || body.get("reason") == null ? "" : body.get("reason").strip();
+    if (reason.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "确认无需处理要写原因");
+    if (reason.length() > 200) throw new BizException(400, "REASON_TOO_LONG", "原因最多 200 个字");
+    int n = jdbc.update("UPDATE mt_alert SET status='IGNORED', ack_by=?, ack_at=? WHERE id=? AND status='OPEN'", ctx.staffId(), ClockConfig.utc(clock), id);
+    if (n == 0) {
+      Long exists = jdbc.query("SELECT COUNT(*) FROM mt_alert WHERE id=?", rs -> rs.next() ? rs.getLong(1) : 0L, id);
+      if (exists == 0) throw new BizException(404, "ALERT_NOT_FOUND", "没有这条提醒");
+      return Map.of("ok", true, "already", true);
+    }
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_alert", String.valueOf(id), "确认 MT5 提醒无需处理",
+        Map.of("status", "OPEN"), Map.of("status", "IGNORED"), Map.of(), ClientIp.of(req), reason, false));
     return Map.of("ok", true);
   }
 

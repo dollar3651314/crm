@@ -102,14 +102,25 @@ type Part = 'subject' | 'body';
 function tooLargeText(t: (k: string, o?: Record<string, unknown>) => string, e: unknown, bodyMax: number | undefined) {
   return e instanceof ApiError && e.code === 'REQUEST_TOO_LARGE' && bodyMax ? t('tpl.tooLarge', { max: bodyMax }) : undefined;
 }
-export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' }) {
+export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' | 'types' | 'switch' }) {
   const { t } = useTranslation();
   const me = useMe();
+  // 顺序照原型 v6：提醒邮箱、账户类型、应急开关、……、通知模板、审计日志（账户类型、应急开关第 2 批收尾从 MT5 页挪来）
   return (
     <div className="tabs" role="tablist">
       {can(me, 'XT-04') && (
         <Link to="/settings/alert-recipients" role="tab" aria-selected={tab === 'mail'} className={tab === 'mail' ? 'on' : ''}>
           {t('alert.tab')}
+        </Link>
+      )}
+      {can(me, 'XT-02') && (
+        <Link to="/settings/account-types" role="tab" aria-selected={tab === 'types'} className={tab === 'types' ? 'on' : ''}>
+          {t('sw.typesTab')}
+        </Link>
+      )}
+      {can(me, 'XT-05') && (
+        <Link to="/settings/switches" role="tab" aria-selected={tab === 'switch'} className={tab === 'switch' ? 'on' : ''}>
+          {t('sw.tab')}
         </Link>
       )}
       {can(me, 'XT-06') && (
@@ -126,10 +137,12 @@ export function SettingsTabs({ tab }: { tab: 'tpl' | 'mail' }) {
   );
 }
 
-/** /settings：进第一个看得到的标签——有 XT-04 进提醒邮箱（原型默认标签），否则有 XT-06 进通知模板；都没有的（只有别的设置权限点）看占位页 */
+/** /settings：进第一个看得到的标签——有 XT-04 进提醒邮箱（原型默认标签），否则按 账户类型（XT-02）、应急开关（XT-05）、通知模板（XT-06）的顺序；都没有的（只有别的设置权限点）看占位页 */
 export function SettingsIndex() {
   const me = useMe();
   if (can(me, 'XT-04')) return <Navigate to="/settings/alert-recipients" replace />;
+  if (can(me, 'XT-02')) return <Navigate to="/settings/account-types" replace />;
+  if (can(me, 'XT-05')) return <Navigate to="/settings/switches" replace />;
   if (can(me, 'XT-06')) return <Navigate to="/settings/templates" replace />;
   return <PlaceholderPage menuKey="settings" batch={1} />;
 }

@@ -64,7 +64,16 @@ public class MtSyncService implements MtSync {
 
   @Override
   public Run sync(String trigger) {
-    if (!running.compareAndSet(false, true)) throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
+    if (!running.compareAndSet(false, true)) {
+      // AC-08-57：定时任务到点时手动同步还在跑——这一轮跳过（不两个同时跑），变更记录留一条"跳过（手动同步进行中）"
+      if ("SCHEDULE".equals(trigger)) {
+        LocalDateTime now = ClockConfig.utc(clock);
+        jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at, handled_at)"
+            + " VALUES ('SYNC',NULL,'schedule',NULL,'SKIPPED','CRM','LOW','ACK',?,?)", now, now);
+        return new Run(0, "SCHEDULE", 0, 0, 0, 0, "SKIPPED", "手动同步进行中");
+      }
+      throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
+    }
     try {
       return syncOnce(trigger);
     } finally {

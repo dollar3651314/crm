@@ -91,7 +91,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test('AC-36-01 KYC 审核块：资料、证件只显示后 4 位、客户号分段；打开详情不取证件，点开才取（每次记审计由后端做）', async () => {
+test('AC-36-01 AC-36-07 KYC 审核块：资料、证件只显示后 4 位、客户号分段；打开详情不取证件，点开才取（每次记审计由后端做）', async () => {
   const f = loggedIn(routes({ '/api/admin/kyc/31/doc/101': () => new Response(new Blob(['x'], { type: 'image/jpeg' }), { headers: { 'Content-Type': 'image/jpeg' } }) }), K1);
   // jsdom 没有 createObjectURL / revokeObjectURL：用例里补上、结束时删掉
   const revoked = vi.fn();
@@ -210,7 +210,7 @@ test('驳回 409 CLAIM_EXPIRED：提示已被释放、页面刷新；再驳回�
   expect(n).toBe(1);
 });
 
-test('疑似重复、证件国家在名单：红字照常可审', async () => {
+test('AC-02-06 AC-37-05 疑似重复、证件国家在名单：红字照常可审', async () => {
   loggedIn(routes({ '/api/admin/kyc/31': () => json(review({ duplicateSuspected: true, duplicateCustomerNo: 'ABCD1234EFGH', nationalityExcluded: 'KP' })) }), K1);
   renderAt('/approvals/9');
   expect(await screen.findByTestId('kyc-dup', {}, LONG)).toHaveTextContent('客户号 ABCD 1234 EFGH 已用同一证件认证');

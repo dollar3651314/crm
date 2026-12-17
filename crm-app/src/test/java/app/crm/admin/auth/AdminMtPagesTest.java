@@ -102,6 +102,73 @@ class AdminMtPagesTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("AC-08-55 #46 偏离第 6 条：提醒按级别筛、按内容搜（% 按字面）；超 24 小时没处理的 overdue = true（标红）；\"确认无需处理\"不写原因 400 REASON_REQUIRED、状态不动不记审计，写了原因 → IGNORED、出现在已处理里、审计带原因；没有 MT-03 的 403")
+  void alertFilterAndIgnore() throws Exception {
+    Staff op = staff("op", "MT5提醒运营");
+    Staff cs = staff("cs", "MT5提醒客服");
+    Cookie c = login(op, OFFICE_IP);
+    java.time.LocalDateTime now25 = app.crm.common.time.ClockConfig.utc(clock).minusHours(25);
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('HIGH','BALANCE',?,?,'','','OPEN',?)",
+        TAG + "高级 100%", TAG + " high", at(1));
+    long high = lastId();
+    alerts.add(high);
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('MEDIUM','GROUP',?,?,'','','OPEN',?)",
+        TAG + "中级", TAG + " medium", now25);
+    long medium = lastId();
+    alerts.add(medium);
+    JsonNode hi = body(getAs("/api/admin/mt/alerts?status=OPEN&level=HIGH&q=" + TAG, OFFICE_IP, c).andExpect(status().isOk()));
+    assertThat(hi.get("total").asLong()).isEqualTo(1);
+    assertThat(hi.get("items").get(0).get("id").asLong()).isEqualTo(high);
+    assertThat(body(getAs("/api/admin/mt/alerts?status=OPEN&q=" + TAG + "高级 100%", OFFICE_IP, c)).get("total").asLong()).isEqualTo(1);
+    assertThat(body(getAs("/api/admin/mt/alerts?status=OPEN&q=" + TAG + "高级 1%", OFFICE_IP, c)).get("total").asLong()).as("% 按字面找").isZero();
+    getAs("/api/admin/mt/alerts?level=LOW", OFFICE_IP, c).andExpect(status().isBadRequest());
+    JsonNode med = body(getAs("/api/admin/mt/alerts?status=OPEN&level=MEDIUM&q=" + TAG, OFFICE_IP, c));
+    assertThat(med.get("items").get(0).get("overdue").asBoolean()).as("25 小时没处理标红").isTrue();
+
+    long before = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_alert' AND object_id = ?", Long.class, String.valueOf(medium));
+    postJson("/api/admin/mt/alerts/" + medium + "/ignore", OFFICE_IP, Map.of("reason", "x"), login(cs, OFFICE_IP)).andExpect(status().isForbidden());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_alert' AND object_id = ?", Long.class, String.valueOf(medium))).isEqualTo(before);
+    var noWhy = body(postJson("/api/admin/mt/alerts/" + medium + "/ignore", OFFICE_IP, Map.of("reason", "  "), c).andExpect(status().isBadRequest()));
+    assertThat(noWhy.get("code").asString()).isEqualTo("REASON_REQUIRED");
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_alert WHERE id = ?", String.class, medium)).isEqualTo("OPEN");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_alert' AND object_id = ?", Long.class, String.valueOf(medium))).isEqualTo(before);
+    postJson("/api/admin/mt/alerts/" + medium + "/ignore", OFFICE_IP, Map.of("reason", "测试组，不用管"), c).andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_alert WHERE id = ?", String.class, medium)).isEqualTo("IGNORED");
+    assertThat(jdbc.queryForObject("SELECT reason FROM audit_log WHERE object_type = 'mt_alert' AND object_id = ? AND action = '确认 MT5 提醒无需处理'", String.class,
+        String.valueOf(medium))).isEqualTo("测试组，不用管");
+    JsonNode done = body(getAs("/api/admin/mt/alerts?status=ACK&q=" + TAG, OFFICE_IP, c));
+    assertThat(done.get("items").get(0).get("status").asString()).isEqualTo("IGNORED");
+  }
+
+  @Test
+  @DisplayName("#46 偏离第 4、5 条：用户组带账号数和返佣（返佣方案第 5 批才有，一律 NONE = 未配）；产品组 = 品种路径的最末一级，带产品数和产品代码，按组名翻页")
+  void groupsAndSymbolGroups() throws Exception {
+    Staff op = staff("op", "MT5产品组运营");
+    Cookie c = login(op, OFFICE_IP);
+    jdbc.update("INSERT INTO mt_group (name, currency, synced_at) VALUES (?, 'USD', NOW(3))", "!" + TAG + "g");
+    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (?,0,?,100,0,0,'ACTIVE',NOW(3))",
+        8_390_001L, "!" + TAG + "g");
+    try {
+      JsonNode g = body(getAs("/api/admin/mt/groups?size=50", OFFICE_IP, c).andExpect(status().isOk()));
+      JsonNode mine = null;
+      for (JsonNode n : g.get("items")) if (("!" + TAG + "g").equals(n.get("name").asString())) mine = n;
+      assertThat(mine).isNotNull();
+      assertThat(mine.get("accounts").asLong()).isEqualTo(1);
+      assertThat(mine.get("rebate").asString()).isEqualTo("NONE");
+    } finally {
+      jdbc.update("DELETE FROM mt_account WHERE login = 8390001");
+    }
+    jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?, '', ?, 5, NOW(3))", "!" + TAG + "A", "Forex\\!" + TAG + "pg");
+    jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?, '', ?, 5, NOW(3))", "!" + TAG + "B", "Forex\\!" + TAG + "pg");
+    JsonNode pg = body(getAs("/api/admin/mt/symbol-groups?size=10", OFFICE_IP, c).andExpect(status().isOk()));
+    JsonNode found = null;
+    for (JsonNode n : pg.get("items")) if (("!" + TAG + "pg").equals(n.get("name").asString())) found = n;
+    assertThat(found).as("! 开头的组排最前").isNotNull();
+    assertThat(found.get("symbols").asLong()).isEqualTo(2);
+    assertThat(found.get("list").toString()).contains("!" + TAG + "A", "!" + TAG + "B");
+  }
+
+  @Test
   @DisplayName("后台 MT5 按登录号筛变更记录只回这个号的；同步记录、组、品种两页接得上；概览回一个对象（几项计数和最近一次同步）")
   void mtListsPage2() throws Exception {
     Staff op = staff("op", "MT5页面运营二");
@@ -144,7 +211,7 @@ class AdminMtPagesTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("AC-03-01 开户单、改杠杆单列表第 2 页接得上，带待人工条数；客服首页待办有\"开户单 N 张待人工核对\"\"改杠杆单 N 张待人工核对\"，运营没有；按状态筛开户单")
+  @DisplayName("AC-03-01 开户单、改杠杆单列表第 2 页接得上，带待人工条数；客服首页待办有\"开户单 N 张待人工核对\"\"改杠杆单 N 张待人工核对\"（都带 ?status=MANUAL），运营没有；按状态筛开户单、改杠杆单")
   void ordersAndTodos() throws Exception {
     Staff cs = staff("cs", "MT5页面客服");
     Staff op = staff("op", "MT5页面运营三");
@@ -175,6 +242,14 @@ class AdminMtPagesTest extends AdminTestSupport {
     want.clear();
     for (int i = 11; i >= 0; i--) want.add(String.valueOf(levs.get(i)));
     assertThat(got.subList(0, 12)).as("改杠杆单两页接得上").isEqualTo(want);
+    // #46 审查：改杠杆单也能按状态筛（待办链接带 ?status=MANUAL）
+    JsonNode levManualPage = body(getAs("/api/admin/mt/leverage/orders?status=MANUAL&size=50", OFFICE_IP, c).andExpect(status().isOk()));
+    Set<Long> levIds = new HashSet<>();
+    levManualPage.get("items").forEach(n -> levIds.add(n.get("id").asLong()));
+    assertThat(levIds).contains(levs.get(0), levs.get(1), levs.get(2)).doesNotContain(levs.get(5));
+    levManualPage.get("items").forEach(n -> assertThat(n.get("status").asString()).isEqualTo("MANUAL"));
+    assertThat(levManualPage.get("total").asLong()).isEqualTo(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status = 'MANUAL'", Long.class));
+    getAs("/api/admin/mt/leverage/orders?status=NOPE", OFFICE_IP, c).andExpect(status().isBadRequest());
 
     long openManual = jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE status = 'MANUAL'", Long.class);
     long levManual = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status = 'MANUAL'", Long.class);
@@ -184,7 +259,7 @@ class AdminMtPagesTest extends AdminTestSupport {
       if ("MT_MANUAL".equals(n.get("source").asString())) titles.add(n.get("titleZh").asString() + " → " + n.get("link").asString());
     });
     assertThat(titles).containsExactlyInAnyOrder("开户单 " + openManual + " 张待人工核对（MT5 里查不到结果） → /mt5/open?status=MANUAL",
-        "改杠杆单 " + levManual + " 张待人工核对（MT5 里查不到结果） → /mt5/leverage");
+        "改杠杆单 " + levManual + " 张待人工核对（MT5 里查不到结果） → /mt5/leverage?status=MANUAL");
 
     // 运营（没有 SP-04 / SP-09）看不到这两条
     JsonNode opTodos = body(getAs("/api/admin/home/todos", OFFICE_IP, login(op, OFFICE_IP)).andExpect(status().isOk()));

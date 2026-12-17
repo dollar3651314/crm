@@ -78,6 +78,16 @@ public class AdminMtOpenController {
     return Map.of("ok", true);
   }
 
+  /** 设置 › 应急开关读"开户"现在开着还是关着（XT-05；原来只在开户单列表的统计里给，要 SP-01） */
+  @GetMapping("/pause")
+  @RequiresPermission("XT-05")
+  public PauseState pauseState() {
+    return new PauseState(open.manualPaused());
+  }
+
+  /** 开户的应急开关：paused = 关着（暂停自动开户） */
+  public record PauseState(boolean paused) {}
+
   @PostMapping("/pause")
   @RequiresPermission("XT-05")
   public Map<String, Object> pause(@RequestBody Map<String, Object> body, HttpServletRequest req) {
