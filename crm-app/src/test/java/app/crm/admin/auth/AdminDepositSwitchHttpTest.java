@@ -50,8 +50,8 @@ class AdminDepositSwitchHttpTest extends AdminTestSupport {
     putJson("/api/admin/settings/deposit", OFFICE_IP, Map.of("enabled", false, "reason", "运营想关"), opc).andExpect(status().isForbidden());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sys_param WHERE param_key = 'DEPOSIT_ENABLED' AND param_value = '0'", Long.class))
         .as("没有 XT-05 关不了").isZero();
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'sys_param' AND object_id = 'DEPOSIT_ENABLED' AND actor_type = 'STAFF' AND actor_id = ? AND actor_name = ?",
-        Long.class, op.id(), op.name())).as("没有 XT-05：不记开关审计").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'sys_param' AND object_id = 'DEPOSIT_ENABLED' AND actor_type = 'STAFF' AND actor_id = ?",
+        Long.class, op.id())).as("没有 XT-05：不记开关审计").isZero();
 
     var ok = body(putJson("/api/admin/settings/deposit", OFFICE_IP, Map.of("enabled", false, "reason", "TopUP 维护"), c)
         .andExpect(status().isOk()));
