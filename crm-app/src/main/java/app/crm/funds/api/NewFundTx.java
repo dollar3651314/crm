@@ -6,7 +6,7 @@ import java.util.Objects;
 
 /**
  * 新建资金单的入参。用 {@link #of(FundTxType)} 起头、链式补字段；只填这张单需要的，其余留空。
- * 状态由 {@link FundTxService} 按类型决定（入金 = 已到账，其余 = 处理中），调用方不能指定。
+ * 状态由 {@link FundTxService} 按类型决定（入金 = 已到账；钱包 → MT5 / MT5 → 钱包 / 互转子单 = 待发 PENDING，由 TransferService 认领后发），调用方不能指定。
  */
 public final class NewFundTx {
   private final FundTxType type;

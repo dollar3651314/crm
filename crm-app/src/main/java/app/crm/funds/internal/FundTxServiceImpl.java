@@ -47,6 +47,7 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.WALLET_TO_MT5, transfer(),
       FundTxType.TRANSFER_CHILD, transfer(),
       FundTxType.MT5_TO_WALLET, Map.of(
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED),
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED, FundTxStatus.UNKNOWN),
           FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
           FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED)),
@@ -56,6 +57,8 @@ public class FundTxServiceImpl implements FundTxService {
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(
+        FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED,
+            FundTxStatus.FAILED_VOID),
         FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED,
             FundTxStatus.FAILED_VOID, FundTxStatus.UNKNOWN),
         FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
@@ -65,7 +68,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   private static final String COLS = "id, tx_no, type, status, customer_id, login, amount, wallet_kind, request_id,"
       + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
-      + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, sent_at_utc, server_day, reversed,"
+      + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, sent_at_utc, unknown_at_utc, server_day, reversed,"
       + " reason, created_at, updated_at";
 
   private final JdbcTemplate jdbc;
@@ -122,7 +125,11 @@ public class FundTxServiceImpl implements FundTxService {
 
   private FundTx insert(NewFundTx c, String no) {
     LocalDateTime now = ClockConfig.utc(clock);
-    FundTxStatus status = c.type() == FundTxType.DEPOSIT ? FundTxStatus.RECEIVED : FundTxStatus.PROCESSING;
+    FundTxStatus status = switch (c.type()) {
+      case DEPOSIT -> FundTxStatus.RECEIVED;
+      case WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD -> FundTxStatus.PENDING;
+      default -> FundTxStatus.PROCESSING;
+    };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, request_id,"
             + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
             + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at)"
@@ -252,6 +259,7 @@ public class FundTxServiceImpl implements FundTxService {
         rs.getString("to_chain"),
         rs.getString("to_address"),
         rs.getObject("sent_at_utc", LocalDateTime.class),
+        rs.getObject("unknown_at_utc", LocalDateTime.class),
         day == null ? null : day.toLocalDate(),
         rs.getBoolean("reversed"),
         rs.getString("reason"),

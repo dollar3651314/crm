@@ -7,6 +7,7 @@
     "/api/admin/customers": ["after", "hasFollowUp", "q", "salesId", "size", "status", "tagId", "unassigned", "verified"],
     "/api/admin/customers/handover-preview": ["fromStaff"],
     "/api/admin/customers/tags": ["after", "size"],
+    "/api/admin/funds/transfers": ["after", "size"],
     "/api/admin/ib/accounts": ["after", "ibId", "size"],
     "/api/admin/ib/default-parent": ["after", "size"],
     "/api/admin/mt/account-types": ["after", "size"],

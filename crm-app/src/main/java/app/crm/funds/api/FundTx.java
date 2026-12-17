@@ -30,6 +30,7 @@ public record FundTx(
     String toChain,
     String toAddress,
     LocalDateTime sentAtUtc,
+    LocalDateTime unknownAtUtc,
     LocalDate serverDay,
     boolean reversed,
     String reason,

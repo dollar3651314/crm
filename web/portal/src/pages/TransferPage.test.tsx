@@ -1,0 +1,78 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { Providers } from '../Providers';
+import { AppRoutes } from '../App';
+import i18n from '../i18n';
+import { ME, mockApi, type Call, type Reply } from '../test/mockApi';
+
+// B3-5 门户「资金 · 划转」页：最多可转、提交体、成功提示、最近记录；钱和状态机由 crm-app 的 TransferDbTest 管。
+vi.setConfig({ testTimeout: 30_000 });
+
+const APPROVED = { status: 'APPROVED', canEdit: false, decidedAtUtc: '2026-12-17T08:00:00' };
+const ACCOUNT = { login: 5100231, type: 'STANDARD', typeNameZh: '标准', typeNameEn: 'Standard', leverage: 100, balance: '200.00', credit: '0', status: 'ACTIVE', openedAt: null };
+
+function backend(routes: Record<string, Reply> = {}): Call[] {
+  return mockApi({
+    'GET /api/portal/auth/me': { body: ME },
+    'GET /api/ping': { body: { serverDay: '2026-12-17', serverOffsetHours: 2 } },
+    'GET /api/portal/kyc': { body: APPROVED },
+    'GET /api/portal/accounts': { body: { accounts: [ACCOUNT], orders: [], paused: false, serverName: 'mt5-test' } },
+    'GET /api/portal/accounts/types': { body: { items: [] } },
+    'GET /api/portal/leverage': { body: { orders: [] } },
+    'GET /api/portal/transfers': { body: { items: [] } },
+    'GET /api/portal/transfers/max?login=5100231': { body: { balance: '200.00', marginFree: '150.00', inFlight: '0.00', max: '150.00' } },
+    ...routes,
+  });
+}
+
+function renderAt() {
+  return render(
+    <Providers>
+      <MemoryRouter initialEntries={['/transfer']}>
+        <AppRoutes />
+      </MemoryRouter>
+    </Providers>,
+  );
+}
+
+beforeEach(async () => {
+  localStorage.clear();
+  await i18n.changeLanguage('zh-CN');
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test('AC-06-04 / AC-06-02 B3-5 划转页：切到 MT5→钱包显示最多可转，提交带 login/amount/requestId，成功提示并刷新记录', async () => {
+  const calls = backend({
+    'POST /api/portal/transfers/mt5-to-wallet': { body: { type: 'MT5_TO_WALLET', status: 'DONE', login: 5100231, amount: '10.00' } },
+  });
+  renderAt();
+  expect(await screen.findByRole('heading', { level: 1, name: '划转' })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId('tr-account')).toBeInTheDocument());
+  await userEvent.click(screen.getByText('MT5 → 钱包'));
+  const max = await screen.findByTestId('tr-max');
+  expect(max).toHaveTextContent('最多可转 150.00');
+  const amount = screen.getByTestId('tr-amount') as HTMLInputElement;
+  await userEvent.type(amount, '10');
+  await userEvent.click(screen.getByTestId('tr-submit'));
+  expect(await screen.findByTestId('tr-notice')).toHaveTextContent('划转已完成');
+  const post = calls.find((c) => c.method === 'POST' && c.path === '/api/portal/transfers/mt5-to-wallet');
+  expect(post?.body).toMatchObject({ login: 5100231, amount: '10.00' });
+  expect(String((post?.body as { requestId?: string })?.requestId)).not.toBe('');
+  await waitFor(() => expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/portal/transfers')).toHaveLength(2));
+});
+
+test('AC-06-55 B3-5 划转页：金额超过最多可转，前端当场拦、不发请求', async () => {
+  const calls = backend({
+    'POST /api/portal/transfers/mt5-to-wallet': { body: { type: 'MT5_TO_WALLET', status: 'DONE', login: 5100231, amount: '200.00' } },
+  });
+  renderAt();
+  await screen.findByRole('heading', { level: 1, name: '划转' });
+  await userEvent.click(screen.getByText('MT5 → 钱包'));
+  await screen.findByTestId('tr-max');
+  const amount = screen.getByTestId('tr-amount') as HTMLInputElement;
+  await userEvent.type(amount, '200');
+  await userEvent.click(screen.getByTestId('tr-submit'));
+  expect(await screen.findByTestId('tr-notice')).toHaveTextContent('现在最多可转 150.00');
+  expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/api/portal/transfers/'))).toBe(false);
+});

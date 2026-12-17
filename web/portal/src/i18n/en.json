@@ -13,6 +13,7 @@
     "accounts": "Accounts",
     "deposit": "Deposit",
     "transferSoon": "Transfer",
+    "transfer": "Transfer",
     "withdrawSoon": "Withdraw",
     "tabLabel": "Bottom menu"
   },
@@ -399,5 +400,31 @@
       "GATEWAY": "We couldn't reach the trading server, so no account was opened. Please try later.",
       "VOID": "Support checked and it was not opened. The slot is free; you can open again."
     }
-  }
-}
+  },
+  "tr": {
+    "title": "Transfer",
+    "sub": "Move money between your wallet and your trading account. Transfers are not deposits or withdrawals.",
+    "walletToMt5": "Wallet → MT5",
+    "mt5ToWallet": "MT5 → wallet",
+    "account": "Trading account",
+    "accountPlaceholder": "Choose an account",
+    "amount": "Amount (USDT)",
+    "submit": "Transfer",
+    "requestHint": "Double-clicking or opening two windows still records one transfer.",
+    "needAccount": "Choose a trading account.",
+    "needAmount": "Enter an amount greater than 0.",
+    "overMax": "At most {{max}} can be transferred right now.",
+    "maxLine": "Maximum {{max}} (balance {{balance}}, available margin {{margin}}, in flight {{inFlight}})",
+    "paused": "Transfers are paused",
+    "pausedHint": "The trading server is unavailable. Please try again later; nothing was submitted.",
+    "done": "The transfer is complete.",
+    "processing": "The transfer is being processed. Check the record below later.",
+    "failed": "The transfer did not go through. See the record below.",
+    "history": "Recent transfers",
+    "empty": "No transfers yet.",
+    "login": "Account {{login}}",
+    "kycTitle": "Complete verification first",
+    "kycHint": "You can transfer between your wallet and trading account after verification is approved.",
+    "type": {"WALLET_TO_MT5": "Wallet → MT5", "MT5_TO_WALLET": "MT5 → wallet"},
+    "status": {"PENDING": "Pending", "PROCESSING": "Processing", "DONE": "Done", "FAILED": "Failed", "FAILED_VOID": "Failed", "UNKNOWN": "Processing", "MANUAL": "Processing"}
+  }}
