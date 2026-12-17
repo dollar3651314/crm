@@ -1,5 +1,6 @@
 package app.crm.notify.api;
 
+import app.crm.admin.api.StaffDirectory;
 import app.crm.common.error.BizException;
 import app.crm.common.web.DayRange;
 import app.crm.common.web.Like;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 通知中心（员工站内信；说明书 32 的 TZ-1、TZ-8、TZ-9，流程 20 的 L23，原型 notices 页；第 1 批 D3a）。
@@ -33,12 +35,36 @@ public class Notices {
   /** 原型的 7 类 */
   public static final Set<String> TYPES = Set.of("APPROVAL", "CUSTOMER", "FUNDS", "REBATE", "MT5", "SYSTEM", "SECURITY");
 
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
   private final NoticeRepo repo;
+  private final StaffDirectory staff;
   private final Clock clock;
 
-  public Notices(NoticeRepo repo, Clock clock) {
+  public Notices(NoticeRepo repo, StaffDirectory staff, Clock clock) {
     this.repo = repo;
+    this.staff = staff;
     this.clock = clock;
+  }
+
+  /**
+   * 给员工写一条站内信（staff_notice；第 3 批 B3-3 登记：别的模块只经这里写，照 {@code Customers.addNotice} 的写法，不跨模块直接写表）。
+   * 不在职的员工不写（TZ-7），返回 false；同一个 {@code sourceKey} 已经有了（同一事件同一人已经发过：重放、补发）也返回 false，不算错，
+   * 唯一键冲突只回滚这一条语句，调用方的事务照常继续。
+   *
+   * @param type 类型，{@link #TYPES} 之一（入金到账用 FUNDS）
+   * @param eventCode 说明书 32 的事件号（例如 E-11），最多 8 字
+   * @param params 文案参数（前端按语言拼文案，不放 HTML），存成 JSON
+   * @param objectType 点开跳到哪（例如 fund_tx），可为 null
+   * @param sourceKey 同一事件同一人只一条的键（例如 E-11_FTD:sales:5:DEP-…），最多 96 字
+   */
+  public boolean add(long staffId, String type, String eventCode, Map<String, Object> params, String objectType, String objectId, String sourceKey) {
+    if (!TYPES.contains(type)) throw new IllegalArgumentException("没有这种通知类型：" + type);
+    if (eventCode == null || eventCode.isBlank() || eventCode.length() > 8) throw new IllegalArgumentException("事件号不能为空、最多 8 字");
+    if (sourceKey == null || sourceKey.isBlank() || sourceKey.length() > 96) throw new IllegalArgumentException("sourceKey 不能为空、最多 96 字");
+    if (!staff.active(staffId)) return false;
+    return repo.insert(staffId, type, eventCode, JSON.writeValueAsString(params == null ? Map.of() : params), objectType, objectId, sourceKey,
+        LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
   }
 
   /** 关键字最少几个字 */

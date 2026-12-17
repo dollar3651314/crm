@@ -13,6 +13,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 客户表（说明书 30 的 3.9）。只改状态，不删；邮箱唯一键建在小写值上（3.1）。 */
 @Component
@@ -108,6 +110,25 @@ public class CustomerRepo implements Customers {
     jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId, event,
         clip(titleZh, 200), clip(titleEn, 200), clip(bodyZh, 2000), clip(bodyEn, 2000), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     return true;
+  }
+
+  @Override
+  public void lockForUpdate(long id) {
+    requireTx();
+    List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), id);
+    if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+  }
+
+  @Override
+  public boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc) {
+    lockForUpdate(id);
+    return jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL", atUtc, depositId, id) == 1;
+  }
+
+  private static void requireTx() {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalTransactionStateException("客户行加锁、记首次入金必须在调用方事务里调用");
+    }
   }
 
   private static String clip(String s, int max) {
