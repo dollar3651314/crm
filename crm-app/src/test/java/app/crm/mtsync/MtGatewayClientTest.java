@@ -34,6 +34,9 @@ class MtGatewayClientTest {
   private final AtomicInteger calls = new AtomicInteger();
   private int responseStatus = 200;
   private String forcedOutcome;
+  /** 最近一次请求的路径和正文（B3-5 登记：核对发给网关的参数） */
+  private volatile String lastPath;
+  private volatile JsonNode lastBody;
 
   @BeforeEach
   void start() throws IOException {
@@ -52,11 +55,18 @@ class MtGatewayClientTest {
     calls.incrementAndGet();
     byte[] body = ex.getRequestBody().readAllBytes();
     JsonNode req = body.length == 0 ? json.createObjectNode() : json.readTree(body);
+    lastPath = ex.getRequestURI().getPath();
+    lastBody = req;
     String command = req.path("command").asString("");
     String outcome = forcedOutcome != null ? forcedOutcome
         : command.equals("trade/refused") ? "REFUSED" : "DONE";
     String retcode = "trade/refused".equals(command) ? "13 Invalid account" : "0 Done";
-    String payload = "{\"outcome\":\"" + outcome + "\",\"retcode\":\"" + retcode + "\",\"answer\":{},\"simulator\":true}";
+    String answer = switch (command) {
+      case "trade/balance" -> "{\"ticket\":9001}";
+      case "user/account/get" -> "{\"Login\":5100231,\"Balance\":500,\"Credit\":0,\"Profit\":0,\"Equity\":500,\"Margin\":200,\"MarginFree\":300,\"MarginLeverage\":100}";
+      default -> "{}";
+    };
+    String payload = "{\"outcome\":\"" + outcome + "\",\"retcode\":\"" + retcode + "\",\"answer\":" + answer + ",\"simulator\":true}";
     if (ex.getRequestURI().getPath().equals("/internal/deals/find")) {
       payload = "{\"found\":[{\"ticket\":101,\"comment\":\"CRM#W2M-001\",\"profit\":10.5},"
           + "{\"ticket\":102,\"comment\":\"CRM#W2M-001\",\"profit\":10.5}]}";
@@ -128,5 +138,103 @@ class MtGatewayClientTest {
     List<Map<String, Object>> found = client("tok").findDeals(700001L, "CRM#W2M-001", 1_765_000_000L, 1_765_100_000L);
     assertThat(found).hasSize(2);
     assertThat(found).allMatch(d -> "CRM#W2M-001".equals(d.get("comment")));
+  }
+
+  @Test
+  @DisplayName("B3-5 登记：按单号找给 UTC 时刻，发给网关的 from / to 是服务器时间秒（冬令 +2 小时、夏令 +3 小时）")
+  void findBalanceDealsSendsServerSeconds() {
+    java.time.Instant now = java.time.Instant.parse("2026-12-17T08:00:00Z");
+    List<Map<String, Object>> found = client("tok").findBalanceDeals(700001L, "CRM#W2M-001", now.minusSeconds(600), now);
+    assertThat(found).hasSize(2);
+    assertThat(lastPath).isEqualTo("/internal/deals/find");
+    assertThat(lastBody.path("from").asLong()).isEqualTo(now.minusSeconds(600).getEpochSecond() + 2 * 3600);
+    assertThat(lastBody.path("to").asLong()).isEqualTo(now.getEpochSecond() + 2 * 3600);
+    assertThat(lastBody.path("remark").asString()).isEqualTo("CRM#W2M-001");
+
+    java.time.Instant summer = java.time.Instant.parse("2026-07-01T08:00:00Z");
+    client("tok").findBalanceDeals(700001L, "CRM#W2M-001", summer.minusSeconds(600), summer);
+    assertThat(lastBody.path("to").asLong()).isEqualTo(summer.getEpochSecond() + 3 * 3600);
+    assertThatThrownBy(() -> client("tok").findBalanceDeals(700001L, "CRM#W2M-001", now, now.minusSeconds(1)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  @DisplayName("B3-5 登记：余额操作参数名照 mt5-sim（balance 不是 amount、type 2、check_margin 只在要时带），成交号从 answer.ticket 取")
+  void tradeBalanceParams() {
+    GatewayResult in = client("tok").tradeBalance(5100231L, new java.math.BigDecimal("100.00"), "CRM#W2M-261217-000001", false);
+    assertThat(in.done()).isTrue();
+    assertThat(MtGatewayClient.ticketOf(in)).isEqualTo("9001");
+    JsonNode p = lastBody.path("params");
+    assertThat(lastBody.path("command").asString()).isEqualTo("trade/balance");
+    assertThat(p.path("login").asLong()).isEqualTo(5100231L);
+    assertThat(p.path("type").asInt()).isEqualTo(2);
+    assertThat(p.path("balance").asString()).isEqualTo("100.00");
+    assertThat(p.has("amount")).as("参数名是 balance，不是 amount").isFalse();
+    assertThat(p.path("comment").asString()).isEqualTo("CRM#W2M-261217-000001");
+    assertThat(p.has("check_margin")).as("钱包 → MT5 不带 check_margin").isFalse();
+
+    client("tok").tradeBalance(5100231L, new java.math.BigDecimal("-200.00"), "CRM#M2W-261217-000001", true);
+    assertThat(lastBody.path("params").path("balance").asString()).isEqualTo("-200.00");
+    assertThat(lastBody.path("params").path("check_margin").asInt()).as("MT5 → 钱包带 check_margin = 1").isEqualTo(1);
+
+    int before = calls.get();
+    assertThatThrownBy(() -> client("tok").tradeBalance(5100231L, new java.math.BigDecimal("0.00"), "CRM#X", false))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> client("tok").tradeBalance(5100231L, new java.math.BigDecimal("1.001"), "CRM#X", false))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> client("tok").tradeBalance(5100231L, java.math.BigDecimal.ONE, "C".repeat(32), false))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(calls.get()).as("参数不对：不发请求").isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("B3-5 登记：余额操作三态——网关回不明 / 读超时 / 5xx 一律 UNKNOWN（只查不重发），没到 MT5 的（连不上、401、503）才算 REFUSED，都只调一次")
+  void tradeBalanceOutcomes() {
+    forcedOutcome = "UNKNOWN";
+    assertThat(client("tok").tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false).unknown()).isTrue();
+    forcedOutcome = "FAILED";
+    assertThat(client("tok").tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false).unknown()).as("资金类不该有 FAILED，按不明").isTrue();
+    forcedOutcome = null;
+    responseStatus = 500;
+    GatewayResult r500 = client("tok").tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false);
+    assertThat(r500.unknown()).isTrue();
+    assertThat(r500.retcode()).isEqualTo("GATEWAY_BAD_STATUS");
+    responseStatus = 401;
+    assertThat(client("tok").tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false).refused()).isTrue();
+    responseStatus = 503;
+    assertThat(client("tok").tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false).refused()).isTrue();
+    assertThat(calls.get()).as("每次只调一次，不重试").isEqualTo(5);
+    // 读超时：网关收到了、迟迟不回 → 不明
+    server.removeContext("/");
+    server.createContext("/", ex -> {
+      calls.incrementAndGet();
+      try {
+        Thread.sleep(1500);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      ex.close();
+    });
+    MtGatewayClient slow = new MtGatewayClient("http://127.0.0.1:" + port, "tok", Duration.ofSeconds(1), Duration.ofMillis(300));
+    assertThat(slow.tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false).unknown()).isTrue();
+    assertThat(calls.get()).isEqualTo(6);
+    server.stop(0);
+    MtGatewayClient down = new MtGatewayClient("http://127.0.0.1:" + port, "tok", Duration.ofMillis(300), Duration.ofSeconds(2));
+    GatewayResult notSent = down.tradeBalance(1L, java.math.BigDecimal.TEN, "CRM#A", false);
+    assertThat(notSent.refused()).as("连接没建立 = 确定没发出").isTrue();
+    assertThat(notSent.retcode()).isEqualTo("GATEWAY_UNREACHABLE");
+  }
+
+  @Test
+  @DisplayName("B3-5 登记：实时账号资金（user/account/get）取 Balance、MarginFree；查不到抛 502，不拿旧快照顶替")
+  void liveAccount() {
+    MtGatewayClient.LiveAccount a = client("tok").liveAccount(5100231L);
+    assertThat(lastBody.path("command").asString()).isEqualTo("user/account/get");
+    assertThat(a.balance()).isEqualByComparingTo("500.00");
+    assertThat(a.marginFree()).isEqualByComparingTo("300.00");
+    assertThat(a.balance().min(a.marginFree())).as("AC-06-04 的最多可转（在途为 0）").isEqualByComparingTo("300.00");
+    forcedOutcome = "FAILED";
+    assertThatThrownBy(() -> client("tok").liveAccount(5100231L)).isInstanceOf(BizException.class)
+        .extracting("code").isEqualTo("GATEWAY_ACCOUNT_QUERY");
   }
 }

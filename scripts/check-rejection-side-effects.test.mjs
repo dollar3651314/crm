@@ -252,6 +252,15 @@ test('绕过：第 1 批 D4-c：提醒邮箱接口（/api/admin/alert-recipients
   assert.match(uncheckedRejections(src)[0].why, /audit_log/);
 });
 
+test('第 3 批 B3-5 派工前登记：资金管理接口（/api/admin/funds/…，人工标完成 / 标失败 ZJ-04 ★）是高风险名单里的，被拒后只核了单子状态不算，要核审计', () => {
+  const src = [
+    t('fd1', '    String s0 = statusOf(id);\n    postJson("/api/admin/funds/transfers/" + id + "/mark-failed", OFFICE_IP, body, c).andExpect(status().isConflict());\n    assertThat(statusOf(id)).isEqualTo(s0);'),
+    t('fd2', '    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'fund_tx\' AND object_id = ?", String.valueOf(id));\n    postJson("/api/admin/funds/transfers/" + id + "/mark-done", OFFICE_IP, body, c).andExpect(status().isForbidden());\n    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'fund_tx\' AND object_id = ?", String.valueOf(id))).isEqualTo(a0);'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['fd1']);
+  assert.match(uncheckedRejections(src)[0].why, /audit_log/);
+});
+
 test('绕过：PR #17 测试审查 🟢2：审批接口被拒后也要核审计；写请求包在同目录支撑类的辅助方法里（post(url, who, body) → postJson）也认得出，审计辅助方法（audits(id)）在支撑类里也展开', () => {
   // 同目录支撑类（ApprovalTestSupport）里的辅助方法
   const pkg = [

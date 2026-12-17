@@ -34,8 +34,8 @@ public class DealFinder {
   /**
    * 翻完 [from, to] 这个账号的 deal，返回备注完全等于 {@code remark} 的那些。
    *
-   * @param fromEpoch 秒（含）
-   * @param toEpoch   秒（含）
+   * @param fromEpoch MT5 服务器时间秒数（含；不是 UTC 秒，见 {@link GatewayController#find}）
+   * @param toEpoch   MT5 服务器时间秒数（含）
    * @throws IllegalStateException 查询本身失败（不是"没找到"）；调用方按"这一轮没查到，下一轮再来"处理
    */
   public List<Found> byRemark(long login, String remark, long fromEpoch, long toEpoch) {

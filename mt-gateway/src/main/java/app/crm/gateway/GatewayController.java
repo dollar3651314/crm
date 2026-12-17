@@ -64,7 +64,11 @@ public class GatewayController {
     return Map.of("connected", client.sessionReady(), "lastHandshake", client.lastHandshake() == null ? "" : client.lastHandshake());
   }
 
-  /** 按单号去 MT5 找：body {login, remark, from, to}（from/to 是 UTC 秒） */
+  /**
+   * 按单号去 MT5 找：body {login, remark, from, to}。<b>from / to 是 MT5 服务器时间秒数</b>（"服务器墙上时间当 UTC 数出来的秒数"），
+   * 原样交给 {@code deal/get_page}（mt5-sim {@code WebApiController.dealPage}：from / to 是服务器时间秒、两头都含）。
+   * 网关不做时区换算；crm-app 用 {@code MtGatewayClient.findBalanceDeals} 把 UTC 时刻按技术方案 10.3 换好再传（以前这里写"UTC 秒"，是错的）。
+   */
   @PostMapping("/internal/deals/find")
   public Map<String, Object> find(@RequestHeader(value = "X-Gateway-Token", required = false) String given,
       @RequestBody Map<String, Object> body) {

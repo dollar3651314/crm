@@ -120,6 +120,11 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
   }
 
   /** 某个 MT5 账号"改 MT5 主密码 / 只读密码"的审计条数（result 不为空时只数这个结果的） */
+  /** 这个客户的划转单（钱包 → MT5、MT5 → 钱包）张数：被拒的划转请求不该建单（B3-5 登记） */
+  long transfersOf(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type IN ('WALLET_TO_MT5', 'MT5_TO_WALLET')", Long.class, customerId);
+  }
+
   long mtPasswordAudits(long login, String result) {
     String sql = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_account' AND object_id = ? AND action IN ('改 MT5 主密码', '改 MT5 只读密码')";
     if (result == null) return jdbc.queryForObject(sql, Long.class, String.valueOf(login));
@@ -351,6 +356,40 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "investor", "password", "Abcdef12"), sessionIb))
         .andExpect(status().is5xxServerError());
     assertThat(mtPasswordAudits(mtLogin, "FAILED")).as("真去改了（这里没配网关、没改成）：记一条结果 FAILED 的审计").isEqualTo(failedBefore + 1);
+
+    // B3-5 钱包 ↔ MT5 划转（第 3 批派工前我方登记，路径照 B3-5 开工说明）：外包实现前这些路由还不存在、回 4xx，照样扫；
+    // 实现后这里扫真回应——划转记录、站内信里出现"类型-日期-序号"的单号（W2M-261217-…）就红（C162，说明书 06 的 6.5"客户看单号"与此冲突，派工前已报主会话、待 Amos 定）。
+    // 先放一张本人已完成的钱包 → MT5 单，让记录列表有东西可扫
+    String w2mNo = "W2M-261217-" + (100_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900_000));
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, mt5_deal, server_day, created_at, updated_at)"
+        + " VALUES (?, 'WALLET_TO_MT5', 'DONE', ?, ?, 100.00, 'MAIN', '9001', '2026-12-17', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", w2mNo, ib, mtLogin);
+    long transfersBefore = transfersOf(ib);
+    call("GET /api/portal/transfers", ib, getAs("/api/portal/transfers", sessionIb));
+    err("GET /api/portal/transfers", null, getAs("/api/portal/transfers")).andExpect(status().is4xxClientError());
+    call("GET /api/portal/transfers/max", ib, getAs("/api/portal/transfers/max?login=" + mtLogin, sessionIb));
+    err("GET /api/portal/transfers/max", ib, getAs("/api/portal/transfers/max?login=1", sessionIb)).andExpect(status().is4xxClientError());
+    err("POST /api/portal/transfers/wallet-to-mt5", null, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-anon-wallet-to-mt5")))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("钱包 → MT5 没登录：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/wallet-to-mt5", ib, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", "1", "amount", "1.00", "requestId", "leak-other-wallet-to-mt5"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("钱包 → MT5 别人的 / 不存在的账号：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/wallet-to-mt5", ib, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", String.valueOf(mtLogin), "amount", "0.001", "requestId", "leak-amt-wallet-to-mt5"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("钱包 → MT5 金额超过两位小数：没建单").isEqualTo(transfersBefore);
+    // 本人账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
+    call("POST /api/portal/transfers/wallet-to-mt5", ib, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-ok-wallet-to-mt5"), sessionIb));
+    err("POST /api/portal/transfers/mt5-to-wallet", null, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-anon-mt5-to-wallet")))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("MT5 → 钱包 没登录：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", "1", "amount", "1.00", "requestId", "leak-other-mt5-to-wallet"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("MT5 → 钱包 别人的 / 不存在的账号：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "0.001", "requestId", "leak-amt-mt5-to-wallet"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("MT5 → 钱包 金额超过两位小数：没建单").isEqualTo(transfersBefore);
+    // 本人账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
+    call("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-ok-mt5-to-wallet"), sessionIb));
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
