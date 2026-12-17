@@ -11,6 +11,9 @@
     "kyc": "Verification",
     "me": "Me",
     "accounts": "Accounts",
+    "deposit": "Deposit",
+    "transferSoon": "Transfer",
+    "withdrawSoon": "Withdraw",
     "tabLabel": "Bottom menu"
   },
   "common": {
@@ -23,6 +26,9 @@
     "LIMITER_submit": "System busy. Nothing was submitted. Please try later.",
     "BUSY": "Too busy right now. Please retry shortly.",
     "REQUEST_TOO_LARGE": "The request is too large",
+    "KYC_REQUIRED": "Complete verification before you can see the deposit address",
+    "ADDRESS_TEMPORARY": "Deposit address is temporarily unavailable. Please try again later.",
+    "CHAIN_INVALID": "This network is not supported. Please choose another.",
     "server": "Service unavailable (trace {{traceId}})",
     "generic": "That didn't work. Please check and try again.",
     "COUNTRY_EXCLUDED": "We don't serve your country or region yet.",
@@ -120,6 +126,35 @@
     "mt5Count_one": "{{count}} MT5 account",
     "mt5Count_other": "{{count}} MT5 accounts",
     "viewAccounts": "View accounts"
+  },
+  "deposit": {
+    "title": "Deposit",
+    "sub": "Send USDT to your dedicated address; it credits your wallet balance once confirmed.",
+    "chainLabel": "Transfer network",
+    "addressLabel": "Dedicated USDT deposit address (valid long term)",
+    "copy": "Copy address",
+    "copied": "Copied",
+    "ruleChain": "Send only {{coin}} on {{chain}}; wrong coin or network may not be recoverable.",
+    "ruleAmount": "No amount to fill in advance; whatever you send is credited.",
+    "ruleNetwork": "Credit depends on network confirmations, usually a few to dozens of minutes.",
+    "waitTitle": "Waiting for confirmation",
+    "waitHint": "The status updates after on-chain confirmations. Please do not send again.",
+    "recentTitle": "Recent deposits",
+    "recentEmpty": "No deposits yet",
+    "recentHint": "Your latest deposit appears here after on-chain confirmation (list opens next batch).",
+    "kycTitle": "Complete verification before depositing",
+    "kycHint": "Finish identity verification first; the dedicated address appears once approved.",
+    "goKyc": "Verify now",
+    "pausedTitle": "Deposits are paused",
+    "pausedHint": "Reason: {{reason}}. Please wait until deposits resume to avoid lost funds.",
+    "failTitle": "Deposit address unavailable",
+    "failHint": "The payment provider failed to issue an address. Please retry shortly.",
+    "retry": "Retry",
+    "chainNames": {
+      "TRC20": "TRC20 (Tron)",
+      "ERC20": "ERC20 (Ethereum)",
+      "BSC": "BSC (BNB Smart Chain)"
+    }
   },
   "kyc": {
     "title": "Identity verification",

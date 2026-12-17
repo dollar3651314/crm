@@ -262,7 +262,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
 
 /**
  * 顶栏 + 底部标签栏：LOGO、每个导航项、时区标记、语言按钮都完整在屏幕里，两两不重叠（body 有 overflow-x:hidden，横滑检查看不出顶栏被挤出去）。
- * 导航项宽屏在顶栏（.pnav），手机宽度（≤ 760px）在底部标签栏（.tabbar，照原型），只量看得见的那一组；四个导航项必须都看得见。
+ * 导航项宽屏在顶栏（.pnav），手机宽度（≤ 760px）在底部标签栏（.tabbar，照原型），只量看得见的那一组；五个导航项必须都看得见（第 3 批 B3-1 加入金）。
  */
 async function headerFits(page: Page, label: string) {
   await expect(page.getByTestId('server-tz')).toBeVisible();
@@ -275,7 +275,7 @@ async function headerFits(page: Page, label: string) {
       .filter((x) => x.shown),
   );
   expect(boxes.length, label).toBeGreaterThanOrEqual(7);
-  expect(boxes.filter((x) => x.nav).length, `${label}：看得见的导航项`).toBe(4);
+  expect(boxes.filter((x) => x.nav).length, `${label}：看得见的导航项`).toBe(5);
   for (const x of boxes) {
     expect(x.l >= 0 && x.r <= x.w + 0.5, `${label}：顶栏「${x.t}」超出屏幕（${x.l}～${x.r} / ${x.w}）`).toBe(true);
     expect(x.top >= 0 && x.b <= x.h + 0.5, `${label}：「${x.t}」超出屏幕上下（${x.top}～${x.b} / ${x.h}）`).toBe(true);

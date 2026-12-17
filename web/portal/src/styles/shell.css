@@ -74,7 +74,7 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 .tabbar{display:none}
 @media (max-width:760px){
   .ptop .pnav{display:none}
-  .tabbar{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--tab-bg,var(--s1));backdrop-filter:blur(16px) saturate(1.5);-webkit-backdrop-filter:blur(16px) saturate(1.5);border-top:1px solid var(--hair);padding:6px 4px max(6px,env(safe-area-inset-bottom))}
+  .tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--tab-bg,var(--s1));backdrop-filter:blur(16px) saturate(1.5);-webkit-backdrop-filter:blur(16px) saturate(1.5);border-top:1px solid var(--hair);padding:6px 4px max(6px,env(safe-area-inset-bottom))}
   .tabbar a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:44px;font-size:11px;font-weight:500;color:var(--muted);text-decoration:none;min-width:0}
   .tabbar a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .tabbar a .ic{width:22px;height:22px;flex:none}
@@ -120,3 +120,12 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 @media (max-width:860px){
   .acc-grid,.acc-lists{grid-template-columns:minmax(0,1fr)}
 }
+
+/* 门户入金页（B3-1）；占位导航：后续批次才做的划转 / 出金 */
+.nav-soon{color:var(--muted);opacity:.55;padding:6px 10px;border-radius:8px;cursor:not-allowed;white-space:nowrap;font-weight:600}
+.deposit h1{margin:0 0 8px}
+.deposit .hint{color:var(--muted);margin:0 0 16px}
+.dep-chain{margin-bottom:12px}
+.dep-address{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;background:var(--s2,rgba(127,127,127,.12));border:1px solid var(--hair);border-radius:10px;padding:10px 12px;margin:8px 0 12px;overflow-wrap:anywhere;word-break:break-all}
+.dep-rules{margin:12px 0 0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
+.deposit .ant-card{margin-bottom:16px}

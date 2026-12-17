@@ -1293,6 +1293,9 @@
     "openOffWarn": "New account opening requests will be refused; submitted orders carry on.",
     "offDone": "Turned off \"{{what}}\"",
     "onDone": "Turned on \"{{what}}\"",
-    "foot": "Switches for deposits, withdrawals, transfers and commission payouts come with batches 3-5."
+    "deposit": "Deposits",
+    "depositD": "When off, the portal deposit page hides addresses and shows your reason; wallet and callbacks carry on.",
+    "depositOffWarn": "The reason is shown as-is on the portal deposit page, e.g. \"TopUP maintenance until tomorrow\".",
+    "foot": "Switches for withdrawals, transfers and commission payouts come with batches 3-5."
   }
 }

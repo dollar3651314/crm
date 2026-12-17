@@ -67,7 +67,9 @@ class TableOwnershipTest {
       Map.entry("mt_symbol", "mtsync"), Map.entry("mt_sync_run", "mtsync"),
       Map.entry("mt_account_type", "tradeacct"), Map.entry("mt_leverage_order", "tradeacct"), Map.entry("mt_login_pool", "tradeacct"), Map.entry("mt_open_order", "tradeacct"),
       Map.entry("sys_param", "common"),
-      Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"));
+      Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"),
+      // 第 3 批 B3-1 / B3-2 登记：入金地址归 payment（DepositAddressService），资金单归 funds（FundTxService）
+      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(

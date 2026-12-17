@@ -519,10 +519,10 @@ test('AC-15-06 AC-15-04 b 改杠杆失败写大白话原因、驳回写客服给
   expect(within(list).getByTestId('lev-reject-reason')).toHaveTextContent('驳回原因：近期交易风险较高');
 });
 
-test('手机宽度底部标签栏（照原型）：登录后有"底部菜单"四项、当前页高亮', async () => {
+test('手机宽度底部标签栏（照原型）：登录后有"底部菜单"五项、当前页高亮（B3-1 起加入金；划转 / 出金只在宽屏导航占位）', async () => {
   backend();
   renderAt();
   const bar = await screen.findByRole('navigation', { name: '底部菜单' });
-  expect(within(bar).getAllByRole('link').map((a) => a.textContent)).toEqual(['首页', '认证', '交易账号', '我的']);
+  expect(within(bar).getAllByRole('link').map((a) => a.textContent)).toEqual(['首页', '认证', '入金', '交易账号', '我的']);
   expect(within(bar).getByRole('link', { name: '交易账号' })).toHaveClass('active');
 });

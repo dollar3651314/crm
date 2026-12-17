@@ -10,8 +10,9 @@ import { TypesTab } from './MtPage';
 /**
  * 设置 › 账户类型、设置 › 应急开关（第 2 批收尾，#46 偏离第 2、3 条改回原型 v6 的 settings 页）。
  * - 账户类型（/settings/account-types）：看和改都要 XT-02"账户类型（含杠杆档位）"，改要写原因（★）。以前在 MT5 页的标签里。
- * - 应急开关（/settings/switches）：XT-05 ★。现在做好两项——注册（AC-01-06：关掉后门户注册页显示原因、发不了验证码，已有客户照常登录）、
- *   开户（以前在 MT5 页开户单标签上的"暂停开户"）。入金、出金、划转 / 互转、提佣第 3～5 批再加。关要写原因；开关和原因都进审计（高危）。
+ * - 应急开关（/settings/switches）：XT-05 ★。现在做好三项——注册（AC-01-06：关掉后门户注册页显示原因、发不了验证码，已有客户照常登录）、
+ *   开户（以前在 MT5 页开户单标签上的"暂停开户"）、入金（B3-1、AC-04-03：关掉后门户入金页隐藏地址并显示原因）。出金、划转 / 互转、提佣第 3～5 批再加。
+ *   关要写原因；开关和原因都进审计（高危）。
  */
 export function AccountTypesSettingsPage() {
   const { t } = useTranslation();
@@ -32,9 +33,11 @@ export function AccountTypesSettingsPage() {
 interface Switches {
   register: { paused: boolean; reason: string };
   open: { paused: boolean };
+  /** B3-1：GET/PUT /api/admin/settings/deposit 的回应（AdminDepositSettingsController.View） */
+  deposit: { enabled: boolean; reason: string | null; chains: string[] };
 }
 
-type Which = 'register' | 'open';
+type Which = 'register' | 'open' | 'deposit';
 
 export function SwitchesPage() {
   const me = useMe();
@@ -51,11 +54,12 @@ function SwitchList() {
   const load = useCallback(async () => {
     setError('');
     try {
-      const [register, open] = await Promise.all([
+      const [register, open, deposit] = await Promise.all([
         api<{ paused: boolean; reason: string }>('/api/admin/register/switch'),
         api<{ paused: boolean }>('/api/admin/mt/open/pause'),
+        api<Switches['deposit']>('/api/admin/settings/deposit'),
       ]);
-      setV({ register, open });
+      setV({ register, open, deposit });
     } catch (e) {
       setError(errorText(t, e));
     }
@@ -63,13 +67,15 @@ function SwitchList() {
   useEffect(() => {
     void load();
   }, [load]);
-  const paused = (w: Which) => (v ? v[w].paused : false);
+  // 入金开关的后端字段是 enabled（B3-1 先行实现），页面上和其它开关一样按"关 / 开"显示
+  const paused = (w: Which) => (v ? (w === 'deposit' ? !v.deposit.enabled : v[w].paused) : false);
   const row = (w: Which) => (
     <div className="todo sw-row" key={w} data-testid={`sw-${w}`}>
       <div className="tmain">
         <b>{t(`sw.${w}`)}</b>
         <div className="subtle">{t(`sw.${w}D`)}</div>
         {w === 'register' && v?.register.paused && <div className="subtle red" data-testid="sw-register-reason">{t('sw.reason', { why: v.register.reason })}</div>}
+        {w === 'deposit' && v && !v.deposit.enabled && <div className="subtle red" data-testid="sw-deposit-reason">{t('sw.reason', { why: v.deposit.reason ?? '' })}</div>}
       </div>
       {paused(w) ? <Tag color="red">{t('sw.off')}</Tag> : <Tag color="green">{t('sw.on')}</Tag>}
       <Button size="small" danger={!paused(w)} onClick={() => setEditing(w)} data-testid={`sw-${w}-btn`}>
@@ -92,6 +98,7 @@ function SwitchList() {
         <div className="card" data-testid="sw-card">
           {row('register')}
           {row('open')}
+          {row('deposit')}
           <p className="subtle">{t('sw.foot')}</p>
         </div>
       )}
@@ -106,7 +113,8 @@ function SwitchList() {
           if (!w) return;
           const off = !paused(w);
           if (w === 'register') await api('/api/admin/register/switch', { paused: off, reason });
-          else await api('/api/admin/mt/open/pause', { paused: off, reason });
+          else if (w === 'open') await api('/api/admin/mt/open/pause', { paused: off, reason });
+          else await api('/api/admin/settings/deposit', { enabled: !off, reason: off ? reason : '' }, 'PUT');
           setEditing(null);
           setDone(off ? t('sw.offDone', { what: t(`sw.${w}`) }) : t('sw.onDone', { what: t(`sw.${w}`) }));
           await load();
