@@ -5,12 +5,15 @@ import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
+import app.crm.customer.api.Customers;
 import app.crm.funds.api.FundTx;
 import app.crm.funds.api.FundTxService;
 import app.crm.funds.api.FundTxType;
 import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
+import app.crm.notify.api.Notices;
+import app.crm.sales.api.PerfEvents;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
@@ -47,18 +50,24 @@ public class TopUpCallbackService {
   private final FundTxService funds;
   private final WalletOps wallet;
   private final Wallets wallets;
+  private final Customers customers;
+  private final PerfEvents perf;
+  private final Notices notices;
   private final DocNoAllocator docNo;
   private final TransactionTemplate tx;
   private final Clock clock;
   private final String secret;
 
-  public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, DocNoAllocator docNo,
-      TransactionTemplate tx, Clock clock,
+  public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
+      PerfEvents perf, Notices notices, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
     this.jdbc = jdbc;
     this.funds = funds;
     this.wallet = wallet;
     this.wallets = wallets;
+    this.customers = customers;
+    this.perf = perf;
+    this.notices = notices;
     this.docNo = docNo;
     this.tx = tx;
     this.clock = clock;
@@ -108,11 +117,13 @@ public class TopUpCallbackService {
     try {
       saved = tx.execute(s -> {
         // 同一客户的钱包只建一次：先锁客户行，避免 8 线程同时 INSERT wallet 撞唯一键死锁
-        jdbc.queryForObject("SELECT id FROM customer WHERE id=? FOR UPDATE", Long.class, customer.id());
+        customers.lockForUpdate(customer.id());
         wallets.createBoth(customer.id());
         FundTx fund = funds.createInTx(cmd);
+        Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
+        boolean first = customers.markFirstDeposit(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
         wallet.credit(customer.id(), "MAIN", paid, fund.id());
-        markFirstDeposit(customer, fund, data);
+        markFirstDeposit(customer, fund, data, first);
         return fund;
       });
     } catch (org.springframework.dao.DuplicateKeyException e) {
@@ -203,53 +214,28 @@ public class TopUpCallbackService {
     }
   }
 
-  private void markFirstDeposit(CustomerRow customer, FundTx fund, JsonNode data) {
+  private void markFirstDeposit(CustomerRow customer, FundTx fund, JsonNode data, boolean first) {
     Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
-    LocalDateTime utc = LocalDateTime.ofInstant(at, ZoneOffset.UTC);
-    int updated = jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL",
-        Timestamp.valueOf(utc), fund.id(), customer.id());
-    boolean first = updated == 1;
-    jdbc.update("INSERT INTO perf_event (event_type, source_id, customer_id, sales_id, team_id, event_mt5_utc, server_day, amount, created_at)"
-            + " VALUES (?,?,?,?,?,?,?,?,?)",
-        "DEPOSIT", fund.txNo(), customer.id(), customer.salesId(), null, Timestamp.valueOf(utc),
-        ServerTime.serverDay(at), fund.paidAmount() == null ? fund.amount() : fund.paidAmount(), Timestamp.valueOf(now()));
+    BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
+    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), customer.salesId(), null, at, amount);
     if (first) {
-      jdbc.update("INSERT INTO perf_event (event_type, source_id, customer_id, sales_id, team_id, event_mt5_utc, server_day, amount, created_at)"
-              + " VALUES ('FIRST_DEPOSIT',?,?,?,?,?,?,?,?)",
-          fund.txNo(), customer.id(), customer.salesId(), null, Timestamp.valueOf(utc), ServerTime.serverDay(at),
-          fund.paidAmount() == null ? fund.amount() : fund.paidAmount(), Timestamp.valueOf(now()));
-      notifyDeposit(customer, fund, fund.paidAmount() == null ? fund.amount() : fund.paidAmount(), true);
-    } else {
-      notifyDeposit(customer, fund, fund.paidAmount() == null ? fund.amount() : fund.paidAmount(), false);
+      perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), customer.salesId(), null, at, amount);
     }
+    notifyDeposit(customer, fund, amount, first);
   }
 
   private void notifyDeposit(CustomerRow customer, FundTx fund, BigDecimal amount, boolean first) {
     String amountText = amount.toPlainString();
-    jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)",
-        customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
-        "你的入金 " + amountText + " USDT 已到账。", "Your deposit of " + amountText + " USDT has been credited.",
-        Timestamp.valueOf(now()));
+    customers.addNotice(customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
+        "你的入金 " + amountText + " USDT 已到账。", "Your deposit of " + amountText + " USDT has been credited.");
     if (first && customer.salesId() != null) {
-      insertStaffNotice(customer.salesId(), "FUNDS", "E-11", Map.of("customerNo", customer.no(), "amount", amountText, "fundTxNo", fund.txNo()),
+      notices.add(customer.salesId(), "FUNDS", "E-11", Map.of("customerNo", customer.no(), "amount", amountText, "fundTxNo", fund.txNo()),
           "fund_tx", String.valueOf(fund.id()), "E-11_FTD:sales:" + customer.salesId() + ":" + fund.txNo());
     }
     if (first && customer.parentIbId() != null) {
-      jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)",
-          customer.parentIbId(), "E-11_FTD", "名下客户首次入金", "Referral first deposit",
+      customers.addNotice(customer.parentIbId(), "E-11_FTD", "名下客户首次入金", "Referral first deposit",
           "名下客户 " + customer.no() + " 首次入金 " + amountText + " USDT。",
-          "Your referral " + customer.no() + " made a first deposit of " + amountText + " USDT.", Timestamp.valueOf(now()));
-    }
-  }
-
-  private void insertStaffNotice(long staffId, String type, String event, Map<String, Object> params, String objectType,
-      String objectId, String sourceKey) {
-    try {
-      jdbc.update("INSERT INTO staff_notice (recipient_staff_id, type, event_code, params_json, object_type, object_id, source_key, created_at)"
-              + " VALUES (?,?,?,?,?,?,?,?)", staffId, type, event, JSON.writeValueAsString(params), objectType, objectId, sourceKey,
-          Timestamp.valueOf(now()));
-    } catch (DuplicateKeyException ignored) {
-      // 同一事件同一收件人只一条；重放不报错
+          "Your referral " + customer.no() + " made a first deposit of " + amountText + " USDT.");
     }
   }
 
