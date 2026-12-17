@@ -162,6 +162,11 @@ services:
       CRM_GATEWAY_URL: http://mt-gateway:8090
       # 门户"交易账号"页和开户邮件里给客户看的 MT5 服务器名（非密钥）；这套编排只连 mt5-sim，默认就写模拟器的名字，接真实 MT5 时在 .env 改成券商的服务器名
       CRM_MT5_SERVER_NAME: ${CRM_MT5_SERVER_NAME:-crm-mt5-sim}
+      # TopUP 开放 API 地址、API Key、签名密钥（第 3 批 B3-1 取入金地址、B3-3 回调验签）：值由 Amos 填进服务器 .env，仓库里没有；
+      # 没填时为空（staging / e2e profile 默认假 TopUP，CRM_PAYMENT_MODE 不传，e2e 不受影响；真回调在密钥为空时一律验签失败 401）
+      CRM_TOPUP_URL: ${CRM_TOPUP_URL:-}
+      CRM_TOPUP_KEY: ${CRM_TOPUP_KEY:-}
+      CRM_TOPUP_SECRET: ${CRM_TOPUP_SECRET:-}
       GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis

@@ -71,4 +71,25 @@ public interface Customers {
    * 不再跨模块直接写表）。标题最多 200 字、正文最多 2000 字（表的列宽），超了截短。已禁用的客户不写（TZ-7），返回 false。
    */
   boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn);
+
+  /**
+   * 在调用方事务里锁这个客户行（{@code SELECT … FOR UPDATE OF c}，全局锁顺序"客户行"层，排在"钱包"之前；第 3 批 B3-3 登记）。
+   * 给回调入账用：同一客户的几笔入金排队，事务里第一件事就锁（在建钱包、建入金单之前，免得入金单的外键先给客户行加了共享锁、两边再升级成排他锁互等）。
+   * 必须在事务里调，否则抛 {@code IllegalTransactionStateException}；没有这个客户回 404。
+   */
+  void lockForUpdate(long id);
+
+  /**
+   * 记首次入金（技术方案 5.7"第一次入金：同一事务（先锁客户行）在 {@code ftd_deposit_id} 为空时写它和 {@code ftd_at_utc}"；第 3 批 B3-3 登记）。
+   * 先锁客户行，再只在 {@code ftd_deposit_id IS NULL} 时写这两列；返回 true = 这笔就是首次入金（调用方据此写首次入金业绩事件、发首次入金通知），
+   * false = 客户已经有首次入金，什么都没改。冲正清空 FTD 由 B3-4 另加方法，这里不管。
+   *
+   * <p><b>调用顺序</b>（回调入账同一个事务里，按全局锁顺序"客户行 → 钱包"）：{@link #lockForUpdate} → 建钱包 → 建入金单
+   * → <b>本方法</b> → {@code WalletOps.credit}。本方法也锁客户行，所以一定要在 {@code credit}（锁钱包行）之前调，放在后面 {@code LockOrderTest} 规则 1 报逆序。
+   * 必须在事务里调，否则抛 {@code IllegalTransactionStateException}；没有这个客户回 404。
+   *
+   * @param depositId 这笔入金单的 id（{@code fund_tx.id}）
+   * @param atUtc 到账时刻（UTC）
+   */
+  boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc);
 }
