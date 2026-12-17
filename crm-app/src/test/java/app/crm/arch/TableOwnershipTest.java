@@ -69,7 +69,10 @@ class TableOwnershipTest {
       Map.entry("sys_param", "common"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"),
       // 第 3 批 B3-1 / B3-2 登记：入金地址归 payment（DepositAddressService），资金单归 funds（FundTxService）
-      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"));
+      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"),
+      // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
+      // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
+      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(
