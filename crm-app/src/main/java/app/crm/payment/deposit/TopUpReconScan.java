@@ -71,9 +71,16 @@ public class TopUpReconScan {
     String customerNo = customers.get(customerId).no();
     JsonNode res = topup.deposits(customerNo);
     for (JsonNode item : res.path("items")) {
-      String eventId = item.path("id").asString("").strip();
-      if (eventId.isEmpty()) continue;
-      if (funds.byProviderEvent("TOPUP", eventId) != null) continue;
+      String refNo = item.path("id").asString("").strip();
+      String txid = item.path("txid").asString("").strip();
+      if (refNo.isEmpty() || txid.isEmpty()) continue;
+      String crmChain;
+      try {
+        crmChain = TopUpCallbackService.chain(item);
+      } catch (BizException e) {
+        continue;
+      }
+      if (booked(crmChain, txid)) continue;
       String raw = item.path("amount").asString("0");
       BigDecimal amount;
       try {
@@ -87,8 +94,16 @@ public class TopUpReconScan {
       } catch (RuntimeException e) {
         at = clock.instant();
       }
-      reconDiffs.record(new NewDiff(ServerTime.serverDay(at), ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_MISSING, eventId,
+      reconDiffs.record(new NewDiff(ServerTime.serverDay(at), ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_MISSING, refNo,
           customerId, null, null, amount, raw, "TopUP 有到账、crm 没有入金单（补漏扫描，由财务补单）"));
     }
+  }
+
+  /** 我方有没有这笔到账：按（链、交易哈希）找已接受的入金回调，事件号和到账编号都不用。 */
+  private boolean booked(String crmChain, String txid) {
+    List<Long> ids = jdbc.queryForList(
+        "SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED' AND chain=? AND txid=? ORDER BY id LIMIT 1",
+        Long.class, crmChain, txid);
+    return !ids.isEmpty() && ids.get(0) != null && funds.byId(ids.get(0)) != null;
   }
 }

@@ -148,8 +148,12 @@ public class TopUpCallbackService {
 
   /** 入金被冲正（deposit.reversed）：只加标记、记差异、写负业绩、清 FTD、发站内信；不扣钱、不调 WalletOps。 */
   private Map<String, Object> reversed(String raw, String eventId, String type, JsonNode data) {
-    String depositId = data.path("deposit_id").asString(null);
-    FundTx fund = depositId == null || depositId.isBlank() ? null : funds.byProviderEvent("TOPUP", depositId);
+    String crmChain = chain(data);
+    String txid = data.path("txid").asString("").strip();
+    List<Long> ids = txid.isEmpty() ? List.of() : jdbc.queryForList(
+        "SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED' AND chain=? AND txid=? ORDER BY id LIMIT 1",
+        Long.class, crmChain, txid);
+    FundTx fund = ids.isEmpty() || ids.get(0) == null ? null : funds.byId(ids.get(0));
     if (fund == null) {
       tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "UNKNOWN_DEPOSIT", null, null, null, null, null,
           data.path("txid").asString(null), raw, "冲正找不到原入金单", now()));
@@ -164,8 +168,8 @@ public class TopUpCallbackService {
       customers.lockForUpdate(fund.customerId());
       boolean marked = funds.markReversed(fund.id(), Audit.Actor.system(), "TopUP 冲正 事件号 " + eventId);
       if (!marked) {
-        insertCallback(eventId, type, "VALID", "DUPLICATE_REVERSED", fund.id(), fund.customerId(), customer.no(), chain(data),
-            null, data.path("txid").asString(null), raw, "同一笔入金已经冲正过", now());
+        insertCallback(eventId, type, "VALID", "DUPLICATE_REVERSED", fund.id(), fund.customerId(), customer.no(), crmChain,
+            null, txid, raw, "同一笔入金已经冲正过", now());
         return;
       }
       boolean wasFtd = customers.clearFirstDeposit(fund.customerId(), fund.id());
@@ -183,8 +187,8 @@ public class TopUpCallbackService {
           "Your deposit of " + amount.toPlainString() + " USDT credited on "
               + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
               + " (UTC) was reversed by the payment provider. Please contact support if you have questions.");
-      insertCallback(eventId, type, "VALID", "ACCEPTED", fund.id(), fund.customerId(), customer.no(), chain(data), null,
-          data.path("txid").asString(null), raw, null, now());
+      insertCallback(eventId, type, "VALID", "ACCEPTED", fund.id(), fund.customerId(), customer.no(), crmChain, null,
+          txid, raw, null, now());
       applied[0] = true;
     });
     return Map.of("accepted", true, "reversed", applied[0], "fundTxId", fund.id());
@@ -232,7 +236,7 @@ public class TopUpCallbackService {
         r.get("ftd_deposit_id") == null ? null : ((Number) r.get("ftd_deposit_id")).longValue());
   }
 
-  private static String chain(JsonNode data) {
+  static String chain(JsonNode data) {
     String provider = data.path("chain").asString("").strip().toLowerCase();
     return switch (provider) {
       case "tron" -> "TRC20";
