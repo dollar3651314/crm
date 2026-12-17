@@ -101,6 +101,13 @@ class DepositAddressDbTest {
     assertThat(service.pauseReason()).isEqualTo("维护");
     assertThatThrownBy(() -> service.setEnabled(1, "tester", null, false, " "))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("REASON_REQUIRED"));
+    var audit = jdbc.queryForMap("SELECT object_type, object_id, action, reason, high_risk FROM audit_log"
+        + " WHERE object_type = 'sys_param' AND object_id = 'DEPOSIT_ENABLED' AND action = '关入金' ORDER BY id DESC LIMIT 1");
+    assertThat(audit.get("object_type")).isEqualTo("sys_param");
+    assertThat(audit.get("object_id")).isEqualTo("DEPOSIT_ENABLED");
+    assertThat(audit.get("action")).isEqualTo("关入金");
+    assertThat(audit.get("reason")).isEqualTo("维护");
+    assertThat(audit.get("high_risk")).isIn(true, 1, 1L);
     service.setEnabled(1, "tester", null, true, "");
     assertThat(service.address(customerId, "BSC")).isNotBlank();
   }

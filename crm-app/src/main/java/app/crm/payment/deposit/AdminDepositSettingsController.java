@@ -2,6 +2,8 @@ package app.crm.payment.deposit;
 
 import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.RequiresPermission;
+import app.crm.common.error.BizException;
+import app.crm.common.param.SysParams;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -33,7 +35,9 @@ public class AdminDepositSettingsController {
   @RequiresPermission("XT-05")
   public View put(@RequestBody Toggle b, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
-    service.setEnabled(ctx.staffId(), ctx.name(), ctx.ip(), Boolean.TRUE.equals(b == null ? null : b.enabled()), b == null ? null : b.reason());
+    String reason = b == null || b.reason() == null ? "" : b.reason().strip();
+    if (reason.length() > SysParams.MAX_LEN) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + SysParams.MAX_LEN + " 个字");
+    service.setEnabled(ctx.staffId(), ctx.name(), ctx.ip(), Boolean.TRUE.equals(b == null ? null : b.enabled()), reason);
     return get();
   }
 }

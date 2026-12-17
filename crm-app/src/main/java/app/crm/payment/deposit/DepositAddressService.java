@@ -2,6 +2,7 @@ package app.crm.payment.deposit;
 
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
+import app.crm.common.param.SysParams;
 import app.crm.common.time.ClockConfig;
 import app.crm.payment.topup.TopUpClient;
 import java.time.Clock;
@@ -29,13 +30,15 @@ public class DepositAddressService {
   private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock> LOCKS = new java.util.concurrent.ConcurrentHashMap<>();
 
   private final JdbcTemplate jdbc;
+  private final SysParams params;
   private final TransactionTemplate tx;
   private final TopUpClient topup;
   private final Audit audit;
   private final Clock clock;
 
-  public DepositAddressService(JdbcTemplate jdbc, TransactionTemplate tx, TopUpClient topup, Audit audit, Clock clock) {
+  public DepositAddressService(JdbcTemplate jdbc, SysParams params, TransactionTemplate tx, TopUpClient topup, Audit audit, Clock clock) {
     this.jdbc = jdbc;
+    this.params = params;
     this.tx = tx;
     this.topup = topup;
     this.audit = audit;
@@ -43,22 +46,19 @@ public class DepositAddressService {
   }
 
   public boolean enabled() {
-    List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), KEY_ENABLED);
-    return v.isEmpty() || !"0".equals(v.get(0));
+    return params.get(KEY_ENABLED).map(v -> !"0".equals(v)).orElse(true);
   }
 
   public String pauseReason() {
-    List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), KEY_REASON);
-    return v.isEmpty() ? "" : v.get(0);
+    return params.get(KEY_REASON).orElse("");
   }
 
   public void setEnabled(long staffId, String staffName, String ip, boolean on, String reason) {
     String why = reason == null ? "" : reason.strip();
     if (!on && why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "关入金要写原因");
-    jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE param_value=VALUES(param_value), updated_at=VALUES(updated_at), updated_by=VALUES(updated_by)",
-        KEY_ENABLED, on ? "1" : "0", ClockConfig.utc(clock), staffId);
-    jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE param_value=VALUES(param_value), updated_at=VALUES(updated_at), updated_by=VALUES(updated_by)",
-        KEY_REASON, why, ClockConfig.utc(clock), staffId);
+    if (why.length() > SysParams.MAX_LEN) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + SysParams.MAX_LEN + " 个字");
+    params.set(KEY_ENABLED, on ? "1" : "0", staffId);
+    params.set(KEY_REASON, why, staffId);
     audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统设置", "sys_param", KEY_ENABLED, on ? "开入金" : "关入金",
         Map.of("enabled", !on), Map.of("enabled", on), Map.of("reason", why), ip, why.isEmpty() ? null : why, true));
   }
