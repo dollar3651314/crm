@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // 通知中心、审计日志页（第 1 批 D3a）：真的经 Nginx → crm-app → MySQL。
@@ -26,7 +26,7 @@ test('TZ-8 TZ-9 E-39：审批通过 → 发起人铃铛 1 条未读 → 通知�
   await login(page, i);
   await page.goto('/admin/approvals');
   await page.getByRole('button', { name: '新建测试审批单' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = await shownDialog(page);
   await dialog.getByLabel('审什么（必填，最多 200 个字）').fill(`e2e 通知 ${Date.now()}`);
   await dialog.getByRole('button', { name: /新\s*建/ }).click();
   await expect(page).toHaveURL(/\/admin\/approvals\/\d+$/);
@@ -40,7 +40,7 @@ test('TZ-8 TZ-9 E-39：审批通过 → 发起人铃铛 1 条未读 → 通知�
   await p2.goto(`/admin/approvals/${id}`);
   await p2.getByRole('button', { name: '领取这张单' }).click();
   await p2.getByRole('button', { name: /^通\s*过$/ }).click();
-  await p2.getByRole('dialog').getByRole('button', { name: /^通\s*过$/ }).click();
+  await (await shownDialog(p2)).getByRole('button', { name: /^通\s*过$/ }).click();
   await expect(p2.getByTestId('result')).toContainText('已通过');
   expect(sql(`SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ${i.id} AND event_code = 'E-39';`)).toBe('1');
   await ctx.close();

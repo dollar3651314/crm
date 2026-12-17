@@ -20,7 +20,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/ib")
 public class AdminIbController {
-  public record OwnerReq(Long ibId, String reason) {}
+  /** 新上级：{@code ib} 写 IB 的客户号或推广码（PR #43 审查 🟡：页面不再要人手填 ib_node 内部 id）；{@code ibId} 留给旧调用 */
+  public record OwnerReq(Long ibId, String ib, String reason) {}
 
   public record DefaultParentReq(String customerNo, String reason) {}
 
@@ -40,8 +41,11 @@ public class AdminIbController {
   @PostMapping("/accounts/{login}/owner")
   @RequiresPermission("IB-02")
   public Map<String, Object> assign(@PathVariable long login, @RequestBody OwnerReq body, HttpServletRequest req) {
-    if (body == null || body.ibId() == null) throw new app.crm.common.error.BizException(400, "IB_REQUIRED", "要选 IB");
-    return service.assignOwner(AdminContext.of(req), login, body.ibId(), body.reason());
+    if (body == null || (body.ibId() == null && (body.ib() == null || body.ib().isBlank()))) {
+      throw new app.crm.common.error.BizException(400, "IB_REQUIRED", "要填新上级 IB 的客户号或推广码");
+    }
+    long ibId = body.ib() != null && !body.ib().isBlank() ? service.resolveIb(body.ib()) : body.ibId();
+    return service.assignOwner(AdminContext.of(req), login, ibId, body.reason());
   }
 
   @NoDataScope("IB 名下账号：按 IB 查，IB 由参数指定")
@@ -58,7 +62,8 @@ public class AdminIbController {
   @RequiresPermission("IB-01")
   public Paging.Page<Map<String, Object>> defaultParent(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after) {
-    Map<String, Object> item = Map.of("customerNo", service.defaultParent());
+    // 库里存的是客户 id（setDefaultParent 按客户号查到 id 再存）；原来把 id 当 customerNo 回，后台第 2 批页面改成两样都给
+    Map<String, Object> item = service.defaultParentItem();
     return new Paging.Page<>(List.of(item), 1, 1, null, Map.of());
   }
 

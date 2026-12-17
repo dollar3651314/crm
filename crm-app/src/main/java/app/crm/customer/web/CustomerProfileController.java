@@ -22,7 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/admin/customers")
 public class CustomerProfileController {
-  public record AssignReq(List<Long> customerIds, Long salesId, String reason) {}
+  /** expectedSales：客户 id → 页面上看到的改前销售（null = 待分配池）；有就按它核对，变了回 409 SALES_CHANGED（AC-12-60） */
+  public record AssignReq(List<Long> customerIds, Long salesId, String reason, Map<Long, Long> expectedSales) {}
 
   public record FollowUpReq(String content) {}
 
@@ -41,8 +42,28 @@ public class CustomerProfileController {
   @DataScoped
   public app.crm.common.web.Paging.Page<Map<String, Object>> list(@RequestParam(required = false) String q, @RequestParam(required = false) String status,
       @RequestParam(required = false) Long tagId, @RequestParam(required = false) Boolean hasFollowUp,
-      @RequestParam(required = false) Integer size, @RequestParam(required = false) String after, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, size, after);
+      @RequestParam(required = false) Long salesId, @RequestParam(required = false) Boolean unassigned,
+      @RequestParam(required = false) Boolean verified, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
+      HttpServletRequest req) {
+    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, salesId, unassigned, verified, size, after);
+  }
+
+  /**
+   * 分配、交接、按销售筛选用的销售下拉（后台第 2 批页面加；人数有限，不分页）。
+   * {@code dstFreeze}：现在是不是夏令时结束那一小时（S-Q32），是的话页面把分配 / 改销售 / 交接的确认按钮置灰（后端同样拒绝）。
+   */
+  @GetMapping("/sales-options")
+  @RequiresPermission("KH-01")
+  public Map<String, Object> salesOptions() {
+    return Map.of("items", service.salesOptions(), "dstFreeze", service.dstFreeze());
+  }
+
+  /** 离职交接的核对清单（AC-12-54）：名下客户数；IB 数、未完成跟进数库里还没有，回 null */
+  @GetMapping("/handover-preview")
+  @RequiresPermission("XS-07")
+  @app.crm.admin.api.NoDataScope("交接核对清单：按离职销售统计人数，只回数字")
+  public Map<String, Object> handoverPreview(@RequestParam long fromStaff) {
+    return service.handoverPreview(fromStaff);
   }
 
   @GetMapping("/tags")
@@ -63,8 +84,7 @@ public class CustomerProfileController {
   @GetMapping("/{id}/follow-ups")
   @RequiresPermission("KH-01")
   public Map<String, Object> followUps(@PathVariable long id, HttpServletRequest req) {
-    AdminContext ctx = AdminContext.of(req);
-    service.detail(ctx, id);
+    service.checkVisible(AdminContext.of(req), id, "GET /api/admin/customers/{id}/follow-ups");
     return Map.of("items", service.followUps(id));
   }
 
@@ -93,7 +113,7 @@ public class CustomerProfileController {
   @RequiresPermission("XS-04")
   public Map<String, Object> assign(@RequestBody AssignReq body, HttpServletRequest req) {
     return service.assign(AdminContext.of(req), body == null ? null : body.customerIds(), body == null ? null : body.salesId(),
-        body == null ? null : body.reason());
+        body == null ? null : body.reason(), body == null ? null : body.expectedSales());
   }
 
   @PostMapping("/handover")

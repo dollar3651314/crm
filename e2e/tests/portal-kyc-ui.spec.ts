@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { pdf, png } from '../support/kycFiles';
 import { randomBytes } from 'node:crypto';
@@ -121,7 +121,7 @@ test('AC-02-01 AC-02-02 整条主流程（真界面）：注册 → 登录 → �
   await expect(block.getByTestId('kyc-last4')).toHaveText(`****${docNo.slice(-4)}`);
   await block.getByTestId('doc-SELFIE').click();
   await expect(admin.getByTestId('doc-viewer').getByTestId('doc-img')).toBeVisible();
-  await admin.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await (await shownDialog(admin)).getByRole('button', { name: 'Close' }).click();
   await expect(admin.getByTestId('doc-viewer')).toHaveCount(0);
   await admin.getByRole('button', { name: /^驳\s?回$/ }).click();
   await admin.getByTestId('reject-items').getByRole('checkbox', { name: '自拍' }).check();
@@ -155,7 +155,7 @@ test('AC-02-01 AC-02-02 整条主流程（真界面）：注册 → 登录 → �
   await openAndClaim(admin, approval2);
   await expect(admin.getByTestId('kyc-block')).toContainText('第 2 次提交，已驳回 1 次');
   await admin.getByRole('button', { name: /^通\s?过$/ }).click();
-  await admin.getByRole('dialog').getByRole('button', { name: /^通\s?过$/ }).click();
+  await (await shownDialog(admin)).getByRole('button', { name: /^通\s?过$/ }).click();
   await expect(admin.getByTestId('done')).toHaveText('已通过');
   await adminCtx.close();
 

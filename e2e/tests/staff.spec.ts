@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, base32, mailsTo, nextStep, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // 员工页和接受邀请（第 1 批 C）：真的经 Nginx → crm-app → MySQL / Redis，邀请信真的发到 mt5-sim 的假邮箱，
@@ -30,7 +30,7 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   // ② 新建员工：邮箱和自己的只差大小写 → 邮箱已存在（AC-14-02）；换一个邮箱 → 进新员工详情，状态"已邀请"
   await page.goto('/admin/staff');
   await page.getByRole('button', { name: '新建员工' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = await shownDialog(page);
   await dialog.getByLabel('邮箱').fill(sa.email.toUpperCase());
   await dialog.getByLabel('姓名').fill('E2E 新财务');
   await dialog.getByRole('combobox', { name: '角色' }).click();
@@ -92,7 +92,7 @@ test('AC-14-02 AC-14-55 AC-14-63 超管在员工页新建员工 → 邀请信进
   expect(sql(`SELECT COUNT(*) FROM admin_session WHERE staff_id = ${id} AND revoked_at IS NULL;`)).toBe('1');
   await page.goto(`/admin/staff/${id}`);
   await page.getByRole('button', { name: '重置 2FA' }).click();
-  const rd = page.getByRole('dialog');
+  const rd = await shownDialog(page);
   await rd.getByLabel('原因（必填，写进审计）').fill('e2e 手机丢了');
   await rd.getByRole('checkbox', { name: '我已确认这是高危操作' }).check();
   await rd.getByRole('button', { name: /重置\s*2FA/ }).click();

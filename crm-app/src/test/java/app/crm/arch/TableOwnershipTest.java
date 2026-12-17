@@ -76,8 +76,6 @@ class TableOwnershipTest {
       "sales -> customer", "分配销售改 sales_id（SalesRepo）：和分配日志同一事务",
       "identity -> customer_notice", "IB 收到新客户的站内信（PortalAuthService.notifyIb）：customer 模块还没有站内信的 api",
       "kyc -> customer_notice", "KYC 结果的站内信（KycService）：customer 模块还没有站内信的 api",
-      "customer -> sys_param", "改 IB 默认上级（IbPromoService，键 IB_DEFAULT_PARENT）：common 还没有写系统参数的 api",
-      "tradeacct -> sys_param", "暂停 / 恢复开户（MtOpenService，键 MT_OPEN_PAUSED）：common 还没有写系统参数的 api",
       "tradeacct -> mt_account", "改杠杆成功时更新账号快照的杠杆（MtLeverageService.finish）：和单据改 DONE 同一事务；mtsync 还没有改快照的 api",
       "tradeacct -> ib_account_owner", "开户成功后按上级 IB 写第一段归属（MtOpenService.writeOwnerSegment）：customer 还没有写归属段的 api");
 

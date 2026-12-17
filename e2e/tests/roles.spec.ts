@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, base32, mailsTo, nextStep, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // W⑭-1 / AC-14-01 主路径（第 1 批 D1，说明书 14）：真的经 Nginx → crm-app → MySQL / Redis，邀请信发到 mt5-sim 的假邮箱。不带测试管理员请求头。
@@ -18,7 +18,7 @@ async function login(page: Page, s: { email: string; secret: Buffer }) {
 
 /** ★ 操作的弹窗：写原因、勾二次确认、点确定 */
 async function confirmIn(page: Page, reason: string, ok: RegExp) {
-  const d = page.getByRole('dialog');
+  const d = await shownDialog(page);
   await d.getByLabel('原因（必填，写进审计）').fill(reason);
   await d.getByRole('checkbox', { name: '我已确认这是高危操作' }).check();
   await d.getByRole('button', { name: ok }).click();
@@ -52,7 +52,7 @@ test('AC-14-01 W⑭-1 主路径：复制"财务"为"财务助理"只留 ZJ-01 �
   // ② 新建员工 F9（财务助理）
   await page.goto('/admin/staff');
   await page.getByRole('button', { name: '新建员工' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = await shownDialog(page);
   const email = `e2e-f9-${Date.now()}@example.test`;
   await dialog.getByLabel('邮箱').fill(email);
   await dialog.getByLabel('姓名').fill('E2E F9');
@@ -98,7 +98,7 @@ test('AC-14-01 W⑭-1 主路径：复制"财务"为"财务助理"只留 ZJ-01 �
   // ④ 超管把 F9 改成"财务"（详情页的"改角色"）
   await page.goto(`/admin/staff/${id}`);
   await page.getByRole('button', { name: '改角色' }).click();
-  await page.getByRole('dialog').getByRole('combobox', { name: '新角色' }).click();
+  await (await shownDialog(page)).getByRole('combobox', { name: '新角色' }).click();
   await page.getByTitle('财务', { exact: true }).click();
   await confirmIn(page, 'e2e 转正', /保\s*存/);
   await expect(page.getByTestId('done')).toHaveText(/已把 E2E F9 改成新角色/);

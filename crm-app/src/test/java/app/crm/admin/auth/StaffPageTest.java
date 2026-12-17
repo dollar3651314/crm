@@ -98,7 +98,7 @@ class StaffPageTest extends AdminTestSupport {
     postJson("/api/admin/staff/" + f9.id() + "/reset-2fa", OFFICE_IP, Map.of("reason", "x", "confirm", true), hC).andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value("FORBIDDEN"));
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '重置 2FA'")).as("被拒不记重置审计").isEqualTo(resets);
-    var a = jdbc.queryForMap("SELECT action, extra_json FROM audit_log WHERE actor_id = ? AND object_id = ?", h1.id(), String.valueOf(f9.id()));
+    var a = jdbc.queryForMap("SELECT action, extra_json FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND object_id = ?", h1.id(), String.valueOf(f9.id()));
     assertThat(a.get("action")).isEqualTo("越权访问");
     assertThat(String.valueOf(a.get("extra_json"))).contains("XT-09").contains("POST /api/admin/staff/{id}/reset-2fa");
     assertThat(jdbc.queryForObject("SELECT totp_reset_at IS NULL FROM staff WHERE id = ?", Boolean.class, f9.id())).isTrue();
@@ -156,7 +156,7 @@ class StaffPageTest extends AdminTestSupport {
     Staff sa1 = staff("sa", "SA1");
     Cookie fC = login(f1, OFFICE_IP);
     getAs("/api/admin/staff", OFFICE_IP, fC).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
-    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_id = ?", String.class, f1.id())).containsExactly("越权访问");
+    assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", String.class, f1.id())).containsExactly("越权访问");
     getAs("/api/admin/me", OFFICE_IP, fC).andExpect(jsonPath("$.perms").isArray());
     JsonNode me = body(getAs("/api/admin/me", OFFICE_IP, fC));
     assertThat(me.get("perms").toString()).contains("ZJ-01").contains("XT-08").doesNotContain("XT-01").doesNotContain("XT-09");

@@ -50,7 +50,7 @@ import tools.jackson.databind.JsonNode;
  * 另有机器检查：生产代码里每个 403 错误码都要归类（算 ★ / 不算 ★），新加的不归类就红。
  */
 class StarRefusalAuditTest extends AdminTestSupport {
-  static final String STAR_ROWS = "SELECT COUNT(*) FROM audit_log WHERE action = '" + StarRefusalAudit.ACTION + "' AND actor_id = ?";
+  static final String STAR_ROWS = "SELECT COUNT(*) FROM audit_log WHERE action = '" + StarRefusalAudit.ACTION + "' AND actor_type = 'STAFF' AND actor_id = ?";
 
   long count(String sql, Object... args) {
     return jdbc.queryForObject(sql, Long.class, args);
@@ -83,7 +83,7 @@ class StarRefusalAuditTest extends AdminTestSupport {
 
   List<Map<String, Object>> starRows(long staffId) {
     return jdbc.queryForList("SELECT actor_type, actor_name, category, object_type, object_id, ip, reason, high_risk, CAST(extra_json AS CHAR) AS extra"
-        + " FROM audit_log WHERE action = ? AND actor_id = ? ORDER BY id", StarRefusalAudit.ACTION, staffId);
+        + " FROM audit_log WHERE action = ? AND actor_type = 'STAFF' AND actor_id = ? ORDER BY id", StarRefusalAudit.ACTION, staffId);
   }
 
   static JsonNode json(Object s) {
@@ -292,8 +292,8 @@ class StarRefusalAuditTest extends AdminTestSupport {
   static final Set<String> NOT_STAR = Set.of("FORBIDDEN", "PERM_CHANGED", "IP_DENIED", "NOT_ACTIVE", "RESET_EXPIRED", "TEST_ADMIN_FORBIDDEN", "CANNOT_RESET_SELF",
       "CANNOT_CHANGE_OWN_ROLE", StaffService.CANNOT_DISABLE_SELF, "NO_PERMISSION", "SELF_INITIATED", "SELF_CUSTOMER", "NOT_INITIATOR", "TEST_ONLY",
       "TEST_TYPE_IN_PRODUCTION", "TEMPLATE_LOCKED",
-      // 客户侧被拒不算 ★（Amos 2026-12-11 裁决第 4 条）：门户账号停用、KYC 补件入口被锁
-      "CUSTOMER_DISABLED", "KYC_LOCKED");
+      // 客户侧被拒不算 ★（Amos 2026-12-11 裁决第 4 条）：门户账号停用、KYC 补件入口被锁、注册被应急开关关了（AC-01-06，访客被拒）
+      "CUSTOMER_DISABLED", "KYC_LOCKED", "REGISTER_PAUSED");
 
   /** 扫描结果：问题清单 + 实际抛出的 403 错误码 */
   record Scan(List<String> problems, Set<String> codes403) {}

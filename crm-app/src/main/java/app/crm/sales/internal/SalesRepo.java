@@ -73,6 +73,17 @@ public class SalesRepo implements SalesRules {
     jdbc.update("UPDATE customer SET sales_id = ?, updated_at = ? WHERE id = ?", salesId, now, customerId);
   }
 
+  @Override
+  public boolean newSegmentIf(long customerId, Long expected, Long salesId, String source, LocalDateTime at) {
+    // 条件更新：sales_id <=> ? 让"都为空"也算相等（待分配池）
+    int n = jdbc.update("UPDATE customer SET sales_id = ?, updated_at = ? WHERE id = ? AND sales_id <=> ?", salesId, at, customerId, expected);
+    if (n == 0) return false;
+    jdbc.update("UPDATE sales_assignment_log SET effective_to_mt5_utc = ? WHERE customer_id = ? AND effective_to_mt5_utc IS NULL", at, customerId);
+    jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
+        + " VALUES (?,?,?,?,NULL,?)", customerId, salesId, source, at, at);
+    return true;
+  }
+
   private boolean exists(long staffId) {
     List<Long> l = jdbc.query("SELECT id FROM staff WHERE id = ?", (rs, i) -> rs.getLong(1), staffId);
     return !l.isEmpty();

@@ -33,6 +33,9 @@ class MtSyncDbTest {
   static final class FakeDir implements MtDirectory {
     final List<Account> accounts = new ArrayList<>();
     final AtomicBoolean fail = new AtomicBoolean();
+    /** 设了就在取账号时停住，直到放行（AC-08-57：手动同步"还在跑"） */
+    volatile java.util.concurrent.CountDownLatch hold;
+    final java.util.concurrent.CountDownLatch[] entered = {new java.util.concurrent.CountDownLatch(1)};
 
     @Override
     public List<Group> groups() {
@@ -48,6 +51,15 @@ class MtSyncDbTest {
     @Override
     public List<Account> accounts() {
       if (fail.get()) throw new IllegalStateException("网关连不上");
+      java.util.concurrent.CountDownLatch h = hold;
+      if (h != null) {
+        entered[0].countDown();
+        try {
+          h.await(20, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
       return List.copyOf(accounts);
     }
   }
@@ -137,6 +149,24 @@ class MtSyncDbTest {
   }
 
   @Test
+  @DisplayName("AC-15-52 R-15-08：crm 发 update 的同时比对任务跑到这个账号——在途那一轮 MT5 还是旧值、下一轮已是新值，两轮都不出提醒、不记 MT5 侧修改（source=MT5 的变更、\"记录 MT5 变更\"审计都没有），档案黄条的数据源是空的")
+  void inFlightLocalChangeNeverFlagged() {
+    dir.accounts.add(acc(8_100_025L, "real\\standard", 100, "1000.00"));
+    sync.sync("MANUAL");
+    long auditBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='记录 MT5 变更'", Long.class);
+    // crm 已登记本方修改、update 还在路上：这一轮 MT5 里仍是 1:100
+    sync.noteLocalChange("LEVERAGE", 8_100_025L, "leverage", "100", "200", "LEV-261216-000052");
+    assertThat(sync.sync("MANUAL").changes()).isZero();
+    // update 落地后的下一轮：看到 1:200，认成本方修改
+    dir.accounts.set(0, acc(8_100_025L, "real\\standard", 200, "1000.00"));
+    sync.sync("MANUAL");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100025 AND source='MT5'", Long.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_change WHERE login=8100025 AND source='CRM'", String.class)).isEqualTo("ACK");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='记录 MT5 变更'", Long.class)).isEqualTo(auditBefore);
+  }
+
+  @Test
   @DisplayName("黄提醒 1 小时内同类合并到一条，变更都指向主提醒")
   void mediumAlertsMerge() {
     dir.accounts.add(acc(8_100_031L, "real\\standard", 100, "1000.00"));
@@ -151,7 +181,7 @@ class MtSyncDbTest {
   }
 
   @Test
-  @DisplayName("同步失败：当轮 FAILED、留一句话原因、账号快照不动")
+  @DisplayName("AC-08-04 同步失败：当轮 FAILED、留一句话原因、账号快照不动；后台顶部红条读的\"最近一轮\"是这条失败；恢复后再跑一轮成功，最近一轮变 OK（红条消失，前端见 MtPage.test）")
   void failedSyncLeavesRunAndNoPartialData() {
     dir.accounts.add(acc(8_100_041L, "real\\standard", 100, "1000.00"));
     sync.sync("MANUAL");
@@ -161,6 +191,11 @@ class MtSyncDbTest {
     assertThat(r.error()).contains("网关连不上");
     assertThat(jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, r.id())).isEqualTo("FAILED");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account", Long.class)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT result FROM mt_sync_run ORDER BY id DESC LIMIT 1", String.class)).as("红条看的最近一轮").isEqualTo("FAILED");
+    dir.fail.set(false);
+    MtSync.Run ok = sync.sync("SCHEDULE");
+    assertThat(ok.result()).isEqualTo("OK");
+    assertThat(jdbc.queryForObject("SELECT result FROM mt_sync_run ORDER BY id DESC LIMIT 1", String.class)).as("恢复后最近一轮成功").isEqualTo("OK");
   }
 
   @Test
@@ -184,6 +219,33 @@ class MtSyncDbTest {
     assertThat(jdbc.queryForObject("SELECT finished_at IS NOT NULL FROM mt_sync_run WHERE id=?", Boolean.class, r.id())).isTrue();
     // 跑完互斥标记复位：再点一次照样能同步
     assertThat(sync.sync("MANUAL").result()).isEqualTo("OK");
+  }
+
+  @Test
+  @DisplayName("AC-08-57 O1 点了立即同步还在跑，定时任务到点：这一轮跳过，变更记录有一条\"跳过（手动同步进行中）\"（kind SYNC、field schedule、SKIPPED），不会两个同时跑；手动那轮照常跑完")
+  void scheduleSkipsWhileManualRuns() throws Exception {
+    app.crm.mtsync.internal.MtSyncService svc = ctx.getBean(app.crm.mtsync.internal.MtSyncService.class);
+    dir.entered[0] = new java.util.concurrent.CountDownLatch(1);
+    dir.hold = new java.util.concurrent.CountDownLatch(1);
+    try {
+      MtSync.Run manual = svc.syncAsync();
+      assertThat(dir.entered[0].await(10, java.util.concurrent.TimeUnit.SECONDS)).as("手动同步已经在取账号").isTrue();
+      MtSync.Run sched = sync.sync("SCHEDULE");
+      assertThat(sched.result()).isEqualTo("SKIPPED");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_sync_run WHERE trigger_kind='SCHEDULE'", Long.class)).as("定时那轮没开跑").isZero();
+      var row = jdbc.queryForMap("SELECT kind, field, after_value, source, status FROM mt_change WHERE kind='SYNC' AND field='schedule'");
+      assertThat(row).containsEntry("after_value", "SKIPPED").containsEntry("source", "CRM").containsEntry("status", "ACK");
+      dir.hold.countDown();
+      String st = "RUNNING";
+      for (int i = 0; i < 100 && "RUNNING".equals(st); i++) {
+        Thread.sleep(100);
+        st = jdbc.queryForObject("SELECT result FROM mt_sync_run WHERE id=?", String.class, manual.id());
+      }
+      assertThat(st).isEqualTo("OK");
+    } finally {
+      dir.hold.countDown();
+      dir.hold = null;
+    }
   }
 
   @Test

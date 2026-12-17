@@ -1,10 +1,59 @@
 # 外包不许改的路径（scripts/precheck-outsource.mjs 第 5 项读 staging 上的这一份；外包分支里改它不算数）。
 # 写法：每行一个；结尾 / 是整个目录；* 不跨 /，** 跨 /；# 起是注释；? 开头的行改了判"需人工确认"（外包正常交付也会改，但要我方看过）。
-# 依据：研发做法 06《外包派工标准》第 1 条（前端、跨模块、公共机器检查留在我方）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
+# 依据：研发做法 06《外包派工标准》第 1 条（跨模块、公共机器检查留在我方；前端 2026-12-16 起放开，见下）、《外包交付只在旧基线上自测》第 3 次（禁止碰部署 / CI 文件）、
 #      2026-12-13 派工要求；路径按 staging 0724d55 上实际存在的文件和《项目索引》第 1.1、6 节里标"机器检查"的条目核对过。
 
-# 前端：原型对照、中英文、亮暗色、排版都在我方（含 web/admin 里的 M7 前端一半、jsonFormat 机器检查）
-web/
+# 前端（2026-12-16 Amos 定：第 3 批起外包连页面一起做，页面代码放开）。仍不许碰的：Web 服务器和安全配置、
+# 前端的构建 / 测试 / lint 配置（能让用例不跑或放宽规则）、测试支撑、前端机器检查；要改的依赖、主题、登记文件判"需人工确认"
+web/nginx.conf
+web/http.conf
+web/real-ip.sh
+web/tls.sh
+web/*/vite.config.*
+web/*/vitest.config.*
+web/*/eslint.config.*
+web/*/src/setupTests.ts
+web/admin/src/testsupport/
+web/portal/src/test/
+web/admin/src/config/jsonFormat.test.ts
+web/portal/src/formNoValidate.test.ts
+# PR #44 审查 🔴1：同一类的前端机器检查（前后端上限一致 C108、驳回清单比对、示例页不进生产构建、主题对比度、客户号格式、站内跳转白名单）
+web/admin/src/config/limits.test.tsx
+web/admin/src/config/kycReject.test.ts
+web/admin/src/examplesBuild.test.ts
+web/admin/src/serverTime.test.ts
+web/portal/src/config/limits.test.ts
+web/portal/src/config/kycItems.test.ts
+web/portal/src/theme.test.ts
+web/portal/src/lib/customerNo.test.ts
+web/portal/src/lib/safeNext.test.ts
+# 包管理和构建环境：.npmrc 能换源、.env* 能改构建时的配置
+**/.npmrc
+**/.env
+**/.env.*
+# 安全相关的前端代码：改了要我方看（开放跳转、XSS、会话、上传、菜单权限）
+? web/portal/src/lib/safeNext.ts
+? web/admin/src/safeText.tsx
+? web/admin/src/api.ts
+? web/portal/src/api.ts
+? web/admin/src/auth/
+? web/portal/src/session.tsx
+? web/portal/src/kycUpload.ts
+? web/admin/src/config/menu.ts
+? web/*/package.json
+? web/*/package-lock.json
+? web/*/tsconfig*.json
+? web/*/index.html
+? web/names.json
+? web/shell/
+? web/admin/src/theme.ts
+? web/portal/src/theme.ts
+? web/admin/src/adminParams.test.ts
+? web/admin/src/config/adminQueryParams.json
+? web/admin/src/config/adminEndpoints.json
+# 后台接口入口的豁免表（check-admin-entries，只许删不许加）：外包加一条就等于给自己的接口免了页面入口
+web/admin/src/config/adminEntryExempt.json
+? web/admin/src/config/auditLabels.json
 
 # CI 和部署：ci.yml、staging-e2e、deploy/compose*.yml、deploy/crm 和它的测试
 .github/
@@ -68,6 +117,8 @@ mvnw.cmd
 **/archunit*.properties
 # Java 迁移（审查 🔴4）：Flyway 会扫 classpath 上 db.migration 包里的 Java 类；迁移只许 SQL 文件（第 3 项另有全仓库检查）
 crm-app/src/main/java/db/
+# 预留迁移号表（2026-12-16，check-migrations 的 checkReserved 读）：外包改了就能给自己腾号或挤掉我方
+crm-app/src/main/resources/db/migration-reserved.json
 **/src/main/java/**/db/migration/
 # e2e 的依赖和跑法：package.json 的 test 脚本能改跑哪些用例、Playwright 版本由我方升级
 e2e/package.json

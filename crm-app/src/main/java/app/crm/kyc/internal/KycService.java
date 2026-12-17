@@ -386,6 +386,64 @@ public class KycService implements Kyc {
   }
 
   @Override
+  public Optional<Archive> archive(long customerId) {
+    List<Archive> l = jdbc.query("SELECT a.id, a.version_no, a.status, a.doc_type, a.doc_no_last4, a.submitted_at, a.decided_at, s.name, a.reject_count,"
+        + " a.full_name, a.address, a.phone FROM kyc_application a LEFT JOIN staff s ON s.id = a.decided_by WHERE a.customer_id = ? ORDER BY a.version_no DESC LIMIT 1",
+        (rs, i) -> new Archive(rs.getLong(1), rs.getInt(2), rs.getString(3), rs.getString(4), emptyToNull(rs.getString(5)), rs.getObject(6, LocalDateTime.class),
+            rs.getObject(7, LocalDateTime.class), rs.getString(8), rs.getInt(9), rs.getString(10), rs.getString(11), rs.getString(12), null, null, null),
+        customerId);
+    if (l.isEmpty()) return Optional.empty();
+    Archive a = l.get(0);
+    LocalDateTime purged = jdbc.query("SELECT MAX(d.purged_at) FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id WHERE a.customer_id = ?",
+        rs -> rs.next() ? rs.getObject(1, LocalDateTime.class) : null, customerId);
+    // "曾认证"记录：最近一次通过的那一版（撤销后也留着，清理证件资料不动它）
+    List<Object[]> ok = jdbc.query("SELECT a.decided_at, s.name FROM kyc_application a LEFT JOIN staff s ON s.id = a.decided_by"
+        + " WHERE a.customer_id = ? AND a.status IN ('APPROVED','REVOKED') ORDER BY a.version_no DESC LIMIT 1",
+        (rs, i) -> new Object[] {rs.getObject(1, LocalDateTime.class), rs.getString(2)}, customerId);
+    return Optional.of(new Archive(a.applicationId(), a.version(), a.status(), a.docType(), purged != null ? null : a.last4(), a.submittedAt(), a.decidedAt(),
+        a.decidedByName(), a.rejectCount(), a.fullName(), a.address(), a.phone(), purged, ok.isEmpty() ? null : (LocalDateTime) ok.get(0)[0],
+        ok.isEmpty() ? null : (String) ok.get(0)[1]));
+  }
+
+  private static String emptyToNull(String v) {
+    return v == null || v.isEmpty() ? null : v;
+  }
+
+  @Override
+  public String fullDocNo(long customerId, long staffId, String staffName, String ip) {
+    List<Object[]> l = jdbc.query("SELECT id, doc_no_enc FROM kyc_application WHERE customer_id = ? ORDER BY version_no DESC LIMIT 1",
+        (rs, i) -> new Object[] {rs.getLong(1), rs.getBytes(2)}, customerId);
+    if (l.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "这个客户还没交认证资料");
+    byte[] enc = (byte[]) l.get(0)[1];
+    if (enc == null || enc.length == 0) throw new BizException(410, "DOC_PURGED", "证件资料已清理，看不到证件号");
+    String plain = crypto.decrypt(customerId, enc);
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "kyc_application", String.valueOf(l.get(0)[0]), "查看证件", null, null,
+        Map.of("what", "完整证件号", "customerId", customerId), ip, null, true));
+    return plain;
+  }
+
+  @Override
+  @Transactional
+  public int purgeByAdmin(long customerId, String reason, long staffId, String staffName, String ip) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填清理原因");
+    if (reason.codePointCount(0, reason.length()) > REASON_TEXT_MAX) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
+    lockCustomer(customerId);
+    // 客户行已锁（提交、补件、审核都先锁客户行），认证单不再另锁（锁顺序：客户行在认证单前，purgeCustomerDocs 里还会再锁一次客户行）
+    List<Long> apps = jdbc.query("SELECT a.id FROM kyc_application a WHERE a.customer_id = ? ORDER BY a.id", (rs, i) -> rs.getLong(1), customerId);
+    if (apps.isEmpty()) throw new BizException(409, "NO_KYC", "这个客户没有认证资料，不用清理");
+    Integer left = jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ? AND LENGTH(doc_no_enc) > 0", Integer.class, customerId);
+    Integer files = jdbc.queryForObject("SELECT COUNT(*) FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id WHERE a.customer_id = ?"
+        + " AND d.purged_at IS NULL", Integer.class, customerId);
+    if ((left == null || left == 0) && (files == null || files == 0)) throw new BizException(409, "ALREADY_PURGED", "证件资料已经清理过了");
+    int n = purgeCustomerDocs(customerId);
+    // 证件号也清掉（AC-36-09"证件号都没了"）：密文、后 4 位置空串（两列 NOT NULL，不改表）；盲索引留着查重复证件用，看不出号码
+    jdbc.update("UPDATE kyc_application SET doc_no_enc = ?, doc_no_last4 = '' WHERE customer_id = ?", new byte[0], customerId);
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "customer", String.valueOf(customerId), "清理证件资料",
+        Map.of("files", files == null ? 0 : files), Map.of("files", 0), Map.of("applications", apps.size()), ip, reason.strip(), true));
+    return n;
+  }
+
+  @Override
   public byte[] openDoc(long applicationId, long docId, long staffId, String staffName, String ip) {
     // 这一版用到的文件（含沿用上一版的，D11），已清理的当没有
     List<Map<String, Object>> rows = jdbc.queryForList("SELECT d.file_key, a.customer_id FROM kyc_doc_use u JOIN kyc_doc d ON d.id = u.doc_id"

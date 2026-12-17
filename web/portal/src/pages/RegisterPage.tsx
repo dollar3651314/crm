@@ -17,6 +17,8 @@ interface Config {
   excludedCountries: string[];
   codeExpireMinutes: number;
   resendSeconds: number;
+  /** AC-01-06：后台 设置 › 应急开关 关了注册时是超管写的原因，开着是空串 */
+  registerPausedReason?: string | null;
 }
 type FieldErrors = Partial<Record<'country' | 'email' | 'code' | 'password', string>>;
 
@@ -43,6 +45,8 @@ export function RegisterPage() {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [taken, setTaken] = useState(false);
+  /** 发码 / 提交时后端才说注册关了（页面打开后才关）：用它的原因 */
+  const [pausedNow, setPausedNow] = useState<string | null>(null);
 
   useEffect(() => {
     api<Config>('/api/portal/auth/config').then(setConfig, () => setConfig(null));
@@ -62,7 +66,9 @@ export function RegisterPage() {
   }, [left]);
 
   const excluded = !!country && !!config?.excludedCountries.includes(country);
-  const locked = !country || excluded;
+  // 后端开着时回空串（不是 null）：空串也算开着
+  const paused = pausedNow ?? (config?.registerPausedReason || null);
+  const locked = !country || excluded || paused !== null;
   const options = useMemo(() => countryOptions(i18n.language), [i18n.language]);
   const expireMinutes = config?.codeExpireMinutes ?? CODE_EXPIRE_MINUTES;
   const resendSeconds = config?.resendSeconds ?? RESEND_SECONDS;
@@ -72,6 +78,7 @@ export function RegisterPage() {
   function fail(e: unknown, scene: 'code' | 'submit') {
     if (e instanceof ApiError) {
       if (e.code === 'EMAIL_TAKEN') return setTaken(true);
+      if (e.code === 'REGISTER_PAUSED') return setPausedNow(e.message || t('reg.pausedNoWhy'));
       if (e.code === 'COUNTRY_EXCLUDED' || e.code === 'COUNTRY_INVALID') return setErrors((x) => ({ ...x, country: errorText(t, e) }));
       if (e.code === 'EMAIL_INVALID') return setErrors((x) => ({ ...x, email: t('reg.emailBad') }));
       if (e.code === 'CODE_INVALID') return setErrors((x) => ({ ...x, code: errorText(t, e) }));
@@ -105,7 +112,7 @@ export function RegisterPage() {
     if (!code.trim()) next.code = t('reg.codeRequired');
     if (!passwordOk(password)) next.password = t('reg.passwordWeak', { min: PASSWORD_MIN });
     setErrors(next);
-    if (Object.keys(next).length > 0 || excluded) return;
+    if (Object.keys(next).length > 0 || excluded || paused !== null) return;
     // 推广码只有客户自己改过才提交（P2）；/promo 没记上时网址里的码当"推广链接"带上（promoVia: LINK）
     const body: Record<string, unknown> = { email: email.trim(), code: code.trim(), password, country, lang: i18n.language.startsWith('zh') ? 'zh' : 'en' };
     if (changedPromo) {
@@ -138,6 +145,7 @@ export function RegisterPage() {
   return (
     <div className="auth-card">
       <h1>{t('reg.title')}</h1>
+      {paused !== null && <Alert type="error" showIcon message={t('reg.paused')} description={<Wrap>{paused}</Wrap>} data-testid="register-paused" />}
       {referrerBar}
       <Form layout="vertical" className="auth-form" onFinish={submit} requiredMark={false} noValidate>
         <Form.Item label={t('reg.country')} validateStatus={errors.country || excluded ? 'error' : undefined} help={excluded ? t('err.COUNTRY_EXCLUDED') : errors.country}>
@@ -235,7 +243,7 @@ export function RegisterPage() {
         {formError && <Alert type="error" showIcon message={formError} data-testid="form-error" />}
         <div className="sticky-actions">
           {n > 0 && <div className="fix-count">{t('reg.fixCount', { count: n })}</div>}
-          <Button type="primary" htmlType="submit" block loading={submitting} disabled={excluded}>
+          <Button type="primary" htmlType="submit" block loading={submitting} disabled={excluded || paused !== null}>
             {t('reg.submit')}
           </Button>
           <div className="auth-links">

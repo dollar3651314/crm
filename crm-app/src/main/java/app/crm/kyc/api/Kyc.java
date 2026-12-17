@@ -1,6 +1,7 @@
 package app.crm.kyc.api;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -166,6 +167,31 @@ public interface Kyc {
    * 姓名、地址、手机三列置空。后台入口、权限点、审计随客户档案 PR（"清理证件资料"）；返回删掉的文件个数。
    */
   int purgeCustomerDocs(long customerId);
+
+  /**
+   * 客户档案里的"个人资料 / KYC"块（后台第 2 批档案缺口，原型 customer 页的 profile / kyc 标签）：最近一版的状态、证件类型、后 4 位（不给完整号）、
+   * 提交 / 审核时刻和审核人、累计驳回次数、姓名 / 地址 / 手机；清理过证件资料的 {@code purgedAt} 不空、后 4 位为空。没交过 KYC 回空。
+   * {@code verifiedBy} / {@code verifiedAt} 是"曾认证"记录（最近一次通过的那一版），清理后也留着（AC-36-09）。
+   */
+  record Archive(long applicationId, int version, String status, String docType, String last4, LocalDateTime submittedAt, LocalDateTime decidedAt,
+      String decidedByName, int rejectCount, String fullName, String address, String phone, LocalDateTime purgedAt, LocalDateTime verifiedAt,
+      String verifiedByName) {}
+
+  /** 档案里的 KYC 块；没交过回空 */
+  Optional<Archive> archive(long customerId);
+
+  /**
+   * 看完整证件号（AC-36-01，KH-03）：最近一版的证件号明文，每次写一条高危审计"查看证件"（看了什么：完整证件号）。
+   * 没交过 KYC → 404 KYC_NOT_FOUND；证件资料已清理 → 410 DOC_PURGED。
+   */
+  String fullDocNo(long customerId, long staffId, String staffName, String ip);
+
+  /**
+   * 后台"清理证件资料"（AC-36-09，KH-18，S-Q48）：原因必填；删全部证件文件（{@link #purgeCustomerDocs}），另把各版证件号密文、后 4 位清空
+   * （证件号盲索引留着：只能用来查"这个证件号是不是别人用过"，看不出号码），写一条高危审计"清理证件资料"。保留认证状态、认证时间、审核人（"曾认证"记录）。
+   * 没交过 KYC → 409 NO_KYC；已经清理过 → 409 ALREADY_PURGED。返回删掉的文件个数。
+   */
+  int purgeByAdmin(long customerId, String reason, long staffId, String staffName, String ip);
 
   /** 读取证件图（KH-03）：每次写审计；返回明文字节，调用方直接写响应，不缓存 */
   byte[] openDoc(long applicationId, long docId, long staffId, String staffName, String ip);

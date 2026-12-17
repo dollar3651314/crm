@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownDialog, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 
 // 设置 › 提醒邮箱 + 首页待办（第 1 批 D4-b、D4-c）：真的经 Nginx → crm-app → MySQL → 假邮箱。
@@ -93,7 +93,7 @@ test('R-08-12 AC-08-56 E-32：首页"提醒邮箱有 N 类没填" → 去填 →
     await row.getByRole('button', { name: '添加' }).click();
     await expect(row.getByTestId('ar-chip')).toHaveCount(2);
     await row.getByRole('button', { name: `删掉 ${second}` }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = await shownDialog(page);
     await expect(dialog).toContainText('删掉这个提醒邮箱？');
     await dialog.getByRole('button', { name: '删 掉' }).click();
     await expect(page.getByTestId('alert-done')).toHaveText(`已删掉 ${second}，已记审计日志`);

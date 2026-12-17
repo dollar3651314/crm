@@ -92,6 +92,29 @@ test('AC-01-55 国家不接受：提示暂不服务，其余栏变灰、注册�
   expect(screen.getByRole('button', { name: /^注\s?册$/ })).toBeDisabled();
 });
 
+test('AC-01-06 后台关了注册：注册页顶部写"注册暂时关闭"和超管写的原因，选了国家邮箱也填不了、发不了验证码、注册按钮不能点', async () => {
+  const calls = backend({ 'GET /api/portal/auth/config': { body: { ...CONFIG.body, registerPausedReason: '系统维护至 18:00' } } });
+  renderAt('/register');
+  const bar = await screen.findByTestId('register-paused');
+  expect(bar).toHaveTextContent('注册暂时关闭，已有账户照常登录');
+  expect(bar).toHaveTextContent('系统维护至 18:00');
+  await pickCountry('新加坡');
+  expect(screen.getByLabelText('邮箱')).toBeDisabled();
+  expect(screen.getByRole('button', { name: '发送验证码' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /^注\s?册$/ })).toBeDisabled();
+  expect(calls.some((c) => c.path.endsWith('/code'))).toBe(false);
+});
+
+test('AC-01-06 页面打开后注册才被关：发验证码回 403 REGISTER_PAUSED，页面改显示后端给的原因、各栏变灰', async () => {
+  backend({ 'POST /api/portal/auth/code': { status: 403, body: { code: 'REGISTER_PAUSED', message: '系统维护至 18:00', traceId: 't' } } });
+  renderAt('/register');
+  await fill();
+  await userEvent.click(screen.getByRole('button', { name: '发送验证码' }));
+  expect(await screen.findByTestId('register-paused')).toHaveTextContent('系统维护至 18:00');
+  expect(screen.getByLabelText('邮箱')).toBeDisabled();
+  expect(screen.queryByTestId('form-error')).toBeNull();
+});
+
 test('AC-01-51 推广链接带来的推广码：不改就不提交（后端按 Cookie）；改了才提交改后的', async () => {
   const calls = backend({}, { referrer: '张**', promoCode: 'IB0A1B2C3D' });
   renderAt('/register');

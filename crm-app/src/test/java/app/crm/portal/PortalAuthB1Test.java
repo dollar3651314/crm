@@ -210,7 +210,9 @@ class PortalAuthB1Test extends PortalTestSupport {
     assertThat(got).containsExactlyElementsOf(k8);
     assertThat(b.get("codeExpireMinutes").asInt()).isEqualTo(5);
     assertThat(b.get("resendSeconds").asInt()).isEqualTo(60);
-    assertThat(b.propertyNames()).containsExactlyInAnyOrder("excludedCountries", "codeExpireMinutes", "resendSeconds");
+    // AC-01-06：注册开着时原因是空串
+    assertThat(b.get("registerPausedReason").asString()).isEmpty();
+    assertThat(b.propertyNames()).containsExactlyInAnyOrder("excludedCountries", "codeExpireMinutes", "resendSeconds", "registerPausedReason");
   }
 
   // ---------------- G4 ----------------
