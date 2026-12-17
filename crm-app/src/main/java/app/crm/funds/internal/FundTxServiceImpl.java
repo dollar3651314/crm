@@ -91,6 +91,13 @@ public class FundTxServiceImpl implements FundTxService {
     }
   }
 
+  @Override
+  public FundTx createInTx(NewFundTx cmd) {
+    validate(cmd);
+    String no = cmd.txNo() == null ? docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant())) : cmd.txNo();
+    return insert(cmd, no);
+  }
+
   /** 撞键后在新事务里查第一次那张；内容一致原样返回，不一致报"请求编号已用过"。 */
   private FundTx duplicate(NewFundTx cmd, DuplicateKeyException original) {
     FundTx first = null;

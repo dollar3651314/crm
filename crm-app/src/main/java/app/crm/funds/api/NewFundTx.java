@@ -31,6 +31,7 @@ public final class NewFundTx {
   private String toAddress;
   private String payoutNo;
   private Integer payoutAttempt;
+  private String txNo;
 
   private NewFundTx(FundTxType type) {
     this.type = Objects.requireNonNull(type, "type");
@@ -122,6 +123,12 @@ public final class NewFundTx {
     return this;
   }
 
+  /** 回调等调用方先在事务外取好单号，再把建单和钱包记账放进同一事务。 */
+  public NewFundTx txNo(String v) {
+    txNo = v;
+    return this;
+  }
+
   public Long customerId() { return customerId; }
   public Long login() { return login; }
   public BigDecimal amount() { return amount; }
@@ -143,4 +150,5 @@ public final class NewFundTx {
   public String toAddress() { return toAddress; }
   public String payoutNo() { return payoutNo; }
   public Integer payoutAttempt() { return payoutAttempt; }
+  public String txNo() { return txNo; }
 }
