@@ -161,8 +161,20 @@ final class LockOrder {
       "app.crm.admin.auth.StaffAuthRepo#byIdForUpdate", "员工行",
       "app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行");
 
-  /** 看不到调用链的事务入口：方法（类的二进制名#方法名）→ 原因。现在没有 */
-  static final Map<String, String> EXTRA_ENTRIES = Map.of();
+  /** WalletOpsImpl 六个记账函数登记成事务入口的原因：契约 A 要求必须在调用方事务里调（requireTx 强制）；B3-2 时生产代码还没有调用方；Amos 2026-12-17 同意；B3-3 回调合并后删掉这 6 条 */
+  static final String WALLET_OPS_NO_CALLER = "契约 A 要求必须在调用方事务里调（requireTx 强制）；B3-2 时生产代码还没有调用方；Amos 2026-12-17 同意；B3-3 回调合并后删掉这 6 条";
+
+  /**
+   * 看不到调用链的事务入口：方法（类的二进制名#方法名）→ 原因。
+   * 现在只有契约 A 的六个记账函数（契约 A 要求必须在调用方事务里调（requireTx 强制）；B3-2 时生产代码还没有调用方；Amos 2026-12-17 同意；B3-3 回调合并后删掉这 6 条）。
+   */
+  static final Map<String, String> EXTRA_ENTRIES = Map.of(
+      "app.crm.funds.internal.WalletOpsImpl#credit", WALLET_OPS_NO_CALLER,
+      "app.crm.funds.internal.WalletOpsImpl#freeze", WALLET_OPS_NO_CALLER,
+      "app.crm.funds.internal.WalletOpsImpl#unfreeze", WALLET_OPS_NO_CALLER,
+      "app.crm.funds.internal.WalletOpsImpl#settleFrozen", WALLET_OPS_NO_CALLER,
+      "app.crm.funds.internal.WalletOpsImpl#claw", WALLET_OPS_NO_CALLER,
+      "app.crm.funds.internal.WalletOpsImpl#debit", WALLET_OPS_NO_CALLER);
 
   record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries) {
     static Registry production() {
