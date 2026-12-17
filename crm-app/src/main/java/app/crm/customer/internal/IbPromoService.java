@@ -30,7 +30,10 @@ public class IbPromoService {
   private final ApprovalCenter approvals;
   private final Clock clock;
 
-  public IbPromoService(JdbcTemplate jdbc, Audit audit, @Lazy ApprovalCenter approvals, Clock clock) {
+  private final app.crm.common.param.SysParams params;
+
+  public IbPromoService(JdbcTemplate jdbc, Audit audit, @Lazy ApprovalCenter approvals, Clock clock, app.crm.common.param.SysParams params) {
+    this.params = params;
     this.jdbc = jdbc;
     this.audit = audit;
     this.approvals = approvals;
@@ -73,8 +76,7 @@ public class IbPromoService {
       Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", Integer.class, id);
       if (n == null || n == 0) throw new BizException(400, "NOT_AN_IB", "这个客户还不是 IB");
     }
-    jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE param_value = VALUES(param_value), updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)",
-        DEFAULT_PARENT_KEY, id == null ? "" : String.valueOf(id), ClockConfig.utc(clock), ctx.staffId());
+    params.set(DEFAULT_PARENT_KEY, id == null ? "" : String.valueOf(id), ctx.staffId());
     audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), "IB 结构", "sys_param", DEFAULT_PARENT_KEY, "改默认上级",
         Map.of("value", defaultParent()), Map.of("value", id == null ? "" : id), Map.of(), ctx.ip(), reason, true));
   }

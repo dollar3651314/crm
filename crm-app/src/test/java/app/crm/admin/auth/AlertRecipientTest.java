@@ -219,7 +219,7 @@ class AlertRecipientTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("E-32、R-08-12：新加的发一封测试邮件\"已加入 crm 提醒\"；状态取发件箱那封信——发送中 / 已发 / 发送失败；发送失败邮箱照样保存，能重发，重发后回到发送中")
+  @DisplayName("AC-08-03 AC-08-08 E-32、R-08-12：新加的发一封测试邮件\"已加入 crm 提醒\"；状态取发件箱那封信——发送中 / 已发 / 发送失败；发送失败邮箱照样保存，能重发，重发后回到发送中")
   void E_32_测试邮件三种状态和重发() throws Exception {
     Who can = keeper("管提醒邮箱测试信");
     long before = mailId();
@@ -286,7 +286,7 @@ class AlertRecipientTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("添加：高危审计（改后 = 类别 + 邮箱，这一类现在几个）；安全提醒\"提醒收件人被改\"发给 SECURITY_ALERT_EMAILS 和这一类改之前的收件人（不含别的类、不含新加的）")
+  @DisplayName("AC-08-03 添加：高危审计（改后 = 类别 + 邮箱，这一类现在几个）；安全提醒\"提醒收件人被改\"发给 SECURITY_ALERT_EMAILS 和这一类改之前的收件人（不含别的类、不含新加的）")
   void 添加的审计和安全提醒收件人() throws Exception {
     Who can = keeper("管提醒邮箱添加");
     addMailOk(can, "MT5", "a@example.test");

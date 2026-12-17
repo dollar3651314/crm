@@ -87,7 +87,7 @@ test('没有 XT-04：设置页没有"提醒邮箱"标签；直接输网址"没�
   expect(f.mock.calls.some(([u]) => String(u).startsWith(URL))).toBe(false);
 });
 
-test('R-08-12 格式不对当场提示、不发请求：空的、没有 @、带空格、全角字、和已有的重复（不分大小写）；刚好 254 个字符能加，255 个不能', async () => {
+test('AC-08-07 R-08-12 格式不对当场提示、不发请求：空的、没有 @、只有 ops@、带空格、全角字、和已有的重复（不分大小写）；刚好 254 个字符能加，255 个不能', async () => {
   const f = stub(() => view());
   const user = setupUser();
   renderAt('/settings/alert-recipients');
@@ -97,7 +97,7 @@ test('R-08-12 格式不对当场提示、不发请求：空的、没有 @、带�
   const err = () => within(row).getByTestId('ar-err-MT5');
   await user.click(add);
   expect(err()).toHaveTextContent('请填邮箱');
-  for (const bad of ['ops.example.test', 'a b@example.test', 'ａ@example.test', 'a@example']) {
+  for (const bad of ['ops@', 'ops.example.test', 'a b@example.test', 'ａ@example.test', 'a@example']) {
     await user.clear(input);
     await user.type(input, bad);
     await user.click(add);
@@ -124,7 +124,7 @@ test('R-08-12 格式不对当场提示、不发请求：空的、没有 @、带�
   await waitFor(() => expect(bodyOf(f, URL)).toEqual([{ category: 'MT5', email: long254 }]));
 });
 
-test('R-08-12 / E-32 添加：发去首尾空格的邮箱；成功后提示"会收到一封测试邮件"、清空输入框、重取列表，并通知首页待办重取', async () => {
+test('AC-08-03 R-08-12 / E-32 添加：发去首尾空格的邮箱；成功后提示"会收到一封测试邮件"、清空输入框、重取列表，并通知首页待办重取', async () => {
   let v = view();
   const f = stub(() => v);
   const heard = vi.fn();
@@ -226,7 +226,7 @@ test('AC-08-56 并发删到最后一个：后端 409 LAST_ONE 时就近提示"�
   expect(screen.queryByTestId('alert-done')).toBeNull();
 });
 
-test('R-08-12 发送失败可重发：点"重发测试邮件"发 POST …/2/retry，提示已重发并重取', async () => {
+test('AC-08-08 R-08-12 发送失败可重发：点"重发测试邮件"发 POST …/2/retry，提示已重发并重取', async () => {
   let v = view();
   const f = stub(() => v, { [`${URL}/2/retry`]: () => json({ testStatus: 'PENDING' }) });
   const user = setupUser();

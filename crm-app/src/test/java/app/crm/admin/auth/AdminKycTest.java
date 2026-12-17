@@ -515,6 +515,96 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("AC-36-05 直接查库和磁盘：证件号只存密文（库里整行搜不到 E 开头的证件号，只有后 4 位）；证件文件在磁盘上是密文（搜不到上传时的明文标记）")
+  void 证件号和证件文件都是密文() throws Exception {
+    String docNo = "E" + (10_000_000 + SEQ.incrementAndGet() * 7919 % 89_000_000);
+    byte[] mark = ("PLAINTEXT-MARK-" + docNo).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    Map<String, Kyc.Upload> files = new LinkedHashMap<>();
+    for (String k : List.of("ID_FRONT", "ID_BACK")) {
+      byte[] b = new byte[4 + mark.length];
+      b[0] = (byte) 0xFF;
+      b[1] = (byte) 0xD8;
+      b[2] = (byte) 0xFF;
+      b[3] = (byte) 0xE0;
+      System.arraycopy(mark, 0, b, 4, mark.length);
+      files.put(k, new Kyc.Upload(k, "image/jpeg", b));
+    }
+    long cid = customer();
+    long app = kyc.submit(cid, KycSamples.of("ID_CARD", docNo, "2030-12-31", "1990-01-01", "TH", "TH", files), "198.51.100.7");
+    Map<String, Object> row = jdbc.queryForMap("SELECT * FROM kyc_application WHERE id = ?", app);
+    String latin = docNo.toLowerCase(java.util.Locale.ROOT);
+    for (Map.Entry<String, Object> e : row.entrySet()) {
+      Object v = e.getValue();
+      String text = v instanceof byte[] x ? new String(x, java.nio.charset.StandardCharsets.ISO_8859_1) : String.valueOf(v);
+      assertThat(text.toLowerCase(java.util.Locale.ROOT)).as("kyc_application." + e.getKey()).doesNotContain(latin);
+    }
+    assertThat(row.get("doc_no_last4")).isEqualTo(docNo.substring(docNo.length() - 4));
+    java.nio.file.Path dir = java.nio.file.Path.of(kyc.orphans().dir());
+    String needle = new String(mark, java.nio.charset.StandardCharsets.ISO_8859_1);
+    List<String> keys = jdbc.queryForList("SELECT d.file_key FROM kyc_doc d WHERE d.application_id = ? AND d.kind IN ('ID_FRONT', 'ID_BACK')", String.class, app);
+    assertThat(keys).hasSize(2);
+    for (String k : keys) {
+      assertThat(new String(java.nio.file.Files.readAllBytes(dir.resolve(k)), java.nio.charset.StandardCharsets.ISO_8859_1)).as(k).doesNotContain(needle);
+    }
+  }
+
+  @Test
+  @DisplayName("AC-36-07 证件文件接口：不带登录 401、不给文件；有 KH-03 的客服登录后才拿得到（页面上没有下载按钮见 KycReview.test）")
+  void 证件文件不带登录被拒() throws Exception {
+    long cid = customer();
+    long app = submit(cid);
+    long doc = firstDoc(app);
+    mvc.perform(get("/api/admin/kyc/" + app + "/doc/" + doc).with(r -> {
+      r.setRemoteAddr(OFFICE_IP);
+      return r;
+    })).andExpect(status().isUnauthorized());
+    Who cs = claimed(approvalOf(app), "客服看图");
+    getKyc("/api/admin/kyc/" + app + "/doc/" + doc, cs).andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("AC-02-06 AC-37-05 Budi 已用同一证件号认证、Rina 护照国籍在不接受名单（IR）：审核页回 duplicateSuspected + Budi 的客户号、nationalityExcluded = IR；不自动拒，K1 照样能通过")
+  void 疑似重复和证件国家在名单() throws Exception {
+    String docNo = "E" + (10_000_000 + SEQ.incrementAndGet() * 7919 % 89_000_000);
+    long budi = customer();
+    long budiApp = kyc.submit(budi, KycSamples.of("ID_CARD", docNo, "2030-12-31", "1990-01-01", "TH", "TH", idCard().files()), "198.51.100.7");
+    long budiApproval = approvalOf(budiApp);
+    Who k0 = claimed(budiApproval, "客服K0");
+    post("/api/admin/approvals/" + budiApproval + "/approve", k0).andExpect(status().isOk());
+    String budiNo = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, budi);
+    long rina = customer();
+    long rinaApp = kyc.submit(rina, KycSamples.of("ID_CARD", docNo, "2030-12-31", "1990-01-01", "TH", "IR", idCard().files()), "198.51.100.7");
+    long approval = approvalOf(rinaApp);
+    Who k1 = claimed(approval, "客服K1");
+    getKyc("/api/admin/kyc/" + rinaApp, k1).andExpect(status().isOk())
+        .andExpect(jsonPath("$.duplicateSuspected").value(true)).andExpect(jsonPath("$.duplicateCustomerNo").value(budiNo))
+        .andExpect(jsonPath("$.nationalityExcluded").value("IR"));
+    post("/api/admin/approvals/" + approval + "/approve", k1).andExpect(status().isOk());
+    assertThat(statusOf(approval)).isEqualTo("APPROVED");
+  }
+
+  @Test
+  @DisplayName("AC-02-60 AC-14-57 K1 领取了认证单，超管把 K1 的角色改成没有 SP-02 的\"客服助理\"（还有 SP-01）：单子同一事务回到待领取（释放原因 PERM_CHANGED），K2 能领；K1 再驳回被拒，驳回项、审计都不留")
+  void 改角色去掉认证审核权限时释放() throws Exception {
+    Who sa = who("sa", "超管改角色");
+    long cid = customer();
+    long app = submit(cid);
+    long approval = approvalOf(app);
+    Who k1 = claimed(approval, "客服K1");
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+    long helper = body(post("/api/admin/roles", sa, Map.of("name", "客服助理" + System.nanoTime() % 1_000_000, "dataScope", "ALL", "perms", List.of("SP-01", "KH-01"),
+        "reason", "测试", "confirm", true)).andExpect(status().isOk())).get("id").asLong();
+    long rejectAudits = audits(approval, "驳回");
+    post("/api/admin/staff/" + k1.id() + "/role", sa, Map.of("roleId", helper, "reason", "转岗", "confirm", true)).andExpect(status().isOk());
+    assertThat(statusOf(approval)).as("改角色那一刻放回待领取").isEqualTo("PENDING");
+    assertThat(lastReleaseWhy(approval)).isEqualTo("PERM_CHANGED");
+    post("/api/admin/kyc/approvals/" + approval + "/reject", k1, rejectBody("ID_FRONT", "UNREADABLE", "看不清", "看不清")).andExpect(status().isForbidden());
+    noRejectSideEffects(cid, app, approval, rejectAudits, "改角色后驳回");
+    claimed(approval, "客服K2");
+    assertThat(statusOf(approval)).isEqualTo("CLAIMED");
+  }
+
+  @Test
   @DisplayName("🟡3 审批人档案关联的客户号就是被审的客户（领取之后才关联上）：驳回 403 SELF_CUSTOMER，什么都不留（以前关联客户号传 null，自己的单也能驳）")
   void 驳回自己作为客户的单() throws Exception {
     long cid = customer();
@@ -530,7 +620,7 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("🟡3 领取正好满 30 分钟时驳回：409 CLAIM_EXPIRED，单子放回待领取这一步落库（一条释放审计、TIMEOUT），没有驳回项（以前整个事务回滚，释放没落库）")
+  @DisplayName("AC-02-54 🟡3 领取正好满 30 分钟时驳回：409 CLAIM_EXPIRED，单子放回待领取这一步落库（一条释放审计、TIMEOUT），没有驳回项（写了一半的驳回不保存），K2 能领（以前整个事务回滚，释放没落库）")
   void 驳回时领取已过期() throws Exception {
     long cid = customer();
     long app = submit(cid);
@@ -546,6 +636,8 @@ class AdminKycTest extends ApprovalTestSupport {
     assertThat(claimedBy(approval)).isNull();
     assertThat(audits(approval, "释放")).isEqualTo(1);
     assertThat(lastReleaseWhy(approval)).isEqualTo("TIMEOUT");
+    claimed(approval, "客服K2接手");
+    assertThat(statusOf(approval)).as("AC-02-54：K2 能领").isEqualTo("CLAIMED");
   }
 
   @Test

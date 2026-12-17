@@ -330,7 +330,7 @@ class MtTradeGapsDbTest {
   }
 
   @Test
-  @DisplayName("AC-15-53（超档位 1:300）a) 待审、没人领取时客户撤回：单已撤回、审批单已撤回、杠杆不变、可以重新提；b) 客服已领取：409 NOT_WITHDRAWABLE\"客服已在处理\"，回应不带员工名")
+  @DisplayName("AC-15-53 AC-16-03（超档位 1:300）a) 待审、没人领取时客户撤回：单已撤回、审批单已撤回（之后客服领取 409\"单子已撤回\"见 ApprovalCenterTest）、杠杆不变、可以重新提；b) 客服已领取：409 NOT_WITHDRAWABLE\"客服已在处理\"，回应不带员工名")
   void customerWithdraw() {
     long login = account(100);
     Map<String, Object> r = lev.apply(customerId, login, 300, null, null);

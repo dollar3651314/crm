@@ -82,8 +82,11 @@ public class MtOpenService {
   private final TradeNotices notices;
   private final SecureRandom random = new SecureRandom();
 
+  private final app.crm.common.param.SysParams params;
+
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices) {
+      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params) {
+    this.params = params;
     this.notices = notices;
     this.jdbc = jdbc;
     this.pool = pool;
@@ -409,9 +412,7 @@ public class MtOpenService {
   }
 
   public void setPaused(boolean paused, long staffId) {
-    jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?)"
-        + " ON DUPLICATE KEY UPDATE param_value=VALUES(param_value), updated_at=VALUES(updated_at), updated_by=VALUES(updated_by)",
-        PAUSE_KEY, paused ? "1" : "0", ClockConfig.utc(clock), staffId);
+    params.set(PAUSE_KEY, paused ? "1" : "0", staffId);
   }
 
   /** 客户自己的开户单：type 是我方账号类型码（不是 MT5 组），typeNameZh / typeNameEn 是类型名；后台直接指定组的旧单没有类型码，两项为空 */

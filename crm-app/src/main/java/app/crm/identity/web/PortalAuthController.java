@@ -113,11 +113,14 @@ public class PortalAuthController {
     return m;
   }
 
-  /** 注册页要的常量（G3、D5）：不接受的国家、验证码有效分钟数、重发间隔秒数。不用登录、不查库 */
+  /**
+   * 注册页要的常量（G3、D5）：不接受的国家、验证码有效分钟数、重发间隔秒数；注册关着时的原因（AC-01-06，开着是空串，读一次系统参数）。不用登录
+   */
   @GetMapping("/config")
   public Map<String, Object> config() {
     PortalAuth.Config c = auth.config();
-    return Map.of("excludedCountries", c.excludedCountries(), "codeExpireMinutes", c.codeExpireMinutes(), "resendSeconds", c.resendSeconds());
+    return Map.of("excludedCountries", c.excludedCountries(), "codeExpireMinutes", c.codeExpireMinutes(), "resendSeconds", c.resendSeconds(),
+        "registerPausedReason", c.registerPausedReason());
   }
 
   /** 登录后切换语言（G6）：记进 customer.portal_lang，以后发信按它。要登录 */

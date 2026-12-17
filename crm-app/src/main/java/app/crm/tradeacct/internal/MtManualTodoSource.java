@@ -36,18 +36,19 @@ class MtManualTodoSource implements TodoSource {
   @Override
   public List<TodoItem> items(AdminContext ctx) {
     List<TodoItem> out = new ArrayList<>();
-    if (ctx.has("SP-04")) {
+    // #46 审查：待办只给点进去看得到列表的人——开户单列表要 SP-01、改杠杆单列表要 SP-03（和页面标签的权限点对齐）
+    if (ctx.has("SP-04") && ctx.has("SP-01")) {
       long n = count("SELECT COUNT(*) FROM mt_open_order WHERE status = 'MANUAL'");
       if (n > 0) {
         out.add(new TodoItem(SOURCE, "开户单 " + n + " 张待人工核对（MT5 里查不到结果）", n + (n == 1 ? " account opening needs" : " account openings need") + " a manual check",
             null, "/mt5/open?status=MANUAL", "去核对开户单", "Check openings"));
       }
     }
-    if (ctx.has("SP-09")) {
+    if (ctx.has("SP-09") && ctx.has("SP-03")) {
       long n = count("SELECT COUNT(*) FROM mt_leverage_order WHERE status = 'MANUAL'");
       if (n > 0) {
         out.add(new TodoItem(SOURCE, "改杠杆单 " + n + " 张待人工核对（MT5 里查不到结果）", n + (n == 1 ? " leverage change needs" : " leverage changes need") + " a manual check",
-            null, "/mt5/leverage", "去核对改杠杆单", "Check leverage changes"));
+            null, "/mt5/leverage?status=MANUAL", "去核对改杠杆单", "Check leverage changes"));
       }
     }
     return out;

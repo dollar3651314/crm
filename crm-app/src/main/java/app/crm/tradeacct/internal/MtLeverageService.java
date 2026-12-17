@@ -34,7 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>状态：PENDING →（审批通过）APPROVED → SENDING → DONE / REFUSED / UNKNOWN；审批驳回 REJECTED，撤回 WITHDRAWN。
  * 一个账号同时只能有一张待审 / 处理中 / 不明 / 待人工的单（R-15-04）：锁客户行、数在途单、插入在<b>同一个事务</b>里，
  * 单号（LEV、审批单 APR）都在事务外先取好（第 33 条：事务里不借第二个连接），锁顺序 客户行 → 审批单（第 34 条）。
- * 结果不明只查询、不重发，人工核对走 SP-09。
+ * 发送超时（或白名单外的非 0 码）先查一次：已是新值算完成，不是新值重发一次（R-15-06）；之后仍不明的只查询、不重发，人工核对走 SP-09。
  *
  * <p>状态：档位内直接 APPROVED（R-15-01），档位外 PENDING 等审批；单子失败 / 被驳回 / 撤回 / 人工标失败时，把本方待对账记录作废（🟡7）。
  * 恢复扫描（{@link MtLeverageJob} 每分钟调 {@link #scanStale}）：已通过 60 秒还没发出去的重发；发出 30 秒没结果转不明；
@@ -190,26 +190,53 @@ public class MtLeverageService {
       return m;
     });
     if (!"SENDING".equals(o.get("status"))) return String.valueOf(o.get("status"));
+    String first = update(o);
+    if (!first.startsWith("UNKNOWN")) return conclude(orderId, first);
+    // R-15-06：超时（或白名单外的非 0 码，R-15-05）→ 先按账号查 MT5 当前杠杆：已是新值 = 完成（update 只调 1 次）；
+    // 查到的不是新值 → 重发一次（改杠杆重复设置结果一样，和开户、划转不同）；查不到（网关断、查询失败）→ 不明，交给扫描只查不重发。
+    // 发出后服务崩溃（停在 SENDING）不走这里：扫描转不明后只查不重发（AC-15-54 b）。
+    Integer now = currentLeverage((Long) o.get("login"));
+    int to = (Integer) o.get("to");
+    if (now == null) return conclude(orderId, first);
+    if (now == to) return conclude(orderId, "DONE");
+    String second = update(o);
+    return conclude(orderId, second.startsWith("UNKNOWN") ? "UNKNOWN|RESENT_" + second.substring(second.indexOf('|') + 1) : second);
+  }
+
+  /** 发一次 user/update，返回 DONE / REFUSED|原因 / UNKNOWN|原因 */
+  private String update(Map<String, Object> o) {
     GatewayResult r;
     try {
       r = gateway.call("user/update", Map.of("login", o.get("login"), "leverage", o.get("to")));
     } catch (BizException e) {
-      finish(orderId, "UNKNOWN", "GATEWAY_" + e.code());
-      return "UNKNOWN";
+      return "UNKNOWN|GATEWAY_" + e.code();
     }
-    if (r.done()) {
-      finish(orderId, "DONE", null);
-      return "DONE";
-    }
-    if (r.refused()) {
-      finish(orderId, "REFUSED", "MT5_REFUSED/" + r.retcode());
-      return "REFUSED";
-    }
-    finish(orderId, "UNKNOWN", "MT5_UNKNOWN/" + r.retcode());
-    return "UNKNOWN";
+    if (r.done()) return "DONE";
+    if (r.refused()) return "REFUSED|MT5_REFUSED/" + r.retcode();
+    return "UNKNOWN|MT5_UNKNOWN/" + r.retcode();
   }
 
-  private void finish(long orderId, String status, String error) {
+  private String conclude(long orderId, String outcome) {
+    int bar = outcome.indexOf('|');
+    String status = bar < 0 ? outcome : outcome.substring(0, bar);
+    finish(orderId, status, bar < 0 ? null : outcome.substring(bar + 1));
+    return status;
+  }
+
+  /** 按账号查 MT5 当前杠杆（R-15-06）；网关断、查询失败、回应里没有杠杆都回 null */
+  private Integer currentLeverage(long login) {
+    try {
+      GatewayResult r = gateway.call("user/get", Map.of("login", login));
+      if (!r.done() || r.answer() == null) return null;
+      int lev = r.answer().path("Leverage").asInt(r.answer().path("leverage").asInt(0));
+      return lev > 0 ? lev : null;
+    } catch (BizException e) {
+      return null;
+    }
+  }
+
+  private void finish(long orderId, String status, String err) {
+    String error = err == null || err.length() <= 64 ? err : err.substring(0, 64);
     tx.executeWithoutResult(st -> {
       jdbc.update("UPDATE mt_leverage_order SET status=?, retcode=?, error_code=?, finished_at=? WHERE id=?",
           status, null, error, "UNKNOWN".equals(status) ? null : ClockConfig.utc(clock), orderId);
@@ -338,8 +365,20 @@ public class MtLeverageService {
   /** 后台改杠杆单列表的游标列（按建单时间倒序，同一时刻按编号） */
   public static final Paging.CursorCols ORDER_CURSOR = new Paging.CursorCols("mt_leverage_order", "o", "created_at", "id");
 
-  public long countAll() {
-    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order", Long.class);
+  /** 后台列表能筛的状态 */
+  static final java.util.Set<String> ORDER_STATES = java.util.Set.of("PENDING", "APPROVED", "SENDING", "DONE", "REFUSED", "UNKNOWN", "MANUAL", "REJECTED", "WITHDRAWN");
+
+  private static String orderStatus(String status) {
+    String st = status == null || status.isBlank() ? null : status.strip().toUpperCase(java.util.Locale.ROOT);
+    if (st != null && !ORDER_STATES.contains(st)) throw new BizException(400, "BAD_STATUS", "改杠杆单状态不认识");
+    return st;
+  }
+
+  /** 后台列表筛选后的总条数（不筛 = 全部） */
+  public long countOrders(String status) {
+    String st = orderStatus(status);
+    Long n = st == null ? jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order", Long.class)
+        : jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status=?", Long.class, st);
     return n == null ? 0 : n;
   }
 
@@ -349,11 +388,13 @@ public class MtLeverageService {
   }
 
   /** 后台改杠杆单的一页（全部客户；按（建单时间, id）倒序，游标是 Paging 的"毫秒_编号"） */
-  public List<Map<String, Object>> adminOrders(Paging page, int limit) {
+  public List<Map<String, Object>> adminOrders(String status, Paging page, int limit) {
+    String st = orderStatus(status);
     List<Object> args = new ArrayList<>();
+    if (st != null) args.add(st);
     String keyset = page.keyset(ORDER_CURSOR, false, args);
     args.add(limit);
-    return jdbc.query(ORDER_SELECT + " WHERE 1=1" + keyset + " ORDER BY o.created_at DESC, o.id DESC LIMIT ?", (rs, i) -> orderRow(rs, true), args.toArray());
+    return jdbc.query(ORDER_SELECT + (st == null ? " WHERE 1=1" : " WHERE o.status=?") + keyset + " ORDER BY o.created_at DESC, o.id DESC LIMIT ?", (rs, i) -> orderRow(rs, true), args.toArray());
   }
 
   private static final String ORDER_SELECT = "SELECT o.id, o.order_no, o.login, o.from_leverage, o.to_leverage, o.status, o.reason, o.error_code, o.created_at, o.finished_at,"

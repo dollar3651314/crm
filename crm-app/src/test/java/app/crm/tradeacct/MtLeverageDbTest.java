@@ -278,6 +278,92 @@ class MtLeverageDbTest {
     assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE order_no='LEV-T-UNK2'", String.class)).isEqualTo("DONE");
   }
 
+  // ------------------------------------------------------------------ R-15-06：超时先查，不是新值重发一次
+
+  @Autowired
+  java.util.List<app.crm.home.api.TodoSource> todoSources;
+
+  private void approveViaHandler(String orderNo) {
+    new TransactionTemplate(txm).executeWithoutResult(st -> {
+      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC());
+      Approval a = approval(approvalIdOf(orderNo));
+      h.onApproved(a, null, h.lockSubject(a));
+    });
+  }
+
+  private long manualTodo() {
+    var cs = new app.crm.admin.api.AdminContext(1, "cs", "cs@example.test", "cs", java.util.Set.of("SP-09", "SP-03"), "127.0.0.1", "hash", false);
+    return todoSources.stream().filter(t -> "MT_MANUAL".equals(t.source())).flatMap(t -> t.items(cs).stream())
+        .filter(i -> String.valueOf(i.link()).startsWith("/mt5/leverage")).count();
+  }
+
+  @Test
+  @DisplayName("AC-15-01 R-15-06 超档位 1:1000：待审 → 客服通过 → 第一次 update 超时、查到仍是 1:100 → 重发成功；update 共 2 次、杠杆 1:1000、客户收到站内信")
+  void timeoutStillOldThenResendSucceeds() {
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 1000, null, null);
+    long id = (Long) r.get("orderId");
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("PENDING");
+    assertThat(GW.params("user/update")).as("审批前不发").isEmpty();
+    GW.updateQueue.add("UNKNOWN");
+    GW.leverage.set(100);
+    approveViaHandler((String) r.get("orderNo"));
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("DONE");
+    assertThat(GW.params("user/update")).containsExactly(Map.of("login", 8_200_001L, "leverage", 1000L), Map.of("login", 8_200_001L, "leverage", 1000L));
+    assertThat(GW.params("user/get")).containsExactly(Map.of("login", 8_200_001L));
+    assertThat(jdbc.queryForObject("SELECT leverage FROM mt_account WHERE login=8200001", Integer.class)).isEqualTo(1000);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=?", Long.class, customerId)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-15-07 R-15-06 update 超时、查到不是新值、重发又超时：update 共 2 次、状态不明；发出 30 分钟后扫描转待人工（只查不再发），客服待办 +1")
+  void timeoutResendTimeoutThenManual() {
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 1000, null, null);
+    long id = (Long) r.get("orderId");
+    long before = manualTodo();
+    GW.updateMode.set("UNKNOWN");
+    GW.leverage.set(100);
+    approveViaHandler((String) r.get("orderNo"));
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("UNKNOWN");
+    assertThat(jdbc.queryForObject("SELECT error_code FROM mt_leverage_order WHERE id=?", String.class, id)).startsWith("RESENT_");
+    assertThat(GW.params("user/update")).hasSize(2);
+    jdbc.update("UPDATE mt_leverage_order SET sent_at=UTC_TIMESTAMP(3) - INTERVAL 31 MINUTE, checked_at=NULL WHERE id=?", id);
+    service.scanStale();
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, id)).isEqualTo("MANUAL");
+    assertThat(GW.params("user/update")).as("转待人工前只查不重发").hasSize(2);
+    assertThat(manualTodo()).isEqualTo(before + 1);
+  }
+
+  @Test
+  @DisplayName("AC-15-51 R-15-06 档位内 1:200：第一次 update 超时、查到已是 1:200 → 不用审、单子完成，update 只调 1 次")
+  void withinTierTimeoutAlreadyApplied() {
+    typed("STANDARD");
+    GW.updateQueue.add("UNKNOWN");
+    GW.leverage.set(200);
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    assertThat(r.get("direct")).isEqualTo(true);
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("DONE");
+    assertThat(GW.params("user/update")).hasSize(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type='MT_LEV' AND ref_id=?", Long.class, r.get("orderNo"))).isZero();
+  }
+
+  @Test
+  @DisplayName("AC-15-54 a R-15-05：update 回白名单外的非 0 码（网关判不明），查到仍是 1:100 → 不判失败，重发一次成功；网关断开查不到的只记不明、不重发")
+  void nonWhitelistCodeResendsOnce() {
+    typed("STANDARD");
+    GW.updateQueue.add("UNKNOWN");
+    GW.leverage.set(100);
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r.get("orderId"))).isEqualTo("DONE");
+    assertThat(GW.params("user/update")).hasSize(2);
+    // 查不到（user/get 失败）：不重发，留不明给扫描只查
+    GW.calls.clear();
+    GW.leverage.set(0);
+    GW.updateQueue.add("UNKNOWN");
+    Map<String, Object> r2 = service.apply(customerId, 8_200_001L, 500, null, null);
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, r2.get("orderId"))).isEqualTo("UNKNOWN");
+    assertThat(GW.params("user/update")).hasSize(1);
+  }
+
   @Test
   @DisplayName("🟡5 真并发：8 个请求同时给同一账号提交改杠杆，在客户行上排队，每轮只有 1 张单（5 轮；闸门 + data_lock_waits）")
   void concurrentApplyCreatesOneOrder() throws Exception {

@@ -20,5 +20,6 @@ class MtSyncJob {
   void run() {
     MtSync.Run r = sync.sync("SCHEDULE");
     if ("FAILED".equals(r.result())) log.warn("MT5 定时同步失败：{}", r.error());
+    if ("SKIPPED".equals(r.result())) log.info("MT5 定时同步跳过：{}", r.error());
   }
 }

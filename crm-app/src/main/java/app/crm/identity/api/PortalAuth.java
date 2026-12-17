@@ -25,7 +25,8 @@ public interface PortalAuth {
   record Referrer(String maskedName, String promoCode) {}
 
   /** 注册页要的常量（G3、D5）：不接受的国家、验证码几分钟有效、几秒后能重发 */
-  record Config(java.util.List<String> excludedCountries, int codeExpireMinutes, int resendSeconds) {}
+  /** registerPausedReason：应急开关"注册"关着时的原因（AC-01-06），开着是空串 */
+  record Config(java.util.List<String> excludedCountries, int codeExpireMinutes, int resendSeconds, String registerPausedReason) {}
 
   /** "我的"（G6）：姓名、推荐人打码名（自然流量为空）、客户经理（待分配为空）、门户语言 */
   record Profile(String name, String referrerMaskedName, String managerName, String managerEmail, String lang) {}
