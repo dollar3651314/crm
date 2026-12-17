@@ -2,6 +2,7 @@ package app.crm.funds.internal;
 
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
+import app.crm.customer.api.Customers;
 import app.crm.funds.api.WalletOps;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -21,10 +22,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Service
 public class WalletOpsImpl implements WalletOps {
   private final JdbcTemplate jdbc;
+  private final Customers customers;
   private final Clock clock;
 
-  public WalletOpsImpl(JdbcTemplate jdbc, Clock clock) {
+  public WalletOpsImpl(JdbcTemplate jdbc, Customers customers, Clock clock) {
     this.jdbc = jdbc;
+    this.customers = customers;
     this.clock = clock;
   }
 
@@ -62,9 +65,9 @@ public class WalletOpsImpl implements WalletOps {
 
   private void repayNotice(long customerId, BigDecimal repaid) {
     if (repaid.signum() <= 0) return;
-    jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)",
-        customerId, "DEBT_REPAID", "已归还欠款", "Debt repaid", "已用入账归还欠款 " + repaid.toPlainString(),
-        "Repaid " + repaid.toPlainString() + " from your deposit.", ClockConfig.utc(clock));
+    // 已禁用的客户不发站内信（TZ-7），由 Customers.addNotice 统一判断；这里不再直接写表
+    customers.addNotice(customerId, "DEBT_REPAID", "已归还欠款", "Debt repaid", "已用入账归还欠款 " + repaid.toPlainString(),
+        "Repaid " + repaid.toPlainString() + " from your deposit.");
   }
 
   @Override
