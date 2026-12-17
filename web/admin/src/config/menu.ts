@@ -49,6 +49,8 @@ export const MENU: MenuGroup[] = [
       { key: 'commission', batch: 5, perms: ['FY-05'] },
       // IB 申请：只认 SP-08（IB 申请审核）。KH-14（发起升级）不给看：会让销售看到全部 IB 申请，数据范围没定义（PR #12 产品审查 🟡4，产品在说明书 31 补）
       { key: 'ibapps', batch: 5, perms: ['SP-08'] },
+      // MT5：只给 MT-01（原型；第 2 批收尾 #46 偏离第 1 条改回）。客服不显示这个菜单，待人工核对的开户单、改杠杆单从首页待办直接进
+      // /mt5/open、/mt5/leverage（标签按 SP-01 / SP-03 判；原型放在审批中心，要新审批类型 = 要迁移，先保留）
       { key: 'mt5', batch: 2, perms: ['MT-01'] },
     ],
   },

@@ -125,6 +125,85 @@ test('绕过：配置里 testDir 不是字符串字面量就报，不静默缩�
   assert.match(repoWith({ 'e2e/playwright.config.ts': 'export default defineConfig({ testDir: D });' }).join(), /不是字符串字面量/);
 });
 
+// 第二条规则：弹窗用 shownDialog（C165 ③ 第 2 次：PR #21 动画中点击落空、PR #43 动画中量坐标）
+test('弹窗 正例：shownDialog 拿的弹窗照常点和量；断言弹窗不在（toBeHidden / toHaveCount(0) / not.toBeVisible / not.toBeAttached）放行；别的 role 不管', () => {
+  const src = [
+    'const d = await shownDialog(page);',
+    "await d.getByRole('button', { name: /确\\s*定/ }).click();",
+    "await expect(page.getByRole('dialog')).toBeHidden();",
+    "await expect(page.getByRole('dialog')).toHaveCount(0);",
+    "await expect(page.getByRole('dialog')).not.toBeVisible();",
+    "await expect(admin.getByRole('alertdialog')).not.toBeAttached();",
+    "await page.getByRole('button', { name: '新建' }).click(); page.getByRole('combobox');",
+  ].join('\n');
+  assert.deepEqual(checkSource('a.spec.ts', src), []);
+  // fixtures.ts 里 shownDialog 自己可以直接拿
+  assert.deepEqual(checkSource('e2e/support/fixtures.ts', "export async function shownDialog(page) { const d = page.getByRole('dialog'); return d; }"), []);
+});
+
+test('弹窗 PR #43 staff-roles-layout 的原写法：拦下并给出行号', () => {
+  const p = checkSource('l.spec.ts', "await btn.click();\nconst dialog = page.getByRole('dialog');\nconst k = await dialog.getByRole('checkbox').boundingBox();");
+  assert.equal(p.length, 1);
+  assert.match(p[0], /^l\.spec\.ts:2：直接 getByRole\('dialog'\)/);
+});
+
+test('绕过：弹窗换写法——双引号、模板字符串、括号、方括号取成员、大小写和空格、alertdialog 都拦', () => {
+  assert.equal(count('page.getByRole("dialog").click();'), 1);
+  assert.equal(count('page.getByRole(`dialog`).click();'), 1);
+  assert.equal(count("page.getByRole(('dialog')).click();"), 1);
+  assert.equal(count("page['getByRole']('dialog').click();"), 1);
+  assert.equal(count("page.getByRole(' Dialog ').click();"), 1);
+  assert.equal(count("page.getByRole('alertdialog').click();"), 1);
+});
+
+test('绕过：role 不写字面量（变量、拼接、带 ${} 的模板）、getByRole 取成员当别名 / 解构 / bind 都拦', () => {
+  assert.equal(count("const r = 'dialog'; page.getByRole(r).click();"), 1);
+  assert.equal(count("page.getByRole('dia' + 'log').click();"), 1);
+  assert.equal(count("const x = 'log'; page.getByRole(`dia${x}`).click();"), 1);
+  assert.equal(count("const g = page.getByRole; g('dialog');"), 1);
+  assert.equal(count("const { getByRole } = page; getByRole('dialog');"), 1);
+  assert.equal(count("page.getByRole.bind(page)('dialog');"), 1);
+});
+
+test('绕过：用选择器拿弹窗（[role=dialog]、role=dialog、.ant-modal）都拦', () => {
+  assert.equal(count("page.locator('[role=dialog]').click();"), 1);
+  assert.equal(count("page.locator('role=dialog');"), 1);
+  assert.equal(count("page.locator('.ant-modal-content').boundingBox();"), 1);
+  assert.equal(count("page.frameLocator('[role=\"dialog\"]');"), 1);
+});
+
+test('绕过：伪装成"断言不在"——toBeVisible、not.toBeHidden、toHaveCount(1)、expect 之后接着点、包在别的函数里、fixtures.ts 里别的函数，都拦', () => {
+  assert.equal(count("await expect(page.getByRole('dialog')).toBeVisible();"), 1);
+  assert.equal(count("await expect(page.getByRole('dialog')).not.toBeHidden();"), 1);
+  assert.equal(count("await expect(page.getByRole('dialog')).toHaveCount(1);"), 1);
+  assert.equal(count("await expect(page.getByRole('dialog').getByRole('button')).toBeHidden();"), 1);
+  assert.equal(count("await expect(wrap(page.getByRole('dialog'))).toBeHidden();"), 1);
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function other(page) { return page.getByRole('dialog'); }").length, 1);
+  assert.equal(checkSource('e2e/tests/x.spec.ts', "async function shownDialog(page) { return page.getByRole('dialog'); }").length, 1);
+});
+
+// PR #45 审查 🟡：选择器不经过 locator 字面量参数也能拿到弹窗
+test('绕过：弹窗选择器先存进常量、waitForSelector、page.click、page.$、模板字面量的静态部分，都拦', () => {
+  assert.equal(count("const SEL = '.ant-modal'; await page.locator(SEL).click();"), 1);
+  assert.equal(count("await page.waitForSelector('.ant-modal-wrap');"), 1);
+  assert.equal(count("await page.click('.ant-modal button');"), 1);
+  assert.equal(count("const d = await page.$('[role=dialog]');"), 1);
+  assert.equal(count("const d = await page.$('[role=\"alertdialog\"]');"), 1);
+  assert.equal(count("await page.locator(`${root} .ant-modal-footer button`).click();"), 1);
+  assert.equal(count("await page.locator(`${root}[role = dialog]`).click();"), 1);
+  assert.equal(count("await expectNoLayoutProblems(page, 'x', { scope: '.ANT-MODAL' });"), 1);
+});
+
+test('弹窗选择器 正例：断言不在 expect(page.locator(\'.ant-modal\')).toBeHidden() 放行；shownDialog 自己放行；Locator 当 scope 不报；别的 ant- 类不管', () => {
+  assert.equal(count("await expect(page.locator('.ant-modal')).toBeHidden();"), 0);
+  assert.equal(count("await expect(page.locator('.ant-modal-wrap')).toHaveCount(0);"), 0);
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function shownDialog(page) { return page.locator('.ant-modal'); }").length, 0);
+  assert.equal(count("const d = await shownDialog(page); await expectNoLayoutProblems(page, 'x', { scope: d });"), 0);
+  assert.equal(count("await page.locator('.ant-select-dropdown').click();"), 0);
+  // 断言不在之后又拿来点：照样拦
+  assert.equal(count("await page.locator('.ant-modal').click();"), 1);
+});
+
 test('仓库里现在的 e2e 全部通过', () => {
   assert.deepEqual(checkRepo(), []);
 });

@@ -106,8 +106,10 @@ class DataScopeEndpointsTest {
             // B2-2～B2-8（外包第 2 版）：客户、IB 推广与归属、MT5 账号类型 / 同步 / 开户 / 改杠杆的后台列表，共 14 个（第 2 轮：去掉推广码列表、加账号类型）
             "/api/admin/customers", "/api/admin/customers/tags",
             "/api/admin/ib/accounts", "/api/admin/ib/default-parent",
-            "/api/admin/mt/account-types", "/api/admin/mt/accounts", "/api/admin/mt/alerts", "/api/admin/mt/changes", "/api/admin/mt/groups", "/api/admin/mt/overview",
-            "/api/admin/mt/symbols", "/api/admin/mt/sync-runs", "/api/admin/mt/leverage/orders", "/api/admin/mt/open/orders");
+            "/api/admin/mt/account-types", "/api/admin/mt/accounts", "/api/admin/mt/alerts", "/api/admin/mt/changes", "/api/admin/mt/groups",
+            "/api/admin/mt/symbols", "/api/admin/mt/sync-runs", "/api/admin/mt/leverage/orders", "/api/admin/mt/open/orders",
+            // 第 2 批收尾（#46 偏离第 4 条）：MT5 产品组
+            "/api/admin/mt/symbol-groups");
   }
 
   @Test

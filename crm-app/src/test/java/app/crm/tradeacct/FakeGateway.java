@@ -51,6 +51,8 @@ final class FakeGateway {
   final AtomicReference<String> addMode = new AtomicReference<>("DONE");
   /** user/update 怎么答：DONE / REFUSED / UNKNOWN */
   final AtomicReference<String> updateMode = new AtomicReference<>("DONE");
+  /** user/update 按顺序先答这些（用完再按 {@link #updateMode}）：R-15-06 第一次超时、重发成功这类用例用 */
+  final java.util.Queue<String> updateQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
   /** user/change_password 怎么答：DONE / REJECTED（参数错 3）/ UNKNOWN */
   final AtomicReference<String> passwordMode = new AtomicReference<>("DONE");
   /** user/get 查不查得到 */
@@ -91,6 +93,7 @@ final class FakeGateway {
   void reset() {
     addMode.set("DONE");
     updateMode.set("DONE");
+    updateQueue.clear();
     passwordMode.set("DONE");
     exists.set(false);
     leverage.set(0);
@@ -152,7 +155,7 @@ final class FakeGateway {
             case "UNKNOWN" -> result("UNKNOWN", "", "{}");
             default -> result("DONE", "0", "{\"Login\":" + params.get("login") + "}");
           };
-          case "user/update" -> switch (updateMode.get()) {
+          case "user/update" -> switch (java.util.Objects.requireNonNullElseGet(updateQueue.poll(), updateMode::get)) {
             case "REFUSED" -> result("REFUSED", "3", "{}");
             case "UNKNOWN" -> result("UNKNOWN", "", "{}");
             default -> result("DONE", "0", "{\"Login\":" + params.get("login") + ",\"Leverage\":" + params.get("leverage") + "}");

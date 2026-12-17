@@ -64,6 +64,17 @@ public final class ServerTime {
     return dayStartUtc(day.plusDays(1));
   }
 
+  /**
+   * 夏令时结束那天服务器 08:00～08:59（两遍都算）：会产生生效时刻的人工确认要禁（34 的 T-11，S-Q32）。
+   * 那天 = 服务器日起点的偏移是 3、终点的偏移是 2（GMT+3 → GMT+2）；墙上时间 08 点那一小时在 UTC 里是连续两个小时。
+   */
+  public static boolean inDstEndHour(Instant utc) {
+    LocalDateTime wall = toWall(utc);
+    if (wall.getHour() != 8) return false;
+    LocalDate day = wall.toLocalDate();
+    return offsetHours(dayStartUtc(day)) == 3 && offsetHours(dayEndUtc(day)) == 2;
+  }
+
   /** MT5 给的时间（"墙上时间当 UTC 数出来的秒数"）→ 墙上时间。 */
   public static LocalDateTime fromMt5Seconds(long serverSeconds) {
     return LocalDateTime.ofEpochSecond(serverSeconds, 0, ZoneOffset.UTC);

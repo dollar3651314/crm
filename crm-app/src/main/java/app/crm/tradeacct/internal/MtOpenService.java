@@ -8,6 +8,7 @@ import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
+import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
 import app.crm.mtsync.api.GatewayResult;
 import app.crm.mtsync.api.MtGatewayClient;
@@ -21,6 +22,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -80,8 +82,11 @@ public class MtOpenService {
   private final TradeNotices notices;
   private final SecureRandom random = new SecureRandom();
 
+  private final app.crm.common.param.SysParams params;
+
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices) {
+      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params) {
+    this.params = params;
     this.notices = notices;
     this.jdbc = jdbc;
     this.pool = pool;
@@ -407,9 +412,7 @@ public class MtOpenService {
   }
 
   public void setPaused(boolean paused, long staffId) {
-    jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?)"
-        + " ON DUPLICATE KEY UPDATE param_value=VALUES(param_value), updated_at=VALUES(updated_at), updated_by=VALUES(updated_by)",
-        PAUSE_KEY, paused ? "1" : "0", ClockConfig.utc(clock), staffId);
+    params.set(PAUSE_KEY, paused ? "1" : "0", staffId);
   }
 
   /** 客户自己的开户单：type 是我方账号类型码（不是 MT5 组），typeNameZh / typeNameEn 是类型名；后台直接指定组的旧单没有类型码，两项为空 */
@@ -433,11 +436,36 @@ public class MtOpenService {
         }, customerId);
   }
 
-  public List<Map<String, Object>> orders(String status, Long beforeId, int limit) {
-    String st = status == null || status.isBlank() ? null : status.toUpperCase();
+  /** 后台开户单列表的游标列（按建单时间倒序，同一时刻按编号） */
+  public static final Paging.CursorCols ORDER_CURSOR = new Paging.CursorCols("mt_open_order", "o", "created_at", "id");
+
+  /** 后台开户单：状态只认这几种（筛选框的选项）；别的 400，不悄悄当成"全部" */
+  static final Set<String> ORDER_STATES = Set.of("SENDING", "UNKNOWN", "MANUAL", "DONE", "REFUSED");
+
+  private static String orderStatus(String status) {
+    String st = status == null || status.isBlank() ? null : status.strip().toUpperCase();
+    if (st != null && !ORDER_STATES.contains(st)) throw new BizException(400, "BAD_STATUS", "开户单状态不认识");
+    return st;
+  }
+
+  /** 后台开户单筛选后的总条数 */
+  public long countOrders(String status) {
+    String st = orderStatus(status);
+    Long n = st == null ? jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order", Long.class)
+        : jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE status=?", Long.class, st);
+    return n == null ? 0 : n;
+  }
+
+  /** 后台开户单的一页：按（建单时间, id）倒序，page 的游标是 Paging 的"毫秒_编号" */
+  public List<Map<String, Object>> orders(String status, Paging page, int limit) {
+    String st = orderStatus(status);
+    List<Object> args = new ArrayList<>();
+    if (st != null) args.add(st);
+    String keyset = page.keyset(ORDER_CURSOR, false, args);
+    args.add(limit);
     String sql = "SELECT o.id, o.order_no, o.customer_id, c.customer_no, c.name, o.group_name, o.leverage, o.status, o.login, o.retcode, o.error_code,"
-        + " o.created_at, o.sent_at, o.finished_at FROM mt_open_order o LEFT JOIN customer c ON c.id=o.customer_id"
-        + (st == null ? " WHERE 1=1" : " WHERE o.status=?") + (beforeId == null ? "" : " AND o.id < " + beforeId) + " ORDER BY o.id DESC LIMIT " + limit;
+        + " o.created_at, o.sent_at, o.finished_at, o.account_type_code FROM mt_open_order o LEFT JOIN customer c ON c.id=o.customer_id"
+        + (st == null ? " WHERE 1=1" : " WHERE o.status=?") + keyset + " ORDER BY o.created_at DESC, o.id DESC LIMIT ?";
     return jdbc.query(sql, (rs, i) -> {
       Map<String, Object> m = new LinkedHashMap<>();
       m.put("id", rs.getLong(1));
@@ -454,8 +482,9 @@ public class MtOpenService {
       m.put("createdAt", rs.getTimestamp(12).toLocalDateTime());
       m.put("sentAt", rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toLocalDateTime());
       m.put("finishedAt", rs.getTimestamp(14) == null ? null : rs.getTimestamp(14).toLocalDateTime());
+      m.put("type", rs.getString(15));
       return m;
-    }, st == null ? new Object[0] : new Object[] {st});
+    }, args.toArray());
   }
 
   // ------------------------------------------------------------------ 客户自设 MT5 密码（CU-08、R-03-12）

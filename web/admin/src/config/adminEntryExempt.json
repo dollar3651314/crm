@@ -1,0 +1,6 @@
+{
+  "_说明": "页面暂时不调的后台接口（scripts/check-admin-entries.mjs，C165 ③《后端有能力界面没入口》第 3 次）：每条写明理由（至少 10 个字）；和 staging 上的比只许删不许加——页面做出来就删掉对应的条目，要加新的先报 Amos。",
+  "exempt": {
+    "GET /api/admin/auth/session": "不给页面用：Nginx 的 auth_request 子请求（/_crm_admin_session）在转发带请求体的后台请求前先问会话，见 web/nginx.conf"
+  }
+}

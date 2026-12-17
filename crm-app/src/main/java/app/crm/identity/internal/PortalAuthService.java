@@ -62,13 +62,15 @@ public class PortalAuthService implements PortalAuth {
   private final Clock clock;
   private final ExcludedCountries excluded;
   private final String portalUrl;
+  private final app.crm.common.param.SysParams params;
   /** 登录比对密码用的；平时就是 {@link #ENCODER}，用例换成计数的（三种失败都要算一次 BCrypt，耗时一样） */
   private PasswordEncoder encoder = ENCODER;
 
   public PortalAuthService(Customers customers, Wallets wallets, PromoCodes promos, SalesRules sales, EmailCodes codes, PortalSessions sessions,
       TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock,
-      ExcludedCountries excluded,
+      ExcludedCountries excluded, app.crm.common.param.SysParams params,
       @Value("${crm.portal.public-url:}") String portalUrl) {
+    this.params = params;
     this.customers = customers;
     this.wallets = wallets;
     this.promos = promos;
@@ -92,6 +94,7 @@ public class PortalAuthService implements PortalAuth {
 
   @Override
   public void sendRegisterCode(String email, String country, String ip) {
+    registerOpen();
     // G3：国家先查（不查库、不发码、不建验证码记录，AC-01-55）；没带国家的照旧（提交注册时还会再查一次）
     if (country != null) excludedCheck(country(country));
     String emailLc = emailLc(email);
@@ -105,6 +108,7 @@ public class PortalAuthService implements PortalAuth {
 
   @Override
   public SignedIn register(Registration r, String ip) {
+    registerOpen();
     String emailLc = emailLc(r.email());
     codes.guardProbe(emailLc, ip, "reg");
     String country = country(r.countryCode());
@@ -276,7 +280,23 @@ public class PortalAuthService implements PortalAuth {
 
   @Override
   public Config config() {
-    return new Config(excluded.codes().stream().sorted().toList(), EmailCodes.EXPIRE_MINUTES, RESEND_SECONDS);
+    return new Config(excluded.codes().stream().sorted().toList(), EmailCodes.EXPIRE_MINUTES, RESEND_SECONDS, registerPausedReason().orElse(""));
+  }
+
+  /** 应急开关"注册"关着时的原因（AC-01-06）；开着 = 空 */
+  public java.util.Optional<String> registerPausedReason() {
+    return params.get(app.crm.common.param.SysParams.REGISTER_PAUSED).filter(v -> !v.isBlank());
+  }
+
+  /** 超管关 / 开注册（应急开关，XT-05 ★）：关要写原因（就是给访客看的那句话），开 = 清空 */
+  public void setRegisterPaused(boolean paused, String reason, long staffId) {
+    params.set(app.crm.common.param.SysParams.REGISTER_PAUSED, paused ? reason : "", staffId);
+  }
+
+  /** AC-01-06：注册关着时发验证码、提交注册都拒（403 REGISTER_PAUSED，message 是超管写的原因）；登录、找回密码不受影响 */
+  private void registerOpen() {
+    java.util.Optional<String> why = registerPausedReason();
+    if (why.isPresent()) throw new BizException(403, "REGISTER_PAUSED", why.get());
   }
 
   @Override

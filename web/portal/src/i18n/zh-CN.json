@@ -50,6 +50,8 @@
     "AGREEMENT_REQUIRED": "请先阅读并勾选条款和风险揭示"
   },
   "reg": {
+    "paused": "注册暂时关闭，已有账户照常登录",
+    "pausedNoWhy": "注册暂时关闭",
     "title": "注册",
     "refNone": "直接注册：没有推荐人也能注册，有推广码可以在下面填",
     "refBy": "推荐人：{{name}}",

@@ -34,7 +34,7 @@ class RegisterRaceUnitTest {
   final EmailCodes codes = mock(EmailCodes.class);
   final PortalAuthService svc = new PortalAuthService(customers, mock(Wallets.class), mock(PromoCodes.class), mock(SalesRules.class), codes,
       mock(PortalSessions.class), mock(TemplateMailer.class), mock(FixedWindowLimiter.class), mock(LoginFailures.class), mock(JdbcTemplate.class),
-      mock(PlatformTransactionManager.class), Clock.systemUTC(), mock(ExcludedCountries.class), "");
+      mock(PlatformTransactionManager.class), Clock.systemUTC(), mock(ExcludedCountries.class), mock(app.crm.common.param.SysParams.class), "");
   static final Customers.Customer TAKEN = new Customers.Customer(9, "C0000000000Z", "a@b.test", null, "TH", "REGISTERED", null, null, false, 0, null,
       LocalDateTime.parse("2026-01-01T00:00:00"));
 

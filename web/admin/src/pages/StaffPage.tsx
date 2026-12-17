@@ -111,7 +111,7 @@ export function NoPermission() {
 /**
  * ★ 操作的确认弹窗（说明书 31：★ 要二次确认 + 写原因）：原因必填、勾"我已确认"才能提交；后端回错就留在弹窗里显示。
  */
-export function ReasonModal({ open, title, warn, okText, onCancel, onOk, children, check, danger = true, onRefresh }: {
+export function ReasonModal({ open, title, warn, okText, onCancel, onOk, children, check, danger = true, onRefresh, staleCodes = ['STATE_CHANGED'] }: {
   open: boolean;
   title: string;
   warn: string;
@@ -125,6 +125,8 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
   danger?: boolean;
   /** 后端回 STATE_CHANGED（这位员工刚被别人改过）时，红框里给"刷新"按钮：关弹窗、重新拉列表或详情（和编辑角色页的 ROLE_CHANGED 一样，PR #13 产品审查 🟡4） */
   onRefresh?: () => void;
+  /** 哪些错误码算"被别人改过、要刷新"（默认 STATE_CHANGED；客户档案改销售加 SALES_CHANGED，AC-12-60） */
+  staleCodes?: string[];
 }) {
   const { t } = useTranslation();
   const [stale, setStale] = useState(false);
@@ -151,7 +153,7 @@ export function ReasonModal({ open, title, warn, okText, onCancel, onOk, childre
     try {
       await onOk(reason.trim());
     } catch (e) {
-      setStale(e instanceof ApiError && e.code === 'STATE_CHANGED');
+      setStale(e instanceof ApiError && staleCodes.includes(e.code));
       setError(errorText(t, e));
     } finally {
       setBusy(false);

@@ -38,4 +38,5 @@ export const ME = {
 };
 
 export const ANON = { status: 401, body: { code: 'NOT_SIGNED_IN' } };
-export const CONFIG = { body: { excludedCountries: ['KP'], codeExpireMinutes: 5, resendSeconds: 60 } };
+/** 和后端 /api/portal/auth/config 同样的字段：注册开着时 registerPausedReason 是空串（e2e 抓到过把空串当成"关了"） */
+export const CONFIG = { body: { excludedCountries: ['KP'], codeExpireMinutes: 5, resendSeconds: 60, registerPausedReason: '' } };

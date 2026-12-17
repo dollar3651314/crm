@@ -329,3 +329,26 @@ textarea.tpl-ro{resize:none}
 .kyc-rej-errs{margin:0;padding-left:18px}
 .apr-skips{margin:4px 0 0;padding-left:18px}
 @media (max-width:860px){.kyc-rej-row{grid-template-columns:minmax(0,1fr)}}
+/* 后台第 2 批：客户档案、分配销售、销售跟进 */
+.cust-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+.cust-wide{grid-column:1 / -1}
+.cust-grid h2,section.card h2{margin-top:0}
+section.card{margin-bottom:12px}
+.row-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.cust-fu{list-style:none;margin:0;padding:0}
+.cust-fu li{padding:8px 0;border-bottom:1px solid var(--hair)}
+.cust-fu-text,.fu-last{white-space:pre-wrap;overflow-wrap:anywhere}
+.cust-ib-accs{margin:0;padding-left:18px}
+.asg-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.asg-sel{min-width:120px}
+tr.click,.dl-card.click{cursor:pointer}
+@media (max-width:860px){.cust-grid{grid-template-columns:minmax(0,1fr)}}
+/* 客户档案概况：标签列不折（390 宽"客户号""注册时间"被挤成两行，e2e 排版检查抓到的），值列自己折 */
+.cust-grid .ant-descriptions-item-label{white-space:nowrap}
+/* 后台 MT5 页面（第 2 批 B2-7）：同步状态条、超 24 小时没处理的提醒标红、开户暂停条、账户类型标题行 */
+.mt-syncbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.mt-pause,.row.between{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:12px}
+.row.between .hint{margin:0}
+.red{color:var(--danger)}
+tr.row-overdue>td{background:color-mix(in srgb,var(--danger) 8%,transparent)}
+td .row-actions{margin-top:0}

@@ -49,7 +49,7 @@ test('AC-04-02 未认证：只显示认证引导，不请求地址接口；点�
   });
 });
 
-test('AC-04-03 开关关：页面隐藏地址并显示暂停原因（后台开关的操作与审计由 DepositSwitchPage.test.tsx 覆盖）', async () => {
+test('AC-04-03 开关关：页面隐藏地址并显示暂停原因（后台开关的操作与审计由 MtPage.test.tsx 覆盖）', async () => {
   backend({ 'GET /api/portal/deposit/address': disabledReply });
   renderAt();
   const paused = await screen.findByTestId('dep-paused');

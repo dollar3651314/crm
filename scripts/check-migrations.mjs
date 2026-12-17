@@ -421,6 +421,41 @@ export function checkImmutable(base, now) {
   return out;
 }
 
+/** 主版本号（V22__x.sql → 22，V22_1__x.sql → 22） */
+const major = (f) => Number(/^V(\d+)/.exec(f)?.[1]);
+
+/**
+ * 预留迁移号（db/migration-reserved.json，2026-12-16：第 3 批任务书 v2 给外包排了 V21～V27，我方 PR #42 又占了 V21，
+ * 《任务书没对照最新仓库和预检核对》已升做法 06 还犯 → C165 ③ 改机器检查）。
+ * 比基准新加的迁移：分支名以 outsource/ 开头的（外包）不管；我方的不许用预留号，也不许大于还没合进来的预留号（Flyway 不许乱序，
+ * 测试服已跑过大号再来小号会启动失败）。要加就先改预留表、通知外包新号，审查看得见。
+ * baseNames / nowNames：文件名集合；reserved：{ "22": "外包 B3-1", ... }；headRef：分支名（CI 里是 GITHUB_HEAD_REF）。
+ */
+export function checkReserved(baseNames, nowNames, reserved, headRef) {
+  if (/^outsource\//.test(headRef ?? '')) return [];
+  const merged = new Set([...baseNames].map(major));
+  const open = Object.keys(reserved).map(Number).filter((v) => !merged.has(v));
+  const out = [];
+  for (const f of nowNames) {
+    if (baseNames.has(f) || !/^V\d/.test(f)) continue;
+    const v = major(f);
+    if (reserved[v] !== undefined) out.push(`${f}：V${v} 预留给${reserved[v]}（db/migration-reserved.json）；我方要加迁移先改预留表、通知外包新号`);
+    else {
+      const lower = open.filter((r) => r < v).sort((x, y) => x - y)[0];
+      if (lower !== undefined) out.push(`${f}：V${lower} 预留给${reserved[lower]}、还没合进来，我方不能用更大的号（Flyway 不许乱序）；先改预留表、通知外包新号`);
+    }
+  }
+  return out;
+}
+
+/** 新加的迁移版本必须大于基准上最大的版本（PR #44 审查 🟡1：V22 合进来后再加 V21_1 会让 Flyway 乱序，测试服启动失败）。所有分支都管 */
+export function checkNewerThanBase(baseNames, nowNames) {
+  const old = [...baseNames].filter((f) => /^V\d/.test(f)).sort(byVersion);
+  const top = old[old.length - 1];
+  if (!top) return [];
+  return [...nowNames].filter((f) => !baseNames.has(f) && /^V\d/.test(f) && byVersion(f, top) < 0).map((f) => `${f}：新迁移的版本要大于基准上最大的 ${top}（Flyway 不许乱序）`);
+}
+
 /** 基准上的迁移文件。取不到 ref 直接抛错（CI 失败）；ref 上确实没有这个目录才返回 null。 */
 function baseFiles(ref, dir) {
   const rel = relative(ROOT, dir).split('\\').join('/');
@@ -442,6 +477,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const args = process.argv.slice(2);
   const bi = args.indexOf('--base-ref');
   const ref = bi >= 0 ? args.splice(bi, 2)[1] : null;
+  const oi = args.indexOf('--outsource');
+  const outsource = oi >= 0 && Boolean(args.splice(oi, 1));
   const dir = args[0] ? resolve(args[0]) : DEFAULT_DIR;
   if (!existsSync(dir)) {
     console.log(`没有迁移目录：${dir}`);
@@ -455,7 +492,24 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   if (ref) {
     const base = baseFiles(ref, dir);
     if (base === null) console.log(`${ref} 上还没有迁移目录，这次不查"已有迁移不能改"`);
-    else problems.push(...checkImmutable(base, now));
+    else {
+      problems.push(...checkImmutable(base, now));
+      problems.push(...checkNewerThanBase(new Set(base.keys()), new Set(now.keys())));
+      // 预留表读基准上的那份（PR #44 审查 🟡2：同一个 PR 里删预留项再占号骗不过）；工作区改了表只提示
+      const rel = relative(ROOT, join(dirname(dir), 'migration-reserved.json')).split('\\').join('/');
+      let baseTable = null;
+      try {
+        baseTable = execFileSync('git', ['show', `${ref}:${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      } catch {
+        baseTable = null;
+      }
+      const rf = join(ROOT, rel);
+      const table = baseTable ?? (existsSync(rf) ? readFileSync(rf, 'utf8') : null);
+      if (baseTable !== null && existsSync(rf) && readFileSync(rf, 'utf8') !== baseTable) console.log(`注意：本分支改了 ${rel}，这次按 ${ref} 上的那份查；改预留表要通知外包新号`);
+      const reserved = table ? JSON.parse(table).reserved ?? {} : {};
+      const head = outsource ? 'outsource/precheck' : process.env.GITHUB_HEAD_REF || execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+      problems.push(...checkReserved(new Set(base.keys()), new Set(now.keys()), reserved, head));
+    }
   }
   if (problems.length) {
     console.log(`迁移脚本检查没有通过（${problems.length} 处）：`);

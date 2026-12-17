@@ -50,6 +50,8 @@ class IbPromoDbTest {
   }
 
   private void clean() {
+    // resolveIbByCustomerNoOrPromo 把第二个 IB 换成了新格式客户号：先改回 KH-IB- 开头，下面按前缀才删得到
+    jdbc.update("UPDATE customer SET customer_no = CONCAT('KH-IB-X', id) WHERE email = 'ib2@example.test' AND customer_no NOT LIKE 'KH-IB-%'");
     jdbc.update("DELETE FROM ib_owner_request");
     jdbc.update("DELETE FROM ib_account_owner");
     jdbc.update("DELETE FROM mt_account WHERE login = 8300001");
@@ -115,8 +117,11 @@ class IbPromoDbTest {
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND"));
     service.setDefaultParent(ctx(), "KH-IB-0001", "默认上级");
     assertThat(service.defaultParent()).isEqualTo(String.valueOf(ibCustomer));
+    // 后台第 2 批页面：查询接口回的是客户号（不是库里存的 id 冒充客户号）
+    assertThat(service.defaultParentItem()).containsEntry("customerId", String.valueOf(ibCustomer)).containsEntry("customerNo", "KH-IB-0001");
     service.setDefaultParent(ctx(), null, "清空");
     assertThat(service.defaultParent()).isEmpty();
+    assertThat(service.defaultParentItem()).containsEntry("customerId", "").containsEntry("customerNo", "");
   }
 
   @Test
@@ -131,5 +136,25 @@ class IbPromoDbTest {
     // 账号还没有主人（没落快照）：不涉及任何客户
     jdbc.update("UPDATE mt_account SET customer_id = NULL WHERE login = 8300001");
     assertThat(h.involvedCustomers(a)).isEmpty();
+  }
+  @Test
+  @DisplayName("PR #43 审查 🟡：换上级的输入填 IB 的客户号（分段、小写都认）或推广码（小写、带空格都认），换成内部 id；都对不上 400 IB_NOT_FOUND；归属回显带客户号和推广码")
+  void resolveIbByCustomerNoOrPromo() {
+    String no = app.crm.customer.api.CustomerNo.generate(new java.util.Random(4301));
+    long second = customer("KH-IB-0002", "ib2@example.test");
+    jdbc.update("UPDATE customer SET customer_no = ? WHERE id = ?", no, second);
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, status, became_ib_at_utc, created_at) VALUES (?,?,2,'ACTIVE',?,?)",
+        second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
+    long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
+    assertThat(service.resolveIb(app.crm.customer.api.CustomerNo.display(no).toLowerCase())).isEqualTo(secondNode);
+    String code = promoCodes.codeFor(ibNodeId);
+    assertThat(service.resolveIb(" " + code.substring(0, 4).toLowerCase() + " " + code.substring(4) + " ")).isEqualTo(ibNodeId);
+    assertThatThrownBy(() -> service.resolveIb("IB00000000"))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("IB_NOT_FOUND"));
+    assertThatThrownBy(() -> service.resolveIb(String.valueOf(secondNode)))
+        .as("内部 id 不当客户号、推广码认").isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("IB_NOT_FOUND"));
+    long req = request(8_300_001L, secondNode);
+    service.applyOwner(req, 8_300_001L, secondNode);
+    assertThat(service.owner(8_300_001L)).containsEntry("ibNo", no);
   }
 }

@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { contrastProblems } from './contrast';
 
 // 通用排版检查（第 1 批 D4-2 PR #27 联合审查；C165：窄屏 / 宽屏排版出问题已经多次，改成机器检查）。
@@ -45,15 +45,17 @@ export const WORD_SELECTORS = [
 export interface LayoutOptions {
   /** th / td 最小宽度（px） */
   minCell?: number;
-  /** 只查这个元素里面（默认整页） */
-  scope?: string;
+  /** 只查这个元素里面（默认整页）：选择器，或 Locator（弹窗用 shownDialog 返回的那个，不在字符串里写弹窗选择器） */
+  scope?: string | Locator;
 }
 
 /** 返回问题清单（空 = 没问题）；每条写清是哪个元素、哪个词 / 多宽 */
 export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Promise<string[]> {
+  const scopeEl = typeof opts.scope === 'object' ? await opts.scope.elementHandle() : null;
+  const scope = typeof opts.scope === 'string' ? opts.scope : null;
   return page.evaluate(
-    ({ minCell, scope, wordSel }) => {
-      const root: ParentNode = scope ? document.querySelector(scope) ?? document : document;
+    ({ minCell, scope, scopeEl, wordSel }) => {
+      const root: ParentNode = (scopeEl as Element | null) ?? (scope ? document.querySelector(scope) ?? document : document);
       const out: string[] = [];
       const visible = (el: Element) => {
         const r = el.getBoundingClientRect();
@@ -269,7 +271,7 @@ export async function layoutProblems(page: Page, opts: LayoutOptions = {}): Prom
       }
       return out;
     },
-    { minCell: opts.minCell ?? 56, scope: opts.scope ?? null, wordSel: WORD_SELECTORS },
+    { minCell: opts.minCell ?? 56, scope, scopeEl, wordSel: WORD_SELECTORS },
   );
 }
 
