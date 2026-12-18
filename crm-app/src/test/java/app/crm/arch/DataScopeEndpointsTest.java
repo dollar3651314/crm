@@ -114,9 +114,10 @@ class DataScopeEndpointsTest {
             "/api/admin/funds/transfers",
             // 第 3 批 B3-7：日报（ZJ-02，@DataScoped）
             "/api/admin/reports/daily",
-            // 第 4 批派工前我方登记（路径照第 4 批任务书（二）写死的三条，@DataScoped）：出金列表（B4-1）、调账列表（B4-3）、风控限制列表（B4-2）。
-            // 外包实现之前这三条接口不存在、这里是红的，所以放在不合并的登记分支里，外包 merge 进自己的分支
-            "/api/admin/funds/withdrawals", "/api/admin/funds/adjustments", "/api/admin/risk/restrictions");
+            // 第 4 批派工前我方登记（路径照第 4 批任务书（二），@DataScoped）：只登 B4-1 的出金列表。调账列表（B4-3）、风控限制列表（B4-2）
+            // 等 B4-3 / B4-2 派工前再登（先不做的入口不开：B4-1 第一轮为了让这里变绿造了两个空壳 controller，退回）。
+            // 外包实现之前这条接口不存在、这里是红的，所以放在不合并的登记分支里，外包 merge 进自己的分支
+            "/api/admin/funds/withdrawals");
   }
 
   @Test

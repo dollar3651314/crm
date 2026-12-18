@@ -23,10 +23,13 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -43,7 +46,15 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 只多记"给哪个客户调过几次 settleFrozen / unfreeze"，用来证明"只结算一次""不退钱"。
  * 审批：直接调审批中心（领取 → 通过），审批人是一位有 SP-01、SP-05 的员工，和客户无关。
  * 每个用例用新客户（流水只增不删，不清表），只看这个客户的单子、流水。
+ *
+ * <p>上下文的注解（{@code @SpringBootTest} 带自己的 {@code crm.ops.token-file}、{@code @ActiveProfiles}、{@code @Import}）放在这里、和
+ * {@code @DynamicPropertySource} 同一个类（和 PortalTestSupport、AdminTestSupport 一样）：{@code OpsTokenFileIsolationTest} 按文件查"会另起上下文的类写了自己的令牌文件"。
  */
+@SpringBootTest(properties = {
+    "crm.withdraw.payout-query-ms=3600000", "crm.withdraw.payout-query-initial-delay-ms=3600000",
+    "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-withdrawal-payout-c"})
+@ActiveProfiles("test")
+@Import(WithdrawalPayoutContractSupport.Config.class)
 abstract class WithdrawalPayoutContractSupport {
   static final String MAIN = Wallets.MAIN;
   /** 格式对的 TRC20 地址（T + 33 位 base58，和假 TopUP 的格式检查一致；不是真的链上地址） */

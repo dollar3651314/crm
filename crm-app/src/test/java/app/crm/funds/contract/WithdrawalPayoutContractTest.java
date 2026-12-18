@@ -9,21 +9,13 @@ import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.test.context.ActiveProfiles;
 
 /**
  * 契约 C：出金付款（第 4 批 B4-1；说明书 05 的 R-05-05、R-05-12、R-05-13、R-05-14，AC-05-01、AC-16-01；技术方案 5.5"回调和查询走同一个函数"
  * 及第 36 行的测试"同一笔'已付'的回调和查询并发 10 次 → settleFrozen 只 1 次、流水 1 条；回调说拒绝但查询说处理中 → 不退回"）。
  * 我方写，外包原样放进仓库、不许改。共同前置：主钱包 1,000.00，出金 100.00 TRC20，审批通过后付款中。
- * 定时查询在这套上下文里调成 1 小时，用例自己调 {@link WithdrawalPayoutOps#queryRound}。
+ * 定时查询在这套上下文里调成 1 小时（{@link WithdrawalPayoutContractSupport} 上的 {@code @SpringBootTest}），用例自己调 {@link WithdrawalPayoutOps#queryRound}。
  */
-@SpringBootTest(properties = {
-    "crm.withdraw.payout-query-ms=3600000", "crm.withdraw.payout-query-initial-delay-ms=3600000",
-    "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-withdrawal-payout-c"})
-@ActiveProfiles("test")
-@Import(WithdrawalPayoutContractSupport.Config.class)
 class WithdrawalPayoutContractTest extends WithdrawalPayoutContractSupport {
   static final int ROUNDS = 5;
   static final int CALLBACKS = 5;
