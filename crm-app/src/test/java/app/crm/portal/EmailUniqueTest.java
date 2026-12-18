@@ -21,10 +21,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -43,6 +45,8 @@ class EmailUniqueTest extends PortalTestSupport {
   EmailOwners owners;
   @Autowired
   PlatformTransactionManager txm;
+  @Autowired
+  DataSource dataSource;
 
   final ExecutorService pool = Executors.newFixedThreadPool(8);
   final List<Long> disabledSa = new ArrayList<>();
@@ -96,6 +100,11 @@ class EmailUniqueTest extends PortalTestSupport {
 
   long customerRows(String lc) {
     return jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE email_lc = ?", Long.class, lc);
+  }
+
+  /** 审计总条数（被拒之前读一次，之后 isEqualTo：被拒不记审计） */
+  long audits() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
   }
 
   /** 现在有几个连接在等命名锁（GET_LOCK 等锁时 STATE = 'User lock'；运行账号看得到自己账号的连接） */
@@ -165,10 +174,14 @@ class EmailUniqueTest extends PortalTestSupport {
     String email = uniqueEmail("eu-staff-reg");
     String code = sendCode(email);
     seedStaff("  " + email.toUpperCase(Locale.ROOT) + "  ", "INVITED");
+    long audit0 = audits();
+    int mail0 = mailsTo(email).size();
     JsonNode r = body(postJson("/api/portal/auth/register", reg(" " + email + " ", code)).andExpect(status().isConflict()));
     assertThat(r.get("code").asString()).isEqualTo("EMAIL_TAKEN");
     assertThat(r.get("message").asString()).isEqualTo("这个邮箱已注册，去登录");
     assertThat(customerRows(email.toLowerCase(Locale.ROOT))).isZero();
+    assertThat(audits()).as("不记审计").isEqualTo(audit0);
+    assertThat(mailsTo(email)).as("不发信").hasSize(mail0);
   }
 
   @Test
@@ -195,12 +208,15 @@ class EmailUniqueTest extends PortalTestSupport {
     String cust = uniqueEmail("eu-boot");
     seedVerifiedCustomer(cust, PASSWORD, "TH", LocalDateTime.parse("2026-01-01T00:00:00"));
     noActiveSuperAdmin();
+    long audit0 = audits();
     assertThatThrownBy(() -> staffService.bootstrap(cust.toUpperCase(Locale.ROOT) + " ", "新超管", "测试", Map.of()))
         .isInstanceOfSatisfying(BizException.class, e -> {
           assertThat(e.code()).isEqualTo("EMAIL_EXISTS");
           assertThat(e.getMessage()).isEqualTo("邮箱已存在");
         });
     assertThat(staffRows(cust.toLowerCase(Locale.ROOT))).isZero();
+    assertThat(audits()).as("不记审计").isEqualTo(audit0);
+    assertThat(mailsTo(cust)).as("不发邀请").isEmpty();
   }
 
   @Test
@@ -212,8 +228,14 @@ class EmailUniqueTest extends PortalTestSupport {
     postJson("/api/portal/auth/register", reg(email.toUpperCase(Locale.ROOT), code)).andExpect(status().isOk());
     assertThat(customerRows(email.toLowerCase(Locale.ROOT))).isOne();
     AdminContext ctx = sa();
+    long audit0 = audits();
+    long staff0 = staffRows(email.toLowerCase(Locale.ROOT));
+    int mail0 = mailsTo(email).size();
     assertThatThrownBy(() -> staffService.create(ctx, email, "再建", roleId("fn"), "新建", true))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("EMAIL_EXISTS"));
+    assertThat(staffRows(email.toLowerCase(Locale.ROOT))).as("不建员工").isEqualTo(staff0);
+    assertThat(audits()).as("不记审计").isEqualTo(audit0);
+    assertThat(mailsTo(email)).as("不发邀请").hasSize(mail0);
   }
 
   @Test
@@ -232,6 +254,30 @@ class EmailUniqueTest extends PortalTestSupport {
       throw new IllegalArgumentException("回滚");
     })).isInstanceOf(IllegalArgumentException.class);
     assertThat(held(lc)).as("回滚后放了").isFalse();
+  }
+
+  @Test
+  @DisplayName("邮箱锁不漏（PR #61 审查）：GET_LOCK 在库里已经拿到、取结果时抛错 → 事务回滚后锁照样放了（先登记放锁回调再拿锁；反过来的写法这条失败）")
+  void 拿锁后出错也放锁() {
+    String lc = uniqueEmail("eu-lock-fail").toLowerCase(Locale.ROOT);
+    // GET_LOCK 照常在库里执行（锁真的拿到了），然后假装取结果时出错
+    JdbcTemplate failing = new JdbcTemplate(dataSource) {
+      @Override
+      public <T> T queryForObject(String sql, Class<T> type, Object... args) {
+        T r = super.queryForObject(sql, type, args);
+        if (sql.contains("GET_LOCK")) throw new org.springframework.dao.RecoverableDataAccessException("模拟：拿到锁后读结果时连接出错");
+        return r;
+      }
+    };
+    EmailOwners flaky = new EmailOwners(failing);
+    assertThatThrownBy(() -> new TransactionTemplate(txm).executeWithoutResult(s -> {
+      try {
+        flaky.claim(lc);
+      } finally {
+        assertThat(held(lc)).as("前提：锁在库里确实拿到了").isTrue();
+      }
+    })).isInstanceOf(org.springframework.dao.RecoverableDataAccessException.class);
+    assertThat(held(lc)).as("回滚后锁放了，没跟着连接回连接池").isFalse();
   }
 
   boolean held(String lc) {
@@ -265,12 +311,16 @@ class EmailUniqueTest extends PortalTestSupport {
       return null;
     });
     assertThat(inserted.await(20, TimeUnit.SECONDS)).isTrue();
+    long audit0 = audits();
+    int mail0 = mailsTo(email).size();
     Future<Object> create = pool.submit(() -> staffService.create(ctx, email.toUpperCase(Locale.ROOT), "Gate", roleId("fn"), "新建", true));
     awaitUserLockWaits(1, "新建员工在等邮箱锁", create);
     release.countDown();
     gate.get(30, TimeUnit.SECONDS);
     assertThat(outcome(create)).isEqualTo("EMAIL_EXISTS");
     assertThat(customerRows(lc) + staffRows(lc)).isOne();
+    assertThat(audits()).as("新建员工被拒不记审计（闸门直接写库，也不记）").isEqualTo(audit0);
+    assertThat(mailsTo(email)).as("不发邀请").hasSize(mail0);
   }
 
   @Test
@@ -296,6 +346,9 @@ class EmailUniqueTest extends PortalTestSupport {
       return null;
     });
     assertThat(inserted.await(20, TimeUnit.SECONDS)).isTrue();
+    long audit0 = audits();
+    long cust0 = customerRows(lc);
+    int mail0 = mailsTo(email).size();
     Future<MvcResult> register = pool.submit(() -> postJson("/api/portal/auth/register", reg(email.toUpperCase(Locale.ROOT), code)).andReturn());
     awaitUserLockWaits(1, "注册在等邮箱锁", register);
     release.countDown();
@@ -304,6 +357,9 @@ class EmailUniqueTest extends PortalTestSupport {
     assertThat(r.getResponse().getStatus()).isEqualTo(409);
     assertThat(body(r).get("code").asString()).isEqualTo("EMAIL_TAKEN");
     assertThat(customerRows(lc) + staffRows(lc)).isOne();
+    assertThat(customerRows(lc)).as("不建客户").isEqualTo(cust0);
+    assertThat(audits()).as("注册被拒不记审计（闸门直接写库，也不记）").isEqualTo(audit0);
+    assertThat(mailsTo(email)).as("不发信").hasSize(mail0);
   }
 
   @Test

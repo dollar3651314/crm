@@ -22,7 +22,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * <p><b>局限</b>（写进项目地图第 4 节）：
  * <ul>
  *   <li>必须是事务里第一条读表的语句：之前已经读过表的话，快照早于前一个事务的提交，查不到它插的行。调用点都放在方法开头，
- *       {@code EmailClaimRuleTest} 查"调 {@code Customers.create} / {@code StaffAuthRepo.insertStaff} 的方法也调了 claim"；先后顺序靠审查和并发用例。</li>
+ *       {@code EmailClaimRuleTest} 查"写 staff / customer 邮箱列的 SQL、调登记的仓库方法的地方都先调了 claim"；先后顺序靠审查和并发用例。</li>
  *   <li>只挡走应用的写入；直接在库里插（测试种子、e2e 的 {@code seedStaff}）不经过这里。库里已有的跨表重复不会被清掉（没有迁移），只是之后新建不出来。</li>
  *   <li>命名锁跟着连接走：放锁那一步失败（连接已断）时，锁随连接关闭才放；日志关键字 {@code EMAIL_LOCK_RELEASE_FAILED}。</li>
  * </ul>
@@ -79,17 +79,19 @@ public class EmailOwners {
     if (!TransactionSynchronizationManager.isActualTransactionActive() || !TransactionSynchronizationManager.isSynchronizationActive()) {
       throw new IllegalStateException("EmailOwners.claim 要在事务里调（命名锁在事务结束时放）");
     }
-    Integer got = jdbc.queryForObject("SELECT GET_LOCK(" + LOCK_NAME + ", ?)", Integer.class, emailLc, WAIT_SECONDS);
-    if (got == null || got != 1) {
-      log.error("EMAIL_LOCK_TIMEOUT 等邮箱锁超过 {} 秒（同一邮箱的另一个新建 / 注册事务没做完）", WAIT_SECONDS);
-      throw new IllegalStateException("EMAIL_LOCK_TIMEOUT");
-    }
+    // 先登记放锁回调、再拿锁（PR #61 审查）：反过来的话，GET_LOCK 在库里已经拿到、但取结果时抛错（网络断、读超时等），
+    // 回调还没登记，锁就跟着这条连接回了连接池，同一邮箱以后的新建 / 注册都要等 50 秒超时。先登记的话，没拿到锁时 RELEASE_LOCK 回 0，不碍事。
     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
       @Override
       public void afterCompletion(int status) {
         release(emailLc);
       }
     });
+    Integer got = jdbc.queryForObject("SELECT GET_LOCK(" + LOCK_NAME + ", ?)", Integer.class, emailLc, WAIT_SECONDS);
+    if (got == null || got != 1) {
+      log.error("EMAIL_LOCK_TIMEOUT 等邮箱锁超过 {} 秒（同一邮箱的另一个新建 / 注册事务没做完）", WAIT_SECONDS);
+      throw new IllegalStateException("EMAIL_LOCK_TIMEOUT");
+    }
     return owner(emailLc);
   }
 
