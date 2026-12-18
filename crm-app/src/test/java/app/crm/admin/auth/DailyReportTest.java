@@ -66,6 +66,13 @@ class DailyReportTest extends AdminTestSupport {
     return jdbc.queryForObject("SELECT id FROM customer WHERE customer_no = ?", Long.class, n);
   }
 
+  void withdrawDone(long customerId, String amount, Instant completedAt) {
+    String no = "WDR" + SEQ.incrementAndGet();
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, created_at, updated_at)"
+            + " VALUES (?, 'WITHDRAW', 'DONE', ?, ?, 'MAIN', ?, ?)",
+        no, customerId, new BigDecimal(amount), Timestamp.from(completedAt), Timestamp.from(completedAt));
+  }
+
   void event(long customerId, long salesId, LocalDate day, String type, String amount) {
     String source = "RPT-" + SEQ.incrementAndGet();
     jdbc.update("INSERT INTO perf_event (event_type, source_id, customer_id, sales_id, team_id, event_mt5_utc, server_day, amount,"
@@ -155,15 +162,35 @@ class DailyReportTest extends AdminTestSupport {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.items[0].depositTotal").value("100.12"))
         .andExpect(jsonPath("$.items[0].netDeposit").value("100.12"))
-        .andExpect(jsonPath("$.items[0].withdrawTotal").value(org.hamcrest.Matchers.nullValue()))
+        .andExpect(jsonPath("$.items[0].withdrawTotal").value("0.00"))
         .andExpect(jsonPath("$.items[0].fee").doesNotExist())
         .andExpect(jsonPath("$.stats.depositTotal").value("100.12"))
         .andExpect(jsonPath("$.stats.fee").doesNotExist());
     DailyReportRow r = service.daily(ctx(s.id(), "OWN"), 10, null, null, "2026-10-15", "2026-10-15").items().getFirst();
     assertThat(r.depositTotal()).isEqualTo("100.12");
-    assertThat(r.withdrawTotal()).isNull();
+    assertThat(r.withdrawTotal()).isEqualTo("0.00");
     assertThat(r.lots()).isNull();
     assertThat(r.commission()).isNull();
+  }
+
+  @Test
+  @DisplayName("B4-1 日报接出金：已完成按那一刻归服务器日，23:59:59 和 00:00:00 分属两天，净入金扣出金")
+  void withdrawByCompletionDay() {
+    Staff s = staff("sl", "RPT-WITHDRAW");
+    LocalDate day = LocalDate.of(2026, 12, 10);
+    Instant start = ServerTime.dayStartUtc(day);
+    Instant end = ServerTime.dayEndUtc(day);
+    long c = customer(start, null, s.id());
+    event(c, s.id(), day, PerfEvents.DEPOSIT, "100.00");
+    withdrawDone(c, "30.00", end.minusSeconds(1));
+    withdrawDone(c, "20.00", end);
+    Paging.Page<DailyReportRow> p = service.daily(ctx(s.id(), "OWN"), 10, null, null, "2026-12-10", "2026-12-11");
+    assertThat(row(p, "2026-12-10").withdrawTotal()).isEqualTo("30.00");
+    assertThat(row(p, "2026-12-10").netDeposit()).isEqualTo("70.00");
+    assertThat(row(p, "2026-12-11").withdrawTotal()).isEqualTo("20.00");
+    assertThat(row(p, "2026-12-11").netDeposit()).isEqualTo("-20.00");
+    assertThat(p.stats().get("withdrawTotal")).isEqualTo("50.00");
+    assertThat(p.stats().get("netDeposit")).isEqualTo("50.00");
   }
 
   @Test

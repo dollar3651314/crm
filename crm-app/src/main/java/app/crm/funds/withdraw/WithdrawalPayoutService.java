@@ -20,6 +20,9 @@ import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.funds.api.WithdrawalPayoutOps;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import app.crm.payment.api.TopUpPayout;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -50,6 +53,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalPayoutApply {
   private static final Logger log = LoggerFactory.getLogger(WithdrawalPayoutService.class);
   private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
 
   private final WithdrawalRepo repo;
   private final FundTxService funds;
@@ -59,13 +63,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Customers customers;
   private final DocNoAllocator docNo;
   private final TopUpPayout topUp;
+  private final TemplateMailer mailer;
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final TransactionTemplate tx;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets,
-      ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, JdbcTemplate jdbc,
-      Clock clock, PlatformTransactionManager txm) {
+      ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
+      JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm) {
     this.repo = repo;
     this.funds = funds;
     this.wallet = wallet;
@@ -74,6 +79,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     this.customers = customers;
     this.docNo = docNo;
     this.topUp = topUp;
+    this.mailer = mailer;
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -183,7 +189,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (DONE.equals(row.status())) return false;
 
     String s = topUpStatus == null ? "" : topUpStatus.strip().toLowerCase(Locale.ROOT);
-    if ("completed".equals(s) || "paid".equals(s) || "success".equals(s)) {
+    if ("completed".equals(s)) {
       // 先改状态再结算：并发 / 重复回调下只有一个事务能走到这里；结算失败整个事务回滚，状态也不会留下。
       funds.transition(id, FundTxStatus.DONE, Audit.Actor.system(), "TopUP 付款完成" + (reason == null ? "" : "：" + reason));
       if (txid != null && !txid.isBlank()) {
@@ -306,6 +312,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
               + (txid == null ? "—" : txid),
           "Your withdrawal of " + money(row.amount()) + " USDT has been paid to " + mask(row.address())
               + ". Transaction hash: " + (txid == null ? "—" : txid));
+      mailer.send(TemplateKey.CUST_WITHDRAW_COMPLETED, c.email(),
+          MailVars.of().put("amount", money(row.amount())).put("chain", row.chain()).put("addressMasked", mask(row.address())));
     } catch (RuntimeException e) {
       log.warn("出金完成通知失败 customer={}", row.customerId(), e);
     }
@@ -316,6 +324,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       customers.addNotice(customerId, "E-14", "出金申请已提交", "Withdrawal submitted",
           "你提交了 " + money(amount) + " USDT 的出金申请（收款地址 " + mask(address) + "），等待审核。",
           "Your withdrawal of " + money(amount) + " USDT to " + mask(address) + " was submitted and is waiting for review.");
+      mailer.send(TemplateKey.CUST_WITHDRAW_SUBMITTED, customer.email(), MailVars.of().put("amount", money(amount)));
     } catch (RuntimeException e) {
       log.warn("出金提交通知失败 customer={}", customerId, e);
     }
@@ -332,6 +341,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       customers.addNotice(row.customerId(), "E-14", "出金未通过", "Withdrawal rejected",
           "你的出金申请未通过：" + why + "。冻结金额已退回钱包。",
           "Your withdrawal was rejected: " + (reason == null ? "please contact support" : reason) + ". The frozen amount has been returned to your wallet.");
+      Customers.Customer c = customers.get(row.customerId());
+      mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()
+          .put("amount", money(row.amount())).put("reason", why, reason == null ? "please contact support" : reason));
     } catch (RuntimeException e) {
       log.warn("出金驳回通知失败 customer={}", row.customerId(), e);
     }
@@ -439,7 +451,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
         + " WHERE f.type='WITHDRAW' AND " + where, Long.class, args.toArray());
     List<Object> pageArgs = new ArrayList<>(args);
-    String keyset = p.keyset(new Paging.CursorCols("fund_tx", "f", "created_at", "id"), false, pageArgs);
+    String keyset = p.keyset(CURSOR, false, pageArgs);
     pageArgs.add(p.fetch());
     List<Map<String, Object>> items = jdbc.query("SELECT f.*, c.customer_no, c.name AS customer_name FROM fund_tx f"
         + " JOIN customer c ON c.id=f.customer_id WHERE f.type='WITHDRAW' AND " + where + keyset

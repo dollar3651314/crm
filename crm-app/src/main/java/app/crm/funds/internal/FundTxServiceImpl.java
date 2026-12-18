@@ -96,7 +96,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   @Override
   public FundTx create(NewFundTx cmd) {
-    validate(cmd);
+    validate(cmd, false);
     // 单号在事务外取：业务回滚也不回收号（技术方案 3.6，号可以有空洞、不能重复）。
     String no = docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant()));
     try {
@@ -108,7 +108,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   @Override
   public FundTx createInTx(NewFundTx cmd) {
-    validate(cmd);
+    validate(cmd, true);
     String no = cmd.txNo() == null ? docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant())) : cmd.txNo();
     return insert(cmd, no);
   }
@@ -275,8 +275,8 @@ public class FundTxServiceImpl implements FundTxService {
         rs.getObject("updated_at", LocalDateTime.class));
   }
 
-  private static void validate(NewFundTx c) {
-    if (!c.type().implemented()) {
+  private static void validate(NewFundTx c, boolean inTx) {
+    if (!c.type().implemented() && !(inTx && c.type() == FundTxType.WITHDRAW)) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }
     if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");

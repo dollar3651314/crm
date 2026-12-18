@@ -40,6 +40,10 @@ public enum TemplateKey {
       List.of()),
   // 开户成功（说明书 32 的 E-08、03 的 3.6 / R-03-13：只写登录号和服务器，不写密码；第 2 批开户缺口，V21 种子）
   CUST_MT_OPENED("CUST_MT_OPENED", Audience.CUSTOMER, "客户：MT5 账号已开通", "Customer: MT5 account opened", List.of("login", "server"), List.of()),
+  // 第 4 批 B4-1：出金提交 / 未通过 / 完成（W⑤-1：邮件 + 站内信；V28 种子，文案见《出金邮件文案-v1》）
+  CUST_WITHDRAW_SUBMITTED("CUST_WITHDRAW_SUBMITTED", Audience.CUSTOMER, "客户：出金申请已提交", "Customer: withdrawal submitted", List.of("amount"), List.of()),
+  CUST_WITHDRAW_REJECTED("CUST_WITHDRAW_REJECTED", Audience.CUSTOMER, "客户：出金未通过", "Customer: withdrawal rejected", List.of("amount", "reason"), List.of()),
+  CUST_WITHDRAW_COMPLETED("CUST_WITHDRAW_COMPLETED", Audience.CUSTOMER, "客户：出金完成", "Customer: withdrawal completed", List.of("amount", "chain", "addressMasked"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
       List.of("operator", "action", "category", "email"), List.of());
@@ -93,7 +97,8 @@ public enum TemplateKey {
       case E49_RESET -> TAIL_RESET;
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
-      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED -> TAIL_CUSTOMER;
+      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
+          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
@@ -128,7 +133,10 @@ public enum TemplateKey {
       Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")),
       Map.entry("maskedName", List.of("张**", "Z**")),
       Map.entry("login", List.of("8000123", "8000123")),
-      Map.entry("server", List.of("Broker-Live", "Broker-Live")));
+      Map.entry("server", List.of("Broker-Live", "Broker-Live")),
+      Map.entry("amount", List.of("300.00", "300.00")),
+      Map.entry("chain", List.of("TRC20", "TRC20")),
+      Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")));
 
   public final String kind;
   public final Audience audience;

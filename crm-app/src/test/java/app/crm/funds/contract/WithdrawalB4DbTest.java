@@ -128,7 +128,7 @@ class WithdrawalB4DbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("AC-05-01 门户提交 → 审批 → 假 TopUP → 回调：余额 900.00、冻结 0、已完成、哈希、站内信；AC-36-06 通知地址打码")
+  @DisplayName("AC-05-01 门户提交 → 审批 → 假 TopUP → 回调：余额 900.00、冻结 0、已完成、哈希、站内信 + 邮件；AC-36-06 通知地址打码")
   void portalToApprovalToCallback() {
     long c = customer("1000.00");
     WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal("100.00"), rid());
@@ -155,5 +155,12 @@ class WithdrawalB4DbTest extends WithdrawalPayoutContractSupport {
     String body = jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? ORDER BY id DESC LIMIT 1", String.class, c);
     assertThat(body).contains("付款完成").contains("Tvd9ER…eSZv").doesNotContain(TRON_ADDRESS);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger WHERE wallet_id=? AND kind='SETTLE'", Integer.class, walletId(c))).isEqualTo(1);
+    String email = jdbc.queryForObject("SELECT email FROM customer WHERE id=?", String.class, c);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr=? AND kind='CUST_WITHDRAW_SUBMITTED'", Integer.class, email))
+        .isEqualTo(1);
+    Map<String, Object> mail = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE to_addr=? AND kind='CUST_WITHDRAW_COMPLETED'"
+        + " ORDER BY id DESC LIMIT 1", email);
+    assertThat((String) mail.get("subject")).contains("出金完成");
+    assertThat((String) mail.get("body")).contains("100.00", "TRC20", "Tvd9ER…eSZv").doesNotContain(TRON_ADDRESS);
   }
 }

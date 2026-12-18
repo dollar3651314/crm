@@ -96,7 +96,7 @@ public class TopUpCallbackService {
     String type = body.path("type").asString("");
     JsonNode data = body.path("data");
     if ("deposit.reversed".equals(type)) return reversed(raw, eventId, type, data);
-    if ("withdrawal.updated".equals(type)) return withdrawal(raw, eventId, type, data);
+    if ("withdrawal.updated".equals(type) && data.hasNonNull("status")) return withdrawal(raw, eventId, type, data);
     if (!"deposit".equals(type)) {
       tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "UNKNOWN_TYPE", null, null, null, null, null, null, raw,
           "不认识的回调类型，只记日志", now()));

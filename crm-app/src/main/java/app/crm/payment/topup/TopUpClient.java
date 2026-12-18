@@ -103,7 +103,6 @@ public class TopUpClient implements TopUpPayout {
     body.put("to", address);
     body.put("amount", amount.setScale(2).toPlainString());
     body.put("merchant_ref", merchantRef);
-    body.put("currency", "USDT");
     return raw("POST", "/api/v1/withdrawals", body, idempotencyKey);
   }
 
