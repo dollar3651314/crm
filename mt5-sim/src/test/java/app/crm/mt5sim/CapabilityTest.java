@@ -51,6 +51,13 @@ class CapabilityTest {
       assertThat(r.headers().firstValue(MarkerFilter.SIM_HEADER)).as(p).hasValue("1");
       assertThat(r.body()).as(p).contains("0 Done");
     }
+    // 推断标记计数只增不减：普通接口不加，推断接口加 1
+    long before = c.simGet("/sim/inferred-hits").path("answer").path("count").asLong();
+    c.raw("/api/user/get?login=" + l);
+    assertThat(c.simGet("/sim/inferred-hits").path("answer").path("count").asLong()).isEqualTo(before);
+    c.raw("/api/user/logins?group=real*");
+    assertThat(c.simGet("/sim/inferred-hits").path("answer").path("count").asLong()).isEqualTo(before + 1);
+    assertThat(MarkerFilter.inferredHits()).isGreaterThanOrEqualTo(before + 1);
     var plain = c.raw("/api/user/get?login=" + l);
     assertThat(plain.headers().firstValue(MarkerFilter.SIM_HEADER)).hasValue("1");
     assertThat(plain.headers().firstValue(MarkerFilter.INFERRED_HEADER)).isEmpty();
@@ -147,6 +154,24 @@ class CapabilityTest {
     Set<String> types = new HashSet<>();
     events.forEach(e -> types.add(e.path("Type").asString()));
     assertThat(types).contains("DealUpdate", "DealDelete");
+  }
+
+  @Test
+  void 余额成交晚N秒才查得到_但余额先入账() throws Exception {
+    long l = add("real\\standard");
+    c.sim("/sim/clock", "utc", "2026-12-09T10:00:00Z");
+    long t = c.api("/api/time/server").path("answer").path("Time").asLong();
+    var r = c.sim("/sim/admin/balance", "login", l, "amount", 50, "comment", "CRM#B2-DELAY", "visibleAfterSeconds", 90);
+    long ticket = r.path("answer").path("ticket").asLong();
+    // 钱已经入账，但对应成交先查不到，对账要等延迟到点后轮询
+    assertThat(c.api("/api/user/account/get", "login", l).path("answer").path("Balance").asDouble()).isEqualTo(50.0);
+    assertThat(c.api("/api/deal/get", "ticket", ticket).path("retcode").asString()).isEqualTo(Mt5Error.NOT_FOUND);
+    assertThat(c.api("/api/deal/get_page", "login", l, "from", t - 10, "to", t + 1000).path("answer").size()).isZero();
+    c.sim("/sim/clock", "advanceSeconds", 90);
+    var page = c.api("/api/deal/get_page", "login", l, "from", t - 10, "to", t + 1000).path("answer");
+    assertThat(page.size()).isEqualTo(1);
+    assertThat(page.get(0).path("Deal").asLong()).isEqualTo(ticket);
+    assertThat(page.get(0).path("Comment").asString()).isEqualTo("CRM#B2-DELAY");
   }
 
   @Test

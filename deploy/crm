@@ -2,8 +2,22 @@
 # crm 服务器工具包（第 0 批最小版，技术方案 13.3、13.4；全版在第 8 批）。只在开发机和 CI 里验证过，没在任何服务器上跑过。
 # 服务器上的命令都由 Amos 执行（智能体没有服务器 SSH）。
 #
-#   crm install [--dry-run]   装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器
-#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库容器只在没起时启动，从不重建）
+#   crm install [--dry-run] [--harden-loginuid]
+#                             装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器。
+#                             --harden-loginuid 才装 auditd、开内核 --loginuid-immutable（整台机器生效，默认不开）
+#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库、Redis 只在没起时启动，从不重建），换完等健康检查通过
+#   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
+#                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
+#                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒（loginuid 没锁定时写明"未锁定，仅记录"）。核对完进 crm-app 容器重置
+#   crm admin-init --email <邮箱> --name <姓名> --operator <姓名> --confirm
+#                             建首位超管（一个在职超管都没有时才能用；开发计划 07"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）。
+#                             执行人核对同 reset-2fa；打印一次性的邀请链接（72 小时），打开后设密码、绑 2FA
+#   crm nightly --from-timer  只给 crm-nightly.timer 调（技术方案 13.4）：核对是系统级 crm-nightly.service 拉起的，再进容器跑当天的夜间任务链
+#                             （第 1 批还没有任务，只记一条"系统·定时器"审计）。人手动执行一律拒绝；status / rerun 第 5 批起才有
+#   crm reload-web            把 Let's Encrypt 的 crm 证书（/etc/letsencrypt/live/crm）拷到 /opt/crm/tls，再让 web 容器重新生成配置、重读；
+#                             certbot 的 deploy-hook 调它（--cert-name crm，只管这一张证书）。.env 里 CRM_WEB_PUBLIC=1 时才有用
+#   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
+#   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
 #
 # 和同一台机器上的其他项目共存（开发计划 DP-2 的前提）：
@@ -12,22 +26,33 @@
 #   - 不读、不挂载 /opt/trading、/opt/topup；安装目录按真实路径判断（../、软链接都认得出）
 #   - .env 里的外部密钥全部留空（测试环境外部都是替身）
 #   - 只在轮到 crm 时动：看到 Trading、TopUP 的容器在跑就不启动、记告警；启动前可用内存要 ≥ CRM_MIN_AVAILABLE_MB（默认 1000）
-# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO 只给测试用（换成临时目录、假的内存信息）。
+#   - 起容器前按 compose 解析后的结果核对（PR #6 运维安全 🟡2、🟡3）：profile 白名单、每个容器 mem_limit = memswap_limit、合计 ≤ 966 MB
+#     （950 → 966 是 Amos 2026-12-16 定：PR #38 e2e 真开户后 crm-app 元空间 OOM，crm-app 300 → 316，其他容器不变）
+#   - compose 项目名必须是 crm、容器名都是 crm- 开头：Trading 的 `trading on` 就是按这个认出 crm 的（Trading PR #98），不能改
+#   - 服务器上只用 compose.yml，从不叠 compose.build.yml（那一层把模拟器的 /sim/ 映射到本机 8095，只给开发机和 CI）
+#   - 对公网开 80 / 443（.env 里 CRM_WEB_PUBLIC=1，再叠 compose.public.yml）之前，先查宿主机上有没有别的进程或容器占着 80 / 443
+#     （TopUP、Trading 留下的 Nginx / Caddy 等）：有就拒绝并说是谁，不替别人停（第 2a 步）
+# 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO、CRM_LE_LIVE 只给测试用（换成临时目录、假的内存信息）；执行人核对不认任何环境变量，测试 source 本文件后替换读系统的函数。
 set -euo pipefail
 
 CRM_HOME="${CRM_HOME:-/opt/crm}"
 CRM_SYSTEMD_DIR="${CRM_SYSTEMD_DIR:-/etc/systemd/system}"
 CRM_MEMINFO="${CRM_MEMINFO:-/proc/meminfo}"
+# certbot --cert-name crm 的证书目录（只读这一张，不碰 /etc/letsencrypt 里别的证书）
+CRM_LE_LIVE="${CRM_LE_LIVE:-/etc/letsencrypt/live/crm}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY=0
 APP_SERVICES=(mt5-sim mt-gateway crm-app web)
 IMAGE_VARS=(CRM_MT5_SIM_IMAGE CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
+MEM_TOTAL_MAX_MB=966
 
 say() { printf '%s\n' "$*"; }
 alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }
 run() {
   if [ "$DRY" = 1 ]; then say "[演练] $*"; else "$@"; fi
 }
+# 是不是 root（测试 source 本文件后替换它，让 CI 的普通用户也能跑完 install、reload-web 的主流程，PR #10 测试审查 🟡6）
+is_root() { [ "$(id -u)" = 0 ]; }
 
 # 安装目录按真实路径判断（运维安全审查 🟡1）：不能是 / 或 /opt，不能是别的项目的目录、也不能是它们的上级
 guard_paths() {
@@ -54,18 +79,90 @@ install_docker() {
   run systemctl enable --now docker
 }
 
+# 在 .env 里改一行（存在就替换、不存在就追加）；只在变量为空时用，绝不覆盖已有值。
+# 函数体在子 shell 里跑、EXIT 时删临时文件（PR #23 联合审查 🟢）：中途哪一步失败（set -e 退出），都不在 /opt/crm 留下 .env.<随机后缀> 临时文件
+# （里面可能已经有刚生成的密钥）；成功时 mv 已经把它挪走，rm -f 什么也不删
+env_set() (
+  local env="$CRM_HOME/.env" name="$1" value="$2" tmp=""
+  trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi' EXIT
+  tmp="$(mktemp "${env}.XXXXXX")"
+  if grep -qE "^$name=" "$env" 2>/dev/null; then
+    awk -v n="$name" -v v="$value" 'BEGIN{done=0} $0 ~ "^"n"=" {print n"="v; done=1; next} {print} END{if(!done) print n"="v}' "$env" >"$tmp"
+  else
+    cat "$env" >"$tmp"
+    printf '%s=%s\n' "$name" "$value" >>"$tmp"
+  fi
+  chmod 600 "$tmp"
+  mv "$tmp" "$env"
+)
+
+# crm-app 调 mt-gateway 的服务令牌（B2-2～B2-8 第 3 轮）：两个容器用同一个值，只在本机 crm-net 里用；在服务器上生成、只写 .env、不打印，已有值不动。
+# install 和每次 update 都补（已装好的测试服 .env 里没有这一行，update 自己补上，不用 Amos 重跑 install）。
+ensure_gateway_token() {
+  local env="$CRM_HOME/.env" gwtok
+  [ -f "$env" ] || return 0
+  [ -z "$(env_value GATEWAY_SERVICE_TOKEN)" ] || return 0
+  gwtok="$(openssl rand -hex 32)" || { say "生成 GATEWAY_SERVICE_TOKEN 失败（openssl 不可用？）"; return 1; }
+  env_set GATEWAY_SERVICE_TOKEN "$gwtok"
+  chmod 600 "$env"
+  say "网关服务令牌已在服务器上生成并写进 $env（GATEWAY_SERVICE_TOKEN，不打印）"
+}
+
+# 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：安装时在服务器本机生成，只写 .env、不打印；已经有值的一律不动。
+# .env 是第一次安装写的空模板，也可能已经由 Amos 填过——这里只补空。
+ensure_doc_keys() {
+  local env="$CRM_HOME/.env" gen=0 key hmac
+  [ -f "$env" ] || return 0
+  if [ "$DRY" = 1 ]; then say "[演练] 缺证件密钥时在本机生成并写进 .env"; return 0; fi
+  if [ -z "$(env_value CRM_DOC_KEYS)" ]; then
+    key="$(openssl rand -base64 32)" || { say "生成 CRM_DOC_KEYS 失败（openssl 不可用？）"; return 1; }
+    env_set CRM_DOC_KEYS "v1:$key"
+    gen=1
+  fi
+  if [ -z "$(env_value CRM_DOC_CURRENT_KEY)" ]; then env_set CRM_DOC_CURRENT_KEY 1; fi
+  if [ -z "$(env_value CRM_DOC_HMAC_KEY)" ]; then
+    hmac="$(openssl rand -base64 32)" || { say "生成 CRM_DOC_HMAC_KEY 失败（openssl 不可用？）"; return 1; }
+    env_set CRM_DOC_HMAC_KEY "$hmac"
+    gen=1
+  fi
+  ensure_gateway_token || return 1
+  chmod 600 "$env"
+  if [ "$gen" = 1 ]; then say "证件密钥已在服务器上生成并写进 $env（不打印；备份数据库时这份 .env 也要一起备份）"; else say "证件密钥已存在，没动"; fi
+}
+
 write_env() {
   local env="$CRM_HOME/.env"
   if [ -e "$env" ] && [ "$DRY" = 0 ]; then
-    say "已有 $env，不覆盖"
+    say "已有 $env，不覆盖（只补空的证件密钥）"
+    ensure_doc_keys
     return
   fi
   say "写 .env 空模板（权限 600；值由 Amos 在服务器上填，外部密钥在测试环境保持空）"
   if [ "$DRY" = 1 ]; then say "[演练] 写 $env"; return; fi
   (umask 077; cat >"$env" <<'ENV'
 # crm 的环境变量（服务器上由 Amos 填；仓库里没有值）。没填齐之前 crm update 只记日志、不启动。
-# 数据库普通账号 crm 的密码（Amos 用密码管理器生成）；MySQL root 密码由镜像随机生成，不用填
+# 数据库两个账号的密码（Amos 用 openssl rand -hex 24 生成，只能是字母和数字）；MySQL root 密码由镜像随机生成，不用填
+#   crm：应用运行账号，只有增删改查，审计表只能读和追加（启动时核对，多一项权限就不启动）
+#   crm_migrate：只给启动时的表结构迁移用
 CRM_DB_PASSWORD=
+CRM_DB_MIGRATE_PASSWORD=
+# 2FA 密钥的加密钥匙（openssl rand -base64 32；换了就要所有人重新绑 2FA）
+CRM_TOTP_KEY=
+# 证件加密密钥（安装时在服务器上用 openssl rand -base64 32 生成并写进这里，仓库和对话里都没有值）。
+# CRM_DOC_KEYS 是 v1:<base64>[,v2:<base64>]；换密钥时把新版本加进来、把 CRM_DOC_CURRENT_KEY 指过去，旧版本不能删（旧备份要解）。
+# 换密钥、备份证件卷的步骤见项目地图"环境"一节。
+CRM_DOC_KEYS=
+CRM_DOC_CURRENT_KEY=1
+CRM_DOC_HMAC_KEY=
+# crm-app 调 mt-gateway 的服务令牌（安装时在服务器上用 openssl rand -hex 32 生成；两个容器用同一个值，换了要两个都重启——crm update 会一起重建）
+GATEWAY_SERVICE_TOKEN=
+# 证件文件在命名卷 crm-kyc 里（容器内 /var/lib/crm/kyc，compose 里写死、不在这里配；属主 crm、权限 700；备份它 = 备份证件图）
+# 门户会话 Cookie 带不带 Secure：HTTPS 起来后填 true（生产必须 true，ProductionGuard 会拦）
+CRM_PORTAL_COOKIE_SECURE=false
+# 不接受注册的国家 / 地区（ISO 两位、逗号分隔）：默认空（Amos 2026-12-11 裁决③），空 = 不拦任何国家。
+# 测试服填 K-8 名单（方案第 4 版 D15，见项目地图"部署"一节）：US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM
+# 生产必须按合规清单填（没填 crm-app 拒绝启动）
+CRM_EXCLUDED_COUNTRIES=
 # 测试环境固定用 staging（不能写 prod：这份编排里有模拟器）
 CRM_PROFILE=staging
 # 自己的镜像地址（第 1 批定镜像仓库后填，带版本或 digest）
@@ -73,11 +170,26 @@ CRM_MT5_SIM_IMAGE=
 CRM_GATEWAY_IMAGE=
 CRM_APP_IMAGE=
 CRM_WEB_IMAGE=
+# 安全类提醒收件人（逗号分隔；测试环境的信都进 mt5-sim 的假邮箱，不填用假地址）
+SECURITY_ALERT_EMAILS=
+# 测试管理员令牌的 SHA-256（开发计划 07，只存哈希；不填 = 关）
+CRM_TEST_ADMIN_TOKEN_SHA256=
+# 客户端 IP（可选）：默认不信任任何 X-Forwarded-For；web 前面另有反向代理 / 负载均衡时，填它的地址或网段（逗号分隔）
+CRM_REAL_IP_FROM=
+# 后台地址（邀请链接用，到 /admin 为止、不带结尾的 /，例如 https://<域名>/admin）。不填 = http://127.0.0.1:8081/admin（经 SSH 隧道 ssh -L 8081:127.0.0.1:8081 访问）
+CRM_ADMIN_URL=
+# 对公网开 80 / 443（第 2a 步，步骤见项目地图"环境"一节）：CRM_WEB_PUBLIC=1 时 crm update 叠上 compose.public.yml；
+# CRM_DOMAIN 是测试服域名（crm.quickcome.online）；开了 HTTPS 后 CRM_COOKIE_SECURE=true。CRM_ADMIN_URL 不填时自动用 https://<域名>/admin
+CRM_WEB_PUBLIC=
+CRM_DOMAIN=
+CRM_COOKIE_SECURE=
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
 ENV
   )
+  chmod 600 "$env"
+  ensure_doc_keys
 }
 
 write_timer() {
@@ -103,6 +215,69 @@ WantedBy=timers.target
 UNIT
 }
 
+# 别的项目在跑的容器（运维安全复审遗留 🟡 a，第 1 批 C 核实）：按 compose 项目名认，容器名前缀兜底。
+#   Trading：deploy/kit/docker-compose.yml 第 38 行 name: trading，deploy/check.sh 用 --project-name trading（Trading main 6f1c325）
+#   TopUP：deploy/compose.yml 第 9 行 name: topup，deploy/kit/topup.sh 用 --project-name topup（TopUP main 402ac1c）
+# 两边的容器名因此都是 <项目名>-<服务名>-<序号>；打印"容器名 项目名"，一行一个
+other_projects() {
+  docker ps --format '{{.Names}} {{.Label "com.docker.compose.project"}}' 2>/dev/null \
+    | awk '$1 ~ /^(trading|topup)[-_]/ || $2 == "trading" || $2 == "topup" { print $1 }' || true
+}
+
+write_nightly_timer() {
+  # 技术方案 13.4：夜间任务链由系统级 crm-nightly.service 跑（不经过允许名单，入口 crm nightly --from-timer 只认这个单元）。
+  # 服务器日 0 点 = 纽约 17:00（技术方案 10.1），定时器按纽约时间写，夏令时自动跟着变；00:20 启动（技术方案 7.2 夜间任务链"1（00:20 启动）"）
+  say "写 crm-nightly.service / crm-nightly.timer（每天服务器时间 00:20 调一次 crm nightly --from-timer）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-nightly.service、crm-nightly.timer"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-nightly.service" <<UNIT
+[Unit]
+Description=crm: nightly task chain (server day boundary)
+[Service]
+Type=oneshot
+WorkingDirectory=$CRM_HOME
+ExecStart=$CRM_HOME/crm nightly --from-timer
+UNIT
+  cat >"$CRM_SYSTEMD_DIR/crm-nightly.timer" <<UNIT
+[Unit]
+Description=crm: run the nightly chain at 00:20 server time (17:20 New York)
+[Timer]
+OnCalendar=*-*-* 17:20:00 America/New_York
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+}
+
+# 控制台 root 路径的加固（PR #8 运维安全复审 🟡1）：内核审计开 --loginuid-immutable，已经设好的 loginuid 谁都改不了（root 也不行）。
+# 没开时，root 能把自己的 loginuid 改成 0 冒充"控制台 root"，所以控制台 root 路径只"仅记录"（审计、安全提醒里写明"未锁定，仅记录"）。
+# 这是整台机器的内核设置（对同机的 Trading、TopUP 也生效；只影响"改 loginuid"，不影响登录），要装 auditd（开源、系统包），
+# 撤销要删规则文件并重启机器。所以默认不开，只有 crm install --harden-loginuid 才做（PR #10 运维安全审查 🔴1；开不开由 Amos 定，第 8 批再议）。
+harden_loginuid() {
+  local rules=/etc/audit/rules.d/10-crm-loginuid.rules
+  if ! command -v auditctl >/dev/null 2>&1; then
+    say "没有 auditd：用系统包安装（开源，只用来锁定 loginuid）"
+    run apt-get update
+    run apt-get install -y auditd
+  fi
+  say "写 $rules（--loginuid-immutable：已经设好的登录身份不能再改）并立即加载"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $rules；augenrules --load"; return; fi
+  mkdir -p "$(dirname "$rules")"
+  printf '%s\n' '# crm：登录身份（loginuid）设好后不能再改（crm 认"控制台 root"靠它，PR #8 运维安全复审 🟡1）' '--loginuid-immutable' >"$rules"
+  augenrules --load >/dev/null 2>&1 || auditctl --loginuid-immutable >/dev/null 2>&1 || true
+  if loginuid_locked; then say "loginuid 已锁定"; else say "提醒：loginuid 还没锁定（看 auditctl -s 的 loginuid_immutable），锁定前控制台 root 路径只记录、不算身份证明；重启一次后再看"; fi
+}
+
+# sshd 不许 root 登录（技术方案 13.5；身份核对靠"只有 Amos 一个能 SSH 登录的账号"）。只检查、提醒，不替 Amos 改 sshd 配置
+check_sshd() {
+  local v
+  v="$(sshd_permit_root_login)"
+  case "$v" in
+    no) say "sshd：PermitRootLogin no（root 不能 SSH 登录）" ;;
+    "") say "提醒：读不到 sshd 的 PermitRootLogin（sshd -T），请自己确认 root 不能 SSH 登录" ;;
+    *) say "提醒：sshd 的 PermitRootLogin 是 $v，要改成 no：在 /etc/ssh/sshd_config.d/ 里加一行 PermitRootLogin no，然后 systemctl reload ssh（项目地图\"环境\"一节）" ;;
+  esac
+}
+
 # 读 .env 里一个变量的值（不 source，不执行里面的任何东西）
 env_value() {
   local line
@@ -110,52 +285,606 @@ env_value() {
   printf '%s' "${line#*=}"
 }
 
-cmd_install() {
-  [ "${1:-}" = "--dry-run" ] && DRY=1
+# 核对 compose 解析后的配置（标准输入是 `docker compose config --format json`）。通过打印 "OK 合计 N MB"，不通过打印原因；读不到一律不通过。
+#   profile 白名单：crm-app、mt-gateway 只许 staging、e2e、test；mt5-sim 只许 test、dev（这份编排里有模拟器，运维安全复审遗留 🟡 b）
+#   内存：每个服务都要有 mem_limit 且 = memswap_limit，合计 ≤ MEM_TOTAL_MAX_MB（DP-2 第 ⑦ 条、C75）
+# 参数 $1 = 1 表示对公网开（CRM_WEB_PUBLIC=1）：这时 crm-app 解析后的 CRM_COOKIE_SECURE 必须是 true（PR #10 运维安全复审 🟢）
+check_resolved() {
+  command -v python3 >/dev/null 2>&1 || { echo "服务器上没有 python3，核对不了 compose 配置"; return 0; }
+  MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" python3 -c '
+import json, os, re, sys
+try:
+    cfg = json.load(sys.stdin)
+except Exception:
+    print("读不到 compose 解析后的配置"); sys.exit(0)
+def size(v):
+    if v is None or v == "": return None
+    if isinstance(v, (int, float)): return int(v)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([bkmg]?)b?\s*", str(v).lower())
+    if not m: return None
+    return int(float(m.group(1)) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m.group(2)])
+svcs = cfg.get("services") or {}
+allow = {"crm-app": {"staging", "e2e", "test"}, "mt-gateway": {"staging", "e2e", "test"}, "mt5-sim": {"test", "dev"}}
+for name, ok in allow.items():
+    env = (svcs.get(name) or {}).get("environment") or {}
+    p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
+    if p not in ok:
+        print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
+if os.environ.get("PUBLIC") == "1":
+    env = (svcs.get("crm-app") or {}).get("environment") or {}
+    c = env.get("CRM_COOKIE_SECURE") if isinstance(env, dict) else None
+    if str(c).lower() != "true":
+        print(f"对公网开时 crm-app 的 CRM_COOKIE_SECURE 必须是 true（解析后是 {c!r}）"); sys.exit(0)
+total = 0
+for name, s in svcs.items():
+    mem, swap = size(s.get("mem_limit")), size(s.get("memswap_limit"))
+    if mem is None: print(f"{name} 没有 mem_limit"); sys.exit(0)
+    if swap != mem: print(f"{name} 的 memswap_limit 和 mem_limit 不一样（不许用交换分区）"); sys.exit(0)
+    total += mem
+mb = total // 1048576
+lim = int(os.environ["MAX"])
+if mb > lim: print(f"内存上限合计 {mb} MB，超过 {lim} MB"); sys.exit(0)
+print(f"OK 合计 {mb} MB")
+'
+}
+
+# 域名：小写字母、数字、- 和 . 组成，至少两段，段首段尾不是 -（和 web/tls.sh 同一条规则）
+valid_domain() {
+  [[ "$1" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
+}
+
+# 宿主机 80 / 443 上除了 crm 自己的 web 以外还有谁（第 2a 步）：每行一个"端口 谁"。没有输出 = 可以开。
+#   ① 别的容器发布了 80 / 443（例如 TopUP 的 compose 映射了 80:80、443:443）：按 docker ps 的端口列认，compose 项目是 crm 的不算；
+#   ② 宿主机进程在听（宿主机装的 Nginx、Caddy 等）：按 ss 认；docker-proxy 是 Docker 替容器开的口，已在 ① 里按容器认过，不重复算。
+#   读不到 ss 时当作"有人占着"（不猜）。
+port_holders() {
+  docker ps --format '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Ports}}' 2>/dev/null \
+    | awk -F'|' '$2 != "crm" && $3 ~ /:(80|443)->/ { print "容器 " $1 }' || true
+  if ! command -v ss >/dev/null 2>&1; then echo "读不到监听端口（没有 ss 命令）"; return 0; fi
+  local p line
+  for p in 80 443; do
+    ss -ltnpH "( sport = :$p )" 2>/dev/null | while read -r line; do
+      case "$line" in *'"docker-proxy"'*) ;; *) echo "端口 $p 进程 $(printf '%s' "$line" | grep -o 'users:(([^)]*))' || echo 未知)" ;; esac
+    done || true
+  done
+}
+
+# 证书（第 2a 步）：还没有 → 说明 80 只回答验证；有 → 14 天内到期就告警（certbot 自带的定时器到期前 30 天续，续不上才会走到这里）
+# 证书 14 天内到期：记日志告警，并设 cert_expiring（换完镜像后再发安全类提醒邮件）。
+# Let's Encrypt 已不发到期提醒邮件（PR #10 运维安全审查 🟡④），邮件由 crm-app 发给 SECURITY_ALERT_EMAILS，24 小时最多一封
+cert_expiring=""
+check_cert() {
+  local crt="$CRM_HOME/tls/fullchain.pem" end
+  if [ ! -s "$crt" ]; then say "提醒：还没有 $1 的证书：web 的 80 只回答证书验证、别的回 503，按项目地图\"环境\"一节申请"; return 0; fi
+  if ! command -v openssl >/dev/null 2>&1; then say "提醒：没有 openssl，查不了证书到期时间"; return 0; fi
+  if ! openssl x509 -checkend $((14 * 86400)) -noout -in "$crt" >/dev/null 2>&1; then
+    end="$(openssl x509 -enddate -noout -in "$crt" 2>/dev/null || echo 读不到)"
+    alert "$1 的证书 14 天内到期或已过期（$end）：看 certbot 的续期日志（journalctl -u certbot）"
+    cert_expiring="$end"
+  fi
+}
+# 让 crm-app 给 SECURITY_ALERT_EMAILS 发证书到期提醒（crm-app 自己按 24 小时限一封）；发不出去只记日志
+cert_mail() {
+  local domain=$1 out
+  out="$(ops_call /internal/ops/cert-expiry "$(json_obj domain "$domain" notAfter "$cert_expiring")" | ops_result | head -n 1)" || out=""
+  [ "$out" = 200 ] || alert "证书到期提醒邮件没发出去（crm-app 回 ${out:-无响应}）"
+}
+
+# 证书拷进 crm 自己的目录，让 web 重新生成配置、重读（certbot deploy-hook 调；第一次申请成功后也会调）
+cmd_reload_web() {
   guard_paths
-  if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then say "要用 root 运行（sudo crm install）"; exit 2; fi
+  is_root || { say "要用 root 运行（sudo crm reload-web）"; exit 2; }
+  local f
+  for f in fullchain.pem privkey.pem; do
+    [ -s "$CRM_LE_LIVE/$f" ] || { say "✗ 没有 $CRM_LE_LIVE/$f（certbot 要用 --cert-name crm 申请）"; exit 1; }
+  done
+  mkdir -p "$CRM_HOME/tls"
+  chmod 700 "$CRM_HOME/tls"
+  install -m 644 "$CRM_LE_LIVE/fullchain.pem" "$CRM_HOME/tls/fullchain.pem.new"
+  install -m 600 "$CRM_LE_LIVE/privkey.pem" "$CRM_HOME/tls/privkey.pem.new"
+  mv -f "$CRM_HOME/tls/fullchain.pem.new" "$CRM_HOME/tls/fullchain.pem"
+  mv -f "$CRM_HOME/tls/privkey.pem.new" "$CRM_HOME/tls/privkey.pem"
+  say "✓ 证书已拷到 $CRM_HOME/tls"
+  local web
+  web="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=web | head -n 1)"
+  if [ -z "$web" ]; then say "web 容器没在跑：下次 crm update 起来时就会用上新证书"; return 0; fi
+  if docker exec "$web" sh -c '/docker-entrypoint.d/50-crm-tls.sh && nginx -t -q && nginx -s reload'; then
+    say "✓ web 已重读证书"
+  else
+    alert "web 重读证书失败（看 docker logs $web）"; exit 1
+  fi
+}
+
+cmd_install() {
+  local harden=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) DRY=1 ;;
+      --harden-loginuid) harden=1 ;;
+      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid）"; exit 2 ;;
+    esac
+    shift
+  done
+  guard_paths
+  if [ "$DRY" = 0 ] && ! is_root; then say "要用 root 运行（sudo crm install）"; exit 2; fi
   install_docker
   say "建 $CRM_HOME"
   run mkdir -p "$CRM_HOME"
   # 只复制自己用得到的：compose.yml 只引用镜像，不引用仓库目录
   run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
+  run cp "$SRC/compose.public.yml" "$CRM_HOME/compose.public.yml"
+  # 证书验证文件（certbot --webroot 写）、crm 这一张证书的副本（crm reload-web 写，私钥 600）
+  run mkdir -p "$CRM_HOME/certbot" "$CRM_HOME/tls"
+  run chmod 700 "$CRM_HOME/tls"
   run cp "$SRC/crm" "$CRM_HOME/crm"
   run chmod 755 "$CRM_HOME/crm"
   write_env
   write_timer
+  write_nightly_timer
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
     run systemctl daemon-reload
-    run systemctl enable --now crm-deploy.timer
+    run systemctl enable --now crm-deploy.timer crm-nightly.timer
+  else
+    say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器）"
   fi
-  say "完成。填好 $CRM_HOME/.env（CRM_DB_PASSWORD、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
+  # 整台机器的内核审计设置：默认不动，--harden-loginuid 才做（PR #10 运维安全审查 🔴1）
+  if [ "$harden" = 1 ]; then
+    if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then harden_loginuid; else say "（测试安装：不改内核审计设置）"; fi
+  else
+    say "没动内核审计设置（loginuid 加固默认不开；要开：crm install --harden-loginuid，会装 auditd、影响整台机器）"
+  fi
+  check_sshd
+  say "完成。证件密钥、网关服务令牌已在服务器上生成（CRM_DOC_KEYS / CRM_DOC_HMAC_KEY / GATEWAY_SERVICE_TOKEN，不打印）。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
 }
 
 cmd_update() {
   guard_paths
   local missing=() v
-  for v in CRM_DB_PASSWORD "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+  ensure_gateway_token || return 1
+  for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
-  if [ "$(env_value CRM_PROFILE)" = prod ]; then alert "拒绝：这份编排里有模拟器，CRM_PROFILE 不能是 prod"; return 2; fi
+  local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
+  # 对公网开 80 / 443（第 2a 步）：CRM_WEB_PUBLIC=1 才叠 compose.public.yml
+  local public=0 domain
+  if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ]; then
+    public=1
+    domain="$(env_value CRM_DOMAIN)"
+    if ! valid_domain "$domain"; then alert "拒绝：CRM_WEB_PUBLIC=1 但 CRM_DOMAIN（${domain:-空}）不是合法的域名"; return 2; fi
+    if [ ! -f "$CRM_HOME/compose.public.yml" ]; then alert "拒绝：没有 $CRM_HOME/compose.public.yml，先重跑 crm install"; return 2; fi
+    dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" -f "$CRM_HOME/compose.public.yml" --env-file "$CRM_HOME/.env")
+    # 邀请链接：没单独填 CRM_ADMIN_URL 就用 https://<域名>/admin（调用者环境里的值优先于 .env，所以只在 .env 没填时设）
+    [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$domain/admin"
+    # 对公网开了就只走 HTTPS：会话 Cookie 一律带 Secure，不看 .env 里填的是什么（PR #10 运维安全审查 🟡⑥；调用者环境里的值优先于 .env）
+    if [ "$(env_value CRM_COOKIE_SECURE)" = false ]; then say "提醒：.env 里 CRM_COOKIE_SECURE=false，对公网开时不采用，按 true 运行"; fi
+    export CRM_COOKIE_SECURE=true
+  fi
+  # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
+  local verdict
+  verdict="$("${dc[@]}" config --format json 2>/dev/null | check_resolved "$public")" || true
+  case "$verdict" in
+    OK*) ;;
+    *) alert "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
+  esac
+  # .env 里改了 JVM 参数或内存上限：上面只核对了容器上限，"JVM 各区 + 线程 + 本机开销 ≤ 上限"按默认值算过，改了就要重测（PR #6 运维安全 🟡C）
+  local custom=() v2
+  for v2 in CRM_JVM_APP CRM_JVM_GATEWAY CRM_JVM_SIM CRM_MEM_MYSQL CRM_MEM_APP CRM_MEM_GATEWAY CRM_MEM_SIM CRM_MEM_WEB; do
+    [ -n "$(env_value "$v2")" ] && custom+=("$v2")
+  done
+  if [ "${#custom[@]}" -gt 0 ]; then
+    say "警告：.env 里自定义了 ${custom[*]}，内存预算是按默认值算的，请重测（按 crm 仓库 scripts/measure-memory.sh 开头的说明带 --nmt 跑，结果记进项目地图）"
+  fi
+  # 安全类提醒收件人（PR #8 运维安全 🟡4）：测试服没填或是假地址时，提醒全进 mt5-sim 的假邮箱，Amos 收不到
+  local sec; sec="$(env_value SECURITY_ALERT_EMAILS)"
+  if [ -z "$sec" ] || [[ "$sec" == *example.test* ]]; then
+    say "提醒：.env 的 SECURITY_ALERT_EMAILS 没填或是假地址（${sec:-空}），2FA 重置等安全类提醒只进 mt5-sim 的假邮箱，没人收得到"
+  fi
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
-  others="$(docker ps --format '{{.Names}}' | grep -E '^(trading|topup)[-_]' || true)"
+  others="$(other_projects)"
   if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
+  if [ "$public" = 1 ]; then
+    local busy
+    busy="$(port_holders)"
+    if [ -n "$busy" ]; then
+      alert "不启动：宿主机的 80 / 443 被别的程序占着（$(echo "$busy" | tr '\n' ' ')）。crm 不替别人停，按项目地图\"环境\"一节先让出端口"
+      return 2
+    fi
+    check_cert "$domain"
+  fi
   # crm 还没起来时，先看可用内存
   if [ -z "$(docker ps --format '{{.Names}}' | grep -E '^crm-crm-app-' || true)" ]; then
     local avail min="${CRM_MIN_AVAILABLE_MB:-1000}"
     avail="$(awk '/^MemAvailable:/ {print int($2/1024)}' "$CRM_MEMINFO")"
     if [ "${avail:-0}" -lt "$min" ]; then alert "不启动：可用内存 ${avail} MB，低于门槛 ${min} MB"; return 0; fi
   fi
-  local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
-  # 数据库：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
-  "${dc[@]}" up -d --no-recreate mysql
+  # 上次 update 以来 web 有没有被 OOM 杀、重启过（换镜像之前看，换完再记一次新容器）
+  web_watch
+  # 数据库、Redis：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
+  "${dc[@]}" up -d --no-recreate mysql redis
   "${dc[@]}" pull "${APP_SERVICES[@]}"
-  "${dc[@]}" up -d --no-deps "${APP_SERVICES[@]}"
+  # 换完等健康检查通过（PR #6 测试 🟡）：crm-app、mt-gateway、web（PR #28 复审起）在 compose 里有健康检查，--wait 等到 healthy 才返回，超时或不健康就告警
+  local wait_s="${CRM_HEALTH_WAIT_S:-240}"
+  if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${APP_SERVICES[@]}"; then
+    alert "换镜像后 ${wait_s} 秒内健康检查没通过（看 docker compose -p crm ps 和 logs crm-app）"
+    return 3
+  fi
+  say "更新完成，健康检查通过"
+  web_watch
+  if [ -n "$cert_expiring" ]; then cert_mail "$domain"; fi
 }
 
-case "${1:-help}" in
-  install) shift; cmd_install "$@" ;;
-  update) shift; cmd_update "$@" ;;
-  help | -h | --help) sed -n '2,10p' "$0" ;;
-  *) say "不认识的命令：$1（crm help）"; exit 2 ;;
-esac
+# web（Nginx）被 OOM 杀、重启过就告警（PR #29 第 2 轮 🟢1）：compose 里 web 是 restart: unless-stopped，被杀了会被拉起来、健康检查照样绿，
+# 不告警就没人知道。每次 update 记下 web 容器的"容器号 重启次数 OOMKilled"到 $CRM_HOME/.web-watch，下一次比：
+# 同一个容器重启次数变多、或者 OOMKilled 是 true（上次不是）→ 走 alert（打印 + 系统日志）。容器换了（换镜像重建）就从头记，不告警。
+# 重启次数变小（中间被清零过）：清零后又有重启就告警；每次都把这次读到的记成新基线（PR #29 第 3 轮 🟢3）。
+# 告警现在只打印 + 写系统日志，还没接邮件（项目索引第 9 节，部署时接）。
+# 读不到（还没装、docker inspect 失败）什么都不做；只读，不碰容器。
+web_watch() {
+  local id state prev cid restarts oom pcid prestarts poom
+  id="$(docker ps -a -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=web 2>/dev/null | head -n 1)"
+  [ -n "$id" ] || return 0
+  state="$(docker inspect -f '{{.Id}} {{.RestartCount}} {{.State.OOMKilled}}' "$id" 2>/dev/null)" || return 0
+  read -r cid restarts oom <<<"$state"
+  [ -n "$cid" ] && [[ "$restarts" =~ ^[0-9]+$ ]] || return 0
+  prev="$(cat "$CRM_HOME/.web-watch" 2>/dev/null || true)"
+  read -r pcid prestarts poom <<<"$prev"
+  [[ "${prestarts:-}" =~ ^[0-9]+$ ]] || prestarts=0
+  if [ "$oom" = true ] && { [ "$pcid" != "$cid" ] || [ "$poom" != true ]; }; then
+    alert "web 被 OOM 杀过（容器 ${cid:0:12}，共重启 $restarts 次）：看 docker inspect、docker logs，内存预算见项目地图第 4 节第 13 条"
+  elif [ "$pcid" = "$cid" ] && [ "$restarts" -gt "$prestarts" ]; then
+    alert "web 上次检查以来重启了 $((restarts - prestarts)) 次（容器 ${cid:0:12}，共 $restarts 次）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+  elif [ "$pcid" = "$cid" ] && [ "$restarts" -lt "$prestarts" ] && [ "$restarts" -gt 0 ]; then
+    # 重启次数变小 = 中间被清零过（例如手动 docker restart），之后又重启了：按清零后的次数告警，基线随后重新记（PR #29 第 3 轮 🟢3）
+    alert "web 的重启次数从 $prestarts 变成 $restarts（中间被清零过，例如手动重启），清零后又重启了 $restarts 次（容器 ${cid:0:12}）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+  elif [ "$pcid" != "$cid" ] && [ "$restarts" -gt 0 ]; then
+    alert "web 重启过 $restarts 次（容器 ${cid:0:12}，第一次看到这个容器）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+  fi
+  printf '%s\n' "$state" > "$CRM_HOME/.web-watch" 2>/dev/null || true
+}
+
+# ---------- 服务器命令的执行人核对（技术方案 13.4；PR #8 运维安全 🔴2 改写） ----------
+# 只认内核和 sshd 记下的东西，不认任何环境变量：
+#   - 登录身份 = /proc/<本进程>/loginuid：登录那一刻由 PAM 写进内核，之后 sudo、su、改环境变量都改不了；没设（4294967295）= 不是登录会话（systemd-run、cron、定时器）
+#   - SSH 公钥指纹 = sshd 自己在日志里记的 "Accepted publickey for <登录名> from … SHA256:…"（按祖先 sshd 进程号查本次开机的日志），必须和允许名单里给这个登录名登记的一致
+#   - 控制台 root = loginuid 是 0、控制终端是真的虚拟终端 / 串口 / hvc（不是 pts：ssh、tmux、systemd-run --pty 都是 pts）、祖先进程里没有 sshd
+#   - SUDO_USER、SSH_USER_AUTH、SSH_CONNECTION、logname 都能伪造，一律不拿来判断；SUDO_USER 只记进审计，有值就必须和登录身份一致
+# 这些核对是"记下是谁做的"，挡不住已经拿到 root 的人；真正的防线是只有一个能 SSH 登录的账号、只允许密钥登录、docker 组里不放人（进 docker 组 = 拿到 root）。
+# 下面几个"读系统"的小函数是测试的替换点：测试 source 本文件后重定义它们；脚本里没有任何测试用的环境变量开关。
+proc_dir() { printf '/proc'; }
+operators_path() { printf '/etc/crm/operators'; }
+self_pid() { printf '%s' "$$"; }
+real_uid() { id -ru; }
+login_uid() { cat "$(proc_dir)/$(self_pid)/loginuid" 2>/dev/null || printf '%s' "$UNSET_UID"; }
+uid_name() { getent passwd "$1" 2>/dev/null | cut -d: -f1; }
+# 控制终端的设备号：/proc/<pid>/stat 的第 7 个字段（进程名里可能有空格和括号，从最后一个 ") " 往后数第 5 个）
+tty_nr() { sed 's/.*) //' "$(proc_dir)/$(self_pid)/stat" 2>/dev/null | awk '{print $5}'; }
+# sshd 为某个进程号记的日志：先看 journald 本次开机的；没有再看 /var/log/auth.log
+ssh_auth_log() {
+  local pid=$1 out=""
+  if command -v journalctl >/dev/null 2>&1; then out="$(journalctl -b "_PID=$pid" -o cat --no-pager 2>/dev/null || true)"; fi
+  if [ -z "$out" ] && [ -r /var/log/auth.log ]; then out="$(grep -E "sshd(-session)?\[$pid\]: " /var/log/auth.log 2>/dev/null || true)"; fi
+  printf '%s\n' "$out"
+}
+nightly_invocation() { systemctl show crm-nightly.service -p InvocationID --value 2>/dev/null || true; }
+# 内核审计的 loginuid 是否已锁定（auditctl -s 里 loginuid_immutable 1）
+loginuid_locked() { auditctl -s 2>/dev/null | grep -qE '^loginuid_immutable 1'; }
+sshd_permit_root_login() { { sshd -T 2>/dev/null || true; } | awk '$1 == "permitrootlogin" { print $2; exit }'; }
+# 文件属于 root、组和别人都不能写
+file_owner_ok() { [ "$(stat -c '%u' "$1")" = 0 ] && [ $((8#$(stat -c '%a' "$1") & 8#022)) = 0 ]; }
+
+UNSET_UID=4294967295
+
+# 设备号 → 终端名。控制台 = 虚拟终端 tty1-63（主设备号 4）、串口 ttyS*（4，次设备号 ≥ 64）、hvc*（229）、/dev/console（5:1）
+tty_name() {
+  local nr=${1:-0} major minor
+  if ! [[ "$nr" =~ ^[0-9]+$ ]] || [ "$nr" = 0 ]; then printf '无'; return 0; fi
+  major=$(( (nr >> 8) & 0xfff )); minor=$(( (nr & 0xff) | ((nr >> 12) & 0xfff00) ))
+  case "$major" in
+    4) if [ "$minor" -lt 64 ]; then printf 'tty%s' "$minor"; else printf 'ttyS%s' "$((minor - 64))"; fi ;;
+    229) printf 'hvc%s' "$minor" ;;
+    5) if [ "$minor" = 1 ]; then printf 'console'; else printf 'dev5:%s' "$minor"; fi ;;
+    136 | 137 | 138 | 139 | 140 | 141 | 142 | 143) printf 'pts/%s' "$(( (major - 136) * 256 + minor ))" ;;
+    *) printf 'dev%s:%s' "$major" "$minor" ;;
+  esac
+}
+is_console_tty() { case "$1" in tty[1-9]* | ttyS* | hvc* | console) return 0 ;; esac; return 1; }
+
+# 祖先进程里的 sshd（OpenSSH 9.8 起每个连接是 sshd-session），从近到远一行一个进程号
+sshd_ancestors() {
+  local p pid ppid comm n=0
+  p="$(proc_dir)"; pid="$(self_pid)"
+  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 64 ]; do
+    comm="$(cat "$p/$pid/comm" 2>/dev/null || true)"
+    case "$comm" in sshd | sshd-session) printf '%s\n' "$pid" ;; esac
+    ppid="$(sed 's/.*) //' "$p/$pid/stat" 2>/dev/null | awk '{print $2}')"
+    if [ "$ppid" = "$pid" ]; then break; fi
+    pid=$ppid; n=$((n + 1))
+  done
+  return 0
+}
+
+# 祖先进程里有没有 login（控制台登录是 agetty → login → shell；systemd-run、openvt 拉起来的没有）
+has_login_ancestor() {
+  local p pid ppid comm n=0
+  p="$(proc_dir)"; pid="$(self_pid)"
+  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 64 ]; do
+    comm="$(cat "$p/$pid/comm" 2>/dev/null || true)"
+    [ "$comm" = login ] && return 0
+    ppid="$(sed 's/.*) //' "$p/$pid/stat" 2>/dev/null | awk '{print $2}')"
+    if [ "$ppid" = "$pid" ]; then break; fi
+    pid=$ppid; n=$((n + 1))
+  done
+  return 1
+}
+
+# 这次 SSH 登录用的公钥指纹（只认 sshd 给这个登录名记的 Accepted publickey）；取不到打印"无"
+ssh_fingerprint() {
+  local user=$1 pid line fp=""
+  while read -r pid; do
+    line="$(ssh_auth_log "$pid" | grep -F "Accepted publickey for $user from " | tail -n 1 || true)"
+    fp="$(grep -oE 'SHA256:[A-Za-z0-9+/]{43}' <<< "$line" | tail -n 1 || true)"
+    if [ -n "$fp" ]; then break; fi
+  done < <(sshd_ancestors)
+  printf '%s' "${fp:-无}"
+}
+
+# 定时器路径（crm nightly --from-timer 用）：loginuid 没设、在系统级 crm-nightly.service 里、INVOCATION_ID 和 systemd 记的一致
+from_timer() {
+  local cg want
+  [ "$(login_uid)" = "$UNSET_UID" ] || return 1
+  [ -n "${INVOCATION_ID:-}" ] || return 1
+  cg="$(cat "$(proc_dir)/$(self_pid)/cgroup" 2>/dev/null || true)"
+  grep -qx '0::/system.slice/crm-nightly.service' <<< "$cg" || return 1
+  want="$(nightly_invocation)"
+  [ -n "$want" ] && [ "$want" = "$INVOCATION_ID" ]
+}
+
+# 允许名单：一行"<登录名> <姓名> SHA256:<公钥指纹>"，同一个登录名有几把钥匙就登记几行；# 开头是注释。
+# 指纹在自己电脑上用 ssh-keygen -lf ~/.ssh/id_ed25519.pub 看（取 SHA256: 那一段）。文件必须属于 root、别人不能写；有一行格式不对整个名单都不用。
+operators_check_file() {
+  local f bad
+  f="$(operators_path)"
+  [ -f "$f" ] || { say "没有允许名单 $f"; return 1; }
+  file_owner_ok "$f" || { say "允许名单 $f 要属于 root、别人不能写"; return 1; }
+  bad="$(awk '/^[[:space:]]*(#|$)/ { next }
+    !(NF == 3 && $1 ~ /^[a-z_][a-z0-9_.-]*$/ && $2 !~ /#/ && $3 ~ /^SHA256:[A-Za-z0-9+\/]+$/ && length($3) == 50) { print NR; exit }' "$f")"
+  [ -z "$bad" ] || { say "允许名单 $f 第 $bad 行格式不对（要是：登录名 姓名 SHA256:公钥指纹）"; return 1; }
+}
+operator_name_of() { awk -v login="$1" -v fp="$2" '/^[[:space:]]*(#|$)/ { next } $1 == login && $3 == fp { print $2; exit }' "$(operators_path)"; }
+operator_listed() { awk -v login="$1" '/^[[:space:]]*(#|$)/ { next } $1 == login { f = 1 } END { exit !f }' "$(operators_path)"; }
+
+# 取身份，设好 id_path（ssh-key / console-root / timer / unknown）id_luid id_login id_sudo id_tty id_ssh id_fp id_locked（loginuid 是否已锁定：yes / no）
+identify() {
+  local nr
+  id_luid="$(login_uid)"
+  id_sudo="${SUDO_USER:-}"
+  nr="$(tty_nr)"; id_tty="$(tty_name "${nr:-0}")"
+  id_login=""; id_fp="无"; id_ssh=0
+  if loginuid_locked; then id_locked=yes; else id_locked=no; fi
+  if [ -n "$(sshd_ancestors)" ]; then id_ssh=1; fi
+  if [[ "$id_luid" =~ ^[0-9]+$ ]] && [ "$id_luid" != "$UNSET_UID" ]; then id_login="$(uid_name "$id_luid")"; fi
+  if [ -n "$id_login" ] && [ "$id_ssh" = 1 ]; then id_fp="$(ssh_fingerprint "$id_login")"; fi
+  if from_timer; then id_path=timer
+  elif [ "$id_luid" = 0 ] && [ "$id_ssh" = 0 ] && is_console_tty "$id_tty" && has_login_ancestor; then id_path=console-root
+  elif [ "$id_fp" != 无 ]; then id_path=ssh-key
+  else id_path=unknown
+  fi
+}
+
+json_obj() { python3 -c 'import json, sys; a = sys.argv[1:]; print(json.dumps(dict(zip(a[::2], a[1::2])), ensure_ascii=False))' "$@"; }
+identity_json() { json_obj path "$id_path" loginUser "${id_login:-无}" loginUid "$id_luid" sudoUser "${id_sudo:-无}" tty "$id_tty" sshKeyFingerprint "$id_fp" loginuidLocked "$id_locked"; }
+
+# 进 crm-app 容器调内部接口（容器里用 bash 的 /dev/tcp 发请求；令牌在容器里 /tmp/crm-ops-token，只有能 docker exec 的人读得到）
+ops_call() {
+  local path=$1 body=$2 cid
+  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | head -n 1)"
+  [ -n "$cid" ] || { say "crm-app 没在跑"; return 4; }
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  printf '%s' "$body" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat); t=$(cat /tmp/crm-ops-token) || exit 9
+exec 3<>/dev/tcp/127.0.0.1/8080 || exit 9
+printf "POST %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Crm-Ops: %s\r\nContent-Length: %s\r\n\r\n%s" "$1" "$t" "${#body}" "$body" >&3
+cat <&3' _ "$path"
+}
+# 把响应（HTTP 原文）变成：第一行状态码，第二行 message
+ops_result() { python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+code = parts[1] if len(parts) > 1 else "000"
+try: msg = json.loads(body).get("message", "")
+except Exception: msg = ""
+print(code); print(msg)'; }
+
+refuse() { # 拒绝并记一条审计"拒绝·服务器命令"（crm-app 没在跑就只在屏幕上说）
+  local cmd=$1 op=$2 why=$3
+  say "拒绝：$why"
+  ops_call /internal/ops/refused "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "why": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$cmd" "$op" "$why" "$(identity_json)")" >/dev/null 2>&1 || true
+  exit 1
+}
+
+# 人手动执行的命令：SSH 公钥登录的过允许名单（登录名 + 公钥指纹都对上，--operator 要和登记的姓名一致）；控制台 root 不过名单，按 --operator 记人并发安全类提醒
+check_operator() {
+  local cmd=$1 op=$2 name
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm $cmd）"; exit 2; }
+  identify
+  [ -n "$op" ] || refuse "$cmd" "" "--operator 必填"
+  if [ -n "$id_sudo" ] && [ "$id_sudo" != "$id_login" ]; then
+    refuse "$cmd" "$op" "SUDO_USER=$id_sudo 和登录身份 ${id_login:-（取不到）} 不一致"
+  fi
+  case "$id_path" in
+    console-root)
+      # loginuid 没锁定时 root 能把自己改成 0 冒充控制台（PR #8 运维安全复审 🟡1）。加固默认不开（PR #10 🔴1），
+      # 没锁定时照 PR #8 的做法放行，但审计、安全提醒里写明"未锁定，仅记录"：这条记录不能当身份证明
+      if [ "$id_locked" = yes ]; then
+        say "控制台 root（终端 $id_tty）：不过允许名单，执行人按 --operator 记，会发安全类提醒"
+      else
+        say "控制台 root（终端 $id_tty）：loginuid 未锁定，仅记录（root 能冒充控制台，这条记录不算身份证明）；执行人按 --operator 记，会发安全类提醒"
+      fi
+      return 0 ;;
+    timer) refuse "$cmd" "$op" "定时器不能执行 $cmd" ;;
+  esac
+  [ -n "$id_login" ] || refuse "$cmd" "$op" "取不到登录身份（loginuid 没设：不是在登录会话里执行的，例如 systemd-run、cron）"
+  [ "$id_ssh" = 1 ] || refuse "$cmd" "$op" "不是 SSH 登录、也不是控制台 root（登录身份 $id_login，终端 $id_tty）"
+  [ "$id_fp" != 无 ] || refuse "$cmd" "$op" "取不到这次 SSH 登录的公钥指纹（sshd 日志里没有 $id_login 的 Accepted publickey）"
+  operators_check_file || refuse "$cmd" "$op" "允许名单不可用"
+  name="$(operator_name_of "$id_login" "$id_fp")"
+  if [ -z "$name" ]; then
+    if operator_listed "$id_login"; then refuse "$cmd" "$op" "公钥指纹 $id_fp 不是允许名单里给 $id_login 登记的"; fi
+    refuse "$cmd" "$op" "登录名 $id_login 不在允许名单里"
+  fi
+  [ "$name" = "$op" ] || refuse "$cmd" "$op" "--operator 和允许名单里 $id_login 的姓名不一致"
+}
+
+cmd_reset_2fa() {
+  local staff="" op="" reason="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --reason) reason="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      -*) say "不认识的选项 $1"; exit 2 ;;
+      *) staff=$1; shift ;;
+    esac
+  done
+  [ -n "$staff" ] || { say "用法：crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm"; exit 2; }
+  check_operator reset-2fa "$op"
+  [ -n "$reason" ] || refuse reset-2fa "$op" "--reason 必填"
+  [ "$confirm" = 1 ] || { say "这会作废员工 $staff 现有的 2FA 和全部登录，24 小时内要重新绑定。确认就加 --confirm 再执行一次"; exit 2; }
+  local out code msg
+  out="$(ops_call /internal/ops/reset-2fa "$(python3 -c 'import json, sys; print(json.dumps({"staff": sys.argv[1], "operator": sys.argv[2], "reason": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$staff" "$op" "$reason" "$(identity_json)")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" = 200 ]; then say "✓ 已重置员工 $staff 的 2FA：已作废现有登录，邮件和安全类提醒已排队；24 小时内要重新绑定"; return 0; fi
+  say "✗ 没有重置（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
+cmd_admin_init() {
+  local email="" name="" op="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --email) email="${2:-}"; shift 2 || true ;;
+      --name) name="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      *) say "不认识的参数 $1"; exit 2 ;;
+    esac
+  done
+  if [ -z "$email" ] || [ -z "$name" ]; then say "用法：crm admin-init --email <邮箱> --name <姓名> --operator <姓名> --confirm"; exit 2; fi
+  check_operator admin-init "$op"
+  [ "$confirm" = 1 ] || { say "这会给 $email 建一个\"超管\"（已邀请），并打印一次性的邀请链接（72 小时）。确认就加 --confirm 再执行一次"; exit 2; }
+  local out code msg link expires
+  out="$(ops_call /internal/ops/bootstrap-admin "$(python3 -c 'import json, sys; print(json.dumps({"email": sys.argv[1], "name": sys.argv[2], "operator": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$email" "$name" "$op" "$(identity_json)")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" != 200 ]; then
+    say "✗ 没有建（$code）：${msg:-看 docker compose -p crm logs crm-app}"
+    # 已经有在职超管：如果你自己还没激活过，说明链接被别人用掉了（PR #11 运维安全复审 🟡B）
+    if [ "$(python3 -c 'import json, sys
+try: print(json.loads(sys.stdin.read().partition("\r\n\r\n")[2]).get("code", ""))
+except Exception: print("")' <<< "$out")" = SUPER_ADMIN_EXISTS ]; then
+      say "你还没激活过却看到这条，说明链接已被别人用掉：按下面的办法停 crm，再找研发"
+      say_stop_crm
+    fi
+    exit 1
+  fi
+  { read -r link; read -r expires; } < <(python3 -c '
+import json, sys
+body = sys.stdin.read().partition("\r\n\r\n")[2]
+d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
+  say "✓ 已建首位超管（已邀请）。在你自己的浏览器里打开下面的链接，设密码、用 Authenticator 扫码绑 2FA："
+  say "  $link"
+  say "链接 $expires（服务器时间）前有效、只能用一次，谁先用它设密码、绑 2FA，谁就成为超管。"
+  say "这条链接等于超管账号的开通凭据：别复制给任何人或 AI；要截图先遮住整条链接（尤其 # 后面）。"
+  say "漏了怎么作废：在你激活之前再执行一次本命令（同一个或别的邮箱都行），所有还没激活的超管旧链接立即作废、打印新链接；"
+  say "  打开链接时提示\"已激活，请登录\"而不是你激活的，说明已被别人用掉：按下面的办法停 crm，再找研发"
+  say_stop_crm
+}
+
+# 出事时怎么停 crm（PR #11 运维安全复审 🟡B、产品复审 🟢3）：先停用 crm-deploy.timer（disable --now：服务器重启后也不起），否则它每分钟的 crm update 会马上把 crm-app、web 拉起来；
+# 再停正在跑的那次 crm-deploy.service（Type=oneshot，一次 crm update 等健康检查最长 4 分钟，跑完会再 up -d，运维安全终审 🟡C）
+say_stop_crm() {
+  say "  停 crm：sudo systemctl disable --now crm-deploy.timer && sudo systemctl stop crm-deploy.service && cd /opt/crm && sudo docker compose -p crm stop crm-app web"
+  say "  （副作用：后台打不开，自动更新也停了，服务器重启后也不会自己起来；撤销：sudo systemctl enable --now crm-deploy.timer，一分钟内自己起来）"
+}
+
+# 夜间任务链（技术方案 13.4）：只认定时器路径；人手动执行的 status / rerun 第 5 批起才有
+cmd_nightly() {
+  if [ "${1:-}" != --from-timer ] || [ $# -ne 1 ]; then
+    say "crm nightly 现在只有 --from-timer（给 crm-nightly.timer 用，不带别的参数）；status / rerun 第 5 批起才有"; exit 2
+  fi
+  identify
+  if [ "$id_path" != timer ]; then
+    say "拒绝：crm nightly --from-timer 只能由系统级 crm-nightly.service 拉起（loginuid 没设、cgroup 和 INVOCATION_ID 对得上）"
+    ops_call /internal/ops/refused "$(python3 -c 'import json, sys; print(json.dumps({"command": "nightly --from-timer", "operator": "", "why": "不是定时器拉起的", "identity": json.loads(sys.argv[1])}, ensure_ascii=False))' "$(identity_json)")" >/dev/null 2>&1 || true
+    exit 1
+  fi
+  local out code msg
+  out="$(ops_call /internal/ops/nightly "$(json_obj path timer invocationId "$INVOCATION_ID" | python3 -c 'import json, sys; print(json.dumps({"identity": json.load(sys.stdin)}))')")" || { alert "夜间任务链：调不通 crm-app"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" = 200 ]; then say "夜间任务链：完成（第 1 批没有任务）"; return 0; fi
+  alert "夜间任务链失败（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
+# 孤儿证件文件核对（第 2 轮 🟡10）：只读，不删任何文件。删不删由人看过清单再决定（项目地图"证件文件"一节）
+cmd_kyc_orphans() {
+  local out
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm kyc-orphans）"; exit 2; }
+  out="$(ops_call /internal/ops/kyc-orphans '{}')" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  printf '%s' "$out" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+code = parts[1] if len(parts) > 1 else "000"
+try: r = json.loads(body)
+except Exception: r = {}
+if code != "200":
+    print("✗ 核对失败（%s）：%s" % (code, r.get("message", "")))
+    sys.exit(1)
+print("证件目录 %s：磁盘上 %d 个文件，库里 %d 条记录（只列出，不删除）" % (r["dir"], r["filesOnDisk"], r["rowsInDb"]))
+for key, title in (("noRow", "没有库记录的文件（进程在落盘和提交之间被杀）"), ("temp", "写到一半的临时文件"),
+                   ("recent", "最近 10 分钟内写的、库里还没有（可能正在提交，先别动）"), ("missing", "库里有、磁盘上没有")):
+    items = r.get(key) or []
+    print("%s：%d 个" % (title, len(items)))
+    for name in items: print("  " + name)
+'
+}
+
+cmd_whoami() {
+  identify
+  local list name
+  say "登录身份：${id_login:-取不到}（loginuid=$id_luid；SUDO_USER=${id_sudo:-无}，只记录、不采信）"
+  say "终端：$id_tty"
+  say "SSH 公钥指纹：$id_fp"
+  case "$id_path" in
+    timer) say "路径：定时器（crm-nightly.service）" ;;
+    console-root) if [ "$id_locked" = yes ]; then say "路径：控制台 root（不过允许名单；执行 reset-2fa 会发安全类提醒）"; else say "路径：控制台 root，loginuid 未锁定，仅记录（执行 reset-2fa 放行，审计和安全提醒写明\"未锁定，仅记录\"）"; fi ;;
+    ssh-key) say "路径：SSH 公钥登录" ;;
+    *) say "路径：不认（不是 SSH 公钥登录、控制台 root 或定时器）" ;;
+  esac
+  if [ "$id_path" = ssh-key ]; then
+    if list="$(operators_check_file)"; then
+      name="$(operator_name_of "$id_login" "$id_fp")"
+      say "允许名单：${name:-没对上（要登录名和公钥指纹都对上）}"
+    else
+      say "允许名单：$list"
+    fi
+  fi
+}
+
+main() {
+  case "${1:-help}" in
+    install) shift; cmd_install "$@" ;;
+    update) shift; cmd_update "$@" ;;
+    reset-2fa) shift; cmd_reset_2fa "$@" ;;
+    admin-init) shift; cmd_admin_init "$@" ;;
+    nightly) shift; cmd_nightly "$@" ;;
+    reload-web) shift; cmd_reload_web ;;
+    whoami) shift; cmd_whoami ;;
+    kyc-orphans) shift; cmd_kyc_orphans ;;
+    help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
+    *) say "不认识的命令：$1（crm help）"; exit 2 ;;
+  esac
+}
+
+# 直接执行才跑；测试 source 本文件只拿函数
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

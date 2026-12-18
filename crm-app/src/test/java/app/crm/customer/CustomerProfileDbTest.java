@@ -1,0 +1,452 @@
+package app.crm.customer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.common.error.BizException;
+import app.crm.customer.internal.CustomerProfileService;
+import app.crm.testsupport.MutableClock;
+import app.crm.testsupport.TestClockConfig;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+
+/** B2-5：数据范围、邮箱打码、标签、跟进、分配与离职交接。 */
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-profile")
+@ActiveProfiles("test")
+@Import(TestClockConfig.class)
+class CustomerProfileDbTest {
+  /** TestClockConfig 的起点；每个用例结束拨回来 */
+  static final Instant CLOCK_START = Instant.parse("2026-12-09T08:00:00Z");
+
+  @Autowired
+  MutableClock clock;
+  @Autowired
+  CustomerProfileService service;
+  @Autowired
+  JdbcTemplate jdbc;
+
+  long allStaff;
+  long ownStaff;
+  long otherStaff;
+  long c1;
+  long c2;
+
+  @BeforeEach
+  void setUp() {
+    clean();
+    long roleAll = role("范围全部", "ALL");
+    long roleOwn = role("只看名下", "OWN");
+    allStaff = staff("all@example.test", roleAll);
+    ownStaff = staff("own@example.test", roleOwn);
+    otherStaff = staff("other@example.test", roleOwn);
+    c1 = customer("KH-T-0001", "alice@example.test", ownStaff);
+    c2 = customer("KH-T-0002", "bob@example.test", otherStaff);
+  }
+
+  @AfterEach
+  void tearDown() {
+    clock.set(CLOCK_START);
+    clean();
+  }
+
+  private void clean() {
+    jdbc.update("DELETE FROM customer_tag_link WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-T-%')");
+    jdbc.update("DELETE FROM customer_follow_up WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-T-%')");
+    jdbc.update("DELETE FROM sales_assignment_log WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-T-%')");
+    jdbc.update("DELETE FROM customer_handover");
+    jdbc.update("DELETE FROM mt_change WHERE login = 8400001");
+    jdbc.update("DELETE FROM mt_account WHERE login = 8400001");
+    jdbc.update("DELETE FROM customer WHERE customer_no LIKE 'KH-T-%'");
+    jdbc.update("DELETE FROM staff WHERE email = 'nosales@example.test'");
+    jdbc.update("DELETE FROM staff WHERE email LIKE '%@example.test' AND email IN ('all@example.test','own@example.test','other@example.test')");
+    jdbc.update("DELETE FROM role WHERE name IN ('范围全部','只看名下')");
+  }
+
+  private long role(String name, String scope) {
+    jdbc.update("INSERT INTO role (name, data_scope, builtin, status, version, created_at) VALUES (?,?,0,'ACTIVE',0,?)", name, scope, LocalDateTime.now());
+    return jdbc.queryForObject("SELECT id FROM role WHERE name = ? ORDER BY id DESC LIMIT 1", Long.class, name);
+  }
+
+  private long staff(String email, long roleId) {
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?,'ACTIVE','x',?)",
+        email, email, email.split("@")[0], roleId, LocalDateTime.now());
+    return jdbc.queryForObject("SELECT id FROM staff WHERE email = ?", Long.class, email);
+  }
+
+  private long customer(String no, String email, Long salesId) {
+    jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, sales_id, ref_source, created_at, updated_at)"
+        + " VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', ?, '自然流量', ?, ?)", no, email, email, no, salesId, LocalDateTime.now(), LocalDateTime.now());
+    return jdbc.queryForObject("SELECT id FROM customer WHERE customer_no = ?", Long.class, no);
+  }
+
+  private AdminContext ctx(long staffId, String... perms) {
+    return buildCtx(staffId, "OWN", perms);
+  }
+
+  private AdminContext buildCtx(long staffId, String scope, String... perms) {
+    return new AdminContext(staffId, "s" + staffId, "x@example.test", null, Set.of(perms), "127.0.0.1", "hash", false, scope);
+  }
+
+  @Test
+  @DisplayName("数据范围：OWN 只看名下，ALL 看全部；列表邮箱打码")
+  void scopeAndMask() {
+    var own = service.list(ctx(ownStaff, "KH-01"), null, null, null, null, 20, null);
+    assertThat(own.total()).isEqualTo(1);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> items = own.items();
+    assertThat(items.get(0).get("email")).isEqualTo("al***@example.test");
+
+    var all = service.list(buildCtx(allStaff, "ALL", "KH-01"), null, null, null, null, 20, null);
+    assertThat(all.total()).isGreaterThanOrEqualTo(2);
+
+    assertThatThrownBy(() -> service.detail(ctx(ownStaff, "KH-01"), c2))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND"));
+  }
+
+  @Test
+  @DisplayName("档案：有 KH-02 给完整邮箱，没有就打码；含标签、跟进、交易账号")
+  void detailMasking() {
+    Map<String, Object> full = service.detail(ctx(ownStaff, "KH-01", "KH-02"), c1);
+    assertThat(full.get("email")).isEqualTo("alice@example.test");
+    assertThat(full.get("followUps")).isEqualTo(List.of());
+
+    Map<String, Object> masked = service.detail(ctx(ownStaff, "KH-01"), c1);
+    assertThat(masked.get("email")).isEqualTo("al***@example.test");
+  }
+
+  @Test
+  @DisplayName("标签可加可去、重复加不报错；按标签筛列表")
+  void tags() {
+    long tag = jdbc.queryForObject("SELECT id FROM customer_tag WHERE name='重点客户'", Long.class);
+    service.addTag(ctx(ownStaff, "KH-11"), c1, List.of(tag));
+    service.addTag(ctx(ownStaff, "KH-11"), c1, List.of(tag));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_tag_link WHERE customer_id=?", Integer.class, c1)).isEqualTo(1);
+    var r = service.list(ctx(ownStaff, "KH-01"), null, null, tag, null, 20, null);
+    assertThat(r.total()).isEqualTo(1);
+    service.removeTag(ctx(ownStaff, "KH-11"), c1, tag);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_tag_link WHERE customer_id=?", Integer.class, c1)).isZero();
+  }
+
+  @Test
+  @DisplayName("跟进只追加，空内容拒；按有无跟进筛")
+  void followUp() {
+    service.addFollowUp(ctx(ownStaff, "XS-02"), c1, "  第一次电话  ");
+    assertThat(service.followUps(c1).get(0).get("content")).isEqualTo("第一次电话");
+    assertThatThrownBy(() -> service.addFollowUp(ctx(ownStaff, "XS-02"), c1, "   "))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("FOLLOW_UP_EMPTY"));
+    assertThat(service.list(ctx(ownStaff, "KH-01"), null, null, null, true, 20, null).total()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("分配销售写归属流水；离职交接整批转并记交接单")
+  void assignAndHandover() {
+    service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), otherStaff, "补分配");
+    assertThat(((Number) jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c1)).longValue()).isEqualTo(otherStaff);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id=? AND effective_to_mt5_utc IS NULL", Integer.class, c1)).isEqualTo(1);
+
+    Map<String, Object> h = service.handover(ctx(allStaff, "XS-07"), otherStaff, allStaff, "离职");
+    assertThat(h.get("customers")).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE sales_id=?", Integer.class, allStaff)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT customer_cnt FROM customer_handover ORDER BY id DESC LIMIT 1", Integer.class)).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("🟢4：客户号精确匹配，姓名只做前缀")
+  void searchIsExactOrPrefix() {
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "KH-T-0001", null, null, null, 20, null).items()).hasSize(1);
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "alice@example.test", null, null, null, 20, null).items()).isEmpty();
+    assertThat(service.list(buildCtx(allStaff, "ALL"), "ali", null, null, null, 20, null).items()).isEmpty();
+  }
+
+  /** 一个客户的销售归属段，按开始先后（effective_from 相同的按 id） */
+  private List<Map<String, Object>> segments(long customerId) {
+    return jdbc.queryForList("SELECT id, sales_id, effective_from_mt5_utc f, effective_to_mt5_utc t FROM sales_assignment_log WHERE customer_id=?"
+        + " ORDER BY effective_from_mt5_utc, id", customerId);
+  }
+
+  @Test
+  @DisplayName("🔴D：分配、再分配、离职交接后，销售归属段首尾相接（上一段的止 = 下一段的起）、不重叠，只有最后一段开着")
+  void salesSegmentsAreContinuous() {
+    service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), otherStaff, "第一次");
+    service.assign(buildCtx(allStaff, "ALL", "XS-04"), List.of(c1), ownStaff, "改回");
+    service.handover(ctx(allStaff, "XS-07"), ownStaff, allStaff, "离职");
+    List<Map<String, Object>> seg = segments(c1);
+    assertThat(seg).hasSize(3);
+    assertThat(seg.stream().map(m -> ((Number) m.get("sales_id")).longValue()).toList()).containsExactly(otherStaff, ownStaff, allStaff);
+    for (int i = 0; i < seg.size(); i++) {
+      Object f = seg.get(i).get("f");
+      Object t = seg.get(i).get("t");
+      assertThat(f).as("第 %d 段有起点", i + 1).isNotNull();
+      if (i < seg.size() - 1) {
+        assertThat(t).as("第 %d 段已关", i + 1).isNotNull();
+        assertThat(t).as("第 %d 段的止 = 第 %d 段的起（连续）", i + 1, i + 2).isEqualTo(seg.get(i + 1).get("f"));
+        assertThat(((java.time.LocalDateTime) f)).as("第 %d 段起 ≤ 止（不倒挂）", i + 1).isBeforeOrEqualTo((java.time.LocalDateTime) t);
+      } else {
+        assertThat(t).as("只有最后一段开着").isNull();
+      }
+    }
+    // 不重叠：任意两段 [f, t) 没有交集（开着的段 t 当无穷大）
+    for (int i = 0; i < seg.size(); i++) {
+      for (int j = i + 1; j < seg.size(); j++) {
+        java.time.LocalDateTime ti = (java.time.LocalDateTime) seg.get(i).get("t");
+        java.time.LocalDateTime fj = (java.time.LocalDateTime) seg.get(j).get("f");
+        assertThat(ti).as("第 %d 段和第 %d 段不重叠", i + 1, j + 1).isNotNull();
+        assertThat(ti).as("第 %d 段和第 %d 段不重叠", i + 1, j + 1).isBeforeOrEqualTo(fj);
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("🟡11：OWN 范围的人给别人名下的客户改销售 → 404（和没有这个客户一样），销售和归属段都不动")
+  void assignOutOfScopeIs404() {
+    Object before = jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c2);
+    int segs = jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id=?", Integer.class, c2);
+    assertThatThrownBy(() -> service.assign(ctx(ownStaff, "XS-04"), List.of(c2), ownStaff, "越权"))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(404);
+          assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND");
+        });
+    assertThat(jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c2)).isEqualTo(before);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id=?", Integer.class, c2)).isEqualTo(segs);
+    // 自己名下 + 别人名下一起提交：整批回滚，自己名下的那个也不动
+    assertThatThrownBy(() -> service.assign(ctx(ownStaff, "XS-04"), List.of(c1, c2), otherStaff, "夹带"))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
+    assertThat(((Number) jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c1)).longValue()).isEqualTo(ownStaff);
+  }
+  @Test
+  @DisplayName("AC-35-03：23 个客户注册时间完全相同，每页 10 条翻 3 页，合起来正好 23 个、不重复不漏；每页的总数都是 23（游标是 注册时间_id）")
+  void ac3503SameTimePaging() {
+    LocalDateTime same = LocalDateTime.of(2026, 12, 9, 11, 0, 0);
+    for (int i = 1; i <= 23; i++) {
+      String no = String.format("KH-T-P%02d", i);
+      jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, sales_id, ref_source, created_at, updated_at)"
+          + " VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', NULL, '自然流量', ?, ?)", no, no + "@example.test", no + "@example.test", no, same, same);
+    }
+    AdminContext all = buildCtx(allStaff, "ALL", "KH-01");
+    java.util.LinkedHashSet<Object> seen = new java.util.LinkedHashSet<>();
+    String after = null;
+    int pages = 0;
+    do {
+      var page = service.list(all, "KH-T-P", null, null, null, null, null, 10, after);
+      assertThat(page.total()).as("第 %d 页的总数", pages + 1).isEqualTo(23);
+      for (Map<String, Object> m : page.items()) assertThat(seen.add(m.get("id"))).as("不重复：%s", m.get("customerNo")).isTrue();
+      after = page.next();
+      pages++;
+    } while (after != null && pages < 5);
+    assertThat(pages).isEqualTo(3);
+    assertThat(seen).hasSize(23);
+  }
+
+  @Test
+  @DisplayName("AC-35-04：只看名下的销售打开客户列表只列自己名下的、总数也只算自己的；按姓名搜别人名下的客户搜不到")
+  void ac3504OwnScopeListAndSearch() {
+    var own = service.list(ctx(ownStaff, "KH-01"), null, null, null, null, 20, null);
+    assertThat(own.total()).isEqualTo(1);
+    assertThat(own.items()).extracting(m -> m.get("id")).containsExactly(c1);
+    assertThat(service.list(ctx(ownStaff, "KH-01"), "KH-T-0002", null, null, null, 20, null).items()).isEmpty();
+    assertThat(service.list(ctx(ownStaff, "KH-01"), "KH-T-0002", null, null, null, 20, null).total()).isZero();
+    // 同一个搜索，范围全部的人搜得到（证明不是关键字本身搜不到）
+    assertThat(service.list(buildCtx(allStaff, "ALL", "KH-01"), "KH-T-0002", null, null, null, 20, null).items()).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("AC-35-07：给 3 个客户打同一个标签（其中 1 个已被禁用）都成功，审计每人 1 条\"打标签\"")
+  void ac3507TagIncludesDisabled() {
+    long c3 = customer("KH-T-0003", "carol@example.test", ownStaff);
+    jdbc.update("UPDATE customer SET status = 'DISABLED' WHERE id = ?", c3);
+    long tag = jdbc.queryForObject("SELECT id FROM customer_tag WHERE name='重点客户'", Long.class);
+    AdminContext cs = buildCtx(allStaff, "ALL", "KH-11");
+    for (long id : List.of(c1, c2, c3)) service.addTag(cs, id, List.of(tag));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_tag_link WHERE tag_id = ? AND customer_id IN (?,?,?)", Integer.class, tag, c1, c2, c3))
+        .isEqualTo(3);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'customer' AND action = '打标签' AND object_id IN (?,?,?)",
+        Integer.class, String.valueOf(c1), String.valueOf(c2), String.valueOf(c3))).isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("后台第 2 批页面：列表按销售筛、只看待分配池；行里带销售名；分配后统计卡已认证人数按筛选算")
+  void listFiltersForPages() {
+    long pool = customer("KH-T-0004", "dave@example.test", null);
+    AdminContext all = buildCtx(allStaff, "ALL", "KH-01");
+    var bySales = service.list(all, "KH-T-", null, null, null, ownStaff, null, 20, null);
+    assertThat(bySales.items()).extracting(m -> m.get("id")).containsExactly(c1);
+    assertThat(bySales.items().get(0).get("salesName")).isEqualTo("own");
+    var unassigned = service.list(all, "KH-T-", null, null, null, null, true, 20, null);
+    assertThat(unassigned.items()).extracting(m -> m.get("id")).containsExactly(pool);
+    assertThat(unassigned.stats().get("verified")).isEqualTo(0);
+    jdbc.update("UPDATE customer SET kyc_verified_at = ? WHERE id = ?", LocalDateTime.now(), pool);
+    assertThat(service.list(all, "KH-T-", null, null, null, null, true, 20, null).stats().get("verified")).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("后台第 2 批页面：销售下拉列出名下有客户的员工（含已禁用），不列既不是销售角色、名下也没客户的员工")
+  void salesOptions() {
+    long nobody = staff("nosales@example.test", jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, allStaff));
+    jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE id = ?", otherStaff);
+    List<Map<String, Object>> opts = service.salesOptions();
+    assertThat(opts).extracting(m -> m.get("id")).contains(ownStaff, otherStaff).doesNotContain(nobody, allStaff);
+    assertThat(opts).filteredOn(m -> m.get("id").equals(otherStaff)).singleElement().extracting(m -> m.get("status")).isEqualTo("DISABLED");
+  }
+  private Long salesOf(long customerId) {
+    Object v = jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, customerId);
+    return v == null ? null : ((Number) v).longValue();
+  }
+
+  @Test
+  @DisplayName("AC-35-05：列表按\"已认证\"筛——verified=true 只列认证过的、false 只列没认证的，总数跟着筛")
+  void ac3505VerifiedFilter() {
+    jdbc.update("UPDATE customer SET kyc_verified_at = ? WHERE id = ?", LocalDateTime.now(), c1);
+    AdminContext all = buildCtx(allStaff, "ALL", "KH-01");
+    var yes = service.list(all, "KH-T-", null, null, null, null, null, true, 20, null);
+    assertThat(yes.items()).extracting(m -> m.get("id")).containsExactly(c1);
+    assertThat(yes.total()).isEqualTo(1);
+    var no = service.list(all, "KH-T-", null, null, null, null, null, false, 20, null);
+    assertThat(no.items()).extracting(m -> m.get("id")).containsExactly(c2);
+    assertThat(service.list(all, "KH-T-", null, null, null, null, null, null, 20, null).total()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("AC-12-56：批量改销售 2 个客户，两段新归属的生效时刻完全相同（= 整批取的那一次当前时间），旧段的止也是这一刻")
+  void ac1256BatchSameEffectiveTime() {
+    AdminContext all = buildCtx(allStaff, "ALL", "XS-04");
+    service.assign(all, List.of(c1), otherStaff, "先各有一段");
+    service.assign(all, List.of(c2), ownStaff, "先各有一段");
+    clock.set(Instant.parse("2026-12-09T08:00:05Z"));
+    service.assign(all, List.of(c1, c2), allStaff, "批量");
+    List<Object> from = jdbc.queryForList("SELECT effective_from_mt5_utc FROM sales_assignment_log WHERE customer_id IN (?,?) AND effective_to_mt5_utc IS NULL",
+        Object.class, c1, c2);
+    assertThat(from).hasSize(2);
+    assertThat(from.get(0)).isEqualTo(from.get(1));
+    assertThat(from.get(0)).isEqualTo(LocalDateTime.parse("2026-12-09T08:00:05"));
+    List<Object> to = jdbc.queryForList("SELECT effective_to_mt5_utc FROM sales_assignment_log WHERE customer_id IN (?,?) AND effective_to_mt5_utc IS NOT NULL",
+        Object.class, c1, c2);
+    assertThat(to).hasSize(2).allSatisfy(t -> assertThat(t).isEqualTo(from.get(0)));
+  }
+
+  @Test
+  @DisplayName("AC-12-60：页面打开时看到的销售（expectedSales）和库里现在的对不上 → 409 SALES_CHANGED\"客户销售已变，请刷新\"，整批一个都不改、不补段；对得上照常改")
+  void ac1260ConcurrentChangeRejected() {
+    AdminContext all = buildCtx(allStaff, "ALL", "XS-04");
+    // 别人刚把 c2 从 otherStaff 改给了 ownStaff，我这边页面还以为是 otherStaff
+    service.assign(all, List.of(c2), ownStaff, "别人先改");
+    int segs = jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id IN (?,?)", Integer.class, c1, c2);
+    Map<Long, Long> seen = new java.util.HashMap<>();
+    seen.put(c1, ownStaff);
+    seen.put(c2, otherStaff);
+    assertThatThrownBy(() -> service.assign(all, List.of(c1, c2), allStaff, "我也改", seen))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(409);
+          assertThat(e.code()).isEqualTo("SALES_CHANGED");
+          assertThat(e.getMessage()).isEqualTo("客户销售已变，请刷新");
+        });
+    assertThat(salesOf(c1)).isEqualTo(ownStaff);
+    assertThat(salesOf(c2)).isEqualTo(ownStaff);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_assignment_log WHERE customer_id IN (?,?)", Integer.class, c1, c2)).isEqualTo(segs);
+    seen.put(c2, ownStaff);
+    assertThat(service.assign(all, List.of(c1, c2), allStaff, "刷新后再改", seen).get("changed")).isEqualTo(2);
+    assertThat(salesOf(c1)).isEqualTo(allStaff);
+    // 待分配池（改前销售为空）也能核对：expected = null
+    long pool = customer("KH-T-0005", "eve@example.test", null);
+    Map<Long, Long> poolSeen = new java.util.HashMap<>();
+    poolSeen.put(pool, null);
+    assertThat(service.assign(all, List.of(pool), ownStaff, "从池里分", poolSeen).get("changed")).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-12-51、AC-12-52、AC-12-53、AC-12-54：夏令时结束那天服务器 08:00～08:59（两遍都算）分配、批量改销售、离职交接都 409 DST_SWITCHING，不改不补段；销售下拉和交接清单告诉页面要置灰")
+  void ac1251DstFreeze() {
+    AdminContext all = buildCtx(allStaff, "ALL", "XS-04");
+    for (String t : List.of("2026-11-01T05:00:00Z", "2026-11-01T06:59:59Z")) {
+      clock.set(Instant.parse(t));
+      assertThatThrownBy(() -> service.assign(all, List.of(c1), otherStaff, "分配"))
+          .as(t).isInstanceOfSatisfying(BizException.class, e -> {
+            assertThat(e.status()).isEqualTo(409);
+            assertThat(e.code()).isEqualTo("DST_SWITCHING");
+          });
+      assertThatThrownBy(() -> service.handover(ctx(allStaff, "XS-07"), otherStaff, allStaff, "离职"))
+          .as(t).isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("DST_SWITCHING"));
+      assertThat(service.dstFreeze()).isTrue();
+      assertThat(service.handoverPreview(otherStaff).get("dstFreeze")).isEqualTo(true);
+    }
+    assertThat(salesOf(c1)).isEqualTo(ownStaff);
+    assertThat(salesOf(c2)).isEqualTo(otherStaff);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_handover", Integer.class)).isZero();
+  }
+
+  @Test
+  @DisplayName("AC-12-55：冻结的那一小时写跟进照常；07:59:59 和 09:00:00 分配照常")
+  void ac1255FollowUpAllowedAndEdges() {
+    clock.set(Instant.parse("2026-11-01T05:30:00Z"));
+    service.addFollowUp(ctx(ownStaff, "XS-02"), c1, "切换时打的电话");
+    assertThat(service.followUps(c1)).hasSize(1);
+    AdminContext all = buildCtx(allStaff, "ALL", "XS-04");
+    clock.set(Instant.parse("2026-11-01T04:59:59Z"));
+    assertThat(service.dstFreeze()).isFalse();
+    service.assign(all, List.of(c1), otherStaff, "07:59:59");
+    clock.set(Instant.parse("2026-11-01T07:00:00Z"));
+    service.assign(all, List.of(c1), ownStaff, "09:00:00");
+    assertThat(salesOf(c1)).isEqualTo(ownStaff);
+  }
+
+  @Test
+  @DisplayName("AC-12-54（部分）：离职交接前的核对清单列出名下客户数；IB 数、未完成跟进数库里还没有列，回 null")
+  void ac1254HandoverPreview() {
+    customer("KH-T-0006", "frank@example.test", otherStaff);
+    Map<String, Object> m = service.handoverPreview(otherStaff);
+    assertThat(m.get("customers")).isEqualTo(2);
+    assertThat(m.get("ibs")).isNull();
+    assertThat(m.get("openFollowUps")).isNull();
+    assertThat(m.get("dstFreeze")).isEqualTo(false);
+  }
+
+  @Test
+  @DisplayName("AC-31-02（审计部分）：只看名下的销售打开别人名下客户的档案 → 404，记一条\"越权访问\"（账号与权限，带接口、不在数据范围）；打开不存在的客户 404 但不记")
+  void ac3102OutOfScopeAudited() {
+    String q = "SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND object_type = 'customer' AND object_id = ?";
+    assertThatThrownBy(() -> service.detail(ctx(ownStaff, "KH-01"), c2))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
+    assertThat(jdbc.queryForObject(q, Integer.class, String.valueOf(c2))).isEqualTo(1);
+    Map<String, Object> row = jdbc.queryForMap("SELECT category, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.why')) why FROM audit_log"
+        + " WHERE action = '越权访问' AND object_type = 'customer' AND object_id = ?", String.valueOf(c2));
+    assertThat(row.get("category")).isEqualTo("账号与权限");
+    assertThat(row.get("why")).isEqualTo("不在数据范围");
+    long missing = c2 + 1_000_000;
+    assertThatThrownBy(() -> service.detail(ctx(ownStaff, "KH-01"), missing)).isInstanceOf(BizException.class);
+    assertThat(jdbc.queryForObject(q, Integer.class, String.valueOf(missing))).isZero();
+    // 自己名下的照常打开，不记
+    service.detail(ctx(ownStaff, "KH-01"), c1);
+    assertThat(jdbc.queryForObject(q, Integer.class, String.valueOf(c1))).isZero();
+  }
+  @Test
+  @DisplayName("AC-15-02（后端）：档案带近 30 天 MT5 侧直接改了这位客户账号的记录（source = MT5，最新在前）；本方操作（CRM）和 30 天前的不带")
+  void ac1502Mt5ChangesInDetail() {
+    LocalDateTime now = LocalDateTime.parse("2026-12-09T08:00:00");
+    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (8400001,?,'real\\\\std',100,0,0,'ACTIVE',?)",
+        c1, now);
+    String ins = "INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES (?,8400001,?,?,?,?,'MEDIUM','NEW',?)";
+    jdbc.update(ins, "LEVERAGE", "leverage", "100", "500", "MT5", now.minusDays(1));
+    jdbc.update(ins, "GROUP", "group", "real\\a", "real\\b", "MT5", now.minusHours(1));
+    jdbc.update(ins, "LEVERAGE", "leverage", "500", "200", "CRM", now.minusHours(2));
+    jdbc.update(ins, "LEVERAGE", "leverage", "50", "100", "MT5", now.minusDays(31));
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> chg = (List<Map<String, Object>>) service.detail(ctx(ownStaff, "KH-01"), c1).get("mt5Changes");
+    assertThat(chg).extracting(m -> m.get("kind")).containsExactly("GROUP", "LEVERAGE");
+    assertThat(chg.get(1)).containsEntry("login", 8_400_001L).containsEntry("before", "100").containsEntry("after", "500");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> other = (List<Map<String, Object>>) service.detail(buildCtx(allStaff, "ALL", "KH-01"), c2).get("mt5Changes");
+    assertThat(other).isEmpty();
+  }
+}

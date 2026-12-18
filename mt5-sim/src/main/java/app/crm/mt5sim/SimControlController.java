@@ -29,13 +29,21 @@ public class SimControlController {
   private final Faults faults;
   private final ServerClock clock;
   private final Session session;
+  private final SmtpMock smtp;
 
-  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock, Session session) {
+  public SimControlController(Mt5Sim sim, EventHub events, Faults faults, ServerClock clock, Session session, SmtpMock smtp) {
+    this.smtp = smtp;
     this.sim = sim;
     this.events = events;
     this.faults = faults;
     this.clock = clock;
     this.session = session;
+  }
+
+  /** 到现在为止回过几次推断标记（只增不减）：{count}。e2e 在每个用例前后各读一次（见 e2e/tests/fixtures.ts）。 */
+  @GetMapping("/inferred-hits")
+  public Map<String, Object> inferredHits() {
+    return WebApiController.ok(Map.of("count", MarkerFilter.inferredHits()));
   }
 
   /** 会话状态：{valid, handshakes}（handshakes = 成功握手的次数，联调测试用它断言"确实重新握手了"）。 */
@@ -85,7 +93,7 @@ public class SimControlController {
   public Map<String, Object> adminBalance(@RequestBody Map<String, Object> b) {
     Object c = b.getOrDefault("comment", "manual");
     return WebApiController.ok(sim.balance(num(b, "login").longValue(), Model.DEAL_BALANCE, num(b, "amount").doubleValue(),
-        c.toString(), false, "manager"));
+        c.toString(), false, "manager", lng(b, "visibleAfterSeconds")));
   }
 
   /** MT5 后台直接改组 / 杠杆 / 备注（不经过 crm）：{login, group?, leverage?, comment?} */
@@ -216,13 +224,30 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 清空全部数据、异常、推送登记、会话状态，时钟回到系统时间。 */
+  /** 假邮箱收到的信（见 SmtpMock）：{port, mails:[{id, from, to, subject, text}]}；to = 只看发给这个地址的。原文不返回。 */
+  @GetMapping("/mails")
+  public Map<String, Object> mails(@RequestParam(required = false) String to) {
+    var list = smtp.list(to).stream()
+        .map(m -> Map.<String, Object>of("id", m.id(), "from", m.from(), "to", m.to(), "subject", m.subject(), "text", m.text()))
+        .toList();
+    return WebApiController.ok(Map.of("port", smtp.port(), "mails", list));
+  }
+
+  /** 清空假邮箱。 */
+  @DeleteMapping("/mails")
+  public Map<String, Object> clearMails() {
+    smtp.clear();
+    return WebApiController.ok(null);
+  }
+
+  /** 清空全部数据、异常、推送登记、会话状态、假邮箱，时钟回到系统时间。 */
   @PostMapping("/reset")
   public Map<String, Object> reset() {
     sim.reset();
     events.reset();
     faults.clear();
     session.reset();
+    smtp.clear();
     clock.useSystem();
     return WebApiController.ok(null);
   }

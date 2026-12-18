@@ -1,8 +1,62 @@
 # 测试 profile：连本机或 CI 服务容器里的 MySQL（库名 crm_test），不连任何外部服务。
 spring:
   datasource:
-    url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm_test?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
-    username: ${CRM_DB_USER:root}
+    url: ${CRM_DB_URL:jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
+    # 运行账号和迁移账号分开（和服务器一样）：CI 的 backend job 先用 root 建好这两个账号，本机照 CI 那一步建
+    username: ${CRM_DB_USER:crm_app}
     password: ${CRM_DB_PASSWORD:}
+    hikari:
+      # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）
+      maximum-pool-size: 5
+      minimum-idle: 0
+      idle-timeout: 10000
+  flyway:
+    user: ${CRM_DB_MIGRATE_USER:crm_migrate}
+    password: ${CRM_DB_MIGRATE_PASSWORD:}
+  data:
+    redis:
+      host: ${CRM_REDIS_HOST:127.0.0.1}
+  # 测试里的邮件发到 FakeSmtp（测试代码里的 SMTP 模拟，端口由用例填）：不认证、不加密
+  mail:
+    host: 127.0.0.1
+    port: 1
+    properties:
+      mail.smtp.auth: false
+      mail.smtp.ssl.enable: false
+crm:
+  db:
+    app-user: ${CRM_DB_USER:crm_app}
+  mail:
+    # 发送任务不自己跑（每个用例手动 flush，结果确定）
+    poll-ms: 3600000
+    # 第一轮也不自己跑（以前写死 5 秒：上下文起来 5 秒后后台发一轮，和用例手动 flush 抢信，PR #15 测试审查 🟡4）
+    initial-delay-ms: 3600000
+  approval:
+    # 审批单定时释放不自己跑（用例手动调 ApprovalCenter.releaseExpired，结果确定）
+    release-poll-ms: 3600000
+    release-initial-delay-ms: 3600000
+  admin:
+    # "越权·★"补记不自己跑（用例手动调 StarRefusalAudit.flushExpired / flushAll，结果确定）
+    star-audit-flush-ms: 3600000
+  mt:
+    # MT5 开户 / 改杠杆的恢复扫描不自己跑（用例手动调 MtOpenService.markStale / recheckUnknown、MtLeverageService.scanStale，结果确定）；
+    # 主配置是启动 30 秒后第一轮（MtOpenJob、MtLeverageJob），接线由 MtRecoveryJobsTest 核对
+    open-scan-initial-delay-ms: 3600000
+    leverage-scan-initial-delay-ms: 3600000
+  security-alert-emails: alert1@example.test, alert2@example.test
+  # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
+  doc:
+    keys: v1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=,v2:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    current-key: 2
+    hmac-key: AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=
+  kyc:
+    dir: ${java.io.tmpdir}/crm-kyc-test
+  # 不接受注册的国家 / 地区：K-8 名单（方案第 4 版 D15，B1 起和 CI e2e、测试服 .env 用同一串；SY 改成 MM）。只给 crm-app 的单元 / 接口测试用——
+  # AC-01-55、KYC 的居住国家 / 国籍用例要有被拒的国家才测得到。清单是规格占位（美国、欧盟 / 欧洲经济区、FATF 高风险），不是合规结论。
+  # application.yml、compose、crm install 的 .env 模板仍默认空：生产由 ProductionGuard 要求必须填；测试服 .env 填这串（项目地图"部署"一节）。
+  registration:
+    excluded-countries: US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM
+  ops:
+    token-file: ${java.io.tmpdir}/crm-ops-token-test
 server:
   port: 0

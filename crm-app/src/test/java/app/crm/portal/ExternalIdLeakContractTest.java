@@ -1,0 +1,568 @@
+package app.crm.portal;
+
+import app.crm.kyc.internal.KycTestHooks;
+import app.crm.kyc.api.Kyc;
+import app.crm.kyc.KycSamples;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.Customers;
+import app.crm.notify.api.TemplateKey;
+import jakarta.servlet.http.Cookie;
+import java.lang.reflect.RecordComponent;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.MethodParameter;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+
+/**
+ * 编号泄露契约测试（C162；PR-③ 方案 6.3.3；B0 建骨架，B1、B2 扩）。
+ *
+ * <p>造三个客户（IB、走 IB 推广链接注册的 A、自然注册的 B），把门户的<b>每一个</b>接口都调一遍（每个至少一次正常、一次出错），
+ * 再扫全部响应正文（按文本整段扫；能按 JSON 解析的再扫键名，顶层是数组也扫）、<b>所有</b>响应头（名字和值）、发给这三人的邮件和站内信。
+ * 出现下面任何一种就红（扫描逻辑在 {@link LeakScan}，审查的绕过写法逐条写成了反例，见 LeakScanTest）：
+ * <ol>
+ *   <li>JSON 键名、响应头名像内部 id：不分大小写以 id / ids 结尾（{@code customerId}、{@code ownerSalesID}、{@code customer_id}）；
+ *       {@code traceId} 键和 {@code X-Trace-Id} 头例外，但值必须是随机 32 位十六进制；</li>
+ *   <li>"类型-日期-序号"格式的编号（旧客户号 {@code KH-261209-000001}、所有 DocNo 单号），不分大小写、分隔符可以是连字符 / 空白 / 不写——看两个就能推出量；</li>
+ *   <li>不是本人的客户号：比对前把文本规范化（全角折半角、转大写、去掉一切非字母数字），小写、连字符或空格分段的写法都认。</li>
+ * </ol>
+ * 门户接口清单从 Spring 的路由表里取：新加的 {@code /api/portal/**} 接口没写进这里的调用就红；<b>没写 HTTP 方法的门户接口直接红</b>
+ * （什么方法都接，清单查不全；PR #31 审查 🟡1）；<b>门户路径上不许有函数式路由</b>（{@code RouterFunction} 不在注解路由表里，B1 核对 🟡1，{@link #门户没有函数式路由}）。
+ *
+ * <p><b>已知还没修的</b>（{@link #PENDING}）：方案里排在 B2 修（B1 的 4 行已修好删掉）。规则是<b>只许删、不许加</b>（项目地图约定第 38 条；要加须按底线 6 报 Amos）：
+ * <ul>
+ *   <li>它们必须仍然出现，修掉以后这里也会红，逼着把那一行删掉；</li>
+ *   <li>PENDING 的键和 {@link #BASELINE} <b>完全一样</b>（B1 核对 🟡3：修好的从两边一起删，删掉的不能再从 PENDING 加回来）；BASELINE 写死在这里，
+ *       只能变少——{@code scripts/check-leak-baseline.mjs} 拿它和 staging 上的比，多一行、或两者不一致就红（CI basic）。</li>
+ * </ul>
+ * 不是放宽：B0 之前没有这条测试。
+ *
+ * <p>"客户号不当凭证"那条（{@link #客户号不当凭证}）是<b>启发式检查</b>（PR #31 审查 🟡6），只看名字。查不到的写法：
+ * 参数或字段叫 {@code no}、{@code number}、{@code code}、{@code ref} 之类不带 customerNo 的名字；用 {@code Map}、{@code JsonNode}、{@code String}
+ * 接整个请求体再自己取；用普通类（不是 record）或嵌套 record 接请求体；从请求头、Cookie、路径片段里取（{@code @PathVariable} 只在名字带 customerNo 时认得出）。
+ * 这些靠审查。
+ */
+class ExternalIdLeakContractTest extends PortalTestSupport {
+  @Autowired
+  app.crm.kyc.internal.KycService kycService;
+
+  /**
+   * 基线：B0 合并时已知没修的全部问题。<b>只许删行、不许加行、不许改字</b>（check-leak-baseline 拿它和 staging 上的比；
+   * 只许写字符串字面量）。由谁删见 PENDING 和项目索引待办。
+   */
+  static final Set<String> BASELINE = Set.of();
+
+  /** 方案已排期的已知问题：键 → 在哪个 PR 修。键和 BASELINE 完全一样（只许两边一起删） */
+  static final Map<String, String> PENDING = Map.of();
+
+  @Autowired
+  @Qualifier("requestMappingHandlerMapping")
+  RequestMappingHandlerMapping mappings;
+
+  /** 记下来的响应：调用名（方法 + 路径）、属于谁（本人客户 id，没有就 null）、是不是出错的那次调用、响应 */
+  record Call(String endpoint, Long self, boolean errorCase, MockHttpServletResponse res) {}
+
+  final List<Call> calls = new ArrayList<>();
+
+  /** 正常调用 */
+  ResultActions call(String endpoint, Long self, ResultActions a) throws Exception {
+    calls.add(new Call(endpoint, self, false, a.andReturn().getResponse()));
+    return a;
+  }
+
+  /** 出错的调用（4xx、{@code ok:false}，或没有会话）：错误回应里也不能带编号 */
+  ResultActions err(String endpoint, Long self, ResultActions a) throws Exception {
+    calls.add(new Call(endpoint, self, true, a.andReturn().getResponse()));
+    return a;
+  }
+
+  Map<String, Object> reg(String email, String code) {
+    Map<String, Object> m = new HashMap<>();
+    m.put("email", email);
+    m.put("code", code);
+    m.put("password", PASSWORD);
+    m.put("country", "TH");
+    m.put("name", "编号契约");
+    m.put("terms", true);
+    m.put("risk", true);
+    return m;
+  }
+
+  long idOf(String email) {
+    return jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, email.toLowerCase(Locale.ROOT));
+  }
+
+  String noOf(long id) {
+    return jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, id);
+  }
+
+  /** 某个 MT5 账号"改 MT5 主密码 / 只读密码"的审计条数（result 不为空时只数这个结果的） */
+  /** 这个客户的划转单（钱包 → MT5、MT5 → 钱包）张数：被拒的划转请求不该建单（B3-5 登记） */
+  long transfersOf(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type IN ('WALLET_TO_MT5', 'MT5_TO_WALLET')", Long.class, customerId);
+  }
+
+  /** 这个客户的互转单（父单 + 子单）张数：被拒的互转请求不该建单（B3-6 登记） */
+  long accountTransfersOf(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type IN ('TRANSFER_PARENT', 'TRANSFER_CHILD')", Long.class, customerId);
+  }
+
+  long mtPasswordAudits(long login, String result) {
+    String sql = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_account' AND object_id = ? AND action IN ('改 MT5 主密码', '改 MT5 只读密码')";
+    if (result == null) return jdbc.queryForObject(sql, Long.class, String.valueOf(login));
+    return jdbc.queryForObject(sql + " AND JSON_UNQUOTE(JSON_EXTRACT(after_json, '$.result')) = ?", Long.class, String.valueOf(login), result);
+  }
+
+  @Test
+  @DisplayName("C162 B0 编号泄露契约：门户每个接口（正常 + 出错）、响应头、邮件、站内信里没有内部 id、日期序号编号、别人的客户号")
+  void 对外不出现可推算的编号() throws Exception {
+    // IB（已认证客户 + IB 节点）
+    String ibEmail = uniqueEmail("leak-ib");
+    long ib = seedVerifiedCustomer(ibEmail, PASSWORD, "TH", LocalDateTime.parse("2026-01-01T00:00:00"));
+    String promo = "IB" + String.format("%08X", Math.abs(System.nanoTime() % 0xFFFFFFFFL));
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at) VALUES (?, NULL, 1, ?, 'ACTIVE',"
+        + " UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", ib, promo);
+
+    // 推广链接落地：有效码写 Cookie，无效码 {ok:false}
+    var landing = call("GET /api/portal/auth/promo", null, getAs("/api/portal/auth/promo?code=" + promo)).andExpect(status().isOk());
+    Cookie promoCookie = landing.andReturn().getResponse().getCookie("crm_promo");
+    assertThat(promoCookie).isNotNull();
+    err("GET /api/portal/auth/promo", null, getAs("/api/portal/auth/promo?code=IBNOTEXIST1"));
+
+    // B1：推荐人（有效 Cookie 回打码名，失效的回空）、注册页常量（Accept 不对 406 当出错那次）
+    call("GET /api/portal/auth/referrer", null, getAs("/api/portal/auth/referrer", promoCookie)).andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.promoCode").value(promo));
+    err("GET /api/portal/auth/referrer", null, getAs("/api/portal/auth/referrer", new Cookie("crm_promo", "0".repeat(64)))).andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.referrer").isEmpty());
+    call("GET /api/portal/auth/config", null, getAs("/api/portal/auth/config")).andExpect(status().isOk());
+    err("GET /api/portal/auth/config", null, mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/portal/auth/config")
+        .accept(org.springframework.http.MediaType.IMAGE_PNG))).andExpect(status().isNotAcceptable());
+
+    // A：走推广链接注册（先一次错码，再成功）
+    String aEmail = uniqueEmail("leak-a");
+    err("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", "not-an-email", "purpose", "register")))
+        .andExpect(status().isBadRequest());
+    assertThat(mailsTo("not-an-email")).as("邮箱不对：没发信").isEmpty();
+    err("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", aEmail, "purpose", "register", "country", "KP")))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_email_code WHERE email_lc = ?", Integer.class, aEmail.toLowerCase(Locale.ROOT)))
+        .as("不接受的国家：没建验证码记录").isZero();
+    call("POST /api/portal/auth/code", null, postJson("/api/portal/auth/code", Map.of("email", aEmail, "purpose", "register", "country", "TH")))
+        .andExpect(status().isOk());
+    String aCode = codeSentTo(aEmail);
+    String wrong = aCode.equals("000000") ? "111111" : "000000";
+    err("POST /api/portal/auth/register", null, postJson("/api/portal/auth/register", reg(aEmail, wrong), promoCookie)).andExpect(status().isBadRequest());
+    Map<String, Object> badVia = reg(aEmail, aCode);
+    badVia.put("promoVia", "ib");
+    err("POST /api/portal/auth/register", null, postJson("/api/portal/auth/register", badVia, promoCookie)).andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE email_lc = ?", Integer.class, aEmail.toLowerCase(Locale.ROOT))).as("promoVia 不对：没建客户")
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE email_lc = ?", Integer.class, aEmail.toLowerCase(Locale.ROOT))).as("错码：没建客户").isZero();
+    var regA = postJson("/api/portal/auth/register", reg(aEmail, aCode), promoCookie).andExpect(status().isOk());
+    long a = idOf(aEmail);
+    call("POST /api/portal/auth/register", a, regA);
+    Cookie sessionA = regA.andReturn().getResponse().getCookie("crm_portal");
+
+    // B：自然注册（另一个客户，A 的响应里不能出现 B 的号，反之亦然）
+    String bEmail = uniqueEmail("leak-b");
+    postJson("/api/portal/auth/code", Map.of("email", bEmail, "purpose", "register")).andExpect(status().isOk());
+    var regB = postJson("/api/portal/auth/register", reg(bEmail, codeSentTo(bEmail))).andExpect(status().isOk());
+    long b = idOf(bEmail);
+    call("POST /api/portal/auth/register", b, regB);
+    Cookie sessionB = regB.andReturn().getResponse().getCookie("crm_portal");
+
+    // 会话类
+    call("GET /api/portal/auth/me", a, getAs("/api/portal/auth/me", sessionA)).andExpect(status().isOk());
+    call("GET /api/portal/auth/me", b, getAs("/api/portal/auth/me", sessionB)).andExpect(status().isOk());
+    err("GET /api/portal/auth/me", null, getAs("/api/portal/auth/me")).andExpect(status().isUnauthorized());
+    call("POST /api/portal/auth/lang", a, postJson("/api/portal/auth/lang", Map.of("lang", "en"), sessionA)).andExpect(status().isOk());
+    err("POST /api/portal/auth/lang", a, postJson("/api/portal/auth/lang", Map.of("lang", "fr"), sessionA)).andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT portal_lang FROM customer WHERE id = ?", String.class, a)).as("语言不对：没改").isEqualTo("en");
+    err("POST /api/portal/auth/lang", null, postJson("/api/portal/auth/lang", Map.of("lang", "zh"))).andExpect(status().isUnauthorized());
+    assertThat(jdbc.queryForObject("SELECT portal_lang FROM customer WHERE id = ?", String.class, a)).as("没登录：没改").isEqualTo("en");
+    call("GET /api/portal/auth/me", a, getAs("/api/portal/auth/me", sessionA)).andExpect(status().isOk());
+    call("GET /api/portal/auth/session", a, getAs("/api/portal/auth/session", sessionA)).andExpect(status().isNoContent());
+    err("GET /api/portal/auth/session", null, getAs("/api/portal/auth/session")).andExpect(status().isUnauthorized());
+
+    // KYC
+    call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk());
+    err("GET /api/portal/kyc", null, getAs("/api/portal/kyc")).andExpect(status().isUnauthorized());
+    Map<String, String> params = new HashMap<>();
+    params.put("docType", "ID_CARD");
+    params.put("docNo", "110101199001017788");
+    params.put("expiry", "2030-12-31");
+    params.put("birthDate", "1990-01-01");
+    params.put("country", "TH");
+    params.put("nationality", "TH");
+    params.put("fullName", KycSamples.NAME);
+    params.put("address", KycSamples.ADDRESS);
+    params.put("phone", KycSamples.PHONE);
+    params.put("terms", Kyc.AGREEMENTS.get("TERMS"));
+    params.put("risk", Kyc.AGREEMENTS.get("RISK"));
+    Map<String, MockMultipartFile> uploads = Map.of(
+        "front", new MockMultipartFile("front", "front.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2, 3}),
+        "back", new MockMultipartFile("back", "back.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 4, 5, 6}),
+        "selfie", new MockMultipartFile("selfie", "selfie.jpg", "image/jpeg", KycSamples.jpeg(16)),
+        "addressProof", new MockMultipartFile("addressProof", "addr.jpg", "image/jpeg", KycSamples.jpeg(24)));
+    Map<String, String> bad = new HashMap<>(params);
+    bad.put("birthDate", "2020-01-01");
+    err("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", bad, uploads, sessionA)).andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Integer.class, a)).as("未满 18：没建 KYC 单").isZero();
+    call("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", params, uploads, sessionA)).andExpect(status().isOk());
+    call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk());
+    // B2：驳回（站内信、邮件带后端生成的中英总原因）→ 门户看驳回项 → 补件（传了没被驳回的项 400、只传被驳回的 200）→ 再看
+    long appA = jdbc.queryForObject("SELECT id FROM kyc_application WHERE customer_id = ? ORDER BY id DESC LIMIT 1", Long.class, a);
+    KycTestHooks.reject(kycService, appA, List.of(new Kyc.RejectItem("SELFIE", "OTHER", "请露出整张脸")));
+    call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk()).andExpect(jsonPath("$.openItems[0]").value("SELFIE"));
+    long apps = jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, a);
+    err("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", Map.of(), Map.of("front", uploads.get("front"), "selfie", uploads.get("selfie")), sessionA))
+        .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("KYC_ITEM_NOT_REJECTED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM kyc_application WHERE customer_id = ?", Long.class, a)).as("补件被拒：没建新版本").isEqualTo(apps);
+    call("POST /api/portal/kyc", a, postMultipart("/api/portal/kyc", Map.of(), Map.of("selfie", uploads.get("selfie")), sessionA)).andExpect(status().isOk());
+    call("GET /api/portal/kyc", a, getAs("/api/portal/kyc", sessionA)).andExpect(status().isOk());
+
+    // 登录（错一次、对一次）
+    err("POST /api/portal/auth/login", null, postJson("/api/portal/auth/login", Map.of("email", aEmail, "password", "Wrong-pass-1")))
+        .andExpect(status().isUnauthorized());
+    assertThat(calls.getLast().res().getCookie("crm_portal")).as("密码错：没发会话").isNull();
+    var loginA = call("POST /api/portal/auth/login", a, postJson("/api/portal/auth/login", Map.of("email", aEmail, "password", PASSWORD)))
+        .andExpect(status().isOk());
+    Cookie sessionA2 = loginA.andReturn().getResponse().getCookie("crm_portal");
+
+    // 找回密码（错码一次、对一次）：发码间隔 60 秒，拨到 2 分钟后
+    clock.set(T0.plusSeconds(120));
+    postJson("/api/portal/auth/code", Map.of("email", aEmail, "purpose", "reset")).andExpect(status().isOk());
+    String resetCode = codeSentTo(aEmail);
+    String wrongReset = resetCode.equals("000000") ? "111111" : "000000";
+    String hashBefore = jdbc.queryForObject("SELECT password_hash FROM customer WHERE id = ?", String.class, a);
+    err("POST /api/portal/auth/reset-password", null,
+        postJson("/api/portal/auth/reset-password", Map.of("email", aEmail, "code", wrongReset, "password", "Portal-pass-10")))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT password_hash FROM customer WHERE id = ?", String.class, a)).as("错码：密码没改").isEqualTo(hashBefore);
+    call("POST /api/portal/auth/reset-password", a,
+        postJson("/api/portal/auth/reset-password", Map.of("email", aEmail, "code", resetCode, "password", "Portal-pass-10"))).andExpect(status().isOk());
+
+    // 退出（无会话一次、有会话一次）
+    err("POST /api/portal/auth/logout", null, postJson("/api/portal/auth/logout", Map.of()));
+    call("POST /api/portal/auth/logout", b, postJson("/api/portal/auth/logout", Map.of(), sessionB)).andExpect(status().isOk());
+    assertThat(sessionA2).isNotNull();
+
+    // ---- B2-3 交易账号（含账号类型）、B2-4 改杠杆（外包门户接口，我方补登记；第 2 轮推广页接口已删）：用已认证的 IB 登录
+    Cookie sessionIb = postJson("/api/portal/auth/login", Map.of("email", ibEmail, "password", PASSWORD)).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+    assertThat(sessionIb).as("IB 登录拿到会话").isNotNull();
+    call("GET /api/portal/accounts/types", ib, getAs("/api/portal/accounts/types", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts/types", null, getAs("/api/portal/accounts/types")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/accounts", null, getAs("/api/portal/accounts")).andExpect(status().isUnauthorized());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "NO_SUCH_TYPE", "leverage", 100), sessionIb)).andExpect(status().is4xxClientError());
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isConflict()); // 还没过 KYC
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("开户被拒：没建开户单").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '开户' AND actor_type = 'CUSTOMER' AND actor_id = ?", Long.class, ib)).as("开户被拒：没记审计").isZero();
+    // B3-1 入金地址（外包门户接口，我方补登记）：没登录 401、链不对 400、还没认证 409 KYC_REQUIRED
+    err("GET /api/portal/deposit/address", null, getAs("/api/portal/deposit/address?chain=TRC20")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=XRP", sessionIb)).andExpect(status().isBadRequest());
+    err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=TRC20", sessionIb)).andExpect(status().isConflict());
+    customers.setStatus(ib, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.parse("2026-01-02T00:00:00"));
+    // 认证后：TRC20 先放一个已有地址（测试里没配 TopUP，不去取），正常回应照样扫；ERC20 没有地址、要去 TopUP 取 → 502，出错回应也扫
+    String depAddr = "T" + java.util.stream.IntStream.range(0, 33)
+        .mapToObj(i -> String.valueOf("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".charAt(java.util.concurrent.ThreadLocalRandom.current().nextInt(49))))
+        .collect(java.util.stream.Collectors.joining());
+    jdbc.update("INSERT INTO deposit_address (customer_id, chain, address, provider, created_at) VALUES (?, 'TRC20', ?, 'TOPUP', UTC_TIMESTAMP(3))", ib, depAddr);
+    call("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=TRC20", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.address").value(depAddr));
+    err("GET /api/portal/deposit/address", ib, getAs("/api/portal/deposit/address?chain=ERC20", sessionIb)).andExpect(status().is5xxServerError());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM deposit_address WHERE customer_id = ? AND chain = 'ERC20'", Long.class, ib)).as("TopUP 取不到：不落库").isZero();
+    // 测试里没配网关地址 = MT5 连接断开：开户暂停中、不建单（R-03-03、AC-03-06，第 2 批开户缺口起；以前是建单后按"确定没发出"退回），照样扫回应
+    err("POST /api/portal/accounts", ib, postJson("/api/portal/accounts", Map.of("type", "STANDARD", "leverage", 100), sessionIb))
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MT_OPEN_PAUSED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, ib)).as("网关断开：没建开户单").isZero();
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk());
+    // 号池是全库共用的（LoginPoolDbTest 假定全是空闲）：把这次开户占掉的号还回去
+    jdbc.update("UPDATE mt_login_pool SET status = 'FREE', reserved_at = NULL, sent_at = NULL, used_at = NULL, void_reason = NULL, opened_order_id = NULL"
+        + " WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id = ? AND login IS NOT NULL)", ib);
+
+    // 改杠杆两条路都走一遍：档位内直接发（STANDARD 的 200），档位外进审批（300）。两个账号，免得第一张单没结束挡住第二张
+    // 种子客户没填姓名：审批发起人按客户号兜底（第 3 轮 🔴I），不再给 IB 补姓名
+    assertThat(jdbc.queryForObject("SELECT name FROM customer WHERE id = ?", String.class, ib)).as("IB 没填姓名").isNull();
+    long mtLogin = 9_000_000L + Math.floorMod(System.nanoTime(), 900_000L);
+    long mtLogin2 = mtLogin + 1;
+    for (long l : List.of(mtLogin, mtLogin2)) {
+      jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, account_type_code, leverage, balance, credit, status, synced_at)"
+          + " VALUES (?, ?, ?, 'STANDARD', 100, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3))", l, ib, "real\\standard");
+    }
+    err("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 100, "reason", "杠杆没变"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE login = ?", Long.class, mtLogin)).as("改杠杆被拒：没建单").isZero();
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin, "leverage", 200, "reason", "编号契约"), sessionIb))
+        .andExpect(status().isOk());
+    call("POST /api/portal/leverage", ib, postJson("/api/portal/leverage", Map.of("login", mtLogin2, "leverage", 300, "reason", "编号契约·审批"), sessionIb))
+        .andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type = 'MT_LEV' AND ref_id IN (SELECT order_no FROM mt_leverage_order WHERE login = ?)",
+        Long.class, mtLogin2)).as("档位外的进了审批").isEqualTo(1L);
+    call("GET /api/portal/leverage", ib, getAs("/api/portal/leverage", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/leverage", null, getAs("/api/portal/leverage")).andExpect(status().isUnauthorized());
+    // AC-15-53 撤回：没有待审单的账号 404；档外那张待审、没人领取 → 撤回成功（回应里没有单号、审批单号）
+    long auditsBeforeWithdraw = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+    err("POST /api/portal/leverage/{login}/withdraw", ib, postJson("/api/portal/leverage/" + mtLogin + "/withdraw", Map.of(), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE status = 'WITHDRAWN' AND login IN (?, ?)", Long.class, mtLogin, mtLogin2))
+        .as("被拒的撤回没有撤掉任何单").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).as("被拒的撤回不记审计").isEqualTo(auditsBeforeWithdraw);
+    call("POST /api/portal/leverage/{login}/withdraw", ib, postJson("/api/portal/leverage/" + mtLogin2 + "/withdraw", Map.of(), sessionIb))
+        .andExpect(status().isOk());
+    assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE login = ?", String.class, mtLogin2)).isEqualTo("WITHDRAWN");
+    // 有账号快照后再查一次账号列表（账号行要出现，且只带类型代码 / 名称，不带 MT5 组名）
+    call("GET /api/portal/accounts", ib, getAs("/api/portal/accounts", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.accounts[?(@.login == " + mtLogin + ")].type").value("STANDARD"));
+
+    // CU-08 改 MT5 密码：别人的 / 不存在的登录号 404，类型不对、密码太弱 400；本人账号在测试里没网关 → 502，照样扫回应
+    // 被拒的 4 次都在调网关之前：不记审计（只有真去改了才记，成功失败都记）
+    String pw = "/api/portal/accounts/%d/password";
+    long pwBefore = mtPasswordAudits(mtLogin, null);
+    long otherBefore = mtPasswordAudits(1L, null);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(1L), Map.of("type", "main", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(mtPasswordAudits(1L, null)).as("别人的 / 不存在的账号：不记审计").isEqualTo(otherBefore);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "trade", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("类型不对：不记审计").isEqualTo(pwBefore);
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "main", "password", "short"), sessionIb))
+        .andExpect(status().isBadRequest());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("密码太弱：不记审计").isEqualTo(pwBefore);
+    err("POST /api/portal/accounts/{login}/password", null, postJson(pw.formatted(mtLogin), Map.of("type", "main", "password", "Abcdef12")))
+        .andExpect(status().isUnauthorized());
+    assertThat(mtPasswordAudits(mtLogin, null)).as("没登录：不记审计").isEqualTo(pwBefore);
+    long failedBefore = mtPasswordAudits(mtLogin, "FAILED");
+    call("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "investor", "password", "Abcdef12"), sessionIb))
+        .andExpect(status().is5xxServerError());
+    assertThat(mtPasswordAudits(mtLogin, "FAILED")).as("真去改了（这里没配网关、没改成）：记一条结果 FAILED 的审计").isEqualTo(failedBefore + 1);
+
+    // B3-5 钱包 ↔ MT5 划转（第 3 批派工前我方登记，路径照 B3-5 开工说明）：外包实现前这些路由还不存在、回 4xx，照样扫；
+    // 实现后这里扫真回应——划转记录、站内信里出现"类型-日期-序号"的单号（W2M-261217-…）就红（C162，说明书 06 的 6.5"客户看单号"与此冲突，派工前已报主会话、待 Amos 定）。
+    // 先放一张本人已完成的钱包 → MT5 单，让记录列表有东西可扫
+    String w2mNo = "W2M-261217-" + (100_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900_000));
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, mt5_deal, server_day, created_at, updated_at)"
+        + " VALUES (?, 'WALLET_TO_MT5', 'DONE', ?, ?, 100.00, 'MAIN', '9001', '2026-12-17', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", w2mNo, ib, mtLogin);
+    long transfersBefore = transfersOf(ib);
+    call("GET /api/portal/transfers", ib, getAs("/api/portal/transfers", sessionIb));
+    err("GET /api/portal/transfers", null, getAs("/api/portal/transfers")).andExpect(status().is4xxClientError());
+    call("GET /api/portal/transfers/max", ib, getAs("/api/portal/transfers/max?login=" + mtLogin, sessionIb));
+    err("GET /api/portal/transfers/max", ib, getAs("/api/portal/transfers/max?login=1", sessionIb)).andExpect(status().is4xxClientError());
+    err("POST /api/portal/transfers/wallet-to-mt5", null, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-anon-wallet-to-mt5")))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("钱包 → MT5 没登录：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/wallet-to-mt5", ib, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", "1", "amount", "1.00", "requestId", "leak-other-wallet-to-mt5"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("钱包 → MT5 别人的 / 不存在的账号：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/wallet-to-mt5", ib, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", String.valueOf(mtLogin), "amount", "0.001", "requestId", "leak-amt-wallet-to-mt5"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("钱包 → MT5 金额超过两位小数：没建单").isEqualTo(transfersBefore);
+    // 本人账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
+    call("POST /api/portal/transfers/wallet-to-mt5", ib, postJson("/api/portal/transfers/wallet-to-mt5", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-ok-wallet-to-mt5"), sessionIb));
+    err("POST /api/portal/transfers/mt5-to-wallet", null, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-anon-mt5-to-wallet")))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("MT5 → 钱包 没登录：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", "1", "amount", "1.00", "requestId", "leak-other-mt5-to-wallet"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("MT5 → 钱包 别人的 / 不存在的账号：没建单").isEqualTo(transfersBefore);
+    err("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "0.001", "requestId", "leak-amt-mt5-to-wallet"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(transfersOf(ib)).as("MT5 → 钱包 金额超过两位小数：没建单").isEqualTo(transfersBefore);
+    // 本人账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
+    call("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-ok-mt5-to-wallet"), sessionIb));
+
+    // B3-6 账号互转（第 3 批派工前我方登记，路径和请求体照 B3-6 开工说明）：外包实现前路由不存在、回 4xx，照样扫；被拒不建单。
+    // 先放一张本人已完成的互转（父单 + 两张子单），让划转记录里有互转那一行可扫（单号 TRF-… 出现在回应、站内信里就红）
+    int trfSeq = 100_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(800_000);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, server_day, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_PARENT', 'DONE', ?, ?, 100.00, 'MAIN', '2026-12-18', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", "TRF-261218-" + trfSeq, ib, mtLogin);
+    long trfParent = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, "TRF-261218-" + trfSeq);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, parent_tx_id, mt5_deal, sent_at_utc, server_day, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_CHILD', 'DONE', ?, ?, 100.00, 'MAIN', ?, '9002', UTC_TIMESTAMP(3), '2026-12-18', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+        "TRF-261218-" + (trfSeq + 1), ib, mtLogin, trfParent);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, parent_tx_id, mt5_deal, sent_at_utc, server_day, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_CHILD', 'DONE', ?, ?, 100.00, 'MAIN', ?, '9003', UTC_TIMESTAMP(3), '2026-12-18', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+        "TRF-261218-" + (trfSeq + 2), ib, mtLogin2, trfParent);
+    // 别的客户（A）名下的一个账号：转入别人的账号要被拒
+    long otherLogin = mtLogin + 2;
+    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, account_type_code, leverage, balance, credit, status, synced_at)"
+        + " VALUES (?, ?, ?, 'STANDARD', 100, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3))", otherLogin, a, "real\\standard");
+    long a2aBefore = accountTransfersOf(ib);
+    call("GET /api/portal/transfers", ib, getAs("/api/portal/transfers", sessionIb));
+    err("POST /api/portal/transfers/account-to-account", null, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-anon-a2a")))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 没登录：没建单").isEqualTo(a2aBefore);
+    err("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(otherLogin), "amount", "1.00", "requestId", "leak-other-a2a"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 转入别人的账号：没建单").isEqualTo(a2aBefore);
+    assertThat(accountTransfersOf(a)).as("互转 转入别人的账号：对方也没有单").isZero();
+    err("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", "1", "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-missing-a2a"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 转出账号不存在：没建单").isEqualTo(a2aBefore);
+    err("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "0.001", "requestId", "leak-amt-a2a"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 金额超过两位小数：没建单").isEqualTo(a2aBefore);
+    // 本人两个账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
+    call("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-ok-a2a"), sessionIb));
+
+    // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
+    LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
+    assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();
+    assertThat(portal.noMethod()).as("门户接口要写明 HTTP 方法（不写就什么方法都接，这里的清单查不全）").isEmpty();
+    Set<String> called = new TreeSet<>();
+    Set<String> failedOnce = new TreeSet<>();
+    for (Call c : calls) {
+      called.add(c.endpoint());
+      if (c.errorCase()) failedOnce.add(c.endpoint());
+    }
+    assertThat(called).as("门户接口要全部调到（新接口请加进这条测试）").containsAll(portal.endpoints());
+    assertThat(failedOnce).as("每个门户接口至少一次出错调用").containsAll(portal.endpoints());
+
+    // ---- 扫
+    Map<Long, String> nos = new LinkedHashMap<>();
+    for (long id : List.of(ib, a, b)) nos.put(id, noOf(id));
+    assertThat(nos.values()).as("B0 起新注册的都是新格式").allSatisfy(n -> assertThat(CustomerNo.isNew(n)).as(n).isTrue());
+    Set<String> found = new LinkedHashSet<>();
+    for (Call c : calls) {
+      LeakScan.scanBody(c.endpoint(), c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), c.self(), nos, found);
+      LeakScan.scanHeaders(c.endpoint(), c.res(), c.self(), nos, found);
+    }
+    Map<String, Long> people = Map.of(ibEmail, ib, aEmail, a, bEmail, b);
+    for (var e : people.entrySet()) {
+      String who = e.getValue() == ib ? "IB" : e.getValue() == a ? "A" : "B";
+      for (var m : mailsTo(e.getKey())) scanMail("mail→" + who, e.getKey(), decoded(m), e.getValue(), nos, found);
+      for (var n : jdbc.queryForList("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ?", e.getValue())) {
+        for (Object v : n.values()) LeakScan.scanText("notice→" + who, String.valueOf(v), e.getValue(), nos, found);
+      }
+    }
+    // B2-3：门户不出现 MT5 组名（原样或 JSON 转义后的反斜杠），只给我方的类型代码 / 名称
+    List<String> groups = jdbc.queryForList("SELECT mt_group FROM mt_account_type UNION SELECT group_name FROM mt_account WHERE customer_id = ?", String.class, ib);
+    assertThat(groups).as("有组名可查").isNotEmpty();
+    for (Call c : calls) {
+      String body = c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+      for (String g : groups) {
+        assertThat(body).as(c.endpoint() + " 回应里不能有 MT5 组名 " + g).doesNotContain(g).doesNotContain(g.replace("\\", "\\\\"));
+      }
+    }
+    Set<String> unexpected = new TreeSet<>(found);
+    unexpected.removeAll(PENDING.keySet());
+    assertThat(unexpected).as("对外出现了可推算的编号 / 内部 id / 别人的客户号").isEmpty();
+    assertThat(found).as("PENDING 里的已经修好了：把那一行删掉").containsAll(PENDING.keySet());
+  }
+
+  @Test
+  @DisplayName("C162 PR #31 🟡5、B1 核对 🟡3 PENDING 只许删不许加：键和写死的基线完全一样（修好的两边一起删；基线只能变少由 check-leak-baseline 管）")
+  void PENDING等于基线() {
+    assertThat(new TreeSet<>(PENDING.keySet())).as("PENDING 的键 = 基线").isEqualTo(new TreeSet<>(BASELINE));
+  }
+
+  @Autowired
+  org.springframework.context.ApplicationContext ctx;
+
+  @Test
+  @DisplayName("B1 核对 🟡1 门户路径上没有函数式路由（RouterFunction 不在注解路由表里，\"每个门户接口都调到\"管不到它）：容器里所有 RouterFunction 和 RouterFunctionMapping 都查")
+  void 门户没有函数式路由() {
+    List<String> bad = new ArrayList<>();
+    for (var e : ctx.getBeansOfType(org.springframework.web.servlet.function.RouterFunction.class).entrySet()) {
+      for (String b : LeakScan.functionalPortalRoutes(e.getValue())) bad.add(e.getKey() + "：" + b);
+    }
+    for (var e : ctx.getBeansOfType(org.springframework.web.servlet.function.support.RouterFunctionMapping.class).entrySet()) {
+      var fn = e.getValue().getRouterFunction();
+      if (fn != null) for (String b : LeakScan.functionalPortalRoutes(fn)) bad.add(e.getKey() + "：" + b);
+    }
+    assertThat(bad).isEmpty();
+  }
+
+  /**
+   * 一封邮件：先按文本扫；出现别人的客户号时拆细到"哪个模板的哪个变量"（🟡5）。模板按发件箱里同一收件人、同一主题那封的 kind 认，
+   * 模板原文取当前版本的中英主题和正文。
+   */
+  void scanMail(String where, String to, String text, Long self, Map<Long, String> nos, Set<String> found) {
+    Set<String> local = new LinkedHashSet<>();
+    LeakScan.scanText(where, text, self, nos, local);
+    for (String f : local) {
+      if (!f.startsWith("OTHER_NO ")) {
+        found.add(f);
+        continue;
+      }
+      int nl = text.indexOf('\n');
+      String subject = nl < 0 ? text : text.substring(0, nl);
+      List<String> kinds = jdbc.queryForList("SELECT DISTINCT kind FROM mail_outbox WHERE LOWER(to_addr) = ? AND subject = ?", String.class,
+          to.toLowerCase(Locale.ROOT), subject);
+      if (kinds.size() != 1) {
+        found.add("OTHER_NO " + where + " 认不出模板" + kinds);
+        continue;
+      }
+      List<String> parts = new ArrayList<>();
+      for (TemplateKey k : TemplateKey.values()) {
+        if (!k.kind.equals(kinds.getFirst())) continue;
+        for (var row : jdbc.queryForList("SELECT subject, body FROM notify_template WHERE template_key = ? AND version = (SELECT MAX(version) FROM notify_template"
+            + " WHERE template_key = ?)", k.name(), k.name())) {
+          parts.add((String) row.get("subject"));
+          parts.add((String) row.get("body"));
+        }
+      }
+      for (var e : nos.entrySet()) {
+        if (e.getKey().equals(self) || !LeakScan.norm(text).contains(LeakScan.norm(e.getValue()))) continue;
+        for (String v : LeakScan.varsHolding(parts, text, e.getValue())) found.add("OTHER_NO " + where + " " + kinds.getFirst() + "{" + v + "}");
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("C162 B0 客户号不是身份凭证（启发式，只看名字）：门户接口没有一个以客户号作入参（参数名、@RequestParam、@PathVariable、请求体 record 的字段）")
+  void 客户号不当凭证() {
+    List<String> bad = new ArrayList<>();
+    for (Map.Entry<RequestMappingInfo, HandlerMethod> e : mappings.getHandlerMethods().entrySet()) {
+      if (e.getKey().getPatternValues().stream().noneMatch(p -> p.startsWith("/api/portal"))) continue;
+      for (MethodParameter p : e.getValue().getMethodParameters()) {
+        p.initParameterNameDiscovery(new org.springframework.core.DefaultParameterNameDiscoverer());
+        List<String> names = new ArrayList<>();
+        names.add(p.getParameterName());
+        RequestParam rp = p.getParameterAnnotation(RequestParam.class);
+        if (rp != null) names.add(rp.value());
+        PathVariable pv = p.getParameterAnnotation(PathVariable.class);
+        if (pv != null) names.add(pv.value());
+        if (p.hasParameterAnnotation(RequestBody.class) && p.getParameterType().isRecord()) {
+          for (RecordComponent rc : p.getParameterType().getRecordComponents()) names.add(rc.getName());
+        }
+        for (String n : names) {
+          if (n != null && (n.toLowerCase(Locale.ROOT).contains("customerno") || n.toLowerCase(Locale.ROOT).contains("customer_no"))) {
+            bad.add(e.getValue().getShortLogMessage() + " " + n);
+          }
+        }
+      }
+    }
+    assertThat(bad).isEmpty();
+  }
+}

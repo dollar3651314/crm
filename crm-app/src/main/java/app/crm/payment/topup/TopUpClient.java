@@ -1,0 +1,123 @@
+package app.crm.payment.topup;
+
+import app.crm.common.error.BizException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 调 TopUP 开放 API（B3-1 只用“确保客户 + 建地址 + 读地址”；回调在 B3-3）。
+ * 签名照 {@link TopUpSigner}：时间戳 \n 方法 \n 路径+查询 \n sha256(body)。
+ * <p>假 TopUP 在测试里校验同样的参数名和必填项（chain/customer_id），参数错会 422。
+ */
+@Component
+public class TopUpClient {
+  private static final Logger log = LoggerFactory.getLogger(TopUpClient.class);
+  private static final Map<String, String> CHAIN = Map.of("TRC20", "tron", "ERC20", "eth", "BSC", "bsc");
+
+  private final String baseUrl;
+  private final String apiKey;
+  private final String secret;
+  private final Clock clock;
+  private final HttpClient http;
+  private final JsonMapper json = JsonMapper.builder().build();
+
+  public TopUpClient(@Value("${crm.payment.topup.url:${CRM_TOPUP_URL:}}") String baseUrl,
+      @Value("${crm.payment.topup.key:${CRM_TOPUP_KEY:}}") String apiKey,
+      @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret, Clock clock) {
+    this.baseUrl = baseUrl == null ? "" : baseUrl.strip();
+    this.apiKey = apiKey == null ? "" : apiKey.strip();
+    this.secret = secret == null ? "" : secret.strip();
+    this.clock = clock;
+    this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+  }
+
+  public static String providerChain(String crmChain) {
+    String c = CHAIN.get(crmChain == null ? "" : crmChain.strip().toUpperCase());
+    if (c == null) throw new BizException(400, "CHAIN_INVALID", "只支持 TRC20、ERC20、BSC");
+    return c;
+  }
+
+  /** 确保 TopUP 里有这个客户；返回客户视图（含已有地址） */
+  public JsonNode ensureCustomer(String customerId) {
+    Map<String, Object> body = Map.of("customer_id", customerId);
+    return call("POST", "/api/v1/customers", body, "ensure-" + customerId + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+  }
+
+  /** 建地址（TopUP 没开订单模式会 403，但地址已生成）；返回 403 也继续去读客户视图 */
+  public JsonNode createAddress(String customerId, String crmChain) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("customer_id", customerId);
+    body.put("chain", providerChain(crmChain));
+    try {
+      return call("POST", "/api/v1/orders", body, "addr-" + customerId + "-" + providerChain(crmChain) + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+    } catch (BizException e) {
+      if (e.status() == 409) return null; // order_mode_disabled：地址已生成
+      throw e;
+    }
+  }
+
+  /** 某客户在 TopUP 的到账列表（补漏扫描用；items[].id 就是回调事件号） */
+  public JsonNode deposits(String customerId) {
+    return call("GET", "/api/v1/deposits?customer_id=" + java.net.URLEncoder.encode(customerId, java.nio.charset.StandardCharsets.UTF_8), null,
+        "deposits-" + customerId + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+  }
+
+  /** 从客户视图里取某条链的地址 */
+  public String addressOf(JsonNode customer, String crmChain) {
+    String provider = providerChain(crmChain);
+    JsonNode addrs = customer == null ? null : customer.path("addresses");
+    if (addrs != null && addrs.isArray()) {
+      for (JsonNode a : addrs) {
+        if (provider.equals(a.path("chain").asString(""))) return a.path("address").asString(null);
+      }
+    }
+    return null;
+  }
+
+  private JsonNode call(String method, String path, Map<String, ?> body, String idem) {
+    if (baseUrl.isEmpty()) throw new BizException(503, "TOPUP_URL_MISSING", "TopUP 地址未配置");
+    if (apiKey.isEmpty() || secret.isEmpty()) throw new BizException(503, "TOPUP_KEY_MISSING", "TopUP 密钥未配置");
+    String raw = body == null ? "" : json.writeValueAsString(body);
+    String ts = String.valueOf(clock.instant().getEpochSecond());
+    String sig = TopUpSigner.signRequest(secret, ts, method, path, raw);
+    try {
+      HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path))
+          .header("Content-Type", "application/json")
+          .header("X-TopUP-Key", apiKey)
+          .header("X-TopUP-Timestamp", ts)
+          .header("X-TopUP-Signature", sig)
+          .header("Idempotency-Key", idem)
+          .timeout(Duration.ofSeconds(10));
+      HttpRequest req = "POST".equals(method) ? b.POST(HttpRequest.BodyPublishers.ofString(raw)).build()
+          : b.GET().build();
+      HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+      if (res.statusCode() == 401) throw new BizException(502, "TOPUP_SIGNATURE", "TopUP 拒绝签名");
+      if (res.statusCode() == 409) throw new BizException(502, "TOPUP_IDEMPOTENCY", "TopUP 请求编号冲突");
+      if (res.statusCode() >= 500) throw new BizException(502, "TOPUP_UNAVAILABLE", "TopUP 暂时不可用");
+      if (res.statusCode() == 403) throw new BizException(409, "TOPUP_ORDER_MODE", "TopUP 未开订单模式");
+      if (res.statusCode() != 200) throw new BizException(502, "TOPUP_BAD_STATUS", "TopUP HTTP " + res.statusCode());
+      return json.readTree(res.body());
+    } catch (java.net.ConnectException | java.net.http.HttpConnectTimeoutException e) {
+      throw new BizException(502, "TOPUP_UNREACHABLE", "TopUP 连不上");
+    } catch (java.io.IOException | InterruptedException e) {
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new BizException(502, "TOPUP_TRANSPORT", "TopUP 调用失败");
+    } catch (tools.jackson.core.JacksonException e) {
+      throw new BizException(502, "TOPUP_BAD_JSON", "TopUP 返回不是 JSON");
+    }
+  }
+}

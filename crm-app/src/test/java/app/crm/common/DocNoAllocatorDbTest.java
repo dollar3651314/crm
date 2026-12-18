@@ -22,7 +22,7 @@ import org.springframework.test.context.ActiveProfiles;
  * 连真的 MySQL 8.4：Flyway 迁移能跑、单号并发取号不重复（技术方案 3.6、12.5）。
  * 本机先起数据库（见项目地图"本地开发"），CI 的 backend job 用 MySQL 服务容器。
  */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-docno-db")
 @ActiveProfiles("test")
 class DocNoAllocatorDbTest {
   @Autowired

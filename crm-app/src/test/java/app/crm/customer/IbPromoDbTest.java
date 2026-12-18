@@ -1,0 +1,160 @@
+package app.crm.customer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.common.error.BizException;
+import app.crm.customer.internal.IbPromoService;
+import app.crm.ib.api.PromoCodes;
+import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+
+/** B2-6：推广码沿用 ib 模块、账号归属走审批、默认上级。 */
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-ib")
+@ActiveProfiles("test")
+class IbPromoDbTest {
+  @Autowired
+  IbPromoService service;
+  @Autowired
+  PromoCodes promoCodes;
+  @Autowired
+  JdbcTemplate jdbc;
+
+  long ibNodeId;
+  long ibCustomer;
+
+  @BeforeEach
+  void setUp() {
+    clean();
+    ibCustomer = customer("KH-IB-0001", "ib@example.test");
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at) VALUES (?,NULL,1,NULL,'ACTIVE',?,?)",
+        ibCustomer, LocalDateTime.now(), LocalDateTime.now());
+    ibNodeId = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, ibCustomer);
+    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES (?,?,?,?,0,0,'ACTIVE',?)",
+        8_300_001L, ibCustomer, "real\\standard", 100, LocalDateTime.now());
+  }
+
+  @AfterEach
+  void tearDown() {
+    clean();
+  }
+
+  private void clean() {
+    // resolveIbByCustomerNoOrPromo 把第二个 IB 换成了新格式客户号：先改回 KH-IB- 开头，下面按前缀才删得到
+    jdbc.update("UPDATE customer SET customer_no = CONCAT('KH-IB-X', id) WHERE email = 'ib2@example.test' AND customer_no NOT LIKE 'KH-IB-%'");
+    jdbc.update("DELETE FROM ib_owner_request");
+    jdbc.update("DELETE FROM ib_account_owner");
+    jdbc.update("DELETE FROM mt_account WHERE login = 8300001");
+    jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE customer_no LIKE 'KH-IB-%'");
+    jdbc.update("UPDATE ib_node SET parent_ib_id = NULL WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-IB-%')");
+    jdbc.update("DELETE FROM ib_node WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-IB-%')");
+    jdbc.update("DELETE FROM customer WHERE customer_no LIKE 'KH-IB-%'");
+  }
+
+  private long customer(String no, String email) {
+    jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, ref_source, created_at, updated_at)"
+        + " VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', '自然流量', ?, ?)", no, email, email, no, LocalDateTime.now(), LocalDateTime.now());
+    return jdbc.queryForObject("SELECT id FROM customer WHERE customer_no = ?", Long.class, no);
+  }
+
+  private AdminContext ctx() {
+    return new AdminContext(1, "tester", "t@example.test", "sa", Set.of(), "127.0.0.1", "hash", false);
+  }
+
+  @Test
+  @DisplayName("推广码沿用 ib_node.promo_code：IB+8 位十六进制，停用 IB 即无效")
+  void promoCodeComesFromIbNode() {
+    String code = promoCodes.codeFor(ibNodeId);
+    assertThat(code).matches("IB[0-9A-F]{8}");
+    assertThat(promoCodes.resolve(code)).isPresent();
+    jdbc.update("UPDATE ib_node SET status='DISABLED' WHERE id=?", ibNodeId);
+    assertThat(promoCodes.resolve(code)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("换归属只建 PENDING 审批，不改现有段")
+  void ownerNeedsApproval() {
+    service.assignOwner(ctx(), 8_300_001L, ibNodeId, "首挂");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_owner_request WHERE status='PENDING'", Integer.class)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001", Integer.class)).isZero();
+  }
+
+  @Test
+  @DisplayName("归属审批通过：关旧段开新段，历史保留")
+  void ownerSegments() {
+    long second = customer("KH-IB-0002", "ib2@example.test");
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, status, became_ib_at_utc, created_at) VALUES (?,?,2,'ACTIVE',?,?)",
+        second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
+    long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
+    long first = request(8_300_001L, ibNodeId);
+    service.applyOwner(first, 8_300_001L, ibNodeId);
+    long next = request(8_300_001L, secondNode);
+    service.applyOwner(next, 8_300_001L, secondNode);
+    assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(secondNode);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001", Integer.class)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001 AND effective_to IS NULL", Integer.class)).isEqualTo(1);
+  }
+
+  private long request(long login, long ib) {
+    jdbc.update("INSERT INTO ib_owner_request (login, ib_id, status, reason, created_at) VALUES (?,?,'PENDING','测试',?)", login, ib, LocalDateTime.now());
+    return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+  }
+
+  @Test
+  @DisplayName("默认上级：只能设成已有 IB 的客户；清空允许")
+  void defaultParent() {
+    assertThatThrownBy(() -> service.setDefaultParent(ctx(), "KH-NOT-EXIST", null))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("CUSTOMER_NOT_FOUND"));
+    service.setDefaultParent(ctx(), "KH-IB-0001", "默认上级");
+    assertThat(service.defaultParent()).isEqualTo(String.valueOf(ibCustomer));
+    // 后台第 2 批页面：查询接口回的是客户号（不是库里存的 id 冒充客户号）
+    assertThat(service.defaultParentItem()).containsEntry("customerId", String.valueOf(ibCustomer)).containsEntry("customerNo", "KH-IB-0001");
+    service.setDefaultParent(ctx(), null, "清空");
+    assertThat(service.defaultParent()).isEmpty();
+    assertThat(service.defaultParentItem()).containsEntry("customerId", "").containsEntry("customerNo", "");
+  }
+
+  @Test
+  @DisplayName("🔴F：归属审批涉及的客户是账号主人的 customer_id，不是登录号")
+  void ownerApprovalInvolvesAccountOwner() {
+    long reqId = request(8_300_001L, ibNodeId);
+    app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service);
+    app.crm.approval.api.Approval a = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属", null,
+        "STAFF", 1L, "tester", "PENDING", null, null, null, null, null, null, null, null);
+    assertThat(h.involvedCustomers(a)).containsExactly(ibCustomer);
+    assertThat(h.involvedCustomers(a)).doesNotContain(8_300_001L);
+    // 账号还没有主人（没落快照）：不涉及任何客户
+    jdbc.update("UPDATE mt_account SET customer_id = NULL WHERE login = 8300001");
+    assertThat(h.involvedCustomers(a)).isEmpty();
+  }
+  @Test
+  @DisplayName("PR #43 审查 🟡：换上级的输入填 IB 的客户号（分段、小写都认）或推广码（小写、带空格都认），换成内部 id；都对不上 400 IB_NOT_FOUND；归属回显带客户号和推广码")
+  void resolveIbByCustomerNoOrPromo() {
+    String no = app.crm.customer.api.CustomerNo.generate(new java.util.Random(4301));
+    long second = customer("KH-IB-0002", "ib2@example.test");
+    jdbc.update("UPDATE customer SET customer_no = ? WHERE id = ?", no, second);
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, status, became_ib_at_utc, created_at) VALUES (?,?,2,'ACTIVE',?,?)",
+        second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
+    long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
+    assertThat(service.resolveIb(app.crm.customer.api.CustomerNo.display(no).toLowerCase())).isEqualTo(secondNode);
+    String code = promoCodes.codeFor(ibNodeId);
+    assertThat(service.resolveIb(" " + code.substring(0, 4).toLowerCase() + " " + code.substring(4) + " ")).isEqualTo(ibNodeId);
+    assertThatThrownBy(() -> service.resolveIb("IB00000000"))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("IB_NOT_FOUND"));
+    assertThatThrownBy(() -> service.resolveIb(String.valueOf(secondNode)))
+        .as("内部 id 不当客户号、推广码认").isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("IB_NOT_FOUND"));
+    long req = request(8_300_001L, secondNode);
+    service.applyOwner(req, 8_300_001L, secondNode);
+    assertThat(service.owner(8_300_001L)).containsEntry("ibNo", no);
+  }
+}

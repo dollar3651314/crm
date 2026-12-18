@@ -1,0 +1,67 @@
+import { test as base, expect, type Page } from '@playwright/test';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+// 所有 e2e 用例都从这里引 test / expect（不要直接引 @playwright/test）。
+// 自动做的事（第 1 批，测试审查 🟡1）：每个用例前后各读一次模拟器的推断标记计数（GET /sim/inferred-hits，只增不减），
+// 差值 > 0 就把"文件 TAB 标题路径"（和 JUnit 报告的 classname、name 一致，验收对照检查按它精确对）追加到 reports/inferred-hits-e2e.txt。
+// 模拟器地址默认本机 8095（compose.build.yml 只在本机和 CI 映射这个端口）。
+// CRM_E2E_INFERRED_REQUIRED=1（CI 设）：读不到计数就让用例失败，免得端口映射坏了、接口改名时核对静默失效（PR #6 测试 🟡3、运维安全 🟡6）；
+// 不设（以后对着测试环境跑）时读不到就不记。
+// 只能 1 个 worker：并行时差值会算到别的用例头上，命令行 --workers=4 覆盖了配置也拦（测试 🟡4）。
+const SIM = process.env.CRM_E2E_SIM_URL || 'http://127.0.0.1:8095';
+const REQUIRED = process.env.CRM_E2E_INFERRED_REQUIRED === '1';
+export const INFERRED_HITS_FILE = process.env.CRM_E2E_INFERRED_FILE || 'reports/inferred-hits-e2e.txt';
+// 期望结果不是"通过"的用例（test.fail、或直接改 testInfo.expectedStatus）记到这里，验收对照检查一律算没覆盖（PR #6 测试复审 🟡1）。
+// 和 JUnit 报告放同一个目录（reports/），CI 一起上传。
+export const EXPECTED_STATUS_FILE = 'reports/expected-status-e2e.txt';
+
+async function hits(): Promise<number | null> {
+  try {
+    const res = await fetch(`${SIM}/sim/inferred-hits`, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const n = Number((await res.json()).answer.count);
+    if (!Number.isFinite(n)) throw new Error('回应里没有 count');
+    return n;
+  } catch (e) {
+    if (REQUIRED) throw new Error(`读不到模拟器的推断标记计数（${SIM}/sim/inferred-hits）：${(e as Error).message}`);
+    return null;
+  }
+}
+
+export const test = base.extend<{ inferredHits: void }>({
+  inferredHits: [
+    async ({}, use, testInfo) => {
+      if (testInfo.config.workers !== 1) throw new Error(`e2e 只能 1 个 worker（现在 ${testInfo.config.workers}）：推断标记按用例前后的差值记`);
+      const key = `${testInfo.titlePath[0]}\t${testInfo.titlePath.slice(1).join(' › ')}\n`;
+      const record = (file: string) => {
+        mkdirSync(dirname(file), { recursive: true });
+        appendFileSync(file, key);
+      };
+      const before = await hits();
+      await use();
+      if (testInfo.expectedStatus !== 'passed') record(EXPECTED_STATUS_FILE);
+      const after = await hits();
+      if (before !== null && after !== null && after > before) record(INFERRED_HITS_FILE);
+    },
+    { auto: true },
+  ],
+});
+
+export { expect };
+export type { Locator, Page, Request } from '@playwright/test';
+
+/**
+ * 页面上那个 antd **Modal**（对话框），等它的打开动画放完再交给用例点里面的按钮。
+ * 只认 Modal 用的 `ant-zoom-*` 动画类：Drawer、Popover 之类用别的动画类，这里会直接放行（等不到它们的动画），别拿来等这些（PR #21 审查 🟢4）。
+ * 为什么要等（2026-12-11 本机复现审批挂起用例时另外抓到的问题，**不是** CI 那次"期望 2 实际 1"的原因——那次是 getByText 子串匹配，PR #21 审查 🟢3）：antd 弹窗打开时先挂 `ant-zoom-appear-start`（动画暂停、元素按原尺寸静止不动），
+ * 下一步才换成 `ant-zoom-appear-active`，从 scale(0.2) 以触发按钮的位置为原点放大。Playwright 的"可见、稳定"检查在这两步之间就能通过，
+ * 算好坐标后动画开始，按钮被缩到别处，鼠标按下 / 抬起落空：点击"完成"了，onOk 却没调（本机限核下 20 次 1 次，撤回确认框）。
+ * 动画放完 rc-motion 会去掉 `ant-zoom-*` 类，这里等的是这个状态，不是固定时长。只有一个弹窗时用；关弹窗后用 `expect(…).toBeHidden()`。
+ */
+export async function shownDialog(page: Page) {
+  const d = page.getByRole('dialog');
+  await expect(d).toBeVisible();
+  await expect(d).not.toHaveClass(/\bant-zoom-(appear|enter)\b/);
+  return d;
+}

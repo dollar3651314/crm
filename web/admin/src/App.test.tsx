@@ -1,10 +1,178 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { Providers } from './Providers';
 import { App } from './App';
+import i18n from './i18n';
 import names from '../../names.json';
+import { ICON_OF, MENU, MENU_ITEMS } from './config/menu';
+import { FULL, ME, json, loggedIn, stubApi } from './testsupport/api';
 
-test('骨架页能渲染，标题用统一的名字', () => {
+function renderAt(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Providers>
+        <App />
+      </Providers>
+    </MemoryRouter>,
+  );
+}
+
+// 第 1 批 B 起每一页先过登录门禁（/api/admin/me）：这里默认已登录，登录本身的用例在 pages/LoginPage.test.tsx。
+// 第 1 批 D1 起菜单按权限点显示：外壳的用例默认用每一页都能看的员工（FULL），按权限点过滤的用例单独换人。
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN');
+  loggedIn({}, FULL);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+test('外壳：名字用统一的"内部后台"，菜单分组和顺序照原型 v6（审计日志按 D3 方案放在 系统 › 审计日志，原型是设置页里的标签）', async () => {
   expect(names.admin).toBe('内部后台');
-  render(<App />);
-  expect(screen.getByRole('heading')).toHaveTextContent(names.admin);
-  expect(screen.getByTestId('skeleton')).toBeInTheDocument();
+  renderAt('/home');
+  const nav = await screen.findByRole('navigation', { name: '主菜单' });
+  expect(within(nav).getByText(names.admin)).toBeInTheDocument();
+  expect(MENU.map((g) => g.key)).toEqual(['work', 'customer', 'funds', 'rebate', 'sales', 'risk', 'system']);
+  const links = within(nav).getAllByRole('link').map((a) => a.textContent);
+  expect(links).toEqual(['首页待办', '审批中心', '客户', '资金管理', '日报', 'IB 列表', '返佣方案', '佣金与日结', 'IB 申请', 'MT5 基础信息', '分配销售', '销售跟进', '业绩', '风控限制', '员工与角色', '设置', '审计日志']);
+  expect(links).toHaveLength(MENU_ITEMS.length);
+  // 每一项都有图标（PR #6 产品 🟡3）
+  for (const a of within(nav).getAllByRole('link')) expect(a.querySelector('.anticon')).not.toBeNull();
+  for (const m of MENU_ITEMS) expect(ICON_OF[m.key]).toBeTruthy();
+});
+
+test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资金管理（没有员工与角色、设置、审批中心）；直接输网址进员工页、占位页都显示"没有权限"', async () => {
+  loggedIn({}, { ...ME, perms: ['ZJ-01'] });
+  const { unmount } = renderAt('/staff');
+  expect(await screen.findByText('没有权限')).toBeInTheDocument();
+  const nav = screen.getByRole('navigation', { name: '主菜单' });
+  expect(within(nav).getAllByRole('link').map((a) => a.textContent)).toEqual(['首页待办', '资金管理']);
+  unmount();
+  for (const path of ['/approvals', '/settings', '/staff/roles', '/staff/roles/new']) {
+    const r = renderAt(path);
+    expect(await screen.findByText('没有权限'), path).toBeInTheDocument();
+    r.unmount();
+  }
+  renderAt('/funds');
+  expect(await screen.findByRole('heading', { level: 1, name: '资金管理' })).toBeInTheDocument();
+  expect(screen.queryByText('没有权限')).not.toBeInTheDocument();
+});
+
+test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
+  // 审批中心第 1 批 D2 已做好（不再是占位页），换成第 2 批的"客户"；客户页第 2 批也做好了，换成"MT5 基础信息"；
+  // MT5 页第 2 批也做好了，资金页第 3 批也做好了；换成第 5 批的"IB 列表"
+  renderAt('/ibtree');
+  expect(await screen.findByRole('link', { name: 'IB 列表' })).toHaveClass('on');
+  expect(screen.getByRole('heading', { name: 'IB 列表' })).toBeInTheDocument();
+  expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('link', { name: '返佣方案' }));
+  expect(await screen.findByRole('heading', { name: '返佣方案' })).toBeInTheDocument();
+  expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
+});
+
+test('首页跳到首页待办；不存在的路径显示没有这个页面', async () => {
+  const { unmount } = renderAt('/');
+  expect(await screen.findByRole('heading', { name: '首页待办' })).toBeInTheDocument();
+  unmount();
+  renderAt('/no-such-page');
+  expect(await screen.findByText('没有这个页面')).toBeInTheDocument();
+});
+
+test('中英切换框架：切到英文后菜单、页名和浏览器标签页标题都换（标题 PR #10 产品复审 🟢2）', async () => {
+  renderAt('/staff');
+  await screen.findByRole('heading', { name: '员工与角色' });
+  expect(document.title).toBe(names.admin);
+  await act(() => i18n.changeLanguage('en'));
+  expect(await screen.findByRole('heading', { name: 'Staff & roles' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Approvals' })).toBeInTheDocument();
+  expect(document.title).toBe(names.adminEn);
+  await act(() => i18n.changeLanguage('zh-CN'));
+  expect(document.title).toBe(names.admin);
+});
+
+test('中英两份翻译的键一样多（漏翻会拦）', async () => {
+  const zh = (await import('./i18n/zh-CN.json')).default;
+  const en = (await import('./i18n/en.json')).default;
+  const keys = (o: object, p = ''): string[] =>
+    Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' ? keys(v as object, `${p}${k}.`) : [`${p}${k}`]));
+  expect(keys(en).sort()).toEqual(keys(zh).sort());
+  for (const m of MENU_ITEMS) expect(keys(zh)).toContain(`menu.${m.key}`);
+});
+
+test('顶栏：铃铛左边的"服务器时间 GMT+2"，偏移取自后端（夏令 +3），一次都没取到就不显示（Amos 2026-12-09 定）', async () => {
+  for (const [h, label] of [
+    [2, '服务器时间 GMT+2'],
+    [3, '服务器时间 GMT+3'],
+  ] as const) {
+    loggedIn({ '/api/ping': () => json({ status: 'ok', serverOffsetHours: h }) });
+    const { unmount } = renderAt('/home');
+    const tag = await screen.findByTestId('server-tz');
+    expect(tag).toHaveTextContent(label);
+    expect(tag).toHaveClass('server-tz');
+    // 位置：在通知铃铛左边
+    const bell = screen.getByRole('link', { name: /通知中心/ });
+    expect(tag.compareDocumentPosition(bell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/ping', expect.anything());
+    unmount();
+  }
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  loggedIn({ '/api/ping': () => Promise.reject(new Error('down')) });
+  renderAt('/home');
+  await screen.findByRole('heading', { name: '首页待办' });
+  await act(async () => {});
+  expect(screen.queryByTestId('server-tz')).toBeNull();
+  expect(warn).toHaveBeenCalled();
+  warn.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+test('顶栏时区标记：每小时重取失败时保留上一次的值，不消失（PR #6 产品复审）', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const ping = vi
+    .fn<() => Promise<Response>>()
+    .mockResolvedValueOnce(json({ serverOffsetHours: 2 }))
+    .mockRejectedValueOnce(new Error('down'));
+  stubApi({ '/api/admin/me': () => json({ staffId: 1, name: 'x', superAdmin: false, testAdmin: false }), '/api/ping': ping });
+  renderAt('/home');
+  expect(await screen.findByTestId('server-tz')).toHaveTextContent('服务器时间 GMT+2');
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+  });
+  expect(ping).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId('server-tz')).toHaveTextContent('服务器时间 GMT+2');
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+test('手机宽度（≤ 860px）：语言、主题从顶栏挪到侧栏底部，顶栏留给页名（PR #6 产品复审）', async () => {
+  const mq = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal('matchMedia', vi.fn(() => mq));
+  // 原来用 /mt5（占位页）；MT5 页第 2 批做好了，换成还是占位页的 /ibtree，测的仍是顶栏与侧栏的分工
+  renderAt('/ibtree');
+  const nav = await screen.findByRole('navigation', { name: '主菜单' });
+  const banner = screen.getByRole('banner');
+  expect(within(nav).getByRole('combobox', { name: '语言' })).toBeInTheDocument();
+  expect(within(nav).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
+  expect(within(banner).queryByRole('combobox')).toBeNull();
+  expect(within(banner).getByText('IB 列表')).toBeInTheDocument();
+  // 登录的员工名和"退出"也在侧栏底部（第 1 批 B）
+  expect(within(nav).getByTestId('me-name')).toHaveTextContent('刘洁');
+  expect(within(nav).getByRole('button', { name: /退出/ })).toBeInTheDocument();
+  expect(within(banner).queryByRole('button', { name: /退出/ })).toBeNull();
+  vi.unstubAllGlobals();
+});
+
+test('顶栏右边显示登录的员工名和"退出"；测试管理员带标记（第 1 批 B）', async () => {
+  renderAt('/home');
+  const banner = await screen.findByRole('banner');
+  expect(within(banner).getByTestId('me-name')).toHaveTextContent('刘洁');
+  expect(within(banner).getByRole('button', { name: /退出/ })).toBeInTheDocument();
+  expect(within(banner).queryByText('测试管理员')).toBeNull();
+  loggedIn({ '/api/admin/me': () => json({ staffId: 0, name: '测试管理员', superAdmin: false, testAdmin: true }) });
+  renderAt('/home');
+  expect(await screen.findAllByText('测试管理员')).toHaveLength(2);
 });

@@ -1,0 +1,64 @@
+/* 设计 token：原样取自原型 v6（agents 仓库 项目/crm/D-产品1.0/原型/内部后台.html 第 11～72 行，
+   两个原型共用同一套；外部门户、内部后台都引这一份）。改颜色先改原型，再同步这里。不加载外部字体（字体栈里排在后面的系统字体兜底）。 */
+/* ===== B 夜航（12-09 第 8 轮）：只换外观，类名和交互不动 ===== */
+/* 品牌色占位：只改 --brand 这一个变量，其余品牌相关的颜色都从它算出来 */
+:root{
+  --brand:#2dd4bf;
+  --sans:"Inter","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --display:"Inter Tight","Inter","PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --bg:#f4f2ec;--s1:#fffdf8;--s2:#f3f0e8;--s3:#e9e4d8;--border:rgba(18,26,43,.2);--hair:rgba(18,26,43,.09);
+  --text:#111a2b;--muted:#38425a;--subtle:#5b6479;
+  --accent:color-mix(in oklab,var(--brand) 60%,#000);
+  --primary:var(--accent);--primary-bg:var(--accent);--on-primary:#ffffff;--primary-soft:color-mix(in srgb,var(--brand) 15%,#fffdf8);--link:var(--accent);
+  --ok:#047857;--ok-bg:#e3f3ec;--warn:#9a5b05;--warn-bg:#fbf1dc;--danger:#be123c;--danger-bg:#fbe9ee;--badge-bg:#be123c;--info:#1d4ed8;--info-bg:#e8eefc;
+  --unk:#6d28d9;--unk-bg:#efe9fb;--neutral-bg:#ebe7dc;--gold:#8a5d0c;
+  --proto:#0b111d;--proto-text:#dbe3ef;
+  --shadow:0 1px 0 rgba(255,255,255,.8) inset,0 1px 2px rgba(18,26,43,.05),0 8px 24px -12px rgba(18,26,43,.12);
+  --shadow-pop:0 20px 48px -12px rgba(18,26,43,.3);
+  --side-bg:#0e1726;--side-border:rgba(255,255,255,.06);--side-text:#eef2f8;--side-text-2:#b4bfd1;--side-text-3:#8592aa;--side-hover:rgba(255,255,255,.06);
+  --side-active-bg:color-mix(in srgb,var(--brand) 15%,transparent);--side-accent:color-mix(in oklab,var(--brand) 82%,#fff);
+  --top-bg:rgba(244,242,236,.86);--tab-bg:rgba(255,253,248,.92);
+  --hero-bg:linear-gradient(100deg,color-mix(in srgb,var(--brand) 16%,#fffdf8) 0%,#fffdf8 62%);--hero-border:color-mix(in srgb,var(--brand) 32%,transparent);
+  --th-bg:#f7f4ed;--row-hover:color-mix(in srgb,var(--brand) 7%,transparent);
+  --glow1:color-mix(in srgb,var(--brand) 9%,transparent);--glow2:rgba(192,138,43,.06);--card-hi:rgba(255,255,255,0);
+  --c1:color-mix(in oklab,var(--brand) 70%,#000);--c2:#b7811f;--grid:rgba(18,26,43,.08);
+  --logo-bg:linear-gradient(135deg,color-mix(in oklab,var(--brand) 85%,#fff),color-mix(in oklab,var(--brand) 62%,#000));--logo-fg:#04201c;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#070b14;--s1:#0d1422;--s2:#131c2e;--s3:#1b263b;--border:rgba(148,170,210,.24);--hair:rgba(148,170,210,.11);
+  --text:#e8eef8;--muted:#b3bfd3;--subtle:#8b97b0;
+  --accent:var(--brand);
+  --primary:color-mix(in oklab,var(--brand) 78%,#fff);--primary-bg:var(--brand);--on-primary:#04201c;--primary-soft:color-mix(in srgb,var(--brand) 13%,transparent);--link:color-mix(in oklab,var(--brand) 78%,#fff);
+  --ok:#34d399;--ok-bg:rgba(52,211,153,.13);--warn:#fbbf24;--warn-bg:rgba(251,191,36,.13);--danger:#fb7185;--danger-bg:rgba(251,113,133,.13);--badge-bg:#e11d48;--info:#7aa7ff;--info-bg:rgba(122,167,255,.14);
+  --unk:#c4b5fd;--unk-bg:rgba(196,181,253,.13);--neutral-bg:rgba(148,170,210,.12);--gold:#e6b866;
+  --proto:#03060c;--proto-text:#dbe3ef;
+  --shadow:inset 0 1px 0 rgba(255,255,255,.045),0 1px 2px rgba(0,0,0,.5),0 12px 32px -16px rgba(0,0,0,.6);
+  --shadow-pop:0 24px 60px -12px rgba(0,0,0,.75),0 0 0 1px rgba(148,170,210,.14);
+  --side-bg:#05080f;--side-border:rgba(148,170,210,.09);--side-text:#eef2f8;--side-text-2:#a9b4c8;--side-text-3:#75829a;--side-hover:rgba(255,255,255,.05);
+  --side-active-bg:color-mix(in srgb,var(--brand) 11%,transparent);
+  --top-bg:rgba(7,11,20,.8);--tab-bg:rgba(9,14,25,.9);
+  --hero-bg:linear-gradient(100deg,color-mix(in srgb,var(--brand) 13%,transparent) 0%,rgba(13,20,34,.6) 65%);--hero-border:color-mix(in srgb,var(--brand) 24%,transparent);
+  --th-bg:rgba(148,170,210,.045);--row-hover:color-mix(in srgb,var(--brand) 6%,transparent);
+  --glow1:color-mix(in srgb,var(--brand) 9%,transparent);--glow2:rgba(230,184,102,.06);--card-hi:rgba(255,255,255,.028);
+  --c1:color-mix(in oklab,var(--brand) 88%,#000);--c2:#c4913c;--grid:rgba(148,170,210,.09);
+  color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#070b14;--s1:#0d1422;--s2:#131c2e;--s3:#1b263b;--border:rgba(148,170,210,.24);--hair:rgba(148,170,210,.11);
+  --text:#e8eef8;--muted:#b3bfd3;--subtle:#8b97b0;
+  --accent:var(--brand);
+  --primary:color-mix(in oklab,var(--brand) 78%,#fff);--primary-bg:var(--brand);--on-primary:#04201c;--primary-soft:color-mix(in srgb,var(--brand) 13%,transparent);--link:color-mix(in oklab,var(--brand) 78%,#fff);
+  --ok:#34d399;--ok-bg:rgba(52,211,153,.13);--warn:#fbbf24;--warn-bg:rgba(251,191,36,.13);--danger:#fb7185;--danger-bg:rgba(251,113,133,.13);--badge-bg:#e11d48;--info:#7aa7ff;--info-bg:rgba(122,167,255,.14);
+  --unk:#c4b5fd;--unk-bg:rgba(196,181,253,.13);--neutral-bg:rgba(148,170,210,.12);--gold:#e6b866;
+  --proto:#03060c;--proto-text:#dbe3ef;
+  --shadow:inset 0 1px 0 rgba(255,255,255,.045),0 1px 2px rgba(0,0,0,.5),0 12px 32px -16px rgba(0,0,0,.6);
+  --shadow-pop:0 24px 60px -12px rgba(0,0,0,.75),0 0 0 1px rgba(148,170,210,.14);
+  --side-bg:#05080f;--side-border:rgba(148,170,210,.09);--side-text:#eef2f8;--side-text-2:#a9b4c8;--side-text-3:#75829a;--side-hover:rgba(255,255,255,.05);
+  --side-active-bg:color-mix(in srgb,var(--brand) 11%,transparent);
+  --top-bg:rgba(7,11,20,.8);--tab-bg:rgba(9,14,25,.9);
+  --hero-bg:linear-gradient(100deg,color-mix(in srgb,var(--brand) 13%,transparent) 0%,rgba(13,20,34,.6) 65%);--hero-border:color-mix(in srgb,var(--brand) 24%,transparent);
+  --th-bg:rgba(148,170,210,.045);--row-hover:color-mix(in srgb,var(--brand) 6%,transparent);
+  --glow1:color-mix(in srgb,var(--brand) 9%,transparent);--glow2:rgba(230,184,102,.06);--card-hi:rgba(255,255,255,.028);
+  --c1:color-mix(in oklab,var(--brand) 88%,#000);--c2:#c4913c;--grid:rgba(148,170,210,.09);
+  color-scheme:dark;}

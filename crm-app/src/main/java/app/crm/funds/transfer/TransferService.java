@@ -1,0 +1,591 @@
+package app.crm.funds.transfer;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.AuditQuery;
+import app.crm.common.docno.DocNo;
+import app.crm.common.docno.DocNoAllocator;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import app.crm.common.web.DataScope;
+import app.crm.common.web.Paging;
+import app.crm.customer.api.Customers;
+import app.crm.funds.api.FundTx;
+import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.FundTxStatus;
+import app.crm.funds.api.FundTxType;
+import app.crm.funds.api.NewFundTx;
+import app.crm.funds.api.WalletOps;
+import app.crm.mtsync.api.GatewayResult;
+import app.crm.mtsync.api.MtGatewayClient;
+import app.crm.mtsync.api.MtSync;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * B3-5 钱包 ↔ MT5 划转（技术方案 5.4 第 1、2 点、5.6、4.2）。
+ *
+ * <p>钱只经 {@link WalletOps}：钱包 → MT5 提交时同一事务建 PENDING 单 + 冻结；MT5 完成再 settleFrozen，明确拒绝再
+ * unfreeze、单号作废。MT5 → 钱包建单不动钱包，完成才 credit（先还欠款）。
+ *
+ * <p>发送前用 {@code fund_tx} 行锁把 PENDING 原子认领成 PROCESSING（只发一次）；网关返回 DONE / REFUSED / UNKNOWN
+ * 三态分别结算、解冻作废、标状态不明。状态不明只按单号查、不重发；满 30 分钟转 MANUAL（定时任务）。
+ */
+@Service
+public class TransferService {
+  /** 后台划转列表的游标列（fund_tx.created_at 是 DATETIME(3)）。 */
+  public static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
+  private static final String TYPE_IN = "('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT','TRANSFER_CHILD')";
+  private static final String W2M_M2W = "('WALLET_TO_MT5','MT5_TO_WALLET')";
+  private static final String COLS = "f.id, f.tx_no, f.type, f.status, f.customer_id, f.login, f.to_login, f.leg, f.amount, f.wallet_kind,"
+      + " f.request_id, f.submitter_kind, f.submitter_id, f.provider, f.provider_event_id, f.mt5_deal, f.paid_raw,"
+      + " f.paid_amount, f.provider_fee, f.parent_tx_id, f.source, f.payout_no, f.payout_attempt, f.to_chain, f.to_address,"
+      + " f.sent_at_utc, f.unknown_at_utc, f.server_day, f.reversed, f.reason, f.created_at, f.updated_at";
+
+  private final JdbcTemplate jdbc;
+  private final FundTxService funds;
+  private final WalletOps wallets;
+  private final MtSync mt;
+  private final MtGatewayClient gateway;
+  private final Customers customers;
+  private final DocNoAllocator docNo;
+  private final Audit audit;
+  private final Clock clock;
+  private final TransactionTemplate tx;
+
+  public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
+      Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm) {
+    this.jdbc = jdbc;
+    this.funds = funds;
+    this.wallets = wallets;
+    this.mt = mt;
+    this.gateway = gateway;
+    this.customers = customers;
+    this.docNo = docNo;
+    this.audit = audit;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(txm);
+  }
+
+  /** MT5 实时资金和最多可转（技术方案 5.6：min(余额, 可用保证金) − 在途）。 */
+  public record MaxView(BigDecimal balance, BigDecimal marginFree, BigDecimal inFlight, BigDecimal max) {}
+
+  /** 门户最多可转：账号必须属于本人，查询失败直接 502，不拿旧快照顶替。 */
+  public MaxView max(long customerId, long login) {
+    requireOwned(customerId, login);
+    MtGatewayClient.LiveAccount a = gateway.liveAccount(login);
+    BigDecimal inFlight = inFlight(customerId, login);
+    BigDecimal max = a.balance().min(a.marginFree()).subtract(inFlight).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+    return new MaxView(a.balance().setScale(2, RoundingMode.HALF_UP), a.marginFree().setScale(2, RoundingMode.HALF_UP),
+        inFlight.setScale(2, RoundingMode.HALF_UP), max);
+  }
+
+  /** 钱包 → MT5：一个事务建单 + freeze；网关断开不建单。 */
+  public FundTx walletToMt5(long customerId, long login, BigDecimal amount, String requestId) {
+    requireOwned(customerId, login);
+    requireAmount(amount);
+    requireRequest(requestId);
+    requireConnected();
+    String txNo = docNo.next(DocNo.Type.W2M, ServerTime.serverDay(clock.instant()));
+    NewFundTx cmd = NewFundTx.of(FundTxType.WALLET_TO_MT5).customer(customerId).login(login).amount(amount)
+        .walletKind("MAIN").request("CUSTOMER", customerId, requestId).actor(Audit.Actor.system()).txNo(txNo);
+    return createAndDispatch(cmd, true, customerId, requestId);
+  }
+
+  /** MT5 → 钱包：先算最多可转，建单不动钱包；完成才 credit（先还欠款）。 */
+  public FundTx mt5ToWallet(long customerId, long login, BigDecimal amount, String requestId) {
+    requireOwned(customerId, login);
+    requireAmount(amount);
+    requireRequest(requestId);
+    requireConnected();
+    // 同一个请求编号重试时先返回原单：原单还占着在途额度，重新算 max 会把重试误判成超上限。
+    FundTx existing = funds.byRequest("CUSTOMER", customerId, requestId);
+    if (existing != null) {
+      if (existing.type() != FundTxType.MT5_TO_WALLET || !Objects.equals(existing.login(), login)
+          || existing.amount() == null || existing.amount().compareTo(amount) != 0) {
+        throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
+      }
+      return dispatch(existing.id());
+    }
+    NewFundTx cmd = NewFundTx.of(FundTxType.MT5_TO_WALLET).customer(customerId).login(login).amount(amount)
+        .walletKind("MAIN").request("CUSTOMER", customerId, requestId).actor(Audit.Actor.system())
+        .txNo(docNo.next(DocNo.Type.M2W, ServerTime.serverDay(clock.instant())));
+    MaxView m = max(customerId, login);
+    if (amount.compareTo(m.max()) > 0) {
+      throw new BizException(409, "MAX_EXCEEDED", "超过最多可转 " + m.max().toPlainString());
+    }
+    // 建单本身不动钱包；如果建单撞请求编号，create 的 catch 会返回第一次那张，不能再发一次。
+    FundTx created;
+    try {
+      created = tx.execute(s -> funds.createInTx(cmd));
+    } catch (DuplicateKeyException e) {
+      return duplicate(cmd, e);
+    }
+    return dispatch(created.id());
+  }
+
+  private FundTx createAndDispatch(NewFundTx cmd, boolean freeze, long customerId, String requestId) {
+    FundTx created;
+    try {
+      created = tx.execute(s -> {
+        FundTx f = funds.createInTx(cmd);
+        wallets.freeze(customerId, "MAIN", cmd.amount(), f.id());
+        return f;
+      });
+    } catch (DuplicateKeyException e) {
+      return duplicate(cmd, e);
+    }
+    return dispatch(created.id());
+  }
+
+  /** 请求编号重复：内容一致就返回第一次那张；内容不一致 409。绝不再冻结一次。 */
+  private FundTx duplicate(NewFundTx cmd, DuplicateKeyException original) {
+    FundTx first = funds.byRequest("CUSTOMER", cmd.customerId(), cmd.requestId());
+    if (first == null) throw original;
+    if (first.type() != cmd.type() || !Objects.equals(first.login(), cmd.login())
+        || first.amount() == null || first.amount().compareTo(cmd.amount()) != 0) {
+      throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
+    }
+    return dispatch(first.id());
+  }
+
+  /** 原子认领：只有 PENDING 能改成 PROCESSING；已经发过的单不再调网关。 */
+  boolean claim(long id) {
+    boolean[] claimed = {false};
+    tx.executeWithoutResult(s -> {
+      List<String> rows = jdbc.queryForList("SELECT status FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", String.class, id);
+      if (rows.isEmpty()) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+      if (!FundTxStatus.PENDING.name().equals(rows.get(0))) return;
+      funds.transition(id, FundTxStatus.PROCESSING, Audit.Actor.system(), "发送到 MT5");
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("UPDATE fund_tx SET sent_at_utc=?, updated_at=? WHERE id=?", now, now, id);
+      claimed[0] = true;
+    });
+    return claimed[0];
+  }
+
+  /** 发送（调用前已经提交了冻结 / 建单）；网络调用不在事务里。 */
+  FundTx dispatch(long id) {
+    if (!claim(id)) return funds.byId(id);
+    FundTx f = funds.byId(id);
+    GatewayResult r;
+    try {
+      BigDecimal signed = f.type() == FundTxType.WALLET_TO_MT5 ? f.amount() : f.amount().negate();
+      r = gateway.tradeBalance(f.login(), signed, DocNo.mt5Comment(f.txNo()), f.type() == FundTxType.MT5_TO_WALLET);
+    } catch (RuntimeException e) {
+      r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
+    }
+    return apply(id, r, MtGatewayClient.ticketOf(r));
+  }
+
+  /** 结算一次网关结果；先锁 fund_tx 行，再动钱包（锁顺序：客户行 → 资金单 → 钱包）。 */
+  FundTx apply(long id, GatewayResult result, String dealTicket) {
+    return tx.execute(s -> {
+      FundTx f = lock(id);
+      if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+      if (result.done()) return done(f, dealTicket);
+      if (result.refused()) return refused(f, result.retcode());
+      return unknown(f);
+    });
+  }
+
+  private FundTx done(FundTx f, String dealTicket) {
+    if (f.status() == FundTxStatus.DONE) return f;
+    if (f.status() != FundTxStatus.PROCESSING && f.status() != FundTxStatus.UNKNOWN && f.status() != FundTxStatus.MANUAL) {
+      return f;
+    }
+    WalletOps.State state = null;
+    if (f.type() == FundTxType.WALLET_TO_MT5) {
+      state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
+    } else if (f.type() == FundTxType.MT5_TO_WALLET) {
+      state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
+    }
+    FundTx done = funds.transition(f.id(), FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
+    if (dealTicket != null) {
+      jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", dealTicket, ClockConfig.utc(clock), f.id());
+      done = funds.byId(f.id());
+    }
+    notifySuccess(done, state);
+    return done;
+  }
+
+  private FundTx refused(FundTx f, String retcode) {
+    if (f.status() != FundTxStatus.PROCESSING) return f;
+    if (f.type() == FundTxType.WALLET_TO_MT5) {
+      wallets.unfreeze(f.customerId(), "MAIN", f.amount(), f.id());
+    }
+    FundTxStatus to = f.type() == FundTxType.WALLET_TO_MT5 ? FundTxStatus.FAILED_VOID : FundTxStatus.FAILED;
+    FundTx failed = funds.transition(f.id(), to, Audit.Actor.system(), "MT5 明确拒绝" + (retcode == null ? "" : "：" + retcode));
+    notifyFailed(failed, retcode);
+    return failed;
+  }
+
+  private FundTx unknown(FundTx f) {
+    if (f.status() == FundTxStatus.UNKNOWN || f.status() == FundTxStatus.MANUAL) return f;
+    if (f.status() != FundTxStatus.PROCESSING) return f;
+    FundTx u = funds.transition(f.id(), FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
+    jdbc.update("UPDATE fund_tx SET unknown_at_utc=COALESCE(unknown_at_utc, ?), updated_at=? WHERE id=?",
+        ClockConfig.utc(clock), ClockConfig.utc(clock), f.id());
+    return u;
+  }
+
+  /** 状态不明超过 30 秒改 UNKNOWN；由调度器每分钟跑。 */
+  public int markStaleUnknown() {
+    LocalDateTime cutoff = ClockConfig.utc(clock).minusSeconds(30);
+    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + W2M_M2W
+        + " AND status='PROCESSING' AND sent_at_utc < ?", Long.class, cutoff);
+    int n = 0;
+    for (Long id : ids) {
+      Boolean changed = tx.execute(s -> {
+        FundTx f = lock(id);
+        if (f == null || f.status() != FundTxStatus.PROCESSING) return false;
+        if (f.sentAtUtc() == null || !f.sentAtUtc().isBefore(cutoff)) return false;
+        funds.transition(id, FundTxStatus.UNKNOWN, Audit.Actor.system(), "超过 30 秒没有结果");
+        jdbc.update("UPDATE fund_tx SET unknown_at_utc=COALESCE(unknown_at_utc, ?), updated_at=? WHERE id=?",
+            ClockConfig.utc(clock), ClockConfig.utc(clock), id);
+        return true;
+      });
+      if (Boolean.TRUE.equals(changed)) n++;
+    }
+    return n;
+  }
+
+  /**
+   * 状态不明只按单号查，不重发；找到金额一致就改 DONE，满 30 分钟查不到转 MANUAL。
+   * 由调度器每 5 分钟跑。
+   */
+  public int resolveUnknown() {
+    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + W2M_M2W
+        + " AND status IN ('UNKNOWN','MANUAL') AND sent_at_utc IS NOT NULL ORDER BY id LIMIT 200", Long.class);
+    int n = 0;
+    for (Long id : ids) {
+      FundTx f = funds.byId(id);
+      if (f == null || f.sentAtUtc() == null) continue;
+      try {
+        Instant from = f.sentAtUtc().toInstant(ZoneOffset.UTC).minusSeconds(600);
+        Instant to = clock.instant();
+        List<Map<String, Object>> deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, to);
+        Map<String, Object> match = null;
+        boolean amountMismatch = false;
+        for (Map<String, Object> d : deals) {
+          Object action = value(d, "action");
+          if (action != null && !"2".equals(String.valueOf(action))) continue;
+          if (matches(f, d)) {
+            match = d;
+            break;
+          }
+          amountMismatch = true;
+        }
+        if (match != null) {
+          Object ticket = value(match, "ticket");
+          apply(id, new GatewayResult("DONE", "0", null, false, false), ticket == null ? null : String.valueOf(ticket));
+          n++;
+          continue;
+        }
+        // R-06-06 / P11：找到同一个 CRM#单号但金额不一致，不自动改，直接转待人工（高级提醒见待补）
+        if (amountMismatch && f.status() == FundTxStatus.UNKNOWN) {
+          Boolean moved = tx.execute(s -> {
+            FundTx now = lock(id);
+            if (now == null || now.status() != FundTxStatus.UNKNOWN) return false;
+            funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), "找到单号但金额不一致");
+            return true;
+          });
+          if (Boolean.TRUE.equals(moved)) n++;
+          continue;
+        }
+        if (f.status() == FundTxStatus.UNKNOWN) {
+          LocalDateTime start = f.unknownAtUtc() == null ? f.updatedAt() : f.unknownAtUtc();
+          if (start != null && start.plusMinutes(30).isBefore(ClockConfig.utc(clock))) {
+            Boolean moved = tx.execute(s -> {
+              FundTx now = lock(id);
+              if (now == null || now.status() != FundTxStatus.UNKNOWN) return false;
+              funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), "状态不明满 30 分钟");
+              return true;
+            });
+            if (Boolean.TRUE.equals(moved)) n++;
+          }
+        }
+      } catch (RuntimeException e) {
+        // 查询本身失败（502 / 超时 / 回包坏）：保持现状，下一轮再查（技术方案 5.4、AC-06-06）
+      }
+    }
+    return n;
+  }
+
+  private static boolean matches(FundTx f, Map<String, Object> d) {
+    Object action = value(d, "action");
+    if (action != null && !"2".equals(String.valueOf(action))) return false;
+    Object profit = value(d, "profit");
+    if (profit == null) return false;
+    try {
+      BigDecimal p = new BigDecimal(String.valueOf(profit)).setScale(2, RoundingMode.HALF_UP);
+      BigDecimal expected = f.type() == FundTxType.WALLET_TO_MT5 ? f.amount() : f.amount().negate();
+      return p.compareTo(expected) == 0;
+    } catch (NumberFormatException e) {
+      return false;
+    }
+  }
+
+  private static Object value(Map<String, Object> m, String key) {
+    if (m.containsKey(key)) return m.get(key);
+    for (var e : m.entrySet()) if (e.getKey().equalsIgnoreCase(key)) return e.getValue();
+    return null;
+  }
+
+  private FundTx lock(long id) {
+    List<Long> rows = jdbc.queryForList("SELECT id FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", Long.class, id);
+    return rows.isEmpty() ? null : funds.byId(id);
+  }
+
+  private void requireOwned(long customerId, long login) {
+    if (login <= 0) throw new BizException(400, "LOGIN_INVALID", "账号必须是正整数");
+    boolean owned = mt.accountsOf(customerId).stream()
+        .anyMatch(m -> m.get("login") instanceof Number n && n.longValue() == login);
+    if (!owned) throw new BizException(404, "MT_ACCOUNT_NOT_FOUND", "交易账号不存在");
+  }
+
+  private void requireConnected() {
+    if (!gateway.connected()) throw new BizException(409, "MT5_PAUSED", "MT5 划转暂停中，请稍后再试");
+  }
+
+  static void requireAmount(BigDecimal amount) {
+    if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
+      throw new BizException(400, FundTxService.AMOUNT_INVALID, "金额必须大于 0、最多两位小数");
+    }
+  }
+
+  static void requireRequest(String requestId) {
+    if (requestId == null || requestId.isBlank() || requestId.length() > 64) {
+      throw new BizException(400, FundTxService.REQUEST_INVALID, "请求编号不能为空、最多 64 个字符");
+    }
+  }
+
+  private BigDecimal inFlight(long customerId, long login) {
+    BigDecimal v = jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM fund_tx WHERE customer_id=? AND login=?"
+        + " AND type='MT5_TO_WALLET' AND status IN ('PENDING','PROCESSING','UNKNOWN','MANUAL')", BigDecimal.class, customerId, login);
+    return v == null ? BigDecimal.ZERO : v;
+  }
+
+  private void notifySuccess(FundTx f, WalletOps.State state) {
+    if (f.type() == FundTxType.WALLET_TO_MT5) {
+      customers.addNotice(f.customerId(), "E-06", "划转完成", "Transfer completed",
+          "已从钱包划转 " + money(f.amount()) + " 到交易账号 " + f.login() + "。",
+          "Transferred " + money(f.amount()) + " from your wallet to trading account " + f.login() + ".");
+    } else {
+      String zh = "已从交易账号 " + f.login() + " 划回钱包 " + money(f.amount()) + "。";
+      String en = "Transferred " + money(f.amount()) + " from trading account " + f.login() + " to your wallet.";
+      if (state != null && state.repaid().signum() > 0) {
+        zh = "已从交易账号 " + f.login() + " 划回 " + money(f.amount()) + "，其中 " + money(state.repaid()) + " 已归还欠款。";
+        en = "Transferred " + money(f.amount()) + " from trading account " + f.login() + "; " + money(state.repaid()) + " repaid your debt.";
+      }
+      customers.addNotice(f.customerId(), "E-06", "划转完成", "Transfer completed", zh, en);
+    }
+  }
+
+  private void notifyFailed(FundTx f, String retcode) {
+    String zh;
+    String en;
+    if ("10019".equals(retcode) || (f.reason() != null && f.reason().contains("10019"))) {
+      zh = "划转没有成功：可用资金不足，请先平仓后再试。";
+      en = "Transfer failed: insufficient available funds. Please close positions and try again.";
+    } else if (f.type() == FundTxType.WALLET_TO_MT5 && f.status() == FundTxStatus.FAILED) {
+      zh = "划转没有成功：金额仍冻结，财务会尽快处理。";
+      en = "Transfer failed: the amount is still frozen and our finance team will handle it.";
+    } else if (f.type() == FundTxType.WALLET_TO_MT5) {
+      zh = "划转没有成功，金额已退回钱包。";
+      en = "Transfer failed; the amount has been returned to your wallet.";
+    } else {
+      zh = "划转没有成功。";
+      en = "Transfer failed.";
+    }
+    customers.addNotice(f.customerId(), "E-06", "划转未成功", "Transfer failed", zh, en);
+  }
+
+  private static String money(BigDecimal v) {
+    return v == null ? "0.00" : v.setScale(2, RoundingMode.HALF_UP).toPlainString();
+  }
+
+  /** 门户划转记录：只看自己的，最近的在前；不返回单号 / 自增 id。 */
+  public List<Map<String, Object>> history(long customerId) {
+    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT')"
+        + " ORDER BY f.created_at DESC, f.id DESC LIMIT 50", (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("type", rs.getString("type"));
+          m.put("status", rs.getString("status"));
+          m.put("login", rs.getObject("login", Long.class));
+          m.put("toLogin", rs.getObject("to_login", Long.class));
+          m.put("amount", rs.getBigDecimal("amount"));
+          m.put("createdAt", rs.getObject("created_at", LocalDateTime.class));
+          m.put("updatedAt", rs.getObject("updated_at", LocalDateTime.class));
+          return m;
+        }, customerId);
+  }
+
+  // ------------------------------------------------------------------ 后台
+
+  /** 后台划转记录（KH-17；按客户销售数据范围过滤）。 */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after) {
+    Paging p = Paging.of(size, after);
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Object> base = new ArrayList<>(scope.args());
+    String where = " WHERE f.type IN " + TYPE_IN + " AND " + scope.sql();
+    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id" + where,
+        Long.class, base.toArray());
+    List<Object> args = new ArrayList<>(base);
+    String pageWhere = where + p.keyset(CURSOR, false, args);
+    args.add(p.fetch());
+    List<Map<String, Object>> items = jdbc.query("SELECT " + COLS + ", c.customer_no, c.name AS customer_name"
+        + " FROM fund_tx f JOIN customer c ON c.id=f.customer_id" + pageWhere + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?",
+        (rs, i) -> row(rs), args.toArray());
+    String next = null;
+    if (items.size() > p.size()) {
+      items = new ArrayList<>(items.subList(0, p.size()));
+      Map<String, Object> last = items.get(items.size() - 1);
+      next = new Paging.Cursor((LocalDateTime) last.get("_createdAt"), ((Number) last.get("id")).longValue()).encode();
+    }
+    items.forEach(m -> m.remove("_createdAt"));
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+  }
+
+  /** 后台一张划转单；不在数据范围按不存在 404，记越权访问（不泄露存在性）。 */
+  public Map<String, Object> detail(AdminContext ctx, long id) {
+    checkVisible(ctx, id, "GET /api/admin/funds/transfers/{id}");
+    List<Map<String, Object>> rows = jdbc.query("SELECT " + COLS + ", c.customer_no, c.name AS customer_name"
+        + " FROM fund_tx f JOIN customer c ON c.id=f.customer_id WHERE f.id=?", (rs, i) -> row(rs), id);
+    if (rows.isEmpty()) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+    Map<String, Object> m = rows.get(0);
+    m.remove("_createdAt");
+    if ("TRANSFER_PARENT".equals(m.get("type"))) {
+      m.put("children", jdbc.query("SELECT " + COLS + ", c.customer_no, c.name AS customer_name"
+          + " FROM fund_tx f JOIN customer c ON c.id=f.customer_id WHERE f.parent_tx_id=? ORDER BY f.id",
+          (rs, i) -> row(rs), id));
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> children = (List<Map<String, Object>>) m.get("children");
+      children.forEach(c -> c.remove("_createdAt"));
+    }
+    return m;
+  }
+
+  /** 财务标完成（★）：只能 MANUAL；钱按类型结算 / 入账，和高危审计同一事务。 */
+  public Map<String, Object> markDone(AdminContext ctx, long id, String reason) {
+    String why = requireReason(reason);
+    checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/mark-done");
+    FundTx done = tx.execute(s -> {
+      FundTx f = lock(id);
+      if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+      requireManualTransferSupported(f);
+      if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标完成");
+      WalletOps.State state = null;
+      if (f.type() == FundTxType.WALLET_TO_MT5) state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
+      else if (f.type() == FundTxType.MT5_TO_WALLET) state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
+      FundTx after = funds.transition(id, FundTxStatus.DONE, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
+          String.valueOf(id), "资金单标完成", before(f), after(after), Map.of("reason", why), ctx.ip(), why, true));
+      notifySuccess(after, state);
+      return after;
+    });
+    return Map.of("id", id, "status", done.status().name());
+  }
+
+  /** 财务标失败（★）：只能 MANUAL；钱包 → MT5 的钱仍冻结（N12 ⑤），不自动解冻。 */
+  public Map<String, Object> markFailed(AdminContext ctx, long id, String reason) {
+    String why = requireReason(reason);
+    checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/mark-failed");
+    FundTx failed = tx.execute(s -> {
+      FundTx f = lock(id);
+      if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+      requireManualTransferSupported(f);
+      if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标失败");
+      FundTx after = funds.transition(id, FundTxStatus.FAILED, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
+          String.valueOf(id), "资金单标失败", before(f), after(after), Map.of("reason", why, "stillFrozen", f.type() == FundTxType.WALLET_TO_MT5),
+          ctx.ip(), why, true));
+      notifyFailed(after, null);
+      return after;
+    });
+    return Map.of("id", id, "status", failed.status().name());
+  }
+
+  /** 互转子单的人工处理还没开放：不许走 B3-5 的标完成 / 标失败，避免多记钱或卡住父单。 */
+  private static void requireManualTransferSupported(FundTx f) {
+    if (f.type() != FundTxType.WALLET_TO_MT5 && f.type() != FundTxType.MT5_TO_WALLET) {
+      throw new BizException(409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
+    }
+  }
+
+  private void checkVisible(AdminContext ctx, long id, String api) {
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Object> args = new ArrayList<>(scope.args());
+    args.add(id);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id WHERE "
+        + scope.sql() + " AND f.id=?", Integer.class, args.toArray());
+    if (n != null && n > 0) return;
+    Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=?", Integer.class, id);
+    if (exists != null && exists > 0) {
+      audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "账号与权限", "fund_tx",
+          String.valueOf(id), "越权访问", null, null, Map.of("api", api, "why", "不在数据范围"), ctx.ip(), null, false));
+    }
+    throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+  }
+
+  private static String requireReason(String reason) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填写原因");
+    if (reason.length() > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 字");
+    return reason.strip();
+  }
+
+  private static Map<String, Object> before(FundTx f) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("status", f.status().name());
+    m.put("amount", f.amount());
+    return m;
+  }
+
+  private static Map<String, Object> after(FundTx f) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("status", f.status().name());
+    m.put("amount", f.amount());
+    return m;
+  }
+
+  private Map<String, Object> row(java.sql.ResultSet rs) throws java.sql.SQLException {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", rs.getLong("id"));
+    m.put("txNo", rs.getString("tx_no"));
+    m.put("type", rs.getString("type"));
+    m.put("status", rs.getString("status"));
+    m.put("customerId", rs.getLong("customer_id"));
+    m.put("customerNo", rs.getString("customer_no"));
+    m.put("customerName", rs.getString("customer_name"));
+    m.put("login", rs.getObject("login", Long.class));
+    m.put("toLogin", rs.getObject("to_login", Long.class));
+    m.put("leg", rs.getObject("leg", Integer.class));
+    m.put("parentTxId", rs.getObject("parent_tx_id", Long.class));
+    m.put("amount", rs.getBigDecimal("amount"));
+    m.put("walletKind", rs.getString("wallet_kind"));
+    m.put("mt5Deal", rs.getString("mt5_deal"));
+    m.put("reason", rs.getString("reason"));
+    m.put("sentAtUtc", rs.getObject("sent_at_utc", LocalDateTime.class));
+    m.put("unknownAtUtc", rs.getObject("unknown_at_utc", LocalDateTime.class));
+    LocalDateTime created = rs.getObject("created_at", LocalDateTime.class);
+    m.put("createdAt", created);
+    m.put("_createdAt", created);
+    m.put("updatedAt", rs.getObject("updated_at", LocalDateTime.class));
+    return m;
+  }
+}

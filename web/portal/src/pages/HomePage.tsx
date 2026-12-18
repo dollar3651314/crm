@@ -1,0 +1,96 @@
+import { useEffect, useState } from 'react';
+import { Alert, Button, Card, Skeleton } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
+import { api } from '../api';
+import type { AccountsView } from '../accounts';
+import { SUPPORT_EMAIL } from '../config/limits';
+import { kycState, useKyc } from '../kyc';
+import { useSession } from '../session';
+import { LoadError, Wrap } from './common';
+import { ManagerLine } from './MePage';
+
+/**
+ * 首页 MT5 卡片（待统一修复 B16）：没认证写"认证通过后可以开户"；已认证读一次 GET /api/portal/accounts——
+ * 没有账号给"去开户"，有账号写个数和"看账号"，都去交易账号页。读失败就只给"看账号"按钮，不挡首页。
+ */
+function Mt5Card({ approved }: { approved: boolean }) {
+  const { t } = useTranslation();
+  const nav = useNavigate();
+  const [n, setN] = useState<number | null | 'error'>(null);
+  useEffect(() => {
+    if (!approved) return;
+    let alive = true;
+    api<AccountsView>('/api/portal/accounts').then(
+      (v) => alive && setN((v.accounts ?? []).filter((a) => a.status === 'ACTIVE').length),
+      () => alive && setN('error'),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [approved]);
+  if (!approved) return <span data-testid="home-mt5">{t('home.noMt5')}</span>;
+  if (n === null) return <Skeleton active paragraph={false} />;
+  const none = n === 0;
+  return (
+    <div className="home-mt5" data-testid="home-mt5">
+      {n !== 'error' && <span>{none ? t('home.noMt5Verified') : t('home.mt5Count', { count: n })}</span>}
+      <Button type={none ? 'primary' : 'default'} onClick={() => nav('/accounts')} data-testid="home-mt5-go">
+        {none ? t('home.goOpen') : t('home.viewAccounts')}
+      </Button>
+    </div>
+  );
+}
+
+/** 首页（未认证各态，方案 3.5、界面清单 P14）：读 /me + GET /api/portal/kyc；MT5 卡片已认证后去开户 / 看账号（B16）；本批不放入金按钮 */
+export function HomePage() {
+  const { t } = useTranslation();
+  const nav = useNavigate();
+  const { state } = useSession();
+  const { view, error, reload } = useKyc();
+  if (state.kind !== 'in') return null;
+  const me = state.me;
+  if (error) return <LoadError error={error} onRetry={reload} />;
+  if (!view) return <Skeleton active />;
+  const s = kycState(view, me.kycLocked);
+  const action =
+    s === 'none' || s === 'revoked' ? (
+      <Button type="primary" onClick={() => nav('/kyc')} data-testid="go-kyc">
+        {t('home.goKyc')}
+      </Button>
+    ) : s === 'rejected' ? (
+      <Button type="primary" onClick={() => nav('/kyc')}>
+        {t('home.goFix')}
+      </Button>
+    ) : s === 'pending' ? (
+      <Button onClick={() => nav('/kyc')}>{t('home.progress')}</Button>
+    ) : null;
+  return (
+    <div className="home">
+      <h1>{t('home.title')}</h1>
+      <Alert
+        type={s === 'approved' ? 'success' : s === 'locked' ? 'error' : s === 'rejected' ? 'warning' : 'info'}
+        showIcon
+        message={t(`home.kyc_${s}`, { supportEmail: SUPPORT_EMAIL })}
+        action={action}
+        data-testid="kyc-state"
+        className="home-kyc"
+      />
+      <div className="home-cards">
+        <Card size="small" title={t('home.wallet')}>
+          <div className="big-num" data-testid="wallet">
+            {String(me.mainBalance)}
+          </div>
+        </Card>
+        <Card size="small" title={t('home.mt5')}>
+          <Mt5Card approved={s === 'approved'} />
+        </Card>
+        <Card size="small" title={t('me.manager')}>
+          <Wrap>
+            <ManagerLine me={me} />
+          </Wrap>
+        </Card>
+      </div>
+    </div>
+  );
+}

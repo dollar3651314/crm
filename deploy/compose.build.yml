@@ -4,6 +4,9 @@
 services:
   mt5-sim:
     build: ../mt5-sim
+    # 本机和 CI 的 e2e 每个用例前后读推断标记计数（GET /sim/inferred-hits），只映射到本机
+    ports:
+      - "127.0.0.1:8095:8095"
   mt-gateway:
     build: ../mt-gateway
   crm-app:

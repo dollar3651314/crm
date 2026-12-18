@@ -1,0 +1,83 @@
+package app.crm.home.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.home.api.TodoItem;
+import app.crm.home.api.TodoSource;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 首页待办的合并（第 1 批 D4-b，单元测试，不连库）：来源声明的权限点是第一道——来源自己忘了查权限，没权限的人也看不到；
+ * 排序（截止升序、没有截止的最后、同一时刻按来源和标题）；超时按服务器时钟判。
+ */
+class HomeTodoServiceTest {
+  static final Instant NOW = Instant.parse("2026-12-12T10:00:00Z");
+  static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+
+  /** 不自己查权限的来源（故意的）：谁调都给 */
+  record Careless(String source, Set<String> perms, List<TodoItem> list) implements TodoSource {
+    @Override
+    public List<TodoItem> items(AdminContext ctx) {
+      return list;
+    }
+  }
+
+  static AdminContext ctx(String role, String... perms) {
+    return new AdminContext(9, "看首页", "h@example.test", role, Set.of(perms), "203.0.113.8", "h", false);
+  }
+
+  static HomeTodoService svc(TodoSource... s) {
+    return new HomeTodoService(List.of(s), Clock.fixed(NOW, ZoneOffset.UTC));
+  }
+
+  @Test
+  @DisplayName("第一道权限：来源声明的权限点一个都没有就不调它（来源自己忘了查也漏不出去）；有其中任意一个、或超管，才调；测试管理员什么都看不到")
+  void 来源声明的权限点先筛() {
+    TodoItem a = new TodoItem("A", "甲", "a", null, "/a");
+    TodoItem b = new TodoItem("B", "乙", "b", null, "/b");
+    HomeTodoService s = svc(new Careless("A", Set.of("XT-01", "XT-09"), List.of(a)), new Careless("B", Set.of("XT-04"), List.of(b)));
+    assertThat(s.todos(ctx("x", "KH-01"))).isEmpty();
+    assertThat(s.todos(ctx("x", "XT-09"))).containsExactly(a);
+    assertThat(s.todos(ctx("x", "XT-04"))).containsExactly(b);
+    assertThat(s.todos(ctx("sa"))).containsExactly(a, b);
+    assertThat(s.todos(new AdminContext(0, "测试管理员", "", null, Set.of(), "203.0.113.8", null, true))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("来源没写权限点（空集）启动就失败，不会变成谁都能看")
+  void 来源必须写权限点() {
+    assertThatThrownBy(() -> svc(new Careless("Z", Set.of(), List.of()))).isInstanceOf(IllegalStateException.class).hasMessageContaining("Z");
+  }
+
+  @Test
+  @DisplayName("排序：截止升序、没有截止的最后、同一时刻按来源再按标题；返回体的时间按服务器时间（纽约 + 7）到秒，过了截止的 overdue = true，正好等于截止不算")
+  void 排序和超时() {
+    TodoItem late = new TodoItem("B", "超时的", "late", NOW_UTC.minusMinutes(1), "/late");
+    TodoItem exact = new TodoItem("A", "正好到期", "exact", NOW_UTC, "/exact");
+    TodoItem soonB = new TodoItem("B", "乙一", "b1", NOW_UTC.plusHours(1), "/b1");
+    TodoItem soonA = new TodoItem("A", "甲一", "a1", NOW_UTC.plusHours(1), "/a1");
+    TodoItem none = new TodoItem("A", "没有截止", "none", null, "/none");
+    HomeTodoService s = svc(new Careless("A", Set.of("XT-01"), List.of(none, soonA, exact)), new Careless("B", Set.of("XT-01"), List.of(soonB, late)));
+    assertThat(s.todos(ctx("sa"))).containsExactly(late, exact, soonA, soonB, none);
+
+    Map<String, Object> v = s.view(ctx("sa"));
+    assertThat(v.get("now")).isEqualTo("2026-12-12 12:00:00");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> items = (List<Map<String, Object>>) v.get("items");
+    List<String> got = new ArrayList<>();
+    for (Map<String, Object> i : items) got.add(i.get("link") + " " + i.get("dueAt") + " " + i.get("overdue"));
+    assertThat(got).containsExactly("/late 2026-12-12 11:59:00 true", "/exact 2026-12-12 12:00:00 false", "/a1 2026-12-12 13:00:00 false",
+        "/b1 2026-12-12 13:00:00 false", "/none null false");
+  }
+}

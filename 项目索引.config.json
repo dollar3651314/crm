@@ -42,7 +42,8 @@
         "mt-gateway/src/main/resources/",
         "crm-app/src/main/resources/",
         "deploy/",
-        "e2e/playwright.config.ts"
+        "e2e/playwright.config.ts",
+        "e2e/support/"
       ],
       "patterns": [
         "\\benv(?:\\.|\\[['\"])([A-Z][A-Z0-9_]+)",

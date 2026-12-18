@@ -8,7 +8,7 @@ import org.springframework.core.env.Environment;
 @Configuration
 public class GatewayConfig {
   @Bean
-  Mt5Client mt5Client(GatewayProperties props, Environment env) {
-    return new Mt5Client(props, ProductionGuard.isProduction(env));
+  Mt5Client mt5Client(GatewayProperties props, GatewayLimits limits, Environment env) {
+    return new Mt5Client(props, limits, ProductionGuard.isProduction(env));
   }
 }

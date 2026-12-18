@@ -1,0 +1,539 @@
+package app.crm.admin.auth;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.Perms;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import app.crm.common.web.DataScope;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 员工页（说明书 14：R-14-05、R-14-06、R-14-11；AC-14-54、55、63、64）：员工列表和详情、新建员工发邀请、重发邀请、首位超管（服务器命令）。
+ * <ul>
+ *   <li>新建、重发要 XT-01（★：原因必填、二次确认，审计标高危）。"超管"角色只有超管能给（不让有 XT-01 的人事给自己造一个超管，【推断】，见项目地图第 20 条）。</li>
+ *   <li>销售、销售主管要选团队（R-14-05），团队第 2 批才有：这两个角色现在不能选，接口拒绝。</li>
+ *   <li>邀请链接 72 小时，只存令牌的 SHA-256；重发时旧链接作废。链接放在网址的 # 后面（浏览器不把它发给服务器，不进访问日志）。</li>
+ * </ul>
+ */
+@Service
+public class StaffService {
+  public static final Duration INVITE_TTL = Duration.ofHours(72);
+  /**
+   * 收件人邮箱只收 ASCII 可打印字符（U+0021～U+007E，不含空格；PR #16 测试审查 🟢5：以前 [^@\\s] 只排除 ASCII 空白，
+   * U+0085、U+2028、U+202E 这类字能写进 to_addr，信发不出去或者显示成别的）
+   */
+  static final Pattern EMAIL = Pattern.compile("[!-?A-~]{1,64}@[!-?A-~]+\\.[!-?A-~]+");
+  private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+  private final StaffAuthRepo repo;
+  private final Audit audit;
+  private final TemplateMailer mail;
+  private final Clock clock;
+  private final String publicUrl;
+  private final ApprovalCenter approvals;
+
+  StaffService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals) {
+    this.repo = repo;
+    this.approvals = approvals;
+    this.audit = audit;
+    this.mail = mail;
+    this.clock = clock;
+    this.publicUrl = publicUrl == null ? "" : publicUrl.strip().replaceAll("/+$", "");
+  }
+
+  private LocalDateTime now() {
+    return ClockConfig.utc(clock);
+  }
+
+  static String wall(LocalDateTime utc) {
+    return utc == null ? null : ServerTime.toWall(utc.toInstant(ZoneOffset.UTC)).format(MINUTE);
+  }
+
+  /** 列表、详情里的一行（时间按服务器时间到分钟）。2FA 重置后：24 小时内 resetPending（待重新绑定），过了 resetExpired（已作废，要再重置一次；R-14-11） */
+  Map<String, Object> view(StaffAuthRepo.StaffRow r) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", r.id());
+    m.put("name", r.name());
+    m.put("email", r.email());
+    m.put("roleId", r.roleId());
+    m.put("roleName", r.roleName());
+    m.put("roleCode", r.roleCode());
+    m.put("status", r.status());
+    m.put("has2fa", r.has2fa());
+    boolean expired = r.totpResetAt() != null && !now().isBefore(r.totpResetAt().plus(AdminAuthService.RESET_TTL));
+    m.put("resetPending", r.totpResetAt() != null && !expired);
+    m.put("resetExpired", expired);
+    m.put("lastLoginAt", wall(r.lastLoginAt()));
+    m.put("createdAt", wall(r.createdAt()));
+    // 角色上的数据范围（第 1 批 D4-a1）：和认证时同一套解析，库里的值认不出按 OWN 显示（和真正生效的一致）
+    m.put("dataScope", DataScope.of(r.dataScope()).name());
+    return m;
+  }
+
+  /** 列表：每行另带能点哪些按钮（宽屏列表行里的"改角色 / 禁用 / 恢复 / 重发邀请"，原型 v6；手机上在详情页点） */
+  public List<Map<String, Object>> list(AdminContext ctx) {
+    return list(ctx, null);
+  }
+
+  /**
+   * 员工列表按角色上的数据范围筛（第 1 批 D4-a1）：ALL / TEAM / OWN（大小写不论），不传或空着就是全部；别的值 400 DATA_SCOPE_INVALID
+   * （筛选参数是人点出来的，拼错了要说出来，不按 OWN 悄悄筛）。比的是解析后的值，和列表里显示的"数据范围"一致。
+   */
+  public List<Map<String, Object>> list(AdminContext ctx, String dataScope) {
+    DataScope want = dataScopeFilter(dataScope);
+    int activeSa = repo.activeSuperAdmins();
+    java.util.Set<Long> star = starRoles();
+    return repo.staffList().stream().filter(r -> want == null || want == DataScope.of(r.dataScope())).map(r -> {
+      Map<String, Object> m = view(r);
+      m.putAll(actions(ctx, r, activeSa, star));
+      return m;
+    }).toList();
+  }
+
+  static DataScope dataScopeFilter(String v) {
+    if (v == null || v.isBlank()) return null;
+    for (DataScope d : DataScope.values()) if (d.name().equalsIgnoreCase(v.strip())) return d;
+    throw new BizException(400, "DATA_SCOPE_INVALID", "数据范围只能是 ALL、TEAM、OWN");
+  }
+
+  /**
+   * 能点哪些按钮（列表、详情共用；后端执行时再判一次）。重置 2FA：有 XT-09、不是自己、在职、对方是超管时自己也要是超管（S-Q57、AC-14-64）。
+   * 禁用、恢复、改角色（第 1 批 D1）：最后一个在职超管不能禁用、不能改成别的角色（R-14-09、AC-14-52）；恢复只给激活过的（NEVER_ACTIVATED）；邀请已作废的什么都不能点。
+   * 带 ★ 的角色（Amos 12-10 默认③）：不是超管时不能恢复到它（restoreBlocked = HIGH_RISK_ROLE，按钮灰掉写原因）；谁都不能改自己的角色（不给"改角色"）；
+   * 不是超管、对方现在的角色带 ★ 时 fromStarRole = true（改角色弹窗提示改走后只有超管能改回来，不拦）。
+   */
+  private Map<String, Object> actions(AdminContext ctx, StaffAuthRepo.StaffRow r, int activeSa, java.util.Set<Long> starRoles) {
+    long id = r.id();
+    boolean saOk = "sa".equals(r.roleCode()) ? ctx.superAdmin() : true;
+    boolean lastSa = "sa".equals(r.roleCode()) && "ACTIVE".equals(r.status()) && activeSa <= 1;
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("self", ctx.staffId() == id);
+    m.put("canReset2fa", ctx.has(Perms.XT_09) && ctx.staffId() != id && "ACTIVE".equals(r.status()) && saOk);
+    m.put("canResendInvite", ctx.has(Perms.XT_01) && "INVITED".equals(r.status()) && saOk);
+    m.put("lastSuperAdmin", lastSa);
+    // 谁都不能禁用自己（Amos 2026-12-11）：不给按钮，接口另回 403 CANNOT_DISABLE_SELF
+    m.put("canDisable", ctx.has(Perms.XT_01) && "ACTIVE".equals(r.status()) && saOk && !lastSa && ctx.staffId() != id);
+    // 恢复还要角色是启用的（PR #12 运维安全审查 🟢2）；只差角色这一条时给 restoreBlocked，前端把"恢复"按钮灰掉并写原因（PR #13 产品审查 🟡2）
+    boolean restorable = ctx.has(Perms.XT_01) && "DISABLED".equals(r.status()) && saOk && repo.everActivated(id);
+    boolean roleActive = "ACTIVE".equals(r.roleStatus());
+    boolean starOk = ctx.superAdmin() || !starRoles.contains(r.roleId());
+    m.put("canRestore", restorable && roleActive && starOk);
+    if (restorable && !roleActive) m.put("restoreBlocked", ROLE_DISABLED);
+    else if (restorable && !starOk) m.put("restoreBlocked", HIGH_RISK_ROLE);
+    // !lastSa 现在是兜底：能改超管行的人自己就是在职超管（saOk），在职超管只剩一个时那一行就是他自己，已被"不能改自己"挡住（PR #14 测试审查 🟢5）；
+    // 留着防以后"超管"判定放宽（例如测试管理员、服务器命令也算超管）时漏掉最后一个超管，执行时 changeRole 也会再判
+    m.put("canChangeRole", ctx.has(Perms.XT_01) && ("ACTIVE".equals(r.status()) || "INVITED".equals(r.status())) && saOk && !lastSa && ctx.staffId() != id);
+    // 不是超管、对方现在的角色带 ★：改角色弹窗里提示"改走后只有超管能改回来"（PR #14 产品审查 🟡3；照样能改走，不拦）
+    m.put("fromStarRole", !ctx.superAdmin() && starRoles.contains(r.roleId()));
+    return m;
+  }
+
+  /** 详情：一行 + 能点哪些按钮；邀请已作废的另给作废原因、时间、谁（首位超管激活时自动作废，🟡2 Amos 12-10 按默认） */
+  public Map<String, Object> detail(AdminContext ctx, long id) {
+    StaffAuthRepo.StaffRow r = repo.staffRow(id);
+    if (r == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    Map<String, Object> m = view(r);
+    m.putAll(actions(ctx, r, repo.activeSuperAdmins(), starRoles()));
+    if (VOIDED.equals(r.status())) {
+      StaffAuthRepo.VoidInfo v = repo.voidInfo(id);
+      if (v != null) m.put("voided", Map.of("at", wall(v.at()), "by", v.by(), "reason", v.reason() == null ? InviteService.VOID_REASON : v.reason()));
+      // 这个邮箱已经用来新建了员工（Amos 12-10 默认②）：按邮箱找现在占着它的那条，详情写"已用于新建员工「名字」（#号）"并链过去（PR #14 产品审查 🟡1）
+      StaffAuthRepo.Staff now = repo.byEmail(normEmail(r.email()));
+      if (now != null && now.id() != id) m.put("reusedBy", Map.of("id", now.id(), "name", now.name()));
+    }
+    return m;
+  }
+
+  /**
+   * 新建员工、改角色时能选的角色：启用的；销售类要团队（团队功能第 2 批上线）先不给；"超管"只有超管看得到。
+   * 带 ★ 的角色（highRisk）照样列出，不是超管时 assignable = false，前端选项灰掉（Amos 12-10 默认③）
+   */
+  public List<Map<String, Object>> assignableRoles(AdminContext ctx) {
+    java.util.Set<Long> star = starRoles();
+    return repo.roles().stream().filter(r -> "ACTIVE".equals(r.status()) && !needsTeam(r.code()) && (ctx.superAdmin() || !"sa".equals(r.code())))
+        .map(r -> Map.<String, Object>of("id", r.id(), "name", r.name(), "code", r.code() == null ? "" : r.code(), "highRisk", star.contains(r.id()),
+            "assignable", ctx.superAdmin() || !star.contains(r.id())))
+        .toList();
+  }
+
+  /** ★ 权限点的编号 */
+  static final java.util.Set<String> HIGH_RISK_CODES = Perms.ALL.stream().filter(Perms.Perm::highRisk).map(Perms.Perm::code)
+      .collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+  /**
+   * 带 ★ 的角色号（"超管"角色拥有全部权限点，也算）：只用来显示按钮、选项，执行时 checkRole 另加锁再判。
+   * "超管"这一条目前只体现在能选的角色接口的 highRisk（超管看"超管"选项是 true；别的地方 saOk、过滤已经挡住）——StaffRulesTest 固定（PR #14 测试审查 🟢3）
+   */
+  private java.util.Set<Long> starRoles() {
+    java.util.Set<Long> s = new java.util.HashSet<>(repo.rolesWithAny(HIGH_RISK_CODES));
+    StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
+    if (sa != null) s.add(sa.id());
+    return s;
+  }
+
+  /** 恢复时员工的角色带 ★、自己不是超管：canRestore 的 restoreBlocked、接口的 403 HIGH_RISK_ROLE 都用它 */
+  static final String HIGH_RISK_ROLE = "HIGH_RISK_ROLE";
+
+  static boolean needsTeam(String roleCode) {
+    return "sl".equals(roleCode) || "slm".equals(roleCode);
+  }
+
+  /** 原因（{@link Reasons#check}：可以换行）+ 二次确认；返回整理好的原因（\r\n 换成 \n、去掉首尾空白），写审计、发邮件都用它 */
+  private static String requireReason(String reason, boolean confirmed) {
+    String r = Reasons.check(reason, "原因必填");
+    if (!confirmed) throw new BizException(400, "CONFIRM_REQUIRED", "请先勾选二次确认");
+    return r;
+  }
+
+  /**
+   * perms：这个角色的权限点，调用方已按全局锁顺序（角色行 → 角色权限点 → 员工行）在锁员工行之前共享锁读好；
+   * 不是超管时必须给（锁顺序机器检查 LockOrderTest 初跑查出：以前在这里、锁住员工行之后才去锁权限点，Amos 2026-12-12 定改代码）
+   */
+  private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role, List<String> perms) {
+    if (role == null || !"ACTIVE".equals(role.status())) throw new BizException(400, "ROLE_INVALID", "角色不存在或已停用");
+    if (needsTeam(role.code())) throw new BizException(400, "TEAM_REQUIRED", "销售、销售主管要先有团队，团队功能上线后才能新建");
+    if ("sa".equals(role.code()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+    // 带 ★ 权限点的角色只有超管能分给员工：新建、改角色、恢复都走这里（Amos 12-10 默认③；以前只拦"超管"角色，PR #12 运维安全审查 🟡1）。
+    // role 是调用方已锁住的角色行，perms 是调用方在锁员工行之前共享锁读好的权限点（和编辑角色串行）
+    if (!ctx.superAdmin()) {
+      if (perms == null) throw new IllegalStateException("checkRole：不是超管时调用方要先按锁顺序读好角色权限点");
+      List<String> hi = perms.stream().filter(HIGH_RISK_CODES::contains).toList();
+      if (!hi.isEmpty()) {
+        throw new BizException(403, HIGH_RISK_ROLE, "角色「" + role.name() + "」带 ★ 权限点（" + String.join("、", hi) + "），只有超管能分给员工",
+            Map.<String, Object>of("role", role.name(), "perms", hi));
+      }
+    }
+  }
+
+  static String normEmail(String email) {
+    return email == null ? "" : email.strip().toLowerCase(Locale.ROOT);
+  }
+
+  /** 新建员工（已邀请）并发邀请邮件；返回员工号 */
+  @Transactional
+  public long create(AdminContext ctx, String email, String name, long roleId, String reason, boolean confirmed) {
+    String e = email == null ? "" : email.strip();
+    if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
+    String n = name == null ? "" : name.strip();
+    if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
+    reason = requireReason(reason, confirmed);
+    // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）。
+    // 全局锁顺序（见 lockTarget）：新建的是超管时先锁在职超管集合，再锁角色，再插员工
+    StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
+    if (peekRole != null && "sa".equals(peekRole.code())) repo.lockActiveSuperAdmins();
+    StaffAuthRepo.RoleFull rf = repo.roleForUpdate(roleId);
+    StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
+    // 角色行 → 角色权限点（共享锁），之后才插员工
+    checkRole(ctx, role, rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId));
+    String lc = normEmail(e);
+    StaffAuthRepo.Staff same = repo.byEmail(lc);
+    Long replaced = null;
+    if (same != null && VOIDED.equals(same.status())) {
+      // 查重不算"邀请已作废"的：旧记录保留（腾出邮箱），新建一条新的（Amos 12-10 默认②）。锁顺序：角色行 → 员工行
+      if (!repo.releaseVoidedEmail(same.id())) throw stateChanged();
+      replaced = same.id();
+    } else if (same != null) {
+      throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
+    }
+    long id;
+    try {
+      id = repo.insertStaff(e, lc, n, role.id(), now());
+    } catch (DuplicateKeyException dup) {
+      throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
+    }
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("email", AdminAuthService.maskEmail(lc));
+    after.put("name", n);
+    after.put("role", role.name());
+    after.put("status", "INVITED");
+    if (replaced != null) after.put("voidedBefore", replaced);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "新建员工", null, after, null, ctx.ip(),
+        reason.strip(), true));
+    String token = issueInvite(id);
+    sendInvite(e, n, token, role.name());
+    mail.alert(TemplateKey.STAFF_NEW, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("email", AdminAuthService.maskEmail(lc))
+        .put("role", role.name()).put("reason", reason.strip()));
+    return id;
+  }
+
+  /** 重发邀请（AC-14-54）：只给"已邀请"的；旧链接作废 */
+  @Transactional
+  public void resend(AdminContext ctx, long id, String reason, boolean confirmed) {
+    reason = requireReason(reason, confirmed);
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (VOIDED.equals(s.status())) throw voided();
+    if (!"INVITED".equals(s.status())) throw new BizException(409, "NOT_INVITED", "这位员工已经激活，不用重发邀请");
+    if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+    int revoked = repo.revokeInvites(id, now());
+    String token = issueInvite(id);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "重发邀请", null,
+        Map.of("oldLinksRevoked", revoked), null, ctx.ip(), reason.strip(), true));
+    sendInvite(s.email(), s.name(), token, repo.staffRow(id).roleName());
+  }
+
+  /**
+   * 恢复（R-14-10：已禁用 → 在职；接口 POST /api/admin/staff/{id}/restore，要 XT-01，第 1 批 D1）。只许走这里，不要另写 SQL
+   * （StaffPageTest 的静态检查盯着：生产代码里把员工改成 ACTIVE 的只许 activate、restore 两处）。"邀请已作废"的不能恢复（Amos 12-10 按默认）。
+   * 从没激活过的员工（没用掉过邀请链接，也就是没设好密码、没绑好 2FA；例如首位超管激活后被作废的其余"已邀请"超管）不能恢复：
+   * 只看 status 会把从没设过密码、没绑过 2FA 的行恢复成在职（PR #11 产品复审 🟡2③）。要用就重新邀请。
+   * TODO(产品定)：恢复后原密码和 2FA 照旧可用：因"疑似被盗号"禁用的人恢复时会把盗号者放回来——"恢复时强制重置 2FA 或密码"的选项交产品定
+   *（PR #11 运维安全终审 🟢5；第 1 批 D1 照旧不做，见项目索引问题索引）。
+   */
+  @Transactional
+  public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
+    reason = requireReason(reason, confirmed);
+    // 不是超管时要判角色带不带 ★：权限点在锁员工行之前锁（角色行 → 角色权限点 → 员工行）
+    Locked l = lockTarget(id, !ctx.superAdmin());
+    StaffAuthRepo.Staff s = l.s();
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (VOIDED.equals(s.status())) throw voided();
+    if (!"DISABLED".equals(s.status())) throw new BizException(409, "NOT_DISABLED", "这位员工没有被禁用，不用恢复");
+    if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
+    // 恢复也要看角色：角色在他被禁用期间停用了，不能带着停用角色的权限回到在职（PR #12 运维安全审查 🟢2；permsOf 也按角色状态过滤，第二道）
+    StaffAuthRepo.RoleRow role = l.role(s.roleId());
+    if (role != null && !"ACTIVE".equals(role.status())) throw restoreRoleDisabled(role.name());
+    checkRole(ctx, role, l.perms());
+    if (!repo.everActivated(id)) {
+      throw new BizException(409, "NEVER_ACTIVATED", "这位员工从没激活过（没设好密码、没绑好 2FA），不能恢复；要用请重新邀请");
+    }
+    // SQL 自己再核一遍"禁用 + 用掉过邀请"。上面已锁住这一行，正常走不到这里；走到了说明状态刚被别处改过，
+    // 和"从没激活过"分开报，提示刷新重试（PR #11 测试复审 🟢3）
+    if (!repo.restore(id)) throw new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "恢复", Map.of("status", "DISABLED"),
+        Map.of("status", "ACTIVE"), null, ctx.ip(), reason.strip(), true));
+  }
+
+  /** 恢复时员工的角色已停用：canRestore 的 restoreBlocked、恢复接口的 ROLE_INVALID 都用它（前端按 reason 取专门的提示） */
+  static final String ROLE_DISABLED = "ROLE_DISABLED";
+
+  /**
+   * 恢复被拒：角色已停用（PR #13 产品审查 🟡2）。还是 400 ROLE_INVALID，带 reason = ROLE_DISABLED 和角色名，提示"先到角色页重新启用它，再来恢复"；
+   * 不提"换个角色"：已禁用的员工不能改角色（要先恢复）。
+   */
+  private static BizException restoreRoleDisabled(String roleName) {
+    return new BizException(400, "ROLE_INVALID", "这位员工的角色「" + roleName + "」已停用，请先到「角色」页重新启用它，再来恢复",
+        Map.<String, Object>of("reason", ROLE_DISABLED, "role", roleName));
+  }
+
+  /** "邀请已作废"（首位超管激活时其余已邀请的超管被自动作废）：单独一个状态，不算已禁用，不能恢复、不能重发（Amos 12-10 按默认） */
+  static final String VOIDED = "VOIDED";
+
+  private static BizException voided() {
+    return new BizException(409, "INVITE_VOIDED", "这位员工的邀请已作废（首位超管激活时自动作废），不能恢复、不能重发；要用请用同一邮箱新建员工");
+  }
+
+  /**
+   * 禁用（R-14-09，第 1 批 D1；XT-01 ★：原因必填、二次确认、高危审计）：在职 → 已禁用，这个人的会话全部失效。
+   * 最后一个在职超管不能禁用（AC-14-52，锁住全部在职超管再数，两个超管同时互相禁用也不会一个都不剩）；超管行只有超管能禁用。
+   * 谁都不能禁用自己，超管也不行（Amos 2026-12-11）：403 CANNOT_DISABLE_SELF，在加锁、改任何东西之前就拒（会话、审批单、审计、邮件都不动）。
+   * TODO(第 2 批)：名下有客户、是 IB 对接销售或有未完成跟进的销售 → 拒绝"请先离职交接"（R-12-11、AC-14-53，客户第 2 批才有）。
+   * 手上已领取的审批单同一事务释放回待领取（R-14-09、说明书 16.7；第 1 批 D2）：锁顺序 员工行 → 会话行 → 审批单，和领取、审批的"员工行 → 审批单"同向。
+   */
+  @Transactional
+  public void disable(AdminContext ctx, long id, String reason, boolean confirmed) {
+    String why = requireReason(reason, confirmed);
+    if (ctx.staffId() == id) throw new BizException(403, CANNOT_DISABLE_SELF, "不能禁用自己，请另一位有权限的人来操作");
+    Locked l = lockTarget(id, false);
+    StaffAuthRepo.Staff s = l.s();
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (VOIDED.equals(s.status())) throw voided();
+    if (!"ACTIVE".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "只有在职的员工能禁用");
+    if ("sa".equals(s.roleCode())) {
+      if (!ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能禁用超管");
+      if (l.activeSa().size() <= 1) throw lastSuperAdmin();
+    }
+    if (!repo.disable(id)) throw stateChanged();
+    int sessions = repo.revokeAll(id, now());
+    int released = approvals.releaseClaimsOf(id, perm -> false, Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_STAFF_DISABLED);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "禁用", Map.of("status", "ACTIVE"),
+        Map.of("status", "DISABLED", "sessionsRevoked", sessions, "approvalsReleased", released), null, ctx.ip(), why, true));
+  }
+
+  /** 禁用自己被拒（Amos 2026-12-11） */
+  static final String CANNOT_DISABLE_SELF = "CANNOT_DISABLE_SELF";
+
+  /**
+   * 加锁的目标员工；目标是超管时 activeSa 是先锁住的全部在职超管（否则 null）；roles 是按顺序锁住的角色行；
+   * perms 是要读权限点时（withPerms）在锁员工行之前共享锁读到的角色权限点（要改成的角色，没有就是他现在的角色；角色不存在时为空列表），不读时为 null
+   */
+  private record Locked(StaffAuthRepo.Staff s, List<Long> activeSa, Map<Long, StaffAuthRepo.RoleFull> roles, List<String> perms) {
+    StaffAuthRepo.RoleRow role(long roleId) {
+      StaffAuthRepo.RoleFull r = roles.get(roleId);
+      return r == null ? null : new StaffAuthRepo.RoleRow(r.id(), r.code(), r.name(), r.status());
+    }
+  }
+
+  /**
+   * 锁目标员工。全局锁顺序（所有写员工、角色的路径都照这个顺序，PR #12 测试审查 🟡1、运维安全审查 🟡2）：
+   * ① 在职超管集合（目标是超管时，{@code lockActiveSuperAdmins}，按员工号）→ ② 角色行（目标现在的角色 + 要改成的角色，按角色号从小到大）→ ③ 角色权限点（要判 ★ / 能不能审时，共享锁）→ ④ 员工行。
+   * 编辑 / 停用角色是"角色 → 这个角色下的员工"，新建员工是"角色 → 插员工"，都和这里同向，所以不会互相等成一个圈。
+   * 以前反着：先锁目标再锁超管（两个超管互相禁用死锁），锁员工时 JOIN 顺带锁了他的角色行（编辑角色、两人互换角色死锁）。
+   * 先不加锁看一眼目标是谁、在哪个角色；锁上后角色变了或变成了超管（刚被别人改过）→ 409 请刷新，不倒过来补锁。
+   */
+  private Locked lockTarget(long id, boolean withPerms, long... alsoRoles) {
+    StaffAuthRepo.StaffRow peek = repo.staffRow(id);
+    if (peek == null) return new Locked(null, null, Map.of(), null);
+    // 目标是超管，或要把他改成超管（会插进"超管"那一段索引，lockActiveSuperAdmins 锁着那一段）→ 先锁在职超管集合
+    boolean toSa = false;
+    for (long r : alsoRoles) {
+      StaffAuthRepo.RoleRow rr = repo.role(r);
+      toSa |= rr != null && "sa".equals(rr.code());
+    }
+    List<Long> sas = "sa".equals(peek.roleCode()) || toSa ? repo.lockActiveSuperAdmins() : null;
+    java.util.TreeSet<Long> roleIds = new java.util.TreeSet<>();
+    roleIds.add(peek.roleId());
+    for (long r : alsoRoles) roleIds.add(r);
+    Map<Long, StaffAuthRepo.RoleFull> roles = new java.util.HashMap<>();
+    for (long r : roleIds) {
+      StaffAuthRepo.RoleFull rf = repo.roleForUpdate(r);
+      if (rf != null) roles.put(r, rf);
+    }
+    // ③ 角色权限点（共享锁）：在员工行之前，和审批人 ApprovalAdminService、编辑角色同向（锁顺序机器检查初跑查出，Amos 2026-12-12 定）
+    long permRole = alsoRoles.length > 0 ? alsoRoles[0] : peek.roleId();
+    List<String> perms = !withPerms ? null : roles.containsKey(permRole) ? repo.rolePermsForShare(permRole) : List.of();
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(id);
+    if (s == null || s.roleId() != peek.roleId() || ("sa".equals(s.roleCode()) && sas == null)) throw stateChanged();
+    return new Locked(s, sas, roles, perms);
+  }
+
+  private static BizException stateChanged() {
+    return new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
+  }
+
+  private static BizException lastSuperAdmin() {
+    return new BizException(409, "LAST_SUPER_ADMIN", "这是最后一个在职的超管，不能禁用、不能改成别的角色");
+  }
+
+  /**
+   * 改员工的角色（R-14-08，第 1 批 D1；XT-01 ★）：一个员工一个角色；只能选启用的角色；"超管"只有超管能给，超管行只有超管能改；
+   * 最后一个在职超管不能改成别的角色。权限版本 +1：对方下一次请求就按新权限，并提示"权限已变更"。改前改后进审计（R-14-04）。
+   * 手上已领取、新角色不能审的审批单同一事务释放（R-14-08；第 1 批 D2）：新角色的权限点在已锁住的角色行下、锁员工行之前共享锁读，锁顺序 角色行 → 角色权限点 → 员工行 → 审批单。
+   */
+  @Transactional
+  public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
+    reason = requireReason(reason, confirmed);
+    // 谁都不能改自己的角色，超管也不行（Amos 12-10 默认③）
+    if (ctx.staffId() == id) throw new BizException(403, "CANNOT_CHANGE_OWN_ROLE", "不能改自己的角色，请另一位有权限的人来改");
+    // 新角色的权限点（判 ★、判还能不能审手上的单）在锁员工行之前锁：角色行 → 角色权限点 → 员工行
+    Locked l = lockTarget(id, true, roleId);
+    StaffAuthRepo.Staff s = l.s();
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (VOIDED.equals(s.status())) throw voided();
+    if (!"ACTIVE".equals(s.status()) && !"INVITED".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "已禁用的员工不能改角色，先恢复");
+    if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能改超管的角色");
+    StaffAuthRepo.RoleRow role = l.role(roleId);
+    checkRole(ctx, role, l.perms());
+    StaffAuthRepo.StaffRow before = repo.staffRow(id);
+    if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
+    if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();
+    repo.setRole(id, roleId);
+    int released = approvals.releaseClaimsOf(id, ApprovalAdminService.canReview("sa".equals(role.code()), l.perms()),
+        Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
+        Map.of("role", before.roleName()), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
+    mail.alert(TemplateKey.STAFF_ROLE, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("fromRole", before.roleName()).put("toRole", role.name())
+        .put("reason", reason.strip()));
+  }
+
+  /** 发一张新的邀请（72 小时），返回令牌原值（只在这里出现一次） */
+  String issueInvite(long staffId) {
+    String t = Tokens.newToken();
+    LocalDateTime now = now();
+    repo.insertInvite(Tokens.sha256(t), staffId, now, now.plus(INVITE_TTL));
+    return t;
+  }
+
+  /** 邀请链接：令牌放在 # 后面（浏览器不发给服务器，不进 Nginx 访问日志） */
+  String inviteLink(String token) {
+    return (publicUrl.isEmpty() ? "" : publicUrl) + "/invite#" + token;
+  }
+
+  private void sendInvite(String to, String name, String token, String roleName) {
+    mail.send(TemplateKey.STAFF_INVITE, to, MailVars.of().put("name", name).put("role", roleName).put("deadline", wall(now().plus(INVITE_TTL)))
+        .put("link", inviteLink(token)));
+  }
+
+
+  /**
+   * 首位超管（服务器命令 {@code crm admin-init}，开发计划 07 第 1 节"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）：
+   * 已经有在职超管就拒绝（以后由超管在后台邀请）；同一个邮箱已经是"已邀请"的超管 → 作废旧链接、发新链接；邮箱被别的员工占了 → 拒绝。
+   * 链接只返回给服务器命令打印在 Amos 的终端上，不发邮件（测试服的信都进假邮箱）。
+   */
+  @Transactional
+  public Map<String, Object> bootstrap(String email, String name, String operator, Map<String, String> identity) {
+    Reset2faService.checkOperator(operator);
+    String e = email == null ? "" : email.strip();
+    if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "--email 格式不对");
+    String n = name == null ? "" : name.strip();
+    if (Reset2faService.blank(n) || n.length() > 64) throw new BizException(400, "NAME_INVALID", "--name 必填（最多 64 个字）");
+    // 员工名会显示在后台、写进审计和邀请：和经办人同一套字符检查（PR #15 测试审查 🟡3）
+    Reset2faService.checkChars("NAME_BAD_CHAR", "--name", n);
+    StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
+    if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
+    String lc = normEmail(e);
+    StaffAuthRepo.Staff existing = repo.byEmail(lc);
+    // 邀请已作废的旧记录不算占用：腾出邮箱、旧记录保留，下面新建一条（Amos 12-10 默认②，和后台新建员工一样）
+    Long replaced = null;
+    if (existing != null && VOIDED.equals(existing.status())) {
+      if (!repo.releaseVoidedEmail(existing.id())) throw stateChanged();
+      replaced = existing.id();
+      existing = null;
+    }
+    if (existing != null && (!"sa".equals(existing.roleCode()) || !"INVITED".equals(existing.status()))) {
+      throw new BizException(409, "EMAIL_EXISTS", "这个邮箱已经是别的员工在用");
+    }
+    // 链接等于超管账号的开通凭据：每次执行先作废所有"已邀请、没激活"超管的旧链接（不论邮箱是不是同一个），
+    // 漏出去的链接在激活前重跑一次 admin-init 就作废（PR #10 运维安全复审 🟡N1）
+    int revoked = repo.revokeInvitedSuperAdminInvites(sa.id(), now());
+    long id;
+    String action;
+    if (existing != null) {
+      id = existing.id();
+      action = "首位超管·重发邀请";
+    } else {
+      try {
+        id = repo.insertStaff(e, lc, n, sa.id(), now());
+      } catch (DuplicateKeyException dup) {
+        // 同时有另一个请求刚用这个邮箱建了员工（这里没加锁）：和后台新建员工一样回 409，不冒 500（PR #14 测试审查 🟢1）
+        throw new BizException(409, "EMAIL_EXISTS", "这个邮箱已经是别的员工在用");
+      }
+      action = "首位超管·新建";
+    }
+    String actorName = Reset2faService.serverActorName(identity, operator);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("email", AdminAuthService.maskEmail(lc));
+    after.put("name", existing != null ? existing.name() : n);
+    after.put("role", sa.name());
+    after.put("status", "INVITED");
+    after.put("revokedOldLinks", revoked);
+    // 和后台新建员工一样记下腾走了哪条作废记录的邮箱（PR #14 运维安全审查 🟢2）
+    if (replaced != null) after.put("voidedBefore", replaced);
+    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
+        identity.isEmpty() ? null : identity, null, null, true));
+    String token = issueInvite(id);
+    mail.alert(TemplateKey.STAFF_NEW_INIT, MailVars.of().put("operator", actorName).put("staffId", id).put("email", AdminAuthService.maskEmail(lc)));
+    return Map.of("staffId", id, "link", inviteLink(token), "expiresAt", wall(now().plus(INVITE_TTL)));
+  }
+}

@@ -1,0 +1,490 @@
+package app.crm.mtsync.internal;
+
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Actor;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.web.Paging;
+import app.crm.mtsync.api.MtDirectory;
+import app.crm.mtsync.api.MtSync;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * MT5 同步与提醒（B2-2，技术方案 04-2 / 04-3）。
+ *
+ * <p><b>本方操作不算异常</b>：开户、改杠杆成功时先 {@link #noteLocalChange} 记一条 source=CRM 的待对账记录；下一轮同步看到同样的变化就把它认掉（ACK），
+ * 不再生成外部改动提醒。对不上或没记录的变化才是 MT5 外部改动。
+ *
+ * <p><b>分级</b>：余额、信用变动 = 红（HIGH，逐条）；组、杠杆 = 黄（MEDIUM，1 小时内同类合并到一条）。超过 24 小时未处理由列表查询算“超时”，
+ * 不改库里的状态（状态只有 NEW / ACK / IGNORED）。
+ *
+ * <p><b>事务</b>：整轮同步一个事务；中途失败整轮回滚，{@code mt_sync_run} 用单独一条 FAILED 记录（写在同一个事务外，保证失败也看得到）。
+ */
+@Service
+public class MtSyncService implements MtSync {
+  private static final Logger log = LoggerFactory.getLogger(MtSyncService.class);
+  /** 本方操作和同步之间的对账窗口：10 分钟内同 login、同字段、同新值的 CRM 记录算本方操作 */
+  static final int LOCAL_WINDOW_MINUTES = 10;
+  /** 黄提醒同类合并窗口 */
+  static final int MERGE_MINUTES = 60;
+  public static final int ALERT_OVERDUE_HOURS = 24;
+
+  private final JdbcTemplate jdbc;
+  private final MtDirectory dir;
+  private final Audit audit;
+  private final Clock clock;
+  private final TransactionTemplate tx;
+  private final AtomicBoolean running = new AtomicBoolean(false);
+  private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
+
+  public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm) {
+    this.jdbc = jdbc;
+    this.dir = dir;
+    this.audit = audit;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(txm);
+  }
+
+  // ------------------------------------------------------------------ 同步
+
+  @Override
+  public Run sync(String trigger) {
+    if (!running.compareAndSet(false, true)) {
+      // AC-08-57：定时任务到点时手动同步还在跑——这一轮跳过（不两个同时跑），变更记录留一条"跳过（手动同步进行中）"
+      if ("SCHEDULE".equals(trigger)) {
+        LocalDateTime now = ClockConfig.utc(clock);
+        jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at, handled_at)"
+            + " VALUES ('SYNC',NULL,'schedule',NULL,'SKIPPED','CRM','LOW','ACK',?,?)", now, now);
+        return new Run(0, "SCHEDULE", 0, 0, 0, 0, "SKIPPED", "手动同步进行中");
+      }
+      throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
+    }
+    try {
+      return syncOnce(trigger);
+    } finally {
+      running.set(false);
+    }
+  }
+
+  /**
+   * 后台“立即同步”：只落 RUNNING 记录就返回，真正同步在后台线程（🟡9）。
+   * 落 RUNNING 失败、或交给后台线程失败时，互斥标记在 finally 里复位（不然以后每次都 409 SYNC_RUNNING，直到重启）；
+   * 交出去以后由后台线程跑完复位。互斥只在本进程内（AtomicBoolean），多实例的局限见项目地图"已知限制"。
+   */
+  public Run syncAsync() {
+    return syncAsync(null);
+  }
+
+  /**
+   * 同上，带点"立即同步"的员工：跑完在变更记录里记一条"手动同步"（谁、何时、结果；R-08-11、AC-08-02）——
+   * kind = SYNC、login 为空、after_value = OK / FAILED、handled_by = 这位员工、状态直接是已处理（ACK，不进对账、不出提醒）。
+   */
+  public Run syncAsync(Long staffId) {
+    if (!running.compareAndSet(false, true)) throw new app.crm.common.error.BizException(409, "SYNC_RUNNING", "同步正在跑，稍后再试");
+    boolean handedOver = false;
+    try {
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES ('MANUAL',?,'RUNNING')", now);
+      long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+      async.submit(() -> {
+        try {
+          syncInBackground(runId, staffId);
+        } finally {
+          running.set(false);
+        }
+      });
+      handedOver = true;
+      return new Run(runId, "MANUAL", 0, 0, 0, 0, "RUNNING", null);
+    } finally {
+      if (!handedOver) running.set(false);
+    }
+  }
+
+  private void syncInBackground(long runId, Long staffId) {
+    String result;
+    try {
+      Counters c = tx.execute(st -> syncInTx());
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
+          ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
+      result = "OK";
+    } catch (RuntimeException e) {
+      String msg = safeFailure(e);
+      if (msg.length() > 480) msg = msg.substring(0, 480);
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      result = "FAILED";
+    }
+    if (staffId != null) {
+      LocalDateTime now = ClockConfig.utc(clock);
+      jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, order_ref, severity, status, detected_at, handled_by, handled_at)"
+          + " VALUES ('SYNC',NULL,'manual',NULL,?,'CRM',?,'LOW','ACK',?,?,?)", result, "RUN#" + runId, now, staffId, now);
+    }
+  }
+
+  private Run syncOnce(String trigger) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    String kind = "MANUAL".equals(trigger) ? "MANUAL" : "SCHEDULE";
+    jdbc.update("INSERT INTO mt_sync_run (trigger_kind, started_at, result) VALUES (?,?,?)", kind, now, "RUNNING");
+    long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    try {
+      Counters c = tx.execute(st -> syncInTx());
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
+          ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
+      return new Run(runId, kind, c.accounts, c.groups, c.symbols, c.changes, "OK", null);
+    } catch (RuntimeException e) {
+      // 同步失败：整轮已回滚，单独记 FAILED；给后台看的只有一句话，不带堆栈、不带 SQL（🟢2）
+      String msg = safeFailure(e);
+      if (msg.length() > 480) msg = msg.substring(0, 480);
+      jdbc.update("UPDATE mt_sync_run SET finished_at=?, result='FAILED', error=? WHERE id=?", ClockConfig.utc(clock), msg, runId);
+      log.warn("MT5 同步失败：{}", msg);
+      return new Run(runId, kind, 0, 0, 0, 0, "FAILED", msg);
+    }
+  }
+
+  /** 后台失败原因只放异常类别或一句人话；SQL 片段、堆栈行、驱动技术信息不带进 mt_sync_run.error（🟢2） */
+  private static String safeFailure(RuntimeException e) {
+    String raw = e.getMessage();
+    if (raw != null && !raw.isBlank() && looksHuman(raw)) return raw.trim();
+    return e.getClass().getSimpleName();
+  }
+
+  private static boolean looksHuman(String s) {
+    String t = s.toLowerCase(java.util.Locale.ROOT);
+    if (t.matches(".*(select |insert into|update |delete from| where | join | at org\\.|at java\\.|sqlstate|syntax error| CommunicationsException|Communications link).*")) return false;
+    for (int i = 0; i < s.length(); i++) if (s.charAt(i) >= 0x4E00) return true;
+    return false;
+  }
+
+  private record Counters(int accounts, int groups, int symbols, int changes) {}
+
+  private Counters syncInTx() {
+    LocalDateTime now = ClockConfig.utc(clock);
+    List<MtDirectory.Group> groups = dir.groups();
+    for (MtDirectory.Group g : groups) {
+      jdbc.update("INSERT INTO mt_group (name, currency, synced_at) VALUES (?,?,?) ON DUPLICATE KEY UPDATE currency=VALUES(currency), synced_at=VALUES(synced_at)",
+          g.name(), g.currency(), now);
+    }
+    List<MtDirectory.Symbol> symbols = dir.symbols();
+    for (MtDirectory.Symbol s : symbols) {
+      jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?,?,?,?,?)"
+          + " ON DUPLICATE KEY UPDATE description=VALUES(description), path=VALUES(path), digits=VALUES(digits), synced_at=VALUES(synced_at)",
+          s.symbol(), s.description(), s.path(), s.digits(), now);
+    }
+    List<MtDirectory.Account> accounts = dir.accounts();
+    // 🟡8：受管的 = 在我方账号类型的组里，或者已经在 mt_account 里（被 MT5 后台挪到别的组的老账号照样比对，组变化要报出来）
+    TypeMap types = typeMap();
+    java.util.Set<Long> known = new java.util.HashSet<>(jdbc.queryForList("SELECT login FROM mt_account", Long.class));
+    if (!types.byGroup.isEmpty()) accounts = accounts.stream().filter(a -> types.byGroup.containsKey(a.group()) || known.contains(a.login())).toList();
+    // 待对账的不明账号每个只留一条还没处理的 RECON 记录（🟡8：以前每轮都插一条）
+    java.util.Set<Long> reconOpen = new java.util.HashSet<>(
+        jdbc.queryForList("SELECT DISTINCT login FROM mt_change WHERE source='RECON' AND status='NEW'", Long.class));
+    // 第一次同步是建档：只落快照，不把全部老账号当成"刚出现"报一遍
+    boolean first = count("SELECT COUNT(*) FROM mt_sync_run WHERE result='OK'") == 0;
+    int changes = 0;
+    for (MtDirectory.Account a : accounts) changes += apply(a, now, first, types, reconOpen);
+    return new Counters(accounts.size(), groups.size(), symbols.size(), changes);
+  }
+
+  /** 我方账号类型：组 → 类型码（同一个组配了几个类型时取排序最前的），类型码 → 组 */
+  private record TypeMap(Map<String, String> byGroup, Map<String, String> groupOf) {
+    /** 账号现在的组对应的类型码：原来的类型还是这个组就不动，否则换成这个组的类型；组不是我方类型的 → null */
+    String codeFor(String group, String current) {
+      if (current != null && java.util.Objects.equals(groupOf.get(current), group)) return current;
+      return byGroup.get(group);
+    }
+  }
+
+  private TypeMap typeMap() {
+    Map<String, String> byGroup = new LinkedHashMap<>();
+    Map<String, String> groupOf = new LinkedHashMap<>();
+    jdbc.query("SELECT code, mt_group FROM mt_account_type ORDER BY sort, code", rs -> {
+      groupOf.put(rs.getString(1), rs.getString(2));
+      byGroup.putIfAbsent(rs.getString(2), rs.getString(1));
+    });
+    return new TypeMap(byGroup, groupOf);
+  }
+
+  /** 一个账号：新号插入；老号逐字段比对。返回值是本轮认掉的变更条数（含本方操作） */
+  private int apply(MtDirectory.Account a, LocalDateTime now, boolean first, TypeMap types, java.util.Set<Long> reconOpen) {
+    Map<String, Object> old = jdbc.query("SELECT group_name, leverage, balance, credit, account_type_code FROM mt_account WHERE login = ?",
+        rs -> {
+          if (!rs.next()) return null;
+          Map<String, Object> m = row(rs.getString(1), rs.getObject(2), rs.getBigDecimal(3), rs.getBigDecimal(4));
+          m.put("type", rs.getString(5));
+          return m;
+        }, a.login());
+    if (old == null) {
+      if (!first) {
+        // 🟡8：不认识的账号不自动建档、不直接告警，写待对账差量（source=RECON），由人工/对账批处理；同一个号还有没处理的就不再插
+        if (reconOpen.add(a.login())) {
+          jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT',?,'login',NULL,?,'RECON','LOW','NEW',?)",
+              a.login(), String.valueOf(a.login()), now);
+        }
+        return 0;
+      }
+      jdbc.update("INSERT INTO mt_account (login, account_type_code, group_name, leverage, balance, credit, status, opened_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?)",
+          a.login(), types.codeFor(a.group(), null), a.group(), a.leverage(), a.balance(), a.credit(), "ACTIVE", a.openedAt(), now);
+      return 0;
+    }
+    int n = 0;
+    n += diff("GROUP", a.login(), "group", (String) old.get("group_name"), a.group(), "MEDIUM", "账号组被改");
+    n += diff("LEVERAGE", a.login(), "leverage", str(old.get("leverage")), str(a.leverage()), "MEDIUM", "杠杆被改");
+    // 🔴C：余额、信用只更新快照，不生成变更/提醒（4.2 日对账负责）
+    // 🔴B：账号类型跟着组走（MT5 后台改了组，类型码换成新组对应的我方类型；不是我方类型的组 → 空）
+    jdbc.update("UPDATE mt_account SET account_type_code=?, group_name=?, leverage=?, balance=?, credit=?, synced_at=? WHERE login=?",
+        types.codeFor(a.group(), (String) old.get("type")), a.group(), a.leverage(), a.balance(), a.credit(), now, a.login());
+    return n;
+  }
+
+  private int diff(String kind, long login, String field, String before, String after, String severity, String whatZh) {
+    if (java.util.Objects.equals(before, after)) return 0;
+    if (consumeLocal(kind, login, field, after) != null) return 1; // 本方操作：认掉，不告警
+    record(kind, login, field, before, after, severity, whatZh);
+    return 1;
+  }
+
+  /** 有对应的本方记录就认掉（ACK）并返回单号；没有返回 null */
+  private String consumeLocal(String kind, long login, String field, String after) {
+    LocalDateTime since = ClockConfig.utc(clock).minusMinutes(LOCAL_WINDOW_MINUTES);
+    List<Map<String, Object>> hits = jdbc.query("SELECT id, order_ref FROM mt_change WHERE source='CRM' AND status='NEW' AND kind=? AND login=? AND field=?"
+        + " AND after_value <=> ? AND detected_at >= ? ORDER BY id DESC LIMIT 1",
+        (rs, i) -> Map.of("id", rs.getLong(1), "ref", rs.getString(2) == null ? "" : rs.getString(2)), kind, login, field, after, since);
+    if (hits.isEmpty()) return null;
+    long id = (Long) hits.get(0).get("id");
+    jdbc.update("UPDATE mt_change SET status='ACK', handled_at=? WHERE id=?", ClockConfig.utc(clock), id);
+    return (String) hits.get(0).get("ref");
+  }
+
+  private void record(String kind, long login, String field, String before, String after, String severity, String whatZh) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    Alert alert = "HIGH".equals(severity) ? null : mergeTarget(kind);
+    jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, alert_id, status, detected_at)"
+        + " VALUES (?,?,?,?,?,?,?,?,?,?)", kind, login, field, cut(before), cut(after), "MT5", severity, alert == null ? null : alert.id, "NEW", now);
+    long changeId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    if (alert == null) alert = newAlert(kind, severity, login, field, before, after, whatZh, now);
+    else jdbc.update("UPDATE mt_alert SET status='OPEN' WHERE id=?", alert.id); // 合并：主人还开着
+    jdbc.update("UPDATE mt_change SET alert_id=? WHERE id=?", alert.id, changeId);
+    audit.write(new Entry(Actor.system(), "风控", "mt_change", String.valueOf(changeId), "记录 MT5 变更",
+        Map.of("before", before == null ? "" : before), Map.of("after", after == null ? "" : after),
+        Map.of("kind", kind, "login", login, "severity", severity, "alert", alert.id), null, null, "HIGH".equals(severity)));
+  }
+
+  private record Alert(long id) {}
+
+  /** 黄提醒 1 小时内同类合并：找最近一条还没关的同类主提醒 */
+  private Alert mergeTarget(String kind) {
+    LocalDateTime since = ClockConfig.utc(clock).minusMinutes(MERGE_MINUTES);
+    List<Long> ids = jdbc.query("SELECT id FROM mt_alert WHERE level='MEDIUM' AND category=? AND status='OPEN' AND merged_into IS NULL AND created_at >= ?"
+        + " ORDER BY id DESC LIMIT 1", (rs, i) -> rs.getLong(1), categoryOf(kind), since);
+    return ids.isEmpty() ? null : new Alert(ids.get(0));
+  }
+
+  private Alert newAlert(String kind, String severity, long login, String field, String before, String after, String whatZh, LocalDateTime now) {
+    String cat = categoryOf(kind);
+    String titleZh = "MT5：" + whatZh;
+    String titleEn = "MT5: " + switch (kind) {
+      case "BALANCE" -> "balance changed directly";
+      case "CREDIT" -> "credit changed directly";
+      case "LEVERAGE" -> "leverage changed";
+      case "GROUP" -> "account group changed";
+      default -> "account appeared";
+    };
+    String bodyZh = "账号 " + login + " 的" + fieldNameZh(field) + "从 " + show(before) + " 变成 " + show(after) + "（" + whatZh + "）。";
+    String bodyEn = "Account " + login + ": " + field + " changed from " + show(before) + " to " + show(after) + ".";
+    jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        severity, cat, titleZh, titleEn, cut(bodyZh), cut(bodyEn), "OPEN", now);
+    return new Alert(jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class));
+  }
+
+  @Override
+  @Transactional
+  public void noteLocalChange(String kind, long login, String field, String before, String after, String ref) {
+    jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, order_ref, severity, status, detected_at)"
+        + " VALUES (?,?,?,?,?,?,?,?,?,?)", kind, login, field, cut(before), cut(after), "CRM", cut(ref),
+        "BALANCE".equals(kind) || "CREDIT".equals(kind) ? "HIGH" : "MEDIUM", "NEW", ClockConfig.utc(clock));
+  }
+
+  @Override
+  @Transactional
+  public void voidLocalChanges(String ref) {
+    if (ref == null || ref.isBlank()) return;
+    jdbc.update("UPDATE mt_change SET status='IGNORED', handled_at=? WHERE source='CRM' AND order_ref=? AND status='NEW'", ClockConfig.utc(clock), cut(ref));
+  }
+
+  @Override
+  @Transactional
+  public void upsertLocalAccount(long login, long customerId, String typeCode, String group, int leverage, LocalDateTime openedAt) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    jdbc.update("INSERT INTO mt_account (login, customer_id, account_type_code, group_name, leverage, balance, credit, status, opened_at, synced_at)"
+        + " VALUES (?,?,?,?,?,0,0,'ACTIVE',?,?)"
+        + " ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id), account_type_code=VALUES(account_type_code), group_name=VALUES(group_name),"
+        + " leverage=VALUES(leverage), opened_at=COALESCE(opened_at, VALUES(opened_at)), synced_at=VALUES(synced_at)",
+        login, customerId, typeCode, group, leverage, openedAt, now);
+  }
+
+  @Override
+  public List<Map<String, Object>> accountsOf(long customerId) {
+    return jdbc.query("SELECT login, group_name, leverage, balance, credit, status, opened_at, account_type_code FROM mt_account WHERE customer_id=? ORDER BY login",
+        (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("login", rs.getLong(1));
+          m.put("typeCode", rs.getString(8));
+          m.put("group", rs.getString(2));
+          m.put("leverage", (Integer) rs.getObject(3));
+          m.put("balance", rs.getBigDecimal(4));
+          m.put("credit", rs.getBigDecimal(5));
+          m.put("status", rs.getString(6));
+          m.put("openedAt", rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toLocalDateTime());
+          return m;
+        }, customerId);
+  }
+
+  // ------------------------------------------------------------------ 小工具
+
+  static String categoryOf(String kind) {
+    return switch (kind) {
+      case "BALANCE", "CREDIT" -> "BALANCE";
+      case "GROUP" -> "GROUP";
+      case "LEVERAGE" -> "LEVERAGE";
+      default -> "ACCOUNT";
+    };
+  }
+
+  private static String fieldNameZh(String field) {
+    return switch (field) {
+      case "balance" -> "余额";
+      case "credit" -> "信用";
+      case "leverage" -> "杠杆";
+      case "group" -> "组";
+      default -> "登录号";
+    };
+  }
+
+  private static String show(String v) {
+    return v == null ? "（空）" : v;
+  }
+
+  private static String cut(String s) {
+    if (s == null) return null;
+    return s.length() > 190 ? s.substring(0, 190) : s;
+  }
+
+  private static String str(Object o) {
+    return o == null ? null : String.valueOf(o);
+  }
+
+  private static String money(Object o) {
+    return o == null ? null : ((BigDecimal) o).stripTrailingZeros().toPlainString();
+  }
+
+  private static Map<String, Object> row(String group, Object leverage, BigDecimal balance, BigDecimal credit) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("group_name", group);
+    m.put("leverage", leverage);
+    m.put("balance", balance);
+    m.put("credit", credit);
+    return m;
+  }
+
+  // ------------------------------------------------------------------ 查询（给后台页面）
+
+  /** 概览：账号数、组 / 品种数、最近一次同步、未处理提醒（红 / 黄 / 超 24 小时） */
+  public Map<String, Object> overview() {
+    LocalDateTime now = ClockConfig.utc(clock);
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("accounts", count("SELECT COUNT(*) FROM mt_account"));
+    m.put("groups", count("SELECT COUNT(*) FROM mt_group"));
+    m.put("symbols", count("SELECT COUNT(*) FROM mt_symbol"));
+    m.put("openHigh", count("SELECT COUNT(*) FROM mt_alert WHERE status='OPEN' AND level='HIGH'"));
+    m.put("openMedium", count("SELECT COUNT(*) FROM mt_alert WHERE status='OPEN' AND level='MEDIUM'"));
+    m.put("overdue", count("SELECT COUNT(*) FROM mt_alert WHERE status='OPEN' AND created_at < ?", now.minusHours(ALERT_OVERDUE_HOURS)));
+    m.put("lastSync", jdbc.query("SELECT id, trigger_kind, started_at, finished_at, accounts, changes_count, result, error FROM mt_sync_run ORDER BY id DESC LIMIT 1",
+        rs -> {
+          if (!rs.next()) return null;
+          Map<String, Object> r = new LinkedHashMap<>();
+          r.put("id", rs.getLong(1));
+          r.put("trigger", rs.getString(2));
+          r.put("startedAt", rs.getTimestamp(3).toLocalDateTime());
+          r.put("finishedAt", rs.getTimestamp(4) == null ? null : rs.getTimestamp(4).toLocalDateTime());
+          r.put("accounts", rs.getInt(5));
+          r.put("changes", rs.getInt(6));
+          r.put("result", rs.getString(7));
+          r.put("error", rs.getString(8) == null ? "" : rs.getString(8));
+          return r;
+        }));
+    return m;
+  }
+
+  private long count(String sql, Object... args) {
+    Long n = jdbc.queryForObject(sql, Long.class, args);
+    return n == null ? 0 : n;
+  }
+
+  /** 变更记录的游标列（按发现时间倒序，同一时刻按编号；arch/CursorColumnsTest 查库核对是 DATETIME(3)） */
+  public static final Paging.CursorCols CHANGE_CURSOR = new Paging.CursorCols("mt_change", "c", "detected_at", "id");
+
+  /** 变更记录筛选后的总条数（列表"共 N 条"） */
+  public long countChanges(String source, String severity, Long login) {
+    List<Object> args = new ArrayList<>();
+    String where = changeFilter(source, severity, login, args);
+    return count("SELECT COUNT(*) FROM mt_change c WHERE 1=1" + where, args.toArray());
+  }
+
+  private static String changeFilter(String source, String severity, Long login, List<Object> args) {
+    StringBuilder sql = new StringBuilder();
+    if (source != null && !source.isBlank()) {
+      sql.append(" AND c.source = ?");
+      args.add(source.strip().toUpperCase());
+    }
+    if (severity != null && !severity.isBlank()) {
+      sql.append(" AND c.severity = ?");
+      args.add(severity.strip().toUpperCase());
+    }
+    if (login != null) {
+      sql.append(" AND c.login = ?");
+      args.add(login);
+    }
+    return sql.toString();
+  }
+
+  /** 变更记录的一页（按（发现时间, id）倒序，游标是 Paging 的"毫秒_编号"；以前按 id 接着取、回的游标第 2 页 400） */
+  public List<Map<String, Object>> changes(String source, String severity, Long login, Paging page, int limit) {
+    List<Object> args = new ArrayList<>();
+    StringBuilder sql = new StringBuilder("SELECT c.id, c.kind, c.login, c.field, c.before_value, c.after_value, c.source, c.order_ref, c.severity, c.status,"
+        + " c.detected_at, c.alert_id, s.name AS by_name FROM mt_change c LEFT JOIN staff s ON s.id = c.handled_by WHERE 1=1");
+    sql.append(changeFilter(source, severity, login, args));
+    sql.append(page.keyset(CHANGE_CURSOR, false, args));
+    sql.append(" ORDER BY c.detected_at DESC, c.id DESC LIMIT ?");
+    args.add(limit);
+    return jdbc.query(sql.toString(), (rs, i) -> {
+      Map<String, Object> m = new LinkedHashMap<>();
+      m.put("id", rs.getLong("id"));
+      m.put("kind", rs.getString("kind"));
+      m.put("login", rs.getObject("login") == null ? null : rs.getLong("login"));
+      m.put("field", rs.getString("field"));
+      m.put("before", rs.getString("before_value"));
+      m.put("after", rs.getString("after_value"));
+      m.put("source", rs.getString("source"));
+      m.put("orderRef", rs.getString("order_ref"));
+      m.put("severity", rs.getString("severity"));
+      m.put("status", rs.getString("status"));
+      m.put("at", rs.getTimestamp("detected_at").toLocalDateTime());
+      m.put("by", rs.getString("by_name"));
+      return m;
+    }, args.toArray());
+  }
+}

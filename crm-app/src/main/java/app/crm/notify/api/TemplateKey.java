@@ -1,0 +1,162 @@
+package app.crm.notify.api;
+
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 通知模板目录（第 1 批 D3b；D3 方案 Q1：代码里原来写死的 10 段邮件正文，STAFF_NEW 拆成两个键）。目录写在代码里、不进表：
+ * 每个模板键的发件箱类型（{@code mail_outbox.kind}，STAFF_NEW_INIT 仍记 STAFF_NEW，和以前一样）、收件人、名字、必须的变量、可选的变量。
+ * 必须的变量中英两份都要有，删了不让保存（TZ-3"变量不能删"、AC-32-05）；可选的可以删；别的变量一律不让保存。
+ * 库里的种子（V6）和这里对得上由 TemplateSeedTest（机器检查 M3）核对。
+ */
+public enum TemplateKey {
+  STAFF_INVITE("STAFF_INVITE", Audience.STAFF, "邀请新员工", "Staff invitation", List.of("deadline", "link"), List.of("name", "role")),
+  STAFF_CODE("STAFF_CODE", Audience.STAFF, "重新绑定 2FA 的邮箱验证码", "2FA re-bind verification code", List.of("code"), List.of()),
+  E49_REBOUND("E49_REBOUND", Audience.STAFF, "2FA 已重新绑定（给本人）", "2FA re-bound (to the staff member)", List.of(), List.of()),
+  E49_RESET("E49_RESET", Audience.STAFF, "2FA 已被重置（给本人）", "2FA reset (to the staff member)", List.of(), List.of()),
+  E49_ALERT("E49_ALERT", Audience.SECURITY, "安全提醒：员工 2FA 被重置", "Security alert: staff 2FA reset", List.of("operator", "staffId", "reason"), List.of("email")),
+  STAFF_NEW("STAFF_NEW", Audience.SECURITY, "安全提醒：新建后台员工", "Security alert: new staff account", List.of("operator", "staffId", "role", "reason"),
+      List.of("email")),
+  STAFF_NEW_INIT("STAFF_NEW", Audience.SECURITY, "安全提醒：服务器命令建首位超管", "Security alert: first super admin created", List.of("operator", "staffId"),
+      List.of("email")),
+  STAFF_ROLE("STAFF_ROLE", Audience.SECURITY, "安全提醒：员工改了角色", "Security alert: staff role changed",
+      List.of("operator", "staffId", "fromRole", "toRole", "reason"), List.of()),
+  ROLE_PERMS("ROLE_PERMS", Audience.SECURITY, "安全提醒：角色加了权限点", "Security alert: role permissions added", List.of("operator", "role", "perms", "reason"),
+      List.of()),
+  CERT_EXPIRY("CERT_EXPIRY", Audience.SECURITY, "安全提醒：证书快到期", "Security alert: TLS certificate expiring", List.of("domain", "notAfter"), List.of()),
+  // 客户邮件（第 2 批 PR-③；Amos 2026-12-11 裁决：进模板表，后台可改，安全类保持只读）。
+  // 客户的语言未知，一封中英双语（和员工邮件同一写法）。种子里只有占位变量，正文由后台维护。
+  CUST_CODE("CUST_CODE", Audience.CUSTOMER, "客户：门户验证码", "Customer: portal verification code", List.of("code", "minutes"), List.of()),
+  CUST_REGISTERED("CUST_REGISTERED", Audience.CUSTOMER, "客户：注册成功", "Customer: registration complete", List.of("customerNo"), List.of()),
+  // B1 起不再发送（C162：通知里不带新客户的客户号）；种子在 V9 改不了，键留着，后台照常能看
+  CUST_IB_NEW_CUSTOMER("CUST_IB_NEW_CUSTOMER", Audience.CUSTOMER, "客户：IB 有新客户（旧，已停发）", "Customer: new customer for IB (old, no longer sent)",
+      List.of("customerNo", "promoCode"), List.of()),
+  CUST_IB_NEW_REFERRAL("CUST_IB_NEW_REFERRAL", Audience.CUSTOMER, "客户：IB 有新客户", "Customer: new referral for IB", List.of("maskedName", "promoCode"),
+      List.of()),
+  CUST_KYC_APPROVED("CUST_KYC_APPROVED", Audience.CUSTOMER, "客户：认证通过", "Customer: verification approved", List.of("customerNo"), List.of()),
+  CUST_KYC_REJECTED("CUST_KYC_REJECTED", Audience.CUSTOMER, "客户：认证未通过", "Customer: verification not approved", List.of("customerNo", "reason"),
+      List.of()),
+  // 开户成功（说明书 32 的 E-08、03 的 3.6 / R-03-13：只写登录号和服务器，不写密码；第 2 批开户缺口，V21 种子）
+  CUST_MT_OPENED("CUST_MT_OPENED", Audience.CUSTOMER, "客户：MT5 账号已开通", "Customer: MT5 account opened", List.of("login", "server"), List.of()),
+  ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
+  ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
+      List.of("operator", "action", "category", "email"), List.of());
+
+  /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
+  public enum Audience { STAFF, CUSTOMER, SECURITY }
+
+  /**
+   * 发给员工本人的模板正文后面固定加的一句（中文、英文），每个模板一句（PR #19 运维安全审查 🟡2、复审 🟡4；Amos 2026-12-11 定文字，回复"都按默认"）：
+   * 后台改不掉、删不掉，发信（TemplateMailer）和预览（Templates.preview）都经过 {@link TemplateText#withTail}。发给安全提醒邮箱的模板整份不能改，不加。
+   */
+  public static final List<String> TAIL_NOT_YOU = List.of("不是你本人操作请马上联系超管。", "If this was not you, contact a super admin immediately.");
+  public static final List<String> TAIL_RESET = List.of("不是你申请的重置请马上联系超管。", "If you did not request this reset, contact a super admin immediately.");
+  /** 客户验证码的固定结尾（客户邮件也进模板表、后台可改，所以也必须有一句固定的安全提示） */
+  public static final List<String> TAIL_CUSTOMER_CODE = List.of("不是你本人操作请忽略这封信，也不要把验证码给别人。",
+      "If this was not you, ignore this email and never share the code.");
+  /** 客户其它邮件的固定结尾 */
+  public static final List<String> TAIL_CUSTOMER = List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately.");
+  public static final List<String> TAIL_INVITE = List.of("没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。",
+      "Not expecting this invitation? Do not open the link; just delete this email.");
+
+  /**
+   * 后台能不能改：发给安全提醒邮箱（SECURITY）的不能改（运维安全审查 🟡2，Amos 12-11 定）；
+   * 发给员工本人和客户的都能改（Amos 2026-12-11 裁决：客户邮件进模板表，可编辑；安全类只读）。
+   */
+  public boolean editable() {
+    return audience != Audience.SECURITY;
+  }
+
+  /**
+   * 页面上"发给谁"写什么（第 1 批 D4-3，D4-1 研发自查：ALERT_TEST、ALERT_CHANGED 为了只读归在 SECURITY，通知模板页就把它们写成"安全提醒邮箱"，
+   * 实际收件人不是这样）。和 {@link #audience} 分开：audience 管能不能改、走哪个发信入口；这里只管说清楚真实收件人（需求 32 的 E-32、技术方案 4.9）：
+   * <ul>
+   *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
+   *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
+   *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
+   * </ul>
+   */
+  public String recipients() {
+    return switch (this) {
+      case ALERT_TEST -> "ALERT_NEW";
+      case ALERT_CHANGED -> "SECURITY_AND_ALERT";
+      default -> audience.name();
+    };
+  }
+
+  /** 正文后面固定加的一句；不加的返回 null。lang 是 zh / en */
+  public String fixedTail(String lang) {
+    List<String> t = switch (this) {
+      case STAFF_CODE, E49_REBOUND -> TAIL_NOT_YOU;
+      case E49_RESET -> TAIL_RESET;
+      case STAFF_INVITE -> TAIL_INVITE;
+      case CUST_CODE -> TAIL_CUSTOMER_CODE;
+      case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED -> TAIL_CUSTOMER;
+      default -> null;
+    };
+    return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
+  }
+
+  /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
+  public static final Map<String, Integer> VAR_MAX = Map.ofEntries(Map.entry("reason", 500), Map.entry("perms", 2000), Map.entry("link", 1000),
+      Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8), Map.entry("maskedName", 8),
+      Map.entry("login", 20), Map.entry("server", 64));
+  public static final int VAR_MAX_DEFAULT = 200;
+
+  /** 预览用的样例值（中文、英文） */
+  public static final Map<String, List<String>> SAMPLE = Map.ofEntries(
+      Map.entry("name", List.of("张三", "Zhang San")),
+      Map.entry("role", List.of("客服", "Support")),
+      Map.entry("deadline", List.of("2026-12-13 10:00", "2026-12-13 10:00")),
+      Map.entry("link", List.of("https://crm.example.test/invite#示例", "https://crm.example.test/invite#sample")),
+      Map.entry("code", List.of("123456", "123456")),
+      Map.entry("operator", List.of("李四", "Li Si")),
+      Map.entry("staffId", List.of("42", "42")),
+      Map.entry("email", List.of("z***@example.test", "z***@example.test")),
+      Map.entry("category", List.of("MT5 异常", "MT5 anomaly")),
+      Map.entry("action", List.of("添加", "added")),
+      Map.entry("reason", List.of("新同事入职", "New hire")),
+      Map.entry("fromRole", List.of("客服", "Support")),
+      Map.entry("toRole", List.of("财务", "Finance")),
+      Map.entry("perms", List.of("ZJ-03、ZJ-04", "ZJ-03, ZJ-04")),
+      Map.entry("domain", List.of("crm.example.test", "crm.example.test")),
+      Map.entry("notAfter", List.of("2026-12-20 00:00 UTC", "2026-12-20 00:00 UTC")),
+      Map.entry("minutes", List.of("5", "5")),
+      Map.entry("customerNo", List.of("C8M3 QZ7K D2X6", "C8M3 QZ7K D2X6")),
+      Map.entry("promoCode", List.of("IB3F7A9C21", "IB3F7A9C21")),
+      Map.entry("maskedName", List.of("张**", "Z**")),
+      Map.entry("login", List.of("8000123", "8000123")),
+      Map.entry("server", List.of("Broker-Live", "Broker-Live")));
+
+  public final String kind;
+  public final Audience audience;
+  public final String nameZh;
+  public final String nameEn;
+  public final List<String> required;
+  public final List<String> optional;
+
+  TemplateKey(String kind, Audience audience, String nameZh, String nameEn, List<String> required, List<String> optional) {
+    this.kind = kind;
+    this.audience = audience;
+    this.nameZh = nameZh;
+    this.nameEn = nameEn;
+    this.required = required;
+    this.optional = optional;
+  }
+
+  /** 这个模板能用的全部变量（必须的在前） */
+  public Set<String> vars() {
+    Set<String> s = new LinkedHashSet<>(required);
+    s.addAll(optional);
+    return s;
+  }
+
+  /** 按名字找；没有返回 null（不抛 IllegalArgumentException，接口按 404 处理） */
+  public static TemplateKey of(String name) {
+    if (name == null) return null;
+    for (TemplateKey k : values()) if (k.name().equals(name)) return k;
+    return null;
+  }
+}

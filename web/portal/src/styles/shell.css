@@ -1,0 +1,133 @@
+/* 外部门户外壳的样式：规则取自原型 v6（外部门户.html 的 .ptop / .brand / .lg / .pmain），颜色用 web/shell/tokens.css 的变量。 */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden;min-height:100vh}
+.ptop{display:flex;align-items:center;gap:12px;padding:10px 20px;background:var(--s1);border-bottom:1px solid var(--hair);position:sticky;top:0;z-index:20}
+.ptop .brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:15px;flex:1;min-width:0}
+.ptop .lg{min-width:28px;padding:0 6px;height:28px;border-radius:8px;background:var(--primary-bg);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;flex:none}
+/* 原型第 339 行的覆盖规则：LOGO 用渐变底和 --logo-fg 文字色 */
+.ptop .lg{background:var(--logo-bg),var(--brand);color:var(--logo-fg);border-radius:9px;font-size:10.5px;font-weight:700;letter-spacing:.03em}
+.pmain{max-width:1240px;margin:0 auto;padding:16px 20px 40px;min-width:0}
+.pmain h1{font-family:var(--display);font-size:22px;margin:8px 0 0}
+/* 服务器时区标记（Amos 2026-12-09 定）：小灰字，手机宽度只留 GMT+2 */
+.server-tz{font-size:12px;color:var(--muted);white-space:nowrap}
+@media (max-width:860px){
+  .server-tz-word{display:none}
+  .ptop{padding:8px 16px}
+  .pmain{padding:12px 16px 40px}
+  .ptop .ant-btn{min-height:40px}
+}
+
+/* 第 2 批 F1：导航、登录注册卡片、首页卡片、"我的"页面 */
+.brand{color:inherit;text-decoration:none}
+.brand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pnav{display:flex;gap:4px;flex:none}
+.pnav a{color:var(--text);text-decoration:none;padding:6px 10px;border-radius:8px;font-weight:600}
+.pnav a.active{background:var(--s2,rgba(127,127,127,.12));color:var(--brand)}
+.pnav button{color:var(--text);background:none;border:0;cursor:pointer;padding:6px 10px;border-radius:8px;font-weight:600;font:inherit}
+.pnav button.active{background:var(--s2,rgba(127,127,127,.12));color:var(--brand)}
+.page-spin{display:flex;justify-content:center;padding:64px 0}
+.wrap-any{overflow-wrap:anywhere;word-break:break-word;min-width:0}
+.auth-card{max-width:440px;margin:24px auto 0;background:var(--s1);border:1px solid var(--hair);border-radius:14px;padding:24px}
+.auth-card h1{margin:0 0 16px}
+.auth-form .ant-form-item{margin-bottom:16px}
+.code-row{display:flex;gap:8px;align-items:flex-start}
+.code-row > :first-child{flex:1;min-width:0}
+.code-row .ant-btn{flex:none}
+.code-sent{margin-bottom:16px}
+.auth-links{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px}
+.sticky-actions{display:flex;flex-direction:column;gap:6px;background:var(--s1)}
+.fix-count{color:var(--danger,#d4380d);font-size:13px}
+.home-kyc{margin:12px 0 16px}
+.home-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.big-num{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.kyc-page{max-width:720px}
+.kyc-page .kyc-steps{margin:16px 0 20px}
+.kyc-section{display:flex;flex-direction:column;gap:4px}
+.kyc-section .ant-checkbox-wrapper{margin:6px 0}
+.kyc-nav{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.kyc-hint{color:var(--muted);font-size:13px}
+.kyc-file{display:block;max-width:100%;font-size:14px}
+.kyc-reasons{margin:4px 0;padding-left:20px}
+.kyc-accepted{color:var(--muted);font-size:13px}
+.kyc-summary{padding-left:20px;margin:8px 0 12px}
+.kyc-progress{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.me-info{margin-top:12px}
+.me-info .ant-descriptions-item-label{white-space:nowrap;width:1%}
+.cust-no{font-family:var(--mono,monospace);font-size:16px;letter-spacing:.04em;margin-right:8px}
+.cust-no-hint{display:block;color:var(--muted);font-size:12px}
+.me-prefs{margin:16px 0 20px;display:flex;flex-direction:column;gap:12px}
+.pref-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pref-label{min-width:72px;color:var(--muted)}
+@media (max-width:860px){
+  .home-cards{grid-template-columns:minmax(0,1fr)}
+  .pnav a{padding:6px 6px}
+}
+@media (max-width:480px){
+  .auth-card{margin:8px 0 0;padding:16px;border:0;background:transparent}
+  /* 375 宽时操作条固定在底部 */
+  .sticky-actions{position:sticky;bottom:0;z-index:10;margin:0 -16px;padding:12px 16px;border-top:1px solid var(--hair)}
+  .ptop .brand-name{display:none}
+  .kyc-nav .ant-btn{flex:1}
+}
+
+/* 手机宽度底部标签栏（第 2 批跟进，照原型 外部门户.html 的 .tabbar，断点 760px）：顶栏只留 LOGO、时区、语言，导航挪到底部固定栏；
+   宽屏不显示。页面底部留出标签栏的高度，免得最后一块内容被盖住。 */
+.tabbar{display:none}
+@media (max-width:760px){
+  .ptop .pnav{display:none}
+  .tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--tab-bg,var(--s1));backdrop-filter:blur(16px) saturate(1.5);-webkit-backdrop-filter:blur(16px) saturate(1.5);border-top:1px solid var(--hair);padding:6px 4px max(6px,env(safe-area-inset-bottom))}
+  .tabbar a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:44px;font-size:11px;font-weight:500;color:var(--muted);text-decoration:none;min-width:0}
+  .tabbar a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tabbar a .ic{width:22px;height:22px;flex:none}
+  .tabbar a.active{color:var(--primary);font-weight:600}
+  .pmain.with-tabbar{padding-bottom:96px}
+}
+
+/* 第 2 批 交易账号页（原型"MT5 账号"页 .acct-card / .kv）和首页 MT5 卡片 */
+.home-mt5{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.acc-page{max-width:1000px}
+.acc-sub{color:var(--muted);margin:4px 0 12px}
+.acc-alert{margin:0 0 12px}
+.acc-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 12px}
+.acc-count{color:var(--muted);font-size:13px;min-width:0}
+.acc-bar-btns{display:flex;gap:8px;flex-wrap:wrap}
+.acc-empty,.acc-done{margin-bottom:16px}
+.acc-empty h2,.acc-done h2,.acc-list h2{font-size:16px;margin:0 0 8px}
+.acc-done{border-color:var(--ok,#1b7f73)}
+.acc-done .ant-form{max-width:420px}
+.acc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:20px}
+.acct-card{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:14px 16px;min-width:0}
+.acct-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.acct-login{font-family:var(--mono,monospace);font-variant-numeric:tabular-nums}
+.acct-kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 16px;margin:10px 0}
+.acct-kv dt{color:var(--muted);white-space:nowrap}
+.acct-kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.acct-kv .num{font-variant-numeric:tabular-nums}
+.acct-pend{color:var(--muted)}
+.acct-muted{color:var(--muted);font-size:13px;margin:0}
+.acct-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.acc-lists{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.acc-list{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:14px 16px;min-width:0}
+.acc-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--hair)}
+.acc-row:first-of-type{border-top:0}
+.acc-row-main{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.acc-row .ant-tag{flex:none;margin-inline-end:0}
+.lev-choices{display:flex;flex-wrap:wrap;gap:8px 0}
+.acc-margin{margin-top:12px}
+.acc-pwd-note{margin-top:8px}
+.acc-later{padding-left:0}
+.acc-why{color:var(--muted);font-size:13px}
+.acc-withdraw{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+@media (max-width:860px){
+  .acc-grid,.acc-lists{grid-template-columns:minmax(0,1fr)}
+}
+
+/* 门户入金页（B3-1）；占位导航：后续批次才做的划转 / 出金 */
+.nav-soon{color:var(--muted);opacity:.55;padding:6px 10px;border-radius:8px;cursor:not-allowed;white-space:nowrap;font-weight:600}
+.deposit h1{margin:0 0 8px}
+.deposit .hint{color:var(--muted);margin:0 0 16px}
+.dep-chain{margin-bottom:12px}
+.dep-address{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;background:var(--s2,rgba(127,127,127,.12));border:1px solid var(--hair);border-radius:10px;padding:10px 12px;margin:8px 0 12px;overflow-wrap:anywhere;word-break:break-all}
+.dep-rules{margin:12px 0 0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
+.deposit .ant-card{margin-bottom:16px}

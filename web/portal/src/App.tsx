@@ -1,12 +1,288 @@
-// 第 0 批骨架：只有一个占位页，证明构建、类型检查、单元测试和端到端冒烟都通。页面按开发计划从第 1 批起照原型 v6 做
-// （antd 和 Trading 的页面外壳第 1 批才接）。名字只在 web/names.json 写一次。
+// 外部门户：外壳（顶栏：经纪商品牌、导航、服务器时区标记、语言切换）+ 路由（第 2 批 F1）。客户看到的是经纪商品牌（names.portalBrand），
+// 不显示内部叫法"外部门户"（PR #6 产品 🟡4）。名字只在 web/names.json 写一次。
+import { useEffect, type ReactNode } from 'react';
+import { Button, Spin } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import names from '../../names.json';
+import { UNAUTHORIZED_EVENT, api } from './api';
+import { setLanguage } from './i18n';
+import { ServerTimeTag } from './ServerTimeTag';
+import { SessionProvider, useSession } from './session';
+import { RegisterDone, RegisterPage } from './pages/RegisterPage';
+import { PromoLanding } from './pages/PromoLanding';
+import { LoginPage } from './pages/LoginPage';
+import { ForgotPage } from './pages/ForgotPage';
+import { HomePage } from './pages/HomePage';
+import { MePage } from './pages/MePage';
+import { KycPage } from './pages/KycPage';
+import { AccountsPage } from './pages/AccountsPage';
+import { DepositPage } from './pages/DepositPage';
+import { TransferPage } from './pages/TransferPage';
+import { LoadError } from './pages/common';
+
+/** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
+const TAB_ICONS: Record<string, ReactNode> = {
+  home: (
+    <>
+      <path d="M3 10.5 12 3l9 7.5" />
+      <path d="M5 9.5V21h14V9.5" />
+      <path d="M10 21v-6h4v6" />
+    </>
+  ),
+  kyc: (
+    <>
+      <path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z" />
+      <path d="m8.5 12 2.5 2.5 4.5-5" />
+    </>
+  ),
+  accounts: (
+    <>
+      <rect x="3" y="4" width="18" height="7" rx="2" />
+      <rect x="3" y="13" width="18" height="7" rx="2" />
+      <path d="M7 7.5h.01" />
+      <path d="M7 16.5h.01" />
+    </>
+  ),
+  deposit: (
+    <>
+      <path d="M12 3v11" />
+      <path d="m8 10 4 4 4-4" />
+      <path d="M5 20h14" />
+    </>
+  ),
+  transfer: (
+    <>
+      <path d="M4 8h13l-3-3" />
+      <path d="M20 16H7l3 3" />
+    </>
+  ),
+  withdrawSoon: (
+    <>
+      <path d="M12 21V10" />
+      <path d="m8 14 4-4 4 4" />
+      <path d="M5 4h14" />
+    </>
+  ),
+  me: (
+    <>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21c.9-4.2 4-6.5 8-6.5s7.1 2.3 8 6.5" />
+    </>
+  ),
+};
+
+/** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份。
+ * soon=true 的只在宽屏导航占位（出金后续批次做，本批不实现、不可点）；wideOnly=true 的只在宽屏导航显示（划转不进手机底部标签栏）。 */
+const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wideOnly?: boolean }[] = [
+  { to: '/', key: 'home', end: true },
+  { to: '/kyc', key: 'kyc' },
+  { to: '/deposit', key: 'deposit' },
+  { to: '/accounts', key: 'accounts' },
+  { to: '/transfer', key: 'transfer', wideOnly: true },
+  { soon: true, key: 'withdrawSoon' },
+  { to: '/me', key: 'me' },
+];
+
+function Shell({ children }: { children: ReactNode }) {
+  const { t, i18n } = useTranslation();
+  const { state } = useSession();
+  const loc = useLocation();
+  const navigate = useNavigate();
+  const zh = i18n.language.startsWith('zh');
+  const signedIn = state.kind === 'in';
+  const switchLang = () => {
+    const next = zh ? 'en' : 'zh-CN';
+    setLanguage(next);
+    // 登录了就记进账号（G6：以后发信按它）；失败不影响界面
+    if (signedIn) api('/api/portal/auth/lang', { lang: next === 'en' ? 'en' : 'zh' }).catch(() => {});
+  };
+  return (
+    <>
+      <header className="ptop">
+        <Link to="/" className="brand">
+          <span className="lg">LOGO</span>
+          <span className="brand-name">{names.portalBrand}</span>
+        </Link>
+        {signedIn && (
+          <nav className="pnav" aria-label={t('nav.label')}>
+          {NAV_ITEMS.map((n) =>
+            n.soon ? (
+              <span key={n.key} className="nav-soon" aria-disabled="true" title={t('deposit.recentHint')}>
+                {t(`nav.${n.key}`)}
+              </span>
+            ) : n.wideOnly ? (
+              <button
+                key={n.key}
+                type="button"
+                className={loc.pathname === n.to ? 'active' : undefined}
+                aria-current={loc.pathname === n.to ? 'page' : undefined}
+                onClick={() => navigate(n.to!)}
+              >
+                {t(`nav.${n.key}`)}
+              </button>
+            ) : (
+              <NavLink key={n.key} to={n.to!} end={n.end}>
+                {t(`nav.${n.key}`)}
+              </NavLink>
+            ),
+          )}
+        </nav>
+        )}
+        <ServerTimeTag />
+        <Button size="small" aria-label={t('shell.switchToLabel')} onClick={switchLang}>
+          {t('shell.switchTo')}
+        </Button>
+      </header>
+      <main className={signedIn ? 'pmain with-tabbar' : 'pmain'}>{children}</main>
+      {signedIn && (
+        <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
+          {NAV_ITEMS.filter((n) => !n.soon && !n.wideOnly).map((n) => (
+            <NavLink key={n.key} to={n.to!} end={n.end}>
+              <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {TAB_ICONS[n.key]}
+              </svg>
+              <span>{t(`nav.${n.key}`)}</span>
+            </NavLink>
+          ))}
+        </nav>
+      )}
+    </>
+  );
+}
+
+/** 要登录的页面：没登录带着原页去登录页（回来时只认站内相对路径，见 lib/safeNext） */
+function Guard({ children }: { children: ReactNode }) {
+  const { state, refresh } = useSession();
+  const loc = useLocation();
+  if (state.kind === 'loading') return <Spin className="page-spin" />;
+  if (state.kind === 'error') return <LoadError error={state.error} onRetry={refresh} />;
+  if (state.kind === 'anon') {
+    // 主动退出回登录页不带原页；会话过期带原页并提示"登录已过期"；本来就没登录只带原页
+    if (state.why === 'logout') return <Navigate to="/login" replace />;
+    const next = `next=${encodeURIComponent(loc.pathname + loc.search)}`;
+    return <Navigate to={state.why === 'expired' ? `/login?expired=1&${next}` : `/login?${next}`} replace />;
+  }
+  return <>{children}</>;
+}
+
+/** 只给没登录的人看的页面（注册、登录、找回）：已登录打开就去首页（方案 3.1"已登录打开"） */
+function AnonOnly({ children }: { children: ReactNode }) {
+  const { state } = useSession();
+  if (state.kind === 'loading') return <Spin className="page-spin" />;
+  if (state.kind === 'in' && !state.fresh) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+/** 已登录页面里接口回 401（会话过期）：清掉登录状态，由守卫带着原页去登录页并提示"登录已过期" */
+function ExpiredWatcher() {
+  const { signedOut } = useSession();
+  useEffect(() => {
+    const on = () => signedOut('expired');
+    window.addEventListener(UNAUTHORIZED_EVENT, on);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, on);
+  }, [signedOut]);
+  return null;
+}
+
+export function AppRoutes() {
+  return (
+    <SessionProvider>
+      <ExpiredWatcher />
+      <Shell>
+        <Routes>
+          <Route path="/r/:code" element={<PromoLanding />} />
+          <Route
+            path="/register"
+            element={
+              <AnonOnly>
+                <RegisterPage />
+              </AnonOnly>
+            }
+          />
+          <Route
+            path="/welcome"
+            element={
+              <Guard>
+                <RegisterDone />
+              </Guard>
+            }
+          />
+          <Route
+            path="/login"
+            element={
+              <AnonOnly>
+                <LoginPage />
+              </AnonOnly>
+            }
+          />
+          <Route
+            path="/forgot"
+            element={
+              <AnonOnly>
+                <ForgotPage />
+              </AnonOnly>
+            }
+          />
+          <Route
+            path="/"
+            element={
+              <Guard>
+                <HomePage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/me"
+            element={
+              <Guard>
+                <MePage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/kyc"
+            element={
+              <Guard>
+                <KycPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/accounts"
+            element={
+              <Guard>
+                <AccountsPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/transfer"
+            element={
+              <Guard>
+                <TransferPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/deposit"
+            element={
+              <Guard>
+                <DepositPage />
+              </Guard>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Shell>
+    </SessionProvider>
+  );
+}
 
 export function App() {
   return (
-    <main>
-      <h1>{names.portal}</h1>
-      <p data-testid="skeleton">crm portal skeleton</p>
-    </main>
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
   );
 }
