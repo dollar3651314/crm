@@ -1,5 +1,6 @@
 package app.crm.identity.internal;
 
+import app.crm.common.email.EmailOwners;
 import app.crm.common.error.BizException;
 import app.crm.common.guard.ExcludedCountries;
 import app.crm.common.ratelimit.FixedWindowLimiter;
@@ -63,14 +64,16 @@ public class PortalAuthService implements PortalAuth {
   private final ExcludedCountries excluded;
   private final String portalUrl;
   private final app.crm.common.param.SysParams params;
+  private final EmailOwners owners;
   /** 登录比对密码用的；平时就是 {@link #ENCODER}，用例换成计数的（三种失败都要算一次 BCrypt，耗时一样） */
   private PasswordEncoder encoder = ENCODER;
 
   public PortalAuthService(Customers customers, Wallets wallets, PromoCodes promos, SalesRules sales, EmailCodes codes, PortalSessions sessions,
       TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock,
-      ExcludedCountries excluded, app.crm.common.param.SysParams params,
+      ExcludedCountries excluded, app.crm.common.param.SysParams params, EmailOwners owners,
       @Value("${crm.portal.public-url:}") String portalUrl) {
     this.params = params;
+    this.owners = owners;
     this.customers = customers;
     this.wallets = wallets;
     this.promos = promos;
@@ -100,7 +103,8 @@ public class PortalAuthService implements PortalAuth {
     String emailLc = emailLc(email);
     tx.executeWithoutResult(s -> {
       codes.guardProbe(emailLc, ip, "reg-code");
-      if (customers.byEmailLc(emailLc) != null) throw new BizException(409, "EMAIL_TAKEN", "这个邮箱已注册，去登录");
+      // 邮箱全系统唯一（Amos 2026-12-18）：员工用着的也回同一句"已注册"，不说是员工（防探测，和已注册客户一模一样）
+      if (taken(emailLc)) throw emailTaken();
       String code = codes.issue(emailLc, EmailCodes.REGISTER, ip);
       sendCode(email, code);
     });
@@ -117,7 +121,7 @@ public class PortalAuthService implements PortalAuth {
     String name = name(r.name());
     String lang = lang(r.lang(), true);
     boolean viaLink = promoVia(r.promoVia());
-    if (customers.byEmailLc(emailLc) != null) throw emailTaken();
+    if (taken(emailLc)) throw emailTaken();
     try {
       codes.verify(emailLc, EmailCodes.REGISTER, r.code(), ip);
     } catch (BizException e) {
@@ -141,6 +145,9 @@ public class PortalAuthService implements PortalAuth {
     LocalDateTime now = ClockConfig.utc(clock);
     String passwordHash = ENCODER.encode(password);
     return tx.execute(status -> {
+      // 邮箱全系统唯一（Amos 2026-12-18）：事务第一条语句拿邮箱锁，再查员工、客户两张表；和同一邮箱的新建员工 / 注册一个接一个（EmailOwners）
+      EmailOwners.Owner owner = owners.claim(emailLc);
+      if (owner == EmailOwners.Owner.STAFF || owner == EmailOwners.Owner.CUSTOMER) throw emailTaken();
       long id;
       try {
         id = customers.create(new NewCustomer(r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
@@ -218,6 +225,11 @@ public class PortalAuthService implements PortalAuth {
       if (customers.byEmailLc(emailLc) != null) return true;
     }
     return false;
+  }
+
+  /** 预检（不加锁）：已是客户，或有没作废的员工用着（Amos 2026-12-18 邮箱全系统唯一）。挡不住并发，并发靠事务里的 {@link EmailOwners#claim} */
+  private boolean taken(String emailLc) {
+    return customers.byEmailLc(emailLc) != null || owners.staffUses(emailLc);
   }
 
   private static BizException emailTaken() {
