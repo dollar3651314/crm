@@ -39,7 +39,7 @@
 //      assertTrue / assertFalse），参数不能只是字面量；段里调用的 `Runnable 名字 = () -> {…}`（.run()）和同文件的方法，把内容展开算进去；
 //   ③ 员工、角色、审批、通知模板的写接口（/api/admin/staff、/api/admin/roles、/api/admin/approvals（PR #17 测试审查 🟢2）、/api/admin/mail-templates（第 1 批 D3b，改模板是高危操作）、/api/admin/kyc、
 //      /api/admin/alert-recipients（第 1 批 D4-c，改提醒收件人是高危操作）、/api/admin/funds（第 3 批 B3-5 派工前登记：资金单人工标完成 / 标失败 ZJ-04 ★，
-//      以后资金管理的写接口都在这下面）；URL 是变量且解析不出时也算）被拒：
+//      以后资金管理的写接口都在这下面；第 4 批出金、调账、付款状态不明退回钱包也在这下面）、/api/admin/risk（第 4 批 B4-2 派工前登记：风控加 / 解除限制出金 FK-01 高危）；URL 是变量且解析不出时也算）被拒：
 //      这一段里还必须有一条断言查了 audit_log；同目录支撑类里包一层的写请求（ApprovalTestSupport.post(url, who, body)）也算写请求，
 //      同目录别的文件里的辅助方法（audits(id) 这类）也展开；
 //   ③b 通知模板的写接口（PR #19 运维安全审查 🟡4）：写请求语句或它调用的辅助方法里（字符串常量换成字面量后）出现 /api/admin/mail-templates，
@@ -96,7 +96,7 @@ const helperWrite = (st, writeHelpers) => !!writeHelpers && writeHelpers.test(st
 /** 调用某个方法：名字前可以带 this. / 对象名. / 类名.（PR #17 运维安全审查 🟡3 ②③：support.post(…)、this.post(…)） */
 const callRe = (names) => new RegExp(`(?<![\\p{L}\\p{N}_$.])(?:[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*\\.\\s*)*(?:${names})\\s*\\(`, 'u');
 const isWrite = (st, body = '', writeHelpers = null) => WRITE.test(st) || writeVar(st, body) !== null || helperWrite(st, writeHelpers);
-const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals|mail-templates|kyc|alert-recipients|funds)\b/;
+const HIGH_RISK = /\/api\/admin\/(?:staff|roles|approvals|mail-templates|kyc|alert-recipients|funds|risk)\b/;
 const ASSERT = /\b(?:assertThat|assertEquals|assertTrue|assertFalse)\s*\(/;
 const AUDIT_QUERY = /FROM\s+audit_log\b/i;
 

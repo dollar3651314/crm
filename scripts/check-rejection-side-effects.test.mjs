@@ -261,6 +261,15 @@ test('第 3 批 B3-5 派工前登记：资金管理接口（/api/admin/funds/…
   assert.match(uncheckedRejections(src)[0].why, /audit_log/);
 });
 
+test('第 4 批 B4-2 派工前登记：风控限制接口（/api/admin/risk/…，加 / 解除限制出金 FK-01 高危）是高风险名单里的，被拒后只核了限制条数不算，要核审计', () => {
+  const src = [
+    t('rk1', '    long n0 = restrictions(id);\n    postJson("/api/admin/risk/restrictions", OFFICE_IP, body, c).andExpect(status().isConflict());\n    assertThat(restrictions(id)).isEqualTo(n0);'),
+    t('rk2', '    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'restriction\'");\n    postJson("/api/admin/risk/restrictions/" + rid + "/lift", OFFICE_IP, body, c).andExpect(status().isForbidden());\n    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = \'restriction\'")).isEqualTo(a0);'),
+  ].join('\n');
+  assert.deepEqual(names(src), ['rk1']);
+  assert.match(uncheckedRejections(src)[0].why, /audit_log/);
+});
+
 test('绕过：PR #17 测试审查 🟢2：审批接口被拒后也要核审计；写请求包在同目录支撑类的辅助方法里（post(url, who, body) → postJson）也认得出，审计辅助方法（audits(id)）在支撑类里也展开', () => {
   // 同目录支撑类（ApprovalTestSupport）里的辅助方法
   const pkg = [
