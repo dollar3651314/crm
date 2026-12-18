@@ -1339,5 +1339,30 @@
       "PARTIAL": "部分完成",
       "PARTIAL_DEBT_REPAID": "部分完成·已归还欠款"
     }
+  },
+  "report": {
+    "title": "日报",
+    "sub": "按服务器日；数据截至 {{asOf}}。",
+    "today": "（今天，未结束）",
+    "kpi": {
+      "registrations": "注册",
+      "depositTotal": "入金合计",
+      "withdrawTotal": "出金合计",
+      "netDeposit": "净入金"
+    },
+    "col": {
+      "serverDay": "服务器日",
+      "registrations": "注册",
+      "kycApproved": "认证",
+      "firstDeposits": "首次入金人数",
+      "depositTotal": "入金 USD",
+      "withdrawTotal": "出金 USD",
+      "netDeposit": "净入金 USD",
+      "lots": "手数",
+      "commission": "佣金 USD"
+    },
+    "empty": "还没有日报数据",
+    "emptyDesc": "有客户注册或入金后，这里会按服务器日显示。",
+    "note": "入金按客户实付金额；手续费线下算账，日报不显示（FL-Q21 Amos 12-08）。"
   }
 }

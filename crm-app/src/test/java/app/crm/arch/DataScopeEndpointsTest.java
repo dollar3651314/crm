@@ -111,7 +111,9 @@ class DataScopeEndpointsTest {
             // 第 2 批收尾（#46 偏离第 4 条）：MT5 产品组
             "/api/admin/mt/symbol-groups",
             // 第 3 批 B3-5：划转记录（KH-17，@DataScoped）
-            "/api/admin/funds/transfers");
+            "/api/admin/funds/transfers",
+            // 第 3 批 B3-7：日报（ZJ-02，@DataScoped）
+            "/api/admin/reports/daily");
   }
 
   @Test

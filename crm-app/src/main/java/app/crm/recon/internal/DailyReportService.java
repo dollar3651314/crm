@@ -1,0 +1,155 @@
+package app.crm.recon.internal;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.common.time.ServerTime;
+import app.crm.common.web.DataScope;
+import app.crm.common.web.DayRange;
+import app.crm.common.web.Paging;
+import app.crm.recon.api.DailyReportRow;
+import app.crm.sales.api.PerfEvents;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.sql.Date;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+/**
+ * 后台日报（第 3 批 B3-7；FN-10、L15、R-12-09、T-3、T-8 / T-9、M-3）。
+ *
+ * <p>只读现有表，实时算，不建快照：注册 / 认证来自 {@code customer} 的 UTC 时刻，按 {@link ServerTime} 归服务器日；
+ * 首次入金 / 入金来自 {@code perf_event} 的 {@code server_day}（事件写入时已经算好）。出金、手数、佣金这一批固定 null，
+ * 手续费不返回。四列都按客户当前归属销售做数据范围过滤。
+ */
+@Service
+public class DailyReportService {
+  private static final DateTimeFormatter WALL_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
+  private static final BigDecimal ZERO = new BigDecimal("0.00");
+
+  private final JdbcTemplate jdbc;
+  private final Clock clock;
+
+  public DailyReportService(JdbcTemplate jdbc, Clock clock) {
+    this.jdbc = jdbc;
+    this.clock = clock;
+  }
+
+  public Paging.Page<DailyReportRow> daily(AdminContext ctx, Integer size, String after, String span, String from, String to) {
+    DayRange range = DayRange.of(span, from, to, clock);
+    Paging paging = Paging.of(size, after);
+    Map<LocalDate, Bucket> buckets = buckets(range, ctx);
+
+    List<LocalDate> days = new ArrayList<>();
+    for (LocalDate d = range.to(); d != null && !d.isBefore(range.from()); d = d.minusDays(1)) {
+      days.add(d);
+    }
+
+    long registrations = 0;
+    BigDecimal deposit = BigDecimal.ZERO;
+    for (Bucket b : buckets.values()) {
+      registrations += b.registrations;
+      deposit = deposit.add(b.deposit);
+    }
+
+    int start = 0;
+    if (paging.after() != null) {
+      LocalDate cursorDay = ServerTime.serverDay(paging.after().at().toInstant(ZoneOffset.UTC));
+      while (start < days.size() && !days.get(start).isBefore(cursorDay)) start++;
+    }
+    int end = Math.min(start + paging.size(), days.size());
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    List<DailyReportRow> rows = new ArrayList<>(Math.max(0, end - start));
+    for (int i = start; i < end; i++) {
+      LocalDate day = days.get(i);
+      Bucket b = buckets.get(day);
+      BigDecimal dayDeposit = b == null ? ZERO : b.deposit;
+      String amount = money(dayDeposit);
+      rows.add(new DailyReportRow(day.toString(), day.equals(today), b == null ? 0 : b.registrations, b == null ? 0 : b.kycApproved,
+          b == null ? 0 : b.firstDeposits, amount, null, amount, null, null));
+    }
+    String next = null;
+    if (end < days.size() && end > start) {
+      LocalDateTime at = LocalDateTime.ofInstant(ServerTime.dayStartUtc(days.get(end - 1)), ZoneOffset.UTC);
+      next = new Paging.Cursor(at, 0).encode();
+    }
+
+    Map<String, Object> stats = new LinkedHashMap<>();
+    stats.put("registrations", registrations);
+    stats.put("depositTotal", money(deposit));
+    stats.put("withdrawTotal", null);
+    stats.put("netDeposit", money(deposit));
+    stats.put("asOf", ServerTime.toWall(clock.instant()).toLocalTime().format(WALL_TIME));
+    return new Paging.Page<>(rows, days.size(), paging.size(), next, stats);
+  }
+
+  private Map<LocalDate, Bucket> buckets(DayRange range, AdminContext ctx) {
+    Map<LocalDate, Bucket> buckets = new LinkedHashMap<>();
+    for (LocalDate d = range.to(); !d.isBefore(range.from()); d = d.minusDays(1)) {
+      buckets.put(d, new Bucket());
+    }
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    LocalDateTime start = range.startUtc();
+    LocalDateTime end = range.endUtc();
+
+    List<Object> customerArgs = new ArrayList<>();
+    customerArgs.add(start);
+    customerArgs.add(end);
+    customerArgs.addAll(scope.args());
+    jdbc.query("SELECT c.created_at FROM customer c WHERE c.created_at >= ? AND c.created_at < ? AND " + scope.sql(), rs -> {
+      LocalDate day = ServerTime.serverDay(rs.getObject("created_at", LocalDateTime.class).toInstant(ZoneOffset.UTC));
+      Bucket b = buckets.get(day);
+      if (b != null) b.registrations++;
+    }, customerArgs.toArray());
+
+    List<Object> kycArgs = new ArrayList<>();
+    kycArgs.add(start);
+    kycArgs.add(end);
+    kycArgs.addAll(scope.args());
+    jdbc.query("SELECT c.kyc_verified_at FROM customer c WHERE c.kyc_verified_at IS NOT NULL"
+        + " AND c.kyc_verified_at >= ? AND c.kyc_verified_at < ? AND " + scope.sql(), rs -> {
+      LocalDate day = ServerTime.serverDay(rs.getObject("kyc_verified_at", LocalDateTime.class).toInstant(ZoneOffset.UTC));
+      Bucket b = buckets.get(day);
+      if (b != null) b.kycApproved++;
+    }, kycArgs.toArray());
+
+    List<Object> perfArgs = new ArrayList<>();
+    perfArgs.add(Date.valueOf(range.from()));
+    perfArgs.add(Date.valueOf(range.to()));
+    perfArgs.addAll(scope.args());
+    jdbc.query("SELECT e.server_day, e.event_type, e.amount FROM perf_event e JOIN customer c ON c.id = e.customer_id"
+        + " WHERE e.server_day >= ? AND e.server_day <= ? AND " + scope.sql(), rs -> {
+      LocalDate day = rs.getDate("server_day").toLocalDate();
+      Bucket b = buckets.get(day);
+      if (b == null) return;
+      String type = rs.getString("event_type");
+      if (PerfEvents.DEPOSIT.equals(type) || PerfEvents.DEPOSIT_REVERSED.equals(type)) {
+        b.deposit = b.deposit.add(rs.getBigDecimal("amount"));
+      } else if (PerfEvents.FIRST_DEPOSIT.equals(type)) {
+        b.firstDeposits++;
+      } else if (PerfEvents.FIRST_DEPOSIT_REVERSED.equals(type)) {
+        b.firstDeposits--;
+      }
+    }, perfArgs.toArray());
+    return buckets;
+  }
+
+  private static String money(BigDecimal v) {
+    return (v == null ? BigDecimal.ZERO : v).setScale(2, RoundingMode.HALF_UP).toPlainString();
+  }
+
+  private static final class Bucket {
+    long registrations;
+    long kycApproved;
+    long firstDeposits;
+    BigDecimal deposit = ZERO;
+  }
+}
