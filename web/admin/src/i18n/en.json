@@ -199,7 +199,7 @@
     "twofa": "2FA",
     "bound": "Bound",
     "unbound": "Not bound",
-    "resetPending": "2FA reset\u00a0· waiting to re-bind",
+    "resetPending": "2FA reset · waiting to re-bind",
     "lastLogin": "Last sign-in",
     "createdAt": "Created",
     "st": {
@@ -222,7 +222,7 @@
     "resendTitle": "Resend the invitation to {{name}}",
     "resendWarn": "The old link stops working now. The new link is valid for 72 hours.",
     "resendDone": "New invitation queued.",
-    "resetExpired": "2FA reset expired\u00a0· reset again",
+    "resetExpired": "2FA reset expired · reset again",
     "kpiAll": "Staff",
     "kpiVoided_one": "Includes {{count}} voided invite (not counted as disabled)",
     "kpiVoided_other": "Includes {{count}} voided invites (not counted as disabled)",
@@ -1308,26 +1308,15 @@
     "customer": "Customer",
     "typeLabel": "Type",
     "statusLabel": "Status",
-    "type": "Type",
-    "amount": "Amount",
-    "login": "MT5 account",
-    "toLogin": "To account",
-    "status": "Status",
-    "createdAt": "Created",
-    "detail": "Details",
-    "markDone": "Mark done",
-    "markFailed": "Mark failed",
-    "confirm": "Confirm",
-    "warnDone": "Marking done settles the transfer and writes a high-risk audit entry.",
-    "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount stays frozen.",
-    "total": "{{n}} records",
-    "more": "Load more",
     "type": {
       "WALLET_TO_MT5": "Wallet → MT5",
       "MT5_TO_WALLET": "MT5 → wallet",
       "TRANSFER_PARENT": "Account transfer (parent)",
       "TRANSFER_CHILD": "Account transfer (leg)"
     },
+    "amount": "Amount",
+    "login": "MT5 account",
+    "toLogin": "To account",
     "status": {
       "PENDING": "Pending",
       "PROCESSING": "Processing",
@@ -1338,7 +1327,37 @@
       "MANUAL": "Manual",
       "PARTIAL": "Partially completed",
       "PARTIAL_DEBT_REPAID": "Partially completed · debt repaid"
-    }
+    },
+    "createdAt": "Created",
+    "detail": "Details",
+    "markDone": "Mark done",
+    "markFailed": "Mark failed",
+    "confirm": "Confirm",
+    "warnDone": "Marking done settles the transfer and writes a high-risk audit entry.",
+    "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount stays frozen.",
+    "total": "{{n}} records",
+    "more": "Load more",
+    "txNo": "No.",
+    "chain": "Chain",
+    "address": "Destination",
+    "payoutNo": "TopUP payout no.",
+    "withdrawTitle": "Withdrawals",
+    "withdrawDetail": "Withdrawal detail",
+    "wdStatus": {
+      "PENDING": "Pending review",
+      "PAYING": "Paying",
+      "PAYOUT_UNKNOWN": "Payment unknown",
+      "DONE": "Completed",
+      "FAILED": "Rejected"
+    },
+    "risk": {
+      "FIRST_WITHDRAWAL": "First withdrawal",
+      "LARGE": "Large ≥ 5,000",
+      "RECENT_DEPOSIT": "Deposit within 24h",
+      "NEW_ADDRESS": "New address",
+      "ADDRESS_USED_BY_OTHER": "Address used by another customer"
+    },
+    "adjustTitle": "Adjustments"
   },
   "report": {
     "title": "Daily report",
@@ -1364,5 +1383,14 @@
     "empty": "No daily report data yet",
     "emptyDesc": "After customers register or deposit, the daily rows will appear here.",
     "note": "Deposits use the amount the customer actually paid; fees are settled offline and are not shown in the daily report (FL-Q21 Amos 12-08)."
+  },
+  "risk": {
+    "adjustTitle": "Adjustments",
+    "noPerm": "You do not have permission to view risk restrictions.",
+    "listTitle": "Withdrawal restrictions",
+    "customer": "Customer",
+    "status": "Status",
+    "reason": "Reason",
+    "createdAt": "Created"
   }
 }

@@ -1308,26 +1308,15 @@
     "customer": "客户",
     "typeLabel": "类型",
     "statusLabel": "状态",
-    "type": "类型",
-    "amount": "金额",
-    "login": "MT5 账号",
-    "toLogin": "转入账号",
-    "status": "状态",
-    "createdAt": "创建时间",
-    "detail": "详情",
-    "markDone": "标完成",
-    "markFailed": "标失败",
-    "confirm": "确认",
-    "warnDone": "标完成会结算这笔划转，并写一条高危审计。",
-    "warnFailed": "标失败会写一条高危审计；钱包→MT5 的金额仍冻结。",
-    "total": "共 {{n}} 条",
-    "more": "加载更多",
     "type": {
       "WALLET_TO_MT5": "钱包 → MT5",
       "MT5_TO_WALLET": "MT5 → 钱包",
       "TRANSFER_PARENT": "账号互转（父单）",
       "TRANSFER_CHILD": "账号互转（子单）"
     },
+    "amount": "金额",
+    "login": "MT5 账号",
+    "toLogin": "转入账号",
     "status": {
       "PENDING": "待发",
       "PROCESSING": "处理中",
@@ -1338,7 +1327,37 @@
       "MANUAL": "待人工",
       "PARTIAL": "部分完成",
       "PARTIAL_DEBT_REPAID": "部分完成·已归还欠款"
-    }
+    },
+    "createdAt": "创建时间",
+    "detail": "详情",
+    "markDone": "标完成",
+    "markFailed": "标失败",
+    "confirm": "确认",
+    "warnDone": "标完成会结算这笔划转，并写一条高危审计。",
+    "warnFailed": "标失败会写一条高危审计；钱包→MT5 的金额仍冻结。",
+    "total": "共 {{n}} 条",
+    "more": "加载更多",
+    "txNo": "单号",
+    "chain": "链",
+    "address": "收款地址",
+    "payoutNo": "TopUP 付款编号",
+    "withdrawTitle": "出金记录",
+    "withdrawDetail": "出金详情",
+    "wdStatus": {
+      "PENDING": "待审批",
+      "PAYING": "付款中",
+      "PAYOUT_UNKNOWN": "付款状态不明",
+      "DONE": "已完成",
+      "FAILED": "已驳回"
+    },
+    "risk": {
+      "FIRST_WITHDRAWAL": "首次出金",
+      "LARGE": "大额 ≥ 5,000",
+      "RECENT_DEPOSIT": "入金后 24 小时内",
+      "NEW_ADDRESS": "新地址",
+      "ADDRESS_USED_BY_OTHER": "地址被别的客户用过"
+    },
+    "adjustTitle": "调账单"
   },
   "report": {
     "title": "日报",
@@ -1364,5 +1383,14 @@
     "empty": "还没有日报数据",
     "emptyDesc": "有客户注册或入金后，这里会按服务器日显示。",
     "note": "入金按客户实付金额；手续费线下算账，日报不显示（FL-Q21 Amos 12-08）。"
+  },
+  "risk": {
+    "adjustTitle": "调账单",
+    "noPerm": "没有查看风控限制的权限。",
+    "listTitle": "限制出金",
+    "customer": "客户",
+    "status": "状态",
+    "reason": "原因",
+    "createdAt": "创建时间"
   }
 }

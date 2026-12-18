@@ -23,6 +23,7 @@ import { FollowPage } from './pages/FollowPage';
 import { MtPage } from './pages/MtPage';
 import { AccountTypesSettingsPage, SwitchesPage } from './pages/SettingsMore';
 import { FundsPage } from './pages/FundsPage';
+import { RiskPage } from './pages/RiskPage';
 import { ReportPage } from './pages/ReportPage';
 
 /**
@@ -72,6 +73,7 @@ export function App() {
         <Route path="/mt5" element={<MtPage />} />
         <Route path="/mt5/:tab" element={<MtPage />} />
         <Route path="/funds" element={<FundsPage />} />
+        <Route path="/risk" element={<RiskPage />} />
         <Route path="/report" element={<ReportPage />} />
         {ListExamplePage && (
           <Route path="/_examples/list" element={<Suspense fallback={null}><ListExamplePage /></Suspense>} />

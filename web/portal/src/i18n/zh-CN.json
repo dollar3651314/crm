@@ -15,7 +15,8 @@
     "transferSoon": "划转",
     "transfer": "划转",
     "withdrawSoon": "出金",
-    "tabLabel": "底部菜单"
+    "tabLabel": "底部菜单",
+    "withdraw": "出金"
   },
   "common": {
     "retry": "重试"
@@ -432,6 +433,58 @@
     "toLogin": "转入账号 {{login}}",
     "kycTitle": "请先完成认证",
     "kycHint": "认证通过后才能在钱包和交易账号之间划转。",
-    "type": {"WALLET_TO_MT5": "钱包 → MT5", "MT5_TO_WALLET": "MT5 → 钱包", "TRANSFER_PARENT": "账号互转"},
-    "status": {"PENDING": "待处理", "PROCESSING": "处理中", "DONE": "完成", "FAILED": "失败", "FAILED_VOID": "失败", "UNKNOWN": "处理中", "MANUAL": "处理中", "PARTIAL": "部分完成", "PARTIAL_DEBT_REPAID": "部分完成·已归还欠款"}
-  }}
+    "type": {
+      "WALLET_TO_MT5": "钱包 → MT5",
+      "MT5_TO_WALLET": "MT5 → 钱包",
+      "TRANSFER_PARENT": "账号互转"
+    },
+    "status": {
+      "PENDING": "待处理",
+      "PROCESSING": "处理中",
+      "DONE": "完成",
+      "FAILED": "失败",
+      "FAILED_VOID": "失败",
+      "UNKNOWN": "处理中",
+      "MANUAL": "处理中",
+      "PARTIAL": "部分完成",
+      "PARTIAL_DEBT_REPAID": "部分完成·已归还欠款"
+    }
+  },
+  "wd": {
+    "title": "出金",
+    "sub": "把钱包里的 USDT 提到你的链上地址。提交后要等客服审批，审批通过才付款。",
+    "chain": "网络",
+    "address": "收款地址",
+    "addressHint": "地址填错无法找回，请核对网络和地址。",
+    "addressPlaceholder": "粘贴或输入地址",
+    "amount": "金额（USDT）",
+    "code": "验证码",
+    "codePlaceholder": "6 位验证码",
+    "sendCode": "发送验证码",
+    "resendIn": "{{seconds}} 秒后重发",
+    "codeSent": "验证码已发出，请查收邮箱。",
+    "submit": "提交出金",
+    "requestHint": "双击或开两个窗口提交，也只算一笔。",
+    "needAddress": "请填写收款地址。",
+    "needAmount": "请输入大于 0 的金额。",
+    "needCode": "请填写验证码。",
+    "overAvailable": "可用余额只有 {{available}}。",
+    "availableLine": "可用 {{available}}；单笔 {{min}}～{{max}} USDT",
+    "processing": "付款处理中，请稍后看下面的记录。",
+    "done": "出金已完成。",
+    "cancelled": "已撤回，冻结金额已退回钱包。",
+    "history": "最近出金",
+    "empty": "还没有出金记录。",
+    "toAddress": "到 {{address}}",
+    "at": "提交于 {{at}}",
+    "txHash": "交易哈希 {{hash}}",
+    "cancel": "撤回",
+    "status": {
+      "PENDING": "待审批",
+      "PAYING": "付款处理中",
+      "PAYOUT_UNKNOWN": "付款状态不明",
+      "DONE": "已完成",
+      "FAILED": "已驳回"
+    }
+  }
+}

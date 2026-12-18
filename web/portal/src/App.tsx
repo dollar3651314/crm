@@ -19,6 +19,7 @@ import { KycPage } from './pages/KycPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { DepositPage } from './pages/DepositPage';
 import { TransferPage } from './pages/TransferPage';
+import { WithdrawPage } from './pages/WithdrawPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -57,7 +58,7 @@ const TAB_ICONS: Record<string, ReactNode> = {
       <path d="M20 16H7l3 3" />
     </>
   ),
-  withdrawSoon: (
+  withdraw: (
     <>
       <path d="M12 21V10" />
       <path d="m8 14 4-4 4 4" />
@@ -80,7 +81,7 @@ const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wide
   { to: '/deposit', key: 'deposit' },
   { to: '/accounts', key: 'accounts' },
   { to: '/transfer', key: 'transfer', wideOnly: true },
-  { soon: true, key: 'withdrawSoon' },
+  { to: '/withdraw', key: 'withdraw', wideOnly: true },
   { to: '/me', key: 'me' },
 ];
 
@@ -269,6 +270,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <DepositPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/withdraw"
+            element={
+              <Guard>
+                <WithdrawPage />
               </Guard>
             }
           />

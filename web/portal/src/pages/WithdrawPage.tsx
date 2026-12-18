@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Card, Form, Input, InputNumber, Select, Skeleton, Space, Tag, Typography } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { ApiError, api, errorText } from '../api';
+import { useSession } from '../session';
+
+/**
+ * 门户 › 资金 · 出金（第 4 批 B4-1）。只调 /api/portal/withdrawals 下五个接口；
+ * 页面不显示出金单号 / 自增 id / TopUP 付款编号，客户用请求编号认单（C162、Q6 A）。
+ */
+interface Row {
+  requestId: string;
+  status: string;
+  statusText: string;
+  chain: string;
+  address: string;
+  amount: string | number;
+  fee: string | number;
+  currency: string;
+  txHash: string | null;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+interface Quote {
+  chain: string;
+  available: string | number;
+  min: string | number;
+  max: string | number;
+  fee: string | number;
+  currency: string;
+}
+
+const CHAINS = ['TRC20', 'ERC20', 'BSC'];
+
+function newRequestId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `wd-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+function money(v: string | number | null | undefined): string {
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(2) : String(v);
+}
+
+function when(v: string | null | undefined): string {
+  if (!v) return '—';
+  return v.replace('T', ' ').replace(/\.\d+$/, '').slice(0, 19);
+}
+
+function maskAddress(v: string): string {
+  return v.length > 14 ? `${v.slice(0, 7)}…${v.slice(-6)}` : v;
+}
+
+export function WithdrawPage() {
+  const { t } = useTranslation();
+  const { state } = useSession();
+  const [chain, setChain] = useState('TRC20');
+  const [address, setAddress] = useState('');
+  const [amount, setAmount] = useState<number | null>(null);
+  const [code, setCode] = useState('');
+  const [requestId, setRequestId] = useState(newRequestId);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quoteError, setQuoteError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [historyError, setHistoryError] = useState('');
+
+  const loadHistory = useCallback(() => {
+    api<{ items: Row[] }>('/api/portal/withdrawals')
+      .then((r) => { setRows(r.items ?? []); setHistoryError(''); })
+      .catch((e: unknown) => setHistoryError(errorText(t, e)));
+  }, [t]);
+
+  useEffect(() => { void loadHistory(); }, [loadHistory]);
+
+  useEffect(() => {
+    setQuote(null);
+    setQuoteError('');
+    api<Quote>(`/api/portal/withdrawals/quote?chain=${chain}`)
+      .then(setQuote)
+      .catch((e: unknown) => setQuoteError(errorText(t, e)));
+  }, [chain, t]);
+
+  useEffect(() => {
+    if (seconds <= 0) return;
+    const id = window.setTimeout(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(id);
+  }, [seconds]);
+
+  if (state.kind !== 'in') return null;
+
+  const sendCode = async () => {
+    setSending(true);
+    setNotice(null);
+    try {
+      await api('/api/portal/auth/code', { purpose: 'withdraw' });
+      setSeconds(60);
+      setNotice({ kind: 'ok', text: t('wd.codeSent') });
+    } catch (e: unknown) {
+      setNotice({ kind: 'error', text: errorText(t, e, 'code') });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const submit = async () => {
+    setNotice(null);
+    if (!address.trim()) return setNotice({ kind: 'error', text: t('wd.needAddress') });
+    if (amount == null || !(amount > 0)) return setNotice({ kind: 'error', text: t('wd.needAmount') });
+    if (quote && amount > Number(quote.available)) return setNotice({ kind: 'error', text: t('wd.overAvailable', { available: money(quote.available) }) });
+    if (!code.trim()) return setNotice({ kind: 'error', text: t('wd.needCode') });
+    setBusy(true);
+    try {
+      const r = await api<Row>('/api/portal/withdrawals', {
+        chain, address: address.trim(), amount: amount.toFixed(2), code: code.trim(), requestId,
+      });
+      setNotice({ kind: 'warn', text: r.status === 'DONE' ? t('wd.done') : t('wd.processing') });
+      setAmount(null);
+      setCode('');
+      setRequestId(newRequestId());
+      loadHistory();
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === 'REQUEST_ID_USED') setRequestId(newRequestId());
+      setNotice({ kind: 'error', text: errorText(t, e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = async (requestIdToCancel: string) => {
+    setNotice(null);
+    try {
+      await api(`/api/portal/withdrawals/${encodeURIComponent(requestIdToCancel)}/cancel`, {});
+      setNotice({ kind: 'ok', text: t('wd.cancelled') });
+      loadHistory();
+    } catch (e: unknown) {
+      setNotice({ kind: 'error', text: errorText(t, e) });
+    }
+  };
+
+  return (
+    <div className="deposit">
+      <h1>{t('wd.title')}</h1>
+      <p className="hint">{t('wd.sub')}</p>
+      {quoteError && <Alert type="error" showIcon message={quoteError} data-testid="wd-quote-error" />}
+      <Card>
+        <Space direction="vertical" size={14} style={{ width: '100%' }}>
+          {!quote && !quoteError ? <Skeleton active paragraph={{ rows: 1 }} /> : quote && (
+            <Alert type="info" showIcon data-testid="wd-quote"
+              message={t('wd.availableLine', { available: money(quote.available), min: money(quote.min), max: money(quote.max) })} />
+          )}
+          <Form layout="vertical" noValidate>
+            <Form.Item label={t('wd.chain')}>
+              <Select value={chain} onChange={setChain} options={CHAINS.map((c) => ({ value: c, label: c }))} data-testid="wd-chain" />
+            </Form.Item>
+            <Form.Item label={t('wd.address')} extra={t('wd.addressHint')}>
+              <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t('wd.addressPlaceholder')}
+                data-testid="wd-address" autoComplete="off" />
+            </Form.Item>
+            <Form.Item label={t('wd.amount')}>
+              <InputNumber min={0.01} step={0.01} precision={2} value={amount}
+                onChange={(v) => setAmount(typeof v === 'number' ? v : null)} style={{ width: '100%' }} data-testid="wd-amount" />
+            </Form.Item>
+            <Form.Item label={t('wd.code')}>
+              <Space.Compact style={{ width: '100%' }}>
+                <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder={t('wd.codePlaceholder')}
+                  data-testid="wd-code" autoComplete="one-time-code" inputMode="numeric" />
+                <Button onClick={() => void sendCode()} loading={sending} disabled={seconds > 0} data-testid="wd-send-code">
+                  {seconds > 0 ? t('wd.resendIn', { seconds }) : t('wd.sendCode')}
+                </Button>
+              </Space.Compact>
+            </Form.Item>
+          </Form>
+          <Space>
+            <Button type="primary" loading={busy} onClick={() => void submit()} data-testid="wd-submit">{t('wd.submit')}</Button>
+            <Typography.Text type="secondary">{t('wd.requestHint')}</Typography.Text>
+          </Space>
+          {notice && <Alert type={notice.kind === 'ok' ? 'success' : notice.kind === 'warn' ? 'warning' : 'error'}
+            showIcon message={notice.text} data-testid="wd-notice" />}
+        </Space>
+      </Card>
+
+      <h2>{t('wd.history')}</h2>
+      {historyError && <Alert type="error" showIcon message={historyError} />}
+      {rows.length === 0 ? <p className="hint">{t('wd.empty')}</p> : (
+        <div className="tr-list">
+          {rows.map((r) => (
+            <Card size="small" key={r.requestId} data-testid="wd-row">
+              <div className="tr-row-head">
+                <b>{r.chain} · {money(r.amount)} {r.currency}</b>
+                <Tag>{t(`wd.status.${r.status}`, { defaultValue: r.statusText })}</Tag>
+              </div>
+              <div className="hint">{t('wd.toAddress', { address: maskAddress(r.address) })}</div>
+              <div className="hint">{t('wd.at', { at: when(r.createdAt) })}</div>
+              {r.txHash && <div className="hint">{t('wd.txHash', { hash: r.txHash })}</div>}
+              {r.status === 'PENDING' && (
+                <Button size="small" onClick={() => void cancel(r.requestId)} data-testid="wd-cancel">{t('wd.cancel')}</Button>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

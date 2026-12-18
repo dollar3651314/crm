@@ -15,7 +15,8 @@
     "transferSoon": "Transfer",
     "transfer": "Transfer",
     "withdrawSoon": "Withdraw",
-    "tabLabel": "Bottom menu"
+    "tabLabel": "Bottom menu",
+    "withdraw": "Withdraw"
   },
   "common": {
     "retry": "Retry"
@@ -432,6 +433,58 @@
     "toLogin": "To account {{login}}",
     "kycTitle": "Complete verification first",
     "kycHint": "You can transfer between your wallet and trading account after verification is approved.",
-    "type": {"WALLET_TO_MT5": "Wallet → MT5", "MT5_TO_WALLET": "MT5 → wallet", "TRANSFER_PARENT": "Account transfer"},
-    "status": {"PENDING": "Pending", "PROCESSING": "Processing", "DONE": "Done", "FAILED": "Failed", "FAILED_VOID": "Failed", "UNKNOWN": "Processing", "MANUAL": "Processing", "PARTIAL": "Partially completed", "PARTIAL_DEBT_REPAID": "Partially completed · debt repaid"}
-  }}
+    "type": {
+      "WALLET_TO_MT5": "Wallet → MT5",
+      "MT5_TO_WALLET": "MT5 → wallet",
+      "TRANSFER_PARENT": "Account transfer"
+    },
+    "status": {
+      "PENDING": "Pending",
+      "PROCESSING": "Processing",
+      "DONE": "Done",
+      "FAILED": "Failed",
+      "FAILED_VOID": "Failed",
+      "UNKNOWN": "Processing",
+      "MANUAL": "Processing",
+      "PARTIAL": "Partially completed",
+      "PARTIAL_DEBT_REPAID": "Partially completed · debt repaid"
+    }
+  },
+  "wd": {
+    "title": "Withdraw",
+    "sub": "Send USDT from your wallet to your on-chain address. A support agent reviews it before payout.",
+    "chain": "Network",
+    "address": "Destination address",
+    "addressHint": "A wrong address cannot be recovered. Check the network and address.",
+    "addressPlaceholder": "Paste or enter the address",
+    "amount": "Amount (USDT)",
+    "code": "Verification code",
+    "codePlaceholder": "6-digit code",
+    "sendCode": "Send code",
+    "resendIn": "Resend in {{seconds}}s",
+    "codeSent": "Code sent. Check your email.",
+    "submit": "Submit withdrawal",
+    "requestHint": "Double-clicking or submitting in two windows still creates one request.",
+    "needAddress": "Enter the destination address.",
+    "needAmount": "Enter an amount greater than 0.",
+    "needCode": "Enter the verification code.",
+    "overAvailable": "Only {{available}} is available.",
+    "availableLine": "Available {{available}}; per request {{min}}–{{max}} USDT",
+    "processing": "Payment is processing. Check the record below shortly.",
+    "done": "Withdrawal completed.",
+    "cancelled": "Cancelled. The frozen amount is back in your wallet.",
+    "history": "Recent withdrawals",
+    "empty": "No withdrawals yet.",
+    "toAddress": "To {{address}}",
+    "at": "Submitted {{at}}",
+    "txHash": "Transaction hash {{hash}}",
+    "cancel": "Cancel",
+    "status": {
+      "PENDING": "Pending review",
+      "PAYING": "Payment processing",
+      "PAYOUT_UNKNOWN": "Payment status unknown",
+      "DONE": "Completed",
+      "FAILED": "Rejected"
+    }
+  }
+}
