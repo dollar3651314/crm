@@ -402,6 +402,65 @@ class LockOrderTest {
 
   // ------------------------------------------------------------------ 不该报的
 
+  // ------------------------------------------------------------------ 第 4 批 Q1 A（Amos 2026-12-18）：钱包行 → 出金单 → 审批单，WalletOps 重锁同一钱包行
+
+  static final String WALLETS = "class Wallets { Db db;\n void lock(long c) { db.query(\"SELECT w.id FROM wallet w WHERE w.customer_id = ? FOR UPDATE OF w\", c); }\n}\n";
+  static final String WD = "db.query(\"SELECT f.id FROM fund_tx f WHERE f.id = ? FOR UPDATE OF f\");";
+  /** 出金单、划转单两层按方法分（SITES），fx.Wallets#lock 登记 RELOCK（相当于生产的 WalletOpsImpl#lock） */
+  static Registry q1a(Map<String, String> sites) {
+    return new Registry(LockOrder.ORDER, sites, Map.of(), Map.of("fx.Wallets#lock", "钱包"));
+  }
+
+  /** 审批中心形状：两个处理器，出金的 lockSubject 先锁钱包再锁出金单、onRejected 里 unfreeze 再锁同一钱包行 */
+  static final String HANDLERS = WALLETS
+      + "interface H { default void lockSubject() {} default void onRejected() {} }\n"
+      + "class WdH implements H { Db db; Wallets w;\n @Override public void lockSubject() { w.lock(1L); wd(); }\n void wd() { " + WD + " }\n"
+      + " @Override public void onRejected() { w.lock(1L); } // WD-REJ\n}\n"
+      + "class KycH implements H { Db db;\n @Override public void lockSubject() { " + KYC + " }\n}\n";
+
+  @Test
+  @DisplayName("Q1 A 不报：钱包 → 出金单 → 审批单 → 再锁本事务已锁的钱包（RELOCK 登记的加锁点、同一个处理器）；第 3 批划转「资金单 → 钱包」照旧")
+  void 出金_同一行重锁_不报() {
+    String svc = HANDLERS + "class Svc { Db db; Wallets w; H h;\n"
+        + " @Transactional void reject() { w.lock(1L); wd(); " + APPROVAL + " w.lock(1L); }\n"
+        + " @Transactional void center() { h.lockSubject(); " + APPROVAL + " h.onRejected(); }\n"
+        + " @Transactional void transfer() { claim(); w.lock(1L); }\n"
+        + " void wd() { " + WD + " }\n void claim() { " + WD + " }\n}\n";
+    Result r = run(svc, q1a(Map.of("fx.Svc#wd", "出金单", "fx.WdH#wd", "出金单", "fx.Svc#claim", "资金单")));
+    assertThat(r.problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Q1 A 反例①：没先锁钱包——出金单 → 审批单 → 第一次锁钱包，RELOCK 登记的加锁点照报规则 1")
+  void 出金_没先锁钱包() {
+    String svc = WALLETS + "class Svc { Db db; Wallets w;\n @Transactional void entry() { wd(); " + APPROVAL + " w.lock(1L); }\n void wd() { " + WD + " }\n}\n";
+    one(run(svc, q1a(Map.of("fx.Svc#wd", "出金单"))), LockOrder.R_ORDER, "「审批单」", "「钱包」wallet", "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("Q1 A 反例②：先锁了钱包，但再锁的加锁点没登记 RELOCK——照报规则 1（例外只给登记的加锁点）")
+  void 出金_重锁没登记() {
+    String svc = WALLETS + "class Svc { Db db; Wallets w;\n @Transactional void entry() { w.lock(1L); wd(); " + APPROVAL + " w.lock(1L); }\n void wd() { " + WD + " }\n}\n";
+    one(run(svc, new Registry(LockOrder.ORDER, Map.of("fx.Svc#wd", "出金单"), Map.of())), LockOrder.R_ORDER, "「审批单」", "「钱包」wallet");
+  }
+
+  @Test
+  @DisplayName("Q1 A 反例③：别的处理器 onRejected 里第一次锁钱包——出金处理器的 lockSubject 锁过钱包不算数（分派选择不同），照报规则 1")
+  void 出金_别的处理器不沾光() {
+    String svc = HANDLERS + "class AdjH implements H { Wallets w;\n @Override public void onRejected() { w.lock(2L); }\n}\n"
+        + "class Svc { Db db; H h;\n @Transactional void center() { h.lockSubject(); " + APPROVAL + " h.onRejected(); }\n}\n";
+    one(run(svc, q1a(Map.of("fx.WdH#wd", "出金单"))), LockOrder.R_ORDER, "「审批单」", "「钱包」wallet", "fx.Svc#center");
+  }
+
+  @Test
+  @DisplayName("Q1 A 反例④：fund_tx 有两层后，锁它的方法不登记 SITES 报规则 3；RELOCK 里登记的加锁点不存在报规则 6")
+  void 出金_登记表() {
+    String svc = "class Svc { Db db;\n @Transactional void entry() { " + WD + " }\n}\n";
+    one(run(svc, new Registry(LockOrder.ORDER, Map.of(), Map.of())), LockOrder.R_SITE, "fund_tx", "资金单、出金单");
+    String none = "class Svc { Db db;\n @Transactional void entry() { " + CUSTOMER + " }\n}\n";
+    one(run(none, q1a(Map.of())), LockOrder.R_STALE, "RELOCK", "fx.Wallets#lock");
+  }
+
   @Test
   @DisplayName("不报：客户行 → 认证单 → 审批单（经调用链和接口实现，和 KYC 审核同一形状）")
   void 正确顺序() {

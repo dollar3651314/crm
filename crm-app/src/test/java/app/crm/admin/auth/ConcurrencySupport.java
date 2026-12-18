@@ -56,13 +56,21 @@ abstract class ConcurrencySupport extends AdminTestSupport {
   }
 
   /**
+   * 现在有几个连接在等 MySQL 命名锁（邮箱全系统唯一的邮箱锁 {@code EmailOwners.claim}，Amos 2026-12-18）：data_lock_waits 只有行锁，看不到命名锁；
+   * 等命名锁的连接在 PROCESSLIST 里 STATE = 'User lock'（运行账号看得到自己账号的连接，请求都用运行账号）
+   */
+  long userLockWaits() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE STATE = 'User lock'", Long.class);
+  }
+
+  /**
    * 等到"在等锁的事务 + done 里已经做完的任务"至少 n 个（第二个请求不用等锁就做完了也算到位：那说明它根本不和第一个争锁）。
    * 20 秒没到位就失败：没排上队就不是真并发，测不出锁顺序。
    */
   void awaitQueued(int n, String what, Future<?>... done) throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
     while (true) {
-      long waiting = lockWaits();
+      long waiting = lockWaits() + userLockWaits();
       long finished = java.util.Arrays.stream(done).filter(Future::isDone).count();
       if (waiting + finished >= n) return;
       if (System.nanoTime() > end) throw new AssertionError(what + "：20 秒内没排上队（在等锁的事务 " + waiting + " 个，做完的 " + finished + " 个）");

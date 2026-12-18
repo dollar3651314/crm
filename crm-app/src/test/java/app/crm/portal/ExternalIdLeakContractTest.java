@@ -130,6 +130,16 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type IN ('TRANSFER_PARENT', 'TRANSFER_CHILD')", Long.class, customerId);
   }
 
+  /** 这个客户的出金单张数：被拒的出金请求不该建单（B4-1 派工前登记） */
+  long withdrawFundTxOf(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'WITHDRAW'", Long.class, customerId);
+  }
+
+  /** 这个客户主钱包的冻结：被拒的出金请求不该冻结（B4-1 派工前登记） */
+  java.math.BigDecimal frozenOf(long customerId) {
+    return jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", java.math.BigDecimal.class, customerId);
+  }
+
   long mtPasswordAudits(long login, String result) {
     String sql = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_account' AND object_id = ? AND action IN ('改 MT5 主密码', '改 MT5 只读密码')";
     if (result == null) return jdbc.queryForObject(sql, Long.class, String.valueOf(login));
@@ -434,6 +444,56 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     // 本人两个账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
     call("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
         Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-ok-a2a"), sessionIb));
+
+    // B4-1 出金（第 4 批派工前我方登记，路径、请求体照第 4 批任务书（三）B4-1"门户接口写死"）：外包实现前路由不存在、回 4xx，照样扫；被拒不建单、不冻结。
+    // Q6 A（Amos 2026-12-18）：门户不显示出金单号，按请求编号认单——出金记录、详情、站内信、邮件里出现"类型-日期-序号"的单号（WDR-…）就红（C162）。
+    // 钱包先放 100.00 可用（直接改库：这里只扫回应，不验记账），验证码按"登录后"用途 withdraw 发到邮箱（发不出就用一个错的码，回应照样扫）
+    jdbc.update("UPDATE wallet SET balance = balance + 100.00 WHERE customer_id = ? AND kind = 'MAIN'", ib);
+    int mailsBefore = mailsTo(ibEmail).size();
+    postJson("/api/portal/auth/code", Map.of("email", ibEmail, "purpose", "withdraw"), sessionIb);
+    String wdrCode = mailsTo(ibEmail).size() > mailsBefore ? codeSentTo(ibEmail) : "000000";
+    String wdrAddr = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+    long wdrTxBefore = withdrawFundTxOf(ib);
+    java.math.BigDecimal frozenBefore = frozenOf(ib);
+    call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
+    err("GET /api/portal/withdrawals", null, getAs("/api/portal/withdrawals")).andExpect(status().is4xxClientError());
+    call("GET /api/portal/withdrawals/quote", ib, getAs("/api/portal/withdrawals/quote?chain=TRC20", sessionIb));
+    err("GET /api/portal/withdrawals/quote", null, getAs("/api/portal/withdrawals/quote?chain=TRC20")).andExpect(status().is4xxClientError());
+    err("POST /api/portal/withdrawals", null, postJson("/api/portal/withdrawals",
+        Map.of("chain", "TRC20", "address", wdrAddr, "amount", "10.00", "code", wdrCode, "requestId", "leak-anon-withdraw")))
+        .andExpect(status().is4xxClientError());
+    assertThat(withdrawFundTxOf(ib)).as("出金 没登录：没建单").isEqualTo(wdrTxBefore);
+    err("POST /api/portal/withdrawals", ib, postJson("/api/portal/withdrawals",
+        Map.of("chain", "TRC20", "address", "not-an-address", "amount", "10.00", "code", wdrCode, "requestId", "leak-addr-withdraw"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(withdrawFundTxOf(ib)).as("出金 地址格式不对：没建单").isEqualTo(wdrTxBefore);
+    assertThat(frozenOf(ib)).as("出金 地址格式不对：没冻结").isEqualByComparingTo(frozenBefore);
+    err("POST /api/portal/withdrawals", ib, postJson("/api/portal/withdrawals",
+        Map.of("chain", "TRC20", "address", wdrAddr, "amount", "0.001", "code", wdrCode, "requestId", "leak-amt-withdraw"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(withdrawFundTxOf(ib)).as("出金 金额超过两位小数：没建单").isEqualTo(wdrTxBefore);
+    assertThat(frozenOf(ib)).as("出金 金额超过两位小数：没冻结").isEqualByComparingTo(frozenBefore);
+    err("POST /api/portal/withdrawals", ib, postJson("/api/portal/withdrawals",
+        Map.of("chain", "TRC20", "address", wdrAddr, "amount", "100000.00", "code", wdrCode, "requestId", "leak-short-withdraw"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(withdrawFundTxOf(ib)).as("出金 可用不足：没建单").isEqualTo(wdrTxBefore);
+    assertThat(frozenOf(ib)).as("出金 可用不足：没冻结").isEqualByComparingTo(frozenBefore);
+    // 本人、地址和金额合法：建单冻结、进审批（回什么由实现定），回应照样扫；再按请求编号查回、看列表、撤回
+    call("POST /api/portal/withdrawals", ib, postJson("/api/portal/withdrawals",
+        Map.of("chain", "TRC20", "address", wdrAddr, "amount", "10.00", "code", wdrCode, "requestId", "leak-ok-withdraw"), sessionIb));
+    call("GET /api/portal/withdrawals/{requestId}", ib, getAs("/api/portal/withdrawals/leak-ok-withdraw", sessionIb));
+    err("GET /api/portal/withdrawals/{requestId}", ib, getAs("/api/portal/withdrawals/leak-no-such-withdraw", sessionIb)).andExpect(status().is4xxClientError());
+    call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
+    long wdrTxAfterSubmit = withdrawFundTxOf(ib);
+    err("POST /api/portal/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/withdrawals/leak-no-such-withdraw/cancel", Map.of(), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(withdrawFundTxOf(ib)).as("撤回不存在的请求编号：不建单").isEqualTo(wdrTxAfterSubmit);
+    java.math.BigDecimal frozenBeforeAnonCancel = frozenOf(ib);
+    err("POST /api/portal/withdrawals/{requestId}/cancel", null, postJson("/api/portal/withdrawals/leak-ok-withdraw/cancel", Map.of()))
+        .andExpect(status().is4xxClientError());
+    assertThat(frozenOf(ib)).as("没登录撤回：冻结不变（单没被撤）").isEqualByComparingTo(frozenBeforeAnonCancel);
+    call("POST /api/portal/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/withdrawals/leak-ok-withdraw/cancel", Map.of(), sessionIb));
+    call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());

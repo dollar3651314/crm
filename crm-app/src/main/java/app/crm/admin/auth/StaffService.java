@@ -6,6 +6,7 @@ import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
+import app.crm.common.email.EmailOwners;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
@@ -52,9 +53,12 @@ public class StaffService {
   private final Clock clock;
   private final String publicUrl;
   private final ApprovalCenter approvals;
+  private final EmailOwners owners;
 
-  StaffService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals) {
+  StaffService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals,
+      EmailOwners owners) {
     this.repo = repo;
+    this.owners = owners;
     this.approvals = approvals;
     this.audit = audit;
     this.mail = mail;
@@ -238,6 +242,10 @@ public class StaffService {
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
     reason = requireReason(reason, confirmed);
+    String lc = normEmail(e);
+    // 邮箱全系统唯一（Amos 2026-12-18，员工和客户也不能重复）：事务第一条语句拿邮箱锁再查两张表（EmailOwners；之前读过表的话快照太早，查不到同时注册的客户）。
+    // 客户用着 → 和员工重复一样回"邮箱已存在"（R-14-05、AC-14-02），在原来判员工重复的地方报（角色不对之类先报，顺序不变）
+    EmailOwners.Owner holder = owners.claim(lc);
     // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）。
     // 全局锁顺序（见 lockTarget）：新建的是超管时先锁在职超管集合，再锁角色，再插员工
     StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
@@ -246,7 +254,7 @@ public class StaffService {
     StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
     // 角色行 → 角色权限点（共享锁），之后才插员工
     checkRole(ctx, role, rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId));
-    String lc = normEmail(e);
+    if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff same = repo.byEmail(lc);
     Long replaced = null;
     if (same != null && VOIDED.equals(same.status())) {
@@ -490,9 +498,12 @@ public class StaffService {
     if (Reset2faService.blank(n) || n.length() > 64) throw new BizException(400, "NAME_INVALID", "--name 必填（最多 64 个字）");
     // 员工名会显示在后台、写进审计和邀请：和经办人同一套字符检查（PR #15 测试审查 🟡3）
     Reset2faService.checkChars("NAME_BAD_CHAR", "--name", n);
+    String lc = normEmail(e);
+    // 邮箱全系统唯一（Amos 2026-12-18）：和后台新建员工一样，事务第一条语句拿邮箱锁；客户用着 → "邮箱已存在"（R-14-05 原文），在原来判邮箱的地方报
+    EmailOwners.Owner holder = owners.claim(lc);
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
     if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
-    String lc = normEmail(e);
+    if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
     // 邀请已作废的旧记录不算占用：腾出邮箱、旧记录保留，下面新建一条（Amos 12-10 默认②，和后台新建员工一样）
     Long replaced = null;
