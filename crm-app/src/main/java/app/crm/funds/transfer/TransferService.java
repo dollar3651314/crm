@@ -50,8 +50,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class TransferService {
   /** 后台划转列表的游标列（fund_tx.created_at 是 DATETIME(3)）。 */
   public static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
-  private static final String TYPE_IN = "('WALLET_TO_MT5','MT5_TO_WALLET')";
-  private static final String COLS = "f.id, f.tx_no, f.type, f.status, f.customer_id, f.login, f.amount, f.wallet_kind,"
+  private static final String TYPE_IN = "('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT','TRANSFER_CHILD')";
+  private static final String W2M_M2W = "('WALLET_TO_MT5','MT5_TO_WALLET')";
+  private static final String COLS = "f.id, f.tx_no, f.type, f.status, f.customer_id, f.login, f.to_login, f.leg, f.amount, f.wallet_kind,"
       + " f.request_id, f.submitter_kind, f.submitter_id, f.provider, f.provider_event_id, f.mt5_deal, f.paid_raw,"
       + " f.paid_amount, f.provider_fee, f.parent_tx_id, f.source, f.payout_no, f.payout_attempt, f.to_chain, f.to_address,"
       + " f.sent_at_utc, f.unknown_at_utc, f.server_day, f.reversed, f.reason, f.created_at, f.updated_at";
@@ -246,7 +247,7 @@ public class TransferService {
   /** 状态不明超过 30 秒改 UNKNOWN；由调度器每分钟跑。 */
   public int markStaleUnknown() {
     LocalDateTime cutoff = ClockConfig.utc(clock).minusSeconds(30);
-    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + TYPE_IN
+    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + W2M_M2W
         + " AND status='PROCESSING' AND sent_at_utc < ?", Long.class, cutoff);
     int n = 0;
     for (Long id : ids) {
@@ -269,7 +270,7 @@ public class TransferService {
    * 由调度器每 5 分钟跑。
    */
   public int resolveUnknown() {
-    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + TYPE_IN
+    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + W2M_M2W
         + " AND status IN ('UNKNOWN','MANUAL') AND sent_at_utc IS NOT NULL ORDER BY id LIMIT 200", Long.class);
     int n = 0;
     for (Long id : ids) {
@@ -421,12 +422,13 @@ public class TransferService {
 
   /** 门户划转记录：只看自己的，最近的在前；不返回单号 / 自增 id。 */
   public List<Map<String, Object>> history(long customerId) {
-    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN " + TYPE_IN
+    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_PARENT')"
         + " ORDER BY f.created_at DESC, f.id DESC LIMIT 50", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("type", rs.getString("type"));
           m.put("status", rs.getString("status"));
           m.put("login", rs.getObject("login", Long.class));
+          m.put("toLogin", rs.getObject("to_login", Long.class));
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("createdAt", rs.getObject("created_at", LocalDateTime.class));
           m.put("updatedAt", rs.getObject("updated_at", LocalDateTime.class));
@@ -468,6 +470,14 @@ public class TransferService {
     if (rows.isEmpty()) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
     Map<String, Object> m = rows.get(0);
     m.remove("_createdAt");
+    if ("TRANSFER_PARENT".equals(m.get("type"))) {
+      m.put("children", jdbc.query("SELECT " + COLS + ", c.customer_no, c.name AS customer_name"
+          + " FROM fund_tx f JOIN customer c ON c.id=f.customer_id WHERE f.parent_tx_id=? ORDER BY f.id",
+          (rs, i) -> row(rs), id));
+      @SuppressWarnings("unchecked")
+      List<Map<String, Object>> children = (List<Map<String, Object>>) m.get("children");
+      children.forEach(c -> c.remove("_createdAt"));
+    }
     return m;
   }
 
@@ -554,6 +564,9 @@ public class TransferService {
     m.put("customerNo", rs.getString("customer_no"));
     m.put("customerName", rs.getString("customer_name"));
     m.put("login", rs.getObject("login", Long.class));
+    m.put("toLogin", rs.getObject("to_login", Long.class));
+    m.put("leg", rs.getObject("leg", Integer.class));
+    m.put("parentTxId", rs.getObject("parent_tx_id", Long.class));
     m.put("amount", rs.getBigDecimal("amount"));
     m.put("walletKind", rs.getString("wallet_kind"));
     m.put("mt5Deal", rs.getString("mt5_deal"));

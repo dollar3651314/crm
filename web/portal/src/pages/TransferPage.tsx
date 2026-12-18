@@ -8,7 +8,7 @@ import { useSession } from '../session';
 import { LoadError } from './common';
 
 /**
- * 门户 › 资金 · 划转（B3-5；CU-12 钱包→MT5、CU-13 MT5→钱包）。
+ * 门户 › 资金 · 划转（B3-5 钱包↔MT5；B3-6 账号互转）。
  * 只调 /api/portal/transfers 下四个接口；页面不显示单号 / 自增 id / MT5 组名（C162、ExternalIdLeakContractTest）。
  * 失败原因按后端错误码翻译；M2W 提交前显示最多可转，超过当场拦（R-06-09）。
  */
@@ -16,6 +16,7 @@ interface TransferRow {
   type: string;
   status: string;
   login: number | null;
+  toLogin?: number | null;
   amount: string | number;
   createdAt: string;
   updatedAt: string;
@@ -28,7 +29,7 @@ interface MaxView {
   max: string | number;
 }
 
-type Direction = 'WALLET_TO_MT5' | 'MT5_TO_WALLET';
+type Direction = 'WALLET_TO_MT5' | 'MT5_TO_WALLET' | 'ACCOUNT_TO_ACCOUNT';
 
 function newRequestId(): string {
   try {
@@ -56,6 +57,7 @@ export function TransferPage() {
   const accounts = useAccounts();
   const [direction, setDirection] = useState<Direction>('WALLET_TO_MT5');
   const [login, setLogin] = useState<number | null>(null);
+  const [toLogin, setToLogin] = useState<number | null>(null);
   const [amount, setAmount] = useState<number | null>(null);
   const [requestId, setRequestId] = useState(newRequestId);
   const [max, setMax] = useState<MaxView | null>(null);
@@ -107,15 +109,20 @@ export function TransferPage() {
   const submit = async () => {
     setNotice(null);
     if (login == null) return setNotice({ kind: 'error', text: t('tr.needAccount') });
+    if (direction === 'ACCOUNT_TO_ACCOUNT' && toLogin == null) return setNotice({ kind: 'error', text: t('tr.needToAccount') });
+    if (direction === 'ACCOUNT_TO_ACCOUNT' && toLogin === login) return setNotice({ kind: 'error', text: t('tr.sameAccount') });
     if (amount == null || !(amount > 0)) return setNotice({ kind: 'error', text: t('tr.needAmount') });
     if (direction === 'MT5_TO_WALLET' && max != null && amount > Number(max.max)) {
       return setNotice({ kind: 'error', text: t('tr.overMax', { max: money(max.max) }) });
     }
     setBusy(true);
     try {
-      const r = await api<{ status: string }>(direction === 'WALLET_TO_MT5' ? '/api/portal/transfers/wallet-to-mt5' : '/api/portal/transfers/mt5-to-wallet', {
-        login, amount: amount.toFixed(2), requestId,
-      });
+      const path = direction === 'WALLET_TO_MT5' ? '/api/portal/transfers/wallet-to-mt5'
+        : direction === 'MT5_TO_WALLET' ? '/api/portal/transfers/mt5-to-wallet' : '/api/portal/transfers/account-to-account';
+      const body = direction === 'ACCOUNT_TO_ACCOUNT'
+        ? { fromLogin: login, toLogin, amount: amount.toFixed(2), requestId }
+        : { login, amount: amount.toFixed(2), requestId };
+      const r = await api<{ status: string }>(path, body);
       if (r.status === 'DONE') setNotice({ kind: 'ok', text: t('tr.done') });
       else if (r.status === 'FAILED' || r.status === 'FAILED_VOID') setNotice({ kind: 'error', text: t('tr.failed') });
       else setNotice({ kind: 'warn', text: t('tr.processing') });
@@ -140,15 +147,21 @@ export function TransferPage() {
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           <Segmented
             value={direction}
-            onChange={(v) => { setDirection(v as Direction); setAmount(null); }}
+            onChange={(v) => {
+              const d = v as Direction;
+              setDirection(d);
+              setAmount(null);
+              if (d === 'ACCOUNT_TO_ACCOUNT') setToLogin(active.find((a) => a.login !== login)?.login ?? null);
+            }}
             options={[
               { label: t('tr.walletToMt5'), value: 'WALLET_TO_MT5' },
               { label: t('tr.mt5ToWallet'), value: 'MT5_TO_WALLET' },
+              { label: t('tr.accountToAccount'), value: 'ACCOUNT_TO_ACCOUNT' },
             ]}
             data-testid="tr-direction"
           />
           <Form layout="vertical" noValidate>
-            <Form.Item label={t('tr.account')}>
+            <Form.Item label={direction === 'ACCOUNT_TO_ACCOUNT' ? t('tr.fromAccount') : t('tr.account')}>
               <Select
                 value={login ?? undefined}
                 onChange={setLogin}
@@ -157,6 +170,17 @@ export function TransferPage() {
                 data-testid="tr-account"
               />
             </Form.Item>
+            {direction === 'ACCOUNT_TO_ACCOUNT' && (
+              <Form.Item label={t('tr.toAccount')}>
+                <Select
+                  value={toLogin ?? undefined}
+                  onChange={setToLogin}
+                  placeholder={t('tr.toAccountPlaceholder')}
+                  options={active.filter((a) => a.login !== login).map((a: Account) => ({ value: a.login, label: `${a.login}${a.typeNameZh || a.typeNameEn ? ` · ${a.typeNameZh || a.typeNameEn}` : ''}` }))}
+                  data-testid="tr-to-account"
+                />
+              </Form.Item>
+            )}
             {direction === 'MT5_TO_WALLET' && max && (
               <Alert
                 type="info"
@@ -201,6 +225,7 @@ export function TransferPage() {
                 </Tag>
                 <b>{money(r.amount)}</b>
                 <span>{t('tr.login', { login: r.login ?? '—' })}</span>
+                {r.toLogin != null && <span>{t('tr.toLogin', { login: r.toLogin })}</span>}
                 <Typography.Text type="secondary">{when(r.updatedAt || r.createdAt)}</Typography.Text>
               </Space>
             </Card>

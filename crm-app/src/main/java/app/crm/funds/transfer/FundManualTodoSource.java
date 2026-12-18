@@ -34,7 +34,7 @@ class FundManualTodoSource implements TodoSource {
   @Override
   public List<TodoItem> items(AdminContext ctx) {
     if (!ctx.has("KH-17") || !ctx.has("ZJ-04")) return List.of();
-    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type IN ('WALLET_TO_MT5','MT5_TO_WALLET') AND status='MANUAL'", Long.class);
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD') AND status='MANUAL'", Long.class);
     long count = n == null ? 0 : n;
     if (count == 0) return List.of();
     return List.of(new TodoItem(SOURCE, count + " 张划转单待人工核对", count + (count == 1 ? " transfer needs" : " transfers need") + " a manual check",

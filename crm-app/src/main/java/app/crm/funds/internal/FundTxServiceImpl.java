@@ -66,7 +66,7 @@ public class FundTxServiceImpl implements FundTxService {
         FundTxStatus.FAILED_VOID, EnumSet.of(FundTxStatus.DONE));
   }
 
-  private static final String COLS = "id, tx_no, type, status, customer_id, login, amount, wallet_kind, request_id,"
+  private static final String COLS = "id, tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
       + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
       + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, sent_at_utc, unknown_at_utc, server_day, reversed,"
       + " reason, created_at, updated_at";
@@ -130,11 +130,11 @@ public class FundTxServiceImpl implements FundTxService {
       case WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
-    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, request_id,"
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
             + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
             + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at)"
-            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        no, c.type().name(), status.name(), c.customerId(), c.login(), c.amount(), c.walletKind(), c.requestId(),
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        no, c.type().name(), status.name(), c.customerId(), c.login(), c.toLogin(), c.leg(), c.amount(), c.walletKind(), c.requestId(),
         c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), c.paidAmount(),
         c.providerFee(), c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(),
         ServerTime.serverDay(clock.instant()), c.reason(), now, now);
@@ -241,6 +241,8 @@ public class FundTxServiceImpl implements FundTxService {
         FundTxStatus.valueOf(rs.getString("status")),
         rs.getObject("customer_id", Long.class),
         rs.getObject("login", Long.class),
+        rs.getObject("to_login", Long.class),
+        rs.getObject("leg", Integer.class),
         rs.getBigDecimal("amount"),
         rs.getString("wallet_kind"),
         rs.getString("request_id"),
@@ -296,6 +298,8 @@ public class FundTxServiceImpl implements FundTxService {
     return first.type() == c.type()
         && Objects.equals(first.customerId(), c.customerId())
         && Objects.equals(first.login(), c.login())
+        && Objects.equals(first.toLogin(), c.toLogin())
+        && Objects.equals(first.leg(), c.leg())
         && cmp(first.amount(), c.amount())
         && Objects.equals(first.walletKind(), c.walletKind())
         && Objects.equals(first.toChain(), c.toChain())

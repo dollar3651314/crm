@@ -406,6 +406,12 @@
     "sub": "在钱包和交易账号之间划转资金。划转不算入金，也不算出金。",
     "walletToMt5": "钱包 → MT5",
     "mt5ToWallet": "MT5 → 钱包",
+    "accountToAccount": "账号互转",
+    "fromAccount": "转出账号",
+    "toAccount": "转入账号",
+    "toAccountPlaceholder": "选择转入账号",
+    "needToAccount": "请选择转入账号。",
+    "sameAccount": "转出和转入不能是同一个账号。",
     "account": "交易账号",
     "accountPlaceholder": "选择交易账号",
     "amount": "金额（USDT）",
@@ -423,8 +429,9 @@
     "history": "最近划转",
     "empty": "还没有划转记录。",
     "login": "账号 {{login}}",
+    "toLogin": "转入账号 {{login}}",
     "kycTitle": "请先完成认证",
     "kycHint": "认证通过后才能在钱包和交易账号之间划转。",
-    "type": {"WALLET_TO_MT5": "钱包 → MT5", "MT5_TO_WALLET": "MT5 → 钱包"},
-    "status": {"PENDING": "待处理", "PROCESSING": "处理中", "DONE": "完成", "FAILED": "失败", "FAILED_VOID": "失败", "UNKNOWN": "处理中", "MANUAL": "处理中"}
+    "type": {"WALLET_TO_MT5": "钱包 → MT5", "MT5_TO_WALLET": "MT5 → 钱包", "TRANSFER_PARENT": "账号互转"},
+    "status": {"PENDING": "待处理", "PROCESSING": "处理中", "DONE": "完成", "FAILED": "失败", "FAILED_VOID": "失败", "UNKNOWN": "处理中", "MANUAL": "处理中", "PARTIAL": "部分完成", "PARTIAL_DEBT_REPAID": "部分完成·已归还欠款"}
   }}

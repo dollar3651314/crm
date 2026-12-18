@@ -12,6 +12,8 @@ public final class NewFundTx {
   private final FundTxType type;
   private Long customerId;
   private Long login;
+  private Long toLogin;
+  private Integer leg;
   private BigDecimal amount;
   private String walletKind;
   private String requestId;
@@ -52,6 +54,16 @@ public final class NewFundTx {
 
   public NewFundTx login(Long v) {
     login = v;
+    return this;
+  }
+
+  public NewFundTx toLogin(Long v) {
+    toLogin = v;
+    return this;
+  }
+
+  public NewFundTx leg(Integer v) {
+    leg = v;
     return this;
   }
 
@@ -131,6 +143,8 @@ public final class NewFundTx {
 
   public Long customerId() { return customerId; }
   public Long login() { return login; }
+  public Long toLogin() { return toLogin; }
+  public Integer leg() { return leg; }
   public BigDecimal amount() { return amount; }
   public String walletKind() { return walletKind; }
   public String requestId() { return requestId; }
