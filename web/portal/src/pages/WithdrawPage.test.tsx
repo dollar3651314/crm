@@ -7,7 +7,6 @@ import i18n from '../i18n';
 import { ME, mockApi, type Call } from '../test/mockApi';
 
 // B4-1 门户出金页：验证码、金额、地址、请求编号、付款处理中提示、记录和撤回入口；钱和状态机由 crm-app 的契约 C / 出金测试管。
-vi.setConfig({ testTimeout: 30_000 });
 
 const ADDRESS = 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv';
 const ROW = {
