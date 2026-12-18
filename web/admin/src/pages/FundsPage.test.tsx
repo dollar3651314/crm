@@ -26,7 +26,8 @@ test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点
     '/api/admin/funds/transfers/1': () => json(ROW),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
-  expect(await screen.findByRole('heading', { level: 1, name: '划转记录' }, LONG)).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 1, name: '资金管理' }, LONG)).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { level: 2, name: '划转记录' }, LONG)).toBeInTheDocument();
   expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
   expect(screen.getByText('钱包 → MT5')).toBeInTheDocument();
   expect(screen.getByText('20.00')).toBeInTheDocument();

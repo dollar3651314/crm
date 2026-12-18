@@ -351,7 +351,7 @@
     "col": {
       "no": "单号",
       "type": "类型",
-    "typeLabel": "类型",
+      "typeLabel": "类型",
       "summary": "审什么",
       "src": "来源",
       "by": "提交 / 发起",
@@ -531,6 +531,8 @@
     "range": "日期范围",
     "from": "开始日期",
     "to": "结束日期",
+    "typeLabel": "类型",
+    "statusLabel": "状态",
     "total": "共 {{total}} 条 · 第 {{page}} / {{pages}} 页",
     "perPage": "条/页",
     "prevPage": "上一页",
@@ -1301,7 +1303,8 @@
     "foot": "出金、划转 / 互转、提佣的开关随第 3～5 批上线。"
   },
   "funds": {
-    "title": "划转记录",
+    "title": "资金管理",
+    "listTitle": "划转记录",
     "customer": "客户",
     "typeLabel": "类型",
     "statusLabel": "状态",
@@ -1318,7 +1321,18 @@
     "warnFailed": "标失败会写一条高危审计；钱包→MT5 的金额仍冻结。",
     "total": "共 {{n}} 条",
     "more": "加载更多",
-    "type": {"WALLET_TO_MT5": "钱包 → MT5", "MT5_TO_WALLET": "MT5 → 钱包"},
-    "status": {"PENDING": "待发", "PROCESSING": "处理中", "DONE": "完成", "FAILED": "失败", "FAILED_VOID": "失败·单号作废", "UNKNOWN": "状态不明", "MANUAL": "待人工"}
+    "type": {
+      "WALLET_TO_MT5": "钱包 → MT5",
+      "MT5_TO_WALLET": "MT5 → 钱包"
+    },
+    "status": {
+      "PENDING": "待发",
+      "PROCESSING": "处理中",
+      "DONE": "完成",
+      "FAILED": "失败",
+      "FAILED_VOID": "失败·单号作废",
+      "UNKNOWN": "状态不明",
+      "MANUAL": "待人工"
+    }
   }
 }

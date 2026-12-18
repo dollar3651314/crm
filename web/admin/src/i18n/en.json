@@ -351,7 +351,7 @@
     "col": {
       "no": "No.",
       "type": "Type",
-    "typeLabel": "Type",
+      "typeLabel": "Type",
       "summary": "What to review",
       "src": "Source",
       "by": "Submitted by",
@@ -1303,7 +1303,8 @@
     "foot": "Switches for withdrawals, transfers and commission payouts come with batches 3-5."
   },
   "funds": {
-    "title": "Transfer records",
+    "title": "Funds",
+    "listTitle": "Transfer records",
     "customer": "Customer",
     "typeLabel": "Type",
     "statusLabel": "Status",
@@ -1320,7 +1321,18 @@
     "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount stays frozen.",
     "total": "{{n}} records",
     "more": "Load more",
-    "type": {"WALLET_TO_MT5": "Wallet → MT5", "MT5_TO_WALLET": "MT5 → wallet"},
-    "status": {"PENDING": "Pending", "PROCESSING": "Processing", "DONE": "Done", "FAILED": "Failed", "FAILED_VOID": "Failed (void)", "UNKNOWN": "Unknown", "MANUAL": "Manual"}
+    "type": {
+      "WALLET_TO_MT5": "Wallet → MT5",
+      "MT5_TO_WALLET": "MT5 → wallet"
+    },
+    "status": {
+      "PENDING": "Pending",
+      "PROCESSING": "Processing",
+      "DONE": "Done",
+      "FAILED": "Failed",
+      "FAILED_VOID": "Failed (void)",
+      "UNKNOWN": "Unknown",
+      "MANUAL": "Manual"
+    }
   }
 }

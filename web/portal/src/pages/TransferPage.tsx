@@ -147,7 +147,7 @@ export function TransferPage() {
             ]}
             data-testid="tr-direction"
           />
-          <Form layout="vertical">
+          <Form layout="vertical" noValidate>
             <Form.Item label={t('tr.account')}>
               <Select
                 value={login ?? undefined}

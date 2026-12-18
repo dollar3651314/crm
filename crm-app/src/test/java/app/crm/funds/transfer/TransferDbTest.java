@@ -43,6 +43,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /** B3-5：钱包 ↔ MT5 划转的主流程、状态不明、最多可转、请求编号并发。 */
 @SpringBootTest(properties = {
@@ -74,8 +76,10 @@ class TransferDbTest {
   }
 
   static class FakeGateway extends MtGatewayClient {
+    static final long TICKET = 9001001L;
+    private static final JsonNode DONE_ANSWER = JsonMapper.builder().build().valueToTree(Map.of("ticket", TICKET));
     boolean connected = true;
-    GatewayResult result = new GatewayResult("DONE", "0", null, false, false);
+    GatewayResult result = new GatewayResult("DONE", "0", DONE_ANSWER, false, false);
     BigDecimal balance = new BigDecimal("100.00");
     BigDecimal marginFree = new BigDecimal("100.00");
     List<Map<String, Object>> deals = new ArrayList<>();
@@ -135,6 +139,7 @@ class TransferDbTest {
     long login = account(c, 9001001L);
     FundTx tx = transfers.walletToMt5(c, login, new BigDecimal("30.00"), "w2m-" + UUID.randomUUID());
     assertThat(tx.status()).isEqualTo(FundTxStatus.DONE);
+    assertThat(tx.mt5Deal()).isEqualTo(String.valueOf(FakeGateway.TICKET));
     assertThat(tx.amount()).isEqualByComparingTo("30.00");
     assertThat(tx.sentAtUtc()).isNotNull();
     assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("70.00");
@@ -216,6 +221,7 @@ class TransferDbTest {
     assertThat(transfers.max(c, login).max()).isEqualByComparingTo("150.00");
     FundTx tx = transfers.mt5ToWallet(c, login, new BigDecimal("60.00"), "m2w-" + UUID.randomUUID());
     assertThat(tx.status()).isEqualTo(FundTxStatus.DONE);
+    assertThat(tx.mt5Deal()).isEqualTo(String.valueOf(FakeGateway.TICKET));
     assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("160.00");
     assertThat(gateway.calls).singleElement().satisfies(x -> assertThat(x).contains(":-60.00:").endsWith(":true"));
     // 在途：把一笔打到 UNKNOWN，最多可转要减掉
@@ -274,9 +280,12 @@ class TransferDbTest {
   void duplicateRequestConcurrent() throws Exception {
     long c = customer();
     long login = account(c, 9001007L);
+    gateway.result = new GatewayResult("UNKNOWN", "TIMEOUT", null, false, false);
     for (int round = 0; round < 5; round++) {
       String req = "dup-" + UUID.randomUUID();
       long before = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=? AND request_id=?", Long.class, c, req);
+      BigDecimal frozenBefore = wallets.read(c, "MAIN").frozen();
+      int sentBefore = gateway.send.get();
       int threads = 8;
       ExecutorService pool = Executors.newFixedThreadPool(threads);
       CountDownLatch start = new CountDownLatch(1);
@@ -293,6 +302,8 @@ class TransferDbTest {
       pool.shutdown();
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=? AND request_id=?", Long.class, c, req))
           .as("只一张").isEqualTo(before + 1);
+      assertThat(wallets.read(c, "MAIN").frozen()).as("只冻结一笔").isEqualByComparingTo(frozenBefore.add(new BigDecimal("1.00")));
+      assertThat(gateway.send.get()).as("只发一次").isEqualTo(sentBefore + 1);
     }
   }
 

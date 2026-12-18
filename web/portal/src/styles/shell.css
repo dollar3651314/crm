@@ -24,6 +24,8 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 .pnav{display:flex;gap:4px;flex:none}
 .pnav a{color:var(--text);text-decoration:none;padding:6px 10px;border-radius:8px;font-weight:600}
 .pnav a.active{background:var(--s2,rgba(127,127,127,.12));color:var(--brand)}
+.pnav button{color:var(--text);background:none;border:0;cursor:pointer;padding:6px 10px;border-radius:8px;font-weight:600;font:inherit}
+.pnav button.active{background:var(--s2,rgba(127,127,127,.12));color:var(--brand)}
 .page-spin{display:flex;justify-content:center;padding:64px 0}
 .wrap-any{overflow-wrap:anywhere;word-break:break-word;min-width:0}
 .auth-card{max-width:440px;margin:24px auto 0;background:var(--s1);border:1px solid var(--hair);border-radius:14px;padding:24px}

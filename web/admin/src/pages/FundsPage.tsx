@@ -3,7 +3,7 @@ import { Alert, Button, Modal, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
-import { NoPermission, ReasonModal } from './StaffPage';
+import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 
 /**
@@ -37,11 +37,10 @@ const URL = '/api/admin/funds/transfers';
 
 export function FundsPage() {
   const me = useMe();
-  if (!can(me, 'KH-17')) return <NoPermission />;
-  return <Funds />;
+  return <Funds canView={can(me, 'KH-17')} />;
 }
 
-function Funds() {
+function Funds({ canView }: { canView: boolean }) {
   const { t } = useTranslation();
   const me = useMe();
   const [rows, setRows] = useState<Row[]>([]);
@@ -53,10 +52,14 @@ function Funds() {
   const [mark, setMark] = useState<{ row: Row; done: boolean } | null>(null);
 
   const load = useCallback(async (after?: string) => {
+    if (!canView) return;
     setLoading(true);
     setError('');
     try {
-      const q = `${URL}?size=20${after ? `&after=${encodeURIComponent(after)}` : ''}`;
+      const qs = new URLSearchParams();
+      qs.set('size', '20');
+      if (after) qs.set('after', after);
+      const q = `/api/admin/funds/transfers?${qs.toString()}`;
       const p = await api<Page>(q);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
@@ -66,7 +69,7 @@ function Funds() {
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [t, canView]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -109,6 +112,7 @@ function Funds() {
   return (
     <>
       <h1>{t('funds.title')}</h1>
+      <h2>{t('funds.listTitle')}</h2>
       {error && <Alert type="error" showIcon message={error} />}
       <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} />
       <div className="dl-foot">

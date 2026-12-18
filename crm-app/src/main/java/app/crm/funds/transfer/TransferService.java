@@ -189,7 +189,7 @@ public class TransferService {
     } catch (RuntimeException e) {
       r = new GatewayResult("UNKNOWN", "CLIENT_EXCEPTION", null, false, false);
     }
-    return apply(id, r, null);
+    return apply(id, r, MtGatewayClient.ticketOf(r));
   }
 
   /** 结算一次网关结果；先锁 fund_tx 行，再动钱包（锁顺序：客户行 → 资金单 → 钱包）。 */
@@ -215,7 +215,10 @@ public class TransferService {
       state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
     }
     FundTx done = funds.transition(f.id(), FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
-    if (dealTicket != null) jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", dealTicket, ClockConfig.utc(clock), f.id());
+    if (dealTicket != null) {
+      jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", dealTicket, ClockConfig.utc(clock), f.id());
+      done = funds.byId(f.id());
+    }
     notifySuccess(done, state);
     return done;
   }
