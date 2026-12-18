@@ -8,6 +8,8 @@ import app.crm.funds.api.FundTx;
 import app.crm.funds.api.FundTxStatus;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.transfer.TransferService;
+import app.crm.home.api.TodoItem;
+import app.crm.home.api.TodoSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,7 @@ import org.springframework.test.context.ActiveProfiles;
 @Import(AccountTransferContractSupport.Config.class)
 class AccountTransferDbTest extends AccountTransferContractSupport {
   @org.springframework.beans.factory.annotation.Autowired TransferService transfers;
+  @org.springframework.beans.factory.annotation.Autowired List<TodoSource> todoSources;
   @Test
   @DisplayName("AC-06-05 账号互转成功：父单 DONE、两段 DONE、第二段结算冻结、钱包流水 3 条、E-16 1 条")
   void ac0605BothLegsDone() {
@@ -196,6 +199,40 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
       assertThat(children(view(c, jdbc.queryForObject("SELECT id FROM fund_tx WHERE customer_id=? AND request_id=?", Long.class, c, req)).parent().id()))
           .as("子单只一张").hasSize(1);
     }
+  }
+
+  @Test
+  @DisplayName("B3-6 互转子单 MANUAL：标完成 / 标失败都 409，钱包、单、审计、财务待办都不动")
+  void manualChildIsNotSupported() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    mt5.next(b, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+    long childId = ((Number) children(v.parent().id()).get(1).get("id")).longValue();
+    jdbc.update("UPDATE fund_tx SET status='MANUAL' WHERE id=?", childId);
+
+    AdminContext staff = new AdminContext(1L, "财务", "finance@example.test", "sa",
+        Set.of("KH-17", "ZJ-04"), "127.0.0.1", "x", false, "ALL");
+    String parentBefore = jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, v.parent().id());
+    String childBefore = jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, childId);
+    long auditsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=?",
+        Long.class, String.valueOf(childId));
+    long todoBefore = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type IN ('WALLET_TO_MT5','MT5_TO_WALLET') AND status='MANUAL'", Long.class);
+    TodoSource fundManual = todoSources.stream().filter(x -> "FUND_MANUAL".equals(x.source())).findFirst().orElseThrow();
+    List<String> todoTitlesBefore = fundManual.items(staff).stream().map(TodoItem::titleZh).toList();
+
+    assertRejected(() -> transfers.markDone(staff, childId, "确认到账"), 409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
+    assertRejected(() -> transfers.markFailed(staff, childId, "确认失败"), 409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
+
+    assertWallet(c, "1100.00", "100.00", "1000.00", "0.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, v.parent().id())).isEqualTo(parentBefore);
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, childId)).isEqualTo(childBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=?",
+        Long.class, String.valueOf(childId))).isEqualTo(auditsBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type IN ('WALLET_TO_MT5','MT5_TO_WALLET') AND status='MANUAL'", Long.class))
+        .isEqualTo(todoBefore);
+    assertThat(fundManual.items(staff).stream().map(TodoItem::titleZh).toList()).as("财务待办文案不含这张").isEqualTo(todoTitlesBefore);
   }
 
   @Test

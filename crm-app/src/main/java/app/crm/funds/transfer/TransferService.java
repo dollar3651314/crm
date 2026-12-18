@@ -488,10 +488,11 @@ public class TransferService {
     FundTx done = tx.execute(s -> {
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+      requireManualTransferSupported(f);
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标完成");
       WalletOps.State state = null;
       if (f.type() == FundTxType.WALLET_TO_MT5) state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
-      else state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
+      else if (f.type() == FundTxType.MT5_TO_WALLET) state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
       FundTx after = funds.transition(id, FundTxStatus.DONE, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
           String.valueOf(id), "资金单标完成", before(f), after(after), Map.of("reason", why), ctx.ip(), why, true));
@@ -508,6 +509,7 @@ public class TransferService {
     FundTx failed = tx.execute(s -> {
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
+      requireManualTransferSupported(f);
       if (f.status() != FundTxStatus.MANUAL) throw new BizException(409, "NOT_MANUAL", "只有待人工的单能标失败");
       FundTx after = funds.transition(id, FundTxStatus.FAILED, Audit.Actor.staff(ctx.staffId(), ctx.name()), why);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
@@ -517,6 +519,13 @@ public class TransferService {
       return after;
     });
     return Map.of("id", id, "status", failed.status().name());
+  }
+
+  /** 互转子单的人工处理还没开放：不许走 B3-5 的标完成 / 标失败，避免多记钱或卡住父单。 */
+  private static void requireManualTransferSupported(FundTx f) {
+    if (f.type() != FundTxType.WALLET_TO_MT5 && f.type() != FundTxType.MT5_TO_WALLET) {
+      throw new BizException(409, "NOT_SUPPORTED", "互转子单的人工处理还没开放");
+    }
   }
 
   private void checkVisible(AdminContext ctx, long id, String api) {

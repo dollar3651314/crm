@@ -102,7 +102,7 @@ function Funds({ canView }: { canView: boolean }) {
     { title: '', key: 'act', render: (_: unknown, r: Row) => (
       <span>
         <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button>
-        {can(me, 'ZJ-04') && r.status === 'MANUAL' && (
+        {can(me, 'ZJ-04') && r.status === 'MANUAL' && (r.type === 'WALLET_TO_MT5' || r.type === 'MT5_TO_WALLET') && (
           <>
             <Button size="small" type="link" onClick={() => setMark({ row: r, done: true })}>{t('funds.markDone')}</Button>
             <Button size="small" type="link" danger onClick={() => setMark({ row: r, done: false })}>{t('funds.markFailed')}</Button>
