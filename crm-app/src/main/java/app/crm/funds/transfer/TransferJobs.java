@@ -17,16 +17,18 @@ import org.springframework.stereotype.Component;
 public class TransferJobs {
   private static final Logger log = LoggerFactory.getLogger(TransferJobs.class);
   private final TransferService transfers;
+  private final AccountTransferService accountTransfers;
 
-  public TransferJobs(TransferService transfers) {
+  public TransferJobs(TransferService transfers, AccountTransferService accountTransfers) {
     this.transfers = transfers;
+    this.accountTransfers = accountTransfers;
   }
 
   @Scheduled(fixedDelayString = "${crm.transfer.stale-scan-ms:60000}",
       initialDelayString = "${crm.transfer.stale-scan-initial-delay-ms:60000}")
   public void markStale() {
     try {
-      int n = transfers.markStaleUnknown();
+      int n = transfers.markStaleUnknown() + accountTransfers.markStaleUnknown();
       if (n > 0) log.info("划转：{} 张处理中超 30 秒改成状态不明", n);
     } catch (RuntimeException e) {
       log.warn("划转：处理中扫描失败：{}", e.getClass().getSimpleName());
@@ -37,7 +39,7 @@ public class TransferJobs {
       initialDelayString = "${crm.transfer.unknown-query-initial-delay-ms:60000}")
   public void queryUnknown() {
     try {
-      int n = transfers.resolveUnknown();
+      int n = transfers.resolveUnknown() + accountTransfers.resolveRound();
       if (n > 0) log.info("划转：状态不明处理了 {} 张", n);
     } catch (RuntimeException e) {
       log.warn("划转：状态不明查询失败：{}", e.getClass().getSimpleName());

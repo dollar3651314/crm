@@ -11,6 +11,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const APPROVED = { status: 'APPROVED', canEdit: false, decidedAtUtc: '2026-12-17T08:00:00' };
 const ACCOUNT = { login: 5100231, type: 'STANDARD', typeNameZh: '标准', typeNameEn: 'Standard', leverage: 100, balance: '200.00', credit: '0', status: 'ACTIVE', openedAt: null };
+const ACCOUNT_B = { ...ACCOUNT, login: 5100232, balance: '0.00' };
 
 function backend(routes: Record<string, Reply> = {}): Call[] {
   return mockApi({
@@ -75,4 +76,22 @@ test('AC-06-55 B3-5 划转页：金额超过最多可转，前端当场拦、不
   await userEvent.click(screen.getByTestId('tr-submit'));
   expect(await screen.findByTestId('tr-notice')).toHaveTextContent('现在最多可转 150.00');
   expect(calls.some((c) => c.method === 'POST' && c.path.startsWith('/api/portal/transfers/'))).toBe(false);
+});
+
+test('B3-6 账号互转页：选转出/转入账号，提交带 fromLogin/toLogin/amount/requestId，成功提示并刷新记录', async () => {
+  const calls = backend({
+    'GET /api/portal/accounts': { body: { accounts: [ACCOUNT, ACCOUNT_B], orders: [], paused: false, serverName: 'mt5-test' } },
+    'POST /api/portal/transfers/account-to-account': { body: { type: 'TRANSFER_PARENT', status: 'DONE', login: 5100231, toLogin: 5100232, amount: '10.00' } },
+  });
+  renderAt();
+  await screen.findByRole('heading', { level: 1, name: '划转' });
+  await userEvent.click(screen.getByText('账号互转'));
+  await waitFor(() => expect(screen.getByTestId('tr-account')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByTestId('tr-to-account')).toHaveTextContent('5100232'));
+  await userEvent.type(screen.getByTestId('tr-amount'), '10');
+  await userEvent.click(screen.getByTestId('tr-submit'));
+  expect(await screen.findByTestId('tr-notice')).toHaveTextContent('划转已完成');
+  const post = calls.find((c) => c.method === 'POST' && c.path === '/api/portal/transfers/account-to-account');
+  expect(post?.body).toMatchObject({ fromLogin: 5100231, toLogin: 5100232, amount: '10.00' });
+  expect(String((post?.body as { requestId?: string })?.requestId)).not.toBe('');
 });

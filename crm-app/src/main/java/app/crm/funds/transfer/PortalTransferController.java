@@ -21,12 +21,16 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/portal/transfers")
 public class PortalTransferController {
   private final TransferService service;
+  private final AccountTransferService accountTransfers;
 
-  public PortalTransferController(TransferService service) {
+  public PortalTransferController(TransferService service, AccountTransferService accountTransfers) {
     this.service = service;
+    this.accountTransfers = accountTransfers;
   }
 
   public record TransferReq(Long login, String amount, String requestId) {}
+
+  public record AccountTransferReq(Long fromLogin, Long toLogin, String amount, String requestId) {}
 
   @GetMapping
   public Map<String, Object> list() {
@@ -56,6 +60,22 @@ public class PortalTransferController {
     require(body);
     FundTx f = service.mt5ToWallet(PortalCustomerId.current(), body.login(), amount(body.amount()), body.requestId());
     return result(f);
+  }
+
+  @PostMapping("/account-to-account")
+  public Map<String, Object> accountToAccount(@RequestBody(required = false) AccountTransferReq body) {
+    if (body == null || body.fromLogin() == null || body.toLogin() == null) {
+      throw new app.crm.common.error.BizException(400, "LOGIN_INVALID", "请填写转出和转入账号");
+    }
+    AccountTransferService.View v = accountTransfers.submit(PortalCustomerId.current(), body.fromLogin(),
+        body.toLogin(), amount(body.amount()), body.requestId());
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("type", "TRANSFER_PARENT");
+    out.put("status", v.parent().status().name());
+    out.put("login", v.fromLogin());
+    out.put("toLogin", v.toLogin());
+    out.put("amount", v.parent().amount());
+    return out;
   }
 
   private static void require(TransferReq body) {

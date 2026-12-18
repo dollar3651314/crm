@@ -19,6 +19,8 @@ interface Row {
   customerNo: string;
   customerName: string | null;
   login: number | null;
+  toLogin?: number | null;
+  leg?: number | null;
   amount: string;
   mt5Deal: string | null;
   reason: string | null;
@@ -94,12 +96,13 @@ function Funds({ canView }: { canView: boolean }) {
     { title: t('funds.typeLabel'), key: 'type', render: (_: unknown, r: Row) => t(`funds.type.${r.type}`, { defaultValue: r.type }) },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
     { title: t('funds.login'), dataIndex: 'login', key: 'login' },
+    { title: t('funds.toLogin'), key: 'toLogin', render: (_: unknown, r: Row) => r.toLogin ?? '—' },
     { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: Row) => <Tag>{t(`funds.status.${r.status}`, { defaultValue: r.status })}</Tag> },
     { title: t('funds.createdAt'), key: 'createdAt', render: (_: unknown, r: Row) => at(r.createdAt) },
     { title: '', key: 'act', render: (_: unknown, r: Row) => (
       <span>
         <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button>
-        {can(me, 'ZJ-04') && r.status === 'MANUAL' && (
+        {can(me, 'ZJ-04') && r.status === 'MANUAL' && (r.type === 'WALLET_TO_MT5' || r.type === 'MT5_TO_WALLET') && (
           <>
             <Button size="small" type="link" onClick={() => setMark({ row: r, done: true })}>{t('funds.markDone')}</Button>
             <Button size="small" type="link" danger onClick={() => setMark({ row: r, done: false })}>{t('funds.markFailed')}</Button>

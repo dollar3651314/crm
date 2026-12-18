@@ -406,6 +406,12 @@
     "sub": "Move money between your wallet and your trading account. Transfers are not deposits or withdrawals.",
     "walletToMt5": "Wallet → MT5",
     "mt5ToWallet": "MT5 → wallet",
+    "accountToAccount": "Account transfer",
+    "fromAccount": "From account",
+    "toAccount": "To account",
+    "toAccountPlaceholder": "Choose the receiving account",
+    "needToAccount": "Choose the receiving account.",
+    "sameAccount": "The from and to accounts must be different.",
     "account": "Trading account",
     "accountPlaceholder": "Choose an account",
     "amount": "Amount (USDT)",
@@ -423,8 +429,9 @@
     "history": "Recent transfers",
     "empty": "No transfers yet.",
     "login": "Account {{login}}",
+    "toLogin": "To account {{login}}",
     "kycTitle": "Complete verification first",
     "kycHint": "You can transfer between your wallet and trading account after verification is approved.",
-    "type": {"WALLET_TO_MT5": "Wallet → MT5", "MT5_TO_WALLET": "MT5 → wallet"},
-    "status": {"PENDING": "Pending", "PROCESSING": "Processing", "DONE": "Done", "FAILED": "Failed", "FAILED_VOID": "Failed", "UNKNOWN": "Processing", "MANUAL": "Processing"}
+    "type": {"WALLET_TO_MT5": "Wallet → MT5", "MT5_TO_WALLET": "MT5 → wallet", "TRANSFER_PARENT": "Account transfer"},
+    "status": {"PENDING": "Pending", "PROCESSING": "Processing", "DONE": "Done", "FAILED": "Failed", "FAILED_VOID": "Failed", "UNKNOWN": "Processing", "MANUAL": "Processing", "PARTIAL": "Partially completed", "PARTIAL_DEBT_REPAID": "Partially completed · debt repaid"}
   }}

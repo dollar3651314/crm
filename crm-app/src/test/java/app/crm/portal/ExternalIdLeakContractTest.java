@@ -125,6 +125,11 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type IN ('WALLET_TO_MT5', 'MT5_TO_WALLET')", Long.class, customerId);
   }
 
+  /** 这个客户的互转单（父单 + 子单）张数：被拒的互转请求不该建单（B3-6 登记） */
+  long accountTransfersOf(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type IN ('TRANSFER_PARENT', 'TRANSFER_CHILD')", Long.class, customerId);
+  }
+
   long mtPasswordAudits(long login, String result) {
     String sql = "SELECT COUNT(*) FROM audit_log WHERE object_type = 'mt_account' AND object_id = ? AND action IN ('改 MT5 主密码', '改 MT5 只读密码')";
     if (result == null) return jdbc.queryForObject(sql, Long.class, String.valueOf(login));
@@ -390,6 +395,45 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(transfersOf(ib)).as("MT5 → 钱包 金额超过两位小数：没建单").isEqualTo(transfersBefore);
     // 本人账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
     call("POST /api/portal/transfers/mt5-to-wallet", ib, postJson("/api/portal/transfers/mt5-to-wallet", Map.of("login", String.valueOf(mtLogin), "amount", "1.00", "requestId", "leak-ok-mt5-to-wallet"), sessionIb));
+
+    // B3-6 账号互转（第 3 批派工前我方登记，路径和请求体照 B3-6 开工说明）：外包实现前路由不存在、回 4xx，照样扫；被拒不建单。
+    // 先放一张本人已完成的互转（父单 + 两张子单），让划转记录里有互转那一行可扫（单号 TRF-… 出现在回应、站内信里就红）
+    int trfSeq = 100_000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(800_000);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, server_day, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_PARENT', 'DONE', ?, ?, 100.00, 'MAIN', '2026-12-18', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", "TRF-261218-" + trfSeq, ib, mtLogin);
+    long trfParent = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, "TRF-261218-" + trfSeq);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, parent_tx_id, mt5_deal, sent_at_utc, server_day, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_CHILD', 'DONE', ?, ?, 100.00, 'MAIN', ?, '9002', UTC_TIMESTAMP(3), '2026-12-18', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+        "TRF-261218-" + (trfSeq + 1), ib, mtLogin, trfParent);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, amount, wallet_kind, parent_tx_id, mt5_deal, sent_at_utc, server_day, created_at, updated_at)"
+        + " VALUES (?, 'TRANSFER_CHILD', 'DONE', ?, ?, 100.00, 'MAIN', ?, '9003', UTC_TIMESTAMP(3), '2026-12-18', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+        "TRF-261218-" + (trfSeq + 2), ib, mtLogin2, trfParent);
+    // 别的客户（A）名下的一个账号：转入别人的账号要被拒
+    long otherLogin = mtLogin + 2;
+    jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, account_type_code, leverage, balance, credit, status, synced_at)"
+        + " VALUES (?, ?, ?, 'STANDARD', 100, 0, 0, 'ACTIVE', UTC_TIMESTAMP(3))", otherLogin, a, "real\\standard");
+    long a2aBefore = accountTransfersOf(ib);
+    call("GET /api/portal/transfers", ib, getAs("/api/portal/transfers", sessionIb));
+    err("POST /api/portal/transfers/account-to-account", null, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-anon-a2a")))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 没登录：没建单").isEqualTo(a2aBefore);
+    err("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(otherLogin), "amount", "1.00", "requestId", "leak-other-a2a"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 转入别人的账号：没建单").isEqualTo(a2aBefore);
+    assertThat(accountTransfersOf(a)).as("互转 转入别人的账号：对方也没有单").isZero();
+    err("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", "1", "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-missing-a2a"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 转出账号不存在：没建单").isEqualTo(a2aBefore);
+    err("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "0.001", "requestId", "leak-amt-a2a"), sessionIb))
+        .andExpect(status().is4xxClientError());
+    assertThat(accountTransfersOf(ib)).as("互转 金额超过两位小数：没建单").isEqualTo(a2aBefore);
+    // 本人两个账号、金额合法：测试里没配网关（= MT5 断开），回什么由实现定（暂停中 / 处理中），回应照样扫
+    call("POST /api/portal/transfers/account-to-account", ib, postJson("/api/portal/transfers/account-to-account",
+        Map.of("fromLogin", String.valueOf(mtLogin), "toLogin", String.valueOf(mtLogin2), "amount", "1.00", "requestId", "leak-ok-a2a"), sessionIb));
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());

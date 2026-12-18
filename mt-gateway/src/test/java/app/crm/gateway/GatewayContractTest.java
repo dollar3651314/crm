@@ -211,6 +211,28 @@ class GatewayContractTest {
     assertThat(finder.byRemark(700001, "CRM#NOPE", DealFinder.now() - 172800, DealFinder.now() + 172800)).isEmpty();
   }
 
+  @Test
+  @DisplayName("B3-6 账号互转两段走真 mt5-sim：A −100、B +100，两边按备注都查得到余额成交")
+  void accountTransferTwoLegsRealSim() {
+    var simBean = sim.getBean(app.crm.mt5sim.Mt5Sim.class);
+    long a = 700301L, b = 700302L;
+    simBean.userAdd(a, "real\\standard", 100, "A2A A", "a2a-a@example.invalid", "Main1234", "Inv12345", null);
+    simBean.userAdd(b, "real\\standard", 100, "A2A B", "a2a-b@example.invalid", "Main1234", "Inv12345", null);
+    simBean.balance(a, app.crm.mt5sim.Model.DEAL_BALANCE, 500.0, "CRM#OPEN", false, "manager");
+    var c = client();
+    String firstRemark = "CRM#TRF-261218-000101";
+    String secondRemark = "CRM#TRF-261218-000102";
+    var first = c.execute("trade/balance", Map.of("login", a, "type", 2, "balance", "-100.00", "comment", firstRemark));
+    var second = c.execute("trade/balance", Map.of("login", b, "type", 2, "balance", "100.00", "comment", secondRemark));
+    assertThat(first.done()).as("A 转出 " + first.retcode()).isTrue();
+    assertThat(second.done()).as("B 转入 " + second.retcode()).isTrue();
+    assertThat(simBean.deals(a, 0, Long.MAX_VALUE)).as("A：开户 + 转出两笔").hasSize(2);
+    assertThat(simBean.deals(b, 0, Long.MAX_VALUE)).as("B：转入一笔").hasSize(1);
+    var finder = new DealFinder(c);
+    assertThat(finder.byRemark(a, firstRemark, DealFinder.now() - 172800, DealFinder.now() + 172800)).hasSize(1);
+    assertThat(finder.byRemark(b, secondRemark, DealFinder.now() - 172800, DealFinder.now() + 172800)).hasSize(1);
+  }
+
   /** 服务器时间秒数，按 NY_PLUS_7（纽约 + 7 小时；和 crm-app {@code ServerTime.toMt5Seconds} 同一规则，技术方案 10.3） */
   static long serverSeconds(java.time.Instant utc) {
     return utc.getEpochSecond() + java.time.ZoneId.of("America/New_York").getRules().getOffset(utc).getTotalSeconds() + 7 * 3600;

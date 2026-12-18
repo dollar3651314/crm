@@ -12,6 +12,8 @@ public record FundTx(
     FundTxStatus status,
     Long customerId,
     Long login,
+    Long toLogin,
+    Integer leg,
     BigDecimal amount,
     String walletKind,
     String requestId,
