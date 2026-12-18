@@ -1356,8 +1356,7 @@
       "RECENT_DEPOSIT": "入金后 24 小时内",
       "NEW_ADDRESS": "新地址",
       "ADDRESS_USED_BY_OTHER": "地址被别的客户用过"
-    },
-    "adjustTitle": "调账单"
+    }
   },
   "report": {
     "title": "日报",
@@ -1383,14 +1382,5 @@
     "empty": "还没有日报数据",
     "emptyDesc": "有客户注册或入金后，这里会按服务器日显示。",
     "note": "入金按客户实付金额；手续费线下算账，日报不显示（FL-Q21 Amos 12-08）。"
-  },
-  "risk": {
-    "adjustTitle": "调账单",
-    "noPerm": "没有查看风控限制的权限。",
-    "listTitle": "限制出金",
-    "customer": "客户",
-    "status": "状态",
-    "reason": "原因",
-    "createdAt": "创建时间"
   }
 }

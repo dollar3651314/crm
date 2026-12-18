@@ -130,56 +130,9 @@ function Withdrawals({ canView }: { canView: boolean }) {
   );
 }
 
-/** 资金管理 › 调账单（B4-3）：B4-1 先留只读列表入口，接口和查询参数先登记，后续块补发起 / 审批。 */
-function Adjustments({ canView }: { canView: boolean }) {
-  const { t } = useTranslation();
-  const [rows, setRows] = useState<Row[]>([]);
-  const [total, setTotal] = useState(0);
-  const [next, setNext] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  const load = useCallback(async (after?: string) => {
-    if (!canView) return;
-    setLoading(true);
-    setError('');
-    try {
-      const qs = new URLSearchParams();
-      qs.set('size', '20');
-      if (after) qs.set('after', after);
-      const p = await api<Page>(`/api/admin/funds/adjustments?${qs.toString()}`);
-      setRows((old) => (after ? [...old, ...p.items] : p.items));
-      setTotal(p.total);
-      setNext(p.next);
-    } catch (e) {
-      setError(errorText(t, e));
-    } finally {
-      setLoading(false);
-    }
-  }, [t, canView]);
-
-  useEffect(() => { void load(); }, [load]);
-  if (!canView) return null;
-  return (
-    <>
-      <h2>{t('funds.adjustTitle')}</h2>
-      {error && <Alert type="error" showIcon message={error} />}
-      <Table rowKey="id" size="small" loading={loading} dataSource={rows} pagination={false}
-        columns={[{ title: t('funds.customer'), dataIndex: 'customerNo', key: 'customerNo' },
-          { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
-          { title: t('funds.statusLabel'), dataIndex: 'status', key: 'status' },
-          { title: t('funds.createdAt'), dataIndex: 'createdAt', key: 'createdAt' }]} />
-      <div className="dl-foot">
-        <span>{t('funds.total', { n: total })}</span>
-        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
-      </div>
-    </>
-  );
-}
-
 export function FundsPage() {
   const me = useMe();
-  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /></>;
+  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {

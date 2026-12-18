@@ -12,13 +12,13 @@ const page = {
   items: [
     {
       serverDay: '2026-10-15', today: false, registrations: 2, kycApproved: 1, firstDeposits: 1,
-      depositTotal: '100.12', withdrawTotal: null, netDeposit: '100.12', lots: null, commission: null,
+      depositTotal: '100.12', withdrawTotal: '40.00', netDeposit: '60.12', lots: null, commission: null,
     },
   ],
   total: 1,
   size: 10,
   next: null,
-  stats: { registrations: 2, depositTotal: '100.12', withdrawTotal: null, netDeposit: '100.12', asOf: '09:30:00' },
+  stats: { registrations: 2, depositTotal: '100.12', withdrawTotal: '40.00', netDeposit: '60.12', asOf: '09:30:00' },
 };
 
 beforeEach(async () => {
@@ -27,7 +27,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test('AC-04-51 后台日报页：按服务器日显示，出金 / 手数 / 佣金为—；没有手续费列，金额两位小数', async () => {
+test('AC-04-51 / B4-1 后台日报页：按服务器日显示，出金有数字、手数 / 佣金为—；没有手续费列，金额两位小数', async () => {
   loggedIn({
     '/api/admin/reports/daily?size=10': () => json(page),
     '/api/admin/reports/daily?size=10&span=30d': () => json(page),
@@ -43,6 +43,8 @@ test('AC-04-51 后台日报页：按服务器日显示，出金 / 手数 / 佣�
   }
   expect(within(table).queryByText('手续费')).toBeNull();
   expect(within(table).getAllByText('100.12').length).toBeGreaterThan(0);
-  expect(within(table).getAllByText('—').length).toBeGreaterThanOrEqual(3);
+  expect(within(table).getByText('40.00')).toBeVisible();
+  expect(within(table).getByText('60.12')).toBeVisible();
+  expect(within(table).getAllByText('—').length).toBeGreaterThanOrEqual(2);
   expect(screen.getByTestId('report-note')).toHaveTextContent('入金按客户实付金额；手续费线下算账，日报不显示（FL-Q21 Amos 12-08）。');
 });
