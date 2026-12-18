@@ -8,7 +8,7 @@ import app.crm.common.docno.DocNo;
  */
 public enum FundTxType {
   DEPOSIT(DocNo.Type.DEP, true),
-  WITHDRAW(DocNo.Type.WDR, false),
+  WITHDRAW(DocNo.Type.WDR, true),
   WALLET_TO_MT5(DocNo.Type.W2M, true),
   MT5_TO_WALLET(DocNo.Type.M2W, true),
   TRANSFER_PARENT(DocNo.Type.TRF, true),

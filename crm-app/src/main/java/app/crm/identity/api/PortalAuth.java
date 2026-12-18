@@ -61,6 +61,11 @@ public interface PortalAuth {
   /** 令牌 → 客户号；过期、撤销、认不出返回空 */
   Optional<Long> customerOf(String token);
 
+  /** 发/验出金验证码（B4-1；用途 WITHDRAW，门户出金页用，和注册/找回同一套限流和猜码保护） */
+  void sendWithdrawCode(long customerId, String ip);
+
+  void verifyWithdrawCode(long customerId, String code, String ip);
+
   /** 发找回密码的验证码（限流口径和注册一组："不登录的"各 10 封，AC-01-65；不论邮箱是否注册，回应、计数、耗时一致） */
   void sendResetCode(String email, String ip);
 

@@ -12,6 +12,7 @@ import app.crm.funds.api.FundTxType;
 import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
+import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.notify.api.Notices;
 import app.crm.recon.api.ReconDiffs;
 import app.crm.recon.api.ReconDiffs.NewDiff;
@@ -60,9 +61,11 @@ public class TopUpCallbackService {
   private final TransactionTemplate tx;
   private final Clock clock;
   private final String secret;
+  private final WithdrawalPayoutApply withdrawals;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
+      WithdrawalPayoutApply withdrawals,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
     this.jdbc = jdbc;
     this.funds = funds;
@@ -76,6 +79,7 @@ public class TopUpCallbackService {
     this.tx = tx;
     this.clock = clock;
     this.secret = secret == null ? "" : secret.strip();
+    this.withdrawals = withdrawals;
   }
 
   public Map<String, Object> handle(String raw, Map<String, String> headers) {
@@ -92,6 +96,7 @@ public class TopUpCallbackService {
     String type = body.path("type").asString("");
     JsonNode data = body.path("data");
     if ("deposit.reversed".equals(type)) return reversed(raw, eventId, type, data);
+    if ("withdrawal.updated".equals(type)) return withdrawal(raw, eventId, type, data);
     if (!"deposit".equals(type)) {
       tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "UNKNOWN_TYPE", null, null, null, null, null, null, raw,
           "不认识的回调类型，只记日志", now()));
@@ -144,6 +149,37 @@ public class TopUpCallbackService {
     tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "ACCEPTED", saved.id(), customer.id(), customer.no(),
         chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw, null, now()));
     return Map.of("accepted", true, "fundTxId", saved.id(), "paidAmount", paid.toPlainString());
+  }
+
+  /**
+   * 出金付款回调（withdrawal.updated，技术方案 5.5：“回调和查询走同一个函数”）。和入金共用一个回调入口，按 type 分。
+   * 找不到付款编号只记 UNKNOWN_WITHDRAWAL 并回 200：TopUP 可能先于 crm 落库回调，查询会补上；这里不抛给对端。
+   */
+  private Map<String, Object> withdrawal(String raw, String eventId, String type, JsonNode data) {
+    String payoutNo = data.path("withdrawal_no").asString(null);
+    WithdrawalPayoutApply.Target row = payoutNo == null ? null : withdrawals.byPayoutNo(payoutNo);
+    String status = data.path("status").asString(null);
+    String txid = data.path("txid").asString(null);
+    String reason = data.path("reason").asString(null);
+    if (row == null) {
+      tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "UNKNOWN_WITHDRAWAL", null, null, null,
+          chainOrNull(data), data.path("to").asString(null), txid, raw, "出金回调找不到付款编号", now()));
+      return Map.of("accepted", true, "unknownWithdrawal", true);
+    }
+    boolean changed = withdrawals.apply(payoutNo, status, txid, reason);
+    tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", changed ? "ACCEPTED" : "DUPLICATE_SAME", row.id(),
+        row.customerId(), null, row.chain(), row.address(), txid, raw, null, now()));
+    return Map.of("accepted", true, "fundTxId", row.id(), "changed", changed);
+  }
+
+  private static String chainOrNull(JsonNode data) {
+    String provider = data.path("chain").asString("").strip().toLowerCase();
+    return switch (provider) {
+      case "tron" -> "TRC20";
+      case "eth", "erc20" -> "ERC20";
+      case "bsc" -> "BSC";
+      default -> null;
+    };
   }
 
   /** 入金被冲正（deposit.reversed）：只加标记、记差异、写负业绩、清 FTD、发站内信；不扣钱、不调 WalletOps。 */

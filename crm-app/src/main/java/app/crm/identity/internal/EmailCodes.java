@@ -31,6 +31,8 @@ import org.springframework.stereotype.Component;
 public class EmailCodes {
   public static final String REGISTER = "REGISTER";
   public static final String RESET = "RESET";
+  /** 出金验证码（V9 customer_email_code 已有这个用途） */
+  public static final String WITHDRAW = "WITHDRAW";
   /** 不登录的那一组：注册和找回密码共用 10 封（S-Q55、AC-01-65） */
   static final String GROUP_ANON = "anon";
   static final int PER_HOUR = 10;

@@ -172,7 +172,7 @@ class TopUpCallbackDbTest {
   }
 
   @Test
-  @DisplayName("未知类型：返回接受并记 UNKNOWN_TYPE，不建资金单")
+  @DisplayName("B4-1 出金回调找不到付款编号：返回接受并记 UNKNOWN_WITHDRAWAL，不建资金单")
   void unknownTypeIsIgnored() {
     FakeTopUp.Callback cb = TOPUP.emit("withdrawal.updated", Map.of("withdrawal_no", "WD-X", "kind", "payout"));
     Map<String, String> headers = new LinkedHashMap<>(cb.headers());
@@ -180,7 +180,7 @@ class TopUpCallbackDbTest {
     Map<String, Object> result = callback.handle(cb.body(), headers);
     assertThat(result.get("accepted")).isEqualTo(true);
     assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
-        .isEqualTo("UNKNOWN_TYPE");
+        .isEqualTo("UNKNOWN_WITHDRAWAL");
   }
 
   @Test
