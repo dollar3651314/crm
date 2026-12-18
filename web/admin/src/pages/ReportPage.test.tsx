@@ -7,8 +7,6 @@ import { json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { clearListState } from '../listState';
 
-vi.setConfig({ testTimeout: 20_000 });
-
 const FIN = { staffId: 7, name: '财务F', superAdmin: false, testAdmin: false, perms: ['ZJ-02'] };
 const page = {
   items: [
