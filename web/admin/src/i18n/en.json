@@ -195,6 +195,7 @@
     "name": "Name",
     "role": "Role",
     "status": "Status",
+    "statusLabel": "Status",
     "twofa": "2FA",
     "bound": "Bound",
     "unbound": "Not bound",
@@ -350,6 +351,7 @@
     "col": {
       "no": "No.",
       "type": "Type",
+      "typeLabel": "Type",
       "summary": "What to review",
       "src": "Source",
       "by": "Submitted by",
@@ -529,6 +531,8 @@
     "range": "Date range",
     "from": "Start date",
     "to": "End date",
+    "typeLabel": "Type",
+    "statusLabel": "Status",
     "total": "{{total}} total · page {{page}} of {{pages}}",
     "perPage": "/ page",
     "prevPage": "Previous",
@@ -1297,5 +1301,38 @@
     "depositD": "When off, the portal deposit page hides addresses and shows your reason; wallet and callbacks carry on.",
     "depositOffWarn": "The reason is shown as-is on the portal deposit page, e.g. \"TopUP maintenance until tomorrow\".",
     "foot": "Switches for withdrawals, transfers and commission payouts come with batches 3-5."
+  },
+  "funds": {
+    "title": "Funds",
+    "listTitle": "Transfer records",
+    "customer": "Customer",
+    "typeLabel": "Type",
+    "statusLabel": "Status",
+    "type": "Type",
+    "amount": "Amount",
+    "login": "MT5 account",
+    "status": "Status",
+    "createdAt": "Created",
+    "detail": "Details",
+    "markDone": "Mark done",
+    "markFailed": "Mark failed",
+    "confirm": "Confirm",
+    "warnDone": "Marking done settles the transfer and writes a high-risk audit entry.",
+    "warnFailed": "Marking failed writes a high-risk audit entry; a wallet-to-MT5 amount stays frozen.",
+    "total": "{{n}} records",
+    "more": "Load more",
+    "type": {
+      "WALLET_TO_MT5": "Wallet → MT5",
+      "MT5_TO_WALLET": "MT5 → wallet"
+    },
+    "status": {
+      "PENDING": "Pending",
+      "PROCESSING": "Processing",
+      "DONE": "Done",
+      "FAILED": "Failed",
+      "FAILED_VOID": "Failed (void)",
+      "UNKNOWN": "Unknown",
+      "MANUAL": "Manual"
+    }
   }
 }

@@ -7,6 +7,8 @@ package app.crm.funds.api;
 public enum FundTxStatus {
   /** 入金：已到账（唯一状态；冲正是加标记，不是改状态，说明书 04 的 4.3） */
   RECEIVED,
+  /** 待发：钱包→MT5 / MT5→钱包建单后、发送前（B3-5） */
+  PENDING,
   PROCESSING,
   DONE,
   FAILED,

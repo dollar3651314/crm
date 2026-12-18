@@ -172,7 +172,9 @@ class FundTxDbTest {
   void transferStateMachine() {
     long c = customer();
     FundTx a = service.create(transfer(c, "st-a-" + UUID.randomUUID(), "10.00"));
-    assertThat(a.status()).isEqualTo(FundTxStatus.PROCESSING);
+    assertThat(a.status()).isEqualTo(FundTxStatus.PENDING);
+    assertThat(service.transition(a.id(), FundTxStatus.PROCESSING, Audit.Actor.system(), "发给 MT5").status())
+        .isEqualTo(FundTxStatus.PROCESSING);
     assertThat(service.transition(a.id(), FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 超时").status())
         .isEqualTo(FundTxStatus.UNKNOWN);
     assertThatThrownBy(() -> service.transition(a.id(), FundTxStatus.FAILED, Audit.Actor.system(), "直接失败"))
@@ -184,6 +186,8 @@ class FundTxDbTest {
         .isEqualTo(FundTxStatus.DONE);
 
     FundTx b = service.create(transfer(c, "st-b-" + UUID.randomUUID(), "10.00"));
+    assertThat(service.transition(b.id(), FundTxStatus.PROCESSING, Audit.Actor.system(), "发给 MT5").status())
+        .isEqualTo(FundTxStatus.PROCESSING);
     assertThat(service.transition(b.id(), FundTxStatus.FAILED_VOID, Audit.Actor.system(), "MT5 拒绝").status())
         .isEqualTo(FundTxStatus.FAILED_VOID);
     assertThat(service.transition(b.id(), FundTxStatus.DONE, Audit.Actor.system(), "补单成功").status())
@@ -217,12 +221,13 @@ class FundTxDbTest {
   void transitionWritesAudit() {
     long c = customer();
     FundTx tx = service.create(transfer(c, "au-" + UUID.randomUUID(), "10.00"));
+    service.transition(tx.id(), FundTxStatus.PROCESSING, Audit.Actor.system(), "发给 MT5");
     service.transition(tx.id(), FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝");
     List<Map<String, Object>> rows = jdbc.queryForList(
         "SELECT action, before_json, after_json, reason FROM audit_log WHERE object_type='fund_tx' AND object_id=? ORDER BY id",
         String.valueOf(tx.id()));
-    assertThat(rows).hasSize(2);
-    Map<String, Object> change = rows.get(1);
+    assertThat(rows).hasSize(3);
+    Map<String, Object> change = rows.get(2);
     assertThat(change.get("action")).isEqualTo("资金单状态变更");
     assertThat(String.valueOf(change.get("before_json"))).contains("PROCESSING");
     assertThat(String.valueOf(change.get("after_json"))).contains("FAILED");
@@ -240,7 +245,7 @@ class FundTxDbTest {
       service.transition(tx.id(), FundTxStatus.FAILED, Audit.Actor.system(), "会被回滚");
       throw new IllegalStateException("boom");
     })).isInstanceOf(IllegalStateException.class);
-    assertThat(service.byId(tx.id()).status()).isEqualTo(FundTxStatus.PROCESSING);
+    assertThat(service.byId(tx.id()).status()).isEqualTo(FundTxStatus.PENDING);
     Integer after = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=?",
         Integer.class, String.valueOf(tx.id()));
     assertThat(after).isEqualTo(before);

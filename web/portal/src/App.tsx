@@ -3,7 +3,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { Button, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import names from '../../names.json';
 import { UNAUTHORIZED_EVENT, api } from './api';
 import { setLanguage } from './i18n';
@@ -18,6 +18,7 @@ import { MePage } from './pages/MePage';
 import { KycPage } from './pages/KycPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { DepositPage } from './pages/DepositPage';
+import { TransferPage } from './pages/TransferPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -50,7 +51,7 @@ const TAB_ICONS: Record<string, ReactNode> = {
       <path d="M5 20h14" />
     </>
   ),
-  transferSoon: (
+  transfer: (
     <>
       <path d="M4 8h13l-3-3" />
       <path d="M20 16H7l3 3" />
@@ -72,13 +73,13 @@ const TAB_ICONS: Record<string, ReactNode> = {
 };
 
 /** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份。
- * soon=true 的只在宽屏导航占位（划转 / 出金后续批次做，本批不实现、不可点），底部标签栏不显示。 */
-const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean }[] = [
+ * soon=true 的只在宽屏导航占位（出金后续批次做，本批不实现、不可点）；wideOnly=true 的只在宽屏导航显示（划转不进手机底部标签栏）。 */
+const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wideOnly?: boolean }[] = [
   { to: '/', key: 'home', end: true },
   { to: '/kyc', key: 'kyc' },
   { to: '/deposit', key: 'deposit' },
   { to: '/accounts', key: 'accounts' },
-  { soon: true, key: 'transferSoon' },
+  { to: '/transfer', key: 'transfer', wideOnly: true },
   { soon: true, key: 'withdrawSoon' },
   { to: '/me', key: 'me' },
 ];
@@ -86,6 +87,8 @@ const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean }[] =
 function Shell({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
   const { state } = useSession();
+  const loc = useLocation();
+  const navigate = useNavigate();
   const zh = i18n.language.startsWith('zh');
   const signedIn = state.kind === 'in';
   const switchLang = () => {
@@ -108,6 +111,16 @@ function Shell({ children }: { children: ReactNode }) {
               <span key={n.key} className="nav-soon" aria-disabled="true" title={t('deposit.recentHint')}>
                 {t(`nav.${n.key}`)}
               </span>
+            ) : n.wideOnly ? (
+              <button
+                key={n.key}
+                type="button"
+                className={loc.pathname === n.to ? 'active' : undefined}
+                aria-current={loc.pathname === n.to ? 'page' : undefined}
+                onClick={() => navigate(n.to!)}
+              >
+                {t(`nav.${n.key}`)}
+              </button>
             ) : (
               <NavLink key={n.key} to={n.to!} end={n.end}>
                 {t(`nav.${n.key}`)}
@@ -124,7 +137,7 @@ function Shell({ children }: { children: ReactNode }) {
       <main className={signedIn ? 'pmain with-tabbar' : 'pmain'}>{children}</main>
       {signedIn && (
         <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
-          {NAV_ITEMS.filter((n) => !n.soon).map((n) => (
+          {NAV_ITEMS.filter((n) => !n.soon && !n.wideOnly).map((n) => (
             <NavLink key={n.key} to={n.to!} end={n.end}>
               <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {TAB_ICONS[n.key]}
@@ -240,6 +253,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <AccountsPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/transfer"
+            element={
+              <Guard>
+                <TransferPage />
               </Guard>
             }
           />
