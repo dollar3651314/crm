@@ -170,7 +170,11 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 回调和查询的共同入口。返回 true = 这次推进了状态（用于查询计数）；幂等，重复调用不重复动钱。 */
   public boolean applyPayout(long id, String topUpStatus, String txid, String reason) {
-    return Boolean.TRUE.equals(tx.execute(s -> applyPayoutInTx(id, topUpStatus, txid, reason)));
+    // 客户号在开事务之前读：事务里必须在拿到钱包行、出金单两把锁之前不做普通读，
+    // 否则可重复读的快照会定在旧状态，后面 funds.transition 的条件更新会改 0 行（契约 C-4 偶发 409）。
+    WithdrawalRepo.Row before = repo.byId(id);
+    if (before == null) return false;
+    return Boolean.TRUE.equals(tx.execute(s -> applyPayoutInTx(id, before.customerId(), topUpStatus, txid, reason)));
   }
 
   /** 按付款编号找回调和查询（回调只给 TopUP 的 withdrawal_no）。找不到返回 false，不抛给回调入口。 */
@@ -179,11 +183,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return row != null && applyPayout(row.id(), topUpStatus, txid, reason);
   }
 
-  private boolean applyPayoutInTx(long id, String topUpStatus, String txid, String reason) {
-    WithdrawalRepo.Row peek = repo.byId(id);
-    if (peek == null) return false;
-    // 锁顺序：钱包行 → 出金单 →（审批单由审批中心自己锁；这里不动审批单）
-    repo.lockWallet(peek.customerId(), Wallets.MAIN);
+  private boolean applyPayoutInTx(long id, long customerId, String topUpStatus, String txid, String reason) {
+    // 锁顺序：钱包行 → 出金单 →（审批单由审批中心自己锁；这里不动审批单）。锁之前没有普通读。
+    repo.lockWallet(customerId, Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
     if (row == null) return false;
     if (DONE.equals(row.status())) return false;
