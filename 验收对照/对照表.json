@@ -75,7 +75,7 @@
   {"id": "AC-04-05", "batch": 3, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/payment/deposit/TopUpCallbackDbTest.java"], "partial": "拒收 401、钱包和入金单都不变、回调留 INVALID 记录有；超管的高级告警待补。"},
   {"id": "AC-04-06", "batch": 3, "priority": "P0", "tests": []},
   {"id": "AC-04-07", "batch": 4, "priority": "P0", "tests": []},
-  {"id": "AC-04-51", "batch": 3, "priority": "P0", "altPath": true, "tests": ["crm-app/src/test/java/app/crm/payment/deposit/TopUpCallbackDbTest.java"], "partial": "钱包 +100.12、FTD、销售和 IB 的首次入金通知、手续费只存不显示（接口层）有；门户 / 后台页面没有手续费展示的断言，日报里的手续费要 B3-7。"},
+  {"id": "AC-04-51", "batch": 3, "priority": "P0", "altPath": true, "tests": ["crm-app/src/test/java/app/crm/payment/deposit/TopUpCallbackDbTest.java", "crm-app/src/test/java/app/crm/admin/auth/DailyReportTest.java", "web/admin/src/pages/ReportPage.test.tsx"], "partial": "钱包 +100.12、FTD、销售和 IB 的首次入金通知、手续费只存不显示（接口层）有；门户 / 后台页面没有手续费展示的断言。"},
   {"id": "AC-04-52", "batch": 6, "priority": "P0", "tests": []},
   {"id": "AC-04-53", "batch": 3, "priority": "P1", "tests": []},
   {"id": "AC-04-54", "batch": 4, "priority": "P0", "tests": []},
