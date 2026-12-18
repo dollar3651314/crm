@@ -118,7 +118,10 @@ import javax.tools.ToolProvider;
  *       按出现的位置或被调方法结束的地方算，不一定是真正执行的时刻；
  *       {@code @EventListener} 用 {@code classes} 属性指定事件类型（方法没有参数）的、发布 {@code PayloadApplicationEvent} 的不认；</li>
  *   <li>同一个类里自己调自己带 {@code @Transactional} 的方法（不经过 Spring 代理，运行时不开事务）这里按开了事务算；</li>
- *   <li>同一事务里锁过某一行、后面又锁"更低层"但其实是已经锁着的同一行也会报（要么改代码顺序，要么交 Amos 定，不在这里开例外）。</li>
+ *   <li>同一事务里锁过某一行、后面又锁"更低层"但其实是已经锁着的同一行也会报（要么改代码顺序，要么交 Amos 定）。
+ *       Amos 定过的例外只有 {@link #RELOCK} 一张表（第 4 批 Q1 A，2026-12-18）：登记的加锁点在<b>本事务已经锁过它那一层</b>时再锁不报；
+ *       静态分不出是不是同一行，"同一行"靠调用方先锁好那一行（技术方案 5.5 续第 32～35 行）、审查和真并发用例保证；
+ *       "已经锁过"把分支（if / else、try / catch）按都走到算，一个分支里先锁、另一个分支没锁的会漏报（靠审查）。</li>
  * </ul>
  */
 final class LockOrder {
@@ -128,7 +131,7 @@ final class LockOrder {
   static final String R_PARSE = "规则 4（看得出锁哪张表）：加锁读要能被 SQL 解析器解析，并写明 FOR UPDATE / SHARE OF 别名、别名在 FROM / JOIN 里";
   static final String R_ENTRY = "规则 5（事务入口）：每一处加锁读都要能从事务入口（@Transactional 方法、TransactionTemplate 的 lambda）沿调用链走到、在事务里执行；"
       + "框架调起来、看不到调用链的（反射、@Async、定时任务……），在 EXTRA_ENTRIES 登记入口";
-  static final String R_STALE = "规则 6（登记表有效）：SITES、EXTRA_ENTRIES 每一条都要用得到，层名要在全局锁顺序里";
+  static final String R_STALE = "规则 6（登记表有效）：SITES、EXTRA_ENTRIES、RELOCK 每一条都要用得到，层名要在全局锁顺序里";
   static final String R_COMPILE = "规则 7（解析完整）：被检代码要能完整编译解析（类路径不全时检查会漏，宁可报错）";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -149,13 +152,19 @@ final class LockOrder {
       // 第 3 批 B3-5 派工前登记：划转 / 互转的资金单（技术方案 4.2 第 1 条"原子认领：fund_tx 在一个事务里 SELECT … FOR UPDATE"、4.1 末尾"处理回包时先锁单、看当前状态"）
       // 排在钱包之前：认领 / 处理结果都是"先锁单看状态 → 再调 WalletOps（freeze / settleFrozen / unfreeze / credit）"，而 WalletOps 每个函数自己锁钱包行
       // （契约 A 第 2 条，接口不能改），钱包排在前面就只能"锁钱包 → 锁单 → 再锁钱包"，同一事务重锁低层会被规则 1 报。
-      // 出金单（第 4 批）技术方案 5.5 续写的是"钱包行 → 出金单"，和这里相反：到时 fund_tx 在钱包之后再登记一层、锁它的方法进 SITES（规则 3），这里不预先加。
+      // 出金单（第 4 批）技术方案 5.5 续写的是"钱包行 → 出金单"，和这里相反：Amos 2026-12-18 定 Q1 A，fund_tx 在钱包之后再登记一层「出金单」（见下），
+      // 两层靠 SITES 按方法分（规则 3）：划转 / 互转锁 fund_tx 的方法登记「资金单」，出金锁 fund_tx 的方法登记「出金单」。两层锁的是 fund_tx 里不相交的两组行
+      // （划转 / 互转的单 vs 出金单，type 不同），各自顺序一致；一个事务两种都锁时（B4-6 还清欠款：划转单 → 钱包 → 出金单 → 挂起原因）也和这条链同向。
       new Level("资金单", Set.of("fund_tx")),
       // 第 3 批 B3-2 登记（项目地图第 34 条外包 85f9114 已按这个位置写）：技术方案 5.5 续"钱包行 → 出金单 → 审批单 → 挂起原因行"，5.7 第一次入金"先锁客户行"，所以在客户行之后、审批单之前
       new Level("钱包", Set.of("wallet")),
+      // 第 4 批派工前登记（Amos 2026-12-18 定 Q1 A）：技术方案 5.5 续"钱包行 → 出金单 → 审批单 → 挂起原因行"（`05-资金与钱包-5.md` 第 32 行）。
+      // 出金的 applyPayout、审批通过 / 拒绝、客户撤回、重发都"先锁钱包行再锁出金单"（同上第 33～35 行），之后 WalletOps 自己再锁同一钱包行：见 RELOCK。
+      new Level("出金单", Set.of("fund_tx")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
-      new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend")),
+      // payout_suspend：第 4 批 B4-6 的待付款挂起原因表（技术方案 5.5 续第 20～23 行，任务书写死的表名），和审批阶段的 approval_suspend 同一层"挂起原因行"
+      new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend", "payout_suspend")),
       new Level("提醒邮箱", Set.of("alert_recipient")),
       new Level("MT5 登录号池", Set.of("mt_login_pool")));
 
@@ -164,7 +173,24 @@ final class LockOrder {
       "app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins", "超管集合",
       "app.crm.admin.auth.StaffAuthRepo#lockSuperAdminRows", "超管集合",
       "app.crm.admin.auth.StaffAuthRepo#byIdForUpdate", "员工行",
-      "app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行");
+      "app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行",
+      // fund_tx 有「资金单」「出金单」两层以后（第 4 批 Q1 A），第 3 批划转 / 互转锁 fund_tx 的三处登记「资金单」，顺序和以前一样（资金单 → 钱包）
+      "app.crm.funds.transfer.TransferService#claim", "资金单",
+      "app.crm.funds.transfer.TransferService#lock", "资金单",
+      "app.crm.funds.transfer.AccountTransferService#lock", "资金单");
+
+  /**
+   * 同一事务里可以"再锁一次已经锁过的层"的加锁点：方法（类的二进制名#方法名）→ 层名（Amos 2026-12-18 定第 4 批 Q1 A：锁顺序检查放过"同一行重锁"）。
+   * 只在<b>本事务已经锁过这一层</b>、而且先锁的那一刻调用链上每个多实现调用（接口的几个实现）选的实现现在也都选着时放过
+   * （出金处理器的 {@code lockSubject} 锁了钱包，只放过出金处理器自己的 {@code onRejected} 里再锁；没锁过、或是别的处理器里第一次锁，照报规则 1）；别的加锁点照旧，"锁过审批单再锁业务单"之类仍报（{@code ApprovalTypeHandler} 传结果的写法不变）。
+   * <ul>
+   *   <li>{@code WalletOpsImpl#lock}：契约 A 第 2 条，WalletOps 每个函数自己 {@code FOR UPDATE} 锁钱包行、接口不能改；出金按技术方案先锁钱包行再锁出金单、审批单，
+   *       之后 {@code unfreeze / settleFrozen} 再锁的是本事务已锁着的同一钱包行（InnoDB 同一事务重复加 X 锁不等待，不会因此死锁）。
+   *       调用方必须先锁同一行（同一客户同一种钱包），这一点静态查不到，靠审查和每个方向的真并发用例。</li>
+   * </ul>
+   */
+  static final Map<String, String> RELOCK = Map.of(
+      "app.crm.funds.internal.WalletOpsImpl#lock", "钱包");
 
   /**
    * 看不到调用链的事务入口：方法（类的二进制名#方法名）→ 原因。
@@ -173,9 +199,14 @@ final class LockOrder {
    */
   static final Map<String, String> EXTRA_ENTRIES = Map.of();
 
-  record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries) {
+  record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock) {
+    /** 不带 RELOCK 的登记表（反例用；生产用 {@link #production}） */
+    Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries) {
+      this(order, sites, extraEntries, Map.of());
+    }
+
     static Registry production() {
-      return new Registry(ORDER, SITES, EXTRA_ENTRIES);
+      return new Registry(ORDER, SITES, EXTRA_ENTRIES, RELOCK);
     }
 
     String orderText() {
@@ -259,8 +290,15 @@ final class LockOrder {
   /** 加锁点：所在方法、位置、SQL；解析出的层（-1 = 有问题，problem 写原因） */
   private record Site(String method, String where, String sql, int level, String table) {}
 
-  /** 走到某处时锁到的最高层，以及在哪儿锁的 */
-  private record State(int level, String where) {}
+  /**
+   * 走到某处时锁到的最高层、在哪儿锁的，以及本事务里锁过的层（给 {@link #RELOCK} 用）：每一项是"层号@分派选择"，分派选择是锁的那一刻调用链上
+   * 每个多实现调用选了哪个实现（{@code 接口=实现类}，排好序逗号连），见 {@link Walker#ctx}。
+   */
+  private record State(int level, String where, Set<String> held) {
+    String key() {
+      return level + "|" + where + "|" + String.join(";", new java.util.TreeSet<>(held));
+    }
+  }
 
   /** 走的时候一个函数式参数的值：lambda（MInfo，带它定义时所在方法的参数值 env）或方法引用（ExecutableElement） */
   private record Bound(Object fn, Map<VariableElement, List<Bound>> env) {}
@@ -367,6 +405,10 @@ final class LockOrder {
     }
     for (String k : reg.extraEntries().keySet()) {
       if (!usedExtra.contains(k)) problems.add(R_STALE + "：EXTRA_ENTRIES 里的 " + k + " 不是生产代码里的方法");
+    }
+    for (Map.Entry<String, String> k : reg.relock().entrySet()) {
+      boolean found = sites.values().stream().anyMatch(x -> x.method().equals(k.getKey()) && x.level() >= 0 && reg.order().get(x.level()).name().equals(k.getValue()));
+      if (!found) problems.add(R_STALE + "：RELOCK 里的 " + k.getKey() + " 没有锁「" + k.getValue() + "」这一层的加锁读");
     }
     return new Result(problems, sites.size(), entries);
   }
@@ -936,6 +978,8 @@ final class LockOrder {
     final Map<Object, Integer> ids = new IdentityHashMap<>();
     final Map<VariableElement, Object> localFns;
     final TypeMirror mapType;
+    /** 当前调用链上每个多实现调用选的实现（{@code 接口或父类=实现类}）：只给 RELOCK 判"同一组分派"用，也进 memo 的键 */
+    final List<String> ctx = new ArrayList<>();
 
     Walker(Map<ExecutableElement, MInfo> methods, Map<String, List<MInfo>> byName, Elements elements, Types types, Map<Event, Site> sites, Registry reg,
         List<String> problems, Set<VariableElement> usedParams, Map<VariableElement, Object> localFns) {
@@ -985,13 +1029,17 @@ final class LockOrder {
     static State max(State a, State b) {
       if (a == null) return b;
       if (b == null) return a;
-      return b.level() > a.level() ? b : a;
+      State hi = b.level() > a.level() ? b : a;
+      if (a.held().containsAll(b.held())) return a.held().equals(hi.held()) ? hi : new State(hi.level(), hi.where(), a.held());
+      Set<String> held = new HashSet<>(a.held());
+      held.addAll(b.held());
+      return new State(hi.level(), hi.where(), Set.copyOf(held));
     }
 
     /** 走一个方法 / lambda 体 / 循环体：in 是进来时锁到的最高层，inTx 是不是在事务里，env 是函数式参数的值 */
     State walk(MInfo m, State in, boolean inTx, Map<VariableElement, List<Bound>> env, Deque<MInfo> stack, MInfo entry) {
       if (stack.contains(m)) return in;
-      String mk = id(m) + "@" + (in == null ? "-" : in.level() + "|" + in.where()) + "@" + inTx + "@" + sig(env);
+      String mk = id(m) + "@" + (in == null ? "-" : in.key()) + "@" + String.join(",", ctx) + "@" + inTx + "@" + sig(env);
       if (memo.containsKey(mk)) return memo.get(mk);
       stack.push(m);
       State s = in;
@@ -1022,6 +1070,12 @@ final class LockOrder {
       Site site = sites.get(e);
       reached.add(e);
       if (site == null || site.level() < 0) return s;
+      // RELOCK（Amos 2026-12-18 第 4 批 Q1 A）：登记的加锁点再锁本事务已经锁过的那一层，不报、不改状态。
+      // "已经锁过"要在同一组分派选择下：先锁时选的每个实现，现在也选着（出金处理器 lockSubject 锁了钱包，只放过出金处理器自己 onRejected 里的再锁，
+      // 别的处理器 onApproved 里第一次锁钱包照报）
+      if (s != null && site.level() < s.level() && reg.order().get(site.level()).name().equals(reg.relock().get(site.method())) && heldHere(s, site.level())) {
+        return s;
+      }
       if (s != null && site.level() < s.level()) {
         String k = s.where() + "|" + site.where();
         if (reported.add(k)) {
@@ -1031,7 +1085,21 @@ final class LockOrder {
               + "），后锁「" + lo.name() + "」" + site.table() + "（" + site.where() + "）");
         }
       }
-      return s == null || site.level() > s.level() ? new State(site.level(), site.where()) : s;
+      Set<String> held = new HashSet<>(s == null ? Set.of() : s.held());
+      held.add(site.level() + "@" + String.join(",", new java.util.TreeSet<>(ctx)));
+      return s == null || site.level() > s.level() ? new State(site.level(), site.where(), Set.copyOf(held)) : new State(s.level(), s.where(), Set.copyOf(held));
+    }
+
+    /** 这一层在本事务里锁过，而且锁的那一刻的分派选择现在全都还选着 */
+    boolean heldHere(State s, int level) {
+      Set<String> now = new HashSet<>(ctx);
+      for (String h : s.held()) {
+        int at = h.indexOf('@');
+        if (Integer.parseInt(h.substring(0, at)) != level) continue;
+        String c = h.substring(at + 1);
+        if (c.isEmpty() || now.containsAll(List.of(c.split(",")))) return true;
+      }
+      return false;
     }
 
     /** 调生产代码里的一个方法：不在事务里调带 @Transactional 的 → 新事务（从空状态走，走完锁都放了）；没用到的函数式参数在它结束的地方展开 */
@@ -1050,8 +1118,26 @@ final class LockOrder {
     State expand(Bound b, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
       if (b.fn() instanceof MInfo body) return walk(body, s, inTx, b.env(), stack, entry);
       State r = s;
-      if (b.fn() instanceof ExecutableElement x) for (MInfo t : targets(x)) r = max(r, enter(t, s, inTx, Map.of(), stack, entry));
+      if (b.fn() instanceof ExecutableElement x) {
+        List<MInfo> ts = targets(x);
+        for (MInfo t : ts) {
+          String choice = ts.size() > 1 ? choice(x, t) : null;
+          if (choice != null) ctx.add(choice);
+          try {
+            r = max(r, enter(t, s, inTx, Map.of(), stack, entry));
+          } finally {
+            if (choice != null) ctx.remove(ctx.size() - 1);
+          }
+        }
+      }
       return r;
+    }
+
+    /** 多实现调用的一个选择：被调方法声明所在的类型 = 这个实现所在的类 */
+    static String choice(ExecutableElement declared, MInfo t) {
+      String root = declared.getEnclosingElement() instanceof TypeElement te ? te.getQualifiedName().toString() : String.valueOf(declared.getEnclosingElement());
+      String impl = t.el.getEnclosingElement() instanceof TypeElement te ? te.getQualifiedName().toString() : String.valueOf(t.el.getEnclosingElement());
+      return root + "=" + impl;
     }
 
     List<Bound> resolve(Object a, Map<VariableElement, List<Bound>> env) {
@@ -1084,7 +1170,13 @@ final class LockOrder {
           List<Bound> bs = resolve(e.args.get(i), env);
           if (!bs.isEmpty()) tenv.computeIfAbsent(p, k -> new ArrayList<>()).addAll(bs);
         }
-        best = max(best, enter(t, s, inTx, tenv, stack, entry));
+        String choice = ts.size() > 1 ? choice(e.target, t) : null;
+        if (choice != null) ctx.add(choice);
+        try {
+          best = max(best, enter(t, s, inTx, tenv, stack, entry));
+        } finally {
+          if (choice != null) ctx.remove(ctx.size() - 1);
+        }
       }
       if (ts.isEmpty() && e.txTemplate) {
         // TransactionTemplate：只执行一次；外面没有事务 → 新事务（从空状态走、走完锁都放了），有 → 并进外层
