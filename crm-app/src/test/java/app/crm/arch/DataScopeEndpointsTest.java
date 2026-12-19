@@ -123,7 +123,9 @@ class DataScopeEndpointsTest {
             "/api/admin/risk/restrictions",
             // 第 4 批 B4-3 派工前我方登记（2026-12-19，路径照第 4 批任务书（四），@DataScoped）：调账单（主钱包）列表。
             // 外包实现之前这条接口不存在、这里是红的，放在不合并的登记分支 claude/dev-crm-b4-3-register-red，外包 merge 进自己的分支
-            "/api/admin/funds/adjustments");
+            "/api/admin/funds/adjustments",
+            // 第 4 批 B4-3 同批实现的入金回调待财务列表（AC-04-07；外包交付时自己加在这里，我方 2026-12-19 补登进登记分支；ZJ-03，@DataScoped）
+            "/api/admin/funds/deposit-exceptions");
   }
 
   @Test
