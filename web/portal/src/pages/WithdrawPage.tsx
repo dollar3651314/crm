@@ -32,6 +32,8 @@ interface Quote {
 }
 
 const CHAINS = ['TRC20', 'ERC20', 'BSC'];
+/** 提交后等后端确认的上限；超时不能当失败让客户再提一笔（AC-05-08）。 */
+const SUBMIT_TIMEOUT_MS = 10_000;
 
 function newRequestId(): string {
   try {
@@ -118,19 +120,28 @@ export function WithdrawPage() {
     if (quote && amount > Number(quote.available)) return setNotice({ kind: 'error', text: t('wd.overAvailable', { available: money(quote.available) }) });
     if (!code.trim()) return setNotice({ kind: 'error', text: t('wd.needCode') });
     setBusy(true);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), SUBMIT_TIMEOUT_MS);
     try {
       const r = await api<Row>('/api/portal/withdrawals', {
         chain, address: address.trim(), amount: amount.toFixed(2), code: code.trim(), requestId,
-      });
+      }, { signal: controller.signal });
       setNotice({ kind: 'warn', text: r.status === 'DONE' ? t('wd.done') : t('wd.processing') });
       setAmount(null);
       setCode('');
       setRequestId(newRequestId());
       loadHistory();
     } catch (e: unknown) {
-      if (e instanceof ApiError && e.code === 'REQUEST_ID_USED') setRequestId(newRequestId());
-      setNotice({ kind: 'error', text: errorText(t, e) });
+      if (controller.signal.aborted || !(e instanceof ApiError)) {
+        // 响应超时 / 网络断：保留同一请求编号，提示结果不明；刷新后记录里按编号查真实状态，绝不自动再提交一笔。
+        setNotice({ kind: 'warn', text: t('wd.unknown') });
+        loadHistory();
+      } else {
+        if (e.code === 'REQUEST_ID_USED') setRequestId(newRequestId());
+        setNotice({ kind: 'error', text: errorText(t, e) });
+      }
     } finally {
+      window.clearTimeout(timeout);
       setBusy(false);
     }
   };
@@ -189,6 +200,9 @@ export function WithdrawPage() {
       </Card>
 
       <h2>{t('wd.history')}</h2>
+      {rows.some((r) => r.status === 'PAYOUT_UNKNOWN') && (
+        <Alert type="warning" showIcon message={t('wd.unknown')} data-testid="wd-unknown" />
+      )}
       {historyError && <Alert type="error" showIcon message={historyError} />}
       {rows.length === 0 ? <p className="hint">{t('wd.empty')}</p> : (
         <div className="tr-list">

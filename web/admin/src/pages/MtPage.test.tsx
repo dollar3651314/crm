@@ -260,7 +260,7 @@ test('开户单"查 MT5"：只查不重发，查不到时写还是什么状态�
 });
 
 test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原因、勾确认，发 {paused: true, reason}，行里写访客看到的原因；关开户发 {paused: true, reason}；打开发 {paused: false, reason}；入金一行关/开发 {enabled, reason}，关后行里写入金原因；没有 XT-05 显示没有权限', async () => {
-  const st = { register: { paused: false, reason: '' }, open: { paused: false }, deposit: { enabled: true, reason: '', chains: ['TRC20', 'ERC20', 'BSC'] } };
+  const st = { register: { paused: false, reason: '' }, open: { paused: false }, deposit: { enabled: true, reason: '', chains: ['TRC20', 'ERC20', 'BSC'] }, withdraw: { enabled: true, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3 } };
   const f = loggedIn({
     '/api/admin/register/switch': (init) => {
       if (init?.method === 'POST') {
@@ -279,6 +279,13 @@ test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原�
         st.deposit = { ...st.deposit, enabled: b.enabled, reason: b.enabled ? '' : b.reason };
       }
       return json(st.deposit);
+    },
+    '/api/admin/settings/withdraw': (init) => {
+      if (init?.method === 'PUT') {
+        const b = JSON.parse(String(init.body)) as { enabled: boolean; reason: string };
+        st.withdraw = { ...st.withdraw, enabled: b.enabled };
+      }
+      return json(st.withdraw);
     },
   }, { ...ME, perms: ['XT-05'] });
   const { unmount } = renderAt('/settings');

@@ -44,6 +44,8 @@ public enum TemplateKey {
   CUST_WITHDRAW_SUBMITTED("CUST_WITHDRAW_SUBMITTED", Audience.CUSTOMER, "客户：出金申请已提交", "Customer: withdrawal submitted", List.of("amount"), List.of()),
   CUST_WITHDRAW_REJECTED("CUST_WITHDRAW_REJECTED", Audience.CUSTOMER, "客户：出金未通过", "Customer: withdrawal rejected", List.of("amount", "reason"), List.of()),
   CUST_WITHDRAW_COMPLETED("CUST_WITHDRAW_COMPLETED", Audience.CUSTOMER, "客户：出金完成", "Customer: withdrawal completed", List.of("amount", "chain", "addressMasked"), List.of()),
+  LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
+      List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
       List.of("operator", "action", "category", "email"), List.of());
@@ -121,6 +123,7 @@ public enum TemplateKey {
       Map.entry("staffId", List.of("42", "42")),
       Map.entry("email", List.of("z***@example.test", "z***@example.test")),
       Map.entry("category", List.of("MT5 异常", "MT5 anomaly")),
+      Map.entry("service", List.of("Redis 固定窗口", "Redis fixed window")),
       Map.entry("action", List.of("添加", "added")),
       Map.entry("reason", List.of("新同事入职", "New hire")),
       Map.entry("fromRole", List.of("客服", "Support")),

@@ -483,9 +483,10 @@
     "status": {
       "PENDING": "Pending review",
       "PAYING": "Payment processing",
-      "PAYOUT_UNKNOWN": "Payment status unknown",
+      "PAYOUT_UNKNOWN": "Result unknown",
       "DONE": "Completed",
       "FAILED": "Rejected"
-    }
+    },
+    "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."
   }
 }

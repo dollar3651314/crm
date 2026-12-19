@@ -18,8 +18,9 @@ export class ApiError extends Error {
 export const UNAUTHORIZED_EVENT = 'crm-portal:unauthorized';
 
 /** 调门户接口：有 body 就 POST JSON；会话在 HttpOnly Cookie 里，页面拿不到令牌 */
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+export async function api<T>(path: string, body?: unknown, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    ...init,
     method: body === undefined ? 'GET' : 'POST',
     credentials: 'same-origin',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
