@@ -113,7 +113,7 @@ public class AdjustmentService implements AdjustmentOps {
         .source(src).reason(why).actor(actor).txNo(txNo);
     String summary = customer.name() + " · " + (ADD.equals(dir) ? "+" : "-") + amt.setScale(2).toPlainString() + " · " + why;
     if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
-    String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\"}";
+    String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\",\"customerId\":" + customerId + "}";
     final String summaryFinal = summary;
     return tx.execute(s -> {
       FundTx fund = funds.createInTx(cmd);
@@ -212,13 +212,18 @@ public class AdjustmentService implements AdjustmentOps {
     return out;
   }
 
-  /** 审批锁业务单：先复用 TransferService 的已登记加锁点，再用一条 SELECT … FOR UPDATE 拿调账全量字段。 */
-  AdjustmentRepo.Detail lockDetail(long fundTxId) {
-    if (transfers.lock(fundTxId) == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
-    AdjustmentRepo.Detail d = repo.lockDetail(fundTxId);
-    if (d == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
-    return d;
+  /** 审批锁业务单：只用 TransferService 的已登记加锁点；锁到的那一行直接转成调账详情，锁后不再普通读。 */
+  Locked lockDetail(long fundTxId) {
+    FundTx f = transfers.lock(fundTxId);
+    if (f == null || f.type() != FundTxType.ADJUSTMENT) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
+    AdjustmentRepo.Detail d = new AdjustmentRepo.Detail(f.id(), f.customerId(), f.amount(), f.status().name(), f.txNo(),
+        f.reason(), f.source(), f.adjDirection(), f.reconDiffId(), f.actualAmount(), f.debtAmount(), f.initiatedBy(),
+        f.reviewedBy());
+    return new Locked(f, d);
   }
+
+  /** lockSubject 锁到的那一行 + 由它转出来的调账详情；onApproved / onRejected / onWithdrawn 都只用这一份。 */
+  record Locked(FundTx fund, AdjustmentRepo.Detail detail) {}
 
   static AdjustmentRepo.FundRow fundRow(AdjustmentRepo.Detail d) {
     return new AdjustmentRepo.FundRow(d.fundTxId(), d.customerId(), d.amount(), d.status(), d.txNo(), d.reason(), d.source());
@@ -232,7 +237,7 @@ public class AdjustmentService implements AdjustmentOps {
   }
 
   /** 审批通过：wallet 操作 + 资金单完成 + 差异已处理 + 客户 E-18；同一事务。 */
-  void approved(AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, long reviewerId, String reviewerName) {
+  void approved(FundTx fund, AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, long reviewerId, String reviewerName) {
     if (!"PENDING".equals(row.status())) throw new BizException(409, ADJUSTMENT_STATE, "这张调账单不在待审批状态");
     WalletOps.State state;
     BigDecimal actual;
@@ -248,23 +253,23 @@ public class AdjustmentService implements AdjustmentOps {
       state = wallet.debit(row.customerId(), Wallets.MAIN, row.amount(), row.id());
       actual = row.amount();
     }
-    funds.transition(row.id(), app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
+    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
     repo.result(row.id(), actual, debt, reviewerId);
     if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id());
     notice(row.customerId(), d, actual, debt, state);
   }
 
-  void rejected(AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {
+  void rejected(FundTx fund, AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {
     if (!"PENDING".equals(row.status())) return;
-    funds.transition(row.id(), app.crm.funds.api.FundTxStatus.REJECTED, Audit.Actor.staff(reviewerId, reviewerName),
+    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.REJECTED, Audit.Actor.staff(reviewerId, reviewerName),
         "调账驳回：" + reason);
     repo.reviewed(row.id(), reviewerId);
     reconDiffs.reopenAdjustment(row.id());
   }
 
-  void withdrawn(AdjustmentRepo.FundRow row) {
+  void withdrawn(FundTx fund, AdjustmentRepo.FundRow row) {
     if (!"PENDING".equals(row.status())) return;
-    funds.transition(row.id(), app.crm.funds.api.FundTxStatus.WITHDRAWN, Audit.Actor.system(), "发起人撤回调账");
+    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.WITHDRAWN, Audit.Actor.system(), "发起人撤回调账");
     reconDiffs.reopenAdjustment(row.id());
   }
 

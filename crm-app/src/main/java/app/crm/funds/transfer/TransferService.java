@@ -17,6 +17,7 @@ import app.crm.funds.api.FundTxStatus;
 import app.crm.funds.api.FundTxType;
 import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
+import app.crm.funds.internal.FundTxServiceImpl;
 import app.crm.mtsync.api.GatewayResult;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.mtsync.api.MtSync;
@@ -347,10 +348,11 @@ public class TransferService {
     return null;
   }
 
-  /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。 */
+  /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。锁到的那一行直接映射成 FundTx，锁后不再普通读。 */
   public FundTx lock(long id) {
-    List<Long> rows = jdbc.queryForList("SELECT id FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", Long.class, id);
-    return rows.isEmpty() ? null : funds.byId(id);
+    List<FundTx> rows = jdbc.query("SELECT " + FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
+        FundTxServiceImpl::mapRow, id);
+    return rows.isEmpty() ? null : rows.get(0);
   }
 
   private void requireOwned(long customerId, long login) {

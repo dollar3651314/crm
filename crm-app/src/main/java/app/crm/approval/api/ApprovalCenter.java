@@ -544,7 +544,7 @@ public class ApprovalCenter {
       for (Suspend s : repo.activeSuspendsForUpdate(id)) repo.removeSuspend(s.id(), byName, now);
     }
     if (!repo.withdraw(id, a.status(), now)) throw stateChanged();
-    l.k().handler().onWithdrawn(a);
+    l.k().handler().onWithdrawn(a, l.subject());
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "撤回", Map.of("status", a.status()),
         Map.of("status", Approval.WITHDRAWN), null, ip, null, false));
     events.publishEvent(finished(l.k(), a, Approval.WITHDRAWN, null, null));

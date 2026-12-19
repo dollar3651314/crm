@@ -73,6 +73,24 @@ import javax.tools.ToolProvider;
  *   <li>{@link #R_COMPILE}</li>
  * </ol>
  *
+ * <p><b>加锁前后的普通读</b>（规则 8～11；外包 B4-1 第 2 轮契约 C-4 偶发 409、B4-3 第 1 轮调账处理器，同类第 2 次，C165 ③ 改机器检查）：
+ * MySQL 默认可重复读，事务里<b>第一次普通读</b>（不带 FOR UPDATE / SHARE 的 SELECT，读到了表）就定下快照，之后的普通读都读这个快照，
+ * 哪怕中间用 FOR UPDATE 锁住了那一行（加锁读本身总读最新的、不定快照）。所以沿同一条调用链再记：
+ * <ul>
+ *   <li>本事务的快照定下了没有（第一处普通读在哪儿）；</li>
+ *   <li>快照定下<b>之后</b>才加锁的表：之后再普通读它 → {@link #R_SNAPSHOT}。快照定下之前就锁好的不报（第一次普通读在加锁之后，快照晚于加锁，B4-1 修好后的写法）；</li>
+ *   <li>普通读过的表：之后再对它加锁读 → {@link #R_PEEK}（普通读那一份是加锁前的旧值）；</li>
+ *   <li>在 {@link Registry#subjectLockers}（{@code ApprovalTypeHandler#lockSubject}）的实现及它调到的方法里的普通读 → {@link #R_SUBJECT}；</li>
+ *   <li>只拿不可变字段（客户号、类型码……）的普通读：在 {@link #PLAIN_READ_OK} 按"调用方法 → 被调方法"登记、写明原因，这次调用里的普通读不报规则 8～10
+ *       （照样定快照）；每一条都要用得到 → {@link #R_READ_OK}。</li>
+ *   <li>staging 9443546 上已有的违反冻结在 {@link PlainReadBaseline}（键不带行号、不带入口：规则 + 锁 / 读所在的方法），只减不增 → {@link #R_BASELINE}。</li>
+ * </ul>
+ * 普通读认的是方法里的 SQL 字符串（字面量、拼接、常量），首个词是 SELECT / WITH、没有加锁关键字、读到至少一张表；读到的表用 JSqlParser 找（含子查询、JOIN），
+ * 解析不了的按 FROM / JOIN 后面的词认。规则 8～11 的结果放在 {@link Result#plainReads}，和锁顺序的 {@link Result#problems} 分开。
+ * <b>查不到 / 宁可多报的</b>：本事务自己 UPDATE 过的行再普通读（读到的是自己改的最新值）也按规则 8 报；按表比、不按行比；
+ * ORM、{@code StringBuilder} 拼的 SQL、别的文件里的非常量 SQL 看不到；普通读的结果在 Java 里传来传去（加锁后还在用加锁前读到的对象）只在
+ * "同一张表又加锁"时由规则 9 抓到；{@code REQUIRES_NEW} 按并进外层事务算。
+ *
  * <p><b>怎么走调用链</b>（PR #24 联合审查 🟡1 后补的四样、PR #25 联合审查 🟡1 / 🟢2 / 🟢3 补的三样标了 ★，每样有只违反一条规则的反例和不该报的用例，LockOrderTest）：
  * <ul>
  *   <li>方法体里的调用、{@code new}、加锁读按在源码里<b>结束的位置</b>排先后（参数先于调用本身，{@code a().b()} 里 a 先于 b）；
@@ -133,6 +151,18 @@ final class LockOrder {
       + "框架调起来、看不到调用链的（反射、@Async、定时任务……），在 EXTRA_ENTRIES 登记入口";
   static final String R_STALE = "规则 6（登记表有效）：SITES、EXTRA_ENTRIES、RELOCK 每一条都要用得到，层名要在全局锁顺序里";
   static final String R_COMPILE = "规则 7（解析完整）：被检代码要能完整编译解析（类路径不全时检查会漏，宁可报错）";
+  static final String R_SNAPSHOT = "规则 8（加锁后不用普通读）：MySQL 可重复读下，事务里第一次普通读就定下快照；快照定下之后才加锁的表，再用普通读读它，"
+      + "读到的是快照里的旧行（不是刚锁住的最新行；契约 C-4 偶发 409 的原因）。改法：要用的字段从加锁读（FOR UPDATE）返回的那一行拿、往下传；"
+      + "或者把加锁前的普通读挪到事务外 / 删掉，让加锁排在本事务第一次普通读之前";
+  static final String R_PEEK = "规则 9（加锁前的普通读不能当最新）：同一事务里先普通读一张表、再对它加锁读，普通读拿到的是加锁前的旧值，还把快照定在了加锁之前。"
+      + "改法：删掉这次普通读，状态等会变的字段一律用加锁读的结果；只拿不可变字段（客户号、类型码）的，在 LockOrder.PLAIN_READ_OK 登记「调用方法 → 被调方法」和原因";
+  static final String R_SUBJECT = "规则 10（审批处理器锁业务单只用加锁读）：ApprovalTypeHandler#lockSubject 及它调到的方法里不许用普通读拿业务单——"
+      + "审批中心调它之前已经普通读过审批单（ApprovalCenter#lock 的 peek），快照早定了，这里的普通读全是旧快照。"
+      + "改法：业务单用 FOR UPDATE 加锁读拿最新行（照出金处理器 WithdrawalRepo#lockForUpdate），把它作为 subject 返回给 onApproved / onRejected；"
+      + "只拿不可变字段的普通读在 LockOrder.PLAIN_READ_OK 登记「调用方法 → 被调方法」和原因";
+  static final String R_BASELINE = "规则 12（存量名单只减不增）：PlainReadBaseline 只收 staging 9443546 上已有的规则 8～10 违反（Amos 2026-12-19 定：检查先上线，存量冻结，"
+      + "第 8 批后的优化列表处理阶段再修）。不在名单里的新违反照报，新代码按规则 8～10 的改法改好，不许往名单里加；名单里已经不再命中的条目要删掉";
+  static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
   record Level(String name, Set<String> tables) {}
@@ -202,14 +232,38 @@ final class LockOrder {
    */
   static final Map<String, String> EXTRA_ENTRIES = Map.of();
 
-  record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock) {
+  /** 审批处理器"锁业务单"的接口方法（类的二进制名#方法名）：生产代码里每个实现及它调到的方法按规则 10 查普通读 */
+  static final Set<String> SUBJECT_LOCKERS = Set.of("app.crm.approval.api.ApprovalTypeHandler#lockSubject");
+
+  /**
+   * 只拿不可变字段的普通读（规则 9、10、8 不报；照样定快照）："调用方法 → 被调方法"（类的二进制名#方法名，被调方法写声明它的类或实现类都认）→ 原因。
+   * 只许登记读不可变字段（客户号、类型码、发起人、关联单号）的调用；读状态、金额等会变的字段不许登记，要改成加锁读。
+   */
+  static final Map<String, String> PLAIN_READ_OK = Map.of(
+      "app.crm.approval.api.ApprovalCenter#lock → app.crm.approval.internal.ApprovalRepo#peek",
+      "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
+      "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
+      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行");
+
+  record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
+      Set<String> subjectLockers, Map<String, String> plainReadOk, Map<String, String> plainReadBaseline) {
+    Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
+        Set<String> subjectLockers, Map<String, String> plainReadOk) {
+      this(order, sites, extraEntries, relock, subjectLockers, plainReadOk, Map.of());
+    }
+
     /** 不带 RELOCK 的登记表（反例用；生产用 {@link #production}） */
     Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries) {
       this(order, sites, extraEntries, Map.of());
     }
 
+    /** 不带普通读登记的（锁顺序反例用） */
+    Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock) {
+      this(order, sites, extraEntries, relock, SUBJECT_LOCKERS, Map.of());
+    }
+
     static Registry production() {
-      return new Registry(ORDER, SITES, EXTRA_ENTRIES, RELOCK);
+      return new Registry(ORDER, SITES, EXTRA_ENTRIES, RELOCK, SUBJECT_LOCKERS, PLAIN_READ_OK, PlainReadBaseline.ENTRIES);
     }
 
     String orderText() {
@@ -219,8 +273,12 @@ final class LockOrder {
     }
   }
 
-  /** 分析结果：违规（每条一行）、扫到的加锁点数、入口数 */
-  record Result(List<String> problems, int lockSites, int entries) {}
+  /** 分析结果：锁顺序违规（规则 1～7，每条一行）、扫到的加锁点数、入口数；加锁前后普通读的违规（规则 8～11）、扫到的普通读数 */
+  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites) {
+    Result(List<String> problems, int lockSites, int entries) {
+      this(problems, lockSites, entries, List.of(), 0);
+    }
+  }
 
   // ------------------------------------------------------------------ 内部结构
 
@@ -234,7 +292,9 @@ final class LockOrder {
     /** 循环体（走两遍） */
     LOOP,
     /** 不是参数的 lambda：按出现的位置执行一次 */
-    INLINE
+    INLINE,
+    /** 普通读（不加锁的 SELECT，读到的表在 tables） */
+    READ
   }
 
   /**
@@ -246,6 +306,7 @@ final class LockOrder {
     final long pos;
     final String where;
     String sql;
+    Set<String> tables = Set.of();
     ExecutableElement target;
     List<Object> args = List.of();
     boolean txTemplate;
@@ -297,9 +358,18 @@ final class LockOrder {
    * 走到某处时锁到的最高层、在哪儿锁的，以及本事务里锁过的层（给 {@link #RELOCK} 用）：每一项是"层号@分派选择"，分派选择是锁的那一刻调用链上
    * 每个多实现调用选了哪个实现（{@code 接口=实现类}，排好序逗号连），见 {@link Walker#ctx}。
    */
-  private record State(int level, String where, Set<String> held) {
+  private record State(int level, String where, Set<String> held, String snap, Map<String, String> locked, Map<String, String> read) {
+    State(int level, String where, Set<String> held) {
+      this(level, where, held, null, Map.of(), Map.of());
+    }
+
+    /** 换锁到的层，普通读的记录照带 */
+    State at(int level, String where, Set<String> held) {
+      return new State(level, where, held, snap, locked, read);
+    }
+
     String key() {
-      return level + "|" + where + "|" + String.join(";", new java.util.TreeSet<>(held));
+      return level + "|" + where + "|" + String.join(";", new java.util.TreeSet<>(held)) + "|" + snap + "|" + new java.util.TreeMap<>(locked) + "|" + new java.util.TreeMap<>(read);
     }
   }
 
@@ -413,7 +483,17 @@ final class LockOrder {
       boolean found = sites.values().stream().anyMatch(x -> x.method().equals(k.getKey()) && x.level() >= 0 && reg.order().get(x.level()).name().equals(k.getValue()));
       if (!found) problems.add(R_STALE + "：RELOCK 里的 " + k.getKey() + " 没有锁「" + k.getValue() + "」这一层的加锁读");
     }
-    return new Result(problems, sites.size(), entries);
+    for (Map.Entry<String, String> k : reg.plainReadOk().entrySet()) {
+      if (!w.usedReadOk.contains(k.getKey())) w.plainReads.add(R_READ_OK + "：PLAIN_READ_OK 里的「" + k.getKey() + "」在生产代码里没有这次调用");
+      if (k.getValue() == null || k.getValue().isBlank()) w.plainReads.add(R_READ_OK + "：PLAIN_READ_OK 里的「" + k.getKey() + "」没写原因");
+    }
+    for (Map.Entry<String, String> k : reg.plainReadBaseline().entrySet()) {
+      if (!w.usedBaseline.contains(k.getKey())) w.plainReads.add(R_BASELINE + "：存量名单里的「" + k.getKey() + "」已经不再命中，从 PlainReadBaseline 删掉这一条");
+      if (!PlainReadBaseline.KINDS.contains(k.getValue())) w.plainReads.add(R_BASELINE + "：存量名单里的「" + k.getKey() + "」原因分类「" + k.getValue() + "」不是 " + PlainReadBaseline.KINDS + " 之一");
+    }
+    int reads = 0;
+    for (MInfo m : bodies) for (Event e : m.events) if (e.kind == Kind.READ) reads++;
+    return new Result(problems, sites.size(), entries, w.plainReads, reads);
   }
 
   /** 一处加锁读属于哪一层；有问题的写进 problems，返回 level = -1 */
@@ -489,6 +569,34 @@ final class LockOrder {
 
   private static String unquote(String n) {
     return n == null ? null : n.replace("`", "").replace("\"", "");
+  }
+
+  /** 是不是查询：第一个词是 SELECT，或者 WITH 开头、里面有 SELECT */
+  static boolean isSelect(String s) {
+    List<String> w = words(s);
+    if (w.isEmpty()) return false;
+    return w.get(0).equals("SELECT") || (w.get(0).equals("WITH") && w.contains("SELECT"));
+  }
+
+  /** 普通读读到的表（小写、去反引号和库名）：先用 JSqlParser（含 JOIN、子查询），解析不了的按 FROM / JOIN 后面的词认 */
+  static Set<String> readTables(String sql) {
+    Set<String> out = new java.util.TreeSet<>();
+    try {
+      net.sf.jsqlparser.statement.Statement st = net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(sql);
+      for (String t : new net.sf.jsqlparser.util.TablesNamesFinder<Void>().getTables(st)) {
+        String n = unquote(t);
+        int dot = n.lastIndexOf('.');
+        out.add((dot >= 0 ? n.substring(dot + 1) : n).toLowerCase(Locale.ROOT));
+      }
+      return out;
+    } catch (net.sf.jsqlparser.JSQLParserException | RuntimeException e) {
+      out.clear();
+    }
+    List<String> w = words(sql);
+    for (int i = 0; i + 1 < w.size(); i++) {
+      if ((w.get(i).equals("FROM") || w.get(i).equals("JOIN")) && !w.get(i + 1).equals("SELECT")) out.add(w.get(i + 1).toLowerCase(Locale.ROOT));
+    }
+    return out;
   }
 
   /** 用 JSqlParser 认这条加锁读锁的是哪张表（小写、去反引号和库名）；认不出返回 null */
@@ -881,7 +989,18 @@ final class LockOrder {
       if (p instanceof BinaryTree b && b.getKind() == Tree.Kind.PLUS) return;
       if (p instanceof ParenthesizedTree) return;
       String text = eval((ExpressionTree) node);
-      if (text == null || !isLock(text)) return;
+      if (text == null) return;
+      if (!isLock(text)) {
+        // 普通读：只认方法里的（字段里的常量在用到的地方认）
+        Set<String> tables = isSelect(text) ? readTables(text) : Set.of();
+        MInfo m = method();
+        if (tables.isEmpty() || m == NONE || m == null) return;
+        Event ev = new Event(Kind.READ, end(node), where(node));
+        ev.sql = squash(text);
+        ev.tables = tables;
+        m.events.add(ev);
+        return;
+      }
       String sql = squash(text);
       MInfo m = method();
       if (m == NONE || m == null) {
@@ -983,6 +1102,14 @@ final class LockOrder {
     final TypeMirror mapType;
     /** 当前调用链上每个多实现调用选的实现（{@code 接口或父类=实现类}）：只给 RELOCK 判"同一组分派"用，也进 memo 的键 */
     final List<String> ctx = new ArrayList<>();
+    /** 规则 8～11 的结果 */
+    final List<String> plainReads = new ArrayList<>();
+    final Set<String> usedReadOk = new HashSet<>();
+    final Set<String> usedBaseline = new HashSet<>();
+    /** 在 PLAIN_READ_OK 登记的调用里（> 0：普通读不报规则 8～10） */
+    int exempt;
+    /** 在 lockSubject 实现里（非空：哪个实现，规则 10） */
+    String subject;
 
     Walker(Map<ExecutableElement, MInfo> methods, Map<String, List<MInfo>> byName, Elements elements, Types types, Map<Event, Site> sites, Registry reg,
         List<String> problems, Set<VariableElement> usedParams, Map<VariableElement, Object> localFns) {
@@ -1033,16 +1160,106 @@ final class LockOrder {
       if (a == null) return b;
       if (b == null) return a;
       State hi = b.level() > a.level() ? b : a;
-      if (a.held().containsAll(b.held())) return a.held().equals(hi.held()) ? hi : new State(hi.level(), hi.where(), a.held());
-      Set<String> held = new HashSet<>(a.held());
-      held.addAll(b.held());
-      return new State(hi.level(), hi.where(), Set.copyOf(held));
+      Set<String> held = a.held();
+      if (!a.held().containsAll(b.held())) {
+        Set<String> h = new HashSet<>(a.held());
+        h.addAll(b.held());
+        held = Set.copyOf(h);
+      }
+      // 普通读的记录按"哪条分支走到都算"合并（宁可多报）
+      String snap = a.snap() != null ? a.snap() : b.snap();
+      return new State(hi.level(), hi.where(), held, snap, union(a.locked(), b.locked()), union(a.read(), b.read()));
+    }
+
+    static Map<String, String> union(Map<String, String> a, Map<String, String> b) {
+      if (a.keySet().containsAll(b.keySet())) return a;
+      Map<String, String> m = new HashMap<>(b);
+      m.putAll(a);
+      return Map.copyOf(m);
+    }
+
+    static Map<String, String> plus(Map<String, String> m, Set<String> keys, String where) {
+      if (m.keySet().containsAll(keys)) return m;
+      Map<String, String> r = new HashMap<>(m);
+      for (String k : keys) r.putIfAbsent(k, where);
+      return Map.copyOf(r);
+    }
+
+    /** 报错里的调用链：入口 → … → 当前方法（相邻相同的合并，最多最后 4 个） */
+    static String chain(Deque<MInfo> stack) {
+      List<String> keys = new ArrayList<>();
+      java.util.Iterator<MInfo> it = stack.descendingIterator();
+      while (it.hasNext()) {
+        String k = it.next().key;
+        if (keys.isEmpty() || !keys.get(keys.size() - 1).equals(k)) keys.add(k);
+      }
+      List<String> tail = keys.size() > 4 ? keys.subList(keys.size() - 4, keys.size()) : keys;
+      return (keys.size() > 4 ? "… → " : "") + String.join(" → ", tail);
+    }
+
+    /** 普通读：规则 8（快照定下后才锁的表再普通读）、规则 10（lockSubject 里普通读），记下读过的表和快照 */
+    State read(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
+      if (!inTx) return s;
+      State base = s == null ? new State(-1, null, Set.of()) : s;
+      String snap = base.snap() != null ? base.snap() : e.where;
+      if (exempt > 0) return new State(base.level(), base.where(), base.held(), snap, base.locked(), base.read());
+      String reader = stack.isEmpty() ? "?" : stack.peek().key;
+      if (subject != null) {
+        report("规则10 | " + subject + " → 读 " + reader + "（" + String.join("、", e.tables) + "）",
+            R_SUBJECT + "：入口 " + entry.key + "（" + entry.where + "），" + subject + " 的调用链（" + chain(stack) + "）在 " + e.where
+            + " 用普通读读 " + String.join("、", e.tables) + "：" + e.sql);
+      }
+      for (String t : e.tables) {
+        String lockedAt = find(base.locked(), t);
+        if (lockedAt != null) {
+          report("规则8 | 锁 " + method(lockedAt) + "（" + t + "）→ 读 " + reader,
+              R_SNAPSHOT + "：入口 " + entry.key + "（" + entry.where + "）里快照在 " + base.snap() + " 定下，之后在 " + at(lockedAt) + " 加锁读 " + t
+              + "，又在 " + e.where + "（" + chain(stack) + "）普通读 " + t + "：" + e.sql);
+        }
+      }
+      return new State(base.level(), base.where(), base.held(), snap, base.locked(), plus(base.read(), tagged(e.tables), reader + SEP + e.where));
+    }
+
+    /** 表名带上当前的分派选择（{@code 表@接口=实现,…}）：另一个实现里锁的 / 读的不算（审批中心对每个处理器各走一遍，互不相干） */
+    Set<String> tagged(Set<String> tables) {
+      String c = String.join(",", new java.util.TreeSet<>(ctx));
+      Set<String> out = new java.util.TreeSet<>();
+      for (String t : tables) out.add(t + "@" + c);
+      return out;
+    }
+
+    /** 记录里这张表、分派选择和现在不冲突的一处（没有返回 null）：记录时选的某个接口的实现，现在选的是另一个实现才算冲突；现在没在选的不算冲突（宁可多报） */
+    String find(Map<String, String> m, String table) {
+      Map<String, String> now = new HashMap<>();
+      for (String c : ctx) {
+        int eq = c.indexOf('=');
+        now.put(c.substring(0, eq), c.substring(eq + 1));
+      }
+      String hit = null;
+      for (Map.Entry<String, String> x : new java.util.TreeMap<>(m).entrySet()) {
+        int at = x.getKey().indexOf('@');
+        if (!x.getKey().substring(0, at).equals(table)) continue;
+        String tag = x.getKey().substring(at + 1);
+        boolean ok = true;
+        if (!tag.isEmpty()) {
+          for (String c : tag.split(",")) {
+            int eq = c.indexOf('=');
+            String cur = now.get(c.substring(0, eq));
+            if (cur != null && !cur.equals(c.substring(eq + 1))) ok = false;
+          }
+        }
+        if (ok) {
+          hit = x.getValue();
+          break;
+        }
+      }
+      return hit;
     }
 
     /** 走一个方法 / lambda 体 / 循环体：in 是进来时锁到的最高层，inTx 是不是在事务里，env 是函数式参数的值 */
     State walk(MInfo m, State in, boolean inTx, Map<VariableElement, List<Bound>> env, Deque<MInfo> stack, MInfo entry) {
       if (stack.contains(m)) return in;
-      String mk = id(m) + "@" + (in == null ? "-" : in.key()) + "@" + String.join(",", ctx) + "@" + inTx + "@" + sig(env);
+      String mk = id(m) + "@" + (in == null ? "-" : in.key()) + "@" + String.join(",", ctx) + "@" + inTx + "@" + sig(env) + "@" + exempt + "@" + subject;
       if (memo.containsKey(mk)) return memo.get(mk);
       stack.push(m);
       State s = in;
@@ -1060,6 +1277,7 @@ final class LockOrder {
             s = walk(e.body, first, inTx, env, stack, entry);
           }
           case INLINE -> s = expand(new Bound(e.body, env), s, inTx, stack, entry);
+          case READ -> s = read(e, s, inTx, stack, entry);
         }
       }
       stack.pop();
@@ -1072,6 +1290,7 @@ final class LockOrder {
       if (!inTx) return s;
       Site site = sites.get(e);
       reached.add(e);
+      s = trackLock(e, site, s, entry);
       if (site == null || site.level() < 0) return s;
       // RELOCK（Amos 2026-12-18 第 4 批 Q1 A）：登记的加锁点再锁本事务已经锁过的那一层，不报、不改状态。
       // "已经锁过"要在同一组分派选择下：先锁时选的每个实现，现在也选着（出金处理器 lockSubject 锁了钱包，只放过出金处理器自己 onRejected 里的再锁，
@@ -1090,7 +1309,45 @@ final class LockOrder {
       }
       Set<String> held = new HashSet<>(s == null ? Set.of() : s.held());
       held.add(site.level() + "@" + String.join(",", new java.util.TreeSet<>(ctx)));
-      return s == null || site.level() > s.level() ? new State(site.level(), site.where(), Set.copyOf(held)) : new State(s.level(), s.where(), Set.copyOf(held));
+      if (s == null) return new State(site.level(), site.where(), Set.copyOf(held));
+      return site.level() > s.level() ? s.at(site.level(), site.where(), Set.copyOf(held)) : s.at(s.level(), s.where(), Set.copyOf(held));
+    }
+
+    /** 加锁读：规则 9（先普通读过这张表），快照已定的记进"快照后才锁的表" */
+    State trackLock(Event e, Site site, State s, MInfo entry) {
+      String t = site == null ? null : site.table();
+      if (t == null || s == null) return s;
+      String readAt = find(s.read(), t);
+      if (readAt != null) {
+        report("规则9 | 读 " + method(readAt) + " → 锁 " + site.method() + "（" + t + "）",
+            R_PEEK + "：入口 " + entry.key + "（" + entry.where + "）里先在 " + at(readAt) + "（" + method(readAt) + "）普通读 " + t + "，后在 " + e.where + "（" + site.method() + "）加锁读 " + t);
+      }
+      if (s.snap() == null) return s;
+      return new State(s.level(), s.where(), s.held(), s.snap(), plus(s.locked(), tagged(Set.of(t)), site.method() + SEP + e.where), s.read());
+    }
+
+    /** 记录里的值是"方法 + SEP + 文件:行" */
+    static final String SEP = "\u0001";
+
+    static String method(String v) {
+      return v.substring(0, v.indexOf(SEP));
+    }
+
+    static String at(String v) {
+      return v.substring(v.indexOf(SEP) + 1);
+    }
+
+    /**
+     * 报一条规则 8～10 的违反：键是"规则 + 锁 / 读所在的方法"（不带行号，挪行不影响；也不带入口——调用链按状态记忆，同一段链从哪个入口先走到
+     * 才算在哪个入口名下，别处加代码会换入口，键要稳定），在存量名单里的不报、记下用到了；不在的报，报错里带上入口和键。
+     */
+    void report(String key, String msg) {
+      if (!reported.add(key)) return;
+      if (reg.plainReadBaseline().containsKey(key)) {
+        usedBaseline.add(key);
+        return;
+      }
+      plainReads.add(msg + "（存量名单键：" + key + "）");
     }
 
     /** 这一层在本事务里锁过，而且锁的那一刻的分派选择现在全都还选着 */
@@ -1175,10 +1432,22 @@ final class LockOrder {
         }
         String choice = ts.size() > 1 ? choice(e.target, t) : null;
         if (choice != null) ctx.add(choice);
+        String caller = stack.isEmpty() ? "" : stack.peek().key;
+        String declared = key(elements, e.target);
+        String ok = null;
+        for (String k : List.of(caller + " → " + declared, caller + " → " + t.key)) if (reg.plainReadOk().containsKey(k)) ok = k;
+        if (ok != null) {
+          usedReadOk.add(ok);
+          exempt++;
+        }
+        String outer = subject;
+        if (subject == null && reg.subjectLockers().contains(declared)) subject = t.key;
         try {
           best = max(best, enter(t, s, inTx, tenv, stack, entry));
         } finally {
           if (choice != null) ctx.remove(ctx.size() - 1);
+          if (ok != null) exempt--;
+          subject = outer;
         }
       }
       if (ts.isEmpty() && e.txTemplate) {
