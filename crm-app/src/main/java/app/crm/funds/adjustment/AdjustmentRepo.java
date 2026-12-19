@@ -51,6 +51,16 @@ class AdjustmentRepo {
             rs.getBigDecimal(11), rs.getObject(12, Long.class), rs.getObject(13, Long.class)), id);
     return rows.isEmpty() ? null : rows.get(0);
   }
+  /** 审批锁业务单后读：一条 SELECT … FOR UPDATE 拿全量字段，不能再做普通读（快照可能已旧）。 */
+  Detail lockDetail(long id) {
+    List<Detail> rows = jdbc.query("SELECT f.id, f.customer_id, f.amount, f.status, f.tx_no, f.reason, f.source,"
+            + " f.adj_direction, f.recon_diff_id, f.actual_amount, f.debt_amount, f.initiated_by, f.reviewed_by"
+            + " FROM fund_tx f WHERE f.id=? AND f.type='ADJUSTMENT' FOR UPDATE",
+        (rs, i) -> new Detail(rs.getLong(1), rs.getLong(2), rs.getBigDecimal(3), rs.getString(4), rs.getString(5),
+            rs.getString(6), rs.getString(7), rs.getString(8), rs.getObject(9, Long.class), rs.getBigDecimal(10),
+            rs.getBigDecimal(11), rs.getObject(12, Long.class), rs.getObject(13, Long.class)), id);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
 
   void insert(long fundTxId, String direction, String source, Long reconDiffId, long initiatedBy) {
     LocalDateTime now = ClockConfig.utc(clock);

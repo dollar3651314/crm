@@ -257,6 +257,8 @@ class FundTxDbTest {
     long c = customer();
     assertThatThrownBy(() -> service.create(NewFundTx.of(FundTxType.WITHDRAW).customer(c).amount(new BigDecimal("10.00"))))
         .isInstanceOf(BizException.class)
+        .extracting(e -> ((BizException) e).code()).isEqualTo(FundTxService.TYPE_NOT_SUPPORTED);    assertThatThrownBy(() -> service.create(NewFundTx.of(FundTxType.ADJUSTMENT).customer(c).amount(new BigDecimal("10.00"))))
+        .isInstanceOf(BizException.class)
         .extracting(e -> ((BizException) e).code()).isEqualTo(FundTxService.TYPE_NOT_SUPPORTED);
     assertThatThrownBy(() -> service.create(NewFundTx.of(FundTxType.DEPOSIT).amount(new BigDecimal("10.00"))))
         .isInstanceOf(BizException.class);

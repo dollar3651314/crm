@@ -30,15 +30,11 @@ public class AdjustmentApprovalHandler implements ApprovalTypeHandler {
   @Override
   public Object lockSubject(Approval a) {
     long id = Long.parseLong(a.refId());
-    AdjustmentRepo.Detail peek = repo.byFundTx(id);
-    if (peek == null) throw new BizException(404, "ADJUSTMENT_NOT_FOUND", "审批单对应的调账单不存在");
     // 锁顺序：调账资金单（「资金单」层）→ 钱包行 → 审批单；审批单由审批中心随后锁。
-    AdjustmentRepo.FundRow row = service.lockRow(id);
-    repo.lockWallet(peek.customerId(), Wallets.MAIN);
-    if (row == null) throw new BizException(404, "ADJUSTMENT_NOT_FOUND", "审批单对应的调账单不存在");
-    AdjustmentRepo.Detail detail = repo.byFundTx(id);
-    if (detail == null) throw new BizException(404, "ADJUSTMENT_NOT_FOUND", "审批单对应的调账单不存在");
-    return new Subject(row, detail);
+    // 状态 / 金额 / 方向 / 来源 / 差异编号全部来自加锁读，不在加锁前或加锁后做普通读。
+    AdjustmentRepo.Detail detail = service.lockDetail(id);
+    repo.lockWallet(detail.customerId(), Wallets.MAIN);
+    return new Subject(AdjustmentService.fundRow(detail), detail);
   }
 
   @Override

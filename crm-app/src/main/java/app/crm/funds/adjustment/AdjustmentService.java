@@ -212,12 +212,16 @@ public class AdjustmentService implements AdjustmentOps {
     return out;
   }
 
-  /** 审批锁业务单：钱包已由 handler 先锁，这里锁 fund_tx 行（复用 TransferService 的已登记加锁点）。 */
-  AdjustmentRepo.FundRow lockRow(long fundTxId) {
+  /** 审批锁业务单：先复用 TransferService 的已登记加锁点，再用一条 SELECT … FOR UPDATE 拿调账全量字段。 */
+  AdjustmentRepo.Detail lockDetail(long fundTxId) {
     if (transfers.lock(fundTxId) == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
-    AdjustmentRepo.FundRow row = repo.row(fundTxId);
-    if (row == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
-    return row;
+    AdjustmentRepo.Detail d = repo.lockDetail(fundTxId);
+    if (d == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
+    return d;
+  }
+
+  static AdjustmentRepo.FundRow fundRow(AdjustmentRepo.Detail d) {
+    return new AdjustmentRepo.FundRow(d.fundTxId(), d.customerId(), d.amount(), d.status(), d.txNo(), d.reason(), d.source());
   }
 
   public long approvalId(long fundTxId) {

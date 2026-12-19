@@ -279,7 +279,7 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   private static void validate(NewFundTx c, boolean inTx) {
-    if (!c.type().implemented() && !(inTx && c.type() == FundTxType.WITHDRAW)) {
+    if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT))) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }
     if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");
