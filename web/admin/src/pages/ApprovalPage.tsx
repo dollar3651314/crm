@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Descriptions, Input, Modal, Radio, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Checkbox, Descriptions, Input, Modal, Radio, Select, Skeleton, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Bidi } from '../safeText';
 import type { TFunction } from 'i18next';
@@ -593,6 +593,44 @@ function TestBox({ d, busy, onSuspend, onUnsuspend }: { d: Detail; busy: boolean
  * 审批单详情（R-16-02～R-16-09）：先领取再审，领取后 30 分钟不提交自动释放；通过 / 驳回（原因必填）/ 放弃领取；发起人可以撤回（各类型规定什么时候能撤）。
  * 不能审时写原因（别人审核中、自己发起的、已挂起……）。审批记录取自审计。各类型自己的内容（出金、KYC……）在接上那个类型的批次做。
  */
+interface WdDetail {
+  txNo: string;
+  customerNo: string;
+  customerName: string | null;
+  status: string;
+  amount: string;
+  chain: string;
+  address: string;
+  riskFlags?: string[];
+}
+
+/** 审批中心 › 出金单详情（B4-1）：客户、链、地址、金额、五项风险标记；只读，审批动作用上面通用按钮。 */
+function WithdrawalReviewBlock({ refId }: { refId: string }) {
+  const { t } = useTranslation();
+  const [d, setD] = useState<WdDetail | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api<WdDetail>(`/api/admin/funds/withdrawals/${refId}`).then(setD).catch((e: unknown) => setError(errorText(t, e)));
+  }, [refId, t]);
+  if (error) return <Alert type="error" showIcon message={error} style={{ marginTop: 12 }} />;
+  if (!d) return <Skeleton active paragraph={{ rows: 2 }} style={{ marginTop: 12 }} />;
+  const mask = d.address.length > 14 ? `${d.address.slice(0, 7)}…${d.address.slice(-6)}` : d.address;
+  return (
+    <div className="card" style={{ marginTop: 12 }} data-testid="withdraw-review">
+      <Descriptions size="small" column={{ xs: 1, md: 2 }}>
+        <Descriptions.Item label={t('funds.txNo')}>{d.txNo}</Descriptions.Item>
+        <Descriptions.Item label={t('funds.customer')}>{`${d.customerNo}${d.customerName ? ` · ${d.customerName}` : ''}`}</Descriptions.Item>
+        <Descriptions.Item label={t('funds.chain')}>{d.chain}</Descriptions.Item>
+        <Descriptions.Item label={t('funds.amount')}>{d.amount}</Descriptions.Item>
+        <Descriptions.Item label={t('funds.address')} span={2}><span title={d.address}>{mask}</span></Descriptions.Item>
+      </Descriptions>
+      <div className="chips" style={{ marginTop: 8 }}>
+        {(d.riskFlags ?? []).map((f) => <Tag key={f}>{t(`funds.risk.${f}`, { defaultValue: f })}</Tag>)}
+      </div>
+    </div>
+  );
+}
+
 export function ApprovalDetailPage() {
   const { t, i18n: i } = useTranslation();
   const me = useMe();
@@ -672,6 +710,7 @@ export function ApprovalDetailPage() {
             {d.finishedAt && <Descriptions.Item label={t('apr.finishedAt')}>{d.finishedAt}</Descriptions.Item>}
           </Descriptions>
           {d.type === 'KYC' && d.refId && <KycReviewBlock reload={kycKey} refId={d.refId} onData={setKyc} />}
+          {d.type === 'WITHDRAW' && d.refId && <WithdrawalReviewBlock refId={d.refId} />}
           {d.suspends.length > 0 && (
             <Alert
               type="warning"

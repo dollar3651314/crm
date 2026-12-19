@@ -56,10 +56,12 @@ public class PortalAuthController {
   public record ResetRequest(String email, String code, String password) {}
 
   @PostMapping("/code")
-  public Map<String, Object> code(@RequestBody CodeRequest r, HttpServletRequest req) {
+  public Map<String, Object> code(@RequestBody CodeRequest r,
+      @CookieValue(name = PortalSessions.COOKIE, required = false) String token, HttpServletRequest req) {
     String purpose = r.purpose() == null ? "register" : r.purpose();
     if ("reset".equals(purpose)) auth.sendResetCode(r.email(), ip(req));
     else if ("register".equals(purpose)) auth.sendRegisterCode(r.email(), r.country(), ip(req));
+    else if ("withdraw".equalsIgnoreCase(purpose)) auth.sendWithdrawCode(signedIn(token), ip(req));
     else throw new BizException(400, "BAD_PURPOSE", "没有这种验证码");
     return Map.of("sent", true);
   }

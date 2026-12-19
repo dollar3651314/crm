@@ -1,6 +1,7 @@
 package app.crm.payment.topup;
 
 import app.crm.common.error.BizException;
+import app.crm.payment.api.TopUpPayout;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -24,7 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>假 TopUP 在测试里校验同样的参数名和必填项（chain/customer_id），参数错会 422。
  */
 @Component
-public class TopUpClient {
+public class TopUpClient implements TopUpPayout {
   private static final Logger log = LoggerFactory.getLogger(TopUpClient.class);
   private static final Map<String, String> CHAIN = Map.of("TRC20", "tron", "ERC20", "eth", "BSC", "bsc");
 
@@ -86,6 +87,71 @@ public class TopUpClient {
       }
     }
     return null;
+  }
+
+
+  /**
+   * 第 4 批 B4-1：发付款（POST /api/v1/withdrawals）。200 以外的状态**不抛异常**，把状态码 / error.code / error.withdrawal_no 原样交给调用方：
+   * 出金要按状态记「付款中 / 付款状态不明」，不能把 TopUP 的业务错误吞成统一的 502（白名单细分在 B4-5）。
+   */
+  public TopUpPayout.PayoutResponse payout(String crmChain, String address, java.math.BigDecimal amount, String customerId,
+      String merchantRef, String idempotencyKey) {
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("kind", "payout");
+    body.put("customer_id", customerId);
+    body.put("chain", providerChain(crmChain));
+    body.put("to", address);
+    body.put("amount", amount.setScale(2).toPlainString());
+    body.put("merchant_ref", merchantRef);
+    return raw("POST", "/api/v1/withdrawals", body, idempotencyKey);
+  }
+
+  /** 第 4 批 B4-1：按 TopUP 付款编号查一笔（回调和查询走同一个 apply 函数）。 */
+  public TopUpPayout.PayoutResponse queryWithdrawal(String payoutNo) {
+    String q = java.net.URLEncoder.encode(payoutNo, java.nio.charset.StandardCharsets.UTF_8);
+    return raw("GET", "/api/v1/withdrawals?withdrawal_no=" + q, null,
+        "query-" + payoutNo + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+  }
+
+  private TopUpPayout.PayoutResponse raw(String method, String path, Map<String, ?> body, String idem) {
+    if (baseUrl.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_URL_MISSING", true);
+    if (apiKey.isEmpty() || secret.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_KEY_MISSING", true);
+    String raw = body == null ? "" : json.writeValueAsString(body);
+    String ts = String.valueOf(clock.instant().getEpochSecond());
+    String sig = TopUpSigner.signRequest(secret, ts, method, path, raw);
+    try {
+      HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path))
+          .header("Content-Type", "application/json")
+          .header("X-TopUP-Key", apiKey)
+          .header("X-TopUP-Timestamp", ts)
+          .header("X-TopUP-Signature", sig)
+          .header("Idempotency-Key", idem)
+          .timeout(Duration.ofSeconds(10));
+      HttpRequest req = "POST".equals(method) ? b.POST(HttpRequest.BodyPublishers.ofString(raw)).build() : b.GET().build();
+      HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+      JsonNode node = null;
+      try {
+        node = json.readTree(res.body() == null ? "{}" : res.body());
+      } catch (tools.jackson.core.JacksonException ignore) {
+        // 不是 JSON：按状态码处理，错误码给空
+      }
+      String err = node == null ? null : node.path("error").path("code").asString(null);
+      String no = node == null ? null : node.path("withdrawal_no").asString(null);
+      if (no == null && node != null) no = node.path("error").path("withdrawal_no").asString(null);
+      String st = node == null ? null : node.path("status").asString(null);
+      String txid = node == null ? null : node.path("txid").asString(null);
+      String reason = node == null ? null : node.path("reason").asString(null);
+      return new TopUpPayout.PayoutResponse(res.statusCode(), st, no, txid, reason, err, false);
+    } catch (java.net.http.HttpConnectTimeoutException | java.net.ConnectException e) {
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_UNREACHABLE", true);
+    } catch (java.io.IOException e) {
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true);
+    } catch (RuntimeException e) {
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true);
+    }
   }
 
   private JsonNode call(String method, String path, Map<String, ?> body, String idem) {

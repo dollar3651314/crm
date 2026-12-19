@@ -184,6 +184,19 @@ class TopUpCallbackDbTest {
   }
 
   @Test
+  @DisplayName("B4-1 出金回调找不到付款编号：返回接受并记 UNKNOWN_WITHDRAWAL，不建资金单")
+  void unknownWithdrawalIsRecorded() {
+    FakeTopUp.Callback cb = TOPUP.emit("withdrawal.updated",
+        Map.of("withdrawal_no", "WD-NOT-FOUND", "kind", "payout", "status", "completed"));
+    Map<String, String> headers = new LinkedHashMap<>(cb.headers());
+    headers.put("X-TopUP-Key", "test-key");
+    Map<String, Object> result = callback.handle(cb.body(), headers);
+    assertThat(result.get("accepted")).isEqualTo(true);
+    assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
+        .isEqualTo("UNKNOWN_WITHDRAWAL");
+  }
+
+  @Test
   @DisplayName("同一合法事件号 8 线程 × 5 轮真并发：只有一张入账单、钱包只加一次")
   void concurrentCallbackOnlyBooksOnce() throws Exception {
     long c = newCustomer("TRC20");

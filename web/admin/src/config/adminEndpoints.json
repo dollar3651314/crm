@@ -18,6 +18,8 @@
     "GET /api/admin/customers/{id}/follow-ups",
     "GET /api/admin/funds/transfers",
     "GET /api/admin/funds/transfers/{id}",
+    "GET /api/admin/funds/withdrawals",
+    "GET /api/admin/funds/withdrawals/{id}",
     "GET /api/admin/home/dashboard",
     "GET /api/admin/home/todos",
     "GET /api/admin/ib/accounts",

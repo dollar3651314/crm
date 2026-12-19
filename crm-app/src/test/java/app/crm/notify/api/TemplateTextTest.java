@@ -130,7 +130,8 @@ class TemplateTextTest {
     assertThat(TemplateKey.E49_ALERT.fixedTail("zh")).isNull();
     assertThat(java.util.Arrays.stream(TemplateKey.values()).filter(TemplateKey::editable).map(TemplateKey::name))
         .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE", "CUST_CODE", "CUST_REGISTERED",
-            "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED");
+            "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED",
+            "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED", "CUST_WITHDRAW_COMPLETED");
   }
 
   @Test
@@ -148,6 +149,9 @@ class TemplateTextTest {
         TemplateKey.CUST_KYC_APPROVED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."),
         TemplateKey.CUST_KYC_REJECTED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately.")));
     want.put(TemplateKey.CUST_MT_OPENED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
+    want.put(TemplateKey.CUST_WITHDRAW_SUBMITTED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
+    want.put(TemplateKey.CUST_WITHDRAW_REJECTED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
+    want.put(TemplateKey.CUST_WITHDRAW_COMPLETED, java.util.List.of("这不是你本人的操作？请马上联系客服。", "Not you? Contact customer support immediately."));
     for (TemplateKey k : TemplateKey.values()) {
       if (want.containsKey(k)) {
         assertThat(k.fixedTail("zh")).as(k + " zh").isEqualTo(want.get(k).get(0));

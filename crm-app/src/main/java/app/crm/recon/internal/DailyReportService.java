@@ -27,8 +27,9 @@ import org.springframework.stereotype.Service;
  * 后台日报（第 3 批 B3-7；FN-10、L15、R-12-09、T-3、T-8 / T-9、M-3）。
  *
  * <p>只读现有表，实时算，不建快照：注册 / 认证来自 {@code customer} 的 UTC 时刻，按 {@link ServerTime} 归服务器日；
- * 首次入金 / 入金来自 {@code perf_event} 的 {@code server_day}（事件写入时已经算好）。出金、手数、佣金这一批固定 null，
- * 手续费不返回。四列都按客户当前归属销售做数据范围过滤。
+ * 首次入金 / 入金来自 {@code perf_event} 的 {@code server_day}（事件写入时已经算好）。出金来自 {@code fund_tx}
+ * 的 {@code WITHDRAW + DONE}，按完成那一刻的 {@code updated_at} 归服务器日。手数、佣金固定 null，手续费不返回。
+ * 五列都按客户当前归属销售做数据范围过滤。
  */
 @Service
 public class DailyReportService {
@@ -55,9 +56,11 @@ public class DailyReportService {
 
     long registrations = 0;
     BigDecimal deposit = BigDecimal.ZERO;
+    BigDecimal withdraw = BigDecimal.ZERO;
     for (Bucket b : buckets.values()) {
       registrations += b.registrations;
       deposit = deposit.add(b.deposit);
+      withdraw = withdraw.add(b.withdraw);
     }
 
     int start = 0;
@@ -72,9 +75,11 @@ public class DailyReportService {
       LocalDate day = days.get(i);
       Bucket b = buckets.get(day);
       BigDecimal dayDeposit = b == null ? ZERO : b.deposit;
+      BigDecimal dayWithdraw = b == null ? ZERO : b.withdraw;
       String amount = money(dayDeposit);
+      String out = money(dayWithdraw);
       rows.add(new DailyReportRow(day.toString(), day.equals(today), b == null ? 0 : b.registrations, b == null ? 0 : b.kycApproved,
-          b == null ? 0 : b.firstDeposits, amount, null, amount, null, null));
+          b == null ? 0 : b.firstDeposits, amount, out, money(dayDeposit.subtract(dayWithdraw)), null, null));
     }
     String next = null;
     if (end < days.size() && end > start) {
@@ -85,8 +90,8 @@ public class DailyReportService {
     Map<String, Object> stats = new LinkedHashMap<>();
     stats.put("registrations", registrations);
     stats.put("depositTotal", money(deposit));
-    stats.put("withdrawTotal", null);
-    stats.put("netDeposit", money(deposit));
+    stats.put("withdrawTotal", money(withdraw));
+    stats.put("netDeposit", money(deposit.subtract(withdraw)));
     stats.put("asOf", ServerTime.toWall(clock.instant()).toLocalTime().format(WALL_TIME));
     return new Paging.Page<>(rows, days.size(), paging.size(), next, stats);
   }
@@ -139,6 +144,17 @@ public class DailyReportService {
         b.firstDeposits--;
       }
     }, perfArgs.toArray());
+
+    List<Object> withdrawArgs = new ArrayList<>();
+    withdrawArgs.add(start);
+    withdrawArgs.add(end);
+    withdrawArgs.addAll(scope.args());
+    jdbc.query("SELECT f.amount, f.updated_at FROM fund_tx f JOIN customer c ON c.id = f.customer_id"
+        + " WHERE f.type = 'WITHDRAW' AND f.status = 'DONE' AND f.updated_at >= ? AND f.updated_at < ? AND " + scope.sql(), rs -> {
+      LocalDate day = ServerTime.serverDay(rs.getObject("updated_at", LocalDateTime.class).toInstant(ZoneOffset.UTC));
+      Bucket b = buckets.get(day);
+      if (b != null) b.withdraw = b.withdraw.add(rs.getBigDecimal("amount"));
+    }, withdrawArgs.toArray());
     return buckets;
   }
 
@@ -151,5 +167,6 @@ public class DailyReportService {
     long kycApproved;
     long firstDeposits;
     BigDecimal deposit = ZERO;
+    BigDecimal withdraw = ZERO;
   }
 }

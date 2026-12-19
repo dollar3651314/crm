@@ -53,7 +53,13 @@ public class FundTxServiceImpl implements FundTxService {
           FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED)),
       FundTxType.TRANSFER_PARENT, Map.of(
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.PARTIAL,
-              FundTxStatus.PARTIAL_DEBT_REPAID, FundTxStatus.FAILED)));
+              FundTxStatus.PARTIAL_DEBT_REPAID, FundTxStatus.FAILED)),
+      // 第 4 批 B4-1：出金。PENDING 待审批 → PAYING 已发付款；付款结果只从 PAYING / PAYOUT_UNKNOWN 走到 DONE 或失败。
+      // 付款状态不明可以回到 PAYING（查询确认仍在处理），失败只能人工处理（B4-5 才接自动退款）。
+      FundTxType.WITHDRAW, Map.of(
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.FAILED),
+          FundTxStatus.PAYING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.DONE, FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.FAILED),
+          FundTxStatus.PAYOUT_UNKNOWN, EnumSet.of(FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.DONE, FundTxStatus.PAYING, FundTxStatus.FAILED)));
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(
@@ -90,7 +96,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   @Override
   public FundTx create(NewFundTx cmd) {
-    validate(cmd);
+    validate(cmd, false);
     // 单号在事务外取：业务回滚也不回收号（技术方案 3.6，号可以有空洞、不能重复）。
     String no = docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant()));
     try {
@@ -102,7 +108,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   @Override
   public FundTx createInTx(NewFundTx cmd) {
-    validate(cmd);
+    validate(cmd, true);
     String no = cmd.txNo() == null ? docNo.next(cmd.type().docNoType(), ServerTime.serverDay(clock.instant())) : cmd.txNo();
     return insert(cmd, no);
   }
@@ -127,7 +133,7 @@ public class FundTxServiceImpl implements FundTxService {
     LocalDateTime now = ClockConfig.utc(clock);
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
-      case WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD -> FundTxStatus.PENDING;
+      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
@@ -269,8 +275,8 @@ public class FundTxServiceImpl implements FundTxService {
         rs.getObject("updated_at", LocalDateTime.class));
   }
 
-  private static void validate(NewFundTx c) {
-    if (!c.type().implemented()) {
+  private static void validate(NewFundTx c, boolean inTx) {
+    if (!c.type().implemented() && !(inTx && c.type() == FundTxType.WITHDRAW)) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }
     if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");

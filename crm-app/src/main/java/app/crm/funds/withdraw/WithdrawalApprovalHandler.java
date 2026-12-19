@@ -1,0 +1,87 @@
+package app.crm.funds.withdraw;
+
+import app.crm.approval.api.Approval;
+import app.crm.approval.api.ApprovalTypeHandler;
+import app.crm.approval.api.Reviewer;
+import app.crm.common.error.BizException;
+import app.crm.funds.api.Wallets;
+import java.util.List;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Component;
+
+/**
+ * 审批类型 WITHDRAW（B4-1）：通过 → 原子认领成 PAYING，事务提交后发 TopUP；驳回 → 解冻、已失败、通知；客户撤回 → 解冻、已撤回。
+ * 审批中心的领取、30 分钟、只读、不能审自己作为客户的单都沿用现成能力，这里不改 approval/ 通用代码。
+ */
+@Component
+public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
+  public static final String TYPE = "WITHDRAW";
+
+  private final WithdrawalRepo repo;
+  private final WithdrawalPayoutService service;
+
+  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service) {
+    this.repo = repo;
+    this.service = service;
+  }
+
+  @Override
+  public String type() {
+    return TYPE;
+  }
+
+  @Override
+  public Object lockSubject(Approval a) {
+    long id = Long.parseLong(a.refId());
+    WithdrawalRepo.Row peek = repo.byId(id);
+    if (peek == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
+    // 先锁钱包行，再锁出金单（技术方案 5.5 续；Q1 A）
+    repo.lockWallet(peek.customerId(), Wallets.MAIN);
+    WithdrawalRepo.Row row = repo.lockForUpdate(id);
+    if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
+    return new Subject(row.id(), row.customerId(), row.amount(), row.status());
+  }
+
+  @Override
+  public List<Long> involvedCustomers(Approval a) {
+    WithdrawalRepo.Row row = repo.byId(Long.parseLong(a.refId()));
+    return row == null ? List.of() : List.of(row.customerId());
+  }
+
+  @Override
+  public void onApproved(Approval a, Reviewer by, Object subject) {
+    Subject s = subject(subject, a);
+    service.approved(s.id(), by.staffId(), by.name());
+  }
+
+  @Override
+  public void onRejected(Approval a, Reviewer by, String reason, Object subject) {
+    Subject s = subject(subject, a);
+    service.rejected(s.id(), by.staffId(), by.name(), reason);
+  }
+
+  @Override
+  public void onWithdrawn(Approval a) {
+    service.withdrawn(Long.parseLong(a.refId()));
+  }
+
+  @Override
+  public boolean notifiesOwnResult() {
+    return true; // 出金自己在提交 / 驳回 / 完成时发客户站内信；审批中心不再给员工发 E-39
+  }
+
+  @Override
+  public boolean withdrawableIn(String status) {
+    // R-05-09 / R-05-10：出金待领取、审核中、已挂起都能由客户撤回
+    return Approval.PENDING.equals(status) || Approval.CLAIMED.equals(status) || Approval.SUSPENDED.equals(status);
+  }
+
+  private static Subject subject(Object subject, Approval a) {
+    if (!(subject instanceof Subject s) || s.id() != Long.parseLong(a.refId())) {
+      throw new IllegalStateException("审批中心没有先调 lockSubject 锁住这张出金单");
+    }
+    return s;
+  }
+
+  public record Subject(long id, long customerId, java.math.BigDecimal amount, String status) {}
+}
