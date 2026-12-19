@@ -189,6 +189,9 @@ export function WithdrawPage() {
       </Card>
 
       <h2>{t('wd.history')}</h2>
+      {rows.some((r) => r.status === 'PAYOUT_UNKNOWN') && (
+        <Alert type="warning" showIcon message={t('wd.unknown')} data-testid="wd-unknown" />
+      )}
       {historyError && <Alert type="error" showIcon message={historyError} />}
       {rows.length === 0 ? <p className="hint">{t('wd.empty')}</p> : (
         <div className="tr-list">

@@ -1302,7 +1302,21 @@
     "deposit": "入金",
     "depositD": "关掉后门户入金页隐藏地址并显示你写的原因，钱包与回调照常处理。",
     "depositOffWarn": "这里写的原因会原样显示在门户入金页上，例如“TopUP 维护中，预计明天恢复”。",
-    "foot": "出金、划转 / 互转、提佣的开关随第 3～5 批上线。"
+    "foot": "划转 / 互转、提佣的开关随后续批次上线。",
+    "withdraw": "出金",
+    "withdrawD": "关掉后客户提交出金直接被拒（“出金暂不可用”），已在审批、付款中的单照常处理。",
+    "withdrawOff": "出金已关闭",
+    "withdrawOffWarn": "关掉后客户不能提交新的出金，已在审批、付款中的单照常处理。",
+    "withdrawLimits": "出金限额",
+    "withdrawLimitsD": "单笔下限 / 上限、每日累计、补单限制时长和每分钟提交次数；改动要写原因，进审计日志。",
+    "wdMin": "单笔下限（USDT）",
+    "wdMaxPerTx": "单笔上限（USDT）",
+    "wdMaxPerDay": "每日上限（USDT）",
+    "wdHold": "补单限制（小时）",
+    "wdRate": "每分钟次数",
+    "saveLimits": "保存出金限额",
+    "limitsWarn": "修改后立即对新提交生效；已在审批、付款中的单按原规则走。",
+    "limitsDone": "出金限额已保存。"
   },
   "funds": {
     "title": "资金管理",

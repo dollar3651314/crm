@@ -483,9 +483,10 @@
     "status": {
       "PENDING": "待审批",
       "PAYING": "付款处理中",
-      "PAYOUT_UNKNOWN": "付款状态不明",
+      "PAYOUT_UNKNOWN": "结果不明",
       "DONE": "已完成",
       "FAILED": "已驳回"
-    }
+    },
+    "unknown": "出金结果不明，请勿重复提交，稍后查看。"
   }
 }

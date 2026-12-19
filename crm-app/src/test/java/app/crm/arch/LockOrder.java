@@ -193,6 +193,8 @@ final class LockOrder {
       new Level("出金单", Set.of("fund_tx")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
+      // B4-4：审批通过后复核补单 24 小时，用 FOR SHARE 读近 24 小时 wallet_ledger CREDIT 流水；审批行已锁，流水排在审批单之后。
+      new Level("钱包流水", Set.of("wallet_ledger")),
       // payout_suspend：第 4 批 B4-6 的待付款挂起原因表（技术方案 5.5 续第 20～23 行，任务书写死的表名），和审批阶段的 approval_suspend 同一层"挂起原因行"
       new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend", "payout_suspend")),
       new Level("提醒邮箱", Set.of("alert_recipient")),
