@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   PASS, FAIL, MANUAL, SKIP, context, checkBaseline, checkExisting, checkMigrationNumbers, checkImages, checkForbidden, checkCompletion,
-  checkAuditFilters, checkLoosened, checkSecrets, checkCommits, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
+  checkAuditFilters, checkLoosened, checkSecrets, checkCommits, checkFullRuns, fullRunProblems, webTestFiles, matchForbidden, parseCompletion, auditProblem, statements, javaTests, jsTests,
   runAll, exitCode, sensitiveConfig, childEnv, secretLikeEnv, lineDiff, binaryFiles, parseForbidden, parseManualPaths, withoutComments, invocation,
   ciBasicSteps, assertionCalls, renameKeepsAsserts,
 } from './precheck-outsource.mjs';
@@ -618,6 +618,53 @@ test('提交作者：别的邮箱 → 需人工确认（不算通过）', () => 
   assert.doesNotMatch(text(r), /someone/);
 });
 
+// ---------- 11 全量测试输出 ----------
+const WEB_HEAD = {
+  'web/portal/src/a.test.ts': 'x', 'web/portal/src/b.test.tsx': 'x', 'web/portal/src/util.ts': 'x',
+  'web/admin/src/a.test.ts': 'x', 'web/admin/src/b.spec.tsx': 'x', 'web/admin/src/c.test.mjs': 'x', 'web/admin/node_modules/z/z.test.js': 'x',
+};
+const MVN = '[INFO] Tests run: 842, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n';
+const PORTAL_OK = ' Test Files  2 passed (2)\n      Tests  10 passed (10)\n';
+const ADMIN_OK = '\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m3 passed\u001b[39m\u001b[22m\u001b[90m (3)\u001b[39m\n';
+function withEvidence(ctx, body) {
+  const p = join(ctx.repo, '完成表-全量.md');
+  writeFileSync(p, `# 完成表\n\n## 全量测试输出\n\n\`\`\`\n${body}\`\`\`\n`);
+  return p;
+}
+test('全量输出（11）：测试文件按 head 数（不算 node_modules、不算非测试文件）', () => {
+  assert.equal(webTestFiles(Object.keys(WEB_HEAD), 'web/portal/'), 2);
+  assert.equal(webTestFiles(Object.keys(WEB_HEAD), 'web/admin/'), 3);
+});
+test('全量输出（11）：mvn 汇总 + BUILD SUCCESS + 两端 Test Files N passed (N) 且 N 等于 head 文件数（带颜色码也认）→ 通过', () => {
+  const ctx = fixture({ head: WEB_HEAD });
+  const r = checkFullRuns(ctx, withEvidence(ctx, MVN + PORTAL_OK + ADMIN_OK));
+  assert.equal(r.status, PASS, text(r));
+  assert.match(text(r), /门户 2 个、后台 3 个/);
+});
+test('全量输出（11）：缺门户、有失败、只跑了一部分、没有 BUILD SUCCESS、mvn 有失败 → 每种都不通过并写明缺什么', () => {
+  const ctx = fixture({ head: WEB_HEAD });
+  const cases = [
+    [MVN + ADMIN_OK, /门户 vitest 全量汇总行.*Test Files  2 passed \(2\)/],
+    [MVN + PORTAL_OK + ' Test Files  1 failed | 2 passed (3)\n', /后台 vitest/],
+    [MVN + PORTAL_OK + ' Test Files  1 passed (1)\n', /后台 vitest/],
+    [MVN + PORTAL_OK + ' Test Files  2 passed | 1 skipped (3)\n', /后台 vitest/],
+    ['[INFO] Tests run: 842, Failures: 0, Errors: 0\n' + PORTAL_OK + ADMIN_OK, /BUILD SUCCESS/],
+    ['[INFO] Tests run: 842, Failures: 1, Errors: 0\n[INFO] BUILD SUCCESS\n' + PORTAL_OK + ADMIN_OK, /Failures: 0, Errors: 0/],
+  ];
+  for (const [body, want] of cases) {
+    const r = checkFullRuns(ctx, withEvidence(ctx, body));
+    assert.equal(r.status, FAIL, body);
+    assert.match(text(r), want, body);
+  }
+  assert.equal(fullRunProblems('', { 'web/portal/': 2, 'web/admin/': 3 }).length, 4);
+});
+test('全量输出（11）：没完成表 → 不通过；--no-completion → 跳过', () => {
+  const ctx = fixture({ head: WEB_HEAD });
+  assert.equal(checkFullRuns(ctx, undefined).status, FAIL);
+  assert.equal(checkFullRuns(ctx, join(ctx.repo, 'nope.md')).status, FAIL);
+  assert.equal(checkFullRuns(ctx, undefined, { noCompletion: true }).status, SKIP);
+});
+
 // ---------- 解析器和汇总 ----------
 test('Java 测试方法：注解带括号和花括号、全限定注解名、注释里的 @Test 不算', () => {
   const { tests } = javaTests('class A {\n  // @Test void fake() {}\n  @org.junit.jupiter.api.Test\n  @ValueSource(ints = {1})\n  public void real() {}\n  @RepeatedTest(3) void rep() {}\n}\n');
@@ -627,10 +674,11 @@ test('Java 测试方法：注解带括号和花括号、全限定注解名、注
 test('汇总：干净的分支 --no-completion、没有 gitleaks 只跳过 → 退出码 0；不传完成表 → 1；有一项不通过就是 1；CLI --json', () => {
   const ctx = fixture({ head: { [`${MIG}/V3__c.sql`]: 'CREATE TABLE c (id INT);\n', [`${T}/NewTest.java`]: 'class NewTest {\n  @Test void a() {}\n}\n' } });
   const results = withPath(dirname(process.execPath) + ':/usr/bin:/bin', () => runAll(ctx, { noCompletion: true }));
-  assert.deepEqual(results.map((r) => r.status), [PASS, PASS, PASS, PASS, PASS, SKIP, PASS, PASS, SKIP, PASS], results.map(text).join('\n'));
+  assert.deepEqual(results.map((r) => r.status), [PASS, PASS, PASS, PASS, PASS, SKIP, PASS, PASS, SKIP, PASS, SKIP], results.map(text).join('\n'));
   assert.equal(exitCode(results), 0);
   const noTable = withPath(dirname(process.execPath) + ':/usr/bin:/bin', () => runAll(ctx));
   assert.equal(noTable[5].status, FAIL);
+  assert.equal(noTable[10].status, FAIL);
   assert.equal(exitCode(noTable), 1);
   assert.equal(exitCode([...results, { status: MANUAL }]), 1);
   const bad = fixture({ head: { 'web/http.conf': 'x' } });
