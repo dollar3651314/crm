@@ -19,10 +19,12 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
 
   private final WithdrawalRepo repo;
   private final WithdrawalPayoutService service;
+  private final java.time.Clock clock;
 
-  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service) {
+  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service, java.time.Clock clock) {
     this.repo = repo;
     this.service = service;
+    this.clock = clock;
   }
 
   @Override
@@ -35,11 +37,15 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
     long id = Long.parseLong(a.refId());
     WithdrawalRepo.Row peek = repo.byId(id);
     if (peek == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
-    // 先锁钱包行，再锁出金单（技术方案 5.5 续；Q1 A）
-    repo.lockWallet(peek.customerId(), Wallets.MAIN);
+    // 先锁钱包行，再锁出金单（技术方案 5.5 续；Q1 A）；钱包快照跟着锁一起带回来，通过时复核补单限制不再普通读钱包。
+    app.crm.funds.api.WalletOps.State wallet = repo.lockWallet(peek.customerId(), Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
-    return new Subject(row.id(), row.customerId(), row.amount(), row.status());
+    // 流水读写都在持有钱包行锁时完成；放在审批中心锁审批单之前，和 B4-3 调账 lockSubject 的做法一致。
+    // 限制时长在 SQL 里读 sys_param，避免在 lockSubject 里普通读配置表（PlainRead 规则 10）。
+    java.time.LocalDateTime now = app.crm.common.time.ClockConfig.utc(clock);
+    java.math.BigDecimal held = repo.lockMakeupCredits(row.customerId(), now).min(wallet.balance());
+    return new Subject(row.id(), row.customerId(), row.amount(), row.status(), wallet.balance(), wallet.frozen(), wallet.debt(), held);
   }
 
   @Override
@@ -51,6 +57,10 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
   @Override
   public void onApproved(Approval a, Reviewer by, Object subject) {
     Subject s = subject(subject, a);
+    if ("PENDING".equals(s.status()) && s.held().signum() > 0
+        && s.balance().subtract(s.held()).compareTo(s.frozen()) < 0) {
+      throw new BizException(409, "WITHDRAW_MAKEUP_HOLD", "补单入账未满 24 小时，可出金额不足");
+    }
     service.approved(s.id(), by.staffId(), by.name());
   }
 
@@ -83,5 +93,6 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
     return s;
   }
 
-  public record Subject(long id, long customerId, java.math.BigDecimal amount, String status) {}
+  public record Subject(long id, long customerId, java.math.BigDecimal amount, String status,
+      java.math.BigDecimal balance, java.math.BigDecimal frozen, java.math.BigDecimal debt, java.math.BigDecimal held) {}
 }

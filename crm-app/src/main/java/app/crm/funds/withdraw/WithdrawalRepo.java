@@ -47,9 +47,26 @@ public class WithdrawalRepo {
     return rows.isEmpty() ? null : rows.get(0);
   }
 
-  /** 钱包行锁：出金的提交 / 通过 / 拒绝 / 撤回都先锁钱包行（技术方案 5.5 续第 32～35 行）。 */
-  public void lockWallet(long customerId, String kind) {
-    jdbc.queryForObject("SELECT w.id FROM wallet w WHERE w.customer_id=? AND w.kind=? FOR UPDATE OF w", Long.class, customerId, kind);
+  /** 钱包行锁：出金的提交 / 通过 / 拒绝 / 撤回都先锁钱包行（技术方案 5.5 续第 32～35 行）。返回锁住的那一刻的钱包快照。 */
+  public app.crm.funds.api.WalletOps.State lockWallet(long customerId, String kind) {
+    return jdbc.queryForObject("SELECT w.balance, w.frozen, w.debt FROM wallet w WHERE w.customer_id=? AND w.kind=?"
+        + " FOR UPDATE OF w", (rs, i) -> new app.crm.funds.api.WalletOps.State(rs.getBigDecimal("balance"),
+        rs.getBigDecimal("frozen"), rs.getBigDecimal("debt"), java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO),
+        customerId, kind);
+  }
+
+  /** 审批通过时复核补单限制：只锁流水行（FOR SHARE），不新增钱包 / 资金单锁点。 */
+  public java.math.BigDecimal lockMakeupCredits(long customerId, java.time.LocalDateTime now) {
+    // 限制小时数在 SQL 里从 sys_param 取，不在 lockSubject 里普通读配置表；now 由调用方时钟传入，测试可控制。
+    java.util.List<java.math.BigDecimal> rows = jdbc.query("SELECT l.delta FROM wallet_ledger l"
+        + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1"
+        + " AND l.at_utc > TIMESTAMPADD(HOUR, -COALESCE(NULLIF(CAST((SELECT param_value FROM sys_param"
+        + " WHERE param_key='withdraw.makeup-hold-hours') AS SIGNED), 0), 24), ?)"
+        + " FOR SHARE OF l", (rs, i) -> rs.getBigDecimal("delta"), customerId, now);
+    java.math.BigDecimal sum = java.math.BigDecimal.ZERO;
+    for (java.math.BigDecimal v : rows) sum = sum.add(v);
+    return sum;
   }
 
   public List<Long> payoutCandidates(int limit) {

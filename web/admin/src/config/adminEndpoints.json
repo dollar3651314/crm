@@ -56,6 +56,7 @@
     "GET /api/admin/roles/permissions",
     "GET /api/admin/roles/{id}",
     "GET /api/admin/settings/deposit",
+    "GET /api/admin/settings/withdraw",
     "GET /api/admin/staff",
     "GET /api/admin/staff/roles",
     "GET /api/admin/staff/{id}",
@@ -122,6 +123,7 @@
     "POST /api/admin/staff/{id}/reset-2fa",
     "POST /api/admin/staff/{id}/restore",
     "POST /api/admin/staff/{id}/role",
-    "PUT /api/admin/settings/deposit"
+    "PUT /api/admin/settings/deposit",
+    "PUT /api/admin/settings/withdraw"
   ]
 }

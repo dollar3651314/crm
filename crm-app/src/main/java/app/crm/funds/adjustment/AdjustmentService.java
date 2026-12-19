@@ -87,6 +87,16 @@ public class AdjustmentService implements AdjustmentOps {
   @Override
   public long createForCustomer(AdminContext ctx, long customerId, String direction, BigDecimal amount, String source, Long reconDiffId,
       String reason) {
+    return createInternal(ctx, customerId, direction, amount, source, reconDiffId, reason, false);
+  }
+
+  @Override
+  public long createMakeupForCustomer(AdminContext ctx, long customerId, BigDecimal amount, String reason) {
+    return createInternal(ctx, customerId, ADD, amount, NORMAL, null, reason, true);
+  }
+
+  private long createInternal(AdminContext ctx, long customerId, String direction, BigDecimal amount, String source, Long reconDiffId,
+      String reason, boolean makeup) {
     String dir = normalizeDirection(direction);
     String src = normalizeSource(source);
     BigDecimal amt = amount(amount);
@@ -118,6 +128,7 @@ public class AdjustmentService implements AdjustmentOps {
     return tx.execute(s -> {
       FundTx fund = funds.createInTx(cmd);
       repo.insert(fund.id(), dir, src, reconDiffId, ctx.staffId());
+      if (makeup) jdbc.update("UPDATE fund_tx SET makeup=1 WHERE id=?", fund.id());
       if (reconDiffId != null) {
         if (!reconDiffs.beginAdjustment(reconDiffId, customerId, fund.id())) {
           throw new BizException(409, DIFF_STATE, "这条差异已经处理或在等别的调账");
@@ -133,6 +144,7 @@ public class AdjustmentService implements AdjustmentOps {
       after.put("direction", dir);
       after.put("source", src);
       after.put("reconDiffId", reconDiffId);
+      after.put("makeup", makeup);
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(fund.id()), "发起调账", null, after, null,
           ctx.ip(), why, true));
       return fund.id();

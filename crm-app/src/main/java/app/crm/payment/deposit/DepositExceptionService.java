@@ -107,7 +107,7 @@ public class DepositExceptionService {
     requireClaimedByMe(ctx, row);
     BigDecimal diff = row.diff();
     if (diff == null || diff.signum() <= 0) throw new BizException(409, "CALLBACK_NO_DIFF", "这条回调没有正差额，不能发起补差调账");
-    long fundTxId = adjustments.createForCustomer(ctx, row.customerId(), AdjustmentOps.ADD, diff, AdjustmentOps.NORMAL, null,
+    long fundTxId = adjustments.createMakeupForCustomer(ctx, row.customerId(), diff,
         "入金回调同号不同额补差：" + why);
     jdbc.update("UPDATE provider_callback SET finance_status='ADJUSTED', handled_by=?, handled_at_utc=?, handle_note=?,"
         + " adjustment_fund_tx_id=? WHERE id=? AND finance_status='CLAIMED' AND claimed_by=?",
