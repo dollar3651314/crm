@@ -71,6 +71,12 @@
 //     junit-platform.properties、src/test/resources/META-INF/services/、.mvn/ 在第 5 项挡。
 //   9 密钥：仓库的密钥扫描是 CI basic 的 gitleaks（gitleaks-action，没有 allowlist 文件）。本机有 gitleaks 命令就对 分叉点..head 跑
 //     gitleaks detect --log-opts（不带 --config，不加 allowlist）；没有就跳过并写原因（以 CI 的 gitleaks 为准）。
+//  11 完成表贴了全量测试输出（--completion；--no-completion 明确跳过；B127：外包 B3-7、B4-1 三轮、B4-2、B4-3 都没在本机跑完前端全量，
+//     CI 才发现 en.json 格式之类的问题）：完成表全文（不限位置）里要有——
+//     a. 后端 mvn verify 的汇总：一行 "Tests run: N, Failures: 0, Errors: 0"（N > 0）和一行 "BUILD SUCCESS"；
+//     b. 门户、后台两套 vitest 全量的汇总：各一行 "Test Files  N passed (N)"，括号里的总数 = head 上 web/portal、web/admin 下
+//        测试文件（*.test.* / *.spec.*）的个数（跑一半、只跑定向的对不上），这一行不许有 failed / skipped；
+//     缺哪样列哪样，判不通过。只防"没跑 / 跑一半就交"，不防伪造（伪造靠 CI 对照）。输出里的颜色控制符先去掉再认。
 //  10 提交信息：base..head 每个提交的作者邮箱只许 outsource@example.invalid、GitHub noreply（…@users.noreply.github.com、noreply@github.com）、
 //     noreply@anthropic.com；别的判"需人工确认"，输出只显示邮箱的域名（这份输出要退回外包，不能带出我方人员的邮箱）。
 //
@@ -1336,13 +1342,53 @@ export function checkCommits(ctx) {
   return result(10, name, MANUAL, bad.map(([h, e]) => `${h} 作者邮箱的域名是 @${e.includes('@') ? e.split('@').pop() : '（不像邮箱）'}`), `${bad.length} 个提交的作者邮箱不是占位或 noreply 地址（摘到审查分支时换掉）`);
 }
 
+// ---------- 11 完成表贴了全量测试输出 ----------
+export const WEB_APPS = [['门户', 'web/portal/'], ['后台', 'web/admin/']];
+const WEB_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+/** head 上某个前端应用的测试文件个数（vitest 默认 include，和 CI 的 Test Files 总数一致：B4-1 门户 15 / 后台 26，B4-3 后台 27 核对过） */
+export function webTestFiles(files, prefix) {
+  return files.filter((p) => p.startsWith(prefix) && !p.includes('node_modules/') && WEB_TEST_FILE.test(p)).length;
+}
+const stripAnsi = (s) => s.replace(/\u001b\[[0-9;]*m/g, '').replace(/\[(?:[0-9;]+)m/g, '');
+/** 从完成表全文里找全量测试的证据；返回缺的项（空数组 = 齐了） */
+export function fullRunProblems(md, counts) {
+  const text = stripAnsi(md);
+  const missing = [];
+  const mvn = [...text.matchAll(/Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+)/g)];
+  if (!mvn.some((m) => Number(m[1]) > 0 && m[2] === '0' && m[3] === '0')) missing.push('后端 mvn verify 的汇总行（"Tests run: N, Failures: 0, Errors: 0"）');
+  if (!/\bBUILD SUCCESS\b/.test(text)) missing.push('后端 mvn verify 的 "BUILD SUCCESS"');
+  const lines = text.split('\n').filter((l) => /Test Files/.test(l));
+  for (const [label, prefix] of WEB_APPS) {
+    const n = counts[prefix];
+    const ok = lines.some((l) => {
+      if (/failed|skipped/i.test(l)) return false;
+      const m = l.match(/Test Files\s+(\d+)\s+passed\s*\((\d+)\)/);
+      return m && Number(m[1]) === n && Number(m[2]) === n;
+    });
+    if (!ok) missing.push(`${label} vitest 全量汇总行（"Test Files  ${n} passed (${n})"，${n} = head 上 ${prefix} 的测试文件数）`);
+  }
+  return missing;
+}
+export function checkFullRuns(ctx, completionPath, { noCompletion = false } = {}) {
+  const name = '完成表贴了全量测试输出';
+  if (noCompletion) return result(11, name, SKIP, [], '已明确跳过（--no-completion，只限我方自己用）');
+  if (!completionPath || !existsSync(completionPath)) return result(11, name, FAIL, [], '没有完成表（见第 6 项）');
+  const files = lsTree(ctx.repo, ctx.headSha);
+  const counts = Object.fromEntries(WEB_APPS.map(([, p]) => [p, webTestFiles(files, p)]));
+  const missing = fullRunProblems(readFileSync(completionPath, 'utf8'), counts);
+  const info = `head 上测试文件：门户 ${counts['web/portal/']} 个、后台 ${counts['web/admin/']} 个`;
+  if (!missing.length) return result(11, name, PASS, [info]);
+  return result(11, name, FAIL, [info, ...missing.map((x) => `缺：${x}`), '本机跑全量、原样贴输出尾部再交（任务书交付要求；本机跑不完先修环境）'], `缺 ${missing.length} 项`);
+}
+
 // ---------- 汇总 ----------
 export function runAll(ctx, { completion, noCompletion = false } = {}) {
   const steps = [
     () => checkBaseline(ctx), () => checkExisting(ctx), () => checkMigrationNumbers(ctx), () => checkImages(ctx), () => checkForbidden(ctx),
     () => checkCompletion(ctx, completion, { noCompletion }), () => checkAuditFilters(ctx), () => checkLoosened(ctx), () => checkSecrets(ctx), () => checkCommits(ctx),
+    () => checkFullRuns(ctx, completion, { noCompletion }),
   ];
-  const names = ['基线', '已有检查全部重跑', '迁移', '镜像钉死', '不许碰的路径', '完成表的证明测试真实存在', '审计断言要带对象', '没有放宽测试', '密钥扫描', '提交作者邮箱'];
+  const names = ['基线', '已有检查全部重跑', '迁移', '镜像钉死', '不许碰的路径', '完成表的证明测试真实存在', '审计断言要带对象', '没有放宽测试', '密钥扫描', '提交作者邮箱', '完成表贴了全量测试输出'];
   return steps.map((f, i) => {
     try { return f(); } catch (e) { return result(i + 1, names[i], FAIL, [String(e.message ?? e)], '检查本身出错'); }
   });
