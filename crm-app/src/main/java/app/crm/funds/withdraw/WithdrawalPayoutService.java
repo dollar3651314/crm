@@ -2,6 +2,7 @@ package app.crm.funds.withdraw;
 
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
+import app.crm.common.audit.AuditQuery;
 import app.crm.common.docno.DocNo;
 import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
@@ -27,6 +28,7 @@ import app.crm.payment.api.TopUpPayout;
 import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,6 +57,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private static final Logger log = LoggerFactory.getLogger(WithdrawalPayoutService.class);
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
+  private static final String WAIT_PAYMENT = "WAIT_PAYMENT";
+  private static final String REFUNDED = "REFUNDED";
 
   private final WithdrawalRepo repo;
   private final FundTxService funds;
@@ -68,11 +72,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Restrictions restrictions;
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final Audit audit;
   private final TransactionTemplate tx;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
-      Restrictions restrictions, JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm) {
+      Restrictions restrictions, JdbcTemplate jdbc, Clock clock, Audit audit, PlatformTransactionManager txm) {
     this.repo = repo;
     this.funds = funds;
     this.wallet = wallet;
@@ -85,6 +90,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     this.restrictions = restrictions;
     this.jdbc = jdbc;
     this.clock = clock;
+    this.audit = audit;
     this.tx = new TransactionTemplate(txm);
   }
 
@@ -159,20 +165,46 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   /**
-   * 每 5 分钟查询一轮（回调和查询走同一个函数）。只查 TopUP 已经给了付款编号、还在付款中 / 状态不明的单。
+   * 每 5 分钟查询一轮（回调和查询走同一个函数）。有付款编号的按编号查；TG-1 上线后，
+   * 没有编号的（发送超时 / 丢回应）按出金单号查回来，补上 TopUP 的付款编号。
    * 返回这一轮真正推进了状态的笔数，给契约 C-3 和定时任务日志用。
    */
   @Override
   public int queryRound() {
     int changed = 0;
-    for (Long id : repo.payoutCandidates(200)) {
+    for (Long id : repo.queryCandidates(200)) {
       WithdrawalRepo.Row row = repo.byId(id);
-      if (row == null || row.payoutNo() == null) continue;
-      TopUpPayout.PayoutResponse r = topUp.queryWithdrawal(row.payoutNo());
+      if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) continue;
+      TopUpPayout.PayoutResponse r;
+      if (row.payoutNo() != null) {
+        r = topUp.queryWithdrawal(row.payoutNo());
+      } else if (topUp.tg1Online()) {
+        r = topUp.queryByMerchantRef(row.txNo());
+      } else {
+        continue;
+      }
       if (!r.ok()) continue;
+      if (row.payoutNo() == null && r.withdrawalNo() != null) {
+        savePayoutNo(id, r.withdrawalNo(), attempts(row) + 1, r.status());
+        row = repo.byId(id);
+        if (row == null) continue;
+      }
       if (applyPayout(id, r.status(), r.txid(), r.reason())) changed++;
     }
     return changed;
+  }
+
+  /** 定时重发：只处理 TopUP 明确没受理的待付款单；恢复后同一 merchant_ref，Idempotency-Key 用新次数。 */
+  public int retryWaiting() {
+    int sent = 0;
+    for (Long id : repo.waitPaymentIds(200)) {
+      WithdrawalRepo.Row row = repo.byId(id);
+      if (row != null && WAIT_PAYMENT.equals(row.status())) {
+        sendPayout(id);
+        sent++;
+      }
+    }
+    return sent;
   }
 
   /** 回调和查询的共同入口。返回 true = 这次推进了状态（用于查询计数）；幂等，重复调用不重复动钱。 */
@@ -180,8 +212,35 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 客户号在开事务之前读：事务里必须在拿到钱包行、出金单两把锁之前不做普通读，
     // 否则可重复读的快照会定在旧状态，后面 funds.transition 的条件更新会改 0 行（契约 C-4 偶发 409）。
     WithdrawalRepo.Row before = repo.byId(id);
-    if (before == null) return false;
-    return Boolean.TRUE.equals(tx.execute(s -> applyPayoutInTx(id, before.customerId(), topUpStatus, txid, reason)));
+    if (before == null || REFUNDED.equals(before.status()) || DONE.equals(before.status())) return false;
+    String s = topUpStatus == null ? "" : topUpStatus.strip().toLowerCase(Locale.ROOT);
+
+    // 没有付款编号时无法按编号复核拒绝，不能直接退款。
+    if ("rejected".equals(s) && before.payoutNo() == null) {
+      markRejectedUnconfirmed(id, "回调拒绝但没有付款编号，无法复核");
+      return true;
+    }
+    // AC-05-66：回调说 rejected，但再查一次仍是处理中——不退回、不改状态，只进财务待办。
+    if ("rejected".equals(s) && before.payoutNo() != null) {
+      TopUpPayout.PayoutResponse again = topUp.queryWithdrawal(before.payoutNo());
+      if (!again.ok()) {
+        markRejectedUnconfirmed(id, "回调拒绝后查询失败，未确认是否真的拒绝");
+        return true;
+      }
+      String qs = lower(again.status());
+      if ("rejected".equals(qs)) {
+        s = "rejected";
+      } else if ("completed".equals(qs)) {
+        s = "completed"; // 回调拒绝但查询已付：按查询完成，不能把钱退回去
+      } else if ("failed".equals(qs) || "cancelled".equals(qs) || "canceled".equals(qs)) {
+        s = qs;
+      } else {
+        markRejectedUnconfirmed(id, "TopUP 回调拒绝但查询仍是 " + qs + "，不退回");
+        return true;
+      }
+    }
+    final String outcome = s;
+    return Boolean.TRUE.equals(tx.execute(x -> applyPayoutInTx(id, before.customerId(), outcome, txid, reason)));
   }
 
   /** 按付款编号找回调和查询（回调只给 TopUP 的 withdrawal_no）。找不到返回 false，不抛给回调入口。 */
@@ -194,8 +253,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 锁顺序：钱包行 → 出金单 →（审批单由审批中心自己锁；这里不动审批单）。锁之前没有普通读。
     repo.lockWallet(customerId, Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
-    if (row == null) return false;
-    if (DONE.equals(row.status())) return false;
+    if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) return false;
 
     String s = topUpStatus == null ? "" : topUpStatus.strip().toLowerCase(Locale.ROOT);
     if ("completed".equals(s)) {
@@ -210,21 +268,45 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       return true;
     }
 
-    // B4-1：非完成状态一律不退款。rejected 可能是“审核拒绝”，但查询还可能显示仍在处理；先记状态不明，等下一轮查询。
-    // failed / cancelled 的自动退款属于 B4-5，本块只记状态，不动冻结。
-    if ("rejected".equals(s) || "failed".equals(s) || "cancelled".equals(s) || "canceled".equals(s)) {
-      if (PAYING.equals(row.status())) {
-        funds.transition(id, FundTxStatus.PAYOUT_UNKNOWN, Audit.Actor.system(), "TopUP 回调：" + s);
-        return true;
+    // B4-5 / AC-05-03：只有「回调拒绝 + 再查仍是 rejected」才自动退回钱包，并给客户邮件 + 站内信。
+    if ("rejected".equals(s)) {
+      if (!PAYING.equals(row.status()) && !PAYOUT_UNKNOWN.equals(row.status())) return false;
+      if (row.payoutMismatch()) { // 409 查回对不上：人工核对前不能自动退
+        markPayoutState(id, "MISMATCH", true, row.unknownAt(), "查回对不上，等待人工核对");
+        return false;
       }
-      return false;
+      wallet.unfreeze(row.customerId(), Wallets.MAIN, row.amount(), id);
+      funds.transition(id, FundTxStatus.REFUNDED, Audit.Actor.system(), "TopUP 审核拒绝，退回钱包");
+      markPayoutState(id, "REJECTED", false, ClockConfig.utc(clock), null);
+      notifyRefunded(row, "TopUP 审核拒绝", true);
+      return true;
     }
+
+    // AC-05-04：failed / cancelled 是终态，不自动退；转财务待办，财务核对后可手动退回。
+    if ("failed".equals(s) || "cancelled".equals(s) || "canceled".equals(s)) {
+      if (PAYING.equals(row.status()) || WAIT_PAYMENT.equals(row.status())) {
+        funds.transition(id, FundTxStatus.PAYOUT_UNKNOWN, Audit.Actor.system(), "TopUP 终态：" + s);
+      }
+      markPayoutState(id, "cancelled".equals(s) || "canceled".equals(s) ? "CLOSED" : "FAILED", false,
+          row.unknownAt() == null ? ClockConfig.utc(clock) : row.unknownAt(), "TopUP 终态：" + s);
+      return true;
+    }
+
     // pending / approved / broadcast / reviewing / processing：还在处理，保持 / 回到付款中
     if (PAYOUT_UNKNOWN.equals(row.status())) {
       funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "TopUP 查询：仍在处理");
-      return true;
     }
-    return false;
+    if ("reviewing".equals(s)) {
+      markPayoutState(id, "REVIEWING", false, row.unknownAt(), "TopUP 审核中");
+      return false;
+    }
+    if ("pending".equals(s) || "approved".equals(s) || "broadcast".equals(s)
+        || "processing".equals(s) || "processing_withdrawal".equals(s)) {
+      return false;
+    }
+    // B115：TopUP 回不认识的状态，不能继续当作付款中；转付款状态不明等人工处理。
+    markUnknown(id, attempts(row), "TopUP 未知状态：" + s);
+    return true;
   }
 
   /** 审批通过：原子认领成付款中；事务提交后同一线程发 TopUP（不能在事务里发 HTTP）。
@@ -269,12 +351,18 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /**
    * 发 TopUP：merchant_ref 永远是出金单号（Q5 A），Idempotency-Key 是单号-第 n 次；已经拿到付款编号就不再发。
-   * 200 以外、超时、连不上一律付款状态不明，不动钱（白名单和待付款细分在 B4-5）。
+   * 白名单（余额不足 / 每天上限 / 连不上）→ 待付款；超时 / 5xx / 409 查回对不上 → 付款状态不明。
    */
   private void sendPayout(long id) {
     WithdrawalRepo.Row row = repo.byId(id);
-    if (row == null || !PAYING.equals(row.status()) || row.payoutNo() != null) return;
-    int attempt = row.payoutAttempt() == null ? 1 : row.payoutAttempt() + 1;
+    if (row == null || row.payoutNo() != null) return;
+    if (!PAYING.equals(row.status()) && !WAIT_PAYMENT.equals(row.status())) return;
+    if (WAIT_PAYMENT.equals(row.status())) {
+      int claimed = jdbc.update("UPDATE fund_tx SET status='PAYING', updated_at=? WHERE id=? AND type='WITHDRAW'"
+          + " AND status='WAIT_PAYMENT' AND payout_no IS NULL", ClockConfig.utc(clock), id);
+      if (claimed == 0) return;
+    }
+    int attempt = attempts(row) + 1;
     TopUpPayout.PayoutResponse r;
     try {
       r = topUp.payout(row.chain(), row.address(), row.amount(), String.valueOf(row.customerId()), row.txNo(),
@@ -285,31 +373,137 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       return;
     }
     if (r.ok() && r.withdrawalNo() != null) {
-      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_no=?, payout_attempt=?, sent_at_utc=?, updated_at=?"
-          + " WHERE id=? AND type='WITHDRAW' AND status='PAYING' AND payout_no IS NULL",
-          r.withdrawalNo(), attempt, ClockConfig.utc(clock), ClockConfig.utc(clock), id));
+      savePayoutNo(id, r.withdrawalNo(), attempt, r.status());
       return;
     }
-    // duplicate_merchant_ref 带回了原付款编号：认它，之后由查询补状态（Q5 A 重发一直用原单号）
-    if (r.withdrawalNo() != null) {
-      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_no=?, payout_attempt=?, sent_at_utc=?, updated_at=?"
-          + " WHERE id=? AND type='WITHDRAW' AND status='PAYING' AND payout_no IS NULL",
-          r.withdrawalNo(), attempt, ClockConfig.utc(clock), ClockConfig.utc(clock), id));
+    if (isWaiting(r)) {
+      markWaitingPayment(id, attempt, waitingReason(r));
+      return;
+    }
+    // 409 duplicate_merchant_ref：按出金单号查回 TopUP 原单，金额/地址/链都对上才认；对不上标「查回对不上」。
+    if (r.withdrawalNo() != null || r.httpStatus() == 409) {
+      TopUpPayout.PayoutResponse q = topUp.queryByMerchantRef(row.txNo());
+      if (q.ok() && samePayment(q, row) && q.withdrawalNo() != null) {
+        savePayoutNo(id, q.withdrawalNo(), attempt, q.status());
+        return;
+      }
+      if (q.ok() && !samePayment(q, row)) {
+        markMismatch(id, attempt, "409 查回金额/地址/链对不上");
+        return;
+      }
+      // 查不到 / 查不了：仍按状态不明，等下一轮查询或人工核对
+      markUnknown(id, attempt, "409 查回失败：" + (q.errorCode() == null ? "HTTP " + q.httpStatus() : q.errorCode()));
       return;
     }
     markUnknown(id, attempt, "TopUP HTTP " + r.httpStatus() + (r.errorCode() == null ? "" : " " + r.errorCode()));
   }
 
-  private void markUnknown(long id, int attempt, String reason) {
+  private static boolean isWaiting(TopUpPayout.PayoutResponse r) {
+    if (r == null) return false;
+    if (r.transport() && "TOPUP_UNREACHABLE".equals(r.errorCode())) return true;
+    return r.httpStatus() == 422
+        && ("insufficient_balance".equals(r.errorCode()) || "daily_limit_exceeded".equals(r.errorCode()));
+  }
+
+  private static String waitingReason(TopUpPayout.PayoutResponse r) {
+    if (r.transport()) return "TopUP 连不上";
+    return "TopUP 明确未受理：" + r.errorCode();
+  }
+
+  private void savePayoutNo(long id, String payoutNo, int attempt, String topUpStatus) {
+    String state = "reviewing".equals(lower(topUpStatus)) ? "REVIEWING" : "ACCEPTED";
+    tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_no=?, payout_attempt=?, sent_at_utc=?, payout_state=?,"
+        + " updated_at=? WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','WAIT_PAYMENT') AND payout_no IS NULL",
+        payoutNo, attempt, ClockConfig.utc(clock), state, ClockConfig.utc(clock), id));
+  }
+
+  private void markWaitingPayment(long id, int attempt, String reason) {
     try {
       tx.executeWithoutResult(s -> {
-        jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, unknown_at_utc=?, status='PAYOUT_UNKNOWN', updated_at=?"
-            + " WHERE id=? AND type='WITHDRAW' AND status='PAYING'", attempt, ClockConfig.utc(clock), ClockConfig.utc(clock),
-            ClockConfig.utc(clock), id);
-        jdbc.update("UPDATE fund_tx SET reason=? WHERE id=? AND type='WITHDRAW'", trim(reason, 500), id);
+        WithdrawalRepo.Row row = repo.byId(id);
+        if (row == null) return;
+        funds.transition(id, FundTxStatus.WAIT_PAYMENT, Audit.Actor.system(), "TopUP 未受理，待恢复后重发");
+        jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, payout_state='WAIT_PAYMENT', reason=?, updated_at=?"
+            + " WHERE id=? AND type='WITHDRAW'", attempt, ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id);
       });
     } catch (RuntimeException e) {
+      log.error("出金 {} 记待付款失败", id, e);
+    }
+  }
+
+  private void markUnknown(long id, int attempt, String reason) {
+    try {
+      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?,"
+          + " unknown_at_utc=COALESCE(unknown_at_utc, ?),"
+          + " status='PAYOUT_UNKNOWN', payout_state='UNKNOWN', payout_mismatch=0, reason=?, updated_at=?"
+          + " WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN','WAIT_PAYMENT')",
+          attempt, ClockConfig.utc(clock), ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id));
+    } catch (RuntimeException e) {
       log.error("出金 {} 记付款状态不明失败", id, e);
+    }
+  }
+
+  private void markMismatch(long id, int attempt, String reason) {
+    try {
+      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?,"
+          + " unknown_at_utc=COALESCE(unknown_at_utc, ?),"
+          + " status='PAYOUT_UNKNOWN', payout_state='MISMATCH', payout_mismatch=1, reason=?, updated_at=?"
+          + " WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN','WAIT_PAYMENT')",
+          attempt, ClockConfig.utc(clock), ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id));
+    } catch (RuntimeException e) {
+      log.error("出金 {} 记查回对不上失败", id, e);
+    }
+  }
+
+  private void markRejectedUnconfirmed(long id, String reason) {
+    try {
+      tx.executeWithoutResult(s -> jdbc.update("UPDATE fund_tx SET payout_state='REJECTED_UNCONFIRMED', reason=?, updated_at=?"
+          + " WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')",
+          trim(reason, 500), ClockConfig.utc(clock), id));
+    } catch (RuntimeException e) {
+      log.error("出金 {} 记拒绝未确认失败", id, e);
+    }
+  }
+
+  private void markPayoutState(long id, String state, boolean mismatch, LocalDateTime unknownAt, String reason) {
+    jdbc.update("UPDATE fund_tx SET payout_state=?, payout_mismatch=?, unknown_at_utc=COALESCE(unknown_at_utc, ?),"
+        + " reason=COALESCE(?, reason), updated_at=? WHERE id=? AND type='WITHDRAW'",
+        state, mismatch ? 1 : 0, unknownAt, trim(reason, 500), ClockConfig.utc(clock), id);
+  }
+
+  private static boolean samePayment(TopUpPayout.PayoutResponse q, WithdrawalRepo.Row row) {
+    if (q.to() == null || q.chain() == null || q.amount() == null) return false;
+    String chain = switch (row.chain() == null ? "" : row.chain()) {
+      case "TRC20" -> "tron";
+      case "ERC20" -> "eth";
+      case "BSC" -> "bsc";
+      default -> "";
+    };
+    boolean addressMatch = "tron".equals(chain) ? row.address().equals(q.to()) : row.address().equalsIgnoreCase(q.to());
+    return addressMatch && chain.equalsIgnoreCase(q.chain()) && row.amount().compareTo(q.amount()) == 0;
+  }
+
+  private static int attempts(WithdrawalRepo.Row row) {
+    return row.payoutAttempt() == null ? 0 : row.payoutAttempt();
+  }
+
+  private static String lower(String s) {
+    return s == null ? "" : s.strip().toLowerCase(Locale.ROOT);
+  }
+
+  private void notifyRefunded(WithdrawalRepo.Row row, String reason, boolean email) {
+    try {
+      String why = reason == null ? "TopUP 付款未成功" : reason;
+      customers.addNotice(row.customerId(), "E-14", "出金已退回钱包", "Withdrawal refunded",
+          "你的出金申请 " + money(row.amount()) + " USDT 已退回钱包。原因：" + why + "。",
+          "Your withdrawal of " + money(row.amount()) + " USDT has been refunded to your wallet. Reason: " + why + ".");
+      if (email) {
+        Customers.Customer c = customers.get(row.customerId());
+        mailer.send(TemplateKey.CUST_WITHDRAW_REJECTED, c.email(), MailVars.of()
+            .put("amount", money(row.amount())).put("reason", why));
+      }
+    } catch (RuntimeException e) {
+      log.warn("出金退回通知失败 customer={}", row.customerId(), e);
     }
   }
 
@@ -431,6 +625,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     m.put("txHash", r.txHash());
     m.put("createdAt", r.createdAt());
     m.put("sentAt", r.sentAt());
+    m.put("payoutState", r.payoutState());
+    m.put("payoutMismatch", r.payoutMismatch());
+    m.put("unknownAt", r.unknownAt());
+    m.put("reason", r.reason());
+    m.put("manualCheckResult", r.manualCheckResult());
+    m.put("refundedAt", r.refundedAt());
+    m.put("refundedBy", r.refundedBy());
     return m;
   }
 
@@ -476,6 +677,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           m.put("chain", rs.getString("to_chain"));
           m.put("address", rs.getString("to_address"));
           m.put("payoutNo", rs.getString("payout_no"));
+          m.put("payoutState", rs.getString("payout_state"));
           m.put("txHash", rs.getString("paid_raw"));
           m.put("requestId", rs.getString("request_id"));
           m.put("createdAt", rs.getObject("created_at", LocalDateTime.class));
@@ -516,8 +718,72 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     out.put("customer", customers.get(row.customerId()));
     out.put("riskHints", List.of("首次出金", "新地址", "大额", "有欠款", "地址与历史不同"));
+    RefundInfo refund = refundInfo(row);
+    out.put("refundable", refund.ok());
+    out.put("refundBlockedReason", refund.reason());
+    out.put("needManualCheck", refund.manualCheck());
+    out.put("tg1Online", topUp.tg1Online());
     return out;
   }
+
+  /** 财务退回钱包：F1 单人确认；TG-1 未上线且已满 24 小时时必须带 TopUP 后台核对结果。 */
+  public Map<String, Object> refund(long id, String reason, String manualCheckResult, AdminContext ctx) {
+    adminDetail(id, ctx); // 数据范围校验：看不到的单按不存在
+    WithdrawalRepo.Row row = repo.byId(id);
+    if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+    RefundInfo info = refundInfo(row);
+    if (!info.ok()) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", info.reason());
+    String why = reason == null ? "" : reason.strip();
+    if (why.isEmpty()) throw new BizException(400, "REFUND_REASON_REQUIRED", "请填写退回原因");
+    String manual = manualCheckResult == null ? "" : manualCheckResult.strip();
+    if (info.manualCheck() && manual.isEmpty()) {
+      throw new BizException(400, "MANUAL_CHECK_REQUIRED", "请先填写 TopUP 后台核对结果");
+    }
+    tx.executeWithoutResult(s -> {
+      repo.lockWallet(row.customerId(), Wallets.MAIN);
+      WithdrawalRepo.Row locked = repo.lockForUpdate(id);
+      if (locked == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+      RefundInfo again = refundInfo(locked);
+      if (!again.ok()) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", again.reason());
+      wallet.unfreeze(locked.customerId(), Wallets.MAIN, locked.amount(), locked.id());
+      LocalDateTime at = ClockConfig.utc(clock);
+      jdbc.update("UPDATE fund_tx SET status='REFUNDED', refunded_at_utc=?, refunded_by=?, manual_check_result=?,"
+              + " reason=?, updated_at=? WHERE id=? AND type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')",
+          at, ctx.staffId(), manual.isEmpty() ? null : manual, trim(why, 500), at, id);
+      Map<String, Object> before = new LinkedHashMap<>();
+      before.put("status", locked.status());
+      before.put("payoutState", locked.payoutState());
+      Map<String, Object> after = new LinkedHashMap<>();
+      after.put("status", "REFUNDED");
+      after.put("amount", locked.amount().setScale(2).toPlainString());
+      after.put("manualCheckResult", manual.isEmpty() ? null : manual);
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
+          String.valueOf(id), "出金退回钱包", before, after, null, ctx.ip(), why, true));
+    });
+    notifyRefunded(row, why, false);
+    return adminDetail(id, ctx);
+  }
+
+  private RefundInfo refundInfo(WithdrawalRepo.Row r) {
+    if (r.payoutMismatch()) return new RefundInfo(false, "查回金额/地址/链对不上，不能退回", false);
+    if (REFUNDED.equals(r.status())) return new RefundInfo(false, "已经退回钱包", false);
+    if (DONE.equals(r.status())) return new RefundInfo(false, "已完成，不能退回", false);
+    if ("REJECTED".equals(r.payoutState()) || "FAILED".equals(r.payoutState()) || "CLOSED".equals(r.payoutState())) {
+      return new RefundInfo(true, null, false);
+    }
+    if ("REJECTED_UNCONFIRMED".equals(r.payoutState())) {
+      return new RefundInfo(false, "TopUP 回调拒绝但查询仍在处理，不能退回", false);
+    }
+    if (WAIT_PAYMENT.equals(r.status())) return new RefundInfo(false, "待付款，TopUP 恢复后自动重发", false);
+    if (!PAYOUT_UNKNOWN.equals(r.status())) return new RefundInfo(false, "当前状态不能退回", false);
+    if (r.unknownAt() == null) return new RefundInfo(false, "进入状态不明的时间缺失", false);
+    if (Duration.between(r.unknownAt(), ClockConfig.utc(clock)).getSeconds() < 24 * 3600) {
+      return new RefundInfo(false, "付款状态不明未满 24 小时", false);
+    }
+    return new RefundInfo(true, null, !topUp.tg1Online());
+  }
+
+  private record RefundInfo(boolean ok, String reason, boolean manualCheck) {}
 
   private static Object[] appendArgs(List<Object> args, Object last) {
     Object[] out = new Object[args.size() + 1];

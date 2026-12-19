@@ -15,7 +15,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class WithdrawalRepo {
   private static final String COLS = "id, tx_no, customer_id, status, amount, to_chain, to_address, payout_no, payout_attempt,"
-      + " paid_raw, request_id, sent_at_utc, unknown_at_utc, created_at";
+      + " paid_raw, request_id, sent_at_utc, unknown_at_utc, created_at, reason, payout_state, payout_mismatch,"
+      + " manual_check_result, refunded_at_utc, refunded_by";
 
   private final JdbcTemplate jdbc;
 
@@ -56,6 +57,18 @@ public class WithdrawalRepo {
         + " AND payout_no IS NOT NULL ORDER BY id LIMIT ?", Long.class, limit);
   }
 
+  /** 查询轮次也看没有付款编号的单：TG-1 上线时按单号查回来补付款编号。 */
+  public List<Long> queryCandidates(int limit) {
+    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')"
+        + " ORDER BY id LIMIT ?", Long.class, limit);
+  }
+
+  /** 待付款：TopUP 明确没受理，后台任务恢复后重发。 */
+  public List<Long> waitPaymentIds(int limit) {
+    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status='WAIT_PAYMENT'"
+        + " ORDER BY id LIMIT ?", Long.class, limit);
+  }
+
   public List<Row> history(long customerId, int limit) {
     return jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE type='WITHDRAW' AND submitter_kind='CUSTOMER'"
         + " AND submitter_id=? ORDER BY id DESC LIMIT ?", this::map, customerId, limit);
@@ -78,10 +91,13 @@ public class WithdrawalRepo {
         rs.getBigDecimal("amount"), rs.getString("to_chain"), rs.getString("to_address"), rs.getString("payout_no"),
         rs.getObject("payout_attempt", Integer.class), rs.getString("paid_raw"), rs.getString("request_id"),
         rs.getObject("sent_at_utc", LocalDateTime.class), rs.getObject("unknown_at_utc", LocalDateTime.class),
-        rs.getObject("created_at", LocalDateTime.class));
+        rs.getObject("created_at", LocalDateTime.class), rs.getString("reason"), rs.getString("payout_state"),
+        rs.getBoolean("payout_mismatch"), rs.getString("manual_check_result"),
+        rs.getObject("refunded_at_utc", LocalDateTime.class), rs.getObject("refunded_by", Long.class));
   }
 
   public record Row(long id, String txNo, long customerId, String status, BigDecimal amount, String chain, String address,
       String payoutNo, Integer payoutAttempt, String txHash, String requestId, LocalDateTime sentAt, LocalDateTime unknownAt,
-      LocalDateTime createdAt) {}
+      LocalDateTime createdAt, String reason, String payoutState, boolean payoutMismatch, String manualCheckResult,
+      LocalDateTime refundedAt, Long refundedBy) {}
 }

@@ -483,9 +483,11 @@
     "status": {
       "PENDING": "待审批",
       "PAYING": "付款处理中",
-      "PAYOUT_UNKNOWN": "付款状态不明",
+      "PAYOUT_UNKNOWN": "付款处理中",
       "DONE": "已完成",
-      "FAILED": "已驳回"
+      "FAILED": "已驳回",
+      "WAIT_PAYMENT": "付款处理中",
+      "REFUNDED": "已退回钱包"
     }
   }
 }

@@ -133,8 +133,9 @@ public class PortalWithdrawalsController {
   private static String statusText(String status) {
     return switch (status == null ? "" : status) {
       case "PENDING" -> "待审批";
-      case "PAYING" -> "付款处理中";
-      case "PAYOUT_UNKNOWN" -> "付款状态不明";
+      case "PAYING", "WAIT_PAYMENT" -> "付款处理中";
+      case "PAYOUT_UNKNOWN" -> "付款处理中";
+      case "REFUNDED" -> "已退回钱包";
       case "DONE" -> "已完成";
       case "FAILED" -> "已驳回";
       default -> "处理中";

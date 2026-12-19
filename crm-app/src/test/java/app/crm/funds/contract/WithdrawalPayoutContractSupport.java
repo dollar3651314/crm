@@ -52,6 +52,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @SpringBootTest(properties = {
     "crm.withdraw.payout-query-ms=3600000", "crm.withdraw.payout-query-initial-delay-ms=3600000",
+    "crm.withdraw.payout-retry-ms=3600000", "crm.withdraw.payout-retry-initial-delay-ms=3600000",
     "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-withdrawal-payout-c"})
 @ActiveProfiles("test")
 @Import(WithdrawalPayoutContractSupport.Config.class)

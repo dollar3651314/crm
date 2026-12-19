@@ -1350,7 +1350,9 @@
       "PAYING": "付款中",
       "PAYOUT_UNKNOWN": "付款状态不明",
       "DONE": "已完成",
-      "FAILED": "已驳回"
+      "FAILED": "已驳回",
+      "WAIT_PAYMENT": "待付款",
+      "REFUNDED": "已退回钱包"
     },
     "risk": {
       "FIRST_WITHDRAWAL": "首次出金",
@@ -1403,7 +1405,22 @@
       "CLAIMED": "已领取",
       "NOT_CREDITED": "已标不入账",
       "ADJUSTED": "已发起调账"
-    }
+    },
+    "wdPayoutState": {
+      "WAIT_PAYMENT": "待付款",
+      "REVIEWING": "TopUP 审核中",
+      "REJECTED": "TopUP 拒绝",
+      "FAILED": "TopUP 失败",
+      "CLOSED": "TopUP 已关闭",
+      "UNKNOWN": "状态不明",
+      "MISMATCH": "查回对不上",
+      "REJECTED_UNCONFIRMED": "拒绝未确认"
+    },
+    "wdMismatch": "查回金额/地址/链对不上，禁止退回",
+    "wdRefund": "退回钱包",
+    "wdRefundReason": "退回原因（必填）",
+    "wdRefundReasonRequired": "请填写退回原因",
+    "wdManualCheck": "TopUP 后台核对结果（TG-1 未上线时必填，如截图附件编号 / 查询结果）"
   },
   "risk": {
     "title": "客户限制",

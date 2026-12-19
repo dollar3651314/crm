@@ -483,9 +483,11 @@
     "status": {
       "PENDING": "Pending review",
       "PAYING": "Payment processing",
-      "PAYOUT_UNKNOWN": "Payment status unknown",
+      "PAYOUT_UNKNOWN": "Payment processing",
       "DONE": "Completed",
-      "FAILED": "Rejected"
+      "FAILED": "Rejected",
+      "WAIT_PAYMENT": "Payment processing",
+      "REFUNDED": "Refunded to wallet"
     }
   }
 }

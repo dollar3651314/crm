@@ -61,8 +61,12 @@ public class FundTxServiceImpl implements FundTxService {
       // 付款状态不明可以回到 PAYING（查询确认仍在处理），失败只能人工处理（B4-5 才接自动退款）。
       FundTxType.WITHDRAW, Map.of(
           FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.FAILED),
-          FundTxStatus.PAYING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.DONE, FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.FAILED),
-          FundTxStatus.PAYOUT_UNKNOWN, EnumSet.of(FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.DONE, FundTxStatus.PAYING, FundTxStatus.FAILED)));
+          FundTxStatus.PAYING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.DONE, FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.WAIT_PAYMENT,
+              FundTxStatus.FAILED, FundTxStatus.REFUNDED),
+          FundTxStatus.WAIT_PAYMENT, EnumSet.of(FundTxStatus.WAIT_PAYMENT, FundTxStatus.PAYING, FundTxStatus.PAYOUT_UNKNOWN,
+              FundTxStatus.REFUNDED),
+          FundTxStatus.PAYOUT_UNKNOWN, EnumSet.of(FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.DONE, FundTxStatus.PAYING,
+              FundTxStatus.FAILED, FundTxStatus.REFUNDED)));
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(

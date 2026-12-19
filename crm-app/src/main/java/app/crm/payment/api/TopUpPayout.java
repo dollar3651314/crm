@@ -8,7 +8,7 @@ import java.math.BigDecimal;
  */
 public interface TopUpPayout {
   record PayoutResponse(int httpStatus, String status, String withdrawalNo, String txid, String reason,
-      String errorCode, boolean transport) {
+      String errorCode, boolean transport, String to, String chain, BigDecimal amount) {
     public boolean ok() {
       return httpStatus == 200 && !transport;
     }
@@ -18,4 +18,10 @@ public interface TopUpPayout {
       String idempotencyKey);
 
   PayoutResponse queryWithdrawal(String payoutNo);
+
+  /** TG-1 上线后按商户单号（crm 出金单号）查；未上线返回 422 invalid_param。 */
+  PayoutResponse queryByMerchantRef(String merchantRef);
+
+  /** TG-1 是否已上线（配置开关；决定 409 查回、24 小时退款门禁和人工核对要求）。 */
+  boolean tg1Online();
 }

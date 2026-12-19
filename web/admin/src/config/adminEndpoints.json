@@ -23,6 +23,7 @@
     "GET /api/admin/funds/transfers/{id}",
     "GET /api/admin/funds/withdrawals",
     "GET /api/admin/funds/withdrawals/{id}",
+    "POST /api/admin/funds/withdrawals/{id}/refund",
     "GET /api/admin/home/dashboard",
     "GET /api/admin/home/todos",
     "GET /api/admin/ib/accounts",
