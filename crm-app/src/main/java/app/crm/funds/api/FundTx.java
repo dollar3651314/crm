@@ -37,5 +37,12 @@ public record FundTx(
     boolean reversed,
     String reason,
     LocalDateTime createdAt,
-    LocalDateTime updatedAt) {
+    LocalDateTime updatedAt,
+    String adjDirection,
+    String adjSource,
+    Long reconDiffId,
+    BigDecimal actualAmount,
+    BigDecimal debtAmount,
+    Long initiatedBy,
+    Long reviewedBy) {
 }

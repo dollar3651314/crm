@@ -113,9 +113,12 @@ public class TopUpCallbackService {
     if (existing != null) {
       String result = existing.paidAmount() != null && existing.paidAmount().compareTo(paid) == 0
           ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
-      tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", result, existing.id(), customer.id(), customer.no(),
-          chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw,
-          "同一事件号重复回调", now()));
+      tx.executeWithoutResult(s -> {
+        insertCallback(eventId, type, "VALID", result, existing.id(), customer.id(), customer.no(),
+            chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw,
+            "同一事件号重复回调", now());
+        if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(paid);
+      });
       return Map.of("accepted", true, "duplicate", true, "result", result, "fundTxId", existing.id());
     }
 
@@ -141,9 +144,12 @@ public class TopUpCallbackService {
       if (again == null) throw e;
       String result = again.paidAmount() != null && again.paidAmount().compareTo(paid) == 0
           ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
-      tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", result, again.id(), customer.id(), customer.no(),
-          chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw,
-          "并发到达：同一事件号已入账", now()));
+      tx.executeWithoutResult(s -> {
+        insertCallback(eventId, type, "VALID", result, again.id(), customer.id(), customer.no(),
+            chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw,
+            "并发到达：同一事件号已入账", now());
+        if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(paid);
+      });
       return Map.of("accepted", true, "duplicate", true, "result", result, "fundTxId", again.id());
     }
     tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "ACCEPTED", saved.id(), customer.id(), customer.no(),
@@ -326,6 +332,11 @@ public class TopUpCallbackService {
           "名下客户 " + customer.no() + " 首次入金 " + amountText + " USDT。",
           "Your referral " + customer.no() + " made a first deposit of " + amountText + " USDT.");
     }
+  }
+
+  /** 同号不同额：这条回调进财务待办，可领取后标不入账，或从这条记录发起补差调账（AC-04-07）。 */
+  private void markFinancePending(BigDecimal amount) {
+    jdbc.update("UPDATE provider_callback SET finance_status='PENDING', paid_amount=? WHERE id=LAST_INSERT_ID()", amount);
   }
 
   private void recordInvalid(String eventId, String type, String raw, String message) {

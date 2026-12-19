@@ -54,6 +54,9 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.TRANSFER_PARENT, Map.of(
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.PARTIAL,
               FundTxStatus.PARTIAL_DEBT_REPAID, FundTxStatus.FAILED)),
+      // 第 4 批 B4-3：调账。待审批 → 通过动钱 / 驳回 / 发起人撤回；钱只经 WalletOps。
+      FundTxType.ADJUSTMENT, Map.of(
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
       // 第 4 批 B4-1：出金。PENDING 待审批 → PAYING 已发付款；付款结果只从 PAYING / PAYOUT_UNKNOWN 走到 DONE 或失败。
       // 付款状态不明可以回到 PAYING（查询确认仍在处理），失败只能人工处理（B4-5 才接自动退款）。
       FundTxType.WITHDRAW, Map.of(
@@ -72,10 +75,11 @@ public class FundTxServiceImpl implements FundTxService {
         FundTxStatus.FAILED_VOID, EnumSet.of(FundTxStatus.DONE));
   }
 
-  private static final String COLS = "id, tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
+  /** 一条 fund_tx 的全部列；加锁读也用它，保证锁到的那一行就是后面用的那一行。 */
+  public static final String COLS = "id, tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
       + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
       + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, sent_at_utc, unknown_at_utc, server_day, reversed,"
-      + " reason, created_at, updated_at";
+      + " reason, created_at, updated_at, adj_direction, adj_source, recon_diff_id, actual_amount, debt_amount, initiated_by, reviewed_by";
 
   private final JdbcTemplate jdbc;
   private final DocNoAllocator docNo;
@@ -133,7 +137,7 @@ public class FundTxServiceImpl implements FundTxService {
     LocalDateTime now = ClockConfig.utc(clock);
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
-      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD -> FundTxStatus.PENDING;
+      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
@@ -153,22 +157,24 @@ public class FundTxServiceImpl implements FundTxService {
   @Transactional
   public FundTx transition(long id, FundTxStatus to, Audit.Actor actor, String reason) {
     FundTx before = byId(id);
+    transitionLocked(before, to, actor, reason);
+    return byId(id);
+  }
+
+  @Override
+  @Transactional
+  public void transitionLocked(FundTx before, FundTxStatus to, Audit.Actor actor, String reason) {
     if (before == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
     Set<FundTxStatus> allowed = ALLOWED.getOrDefault(before.type(), Map.of()).get(before.status());
     if (to == null || allowed == null || !allowed.contains(to)) {
       throw new BizException(409, TRANSITION_INVALID,
           "资金单不能从 " + before.status() + " 变成 " + (to == null ? "空" : to));
     }
-    // 条件更新代替行锁：只有状态还是读到的那个才改，两个并发迁移只有一个成功。
+    // 条件更新代替行锁：只有状态还是加锁行里的那个才改，两个并发迁移只有一个成功。
     int n = jdbc.update("UPDATE fund_tx SET status=?, reason=COALESCE(?, reason), updated_at=? WHERE id=? AND status=?",
-        to.name(), reason, ClockConfig.utc(clock), id, before.status().name());
-    if (n == 0) {
-      FundTx now = byId(id);
-      if (now == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
-      throw new BizException(409, STATE_CHANGED, "资金单状态已变化，请刷新");
-    }
-    auditTransition(id, actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
-    return byId(id);
+        to.name(), reason, ClockConfig.utc(clock), before.id(), before.status().name());
+    if (n == 0) throw new BizException(409, STATE_CHANGED, "资金单状态已变化，请刷新");
+    auditTransition(before.id(), actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
   }
 
   @Override
@@ -218,7 +224,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   @Override
   public FundTx byId(long id) {
-    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE id=?", this::map, id);
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE id=?", FundTxServiceImpl::mapRow, id);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
@@ -226,7 +232,7 @@ public class FundTxServiceImpl implements FundTxService {
   public FundTx byRequest(String submitterKind, long submitterId, String requestId) {
     if (submitterKind == null || requestId == null) return null;
     List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE submitter_kind=? AND submitter_id=? AND request_id=?",
-        this::map, submitterKind, submitterId, requestId);
+        FundTxServiceImpl::mapRow, submitterKind, submitterId, requestId);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
@@ -234,11 +240,11 @@ public class FundTxServiceImpl implements FundTxService {
   public FundTx byProviderEvent(String provider, String eventId) {
     if (provider == null || eventId == null) return null;
     List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE provider=? AND provider_event_id=?",
-        this::map, provider, eventId);
+        FundTxServiceImpl::mapRow, provider, eventId);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
-  private FundTx map(ResultSet rs, int rowNum) throws SQLException {
+  public static FundTx mapRow(ResultSet rs, int rowNum) throws SQLException {
     java.sql.Date day = rs.getDate("server_day");
     return new FundTx(
         rs.getLong("id"),
@@ -272,11 +278,18 @@ public class FundTxServiceImpl implements FundTxService {
         rs.getBoolean("reversed"),
         rs.getString("reason"),
         rs.getObject("created_at", LocalDateTime.class),
-        rs.getObject("updated_at", LocalDateTime.class));
+        rs.getObject("updated_at", LocalDateTime.class),
+        rs.getString("adj_direction"),
+        rs.getString("adj_source"),
+        rs.getObject("recon_diff_id", Long.class),
+        rs.getBigDecimal("actual_amount"),
+        rs.getBigDecimal("debt_amount"),
+        rs.getObject("initiated_by", Long.class),
+        rs.getObject("reviewed_by", Long.class));
   }
 
   private static void validate(NewFundTx c, boolean inTx) {
-    if (!c.type().implemented() && !(inTx && c.type() == FundTxType.WITHDRAW)) {
+    if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT))) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }
     if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");

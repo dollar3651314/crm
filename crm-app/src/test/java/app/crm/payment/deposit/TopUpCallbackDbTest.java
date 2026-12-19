@@ -3,8 +3,12 @@ package app.crm.payment.deposit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
 import app.crm.common.time.ServerTime;
+import app.crm.funds.adjustment.AdjustmentService;
 import app.crm.payment.fake.FakeTopUp;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -14,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -60,6 +65,14 @@ class TopUpCallbackDbTest {
   TopUpReconScan scan;
   @Autowired
   ApplicationContext ctx;
+  @Autowired
+  DepositExceptionService depositExceptions;
+  @Autowired
+  AdjustmentService adjustments;
+  @Autowired
+  ApprovalCenter approvals;
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
 
   @BeforeEach
   void setUp() {
@@ -153,6 +166,8 @@ class TopUpCallbackDbTest {
         .isEqualByComparingTo("10.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='DIFFERENT_AMOUNT'",
         Integer.class, cb.eventId())).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT finance_status FROM provider_callback WHERE event_id=? AND handle_result='DIFFERENT_AMOUNT'",
+        String.class, cb.eventId())).isEqualTo("PENDING");
   }
 
   @Test
@@ -440,4 +455,55 @@ class TopUpCallbackDbTest {
     assertThat(registered).as("容器里登记了 TopUpReconScan#run").isTrue();
   }
 
+
+  @Test
+  @DisplayName("AC-04-07 同号不同额进财务待办：a) 核实 100 标不入账钱包仍 100；b) 核实 120 发起 +20 补差，通过后钱包 120")
+  void ac0407FinanceHandlesDifferentAmount() {
+    // a) 核实 100：标不入账
+    long c1 = newCustomer("TRC20");
+    FakeTopUp.Callback cb1 = TOPUP.deposit("tron", address(c1, "TRC20"), "100.00").orElseThrow();
+    callback.handle(cb1.body(), cb1.headers());
+    FakeTopUp.Callback other1 = TOPUP.sameEventOtherAmount(cb1, "120.00");
+    callback.handle(other1.body(), other1.headers());
+    long cbId1 = jdbc.queryForObject("SELECT id FROM provider_callback WHERE event_id=? AND handle_result='DIFFERENT_AMOUNT'",
+        Long.class, cb1.eventId());
+    AdminContext fin = new AdminContext(newStaff(), "财务 F1", "fin-b43@example.test", "fin", Set.of("ZJ-03", "ZJ-07", "ZJ-08"),
+        "127.0.0.1", "x", false, "ALL");
+    depositExceptions.claim(fin, cbId1);
+    depositExceptions.notCredit(fin, cbId1, "TopUP 核实原 100.00");
+    assertThat(jdbc.queryForObject("SELECT finance_status FROM provider_callback WHERE id=?", String.class, cbId1)).isEqualTo("NOT_CREDITED");
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c1))
+        .isEqualByComparingTo("100.00");
+
+    // b) 核实 120：从这条记录发起 +20 补差，通过后钱包 120
+    long c2 = newCustomer("TRC20");
+    FakeTopUp.Callback cb2 = TOPUP.deposit("tron", address(c2, "TRC20"), "100.00").orElseThrow();
+    callback.handle(cb2.body(), cb2.headers());
+    FakeTopUp.Callback other2 = TOPUP.sameEventOtherAmount(cb2, "120.00");
+    callback.handle(other2.body(), other2.headers());
+    long cbId2 = jdbc.queryForObject("SELECT id FROM provider_callback WHERE event_id=? AND handle_result='DIFFERENT_AMOUNT'",
+        Long.class, cb2.eventId());
+    depositExceptions.claim(fin, cbId2);
+    long fundId = depositExceptions.createAdjustment(fin, cbId2, "TopUP 核实 120.00");
+    assertThat(jdbc.queryForObject("SELECT amount FROM fund_tx WHERE id=?", BigDecimal.class, fundId)).isEqualByComparingTo("20.00");
+    assertThat(jdbc.queryForObject("SELECT finance_status FROM provider_callback WHERE id=?", String.class, cbId2)).isEqualTo("ADJUSTED");
+    long aid = jdbc.queryForObject("SELECT id FROM approval WHERE type='ADJUSTMENT' AND ref_id=?", Long.class, String.valueOf(fundId));
+    Reviewer f2 = reviewer("财务 F2");
+    new org.springframework.transaction.support.TransactionTemplate(txm).executeWithoutResult(s -> {
+      approvals.claim(f2, aid);
+      approvals.approve(f2, aid);
+    });
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c2))
+        .isEqualByComparingTo("120.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id=?", Integer.class, c2)).isEqualTo(2);
+  }
+
+  private Reviewer reviewer(String name) {
+    String email = "b43-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, name,
+        "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, email);
+    return new Reviewer(id, name, email, false, Set.of(Reviewer.VIEW_PERM, "ZJ-08"), null, "127.0.0.1");
+  }
 }

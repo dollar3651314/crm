@@ -1,0 +1,51 @@
+package app.crm.funds.adjustment;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.DataScoped;
+import app.crm.admin.api.RequiresPermission;
+import app.crm.common.web.Paging;
+import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigDecimal;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 后台：资金管理 · 调账（B4-3；ZJ-07 发起 / 查看，审核走审批中心 ZJ-08）。 */
+@RestController
+@RequestMapping("/api/admin/funds/adjustments")
+public class AdminAdjustmentsController {
+  private final AdjustmentService service;
+
+  public AdminAdjustmentsController(AdjustmentService service) {
+    this.service = service;
+  }
+
+  @GetMapping
+  @RequiresPermission("ZJ-07")
+  @DataScoped
+  public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
+      @RequestParam(required = false) String status, @RequestParam(required = false) String source, HttpServletRequest req) {
+    return service.list(AdminContext.of(req), size, after, status, source);
+  }
+
+  @PostMapping
+  @RequiresPermission("ZJ-07")
+  public Map<String, Object> create(@RequestBody CreateBody body, HttpServletRequest req) {
+    AdminContext ctx = AdminContext.of(req);
+    long id = service.create(ctx, body.customerNo(), body.direction(), body.amount(), body.source(), body.reconDiffId(), body.reason());
+    return service.detail(id, ctx);
+  }
+
+  @GetMapping("/{id}")
+  @RequiresPermission("ZJ-07")
+  public Map<String, Object> detail(@PathVariable long id, HttpServletRequest req) {
+    return service.detail(id, AdminContext.of(req));
+  }
+
+  public record CreateBody(String customerNo, String direction, BigDecimal amount, String source, Long reconDiffId, String reason) {}
+}

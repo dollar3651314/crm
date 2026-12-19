@@ -46,8 +46,13 @@ public interface ApprovalTypeHandler {
   /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 
-  /** 撤回 */
+  /** 撤回（旧入口：拿不到 lockSubject 的结果；新代码用下面带 subject 的重载） */
   default void onWithdrawn(Approval a) {}
+
+  /** 撤回，subject 是 {@link #lockSubject} 锁住时返回的那一份；默认退回旧入口，已有处理器不用改。 */
+  default void onWithdrawn(Approval a, Object subject) {
+    onWithdrawn(a);
+  }
 
   /** 哪些状态下发起人能撤回（R-16-07）：默认只有待领取；出金在审核中、已挂起时也能撤（R-05-09、R-05-10） */
   default boolean withdrawableIn(String status) {

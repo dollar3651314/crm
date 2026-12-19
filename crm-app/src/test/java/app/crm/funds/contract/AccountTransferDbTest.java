@@ -3,13 +3,17 @@ package app.crm.funds.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.approval.api.Reviewer;
 import app.crm.funds.api.AccountTransferOps;
+import app.crm.funds.api.AdjustmentOps;
 import app.crm.funds.api.FundTx;
 import app.crm.funds.api.FundTxStatus;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.transfer.TransferService;
 import app.crm.home.api.TodoItem;
 import app.crm.home.api.TodoSource;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +38,8 @@ import org.springframework.test.context.ActiveProfiles;
 @Import(AccountTransferContractSupport.Config.class)
 class AccountTransferDbTest extends AccountTransferContractSupport {
   @org.springframework.beans.factory.annotation.Autowired TransferService transfers;
+  @org.springframework.beans.factory.annotation.Autowired AdjustmentOps adjustments;
+  @org.springframework.beans.factory.annotation.Autowired ApprovalCenter center;
   @org.springframework.beans.factory.annotation.Autowired List<TodoSource> todoSources;
   @Test
   @DisplayName("AC-06-05 账号互转成功：父单 DONE、两段 DONE、第二段结算冻结、钱包流水 3 条、E-16 1 条")
@@ -263,6 +269,77 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     Map<String, Object> detail = transfers.detail(staff, v.parent().id());
     assertThat(detail.get("type")).isEqualTo("TRANSFER_PARENT");
     assertThat((List<?>) detail.get("children")).hasSize(2);
+  }
+
+  private Reviewer staff(String name) {
+    String email = "acctb-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, name,
+        "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, email);
+    return new Reviewer(id, name, email, false, Set.of(Reviewer.VIEW_PERM, "ZJ-08"), null, "127.0.0.1");
+  }
+
+  private AdminContext adjCtx(Reviewer r) {
+    return new AdminContext(r.staffId(), r.name(), r.emailLc(), "fin", Set.of("ZJ-07"), "127.0.0.1", "x", false, "ALL");
+  }
+
+  private long adjustmentApprovalId(long fundTxId) {
+    return jdbc.queryForObject("SELECT id FROM approval WHERE type='ADJUSTMENT' AND ref_id=?", Long.class, String.valueOf(fundTxId));
+  }
+
+  /** AC-06-63/64 的扣回：走真实调账发起 + F2 审批通过，不再直接调 WalletOps.claw。 */
+  private void clawByAdjustment(long customerId, String amount) {
+    Reviewer f1 = staff("调账 F1");
+    Reviewer f2 = staff("调账 F2");
+    String ref = "acctb-claw-" + UUID.randomUUID();
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status,"
+            + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)",
+        ref, customerId, m(amount), m(amount));
+    long diff = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    long id = adjustments.createForCustomer(adjCtx(f1), customerId, AdjustmentOps.SUBTRACT, m(amount),
+        AdjustmentOps.CLAWBACK, diff, "互转前扣回");
+    long aid = adjustmentApprovalId(id);
+    tx(() -> { center.claim(f2, aid); center.approve(f2, aid); return null; });
+  }
+
+  @Test
+  @DisplayName("AC-06-63 经调账审批扣回 1030：第一段完成先还 30，父单部分完成·已归还欠款，不再 freeze，E-42")
+  void ac0663AdjustmentClawbackBeforeFirstLegDone() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    mt5.next(a, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+    rounds();
+    assertThat(view(c, v.parent().id()).parent().status()).isEqualTo(FundTxStatus.PROCESSING);
+    clawByAdjustment(c, "1030.00");
+    assertWallet(c, "0.00", "0.00", "0.00", "30.00");
+    int mark = ledger(c).size();
+    mt5.reveal(a);
+    rounds();
+    v = view(c, v.parent().id());
+    assertThat(v.parent().status()).isEqualTo(FundTxStatus.PARTIAL_DEBT_REPAID);
+    assertThat(children(v.parent().id())).hasSize(2);
+    assertThat(children(v.parent().id()).get(1).get("status")).isEqualTo("FAILED");
+    assertWallet(c, "70.00", "0.00", "70.00", "0.00");
+    assertThat(ledgerKindsFrom(c, mark)).containsExactly("REPAY", "CREDIT");
+    assertThat(counting.freezesOf(c)).isEmpty();
+    assertThat(notices(c, "E-42")).hasSize(1);
+    assertThat(notices(c, "E-16")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("AC-06-64 经调账审批扣回 1000 后互转：余额 0，两段完成，钱包仍 0")
+  void ac0664AdjustmentClawWithoutDebt() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    clawByAdjustment(c, "1000.00");
+    assertWallet(c, "0.00", "0.00", "0.00", "0.00");
+    AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+    assertThat(v.parent().status()).isEqualTo(FundTxStatus.DONE);
+    assertWallet(c, "0.00", "0.00", "0.00", "0.00");
   }
 
 }
