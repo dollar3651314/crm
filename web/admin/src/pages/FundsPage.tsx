@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Modal, Table, Tag } from 'antd';
+import { Alert, Button, Modal, Select, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
@@ -37,9 +37,102 @@ interface Page {
 
 const URL = '/api/admin/funds/transfers';
 
+interface WdRow {
+  id: number;
+  txNo: string;
+  customerNo: string;
+  customerName: string | null;
+  status: string;
+  amount: string;
+  chain: string;
+  address: string;
+  payoutNo: string | null;
+  txHash: string | null;
+  createdAt: string;
+}
+
+/** 资金管理 › 出金（B4-1）：列表 + 详情；审批在审批中心做，这里只读。 */
+function Withdrawals({ canView }: { canView: boolean }) {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<WdRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
+  const [status, setStatus] = useState<string | undefined>();
+  const [chain, setChain] = useState<string | undefined>();
+
+  const load = useCallback(async (after?: string) => {
+    if (!canView) return;
+    setLoading(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams();
+      qs.set('size', '20');
+      if (after) qs.set('after', after);
+      if (status) qs.set('status', status);
+      if (chain) qs.set('chain', chain);
+      const p = await api<Page>(`/api/admin/funds/withdrawals?${qs.toString()}`);
+      setRows((old) => (after ? [...old, ...(p.items as unknown as WdRow[])] : (p.items as unknown as WdRow[])));
+      setTotal(p.total);
+      setNext(p.next);
+    } catch (e) {
+      setError(errorText(t, e));
+    } finally {
+      setLoading(false);
+    }
+  }, [t, canView, status, chain]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const open = async (r: WdRow) => {
+    try {
+      setDetail(await api<Record<string, unknown>>(`/api/admin/funds/withdrawals/${r.id}`));
+    } catch (e) {
+      setError(errorText(t, e));
+    }
+  };
+
+  const mask = (v: string) => (v && v.length > 14 ? `${v.slice(0, 7)}…${v.slice(-6)}` : v || '—');
+  const cols = [
+    { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
+    { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: WdRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
+    { title: t('funds.chain'), dataIndex: 'chain', key: 'chain' },
+    { title: t('funds.address'), key: 'address', render: (_: unknown, r: WdRow) => <span title={r.address}>{mask(r.address)}</span> },
+    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
+    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: WdRow) => <Tag>{t(`funds.wdStatus.${r.status}`, { defaultValue: r.status })}</Tag> },
+    { title: t('funds.payoutNo'), key: 'payoutNo', render: (_: unknown, r: WdRow) => r.payoutNo ?? '—' },
+    { title: t('funds.createdAt'), key: 'createdAt', render: (_: unknown, r: WdRow) => at(r.createdAt) },
+    { title: '', key: 'act', render: (_: unknown, r: WdRow) => <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button> },
+  ];
+
+  if (!canView) return null;
+  return (
+    <>
+      <h2>{t('funds.withdrawTitle')}</h2>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
+          options={['PENDING', 'PAYING', 'PAYOUT_UNKNOWN', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
+        <Select allowClear placeholder={t('funds.chain')} value={chain} onChange={setChain} style={{ width: 140 }}
+          options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
+      </Space>
+      {error && <Alert type="error" showIcon message={error} />}
+      <Table<WdRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1100 }} />
+      <div className="dl-foot">
+        <span>{t('funds.total', { n: total })}</span>
+        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+      </div>
+      <Modal open={!!detail} title={t('funds.withdrawDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
+        {detail && <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>}
+      </Modal>
+    </>
+  );
+}
+
 export function FundsPage() {
   const me = useMe();
-  return <Funds canView={can(me, 'KH-17')} />;
+  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {

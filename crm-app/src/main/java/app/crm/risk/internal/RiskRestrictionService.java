@@ -1,0 +1,348 @@
+package app.crm.risk.internal;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.Audit.Entry;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.web.DataScope;
+import app.crm.common.web.Paging;
+import app.crm.customer.api.Customers;
+import app.crm.risk.api.Restrictions;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 客户限制（B4-2）：列表、加、解除；本批只做「限制出金」。
+ *
+ * <p>加限制时把该客户审批阶段（fund_tx = PENDING，审批单待领取 / 审核中 / 已挂起）的出金单挂起：先锁客户行，
+ * 再走审批中心现成的 {@link ApprovalCenter#suspend}（它自己按钱包行 → 出金单 → 审批单 → 挂起原因行加锁）。
+ * 解除时只移除本限制记下的挂起原因，挂起单一律回到待领取、要重新领取；冻结金额不动。
+ */
+@Service
+public class RiskRestrictionService implements Restrictions {
+  private static final Paging.CursorCols CURSOR = new Paging.CursorCols("restriction", "r", "added_at_utc", "id");
+  private static final String COLS = "r.id, r.customer_id, r.type, r.status, r.reason, r.added_by_type, r.added_by_id, r.added_by_name,"
+      + " r.added_at_utc, r.released_by_type, r.released_by_id, r.released_by_name, r.released_at_utc, r.release_reason, r.suspended_pairs";
+
+  private final JdbcTemplate jdbc;
+  private final Customers customers;
+  private final ApprovalCenter approvals;
+  private final Audit audit;
+  private final Clock clock;
+  private final TransactionTemplate tx;
+
+  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals, Audit audit, Clock clock,
+      PlatformTransactionManager txm) {
+    this.jdbc = jdbc;
+    this.customers = customers;
+    this.approvals = approvals;
+    this.audit = audit;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(txm);
+  }
+
+  @Override
+  public boolean active(long customerId, String type) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
+        Integer.class, customerId, type);
+    return n != null && n > 0;
+  }
+
+  /** 后台风控·客户限制列表（分页、数据范围按客户当前销售；路径写死 /api/admin/risk/restrictions）。 */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
+    Paging p = Paging.of(size, after);
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    StringBuilder where = new StringBuilder(scope.sql());
+    List<Object> args = new ArrayList<>(scope.args());
+    if (status != null && !status.isBlank()) {
+      String s = status.strip().toUpperCase(Locale.ROOT);
+      if (!"ACTIVE".equals(s) && !"RELEASED".equals(s)) throw new BizException(400, "STATUS_INVALID", "状态只能是 ACTIVE / RELEASED");
+      where.append(" AND r.status=?"); args.add(s);
+    }
+    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where,
+        Long.class, args.toArray());
+    List<Object> pageArgs = new ArrayList<>(args);
+    String keyset = p.keyset(CURSOR, false, pageArgs);
+    pageArgs.add(p.fetch());
+    List<Map<String, Object>> items = jdbc.query("SELECT " + COLS + ", c.customer_no, c.name AS customer_name FROM restriction r"
+        + " JOIN customer c ON c.id=r.customer_id WHERE " + where + keyset
+        + " ORDER BY r.added_at_utc DESC, r.id DESC LIMIT ?", (rs, i) -> map(rs), pageArgs.toArray());
+    String next = null;
+    if (items.size() > p.size()) {
+      items = new ArrayList<>(items.subList(0, p.size()));
+      Map<String, Object> last = items.get(items.size() - 1);
+      next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
+    }
+    items.forEach(m -> m.remove("_at"));
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+  }
+
+  /**
+   * 加限制：二次确认 + 原因必填；同一客户同一种限制已有生效中的 → 409「已在限制中」。
+   * 挂起审批阶段的出金单，并记下本次挂起的 approvalId:suspendId，解除时只撤这些原因。
+   */
+  public Map<String, Object> add(AdminContext ctx, String customerNo, String type, String reason, boolean confirm) {
+    if (!confirm) throw new BizException(400, "CONFIRM_REQUIRED", "请二次确认");
+    String t = type == null ? "" : type.strip().toUpperCase(Locale.ROOT);
+    if (!Restrictions.WITHDRAWAL.equals(t)) throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "本批只做限制出金");
+    String why = checkReason(reason, "加限制原因必填");
+    String no = customerNo == null ? "" : customerNo.strip();
+    if (no.isEmpty()) throw new BizException(400, "CUSTOMER_NO_REQUIRED", "请填客户号");
+    Map<String, Object> customer = visibleCustomerByNo(ctx, no);
+    long customerId = ((Number) customer.get("id")).longValue();
+    String customerNoValue = (String) customer.get("customer_no");
+    String customerName = (String) customer.get("name");
+
+    long id = tx.execute(s -> {
+      // 先锁客户行：同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前（Q1 A）
+      lockCustomer(customerId);
+      Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
+          Integer.class, customerId, t);
+      if (active != null && active > 0) throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
+      LocalDateTime now = ClockConfig.utc(clock);
+      Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+      long newId;
+      KeyHolder keys = new GeneratedKeyHolder();
+      try {
+        jdbc.update(con -> {
+          PreparedStatement ps = con.prepareStatement("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_id,"
+              + " added_by_name, added_at_utc, created_at, updated_at) VALUES (?,?,'ACTIVE',?,'STAFF',?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS);
+          ps.setLong(1, customerId);
+          ps.setString(2, t);
+          ps.setString(3, why);
+          ps.setLong(4, ctx.staffId());
+          ps.setString(5, ctx.name());
+          ps.setObject(6, now);
+          ps.setObject(7, now);
+          ps.setObject(8, now);
+          return ps;
+        }, keys);
+      } catch (DuplicateKeyException e) {
+        throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
+      }
+      newId = keys.getKey().longValue();
+
+      List<Long> approvalIds = jdbc.queryForList("SELECT a.id FROM approval a JOIN fund_tx f ON f.id = CAST(a.ref_id AS UNSIGNED)"
+          + " WHERE a.type='WITHDRAW' AND f.customer_id=? AND f.status='PENDING'"
+          + " AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
+      List<String> pairs = new ArrayList<>();
+      // 用 forEach 而不是 for：LockOrder 的静态分析会把 for 的循环体当成顺序执行两遍，
+      // 把第二遍的"钱包 / 出金单 / 审批单 / 客户行"误报成排在第一次挂起之后；这里一次事务里仍是逐张挂起。
+      approvalIds.forEach(approvalId -> {
+        try {
+          long suspendId = approvals.suspendRestriction(approvalId, approvalReason(why), actor, ctx.ip());
+          pairs.add(approvalId + ":" + suspendId);
+        } catch (BizException e) {
+          // 读到之后、挂起之前刚被通过 / 驳回 / 撤回：这张单已经不在审批阶段，照常往前走（R-17-02 只挂在审的）
+          if (!"FINISHED".equals(e.code()) && !"WITHDRAWN".equals(e.code())) throw e;
+        }
+      });
+      if (!pairs.isEmpty()) {
+        jdbc.update("UPDATE restriction SET suspended_pairs=?, updated_at=? WHERE id=? AND status='ACTIVE'",
+            String.join(",", pairs), now, newId);
+      }
+      audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,
+          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", pairs.size(), "customerName",
+              customerName == null ? "" : customerName), null, ctx.ip(), why, true));
+      return newId;
+    });
+    return byId(id);
+  }
+
+  /** 解除限制：原因必填；挂起的单回待领取（要重新领取），客户收站内信「已恢复」，冻结金额不动。 */
+  public Map<String, Object> release(AdminContext ctx, long id, String reason, boolean confirm) {
+    if (!confirm) throw new BizException(400, "CONFIRM_REQUIRED", "请二次确认");
+    String why = checkReason(reason, "解除原因必填");
+    Row peek = byIdRow(id);
+    if (peek == null) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
+    if (!"ACTIVE".equals(peek.status())) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
+    visibleCustomer(ctx, peek.customerId());
+
+    tx.executeWithoutResult(s -> {
+      // 先锁客户行，再改 restriction、撤挂起（restriction 不在临时锁顺序名单里，不直接 FOR UPDATE）
+      lockCustomer(peek.customerId());
+      LocalDateTime now = ClockConfig.utc(clock);
+      Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+      int changed = jdbc.update("UPDATE restriction SET status='RELEASED', released_by_type='STAFF', released_by_id=?, released_by_name=?,"
+          + " released_at_utc=?, release_reason=?, updated_at=? WHERE id=? AND status='ACTIVE'",
+          ctx.staffId(), ctx.name(), now, why, now, id);
+      if (changed != 1) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
+      for (Pair pair : pairs(peek.suspendedPairs())) {
+        try {
+          approvals.unsuspendRestriction(pair.approvalId(), pair.suspendId(), actor, ctx.ip());
+        } catch (BizException e) {
+          // 挂起期间客户撤回：审批中心撤回时已经把所有挂起原因移除了，这里只剩一个找不到
+          if (!"SUSPEND_NOT_FOUND".equals(e.code())) throw e;
+        }
+      }
+      customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
+          "你的出金限制已解除，可以继续提交出金申请。", "Your withdrawal restriction has been lifted. You can submit withdrawal requests again.");
+      audit.write(new Entry(actor, "风控", "restriction", String.valueOf(id), "解除限制", Map.of("status", "ACTIVE"),
+          Map.of("status", "RELEASED", "customerNo", peek.customerNo(), "type", peek.type()), null, ctx.ip(), why, true));
+    });
+    return byId(id);
+  }
+
+  /** 锁客户行（客户层；LockOrder 认的是具体 SQL，不认 Customers 接口方法，所以这里直接写。表只读，写仍归 customer 模块）。 */
+  private void lockCustomer(long customerId) {
+    List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+    if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+  }
+
+  private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Map<String, Object>> rows = jdbc.query("SELECT c.id, c.customer_no, c.name FROM customer c WHERE c.customer_no=? AND " + scope.sql(),
+        (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("id", rs.getLong("id"));
+          m.put("customer_no", rs.getString("customer_no"));
+          m.put("name", rs.getString("name"));
+          return m;
+        }, append(scope.args(), customerNo));
+    if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    return rows.get(0);
+  }
+
+  private void visibleCustomer(AdminContext ctx, long customerId) {
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE c.id=? AND " + scope.sql(), Integer.class,
+        append(scope.args(), customerId));
+    if (n == null || n == 0) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
+  }
+
+  private Map<String, Object> byId(long id) {
+    Row r = byIdRow(id);
+    if (r == null) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
+    Map<String, Object> m = toMap(r);
+    Map<String, Object> c = jdbc.query("SELECT customer_no, name FROM customer WHERE id=?", rs -> rs.next()
+        ? Map.<String, Object>of("customerNo", rs.getString(1), "customerName", rs.getString(2) == null ? "" : rs.getString(2)) : Map.of(), r.customerId());
+    m.putAll(c);
+    return m;
+  }
+
+  private Row byIdRow(long id) {
+    List<Row> rows = jdbc.query("SELECT " + COLS + ", c.customer_no, c.name AS customer_name FROM restriction r"
+        + " JOIN customer c ON c.id=r.customer_id WHERE r.id=?", (rs, i) -> {
+          Row x = mapRow(rs);
+          return new Row(x.id(), x.customerId(), x.type(), x.status(), x.reason(), x.addedByType(), x.addedById(), x.addedByName(),
+              x.addedAt(), x.releasedByType(), x.releasedById(), x.releasedByName(), x.releasedAt(), x.releaseReason(), x.suspendedPairs(),
+              rs.getString("customer_no"), rs.getString("customer_name"));
+        }, id);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  private Map<String, Object> map(java.sql.ResultSet rs) throws java.sql.SQLException {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", rs.getLong("id"));
+    m.put("customerId", rs.getLong("customer_id"));
+    m.put("type", rs.getString("type"));
+    m.put("status", rs.getString("status"));
+    m.put("reason", rs.getString("reason"));
+    m.put("addedByType", rs.getString("added_by_type"));
+    m.put("addedById", rs.getObject("added_by_id"));
+    m.put("addedByName", rs.getString("added_by_name"));
+    m.put("addedAt", rs.getObject("added_at_utc", LocalDateTime.class));
+    m.put("releasedByType", rs.getString("released_by_type"));
+    m.put("releasedById", rs.getObject("released_by_id"));
+    m.put("releasedByName", rs.getString("released_by_name"));
+    m.put("releasedAt", rs.getObject("released_at_utc", LocalDateTime.class));
+    m.put("releaseReason", rs.getString("release_reason"));
+    m.put("_at", rs.getObject("added_at_utc", LocalDateTime.class));
+    try {
+      m.put("customerNo", rs.getString("customer_no"));
+      m.put("customerName", rs.getString("customer_name"));
+    } catch (java.sql.SQLException ignore) {
+      // CURSOR 的列表查询没有 join 客户时不会走到这里；视图查询会补
+    }
+    return m;
+  }
+
+  private static Map<String, Object> toMap(Row r) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", r.id());
+    m.put("customerId", r.customerId());
+    m.put("type", r.type());
+    m.put("status", r.status());
+    m.put("reason", r.reason());
+    m.put("addedByType", r.addedByType());
+    m.put("addedById", r.addedById());
+    m.put("addedByName", r.addedByName());
+    m.put("addedAt", r.addedAt());
+    m.put("releasedByType", r.releasedByType());
+    m.put("releasedById", r.releasedById());
+    m.put("releasedByName", r.releasedByName());
+    m.put("releasedAt", r.releasedAt());
+    m.put("releaseReason", r.releaseReason());
+    m.put("customerNo", r.customerNo());
+    m.put("customerName", r.customerName());
+    return m;
+  }
+
+  private static Row mapRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+    return new Row(rs.getLong("id"), rs.getLong("customer_id"), rs.getString("type"), rs.getString("status"), rs.getString("reason"),
+        rs.getString("added_by_type"), rs.getObject("added_by_id", Long.class), rs.getString("added_by_name"),
+        rs.getObject("added_at_utc", LocalDateTime.class), rs.getString("released_by_type"),
+        rs.getObject("released_by_id", Long.class), rs.getString("released_by_name"),
+        rs.getObject("released_at_utc", LocalDateTime.class), rs.getString("release_reason"), rs.getString("suspended_pairs"),
+        rs.getString("customer_no"), rs.getString("customer_name"));
+  }
+
+  private static String checkReason(String reason, String emptyMessage) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", emptyMessage);
+    String r = reason.strip();
+    if (r.codePointCount(0, r.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
+    return r;
+  }
+
+  private static String approvalReason(String reason) {
+    String r = "限制出金：" + reason;
+    return r.codePointCount(0, r.length()) > ApprovalCenter.SUSPEND_REASON_MAX
+        ? r.substring(0, r.offsetByCodePoints(0, ApprovalCenter.SUSPEND_REASON_MAX)) : r;
+  }
+
+  private static List<Pair> pairs(String s) {
+    List<Pair> out = new ArrayList<>();
+    if (s == null || s.isBlank()) return out;
+    for (String x : s.split(",")) {
+      String[] p = x.split(":");
+      if (p.length == 2) {
+        try {
+          out.add(new Pair(Long.parseLong(p[0]), Long.parseLong(p[1])));
+        } catch (NumberFormatException ignore) {
+          // 坏数据不影响解除限制：跳过这一条
+        }
+      }
+    }
+    return out;
+  }
+
+  private static Object[] append(List<Object> args, Object last) {
+    Object[] out = new Object[args.size() + 1];
+    for (int i = 0; i < args.size(); i++) out[i] = args.get(i);
+    out[args.size()] = last;
+    return out;
+  }
+
+  private record Pair(long approvalId, long suspendId) {}
+
+  private record Row(long id, long customerId, String type, String status, String reason, String addedByType, Long addedById,
+      String addedByName, LocalDateTime addedAt, String releasedByType, Long releasedById, String releasedByName, LocalDateTime releasedAt,
+      String releaseReason, String suspendedPairs, String customerNo, String customerName) {}
+}

@@ -110,13 +110,14 @@ class TemplateAdminTest extends ConcurrencySupport {
   }
 
   @Test
-  @DisplayName("列表、详情：10 个模板键（STAFF_NEW 拆成两个），按目录顺序；详情带中英主题正文、版本、必须 / 可选变量、样例值")
+  @DisplayName("列表、详情：全部模板键（STAFF_NEW 拆成两个），按目录顺序；详情带中英主题正文、版本、必须 / 可选变量、样例值")
   void 列表和详情() throws Exception {
     JsonNode list = get("/api/admin/mail-templates", sa).get("items");
     List<String> keys = new ArrayList<>();
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
-        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED", "ALERT_TEST", "ALERT_CHANGED");
+        "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED", "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED",
+        "CUST_WITHDRAW_COMPLETED", "ALERT_TEST", "ALERT_CHANGED");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
     assertThat(list.get(4).get("audience").asString()).isEqualTo("SECURITY");

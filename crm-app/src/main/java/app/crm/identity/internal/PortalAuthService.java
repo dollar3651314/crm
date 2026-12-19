@@ -367,6 +367,21 @@ public class PortalAuthService implements PortalAuth {
   }
 
   @Override
+  public void sendWithdrawCode(long customerId, String ip) {
+    app.crm.customer.api.Customers.Customer c = customers.get(customerId);
+    String emailLc = c.email().strip().toLowerCase(java.util.Locale.ROOT);
+    codes.guardProbe(emailLc, ip, "withdraw-code");
+    String code = codes.issue(emailLc, EmailCodes.WITHDRAW, ip);
+    sendCode(c.email(), code);
+  }
+
+  @Override
+  public void verifyWithdrawCode(long customerId, String code, String ip) {
+    app.crm.customer.api.Customers.Customer c = customers.get(customerId);
+    codes.verify(c.email().strip().toLowerCase(java.util.Locale.ROOT), EmailCodes.WITHDRAW, code, ip);
+  }
+
+  @Override
   public void resetPassword(String email, String code, String newPassword, String ip) {
     String emailLc = emailLc(email);
     codes.guardProbe(emailLc, ip, "reset");

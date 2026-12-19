@@ -14,6 +14,14 @@ public enum FundTxStatus {
   FAILED,
   /** 失败·单号作废（钱包→MT5 专用；R-06-08 时还能改判完成） */
   FAILED_VOID,
+  /** 出金：审批通过、已发 TopUP，等待付款结果（第 4 批 B4-1） */
+  PAYING,
+  /** 出金：发了 TopUP 但没拿到确定回应 / 回调与查询不一致（第 4 批 B4-1） */
+  PAYOUT_UNKNOWN,
+  /** 出金：审批驳回（钱已解冻） */
+  REJECTED,
+  /** 出金：客户在待审批 / 审核中撤回（钱已解冻） */
+  WITHDRAWN,
   /** 状态不明（MT5 超时） */
   UNKNOWN,
   /** 待人工（状态不明查不清） */
