@@ -31,6 +31,7 @@
     "KYC_REQUIRED": "认证通过后才能查看入金地址",
     "ADDRESS_TEMPORARY": "入金地址暂时取不到，请稍后重试",
     "CHAIN_INVALID": "当前网络不支持，请换一个",
+    "WITHDRAW_RESTRICTED": "暂不能出金，请联系客服",
     "server": "服务暂时不可用（追踪号 {{traceId}}）",
     "generic": "操作没有成功，请检查后重试",
     "COUNTRY_EXCLUDED": "暂不对你所在的国家和地区提供服务",

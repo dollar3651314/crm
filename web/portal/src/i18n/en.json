@@ -31,6 +31,7 @@
     "KYC_REQUIRED": "Complete verification before you can see the deposit address",
     "ADDRESS_TEMPORARY": "Deposit address is temporarily unavailable. Please try again later.",
     "CHAIN_INVALID": "This network is not supported. Please choose another.",
+    "WITHDRAW_RESTRICTED": "Withdrawals are unavailable. Please contact support.",
     "server": "Service unavailable (trace {{traceId}})",
     "generic": "That didn't work. Please check and try again.",
     "COUNTRY_EXCLUDED": "We don't serve your country or region yet.",

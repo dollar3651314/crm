@@ -557,6 +557,53 @@ public class ApprovalCenter {
     requireTx();
     String why = checkSuspendReason(reason);
     Approval a = lock(id, null).a();
+    return suspendLocked(a, why, actor, ip);
+  }
+
+  /**
+   * 风控加限制专用：调用方已经锁住客户行，这里只锁审批单和挂起原因行，不碰业务单（fund_tx 状态不动）。
+   * 供 {@code RiskRestrictionService} 使用，避免通用 {@link #suspend} 去分派所有业务处理器、把客户 / 认证单锁带进同一事务。
+   * 只允许 WITHDRAW，其他类型一律 404；检查、释放领取、审计和 {@link #suspend} 完全共用。
+   */
+  public long suspendRestriction(long id, String reason, Actor actor, String ip) {
+    requireTx();
+    String why = checkSuspendReason(reason);
+    Approval a = repo.lockForUpdate(id);
+    if (a == null || !"WITHDRAW".equals(a.type())) throw notFound();
+    if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
+    if (a.finished()) throw refuse("FINISHED", a);
+    // 审批单行锁已经把同一张单的挂起 / 解除串起来；这里不再锁挂起原因行，锁顺序只到审批单
+    LocalDateTime now = now();
+    if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, ip, WHY_SUSPENDED);
+    long sid = repo.insertSuspend(id, why, actor.name(), now);
+    if (!repo.setSuspended(id)) throw stateChanged();
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "挂起", Map.of("status", a.status()), Map.of("status", Approval.SUSPENDED, "suspendId", sid),
+        null, ip, why, false));
+    return sid;
+  }
+
+  /** 风控解除专用：只锁审批单，不锁业务单；挂起原因用非加锁读（审批单行锁已经串行化），去掉 suspendId 对应的那条。 */
+  public int unsuspendRestriction(long id, long suspendId, Actor actor, String ip) {
+    requireTx();
+    Approval a = repo.lockForUpdate(id);
+    if (a == null || !"WITHDRAW".equals(a.type())) throw notFound();
+    List<Suspend> active = repo.activeSuspends(id);
+    Suspend s = active.stream().filter(x -> x.id() == suspendId).findFirst().orElse(null);
+    if (s == null) throw new BizException(404, "SUSPEND_NOT_FOUND", "没有这个挂起原因，或已经解除");
+    LocalDateTime now = now();
+    if (!repo.removeSuspend(suspendId, actor.name(), now)) throw stateChanged();
+    int left = active.size() - 1;
+    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(id)) throw stateChanged();
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("status", left == 0 ? Approval.PENDING : a.status());
+    after.put("suspendId", suspendId);
+    after.put("left", left);
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "解除挂起", Map.of("status", a.status()), after, null, ip, s.reason(), false));
+    return left;
+  }
+
+  private long suspendLocked(Approval a, String why, Actor actor, String ip) {
+    long id = a.id();
     if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
     if (a.finished()) throw refuse("FINISHED", a);
     repo.activeSuspendsForUpdate(id);
