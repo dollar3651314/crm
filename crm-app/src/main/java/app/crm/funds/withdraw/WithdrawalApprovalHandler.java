@@ -19,14 +19,11 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
 
   private final WithdrawalRepo repo;
   private final WithdrawalPayoutService service;
-  private final WithdrawSettings settings;
   private final java.time.Clock clock;
 
-  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service, WithdrawSettings settings,
-      java.time.Clock clock) {
+  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service, java.time.Clock clock) {
     this.repo = repo;
     this.service = service;
-    this.settings = settings;
     this.clock = clock;
   }
 
@@ -45,8 +42,9 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
     // 流水读写都在持有钱包行锁时完成；放在审批中心锁审批单之前，和 B4-3 调账 lockSubject 的做法一致。
-    java.time.LocalDateTime since = app.crm.common.time.ClockConfig.utc(clock).minusHours(settings.makeupHoldHours());
-    java.math.BigDecimal held = repo.lockMakeupCredits(row.customerId(), since).min(wallet.balance());
+    // 限制时长在 SQL 里读 sys_param，避免在 lockSubject 里普通读配置表（PlainRead 规则 10）。
+    java.time.LocalDateTime now = app.crm.common.time.ClockConfig.utc(clock);
+    java.math.BigDecimal held = repo.lockMakeupCredits(row.customerId(), now).min(wallet.balance());
     return new Subject(row.id(), row.customerId(), row.amount(), row.status(), wallet.balance(), wallet.frozen(), wallet.debt(), held);
   }
 

@@ -55,11 +55,14 @@ public class WithdrawalRepo {
   }
 
   /** 审批通过时复核补单限制：只锁流水行（FOR SHARE），不新增钱包 / 资金单锁点。 */
-  public java.math.BigDecimal lockMakeupCredits(long customerId, java.time.LocalDateTime since) {
+  public java.math.BigDecimal lockMakeupCredits(long customerId, java.time.LocalDateTime now) {
+    // 限制小时数在 SQL 里从 sys_param 取，不在 lockSubject 里普通读配置表；now 由调用方时钟传入，测试可控制。
     java.util.List<java.math.BigDecimal> rows = jdbc.query("SELECT l.delta FROM wallet_ledger l"
         + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
-        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc > ?"
-        + " FOR SHARE OF l", (rs, i) -> rs.getBigDecimal("delta"), customerId, since);
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1"
+        + " AND l.at_utc > TIMESTAMPADD(HOUR, -COALESCE(NULLIF(CAST((SELECT param_value FROM sys_param"
+        + " WHERE param_key='withdraw.makeup-hold-hours') AS SIGNED), 0), 24), ?)"
+        + " FOR SHARE OF l", (rs, i) -> rs.getBigDecimal("delta"), customerId, now);
     java.math.BigDecimal sum = java.math.BigDecimal.ZERO;
     for (java.math.BigDecimal v : rows) sum = sum.add(v);
     return sum;
