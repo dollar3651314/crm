@@ -70,3 +70,18 @@ test('B4-1 门户出金页：没有验证码不发请求；可选记录里的“
   await userEvent.click(await screen.findByTestId('wd-cancel'));
   await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals/req-1/cancel')).toBe(true));
 });
+
+test('AC-05-06 被限制出金：提交提示“暂不能出金，请联系客服”', async () => {
+  const calls = backend({
+    'GET /api/portal/withdrawals': { body: { items: [] } },
+    'POST /api/portal/withdrawals': { status: 409, body: { code: 'WITHDRAW_RESTRICTED', message: '暂不能出金，请联系客服' } },
+  });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('暂不能出金，请联系客服');
+  expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toBe(true);
+});

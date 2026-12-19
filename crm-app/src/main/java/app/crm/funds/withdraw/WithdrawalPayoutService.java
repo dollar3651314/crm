@@ -24,6 +24,7 @@ import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import app.crm.payment.api.TopUpPayout;
+import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -64,13 +65,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final DocNoAllocator docNo;
   private final TopUpPayout topUp;
   private final TemplateMailer mailer;
+  private final Restrictions restrictions;
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final TransactionTemplate tx;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
-      JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm) {
+      Restrictions restrictions, JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm) {
     this.repo = repo;
     this.funds = funds;
     this.wallet = wallet;
@@ -80,6 +82,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     this.docNo = docNo;
     this.topUp = topUp;
     this.mailer = mailer;
+    this.restrictions = restrictions;
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -102,6 +105,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
       }
       return view(first);
+    }
+    // R-17-02 / AC-05-06：被限制出金时不建单、不冻结；同一请求编号已经建过单的照上面原样返回。
+    if (!restrictions.canWithdraw(customerId)) {
+      throw new BizException(409, "WITHDRAW_RESTRICTED", "暂不能出金，请联系客服");
     }
     Customers.Customer customer = customers.get(customerId);
     wallets.createBoth(customerId); // 老客户 / 注册流程已建，幂等；钱包不存在时冻结会 404

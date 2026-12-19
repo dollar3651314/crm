@@ -152,6 +152,19 @@ class TransferDbTest {
   }
 
   @Test
+  @DisplayName("AC-06-56 Budi 被限制出金：钱包 → 5100231 划 100.00 照常完成")
+  void withdrawalRestrictionDoesNotBlockTransfer() {
+    long c = customer();
+    jdbc.update("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_name, added_at_utc, created_at, updated_at)"
+        + " VALUES (?, 'WITHDRAWAL', 'ACTIVE', '核查', 'STAFF', '风控', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", c);
+    long login = account(c, 5100231L);
+    FundTx tx = transfers.walletToMt5(c, login, new BigDecimal("100.00"), "w2m-risk-" + UUID.randomUUID());
+    assertThat(tx.status()).isEqualTo(FundTxStatus.DONE);
+    assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("0.00");
+    assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("0.00");
+  }
+
+  @Test
   @DisplayName("AC-06-03 钱包 → MT5 明确拒绝：解冻、失败·单号作废，余额回到 100，流水 FREEZE/UNFREEZE")
   void walletToMt5Refused() {
     long c = customer();

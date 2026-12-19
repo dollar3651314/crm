@@ -71,7 +71,9 @@
     "资金单状态变更": { "zh": "资金单状态变更", "en": "Funding order status change" },
     "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
-    "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" }
+    "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" },
+    "加限制": { "zh": "加客户限制（★）", "en": "★ Add customer restriction" },
+    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" }
   },
   "objectTypes": {
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
@@ -92,7 +94,8 @@
     "mt_alert": { "zh": "MT5 提醒", "en": "MT5 alert" },
     "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" },
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
-    "fund_tx": { "zh": "资金单", "en": "Funding order" }
+    "fund_tx": { "zh": "资金单", "en": "Funding order" },
+    "restriction": { "zh": "客户限制", "en": "Customer restriction" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

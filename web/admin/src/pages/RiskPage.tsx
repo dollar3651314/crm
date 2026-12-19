@@ -1,0 +1,170 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Input, Select, Space, Table, Tag } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { api, errorText } from '../api';
+import { can, useMe } from '../auth/me';
+import { at } from './CustomerPage';
+import { ReasonModal } from './StaffPage';
+
+/**
+ * 后台「风控 › 客户限制」（B4-2）。本批只做限制出金：
+ * 加限制要客户号 + 原因 + 二次确认；解除要原因 + 二次确认。
+ * 列表看要 FK-02；加 / 解除要 FK-01（★）。
+ */
+interface Row {
+  id: number;
+  customerId: number;
+  customerNo: string;
+  customerName: string | null;
+  type: string;
+  status: string;
+  reason: string;
+  addedByName: string | null;
+  addedAt: string;
+  releasedByName: string | null;
+  releasedAt: string | null;
+  releaseReason: string | null;
+}
+
+interface Page {
+  items: Row[];
+  total: number;
+  size: number;
+  next: string | null;
+}
+
+const URL = '/api/admin/risk/restrictions';
+
+export function RiskPage() {
+  const { t } = useTranslation();
+  const me = useMe();
+  const [rows, setRows] = useState<Row[]>([]);
+  const [total, setTotal] = useState(0);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState<string | undefined>('ACTIVE');
+  const [addOpen, setAddOpen] = useState(false);
+  const [customerNo, setCustomerNo] = useState('');
+  const [releaseRow, setReleaseRow] = useState<Row | null>(null);
+
+  const canView = can(me, 'FK-02');
+  const canWrite = can(me, 'FK-01');
+
+  const load = useCallback(async (after?: string) => {
+    if (!canView) return;
+    setLoading(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams();
+      qs.set('size', '20');
+      if (after) qs.set('after', after);
+      if (status) qs.set('status', status);
+      const p = await api<Page>(`/api/admin/risk/restrictions?${qs.toString()}`);
+      setRows((old) => (after ? [...old, ...p.items] : p.items));
+      setTotal(p.total);
+      setNext(p.next);
+    } catch (e) {
+      setError(errorText(t, e));
+    } finally {
+      setLoading(false);
+    }
+  }, [canView, status, t]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const doAdd = async (reason: string) => {
+    await api(URL, { customerNo: customerNo.trim(), type: 'WITHDRAWAL', reason, confirm: true });
+    setAddOpen(false);
+    setCustomerNo('');
+    await load();
+  };
+
+  const doRelease = async (reason: string) => {
+    if (!releaseRow) return;
+    await api(`${URL}/${releaseRow.id}/release`, { reason, confirm: true });
+    setReleaseRow(null);
+    await load();
+  };
+
+  const cols = [
+    {
+      title: t('risk.customer'), key: 'cust',
+      render: (_: unknown, r: Row) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}`,
+    },
+    { title: t('risk.type'), key: 'type', render: (_: unknown, r: Row) => t(`risk.types.${r.type}`, { defaultValue: r.type }) },
+    { title: t('risk.status'), key: 'status', render: (_: unknown, r: Row) => (
+      <Tag color={r.status === 'ACTIVE' ? 'red' : 'default'}>{t(`risk.statuses.${r.status}`, { defaultValue: r.status })}</Tag>
+    ) },
+    { title: t('risk.reason'), dataIndex: 'reason', key: 'reason' },
+    { title: t('risk.addedBy'), key: 'addedBy', render: (_: unknown, r: Row) => `${r.addedByName ?? '—'} · ${at(r.addedAt)}` },
+    { title: t('risk.releasedBy'), key: 'releasedBy', render: (_: unknown, r: Row) => r.releasedAt
+      ? `${r.releasedByName ?? '—'} · ${at(r.releasedAt)}` : '—' },
+    { title: '', key: 'act', render: (_: unknown, r: Row) => (
+      canWrite && r.status === 'ACTIVE'
+        ? <Button size="small" type="link" danger onClick={() => setReleaseRow(r)}>{t('risk.release')}</Button>
+        : null
+    ) },
+  ];
+
+  if (!canView) return <Alert type="error" showIcon message={t('err.NO_PERMISSION')} />;
+
+  return (
+    <>
+      <h1>{t('risk.title')}</h1>
+      <p className="muted">{t('risk.sub')}</p>
+      {error && <Alert type="error" showIcon message={error} />}
+      <Space style={{ marginBottom: 12 }} wrap>
+        <Select
+          aria-label={t('risk.status')}
+          value={status}
+          allowClear
+          style={{ width: 160 }}
+          placeholder={t('risk.status')}
+          onChange={setStatus}
+          options={[
+            { value: 'ACTIVE', label: t('risk.statuses.ACTIVE') },
+            { value: 'RELEASED', label: t('risk.statuses.RELEASED') },
+          ]}
+        />
+        {canWrite && <Button type="primary" danger onClick={() => setAddOpen(true)}>{t('risk.add')}</Button>}
+      </Space>
+      <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
+        locale={{ emptyText: t('risk.empty') }} />
+      <div className="dl-foot">
+        <span>{t('risk.total', { n: total })}</span>
+        {next && <Button onClick={() => void load(next)} loading={loading}>{t('risk.more')}</Button>}
+      </div>
+
+      <ReasonModal
+        open={addOpen}
+        title={t('risk.addTitle')}
+        warn={t('risk.addWarn')}
+        okText={t('risk.add')}
+        onCancel={() => setAddOpen(false)}
+        onOk={doAdd}
+        check={() => customerNo.trim() ? '' : t('risk.needCustomer')}
+      >
+        <label className="field">
+          <span className="field-label">{t('risk.customerNo')}</span>
+          <Input aria-label={t('risk.customerNo')} placeholder={t('risk.customerPlaceholder')} value={customerNo}
+            onChange={(e) => setCustomerNo(e.target.value)} />
+        </label>
+        <label className="field">
+          <span className="field-label">{t('risk.type')}</span>
+          <Input aria-label={t('risk.type')} value={t('risk.types.WITHDRAWAL')} disabled />
+        </label>
+      </ReasonModal>
+
+      <ReasonModal
+        open={!!releaseRow}
+        title={t('risk.releaseTitle')}
+        warn={t('risk.releaseWarn')}
+        okText={t('risk.release')}
+        onCancel={() => setReleaseRow(null)}
+        onOk={doRelease}
+        danger
+      />
+    </>
+  );
+}
