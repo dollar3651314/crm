@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import app.crm.admin.api.AdminContext;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
+import app.crm.funds.api.AdjustmentOps;
 import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.funds.withdraw.WithdrawSettings;
 import app.crm.funds.withdraw.WithdrawalPayoutService;
@@ -41,6 +42,7 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   @Autowired WithdrawSettings settings;
   @Autowired DepositExceptionService depositExceptions;
   @Autowired WithdrawalPayoutService payouts;
+  @Autowired AdjustmentOps adjustments;
 
   @BeforeEach
   void reset() {
@@ -67,71 +69,95 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("AC-05-52 单笔上限 50,000、每日上限 100,000：超单笔 / 超当天都拦，边界值放行")
+  @DisplayName("AC-05-52 单笔上限 50,000、每日上限 100,000：超单笔 / 超当天都拦，提示当天剩余，边界值放行")
   void perTxAndDailyLimits() {
     setParam("withdraw.rate-per-minute", "10");
     long c = customer("200000.00");
     assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("50000.01"), rid()))
         .isInstanceOfSatisfying(BizException.class, e -> {
           assertThat(e.status()).isEqualTo(409);
-          assertThat(e.getMessage()).contains("单笔最多");
+          assertThat(e.getMessage()).contains("单笔最多 50000.00");
         });
     assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("50000.00"), rid()).amount()).isEqualByComparingTo("50000.00");
-    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("50000.00"), rid()).amount()).isEqualByComparingTo("50000.00");
-    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("1.00"), rid()))
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("45000.00"), rid()).amount()).isEqualByComparingTo("45000.00");
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("6000.00"), rid()))
         .isInstanceOfSatisfying(BizException.class, e -> {
           assertThat(e.status()).isEqualTo(409);
-          assertThat(e.getMessage()).contains("今日最多");
+          assertThat(e.getMessage()).isEqualTo("今日最多 100000.00 USDT，已提交 95000.00，剩余 5000.00 USDT");
         });
+    // 当天累计正好 100,000 放行，下一笔才拦
+    long d = customer("200000.00");
+    assertThat(ops.submit(d, "TRC20", TRON_ADDRESS, m("50000.00"), rid()).amount()).isEqualByComparingTo("50000.00");
+    assertThat(ops.submit(d, "TRC20", TRON_ADDRESS, m("50000.00"), rid()).amount()).isEqualByComparingTo("50000.00");
+    assertThatThrownBy(() -> ops.submit(d, "TRC20", TRON_ADDRESS, m("1.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getMessage()).contains("剩余 0.00"));
   }
 
   @Test
-  @DisplayName("AC-05-59 可用余额不足：余额 100，提交 200 被拦，不建单不冻结")
+  @DisplayName("AC-05-59 已有一张 6,000 在审、可用 4,000：4,000.01 提示可用余额不足，4,000 放行")
   void insufficient() {
-    long c = customer("100.00");
-    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("200.00"), rid()))
+    setParam("withdraw.rate-per-minute", "10");
+    long c = customer("10000.00");
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("6000.00"), rid()).amount()).isEqualByComparingTo("6000.00");
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("4000.01"), rid()))
         .isInstanceOfSatisfying(BizException.class, e -> {
           assertThat(e.status()).isEqualTo(409);
-          assertThat(e.getMessage()).contains("可用余额不足");
+          assertThat(e.getMessage()).isEqualTo("可用余额不足");
+        });
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("4000.00"), rid()).amount()).isEqualByComparingTo("4000.00");
+    assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
+        .isEqualByComparingTo("10000.00");
+  }
+
+  @Test
+  @DisplayName("AC-05-62 欠款 70、可用 0：提交 10 先提示“请先处理欠款”")
+  void debt() {
+    long c = customer("0.00");
+    jdbc.update("UPDATE wallet SET debt=70.00 WHERE customer_id=? AND kind='MAIN'", c);
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(409);
+          assertThat(e.getMessage()).isEqualTo("请先处理欠款");
         });
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=?", Integer.class, c)).isZero();
   }
 
   @Test
-  @DisplayName("AC-05-62 欠款：有欠款先拦，提示“请先处理欠款”")
-  void debt() {
-    long c = customer("0.00");
-    jdbc.update("UPDATE wallet SET debt=300.00 WHERE customer_id=? AND kind='MAIN'", c);
-    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
-        .isInstanceOfSatisfying(BizException.class, e -> {
-          assertThat(e.status()).isEqualTo(409);
-          assertThat(e.getMessage()).isEqualTo("请先处理欠款");
-        });
-  }
-
-  @Test
-  @DisplayName("AC-05-63 补单入账 24 小时内不能出金：真入金异常发起补差 → 审批入账 → 提交被拦 → 拨过 24 小时后放行")
+  @DisplayName("AC-05-63 补单 24 小时：10 点入账，12 点最多可提 9,000；次日 09:59:59 仍受限，10:00:00 放行")
   void makeupHold() {
+    setParam("withdraw.rate-per-minute", "10");
+    clock.set(Instant.parse("2026-12-09T10:00:00Z"));
     long c = customer("0.00");
-    long fundTx = realMakeup(c, "500.00");
+    long fundTx = realMakeup(c, "1000.00");
     assertThat(jdbc.queryForObject("SELECT makeup FROM fund_tx WHERE id=?", Integer.class, fundTx)).isEqualTo(1);
     approveAdjustment(fundTx);
     assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
-        .isEqualByComparingTo("500.00");
+        .isEqualByComparingTo("1000.00");
 
-    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
+    clock.set(Instant.parse("2026-12-09T12:00:00Z"));
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("9000.01"), rid()))
         .isInstanceOfSatisfying(BizException.class, e -> {
           assertThat(e.status()).isEqualTo(409);
-          assertThat(e.getMessage()).contains("其中 500.00 为补单入账").contains("起可提");
+          assertThat(e.getMessage()).isEqualTo("其中 1000.00 为补单入账，2026-12-10 10:00:00 起可提");
+        });
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("9000.00"), rid()).amount()).isEqualByComparingTo("9000.00");
+
+    clock.set(Instant.parse("2026-12-10T09:59:59Z"));
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("1000.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(409);
+          assertThat(e.getMessage()).contains("其中 1000.00 为补单入账");
         });
 
-    clock.advance(Duration.ofHours(25));
-    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()).amount()).isEqualByComparingTo("100.00");
+    clock.set(Instant.parse("2026-12-10T10:00:00Z"));
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("1000.00"), rid()).amount()).isEqualByComparingTo("1000.00");
   }
 
   @Test
   @DisplayName("AC-05-67 补单 1,000 先还欠款 300：只算 CREDIT 700，受限 700，提交 700 提示其中 700 为补单入账")
   void makeupAfterDebtRepay() {
+    setParam("withdraw.rate-per-minute", "10");
+    clock.set(Instant.parse("2026-12-09T10:00:00Z"));
     long c = customer("0.00");
     jdbc.update("UPDATE wallet SET debt=300.00 WHERE customer_id=? AND kind='MAIN'", c);
     long fundTx = realMakeup(c, "1000.00");
@@ -144,13 +170,79 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
     assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("700.00"), rid()))
         .isInstanceOfSatisfying(BizException.class, e -> {
           assertThat(e.status()).isEqualTo(409);
-          assertThat(e.getMessage()).contains("其中 700.00 为补单入账");
+          assertThat(e.getMessage()).isEqualTo("其中 700.00 为补单入账，2026-12-10 10:00:00 起可提");
         });
   }
 
   @Test
-  @DisplayName("AC-05-68 出金设置默认值：开关开、下限 10、单笔 50,000、每日 100,000、补单 24 小时、每分钟 3 次")
-  void defaults() {
+  @DisplayName("AC-05-69 提交 100 冻结后补单 50：审批通过时 150 − 50 ≥ 100，出金正常通过")
+  void approvalPassesAfterMakeup() {
+    setParam("withdraw.rate-per-minute", "10");
+    long c = customer("100.00");
+    WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+    long adj = realMakeup(c, "50.00");
+    approveAdjustment(adj);
+    approveWithdrawal(v.id());
+    assertThat(ops.get(v.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYING);
+  }
+
+  @Test
+  @DisplayName("AC-05-70 补单 50、正常 100；提 100 后扣回 50：审批先被拦，满 24 小时后重新领取通过")
+  void approvalRejectsAfterMakeupClawback() {
+    setParam("withdraw.rate-per-minute", "10");
+    clock.set(Instant.parse("2026-12-09T10:00:00Z"));
+    long c = customer("100.00");
+    long makeup = realMakeup(c, "50.00");
+    approveAdjustment(makeup);
+    clock.set(Instant.parse("2026-12-09T11:00:00Z"));
+    WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+    long subtract = adjustments.createForCustomer(financeCtx(), c, app.crm.funds.api.AdjustmentOps.SUBTRACT,
+        m("50.00"), app.crm.funds.api.AdjustmentOps.NORMAL, null, "扣回补单");
+    approveAdjustment(subtract);
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
+        .isEqualByComparingTo("100.00");
+
+    long aid = ops.approvalId(v.id());
+    Reviewer r = withdrawalReviewer();
+    assertThatThrownBy(() -> tx(() -> { center.claim(r, aid); center.approve(r, aid); return null; }))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(409);
+          assertThat(e.code()).isEqualTo("HANDLER_REJECTED");
+          assertThat(e.getMessage()).contains("补单入账未满 24 小时，可出金额不足");
+        });
+
+    clock.advance(Duration.ofHours(23));
+    tx(() -> { center.claim(r, aid); center.approve(r, aid); return null; });
+    assertThat(ops.get(v.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYING);
+  }
+
+  @Test
+  @DisplayName("AC-05-72 每分钟 3 次：失败和重复请求都计数；10:00:40 第 4 次被拦，10:01:00 新窗口放行")
+  void rateLimitAndReplay() {
+    clock.set(Instant.parse("2026-12-09T10:00:05Z"));
+    long c = customer("500.00");
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("900.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getMessage()).isEqualTo("可用余额不足"));
+    String same = rid();
+    WithdrawalPayoutOps.View a = ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), same);
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), same).id()).isEqualTo(a.id());
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), rid()).amount()).isEqualByComparingTo("10.00");
+    clock.set(Instant.parse("2026-12-09T10:00:40Z"));
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(429);
+          assertThat(e.code()).isEqualTo("WITHDRAW_RATE_LIMITED");
+          assertThat(e.getMessage()).isEqualTo("操作太频繁，请 1 分钟后再试");
+        });
+    assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
+        .isEqualByComparingTo("20.00");
+    clock.set(Instant.parse("2026-12-09T10:01:00Z"));
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), rid()).amount()).isEqualByComparingTo("10.00");
+  }
+
+  @Test
+  @DisplayName("默认设置：开关开、下限 10、单笔 50,000、每日 100,000、补单 24 小时、每分钟 3 次")
+  void defaultSettingsKept() {
     WithdrawSettings.Snapshot s = settings.snapshot();
     assertThat(s.enabled()).isTrue();
     assertThat(s.min()).isEqualByComparingTo("10.00");
@@ -161,8 +253,8 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("AC-05-69 改设置立即生效：单笔上限改成 100 后 101 被拦、100 放行；改设置要原因")
-  void settingsApplyImmediately() {
+  @DisplayName("改设置立即生效：单笔上限改成 100 后 101 被拦、100 放行；改设置要原因")
+  void settingsApplyImmediatelyKept() {
     settings.update(true, m("10.00"), m("100.00"), m("1000.00"), 24, 3, "调低单笔上限", 1L, "测试", "127.0.0.1");
     long c = customer("1000.00");
     assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.01"), rid()))
@@ -173,8 +265,8 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("AC-05-70 出金开关关：提交返回 503 WITHDRAW_DISABLED，不建单")
-  void switchOff() {
+  @DisplayName("出金开关关：提交返回 503 WITHDRAW_DISABLED，不建单")
+  void switchOffKept() {
     setParam("withdraw.enabled", "0");
     long c = customer("1000.00");
     assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
@@ -186,31 +278,33 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("AC-05-72 / AC-05-73 每分钟 3 次：前 3 次放行，第 4 次 429；同一请求编号重复提交不计数、原样返回")
-  void rateLimitAndReplay() {
-    long c = customer("1000.00");
-    String first = rid();
-    WithdrawalPayoutOps.View a = ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), first);
-    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("11.00"), rid()).amount()).isEqualByComparingTo("11.00");
-    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("12.00"), rid()).amount()).isEqualByComparingTo("12.00");
-    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("13.00"), rid()))
-        .isInstanceOfSatisfying(BizException.class, e -> {
-          assertThat(e.status()).isEqualTo(429);
-          assertThat(e.code()).isEqualTo("WITHDRAW_RATE_LIMITED");
-        });
-    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("10.00"), first).id()).isEqualTo(a.id());
-    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("14.00"), rid()))
-        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(429));
-  }
-
-  @Test
-  @DisplayName("AC-05-08 出金结果不明：付款中被 TopUP 回 rejected 记 PAYOUT_UNKNOWN，门户状态文案为结果不明")
-  void unknownResult() {
+  @DisplayName("付款中被 TopUP 回 rejected 记 PAYOUT_UNKNOWN，门户状态文案为结果不明")
+  void payoutUnknownStatusKept() {
     long c = customer("1000.00");
     WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
     jdbc.update("UPDATE fund_tx SET status='PAYING' WHERE id=?", v.id());
     payouts.applyPayout(v.id(), "rejected", null, "审核拒绝");
     assertThat(ops.get(v.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
+  }
+
+  private AdminContext financeCtx() {
+    Reviewer r = reviewer();
+    return new AdminContext(r.staffId(), "财务调账", r.emailLc(), "fin", Set.of("ZJ-07"), "127.0.0.1", "x", false, "ALL");
+  }
+
+  private Reviewer withdrawalReviewer() {
+    Reviewer r = reviewer();
+    return new Reviewer(r.staffId(), "出金审批", r.emailLc(), false, Set.of(Reviewer.VIEW_PERM, "SP-05"), null, "127.0.0.1");
+  }
+
+  private void approveWithdrawal(long fundTxId) {
+    long aid = ops.approvalId(fundTxId);
+    Reviewer r = withdrawalReviewer();
+    tx(() -> {
+      center.claim(r, aid);
+      center.approve(r, aid);
+      return null;
+    });
   }
 
   // ---------------------------------------------------------------- 真入金异常补差

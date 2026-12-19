@@ -111,9 +111,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     try {
       FixedWindowLimiter.Result hit = limiter.hit("wdr:submit:" + customerId, s.ratePerMinute(), Duration.ofMinutes(1));
       if (!hit.allowed()) {
-        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "提交太频繁，请 " + hit.retryAfterSeconds() + " 秒后再试");
+        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "操作太频繁，请 1 分钟后再试");
       }
     } catch (FixedWindowLimiter.Unavailable e) {
+      try {
+        mailer.alert(TemplateKey.LIMITER_DOWN, MailVars.of().put("service", "Redis 固定窗口"));
+      } catch (RuntimeException alertError) {
+        log.error("出金限流服务不可用，告警邮件也没发出去", alertError);
+      }
       throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
     }
 
@@ -130,7 +135,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     BigDecimal used = submittedToday(customerId);
     if (used.add(amount).compareTo(s.maxPerDay()) > 0) {
-      throw new BizException(409, "WITHDRAW_LIMIT_PER_DAY", "今日最多 " + money(s.maxPerDay()) + " USDT，已提交 " + money(used));
+      BigDecimal remaining = s.maxPerDay().subtract(used).max(BigDecimal.ZERO);
+      throw new BizException(409, "WITHDRAW_LIMIT_PER_DAY", "今日最多 " + money(s.maxPerDay())
+          + " USDT，已提交 " + money(used) + "，剩余 " + money(remaining) + " USDT");
     }
     if (amount.compareTo(s.min()) < 0) {
       throw new BizException(400, "WITHDRAW_BELOW_MIN", "单笔最少 " + money(s.min()) + " USDT");
@@ -464,7 +471,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private BigDecimal makeupCreditSum(long customerId, int holdHours) {
     BigDecimal sum = jdbc.queryForObject("SELECT COALESCE(SUM(l.delta),0) FROM wallet_ledger l"
         + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
-        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc >= ?",
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc > ?",
         BigDecimal.class, customerId, ClockConfig.utc(clock).minusHours(holdHours));
     return sum == null ? BigDecimal.ZERO : sum;
   }
@@ -473,7 +480,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private LocalDateTime makeupUnlockAt(long customerId, int holdHours) {
     LocalDateTime latest = jdbc.queryForObject("SELECT MAX(l.at_utc) FROM wallet_ledger l"
         + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
-        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc >= ?",
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc > ?",
         LocalDateTime.class, customerId, ClockConfig.utc(clock).minusHours(holdHours));
     return (latest == null ? ClockConfig.utc(clock) : latest).plusHours(holdHours);
   }

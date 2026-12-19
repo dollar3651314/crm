@@ -1,5 +1,5 @@
 // 单测用的假后端：按 "方法 路径" 回预设的 JSON；记下每次请求（路径 + body）供断言
-export type Reply = { status?: number; body?: unknown } | ((body: unknown) => { status?: number; body?: unknown });
+export type Reply = { status?: number; body?: unknown } | ((body: unknown) => { status?: number; body?: unknown } | Promise<{ status?: number; body?: unknown }>);
 
 export interface Call {
   method: string;
@@ -17,7 +17,8 @@ export function mockApi(routes: Record<string, Reply>): Call[] {
     calls.push({ method, path: url, body });
     const r = routes[`${method} ${url}`] ?? routes[`${method} ${path}`];
     if (!r) return new Response(JSON.stringify({ code: 'NOT_MOCKED' }), { status: 404 });
-    const { status = 200, body: out = {} } = typeof r === 'function' ? r(body) : r;
+    const reply = typeof r === 'function' ? await r(body) : r;
+    const { status = 200, body: out = {} } = reply;
     return new Response(JSON.stringify(out), { status, headers: { 'Content-Type': 'application/json' } });
   });
   vi.stubGlobal('fetch', fn);

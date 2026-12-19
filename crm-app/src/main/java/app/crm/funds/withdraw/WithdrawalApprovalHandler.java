@@ -44,7 +44,10 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
     app.crm.funds.api.WalletOps.State wallet = repo.lockWallet(peek.customerId(), Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
-    return new Subject(row.id(), row.customerId(), row.amount(), row.status(), wallet.balance(), wallet.frozen(), wallet.debt());
+    // 流水读写都在持有钱包行锁时完成；放在审批中心锁审批单之前，和 B4-3 调账 lockSubject 的做法一致。
+    java.time.LocalDateTime since = app.crm.common.time.ClockConfig.utc(clock).minusHours(settings.makeupHoldHours());
+    java.math.BigDecimal held = repo.lockMakeupCredits(row.customerId(), since).min(wallet.balance());
+    return new Subject(row.id(), row.customerId(), row.amount(), row.status(), wallet.balance(), wallet.frozen(), wallet.debt(), held);
   }
 
   @Override
@@ -56,13 +59,9 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
   @Override
   public void onApproved(Approval a, Reviewer by, Object subject) {
     Subject s = subject(subject, a);
-    if ("PENDING".equals(s.status())) {
-      java.time.LocalDateTime since = app.crm.common.time.ClockConfig.utc(clock)
-          .minusHours(settings.makeupHoldHours());
-      java.math.BigDecimal held = repo.lockMakeupCredits(s.customerId(), since).min(s.balance());
-      if (held.signum() > 0 && s.balance().subtract(held).compareTo(s.frozen()) < 0) {
-        throw new BizException(409, "WITHDRAW_MAKEUP_HOLD", "补单入账未满 24 小时，可出金额不足");
-      }
+    if ("PENDING".equals(s.status()) && s.held().signum() > 0
+        && s.balance().subtract(s.held()).compareTo(s.frozen()) < 0) {
+      throw new BizException(409, "WITHDRAW_MAKEUP_HOLD", "补单入账未满 24 小时，可出金额不足");
     }
     service.approved(s.id(), by.staffId(), by.name());
   }
@@ -97,5 +96,5 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
   }
 
   public record Subject(long id, long customerId, java.math.BigDecimal amount, String status,
-      java.math.BigDecimal balance, java.math.BigDecimal frozen, java.math.BigDecimal debt) {}
+      java.math.BigDecimal balance, java.math.BigDecimal frozen, java.math.BigDecimal debt, java.math.BigDecimal held) {}
 }
