@@ -34,6 +34,12 @@ public interface AdjustmentOps {
   long createForCustomer(AdminContext ctx, long customerId, String direction, BigDecimal amount, String source, Long reconDiffId,
       String reason);
 
+  /**
+   * 补单调账（B4-4）：只由 B4-3「入金异常 → 发起补差」调用，普通加、来源 NORMAL、不关联对账差异。
+   * 建单时在 fund_tx 写 makeup=1；24 小时内这笔入账受出金限制，审批流程与普通调账相同。
+   */
+  long createMakeupForCustomer(AdminContext ctx, long customerId, BigDecimal amount, String reason);
+
   Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String source);
 
   Map<String, Object> detail(long id, AdminContext ctx);

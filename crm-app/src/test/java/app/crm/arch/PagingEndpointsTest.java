@@ -73,6 +73,7 @@ class PagingEndpointsTest {
       Map.entry("/api/admin/register/switch", "应急开关\"注册\"现在开着还是关着、关的原因（一个对象；第 2 批收尾 AC-01-06）"),
       Map.entry("/api/admin/mt/open/pause", "应急开关\"开户\"现在开着还是关着（一个对象；第 2 批收尾，设置 › 应急开关）"),
       Map.entry("/api/admin/settings/deposit", "应急开关\"入金\"现在开着还是关着、关的原因、固定 3 条链（一个对象 View；第 3 批 B3-1，设置 › 应急开关）"),
+      Map.entry("/api/admin/settings/withdraw", "出金设置（一个对象：开关、上下限、补单时长、限流次数；第 4 批 B4-4，设置 › 应急开关）"),
       Map.entry("/api/admin/customers/handover-preview", "离职交接核对清单（一个对象：名下客户数等几项计数；AC-12-54）"),
       Map.entry("/api/admin/customers/sales-options", "销售下拉（角色带 XS-02 / XS-03 或名下有客户的员工，人数有限；后台第 2 批客户页面）"),
       Map.entry("/api/admin/mt/overview", "MT5 概览（一个对象：账号 / 组 / 品种数、待处理提醒数、最近一次同步；后台 MT5 页面第 2 批去掉了原来没用的 size / after）"),

@@ -71,6 +71,25 @@ test('B4-1 门户出金页：没有验证码不发请求；可选记录里的“
   await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals/req-1/cancel')).toBe(true));
 });
 
+test('AC-05-08 提交响应超时：提示结果不明、按请求编号显示真实状态、没有再提交一笔', async () => {
+  let historyCalls = 0;
+  const calls = backend({
+    'GET /api/portal/withdrawals': () => ({
+      body: { items: historyCalls++ === 0 ? [] : [{ ...ROW, status: 'PAYING', statusText: '付款处理中' }] },
+    }),
+    'POST /api/portal/withdrawals': () => { throw new DOMException('timeout', 'AbortError'); },
+  });
+  renderAt();
+  await screen.findByTestId('wd-quote');
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('结果不明');
+  await waitFor(() => expect(screen.getByText('付款处理中')).toBeInTheDocument());
+  expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toHaveLength(1);
+});
+
 test('AC-05-06 被限制出金：提交提示“暂不能出金，请联系客服”', async () => {
   const calls = backend({
     'GET /api/portal/withdrawals': { body: { items: [] } },

@@ -165,6 +165,23 @@ class TransferDbTest {
   }
 
   @Test
+  @DisplayName("AC-05-68 补单 24 小时只限出金：钱包 → MT5 划转照常完成")
+  void makeupHoldDoesNotBlockWalletToMt5() {
+    long c = customer();
+    long login = account(c, 5100232L);
+    new TransactionTemplate(txm).execute(s2 -> { wallets.credit(c, "MAIN", new BigDecimal("9900.00"), null); return null; });
+    FundTx makeup = funds.createInTx(NewFundTx.of(FundTxType.ADJUSTMENT).customer(c).walletKind("MAIN")
+        .amount(new BigDecimal("1000.00")).actor(Audit.Actor.system()).txNo("ADJ-" + UUID.randomUUID().toString().substring(0, 12)));
+    new TransactionTemplate(txm).execute(s2 -> { wallets.credit(c, "MAIN", new BigDecimal("1000.00"), makeup.id()); return null; });
+    jdbc.update("UPDATE fund_tx SET makeup=1 WHERE id=?", makeup.id());
+
+    FundTx moved = transfers.walletToMt5(c, login, new BigDecimal("1000.00"), "w2m-makeup-" + UUID.randomUUID());
+    assertThat(moved.status()).isEqualTo(FundTxStatus.DONE);
+    assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("10000.00");
+    assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("0.00");
+  }
+
+  @Test
   @DisplayName("AC-06-03 钱包 → MT5 明确拒绝：解冻、失败·单号作废，余额回到 100，流水 FREEZE/UNFREEZE")
   void walletToMt5Refused() {
     long c = customer();

@@ -5,6 +5,7 @@ import app.crm.common.audit.Audit;
 import app.crm.common.docno.DocNo;
 import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
+import app.crm.common.ratelimit.FixedWindowLimiter;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
 import app.crm.common.web.DataScope;
@@ -27,7 +28,9 @@ import app.crm.payment.api.TopUpPayout;
 import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -66,13 +69,16 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final TopUpPayout topUp;
   private final TemplateMailer mailer;
   private final Restrictions restrictions;
+  private final WithdrawSettings settings;
+  private final FixedWindowLimiter limiter;
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final TransactionTemplate tx;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
-      Restrictions restrictions, JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm) {
+      Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
+      PlatformTransactionManager txm) {
     this.repo = repo;
     this.funds = funds;
     this.wallet = wallet;
@@ -83,6 +89,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     this.topUp = topUp;
     this.mailer = mailer;
     this.restrictions = restrictions;
+    this.settings = settings;
+    this.limiter = limiter;
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -90,28 +98,77 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   @Override
   public View submit(long customerId, String chain, String address, BigDecimal amount, String requestId) {
-    String c = chain(chain);
-    String addr = address == null ? "" : address.strip();
-    validateAddress(c, addr);
-    if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
-      throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
-    }
+    // AC-05-73 / 限流规矩：同一请求编号的重复提交只算一次，所以先按（客户、请求编号）查回，查到就原样返回、不计数。
     String rid = requestId == null ? "" : requestId.strip();
     if (rid.isEmpty() || rid.length() > 64) throw new BizException(400, "REQUEST_ID_INVALID", "请求编号必填（最多 64 个字符）");
-
     WithdrawalRepo.Row first = repo.byRequest(customerId, rid);
     if (first != null) {
-      if (!first.chain().equals(c) || !first.address().equals(addr) || first.amount().compareTo(amount) != 0) {
-        throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
-      }
-      return view(first);
+      return replay(first, chain, address, amount);
     }
-    // R-17-02 / AC-05-06：被限制出金时不建单、不冻结；同一请求编号已经建过单的照上面原样返回。
+
+    // 被后续规则拦下的提交也算一次（任务书：被拦下的也算一次）；限流坏了不放行，和验证码一致。
+    WithdrawSettings.Snapshot s = settings.snapshot();
+    try {
+      FixedWindowLimiter.Result hit = limiter.hit("wdr:submit:" + customerId, s.ratePerMinute(), Duration.ofMinutes(1));
+      if (!hit.allowed()) {
+        throw new BizException(429, "WITHDRAW_RATE_LIMITED", "操作太频繁，请 1 分钟后再试");
+      }
+    } catch (FixedWindowLimiter.Unavailable e) {
+      try {
+        mailer.alert(TemplateKey.LIMITER_DOWN, MailVars.of().put("service", "Redis 固定窗口"));
+      } catch (RuntimeException alertError) {
+        log.error("出金限流服务不可用，告警邮件也没发出去", alertError);
+      }
+      throw new BizException(503, "LIMITER_UNAVAILABLE", "系统繁忙，请稍后再试");
+    }
+
+    String c = chain(chain);
+    // R-05-02 原文顺序：限制出金 → 单笔 / 当天上限 → 下限 → 地址格式 → 出金开关 → 欠款 → 可用余额 → 可出金额。
     if (!restrictions.canWithdraw(customerId)) {
       throw new BizException(409, "WITHDRAW_RESTRICTED", "暂不能出金，请联系客服");
     }
+    if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
+      throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
+    }
+    if (amount.compareTo(s.maxPerTx()) > 0) {
+      throw new BizException(409, "WITHDRAW_LIMIT_PER_TX", "单笔最多 " + money(s.maxPerTx()) + " USDT");
+    }
+    BigDecimal used = submittedToday(customerId);
+    if (used.add(amount).compareTo(s.maxPerDay()) > 0) {
+      BigDecimal remaining = s.maxPerDay().subtract(used).max(BigDecimal.ZERO);
+      throw new BizException(409, "WITHDRAW_LIMIT_PER_DAY", "今日最多 " + money(s.maxPerDay())
+          + " USDT，已提交 " + money(used) + "，剩余 " + money(remaining) + " USDT");
+    }
+    if (amount.compareTo(s.min()) < 0) {
+      throw new BizException(400, "WITHDRAW_BELOW_MIN", "单笔最少 " + money(s.min()) + " USDT");
+    }
+    String addr = address == null ? "" : address.strip();
+    validateAddress(c, addr);
+    if (!s.enabled()) {
+      throw new BizException(503, "WITHDRAW_DISABLED", "出金暂不可用，请稍后再试");
+    }
+
+    wallets.createBoth(customerId);
+    WalletOps.State st = wallet.read(customerId, Wallets.MAIN);
+    if (st.debt() != null && st.debt().signum() > 0) {
+      throw new BizException(409, "WITHDRAW_DEBT", "请先处理欠款");
+    }
+    BigDecimal available = st.available();
+    if (available.compareTo(amount) < 0) {
+      throw new BizException(409, "WITHDRAW_INSUFFICIENT", "可用余额不足");
+    }
+    BigDecimal held = makeupHeld(customerId, available, s.makeupHoldHours());
+    BigDecimal withdrawable = available.subtract(held);
+    if (amount.compareTo(withdrawable) > 0) {
+      if (held.signum() > 0) {
+        throw new BizException(409, "WITHDRAW_MAKEUP_HOLD", "其中 " + money(held) + " 为补单入账，"
+            + makeupUnlockAt(customerId, s.makeupHoldHours()).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+            + " 起可提");
+      }
+      throw new BizException(409, "WITHDRAW_OVER_AVAILABLE", "超过可出金额，最多可出 " + money(withdrawable) + " USDT");
+    }
+
     Customers.Customer customer = customers.get(customerId);
-    wallets.createBoth(customerId); // 老客户 / 注册流程已建，幂等；钱包不存在时冻结会 404
 
     // 单号、审批单号都在事务外取（技术方案 3.6；事务里取号会一个请求占两个连接）
     String txNo = docNo.next(DocNo.Type.WDR, ServerTime.serverDay(clock.instant()));
@@ -123,7 +180,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         .source("PORTAL").to(c, addr).txNo(txNo);
 
     try {
-      FundTx fund = tx.execute(s -> {
+      FundTx fund = tx.execute(txSt -> {
         FundTx f = funds.createInTx(cmd);
         wallet.freeze(customerId, Wallets.MAIN, amount, f.id());
         approvals.createWithNo(aprNo, WithdrawalApprovalHandler.TYPE, String.valueOf(f.id()), summary, payload,
@@ -382,8 +439,53 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (!ok) throw new BizException(400, "ADDRESS_INVALID", "收款地址格式不对");
   }
 
-  private String payload(Customers.Customer customer, String chain, String address, BigDecimal amount) {
-    Map<String, Object> m = new LinkedHashMap<>();
+  private View replay(WithdrawalRepo.Row row, String chain, String address, BigDecimal amount) {
+    String c = chain(chain);
+    String addr = address == null ? "" : address.strip();
+    if (!row.chain().equals(c) || !row.address().equals(addr)
+        || amount == null || row.amount().compareTo(amount) != 0) {
+      throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
+    }
+    return view(row);
+  }
+
+  /** 当天已提交（服务器日）：已拒绝、已撤回、已退回的不算；被其它状态占住的额度都算，防止并发多笔把日上限打穿。 */
+  private BigDecimal submittedToday(long customerId) {
+    java.time.Instant start = ServerTime.dayStartUtc(ServerTime.serverDay(clock.instant()));
+    java.time.Instant end = ServerTime.dayEndUtc(ServerTime.serverDay(clock.instant()));
+    BigDecimal sum = jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM fund_tx WHERE type='WITHDRAW'"
+        + " AND customer_id=? AND status NOT IN ('REJECTED','WITHDRAWN','FAILED','FAILED_VOID')"
+        + " AND created_at >= ? AND created_at < ?", BigDecimal.class, customerId,
+        LocalDateTime.ofInstant(start, ZoneOffset.UTC), LocalDateTime.ofInstant(end, ZoneOffset.UTC));
+    return sum == null ? BigDecimal.ZERO : sum;
+  }
+
+  /** 近 N 小时补单入账（只算 makeup=1 资金单写出的 CREDIT，REPAY 不算）；最多只能冻住当前可用余额。 */
+  private BigDecimal makeupHeld(long customerId, BigDecimal available, int holdHours) {
+    if (available.signum() <= 0) return BigDecimal.ZERO;
+    BigDecimal sum = makeupCreditSum(customerId, holdHours);
+    if (sum == null || sum.signum() <= 0) return BigDecimal.ZERO;
+    return sum.min(available);
+  }
+
+  private BigDecimal makeupCreditSum(long customerId, int holdHours) {
+    BigDecimal sum = jdbc.queryForObject("SELECT COALESCE(SUM(l.delta),0) FROM wallet_ledger l"
+        + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc > ?",
+        BigDecimal.class, customerId, ClockConfig.utc(clock).minusHours(holdHours));
+    return sum == null ? BigDecimal.ZERO : sum;
+  }
+
+  /** 当前这笔受限额全部解锁的时刻：最晚一笔补单入账 + 限制时长（保守口径，到点后不会再有余额被冻住）。 */
+  private LocalDateTime makeupUnlockAt(long customerId, int holdHours) {
+    LocalDateTime latest = jdbc.queryForObject("SELECT MAX(l.at_utc) FROM wallet_ledger l"
+        + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc > ?",
+        LocalDateTime.class, customerId, ClockConfig.utc(clock).minusHours(holdHours));
+    return (latest == null ? ClockConfig.utc(clock) : latest).plusHours(holdHours);
+  }
+
+  private String payload(Customers.Customer customer, String chain, String address, BigDecimal amount) {    Map<String, Object> m = new LinkedHashMap<>();
     m.put("customerNo", customer.no());
     m.put("customerName", customer.name());
     m.put("chain", chain);

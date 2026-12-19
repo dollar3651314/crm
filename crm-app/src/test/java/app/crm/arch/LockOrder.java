@@ -191,6 +191,10 @@ final class LockOrder {
       // 第 4 批派工前登记（Amos 2026-12-18 定 Q1 A）：技术方案 5.5 续"钱包行 → 出金单 → 审批单 → 挂起原因行"（`05-资金与钱包-5.md` 第 32 行）。
       // 出金的 applyPayout、审批通过 / 拒绝、客户撤回、重发都"先锁钱包行再锁出金单"（同上第 33～35 行），之后 WalletOps 自己再锁同一钱包行：见 RELOCK。
       new Level("出金单", Set.of("fund_tx")),
+      // 第 4 批 B4-4 登记（主会话 2026-12-19）：审批通过前复核"补单入账 24 小时"（技术方案 5.5 第 18 行"余额 − 受限额 ≥ 全部冻结"），
+      // 在 lockSubject 里锁完钱包行、出金单之后，用 FOR SHARE 读这个钱包近 24 小时补单的 CREDIT 流水（审批中心加锁前已普通读过，快照已定，所以必须加锁读）；
+      // 排在审批单之前：流水只在持有钱包行锁时写入，锁完钱包再读流水和所有写流水的路径同向。
+      new Level("钱包流水", Set.of("wallet_ledger")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
       // payout_suspend：第 4 批 B4-6 的待付款挂起原因表（技术方案 5.5 续第 20～23 行，任务书写死的表名），和审批阶段的 approval_suspend 同一层"挂起原因行"

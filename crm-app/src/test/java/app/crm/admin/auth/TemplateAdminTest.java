@@ -117,7 +117,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
         "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED", "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED",
-        "CUST_WITHDRAW_COMPLETED", "ALERT_TEST", "ALERT_CHANGED");
+        "CUST_WITHDRAW_COMPLETED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
     assertThat(list.get(4).get("audience").asString()).isEqualTo("SECURITY");
@@ -510,7 +510,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     List<String> locked = new ArrayList<>();
     for (JsonNode i : items) if (!i.get("editable").asBoolean()) locked.add(i.get("key").asString());
     // 第 1 批 D4-c 加了两个只读模板（提醒邮箱的测试邮件、"提醒收件人被改"安全提醒），排在最后
-    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "ALERT_TEST", "ALERT_CHANGED");
+    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED");
     long v0 = versions();
     long a0 = tplAudits();
     long o0 = outbox();

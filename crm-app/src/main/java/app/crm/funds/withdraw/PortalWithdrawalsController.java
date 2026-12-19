@@ -38,15 +38,17 @@ public class PortalWithdrawalsController {
   private final Customers customers;
   private final WalletOps wallet;
   private final ApprovalCenter approvals;
+  private final WithdrawSettings settings;
   private final TransactionTemplate tx;
 
   public PortalWithdrawalsController(WithdrawalPayoutService service, PortalAuth auth, Customers customers, WalletOps wallet,
-      ApprovalCenter approvals, PlatformTransactionManager txm) {
+      ApprovalCenter approvals, WithdrawSettings settings, PlatformTransactionManager txm) {
     this.service = service;
     this.auth = auth;
     this.customers = customers;
     this.wallet = wallet;
     this.approvals = approvals;
+    this.settings = settings;
     this.tx = new TransactionTemplate(txm);
   }
 
@@ -99,8 +101,9 @@ public class PortalWithdrawalsController {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("chain", c);
     out.put("available", wallet.read(customerId, Wallets.MAIN).available());
-    out.put("min", new BigDecimal("10.00"));
-    out.put("max", new BigDecimal("50000.00"));
+    WithdrawSettings.Snapshot s = settings.snapshot();
+    out.put("min", s.min());
+    out.put("max", s.maxPerTx());
     out.put("fee", BigDecimal.ZERO);
     out.put("currency", "USDT");
     return out;
@@ -119,6 +122,9 @@ public class PortalWithdrawalsController {
     m.put("requestId", r.requestId());
     m.put("status", r.status());
     m.put("statusText", statusText(r.status()));
+    if ("PAYOUT_UNKNOWN".equals(r.status())) {
+      m.put("statusHint", "出金结果不明，请勿重复提交，稍后查看");
+    }
     m.put("chain", r.chain());
     m.put("address", r.address());
     m.put("amount", r.amount());
@@ -134,7 +140,7 @@ public class PortalWithdrawalsController {
     return switch (status == null ? "" : status) {
       case "PENDING" -> "待审批";
       case "PAYING" -> "付款处理中";
-      case "PAYOUT_UNKNOWN" -> "付款状态不明";
+      case "PAYOUT_UNKNOWN" -> "结果不明";
       case "DONE" -> "已完成";
       case "FAILED" -> "已驳回";
       default -> "处理中";

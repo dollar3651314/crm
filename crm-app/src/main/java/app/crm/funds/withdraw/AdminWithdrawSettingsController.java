@@ -1,0 +1,48 @@
+package app.crm.funds.withdraw;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.RequiresPermission;
+import app.crm.common.error.BizException;
+import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigDecimal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** 超管·出金设置（XT-05）：开关、单笔下限 / 上限、每日上限、补单限制时长、每分钟次数。 */
+@RestController
+@RequestMapping("/api/admin/settings/withdraw")
+public class AdminWithdrawSettingsController {
+  public record Update(Boolean enabled, BigDecimal min, BigDecimal maxPerTx, BigDecimal maxPerDay,
+      Integer makeupHoldHours, Integer ratePerMinute, String reason) {}
+
+  private final WithdrawSettings settings;
+
+  public AdminWithdrawSettingsController(WithdrawSettings settings) {
+    this.settings = settings;
+  }
+
+  @GetMapping
+  @RequiresPermission("XT-05")
+  public WithdrawSettings.Snapshot get() {
+    return settings.snapshot();
+  }
+
+  @PutMapping
+  @RequiresPermission("XT-05")
+  public WithdrawSettings.Snapshot put(@RequestBody(required = false) Update b, HttpServletRequest req) {
+    if (b == null) throw new BizException(400, "BODY_REQUIRED", "请填写出金设置");
+    AdminContext ctx = AdminContext.of(req);
+    WithdrawSettings.Snapshot cur = settings.snapshot();
+    return settings.update(
+        b.enabled() == null ? cur.enabled() : b.enabled(),
+        b.min() == null ? cur.min() : b.min(),
+        b.maxPerTx() == null ? cur.maxPerTx() : b.maxPerTx(),
+        b.maxPerDay() == null ? cur.maxPerDay() : b.maxPerDay(),
+        b.makeupHoldHours() == null ? cur.makeupHoldHours() : b.makeupHoldHours(),
+        b.ratePerMinute() == null ? cur.ratePerMinute() : b.ratePerMinute(),
+        b.reason() == null ? "" : b.reason().strip(), ctx.staffId(), ctx.name(), ctx.ip());
+  }
+}
