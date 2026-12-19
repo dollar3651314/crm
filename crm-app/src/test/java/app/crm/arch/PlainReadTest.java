@@ -48,8 +48,16 @@ class PlainReadTest {
     return new Registry(LockOrder.ORDER, sites, Map.of(), Map.of(), LockOrder.SUBJECT_LOCKERS, readOk);
   }
 
+  static Registry reg(Map<String, String> sites, Map<String, String> readOk, Map<String, String> baseline) {
+    return new Registry(LockOrder.ORDER, sites, Map.of(), Map.of(), LockOrder.SUBJECT_LOCKERS, readOk, baseline);
+  }
+
   static Result run(String dir, Registry reg) throws IOException {
-    Result r = LockOrder.analyze(fixture(dir), LockOrderTest.classpath(), reg);
+    return run(fixture(dir), reg);
+  }
+
+  static Result run(Map<String, String> sources, Registry reg) {
+    Result r = LockOrder.analyze(sources, LockOrderTest.classpath(), reg);
     assertThat(r.problems()).as("夹具本身按全局锁顺序加锁（只测普通读规则）").isEmpty();
     return r;
   }
@@ -63,7 +71,7 @@ class PlainReadTest {
   @DisplayName("crm-app 生产代码：事务里加锁后不用普通读拿会变的字段，审批处理器 lockSubject 只用加锁读（加锁前普通读同类第 2 次，C165 ③）")
   void 生产代码加锁前后不用普通读() throws IOException {
     Result r = LockOrder.analyze(LockOrderTest.read(LockOrderTest.MAIN), LockOrderTest.classpath(), Registry.production());
-    assertThat(r.plainReads()).as("加锁前后普通读检查（规则 8～11，改法见每条报错）").isEmpty();
+    assertThat(r.plainReads()).as("加锁前后普通读检查（规则 8～12，改法见每条报错；存量名单 PlainReadBaseline 只减不增）").isEmpty();
     assertThat(r.readSites()).as("至少扫到了现有的普通读（路径没写错）").isGreaterThanOrEqualTo(100);
   }
 
@@ -143,5 +151,55 @@ class PlainReadTest {
   void 生产登记表() {
     assertThat(LockOrder.PLAIN_READ_OK.values()).allMatch(v -> v != null && v.length() >= 10);
     assertThat(LockOrder.SUBJECT_LOCKERS).isEqualTo(Set.of("app.crm.approval.api.ApprovalTypeHandler#lockSubject"));
+  }
+
+  // ------------------------------------------------------------------ 存量名单（规则 12）
+
+  static final Map<String, String> B41_SITES = Map.of("archfixture.plainread.b41.WithdrawalRepoFx#lockForUpdate", "出金单");
+  static final String B41_R9 = "规则9 | 读 archfixture.plainread.b41.WithdrawalRepoFx#byId → 锁 archfixture.plainread.b41.WithdrawalRepoFx#lockForUpdate（fund_tx）";
+  static final String B41_R8 = "规则8 | 锁 archfixture.plainread.b41.WithdrawalRepoFx#lockForUpdate（fund_tx）→ 读 archfixture.plainread.b41.FundsFx#transition";
+
+  @Test
+  @DisplayName("存量名单：反例 2 的两处都在名单里 → 不报；键不带行号、不带入口")
+  void 存量名单冻结() throws IOException {
+    Result r = run("b41", reg(B41_SITES, Map.of(), Map.of(B41_R9, PlainReadBaseline.REAL, B41_R8, PlainReadBaseline.REAL)));
+    assertThat(r.plainReads()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("存量只减不增①：名单只冻结了一处，又新增一处违反（transition 加锁后普通读）→ 新的那处报红，报错带键")
+  void 存量_新增违反报红() throws IOException {
+    Result r = run("b41", reg(B41_SITES, Map.of(), Map.of(B41_R9, PlainReadBaseline.REAL)));
+    has(r, LockOrder.R_SNAPSHOT, "存量名单键：" + B41_R8);
+    assertThat(r.plainReads()).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("存量只减不增②：删掉一处存量代码（transition 那一句）而名单不删 → 规则 12 报红，要求删掉这一条")
+  void 存量_代码删了名单不删报红() throws IOException {
+    Map<String, String> src = new TreeMap<>(fixture("b41"));
+    String k = "archfixture/plainread/b41/PayoutFx.java";
+    String fixed = src.get(k).replace("    funds.transition(id, \"DONE\");\n", "");
+    assertThat(fixed).isNotEqualTo(src.get(k));
+    src.put(k, fixed);
+    Result r = run(src, reg(B41_SITES, Map.of(), Map.of(B41_R9, PlainReadBaseline.REAL, B41_R8, PlainReadBaseline.REAL)));
+    has(r, LockOrder.R_BASELINE, B41_R8, "不再命中", "删掉");
+    assertThat(r.plainReads()).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("存量名单：原因分类必须是四种之一")
+  void 存量_分类不对报红() throws IOException {
+    Result r = run("b41", reg(B41_SITES, Map.of(), Map.of(B41_R9, PlainReadBaseline.REAL, B41_R8, "以后再说")));
+    has(r, LockOrder.R_BASELINE, "以后再说");
+    assertThat(r.plainReads()).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("存量名单只收 staging 9443546 的存量：不超过冻结时的 48 条，不含外包 B4-3 第 1 轮的调账处理器")
+  void 存量_名单范围() {
+    assertThat(PlainReadBaseline.ENTRIES).hasSizeLessThanOrEqualTo(48);
+    assertThat(PlainReadBaseline.ENTRIES.keySet()).noneMatch(k -> k.toLowerCase(java.util.Locale.ROOT).contains("adjustment"));
+    assertThat(PlainReadBaseline.ENTRIES.values()).allMatch(PlainReadBaseline.KINDS::contains);
   }
 }

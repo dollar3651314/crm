@@ -83,6 +83,7 @@ import javax.tools.ToolProvider;
  *   <li>在 {@link Registry#subjectLockers}（{@code ApprovalTypeHandler#lockSubject}）的实现及它调到的方法里的普通读 → {@link #R_SUBJECT}；</li>
  *   <li>只拿不可变字段（客户号、类型码……）的普通读：在 {@link #PLAIN_READ_OK} 按"调用方法 → 被调方法"登记、写明原因，这次调用里的普通读不报规则 8～10
  *       （照样定快照）；每一条都要用得到 → {@link #R_READ_OK}。</li>
+ *   <li>staging 9443546 上已有的违反冻结在 {@link PlainReadBaseline}（键不带行号、不带入口：规则 + 锁 / 读所在的方法），只减不增 → {@link #R_BASELINE}。</li>
  * </ul>
  * 普通读认的是方法里的 SQL 字符串（字面量、拼接、常量），首个词是 SELECT / WITH、没有加锁关键字、读到至少一张表；读到的表用 JSqlParser 找（含子查询、JOIN），
  * 解析不了的按 FROM / JOIN 后面的词认。规则 8～11 的结果放在 {@link Result#plainReads}，和锁顺序的 {@link Result#problems} 分开。
@@ -159,6 +160,8 @@ final class LockOrder {
       + "审批中心调它之前已经普通读过审批单（ApprovalCenter#lock 的 peek），快照早定了，这里的普通读全是旧快照。"
       + "改法：业务单用 FOR UPDATE 加锁读拿最新行（照出金处理器 WithdrawalRepo#lockForUpdate），把它作为 subject 返回给 onApproved / onRejected；"
       + "只拿不可变字段的普通读在 LockOrder.PLAIN_READ_OK 登记「调用方法 → 被调方法」和原因";
+  static final String R_BASELINE = "规则 12（存量名单只减不增）：PlainReadBaseline 只收 staging 9443546 上已有的规则 8～10 违反（Amos 2026-12-19 定：检查先上线，存量冻结，"
+      + "第 8 批后的优化列表处理阶段再修）。不在名单里的新违反照报，新代码按规则 8～10 的改法改好，不许往名单里加；名单里已经不再命中的条目要删掉";
   static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -243,7 +246,12 @@ final class LockOrder {
       "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行");
 
   record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
-      Set<String> subjectLockers, Map<String, String> plainReadOk) {
+      Set<String> subjectLockers, Map<String, String> plainReadOk, Map<String, String> plainReadBaseline) {
+    Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
+        Set<String> subjectLockers, Map<String, String> plainReadOk) {
+      this(order, sites, extraEntries, relock, subjectLockers, plainReadOk, Map.of());
+    }
+
     /** 不带 RELOCK 的登记表（反例用；生产用 {@link #production}） */
     Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries) {
       this(order, sites, extraEntries, Map.of());
@@ -255,7 +263,7 @@ final class LockOrder {
     }
 
     static Registry production() {
-      return new Registry(ORDER, SITES, EXTRA_ENTRIES, RELOCK, SUBJECT_LOCKERS, PLAIN_READ_OK);
+      return new Registry(ORDER, SITES, EXTRA_ENTRIES, RELOCK, SUBJECT_LOCKERS, PLAIN_READ_OK, PlainReadBaseline.ENTRIES);
     }
 
     String orderText() {
@@ -478,6 +486,10 @@ final class LockOrder {
     for (Map.Entry<String, String> k : reg.plainReadOk().entrySet()) {
       if (!w.usedReadOk.contains(k.getKey())) w.plainReads.add(R_READ_OK + "：PLAIN_READ_OK 里的「" + k.getKey() + "」在生产代码里没有这次调用");
       if (k.getValue() == null || k.getValue().isBlank()) w.plainReads.add(R_READ_OK + "：PLAIN_READ_OK 里的「" + k.getKey() + "」没写原因");
+    }
+    for (Map.Entry<String, String> k : reg.plainReadBaseline().entrySet()) {
+      if (!w.usedBaseline.contains(k.getKey())) w.plainReads.add(R_BASELINE + "：存量名单里的「" + k.getKey() + "」已经不再命中，从 PlainReadBaseline 删掉这一条");
+      if (!PlainReadBaseline.KINDS.contains(k.getValue())) w.plainReads.add(R_BASELINE + "：存量名单里的「" + k.getKey() + "」原因分类「" + k.getValue() + "」不是 " + PlainReadBaseline.KINDS + " 之一");
     }
     int reads = 0;
     for (MInfo m : bodies) for (Event e : m.events) if (e.kind == Kind.READ) reads++;
@@ -1093,6 +1105,7 @@ final class LockOrder {
     /** 规则 8～11 的结果 */
     final List<String> plainReads = new ArrayList<>();
     final Set<String> usedReadOk = new HashSet<>();
+    final Set<String> usedBaseline = new HashSet<>();
     /** 在 PLAIN_READ_OK 登记的调用里（> 0：普通读不报规则 8～10） */
     int exempt;
     /** 在 lockSubject 实现里（非空：哪个实现，规则 10） */
@@ -1190,18 +1203,21 @@ final class LockOrder {
       State base = s == null ? new State(-1, null, Set.of()) : s;
       String snap = base.snap() != null ? base.snap() : e.where;
       if (exempt > 0) return new State(base.level(), base.where(), base.held(), snap, base.locked(), base.read());
-      if (subject != null && reported.add("R10|" + entry.key + "|" + subject + "|" + e.where)) {
-        plainReads.add(R_SUBJECT + "：入口 " + entry.key + "（" + entry.where + "），" + subject + " 的调用链（" + chain(stack) + "）在 " + e.where
+      String reader = stack.isEmpty() ? "?" : stack.peek().key;
+      if (subject != null) {
+        report("规则10 | " + subject + " → 读 " + reader + "（" + String.join("、", e.tables) + "）",
+            R_SUBJECT + "：入口 " + entry.key + "（" + entry.where + "），" + subject + " 的调用链（" + chain(stack) + "）在 " + e.where
             + " 用普通读读 " + String.join("、", e.tables) + "：" + e.sql);
       }
       for (String t : e.tables) {
         String lockedAt = find(base.locked(), t);
-        if (lockedAt != null && reported.add("R8|" + entry.key + "|" + lockedAt + "|" + e.where)) {
-          plainReads.add(R_SNAPSHOT + "：入口 " + entry.key + "（" + entry.where + "）里快照在 " + base.snap() + " 定下，之后在 " + lockedAt + " 加锁读 " + t
+        if (lockedAt != null) {
+          report("规则8 | 锁 " + method(lockedAt) + "（" + t + "）→ 读 " + reader,
+              R_SNAPSHOT + "：入口 " + entry.key + "（" + entry.where + "）里快照在 " + base.snap() + " 定下，之后在 " + at(lockedAt) + " 加锁读 " + t
               + "，又在 " + e.where + "（" + chain(stack) + "）普通读 " + t + "：" + e.sql);
         }
       }
-      return new State(base.level(), base.where(), base.held(), snap, base.locked(), plus(base.read(), tagged(e.tables), e.where));
+      return new State(base.level(), base.where(), base.held(), snap, base.locked(), plus(base.read(), tagged(e.tables), reader + SEP + e.where));
     }
 
     /** 表名带上当前的分派选择（{@code 表@接口=实现,…}）：另一个实现里锁的 / 读的不算（审批中心对每个处理器各走一遍，互不相干） */
@@ -1302,11 +1318,36 @@ final class LockOrder {
       String t = site == null ? null : site.table();
       if (t == null || s == null) return s;
       String readAt = find(s.read(), t);
-      if (readAt != null && reported.add("R9|" + entry.key + "|" + readAt + "|" + e.where)) {
-        plainReads.add(R_PEEK + "：入口 " + entry.key + "（" + entry.where + "）里先在 " + readAt + " 普通读 " + t + "，后在 " + e.where + "（" + site.method() + "）加锁读 " + t);
+      if (readAt != null) {
+        report("规则9 | 读 " + method(readAt) + " → 锁 " + site.method() + "（" + t + "）",
+            R_PEEK + "：入口 " + entry.key + "（" + entry.where + "）里先在 " + at(readAt) + "（" + method(readAt) + "）普通读 " + t + "，后在 " + e.where + "（" + site.method() + "）加锁读 " + t);
       }
       if (s.snap() == null) return s;
-      return new State(s.level(), s.where(), s.held(), s.snap(), plus(s.locked(), tagged(Set.of(t)), e.where), s.read());
+      return new State(s.level(), s.where(), s.held(), s.snap(), plus(s.locked(), tagged(Set.of(t)), site.method() + SEP + e.where), s.read());
+    }
+
+    /** 记录里的值是"方法 + SEP + 文件:行" */
+    static final String SEP = "\u0001";
+
+    static String method(String v) {
+      return v.substring(0, v.indexOf(SEP));
+    }
+
+    static String at(String v) {
+      return v.substring(v.indexOf(SEP) + 1);
+    }
+
+    /**
+     * 报一条规则 8～10 的违反：键是"规则 + 锁 / 读所在的方法"（不带行号，挪行不影响；也不带入口——调用链按状态记忆，同一段链从哪个入口先走到
+     * 才算在哪个入口名下，别处加代码会换入口，键要稳定），在存量名单里的不报、记下用到了；不在的报，报错里带上入口和键。
+     */
+    void report(String key, String msg) {
+      if (!reported.add(key)) return;
+      if (reg.plainReadBaseline().containsKey(key)) {
+        usedBaseline.add(key);
+        return;
+      }
+      plainReads.add(msg + "（存量名单键：" + key + "）");
     }
 
     /** 这一层在本事务里锁过，而且锁的那一刻的分派选择现在全都还选着 */
