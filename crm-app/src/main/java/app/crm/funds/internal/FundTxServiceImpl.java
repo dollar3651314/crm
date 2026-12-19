@@ -54,6 +54,9 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.TRANSFER_PARENT, Map.of(
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.PARTIAL,
               FundTxStatus.PARTIAL_DEBT_REPAID, FundTxStatus.FAILED)),
+      // 第 4 批 B4-3：调账。待审批 → 通过动钱 / 驳回 / 发起人撤回；钱只经 WalletOps。
+      FundTxType.ADJUSTMENT, Map.of(
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
       // 第 4 批 B4-1：出金。PENDING 待审批 → PAYING 已发付款；付款结果只从 PAYING / PAYOUT_UNKNOWN 走到 DONE 或失败。
       // 付款状态不明可以回到 PAYING（查询确认仍在处理），失败只能人工处理（B4-5 才接自动退款）。
       FundTxType.WITHDRAW, Map.of(
@@ -133,7 +136,7 @@ public class FundTxServiceImpl implements FundTxService {
     LocalDateTime now = ClockConfig.utc(clock);
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
-      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD -> FundTxStatus.PENDING;
+      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"

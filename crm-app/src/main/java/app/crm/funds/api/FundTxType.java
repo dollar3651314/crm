@@ -13,7 +13,7 @@ public enum FundTxType {
   MT5_TO_WALLET(DocNo.Type.M2W, true),
   TRANSFER_PARENT(DocNo.Type.TRF, true),
   TRANSFER_CHILD(DocNo.Type.TRF, true),
-  ADJUSTMENT(DocNo.Type.ADJ, false),
+  ADJUSTMENT(DocNo.Type.ADJ, true),
   MT5_BALANCE(DocNo.Type.MTA, false),
   COMMISSION_IN(DocNo.Type.COM, false),
   COMMISSION_WITHDRAW(DocNo.Type.CWD, false);

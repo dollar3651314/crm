@@ -1,0 +1,319 @@
+package app.crm.funds.adjustment;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.Approval;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.approval.api.Reviewer;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.AuditQuery;
+import app.crm.common.docno.DocNoAllocator;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ServerTime;
+import app.crm.common.web.DataScope;
+import app.crm.common.web.Paging;
+import app.crm.customer.api.Customers;
+import app.crm.funds.api.AdjustmentOps;
+import app.crm.funds.api.FundTx;
+import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.FundTxType;
+import app.crm.funds.api.NewFundTx;
+import app.crm.funds.api.WalletOps;
+import app.crm.funds.api.Wallets;
+import app.crm.funds.transfer.TransferService;
+import app.crm.recon.api.ReconDiffs;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * B4-3 调账（R-13-08 / R-13-09、技术方案 7.6）。
+ *
+ * <p>发起只建单 + 建审批单，不冻结；通过才动钱：普通加 credit（先还欠款）、普通减 debit（再查一次可用）、扣回 claw
+ * （扣到可用 0，余下记欠款）。审批人不能是发起人由审批中心统一拦。扣回类从对账差异发起，差异状态跟着走。
+ */
+@Service
+public class AdjustmentService implements AdjustmentOps {
+  private static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
+
+  private final AdjustmentRepo repo;
+  private final FundTxService funds;
+  private final WalletOps wallet;
+  private final Wallets wallets;
+  private final ReconDiffs reconDiffs;
+  private final TransferService transfers;
+  private final ApprovalCenter approvals;
+  private final Customers customers;
+  private final DocNoAllocator docNo;
+  private final Audit audit;
+  private final JdbcTemplate jdbc;
+  private final Clock clock;
+  private final TransactionTemplate tx;
+
+  public AdjustmentService(AdjustmentRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets, ReconDiffs reconDiffs,
+      TransferService transfers, ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, Audit audit, JdbcTemplate jdbc,
+      Clock clock, PlatformTransactionManager txm) {
+    this.repo = repo;
+    this.funds = funds;
+    this.wallet = wallet;
+    this.wallets = wallets;
+    this.reconDiffs = reconDiffs;
+    this.transfers = transfers;
+    this.approvals = approvals;
+    this.customers = customers;
+    this.docNo = docNo;
+    this.audit = audit;
+    this.jdbc = jdbc;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(txm);
+  }
+
+  @Override
+  public long create(AdminContext ctx, String customerNo, String direction, BigDecimal amount, String source, Long reconDiffId,
+      String reason) {
+    if (customerNo == null || customerNo.isBlank()) throw new BizException(400, "CUSTOMER_REQUIRED", "客户号必填");
+    long customerId = visibleCustomerNo(ctx, customerNo.strip());
+    return createForCustomer(ctx, customerId, direction, amount, source, reconDiffId, reason);
+  }
+
+  @Override
+  public long createForCustomer(AdminContext ctx, long customerId, String direction, BigDecimal amount, String source, Long reconDiffId,
+      String reason) {
+    String dir = normalizeDirection(direction);
+    String src = normalizeSource(source);
+    BigDecimal amt = amount(amount);
+    String why = reason(reason);
+    if (NORMAL.equals(src) && reconDiffId != null) throw new BizException(400, SOURCE_INVALID, "普通调账不能关联对账差异");
+    if (CLAWBACK.equals(src)) {
+      if (!SUBTRACT.equals(dir)) throw new BizException(400, DIRECTION_INVALID, "扣回类调账只能减钱");
+      if (reconDiffId == null) throw new BizException(400, DIFF_REQUIRED, "扣回类调账必须关联对账差异");
+    }
+    Customers.Customer customer = customers.get(customerId);
+    if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
+    wallets.createBoth(customerId);
+    if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
+      WalletOps.State state = wallet.read(customerId, Wallets.MAIN);
+      if (state.available().compareTo(amt) < 0) {
+        throw new BizException(400, WalletOps.AVAILABLE_INSUFFICIENT, "不能调成负数");
+      }
+    }
+
+    String txNo = docNo.next(FundTxType.ADJUSTMENT.docNoType(), ServerTime.serverDay(clock.instant()));
+    String aprNo = approvals.allocateNo();
+    Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+    NewFundTx cmd = NewFundTx.of(FundTxType.ADJUSTMENT).customer(customerId).amount(amt).walletKind(Wallets.MAIN)
+        .source(src).reason(why).actor(actor).txNo(txNo);
+    String summary = customer.name() + " · " + (ADD.equals(dir) ? "+" : "-") + amt.setScale(2).toPlainString() + " · " + why;
+    if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
+    String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\"}";
+    final String summaryFinal = summary;
+    return tx.execute(s -> {
+      FundTx fund = funds.createInTx(cmd);
+      repo.insert(fund.id(), dir, src, reconDiffId, ctx.staffId());
+      if (reconDiffId != null) {
+        if (!reconDiffs.beginAdjustment(reconDiffId, customerId, fund.id())) {
+          throw new BizException(409, DIFF_STATE, "这条差异已经处理或在等别的调账");
+        }
+      }
+      approvals.createWithNo(aprNo, AdjustmentApprovalHandler.TYPE, String.valueOf(fund.id()), summaryFinal, payload,
+          Approval.BY_STAFF, ctx.staffId(), ctx.name(), actor, ctx.ip());
+      Map<String, Object> after = new LinkedHashMap<>();
+      after.put("txNo", fund.txNo());
+      after.put("type", FundTxType.ADJUSTMENT.name());
+      after.put("status", fund.status().name());
+      after.put("amount", amt.setScale(2).toPlainString());
+      after.put("direction", dir);
+      after.put("source", src);
+      after.put("reconDiffId", reconDiffId);
+      audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(fund.id()), "发起调账", null, after, null,
+          ctx.ip(), why, true));
+      return fund.id();
+    });
+  }
+
+  @Override
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String source) {
+    Paging p = Paging.of(size, after);
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    StringBuilder where = new StringBuilder(scope.sql());
+    List<Object> args = new ArrayList<>(scope.args());
+    if (status != null && !status.isBlank()) {
+      where.append(" AND f.status=?"); args.add(status.strip().toUpperCase(Locale.ROOT));
+    }
+    if (source != null && !source.isBlank()) {
+      where.append(" AND f.adj_source=?"); args.add(source.strip().toUpperCase(Locale.ROOT));
+    }
+    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f"
+        + " JOIN customer c ON c.id=f.customer_id WHERE f.type='ADJUSTMENT' AND " + where, Long.class, args.toArray());
+    List<Object> pageArgs = new ArrayList<>(args);
+    String keyset = p.keyset(CURSOR, false, pageArgs);
+    pageArgs.add(p.fetch());
+    List<Map<String, Object>> items = jdbc.query("SELECT f.id, f.tx_no, f.status, f.amount, f.reason, f.created_at,"
+        + " c.customer_no, c.name AS customer_name, f.adj_direction AS direction, f.adj_source AS adj_source, f.recon_diff_id,"
+        + " f.actual_amount, f.debt_amount FROM fund_tx f"
+        + " JOIN customer c ON c.id=f.customer_id WHERE f.type='ADJUSTMENT' AND " + where + keyset
+        + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?", (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("id", rs.getLong("id"));
+          m.put("txNo", rs.getString("tx_no"));
+          m.put("customerNo", rs.getString("customer_no"));
+          m.put("customerName", rs.getString("customer_name"));
+          m.put("status", rs.getString("status"));
+          m.put("amount", rs.getBigDecimal("amount"));
+          m.put("direction", rs.getString("direction"));
+          m.put("source", rs.getString("adj_source"));
+          m.put("reason", rs.getString("reason"));
+          m.put("reconDiffId", rs.getObject("recon_diff_id", Long.class));
+          m.put("actualAmount", rs.getBigDecimal("actual_amount"));
+          m.put("debtAmount", rs.getBigDecimal("debt_amount"));
+          m.put("createdAt", rs.getObject("created_at", LocalDateTime.class));
+          m.put("_at", rs.getObject("created_at", LocalDateTime.class));
+          return m;
+        }, pageArgs.toArray());
+    String next = null;
+    if (items.size() > p.size()) {
+      items = new ArrayList<>(items.subList(0, p.size()));
+      Map<String, Object> last = items.get(items.size() - 1);
+      next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
+    }
+    items.forEach(m -> m.remove("_at"));
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+  }
+
+  @Override
+  public Map<String, Object> detail(long id, AdminContext ctx) {
+    AdjustmentRepo.Detail d = repo.byFundTx(id);
+    if (d == null || !visible(ctx, d.customerId())) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("id", d.fundTxId());
+    out.put("txNo", d.txNo());
+    out.put("status", d.status());
+    out.put("customerId", d.customerId());
+    out.put("customerNo", repo.customerNo(d.customerId()));
+    out.put("customerName", customers.get(d.customerId()).name());
+    out.put("amount", d.amount());
+    out.put("direction", d.direction());
+    out.put("source", d.source());
+    out.put("reason", d.reason());
+    out.put("reconDiffId", d.reconDiffId());
+    out.put("actualAmount", d.actualAmount());
+    out.put("debtAmount", d.debtAmount());
+    List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, deadline_at_utc"
+        + " FROM approval WHERE type=? AND ref_id=? ORDER BY id DESC LIMIT 1", AdjustmentApprovalHandler.TYPE, String.valueOf(id));
+    if (!approvals.isEmpty()) out.put("approval", approvals.get(0));
+    return out;
+  }
+
+  /** 审批锁业务单：钱包已由 handler 先锁，这里锁 fund_tx 行（复用 TransferService 的已登记加锁点）。 */
+  AdjustmentRepo.FundRow lockRow(long fundTxId) {
+    if (transfers.lock(fundTxId) == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
+    AdjustmentRepo.FundRow row = repo.row(fundTxId);
+    if (row == null) throw new BizException(404, ADJUSTMENT_NOT_FOUND, "调账单不存在");
+    return row;
+  }
+
+  public long approvalId(long fundTxId) {
+    List<Long> ids = jdbc.queryForList("SELECT id FROM approval WHERE type=? AND ref_id=? ORDER BY id DESC LIMIT 1",
+        Long.class, AdjustmentApprovalHandler.TYPE, String.valueOf(fundTxId));
+    if (ids.isEmpty()) throw new BizException(404, "APPROVAL_NOT_FOUND", "这张调账单没有审批单");
+    return ids.get(0);
+  }
+
+  /** 审批通过：wallet 操作 + 资金单完成 + 差异已处理 + 客户 E-18；同一事务。 */
+  void approved(AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, long reviewerId, String reviewerName) {
+    if (!"PENDING".equals(row.status())) throw new BizException(409, ADJUSTMENT_STATE, "这张调账单不在待审批状态");
+    WalletOps.State state;
+    BigDecimal actual;
+    BigDecimal debt = BigDecimal.ZERO;
+    if (CLAWBACK.equals(d.source())) {
+      state = wallet.claw(row.customerId(), Wallets.MAIN, row.amount(), row.id());
+      debt = state.debtAdded();
+      actual = row.amount().subtract(debt);
+    } else if (ADD.equals(d.direction())) {
+      state = wallet.credit(row.customerId(), Wallets.MAIN, row.amount(), row.id());
+      actual = row.amount();
+    } else {
+      state = wallet.debit(row.customerId(), Wallets.MAIN, row.amount(), row.id());
+      actual = row.amount();
+    }
+    funds.transition(row.id(), app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
+    repo.result(row.id(), actual, debt, reviewerId);
+    if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id());
+    notice(row.customerId(), d, actual, debt, state);
+  }
+
+  void rejected(AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {
+    if (!"PENDING".equals(row.status())) return;
+    funds.transition(row.id(), app.crm.funds.api.FundTxStatus.REJECTED, Audit.Actor.staff(reviewerId, reviewerName),
+        "调账驳回：" + reason);
+    repo.reviewed(row.id(), reviewerId);
+    reconDiffs.reopenAdjustment(row.id());
+  }
+
+  void withdrawn(AdjustmentRepo.FundRow row) {
+    if (!"PENDING".equals(row.status())) return;
+    funds.transition(row.id(), app.crm.funds.api.FundTxStatus.WITHDRAWN, Audit.Actor.system(), "发起人撤回调账");
+    reconDiffs.reopenAdjustment(row.id());
+  }
+
+  private void notice(long customerId, AdjustmentRepo.Detail d, BigDecimal actual, BigDecimal debt, WalletOps.State state) {
+    String delta = (ADD.equals(d.direction()) ? "+" : "-") + d.amount().setScale(2).toPlainString();
+    String extra = debt.signum() > 0 ? "；实际扣到 " + actual.setScale(2).toPlainString() + "，新记欠款 " + debt.setScale(2).toPlainString() : "";
+    String why = d.reason() == null ? "" : "，原因：" + d.reason();
+    customers.addNotice(customerId, "E-18", "人工调整", "Manual adjustment",
+        "你的钱包已人工调整 " + delta + " USDT" + extra + why + "。",
+        "Your wallet was manually adjusted by " + delta + " USDT" + (debt.signum() > 0 ? " (new debt " + debt.setScale(2).toPlainString() + ")" : "") + ".");
+  }
+
+  private static String normalizeDirection(String direction) {
+    String d = direction == null ? "" : direction.strip().toUpperCase(Locale.ROOT);
+    if (!ADD.equals(d) && !SUBTRACT.equals(d)) throw new BizException(400, DIRECTION_INVALID, "方向只能是 ADD / SUBTRACT");
+    return d;
+  }
+
+  private static String normalizeSource(String source) {
+    String s = source == null || source.isBlank() ? NORMAL : source.strip().toUpperCase(Locale.ROOT);
+    if (!NORMAL.equals(s) && !CLAWBACK.equals(s)) throw new BizException(400, SOURCE_INVALID, "来源只能是 NORMAL / CLAWBACK");
+    return s;
+  }
+
+  private static BigDecimal amount(BigDecimal amount) {
+    if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
+      throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
+    }
+    return amount.setScale(2);
+  }
+
+  private static String reason(String reason) {
+    if (reason == null || reason.isBlank()) throw new BizException(400, REASON_REQUIRED, "原因必填");
+    String r = reason.strip();
+    if (r.codePointCount(0, r.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
+    return r;
+  }
+
+  private long visibleCustomerNo(AdminContext ctx, String customerNo) {
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Object> args = new ArrayList<>(scope.args());
+    args.add(customerNo);
+    List<Long> ids = jdbc.queryForList("SELECT c.id FROM customer c WHERE " + scope.sql() + " AND c.customer_no=?",
+        Long.class, args.toArray());
+    if (ids.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
+    return ids.get(0);
+  }
+
+  private boolean visible(AdminContext ctx, long customerId) {
+    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    List<Object> args = new ArrayList<>(scope.args());
+    args.add(customerId);
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id=?", Long.class, args.toArray());
+    return n != null && n > 0;
+  }
+}

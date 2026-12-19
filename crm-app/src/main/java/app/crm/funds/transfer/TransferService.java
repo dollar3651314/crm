@@ -347,7 +347,8 @@ public class TransferService {
     return null;
   }
 
-  private FundTx lock(long id) {
+  /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。 */
+  public FundTx lock(long id) {
     List<Long> rows = jdbc.queryForList("SELECT id FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", Long.class, id);
     return rows.isEmpty() ? null : funds.byId(id);
   }

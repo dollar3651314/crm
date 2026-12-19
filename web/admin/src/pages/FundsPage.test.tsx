@@ -42,7 +42,7 @@ test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点
   expect(await screen.findByRole('heading', { level: 2, name: '划转记录' }, LONG)).toBeInTheDocument();
   expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
   expect(screen.getByText('钱包 → MT5')).toBeInTheDocument();
-  expect(screen.getByText('20.00')).toBeInTheDocument();
+  expect(screen.getAllByText('20.00').length).toBeGreaterThanOrEqual(1);
   expect(screen.getByText('待人工')).toBeInTheDocument();
   await waitFor(() => expect(screen.getByText('详情')).toBeInTheDocument());
 });
@@ -72,4 +72,41 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   const details = screen.getAllByText('详情');
   await userEvent.click(details[details.length - 1]);
   expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('新地址');
+});
+
+const ADJ = {
+  id: 31, txNo: 'ADJ-261219-000031', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', status: 'PENDING',
+  amount: '20.00', direction: 'ADD', source: 'NORMAL', reason: '补偿', reconDiffId: null,
+  actualAmount: null, debtAmount: null, createdAt: '2026-12-19T08:00:00',
+};
+const DEP = {
+  id: 41, eventId: 'evt-b43-1', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', paidAmount: '120.00',
+  creditedAmount: '100.00', diffAmount: '20.00', financeStatus: 'PENDING', message: '同一事件号重复回调',
+  receivedAt: '2026-12-19T08:10:00', claimedBy: null, adjustmentFundTxId: null,
+};
+
+test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮和差额', async () => {
+  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  loggedIn({
+    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/adjustments?size=20': () => json({ items: [ADJ], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/adjustments/31': () => json({ ...ADJ, approval: { status: 'PENDING' } }),
+    '/api/admin/funds/deposit-exceptions?size=20&status=PENDING': () => json({ items: [DEP], total: 1, size: 20, next: null, stats: {} }),
+  }, FIN2);
+  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByRole('heading', { level: 2, name: '调账' }, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
+  expect(screen.getAllByText('20.00').length).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText('加钱')).toBeInTheDocument();
+  expect(screen.getByText('待审批')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '发起调账' })).toBeInTheDocument();
+  const details = screen.getAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  expect(await screen.findByTestId('adjustment-detail')).toHaveTextContent('PENDING');
+
+  expect(await screen.findByRole('heading', { level: 2, name: '入金回调待财务' }, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('evt-b43-1', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('120.00')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '领取' })).toBeInTheDocument();
 });

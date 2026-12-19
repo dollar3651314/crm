@@ -1,0 +1,281 @@
+package app.crm.funds.adjustment;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.approval.api.Reviewer;
+import app.crm.common.error.BizException;
+import app.crm.customer.api.Customers;
+import app.crm.funds.api.AdjustmentOps;
+import app.crm.funds.api.WalletOps;
+import app.crm.funds.api.Wallets;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * B4-3 调账主流程（AC-13-02/04/51/56/58/59/60，AC-32-06）：
+ * 发起不冻结，通过才动钱；普通减审批时再查可用；扣回扣到 0 记欠款；加钱先还欠款。
+ */
+@SpringBootTest(properties = {
+    "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b4-3-adjustment",
+    "crm.approval.claim-minutes=1440"})
+@ActiveProfiles("test")
+class AdjustmentDbTest {
+  @Autowired AdjustmentOps adjustments;
+  @Autowired AdjustmentService service;
+  @Autowired ApprovalCenter center;
+  @Autowired Customers customers;
+  @Autowired Wallets wallets;
+  @Autowired WalletOps wallet;
+  @Autowired JdbcTemplate jdbc;
+  @Autowired PlatformTransactionManager txm;
+
+  private <T> T tx(java.util.function.Supplier<T> body) {
+    return new TransactionTemplate(txm).execute(s -> body.get());
+  }
+
+  private long customer(String balance) {
+    String email = "b43-" + System.nanoTime() + "@example.test";
+    long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Budi",
+        null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 19, 3, 0)));
+    wallets.createBoth(id);
+    if (new BigDecimal(balance).signum() > 0) tx(() -> { wallet.credit(id, Wallets.MAIN, new BigDecimal(balance), null); return null; });
+    return id;
+  }
+
+  private Reviewer staff(String name, String perm) {
+    String email = "b43-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, name,
+        "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, email);
+    return new Reviewer(id, name, email, false, Set.of(Reviewer.VIEW_PERM, perm), null, "127.0.0.1");
+  }
+
+  private AdminContext ctx(Reviewer r) {
+    return new AdminContext(r.staffId(), r.name(), r.emailLc(), "fin", Set.of("ZJ-07"), "127.0.0.1", "x", false, "ALL");
+  }
+
+  private long approvalId(long fundTxId) {
+    return jdbc.queryForObject("SELECT id FROM approval WHERE type='ADJUSTMENT' AND ref_id=?", Long.class, String.valueOf(fundTxId));
+  }
+
+  private Map<String, Object> adj(long fundTxId) {
+    return jdbc.queryForMap("SELECT adj_direction AS direction, adj_source AS source, recon_diff_id, actual_amount, debt_amount,"
+        + " reviewed_by FROM fund_tx WHERE id=?", fundTxId);
+  }
+
+  private long create(AdminContext c, long customerId, String dir, String amount, String source, Long diff, String why) {
+    return adjustments.createForCustomer(c, customerId, dir, new BigDecimal(amount), source, diff, why);
+  }
+
+  @Test
+  @DisplayName("AC-13-02 普通 +20：F1 发起不冻结、F1 不能审自己、F2 通过后钱包 120、流水一条、E-18")
+  void ac1302NormalAdd() {
+    long c = customer("100.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "20.00", AdjustmentOps.NORMAL, null, "补偿");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("PENDING");
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
+    assertThat(adj(id).get("actual_amount")).isNull();
+
+    long aid = approvalId(id);
+    assertThatThrownBy(() -> tx(() -> { center.claim(f1, aid); return null; }))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(403);
+          assertThat(e.code()).isEqualTo("SELF_INITIATED");
+        });
+    tx(() -> { center.claim(f2, aid); return null; });
+    tx(() -> { center.approve(f2, aid); return null; });
+
+    WalletOps.State s = wallet.read(c, Wallets.MAIN);
+    assertThat(s.balance()).isEqualByComparingTo("120.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("DONE");
+    assertThat(adj(id).get("actual_amount")).isEqualTo(new BigDecimal("20.00"));
+    assertThat(jdbc.queryForList("SELECT type FROM fund_tx WHERE customer_id=?", String.class, c))
+        .containsExactly("ADJUSTMENT");
+    assertThat(jdbc.queryForList("SELECT event FROM customer_notice WHERE customer_id=? AND event='E-18'", String.class, c)).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("AC-13-02 后台调账列表按状态 / 来源筛、详情带方向和审批单")
+  void ac1302ListAndDetail() {
+    long c = customer("100.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "20.00", AdjustmentOps.NORMAL, null, "补偿");
+    var page = adjustments.list(ctx(f1), 50, null, "PENDING", "NORMAL");
+    assertThat(page.items()).anySatisfy(m -> {
+      assertThat(((Number) m.get("id")).longValue()).isEqualTo(id);
+      assertThat(m.get("direction")).isEqualTo("ADD");
+      assertThat(m.get("source")).isEqualTo("NORMAL");
+      assertThat(m.get("customerNo")).isNotNull();
+    });
+    Map<String, Object> d = adjustments.detail(id, ctx(f1));
+    assertThat(d.get("status")).isEqualTo("PENDING");
+    assertThat(d.get("direction")).isEqualTo("ADD");
+    assertThat(d.get("source")).isEqualTo("NORMAL");
+    assertThat(d.get("customerNo")).isNotNull();
+    assertThat(d.get("approval")).isInstanceOf(Map.class);
+  }
+
+  @Test
+  @DisplayName("AC-13-04 普通 +20 被驳回：调账单已驳回、钱包仍 100")
+  void ac1304Reject() {
+    long c = customer("100.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "20.00", AdjustmentOps.NORMAL, null, "补偿");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(f2, aid); center.reject(f2, aid, "资料不全"); return null; });
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("REJECTED");
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
+  }
+
+  @Test
+  @DisplayName("AC-13-51 可用 40 发起普通 -50 提示不能调成负数；-40 能发起")
+  void ac1351CannotNegative() {
+    long c = customer("100.00");
+    tx(() -> { wallet.freeze(c, Wallets.MAIN, new BigDecimal("60.00"), null); return null; });
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    assertThatThrownBy(() -> create(ctx(f1), c, AdjustmentOps.SUBTRACT, "50.00", AdjustmentOps.NORMAL, null, "修正"))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(400);
+          assertThat(e.code()).isEqualTo("AVAILABLE_INSUFFICIENT");
+          assertThat(e.getMessage()).isEqualTo("不能调成负数");
+        });
+    long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "40.00", AdjustmentOps.NORMAL, null, "修正");
+    assertThat(id).isPositive();
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
+  }
+
+  @Test
+  @DisplayName("AC-13-56 发起 -80 后可用只剩 50：通过被拦 409 HANDLER_REJECTED，钱包不变")
+  void ac1356ApproveChecksAgain() {
+    long c = customer("100.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "80.00", AdjustmentOps.NORMAL, null, "修正");
+    tx(() -> { wallet.freeze(c, Wallets.MAIN, new BigDecimal("50.00"), null); return null; });
+    long aid = approvalId(id);
+    tx(() -> { center.claim(f2, aid); return null; });
+    assertThatThrownBy(() -> tx(() -> { center.approve(f2, aid); return null; }))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(409);
+          assertThat(e.code()).isEqualTo("HANDLER_REJECTED");
+          assertThat(e.getMessage()).contains("可用余额不足");
+        });
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("PENDING");
+  }
+
+  private long diff(long customerId, String amount) {
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status,"
+        + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)",
+        "b43-" + UUID.randomUUID(), customerId, new BigDecimal(amount), new BigDecimal(amount));
+    return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+  }
+
+  @Test
+  @DisplayName("AC-13-58 扣回 100：余额 30、欠款 70；再入金 100 还清欠款、余额 30；差异已处理、E-18")
+  void ac1358Clawback() {
+    long c = customer("30.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long d = diff(c, "100.00");
+    long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "100.00", AdjustmentOps.CLAWBACK, d, "出金已退回钱包后 TopUP 又付了");
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).isEqualTo("WAITING_ADJUSTMENT");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(f2, aid); center.approve(f2, aid); return null; });
+    WalletOps.State s = wallet.read(c, Wallets.MAIN);
+    assertThat(s.balance()).isEqualByComparingTo("0.00");
+    assertThat(s.debt()).isEqualByComparingTo("70.00");
+    assertThat(adj(id).get("actual_amount")).isEqualTo(new BigDecimal("30.00"));
+    assertThat(adj(id).get("debt_amount")).isEqualTo(new BigDecimal("70.00"));
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).isEqualTo("DONE");
+
+    tx(() -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
+    WalletOps.State after = wallet.read(c, Wallets.MAIN);
+    assertThat(after.balance()).isEqualByComparingTo("30.00");
+    assertThat(after.debt()).isEqualByComparingTo("0.00");
+    assertThat(jdbc.queryForList("SELECT kind FROM wallet_ledger WHERE wallet_id=(SELECT id FROM wallet WHERE customer_id=? AND kind='MAIN')"
+        + " ORDER BY id", String.class, c)).containsSubsequence("CLAWBACK", "REPAY", "CREDIT");
+  }
+
+  @Test
+  @DisplayName("AC-13-59 欠款 70 时普通 +100：欠款 0、余额 30；流水调账 +100、还欠款 -70")
+  void ac1359AddRepaysDebt() {
+    long c = customer("0.00");
+    tx(() -> { wallet.claw(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "100.00", AdjustmentOps.NORMAL, null, "补偿");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(f2, aid); center.approve(f2, aid); return null; });
+    WalletOps.State s = wallet.read(c, Wallets.MAIN);
+    assertThat(s.balance()).isEqualByComparingTo("30.00");
+    assertThat(s.debt()).isEqualByComparingTo("0.00");
+    assertThat(jdbc.queryForList("SELECT kind FROM wallet_ledger WHERE wallet_id=(SELECT id FROM wallet WHERE customer_id=? AND kind='MAIN')"
+        + " ORDER BY id", String.class, c)).containsSubsequence("CLAWBACK", "REPAY", "CREDIT");
+  }
+
+  @Test
+  @DisplayName("AC-13-60 有 70 冻结时扣回 100：余额 70、冻结 70、欠款 70；解冻先还欠款")
+  void ac1360Frozen() {
+    long c = customer("100.00");
+    tx(() -> { wallet.freeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "100.00", AdjustmentOps.CLAWBACK, diff(c, "100.00"), "扣回");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(f2, aid); center.approve(f2, aid); return null; });
+    WalletOps.State s = wallet.read(c, Wallets.MAIN);
+    assertThat(s.balance()).isEqualByComparingTo("70.00");
+    assertThat(s.frozen()).isEqualByComparingTo("70.00");
+    assertThat(s.debt()).isEqualByComparingTo("70.00");
+    tx(() -> { wallet.unfreeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("0.00");
+    assertThat(wallet.read(c, Wallets.MAIN).debt()).isEqualByComparingTo("0.00");
+  }
+
+  @Test
+  @DisplayName("AC-32-06 客户被禁用时调账通过：钱包照动，但不发站内信")
+  void ac3206DisabledNoNotice() {
+    long c = customer("0.00");
+    jdbc.update("UPDATE customer SET status='DISABLED' WHERE id=?", c);
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    Reviewer f2 = staff("财务 F2", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "10.00", AdjustmentOps.NORMAL, null, "补偿");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(f2, aid); center.approve(f2, aid); return null; });
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("10.00");
+    assertThat(jdbc.queryForList("SELECT id FROM customer_notice WHERE customer_id=?", Long.class, c)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("AC-04-54 欠款 70 时入金 100：欠款 0、可用 30，资金记录有入金和还欠款通知")
+  void ac0454DepositRepaysDebt() {
+    long c = customer("0.00");
+    tx(() -> { wallet.claw(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
+    tx(() -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
+    WalletOps.State s = wallet.read(c, Wallets.MAIN);
+    assertThat(s.balance()).isEqualByComparingTo("30.00");
+    assertThat(s.debt()).isEqualByComparingTo("0.00");
+    assertThat(jdbc.queryForList("SELECT kind FROM wallet_ledger WHERE wallet_id=(SELECT id FROM wallet WHERE customer_id=? AND kind='MAIN')"
+        + " ORDER BY id", String.class, c)).containsSubsequence("CLAWBACK", "REPAY", "CREDIT");
+  }
+}

@@ -43,6 +43,25 @@ class ReconDiffRepo implements ReconDiffs {
     return n == 1;
   }
 
+  @Override
+  public boolean beginAdjustment(long diffId, long customerId, long fundTxId) {
+    return jdbc.update("UPDATE recon_diff SET status=?, adjustment_fund_tx_id=?"
+        + " WHERE id=? AND customer_id=? AND status IN ('OPEN','PROCESSING')",
+        WAITING_ADJUSTMENT, fundTxId, diffId, customerId) > 0;
+  }
+
+  @Override
+  public void finishAdjustment(long diffId, long fundTxId) {
+    jdbc.update("UPDATE recon_diff SET status=? WHERE id=? AND adjustment_fund_tx_id=? AND status=?",
+        DONE, diffId, fundTxId, WAITING_ADJUSTMENT);
+  }
+
+  @Override
+  public void reopenAdjustment(long fundTxId) {
+    jdbc.update("UPDATE recon_diff SET status=?, adjustment_fund_tx_id=NULL WHERE adjustment_fund_tx_id=? AND status=?",
+        OPEN, fundTxId, WAITING_ADJUSTMENT);
+  }
+
   private static String clip(String s, int max) {
     if (s == null) return null;
     return s.codePointCount(0, s.length()) <= max ? s : s.substring(0, s.offsetByCodePoints(0, max));

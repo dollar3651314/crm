@@ -66,7 +66,8 @@ public class AuditQuery {
    * （PR #20 审查 🟡1：字段名在白名单里，套在里面的名字不能跟着出去）。
    */
   public static final java.util.Set<String> FUNDS_VIEW_KEYS = java.util.Set.of("status", "amount", "currency", "no", "type", "deadline", "left",
-      "suspendId", "approvalsReleased", "sessionsRevoked");
+      "suspendId", "approvalsReleased", "sessionsRevoked", "direction", "source", "reconDiffId", "actualAmount", "debtAmount",
+      "approvalStatus");
   /** 白名单字段里能照原样给的字符串：大写字母或数字开头，只含大写字母、数字和 _ . : -，最多 40 个字（DONE、USD、100.50、DEP-0001、2026-12-11T10:00:00） */
   static final java.util.regex.Pattern FUNDS_SHORT = java.util.regex.Pattern.compile("[A-Z0-9][A-Z0-9_.:\\-]{0,39}");
   /** 藏起来的值（前端 auditText 认这个字，显示"已隐藏 / hidden"） */
