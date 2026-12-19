@@ -27,6 +27,10 @@ public interface ReconDiffs {
 
   /** 新差异的状态：待处理（领取、处理、标已处理在第 4、6 批的差异处理页做） */
   String OPEN = "OPEN";
+  /** 已从这条差异发起调账，等调账审批（B4-3）；不参加 30 分钟释放 */
+  String WAITING_ADJUSTMENT = "WAITING_ADJUSTMENT";
+  /** 调账已通过，差异处理完 */
+  String DONE = "DONE";
 
   /**
    * 一条差异。
@@ -50,4 +54,16 @@ public interface ReconDiffs {
    * 参数不合法（日子 / 对账方 / 类型 / 关联号为空，对账方不认识，超长）抛 {@link IllegalArgumentException}、不写。
    */
   boolean record(NewDiff diff);
+
+  /**
+   * 调账发起：把差异从待处理 / 处理中改成等调账审批，并记下调账单（B4-3）。
+   * 只有 {@code OPEN} / {@code PROCESSING} 能进；条件更新，返回 false 表示别人已经处理 / 已经在等别的调账。
+   */
+  boolean beginAdjustment(long diffId, long customerId, long fundTxId);
+
+  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理。 */
+  void finishAdjustment(long diffId, long fundTxId);
+
+  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，并清空调账单号。 */
+  void reopenAdjustment(long fundTxId);
 }

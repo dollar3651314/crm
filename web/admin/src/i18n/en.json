@@ -1358,6 +1358,51 @@
       "RECENT_DEPOSIT": "Deposit within 24h",
       "NEW_ADDRESS": "New address",
       "ADDRESS_USED_BY_OTHER": "Address used by another customer"
+    },
+    "adjTitle": "Adjustments",
+    "adjCreate": "New adjustment",
+    "adjDetail": "Adjustment detail",
+    "adjCustomerNo": "Customer no.",
+    "adjCustomerRequired": "Customer no. is required",
+    "adjAmountRequired": "Amount must be greater than 0",
+    "adjReasonRequired": "Reason is required",
+    "adjReason": "Reason",
+    "adjDirection": "Direction",
+    "adjSource": "Source",
+    "adjActual": "Actual amount",
+    "adjDebt": "New debt",
+    "adjDiffId": "Reconciliation diff ID",
+    "adjDiffRequired": "Clawback requires a reconciliation diff ID",
+    "adjDir": {
+      "ADD": "Add",
+      "SUBTRACT": "Subtract"
+    },
+    "adjSrc": {
+      "NORMAL": "Normal",
+      "CLAWBACK": "Clawback"
+    },
+    "adjStatus": {
+      "PENDING": "Pending review",
+      "DONE": "Done",
+      "REJECTED": "Rejected",
+      "WITHDRAWN": "Withdrawn"
+    },
+    "adjEventId": "Callback event",
+    "adjPaid": "Callback amount",
+    "adjCredited": "Credited",
+    "adjDiff": "Difference",
+    "depTitle": "Deposit callbacks for finance",
+    "depClaim": "Claim",
+    "depNotCredit": "Do not credit",
+    "depAdjust": "Create adjustment",
+    "depNotCreditWarn": "The wallet stays unchanged; the reason is audited.",
+    "depAdjustWarn": "Create an adjustment for callback amount minus credited amount; it still needs approval.",
+    "depStatus": {
+      "NONE": "—",
+      "PENDING": "Pending",
+      "CLAIMED": "Claimed",
+      "NOT_CREDITED": "Not credited",
+      "ADJUSTED": "Adjustment created"
     }
   },
   "risk": {

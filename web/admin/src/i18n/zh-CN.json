@@ -1358,6 +1358,51 @@
       "RECENT_DEPOSIT": "入金后 24 小时内",
       "NEW_ADDRESS": "新地址",
       "ADDRESS_USED_BY_OTHER": "地址被别的客户用过"
+    },
+    "adjTitle": "调账",
+    "adjCreate": "发起调账",
+    "adjDetail": "调账详情",
+    "adjCustomerNo": "客户号",
+    "adjCustomerRequired": "客户号必填",
+    "adjAmountRequired": "金额必须大于 0",
+    "adjReasonRequired": "原因必填",
+    "adjReason": "调账原因",
+    "adjDirection": "方向",
+    "adjSource": "来源",
+    "adjActual": "实际扣到 / 加到",
+    "adjDebt": "新记欠款",
+    "adjDiffId": "对账差异编号",
+    "adjDiffRequired": "扣回类必须填对账差异编号",
+    "adjDir": {
+      "ADD": "加钱",
+      "SUBTRACT": "减钱"
+    },
+    "adjSrc": {
+      "NORMAL": "普通调账",
+      "CLAWBACK": "调账扣回"
+    },
+    "adjStatus": {
+      "PENDING": "待审批",
+      "DONE": "已完成",
+      "REJECTED": "已驳回",
+      "WITHDRAWN": "已撤回"
+    },
+    "adjEventId": "回调事件号",
+    "adjPaid": "回调金额",
+    "adjCredited": "已入账",
+    "adjDiff": "差额",
+    "depTitle": "入金回调待财务",
+    "depClaim": "领取",
+    "depNotCredit": "标不入账",
+    "depAdjust": "发起补差调账",
+    "depNotCreditWarn": "标不入账后钱包不变，原因会进审计。",
+    "depAdjustWarn": "按回调金额减已入账金额发起补差调账，需再走审批。",
+    "depStatus": {
+      "NONE": "—",
+      "PENDING": "待领取",
+      "CLAIMED": "已领取",
+      "NOT_CREDITED": "已标不入账",
+      "ADJUSTED": "已发起调账"
     }
   },
   "risk": {

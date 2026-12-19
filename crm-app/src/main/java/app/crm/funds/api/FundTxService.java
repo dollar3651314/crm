@@ -25,6 +25,12 @@ public interface FundTxService {
   FundTx transition(long id, FundTxStatus to, Audit.Actor actor, String reason);
 
   /**
+   * 已经持有这张 fund_tx 行锁时用：不再普通读，直接按传入的加锁行做条件更新并写审计。
+   * 供审批处理器在 lockSubject 里已拿到加锁行、onApproved / onRejected 又要改状态的场景使用。
+   */
+  void transitionLocked(FundTx before, FundTxStatus to, Audit.Actor actor, String reason);
+
+  /**
    * 入金单标"已冲正"（第 3 批 B3-4 登记；说明书 04 的 4.3 / R-04-13：冲正是加标记、不改状态，钱由财务走扣回调账，这里不动钱包）。
    * 条件更新 {@code reversed = 0 → 1}（不加锁读，和 {@link #transition} 同一做法），同一事务写审计"入金冲正"（对象 {@code fund_tx}）。
    * 返回 true = 这次标上的；false = 已经标过（重复的 {@code deposit.reversed}，调用方只记回调记录，不再记差异、写业绩、发通知）。

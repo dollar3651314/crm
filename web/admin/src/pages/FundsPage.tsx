@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
@@ -130,9 +130,211 @@ function Withdrawals({ canView }: { canView: boolean }) {
   );
 }
 
+
+interface AdjRow {
+  id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;
+  direction: string; source: string; reason: string | null; reconDiffId: number | null;
+  actualAmount: string | null; debtAmount: string | null; createdAt: string;
+}
+
+/** 资金管理 › 调账（B4-3）：ZJ-07 发起 / 查看；审核在审批中心（ZJ-08）。 */
+function Adjustments({ canView }: { canView: boolean }) {
+  const { t } = useTranslation();
+  const [rows, setRows] = useState<AdjRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState<string | undefined>();
+  const [source, setSource] = useState<string | undefined>();
+  const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
+  const [open, setOpen] = useState(false);
+  const [customerNo, setCustomerNo] = useState('');
+  const [direction, setDirection] = useState('ADD');
+  const [amount, setAmount] = useState<number | null>(null);
+  const [src, setSrc] = useState('NORMAL');
+  const [diffId, setDiffId] = useState<number | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async (after?: string) => {
+    if (!canView) return;
+    setLoading(true); setError('');
+    try {
+      const qs = new URLSearchParams(); qs.set('size', '20');
+      if (after) qs.set('after', after);
+      if (status) qs.set('status', status);
+      if (source) qs.set('source', source);
+      const p = await api<Page>(`/api/admin/funds/adjustments?${qs.toString()}`);
+      setRows((old) => (after ? [...old, ...(p.items as unknown as AdjRow[])] : (p.items as unknown as AdjRow[])));
+      setTotal(p.total); setNext(p.next);
+    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
+  }, [t, canView, status, source]);
+  useEffect(() => { void load(); }, [load]);
+
+  const submit = async () => {
+    if (!customerNo.trim()) return setError(t('funds.adjCustomerRequired'));
+    if (!amount || amount <= 0) return setError(t('funds.adjAmountRequired'));
+    if (!reason.trim()) return setError(t('funds.adjReasonRequired'));
+    if (src === 'CLAWBACK' && !diffId) return setError(t('funds.adjDiffRequired'));
+    setBusy(true); setError('');
+    try {
+      await api('/api/admin/funds/adjustments', {
+        customerNo: customerNo.trim(), direction, amount, source: src,
+        reconDiffId: src === 'CLAWBACK' ? diffId : null, reason: reason.trim(),
+      });
+      setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD');
+      await load();
+    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+  };
+  const openDetail = async (r: AdjRow) => {
+    try { setDetail(await api<Record<string, unknown>>(`/api/admin/funds/adjustments/${r.id}`)); }
+    catch (e) { setError(errorText(t, e)); }
+  };
+
+  if (!canView) return null;
+  const cols = [
+    { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
+    { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: AdjRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
+    { title: t('funds.adjDirection'), key: 'dir', render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
+    { title: t('funds.adjSource'), key: 'src', render: (_: unknown, r: AdjRow) => t(`funds.adjSrc.${r.source}`, { defaultValue: r.source }) },
+    { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
+    { title: t('funds.adjActual'), key: 'actual', render: (_: unknown, r: AdjRow) => r.actualAmount ?? '—' },
+    { title: t('funds.adjDebt'), key: 'debt', render: (_: unknown, r: AdjRow) => r.debtAmount ?? '—' },
+    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: AdjRow) => <Tag>{t(`funds.adjStatus.${r.status}`, { defaultValue: r.status })}</Tag> },
+    { title: t('funds.createdAt'), key: 'createdAt', render: (_: unknown, r: AdjRow) => at(r.createdAt) },
+    { title: '', key: 'act', render: (_: unknown, r: AdjRow) => <Button size="small" type="link" onClick={() => void openDetail(r)}>{t('funds.detail')}</Button> },
+  ];
+  return (
+    <>
+      <h2>{t('funds.adjTitle')}</h2>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
+          options={['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
+        <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
+          options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+        <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
+      </Space>
+      {error && <Alert type="error" showIcon message={error} />}
+      <Table<AdjRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1180 }} />
+      <div className="dl-foot">
+        <span>{t('funds.total', { n: total })}</span>
+        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+      </div>
+      <Modal open={open} title={t('funds.adjCreate')} onCancel={() => setOpen(false)} onOk={() => void submit()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Input placeholder={t('funds.adjCustomerNo')} value={customerNo} onChange={(e) => setCustomerNo(e.target.value)} />
+          <Select value={direction} onChange={setDirection} style={{ width: '100%' }}
+            options={['ADD', 'SUBTRACT'].map((v) => ({ value: v, label: t(`funds.adjDir.${v}`) }))} />
+          <InputNumber min={0.01} precision={2} placeholder={t('funds.amount')} value={amount} onChange={setAmount} style={{ width: '100%' }} />
+          <Select value={src} onChange={setSrc} style={{ width: '100%' }}
+            options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          {src === 'CLAWBACK' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
+          <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Space>
+      </Modal>
+      <Modal open={!!detail} title={t('funds.adjDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
+        {detail && <pre data-testid="adjustment-detail">{JSON.stringify(detail, null, 2)}</pre>}
+      </Modal>
+    </>
+  );
+}
+
+interface DepRow {
+  id: number; eventId: string; customerNo: string; customerName: string | null; paidAmount: string | null;
+  creditedAmount: string | null; diffAmount: string | null; financeStatus: string; message: string | null;
+  receivedAt: string; claimedBy: number | null; adjustmentFundTxId: number | null;
+}
+
+/** 资金管理 › 入金回调待财务（B4-3 / AC-04-07）：ZJ-03 领取、标不入账或发起补差。 */
+function DepositExceptions({ canView }: { canView: boolean }) {
+  const { t } = useTranslation();
+  const me = useMe();
+  const [rows, setRows] = useState<DepRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState<string | undefined>('PENDING');
+  const [action, setAction] = useState<{ row: DepRow; kind: 'not-credit' | 'adjustment' } | null>(null);
+
+  const load = useCallback(async (after?: string) => {
+    if (!canView) return;
+    setLoading(true); setError('');
+    try {
+      const qs = new URLSearchParams(); qs.set('size', '20');
+      if (after) qs.set('after', after);
+      if (status) qs.set('status', status);
+      const p = await api<Page>(`/api/admin/funds/deposit-exceptions?${qs.toString()}`);
+      setRows((old) => (after ? [...old, ...(p.items as unknown as DepRow[])] : (p.items as unknown as DepRow[])));
+      setTotal(p.total); setNext(p.next);
+    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
+  }, [t, canView, status]);
+  useEffect(() => { void load(); }, [load]);
+
+  const claim = async (r: DepRow) => {
+    try { await api(`/api/admin/funds/deposit-exceptions/${r.id}/claim`, {}); await load(); }
+    catch (e) { setError(errorText(t, e)); }
+  };
+  const submit = async (reason: string) => {
+    if (!action) return;
+    const path = action.kind === 'not-credit'
+      ? `/api/admin/funds/deposit-exceptions/${action.row.id}/not-credit`
+      : `/api/admin/funds/deposit-exceptions/${action.row.id}/adjustment`;
+    await api(path, { reason });
+    setAction(null); await load();
+  };
+
+  if (!canView) return null;
+  const cols = [
+    { title: t('funds.adjEventId'), dataIndex: 'eventId', key: 'eventId' },
+    { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: DepRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
+    { title: t('funds.adjPaid'), key: 'paid', render: (_: unknown, r: DepRow) => r.paidAmount ?? '—' },
+    { title: t('funds.adjCredited'), key: 'credited', render: (_: unknown, r: DepRow) => r.creditedAmount ?? '—' },
+    { title: t('funds.adjDiff'), key: 'diff', render: (_: unknown, r: DepRow) => r.diffAmount ?? '—' },
+    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: DepRow) => <Tag>{t(`funds.depStatus.${r.financeStatus}`, { defaultValue: r.financeStatus })}</Tag> },
+    { title: t('funds.createdAt'), key: 'createdAt', render: (_: unknown, r: DepRow) => at(r.receivedAt) },
+    { title: '', key: 'act', render: (_: unknown, r: DepRow) => (
+      <span>
+        {r.financeStatus === 'PENDING' && <Button size="small" type="link" onClick={() => void claim(r)}>{t('funds.depClaim')}</Button>}
+        {r.financeStatus === 'CLAIMED' && r.claimedBy === me?.staffId && (
+          <>
+            <Button size="small" type="link" onClick={() => setAction({ row: r, kind: 'not-credit' })}>{t('funds.depNotCredit')}</Button>
+            <Button size="small" type="link" onClick={() => setAction({ row: r, kind: 'adjustment' })}>{t('funds.depAdjust')}</Button>
+          </>
+        )}
+      </span>
+    ) },
+  ];
+  return (
+    <>
+      <h2>{t('funds.depTitle')}</h2>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 180 }}
+          options={['PENDING', 'CLAIMED', 'NOT_CREDITED', 'ADJUSTED'].map((v) => ({ value: v, label: t(`funds.depStatus.${v}`) }))} />
+      </Space>
+      {error && <Alert type="error" showIcon message={error} />}
+      <Table<DepRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1180 }} />
+      <div className="dl-foot">
+        <span>{t('funds.total', { n: total })}</span>
+        {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
+      </div>
+      <ReasonModal
+        open={!!action}
+        title={action?.kind === 'not-credit' ? t('funds.depNotCredit') : t('funds.depAdjust')}
+        warn={action?.kind === 'not-credit' ? t('funds.depNotCreditWarn') : t('funds.depAdjustWarn')}
+        okText={t('funds.confirm')}
+        onCancel={() => setAction(null)}
+        onOk={submit}
+        danger={action?.kind === 'not-credit'}
+      />
+    </>
+  );
+}
+
 export function FundsPage() {
   const me = useMe();
-  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /></>;
+  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {
