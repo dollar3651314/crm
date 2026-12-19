@@ -278,7 +278,10 @@ function DepositExceptions({ canView }: { canView: boolean }) {
   };
   const submit = async (reason: string) => {
     if (!action) return;
-    await api(`/api/admin/funds/deposit-exceptions/${action.row.id}/${action.kind}`, { reason });
+    const path = action.kind === 'not-credit'
+      ? `/api/admin/funds/deposit-exceptions/${action.row.id}/not-credit`
+      : `/api/admin/funds/deposit-exceptions/${action.row.id}/adjustment`;
+    await api(path, { reason });
     setAction(null); await load();
   };
 
