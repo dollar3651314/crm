@@ -162,7 +162,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (amount.compareTo(withdrawable) > 0) {
       if (held.signum() > 0) {
         throw new BizException(409, "WITHDRAW_MAKEUP_HOLD", "其中 " + money(held) + " 为补单入账，"
-            + makeupUnlockAt(customerId, s.makeupHoldHours()).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+            + makeupUnlockAt(customerId, s.makeupHoldHours()).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
             + " 起可提");
       }
       throw new BizException(409, "WITHDRAW_OVER_AVAILABLE", "超过可出金额，最多可出 " + money(withdrawable) + " USDT");

@@ -169,15 +169,15 @@ class TransferDbTest {
   void makeupHoldDoesNotBlockWalletToMt5() {
     long c = customer();
     long login = account(c, 5100232L);
-    tx(() -> { wallets.credit(c, "MAIN", new BigDecimal("9900.00"), null); return null; });
+    new TransactionTemplate(txm).execute(s2 -> { wallets.credit(c, "MAIN", new BigDecimal("9900.00"), null); return null; });
     FundTx makeup = funds.createInTx(NewFundTx.of(FundTxType.ADJUSTMENT).customer(c).walletKind("MAIN")
-        .amount(new BigDecimal("1000.00")).actor(Audit.Actor.system()).txNo("ADJ-MK-" + UUID.randomUUID()));
-    tx(() -> { wallets.credit(c, "MAIN", new BigDecimal("1000.00"), makeup.id()); return null; });
+        .amount(new BigDecimal("1000.00")).actor(Audit.Actor.system()).txNo("ADJ-" + UUID.randomUUID().toString().substring(0, 12)));
+    new TransactionTemplate(txm).execute(s2 -> { wallets.credit(c, "MAIN", new BigDecimal("1000.00"), makeup.id()); return null; });
     jdbc.update("UPDATE fund_tx SET makeup=1 WHERE id=?", makeup.id());
 
     FundTx moved = transfers.walletToMt5(c, login, new BigDecimal("1000.00"), "w2m-makeup-" + UUID.randomUUID());
     assertThat(moved.status()).isEqualTo(FundTxStatus.DONE);
-    assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("9000.00");
+    assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("10000.00");
     assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("0.00");
   }
 

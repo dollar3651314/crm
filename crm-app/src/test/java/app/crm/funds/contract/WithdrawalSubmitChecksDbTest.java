@@ -127,12 +127,12 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   void makeupHold() {
     setParam("withdraw.rate-per-minute", "10");
     clock.set(Instant.parse("2026-12-09T10:00:00Z"));
-    long c = customer("0.00");
+    long c = customer("9000.00");
     long fundTx = realMakeup(c, "1000.00");
     assertThat(jdbc.queryForObject("SELECT makeup FROM fund_tx WHERE id=?", Integer.class, fundTx)).isEqualTo(1);
     approveAdjustment(fundTx);
     assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c))
-        .isEqualByComparingTo("1000.00");
+        .isEqualByComparingTo("10000.00");
 
     clock.set(Instant.parse("2026-12-09T12:00:00Z"));
     assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("9000.01"), rid()))
@@ -182,6 +182,7 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
     WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
     long adj = realMakeup(c, "50.00");
     approveAdjustment(adj);
+    clock.set(Instant.now());
     approveWithdrawal(v.id());
     assertThat(ops.get(v.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYING);
   }
@@ -190,11 +191,12 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   @DisplayName("AC-05-70 补单 50、正常 100；提 100 后扣回 50：审批先被拦，满 24 小时后重新领取通过")
   void approvalRejectsAfterMakeupClawback() {
     setParam("withdraw.rate-per-minute", "10");
-    clock.set(Instant.parse("2026-12-09T10:00:00Z"));
+    Instant now = Instant.now();
+    clock.set(now.minus(Duration.ofHours(25)));
     long c = customer("100.00");
     long makeup = realMakeup(c, "50.00");
     approveAdjustment(makeup);
-    clock.set(Instant.parse("2026-12-09T11:00:00Z"));
+    clock.set(now.minus(Duration.ofHours(24)));
     WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
     long subtract = adjustments.createForCustomer(financeCtx(), c, app.crm.funds.api.AdjustmentOps.SUBTRACT,
         m("50.00"), app.crm.funds.api.AdjustmentOps.NORMAL, null, "扣回补单");
@@ -211,7 +213,7 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
           assertThat(e.getMessage()).contains("补单入账未满 24 小时，可出金额不足");
         });
 
-    clock.advance(Duration.ofHours(23));
+    clock.set(Instant.now());
     tx(() -> { center.claim(r, aid); center.approve(r, aid); return null; });
     assertThat(ops.get(v.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYING);
   }

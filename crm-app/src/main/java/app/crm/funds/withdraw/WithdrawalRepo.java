@@ -58,7 +58,7 @@ public class WithdrawalRepo {
   public java.math.BigDecimal lockMakeupCredits(long customerId, java.time.LocalDateTime since) {
     java.util.List<java.math.BigDecimal> rows = jdbc.query("SELECT l.delta FROM wallet_ledger l"
         + " JOIN fund_tx f ON f.id=l.fund_tx_id JOIN wallet w ON w.id=l.wallet_id"
-        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc >= ?"
+        + " WHERE w.customer_id=? AND w.kind='MAIN' AND l.kind='CREDIT' AND f.makeup=1 AND l.at_utc > ?"
         + " FOR SHARE OF l", (rs, i) -> rs.getBigDecimal("delta"), customerId, since);
     java.math.BigDecimal sum = java.math.BigDecimal.ZERO;
     for (java.math.BigDecimal v : rows) sum = sum.add(v);

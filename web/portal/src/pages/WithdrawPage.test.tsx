@@ -77,7 +77,7 @@ test('AC-05-08 提交响应超时：提示结果不明、按请求编号显示�
     'GET /api/portal/withdrawals': () => ({
       body: { items: historyCalls++ === 0 ? [] : [{ ...ROW, status: 'PAYING', statusText: '付款处理中' }] },
     }),
-    'POST /api/portal/withdrawals': () => Promise.reject(new DOMException('timeout', 'AbortError')),
+    'POST /api/portal/withdrawals': () => { throw new DOMException('timeout', 'AbortError'); },
   });
   renderAt();
   await screen.findByTestId('wd-quote');
