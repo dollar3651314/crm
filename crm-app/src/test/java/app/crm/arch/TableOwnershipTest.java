@@ -59,7 +59,7 @@ class TableOwnershipTest {
       Map.entry("ib_account_owner", "customer"), Map.entry("ib_owner_request", "customer"),
       Map.entry("customer_agreement", "kyc"), Map.entry("customer_email_code", "identity"), Map.entry("customer_login_log", "identity"),
       Map.entry("customer_session", "identity"),
-      Map.entry("ib_node", "ib"), Map.entry("promo_link", "ib"),
+      Map.entry("ib_node", "ib"), Map.entry("promo_link", "ib"), Map.entry("review_scope", "ib"),
       Map.entry("kyc_application", "kyc"), Map.entry("kyc_doc", "kyc"), Map.entry("kyc_doc_use", "kyc"), Map.entry("kyc_reject_item", "kyc"),
       Map.entry("mail_outbox", "notify"), Map.entry("notice_read", "notify"), Map.entry("notify_template", "notify"), Map.entry("staff_notice", "notify"),
       Map.entry("sales_assignment_log", "sales"),
