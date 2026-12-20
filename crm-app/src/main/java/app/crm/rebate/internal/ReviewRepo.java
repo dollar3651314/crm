@@ -16,7 +16,9 @@ import org.springframework.stereotype.Component;
 /**
  * 复核一侧：「版本」层的加锁读（审批处理器 lockSubject 里调，只用加锁读，LockOrder 规则 10）和复核通过时写版本、段。
  * 生效时刻只从 {@link Stamp}（{@code EffectiveTime.forReview()}）拿，本类不取时间（EffectiveTimeOnlyTest）。
- * 层内顺序：plan_version → chain_quota_version（按 id 从小到大）→ ib_plan_binding（按 id）。
+ * 层内顺序（和 {@link RebateReview#lock} 一致，也和发起路径"方案行 → 版本表"一致）：rebate_plan（方案行）→ plan_version → ib_plan_binding → chain_quota_version，
+ * 每张表内按 id 从小到大。方案行必须最先锁：复核通过要 UPDATE rebate_plan、插 ib_plan_binding / 改 chain_quota_version.plan_id（外键对 rebate_plan 加共享锁），
+ * 发起路径（存草稿、提交、应用到 IB）是先 {@link PlanRepo#lockPlan} 再写 plan_version；复核先锁版本再碰方案行就和它互等死锁（PR #90 审查 🔴）。
  */
 @Component
 public class ReviewRepo {
@@ -37,9 +39,16 @@ public class ReviewRepo {
   private static final String BY_PLAN = " WHERE v.plan_id IN (";
   private static final String BY_BOTTOM = " WHERE v.bottom_ib_id IN (";
   private static final String ACTIVE = ") AND v.status = 'ACTIVE'";
-  /** 生效中：版本 / 方案的状态值走参数（StaffPageTest 按全仓找把 status 写成 ACTIVE 字面量的 SQL，守的是员工在职只有 activate、restore 两处） */
-  private static final String ACTIVE_STATUS = "ACTIVE";
   private static final String LOCK = " ORDER BY v.id FOR UPDATE OF v";
+
+  private static final String PLAN_ROW = "SELECT p.id FROM rebate_plan p WHERE p.id = ? FOR UPDATE OF p";
+
+  /** 方案行（版本层第一个）：按 id 从小到大 FOR UPDATE；返回锁到的 */
+  public List<Long> lockPlans(Collection<Long> planIds) {
+    List<Long> out = new ArrayList<>();
+    for (Long id : new java.util.TreeSet<>(planIds)) out.addAll(jdbc.queryForList(PLAN_ROW, Long.class, id));
+    return out;
+  }
 
   /** 这张单里的方案版本 + 这些方案生效中的版本：FOR UPDATE，按 id */
   public List<Version> lockPlanVersions(String approvalNo, Collection<Long> planIds) {
@@ -92,14 +101,14 @@ public class ReviewRepo {
       jdbc.update("UPDATE plan_version SET status = 'SUPERSEDED', effective_to_mt5_utc = ?, updated_at = ? WHERE id = ? AND status = 'ACTIVE'", e.mt5Utc(),
           e.crmAtUtc(), previous.id());
     }
-    int n = jdbc.update("UPDATE plan_version SET status = ?, approval_no = ?, effective_from_mt5_utc = ?, effective_from_server = ?, effective_from_offset = ?,"
-        + " updated_at = ? WHERE id = ? AND status = 'PENDING'", ACTIVE_STATUS, approvalNo, e.mt5Utc(), e.server(), e.offset(), e.crmAtUtc(), v.id());
+    int n = jdbc.update("UPDATE plan_version SET status = 'ACTIVE', approval_no = ?, effective_from_mt5_utc = ?, effective_from_server = ?, effective_from_offset = ?,"
+        + " updated_at = ? WHERE id = ? AND status = 'PENDING'", approvalNo, e.mt5Utc(), e.server(), e.offset(), e.crmAtUtc(), v.id());
     if (n != 1) throw new IllegalStateException("方案版本 " + v.id() + " 不在待复核");
     for (Cap c : v.caps()) {
       jdbc.update("INSERT INTO plan_rule (plan_version_id, group_name, symbol_group, symbol, cap_per_lot) VALUES (?, ?, ?, ?, ?)", v.id(), c.cell().group(),
           c.cell().symbolGroup(), c.cell().symbol(), c.cap());
     }
-    jdbc.update("UPDATE rebate_plan SET status = ?, updated_at = ? WHERE id = ?", ACTIVE_STATUS, e.crmAtUtc(), v.planId());
+    jdbc.update("UPDATE rebate_plan SET status = 'ACTIVE', updated_at = ? WHERE id = ?", e.crmAtUtc(), v.planId());
   }
 
   /** 链路额度版本生效：人员快照（members 顶级 → 链底）和每格每人额度写进只增表；原来生效中的 → 已取代 */
@@ -108,8 +117,8 @@ public class ReviewRepo {
       jdbc.update("UPDATE chain_quota_version SET status = 'SUPERSEDED', effective_to_mt5_utc = ?, updated_at = ? WHERE id = ? AND status = 'ACTIVE'",
           e.mt5Utc(), e.crmAtUtc(), previous.id());
     }
-    int n = jdbc.update("UPDATE chain_quota_version SET status = ?, plan_id = ?, effective_from_mt5_utc = ?, effective_from_server = ?,"
-        + " effective_from_offset = ?, updated_at = ? WHERE id = ? AND status = 'PENDING'", ACTIVE_STATUS, planId, e.mt5Utc(), e.server(), e.offset(), e.crmAtUtc(), v.id());
+    int n = jdbc.update("UPDATE chain_quota_version SET status = 'ACTIVE', plan_id = ?, effective_from_mt5_utc = ?, effective_from_server = ?,"
+        + " effective_from_offset = ?, updated_at = ? WHERE id = ? AND status = 'PENDING'", planId, e.mt5Utc(), e.server(), e.offset(), e.crmAtUtc(), v.id());
     if (n != 1) throw new IllegalStateException("链路额度版本 " + v.id() + " 不在待复核");
     for (int i = 0; i < members.size(); i++) {
       jdbc.update("INSERT INTO chain_quota_member (chain_version_id, ib_id, layer) VALUES (?, ?, ?)", v.id(), members.get(i), i + 1);
