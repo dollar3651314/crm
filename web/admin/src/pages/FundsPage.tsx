@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
@@ -47,6 +47,10 @@ interface WdRow {
   chain: string;
   address: string;
   payoutNo: string | null;
+  payoutState?: string | null;
+  payoutMismatch?: boolean;
+  reason?: string | null;
+  unknownAt?: string | null;
   txHash: string | null;
   createdAt: string;
 }
@@ -54,6 +58,7 @@ interface WdRow {
 /** 资金管理 › 出金（B4-1）：列表 + 详情；审批在审批中心做，这里只读。 */
 function Withdrawals({ canView }: { canView: boolean }) {
   const { t } = useTranslation();
+  const me = useMe();
   const [rows, setRows] = useState<WdRow[]>([]);
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
@@ -62,6 +67,10 @@ function Withdrawals({ canView }: { canView: boolean }) {
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [status, setStatus] = useState<string | undefined>();
   const [chain, setChain] = useState<string | undefined>();
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [refundReason, setRefundReason] = useState('');
+  const [manualCheck, setManualCheck] = useState('');
+  const [refunding, setRefunding] = useState(false);
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
@@ -94,6 +103,18 @@ function Withdrawals({ canView }: { canView: boolean }) {
     }
   };
 
+  const doRefund = async () => {
+    if (!detail || !refundReason.trim()) return setError(t('funds.wdRefundReasonRequired'));
+    setRefunding(true); setError('');
+    try {
+      const updated = await api<Record<string, unknown>>(`/api/admin/funds/withdrawals/${detail.id}/refund`, {
+        reason: refundReason.trim(), manualCheckResult: manualCheck.trim() || null,
+      });
+      setDetail(updated); setRefundOpen(false); setRefundReason(''); setManualCheck('');
+      await load();
+    } catch (e) { setError(errorText(t, e)); } finally { setRefunding(false); }
+  };
+
   const mask = (v: string) => (v && v.length > 14 ? `${v.slice(0, 7)}…${v.slice(-6)}` : v || '—');
   const cols = [
     { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
@@ -113,7 +134,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
       <h2>{t('funds.withdrawTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
-          options={['PENDING', 'PAYING', 'PAYOUT_UNKNOWN', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
+          options={['PENDING', 'PAYING', 'WAIT_PAYMENT', 'PAYOUT_UNKNOWN', 'REFUNDED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
         <Select allowClear placeholder={t('funds.chain')} value={chain} onChange={setChain} style={{ width: 140 }}
           options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
       </Space>
@@ -124,7 +145,30 @@ function Withdrawals({ canView }: { canView: boolean }) {
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={!!detail} title={t('funds.withdrawDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
-        {detail && <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>}
+        {detail && (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Space wrap>
+              <Tag>{t(`funds.wdStatus.${String(detail.status)}`, { defaultValue: String(detail.status) })}</Tag>
+              {detail.payoutState ? <Tag>{t(`funds.wdPayoutState.${String(detail.payoutState)}`, { defaultValue: String(detail.payoutState) })}</Tag> : null}
+              {detail.payoutMismatch ? <Tag color="red">{t('funds.wdMismatch')}</Tag> : null}
+            </Space>
+            <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
+            {detail.refundable
+              ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
+              : <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>}
+          </Space>
+        )}
+      </Modal>
+      <Modal open={refundOpen} title={t('funds.wdRefund')} okText={t('funds.confirm')} confirmLoading={refunding}
+        onCancel={() => setRefundOpen(false)} onOk={() => void doRefund()} destroyOnHidden>
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          {detail?.needManualCheck ? (
+            <Input.TextArea rows={3} placeholder={t('funds.wdManualCheck')} value={manualCheck}
+              onChange={(e) => setManualCheck(e.target.value)} />
+          ) : null}
+          <Input.TextArea rows={3} placeholder={t('funds.wdRefundReason')} value={refundReason}
+            onChange={(e) => setRefundReason(e.target.value)} />
+        </Space>
       </Modal>
     </>
   );

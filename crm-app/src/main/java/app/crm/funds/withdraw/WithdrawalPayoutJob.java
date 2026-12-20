@@ -16,6 +16,18 @@ public class WithdrawalPayoutJob {
     this.service = service;
   }
 
+  /** B4-5：每 1 分钟重发「待付款」单；TopUP 恢复后自动再发，同一 merchant_ref。 */
+  @Scheduled(fixedDelayString = "${crm.withdraw.payout-retry-ms:60000}",
+      initialDelayString = "${crm.withdraw.payout-retry-initial-delay-ms:30000}")
+  public void retry() {
+    try {
+      int n = service.retryWaiting();
+      if (n > 0) log.info("出金待付款重发 {} 笔", n);
+    } catch (RuntimeException e) {
+      log.warn("出金待付款重发失败，下一轮再试", e);
+    }
+  }
+
   @Scheduled(fixedDelayString = "${crm.withdraw.payout-query-ms:300000}",
       initialDelayString = "${crm.withdraw.payout-query-initial-delay-ms:60000}")
   public void query() {

@@ -70,6 +70,7 @@
     "改 MT5 主密码": { "zh": "客户改 MT5 主密码", "en": "Customer changed MT5 master password" },
     "改 MT5 只读密码": { "zh": "客户改 MT5 只读密码", "en": "Customer changed MT5 investor password" },
     "创建资金单": { "zh": "创建资金单", "en": "Create funding order" },
+    "出金退回钱包": { "zh": "出金退回钱包（★）", "en": "★ Refund withdrawal to wallet" },
     "资金单状态变更": { "zh": "资金单状态变更", "en": "Funding order status change" },
     "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },

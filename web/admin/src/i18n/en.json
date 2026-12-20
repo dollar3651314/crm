@@ -1364,7 +1364,9 @@
       "PAYING": "Paying",
       "PAYOUT_UNKNOWN": "Payment unknown",
       "DONE": "Completed",
-      "FAILED": "Rejected"
+      "FAILED": "Rejected",
+      "WAIT_PAYMENT": "Waiting for payment",
+      "REFUNDED": "Refunded to wallet"
     },
     "risk": {
       "FIRST_WITHDRAWAL": "First withdrawal",
@@ -1417,7 +1419,22 @@
       "CLAIMED": "Claimed",
       "NOT_CREDITED": "Not credited",
       "ADJUSTED": "Adjustment created"
-    }
+    },
+    "wdPayoutState": {
+      "WAIT_PAYMENT": "Waiting for payment",
+      "REVIEWING": "TopUP reviewing",
+      "REJECTED": "TopUP rejected",
+      "FAILED": "TopUP failed",
+      "CLOSED": "TopUP closed",
+      "UNKNOWN": "Unknown",
+      "MISMATCH": "Lookup mismatch",
+      "REJECTED_UNCONFIRMED": "Rejection unconfirmed"
+    },
+    "wdMismatch": "Lookup amount/address/chain mismatch — refund disabled",
+    "wdRefund": "Refund to wallet",
+    "wdRefundReason": "Refund reason (required)",
+    "wdRefundReasonRequired": "Refund reason is required",
+    "wdManualCheck": "TopUP back-office verification (required when TG-1 is offline)"
   },
   "risk": {
     "title": "Customer restrictions",

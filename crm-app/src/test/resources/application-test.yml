@@ -35,6 +35,9 @@ crm:
     # 出金付款查询不自己跑（用例手动调 WithdrawalPayoutOps.queryRound，结果确定）
     payout-query-ms: 3600000
     payout-query-initial-delay-ms: 3600000
+    # 出金待付款重发不自己跑（用例手动调，结果确定）
+    payout-retry-ms: 3600000
+    payout-retry-initial-delay-ms: 3600000
   approval:
     # 审批单定时释放不自己跑（用例手动调 ApprovalCenter.releaseExpired，结果确定）
     release-poll-ms: 3600000

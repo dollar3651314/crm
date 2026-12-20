@@ -74,6 +74,34 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
   expect(await screen.findByTestId('withdraw-detail')).toHaveTextContent('新地址');
 });
 
+
+test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时必须填核对结果', async () => {
+  const FIN_REF = { ...FIN, perms: ['KH-17', 'ZJ-05'] };
+  const REF = {
+    ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'UNKNOWN', payoutMismatch: false,
+    refundable: true, needManualCheck: true, refundBlockedReason: null,
+    unknownAt: '2026-12-18T08:00:00', manualCheckResult: null, refundedAt: null,
+  };
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20': () => json({ items: [REF], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals/9': () => json(REF),
+    '/api/admin/funds/withdrawals/9/refund': () => json({ ...REF, status: 'REFUNDED', refundable: false }),
+  }, FIN_REF);
+  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  const details = await screen.findAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  const refund = await screen.findByRole('button', { name: '退回钱包' });
+  await userEvent.click(refund);
+  await userEvent.type(await screen.findByPlaceholderText(/TopUP 后台核对结果/), '已查 TopUP 后台，确认失败 #123');
+  await userEvent.type(await screen.findByPlaceholderText('退回原因（必填）'), 'TopUP 失败，退回');
+  await userEvent.click(screen.getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(f.mock.calls.some(([u, init]) => u === '/api/admin/funds/withdrawals/9/refund'
+    && (init as RequestInit | undefined)?.method === 'POST')).toBe(true));
+  expect(String((f.mock.calls.find(([u]) => u === '/api/admin/funds/withdrawals/9/refund')?.[1] as RequestInit | undefined)?.body))
+    .toContain('已查 TopUP 后台');
+});
+
 const ADJ = {
   id: 31, txNo: 'ADJ-261219-000031', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', status: 'PENDING',
   amount: '20.00', direction: 'ADD', source: 'NORMAL', reason: '补偿', reconDiffId: null,

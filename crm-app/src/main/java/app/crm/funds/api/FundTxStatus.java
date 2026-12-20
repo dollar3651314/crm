@@ -16,6 +16,10 @@ public enum FundTxStatus {
   FAILED_VOID,
   /** 出金：审批通过、已发 TopUP，等待付款结果（第 4 批 B4-1） */
   PAYING,
+  /** 出金：TopUP 明确没受理（余额不足 / 超每天上限 / 连不上），待恢复后自动重发（B4-5） */
+  WAIT_PAYMENT,
+  /** 出金：付款失败/关闭/确认拒绝后，钱已解冻退回钱包（B4-5） */
+  REFUNDED,
   /** 出金：发了 TopUP 但没拿到确定回应 / 回调与查询不一致（第 4 批 B4-1） */
   PAYOUT_UNKNOWN,
   /** 出金：审批驳回（钱已解冻） */
