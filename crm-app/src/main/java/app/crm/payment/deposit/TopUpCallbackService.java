@@ -13,6 +13,7 @@ import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
+import app.crm.funds.api.ReversalSuspends;
 import app.crm.notify.api.Notices;
 import app.crm.recon.api.ReconDiffs;
 import app.crm.recon.api.ReconDiffs.NewDiff;
@@ -30,6 +31,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -62,10 +64,11 @@ public class TopUpCallbackService {
   private final Clock clock;
   private final String secret;
   private final WithdrawalPayoutApply withdrawals;
+  private final ApplicationEventPublisher events;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
-      WithdrawalPayoutApply withdrawals,
+      WithdrawalPayoutApply withdrawals, ApplicationEventPublisher events,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
     this.jdbc = jdbc;
     this.funds = funds;
@@ -80,6 +83,7 @@ public class TopUpCallbackService {
     this.clock = clock;
     this.secret = secret == null ? "" : secret.strip();
     this.withdrawals = withdrawals;
+    this.events = events;
   }
 
   public Map<String, Object> handle(String raw, Map<String, String> headers) {
@@ -218,6 +222,8 @@ public class TopUpCallbackService {
       reconDiffs.record(new NewDiff(fund.serverDay(), ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_REVERSED, fund.txNo(),
           fund.customerId(), fund.id(), amount, null, null, "TopUP 冲正 事件号 " + eventId
               + (reason == null || reason.isBlank() ? "" : "，原因：" + reason)));
+      // 客户有待审批 / 待付款的出金先挂起“冲正”，扣回调账执行后才撤（R-04-13）。
+      events.publishEvent(new ReversalSuspends(fund.customerId()));
       perf.record(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());
       if (wasFtd) {
         perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());

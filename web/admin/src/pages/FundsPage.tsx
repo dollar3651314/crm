@@ -48,6 +48,8 @@ interface WdRow {
   address: string;
   payoutNo: string | null;
   payoutState?: string | null;
+  suspended?: boolean;
+  suspendReasons?: string[] | string | null;
   payoutMismatch?: boolean;
   reason?: string | null;
   unknownAt?: string | null;
@@ -122,7 +124,12 @@ function Withdrawals({ canView }: { canView: boolean }) {
     { title: t('funds.chain'), dataIndex: 'chain', key: 'chain' },
     { title: t('funds.address'), key: 'address', render: (_: unknown, r: WdRow) => <span title={r.address}>{mask(r.address)}</span> },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
-    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: WdRow) => <Tag>{t(`funds.wdStatus.${r.status}`, { defaultValue: r.status })}</Tag> },
+    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: WdRow) => (
+        <Space size={4} wrap>
+          <Tag>{t(`funds.wdStatus.${r.status}`, { defaultValue: r.status })}</Tag>
+          {r.suspended ? <Tag color="orange">{t('funds.wdSuspended')}</Tag> : null}
+        </Space>
+      ) },
     { title: t('funds.payoutNo'), key: 'payoutNo', render: (_: unknown, r: WdRow) => r.payoutNo ?? '—' },
     { title: t('funds.createdAt'), key: 'createdAt', render: (_: unknown, r: WdRow) => at(r.createdAt) },
     { title: '', key: 'act', render: (_: unknown, r: WdRow) => <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button> },
@@ -151,6 +158,9 @@ function Withdrawals({ canView }: { canView: boolean }) {
               <Tag>{t(`funds.wdStatus.${String(detail.status)}`, { defaultValue: String(detail.status) })}</Tag>
               {detail.payoutState ? <Tag>{t(`funds.wdPayoutState.${String(detail.payoutState)}`, { defaultValue: String(detail.payoutState) })}</Tag> : null}
               {detail.payoutMismatch ? <Tag color="red">{t('funds.wdMismatch')}</Tag> : null}
+              {Array.isArray(detail.suspendReasons) && detail.suspendReasons.length
+                ? <Tag color="orange">{t('funds.wdSuspendedReasons', { reasons: detail.suspendReasons.join(' / ') })}</Tag>
+                : null}
             </Space>
             <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
             {detail.refundable

@@ -4,6 +4,7 @@ import app.crm.common.error.BizException;
 import app.crm.common.time.ClockConfig;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.WalletOps;
+import app.crm.funds.withdraw.WithdrawalSuspendRepo;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -24,11 +25,13 @@ public class WalletOpsImpl implements WalletOps {
   private final JdbcTemplate jdbc;
   private final Customers customers;
   private final Clock clock;
+  private final WithdrawalSuspendRepo suspendRepo;
 
-  public WalletOpsImpl(JdbcTemplate jdbc, Customers customers, Clock clock) {
+  public WalletOpsImpl(JdbcTemplate jdbc, Customers customers, Clock clock, WithdrawalSuspendRepo suspendRepo) {
     this.jdbc = jdbc;
     this.customers = customers;
     this.clock = clock;
+    this.suspendRepo = suspendRepo;
   }
 
   private record Row(long id, BigDecimal balance, BigDecimal frozen, BigDecimal debt) {}
@@ -63,6 +66,13 @@ public class WalletOpsImpl implements WalletOps {
         balance, frozen, debt, ClockConfig.utc(clock), w.id());
   }
 
+  /** Q-D2 / Q-D3：欠款从 > 0 变成 0 的同一事务里，只锁 payout_suspend 撤 DEBT，不锁出金单。 */
+  private void clearDebt(long customerId, BigDecimal before, BigDecimal after) {
+    if (before.signum() > 0 && after.signum() == 0) {
+      suspendRepo.removeByCustomerReason(customerId, "DEBT", ClockConfig.utc(clock));
+    }
+  }
+
   private void repayNotice(long customerId, BigDecimal repaid) {
     if (repaid.signum() <= 0) return;
     // 已禁用的客户不发站内信（TZ-7），由 Customers.addNotice 统一判断；这里不再直接写表
@@ -86,6 +96,7 @@ public class WalletOpsImpl implements WalletOps {
       ledger(w, fundTxId, "CREDIT", w.balance(), balance, w.frozen(), w.frozen(), debt, debt);
     }
     update(w, balance, w.frozen(), debt);
+    clearDebt(customerId, w.debt(), debt);
     repayNotice(customerId, repaid);
     return new State(balance, w.frozen(), debt, repaid, BigDecimal.ZERO);
   }
@@ -118,6 +129,7 @@ public class WalletOpsImpl implements WalletOps {
       ledger(w, fundTxId, "REPAY", w.balance(), balance, frozen, frozen, w.debt(), debt);
     }
     update(w, balance, frozen, debt);
+    clearDebt(customerId, w.debt(), debt);
     repayNotice(customerId, repaid);
     return new State(balance, frozen, debt, repaid, BigDecimal.ZERO);
   }

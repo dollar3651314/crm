@@ -80,10 +80,23 @@ public class WithdrawalRepo {
         + " ORDER BY id LIMIT ?", Long.class, limit);
   }
 
-  /** 待付款：TopUP 明确没受理，后台任务恢复后重发。 */
+  /** 待付款：TopUP 明确没受理，后台任务恢复后重发；挂起中的不发（B4-6）。 */
   public List<Long> waitPaymentIds(int limit) {
-    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status='WAIT_PAYMENT'"
-        + " ORDER BY id LIMIT ?", Long.class, limit);
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT'"
+        + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
+        + " ORDER BY f.id LIMIT ?", Long.class, limit);
+  }
+
+  /** 这个客户所有待审批 / 待付款的出金单，不加锁（B4-6 回调：钱包已锁，缩小范围用）。 */
+  public List<Row> openByCustomer(long customerId) {
+    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW'"
+        + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id", this::map, customerId);
+  }
+
+  /** 这个客户所有待审批 / 待付款的出金单，按单号加锁（B4-6：风控、冲正按客户挂起）。 */
+  public List<Row> lockOpenByCustomer(long customerId) {
+    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW'"
+        + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f", this::map, customerId);
   }
 
   public List<Row> history(long customerId, int limit) {

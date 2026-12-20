@@ -583,8 +583,7 @@ public class ApprovalCenter {
   }
 
   /** 风控解除专用：只锁审批单，不锁业务单；挂起原因用非加锁读（审批单行锁已经串行化），去掉 suspendId 对应的那条。 */
-  public int unsuspendRestriction(long id, long suspendId, Actor actor, String ip) {
-    requireTx();
+  public int unsuspendRestriction(long id, long suspendId, Actor actor, String ip) {    requireTx();
     Approval a = repo.lockForUpdate(id);
     if (a == null || !"WITHDRAW".equals(a.type())) throw notFound();
     List<Suspend> active = repo.activeSuspends(id);
@@ -600,6 +599,62 @@ public class ApprovalCenter {
     after.put("left", left);
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "解除挂起", Map.of("status", a.status()), after, null, ip, s.reason(), false));
     return left;
+  }
+
+  /**
+   * B4-6：给出金审批单加一个带代码的挂起原因（风控 / 冲正 / 欠款）。调用方已锁钱包、出金单；这里锁审批单 → 原因行。
+   * 已有同代码未撤原因时返回 false，不重复插。
+   */
+  public boolean addSuspendForWithdrawal(long withdrawalId, String code, String reason, Actor actor) {
+    requireTx();
+    Approval a = repo.lockForUpdate("WITHDRAW", String.valueOf(withdrawalId));
+    if (a == null || Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
+    List<Suspend> active = repo.activeSuspends(a.id());
+    if (active.stream().anyMatch(x -> code.equals(x.code()))) return false;
+    LocalDateTime now = now();
+    if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, null, WHY_SUSPENDED);
+    repo.insertSuspend(a.id(), reason, code, actor.name(), now);
+    if (!Approval.SUSPENDED.equals(a.status()) && !repo.setSuspended(a.id())) throw stateChanged();
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "挂起", Map.of("status", a.status()),
+        Map.of("status", Approval.SUSPENDED, "code", code), null, null, reason, false));
+    return true;
+  }
+
+  /** B4-6：撤一个带代码的审批阶段挂起原因；撤完没有别的原因才回待领取。 */
+  public boolean removeSuspendForWithdrawal(long withdrawalId, String code, Actor actor) {
+    requireTx();
+    Approval a = repo.lockForUpdate("WITHDRAW", String.valueOf(withdrawalId));
+    if (a == null) return false;
+    List<Suspend> active = repo.activeSuspends(a.id());
+    Suspend s = active.stream().filter(x -> code.equals(x.code())).findFirst().orElse(null);
+    if (s == null) return false;
+    LocalDateTime now = now();
+    if (!repo.removeSuspend(s.id(), actor.name(), now)) throw stateChanged();
+    int left = active.size() - 1;
+    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(a.id())) throw stateChanged();
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "解除挂起", Map.of("status", a.status()),
+        Map.of("status", left == 0 ? Approval.PENDING : a.status(), "code", code, "left", left), null, null, s.reason(), false));
+    return true;
+  }
+
+  /** B4-6：一张出金单审批阶段还挂着的代码（不带员工手工挂起的 null）。 */
+  public List<String> activeCodesForWithdrawal(long withdrawalId) {
+    return repo.activeCodes("WITHDRAW", String.valueOf(withdrawalId));
+  }
+
+  private boolean removeOneSuspendLocked(Approval a, Suspend s, int activeCount, Actor actor, String ip) {
+    LocalDateTime now = now();
+    if (!repo.removeSuspend(s.id(), actor.name(), now)) throw stateChanged();
+    int left = activeCount - 1;
+    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(a.id())) throw stateChanged();
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("status", left == 0 ? Approval.PENDING : a.status());
+    after.put("suspendId", s.id());
+    after.put("left", left);
+    if (s.code() != null) after.put("code", s.code());
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "解除挂起", Map.of("status", a.status()), after, null,
+        ip, s.reason(), false));
+    return true;
   }
 
   private long suspendLocked(Approval a, String why, Actor actor, String ip) {

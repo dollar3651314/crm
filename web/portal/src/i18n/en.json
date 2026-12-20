@@ -487,7 +487,11 @@
       "DONE": "Completed",
       "FAILED": "Rejected",
       "WAIT_PAYMENT": "Payment processing",
-      "REFUNDED": "Refunded to wallet"
+      "REFUNDED": "Refunded to wallet",
+      "WITHDRAWN": "Withdrawn",
+      "REJECTED": "Rejected",
+      "WITHDRAWN": "Withdrawn",
+      "REJECTED": "Rejected"
     },
     "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."
   }

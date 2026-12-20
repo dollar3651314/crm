@@ -22,7 +22,7 @@ public class ApprovalRepo {
   public record TypeRow(String type, String nameZh, String nameEn, String reviewPerm, int deadlineMinutes, boolean testOnly, boolean enabled) {}
 
   /** 一条挂起原因 */
-  public record Suspend(long id, long approvalId, String reason, LocalDateTime addedAt, String addedBy, LocalDateTime removedAt, String removedBy) {}
+  public record Suspend(long id, long approvalId, String code, String reason, LocalDateTime addedAt, String addedBy, LocalDateTime removedAt, String removedBy) {}
 
   /** 一条审批步骤 */
   public record Step(long staffId, String staffName, String result, String reason, LocalDateTime at) {}
@@ -110,6 +110,13 @@ public class ApprovalRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
+  /** 按类型 + 关联对象加锁读审批单（B4-6：出金挂起只知道出金单号；LockOrder 仍认“审批单”）。 */
+  public Approval lockForUpdate(String type, String refId) {
+    List<Approval> l = jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.type = ? AND a.ref_id = ? ORDER BY a.id LIMIT 1 FOR UPDATE OF a",
+        ApprovalRepo::row, type, refId);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
   /** 领取：只有待领取的领得到 */
   public boolean claim(long id, long staffId, String name, LocalDateTime now) {
     return jdbc.update("UPDATE approval SET status = 'CLAIMED', claimed_by = ?, claimed_by_name = ?, claimed_at = ? WHERE id = ? AND status = 'PENDING'",
@@ -170,33 +177,46 @@ public class ApprovalRepo {
   // ---------------------------------------------------------------- 挂起
 
   public long insertSuspend(long approvalId, String reason, String by, LocalDateTime now) {
+    return insertSuspend(approvalId, reason, null, by, now);
+  }
+
+  /** 带原因代码（B4-6：RISK / REVERSAL / DEBT；员工手工挂起 code 为 null）。 */
+  public long insertSuspend(long approvalId, String reason, String code, String by, LocalDateTime now) {
     GeneratedKeyHolder kh = new GeneratedKeyHolder();
     jdbc.update(c -> {
-      var ps = c.prepareStatement("INSERT INTO approval_suspend (approval_id, reason, added_at_utc, added_by) VALUES (?,?,?,?)",
+      var ps = c.prepareStatement("INSERT INTO approval_suspend (approval_id, reason, code, added_at_utc, added_by) VALUES (?,?,?,?,?)",
           java.sql.Statement.RETURN_GENERATED_KEYS);
       ps.setLong(1, approvalId);
       ps.setString(2, reason);
-      ps.setObject(3, now);
-      ps.setString(4, by);
+      ps.setString(3, code);
+      ps.setObject(4, now);
+      ps.setString(5, by);
       return ps;
     }, kh);
     return kh.getKey().longValue();
   }
 
   private static Suspend suspend(ResultSet rs, int i) throws SQLException {
-    return new Suspend(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getObject(4, LocalDateTime.class), rs.getString(5),
-        rs.getObject(6, LocalDateTime.class), rs.getString(7));
+    return new Suspend(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getObject(5, LocalDateTime.class), rs.getString(6),
+        rs.getObject(7, LocalDateTime.class), rs.getString(8));
   }
 
   /** 还挂着的原因，加锁（调用方已锁住审批单：审批单 → 挂起原因） */
   public List<Suspend> activeSuspendsForUpdate(long approvalId) {
-    return jdbc.query("SELECT s.id, s.approval_id, s.reason, s.added_at_utc, s.added_by, s.removed_at_utc, s.removed_by FROM approval_suspend s"
+    return jdbc.query("SELECT s.id, s.approval_id, s.code, s.reason, s.added_at_utc, s.added_by, s.removed_at_utc, s.removed_by FROM approval_suspend s"
         + " WHERE s.approval_id = ? AND s.removed_at_utc IS NULL ORDER BY s.id FOR UPDATE OF s", ApprovalRepo::suspend, approvalId);
   }
 
   public List<Suspend> activeSuspends(long approvalId) {
-    return jdbc.query("SELECT id, approval_id, reason, added_at_utc, added_by, removed_at_utc, removed_by FROM approval_suspend"
+    return jdbc.query("SELECT id, approval_id, code, reason, added_at_utc, added_by, removed_at_utc, removed_by FROM approval_suspend"
         + " WHERE approval_id = ? AND removed_at_utc IS NULL ORDER BY id", ApprovalRepo::suspend, approvalId);
+  }
+
+  /** B4-6：一张出金单审批阶段还挂着的代码（不带员工手工挂起的 null）。 */
+  public List<String> activeCodes(String type, String refId) {
+    return jdbc.queryForList("SELECT s.code FROM approval_suspend s JOIN approval a ON a.id=s.approval_id"
+        + " WHERE a.type=? AND a.ref_id=? AND s.removed_at_utc IS NULL AND s.code IS NOT NULL ORDER BY s.id",
+        String.class, type, refId);
   }
 
   public boolean removeSuspend(long suspendId, String by, LocalDateTime now) {

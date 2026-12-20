@@ -64,7 +64,7 @@ public class FundTxServiceImpl implements FundTxService {
           FundTxStatus.PAYING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.DONE, FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.WAIT_PAYMENT,
               FundTxStatus.FAILED, FundTxStatus.REFUNDED),
           FundTxStatus.WAIT_PAYMENT, EnumSet.of(FundTxStatus.WAIT_PAYMENT, FundTxStatus.PAYING, FundTxStatus.PAYOUT_UNKNOWN,
-              FundTxStatus.REFUNDED),
+              FundTxStatus.REFUNDED, FundTxStatus.WITHDRAWN),
           FundTxStatus.PAYOUT_UNKNOWN, EnumSet.of(FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.DONE, FundTxStatus.PAYING,
               FundTxStatus.FAILED, FundTxStatus.REFUNDED)));
 

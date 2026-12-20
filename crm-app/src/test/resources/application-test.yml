@@ -6,8 +6,9 @@ spring:
     username: ${CRM_DB_USER:crm_app}
     password: ${CRM_DB_PASSWORD:}
     hikari:
-      # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）
-      maximum-pool-size: 5
+      # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）。
+      # B4-6 契约 D 的并发用例要 8 个事务同时排队（主线程 + 7 个对手），5 个连接连排队都排不上，提到 10。
+      maximum-pool-size: 10
       minimum-idle: 0
       idle-timeout: 10000
   flyway:

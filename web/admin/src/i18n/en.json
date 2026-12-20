@@ -1431,6 +1431,8 @@
       "REJECTED_UNCONFIRMED": "Rejection unconfirmed"
     },
     "wdMismatch": "Lookup amount/address/chain mismatch — refund disabled",
+    "wdSuspended": "Suspended",
+    "wdSuspendedReasons": "Suspended: {{reasons}}",
     "wdRefund": "Refund to wallet",
     "wdRefundReason": "Refund reason (required)",
     "wdRefundReasonRequired": "Refund reason is required",

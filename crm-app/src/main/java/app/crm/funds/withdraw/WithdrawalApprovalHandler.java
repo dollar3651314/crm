@@ -61,6 +61,9 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
         && s.balance().subtract(s.held()).compareTo(s.frozen()) < 0) {
       throw new BizException(409, "WITHDRAW_MAKEUP_HOLD", "补单入账未满 24 小时，可出金额不足");
     }
+    if ("PENDING".equals(s.status()) && s.debt().signum() > 0) {
+      throw new BizException(409, "CUSTOMER_HAS_DEBT", "客户有欠款 " + s.debt().setScale(2).toPlainString() + "，请先处理");
+    }
     service.approved(s.id(), by.staffId(), by.name());
   }
 

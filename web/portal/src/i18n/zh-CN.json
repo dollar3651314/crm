@@ -487,7 +487,9 @@
       "DONE": "已完成",
       "FAILED": "已驳回",
       "WAIT_PAYMENT": "付款处理中",
-      "REFUNDED": "已退回钱包"
+      "REFUNDED": "已退回钱包",
+      "WITHDRAWN": "已撤回",
+      "REJECTED": "已拒绝"
     },
     "unknown": "出金结果不明，请勿重复提交，稍后查看。"
   }

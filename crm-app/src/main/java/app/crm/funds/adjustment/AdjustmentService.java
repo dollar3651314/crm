@@ -19,6 +19,8 @@ import app.crm.funds.api.FundTxType;
 import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
+import app.crm.funds.api.WithdrawalSuspendOps;
+import app.crm.funds.withdraw.WithdrawalRepo;
 import app.crm.funds.transfer.TransferService;
 import app.crm.recon.api.ReconDiffs;
 import java.math.BigDecimal;
@@ -42,6 +44,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Service
 public class AdjustmentService implements AdjustmentOps {
+  private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AdjustmentService.class);
   private static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
 
   private final AdjustmentRepo repo;
@@ -57,10 +60,11 @@ public class AdjustmentService implements AdjustmentOps {
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final org.springframework.context.ApplicationEventPublisher events;
 
   public AdjustmentService(AdjustmentRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets, ReconDiffs reconDiffs,
       TransferService transfers, ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, Audit audit, JdbcTemplate jdbc,
-      Clock clock, PlatformTransactionManager txm) {
+      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events) {
     this.repo = repo;
     this.funds = funds;
     this.wallet = wallet;
@@ -74,6 +78,7 @@ public class AdjustmentService implements AdjustmentOps {
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
+    this.events = events;
   }
 
   @Override
@@ -268,6 +273,8 @@ public class AdjustmentService implements AdjustmentOps {
     funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
     repo.result(row.id(), actual, debt, reviewerId);
     if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id());
+    // Q-D5 / Q-D6：扣回提交后另开事务，冲正差异全部 DONE 才撤 REVERSAL；失败就保持挂起。
+    if (CLAWBACK.equals(d.source())) events.publishEvent(new AdjustmentCommitted(row.customerId()));
     notice(row.customerId(), d, actual, debt, state);
   }
 
