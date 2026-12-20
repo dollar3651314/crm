@@ -96,7 +96,7 @@
   {"id": "AC-05-13", "batch": 4, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalPayoutErrorsDbTest.java", "crm-app/src/test/java/app/crm/funds/contract/WithdrawalPayoutTg1DbTest.java"]},
   {"id": "AC-05-51", "batch": null, "priority": "—", "void": "PR-5 单人审批", "tests": []},
   {"id": "AC-05-52", "batch": 4, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalSubmitChecksDbTest.java"]},
-  {"id": "AC-05-53", "batch": 4, "priority": "P1", "tests": []},
+  {"id": "AC-05-53", "batch": 7, "priority": "P1", "tests": []},
   {"id": "AC-05-54", "batch": 6, "priority": "P0", "tests": []},
   {"id": "AC-05-55", "batch": 4, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalB4DbTest.java"]},
   {"id": "AC-05-56", "batch": 4, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalB4DbTest.java"]},

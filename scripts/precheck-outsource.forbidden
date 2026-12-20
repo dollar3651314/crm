@@ -152,3 +152,7 @@ crm-app/src/test/java/app/crm/funds/contract/WithdrawalPayoutContractTest.java
 crm-app/src/main/java/app/crm/funds/api/WithdrawalSuspendOps.java
 crm-app/src/test/java/app/crm/funds/contract/WithdrawalSuspendContractSupport.java
 crm-app/src/test/java/app/crm/funds/contract/WithdrawalSuspendContractTest.java
+# 契约 H（在审互斥，第 5 批 B5-1 派工前；文件随 B5-1 基线（我方分支 claude/dev-crm-b5-contract-h）给外包，外包原样合进自己的分支）
+crm-app/src/main/java/app/crm/ib/api/ReviewScopeOps.java
+crm-app/src/test/java/app/crm/ib/contract/ReviewScopeContractSupport.java
+crm-app/src/test/java/app/crm/ib/contract/ReviewScopeContractTest.java
