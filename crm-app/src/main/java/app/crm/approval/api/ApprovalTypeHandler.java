@@ -60,8 +60,9 @@ public interface ApprovalTypeHandler {
   }
 
   /**
-   * 通过时会不会产生"生效时刻"（R-16-10：IB 申请、方案和额度复核、换上级……）。是的话夏令时结束那一小时"通过"要变灰（34 的 T-11）；
-   * 第 1 批只留声明，没有类型会产生生效时刻，审批中心还没接这条判断（接的时候在通过前判）。
+   * 通过时会不会产生"生效时刻"（R-16-10：IB 申请、方案和额度复核、应用到 IB / 更换方案、换上级 / 改上级）。是的话夏令时结束那一小时（按 MT5 时钟，
+   * 墙上 08:00～08:59 两遍）"通过"变灰、{@link ApprovalCenter#approve} 回 409 {@code DST_END_HOUR}（34 的 T-11；第 5 批派工前接上，Amos 2026-12-20 定 Q2 A）。
+   * 返回 true 的处理器在 {@link #onApproved} 里<b>只用</b> {@code app.crm.common.time.EffectiveTime#forReview()} 取生效时刻（技术方案 10.5），不自己拿时钟。
    */
   default boolean producesEffectiveTime() {
     return false;

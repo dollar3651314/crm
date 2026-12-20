@@ -20,11 +20,14 @@ import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
 import app.crm.common.guard.NonProductionOnly;
 import app.crm.common.guard.ProductionGuard;
+import app.crm.common.time.ClockSamples;
+import app.crm.common.time.EffectiveTime;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,10 +61,81 @@ class ApprovalCenterUnitTest {
   }
 
   ApprovalCenter center(String... profiles) {
+    return center(Clock.fixed(Instant.parse("2026-12-09T08:00:00Z"), ZoneOffset.UTC), profiles);
+  }
+
+  /** 时钟可选（夏令时结束那一小时的用例）；时钟取样一条都没有（偏差按 0） */
+  ApprovalCenter center(Clock clock, String... profiles) {
     MockEnvironment env = new MockEnvironment();
     env.setActiveProfiles(profiles);
-    return new ApprovalCenter(repo, audit, Clock.fixed(Instant.parse("2026-12-09T08:00:00Z"), ZoneOffset.UTC), docNo, events, List.of(handler), env,
-        mock(PlatformTransactionManager.class), 30);
+    ClockSamples samples = mock(ClockSamples.class);
+    when(samples.latest()).thenReturn(Optional.empty());
+    return new ApprovalCenter(repo, audit, clock, docNo, events, List.of(handler), env, mock(PlatformTransactionManager.class), 30,
+        new EffectiveTime(clock, samples));
+  }
+
+  /** 审核人 7 正领着的单（领取时刻 = 时钟前 1 分钟） */
+  static Approval claimedBy7(long id, String type, Instant now) {
+    LocalDateTime t = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
+    return new Approval(id, "APR-1", type, "REF-1", "单子", null, Approval.BY_STAFF, 99L, "发起人", Approval.CLAIMED, 7L, "审核人", t.minusMinutes(1),
+        t.plusDays(1), t.minusHours(1), null, null, null);
+  }
+
+  @Test
+  @DisplayName("R-16-10 / 34 的 T-11（第 5 批派工前，Q2 A）：会产生生效时刻的类型，MT5 时钟在夏令时结束那天墙上 08:00～08:59（两遍）时通过 → 409 DST_END_HOUR"
+      + "\"夏令时切换中，请 09:00 后再批\"，不改状态、不写步骤、不交回原流程、不记审计；详情 dstLocked = true。墙上 07:59:59、09:00:00 能通过")
+  void 夏令时结束那一小时不能通过() {
+    when(handler.type()).thenReturn("X");
+    when(handler.producesEffectiveTime()).thenReturn(true);
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    Reviewer r = new Reviewer(7, "审核人", "r@example.test", false, Set.of("SP-01", "SP-02"), null, "203.0.113.8");
+    // 2026-11-01 是夏令时结束那天：UTC 05:00:00 = 墙上 08:00:00（第一遍 GMT+3），UTC 06:20 = 墙上 08:20（第二遍 GMT+2），UTC 06:59:59 = 墙上 08:59:59
+    for (String at : List.of("2026-11-01T05:00:00Z", "2026-11-01T05:20:00Z", "2026-11-01T06:20:00Z", "2026-11-01T06:59:59Z")) {
+      Instant now = Instant.parse(at);
+      Approval a = claimedBy7(1, "X", now);
+      when(repo.peek(1)).thenReturn(a);
+      when(repo.lockForUpdate(1)).thenReturn(a);
+      ApprovalCenter c = center(Clock.fixed(now, ZoneOffset.UTC), "test");
+      BizException e = biz(() -> c.approve(r, 1));
+      assertThat(e.status()).as(at).isEqualTo(409);
+      assertThat(e.code()).as(at).isEqualTo("DST_END_HOUR");
+      assertThat(e.getMessage()).as(at).contains("夏令时切换中，请 09:00 后再批");
+      assertThat(c.detail(r, 1).get("dstLocked")).as(at + " 详情：通过按钮灰").isEqualTo(true);
+    }
+    verify(repo, never()).finish(anyLong(), anyString(), anyLong(), any(), any());
+    verify(repo, never()).insertStep(anyLong(), anyLong(), anyString(), anyString(), any(), any());
+    verify(handler, never()).onApproved(any(), any(), any());
+    verifyNoInteractions(audit);
+    // 对照：这一小时前后一秒能通过
+    when(repo.finish(anyLong(), anyString(), anyLong(), any(), any())).thenReturn(true);
+    for (String at : List.of("2026-11-01T04:59:59Z", "2026-11-01T07:00:00Z")) {
+      Instant now = Instant.parse(at);
+      Approval a = claimedBy7(1, "X", now);
+      when(repo.peek(1)).thenReturn(a);
+      when(repo.lockForUpdate(1)).thenReturn(a);
+      ApprovalCenter c = center(Clock.fixed(now, ZoneOffset.UTC), "test");
+      assertThat(c.detail(r, 1).get("dstLocked")).as(at).isEqualTo(false);
+      c.approve(r, 1);
+    }
+    verify(handler, org.mockito.Mockito.times(2)).onApproved(any(), any(), any());
+  }
+
+  @Test
+  @DisplayName("R-16-10 其他类型照常（第 5 批派工前，Q2 A）：不产生生效时刻的类型在夏令时结束那一小时照常通过，详情 dstLocked = false")
+  void 不产生生效时刻的类型照常通过() {
+    when(handler.type()).thenReturn("X");
+    when(handler.producesEffectiveTime()).thenReturn(false);
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    when(repo.finish(anyLong(), anyString(), anyLong(), any(), any())).thenReturn(true);
+    Reviewer r = new Reviewer(7, "审核人", "r@example.test", false, Set.of("SP-01", "SP-02"), null, "203.0.113.8");
+    Instant now = Instant.parse("2026-11-01T05:30:00Z");
+    Approval a = claimedBy7(1, "X", now);
+    when(repo.peek(1)).thenReturn(a);
+    when(repo.lockForUpdate(1)).thenReturn(a);
+    ApprovalCenter c = center(Clock.fixed(now, ZoneOffset.UTC), "test");
+    assertThat(c.detail(r, 1).get("dstLocked")).isEqualTo(false);
+    c.approve(r, 1);
+    verify(handler).onApproved(any(), any(), any());
   }
 
   static Approval pending(long id, String type) {

@@ -78,7 +78,9 @@ class TableOwnershipTest {
       Map.entry("recon_diff", "recon"),
       // 第 4 批派工前登记（表名照第 4 批任务书（四）B4-2、（六）B4-6 写死的；归属按技术方案 1.4"risk 管限制出金""funds 管资金单"）：
       // 风控限制归 risk（B4-2，17.5）；待付款阶段的出金挂起原因归 funds（B4-6，技术方案 5.5 续 payout_suspend，只经 suspend.add / remove 写）
-      Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"));
+      Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"),
+      // 第 5 批派工前（我方先给，Q2 A，V34）：时钟取样归 common（生效时刻函数 EffectiveTime 读、ClockSamples 是唯一写入口；取样的定时任务在 mtsync，经 common 写）
+      Map.entry("clock_sample", "common"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(
