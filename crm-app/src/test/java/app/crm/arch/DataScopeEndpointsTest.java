@@ -125,7 +125,10 @@ class DataScopeEndpointsTest {
             // 外包实现之前这条接口不存在、这里是红的，放在不合并的登记分支 claude/dev-crm-b4-3-register-red，外包 merge 进自己的分支
             "/api/admin/funds/adjustments",
             // 第 4 批 B4-3 同批实现的入金回调待财务列表（登记分支补登；ZJ-03，@DataScoped）
-            "/api/admin/funds/deposit-exceptions");
+            "/api/admin/funds/deposit-exceptions",
+            // 第 5 批 B5-1 派工前我方登记（2026-12-20，路径照第 5 批任务书（三）B5-1"接口写死"）：返佣方案列表、使用这个方案的 IB 链（分页、按 IB 搜）。
+            // 外包实现之前这两条接口不存在、这里是红的，放在不合并的登记分支 claude/dev-crm-b5-1-register，外包 merge 进自己的分支
+            "/api/admin/rebate/plans", "/api/admin/rebate/plans/{planId}/chains");
   }
 
   @Test

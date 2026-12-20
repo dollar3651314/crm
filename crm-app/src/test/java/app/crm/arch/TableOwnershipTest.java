@@ -78,7 +78,12 @@ class TableOwnershipTest {
       Map.entry("recon_diff", "recon"),
       // 第 4 批派工前登记（表名照第 4 批任务书（四）B4-2、（六）B4-6 写死的；归属按技术方案 1.4"risk 管限制出金""funds 管资金单"）：
       // 风控限制归 risk（B4-2，17.5）；待付款阶段的出金挂起原因归 funds（B4-6，技术方案 5.5 续 payout_suspend，只经 suspend.add / remove 写）
-      Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"));
+      Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"),
+      // 第 5 批 B5-1 派工前登记（表名照第 5 批任务书（三）B5-1 写死的；归属照任务书（二）第二节：方案、版本、链路额度、方案绑定段归 rebate，
+      // 在审登记、IB 上级段归 ib）
+      Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
+      Map.entry("chain_quota_version", "rebate"), Map.entry("chain_quota_member", "rebate"), Map.entry("chain_quota", "rebate"),
+      Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(
