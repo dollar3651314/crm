@@ -127,3 +127,28 @@ e2e/package-lock.json
 #   pom.xml —— 第 8 项"需人工确认"并列出 surefire / failsafe / exclude / skip / testFailureIgnore 的行；
 #   application*.yml —— 新增配置项是正常需要；其中 flyway / sql.init / ddl-auto / config.import 的改动由第 3 项判不通过；
 #   crm-app/src/main/resources/db/append-only.json —— 加只增表是正常需要；删一张表时那张表的触发器会被 check-migrations 拦（第 2 项，实跑核对过）。
+
+# ---- 契约测试（我方写，外包原样放进仓库、交付核 SHA-256，不许改）----
+# 依据：外包 B4-5 第 1 轮 3d6e55e 改了契约 C 的 WithdrawalPayoutContractSupport.java（加了一行定时任务配置），预检没拦，靠人工核 SHA 才发现
+#   （agents 研发案例《外包每块第一次交付都被退回》、做法 06 第二版"常见错误交给机器查"）。要改契约就先写"需我方登记"，由我方出新版。
+# 契约 A（钱包）
+crm-app/src/main/java/app/crm/funds/api/WalletOps.java
+crm-app/src/test/java/app/crm/funds/contract/WalletOpsContractTest.java
+crm-app/src/test/java/app/crm/funds/contract/WalletOpsTxContractTest.java
+crm-app/src/test/java/app/crm/funds/contract/WalletOpsConcurrencyContractTest.java
+crm-app/src/test/java/app/crm/funds/contract/WalletContractSupport.java
+crm-app/src/test/java/app/crm/funds/contract/WalletGate.java
+# 契约 B（互转）
+crm-app/src/main/java/app/crm/funds/api/AccountTransferOps.java
+crm-app/src/test/java/app/crm/funds/contract/AccountTransferContractSupport.java
+crm-app/src/test/java/app/crm/funds/contract/AccountTransferContractTest.java
+crm-app/src/test/java/app/crm/funds/contract/ContractMt5Fake.java
+crm-app/src/test/java/app/crm/funds/contract/ContractMt5FakeSelfCheckTest.java
+# 契约 C（出金付款）
+crm-app/src/main/java/app/crm/funds/api/WithdrawalPayoutOps.java
+crm-app/src/test/java/app/crm/funds/contract/WithdrawalPayoutContractSupport.java
+crm-app/src/test/java/app/crm/funds/contract/WithdrawalPayoutContractTest.java
+# 契约 D（挂起、撤回和自动再发，第 4 批 B4-6；文件随 B4-6 基线进 staging）
+crm-app/src/main/java/app/crm/funds/api/WithdrawalSuspendOps.java
+crm-app/src/test/java/app/crm/funds/contract/WithdrawalSuspendContractSupport.java
+crm-app/src/test/java/app/crm/funds/contract/WithdrawalSuspendContractTest.java
