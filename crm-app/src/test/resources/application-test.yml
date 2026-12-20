@@ -51,6 +51,9 @@ crm:
     # 主配置是启动 30 秒后第一轮（MtOpenJob、MtLeverageJob），接线由 MtRecoveryJobsTest 核对
     open-scan-initial-delay-ms: 3600000
     leverage-scan-initial-delay-ms: 3600000
+    # 时钟取样（第 5 批派工前，技术方案 10.5）不自己跑：测试里没有网关，用例手动调 ClockSampleJob.sampleOnce / ClockSamples.record
+    clock-sample-ms: 3600000
+    clock-sample-initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
   doc:

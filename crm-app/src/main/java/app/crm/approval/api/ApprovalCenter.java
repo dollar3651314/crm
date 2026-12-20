@@ -11,6 +11,7 @@ import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
 import app.crm.common.guard.ProductionGuard;
 import app.crm.common.time.ClockConfig;
+import app.crm.common.time.EffectiveTime;
 import app.crm.common.time.ServerTime;
 import java.time.Clock;
 import java.time.Duration;
@@ -90,10 +91,12 @@ public class ApprovalCenter {
   private final boolean production;
   private final int claimMinutes;
   private final TransactionTemplate tx;
+  private final EffectiveTime effectiveTime;
 
   public ApprovalCenter(ApprovalRepo repo, Audit audit, Clock clock, DocNoAllocator docNo, ApplicationEventPublisher events, List<ApprovalTypeHandler> handlers,
-      Environment env, PlatformTransactionManager txm, @Value("${crm.approval.claim-minutes:30}") int claimMinutes) {
+      Environment env, PlatformTransactionManager txm, @Value("${crm.approval.claim-minutes:30}") int claimMinutes, EffectiveTime effectiveTime) {
     this.repo = repo;
+    this.effectiveTime = effectiveTime;
     this.audit = audit;
     this.clock = clock;
     this.docNo = docNo;
@@ -444,11 +447,16 @@ public class ApprovalCenter {
   /**
    * 通过（R-16-05、R-16-08）：改状态 → 写审批步骤 → 交回原流程（类型处理器）。原流程这一刻的校验不过 → 整个事务回滚，单子留在审核中，
    * 409 HANDLER_REJECTED 带原因。
+   * <p>夏令时结束那一小时（R-16-10、34 的 T-11）：处理器 {@link ApprovalTypeHandler#producesEffectiveTime()} 为 true 的类型，按 MT5 时钟
+   * （{@link EffectiveTime#inDstEndHourNow()}）在这一小时里 → 409 {@link EffectiveTime#DST_END_HOUR}"夏令时切换中，请 09:00 后再批"，
+   * 单子留在审核中、什么都不写（第 5 批派工前接上，Amos 2026-12-20 定 Q2 A）。处理器取生效时刻时 {@link EffectiveTime#forReview()} 再判一次，以那一次为准。
+   * 驳回、撤回、领取照常。
    */
   public void approve(Reviewer r, long id) {
     requireTx();
     Locked l = forDecision(r, id);
     Approval a = l.a();
+    if (dstLocked(l.k())) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
     LocalDateTime now = now();
     if (!repo.finish(id, Approval.APPROVED, r.staffId(), null, now)) throw stateChanged();
     repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, null, now);
@@ -460,6 +468,11 @@ public class ApprovalCenter {
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
         Map.of("status", Approval.APPROVED), null, r.ip(), null, false));
     events.publishEvent(finished(l.k(), a, Approval.APPROVED, r.staffId(), null));
+  }
+
+  /** 这种类型现在"通过"是不是灰（R-16-10）：会产生生效时刻、而且按 MT5 时钟正在夏令时结束那一小时里 */
+  private boolean dstLocked(Kind k) {
+    return k.handler().producesEffectiveTime() && effectiveTime.inDstEndHourNow();
   }
 
   /** 驳回（R-16-05）：原因必填（调用方已校验字符；这里再判空和长度） */
@@ -813,6 +826,8 @@ public class ApprovalCenter {
     m.put("claimMinutes", claimMinutes);
     if (a.claimedAt() != null && Boolean.TRUE.equals(m.get("claimedByMe"))) m.put("claimUntil", wall(a.claimedAt().plusMinutes(claimMinutes)));
     m.put("isTest", k.row().testOnly());
+    // R-16-10：会产生生效时刻的类型在夏令时结束那一小时"通过"变灰（后端 approve 同样拒）
+    m.put("dstLocked", dstLocked(k));
     return m;
   }
 }

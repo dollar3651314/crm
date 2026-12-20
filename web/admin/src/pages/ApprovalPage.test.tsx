@@ -318,6 +318,35 @@ test('通过时原流程检查不过（测试单）：提示不能通过、留�
   expect(await screen.findByTestId('error')).toHaveTextContent('不能通过：测试单模拟原流程的检查没过，单子留在审核中（可以驳回）');
 });
 
+test('R-16-10：会产生生效时刻的类型在夏令时结束那一小时（dstLocked）"通过"灰、看到提示，驳回照常；后端拒时（DST_END_HOUR）提示同一句', async () => {
+  loggedIn(
+    routes({
+      '/api/admin/approvals/1': () => json(detail({ status: 'CLAIMED', claimedByName: '客服K1', claimedByMe: true, dstLocked: true })),
+    }),
+    CS,
+  );
+  renderAt('/approvals/1');
+  expect(await screen.findByRole('button', { name: '通过' }, LONG)).toBeDisabled();
+  expect(screen.getByTestId('dst-locked')).toHaveTextContent('夏令时切换中，请 09:00 后再批');
+  expect(screen.getByRole('button', { name: '驳回' })).toBeEnabled();
+});
+
+test('R-16-10：页面打开时还没到那一小时、点通过时后端回 409 DST_END_HOUR → 提示"夏令时切换中，请 09:00 后再批"', async () => {
+  loggedIn(
+    routes({
+      '/api/admin/approvals/1': () => json(detail({ status: 'CLAIMED', claimedByName: '客服K1', claimedByMe: true, dstLocked: false })),
+      '/api/admin/approvals/1/approve': () => apiError(409, 'DST_END_HOUR', 'x'),
+    }),
+    CS,
+  );
+  const user = setupUser();
+  renderAt('/approvals/1');
+  await user.click(await screen.findByRole('button', { name: '通过' }, LONG));
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '通过' }));
+  expect(await screen.findByTestId('error')).toHaveTextContent('夏令时切换中，请 09:00 后再批');
+  expect(screen.queryByTestId('dst-locked')).toBeNull();
+});
+
 test('新建测试审批单：只在后端说能建（非生产）时有按钮；"审什么"必填，提交后进详情', async () => {
   const f = loggedIn(
     routes({
