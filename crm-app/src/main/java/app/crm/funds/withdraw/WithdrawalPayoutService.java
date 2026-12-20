@@ -23,10 +23,12 @@ import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.funds.api.WithdrawalSuspendOps;
+import app.crm.funds.api.ReversalSuspendOps;
 import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import app.crm.payment.api.TopUpPayout;
+import app.crm.recon.api.ReconDiffs;
 import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -56,7 +58,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 钱只经 {@link WalletOps}；出金单的锁只经 {@link WithdrawalRepo#lockForUpdate(long)}，锁顺序是钱包行 → 出金单 → 审批单。
  */
 @Service
-public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalPayoutApply, WithdrawalSuspendOps {
+public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalPayoutApply, WithdrawalSuspendOps, ReversalSuspendOps {
   private static final Logger log = LoggerFactory.getLogger(WithdrawalPayoutService.class);
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
@@ -362,6 +364,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   /** 回调冲正专用：钱包已锁，先审批单（PENDING）再待付款原因（WAIT_PAYMENT），不锁出金单。 */
+  @Override
   public int addReversalForCustomer(long customerId) {
     requireTx();
     customers.lockForUpdate(customerId);
@@ -458,6 +461,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         }
         if (walletState.debt().signum() > 0) {
           addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
+          return false;
+        }
+        if (hasUnresolvedReversal(row.customerId())) {
+          addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
           return false;
         }
         funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "挂起解除，同一单号自动再发");
@@ -710,6 +717,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         payoutNo, attempt, ClockConfig.utc(clock), state, ClockConfig.utc(clock), id));
   }
 
+  /** Q-D4：这个客户还有没扣回完的 TopUP 冲正差异；有就挂 REVERSAL、先不发。 */
+  private boolean hasUnresolvedReversal(long customerId) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>?",
+        Long.class, customerId, ReconDiffs.TOPUP_REVERSED, ReconDiffs.DONE);
+    return n != null && n > 0;
+  }
+
   private void markWaitingPayment(long id, int attempt, String reason) {
     try {
       WithdrawalRepo.Row peek = repo.byId(id);
@@ -727,6 +741,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         }
         if (walletState.debt().signum() > 0) {
           addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
+        }
+        if (hasUnresolvedReversal(row.customerId())) {
+          addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
         }
       });
     } catch (RuntimeException e) {
