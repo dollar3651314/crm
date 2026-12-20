@@ -11,6 +11,7 @@ import { useNarrow } from '../hooks';
 import { Kpis } from '../components/ListBits';
 import { NoPermission } from './StaffPage';
 import { KycRejectModal, KycReviewBlock, type KycReviewData } from './kyc/KycReview';
+import { RebateReviewBlock } from './PlansPage';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
 export const APPROVAL_VIEW_PERM = 'SP-01';
@@ -713,6 +714,7 @@ export function ApprovalDetailPage() {
           </Descriptions>
           {d.type === 'KYC' && d.refId && <KycReviewBlock reload={kycKey} refId={d.refId} onData={setKyc} />}
           {d.type === 'WITHDRAW' && d.refId && <WithdrawalReviewBlock refId={d.refId} />}
+          {d.type.startsWith('RB_') && <RebateReviewBlock no={d.no} />}
           {d.suspends.length > 0 && (
             <Alert
               type="warning"

@@ -352,3 +352,10 @@ tr.click,.dl-card.click{cursor:pointer}
 .red{color:var(--danger)}
 tr.row-overdue>td{background:color-mix(in srgb,var(--danger) 8%,transparent)}
 td .row-actions{margin-top:0}
+/* 返佣方案（第 5 批 B5-1）：每条链一张表；超上限 / 只填一部分的行标红；复核页改前改后两栏，窄屏一栏 */
+.chain-box{border:1px solid var(--hair);border-radius:8px;padding:10px 12px;margin:10px 0;overflow-x:auto}
+.chain-box > b{display:block;margin-bottom:6px;overflow-wrap:anywhere}
+.row-danger > td{background:color-mix(in srgb, var(--danger) 10%, transparent) !important}
+.text-danger{color:var(--danger)}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:860px){.grid-2{grid-template-columns:1fr}}

@@ -181,8 +181,13 @@ public class MtSyncService implements MtSync {
     List<MtDirectory.Symbol> symbols = dir.symbols();
     for (MtDirectory.Symbol s : symbols) {
       jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?,?,?,?,?)"
-          + " ON DUPLICATE KEY UPDATE description=VALUES(description), path=VALUES(path), digits=VALUES(digits), synced_at=VALUES(synced_at)",
+          + " ON DUPLICATE KEY UPDATE description=VALUES(description), path=VALUES(path), digits=VALUES(digits), synced_at=VALUES(synced_at), deleted_at=NULL",
           s.symbol(), s.description(), s.path(), s.digits(), now);
+    }
+    // R-08-09、AC-08-53（第 5 批 B5-1）：这一轮 MT5 没给的品种标"已删除"（方案里配过它的格子显示"失效"、新建格子不能选）；再出现时上面清掉。
+    // MT5 一个品种都没给（多半是取数出错）时不标，免得把全部品种标成已删除
+    if (!symbols.isEmpty()) {
+      jdbc.update("UPDATE mt_symbol SET deleted_at = ? WHERE deleted_at IS NULL AND synced_at < ?", now, now);
     }
     List<MtDirectory.Account> accounts = dir.accounts();
     // 🟡8：受管的 = 在我方账号类型的组里，或者已经在 mt_account 里（被 MT5 后台挪到别的组的老账号照样比对，组变化要报出来）
