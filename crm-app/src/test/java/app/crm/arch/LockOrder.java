@@ -179,6 +179,17 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // 第 5 批 B5-1 派工前登记（Amos 2026-12-20 定 Q1 A：客户行 → IB 节点（顶级先、按 id）→ 在审登记 → 版本 → 日闸 → 资金单 → …；
+      // 技术方案 06-返佣引擎-1.md 6.6 第 31～32 行"先锁顶级 IB 行、锁住后再确认"）。ib_node 分「顶级」「其余」两层，靠 SITES 按方法分（规则 3）：
+      // 先按 id 从小到大 FOR UPDATE 锁顶级 IB 行，再 FOR SHARE 读往上每一级重查（契约 H 规矩第 7 条写死的两个方法名）。
+      // 只登 B5-1 用到的层（日闸等第 5 批别的块派工前再登，"一块一个登记分支"，任务书 -2 第二节）
+      new Level("IB 节点（顶级）", Set.of("ib_node")),
+      new Level("IB 节点（其余）", Set.of("ib_node")),
+      // 在审登记：契约 H 发起时 / 批准时的加锁读（任务书 -3 B5-1 写死的表名 review_scope）
+      new Level("在审登记", Set.of("review_scope")),
+      // 版本：B5-1 的方案、方案版本、格子、链路额度版本 / 人员快照 / 额度、方案绑定段（任务书 -3 B5-1 写死的表名；技术方案 3.11）。
+      // 同一层里先锁哪张表静态不查，靠审查；要分先后或别的层，写进"需我方登记"
+      new Level("版本", Set.of("rebate_plan", "plan_version", "plan_rule", "chain_quota_version", "chain_quota_member", "chain_quota", "ib_plan_binding")),
       // 第 3 批 B3-5 派工前登记：划转 / 互转的资金单（技术方案 4.2 第 1 条"原子认领：fund_tx 在一个事务里 SELECT … FOR UPDATE"、4.1 末尾"处理回包时先锁单、看当前状态"）
       // 排在钱包之前：认领 / 处理结果都是"先锁单看状态 → 再调 WalletOps（freeze / settleFrozen / unfreeze / credit）"，而 WalletOps 每个函数自己锁钱包行
       // （契约 A 第 2 条，接口不能改），钱包排在前面就只能"锁钱包 → 锁单 → 再锁钱包"，同一事务重锁低层会被规则 1 报。
@@ -203,21 +214,24 @@ final class LockOrder {
       new Level("MT5 登录号池", Set.of("mt_login_pool")));
 
   /** 同表多层的加锁点：方法（类的二进制名#方法名）→ 层名 */
-  static final Map<String, String> SITES = Map.of(
-      "app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins", "超管集合",
-      "app.crm.admin.auth.StaffAuthRepo#lockSuperAdminRows", "超管集合",
-      "app.crm.admin.auth.StaffAuthRepo#byIdForUpdate", "员工行",
-      "app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行",
+  static final Map<String, String> SITES = Map.ofEntries(
+      Map.entry("app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins", "超管集合"),
+      Map.entry("app.crm.admin.auth.StaffAuthRepo#lockSuperAdminRows", "超管集合"),
+      Map.entry("app.crm.admin.auth.StaffAuthRepo#byIdForUpdate", "员工行"),
+      Map.entry("app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行"),
       // fund_tx 有「资金单」「出金单」两层以后（第 4 批 Q1 A），第 3 批划转 / 互转锁 fund_tx 的三处登记「资金单」，顺序和以前一样（资金单 → 钱包）
-      "app.crm.funds.transfer.TransferService#claim", "资金单",
-      "app.crm.funds.transfer.TransferService#lock", "资金单",
-      "app.crm.funds.transfer.AccountTransferService#lock", "资金单",
+      Map.entry("app.crm.funds.transfer.TransferService#claim", "资金单"),
+      Map.entry("app.crm.funds.transfer.TransferService#lock", "资金单"),
+      Map.entry("app.crm.funds.transfer.AccountTransferService#lock", "资金单"),
       // 第 4 批派工前登记（不合并的登记分支；方法名照第 4 批任务书（三）B4-1 写死的）：出金锁出金单只经这一个方法，在钱包之后（Q1 A）。
       // 外包实现之前这个方法不存在，规则 6 会报"没有对应的加锁读"，所以不进 staging
-      "app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "出金单",
+      Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "出金单"),
       // 第 4 批 B4-6 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：风控加限制、入金冲正按客户挂起时，
       // 锁这个客户待审批 / 待付款的出金单（ORDER BY f.id 从小到大、FOR UPDATE OF f），在钱包之后（技术方案 5.5 续第 32～36 行；Amos 2026-12-20 Q-D3 A）
-      "app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单");
+      Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单"),
+      // 第 5 批 B5-1 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：契约 H 规矩第 7 条写死的方法名（Q1 A）
+      Map.entry("app.crm.ib.internal.IbTreeRepo#lockTops", "IB 节点（顶级）"),
+      Map.entry("app.crm.ib.internal.IbTreeRepo#lockNodes", "IB 节点（其余）"));
 
   /**
    * 同一事务里可以"再锁一次已经锁过的层"的加锁点：方法（类的二进制名#方法名）→ 层名（Amos 2026-12-18 定第 4 批 Q1 A：锁顺序检查放过"同一行重锁"）。
