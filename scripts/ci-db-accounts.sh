@@ -3,7 +3,8 @@
 #   迁移账号 crm_migrate：测试库全部权限 + GRANT OPTION（Flyway 建表、建触发器，迁移跑完给运行账号按表授权）
 #   运行账号 crm_app：一开始没有任何权限（迁移跑完由 crm-app 按表授权；启动时 RuntimePrivilegeCheck 查权限不许多给）
 #   测试专用：迁移账号另给 performance_schema.data_lock_waits 的 SELECT，并发测试（StaffConcurrencyTest）用它看两个请求是不是都在等锁
-#   （PR #13 测试审查 🟡4）；只在 CI 和本机测试库这样建，服务器上的初始化脚本不给
+#   （PR #13 测试审查 🟡4）；第 4 批契约 D 要按表名看谁在等锁，再给 performance_schema.data_locks 的 SELECT（同样只读、只看锁）；
+#   只在 CI 和本机测试库这样建，服务器上的初始化脚本不给
 # 另外打开 log_bin_trust_function_creators（服务容器不能加启动参数；原因见 deploy/compose.yml 里 mysql 的说明）。
 # 用法：CRM_DB_PASSWORD=… CRM_DB_MIGRATE_PASSWORD=… scripts/ci-db-accounts.sh <mysql 容器> <库名>
 # 密码只许字母和数字（CI 里每次随机生成）。
@@ -20,6 +21,7 @@ CREATE USER IF NOT EXISTS 'crm_migrate'@'%' IDENTIFIED BY '$CRM_DB_MIGRATE_PASSW
 ALTER USER 'crm_migrate'@'%' IDENTIFIED BY '$CRM_DB_MIGRATE_PASSWORD';
 GRANT ALL PRIVILEGES ON \`$db\`.* TO 'crm_migrate'@'%' WITH GRANT OPTION;
 GRANT SELECT ON performance_schema.data_lock_waits TO 'crm_migrate'@'%';
+GRANT SELECT ON performance_schema.data_locks TO 'crm_migrate'@'%';
 CREATE USER IF NOT EXISTS 'crm_app'@'%' IDENTIFIED BY '$CRM_DB_PASSWORD';
 ALTER USER 'crm_app'@'%' IDENTIFIED BY '$CRM_DB_PASSWORD';
 SET GLOBAL log_bin_trust_function_creators = 1;
