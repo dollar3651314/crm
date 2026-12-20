@@ -57,20 +57,31 @@ abstract class RebateTestSupport {
   void dropMtRows() {
     for (String g : myGroups) jdbc.update("DELETE FROM mt_group WHERE name = ?", g);
     for (String s : mySymbols) jdbc.update("DELETE FROM mt_symbol WHERE symbol = ?", s);
-    for (String s : undelete) jdbc.update("UPDATE mt_symbol SET deleted_at = COALESCE(deleted_at, synced_at) WHERE symbol = ?", s);
+    for (int i = restore.size() - 1; i >= 0; i--) {
+      Map<String, Object> o = restore.get(i);
+      jdbc.update("UPDATE mt_symbol SET path = ?, deleted_at = ? WHERE symbol = ?", o.get("path"), o.get("deleted_at"), o.get("symbol"));
+    }
+    restore.clear();
     myGroups.clear();
-    undelete.clear();
     mySymbols.clear();
   }
 
-  /** 产品没有才插，记下是自己插的；已有但标了已删的（别处留下的）先清掉、用完还原 */
-  final List<String> undelete = new ArrayList<>();
+  /** 别处已有的产品（MtSyncDbTest 等同步会改它的路径、标已删）：用例里临时改成要的样子，用完还原 */
+  final List<Map<String, Object>> restore = new ArrayList<>();
 
+  /** 产品没有就插（记下，用完删）；已有就临时改成这个路径、没删（记下原样，用完还原） */
   void ensureSymbol(String symbol, String path, int digits) {
     int n = jdbc.update("INSERT IGNORE INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?, ?, ?, ?, ?)", symbol, symbol, path, digits,
         LocalDateTime.of(2026, 12, 1, 0, 0));
-    if (n == 1) mySymbols.add(symbol);
-    else if (jdbc.update("UPDATE mt_symbol SET deleted_at = NULL WHERE symbol = ? AND deleted_at IS NOT NULL", symbol) == 1) undelete.add(symbol);
+    if (n == 1) {
+      mySymbols.add(symbol);
+      return;
+    }
+    Map<String, Object> old = jdbc.queryForMap("SELECT symbol, path, deleted_at FROM mt_symbol WHERE symbol = ?", symbol);
+    if (!path.equals(old.get("path")) || old.get("deleted_at") != null) {
+      restore.add(old);
+      jdbc.update("UPDATE mt_symbol SET path = ?, deleted_at = NULL WHERE symbol = ?", path, symbol);
+    }
   }
 
   <T> T tx(Supplier<T> body) {

@@ -42,8 +42,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p><b>发起事务的顺序</b>（锁顺序 客户行 → IB 节点（顶级）→ IB 节点（其余）→ 在审登记 → 版本 → … → 审批单；LockOrder 规则 8 / 9）：
  * 事务外先普通读算好范围和校验（给用户的出错提示）；进事务后第一件事是 {@link ReviewScopeOps#register}（锁顶级、判冲突、登记），
- * 再锁方案行（{@link PlanRepo#lockPlan}），之后才普通读——快照晚于加锁，读到的是最新的；用这份重算范围，和事务外算的不一样 →
- * 409 {@link ReviewScopeOps#STRUCTURE_BUSY}（整个事务回滚，页面提示稍后再试）。审批单号在事务外取（项目地图第 33 条）。
+ * 再锁方案行（{@link PlanRepo#lockPlan}），之后普通读重算范围，和事务外算的不一样 → 409 {@link ReviewScopeOps#STRUCTURE_BUSY}（整个事务回滚，页面提示稍后再试）。
+ * <b>注意快照并不晚于加锁</b>：RR 下事务的快照在第一句普通读时定；register 里锁顶级那句 {@code FOR UPDATE OF t} 的 CTE 部分（往上找顶级）是普通读，
+ * 在等锁之前就把快照定了，所以锁住之后的普通读可能看不到等锁期间别人提交的改动（RR 快照早于加锁，同类第 3 次，项目索引问题索引）。
+ * 事务里这份重算只能尽早发现变化；真正兜底的是：唯一键（同一方案 / 同一条链同时一个待复核版本）、带条件的更新（{@code submitDraft} 只改草稿）、
+ * 在审登记的加锁读判冲突，以及复核通过时锁住后按加锁读到的结构重算（{@link RebateReview}）。审批单号在事务外取（项目地图第 33 条）。
  */
 @Service
 public class RebateService {

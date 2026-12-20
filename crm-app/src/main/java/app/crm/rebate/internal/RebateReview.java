@@ -32,7 +32,7 @@ import tools.jackson.databind.JsonNode;
  * 三种复核（RB_PLAN 方案版本、RB_QUOTA 链路额度、RB_APPLY 应用到 IB / 更换方案）的审批处理器共用的逻辑。
  *
  * <p><b>审批事务</b>：审批中心锁审批单之前调 {@link #lock}（lockSubject）。这里只做加锁读（LockOrder 规则 10）：
- * 在审登记 {@link ReviewScopeOps#lock}（顶级 → 其余 IB 节点 → 在审登记）→ 版本层（plan_version → ib_plan_binding → chain_quota_version）。
+ * 在审登记 {@link ReviewScopeOps#lock}（顶级 → 其余 IB 节点 → 在审登记）→ 版本层（rebate_plan → plan_version → ib_plan_binding → chain_quota_version）。
  * 审批中心在锁之前已普通读过审批单（快照早定了），所以 {@link #approve} 只用锁住时读到的这一份（{@link Subject}），不再普通读树和版本表（规则 8）；
  * 审批单的 payload（方案编号、顶级 IB、链底）发起后不变，直接用。
  * 生效时刻只经 {@link EffectiveTime#forReview()}（本类不取时钟，EffectiveTimeOnlyTest）。通知在提交后另发（{@link RebateNotices}）。
@@ -90,6 +90,8 @@ public class RebateReview {
     Payload p = Payload.of(a);
     Held held = scopes.lock(new Order(a.type(), a.no()));
     Map<Long, Long> parents = trees.lockedParents();
+    // 版本层先锁方案行（和发起路径"方案行 → 版本表"同序；复核通过要改方案行、插绑定段 / 改链版本的外键会对它加共享锁）
+    repo.lockPlans(Set.of(p.planId()));
     List<Version> plans = repo.lockPlanVersions(a.no(), Set.of(p.planId()));
     List<Binding> bindings;
     Collection<Long> bottoms;

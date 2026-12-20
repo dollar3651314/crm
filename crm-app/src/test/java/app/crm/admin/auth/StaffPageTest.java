@@ -511,11 +511,23 @@ class StaffPageTest extends AdminTestSupport {
     staffService.restore(ctx, saBack, "回来上班", true);
     assertThat(jdbc.queryForObject("SELECT status FROM staff WHERE id = ?", String.class, saBack)).isEqualTo("ACTIVE");
     // ④ 以后加"恢复"接口必须走 restore：生产代码里把员工改成在职的 SQL 只有 activate、restore 两处
+    // 只认改 staff 表的（第 5 批 B5-1 PR #90 审查：以前按全仓找任何表的 status = 'ACTIVE'，方案版本、链路额度版本也被算进来）；
+    // 先把 Java 里 "..." + "..." 拼接的字符串接起来，再在同一句 SQL 里找 UPDATE staff … SET / , [别名.]status = 'ACTIVE'
+    Pattern staffActive = Pattern.compile("UPDATE\\s+staff\\b[^\";]*?(?:SET|,)\\s*(?:\\w+\\.)?status\\s*=\\s*'ACTIVE'", Pattern.CASE_INSENSITIVE);
+    // 反例：这些仍要算进来（红）；别的表不算
+    for (String bad : List.of("UPDATE staff SET status = 'ACTIVE' WHERE id = ?", "UPDATE staff s SET s.name = ?, s.status = 'ACTIVE' WHERE s.id = ?",
+        "update staff set failed_count = 0, status='ACTIVE' where id = ?")) {
+      assertThat(staffActive.matcher(bad).find()).as(bad).isTrue();
+    }
+    for (String ok : List.of("UPDATE plan_version SET status = 'ACTIVE' WHERE id = ?", "UPDATE staff_invite SET status = 'ACTIVE'",
+        "SELECT COUNT(*) FROM staff s WHERE s.status = 'ACTIVE'")) {
+      assertThat(staffActive.matcher(ok).find()).as(ok).isFalse();
+    }
     List<String> hits = new java.util.ArrayList<>();
     try (var files = java.nio.file.Files.walk(java.nio.file.Path.of("src/main/java"))) {
       for (var f : files.filter(x -> x.toString().endsWith(".java")).toList()) {
-        String src = java.nio.file.Files.readString(f);
-        var m = Pattern.compile("(SET|,)\\s*status\\s*=\\s*'ACTIVE'").matcher(src);
+        String src = java.nio.file.Files.readString(f).replaceAll("\"\\s*\\+\\s*\"", "");
+        var m = staffActive.matcher(src);
         while (m.find()) hits.add(f.getFileName().toString());
       }
     }
