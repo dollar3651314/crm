@@ -30,6 +30,9 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Service
 public class ApprovalAdminService implements ApprovalDecisions {
+  /** "通过"的事务超时（秒）：技术方案 10.5 第 4 条"事务超时设 30 秒"（B145）；和 {@code EffectiveTime.MAX_HOLD} 同一个数 */
+  public static final int APPROVE_TX_TIMEOUT_SECONDS = 30;
+
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ApprovalAdminService.class);
   /** 批量领取里某一张碰上数据库忙（等锁超时、死锁、查询超时）时的原因码：这一张没领，可以再试 */
@@ -140,8 +143,12 @@ public class ApprovalAdminService implements ApprovalDecisions {
     center.release(lockReviewer(ctx), id);
   }
 
-  /** 通过：领取已过期时 ApprovalCenter 放回待领取再抛 ClaimExpiredException，这一步要提交（noRollbackFor） */
-  @Transactional(noRollbackFor = ClaimExpiredException.class)
+  /**
+   * 通过：领取已过期时 ApprovalCenter 放回待领取再抛 ClaimExpiredException，这一步要提交（noRollbackFor）。
+   * 事务超时 30 秒（技术方案 10.5 第 4 条前半句，B145）：通过会产生生效时刻（返佣方案复核等，{@code EffectiveTime}），从取 s 到提交不能超过 30 秒；
+   * Spring 的超时只在执行语句时查（JdbcTemplate 把剩余秒数设成语句超时），提交前那一下由 {@code EffectiveTime} 登记的提交前回调再查（后半句，不动）。
+   */
+  @Transactional(timeout = APPROVE_TX_TIMEOUT_SECONDS, noRollbackFor = ClaimExpiredException.class)
   public void approve(AdminContext ctx, long id) {
     center.approve(lockReviewer(ctx), id);
   }
