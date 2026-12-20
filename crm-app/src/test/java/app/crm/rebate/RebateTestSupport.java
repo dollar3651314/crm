@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -46,6 +47,25 @@ abstract class RebateTestSupport {
     // 生效时刻按最近一条时钟取样算偏差：清掉别的用例留下的，偏差 = 0
     jdbc.update("DELETE FROM clock_sample");
     clock.set(Instant.parse("2026-12-09T08:00:00Z"));
+  }
+
+  /** 本用例插进 mt_group、mt_symbol 的行：用完删掉（MtSyncDbTest 数这两张表的总行数，留下会让它红；PR #90 第一次 CI） */
+  final List<String> myGroups = new ArrayList<>();
+  final List<String> mySymbols = new ArrayList<>();
+
+  @AfterEach
+  void dropMtRows() {
+    for (String g : myGroups) jdbc.update("DELETE FROM mt_group WHERE name = ?", g);
+    for (String s : mySymbols) jdbc.update("DELETE FROM mt_symbol WHERE symbol = ?", s);
+    myGroups.clear();
+    mySymbols.clear();
+  }
+
+  /** 产品没有才插，记下是自己插的；已有（别处留下的）就不动 */
+  void ensureSymbol(String symbol, String path, int digits) {
+    int n = jdbc.update("INSERT IGNORE INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES (?, ?, ?, ?, ?)", symbol, symbol, path, digits,
+        LocalDateTime.of(2026, 12, 1, 0, 0));
+    if (n == 1) mySymbols.add(symbol);
   }
 
   <T> T tx(Supplier<T> body) {
@@ -116,10 +136,9 @@ abstract class RebateTestSupport {
 
     World() {
       jdbc.update("INSERT INTO mt_group (name, currency, synced_at) VALUES (?, 'USD', ?)", group, LocalDateTime.of(2026, 12, 1, 0, 0));
-      jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES ('EURUSD', 'EURUSD', 'Forex\\\\EURUSD', 5, ?)"
-          + " ON DUPLICATE KEY UPDATE path = VALUES(path), deleted_at = NULL", LocalDateTime.of(2026, 12, 1, 0, 0));
-      jdbc.update("INSERT INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES ('XAUUSD', 'XAUUSD', 'Metals\\\\XAUUSD', 2, ?)"
-          + " ON DUPLICATE KEY UPDATE path = VALUES(path), deleted_at = NULL", LocalDateTime.of(2026, 12, 1, 0, 0));
+      myGroups.add(group);
+      ensureSymbol("EURUSD", "Forex\\EURUSD", 5);
+      ensureSymbol("XAUUSD", "Metals\\XAUUSD", 2);
     }
 
     String name(String base) {
