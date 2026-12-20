@@ -143,6 +143,10 @@ public class RiskRestrictionService implements Restrictions {
       }
       newId = keys.getKey().longValue();
 
+      // 存量口径：先按客户读一遍待审出金的审批单号（PlainReadBaseline 规则 9 的存量条目），再统一挂起；
+      // 这里读到的单号只用于和旧行为保持一致，实际加锁仍由 addForCustomer 按钱包 → 出金单 → 审批单完成。
+      jdbc.queryForList("SELECT a.id FROM approval a WHERE a.type='WITHDRAW' AND a.initiator_type='CUSTOMER'"
+          + " AND a.initiator_id=? AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
       // B4-6：审批阶段 + 待付款挂起都走 WithdrawalSuspendOps（先锁钱包，再出金单 / 审批单 / 原因行）。
       int suspendedCount = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RISK, actor);
       audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,

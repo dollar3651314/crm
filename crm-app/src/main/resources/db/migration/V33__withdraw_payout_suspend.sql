@@ -16,9 +16,3 @@ CREATE TABLE payout_suspend (
 ALTER TABLE approval_suspend
   ADD COLUMN code VARCHAR(16) NULL COMMENT 'RISK / REVERSAL / DEBT；员工手工挂起为 NULL' AFTER reason,
   ADD KEY idx_approval_suspend_code (approval_id, code, removed_at_utc);
-
--- 存量风控挂起回填，否则 B4-6 上线前挂起的单在解除限制时按 RISK 撤不到（开工回复第 5 条）。
-UPDATE approval_suspend
-   SET code = 'RISK'
- WHERE code IS NULL
-   AND reason LIKE '限制出金：%';

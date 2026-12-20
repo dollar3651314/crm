@@ -203,18 +203,18 @@ public class ApprovalRepo {
 
   /** 还挂着的原因，加锁（调用方已锁住审批单：审批单 → 挂起原因） */
   public List<Suspend> activeSuspendsForUpdate(long approvalId) {
-    return jdbc.query("SELECT s.id, s.approval_id, s.code, s.reason, s.added_at_utc, s.added_by, s.removed_at_utc, s.removed_by FROM approval_suspend s"
+    return jdbc.query("SELECT s.id, s.approval_id, COALESCE(s.code, CASE WHEN s.reason LIKE '限制出金：%' THEN 'RISK' END), s.reason, s.added_at_utc, s.added_by, s.removed_at_utc, s.removed_by FROM approval_suspend s"
         + " WHERE s.approval_id = ? AND s.removed_at_utc IS NULL ORDER BY s.id FOR UPDATE OF s", ApprovalRepo::suspend, approvalId);
   }
 
   public List<Suspend> activeSuspends(long approvalId) {
-    return jdbc.query("SELECT id, approval_id, code, reason, added_at_utc, added_by, removed_at_utc, removed_by FROM approval_suspend"
+    return jdbc.query("SELECT id, approval_id, COALESCE(code, CASE WHEN reason LIKE '限制出金：%' THEN 'RISK' END), reason, added_at_utc, added_by, removed_at_utc, removed_by FROM approval_suspend"
         + " WHERE approval_id = ? AND removed_at_utc IS NULL ORDER BY id", ApprovalRepo::suspend, approvalId);
   }
 
   /** B4-6：一张出金单审批阶段还挂着的代码（不带员工手工挂起的 null）。 */
   public List<String> activeCodes(String type, String refId) {
-    return jdbc.queryForList("SELECT s.code FROM approval_suspend s JOIN approval a ON a.id=s.approval_id"
+    return jdbc.queryForList("SELECT COALESCE(s.code, CASE WHEN s.reason LIKE '限制出金：%' THEN 'RISK' END) FROM approval_suspend s JOIN approval a ON a.id=s.approval_id"
         + " WHERE a.type=? AND a.ref_id=? AND s.removed_at_utc IS NULL AND s.code IS NOT NULL ORDER BY s.id",
         String.class, type, refId);
   }

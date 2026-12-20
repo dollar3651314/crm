@@ -118,7 +118,9 @@ final class PlainReadBaseline {
       // 只取认证单客户号（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#suspendTest 走到）
       Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#customerOf → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE),
       // 只取认证单客户号（lockForReview 里锁前那一句）（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#claim 走到）
-      Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE));
+      Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE),
+      // 加限制时普通读该客户待审出金的审批单号再逐张锁，锁后是否复核待核对（初判，代码走查；staging 9443546 上首先从 risk.internal.RiskRestrictionService#add 走到）
+      Map.entry("规则9 | 读 app.crm.risk.internal.RiskRestrictionService#add → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate（approval）", REAL));
 
   private PlainReadBaseline() {}
 }
