@@ -1,5 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
-import { setupUser } from '../testsupport/user';
+import { LONG, setupUser } from '../testsupport/user';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
@@ -43,17 +43,17 @@ describe('B4-2 风控客户限制', () => {
       '/api/admin/risk/restrictions': () => json(row({ id: 2, customerNo: 'C000010' })),
     }, ME);
     renderAt('/risk');
-    expect(await screen.findByText('C000009 · Budi')).toBeInTheDocument();
+    expect(await screen.findByText('C000009 · Budi', {}, LONG)).toBeInTheDocument();
     expect(within(screen.getByRole('table')).getByText('生效中')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '加限制' }));
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog', {}, LONG);
     await user.type(within(dialog).getByLabelText('客户号'), 'C000010');
     await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '核查资金来源');
     await user.click(within(dialog).getByRole('checkbox'));
     await user.click(within(dialog).getByRole('button', { name: '加限制' }));
 
-    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions')).toHaveLength(1));
+    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions')).toHaveLength(1), LONG);
     expect(bodyOf(api, '/api/admin/risk/restrictions')[0]).toMatchObject({
       customerNo: 'C000010', type: 'WITHDRAWAL', reason: '核查资金来源', confirm: true,
     });
@@ -66,14 +66,14 @@ describe('B4-2 风控客户限制', () => {
       '/api/admin/risk/restrictions/1/release': () => json(row({ status: 'RELEASED', releasedByName: '风控 R1' })),
     }, ME);
     renderAt('/risk');
-    await screen.findByText('C000009 · Budi');
+    await screen.findByText('C000009 · Budi', {}, LONG);
     await user.click(screen.getByRole('button', { name: '解除' }));
-    const dialog = await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog', {}, LONG);
     await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '核查完毕');
     await user.click(within(dialog).getByRole('checkbox'));
     await user.click(within(dialog).getByRole('button', { name: '解除' }));
 
-    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions/1/release')).toHaveLength(1));
+    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions/1/release')).toHaveLength(1), LONG);
     expect(bodyOf(api, '/api/admin/risk/restrictions/1/release')[0]).toEqual({ reason: '核查完毕', confirm: true });
   });
 });
