@@ -19,7 +19,6 @@ import org.springframework.test.context.ActiveProfiles;
 /** 第 4 批 B4-1 的 AC 用例（契约 C 之外的验收点）：审批类型、两位小数、门户提交 → 审批 → 回调 → 通知。 */
 @SpringBootTest(properties = {
     "crm.withdraw.payout-query-ms=3600000", "crm.withdraw.payout-query-initial-delay-ms=3600000",
-    "crm.withdraw.payout-retry-ms=3600000", "crm.withdraw.payout-retry-initial-delay-ms=3600000",
     "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-withdrawal-b4"})
 @ActiveProfiles("test")
 @Import(WithdrawalPayoutContractSupport.Config.class)

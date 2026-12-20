@@ -20,7 +20,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 /** B4-5：TG-1 上线后的 24 小时门禁、按商户单号查回、409 重复单核对。 */
 @SpringBootTest(properties = {
     "crm.withdraw.payout-query-ms=3600000", "crm.withdraw.payout-query-initial-delay-ms=3600000",
-    "crm.withdraw.payout-retry-ms=3600000", "crm.withdraw.payout-retry-initial-delay-ms=3600000",
     "crm.payment.topup.tg1=true",
     "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-withdrawal-payout-tg1"})
 class WithdrawalPayoutTg1DbTest extends WithdrawalPayoutContractSupport {
