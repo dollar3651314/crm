@@ -24,7 +24,7 @@ public enum FundTxStatus {
   PAYOUT_UNKNOWN,
   /** 出金：审批驳回（钱已解冻） */
   REJECTED,
-  /** 出金：客户在待审批 / 审核中撤回（钱已解冻） */
+  /** 出金：客户在待审批 / 审核中 / 待付款挂起中撤回（钱已解冻） */
   WITHDRAWN,
   /** 状态不明（MT5 超时） */
   UNKNOWN,

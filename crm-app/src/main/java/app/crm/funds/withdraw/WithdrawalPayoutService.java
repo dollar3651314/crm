@@ -22,10 +22,13 @@ import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.funds.api.WithdrawalPayoutOps;
+import app.crm.funds.api.WithdrawalSuspendOps;
+import app.crm.funds.api.ReversalSuspendOps;
 import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import app.crm.payment.api.TopUpPayout;
+import app.crm.recon.api.ReconDiffs;
 import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -55,14 +58,16 @@ import tools.jackson.databind.json.JsonMapper;
  * 钱只经 {@link WalletOps}；出金单的锁只经 {@link WithdrawalRepo#lockForUpdate(long)}，锁顺序是钱包行 → 出金单 → 审批单。
  */
 @Service
-public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalPayoutApply {
+public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalPayoutApply, WithdrawalSuspendOps, ReversalSuspendOps {
   private static final Logger log = LoggerFactory.getLogger(WithdrawalPayoutService.class);
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final Paging.CursorCols CURSOR = new Paging.CursorCols("fund_tx", "f", "created_at", "id");
   private static final String WAIT_PAYMENT = "WAIT_PAYMENT";
+  private static final String WITHDRAWN = "WITHDRAWN";
   private static final String REFUNDED = "REFUNDED";
 
   private final WithdrawalRepo repo;
+  private final WithdrawalSuspendRepo suspendRepo;
   private final FundTxService funds;
   private final WalletOps wallet;
   private final Wallets wallets;
@@ -79,11 +84,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Audit audit;
   private final TransactionTemplate tx;
 
-  public WithdrawalPayoutService(WithdrawalRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets,
+  public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
       Audit audit, PlatformTransactionManager txm) {
     this.repo = repo;
+    this.suspendRepo = suspendRepo;
     this.funds = funds;
     this.wallet = wallet;
     this.wallets = wallets;
@@ -250,17 +256,253 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return changed;
   }
 
-  /** 定时重发：只处理 TopUP 明确没受理的待付款单；恢复后同一 merchant_ref，Idempotency-Key 用新次数。 */
+  /** 定时重发：转成 B4-6 的自动再发（同一单号、锁里重查、发前查限制和欠款）。 */
   public int retryWaiting() {
+    return resendRound();
+  }
+
+  // ------------------------------------------------------------------ 契约 D：挂起 / 欠款 / 撤回
+
+  private static String reasonText(String reason) {
+    return switch (reason == null ? "" : reason) {
+      case RISK -> "风控限制出金";
+      case REVERSAL -> "入金冲正";
+      case DEBT -> "客户有欠款";
+      default -> throw new BizException(400, "REASON_INVALID", "挂起原因只能是 RISK / REVERSAL / DEBT");
+    };
+  }
+
+  private static void requireTx() {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new org.springframework.transaction.IllegalTransactionStateException("出金挂起必须在调用方事务里调用");
+    }
+  }
+
+  @Override
+  public boolean add(long withdrawalId, String reason, Audit.Actor actor) {
+    requireTx();
+    String text = reasonText(reason);
+    WithdrawalRepo.Row peek = repo.byId(withdrawalId);
+    if (peek == null) return false;
+    if ("PENDING".equals(peek.status())) {
+      repo.lockWallet(peek.customerId(), Wallets.MAIN);
+      repo.lockForUpdate(withdrawalId);
+      return addApprovalReason(withdrawalId, reason, text, actor);
+    }
+    if (WAIT_PAYMENT.equals(peek.status())) {
+      repo.lockWallet(peek.customerId(), Wallets.MAIN);
+      WithdrawalRepo.Row row = repo.lockForUpdate(withdrawalId);
+      if (row == null || !WAIT_PAYMENT.equals(row.status())) return false;
+      return addPayoutReasonLocked(row, reason, text, actor);
+    }
+    return false;
+  }
+
+  @Override
+  public boolean remove(long withdrawalId, String reason, Audit.Actor actor) {
+    requireTx();
+    reasonText(reason);
+    WithdrawalRepo.Row peek = repo.byId(withdrawalId);
+    if (peek == null) return false;
+    if ("PENDING".equals(peek.status())) {
+      repo.lockWallet(peek.customerId(), Wallets.MAIN);
+      repo.lockForUpdate(withdrawalId);
+      return removeApprovalReason(withdrawalId, reason, actor);
+    }
+    if (WAIT_PAYMENT.equals(peek.status())) {
+      repo.lockWallet(peek.customerId(), Wallets.MAIN);
+      repo.lockForUpdate(withdrawalId);
+      return removePayoutReasonLocked(withdrawalId, reason, actor);
+    }
+    return false;
+  }
+
+  @Override
+  public int addForCustomer(long customerId, String reason, Audit.Actor actor) {
+    requireTx();
+    String text = reasonText(reason);
+    repo.lockWallet(customerId, Wallets.MAIN);
+    List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
+    int n = 0;
+    // 先审批单（审批层），再待付款原因（挂起原因层）；LockOrder 按源码顺序看。
+    for (WithdrawalRepo.Row row : open) {
+      if (!"PENDING".equals(row.status())) continue;
+      try {
+        if (addApprovalReason(row.id(), reason, text, actor)) n++;
+      } catch (BizException e) {
+        if (!"FINISHED".equals(e.code()) && !"WITHDRAWN".equals(e.code()) && !"STATE_CHANGED".equals(e.code())) throw e;
+      }
+    }
+    for (WithdrawalRepo.Row row : open) {
+      if (WAIT_PAYMENT.equals(row.status()) && addPayoutReasonLocked(row, reason, text, actor)) n++;
+    }
+    return n;
+  }
+
+  @Override
+  public int removeForCustomer(long customerId, String reason, Audit.Actor actor) {
+    requireTx();
+    reasonText(reason);
+    repo.lockWallet(customerId, Wallets.MAIN);
+    List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
+    int n = 0;
+    for (WithdrawalRepo.Row row : open) {
+      if ("PENDING".equals(row.status()) && removeApprovalReason(row.id(), reason, actor)) n++;
+    }
+    for (WithdrawalRepo.Row row : open) {
+      if (WAIT_PAYMENT.equals(row.status()) && removePayoutReasonLocked(row.id(), reason, actor)) n++;
+    }
+    return n;
+  }
+
+  private boolean addApprovalReason(long withdrawalId, String code, String text, Audit.Actor actor) {
+    return approvals.addSuspendForWithdrawal(withdrawalId, code, text, actor == null ? Audit.Actor.system() : actor);
+  }
+
+  private boolean removeApprovalReason(long withdrawalId, String code, Audit.Actor actor) {
+    return approvals.removeSuspendForWithdrawal(withdrawalId, code, actor == null ? Audit.Actor.system() : actor);
+  }
+
+  /** 回调冲正专用：钱包已锁，先审批单（PENDING）再待付款原因（WAIT_PAYMENT），不锁出金单。 */
+  @Override
+  public int addReversalForCustomer(long customerId) {
+    requireTx();
+    customers.lockForUpdate(customerId);
+    repo.lockWallet(customerId, Wallets.MAIN);
+    int n = 0;
+    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
+      if ("PENDING".equals(row.status()) && addApprovalReason(row.id(), REVERSAL, reasonText(REVERSAL), Audit.Actor.system())) n++;
+    }
+    LocalDateTime now = ClockConfig.utc(clock);
+    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
+      if (WAIT_PAYMENT.equals(row.status()) && suspendRepo.addReversalIfAbsent(row.id(), now)) n++;
+    }
+    return n;
+  }
+
+  /** Q-D5：钱包锁已拿到后，撤这个客户全部 REVERSAL（approval_suspend + payout_suspend），不锁 fund_tx。 */
+  public int clearReversalForCustomer(long customerId) {
+    requireTx();
+    repo.lockWallet(customerId, Wallets.MAIN);
+    int n = 0;
+    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
+      if ("PENDING".equals(row.status()) && removeApprovalReason(row.id(), REVERSAL, Audit.Actor.system())) n++;
+    }
+    n += suspendRepo.removeByCustomerReason(customerId, REVERSAL, ClockConfig.utc(clock));
+    return n;
+  }
+
+  @Override
+  public List<String> activeReasons(long withdrawalId) {
+    List<String> out = new ArrayList<>(suspendRepo.activeReasons(withdrawalId));
+    for (String code : approvals.activeCodesForWithdrawal(withdrawalId)) {
+      if (!out.contains(code)) out.add(code);
+    }
+    return out;
+  }
+
+  @Override
+  public WithdrawalPayoutOps.View withdrawByCustomer(long customerId, long withdrawalId, String ip) {
+    WithdrawalRepo.Row peek = repo.byId(withdrawalId);
+    if (peek == null || peek.customerId() != customerId) {
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "没有这笔出金");
+    }
+    if ("PENDING".equals(peek.status())) {
+      Audit.Actor actor = new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customerName(customerId));
+      approvals.withdrawByCustomer(WithdrawalApprovalHandler.TYPE, String.valueOf(withdrawalId), customerId, actor, ip);
+      return get(withdrawalId);
+    }
+    if (!WAIT_PAYMENT.equals(peek.status())) {
+      throw new BizException(409, STATE_CHANGED, "状态已变化，请刷新");
+    }
+    // AC-05-80：TG-1 上线后，撤回前按单号查一次 TopUP；查到已有付款就不让撤，冻结不动，转财务待办。
+    if (topUp.tg1Online()) {
+      TopUpPayout.PayoutResponse found = topUp.queryByMerchantRef(peek.txNo());
+      if (found.ok() && found.withdrawalNo() != null) {
+        markUnknown(withdrawalId, attempts(peek), "TG-1 查到 TopUP 已有付款，客户撤回被拒，转财务待办");
+        throw new BizException(409, STATE_CHANGED, "状态已变化，请刷新");
+      }
+    }
+    Audit.Actor actor = new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customerName(customerId));
+    tx.executeWithoutResult(s -> {
+      repo.lockWallet(customerId, Wallets.MAIN);
+      WithdrawalRepo.Row row = repo.lockForUpdate(withdrawalId);
+      if (row == null || row.customerId() != customerId) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "没有这笔出金");
+      if (!WAIT_PAYMENT.equals(row.status()) || suspendRepo.lockActive(withdrawalId).isEmpty()) {
+        throw new BizException(409, STATE_CHANGED, "状态已变化，请刷新");
+      }
+      wallet.unfreeze(customerId, Wallets.MAIN, row.amount(), withdrawalId);
+      funds.transition(withdrawalId, FundTxStatus.WITHDRAWN, actor, "客户撤回待付款挂起中的出金");
+      suspendRepo.removeAll(withdrawalId, ClockConfig.utc(clock));
+      audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(withdrawalId), "客户撤回出金",
+          Map.of("status", WAIT_PAYMENT), Map.of("status", WITHDRAWN, "amount", row.amount().setScale(2).toPlainString()),
+          null, ip, "待付款挂起中客户撤回", false));
+    });
+    return get(withdrawalId);
+  }
+
+  @Override
+  public int resendRound() {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("resendRound 不能在事务里调（要发 HTTP）");
+    }
     int sent = 0;
     for (Long id : repo.waitPaymentIds(200)) {
-      WithdrawalRepo.Row row = repo.byId(id);
-      if (row != null && WAIT_PAYMENT.equals(row.status())) {
+      WithdrawalRepo.Row peek = repo.byId(id);
+      if (peek == null || !WAIT_PAYMENT.equals(peek.status())) continue;
+      Boolean claimed = tx.execute(s -> {
+        WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
+        WithdrawalRepo.Row row = repo.lockForUpdate(id);
+        if (row == null || !WAIT_PAYMENT.equals(row.status())) return false;
+        if (!suspendRepo.lockActive(id).isEmpty()) return false;
+        if (!restrictions.canWithdraw(row.customerId())) {
+          addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
+          return false;
+        }
+        if (walletState.debt().signum() > 0) {
+          addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
+          return false;
+        }
+        if (hasUnresolvedReversal(row.customerId())) {
+          addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
+          return false;
+        }
+        funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "挂起解除，同一单号自动再发");
+        return true;
+      });
+      if (Boolean.TRUE.equals(claimed)) {
         sendPayout(id);
         sent++;
       }
     }
     return sent;
+  }
+
+  private boolean addPayoutReasonLocked(WithdrawalRepo.Row row, String reason, String text, Audit.Actor actor) {
+    List<WithdrawalSuspendRepo.Row> active = suspendRepo.lockActive(row.id());
+    if (!suspendRepo.add(row.id(), reason, ClockConfig.utc(clock), active)) return false;
+    audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
+        String.valueOf(row.id()), "出金挂起", Map.of("status", WAIT_PAYMENT),
+        Map.of("status", WAIT_PAYMENT, "reason", reason), null, null, text, false));
+    return true;
+  }
+
+  private boolean removePayoutReasonLocked(long withdrawalId, String reason, Audit.Actor actor) {
+    boolean removed = suspendRepo.remove(withdrawalId, reason, ClockConfig.utc(clock));
+    if (removed) {
+      audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
+          String.valueOf(withdrawalId), "出金解除挂起", Map.of("status", WAIT_PAYMENT),
+          Map.of("status", WAIT_PAYMENT, "reason", reason), null, null, null, false));
+    }
+    return removed;
+  }
+
+  private String customerName(long customerId) {
+    try {
+      return customers.get(customerId).name();
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /** 回调和查询的共同入口。返回 true = 这次推进了状态（用于查询计数）；幂等，重复调用不重复动钱。 */
@@ -373,6 +615,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     if (!"PENDING".equals(row.status())) throw new BizException(409, "WITHDRAWAL_STATE", "这张出金单不在待审批状态");
+    WalletOps.State walletState = repo.lockWallet(row.customerId(), Wallets.MAIN);
+    if (walletState.debt().signum() > 0) {
+      throw new BizException(409, "CUSTOMER_HAS_DEBT", "客户有欠款 " + money(walletState.debt()) + "，请先处理");
+    }
     funds.transition(id, FundTxStatus.PAYING, Audit.Actor.staff(reviewerId, reviewerName), "出金审批通过，发 TopUP");
     afterCommit(() -> sendPayout(id));
   }
@@ -414,12 +660,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private void sendPayout(long id) {
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null || row.payoutNo() != null) return;
-    if (!PAYING.equals(row.status()) && !WAIT_PAYMENT.equals(row.status())) return;
-    if (WAIT_PAYMENT.equals(row.status())) {
-      int claimed = jdbc.update("UPDATE fund_tx SET status='PAYING', updated_at=? WHERE id=? AND type='WITHDRAW'"
-          + " AND status='WAIT_PAYMENT' AND payout_no IS NULL", ClockConfig.utc(clock), id);
-      if (claimed == 0) return;
-    }
+    // 认领已经挪到 resendRound / approved 的加锁事务里；这里只发 HTTP。
+    if (!PAYING.equals(row.status())) return;
     int attempt = attempts(row) + 1;
     TopUpPayout.PayoutResponse r;
     try {
@@ -475,14 +717,34 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         payoutNo, attempt, ClockConfig.utc(clock), state, ClockConfig.utc(clock), id));
   }
 
+  /** Q-D4：这个客户还有没扣回完的 TopUP 冲正差异；有就挂 REVERSAL、先不发。 */
+  private boolean hasUnresolvedReversal(long customerId) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>?",
+        Long.class, customerId, ReconDiffs.TOPUP_REVERSED, ReconDiffs.DONE);
+    return n != null && n > 0;
+  }
+
   private void markWaitingPayment(long id, int attempt, String reason) {
     try {
+      WithdrawalRepo.Row peek = repo.byId(id);
+      if (peek == null) return;
       tx.executeWithoutResult(s -> {
+        WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
         WithdrawalRepo.Row row = repo.byId(id);
         if (row == null) return;
         funds.transition(id, FundTxStatus.WAIT_PAYMENT, Audit.Actor.system(), "TopUP 未受理，待恢复后重发");
         jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, payout_state='WAIT_PAYMENT', reason=?, updated_at=?"
             + " WHERE id=? AND type='WITHDRAW'", attempt, ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id);
+        // Q-D4：付款中被挡回成待付款时，风控 / 冲正 / 欠款还在就补挂，别等下一轮盲目重发。
+        if (!restrictions.canWithdraw(row.customerId())) {
+          addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
+        }
+        if (walletState.debt().signum() > 0) {
+          addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
+        }
+        if (hasUnresolvedReversal(row.customerId())) {
+          addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
+        }
       });
     } catch (RuntimeException e) {
       log.error("出金 {} 记待付款失败", id, e);
@@ -766,7 +1028,11 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     List<Object> pageArgs = new ArrayList<>(args);
     String keyset = p.keyset(CURSOR, false, pageArgs);
     pageArgs.add(p.fetch());
-    List<Map<String, Object>> items = jdbc.query("SELECT f.*, c.customer_no, c.name AS customer_name FROM fund_tx f"
+    List<Map<String, Object>> items = jdbc.query("SELECT f.*, c.customer_no, c.name AS customer_name,"
+        + " (SELECT COUNT(*) FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL) AS payout_suspends,"
+        + " (SELECT COUNT(*) FROM approval_suspend s JOIN approval a ON a.id=s.approval_id WHERE a.type='WITHDRAW'"
+        + "  AND a.ref_id=CAST(f.id AS CHAR) AND s.removed_at_utc IS NULL AND s.code IS NOT NULL) AS approval_suspends"
+        + " FROM fund_tx f"
         + " JOIN customer c ON c.id=f.customer_id WHERE f.type='WITHDRAW' AND " + where + keyset
         + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -785,6 +1051,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           m.put("requestId", rs.getString("request_id"));
           m.put("createdAt", rs.getObject("created_at", LocalDateTime.class));
           m.put("sentAt", rs.getObject("sent_at_utc", LocalDateTime.class));
+          long ps = rs.getLong("payout_suspends");
+          long as = rs.getLong("approval_suspends");
+          m.put("suspended", ps + as > 0);
+          m.put("suspendReasons", ps + as > 0 ? "SUSPENDED" : null);
           m.put("_at", rs.getObject("created_at", LocalDateTime.class));
           return m;
         }, pageArgs.toArray());
@@ -821,6 +1091,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     out.put("customer", customers.get(row.customerId()));
     out.put("riskHints", List.of("首次出金", "新地址", "大额", "有欠款", "地址与历史不同"));
+    out.put("suspendReasons", activeReasons(id));
     RefundInfo refund = refundInfo(row);
     out.put("refundable", refund.ok());
     out.put("refundBlockedReason", refund.reason());

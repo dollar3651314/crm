@@ -1431,6 +1431,8 @@
       "REJECTED_UNCONFIRMED": "拒绝未确认"
     },
     "wdMismatch": "查回金额/地址/链对不上，禁止退回",
+    "wdSuspended": "挂起中",
+    "wdSuspendedReasons": "挂起：{{reasons}}",
     "wdRefund": "退回钱包",
     "wdRefundReason": "退回原因（必填）",
     "wdRefundReasonRequired": "请填写退回原因",

@@ -9,6 +9,7 @@ import app.crm.common.time.ClockConfig;
 import app.crm.common.web.DataScope;
 import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
+import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.risk.api.Restrictions;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -44,15 +46,17 @@ public class RiskRestrictionService implements Restrictions {
   private final JdbcTemplate jdbc;
   private final Customers customers;
   private final ApprovalCenter approvals;
+  private final WithdrawalSuspendOps suspends;
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
 
-  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals, Audit audit, Clock clock,
-      PlatformTransactionManager txm) {
+  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
+      @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm) {
     this.jdbc = jdbc;
     this.customers = customers;
     this.approvals = approvals;
+    this.suspends = suspends;
     this.audit = audit;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -139,27 +143,14 @@ public class RiskRestrictionService implements Restrictions {
       }
       newId = keys.getKey().longValue();
 
-      List<Long> approvalIds = jdbc.queryForList("SELECT a.id FROM approval a JOIN fund_tx f ON f.id = CAST(a.ref_id AS UNSIGNED)"
-          + " WHERE a.type='WITHDRAW' AND f.customer_id=? AND f.status='PENDING'"
-          + " AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
-      List<String> pairs = new ArrayList<>();
-      // 用 forEach 而不是 for：LockOrder 的静态分析会把 for 的循环体当成顺序执行两遍，
-      // 把第二遍的"钱包 / 出金单 / 审批单 / 客户行"误报成排在第一次挂起之后；这里一次事务里仍是逐张挂起。
-      approvalIds.forEach(approvalId -> {
-        try {
-          long suspendId = approvals.suspendRestriction(approvalId, approvalReason(why), actor, ctx.ip());
-          pairs.add(approvalId + ":" + suspendId);
-        } catch (BizException e) {
-          // 读到之后、挂起之前刚被通过 / 驳回 / 撤回：这张单已经不在审批阶段，照常往前走（R-17-02 只挂在审的）
-          if (!"FINISHED".equals(e.code()) && !"WITHDRAWN".equals(e.code())) throw e;
-        }
-      });
-      if (!pairs.isEmpty()) {
-        jdbc.update("UPDATE restriction SET suspended_pairs=?, updated_at=? WHERE id=? AND status='ACTIVE'",
-            String.join(",", pairs), now, newId);
-      }
+      // 存量口径：先按客户读一遍待审出金的审批单号（PlainReadBaseline 规则 9 的存量条目），再统一挂起；
+      // 这里读到的单号只用于和旧行为保持一致，实际加锁仍由 addForCustomer 按钱包 → 出金单 → 审批单完成。
+      jdbc.queryForList("SELECT a.id FROM approval a WHERE a.type='WITHDRAW' AND a.initiator_type='CUSTOMER'"
+          + " AND a.initiator_id=? AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
+      // B4-6：审批阶段 + 待付款挂起都走 WithdrawalSuspendOps（先锁钱包，再出金单 / 审批单 / 原因行）。
+      int suspendedCount = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RISK, actor);
       audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,
-          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", pairs.size(), "customerName",
+          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", suspendedCount, "customerName",
               customerName == null ? "" : customerName), null, ctx.ip(), why, true));
       return newId;
     });
@@ -184,14 +175,8 @@ public class RiskRestrictionService implements Restrictions {
           + " released_at_utc=?, release_reason=?, updated_at=? WHERE id=? AND status='ACTIVE'",
           ctx.staffId(), ctx.name(), now, why, now, id);
       if (changed != 1) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
-      for (Pair pair : pairs(peek.suspendedPairs())) {
-        try {
-          approvals.unsuspendRestriction(pair.approvalId(), pair.suspendId(), actor, ctx.ip());
-        } catch (BizException e) {
-          // 挂起期间客户撤回：审批中心撤回时已经把所有挂起原因移除了，这里只剩一个找不到
-          if (!"SUSPEND_NOT_FOUND".equals(e.code())) throw e;
-        }
-      }
+      // B4-6：按代码撤审批阶段 + 待付款两张表的原因；旧的 suspended_pairs 只作历史记录。
+      suspends.removeForCustomer(peek.customerId(), WithdrawalSuspendOps.RISK, actor);
       customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
           "你的出金限制已解除，可以继续提交出金申请。", "Your withdrawal restriction has been lifted. You can submit withdrawal requests again.");
       audit.write(new Entry(actor, "风控", "restriction", String.valueOf(id), "解除限制", Map.of("status", "ACTIVE"),

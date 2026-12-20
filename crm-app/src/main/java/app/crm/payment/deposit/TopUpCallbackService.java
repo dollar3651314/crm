@@ -13,6 +13,7 @@ import app.crm.funds.api.NewFundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
+import app.crm.funds.api.ReversalSuspendOps;
 import app.crm.notify.api.Notices;
 import app.crm.recon.api.ReconDiffs;
 import app.crm.recon.api.ReconDiffs.NewDiff;
@@ -62,10 +63,11 @@ public class TopUpCallbackService {
   private final Clock clock;
   private final String secret;
   private final WithdrawalPayoutApply withdrawals;
+  private final ReversalSuspendOps suspends;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
-      WithdrawalPayoutApply withdrawals,
+      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
     this.jdbc = jdbc;
     this.funds = funds;
@@ -80,6 +82,7 @@ public class TopUpCallbackService {
     this.clock = clock;
     this.secret = secret == null ? "" : secret.strip();
     this.withdrawals = withdrawals;
+    this.suspends = suspends;
   }
 
   public Map<String, Object> handle(String raw, Map<String, String> headers) {
@@ -218,11 +221,14 @@ public class TopUpCallbackService {
       reconDiffs.record(new NewDiff(fund.serverDay(), ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_REVERSED, fund.txNo(),
           fund.customerId(), fund.id(), amount, null, null, "TopUP 冲正 事件号 " + eventId
               + (reason == null || reason.isBlank() ? "" : "，原因：" + reason)));
+      // 客户有待审批 / 待付款的出金先挂起“冲正”，扣回调账执行后才撤（R-04-13）。
+      // R-04-13 / 开工说明第三节：冲正挂起必须在回调同一个事务里做完；这里失败就整个回调回滚，
+      // 不能放到提交后再挂，否则挂起失败会漏掉出金、冲正的钱还没扣回就付出去了。
+      suspends.addReversalForCustomer(fund.customerId());
       perf.record(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());
       if (wasFtd) {
         perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());
       }
-      // 出金挂起：第 4 批在这里调起出金挂起（本批只留调用点，不实现）
       customers.addNotice(fund.customerId(), "E-41", "入金已冲正", "Deposit reversed",
           "你 " + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "（UTC）到账的 "
               + amount.toPlainString() + " USDT 已被支付通道冲正，如有疑问请联系客服。",
