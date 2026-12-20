@@ -188,7 +188,11 @@ final class LockOrder {
       // 在审登记：契约 H 发起时 / 批准时的加锁读（任务书 -3 B5-1 写死的表名 review_scope）
       new Level("在审登记", Set.of("review_scope")),
       // 版本：B5-1 的方案、方案版本、格子、链路额度版本 / 人员快照 / 额度、方案绑定段（任务书 -3 B5-1 写死的表名；技术方案 3.11）。
-      // 同一层里先锁哪张表静态不查，靠审查；要分先后或别的层，写进"需我方登记"
+      // 层内顺序（2026-12-20 PR #90 审查 🔴 后登记，和 ReviewRepo、RebateReview.lock 的注释一致）：rebate_plan（方案行）→ plan_version
+      // → ib_plan_binding → chain_quota_version，每张表内按 id 从小到大；plan_rule、chain_quota_member、chain_quota 只增不锁。
+      // 方案行最先：发起路径（存草稿、提交、应用到 IB）先 PlanRepo#lockPlan 再写 plan_version；复核通过要改方案行，插 ib_plan_binding、
+      // 改 chain_quota_version.plan_id 时外键还会对 rebate_plan 加共享锁——复核先锁版本表再碰方案行就和发起路径互等死锁（RebateReviewLockDbTest ①）。
+      // 外键检查、触发器这类隐式加锁本检查看不到，层内先后也不判（判定不变，靠审查和上面那个真并发用例）
       new Level("版本", Set.of("rebate_plan", "plan_version", "plan_rule", "chain_quota_version", "chain_quota_member", "chain_quota", "ib_plan_binding")),
       // 第 3 批 B3-5 派工前登记：划转 / 互转的资金单（技术方案 4.2 第 1 条"原子认领：fund_tx 在一个事务里 SELECT … FOR UPDATE"、4.1 末尾"处理回包时先锁单、看当前状态"）
       // 排在钱包之前：认领 / 处理结果都是"先锁单看状态 → 再调 WalletOps（freeze / settleFrozen / unfreeze / credit）"，而 WalletOps 每个函数自己锁钱包行
