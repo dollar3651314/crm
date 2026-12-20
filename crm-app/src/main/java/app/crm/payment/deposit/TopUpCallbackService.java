@@ -229,7 +229,6 @@ public class TopUpCallbackService {
       if (wasFtd) {
         perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());
       }
-      // 出金挂起：第 4 批在这里调起出金挂起（本批只留调用点，不实现）
       customers.addNotice(fund.customerId(), "E-41", "入金已冲正", "Deposit reversed",
           "你 " + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "（UTC）到账的 "
               + amount.toPlainString() + " USDT 已被支付通道冲正，如有疑问请联系客服。",
