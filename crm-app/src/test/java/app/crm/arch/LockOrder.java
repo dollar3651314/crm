@@ -214,7 +214,10 @@ final class LockOrder {
       "app.crm.funds.transfer.AccountTransferService#lock", "资金单",
       // 第 4 批派工前登记（不合并的登记分支；方法名照第 4 批任务书（三）B4-1 写死的）：出金锁出金单只经这一个方法，在钱包之后（Q1 A）。
       // 外包实现之前这个方法不存在，规则 6 会报"没有对应的加锁读"，所以不进 staging
-      "app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "出金单");
+      "app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "出金单",
+      // 第 4 批 B4-6 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：风控加限制、入金冲正按客户挂起时，
+      // 锁这个客户待审批 / 待付款的出金单（ORDER BY f.id 从小到大、FOR UPDATE OF f），在钱包之后（技术方案 5.5 续第 32～36 行；Amos 2026-12-20 Q-D3 A）
+      "app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单");
 
   /**
    * 同一事务里可以"再锁一次已经锁过的层"的加锁点：方法（类的二进制名#方法名）→ 层名（Amos 2026-12-18 定第 4 批 Q1 A：锁顺序检查放过"同一行重锁"）。
@@ -224,10 +227,15 @@ final class LockOrder {
    *   <li>{@code WalletOpsImpl#lock}：契约 A 第 2 条，WalletOps 每个函数自己 {@code FOR UPDATE} 锁钱包行、接口不能改；出金按技术方案先锁钱包行再锁出金单、审批单，
    *       之后 {@code unfreeze / settleFrozen} 再锁的是本事务已锁着的同一钱包行（InnoDB 同一事务重复加 X 锁不等待，不会因此死锁）。
    *       调用方必须先锁同一行（同一客户同一种钱包），这一点静态查不到，靠审查和每个方向的真并发用例。</li>
+   *   <li>{@code WithdrawalRepo#lockWallet}：第 4 批 B4-6 派工前登记（技术方案 5.5 续第 32～36 行；Amos 2026-12-20 Q-D3 A）。契约 D 规矩第 9 条：
+   *       挂起原因的加、撤（{@code WithdrawalSuspendOps#add / remove / addForCustomer / removeForCustomer}）自己先锁这个客户的主钱包行，
+   *       从自动再发（锁里查到欠款 / 限制出金再加原因）、风控加限制 / 解除（先锁客户行、钱包行再按客户挂起）进来时本事务已锁过同一钱包行，是同一行重锁。
+   *       欠款还清在 {@code WalletOpsImpl} 里撤"欠款"只锁挂起原因行（Q-D3 A），不走这里。</li>
    * </ul>
    */
   static final Map<String, String> RELOCK = Map.of(
-      "app.crm.funds.internal.WalletOpsImpl#lock", "钱包");
+      "app.crm.funds.internal.WalletOpsImpl#lock", "钱包",
+      "app.crm.funds.withdraw.WithdrawalRepo#lockWallet", "钱包");
 
   /**
    * 看不到调用链的事务入口：方法（类的二进制名#方法名）→ 原因。
