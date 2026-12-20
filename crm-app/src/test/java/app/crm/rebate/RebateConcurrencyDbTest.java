@@ -94,7 +94,7 @@ class RebateConcurrencyDbTest extends RebateTestSupport {
       for (int i = 0; i < THREADS; i++) {
         AdminContext c = ctx(staff("运营 " + i));
         if (i % 2 == 0) {
-          jobs.add(() -> rebate.apply(c, planB, w.a, "换方案", List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("3.00", "7.00"), w.chainD("1.00", "7.00"))));
+          jobs.add(() -> rebate.apply(c, planB, w.a, "换方案", List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00"))));
         } else {
           String r = "5.0" + i;
           List<Rate> rates = w.rates(w.cell, new long[] {w.a, w.b, w.c}, "1.00", "3.00", r);
