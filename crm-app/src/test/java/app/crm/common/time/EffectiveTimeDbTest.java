@@ -87,6 +87,7 @@ class EffectiveTimeDbTest {
   @Test
   @DisplayName("取样：MT5 墙上时间落在夏令时结束那一小时（两个可能的 UTC）取离中点近的那遍；落在开始那天不存在的那一小时，样本丢掉")
   void 取样夏令时() {
+    clock.set(Instant.parse("2026-11-01T06:00:00Z")); // 保留 30 天按 crm 时钟删，时钟拨到样本那天
     // 2026-11-01 墙上 08:30 两遍：第一遍 UTC 05:30（GMT+3），第二遍 UTC 06:30（GMT+2）
     long wall0830 = ServerTime.toMt5Seconds(Instant.parse("2026-11-01T05:30:00Z"));
     assertThat(wall0830).isEqualTo(ServerTime.toMt5Seconds(Instant.parse("2026-11-01T06:30:00Z")));
