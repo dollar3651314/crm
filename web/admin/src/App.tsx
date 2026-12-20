@@ -25,6 +25,7 @@ import { AccountTypesSettingsPage, SwitchesPage } from './pages/SettingsMore';
 import { FundsPage } from './pages/FundsPage';
 import { ReportPage } from './pages/ReportPage';
 import { RiskPage } from './pages/RiskPage';
+import { PlansPage } from './pages/PlansPage';
 
 /**
  * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
@@ -34,7 +35,7 @@ import { RiskPage } from './pages/RiskPage';
 const ListExamplePage = import.meta.env.MODE === 'development' || import.meta.env.MODE === 'test' ? lazy(() => import('./pages/examples/ListExamplePage')) : null;
 
 /** 已经做好的页（不用占位页） */
-const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings', 'customers', 'assign', 'follow', 'mt5', 'funds', 'report', 'risk']);
+const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings', 'customers', 'assign', 'follow', 'mt5', 'funds', 'report', 'risk', 'plans']);
 
 export function App() {
   return (
@@ -75,6 +76,12 @@ export function App() {
         <Route path="/funds" element={<FundsPage />} />
         <Route path="/report" element={<ReportPage />} />
         <Route path="/risk" element={<RiskPage />} />
+        <Route path="/plans" element={<PlansPage view="list" />} />
+        <Route path="/plans/new" element={<PlansPage view="new" />} />
+        <Route path="/plans/:id" element={<PlansPage view="plan" />} />
+        <Route path="/plans/:id/:tab" element={<PlansPage view="plan" />} />
+        <Route path="/plans/:id/apply/:top" element={<PlansPage view="apply" />} />
+        <Route path="/plans/:id/quota/:bottom" element={<PlansPage view="quota" />} />
         {ListExamplePage && (
           <Route path="/_examples/list" element={<Suspense fallback={null}><ListExamplePage /></Suspense>} />
         )}

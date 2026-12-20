@@ -3,6 +3,9 @@
   "endpoints": {
     "/api/admin/funds/withdrawals": ["after", "chain", "size", "status"],
     "/api/admin/funds/adjustments": ["after", "size", "source", "status"],
+    "/api/admin/rebate/plans": ["after", "size"],
+    "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
+    "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
     "/api/admin/funds/deposit-exceptions": ["after", "size", "status"],
     "/api/admin/approvals": ["tab"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
