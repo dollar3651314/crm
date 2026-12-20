@@ -77,6 +77,8 @@ interface Detail extends ApprovalRow {
   claimMinutes: number;
   claimUntil?: string;
   isTest: boolean;
+  /** R-16-10：会产生生效时刻的类型在夏令时结束那一小时"通过"灰（后端同样拒，409 DST_END_HOUR） */
+  dstLocked?: boolean;
 }
 
 /** 审批中心的错误提示：先找审批专用的（STATE_CHANGED 在员工页说的是"这位员工"），没有再按通用的 */
@@ -765,8 +767,9 @@ export function ApprovalDetailPage() {
           {open && d.claimedByMe && (
             <>
               {d.claimUntil && <Alert type="info" showIcon style={{ marginTop: 12 }} data-testid="claim-until" message={t('apr.claimUntil', { at: d.claimUntil, minutes: d.claimMinutes })} />}
+              {d.dstLocked && <Alert type="warning" showIcon style={{ marginTop: 12 }} data-testid="dst-locked" message={t('apr.dstLocked')} />}
               <Space wrap style={{ marginTop: 12 }} className="pass-bar">
-                <Button type="primary" disabled={busy} onClick={() => setConfirming(true)}>
+                <Button type="primary" disabled={busy || d.dstLocked === true} onClick={() => setConfirming(true)}>
                   {t('apr.approve')}
                 </Button>
                 <Button danger disabled={busy} onClick={() => setRejecting(true)}>
