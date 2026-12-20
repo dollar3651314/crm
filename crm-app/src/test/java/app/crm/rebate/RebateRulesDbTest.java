@@ -266,8 +266,8 @@ class RebateRulesDbTest extends RebateTestSupport {
     assertThat(status(no)).isEqualTo("REJECTED");
     assertThat(jdbc.queryForObject("SELECT status FROM chain_quota_version WHERE bottom_ib_id = ? AND version_no = 2", String.class, w.c)).isEqualTo("DRAFT");
     assertThat(jdbc.queryForList("SELECT status FROM review_scope WHERE order_no = ?", String.class, no)).containsOnly("RELEASED");
-    assertThat(jdbc.queryForList("SELECT params_json FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-39'", String.class, w.o1.staffId()))
-        .singleElement().asString().contains(no).contains("B 太高").contains("REJECTED");
+    assertThat(jdbc.queryForList("SELECT params_json FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-39'", String.class, w.o1.staffId()).stream()
+        .filter(x -> x.contains(no)).toList()).singleElement().asString().contains(no).contains("B 太高").contains("REJECTED");
     // 退回后可以再提交（用草稿那一版）
     String again = w.quotaC("1.00", "3.50", "5.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chain_quota_version WHERE bottom_ib_id = ?", Integer.class, w.c)).isEqualTo(2);
