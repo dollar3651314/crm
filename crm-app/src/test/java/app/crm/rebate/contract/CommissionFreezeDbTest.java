@@ -214,7 +214,7 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   }
 
   int denied(String api) {
-    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND category = '账号与权限' AND actor_id = ?"
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND category = '账号与权限' AND actor_type = 'STAFF' AND actor_id = ?"
         + " AND JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.api')) = ?", Integer.class, r1, api);
   }
 
