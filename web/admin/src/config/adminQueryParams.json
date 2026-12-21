@@ -3,6 +3,7 @@
   "endpoints": {
     "/api/admin/funds/withdrawals": ["after", "chain", "size", "status"],
     "/api/admin/funds/adjustments": ["after", "size", "source", "status"],
+    "/api/admin/recon/diffs": ["after", "from", "party", "q", "size", "status", "to", "type"],
     "/api/admin/rebate/plans": ["after", "size"],
     "/api/admin/ib/applications": ["after", "size", "source", "status"],
     "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],

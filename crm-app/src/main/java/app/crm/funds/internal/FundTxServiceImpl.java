@@ -46,6 +46,8 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.DEPOSIT, Map.of(),
       // 第 5 批 B5-3：佣金入账（日结）建单即完成，和入金一样不能迁移；只在日结的事务里经 createInTx 建（建单 + WalletOps.credit 同一事务）
       FundTxType.COMMISSION_IN, Map.of(),
+      // 第 6 批 B6-3：MT5 后台改余额（认领对账差异时记一张，R-13-05）：只记录、不动钱包，建单即完成、不能迁移；只在认领的事务里经 createInTx 建
+      FundTxType.MT5_BALANCE, Map.of(),
       // 第 5 批 B5-4：提佣。待审核 → 通过（佣金钱包 settleFrozen + 主钱包 credit 同一事务）/ 驳回 / IB 撤回；挂起在 B5-8
       FundTxType.COMMISSION_WITHDRAW, Map.of(
           FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
@@ -146,7 +148,7 @@ public class FundTxServiceImpl implements FundTxService {
     LocalDateTime now = ClockConfig.utc(clock);
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
-      case COMMISSION_IN -> FundTxStatus.DONE;
+      case COMMISSION_IN, MT5_BALANCE -> FundTxStatus.DONE;
       case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT, COMMISSION_WITHDRAW -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
@@ -300,6 +302,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   private static void validate(NewFundTx c, boolean inTx) {
     if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT || c.type() == FundTxType.COMMISSION_IN
+        || c.type() == FundTxType.MT5_BALANCE
         || c.type() == FundTxType.COMMISSION_WITHDRAW))) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }

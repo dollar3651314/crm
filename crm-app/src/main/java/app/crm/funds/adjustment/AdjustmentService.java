@@ -126,6 +126,7 @@ public class AdjustmentService implements AdjustmentOps {
     }
     Customers.Customer customer = customers.get(customerId);
     if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
+    if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind);
     wallets.createBoth(customerId);
     if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
       WalletOps.State state = wallet.read(customerId, kind);
@@ -144,14 +145,15 @@ public class AdjustmentService implements AdjustmentOps {
     String payload = "{\"direction\":\"" + dir + "\",\"source\":\"" + src + "\",\"customerId\":" + customerId + "}";
     final String summaryFinal = summary;
     return tx.execute(s -> {
+      // 第 6 批 B6-3：从差异发起时第一句是差异的条件更新（只有本人领取的、处理中的才行），锁顺序 差异 → 调账资金单 → 审批单；
+      // 之前不做普通读（RR 快照）
+      if (reconDiffId != null && !reconDiffs.beginAdjustment(reconDiffId, customerId, ctx.staffId())) {
+        throw new BizException(409, DIFF_STATE, "这条差异要先由你领取、处理中才能发起调账（别人领取的、已经处理或在等别的调账的都不行）");
+      }
       FundTx fund = funds.createInTx(cmd);
       repo.insert(fund.id(), dir, src, reconDiffId, ctx.staffId());
       if (makeup) jdbc.update("UPDATE fund_tx SET makeup=1 WHERE id=?", fund.id());
-      if (reconDiffId != null) {
-        if (!reconDiffs.beginAdjustment(reconDiffId, customerId, fund.id())) {
-          throw new BizException(409, DIFF_STATE, "这条差异已经处理或在等别的调账");
-        }
-      }
+      if (reconDiffId != null) reconDiffs.attachAdjustment(reconDiffId, fund.id());
       approvals.createWithNo(aprNo, AdjustmentApprovalHandler.TYPE, String.valueOf(fund.id()), summaryFinal, payload,
           Approval.BY_STAFF, ctx.staffId(), ctx.name(), actor, ctx.ip());
       Map<String, Object> after = new LinkedHashMap<>();
@@ -347,6 +349,24 @@ public class AdjustmentService implements AdjustmentOps {
     String r = reason.strip();
     if (r.codePointCount(0, r.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     return r;
+  }
+
+  /**
+   * 从差异发起前在事务外核一遍（给清楚的错误；真正挡并发的是事务第一句的条件更新）：差异要有、是这个客户的；
+   * 佣金类（成交被删 / 成交量变了，按 IB 拆的那几行）只能扣 IB 的佣金钱包（任务书 Q3）。
+   */
+  private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind) {
+    ReconDiffs.Diff d = reconDiffs.find(diffId);
+    if (d == null || d.customerId() == null || d.customerId() != customerId) {
+      throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+    }
+    boolean commission = ReconDiffs.DEAL_MISSING.equals(d.type()) || ReconDiffs.VOLUME_MISMATCH.equals(d.type());
+    if (commission && !Wallets.COMMISSION.equals(kind)) {
+      throw new BizException(400, "DIFF_WALLET", "成交被删 / 成交量变了的差异只能扣回 IB 的佣金钱包");
+    }
+    if (commission && d.crmAmount() == null) {
+      throw new BizException(400, "DIFF_NO_AMOUNT", "这条差异没有佣金明细（整笔一条），不涉及钱，请核实后标已处理");
+    }
   }
 
   private long visibleCustomerNo(AdminContext ctx, String customerNo) {

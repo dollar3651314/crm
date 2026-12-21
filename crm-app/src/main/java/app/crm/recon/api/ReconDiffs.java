@@ -41,12 +41,24 @@ public interface ReconDiffs {
   /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
   String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
 
-  /** 新差异的状态：待处理（领取、处理、标已处理在第 4、6 批的差异处理页做） */
+  /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";
+  /** 处理中：有人领取了（B6-3；{@code claimed_by} = 领取人），30 分钟不动自动放回 {@link #OPEN} */
+  String PROCESSING = "PROCESSING";
   /** 已从这条差异发起调账，等调账审批（B4-3）；不参加 30 分钟释放 */
   String WAITING_ADJUSTMENT = "WAITING_ADJUSTMENT";
-  /** 调账已通过，差异处理完 */
+  /** 已处理：认领、核实后标已处理、扣回调账通过（B6-3） */
   String DONE = "DONE";
+
+  /** 处理方式（{@code handle_method}，B6-3）：认领（MT5 后台改余额，另记一张 MT5_BALANCE 资金单） */
+  String METHOD_ACKNOWLEDGE = "ACKNOWLEDGE";
+  /** 处理方式：核实后标已处理（不涉及钱，任务书 Q4 A） */
+  String METHOD_CLOSE = "CLOSE";
+  /** 处理方式：扣回调账审批通过 */
+  String METHOD_CLAWBACK = "CLAWBACK";
+
+  /** 一条差异里调账要用的几样（{@link #find}） */
+  record Diff(long id, String party, String type, String refNo, Long customerId, java.math.BigDecimal crmAmount, String status, Long claimedBy) {}
 
   /**
    * 一条差异。
@@ -90,15 +102,21 @@ public interface ReconDiffs {
    */
   boolean record(NewDiff diff);
 
-  /**
-   * 调账发起：把差异从待处理 / 处理中改成等调账审批，并记下调账单（B4-3）。
-   * 只有 {@code OPEN} / {@code PROCESSING} 能进；条件更新，返回 false 表示别人已经处理 / 已经在等别的调账。
-   */
-  boolean beginAdjustment(long diffId, long customerId, long fundTxId);
+  /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
+  Diff find(long diffId);
 
-  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理。 */
+  /**
+   * 调账发起的第一句（第 6 批 B6-3 改：只能由领取人发起，"没领取、别人领取的不能处理"）：条件更新把<b>本人领取</b>的差异从处理中改成等调账审批、
+   * 记下进入等调账的时刻。返回 false 表示没领取、别人领取、已经处理或在等别的调账。锁顺序：差异 → 调账资金单 → 审批单。
+   */
+  boolean beginAdjustment(long diffId, long customerId, long staffId);
+
+  /** 调账资金单建好后，把单号记到上一步改成等调账的差异上（同一事务，差异行已经被上一步锁住） */
+  void attachAdjustment(long diffId, long fundTxId);
+
+  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理（处理方式 = 扣回，处理人 = 领取人）。在动钱的事务里放最后一句。 */
   void finishAdjustment(long diffId, long fundTxId);
 
-  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，并清空调账单号。 */
+  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，清空调账单号和领取人（可以再领取）。 */
   void reopenAdjustment(long fundTxId);
 }
