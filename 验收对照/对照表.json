@@ -170,7 +170,7 @@
   {"id": "AC-07-51", "batch": 5, "priority": "P1", "tests": []},
   {"id": "AC-07-52", "batch": 5, "priority": "P0", "tests": []},
   {"id": "AC-07-53", "batch": 5, "priority": "P1", "tests": []},
-  {"id": "AC-07-54", "batch": 5, "priority": "P1", "tests": []},
+  {"id": "AC-07-54", "batch": 5, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/admin/auth/IbApplyTeamScopeTest.java"]},
   {"id": "AC-07-55", "batch": 5, "priority": "P0", "tests": []},
   {"id": "AC-07-56", "batch": 5, "priority": "P2", "tests": []},
   {"id": "AC-07-57", "batch": 5, "priority": "P1", "tests": []},
