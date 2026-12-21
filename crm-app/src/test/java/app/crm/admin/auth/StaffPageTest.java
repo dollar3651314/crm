@@ -559,10 +559,14 @@ class StaffPageTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("夜间任务链入口（crm nightly --from-timer）：记一条\"系统·定时器\"审计，第 1 批没有任务；没有服务器命令令牌一律 404")
+  @DisplayName("夜间任务链入口（crm nightly --from-timer）：记一条\"系统·定时器\"审计、回 5 步的名字，拉起一轮链（异步）；没有服务器命令令牌一律 404")
   void 夜间任务链入口() throws Exception {
     ops("/internal/ops/nightly", Map.of("identity", Map.of("path", "timer", "invocationId", "abc"))).andExpect(status().isOk())
-        .andExpect(jsonPath("$.tasks.length()").value(0));
+        .andExpect(jsonPath("$.tasks.length()").value(5)).andExpect(jsonPath("$.tasks[1]").value("日结"));
+    // 拉起的那一轮在调度线程上跑：等它做完，免得和后面的用例同时跑
+    assertThat(opsController.lastKickForTests()).isNotNull();
+    opsController.lastKickForTests().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    nightlyMailsCleanup();
     var a = jdbc.queryForMap("SELECT actor_type, actor_name, category, extra_json FROM audit_log WHERE action = '夜间任务链' ORDER BY id DESC LIMIT 1");
     assertThat(a.get("actor_name")).isEqualTo("系统·定时器");
     assertThat(a.get("category")).isEqualTo("系统");
@@ -573,6 +577,53 @@ class StaffPageTest extends AdminTestSupport {
         .contentType("application/json").content("{}")).andExpect(status().isNotFound());
     // 令牌不对：不跑、不记审计（PR #10 测试审查 🟡2；按动作计数，不数整张表，C80）
     assertThat(count(nightly)).isEqualTo(audits);
+  }
+
+  /** 链在这套上下文里跑过一轮（库里别的用例留下没结的天）可能发了夜间链提醒：删掉，免得后面数安全类邮件的用例多数到 */
+  void nightlyMailsCleanup() {
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'NIGHTLY_ALERT' AND status = 'PENDING'");
+  }
+
+  @Test
+  @DisplayName("crm nightly status / rerun（13.9）：status 回 5 步；rerun 经办人\"服务器命令·姓名\"+ 登录身份记审计、从第 3 步重跑；没填 --operator、--from 0 / 6 / 没填、日期不对 → 400 并记\"拒绝·服务器命令\"；前面没完成 → 409 不记拒绝")
+  void 夜间任务链状态和重跑() throws Exception {
+    // 随机日子要早于测试时钟最早的值（TestClockConfig 2026-12-09，测试里没有更早的 set）：2020-01-01 + 2000 天 = 2025-06-23 为止。
+    // 原来 + 3000 天能落到 2028 年，比上下文时钟晚就成了"还没过完"（NIGHTLY_NOT_DUE），CI 上偶发红
+    java.time.LocalDate d = java.time.LocalDate.of(2020, 1, 1).plusDays(System.nanoTime() % 2000);
+    java.sql.Date sd = java.sql.Date.valueOf(d);
+    java.time.LocalDateTime t = java.time.LocalDateTime.of(2020, 1, 1, 0, 0);
+    jdbc.update("INSERT INTO nightly_run (server_day, step, status, attempt, started_utc, ended_utc) VALUES (?, 1, 'DONE', 1, ?, ?), (?, 2, 'DONE', 1, ?, ?),"
+        + " (?, 3, 'FAILED', 1, ?, ?)", sd, t, t, sd, t, t, sd, t, t);
+    Map<String, String> idn = Map.of("path", "ssh-key", "loginUser", "amos", "loginUid", "1000", "sshKeyFingerprint", "SHA256:n");
+    ops("/internal/ops/nightly/status", Map.of("day", d.toString())).andExpect(status().isOk()).andExpect(jsonPath("$.steps.length()").value(5))
+        .andExpect(jsonPath("$.steps[2].status").value("FAILED")).andExpect(jsonPath("$.steps[3].status").doesNotExist());
+    ops("/internal/ops/nightly/status", Map.of("day", "2020-13-01")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("NIGHTLY_BAD_DAY"));
+
+    String refused = "SELECT COUNT(*) FROM audit_log WHERE action = '拒绝·服务器命令' AND extra_json LIKE '%nightly rerun%'";
+    long r0 = count(refused);
+    ops("/internal/ops/nightly/rerun", Map.of("day", d.toString(), "from", 3, "identity", idn)).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("OPERATOR_REQUIRED"));
+    ops("/internal/ops/nightly/rerun", Map.of("day", d.toString(), "from", 0, "operator", "Amos", "identity", idn)).andExpect(jsonPath("$.code").value("NIGHTLY_BAD_STEP"));
+    ops("/internal/ops/nightly/rerun", Map.of("day", d.toString(), "from", 6, "operator", "Amos", "identity", idn)).andExpect(jsonPath("$.code").value("NIGHTLY_BAD_STEP"));
+    ops("/internal/ops/nightly/rerun", Map.of("day", d.toString(), "operator", "Amos", "identity", idn)).andExpect(jsonPath("$.code").value("NIGHTLY_BAD_STEP"));
+    ops("/internal/ops/nightly/rerun", Map.of("day", "21-01-2020", "from", 3, "operator", "Amos", "identity", idn)).andExpect(jsonPath("$.code").value("NIGHTLY_BAD_DAY"));
+    assertThat(count(refused)).as("5 次不合格各记一条拒绝").isEqualTo(r0 + 5);
+    ops("/internal/ops/nightly/rerun", Map.of("day", d.toString(), "from", 4, "operator", "Amos", "identity", idn)).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("NIGHTLY_EARLIER_NOT_DONE"));
+    assertThat(count(refused)).as("409 不算命令不合格，不记拒绝").isEqualTo(r0 + 5);
+
+    ops("/internal/ops/nightly/rerun", Map.of("day", d.toString(), "from", 3, "operator", "Amos", "identity", idn)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.steps[0].status").value("DONE")).andExpect(jsonPath("$.steps[2].status").value("PENDING"))
+        .andExpect(jsonPath("$.steps[2].operator").value("服务器命令·Amos"));
+    var a = jdbc.queryForMap("SELECT actor_type, actor_name, extra_json FROM audit_log WHERE action = '夜间任务链·重跑' AND object_id = ? ORDER BY id DESC LIMIT 1", d.toString());
+    assertThat(a.get("actor_type")).isEqualTo("SERVER_CMD");
+    assertThat(a.get("actor_name")).isEqualTo("服务器命令·Amos");
+    assertThat(String.valueOf(a.get("extra_json"))).contains("SHA256:n");
+    // 重跑后拉起一轮（异步）：第 ③④ 步接着做完、⑤ 跳过，①② 不重做
+    opsController.lastKickForTests().get(60, java.util.concurrent.TimeUnit.SECONDS);
+    nightlyMailsCleanup();
+    assertThat(jdbc.queryForList("SELECT CONCAT(step, ':', status, ':', attempt) FROM nightly_run WHERE server_day = ? ORDER BY step", String.class, sd))
+        .containsExactly("1:DONE:1", "2:DONE:1", "3:DONE:2", "4:DONE:1", "5:SKIPPED:1");
   }
 
   @Test

@@ -8,10 +8,14 @@ import app.crm.sales.api.PerfEvents;
 import app.crm.sales.internal.PerfDailyService;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +34,7 @@ class PerfBoardTest extends AdminTestSupport {
 
   @Autowired PerfEvents perf;
   @Autowired PerfDailyService daily;
+  @Autowired DataSource dataSource;
 
   long team(Cookie sa, String name) throws Exception {
     return body(postJson("/api/admin/teams", OFFICE_IP, Map.of("name", name, "reason", "建团队", "confirm", true), sa).andExpect(status().isOk()))
@@ -204,6 +209,96 @@ class PerfBoardTest extends AdminTestSupport {
     JsonNode own = board(login(zhang, OFFICE_IP), day);
     assertThat(rowOf(own, zhang.id()).get("netDeposit").asString()).as("张三自己看两段相加").isEqualTo("150.00");
     assertThat(rowOf(own, zhang.id()).get("teams")).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("B241：迟到事件按事件编号水位认——快照已经算到更晚的时刻（别的日子、时钟回拨）之后才写进来、写入时刻早于那一刻的事件，下一轮照样算进去，不漏")
+  void B241_迟到事件按编号水位() {
+    String day = "2027-02-10";
+    clock.set(Instant.parse("2027-02-10T06:00:00Z"));
+    Staff zhao = staff("sl", "赵六");
+    long c = customer(zhao.id());
+    perf.record(PerfEvents.DEPOSIT, "PB241-A-" + c, c, Instant.parse("2027-02-10T08:00:00Z"), new BigDecimal("100.00"));
+    // 次日服务器 00:30 链第 ④ 步生成 02-10
+    clock.set(Instant.parse("2027-02-10T22:30:00Z"));
+    daily.runThrough(LocalDate.parse(day));
+    assertThat(jdbc.queryForObject("SELECT deposit FROM perf_daily WHERE sales_id = ? AND server_day = ?", BigDecimal.class, zhao.id(), day)).isEqualByComparingTo("100.00");
+    // 快照表里已经有更晚算出来的行（别的用例 / 时钟跑快过又拨回）：原来按"全表最大汇总时刻 − 10 分钟"找新事件，这时写进来的事件 created_at 早于那一刻，会漏
+    clock.set(Instant.parse("2027-02-10T22:00:00Z"));
+    perf.record(PerfEvents.DEPOSIT, "PB241-B-" + c, c, Instant.parse("2027-02-10T09:00:00Z"), new BigDecimal("50.00"));
+    clock.set(Instant.parse("2027-02-10T22:45:00Z"));
+    assertThat(daily.runLate()).isGreaterThanOrEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT deposit FROM perf_daily WHERE sales_id = ? AND server_day = ?", BigDecimal.class, zhao.id(), day))
+        .as("编号大于水位就算新事件，和写入时刻无关").isEqualByComparingTo("150.00");
+    // 再一轮没有新事件：水位挪过去了，这一行不再重算
+    LocalDateTime computed = jdbc.queryForObject("SELECT computed_at FROM perf_daily WHERE sales_id = ? AND server_day = ?", LocalDateTime.class, zhao.id(), day);
+    clock.set(Instant.parse("2027-02-11T03:00:00Z"));
+    daily.runLate();
+    assertThat(jdbc.queryForObject("SELECT computed_at FROM perf_daily WHERE sales_id = ? AND server_day = ?", LocalDateTime.class, zhao.id(), day)).isEqualTo(computed);
+  }
+
+  BigDecimal dailyDeposit(long salesId, String day) {
+    return jdbc.queryForObject("SELECT deposit FROM perf_daily WHERE sales_id = ? AND server_day = ?", BigDecimal.class, salesId, day);
+  }
+
+  @Test
+  @DisplayName("B241（#112 审查 🔴1）：早分到编号、上一轮读完最大编号之后才提交的事件（另一个连接写了先不提交）→ 下一轮照样算进去，不漏")
+  void B241_晚提交的事件不漏() throws Exception {
+    String day = "2027-02-15";
+    clock.set(Instant.parse("2027-02-16T03:00:00Z"));
+    Staff qian = staff("sl", "钱七");
+    long c = customer(qian.id());
+    perf.record(PerfEvents.DEPOSIT, "PB241-G-" + c, c, Instant.parse("2027-02-15T08:00:00Z"), new BigDecimal("10.00"));
+    daily.runLate();
+    assertThat(dailyDeposit(qian.id(), day)).isEqualByComparingTo("10.00");
+    Map<String, Object> g = jdbc.queryForMap("SELECT sales_id, team_id, event_mt5_utc, server_day FROM perf_event WHERE source_id = ?", "PB241-G-" + c);
+    clock.set(Instant.parse("2027-02-16T03:10:00Z"));
+    try (Connection other = dataSource.getConnection()) {
+      other.setAutoCommit(false);
+      // 大事务里写事件（入金回调、出金打款）：编号这时就分了，提交在后面
+      try (PreparedStatement ps = other.prepareStatement("INSERT INTO perf_event (event_type, source_id, customer_id, sales_id, team_id, event_mt5_utc,"
+          + " server_day, amount, created_at) VALUES (?,?,?,?,?,?,?,?,?)")) {
+        ps.setString(1, PerfEvents.DEPOSIT);
+        ps.setString(2, "PB241-E-" + c);
+        ps.setLong(3, c);
+        ps.setObject(4, g.get("sales_id"));
+        ps.setObject(5, g.get("team_id"));
+        ps.setObject(6, g.get("event_mt5_utc"));
+        ps.setObject(7, g.get("server_day"));
+        ps.setBigDecimal(8, new BigDecimal("100.00"));
+        ps.setObject(9, LocalDateTime.of(2027, 2, 16, 3, 10));
+        ps.executeUpdate();
+      }
+      // 编号更大的事件先提交了：这一轮读到的最大编号越过了还没提交的那条
+      perf.record(PerfEvents.DEPOSIT, "PB241-F-" + c, c, Instant.parse("2027-02-15T09:00:00Z"), new BigDecimal("20.00"));
+      assertThat(jdbc.queryForObject("SELECT MAX(id) FROM perf_event", Long.class))
+          .isGreaterThan(jdbc.queryForObject("SELECT id FROM perf_event WHERE source_id = ?", Long.class, "PB241-G-" + c) + 1);
+      clock.set(Instant.parse("2027-02-16T03:11:00Z"));
+      daily.runLate();
+      assertThat(dailyDeposit(qian.id(), day)).as("还没提交的看不见").isEqualByComparingTo("30.00");
+      other.commit();
+    }
+    // 下一轮在正常的 10 分钟以后：按"这一轮开头 − 10 分钟"（03:12 起）会漏掉 03:10 写入的那条；按上一整轮开头（03:11）− 10 分钟就在窗口里
+    clock.set(Instant.parse("2027-02-16T03:22:00Z"));
+    daily.runLate();
+    assertThat(dailyDeposit(qian.id(), day)).as("晚提交的照样算进去").isEqualByComparingTo("130.00");
+  }
+
+  @Test
+  @DisplayName("B241（#112 审查 🔴2）：重跑老日子那一轮不把之后几天的迟到事件越过去——重跑 02-17 时已有 02-19 的迟到事件，之后的轮次里照样算进 02-19")
+  void B241_重跑老日子不越过之后的迟到事件() {
+    clock.set(Instant.parse("2027-02-21T01:55:00Z"));
+    Staff sun = staff("sl", "孙八");
+    long c = customer(sun.id());
+    daily.runLate();
+    clock.set(Instant.parse("2027-02-21T02:00:00Z"));
+    perf.record(PerfEvents.DEPOSIT, "PB241-R-" + c, c, Instant.parse("2027-02-19T08:00:00Z"), new BigDecimal("70.00"));
+    // 10 分钟一轮那时没跑（停了一阵），运维先重跑 02-17
+    clock.set(Instant.parse("2027-02-21T02:30:00Z"));
+    daily.runThrough(LocalDate.parse("2027-02-17"));
+    clock.set(Instant.parse("2027-02-21T02:40:00Z"));
+    daily.runLate();
+    assertThat(dailyDeposit(sun.id(), "2027-02-19")).as("02-19 的迟到事件没被水位越过").isEqualByComparingTo("70.00");
   }
 
   @Test
