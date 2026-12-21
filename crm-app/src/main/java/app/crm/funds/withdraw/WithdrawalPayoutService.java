@@ -1014,7 +1014,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   /** 后台资金管理·出金列表（分页、数据范围按客户当前销售；路径写死）。 */
   public Paging.Page<Map<String, Object>> adminList(AdminContext ctx, Integer size, String after, String status, String chain) {
     Paging p = Paging.of(size, after);
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
     List<Object> args = new ArrayList<>(scope.args());
     if (status != null && !status.isBlank()) {
@@ -1070,7 +1070,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 后台出金详情：出金单 + 审批单（风险标记在 payload 里）+ 五项风险提示。 */
   public Map<String, Object> adminDetail(long id, AdminContext ctx) {
-    DataScope.Clause check = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause check = ctx.scope("c.sales_id");
     Long visible = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
         + " WHERE f.id=? AND f.type='WITHDRAW' AND " + check.sql(), Long.class, appendArgs(check.args(), id));
     if (visible == null || visible == 0) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");

@@ -37,7 +37,7 @@ public class DepositExceptionService {
 
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
     Paging p = Paging.of(size, after);
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder("pc.handle_result='DIFFERENT_AMOUNT' AND ").append(scope.sql());
     List<Object> args = new ArrayList<>(scope.args());
     if (status != null && !status.isBlank()) {
@@ -116,7 +116,7 @@ public class DepositExceptionService {
   }
 
   private Row row(AdminContext ctx, long id) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(id);
     List<Row> rows = jdbc.query("SELECT pc.id, pc.customer_id, pc.finance_status, pc.claimed_by, pc.paid_amount,"

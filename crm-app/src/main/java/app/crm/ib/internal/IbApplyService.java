@@ -113,7 +113,7 @@ public class IbApplyService {
 
   /** 客户在不在看的人的数据范围里（R-07-02：销售名下 / 主管本团队 / 运营超管全部） */
   boolean inScope(AdminContext ctx, long customerId) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>();
     args.add(customerId);
     args.addAll(scope.args());

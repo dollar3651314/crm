@@ -101,7 +101,7 @@ public class DailyReportService {
     for (LocalDate d = range.to(); !d.isBefore(range.from()); d = d.minusDays(1)) {
       buckets.put(d, new Bucket());
     }
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     LocalDateTime start = range.startUtc();
     LocalDateTime end = range.endUtc();
 
