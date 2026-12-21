@@ -64,9 +64,18 @@ public interface ReconDiffs {
    * @param login MT5 登录号（MT5 对账的差异；别的为 null）
    * @param crmVolumeRaw crm 成交副本的成交量原值（{@link #VOLUME_MISMATCH}；别的为 null）
    * @param partyVolumeRaw 整天补拉的成交量原值（同上）
+   * @param ibId <b>扣回对象</b>（#114 审查 🟡3）：{@link #DEAL_MISSING} / {@link #VOLUME_MISMATCH} 按 IB 拆的那几条 = 这个 IB 的 {@code ib_node.id}
+   *     （此时 customerId = 这个 IB 的客户、crmAmount = 它在这笔成交上的佣金合计，关联号 "deal:ib"）；这笔没有佣金明细的整笔一条、别的类型都为 null——
+   *     那时 customerId 是交易员（或对方单据的客户），<b>不能拿来扣回佣金</b>。差异处理页按 ibId 判断能不能从佣金钱包扣回，不按类型、不按关联号里有没有冒号
    */
   record NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
-      BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw) {
+      BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw, Long ibId) {
+    /** 不是按 IB 拆的（ibId 空） */
+    public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
+        BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw) {
+      this(serverDay, party, type, refNo, customerId, fundTxId, crmAmount, partyAmount, partyAmountRaw, detail, login, crmVolumeRaw, partyVolumeRaw, null);
+    }
+
     /** 不带登录号、成交量的（TopUP 的差异） */
     public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
         BigDecimal partyAmount, String partyAmountRaw, String detail) {

@@ -24,6 +24,7 @@ ALTER TABLE recon_diff
   ADD COLUMN login            BIGINT UNSIGNED NULL COMMENT 'MT5 登录号（MT5 对账的差异）',
   ADD COLUMN crm_volume_raw   BIGINT          NULL COMMENT 'crm 成交副本里的成交量原值（VOLUME_MISMATCH）',
   ADD COLUMN party_volume_raw BIGINT          NULL COMMENT '整天补拉拿到的成交量原值（VOLUME_MISMATCH）',
+  ADD COLUMN ib_id            BIGINT UNSIGNED NULL COMMENT '按 IB 拆的成交差异（DEAL_MISSING / VOLUME_MISMATCH）= 这个 IB（扣回对象，crm_amount = 它在这笔的佣金）；整笔一条和别的类型为空 = 不能扣回',
   ADD COLUMN open_login       BIGINT UNSIGNED AS (CASE WHEN diff_type = 'UNKNOWN_LOGIN' AND status <> 'DONE' THEN login END) STORED
     COMMENT '"crm 没有这个账号"没处理完 = 登录号，否则空（唯一键：同一账号只一条）';
 CREATE UNIQUE INDEX uk_recon_diff_open_login ON recon_diff (open_login);

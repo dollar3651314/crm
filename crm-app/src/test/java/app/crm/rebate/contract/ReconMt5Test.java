@@ -65,8 +65,12 @@ class ReconMt5Test extends CommissionCalcContractSupport {
     jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('RECON', ?, UTC_TIMESTAMP(3))", RECIPIENT);
   }
 
+  /** 用例插的 mt_change RECON 行（用例结束删掉，免得别的用例数到） */
+  final List<Long> strangers = new java.util.ArrayList<>();
+
   @AfterEach
   void cleanUp() {
+    for (long l : strangers) jdbc.update("DELETE FROM mt_change WHERE login = ? AND source = 'RECON'", l);
     jdbc.update("DELETE FROM alert_recipient WHERE category = 'RECON' AND email = ?", RECIPIENT);
     jdbc.update("DELETE FROM mail_outbox WHERE kind IN ('RECON_DIFF', 'NIGHTLY_ALERT') AND status = 'PENDING'");
     clearDays(day.minusDays(1), day.plusDays(4));
@@ -199,9 +203,16 @@ class ReconMt5Test extends CommissionCalcContractSupport {
   }
 
   @Test
-  @DisplayName("AC-38-19 未知账号的成交：不出佣金明细，对账差异里有一条\"crm 没有这个账号\"（关联号 = 登录号）")
+  @DisplayName("AC-38-19 AC-08-60 未知账号的成交：不出佣金明细；账号同步在受管组里见过的 → 对账差异一条\"crm 没有这个账号\"（关联号 = 登录号）；"
+      + "不受管组（demo\\x，补拉掩码 * 也拉进来了）的号同样有成交 → 不出差异（#114 审查 🔴1）")
   void unknownLogin() {
     long stranger = next();
+    long demo = next();
+    // 账号同步在受管组里见到 crm 没有的号会写一条 RECON 变更（MtSyncService）；demo\x 组的号同步不管，没有这一行
+    jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT', ?, 'login', NULL, ?, 'RECON', 'LOW', 'NEW', UTC_TIMESTAMP(3))",
+        stranger, String.valueOf(stranger));
+    strangers.add(stranger);
+    deal(demo, now.minusSeconds(350), 1, 1, w.eur, 10_000, 10_000);
     CommissionCalcMt5Fake.Deal d = deal(stranger, now.minusSeconds(400), 1, 1, w.eur, 10_000, 10_000);
     deal(stranger, now.minusSeconds(300), 1, 1, w.eur, 10_000, 10_000);
     pull();
@@ -211,7 +222,7 @@ class ReconMt5Test extends CommissionCalcContractSupport {
     assertThat(diffs()).containsExactly("UNKNOWN_LOGIN " + stranger + " - - - - - 1");
     assertThat(jdbc.queryForObject("SELECT login FROM recon_diff WHERE server_day = ? AND diff_type = 'UNKNOWN_LOGIN'", Long.class, Date.valueOf(day))).isEqualTo(stranger);
     assertThat(b.diffs()).isEqualTo(1);
-    assertThat(b.matched()).as("两笔交易成交本身一致").isEqualTo(2);
+    assertThat(b.matched()).as("三笔交易成交本身一致（demo 那笔也在补拉里）").isEqualTo(3);
   }
 
   @Test
@@ -239,6 +250,10 @@ class ReconMt5Test extends CommissionCalcContractSupport {
         "VOLUME_MISMATCH " + shrunk.deal() + ":" + w.b + " " + bC + " 3.00 - 10000 5000 1",
         "VOLUME_MISMATCH " + shrunk.deal() + ":" + w.c + " " + cC + " 6.00 - 10000 5000 1");
     assertThat(jdbc.queryForObject("SELECT volume_raw FROM deal_copy WHERE deal = ?", Long.class, shrunk.deal())).as("副本不改").isEqualTo(10_000L);
+    // #114 审查 🟡3：扣回对象显式写在 ib_id——按 IB 拆的是这个 IB，整笔一条为空（客户是交易员，不能扣回）
+    assertThat(jdbc.queryForList("SELECT CONCAT_WS(' ', ref_no, IFNULL(ib_id, '-')) FROM recon_diff WHERE server_day = ? AND party = 'MT5' AND diff_type = 'DEAL_MISSING' ORDER BY ref_no",
+        String.class, Date.valueOf(day))).containsExactly(gone.deal() + ":" + w.a + " " + w.a, gone.deal() + ":" + w.b + " " + w.b, gone.deal() + ":" + w.c + " " + w.c,
+            goneNoItems.deal() + " -");
   }
 
   @Test
@@ -260,6 +275,33 @@ class ReconMt5Test extends CommissionCalcContractSupport {
         "CRM_NOT_DONE " + failed + " " + budiCust + " 40.00 40.00 - - 1",
         "MT5_NON_CRM_BALANCE " + manual.deal() + " " + budiCust + " - 10.00 - - 1");
     assertThat(b.matched()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("同一张单 MT5 执行了两次（#114 审查 🔴2 🟡7）：同一天两笔（合计正好等于 crm 金额）→ \"金额不一致\"；D 日一笔、D+1 日又一笔（各天单看都对得上）→ D 日记\"金额不一致\"、写明别的日子那笔")
+  void sameOrderTwice() {
+    Instant t = now.minusSeconds(600);
+    String twiceSameDay = tx("WALLET_TO_MT5", null, w.budi, "40.00", "DONE", t, t.plusSeconds(5));
+    balance(w.budi, t.plusSeconds(1), "CRM#" + twiceSameDay, 20.0);
+    balance(w.budi, t.plusSeconds(2), "CRM#" + twiceSameDay, 20.0);
+    String twiceCrossDay = tx("WALLET_TO_MT5", null, w.budi, "30.00", "DONE", t, t.plusSeconds(5));
+    balance(w.budi, t.plusSeconds(3), "CRM#" + twiceCrossDay, 30.0);
+    CommissionCalcMt5Fake.Deal again = balance(w.budi, ServerTime.toUtc(day.plusDays(1).atTime(0, 5), ServerTime.Pass.FIRST), "CRM#" + twiceCrossDay, 30.0);
+    pull();
+    refillDone();
+    // D+1 00:20：定时拉取把 D+1 00:05 那笔也拉进成交副本
+    pull();
+    assertThat(jdbc.queryForObject("SELECT server_day FROM deal_copy WHERE deal = ?", LocalDate.class, again.deal())).isEqualTo(day.plusDays(1));
+    ReconOps.Batch b = recon.runMt5(day);
+    long budiCust = customerOf(w.budi);
+    assertThat(diffs()).containsExactlyInAnyOrder(
+        "AMOUNT_MISMATCH " + twiceCrossDay + " " + budiCust + " 30.00 30.00 - - 1",
+        "AMOUNT_MISMATCH " + twiceSameDay + " " + budiCust + " 40.00 40.00 - - 1");
+    assertThat(jdbc.queryForObject("SELECT detail FROM recon_diff WHERE server_day = ? AND ref_no = ?", String.class, Date.valueOf(day), twiceCrossDay))
+        .contains(again.deal() + "@" + day.plusDays(1));
+    assertThat(jdbc.queryForObject("SELECT detail FROM recon_diff WHERE server_day = ? AND ref_no = ?", String.class, Date.valueOf(day), twiceSameDay))
+        .contains("这一天有 2 笔");
+    assertThat(b.matched()).isZero();
   }
 
   @Test

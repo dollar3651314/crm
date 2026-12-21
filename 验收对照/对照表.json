@@ -197,7 +197,7 @@
   {"id": "AC-08-57", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/mtsync/MtSyncDbTest.java"]},
   {"id": "AC-08-58", "batch": 2, "priority": "P1", "dependsOnInferred": true, "tests": []},
   {"id": "AC-08-59", "batch": 5, "priority": "P0", "dependsOnInferred": true, "tests": []},
-  {"id": "AC-08-60", "batch": 6, "priority": "P1", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/mtsync/MtSyncDbTest.java"]},
+  {"id": "AC-08-60", "batch": 6, "priority": "P1", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/mtsync/MtSyncDbTest.java", "crm-app/src/test/java/app/crm/rebate/contract/ReconMt5Test.java"]},
   {"id": "AC-08-61", "batch": 2, "priority": "P2", "dependsOnInferred": true, "tests": []},
   {"id": "AC-09-01", "batch": 5, "priority": "P0", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/rebate/RebateMainPathDbTest.java"]},
   {"id": "AC-09-02", "batch": 5, "priority": "P1", "dependsOnInferred": true, "tests": ["crm-app/src/test/java/app/crm/rebate/RebateRulesDbTest.java", "web/admin/src/pages/PlansPage.test.tsx"]},

@@ -190,10 +190,16 @@ class Mt5ReconService implements ReconOps {
             "MT5 有 CRM#" + no + " 的成交（" + deals(list) + "），crm 这张单是 " + status + "，不是完成", first.login()));
         continue;
       }
-      if (partyCrmSign == null || crm == null || crm.setScale(2, RoundingMode.HALF_UP).compareTo(partyCrmSign) != 0 || list.size() > 1) {
+      // #114 审查 🔴2：同一张单在 MT5 别的服务器日也有成交（执行了两次、各落一天）→ 每天单看都对得上，要到成交副本里查同账号同备注的别的成交
+      List<Map<String, Object>> others = jdbc.queryForList("SELECT deal, server_day FROM deal_copy WHERE login = ? AND action >= 2 AND server_day <> ?"
+          + " AND raw_json->>'$.Comment' = ? ORDER BY deal LIMIT 5", first.login(), Date.valueOf(day), DocNo.mt5Comment(no));
+      if (partyCrmSign == null || crm == null || crm.setScale(2, RoundingMode.HALF_UP).compareTo(partyCrmSign) != 0 || list.size() > 1 || !others.isEmpty()) {
+        String elsewhere = others.isEmpty() ? "" : "（MT5 别的日子还有同一单号的成交：" + others.stream().map(o -> o.get("deal") + "@" + o.get("server_day"))
+            .collect(java.util.stream.Collectors.joining("、")) + "）";
         run.found.add(diff(day, ReconDiffs.AMOUNT_MISMATCH, no, customer, txId, crm, partyCrmSign, rawText,
             "CRM#" + no + " crm " + (crm == null ? "没有金额" : crm.setScale(2, RoundingMode.HALF_UP).toPlainString()) + "，MT5 "
-                + (partyCrmSign == null ? rawText : partyCrmSign.toPlainString()) + (list.size() > 1 ? "（MT5 这一天有 " + list.size() + " 笔：" + deals(list) + "）" : ""),
+                + (partyCrmSign == null ? rawText : partyCrmSign.toPlainString()) + (list.size() > 1 ? "（MT5 这一天有 " + list.size() + " 笔：" + deals(list) + "）" : "")
+                + elsewhere,
             first.login()));
         continue;
       }
@@ -284,15 +290,18 @@ class Mt5ReconService implements ReconOps {
     for (Map.Entry<Long, Object[]> e : ibs.entrySet()) {
       BigDecimal paid = (BigDecimal) e.getValue()[1];
       run.found.add(new NewDiff(day, PARTY, type, deal + ":" + e.getKey(), (Long) e.getValue()[0], null, paid, null, null,
-          detail + "；IB " + e.getKey() + " 这笔拿了 " + paid.toPlainString(), login, crmVol, partyVol));
+          detail + "；IB " + e.getKey() + " 这笔拿了 " + paid.toPlainString(), login, crmVol, partyVol, e.getKey()));
     }
   }
 
   // ------------------------------------------------------------------ crm 没有的账号
 
   private void unknownLogins(LocalDate day, Run run) {
+    // #114 审查 🔴1：补拉的组掩码默认 *，不受管的组（demo\x 之类）的成交也在 refill_seen 里。只算账号同步在受管组里见过的号
+    // （MtSyncService 只对"我方账号类型的组"里 crm 没有的号写 mt_change 的 RECON 行），不受管组的号不出差异（AC-08-60、任务书反例）
     List<Long> logins = jdbc.queryForList("SELECT DISTINCT s.login FROM refill_seen s WHERE s.server_day = ?"
-        + " AND NOT EXISTS (SELECT 1 FROM mt_account a WHERE a.login = s.login) ORDER BY s.login", Long.class, Date.valueOf(day));
+        + " AND NOT EXISTS (SELECT 1 FROM mt_account a WHERE a.login = s.login)"
+        + " AND EXISTS (SELECT 1 FROM mt_change m WHERE m.kind = 'ACCOUNT' AND m.source = 'RECON' AND m.login = s.login) ORDER BY s.login", Long.class, Date.valueOf(day));
     for (long login : logins) {
       run.found.add(diff(day, ReconDiffs.UNKNOWN_LOGIN, String.valueOf(login), null, null, null, null, null,
           "MT5 账号 " + login + " 在 crm 管的组里有成交，crm 没有这个账号（不出佣金明细、不自动建档）", login));
