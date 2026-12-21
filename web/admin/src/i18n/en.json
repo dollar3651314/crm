@@ -288,7 +288,7 @@
     "CHAIN_MISSING": "Every affected chain needs its quota refilled",
     "PARENT_NO_PLAN": "The new upline has no rebate plan; apply one to its top IB first",
     "DIFF_STATE": "Claim this diff first; only an in-progress diff claimed by you can start an adjustment",
-    "DIFF_WALLET": "Deleted-deal / changed-volume diffs can only claw back the IB's commission wallet",
+    "DIFF_WALLET": "Wrong wallet (deleted-deal / changed-volume diffs: the IB's commission wallet only; TopUP reversal / paid-after-refund diffs: the main wallet only)",
     "DIFF_NO_AMOUNT": "This diff has no commission lines and involves no money; close it after review",
     "DIFF_METHOD": "This type of diff can't be handled this way",
     "DIFF_NOT_MINE": "This diff isn't claimed by you (or was released / handled); please refresh",
@@ -296,7 +296,7 @@
     "RECON_DIFF_NOT_FOUND": "Reconciliation diff not found",
     "BAD_DAY": "Invalid date (yyyy-MM-dd)",
     "DIFF_NO_IB": "This is a whole-deal row (no commission lines): there is no clawback target and the trader is never debited; close it after review",
-    "DIFF_AMOUNT": "Wrong clawback amount (deleted deal: exactly this IB's commission on the deal; changed volume: at most {{max}})"
+    "DIFF_AMOUNT": "Wrong clawback amount (deleted deal: exactly this IB's commission on the deal; changed volume: at most {{max}}; TopUP reversal / paid-after-refund: exactly {{max}})"
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",

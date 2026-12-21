@@ -272,10 +272,11 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     approveAdjustment(z2, a);
     assertThat(wallet(w.cCust)).containsExactly(new BigDecimal("5.00"), new BigDecimal("5.00"), new BigDecimal("0.00"));
 
-    // 第 6 批 B6-3 起只有领取人能从差异发起扣回：差异建成 Z1 已领取
+    // 第 6 批 B6-3 起只有领取人能从差异发起扣回：差异建成 Z1 已领取。
+    // 差异类型用 TopUP 金额不符：B6-5（#119 审查，B304 第 3 次）起 TopUP 冲正的差异只能等额扣主钱包，不能再拿来演示佣金钱包扣回
     jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
         + " found_at_utc, last_seen_at_utc, seen_count)"
-        + " VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, 3.00, 3.00, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)", "b58-" + UUID.randomUUID(), w.cCust,
+        + " VALUES (CURDATE(), 'TOPUP', 'TOPUP_AMOUNT_MISMATCH', ?, ?, 3.00, 3.00, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)", "b58-" + UUID.randomUUID(), w.cCust,
         z1.staffId());
     long diff = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     long b = adjustments.create(c1, no, "COMMISSION", "SUBTRACT", new BigDecimal("3.00"), "CLAWBACK", diff, "多发佣金扣回");

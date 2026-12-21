@@ -185,10 +185,71 @@ class AdjustmentDbTest {
 
   /** 一条差异，已由 {@code claimer} 领取（第 6 批 B6-3 起只有领取人能从差异发起扣回） */
   private long diff(long customerId, String amount, Reviewer claimer) {
+    return diff(customerId, "TOPUP_REVERSED", amount, claimer);
+  }
+
+  private long diff(long customerId, String type, String amount, Reviewer claimer) {
     jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
-        + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)",
-        "b43-" + UUID.randomUUID(), customerId, new BigDecimal(amount), new BigDecimal(amount), claimer.staffId());
+        + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', ?, ?, ?, ?, ?, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)",
+        type, "b43-" + UUID.randomUUID(), customerId, new BigDecimal(amount), new BigDecimal(amount), claimer.staffId());
     return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+  }
+
+  private String code(Runnable r) {
+    try {
+      r.run();
+      return "OK";
+    } catch (BizException e) {
+      assertThat(e.status()).isEqualTo(400);
+      return e.code();
+    }
+  }
+
+  private long count(String sql, Object... args) {
+    return jdbc.queryForObject(sql, Long.class, args);
+  }
+
+  @Test
+  @DisplayName("B304 / #118 / #119 TopUP 冲正、出金退回后又付的差异：扣回只能扣主钱包、金额等于差异上的 crm 金额，不符 400 DIFF_WALLET / DIFF_AMOUNT"
+      + " 且不建调账单、差异不动、不记审计；等额主钱包能发起；别的差异类型（TopUP 金额不符）少扣、扣佣金钱包照旧")
+  void clawbackOnlyExactMainForReversedAndPaidAfterRefund() {
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    AdminContext c1 = ctx(f1);
+    for (String type : List.of("TOPUP_REVERSED", "PAYOUT_PAID_AFTER_REFUND")) {
+      long c = customer("100.00");
+      wallets.createBoth(c);
+      String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c);
+      long d = diff(c, type, "100.00", f1);
+      // 出金退回后又付的，先改判已完成才能扣回（B6-5，R-05-16）：这里直接标成已改判
+      if ("PAYOUT_PAID_AFTER_REFUND".equals(type)) jdbc.update("UPDATE recon_diff SET handle_method='REJUDGE' WHERE id=?", d);
+      long fund0 = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id=?", c);
+      long audit0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type='recon_diff' AND object_id=?", String.valueOf(d));
+      assertThat(code(() -> service.create(c1, no, Wallets.MAIN, AdjustmentOps.SUBTRACT, new BigDecimal("100.01"), AdjustmentOps.CLAWBACK, d, "多扣")))
+          .as(type + " 多扣").isEqualTo("DIFF_AMOUNT");
+      assertThat(code(() -> service.create(c1, no, Wallets.MAIN, AdjustmentOps.SUBTRACT, new BigDecimal("99.99"), AdjustmentOps.CLAWBACK, d, "少扣")))
+          .as(type + " 少扣").isEqualTo("DIFF_AMOUNT");
+      assertThat(code(() -> service.create(c1, no, Wallets.COMMISSION, AdjustmentOps.SUBTRACT, new BigDecimal("100.00"), AdjustmentOps.CLAWBACK, d, "扣佣金钱包")))
+          .as(type + " 扣佣金钱包").isEqualTo("DIFF_WALLET");
+      assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id=?", c)).as(type + " 被拒不建调账单").isEqualTo(fund0);
+      assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type='recon_diff' AND object_id=?", String.valueOf(d))).as(type + " 被拒不记审计").isEqualTo(audit0);
+      assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).as(type + " 被拒差异不动").isEqualTo("PROCESSING");
+      assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
+
+      long id = service.create(c1, no, null, AdjustmentOps.SUBTRACT, new BigDecimal("100.00"), AdjustmentOps.CLAWBACK, d, "等额扣回主钱包");
+      assertThat(((Number) adj(id).get("recon_diff_id")).longValue()).isEqualTo(d);
+      assertThat(jdbc.queryForObject("SELECT wallet_kind FROM fund_tx WHERE id=?", String.class, id)).isEqualTo(Wallets.MAIN);
+      assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).as(type + " 等额主钱包能发起").isEqualTo("WAITING_ADJUSTMENT");
+    }
+
+    // 别的非佣金差异类型行为不变：TopUP 金额不符，少扣、扣佣金钱包都照旧能发起
+    long c = customer("100.00");
+    String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c);
+    long partial = service.create(c1, no, Wallets.MAIN, AdjustmentOps.SUBTRACT, new BigDecimal("30.00"), AdjustmentOps.CLAWBACK,
+        diff(c, "TOPUP_AMOUNT_MISMATCH", "100.00", f1), "金额不符少扣");
+    assertThat(adj(partial).get("source")).isEqualTo(AdjustmentOps.CLAWBACK);
+    long commission = service.create(c1, no, Wallets.COMMISSION, AdjustmentOps.SUBTRACT, new BigDecimal("100.00"), AdjustmentOps.CLAWBACK,
+        diff(c, "TOPUP_AMOUNT_MISMATCH", "100.00", f1), "金额不符扣佣金钱包");
+    assertThat(jdbc.queryForObject("SELECT wallet_kind FROM fund_tx WHERE id=?", String.class, commission)).isEqualTo(Wallets.COMMISSION);
   }
 
   @Test
