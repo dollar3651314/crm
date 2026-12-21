@@ -183,4 +183,6 @@ test('报告解析：多个 testsuite 相加，自闭合的 testcase 不算失�
   writeFileSync(join(root, 'b.xml'), '<testsuite tests="2"></testsuite>');
   assert.deepEqual(readReports(root), { tests: 5, failed: ['C.b'] });
   assert.deepEqual(readReports(join(root, 'nope')), { tests: 0, failed: [] });
+  writeFileSync(join(root, 'c.xml'), '<testsuite tests="1"><testcase classname="D" name="回&quot;已付款&quot; &amp;quot; &lt;x&gt;"><failure/></testcase></testsuite>');
+  assert.deepEqual(readReports(root).failed.sort(), ['C.b', 'D.回"已付款" &quot; <x>']);
 });

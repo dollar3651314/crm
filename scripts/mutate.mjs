@@ -99,7 +99,12 @@ function attr(tag, name) {
   const i = tag.indexOf(key);
   if (i < 0) return undefined;
   const j = tag.indexOf('"', i + key.length);
-  return j < 0 ? undefined : tag.slice(i + key.length, j);
+  return j < 0 ? undefined : unescapeXml(tag.slice(i + key.length, j));
+}
+
+/** 用例名里的 XML 转义还原成原字（中文用例名常带引号：&quot;已付款&quot; → "已付款"）；&amp; 放最后，免得 &amp;quot; 被还原两次 */
+function unescapeXml(v) {
+  return v.split('&quot;').join('"').split('&apos;').join("'").split('&lt;').join('<').split('&gt;').join('>').split('&amp;').join('&');
 }
 
 /** 数报告目录里的用例：总数、失败 / 出错的用例名 */
