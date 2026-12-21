@@ -443,12 +443,15 @@ class CustomerProfileDbTest {
     jdbc.update(ins, "LEVERAGE", "leverage", "500", "200", "CRM", now.minusHours(2));
     jdbc.update(ins, "LEVERAGE", "leverage", "50", "100", "MT5", now.minusDays(31));
     @SuppressWarnings("unchecked")
-    List<Map<String, Object>> chg = (List<Map<String, Object>>) service.detail(ctx(ownStaff, "KH-01"), c1).get("mt5Changes");
+    List<Map<String, Object>> chg = (List<Map<String, Object>>) service.detail(ctx(ownStaff, "KH-01", "KH-15"), c1).get("mt5Changes");
     assertThat(chg).extracting(m -> m.get("kind")).containsExactly("GROUP", "LEVERAGE");
     assertThat(chg.get(1)).containsEntry("login", 8_400_001L).containsEntry("before", "100").containsEntry("after", "500");
     @SuppressWarnings("unchecked")
-    List<Map<String, Object>> other = (List<Map<String, Object>>) service.detail(buildCtx(allStaff, "ALL", "KH-01"), c2).get("mt5Changes");
+    List<Map<String, Object>> other = (List<Map<String, Object>>) service.detail(buildCtx(allStaff, "ALL", "KH-01", "KH-15"), c2).get("mt5Changes");
     assertThat(other).isEmpty();
+    // 没有 KH-15（看客户的交易账号）：交易账号、MT5 改动整块不回（返回体按权限点分块）
+    Map<String, Object> noKh15 = service.detail(ctx(ownStaff, "KH-01"), c1);
+    assertThat(noKh15).doesNotContainKeys("accounts", "mt5Changes");
   }
 
   private void ib(long customerId, Long liaison) {

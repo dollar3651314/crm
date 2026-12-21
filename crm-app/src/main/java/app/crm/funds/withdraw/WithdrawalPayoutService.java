@@ -869,6 +869,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
   }
 
+  /** KH-06（看银行和钱包地址，31 §2）：没有的员工看到的地址按 LB-11 只留前 6 后 4（短得不够打码的整段不给） */
+  static final String ADDRESS_PERM = "KH-06";
+
+  static String addressFor(AdminContext ctx, String address) {
+    if (address == null || ctx.has(ADDRESS_PERM)) return address;
+    return address.length() > 10 ? address.substring(0, 6) + "…" + address.substring(address.length() - 4) : "…";
+  }
+
   private static String mask(String address) {
     if (address == null || address.length() <= 12) return address == null ? "—" : address;
     return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
@@ -1060,7 +1068,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           m.put("status", rs.getString("status"));
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("chain", rs.getString("to_chain"));
-          m.put("address", rs.getString("to_address"));
+          m.put("address", addressFor(ctx, rs.getString("to_address")));
           m.put("payoutNo", rs.getString("payout_no"));
           m.put("payoutState", rs.getString("payout_state"));
           m.put("txHash", rs.getString("paid_raw"));
@@ -1088,11 +1096,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   public Map<String, Object> adminDetail(long id, AdminContext ctx) {
     DataScope.Clause check = ctx.scope("c.sales_id");
     Long visible = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
-        + " WHERE f.id=? AND f.type='WITHDRAW' AND " + check.sql(), Long.class, appendArgs(check.args(), id));
+        + " WHERE " + check.sql() + " AND f.id=? AND f.type='WITHDRAW'", Long.class, appendArgs(check.args(), id));
     if (visible == null || visible == 0) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     Map<String, Object> out = adminRow(row);
+    out.put("address", addressFor(ctx, row.address()));
     List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, payload_json, deadline_at_utc"
         + " FROM approval WHERE type='WITHDRAW' AND ref_id=? ORDER BY id DESC LIMIT 1", String.valueOf(id));
     if (!approvals.isEmpty()) {
@@ -1104,6 +1113,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       } catch (RuntimeException ignore) {
         out.put("riskFlags", List.of());
       }
+      // 审批 payload 里也有收款地址：没有 KH-06 的不回原文（风险标记已经单独给了）
+      if (!ctx.has(ADDRESS_PERM)) a.remove("payload_json");
     }
     out.put("customer", customers.get(row.customerId()));
     out.put("riskHints", List.of("首次出金", "新地址", "大额", "有欠款", "地址与历史不同"));
