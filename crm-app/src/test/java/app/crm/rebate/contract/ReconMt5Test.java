@@ -139,7 +139,9 @@ class ReconMt5Test extends CommissionCalcContractSupport {
   /** 这一天的差异：类型 关联号 客户 crm金额 对方金额 crm成交量 对方成交量 次数 */
   List<String> diffs() {
     return jdbc.queryForList("SELECT CONCAT_WS(' ', diff_type, ref_no, IFNULL(customer_id, '-'), IFNULL(crm_amount, '-'), IFNULL(party_amount, '-'),"
-        + " IFNULL(crm_volume_raw, '-'), IFNULL(party_volume_raw, '-'), seen_count) FROM recon_diff WHERE server_day = ? AND party = 'MT5' ORDER BY diff_type, ref_no",
+        + " IFNULL(crm_volume_raw, '-'), IFNULL(party_volume_raw, '-'), seen_count) FROM recon_diff WHERE server_day = ? AND party = 'MT5'"
+        // 按数字排：关联号是"成交号:IB id"，按字符串排时 IB id 跨位数（998、999、1001）顺序会乱（#122 CI 实测）
+        + " ORDER BY diff_type, CAST(SUBSTRING_INDEX(ref_no, ':', 1) AS UNSIGNED), CAST(IF(LOCATE(':', ref_no) > 0, SUBSTRING_INDEX(ref_no, ':', -1), '0') AS UNSIGNED)",
         String.class, Date.valueOf(day));
   }
 

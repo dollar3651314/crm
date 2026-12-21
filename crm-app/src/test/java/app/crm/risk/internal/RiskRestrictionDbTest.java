@@ -206,4 +206,31 @@ class RiskRestrictionDbTest {
     assertThatThrownBy(() -> restrictions.add(ctx(), customerNo(c), "WITHDRAWAL", "核查", false))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("CONFIRM_REQUIRED"));
   }
+
+  @Test
+  @DisplayName("数据范围（名下）：名下客户能加、能解除限制出金；别人的客户加、解除都按不存在 404，限制条数和状态不变（以前客户号 / id 和数据范围参数绑反了，名下的也 404）")
+  void ownScopeAddAndRelease() {
+    long c = customer("10.00");
+    long mine = reviewer("销售 S").staffId();
+    long other = reviewer("销售 T").staffId();
+    jdbc.update("UPDATE customer SET sales_id = ? WHERE id = ?", mine, c);
+    AdminContext own = new AdminContext(mine, "销售 S", "s@example.test", "x", Set.of("FK-01", "FK-02"), "127.0.0.1", "x", false, "OWN");
+    AdminContext stranger = new AdminContext(other, "销售 T", "t@example.test", "x", Set.of("FK-01", "FK-02"), "127.0.0.1", "x", false, "OWN");
+    String countSql = "SELECT COUNT(*) FROM restriction WHERE customer_id = ?";
+
+    long before = jdbc.queryForObject(countSql, Long.class, c);
+    assertThatThrownBy(() -> restrictions.add(stranger, customerNo(c), "WITHDRAWAL", "核查", true))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
+    assertThat(jdbc.queryForObject(countSql, Long.class, c)).as("范围外加限制被拒：没有新限制").isEqualTo(before);
+
+    long id = ((Number) restrictions.add(own, customerNo(c), "WITHDRAWAL", "核查资金来源", true).get("id")).longValue();
+    assertThat(jdbc.queryForObject(countSql, Long.class, c)).as("名下客户能加").isEqualTo(before + 1);
+
+    assertThatThrownBy(() -> restrictions.release(stranger, id, "WITHDRAWAL", "解除", true))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(404));
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).as("范围外解除被拒：还在生效").isEqualTo("ACTIVE");
+
+    restrictions.release(own, id, "WITHDRAWAL", "核查完毕", true);
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).isEqualTo("RELEASED");
+  }
 }

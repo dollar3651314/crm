@@ -184,7 +184,9 @@ function blockedByRows(rows: RowView[] | undefined, v: Values): boolean {
 /** 黄条：所选上级和客户现在的默认上级不同 → 跟着客户的账号一起改；单独挂靠到别处的不动（R-07-08、AC-07-15、AC-07-53） */
 function ParentChangeWarn({ p }: { p: Pick<Preview, 'parentChanged' | 'accounts' | 'uncoveredGroups'> }) {
   const { t } = useTranslation();
-  const alone = (p.accounts ?? []).filter((a) => !a.follows);
+  const me = useMe();
+  // KH-15（看客户的交易账号）：没有就不列登录号（接口本来也不回 accounts）
+  const alone = can(me, 'KH-15') ? (p.accounts ?? []).filter((a) => !a.follows) : [];
   return (
     <>
       {p.parentChanged && (

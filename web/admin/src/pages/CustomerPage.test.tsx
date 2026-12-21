@@ -20,9 +20,9 @@ function renderAt(path: string) {
 }
 
 /** 运营：全部范围；看客户、打标签、改销售、看 / 改账号归属、改系统参数 */
-const OP = { ...ME, name: '运营O1', perms: ['KH-01', 'KH-02', 'KH-11', 'XS-04', 'XS-07', 'IB-01', 'IB-02', 'XT-03'], dataScope: 'ALL' };
+const OP = { ...ME, name: '运营O1', perms: ['KH-01', 'KH-02', 'KH-11', 'KH-15', 'XS-04', 'XS-07', 'IB-01', 'IB-02', 'XT-03'], dataScope: 'ALL' };
 /** 销售：只看名下，能写跟进 */
-const SL = { ...ME, name: '销售张三', perms: ['KH-01', 'XS-02'], dataScope: 'OWN' };
+const SL = { ...ME, name: '销售张三', perms: ['KH-01', 'KH-15', 'XS-02'], dataScope: 'OWN' };
 
 const row = (id: number, over: object = {}) => ({
   id,
@@ -240,7 +240,7 @@ test('客户档案：概况（默认上级、销售、认证、来源 + 推广�
     '/api/admin/customers/7': () => json({ ...DETAIL, email: 'ri***@example.test' }),
     [TAGS]: tags,
     '/api/admin/ib/accounts/5100231/owner': () => json({ owner: { login: 5100231, ibId: 6, ibName: '周代理', ibNo: 'CZZZZ0000001', ibPromoCode: 'IB00000006' } }),
-  }, { ...OP, perms: ['KH-01', 'KH-11', 'IB-01'] });
+  }, { ...OP, perms: ['KH-01', 'KH-11', 'KH-15', 'IB-01'] });
   renderAt('/customers/7');
   const ov = await screen.findByTestId('cust-overview', {}, LONG);
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('客户 / 客户7 · 客户档案');
@@ -428,7 +428,7 @@ const ARCHIVE = {
   decidedByName: '客服小王', rejectCount: 1, fullName: '客户7', address: null, phone: null, purgedAt: null, verifiedAt: '2026-12-08T11:00:00', verifiedByName: '客服小王',
 };
 /** 客服：看 KYC、看完整证件号、重置驳回次数、撤销认证 */
-const CS = { ...ME, name: '客服小王', perms: ['KH-01', 'KH-02', 'KH-03', 'KH-04', 'KH-13'], dataScope: 'ALL' };
+const CS = { ...ME, name: '客服小王', perms: ['KH-01', 'KH-02', 'KH-03', 'KH-04', 'KH-05', 'KH-13', 'KH-15'], dataScope: 'ALL' };
 
 test('AC-36-01 档案 KYC 资料块：证件号默认只显示后 4 位；有 KH-03 点"看完整号码"→ POST doc-no，显示完整号码和"已记审计"；没有 KH-03 不给按钮', async () => {
   const f = loggedIn({
@@ -489,7 +489,7 @@ test('AC-02-02 档案"撤销认证…"（KH-13，客户已认证才有）：写�
   expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已撤销认证');
   expect(bodyOf(f, '/api/admin/kyc/customers/7/revoke')).toEqual([{ reason: '证件是别人的' }]);
   unmount();
-  loggedIn({ '/api/admin/customers/7': () => json(DETAIL), '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }) }, { ...CS, perms: ['KH-01', 'KH-02'] });
+  loggedIn({ '/api/admin/customers/7': () => json(DETAIL), '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }) }, { ...CS, perms: ['KH-01', 'KH-02', 'KH-05'] });
   renderAt('/customers/7');
   await screen.findByTestId('cust-kyc', {}, LONG);
   expect(screen.queryByTestId('kyc-revoke')).toBeNull();
@@ -615,4 +615,23 @@ test('B6-9 #123 审查：选"近 7 天"没有结果 → "没有符合筛选的�
   await waitFor(() => expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?')).slice(-1)[0]).toBe(LIST), LONG);
   expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
   expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+});
+
+test('返回体按权限点分块：销售主管（KH-01、KH-02，没有 KH-15、KH-05）看档案，交易账号块、MT5 改动黄条、KYC 审核结果那几行都不显示；证件号后 4 位照常', async () => {
+  // 预置角色"销售主管"的真实权限点（presetRoles / V3）；接口就算多给了也不显示
+  const SLM = { ...ME, name: '主管李四', perms: ['KH-01', 'KH-02', 'KH-10', 'KH-14', 'XS-01', 'XS-03'], dataScope: 'TEAM' };
+  loggedIn({
+    '/api/admin/customers/7': () => json({ ...DETAIL, mt5Changes: [{ login: 5100231, kind: 'LEVERAGE', before: '100', after: '500', detectedAt: '2026-12-15T08:00:00' }] }),
+    '/api/admin/kyc/customers/7/archive': () => json({ kyc: ARCHIVE }),
+  }, SLM);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-kyc', {}, LONG);
+  expect(await within(card).findByTestId('kyc-docno', {}, LONG)).toHaveTextContent('**** **** 1234');
+  expect(within(card).queryByTestId('kyc-verified')).toBeNull();
+  expect(within(card).queryByTestId('kyc-rejects')).toBeNull();
+  expect(card).not.toHaveTextContent('已认证');
+  expect(card).not.toHaveTextContent('客服小王');
+  expect(screen.queryByTestId('cust-accounts')).toBeNull();
+  expect(screen.queryByTestId('mt5-changes')).toBeNull();
+  expect(document.body).not.toHaveTextContent('5100231');
 });
