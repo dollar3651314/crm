@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 每 5 分钟一轮拉成交、算佣（任务书 -3 B5-2 主路径、技术方案 4.10）。时钟告警暂停（B147）时这一轮什么都不做，告警解除后下一轮从游标接着算
- * （Amos 已定：自动恢复）；出错只记日志，游标不动，下一轮重拉重算。测试 profile 把首次延迟调到 1 小时，用例直接调 {@link CommissionCalcOps}。
+ * （Amos 12-21 定：自动恢复）；出错只记日志，游标不动，下一轮重拉重算。测试 profile 把首次延迟调到 1 小时，用例直接调 {@link CommissionCalcOps}。
  */
 @Component
 class CommissionCalcJob {
