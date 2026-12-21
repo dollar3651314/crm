@@ -43,6 +43,21 @@ public interface PromoCodes {
    */
   Optional<String> remember(String code, String ip);
 
+  /** 邀请码的格式：IV + 12 位十六进制（大写；{@link #inviteCodeFor} 只生成这种） */
+  Pattern INVITE_FORMAT = Pattern.compile("IV[0-9A-F]{12}");
+
+  /**
+   * "邀请下级 IB"链接落地（R-07-05，第 5 批 B5-6）：按邀请码找 IB，记一次（和推广链接同一张表、同一个 Cookie，种类记"邀请下级 IB"），返回令牌。
+   * 码无效（格式不对、不存在、IB 停用、IB 客户被禁用）不落库、返回空。注册时按这个令牌：上级 = 这个 IB（和推广链接一样），另外自动生成 IB 申请单。
+   */
+  Optional<String> rememberInvite(String inviteCode, String ip);
+
+  /** 给 IB 生成邀请码（IV + 12 位十六进制）；已有就返回原来的 */
+  String inviteCodeFor(long ibId);
+
+  /** Cookie 里的令牌是"邀请下级 IB"链接、30 天内、IB 还有效 → 邀请人；别的都返回空 */
+  Optional<Resolved> inviterFromToken(String token);
+
   /** Cookie 里的令牌 → 当时点的那个码（30 天内有效）；过期、认不出返回空 */
   Optional<Resolved> fromToken(String token);
 

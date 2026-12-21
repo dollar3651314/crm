@@ -34,6 +34,16 @@ public interface IbTrees {
   /** 从顶级到这个 IB 的一串编号（链：顶级 → 链底；普通读） */
   List<Long> chainOf(long bottomIbId);
 
+  /**
+   * 只锁这一个顶级 IB 行（FOR UPDATE，按主键、不带 CTE；「IB 节点（顶级）」层），返回它还是不是有效的顶级。要在事务的<b>第一句</b>调：
+   * MySQL 可重复读下，事务里第一次普通读（包括 {@code ReviewScopeOps.register} 锁顶级那句里的递归 CTE）才定快照；带 CTE 的那句在等锁之前就定了快照，
+   * 等锁期间别人（IB 申请"通过"，契约 H 只 probe、不登记）提交的新下级之后的普通读都看不到。先用这句不带普通读的锁排队，快照就定在拿到锁之后（第 5 批 B5-6）。
+   */
+  boolean lockTop(long topIbId);
+
+  /** 同 {@link #lockTop(long)}，一组顶级 IB（按编号从小到大锁）；全部还是顶级返回 true。也要在事务的第一句调（提交方案时多条超额链的顶级） */
+  boolean lockTop(java.util.Collection<Long> topIbIds);
+
   /** 本事务里加锁读读到的"IB → 最新的上级（顶级为 null）"；没锁过返回空 */
   Map<Long, Long> lockedParents();
 

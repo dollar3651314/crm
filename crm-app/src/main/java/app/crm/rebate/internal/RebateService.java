@@ -257,7 +257,12 @@ public class RebateService {
     String no = approvals.allocateNo();
     LocalDateTime now = now();
     String summary = trim("方案 " + p.name() + (q.isEmpty() ? "" : "（一起改 " + q.size() + " 条链）") + " · " + reason);
+    Set<Long> tops = new TreeSet<>();
+    for (List<Long> m : members.values()) tops.add(m.get(0));
     return inTx(() -> {
+      // 第一句只按主键锁这些超额链的顶级 IB（不带 CTE、不定快照）：register 锁顶级那句是递归 CTE，等锁前就定了快照，
+      // 等锁期间 IB 申请"通过"新挂上的超额链，下面 over2 的普通读会看不到（问题索引"RR 快照早于加锁"第 4 次，LockOrder 规则 13）
+      if (!trees.lockTop(tops)) throw busy();
       if (!q.isEmpty()) scopes.register(new Order(RB_PLAN, no), Kind.PLAN_LOWER_CAP, new Scope(allIbs, q.keySet(), Set.of(planId)));
       if (repo.lockPlan(planId) == null) throw new BizException(404, "PLAN_NOT_FOUND", "没有这个方案");
       Version fresh = repo.openVersion(planId);
@@ -382,6 +387,9 @@ public class RebateService {
     LocalDateTime now = now();
     String summary = trim("把 " + p.name() + " 应用到 " + top.name() + "（" + q.size() + " 条链" + (bundle ? "，方案一起复核" : "") + "）· " + reason);
     return inTx(() -> {
+      // 事务第一句：只按主键锁这个顶级（不带 CTE、不定快照）。下面 register 锁顶级那句的递归 CTE 是普通读，要是它在等锁，快照就定在等锁之前，
+      // 等锁期间 IB 申请"通过"新加的下级之后的普通读（shape）都看不到，两边都会成功（第 5 批 B5-6 真并发用例测到过，问题索引"RR 快照早于加锁"第 4 次）
+      if (!trees.lockTop(topIbId)) throw busy();
       scopes.register(new Order(RB_APPLY, no), Kind.PLAN_CHANGE, new Scope(new LinkedHashSet<>(s.ibs()), Set.of(), plans));
       if (repo.lockPlan(planId) == null) throw new BizException(404, "PLAN_NOT_FOUND", "没有这个方案");
       Shape now2 = shape(topIbId);
@@ -432,7 +440,10 @@ public class RebateService {
     String no = approvals.allocateNo();
     LocalDateTime now = now();
     String summary = trim("链路额度 " + chainName(members, names) + " · " + reason);
+    long top = members.get(0);
     return inTx(() -> {
+      // 第一句只按主键锁顶级 IB（同 submit / apply）：等锁期间方案更换"通过"改了这条链的方案，下面 node().planId 的普通读要看得到
+      if (!trees.lockTop(top)) throw busy();
       scopes.register(new Order(RB_QUOTA, no), Kind.CHAIN_QUOTA, new Scope(new LinkedHashSet<>(members), Set.of(bottomIbId), Set.of()));
       // 锁顺序：在审登记 → 版本层（先方案行），和 saveDraft / submit / apply 同序；方案换了下面会报"正在被别人改"
       repo.lockPlan(planId);

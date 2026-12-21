@@ -43,14 +43,28 @@ public class PromoRepo implements PromoCodes {
 
   @Override
   public Optional<String> remember(String code, String ip) {
+    return remember(resolve(code), ip, KIND_CUSTOMER);
+  }
+
+  @Override
+  public Optional<String> rememberInvite(String inviteCode, String ip) {
+    if (inviteCode == null || inviteCode.length() > 64) return Optional.empty();
+    String c = inviteCode.strip().toUpperCase(java.util.Locale.ROOT);
+    if (!PromoCodes.INVITE_FORMAT.matcher(c).matches()) return Optional.empty();
+    List<String> codes = jdbc.query("SELECT n.promo_code FROM ib_node n WHERE n.invite_code = ?", (rs, i) -> rs.getString(1), c);
+    // 推广码还没生成（IB 刚通过就会生成，这里只是防空）→ 当无效
+    if (codes.isEmpty() || codes.get(0) == null) return Optional.empty();
+    return remember(resolve(codes.get(0)), ip, KIND_SUB_IB);
+  }
+
+  private Optional<String> remember(Optional<Resolved> r, String ip, String kind) {
     // 码无效不落库（第 2 轮 🟡7）：格式不对、不存在、IB 停用都返回空，调用方不改 Cookie
-    Optional<Resolved> r = resolve(code);
     if (r.isEmpty()) return Optional.empty();
     String token = HEX.formatHex(random());
     LocalDateTime now = ClockConfig.utc(clock);
-    jdbc.update("INSERT INTO promo_link (token_hash, promo_code, ib_id, first_seen, expires_at) VALUES (?,?,?,?,?)",
+    jdbc.update("INSERT INTO promo_link (token_hash, promo_code, ib_id, first_seen, expires_at, kind) VALUES (?,?,?,?,?,?)",
         DocCrypto.sha256(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)), r.get().code(), r.get().customerId(), now,
-        now.plus(PromoCodes.REMEMBER));
+        now.plus(PromoCodes.REMEMBER), kind);
     return Optional.of(token);
   }
 
@@ -59,6 +73,17 @@ public class PromoRepo implements PromoCodes {
     if (token == null || token.isBlank()) return Optional.empty();
     List<String> codes = jdbc.query("SELECT promo_code FROM promo_link WHERE token_hash = ? AND expires_at > ?",
         (rs, i) -> rs.getString(1), DocCrypto.sha256(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)), ClockConfig.utc(clock));
+    return codes.isEmpty() ? Optional.empty() : resolve(codes.get(0));
+  }
+
+  static final String KIND_CUSTOMER = "CUSTOMER";
+  static final String KIND_SUB_IB = "SUB_IB";
+
+  @Override
+  public Optional<Resolved> inviterFromToken(String token) {
+    if (token == null || token.isBlank()) return Optional.empty();
+    List<String> codes = jdbc.query("SELECT promo_code FROM promo_link WHERE token_hash = ? AND expires_at > ? AND kind = ?",
+        (rs, i) -> rs.getString(1), DocCrypto.sha256(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)), ClockConfig.utc(clock), KIND_SUB_IB);
     return codes.isEmpty() ? Optional.empty() : resolve(codes.get(0));
   }
 
@@ -83,6 +108,24 @@ public class PromoRepo implements PromoCodes {
       }
     }
     throw new IllegalStateException("生成推广码失败（连续撞码）");
+  }
+
+  @Override
+  public String inviteCodeFor(long ibId) {
+    List<String> has = jdbc.query("SELECT invite_code FROM ib_node WHERE id = ?", (rs, i) -> rs.getString(1), ibId);
+    if (has.isEmpty()) throw new IllegalArgumentException("没有这个 IB 节点：" + ibId);
+    if (has.get(0) != null) return has.get(0);
+    for (int attempt = 0; attempt < 20; attempt++) {
+      String code = "IV" + String.format("%012X", RANDOM.nextLong() & 0xFFFFFFFFFFFFL);
+      try {
+        if (jdbc.update("UPDATE ib_node SET invite_code = ? WHERE id = ? AND invite_code IS NULL", code, ibId) == 1) return code;
+        List<String> cur = jdbc.query("SELECT invite_code FROM ib_node WHERE id = ?", (rs, i) -> rs.getString(1), ibId);
+        if (!cur.isEmpty() && cur.get(0) != null) return cur.get(0);
+      } catch (DuplicateKeyException e) {
+        // 撞了别人的码，换一个
+      }
+    }
+    throw new IllegalStateException("生成邀请码失败（连续撞码）");
   }
 
   private static byte[] random() {

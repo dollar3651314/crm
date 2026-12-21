@@ -35,7 +35,10 @@ public class PortalAuthController {
   private final Customers customers;
   private final Wallets wallets;
 
-  public PortalAuthController(PortalAuth auth, PortalSessions sessions, Customers customers, Wallets wallets) {
+  private final app.crm.ib.api.IbInvites ibs;
+
+  public PortalAuthController(PortalAuth auth, PortalSessions sessions, Customers customers, Wallets wallets, app.crm.ib.api.IbInvites ibs) {
+    this.ibs = ibs;
     this.auth = auth;
     this.sessions = sessions;
     this.customers = customers;
@@ -88,9 +91,10 @@ public class PortalAuthController {
    * 按 IP 限次，超了 429。
    */
   @GetMapping("/promo")
-  public Map<String, Object> promo(@org.springframework.web.bind.annotation.RequestParam(required = false) String code, HttpServletRequest req,
-      HttpServletResponse res) {
-    java.util.Optional<String> remembered = auth.rememberPromo(code, ip(req));
+  public Map<String, Object> promo(@org.springframework.web.bind.annotation.RequestParam(required = false) String code,
+      @org.springframework.web.bind.annotation.RequestParam(required = false) String invite, HttpServletRequest req, HttpServletResponse res) {
+    // invite = "邀请下级 IB"链接的邀请码（第 5 批 B5-6）；带了就按邀请链接记，不看 code
+    java.util.Optional<String> remembered = invite != null ? auth.rememberInvite(invite, ip(req)) : auth.rememberPromo(code, ip(req));
     if (remembered.isEmpty()) return Map.of("ok", false);
     String token = remembered.get();
     res.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from("crm_promo", token).httpOnly(true).secure(sessions.secure()).sameSite("Lax").path("/")
@@ -174,6 +178,8 @@ public class PortalAuthController {
     m.put("referrer", p.referrerMaskedName());
     m.put("accountManager", p.managerName() == null ? null : Map.of("name", p.managerName(), "email", p.managerEmail()));
     m.put("lang", p.lang());
+    // 第 5 批 B5-6：是不是 IB（门户只给 IB 显示"邀请下级 IB"，R-07-01）
+    m.put("isIb", ibs.isIb(id));
     return m;
   }
 

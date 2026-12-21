@@ -75,6 +75,9 @@ public interface PortalAuth {
    */
   java.util.Optional<String> rememberPromo(String code, String ip);
 
+  /** "邀请下级 IB"链接落地（第 5 批 B5-6，R-07-05）：按邀请码记一次（同推广链接的 Cookie、限次）；码无效返回空 */
+  java.util.Optional<String> rememberInvite(String inviteCode, String ip);
+
   /** 用验证码改密码：成功后把该客户所有会话撤销 */
   void resetPassword(String email, String code, String newPassword, String ip);
 }

@@ -49,6 +49,8 @@ public enum TemplateKey {
   // 第 5 批 B5-4：提佣驳回（说明书 32 的 E-29：驳回站内信 + 邮件写原因；提交、到账只发站内信；V40 种子）
   CUST_CWD_REJECTED("CUST_CWD_REJECTED", Audience.CUSTOMER, "客户：提佣未通过", "Customer: commission withdrawal rejected",
       List.of("amount", "reason"), List.of()),
+  // 第 5 批 B5-6：IB 申请通过（说明书 32 的 E-22：客户邮件 + 站内信"你已成为 IB"；V42 种子）
+  CUST_IB_APPROVED("CUST_IB_APPROVED", Audience.CUSTOMER, "客户：你已成为 IB", "Customer: you are now an IB", List.of("promoCode"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -113,7 +115,7 @@ public enum TemplateKey {
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
-          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);

@@ -18,9 +18,11 @@ public class IbTreesImpl implements IbTrees {
       rs.getObject(5, Long.class));
 
   private final JdbcTemplate jdbc;
+  private final IbTreeRepo repo;
 
-  public IbTreesImpl(JdbcTemplate jdbc) {
+  public IbTreesImpl(JdbcTemplate jdbc, IbTreeRepo repo) {
     this.jdbc = jdbc;
+    this.repo = repo;
   }
 
   @Override
@@ -68,6 +70,16 @@ public class IbTreesImpl implements IbTrees {
       cur = p.get(0);
     }
     return out;
+  }
+
+  @Override
+  public boolean lockTop(long topIbId) {
+    return repo.lockTop(topIbId);
+  }
+
+  @Override
+  public boolean lockTop(Collection<Long> topIbIds) {
+    return repo.lockTop(topIbIds);
   }
 
   @Override

@@ -61,13 +61,13 @@ test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资�
 
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
   // 审批中心第 1 批 D2 已做好（不再是占位页），换成第 2 批的"客户"；客户页第 2 批也做好了，换成"MT5 基础信息"；
-  // MT5 页第 2 批也做好了，资金页第 3 批也做好了；换成第 5 批的"IB 列表"；返佣方案第 5 批 B5-1 做好了，第二页换成"佣金与日结"；佣金明细 B5-2 也做好了，换成"IB 申请"
+  // MT5 页第 2 批也做好了，资金页第 3 批也做好了；换成第 5 批的"IB 列表"；返佣方案第 5 批 B5-1 做好了，第二页换成"佣金与日结"；佣金明细 B5-2 也做好了，换成"IB 申请"；IB 申请 B5-6 做好了，换成"业绩"
   renderAt('/ibtree');
   expect(await screen.findByRole('link', { name: 'IB 列表' })).toHaveClass('on');
   expect(screen.getByRole('heading', { name: 'IB 列表' })).toBeInTheDocument();
   expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('link', { name: 'IB 申请' }));
-  expect(await screen.findByRole('heading', { name: 'IB 申请' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('link', { name: '业绩' }));
+  expect(await screen.findByRole('heading', { name: '业绩' })).toBeInTheDocument();
   expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
 });
 
