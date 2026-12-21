@@ -117,7 +117,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
         "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED", "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED",
-        "CUST_WITHDRAW_COMPLETED", "CUST_COMMISSION_SETTLED", "CUST_CWD_REJECTED", "CUST_IB_APPROVED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED", "CLOCK_ALERT",
+        "CUST_WITHDRAW_COMPLETED", "CUST_COMMISSION_SETTLED", "CUST_CWD_REJECTED", "CUST_IB_APPROVED", "CUST_TRANSFER_RETURNED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED", "CLOCK_ALERT",
         "REBATE_ALERT", "NIGHTLY_ALERT", "RECON_DIFF");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
@@ -143,6 +143,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     want.put("CLOCK_ALERT", "ALERT_LIST"); // B147 时钟告警：提醒邮箱"MT5 异常"那一类
     want.put("REBATE_ALERT", "ALERT_LIST"); // B5-5 返佣提醒：提醒邮箱"未配返佣的成交"那一类
     want.put("RECON_DIFF", "ALERT_LIST"); // B6-2 对账差异：提醒邮箱"对账差异"那一类
+    want.put("CUST_TRANSFER_RETURNED", "CUSTOMER_NOTICE"); // B6-6 E-44：只发客户站内信、不发邮件
     want.put("NIGHTLY_ALERT", "ALERT_LIST"); // B6-1 夜间任务链失败 / 01:00 没做完：提醒邮箱"MT5 异常"那一类（另加安全类收件人，页面文案见 PR 待统一修复）
     Map<String, String> got = new java.util.LinkedHashMap<>();
     for (JsonNode r : list) got.put(r.get("key").asString(), r.get("recipients").asString());
