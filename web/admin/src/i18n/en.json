@@ -1603,6 +1603,28 @@
     "onlyWithdrawal": "Only withdrawal restrictions in this batch",
     "customerPlaceholder": "e.g. C000001"
   },
+  "perf": {
+    "day": "Server day",
+    "subToday": "Today as of {{asOf}} (server time); each event counts for the sales owner at that moment.",
+    "subDay": "{{day}} (server day); each event counts for the sales owner at that moment.",
+    "scope": {
+      "ALL": "Scope: all.",
+      "TEAM": "Scope: my team (current members).",
+      "OWN": "Scope: me."
+    },
+    "notReady": "This day's performance is not ready yet (the previous day is out after 01:00 server time).",
+    "empty": "No performance on this day",
+    "sales": "Sales",
+    "team": "Team at the time",
+    "pool": "Unassigned pool",
+    "deposit": "Deposits",
+    "withdraw": "Withdrawals",
+    "net": "Net deposit",
+    "lots": "Lots",
+    "newAccounts": "New accounts",
+    "ftd": "First deposits (reference)",
+    "total": "Total"
+  },
   "report": {
     "title": "Daily report",
     "sub": "By server day; data as of {{asOf}}.",

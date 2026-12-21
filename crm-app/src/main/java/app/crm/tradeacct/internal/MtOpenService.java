@@ -13,6 +13,7 @@ import app.crm.customer.api.Customers;
 import app.crm.mtsync.api.GatewayResult;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.mtsync.api.MtSync;
+import app.crm.sales.api.PerfEvents;
 import app.crm.tradeacct.api.LoginPool;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -85,9 +86,12 @@ public class MtOpenService {
   private final app.crm.common.param.SysParams params;
   private final app.crm.ib.api.AccountAttrs attrs;
 
+  private final PerfEvents perf;
+
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
       Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
-      app.crm.ib.api.AccountAttrs attrs) {
+      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf) {
+    this.perf = perf;
     this.attrs = attrs;
     this.params = params;
     this.notices = notices;
@@ -206,6 +210,7 @@ public class MtOpenService {
         pool.markUsed(p.login());
         sync.upsertLocalAccount(p.login(), p.customerId(), p.typeCode(), p.group(), p.leverage(), p.sentAt());
         writeOwnerSegment(p.login(), p.customerId());
+        firstAccount(p.customerId(), p.sentAt());
         sync.noteLocalChange("ACCOUNT", p.login(), "login", null, String.valueOf(p.login()), p.no());
         notices.opened(p.customerId(), p.login());
       });
@@ -234,6 +239,15 @@ public class MtOpenService {
   }
 
   /** 开户成功后按客户的上级 IB 写当前归属段（🟡3 / 🔴D 共用段写法） */
+  /**
+   * B5-9 业绩"首个真实账号"（技术方案 7.7、FL-Q13）：开户完成的同一事务写，source_id = 客户 id，唯一键挡住第二个账号（一个客户只算一次）；
+   * 时刻 = 开户发出时刻（和 mt_account.opened_at 一致）。门户、后台开的都是真实账号（模拟账号不经 CRM 开）。
+   */
+  private void firstAccount(long customerId, LocalDateTime openedAt) {
+    LocalDateTime at = openedAt == null ? ClockConfig.utc(clock) : openedAt;
+    perf.record(PerfEvents.FIRST_ACCOUNT, String.valueOf(customerId), customerId, at.toInstant(java.time.ZoneOffset.UTC), java.math.BigDecimal.ONE);
+  }
+
   private void writeOwnerSegment(long login, long customerId) {
     // customer.parent_ib_id 存的是上级 IB 的客户 id；account_attr_log.ib_id 是 ib_node.id
     Long ib = jdbc.query("SELECT n.id FROM customer c JOIN ib_node n ON n.customer_id = c.parent_ib_id WHERE c.id=?",
@@ -298,6 +312,7 @@ public class MtOpenService {
     pool.markUsed(o.login());
     sync.upsertLocalAccount(o.login(), o.customerId(), o.typeCode(), o.group(), o.leverage(), o.sentAt() == null ? ClockConfig.utc(clock) : o.sentAt());
     writeOwnerSegment(o.login(), o.customerId());
+    firstAccount(o.customerId(), o.sentAt());
     notices.opened(o.customerId(), o.login());
   }
 

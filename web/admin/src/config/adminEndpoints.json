@@ -57,6 +57,7 @@
     "GET /api/admin/commission/skipped-deals",
     "GET /api/admin/commission/withdrawals",
     "GET /api/admin/commission/withdrawals/{id}",
+    "GET /api/admin/perf/board",
     "GET /api/admin/rebate/options",
     "GET /api/admin/rebate/plans",
     "GET /api/admin/rebate/plans/{planId}",

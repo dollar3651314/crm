@@ -102,7 +102,8 @@ class MtTradeGapsDbTest {
     jdbc.update("DELETE FROM customer_notice WHERE customer_id IN (" + mine + ")");
     jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE email_lc LIKE 'gap%@example.test'");
     jdbc.update("DELETE FROM ib_node WHERE customer_id IN (" + mine + ")");
-    jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'gap%@example.test'");
+    // B5-9：开过户的客户有"首个真实账号"业绩事件（perf_event 只增、带外键），删不掉，留着（邮箱每次不同）
+    jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'gap%@example.test' AND id NOT IN (SELECT customer_id FROM perf_event)");
   }
 
   private List<Map<String, Object>> notices(long cid) {

@@ -85,6 +85,9 @@ class WithdrawalPayoutContractTest extends WithdrawalPayoutContractSupport {
     assertThat(ledgerKinds(c)).containsExactly("CREDIT", "FREEZE", "SETTLE");
     assertWallet(c, "900.00", "0.00");
     assertLedgerChain(c);
+    // B5-9 业绩"出金"：已完成那一刻写一条（− 出金金额，source_id = 出金单号），重复查询不再写
+    assertThat(jdbc.queryForList("SELECT amount FROM perf_event WHERE event_type='WITHDRAW' AND source_id=? AND customer_id=?", java.math.BigDecimal.class,
+        v.txNo(), c)).containsExactly(new java.math.BigDecimal("-100.00"));
   }
 
   @Test

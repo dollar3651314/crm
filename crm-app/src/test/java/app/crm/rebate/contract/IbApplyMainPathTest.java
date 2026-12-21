@@ -168,6 +168,8 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
     long rinaIb = ((Number) node.get("id")).longValue();
     assertThat(((Number) node.get("level")).intValue()).isEqualTo(4);
     assertThat(node).containsEntry("status", "ACTIVE");
+    // B5-9：对接销售默认取 IB 本人客户档案上的销售
+    assertThat(jdbc.queryForObject("SELECT liaison_sales_id <=> (SELECT sales_id FROM customer WHERE id = ?) FROM ib_node WHERE customer_id = ?", Integer.class, f.rina, f.rina)).isEqualTo(1);
     assertThat(((Number) node.get("parent_ib_id")).longValue()).isEqualTo(w.c);
     assertThat(((Number) node.get("plan_id")).longValue()).isEqualTo(w.plan);
     assertThat((String) node.get("promo_code")).matches("IB[0-9A-F]{8}");

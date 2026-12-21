@@ -1,5 +1,6 @@
 package app.crm.funds.withdraw;
 
+import app.crm.sales.api.PerfEvents;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.AuditQuery;
@@ -83,11 +84,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Clock clock;
   private final Audit audit;
   private final TransactionTemplate tx;
+  private final PerfEvents perf;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
-      Audit audit, PlatformTransactionManager txm) {
+      Audit audit, PlatformTransactionManager txm, PerfEvents perf) {
+    this.perf = perf;
     this.repo = repo;
     this.suspendRepo = suspendRepo;
     this.funds = funds;
@@ -564,6 +567,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
             txid.strip(), ClockConfig.utc(clock), id);
       }
       wallet.settleFrozen(row.customerId(), Wallets.MAIN, row.amount(), id);
+      // B5-9 业绩"出金"（技术方案 7.7、R-12-09）：已完成那一刻、同一事务；记给那一刻的销售和团队（PerfEvents 按时刻找段）
+      perf.record(PerfEvents.WITHDRAW, row.txNo(), row.customerId(), clock.instant(), row.amount().negate());
       notifyDone(row, txid);
       return true;
     }
