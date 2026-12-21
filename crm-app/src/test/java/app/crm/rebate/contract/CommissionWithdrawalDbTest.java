@@ -384,6 +384,41 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     assertThat(approveMs).as("通过的事务（锁钱包到提交）要很短，不随明细条数变长").isLessThan(3_000);
   }
 
+  /** B214/B222：打开核对（2 万条明细全部重算）的上限。改前逐笔重算本机约 40 秒、CI 更慢；60 秒是 nginx 请求超时，留够余量 */
+  static final long REVIEW_LIMIT_MS = 10_000;
+
+  @Test
+  @DisplayName("B214/B222 主流程：约 2 万条明细的提佣单，财务打开核对 < 10 秒（不撞 60 秒请求超时），每一条真的重算：3 条记账多 0.50 → 差 1.50、红条 RECOMPUTE、"
+      + "不一致清单正好是这 3 笔；金额合计和逐条算的一致（记账 120,013.50 / 重算 120,012.00）；写说明后通过，钱包扣 10.00")
+  void reviewManyItemsInTime() {
+    copyItems(20_000, true);
+    List<Long> bumped = jdbc.queryForList("SELECT deal FROM commission_item WHERE ib_id = ? AND server_day = ? ORDER BY deal DESC LIMIT 3", Long.class, w.c,
+        java.sql.Date.valueOf(day));
+    for (long deal : bumped) jdbc.update("UPDATE commission_item SET amount = amount + 0.50 WHERE deal = ? AND ib_id = ?", deal, w.c);
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    long t0 = System.nanoTime();
+    Map<String, Object> page = open(r);
+    long reviewMs = (System.nanoTime() - t0) / 1_000_000;
+    System.out.println("[B214 量级] 明细 20002 条：打开核对（含全部重算）" + reviewMs + " ms");
+    assertThat(page).containsEntry("itemCount", 20_002);
+    Map<String, Object> rc = (Map<String, Object>) page.get("recompute");
+    // 每条 6.00（budi 1.00 手 × C 的额度）：20,002 条 × 6.00 = 120,012.00；记账多了 3 × 0.50
+    assertThat(rc).containsEntry("status", "DIFF").containsEntry("booked", "120013.50").containsEntry("recomputed", "120012.00").containsEntry("diff", "1.50")
+        .containsEntry("incomplete", 0);
+    assertThat(((List<Map<String, Object>>) rc.get("mismatches")).stream().map(m -> ((Number) m.get("deal")).longValue()).toList())
+        .containsExactlyInAnyOrderElementsOf(bumped);
+    assertThat((List<String>) page.get("red")).containsExactly("RECOMPUTE");
+    assertThat(reviewMs).as("打开核对（2 万条全部重算）要在请求超时之前很早完成").isLessThan(REVIEW_LIMIT_MS);
+    // 核对快照照旧：通过只比指纹，事务限时 30 秒内
+    assertThat(code(() -> approve(f1, r, null))).isEqualTo("APPROVE_NOTE_REQUIRED");
+    TransactionTemplate approveTx = new TransactionTemplate(txm);
+    approveTx.setTimeout(app.crm.admin.auth.ApprovalAdminService.APPROVE_TX_TIMEOUT_SECONDS);
+    approveTx.executeWithoutResult(st -> center.approve(f1, approvalOf(r), "3 笔记账多 0.50，另行调账"));
+    assertThat(status(r)).isEqualTo("DONE");
+    assertThat(commission()).containsExactly(new BigDecimal("2.00"), new BigDecimal("0.00"), new BigDecimal("0.00"));
+  }
+
   @Test
   @DisplayName("#96 审查 🟡1：明细超过 5 万条不重算 → \"无法核对\"算红项（UNVERIFIABLE），不写说明通过 409 APPROVE_NOTE_REQUIRED，写了说明才过")
   void tooManyIsRed() {
