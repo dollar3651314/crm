@@ -258,6 +258,32 @@ class ReconDiffPageTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("#115 审查 🟡1 仓储层：beginAdjustment 的条件更新自己挡 ib_id 为空的成交差异（不经调账服务的事务外检查）——整笔一条 0 行、状态和等调账时刻不变；"
+      + "同一形状带 ib_id 的对照能进等调账（证明挡住的就是 ib_id 这一条件）")
+  void 仓储层条件更新挡住没有IB的成交差异() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long trader = customer("0", "0", null);
+    long ib = ibNode(trader);
+    for (String type : List.of(ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH)) {
+      String whole = ref("80020");
+      diffs.record(new ReconDiffs.NewDiff(LocalDate.of(2026, 12, 8), ReconDiffs.PARTY_MT5, type, whole, trader, null, new BigDecimal("6.00"), null, null,
+          "整笔一条", 5100003L, 10_000L, ReconDiffs.VOLUME_MISMATCH.equals(type) ? 5_000L : null, null));
+      long noIb = jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type = ? AND ref_no = ?", Long.class, type, whole);
+      String perIb = ref("80021") + ":" + ib;
+      diffs.record(new ReconDiffs.NewDiff(LocalDate.of(2026, 12, 8), ReconDiffs.PARTY_MT5, type, perIb, trader, null, new BigDecimal("6.00"), null, null,
+          "按 IB 拆", 5100003L, 10_000L, ReconDiffs.VOLUME_MISMATCH.equals(type) ? 5_000L : null, ib));
+      long withIb = jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type = ? AND ref_no = ?", Long.class, type, perIb);
+      // 直接把两条都改成本人领取（仓储层用例，不走领取接口）
+      jdbc.update("UPDATE recon_diff SET status = 'PROCESSING', claimed_by = ?, claimed_at_utc = UTC_TIMESTAMP(3) WHERE id IN (?, ?)", f1.id(), noIb, withIb);
+      assertThat(diffs.beginAdjustment(noIb, trader, f1.id())).as(type + " 没有 ib_id：0 行").isFalse();
+      assertThat(jdbc.queryForObject("SELECT CONCAT_WS(' ', status, wait_since_utc IS NULL) FROM recon_diff WHERE id = ?", String.class, noIb))
+          .isEqualTo("PROCESSING 1");
+      assertThat(diffs.beginAdjustment(withIb, trader, f1.id())).as(type + " 有 ib_id：对照").isTrue();
+      assertThat(diffStatus(withIb)).isEqualTo(ReconDiffs.WAITING_ADJUSTMENT);
+    }
+  }
+
+  @Test
   @DisplayName("#114 审查：整笔一条（ib_id 为空）的成交差异，交易员本人也是 IB、佣金钱包有钱 → 不能扣回（400 DIFF_NO_IB，钱包不动、没有调账单），只能核实后标已处理；"
       + "成交量变大（IB 少拿了）不是扣回，也只能核实后标已处理")
   void 整笔一条不能扣回交易员() throws Exception {
@@ -535,6 +561,123 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     assertThat(overreach(own)).as("两条存在的各一条越权审计，不存在的不记").isEqualTo(b2 + 2);
     assertThat(diffStatus(d)).isEqualTo("OPEN");
     post(BASE + "/" + dMine + "/claim", own).andExpect(status().isOk());
+  }
+
+  // ---------------------------------------------------------------- 对账批次（#115 审查 🔴1：W⑬-1 第 3 步看批次"MT5：一致 N、差异 M"，点进去看这一批的差异）
+
+  @org.springframework.beans.factory.annotation.Value("${spring.datasource.url}")
+  String dbUrl;
+  @org.springframework.beans.factory.annotation.Value("${spring.flyway.user}")
+  String migrateUser;
+  @org.springframework.beans.factory.annotation.Value("${spring.flyway.password:}")
+  String migratePassword;
+
+  /** 插一行真批次（同 B6-2 日对账写的形状） */
+  void batch(LocalDate d, String party, String status, int match, int diff, String error) {
+    jdbc.update("INSERT INTO recon_batch (server_day, party, status, match_count, diff_count, coverage_done, coverage_total, attempt, started_utc, ended_utc, error)"
+        + " VALUES (?, ?, ?, ?, ?, ?, NULL, 1, ?, ?, ?)", java.sql.Date.valueOf(d), party, status, match, diff, match + diff,
+        LocalDateTime.of(2026, 12, 9, 0, 21, 5), "RUNNING".equals(status) ? null : LocalDateTime.of(2026, 12, 9, 0, 21, 9), error);
+  }
+
+  /** 用迁移账号删这两天的批次、差异（运行账号没有 DELETE） */
+  void clearBatches(LocalDate from, LocalDate to) throws Exception {
+    try (java.sql.Connection c = java.sql.DriverManager.getConnection(dbUrl, migrateUser, migratePassword)) {
+      for (String t : List.of("recon_batch", "recon_diff")) {
+        try (java.sql.PreparedStatement ps = c.prepareStatement("DELETE FROM " + t + " WHERE server_day BETWEEN ? AND ?")) {
+          ps.setDate(1, java.sql.Date.valueOf(from));
+          ps.setDate(2, java.sql.Date.valueOf(to));
+          ps.executeUpdate();
+        }
+      }
+    }
+  }
+
+  static String rowText(JsonNode r) {
+    List<String> out = new java.util.ArrayList<>();
+    for (String k : List.of("serverDay", "party", "status", "matchCount", "diffCount", "unhandled", "attempt", "error")) {
+      out.add(r.get(k).isNull() ? "null" : r.get(k).asText());
+    }
+    return String.join(" ", out);
+  }
+
+  @Test
+  @DisplayName("#115 审查 🔴1 对账批次：GET /recon/batches 列真批次行（按服务器日倒序、同一天 TOPUP 在 MT5 前），一致 / 差异 / 未处理条数、失败原因、时刻；"
+      + "游标翻到下一行；点一批 → 差异列表按对账日 + 对账方只出这一批的（含已处理、不受默认近 30 天限制）；对账日和发现日期同时给 400；"
+      + "只看自己客户的人：一致 / 差异条数、失败原因为空，未处理只数自己客户的；没有 ZJ-09 → 403")
+  void 对账批次列表和点进差异() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    // 排在所有用例（含契约测试 2100 年前后的批次）最前：2400 年起，每次运行错开
+    LocalDate d1 = LocalDate.of(2400 + (int) (System.nanoTime() % 500), 3, 10);
+    LocalDate d2 = d1.plusDays(1);
+    clearBatches(d1, d2);
+    try {
+      batch(d1, ReconDiffs.PARTY_MT5, "DONE", 3, 3, null);
+      batch(d1, ReconDiffs.PARTY_TOPUP, "DONE", 5, 0, null);
+      batch(d2, ReconDiffs.PARTY_MT5, "FAILED", 0, 0, "整天补拉还没完成：没有完成标记");
+      Who own = inRole("OWN", List.of("ZJ-09"));
+      long mine = customer("0", "0", own.id());
+      long other = customer("0", "0", null);
+      String r1 = ref("70001");
+      String r2 = ref("70002");
+      String r3 = ref("70003");
+      for (Object[] x : List.of(new Object[] {r1, mine}, new Object[] {r2, other}, new Object[] {r3, other})) {
+        diffs.record(new ReconDiffs.NewDiff(d1, ReconDiffs.PARTY_MT5, ReconDiffs.MT5_MISSING, (String) x[0], (Long) x[1], null, new BigDecimal("50.00"), null, null,
+            "批次用例"));
+      }
+      jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE ref_no = ?", r3);
+      // 别的对账日的同类差异：点 d1 那批不出它
+      diffs.record(new ReconDiffs.NewDiff(d2, ReconDiffs.PARTY_MT5, ReconDiffs.MT5_MISSING, ref("70004"), other, null, new BigDecimal("1.00"), null, null, "别的日子"));
+
+      JsonNode page = getOk("/api/admin/recon/batches?size=10", f1);
+      List<String> top = new java.util.ArrayList<>();
+      for (int i = 0; i < 3; i++) top.add(rowText(page.get("items").get(i)));
+      assertThat(top).containsExactly(
+          d2 + " MT5 FAILED 0 0 1 1 整天补拉还没完成：没有完成标记",
+          d1 + " TOPUP DONE 5 0 0 1 null",
+          d1 + " MT5 DONE 3 3 2 1 null");
+      assertThat(page.get("items").get(2).get("endedAt").asText()).startsWith("2026-12-09T00:21:09");
+      long dbTotal = count("SELECT COUNT(*) FROM recon_batch");
+      assertThat(page.get("total").asLong()).isEqualTo(dbTotal);
+      assertThat(page.get("stats").get("failed").asLong()).isEqualTo(count("SELECT COUNT(*) FROM recon_batch WHERE status = 'FAILED'"));
+      // 游标：d1 TOPUP 之后是 d1 MT5
+      long ms = d1.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli();
+      assertThat(rowText(getOk("/api/admin/recon/batches?size=10&after=" + ms + "_2", f1).get("items").get(0))).isEqualTo(d1 + " MT5 DONE 3 3 2 1 null");
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/admin/recon/batches?after=" + (ms + 1) + "_2").with(r -> {
+        r.setRemoteAddr(OFFICE_IP);
+        return r;
+      }).cookie(f1.c())).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_PAGE"));
+
+      // 点进 d1 MT5：只这一批的三条（含已处理的），不出 d2 的
+      JsonNode drill = getOk(BASE + "?size=50&day=" + d1 + "&party=MT5", f1);
+      List<String> refs = new java.util.ArrayList<>();
+      drill.get("items").forEach(r -> refs.add(r.get("refNo").asText()));
+      assertThat(refs).containsExactlyInAnyOrder(r1, r2, r3);
+      assertThat(drill.get("stats").get("diffs").asLong()).isEqualTo(3);
+      assertThat(drill.get("stats").get("open").asLong()).isEqualTo(2);
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(BASE + "?day=" + d1 + "&from=" + d1).with(r -> {
+        r.setRemoteAddr(OFFICE_IP);
+        return r;
+      }).cookie(f1.c())).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_FILTER"));
+
+      // 只看自己客户的：总数不给，未处理只数自己客户的那一条
+      JsonNode ownPage = getOk("/api/admin/recon/batches?size=10", own);
+      List<String> ownTop = new java.util.ArrayList<>();
+      for (int i = 0; i < 3; i++) ownTop.add(rowText(ownPage.get("items").get(i)));
+      assertThat(ownTop).containsExactly(d2 + " MT5 FAILED null null 0 1 null", d1 + " TOPUP DONE null null 0 1 null", d1 + " MT5 DONE null null 1 1 null");
+      JsonNode ownDrill = getOk(BASE + "?size=50&day=" + d1 + "&party=MT5", own);
+      assertThat(ownDrill.get("total").asLong()).isEqualTo(1);
+      assertThat(ownDrill.get("items").get(0).get("refNo").asText()).isEqualTo(r1);
+
+      Who nobody = inRole("ALL", List.of("KH-01"));
+      long before = overreach(nobody);
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/admin/recon/batches").with(r -> {
+        r.setRemoteAddr(OFFICE_IP);
+        return r;
+      }).cookie(nobody.c())).andExpect(status().isForbidden());
+      assertThat(overreach(nobody)).isEqualTo(before + 1);
+    } finally {
+      clearBatches(d1, d2);
+    }
   }
 
   /** 时钟拨过之后重新登录（会话空闲失效） */

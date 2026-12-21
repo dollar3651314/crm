@@ -17,6 +17,7 @@
     "GET /api/admin/customers/{id}",
     "GET /api/admin/customers/{id}/follow-ups",
     "GET /api/admin/funds/adjustments",
+    "GET /api/admin/recon/batches",
     "GET /api/admin/recon/diffs",
     "GET /api/admin/funds/adjustments/{id}",
     "GET /api/admin/funds/deposit-exceptions",

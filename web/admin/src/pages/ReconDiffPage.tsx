@@ -6,12 +6,15 @@ import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
+import { useNarrow } from '../hooks';
 
 /**
  * 资金管理 › 对账差异（第 6 批 B6-3，W⑬-1）：看要 ZJ-09，领取 / 放回 / 认领 / 核实后标已处理 / 发起扣回调账要 ZJ-06。
  * 统计卡和列表由后端一起给（stats 不随状态筛选变）；发现超过 24 小时没处理完的整行标红（等调账的也红），等调账超过 3 天另有标签。
  * 每行能做的操作由后端按类型、状态、是不是我领的算好放在 actions 里，页面只照着显示——资金分支不在前端猜。
  * 扣回调账走已有的调账接口（佣金钱包、扣减、来源"扣回"、带差异编号，金额 = 差异上记的 CRM 佣金，不能改）。
+ * 上方是对账批次（#115 审查 🔴1，W⑬-1 第 3 步）：一天一个对账方一张卡（状态、一致 / 差异 / 未处理条数、对完的时刻、失败原因），
+ * 点"看这一批的差异"→ 下方差异按对账日 + 对账方筛（day + party），可清掉。窄屏（≤ 860px）差异列表一条一张卡片，不横滑。
  */
 export interface DiffRow {
   id: number;
@@ -41,6 +44,22 @@ export interface DiffRow {
   clawback?: { max: string | number; suggested: string | number; exact: boolean } | null;
   actions: string[];
 }
+
+export interface BatchRow {
+  serverDay: string;
+  party: string;
+  status: string;
+  matchCount: number | null;
+  diffCount: number | null;
+  coverageDone: number | null;
+  coverageTotal: number | null;
+  attempt: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  error: string | null;
+  unhandled: number;
+}
+interface BatchPage { items: BatchRow[]; total: number; size: number; next: string | null }
 
 interface Stats { diffs: number; open: number; overdue: number; waitOver3d: number; waiting: number; done: number }
 interface Page { items: DiffRow[]; total: number; size: number; next: string | null; stats: Stats | Record<string, never> }
@@ -79,6 +98,24 @@ export function ReconDiffPage() {
   const [clawReason, setClawReason] = useState('');
   const [clawAmount, setClawAmount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const narrow = useNarrow();
+  const [batches, setBatches] = useState<BatchRow[]>([]);
+  const [batchNext, setBatchNext] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState('');
+  const [batch, setBatch] = useState<{ day: string; party: string } | null>(null);
+
+  const loadBatches = useCallback(async (after?: string) => {
+    if (!canView) return;
+    setBatchError('');
+    try {
+      const qs = new URLSearchParams(); qs.set('size', '10');
+      if (after) qs.set('after', after);
+      const p = await api<BatchPage>(`/api/admin/recon/batches?${qs.toString()}`);
+      setBatches((old) => (after ? [...old, ...p.items] : p.items));
+      setBatchNext(p.next);
+    } catch (e) { setBatchError(errorText(t, e)); }
+  }, [t, canView]);
+  useEffect(() => { void loadBatches(); }, [loadBatches]);
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
@@ -87,17 +124,17 @@ export function ReconDiffPage() {
       const qs = new URLSearchParams(); qs.set('size', '20');
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
-      if (party) qs.set('party', party);
+      if (batch) { qs.set('day', batch.day); qs.set('party', batch.party); } else if (party) qs.set('party', party);
       if (type) qs.set('type', type);
-      if (from) qs.set('from', from);
-      if (to) qs.set('to', to);
+      if (from && !batch) qs.set('from', from);
+      if (to && !batch) qs.set('to', to);
       if (query) qs.set('q', query);
       const p = await api<Page>(`/api/admin/recon/diffs?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setStats(p.stats as Partial<Stats>);
       setTotal(p.total); setNext(p.next);
     } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
-  }, [t, canView, status, party, type, from, to, query]);
+  }, [t, canView, status, party, type, from, to, query, batch]);
   useEffect(() => { void load(); }, [load]);
 
   const act = async (r: DiffRow, action: 'claim' | 'release') => {
@@ -178,23 +215,71 @@ export function ReconDiffPage() {
     );
   };
 
+  const batchCard = (b: BatchRow) => {
+    const picked = batch?.day === b.serverDay && batch.party === b.party;
+    return (
+      <div className="card au-card recon-batch" data-testid="recon-batch" key={`${b.serverDay}-${b.party}`} aria-current={picked ? 'true' : undefined}>
+        <div className="au-card-1">
+          <b>{t(`recon.party.${b.party}`, { defaultValue: b.party })} · {b.serverDay}</b>
+          <Tag color={b.status === 'DONE' ? 'green' : b.status === 'FAILED' ? 'red' : 'blue'}>{t(`recon.batch.status.${b.status}`, { defaultValue: b.status })}</Tag>
+        </div>
+        {b.matchCount !== null && <div>{t('recon.batch.counts', { match: b.matchCount, diff: b.diffCount ?? 0 })}</div>}
+        <div className={b.unhandled > 0 ? 'recon-batch-open' : 'subtle'}>{t('recon.batch.unhandled', { n: b.unhandled })}</div>
+        <div className="subtle">{b.endedAt ? t('recon.batch.endedAt', { at: at(b.endedAt) }) : t('recon.batch.startedAt', { at: at(b.startedAt) })}
+          {b.attempt > 1 ? ` · ${t('recon.batch.attempt', { n: b.attempt })}` : ''}</div>
+        {b.status === 'FAILED' && b.error && <div className="recon-batch-err">{t('recon.batch.error', { msg: b.error })}</div>}
+        {b.status === 'FAILED' && <div className="subtle">{t('recon.batch.rerunHint', { day: b.serverDay })}</div>}
+        <div>
+          <Button size="small" type={picked ? 'primary' : 'default'} onClick={() => { setBatch({ day: b.serverDay, party: b.party }); setParty(undefined); }}>
+            {t('recon.batch.view')}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
+  const diffCard = (r: DiffRow) => (
+    <div className={`card au-card${r.overdue ? ' row-danger' : ''}`} data-testid="recon-diff-card" key={r.id}>
+      <div className="au-card-1"><b>{t(`recon.party.${r.party}`, { defaultValue: r.party })} · {t(`recon.type.${r.type}`, { defaultValue: r.type })}</b>{statusTag(r)}</div>
+      <div>{t('recon.refNo')}{t('recon.colon')}{r.refNo}</div>
+      <div className="subtle">{r.serverDay} · {t('recon.foundAt')}{t('recon.colon')}{at(r.foundAt)}</div>
+      {r.customerNo && <div>{t('funds.customer')}{t('recon.colon')}{r.customerNo}{r.customerName ? ` · ${r.customerName}` : ''}</div>}
+      <div>{t('recon.crmAmount')}{t('recon.colon')}{money(r.crmAmount)} · {t('recon.partyAmount')}{t('recon.colon')}{money(r.partyAmount)}</div>
+      {r.claimedBy && <div className="subtle">{t('recon.claimedBy')}{t('recon.colon')}{r.claimedByMe ? t('recon.me') : r.claimedBy}</div>}
+      {buttons(r)}
+    </div>
+  );
+
   const cols = [
-    { title: t('recon.foundAt'), key: 'foundAt', render: (_: unknown, r: DiffRow) => at(r.foundAt) },
-    { title: t('recon.serverDay'), dataIndex: 'serverDay', key: 'serverDay' },
-    { title: t('recon.typeLabel'), key: 'type', render: (_: unknown, r: DiffRow) => `${t(`recon.party.${r.party}`, { defaultValue: r.party })} · ${t(`recon.type.${r.type}`, { defaultValue: r.type })}` },
-    { title: t('recon.refNo'), dataIndex: 'refNo', key: 'refNo' },
-    { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: DiffRow) => (r.customerNo ? `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` : '—') },
-    { title: t('recon.crmAmount'), key: 'crm', render: (_: unknown, r: DiffRow) => money(r.crmAmount) },
-    { title: t('recon.partyAmount'), key: 'pty', render: (_: unknown, r: DiffRow) => money(r.partyAmount) },
-    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: DiffRow) => statusTag(r) },
-    { title: t('recon.claimedBy'), key: 'claimedBy', render: (_: unknown, r: DiffRow) => (r.claimedBy ? (r.claimedByMe ? t('recon.me') : r.claimedBy) : '—') },
-    { title: '', key: 'act', render: (_: unknown, r: DiffRow) => buttons(r) },
+    { title: t('recon.foundAt'), key: 'foundAt', width: 150, render: (_: unknown, r: DiffRow) => at(r.foundAt) },
+    { title: t('recon.serverDay'), dataIndex: 'serverDay', key: 'serverDay', width: 110 },
+    { title: t('recon.typeLabel'), key: 'type', width: 230, render: (_: unknown, r: DiffRow) => `${t(`recon.party.${r.party}`, { defaultValue: r.party })} · ${t(`recon.type.${r.type}`, { defaultValue: r.type })}` },
+    { title: t('recon.refNo'), dataIndex: 'refNo', key: 'refNo', width: 180 },
+    { title: t('funds.customer'), key: 'cust', width: 210, render: (_: unknown, r: DiffRow) => (r.customerNo ? `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` : '—') },
+    { title: t('recon.crmAmount'), key: 'crm', width: 110, render: (_: unknown, r: DiffRow) => money(r.crmAmount) },
+    { title: t('recon.partyAmount'), key: 'pty', width: 110, render: (_: unknown, r: DiffRow) => money(r.partyAmount) },
+    { title: t('funds.statusLabel'), key: 'status', width: 160, render: (_: unknown, r: DiffRow) => statusTag(r) },
+    { title: t('recon.claimedBy'), key: 'claimedBy', width: 100, render: (_: unknown, r: DiffRow) => (r.claimedBy ? (r.claimedByMe ? t('recon.me') : r.claimedBy) : '—') },
+    { title: '', key: 'act', width: 230, render: (_: unknown, r: DiffRow) => buttons(r) },
   ];
 
   return (
     <>
       <h1>{t('recon.title')}</h1>
       <p><Link to="/funds">{t('recon.back')}</Link></p>
+      <section className="recon-batches" aria-labelledby="recon-batches-h">
+        <h2 id="recon-batches-h">{t('recon.batch.title')}</h2>
+        {batchError && <Alert type="error" showIcon message={batchError} />}
+        {!batchError && batches.length === 0 && <p className="subtle" data-testid="recon-batch-empty">{t('recon.batch.empty')}</p>}
+        <div className="recon-batch-grid" data-testid="recon-batches">{batches.map(batchCard)}</div>
+        {batchNext && <Button size="small" onClick={() => void loadBatches(batchNext)}>{t('funds.more')}</Button>}
+      </section>
+      {batch && (
+        <p data-testid="recon-batch-filter">
+          <Tag color="processing">{t('recon.batch.filter', { day: batch.day, party: t(`recon.party.${batch.party}`, { defaultValue: batch.party }) })}</Tag>
+          <Button size="small" type="link" onClick={() => setBatch(null)}>{t('recon.batch.clear')}</Button>
+        </p>
+      )}
       <div className="lstats" data-testid="recon-stats">
         {STAT_KEYS.map((k) => (
           <div className="kpi" key={k}>
@@ -206,18 +291,24 @@ export function ReconDiffPage() {
       <Space wrap style={{ marginBottom: 12 }}>
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 170 }}
           options={STATUSES.map((v) => ({ value: v, label: t(`recon.status.${v}`) }))} />
-        <Select allowClear placeholder={t('recon.partyLabel')} value={party} onChange={setParty} style={{ width: 130 }}
+        <Select allowClear placeholder={t('recon.partyLabel')} value={batch ? batch.party : party} disabled={!!batch} onChange={setParty} style={{ width: 130 }}
           options={PARTIES.map((v) => ({ value: v, label: t(`recon.party.${v}`) }))} />
         <Select allowClear placeholder={t('recon.typeLabel')} value={type} onChange={setType} style={{ width: 200 }}
           options={TYPES.map((v) => ({ value: v, label: t(`recon.type.${v}`) }))} />
-        <Input type="date" aria-label={t('recon.from')} value={from} onChange={(e) => setFrom(e.target.value)} style={{ width: 160 }} />
-        <Input type="date" aria-label={t('recon.to')} value={to} onChange={(e) => setTo(e.target.value)} style={{ width: 160 }} />
+        <Input type="date" aria-label={t('recon.from')} value={from} disabled={!!batch} onChange={(e) => setFrom(e.target.value)} style={{ width: 160 }} />
+        <Input type="date" aria-label={t('recon.to')} value={to} disabled={!!batch} onChange={(e) => setTo(e.target.value)} style={{ width: 160 }} />
         <Input.Search allowClear placeholder={t('recon.q')} value={q} onChange={(e) => setQ(e.target.value)} onSearch={(v) => setQuery(v.trim())} style={{ width: 240 }} />
       </Space>
-      <p className="kpi-line">{t('recon.defaultRange')}</p>
+      {!batch && <p className="kpi-line">{t('recon.defaultRange')}</p>}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<DiffRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1280 }}
-        rowClassName={(r) => (r.overdue ? 'row-danger' : '')} />
+      {narrow ? (
+        <div className="au-cards" data-testid="recon-diff-cards" aria-busy={loading}>
+          {rows.length === 0 && !loading ? <p className="subtle">{t('recon.emptyList')}</p> : rows.map(diffCard)}
+        </div>
+      ) : (
+        <Table<DiffRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} tableLayout="fixed"
+          rowClassName={(r) => (r.overdue ? 'row-danger' : '')} />
+      )}
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}

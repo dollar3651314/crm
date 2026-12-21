@@ -96,8 +96,20 @@ public class ReconDiffService {
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String party, String type, String from,
       String to, String q) {
+    return list(ctx, size, after, status, party, type, from, to, q, null);
+  }
+
+  /**
+   * 同上，多一个对账日 {@code day}（第 6 批 B6-3 #115 审查 🔴1：从对账批次点进来看这一批的差异）：给了就只看这一天对出来的差异（{@code server_day}），
+   * 这时不再按发现时刻限默认近 30 天（看得到老批次的差异），from / to 不能同时给。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String party, String type, String from,
+      String to, String q, String day) {
     Paging p = Paging.of(size, after);
     LocalDate today = ServerTime.serverDay(clock.instant());
+    if (day != null && !day.isBlank() && ((from != null && !from.isBlank()) || (to != null && !to.isBlank()))) {
+      throw new BizException(400, "BAD_FILTER", "对账日和发现日期只能给一个");
+    }
     LocalDate fromDay = day(from, today.minusDays(DEFAULT_DAYS));
     LocalDate toDay = day(to, today);
     if (toDay.isBefore(fromDay)) throw new BizException(400, "BAD_RANGE", "结束日期不能早于开始日期");
@@ -105,9 +117,14 @@ public class ReconDiffService {
     StringBuilder where = new StringBuilder("(").append(scope.sql()).append(")");
     List<Object> args = new ArrayList<>(scope.args());
     if (!ctx.dataScope().seesAll()) where.append(" AND d.customer_id IS NOT NULL");
-    where.append(" AND d.found_at_utc >= ? AND d.found_at_utc < ?");
-    args.add(LocalDateTime.ofInstant(ServerTime.dayStartUtc(fromDay), java.time.ZoneOffset.UTC));
-    args.add(LocalDateTime.ofInstant(ServerTime.dayEndUtc(toDay), java.time.ZoneOffset.UTC));
+    if (day != null && !day.isBlank()) {
+      where.append(" AND d.server_day = ?");
+      args.add(java.sql.Date.valueOf(day(day, null)));
+    } else {
+      where.append(" AND d.found_at_utc >= ? AND d.found_at_utc < ?");
+      args.add(LocalDateTime.ofInstant(ServerTime.dayStartUtc(fromDay), java.time.ZoneOffset.UTC));
+      args.add(LocalDateTime.ofInstant(ServerTime.dayEndUtc(toDay), java.time.ZoneOffset.UTC));
+    }
     if (party != null && !party.isBlank()) {
       String v = party.strip().toUpperCase(Locale.ROOT);
       if (!PARTIES.contains(v)) throw new BizException(400, "BAD_FILTER", "对账方只能是 MT5 / TOPUP");
