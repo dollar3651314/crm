@@ -60,7 +60,8 @@ interface CustomerDetail extends Omit<CustomerRow, 'tags'> {
   kycLocked: boolean;
   tags: { id: number; name: string }[];
   followUps: FollowUp[];
-  accounts: Account[];
+  /** 交易账号：只有 KH-15 才回（没有时接口整块不给） */
+  accounts?: Account[];
   /** 这位客户自己是 IB 时的 ib_node.id（只给接口用，页面不显示） */
   ibId: number | null;
   /** 这位客户自己是 IB 时的推广码 */
@@ -81,16 +82,17 @@ export interface Mt5Change {
 export interface KycArchive {
   applicationId: number;
   version: number;
-  status: string;
   docType: string;
   last4: string | null;
   submittedAt: string | null;
-  decidedAt: string | null;
-  decidedByName: string | null;
-  rejectCount: number;
   purgedAt: string | null;
-  verifiedAt: string | null;
-  verifiedByName: string | null;
+  /** 以下审核结果只有 KH-05 才回（没有时接口整项不给） */
+  status?: string;
+  decidedAt?: string | null;
+  decidedByName?: string | null;
+  rejectCount?: number;
+  verifiedAt?: string | null;
+  verifiedByName?: string | null;
 }
 
 export interface SalesOption {
@@ -596,6 +598,8 @@ function KycCard({ me, customer, onChanged }: { me: Me | null; customer: Custome
     }
   };
   const purged = !!k?.purgedAt;
+  // KH-05（看 KYC 审核结果）：没有就不显示审核结果那几行（接口本来也不回）
+  const review = can(me, 'KH-05');
   return (
     <div className="card" data-testid="cust-kyc">
       <h2>{t('cust.kyc.title')}</h2>
@@ -606,7 +610,7 @@ function KycCard({ me, customer, onChanged }: { me: Me | null; customer: Custome
         <>
           {purged && <Alert type="info" showIcon message={t('cust.kyc.purged', { at: at(k.purgedAt) })} style={{ marginBottom: 8 }} data-testid="kyc-purged" />}
           <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label={t('cust.kyc.status')}>{t(`cust.kyc.st.${k.status}`, { defaultValue: k.status })}</Descriptions.Item>
+            {review && <Descriptions.Item label={t('cust.kyc.status')}>{t(`cust.kyc.st.${k.status}`, { defaultValue: k.status })}</Descriptions.Item>}
             <Descriptions.Item label={t('cust.kyc.docType')}>{t(`kyc.docType.${k.docType}`, { defaultValue: k.docType })}</Descriptions.Item>
             <Descriptions.Item label={t('cust.kyc.docNo')}>
               {purged ? <span className="subtle">{t('cust.kyc.docGone')}</span> : (
@@ -620,18 +624,22 @@ function KycCard({ me, customer, onChanged }: { me: Me | null; customer: Custome
               )}
             </Descriptions.Item>
             <Descriptions.Item label={t('cust.kyc.submitted')}>{at(k.submittedAt)}</Descriptions.Item>
-            <Descriptions.Item label={t('cust.kyc.decided')}>{k.decidedAt ? `${at(k.decidedAt)} · ${k.decidedByName ?? '—'}` : '—'}</Descriptions.Item>
-            <Descriptions.Item label={t('cust.kyc.verified')}>
-              <span data-testid="kyc-verified">{k.verifiedAt ? `${at(k.verifiedAt)} · ${k.verifiedByName ?? '—'}` : t('cust.kyc.neverVerified')}</span>
-            </Descriptions.Item>
-            <Descriptions.Item label={t('cust.kyc.rejects')}>
-              <span data-testid="kyc-rejects">{k.rejectCount}</span>
-              {customer.kycLocked && <Tag color="red" style={{ marginLeft: 8 }}>{t('cust.kycLocked')}</Tag>}
-            </Descriptions.Item>
+            {review && <Descriptions.Item label={t('cust.kyc.decided')}>{k.decidedAt ? `${at(k.decidedAt)} · ${k.decidedByName ?? '—'}` : '—'}</Descriptions.Item>}
+            {review && (
+              <Descriptions.Item label={t('cust.kyc.verified')}>
+                <span data-testid="kyc-verified">{k.verifiedAt ? `${at(k.verifiedAt)} · ${k.verifiedByName ?? '—'}` : t('cust.kyc.neverVerified')}</span>
+              </Descriptions.Item>
+            )}
+            {review && (
+              <Descriptions.Item label={t('cust.kyc.rejects')}>
+                <span data-testid="kyc-rejects">{k.rejectCount}</span>
+                {customer.kycLocked && <Tag color="red" style={{ marginLeft: 8 }}>{t('cust.kycLocked')}</Tag>}
+              </Descriptions.Item>
+            )}
           </Descriptions>
           {!purged && can(me, 'KH-03') && <p className="hint" style={{ margin: '8px 0 12px' }}>{t('cust.kyc.docHint')}</p>}
           <div className="row-actions">
-            {can(me, 'KH-04') && (customer.kycLocked || k.rejectCount > 0) && (
+            {can(me, 'KH-04') && (customer.kycLocked || (k.rejectCount ?? 0) > 0) && (
               <Button onClick={() => setModal('reset')} data-testid="kyc-reset">{t('cust.kyc.reset')}</Button>
             )}
             {can(me, 'KH-18') && !purged && (
@@ -766,7 +774,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
       {error && <Alert type="error" message={error.text} style={{ marginBottom: 12 }} action={<Button size="small" onClick={load}>{t('list.retry')}</Button>} />}
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {!d && !error && <Skeleton active />}
-      {d && <Mt5Changes list={d.mt5Changes ?? []} />}
+      {d && can(me, 'KH-15') && <Mt5Changes list={d.mt5Changes ?? []} />}
       {d && (
         <div className="cust-grid">
           <div className="card" data-testid="cust-overview">
@@ -827,50 +835,52 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             {tagErr && <p className="field-error" role="alert">{tagErr}</p>}
           </div>
 
-          <div className="card cust-wide" data-testid="cust-accounts">
-            <h2>{t('cust.accounts')}</h2>
-            {d.accounts.length === 0 ? (
-              <p className="subtle">{t('cust.noAccounts')}</p>
-            ) : (
-              <div className="tbl-wrap">
-                <Table<Account>
-                  rowKey="login"
-                  size="small"
-                  pagination={false}
-                  dataSource={d.accounts}
-                  columns={[
-                    { title: t('cust.login'), dataIndex: 'login', render: (v: number) => <span className="mono">{v}</span> },
-                    { title: t('cust.group'), dataIndex: 'group' },
-                    { title: t('cust.leverage'), dataIndex: 'leverage', render: (v: number) => `1:${v}` },
-                    { title: t('cust.col.status'), dataIndex: 'status' },
-                    ...(ibView
-                      ? [{
-                          title: t('cust.ownerIb'),
-                          key: 'owner',
-                          render: (_: unknown, a: Account) => {
-                            const o = owners[a.login];
-                            if (o === undefined) return <span className="subtle">…</span>;
-                            return o ? <span data-testid={`owner-${a.login}`}>{o.ibName} <span className="subtle mono">{o.ibNo ?? ''}</span></span> : <span className="subtle" data-testid={`owner-${a.login}`}>{t('cust.noParent')}</span>;
-                          },
-                        }]
-                      : []),
-                    ...(can(me, 'IB-02')
-                      ? [{
-                          title: '',
-                          key: 'act',
-                          render: (_: unknown, a: Account) => (
-                            <Button size="small" onClick={() => { setOwnerLogin(a.login); setOwnerIb(''); setModal('owner'); }} data-testid={`owner-move-${a.login}`}>
-                              {t('cust.ownerMove')}
-                            </Button>
-                          ),
-                        }]
-                      : []),
-                  ]}
-                />
-              </div>
-            )}
-            {can(me, 'IB-02') && d.accounts.length > 0 && <p className="hint">{t('cust.accountsHint')}</p>}
-          </div>
+          {d.accounts && can(me, 'KH-15') && (
+            <div className="card cust-wide" data-testid="cust-accounts">
+              <h2>{t('cust.accounts')}</h2>
+              {d.accounts.length === 0 ? (
+                <p className="subtle">{t('cust.noAccounts')}</p>
+              ) : (
+                <div className="tbl-wrap">
+                  <Table<Account>
+                    rowKey="login"
+                    size="small"
+                    pagination={false}
+                    dataSource={d.accounts}
+                    columns={[
+                      { title: t('cust.login'), dataIndex: 'login', render: (v: number) => <span className="mono">{v}</span> },
+                      { title: t('cust.group'), dataIndex: 'group' },
+                      { title: t('cust.leverage'), dataIndex: 'leverage', render: (v: number) => `1:${v}` },
+                      { title: t('cust.col.status'), dataIndex: 'status' },
+                      ...(ibView
+                        ? [{
+                            title: t('cust.ownerIb'),
+                            key: 'owner',
+                            render: (_: unknown, a: Account) => {
+                              const o = owners[a.login];
+                              if (o === undefined) return <span className="subtle">…</span>;
+                              return o ? <span data-testid={`owner-${a.login}`}>{o.ibName} <span className="subtle mono">{o.ibNo ?? ''}</span></span> : <span className="subtle" data-testid={`owner-${a.login}`}>{t('cust.noParent')}</span>;
+                            },
+                          }]
+                        : []),
+                      ...(can(me, 'IB-02')
+                        ? [{
+                            title: '',
+                            key: 'act',
+                            render: (_: unknown, a: Account) => (
+                              <Button size="small" onClick={() => { setOwnerLogin(a.login); setOwnerIb(''); setModal('owner'); }} data-testid={`owner-move-${a.login}`}>
+                                {t('cust.ownerMove')}
+                              </Button>
+                            ),
+                          }]
+                        : []),
+                    ]}
+                  />
+                </div>
+              )}
+              {can(me, 'IB-02') && d.accounts.length > 0 && <p className="hint">{t('cust.accountsHint')}</p>}
+            </div>
+          )}
 
           {d.ibId && ibView && (
             <div className="card cust-wide" data-testid="cust-ib">

@@ -44,9 +44,11 @@ class IbApplyTeamScopeTest extends AdminTestSupport {
   final List<String> myGroups = new ArrayList<>();
   final List<String> mySymbols = new ArrayList<>();
   final List<Map<String, Object>> restore = new ArrayList<>();
+  final List<Long> myLogins = new ArrayList<>();
 
   @AfterEach
   void dropMtRows() {
+    for (Long l : myLogins) jdbc.update("DELETE FROM mt_account WHERE login = ?", l);
     for (String g : myGroups) jdbc.update("DELETE FROM mt_group WHERE name = ?", g);
     for (String s : mySymbols) jdbc.update("DELETE FROM mt_symbol WHERE symbol = ?", s);
     for (int i = restore.size() - 1; i >= 0; i--) {
@@ -160,12 +162,37 @@ class IbApplyTeamScopeTest extends AdminTestSupport {
     long wangCustomer = customer(wang.id());
     String parentNo = customerNoOfIb(c);
 
+    long rinaLogin = 960_000_000L + System.nanoTime() % 1_000_000;
+    jdbc.update("INSERT INTO mt_account (customer_id, login, group_name, leverage, status, synced_at) VALUES (?, ?, ?, 100, 'ACTIVE', NOW(3))", rina, rinaLogin, group);
+    myLogins.add(rinaLogin);
+
     Cookie wangC = login(wang, OFFICE_IP);
     // 本团队：张三名下的 Rina 能发起
-    getAs("/api/admin/ib/apply/preview?customerId=" + rina, OFFICE_IP, wangC).andExpect(status().isOk());
+    // 返回体按权限点分块（#122 审查 🔴1）：销售主管有 KH-14、没有 KH-15，预填和申请详情都不回交易账号（登录号、用户组）
+    String preview = getAs("/api/admin/ib/apply/preview?customerId=" + rina, OFFICE_IP, wangC).andExpect(status().isOk())
+        .andReturn().getResponse().getContentAsString();
+    assertThat(JSON.readTree(preview).has("accounts")).as("没有 KH-15：预填不回 accounts").isFalse();
+    assertThat(preview).as("预填整份返回里没有登录号").doesNotContain(String.valueOf(rinaLogin));
+    String withParent = getAs("/api/admin/ib/apply/preview?customerId=" + rina + "&parent=" + parentNo, OFFICE_IP, wangC).andExpect(status().isOk())
+        .andReturn().getResponse().getContentAsString();
+    assertThat(JSON.readTree(withParent).get("rows").size()).as("选了上级：走预填方案那条路").isPositive();
+    assertThat(JSON.readTree(withParent).has("accounts")).as("选了上级的预填也不回 accounts").isFalse();
+    assertThat(withParent).doesNotContain(String.valueOf(rinaLogin));
     postJson("/api/admin/ib/apply", OFFICE_IP, applyBody(rina, parentNo, group), wangC).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("PENDING"));
     assertThat(applications(rina)).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT initiator_staff_id FROM ib_application WHERE customer_id = ?", Long.class, rina)).isEqualTo(wang.id());
+    String appNo = jdbc.queryForObject("SELECT order_no FROM ib_application WHERE customer_id = ?", String.class, rina);
+    String detail = getAs("/api/admin/ib/applications/" + appNo, OFFICE_IP, wangC).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    assertThat(JSON.readTree(detail).has("accounts")).as("没有 KH-15：发起人看申请详情也不回 accounts").isFalse();
+    assertThat(detail).as("详情整份返回里没有登录号").doesNotContain(String.valueOf(rinaLogin));
+    // 有 KH-15 的预置角色（运营：KH-14、KH-15、SP-08）照常看到
+    Cookie opC = login(staff("op", "运营看账号"), OFFICE_IP);
+    assertThat(body(getAs("/api/admin/ib/apply/preview?customerId=" + rina, OFFICE_IP, opC).andExpect(status().isOk())).get("accounts").get(0)
+        .get("login").asLong()).isEqualTo(rinaLogin);
+    assertThat(body(getAs("/api/admin/ib/apply/preview?customerId=" + rina + "&parent=" + parentNo, OFFICE_IP, opC).andExpect(status().isOk()))
+        .get("accounts").get(0).get("login").asLong()).isEqualTo(rinaLogin);
+    assertThat(body(getAs("/api/admin/ib/applications/" + appNo, OFFICE_IP, opC).andExpect(status().isOk())).get("accounts").get(0)
+        .get("login").asLong()).isEqualTo(rinaLogin);
 
     // 越权反例：李四名下的客户，预填和提交都 404 + 各一条越权访问；不建申请单、不建审批单
     int d0 = denied(wang.id());

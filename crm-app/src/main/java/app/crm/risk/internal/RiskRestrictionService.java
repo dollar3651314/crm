@@ -285,7 +285,7 @@ public class RiskRestrictionService implements Restrictions {
 
   private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {
     DataScope.Clause scope = ctx.scope("c.sales_id");
-    List<Map<String, Object>> rows = jdbc.query("SELECT c.id, c.customer_no, c.name FROM customer c WHERE c.customer_no=? AND " + scope.sql(),
+    List<Map<String, Object>> rows = jdbc.query("SELECT c.id, c.customer_no, c.name FROM customer c WHERE " + scope.sql() + " AND c.customer_no=?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong("id"));
@@ -299,7 +299,7 @@ public class RiskRestrictionService implements Restrictions {
 
   private void visibleCustomer(AdminContext ctx, long customerId) {
     DataScope.Clause scope = ctx.scope("c.sales_id");
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE c.id=? AND " + scope.sql(), Integer.class,
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id=?", Integer.class,
         append(scope.args(), customerId));
     if (n == null || n == 0) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
   }

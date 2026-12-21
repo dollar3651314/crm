@@ -869,6 +869,20 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
   }
 
+  /** KH-06（看银行和钱包地址，31 §2）：详情有 KH-06 才给完整地址，没有按 LB-11 只留前 6 后 4 */
+  static final String ADDRESS_PERM = "KH-06";
+
+  static String addressFor(AdminContext ctx, String address) {
+    if (address == null || ctx.has(ADDRESS_PERM)) return address;
+    return listAddress(address);
+  }
+
+  /** 35 LB-11：列表里钱包地址一律只显示前 6 后 4（不论权限点）；短得不够打码的整段不给 */
+  static String listAddress(String address) {
+    if (address == null) return null;
+    return address.length() > 10 ? address.substring(0, 6) + "…" + address.substring(address.length() - 4) : "…";
+  }
+
   private static String mask(String address) {
     if (address == null || address.length() <= 12) return address == null ? "—" : address;
     return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
@@ -1060,7 +1074,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           m.put("status", rs.getString("status"));
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("chain", rs.getString("to_chain"));
-          m.put("address", rs.getString("to_address"));
+          m.put("address", listAddress(rs.getString("to_address"))); // LB-11：列表一律前 6 后 4，不论有没有 KH-06
           m.put("payoutNo", rs.getString("payout_no"));
           m.put("payoutState", rs.getString("payout_state"));
           m.put("txHash", rs.getString("paid_raw"));
@@ -1086,13 +1100,26 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 后台出金详情：出金单 + 审批单（风险标记在 payload 里）+ 五项风险提示。 */
   public Map<String, Object> adminDetail(long id, AdminContext ctx) {
+    return adminDetail(id, ctx, "GET /api/admin/funds/withdrawals/{id}");
+  }
+
+  /** 同上；{@code api} 写进"越权访问"审计（范围外的单和不存在一样 404，但存在的记一条，和客户、划转、差异同一口径，AC-31-02） */
+  public Map<String, Object> adminDetail(long id, AdminContext ctx, String api) {
     DataScope.Clause check = ctx.scope("c.sales_id");
     Long visible = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
-        + " WHERE f.id=? AND f.type='WITHDRAW' AND " + check.sql(), Long.class, appendArgs(check.args(), id));
-    if (visible == null || visible == 0) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+        + " WHERE " + check.sql() + " AND f.id=? AND f.type='WITHDRAW'", Long.class, appendArgs(check.args(), id));
+    if (visible == null || visible == 0) {
+      Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND type='WITHDRAW'", Long.class, id);
+      if (exists != null && exists > 0) {
+        audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "账号与权限", "fund_tx", String.valueOf(id), "越权访问",
+            null, null, Map.of("api", api, "why", "不在数据范围"), ctx.ip(), null, false));
+      }
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+    }
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     Map<String, Object> out = adminRow(row);
+    out.put("address", addressFor(ctx, row.address()));
     List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, payload_json, deadline_at_utc"
         + " FROM approval WHERE type='WITHDRAW' AND ref_id=? ORDER BY id DESC LIMIT 1", String.valueOf(id));
     if (!approvals.isEmpty()) {
@@ -1104,6 +1131,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       } catch (RuntimeException ignore) {
         out.put("riskFlags", List.of());
       }
+      // 审批 payload 里也有收款地址：没有 KH-06 的不回原文（风险标记已经单独给了）
+      if (!ctx.has(ADDRESS_PERM)) a.remove("payload_json");
     }
     out.put("customer", customers.get(row.customerId()));
     out.put("riskHints", List.of("首次出金", "新地址", "大额", "有欠款", "地址与历史不同"));
@@ -1118,7 +1147,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 财务退回钱包：F1 单人确认；TG-1 未上线且已满 24 小时时必须带 TopUP 后台核对结果。 */
   public Map<String, Object> refund(long id, String reason, String manualCheckResult, AdminContext ctx) {
-    adminDetail(id, ctx); // 数据范围校验：看不到的单按不存在
+    adminDetail(id, ctx, "POST /api/admin/funds/withdrawals/{id}/refund"); // 数据范围校验：看不到的单按不存在
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     RefundInfo info = refundInfo(row);

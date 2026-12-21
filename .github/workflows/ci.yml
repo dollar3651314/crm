@@ -107,6 +107,8 @@ jobs:
         run: node scripts/check-migrations.mjs --base-ref origin/staging
       - name: 编号泄露契约测试的已知问题只许删不许加（基线和 staging 比；PR #31 审查 🟡5）
         run: node scripts/check-leak-baseline.mjs --base-ref origin/staging
+      - name: 敏感字段行为扫描的登记表（没扫的接口、允许名单）只许删不许加（和 staging 比；#122 复审 🔴R2）
+        run: node scripts/check-scan-registry.mjs --base-ref origin/staging
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
       - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）

@@ -264,6 +264,8 @@ public class CustomerProfileService {
     c.put("tags", jdbc.query("SELECT t.id, t.name FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = ? ORDER BY t.name",
         (rs, i) -> Map.of("id", rs.getLong(1), "name", rs.getString(2)), id));
     c.put("followUps", followUps(id));
+    // KH-15（看客户的交易账号，31 §2）：没有的员工，交易账号和 MT5 侧改动这两块整块不回（只守接口入口 KH-01 不够）
+    if (!ctx.has("KH-15")) return c;
     c.put("accounts", jdbc.query("SELECT login, group_name, leverage, status FROM mt_account WHERE customer_id = ? ORDER BY login",
         (rs, i) -> Map.of("login", rs.getLong(1), "group", rs.getString(2), "leverage", rs.getInt(3), "status", rs.getString(4)), id));
     // AC-15-02：近 30 天 MT5 侧直接改了这位客户账号的（同步发现的外部改动，mt_change.source = MT5），档案顶上黄条；最多 5 条
