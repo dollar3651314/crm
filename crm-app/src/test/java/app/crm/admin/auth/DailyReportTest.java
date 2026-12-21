@@ -169,8 +169,35 @@ class DailyReportTest extends AdminTestSupport {
     DailyReportRow r = service.daily(ctx(s.id(), "OWN"), 10, null, null, "2026-10-15", "2026-10-15").items().getFirst();
     assertThat(r.depositTotal()).isEqualTo("100.12");
     assertThat(r.withdrawTotal()).isEqualTo("0.00");
-    assertThat(r.lots()).isNull();
-    assertThat(r.commission()).isNull();
+    // B5-9 接上手数、佣金后没有成交 / 日结单的日子是 0.00（以前这两列固定 null）
+    assertThat(r.lots()).isEqualTo("0.00");
+    assertThat(r.commission()).isEqualTo("0.00");
+  }
+
+  @Test
+  @DisplayName("B5-9 Q12 日报手数、佣金：手数 = 当天平仓事件的手数合计；佣金 = 当天已入账的日结单金额，冻结的不算；范围外销售的不算")
+  void lotsAndCommission() {
+    Staff s = staff("sl", "RPT-LOTS");
+    Staff other = staff("sl", "RPT-LOTS-OTHER");
+    LocalDate day = LocalDate.of(2026, 12, 3);
+    long c = customer(Instant.parse("2026-11-01T08:00:00Z"), null, s.id());
+    long o = customer(Instant.parse("2026-11-01T08:00:00Z"), null, other.id());
+    event(c, s.id(), day, PerfEvents.CLOSE, "1.50");
+    event(c, s.id(), day, PerfEvents.CLOSE, "0.25");
+    event(o, other.id(), day, PerfEvents.CLOSE, "9.00");
+    settlement(c, day, "CREDITED", "12.34");
+    settlement(c, day.minusDays(1), "FROZEN", "5.00");
+    settlement(o, day, "CREDITED", "99.00");
+    DailyReportRow r = row(service.daily(ctx(s.id(), "OWN"), 10, null, null, day.minusDays(1).toString(), day.toString()), day.toString());
+    assertThat(r.lots()).isEqualTo("1.75");
+    assertThat(r.commission()).isEqualTo("12.34");
+    DailyReportRow before = row(service.daily(ctx(s.id(), "OWN"), 10, null, null, day.minusDays(1).toString(), day.toString()), day.minusDays(1).toString());
+    assertThat(before.commission()).as("冻结的日结单不算佣金").isEqualTo("0.00");
+  }
+
+  void settlement(long customerId, LocalDate day, String status, String amount) {
+    jdbc.update("INSERT INTO settlement (ib_id, customer_id, server_day, status, item_count, deal_count, volume_raw, amount, settled_at_utc)"
+        + " VALUES (?,?,?,?,1,1,10000,?,UTC_TIMESTAMP(3))", 900_000_000L + SEQ.incrementAndGet(), customerId, day, status, new BigDecimal(amount));
   }
 
   @Test
