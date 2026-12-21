@@ -167,6 +167,27 @@ public class IbApplyRepo {
    * （#99 审查 🔴，问题索引"RR 快照早于加锁"第 5 次）。
    */
   public List<Owned> lockAccounts(long customerId) {
+    // #99 复审第 1 点（B5-7 实测，IbMoveDbTest.syncDoesNotBlockApprove）：MT5 同步按登录号 UPDATE mt_account、不改 customer_id，只锁主键记录；
+    // 这里按 (customer_id, login) 覆盖索引加共享锁，和它不冲突，同步再长也不用等。会等的是别的事务锁着这些账号的当前归属段（下面那句 FOR UPDATE，
+    // 例如同一账号的归属变更在批）或正给这位客户插新账号。兜底：只等 ACCOUNT_WAIT_SECONDS 秒，等不到回 409 ACCOUNTS_BUSY（整个审批事务回滚，
+    // 单子留在审核中），不让审批事务卡到 30 秒限时
+    Integer before = jdbc.queryForObject("SELECT @@SESSION.innodb_lock_wait_timeout", Integer.class);
+    jdbc.execute("SET SESSION innodb_lock_wait_timeout = " + ACCOUNT_WAIT_SECONDS);
+    try {
+      return lockAccountsNow(customerId);
+    } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+      throw new BizException(409, ACCOUNTS_BUSY, "交易账号正被别的操作锁住，请稍后再批");
+    } finally {
+      jdbc.execute("SET SESSION innodb_lock_wait_timeout = " + (before == null ? 50 : before));
+    }
+  }
+
+  /** 等账号锁最多几秒（审批事务限时 30 秒，见 {@link #lockAccounts}） */
+  public static final int ACCOUNT_WAIT_SECONDS = 10;
+  /** 等账号锁超时 */
+  public static final String ACCOUNTS_BUSY = "ACCOUNTS_BUSY";
+
+  private List<Owned> lockAccountsNow(long customerId) {
     List<Long> logins = jdbc.queryForList("SELECT a.login FROM mt_account a WHERE a.customer_id = ? ORDER BY a.login FOR SHARE OF a", Long.class, customerId);
     if (logins.isEmpty()) return List.of();
     java.util.Map<Long, Long> cur = new java.util.HashMap<>();

@@ -29,7 +29,10 @@ public class CustomerProfileService {
   private final SalesRules sales;
   private final Clock clock;
 
-  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock) {
+  private final app.crm.ib.api.IbLiaisons liaisons;
+
+  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons) {
+    this.liaisons = liaisons;
     this.jdbc = jdbc;
     this.audit = audit;
     this.sales = sales;
@@ -386,22 +389,24 @@ public class CustomerProfileService {
       jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
       if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", now)) moved++;
     }
+    // B5-9（R-12-11、AC-12-03）：IB 的对接销售一起换成接手人；之前的业绩留在原销售（业绩事件按事件时刻的段记，交接不改已写的事件）
+    int ibs = liaisons.handover(fromStaff, toStaff);
     jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
         fromStaff, toStaff, moved, reason.strip(), ctx.staffId(), now);
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer_handover", String.valueOf(toStaff), "离职交接",
-        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved), Map.of(), ctx.ip(), reason.strip(), true));
-    return Map.of("customers", moved, "fromStaff", fromStaff, "toStaff", toStaff);
+        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved, "ibs", ibs), Map.of(), ctx.ip(), reason.strip(), true));
+    return Map.of("customers", moved, "ibs", ibs, "fromStaff", fromStaff, "toStaff", toStaff);
   }
 
   /**
-   * 离职交接的核对清单（AC-12-54、R-12-11）：确认之前列出名下客户数。R-12-11 还要"作为对接销售的 IB 数""未完成跟进数"——
-   * IB 的对接销售、跟进的完成状态库里还没有列（要迁移，等外包 B3-1 合并后取号），这里回 null，页面写"还没有这项数据"。
+   * 离职交接的核对清单（AC-12-54、R-12-11）：确认之前列出名下客户数、作为对接销售的 IB 数（B5-9 起有，{@code ib_node.liaison_sales_id}）。
+   * 未完成跟进数：跟进的完成状态库里还没有列，这里回 null，页面写"还没有这项数据"。
    */
   public Map<String, Object> handoverPreview(long fromStaff) {
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE sales_id = ?", Integer.class, fromStaff);
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("customers", n == null ? 0 : n);
-    m.put("ibs", null);
+    m.put("ibs", liaisons.countOf(fromStaff));
     m.put("openFollowUps", null);
     m.put("dstFreeze", dstFreeze());
     return m;

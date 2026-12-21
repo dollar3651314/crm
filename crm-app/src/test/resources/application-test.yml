@@ -64,6 +64,10 @@ crm:
     # B5-3 日结同样不自己跑（时钟是可设定的），用例直接调 SettlementOps；登记进调度器由 SettlementJobRegisteredTest 核对
     settle-ms: 3600000
     settle-initial-delay-ms: 3600000
+  # B5-9 业绩日快照同样不自己跑（时钟是可设定的），用例直接调 PerfDailyService；登记进调度器由 PerfDailyJobRegisteredTest 核对
+  sales:
+    perf-daily-ms: 3600000
+    perf-daily-initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
   doc:

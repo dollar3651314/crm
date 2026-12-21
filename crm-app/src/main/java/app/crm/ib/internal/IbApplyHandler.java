@@ -143,7 +143,8 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     long ibId;
     String code;
     try {
-      code = insertNode(app.customerId(), parent, chain.size() + 1, app.planId(), e);
+      // B5-9：对接销售 = 成为 IB 那一刻客户档案上的销售（R-12-06；客户行在事务开头加锁读过，这里是最新的）
+      code = insertNode(app.customerId(), parent, chain.size() + 1, app.planId(), s.customer().customer().salesId(), e);
       ibId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     } catch (DuplicateKeyException ex) {
       throw new BizException(409, "ALREADY_IB", "这位客户已经是 IB");
@@ -182,13 +183,13 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   }
 
   /** 插 IB 节点（带推广码；撞了别人的码换一个重插，InnoDB 撞唯一键只回滚这一句）；撞了客户唯一键（已经是 IB）照抛 */
-  private String insertNode(long customerId, Long parent, int level, long planId, Stamp e) {
+  private String insertNode(long customerId, Long parent, int level, long planId, Long liaison, Stamp e) {
     for (int attempt = 0; attempt < 20; attempt++) {
       // 和 PromoCodes 同一种格式：IB + 8 位十六进制（PromoRepo.codeFor 普通读 ib_node，审批事务里锁过 ib_node 之后不能用，LockOrder 规则 8）
       String code = "IB" + String.format("%08X", RANDOM.nextInt());
       try {
-        jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at, plan_id)"
-            + " VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?)", customerId, parent, level, code, e.mt5Utc(), e.crmAtUtc(), planId);
+        jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at, plan_id, liaison_sales_id)"
+            + " VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)", customerId, parent, level, code, e.mt5Utc(), e.crmAtUtc(), planId, liaison);
         return code;
       } catch (DuplicateKeyException ex) {
         // 撞的是推广码唯一键 → 换一个码；撞客户唯一键（已经是 IB）照抛。按键名判，不再普通读 ib_node（审批事务里锁过 ib_node，规则 8）

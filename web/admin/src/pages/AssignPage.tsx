@@ -172,7 +172,7 @@ function RowAssign({ r, sales, onDone, dst }: { r: CustomerRow; sales: { id: num
   );
 }
 
-/** GET /api/admin/customers/handover-preview：交接前核对清单（AC-12-54）；ibs、openFollowUps 库里还没有，回 null */
+/** GET /api/admin/customers/handover-preview：交接前核对清单（AC-12-54）；ibs = 对接 IB 数（B5-9），openFollowUps 库里还没有，回 null */
 interface HandoverPreview {
   customers: number;
   ibs: number | null;

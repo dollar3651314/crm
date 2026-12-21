@@ -225,9 +225,9 @@ public class TopUpCallbackService {
       // R-04-13 / 开工说明第三节：冲正挂起必须在回调同一个事务里做完；这里失败就整个回调回滚，
       // 不能放到提交后再挂，否则挂起失败会漏掉出金、冲正的钱还没扣回就付出去了。
       suspends.addReversalForCustomer(fund.customerId());
-      perf.record(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());
+      perf.record(PerfEvents.DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), at, amount.negate());
       if (wasFtd) {
-        perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), customer.salesId(), null, at, amount.negate());
+        perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, fund.txNo(), fund.customerId(), at, amount.negate());
       }
       customers.addNotice(fund.customerId(), "E-41", "入金已冲正", "Deposit reversed",
           "你 " + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "（UTC）到账的 "
@@ -318,9 +318,9 @@ public class TopUpCallbackService {
   private void markFirstDeposit(CustomerRow customer, FundTx fund, JsonNode data, boolean first) {
     Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
     BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
-    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), customer.salesId(), null, at, amount);
+    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
     if (first) {
-      perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), customer.salesId(), null, at, amount);
+      perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
     }
     notifyDeposit(customer, fund, amount, first);
   }

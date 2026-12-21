@@ -43,9 +43,9 @@ class PerfEventsDbTest {
     long c = customer();
     String src = "DEP-" + System.nanoTime();
     Instant at = Instant.parse("2026-12-17T03:04:05Z");
-    assertThat(perf.record(PerfEvents.DEPOSIT, src, c, null, null, at, new BigDecimal("100.12"))).isTrue();
-    assertThat(perf.record(PerfEvents.FIRST_DEPOSIT, src, c, null, null, at, new BigDecimal("100.12"))).isTrue();
-    assertThat(perf.record(PerfEvents.DEPOSIT, src, c, null, null, at, new BigDecimal("999.00"))).isFalse();
+    assertThat(perf.record(PerfEvents.DEPOSIT, src, c, at, new BigDecimal("100.12"))).isTrue();
+    assertThat(perf.record(PerfEvents.FIRST_DEPOSIT, src, c, at, new BigDecimal("100.12"))).isTrue();
+    assertThat(perf.record(PerfEvents.DEPOSIT, src, c, at, new BigDecimal("999.00"))).isFalse();
     List<Map<String, Object>> r = jdbc.queryForList(
         "SELECT event_type, customer_id, sales_id, team_id, DATE_FORMAT(event_mt5_utc, '%Y-%m-%d %H:%i:%s') AS at_utc, CAST(server_day AS CHAR) AS day, amount"
             + " FROM perf_event WHERE source_id = ? ORDER BY event_type", src);
@@ -66,9 +66,9 @@ class PerfEventsDbTest {
     long c = customer();
     String src = "DEP-" + System.nanoTime();
     Instant at = Instant.parse("2026-12-17T05:00:00Z");
-    assertThat(perf.record(PerfEvents.DEPOSIT_REVERSED, src, c, null, null, at, new BigDecimal("-100.12"))).isTrue();
-    assertThat(perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, src, c, null, null, at, new BigDecimal("-100.12"))).isTrue();
-    assertThat(perf.record(PerfEvents.DEPOSIT_REVERSED, src, c, null, null, at, new BigDecimal("-100.12"))).isFalse();
+    assertThat(perf.record(PerfEvents.DEPOSIT_REVERSED, src, c, at, new BigDecimal("-100.12"))).isTrue();
+    assertThat(perf.record(PerfEvents.FIRST_DEPOSIT_REVERSED, src, c, at, new BigDecimal("-100.12"))).isTrue();
+    assertThat(perf.record(PerfEvents.DEPOSIT_REVERSED, src, c, at, new BigDecimal("-100.12"))).isFalse();
     List<Map<String, Object>> r = jdbc.queryForList("SELECT event_type, amount FROM perf_event WHERE source_id = ? ORDER BY event_type", src);
     assertThat(r).extracting(m -> m.get("event_type")).containsExactly("DEPOSIT_REVERSED", "FIRST_DEPOSIT_REVERSED");
     for (Map<String, Object> m : r) assertThat((BigDecimal) m.get("amount")).isEqualByComparingTo("-100.12");
@@ -79,8 +79,8 @@ class PerfEventsDbTest {
   void badInput() {
     long c = customer();
     Instant at = Instant.parse("2026-12-17T03:04:05Z");
-    assertThatThrownBy(() -> perf.record("", "S1-" + c, c, null, null, at, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> perf.record(PerfEvents.DEPOSIT, "x".repeat(65), c, null, null, at, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> perf.record("", "S1-" + c, c, at, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> perf.record(PerfEvents.DEPOSIT, "x".repeat(65), c, at, BigDecimal.ONE)).isInstanceOf(IllegalArgumentException.class);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM perf_event WHERE customer_id = ?", Long.class, c)).isZero();
   }
 }
