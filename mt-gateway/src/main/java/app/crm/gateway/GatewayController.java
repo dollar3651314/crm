@@ -30,11 +30,16 @@ public class GatewayController {
     this.token = token == null ? "" : token.strip();
   }
 
+  /** 不带来源头的调用（单元测试用；等同请求里没有 X-Crm-Origin） */
+  public Map<String, Object> call(String given, Map<String, Object> body) {
+    return call(given, null, body);
+  }
+
   /** 一条命令：body {"command":"trade/balance","params":{...}}。返回判定、retcode、answer。 */
   @PostMapping("/internal/mt5/call")
   @SuppressWarnings("unchecked")
   public Map<String, Object> call(@RequestHeader(value = "X-Gateway-Token", required = false) String given,
-      @RequestBody(required = false) Map<String, Object> body) {
+      @RequestHeader(value = Mt5Client.ORIGIN_HEADER, required = false) String origin, @RequestBody(required = false) Map<String, Object> body) {
     checkToken(given);
     Object cmd = body == null ? null : body.get("command");
     String command = cmd == null ? "" : String.valueOf(cmd);
@@ -43,7 +48,8 @@ public class GatewayController {
     Map<String, Object> params = raw instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
     Mt5Client.Result r;
     try {
-      r = client.execute(command, params);
+      // 来源标记（#94 审查第 1 条）：crm-app 定时任务发起的带 X-Crm-Origin: job，只认这一个值，原样转给 MT5（模拟器据此分开计推断标记）
+      r = client.execute(command, params, Mt5Client.JOB_ORIGIN.equals(origin) ? Mt5Client.JOB_ORIGIN : null);
     } catch (IllegalArgumentException e) {
       // 不在白名单：400，不回显白名单内容
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "命令不在白名单里");

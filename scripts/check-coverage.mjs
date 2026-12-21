@@ -8,6 +8,7 @@
 //      报告里是 skipped 就不算；Playwright 的 test.fail（期望失败）报告里没有 <failure>，按 <property name="fail"> 认出来，也不算）。
 //      只认 AC 自己的用例文件在它所属 job 的报告里的用例（按 classname / 文件对上，不许别处同编号的用例顶替，测试审查 🔴3）；
 //      同目录下的 inferred-hits*.txt（运行时碰到 X-Mt5-Sim-Inferred 的用例，一行一个"classname<TAB>用例名"）用来核对 dependsOnInferred；
+//      job-inferred-hits*.txt（e2e 收尾写的"后台任务调到推断接口"，一行"接口<TAB>次数"）不算到用例头上，报告里单列一行显示（#94 审查第 1 条）；
 //      expected-status*.txt（e2e 夹具记下的"期望结果不是通过"的用例，同样格式）里的用例一律算没覆盖——直接改 testInfo.expectedStatus 时
 //      JUnit 报告里没有标记（PR #6 测试复审 🟡1），静态扫也拦 expectedStatus 这个写法。
 //   --expect：这次该跑的 job（CI 按 changes 的输出给）。该跑却没有报告 → 失败（测试审查 🔴2）；没列的 job 才算"按改动路径没跑、沿用上一次"。
@@ -298,6 +299,8 @@ export function readReports(dir) {
   const jobsRan = new Set();
   const inferred = new Set();
   const notPassing = new Set();
+  /** 后台任务（crm-app 定时任务，带 X-Crm-Origin: job）调到推断接口的次数，按接口合计（e2e 收尾写的 job-inferred-hits*.txt；#94 审查第 1 条） */
+  const jobInferred = new Map();
   const lines = (p, set) => {
     for (const l of readFileSync(p, 'utf8').split('\n')) if (l.trim()) set.add(l.replace(/\r$/, ''));
   };
@@ -309,6 +312,12 @@ export function readReports(dir) {
         const nodeFile = NODE_REPORT.exec(f);
         for (const c of parseJUnit(readFileSync(p, 'utf8'))) cases.push({ ...c, file: nodeFile ? decodeURIComponent(nodeFile[1]) : c.file, job });
       } else if (/^inferred-hits.*\.txt$/.test(f)) lines(p, inferred);
+      else if (/^job-inferred-hits.*\.txt$/.test(f)) {
+        for (const l of readFileSync(p, 'utf8').split('\n')) {
+          const [cmd, n] = l.replace(/\r$/, '').split('\t');
+          if (cmd && /^\d+$/.test(n ?? '')) jobInferred.set(cmd, (jobInferred.get(cmd) ?? 0) + Number(n));
+        }
+      }
       else if (/^expected-status.*\.txt$/.test(f)) lines(p, notPassing);
     }
   };
@@ -327,7 +336,7 @@ export function readReports(dir) {
     jobsRan.add(job);
     walk(join(dir, sub), job);
   }
-  return { cases, jobsRan, inferred, notPassing };
+  return { cases, jobsRan, inferred, notPassing, jobInferred };
 }
 
 /**
@@ -455,6 +464,10 @@ export function check(table, opts = {}) {
   report.push(`已自动化 ${count(pathAcs, 'auto')} / ${paths.size}（走查路径，只算无条件）；另有有条件 ${count(pathAcs, 'cond')} 条、只覆盖一半 ${count(pathAcs, 'part')} 条、没覆盖 ${count(pathAcs, 'none')} 条`);
   const p0 = live.filter((a) => a.priority === 'P0');
   report.push(`AC 覆盖（只算无条件）：${count(live, 'auto')} / ${live.length}（另有作废 ${acs.size - live.length} 条）；P0 ${count(p0, 'auto')} / ${p0.length}`);
+  // 后台任务调到推断接口（单列：不算到任何用例头上，也不改三栏；照样显示出来，#94 审查第 1 条）
+  if (opts.runs?.jobInferred?.size) {
+    report.push(`后台任务调到推断实现的接口（crm-app 定时任务发起，不算到正在跑的用例头上）：${[...opts.runs.jobInferred].map(([c, n]) => `${c} ${n} 次`).join('、')}`);
+  }
   report.push(`三栏：无条件 ${count(live, 'auto')} / 有条件（依赖推断实现）${count(live, 'cond')} / 没覆盖 ${count(live, 'none')}；另有只覆盖一半 ${count(live, 'part')}（不算进主数字）`);
   const delivered = new Set(table.delivered || []);
   for (let b = 0; b <= 8; b++) {

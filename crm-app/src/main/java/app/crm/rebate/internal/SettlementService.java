@@ -156,7 +156,9 @@ class SettlementService implements SettlementOps {
     // 补漏的照 B5-2 算掉：跑一轮（判时钟、拿租约）；D 日还有待算就等下一分钟（7.1 第 3 步，暂停解除后自动接着跑）
     CommissionCalcOps.Round round = calc.runRound();
     if (round.outcome() == CommissionCalcOps.Outcome.PAUSED_CLOCK) return new Run(Outcome.PAUSED_CLOCK, day, 0, 0);
-    Integer pending = jdbc.queryForObject("SELECT COUNT(*) FROM deal_copy WHERE server_day = ? AND calc_status = 'PENDING'", Integer.class, Date.valueOf(day));
+    // 处理状态在 deal_calc（#94 起 deal_copy 只追加）；按 D 日的 UTC 区间 [00:00, 次日 00:00) 数待算（time_utc 精确到秒）
+    Integer pending = jdbc.queryForObject("SELECT COUNT(*) FROM deal_calc WHERE calc_status = 'PENDING' AND time_utc >= ? AND time_utc < ?", Integer.class,
+        utc(ServerTime.dayStartUtc(day)), utc(ServerTime.dayEndUtc(day)));
     if (pending != null && pending > 0) return new Run(round.outcome() == CommissionCalcOps.Outcome.BUSY ? Outcome.BUSY : Outcome.WAITING_CALC, day, 0, 0);
     return new Run(Outcome.DONE, day, 0, 0);
   }

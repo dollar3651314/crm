@@ -45,6 +45,24 @@ public class MarkerFilter extends OncePerRequestFilter {
     return HITS.get();
   }
 
+  /** 调用来源头（crm-app CallOrigin → mt-gateway 原样转）：值是 {@link #JOB_ORIGIN} 的是 crm-app 定时任务发起的 */
+  public static final String ORIGIN_HEADER = "X-Crm-Origin";
+  public static final String JOB_ORIGIN = "job";
+
+  /**
+   * 后台任务（带 {@code X-Crm-Origin: job}）碰到推断实现的次数，按接口分（只增不减，/sim/reset 也不清；#94 审查第 1 条）。
+   * 这些不计进 {@link #inferredHits()}：后台任务什么时候跑和正在跑哪个用例无关，不能算到用例头上；e2e 收尾把它写进报告，覆盖检查单列一栏照样显示。
+   * 响应头照样带 {@code X-Mt5-Sim-Inferred}。
+   */
+  private static final java.util.concurrent.ConcurrentSkipListMap<String, java.util.concurrent.atomic.AtomicLong> JOB_HITS =
+      new java.util.concurrent.ConcurrentSkipListMap<>();
+
+  public static java.util.Map<String, Long> jobInferredHits() {
+    java.util.Map<String, Long> out = new java.util.TreeMap<>();
+    JOB_HITS.forEach((k, v) -> out.put(k, v.get()));
+    return out;
+  }
+
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {
     return !request.getRequestURI().startsWith("/api/");
@@ -56,7 +74,11 @@ public class MarkerFilter extends OncePerRequestFilter {
     res.setHeader(SIM_HEADER, "1");
     if (isInferred(req)) {
       res.setHeader(INFERRED_HEADER, "1");
-      HITS.incrementAndGet();
+      if (JOB_ORIGIN.equals(req.getHeader(ORIGIN_HEADER))) {
+        JOB_HITS.computeIfAbsent(req.getRequestURI().substring("/api/".length()), k -> new java.util.concurrent.atomic.AtomicLong()).incrementAndGet();
+      } else {
+        HITS.incrementAndGet();
+      }
     }
     sim.flushDueEvents();
     chain.doFilter(req, res);

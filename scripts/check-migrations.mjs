@@ -16,6 +16,7 @@
 //   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给只增的表（audit_log、approval_step，后者 PR #17 运维安全审查 🟡5；staff_notice、notice_read，第 1 批 D3a）加"拦改删"的触发器——
 //     CREATE TRIGGER 名 BEFORE UPDATE|DELETE ON 只增表 FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '…']
 //     触发器体里只有一条 SIGNAL，不能写别的（不能借触发器改别的表）；别的表、AFTER、INSERT 触发器一律拦；DROP TRIGGER 不在白名单。
+//     窄口子（Amos 2026-12-21 同意，只限 deal_copy）：deal_copy_no_update（BEFORE UPDATE）、deal_copy_no_delete（BEFORE DELETE）两个，写法同上，见 DEAL_COPY_TRIGGERS。
 //   外键不许 ON DELETE / ON UPDATE CASCADE、SET NULL、SET DEFAULT（会连带删改旧数据）。
 // 词法：先按 MySQL 的规则切出字符串（'' "" ``，反斜杠和双写转义）和注释（-- 加空白、#、/* */），字符串里的 # 和 /* 不算注释；
 //   /*! 和 /*+ （MySQL 会执行的注释、优化器提示）、DELIMITER 直接拦。
@@ -158,6 +159,17 @@ function splitClauses(toks) {
   return out;
 }
 
+/**
+ * 迁移检查的窄口子（Amos 2026-12-21 同意，第 5 批 B5-2 PR #94）：成交副本 deal_copy 只追加，加两个"拦改删"触发器。
+ * 只认这一张表、这两个名字、各自的事件（BEFORE UPDATE / BEFORE DELETE），触发器体照只增表一样只能是一条 SIGNAL SQLSTATE '45000'。
+ * deal_copy 不进 append-only.json（那份名单还管运行账号权限、AppendOnlyTriggersTest）；别的表要加先交 Amos 审，审过再改这里。
+ */
+export const DEAL_COPY_TABLE = 'deal_copy';
+export const DEAL_COPY_TRIGGERS = new Map([
+  ['deal_copy_no_update', 'UPDATE'],
+  ['deal_copy_no_delete', 'DELETE'],
+]);
+
 /** 只许"只增表拦改删"的触发器：BEFORE UPDATE / DELETE ON 只增表（APPEND_ONLY）FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '字符串'] */
 function checkTrigger(toks) {
   const why = '只许给只增的表（audit_log、approval_step、staff_notice、notice_read）加"拦改删"的触发器（BEFORE UPDATE / DELETE … FOR EACH ROW SIGNAL SQLSTATE \'45000\'）';
@@ -166,7 +178,11 @@ function checkTrigger(toks) {
   let p = next;
   if (!W(toks[p], 'BEFORE') || !W(toks[p + 1], 'UPDATE', 'DELETE') || !W(toks[p + 2], 'ON')) return why;
   const tbl = readName(toks, p + 3);
-  if (!APPEND_ONLY.has(tbl.name)) return why;
+  if (!APPEND_ONLY.has(tbl.name)) {
+    // 窄口子：deal_copy 只追加（Amos 12-21 同意，只限这一张表）。表名、触发器名、事件三样都要和 DEAL_COPY_TRIGGERS 一字不差，都不许带库名
+    const event = toks[p + 1].v.toUpperCase();
+    if (!(tbl.name === DEAL_COPY_TABLE && tbl.next === p + 4 && next === 3 && DEAL_COPY_TRIGGERS.get(name) === event)) return why;
+  }
   p = tbl.next;
   if (!W(toks[p], 'FOR') || !W(toks[p + 1], 'EACH') || !W(toks[p + 2], 'ROW')) return why;
   if (!W(toks[p + 3], 'SIGNAL') || !W(toks[p + 4], 'SQLSTATE') || toks[p + 5]?.t !== 'str' || toks[p + 5].v !== '45000') return why;
@@ -516,5 +532,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     for (const p of problems) console.log('- ' + p);
     process.exit(1);
   }
-  console.log(`迁移脚本检查通过：${files.length} 个文件，只有建表、建索引、加列、插数据（和只增表拦改删的触发器、Amos 同意的两个窄口子）${ref ? `；${ref} 上已有的迁移没改` : ''}`);
+  console.log(`迁移脚本检查通过：${files.length} 个文件，只有建表、建索引、加列、插数据（和只增表拦改删的触发器、Amos 同意的窄口子：权限点改 ★、mail_outbox 放宽、deal_copy 只追加触发器）${ref ? `；${ref} 上已有的迁移没改` : ''}`);
 }
