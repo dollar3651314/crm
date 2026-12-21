@@ -22,7 +22,7 @@ function renderAt(path: string) {
 const SL = { ...ME, name: '销售李四', perms: ['KH-01', 'XS-02'], dataScope: 'OWN' };
 const row = (id: number, over: object = {}) => ({
   id, customerNo: `KH-20261209-000${id}`, email: 'x***@example.test', name: `客户${id}`, countryCode: 'VN', status: 'ACTIVE', salesId: 7, salesName: '销售李四',
-  parentIbId: null, parentIbName: null, tags: [], createdAt: '2026-12-09T08:00', refSource: 'NATURAL', kycVerifiedAt: null, lastLoginAt: null,
+  parentIbName: null, tags: [], createdAt: '2026-12-09T08:00', refSource: 'NATURAL', kycVerifiedAt: null, lastLoginAt: null,
   lastFollowUp: null, lastFollowUpAt: null, ...over,
 });
 const page = (items: object[], over: object = {}) => ({ items, total: items.length, size: 10, next: null, stats: { verified: 0 }, ...over });
