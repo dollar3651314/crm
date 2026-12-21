@@ -420,6 +420,100 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
   }
 
   @Test
+  @DisplayName("B214 复审 🟡2 真实分布：顶级 IB A 的约 2 万条明细来自 3,000 个账号、3 个链底（C、B、D 三条链）、两种格子、37 种手数 → 打开核对 < 10 秒，"
+      + "重算一致（链路 / 方案版本逐条对上），记账 = 重算 = 逐条按 手数 × 1.00 算的合计")
+  void reviewSpreadItemsInTime() {
+    int logins = 3_000;
+    int deals = 20_000;
+    long[] bottoms = {w.c, w.b, w.d};
+    long[] chains = {w.chainC, w.chainB, w.chainD};
+    long pv = jdbc.queryForObject("SELECT id FROM plan_version WHERE plan_id = ? AND version_no = 1", Long.class, w.plan);
+    List<Long> owners = new ArrayList<>();
+    for (int i = 0; i < 30; i++) owners.add(newCustomer());
+    long loginBase = SEQ.getAndAdd(logins + 10L) + 1;
+    LocalDateTime at = LocalDateTime.now();
+    for (int from = 0; from < logins; from += 1000) {
+      int to = Math.min(logins, from + 1000);
+      StringBuilder acct = new StringBuilder();
+      StringBuilder grp = new StringBuilder();
+      StringBuilder attr = new StringBuilder();
+      List<Object> a1 = new ArrayList<>();
+      List<Object> a2 = new ArrayList<>();
+      List<Object> a3 = new ArrayList<>();
+      for (int k = from; k < to; k++) {
+        String sep = k == from ? "" : ", ";
+        acct.append(sep).append("(?, ?, ?, 100, 0, 0, 'ACTIVE', ?)");
+        a1.addAll(List.of(loginBase + k, owners.get(k % owners.size()), w.group, at));
+        grp.append(sep).append("(?, NULL, ?, NULL, NULL)");
+        a2.addAll(List.of(loginBase + k, w.group));
+        attr.append(sep).append("(?, ?, NULL, NULL, 'TEST', ?)");
+        a3.addAll(List.of(loginBase + k, bottoms[k % 3], at));
+      }
+      jdbc.update("INSERT INTO mt_account (login, customer_id, group_name, leverage, balance, credit, status, synced_at) VALUES " + acct, a1.toArray());
+      jdbc.update("INSERT INTO account_group_log (login, old_group, new_group, effective_from_mt5_utc, effective_to_mt5_utc) VALUES " + grp, a2.toArray());
+      jdbc.update("INSERT INTO account_attr_log (login, ib_id, effective_from_mt5_utc, effective_to_mt5_utc, source, created_at) VALUES " + attr, a3.toArray());
+    }
+    // 成交副本、A 的明细：抄 budi 那笔（同一时刻、同一张已入账日结单），改成交号、账号、产品、手数、金额、链路版本
+    long srcDeal = jdbc.queryForObject("SELECT MIN(deal) FROM commission_item WHERE ib_id = ? AND server_day = ?", Long.class, w.a, java.sql.Date.valueOf(day));
+    long srcItem = jdbc.queryForObject("SELECT id FROM commission_item WHERE ib_id = ? AND deal = ?", Long.class, w.a, srcDeal);
+    long dealBase = SEQ.getAndAdd(deals + 10L) + 1;
+    BigDecimal expected = jdbc.queryForObject("SELECT SUM(amount) FROM commission_item WHERE ib_id = ? AND server_day = ?", BigDecimal.class, w.a, java.sql.Date.valueOf(day));
+    String dealCols = colsExcept("deal_copy", "login", "symbol", "symbol_group", "volume_raw", "volume_closed_raw");
+    String itemCols = colsExcept("commission_item", "login", "symbol", "symbol_group", "volume_raw", "amount", "chain_version_id", "plan_version_id");
+    for (int from = 0; from < deals; from += 1000) {
+      int to = Math.min(deals, from + 1000);
+      StringBuilder rows = new StringBuilder();
+      List<Object> args = new ArrayList<>();
+      for (int k = from; k < to; k++) {
+        boolean eur = k % 2 == 0;
+        long volume = 1000L * (1 + k % 37);
+        BigDecimal amount = BigDecimal.valueOf(volume).multiply(new BigDecimal("1.00")).divide(BigDecimal.valueOf(10_000)).setScale(2, java.math.RoundingMode.HALF_UP);
+        expected = expected.add(amount);
+        int login = k % logins;
+        rows.append(k == from ? "" : ", ").append("ROW(?, ?, ?, ?, ?, ?, ?)");
+        args.addAll(List.of(dealBase + k, loginBase + login, eur ? w.eur : w.gbp, eur ? "Forex\\Major" : "", volume, amount, chains[login % 3]));
+      }
+      String v = "(VALUES " + rows + ") AS v(deal, login, symbol, symbol_group, volume, amount, chain_version_id)";
+      List<Object> dealArgs = new ArrayList<>(args);
+      dealArgs.add(srcDeal);
+      jdbc.update("INSERT INTO deal_copy (deal, login, symbol, symbol_group, volume_raw, volume_closed_raw, " + dealCols + ") SELECT v.deal, v.login, v.symbol,"
+          + " v.symbol_group, v.volume, v.volume, " + prefixed(dealCols, "s") + " FROM " + v + " JOIN deal_copy s ON s.deal = ?", dealArgs.toArray());
+      List<Object> itemArgs = new ArrayList<>(args);
+      itemArgs.add(srcItem);
+      jdbc.update("INSERT INTO commission_item (deal, login, symbol, symbol_group, volume_raw, amount, chain_version_id, plan_version_id, " + itemCols + ")"
+          + " SELECT v.deal, v.login, v.symbol, v.symbol_group, v.volume, v.amount, v.chain_version_id, " + pv + ", " + prefixed(itemCols, "s") + " FROM " + v
+          + " JOIN commission_item s ON s.id = ?", itemArgs.toArray());
+    }
+    assertThat(count("SELECT COUNT(DISTINCT i.login) FROM commission_item i WHERE i.ib_id = ? AND i.deal >= ?", w.a, dealBase)).isEqualTo(logins);
+    assertThat(count("SELECT COUNT(DISTINCT chain_version_id) FROM commission_item WHERE ib_id = ? AND deal >= ?", w.a, dealBase)).isEqualTo(3);
+
+    BigDecimal balance = wallet(w.aCust, "COMMISSION")[0];
+    assertThat(balance).isGreaterThanOrEqualTo(new BigDecimal("1.00"));
+    CommissionWithdrawalRepo.Row r = service.submit(w.aCust, new BigDecimal("1.00"), "rq-" + next(), "127.0.0.1");
+    claim(f1, r);
+    long t0 = System.nanoTime();
+    Map<String, Object> page = open(r);
+    long reviewMs = (System.nanoTime() - t0) / 1_000_000;
+    System.out.println("[B214 真实分布] 明细 " + page.get("itemCount") + " 条、账号 " + logins + " 个、链底 3 个：打开核对（含全部重算）" + reviewMs + " ms");
+    Map<String, Object> rc = (Map<String, Object>) page.get("recompute");
+    String money = expected.setScale(2).toPlainString();
+    assertThat(page.get("itemCount")).isEqualTo(deals + count("SELECT COUNT(*) FROM commission_item WHERE ib_id = ? AND server_day = ? AND deal < ?", w.a,
+        java.sql.Date.valueOf(day), dealBase));
+    assertThat(rc).containsEntry("status", "SAME").containsEntry("booked", money).containsEntry("recomputed", money).containsEntry("diff", "0.00")
+        .containsEntry("incomplete", 0);
+    assertThat((List<?>) rc.get("mismatches")).isEmpty();
+    assertThat((List<String>) page.get("red")).doesNotContain("RECOMPUTE", "UNVERIFIABLE");
+    assertThat(reviewMs).as("打开核对（真实分布 2 万条全部重算）要在请求超时之前很早完成").isLessThan(REVIEW_LIMIT_MS);
+  }
+
+  /** 这张表除 id、deal、生成列和给出的列以外的列 */
+  String colsExcept(String table, String... drop) {
+    List<String> out = new ArrayList<>(List.of(cols(table).split(", ")));
+    out.removeAll(List.of(drop));
+    return String.join(", ", out);
+  }
+
+  @Test
   @DisplayName("#96 审查 🟡1：明细超过 5 万条不重算 → \"无法核对\"算红项（UNVERIFIABLE），不写说明通过 409 APPROVE_NOTE_REQUIRED，写了说明才过")
   void tooManyIsRed() {
     copyItems(50_000, false);
