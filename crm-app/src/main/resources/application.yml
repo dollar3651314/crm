@@ -115,6 +115,12 @@ crm:
   nightly:
     tick-ms: ${CRM_NIGHTLY_TICK_MS:60000}
     tick-initial-delay-ms: ${CRM_NIGHTLY_TICK_INITIAL_DELAY_MS:60000}
+  # 第 6 批 B6-3 对账差异（ReconDiffJobs）：每分钟放回领取满 30 分钟的；每小时一轮给等调账超过 3 天的发当天提醒（毫秒）
+  recon:
+    release-ms: ${CRM_RECON_RELEASE_MS:60000}
+    release-initial-delay-ms: ${CRM_RECON_RELEASE_INITIAL_DELAY_MS:60000}
+    remind-ms: ${CRM_RECON_REMIND_MS:3600000}
+    remind-initial-delay-ms: ${CRM_RECON_REMIND_INITIAL_DELAY_MS:300000}
   # 证件加密（技术方案 11.2；开发计划 07 第 1 节）：变量名 CRM_DOC_*，值由 Amos 在服务器上生成、另存全部版本，仓库里没有值。
   # keys 格式 v1:base64,v2:base64；current-key 是当前写入用的版本（不填用最大的）；换密钥时加一个版本、改 current-key，旧版本不能删
   doc:

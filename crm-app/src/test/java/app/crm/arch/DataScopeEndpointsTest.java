@@ -143,7 +143,9 @@ class DataScopeEndpointsTest {
             // 第 5 批 B5-7（我方做，路径照第 5 批任务书（六）B5-7"接口写死"）：IB 列表、下级 IB、名下客户、换上级单（IB-01，@NoDataScope）
             "/api/admin/ib/list", "/api/admin/ib/move-orders", "/api/admin/ib/{customerNo}/sub-ibs", "/api/admin/ib/{customerNo}/customers",
             // 第 5 批 B5-9（我方做）：业绩看板（XS-01，@DataScoped；用 Map 包着的列表，登在 WRAPPED）
-            "/api/admin/perf/board");
+            "/api/admin/perf/board",
+            // 第 6 批 B6-3：对账差异列表（ZJ-09，@DataScoped；按差异的客户的销售看范围，不是看全部的不看没对上客户的）
+            "/api/admin/recon/diffs");
   }
 
   @Test

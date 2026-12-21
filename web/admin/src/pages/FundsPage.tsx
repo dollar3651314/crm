@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
@@ -392,7 +393,8 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 
 export function FundsPage() {
   const me = useMe();
-  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  const { t } = useTranslation();
+  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {

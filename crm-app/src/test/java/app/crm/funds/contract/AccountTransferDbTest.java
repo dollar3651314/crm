@@ -293,9 +293,10 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     Reviewer f1 = staff("调账 F1");
     Reviewer f2 = staff("调账 F2");
     String ref = "acctb-claw-" + UUID.randomUUID();
-    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status,"
-            + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)",
-        ref, customerId, m(amount), m(amount));
+    // 第 6 批 B6-3 起只有领取人能从差异发起扣回：差异建成 F1 已领取
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
+            + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)",
+        ref, customerId, m(amount), m(amount), f1.staffId());
     long diff = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     long id = adjustments.createForCustomer(adjCtx(f1), customerId, AdjustmentOps.SUBTRACT, m(amount),
         AdjustmentOps.CLAWBACK, diff, "互转前扣回");

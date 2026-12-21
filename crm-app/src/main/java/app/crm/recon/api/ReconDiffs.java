@@ -25,12 +25,40 @@ public interface ReconDiffs {
   /** TopUP 冲正（入账后收到 {@code deposit.reversed}，R-04-13、R-13-03）：ref_no = 被冲正的入金单号，server_day = 那张入金单的服务器日 */
   String TOPUP_REVERSED = "TOPUP_REVERSED";
 
-  /** 新差异的状态：待处理（领取、处理、标已处理在第 4、6 批的差异处理页做） */
+  // ---- crm ↔ MT5 日对账（第 6 批 B6-2，技术方案 7.3、R-13-02、F17、F19、R-08-07；party = MT5，server_day = 对账的那个服务器日）
+  /** 余额类成交备注不是 CRM#（MT5 后台直接改余额，4.8）：ref_no = deal 号 */
+  String MT5_NON_CRM_BALANCE = "MT5_NON_CRM_BALANCE";
+  /** crm 完成、MT5 没有这个 CRM#单号的成交：ref_no = crm 单号 */
+  String MT5_MISSING = "MT5_MISSING";
+  /** MT5 有这个 CRM#单号的成交、crm 失败或不明（不是完成）：ref_no = crm 单号 */
+  String CRM_NOT_DONE = "CRM_NOT_DONE";
+  /** 两边都有、金额不一致（两边金额都记，按到分比）：ref_no = crm 单号 */
+  String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
+  /** 交易成交 crm 有、整天补拉没有（MT5 删了，F17）：有佣金明细的每个拿过钱的 IB 一条（ref_no = deal号:IB号，Q3），没有明细的整笔一条（ref_no = deal 号） */
+  String DEAL_MISSING = "DEAL_MISSING";
+  /** 交易成交量和副本不一致（副本不改，3.11、F17）：同上按 IB 拆 */
+  String VOLUME_MISMATCH = "VOLUME_MISMATCH";
+  /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
+  String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
+
+  /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";
+  /** 处理中：有人领取了（B6-3；{@code claimed_by} = 领取人），30 分钟不动自动放回 {@link #OPEN} */
+  String PROCESSING = "PROCESSING";
   /** 已从这条差异发起调账，等调账审批（B4-3）；不参加 30 分钟释放 */
   String WAITING_ADJUSTMENT = "WAITING_ADJUSTMENT";
-  /** 调账已通过，差异处理完 */
+  /** 已处理：认领、核实后标已处理、扣回调账通过（B6-3） */
   String DONE = "DONE";
+
+  /** 处理方式（{@code handle_method}，B6-3）：认领（MT5 后台改余额，另记一张 MT5_BALANCE 资金单） */
+  String METHOD_ACKNOWLEDGE = "ACKNOWLEDGE";
+  /** 处理方式：核实后标已处理（不涉及钱，任务书 Q4 A） */
+  String METHOD_CLOSE = "CLOSE";
+  /** 处理方式：扣回调账审批通过 */
+  String METHOD_CLAWBACK = "CLAWBACK";
+
+  /** 一条差异里调账要用的几样（{@link #find}） */
+  record Diff(long id, String party, String type, String refNo, Long customerId, java.math.BigDecimal crmAmount, String status, Long claimedBy) {}
 
   /**
    * 一条差异。
@@ -55,15 +83,21 @@ public interface ReconDiffs {
    */
   boolean record(NewDiff diff);
 
-  /**
-   * 调账发起：把差异从待处理 / 处理中改成等调账审批，并记下调账单（B4-3）。
-   * 只有 {@code OPEN} / {@code PROCESSING} 能进；条件更新，返回 false 表示别人已经处理 / 已经在等别的调账。
-   */
-  boolean beginAdjustment(long diffId, long customerId, long fundTxId);
+  /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
+  Diff find(long diffId);
 
-  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理。 */
+  /**
+   * 调账发起的第一句（第 6 批 B6-3 改：只能由领取人发起，"没领取、别人领取的不能处理"）：条件更新把<b>本人领取</b>的差异从处理中改成等调账审批、
+   * 记下进入等调账的时刻。返回 false 表示没领取、别人领取、已经处理或在等别的调账。锁顺序：差异 → 调账资金单 → 审批单。
+   */
+  boolean beginAdjustment(long diffId, long customerId, long staffId);
+
+  /** 调账资金单建好后，把单号记到上一步改成等调账的差异上（同一事务，差异行已经被上一步锁住） */
+  void attachAdjustment(long diffId, long fundTxId);
+
+  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理（处理方式 = 扣回，处理人 = 领取人）。在动钱的事务里放最后一句。 */
   void finishAdjustment(long diffId, long fundTxId);
 
-  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，并清空调账单号。 */
+  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，清空调账单号和领取人（可以再领取）。 */
   void reopenAdjustment(long fundTxId);
 }
