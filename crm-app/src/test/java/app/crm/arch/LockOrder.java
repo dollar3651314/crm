@@ -209,6 +209,10 @@ final class LockOrder {
       // 第 4 批派工前登记（Amos 2026-12-18 定 Q1 A）：技术方案 5.5 续"钱包行 → 出金单 → 审批单 → 挂起原因行"（`05-资金与钱包-5.md` 第 32 行）。
       // 出金的 applyPayout、审批通过 / 拒绝、客户撤回、重发都"先锁钱包行再锁出金单"（同上第 33～35 行），之后 WalletOps 自己再锁同一钱包行：见 RELOCK。
       new Level("出金单", Set.of("fund_tx")),
+      // 第 5 批 B5-4 登记（Q1 A：… 钱包 → 出金单 → 提佣单 → 日结单 …；任务书 -4 B5-4 写死的方法名）：提佣单也在 fund_tx（类型 COMMISSION_WITHDRAW），
+      // 和出金单、划转单是不相交的几组行，靠 SITES 按方法分（规则 3）。通过 / 驳回 / 撤回：先按钱包 id 从小到大锁佣金钱包和主钱包（技术方案 6.11），再锁提佣单，
+      // 之后 WalletOps 的 settleFrozen / credit / unfreeze 再锁本事务已锁的同一钱包行（RELOCK）；提交只插提佣单、不加锁读（fund_tx 没有外键，不给别的行加隐式锁）
+      new Level("提佣单", Set.of("fund_tx")),
       // 第 5 批 B5-3 登记（Q1 A：… 钱包 → 出金单 → 提佣单 → 日结单 → 钱包流水 …；「提佣单」层 B5-4 登记）：日结每个 IB 一个事务"客户行 → 钱包（credit）"，
       // 日结单本块只插、不加锁读；B5-8 解冻入账在钱包之后锁日结单。插 settlement 不带外键（不给客户行、IB 行加隐式共享锁）
       new Level("日结单", Set.of("settlement")),
@@ -239,6 +243,8 @@ final class LockOrder {
       // 第 4 批 B4-6 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：风控加限制、入金冲正按客户挂起时，
       // 锁这个客户待审批 / 待付款的出金单（ORDER BY f.id 从小到大、FOR UPDATE OF f），在钱包之后（技术方案 5.5 续第 32～36 行；Amos 2026-12-20 Q-D3 A）
       Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单"),
+      // 第 5 批 B5-4：提佣单只经这一个方法锁（任务书 -4 B5-4 写死的名字），在钱包之后（Q1 A）
+      Map.entry("app.crm.rebate.internal.CommissionWithdrawalRepo#lockForUpdate", "提佣单"),
       // 第 5 批 B5-1 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：契约 H 规矩第 7 条写死的方法名（Q1 A）
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockTops", "IB 节点（顶级）"),
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockNodes", "IB 节点（其余）"));
@@ -279,7 +285,11 @@ final class LockOrder {
       "app.crm.approval.api.ApprovalCenter#lock → app.crm.approval.internal.ApprovalRepo#peek",
       "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
       "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
-      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行");
+      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
+      "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#lockSubject → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
+      "提佣处理器锁之前只拿客户号去锁两只钱包（技术方案 6.11：按钱包 id 从小到大锁佣金钱包和主钱包，再锁提佣单），提佣单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
+      "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#involvedCustomers → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
+      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿");
 
   record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
       Set<String> subjectLockers, Map<String, String> plainReadOk, Map<String, String> plainReadBaseline) {

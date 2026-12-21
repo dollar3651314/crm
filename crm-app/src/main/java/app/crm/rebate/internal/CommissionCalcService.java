@@ -331,30 +331,48 @@ class CommissionCalcService implements CommissionCalcOps {
     return n != null && n > 0;
   }
 
+  /**
+   * 6.1、6.4 定下来的一笔：状态、业绩要记给的客户（没有为空）、要写的明细（不写明细为空）。
+   * 只读：{@link #decide} 只普通读、不写不锁，写明细的 {@link #decideAndWrite} 和提佣审批"重算一遍"的 {@link #recompute}（B5-4，技术方案 6.10"同一套代码的只读模式"）共用它。
+   */
+  private record Decision(DealState state, Long customer, String group, String[] cell, Long planVersion, Long chainVersion, List<Line> lines, boolean unconfigured) {
+    static Decision of(DealState state, Long customer) {
+      return new Decision(state, customer, null, null, null, null, null, false);
+    }
+  }
+
   /** 6.1、6.4：定这笔的状态，要写的明细、业绩事件、统计都在这里写 */
   private DealState decideAndWrite(Deal d, Map<Long, Long> salesOf) {
-    if (!d.counted()) return DealState.NOT_COUNTED;
-    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id, a.group_name FROM mt_account a WHERE a.login = ?", d.login());
-    if (acct.isEmpty()) return DealState.SKIPPED_NO_ACCOUNT;
-    Map<String, Object> a = acct.get(0);
+    Decision x = decide(d);
     // 业绩"平仓"（7.7）：没有上级的客户也写；账号不归哪位客户（后台代客开户对不上）就没有业绩可记
-    if (a.get("customer_id") != null) {
-      long customer = ((Number) a.get("customer_id")).longValue();
+    if (x.customer() != null) {
+      long customer = x.customer();
       // 同一事务同一快照里读的 mt_account，客户一定在事务开头锁过的那批里
       if (!salesOf.containsKey(customer)) throw new IllegalStateException("成交 " + d.deal() + " 的客户 " + customer + " 没有在事务开头锁上");
       Long sales = salesOf.get(customer);
       BigDecimal lots = BigDecimal.valueOf(d.qty()).divide(LOT).setScale(2, RoundingMode.HALF_UP);
       perf.record(PerfEvents.CLOSE, String.valueOf(d.deal()), customer, sales, null, d.t().toInstant(ZoneOffset.UTC), lots);
     }
+    if (x.lines() != null) writeItems(d, x.group(), x.cell(), x.planVersion(), x.chainVersion(), x.lines(), x.unconfigured());
+    return x.state();
+  }
+
+  /** 6.1、6.4 只读部分：按成交时刻找归属段、组段、链路额度版本、方案版本、格子，定出链上每人一条（不写、不锁） */
+  private Decision decide(Deal d) {
+    if (!d.counted()) return Decision.of(DealState.NOT_COUNTED, null);
+    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id, a.group_name FROM mt_account a WHERE a.login = ?", d.login());
+    if (acct.isEmpty()) return Decision.of(DealState.SKIPPED_NO_ACCOUNT, null);
+    Map<String, Object> a = acct.get(0);
+    Long customer = a.get("customer_id") == null ? null : ((Number) a.get("customer_id")).longValue();
     // 1. 归属段 → 上级 IB C（F8：没有段或段里上级为空 → 不返佣；F9：IB 本人的账号段里记的就是他的上级）
     List<Long> attr = jdbc.query("SELECT ib_id FROM account_attr_log WHERE login = ? AND (effective_from_mt5_utc IS NULL OR effective_from_mt5_utc <= ?)"
         + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc IS NULL, effective_from_mt5_utc DESC, id DESC LIMIT 1",
         (rs, i) -> rs.getObject(1, Long.class), d.login(), d.t(), d.t());
-    if (attr.isEmpty() || attr.get(0) == null) return DealState.CALCULATED;
+    if (attr.isEmpty() || attr.get(0) == null) return Decision.of(DealState.CALCULATED, customer);
     long c = attr.get(0);
     // 2. 组段；一条段都没有的账号（V38 之后新开的，组段新写入在 B5-5）按账号快照的组
     String group = groupAt(d.login(), d.t(), (String) a.get("group_name"));
-    if (group == null) return DealState.SKIPPED_INCOMPLETE;
+    if (group == null) return Decision.of(DealState.SKIPPED_INCOMPLETE, customer);
     // 3. 链路额度版本（链底 = C）→ 人员快照
     List<Long> chain = jdbc.queryForList("SELECT id FROM chain_quota_version WHERE bottom_ib_id = ? AND status IN ('ACTIVE', 'SUPERSEDED')"
         + " AND effective_from_mt5_utc <= ? AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc DESC, id DESC LIMIT 1",
@@ -373,15 +391,41 @@ class CommissionCalcService implements CommissionCalcOps {
         long ib = ((Number) m.get("ib_id")).longValue();
         lines.add(new Line(((Number) m.get("layer")).intValue(), ib, rates.getOrDefault(ib, BigDecimal.ZERO)));
       }
-      if (lines.isEmpty()) return DealState.SKIPPED_INCOMPLETE;
+      if (lines.isEmpty()) return Decision.of(DealState.SKIPPED_INCOMPLETE, customer);
     } else {
       // 6.4 第 7 步：连链路额度版本都没有 → 从 C 起按 ib_parent_log 在 t 时的上级一路往上，每人 0.00
       lines = parentsAt(c, d.t());
-      if (lines == null) return DealState.SKIPPED_INCOMPLETE;
+      if (lines == null) return Decision.of(DealState.SKIPPED_INCOMPLETE, customer);
       unconfigured = true;
     }
-    writeItems(d, group, cell, planVersion, chainVersion, lines, unconfigured);
-    return DealState.CALCULATED;
+    return new Decision(DealState.CALCULATED, customer, group, cell, planVersion, chainVersion, lines, unconfigured);
+  }
+
+  /** 重算出来的一条（提佣审批"重算一遍"，B5-4）：这笔成交这个 IB 按成交时刻的版本应得多少 */
+  record Recomputed(long deal, long ibId, BigDecimal amount, Long planVersionId, Long chainVersionId, BigDecimal rate) {}
+
+  /**
+   * 提佣审批"重算一遍"（技术方案 6.10，B5-4）：和写明细同一套代码（{@link #decide}、{@link #amountOf}）的只读模式，从 {@code deal_copy} 重新找版本、格子、额度再算金额。
+   * 只普通读，不写明细、不改状态、不加锁。这笔现在算不出明细（不计佣、跳过）或链上没有这个 IB 返回空。
+   */
+  Optional<Recomputed> recompute(long dealNo, long ibId) {
+    List<Deal> rows = jdbc.query("SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy WHERE deal = ?",
+        (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7),
+            rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class)),
+        dealNo);
+    if (rows.isEmpty()) return Optional.empty();
+    Deal d = rows.get(0);
+    Decision x = decide(d);
+    if (x.lines() == null) return Optional.empty();
+    for (Line l : x.lines()) {
+      if (l.ib() == ibId) return Optional.of(new Recomputed(d.deal(), ibId, amountOf(d.qty(), l.rate()), x.planVersion(), x.chainVersion(), l.rate()));
+    }
+    return Optional.empty();
+  }
+
+  /** 6.4 第 8 步：计佣量原值 × 每手额度 ÷ 10,000，最后一步 HALF_UP 到分（写明细和重算共用） */
+  static BigDecimal amountOf(long qty, BigDecimal rate) {
+    return BigDecimal.valueOf(qty).multiply(rate).divide(LOT).setScale(2, RoundingMode.HALF_UP);
   }
 
   private String groupAt(long login, LocalDateTime t, String snapshot) {
@@ -449,7 +493,7 @@ class CommissionCalcService implements CommissionCalcOps {
     String symbolGroup = cell == null ? d.symbolGroup() : cell[1];
     String symbol = cell == null ? d.symbol() : cell[2];
     for (Line l : lines) {
-      BigDecimal amount = BigDecimal.valueOf(d.qty()).multiply(l.rate()).divide(LOT).setScale(2, RoundingMode.HALF_UP);
+      BigDecimal amount = amountOf(d.qty(), l.rate());
       jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, group_name, symbol_group, symbol, volume_raw, rate_per_lot, amount, plan_version_id,"
           + " chain_version_id, reason, status, server_day, settle_day, time_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", d.deal(), l.ib(), l.layer(),
           d.login(), group, symbolGroup, symbol, d.qty(), l.rate(), amount, planVersion, chainVersion, unconfigured ? UNCONFIGURED : null, ITEM_PENDING,

@@ -516,6 +516,24 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("GET /api/portal/ib/commission-items", null, getAs("/api/portal/ib/commission-items")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
 
+    // ---- 第 5 批 B5-4 提佣：只用请求编号认单，回应里不带 id、提佣单号
+    jdbc.update("INSERT INTO wallet (customer_id, kind, balance, frozen, debt, version, created_at, updated_at) VALUES (?, 'COMMISSION', 20.00, 0.00, 0.00, 0,"
+        + " UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE balance = balance + 20.00", ib);
+    err("POST /api/portal/ib/withdrawals", null, postJson("/api/portal/ib/withdrawals", Map.of("amount", "1.00", "requestId", "leak-anon-cwd")))
+        .andExpect(status().isUnauthorized());
+    err("POST /api/portal/ib/withdrawals", ib, postJson("/api/portal/ib/withdrawals", Map.of("amount", "999.00", "requestId", "leak-over-cwd"), sessionIb))
+        .andExpect(status().isConflict());
+    call("POST /api/portal/ib/withdrawals", ib, postJson("/api/portal/ib/withdrawals", Map.of("amount", "5.00", "requestId", "leak-ok-cwd"), sessionIb))
+        .andExpect(status().isOk());
+    call("GET /api/portal/ib/withdrawals", ib, getAs("/api/portal/ib/withdrawals", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/withdrawals", null, getAs("/api/portal/ib/withdrawals")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/ib/withdrawals/{requestId}", ib, getAs("/api/portal/ib/withdrawals/leak-ok-cwd", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/withdrawals/{requestId}", ib, getAs("/api/portal/ib/withdrawals/leak-none-cwd", sessionIb)).andExpect(status().isNotFound());
+    err("POST /api/portal/ib/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/ib/withdrawals/leak-none-cwd/cancel", Map.of(), sessionIb))
+        .andExpect(status().isNotFound());
+    call("POST /api/portal/ib/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/ib/withdrawals/leak-ok-cwd/cancel", Map.of(), sessionIb))
+        .andExpect(status().isOk());
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();

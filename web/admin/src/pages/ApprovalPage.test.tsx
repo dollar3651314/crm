@@ -536,3 +536,62 @@ test('原因可以换行（Amos 2026-12-11）：挂起原因、结果里的驳�
   const hist = document.querySelector('.aphist .apr-reason bdi.bidi-ml') as HTMLElement;
   expect(hist.textContent).toBe('资料不全\n缺身份证\\u202E反面');
 });
+
+// 第 5 批 B5-4 提佣审批（类型 CWD）：审批单详情里"提佣核对"一块；有红色异常时"通过"要写说明（R-11-12、FL-Q38）。钱和并发由 crm-app 的 CommissionWithdrawalDbTest 管。
+const cwdReview = (over: object = {}) => ({
+  txNo: 'CWD-1', customerNo: 'C1', customerName: 'IB-A', amount: '10.00', balance: '12.00', frozen: '10.00', available: '2.00', since: null,
+  itemCount: 2, itemTotal: '12.00',
+  byDay: [{ key: '2027-01-05', deals: 2, lots: '2.00', amount: '12.00' }], byCustomer: [], byProduct: [],
+  recompute: { status: 'DIFF', booked: '12.00', recomputed: '10.00', diff: '2.00',
+    cells: [{ cell: 'G × EURUSD', planVersion: 1, chainVersion: 1, rate: '5.00', lots: '2.00', recomputed: '10.00', booked: '12.00' }] },
+  anomalies: {
+    shortHold: { short: 0, total: 2, pct: 0, red: false }, sameIp: { customers: [], red: false },
+    ownAccount: { deals: 0, lots: '0.00', amount: '0.00', yellow: false }, hedged: { deals: 0, yellow: false },
+    commissionFrozen: { frozen: false, red: false }, month: { thisMonth: '12.00', lastMonth: '0.00', pct: null, yellow: false },
+  },
+  red: ['RECOMPUTE'], yellow: [], history: [],
+  ...over,
+});
+
+test('AC-11-12 提佣审批：核对块显示金额、重算差额和红条；有红项时确认框要写说明才能点通过，说明随 approve 提交', async () => {
+  const f = loggedIn(
+    routes({
+      '/api/admin/approvals/1': () => json(detail({ type: 'CWD', refId: '55', isTest: false, status: 'CLAIMED', claimedByName: '客服K1', claimedByMe: true })),
+      '/api/admin/commission/withdrawals/55': () => json(cwdReview()),
+      '/api/admin/approvals/1/approve': () => json({}),
+    }),
+    { ...CS, perms: ['SP-01', 'SP-07'] },
+  );
+  const user = setupUser();
+  renderAt('/approvals/1');
+  expect(await screen.findByTestId('cwd-red', {}, LONG)).toHaveTextContent('重算和入账不一致');
+  expect(screen.getByTestId('cwd-diff')).toHaveTextContent('差 2.00');
+  await user.click(screen.getByRole('button', { name: '通过' }));
+  const dialog = await screen.findByRole('dialog');
+  const ok = within(dialog).getByRole('button', { name: '通过' });
+  expect(ok).toBeDisabled();
+  await user.type(within(dialog).getByTestId('approve-note'), '已核对，差额是调价前的单');
+  expect(ok).toBeEnabled();
+  await user.click(ok);
+  await vi.waitFor(() => expect(bodyOf(f, '/api/admin/approvals/1/approve')).toEqual([{ note: '已核对，差额是调价前的单' }]));
+});
+
+test('提佣审批没有红项：确认框不要说明，approve 不带 note', async () => {
+  const f = loggedIn(
+    routes({
+      '/api/admin/approvals/1': () => json(detail({ type: 'CWD', refId: '55', isTest: false, status: 'CLAIMED', claimedByName: '客服K1', claimedByMe: true })),
+      '/api/admin/commission/withdrawals/55': () => json(cwdReview({ red: [], recompute: { status: 'SAME', booked: '12.00', recomputed: '12.00', diff: '0.00', cells: [] } })),
+      '/api/admin/approvals/1/approve': () => json({}),
+    }),
+    { ...CS, perms: ['SP-01', 'SP-07'] },
+  );
+  const user = setupUser();
+  renderAt('/approvals/1');
+  expect(await screen.findByTestId('cwd-review', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('cwd-red')).toBeNull();
+  await user.click(screen.getByRole('button', { name: '通过' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).queryByTestId('approve-note')).toBeNull();
+  await user.click(within(dialog).getByRole('button', { name: '通过' }));
+  await vi.waitFor(() => expect(bodyOf(f, '/api/admin/approvals/1/approve')).toEqual([{}]));
+});

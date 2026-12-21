@@ -3,6 +3,7 @@ import { Alert, Button, Card, Skeleton, Space, Table, Tag, Typography } from 'an
 import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '../api';
 import { LoadError } from './common';
+import { CommissionWithdraw } from './CommissionWithdraw';
 
 /**
  * 门户 › 佣金（第 5 批 B5-3；接口写死 GET /api/portal/ib/commission-summary）：待结算、佣金钱包余额、冻结、可提；
@@ -118,6 +119,7 @@ export function CommissionPage() {
         {card('frozen', summary.frozen, 'c-frozen')}
         {card('available', summary.available, 'c-available')}
       </Space>
+      <CommissionWithdraw available={summary.available} frozenByRisk={summary.commissionFrozen} onChanged={() => void load()} />
       <p className="muted">{t('commission.note')}</p>
       <Table<ItemRow> rowKey="k" size="small" dataSource={rows} columns={cols} pagination={false}
         scroll={{ x: true }} locale={{ emptyText: t('commission.empty') }} />

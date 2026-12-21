@@ -453,20 +453,33 @@ public class ApprovalCenter {
    * 驳回、撤回、领取照常。
    */
   public void approve(Reviewer r, long id) {
+    approve(r, id, null);
+  }
+
+  /**
+   * 通过，带审批人写的说明（第 5 批 B5-4，R-11-12）：处理器 {@link ApprovalTypeHandler#approveNoteRequired} 说要写而没写 → 409 {@code APPROVE_NOTE_REQUIRED}，
+   * 什么都不改；写了的记进审批步骤和审计的原因。别的类型照旧（说明可空、写了也记）。
+   */
+  public void approve(Reviewer r, long id, String note) {
     requireTx();
     Locked l = forDecision(r, id);
     Approval a = l.a();
     if (dstLocked(l.k())) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
+    String why = note == null || note.isBlank() ? null : checkReason(note, REASON_MAX);
+    String need = l.k().handler().approveNoteRequired(a, l.subject());
+    if (need != null && why == null) {
+      throw new BizException(409, "APPROVE_NOTE_REQUIRED", "有红色异常：" + need + "，请确认后写明说明再通过", Map.<String, Object>of("why", need));
+    }
     LocalDateTime now = now();
-    if (!repo.finish(id, Approval.APPROVED, r.staffId(), null, now)) throw stateChanged();
-    repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, null, now);
+    if (!repo.finish(id, Approval.APPROVED, r.staffId(), why, now)) throw stateChanged();
+    repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, why, now);
     try {
       l.k().handler().onApproved(a, r, l.subject());
     } catch (BizException e) {
       throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
-        Map.of("status", Approval.APPROVED), null, r.ip(), null, false));
+        Map.of("status", Approval.APPROVED), null, r.ip(), why, false));
     events.publishEvent(finished(l.k(), a, Approval.APPROVED, r.staffId(), null));
   }
 
