@@ -25,6 +25,7 @@ import { AccountTypesSettingsPage, SwitchesPage } from './pages/SettingsMore';
 import { FundsPage } from './pages/FundsPage';
 import { ReportPage } from './pages/ReportPage';
 import { RiskPage } from './pages/RiskPage';
+import { CommissionPage } from './pages/CommissionPage';
 import { PlansPage } from './pages/PlansPage';
 
 /**
@@ -35,7 +36,7 @@ import { PlansPage } from './pages/PlansPage';
 const ListExamplePage = import.meta.env.MODE === 'development' || import.meta.env.MODE === 'test' ? lazy(() => import('./pages/examples/ListExamplePage')) : null;
 
 /** 已经做好的页（不用占位页） */
-const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings', 'customers', 'assign', 'follow', 'mt5', 'funds', 'report', 'risk', 'plans']);
+const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings', 'customers', 'assign', 'follow', 'mt5', 'funds', 'report', 'risk', 'plans', 'commission']);
 
 export function App() {
   return (
@@ -76,6 +77,7 @@ export function App() {
         <Route path="/funds" element={<FundsPage />} />
         <Route path="/report" element={<ReportPage />} />
         <Route path="/risk" element={<RiskPage />} />
+        <Route path="/commission" element={<CommissionPage />} />
         <Route path="/plans" element={<PlansPage view="list" />} />
         <Route path="/plans/new" element={<PlansPage view="new" />} />
         <Route path="/plans/:id" element={<PlansPage view="plan" />} />

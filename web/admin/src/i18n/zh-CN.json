@@ -1584,5 +1584,37 @@
       "DRAFT": "草稿",
       "SUPERSEDED": "已取代"
     }
+  },
+  "comm": {
+    "title": "佣金明细",
+    "sub": "每 5 分钟从 MT5 拉一次成交，按成交时刻生效的返佣方案和链路额度给链上每个 IB 算一条（未配返佣的记 0.00）。",
+    "from": "服务器日起",
+    "to": "服务器日止",
+    "login": "交易账号",
+    "deal": "MT5 成交号",
+    "ibNo": "IB 客户号",
+    "search": "查询",
+    "reset": "重置",
+    "time": "成交时刻（UTC）",
+    "serverDay": "服务器日",
+    "ib": "IB",
+    "layer": "层",
+    "group": "用户组",
+    "symbol": "产品 / 产品组",
+    "lots": "手数",
+    "rate": "每手额度",
+    "amount": "佣金 USD",
+    "status": "状态",
+    "statuses": {
+      "PENDING": "待结算",
+      "SETTLED": "已结算"
+    },
+    "unconfigured": "未配返佣",
+    "statItems": "明细条数",
+    "statDeals": "成交笔数",
+    "statAmount": "佣金合计 USD",
+    "empty": "没有佣金明细",
+    "total": "共 {{n}} 条",
+    "more": "加载更多"
   }
 }

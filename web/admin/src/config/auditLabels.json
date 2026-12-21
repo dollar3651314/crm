@@ -99,6 +99,7 @@
     "alert_recipient": { "zh": "提醒邮箱", "en": "Alert recipient" },
     "sys_param": { "zh": "系统参数", "en": "System parameter" },
     "ib_account_owner": { "zh": "交易账号归属 IB", "en": "Trading account IB owner" },
+    "account_attr_log": { "zh": "交易账号归属 IB", "en": "Trading account IB owner" },
     "customer_handover": { "zh": "销售离职交接单", "en": "Sales handover record" },
     "mt_leverage_order": { "zh": "改杠杆单", "en": "Leverage change order" },
     "mt_open_order": { "zh": "MT5 开户单", "en": "MT5 account opening order" },
