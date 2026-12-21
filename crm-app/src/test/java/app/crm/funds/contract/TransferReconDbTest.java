@@ -122,6 +122,8 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     private final ContractMt5Fake real;
     volatile boolean failFind;
     final AtomicInteger finds = new AtomicInteger();
+    volatile Instant lastFrom;
+    volatile Instant lastTo;
 
     Flaky(ContractMt5Fake real) {
       super("", "", Duration.ofSeconds(1), Duration.ofSeconds(1));
@@ -146,6 +148,8 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     @Override
     public List<Map<String, Object>> findBalanceDeals(long login, String remark, Instant fromUtc, Instant toUtc) {
       finds.incrementAndGet();
+      lastFrom = fromUtc;
+      lastTo = toUtc;
       if (failFind) throw new BizException(502, "GATEWAY_DEAL_QUERY", "查成交失败，下一轮再查");
       return real.findBalanceDeals(login, remark, fromUtc, toUtc);
     }
@@ -506,31 +510,48 @@ class TransferReconDbTest extends AccountTransferContractSupport {
   }
 
   @Test
-  @DisplayName("复审 🟡3 升级必修：查询时间段超过 31 天上限（建单太早）→ 不查 MT5、算查询出错，继续冻结 + 提醒")
-  void windowTooLongKeepsFrozen() {
+  @DisplayName("#120 复审：建单 40 天前、MT5 查不到 → 查 [建单 − 1 小时, 建单 + 31 天]（终点封顶，不是永远继续冻结）→ 闸过就解冻、E-44")
+  void oldOrderNotInMt5Unfreezes() {
     long c = customer("100.00");
     long login = account(c, "0.00", "0.00");
     FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
-    jdbc.update("UPDATE fund_tx SET created_at = ? WHERE id = ?", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).minusDays(40), f.id());
+    day = day.plusDays(40);
+    clearDays();
     refill(true);
     nextNight();
-    int finds = flaky.finds.get();
 
     recon.runMt5(day);
 
     assertThat(batch()).isEqualTo("DONE");
-    assertThat(flaky.finds.get()).as("超上限不查").isEqualTo(finds);
-    assertThat(unfrozenAt(f.id())).isNull();
-    assertWallet(c, "100.00", "30.00", "70.00", "0.00");
-    assertThat(notices(c, "E-44")).isEmpty();
-    assertThat(alerts()).isEqualTo(1);
-    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = ? AND kind = 'NIGHTLY_ALERT'", String.class, recipient))
-        .contains(f.txNo()).contains("31 天");
+    assertThat(flaky.lastFrom).isEqualTo(f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(3600));
+    assertThat(flaky.lastTo).as("终点 = 建单 + 31 天（不是现在）").isEqualTo(f.createdAt().toInstant(ZoneOffset.UTC).plus(Duration.ofDays(31)));
+    assertThat(unfrozenAt(f.id())).isNotNull();
+    assertWallet(c, "100.00", "0.00", "100.00", "0.00");
+    assertThat(notices(c, "E-44")).hasSize(1);
+    assertThat(alerts()).as("判成了，不提醒").isZero();
+  }
 
-    // 建单时间改回 D 日（不给后面别的用例留一张永远超上限的单）→ 再判就照常解冻
-    jdbc.update("UPDATE fund_tx SET created_at = ? WHERE id = ?", f.createdAt(), f.id());
-    assertThat(transferRecon.reconcile(day).judged()).filteredOn(j -> j.txNo().equals(f.txNo()))
-        .extracting(TransferRecon.Judged::outcome).containsExactly("UNFROZEN");
+  @Test
+  @DisplayName("#120 复审：建单 40 天前、MT5 在建单后 1 小时内有这笔成交 → 封顶后的时间段照样查到 → 改判完成、结算冻结、不解冻")
+  void oldOrderInMt5RejudgedDone() {
+    long c = customer("100.00");
+    long login = account(c, "0.00", "0.00");
+    FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    mt5.reveal(login);
+    day = day.plusDays(40);
+    clearDays();
+    refill(true);
+    nextNight();
+
+    recon.runMt5(day);
+
+    assertThat(flaky.lastTo).isEqualTo(f.createdAt().toInstant(ZoneOffset.UTC).plus(Duration.ofDays(31)));
+    assertThat(funds.byId(f.id()).status()).isEqualTo(FundTxStatus.DONE);
+    assertThat(unfrozenAt(f.id())).isNull();
+    assertWallet(c, "70.00", "0.00", "70.00", "0.00");
+    assertThat(ledgerOf(f.id(), "SETTLE")).isEqualTo(1);
+    assertThat(notices(c, "E-44")).isEmpty();
+    assertLedgerChain(c);
   }
 
   /** 等到"在等行锁的事务 + 已经做完的任务"至少 n 个；20 秒没到位就失败（没排上队就不是真并发） */

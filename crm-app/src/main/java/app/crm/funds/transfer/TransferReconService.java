@@ -39,8 +39,11 @@ class TransferReconService implements TransferRecon {
   private static final Logger log = LoggerFactory.getLogger(TransferReconService.class);
   /** 实时查 MT5 的时间段从建单前 1 小时起（任务书 -4 B6-6 条件 ②） */
   static final long LOOKBACK_SECONDS = 3600;
-  /** 实时查的时间段最长 31 天（复审 🟡3 升级必修）：再长网关翻页也翻不完，超出不查、算查询出错、继续冻结 + 提醒 */
-  static final long MAX_WINDOW_SECONDS = 31L * 24 * 3600;
+  /**
+   * 实时查的时间段终点最晚到建单后 31 天（#120 复审：原来超 31 天就不查、永远继续冻结且没有人工出口）：查 [建单 − 1 小时, min(现在, 建单 + 31 天)]。
+   * 回包丢的那笔 MT5 只会在建单后很短时间内执行，不会漏查；时间段有上限，网关翻页翻得完。
+   */
+  static final long MAX_AFTER_CREATED_SECONDS = 31L * 24 * 3600;
   static final String UNFROZEN = "UNFROZEN";
   static final String DONE = "DONE";
   static final String KEPT = "KEPT";
@@ -131,12 +134,11 @@ class TransferReconService implements TransferRecon {
     FundTx f = funds.byId(id);
     if (f == null || f.status() != FundTxStatus.FAILED) return null;
     List<Map<String, Object>> deals;
-    java.time.Instant from = f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(LOOKBACK_SECONDS);
-    java.time.Instant to = clock.instant();
-    if (java.time.Duration.between(from, to).getSeconds() > MAX_WINDOW_SECONDS) {
-      log.warn("划转对账：{} 的查询时间段 {} ~ {} 超过 31 天上限，不查、继续冻结，要人工核", f.txNo(), from, to);
-      return new Judged(f.txNo(), f.customerId(), KEPT, "查询时间段超过 31 天上限（建单 " + f.createdAt() + "），要人工到 MT5 核");
-    }
+    java.time.Instant created = f.createdAt().toInstant(ZoneOffset.UTC);
+    java.time.Instant from = created.minusSeconds(LOOKBACK_SECONDS);
+    java.time.Instant cap = created.plusSeconds(MAX_AFTER_CREATED_SECONDS);
+    java.time.Instant at = clock.instant();
+    java.time.Instant to = at.isBefore(cap) ? at : cap;
     try {
       deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, to);
     } catch (RuntimeException e) {
