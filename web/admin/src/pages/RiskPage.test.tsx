@@ -76,4 +76,38 @@ describe('B4-2 风控客户限制', () => {
     await waitFor(() => expect(bodyOf(api, '/api/admin/risk/restrictions/1/release')).toHaveLength(1), LONG);
     expect(bodyOf(api, '/api/admin/risk/restrictions/1/release')[0]).toEqual({ reason: '核查完毕', confirm: true });
   });
+  it('B5-8：只有 FY-06 的财务能冻结佣金，类型只有冻结佣金；限制出金那行没有解除按钮', async () => {
+    const user = setupUser();
+    const fin = { ...ME, name: '财务 F1', perms: ['FY-06'] };
+    const api = loggedIn({
+      '/api/admin/risk/restrictions?size=20&status=ACTIVE': () => json(page([
+        row({ id: 3, type: 'COMMISSION_FREEZE', customerNo: 'C000011', customerName: 'Ani' }),
+        row(),
+      ])),
+      '/api/admin/risk/commission-freezes': () => json(row({ id: 4, type: 'COMMISSION_FREEZE' })),
+      '/api/admin/risk/commission-freezes/3/release': () => json(row({ id: 3, type: 'COMMISSION_FREEZE', status: 'RELEASED' })),
+    }, fin);
+    renderAt('/risk');
+    expect(await screen.findByText('C000011 · Ani', {}, LONG)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '解除' })).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: '加限制' }));
+    const dialog = await screen.findByRole('dialog', {}, LONG);
+    expect(within(dialog).getByText('冻结佣金')).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText('客户号'), 'C000011');
+    await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '疑似套佣');
+    await user.click(within(dialog).getByRole('checkbox'));
+    await user.click(within(dialog).getByRole('button', { name: '加限制' }));
+
+    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/commission-freezes')).toHaveLength(1), LONG);
+    expect(bodyOf(api, '/api/admin/risk/commission-freezes')[0]).toEqual({ customerNo: 'C000011', reason: '疑似套佣', confirm: true });
+
+    // 解除冻结佣金走自己的路径
+    await user.click(screen.getByRole('button', { name: '解除' }));
+    const rel = await screen.findByRole('dialog', {}, LONG);
+    await user.type(within(rel).getByLabelText('原因（必填，写进审计）'), '核查完毕');
+    await user.click(within(rel).getByRole('checkbox'));
+    await user.click(within(rel).getByRole('button', { name: '解除' }));
+    await waitFor(() => expect(bodyOf(api, '/api/admin/risk/commission-freezes/3/release')).toHaveLength(1), LONG);
+  });
 });

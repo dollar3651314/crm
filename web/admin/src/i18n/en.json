@@ -158,6 +158,8 @@
     "rebindWhere": "The code will be sent to {{email}}. Bind before {{deadline}} (server time)."
   },
   "err": {
+    "NOT_IB": "This customer is not an IB; commission cannot be frozen",
+    "WALLET_KIND_INVALID": "Wallet must be main or commission",
     "CUSTOMER_NOT_FOUND": "No access, or the customer doesn't exist",
     "WITHDRAW_RESTRICTED": "Withdrawals are unavailable. Please contact support.",
     "ALREADY_RESTRICTED": "Already restricted",
@@ -1487,6 +1489,11 @@
     "adjAmountRequired": "Amount must be greater than 0",
     "adjReasonRequired": "Reason is required",
     "adjReason": "Reason",
+    "adjWallet": "Wallet",
+    "adjWalletKind": {
+      "MAIN": "Main wallet",
+      "COMMISSION": "Commission wallet"
+    },
     "adjDirection": "Direction",
     "adjSource": "Source",
     "adjActual": "Actual amount",
@@ -1570,6 +1577,8 @@
     "releaseTitle": "Release customer restriction",
     "addWarn": "The customer cannot submit withdrawals while this restriction is active. Withdrawals still in approval will be suspended and any claim released. The customer is not notified when it is added.",
     "releaseWarn": "Suspended withdrawals return to the unclaimed queue and must be claimed again. The customer receives an in-app notice: Restored.",
+    "freezeWarn": "After freezing, newly settled commission for this IB is held instead of credited, and pending commission withdrawals are suspended. The customer is not notified.",
+    "unfreezeWarn": "After unfreezing, commission held during the freeze is credited at once and suspended commission withdrawals go back to the claim queue; the customer gets an in-app message.",
     "confirmCheck": "I confirm this is a high-risk action",
     "needCustomer": "Enter a customer number",
     "added": "Restriction added",

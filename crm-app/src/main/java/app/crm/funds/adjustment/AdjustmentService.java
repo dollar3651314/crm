@@ -89,18 +89,31 @@ public class AdjustmentService implements AdjustmentOps {
     return createForCustomer(ctx, customerId, direction, amount, source, reconDiffId, reason);
   }
 
+  /**
+   * 后台发起调账，选钱包（第 5 批 B5-8，R-11-18 / 38 的 F17：佣金钱包调账）：{@code walletKind} 空 = 主钱包；{@code COMMISSION} = 佣金钱包，
+   * 普通调账只动"可提"（余额 − 冻结，在审提佣单冻结的钱不动），扣回类扣到可提为 0、剩下记佣金钱包欠款（{@code WalletOps.claw}）。
+   */
+  public long create(AdminContext ctx, String customerNo, String walletKind, String direction, BigDecimal amount, String source, Long reconDiffId,
+      String reason) {
+    if (customerNo == null || customerNo.isBlank()) throw new BizException(400, "CUSTOMER_REQUIRED", "客户号必填");
+    String kind = walletKind == null || walletKind.isBlank() ? Wallets.MAIN : walletKind.strip().toUpperCase(java.util.Locale.ROOT);
+    if (!Wallets.MAIN.equals(kind) && !Wallets.COMMISSION.equals(kind)) throw new BizException(400, "WALLET_KIND_INVALID", "钱包只能选主钱包或佣金钱包");
+    long customerId = visibleCustomerNo(ctx, customerNo.strip());
+    return createInternal(ctx, customerId, kind, direction, amount, source, reconDiffId, reason, false);
+  }
+
   @Override
   public long createForCustomer(AdminContext ctx, long customerId, String direction, BigDecimal amount, String source, Long reconDiffId,
       String reason) {
-    return createInternal(ctx, customerId, direction, amount, source, reconDiffId, reason, false);
+    return createInternal(ctx, customerId, Wallets.MAIN, direction, amount, source, reconDiffId, reason, false);
   }
 
   @Override
   public long createMakeupForCustomer(AdminContext ctx, long customerId, BigDecimal amount, String reason) {
-    return createInternal(ctx, customerId, ADD, amount, NORMAL, null, reason, true);
+    return createInternal(ctx, customerId, Wallets.MAIN, ADD, amount, NORMAL, null, reason, true);
   }
 
-  private long createInternal(AdminContext ctx, long customerId, String direction, BigDecimal amount, String source, Long reconDiffId,
+  private long createInternal(AdminContext ctx, long customerId, String kind, String direction, BigDecimal amount, String source, Long reconDiffId,
       String reason, boolean makeup) {
     String dir = normalizeDirection(direction);
     String src = normalizeSource(source);
@@ -115,7 +128,7 @@ public class AdjustmentService implements AdjustmentOps {
     if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
     wallets.createBoth(customerId);
     if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
-      WalletOps.State state = wallet.read(customerId, Wallets.MAIN);
+      WalletOps.State state = wallet.read(customerId, kind);
       if (state.available().compareTo(amt) < 0) {
         throw new BizException(400, WalletOps.AVAILABLE_INSUFFICIENT, "不能调成负数");
       }
@@ -124,7 +137,7 @@ public class AdjustmentService implements AdjustmentOps {
     String txNo = docNo.next(FundTxType.ADJUSTMENT.docNoType(), ServerTime.serverDay(clock.instant()));
     String aprNo = approvals.allocateNo();
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
-    NewFundTx cmd = NewFundTx.of(FundTxType.ADJUSTMENT).customer(customerId).amount(amt).walletKind(Wallets.MAIN)
+    NewFundTx cmd = NewFundTx.of(FundTxType.ADJUSTMENT).customer(customerId).amount(amt).walletKind(kind)
         .source(src).reason(why).actor(actor).txNo(txNo);
     String summary = customer.name() + " · " + (ADD.equals(dir) ? "+" : "-") + amt.setScale(2).toPlainString() + " · " + why;
     if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
@@ -148,6 +161,7 @@ public class AdjustmentService implements AdjustmentOps {
       after.put("amount", amt.setScale(2).toPlainString());
       after.put("direction", dir);
       after.put("source", src);
+      after.put("walletKind", kind);
       after.put("reconDiffId", reconDiffId);
       after.put("makeup", makeup);
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(fund.id()), "发起调账", null, after, null,
@@ -175,7 +189,7 @@ public class AdjustmentService implements AdjustmentOps {
     pageArgs.add(p.fetch());
     List<Map<String, Object>> items = jdbc.query("SELECT f.id, f.tx_no, f.status, f.amount, f.reason, f.created_at,"
         + " c.customer_no, c.name AS customer_name, f.adj_direction AS direction, f.adj_source AS adj_source, f.recon_diff_id,"
-        + " f.actual_amount, f.debt_amount FROM fund_tx f"
+        + " f.actual_amount, f.debt_amount, f.wallet_kind FROM fund_tx f"
         + " JOIN customer c ON c.id=f.customer_id WHERE f.type='ADJUSTMENT' AND " + where + keyset
         + " ORDER BY f.created_at DESC, f.id DESC LIMIT ?", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -187,6 +201,7 @@ public class AdjustmentService implements AdjustmentOps {
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("direction", rs.getString("direction"));
           m.put("source", rs.getString("adj_source"));
+          m.put("walletKind", Wallets.COMMISSION.equals(rs.getString("wallet_kind")) ? Wallets.COMMISSION : Wallets.MAIN);
           m.put("reason", rs.getString("reason"));
           m.put("reconDiffId", rs.getObject("recon_diff_id", Long.class));
           m.put("actualAmount", rs.getBigDecimal("actual_amount"));
@@ -216,6 +231,7 @@ public class AdjustmentService implements AdjustmentOps {
     out.put("customerId", d.customerId());
     out.put("customerNo", repo.customerNo(d.customerId()));
     out.put("customerName", customers.get(d.customerId()).name());
+    out.put("walletKind", repo.walletKind(d.fundTxId()));
     out.put("amount", d.amount());
     out.put("direction", d.direction());
     out.put("source", d.source());
@@ -239,6 +255,11 @@ public class AdjustmentService implements AdjustmentOps {
     return new Locked(f, d);
   }
 
+  /** 调账动哪只钱包（B5-8：佣金钱包调账；以前的单都是主钱包） */
+  static String kindOf(FundTx f) {
+    return Wallets.COMMISSION.equals(f.walletKind()) ? Wallets.COMMISSION : Wallets.MAIN;
+  }
+
   /** lockSubject 锁到的那一行 + 由它转出来的调账详情；onApproved / onRejected / onWithdrawn 都只用这一份。 */
   record Locked(FundTx fund, AdjustmentRepo.Detail detail) {}
 
@@ -259,15 +280,16 @@ public class AdjustmentService implements AdjustmentOps {
     WalletOps.State state;
     BigDecimal actual;
     BigDecimal debt = BigDecimal.ZERO;
+    String kind = kindOf(fund);
     if (CLAWBACK.equals(d.source())) {
-      state = wallet.claw(row.customerId(), Wallets.MAIN, row.amount(), row.id());
+      state = wallet.claw(row.customerId(), kind, row.amount(), row.id());
       debt = state.debtAdded();
       actual = row.amount().subtract(debt);
     } else if (ADD.equals(d.direction())) {
-      state = wallet.credit(row.customerId(), Wallets.MAIN, row.amount(), row.id());
+      state = wallet.credit(row.customerId(), kind, row.amount(), row.id());
       actual = row.amount();
     } else {
-      state = wallet.debit(row.customerId(), Wallets.MAIN, row.amount(), row.id());
+      state = wallet.debit(row.customerId(), kind, row.amount(), row.id());
       actual = row.amount();
     }
     funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
@@ -275,7 +297,7 @@ public class AdjustmentService implements AdjustmentOps {
     if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id());
     // Q-D5 / Q-D6：扣回提交后另开事务，冲正差异全部 DONE 才撤 REVERSAL；失败就保持挂起。
     if (CLAWBACK.equals(d.source())) events.publishEvent(new AdjustmentCommitted(row.customerId()));
-    notice(row.customerId(), d, actual, debt, state);
+    notice(row.customerId(), kind, d, actual, debt, state);
   }
 
   void rejected(FundTx fund, AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {
@@ -292,13 +314,13 @@ public class AdjustmentService implements AdjustmentOps {
     reconDiffs.reopenAdjustment(row.id());
   }
 
-  private void notice(long customerId, AdjustmentRepo.Detail d, BigDecimal actual, BigDecimal debt, WalletOps.State state) {
+  private void notice(long customerId, String kind, AdjustmentRepo.Detail d, BigDecimal actual, BigDecimal debt, WalletOps.State state) {
     String delta = (ADD.equals(d.direction()) ? "+" : "-") + d.amount().setScale(2).toPlainString();
     String extra = debt.signum() > 0 ? "；实际扣到 " + actual.setScale(2).toPlainString() + "，新记欠款 " + debt.setScale(2).toPlainString() : "";
     String why = d.reason() == null ? "" : "，原因：" + d.reason();
     customers.addNotice(customerId, "E-18", "人工调整", "Manual adjustment",
-        "你的钱包已人工调整 " + delta + " USDT" + extra + why + "。",
-        "Your wallet was manually adjusted by " + delta + " USDT" + (debt.signum() > 0 ? " (new debt " + debt.setScale(2).toPlainString() + ")" : "") + ".");
+        "你的" + (Wallets.COMMISSION.equals(kind) ? "佣金钱包" : "钱包") + "已人工调整 " + delta + " USDT" + extra + why + "。",
+        "Your " + (Wallets.COMMISSION.equals(kind) ? "commission wallet" : "wallet") + " was manually adjusted by " + delta + " USDT" + (debt.signum() > 0 ? " (new debt " + debt.setScale(2).toPlainString() + ")" : "") + ".");
   }
 
   private static String normalizeDirection(String direction) {

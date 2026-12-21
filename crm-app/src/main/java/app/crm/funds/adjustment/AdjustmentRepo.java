@@ -69,6 +69,12 @@ class AdjustmentRepo {
         reviewerId, now, now, fundTxId);
   }
 
+  /** 调账动的钱包（B5-8；以前的单都是主钱包） */
+  String walletKind(long fundTxId) {
+    List<String> l = jdbc.queryForList("SELECT wallet_kind FROM fund_tx WHERE id=?", String.class, fundTxId);
+    return !l.isEmpty() && "COMMISSION".equals(l.get(0)) ? "COMMISSION" : "MAIN";
+  }
+
   String customerNo(long customerId) {
     List<String> l = jdbc.query("SELECT customer_no FROM customer WHERE id=?", (rs, i) -> rs.getString(1), customerId);
     return l.isEmpty() ? null : l.get(0);

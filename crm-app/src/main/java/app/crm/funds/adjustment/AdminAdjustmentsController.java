@@ -37,7 +37,7 @@ public class AdminAdjustmentsController {
   @RequiresPermission("ZJ-07")
   public Map<String, Object> create(@RequestBody CreateBody body, HttpServletRequest req) {
     AdminContext ctx = AdminContext.of(req);
-    long id = service.create(ctx, body.customerNo(), body.direction(), body.amount(), body.source(), body.reconDiffId(), body.reason());
+    long id = service.create(ctx, body.customerNo(), body.walletKind(), body.direction(), body.amount(), body.source(), body.reconDiffId(), body.reason());
     return service.detail(id, ctx);
   }
 
@@ -47,5 +47,6 @@ public class AdminAdjustmentsController {
     return service.detail(id, AdminContext.of(req));
   }
 
-  public record CreateBody(String customerNo, String direction, BigDecimal amount, String source, Long reconDiffId, String reason) {}
+  /** walletKind：空 = 主钱包；COMMISSION = 佣金钱包（B5-8，同一地址加钱包种类参数） */
+  public record CreateBody(String customerNo, String direction, BigDecimal amount, String source, Long reconDiffId, String reason, String walletKind) {}
 }
