@@ -82,6 +82,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(page.getByTestId('kpi-disabled').locator('.v')).toHaveText('1');
       await expect(page.getByTestId('kpi-all')).toContainText(lang === 'en' ? 'Includes 2 voided invites (not counted as disabled)' : '其中 2 个邀请已作废（不算已禁用）');
       await inside(page, '.lstats .kpi', width, label('员工统计卡'));
+      await expect(page.locator('.lstats .kpi')).toHaveCount(4);
       const tops = await page.locator('.lstats .kpi').evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().top)));
       if (width === 390) {
         expect(tops[0], label('手机统计卡第 1、2 张同一行')).toBe(tops[1]);

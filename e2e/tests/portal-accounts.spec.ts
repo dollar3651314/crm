@@ -269,6 +269,8 @@ async function headerFits(page: Page, label: string) {
   await expect(page.getByTestId('server-tz')).toBeVisible();
   // 导航要等 /api/portal/auth/me 回来（登录后才渲染），时区标记等的是 /api/ping，两者先后不定：先等要量的导航到齐再量（#114 e2e 红）
   await expect(page.locator('.ptop .pnav a:visible, .tabbar a:visible'), `${label}：导航到齐`).toHaveCount(5);
+  // 量的每一段都要等到（scripts/check-e2e-measure.mjs）：LOGO、时区标记、语言按钮各一个
+  await expect(page.locator('.ptop .lg, .ptop .server-tz, .ptop > .ant-btn'), `${label}：LOGO、时区、语言按钮`).toHaveCount(3);
   const boxes = await page.evaluate(() =>
     [...document.querySelectorAll('.ptop .lg, .ptop .pnav a, .ptop .server-tz, .ptop > .ant-btn, .tabbar a')]
       .map((el) => {
