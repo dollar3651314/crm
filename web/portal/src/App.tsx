@@ -22,6 +22,8 @@ import { TransferPage } from './pages/TransferPage';
 import { WithdrawPage } from './pages/WithdrawPage';
 import { CommissionPage } from './pages/CommissionPage';
 import { InvitePage } from './pages/InvitePage';
+import { IbClientsPage } from './pages/IbClientsPage';
+import { IbRatesPage } from './pages/IbRatesPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -88,6 +90,9 @@ const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wide
   { to: '/commission', key: 'commission', wideOnly: true },
   // 第 5 批 B5-6：邀请下级 IB，只给 IB 显示（R-07-01：不是 IB 的看不到任何"邀请下级 IB"的文字）
   { to: '/invite', key: 'invite', wideOnly: true, ibOnly: true },
+  // 第 5 批 B5-10：IB 门户·名下客户、我每手拿多少，只给 IB 显示
+  { to: '/ib/clients', key: 'ibClients', wideOnly: true, ibOnly: true },
+  { to: '/ib/rates', key: 'ibRates', wideOnly: true, ibOnly: true },
   { to: '/me', key: 'me' },
 ];
 
@@ -303,6 +308,22 @@ export function AppRoutes() {
             element={
               <Guard>
                 <InvitePage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/ib/clients"
+            element={
+              <Guard>
+                <IbClientsPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/ib/rates"
+            element={
+              <Guard>
+                <IbRatesPage />
               </Guard>
             }
           />

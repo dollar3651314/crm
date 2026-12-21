@@ -557,6 +557,14 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(jsonPath("$.items[0].rejectReason").doesNotExist());
     err("GET /api/portal/ib/invites", null, getAs("/api/portal/ib/invites")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/invites", a, getAs("/api/portal/ib/invites", sessionA3)).andExpect(status().isNotFound());
+    // B5-10 IB 门户：名下客户（打码）、我每手拿多少（只给自己）；没登录 401；不是 IB 404
+    call("GET /api/portal/ib/customers", ib, getAs("/api/portal/ib/customers", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isArray());
+    err("GET /api/portal/ib/customers", null, getAs("/api/portal/ib/customers")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/customers", a, getAs("/api/portal/ib/customers", sessionA3)).andExpect(status().isNotFound());
+    call("GET /api/portal/ib/rates", ib, getAs("/api/portal/ib/rates", sessionIb)).andExpect(status().isOk()).andExpect(jsonPath("$.columns").isArray());
+    err("GET /api/portal/ib/rates", null, getAs("/api/portal/ib/rates")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/rates", a, getAs("/api/portal/ib/rates", sessionA3)).andExpect(status().isNotFound());
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());

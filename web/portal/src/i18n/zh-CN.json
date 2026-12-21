@@ -18,7 +18,9 @@
     "tabLabel": "底部菜单",
     "withdraw": "出金",
     "commission": "佣金",
-    "invite": "邀请下级 IB"
+    "invite": "邀请下级 IB",
+    "ibClients": "名下客户",
+    "ibRates": "我每手拿多少"
   },
   "commission": {
     "title": "佣金",
@@ -549,6 +551,39 @@
       "REJECTED": "已拒绝"
     },
     "unknown": "出金结果不明，请勿重复提交，稍后查看。"
+  },
+  "ibPortal": {
+    "notIb": "这个页面只对 IB 开放。",
+    "clientsTitle": "名下客户",
+    "clientsSub": "按交易账号列，返佣看每个账号的上级。",
+    "clientsEmpty": "还没有客户。客户用你的推广链接注册后出现在这里。",
+    "clientsNote": "新开的账号自动跟客户当时的上级；运营单独改过的账号标\"单独挂到你名下\"。",
+    "stats": "交易账号 {{accounts}} · 直属 {{direct}} · 经下级 {{viaSub}}",
+    "account": "交易账号",
+    "noAccount": "还没有账号",
+    "client": "客户",
+    "email": "邮箱",
+    "kyc": "认证",
+    "kycs": {
+      "VERIFIED": "已认证",
+      "NOT_VERIFIED": "未认证"
+    },
+    "type": "账号类型",
+    "source": "来源",
+    "sources": {
+      "DIRECT": "直属",
+      "MOVED": "单独挂到你名下",
+      "SUB": "经 {{via}}"
+    },
+    "openedAt": "开户时间",
+    "ratesTitle": "我每手拿多少",
+    "ratesSub": "只显示你自己每手拿多少（USD），不显示上级、下级拿多少。",
+    "version": "{{plan}} · 链路额度 v{{v}} · {{from}} 起生效（服务器时间）",
+    "product": "产品",
+    "direct": "直属客户",
+    "via": "经 {{via}} 的客户",
+    "notSet": "未配置，成交记 0",
+    "ratesEmpty": "还没有配置每手拿多少"
   },
   "invite": {
     "title": "邀请下级 IB",

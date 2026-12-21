@@ -37,4 +37,15 @@ class MaskedNameTest {
     assertThat(MaskedName.of("C8M3QZ7KD2X6", null).codePointCount(0, 3)).isEqualTo(3);
     assertThat(MaskedName.of("C8M3QZ7KD2X6", null)).isEqualTo("C**");
   }
+
+  @Test
+  @DisplayName("B5-10 打码邮箱（AC-36-03）：rina@example.com → r***@example.com；开头的符号、控制字符跳过；没有 @ 或 @ 前面取不到回 ***")
+  void 邮箱() {
+    assertThat(MaskedName.email("rina@example.com")).isEqualTo("r***@example.com");
+    assertThat(MaskedName.email("_9x@example.test")).isEqualTo("9***@example.test");
+    assertThat(MaskedName.email("\u202erina@example.com")).isEqualTo("r***@example.com");
+    assertThat(MaskedName.email("..@example.test")).isEqualTo("***");
+    assertThat(MaskedName.email("noat")).isEqualTo("***");
+    assertThat(MaskedName.email(null)).isEqualTo("***");
+  }
 }

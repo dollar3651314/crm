@@ -60,6 +60,12 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
   PortalAuth auth;
   @Autowired
   EmailCodes codes;
+  @Autowired
+  app.crm.ib.internal.IbPortalCustomersService portalCustomers;
+  @Autowired
+  app.crm.rebate.internal.IbPortalRatesService portalRates;
+  @Autowired
+  app.crm.risk.internal.RiskRestrictionService risk;
 
   <T> T tx(Supplier<T> body) {
     return new TransactionTemplate(txm).execute(s -> body.get());
@@ -208,6 +214,79 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
     clock.set(now);
     assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
     assertThat(amounts(d.deal())).containsExactlyInAnyOrder(is(w.a, "1.00"), is(w.b, "3.00"), is(w.c, "6.00"));
+  }
+
+  // ------------------------------------------------------------------ B5-10 IB 门户：名下客户、我每手拿多少
+
+  @Test
+  @DisplayName("B5-10 主路径（AC-36-03、AC-02-57、AC-07-57、AC-17-53）：Rina 成为 C 的下级 IB、Rina 名下客户 Gita 开 5100600 → C 的门户"
+      + "\"名下客户\"看到 Rina（R**、r***@…、只写已认证，没有手机证件金额、没有组名）和经 R** 的 Gita；\"我每手拿多少\"这一格直属 6.00、经 R** 4.00，"
+      + "看不到 A、B、Rina 各拿多少；Rina 佣金被冻结也不显示")
+  void portalMainPath() {
+    Front f = new Front();
+    jdbc.update("UPDATE customer SET name = 'Rina Tan', email = ?, email_lc = ? WHERE id = ?",
+        "rina" + f.rina + "@example.test", "rina" + f.rina + "@example.test", f.rina);
+    String typeCode = "B510" + (next() % 100_000);
+    jdbc.update("INSERT INTO mt_account_type (code, name_zh, name_en, mt_group, leverage_tiers, visible, sort, created_at) VALUES (?, '标准账户', 'Standard', ?, '100', 1, 0, ?)",
+        typeCode, w.group, LocalDateTime.now());
+    try {
+      portalMainPathWith(f);
+    } finally {
+      // 账号类型表的种子要和模拟器对得上（AccountTypeDbTest），用完删掉
+      jdbc.update("DELETE FROM mt_account_type WHERE code = ?", typeCode);
+    }
+  }
+
+  void portalMainPathWith(Front f) {
+    String no = f.submit(f.rows("1.00", "3.00", "4.00", "2.00"));
+    now = now.plusSeconds(60);
+    clock.set(now);
+    f.claimAndApprove(no);
+    long rinaIb = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id = ?", Long.class, f.rina);
+    long gita = newCustomer();
+    jdbc.update("UPDATE customer SET parent_ib_id = ?, name = 'Gita' WHERE id = ?", f.rina, gita);
+    fixture.account(next(), gita, rinaIb, w.group);
+    long gitaLogin = jdbc.queryForObject("SELECT login FROM mt_account WHERE customer_id = ?", Long.class, gita);
+
+    // 名下客户（C）
+    Map<String, Object> list = portalCustomers.customers(w.cCust);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> items = (List<Map<String, Object>>) list.get("items");
+    Map<String, Object> rina = items.stream().filter(r -> Long.valueOf(f.rinaLogin).equals(r.get("account"))).findFirst().orElseThrow();
+    assertThat(rina).containsEntry("client", "R**").containsEntry("email", "r***@example.test").containsEntry("kyc", "VERIFIED")
+        .containsEntry("source", "DIRECT").containsEntry("typeZh", "标准账户");
+    assertThat(rina.get("via")).isNull();
+    assertThat(rina.keySet()).doesNotContain("phone", "idNumber", "balance", "customerNo", "id", "frozen");
+    Map<String, Object> g = items.stream().filter(r -> Long.valueOf(gitaLogin).equals(r.get("account"))).findFirst().orElseThrow();
+    assertThat(g).containsEntry("client", "G**").containsEntry("kyc", "NOT_VERIFIED").containsEntry("source", "SUB").containsEntry("via", "R**");
+    String body = list.toString();
+    assertThat(body).doesNotContain("Rina Tan").doesNotContain("rina" + f.rina).doesNotContain(w.group)
+        .doesNotContain(jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, f.rina));
+    // A、B 的客户不在 C 这里
+    assertThat(items).noneMatch(r -> r.get("account") != null && jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login = ?"
+        + " AND effective_to_mt5_utc IS NULL AND ib_id IN (?, ?)", Long.class, r.get("account"), w.a, w.b) > 0);
+
+    // 我每手拿多少（C）：直属 = 以 C 为链底的链里 C 那格（外汇主要 6.00、GBP 6.25）；经 R** = 以 Rina 为链底的链里 C 那格（4.00、4.25）
+    Map<String, Object> rates = portalRates.rates(w.cCust);
+    assertThat((List<?>) rates.get("columns")).extracting(c -> ((Map<?, ?>) c).get("kind") + ":" + ((Map<?, ?>) c).get("via"))
+        .containsExactly("DIRECT:null", "VIA:R**");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) rates.get("rows");
+    Map<String, Object> forex = rows.stream().filter(r -> "Forex\\Major".equals(r.get("product"))).findFirst().orElseThrow();
+    assertThat(forex.get("rates")).isEqualTo(List.of("6.00", "4.00"));
+    assertThat(forex).containsEntry("typeZh", "标准账户");
+    Map<String, Object> gbp = rows.stream().filter(r -> w.gbp.equals(r.get("product"))).findFirst().orElseThrow();
+    assertThat(gbp.get("rates")).isEqualTo(List.of("6.25", "4.25"));
+    // 只有 C 自己那一格：A 1.00、B 3.00、Rina 2.00 都不出现
+    String rb = rates.toString();
+    assertThat(rb).doesNotContain("1.00").doesNotContain("3.00").doesNotContain("2.00").doesNotContain("2.75").doesNotContain(w.group);
+
+    // AC-17-53 / AC-07-57：Rina 的佣金被冻结（风控客户限制），C 这两页一个字都不变
+    risk.add(new AdminContext(f.o1.staffId(), "R1", "r1@example.test", null, Set.of("FY-06"), "127.0.0.1", "hash", false, "ALL"),
+        jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, f.rina), "COMMISSION_FREEZE", "疑似刷单，核查中", true);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id = ? AND status = 'ACTIVE'", Long.class, f.rina)).as("Rina 的佣金确实冻结了").isPositive();
+    assertThat(portalCustomers.customers(w.cCust).toString()).isEqualTo(body);
+    assertThat(portalRates.rates(w.cCust).toString()).isEqualTo(rb);
   }
 
   // ------------------------------------------------------------------ 分支：邀请下级 IB
