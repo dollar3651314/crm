@@ -187,7 +187,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
 
 interface AdjRow {
   id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;
-  direction: string; source: string; reason: string | null; reconDiffId: number | null;
+  direction: string; source: string; reason: string | null; reconDiffId: number | null; walletKind?: string;
   actualAmount: string | null; debtAmount: string | null; createdAt: string;
 }
 
@@ -205,6 +205,7 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [open, setOpen] = useState(false);
   const [customerNo, setCustomerNo] = useState('');
   const [direction, setDirection] = useState('ADD');
+  const [walletKind, setWalletKind] = useState('MAIN');
   const [amount, setAmount] = useState<number | null>(null);
   const [src, setSrc] = useState('NORMAL');
   const [diffId, setDiffId] = useState<number | null>(null);
@@ -234,10 +235,10 @@ function Adjustments({ canView }: { canView: boolean }) {
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
-        customerNo: customerNo.trim(), direction, amount, source: src,
+        customerNo: customerNo.trim(), walletKind, direction, amount, source: src,
         reconDiffId: src === 'CLAWBACK' ? diffId : null, reason: reason.trim(),
       });
-      setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD');
+      setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD'); setWalletKind('MAIN');
       await load();
     } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
   };
@@ -250,6 +251,7 @@ function Adjustments({ canView }: { canView: boolean }) {
   const cols = [
     { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
     { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: AdjRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
+    { title: t('funds.adjWallet'), key: 'wallet', render: (_: unknown, r: AdjRow) => t(`funds.adjWalletKind.${r.walletKind ?? 'MAIN'}`) },
     { title: t('funds.adjDirection'), key: 'dir', render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
     { title: t('funds.adjSource'), key: 'src', render: (_: unknown, r: AdjRow) => t(`funds.adjSrc.${r.source}`, { defaultValue: r.source }) },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
@@ -278,6 +280,8 @@ function Adjustments({ canView }: { canView: boolean }) {
       <Modal open={open} title={t('funds.adjCreate')} onCancel={() => setOpen(false)} onOk={() => void submit()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Input placeholder={t('funds.adjCustomerNo')} value={customerNo} onChange={(e) => setCustomerNo(e.target.value)} />
+          <Select aria-label={t('funds.adjWallet')} value={walletKind} onChange={setWalletKind} style={{ width: '100%' }}
+            options={['MAIN', 'COMMISSION'].map((v) => ({ value: v, label: t(`funds.adjWalletKind.${v}`) }))} />
           <Select value={direction} onChange={setDirection} style={{ width: '100%' }}
             options={['ADD', 'SUBTRACT'].map((v) => ({ value: v, label: t(`funds.adjDir.${v}`) }))} />
           <InputNumber min={0.01} precision={2} placeholder={t('funds.amount')} value={amount} onChange={setAmount} style={{ width: '100%' }} />

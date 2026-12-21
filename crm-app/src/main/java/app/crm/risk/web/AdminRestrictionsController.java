@@ -4,6 +4,8 @@ import app.crm.admin.api.AdminContext;
 import app.crm.admin.api.DataScoped;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.common.web.Paging;
+import app.crm.common.error.BizException;
+import app.crm.risk.api.Restrictions;
 import app.crm.risk.internal.RiskRestrictionService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
@@ -25,14 +27,14 @@ public class AdminRestrictionsController {
     this.service = service;
   }
 
-  /** 加限制：客户号、类型（本批只认 WITHDRAWAL）、原因、二次确认。 */
+  /** 加限制出金：客户号、类型（可不填；填了只认 WITHDRAWAL）、原因、二次确认。 */
   public record AddReq(String customerNo, String type, String reason, Boolean confirm) {}
 
   /** 解除限制：原因、二次确认。 */
   public record ReleaseReq(String reason, Boolean confirm) {}
 
   @GetMapping
-  @RequiresPermission("FK-02")
+  @RequiresPermission({"FK-02", "FY-06"}) // 读接口（多值只用于读，B171）。B5-8：只有 FY-06 的（财务）只看到冻结佣金这一种，服务里按权限过滤
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String status,
@@ -40,18 +42,23 @@ public class AdminRestrictionsController {
     return service.list(AdminContext.of(req), size, after, status);
   }
 
+  /** 加限制出金（FK-01）。冻结佣金走 {@code /api/admin/risk/commission-freezes}（B5-8：写接口按种类拆路径，一个路径只标一个权限点，B171） */
   @PostMapping
   @RequiresPermission("FK-01")
   public Map<String, Object> add(@RequestBody(required = false) AddReq body, HttpServletRequest req) {
     AddReq b = body == null ? new AddReq(null, null, null, false) : body;
-    return service.add(AdminContext.of(req), b.customerNo(), b.type(), b.reason(), Boolean.TRUE.equals(b.confirm()));
+    if (b.type() != null && !b.type().isBlank() && !Restrictions.WITHDRAWAL.equalsIgnoreCase(b.type().strip())) {
+      throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "这里只加限制出金；冻结佣金请用冻结佣金入口");
+    }
+    return service.add(AdminContext.of(req), b.customerNo(), Restrictions.WITHDRAWAL, b.reason(), Boolean.TRUE.equals(b.confirm()));
   }
 
+  /** 解除限制出金（FK-01）；冻结佣金那行要走 {@code /commission-freezes/{id}/release} */
   @PostMapping("/{id}/release")
   @RequiresPermission("FK-01")
   public Map<String, Object> release(@PathVariable long id, @RequestBody(required = false) ReleaseReq body,
       HttpServletRequest req) {
     ReleaseReq b = body == null ? new ReleaseReq(null, false) : body;
-    return service.release(AdminContext.of(req), id, b.reason(), Boolean.TRUE.equals(b.confirm()));
+    return service.release(AdminContext.of(req), id, Restrictions.WITHDRAWAL, b.reason(), Boolean.TRUE.equals(b.confirm()));
   }
 }

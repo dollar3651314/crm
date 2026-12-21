@@ -158,6 +158,8 @@
     "rebindWhere": "验证码会发到 {{email}}；请在 {{deadline}}（服务器时间）前绑好。"
   },
   "err": {
+    "NOT_IB": "这个客户不是 IB，不能冻结佣金",
+    "WALLET_KIND_INVALID": "钱包只能选主钱包或佣金钱包",
     "CUSTOMER_NOT_FOUND": "无权查看或客户不存在",
     "WITHDRAW_RESTRICTED": "暂不能出金，请联系客服",
     "ALREADY_RESTRICTED": "已在限制中",
@@ -1480,6 +1482,11 @@
     "adjAmountRequired": "金额必须大于 0",
     "adjReasonRequired": "原因必填",
     "adjReason": "调账原因",
+    "adjWallet": "钱包",
+    "adjWalletKind": {
+      "MAIN": "主钱包",
+      "COMMISSION": "佣金钱包"
+    },
     "adjDirection": "方向",
     "adjSource": "来源",
     "adjActual": "实际扣到 / 加到",
@@ -1563,6 +1570,8 @@
     "releaseTitle": "解除客户限制",
     "addWarn": "加限制后这个客户暂时不能提交出金；已在审批阶段的出金单会挂起、领取被释放。客户不会收到加限制通知。",
     "releaseWarn": "解除后挂起的出金单回到待领取，要重新领取；客户会收到站内信「已恢复」。",
+    "freezeWarn": "冻结后这个 IB 新结算的佣金不入账、先冻着；在审的提佣单挂起。客户不会收到通知。",
+    "unfreezeWarn": "解除后冻结期间的佣金一次入账，挂起的提佣单回到待领取；客户会收到站内信「佣金已解冻」。",
     "confirmCheck": "我确认这是高危操作",
     "needCustomer": "请填客户号",
     "added": "已加限制",

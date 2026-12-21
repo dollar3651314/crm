@@ -62,7 +62,7 @@ export const MENU: MenuGroup[] = [
       { key: 'perf', batch: 5, perms: ['XS-01'] },
     ],
   },
-  { key: 'risk', items: [{ key: 'risk', batch: 4, perms: ['FK-01', 'FK-02'] }] },
+  { key: 'risk', items: [{ key: 'risk', batch: 4, perms: ['FK-01', 'FK-02', 'FY-06'] }] },
   {
     key: 'system',
     items: [

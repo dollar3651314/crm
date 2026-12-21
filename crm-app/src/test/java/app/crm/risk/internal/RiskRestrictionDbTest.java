@@ -120,7 +120,7 @@ class RiskRestrictionDbTest {
     assertThat(row.get("why")).isEqualTo("SUSPENDED");
     assertThat(row.get("canAct")).isEqualTo(false);
 
-    Map<String, Object> released = restrictions.release(ctx(), restrictionId, "核查完毕", true);
+    Map<String, Object> released = restrictions.release(ctx(), restrictionId, "WITHDRAWAL", "核查完毕", true);
     assertThat(released.get("status")).isEqualTo("RELEASED");
     assertThat(approvalStatus(aid)).isEqualTo("PENDING");
     assertThat(jdbc.queryForObject("SELECT claimed_by FROM approval WHERE id=?", Long.class, aid)).isNull();

@@ -37,7 +37,7 @@ public class AdjustmentApprovalHandler implements ApprovalTypeHandler {
     // 状态 / 金额 / 方向 / 来源 / 差异编号全部来自加锁读，不在加锁前或加锁后做普通读。
     AdjustmentService.Locked locked = service.lockDetail(id);
     AdjustmentRepo.Detail detail = locked.detail();
-    repo.lockWallet(detail.customerId(), Wallets.MAIN);
+    repo.lockWallet(detail.customerId(), AdjustmentService.kindOf(locked.fund())); // B5-8：佣金钱包调账锁佣金钱包
     return new Subject(locked.fund(), AdjustmentService.fundRow(detail), detail);
   }
 
