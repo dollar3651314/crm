@@ -134,6 +134,9 @@ crm:
   # 没配显示"—"；测试编排 deploy/compose.yml 默认填模拟器的名字
   mt:
     server-name: ${CRM_MT5_SERVER_NAME:}
+    # 第 5 批 B5-5："未配返佣"类中级提醒的汇总信（RebateAlertMailJob）：每轮间隔、启动后多久跑第一轮（毫秒，默认都是 5 分钟）
+    alert-digest-ms: ${CRM_MT_ALERT_DIGEST_MS:300000}
+    alert-digest-initial-delay-ms: ${CRM_MT_ALERT_DIGEST_INITIAL_DELAY_MS:300000}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}

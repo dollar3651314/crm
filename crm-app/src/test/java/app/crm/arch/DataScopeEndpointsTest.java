@@ -134,7 +134,9 @@ class DataScopeEndpointsTest {
             // 第 5 批 B5-3（我方做，路径照第 5 批任务书（四）B5-3"接口写死"）：日结单
             "/api/admin/commission/settlements",
             // 第 5 批 B5-4（我方做，路径照第 5 批任务书（四）B5-4"接口写死"）：提佣单
-            "/api/admin/commission/withdrawals");
+            "/api/admin/commission/withdrawals",
+            // 第 5 批 B5-5（我方做，路径照第 5 批任务书（五）B5-5"接口写死"）：跳过·数据不完整的成交
+            "/api/admin/commission/skipped-deals");
   }
 
   @Test
