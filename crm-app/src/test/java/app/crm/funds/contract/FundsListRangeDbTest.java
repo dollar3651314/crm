@@ -33,7 +33,7 @@ import org.springframework.test.context.ActiveProfiles;
  * 入金回调待财务按到账时间 {@code provider_callback.received_at_utc}；带 span / from / to 才筛（"前端显式发"约定），不带不筛。
  * 每个用例新建一个"只看名下"的销售和名下客户，只数自己的行，不受库里别的数据影响。
  */
-@SpringBootTest
+@SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b6-9-funds-list-range")
 @ActiveProfiles("test")
 class FundsListRangeDbTest {
   @Autowired Clock clock;
