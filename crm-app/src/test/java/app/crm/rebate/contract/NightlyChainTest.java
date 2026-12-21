@@ -102,7 +102,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
   /** 用迁移账号删这几天的日闸、补拉、明细和链的记录（运行账号没有 DELETE） */
   void clearDays(LocalDate from, LocalDate to) {
     try (Connection c = connect()) {
-      for (String t : List.of("day_gate", "settle_run", "refill_seen", "commission_item", "nightly_run", "nightly_day", "nightly_alert")) {
+      for (String t : List.of("day_gate", "settle_run", "refill_seen", "commission_item", "nightly_run", "nightly_day", "nightly_alert", "recon_batch", "recon_diff")) {
         try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + t + " WHERE " + ("commission_item".equals(t) ? "settle_day" : "server_day") + " BETWEEN ? AND ?")) {
           ps.setDate(1, Date.valueOf(from));
           ps.setDate(2, Date.valueOf(to));
@@ -159,7 +159,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
   // ------------------------------------------------------------------ 主流程
 
   @Test
-  @DisplayName("主流程：00:19 不开始；00:20 一轮 ①补拉 → ②日结（C 12.00 入账一次）→ ③（还没有对账方，完成）→ ④业绩 → ⑤跳过；再来一轮什么都不重做")
+  @DisplayName("主流程：00:19 不开始；00:20 一轮 ①补拉 → ②日结（C 12.00 入账一次）→ ③对账（MT5 两笔都一致）→ ④业绩 → ⑤跳过；再来一轮什么都不重做")
   void mainFlow() {
     twoDeals();
     at(day.plusDays(1), 0, 19);
@@ -171,7 +171,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     assertThat(nightly.tick()).contains(day);
     assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
     assertThat(step(2).detail()).isEqualTo("新出日结单 3 张，迟到成交 0 笔");
-    assertThat(step(3).detail()).contains("B6-2");
+    assertThat(step(3).detail()).isEqualTo("MT5：一致 2、差异 0");
     assertThat(nightly.status(day).running()).as("做完放锁").isFalse();
     // 真结果：日结单、钱包、资金单、闸
     assertThat(settle.of(w.c, day).orElseThrow().amount()).isEqualByComparingTo("12.00");

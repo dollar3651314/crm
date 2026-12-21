@@ -1,0 +1,32 @@
+package app.crm.recon.api;
+
+import java.time.LocalDate;
+
+/**
+ * 日对账（第 6 批 B6-2，技术方案 7.3；说明书 R-13-01、02、04，R-08-07，38 的 F17、F19）。夜间任务链第 ③ 步调。
+ *
+ * <p><b>数据来源</b>：MT5 这一天有什么只看整天补拉记下的 {@code refill_seen}（不另调 MT5）；crm 这边看 {@code fund_tx}、{@code deal_copy}、
+ * {@code commission_item}、{@code mt_account}。比的结果按 {@link ReconDiffs#record} 记差异（重跑只加 {@code seen_count}），
+ * 批次一天一个对账方一行（{@code recon_batch}，重跑 {@code attempt + 1}）。
+ *
+ * <p><b>锁</b>：全是自动提交的单条语句（读不加锁、差异 upsert、批次 upsert / 条件更新），不加锁读，不加锁顺序层；
+ * 重跑和链同时跑由夜间任务链的租约挡。
+ */
+public interface ReconOps {
+  /**
+   * 一个批次的结果。
+   *
+   * @param matched 一致几条
+   * @param diffs 这一次发现的差异条数（含以前已记过、这次只加次数的）
+   * @param newDiffs 其中新记的
+   * @param covered 比过的 MT5 成交笔数（B6-4"覆盖 N / M"用）
+   * @param mailed 这一次发了"对账差异"邮件（重跑不重复发）
+   */
+  record Batch(LocalDate day, String party, int matched, int diffs, int newDiffs, int covered, boolean mailed) {}
+
+  /**
+   * crm ↔ MT5 对 D 日。整天补拉没完成（{@code settle_run} 完成标记不在、最后一页不是不满）抛 {@link IllegalStateException}：
+   * 批次记失败，链停在第 ③ 步发高级提醒（不出假差异）。比的时候出错同样批次记失败再抛出。
+   */
+  Batch runMt5(LocalDate day);
+}
