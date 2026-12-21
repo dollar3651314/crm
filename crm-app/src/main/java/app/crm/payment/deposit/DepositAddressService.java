@@ -59,7 +59,7 @@ public class DepositAddressService {
     if (why.length() > SysParams.MAX_LEN) throw new BizException(400, "REASON_TOO_LONG", "原因最多 " + SysParams.MAX_LEN + " 个字");
     params.set(KEY_ENABLED, on ? "1" : "0", staffId);
     params.set(KEY_REASON, why, staffId);
-    audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统设置", "sys_param", KEY_ENABLED, on ? "开入金" : "关入金",
+    audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统", "sys_param", KEY_ENABLED, on ? "开入金" : "关入金",
         Map.of("enabled", !on), Map.of("enabled", on), Map.of("reason", why), ip, why.isEmpty() ? null : why, true));
   }
 

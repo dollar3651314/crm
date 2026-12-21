@@ -176,7 +176,7 @@ public class KycService implements Kyc {
     after.put("docNo", pf != null ? Audit.CHANGED : "沿用上一版");
     if (!reuse.isEmpty()) after.put("reused", List.copyOf(reuse.keySet()));
     if (!toSign.isEmpty()) after.put("agreements", toSign.stream().map(a -> a + " " + AGREEMENTS.get(a)).toList());
-    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, c.no()), "客户", "kyc_application", String.valueOf(id), "提交认证", null, after, null,
+    audit.write(new Entry(new Actor(Audit.ActorType.CUSTOMER, customerId, c.no()), "客户资料", "kyc_application", String.valueOf(id), "提交认证", null, after, null,
         ip, null, false));
     return id;
   }
@@ -368,7 +368,7 @@ public class KycService implements Kyc {
         staffId, now, customerId);
     notice(customerId, "E-07", "认证已撤销", "Verification revoked", "你的身份认证已被撤销，原因：" + reason.strip() + "。请重新提交认证资料。",
         "Your identity verification has been revoked. Reason: " + reason.strip() + ". Please submit your documents again.", now);
-    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "kyc_application", String.valueOf(customerId), "撤销认证",
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户资料", "kyc_application", String.valueOf(customerId), "撤销认证",
         Map.of("status", "APPROVED"), Map.of("status", "REVOKED", "customerStatus", after), Map.of("reason", reason.strip()), ip, reason.strip(), true));
   }
 
@@ -381,7 +381,7 @@ public class KycService implements Kyc {
     jdbc.update("UPDATE customer SET kyc_locked = 0, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", staffId, now, customerId);
     jdbc.query("SELECT a.id FROM kyc_application a WHERE a.customer_id = ? ORDER BY a.id FOR UPDATE OF a", (rs, i) -> rs.getLong(1), customerId);
     jdbc.update("UPDATE kyc_application SET reject_count = 0 WHERE customer_id = ?", customerId);
-    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "customer", String.valueOf(customerId), "重置 KYC 驳回次数",
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户资料", "customer", String.valueOf(customerId), "重置 KYC 驳回次数",
         Map.of("kycLocked", lockedBefore), Map.of("kycLocked", false), null, ip, null, false));
   }
 
@@ -417,7 +417,7 @@ public class KycService implements Kyc {
     byte[] enc = (byte[]) l.get(0)[1];
     if (enc == null || enc.length == 0) throw new BizException(410, "DOC_PURGED", "证件资料已清理，看不到证件号");
     String plain = crypto.decrypt(customerId, enc);
-    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "kyc_application", String.valueOf(l.get(0)[0]), "查看证件", null, null,
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "证件查看", "kyc_application", String.valueOf(l.get(0)[0]), "查看证件", null, null,
         Map.of("what", "完整证件号", "customerId", customerId), ip, null, true));
     return plain;
   }
@@ -438,7 +438,7 @@ public class KycService implements Kyc {
     int n = purgeCustomerDocs(customerId);
     // 证件号也清掉（AC-36-09"证件号都没了"）：密文、后 4 位置空串（两列 NOT NULL，不改表）；盲索引留着查重复证件用，看不出号码
     jdbc.update("UPDATE kyc_application SET doc_no_enc = ?, doc_no_last4 = '' WHERE customer_id = ?", new byte[0], customerId);
-    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "customer", String.valueOf(customerId), "清理证件资料",
+    audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户资料", "customer", String.valueOf(customerId), "清理证件资料",
         Map.of("files", files == null ? 0 : files), Map.of("files", 0), Map.of("applications", apps.size()), ip, reason.strip(), true));
     return n;
   }
@@ -453,7 +453,7 @@ public class KycService implements Kyc {
     String key = String.valueOf(rows.get(0).get("file_key"));
     try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
       crypto.decryptFile(customerId, dir.resolve(key), out);
-      audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户", "kyc_doc", String.valueOf(docId), "查看证件", null, null,
+      audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "证件查看", "kyc_doc", String.valueOf(docId), "查看证件", null, null,
           Map.of("applicationId", applicationId), ip, null, true));
       return out.toByteArray();
     } catch (IOException e) {
