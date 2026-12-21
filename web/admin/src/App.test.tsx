@@ -61,12 +61,11 @@ test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资�
 
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
   // 审批中心第 1 批 D2 已做好（不再是占位页），换成第 2 批的"客户"；客户页第 2 批也做好了，换成"MT5 基础信息"；
-  // MT5 页第 2 批也做好了，资金页第 3 批也做好了；换成第 5 批的"IB 列表"；返佣方案第 5 批 B5-1 做好了，第二页换成"佣金与日结"；佣金明细 B5-2 也做好了，换成"IB 申请"；IB 申请 B5-6 做好了，换成"业绩"
-  renderAt('/ibtree');
-  expect(await screen.findByRole('link', { name: 'IB 列表' })).toHaveClass('on');
-  expect(screen.getByRole('heading', { name: 'IB 列表' })).toBeInTheDocument();
-  expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('link', { name: '业绩' }));
+  // MT5 页第 2 批也做好了，资金页第 3 批也做好了；换成第 5 批的"IB 列表"；返佣方案第 5 批 B5-1 做好了，第二页换成"佣金与日结"；佣金明细 B5-2 也做好了，换成"IB 申请"；IB 申请 B5-6 做好了，换成"业绩"；
+  // IB 列表 B5-7 也做好了，只剩"业绩"是占位页：从首页点进去
+  renderAt('/home');
+  await userEvent.click(await screen.findByRole('link', { name: '业绩' }));
+  expect(screen.getByRole('link', { name: '业绩' })).toHaveClass('on');
   expect(await screen.findByRole('heading', { name: '业绩' })).toBeInTheDocument();
   expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
 });
@@ -151,14 +150,14 @@ test('顶栏时区标记：每小时重取失败时保留上一次的值，不�
 test('手机宽度（≤ 860px）：语言、主题从顶栏挪到侧栏底部，顶栏留给页名（PR #6 产品复审）', async () => {
   const mq = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
   vi.stubGlobal('matchMedia', vi.fn(() => mq));
-  // 原来用 /mt5（占位页）；MT5 页第 2 批做好了，换成还是占位页的 /ibtree，测的仍是顶栏与侧栏的分工
-  renderAt('/ibtree');
+  // 原来用 /mt5（占位页）；MT5 页第 2 批做好了，换成 /ibtree；IB 列表 B5-7 做好了，换成还是占位页的 /perf，测的仍是顶栏与侧栏的分工
+  renderAt('/perf');
   const nav = await screen.findByRole('navigation', { name: '主菜单' });
   const banner = screen.getByRole('banner');
   expect(within(nav).getByRole('combobox', { name: '语言' })).toBeInTheDocument();
   expect(within(nav).getByRole('combobox', { name: '主题' })).toBeInTheDocument();
   expect(within(banner).queryByRole('combobox')).toBeNull();
-  expect(within(banner).getByText('IB 列表')).toBeInTheDocument();
+  expect(within(banner).getByText('业绩')).toBeInTheDocument();
   // 登录的员工名和"退出"也在侧栏底部（第 1 批 B）
   expect(within(nav).getByTestId('me-name')).toHaveTextContent('刘洁');
   expect(within(nav).getByRole('button', { name: /退出/ })).toBeInTheDocument();

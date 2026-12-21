@@ -13,6 +13,7 @@ import { NoPermission } from './StaffPage';
 import { KycRejectModal, KycReviewBlock, type KycReviewData } from './kyc/KycReview';
 import { RebateReviewBlock } from './PlansPage';
 import { IbApplyReviewBlock } from './IbApplyPage';
+import { IbMoveReviewBlock } from './IbTreePage';
 import { CommissionReviewBlock, type CwdReview } from './CommissionReview';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
@@ -724,6 +725,7 @@ export function ApprovalDetailPage() {
           {d.type === 'WITHDRAW' && d.refId && <WithdrawalReviewBlock refId={d.refId} />}
           {d.type.startsWith('RB_') && <RebateReviewBlock no={d.no} />}
           {d.type === 'IB_APPLY' && <IbApplyReviewBlock no={d.no} reload={kycKey} onBlocked={setIbBlocked} />}
+          {d.type === 'IB_MOVE' && <IbMoveReviewBlock no={d.no} />}
           {d.type === 'CWD' && d.refId && <CommissionReviewBlock key={kycKey} refId={d.refId} onData={onCwd} />}
           {d.suspends.length > 0 && (
             <Alert

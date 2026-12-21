@@ -63,6 +63,8 @@ class PagingEndpointsTest {
       Map.entry("/api/admin/me", "我是谁（一个对象）"),
       // 第 5 批 B5-6：升级为 IB 三步向导的预填（一位客户的一份草稿 + 按钮状态；行数 = 方案的格子数）
       Map.entry("/api/admin/ib/apply/preview", "升级为 IB 向导预填（一位客户一份草稿，不是列表）"),
+      // 第 5 批 B5-7：换上级弹窗预填（一次换上级的影响 + 每条受影响链一份草稿；链数受层级上限 5 和子树限制）
+      Map.entry("/api/admin/ib/move/preview", "换上级预填（一次换上级的影响和草稿，不是列表）"),
       Map.entry("/api/admin/approvals/badge", "角标数字"),
       Map.entry("/api/admin/notices/badge", "角标数字"),
       Map.entry("/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）"),

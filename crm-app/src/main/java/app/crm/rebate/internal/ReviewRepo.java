@@ -76,6 +76,12 @@ public class ReviewRepo {
     return out;
   }
 
+  /** 这些链的全部版本（草稿、待复核、生效中、已取代）：FOR UPDATE，按 id（换上级通过时：取代生效中的、新版本号 = 最大的 + 1，B5-7） */
+  public List<ChainVersion> lockAllChainVersions(Collection<Long> bottoms) {
+    if (bottoms.isEmpty()) return List.of();
+    return jdbc.query(C_COLS + BY_BOTTOM + PlanRepo.marks(bottoms.size()) + ")" + LOCK, (rs, i) -> PlanRepo.chainVersion(rs), bottoms.toArray());
+  }
+
   /** 一段方案绑定：IB、方案 */
   public record Binding(long id, long ib, long planId) {}
 

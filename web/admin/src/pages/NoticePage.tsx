@@ -72,6 +72,9 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
   if (n.event === 'E-21') return t('notices.ibApply.created', { no: p.no ?? '', customer: p.customer ?? '' });
   if (n.event === 'E-22') return t('notices.ibApply.approved', { no: p.no ?? '', customer: p.customer ?? '', code: p.promoCode ?? '' });
   if (n.event === 'E-23') return t('notices.ibApply.rejected', { no: p.no ?? '', customer: p.customer ?? '', reason: p.reason ?? '' });
+  // 第 5 批 B5-7：IB 换上级待审批（E-26）、已生效（E-27，at = 生效的服务器时间）
+  if (n.event === 'E-26') return t('notices.ibMove.created', { no: p.no ?? '' });
+  if (n.event === 'E-27') return t('notices.ibMove.effective', { no: p.no ?? '', ib: p.ib ?? '', at: p.at ?? '' });
   if (n.event === 'E-45') {
     // 日结后才算到的前一天成交，记进了"发现那天"的日结单（第 5 批 B5-3，P19 ①）
     return t('notices.lateDeals', { count: p.count ?? '', day: p.day ?? '' });

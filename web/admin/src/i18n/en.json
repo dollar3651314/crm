@@ -277,7 +277,13 @@
     "TOP_ONLY": "Only a top-level IB can be selected",
     "CAP_CHANGED": "The cap has changed; return it and refill",
     "ROW_PARTIAL": "Fill this cell for everyone or for no one",
-    "NAME_TAKEN": "A plan with this name already exists"
+    "NAME_TAKEN": "A plan with this name already exists",
+    "ACCOUNTS_BUSY": "Trading accounts are locked by another operation; approve again shortly",
+    "MOVE_CYCLE": "The new upline is in this IB's downline (would form a cycle)",
+    "SAME_PARENT": "The new upline is the same as the current one",
+    "TOO_DEEP": "The move would exceed 5 levels",
+    "CHAIN_MISSING": "Every affected chain needs its quota refilled",
+    "PARENT_NO_PLAN": "The new upline has no rebate plan; apply one to its top IB first"
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",
@@ -712,7 +718,11 @@
     "unknown": "Notification {{event}} {{no}}",
     "empty": "No notifications yet.",
     "emptyD": "You will see one here when an approval you started is approved or rejected.",
-    "qMin": "Enter at least 2 characters"
+    "qMin": "Enter at least 2 characters",
+    "ibMove": {
+      "created": "New IB parent change {{no}} awaits approval",
+      "effective": "IB parent change {{no}} is effective: {{ib}} (from {{at}}, server time)"
+    }
   },
   "audit": {
     "title": "Audit log",
@@ -1830,5 +1840,75 @@
       "REJECTED": "Rejected",
       "WITHDRAWN": "Withdrawn"
     }
+  },
+  "ibtree": {
+    "sub": "Every IB's level, upline, plan, direct customers and sub-IBs; open a row for details. Parent changes start from the detail page and take effect when O2 approves them in Approvals.",
+    "listTab": "IBs",
+    "ordersTab": "Parent changes",
+    "search": "Name / customer no. / promo code",
+    "level": "Level",
+    "levelN": "Level {{n}}",
+    "plan": "Plan",
+    "status": "Status",
+    "st": {
+      "ACTIVE": "Active",
+      "SUSPENDED": "Suspended"
+    },
+    "ib": "IB",
+    "parent": "Upline",
+    "none": "None (top level)",
+    "customers": "Direct customers",
+    "subIbs": "Sub-IBs",
+    "sales": "Sales",
+    "empty": "No IBs yet",
+    "emptyFiltered": "No IBs match the filters",
+    "clear": "Clear filters",
+    "total": "{{n}} in total",
+    "more": "Load more",
+    "promo": "Promo code",
+    "pendingOn": "A pending order covers this IB: {{no}} (wait for it before changing parent or plan)",
+    "move": "Change parent",
+    "subTab": "Sub-IBs ({{n}})",
+    "custTab": "Direct customers ({{n}})",
+    "noSubIbs": "No sub-IBs yet",
+    "noCustomers": "No direct customers yet",
+    "customer": "Customer",
+    "accounts": "Trading accounts",
+    "split": "Attached elsewhere",
+    "moveTitle": "Change parent: {{ib}}",
+    "newParent": "New upline",
+    "newParentPh": "Customer no. or promo code of the new upline IB",
+    "withSubtree": "Move downline too",
+    "withoutHint": "Without downline: direct sub-IBs re-attach to the old upline and keep their plan",
+    "next": "Next",
+    "back": "Back",
+    "cancel": "Cancel",
+    "submit": "Submit for review",
+    "impact": "{{n}} IB(s) affected: upline changes from {{from}} to {{to}}",
+    "crossTree": "Moves to another tree: the moved IBs switch to the new top's plan “{{plan}}”; refill quotas under its caps",
+    "samePlan": "Plan unchanged ({{plan}}); refill the affected chains for their new members",
+    "pendingBlock": "A pending order ({{no}}) must be handled first",
+    "levelChange": "Level",
+    "fromTo": "{{from}} → {{to}}",
+    "parentChanged": "Upline changed",
+    "yes": "Yes",
+    "no": "No",
+    "chainOf": "Chain: {{chain}}",
+    "rowsBad": "Some cells exceed the cap or are only partly filled (fill all or none)",
+    "reason": "Reason",
+    "submitted": "Parent change {{no}} submitted; waiting for O2 to approve in Approvals",
+    "oldParent": "Old upline",
+    "effective": "Effective (server time)",
+    "rejectReason": "Rejection reason",
+    "orderNo": "Order no.",
+    "orderStatus": "Order status",
+    "ost": {
+      "PENDING": "In review",
+      "APPROVED": "Effective",
+      "REJECTED": "Rejected",
+      "WITHDRAWN": "Withdrawn"
+    },
+    "initiator": "Initiator",
+    "noOrders": "No parent changes yet"
   }
 }

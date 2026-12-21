@@ -202,10 +202,12 @@ public class MtOpenService {
     }
     if (r.done()) {
       tx.executeWithoutResult(st -> {
+        // 第一句先锁客户行（B5-7，#99 复审）：默认上级从锁住的那一行拿；同时有换上级 / 改上级在批时排队，不会把新账号挂到旧上级下
+        Long parent = customers.lockAndRead(p.customerId()).customer().parentIbId();
         jdbc.update("UPDATE mt_open_order SET status='DONE', retcode=?, finished_at=? WHERE id=?", r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markUsed(p.login());
         sync.upsertLocalAccount(p.login(), p.customerId(), p.typeCode(), p.group(), p.leverage(), p.sentAt());
-        writeOwnerSegment(p.login(), p.customerId());
+        writeOwnerSegment(p.login(), parent);
         sync.noteLocalChange("ACCOUNT", p.login(), "login", null, String.valueOf(p.login()), p.no());
         notices.opened(p.customerId(), p.login());
       });
@@ -234,10 +236,13 @@ public class MtOpenService {
   }
 
   /** 开户成功后按客户的上级 IB 写当前归属段（🟡3 / 🔴D 共用段写法） */
-  private void writeOwnerSegment(long login, long customerId) {
-    // customer.parent_ib_id 存的是上级 IB 的客户 id；account_attr_log.ib_id 是 ib_node.id
-    Long ib = jdbc.query("SELECT n.id FROM customer c JOIN ib_node n ON n.customer_id = c.parent_ib_id WHERE c.id=?",
-        rs -> rs.next() ? rs.getObject(1, Long.class) : null, customerId);
+  /**
+   * 写第一段归属。parentCustomerId = 调用方在本事务第一句锁住客户行时读到的默认上级（上级 IB 的客户 id；account_attr_log.ib_id 是 ib_node.id）。
+   * 以前在这里普通读 customer：和换上级"通过"同时时读到旧上级（#99 复审第 2 点）。客户 id → IB 节点是建了不改的对应，普通读没问题。
+   */
+  private void writeOwnerSegment(long login, Long parentCustomerId) {
+    if (parentCustomerId == null) return;
+    Long ib = jdbc.query("SELECT n.id FROM ib_node n WHERE n.customer_id = ?", rs -> rs.next() ? rs.getObject(1, Long.class) : null, parentCustomerId);
     if (ib == null) return;
     // 第 5 批 B5-2：第一段写 account_attr_log（ib 模块的 AccountAttrs，不设起点），ib_account_owner 停写
     attrs.openFirst(login, ib, ClockConfig.utc(clock));
@@ -295,9 +300,11 @@ public class MtOpenService {
 
   /** 开户成功的后半段（核对查到、人工标成功共用）：号已用、账号快照（开户时间 = 发出时刻）、归属段、通知（E-08） */
   private void finishDone(Order o) {
+    // 先锁客户行再落账号、写归属段（同上，B5-7）
+    Long parent = customers.lockAndRead(o.customerId()).customer().parentIbId();
     pool.markUsed(o.login());
     sync.upsertLocalAccount(o.login(), o.customerId(), o.typeCode(), o.group(), o.leverage(), o.sentAt() == null ? ClockConfig.utc(clock) : o.sentAt());
-    writeOwnerSegment(o.login(), o.customerId());
+    writeOwnerSegment(o.login(), parent);
     notices.opened(o.customerId(), o.login());
   }
 
