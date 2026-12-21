@@ -518,7 +518,7 @@ class CommissionCalcService implements CommissionCalcOps {
 
   /** 6.1、6.4：定这笔的状态，要写的明细、业绩事件、统计都在这里写 */
   private DealState decideAndWrite(Deal d, Map<Long, Long> salesOf, LocalDate intoDay) {
-    Decision x = decide(d);
+    Decision x = decide(d, CalcLookups.direct(jdbc));
     // 业绩"平仓"（7.7）：没有上级的客户也写；账号不归哪位客户（后台代客开户对不上）就没有业绩可记
     if (x.customer() != null) {
       long customer = x.customer();
@@ -537,44 +537,35 @@ class CommissionCalcService implements CommissionCalcOps {
     return x.state();
   }
 
-  /** 6.1、6.4 只读部分：按成交时刻找归属段、组段、链路额度版本、方案版本、格子，定出链上每人一条（不写、不锁） */
-  private Decision decide(Deal d) {
+  /** 6.1、6.4 只读部分：按成交时刻找归属段、组段、链路额度版本、方案版本、格子，定出链上每人一条（不写、不锁）；查什么经 {@link CalcLookups}（写明细逐条查库，核对批量预读，B214） */
+  private Decision decide(Deal d, CalcLookups q) {
     if (!d.counted()) return Decision.of(DealState.NOT_COUNTED, null);
-    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id FROM mt_account a WHERE a.login = ?", d.login());
-    if (acct.isEmpty()) return Decision.of(DealState.SKIPPED_NO_ACCOUNT, null);
-    Map<String, Object> a = acct.get(0);
-    Long customer = a.get("customer_id") == null ? null : ((Number) a.get("customer_id")).longValue();
+    CalcLookups.Account a = q.account(d.login());
+    if (a == null) return Decision.of(DealState.SKIPPED_NO_ACCOUNT, null);
+    Long customer = a.customer();
     // 1. 归属段 → 上级 IB C（F8：没有段或段里上级为空 → 不返佣；F9：IB 本人的账号段里记的就是他的上级）
-    List<Long> attr = jdbc.query("SELECT ib_id FROM account_attr_log WHERE login = ? AND (effective_from_mt5_utc IS NULL OR effective_from_mt5_utc <= ?)"
-        + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc IS NULL, effective_from_mt5_utc DESC, id DESC LIMIT 1",
-        (rs, i) -> rs.getObject(1, Long.class), d.login(), d.t(), d.t());
-    if (attr.isEmpty() || attr.get(0) == null) return Decision.of(DealState.CALCULATED, customer);
-    long c = attr.get(0);
+    Long attr = q.attrAt(d.login(), d.t());
+    if (attr == null) return Decision.of(DealState.CALCULATED, customer);
+    long c = attr;
     // 2. 组段（B183：所有账号都只按成交时刻所在的段，不再退回账号快照的组；没有段 = 数据不完整，提佣核对里算"无法核对"）
-    String group = groupAt(d.login(), d.t());
+    String group = q.groupAt(d.login(), d.t());
     if (group == null) return Decision.incomplete(customer, c, "账号 " + d.login() + " 在成交时刻没有组变更段", "account " + d.login() + " has no group segment at the trade time");
     // 3. 链路额度版本（链底 = C）→ 人员快照
-    List<Long> chain = jdbc.queryForList("SELECT id FROM chain_quota_version WHERE bottom_ib_id = ? AND status IN ('ACTIVE', 'SUPERSEDED')"
-        + " AND effective_from_mt5_utc <= ? AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc DESC, id DESC LIMIT 1",
-        Long.class, c, d.t(), d.t());
-    Long chainVersion = chain.isEmpty() ? null : chain.get(0);
+    Long chainVersion = q.chainAt(c, d.t());
     // 4、5. 方案绑定段 → 方案版本 → 格子（先单个产品、再产品组）
-    Long planVersion = planVersionAt(c, d.t());
-    String[] cell = planVersion == null ? null : cell(planVersion, group, d);
+    Long planVersion = q.planVersionAt(c, d.t());
+    String[] cell = planVersion == null ? null : cell(q, planVersion, group, d);
     List<Line> lines;
     boolean unconfigured;
     if (chainVersion != null) {
-      Map<Long, BigDecimal> rates = cell == null ? Map.of() : rates(chainVersion, cell);
+      Map<Long, BigDecimal> rates = cell == null ? Map.of() : q.rates(chainVersion, cell);
       unconfigured = rates.isEmpty();
       lines = new ArrayList<>();
-      for (Map<String, Object> m : jdbc.queryForList("SELECT ib_id, layer FROM chain_quota_member WHERE chain_version_id = ? ORDER BY layer", chainVersion)) {
-        long ib = ((Number) m.get("ib_id")).longValue();
-        lines.add(new Line(((Number) m.get("layer")).intValue(), ib, rates.getOrDefault(ib, BigDecimal.ZERO)));
-      }
+      for (CalcLookups.Member m : q.members(chainVersion)) lines.add(new Line(m.layer(), m.ib(), rates.getOrDefault(m.ib(), BigDecimal.ZERO)));
       if (lines.isEmpty()) return Decision.incomplete(customer, c, "链路额度版本 " + chainVersion + " 里没有人员", "chain quota version " + chainVersion + " has no members");
     } else {
       // 6.4 第 7 步：连链路额度版本都没有 → 从 C 起按 ib_parent_log 在 t 时的上级一路往上，每人 0.00
-      lines = parentsAt(c, d.t());
+      lines = parentsAt(q, c, d.t());
       if (lines == null) return Decision.incomplete(customer, c, "IB " + c + " 在成交时刻既没有链路额度版本、也找不全上级段",
           "IB " + c + " has neither a chain quota version nor a complete parent chain at the trade time");
       unconfigured = true;
@@ -598,13 +589,37 @@ class CommissionCalcService implements CommissionCalcOps {
    * mt_alert、发件箱、站内信、审计的行数不变）。按现在的数据这个 IB 不该拿（不计佣、没有上级、链上没有他）返回空；数据不全算不出返回 incomplete。
    */
   Optional<Recomputed> recompute(long dealNo, long ibId) {
-    List<Deal> rows = jdbc.query("SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy WHERE deal = ?",
-        (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7),
-            rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class)),
-        dealNo);
-    if (rows.isEmpty()) return Optional.of(Recomputed.incomplete(dealNo, ibId));
-    Deal d = rows.get(0);
-    Decision x = decide(d);
+    List<Deal> rows = jdbc.query(DEAL_SQL + " WHERE deal = ?", DEAL_ROW, dealNo);
+    return recompute(rows.isEmpty() ? null : rows.get(0), dealNo, ibId, CalcLookups.direct(jdbc));
+  }
+
+  /**
+   * 一批成交的"重算一遍"（提佣核对用，B214/B222）：和 {@link #recompute(long, long)} 逐笔结果相同（同一个 {@link #decide}），
+   * 只是成交副本按 1000 笔一批读、版本和段落经 {@link CalcLookups#preloaded} 按键预读——2 万笔从约 20 万条 SQL 降到几百条。同样只普通读、不写不锁、不发提醒。
+   * 返回值和 deals 一一对应（顺序相同；这个 IB 不该拿的是空）。
+   */
+  List<Optional<Recomputed>> recomputeAll(List<Long> deals, long ibId) {
+    Map<Long, Deal> copy = new HashMap<>();
+    List<Long> distinct = new ArrayList<>(new java.util.LinkedHashSet<>(deals));
+    for (int i = 0; i < distinct.size(); i += 1000) {
+      List<Long> part = distinct.subList(i, Math.min(distinct.size(), i + 1000));
+      for (Deal d : jdbc.query(DEAL_SQL + " WHERE deal IN (" + String.join(",", java.util.Collections.nCopies(part.size(), "?")) + ")", DEAL_ROW, part.toArray())) {
+        copy.put(d.deal(), d);
+      }
+    }
+    CalcLookups q = CalcLookups.preloaded(jdbc);
+    List<Optional<Recomputed>> out = new ArrayList<>(deals.size());
+    for (long dealNo : deals) out.add(recompute(copy.get(dealNo), dealNo, ibId, q));
+    return out;
+  }
+
+  private static final String DEAL_SQL = "SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy";
+  private static final org.springframework.jdbc.core.RowMapper<Deal> DEAL_ROW = (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class),
+      rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7), rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class));
+
+  private Optional<Recomputed> recompute(Deal d, long dealNo, long ibId, CalcLookups q) {
+    if (d == null) return Optional.of(Recomputed.incomplete(dealNo, ibId));
+    Decision x = decide(d, q);
     if (x.state() == DealState.SKIPPED_INCOMPLETE || x.state() == DealState.SKIPPED_NO_ACCOUNT) return Optional.of(Recomputed.incomplete(dealNo, ibId));
     if (x.lines() == null) return Optional.empty();
     for (Line l : x.lines()) {
@@ -656,56 +671,23 @@ class CommissionCalcService implements CommissionCalcOps {
     }
   }
 
-  private String groupAt(long login, LocalDateTime t) {
-    List<String> seg = jdbc.queryForList("SELECT new_group FROM account_group_log WHERE login = ? AND (effective_from_mt5_utc IS NULL OR effective_from_mt5_utc <= ?)"
-        + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc IS NULL, effective_from_mt5_utc DESC, id DESC LIMIT 1",
-        String.class, login, t, t);
-    return seg.isEmpty() ? null : seg.get(0);
-  }
-
-  private Long planVersionAt(long ib, LocalDateTime t) {
-    List<Long> plan = jdbc.queryForList("SELECT plan_id FROM ib_plan_binding WHERE ib_id = ? AND effective_from_mt5_utc <= ?"
-        + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc DESC, id DESC LIMIT 1", Long.class, ib, t, t);
-    if (plan.isEmpty()) return null;
-    List<Long> pv = jdbc.queryForList("SELECT id FROM plan_version WHERE plan_id = ? AND status IN ('ACTIVE', 'SUPERSEDED') AND effective_from_mt5_utc <= ?"
-        + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc DESC, id DESC LIMIT 1", Long.class, plan.get(0), t, t);
-    return pv.isEmpty() ? null : pv.get(0);
-  }
-
   /** {组名, 产品组, 单个产品}；方案里没有这一格返回 null（未配返佣） */
-  private String[] cell(long planVersion, String group, Deal d) {
-    if (has(planVersion, group, "", d.symbol())) return new String[] {group, "", d.symbol()};
-    if (!d.symbolGroup().isEmpty() && has(planVersion, group, d.symbolGroup(), "")) return new String[] {group, d.symbolGroup(), ""};
+  private static String[] cell(CalcLookups q, long planVersion, String group, Deal d) {
+    if (q.has(planVersion, group, "", d.symbol())) return new String[] {group, "", d.symbol()};
+    if (!d.symbolGroup().isEmpty() && q.has(planVersion, group, d.symbolGroup(), "")) return new String[] {group, d.symbolGroup(), ""};
     return null;
   }
 
-  private boolean has(long planVersion, String group, String symbolGroup, String symbol) {
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM plan_rule WHERE plan_version_id = ? AND group_name = ? AND symbol_group = ? AND symbol = ?", Integer.class,
-        planVersion, group, symbolGroup, symbol);
-    return n != null && n > 0;
-  }
-
-  private Map<Long, BigDecimal> rates(long chainVersion, String[] cell) {
-    Map<Long, BigDecimal> out = new LinkedHashMap<>();
-    for (Map<String, Object> m : jdbc.queryForList("SELECT ib_id, rate_per_lot FROM chain_quota WHERE chain_version_id = ? AND group_name = ? AND symbol_group = ?"
-        + " AND symbol = ?", chainVersion, cell[0], cell[1], cell[2])) {
-      out.put(((Number) m.get("ib_id")).longValue(), (BigDecimal) m.get("rate_per_lot"));
-    }
-    return out;
-  }
-
   /** C 和它在 t 时的各级上级（顶级是第 1 层）；C 在 t 时没有上级段返回 null（数据不完整） */
-  private List<Line> parentsAt(long c, LocalDateTime t) {
+  private static List<Line> parentsAt(CalcLookups q, long c, LocalDateTime t) {
     List<Long> path = new ArrayList<>();
     Long cur = c;
     while (cur != null) {
       if (path.contains(cur) || path.size() >= MAX_DEPTH) return null;
       path.add(cur);
-      List<Map<String, Object>> seg = jdbc.queryForList("SELECT parent_ib_id FROM ib_parent_log WHERE ib_id = ? AND (effective_from_mt5_utc IS NULL OR effective_from_mt5_utc <= ?)"
-          + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc IS NULL, effective_from_mt5_utc DESC, id DESC LIMIT 1", cur, t, t);
-      if (seg.isEmpty()) return null;
-      Object p = seg.get(0).get("parent_ib_id");
-      cur = p == null ? null : ((Number) p).longValue();
+      CalcLookups.Parent seg = q.parentAt(cur, t);
+      if (seg == null) return null;
+      cur = seg.parent();
     }
     List<Line> out = new ArrayList<>();
     for (int i = path.size() - 1; i >= 0; i--) out.add(new Line(path.size() - i, path.get(i), BigDecimal.ZERO));

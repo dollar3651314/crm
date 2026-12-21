@@ -90,8 +90,11 @@ public class CommissionWithdrawalReview {
 
   List<Check> recompute(long ibId, List<Item> items) {
     List<Check> out = new ArrayList<>(items.size());
-    for (Item it : items) {
-      Optional<CommissionCalcService.Recomputed> r = calc.recompute(it.deal(), ibId);
+    // B214/B222：整批重算（成交副本分批读、版本和段落按键预读），不再逐笔 8～10 条 SQL；和逐笔 calc.recompute 结果相同
+    List<Optional<CommissionCalcService.Recomputed>> all = calc.recomputeAll(items.stream().map(Item::deal).toList(), ibId);
+    for (int i = 0; i < items.size(); i++) {
+      Item it = items.get(i);
+      Optional<CommissionCalcService.Recomputed> r = all.get(i);
       out.add(r.map(x -> new Check(it, x.amount(), x.planVersionId(), x.chainVersionId(), x.rate(), x.incomplete()))
           .orElseGet(() -> new Check(it, null, null, null, null, false)));
     }
