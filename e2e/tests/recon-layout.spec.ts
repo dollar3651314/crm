@@ -44,6 +44,8 @@ async function open(page: Page, lang: 'zh-CN' | 'en', theme: 'light' | 'dark' = 
   );
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: FIN }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+  // 外壳每次都取首页待办（菜单角标）：没接住会打到真后端、没登录 401、整页跳回登录（#115 CI 第一次跑就红在这；本机静态服务对接口回 200 看不出来）
+  await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 0, mine: 0 } }));
   await page.route((u) => u.pathname === '/api/admin/recon/batches', (r) => r.fulfill({ json: BATCHES }));
   await page.route((u) => u.pathname === '/api/admin/recon/diffs', (r) => r.fulfill({ json: DIFFS }));
