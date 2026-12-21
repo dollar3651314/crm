@@ -78,6 +78,11 @@ public class IbTreesImpl implements IbTrees {
   }
 
   @Override
+  public boolean lockTop(Collection<Long> topIbIds) {
+    return repo.lockTop(topIbIds);
+  }
+
+  @Override
   public Map<Long, Long> lockedParents() {
     return IbTreeRepo.lockedParents();
   }

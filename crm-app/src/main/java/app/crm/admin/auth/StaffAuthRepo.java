@@ -58,8 +58,11 @@ class StaffAuthRepo {
   /**
    * 加锁读（同一员工的登录、重置串行）。只锁员工这一行（{@code FOR UPDATE OF s}）：以前 JOIN 角色时顺带锁了他的角色行，
    * 变成"员工 → 角色"，和编辑角色的"角色 → 员工"反着，会死锁（PR #12 运维安全审查 🟡2）。全局锁顺序见 {@link StaffService} 的 lockTarget。
+   * 先只按主键锁员工行（单表、不 JOIN）再取整行：JOIN 进来的 role 是一致性读，作为事务第一句会在等锁前就定下快照，
+   * 等锁期间别人提交的改动之后的普通读都看不到（LockOrder 规则 13）；先排上队，快照就定在拿到锁之后。
    */
   Staff byIdForUpdate(long id) {
+    if (jdbc.queryForList("SELECT s.id FROM staff s WHERE s.id = ? FOR UPDATE OF s", Long.class, id).isEmpty()) return null;
     List<Staff> l = jdbc.query("SELECT " + STAFF_COLS + " FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ? FOR UPDATE OF s", StaffAuthRepo::staff, id);
     return l.isEmpty() ? null : l.get(0);
   }
@@ -414,10 +417,19 @@ class StaffAuthRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
-  /** 加锁读角色（停用、改权限点、给员工分这个角色时串行：停用时不会有人正好被分到它） */
+  /**
+   * 加锁读角色（停用、改权限点、给员工分这个角色时串行：停用时不会有人正好被分到它）。只按主键锁角色行、不带数员工的子查询：
+   * 子查询是一致性读，事务第一句带它会在等锁之前就定下快照（LockOrder 规则 13），所以这里 users 恒为 -1，要员工数在锁住之后调 {@link #roleUsers}。
+   */
   RoleFull roleForUpdate(long id) {
-    List<RoleFull> l = jdbc.query(ROLE_FULL + " WHERE r.id = ? FOR UPDATE OF r", StaffAuthRepo::roleFull, id);
+    List<RoleFull> l = jdbc.query("SELECT r.id, r.code, r.name, r.data_scope, r.builtin, r.status, r.version, -1 AS users FROM role r WHERE r.id = ? FOR UPDATE OF r",
+        StaffAuthRepo::roleFull, id);
     return l.isEmpty() ? null : l.get(0);
+  }
+
+  /** 在用这个角色的员工数（已邀请 + 在职）；停用角色时在 {@link #roleForUpdate} 锁住角色行之后调（给员工分角色也先锁角色行，数到的是最新的） */
+  int roleUsers(long id) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM staff s WHERE s.role_id = ? AND s.status IN ('INVITED', 'ACTIVE')", Integer.class, id);
   }
 
   /**

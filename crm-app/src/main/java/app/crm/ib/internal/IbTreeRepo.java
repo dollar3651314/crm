@@ -48,8 +48,17 @@ public class IbTreeRepo {
 
   /** 只锁一个顶级 IB 行（见 {@link app.crm.ib.api.IbTrees#lockTop}）：按主键 FOR UPDATE，不带 CTE（不定快照）；还是顶级返回 true */
   public boolean lockTop(long topIbId) {
-    List<Long> parent = jdbc.query("SELECT t.parent_ib_id FROM ib_node t WHERE t.id = ? FOR UPDATE OF t", (rs, i) -> rs.getObject(1, Long.class), topIbId);
-    return parent.size() == 1 && parent.get(0) == null;
+    return lockTop(List.of(topIbId));
+  }
+
+  /** 同上，一组顶级 IB：按编号从小到大、按主键 FOR UPDATE，不带 CTE；全部还在、都还是顶级返回 true */
+  public boolean lockTop(Collection<Long> topIbIds) {
+    List<Long> ids = new java.util.TreeSet<>(topIbIds).stream().toList();
+    if (ids.isEmpty()) return true;
+    String in = String.join(", ", java.util.Collections.nCopies(ids.size(), "?"));
+    List<Boolean> top = jdbc.query("SELECT t.parent_ib_id IS NULL FROM ib_node t WHERE t.id IN (" + in + ") ORDER BY t.id FOR UPDATE OF t",
+        (rs, i) -> rs.getBoolean(1), ids.toArray());
+    return top.size() == ids.size() && top.stream().allMatch(b -> b);
   }
 
   /** 同上，IB 取这张单在审登记的 IB（登记的 IB 编号登记后不变） */

@@ -150,6 +150,10 @@ final class LockOrder {
   static final String R_ENTRY = "规则 5（事务入口）：每一处加锁读都要能从事务入口（@Transactional 方法、TransactionTemplate 的 lambda）沿调用链走到、在事务里执行；"
       + "框架调起来、看不到调用链的（反射、@Async、定时任务……），在 EXTRA_ENTRIES 登记入口";
   static final String R_STALE = "规则 6（登记表有效）：SITES、EXTRA_ENTRIES、RELOCK 每一条都要用得到，层名要在全局锁顺序里";
+  static final String R_CTE_FIRST = "规则 13（快照没定时的加锁读只按键锁）：MySQL 可重复读下，事务里第一次一致性读才定快照；带 CTE（WITH）、子查询或 JOIN 别的表的加锁读，"
+      + "里面那部分（OF 没点名的表）是一致性读，语句一开始（还没等到锁）就把快照定下了，等锁期间别人提交的行之后的普通读都看不到（问题索引\"RR 快照早于加锁\"第 4 次，C165 ③ 升机器检查）。"
+      + "快照还没定的时候（事务里还没有过普通读），加锁读只能单表、按主键或唯一键锁一行 / 一组行，不带 WITH、子查询、JOIN；要用 CTE 找行的，先在它前面按主键锁住要排队的那一行"
+      + "（如 IbTrees.lockTop），再做别的读。没有豁免名单";
   static final String R_COMPILE = "规则 7（解析完整）：被检代码要能完整编译解析（类路径不全时检查会漏，宁可报错）";
   static final String R_SNAPSHOT = "规则 8（加锁后不用普通读）：MySQL 可重复读下，事务里第一次普通读就定下快照；快照定下之后才加锁的表，再用普通读读它，"
       + "读到的是快照里的旧行（不是刚锁住的最新行；契约 C-4 偶发 409 的原因）。改法：要用的字段从加锁读（FOR UPDATE）返回的那一行拿、往下传；"
@@ -628,6 +632,18 @@ final class LockOrder {
 
   private static String unquote(String n) {
     return n == null ? null : n.replace("`", "").replace("\"", "");
+  }
+
+  /**
+   * 加锁读里有没有一致性读的部分（规则 13）：WITH 开头（CTE）；不止一个 SELECT（子查询、派生表、UNION）；
+   * 或者 JOIN 了别的表（{@code FOR UPDATE OF t} 只锁 t，JOIN 进来的别的表是一致性读，同样在等锁前定快照）
+   */
+  static boolean consistentPart(String s) {
+    if (s == null) return false;
+    List<String> w = words(s);
+    if (!w.isEmpty() && w.get(0).equals("WITH")) return true;
+    if (w.contains("JOIN")) return true;
+    return w.stream().filter("SELECT"::equals).count() > 1;
   }
 
   /** 是不是查询：第一个词是 SELECT，或者 WITH 开头、里面有 SELECT */
@@ -1349,6 +1365,9 @@ final class LockOrder {
       if (!inTx) return s;
       Site site = sites.get(e);
       reached.add(e);
+      if ((s == null || (s.snap() == null && s.held().isEmpty())) && consistentPart(e.sql) && reported.add("规则13|" + e.where)) {
+        problems.add(R_CTE_FIRST + "：入口 " + entry.key + "（" + entry.where + "）里快照还没定，" + e.where + " 的加锁读带 CTE、子查询或 JOIN：" + e.sql);
+      }
       s = trackLock(e, site, s, entry);
       if (site == null || site.level() < 0) return s;
       // RELOCK（Amos 2026-12-18 第 4 批 Q1 A）：登记的加锁点再锁本事务已经锁过的那一层，不报、不改状态。

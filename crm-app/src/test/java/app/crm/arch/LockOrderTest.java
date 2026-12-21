@@ -167,7 +167,7 @@ class LockOrderTest {
   @DisplayName("规则 1 反例：同表多层——先锁员工行、后锁角色行（PR #12 第 2 次的原样）")
   void 逆序_同表多层() {
     String svc = "class Svc { Db db;\n @Transactional void entry() { staff(); role(); }\n"
-        + " void staff() { db.query(\"SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ? FOR UPDATE OF s\"); }\n"
+        + " void staff() { db.query(\"SELECT s.id FROM staff s WHERE s.id = ? FOR UPDATE OF s\"); }\n"
         + " void role() { db.query(\"SELECT r.id FROM role r WHERE r.id = ? FOR UPDATE OF r\"); }\n}\n";
     one(run(svc, new Registry(LockOrder.ORDER, Map.of("fx.Svc#staff", "员工行"), Map.of())), LockOrder.R_ORDER, "「员工行」", "「角色行」role");
   }
@@ -502,5 +502,55 @@ class LockOrderTest {
     assertThat(LockOrder.lockedTable("SELECT a.id FROM `approval` `a` WHERE a.id = ? FOR UPDATE OF a")).isEqualTo("approval");
     assertThat(LockOrder.lockedTable("SELECT id FROM customer WHERE id = ? FOR UPDATE")).as("单表裸写也认得出（裸写由 LockingReadTest 拦）").isEqualTo("customer");
     assertThat(LockOrder.lockedTable("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id FOR UPDATE")).as("多表裸写认不出").isNull();
+  }
+
+  // ------------------------------------------------------------------ 规则 13（问题索引"RR 快照早于加锁"第 4 次，C165 ③）
+
+  static final String CTE_CUSTOMER = "db.query(\"WITH RECURSIVE up (id) AS (SELECT k.customer_id FROM kyc_application k WHERE k.id = ?)"
+      + " SELECT c.id FROM up u STRAIGHT_JOIN customer c ON c.id = u.id FOR UPDATE OF c\");";
+  static final String SUB_CUSTOMER = "db.query(\"SELECT c.id, (SELECT COUNT(*) FROM kyc_application k WHERE k.customer_id = c.id) AS n FROM customer c WHERE c.id = ? FOR UPDATE OF c\");";
+  static final String JOIN_CUSTOMER = "db.query(\"SELECT c.id FROM customer c JOIN kyc_application k ON k.customer_id = c.id WHERE k.id = ? FOR UPDATE OF c\");";
+
+  @Test
+  @DisplayName("规则 13 反例：事务第一句加锁读带递归 CTE（B5-6 以前 RebateService.apply → register 锁顶级的原样）")
+  void 规则13_CTE() {
+    String svc = "class Svc { Db db;\n @Transactional void entry() {\n " + CTE_CUSTOMER + " // X\n }\n}\n";
+    one(run(svc), LockOrder.R_CTE_FIRST, at(svc, "// X"), "fx.Svc#entry", "WITH RECURSIVE");
+  }
+
+  @Test
+  @DisplayName("规则 13 反例：经两层调用、TransactionTemplate 里，第一句加锁读带子查询（RoleService 以前 roleForUpdate 数员工的原样）")
+  void 规则13_子查询() {
+    String svc = "class Svc { Db db; org.springframework.transaction.support.TransactionTemplate tx;\n"
+        + " void entry() { tx.executeWithoutResult(s -> a()); }\n void a() { b(); }\n void b() { " + SUB_CUSTOMER + " }\n}\n";
+    one(run(svc), LockOrder.R_CTE_FIRST, at(svc, "void b()"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("规则 13 反例：第一句加锁读 JOIN 别的表（OF 只点名 c，JOIN 进来的 kyc_application 是一致性读）")
+  void 规则13_JOIN() {
+    String svc = "class Svc { Db db;\n @Transactional void entry() { " + JOIN_CUSTOMER + " }\n}\n";
+    one(run(svc), LockOrder.R_CTE_FIRST, at(svc, "JOIN kyc_application"));
+  }
+
+  @Test
+  @DisplayName("规则 13 不报：先按主键锁一行（lockTop 的写法），再做带 CTE / 子查询 / JOIN 的加锁读；快照已经被普通读定下后的也不归规则 13 管（归规则 8、9）")
+  void 规则13_正例() {
+    String keyFirst = "class Svc { Db db;\n @Transactional void entry() {\n " + CUSTOMER + "\n " + CTE_CUSTOMER + "\n " + SUB_CUSTOMER + "\n " + JOIN_CUSTOMER + "\n }\n}\n";
+    assertThat(run(keyFirst).problems()).isEmpty();
+    String readFirst = "class Svc { Db db;\n @Transactional void entry() {\n db.query(\"SELECT a.id FROM approval a WHERE a.id = ?\");\n " + CTE_CUSTOMER + "\n }\n}\n";
+    assertThat(run(readFirst).problems()).isEmpty();
+    String outsideTx = "class Svc { Db db;\n @Transactional void entry() { " + CUSTOMER + " }\n void peek() { " + CTE_CUSTOMER + " }\n @Transactional void other() { " + CUSTOMER + " peek(); }\n}\n";
+    assertThat(run(outsideTx).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 13 词法：WITH 开头、多个 SELECT、JOIN 算有一致性读；单表按键（IN 列表、ORDER BY）不算")
+  void 规则13_词法() {
+    assertThat(LockOrder.consistentPart("with recursive up AS (select 1) SELECT t.id FROM ib_node t FOR UPDATE OF t")).isTrue();
+    assertThat(LockOrder.consistentPart("SELECT r.id FROM role r WHERE r.id = (SELECT 1) FOR UPDATE OF r")).isTrue();
+    assertThat(LockOrder.consistentPart("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ? FOR UPDATE OF s")).isTrue();
+    assertThat(LockOrder.consistentPart("SELECT t.parent_ib_id IS NULL FROM ib_node t WHERE t.id IN (?, ?) ORDER BY t.id FOR UPDATE OF t")).isFalse();
+    assertThat(LockOrder.consistentPart("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c")).isFalse();
   }
 }

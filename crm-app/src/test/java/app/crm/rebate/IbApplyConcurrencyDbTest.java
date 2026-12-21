@@ -245,4 +245,73 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
     // 先放进去的先排上闸门（奇数轮通过先、偶数轮更换方案先）；InnoDB 放锁的先后不保证，这里只记下两边各赢了几轮，不断言
     System.out.println("B5-6 只能一个 ④：通过先 " + approved + " 轮，更换方案先 " + changed + " 轮");
   }
+
+  @Test
+  @DisplayName("只能一个 ⑤（B5-6 补，\"RR 快照早于加锁\"第 4 次同类排查）：IB 申请（Rina 挂在 C 下，链 1+3+4+2 = 10）\"通过\"和方案\"标准 A\"调低上限到 9 同时提交，"
+      + "闸门锁住顶级 A 行放开后只一个成功（6 轮，两种先后）：通过先 → 提交方案看到 Rina 那条新的超额链，409 结构正在变化；提交先 → 通过 409 有在审的单。"
+      + "去掉 submit 第一句的 lockTop（只靠 register 里带 CTE 的锁顶级）→ 通过先的那几轮两个都成功（Rina 的链超上限却没在这张单里）")
+  void approveVsLowerCap() throws Exception {
+    int approved = 0;
+    int lowered = 0;
+    for (int round = 0; round < 6; round++) {
+      World w = new World().standard();
+      Reviewer zs = staff("销售张三");
+      Reviewer o1 = staff("运营 O1", "SP-08");
+      long rina = rina(w, zs.staffId());
+      String no = (String) apply.submit(sales(zs), req(w, rina, "2.00")).get("no");
+      claim(o1, no);
+      long id = approvalId(no);
+      List<Callable<Object>> jobs = new ArrayList<>();
+      jobs.add(() -> tx(() -> {
+        center.approve(o1, id);
+        return "approved";
+      }));
+      jobs.add(() -> rebate.submit(ctx(w.o1), w.planA, w.caps("9.00"), "降上限", List.of(w.chainC("1.00", "3.00", "5.00"), w.chainB("1.00", "8.00"))));
+      if (round % 2 == 1) java.util.Collections.reverse(jobs);
+      Gate gate = new Gate("SELECT id FROM ib_node WHERE id = ? FOR UPDATE", w.a);
+      int ok = race(gate, jobs, Set.of(ReviewScopeOps.CONFLICT, ReviewScopeOps.STRUCTURE_BUSY, ReviewScopeOps.STRUCTURE_CHANGED), true);
+      assertThat(ok).as("第 %d 轮成功几个", round + 1).isEqualTo(1);
+      boolean isIb = jdbc.queryForObject("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", Integer.class, rina) == 1;
+      boolean pendingPlan = jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE initiator_id = ? AND initiator_type = 'STAFF' AND status = 'PENDING'",
+          Integer.class, w.o1.staffId()) > 0;
+      assertThat(isIb ^ pendingPlan).as("第 %d 轮：通过和调低上限只能有一个落库（是 IB：%s，调低上限在审：%s）", round + 1, isIb, pendingPlan).isTrue();
+      if (isIb) approved++;
+      else lowered++;
+    }
+    System.out.println("B5-6 只能一个 ⑤：通过先 " + approved + " 轮，调低上限先 " + lowered + " 轮");
+    assertThat(approved).as("通过先的轮次要有（不然测不到改前的问题）").isPositive();
+  }
+
+  @Test
+  @DisplayName("只能一个 ⑥（同上）：A 子树更换方案（标准 A → 标准 B）已在审、O2 已领取；O2 \"通过\"和以 C 为链底改链路额度同时，闸门锁住顶级 A 行放开后"
+      + "只一个成功——总是\"通过\"成功（6 轮，两种先后）：改额度先 → 409 有在审的单；通过先 → 改额度看到 C 的方案已换成标准 B，409 结构正在变化。"
+      + "去掉 submitQuota 第一句的 lockTop → 通过先的那几轮改额度读的是等锁前的快照：方案还是标准 A、更换方案带的链额度还在审，"
+      + "回 409 PENDING_EXISTS\"这条链已有待复核的额度\"（其实已经通过了；B5-6 实跑的变异结果）")
+  void planChangeApproveVsQuota() throws Exception {
+    int quotaFirst = 0;
+    for (int round = 0; round < 6; round++) {
+      World w = new World().standard();
+      long planB = w.planB("12.00");
+      String no = (String) rebate.apply(ctx(w.o1), planB, w.a, "换方案",
+          List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00"))).get("approvalNo");
+      claim(w.o2, no);
+      long id = approvalId(no);
+      List<Callable<Object>> jobs = new ArrayList<>();
+      jobs.add(() -> tx(() -> {
+        center.approve(w.o2, id);
+        return "approved";
+      }));
+      jobs.add(() -> w.quotaC("1.00", "3.00", "5.00"));
+      if (round % 2 == 1) java.util.Collections.reverse(jobs);
+      Gate gate = new Gate("SELECT id FROM ib_node WHERE id = ? FOR UPDATE", w.a);
+      int ok = race(gate, jobs, Set.of(ReviewScopeOps.CONFLICT, ReviewScopeOps.STRUCTURE_BUSY), true);
+      assertThat(ok).as("第 %d 轮成功几个", round + 1).isEqualTo(1);
+      assertThat(status(no)).as("第 %d 轮：更换方案通过", round + 1).isEqualTo("APPROVED");
+      assertThat(jdbc.queryForObject("SELECT plan_id FROM ib_node WHERE id = ?", Long.class, w.c)).isEqualTo(planB);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type = 'RB_QUOTA' AND initiator_id = ? AND initiator_type = 'STAFF'", Integer.class,
+          w.o1.staffId())).as("第 %d 轮：改额度没落库", round + 1).isZero();
+      if (round % 2 == 1) quotaFirst++;
+    }
+    System.out.println("B5-6 只能一个 ⑥：改额度先放进去 " + quotaFirst + " 轮");
+  }
 }

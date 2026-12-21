@@ -41,6 +41,9 @@ public interface IbTrees {
    */
   boolean lockTop(long topIbId);
 
+  /** 同 {@link #lockTop(long)}，一组顶级 IB（按编号从小到大锁）；全部还是顶级返回 true。也要在事务的第一句调（提交方案时多条超额链的顶级） */
+  boolean lockTop(java.util.Collection<Long> topIbIds);
+
   /** 本事务里加锁读读到的"IB → 最新的上级（顶级为 null）"；没锁过返回空 */
   Map<Long, Long> lockedParents();
 
