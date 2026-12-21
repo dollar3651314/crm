@@ -166,13 +166,12 @@ public class CustomerProfileService {
     List<Object> pageArgs = new ArrayList<>(args);
     pageArgs.add(p.size() + 1);
     List<Map<String, Object>> items = jdbc.query(
-        "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.parent_ib_id, c.created_at,"
+        "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.created_at,"
             + " c.ref_source, c.kyc_verified_at, c.last_login_at, s.name AS sales_name, pc.name AS parent_ib_name, pc.customer_no AS parent_ib_no,"
             + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags,"
             + " (SELECT f.content FROM customer_follow_up f WHERE f.customer_id = c.id ORDER BY f.created_at DESC, f.id DESC LIMIT 1) AS last_fu,"
             + " (SELECT MAX(f.created_at) FROM customer_follow_up f WHERE f.customer_id = c.id) AS last_fu_at"
-            + " FROM customer c LEFT JOIN staff s ON s.id = c.sales_id LEFT JOIN ib_node pn ON pn.id = c.parent_ib_id"
-            + " LEFT JOIN customer pc ON pc.id = pn.customer_id" + where + " ORDER BY c.id DESC LIMIT ?",
+            + " FROM customer c LEFT JOIN staff s ON s.id = c.sales_id LEFT JOIN customer pc ON pc.id = c.parent_ib_id" + where + " ORDER BY c.id DESC LIMIT ?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong("id"));
@@ -182,7 +181,6 @@ public class CustomerProfileService {
           m.put("countryCode", rs.getString("country_code"));
           m.put("status", rs.getString("status"));
           m.put("salesId", rs.getObject("sales_id"));
-          m.put("parentIbId", rs.getObject("parent_ib_id"));
           m.put("tags", rs.getString("tags") == null ? List.of() : List.of(rs.getString("tags").split(",")));
           m.put("createdAt", String.valueOf(rs.getTimestamp("created_at").toLocalDateTime()));
           m.put("refSource", rs.getString("ref_source"));
@@ -251,10 +249,13 @@ public class CustomerProfileService {
     // 后台第 2 批页面：销售名、上级 IB（默认上级）的名字、这位客户自己是不是 IB（是就给 ib_node.id，档案里看名下账号、默认上级）
     c.put("salesName", c.get("salesId") == null ? null
         : jdbc.query("SELECT name FROM staff WHERE id = ?", rs -> rs.next() ? rs.getString(1) : null, c.get("salesId")));
-    // 上级 IB 显示名字 + 客户号（PR #43 审查 🟡：不再给人看 ib_node 的内部 id）
-    List<String[]> parent = c.get("parentIbId") == null ? List.of()
-        : jdbc.query("SELECT pc.name, pc.customer_no FROM ib_node n JOIN customer pc ON pc.id = n.customer_id WHERE n.id = ?",
-            (rs, i) -> new String[] {rs.getString(1), rs.getString(2)}, c.get("parentIbId"));
+    // 上级 IB 显示名字 + 客户号（PR #43 审查 🟡：不再给人看 ib_node 的内部 id）。
+    // B223：customer.parent_ib_id 存的是上级 IB 的<b>客户 id</b>，直接连 customer；以前拿它连 ib_node.id，会把 ib_node.id 碰巧相等的另一位 IB
+    // （可能在数据范围外）的姓名、客户号显示成上级。上级的客户 id 也不再回给前端（前端按 parentIbNo 判断有没有上级）。
+    Object parentCustomerId = c.remove("parentIbId");
+    List<String[]> parent = parentCustomerId == null ? List.of()
+        : jdbc.query("SELECT pc.name, pc.customer_no FROM customer pc WHERE pc.id = ?", (rs, i) -> new String[] {rs.getString(1), rs.getString(2)},
+            parentCustomerId);
     c.put("parentIbName", parent.isEmpty() ? null : parent.get(0)[0]);
     c.put("parentIbNo", parent.isEmpty() ? null : parent.get(0)[1]);
     c.put("ibId", jdbc.query("SELECT id FROM ib_node WHERE customer_id = ?", rs -> rs.next() ? rs.getLong(1) : null, id));
