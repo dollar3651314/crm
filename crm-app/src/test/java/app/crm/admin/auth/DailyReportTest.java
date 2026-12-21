@@ -265,6 +265,11 @@ class DailyReportTest extends AdminTestSupport {
     Staff owner = staff("sl", "RPT-OWNER");
     Staff other = staff("sl", "RPT-OTHER");
     LocalDate scopeDay = LocalDate.of(2026, 1, 1).plusDays(SEQ.incrementAndGet() % 300);
+    // 别的用例也会在这一天建客户（随机日撞上固定日，CI 见过一次 3 ≠ 2）：ALL 按"本用例插入前后之差"核
+    Paging.Page<DailyReportRow> before = service.daily(ctx(owner.id(), "ALL"), 10, null, null, scopeDay.toString(), scopeDay.toString());
+    long baseRegs = before.items().getFirst().registrations();
+    String d0 = before.items().getFirst().depositTotal();
+    BigDecimal baseDep = d0 == null ? BigDecimal.ZERO : new BigDecimal(d0);
     long mine = customer(scopeDay.atStartOfDay(ZoneOffset.UTC).toInstant(), null, owner.id());
     customer(scopeDay.atStartOfDay(ZoneOffset.UTC).toInstant().plusSeconds(3600), null, other.id());
     event(mine, owner.id(), scopeDay, PerfEvents.DEPOSIT, "7.00");
@@ -273,8 +278,8 @@ class DailyReportTest extends AdminTestSupport {
     assertThat(own.items().getFirst().depositTotal()).isEqualTo("7.00");
     assertThat(own.stats().get("registrations")).isEqualTo(1L);
     Paging.Page<DailyReportRow> all = service.daily(ctx(owner.id(), "ALL"), 10, null, null, scopeDay.toString(), scopeDay.toString());
-    assertThat(all.items().getFirst().registrations()).isEqualTo(2);
-    assertThat(all.items().getFirst().depositTotal()).isEqualTo("7.00");
+    assertThat(all.items().getFirst().registrations() - baseRegs).isEqualTo(2);
+    assertThat(new BigDecimal(all.items().getFirst().depositTotal()).subtract(baseDep)).isEqualByComparingTo("7.00");
   }
 
   @Test
