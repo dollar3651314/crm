@@ -204,3 +204,84 @@ test('AC-04-55（页面）：领了的"TopUP 冲正"差异 → 发起扣回调�
     customerNo: 'C8M3QZ7KD2X8', walletKind: 'MAIN', direction: 'SUBTRACT', amount: 100, source: 'CLAWBACK', reconDiffId: 22, reason: 'TopUP 冲正扣回',
   });
 });
+
+// #115 审查 🔴1（W⑬-1 第 3 步）：对账批次卡 → 点"看这一批的差异"按对账日 + 对账方筛；失败的批次写失败原因；窄屏差异一条一张卡片
+const BATCHES = '/api/admin/recon/batches?size=10';
+const B_DONE = {
+  serverDay: '2026-12-08', party: 'MT5', status: 'DONE', matchCount: 3, diffCount: 2, coverageDone: 5, coverageTotal: null, attempt: 1,
+  startedAt: '2026-12-08T22:21:05', endedAt: '2026-12-08T22:21:09', error: null, unhandled: 2,
+};
+const B_FAIL = { ...B_DONE, serverDay: '2026-12-09', status: 'FAILED', matchCount: 0, diffCount: 0, endedAt: '2026-12-09T22:21:09', error: '整天补拉还没完成', unhandled: 0, attempt: 2 };
+const batchPage = (items: object[]) => json({ items, total: items.length, size: 10, next: null, stats: {} });
+
+test('W⑬-1 第 3 步：对账批次卡写"一致 3 条、差异 2 条"、未处理条数、对完时刻；失败的写原因；点"看这一批的差异"→ 差异按 day + party 筛，"看全部差异"回全部', async () => {
+  const user = userEvent.setup();
+  const DRILL = '/api/admin/recon/diffs?size=20&day=2026-12-08&party=MT5';
+  const api = loggedIn({
+    [URL]: () => page([ACK, OLD]),
+    [BATCHES]: () => batchPage([B_FAIL, B_DONE]),
+    [DRILL]: () => page([ACK]),
+  }, FIN);
+  renderAt('/funds/recon');
+  const cards = await screen.findAllByTestId('recon-batch', {}, LONG);
+  expect(cards).toHaveLength(2);
+  expect(within(cards[0]).getByText('MT5 · 2026-12-09')).toBeInTheDocument();
+  expect(within(cards[0]).getByText('对账失败')).toBeInTheDocument();
+  expect(within(cards[0]).getByText('失败原因：整天补拉还没完成')).toBeInTheDocument();
+  expect(within(cards[0]).getByText(/第 2 次/)).toBeInTheDocument();
+  expect(within(cards[1]).getByText('已对完')).toBeInTheDocument();
+  expect(within(cards[1]).getByText('一致 3 条、差异 2 条')).toBeInTheDocument();
+  expect(within(cards[1]).getByText('还没处理完 2 条')).toBeInTheDocument();
+  expect(within(cards[1]).queryByText(/失败原因/)).toBeNull();
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  await user.click(within(cards[1]).getByRole('button', { name: '看这一批的差异' }));
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === DRILL)).toBe(true), LONG);
+  await waitFor(() => expect(screen.queryByText('777001')).toBeNull(), LONG);
+  expect(screen.getByText('900011')).toBeInTheDocument();
+  expect(screen.getByTestId('recon-batch-filter')).toHaveTextContent('对账日 2026-12-08 · MT5');
+  expect(cards[1]).toHaveAttribute('aria-current', 'true');
+  const before = api.mock.calls.filter(([u]) => u === URL).length;
+  await user.click(within(screen.getByTestId('recon-batch-filter')).getByRole('button', { name: '看全部差异' }));
+  await waitFor(() => expect(api.mock.calls.filter(([u]) => u === URL).length).toBeGreaterThan(before), LONG);
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('recon-batch-filter')).toBeNull();
+});
+
+test('只看自己客户的人：批次卡不写一致 / 差异条数（后端给空），只写未处理；英文界面', async () => {
+  await i18n.changeLanguage('en');
+  loggedIn({ [URL]: () => page([ACK]), [BATCHES]: () => batchPage([{ ...B_DONE, matchCount: null, diffCount: null, unhandled: 1 }]) }, VIEWER);
+  renderAt('/funds/recon');
+  const card = await screen.findByTestId('recon-batch', {}, LONG);
+  expect(within(card).getByText('Done')).toBeInTheDocument();
+  expect(within(card).getByText('1 not handled yet')).toBeInTheDocument();
+  expect(within(card).queryByText(/matched/)).toBeNull();
+});
+
+test('批次接口出错：批次区显示错误，差异列表照常', async () => {
+  loggedIn({ [URL]: () => page([ACK]), [BATCHES]: () => json({ code: 'INTERNAL', message: 'x', traceId: 't' }, 500) }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryAllByTestId('recon-batch')).toHaveLength(0);
+  expect(screen.getByRole('region', { name: '对账批次' }).querySelector('.ant-alert-error')).not.toBeNull();
+});
+
+test('窄屏（≤ 860px）：差异一条一张卡片（不是横滑表格），超 24 小时的卡片标红，按钮照后端 actions', async () => {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    loggedIn({ [URL]: () => page([ACK, OLD]), [BATCHES]: () => batchPage([B_DONE]) }, FIN);
+    renderAt('/funds/recon');
+    const cards = await screen.findAllByTestId('recon-diff-card', {}, LONG);
+    expect(cards).toHaveLength(2);
+    expect(document.querySelector('.ant-table')).toBeNull();
+    expect(cards[1]).toHaveClass('row-danger');
+    expect(cards[0]).not.toHaveClass('row-danger');
+    expect(within(cards[0]).getByText('单号 / 成交号：900011')).toBeInTheDocument();
+    expect(within(cards[0]).getByRole('button', { name: '领取' })).toBeInTheDocument();
+  } finally {
+    window.matchMedia = orig;
+  }
+});
