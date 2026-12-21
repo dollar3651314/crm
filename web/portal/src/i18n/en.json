@@ -18,7 +18,9 @@
     "tabLabel": "Bottom menu",
     "withdraw": "Withdraw",
     "commission": "Commission",
-    "invite": "Invite sub-IBs"
+    "invite": "Invite sub-IBs",
+    "ibClients": "My clients",
+    "ibRates": "My rates"
   },
   "commission": {
     "title": "Commission",
@@ -551,6 +553,39 @@
       "REJECTED": "Rejected"
     },
     "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."
+  },
+  "ibPortal": {
+    "notIb": "This page is for IBs only.",
+    "clientsTitle": "My clients",
+    "clientsSub": "By trading account; commission follows each account's upline.",
+    "clientsEmpty": "No clients yet. Clients who sign up with your link appear here.",
+    "clientsNote": "New accounts follow the client's upline at the time; accounts moved by our team are marked \"Moved to you\".",
+    "stats": "Accounts {{accounts}} · Direct {{direct}} · Via sub-IBs {{viaSub}}",
+    "account": "Account",
+    "noAccount": "No account yet",
+    "client": "Client",
+    "email": "Email",
+    "kyc": "Verification",
+    "kycs": {
+      "VERIFIED": "Verified",
+      "NOT_VERIFIED": "Not verified"
+    },
+    "type": "Account type",
+    "source": "Source",
+    "sources": {
+      "DIRECT": "Direct",
+      "MOVED": "Moved to you",
+      "SUB": "Via {{via}}"
+    },
+    "openedAt": "Opened",
+    "ratesTitle": "My rates",
+    "ratesSub": "Only your own rate per lot (USD) is shown, not your upline's or sub-IBs'.",
+    "version": "{{plan}} · version {{v}} · effective {{from}} (server time)",
+    "product": "Product",
+    "direct": "Direct clients",
+    "via": "Via {{via}}",
+    "notSet": "Not set · recorded as 0",
+    "ratesEmpty": "No rates set yet"
   },
   "invite": {
     "title": "Invite sub-IBs",
