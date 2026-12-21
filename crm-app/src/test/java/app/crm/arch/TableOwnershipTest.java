@@ -74,7 +74,7 @@ class TableOwnershipTest {
       Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"),
       // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
       // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
-      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"),
+      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"), Map.entry("perf_daily", "sales"),
       // 第 3 批 B3-4 登记（V25）：对账差异归 recon（1.4"recon 管对账批次、差异、调账"、7.3 / 7.4）。补漏扫描、冲正回调在 payment，
       // 写差异经 recon.api.ReconDiffs，不加 payment → recon_diff 例外；标已冲正经 FundTxService.markReversed、清 FTD 经 Customers.clearFirstDeposit
       Map.entry("recon_diff", "recon"),
@@ -87,7 +87,7 @@ class TableOwnershipTest {
       // 在审登记、IB 上级段归 ib）
       Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
       Map.entry("chain_quota_version", "rebate"), Map.entry("chain_quota_member", "rebate"), Map.entry("chain_quota", "rebate"),
-      Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"), Map.entry("ib_application", "ib"),
+      Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"), Map.entry("ib_application", "ib"), Map.entry("ib_move_order", "ib"),
       // 第 5 批 B5-2（V38；归属照任务书（二）第二节）：成交副本、游标、任务租约、明细、统计、日闸归 rebate；账号归属段归 ib（Q3 A，开户、改归属单经
       // ib.api.AccountAttrs 写，ib_account_owner 停写）；组变更段归 mtsync（本块只在迁移里回填第一段，新写入在 B5-5）
       Map.entry("deal_copy", "rebate"), Map.entry("deal_calc", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("job_lease", "rebate"), Map.entry("commission_item", "rebate"),
