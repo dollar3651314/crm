@@ -183,10 +183,11 @@ class AdjustmentDbTest {
     assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("PENDING");
   }
 
-  private long diff(long customerId, String amount) {
-    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status,"
-        + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)",
-        "b43-" + UUID.randomUUID(), customerId, new BigDecimal(amount), new BigDecimal(amount));
+  /** 一条差异，已由 {@code claimer} 领取（第 6 批 B6-3 起只有领取人能从差异发起扣回） */
+  private long diff(long customerId, String amount, Reviewer claimer) {
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
+        + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)",
+        "b43-" + UUID.randomUUID(), customerId, new BigDecimal(amount), new BigDecimal(amount), claimer.staffId());
     return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
   }
 
@@ -196,7 +197,7 @@ class AdjustmentDbTest {
     long c = customer("30.00");
     Reviewer f1 = staff("财务 F1", "ZJ-08");
     Reviewer f2 = staff("财务 F2", "ZJ-08");
-    long d = diff(c, "100.00");
+    long d = diff(c, "100.00", f1);
     long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "100.00", AdjustmentOps.CLAWBACK, d, "出金已退回钱包后 TopUP 又付了");
     assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).isEqualTo("WAITING_ADJUSTMENT");
     long aid = approvalId(id);
@@ -240,7 +241,7 @@ class AdjustmentDbTest {
     tx(() -> { wallet.freeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
     Reviewer f1 = staff("财务 F1", "ZJ-08");
     Reviewer f2 = staff("财务 F2", "ZJ-08");
-    long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "100.00", AdjustmentOps.CLAWBACK, diff(c, "100.00"), "扣回");
+    long id = create(ctx(f1), c, AdjustmentOps.SUBTRACT, "100.00", AdjustmentOps.CLAWBACK, diff(c, "100.00", f1), "扣回");
     long aid = approvalId(id);
     tx(() -> { center.claim(f2, aid); center.approve(f2, aid); return null; });
     WalletOps.State s = wallet.read(c, Wallets.MAIN);

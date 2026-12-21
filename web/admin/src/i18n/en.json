@@ -286,7 +286,17 @@
     "SAME_PARENT": "The new upline is the same as the current one",
     "TOO_DEEP": "The move would exceed 5 levels",
     "CHAIN_MISSING": "Every affected chain needs its quota refilled",
-    "PARENT_NO_PLAN": "The new upline has no rebate plan; apply one to its top IB first"
+    "PARENT_NO_PLAN": "The new upline has no rebate plan; apply one to its top IB first",
+    "DIFF_STATE": "Claim this diff first; only an in-progress diff claimed by you can start an adjustment",
+    "DIFF_WALLET": "Deleted-deal / changed-volume diffs can only claw back the IB's commission wallet",
+    "DIFF_NO_AMOUNT": "This diff has no commission lines and involves no money; close it after review",
+    "DIFF_METHOD": "This type of diff can't be handled this way",
+    "DIFF_NOT_MINE": "This diff isn't claimed by you (or was released / handled); please refresh",
+    "DIFF_NOT_OPEN": "This diff was already claimed by someone else or handled; please refresh",
+    "RECON_DIFF_NOT_FOUND": "Reconciliation diff not found",
+    "BAD_DAY": "Invalid date (yyyy-MM-dd)",
+    "DIFF_NO_IB": "This is a whole-deal row (no commission lines): there is no clawback target and the trader is never debited; close it after review",
+    "DIFF_AMOUNT": "Wrong clawback amount (deleted deal: exactly this IB's commission on the deal; changed volume: at most {{max}})"
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",
@@ -729,6 +739,7 @@
     "rbCell": "Plan {{plan}} added cells {{cells}}; {{chains}} chains not filled",
     "lateDeals": "{{count}} late deal(s) recorded in the settlement for {{day}}",
     "settleStuck": "[High] {{count}} IB(s) still have unsettled commission for {{day}}; the day stays open and is retried every minute. Please investigate",
+    "rcWait": "Reconciliation diff {{ref}} has waited for adjustment approval for more than 3 days; please follow up",
     "unknown": "Notification {{event}} {{no}}",
     "empty": "No notifications yet.",
     "emptyD": "You will see one here when an approval you started is approved or rejected.",
@@ -1946,5 +1957,86 @@
     },
     "initiator": "Initiator",
     "noOrders": "No parent changes yet"
+  },
+  "recon": {
+    "title": "Reconciliation diffs",
+    "back": "← Back to Funds",
+    "noPerm": "You don't have permission to view reconciliation diffs (ZJ-09)",
+    "entry": "Reconciliation diffs",
+    "stats": {
+      "diffs": "Diffs",
+      "open": "Open",
+      "overdue": "Over 24 h",
+      "waitOver3d": "Waiting > 3 days",
+      "waiting": "Waiting for adjustment",
+      "done": "Done"
+    },
+    "status": {
+      "OPEN": "Open",
+      "PROCESSING": "In progress",
+      "WAITING_ADJUSTMENT": "In progress · waiting for adjustment approval",
+      "DONE": "Done"
+    },
+    "party": {
+      "MT5": "MT5",
+      "TOPUP": "TopUP"
+    },
+    "type": {
+      "MT5_NON_CRM_BALANCE": "MT5 back-office balance (comment not CRM#)",
+      "MT5_MISSING": "In CRM, missing in MT5",
+      "CRM_NOT_DONE": "In MT5, not completed in CRM",
+      "AMOUNT_MISMATCH": "Amount mismatch",
+      "DEAL_MISSING": "Deal deleted (commission paid)",
+      "VOLUME_MISMATCH": "Volume changed (commission paid)",
+      "UNKNOWN_LOGIN": "Unknown MT5 login",
+      "TOPUP_MISSING": "In TopUP, missing in CRM",
+      "TOPUP_REVERSED": "TopUP reversal"
+    },
+    "overdueTag": "Over 24 h",
+    "waitOver3dTag": "Waiting > 3 days",
+    "foundAt": "Found at",
+    "serverDay": "Recon day",
+    "typeLabel": "Diff type",
+    "partyLabel": "Party",
+    "refNo": "Ref / deal",
+    "crmAmount": "CRM amount",
+    "partyAmount": "Party amount",
+    "claimedBy": "Claimed by",
+    "me": "Me",
+    "from": "From (server day)",
+    "to": "To (server day)",
+    "q": "Ref / deal / customer no.",
+    "defaultRange": "Without dates, diffs found in the last 30 days are shown; the stats cards ignore the status filter.",
+    "colon": ": ",
+    "emptyList": "No matching diffs",
+    "batch": {
+      "title": "Reconciliation batches",
+      "empty": "No batches yet (one appears after step 3 of the nightly chain finishes a day)",
+      "status": {
+        "RUNNING": "Running",
+        "DONE": "Done",
+        "FAILED": "Failed"
+      },
+      "counts": "{{match}} matched, {{diff}} differences",
+      "unhandled": "{{n}} not handled yet",
+      "endedAt": "Finished {{at}}",
+      "startedAt": "Started {{at}}",
+      "attempt": "attempt {{n}}",
+      "error": "Reason: {{msg}}",
+      "rerunHint": "After the fix, ask ops to rerun: crm nightly rerun {{day}} --from 3",
+      "view": "View this batch's diffs",
+      "filter": "Recon day {{day}} · {{party}}",
+      "clear": "Show all diffs"
+    },
+    "claim": "Claim",
+    "release": "Release",
+    "acknowledge": "Acknowledge MT5 back-office balance",
+    "close": "Close after review",
+    "clawback": "Claw back by adjustment",
+    "ackWarn": "Confirm that {{amount}} (deal {{ref}}) was changed in the MT5 back office: an \"MT5 back-office balance\" funding order is recorded, the customer's wallet is not touched, and the diff is marked done.",
+    "closeWarn": "Close after review: no money moves; the reason goes into the audit log.",
+    "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
+    "clawAmountRange": "Clawback must be greater than 0 and at most {{max}} (the commission this IB earned on the deal)",
+    "clawVolumeHint": "Volume changed from {{crm}} to {{party}} (raw): this IB earned {{paid}} on the original volume (full commission, not the difference). Prefilled {{suggested}} pro rata by volume; please check before submitting. It cannot exceed {{paid}}."
   }
 }

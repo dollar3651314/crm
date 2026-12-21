@@ -1,0 +1,239 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
+import { Providers } from '../Providers';
+import i18n from '../i18n';
+import { bodyOf, json, loggedIn } from '../testsupport/api';
+import { LONG } from '../testsupport/user';
+import { App } from '../App';
+
+// 第 6 批 B6-3 资金管理 › 对账差异：统计卡、标红、每行按后端给的 actions 显示按钮、领取 / 认领 / 扣回调账发的请求。
+// 并发领取、30 分钟放回、数据范围、越权审计、真金额在后端 ReconDiffPageTest。
+vi.setConfig({ testTimeout: 20_000 });
+
+const FIN = { staffId: 7, name: '财务F1', superAdmin: false, testAdmin: false, perms: ['ZJ-01', 'ZJ-09', 'ZJ-06'] };
+const VIEWER = { ...FIN, perms: ['ZJ-01', 'ZJ-09'] };
+const URL = '/api/admin/recon/diffs?size=20';
+const STATS = { diffs: 3, open: 1, overdue: 1, waitOver3d: 0, waiting: 0, done: 1 };
+const BASE = {
+  serverDay: '2026-12-08', party: 'MT5', customerName: '张三', detail: null, claimedAt: null, adjustmentFundTxId: null,
+  handleMethod: null, handleReason: null, handledAt: null, waitOver3d: false,
+};
+const ACK = {
+  ...BASE, id: 11, type: 'MT5_NON_CRM_BALANCE', refNo: '900011', customerNo: 'C8M3QZ7KD2X6', crmAmount: null, partyAmount: '50.00',
+  status: 'OPEN', foundAt: '2026-12-09T07:00:00', claimedBy: null, claimedByMe: false, overdue: false, actions: ['claim'],
+};
+const OLD = {
+  ...BASE, id: 12, type: 'UNKNOWN_LOGIN', refNo: '777001', customerNo: null, customerName: null, crmAmount: null, partyAmount: null,
+  status: 'OPEN', foundAt: '2026-12-08T07:00:00', claimedBy: null, claimedByMe: false, overdue: true, actions: ['claim'],
+};
+const CLAW = {
+  ...BASE, id: 13, type: 'DEAL_MISSING', refNo: '880013:42', customerNo: 'C8M3QZ7KD2X7', customerName: 'IB 丙', crmAmount: 6, partyAmount: null,
+  status: 'PROCESSING', foundAt: '2026-12-09T06:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'clawback'],
+  clawback: { max: 6, suggested: 6, exact: true },
+};
+const VOL = {
+  ...CLAW, id: 14, type: 'VOLUME_MISMATCH', refNo: '880014:42', crmAmount: '3.00', crmVolumeRaw: 30000, partyVolumeRaw: 10000,
+  clawback: { max: '3.00', suggested: '2.00', exact: false },
+};
+const page = (items: object[], stats: object = STATS) => json({ items, total: items.length, size: 20, next: null, stats });
+
+beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+afterEach(() => vi.unstubAllGlobals());
+
+const renderAt = (path: string) => render(<MemoryRouter initialEntries={[path]}><Providers><App /></Providers></MemoryRouter>);
+
+test('AC-13-01（页面）：财务领取 MT5 后台改余额的差异 → 认领（原因 + 二次确认）→ 发领取、认领请求，列表刷新成已处理', async () => {
+  const user = userEvent.setup();
+  let rows: object[] = [ACK];
+  const api = loggedIn({
+    [URL]: () => page(rows),
+    '/api/admin/recon/diffs/11/claim': () => { rows = [{ ...ACK, status: 'PROCESSING', claimedBy: '财务F1', claimedByMe: true, actions: ['release', 'acknowledge'] }]; return json({ id: 11, status: 'PROCESSING' }); },
+    '/api/admin/recon/diffs/11/acknowledge': () => { rows = [{ ...ACK, status: 'DONE', claimedBy: '财务F1', claimedByMe: true, actions: [] }]; return json({ id: 11, status: 'DONE' }); },
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByRole('heading', { level: 1, name: '对账差异' }, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('MT5 · MT5 后台改余额（备注不是 CRM#）')).toBeInTheDocument();
+  expect(screen.getByText('50.00')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '领取' }));
+  await waitFor(() => expect(api.mock.calls.filter(([u]) => u === '/api/admin/recon/diffs/11/claim')).toHaveLength(1), LONG);
+  await user.click(await screen.findByRole('button', { name: '认领 MT5 后台改余额' }, LONG));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/确认这笔 50.00（成交 900011）是 MT5 后台改的余额/)).toBeInTheDocument();
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '运营在 MT5 后台补的赠金');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/recon/diffs/11/acknowledge')).toEqual([{ reason: '运营在 MT5 后台补的赠金' }]), LONG);
+  expect(await screen.findByText('已处理', { selector: '.ant-tag' }, LONG)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '领取' })).toBeNull();
+});
+
+test('AC-13-52（页面）：超过 24 小时的整行标红、带"超 24 小时"标签；统计卡"超 24 小时"= 1，没超的不红', async () => {
+  loggedIn({ [URL]: () => page([ACK, OLD]) }, FIN);
+  renderAt('/funds/recon');
+  const old = (await screen.findByText('777001', {}, LONG)).closest('tr')!;
+  expect(old).toHaveClass('row-danger');
+  expect(within(old).getByText('超 24 小时')).toBeInTheDocument();
+  const young = screen.getByText('900011').closest('tr')!;
+  expect(young).not.toHaveClass('row-danger');
+  const stats = screen.getByTestId('recon-stats');
+  const card = within(stats).getByText('超 24 小时').closest('.kpi')!;
+  expect(card).toHaveTextContent('1');
+  expect(within(stats).getByText('待处理').closest('.kpi')).toHaveTextContent('1');
+  expect(within(stats).getByText('差异').closest('.kpi')).toHaveTextContent('3');
+});
+
+test('AC-38-17（页面）：领了的"成交被删"差异 → 发起扣回调账：佣金钱包、扣减、来源扣回、带差异编号，金额是差异上的 6.00（不能改）', async () => {
+  const user = userEvent.setup();
+  const api = loggedIn({
+    [URL]: () => page([CLAW]),
+    '/api/admin/funds/adjustments': () => json({ id: 1, txNo: 'ADJ-1' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('880013:42', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('我')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '发起扣回调账' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/从客户 C8M3QZ7KD2X7 的佣金钱包扣回 6.00/)).toBeInTheDocument();
+  expect(within(dialog).getByLabelText('金额')).toBeDisabled();
+  await user.type(within(dialog).getByPlaceholderText('调账原因'), '成交被删，扣回佣金');
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
+    customerNo: 'C8M3QZ7KD2X7', walletKind: 'COMMISSION', direction: 'SUBTRACT', amount: 6, source: 'CLAWBACK', reconDiffId: 13, reason: '成交被删，扣回佣金',
+  });
+});
+
+test('成交量变了：预填按比例的 2.00（可改、不能超过这个 IB 拿的 3.00），提示 crmAmount 是整笔佣金不是差额', async () => {
+  const user = userEvent.setup();
+  const api = loggedIn({
+    [URL]: () => page([VOL]),
+    '/api/admin/funds/adjustments': () => json({ id: 2, txNo: 'ADJ-2' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('880014:42', {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '发起扣回调账' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/成交量从 30000 变成 10000（原值）：这个 IB 按原成交量拿了 3.00（整笔佣金，不是差额）/)).toBeInTheDocument();
+  const amount = within(dialog).getByLabelText('金额');
+  expect(amount).not.toBeDisabled();
+  expect(amount).toHaveValue('2.00');
+  await user.clear(amount);
+  await user.type(amount, '3.5');
+  await user.type(within(dialog).getByPlaceholderText('调账原因'), '成交量变小');
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  // 超过上限的输入框收到 3.00（后端另有 DIFF_AMOUNT 把关）
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toMatchObject({ amount: 3, walletKind: 'COMMISSION', reconDiffId: 14, source: 'CLAWBACK' });
+});
+
+test('只有 ZJ-09 没有 ZJ-06：看得到列表，没有领取、放回、处理按钮；资金管理页有入口', async () => {
+  loggedIn({
+    [URL]: () => page([ACK, CLAW]),
+    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+  }, VIEWER);
+  renderAt('/funds');
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('link', { name: '对账差异 →' }, LONG));
+  expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '领取' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '发起扣回调账' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '放回' })).toBeNull();
+});
+
+test('筛选：状态、对方、类型、日期、搜索都发给后端；英文界面', async () => {
+  await i18n.changeLanguage('en');
+  const user = userEvent.setup();
+  const api = loggedIn({
+    [URL]: () => page([ACK]),
+    '/api/admin/recon/diffs?size=20&q=900011': () => page([ACK]),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Reconciliation diffs' }, LONG)).toBeInTheDocument();
+  expect(await screen.findByText('MT5 · MT5 back-office balance (comment not CRM#)', {}, LONG)).toBeInTheDocument();
+  await user.type(screen.getByPlaceholderText('Ref / deal / customer no.'), '900011{enter}');
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/admin/recon/diffs?size=20&q=900011')).toBe(true), LONG);
+});
+
+// #115 审查 🔴1（W⑬-1 第 3 步）：对账批次卡 → 点"看这一批的差异"按对账日 + 对账方筛；失败的批次写失败原因；窄屏差异一条一张卡片
+const BATCHES = '/api/admin/recon/batches?size=10';
+const B_DONE = {
+  serverDay: '2026-12-08', party: 'MT5', status: 'DONE', matchCount: 3, diffCount: 2, coverageDone: 5, coverageTotal: null, attempt: 1,
+  startedAt: '2026-12-08T22:21:05', endedAt: '2026-12-08T22:21:09', error: null, unhandled: 2,
+};
+const B_FAIL = { ...B_DONE, serverDay: '2026-12-09', status: 'FAILED', matchCount: 0, diffCount: 0, endedAt: '2026-12-09T22:21:09', error: '整天补拉还没完成', unhandled: 0, attempt: 2 };
+const batchPage = (items: object[]) => json({ items, total: items.length, size: 10, next: null, stats: {} });
+
+test('W⑬-1 第 3 步：对账批次卡写"一致 3 条、差异 2 条"、未处理条数、对完时刻；失败的写原因；点"看这一批的差异"→ 差异按 day + party 筛，"看全部差异"回全部', async () => {
+  const user = userEvent.setup();
+  const DRILL = '/api/admin/recon/diffs?size=20&day=2026-12-08&party=MT5';
+  const api = loggedIn({
+    [URL]: () => page([ACK, OLD]),
+    [BATCHES]: () => batchPage([B_FAIL, B_DONE]),
+    [DRILL]: () => page([ACK]),
+  }, FIN);
+  renderAt('/funds/recon');
+  const cards = await screen.findAllByTestId('recon-batch', {}, LONG);
+  expect(cards).toHaveLength(2);
+  expect(within(cards[0]).getByText('MT5 · 2026-12-09')).toBeInTheDocument();
+  expect(within(cards[0]).getByText('对账失败')).toBeInTheDocument();
+  expect(within(cards[0]).getByText('失败原因：整天补拉还没完成')).toBeInTheDocument();
+  expect(within(cards[0]).getByText(/第 2 次/)).toBeInTheDocument();
+  expect(within(cards[1]).getByText('已对完')).toBeInTheDocument();
+  expect(within(cards[1]).getByText('一致 3 条、差异 2 条')).toBeInTheDocument();
+  expect(within(cards[1]).getByText('还没处理完 2 条')).toBeInTheDocument();
+  expect(within(cards[1]).queryByText(/失败原因/)).toBeNull();
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  await user.click(within(cards[1]).getByRole('button', { name: '看这一批的差异' }));
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === DRILL)).toBe(true), LONG);
+  await waitFor(() => expect(screen.queryByText('777001')).toBeNull(), LONG);
+  expect(screen.getByText('900011')).toBeInTheDocument();
+  expect(screen.getByTestId('recon-batch-filter')).toHaveTextContent('对账日 2026-12-08 · MT5');
+  expect(cards[1]).toHaveAttribute('aria-current', 'true');
+  const before = api.mock.calls.filter(([u]) => u === URL).length;
+  await user.click(within(screen.getByTestId('recon-batch-filter')).getByRole('button', { name: '看全部差异' }));
+  await waitFor(() => expect(api.mock.calls.filter(([u]) => u === URL).length).toBeGreaterThan(before), LONG);
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByTestId('recon-batch-filter')).toBeNull();
+});
+
+test('只看自己客户的人：批次卡不写一致 / 差异条数（后端给空），只写未处理；英文界面', async () => {
+  await i18n.changeLanguage('en');
+  loggedIn({ [URL]: () => page([ACK]), [BATCHES]: () => batchPage([{ ...B_DONE, matchCount: null, diffCount: null, unhandled: 1 }]) }, VIEWER);
+  renderAt('/funds/recon');
+  const card = await screen.findByTestId('recon-batch', {}, LONG);
+  expect(within(card).getByText('Done')).toBeInTheDocument();
+  expect(within(card).getByText('1 not handled yet')).toBeInTheDocument();
+  expect(within(card).queryByText(/matched/)).toBeNull();
+});
+
+test('批次接口出错：批次区显示错误，差异列表照常', async () => {
+  loggedIn({ [URL]: () => page([ACK]), [BATCHES]: () => json({ code: 'INTERNAL', message: 'x', traceId: 't' }, 500) }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryAllByTestId('recon-batch')).toHaveLength(0);
+  expect(screen.getByRole('region', { name: '对账批次' }).querySelector('.ant-alert-error')).not.toBeNull();
+});
+
+test('窄屏（≤ 860px）：差异一条一张卡片（不是横滑表格），超 24 小时的卡片标红，按钮照后端 actions', async () => {
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    loggedIn({ [URL]: () => page([ACK, OLD]), [BATCHES]: () => batchPage([B_DONE]) }, FIN);
+    renderAt('/funds/recon');
+    const cards = await screen.findAllByTestId('recon-diff-card', {}, LONG);
+    expect(cards).toHaveLength(2);
+    expect(document.querySelector('.ant-table')).toBeNull();
+    expect(cards[1]).toHaveClass('row-danger');
+    expect(cards[0]).not.toHaveClass('row-danger');
+    expect(within(cards[0]).getByText('单号 / 成交号：900011')).toBeInTheDocument();
+    expect(within(cards[0]).getByRole('button', { name: '领取' })).toBeInTheDocument();
+  } finally {
+    window.matchMedia = orig;
+  }
+});

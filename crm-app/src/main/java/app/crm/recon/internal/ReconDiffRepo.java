@@ -45,21 +45,42 @@ class ReconDiffRepo implements ReconDiffs {
   }
 
   @Override
-  public boolean beginAdjustment(long diffId, long customerId, long fundTxId) {
-    return jdbc.update("UPDATE recon_diff SET status=?, adjustment_fund_tx_id=?"
-        + " WHERE id=? AND customer_id=? AND status IN ('OPEN','PROCESSING')",
-        WAITING_ADJUSTMENT, fundTxId, diffId, customerId) > 0;
+  public Diff find(long diffId) {
+    var rows = jdbc.query("SELECT id, party, diff_type, ref_no, customer_id, crm_amount, status, claimed_by, ib_id, crm_volume_raw, party_volume_raw"
+        + " FROM recon_diff WHERE id=?",
+        (rs, i) -> new Diff(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getBigDecimal(6),
+            rs.getString(7), rs.getObject(8, Long.class), rs.getObject(9, Long.class), rs.getObject(10, Long.class), rs.getObject(11, Long.class)), diffId);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  @Override
+  public boolean beginAdjustment(long diffId, long customerId, long staffId) {
+    return jdbc.update("UPDATE recon_diff SET status=?, wait_since_utc=?, reminded_day=NULL"
+        + " WHERE id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL"
+        // 佣金类只认按 IB 拆的（扣回对象 ib_id，整笔一条为空不能扣）；客户核对在事务外按 ib_id 找 IB 的客户做（ib_id 写入后不变）。别的类型按差异上的客户
+        + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))",
+        WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
+        customerId) > 0;
+  }
+
+  @Override
+  public void attachAdjustment(long diffId, long fundTxId) {
+    int n = jdbc.update("UPDATE recon_diff SET adjustment_fund_tx_id=? WHERE id=? AND status=? AND adjustment_fund_tx_id IS NULL",
+        fundTxId, diffId, WAITING_ADJUSTMENT);
+    if (n != 1) throw new IllegalStateException("差异 " + diffId + " 不在等调账、或已经挂了别的调账单");
   }
 
   @Override
   public void finishAdjustment(long diffId, long fundTxId) {
-    jdbc.update("UPDATE recon_diff SET status=? WHERE id=? AND adjustment_fund_tx_id=? AND status=?",
-        DONE, diffId, fundTxId, WAITING_ADJUSTMENT);
+    jdbc.update("UPDATE recon_diff SET status=?, handled_by=claimed_by, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?"
+        + " WHERE id=? AND adjustment_fund_tx_id=? AND status=?",
+        DONE, ClockConfig.utc(clock), METHOD_CLAWBACK, fundTxId, diffId, fundTxId, WAITING_ADJUSTMENT);
   }
 
   @Override
   public void reopenAdjustment(long fundTxId) {
-    jdbc.update("UPDATE recon_diff SET status=?, adjustment_fund_tx_id=NULL WHERE adjustment_fund_tx_id=? AND status=?",
+    jdbc.update("UPDATE recon_diff SET status=?, adjustment_fund_tx_id=NULL, claimed_by=NULL, claimed_at_utc=NULL, wait_since_utc=NULL,"
+        + " reminded_day=NULL WHERE adjustment_fund_tx_id=? AND status=?",
         OPEN, fundTxId, WAITING_ADJUSTMENT);
   }
 

@@ -93,7 +93,11 @@
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
     "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" },
     "加限制": { "zh": "加客户限制（★）", "en": "★ Add customer restriction" },
-    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" }
+    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" },
+    "领取对账差异": { "zh": "领取对账差异", "en": "Claim reconciliation diff" },
+    "放回对账差异": { "zh": "放回对账差异", "en": "Release reconciliation diff" },
+    "认领对账差异": { "zh": "认领对账差异（MT5 后台改余额）", "en": "Acknowledge reconciliation diff (MT5 back-office balance)" },
+    "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
@@ -124,7 +128,8 @@
     "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" },
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
     "fund_tx": { "zh": "资金单", "en": "Funding order" },
-    "restriction": { "zh": "客户限制", "en": "Customer restriction" }
+    "restriction": { "zh": "客户限制", "en": "Customer restriction" },
+    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
