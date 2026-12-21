@@ -282,13 +282,30 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     long b = adjustments.create(c1, no, "COMMISSION", "SUBTRACT", new BigDecimal("3.00"), "CLAWBACK", diff, "多发佣金扣回");
     approveAdjustment(z2, b);
     assertThat(wallet(w.cCust)).as("扣到可提 0，剩下记欠款，冻结不动").containsExactly(new BigDecimal("5.00"), new BigDecimal("5.00"), new BigDecimal("3.00"));
+    assertThat(health.checkCustomer(w.cCust).mismatches()).as("B6-7：在审提佣冻着 5.00、欠款 3.00 时钱包核对也对得上").isEmpty();
 
     tx(() -> center.claim(f1, approvalOf(cwd)));
     tx(() -> center.reject(f1, approvalOf(cwd), "核对中"));
     assertThat(wallet(w.cCust)).as("解冻回来的先还欠款（S-Q39）").containsExactly(new BigDecimal("2.00"), new BigDecimal("0.00"), new BigDecimal("0.00"));
     assertThat(mainBalance()).isEqualByComparingTo(mainBefore);
     assertThat(jdbc.queryForList("SELECT wallet_kind FROM fund_tx WHERE id IN (?, ?)", String.class, a, b)).containsOnly("COMMISSION");
+
+    // B6-7 钱包核对（技术方案 7.5 用例"用 AC-11-62 的数据跑 → 0 条；直接改库把余额加 1 → 1 条"）：调账、扣回记欠款、驳回解冻先还欠款走完，三项都对得上
+    assertThat(health.checkCustomer(w.cCust).mismatches()).as("真实流程走完，余额 = 流水合计、欠款 = 最后一条流水、冻结 = 在途单子").isEmpty();
+    jdbc.update("UPDATE wallet SET balance = balance + 1 WHERE customer_id = ? AND kind = 'COMMISSION'", w.cCust);
+    try {
+      var bad = health.checkCustomer(w.cCust);
+      assertThat(bad.mismatchCount()).isEqualTo(1);
+      assertThat(bad.mismatches().get(0)).extracting("kind", "item").containsExactly("COMMISSION", "BALANCE");
+      assertThat(bad.mismatches().get(0).wallet()).isEqualByComparingTo("3.00");
+      assertThat(bad.mismatches().get(0).expected()).isEqualByComparingTo("2.00");
+    } finally {
+      jdbc.update("UPDATE wallet SET balance = balance - 1 WHERE customer_id = ? AND kind = 'COMMISSION'", w.cCust);
+    }
   }
+
+  @Autowired
+  app.crm.funds.api.FundsHealth health;
 
   Reviewer reviewer(String name, String perm) {
     long id = staff(name);

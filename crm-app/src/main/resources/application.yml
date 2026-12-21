@@ -115,6 +115,12 @@ crm:
   nightly:
     tick-ms: ${CRM_NIGHTLY_TICK_MS:60000}
     tick-initial-delay-ms: ${CRM_NIGHTLY_TICK_INITIAL_DELAY_MS:60000}
+  # 第 6 批 B6-7 运行监控（MonitorJob，技术方案 13.7）：每轮间隔、启动后多久跑第一轮（毫秒，默认都是 1 分钟）。
+  # 外部心跳网址（N14）：夜间任务链第 ④ 步做完时 GET 一次；生产值由 Amos 填进服务器 .env（按密钥对待，仓库里没有值），空 = 不发（crm update 提醒"心跳没配"）
+  monitor:
+    poll-ms: ${CRM_MONITOR_POLL_MS:60000}
+    initial-delay-ms: ${CRM_MONITOR_INITIAL_DELAY_MS:60000}
+    heartbeat-url: ${CRM_HEARTBEAT_URL:}
   # 第 6 批 B6-3 对账差异（ReconDiffJobs）：每分钟放回领取满 30 分钟的；每小时一轮给等调账超过 3 天的发当天提醒（毫秒）
   recon:
     release-ms: ${CRM_RECON_RELEASE_MS:60000}

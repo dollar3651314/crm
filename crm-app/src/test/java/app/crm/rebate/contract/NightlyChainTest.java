@@ -47,7 +47,7 @@ import org.springframework.test.context.ActiveProfiles;
  */
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b61-nightly"})
 @ActiveProfiles("test")
-@Import({CommissionCalcContractSupport.Config.class, NightlyChainTest.HookConfig.class})
+@Import({CommissionCalcContractSupport.Config.class, NightlyChainTest.HookConfig.class, NightlyChainTest.MonitorConfig.class})
 class NightlyChainTest extends CommissionCalcContractSupport {
   @Autowired
   NightlyOps nightly;
@@ -57,6 +57,10 @@ class NightlyChainTest extends CommissionCalcContractSupport {
   StepHook stepHook;
   @Autowired
   Environment env;
+  @Autowired
+  CountingMonitor monitor;
+  @Autowired
+  app.crm.funds.api.FundsHealth funds;
 
   static final class StepHook implements NightlyOps.StepHook {
     volatile BiConsumer<LocalDate, Integer> action = (d, s) -> {};
@@ -75,6 +79,45 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     }
   }
 
+  /** 数第 ④ 步报了几次心跳、能让心跳抛错；其余照真的 MonitorImpl 做（不用 @MockitoSpyBean：另起上下文、多一个连接池，见 CustomerNoClashTest） */
+  static final class CountingMonitor implements app.crm.monitor.api.Monitor {
+    final app.crm.monitor.api.Monitor real;
+    final java.util.concurrent.atomic.AtomicInteger heartbeats = new java.util.concurrent.atomic.AtomicInteger();
+    final java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+    volatile boolean heartbeatThrows;
+
+    CountingMonitor(app.crm.monitor.api.Monitor real) {
+      this.real = real;
+    }
+
+    @Override
+    public boolean disk(String path, int usedPercent) {
+      return real.disk(path, usedPercent);
+    }
+
+    @Override
+    public Heartbeat heartbeat(LocalDate serverDay) {
+      heartbeats.incrementAndGet();
+      if (heartbeatThrows) throw new IllegalStateException("模拟：心跳出错");
+      return real.heartbeat(serverDay);
+    }
+
+    @Override
+    public Checks nightlyChecks(LocalDate serverDay) {
+      checks.incrementAndGet();
+      return real.nightlyChecks(serverDay);
+    }
+  }
+
+  @TestConfiguration
+  static class MonitorConfig {
+    @Bean
+    @org.springframework.context.annotation.Primary
+    CountingMonitor countingMonitor(@org.springframework.beans.factory.annotation.Qualifier("monitorImpl") app.crm.monitor.api.Monitor real) {
+      return new CountingMonitor(real);
+    }
+  }
+
   /** 和契约 F（3～42 年）错开：本类往后挪 45～84 年，仍在 1～2 月；本机库复用时上一次运行留下的这几天先清掉 */
   static final int YEARS = 45 + (int) (SEQ.get() / 1000 % 40);
 
@@ -88,6 +131,9 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     fixture.cursorAt(now.minus(Duration.ofMinutes(30)));
     day = ServerTime.serverDay(now);
     stepHook.action = (d, s) -> {};
+    monitor.heartbeats.set(0);
+    monitor.checks.set(0);
+    monitor.heartbeatThrows = false;
     clearDays(day.minusDays(1), day.plusDays(4));
   }
 
@@ -96,7 +142,9 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     stepHook.action = (d, s) -> {};
     pool.shutdownNow();
     // 本类的提醒发给安全类收件人（alert1、alert2）：别留在发件箱里，免得别的上下文里数安全类邮件的用例 flush 时多数到（同 ClockAlertsDbTest）
-    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'NIGHTLY_ALERT' AND status = 'PENDING'");
+    jdbc.update("DELETE FROM mail_outbox WHERE kind IN ('NIGHTLY_ALERT', 'MONITOR_ALERT') AND status = 'PENDING'");
+    monitor.heartbeatThrows = false;
+    clearDays(day.minusDays(1), day.plusDays(4));
   }
 
   /** 用迁移账号删这几天的日闸、补拉、明细和链的记录（运行账号没有 DELETE） */
@@ -107,6 +155,19 @@ class NightlyChainTest extends CommissionCalcContractSupport {
           ps.setDate(1, Date.valueOf(from));
           ps.setDate(2, Date.valueOf(to));
           ps.executeUpdate();
+        }
+      }
+      // 第 ④ ⑤ 步的监控提醒（库里别的用例留下对不上的钱包时也会有）和"每天一次"的名额：按这几天的键删
+      for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+        for (String type : List.of("MON_HEARTBEAT", "MON_WALLET", "MON_RECHECK")) {
+          try (PreparedStatement ps = c.prepareStatement("DELETE FROM mt_alert WHERE open_key = ?")) {
+            ps.setString(1, "MON:" + type + ":" + d);
+            ps.executeUpdate();
+          }
+          try (PreparedStatement ps = c.prepareStatement("DELETE FROM monitor_count WHERE kind = ?")) {
+            ps.setString(1, "GATE:" + type + ":" + d);
+            ps.executeUpdate();
+          }
         }
       }
     } catch (SQLException e) {
@@ -159,7 +220,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
   // ------------------------------------------------------------------ 主流程
 
   @Test
-  @DisplayName("主流程：00:19 不开始；00:20 一轮 ①补拉 → ②日结（C 12.00 入账一次）→ ③对账（MT5 两笔都一致）→ ④业绩 → ⑤跳过；再来一轮什么都不重做")
+  @DisplayName("主流程：00:19 不开始；00:20 一轮 ①补拉 → ②日结（C 12.00 入账一次）→ ③对账（MT5 两笔都一致）→ ④业绩（报外部心跳）→ ⑤核对（钱包、重算，只比不改）；再来一轮什么都不重做")
   void mainFlow() {
     twoDeals();
     at(day.plusDays(1), 0, 19);
@@ -169,7 +230,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
 
     at(day.plusDays(1), 0, 20);
     assertThat(nightly.tick()).contains(day);
-    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
+    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "DONE×1");
     assertThat(step(2).detail()).isEqualTo("新出日结单 3 张，迟到成交 0 笔");
     assertThat(step(3).detail()).startsWith("MT5：一致 2、差异 0；TopUP 入金：覆盖 0 / ")
         .matches("^.* 个客户、一致 0、差异 0；TopUP 出金：覆盖 0 / \\d+ 张、一致 0、差异 0$");
@@ -183,9 +244,80 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     // 下一分钟再来一轮（定时器 00:20 也到了）：已完成的不重做
     at(day.plusDays(1), 0, 21);
     assertThat(nightly.runDay(day)).isTrue();
-    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
+    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "DONE×1");
     assertThat(walletC()).isEqualByComparingTo("12.00");
     assertThat(alerts("FAILED") + alerts("OVERDUE")).isZero();
+  }
+
+  @Test
+  @DisplayName("#113 跟进（B6-7 接链）：④ 做完报一次外部心跳（再来一轮不再报）；⑤ 真跑钱包核对 + 重算对比：C 的佣金钱包被改成 13.00（流水 12.00）→ 一条高级提醒发安全类、不自动改；rerun --from 5 不重复提醒不重发信；心跳抛错不挡链")
+  void step4HeartbeatAndStep5Checks() throws Exception {
+    twoDeals();
+    // ⑤ 开始前把 C 的佣金钱包改成和流水对不上（用迁移账号直接改；用例最后改回）
+    stepHook.action = (d, s) -> {
+      if (s == 5) tamperC("13.00");
+    };
+    try {
+      at(day.plusDays(1), 0, 20);
+      assertThat(nightly.tick()).contains(day);
+      assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "DONE×1");
+      assertThat(monitor.heartbeats.get()).as("④ 做完报一次").isEqualTo(1);
+      assertThat(step(4).detail()).contains("外部心跳没配");
+      assertThat(monitor.checks.get()).isEqualTo(1);
+      assertThat(step(5).detail()).contains("不一致").contains("佣金重算");
+      assertThat(walletC()).as("只比不改").isEqualByComparingTo("13.00");
+      String key = "MON:MON_WALLET:" + day;
+      long walletId = jdbc.queryForObject("SELECT id FROM wallet WHERE customer_id = ? AND kind = 'COMMISSION'", Long.class, w.cCust);
+      assertThat(jdbc.queryForList("SELECT level FROM mt_alert WHERE open_key = ?", String.class, key)).containsExactly("HIGH");
+      // 整套跑时库里别的用例也留下对不上的钱包，提醒正文只列前 6 条：C 这一处用 checkCustomer 核对，第 ⑤ 步的数和全库核对一致
+      var mine = funds.checkCustomer(w.cCust);
+      assertThat(mine.mismatchCount()).isEqualTo(1);
+      assertThat(mine.mismatches().get(0).walletId()).isEqualTo(walletId);
+      assertThat(step(5).detail()).contains("不一致 " + funds.checkWallets().mismatchCount() + " 处");
+      int walletMails = count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND subject LIKE ?", "%钱包核对不一致%" + day + "%");
+      assertThat(walletMails).as("安全类两个地址各一封").isEqualTo(2);
+
+      // 再来一轮：全做完了，不再报心跳、不再核对
+      at(day.plusDays(1), 0, 21);
+      assertThat(nightly.runDay(day)).isTrue();
+      assertThat(monitor.heartbeats.get()).isEqualTo(1);
+      assertThat(monitor.checks.get()).isEqualTo(1);
+
+      // rerun --from 5：⑤ 再跑一次，同一服务器日不重复提醒、不重发信（确认过也一样）
+      jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = 1 WHERE open_key = ?", key);
+      at(day.plusDays(1), 2, 0);
+      nightly.rerun(day, 5, "张三", Map.of());
+      assertThat(nightly.tick()).contains(day);
+      assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "DONE×2");
+      assertThat(monitor.checks.get()).isEqualTo(2);
+      assertThat(monitor.heartbeats.get()).as("只重跑 ⑤，不再报心跳").isEqualTo(1);
+      assertThat(count("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", key)).isEqualTo(1);
+      assertThat(count("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND subject LIKE ?", "%钱包核对不一致%" + day + "%")).isEqualTo(walletMails);
+
+      // 心跳抛错不挡链：rerun --from 4 → ④ 完成（写明出错）、⑤ 接着做完
+      tamperC("12.00");
+      monitor.heartbeatThrows = true;
+      nightly.rerun(day, 4, "张三", Map.of());
+      assertThat(nightly.tick()).contains(day);
+      assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×2", "DONE×3");
+      assertThat(step(4).detail()).contains("外部心跳出错（不挡链）");
+      assertThat(monitor.heartbeats.get()).isEqualTo(2);
+      assertThat(alerts("FAILED")).isZero();
+    } finally {
+      stepHook.action = (d, s) -> {};
+      tamperC("12.00");
+    }
+  }
+
+  /** 用迁移账号把 C 的佣金钱包余额直接改掉（模拟有人绕过流水改了余额） */
+  void tamperC(String balance) {
+    try (Connection c = connect(); PreparedStatement ps = c.prepareStatement("UPDATE wallet SET balance = ? WHERE customer_id = ? AND kind = 'COMMISSION'")) {
+      ps.setBigDecimal(1, new BigDecimal(balance));
+      ps.setLong(2, w.cCust);
+      ps.executeUpdate();
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Test
@@ -201,7 +333,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     var run = nightly.kick();
     assertThat(origin.get(30, TimeUnit.SECONDS)).isEqualTo(CallOrigin.JOB);
     run.get(30, TimeUnit.SECONDS);
-    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
+    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "DONE×1");
     assertThat(walletC()).isEqualByComparingTo("12.00");
   }
 
@@ -248,7 +380,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     assertThat(st.steps().stream().map(StepState::status).toList()).containsExactly("DONE", "DONE", "PENDING", null, null);
     // 重跑之后由调用方拉起一轮（接口里是 kick；没拉起，下一分钟的 tick 也会接着跑等着跑的天）
     assertThat(nightly.tick()).contains(day);
-    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×2", "DONE×1", "SKIPPED×1");
+    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×2", "DONE×1", "DONE×1");
     assertThat(step(3).operator()).isEqualTo("张三");
     assertThat(step(1).operator()).as("前面的步骤不动").isNull();
     // 真结果：C 只入账一次、日结单一张；提醒没重发
@@ -312,7 +444,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     assertThat(nightly.status(day).running()).isTrue();
     release.countDown();
     assertThat(winner.get(30, TimeUnit.SECONDS)).isTrue();
-    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
+    assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "DONE×1");
     assertThat(walletC()).isEqualByComparingTo("12.00");
     assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", w.cCust)).isEqualTo(1);
     assertThat(nightly.status(day).running()).isFalse();
@@ -373,7 +505,7 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     clockSample(0);
     at(day.plusDays(1), 1, 6);
     assertThat(nightly.runDay(day)).isTrue();
-    assertThat(chain()).containsExactly("DONE×5", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
+    assertThat(chain()).containsExactly("DONE×5", "DONE×1", "DONE×1", "DONE×1", "DONE×1");
     assertThat(walletC()).isEqualByComparingTo("12.00");
   }
 }
