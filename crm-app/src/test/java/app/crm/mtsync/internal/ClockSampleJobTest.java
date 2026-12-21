@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -30,7 +32,8 @@ class ClockSampleJobTest {
   final MtGatewayClient gateway = mock(MtGatewayClient.class);
   final ClockSamples samples = mock(ClockSamples.class);
   final Instant now = Instant.parse("2026-12-09T08:00:00Z");
-  final ClockSampleJob job = new ClockSampleJob(gateway, samples, Clock.fixed(now, ZoneOffset.UTC));
+  final ClockAlerts alerts = mock(ClockAlerts.class);
+  final ClockSampleJob job = new ClockSampleJob(gateway, samples, Clock.fixed(now, ZoneOffset.UTC), alerts);
 
   static GatewayResult done(String answer) {
     return new GatewayResult("DONE", "0 Done", JSON.readTree(answer), true, false);
@@ -59,6 +62,20 @@ class ClockSampleJobTest {
     when(gateway.call(eq("time/server"), any())).thenThrow(new IllegalStateException("网关连不上"));
     job.run();
     verify(samples, never()).record(any(), any(), anyLong(), any());
+  }
+
+  @Test
+  @DisplayName("B147：每次取样之后判一次时钟告警，取样失败也照样判（10 分钟没新样本要能报出来）；告警判断出错不影响下一分钟")
+  void 取样后判告警() {
+    when(gateway.call(eq("time/server"), any())).thenThrow(new IllegalStateException("网关连不上"));
+    job.run();
+    verify(alerts, times(1)).check();
+    long time = ServerTime.toMt5Seconds(now);
+    doReturn(done("{\"Time\":" + time + "}")).when(gateway).call(eq("time/server"), any());
+    when(alerts.check()).thenThrow(new IllegalStateException("库连不上"));
+    job.run();
+    verify(samples).record(now, now, time, null);
+    verify(alerts, times(2)).check();
   }
 
   @Test

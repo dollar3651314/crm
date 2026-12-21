@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
  * 时钟取样（技术方案 10.5"取样"；第 5 批派工前我方先给，Q2 A）：每分钟经网关调一次 {@code time/server}（网关白名单已有，
  * mt-gateway {@code application.yml} 第 32 行），记下 crm 时钟的发出 t1、收到 t2 和 MT5 返回的墙上时间，交给 common 的 {@link ClockSamples#record}。
  * 一次失败不重试，下一分钟再取；测试 profile 里不自己跑（用例手动调 {@link #sampleOnce}）。
+ * 每次取样之后（取样失败也照样）按样本判一次时钟告警（{@link ClockAlerts}，B147：10 分钟没新样本、偏差 &gt; 60 秒、相邻两次变化 &gt; 30 秒）。
  */
 @Component
 class ClockSampleJob {
@@ -24,11 +25,13 @@ class ClockSampleJob {
   private final MtGatewayClient gateway;
   private final ClockSamples samples;
   private final Clock clock;
+  private final ClockAlerts alerts;
 
-  ClockSampleJob(MtGatewayClient gateway, ClockSamples samples, Clock clock) {
+  ClockSampleJob(MtGatewayClient gateway, ClockSamples samples, Clock clock, ClockAlerts alerts) {
     this.gateway = gateway;
     this.samples = samples;
     this.clock = clock;
+    this.alerts = alerts;
   }
 
   @Scheduled(fixedDelayString = "${crm.mt.clock-sample-ms:60000}", initialDelayString = "${crm.mt.clock-sample-initial-delay-ms:15000}")
@@ -37,6 +40,11 @@ class ClockSampleJob {
       sampleOnce();
     } catch (RuntimeException e) {
       log.warn("时钟取样失败（下一分钟再取）：{}", e.getMessage());
+    }
+    try {
+      alerts.check();
+    } catch (RuntimeException e) {
+      log.warn("时钟告警判断失败（下一分钟再判）：{}", e.getMessage());
     }
   }
 

@@ -53,6 +53,7 @@ class MailEntryTest {
       Map.entry("sendTracked(" + K + "," + S + "," + V + ")", "按模板发给指定的一个地址、返回发件箱 id（只许 TRACKED 里的只读模板：提醒邮箱的测试邮件，第 1 批 D4-c）"),
       Map.entry("alertAlso(" + K + ",java.util.Collection," + V + ")", "按模板发给安全告警邮箱 + 给的几个地址（只许 ALSO 里的只读模板：提醒收件人被改，第 1 批 D4-c）"),
       Map.entry("templateChanged(" + S + "," + K + ",int," + S + ",java.util.List)", "模板被改提醒（正文是固定格式 + 截短的改前改后）"),
+      Map.entry("alertList(" + K + ",java.util.Collection," + V + ")", "按模板发给提醒邮箱某一类的收件人（只许 LIST 里的只读模板：时钟告警，B147 / E-40）"),
       Map.entry("securityAlertEmails()", "只读配置"),
       Map.entry("templateCheckWarning(java.util.List)", "启动检查发现模板有不影响发信的问题时的提醒（固定正文，只写键、字段、代码）"),
       Map.entry("render(" + K + "," + V + ")", "包内：按当前版本渲染，不写发件箱"),

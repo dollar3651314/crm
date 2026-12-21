@@ -690,6 +690,7 @@
     "toSecurity": "Security alert addresses",
     "toAlertNew": "The newly added alert address",
     "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
+    "toAlertList": "Alert addresses in the MT5 alerts category",
     "version": "Version {{n}}",
     "changed": "Edited",
     "edit": "Edit",
