@@ -90,6 +90,9 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     assertThat(notices(c, "E-16")).hasSize(1);
   }
 
+  @org.springframework.beans.factory.annotation.Autowired
+  app.crm.funds.api.FundsHealth health;
+
   @Test
   @DisplayName("AC-06-54 第二段不明：父单处理中、冻结不动；查到成交后父单 DONE、结算、E-16")
   void ac0654SecondLegUnknownThenFound() {
@@ -101,10 +104,13 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     assertThat(v.parent().status()).isEqualTo(FundTxStatus.PROCESSING);
     assertThat(children(v.parent().id()).get(1).get("status")).isEqualTo("UNKNOWN");
     assertWallet(c, "1100.00", "100.00", "1000.00", "0.00");
+    // B6-7 钱包核对（7.5）：第 2 段状态不明，冻着的 100.00 算在第 2 段子单上，对得上
+    assertThat(health.checkCustomer(c).mismatches()).isEmpty();
     mt5.reveal(b);
     rounds();
     assertThat(view(c, v.parent().id()).parent().status()).isEqualTo(FundTxStatus.DONE);
     assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
+    assertThat(health.checkCustomer(c).mismatches()).isEmpty();
     assertThat(notices(c, "E-16")).hasSize(1);
   }
 

@@ -63,6 +63,7 @@ class NightlyChainService implements NightlyOps {
   private final Clock clock;
   private final SettlementOps settlement;
   private final PerfDailyOps perf;
+  private final app.crm.monitor.api.Monitor monitor;
   private final ReconOps recon;
   private final TemplateMailer mailer;
   private final AlertRecipients recipients;
@@ -71,13 +72,14 @@ class NightlyChainService implements NightlyOps {
   private final ObjectProvider<StepHook> hooks;
 
   NightlyChainService(JdbcTemplate jdbc, PlatformTransactionManager txm, EffectiveTime effective, Clock clock, SettlementOps settlement, PerfDailyOps perf,
-      ReconOps recon, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
+      app.crm.monitor.api.Monitor monitor, ReconOps recon, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.effective = effective;
     this.clock = clock;
     this.settlement = settlement;
     this.perf = perf;
+    this.monitor = monitor;
     this.recon = recon;
     this.mailer = mailer;
     this.recipients = recipients;
@@ -238,11 +240,28 @@ class NightlyChainService implements NightlyOps {
             + " 个客户、一致 " + t.matched() + "、差异 " + t.diffs() + "；TopUP 出金：覆盖 " + p.covered() + " / " + p.coverageTotal()
             + " 张、一致 " + p.matched() + "、差异 " + p.diffs());
       }
-      case 4:
-        return Result.done("业绩日快照更新 " + perf.runThrough(day) + " 行");
-      case 5:
-        // B6-7 填（重算对比、钱包核对）
-        return new Result(SKIPPED, "核对第 6 批 B6-7 接");
+      case 4: {
+        int rows = perf.runThrough(day);
+        // B6-7：第 ④ 步做完报一次外部心跳（N14）。心跳失败只提醒、不挡链：Monitor.heartbeat 自己不抛，这里再兜一层
+        String hb;
+        try {
+          hb = switch (monitor.heartbeat(day)) {
+            case SENT -> "已报";
+            case NOT_CONFIGURED -> "没配";
+            case FAILED -> "失败（已提醒）";
+          };
+        } catch (RuntimeException e) {
+          log.error("夜间任务链 {}：外部心跳出错，不挡链", day, e);
+          hb = "出错（不挡链）";
+        }
+        return Result.done("业绩日快照更新 " + rows + " 行；外部心跳" + hb);
+      }
+      case 5: {
+        // B6-7：钱包核对 + 佣金重算对比，只比不改；不一致发安全类高级提醒，同一服务器日每类一条（重跑不重复）
+        app.crm.monitor.api.Monitor.Checks c = monitor.nightlyChecks(day);
+        return Result.done("钱包 " + c.wallets() + " 个、不一致 " + c.walletMismatches() + " 处；佣金重算 " + c.recheckChecked() + " 条、不一致 "
+            + c.recheckMismatches() + " 条、数据不全 " + c.recheckIncomplete() + " 条");
+      }
       default:
         throw new IllegalArgumentException("没有第 " + step + " 步");
     }

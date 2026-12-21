@@ -19,4 +19,33 @@ public interface MtAlerts {
 
   /** 写一条；同一件事已经有一条待处理的返回 false、什么都不写 */
   boolean raise(Alert alert);
+
+  /**
+   * 运行监控的提醒（第 6 批 B6-7，技术方案 13.7、4.9）：和 {@link #raise} 同一张表、同一条"同一 openKey 待处理时只一条"，进后台 MT5 › 提醒和首页待办；
+   * 不同的是收件人按 13.7"发给谁"列：提醒邮箱的 categories 这几类，security = true 时再加 {@code SECURITY_ALERT_EMAILS}（Amos、安全类），
+   * 地址按小写合并去重后发一封模板 {@code MONITOR_ALERT}；不进 {@link #raise} 那套"未配返佣"汇总信。写成返回 true；已有一条待处理返回 false、不发信。
+   *
+   * <p>#113 审查 🟡1 🟡2：提醒行总写（同一件事待处理时只一条由 {@code open_key_u} 挡），名额只闸邮件——写成后调 {@code mailQuota}，拿到才发；
+   * 写行、拿名额、排发件箱、记 {@code mailed_at} 在同一个事务里，发件箱写不进去整个回滚（名额不会白白用掉）。{@code mailQuota} 为空 = 每次写成都发。
+   * 没拿到名额的行 {@code mailed_at} 留空（只记没发）；条件还在、下次再调时（已有待处理的那条）认领它、拿到新名额就补发一封。
+   */
+  boolean raiseMonitor(Alert alert, java.util.Set<app.crm.alert.api.AlertCategory> categories, boolean security, java.util.function.BooleanSupplier mailQuota);
+
+  /**
+   * 按服务器日只提醒一次的任务类提醒（4.9）：{@code dayQuota} 同时闸提醒行和邮件——拿不到（这一天这一类已提醒过，哪怕已确认）就什么都不写；
+   * 拿名额、写行、排发件箱、记 {@code mailed_at} 同一个事务（#113 审查 🟡2），发件箱写不进去整个回滚、名额不白用。写成返回 true。
+   */
+  boolean raiseMonitorOnce(Alert alert, java.util.Set<app.crm.alert.api.AlertCategory> categories, boolean security, java.util.function.BooleanSupplier dayQuota);
+
+  /** 还待处理、openKey 以 prefix 开头的那些 openKey（#113 审查 🔴1：按 IP / 网段的提醒这一小时不热了要能找出来关掉）；最多 limit 个 */
+  java.util.List<String> openKeys(String prefix, int limit);
+
+  /**
+   * 条件消失后自动关掉（B6-7"恢复就清"）：这个 openKey 还待处理的那一条改成已处理（{@code ack_by} 空 = 系统自动关），返回关了没有。
+   * 已被人处理过的、没有的，什么都不做。
+   */
+  boolean resolve(String openKey);
+
+  /** 这个 openKey 还待处理的那一条是什么时候发现的（UTC）；没有待处理的返回空 */
+  java.util.Optional<java.time.LocalDateTime> openSince(String openKey);
 }

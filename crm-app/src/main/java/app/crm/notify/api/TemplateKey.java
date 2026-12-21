@@ -71,7 +71,11 @@ public enum TemplateKey {
   NIGHTLY_ALERT("NIGHTLY_ALERT", Audience.SECURITY, "提醒：夜间任务链", "Alert: nightly chain", List.of("what", "detail", "day", "step"), List.of()),
   // 第 6 批 B6-2（R-13-04"有差异 → 邮件发到提醒邮箱里『对账差异』这一类"；说明书 32 的 E-17）：对账批次有差异时一封，重跑不重复发。
   // 发给"设置 › 提醒邮箱"里"对账差异"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V47 种子
-  RECON_DIFF("RECON_DIFF", Audience.SECURITY, "提醒：对账差异", "Alert: reconciliation differences", List.of("day", "party", "match", "diff", "detail"), List.of());
+  RECON_DIFF("RECON_DIFF", Audience.SECURITY, "提醒：对账差异", "Alert: reconciliation differences", List.of("day", "party", "match", "diff", "detail"), List.of()),
+  // 第 6 批 B6-7（技术方案 13.7、4.9 运行监控）：网关断开、成交同步落后、出金付款积压、验签失败、磁盘、邮件连续失败、限流、外部心跳、
+  // MT5 后台改余额、钱包核对 / 重算对比不一致。收件人按 13.7"发给谁"列：提醒邮箱某几类 + / 或 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alertList}，
+  // 调用方合并去重后传进来）。只读（同 CLOCK_ALERT），V50 种子
+  MONITOR_ALERT("MONITOR_ALERT", Audience.SECURITY, "提醒：运行监控", "Alert: system monitoring", List.of("level", "what", "detail"), List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
