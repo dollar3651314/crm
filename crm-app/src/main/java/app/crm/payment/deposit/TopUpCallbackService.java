@@ -14,6 +14,7 @@ import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutApply;
 import app.crm.funds.api.ReversalSuspendOps;
+import app.crm.mtsync.api.MtAlerts;
 import app.crm.notify.api.Notices;
 import app.crm.recon.api.ReconDiffs;
 import app.crm.recon.api.ReconDiffs.NewDiff;
@@ -64,10 +65,11 @@ public class TopUpCallbackService {
   private final String secret;
   private final WithdrawalPayoutApply withdrawals;
   private final ReversalSuspendOps suspends;
+  private final MtAlerts alerts;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
-      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends,
+      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends, MtAlerts alerts,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
     this.jdbc = jdbc;
     this.funds = funds;
@@ -83,6 +85,7 @@ public class TopUpCallbackService {
     this.secret = secret == null ? "" : secret.strip();
     this.withdrawals = withdrawals;
     this.suspends = suspends;
+    this.alerts = alerts;
   }
 
   public Map<String, Object> handle(String raw, Map<String, String> headers) {
@@ -125,22 +128,33 @@ public class TopUpCallbackService {
       return Map.of("accepted", true, "duplicate", true, "result", result, "fundTxId", existing.id());
     }
 
+    String crmChain = chain(data);
+    String address = data.path("address").asString(null);
+    String txid = data.path("txid").asString(null);
+    Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
     String no = docNo.next(FundTxType.DEPOSIT.docNoType(), ServerTime.serverDay(clock.instant()));
     NewFundTx cmd = NewFundTx.of(FundTxType.DEPOSIT).customer(customer.id()).amount(paid)
         .provider("TOPUP", eventId).paid(paidRaw.toPlainString(), paid, fee).source("CALLBACK")
-        .to(chain(data), data.path("address").asString(null)).actor(Audit.Actor.system()).txNo(no);
-    FundTx saved;
+        .to(crmChain, address).actor(Audit.Actor.system()).txNo(no);
+    Map<String, Object> out;
     try {
-      saved = tx.execute(s -> {
-        // 同一客户的钱包只建一次：先锁客户行，避免 8 线程同时 INSERT wallet 撞唯一键死锁
+      out = tx.execute(s -> {
+        // 第一句：锁客户行（同一客户的钱包只建一次；和补单同一把锁排队，B6-4）
         customers.lockForUpdate(customer.id());
+        // B6-4 AC-04-52：这笔到账（链、交易哈希）已经由补单（或别的事件号）入过账 → 只记一条"已去重"指向那张单，不入账、不通知
+        Long prior = bookedFund(jdbc, customer.id(), crmChain, txid);
+        if (prior != null) {
+          FundTx done = funds.byId(prior);
+          BigDecimal booked = done.paidAmount() == null ? done.amount() : done.paidAmount();
+          String result = booked.compareTo(paid) == 0 ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
+          insertCallback(eventId, type, "VALID", result, prior, customer.id(), customer.no(), crmChain, address, txid, raw,
+              "已去重：这笔到账已入账（入金单 " + done.txNo() + "）", now());
+          if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(paid);
+          return Map.<String, Object>of("accepted", true, "duplicate", true, "result", result, "fundTxId", prior);
+        }
         wallets.createBoth(customer.id());
-        FundTx fund = funds.createInTx(cmd);
-        Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
-        boolean first = customers.markFirstDeposit(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
-        wallet.credit(customer.id(), "MAIN", paid, fund.id());
-        markFirstDeposit(customer, fund, data, first);
-        return fund;
+        FundTx fund = book(customer, cmd, paid, at, new CallbackRow(eventId, type, crmChain, address, txid, raw, null));
+        return Map.<String, Object>of("accepted", true, "fundTxId", fund.id(), "paidAmount", paid.toPlainString());
       });
     } catch (org.springframework.dao.DuplicateKeyException e) {
       FundTx again = funds.byProviderEvent("TOPUP", eventId);
@@ -149,15 +163,63 @@ public class TopUpCallbackService {
           ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
       tx.executeWithoutResult(s -> {
         insertCallback(eventId, type, "VALID", result, again.id(), customer.id(), customer.no(),
-            chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw,
-            "并发到达：同一事件号已入账", now());
+            crmChain, address, txid, raw, "并发到达：同一事件号已入账", now());
         if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(paid);
       });
       return Map.of("accepted", true, "duplicate", true, "result", result, "fundTxId", again.id());
     }
-    tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "ACCEPTED", saved.id(), customer.id(), customer.no(),
-        chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw, null, now()));
-    return Map.of("accepted", true, "fundTxId", saved.id(), "paidAmount", paid.toPlainString());
+    return out;
+  }
+
+  /** 入账时写的那条回调记录（补单：callback_type = makeup、事件号 makeup:到账编号） */
+  record CallbackRow(String eventId, String type, String chain, String address, String txid, String raw, String message) {}
+
+  /**
+   * 入金入账的公共一段（回调入账和补单入账共用，B6-4 任务书"抽成一个方法，不复制"）：建入金单 → 标首次入金 → {@link WalletOps#credit}（先还欠款）
+   * → 业绩入金事件（按 TopUP 到账时刻 {@code at}，7.7）/ 首次入金事件 → 客户入账通知（首次入金另通知销售、上级 IB）→ 一条已接受的回调记录。
+   * <b>必须在调用方事务里、调用方已锁客户行并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
+   */
+  FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, CallbackRow row) {
+    FundTx fund = funds.createInTx(cmd);
+    boolean first = customers.markFirstDeposit(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
+    wallet.credit(customer.id(), "MAIN", paid, fund.id());
+    BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
+    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
+    if (first) perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
+    // AC-04-56：以前的首次入金被冲正过，这笔成为新的 FTD（业绩照记首次入金），但不再给销售、上级 IB 发首次入金通知
+    notifyDeposit(customer, fund, amount, first && !ftdReversedBefore(customer.id()));
+    insertCallback(row.eventId(), row.type(), "VALID", "ACCEPTED", fund.id(), customer.id(), customer.no(), row.chain(), row.address(),
+        row.txid(), row.raw(), row.message(), now());
+    return fund;
+  }
+
+  /**
+   * 这笔到账（链、交易哈希）crm 有没有入过账：已接受的入金回调或补单那一行（{@code callback_type} = deposit / makeup）指向的入金单；没有为 null。
+   * 普通读：入账路径里要在锁住客户行之后读（回调、补单都先锁客户行，读到的是对方已提交的）。
+   */
+  static Long bookedFund(JdbcTemplate jdbc, long customerId, String crmChain, String txid) {
+    if (crmChain == null || txid == null || txid.isBlank()) return null;
+    // 限定本客户：调用方锁的是客户行，查的范围要和锁的范围一样（别的客户同一 txid 的行不归这把锁管，也不能当成本客户已入账）
+    List<Long> ids = jdbc.queryForList("SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED'"
+        + " AND callback_type IN ('deposit','makeup') AND customer_id=? AND chain=? AND txid=? AND fund_tx_id IS NOT NULL ORDER BY id LIMIT 1",
+        Long.class, customerId, crmChain, txid.strip());
+    return ids.isEmpty() ? null : ids.get(0);
+  }
+
+  /** 冲正回调那一行的说明：冲正掉的是当时的首次入金（AC-04-56 据此不再给销售、IB 发第二次首次入金通知） */
+  static final String FTD_REVERSED = "冲正的是首次入金";
+
+  /** 这个客户以前的首次入金被冲正过（看本模块的冲正回调记录） */
+  private boolean ftdReversedBefore(long customerId) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE customer_id=? AND callback_type='deposit.reversed'"
+        + " AND handle_result='ACCEPTED' AND message=?", Integer.class, customerId, FTD_REVERSED);
+    return n != null && n > 0;
+  }
+
+  /** 补单要用：按客户 id 拿通知要的几样（客户号、销售、上级 IB） */
+  CustomerRow customerRow(long customerId) {
+    Customers.Customer c = customers.get(customerId);
+    return new CustomerRow(c.id(), c.no(), c.email(), c.status(), c.salesId(), c.parentIbId(), null);
   }
 
   /**
@@ -235,8 +297,14 @@ public class TopUpCallbackService {
           "Your deposit of " + amount.toPlainString() + " USDT credited on "
               + fund.createdAt().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
               + " (UTC) was reversed by the payment provider. Please contact support if you have questions.");
+      // B6-4 AC-04-55：冲正发高级提醒（后台 MT5 › 提醒、首页待办；同一张单只一条）
+      alerts.raise(new MtAlerts.Alert(MtAlerts.Level.HIGH, "REVERSAL", "REVERSED:" + fund.txNo(),
+          "TopUP 冲正：入金 " + fund.txNo() + " " + amount.toPlainString() + " USDT", "TopUP reversal: deposit " + fund.txNo() + " " + amount.toPlainString() + " USDT",
+          "客户 " + customer.no() + " 的入金 " + fund.txNo() + " 被 TopUP 冲正（事件号 " + eventId + "），钱包没有自动扣回；请到对账差异领取这条\"TopUP 冲正\"，发起扣回调账。",
+          "Deposit " + fund.txNo() + " of customer " + customer.no() + " was reversed by TopUP (event " + eventId
+              + "). The wallet was not debited automatically; claim the \"TopUP reversal\" reconciliation difference and submit a clawback adjustment."));
       insertCallback(eventId, type, "VALID", "ACCEPTED", fund.id(), fund.customerId(), customer.no(), crmChain, null,
-          txid, raw, null, now());
+          txid, raw, wasFtd ? FTD_REVERSED : null, now());
       applied[0] = true;
     });
     return Map.of("accepted", true, "reversed", applied[0], "fundTxId", fund.id());
@@ -315,16 +383,6 @@ public class TopUpCallbackService {
     }
   }
 
-  private void markFirstDeposit(CustomerRow customer, FundTx fund, JsonNode data, boolean first) {
-    Instant at = Instant.parse(data.path("time").asString(clock.instant().toString()));
-    BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
-    perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
-    if (first) {
-      perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
-    }
-    notifyDeposit(customer, fund, amount, first);
-  }
-
   private void notifyDeposit(CustomerRow customer, FundTx fund, BigDecimal amount, boolean first) {
     String amountText = amount.toPlainString();
     customers.addNotice(customer.id(), first ? "E-11_FTD" : "E-11", "入金到账", "Deposit received",
@@ -370,5 +428,5 @@ public class TopUpCallbackService {
     return "";
   }
 
-  private record CustomerRow(long id, String no, String email, String status, Long salesId, Long parentIbId, Long ftdDepositId) {}
+  record CustomerRow(long id, String no, String email, String status, Long salesId, Long parentIbId, Long ftdDepositId) {}
 }

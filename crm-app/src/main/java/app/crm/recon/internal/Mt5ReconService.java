@@ -65,8 +65,11 @@ class Mt5ReconService implements ReconOps {
   private final ReconDiffs diffs;
   private final TemplateMailer mailer;
   private final AlertRecipients recipients;
+  private final app.crm.payment.api.TopUpArrivals topup;
 
-  Mt5ReconService(JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock, ReconDiffs diffs, TemplateMailer mailer, AlertRecipients recipients) {
+  Mt5ReconService(JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock, ReconDiffs diffs, TemplateMailer mailer, AlertRecipients recipients,
+      app.crm.payment.api.TopUpArrivals topup) {
+    this.topup = topup;
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.clock = clock;
@@ -77,23 +80,68 @@ class Mt5ReconService implements ReconOps {
 
   @Override
   public Batch runMt5(LocalDate day) {
+    return runBatch(day, PARTY, () -> {
+      gate(day);
+      Run run = compare(day);
+      run.total = run.covered;
+      return run;
+    });
+  }
+
+  /**
+   * 第 6 批 B6-4 crm ↔ TopUP 入金对 D 日（R-13-03、13.7、AC-13-03、AC-13-57）：TopUP 那边 D 日到了什么由 {@link app.crm.payment.api.TopUpArrivals} 逐客户查
+   * （查失败的客户不判，覆盖 = 查成功 / 全部）；crm 没入账 → {@link ReconDiffs#TOPUP_MISSING}（和补漏扫描同一个唯一键：到账日、到账编号，两边不重复）；
+   * 入了但取到分不等 → {@link ReconDiffs#TOPUP_AMOUNT_MISMATCH}；实付按 HALF_UP 取到分再比（入账就是这么取的），不比原文。
+   */
+  @Override
+  public Batch runTopUpDeposits(LocalDate day) {
+    return runBatch(day, ReconDiffs.PARTY_TOPUP, () -> {
+      app.crm.payment.api.TopUpArrivals.Day got = topup.arrivals(day);
+      Run run = new Run();
+      run.covered = got.customersOk();
+      run.total = got.customersTotal();
+      for (app.crm.payment.api.TopUpArrivals.Arrival a : got.arrivals()) {
+        BigDecimal party;
+        try {
+          party = new BigDecimal(a.amountRaw()).setScale(2, RoundingMode.HALF_UP);
+        } catch (NumberFormatException e) {
+          party = null;
+        }
+        if (a.fundTxId() == null) {
+          run.found.add(new NewDiff(day, ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_MISSING, a.depositId(), a.customerId(), null, null, party,
+              a.amountRaw(), "TopUP 有到账、crm 没有入金单（入金对账；链 " + a.chain() + "，交易 " + a.txid() + "）"));
+        } else if (party == null || a.bookedAmount() == null || party.compareTo(a.bookedAmount()) != 0) {
+          run.found.add(new NewDiff(day, ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_AMOUNT_MISMATCH, a.depositId(), a.customerId(), a.fundTxId(),
+              a.bookedAmount(), party, a.amountRaw(), "TopUP 实付 " + a.amountRaw() + "，crm 入账 " + a.bookedAmount()));
+        } else {
+          run.matched++;
+        }
+      }
+      if (!got.failedCustomers().isEmpty()) {
+        log.warn("TopUP 入金对账 {}：{} 个客户查失败没判（覆盖 {} / {}）", day, got.failedCustomers().size(), run.covered, run.total);
+      }
+      return run;
+    });
+  }
+
+  /** 一个批次：upsert 成对账中 → 比 → 记差异 → 批次完成（一致、差异、覆盖）→ 有差异且没发过发一封；出错批次记失败再抛出 */
+  private Batch runBatch(LocalDate day, String party, java.util.function.Supplier<Run> compare) {
     LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("INSERT INTO recon_batch (server_day, party, status, started_utc) VALUES (?, ?, 'RUNNING', ?) AS n"
         + " ON DUPLICATE KEY UPDATE status = 'RUNNING', attempt = recon_batch.attempt + 1, started_utc = n.started_utc, ended_utc = NULL, error = NULL",
-        Date.valueOf(day), PARTY, now);
+        Date.valueOf(day), party, now);
     try {
-      gate(day);
-      Run run = compare(day);
+      Run run = compare.get();
       int fresh = 0;
       for (NewDiff d : run.found) if (diffs.record(d)) fresh++;
       jdbc.update("UPDATE recon_batch SET status = 'DONE', match_count = ?, diff_count = ?, coverage_done = ?, coverage_total = ?, ended_utc = ?"
-          + " WHERE server_day = ? AND party = ?", run.matched, run.found.size(), run.covered, run.covered, ClockConfig.utc(clock), Date.valueOf(day), PARTY);
-      boolean mailed = !run.found.isEmpty() && mail(day, run);
-      return new Batch(day, PARTY, run.matched, run.found.size(), fresh, run.covered, mailed);
+          + " WHERE server_day = ? AND party = ?", run.matched, run.found.size(), run.covered, run.total, ClockConfig.utc(clock), Date.valueOf(day), party);
+      boolean mailed = !run.found.isEmpty() && mail(day, party, run);
+      return new Batch(day, party, run.matched, run.found.size(), fresh, run.covered, run.total, mailed);
     } catch (RuntimeException e) {
       String why = String.valueOf(e.getMessage());
       jdbc.update("UPDATE recon_batch SET status = 'FAILED', error = ?, ended_utc = ? WHERE server_day = ? AND party = ?",
-          why.length() > 500 ? why.substring(0, 500) : why, ClockConfig.utc(clock), Date.valueOf(day), PARTY);
+          why.length() > 500 ? why.substring(0, 500) : why, ClockConfig.utc(clock), Date.valueOf(day), party);
       throw e;
     }
   }
@@ -119,6 +167,7 @@ class Mt5ReconService implements ReconOps {
     final List<NewDiff> found = new ArrayList<>();
     int matched;
     int covered;
+    int total;
   }
 
   private Run compare(LocalDate day) {
@@ -311,11 +360,11 @@ class Mt5ReconService implements ReconOps {
   // ------------------------------------------------------------------ 邮件
 
   /** 这个批次还没发过才发（重跑不重复发）；条件更新和发件箱同一事务，排不进发件箱就回滚、下次重跑再发 */
-  private boolean mail(LocalDate day, Run run) {
+  private boolean mail(LocalDate day, String party, Run run) {
     try {
       Boolean sent = tx.execute(s -> {
         if (jdbc.update("UPDATE recon_batch SET mailed_utc = ? WHERE server_day = ? AND party = ? AND mailed_utc IS NULL",
-            ClockConfig.utc(clock), Date.valueOf(day), PARTY) != 1) {
+            ClockConfig.utc(clock), Date.valueOf(day), party) != 1) {
           return false;
         }
         Map<String, Integer> byType = new TreeMap<>();
@@ -336,7 +385,7 @@ class Mt5ReconService implements ReconOps {
           zh.append("- ").append(d.type()).append(" ").append(d.refNo()).append('\n');
           en.append("- ").append(d.type()).append(" ").append(d.refNo()).append('\n');
         }
-        mailer.alertList(TemplateKey.RECON_DIFF, recipients.emailsOf(AlertCategory.RECON), MailVars.of().put("day", day.toString()).put("party", PARTY)
+        mailer.alertList(TemplateKey.RECON_DIFF, recipients.emailsOf(AlertCategory.RECON), MailVars.of().put("day", day.toString()).put("party", party)
             .put("match", String.valueOf(run.matched)).put("diff", String.valueOf(run.found.size())).put("detail", zh.toString().strip(), en.toString().strip()));
         return true;
       });

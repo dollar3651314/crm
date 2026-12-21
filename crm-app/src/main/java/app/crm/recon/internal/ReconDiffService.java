@@ -226,6 +226,9 @@ public class ReconDiffService {
     if (canAcknowledge(type, customerId)) out.add("acknowledge");
     if (canClose(type, crmAmount)) out.add("close");
     if (COMMISSION_TYPES.contains(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
+    // B6-4：TopUP 冲正从主钱包扣回（AC-04-55，调账只扣可用、不够记欠款）；TopUP 缺单按实付补单入账（AC-04-01）
+    if (ReconDiffs.TOPUP_REVERSED.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
+    if (ReconDiffs.TOPUP_MISSING.equals(type) && customerId != null) out.add("makeup");
     return out;
   }
 

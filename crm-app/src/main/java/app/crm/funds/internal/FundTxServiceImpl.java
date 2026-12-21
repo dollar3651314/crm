@@ -154,12 +154,12 @@ public class FundTxServiceImpl implements FundTxService {
     };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
             + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
-            + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at)"
-            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at, makeup)"
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         no, c.type().name(), status.name(), c.customerId(), c.login(), c.toLogin(), c.leg(), c.amount(), c.walletKind(), c.requestId(),
         c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), c.paidAmount(),
         c.providerFee(), c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(),
-        ServerTime.serverDay(clock.instant()), c.reason(), now, now);
+        ServerTime.serverDay(clock.instant()), c.reason(), now, now, c.makeup() ? 1 : 0);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     auditCreate(id, c.actor(), c.reason(), status, no, c.type(), c.amount());
     return byId(id);

@@ -80,6 +80,13 @@ class ReconDiffRepo implements ReconDiffs {
         OPEN, fundTxId, WAITING_ADJUSTMENT);
   }
 
+  @Override
+  public boolean finishMakeup(long diffId, long staffId, long fundTxId) {
+    return jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?, fund_tx_id=?"
+        + " WHERE id=? AND party=? AND diff_type=? AND status=? AND claimed_by=?",
+        DONE, staffId, ClockConfig.utc(clock), METHOD_MAKEUP, fundTxId, fundTxId, diffId, PARTY_TOPUP, TOPUP_MISSING, PROCESSING, staffId) == 1;
+  }
+
   private static String clip(String s, int max) {
     if (s == null) return null;
     return s.codePointCount(0, s.length()) <= max ? s : s.substring(0, s.offsetByCodePoints(0, max));

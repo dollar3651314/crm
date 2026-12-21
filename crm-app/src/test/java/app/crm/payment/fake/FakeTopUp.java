@@ -117,6 +117,8 @@ public final class FakeTopUp implements AutoCloseable {
   private final Map<java.time.LocalDate, BigDecimal> daily = new ConcurrentHashMap<>();
   /** 接下来丢掉几个回调（不投递，放进 {@link #lost}） */
   public final AtomicInteger dropNextCallbacks = new AtomicInteger();
+  /** 这些客户号查到账列表（GET deposits?customer_id=）回 503（B6-4 AC-13-03"某个客户查询失败"），别的客户照常 */
+  public final java.util.Set<String> failDepositsFor = ConcurrentHashMap.newKeySet();
   public final List<Callback> lost = new CopyOnWriteArrayList<>();
   /** 回调交给谁；为空时攒在 {@link #pending} 里 */
   public volatile Consumer<Callback> onCallback;
@@ -188,6 +190,7 @@ public final class FakeTopUp implements AutoCloseable {
     daily.clear();
     dropNextCallbacks.set(0);
     lost.clear();
+    failDepositsFor.clear();
   }
 
   // ---------- 地址 ----------
@@ -552,6 +555,7 @@ public final class FakeTopUp implements AutoCloseable {
         String id = q.getOrDefault("customer_id", "");
         // TG-2 没上线：只能按客户查（技术方案 5.8 方案 B）；上线后可以不带客户、按时间段 since / until（ISO 时刻）查
         if (id.isEmpty() && !tg2) return new Reply(422, error("invalid_param"));
+        if (failDepositsFor.contains(id)) return new Reply(503, error("unavailable"));
         Instant since = q.containsKey("since") ? Instant.parse(q.get("since")) : Instant.MIN;
         Instant until = q.containsKey("until") ? Instant.parse(q.get("until")) : Instant.MAX;
         List<Map<String, Object>> items = new ArrayList<>();
