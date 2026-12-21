@@ -82,6 +82,11 @@ public class CommissionQuery {
       m.put("deal", ((Number) r.get("deal")).longValue());
       m.put("login", ((Number) r.get("login")).longValue());
       m.put("timeUtc", String.valueOf(r.get("time_utc")));
+      // T-12（B5-5）：夏令时结束那一小时的成交，另给服务器时间和 GMT 偏移，页面在时间旁标（GMT+3）/（GMT+2）分清第几遍；别的时候为空
+      java.time.Instant t = ((LocalDateTime) r.get("time_utc")).toInstant(java.time.ZoneOffset.UTC);
+      boolean dst = app.crm.common.time.ServerTime.inDstEndHour(t);
+      m.put("dstServerTime", dst ? app.crm.common.time.ServerTime.toWall(t).toString() : null);
+      m.put("dstGmt", dst ? app.crm.common.time.ServerTime.offsetHours(t) : null);
       m.put("serverDay", String.valueOf(r.get("server_day")));
       m.put("ibId", ((Number) r.get("ib_id")).longValue());
       m.put("ibNo", r.get("customer_no"));

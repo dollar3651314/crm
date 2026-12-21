@@ -5,6 +5,8 @@ import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.web.Paging;
+import app.crm.mtsync.api.GroupCoverage;
+import app.crm.mtsync.api.MtAlerts;
 import app.crm.mtsync.api.MtDirectory;
 import app.crm.mtsync.api.MtSync;
 import java.math.BigDecimal;
@@ -34,6 +36,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 不改库里的状态（状态只有 NEW / ACK / IGNORED）。
  *
  * <p><b>事务</b>：整轮同步一个事务；中途失败整轮回滚，{@code mt_sync_run} 用单独一条 FAILED 记录（写在同一个事务外，保证失败也看得到）。
+ *
+ * <p><b>组变更段、未配返佣</b>（第 5 批 B5-5）：同步事务提交以后由 {@link GroupSegments#reconcileAll()} 按快照补写组变更段（发现改组 → 关旧段、开新段）；
+ * 同步发现新组（不是第一次建档）→ 变更记录一行，新组没配返佣 → 中级提醒"新增用户组·未配返佣"（AC-08-01）；开户落快照时写第一段，开户的组没配返佣 → 提醒（AC-03-07）。
  */
 @Service
 public class MtSyncService implements MtSync {
@@ -49,10 +54,17 @@ public class MtSyncService implements MtSync {
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final GroupSegments segments;
+  private final MtAlerts alerts;
+  private final GroupCoverage coverage;
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
 
-  public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm) {
+  public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm,
+      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage) {
+    this.segments = segments;
+    this.alerts = alerts;
+    this.coverage = coverage;
     this.jdbc = jdbc;
     this.dir = dir;
     this.audit = audit;
@@ -119,6 +131,7 @@ public class MtSyncService implements MtSync {
     String result;
     try {
       Counters c = tx.execute(st -> syncInTx());
+      afterSync();
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
       result = "OK";
@@ -142,6 +155,7 @@ public class MtSyncService implements MtSync {
     long runId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     try {
       Counters c = tx.execute(st -> syncInTx());
+      afterSync();
       jdbc.update("UPDATE mt_sync_run SET finished_at=?, accounts=?, groups_count=?, symbols_count=?, changes_count=?, result='OK' WHERE id=?",
           ClockConfig.utc(clock), c.accounts, c.groups, c.symbols, c.changes, runId);
       return new Run(runId, kind, c.accounts, c.groups, c.symbols, c.changes, "OK", null);
@@ -171,10 +185,23 @@ public class MtSyncService implements MtSync {
 
   private record Counters(int accounts, int groups, int symbols, int changes) {}
 
+  /** 同步事务提交以后：按快照补写组变更段（B183）。写段失败不算这轮同步失败（快照已经落了），下一轮再补 */
+  private void afterSync() {
+    try {
+      int n = segments.reconcileAll();
+      if (n > 0) log.info("MT5 同步：{} 个账号改组，已写组变更段", n);
+    } catch (RuntimeException e) {
+      log.error("MT5 同步后写组变更段失败（下一轮再补）：{}", e.toString(), e);
+    }
+  }
+
   private Counters syncInTx() {
     LocalDateTime now = ClockConfig.utc(clock);
     List<MtDirectory.Group> groups = dir.groups();
+    // 第 5 批 B5-5（AC-08-01、R-08-13）：镜像里原来没有的组 = 新增用户组（镜像一个组都没有时是第一次建档，不报）
+    java.util.Set<String> knownGroups = new java.util.HashSet<>(jdbc.queryForList("SELECT name FROM mt_group", String.class));
     for (MtDirectory.Group g : groups) {
+      if (!knownGroups.isEmpty() && !knownGroups.contains(g.name())) newGroup(g.name(), now);
       jdbc.update("INSERT INTO mt_group (name, currency, synced_at) VALUES (?,?,?) ON DUPLICATE KEY UPDATE currency=VALUES(currency), synced_at=VALUES(synced_at)",
           g.name(), g.currency(), now);
     }
@@ -202,6 +229,19 @@ public class MtSyncService implements MtSync {
     int changes = 0;
     for (MtDirectory.Account a : accounts) changes += apply(a, now, first, types, reconOpen);
     return new Counters(accounts.size(), groups.size(), symbols.size(), changes);
+  }
+
+  /** 新增用户组：变更记录一行；没配返佣 → 中级提醒"新增用户组·未配返佣"（同一个组还开着就不再提醒） */
+  private void newGroup(String name, LocalDateTime now) {
+    jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('GROUP',NULL,'new_group',NULL,?,'MT5','MEDIUM','NEW',?)",
+        cut(name), now);
+    long changeId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    audit.write(new Entry(Actor.system(), "风控", "mt_change", String.valueOf(changeId), "记录 MT5 变更", Map.of(), Map.of("after", name),
+        Map.of("kind", "GROUP", "field", "new_group"), null, null, false));
+    if (coverage.configured(name)) return;
+    alerts.raise(new MtAlerts.Alert(MtAlerts.Level.MEDIUM, "NORULE", "NEWGROUP:" + name, "新增用户组·未配返佣：" + name, "New group without rebate rules: " + name,
+        "MT5 新增了用户组 " + name + "，返佣方案里还没有这个组。这个组里账号的成交会写 0.00「未配返佣」明细；请到返佣方案配好后点「已处理」。",
+        "MT5 has a new group " + name + " that no rebate plan covers yet. Trades in it get 0.00 \"no rebate rule\" items. Configure it in the rebate plans, then mark this alert handled."));
   }
 
   /** 我方账号类型：组 → 类型码（同一个组配了几个类型时取排序最前的），类型码 → 组 */
@@ -339,6 +379,14 @@ public class MtSyncService implements MtSync {
         + " ON DUPLICATE KEY UPDATE customer_id=VALUES(customer_id), account_type_code=VALUES(account_type_code), group_name=VALUES(group_name),"
         + " leverage=VALUES(leverage), opened_at=COALESCE(opened_at, VALUES(opened_at)), synced_at=VALUES(synced_at)",
         login, customerId, typeCode, group, leverage, openedAt, now);
+    // 第 5 批 B5-5：开户的账号第一段组变更段不设起点（T-13）；快照里原来是别的组（同步先建了档、之后被改）按改组写段
+    segments.ensure(login, group);
+    // AC-03-07：开户的组没配返佣 → 提醒（账号照常开）
+    if (group != null && !group.isBlank() && !coverage.configured(group)) {
+      alerts.raise(new MtAlerts.Alert(MtAlerts.Level.MEDIUM, "NORULE", "OPENGROUP:" + login, "开户的组没配返佣：" + group, "Account opened in a group without rebate rules: " + group,
+          "新开账号 " + login + " 在组 " + group + "，返佣方案里没有这个组。账号已照常开；这个账号的成交会写 0.00「未配返佣」明细，请到返佣方案配好这个组。",
+          "New account " + login + " is in group " + group + ", which no rebate plan covers. The account is open; its trades get 0.00 \"no rebate rule\" items until the group is configured."));
+    }
   }
 
   @Override
