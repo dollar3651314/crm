@@ -36,10 +36,11 @@ class ReconDiffRepo implements ReconDiffs {
     LocalDateTime now = ClockConfig.utc(clock);
     // 新插：影响 1 行；已有、更新了 last_seen / seen_count：影响 2 行（MySQL 的约定，seen_count 每次都变，所以不会是 0）
     int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
-            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)"
+            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw)"
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)"
             + " ON DUPLICATE KEY UPDATE last_seen_at_utc = ?, seen_count = seen_count + 1",
         d.serverDay(), d.party(), d.type(), d.refNo(), d.customerId(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
-        clip(d.detail(), 500), OPEN, now, now, now);
+        clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), now);
     return n == 1;
   }
 

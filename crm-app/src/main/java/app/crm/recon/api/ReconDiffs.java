@@ -25,6 +25,22 @@ public interface ReconDiffs {
   /** TopUP 冲正（入账后收到 {@code deposit.reversed}，R-04-13、R-13-03）：ref_no = 被冲正的入金单号，server_day = 那张入金单的服务器日 */
   String TOPUP_REVERSED = "TOPUP_REVERSED";
 
+  // ---- crm ↔ MT5 日对账（第 6 批 B6-2，技术方案 7.3、R-13-02、F17、F19、R-08-07；party = MT5，server_day = 对账的那个服务器日）
+  /** 余额类成交备注不是 CRM#（MT5 后台直接改余额，4.8）：ref_no = deal 号 */
+  String MT5_NON_CRM_BALANCE = "MT5_NON_CRM_BALANCE";
+  /** crm 完成、MT5 没有这个 CRM#单号的成交：ref_no = crm 单号 */
+  String MT5_MISSING = "MT5_MISSING";
+  /** MT5 有这个 CRM#单号的成交、crm 失败或不明（不是完成）：ref_no = crm 单号 */
+  String CRM_NOT_DONE = "CRM_NOT_DONE";
+  /** 两边都有、金额不一致（两边金额都记，按到分比）：ref_no = crm 单号 */
+  String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
+  /** 交易成交 crm 有、整天补拉没有（MT5 删了，F17）：有佣金明细的每个拿过钱的 IB 一条（ref_no = deal号:IB号，Q3），没有明细的整笔一条（ref_no = deal 号） */
+  String DEAL_MISSING = "DEAL_MISSING";
+  /** 交易成交量和副本不一致（副本不改，3.11、F17）：同上按 IB 拆 */
+  String VOLUME_MISMATCH = "VOLUME_MISMATCH";
+  /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
+  String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
+
   /** 新差异的状态：待处理（领取、处理、标已处理在第 4、6 批的差异处理页做） */
   String OPEN = "OPEN";
   /** 已从这条差异发起调账，等调账审批（B4-3）；不参加 30 分钟释放 */
@@ -45,12 +61,22 @@ public interface ReconDiffs {
    * @param partyAmount 对方的金额（取到分，R-13-03；对方没有为 null）
    * @param partyAmountRaw 对方金额原文（TopUP 实付原文；没有为 null，最多 64 字）
    * @param detail 给财务看的说明（最多 500 字，超了截短）
+   * @param login MT5 登录号（MT5 对账的差异；别的为 null）
+   * @param crmVolumeRaw crm 成交副本的成交量原值（{@link #VOLUME_MISMATCH}；别的为 null）
+   * @param partyVolumeRaw 整天补拉的成交量原值（同上）
    */
   record NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
-      BigDecimal partyAmount, String partyAmountRaw, String detail) {}
+      BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw) {
+    /** 不带登录号、成交量的（TopUP 的差异） */
+    public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
+        BigDecimal partyAmount, String partyAmountRaw, String detail) {
+      this(serverDay, party, type, refNo, customerId, fundTxId, crmAmount, partyAmount, partyAmountRaw, detail, null, null, null);
+    }
+  }
 
   /**
    * 记一条差异。新的返回 true；同一 {@code (serverDay, party, type, refNo)} 已经有了返回 false（只更新最后发现时间和次数，不算错）。
+   * {@link #UNKNOWN_LOGIN} 另有"没处理完之前同一个登录号只一条"（{@code open_login} 唯一键，B6-2）：别的天再发现也只更新那一条。
    * 参数不合法（日子 / 对账方 / 类型 / 关联号为空，对账方不认识，超长）抛 {@link IllegalArgumentException}、不写。
    */
   boolean record(NewDiff diff);
