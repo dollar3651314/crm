@@ -69,6 +69,10 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
     const cells = lang.startsWith('en') ? (p.cells ?? '').split('、').join(', ') : p.cells ?? '';
     return t('notices.rbCell', { plan: p.plan ?? '', cells, chains: p.chains ?? '' });
   }
+  if (n.event === 'E-45') {
+    // 日结后才算到的前一天成交，记进了"发现那天"的日结单（第 5 批 B5-3，P19 ①）
+    return t('notices.lateDeals', { count: p.count ?? '', day: p.day ?? '' });
+  }
   return t('notices.unknown', { event: n.event, no: p.no ?? '' });
 }
 

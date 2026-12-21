@@ -57,3 +57,45 @@ describe('B5-2 佣金明细', () => {
     expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
   }, 25_000);
 });
+
+describe('B5-3 日结单', () => {
+  const st = (id: number, ib: number, amount: string, over: object = {}) => ({
+    id, serverDay: '2027-01-05', ibId: ib, ibNo: `C00000${ib}`, ibName: `IB${ib}`, status: 'CREDITED', items: 2, deals: 2, lots: '2.00', amount,
+    lateDeals: 0, repaid: '0.00', fundTxNo: `COM-270106-00000${id}`, settledAtUtc: '2027-01-05T22:20:00', ...over,
+  });
+
+  it('AC-11-01：日结单每个 IB 一张，已入账 / 已冻结、迟到成交、资金单号；统计卡是当前筛选合计；按状态筛选带上 status', async () => {
+    const user = setupUser();
+    const items = [st(3, 3, '12.00', { lateDeals: 1 }), st(2, 2, '6.00', { status: 'FROZEN', fundTxNo: null }), st(1, 1, '2.00')];
+    loggedIn({
+      '/api/admin/commission/settlements?size=20': () => json({ items, total: 3, size: 20, next: null, stats: { settlements: 3, amount: '20.00', frozen: 1 } }),
+      '/api/admin/commission/settlements?size=20&status=FROZEN': () => json({ items: items.slice(1, 2), total: 1, size: 20, next: null,
+        stats: { settlements: 1, amount: '6.00', frozen: 1 } }),
+    }, ME);
+    renderAt('/commission?tab=settlements');
+    expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+    const table = screen.getByRole('table');
+    expect(within(table).getAllByText('已入账')).toHaveLength(2);
+    expect(within(table).getByText('已冻结')).toBeInTheDocument();
+    expect(within(table).getByText('含迟到成交 1 笔')).toBeInTheDocument();
+    expect(within(table).getByText('COM-270106-000003')).toBeInTheDocument();
+    expect(within(screen.getByTestId('settle-stats')).getByText('20.00')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox', { name: '状态' }));
+    await user.click(await screen.findByTitle('已冻结'));
+    await user.click(screen.getByRole('button', { name: '查询' }));
+    await waitFor(() => expect(within(screen.getByTestId('settle-stats')).getByText('6.00')).toBeInTheDocument(), LONG);
+  }, 25_000);
+
+  it('从佣金明细切到日结单', async () => {
+    const user = setupUser();
+    loggedIn({
+      '/api/admin/commission/items?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: { items: 0, deals: 0, amount: '0.00' } }),
+      '/api/admin/commission/settlements?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: { settlements: 0, amount: '0.00', frozen: 0 } }),
+    }, ME);
+    renderAt('/commission');
+    expect(await screen.findByText('没有佣金明细', {}, LONG)).toBeInTheDocument();
+    await user.click(screen.getByText('日结单'));
+    expect(await screen.findByText('没有日结单', {}, LONG)).toBeInTheDocument();
+  }, 25_000);
+});

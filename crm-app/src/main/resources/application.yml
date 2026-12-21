@@ -104,6 +104,9 @@ crm:
     calc-ms: ${CRM_REBATE_CALC_MS:300000}
     calc-initial-delay-ms: ${CRM_REBATE_CALC_INITIAL_DELAY_MS:60000}
     deal-group-mask: ${CRM_REBATE_DEAL_GROUP_MASK:*}
+    # 第 5 批 B5-3 日结（SettlementJob）：每分钟一轮（预建日闸；服务器 00:20 起结前一天）、启动后多久跑第一轮（毫秒）
+    settle-ms: ${CRM_REBATE_SETTLE_MS:60000}
+    settle-initial-delay-ms: ${CRM_REBATE_SETTLE_INITIAL_DELAY_MS:60000}
   # 证件加密（技术方案 11.2；开发计划 07 第 1 节）：变量名 CRM_DOC_*，值由 Amos 在服务器上生成、另存全部版本，仓库里没有值。
   # keys 格式 v1:base64,v2:base64；current-key 是当前写入用的版本（不填用最大的）；换密钥时加一个版本、改 current-key，旧版本不能删
   doc:

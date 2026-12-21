@@ -618,6 +618,7 @@
       "rejected": "你发起的{{type}} {{no}} 被驳回：{{reason}}"
     },
     "rbCell": "方案{{plan}} 新加格子 {{cells}}，{{chains}} 条链没填",
+    "lateDeals": "迟到成交 {{count}} 笔，已记进 {{day}} 的日结单",
     "unknown": "通知 {{event}} {{no}}",
     "empty": "还没有通知。",
     "emptyD": "你发起的审批被通过或驳回时会出现在这里。",
@@ -1587,6 +1588,7 @@
     }
   },
   "comm": {
+    "tabItems": "佣金明细",
     "title": "佣金明细",
     "sub": "每 5 分钟从 MT5 拉一次成交，按成交时刻生效的返佣方案和链路额度给链上每个 IB 算一条（未配返佣的记 0.00）。",
     "from": "服务器日起",
@@ -1617,5 +1619,24 @@
     "empty": "没有佣金明细",
     "total": "共 {{n}} 条",
     "more": "加载更多"
+  },
+  "settle": {
+    "tab": "日结单",
+    "title": "日结单",
+    "sub": "服务器 00:20 起结前一天：每个 IB 一张，没冻结的进佣金钱包（有欠款先还）；只有 0.00 的也出一张、不发通知；佣金被冻结的记已冻结、不动钱。",
+    "deals": "成交笔数",
+    "repaid": "先还欠款 USD",
+    "fundTx": "资金单",
+    "settledAt": "日结时刻（UTC）",
+    "late": "含迟到成交 {{n}} 笔",
+    "allStatus": "全部状态",
+    "statuses": {
+      "CREDITED": "已入账",
+      "FROZEN": "已冻结"
+    },
+    "statCount": "日结单张数",
+    "statAmount": "金额合计 USD",
+    "statFrozen": "已冻结张数",
+    "empty": "没有日结单"
   }
 }

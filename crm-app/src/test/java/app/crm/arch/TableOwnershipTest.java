@@ -89,7 +89,9 @@ class TableOwnershipTest {
       // 第 5 批 B5-2（V38；归属照任务书（二）第二节）：成交副本、游标、任务租约、明细、统计、日闸归 rebate；账号归属段归 ib（Q3 A，开户、改归属单经
       // ib.api.AccountAttrs 写，ib_account_owner 停写）；组变更段归 mtsync（本块只在迁移里回填第一段，新写入在 B5-5）
       Map.entry("deal_copy", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("job_lease", "rebate"), Map.entry("commission_item", "rebate"),
-      Map.entry("commission_agg_daily", "rebate"), Map.entry("day_gate", "rebate"), Map.entry("account_attr_log", "ib"), Map.entry("account_group_log", "mtsync"));
+      Map.entry("commission_agg_daily", "rebate"), Map.entry("day_gate", "rebate"), Map.entry("account_attr_log", "ib"), Map.entry("account_group_log", "mtsync"),
+      // 第 5 批 B5-3（V39；归属照任务书（二）第二节"日结单、整天补拉记录归 rebate"）：日结单、整天补拉见到的成交、日结任务记录
+      Map.entry("settlement", "rebate"), Map.entry("refill_seen", "rebate"), Map.entry("settle_run", "rebate"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(

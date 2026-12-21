@@ -44,6 +44,8 @@ public enum TemplateKey {
   CUST_WITHDRAW_SUBMITTED("CUST_WITHDRAW_SUBMITTED", Audience.CUSTOMER, "客户：出金申请已提交", "Customer: withdrawal submitted", List.of("amount"), List.of()),
   CUST_WITHDRAW_REJECTED("CUST_WITHDRAW_REJECTED", Audience.CUSTOMER, "客户：出金未通过", "Customer: withdrawal rejected", List.of("amount", "reason"), List.of()),
   CUST_WITHDRAW_COMPLETED("CUST_WITHDRAW_COMPLETED", Audience.CUSTOMER, "客户：出金完成", "Customer: withdrawal completed", List.of("amount", "chain", "addressMasked"), List.of()),
+  // 第 5 批 B5-3：日结完成（说明书 32 的 E-28：站内信 + 邮件；0.00 日结单、已冻结不发，S-Q36；V39 种子）
+  CUST_COMMISSION_SETTLED("CUST_COMMISSION_SETTLED", Audience.CUSTOMER, "客户：日结完成", "Customer: daily commission settled", List.of("amount", "day"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -105,7 +107,7 @@ public enum TemplateKey {
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
-          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
@@ -147,6 +149,7 @@ public enum TemplateKey {
       Map.entry("login", List.of("8000123", "8000123")),
       Map.entry("server", List.of("Broker-Live", "Broker-Live")),
       Map.entry("amount", List.of("300.00", "300.00")),
+      Map.entry("day", List.of("2026-12-08", "2026-12-08")),
       Map.entry("chain", List.of("TRC20", "TRC20")),
       Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")));
 
