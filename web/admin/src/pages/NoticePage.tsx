@@ -64,6 +64,11 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
     if (p.result === 'REJECTED') return t('notices.e39.rejected', { no: p.no, type, reason: p.reason ?? '' });
     return t('notices.e39.approved', { no: p.no, type });
   }
+  if (n.event === 'RB-CELL') {
+    // 返佣方案新加了格子、用这个方案的链有没填的（R-09-13 汇总提醒；Amos 2026-12-20 定为正式编号）；格子之间后端用"、"连，英文界面换成逗号
+    const cells = lang.startsWith('en') ? (p.cells ?? '').split('、').join(', ') : p.cells ?? '';
+    return t('notices.rbCell', { plan: p.plan ?? '', cells, chains: p.chains ?? '' });
+  }
   return t('notices.unknown', { event: n.event, no: p.no ?? '' });
 }
 
@@ -139,6 +144,7 @@ export function NoticeListPage() {
       return;
     }
     if (n.objectType === 'approval' && n.objectId) navigate(`/approvals/${n.objectId}`);
+    else if (n.objectType === 'rebate_plan' && n.objectId) navigate(`/plans/${n.objectId}/chains`);
     else list.current?.reload();
   };
   const readAll = async () => {

@@ -368,3 +368,39 @@ test('第 1 批 D4-2 手机宽度（≤ 860）每条一张卡片（LB-13，以�
     window.matchMedia = orig;
   }
 });
+
+const rbCell = (id: number, over: object = {}) => ({
+  id,
+  type: 'REBATE',
+  event: 'RB-CELL',
+  params: JSON.stringify({ no: `APR-2026-000${id}`, plan: '标准 A', cells: 'real\\std × Metals、real\\std × Forex', chains: '3' }),
+  objectType: 'rebate_plan',
+  objectId: '42',
+  at: '2026-12-10 09:00:00',
+  read: false,
+  ...over,
+});
+
+test('AC-09-63 返佣汇总提醒 RB-CELL：通知中心显示"方案标准 A 新加格子 …，3 条链没填"（中英文）；点开去这个方案的链列表', async () => {
+  const f = loggedIn({
+    [LIST]: () => json(page([rbCell(7)])),
+    '/api/admin/notices/7/read': () => json({ ok: true }),
+    '/api/admin/notices/badge': () => json({ unread: 1 }),
+    '/api/admin/rebate/plans/42': () => apiError(404, 'PLAN_NOT_FOUND'),
+  });
+  renderAt('/notices');
+  const table = await screen.findByRole('table', {}, LONG);
+  const zh = within(table).getByText('方案标准 A 新加格子 real\\std × Metals、real\\std × Forex，3 条链没填');
+  expect(zh.closest('tr')).toHaveTextContent('返佣');
+  expect(within(table).queryByText(/通知 RB-CELL/)).toBeNull();
+  await act(async () => {
+    await i18n.changeLanguage('en');
+  });
+  expect(await within(table).findByText('Plan 标准 A added cells real\\std × Metals, real\\std × Forex; 3 chains not filled', {}, LONG)).toBeInTheDocument();
+  await act(async () => {
+    await i18n.changeLanguage('zh-CN');
+  });
+  await setupUser().click(within(table).getByText('方案标准 A 新加格子 real\\std × Metals、real\\std × Forex，3 条链没填'));
+  await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/plans/42/chains'), LONG);
+  expect(bodyOf(f, '/api/admin/notices/7/read')).toHaveLength(1);
+});

@@ -617,6 +617,7 @@
       "approved": "Your {{type}} {{no}} was approved",
       "rejected": "Your {{type}} {{no}} was rejected: {{reason}}"
     },
+    "rbCell": "Plan {{plan}} added cells {{cells}}; {{chains}} chains not filled",
     "unknown": "Notification {{event}} {{no}}",
     "empty": "No notifications yet.",
     "emptyD": "You will see one here when an approval you started is approved or rejected.",
@@ -1566,6 +1567,9 @@
     "applyInfo": "Subtree: {{n}} IB(s), {{c}} chain(s).",
     "draftBundle": "Draft plan: reviewed and activated together with the chain quotas",
     "badChains": "{{n}} chain(s) are over cap or partly filled",
+    "overTitle": "Chains over the lowered cap ({{n}}): edit them together",
+    "overSub": "One table per chain, caps prefilled with the new values and rates with current values. Fix every chain before submitting; the plan and these chains take effect together when approved.",
+    "overLeft": "{{n}} chain(s) still over the cap",
     "quotaTitle": "Edit chain quota",
     "partialHint": "Some cells are over cap or partly filled (fill all or none)",
     "chainNotFound": "Chain not found",

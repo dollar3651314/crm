@@ -617,6 +617,7 @@
       "approved": "你发起的{{type}} {{no}} 已通过",
       "rejected": "你发起的{{type}} {{no}} 被驳回：{{reason}}"
     },
+    "rbCell": "方案{{plan}} 新加格子 {{cells}}，{{chains}} 条链没填",
     "unknown": "通知 {{event}} {{no}}",
     "empty": "还没有通知。",
     "emptyD": "你发起的审批被通过或驳回时会出现在这里。",
@@ -1566,6 +1567,9 @@
     "applyInfo": "子树共 {{n}} 个 IB、{{c}} 条链。",
     "draftBundle": "草稿方案：和链路额度一起复核、一起生效",
     "badChains": "还有 {{n}} 条链超上限或只填了一部分",
+    "overTitle": "上限调低后超额的链（{{n}} 条）：一起改",
+    "overSub": "每条链一张表，上限按改后的预填，额度是现值；改到不超上限才能提交，方案和这些链复核通过那一刻一起生效。",
+    "overLeft": "还有 {{n}} 条链超上限",
     "quotaTitle": "改链路额度",
     "partialHint": "有的格子超上限，或只填了一部分（这一格要么都填、要么都不填）",
     "chainNotFound": "找不到这条链",

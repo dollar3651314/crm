@@ -314,20 +314,24 @@ public class RebateService {
     return open;
   }
 
-  /** 子树里压着的在审单（链路额度 / 调低上限）：R-09-10"先等复核完"；别的在审单按通用提示 */
+  /**
+   * 子树里压着的在审单：编辑页红条和提交被拒都是同一句"有在审的单（单号），先等它处理完"（AC-09-09 / AC-09-59 统一，Amos 2026-12-20 定）。
+   * 有好几张时先报链路额度 / 调低上限那张（R-09-10 说的就是它），其余按登记先后。
+   */
   private void blockedByPending(Collection<Long> subtree) {
-    List<ReviewScopeOps.Conflict> active = scopes.activeOn(subtree);
-    for (ReviewScopeOps.Conflict c : active) {
-      if (c.kind() == Kind.CHAIN_QUOTA || c.kind() == Kind.PLAN_LOWER_CAP) {
-        throw new BizException(409, ReviewScopeOps.CONFLICT, "子树里有待复核的链路额度，先等复核完：有在审的单（" + c.order().no() + "），先等它处理完",
-            Map.of("orderType", c.order().type(), "orderNo", c.order().no()));
-      }
-    }
-    if (!active.isEmpty()) {
-      ReviewScopeOps.Conflict c = active.get(0);
+    ReviewScopeOps.Conflict c = firstPending(subtree);
+    if (c != null) {
       throw new BizException(409, ReviewScopeOps.CONFLICT, "有在审的单（" + c.order().no() + "），先等它处理完",
           Map.of("orderType", c.order().type(), "orderNo", c.order().no()));
     }
+  }
+
+  private ReviewScopeOps.Conflict firstPending(Collection<Long> subtree) {
+    List<ReviewScopeOps.Conflict> active = scopes.activeOn(subtree);
+    for (ReviewScopeOps.Conflict c : active) {
+      if (c.kind() == Kind.CHAIN_QUOTA || c.kind() == Kind.PLAN_LOWER_CAP) return c;
+    }
+    return active.isEmpty() ? null : active.get(0);
   }
 
   /** 子树现在的结构：IB 编号、链（链底 → 成员，顶级 → 链底）、现在用的方案 */
@@ -430,6 +434,8 @@ public class RebateService {
     String summary = trim("链路额度 " + chainName(members, names) + " · " + reason);
     return inTx(() -> {
       scopes.register(new Order(RB_QUOTA, no), Kind.CHAIN_QUOTA, new Scope(new LinkedHashSet<>(members), Set.of(bottomIbId), Set.of()));
+      // 锁顺序：在审登记 → 版本层（先方案行），和 saveDraft / submit / apply 同序；方案换了下面会报"正在被别人改"
+      repo.lockPlan(planId);
       if (!trees.chainOf(bottomIbId).equals(members)) throw busy();
       IbTrees.Node fresh = trees.node(bottomIbId);
       if (fresh == null || !Long.valueOf(planId).equals(fresh.planId())) throw busy();
@@ -643,13 +649,9 @@ public class RebateService {
     }
     m.put("cells", cells);
     m.put("chains", chains);
-    String blocked = null;
-    try {
-      blockedByPending(s.ibs());
-    } catch (BizException e) {
-      blocked = e.getMessage();
-    }
-    m.put("blocked", blocked);
+    ReviewScopeOps.Conflict pending = firstPending(s.ibs());
+    m.put("blocked", pending == null ? null : "有在审的单（" + pending.order().no() + "），先等它处理完");
+    m.put("blockedOrderNo", pending == null ? null : pending.order().no());
     return m;
   }
 

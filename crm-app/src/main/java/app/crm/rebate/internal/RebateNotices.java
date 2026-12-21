@@ -28,7 +28,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 public class RebateNotices {
   private static final Logger log = LoggerFactory.getLogger(RebateNotices.class);
   static final DateTimeFormatter HMS = DateTimeFormatter.ofPattern("HH:mm:ss");
-  /** 汇总提醒的事件号（说明书 32 没单独编号，R-09-13 的汇总提醒） */
+  /** 汇总提醒的员工通知编号（R-09-13；Amos 2026-12-20 定为正式编号，说明书 32 章通知表补这一行）。通知中心文案见后台 notices.rbCell */
   static final String UNFILLED_EVENT = "RB-CELL";
 
   /** 复核通过（审批事务里发布，提交后处理） */

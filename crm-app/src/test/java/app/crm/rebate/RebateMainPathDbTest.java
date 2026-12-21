@@ -37,7 +37,7 @@ class RebateMainPathDbTest extends RebateTestSupport {
     assertThat(pre.get("blocked")).isNull();
 
     Map<String, Object> r = rebate.apply(ctx(w.o1), plan, w.a, "上线",
-        List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("3.00", "7.00"), w.chainD("1.00", "7.00")));
+        List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00")));
     String no = (String) r.get("approvalNo");
     assertThat(jdbc.queryForList("SELECT status FROM plan_version WHERE plan_id = ?", String.class, plan)).containsExactly("PENDING");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chain_quota_version WHERE approval_no = ? AND status = 'PENDING'", Integer.class, no)).isEqualTo(3);

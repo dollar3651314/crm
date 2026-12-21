@@ -29,7 +29,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 返佣方案用例的共用造数（第 5 批 B5-1）。共同前置照说明书 09-2：顶级 A，下面 B、D，B 下面 C（3 条链：以 B、C、D 为链底）；
- * 方案"标准 A"一格（用户组 × 产品组）上限 10.00；以 C 为链底 C 6 / B 3 / A 1（10.00），以 B 为链底 B 7 / A 3（10.00），以 D 为链底 D 7 / A 1（8.00）。
+ * 方案"标准 A"一格（用户组 × 产品组）上限 10.00；以 C 为链底 C 6 / B 3 / A 1（10.00），以 B 为链底 B 9 / A 1（10.00），以 D 为链底 D 7 / A 1（8.00）。
  * 用户组、方案名每个用例各用一套（库是共用的）。子类要 @Import(TestClockConfig.class)（可设定时钟）并写自己的 crm.ops.token-file。
  */
 abstract class RebateTestSupport {
@@ -120,6 +120,43 @@ abstract class RebateTestSupport {
     return new AdminContext(r.staffId(), r.name(), r.emailLc(), "ops", Set.of("FY-01", "FY-02", "FY-03"), "127.0.0.1", "x", false, "ALL");
   }
 
+  /** 超管（AC-09-52：超管也不能复核自己提交的） */
+  Reviewer superAdmin(String name) {
+    Reviewer r = staff(name, "FY-04");
+    return new Reviewer(r.staffId(), r.name(), r.emailLc(), true, r.perms(), null, r.ip());
+  }
+
+  void claim(Reviewer by, String no) {
+    long id = approvalId(no);
+    tx(() -> center.claim(by, id));
+  }
+
+  /** 已领取的单直接通过 */
+  void approveClaimed(Reviewer by, String no) {
+    long id = approvalId(no);
+    tx(() -> {
+      center.approve(by, id);
+      return null;
+    });
+  }
+
+  /** 领取并退回 */
+  void reject(Reviewer by, String no, String why) {
+    long id = approvalId(no);
+    tx(() -> {
+      center.claim(by, id);
+      return null;
+    });
+    tx(() -> {
+      center.reject(by, id, why);
+      return null;
+    });
+  }
+
+  String status(String no) {
+    return jdbc.queryForObject("SELECT status FROM approval WHERE approval_no = ?", String.class, no);
+  }
+
   long approvalId(String no) {
     return jdbc.queryForObject("SELECT id FROM approval WHERE approval_no = ?", Long.class, no);
   }
@@ -184,10 +221,22 @@ abstract class RebateTestSupport {
       return new ChainInput(d, rates(cell, new long[] {a, d}, a1, d1));
     }
 
+    /** 共同前置的"标准 B"：同一格上限 cap（默认 12.00），只提交方案复核并通过（没人用） */
+    long planB(String cap) {
+      long id = rebate.create(ctx(o1), name("标准 B"), caps(cap));
+      approve(o2, (String) rebate.submit(ctx(o1), id, null, "上线", List.of()).get("approvalNo"));
+      return id;
+    }
+
+    /** 以 C 为链底改额度（顺序 A、B、C） */
+    String quotaC(String a1, String b1, String c1) {
+      return (String) rebate.submitQuota(ctx(o1), c, "调整", rates(cell, new long[] {a, b, c}, a1, b1, c1)).get("approvalNo");
+    }
+
     /** 共同前置：草稿"标准 A"应用到 A（3 条链）并通过 */
     World standard() {
       planA = rebate.create(ctx(o1), name("标准 A"), caps("10.00"));
-      Map<String, Object> r = rebate.apply(ctx(o1), planA, a, "上线", List.of(chainC("1.00", "3.00", "6.00"), chainB("3.00", "7.00"), chainD("1.00", "7.00")));
+      Map<String, Object> r = rebate.apply(ctx(o1), planA, a, "上线", List.of(chainC("1.00", "3.00", "6.00"), chainB("1.00", "9.00"), chainD("1.00", "7.00")));
       approve(o2, (String) r.get("approvalNo"));
       return this;
     }

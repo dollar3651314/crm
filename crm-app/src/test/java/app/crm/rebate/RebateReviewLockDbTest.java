@@ -214,4 +214,39 @@ class RebateReviewLockDbTest extends RebateTestSupport {
       }
     }
   }
+
+  @Test
+  @DisplayName("锁顺序 ⑤：提交链路额度在登记在审范围之后先锁方案行（和存草稿 / 提交方案 / 应用方案、复核同序）。复核的顺序是方案行 → 链路额度版本："
+      + "别的事务压着方案行时提交在等、还没碰链路额度版本，那个事务接着锁这条链的版本不被挡（不死锁），放开后提交成功")
+  void submitQuotaLocksPlanFirst() throws Exception {
+    World w = new World().standard();
+    CountDownLatch held = new CountDownLatch(1);
+    CountDownLatch goChain = new CountDownLatch(1);
+    ExecutorService ex = Executors.newFixedThreadPool(2);
+    try {
+      // 照复核的版本层顺序：先方案行，再这条链的链路额度版本（FOR UPDATE）
+      Future<Object> review = ex.submit(() -> tx(() -> {
+        jdbc.queryForList("SELECT p.id FROM rebate_plan p WHERE p.id = ? FOR UPDATE OF p", w.planA);
+        held.countDown();
+        try {
+          goChain.await(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        return jdbc.queryForList("SELECT v.id FROM chain_quota_version v WHERE v.bottom_ib_id = ? ORDER BY v.id FOR UPDATE OF v", w.d);
+      }));
+      assertThat(held.await(30, TimeUnit.SECONDS)).isTrue();
+      AdminContext c = ctx(w.o1);
+      Future<Object> quota = ex.submit(() -> rebate.submitQuota(c, w.d, "调整", w.rates(w.cell, new long[] {w.a, w.d}, "1.00", "8.00")).get("approvalNo"));
+      Thread.sleep(1500);
+      assertThat(quota.isDone()).as("方案行被锁着时，提交链路额度应该在等").isFalse();
+      goChain.countDown();
+      assertThat(review.get(30, TimeUnit.SECONDS)).as("先锁方案行的事务接着锁链路额度版本：不许被提交挡住、不许死锁").isNotNull();
+      String no = (String) quota.get(30, TimeUnit.SECONDS);
+      assertThat(status(no)).isEqualTo("PENDING");
+    } finally {
+      goChain.countDown();
+      ex.shutdownNow();
+    }
+  }
 }
