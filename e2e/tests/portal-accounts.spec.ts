@@ -238,6 +238,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${path} ${width} 横滑`).toBe(true);
       }
       await page.goto('/accounts');
+      await expect(page.getByTestId(`acc-${login}`)).toBeVisible();
       await headerFits(page, `${width} ${theme} 中文`);
       // 手机宽度：导航在底部标签栏（照原型），顶栏不放导航；宽屏相反
       await expect(page.getByTestId('tabbar')).toBeVisible({ visible: width <= 760 });
@@ -266,6 +267,8 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
  */
 async function headerFits(page: Page, label: string) {
   await expect(page.getByTestId('server-tz')).toBeVisible();
+  // 导航要等 /api/portal/auth/me 回来（登录后才渲染），时区标记等的是 /api/ping，两者先后不定：先等要量的导航到齐再量（#114 e2e 红）
+  await expect(page.locator('.ptop .pnav a:visible, .tabbar a:visible'), `${label}：导航到齐`).toHaveCount(5);
   const boxes = await page.evaluate(() =>
     [...document.querySelectorAll('.ptop .lg, .ptop .pnav a, .ptop .server-tz, .ptop > .ant-btn, .tabbar a')]
       .map((el) => {
