@@ -71,6 +71,22 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     return jdbc.queryForObject("SELECT id FROM recon_diff WHERE party = 'MT5' AND diff_type = ? AND ref_no = ?", Long.class, type, ref);
   }
 
+  /** 让这个客户成为顶级 IB，返回 ib_node.id */
+  long ibNode(long customerId) {
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, status, became_ib_at_utc, created_at) VALUES (?, NULL, 1, 'ACTIVE', NOW(3), NOW(3))",
+        customerId);
+    return jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id = ?", Long.class, customerId);
+  }
+
+  /** 按 IB 拆的成交差异（B6-2 的形状：关联号 deal:IB、客户 = 这个 IB、ib_id = 这个 IB、CRM 金额 = 它在这笔的佣金），返回 id */
+  long ibDiff(String type, String deal, long ibCustomer, String crmAmount, Long crmVol, Long partyVol) {
+    long ib = jdbc.queryForList("SELECT id FROM ib_node WHERE customer_id = ?", Long.class, ibCustomer).stream().findFirst().orElseGet(() -> ibNode(ibCustomer));
+    String ref = deal + ":" + ib;
+    diffs.record(new ReconDiffs.NewDiff(LocalDate.of(2026, 12, 8), ReconDiffs.PARTY_MT5, type, ref, ibCustomer, null, new BigDecimal(crmAmount), null, null,
+        "测试差异", 5100001L, crmVol, partyVol, ib));
+    return jdbc.queryForObject("SELECT id FROM recon_diff WHERE party = 'MT5' AND diff_type = ? AND ref_no = ?", Long.class, type, ref);
+  }
+
   static String ref(String p) {
     return p + "-" + System.nanoTime() % 1_000_000_000L;
   }
@@ -180,7 +196,7 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     Who f2 = who("fn", "财务F2");
     long ib = customer("20.00", "10.00", null);
     String deal = ref("80001");
-    long d = diff(ReconDiffs.DEAL_MISSING, deal + ":" + ib, ib, "6.00", null);
+    long d = ibDiff(ReconDiffs.DEAL_MISSING, deal, ib, "6.00", 10_000L, null);
     Map<String, Object> claw = new HashMap<>(Map.of("customerNo", customerNo(ib), "walletKind", "COMMISSION", "direction", "SUBTRACT",
         "amount", new BigDecimal("6.00"), "source", "CLAWBACK", "reconDiffId", d, "reason", "成交在 MT5 被删，扣回 C 的佣金"));
 
@@ -201,6 +217,22 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     post(BASE + "/" + d + "/close", f1, Map.of("reason", "不扣了")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_METHOD"));
     assertThat(allAudits()).isEqualTo(a1);
     assertThat(diffStatus(d)).as("有佣金金额的不能直接标已处理").isEqualTo("PROCESSING");
+    // 成交被删：金额必须正好是这个 IB 在这笔的佣金；扣回对象是 ib_id 对应的 IB，换成别的客户（例如这笔的交易员）400
+    Map<String, Object> partial = new HashMap<>(claw);
+    partial.put("amount", new BigDecimal("5.00"));
+    post("/api/admin/funds/adjustments", f1, partial).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
+    assertThat(allAudits()).isEqualTo(a1);
+    assertThat(diffStatus(d)).isEqualTo("PROCESSING");
+    long trader = customer("0", "10.00", null);
+    Map<String, Object> other = new HashMap<>(claw);
+    other.put("customerNo", customerNo(trader));
+    post("/api/admin/funds/adjustments", f1, other).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_STATE"));
+    assertThat(allAudits()).isEqualTo(a1);
+    assertThat(balance(trader, Wallets.COMMISSION)).as("别的客户不被扣").isEqualByComparingTo("10.00");
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", trader)).isZero();
+    JsonNode cb = list(f1, deal).get("items").get(0).get("clawback");
+    assertThat(cb.get("max").decimalValue()).isEqualByComparingTo("6.00");
+    assertThat(cb.get("exact").asBoolean()).isTrue();
 
     long adj = body(post("/api/admin/funds/adjustments", f1, claw).andExpect(status().isOk())).get("id").asLong();
     assertThat(diffStatus(d)).isEqualTo("WAITING_ADJUSTMENT");
@@ -226,16 +258,72 @@ class ReconDiffPageTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("#114 审查：整笔一条（ib_id 为空）的成交差异，交易员本人也是 IB、佣金钱包有钱 → 不能扣回（400 DIFF_NO_IB，钱包不动、没有调账单），只能核实后标已处理；"
+      + "成交量变大（IB 少拿了）不是扣回，也只能核实后标已处理")
+  void 整笔一条不能扣回交易员() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long trader = customer("0", "10.00", null);
+    ibNode(trader);
+    String deal = ref("80010");
+    // 防御：即使整笔一条带了金额，没有 ib_id 也不扣
+    diffs.record(new ReconDiffs.NewDiff(LocalDate.of(2026, 12, 8), ReconDiffs.PARTY_MT5, ReconDiffs.DEAL_MISSING, deal, trader, null, new BigDecimal("6.00"),
+        null, null, "整笔一条", 5100002L, 10_000L, null));
+    long whole = jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type = 'DEAL_MISSING' AND ref_no = ?", Long.class, deal);
+    post(BASE + "/" + whole + "/claim", f1).andExpect(status().isOk());
+    JsonNode row = list(f1, deal).get("items").get(0);
+    assertThat(row.get("actions").toString()).contains("close").doesNotContain("clawback");
+    assertThat(row.get("clawback").isNull()).isTrue();
+    long a0 = allAudits();
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", customerNo(trader), "walletKind", "COMMISSION", "direction", "SUBTRACT",
+        "amount", new BigDecimal("6.00"), "source", "CLAWBACK", "reconDiffId", whole, "reason", "扣回")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("DIFF_NO_IB"));
+    assertThat(allAudits()).isEqualTo(a0);
+    assertThat(balance(trader, Wallets.COMMISSION)).as("交易员也是 IB：佣金钱包不动").isEqualByComparingTo("10.00");
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", trader)).as("没有调账单").isZero();
+    assertThat(diffStatus(whole)).isEqualTo("PROCESSING");
+    // 条件更新本身也挡（不经事务外的检查）：整笔一条进不了等调账
+    assertThat(diffs.beginAdjustment(whole, trader, f1.id())).isFalse();
+    assertThat(diffStatus(whole)).isEqualTo("PROCESSING");
+    post(BASE + "/" + whole + "/close", f1, Map.of("reason", "整笔没有人拿佣金")).andExpect(status().isOk());
+    assertThat(diffStatus(whole)).isEqualTo("DONE");
+
+    long ib = customer("0", "10.00", null);
+    long up = ibDiff(ReconDiffs.VOLUME_MISMATCH, ref("80011"), ib, "1.00", 10_000L, 20_000L);
+    post(BASE + "/" + up + "/claim", f1).andExpect(status().isOk());
+    String upRef = jdbc.queryForObject("SELECT ref_no FROM recon_diff WHERE id = ?", String.class, up);
+    assertThat(list(f1, upRef).get("items").get(0).get("actions").toString()).contains("close").doesNotContain("clawback");
+    long a1 = allAudits();
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", customerNo(ib), "walletKind", "COMMISSION", "direction", "SUBTRACT",
+        "amount", new BigDecimal("0.50"), "source", "CLAWBACK", "reconDiffId", up, "reason", "扣回")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("DIFF_NO_AMOUNT"));
+    assertThat(allAudits()).isEqualTo(a1);
+    assertThat(balance(ib, Wallets.COMMISSION)).isEqualByComparingTo("10.00");
+    post(BASE + "/" + up + "/close", f1, Map.of("reason", "成交量变大，IB 没多拿")).andExpect(status().isOk());
+    assertThat(diffStatus(up)).isEqualTo("DONE");
+  }
+
+  @Test
   @DisplayName("调账驳回 / 撤回 → 差异回待处理、领取人清空，别人可以再领取；整笔一条（没有佣金明细）的成交差异发起扣回 400，只能核实后标已处理")
   void 驳回撤回回待处理可再领取() throws Exception {
     Who f1 = who("fn", "财务F1");
     Who f2 = who("fn", "财务F2");
     long ib = customer("0", "10.00", null);
     String deal = ref("80002");
-    long d = diff(ReconDiffs.VOLUME_MISMATCH, deal + ":" + ib, ib, "3.00", null);
+    // 成交量 3 手 → 1 手：这个 IB 按 3 手拿了 3.00（整笔，不是差额），扣回预填 3.00 × 2/3 = 2.00，不能超过 3.00
+    long d = ibDiff(ReconDiffs.VOLUME_MISMATCH, deal, ib, "3.00", 30_000L, 10_000L);
     post(BASE + "/" + d + "/claim", f1).andExpect(status().isOk());
-    Map<String, Object> claw = Map.of("customerNo", customerNo(ib), "walletKind", "COMMISSION", "direction", "SUBTRACT", "amount", new BigDecimal("3.00"),
+    Map<String, Object> claw = Map.of("customerNo", customerNo(ib), "walletKind", "COMMISSION", "direction", "SUBTRACT", "amount", new BigDecimal("2.00"),
         "source", "CLAWBACK", "reconDiffId", d, "reason", "成交量变了");
+    JsonNode cb = list(f1, deal).get("items").get(0).get("clawback");
+    assertThat(cb.get("suggested").decimalValue()).isEqualByComparingTo("2.00");
+    assertThat(cb.get("max").decimalValue()).isEqualByComparingTo("3.00");
+    assertThat(cb.get("exact").asBoolean()).isFalse();
+    Map<String, Object> over = new HashMap<>(claw);
+    over.put("amount", new BigDecimal("3.01"));
+    long a9 = allAudits();
+    post("/api/admin/funds/adjustments", f1, over).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
+    assertThat(allAudits()).isEqualTo(a9);
+    assertThat(diffStatus(d)).as("超过这个 IB 拿的佣金被拒：还是处理中").isEqualTo("PROCESSING");
     long adj = body(post("/api/admin/funds/adjustments", f1, claw).andExpect(status().isOk())).get("id").asLong();
     long aid = jdbc.queryForObject("SELECT id FROM approval WHERE ref_id = ? ORDER BY id DESC LIMIT 1", Long.class, String.valueOf(adj));
     post("/api/admin/approvals/" + aid + "/claim", f2).andExpect(status().isOk());
@@ -261,7 +349,7 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     long a0 = allAudits();
     post("/api/admin/funds/adjustments", f1, Map.of("customerNo", customerNo(trader), "walletKind", "COMMISSION", "direction", "SUBTRACT",
         "amount", new BigDecimal("1.00"), "source", "CLAWBACK", "reconDiffId", whole, "reason", "x")).andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.code").value("DIFF_NO_AMOUNT"));
+        .andExpect(jsonPath("$.code").value("DIFF_NO_IB"));
     assertThat(allAudits()).isEqualTo(a0);
     assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", trader)).as("没有调账单").isZero();
     assertThat(diffStatus(whole)).isEqualTo("PROCESSING");
@@ -344,7 +432,7 @@ class ReconDiffPageTest extends ApprovalTestSupport {
     Who f1 = who("fn", "财务F1");
     long ib = customer("0", "10.00", null);
     long a = diff(ReconDiffs.UNKNOWN_LOGIN, ref("5300001"), null, null, null);
-    long w = diff(ReconDiffs.DEAL_MISSING, ref("80004") + ":" + ib, ib, "2.00", null);
+    long w = ibDiff(ReconDiffs.DEAL_MISSING, ref("80004"), ib, "2.00", 10_000L, null);
     post(BASE + "/" + a + "/claim", f1).andExpect(status().isOk());
     post(BASE + "/" + w + "/claim", f1).andExpect(status().isOk());
     post("/api/admin/funds/adjustments", f1, Map.of("customerNo", customerNo(ib), "walletKind", "COMMISSION", "direction", "SUBTRACT",
@@ -385,7 +473,7 @@ class ReconDiffPageTest extends ApprovalTestSupport {
   void 等调账超三天每天提醒() throws Exception {
     Who f1 = who("fn", "财务F1");
     long ib = customer("0", "10.00", null);
-    long w = diff(ReconDiffs.DEAL_MISSING, ref("80005") + ":" + ib, ib, "1.00", null);
+    long w = ibDiff(ReconDiffs.DEAL_MISSING, ref("80005"), ib, "1.00", 10_000L, null);
     post(BASE + "/" + w + "/claim", f1).andExpect(status().isOk());
     post("/api/admin/funds/adjustments", f1, Map.of("customerNo", customerNo(ib), "walletKind", "COMMISSION", "direction", "SUBTRACT",
         "amount", new BigDecimal("1.00"), "source", "CLAWBACK", "reconDiffId", w, "reason", "扣回")).andExpect(status().isOk());

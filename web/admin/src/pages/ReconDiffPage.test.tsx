@@ -30,6 +30,11 @@ const OLD = {
 const CLAW = {
   ...BASE, id: 13, type: 'DEAL_MISSING', refNo: '880013:42', customerNo: 'C8M3QZ7KD2X7', customerName: 'IB 丙', crmAmount: 6, partyAmount: null,
   status: 'PROCESSING', foundAt: '2026-12-09T06:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'clawback'],
+  clawback: { max: 6, suggested: 6, exact: true },
+};
+const VOL = {
+  ...CLAW, id: 14, type: 'VOLUME_MISMATCH', refNo: '880014:42', crmAmount: '3.00', crmVolumeRaw: 30000, partyVolumeRaw: 10000,
+  clawback: { max: '3.00', suggested: '2.00', exact: false },
 };
 const page = (items: object[], stats: object = STATS) => json({ items, total: items.length, size: 20, next: null, stats });
 
@@ -98,6 +103,29 @@ test('AC-38-17（页面）：领了的"成交被删"差异 → 发起扣回调�
   expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
     customerNo: 'C8M3QZ7KD2X7', walletKind: 'COMMISSION', direction: 'SUBTRACT', amount: 6, source: 'CLAWBACK', reconDiffId: 13, reason: '成交被删，扣回佣金',
   });
+});
+
+test('成交量变了：预填按比例的 2.00（可改、不能超过这个 IB 拿的 3.00），提示 crmAmount 是整笔佣金不是差额', async () => {
+  const user = userEvent.setup();
+  const api = loggedIn({
+    [URL]: () => page([VOL]),
+    '/api/admin/funds/adjustments': () => json({ id: 2, txNo: 'ADJ-2' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('880014:42', {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '发起扣回调账' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/成交量从 30000 变成 10000（原值）：这个 IB 按原成交量拿了 3.00（整笔佣金，不是差额）/)).toBeInTheDocument();
+  const amount = within(dialog).getByLabelText('金额');
+  expect(amount).not.toBeDisabled();
+  expect(amount).toHaveValue('2.00');
+  await user.clear(amount);
+  await user.type(amount, '3.5');
+  await user.type(within(dialog).getByPlaceholderText('调账原因'), '成交量变小');
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  // 超过上限的输入框收到 3.00（后端另有 DIFF_AMOUNT 把关）
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toMatchObject({ amount: 3, walletKind: 'COMMISSION', reconDiffId: 14, source: 'CLAWBACK' });
 });
 
 test('只有 ZJ-09 没有 ZJ-06：看得到列表，没有领取、放回、处理按钮；资金管理页有入口', async () => {

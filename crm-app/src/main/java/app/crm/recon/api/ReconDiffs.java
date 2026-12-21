@@ -62,8 +62,33 @@ public interface ReconDiffs {
   /** 处理方式：补单入账（第 6 批 B6-4，{@link #TOPUP_MISSING} 按 TopUP 实付建入金单入账；handle_fund_tx_id = 那张入金单） */
   String METHOD_MAKEUP = "MAKEUP";
 
-  /** 一条差异里调账要用的几样（{@link #find}） */
-  record Diff(long id, String party, String type, String refNo, Long customerId, java.math.BigDecimal crmAmount, String status, Long claimedBy) {}
+  /**
+   * 一条差异里调账要用的几样（{@link #find}）。{@code ibId} 是佣金类差异的扣回对象（#114 审查 🟡3）：按 IB 拆的 = 这个 IB，整笔一条为空；
+   * 扣回只看它，不看 {@code customerId}（整笔一条的 customerId 是交易员，交易员本人也是 IB 时不能从他的佣金钱包扣）。
+   */
+  record Diff(long id, String party, String type, String refNo, Long customerId, BigDecimal crmAmount, String status, Long claimedBy, Long ibId,
+      Long crmVolumeRaw, Long partyVolumeRaw) {}
+
+  /**
+   * 佣金类差异的扣回（第 6 批 B6-3）：扣回对象 {@code ibId}、能扣的上限 {@code max}、页面预填 {@code suggested}、{@code exact} = 金额必须正好是 max。
+   * <ul>
+   *   <li>{@link #DEAL_MISSING}（成交被删）：这个 IB 在这笔成交上的佣金全部扣回，金额必须 = crmAmount。</li>
+   *   <li>{@link #VOLUME_MISMATCH}（成交量变了）：crmAmount 是这个 IB 按 crm 成交量拿的<b>整笔</b>佣金，不是差额。成交量变小才扣回，
+   *       预填 crmAmount ×（crm 量 − MT5 量）÷ crm 量、往下取到分（推断：按量线性，明细是"量 × 每手额度"再到分）；财务可以改，但不能超过 crmAmount。
+   *       成交量变大（IB 少拿了）不是扣回，返回 null（补发不在本批）。</li>
+   * </ul>
+   * 别的类型、没有扣回对象（整笔一条）、没有佣金金额的返回 null。
+   */
+  record Clawback(long ibId, BigDecimal max, BigDecimal suggested, boolean exact) {}
+
+  static Clawback clawbackOf(String type, Long ibId, BigDecimal crmAmount, Long crmVolumeRaw, Long partyVolumeRaw) {
+    if (ibId == null || crmAmount == null || crmAmount.signum() <= 0) return null;
+    if (DEAL_MISSING.equals(type)) return new Clawback(ibId, crmAmount, crmAmount, true);
+    if (!VOLUME_MISMATCH.equals(type)) return null;
+    if (crmVolumeRaw == null || partyVolumeRaw == null || crmVolumeRaw <= 0 || partyVolumeRaw < 0 || partyVolumeRaw >= crmVolumeRaw) return null;
+    BigDecimal s = crmAmount.multiply(BigDecimal.valueOf(crmVolumeRaw - partyVolumeRaw)).divide(BigDecimal.valueOf(crmVolumeRaw), 2, java.math.RoundingMode.DOWN);
+    return s.signum() > 0 ? new Clawback(ibId, crmAmount, s, false) : null;
+  }
 
   /**
    * 一条差异。
