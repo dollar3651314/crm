@@ -29,6 +29,9 @@ export interface StaffRow {
   createdAt: string | null;
   /** 角色上的数据范围（第 1 批 D4-1 后端给；列表"数据范围"一列和筛选，D4-2） */
   dataScope?: 'ALL' | 'TEAM' | 'OWN';
+  /** 当前所在团队（V43 员工团队段的当前段；没有为空串） */
+  team?: string;
+  teamId?: number | null;
   /** 能点哪些按钮（后端按权限点、状态、最后一个超管算好；执行时后端再判一次） */
   self?: boolean;
   canReset2fa?: boolean;
@@ -59,6 +62,38 @@ interface RoleOption {
   highRisk?: boolean;
   /** 不是超管时带 ★ 的为 false：选项灰掉（Amos 12-10 默认③，后端执行时再判一次） */
   assignable?: boolean;
+  /** 销售、销售主管：新建要选团队（R-14-05） */
+  needsTeam?: boolean;
+}
+
+interface TeamOption {
+  id: number;
+  name: string;
+}
+
+/** 团队下拉（一页给全） */
+function useTeams(open: boolean) {
+  const [teams, setTeams] = useState<TeamOption[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    // 同客户标签目录：按页取到没有下一页（后端现在一页给全，next 为空）
+    (async () => {
+      const all: TeamOption[] = [];
+      let after: string | null = null;
+      for (let i = 0; i < 20; i++) {
+        const r: { items: TeamOption[]; next: string | null } = await api<{ items: TeamOption[]; next: string | null }>(`/api/admin/teams?size=50${after ? `&after=${encodeURIComponent(after)}` : ''}`);
+        all.push(...r.items);
+        after = r.next;
+        if (!after) break;
+      }
+      if (live) setTeams(all);
+    })().catch(() => live && setTeams([]));
+    return () => {
+      live = false;
+    };
+  }, [open]);
+  return teams;
 }
 
 /** 角色下拉的选项：带 ★、自己不能分的灰掉，后面写"（★ 只有超管能分）"（括号在翻译里：中文全角、英文半角，PR #14 产品审查 🟡2） */
@@ -197,15 +232,19 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [roleId, setRoleId] = useState<number | undefined>();
+  const [teamId, setTeamId] = useState<number | undefined>();
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const teams = useTeams(open);
+  const needsTeam = roles.find((x) => x.id === roleId)?.needsTeam === true;
   useEffect(() => {
     if (!open) return;
     setEmail('');
     setName('');
     setRoleId(undefined);
+    setTeamId(undefined);
     setReason('');
     setConfirmed(false);
     setError('');
@@ -215,12 +254,13 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
   }, [open, t]);
   const submit = async () => {
     if (!email.trim() || !name.trim() || !roleId) return setError(t('staff.fillAll'));
+    if (needsTeam && !teamId) return setError(t('staff.pickTeam'));
     if (!reason.trim()) return setError(t('staff.reasonRequired'));
     if (!confirmed) return setError(t('staff.confirmRequired'));
     setBusy(true);
     setError('');
     try {
-      const r = await api<{ id: number }>('/api/admin/staff', { email: email.trim(), name: name.trim(), roleId, reason: reason.trim(), confirm: true });
+      const r = await api<{ id: number }>('/api/admin/staff', { email: email.trim(), name: name.trim(), roleId, ...(teamId ? { teamId } : {}), reason: reason.trim(), confirm: true });
       onCreated(r.id);
     } catch (e) {
       setError(errorText(t, e));
@@ -242,6 +282,11 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
         <span className="field-label">{t('staff.role')}</span>
         <Select<number> aria-label={t('staff.role')} style={{ width: '100%' }} value={roleId} onChange={setRoleId} options={roleOptions(roles, t)} />
       </label>
+      <label className="field">
+        <span className="field-label">{t('staff.team')}</span>
+        <Select<number> allowClear aria-label={t('staff.team')} style={{ width: '100%' }} value={teamId} onChange={setTeamId}
+          options={teams.map((x) => ({ value: x.id, label: x.name }))} />
+      </label>
       <p className="hint">{t('staff.salesLater')}</p>
       <label className="field">
         <span className="field-label">{t('staff.reason')}</span>
@@ -258,7 +303,7 @@ function CreateModal({ open, onClose, onCreated }: { open: boolean; onClose: () 
 /** 后端写进审计的作废原因（InviteService.VOID_REASON）：英文界面换成翻译 */
 const VOID_REASON_ZH = '首位超管激活时自动作废';
 
-type ActionKey = 'reset' | 'resend' | 'disable' | 'restore' | 'role';
+type ActionKey = 'reset' | 'resend' | 'disable' | 'restore' | 'role' | 'team';
 
 /**
  * 一位员工能点的按钮 + 对应的确认弹窗（列表行里和详情页共用；按后端算好的 can* 显示，后端执行时再判一次）。
@@ -269,8 +314,11 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
   const [modal, setModal] = useState<ActionKey | null>(null);
   const [roles, setRoles] = useState<RoleOption[]>([]);
   const [roleId, setRoleId] = useState<number | undefined>();
+  const [teamId, setTeamId] = useState<number | undefined>();
+  const teams = useTeams(modal === 'team');
   const open = (k: ActionKey) => {
     setModal(k);
+    if (k === 'team') setTeamId(undefined);
     if (k === 'role') {
       setRoleId(undefined);
       api<RoleOption[]>('/api/admin/staff/roles')
@@ -297,6 +345,11 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
           {r.canChangeRole && (
             <Button size={size} onClick={() => open('role')}>
               {t('staff.changeRole')}
+            </Button>
+          )}
+          {r.canChangeRole && (
+            <Button size={size} onClick={() => open('team')}>
+              {t('staff.setTeam')}
             </Button>
           )}
           {r.canResendInvite && (
@@ -348,6 +401,17 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
         <ReasonModal open danger={false} title={t('staff.restoreTitle', { name: r.name })} warn={t('staff.restoreWarn')} okText={t('staff.restore')} onCancel={close} onRefresh={refresh}
           onOk={(reason) => post('restore', { reason, confirm: true }, t('staff.restoreDone', { name: r.name }))()} />
       )}
+      {modal === 'team' && (
+        <ReasonModal open danger={false} title={t('staff.setTeamTitle', { name: r.name })} warn={t('staff.setTeamWarn')} okText={t('staff.save')} onCancel={close} onRefresh={refresh}
+          check={() => (teamId ? '' : t('staff.pickTeam'))}
+          onOk={(reason) => post('team', { teamId, reason, confirm: true }, t('staff.setTeamDone', { name: r.name }))()}>
+          <label className="field">
+            <span className="field-label">{t('staff.team')}</span>
+            <Select<number> aria-label={t('staff.team')} style={{ width: '100%' }} value={teamId} onChange={setTeamId}
+              options={teams.filter((x) => x.id !== r.teamId).map((x) => ({ value: x.id, label: x.name }))} />
+          </label>
+        </ReasonModal>
+      )}
       {modal === 'role' && (
         <ReasonModal open danger={false} title={t('staff.changeRoleTitle', { name: r.name })} warn={t('staff.changeRoleWarn')} okText={t('staff.save')} onCancel={close} onRefresh={refresh}
           check={() => (roleId ? '' : t('staff.pickRole'))}
@@ -383,6 +447,8 @@ export function StaffListPage() {
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
   const [creating, setCreating] = useState(false);
+  const [newTeam, setNewTeam] = useState(false);
+  const [teamName, setTeamName] = useState('');
   const [roleN, setRoleN] = useState<number | undefined>();
   const [f, setF] = useListState<{ dataScope?: string }>('staff', {});
   const load = useCallback(() => {
@@ -410,9 +476,12 @@ export function StaffListPage() {
     <>
       <div className="ph ph-row">
         <h1>{t('menu.staff')}</h1>
-        <Button type="primary" onClick={() => setCreating(true)}>
-          {t('staff.create')}
-        </Button>
+        <Space>
+          <Button onClick={() => setNewTeam(true)}>{t('staff.newTeam')}</Button>
+          <Button type="primary" onClick={() => setCreating(true)}>
+            {t('staff.create')}
+          </Button>
+        </Space>
       </div>
       <StaffTabs tab="staff" staffN={rows?.length} roleN={roleN} />
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
@@ -476,6 +545,7 @@ export function StaffListPage() {
           { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200, render: (v: string) => <span className="cell-min-role">{v}</span> },
           // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
           dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
+          { title: t('staff.team'), dataIndex: 'team', className: 'dl-nowrap', render: (v: string | undefined) => v || '—' },
           { title: t('staff.email'), dataIndex: 'email' },
           // 日期、时分各自不折（英文 1280 宽"2026-12-09 10:00"会在连字符处折成 3 行，第 3 轮排版检查抓到的）
           // D4-3：空格放在两段中间（以前放在第二段里面，不折行的段里的空格不算折行点，日期和时分其实从来分不开）
@@ -493,6 +563,21 @@ export function StaffListPage() {
           },
         ]}
       />
+      )}
+      {newTeam && (
+        <ReasonModal open danger={false} title={t('staff.newTeam')} warn={t('staff.newTeamWarn')} okText={t('staff.save')} onCancel={() => setNewTeam(false)}
+          check={() => (teamName.trim() ? '' : t('staff.teamNameRequired'))}
+          onOk={async (reason) => {
+            await api('/api/admin/teams', { name: teamName.trim(), reason, confirm: true });
+            setNewTeam(false);
+            setTeamName('');
+            setDone(t('staff.newTeamDone'));
+          }}>
+          <label className="field">
+            <span className="field-label">{t('staff.teamName')}</span>
+            <Input aria-label={t('staff.teamName')} maxLength={64} value={teamName} onChange={(e) => setTeamName(e.target.value)} />
+          </label>
+        </ReasonModal>
       )}
       <CreateModal
         open={creating}

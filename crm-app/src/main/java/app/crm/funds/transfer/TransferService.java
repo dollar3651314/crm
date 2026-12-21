@@ -444,7 +444,7 @@ public class TransferService {
   /** 后台划转记录（KH-17；按客户销售数据范围过滤）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after) {
     Paging p = Paging.of(size, after);
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> base = new ArrayList<>(scope.args());
     String where = " WHERE f.type IN " + TYPE_IN + " AND " + scope.sql();
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id" + where,
@@ -532,7 +532,7 @@ public class TransferService {
   }
 
   private void checkVisible(AdminContext ctx, long id, String api) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(id);
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id WHERE "

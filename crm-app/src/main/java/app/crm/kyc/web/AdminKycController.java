@@ -181,7 +181,7 @@ public class AdminKycController {
 
   /** 客户在不在这个员工的数据范围里（和客户档案同一口径：c.sales_id）；不在、不存在都 404 */
   private void inScope(AdminContext ctx, long customerId) {
-    app.crm.common.web.DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    app.crm.common.web.DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new java.util.ArrayList<>(scope.args());
     args.add(customerId);
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id = ?", Integer.class, args.toArray());

@@ -85,7 +85,7 @@ public class RiskRestrictionService implements Restrictions {
   /** 后台风控·客户限制列表（分页、数据范围按客户当前销售；路径写死 /api/admin/risk/restrictions）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
     Paging p = Paging.of(size, after);
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
     List<Object> args = new ArrayList<>(scope.args());
     // B5-8：没有 FK-02、只有 FY-06（冻结 / 解冻佣金）的只看冻结佣金
@@ -284,7 +284,7 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Map<String, Object>> rows = jdbc.query("SELECT c.id, c.customer_no, c.name FROM customer c WHERE c.customer_no=? AND " + scope.sql(),
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -298,7 +298,7 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   private void visibleCustomer(AdminContext ctx, long customerId) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE c.id=? AND " + scope.sql(), Integer.class,
         append(scope.args(), customerId));
     if (n == null || n == 0) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");

@@ -173,7 +173,7 @@ public class AdjustmentService implements AdjustmentOps {
   @Override
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String source) {
     Paging p = Paging.of(size, after);
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
     List<Object> args = new ArrayList<>(scope.args());
     if (status != null && !status.isBlank()) {
@@ -350,7 +350,7 @@ public class AdjustmentService implements AdjustmentOps {
   }
 
   private long visibleCustomerNo(AdminContext ctx, String customerNo) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(customerNo);
     List<Long> ids = jdbc.queryForList("SELECT c.id FROM customer c WHERE " + scope.sql() + " AND c.customer_no=?",
@@ -360,7 +360,7 @@ public class AdjustmentService implements AdjustmentOps {
   }
 
   private boolean visible(AdminContext ctx, long customerId) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(customerId);
     Long n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id=?", Long.class, args.toArray());

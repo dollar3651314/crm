@@ -94,8 +94,11 @@ public class AdminAuthService {
   private final boolean production;
   private final AtomicLong lastWarn = new AtomicLong(Long.MIN_VALUE / 2);
 
+  private final TeamRepo teams;
+
   AdminAuthService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock,
-      TrustedProxies proxies, Environment env) {
+      TrustedProxies proxies, Environment env, TeamRepo teams) {
+    this.teams = teams;
     this.proxies = proxies;
     this.production = ProductionGuard.isProduction(env);
     this.repo = repo;
@@ -444,7 +447,18 @@ public class AdminAuthService {
     activity.set(hash, nowI);
     if (ses.lastActiveAt().plusMinutes(1).isBefore(now)) repo.touch(hash, now);
     // 权限点每次请求都从库里读（不缓存）：改了角色或角色的权限点，下一次请求就按新的（R-14-08、R-31-03）
-    return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false, repo.dataScopeOf(s.id()));
+    String scope = repo.dataScopeOf(s.id());
+    return new AdminContext(s.id(), s.name(), s.email(), s.roleCode(), new java.util.HashSet<>(repo.permsOf(s.id())), ip, hash, false, scope, teamOf(s.id(), scope));
+  }
+
+  /**
+   * 数据范围是"本团队"时本人当前所在团队的当前成员（R-31-02；V43 员工团队段的当前段）：每次请求和权限点一起读（不缓存，换了团队下一次请求就按新的）。
+   * 别的范围、本人没有团队 → 空集（TEAM 退成只看本人）
+   */
+  java.util.Set<Long> teamOf(long staffId, String scope) {
+    if (app.crm.common.web.DataScope.of(scope) != app.crm.common.web.DataScope.TEAM) return java.util.Set.of();
+    Long team = teams.currentTeam(staffId);
+    return team == null ? java.util.Set.of() : new java.util.HashSet<>(teams.currentMembers(team));
   }
 
   /**

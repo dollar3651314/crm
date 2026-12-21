@@ -71,6 +71,7 @@
     "GET /api/admin/staff",
     "GET /api/admin/staff/roles",
     "GET /api/admin/staff/{id}",
+    "GET /api/admin/teams",
     "POST /api/admin/alert-recipients",
     "POST /api/admin/alert-recipients/{id}/retry",
     "POST /api/admin/approvals/claim-batch",
@@ -141,6 +142,8 @@
     "POST /api/admin/staff/{id}/reset-2fa",
     "POST /api/admin/staff/{id}/restore",
     "POST /api/admin/staff/{id}/role",
+    "POST /api/admin/staff/{id}/team",
+    "POST /api/admin/teams",
     "PUT /api/admin/rebate/plans/{planId}/draft",
     "PUT /api/admin/settings/deposit",
     "PUT /api/admin/settings/withdraw"

@@ -56,6 +56,8 @@ class ClientIpTrustTest {
   @Autowired
   StaffAuthRepo repo;
   @Autowired
+  TeamRepo teams;
+  @Autowired
   Audit audit;
   @Autowired
   TemplateMailer mail;
@@ -148,7 +150,7 @@ class ClientIpTrustTest {
   AdminAuthService service(boolean production) {
     MockEnvironment env = new MockEnvironment();
     if (!production) env.setActiveProfiles("test");
-    return new AdminAuthService(repo, audit, mail, limiter, activity, cipher, clock, proxies, env);
+    return new AdminAuthService(repo, audit, mail, limiter, activity, cipher, clock, proxies, env, teams);
   }
 
   void allowIp(String cidr) {

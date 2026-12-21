@@ -33,7 +33,8 @@ import org.springframework.transaction.annotation.Transactional;
  * 员工页（说明书 14：R-14-05、R-14-06、R-14-11；AC-14-54、55、63、64）：员工列表和详情、新建员工发邀请、重发邀请、首位超管（服务器命令）。
  * <ul>
  *   <li>新建、重发要 XT-01（★：原因必填、二次确认，审计标高危）。"超管"角色只有超管能给（不让有 XT-01 的人事给自己造一个超管，【推断】，见项目地图第 20 条）。</li>
- *   <li>销售、销售主管要选团队（R-14-05），团队第 2 批才有：这两个角色现在不能选，接口拒绝。</li>
+ *   <li>销售、销售主管要选团队（R-14-05；团队 V43，第 5 批我方先给第 7 项）：新建时带 teamId（写第一段，不设起点），改成这两个角色时本人要已有团队；
+ *       换团队按生效时刻函数关旧段开新段（{@link #setTeam}）。</li>
  *   <li>邀请链接 72 小时，只存令牌的 SHA-256；重发时旧链接作废。链接放在网址的 # 后面（浏览器不把它发给服务器，不进访问日志）。</li>
  * </ul>
  */
@@ -54,9 +55,13 @@ public class StaffService {
   private final String publicUrl;
   private final ApprovalCenter approvals;
   private final EmailOwners owners;
+  private final TeamRepo teams;
+  private final app.crm.common.time.EffectiveTime effective;
 
   StaffService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals,
-      EmailOwners owners) {
+      EmailOwners owners, TeamRepo teams, app.crm.common.time.EffectiveTime effective) {
+    this.teams = teams;
+    this.effective = effective;
     this.repo = repo;
     this.owners = owners;
     this.approvals = approvals;
@@ -92,6 +97,9 @@ public class StaffService {
     m.put("createdAt", wall(r.createdAt()));
     // 角色上的数据范围（第 1 批 D4-a1）：和认证时同一套解析，库里的值认不出按 OWN 显示（和真正生效的一致）
     m.put("dataScope", DataScope.of(r.dataScope()).name());
+    TeamRepo.Team t = teams.currentTeamOf(r.id());
+    m.put("teamId", t == null ? null : t.id());
+    m.put("team", t == null ? "" : t.name());
     return m;
   }
 
@@ -170,14 +178,14 @@ public class StaffService {
   }
 
   /**
-   * 新建员工、改角色时能选的角色：启用的；销售类要团队（团队功能第 2 批上线）先不给；"超管"只有超管看得到。
+   * 新建员工、改角色时能选的角色：启用的；"超管"只有超管看得到。销售类带 needsTeam = true（新建要选团队，改成它要本人已有团队）。
    * 带 ★ 的角色（highRisk）照样列出，不是超管时 assignable = false，前端选项灰掉（Amos 12-10 默认③）
    */
   public List<Map<String, Object>> assignableRoles(AdminContext ctx) {
     java.util.Set<Long> star = starRoles();
-    return repo.roles().stream().filter(r -> "ACTIVE".equals(r.status()) && !needsTeam(r.code()) && (ctx.superAdmin() || !"sa".equals(r.code())))
+    return repo.roles().stream().filter(r -> "ACTIVE".equals(r.status()) && (ctx.superAdmin() || !"sa".equals(r.code())))
         .map(r -> Map.<String, Object>of("id", r.id(), "name", r.name(), "code", r.code() == null ? "" : r.code(), "highRisk", star.contains(r.id()),
-            "assignable", ctx.superAdmin() || !star.contains(r.id())))
+            "assignable", ctx.superAdmin() || !star.contains(r.id()), "needsTeam", needsTeam(r.code())))
         .toList();
   }
 
@@ -216,7 +224,6 @@ public class StaffService {
    */
   private void checkRole(AdminContext ctx, StaffAuthRepo.RoleRow role, List<String> perms) {
     if (role == null || !"ACTIVE".equals(role.status())) throw new BizException(400, "ROLE_INVALID", "角色不存在或已停用");
-    if (needsTeam(role.code())) throw new BizException(400, "TEAM_REQUIRED", "销售、销售主管要先有团队，团队功能上线后才能新建");
     if ("sa".equals(role.code()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能给员工\"超管\"角色");
     // 带 ★ 权限点的角色只有超管能分给员工：新建、改角色、恢复都走这里（Amos 12-10 默认③；以前只拦"超管"角色，PR #12 运维安全审查 🟡1）。
     // role 是调用方已锁住的角色行，perms 是调用方在锁员工行之前共享锁读好的权限点（和编辑角色串行）
@@ -237,6 +244,12 @@ public class StaffService {
   /** 新建员工（已邀请）并发邀请邮件；返回员工号 */
   @Transactional
   public long create(AdminContext ctx, String email, String name, long roleId, String reason, boolean confirmed) {
+    return create(ctx, email, name, roleId, null, reason, confirmed);
+  }
+
+  /** 新建员工；销售类角色要带 teamId（R-14-05），写第一段团队段（不设起点，T-13） */
+  @Transactional
+  public long create(AdminContext ctx, String email, String name, long roleId, Long teamId, String reason, boolean confirmed) {
     String e = email == null ? "" : email.strip();
     if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
     String n = name == null ? "" : name.strip();
@@ -254,6 +267,7 @@ public class StaffService {
     StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
     // 角色行 → 角色权限点（共享锁），之后才插员工
     checkRole(ctx, role, rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId));
+    TeamRepo.Team team = checkTeam(role, teamId);
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff same = repo.byEmail(lc);
     Long replaced = null;
@@ -270,10 +284,12 @@ public class StaffService {
     } catch (DuplicateKeyException dup) {
       throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     }
+    if (team != null) teams.open(id, team.id(), null, ctx.staffId(), now());
     Map<String, Object> after = new LinkedHashMap<>();
     after.put("email", AdminAuthService.maskEmail(lc));
     after.put("name", n);
     after.put("role", role.name());
+    if (team != null) after.put("team", team.name());
     after.put("status", "INVITED");
     if (replaced != null) after.put("voidedBefore", replaced);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "新建员工", null, after, null, ctx.ip(),
@@ -455,6 +471,8 @@ public class StaffService {
     checkRole(ctx, role, l.perms());
     StaffAuthRepo.StaffRow before = repo.staffRow(id);
     if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
+    // 改成销售类要本人已有团队（R-14-05）：员工行已锁，团队段只在锁员工行之后改，这里读到的就是准的
+    if (needsTeam(role.code()) && teams.currentTeam(id) == null) throw teamRequired();
     if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();
     repo.setRole(id, roleId);
     int released = approvals.releaseClaimsOf(id, ApprovalAdminService.canReview("sa".equals(role.code()), l.perms()),
@@ -463,6 +481,56 @@ public class StaffService {
         Map.of("role", before.roleName()), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
     mail.alert(TemplateKey.STAFF_ROLE, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("fromRole", before.roleName()).put("toRole", role.name())
         .put("reason", reason.strip()));
+  }
+
+  private static BizException teamRequired() {
+    return new BizException(400, "TEAM_REQUIRED", "销售、销售主管要选团队");
+  }
+
+  /** 新建时的团队：销售类必须给；给了就要存在、启用（团队不加锁：本批团队只增不停用） */
+  private TeamRepo.Team checkTeam(StaffAuthRepo.RoleRow role, Long teamId) {
+    if (teamId == null) {
+      if (needsTeam(role.code())) throw teamRequired();
+      return null;
+    }
+    TeamRepo.Team t = teams.byId(teamId);
+    if (t == null || !"ACTIVE".equals(t.status())) throw new BizException(400, "TEAM_NOT_FOUND", "团队不存在");
+    return t;
+  }
+
+  /**
+   * 设 / 换员工的团队（XT-01 ★：原因必填、二次确认、高危审计）。锁顺序同改角色：角色行 → 员工行，之后才改团队段。
+   * 还没有团队 → 写第一段（不设起点，T-13）；已有 → 按生效时刻函数（{@code forReview}，夏令时结束那一小时 409）关旧段、开新段，同一个时刻（R-12-12：
+   * 换团队前的业绩留在原团队）。数据范围"本团队"下一次请求就按新的。
+   */
+  @Transactional
+  public void setTeam(AdminContext ctx, long id, Long teamId, String reason, boolean confirmed) {
+    reason = requireReason(reason, confirmed);
+    if (teamId == null) throw new BizException(400, "TEAM_REQUIRED", "请选团队");
+    Locked l = lockTarget(id, false);
+    StaffAuthRepo.Staff s = l.s();
+    if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
+    if (VOIDED.equals(s.status())) throw voided();
+    if (!"ACTIVE".equals(s.status()) && !"INVITED".equals(s.status())) throw new BizException(409, "NOT_ACTIVE", "已禁用的员工不能换团队，先恢复");
+    if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能改超管");
+    TeamRepo.Team t = teams.byId(teamId);
+    if (t == null || !"ACTIVE".equals(t.status())) throw new BizException(400, "TEAM_NOT_FOUND", "团队不存在");
+    Long cur = teams.currentTeam(id);
+    if (cur != null && cur == teamId) throw new BizException(400, "SAME_TEAM", "团队没有变");
+    String from = cur == null ? null : teams.byId(cur).name();
+    LocalDateTime at = null;
+    if (cur != null) {
+      at = effective.forReview().mt5Utc();
+      if (teams.closeOpen(id, at) != 1) throw stateChanged();
+    }
+    teams.open(id, teamId, at, ctx.staffId(), now());
+    Map<String, Object> before = new LinkedHashMap<>();
+    before.put("team", from == null ? "" : from);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("team", t.name());
+    after.put("effectiveFrom", at == null ? "" : wall(at));
+    audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "设团队", before, after, null, ctx.ip(),
+        reason.strip(), true));
   }
 
   /** 发一张新的邀请（72 小时），返回令牌原值（只在这里出现一次） */
