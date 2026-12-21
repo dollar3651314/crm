@@ -360,6 +360,92 @@ class TopUpMakeupTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("冲正只标本客户的单（#118 审查）：一笔链上交易给 A、B 各入一笔，只冲正 B → B 的单标已冲正、记 TOPUP_REVERSED，A 的单、钱包、差异都不动；"
+      + "回调不带客户编号时按金额挑，金额也一样就不标任何一张、记\"找不到原入金单\"人工处理")
+  void 冲正只标本客户的单() throws Exception {
+    long a = customer();
+    long b = customer();
+    FakeTopUp.Callback ca = TOPUP.deposit("tron", address(a), "30.00").orElseThrow();
+    long fa = ((Number) callback.handle(ca.body(), ca.headers()).get("fundTxId")).longValue();
+    String txid = TOPUP.deposits.get(TOPUP.deposits.size() - 1).txid();
+    FakeTopUp.Callback cb = TOPUP.emit("deposit", Map.of("customer_id", no(b), "chain", "tron", "address", address(b), "txid", txid,
+        "amount", "20.00", "fee", "0.00", "time", clock.instant().toString()));
+    long fb = ((Number) callback.handle(cb.body(), cb.headers()).get("fundTxId")).longValue();
+
+    FakeTopUp.Callback rev = TOPUP.emit("deposit.reversed", Map.of("customer_id", no(b), "chain", "tron", "txid", txid, "amount", "20.00",
+        "time", clock.instant().toString(), "reason", "链上回滚"));
+    callback.handle(rev.body(), rev.headers());
+    assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id = ?", Boolean.class, fb)).as("B 的单标已冲正").isTrue();
+    assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id = ?", Boolean.class, fa)).as("A 的单不动").isFalse();
+    String noA = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, fa);
+    String noB = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, fb);
+    assertThat(diffId("TOPUP_REVERSED", noB)).as("B 记冲正差异").isNotNull();
+    assertThat(diffId("TOPUP_REVERSED", noA)).as("A 没有冲正差异").isNull();
+    assertThat(balance(a)).isEqualByComparingTo("30.00");
+    assertThat(balance(b)).as("冲正不自动扣钱").isEqualByComparingTo("20.00");
+
+    // 回调不带客户编号：金额 30.00 只对得上 A
+    long c2a = customer();
+    long c2b = customer();
+    FakeTopUp.Callback x = TOPUP.deposit("tron", address(c2a), "30.00").orElseThrow();
+    long gx = ((Number) callback.handle(x.body(), x.headers()).get("fundTxId")).longValue();
+    String tx2 = TOPUP.deposits.get(TOPUP.deposits.size() - 1).txid();
+    FakeTopUp.Callback y = TOPUP.emit("deposit", Map.of("customer_id", no(c2b), "chain", "tron", "address", address(c2b), "txid", tx2,
+        "amount", "20.00", "fee", "0.00", "time", clock.instant().toString()));
+    long gy = ((Number) callback.handle(y.body(), y.headers()).get("fundTxId")).longValue();
+    FakeTopUp.Callback rev2 = TOPUP.emit("deposit.reversed", Map.of("chain", "tron", "txid", tx2, "amount", "30.00", "time", clock.instant().toString()));
+    callback.handle(rev2.body(), rev2.headers());
+    assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id = ?", Boolean.class, gx)).as("按金额挑中 30.00 那张").isTrue();
+    assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id = ?", Boolean.class, gy)).isFalse();
+
+    // 金额也一样：不猜
+    long c3a = customer();
+    long c3b = customer();
+    FakeTopUp.Callback u = TOPUP.deposit("tron", address(c3a), "25.00").orElseThrow();
+    long hu = ((Number) callback.handle(u.body(), u.headers()).get("fundTxId")).longValue();
+    String tx3 = TOPUP.deposits.get(TOPUP.deposits.size() - 1).txid();
+    FakeTopUp.Callback v = TOPUP.emit("deposit", Map.of("customer_id", no(c3b), "chain", "tron", "address", address(c3b), "txid", tx3,
+        "amount", "25.00", "fee", "0.00", "time", clock.instant().toString()));
+    long hv = ((Number) callback.handle(v.body(), v.headers()).get("fundTxId")).longValue();
+    FakeTopUp.Callback rev3 = TOPUP.emit("deposit.reversed", Map.of("chain", "tron", "txid", tx3, "amount", "25.00", "time", clock.instant().toString()));
+    callback.handle(rev3.body(), rev3.headers());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id IN (?, ?) AND reversed = 1", Long.class, hu, hv)).as("分不出就一张都不标").isZero();
+    assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id = ?", String.class, rev3.eventId())).isEqualTo("UNKNOWN_DEPOSIT");
+  }
+
+  @Test
+  @DisplayName("交易哈希写法统一（#118 审查）：BSC 迟到回调里哈希是大写带空格、补单时 TopUP 返回小写 → 认得出是同一笔，补单 409 MAKEUP_DONE，只入一次、不记审计")
+  void EVM哈希大小写不同也算同一笔() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer();
+    addresses.address(c, "BSC");
+    String bsc = jdbc.queryForObject("SELECT address FROM deposit_address WHERE customer_id = ? AND chain = 'BSC'", String.class, c);
+    TOPUP.dropNextCallbacks.set(1);
+    TOPUP.deposit("bsc", bsc, "100.00");
+    TOPUP.lost.remove(0);
+    FakeTopUp.Deposit dep = TOPUP.deposits.get(TOPUP.deposits.size() - 1);
+    assertThat(dep.txid()).startsWith("0x").isEqualTo(dep.txid().toLowerCase(java.util.Locale.ROOT));
+    LocalDate day = ServerTime.serverDay(clock.instant());
+    nextDayRecon(day);
+    Who f = relogin(f1);
+    long d = diffId("TOPUP_MISSING", String.valueOf(dep.id()));
+    post(BASE + "/" + d + "/claim", f).andExpect(status().isOk());
+    // 迟到回调：同一笔，哈希写成大写、前后带空格
+    String upper = " 0x" + dep.txid().substring(2).toUpperCase(java.util.Locale.ROOT) + " ";
+    FakeTopUp.Callback late = TOPUP.emit("deposit", Map.of("customer_id", no(c), "chain", "bsc", "address", bsc, "txid", upper,
+        "amount", "100.00", "fee", "0.00", "time", dep.time().toString()));
+    callback.handle(late.body(), late.headers());
+    assertThat(balance(c)).isEqualByComparingTo("100.00");
+    long audit0 = diffAudits(d);
+    post(BASE + "/" + d + "/makeup", f).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MAKEUP_DONE"));
+    assertThat(diffAudits(d)).as("被挡的补单不记审计").isEqualTo(audit0);
+    assertThat(deposits(c)).as("只入一次").isEqualTo(1);
+    assertThat(balance(c)).isEqualByComparingTo("100.00");
+    assertThat(jdbc.queryForObject("SELECT txid FROM provider_callback WHERE event_id = ?", String.class, late.eventId())).as("入库统一成小写、去空格")
+        .isEqualTo(dep.txid());
+  }
+
+  @Test
   @DisplayName("AC-13-03：TopUP 只能按客户查，一个客户查询失败 → 批次覆盖 N−1 / N，这个客户不判（它丢回调的到账不出差异）；另一个客户的缺单照样逐客户查出")
   void AC_13_03_一个客户查失败() throws Exception {
     long a = customer();

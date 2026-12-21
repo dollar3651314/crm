@@ -197,12 +197,22 @@ public class TopUpCallbackService {
    * 这笔到账（链、交易哈希）crm 有没有入过账：已接受的入金回调或补单那一行（{@code callback_type} = deposit / makeup）指向的入金单；没有为 null。
    * 普通读：入账路径里要在锁住客户行之后读（回调、补单都先锁客户行，读到的是对方已提交的）。
    */
+  /**
+   * 交易哈希统一写法（#118 审查）：入库和查询都经这里——去首尾空白；EVM 链（ERC20、BSC）的哈希是十六进制、大小写不区分，统一转小写；
+   * 别的链（TRC20）不动大小写。{@code provider_callback.txid} 是 utf8mb4_bin（区分大小写），写法不统一就查不到"已入账"、补单会双入账。
+   */
+  static String normTxid(String crmChain, String txid) {
+    if (txid == null) return null;
+    String t = txid.strip();
+    return "ERC20".equals(crmChain) || "BSC".equals(crmChain) ? t.toLowerCase(java.util.Locale.ROOT) : t;
+  }
+
   static Long bookedFund(JdbcTemplate jdbc, long customerId, String crmChain, String txid) {
     if (crmChain == null || txid == null || txid.isBlank()) return null;
     // 限定本客户：调用方锁的是客户行，查的范围要和锁的范围一样（别的客户同一 txid 的行不归这把锁管，也不能当成本客户已入账）
     List<Long> ids = jdbc.queryForList("SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED'"
         + " AND callback_type IN ('deposit','makeup') AND customer_id=? AND chain=? AND txid=? AND fund_tx_id IS NOT NULL ORDER BY id LIMIT 1",
-        Long.class, customerId, crmChain, txid.strip());
+        Long.class, customerId, crmChain, normTxid(crmChain, txid));
     return ids.isEmpty() ? null : ids.get(0);
   }
 
@@ -253,14 +263,54 @@ public class TopUpCallbackService {
     };
   }
 
+  /**
+   * 冲正对的是哪张入金单（#118 审查）：同一笔链上交易可以给几个客户各入一次（批量转账），只按（链、交易哈希）会标到别人的单、扣别人的钱。
+   * 先找（链、交易哈希）下已接受的入金 / 补单行；回调带客户编号（{@code customer_id}，假 TopUP 带；真 TopUP 的 TG-11 只写了链、交易哈希、金额、
+   * 冲正时间，带不带客户编号【推断】未查到）就只看这个客户的；还有几张时再按金额（取到分）挑；仍不止一张抛 409 让调用方记"人工处理"。
+   */
+  private FundTx reversedFund(String crmChain, String txid, JsonNode data) {
+    if (txid == null || txid.isEmpty()) return null;
+    List<Long> ids = jdbc.queryForList("SELECT DISTINCT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED'"
+        + " AND callback_type IN ('deposit','makeup') AND chain=? AND txid=? AND fund_tx_id IS NOT NULL", Long.class, crmChain, txid);
+    List<FundTx> found = new java.util.ArrayList<>();
+    for (Long id : ids) {
+      FundTx f = funds.byId(id);
+      if (f != null) found.add(f);
+    }
+    String customerNo = data.path("customer_id").asString("").strip();
+    if (!customerNo.isEmpty()) {
+      found.removeIf(f -> !customerNo.equals(customers.get(f.customerId()).no()));
+    }
+    if (found.size() > 1) {
+      BigDecimal amount;
+      try {
+        amount = new BigDecimal(data.path("amount").asString("")).setScale(2, RoundingMode.HALF_UP);
+      } catch (NumberFormatException e) {
+        amount = null;
+      }
+      final BigDecimal want = amount;
+      List<FundTx> same = want == null ? List.of() : found.stream()
+          .filter(f -> want.compareTo(f.paidAmount() == null ? f.amount() : f.paidAmount()) == 0).toList();
+      if (same.size() == 1) return same.get(0);
+      throw new BizException(409, "REVERSAL_AMBIGUOUS", "冲正对上 " + found.size() + " 张入金单（同一笔链上交易给多个客户入账），分不出是哪张，需人工处理");
+    }
+    return found.isEmpty() ? null : found.get(0);
+  }
+
   /** 入金被冲正（deposit.reversed）：只加标记、记差异、写负业绩、清 FTD、发站内信；不扣钱、不调 WalletOps。 */
   private Map<String, Object> reversed(String raw, String eventId, String type, JsonNode data) {
     String crmChain = chain(data);
-    String txid = data.path("txid").asString("").strip();
-    List<Long> ids = txid.isEmpty() ? List.of() : jdbc.queryForList(
-        "SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED' AND chain=? AND txid=? ORDER BY id LIMIT 1",
-        Long.class, crmChain, txid);
-    FundTx fund = ids.isEmpty() || ids.get(0) == null ? null : funds.byId(ids.get(0));
+    String txid = normTxid(crmChain, data.path("txid").asString(""));
+    FundTx fund;
+    try {
+      fund = reversedFund(crmChain, txid, data);
+    } catch (BizException ambiguous) {
+      // 同一笔链上交易给几个客户各入了账（批量转账），冲正回调又分不出是哪个：不猜、不标任何一张，记下来人工处理
+      tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "UNKNOWN_DEPOSIT", null, null, null, crmChain, null,
+          txid, raw, ambiguous.getMessage(), now()));
+      log.warn("TopUP 冲正对上多张入金单，没有自动标：eventId={} {}", eventId, ambiguous.getMessage());
+      return Map.of("accepted", true, "type", type);
+    }
     if (fund == null) {
       tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", "UNKNOWN_DEPOSIT", null, null, null, null, null,
           data.path("txid").asString(null), raw, "冲正找不到原入金单", now()));
@@ -413,7 +463,7 @@ public class TopUpCallbackService {
       String customerRef, String chain, String address, String txid, String raw, String message, LocalDateTime at) {
     jdbc.update("INSERT INTO provider_callback (provider,event_id,callback_type,verify_result,handle_result,fund_tx_id,customer_id,"
             + "customer_ref,chain,address,txid,raw_body,message,received_at_utc,processed_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        "TOPUP", eventId == null ? "" : eventId, type, verify, handle, fundTxId, customerId, customerRef, chain, address, txid, raw, message,
+        "TOPUP", eventId == null ? "" : eventId, type, verify, handle, fundTxId, customerId, customerRef, chain, address, normTxid(chain, txid), raw, message,
         Timestamp.valueOf(at), Timestamp.valueOf(at));
   }
 
