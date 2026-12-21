@@ -35,7 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 事务里不调 REQUIRES_NEW（项目地图第 4 节第 33 条）；只锁 alert_recipient 一张表（全局锁顺序的"提醒邮箱"层，第 34 条）。
  */
 @Service
-public class AlertRecipientService {
+public class AlertRecipientService implements app.crm.alert.api.AlertRecipients {
   static final String AUDIT_CATEGORY = "系统";
   static final String OBJECT = "alert_recipient";
   static final String ACT_ADD = "添加提醒邮箱";
@@ -90,6 +90,11 @@ public class AlertRecipientService {
   }
 
   /** 一个邮箱都没填的类别（首页待办第 3 个来源；和页面同一份数据） */
+  @Override
+  public List<String> emailsOf(AlertCategory category) {
+    return repo.emailsOf(category.name());
+  }
+
   public List<AlertCategory> emptyCategories() {
     List<String> filled = repo.filledCategories();
     List<AlertCategory> out = new ArrayList<>();

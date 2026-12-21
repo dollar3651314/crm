@@ -42,6 +42,11 @@ class AlertRecipientRepo {
   }
 
   /** 已经填了邮箱的类别 */
+  /** 某一类的收件地址（按 id，普通读；发提醒邮件用） */
+  List<String> emailsOf(String category) {
+    return jdbc.queryForList("SELECT a.email FROM alert_recipient a WHERE a.category = ? ORDER BY a.id", String.class, category);
+  }
+
   List<String> filledCategories() {
     return jdbc.queryForList("SELECT DISTINCT a.category FROM alert_recipient a", String.class);
   }

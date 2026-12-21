@@ -9,7 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * 契约 E 的造数口子（{@link CommissionCalcFixture}）：只造数，写 B5-2 自己的表（V37）——账号快照（经 mtsync 的 api）、归属段第一段、组段第一段、拉取游标。
+ * 契约 E 的造数口子（{@link CommissionCalcFixture}）：只造数，写 B5-2 自己的表（V38）——账号快照（经 mtsync 的 api）、归属段第一段、组段第一段、拉取游标。
  */
 @Component
 class CalcFixture implements CommissionCalcFixture {

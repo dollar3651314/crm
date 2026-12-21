@@ -86,7 +86,7 @@ class TableOwnershipTest {
       Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
       Map.entry("chain_quota_version", "rebate"), Map.entry("chain_quota_member", "rebate"), Map.entry("chain_quota", "rebate"),
       Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"),
-      // 第 5 批 B5-2（V37；归属照任务书（二）第二节）：成交副本、游标、任务租约、明细、统计、日闸归 rebate；账号归属段归 ib（Q3 A，开户、改归属单经
+      // 第 5 批 B5-2（V38；归属照任务书（二）第二节）：成交副本、游标、任务租约、明细、统计、日闸归 rebate；账号归属段归 ib（Q3 A，开户、改归属单经
       // ib.api.AccountAttrs 写，ib_account_owner 停写）；组变更段归 mtsync（本块只在迁移里回填第一段，新写入在 B5-5）
       Map.entry("deal_copy", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("job_lease", "rebate"), Map.entry("commission_item", "rebate"),
       Map.entry("commission_agg_daily", "rebate"), Map.entry("day_gate", "rebate"), Map.entry("account_attr_log", "ib"), Map.entry("account_group_log", "mtsync"));

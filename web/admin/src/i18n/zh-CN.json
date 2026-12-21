@@ -690,6 +690,7 @@
     "toSecurity": "安全提醒邮箱",
     "toAlertNew": "刚加的提醒邮箱",
     "toSecurityAndAlert": "安全提醒邮箱 + 这一类原来的收件人",
+    "toAlertList": "提醒邮箱里「MT5 异常」那一类的收件人",
     "version": "第 {{n}} 版",
     "changed": "改过",
     "edit": "编辑",

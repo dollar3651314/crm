@@ -44,7 +44,7 @@ import tools.jackson.databind.JsonNode;
  * 明细唯一 {@code (deal, ib_id)} 兜底；一批里撞了唯一键整批回滚、改逐笔（6.5）。一笔成交的明细、业绩事件、统计、状态在同一事务里写。
  *
  * <p>本类用到 {@link EffectiveTime}，受 B152 {@code arch/EffectiveTimeOnlyTest} 管：不自己取时间，"现在"只用 {@link EffectiveTime#mt5Now()}。
- * 只有本类改 {@code deal_copy}，而且只改 {@code calc_status}（3.11；触发器加不了，见 V37 开头）。
+ * 只有本类改 {@code deal_copy}，而且只改 {@code calc_status}（3.11；触发器加不了，见 V38 开头）。
  */
 @Service
 class CommissionCalcService implements CommissionCalcOps {
@@ -269,7 +269,7 @@ class CommissionCalcService implements CommissionCalcOps {
         (rs, i) -> rs.getObject(1, Long.class), d.login(), d.t(), d.t());
     if (attr.isEmpty() || attr.get(0) == null) return DealState.CALCULATED;
     long c = attr.get(0);
-    // 2. 组段；一条段都没有的账号（V37 之后新开的，组段新写入在 B5-5）按账号快照的组
+    // 2. 组段；一条段都没有的账号（V38 之后新开的，组段新写入在 B5-5）按账号快照的组
     String group = groupAt(d.login(), d.t(), (String) a.get("group_name"));
     if (group == null) return DealState.SKIPPED_INCOMPLETE;
     // 3. 链路额度版本（链底 = C）→ 人员快照
