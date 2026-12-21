@@ -127,6 +127,18 @@ class SettlementService implements SettlementOps {
   }
 
   @Override
+  public void prepareGates() {
+    LocalDate today = ServerTime.toWall(effective.mt5Now()).toLocalDate();
+    ensureGate(today);
+    ensureGate(today.plusDays(1));
+  }
+
+  @Override
+  public List<LocalDate> openDaysBefore(LocalDate before) {
+    return jdbc.queryForList("SELECT server_day FROM day_gate WHERE status <> 'CLOSED' AND server_day < ? ORDER BY server_day", LocalDate.class, Date.valueOf(before));
+  }
+
+  @Override
   public Run settle(LocalDate day) {
     Run r = refill(day);
     if (r.outcome() != Outcome.DONE) return r;

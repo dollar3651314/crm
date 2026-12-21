@@ -12,8 +12,12 @@
 #   crm admin-init --email <邮箱> --name <姓名> --operator <姓名> --confirm
 #                             建首位超管（一个在职超管都没有时才能用；开发计划 07"后台初始密码、超管 TOTP 只在服务器上由 Amos 执行"）。
 #                             执行人核对同 reset-2fa；打印一次性的邀请链接（72 小时），打开后设密码、绑 2FA
-#   crm nightly --from-timer  只给 crm-nightly.timer 调（技术方案 13.4）：核对是系统级 crm-nightly.service 拉起的，再进容器跑当天的夜间任务链
-#                             （第 1 批还没有任务，只记一条"系统·定时器"审计）。人手动执行一律拒绝；status / rerun 第 5 批起才有
+#   crm nightly --from-timer  只给 crm-nightly.timer 调（技术方案 13.4）：核对是系统级 crm-nightly.service 拉起的，再进容器拉起前一天的夜间任务链
+#                             （记一条"系统·定时器"审计；crm-app 自己每分钟也推进，同一天一把锁）。人手动执行一律拒绝
+#   crm nightly status <服务器日>
+#                             看那一天的链每一步的状态、次数、开始结束时刻、失败原因（技术方案 13.9；root，只读）
+#   crm nightly rerun <服务器日> --from <1～5> --operator <姓名>
+#                             修好原因后从第几步重跑（13.9）：执行人核对同 reset-2fa，审计经办人"服务器命令·<姓名>"；前面完成的步骤不重做
 #   crm reload-web            把 Let's Encrypt 的 crm 证书（/etc/letsencrypt/live/crm）拷到 /opt/crm/tls，再让 web 容器重新生成配置、重读；
 #                             certbot 的 deploy-hook 调它（--cert-name crm，只管这一张证书）。.env 里 CRM_WEB_PUBLIC=1 时才有用
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
@@ -806,11 +810,21 @@ say_stop_crm() {
   say "  （副作用：后台打不开，自动更新也停了，服务器重启后也不会自己起来；撤销：sudo systemctl enable --now crm-deploy.timer，一分钟内自己起来）"
 }
 
-# 夜间任务链（技术方案 13.4）：只认定时器路径；人手动执行的 status / rerun 第 5 批起才有
+# 夜间任务链（技术方案 7.2、13.4、13.9；第 6 批 B6-1）：
+#   --from-timer：只认定时器路径，拉起一轮（crm-app 自己每分钟也会推进，00:20 后谁先到谁做，同一天一把锁）
+#   status <D>：root 看每一步的状态（只读，不记审计）
+#   rerun <D> --from <1～5> --operator <姓名>：执行人核对同 reset-2fa；日期、步骤不合格记"拒绝·服务器命令"
+NIGHTLY_USAGE="用法：crm nightly status <服务器日，如 2026-12-21> | crm nightly rerun <服务器日> --from <1～5> --operator <姓名> | crm nightly --from-timer（只给定时器）"
 cmd_nightly() {
-  if [ "${1:-}" != --from-timer ] || [ $# -ne 1 ]; then
-    say "crm nightly 现在只有 --from-timer（给 crm-nightly.timer 用，不带别的参数）；status / rerun 第 5 批起才有"; exit 2
-  fi
+  case "${1:-}" in
+    --from-timer) [ $# -eq 1 ] || { say "$NIGHTLY_USAGE"; exit 2; }; nightly_timer ;;
+    status) shift; nightly_status "$@" ;;
+    rerun) shift; nightly_rerun "$@" ;;
+    *) say "$NIGHTLY_USAGE"; exit 2 ;;
+  esac
+}
+
+nightly_timer() {
   identify
   if [ "$id_path" != timer ]; then
     say "拒绝：crm nightly --from-timer 只能由系统级 crm-nightly.service 拉起（loginuid 没设、cgroup 和 INVOCATION_ID 对得上）"
@@ -820,8 +834,62 @@ cmd_nightly() {
   local out code msg
   out="$(ops_call /internal/ops/nightly "$(json_obj path timer invocationId "$INVOCATION_ID" | python3 -c 'import json, sys; print(json.dumps({"identity": json.load(sys.stdin)}))')")" || { alert "夜间任务链：调不通 crm-app"; exit 4; }
   { read -r code; read -r msg; } < <(ops_result <<< "$out")
-  if [ "$code" = 200 ]; then say "夜间任务链：完成（第 1 批没有任务）"; return 0; fi
+  if [ "$code" = 200 ]; then say "夜间任务链：已拉起前一天的链（①补拉算完 → ②日结 → ③对账 → ④业绩日快照 → ⑤核对），进度用 sudo crm nightly status <服务器日> 看"; return 0; fi
   alert "夜间任务链失败（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
+nightly_day_ok() { [[ "${1:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; }
+
+# 把 /internal/ops/nightly/status、rerun 回的 JSON 打成每步一行
+nightly_print() { python3 -c '
+import json, sys
+body = sys.stdin.read().partition("\r\n\r\n")[2]
+d = json.loads(body)
+zh = {None: "未开始", "RUNNING": "进行中", "DONE": "完成", "FAILED": "失败", "SKIPPED": "跳过", "PENDING": "等着跑（重跑）"}
+print("服务器日 %s：%s" % (d["serverDay"], "这会儿有一轮在跑" if d.get("running") else "这会儿没有在跑"))
+for s in d["steps"]:
+    line = "  %s. %s：%s" % (s["step"], s["name"], zh.get(s.get("status"), s.get("status")))
+    if s.get("attempt"): line += "，做过 %s 次" % s["attempt"]
+    if s.get("startedUtc"): line += "，开始 %s" % s["startedUtc"]
+    if s.get("endedUtc"): line += "，结束 %s（UTC）" % s["endedUtc"]
+    if s.get("detail"): line += "｜" + s["detail"]
+    if s.get("error"): line += "｜失败原因：" + s["error"]
+    if s.get("operator"): line += "｜重跑人：" + s["operator"]
+    print(line)'; }
+
+nightly_status() {
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm nightly status <服务器日>）"; exit 2; }
+  [ $# -eq 1 ] && nightly_day_ok "$1" || { say "$NIGHTLY_USAGE"; exit 2; }
+  local out code msg
+  out="$(ops_call /internal/ops/nightly/status "$(json_obj day "$1")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" = 200 ]; then nightly_print <<< "$out"; return 0; fi
+  say "✗ 看不了（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
+nightly_rerun() {
+  local day="" from="" op=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --from) from="${2:-}"; shift 2 || true ;;
+      --operator) op="${2:-}"; shift 2 || true ;;
+      -*) say "不认识的选项 $1"; exit 2 ;;
+      *) [ -z "$day" ] || { say "$NIGHTLY_USAGE"; exit 2; }; day=$1; shift ;;
+    esac
+  done
+  [ -n "$day" ] || { say "$NIGHTLY_USAGE"; exit 2; }
+  check_operator "nightly rerun" "$op"
+  nightly_day_ok "$day" || refuse "nightly rerun" "$op" "日期要写成 2026-12-21 这样（服务器日）"
+  [[ "$from" =~ ^[1-5]$ ]] || refuse "nightly rerun" "$op" "--from 只能是 1～5"
+  local out code msg
+  out="$(ops_call /internal/ops/nightly/rerun "$(python3 -c 'import json, sys; print(json.dumps({"day": sys.argv[1], "from": int(sys.argv[2]), "operator": sys.argv[3], "identity": json.loads(sys.argv[4])}, ensure_ascii=False))' "$day" "$from" "$op" "$(identity_json)")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r msg; } < <(ops_result <<< "$out")
+  if [ "$code" = 200 ]; then
+    say "✓ 已从第 $from 步重跑 $day（前面完成的步骤不重做），已拉起一轮；后面几步按依赖自动接着跑："
+    nightly_print <<< "$out"
+    return 0
+  fi
+  say "✗ 没有重跑（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
 }
 
 # 孤儿证件文件核对（第 2 轮 🟡10）：只读，不删任何文件。删不删由人看过清单再决定（项目地图"证件文件"一节）

@@ -19,6 +19,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 /**
  * B5-9（经验"定时扫描写了没接定时器"）：业绩日快照任务真的登记进调度器；生产默认 10 分钟一轮、首轮 2 分钟。
+ * 第 6 批 B6-1 起它只重算晚到事件涉及的行（前一天整天的快照是夜间任务链第 ④ 步）；{@link #onlyLate} 核对它不再整天生成。
  * 测试 profile 把间隔和首轮都调成 1 小时（只为不和用例抢，不是关掉），这里也核对登记的是这个值。
  */
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b59-perf-job"})
@@ -31,7 +32,7 @@ class PerfDailyJobRegisteredTest {
   }
 
   @Test
-  @DisplayName("PerfDailyJob#run 登记为固定间隔任务；生产默认 10 分钟一轮、首轮 2 分钟")
+  @DisplayName("PerfDailyJob#run（晚到事件）登记为固定间隔任务；生产默认 10 分钟一轮、首轮 2 分钟")
   void registered() throws Exception {
     List<FixedDelayTask> found = new ArrayList<>();
     for (ScheduledTaskHolder h : ctx.getBeansOfType(ScheduledTaskHolder.class).values()) {
@@ -47,5 +48,14 @@ class PerfDailyJobRegisteredTest {
     Scheduled s = PerfDailyJob.class.getDeclaredMethod("run").getAnnotation(Scheduled.class);
     assertThat(defaultOf(s.fixedDelayString())).isEqualTo(600_000L);
     assertThat(defaultOf(s.initialDelayString())).isEqualTo(120_000L);
+  }
+
+  @Test
+  @DisplayName("B6-1：PerfDailyJob 一轮只调晚到事件那一段（runLate），不整天生成（runDue / runThrough 是链第 ④ 步）")
+  void onlyLate() {
+    PerfDailyService daily = org.mockito.Mockito.mock(PerfDailyService.class);
+    new PerfDailyJob(daily).run();
+    org.mockito.Mockito.verify(daily).runLate();
+    org.mockito.Mockito.verifyNoMoreInteractions(daily);
   }
 }

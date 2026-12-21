@@ -9,6 +9,7 @@ import app.crm.sales.internal.PerfDailyService;
 import jakarta.servlet.http.Cookie;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -204,6 +205,32 @@ class PerfBoardTest extends AdminTestSupport {
     JsonNode own = board(login(zhang, OFFICE_IP), day);
     assertThat(rowOf(own, zhang.id()).get("netDeposit").asString()).as("张三自己看两段相加").isEqualTo("150.00");
     assertThat(rowOf(own, zhang.id()).get("teams")).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("B241：迟到事件按事件编号水位认——快照已经算到更晚的时刻（别的日子、时钟回拨）之后才写进来、写入时刻早于那一刻的事件，下一轮照样算进去，不漏")
+  void B241_迟到事件按编号水位() {
+    String day = "2027-02-10";
+    clock.set(Instant.parse("2027-02-10T06:00:00Z"));
+    Staff zhao = staff("sl", "赵六");
+    long c = customer(zhao.id());
+    perf.record(PerfEvents.DEPOSIT, "PB241-A-" + c, c, Instant.parse("2027-02-10T08:00:00Z"), new BigDecimal("100.00"));
+    // 次日服务器 00:30 链第 ④ 步生成 02-10
+    clock.set(Instant.parse("2027-02-10T22:30:00Z"));
+    daily.runThrough(LocalDate.parse(day));
+    assertThat(jdbc.queryForObject("SELECT deposit FROM perf_daily WHERE sales_id = ? AND server_day = ?", BigDecimal.class, zhao.id(), day)).isEqualByComparingTo("100.00");
+    // 快照表里已经有更晚算出来的行（别的用例 / 时钟跑快过又拨回）：原来按"全表最大汇总时刻 − 10 分钟"找新事件，这时写进来的事件 created_at 早于那一刻，会漏
+    clock.set(Instant.parse("2027-02-10T22:00:00Z"));
+    perf.record(PerfEvents.DEPOSIT, "PB241-B-" + c, c, Instant.parse("2027-02-10T09:00:00Z"), new BigDecimal("50.00"));
+    clock.set(Instant.parse("2027-02-10T22:45:00Z"));
+    assertThat(daily.runLate()).isGreaterThanOrEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT deposit FROM perf_daily WHERE sales_id = ? AND server_day = ?", BigDecimal.class, zhao.id(), day))
+        .as("编号大于水位就算新事件，和写入时刻无关").isEqualByComparingTo("150.00");
+    // 再一轮没有新事件：水位挪过去了，这一行不再重算
+    LocalDateTime computed = jdbc.queryForObject("SELECT computed_at FROM perf_daily WHERE sales_id = ? AND server_day = ?", LocalDateTime.class, zhao.id(), day);
+    clock.set(Instant.parse("2027-02-11T03:00:00Z"));
+    daily.runLate();
+    assertThat(jdbc.queryForObject("SELECT computed_at FROM perf_daily WHERE sales_id = ? AND server_day = ?", LocalDateTime.class, zhao.id(), day)).isEqualTo(computed);
   }
 
   @Test

@@ -19,6 +19,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 /**
  * B5-3（经验"定时扫描写了没接定时器"）：日结任务真的登记进调度器；生产默认每分钟一轮、首轮 60 秒内。
+ * 第 6 批 B6-1 起它只预建日闸，结前一天交给夜间任务链（{@code NightlyChainJobRegisteredTest} 核对链的任务登记了）；{@link #onlyPreparesGates} 核对它不再结。
  * 测试 profile 把间隔和首轮都调成 1 小时（只为不和用例抢，不是关掉），这里也核对登记的是这个值。
  */
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b53-job"})
@@ -31,7 +32,7 @@ class SettlementJobRegisteredTest {
   }
 
   @Test
-  @DisplayName("SettlementJob#run 登记为固定间隔任务；生产默认 60 秒一轮、首轮 60 秒")
+  @DisplayName("SettlementJob#run（预建日闸）登记为固定间隔任务；生产默认 60 秒一轮、首轮 60 秒")
   void registered() throws Exception {
     List<FixedDelayTask> found = new ArrayList<>();
     for (ScheduledTaskHolder h : ctx.getBeansOfType(ScheduledTaskHolder.class).values()) {
@@ -47,5 +48,14 @@ class SettlementJobRegisteredTest {
     Scheduled s = SettlementJob.class.getDeclaredMethod("run").getAnnotation(Scheduled.class);
     assertThat(defaultOf(s.fixedDelayString())).isEqualTo(60_000L);
     assertThat(defaultOf(s.initialDelayString())).isBetween(1L, 60_000L);
+  }
+
+  @Test
+  @DisplayName("B6-1：SettlementJob 一轮只预建今天、明天的日闸，不补拉、不结（结前一天是夜间任务链第 ①、② 步）")
+  void onlyPreparesGates() {
+    app.crm.rebate.api.SettlementOps ops = org.mockito.Mockito.mock(app.crm.rebate.api.SettlementOps.class);
+    new SettlementJob(ops).run();
+    org.mockito.Mockito.verify(ops).prepareGates();
+    org.mockito.Mockito.verifyNoMoreInteractions(ops);
   }
 }

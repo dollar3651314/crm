@@ -733,7 +733,7 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.doesNotMatch(taken.stdout, /链接已被别人用掉/);
 });
 
-test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（loginuid 没设、cgroup、INVOCATION_ID 对得上），进容器跑任务链；人手动执行、带别的参数一律拒绝', () => {
+test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（loginuid 没设、cgroup、INVOCATION_ID 对得上），进容器拉起任务链；人手动执行、带别的参数一律拒绝', () => {
   const timer = (o = {}) => sys({ luid: UNSET, tty: 0, procs: [[100, 1, 'crm']], logs: {}, cgroup: '0::/system.slice/crm-nightly.service\n', nightly: 'abc', ...o });
   let d = fakeDocker();
   const r = crm(['nightly', '--from-timer'], timer(), d, { INVOCATION_ID: 'abc' });
@@ -751,6 +751,83 @@ test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（log
     d = fakeDocker();
     assert.equal(crm(args, timer(), d, { INVOCATION_ID: 'abc' }).status, 2, args.join(' '));
     assert.equal(d.calls(), '');
+  }
+});
+
+const STATUS_BODY = {
+  serverDay: '2026-12-20', running: false,
+  steps: [
+    { step: 1, name: '整天补拉、算完', status: 'DONE', attempt: 1, startedUtc: '2026-12-20T22:20:00', endedUtc: '2026-12-20T22:21:00', detail: '整天补拉完成、D 日没有待算' },
+    { step: 2, name: '日结', status: 'DONE', attempt: 1, detail: '新出日结单 3 张，迟到成交 0 笔' },
+    { step: 3, name: '对账', status: 'FAILED', attempt: 1, error: 'java.lang.IllegalStateException: 对账方连不上' },
+    { step: 4, name: '业绩日快照', status: null, attempt: 0 },
+    { step: 5, name: '核对', status: null, attempt: 0 },
+  ],
+};
+const okJson = (o) => `HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n${JSON.stringify(o)}`;
+
+test('nightly status（13.9）：root 进容器查那一天每一步的状态，按步打一行（失败原因、次数）；不是 root、日期不对、缺日期 → 退出码 2、不进容器', () => {
+  let d = fakeDocker('', resolved(), { exec: okJson(STATUS_BODY) });
+  const r = crm(['nightly', 'status', '2026-12-20'], sys(), d);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly/status']);
+  assert.deepEqual(d.execIn()[0], { day: '2026-12-20' });
+  assert.match(r.stdout, /服务器日 2026-12-20：这会儿没有在跑/);
+  assert.match(r.stdout, /^ {2}2\. 日结：完成，做过 1 次｜新出日结单 3 张，迟到成交 0 笔$/m);
+  assert.match(r.stdout, /^ {2}3\. 对账：失败，做过 1 次｜失败原因：java\.lang\.IllegalStateException: 对账方连不上$/m);
+  assert.match(r.stdout, /^ {2}4\. 业绩日快照：未开始$/m);
+  for (const [why, args, o] of [['不是 root', ['nightly', 'status', '2026-12-20'], { ruid: 1000 }], ['日期不对', ['nightly', 'status', '20261220'], {}], ['缺日期', ['nightly', 'status'], {}]]) {
+    d = fakeDocker();
+    const x = crm(args, sys(o), d);
+    assert.equal(x.status, 2, why);
+    assert.equal(d.calls(), '', why);
+  }
+});
+
+const RERUN = ['nightly', 'rerun', '2026-12-20', '--from', '3', '--operator', 'Amos'];
+test('nightly rerun（13.9）：执行人核对同 reset-2fa，通过后进容器从第 N 步重跑，带登录身份，打出重跑后的状态；容器回 409 → 显示原因、退出码 1', () => {
+  const after = { ...STATUS_BODY, steps: STATUS_BODY.steps.map((s) => (s.step === 3 ? { ...s, status: 'PENDING', error: null, operator: '服务器命令·Amos' } : s)) };
+  let d = fakeDocker('', resolved(), { exec: okJson(after) });
+  const r = crm(RERUN, sys(), d, { SUDO_USER: 'amos' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly/rerun']);
+  const [body] = d.execIn();
+  assert.deepEqual([body.day, body.from, body.operator], ['2026-12-20', 3, 'Amos']);
+  assert.deepEqual(body.identity, { path: 'ssh-key', loginUser: 'amos', loginUid: '1000', sudoUser: 'amos', tty: 'pts/0', sshKeyFingerprint: FP_AMOS, loginuidLocked: 'yes' });
+  assert.match(r.stdout, /✓ 已从第 3 步重跑 2026-12-20/);
+  assert.match(r.stdout, /3\. 对账：等着跑（重跑）.*｜重跑人：服务器命令·Amos/);
+  d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 409 \r\nContent-Type: application/json\r\n\r\n{"code":"NIGHTLY_RUNNING","message":"2026-12-20 的链正在跑"}' });
+  const busy = crm(RERUN, sys(), d);
+  assert.equal(busy.status, 1);
+  assert.match(busy.stdout, /✗ 没有重跑（409）：2026-12-20 的链正在跑/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly/rerun'], '只发了这一次');
+});
+
+test('nightly rerun 拒绝：没 --operator、--operator 不对、不在名单、定时器、--from 0 / 6 / 没填、日期不对 → 退出码 1，记"拒绝·服务器命令"，不重跑；不是 root、缺日期 → 退出码 2、不进容器', () => {
+  const timer = sys({ luid: UNSET, tty: 0, procs: [[100, 1, 'crm']], logs: {}, cgroup: '0::/system.slice/crm-nightly.service\n', nightly: 'abc' });
+  const cases = [
+    ['没 --operator', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '3'], /--operator 必填/],
+    ['--operator 填别人', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '3', '--operator', 'Bob'], /--operator 和允许名单里 amos 的姓名不一致/],
+    ['bob 不在名单', sys({ luid: '1001', logs: { 70: accepted('bob', FP_BOB) } }), {}, RERUN, /登录名 bob 不在允许名单里/],
+    ['定时器', timer, { INVOCATION_ID: 'abc' }, RERUN, /定时器不能执行 nightly rerun/],
+    ['--from 0', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '0', '--operator', 'Amos'], /--from 只能是 1～5/],
+    ['--from 6', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '6', '--operator', 'Amos'], /--from 只能是 1～5/],
+    ['没 --from', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--operator', 'Amos'], /--from 只能是 1～5/],
+    ['日期不对', sys(), {}, ['nightly', 'rerun', '2026/12/20', '--from', '3', '--operator', 'Amos'], /日期要写成 2026-12-21 这样/],
+  ];
+  for (const [why, fake, env, args, re] of cases) {
+    const d = fakeDocker();
+    const r = crm(args, fake, d, env);
+    assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, re, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    assert.equal(d.execIn()[0].command, 'nightly rerun', why);
+  }
+  for (const [why, args, o] of [['不是 root', RERUN, { ruid: 1000 }], ['缺日期', ['nightly', 'rerun', '--from', '3', '--operator', 'Amos'], {}]]) {
+    const d = fakeDocker();
+    const r = crm(args, sys(o), d);
+    assert.equal(r.status, 2, why);
+    assert.equal(d.calls(), '', why);
   }
 });
 
