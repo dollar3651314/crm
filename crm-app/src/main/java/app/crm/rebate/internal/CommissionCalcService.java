@@ -4,6 +4,7 @@ import app.crm.common.time.ClockHealth;
 import app.crm.common.time.EffectiveTime;
 import app.crm.common.time.ServerTime;
 import app.crm.mtsync.api.GatewayResult;
+import app.crm.mtsync.api.MtAlerts;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.rebate.api.CommissionCalcOps;
 import app.crm.sales.api.PerfEvents;
@@ -47,6 +48,14 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>本类用到 {@link EffectiveTime}，受 B152 {@code arch/EffectiveTimeOnlyTest} 管：不自己取时间，"现在"只用 {@link EffectiveTime#mt5Now()}。
  * {@code deal_copy} 只追加（3.11；经 Amos 12-21 同意进只增名单：运行账号只有 SELECT、INSERT，V38 两个触发器是第二道保险）；处理状态在 {@code deal_calc}，只有本类改它的 {@code calc_status}。
+ *
+ * <p>B5-5 算佣边界：
+ * <ul>
+ *   <li>组：只按成交时刻所在的组变更段（B183，没有段 → 跳过·数据不完整，不再退回账号快照的组）；</li>
+ *   <li>未配返佣：照写 0.00，另按"链底 × 格子"提醒一条（同一件事还开着不再提醒，6.4 第 7 步）；数据不完整 → 高级提醒（R-11-19）；</li>
+ *   <li>夏令时结束那一小时的分遍（10.4 第 2、5 条，B185）：见 {@link #pullRange}；</li>
+ *   <li>重新计算（R-11-19，B191）：{@link #recalc} 返回明确的结果，"已经算过 / 不在跳过状态""还是不完整""锁冲突"和"算完"分得开。</li>
+ * </ul>
  */
 @Service
 class CommissionCalcService implements CommissionCalcOps {
@@ -63,6 +72,13 @@ class CommissionCalcService implements CommissionCalcOps {
   static final String UNCONFIGURED = "UNCONFIGURED";
   /** 未配返佣时沿 ib_parent_log 往上最多走几层（防环） */
   static final int MAX_DEPTH = 32;
+  /** 成交多久能查到（10.4 第 5 条的 L，说明书 -8 U3：先取 5 分钟） */
+  static final Duration DST_LATENCY = Duration.ofMinutes(5);
+  /** time/server 读数和估计的 MT5 现在最多差多少（10.4 第 5 条） */
+  static final Duration READING_TOLERANCE = Duration.ofMinutes(10);
+  /** 提醒的种类（mt_alert.category）：未配返佣、算佣异常（数据不完整、夏令时） */
+  static final String ALERT_NORULE = "NORULE";
+  static final String ALERT_CALC = "CALC";
 
   private final JdbcTemplate jdbc;
   private final TransactionTemplate tx;
@@ -73,9 +89,11 @@ class CommissionCalcService implements CommissionCalcOps {
   private final PerfEvents perf;
   private final ObjectProvider<AfterDealHook> hooks;
   private final String groupMask;
+  private final MtAlerts alerts;
 
   CommissionCalcService(JdbcTemplate jdbc, PlatformTransactionManager txm, MtGatewayClient gateway, EffectiveTime effective, ClockHealth health, JobLease lease,
-      PerfEvents perf, ObjectProvider<AfterDealHook> hooks, @Value("${crm.rebate.deal-group-mask:*}") String groupMask) {
+      PerfEvents perf, ObjectProvider<AfterDealHook> hooks, @Value("${crm.rebate.deal-group-mask:*}") String groupMask, MtAlerts alerts) {
+    this.alerts = alerts;
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.gateway = gateway;
@@ -149,32 +167,77 @@ class CommissionCalcService implements CommissionCalcOps {
 
   // ------------------------------------------------------------------ 拉取
 
+  /** 夏令时结束那一小时在 UTC 里的区间：start = 第一遍 08:00（GMT+3），switchAt = 第二遍 08:00（GMT+2），end = 第二遍 09:00 */
+  record DstHour(LocalDate day, Instant start, Instant switchAt, Instant end) {
+    /** 墙上 08:00:00～08:59:59 的 MT5 时间秒数 */
+    long wallFrom() {
+      return ServerTime.toMt5Seconds(start);
+    }
+
+    long wallTo() {
+      return wallFrom() + 3599;
+    }
+
+    boolean holds(LocalDateTime wall) {
+      return wall.toLocalDate().equals(day) && wall.getHour() == 8;
+    }
+  }
+
+  /** [fromUtc, toUtc] 碰到的夏令时结束那一小时（一般一个都没有） */
+  static List<DstHour> dstHours(Instant fromUtc, Instant toUtc) {
+    List<DstHour> out = new ArrayList<>();
+    for (LocalDate d = ServerTime.serverDay(fromUtc); !d.isAfter(ServerTime.serverDay(toUtc)); d = d.plusDays(1)) {
+      if (ServerTime.offsetHours(ServerTime.dayStartUtc(d)) != 3 || ServerTime.offsetHours(ServerTime.dayEndUtc(d)) != 2) continue;
+      Instant start = ServerTime.toUtc(d.atTime(8, 0), ServerTime.Pass.FIRST);
+      DstHour h = new DstHour(d, start, start.plus(Duration.ofHours(1)), start.plus(Duration.ofHours(2)));
+      if (fromUtc.isBefore(h.end()) && !toUtc.isBefore(h.start())) out.add(h);
+    }
+    return out;
+  }
+
   /**
    * 拉 [fromUtc, toUtc]（两头都含）入库，返回新入库的笔数。满一页挪时间起点接着拉（不认 offset，任务书 -8）。
    * seen 不为空时每笔回包的 deal 号交给它（整天补拉，B5-3）；stat = {回包条数, 页数, 最后一页不满 1 / 0}。
+   *
+   * <p>夏令时结束那一小时（10.4，B185）：窗口碰到这一小时 → 按墙上时间把整个 08:00:00～08:59:59 都拉上（第 2 条；墙上时间两遍重叠，
+   * 只拉一半会漏、跨过切换点的窗口墙上时间还会倒着）；每页拉完立即调 {@code time/server} 取读数 R（第 5 条），用来判这一小时里的成交是第几遍
+   * （{@link #pass}）。整轮拉完记下这次"整小时查询"的读数（取最早一页的，保守），给以后判"确定第二遍"用。
+   * 定时一轮、手动补拉、整天补拉都走这里（同一个入库函数）。
    */
   private int pullRange(Instant fromUtc, Instant toUtc, Instant seenAfter, LongConsumer seen, int[] stat) {
     long from = ServerTime.toMt5Seconds(fromUtc);
     long to = ServerTime.toMt5Seconds(toUtc);
+    List<DstHour> hours = dstHours(fromUtc, toUtc);
+    for (DstHour h : hours) {
+      from = Math.min(from, h.wallFrom());
+      to = Math.max(to, h.wallTo());
+    }
     Map<String, String> symbolGroups = new HashMap<>();
     int inserted = 0;
+    Instant firstReading = null;
     while (true) {
       GatewayResult r = gateway.call("deal/get_batch", Map.of("group", groupMask, "from", from, "to", to));
       if (!r.done() || r.answer() == null || !r.answer().isArray()) {
         throw new IllegalStateException("deal/get_batch 没有成功返回（" + r.outcome() + " / " + r.retcode() + "），这一轮游标不动");
       }
+      Instant reading = hours.isEmpty() ? null : reading();
+      if (firstReading == null) firstReading = reading;
       int n = 0;
       long last = from;
       stat[1]++;
       for (JsonNode d : r.answer()) {
         n++;
         last = d.path("Time").asLong();
-        inserted += insertDeal(d, symbolGroups, seenAfter);
+        inserted += insertDeal(d, symbolGroups, seenAfter, hours, reading);
         if (seen != null) seen.accept(d.path("Deal").asLong());
       }
       stat[0] += n;
       if (n < PAGE_MAX) {
         stat[2] = 1;
+        for (DstHour h : hours) {
+          jdbc.update("INSERT INTO dst_hour_query (stream, server_day, reading_mt5_utc, created_at) VALUES (?, ?, ?, ?)", STREAM, Date.valueOf(h.day()),
+              utc(firstReading), utc(effective.mt5Now()));
+        }
         return inserted;
       }
       if (last <= from) throw new IllegalStateException("同一秒超过 " + PAGE_MAX + " 笔成交，挪不动时间起点（MT5 服务器时间 " + from + "）");
@@ -183,26 +246,85 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /**
+   * 10.4 第 5 条：查询之后立即取 MT5 的 {@code time/server} 读数 R（墙上时间）。R 落在重复的那一小时有两个可能，取离估计的 MT5 现在近的那个；
+   * 离得都超过 10 分钟 → 高级提醒、这一轮不入库（抛异常，游标不动）。
+   */
+  private Instant reading() {
+    GatewayResult r = gateway.call("time/server", Map.of());
+    JsonNode a = r.answer();
+    JsonNode time = a == null ? null : (a.has("Time") ? a.get("Time") : a.get("time"));
+    if (!r.done() || time == null || !time.canConvertToLong()) {
+      throw new IllegalStateException("time/server 没有成功返回（" + r.outcome() + "），夏令时结束那一小时判不了第几遍，这一轮不入库");
+    }
+    LocalDateTime wall = ServerTime.fromMt5Seconds(time.asLong());
+    Instant now = effective.mt5Now();
+    Instant first = ServerTime.toUtc(wall, ServerTime.Pass.FIRST);
+    Instant second = ServerTime.toUtc(wall, ServerTime.Pass.SECOND);
+    Instant pick = Duration.between(first, now).abs().compareTo(Duration.between(second, now).abs()) <= 0 ? first : second;
+    if (Duration.between(pick, now).abs().compareTo(READING_TOLERANCE) > 0) {
+      alerts.raise(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_CALC, "DSTREAD:" + ServerTime.serverDay(now), "夏令时切换：MT5 时间读数对不上，成交暂不入库",
+          "DST switch: MT5 time reading does not match, deals not stored yet",
+          "夏令时结束那一小时拉成交后读到的 MT5 时间是 " + wall + "（服务器时间），和估计的 MT5 现在 " + ServerTime.toWall(now)
+              + " 相差 10 分钟以上，判不了成交是第几遍。这一轮成交不入库、游标不动，下一轮再试；请检查 MT5 时钟。",
+          "After pulling deals in the repeated DST hour, MT5 time read " + wall + " (server time), more than 10 minutes from the estimated MT5 now "
+              + ServerTime.toWall(now) + ". Deals are not stored this round and the cursor stays; check the MT5 clock."));
+      throw new IllegalStateException("time/server 读数 " + wall + " 和估计的 MT5 现在相差 10 分钟以上，这一轮不入库");
+    }
+    return pick.truncatedTo(ChronoUnit.SECONDS);
+  }
+
+  /** 一笔成交定下的 UTC 时刻、入库时记的"读数"、判第几遍的依据（不在那一小时为空） */
+  private record Placed(Instant t, Instant seenAfter, String basis) {}
+
+  /**
+   * 10.4 第 5 条：墙上时间落在夏令时结束那一小时的成交，第几遍？u1 = 按第一遍换的 UTC，u2 = 按第二遍（u1 + 1 小时），S = 切换时刻（第二遍 08:00）。
+   * <ul>
+   *   <li>R &lt; S → 第一遍（还没切换，BEFORE_SWITCH）；</li>
+   *   <li>R ≥ S 且 u2 &gt; R → 第一遍（第二遍的解释还在读数之后，U2_FUTURE）；</li>
+   *   <li>否则第二遍：之前有过读数 R′ ≥ u1 + L 的整小时查询、却没返回这笔（返回过就已经入库了）→ 确定（AFTER_READING）；
+   *       没有这样的查询 → 推定（PRESUMED），高级提醒人工核对。</li>
+   * </ul>
+   */
+  private Placed pass(long deal, LocalDateTime wall, DstHour h, Instant reading) {
+    Instant u1 = ServerTime.toUtc(wall, ServerTime.Pass.FIRST);
+    Instant u2 = ServerTime.toUtc(wall, ServerTime.Pass.SECOND);
+    if (reading.isBefore(h.switchAt())) return new Placed(u1, reading, "BEFORE_SWITCH");
+    if (u2.isAfter(reading)) return new Placed(u1, reading, "U2_FUTURE");
+    Integer earlier = jdbc.queryForObject("SELECT COUNT(*) FROM dst_hour_query WHERE stream = ? AND server_day = ? AND reading_mt5_utc >= ?", Integer.class, STREAM,
+        Date.valueOf(h.day()), utc(u1.plus(DST_LATENCY)));
+    if (earlier != null && earlier > 0) return new Placed(u2, reading, "AFTER_READING");
+    alerts.raise(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_CALC, "DSTPASS:" + h.day(), "夏令时切换：有成交按「推定第二遍」入库，请核对",
+        "DST switch: deals stored as \"presumed second pass\", please check",
+        "夏令时结束那一小时（" + h.day() + " 服务器时间 08:00～08:59）的成交 " + deal + "（墙上时间 " + wall + "）没法确定是第几遍，按第二遍（GMT+2）入库、照常算佣。"
+            + "请到 MT5 后台核对这笔的成交时间；同一天后面再有这样的成交不再单独提醒。",
+        "Deal " + deal + " (wall time " + wall + ") in the repeated DST hour of " + h.day() + " could not be placed for sure; it was stored as the second pass"
+            + " (GMT+2) and calculated as usual. Check its time in MT5; further such deals that day are not alerted separately."));
+    return new Placed(u2, reading, "PRESUMED");
+  }
+
+  /**
    * 入一笔；已经入过库返回 0（F15）。拉取在租约里、同时只有一个，先查再插；万一撞主键靠 {@code ON DUPLICATE KEY UPDATE deal = deal} 不改原行
    * （驱动按"找到的行数"回 1，所以不能靠它的返回值判新不新）。
    */
-  private int insertDeal(JsonNode d, Map<String, String> symbolGroups, Instant seenAfter) {
+  private int insertDeal(JsonNode d, Map<String, String> symbolGroups, Instant seenAfter, List<DstHour> hours, Instant reading) {
     Integer seen = jdbc.queryForObject("SELECT COUNT(*) FROM deal_copy WHERE deal = ?", Integer.class, d.path("Deal").asLong());
     if (seen != null && seen > 0) return 0;
     String symbol = d.path("Symbol").asString("");
     String symbolGroup = symbolGroups.computeIfAbsent(symbol, this::symbolGroup);
     LocalDateTime wall = ServerTime.fromMt5Seconds(d.path("Time").asLong());
-    // 夏令时结束那一小时的"分遍"在 B5-5；这里按第一遍换（ServerTime 唯一换算入口）
-    Instant t = ServerTime.toUtc(wall, ServerTime.Pass.FIRST);
     long position = d.path("PositionID").asLong(0);
     long deal = d.path("Deal").asLong();
+    // 夏令时结束那一小时按读数分遍（B185）；别的时候墙上时间只有一个解释（ServerTime 唯一换算入口）
+    DstHour hour = hours.stream().filter(h -> h.holds(wall)).findFirst().orElse(null);
+    Placed p = hour == null ? new Placed(ServerTime.toUtc(wall, ServerTime.Pass.FIRST), seenAfter, null) : pass(deal, wall, hour, reading);
+    Instant t = p.t();
     // 副本和状态同一事务插（deal_copy 只追加、有拦改的触发器，不能用 ON DUPLICATE KEY UPDATE：撞主键时会走 UPDATE 触发器）
     try {
       tx.executeWithoutResult(s -> {
         jdbc.update("INSERT INTO deal_copy (deal, login, position_id, symbol, action, entry, volume_raw, volume_closed_raw, time_server, time_utc, server_offset,"
-            + " server_day, symbol_group, seen_after_mt5_utc, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deal, d.path("Login").asLong(),
+            + " server_day, symbol_group, seen_after_mt5_utc, pass_basis, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deal, d.path("Login").asLong(),
             position == 0 ? null : position, symbol, d.path("Action").asInt(), d.path("Entry").asInt(), d.path("Volume").asLong(), d.path("VolumeClosed").asLong(),
-            wall, utc(t), ServerTime.offsetHours(t), Date.valueOf(ServerTime.serverDay(t)), symbolGroup, utc(seenAfter), d.toString());
+            wall, utc(t), ServerTime.offsetHours(t), Date.valueOf(ServerTime.serverDay(t)), symbolGroup, utc(p.seenAfter()), p.basis(), d.toString());
         jdbc.update("INSERT INTO deal_calc (deal, time_utc, calc_status) VALUES (?, ?, 'PENDING')", deal, utc(t));
       });
       return 1;
@@ -232,7 +354,7 @@ class CommissionCalcService implements CommissionCalcOps {
       try {
         tx.executeWithoutResult(s -> {
           Map<Long, Long> sales = lockCustomers(ids);
-          for (long id : ids) calcInTx(id, sales);
+          for (long id : ids) calcInTx(id, sales, null);
         });
       } catch (DuplicateKeyException | PessimisticLockingFailureException e) {
         // 6.5：撞唯一键说明有别的进程算过其中几笔；死锁 / 锁超时（外键等隐式锁没算到的情况）→ 整批已回滚，改逐笔（已算的那笔条件更新改 0 行，不重复写）
@@ -257,7 +379,7 @@ class CommissionCalcService implements CommissionCalcOps {
     for (int i = 1; ; i++) {
       try {
         return Boolean.TRUE.equals(tx.execute(s -> {
-          return calcInTx(deal, lockCustomers(List.of(deal)));
+          return calcInTx(deal, lockCustomers(List.of(deal)), null);
         }));
       } catch (DuplicateKeyException e) {
         return false;
@@ -288,6 +410,48 @@ class CommissionCalcService implements CommissionCalcOps {
     return sales;
   }
 
+  /** 重新计算的结果（B191：每种都分得开，调用方不能把"没算"报成"算完"） */
+  enum Recalc {
+    /** 算完了，写了明细（进点的那天的日结单） */
+    DONE,
+    /** 算完了，但这笔按规则不写明细（不计佣、没有上级） */
+    DONE_NO_ITEMS,
+    /** 不在"跳过·数据不完整"（别人刚算过，或本来就不是跳过的） */
+    NOT_SKIPPED,
+    /** 数据还是不完整，仍标"跳过·数据不完整" */
+    STILL_INCOMPLETE,
+    /** 时钟告警暂停算佣（B147） */
+    PAUSED_CLOCK,
+    /** 锁冲突重试 {@link #LOCK_RETRIES} 次还不行，什么都没改 */
+    BUSY
+  }
+
+  /**
+   * 对"跳过·数据不完整"的成交重新计算（R-11-19、AC-11-64；FY-07 由接口判）。一个事务：先锁客户行（同算佣的锁顺序）→ 条件更新把状态从
+   * SKIPPED_INCOMPLETE 改回待算（两人同时点，后到的等先到的提交后改 0 行 → {@link Recalc#NOT_SKIPPED}，只一组明细）→ 照常算，明细进点的那天的日结单。
+   * 死锁 / 锁超时整个事务回滚后重试，还不行 {@link Recalc#BUSY}（状态没变）。没入库的成交抛 {@link IllegalArgumentException}。
+   */
+  Recalc recalc(long deal) {
+    if (stateOf(deal).isEmpty()) throw new IllegalArgumentException("成交 " + deal + " 没入库");
+    if (health.check().calcPaused()) return Recalc.PAUSED_CLOCK;
+    LocalDate today = ServerTime.serverDay(effective.mt5Now());
+    for (int i = 1; ; i++) {
+      try {
+        return tx.execute(s -> {
+          Map<Long, Long> sales = lockCustomers(List.of(deal));
+          if (jdbc.update("UPDATE deal_calc SET calc_status = 'PENDING' WHERE deal = ? AND calc_status = 'SKIPPED_INCOMPLETE'", deal) == 0) return Recalc.NOT_SKIPPED;
+          boolean wrote = calcInTx(deal, sales, today);
+          String now = jdbc.queryForObject("SELECT calc_status FROM deal_calc WHERE deal = ?", String.class, deal);
+          if (DealState.SKIPPED_INCOMPLETE.name().equals(now)) return Recalc.STILL_INCOMPLETE;
+          return wrote ? Recalc.DONE : Recalc.DONE_NO_ITEMS;
+        });
+      } catch (PessimisticLockingFailureException e) {
+        log.warn("重新计算成交 {} 锁冲突（第 {} 次）：{}", deal, i, e.getMessage());
+        if (i >= LOCK_RETRIES) return Recalc.BUSY;
+      }
+    }
+  }
+
   @Override
   public boolean calcDeal(long deal) {
     if (stateOf(deal).isEmpty()) throw new IllegalArgumentException("成交 " + deal + " 没入库");
@@ -312,14 +476,17 @@ class CommissionCalcService implements CommissionCalcOps {
   /** 一个人一条：层、IB、每手额度 */
   private record Line(int layer, long ib, BigDecimal rate) {}
 
-  /** 在调用方的事务里算一笔；这次写了明细返回 true。不是待算（别人算过）返回 false、什么都不写 */
-  private boolean calcInTx(long dealNo, Map<Long, Long> salesOf) {
+  /**
+   * 在调用方的事务里算一笔；这次写了明细返回 true。不是待算（别人算过）返回 false、什么都不写。
+   * intoDay 不为空（重新计算）时明细进这一天的日结单（R-11-19"进重新计算那天的日结单"，AC-11-64）；为空按日闸定（6.5、7.1 第 4 步）。
+   */
+  private boolean calcInTx(long dealNo, Map<Long, Long> salesOf, LocalDate intoDay) {
     if (jdbc.update("UPDATE deal_calc SET calc_status = 'CALCULATED' WHERE deal = ? AND calc_status = 'PENDING'", dealNo) == 0) return false;
     Deal d = jdbc.queryForObject("SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy WHERE deal = ?",
         (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7),
             rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class)),
         dealNo);
-    DealState state = decideAndWrite(d, salesOf);
+    DealState state = decideAndWrite(d, salesOf, intoDay);
     if (state != DealState.CALCULATED) jdbc.update("UPDATE deal_calc SET calc_status = ? WHERE deal = ?", state.name(), dealNo);
     AfterDealHook hook = hooks.getIfAvailable();
     if (hook != null) hook.afterDeal(dealNo);
@@ -332,9 +499,9 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /** 6.1、6.4：定这笔的状态，要写的明细、业绩事件、统计都在这里写 */
-  private DealState decideAndWrite(Deal d, Map<Long, Long> salesOf) {
+  private DealState decideAndWrite(Deal d, Map<Long, Long> salesOf, LocalDate intoDay) {
     if (!d.counted()) return DealState.NOT_COUNTED;
-    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id, a.group_name FROM mt_account a WHERE a.login = ?", d.login());
+    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id FROM mt_account a WHERE a.login = ?", d.login());
     if (acct.isEmpty()) return DealState.SKIPPED_NO_ACCOUNT;
     Map<String, Object> a = acct.get(0);
     // 业绩"平仓"（7.7）：没有上级的客户也写；账号不归哪位客户（后台代客开户对不上）就没有业绩可记
@@ -352,9 +519,9 @@ class CommissionCalcService implements CommissionCalcOps {
         (rs, i) -> rs.getObject(1, Long.class), d.login(), d.t(), d.t());
     if (attr.isEmpty() || attr.get(0) == null) return DealState.CALCULATED;
     long c = attr.get(0);
-    // 2. 组段；一条段都没有的账号（V38 之后新开的，组段新写入在 B5-5）按账号快照的组
-    String group = groupAt(d.login(), d.t(), (String) a.get("group_name"));
-    if (group == null) return DealState.SKIPPED_INCOMPLETE;
+    // 2. 组段（B183：所有账号都只按成交时刻所在的段，不再退回账号快照的组；没有段 = 数据不完整）
+    String group = groupAt(d.login(), d.t());
+    if (group == null) return incomplete(d, c, "账号 " + d.login() + " 在成交时刻没有组变更段", "account " + d.login() + " has no group segment at the trade time");
     // 3. 链路额度版本（链底 = C）→ 人员快照
     List<Long> chain = jdbc.queryForList("SELECT id FROM chain_quota_version WHERE bottom_ib_id = ? AND status IN ('ACTIVE', 'SUPERSEDED')"
         + " AND effective_from_mt5_utc <= ? AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc DESC, id DESC LIMIT 1",
@@ -373,25 +540,62 @@ class CommissionCalcService implements CommissionCalcOps {
         long ib = ((Number) m.get("ib_id")).longValue();
         lines.add(new Line(((Number) m.get("layer")).intValue(), ib, rates.getOrDefault(ib, BigDecimal.ZERO)));
       }
-      if (lines.isEmpty()) return DealState.SKIPPED_INCOMPLETE;
+      if (lines.isEmpty()) return incomplete(d, c, "链路额度版本 " + chainVersion + " 里没有人员", "chain quota version " + chainVersion + " has no members");
     } else {
       // 6.4 第 7 步：连链路额度版本都没有 → 从 C 起按 ib_parent_log 在 t 时的上级一路往上，每人 0.00
       lines = parentsAt(c, d.t());
-      if (lines == null) return DealState.SKIPPED_INCOMPLETE;
+      if (lines == null) return incomplete(d, c, "IB " + c + " 在成交时刻既没有链路额度版本、也找不全上级段",
+          "IB " + c + " has neither a chain quota version nor a complete parent chain at the trade time");
       unconfigured = true;
     }
-    writeItems(d, group, cell, planVersion, chainVersion, lines, unconfigured);
+    writeItems(d, group, cell, planVersion, chainVersion, lines, unconfigured, intoDay);
+    if (unconfigured) unconfiguredAlert(d, c, group, cell);
     return DealState.CALCULATED;
   }
 
-  private String groupAt(long login, LocalDateTime t, String snapshot) {
+  /**
+   * 6.4 第 7 步：未配返佣的待办"同一链 × 格子只一条"、邮件一小时合并（经 {@link MtAlerts}，同一件事还开着不再写）。
+   * 格子 = 方案里找到的那一格（格子在、链路额度没填）；方案里没有这一格时按"组 × 产品组"（产品组为空按单个产品），和找格子的顺序一致。
+   */
+  private void unconfiguredAlert(Deal d, long c, String group, String[] cell) {
+    String sg = cell != null ? cell[1] : d.symbolGroup();
+    String sym = cell != null ? cell[2] : (d.symbolGroup().isEmpty() ? d.symbol() : "");
+    String what = group + " × " + (sym.isEmpty() ? sg : sym);
+    alerts.raise(new MtAlerts.Alert(MtAlerts.Level.MEDIUM, ALERT_NORULE, key("CELL:" + c + ":" + group + ":" + sg + ":" + sym), "未配返佣：以 IB " + c + " 为链底 × " + what,
+        "No rebate rule: chain with IB " + c + " at the bottom × " + what,
+        "成交 " + d.deal() + "（账号 " + d.login() + "）落在「" + what + "」，以 IB " + c + " 为链底的这一格没配返佣（方案里没有这一格，或链路额度没填），链上每人写了 0.00「未配返佣」明细。"
+            + "补配之后新成交按新格子算，之前的仍是 0（不补算）。同一链 × 格子在这条提醒处理前不再提醒。",
+        "Deal " + d.deal() + " (account " + d.login() + ") falls in \"" + what + "\", which has no rebate rule for the chain with IB " + c + " at the bottom."
+            + " Everyone on the chain got a 0.00 item. After you configure it, new trades use it; earlier ones stay 0. No more alerts for this chain and cell until this one is handled."));
+  }
+
+  /** R-11-19：定不出链上有谁 → 不写明细、标"跳过·数据不完整"、高级提醒（同一账号还开着不再提醒）；数据修好后运营点"重新计算" */
+  private DealState incomplete(Deal d, long c, String whyZh, String whyEn) {
+    alerts.raise(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_CALC, "INCOMPLETE:" + d.login(), "成交跳过·数据不完整：账号 " + d.login(),
+        "Deal skipped, data incomplete: account " + d.login(),
+        "成交 " + d.deal() + "（账号 " + d.login() + "，上级 IB " + c + "）算不了佣金：" + whyZh + "。这笔没写明细，标为「跳过·数据不完整」；"
+            + "请把数据补好后到「佣金明细 › 跳过」对它点「重新计算」。这个账号在这条提醒处理前再有跳过的成交不再单独提醒。",
+        "Deal " + d.deal() + " (account " + d.login() + ", parent IB " + c + ") cannot be calculated: " + whyEn + ". No items were written and it is marked"
+            + " \"skipped, data incomplete\". Fix the data, then use \"Recalculate\" under Commission items › Skipped."));
+    return DealState.SKIPPED_INCOMPLETE;
+  }
+
+  /** 提醒的键最多 160 个字符：太长的换成 SHA-256 */
+  private static String key(String k) {
+    if (k.length() <= 160) return k;
+    try {
+      byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(k.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      return k.substring(0, k.indexOf(':') + 1) + java.util.HexFormat.of().formatHex(h);
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private String groupAt(long login, LocalDateTime t) {
     List<String> seg = jdbc.queryForList("SELECT new_group FROM account_group_log WHERE login = ? AND (effective_from_mt5_utc IS NULL OR effective_from_mt5_utc <= ?)"
         + " AND (effective_to_mt5_utc IS NULL OR effective_to_mt5_utc > ?) ORDER BY effective_from_mt5_utc IS NULL, effective_from_mt5_utc DESC, id DESC LIMIT 1",
         String.class, login, t, t);
-    if (!seg.isEmpty()) return seg.get(0);
-    Integer any = jdbc.queryForObject("SELECT COUNT(*) FROM account_group_log WHERE login = ?", Integer.class, login);
-    if (any != null && any > 0) return null;
-    return snapshot == null || snapshot.isBlank() ? null : snapshot;
+    return seg.isEmpty() ? null : seg.get(0);
   }
 
   private Long planVersionAt(long ib, LocalDateTime t) {
@@ -444,8 +648,8 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /** 链上每人一条明细（6.4 第 8 步：计佣量原值 × 每手额度 ÷ 10,000，最后一步 HALF_UP 到分）+ 统计 */
-  private void writeItems(Deal d, String group, String[] cell, Long planVersion, Long chainVersion, List<Line> lines, boolean unconfigured) {
-    LocalDate settleDay = settleDay(d.serverDay());
+  private void writeItems(Deal d, String group, String[] cell, Long planVersion, Long chainVersion, List<Line> lines, boolean unconfigured, LocalDate intoDay) {
+    LocalDate settleDay = settleDay(intoDay != null ? intoDay : d.serverDay());
     String symbolGroup = cell == null ? d.symbolGroup() : cell[1];
     String symbol = cell == null ? d.symbol() : cell[2];
     for (Line l : lines) {
