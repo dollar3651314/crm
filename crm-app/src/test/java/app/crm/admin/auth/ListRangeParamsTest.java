@@ -15,10 +15,14 @@ import org.junit.jupiter.api.Test;
  */
 class ListRangeParamsTest extends AdminTestSupport {
   static final List<String> LISTS = List.of(
-      "/api/admin/customers?size=10");
+      "/api/admin/customers?size=10",
+      "/api/admin/funds/transfers?size=20",
+      "/api/admin/funds/withdrawals?size=20",
+      "/api/admin/funds/adjustments?size=20",
+      "/api/admin/funds/deposit-exceptions?size=20");
 
   @Test
-  @DisplayName("B6-9 LB-2：客户（L1）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
+  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
   void listsTakeRange() throws Exception {
     Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
     for (String u : LISTS) {

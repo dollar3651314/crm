@@ -5,11 +5,27 @@
     "L1": {
       "endpoint": "/api/admin/customers",
       "files": ["pages/CustomerPage.tsx"]
+    },
+    "L2-划转": {
+      "endpoint": "/api/admin/funds/transfers",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L2-出金": {
+      "endpoint": "/api/admin/funds/withdrawals",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L2-调账": {
+      "endpoint": "/api/admin/funds/adjustments",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L2-入金回调待财务": {
+      "endpoint": "/api/admin/funds/deposit-exceptions",
+      "files": ["pages/FundsPage.tsx"]
     }
   },
   "endpoints": {
-    "/api/admin/funds/withdrawals": ["after", "chain", "size", "status"],
-    "/api/admin/funds/adjustments": ["after", "size", "source", "status"],
+    "/api/admin/funds/withdrawals": ["after", "chain", "from", "size", "span", "status", "to"],
+    "/api/admin/funds/adjustments": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/recon/batches": ["after", "size"],
     "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "status", "to", "type"],
     "/api/admin/rebate/plans": ["after", "size"],
@@ -26,14 +42,14 @@
     "/api/admin/commission/withdrawals": ["after", "ibNo", "size", "status"],
     "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
     "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
-    "/api/admin/funds/deposit-exceptions": ["after", "size", "status"],
+    "/api/admin/funds/deposit-exceptions": ["after", "from", "size", "span", "status", "to"],
     "/api/admin/approvals": ["tab"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
     "/api/admin/audit/options": ["from", "span", "to"],
     "/api/admin/customers": ["after", "from", "hasFollowUp", "q", "salesId", "size", "span", "status", "tagId", "to", "unassigned", "verified"],
     "/api/admin/customers/handover-preview": ["fromStaff"],
     "/api/admin/customers/tags": ["after", "size"],
-    "/api/admin/funds/transfers": ["after", "size"],
+    "/api/admin/funds/transfers": ["after", "from", "size", "span", "to"],
     "/api/admin/ib/accounts": ["after", "ibId", "size"],
     "/api/admin/ib/default-parent": ["after", "size"],
     "/api/admin/mt/account-types": ["after", "size"],

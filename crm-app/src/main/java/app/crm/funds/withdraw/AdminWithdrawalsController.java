@@ -29,8 +29,8 @@ public class AdminWithdrawalsController {
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String status,
-      @RequestParam(required = false) String chain, HttpServletRequest req) {
-    return service.adminList(AdminContext.of(req), size, after, status, chain);
+      @RequestParam(required = false) String chain, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
+    return service.adminList(AdminContext.of(req), size, after, status, chain, span, from, to);
   }
 
   @GetMapping("/{id}")
