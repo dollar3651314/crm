@@ -400,6 +400,41 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
   }
 
   @Test
+  @DisplayName("#96 审查：只读重算不产生任何写入——打开核对（含重算每条明细）前后 mt_alert、发件箱、员工 / 客户站内信、审计的行数不变（只多一行核对快照）")
+  void recomputeWritesNothing() {
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    incompleteGroup(); // 再让重算走到"数据不全"的分支（#97 之后这里会碰到不完整提醒的代码）
+    String[] tables = {"mt_alert", "mail_outbox", "staff_notice", "customer_notice", "audit_log", "commission_item", "deal_calc"};
+    List<Integer> before = java.util.Arrays.stream(tables).map(t -> count("SELECT COUNT(*) FROM " + t)).toList();
+    Map<String, Object> page = open(r);
+    assertThat((Map<String, Object>) page.get("recompute")).containsEntry("incomplete", 2);
+    assertThat(java.util.Arrays.stream(tables).map(t -> count("SELECT COUNT(*) FROM " + t)).toList()).as("表 %s", List.of(tables)).isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("#96 审查：重算时数据不全（账号在成交时刻没有组段）→ 算\"无法核对\"（UNVERIFIABLE），不算\"重算不一致\"；通过要写说明")
+  void incompleteIsUnverifiable() {
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    incompleteGroup();
+    Map<String, Object> page = open(r);
+    assertThat((Map<String, Object>) page.get("recompute")).containsEntry("status", "INCOMPLETE").containsEntry("incomplete", 2);
+    assertThat((List<String>) page.get("red")).containsExactly("UNVERIFIABLE");
+    assertThat(code(() -> approve(f1, r, null))).isEqualTo("APPROVE_NOTE_REQUIRED");
+    approve(f1, r, "组段补录中，已人工核对");
+    assertThat(status(r)).isEqualTo("DONE");
+  }
+
+  /** 让 budi 的账号在成交时刻没有组段：已有的段都挪到 9000 年起，没有段的补一条 9000 年起的 */
+  void incompleteGroup() {
+    long login = jdbc.queryForObject("SELECT MIN(login) FROM commission_item WHERE ib_id = ? AND server_day = ?", Long.class, w.c, java.sql.Date.valueOf(day));
+    LocalDateTime far = LocalDateTime.of(9000, 1, 1, 0, 0); // 用例的成交时刻往后挪了几十年，起点要比它晚
+    if (jdbc.update("UPDATE account_group_log SET effective_from_mt5_utc = ? WHERE login = ?", far, login) == 0) {
+      jdbc.update("INSERT INTO account_group_log (login, old_group, new_group, effective_from_mt5_utc) VALUES (?, NULL, 'later', ?)", login, far);
+    }
+  }
+
+  @Test
   @DisplayName("AC-11-65 / AC-38-06 持仓 < 60 秒按笔数：开仓 10 秒后平的 1 笔、2 分钟 / 100 秒 / 5 分钟的 3 笔、开仓不在成交副本里的 1 笔 → 25%（1 / 4 笔），不标红")
   void shortHoldRatio() {
     List<CommissionCalcMt5Fake.Deal> closes = new ArrayList<>();

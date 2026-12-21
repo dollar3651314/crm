@@ -81,9 +81,9 @@ public class CommissionWithdrawalReview {
   // ------------------------------------------------------------------ 重算一遍
 
   /** 一条的重算结果：重算金额、方案版本、链路额度版本，和已记账的比 */
-  record Check(Item item, BigDecimal recomputed, Long planVersion, Long chainVersion, BigDecimal rate) {
+  record Check(Item item, BigDecimal recomputed, Long planVersion, Long chainVersion, BigDecimal rate, boolean incomplete) {
     boolean same() {
-      return recomputed != null && recomputed.compareTo(item.amount()) == 0 && java.util.Objects.equals(planVersion, item.planVersion())
+      return !incomplete && recomputed != null && recomputed.compareTo(item.amount()) == 0 && java.util.Objects.equals(planVersion, item.planVersion())
           && java.util.Objects.equals(chainVersion, item.chainVersion());
     }
   }
@@ -92,7 +92,8 @@ public class CommissionWithdrawalReview {
     List<Check> out = new ArrayList<>(items.size());
     for (Item it : items) {
       Optional<CommissionCalcService.Recomputed> r = calc.recompute(it.deal(), ibId);
-      out.add(r.map(x -> new Check(it, x.amount(), x.planVersionId(), x.chainVersionId(), x.rate())).orElseGet(() -> new Check(it, null, null, null, null)));
+      out.add(r.map(x -> new Check(it, x.amount(), x.planVersionId(), x.chainVersionId(), x.rate(), x.incomplete()))
+          .orElseGet(() -> new Check(it, null, null, null, null, false)));
     }
     return out;
   }
@@ -251,7 +252,9 @@ public class CommissionWithdrawalReview {
       BigDecimal re = BigDecimal.ZERO;
       Map<String, Map<String, Object>> cells = new TreeMap<>();
       List<Map<String, Object>> diffs = new ArrayList<>();
+      int incomplete = 0;
       for (Check c : checks) {
+        if (c.incomplete()) incomplete++;
         Item it = c.item();
         BigDecimal r = c.recomputed() == null ? BigDecimal.ZERO : c.recomputed();
         booked = booked.add(it.amount());
@@ -273,6 +276,7 @@ public class CommissionWithdrawalReview {
         cell.put("booked", ((BigDecimal) cell.get("booked")).add(it.amount()));
         if (!c.same()) {
           Map<String, Object> d = itemRow(it);
+          d.put("incomplete", c.incomplete());
           d.put("recomputed", c.recomputed() == null ? null : money(c.recomputed()));
           d.put("recomputedPlanVersion", c.planVersion());
           d.put("recomputedChainVersion", c.chainVersion());
@@ -286,14 +290,17 @@ public class CommissionWithdrawalReview {
         m.put("booked", money((BigDecimal) m.get("booked")));
         cellRows.add(m);
       }
-      boolean same = diffs.isEmpty();
-      rc.put("status", same ? "SAME" : "DIFF");
+      // 数据不全算不出来的（#96 审查：组段缺等）算"无法核对"，不算"重算不一致"
+      boolean same = diffs.size() == incomplete;
+      rc.put("status", same ? (incomplete == 0 ? "SAME" : "INCOMPLETE") : "DIFF");
+      rc.put("incomplete", incomplete);
       rc.put("booked", money(booked));
       rc.put("recomputed", money(re));
       rc.put("diff", money(booked.subtract(re).abs()));
       rc.put("cells", cellRows);
       rc.put("mismatches", diffs.stream().limit(500).toList());
       if (!same) red.add("RECOMPUTE");
+      if (incomplete > 0) red.add("UNVERIFIABLE");
     }
     out.put("recompute", rc);
 

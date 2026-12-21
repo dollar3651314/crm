@@ -15,7 +15,7 @@ export interface CwdReview {
   txNo: string; customerNo: string; customerName: string; amount: string; balance: string; frozen: string; available: string; since: string | null;
   itemCount: number; itemTotal: string;
   byDay: Group[]; byCustomer: Group[]; byProduct: Group[];
-  recompute: { status: 'SAME' | 'DIFF' | 'TOO_MANY'; booked?: string; recomputed?: string; diff?: string; cells?: Cell[] };
+  recompute: { status: 'SAME' | 'DIFF' | 'INCOMPLETE' | 'TOO_MANY'; incomplete?: number; booked?: string; recomputed?: string; diff?: string; cells?: Cell[] };
   anomalies: {
     shortHold: { short: number; total: number; pct: number; red: boolean };
     sameIp: { customers: string[]; red: boolean };
@@ -95,7 +95,7 @@ export function CommissionReviewBlock({ refId, onData }: { refId: string; onData
               <Table.Summary.Cell index={1} className="num">{rc.recomputed}</Table.Summary.Cell>
               <Table.Summary.Cell index={2} className="num">
                 {rc.booked}{' '}
-                {rc.status === 'SAME' ? <Tag color="green">{t('cwd.same')}</Tag> : <Tag color="red" data-testid="cwd-diff">{t('cwd.diff', { x: rc.diff })}</Tag>}
+                {rc.status === 'SAME' ? <Tag color="green">{t('cwd.same')}</Tag> : rc.status === 'INCOMPLETE' ? <Tag color="red" data-testid="cwd-incomplete">{t('cwd.incomplete', { n: rc.incomplete })}</Tag> : <Tag color="red" data-testid="cwd-diff">{t('cwd.diff', { x: rc.diff })}</Tag>}
               </Table.Summary.Cell>
             </Table.Summary.Row>
           )} />

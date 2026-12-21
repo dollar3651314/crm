@@ -401,24 +401,33 @@ class CommissionCalcService implements CommissionCalcOps {
     return new Decision(DealState.CALCULATED, customer, group, cell, planVersion, chainVersion, lines, unconfigured);
   }
 
-  /** 重算出来的一条（提佣审批"重算一遍"，B5-4）：这笔成交这个 IB 按成交时刻的版本应得多少 */
-  record Recomputed(long deal, long ibId, BigDecimal amount, Long planVersionId, Long chainVersionId, BigDecimal rate) {}
+  /**
+   * 重算出来的一条（提佣审批"重算一遍"，B5-4）：这笔成交这个 IB 按成交时刻的版本应得多少。
+   * incomplete = 数据不全、算不出来（成交副本里没有、账号不在、组段 / 链路缺）：提佣核对算"无法核对"，不算"重算不一致"（#96 审查），这时金额等为 null
+   */
+  record Recomputed(long deal, long ibId, BigDecimal amount, Long planVersionId, Long chainVersionId, BigDecimal rate, boolean incomplete) {
+    static Recomputed incomplete(long deal, long ibId) {
+      return new Recomputed(deal, ibId, null, null, null, null, true);
+    }
+  }
 
   /**
    * 提佣审批"重算一遍"（技术方案 6.10，B5-4）：和写明细同一套代码（{@link #decide}、{@link #amountOf}）的只读模式，从 {@code deal_copy} 重新找版本、格子、额度再算金额。
-   * 只普通读，不写明细、不改状态、不加锁。这笔现在算不出明细（不计佣、跳过）或链上没有这个 IB 返回空。
+   * 只普通读，不写明细、不改状态、不加锁，也不发提醒、不写任何表（接口约束：{@code CommissionWithdrawalDbTest.recomputeWritesNothing} 核对前后
+   * mt_alert、发件箱、站内信、审计的行数不变）。按现在的数据这个 IB 不该拿（不计佣、没有上级、链上没有他）返回空；数据不全算不出返回 incomplete。
    */
   Optional<Recomputed> recompute(long dealNo, long ibId) {
     List<Deal> rows = jdbc.query("SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy WHERE deal = ?",
         (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7),
             rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class)),
         dealNo);
-    if (rows.isEmpty()) return Optional.empty();
+    if (rows.isEmpty()) return Optional.of(Recomputed.incomplete(dealNo, ibId));
     Deal d = rows.get(0);
     Decision x = decide(d);
+    if (x.state() == DealState.SKIPPED_INCOMPLETE || x.state() == DealState.SKIPPED_NO_ACCOUNT) return Optional.of(Recomputed.incomplete(dealNo, ibId));
     if (x.lines() == null) return Optional.empty();
     for (Line l : x.lines()) {
-      if (l.ib() == ibId) return Optional.of(new Recomputed(d.deal(), ibId, amountOf(d.qty(), l.rate()), x.planVersion(), x.chainVersion(), l.rate()));
+      if (l.ib() == ibId) return Optional.of(new Recomputed(d.deal(), ibId, amountOf(d.qty(), l.rate()), x.planVersion(), x.chainVersion(), l.rate(), false));
     }
     return Optional.empty();
   }

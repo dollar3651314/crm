@@ -44,6 +44,7 @@
     "lots": "Lots",
     "got": "Earned USD",
     "recompute": "Recalculation (lots × own rate per lot)",
+    "incomplete": "{{n}} items cannot be recalculated (data incomplete)",
     "tooMany": "More than 50,000 items: not recalculated, counted as a red flag (cannot be verified); approving needs a note",
     "cell": "Cell",
     "version": "Versions",
