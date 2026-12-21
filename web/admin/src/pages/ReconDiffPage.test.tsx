@@ -157,6 +157,54 @@ test('筛选：状态、对方、类型、日期、搜索都发给后端；英�
   await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/admin/recon/diffs?size=20&q=900011')).toBe(true), LONG);
 });
 
+// 第 6 批 B6-4：TopUP 缺单补单入账、TopUP 冲正从主钱包扣回
+const MISSING = {
+  ...BASE, id: 21, party: 'TOPUP', type: 'TOPUP_MISSING', refNo: '1766000000001', customerNo: 'C8M3QZ7KD2X8', customerName: 'Budi', crmAmount: null,
+  partyAmount: '100.00', status: 'PROCESSING', foundAt: '2026-12-10T03:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'makeup'],
+};
+const REVERSED = {
+  ...BASE, id: 22, party: 'TOPUP', type: 'TOPUP_REVERSED', refNo: 'DEP-261209-000001', customerNo: 'C8M3QZ7KD2X8', customerName: 'Budi', crmAmount: '100.00',
+  partyAmount: null, status: 'PROCESSING', foundAt: '2026-12-11T03:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'clawback'],
+};
+
+test('AC-04-01（页面，W④-1）：领了的"TopUP 有、CRM 没有"差异 → 补单入账（按实付金额）二次确认写明金额、24 小时不能出金 → 发补单请求、列表刷新', async () => {
+  const user = userEvent.setup();
+  let done = false;
+  const api = loggedIn({
+    [URL]: () => page([done ? { ...MISSING, status: 'DONE', claimedByMe: false, actions: [] } : MISSING]),
+    '/api/admin/recon/diffs/21/makeup': () => { done = true; return json({ id: 21, status: 'DONE', fundTxId: 9, fundTxNo: 'DEP-1', paidAmount: '100.00' }); },
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('1766000000001', {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '补单入账（按实付金额）' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/按 TopUP 实付 100.00 USDT 给客户 C8M3QZ7KD2X8 补一张入金单/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/24 小时内不能出金/)).toBeInTheDocument();
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/recon/diffs/21/makeup')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/recon/diffs/21/makeup')[0]).toEqual({});
+  expect(await screen.findByText('已处理', { selector: '.ant-tag' }, LONG)).toBeInTheDocument();
+});
+
+test('AC-04-55（页面）：领了的"TopUP 冲正"差异 → 发起扣回调账从主钱包扣（不是佣金钱包），金额是差异上的 100.00', async () => {
+  const user = userEvent.setup();
+  const api = loggedIn({
+    [URL]: () => page([REVERSED]),
+    '/api/admin/funds/adjustments': () => json({ id: 1, txNo: 'ADJ-1' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('DEP-261209-000001', {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '发起扣回调账' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/从客户 C8M3QZ7KD2X8 的主钱包扣回 100.00/)).toBeInTheDocument();
+  await user.type(within(dialog).getByPlaceholderText('调账原因'), 'TopUP 冲正扣回');
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
+    customerNo: 'C8M3QZ7KD2X8', walletKind: 'MAIN', direction: 'SUBTRACT', amount: 100, source: 'CLAWBACK', reconDiffId: 22, reason: 'TopUP 冲正扣回',
+  });
+});
+
 // #115 审查 🔴1（W⑬-1 第 3 步）：对账批次卡 → 点"看这一批的差异"按对账日 + 对账方筛；失败的批次写失败原因；窄屏差异一条一张卡片
 const BATCHES = '/api/admin/recon/batches?size=10';
 const B_DONE = {

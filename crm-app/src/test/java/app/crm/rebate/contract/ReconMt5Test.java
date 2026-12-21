@@ -176,7 +176,8 @@ class ReconMt5Test extends CommissionCalcContractSupport {
     clock.set(ServerTime.toUtc(day.plusDays(1).atTime(0, 20), ServerTime.Pass.FIRST));
     assertThat(nightly.runDay(day)).isTrue();
     assertThat(nightly.status(day).steps().get(2).status()).isEqualTo("DONE");
-    assertThat(nightly.status(day).steps().get(2).detail()).isEqualTo("MT5：一致 3、差异 2");
+    // B6-4 起第 ③ 步也跑 TopUP 入金对账：测试配置没配 TopUP 地址，每个客户都查失败、不判（覆盖 0 / M，M 是库里有入金地址的客户数，共享库里不固定）
+    assertThat(nightly.status(day).steps().get(2).detail()).startsWith("MT5：一致 3、差异 2；TopUP 入金：覆盖 0 / ").endsWith(" 个客户、一致 0、差异 0");
     long budiCust = customerOf(w.budi);
     assertThat(diffs()).containsExactly(
         "AMOUNT_MISMATCH " + mismatch + " " + budiCust + " 100.00 90.00 - - 1",

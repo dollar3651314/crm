@@ -113,6 +113,7 @@
     "POST /api/admin/recon/diffs/{id}/acknowledge",
     "POST /api/admin/recon/diffs/{id}/claim",
     "POST /api/admin/recon/diffs/{id}/close",
+    "POST /api/admin/recon/diffs/{id}/makeup",
     "POST /api/admin/recon/diffs/{id}/release",
     "POST /api/admin/funds/deposit-exceptions/{id}/adjustment",
     "POST /api/admin/funds/deposit-exceptions/{id}/claim",

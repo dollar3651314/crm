@@ -80,7 +80,8 @@ test('AC-13-53 AC-13-54 B6-2 主流程（真 mt5-sim）：夜间任务链真跑 
   await expect.poll(() => sql(`SELECT IFNULL(MAX(CONCAT_WS(' ', status, match_count, diff_count)), '-') FROM recon_batch WHERE server_day = ${q(ymd)} AND party = 'MT5';`),
     { timeout: 200_000, intervals: [3_000] }).toBe('DONE 0 2');
   expect(sql(`SELECT status FROM nightly_run WHERE server_day = ${q(ymd)} AND step = 3;`)).toBe('DONE');
-  expect(sql(`SELECT detail FROM nightly_run WHERE server_day = ${q(ymd)} AND step = 3;`)).toBe('MT5：一致 0、差异 2');
+  // B6-4 起第 ③ 步也跑 TopUP 入金对账；e2e 没配 TopUP 地址，每个客户都查失败、不判（覆盖 0 / M）
+  expect(sql(`SELECT detail FROM nightly_run WHERE server_day = ${q(ymd)} AND step = 3;`)).toMatch(/^MT5：一致 0、差异 2；TopUP 入金：覆盖 0 \/ \d+ 个客户、一致 0、差异 0$/);
 
   // 5. 差异：两边金额写清；钱包不自动变
   expect(sql(`SELECT CONCAT_WS(' ', diff_type, crm_amount, IFNULL(party_amount, '-'), customer_id, login, status) FROM recon_diff WHERE server_day = ${q(ymd)} AND party = 'MT5' AND ref_no = ${q(w2m)};`))

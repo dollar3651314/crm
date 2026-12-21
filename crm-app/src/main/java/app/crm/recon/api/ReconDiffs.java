@@ -24,6 +24,9 @@ public interface ReconDiffs {
   String TOPUP_MISSING = "TOPUP_MISSING";
   /** TopUP 冲正（入账后收到 {@code deposit.reversed}，R-04-13、R-13-03）：ref_no = 被冲正的入金单号，server_day = 那张入金单的服务器日 */
   String TOPUP_REVERSED = "TOPUP_REVERSED";
+  /** TopUP 和 crm 都有这笔到账、取到分不相等（第 6 批 B6-4 入金对账，R-13-03；实付 100.123456 对 crm 100.12 算相等，AC-13-57）：
+   * ref_no = TopUP 到账编号，server_day = 到账时刻的服务器日，crm_amount = crm 入账、party_amount = TopUP 实付到分、party_amount_raw = 实付原文 */
+  String TOPUP_AMOUNT_MISMATCH = "TOPUP_AMOUNT_MISMATCH";
 
   // ---- crm ↔ MT5 日对账（第 6 批 B6-2，技术方案 7.3、R-13-02、F17、F19、R-08-07；party = MT5，server_day = 对账的那个服务器日）
   /** 余额类成交备注不是 CRM#（MT5 后台直接改余额，4.8）：ref_no = deal 号 */
@@ -56,6 +59,8 @@ public interface ReconDiffs {
   String METHOD_CLOSE = "CLOSE";
   /** 处理方式：扣回调账审批通过 */
   String METHOD_CLAWBACK = "CLAWBACK";
+  /** 处理方式：补单入账（第 6 批 B6-4，{@link #TOPUP_MISSING} 按 TopUP 实付建入金单入账；handle_fund_tx_id = 那张入金单） */
+  String METHOD_MAKEUP = "MAKEUP";
 
   /**
    * 一条差异里调账要用的几样（{@link #find}）。{@code ibId} 是佣金类差异的扣回对象（#114 审查 🟡3）：按 IB 拆的 = 这个 IB，整笔一条为空；
@@ -144,4 +149,10 @@ public interface ReconDiffs {
 
   /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，清空调账单号和领取人（可以再领取）。 */
   void reopenAdjustment(long fundTxId);
+
+  /**
+   * 补单入账做完（B6-4）：把"本人领取、处理中、TopUP 缺单"的这条差异标已处理、处理方式补单、记入金单。条件更新，改到 0 行返回 false
+   * （别人领的、已处理的、类型不对）——调用方要抛错让整个补单事务回滚。<b>必须是补单事务的最后一句</b>（任务书 -6：钱的事务里差异更新放最后）。
+   */
+  boolean finishMakeup(long diffId, long staffId, long fundTxId);
 }

@@ -228,7 +228,7 @@ public class ReconDiffService {
           // 扣回（只看 ib_id，#114 审查 🟡3）：上限、预填、是不是必须正好这个数；不能扣回的为空
           ReconDiffs.Clawback cb = ReconDiffs.clawbackOf(rs.getString("diff_type"), ibId, rs.getBigDecimal("crm_amount"), crmVol, partyVol);
           m.put("clawback", cb == null ? null : Map.of("max", cb.max(), "suggested", cb.suggested(), "exact", cb.exact()));
-          m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class), cb));
+          m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class), rs.getBigDecimal("crm_amount"), cb));
           m.put("_at", found);
           return m;
         }, pageArgs.toArray());
@@ -243,7 +243,7 @@ public class ReconDiffService {
   }
 
   /** 这一行现在能点哪些按钮（页面照这个显示；后端每个动作另有条件更新把关） */
-  static List<String> actions(String type, String status, boolean mine, Long customerId, ReconDiffs.Clawback cb) {
+  static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb) {
     List<String> out = new ArrayList<>();
     if (ReconDiffs.OPEN.equals(status)) out.add("claim");
     if (!ReconDiffs.PROCESSING.equals(status) || !mine) return out;
@@ -251,6 +251,9 @@ public class ReconDiffService {
     if (canAcknowledge(type, customerId)) out.add("acknowledge");
     if (canClose(type, cb)) out.add("close");
     if (COMMISSION_TYPES.contains(type) && cb != null) out.add("clawback");
+    // B6-4：TopUP 冲正从主钱包扣回（AC-04-55，调账只扣可用、不够记欠款，金额 = crm 入账额）；TopUP 缺单按实付补单入账（AC-04-01）
+    if (ReconDiffs.TOPUP_REVERSED.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
+    if (ReconDiffs.TOPUP_MISSING.equals(type) && customerId != null) out.add("makeup");
     return out;
   }
 

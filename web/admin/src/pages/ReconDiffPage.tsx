@@ -92,6 +92,7 @@ export function ReconDiffPage() {
   const [query, setQuery] = useState('');
   const [reasonFor, setReasonFor] = useState<{ row: DiffRow; action: 'acknowledge' | 'close' } | null>(null);
   const [claw, setClaw] = useState<DiffRow | null>(null);
+  const [makeup, setMakeup] = useState<DiffRow | null>(null);
   const [clawReason, setClawReason] = useState('');
   const [clawAmount, setClawAmount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -153,17 +154,31 @@ export function ReconDiffPage() {
   const submitClaw = async () => {
     if (!claw) return;
     if (!clawReason.trim()) return setError(t('funds.adjReasonRequired'));
-    const max = Number(claw.clawback?.max ?? 0);
-    if (!clawAmount || clawAmount <= 0 || clawAmount > max) return setError(t('recon.clawAmountRange', { max: money(claw.clawback?.max ?? null) }));
+    // TopUP 冲正（B6-4）没有佣金扣回规则，上限就是差异上的 crm 入账额
+    const maxText = claw.type === 'TOPUP_REVERSED' ? claw.crmAmount : (claw.clawback?.max ?? null);
+    const max = Number(maxText ?? 0);
+    if (!clawAmount || clawAmount <= 0 || clawAmount > max) return setError(t('recon.clawAmountRange', { max: money(maxText) }));
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
-        customerNo: claw.customerNo, walletKind: 'COMMISSION', direction: 'SUBTRACT', amount: clawAmount, source: 'CLAWBACK',
+        // TopUP 冲正从主钱包扣回（B6-4，AC-04-55），成交差异从佣金钱包扣回（B6-3）
+        customerNo: claw.customerNo, walletKind: claw.type === 'TOPUP_REVERSED' ? 'MAIN' : 'COMMISSION', direction: 'SUBTRACT', amount: clawAmount, source: 'CLAWBACK',
         reconDiffId: claw.id, reason: clawReason.trim(),
       });
       setClaw(null); setClawReason('');
       await load();
     } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+  };
+
+  /** B6-4 补单入账（按 TopUP 实付）：后端再向 TopUP 查一次这笔到账，一个事务建入金单、入账、通知、差异已处理 */
+  const submitMakeup = async () => {
+    if (!makeup) return;
+    setBusy(true); setError('');
+    try {
+      await api(`${URL}/${makeup.id}/makeup`, {});
+      setMakeup(null);
+      await load();
+    } catch (e) { setError(errorText(t, e)); setMakeup(null); await load(); } finally { setBusy(false); }
   };
 
   if (!canView) return <Alert type="warning" showIcon message={t('recon.noPerm')} />;
@@ -184,7 +199,11 @@ export function ReconDiffPage() {
       <Space size={0} wrap>
         {r.actions.includes('claim') && <Button size="small" type="link" disabled={busy} onClick={() => void act(r, 'claim')}>{t('recon.claim')}</Button>}
         {r.actions.includes('acknowledge') && <Button size="small" type="link" onClick={() => setReasonFor({ row: r, action: 'acknowledge' })}>{t('recon.acknowledge')}</Button>}
-        {r.actions.includes('clawback') && <Button size="small" type="link" danger onClick={() => { setClaw(r); setClawReason(''); setClawAmount(Number(r.clawback?.suggested ?? 0)); }}>{t('recon.clawback')}</Button>}
+        {r.actions.includes('clawback') && <Button size="small" type="link" danger onClick={() => {
+          setClaw(r); setClawReason('');
+          setClawAmount(r.type === 'TOPUP_REVERSED' ? Number(r.crmAmount) : Number(r.clawback?.suggested ?? 0));
+        }}>{t('recon.clawback')}</Button>}
+        {r.actions.includes('makeup') && <Button size="small" type="link" onClick={() => setMakeup(r)}>{t('recon.makeup')}</Button>}
         {r.actions.includes('close') && <Button size="small" type="link" onClick={() => setReasonFor({ row: r, action: 'close' })}>{t('recon.close')}</Button>}
         {r.actions.includes('release') && <Button size="small" type="link" disabled={busy} onClick={() => void act(r, 'release')}>{t('recon.release')}</Button>}
       </Space>
@@ -302,18 +321,21 @@ export function ReconDiffPage() {
       <Modal open={!!claw} title={t('recon.clawback')} onCancel={() => setClaw(null)} onOk={() => void submitClaw()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
         {claw && (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <Alert type="warning" showIcon message={t('recon.clawWarn', { customer: claw.customerNo ?? '', amount: money(clawAmount), ref: claw.refNo })} />
+            <Alert type="warning" showIcon message={t(claw.type === 'TOPUP_REVERSED' ? 'recon.clawMainWarn' : 'recon.clawWarn', { customer: claw.customerNo ?? '', amount: money(clawAmount), ref: claw.refNo })} />
             {claw.clawback && !claw.clawback.exact && (
               <Alert type="info" showIcon message={t('recon.clawVolumeHint', {
                 crm: claw.crmVolumeRaw ?? '—', party: claw.partyVolumeRaw ?? '—', paid: money(claw.clawback.max), suggested: money(claw.clawback.suggested),
               })} />
             )}
             <Input aria-label={t('funds.adjCustomerNo')} value={claw.customerNo ?? ''} disabled />
-            <InputNumber aria-label={t('funds.amount')} value={clawAmount} min={0.01} max={Number(claw.clawback?.max ?? 0)} precision={2}
+            <InputNumber aria-label={t('funds.amount')} value={clawAmount} min={0.01} max={claw.clawback ? Number(claw.clawback.max) : undefined} precision={2}
               disabled={claw.clawback?.exact ?? true} onChange={setClawAmount} style={{ width: '100%' }} />
             <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={clawReason} onChange={(e) => setClawReason(e.target.value)} />
           </Space>
         )}
+      </Modal>
+      <Modal open={!!makeup} title={t('recon.makeup')} onCancel={() => setMakeup(null)} onOk={() => void submitMakeup()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
+        {makeup && <Alert type="warning" showIcon message={t('recon.makeupWarn', { customer: makeup.customerNo ?? '', amount: money(makeup.partyAmount), ref: makeup.refNo })} />}
       </Modal>
     </>
   );
