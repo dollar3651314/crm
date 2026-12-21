@@ -605,7 +605,9 @@ test('recipientsOf / audienceText：有 recipients 用 recipients（老后端没
   const t = i18n.getFixedT('zh-CN');
   expect(audienceText(t, 'ALERT_NEW')).toBe('刚加的提醒邮箱');
   expect(audienceText(t, 'SECURITY_AND_ALERT')).toBe('安全提醒邮箱 + 这一类原来的收件人');
+  expect(audienceText(t, 'ALERT_LIST')).toBe('提醒邮箱里「MT5 异常」那一类的收件人');
   const e = i18n.getFixedT('en');
   expect(audienceText(e, 'ALERT_NEW')).toBe('The newly added alert address');
   expect(audienceText(e, 'SECURITY_AND_ALERT')).toBe("Security alert addresses + the category's previous recipients");
+  expect(audienceText(e, 'ALERT_LIST')).toBe('Alert addresses in the MT5 alerts category');
 });

@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Input, Segmented, Space, Table, Tag } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
+import { api, errorText } from '../api';
+import { can, useMe } from '../auth/me';
+import { SettlementsTab } from './SettlementsTab';
+import { SkippedTab } from './SkippedTab';
+import { CommissionWithdrawalsTab } from './CommissionWithdrawalsTab';
+
+/**
+ * 后台「佣金与日结」：四个标签——佣金明细（第 5 批 B5-2）、跳过（B5-5 跳过·数据不完整的成交，{@link SkippedTab}）、日结单（B5-3，{@link SettlementsTab}），
+ * 都要 FY-05；提佣单（B5-4，{@link CommissionWithdrawalsTab}，SP-07）；地址带 ?tab=skipped / ?tab=settlements / ?tab=withdrawals 打开对应标签。
+ */
+export function CommissionPage() {
+  const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const p = params.get('tab');
+  const tab = p === 'settlements' || p === 'skipped' || p === 'withdrawals' ? p : 'items';
+  return (
+    <>
+      <Segmented style={{ marginBottom: 12 }} value={tab} onChange={(v) => setParams(v === 'items' ? {} : { tab: String(v) })}
+        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('skip.tab'), value: 'skipped' }, { label: t('settle.tab'), value: 'settlements' },
+          { label: t('cwd.tab'), value: 'withdrawals' }]} />
+      {tab === 'items' ? <ItemsTab /> : tab === 'skipped' ? <SkippedTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
+    </>
+  );
+}
+
+/**
+ * 「佣金与日结 › 佣金明细」（第 5 批 B5-2，FY-05）。按成交时刻倒序、游标翻页（"加载更多"）；
+ * 统计卡 = 当前筛选的合计（AC-34-55）；金额后端给两位小数的字符串，这里只加千分位，不经浮点。
+ */
+interface Row {
+  deal: number;
+  login: number;
+  timeUtc: string;
+  /** 夏令时结束那一小时的成交才有（T-12）：服务器时间、GMT 偏移 */
+  dstServerTime?: string | null;
+  dstGmt?: number | null;
+  serverDay: string;
+  ibId: number;
+  ibNo: string;
+  ibName: string | null;
+  layer: number;
+  group: string;
+  symbolGroup: string;
+  symbol: string;
+  lots: string;
+  rate: string;
+  amount: string;
+  reason: string | null;
+  status: string;
+}
+
+interface Page {
+  items: Row[];
+  total: number;
+  size: number;
+  next: string | null;
+  stats: { items: number; deals: number; amount: string };
+}
+
+interface Filter {
+  from: string;
+  to: string;
+  login: string;
+  deal: string;
+  ibNo: string;
+}
+
+const EMPTY: Filter = { from: '', to: '', login: '', deal: '', ibNo: '' };
+
+/** "1234567.5" → "1,234,567.50"（按字符串处理，不经浮点） */
+export function money(v: string | null | undefined): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const neg = v.startsWith('-');
+  const [int, frac = ''] = (neg ? v.slice(1) : v).split('.');
+  const grouped = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${neg ? '-' : ''}${grouped}.${(frac + '00').slice(0, 2)}`;
+}
+
+function ItemsTab() {
+  const { t } = useTranslation();
+  const me = useMe();
+  const [draft, setDraft] = useState<Filter>(EMPTY);
+  const [filter, setFilter] = useState<Filter>(EMPTY);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [total, setTotal] = useState(0);
+  const [stats, setStats] = useState<Page['stats'] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const canView = can(me, 'FY-05');
+
+  const load = useCallback(async (after?: string) => {
+    if (!canView) return;
+    setLoading(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams();
+      qs.set('size', '20');
+      if (after) qs.set('after', after);
+      if (filter.from) qs.set('from', filter.from);
+      if (filter.to) qs.set('to', filter.to);
+      if (filter.login.trim()) qs.set('login', filter.login.trim());
+      if (filter.deal.trim()) qs.set('deal', filter.deal.trim());
+      if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
+      const p = await api<Page>(`/api/admin/commission/items?${qs.toString()}`);
+      setRows((old) => (after ? [...old, ...p.items] : p.items));
+      setTotal(p.total);
+      setStats(p.stats);
+      setNext(p.next);
+    } catch (e) {
+      setError(errorText(t, e));
+    } finally {
+      setLoading(false);
+    }
+  }, [canView, filter, t]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (!canView) return <Alert type="error" showIcon message={t('err.FORBIDDEN')} />;
+
+  const field = (k: keyof Filter, label: string, width = 150, placeholder?: string) => (
+    <Input aria-label={label} placeholder={placeholder ?? label} style={{ width }} value={draft[k]}
+      onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} onPressEnter={() => setFilter(draft)} />
+  );
+
+  const cols = [
+    { title: t('comm.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
+      <span>
+        {r.timeUtc.replace('T', ' ')}
+        {r.dstGmt && r.dstServerTime && <Tag style={{ marginLeft: 4 }}>{t('comm.dstGmt', { time: r.dstServerTime.replace('T', ' '), gmt: r.dstGmt })}</Tag>}
+      </span>
+    ) },
+    { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap' },
+    { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
+    { title: t('comm.ib'), key: 'ib', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
+    { title: t('comm.layer'), dataIndex: 'layer', key: 'layer', className: 'num dl-nowrap' },
+    { title: t('comm.group'), dataIndex: 'group', key: 'group' },
+    { title: t('comm.symbol'), key: 'symbol', render: (_: unknown, r: Row) => r.symbol || r.symbolGroup || '—' },
+    { title: t('comm.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap' },
+    { title: t('comm.rate'), key: 'rate', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.rate) },
+    { title: t('comm.amount'), key: 'amount', className: 'num dl-nowrap', render: (_: unknown, r: Row) => money(r.amount) },
+    { title: t('comm.status'), key: 'status', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
+      <Space size={4}>
+        <Tag>{t(`comm.statuses.${r.status}`, { defaultValue: r.status })}</Tag>
+        {r.reason === 'UNCONFIGURED' && <Tag color="orange">{t('comm.unconfigured')}</Tag>}
+      </Space>
+    ) },
+    { title: t('comm.serverDay'), dataIndex: 'serverDay', key: 'serverDay', className: 'dl-nowrap' },
+  ];
+
+  return (
+    <>
+      <h1>{t('comm.title')}</h1>
+      <p className="muted">{t('comm.sub')}</p>
+      {error && <Alert type="error" showIcon message={error} />}
+      <Space style={{ marginBottom: 12 }} wrap>
+        {field('from', t('comm.from'), 150, 'YYYY-MM-DD')}
+        {field('to', t('comm.to'), 150, 'YYYY-MM-DD')}
+        {field('login', t('comm.login'))}
+        {field('deal', t('comm.deal'))}
+        {field('ibNo', t('comm.ibNo'))}
+        <Button type="primary" onClick={() => setFilter(draft)}>{t('comm.search')}</Button>
+        <Button onClick={() => { setDraft(EMPTY); setFilter(EMPTY); }}>{t('comm.reset')}</Button>
+      </Space>
+      <Space style={{ marginBottom: 12 }} wrap size={24} data-testid="comm-stats">
+        <span>{t('comm.statItems')}：<b>{stats ? stats.items.toLocaleString('en-US') : '—'}</b></span>
+        <span>{t('comm.statDeals')}：<b>{stats ? stats.deals.toLocaleString('en-US') : '—'}</b></span>
+        <span>{t('comm.statAmount')}：<b>{stats ? money(stats.amount) : '—'}</b></span>
+      </Space>
+      <Table<Row> rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
+        scroll={{ x: true }} locale={{ emptyText: t('comm.empty') }} />
+      <div className="dl-foot">
+        <span>{t('comm.total', { n: total })}</span>
+        {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}
+      </div>
+    </>
+  );
+}

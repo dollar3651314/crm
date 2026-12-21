@@ -43,6 +43,15 @@ public interface ApprovalTypeHandler {
    */
   boolean notifiesOwnResult();
 
+  /**
+   * 这一刻"通过"要不要写说明（第 5 批 B5-4，R-11-12：提佣重算不一致或异常超阈值 → 红条，"通过"要再确认并写说明）。
+   * 返回 null = 不用；返回非空 = 要写说明的原因（审批中心没收到说明就回 409 {@code APPROVE_NOTE_REQUIRED}，单子留在审核中）。
+   * 在审批中心锁好业务单、审批单之后调，subject 是 {@link #lockSubject} 的结果；只许普通读本事务没加锁的表（LockOrder 规则 8）。
+   */
+  default String approveNoteRequired(Approval a, Object subject) {
+    return null;
+  }
+
   /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 
@@ -60,8 +69,9 @@ public interface ApprovalTypeHandler {
   }
 
   /**
-   * 通过时会不会产生"生效时刻"（R-16-10：IB 申请、方案和额度复核、换上级……）。是的话夏令时结束那一小时"通过"要变灰（34 的 T-11）；
-   * 第 1 批只留声明，没有类型会产生生效时刻，审批中心还没接这条判断（接的时候在通过前判）。
+   * 通过时会不会产生"生效时刻"（R-16-10：IB 申请、方案和额度复核、应用到 IB / 更换方案、换上级 / 改上级）。是的话夏令时结束那一小时（按 MT5 时钟，
+   * 墙上 08:00～08:59 两遍）"通过"变灰、{@link ApprovalCenter#approve} 回 409 {@code DST_END_HOUR}（34 的 T-11；第 5 批派工前接上，Amos 2026-12-20 定 Q2 A）。
+   * 返回 true 的处理器在 {@link #onApproved} 里<b>只用</b> {@code app.crm.common.time.EffectiveTime#forReview()} 取生效时刻（技术方案 10.5），不自己拿时钟。
    */
   default boolean producesEffectiveTime() {
     return false;

@@ -22,7 +22,7 @@ function renderAt(path: string) {
 const OP = { ...ME, name: '运营O1', perms: ['KH-01', 'XS-04', 'XS-07'], dataScope: 'ALL' };
 const row = (id: number, over: object = {}) => ({
   id, customerNo: `KH-20261209-000${id}`, email: 'x***@example.test', name: `客户${id}`, countryCode: 'VN', status: 'REGISTERED', salesId: null, salesName: null,
-  parentIbId: null, parentIbName: null, tags: [], createdAt: '2026-12-09T08:00', refSource: 'NATURAL', kycVerifiedAt: null, lastLoginAt: null, ...over,
+  parentIbName: null, tags: [], createdAt: '2026-12-09T08:00', refSource: 'NATURAL', kycVerifiedAt: null, lastLoginAt: null, ...over,
 });
 const page = (items: object[], over: object = {}) => ({ items, total: items.length, size: 10, next: null, stats: { verified: 0 }, ...over });
 const POOL = '/api/admin/customers?size=10&unassigned=true';

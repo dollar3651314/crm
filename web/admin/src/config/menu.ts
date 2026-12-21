@@ -45,7 +45,7 @@ export const MENU: MenuGroup[] = [
     key: 'rebate',
     items: [
       { key: 'ibtree', batch: 5, perms: ['IB-01'] },
-      { key: 'plans', batch: 5, perms: ['FY-01', 'FY-02', 'FY-03'] },
+      { key: 'plans', batch: 5, perms: ['FY-01', 'FY-02', 'FY-03', 'FY-04'] },
       { key: 'commission', batch: 5, perms: ['FY-05'] },
       // IB 申请：只认 SP-08（IB 申请审核）。KH-14（发起升级）不给看：会让销售看到全部 IB 申请，数据范围没定义（PR #12 产品审查 🟡4，产品在说明书 31 补）
       { key: 'ibapps', batch: 5, perms: ['SP-08'] },
@@ -62,7 +62,7 @@ export const MENU: MenuGroup[] = [
       { key: 'perf', batch: 5, perms: ['XS-01'] },
     ],
   },
-  { key: 'risk', items: [{ key: 'risk', batch: 4, perms: ['FK-01', 'FK-02'] }] },
+  { key: 'risk', items: [{ key: 'risk', batch: 4, perms: ['FK-01', 'FK-02', 'FY-06'] }] },
   {
     key: 'system',
     items: [

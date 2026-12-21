@@ -33,16 +33,19 @@ public class TopUpClient implements TopUpPayout {
   private final String apiKey;
   private final String secret;
   private final Clock clock;
+  private final boolean tg1Online;
   private final HttpClient http;
   private final JsonMapper json = JsonMapper.builder().build();
 
   public TopUpClient(@Value("${crm.payment.topup.url:${CRM_TOPUP_URL:}}") String baseUrl,
       @Value("${crm.payment.topup.key:${CRM_TOPUP_KEY:}}") String apiKey,
-      @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret, Clock clock) {
+      @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret,
+      @Value("${crm.payment.topup.tg1:false}") boolean tg1Online, Clock clock) {
     this.baseUrl = baseUrl == null ? "" : baseUrl.strip();
     this.apiKey = apiKey == null ? "" : apiKey.strip();
     this.secret = secret == null ? "" : secret.strip();
     this.clock = clock;
+    this.tg1Online = tg1Online;
     this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
   }
 
@@ -113,9 +116,21 @@ public class TopUpClient implements TopUpPayout {
         "query-" + payoutNo + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
   }
 
+  @Override
+  public TopUpPayout.PayoutResponse queryByMerchantRef(String merchantRef) {
+    String q = java.net.URLEncoder.encode(merchantRef, java.nio.charset.StandardCharsets.UTF_8);
+    return raw("GET", "/api/v1/withdrawals?merchant_ref=" + q, null,
+        "query-ref-" + merchantRef + "-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+  }
+
+  @Override
+  public boolean tg1Online() {
+    return tg1Online;
+  }
+
   private TopUpPayout.PayoutResponse raw(String method, String path, Map<String, ?> body, String idem) {
-    if (baseUrl.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_URL_MISSING", true);
-    if (apiKey.isEmpty() || secret.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_KEY_MISSING", true);
+    if (baseUrl.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_URL_MISSING", true, null, null, null);
+    if (apiKey.isEmpty() || secret.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_KEY_MISSING", true, null, null, null);
     String raw = body == null ? "" : json.writeValueAsString(body);
     String ts = String.valueOf(clock.instant().getEpochSecond());
     String sig = TopUpSigner.signRequest(secret, ts, method, path, raw);
@@ -141,16 +156,27 @@ public class TopUpClient implements TopUpPayout {
       String st = node == null ? null : node.path("status").asString(null);
       String txid = node == null ? null : node.path("txid").asString(null);
       String reason = node == null ? null : node.path("reason").asString(null);
-      return new TopUpPayout.PayoutResponse(res.statusCode(), st, no, txid, reason, err, false);
-    } catch (java.net.http.HttpConnectTimeoutException | java.net.ConnectException e) {
-      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_UNREACHABLE", true);
+      String to = node == null ? null : node.path("to").asString(null);
+      String chain = node == null ? null : node.path("chain").asString(null);
+      java.math.BigDecimal amount = null;
+      try {
+        String a = node == null ? null : node.path("amount").asString(null);
+        if (a != null) amount = new java.math.BigDecimal(a);
+      } catch (NumberFormatException ignore) {
+        // 查回金额不是数字时仍按菜单处理，由调用方判为对不上
+      }
+      return new TopUpPayout.PayoutResponse(res.statusCode(), st, no, txid, reason, err, false, to, chain, amount);
+    } catch (java.net.http.HttpConnectTimeoutException e) {
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TIMEOUT", true, null, null, null);
+    } catch (java.net.ConnectException e) {
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_UNREACHABLE", true, null, null, null);
     } catch (java.io.IOException e) {
-      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true);
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true, null, null, null);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true);
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true, null, null, null);
     } catch (RuntimeException e) {
-      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true);
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, "TOPUP_TRANSPORT", true, null, null, null);
     }
   }
 

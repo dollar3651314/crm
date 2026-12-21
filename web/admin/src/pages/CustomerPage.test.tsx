@@ -33,7 +33,6 @@ const row = (id: number, over: object = {}) => ({
   status: 'ACTIVE',
   salesId: 31,
   salesName: '张三',
-  parentIbId: 5,
   parentIbName: '林代理',
   parentIbNo: 'C8M3QZ7KD2X6',
   tags: [],
@@ -85,7 +84,7 @@ test('AC-35-04 只看名下的销售打开客户列表：标题"名下客户"、
 
 test('客户列表（全部范围）：每行客户、注册时间、认证、上级 IB（没有写"没有上级（不返佣）"）、销售（没有写"待分配"）、来源；点行进档案', async () => {
   loggedIn({
-    [LIST]: () => json(page([row(1), row(2, { salesId: null, salesName: null, parentIbId: null, parentIbName: null, kycVerifiedAt: null, refSource: 'NATURAL', status: 'REGISTERED' })])),
+    [LIST]: () => json(page([row(1), row(2, { salesId: null, salesName: null, parentIbName: null, parentIbNo: null, kycVerifiedAt: null, refSource: 'NATURAL', status: 'REGISTERED' })])),
     [TAGS]: tags,
     [SALES]: sales,
     '/api/admin/customers/1': () => json({ ...DETAIL, id: 1, name: '客户1' }),

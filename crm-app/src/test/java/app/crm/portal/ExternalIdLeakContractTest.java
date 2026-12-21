@@ -495,6 +495,77 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("POST /api/portal/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/withdrawals/leak-ok-withdraw/cancel", Map.of(), sessionIb));
     call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
 
+    // B5-3 门户佣金（汇总 + 明细）：给这个 IB 放 11 条明细，按每页 10 条翻页（下一页游标也扫）；没登录 401；不是 IB 的客户 404
+    long ibNodeId = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id = ?", Long.class, ib);
+    long commDeal0 = 880_000_000L + Math.floorMod(System.nanoTime(), 100_000_000L);
+    for (int k = 0; k < 11; k++) {
+      jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, group_name, symbol, volume_raw, rate_per_lot, amount, status, server_day, settle_day, time_utc)"
+          + " VALUES (?, ?, 1, ?, ?, 'EURUSD', 10000, 6.00, 6.00, 'PENDING', '2026-01-05', '2026-01-05', ?)",
+          commDeal0 + k, ibNodeId, mtLogin, "real\\standard", LocalDateTime.parse("2026-01-05T10:00:00").plusSeconds(k));
+    }
+    call("GET /api/portal/ib/commission-summary", ib, getAs("/api/portal/ib/commission-summary", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/commission-summary", null, getAs("/api/portal/ib/commission-summary")).andExpect(status().isUnauthorized());
+    Cookie sessionA3 = postJson("/api/portal/auth/login", Map.of("email", aEmail, "password", "Portal-pass-10")).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+    err("GET /api/portal/ib/commission-summary", a, getAs("/api/portal/ib/commission-summary", sessionA3)).andExpect(status().isNotFound());
+    String commNext = com.jayway.jsonpath.JsonPath.read(call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10", sessionIb))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(10)).andReturn().getResponse().getContentAsString(), "$.next");
+    assertThat(commNext).as("11 条明细、每页 10 条：有下一页").isNotNull();
+    call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10&after=" + commNext, sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1));
+    err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
+
+    // ---- 第 5 批 B5-4 提佣：只用请求编号认单，回应里不带 id、提佣单号
+    jdbc.update("INSERT INTO wallet (customer_id, kind, balance, frozen, debt, version, created_at, updated_at) VALUES (?, 'COMMISSION', 20.00, 0.00, 0.00, 0,"
+        + " UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE balance = balance + 20.00", ib);
+    String cwdCount = "SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_WITHDRAW'";
+    String cwdFrozen = "SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'COMMISSION'";
+    long cwdBefore = jdbc.queryForObject(cwdCount, Long.class, ib);
+    java.math.BigDecimal cwdFrozenBefore = jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib);
+    err("POST /api/portal/ib/withdrawals", null, postJson("/api/portal/ib/withdrawals", Map.of("amount", "1.00", "requestId", "leak-anon-cwd")))
+        .andExpect(status().isUnauthorized());
+    assertThat(jdbc.queryForObject(cwdCount, Long.class, ib)).as("提佣 没登录：没建单").isEqualTo(cwdBefore);
+    err("POST /api/portal/ib/withdrawals", ib, postJson("/api/portal/ib/withdrawals", Map.of("amount", "999.00", "requestId", "leak-over-cwd"), sessionIb))
+        .andExpect(status().isConflict());
+    assertThat(jdbc.queryForObject(cwdCount, Long.class, ib)).as("提佣 超过可提：没建单").isEqualTo(cwdBefore);
+    assertThat(jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib)).as("提佣 超过可提：没冻结").isEqualByComparingTo(cwdFrozenBefore);
+    call("POST /api/portal/ib/withdrawals", ib, postJson("/api/portal/ib/withdrawals", Map.of("amount", "5.00", "requestId", "leak-ok-cwd"), sessionIb))
+        .andExpect(status().isOk());
+    call("GET /api/portal/ib/withdrawals", ib, getAs("/api/portal/ib/withdrawals", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/withdrawals", null, getAs("/api/portal/ib/withdrawals")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/ib/withdrawals/{requestId}", ib, getAs("/api/portal/ib/withdrawals/leak-ok-cwd", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/withdrawals/{requestId}", ib, getAs("/api/portal/ib/withdrawals/leak-none-cwd", sessionIb)).andExpect(status().isNotFound());
+    java.math.BigDecimal cwdFrozenOk = jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib);
+    err("POST /api/portal/ib/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/ib/withdrawals/leak-none-cwd/cancel", Map.of(), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib)).as("提佣 撤回不存在的单：冻结不变").isEqualByComparingTo(cwdFrozenOk);
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE customer_id = ? AND request_id = 'leak-ok-cwd'", String.class, ib))
+        .as("提佣 撤回不存在的单：别的单不动").isEqualTo("PENDING");
+    call("POST /api/portal/ib/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/ib/withdrawals/leak-ok-cwd/cancel", Map.of(), sessionIb))
+        .andExpect(status().isOk());
+    // B5-6 邀请下级 IB：邀请链接的码、邀请记录（放一张 a 被这个 IB 邀请、已驳回的单；回应扫一遍）；没登录 401；不是 IB 404
+    jdbc.update("INSERT INTO ib_application (order_no, status, customer_id, source, inviter_ib_id, parent_ib_id, plan_id, draft_json, rev, reason, reject_reason,"
+        + " created_at, updated_at) VALUES (?, 'REJECTED', ?, 'INVITE', ?, ?, 1, '{\"members\":[],\"rows\":[]}', 1, 'IB 邀请注册', '不符合条件', ?, ?)",
+        "LK" + Math.floorMod(System.nanoTime(), 1_000_000_000_000L), a, ibNodeId, ibNodeId, LocalDateTime.parse("2026-01-05T10:00:00"),
+        LocalDateTime.parse("2026-01-05T10:00:00"));
+    call("GET /api/portal/ib/invite-link", ib, getAs("/api/portal/ib/invite-link", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/invite-link", null, getAs("/api/portal/ib/invite-link")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/invite-link", a, getAs("/api/portal/ib/invite-link", sessionA3)).andExpect(status().isNotFound());
+    call("GET /api/portal/ib/invites", ib, getAs("/api/portal/ib/invites?size=10", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1)).andExpect(jsonPath("$.items[0].status").value("REJECTED"))
+        .andExpect(jsonPath("$.items[0].rejectReason").doesNotExist());
+    err("GET /api/portal/ib/invites", null, getAs("/api/portal/ib/invites")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/invites", a, getAs("/api/portal/ib/invites", sessionA3)).andExpect(status().isNotFound());
+    // B5-10 IB 门户：名下客户（打码）、我每手拿多少（只给自己）；没登录 401；不是 IB 404
+    call("GET /api/portal/ib/customers", ib, getAs("/api/portal/ib/customers", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items").isArray());
+    err("GET /api/portal/ib/customers", null, getAs("/api/portal/ib/customers")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/customers", a, getAs("/api/portal/ib/customers", sessionA3)).andExpect(status().isNotFound());
+    call("GET /api/portal/ib/rates", ib, getAs("/api/portal/ib/rates", sessionIb)).andExpect(status().isOk()).andExpect(jsonPath("$.columns").isArray());
+    err("GET /api/portal/ib/rates", null, getAs("/api/portal/ib/rates")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/rates", a, getAs("/api/portal/ib/rates", sessionA3)).andExpect(status().isNotFound());
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();

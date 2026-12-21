@@ -98,6 +98,19 @@ crm:
     # 定时释放多久跑一轮、启动后多久跑第一轮（毫秒，默认都是 60000 = 1 分钟）；测试配置设成 1 小时（用例手动调）
     release-poll-ms: ${CRM_APPROVAL_RELEASE_POLL_MS:60000}
     release-initial-delay-ms: ${CRM_APPROVAL_RELEASE_INITIAL_DELAY_MS:60000}
+  # 第 5 批 B5-2 拉成交、算佣（CommissionCalcJob）：每轮间隔、启动后多久跑第一轮（毫秒，默认 5 分钟 / 1 分钟）、成交的组掩码。
+  # 本机和 CI 的 e2e（deploy/compose.build.yml）把第一轮推到 1 天后：后台定时调 deal/get_batch（模拟器推断实现）会被记到恰好在跑的 e2e 用例头上
+  rebate:
+    calc-ms: ${CRM_REBATE_CALC_MS:300000}
+    calc-initial-delay-ms: ${CRM_REBATE_CALC_INITIAL_DELAY_MS:60000}
+    deal-group-mask: ${CRM_REBATE_DEAL_GROUP_MASK:*}
+    # 第 5 批 B5-3 日结（SettlementJob）：每分钟一轮（预建日闸；服务器 00:20 起结前一天）、启动后多久跑第一轮（毫秒）
+    settle-ms: ${CRM_REBATE_SETTLE_MS:60000}
+    settle-initial-delay-ms: ${CRM_REBATE_SETTLE_INITIAL_DELAY_MS:60000}
+  # 第 5 批 B5-9 业绩日快照（PerfDailyJob）：每 10 分钟一轮（服务器 01:00 起生成前一天的，晚到事件只重算受影响的行）、启动后多久跑第一轮（毫秒）
+  sales:
+    perf-daily-ms: ${CRM_SALES_PERF_DAILY_MS:600000}
+    perf-daily-initial-delay-ms: ${CRM_SALES_PERF_DAILY_INITIAL_DELAY_MS:120000}
   # 证件加密（技术方案 11.2；开发计划 07 第 1 节）：变量名 CRM_DOC_*，值由 Amos 在服务器上生成、另存全部版本，仓库里没有值。
   # keys 格式 v1:base64,v2:base64；current-key 是当前写入用的版本（不填用最大的）；换密钥时加一个版本、改 current-key，旧版本不能删
   doc:
@@ -125,6 +138,9 @@ crm:
   # 没配显示"—"；测试编排 deploy/compose.yml 默认填模拟器的名字
   mt:
     server-name: ${CRM_MT5_SERVER_NAME:}
+    # 第 5 批 B5-5："未配返佣"类中级提醒的汇总信（RebateAlertMailJob）：每轮间隔、启动后多久跑第一轮（毫秒，默认都是 5 分钟）
+    alert-digest-ms: ${CRM_MT_ALERT_DIGEST_MS:300000}
+    alert-digest-initial-delay-ms: ${CRM_MT_ALERT_DIGEST_INITIAL_DELAY_MS:300000}
   e2e:
     # 测试管理员令牌的 SHA-256（只在测试环境，开发计划 07）；生产出现就拒绝启动
     admin-token-sha256: ${CRM_TEST_ADMIN_TOKEN_SHA256:}

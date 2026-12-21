@@ -3,6 +3,20 @@
   "endpoints": {
     "/api/admin/funds/withdrawals": ["after", "chain", "size", "status"],
     "/api/admin/funds/adjustments": ["after", "size", "source", "status"],
+    "/api/admin/rebate/plans": ["after", "size"],
+    "/api/admin/ib/applications": ["after", "size", "source", "status"],
+    "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],
+    "/api/admin/ib/list": ["after", "level", "planId", "q", "size", "status"],
+    "/api/admin/ib/move-orders": ["after", "size", "status"],
+    "/api/admin/ib/move/preview": ["ib", "parent", "withSubtree"],
+    "/api/admin/ib/{customerNo}/sub-ibs": ["after", "size"],
+    "/api/admin/ib/{customerNo}/customers": ["after", "size"],
+    "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "to"],
+    "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "status", "to"],
+    "/api/admin/commission/skipped-deals": ["after", "login", "size"],
+    "/api/admin/commission/withdrawals": ["after", "ibNo", "size", "status"],
+    "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
+    "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
     "/api/admin/funds/deposit-exceptions": ["after", "size", "status"],
     "/api/admin/approvals": ["tab"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
@@ -24,8 +38,10 @@
     "/api/admin/mt/symbols": ["after", "size"],
     "/api/admin/mt/sync-runs": ["after", "size"],
     "/api/admin/notices": ["after", "from", "q", "read", "size", "sort", "span", "to", "type"],
+    "/api/admin/perf/board": ["day"],
     "/api/admin/reports/daily": ["after", "from", "size", "span", "to"],
     "/api/admin/risk/restrictions": ["after", "size", "status"],
-    "/api/admin/staff": ["dataScope"]
+    "/api/admin/staff": ["dataScope"],
+    "/api/admin/teams": ["after", "size"]
   }
 }

@@ -64,6 +64,25 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
     if (p.result === 'REJECTED') return t('notices.e39.rejected', { no: p.no, type, reason: p.reason ?? '' });
     return t('notices.e39.approved', { no: p.no, type });
   }
+  if (n.event === 'RB-CELL') {
+    // 返佣方案新加了格子、用这个方案的链有没填的（R-09-13 汇总提醒；Amos 2026-12-20 定为正式编号）；格子之间后端用"、"连，英文界面换成逗号
+    const cells = lang.startsWith('en') ? (p.cells ?? '').split('、').join(', ') : p.cells ?? '';
+    return t('notices.rbCell', { plan: p.plan ?? '', cells, chains: p.chains ?? '' });
+  }
+  if (n.event === 'E-21') return t('notices.ibApply.created', { no: p.no ?? '', customer: p.customer ?? '' });
+  if (n.event === 'E-22') return t('notices.ibApply.approved', { no: p.no ?? '', customer: p.customer ?? '', code: p.promoCode ?? '' });
+  if (n.event === 'E-23') return t('notices.ibApply.rejected', { no: p.no ?? '', customer: p.customer ?? '', reason: p.reason ?? '' });
+  // 第 5 批 B5-7：IB 换上级待审批（E-26）、已生效（E-27，at = 生效的服务器时间）
+  if (n.event === 'E-26') return t('notices.ibMove.created', { no: p.no ?? '' });
+  if (n.event === 'E-27') return t('notices.ibMove.effective', { no: p.no ?? '', ib: p.ib ?? '', at: p.at ?? '' });
+  if (n.event === 'E-45') {
+    // 日结后才算到的前一天成交，记进了"发现那天"的日结单（第 5 批 B5-3，P19 ①）
+    return t('notices.lateDeals', { count: p.count ?? '', day: p.day ?? '' });
+  }
+  if (n.event === 'RB-STUCK') {
+    // 高级提醒：日结结完一遍还有 IB 的明细待结算（漏入账），这天的闸没关、每分钟重试（第 5 批 B5-3 #95 审查）
+    return t('notices.settleStuck', { count: p.count ?? '', day: p.day ?? '' });
+  }
   return t('notices.unknown', { event: n.event, no: p.no ?? '' });
 }
 
@@ -139,6 +158,8 @@ export function NoticeListPage() {
       return;
     }
     if (n.objectType === 'approval' && n.objectId) navigate(`/approvals/${n.objectId}`);
+    else if (n.objectType === 'rebate_plan' && n.objectId) navigate(`/plans/${n.objectId}/chains`);
+    else if (n.objectType === 'ib_application' && n.objectId) navigate(`/ibapps/${encodeURIComponent(n.objectId)}`);
     else list.current?.reload();
   };
   const readAll = async () => {

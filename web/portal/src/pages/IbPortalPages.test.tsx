@@ -1,0 +1,88 @@
+import { render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { Providers } from '../Providers';
+import { AppRoutes } from '../App';
+import i18n from '../i18n';
+import { ME, mockApi, type Reply } from '../test/mockApi';
+
+// B5-10 IB 门户 › 名下客户（打码，AC-36-03、AC-02-57）、我每手拿多少（只给自己，AC-07-57）；只给 IB 显示
+vi.setConfig({ testTimeout: 30_000 });
+
+const CLIENTS = {
+  items: [
+    { account: 5100500, client: 'R**', email: 'r***@example.com', kyc: 'VERIFIED', typeZh: '标准账户', typeEn: 'Standard', source: 'DIRECT', via: null, openedAt: '2026-12-01 10:00:00' },
+    { account: 5100600, client: 'G**', email: 'g***@example.com', kyc: 'NOT_VERIFIED', typeZh: '标准账户', typeEn: 'Standard', source: 'SUB', via: 'R**', openedAt: '2026-12-02 10:00:00' },
+    { account: null, client: 'D**', email: 'd***@example.com', kyc: 'NOT_VERIFIED', typeZh: null, typeEn: null, source: 'DIRECT', via: null, openedAt: null },
+  ],
+  stats: { accounts: 2, direct: 2, viaSub: 1 },
+};
+const RATES = {
+  plan: '标准方案 A',
+  version: { chainVersion: 3, effectiveFrom: '2026-12-05 10:12:40' },
+  columns: [{ kind: 'DIRECT', via: null }, { kind: 'VIA', via: 'R**' }],
+  rows: [
+    { typeZh: '标准账户', typeEn: 'Standard', product: 'Forex\\Major', single: false, rates: ['6.00', '4.00'] },
+    { typeZh: '标准账户', typeEn: 'Standard', product: 'XAUUSD', single: true, rates: [null, null] },
+  ],
+};
+
+function backend(isIb: boolean, routes: Record<string, Reply> = {}) {
+  return mockApi({
+    'GET /api/portal/auth/me': { body: { ...ME, isIb } },
+    'GET /api/ping': { body: { serverDay: '2027-01-05', serverOffsetHours: 2 } },
+    'GET /api/portal/ib/customers': { body: CLIENTS },
+    'GET /api/portal/ib/rates': { body: RATES },
+    ...routes,
+  });
+}
+
+function renderAt(path: string) {
+  return render(
+    <Providers>
+      <MemoryRouter initialEntries={[path]}>
+        <AppRoutes />
+      </MemoryRouter>
+    </Providers>,
+  );
+}
+
+beforeEach(async () => {
+  localStorage.clear();
+  await i18n.changeLanguage('zh-CN');
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test('B5-10 不是 IB：导航里没有"名下客户""我每手拿多少"；直接打开看到只对 IB 开放', async () => {
+  backend(false, { 'GET /api/portal/ib/customers': { status: 404, body: { code: 'NOT_IB', message: '你还不是 IB' } } });
+  renderAt('/ib/clients');
+  expect(await screen.findByText('这个页面只对 IB 开放。')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '名下客户' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '我每手拿多少' })).not.toBeInTheDocument();
+});
+
+test('AC-36-03 AC-02-57 名下客户：按交易账号列，客户打码、认证只写已认证、来源直属 / 经 R**；还没开户的也列出', async () => {
+  backend(true);
+  renderAt('/ib/clients');
+  expect(await screen.findByRole('heading', { level: 1, name: '名下客户' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '名下客户' })).toBeInTheDocument();
+  const table = await screen.findByRole('table');
+  expect(within(table).getByText('R**')).toBeInTheDocument();
+  expect(within(table).getByText('r***@example.com')).toBeInTheDocument();
+  expect(within(table).getByText('已认证')).toBeInTheDocument();
+  expect(within(table).getByText('经 R**')).toBeInTheDocument();
+  expect(within(table).getByText('还没有账号')).toBeInTheDocument();
+  expect(screen.getByTestId('ib-clients-stats')).toHaveTextContent('交易账号 2 · 直属 2 · 经下级 1');
+});
+
+test('AC-07-57 我每手拿多少：直属客户 6.00、经 R** 的客户 4.00；没填的格子写未配置', async () => {
+  backend(true);
+  renderAt('/ib/rates');
+  expect(await screen.findByRole('heading', { level: 1, name: '我每手拿多少' })).toBeInTheDocument();
+  const table = await screen.findByRole('table');
+  expect(within(table).getAllByText('直属客户').length).toBeGreaterThan(0);
+  expect(within(table).getAllByText('经 R** 的客户').length).toBeGreaterThan(0);
+  expect(within(table).getByText('6.00')).toBeInTheDocument();
+  expect(within(table).getByText('4.00')).toBeInTheDocument();
+  expect(within(table).getAllByText('未配置，成交记 0')).toHaveLength(2);
+  expect(screen.getByTestId('ib-rates-version')).toHaveTextContent('标准方案 A · 链路额度 v3 · 2026-12-05 10:12:40 起生效（服务器时间）');
+});

@@ -24,7 +24,12 @@ import { MtPage } from './pages/MtPage';
 import { AccountTypesSettingsPage, SwitchesPage } from './pages/SettingsMore';
 import { FundsPage } from './pages/FundsPage';
 import { ReportPage } from './pages/ReportPage';
+import { PerfPage } from './pages/PerfPage';
 import { RiskPage } from './pages/RiskPage';
+import { CommissionPage } from './pages/CommissionPage';
+import { PlansPage } from './pages/PlansPage';
+import { IbAppsPage, IbApplyWizard } from './pages/IbApplyPage';
+import { IbTreePage } from './pages/IbTreePage';
 
 /**
  * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
@@ -34,7 +39,7 @@ import { RiskPage } from './pages/RiskPage';
 const ListExamplePage = import.meta.env.MODE === 'development' || import.meta.env.MODE === 'test' ? lazy(() => import('./pages/examples/ListExamplePage')) : null;
 
 /** 已经做好的页（不用占位页） */
-const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings', 'customers', 'assign', 'follow', 'mt5', 'funds', 'report', 'risk']);
+const DONE = new Set(['staff', 'home', 'approvals', 'audit', 'settings', 'customers', 'assign', 'follow', 'mt5', 'funds', 'report', 'risk', 'plans', 'commission', 'ibapps', 'ibtree', 'perf']);
 
 export function App() {
   return (
@@ -68,13 +73,26 @@ export function App() {
         <Route path="/settings/templates/:key" element={<TemplateEditPage />} />
         <Route path="/customers" element={<CustomerListPage />} />
         <Route path="/customers/:id" element={<CustomerDetailPage />} />
+        <Route path="/customers/:id/ib-apply" element={<IbApplyWizard />} />
+        <Route path="/ibapps" element={<IbAppsPage />} />
+        <Route path="/ibtree" element={<IbTreePage />} />
+        <Route path="/ibtree/:no" element={<IbTreePage />} />
+        <Route path="/ibapps/:no" element={<IbAppsPage />} />
         <Route path="/assign" element={<AssignPage />} />
         <Route path="/follow" element={<FollowPage />} />
         <Route path="/mt5" element={<MtPage />} />
         <Route path="/mt5/:tab" element={<MtPage />} />
         <Route path="/funds" element={<FundsPage />} />
         <Route path="/report" element={<ReportPage />} />
+        <Route path="/perf" element={<PerfPage />} />
         <Route path="/risk" element={<RiskPage />} />
+        <Route path="/commission" element={<CommissionPage />} />
+        <Route path="/plans" element={<PlansPage view="list" />} />
+        <Route path="/plans/new" element={<PlansPage view="new" />} />
+        <Route path="/plans/:id" element={<PlansPage view="plan" />} />
+        <Route path="/plans/:id/:tab" element={<PlansPage view="plan" />} />
+        <Route path="/plans/:id/apply/:top" element={<PlansPage view="apply" />} />
+        <Route path="/plans/:id/quota/:bottom" element={<PlansPage view="quota" />} />
         {ListExamplePage && (
           <Route path="/_examples/list" element={<Suspense fallback={null}><ListExamplePage /></Suspense>} />
         )}

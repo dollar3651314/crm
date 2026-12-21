@@ -50,6 +50,8 @@ class TableOwnershipTest {
       Map.entry("admin_ip_allow", "admin"), Map.entry("admin_login_ticket", "admin"), Map.entry("admin_session", "admin"), Map.entry("login_log", "admin"),
       Map.entry("permission", "admin"), Map.entry("role", "admin"), Map.entry("role_permission", "admin"), Map.entry("staff", "admin"),
       Map.entry("staff_email_code", "admin"), Map.entry("staff_invite", "admin"),
+      // 第 5 批我方先给第 7 项（V43）：团队、员工团队段
+      Map.entry("team", "admin"), Map.entry("staff_team_log", "admin"),
       Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"),
       Map.entry("audit_log", "common"), Map.entry("doc_seq", "common"),
       Map.entry("customer", "customer"), Map.entry("customer_notice", "customer"),
@@ -72,13 +74,30 @@ class TableOwnershipTest {
       Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"),
       // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
       // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
-      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"),
+      Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"), Map.entry("perf_daily", "sales"),
       // 第 3 批 B3-4 登记（V25）：对账差异归 recon（1.4"recon 管对账批次、差异、调账"、7.3 / 7.4）。补漏扫描、冲正回调在 payment，
       // 写差异经 recon.api.ReconDiffs，不加 payment → recon_diff 例外；标已冲正经 FundTxService.markReversed、清 FTD 经 Customers.clearFirstDeposit
       Map.entry("recon_diff", "recon"),
       // 第 4 批派工前登记（表名照第 4 批任务书（四）B4-2、（六）B4-6 写死的；归属按技术方案 1.4"risk 管限制出金""funds 管资金单"）：
       // 风控限制归 risk（B4-2，17.5）；待付款阶段的出金挂起原因归 funds（B4-6，技术方案 5.5 续 payout_suspend，只经 suspend.add / remove 写）
-      Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"));
+      Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"),
+      // 第 5 批派工前（我方先给，Q2 A，V34）：时钟取样归 common（生效时刻函数 EffectiveTime 读、ClockSamples 是唯一写入口；取样的定时任务在 mtsync，经 common 写）
+      Map.entry("clock_sample", "common"),
+      // 第 5 批 B5-1 派工前登记（表名照第 5 批任务书（三）B5-1 写死的；归属照任务书（二）第二节：方案、版本、链路额度、方案绑定段归 rebate，
+      // 在审登记、IB 上级段归 ib）
+      Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
+      Map.entry("chain_quota_version", "rebate"), Map.entry("chain_quota_member", "rebate"), Map.entry("chain_quota", "rebate"),
+      Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"), Map.entry("ib_application", "ib"), Map.entry("ib_move_order", "ib"),
+      // 第 5 批 B5-2（V38；归属照任务书（二）第二节）：成交副本、游标、任务租约、明细、统计、日闸归 rebate；账号归属段归 ib（Q3 A，开户、改归属单经
+      // ib.api.AccountAttrs 写，ib_account_owner 停写）；组变更段归 mtsync（本块只在迁移里回填第一段，新写入在 B5-5）
+      Map.entry("deal_copy", "rebate"), Map.entry("deal_calc", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("job_lease", "rebate"), Map.entry("commission_item", "rebate"),
+      Map.entry("commission_agg_daily", "rebate"), Map.entry("day_gate", "rebate"), Map.entry("account_attr_log", "ib"), Map.entry("account_group_log", "mtsync"),
+      // 第 5 批 B5-3（V39；归属照任务书（二）第二节"日结单、整天补拉记录归 rebate"）：日结单、整天补拉见到的成交、日结任务记录
+      Map.entry("settlement", "rebate"), Map.entry("refill_seen", "rebate"), Map.entry("settle_run", "rebate"),
+      // 第 5 批 B5-4（V40；#96 审查 🔴）：提佣核对快照
+      Map.entry("cwd_review", "rebate"),
+      // 第 5 批 B5-5（V41）：夏令时结束那一小时的整小时查询读数（10.4 第 5 条），算佣拉成交时写、判"确定第二遍"时读
+      Map.entry("dst_hour_query", "rebate"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(
@@ -87,8 +106,7 @@ class TableOwnershipTest {
       "sales -> customer", "分配销售改 sales_id（SalesRepo）：和分配日志同一事务",
       "identity -> customer_notice", "IB 收到新客户的站内信（PortalAuthService.notifyIb）：customer 模块还没有站内信的 api",
       "kyc -> customer_notice", "KYC 结果的站内信（KycService）：customer 模块还没有站内信的 api",
-      "tradeacct -> mt_account", "改杠杆成功时更新账号快照的杠杆（MtLeverageService.finish）：和单据改 DONE 同一事务；mtsync 还没有改快照的 api",
-      "tradeacct -> ib_account_owner", "开户成功后按上级 IB 写第一段归属（MtOpenService.writeOwnerSegment）：customer 还没有写归属段的 api");
+      "tradeacct -> mt_account", "改杠杆成功时更新账号快照的杠杆（MtLeverageService.finish）：和单据改 DONE 同一事务；mtsync 还没有改快照的 api");
 
   /** 一处写表："模块 -> 表" 和位置 */
   record Write(String module, String table, String where) {

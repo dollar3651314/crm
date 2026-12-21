@@ -103,8 +103,17 @@ class PortalAuthB1Test extends PortalTestSupport {
         .getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
     JsonNode n = JSON.readTree(body);
     assertThat(n.propertyNames()).containsExactlyInAnyOrder("referrer", "promoCode");
-    assertThat(body).doesNotContain("Rina").doesNotContain("Tan").doesNotContain(ib.email()).doesNotContain(ib.email().toLowerCase())
-        .doesNotContain(ib.no()).doesNotContain(app.crm.customer.api.CustomerNo.display(ib.no())).doesNotContain(String.valueOf(ib.customerId()));
+    // 按字段值比（不在整段回应里找子串）：推广码是随机十六进制，客户 id 只有两位时会碰巧含它（问题索引 PR #90 那行，第 2 次在 PR #101）。
+    // 两个字段都是字符串且值写死：打码名只能是"R**"，推广码只能是这位 IB 自己的码——比原来"不含某些子串"更严，别的东西塞不进来
+    assertThat(n.get("referrer").isString()).isTrue();
+    assertThat(n.get("promoCode").isString()).isTrue();
+    assertThat(n.get("referrer").asString()).isEqualTo("R**");
+    assertThat(n.get("promoCode").asString()).isEqualTo(ib.code());
+    // 打码名本身也不能带姓名原文、邮箱、客户号、内部 id（推广码是 IB 公开发出去的码，回它是产品行为；它的值上面已按等于这位 IB 的码核对）
+    for (String leak : List.of("Rina", "Tan", ib.email(), ib.email().toLowerCase(), ib.no(), app.crm.customer.api.CustomerNo.display(ib.no()),
+        String.valueOf(ib.customerId()))) {
+      assertThat(n.get("referrer").asString()).doesNotContain(leak);
+    }
   }
 
   @Test

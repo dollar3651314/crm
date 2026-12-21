@@ -56,7 +56,7 @@ class PortalLoginTimingTest {
     when(limiter.hit(anyString(), anyLong(), any())).thenReturn(new FixedWindowLimiter.Result(true, 1, 0));
     service = new PortalAuthService(customers, mock(Wallets.class), mock(PromoCodes.class), mock(SalesRules.class), mock(EmailCodes.class),
         mock(PortalSessions.class), mock(TemplateMailer.class), limiter, failures, mock(JdbcTemplate.class), mock(PlatformTransactionManager.class),
-        Clock.fixed(T0, ZoneOffset.UTC), new ExcludedCountries(""), mock(app.crm.common.param.SysParams.class), mock(app.crm.common.email.EmailOwners.class), "");
+        Clock.fixed(T0, ZoneOffset.UTC), new ExcludedCountries(""), mock(app.crm.common.param.SysParams.class), mock(app.crm.common.email.EmailOwners.class), "", mock(app.crm.ib.api.IbInvites.class));
     // 低成本的真 BCrypt（spy 照常比对，只是多数一下次数）
     encoder = spy(new BCryptPasswordEncoder(4));
     service.encoderForTests(encoder);

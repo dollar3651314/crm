@@ -1,0 +1,203 @@
+package app.crm.funds.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.Reviewer;
+import app.crm.funds.api.WithdrawalPayoutOps;
+import app.crm.funds.withdraw.WithdrawalPayoutService;
+import app.crm.home.api.TodoSource;
+import app.crm.payment.fake.FakeTopUp;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+/** B4-5：出金付款异常的用户可见行为；默认 TG-1 未上线（人工核对路径）。 */
+class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
+  @Autowired
+  WithdrawalPayoutService svc;
+
+  @Autowired
+  List<TodoSource> todos;
+
+  private WithdrawalPayoutOps.View approve(long customerId, String amount) {
+    WithdrawalPayoutOps.View v = ops.submit(customerId, "TRC20", TRON_ADDRESS, m(amount), rid());
+    long aid = ops.approvalId(v.id());
+    Reviewer r = reviewer();
+    tx(() -> center.claim(r, aid));
+    tx(() -> {
+      center.approve(r, aid);
+      return null;
+    });
+    return ops.get(v.id());
+  }
+
+  private AdminContext admin() {
+    return new AdminContext(1, "财务", "finance@example.test", "sa", Set.of("KH-17", "ZJ-05"), "127.0.0.1", null, false, "ALL");
+  }
+
+  private void setUnknownAt(long id, LocalDateTime at) {
+    jdbc.update("UPDATE fund_tx SET unknown_at_utc=? WHERE id=?", at, id);
+  }
+
+  @Test
+  @DisplayName("AC-05-03 TopUP 拒绝：再查一次确认后自动退回钱包，客户收到邮件和站内信，没有结算")
+  void rejectedRefundsAndNotifies() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = paying(c, "100.00");
+    FakeTopUp.Callback rejected = TOPUP.moveWithdrawal(v.payoutNo(), "rejected", null, "risk");
+    deliver(rejected);
+
+    WithdrawalPayoutOps.View after = ops.get(v.id());
+    assertThat(after.status()).isEqualTo("REFUNDED");
+    assertWallet(c, "1000.00", "0.00");
+    assertThat(ledgerKinds(c)).containsExactly("CREDIT", "FREEZE", "UNFREEZE");
+    assertThat(counting.unfreezesOf(c)).isEqualTo(1);
+    assertThat(counting.settlesOf(c)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND title_zh='出金已退回钱包'", Long.class, c))
+        .isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind='CUST_WITHDRAW_REJECTED'", Long.class))
+        .isGreaterThanOrEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-05-04 超时进入状态不明 → 财务待办 +1；财务核对后可手动退回，客户只收到站内信")
+  void timeoutManualRefund() {
+    long c = customer("1000.00");
+    TOPUP.loseWithdrawReply = true;
+    WithdrawalPayoutOps.View v = approve(c, "100.00");
+    assertThat(v.status()).isEqualTo("PAYOUT_UNKNOWN");
+    assertThat(v.payoutNo()).isNull();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND unknown_at_utc IS NOT NULL", Long.class, v.id()))
+        .isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND status='PAYOUT_UNKNOWN'", Long.class, c))
+        .isEqualTo(1);
+    TodoSource todo = todos.stream().filter(t -> t.source().equals("WITHDRAW_FINANCE")).findFirst().orElseThrow();
+    assertThat(todo.items(admin())).hasSize(1);
+
+    // 1 小时：未满 24 小时，按钮不可用
+    setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+    @SuppressWarnings("unchecked")
+    Map<String, Object> blocked = svc.adminDetail(v.id(), admin());
+    assertThat(blocked.get("refundable")).isEqualTo(false);
+
+    setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(25));
+    @SuppressWarnings("unchecked")
+    Map<String, Object> ready = svc.adminDetail(v.id(), admin());
+    assertThat(ready.get("refundable")).isEqualTo(true);
+    assertThat(ready.get("needManualCheck")).isEqualTo(true);
+
+    Map<String, Object> refunded = svc.refund(v.id(), "TopUP 后台确认失败", "截图 #1", admin());
+    assertThat(refunded.get("status")).isEqualTo("REFUNDED");
+    assertWallet(c, "1000.00", "0.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND title_zh='出金已退回钱包'", Long.class, c))
+        .isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-05-10 余额不足：先待付款不建单，恢复后同一单号自动重发，最终只完成一笔")
+  void waitPaymentRetrySameRef() {
+    long c = customer("1000.00");
+    TOPUP.available = new BigDecimal("50.00");
+    WithdrawalPayoutOps.View v = approve(c, "100.00");
+    assertThat(v.status()).isEqualTo("WAIT_PAYMENT");
+    assertThat(v.payoutNo()).isNull();
+    assertThat(TOPUP.created.get()).isZero();
+    assertWallet(c, "1000.00", "100.00");
+
+    TOPUP.available = new BigDecimal("100000.00");
+    assertThat(svc.retryWaiting()).isGreaterThanOrEqualTo(1);
+    WithdrawalPayoutOps.View sent = ops.get(v.id());
+    assertThat(sent.status()).isEqualTo("PAYING");
+    assertThat(sent.payoutNo()).isNotNull();
+    assertThat(topupPayouts(v.txNo())).isEqualTo(1);
+
+    FakeTopUp.Callback done = TOPUP.moveWithdrawal(sent.payoutNo(), "completed", "0xac0510", null);
+    deliver(done);
+    assertThat(ops.get(v.id()).status()).isEqualTo("DONE");
+    assertThat(TOPUP.created.get()).isEqualTo(1);
+    assertThat(counting.settlesOf(c)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-05-11 TopUP 审核中：仍是付款中，不回退，查询完成后正常结算")
+  void reviewingStaysPaying() {
+    long c = customer("1000.00");
+    TOPUP.reviewThreshold = new BigDecimal("100.00");
+    WithdrawalPayoutOps.View v = paying(c, "100.00");
+    assertThat(v.status()).isEqualTo("PAYING");
+    assertThat(jdbc.queryForObject("SELECT payout_state FROM fund_tx WHERE id=?", String.class, v.id())).isEqualTo("REVIEWING");
+
+    FakeTopUp.Callback done = TOPUP.moveWithdrawal(v.payoutNo(), "completed", "0xac0511", null);
+    deliver(done);
+    assertThat(ops.get(v.id()).status()).isEqualTo("DONE");
+    assertWallet(c, "900.00", "0.00");
+  }
+
+  @Test
+  @DisplayName("AC-05-12 付款中/状态不明：每轮都重新查询；查回 completed 后结算一次并记哈希，不重发")
+  void queryUntilCompletedOnce() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = paying(c, "100.00");
+    String txid = "0xac0512";
+    TOPUP.moveWithdrawal(v.payoutNo(), "completed", txid, null);
+
+    assertThat(ops.queryRound()).isGreaterThanOrEqualTo(1);
+    ops.queryRound();
+    ops.queryRound();
+    WithdrawalPayoutOps.View after = ops.get(v.id());
+    assertThat(after.status()).isEqualTo("DONE");
+    assertThat(after.txHash()).isEqualTo(txid);
+    assertThat(counting.settlesOf(c)).isEqualTo(1);
+    assertThat(topupPayouts(v.txNo())).isEqualTo(1);
+    assertWallet(c, "900.00", "0.00");
+  }
+
+  @Test
+  @DisplayName("AC-05-13 c / AC-05-65 超时/5xx/4xx：状态不明，24 小时内不能退；满 24 小时且人工核对后可退")
+  void unknownRefundGate() {
+    long c = customer("1000.00");
+    TOPUP.loseWithdrawReply = true;
+    WithdrawalPayoutOps.View v = approve(c, "100.00");
+    assertThat(v.status()).isEqualTo("PAYOUT_UNKNOWN");
+
+    setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(2));
+    assertThat(svc.adminDetail(v.id(), admin()).get("refundable")).isEqualTo(false);
+
+    setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(25));
+    assertThat(svc.adminDetail(v.id(), admin()).get("refundable")).isEqualTo(true);
+    assertThat(svc.adminDetail(v.id(), admin()).get("needManualCheck")).isEqualTo(true);
+
+    // 没附核对结果不能退
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> svc.refund(v.id(), "核实失败", null, admin()))
+        .hasMessageContaining("核对结果");
+    svc.refund(v.id(), "核实失败", "TopUP 后台截图", admin());
+    assertThat(ops.get(v.id()).status()).isEqualTo("REFUNDED");
+    assertWallet(c, "1000.00", "0.00");
+    assertThat(jdbc.queryForObject("SELECT after_json FROM audit_log WHERE object_type='fund_tx' AND action='出金退回钱包' AND object_id=?", String.class, String.valueOf(v.id())))
+        .contains("TopUP 后台截图");
+  }
+
+  @Test
+  @DisplayName("AC-05-66 回调拒绝但查询仍在处理：不退回、不改状态，进财务待办")
+  void rejectedButQueryProcessing() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = paying(c, "100.00");
+    FakeTopUp.Callback rejected = TOPUP.moveWithdrawal(v.payoutNo(), "rejected", null, "risk");
+    TOPUP.withdrawals.get(v.payoutNo()).status = "approved";
+    deliver(rejected);
+
+    WithdrawalPayoutOps.View after = ops.get(v.id());
+    assertThat(after.status()).isIn("PAYING", "PAYOUT_UNKNOWN");
+    assertThat(counting.unfreezesOf(c)).isZero();
+    assertWallet(c, "1000.00", "100.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND payout_state='REJECTED_UNCONFIRMED'", Long.class, v.id()))
+        .isEqualTo(1);
+  }
+}

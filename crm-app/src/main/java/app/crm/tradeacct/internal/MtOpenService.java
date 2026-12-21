@@ -13,6 +13,7 @@ import app.crm.customer.api.Customers;
 import app.crm.mtsync.api.GatewayResult;
 import app.crm.mtsync.api.MtGatewayClient;
 import app.crm.mtsync.api.MtSync;
+import app.crm.sales.api.PerfEvents;
 import app.crm.tradeacct.api.LoginPool;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -83,9 +84,15 @@ public class MtOpenService {
   private final SecureRandom random = new SecureRandom();
 
   private final app.crm.common.param.SysParams params;
+  private final app.crm.ib.api.AccountAttrs attrs;
+
+  private final PerfEvents perf;
 
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params) {
+      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
+      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf) {
+    this.perf = perf;
+    this.attrs = attrs;
     this.params = params;
     this.notices = notices;
     this.jdbc = jdbc;
@@ -199,10 +206,14 @@ public class MtOpenService {
     }
     if (r.done()) {
       tx.executeWithoutResult(st -> {
+        // 第一句先锁客户行（B5-7，#99 复审）：默认上级从锁住的那一行拿；同时有换上级 / 改上级在批时排队，不会把新账号挂到旧上级下
+        Long parent = customers.lockAndRead(p.customerId()).customer().parentIbId();
         jdbc.update("UPDATE mt_open_order SET status='DONE', retcode=?, finished_at=? WHERE id=?", r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markUsed(p.login());
         sync.upsertLocalAccount(p.login(), p.customerId(), p.typeCode(), p.group(), p.leverage(), p.sentAt());
-        writeOwnerSegment(p.login(), p.customerId());
+        writeOwnerSegment(p.login(), parent);
+        // 首个真实账号：客户行已在本事务第一句锁住之后再写（锁顺序：客户行在前）
+        firstAccount(p.customerId(), p.sentAt());
         sync.noteLocalChange("ACCOUNT", p.login(), "login", null, String.valueOf(p.login()), p.no());
         notices.opened(p.customerId(), p.login());
       });
@@ -230,16 +241,27 @@ public class MtOpenService {
     return new Result(p.id(), p.no(), p.login(), null, "UNKNOWN", why);
   }
 
+  /**
+   * B5-9 业绩"首个真实账号"（技术方案 7.7、FL-Q13）：开户完成的同一事务写，source_id = 客户 id，唯一键挡住第二个账号（一个客户只算一次）；
+   * 时刻 = 开户发出时刻（和 mt_account.opened_at 一致）。门户、后台开的都是真实账号（模拟账号不经 CRM 开）。
+   * 调用方已在本事务第一句锁住客户行（锁顺序：客户行在前，B5-7），这里在它之后写。
+   */
+  private void firstAccount(long customerId, LocalDateTime openedAt) {
+    LocalDateTime at = openedAt == null ? ClockConfig.utc(clock) : openedAt;
+    perf.record(PerfEvents.FIRST_ACCOUNT, String.valueOf(customerId), customerId, at.toInstant(java.time.ZoneOffset.UTC), java.math.BigDecimal.ONE);
+  }
+
   /** 开户成功后按客户的上级 IB 写当前归属段（🟡3 / 🔴D 共用段写法） */
-  private void writeOwnerSegment(long login, long customerId) {
-    // customer.parent_ib_id 存的是上级 IB 的客户 id；ib_account_owner.ib_id 是 ib_node.id
-    Long ib = jdbc.query("SELECT n.id FROM customer c JOIN ib_node n ON n.customer_id = c.parent_ib_id WHERE c.id=?",
-        rs -> rs.next() ? rs.getObject(1, Long.class) : null, customerId);
+  /**
+   * 写第一段归属。parentCustomerId = 调用方在本事务第一句锁住客户行时读到的默认上级（上级 IB 的客户 id；account_attr_log.ib_id 是 ib_node.id）。
+   * 以前在这里普通读 customer：和换上级"通过"同时时读到旧上级（#99 复审第 2 点）。客户 id → IB 节点是建了不改的对应，普通读没问题。
+   */
+  private void writeOwnerSegment(long login, Long parentCustomerId) {
+    if (parentCustomerId == null) return;
+    Long ib = jdbc.query("SELECT n.id FROM ib_node n WHERE n.customer_id = ?", rs -> rs.next() ? rs.getObject(1, Long.class) : null, parentCustomerId);
     if (ib == null) return;
-    LocalDateTime now = ClockConfig.utc(clock);
-    Integer has = jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=? AND effective_to IS NULL", Integer.class, login);
-    if (has != null && has > 0) return;
-    jdbc.update("INSERT INTO ib_account_owner (login, ib_id, effective_from, effective_to, created_at) VALUES (?,?,?,NULL,?)", login, ib, now, now);
+    // 第 5 批 B5-2：第一段写 account_attr_log（ib 模块的 AccountAttrs，不设起点），ib_account_owner 停写
+    attrs.openFirst(login, ib, ClockConfig.utc(clock));
   }
 
   /** 风控禁开：sys_param 里按客户单独置 1（风控批次前的最小实现） */
@@ -294,9 +316,12 @@ public class MtOpenService {
 
   /** 开户成功的后半段（核对查到、人工标成功共用）：号已用、账号快照（开户时间 = 发出时刻）、归属段、通知（E-08） */
   private void finishDone(Order o) {
+    // 先锁客户行再落账号、写归属段（同上，B5-7）
+    Long parent = customers.lockAndRead(o.customerId()).customer().parentIbId();
     pool.markUsed(o.login());
     sync.upsertLocalAccount(o.login(), o.customerId(), o.typeCode(), o.group(), o.leverage(), o.sentAt() == null ? ClockConfig.utc(clock) : o.sentAt());
-    writeOwnerSegment(o.login(), o.customerId());
+    writeOwnerSegment(o.login(), parent);
+    firstAccount(o.customerId(), o.sentAt());
     notices.opened(o.customerId(), o.login());
   }
 

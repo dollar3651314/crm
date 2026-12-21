@@ -67,6 +67,7 @@ class CustomerProfileDbTest {
     jdbc.update("DELETE FROM customer_follow_up WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-T-%')");
     jdbc.update("DELETE FROM sales_assignment_log WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-T-%')");
     jdbc.update("DELETE FROM customer_handover");
+    jdbc.update("DELETE FROM ib_node WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-T-%')");
     jdbc.update("DELETE FROM mt_change WHERE login = 8400001");
     jdbc.update("DELETE FROM mt_account WHERE login = 8400001");
     jdbc.update("DELETE FROM customer WHERE customer_no LIKE 'KH-T-%'");
@@ -402,12 +403,12 @@ class CustomerProfileDbTest {
   }
 
   @Test
-  @DisplayName("AC-12-54（部分）：离职交接前的核对清单列出名下客户数；IB 数、未完成跟进数库里还没有列，回 null")
+  @DisplayName("AC-12-54（部分）：离职交接前的核对清单列出名下客户数、作为对接销售的 IB 数（B5-9 起有）；未完成跟进数库里还没有列，回 null")
   void ac1254HandoverPreview() {
     customer("KH-T-0006", "frank@example.test", otherStaff);
     Map<String, Object> m = service.handoverPreview(otherStaff);
     assertThat(m.get("customers")).isEqualTo(2);
-    assertThat(m.get("ibs")).isNull();
+    assertThat(m.get("ibs")).as("还没有 IB").isEqualTo(0L);
     assertThat(m.get("openFollowUps")).isNull();
     assertThat(m.get("dstFreeze")).isEqualTo(false);
   }
@@ -448,5 +449,33 @@ class CustomerProfileDbTest {
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> other = (List<Map<String, Object>>) service.detail(buildCtx(allStaff, "ALL", "KH-01"), c2).get("mt5Changes");
     assertThat(other).isEmpty();
+  }
+
+  private void ib(long customerId, Long liaison) {
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at, liaison_sales_id)"
+        + " VALUES (?, NULL, 1, NULL, 'ACTIVE', ?, ?, ?)", customerId, LocalDateTime.now(), LocalDateTime.now(), liaison);
+  }
+
+  private Long liaisonOf(long customerId) {
+    return jdbc.queryForObject("SELECT liaison_sales_id FROM ib_node WHERE customer_id = ?", Long.class, customerId);
+  }
+
+  @Test
+  @DisplayName("B5-9 AC-12-03 / R-12-06、R-12-11：IB 的对接销售换客户的销售时不动，离职交接时一起换成接手人；核对清单列出 IB 数（空的按客户档案上的销售算）")
+  void ac1203HandoverMovesLiaison() {
+    long c3 = customer("KH-T-0031", "ib3@example.test", ownStaff);
+    long c4 = customer("KH-T-0032", "ib4@example.test", ownStaff);
+    ib(c2, otherStaff);
+    ib(c3, otherStaff);
+    ib(c4, null);
+    // c3 的客户销售是 ownStaff，对接销售仍是 otherStaff（换客户的销售不改对接销售）；c4 没记对接销售，按客户档案上的 ownStaff 算
+    assertThat(service.handoverPreview(otherStaff).get("ibs")).isEqualTo(2L);
+    assertThat(service.handoverPreview(ownStaff).get("ibs")).isEqualTo(1L);
+    Map<String, Object> h = service.handover(ctx(allStaff, "XS-07"), otherStaff, allStaff, "离职");
+    assertThat(h.get("ibs")).isEqualTo(2);
+    assertThat(liaisonOf(c2)).isEqualTo(allStaff);
+    assertThat(liaisonOf(c3)).isEqualTo(allStaff);
+    assertThat(liaisonOf(c4)).isNull();
+    assertThat(service.handoverPreview(otherStaff).get("ibs")).isEqualTo(0L);
   }
 }

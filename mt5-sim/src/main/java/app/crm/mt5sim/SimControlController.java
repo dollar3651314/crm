@@ -43,7 +43,8 @@ public class SimControlController {
   /** 到现在为止回过几次推断标记（只增不减）：{count}。e2e 在每个用例前后各读一次（见 e2e/tests/fixtures.ts）。 */
   @GetMapping("/inferred-hits")
   public Map<String, Object> inferredHits() {
-    return WebApiController.ok(Map.of("count", MarkerFilter.inferredHits()));
+    // count：请求（用例）触发的；job：后台任务（X-Crm-Origin: job）触发的，按接口分，单列不算到用例头上
+    return WebApiController.ok(Map.of("count", MarkerFilter.inferredHits(), "job", MarkerFilter.jobInferredHits()));
   }
 
   /** 会话状态：{valid, handshakes}（handshakes = 成功握手的次数，联调测试用它断言"确实重新握手了"）。 */

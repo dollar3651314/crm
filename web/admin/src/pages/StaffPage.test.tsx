@@ -179,6 +179,46 @@ test('AC-14-02 新建员工成功：进新员工的详情，已邀请的有"重�
   expect(posts).toEqual([{ email: 'f12@example.test', name: 'X', roleId: 4, reason: '入职', confirm: true }]);
 });
 
+test('团队（B5 我方先给第 7 项）：新建销售不选团队 → 弹窗提示"请选团队"、没发请求；选了团队 → 请求体带 teamId', async () => {
+  const posts: unknown[] = [];
+  loggedIn(
+    {
+      '/api/admin/staff': (init) => {
+        if (init?.method === 'POST') {
+          posts.push(JSON.parse(String(init.body)));
+          return json({ id: 12 });
+        }
+        return json([F9]);
+      },
+      '/api/admin/staff/roles': () => json([{ id: 4, name: '财务', code: 'fn' }, { id: 6, name: '销售', code: 'sl', needsTeam: true }]),
+      '/api/admin/teams?size=50': () => json({ items: [{ id: 3, name: '一组', status: 'ACTIVE', members: 1 }], total: 1, size: 1, next: null, stats: {} }),
+      '/api/admin/staff/12': () => json(detail({ id: 12, name: 'X', email: 's12@example.test', status: 'INVITED', has2fa: false, canReset2fa: false, canResendInvite: true })),
+    },
+    SA,
+  );
+  const user = setupUser();
+  renderAt('/staff');
+  const table = await screen.findByRole('table', { hidden: true }, LONG);
+  expect(await within(table).findByRole('link', { name: 'F9', hidden: true }, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '新建员工', hidden: true }));
+  const dialog = await screen.findByRole('dialog', { hidden: true }, LONG);
+  await user.type(within(dialog).getByLabelText('邮箱'), 's12@example.test');
+  await user.type(within(dialog).getByLabelText('姓名'), 'X');
+  await user.click(within(dialog).getByRole('combobox', { name: '角色', hidden: true }));
+  await user.click(await screen.findByTitle('销售', {}, LONG));
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '入职');
+  await user.click(within(dialog).getByRole('checkbox', { hidden: true }));
+  const send = () => within(dialog).getAllByRole('button', { hidden: true }).find((b) => b.textContent?.replace(/\s/g, '') === '发邀请')!;
+  await user.click(send());
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('请选团队');
+  expect(posts).toEqual([]);
+  await user.click(within(dialog).getByRole('combobox', { name: '团队', hidden: true }));
+  await user.click(await screen.findByTitle('一组', {}, LONG));
+  await user.click(send());
+  expect(await screen.findByRole('button', { name: '重发邀请', hidden: true }, LONG)).toBeInTheDocument();
+  expect(posts).toEqual([{ email: 's12@example.test', name: 'X', roleId: 6, teamId: 3, reason: '入职', confirm: true }]);
+});
+
 // ---------- 接受邀请（/invite#<令牌>） ----------
 function invite(token: string, routes: Record<string, Handler>) {
   window.location.hash = token;

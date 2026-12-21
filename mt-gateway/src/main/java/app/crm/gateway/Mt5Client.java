@@ -23,6 +23,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class Mt5Client {
   public static final String SIM_HEADER = "X-Mt5-Sim";
   public static final String INFERRED_HEADER = "X-Mt5-Sim-Inferred";
+  /** 调用来源（crm-app 的 CallOrigin）：定时任务发起的值是 {@link #JOB_ORIGIN}；真 MT5 不认这个头 */
+  public static final String ORIGIN_HEADER = "X-Crm-Origin";
+  public static final String JOB_ORIGIN = "job";
 
   /** 一次调用的结果：retcode、answer、判定、对面是否模拟器、这个接口在模拟器里是不是"推断实现"。 */
   public record Result(Outcomes.Outcome outcome, String retcode, JsonNode answer, boolean simulator, boolean inferred) {
@@ -78,8 +81,8 @@ public class Mt5Client {
       limiter.acquire(RateLimiter.Kind.SYNC);
       try {
         sendRaw("auth/start", Map.of("version", "1", "agent", "crm-mt-gateway", "login",
-            props.managerLogin() == null ? "" : props.managerLogin()), limits.queryReadTimeout());
-        sendRaw("auth/answer", Map.of(), limits.queryReadTimeout());
+            props.managerLogin() == null ? "" : props.managerLogin()), limits.queryReadTimeout(), null);
+        sendRaw("auth/answer", Map.of(), limits.queryReadTimeout(), null);
         sessionReady = true;
         lastHandshake = java.time.Instant.now().toString();
       } finally {
@@ -108,6 +111,11 @@ public class Mt5Client {
    * 给网关控制器用：带会话、限速、超时和结果判定。不抛 HTTP 异常——所有失败都变成 {@link Outcomes.Outcome}。
    */
   public Result execute(String command, Map<String, ?> params) {
+    return execute(command, params, null);
+  }
+
+  /** 同 {@link #execute(String, Map)}；origin 非空时发给 MT5 的业务请求带 {@link #ORIGIN_HEADER}（握手不带） */
+  public Result execute(String command, Map<String, ?> params, String origin) {
     if (!props.commands().contains(command)) throw new IllegalArgumentException("命令不在白名单里：" + command);
     boolean fund = Outcomes.FUND.contains(command);
     try {
@@ -117,7 +125,7 @@ public class Mt5Client {
       return new Result(Outcomes.Outcome.REFUSED, null, null, false, false);
     }
     try {
-      return send(command, params, Outcomes.readTimeout(command, limits));
+      return send(command, params, Outcomes.readTimeout(command, limits), origin);
     } catch (SessionLost e) {
       sessionReady = false;
       if (fund) {
@@ -126,7 +134,7 @@ public class Mt5Client {
       }
       try {
         handshake();
-        return send(command, params, Outcomes.readTimeout(command, limits));
+        return send(command, params, Outcomes.readTimeout(command, limits), origin);
       } catch (SessionLost again) {
         sessionReady = false;
         return new Result(Outcomes.Outcome.FAILED, "8 Session expired", null, false, false);
@@ -150,7 +158,7 @@ public class Mt5Client {
     try {
       limiter.acquire(Outcomes.kind(command));
       try {
-        Result raw = sendRaw(command, params, Outcomes.readTimeout(command, limits));
+        Result raw = sendRaw(command, params, Outcomes.readTimeout(command, limits), null);
         return new Result(Outcomes.judge(command, raw.retcode(), false, false), raw.retcode(), raw.answer(),
             raw.simulator(), raw.inferred());
       } finally {
@@ -163,7 +171,7 @@ public class Mt5Client {
   }
 
   /** 带限速的一次调用；retcode 是"会话失效"时抛 SessionLost，让上层决定重握手/不重放。 */
-  private Result send(String command, Map<String, ?> params, Duration readTimeout) throws Mt5Unknown, SessionLost, InterruptedException {
+  private Result send(String command, Map<String, ?> params, Duration readTimeout, String origin) throws Mt5Unknown, SessionLost, InterruptedException {
     boolean fund = Outcomes.FUND.contains(command);
     try {
       limiter.acquire(Outcomes.kind(command));
@@ -172,7 +180,7 @@ public class Mt5Client {
     }
     Result r;
     try {
-      r = sendRaw(command, params, readTimeout);
+      r = sendRaw(command, params, readTimeout, origin);
     } finally {
       limiter.release();
     }
@@ -182,11 +190,13 @@ public class Mt5Client {
   }
 
   /** 真正发 HTTP；不判结果，只把传输层错误包成 Mt5Unknown */
-  private Result sendRaw(String command, Map<String, ?> params, Duration readTimeout) throws Mt5Unknown {
+  private Result sendRaw(String command, Map<String, ?> params, Duration readTimeout, String origin) throws Mt5Unknown {
     StringJoiner q = new StringJoiner("&", "?", "");
     q.setEmptyValue("");
     params.forEach((k, v) -> q.add(k + "=" + URLEncoder.encode(String.valueOf(v), StandardCharsets.UTF_8)));
-    HttpRequest req = HttpRequest.newBuilder(URI.create(props.mt5Url() + "/api/" + command + q)).timeout(readTimeout).GET().build();
+    HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(props.mt5Url() + "/api/" + command + q)).timeout(readTimeout).GET();
+    if (JOB_ORIGIN.equals(origin)) b.header(ORIGIN_HEADER, JOB_ORIGIN);
+    HttpRequest req = b.build();
     HttpResponse<String> res;
     try {
       res = http.send(req, HttpResponse.BodyHandlers.ofString());

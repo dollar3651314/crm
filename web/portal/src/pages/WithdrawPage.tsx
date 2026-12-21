@@ -20,6 +20,7 @@ interface Row {
   txHash: string | null;
   createdAt: string;
   sentAt: string | null;
+  cancellable?: boolean;
 }
 
 interface Quote {
@@ -215,7 +216,7 @@ export function WithdrawPage() {
               <div className="hint">{t('wd.toAddress', { address: maskAddress(r.address) })}</div>
               <div className="hint">{t('wd.at', { at: when(r.createdAt) })}</div>
               {r.txHash && <div className="hint">{t('wd.txHash', { hash: r.txHash })}</div>}
-              {r.status === 'PENDING' && (
+              {(r.cancellable ?? r.status === 'PENDING') && (
                 <Button size="small" onClick={() => void cancel(r.requestId)} data-testid="wd-cancel">{t('wd.cancel')}</Button>
               )}
             </Card>

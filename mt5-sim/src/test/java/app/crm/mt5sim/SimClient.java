@@ -64,6 +64,12 @@ final class SimClient {
         HttpResponse.BodyHandlers.ofString());
   }
 
+  /** 带一个请求头的 GET（#94：来源头 X-Crm-Origin） */
+  HttpResponse<String> raw(String pathAndQuery, String header, String value) throws Exception {
+    return http.send(HttpRequest.newBuilder(URI.create(base + pathAndQuery)).timeout(Duration.ofSeconds(10)).header(header, value).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+  }
+
   int status(String path) throws Exception {
     return http.send(HttpRequest.newBuilder(URI.create(base + path)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode();
   }

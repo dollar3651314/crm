@@ -16,7 +16,66 @@
     "transfer": "划转",
     "withdrawSoon": "出金",
     "tabLabel": "底部菜单",
-    "withdraw": "出金"
+    "withdraw": "出金",
+    "commission": "佣金",
+    "invite": "邀请下级 IB",
+    "ibClients": "名下客户",
+    "ibRates": "我每手拿多少"
+  },
+  "commission": {
+    "title": "佣金",
+    "pending": "待结算",
+    "balance": "佣金钱包余额",
+    "frozen": "冻结（提佣审核中）",
+    "available": "可提",
+    "note": "每笔平仓按成交时刻算佣金，先记「待结算」；服务器每天 00:20 把前一天的结进佣金钱包（有欠款先还）。下面每行是你自己那一层的佣金。",
+    "frozenNote": "你的佣金已被冻结：已冻结的日结 {{amount}} USD 暂不进佣金钱包，解冻后一次入账。",
+    "notIb": "你还不是 IB，没有佣金。",
+    "time": "成交时刻（UTC）",
+    "deal": "成交号",
+    "login": "交易账号",
+    "symbol": "产品",
+    "lots": "手数",
+    "amount": "佣金 USD",
+    "status": "状态",
+    "settleDay": "进哪天的日结",
+    "statuses": {
+      "PENDING": "待结算",
+      "SETTLED": "已结算"
+    },
+    "empty": "还没有佣金",
+    "more": "加载更多",
+    "wd": {
+      "title": "提佣",
+      "hint": "提到你的 crm 钱包（主钱包）；要提现再走出金，要交易再划转到 MT5。每一笔都要财务审核，一般 1 个工作日内。",
+      "placeholder": "最多 {{available}}",
+      "max": "最多 {{available}} USD；审核中的单不影响再提，可提的是剩下的余额。",
+      "submit": "确认提佣",
+      "submitted": "已提交 {{amount}} USD，已从佣金钱包冻结，等财务审核",
+      "cancel": "撤回",
+      "cancelled": "已撤回，金额回到可提",
+      "processing": "财务已在处理",
+      "frozen": "你的佣金已被冻结，暂不能提佣，请联系客服。",
+      "empty": "还没有提佣记录",
+      "colTime": "申请时间（UTC）",
+      "colAmount": "金额 USD",
+      "colTo": "到",
+      "colStatus": "状态",
+      "toMain": "我的钱包",
+      "st": {
+        "PENDING": "审核中",
+        "DONE": "已到账",
+        "REJECTED": "未通过",
+        "WITHDRAWN": "已撤回"
+      },
+      "err": {
+        "COMMISSION_OVER_AVAILABLE": "超过可提余额，最多可提 {{available}} USD",
+        "COMMISSION_FROZEN": "你的佣金已被冻结，暂不能提佣，请联系客服",
+        "NOT_WITHDRAWABLE": "财务已在处理，不能撤回",
+        "AMOUNT_INVALID": "金额要大于 0、最多两位小数",
+        "REQUEST_ID_USED": "这次提交和上一次不一致，请刷新页面后重新提交"
+      }
+    }
   },
   "common": {
     "retry": "重试"
@@ -483,10 +542,64 @@
     "status": {
       "PENDING": "待审批",
       "PAYING": "付款处理中",
-      "PAYOUT_UNKNOWN": "结果不明",
+      "PAYOUT_UNKNOWN": "付款处理中",
       "DONE": "已完成",
-      "FAILED": "已驳回"
+      "FAILED": "已驳回",
+      "WAIT_PAYMENT": "付款处理中",
+      "REFUNDED": "已退回钱包",
+      "WITHDRAWN": "已撤回",
+      "REJECTED": "已拒绝"
     },
     "unknown": "出金结果不明，请勿重复提交，稍后查看。"
+  },
+  "ibPortal": {
+    "notIb": "这个页面只对 IB 开放。",
+    "clientsTitle": "名下客户",
+    "clientsSub": "按交易账号列，返佣看每个账号的上级。",
+    "clientsEmpty": "还没有客户。客户用你的推广链接注册后出现在这里。",
+    "clientsNote": "新开的账号自动跟客户当时的上级；运营单独改过的账号标\"单独挂到你名下\"。",
+    "stats": "交易账号 {{accounts}} · 直属 {{direct}} · 经下级 {{viaSub}}",
+    "account": "交易账号",
+    "noAccount": "还没有账号",
+    "client": "客户",
+    "email": "邮箱",
+    "kyc": "认证",
+    "kycs": {
+      "VERIFIED": "已认证",
+      "NOT_VERIFIED": "未认证"
+    },
+    "type": "账号类型",
+    "source": "来源",
+    "sources": {
+      "DIRECT": "直属",
+      "MOVED": "单独挂到你名下",
+      "SUB": "经 {{via}}"
+    },
+    "openedAt": "开户时间",
+    "ratesTitle": "我每手拿多少",
+    "ratesSub": "只显示你自己每手拿多少（USD），不显示上级、下级拿多少。",
+    "version": "{{plan}} · 链路额度 v{{v}} · {{from}} 起生效（服务器时间）",
+    "product": "产品",
+    "direct": "直属客户",
+    "via": "经 {{via}} 的客户",
+    "notSet": "未配置，成交记 0",
+    "ratesEmpty": "还没有配置每手拿多少"
+  },
+  "invite": {
+    "title": "邀请下级 IB",
+    "note": "把下面的链接发给想成为你下级 IB 的人。对方用这个链接注册后会自动生成 IB 申请，由运营审核；通过后对方成为你的下级 IB。",
+    "link": "邀请链接",
+    "copy": "复制",
+    "copied": "已复制",
+    "records": "邀请记录",
+    "invitee": "被邀请人",
+    "registeredAt": "注册时间",
+    "status": "状态",
+    "empty": "还没有人用你的邀请链接注册",
+    "statuses": {
+      "PENDING": "待审核",
+      "APPROVED": "已成为下级 IB",
+      "REJECTED": "未通过"
+    }
   }
 }

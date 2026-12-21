@@ -43,7 +43,8 @@ class DataScopeEndpointsTest {
    * 但它列的是什么人的东西照样要说明数据范围。路径 → 为什么算列表。名单里的路径要有对应的接口（规则 5）。
    */
   static final java.util.Map<String, String> WRAPPED = java.util.Map.of(
-      "/api/admin/home/todos", "首页待办：items 是一串待办（审批单张数、员工、提醒邮箱），包在对象里带 now");
+      "/api/admin/home/todos", "首页待办：items 是一串待办（审批单张数、员工、提醒邮箱），包在对象里带 now",
+      "/api/admin/perf/board", "业绩看板（B5-9）：rows 是每个销售一行，包在对象里带合计和服务器日");
 
   static final String MISSING = "规则 1：后台列表接口要标 @DataScoped 或 @NoDataScope(\"理由\")";
   static final String BLANK = "规则 2：@NoDataScope 要写不按数据范围的理由，不能是空白";
@@ -102,7 +103,7 @@ class DataScopeEndpointsTest {
     List<String> lists = new ArrayList<>();
     for (Endpoint e : PagingEndpointsTest.endpoints(classes)) if (isAdminList(e, PagingEndpointsTest.EXEMPT, notList, WRAPPED.keySet())) lists.add(e.path());
     assertThat(lists).as("扫到的后台列表接口（包名没写错、老列表、用 Map 包着的列表也算进来）")
-        .containsExactlyInAnyOrder("/api/admin/audit", "/api/admin/notices", "/api/admin/staff", "/api/admin/roles", "/api/admin/approvals", "/api/admin/home/todos",
+        .containsExactlyInAnyOrder("/api/admin/audit", "/api/admin/notices", "/api/admin/staff", "/api/admin/teams", "/api/admin/roles", "/api/admin/approvals", "/api/admin/home/todos",
             // B2-2～B2-8（外包第 2 版）：客户、IB 推广与归属、MT5 账号类型 / 同步 / 开户 / 改杠杆的后台列表，共 14 个（第 2 轮：去掉推广码列表、加账号类型）
             "/api/admin/customers", "/api/admin/customers/tags",
             "/api/admin/ib/accounts", "/api/admin/ib/default-parent",
@@ -125,7 +126,24 @@ class DataScopeEndpointsTest {
             // 外包实现之前这条接口不存在、这里是红的，放在不合并的登记分支 claude/dev-crm-b4-3-register-red，外包 merge 进自己的分支
             "/api/admin/funds/adjustments",
             // 第 4 批 B4-3 同批实现的入金回调待财务列表（登记分支补登；ZJ-03，@DataScoped）
-            "/api/admin/funds/deposit-exceptions");
+            "/api/admin/funds/deposit-exceptions",
+            // 第 5 批 B5-1 派工前我方登记（2026-12-20，路径照第 5 批任务书（三）B5-1"接口写死"）：返佣方案列表、使用这个方案的 IB 链（分页、按 IB 搜）。
+            // 外包实现之前这两条接口不存在、这里是红的，放在不合并的登记分支 claude/dev-crm-b5-1-register，外包 merge 进自己的分支
+            "/api/admin/rebate/plans", "/api/admin/rebate/plans/{planId}/chains",
+            // 第 5 批 B5-2（我方做，路径照第 5 批任务书（三）B5-2"接口写死"）：佣金明细
+            "/api/admin/commission/items",
+            // 第 5 批 B5-3（我方做，路径照第 5 批任务书（四）B5-3"接口写死"）：日结单
+            "/api/admin/commission/settlements",
+            // 第 5 批 B5-4（我方做，路径照第 5 批任务书（四）B5-4"接口写死"）：提佣单
+            "/api/admin/commission/withdrawals",
+            // 第 5 批 B5-5（我方做，路径照第 5 批任务书（五）B5-5"接口写死"）：跳过·数据不完整的成交
+            "/api/admin/commission/skipped-deals",
+            // 第 5 批 B5-6（我方做，路径照第 5 批任务书（五）B5-6"接口写死"）：IB 申请列表（SP-08，@NoDataScope）
+            "/api/admin/ib/applications",
+            // 第 5 批 B5-7（我方做，路径照第 5 批任务书（六）B5-7"接口写死"）：IB 列表、下级 IB、名下客户、换上级单（IB-01，@NoDataScope）
+            "/api/admin/ib/list", "/api/admin/ib/move-orders", "/api/admin/ib/{customerNo}/sub-ibs", "/api/admin/ib/{customerNo}/customers",
+            // 第 5 批 B5-9（我方做）：业绩看板（XS-01，@DataScoped；用 Map 包着的列表，登在 WRAPPED）
+            "/api/admin/perf/board");
   }
 
   @Test
@@ -158,7 +176,7 @@ class DataScopeEndpointsTest {
     assertThat(problems(fixtures(), Set.of(), Set.of(), notList, Set.of())).as("不在名单里：NOT_LIST 照旧不算列表").noneMatch(s -> s.startsWith("/api/admin/ds-wrapped"));
     List<String> stale = problems(fixtures(), Set.of(), Set.of(), notList, Set.of("/api/admin/ds-wrapped", "/api/admin/no-such"));
     assertThat(stale).filteredOn(s -> s.startsWith("/api/admin/no-such：")).singleElement().asString().endsWith(WRAPPED_STALE);
-    assertThat(WRAPPED).as("正式名单：首页待办").containsOnlyKeys("/api/admin/home/todos");
+    assertThat(WRAPPED).as("正式名单：首页待办、业绩看板（B5-9）").containsOnlyKeys("/api/admin/home/todos", "/api/admin/perf/board");
   }
 
   @Test

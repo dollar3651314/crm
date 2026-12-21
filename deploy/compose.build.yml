@@ -11,5 +11,12 @@ services:
     build: ../mt-gateway
   crm-app:
     build: ../crm-app
+    # 拉成交、算佣的定时任务（B5-2）在 e2e 整套里真跑、跑得勤一点：每 15 秒一轮，e2e/tests/commission.spec.ts 等它真跑一轮。
+    # 它调的 deal/get_batch 是模拟器推断实现：定时任务发起的调用带 X-Crm-Origin: job（crm-app CallOrigin → 网关 → 模拟器），
+    # 模拟器单独计数、不算到正在跑的用例头上，e2e 收尾写进 reports/job-inferred-hits-e2e.txt，覆盖检查单列一栏照样显示（#94 审查第 1 条）。
+    # 服务器不用这份文件，照常每 5 分钟一轮
+    environment:
+      CRM_REBATE_CALC_MS: "15000"
+      CRM_REBATE_CALC_INITIAL_DELAY_MS: "15000"
   web:
     build: ../web

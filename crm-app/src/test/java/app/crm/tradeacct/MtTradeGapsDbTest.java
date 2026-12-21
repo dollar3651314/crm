@@ -91,7 +91,7 @@ class MtTradeGapsDbTest {
     String mine = "SELECT id FROM customer WHERE email_lc LIKE 'gap%@example.test'";
     jdbc.update("DELETE FROM mt_leverage_order WHERE customer_id IN (" + mine + ")");
     jdbc.update("DELETE FROM approval WHERE type='MT_LEV' AND initiator_type='CUSTOMER' AND initiator_id IN (" + mine + ")");
-    jdbc.update("DELETE FROM ib_account_owner WHERE login IN (SELECT login FROM mt_account WHERE customer_id IN (" + mine + "))");
+    jdbc.update("DELETE FROM account_attr_log WHERE login IN (SELECT login FROM mt_account WHERE customer_id IN (" + mine + "))");
     jdbc.update("UPDATE mt_login_pool SET status='FREE', reserved_at=NULL, sent_at=NULL, used_at=NULL, void_reason=NULL, opened_order_id=NULL"
         + " WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id IN (" + mine + "))");
     jdbc.update("DELETE FROM mt_change WHERE login IN (SELECT login FROM mt_open_order WHERE customer_id IN (" + mine + "))");
@@ -102,7 +102,8 @@ class MtTradeGapsDbTest {
     jdbc.update("DELETE FROM customer_notice WHERE customer_id IN (" + mine + ")");
     jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE email_lc LIKE 'gap%@example.test'");
     jdbc.update("DELETE FROM ib_node WHERE customer_id IN (" + mine + ")");
-    jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'gap%@example.test'");
+    // B5-9：开过户的客户有"首个真实账号"业绩事件（perf_event 只增、带外键），删不掉，留着（邮箱每次不同）
+    jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'gap%@example.test' AND id NOT IN (SELECT customer_id FROM perf_event)");
   }
 
   private List<Map<String, Object>> notices(long cid) {
@@ -225,7 +226,7 @@ class MtTradeGapsDbTest {
     open.manual(a.orderId(), "DONE");
     open.manual(b.orderId(), "REFUSED");
     assertThat(jdbc.queryForObject("SELECT customer_id FROM mt_account WHERE login=?", Long.class, a.login())).isEqualTo(customerId);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=? AND effective_to IS NULL", Long.class, a.login())).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=? AND effective_to_mt5_utc IS NULL", Long.class, a.login())).isEqualTo(1);
     assertThat(notices(customerId)).extracting(m -> m.get("title_zh")).containsExactly("开户处理中", "开户处理中", "MT5 账号已开通", "开户未成功");
     assertThat((String) notices(customerId).get(3).get("body_zh")).contains("客服核对后");
     assertThat(GW.params("user/add")).as("不重发").hasSize(2);

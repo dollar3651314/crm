@@ -69,6 +69,20 @@ class CapabilityTest {
   }
 
   @Test
+  void 后台任务来源的推断调用单独计数_不算进用例的计数() throws Exception {
+    long before = c.simGet("/sim/inferred-hits").path("answer").path("count").asLong();
+    long jobBefore = c.simGet("/sim/inferred-hits").path("answer").path("job").path("deal/get_batch").asLong(0);
+    var r = c.raw("/api/deal/get_batch?group=*&from=0&to=9999999999", MarkerFilter.ORIGIN_HEADER, MarkerFilter.JOB_ORIGIN);
+    assertThat(r.headers().firstValue(MarkerFilter.INFERRED_HEADER)).as("响应头照样带推断标记").hasValue("1");
+    var hits = c.simGet("/sim/inferred-hits").path("answer");
+    assertThat(hits.path("count").asLong()).as("不算到用例头上").isEqualTo(before);
+    assertThat(hits.path("job").path("deal/get_batch").asLong()).isEqualTo(jobBefore + 1);
+    // 别的值不认：照样算用例的
+    c.raw("/api/deal/get_batch?group=*&from=0&to=9999999999", MarkerFilter.ORIGIN_HEADER, "test");
+    assertThat(c.simGet("/sim/inferred-hits").path("answer").path("count").asLong()).isEqualTo(before + 1);
+  }
+
+  @Test
   void 组和品种按序号取全_登录号按掩码_批量取账号和余额() throws Exception {
     long a = add("real\\standard");
     long b = add("real\\ecn");

@@ -57,7 +57,7 @@ public class PortalWithdrawalsController {
   @GetMapping
   public Map<String, Object> list() {
     long customerId = PortalCustomerId.current();
-    List<Map<String, Object>> items = service.repo().history(customerId, 50).stream().map(PortalWithdrawalsController::portalRow).toList();
+    List<Map<String, Object>> items = service.repo().history(customerId, 50).stream().map(this::portalRow).toList();
     return Map.of("items", items);
   }
 
@@ -81,15 +81,13 @@ public class PortalWithdrawalsController {
     return portalRow(service.repo().byId(with.id()));
   }
 
-  /** 客户撤回：只有待审、未领取时能撤；已领取由审批中心回 409（R-05-09）。 */
+  /** 客户撤回：审批阶段照旧走审批中心，待付款挂起中走 B4-6（R-05-09 / R-05-10）。 */
   @PostMapping("/{requestId}/cancel")
   public Map<String, Object> cancel(@PathVariable String requestId, HttpServletRequest req) {
     long customerId = PortalCustomerId.current();
     WithdrawalRepo.Row row = service.repo().byRequest(customerId, requestId);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "没有这笔出金");
-    Customers.Customer c = customers.get(customerId);
-    tx.executeWithoutResult(s -> approvals.withdrawByCustomer(WithdrawalApprovalHandler.TYPE, String.valueOf(row.id()), customerId,
-        new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, c.name()), ClientIp.of(req)));
+    service.withdrawByCustomer(customerId, row.id(), ClientIp.of(req));
     return portalRow(service.repo().byId(row.id()));
   }
 
@@ -117,11 +115,13 @@ public class PortalWithdrawalsController {
     }
   }
 
-  private static Map<String, Object> portalRow(WithdrawalRepo.Row r) {
+  private Map<String, Object> portalRow(WithdrawalRepo.Row r) {
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("requestId", r.requestId());
     m.put("status", r.status());
     m.put("statusText", statusText(r.status()));
+    m.put("cancellable", "PENDING".equals(r.status())
+        || ("WAIT_PAYMENT".equals(r.status()) && !service.activeReasons(r.id()).isEmpty()));
     if ("PAYOUT_UNKNOWN".equals(r.status())) {
       m.put("statusHint", "出金结果不明，请勿重复提交，稍后查看");
     }
@@ -139,10 +139,11 @@ public class PortalWithdrawalsController {
   private static String statusText(String status) {
     return switch (status == null ? "" : status) {
       case "PENDING" -> "待审批";
-      case "PAYING" -> "付款处理中";
-      case "PAYOUT_UNKNOWN" -> "结果不明";
+      case "PAYING", "WAIT_PAYMENT", "PAYOUT_UNKNOWN" -> "付款处理中";
+      case "REFUNDED" -> "已退回钱包";
       case "DONE" -> "已完成";
-      case "FAILED" -> "已驳回";
+      case "FAILED", "REJECTED" -> "已拒绝";
+      case "WITHDRAWN" -> "已撤回";
       default -> "处理中";
     };
   }

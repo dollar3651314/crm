@@ -9,6 +9,8 @@ import app.crm.common.time.ClockConfig;
 import app.crm.common.web.DataScope;
 import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
+import app.crm.funds.api.WithdrawalSuspendOps;
+import app.crm.rebate.api.CommissionFreezeOps;
 import app.crm.risk.api.Restrictions;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -20,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -44,15 +47,19 @@ public class RiskRestrictionService implements Restrictions {
   private final JdbcTemplate jdbc;
   private final Customers customers;
   private final ApprovalCenter approvals;
+  private final WithdrawalSuspendOps suspends;
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final CommissionFreezeOps freeze;
 
-  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals, Audit audit, Clock clock,
-      PlatformTransactionManager txm) {
+  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
+      @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze) {
+    this.freeze = freeze;
     this.jdbc = jdbc;
     this.customers = customers;
     this.approvals = approvals;
+    this.suspends = suspends;
     this.audit = audit;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -65,12 +72,27 @@ public class RiskRestrictionService implements Restrictions {
     return n != null && n > 0;
   }
 
+  @Override
+  public boolean activeLocked(long customerId, String type) {
+    if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("activeLocked 要在调用方事务里调（先锁客户行）");
+    }
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r",
+        Integer.class, customerId, type);
+    return n != null && n > 0;
+  }
+
   /** 后台风控·客户限制列表（分页、数据范围按客户当前销售；路径写死 /api/admin/risk/restrictions）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
     Paging p = Paging.of(size, after);
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
     List<Object> args = new ArrayList<>(scope.args());
+    // B5-8：没有 FK-02、只有 FY-06（冻结 / 解冻佣金）的只看冻结佣金
+    if (!ctx.has("FK-02")) {
+      where.append(" AND r.type=?");
+      args.add(Restrictions.COMMISSION_FREEZE);
+    }
     if (status != null && !status.isBlank()) {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!"ACTIVE".equals(s) && !"RELEASED".equals(s)) throw new BizException(400, "STATUS_INVALID", "状态只能是 ACTIVE / RELEASED");
@@ -101,7 +123,10 @@ public class RiskRestrictionService implements Restrictions {
   public Map<String, Object> add(AdminContext ctx, String customerNo, String type, String reason, boolean confirm) {
     if (!confirm) throw new BizException(400, "CONFIRM_REQUIRED", "请二次确认");
     String t = type == null ? "" : type.strip().toUpperCase(Locale.ROOT);
-    if (!Restrictions.WITHDRAWAL.equals(t)) throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "本批只做限制出金");
+    if (!Restrictions.WITHDRAWAL.equals(t) && !Restrictions.COMMISSION_FREEZE.equals(t)) {
+      throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "只能加限制出金、冻结佣金");
+    }
+    requirePerm(ctx, t, api(t, false), null);
     String why = checkReason(reason, "加限制原因必填");
     String no = customerNo == null ? "" : customerNo.strip();
     if (no.isEmpty()) throw new BizException(400, "CUSTOMER_NO_REQUIRED", "请填客户号");
@@ -109,95 +134,147 @@ public class RiskRestrictionService implements Restrictions {
     long customerId = ((Number) customer.get("id")).longValue();
     String customerNoValue = (String) customer.get("customer_no");
     String customerName = (String) customer.get("name");
+    // 冻结佣金只对 IB（R-17-01）
+    if (Restrictions.COMMISSION_FREEZE.equals(t) && !freeze.isIb(customerId)) throw new BizException(409, "NOT_IB", "这位客户不是 IB，不能冻结佣金");
 
-    long id = tx.execute(s -> {
-      // 先锁客户行：同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前（Q1 A）
-      lockCustomer(customerId);
-      Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
-          Integer.class, customerId, t);
-      if (active != null && active > 0) throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
-      LocalDateTime now = ClockConfig.utc(clock);
+    long id = Restrictions.COMMISSION_FREEZE.equals(t) ? tx.execute(s -> {
+      // B5-8：冻结佣金挂的是这位 IB 待审的提佣单（R-11-16），出金照常；两种限制分两个事务入口，锁顺序各走各的
+      long newId = insertLocked(ctx, customerId, t, why);
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
-      long newId;
-      KeyHolder keys = new GeneratedKeyHolder();
-      try {
-        jdbc.update(con -> {
-          PreparedStatement ps = con.prepareStatement("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_id,"
-              + " added_by_name, added_at_utc, created_at, updated_at) VALUES (?,?,'ACTIVE',?,'STAFF',?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS);
-          ps.setLong(1, customerId);
-          ps.setString(2, t);
-          ps.setString(3, why);
-          ps.setLong(4, ctx.staffId());
-          ps.setString(5, ctx.name());
-          ps.setObject(6, now);
-          ps.setObject(7, now);
-          ps.setObject(8, now);
-          return ps;
-        }, keys);
-      } catch (DuplicateKeyException e) {
-        throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
-      }
-      newId = keys.getKey().longValue();
-
-      List<Long> approvalIds = jdbc.queryForList("SELECT a.id FROM approval a JOIN fund_tx f ON f.id = CAST(a.ref_id AS UNSIGNED)"
-          + " WHERE a.type='WITHDRAW' AND f.customer_id=? AND f.status='PENDING'"
-          + " AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
-      List<String> pairs = new ArrayList<>();
-      // 用 forEach 而不是 for：LockOrder 的静态分析会把 for 的循环体当成顺序执行两遍，
-      // 把第二遍的"钱包 / 出金单 / 审批单 / 客户行"误报成排在第一次挂起之后；这里一次事务里仍是逐张挂起。
-      approvalIds.forEach(approvalId -> {
-        try {
-          long suspendId = approvals.suspendRestriction(approvalId, approvalReason(why), actor, ctx.ip());
-          pairs.add(approvalId + ":" + suspendId);
-        } catch (BizException e) {
-          // 读到之后、挂起之前刚被通过 / 驳回 / 撤回：这张单已经不在审批阶段，照常往前走（R-17-02 只挂在审的）
-          if (!"FINISHED".equals(e.code()) && !"WITHDRAWN".equals(e.code())) throw e;
-        }
-      });
-      if (!pairs.isEmpty()) {
-        jdbc.update("UPDATE restriction SET suspended_pairs=?, updated_at=? WHERE id=? AND status='ACTIVE'",
-            String.join(",", pairs), now, newId);
-      }
+      int suspendedCount = freeze.suspendForFreeze(customerId, why, actor);
       audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,
-          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", pairs.size(), "customerName",
+          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", suspendedCount, "customerName",
+              customerName == null ? "" : customerName), null, ctx.ip(), why, true));
+      return newId;
+    }) : tx.execute(s -> {
+      long newId = insertLocked(ctx, customerId, t, why);
+      Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+
+      // 存量口径：先按客户读一遍待审出金的审批单号（PlainReadBaseline 规则 9 的存量条目），再统一挂起；
+      // 这里读到的单号只用于和旧行为保持一致，实际加锁仍由 addForCustomer 按钱包 → 出金单 → 审批单完成。
+      jdbc.queryForList("SELECT a.id FROM approval a WHERE a.type='WITHDRAW' AND a.initiator_type='CUSTOMER'"
+          + " AND a.initiator_id=? AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
+      // B4-6：审批阶段 + 待付款挂起都走 WithdrawalSuspendOps（先锁钱包，再出金单 / 审批单 / 原因行）。
+      int suspendedCount = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RISK, actor);
+      audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,
+          Map.of("status", "ACTIVE", "customerNo", customerNoValue, "type", t, "suspendedCount", suspendedCount, "customerName",
               customerName == null ? "" : customerName), null, ctx.ip(), why, true));
       return newId;
     });
     return byId(id);
   }
 
+  /** 解除冻结佣金（B5-8）：锁钱包 → 已冻结的日结单逐张入账 → 提佣单撤挂起（回待领取，要重新领取）。和解除限制出金分开两个事务入口，锁顺序各走各的 */
+  private void releaseCommission(AdminContext ctx, long id, Row peek, String why, List<String> txNos) {
+    tx.executeWithoutResult(s -> {
+      Audit.Actor actor = releaseLocked(ctx, id, peek, why);
+      CommissionFreezeOps.Released r = freeze.releaseFreeze(peek.customerId(), txNos, actor);
+      customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
+          "你的佣金已解冻" + (r.amount().signum() > 0 ? "，冻结期间的佣金 " + r.amount().toPlainString() + " USD 已入佣金钱包" : "") + "，可以继续申请提佣。",
+          "Your commission has been unfrozen" + (r.amount().signum() > 0 ? "; " + r.amount().toPlainString() + " USD from the frozen period has been credited to your"
+              + " commission wallet" : "") + ". You can request commission withdrawals again.");
+    });
+  }
+
+  /** 解除限制出金（B4-6） */
+  private void releaseWithdrawal(AdminContext ctx, long id, Row peek, String why) {
+    tx.executeWithoutResult(s -> {
+      Audit.Actor actor = releaseLocked(ctx, id, peek, why);
+      // B4-6：按代码撤审批阶段 + 待付款两张表的原因；旧的 suspended_pairs 只作历史记录。
+      suspends.removeForCustomer(peek.customerId(), WithdrawalSuspendOps.RISK, actor);
+      customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
+          "你的出金限制已解除，可以继续提交出金申请。", "Your withdrawal restriction has been lifted. You can submit withdrawal requests again.");
+    });
+  }
+
+  /** 解除的共同部分（在调用方事务里）：先锁客户行，再改 restriction（"客户限制"层，排在客户行之后；只写不加锁读），记审计；返回操作人 */
+  private Audit.Actor releaseLocked(AdminContext ctx, long id, Row peek, String why) {
+    lockCustomer(peek.customerId());
+    LocalDateTime now = ClockConfig.utc(clock);
+    Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+    int changed = jdbc.update("UPDATE restriction SET status='RELEASED', released_by_type='STAFF', released_by_id=?, released_by_name=?,"
+        + " released_at_utc=?, release_reason=?, updated_at=? WHERE id=? AND status='ACTIVE'",
+        ctx.staffId(), ctx.name(), now, why, now, id);
+    if (changed != 1) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
+    audit.write(new Entry(actor, "风控", "restriction", String.valueOf(id), "解除限制", Map.of("status", "ACTIVE"),
+        Map.of("status", "RELEASED", "customerNo", peek.customerNo(), "type", peek.type()), null, ctx.ip(), why, true));
+    return actor;
+  }
+
+  /** 加限制的共同部分（在调用方事务里）：先锁客户行（同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前，Q1 A），查重，插一行，返回编号 */
+  private long insertLocked(AdminContext ctx, long customerId, String t, String why) {
+    // 先锁客户行：同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前（Q1 A）
+    lockCustomer(customerId);
+    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
+        Integer.class, customerId, t);
+    if (active != null && active > 0) throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
+    LocalDateTime now = ClockConfig.utc(clock);
+    KeyHolder keys = new GeneratedKeyHolder();
+    try {
+      jdbc.update(con -> {
+        PreparedStatement ps = con.prepareStatement("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_id,"
+            + " added_by_name, added_at_utc, created_at, updated_at) VALUES (?,?,'ACTIVE',?,'STAFF',?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS);
+        ps.setLong(1, customerId);
+        ps.setString(2, t);
+        ps.setString(3, why);
+        ps.setLong(4, ctx.staffId());
+        ps.setString(5, ctx.name());
+        ps.setObject(6, now);
+        ps.setObject(7, now);
+        ps.setObject(8, now);
+        return ps;
+      }, keys);
+    } catch (DuplicateKeyException e) {
+      throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
+    }
+    return keys.getKey().longValue();
+  }
+
   /** 解除限制：原因必填；挂起的单回待领取（要重新领取），客户收站内信「已恢复」，冻结金额不动。 */
-  public Map<String, Object> release(AdminContext ctx, long id, String reason, boolean confirm) {
+  /**
+   * 解除（B5-8：按种类拆了路径，{@code routeType} 是调用的路径对应的种类）。权限按这条限制的种类卡（不够 → 403 + 审计"越权访问"），
+   * 种类和路径不符 → 409 {@code RESTRICTION_TYPE_MISMATCH}。
+   */
+  public Map<String, Object> release(AdminContext ctx, long id, String routeType, String reason, boolean confirm) {
     if (!confirm) throw new BizException(400, "CONFIRM_REQUIRED", "请二次确认");
     String why = checkReason(reason, "解除原因必填");
     Row peek = byIdRow(id);
     if (peek == null) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
     if (!"ACTIVE".equals(peek.status())) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
     visibleCustomer(ctx, peek.customerId());
+    requirePerm(ctx, peek.type(), api(routeType, true), id);
+    if (!peek.type().equals(routeType)) {
+      throw new BizException(409, "RESTRICTION_TYPE_MISMATCH", Restrictions.COMMISSION_FREEZE.equals(peek.type())
+          ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
+    }
+    boolean commission = Restrictions.COMMISSION_FREEZE.equals(peek.type());
+    // 冻结期间的日结单解冻时一次入账、每张一条"佣金入账"资金单（R-17-05）：单号在事务外先取好
+    List<String> txNos = commission ? freeze.reserveTxNos(peek.customerId()) : List.of();
 
-    tx.executeWithoutResult(s -> {
-      // 先锁客户行，再改 restriction、撤挂起（restriction 不在临时锁顺序名单里，不直接 FOR UPDATE）
-      lockCustomer(peek.customerId());
-      LocalDateTime now = ClockConfig.utc(clock);
-      Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
-      int changed = jdbc.update("UPDATE restriction SET status='RELEASED', released_by_type='STAFF', released_by_id=?, released_by_name=?,"
-          + " released_at_utc=?, release_reason=?, updated_at=? WHERE id=? AND status='ACTIVE'",
-          ctx.staffId(), ctx.name(), now, why, now, id);
-      if (changed != 1) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
-      for (Pair pair : pairs(peek.suspendedPairs())) {
-        try {
-          approvals.unsuspendRestriction(pair.approvalId(), pair.suspendId(), actor, ctx.ip());
-        } catch (BizException e) {
-          // 挂起期间客户撤回：审批中心撤回时已经把所有挂起原因移除了，这里只剩一个找不到
-          if (!"SUSPEND_NOT_FOUND".equals(e.code())) throw e;
-        }
-      }
-      customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
-          "你的出金限制已解除，可以继续提交出金申请。", "Your withdrawal restriction has been lifted. You can submit withdrawal requests again.");
-      audit.write(new Entry(actor, "风控", "restriction", String.valueOf(id), "解除限制", Map.of("status", "ACTIVE"),
-          Map.of("status", "RELEASED", "customerNo", peek.customerNo(), "type", peek.type()), null, ctx.ip(), why, true));
-    });
+    if (commission) releaseCommission(ctx, id, peek, why, txNos);
+    else releaseWithdrawal(ctx, id, peek, why);
     return byId(id);
+  }
+
+  /** 越权访问审计的类别：和权限点被拒（AdminInterceptor）同一个 */
+  static final String DENIED_CATEGORY = "账号与权限";
+
+  /** 按种类拆开的写接口路径（B5-8，B171：写接口一个路径只标一个权限点） */
+  static String api(String type, boolean release) {
+    String base = Restrictions.COMMISSION_FREEZE.equals(type) ? "/api/admin/risk/commission-freezes" : "/api/admin/risk/restrictions";
+    return "POST " + base + (release ? "/{id}/release" : "");
+  }
+
+  /**
+   * 限制出金要 FK-01，冻结佣金要 FY-06（AC-17-54）。接口上已按路径只标一个权限点，这里按这条限制的种类再卡一次（解除时路径和行的种类可能不符）；
+   * 不够 → 和拦截器一样单独事务记一条审计"越权访问"（不随业务回滚），再 403。在任何写之前调。
+   */
+  private void requirePerm(AdminContext ctx, String type, String api, Long objectId) {
+    String need = Restrictions.COMMISSION_FREEZE.equals(type) ? "FY-06" : "FK-01";
+    if (ctx.has(need)) return;
+    audit.writeAlone(new Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), DENIED_CATEGORY, null, objectId == null ? null : String.valueOf(objectId),
+        "越权访问", null, null, Map.of("api", api, "perm", need), ctx.ip(), null, false));
+    throw new BizException(403, "FORBIDDEN", "没有权限", Map.<String, Object>of("perm", need));
   }
 
   /** 锁客户行（客户层；LockOrder 认的是具体 SQL，不认 Customers 接口方法，所以这里直接写。表只读，写仍归 customer 模块）。 */
@@ -207,7 +284,7 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Map<String, Object>> rows = jdbc.query("SELECT c.id, c.customer_no, c.name FROM customer c WHERE c.customer_no=? AND " + scope.sql(),
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -221,7 +298,7 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   private void visibleCustomer(AdminContext ctx, long customerId) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE c.id=? AND " + scope.sql(), Integer.class,
         append(scope.args(), customerId));
     if (n == null || n == 0) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");

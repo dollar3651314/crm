@@ -94,6 +94,21 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
+  @DisplayName("B4-5 当天累计：已退回钱包的不占额度，退回后再提 6,000 能提交")
+  void refundedDoesNotCountTowardDailyLimit() {
+    setParam("withdraw.rate-per-minute", "10");
+    long c = customer("200000.00");
+    WithdrawalPayoutOps.View first = ops.submit(c, "TRC20", TRON_ADDRESS, m("50000.00"), rid());
+    WithdrawalPayoutOps.View second = ops.submit(c, "TRC20", TRON_ADDRESS, m("45000.00"), rid());
+    assertThat(first.amount()).isEqualByComparingTo("50000.00");
+    assertThat(second.amount()).isEqualByComparingTo("45000.00");
+
+    // 45,000 那张已退回钱包：当天累计只算 50,000，再提 6,000 不超 100,000。
+    jdbc.update("UPDATE fund_tx SET status='REFUNDED' WHERE id=? AND type='WITHDRAW'", second.id());
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("6000.00"), rid()).amount()).isEqualByComparingTo("6000.00");
+  }
+
+  @Test
   @DisplayName("AC-05-59 已有一张 6,000 在审、可用 4,000：4,000.01 提示可用余额不足，4,000 放行")
   void insufficient() {
     setParam("withdraw.rate-per-minute", "10");

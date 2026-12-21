@@ -325,3 +325,16 @@ test('绕过：新迁移版本小于基准最大版本（V22 合进来后加 V21
   assert.match(checkNewerThanBase(base, new Set([...base, 'V21_1__x.sql'])).join('\n'), /V21_1__x\.sql：新迁移的版本要大于基准上最大的 V22__b\.sql/);
   assert.deepEqual(checkNewerThanBase(base, new Set([...base, 'V23__x.sql'])), []);
 });
+
+test('deal_copy 进了只增名单（Amos 12-21 同意，PR #94）：它的拦改删触发器按只增表放行；别的表（含 ib_account_owner）照拦，触发器体做别的事照拦', () => {
+  ok("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'deal_copy is append-only';");
+  ok("CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';");
+  bad("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON ib_account_owner FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  bad("CREATE TRIGGER t BEFORE DELETE ON deal_calc FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  bad("CREATE TRIGGER deal_copy_no_update AFTER UPDATE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  bad("CREATE TRIGGER deal_copy_no_update BEFORE INSERT ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  bad('CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW SET NEW.login = OLD.login;', /只增的表/);
+  bad('CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_copy FOR EACH ROW DELETE FROM commission_item;', /只增的表/);
+  bad("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW BEGIN SIGNAL SQLSTATE '45000'; END;");
+  bad('DROP TRIGGER deal_copy_no_update;', /DROP/);
+});

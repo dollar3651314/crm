@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
@@ -47,6 +47,12 @@ interface WdRow {
   chain: string;
   address: string;
   payoutNo: string | null;
+  payoutState?: string | null;
+  suspended?: boolean;
+  suspendReasons?: string[] | string | null;
+  payoutMismatch?: boolean;
+  reason?: string | null;
+  unknownAt?: string | null;
   txHash: string | null;
   createdAt: string;
 }
@@ -54,6 +60,7 @@ interface WdRow {
 /** 资金管理 › 出金（B4-1）：列表 + 详情；审批在审批中心做，这里只读。 */
 function Withdrawals({ canView }: { canView: boolean }) {
   const { t } = useTranslation();
+  const me = useMe();
   const [rows, setRows] = useState<WdRow[]>([]);
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
@@ -62,6 +69,10 @@ function Withdrawals({ canView }: { canView: boolean }) {
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [status, setStatus] = useState<string | undefined>();
   const [chain, setChain] = useState<string | undefined>();
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [refundReason, setRefundReason] = useState('');
+  const [manualCheck, setManualCheck] = useState('');
+  const [refunding, setRefunding] = useState(false);
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
@@ -94,6 +105,18 @@ function Withdrawals({ canView }: { canView: boolean }) {
     }
   };
 
+  const doRefund = async () => {
+    if (!detail || !refundReason.trim()) return setError(t('funds.wdRefundReasonRequired'));
+    setRefunding(true); setError('');
+    try {
+      const updated = await api<Record<string, unknown>>(`/api/admin/funds/withdrawals/${detail.id}/refund`, {
+        reason: refundReason.trim(), manualCheckResult: manualCheck.trim() || null,
+      });
+      setDetail(updated); setRefundOpen(false); setRefundReason(''); setManualCheck('');
+      await load();
+    } catch (e) { setError(errorText(t, e)); } finally { setRefunding(false); }
+  };
+
   const mask = (v: string) => (v && v.length > 14 ? `${v.slice(0, 7)}…${v.slice(-6)}` : v || '—');
   const cols = [
     { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
@@ -101,7 +124,12 @@ function Withdrawals({ canView }: { canView: boolean }) {
     { title: t('funds.chain'), dataIndex: 'chain', key: 'chain' },
     { title: t('funds.address'), key: 'address', render: (_: unknown, r: WdRow) => <span title={r.address}>{mask(r.address)}</span> },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
-    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: WdRow) => <Tag>{t(`funds.wdStatus.${r.status}`, { defaultValue: r.status })}</Tag> },
+    { title: t('funds.statusLabel'), key: 'status', render: (_: unknown, r: WdRow) => (
+        <Space size={4} wrap>
+          <Tag>{t(`funds.wdStatus.${r.status}`, { defaultValue: r.status })}</Tag>
+          {r.suspended ? <Tag color="orange">{t('funds.wdSuspended')}</Tag> : null}
+        </Space>
+      ) },
     { title: t('funds.payoutNo'), key: 'payoutNo', render: (_: unknown, r: WdRow) => r.payoutNo ?? '—' },
     { title: t('funds.createdAt'), key: 'createdAt', render: (_: unknown, r: WdRow) => at(r.createdAt) },
     { title: '', key: 'act', render: (_: unknown, r: WdRow) => <Button size="small" type="link" onClick={() => void open(r)}>{t('funds.detail')}</Button> },
@@ -113,7 +141,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
       <h2>{t('funds.withdrawTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
-          options={['PENDING', 'PAYING', 'PAYOUT_UNKNOWN', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
+          options={['PENDING', 'PAYING', 'WAIT_PAYMENT', 'PAYOUT_UNKNOWN', 'REFUNDED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
         <Select allowClear placeholder={t('funds.chain')} value={chain} onChange={setChain} style={{ width: 140 }}
           options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
       </Space>
@@ -124,7 +152,33 @@ function Withdrawals({ canView }: { canView: boolean }) {
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
       </div>
       <Modal open={!!detail} title={t('funds.withdrawDetail')} footer={null} width={720} onCancel={() => setDetail(null)}>
-        {detail && <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>}
+        {detail && (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Space wrap>
+              <Tag>{t(`funds.wdStatus.${String(detail.status)}`, { defaultValue: String(detail.status) })}</Tag>
+              {detail.payoutState ? <Tag>{t(`funds.wdPayoutState.${String(detail.payoutState)}`, { defaultValue: String(detail.payoutState) })}</Tag> : null}
+              {detail.payoutMismatch ? <Tag color="red">{t('funds.wdMismatch')}</Tag> : null}
+              {Array.isArray(detail.suspendReasons) && detail.suspendReasons.length
+                ? <Tag color="orange">{t('funds.wdSuspendedReasons', { reasons: detail.suspendReasons.join(' / ') })}</Tag>
+                : null}
+            </Space>
+            <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
+            {detail.refundable
+              ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
+              : <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>}
+          </Space>
+        )}
+      </Modal>
+      <Modal open={refundOpen} title={t('funds.wdRefund')} okText={t('funds.confirm')} confirmLoading={refunding}
+        onCancel={() => setRefundOpen(false)} onOk={() => void doRefund()} destroyOnHidden>
+        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          {detail?.needManualCheck ? (
+            <Input.TextArea rows={3} placeholder={t('funds.wdManualCheck')} value={manualCheck}
+              onChange={(e) => setManualCheck(e.target.value)} />
+          ) : null}
+          <Input.TextArea rows={3} placeholder={t('funds.wdRefundReason')} value={refundReason}
+            onChange={(e) => setRefundReason(e.target.value)} />
+        </Space>
       </Modal>
     </>
   );
@@ -133,7 +187,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
 
 interface AdjRow {
   id: number; txNo: string; customerNo: string; customerName: string | null; status: string; amount: string;
-  direction: string; source: string; reason: string | null; reconDiffId: number | null;
+  direction: string; source: string; reason: string | null; reconDiffId: number | null; walletKind?: string;
   actualAmount: string | null; debtAmount: string | null; createdAt: string;
 }
 
@@ -151,6 +205,7 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [open, setOpen] = useState(false);
   const [customerNo, setCustomerNo] = useState('');
   const [direction, setDirection] = useState('ADD');
+  const [walletKind, setWalletKind] = useState('MAIN');
   const [amount, setAmount] = useState<number | null>(null);
   const [src, setSrc] = useState('NORMAL');
   const [diffId, setDiffId] = useState<number | null>(null);
@@ -180,10 +235,10 @@ function Adjustments({ canView }: { canView: boolean }) {
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
-        customerNo: customerNo.trim(), direction, amount, source: src,
+        customerNo: customerNo.trim(), walletKind, direction, amount, source: src,
         reconDiffId: src === 'CLAWBACK' ? diffId : null, reason: reason.trim(),
       });
-      setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD');
+      setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD'); setWalletKind('MAIN');
       await load();
     } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
   };
@@ -196,6 +251,7 @@ function Adjustments({ canView }: { canView: boolean }) {
   const cols = [
     { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
     { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: AdjRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
+    { title: t('funds.adjWallet'), key: 'wallet', render: (_: unknown, r: AdjRow) => t(`funds.adjWalletKind.${r.walletKind ?? 'MAIN'}`) },
     { title: t('funds.adjDirection'), key: 'dir', render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
     { title: t('funds.adjSource'), key: 'src', render: (_: unknown, r: AdjRow) => t(`funds.adjSrc.${r.source}`, { defaultValue: r.source }) },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
@@ -224,6 +280,8 @@ function Adjustments({ canView }: { canView: boolean }) {
       <Modal open={open} title={t('funds.adjCreate')} onCancel={() => setOpen(false)} onOk={() => void submit()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Input placeholder={t('funds.adjCustomerNo')} value={customerNo} onChange={(e) => setCustomerNo(e.target.value)} />
+          <Select aria-label={t('funds.adjWallet')} value={walletKind} onChange={setWalletKind} style={{ width: '100%' }}
+            options={['MAIN', 'COMMISSION'].map((v) => ({ value: v, label: t(`funds.adjWalletKind.${v}`) }))} />
           <Select value={direction} onChange={setDirection} style={{ width: '100%' }}
             options={['ADD', 'SUBTRACT'].map((v) => ({ value: v, label: t(`funds.adjDir.${v}`) }))} />
           <InputNumber min={0.01} precision={2} placeholder={t('funds.amount')} value={amount} onChange={setAmount} style={{ width: '100%' }} />

@@ -11,6 +11,7 @@ import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
 import app.crm.common.guard.ProductionGuard;
 import app.crm.common.time.ClockConfig;
+import app.crm.common.time.EffectiveTime;
 import app.crm.common.time.ServerTime;
 import java.time.Clock;
 import java.time.Duration;
@@ -90,10 +91,12 @@ public class ApprovalCenter {
   private final boolean production;
   private final int claimMinutes;
   private final TransactionTemplate tx;
+  private final EffectiveTime effectiveTime;
 
   public ApprovalCenter(ApprovalRepo repo, Audit audit, Clock clock, DocNoAllocator docNo, ApplicationEventPublisher events, List<ApprovalTypeHandler> handlers,
-      Environment env, PlatformTransactionManager txm, @Value("${crm.approval.claim-minutes:30}") int claimMinutes) {
+      Environment env, PlatformTransactionManager txm, @Value("${crm.approval.claim-minutes:30}") int claimMinutes, EffectiveTime effectiveTime) {
     this.repo = repo;
+    this.effectiveTime = effectiveTime;
     this.audit = audit;
     this.clock = clock;
     this.docNo = docNo;
@@ -444,22 +447,45 @@ public class ApprovalCenter {
   /**
    * 通过（R-16-05、R-16-08）：改状态 → 写审批步骤 → 交回原流程（类型处理器）。原流程这一刻的校验不过 → 整个事务回滚，单子留在审核中，
    * 409 HANDLER_REJECTED 带原因。
+   * <p>夏令时结束那一小时（R-16-10、34 的 T-11）：处理器 {@link ApprovalTypeHandler#producesEffectiveTime()} 为 true 的类型，按 MT5 时钟
+   * （{@link EffectiveTime#inDstEndHourNow()}）在这一小时里 → 409 {@link EffectiveTime#DST_END_HOUR}"夏令时切换中，请 09:00 后再批"，
+   * 单子留在审核中、什么都不写（第 5 批派工前接上，Amos 2026-12-20 定 Q2 A）。处理器取生效时刻时 {@link EffectiveTime#forReview()} 再判一次，以那一次为准。
+   * 驳回、撤回、领取照常。
    */
   public void approve(Reviewer r, long id) {
+    approve(r, id, null);
+  }
+
+  /**
+   * 通过，带审批人写的说明（第 5 批 B5-4，R-11-12）：处理器 {@link ApprovalTypeHandler#approveNoteRequired} 说要写而没写 → 409 {@code APPROVE_NOTE_REQUIRED}，
+   * 什么都不改；写了的记进审批步骤和审计的原因。别的类型照旧（说明可空、写了也记）。
+   */
+  public void approve(Reviewer r, long id, String note) {
     requireTx();
     Locked l = forDecision(r, id);
     Approval a = l.a();
+    if (dstLocked(l.k())) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
+    String why = note == null || note.isBlank() ? null : checkReason(note, REASON_MAX);
+    String need = l.k().handler().approveNoteRequired(a, l.subject());
+    if (need != null && why == null) {
+      throw new BizException(409, "APPROVE_NOTE_REQUIRED", "有红色异常：" + need + "，请确认后写明说明再通过", Map.<String, Object>of("why", need));
+    }
     LocalDateTime now = now();
-    if (!repo.finish(id, Approval.APPROVED, r.staffId(), null, now)) throw stateChanged();
-    repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, null, now);
+    if (!repo.finish(id, Approval.APPROVED, r.staffId(), why, now)) throw stateChanged();
+    repo.insertStep(id, r.staffId(), r.name(), Approval.APPROVED, why, now);
     try {
       l.k().handler().onApproved(a, r, l.subject());
     } catch (BizException e) {
       throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
-        Map.of("status", Approval.APPROVED), null, r.ip(), null, false));
+        Map.of("status", Approval.APPROVED), null, r.ip(), why, false));
     events.publishEvent(finished(l.k(), a, Approval.APPROVED, r.staffId(), null));
+  }
+
+  /** 这种类型现在"通过"是不是灰（R-16-10）：会产生生效时刻、而且按 MT5 时钟正在夏令时结束那一小时里 */
+  private boolean dstLocked(Kind k) {
+    return k.handler().producesEffectiveTime() && effectiveTime.inDstEndHourNow();
   }
 
   /** 驳回（R-16-05）：原因必填（调用方已校验字符；这里再判空和长度） */
@@ -583,8 +609,7 @@ public class ApprovalCenter {
   }
 
   /** 风控解除专用：只锁审批单，不锁业务单；挂起原因用非加锁读（审批单行锁已经串行化），去掉 suspendId 对应的那条。 */
-  public int unsuspendRestriction(long id, long suspendId, Actor actor, String ip) {
-    requireTx();
+  public int unsuspendRestriction(long id, long suspendId, Actor actor, String ip) {    requireTx();
     Approval a = repo.lockForUpdate(id);
     if (a == null || !"WITHDRAW".equals(a.type())) throw notFound();
     List<Suspend> active = repo.activeSuspends(id);
@@ -600,6 +625,75 @@ public class ApprovalCenter {
     after.put("left", left);
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "解除挂起", Map.of("status", a.status()), after, null, ip, s.reason(), false));
     return left;
+  }
+
+  /**
+   * B4-6：给出金审批单加一个带代码的挂起原因（风控 / 冲正 / 欠款）。调用方已锁钱包、出金单；这里锁审批单 → 原因行。
+   * 已有同代码未撤原因时返回 false，不重复插。
+   */
+  public boolean addSuspendForWithdrawal(long withdrawalId, String code, String reason, Actor actor) {
+    return addSuspendCoded("WITHDRAW", String.valueOf(withdrawalId), code, reason, actor);
+  }
+
+  /**
+   * 给某种业务单的审批单加一个带代码的挂起原因（B4-6 出金那一套推广到别的类型；第 5 批 B5-8 提佣 CWD 的"风控冻结佣金"用）。
+   * 调用方已按全局锁顺序锁好排在审批单之前的行；这里锁审批单 → 原因行。没有审批单、已撤回 / 已结束、已有同代码未撤原因时返回 false。
+   */
+  public boolean addSuspendCoded(String type, String refId, String code, String reason, Actor actor) {
+    requireTx();
+    Approval a = repo.lockForUpdate(type, refId);
+    if (a == null || Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
+    List<Suspend> active = repo.activeSuspends(a.id());
+    if (active.stream().anyMatch(x -> code.equals(x.code()))) return false;
+    LocalDateTime now = now();
+    if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, null, WHY_SUSPENDED);
+    repo.insertSuspend(a.id(), reason, code, actor.name(), now);
+    if (!Approval.SUSPENDED.equals(a.status()) && !repo.setSuspended(a.id())) throw stateChanged();
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "挂起", Map.of("status", a.status()),
+        Map.of("status", Approval.SUSPENDED, "code", code), null, null, reason, false));
+    return true;
+  }
+
+  /** B4-6：撤一个带代码的审批阶段挂起原因；撤完没有别的原因才回待领取。 */
+  public boolean removeSuspendForWithdrawal(long withdrawalId, String code, Actor actor) {
+    return removeSuspendCoded("WITHDRAW", String.valueOf(withdrawalId), code, actor);
+  }
+
+  /** 撤一个带代码的审批阶段挂起原因（{@link #addSuspendCoded} 的反向）；撤完没有别的原因才回待领取（要重新领取，R-17-05）。 */
+  public boolean removeSuspendCoded(String type, String refId, String code, Actor actor) {
+    requireTx();
+    Approval a = repo.lockForUpdate(type, refId);
+    if (a == null) return false;
+    List<Suspend> active = repo.activeSuspends(a.id());
+    Suspend s = active.stream().filter(x -> code.equals(x.code())).findFirst().orElse(null);
+    if (s == null) return false;
+    LocalDateTime now = now();
+    if (!repo.removeSuspend(s.id(), actor.name(), now)) throw stateChanged();
+    int left = active.size() - 1;
+    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(a.id())) throw stateChanged();
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "解除挂起", Map.of("status", a.status()),
+        Map.of("status", left == 0 ? Approval.PENDING : a.status(), "code", code, "left", left), null, null, s.reason(), false));
+    return true;
+  }
+
+  /** B4-6：一张出金单审批阶段还挂着的代码（不带员工手工挂起的 null）。 */
+  public List<String> activeCodesForWithdrawal(long withdrawalId) {
+    return repo.activeCodes("WITHDRAW", String.valueOf(withdrawalId));
+  }
+
+  private boolean removeOneSuspendLocked(Approval a, Suspend s, int activeCount, Actor actor, String ip) {
+    LocalDateTime now = now();
+    if (!repo.removeSuspend(s.id(), actor.name(), now)) throw stateChanged();
+    int left = activeCount - 1;
+    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(a.id())) throw stateChanged();
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("status", left == 0 ? Approval.PENDING : a.status());
+    after.put("suspendId", s.id());
+    after.put("left", left);
+    if (s.code() != null) after.put("code", s.code());
+    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "解除挂起", Map.of("status", a.status()), after, null,
+        ip, s.reason(), false));
+    return true;
   }
 
   private long suspendLocked(Approval a, String why, Actor actor, String ip) {
@@ -758,6 +852,8 @@ public class ApprovalCenter {
     m.put("claimMinutes", claimMinutes);
     if (a.claimedAt() != null && Boolean.TRUE.equals(m.get("claimedByMe"))) m.put("claimUntil", wall(a.claimedAt().plusMinutes(claimMinutes)));
     m.put("isTest", k.row().testOnly());
+    // R-16-10：会产生生效时刻的类型在夏令时结束那一小时"通过"变灰（后端 approve 同样拒）
+    m.put("dstLocked", dstLocked(k));
     return m;
   }
 }

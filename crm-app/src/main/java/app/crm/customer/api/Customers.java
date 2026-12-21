@@ -20,6 +20,8 @@ public interface Customers {
   String REF_CODE = "PROMO_CODE";
   /** 注册来源：自然流量（没有有效的推广码） */
   String REF_NATURAL = "NATURAL";
+  /** 注册来源：IB 的"邀请下级 IB"链接（第 5 批 B5-6，R-07-05、AC-01-03；同时自动生成 IB 申请单） */
+  String REF_INVITE = "IB_INVITE";
 
   /** 客户的公开视图（不含密码哈希、证件号这类不给别的模块看的东西） */
   record Customer(long id, String no, String email, String name, String countryCode, String status, Long parentIbId, Long salesId, boolean kycLocked,
@@ -78,6 +80,24 @@ public interface Customers {
    * 必须在事务里调，否则抛 {@code IllegalTransactionStateException}；没有这个客户回 404。
    */
   void lockForUpdate(long id);
+
+  /** 锁住时读到的客户行 + 认证过没有（{@code kyc_verified_at} 不空） */
+  record Locked(Customer customer, boolean kycVerified) {}
+
+  /**
+   * 同 {@link #lockForUpdate}，顺带把锁住的这一行返回（第 5 批 B5-6 IB 申请通过：锁客户行后要用最新的认证状态、默认上级，
+   * 不能再普通读，LockOrder 规则 8）。必须在事务里调；没有这个客户回 404。
+   */
+  Locked lockAndRead(long id);
+
+  /** 认证过没有（普通读，页面提示用） */
+  boolean kycVerified(long id);
+
+  /**
+   * 改客户的默认上级（{@code customer.parent_ib_id} 存的是上级 IB 的<b>客户 id</b>，空 = 没有上级；第 5 批 B5-6 IB 申请通过时、
+   * B5-7 换上级时调，任务书 -6 Q7 A）。调用方先锁好客户行。
+   */
+  void setParentIb(long id, Long parentIbCustomerId, LocalDateTime atUtc);
 
   /**
    * 记首次入金（技术方案 5.7"第一次入金：同一事务（先锁客户行）在 {@code ftd_deposit_id} 为空时写它和 {@code ftd_at_utc}"；第 3 批 B3-3 登记）。

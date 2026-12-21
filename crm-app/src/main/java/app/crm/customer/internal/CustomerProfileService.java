@@ -29,7 +29,10 @@ public class CustomerProfileService {
   private final SalesRules sales;
   private final Clock clock;
 
-  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock) {
+  private final app.crm.ib.api.IbLiaisons liaisons;
+
+  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons) {
+    this.liaisons = liaisons;
     this.jdbc = jdbc;
     this.audit = audit;
     this.sales = sales;
@@ -47,7 +50,7 @@ public class CustomerProfileService {
   }
 
   private void checkScope(AdminContext ctx, long customerId) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(customerId);
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id = ?", Integer.class, args.toArray());
@@ -119,7 +122,7 @@ public class CustomerProfileService {
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
     List<Object> args = new ArrayList<>();
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     where.append(" AND ").append(scope.sql());
     args.addAll(scope.args());
     if (q != null && !q.isBlank()) {
@@ -163,13 +166,12 @@ public class CustomerProfileService {
     List<Object> pageArgs = new ArrayList<>(args);
     pageArgs.add(p.size() + 1);
     List<Map<String, Object>> items = jdbc.query(
-        "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.parent_ib_id, c.created_at,"
+        "SELECT c.id, c.customer_no, c.email, c.name, c.country_code, c.status, c.sales_id, c.created_at,"
             + " c.ref_source, c.kyc_verified_at, c.last_login_at, s.name AS sales_name, pc.name AS parent_ib_name, pc.customer_no AS parent_ib_no,"
             + " (SELECT GROUP_CONCAT(t.name ORDER BY t.name) FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = c.id) AS tags,"
             + " (SELECT f.content FROM customer_follow_up f WHERE f.customer_id = c.id ORDER BY f.created_at DESC, f.id DESC LIMIT 1) AS last_fu,"
             + " (SELECT MAX(f.created_at) FROM customer_follow_up f WHERE f.customer_id = c.id) AS last_fu_at"
-            + " FROM customer c LEFT JOIN staff s ON s.id = c.sales_id LEFT JOIN ib_node pn ON pn.id = c.parent_ib_id"
-            + " LEFT JOIN customer pc ON pc.id = pn.customer_id" + where + " ORDER BY c.id DESC LIMIT ?",
+            + " FROM customer c LEFT JOIN staff s ON s.id = c.sales_id LEFT JOIN customer pc ON pc.id = c.parent_ib_id" + where + " ORDER BY c.id DESC LIMIT ?",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("id", rs.getLong("id"));
@@ -179,7 +181,6 @@ public class CustomerProfileService {
           m.put("countryCode", rs.getString("country_code"));
           m.put("status", rs.getString("status"));
           m.put("salesId", rs.getObject("sales_id"));
-          m.put("parentIbId", rs.getObject("parent_ib_id"));
           m.put("tags", rs.getString("tags") == null ? List.of() : List.of(rs.getString("tags").split(",")));
           m.put("createdAt", String.valueOf(rs.getTimestamp("created_at").toLocalDateTime()));
           m.put("refSource", rs.getString("ref_source"));
@@ -248,10 +249,13 @@ public class CustomerProfileService {
     // 后台第 2 批页面：销售名、上级 IB（默认上级）的名字、这位客户自己是不是 IB（是就给 ib_node.id，档案里看名下账号、默认上级）
     c.put("salesName", c.get("salesId") == null ? null
         : jdbc.query("SELECT name FROM staff WHERE id = ?", rs -> rs.next() ? rs.getString(1) : null, c.get("salesId")));
-    // 上级 IB 显示名字 + 客户号（PR #43 审查 🟡：不再给人看 ib_node 的内部 id）
-    List<String[]> parent = c.get("parentIbId") == null ? List.of()
-        : jdbc.query("SELECT pc.name, pc.customer_no FROM ib_node n JOIN customer pc ON pc.id = n.customer_id WHERE n.id = ?",
-            (rs, i) -> new String[] {rs.getString(1), rs.getString(2)}, c.get("parentIbId"));
+    // 上级 IB 显示名字 + 客户号（PR #43 审查 🟡：不再给人看 ib_node 的内部 id）。
+    // B223：customer.parent_ib_id 存的是上级 IB 的<b>客户 id</b>，直接连 customer；以前拿它连 ib_node.id，会把 ib_node.id 碰巧相等的另一位 IB
+    // （可能在数据范围外）的姓名、客户号显示成上级。上级的客户 id 也不再回给前端（前端按 parentIbNo 判断有没有上级）。
+    Object parentCustomerId = c.remove("parentIbId");
+    List<String[]> parent = parentCustomerId == null ? List.of()
+        : jdbc.query("SELECT pc.name, pc.customer_no FROM customer pc WHERE pc.id = ?", (rs, i) -> new String[] {rs.getString(1), rs.getString(2)},
+            parentCustomerId);
     c.put("parentIbName", parent.isEmpty() ? null : parent.get(0)[0]);
     c.put("parentIbNo", parent.isEmpty() ? null : parent.get(0)[1]);
     c.put("ibId", jdbc.query("SELECT id FROM ib_node WHERE customer_id = ?", rs -> rs.next() ? rs.getLong(1) : null, id));
@@ -386,22 +390,24 @@ public class CustomerProfileService {
       jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
       if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", now)) moved++;
     }
+    // B5-9（R-12-11、AC-12-03）：IB 的对接销售一起换成接手人；之前的业绩留在原销售（业绩事件按事件时刻的段记，交接不改已写的事件）
+    int ibs = liaisons.handover(fromStaff, toStaff);
     jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
         fromStaff, toStaff, moved, reason.strip(), ctx.staffId(), now);
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer_handover", String.valueOf(toStaff), "离职交接",
-        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved), Map.of(), ctx.ip(), reason.strip(), true));
-    return Map.of("customers", moved, "fromStaff", fromStaff, "toStaff", toStaff);
+        Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved, "ibs", ibs), Map.of(), ctx.ip(), reason.strip(), true));
+    return Map.of("customers", moved, "ibs", ibs, "fromStaff", fromStaff, "toStaff", toStaff);
   }
 
   /**
-   * 离职交接的核对清单（AC-12-54、R-12-11）：确认之前列出名下客户数。R-12-11 还要"作为对接销售的 IB 数""未完成跟进数"——
-   * IB 的对接销售、跟进的完成状态库里还没有列（要迁移，等外包 B3-1 合并后取号），这里回 null，页面写"还没有这项数据"。
+   * 离职交接的核对清单（AC-12-54、R-12-11）：确认之前列出名下客户数、作为对接销售的 IB 数（B5-9 起有，{@code ib_node.liaison_sales_id}）。
+   * 未完成跟进数：跟进的完成状态库里还没有列，这里回 null，页面写"还没有这项数据"。
    */
   public Map<String, Object> handoverPreview(long fromStaff) {
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE sales_id = ?", Integer.class, fromStaff);
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("customers", n == null ? 0 : n);
-    m.put("ibs", null);
+    m.put("ibs", liaisons.countOf(fromStaff));
     m.put("openFollowUps", null);
     m.put("dstFreeze", dstFreeze());
     return m;

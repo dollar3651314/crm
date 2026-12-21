@@ -11,6 +11,7 @@ import app.crm.customer.api.Customers;
 import app.crm.customer.api.Customers.NewCustomer;
 import app.crm.customer.api.MaskedName;
 import app.crm.funds.api.Wallets;
+import app.crm.ib.api.IbInvites;
 import app.crm.ib.api.PromoCodes;
 import app.crm.identity.api.PortalAuth;
 import app.crm.notify.api.MailVars;
@@ -65,13 +66,15 @@ public class PortalAuthService implements PortalAuth {
   private final String portalUrl;
   private final app.crm.common.param.SysParams params;
   private final EmailOwners owners;
+  private final IbInvites invites;
   /** 登录比对密码用的；平时就是 {@link #ENCODER}，用例换成计数的（三种失败都要算一次 BCrypt，耗时一样） */
   private PasswordEncoder encoder = ENCODER;
 
   public PortalAuthService(Customers customers, Wallets wallets, PromoCodes promos, SalesRules sales, EmailCodes codes, PortalSessions sessions,
       TemplateMailer mailer, FixedWindowLimiter limiter, LoginFailures failures, JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock,
       ExcludedCountries excluded, app.crm.common.param.SysParams params, EmailOwners owners,
-      @Value("${crm.portal.public-url:}") String portalUrl) {
+      @Value("${crm.portal.public-url:}") String portalUrl, IbInvites invites) {
+    this.invites = invites;
     this.params = params;
     this.owners = owners;
     this.customers = customers;
@@ -135,7 +138,13 @@ public class PortalAuthService implements PortalAuth {
     // 来源三种（B1）：提交的码带 promoVia=LINK（前端 /promo 失败时）或来自 Cookie → 推广链接；提交的码不带 → 手填推广码
     PromoCodes.Resolved fromBody = promos.resolve(r.promoCode()).orElse(null);
     PromoCodes.Resolved used = fromBody != null ? fromBody : promos.fromToken(r.promoToken()).orElse(null);
-    String refSource = used == null ? Customers.REF_NATURAL : fromBody != null && !viaLink ? Customers.REF_CODE : Customers.REF_LINK;
+    // "邀请下级 IB"链接（第 5 批 B5-6，R-07-05、AC-01-03、09）：Cookie 是邀请链接 → 另外生成 IB 申请单，上级预填邀请人；
+    // 推广码一栏改填了别人的码（AC-01-09）→ 上级、销售照手填的码，申请单照样生成、拟定上级仍是邀请人
+    PromoCodes.Resolved inviter = promos.inviterFromToken(r.promoToken()).orElse(null);
+    String refSource = used == null ? Customers.REF_NATURAL : fromBody != null && !viaLink ? Customers.REF_CODE
+        : fromBody == null && inviter != null ? Customers.REF_INVITE : Customers.REF_LINK;
+    // 申请单号在事务外取（项目地图第 4 节第 33 条）
+    String inviteNo = inviter == null ? null : invites.allocateNo();
     Long parentIb = used == null ? null : used.customerId();
     String promoCode = used == null ? null : used.code();
 
@@ -163,6 +172,7 @@ public class PortalAuthService implements PortalAuth {
       customerNotice(id, "E-01", "欢迎", "Welcome", "注册成功，下一步完成身份认证。", "Registration complete. Next: verify your identity.", now);
       mailer.send(TemplateKey.CUST_REGISTERED, r.email().strip(), MailVars.of().put("customerNo", CustomerNo.display(no)));
       notifyIb(parentIb, MaskedName.of(name, r.email().strip()), promoCode);
+      if (inviter != null) invites.create(inviteNo, id, inviter.customerId(), ip);
       return new SignedIn(sessions.issue(id, ip), id, no);
     });
   }
@@ -265,6 +275,13 @@ public class PortalAuthService implements PortalAuth {
     // 先限次再查库（第 2 轮 🟡7）：不登录的接口，不限次就能一直打库
     anonLimit("promo", ip);
     return promos.remember(code, ip);
+  }
+
+  @Override
+  @Transactional
+  public java.util.Optional<String> rememberInvite(String inviteCode, String ip) {
+    anonLimit("promo", ip);
+    return promos.rememberInvite(inviteCode, ip);
   }
 
   /** 不登录的推广类接口按 IP 限次：和登录一样先计汇总层，超了直接拒、不再给每个地址建键（Redis 里的键数有上限）；Redis 不可用 503 */

@@ -6,8 +6,9 @@ spring:
     username: ${CRM_DB_USER:crm_app}
     password: ${CRM_DB_PASSWORD:}
     hikari:
-      # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）
-      maximum-pool-size: 5
+      # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）。
+      # B4-6 契约 D 的并发用例要 8 个事务同时排队（主线程 + 7 个对手），5 个连接连排队都排不上，提到 10。
+      maximum-pool-size: 10
       minimum-idle: 0
       idle-timeout: 10000
   flyway:
@@ -35,6 +36,9 @@ crm:
     # 出金付款查询不自己跑（用例手动调 WithdrawalPayoutOps.queryRound，结果确定）
     payout-query-ms: 3600000
     payout-query-initial-delay-ms: 3600000
+    # 出金待付款重发不自己跑（用例手动调，结果确定）
+    payout-retry-ms: 3600000
+    payout-retry-initial-delay-ms: 3600000
   approval:
     # 审批单定时释放不自己跑（用例手动调 ApprovalCenter.releaseExpired，结果确定）
     release-poll-ms: 3600000
@@ -47,6 +51,23 @@ crm:
     # 主配置是启动 30 秒后第一轮（MtOpenJob、MtLeverageJob），接线由 MtRecoveryJobsTest 核对
     open-scan-initial-delay-ms: 3600000
     leverage-scan-initial-delay-ms: 3600000
+    # 时钟取样（第 5 批派工前，技术方案 10.5）不自己跑：测试里没有网关，用例手动调 ClockSampleJob.sampleOnce / ClockSamples.record
+    clock-sample-ms: 3600000
+    clock-sample-initial-delay-ms: 3600000
+    # 第 5 批 B5-5："未配返佣"类中级提醒的汇总信不自己跑（时钟是可设定的），用例直接调 KeyedAlerts.mailDigests；登记进调度器由 RebateAlertMailJobRegisteredTest 核对
+    alert-digest-ms: 3600000
+    alert-digest-initial-delay-ms: 3600000
+  # 第 5 批 B5-2：拉成交、算佣不自己跑（测试里没有网关、时钟是可设定的），用例直接调 CommissionCalcOps
+  rebate:
+    calc-ms: 3600000
+    calc-initial-delay-ms: 3600000
+    # B5-3 日结同样不自己跑（时钟是可设定的），用例直接调 SettlementOps；登记进调度器由 SettlementJobRegisteredTest 核对
+    settle-ms: 3600000
+    settle-initial-delay-ms: 3600000
+  # B5-9 业绩日快照同样不自己跑（时钟是可设定的），用例直接调 PerfDailyService；登记进调度器由 PerfDailyJobRegisteredTest 核对
+  sales:
+    perf-daily-ms: 3600000
+    perf-daily-initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
   doc:

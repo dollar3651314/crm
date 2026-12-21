@@ -61,6 +61,12 @@ class PagingEndpointsTest {
   /** 不是列表的 GET 接口（路径 → 理由） */
   static final Map<String, String> NOT_LIST = Map.ofEntries(
       Map.entry("/api/admin/me", "我是谁（一个对象）"),
+      // 第 5 批 B5-9：业绩看板（一个服务器日一个对象：合计 + 每人一行，行数 = 数据范围内当天有业绩的销售，主管是本团队人数）
+      Map.entry("/api/admin/perf/board", "业绩看板（一个服务器日的合计 + 每人一行，按数据范围；不翻页）"),
+      // 第 5 批 B5-6：升级为 IB 三步向导的预填（一位客户的一份草稿 + 按钮状态；行数 = 方案的格子数）
+      Map.entry("/api/admin/ib/apply/preview", "升级为 IB 向导预填（一位客户一份草稿，不是列表）"),
+      // 第 5 批 B5-7：换上级弹窗预填（一次换上级的影响 + 每条受影响链一份草稿；链数受层级上限 5 和子树限制）
+      Map.entry("/api/admin/ib/move/preview", "换上级预填（一次换上级的影响和草稿，不是列表）"),
       Map.entry("/api/admin/approvals/badge", "角标数字"),
       Map.entry("/api/admin/notices/badge", "角标数字"),
       Map.entry("/api/admin/audit/options", "筛选项（类别、经办人、动作各最多 200 个）"),
@@ -77,7 +83,8 @@ class PagingEndpointsTest {
       Map.entry("/api/admin/customers/handover-preview", "离职交接核对清单（一个对象：名下客户数等几项计数；AC-12-54）"),
       Map.entry("/api/admin/customers/sales-options", "销售下拉（角色带 XS-02 / XS-03 或名下有客户的员工，人数有限；后台第 2 批客户页面）"),
       Map.entry("/api/admin/mt/overview", "MT5 概览（一个对象：账号 / 组 / 品种数、待处理提醒数、最近一次同步；后台 MT5 页面第 2 批去掉了原来没用的 size / after）"),
-      Map.entry("/api/admin/auth/session", "会话查询（204 / 401 / 403，没有响应体；给 web 的 Nginx auth_request 用，PR #29 第 3 轮）"));
+      Map.entry("/api/admin/auth/session", "会话查询（204 / 401 / 403，没有响应体；给 web 的 Nginx auth_request 用，PR #29 第 3 轮）"),
+      Map.entry("/api/admin/rebate/options", "返佣方案编辑器的下拉（一个对象：用户组、产品组、没删的产品、顶级 IB；第 5 批 B5-1）"));
 
   /** D3 之前就有、还没分页的列表（只减不增；审批列表的分页另开一批，见项目索引第 8 节） */
   static final Set<String> EXEMPT = Set.of("/api/admin/staff", "/api/admin/roles", "/api/admin/approvals");

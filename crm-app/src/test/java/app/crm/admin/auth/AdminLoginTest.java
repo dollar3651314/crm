@@ -280,10 +280,13 @@ class AdminLoginTest extends AdminTestSupport {
     }
   }
 
-  /** 等到有 n 个请求卡在员工行锁上（同一个数据库账号的连接，不要 PROCESS 权限也看得到） */
+  /**
+   * 等到有 n 个请求卡在员工行锁上（同一个数据库账号的连接，不要 PROCESS 权限也看得到）。认的是 {@code StaffAuthRepo.byIdForUpdate} 第一句
+   * （B5-6 起先单表按主键锁员工行、再 JOIN 角色取整行，LockOrder 规则 13）
+   */
   void waitLockWaiters(int n) throws InterruptedException {
     long deadline = System.currentTimeMillis() + 20_000;
-    while (jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE COMMAND = 'Query' AND INFO LIKE '%FROM staff s JOIN role r%FOR UPDATE%'",
+    while (jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE COMMAND = 'Query' AND INFO LIKE '%SELECT s.id FROM staff s WHERE s.id = %FOR UPDATE OF s%'",
         Integer.class) < n) {
       if (System.currentTimeMillis() > deadline) throw new AssertionError("没有 " + n + " 个请求等在行锁上");
       Thread.sleep(50);

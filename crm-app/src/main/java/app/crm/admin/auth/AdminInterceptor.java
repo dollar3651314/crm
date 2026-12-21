@@ -41,15 +41,23 @@ class AdminInterceptor implements HandlerInterceptor {
     this.audit = audit;
   }
 
-  /** 接口声明的权限点：方法上的优先，其次类上的；{@link LoginOnly} 返回空串；什么都没声明返回 null */
-  static String declared(Object handler) {
+  /**
+   * 接口声明的权限点：方法上的优先，其次类上的；{@link LoginOnly} 返回空列表；什么都没声明（或注解里一个权限点都没写）返回 null。
+   * 列表里多个 = 有其中任一即可（只用于读接口，见 {@link RequiresPermission}）。
+   */
+  static java.util.List<String> declared(Object handler) {
     if (!(handler instanceof HandlerMethod hm)) return null;
     RequiresPermission rp = hm.getMethodAnnotation(RequiresPermission.class);
-    if (rp != null) return rp.value();
-    if (hm.hasMethodAnnotation(LoginOnly.class)) return "";
+    if (rp != null) return perms(rp);
+    if (hm.hasMethodAnnotation(LoginOnly.class)) return java.util.List.of();
     rp = hm.getBeanType().getAnnotation(RequiresPermission.class);
-    if (rp != null) return rp.value();
-    return hm.getBeanType().isAnnotationPresent(LoginOnly.class) ? "" : null;
+    if (rp != null) return perms(rp);
+    return hm.getBeanType().isAnnotationPresent(LoginOnly.class) ? java.util.List.of() : null;
+  }
+
+  private static java.util.List<String> perms(RequiresPermission rp) {
+    java.util.List<String> l = java.util.List.of(rp.value());
+    return l.isEmpty() || l.stream().anyMatch(p -> p == null || p.isBlank()) ? null : l;
   }
 
   static String api(HttpServletRequest req) {
@@ -64,8 +72,8 @@ class AdminInterceptor implements HandlerInterceptor {
       log.warn("后台请求的 IP 不在白名单（{}）", req.getRequestURI());
       throw new BizException(403, "IP_DENIED", "登录被拒：你的 IP " + ip + " 不在白名单。请联系管理员。已记日志。", java.util.Map.<String, Object>of("ip", ip));
     }
-    String perm = declared(handler);
-    if (perm == null) {
+    java.util.List<String> perms = declared(handler);
+    if (perms == null) {
       log.error("后台接口没声明权限点（@RequiresPermission / @LoginOnly），一律拒绝：{}", api(req));
       throw new BizException(403, "FORBIDDEN", "没有权限");
     }
@@ -84,7 +92,8 @@ class AdminInterceptor implements HandlerInterceptor {
     // 前端看到就提示"权限已变更"、重新拉菜单；这次请求因新权限被拒时错误码是 PERM_CHANGED。只提示一次
     boolean permChanged = auth.takePermChanged(ctx.sessionHash());
     if (permChanged) res.setHeader(PERM_CHANGED_HEADER, "1");
-    if (!perm.isEmpty() && !ctx.has(perm)) {
+    String perm = String.join("/", perms);
+    if (!perms.isEmpty() && perms.stream().noneMatch(ctx::has)) {
       Object vars = req.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
       String objectId = vars instanceof java.util.Map<?, ?> m && m.get("id") != null ? String.valueOf(m.get("id")) : null;
       audit.writeAlone(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, null, objectId, "越权访问", null, null,
