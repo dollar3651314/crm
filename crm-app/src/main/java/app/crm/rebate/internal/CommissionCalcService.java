@@ -595,7 +595,9 @@ class CommissionCalcService implements CommissionCalcOps {
 
   /**
    * 一批成交的"重算一遍"（提佣核对用，B214/B222）：和 {@link #recompute(long, long)} 逐笔结果相同（同一个 {@link #decide}），
-   * 只是成交副本按 1000 笔一批读、版本和段落经 {@link CalcLookups#preloaded} 按键预读——2 万笔从约 20 万条 SQL 降到几百条。同样只普通读、不写不锁、不发提醒。
+   * 只是成交副本用 {@code IN} 读、版本和段落经 {@link CalcLookups#preloaded} 按键预读——2 万笔从约 20 万条 SQL 降到几百条。同样只普通读、不写不锁、不发提醒。
+   * 每 1000 笔一条 SQL 只是限制 {@code IN} 的长度，不是分批算：一次核对的全部成交（核对上限 5 万笔，见 {@code CommissionWithdrawalReview.RECOMPUTE_MAX}）
+   * 和预读的段落都同时放在内存里，算完随这次调用丢掉。
    * 返回值和 deals 一一对应（顺序相同；这个 IB 不该拿的是空）。
    */
   List<Optional<Recomputed>> recomputeAll(List<Long> deals, long ibId) {
