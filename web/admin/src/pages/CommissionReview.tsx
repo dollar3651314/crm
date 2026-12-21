@@ -79,7 +79,7 @@ export function CommissionReviewBlock({ refId, onData }: { refId: string; onData
         { title: t('cwd.got'), dataIndex: 'amount', key: 'amount', className: 'num' },
       ]} />
       <h3 style={{ marginTop: 16 }}>{t('cwd.recompute')}</h3>
-      {rc.status === 'TOO_MANY' ? <Alert type="info" showIcon message={t('cwd.tooMany')} /> : (
+      {rc.status === 'TOO_MANY' ? <Alert type="error" showIcon message={t('cwd.tooMany')} /> : (
         <Table<Cell> size="small" rowKey={(c) => `${c.cell}|${c.planVersion}|${c.chainVersion}`} pagination={false} dataSource={rc.cells ?? []} data-testid="cwd-recompute"
           columns={[
             { title: t('cwd.cell'), dataIndex: 'cell', key: 'cell' },

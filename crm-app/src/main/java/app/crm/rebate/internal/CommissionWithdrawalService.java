@@ -96,10 +96,8 @@ public class CommissionWithdrawalService {
     CommissionWithdrawalRepo.Row first = repo.byRequest(customerId, rid);
     if (first != null) return replay(first, amount);
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
-    // R-11-09：佣金冻结 → 按钮灰、后端也拦（冻结 / 解冻入口在 B5-8）
-    if (restrictions.active(customerId, Restrictions.COMMISSION_FREEZE)) {
-      throw new BizException(409, "COMMISSION_FROZEN", "佣金已冻结，请联系客服");
-    }
+    // R-11-09：佣金冻结 → 按钮灰、后端也拦（冻结 / 解冻入口在 B5-8）。这里事务外先看一眼、快速给提示；定论在事务里锁住客户行之后（#96 审查 🟡2）
+    if (restrictions.active(customerId, Restrictions.COMMISSION_FREEZE)) throw frozen();
     // 事务外先看一眼给出"最多可提多少"；真正的判断在事务里 freeze 锁住钱包之后（可用不足 → 拦）。没有佣金钱包 = 可提 0
     WalletOps.State w = readOrNull(customerId, Wallets.COMMISSION);
     BigDecimal available = w == null ? BigDecimal.ZERO : w.available();
@@ -117,6 +115,9 @@ public class CommissionWithdrawalService {
         .request("CUSTOMER", customerId, rid).actor(actor).source("PORTAL").txNo(txNo);
     try {
       FundTx f = tx.execute(s -> {
+        // 客户行 → 客户限制：风控加冻结也先锁客户行，锁住后读到的冻结是定论，不会和风控冻结交错（#96 审查 🟡2）
+        customers.lockForUpdate(customerId);
+        if (restrictions.activeLocked(customerId, Restrictions.COMMISSION_FREEZE)) throw frozen();
         FundTx created = funds.createInTx(cmd);
         try {
           walletOps.freeze(customerId, Wallets.COMMISSION, amount, created.id());
@@ -149,6 +150,10 @@ public class CommissionWithdrawalService {
   private static CommissionWithdrawalRepo.Row replay(CommissionWithdrawalRepo.Row first, BigDecimal amount) {
     if (amount == null || first.amount().compareTo(amount) != 0) throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
     return first;
+  }
+
+  private static BizException frozen() {
+    return new BizException(409, "COMMISSION_FROZEN", "佣金已冻结，请联系客服");
   }
 
   private static BizException overAvailable(BigDecimal available) {

@@ -141,6 +141,11 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     tx(() -> center.approve(by, approvalOf(r), note));
   }
 
+  /** 财务打开审批页的"提佣核对"（算好存核对快照；"通过"只比快照的指纹） */
+  Map<String, Object> open(CommissionWithdrawalRepo.Row r) {
+    return review.review(r.id(), day.plusDays(1));
+  }
+
   String status(CommissionWithdrawalRepo.Row r) {
     return jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, r.id());
   }
@@ -225,6 +230,7 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     CommissionWithdrawalRepo.Row r = submit("10.00");
     jdbc.update("UPDATE wallet SET debt = 3.00 WHERE customer_id = ? AND kind = 'MAIN' AND balance = 0 AND frozen = 0", w.cCust);
     claim(f1, r);
+    open(r);
     approve(f1, r, null);
     assertThat(main()).containsExactly(new BigDecimal("7.00"), new BigDecimal("0.00"), new BigDecimal("0.00"));
     assertThat(commission()[0]).isEqualByComparingTo("2.00");
@@ -278,6 +284,122 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
   }
 
   @Test
+  @DisplayName("#96 审查 🔴：没打开核对就点通过 → 409 REVIEW_REQUIRED；打开核对之后又入账一张日结单 → 409 REVIEW_STALE、什么都不改；刷新核对后能通过")
+  void staleReview() {
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    assertThat(code(() -> approve(f1, r, null))).isEqualTo("REVIEW_REQUIRED");
+    assertThat((List<?>) open(r).get("red")).isEmpty();
+    // 核对之后：budi 又成交一笔，第二天日结入账（新明细进了核对范围）
+    clock.set(now.plus(Duration.ofDays(2)));
+    fixture.cursorAt(clock.instant().minus(Duration.ofMinutes(30)));
+    out(w.budi, clock.instant().minusSeconds(100), w.eur, 10_000);
+    assertThat(ops.runRound().outcome()).isEqualTo(Outcome.DONE);
+    LocalDate d2 = ServerTime.serverDay(clock.instant());
+    clock.set(ServerTime.toUtc(d2.plusDays(1).atTime(0, 20), ServerTime.Pass.FIRST));
+    assertThat(settle.settle(d2).outcome()).isEqualTo(SettlementOps.Outcome.DONE);
+    claim(f1, r); // 时钟往后挪了两天，原来的领取已过 30 分钟，重新领
+    assertThat(code(() -> approve(f1, r, null))).isEqualTo("REVIEW_STALE");
+    assertThat(status(r)).isEqualTo("PENDING");
+    assertThat(commission()[1]).isEqualByComparingTo("10.00");
+    assertThat(main()[0]).isEqualByComparingTo("0.00");
+    assertThat((Integer) review.review(r.id(), d2.plusDays(1)).get("itemCount")).isEqualTo(3);
+    approve(f1, r, null);
+    assertThat(status(r)).isEqualTo("DONE");
+  }
+
+  @Test
+  @DisplayName("#96 审查 🟡2：打开核对时没冻结、之后风控冻结了佣金 → 通过时锁下重查到冻结，没写说明 409 APPROVE_NOTE_REQUIRED；冻结后提交 409 COMMISSION_FROZEN、不建单")
+  void frozenAfterReview() {
+    CommissionWithdrawalRepo.Row r = submit("5.00");
+    claim(f1, r);
+    assertThat((List<?>) open(r).get("red")).isEmpty();
+    freeze(w.cCust);
+    assertThat(code(() -> approve(f1, r, null))).isEqualTo("APPROVE_NOTE_REQUIRED");
+    assertThat(status(r)).isEqualTo("PENDING");
+    int before = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_WITHDRAW'", w.cCust);
+    assertThat(code(() -> submit("1.00"))).isEqualTo("COMMISSION_FROZEN");
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_WITHDRAW'", w.cCust)).isEqualTo(before);
+    assertThat(commission()[1]).isEqualByComparingTo("5.00");
+    approve(f1, r, "风控已确认这笔可以放");
+    assertThat(status(r)).isEqualTo("DONE");
+  }
+
+  void freeze(long customer) {
+    LocalDateTime t = LocalDateTime.now();
+    jdbc.update("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_name, added_at_utc, created_at, updated_at)"
+        + " VALUES (?, 'COMMISSION_FREEZE', 'ACTIVE', '测试', 'SYSTEM', '系统', ?, ?, ?)", customer, t, t, t);
+  }
+
+  /** 把这位 IB 核对范围里的一条明细复制 n 份（新成交号；withDeals 时连成交副本一起复制，重算会真的走一遍），挂在同一张已入账日结单上 */
+  void copyItems(int n, boolean withDeals) {
+    Map<String, Object> src = jdbc.queryForMap("SELECT MIN(id) AS id, MIN(deal) AS deal FROM commission_item WHERE ib_id = ? AND server_day = ?", w.c,
+        java.sql.Date.valueOf(day));
+    long srcDeal = jdbc.queryForObject("SELECT deal FROM commission_item WHERE id = ?", Long.class, src.get("id"));
+    long base = SEQ.getAndAdd(n + 10L) + 1;
+    String nums = "(SELECT a.d + b.d * 10 + c.d * 100 + e.d * 1000 + f.d * 10000 AS k FROM " + digits("a") + ", " + digits("b") + ", " + digits("c") + ", "
+        + digits("e") + ", " + digits("f") + ") x WHERE x.k < ?";
+    if (withDeals) {
+      String cols = cols("deal_copy");
+      jdbc.update("INSERT INTO deal_copy (deal, " + cols + ") SELECT ? + x.k, " + prefixed(cols, "s") + " FROM deal_copy s, " + nums + " AND s.deal = ?", base, n, srcDeal);
+    }
+    String cols = cols("commission_item");
+    jdbc.update("INSERT INTO commission_item (deal, " + cols + ") SELECT ? + x.k, " + prefixed(cols, "s") + " FROM commission_item s, " + nums + " AND s.id = ?",
+        base, n, src.get("id"));
+  }
+
+  static String digits(String alias) {
+    return "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7"
+        + " UNION ALL SELECT 8 UNION ALL SELECT 9) " + alias;
+  }
+
+  /** 这张表除 id、deal、生成列以外的列 */
+  String cols(String table) {
+    return String.join(", ", jdbc.queryForList("SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?"
+        + " AND column_name NOT IN ('id', 'deal') AND extra NOT LIKE '%GENERATED%' ORDER BY ordinal_position", String.class, table));
+  }
+
+  static String prefixed(String cols, String alias) {
+    return String.join(", ", java.util.Arrays.stream(cols.split(", ")).map(c -> alias + "." + c).toList());
+  }
+
+  @Test
+  @DisplayName("#96 审查 🔴 量级：核对范围约 2 万条明细（IB 第一次提佣、范围是全部历史）→ 核对在事务外算完存快照；\"通过\"在事务限时 30 秒内、实际 < 3 秒完成（钱包锁只在这个事务里持有）")
+  void approveWithManyItems() {
+    copyItems(20_000, true);
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    long t0 = System.nanoTime();
+    Map<String, Object> page = open(r);
+    long reviewMs = (System.nanoTime() - t0) / 1_000_000;
+    assertThat(page).containsEntry("itemCount", 20_002);
+    assertThat((Map<String, Object>) page.get("recompute")).containsEntry("status", "SAME");
+    TransactionTemplate approveTx = new TransactionTemplate(txm);
+    approveTx.setTimeout(app.crm.admin.auth.ApprovalAdminService.APPROVE_TX_TIMEOUT_SECONDS);
+    long t1 = System.nanoTime();
+    approveTx.executeWithoutResult(st -> center.approve(f1, approvalOf(r), null));
+    long approveMs = (System.nanoTime() - t1) / 1_000_000;
+    System.out.println("[B5-4 量级] 明细 20002 条：打开核对 " + reviewMs + " ms，通过事务（含钱包锁持有）" + approveMs + " ms");
+    assertThat(status(r)).isEqualTo("DONE");
+    assertThat(approveMs).as("通过的事务（锁钱包到提交）要很短，不随明细条数变长").isLessThan(3_000);
+  }
+
+  @Test
+  @DisplayName("#96 审查 🟡1：明细超过 5 万条不重算 → \"无法核对\"算红项（UNVERIFIABLE），不写说明通过 409 APPROVE_NOTE_REQUIRED，写了说明才过")
+  void tooManyIsRed() {
+    copyItems(50_000, false);
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    Map<String, Object> page = open(r);
+    assertThat((Map<String, Object>) page.get("recompute")).containsEntry("status", "TOO_MANY");
+    assertThat((List<String>) page.get("red")).contains("UNVERIFIABLE");
+    assertThat(code(() -> approve(f1, r, null))).isEqualTo("APPROVE_NOTE_REQUIRED");
+    assertThat(status(r)).isEqualTo("PENDING");
+    approve(f1, r, "明细太多，已抽查");
+    assertThat(status(r)).isEqualTo("DONE");
+  }
+
+  @Test
   @DisplayName("AC-11-65 / AC-38-06 持仓 < 60 秒按笔数：开仓 10 秒后平的 1 笔、2 分钟 / 100 秒 / 5 分钟的 3 笔、开仓不在成交副本里的 1 笔 → 25%（1 / 4 笔），不标红")
   void shortHoldRatio() {
     List<CommissionCalcMt5Fake.Deal> closes = new ArrayList<>();
@@ -311,6 +433,8 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     CommissionWithdrawalRepo.Row b = submit("2.00");
     claim(f1, a);
     claim(f2, b);
+    open(a);
+    open(b);
     List<Future<String>> fs;
     try (Gate g = Gate.wallets(env, w.cCust)) {
       fs = List.of(pool.submit(call(() -> code(() -> approve(f1, a, null)))), pool.submit(call(() -> code(() -> approve(f2, b, null)))));

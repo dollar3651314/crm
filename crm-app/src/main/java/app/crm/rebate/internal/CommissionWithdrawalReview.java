@@ -25,12 +25,13 @@ import org.springframework.stereotype.Service;
  * 提佣审批页的核对（第 5 批 B5-4；说明书 R-11-11、R-11-12，技术方案 6.10）：本次金额、佣金钱包余额和冻结、按日 / 客户 / 产品汇总到每笔明细、
  * "重算一遍"（和写明细同一套代码的只读模式 {@link CommissionCalcService#recompute}）、异常提示、历史提佣。
  *
- * <p>范围：这个 IB 上次提佣完成以来入账的日结单里的明细（提交时定下的起点，见 {@link CommissionWithdrawalService#scope}）。只读，不写不锁；
- * 也在审批中心"通过"的事务里调（{@link #redFlags}），那时只读本事务没加锁的表（commission_item、settlement、deal_copy、mt_account、登录记录、限制）。
+ * <p>范围：这个 IB 上次提佣完成以来入账的日结单里的明细（提交时定下的起点，见 {@link CommissionWithdrawalService#scope}）。不加锁，在事务外算；
+ * 算完把指纹和红项存进核对快照 cwd_review（#96 审查 🔴：几千上万条明细的重算不能放进"通过"的事务——那时钱包、提佣单已锁、事务限时 30 秒）。
+ * "通过"时只调 {@link #redOnApprove} 比指纹。
  */
 @Service
 public class CommissionWithdrawalReview {
-  /** 明细超过这么多条改后台任务算（6.10）；本块先只在页面上提示"明细太多"，后台任务进待统一修复 */
+  /** 明细超过这么多条不重算（6.10 写的是改后台任务算）：本块按"无法核对"算红项、通过必须写说明（#96 审查 🟡1），后台任务进待统一修复 */
   static final int RECOMPUTE_MAX = 50_000;
   /** 持仓 < 60 秒占比标红阈值（FL-Q38：四舍五入后的整数 > 30%） */
   static final int SHORT_HOLD_RED_PCT = 30;
@@ -43,8 +44,11 @@ public class CommissionWithdrawalReview {
   private final CommissionWithdrawalRepo repo;
   private final WalletOps walletOps;
   private final Restrictions restrictions;
+  private final java.time.Clock clock;
 
-  CommissionWithdrawalReview(JdbcTemplate jdbc, CommissionCalcService calc, CommissionWithdrawalRepo repo, WalletOps walletOps, Restrictions restrictions) {
+  CommissionWithdrawalReview(JdbcTemplate jdbc, CommissionCalcService calc, CommissionWithdrawalRepo repo, WalletOps walletOps, Restrictions restrictions,
+      java.time.Clock clock) {
+    this.clock = clock;
     this.jdbc = jdbc;
     this.calc = calc;
     this.repo = repo;
@@ -170,25 +174,29 @@ public class CommissionWithdrawalReview {
     return new BigDecimal[] {cur, last};
   }
 
-  /** 红色异常（R-11-12：要通过得再确认一次并写说明）：重算不一致、持仓 < 60 秒 > 30%、同 IP 客户 ≥ 2、佣金被风控冻结。没有返回空 */
-  public List<String> redFlags(long ibId, long customerId, LocalDateTime since) {
-    List<Item> items = items(ibId, since, RECOMPUTE_MAX + 1);
-    List<String> red = new ArrayList<>();
-    if (items.size() <= RECOMPUTE_MAX) {
-      BigDecimal diff = BigDecimal.ZERO;
-      boolean mismatch = false;
-      for (Check c : recompute(ibId, items)) {
-        if (!c.same()) mismatch = true;
-        diff = diff.add(c.item().amount().subtract(c.recomputed() == null ? BigDecimal.ZERO : c.recomputed()));
-      }
-      if (mismatch) red.add("重算差 " + CommissionWithdrawalService.money(diff.abs()));
+  /** 红项代码 → 写说明提示里的中文 */
+  static final Map<String, String> RED_TEXT = Map.of(
+      "RECOMPUTE", "重算不一致",
+      "SHORT_HOLD", "持仓 < 60 秒超过 " + SHORT_HOLD_RED_PCT + "%",
+      "SAME_IP", "同 IP 客户 ≥ 2 个",
+      "UNVERIFIABLE", "明细超过 " + RECOMPUTE_MAX + " 条，无法核对",
+      "COMMISSION_FROZEN", "佣金已被风控冻结");
+
+  /**
+   * "通过"时的红项（审批中心事务里、锁下调；#96 审查 🔴）：不重算，只比指纹。
+   * print 是 lockSubject 锁下读的核对范围指纹，frozen 是锁下读的佣金冻结。
+   * 没打开过核对 → 409 REVIEW_REQUIRED；核对之后又入账了日结单 → 409 REVIEW_STALE（让财务刷新核对）。没有红项返回 null
+   */
+  String redOnApprove(long fundTxId, String print, boolean frozen) {
+    CommissionWithdrawalRepo.Snapshot snap = repo.review(fundTxId);
+    if (snap == null) throw new BizException(409, "REVIEW_REQUIRED", "请先打开提佣核对再通过");
+    if (!snap.fingerprint().equals(print)) {
+      throw new BizException(409, "REVIEW_STALE", "核对之后又有新入账的佣金明细，请刷新提佣核对后再通过");
     }
-    ShortHold sh = shortHold(items);
-    if (sh.pct() > SHORT_HOLD_RED_PCT) red.add("持仓 < 60 秒 " + sh.pct() + "%（" + sh.shortCount() + " / " + sh.total() + " 笔）");
-    List<String> ip = sameIp(items);
-    if (ip.size() >= 2) red.add("同 IP 客户 " + ip.size() + " 个");
-    if (restrictions.active(customerId, Restrictions.COMMISSION_FREEZE)) red.add("佣金已被风控冻结");
-    return red;
+    List<String> red = new ArrayList<>();
+    for (String c : snap.redCodes()) if (!"COMMISSION_FROZEN".equals(c)) red.add(RED_TEXT.getOrDefault(c, c));
+    if (frozen) red.add(RED_TEXT.get("COMMISSION_FROZEN"));
+    return red.isEmpty() ? null : String.join("、", red);
   }
 
   // ------------------------------------------------------------------ 审批页
@@ -217,6 +225,9 @@ public class CommissionWithdrawalReview {
     out.put("available", money(w.available().max(BigDecimal.ZERO)));
     out.put("debt", money(w.debt()));
 
+    // 指纹要在读明细之前取：读明细时又入账的日结单会让"通过"时的指纹对不上（宁可多回一次 409 REVIEW_STALE，不漏看）
+    String print = repo.settledPrint(ib, scope.since());
+    LocalDateTime computedAt = app.crm.common.time.ClockConfig.utc(clock);
     List<Item> items = items(ib, scope.since(), RECOMPUTE_MAX + 1);
     boolean tooMany = items.size() > RECOMPUTE_MAX;
     out.put("itemCount", items.size());
@@ -231,7 +242,9 @@ public class CommissionWithdrawalReview {
     List<String> red = new ArrayList<>();
     List<String> yellow = new ArrayList<>();
     if (tooMany) {
+      // #96 审查 🟡1：超过上限不重算，"无法核对"也是红项，通过必须写说明（另一方案"交给后台任务算完再审"进待统一修复）
       rc.put("status", "TOO_MANY");
+      red.add("UNVERIFIABLE");
     } else {
       List<Check> checks = recompute(ib, items);
       BigDecimal booked = BigDecimal.ZERO;
@@ -315,6 +328,9 @@ public class CommissionWithdrawalReview {
     out.put("anomalies", an);
     out.put("red", red);
     out.put("yellow", yellow);
+    // 核对快照（#96 审查 🔴）："通过"时只比指纹、用这里的红项，不在事务里重算。冻结不存，通过时锁下现查
+    repo.saveReview(fundTxId, computedAt, items.size(), print, red.stream().filter(c -> !"COMMISSION_FROZEN".equals(c)).toList());
+    out.put("computedAt", computedAt.toString());
 
     out.put("history", repo.history(row.customerId(), 20).stream().filter(h -> h.id() != fundTxId).map(h -> {
       Map<String, Object> x = new LinkedHashMap<>();

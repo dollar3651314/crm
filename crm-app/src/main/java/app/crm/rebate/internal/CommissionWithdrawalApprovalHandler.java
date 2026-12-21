@@ -4,9 +4,11 @@ import app.crm.approval.api.Approval;
 import app.crm.approval.api.ApprovalTypeHandler;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
+import app.crm.customer.api.Customers;
 import app.crm.funds.api.FundTx;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
+import app.crm.risk.api.Restrictions;
 import java.util.List;
 import java.util.Map;
 import org.springframework.context.annotation.Lazy;
@@ -15,8 +17,9 @@ import org.springframework.stereotype.Component;
 /**
  * 审批类型 CWD 提佣（第 5 批 B5-4；R-11-10～R-11-15，技术方案 6.11）。审批人要 SP-07（V40），单人审；领取、30 分钟释放、只读、不能审自己的单都用审批中心现成的。
  *
- * <p>锁顺序（Q1 A：钱包 → 出金单 → 提佣单 → 日结单 → … → 审批单）：{@link #lockSubject} 先按钱包 id 从小到大锁这位 IB 的佣金钱包和主钱包，
- * 再 {@link CommissionWithdrawalRepo#lockForUpdate} 锁提佣单，锁住的值作为 subject 交回；审批中心随后才锁审批单。之后 WalletOps 再锁的是本事务已锁的同一钱包行（RELOCK）。
+ * <p>锁顺序（Q1 A：客户行 → 客户限制 → 钱包 → 出金单 → 提佣单 → 日结单 → … → 审批单）：{@link #lockSubject} 先锁 IB 的客户行、加锁读佣金冻结，
+ * 再按钱包 id 从小到大锁这位 IB 的佣金钱包和主钱包，{@link CommissionWithdrawalRepo#lockForUpdate} 锁提佣单，最后 FOR SHARE 读核对范围里的日结单算指纹，
+ * 锁住的值作为 subject 交回；审批中心随后才锁审批单。之后 WalletOps 再锁的是本事务已锁的同一钱包行（RELOCK）。
  * "IB 本人是员工"不能审：{@link #involvedCustomers} 返回 IB 的客户号（R-11-10，AC-11-54）。
  */
 @Component
@@ -26,11 +29,16 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
   private final CommissionWithdrawalRepo repo;
   private final CommissionWithdrawalService service;
   private final CommissionWithdrawalReview review;
+  private final Customers customers;
+  private final Restrictions restrictions;
 
-  public CommissionWithdrawalApprovalHandler(CommissionWithdrawalRepo repo, @Lazy CommissionWithdrawalService service, @Lazy CommissionWithdrawalReview review) {
+  public CommissionWithdrawalApprovalHandler(CommissionWithdrawalRepo repo, @Lazy CommissionWithdrawalService service, @Lazy CommissionWithdrawalReview review,
+      @Lazy Customers customers, @Lazy Restrictions restrictions) {
     this.repo = repo;
     this.service = service;
     this.review = review;
+    this.customers = customers;
+    this.restrictions = restrictions;
   }
 
   @Override
@@ -41,13 +49,19 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
   @Override
   public Object lockSubject(Approval a) {
     long id = Long.parseLong(a.refId());
-    // 只拿客户号（建单后不变）去锁钱包；状态、金额用随后加锁读的那一行（LockOrder.PLAIN_READ_OK 登记）
+    // 只拿客户号（建单后不变）去锁客户行、钱包；状态、金额用随后加锁读的那一行（LockOrder.PLAIN_READ_OK 登记）
     CommissionWithdrawalRepo.Row peek = repo.byId(id);
     if (peek == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的提佣单不存在");
+    // 客户行 → 客户限制（#96 审查 🟡2：风控加冻结也是先锁客户行；审批中心加锁前已普通读过、快照已定，所以冻结用加锁读）
+    customers.lockForUpdate(peek.customerId());
+    boolean frozen = restrictions.activeLocked(peek.customerId(), Restrictions.COMMISSION_FREEZE);
     Map<String, WalletOps.State> w = repo.lockWallets(peek.customerId());
     FundTx f = repo.lockForUpdate(id);
     if (f == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的提佣单不存在");
-    return new Subject(f, w.get(Wallets.COMMISSION), w.get(Wallets.MAIN));
+    // 日结单层（提佣单之后、审批单之前）：核对范围的指纹，和审批页打开核对时存下的比（#96 审查 🔴：重算不在这个事务里做）
+    CommissionWithdrawalService.Scope s = CommissionWithdrawalService.scope(a.payloadJson());
+    String print = repo.settledPrintLocked(s.ibId(), s.since());
+    return new Subject(f, w.get(Wallets.COMMISSION), w.get(Wallets.MAIN), frozen, print);
   }
 
   @Override
@@ -56,12 +70,15 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
     return row == null ? List.of() : List.of(row.customerId());
   }
 
+  /**
+   * "通过"前要不要写说明（R-11-12）。只做便宜的检查（#96 审查 🔴）：重算、持仓、同 IP 在审批页打开"提佣核对"时算好存在 cwd_review，
+   * 这里只比指纹——核对之后又入账了日结单（指纹变了）→ 409 {@code REVIEW_STALE} 让财务刷新核对；没打开过核对 → 409 {@code REVIEW_REQUIRED}。
+   * 红项 = 快照里的红项 + 锁下重查的佣金冻结。
+   */
   @Override
   public String approveNoteRequired(Approval a, Object subject) {
-    FundTx f = subject(subject, a).fund();
-    CommissionWithdrawalService.Scope s = CommissionWithdrawalService.scope(a.payloadJson());
-    List<String> red = review.redFlags(s.ibId(), f.customerId(), s.since());
-    return red.isEmpty() ? null : String.join("、", red);
+    Subject s = subject(subject, a);
+    return review.redOnApprove(s.fund().id(), s.print(), s.frozen());
   }
 
   @Override
@@ -91,6 +108,6 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
     return s;
   }
 
-  /** 锁住时的提佣单和两只钱包（佣金钱包、主钱包；没建的为 null） */
-  public record Subject(FundTx fund, WalletOps.State commission, WalletOps.State main) {}
+  /** 锁住时的提佣单、两只钱包（佣金钱包、主钱包；没建的为 null）、锁下读到的佣金冻结、核对范围指纹 */
+  public record Subject(FundTx fund, WalletOps.State commission, WalletOps.State main, boolean frozen, String print) {}
 }

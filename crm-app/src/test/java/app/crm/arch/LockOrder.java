@@ -179,6 +179,9 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // 第 5 批 B5-4 登记（#96 审查 🟡2）：客户限制。风控加 / 解除限制先锁客户行再写 restriction；提佣提交、提佣审批通过要在快照已定的事务里看"佣金冻结"的最新状态，
+      // 先锁客户行再 FOR SHARE 读 restriction（Restrictions#activeLocked）。排在客户行之后、IB 节点之前：读完限制才去锁钱包、提佣单
+      new Level("客户限制", Set.of("restriction")),
       // 第 5 批 B5-1 派工前登记（Amos 2026-12-20 定 Q1 A：客户行 → IB 节点（顶级先、按 id）→ 在审登记 → 版本 → 日闸 → 资金单 → …；
       // 技术方案 06-返佣引擎-1.md 6.6 第 31～32 行"先锁顶级 IB 行、锁住后再确认"）。ib_node 分「顶级」「其余」两层，靠 SITES 按方法分（规则 3）：
       // 先按 id 从小到大 FOR UPDATE 锁顶级 IB 行，再 FOR SHARE 读往上每一级重查（契约 H 规矩第 7 条写死的两个方法名）。

@@ -82,4 +82,45 @@ public class CommissionWithdrawalRepo {
     return new Row(rs.getLong("id"), rs.getString("tx_no"), rs.getLong("customer_id"), rs.getString("status"), rs.getBigDecimal("amount"),
         rs.getString("request_id"), rs.getObject("created_at", LocalDateTime.class), rs.getObject("updated_at", LocalDateTime.class), rs.getString("reason"));
   }
+
+  // ------------------------------------------------------------------ 核对指纹（#96 审查 🔴）
+
+  private static final String PRINT = "SELECT COUNT(*), COALESCE(MAX(s.id), 0), COALESCE(SUM(s.item_count), 0), COALESCE(SUM(s.amount), 0) FROM settlement s"
+      + " WHERE s.ib_id = ? AND s.status = 'CREDITED' AND COALESCE(s.credited_at_utc, s.settled_at_utc) > ?";
+  /** since 为空（第一次提佣）时的下界：比任何入账时刻都早 */
+  private static final LocalDateTime EPOCH = LocalDateTime.of(1970, 1, 1, 0, 0);
+
+  /**
+   * 核对范围的指纹（事务外、普通读；审批页打开核对时用，要在读明细之前取）：范围里已入账日结单的张数、最大 id、明细条数合计、金额合计。
+   * 核对之后又入账了日结单，指纹就变。每个 IB 每天一张日结单，读的行数是天数级，便宜
+   */
+  String settledPrint(long ibId, LocalDateTime since) {
+    return jdbc.queryForObject(PRINT, CommissionWithdrawalRepo::print, ibId, since == null ? EPOCH : since);
+  }
+
+  /** 同 {@link #settledPrint}，加锁读（FOR SHARE，「日结单」层，在钱包、提佣单之后）：审批"通过"的事务快照已定，要读最新入账的 */
+  String settledPrintLocked(long ibId, LocalDateTime since) {
+    return jdbc.queryForObject(PRINT + " FOR SHARE OF s", CommissionWithdrawalRepo::print, ibId, since == null ? EPOCH : since);
+  }
+
+  private static String print(ResultSet rs, int n) throws SQLException {
+    return rs.getLong(1) + "/" + rs.getLong(2) + "/" + rs.getLong(3) + "/" + rs.getBigDecimal(4).stripTrailingZeros().toPlainString();
+  }
+
+  /** 核对快照：打开核对时算好存下（每张提佣单一行，覆盖） */
+  void saveReview(long fundTxId, LocalDateTime at, int itemCount, String fingerprint, List<String> redCodes) {
+    jdbc.update("INSERT INTO cwd_review (fund_tx_id, computed_at_utc, item_count, fingerprint, red_codes) VALUES (?, ?, ?, ?, ?)"
+        + " ON DUPLICATE KEY UPDATE computed_at_utc = VALUES(computed_at_utc), item_count = VALUES(item_count), fingerprint = VALUES(fingerprint),"
+        + " red_codes = VALUES(red_codes)", fundTxId, at, itemCount, fingerprint, String.join(",", redCodes));
+  }
+
+  /** 核对快照：指纹、红项代码；没打开过核对为 null */
+  record Snapshot(LocalDateTime at, String fingerprint, List<String> redCodes) {}
+
+  Snapshot review(long fundTxId) {
+    List<Snapshot> r = jdbc.query("SELECT computed_at_utc, fingerprint, red_codes FROM cwd_review WHERE fund_tx_id = ?",
+        (rs, n) -> new Snapshot(rs.getObject(1, LocalDateTime.class), rs.getString(2),
+            rs.getString(3).isEmpty() ? List.of() : List.of(rs.getString(3).split(","))), fundTxId);
+    return r.isEmpty() ? null : r.get(0);
+  }
 }
