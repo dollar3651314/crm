@@ -12,6 +12,7 @@ import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import app.crm.rebate.api.SettlementOps;
+import app.crm.recon.api.ReconOps;
 import app.crm.sales.api.PerfDailyOps;
 import java.sql.Date;
 import java.time.Clock;
@@ -62,6 +63,7 @@ class NightlyChainService implements NightlyOps {
   private final Clock clock;
   private final SettlementOps settlement;
   private final PerfDailyOps perf;
+  private final ReconOps recon;
   private final TemplateMailer mailer;
   private final AlertRecipients recipients;
   private final Audit audit;
@@ -69,13 +71,14 @@ class NightlyChainService implements NightlyOps {
   private final ObjectProvider<StepHook> hooks;
 
   NightlyChainService(JdbcTemplate jdbc, PlatformTransactionManager txm, EffectiveTime effective, Clock clock, SettlementOps settlement, PerfDailyOps perf,
-      TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
+      ReconOps recon, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.effective = effective;
     this.clock = clock;
     this.settlement = settlement;
     this.perf = perf;
+    this.recon = recon;
     this.mailer = mailer;
     this.recipients = recipients;
     this.audit = audit;
@@ -225,9 +228,11 @@ class NightlyChainService implements NightlyOps {
         return r.outcome() == SettlementOps.Outcome.DONE ? Result.done("新出日结单 " + r.settled() + " 张，迟到成交 " + r.late() + " 笔")
             : Result.waiting(waitText(r.outcome()));
       }
-      case 3:
-        // B6-2 换成真对账（crm ↔ MT5、crm ↔ TopUP）
-        return Result.done("还没有对账方（第 6 批 B6-2 接）");
+      case 3: {
+        // B6-2 crm ↔ MT5（补拉完成标记对不上 / 比的时候出错 → 抛出，这一步失败、发高级提醒）；crm ↔ TopUP 由 B6-4、B6-5 接在这里
+        ReconOps.Batch b = recon.runMt5(day);
+        return Result.done("MT5：一致 " + b.matched() + "、差异 " + b.diffs());
+      }
       case 4:
         return Result.done("业绩日快照更新 " + perf.runThrough(day) + " 行");
       case 5:
