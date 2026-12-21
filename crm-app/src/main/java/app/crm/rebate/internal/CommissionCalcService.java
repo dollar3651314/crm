@@ -429,9 +429,10 @@ class CommissionCalcService implements CommissionCalcOps {
   /**
    * 对"跳过·数据不完整"的成交重新计算（R-11-19、AC-11-64；FY-07 由接口判）。一个事务：先锁客户行（同算佣的锁顺序）→ 条件更新把状态从
    * SKIPPED_INCOMPLETE 改回待算（两人同时点，后到的等先到的提交后改 0 行 → {@link Recalc#NOT_SKIPPED}，只一组明细）→ 照常算，明细进点的那天的日结单。
+   * 真的动了状态（{@link Recalc#DONE}、{@link Recalc#DONE_NO_ITEMS}、{@link Recalc#STILL_INCOMPLETE}）时在同一事务里调 inTx（写审计）。
    * 死锁 / 锁超时整个事务回滚后重试，还不行 {@link Recalc#BUSY}（状态没变）。没入库的成交抛 {@link IllegalArgumentException}。
    */
-  Recalc recalc(long deal) {
+  Recalc recalc(long deal, java.util.function.Consumer<Recalc> inTx) {
     if (stateOf(deal).isEmpty()) throw new IllegalArgumentException("成交 " + deal + " 没入库");
     if (health.check().calcPaused()) return Recalc.PAUSED_CLOCK;
     LocalDate today = ServerTime.serverDay(effective.mt5Now());
@@ -442,8 +443,9 @@ class CommissionCalcService implements CommissionCalcOps {
           if (jdbc.update("UPDATE deal_calc SET calc_status = 'PENDING' WHERE deal = ? AND calc_status = 'SKIPPED_INCOMPLETE'", deal) == 0) return Recalc.NOT_SKIPPED;
           boolean wrote = calcInTx(deal, sales, today);
           String now = jdbc.queryForObject("SELECT calc_status FROM deal_calc WHERE deal = ?", String.class, deal);
-          if (DealState.SKIPPED_INCOMPLETE.name().equals(now)) return Recalc.STILL_INCOMPLETE;
-          return wrote ? Recalc.DONE : Recalc.DONE_NO_ITEMS;
+          Recalc out = DealState.SKIPPED_INCOMPLETE.name().equals(now) ? Recalc.STILL_INCOMPLETE : wrote ? Recalc.DONE : Recalc.DONE_NO_ITEMS;
+          inTx.accept(out); // 审计和重新计算同一事务（R-11-19"记审计"）
+          return out;
         });
       } catch (PessimisticLockingFailureException e) {
         log.warn("重新计算成交 {} 锁冲突（第 {} 次）：{}", deal, i, e.getMessage());

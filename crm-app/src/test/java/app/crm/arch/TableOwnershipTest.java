@@ -91,7 +91,9 @@ class TableOwnershipTest {
       Map.entry("deal_copy", "rebate"), Map.entry("deal_calc", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("job_lease", "rebate"), Map.entry("commission_item", "rebate"),
       Map.entry("commission_agg_daily", "rebate"), Map.entry("day_gate", "rebate"), Map.entry("account_attr_log", "ib"), Map.entry("account_group_log", "mtsync"),
       // 第 5 批 B5-3（V39；归属照任务书（二）第二节"日结单、整天补拉记录归 rebate"）：日结单、整天补拉见到的成交、日结任务记录
-      Map.entry("settlement", "rebate"), Map.entry("refill_seen", "rebate"), Map.entry("settle_run", "rebate"));
+      Map.entry("settlement", "rebate"), Map.entry("refill_seen", "rebate"), Map.entry("settle_run", "rebate"),
+      // 第 5 批 B5-5（V41）：夏令时结束那一小时的整小时查询读数（10.4 第 5 条），算佣拉成交时写、判"确定第二遍"时读
+      Map.entry("dst_hour_query", "rebate"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(

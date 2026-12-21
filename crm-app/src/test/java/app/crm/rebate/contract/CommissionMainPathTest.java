@@ -27,6 +27,22 @@ import org.springframework.test.context.ActiveProfiles;
 class CommissionMainPathTest extends CommissionCalcContractSupport {
   @Autowired
   CommissionQuery query;
+  @Autowired
+  org.springframework.core.env.Environment env;
+
+  /**
+   * 测试隔离（B201，#95 复审）：本用例的那天、前一天的日闸用迁移账号清掉（运行账号没有 DELETE）。本机复用的库里同一天可能留着以前跑出来的
+   * "已结 / 结算中"（日期按 DAY 计数，每次运行从头数），那样明细会进"发现那天"、日闸也不是开放，断言就不稳。只清这两天，不碰别的。
+   */
+  @org.junit.jupiter.api.BeforeEach
+  void openGates() throws Exception {
+    java.time.LocalDate day = ServerTime.serverDay(now);
+    try (var c = LockWaits.connect(env); var ps = c.prepareStatement("DELETE FROM day_gate WHERE server_day IN (?, ?)")) {
+      ps.setDate(1, Date.valueOf(day));
+      ps.setDate(2, Date.valueOf(day.minusDays(1)));
+      ps.executeUpdate();
+    }
+  }
 
   @Test
   @DisplayName("B5-2 主流程：一笔 1.00 手平仓 → 明细 A 1.00 / B 3.00 / C 6.00 待结算、业绩平仓 1.00 手、统计、日闸开放进当天；后台明细按账号筛出 3 条、合计 10.00")

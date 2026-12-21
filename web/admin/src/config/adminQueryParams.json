@@ -6,6 +6,7 @@
     "/api/admin/rebate/plans": ["after", "size"],
     "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "to"],
     "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "status", "to"],
+    "/api/admin/commission/skipped-deals": ["after", "login", "size"],
     "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
     "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
     "/api/admin/funds/deposit-exceptions": ["after", "size", "status"],

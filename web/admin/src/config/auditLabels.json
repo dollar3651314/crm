@@ -3,6 +3,7 @@
   "actions": {
     "新建返佣方案": { "zh": "新建返佣方案", "en": "Create rebate plan" },
     "保存方案草稿": { "zh": "保存方案草稿", "en": "Save plan draft" },
+    "重新计算跳过的成交": { "zh": "重新计算跳过的成交", "en": "Recalculate skipped deal" },
     "提交方案复核": { "zh": "提交方案复核", "en": "Submit plan for review" },
     "应用方案到 IB": { "zh": "应用方案到 IB / 更换方案", "en": "Apply / change rebate plan" },
     "提交链路额度复核": { "zh": "提交链路额度复核", "en": "Submit chain quota for review" },
@@ -88,6 +89,7 @@
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
+    "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },
     "chain_quota": { "zh": "链路额度（链底 IB）", "en": "Chain quota (bottom IB)" },
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
     "kyc_doc": { "zh": "KYC 证件", "en": "KYC document" },

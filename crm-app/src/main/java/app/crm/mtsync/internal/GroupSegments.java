@@ -31,7 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>本类用到 {@link EffectiveTime}，不自己取时间（同 B152 {@code EffectiveTimeOnlyTest} 的规矩）。
  */
 @Component
-class GroupSegments {
+public class GroupSegments {
   private static final Logger log = LoggerFactory.getLogger(GroupSegments.class);
 
   private final JdbcTemplate jdbc;
