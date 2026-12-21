@@ -230,11 +230,13 @@ class NightlyChainService implements NightlyOps {
       }
       case 3: {
         // B6-4 crm ↔ TopUP 入金先跑（查不通的客户不判、不抛，不挡链），B6-2 crm ↔ MT5 后跑（补拉完成标记对不上 / 比的时候出错 → 抛出，
-        // 这一步失败、发高级提醒；重跑两个都再跑，差异只加次数）；TopUP 出金由 B6-5 接在这里
+        // 这一步失败、发高级提醒；重跑两个都再跑，差异只加次数）；B6-5 TopUP 出金付款状态在入金之后、MT5 之前（同样查不通不抛）
         ReconOps.Batch t = recon.runTopUpDeposits(day);
+        ReconOps.Batch p = recon.runTopUpPayouts(day);
         ReconOps.Batch b = recon.runMt5(day);
         return Result.done("MT5：一致 " + b.matched() + "、差异 " + b.diffs() + "；TopUP 入金：覆盖 " + t.covered() + " / " + t.coverageTotal()
-            + " 个客户、一致 " + t.matched() + "、差异 " + t.diffs());
+            + " 个客户、一致 " + t.matched() + "、差异 " + t.diffs() + "；TopUP 出金：覆盖 " + p.covered() + " / " + p.coverageTotal()
+            + " 张、一致 " + p.matched() + "、差异 " + p.diffs());
       }
       case 4:
         return Result.done("业绩日快照更新 " + perf.runThrough(day) + " 行");

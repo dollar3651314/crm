@@ -1991,7 +1991,9 @@
       "UNKNOWN_LOGIN": "不认识的 MT5 账号",
       "TOPUP_MISSING": "TopUP 有、CRM 没有",
       "TOPUP_REVERSED": "TopUP 冲正",
-      "TOPUP_AMOUNT_MISMATCH": "TopUP 实付和 CRM 入账不一致"
+      "TOPUP_AMOUNT_MISMATCH": "TopUP 实付和 CRM 入账不一致",
+      "PAYOUT_STATUS_MISMATCH": "出金付款状态不一致（TopUP 已付款）",
+      "PAYOUT_PAID_AFTER_REFUND": "出金已退回钱包后 TopUP 又付了"
     },
     "overdueTag": "超 24 小时",
     "waitOver3dTag": "等调账超 3 天",
@@ -2015,7 +2017,9 @@
     "clawback": "发起扣回调账",
     "makeup": "补单入账（按实付金额）",
     "makeupWarn": "按 TopUP 实付 {{amount}} USDT 给客户 {{customer}} 补一张入金单并入账（TopUP 到账编号 {{ref}}）：先还欠款，这笔 24 小时内不能出金，客户收到入账通知，差异标已处理。同一笔到账只能补一次，之后迟到的回调只记\"已去重\"。",
-    "clawMainWarn": "从客户 {{customer}} 的主钱包扣回 {{amount}}（冲正差异 {{ref}}）：只扣可用余额，不够的记欠款。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
+    "rejudge": "改判已完成",
+    "rejudgeWarn": "把出金单 {{ref}}（{{amount}} USDT，客户 {{customer}}）从\"已退回钱包\"改判为\"已完成\"：按现在这一刻记一笔出金业绩，不动钱包。之后在这条差异上\"发起扣回调账\"从主钱包扣回 {{amount}}，可用不够的记欠款；调账审批通过后差异自动标已处理。改判只能做一次。",
+    "clawMainWarn": "从客户 {{customer}} 的主钱包扣回 {{amount}}（差异 {{ref}}）：只扣可用余额，不够的记欠款。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
     "ackWarn": "确认这笔 {{amount}}（成交 {{ref}}）是 MT5 后台改的余额：会记一张\"MT5 后台改余额\"资金单留痕，不动客户钱包，差异标已处理。",
     "closeWarn": "核实后标已处理：不动任何钱，原因会写进审计。",
     "clawWarn": "从客户 {{customer}} 的佣金钱包扣回 {{amount}}（差异 {{ref}}）。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",

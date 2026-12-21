@@ -204,3 +204,40 @@ test('AC-04-55（页面）：领了的"TopUP 冲正"差异 → 发起扣回调�
     customerNo: 'C8M3QZ7KD2X8', walletKind: 'MAIN', direction: 'SUBTRACT', amount: 100, source: 'CLAWBACK', reconDiffId: 22, reason: 'TopUP 冲正扣回',
   });
 });
+
+// 第 6 批 B6-5：出金已退回钱包后 TopUP 又付了 → 改判已完成 → 从主钱包扣回
+const PAID = {
+  ...BASE, id: 31, party: 'TOPUP', type: 'PAYOUT_PAID_AFTER_REFUND', refNo: 'WD-261209-000001', customerNo: 'C8M3QZ7KD2X8', customerName: 'Budi', crmAmount: '6000.00',
+  partyAmount: '6000.00', status: 'PROCESSING', foundAt: '2026-12-10T06:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'rejudge'],
+};
+
+test('AC-05-60（页面）：领了的"出金已退回钱包后 TopUP 又付了"→ 改判已完成（原因 + 二次确认，写明不动钱包、之后扣回）→ 刷新后只剩"发起扣回调账"，从主钱包扣 6000.00', async () => {
+  const user = userEvent.setup();
+  let rows: object[] = [PAID];
+  const api = loggedIn({
+    [URL]: () => page(rows),
+    '/api/admin/recon/diffs/31/rejudge': () => { rows = [{ ...PAID, handleMethod: 'REJUDGE', actions: ['release', 'clawback'] }]; return json({ id: 31, status: 'PROCESSING' }); },
+    '/api/admin/funds/adjustments': () => json({ id: 2, txNo: 'ADJ-2' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('WD-261209-000001', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByText('TopUP · 出金已退回钱包后 TopUP 又付了')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '发起扣回调账' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: '改判已完成' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/把出金单 WD-261209-000001（6000.00 USDT，客户 C8M3QZ7KD2X8）从"已退回钱包"改判为"已完成"/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/不动钱包/)).toBeInTheDocument();
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'TopUP 后台付款记录 #88');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/recon/diffs/31/rejudge')).toEqual([{ reason: 'TopUP 后台付款记录 #88' }]), LONG);
+  await user.click(await screen.findByRole('button', { name: '发起扣回调账' }, LONG));
+  const claw = await screen.findByRole('dialog', {}, LONG);
+  expect(within(claw).getByText(/从客户 C8M3QZ7KD2X8 的主钱包扣回 6000.00/)).toBeInTheDocument();
+  await user.type(within(claw).getByPlaceholderText('调账原因'), '退回后又付，扣回');
+  await user.click(within(claw).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
+    customerNo: 'C8M3QZ7KD2X8', walletKind: 'MAIN', direction: 'SUBTRACT', amount: 6000, source: 'CLAWBACK', reconDiffId: 31, reason: '退回后又付，扣回',
+  });
+});

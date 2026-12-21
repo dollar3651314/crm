@@ -1991,7 +1991,9 @@
       "UNKNOWN_LOGIN": "Unknown MT5 login",
       "TOPUP_MISSING": "In TopUP, missing in CRM",
       "TOPUP_REVERSED": "TopUP reversal",
-      "TOPUP_AMOUNT_MISMATCH": "TopUP paid amount differs from CRM credit"
+      "TOPUP_AMOUNT_MISMATCH": "TopUP paid amount differs from CRM credit",
+      "PAYOUT_STATUS_MISMATCH": "Payout status mismatch (paid at TopUP)",
+      "PAYOUT_PAID_AFTER_REFUND": "TopUP paid after the withdrawal was refunded"
     },
     "overdueTag": "Over 24 h",
     "waitOver3dTag": "Waiting > 3 days",
@@ -2015,7 +2017,9 @@
     "clawback": "Claw back by adjustment",
     "makeup": "Credit missing deposit (paid amount)",
     "makeupWarn": "Create and credit a deposit of {{amount}} USDT (the TopUP paid amount) for customer {{customer}} (TopUP deposit {{ref}}): outstanding debt is repaid first, this amount cannot be withdrawn for 24 hours, the customer is notified, and the diff is marked done. Each deposit can only be credited once; a late callback is then recorded as a duplicate.",
-    "clawMainWarn": "Deduct {{amount}} from customer {{customer}}'s main wallet (reversal diff {{ref}}): only the available balance is deducted and the rest becomes debt. The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
+    "rejudge": "Re-judge as completed",
+    "rejudgeWarn": "Change withdrawal {{ref}} ({{amount}} USDT, customer {{customer}}) from \"refunded to wallet\" to \"completed\": a withdrawal performance event is recorded as of now and the wallet is not touched. Then use \"Start clawback adjustment\" on this diff to deduct {{amount}} from the main wallet (any shortfall becomes debt); the diff closes automatically once the adjustment is approved. This can only be done once.",
+    "clawMainWarn": "Deduct {{amount}} from customer {{customer}}'s main wallet (diff {{ref}}): only the available balance is deducted and the rest becomes debt. The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
     "ackWarn": "Confirm that {{amount}} (deal {{ref}}) was changed in the MT5 back office: an \"MT5 back-office balance\" funding order is recorded, the customer's wallet is not touched, and the diff is marked done.",
     "closeWarn": "Close after review: no money moves; the reason goes into the audit log.",
     "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",

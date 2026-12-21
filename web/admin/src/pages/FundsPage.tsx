@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
@@ -166,7 +166,13 @@ function Withdrawals({ canView }: { canView: boolean }) {
             <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
             {detail.refundable
               ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
-              : <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>}
+              : (
+                <Space wrap>
+                  <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>
+                  {/* AC-05-54（B6-5）：置灰时原因直接写出来，不只放在悬停提示里 */}
+                  {detail.refundBlockedReason ? <Typography.Text type="secondary" data-testid="refund-blocked-reason">{String(detail.refundBlockedReason)}</Typography.Text> : null}
+                </Space>
+              )}
           </Space>
         )}
       </Modal>

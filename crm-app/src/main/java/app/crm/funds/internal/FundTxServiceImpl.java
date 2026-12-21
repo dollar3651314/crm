@@ -190,6 +190,20 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   @Override
+  public void rejudgeWithdrawalDone(long id, Audit.Actor actor, String reason) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalTransactionStateException("出金改判必须在调用方事务里调用（先锁出金单）");
+    }
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填写改判原因");
+    // 原因只进审计，不覆盖单子上的退回原因
+    int n = jdbc.update("UPDATE fund_tx SET status=?, updated_at=? WHERE id=? AND type=? AND status=?",
+        FundTxStatus.DONE.name(), ClockConfig.utc(clock), id, FundTxType.WITHDRAW.name(), FundTxStatus.REFUNDED.name());
+    if (n == 0) throw new BizException(409, STATE_CHANGED, "出金单不是已退回钱包，不能改判");
+    FundTx after = byId(id);
+    auditTransition(id, actor, reason, FundTxStatus.REFUNDED, FundTxStatus.DONE, after.txNo(), after.type(), after.amount());
+  }
+
+  @Override
   public boolean markReversed(long id, Audit.Actor actor, String reason) {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalTransactionStateException("入金单标已冲正必须在调用方事务里调用");
