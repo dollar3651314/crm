@@ -79,7 +79,7 @@ class CustomerParentIbScopeTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("B223：上级 IB 按客户 id 找（诱饵 IB 的 ib_node.id = 真上级的客户 id）；名下（OWN）、本团队（TEAM）看到真上级的姓名 + 客户号、不回内部 id；"
+  @DisplayName("B223、AC-31-02（名下 / 本团队范围外的档案 404 + 越权访问）：上级 IB 按客户 id 找（诱饵 IB 的 ib_node.id = 真上级的客户 id）；名下（OWN）、本团队（TEAM）看到真上级的姓名 + 客户号、不回内部 id；"
       + "越权反例：别的团队的客户打开 404、回应里没有客户和上级的信息、各记一条越权访问，列表里查不到")
   void 上级IB只在范围内且是真上级() throws Exception {
     Cookie sa = login(staff("sa", "上级超管"), OFFICE_IP);

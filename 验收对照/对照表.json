@@ -366,7 +366,7 @@
   {"id": "AC-30-01", "batch": 6, "priority": "P1", "tests": []},
   {"id": "AC-30-02", "batch": 6, "priority": "P1", "tests": []},
   {"id": "AC-31-01", "batch": 6, "priority": "P0", "tests": []},
-  {"id": "AC-31-02", "batch": 2, "priority": "P0", "tests": ["web/admin/src/pages/CustomerPage.test.tsx", "crm-app/src/test/java/app/crm/customer/CustomerProfileDbTest.java"], "partial": "销售打开不在名下的档案 → 页面无权查看、接口 404、记一条\"越权访问\"（账号与权限，带接口和原因）有；主管按团队范围（TEAM 现在按 OWN 算，要团队表，等 B3-1 后取迁移号）没做"},
+  {"id": "AC-31-02", "batch": 2, "priority": "P0", "tests": ["web/admin/src/pages/CustomerPage.test.tsx", "crm-app/src/test/java/app/crm/customer/CustomerProfileDbTest.java", "crm-app/src/test/java/app/crm/admin/auth/CustomerParentIbScopeTest.java"]},
   {"id": "AC-31-03", "batch": 4, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalB4DbTest.java"]},
   {"id": "AC-31-04", "batch": 1, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/admin/auth/RoleAdminTest.java", "web/admin/src/pages/RolePage.test.tsx"]},
   {"id": "AC-32-01", "batch": 6, "priority": "P1", "tests": []},
