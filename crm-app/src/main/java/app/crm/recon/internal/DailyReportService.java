@@ -28,8 +28,11 @@ import org.springframework.stereotype.Service;
  *
  * <p>只读现有表，实时算，不建快照：注册 / 认证来自 {@code customer} 的 UTC 时刻，按 {@link ServerTime} 归服务器日；
  * 首次入金 / 入金来自 {@code perf_event} 的 {@code server_day}（事件写入时已经算好）。出金来自 {@code fund_tx}
- * 的 {@code WITHDRAW + DONE}，按完成那一刻的 {@code updated_at} 归服务器日。手数、佣金固定 null，手续费不返回。
- * 五列都按客户当前归属销售做数据范围过滤。
+ * 的 {@code WITHDRAW + DONE}，按完成那一刻的 {@code updated_at} 归服务器日。手续费不返回。
+ * <p>手数、佣金（第 5 批 B5-9 接上，Q12；口径是我方默认、待产品定）：手数 = 当天平仓的计佣量合计 ÷ 10,000（{@code perf_event} 的 CLOSE，
+ * 每笔已换成手；MT5 最小 0.01 手 = 原值 100，按笔到分后相加和合计后再除相同）；佣金 = 当天的日结单入账金额（{@code settlement} 已入账的，
+ * 冻结的不算；按日结单的服务器日），客户范围按 IB 本人。
+ * 各列都按客户当前归属销售做数据范围过滤。
  */
 @Service
 public class DailyReportService {
@@ -79,7 +82,8 @@ public class DailyReportService {
       String amount = money(dayDeposit);
       String out = money(dayWithdraw);
       rows.add(new DailyReportRow(day.toString(), day.equals(today), b == null ? 0 : b.registrations, b == null ? 0 : b.kycApproved,
-          b == null ? 0 : b.firstDeposits, amount, out, money(dayDeposit.subtract(dayWithdraw)), null, null));
+          b == null ? 0 : b.firstDeposits, amount, out, money(dayDeposit.subtract(dayWithdraw)), money(b == null ? ZERO : b.lots),
+          money(b == null ? ZERO : b.commission)));
     }
     String next = null;
     if (end < days.size() && end > start) {
@@ -142,6 +146,8 @@ public class DailyReportService {
         b.firstDeposits++;
       } else if (PerfEvents.FIRST_DEPOSIT_REVERSED.equals(type)) {
         b.firstDeposits--;
+      } else if (PerfEvents.CLOSE.equals(type)) {
+        b.lots = b.lots.add(rs.getBigDecimal("amount"));
       }
     }, perfArgs.toArray());
 
@@ -155,6 +161,16 @@ public class DailyReportService {
       Bucket b = buckets.get(day);
       if (b != null) b.withdraw = b.withdraw.add(rs.getBigDecimal("amount"));
     }, withdrawArgs.toArray());
+
+    List<Object> settleArgs = new ArrayList<>();
+    settleArgs.add(Date.valueOf(range.from()));
+    settleArgs.add(Date.valueOf(range.to()));
+    settleArgs.addAll(scope.args());
+    jdbc.query("SELECT s.server_day, s.amount FROM settlement s JOIN customer c ON c.id = s.customer_id"
+        + " WHERE s.status = 'CREDITED' AND s.server_day >= ? AND s.server_day <= ? AND " + scope.sql(), rs -> {
+      Bucket b = buckets.get(rs.getDate("server_day").toLocalDate());
+      if (b != null) b.commission = b.commission.add(rs.getBigDecimal("amount"));
+    }, settleArgs.toArray());
     return buckets;
   }
 
@@ -168,5 +184,7 @@ public class DailyReportService {
     long firstDeposits;
     BigDecimal deposit = ZERO;
     BigDecimal withdraw = ZERO;
+    BigDecimal lots = ZERO;
+    BigDecimal commission = ZERO;
   }
 }

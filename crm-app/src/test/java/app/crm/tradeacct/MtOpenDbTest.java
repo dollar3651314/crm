@@ -76,7 +76,9 @@ class MtOpenDbTest {
     jdbc.update("DELETE FROM mt_account WHERE customer_id IS NOT NULL AND customer_id > 0");
     jdbc.update("UPDATE mt_login_pool SET status='FREE', reserved_at=NULL, sent_at=NULL, used_at=NULL, void_reason=NULL, opened_order_id=NULL WHERE status <> 'FREE'");
     jdbc.update("DELETE FROM customer_notice WHERE customer_id IN (SELECT id FROM customer WHERE email_lc LIKE 'openkh-%@example.test' OR email LIKE 'openKH-%@example.test')");
-    jdbc.update("DELETE FROM customer WHERE email_lc LIKE 'openkh-%@example.test' OR email LIKE 'openKH-%@example.test'");
+    // B5-9：开过户的客户有"首个真实账号"业绩事件（perf_event 只增、带外键），删不掉，留着（邮箱每次不同）
+    jdbc.update("DELETE FROM customer WHERE (email_lc LIKE 'openkh-%@example.test' OR email LIKE 'openKH-%@example.test')"
+        + " AND id NOT IN (SELECT customer_id FROM perf_event)");
   }
 
   private void activate() {
@@ -95,6 +97,13 @@ class MtOpenDbTest {
     assertThat(jdbc.queryForObject("SELECT status FROM mt_login_pool WHERE login=?", String.class, r.login())).isEqualTo("USED");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE login=? AND customer_id=?", Long.class, r.login(), customerId)).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=? AND source='CRM'", Long.class, r.login())).isEqualTo(1);
+    // B5-9 业绩"首个真实账号"：开户完成同一事务写一条，source_id = 客户 id；再开第二个账号不再记（一个客户只算一次，FL-Q13）
+    String src = String.valueOf(customerId);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM perf_event WHERE event_type='FIRST_ACCOUNT' AND source_id=? AND customer_id=? AND amount=1",
+        Long.class, src, customerId)).isEqualTo(1);
+    MtOpenService.Result second = open.open(customerId, "real\\standard", 100, "127.0.0.1");
+    assertThat(second.status()).isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM perf_event WHERE event_type='FIRST_ACCOUNT' AND source_id=?", Long.class, src)).isEqualTo(1);
     // 响应里没有密码字段以外的敏感信息；审计有开户一条
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='mt_open_order' AND object_id=?", Long.class,
         String.valueOf(r.orderId()))).isGreaterThanOrEqualTo(1);
@@ -218,7 +227,7 @@ class MtOpenDbTest {
         String.class, String.valueOf(r.orderId()));
     assertThat(actor).isEqualTo(no);
     jdbc.update("DELETE FROM customer_notice WHERE customer_id=?", id);
-    jdbc.update("DELETE FROM customer WHERE id=?", id);
+    jdbc.update("DELETE FROM customer WHERE id=? AND id NOT IN (SELECT customer_id FROM perf_event)", id);
   }
 
   // ------------------------------------------------------------------ 第 2 轮复审后补

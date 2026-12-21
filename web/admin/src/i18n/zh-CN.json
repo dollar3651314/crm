@@ -1613,6 +1613,28 @@
     "onlyWithdrawal": "本批只做限制出金",
     "customerPlaceholder": "例如 C000001"
   },
+  "perf": {
+    "day": "服务器日",
+    "subToday": "今天截至 {{asOf}}（服务器时间），按事件时刻记给当时的销售。",
+    "subDay": "{{day}}（服务器日），按事件时刻记给当时的销售。",
+    "scope": {
+      "ALL": "范围：全部。",
+      "TEAM": "范围：本团队（当前成员）。",
+      "OWN": "范围：我自己。"
+    },
+    "notReady": "这一天的业绩还没生成（前一天的在服务器 01:00 后出）。",
+    "empty": "这一天没有业绩",
+    "sales": "销售",
+    "team": "当时的团队",
+    "pool": "待分配池",
+    "deposit": "入金",
+    "withdraw": "出金",
+    "net": "净入金",
+    "lots": "手数",
+    "newAccounts": "新开户数",
+    "ftd": "首次入金人数（参考）",
+    "total": "合计"
+  },
   "report": {
     "title": "日报",
     "sub": "按服务器日；数据截至 {{asOf}}。",

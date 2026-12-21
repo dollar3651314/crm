@@ -61,6 +61,8 @@ class PagingEndpointsTest {
   /** 不是列表的 GET 接口（路径 → 理由） */
   static final Map<String, String> NOT_LIST = Map.ofEntries(
       Map.entry("/api/admin/me", "我是谁（一个对象）"),
+      // 第 5 批 B5-9：业绩看板（一个服务器日一个对象：合计 + 每人一行，行数 = 数据范围内当天有业绩的销售，主管是本团队人数）
+      Map.entry("/api/admin/perf/board", "业绩看板（一个服务器日的合计 + 每人一行，按数据范围；不翻页）"),
       // 第 5 批 B5-6：升级为 IB 三步向导的预填（一位客户的一份草稿 + 按钮状态；行数 = 方案的格子数）
       Map.entry("/api/admin/ib/apply/preview", "升级为 IB 向导预填（一位客户一份草稿，不是列表）"),
       // 第 5 批 B5-7：换上级弹窗预填（一次换上级的影响 + 每条受影响链一份草稿；链数受层级上限 5 和子树限制）

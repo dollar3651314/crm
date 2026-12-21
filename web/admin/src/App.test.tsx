@@ -62,12 +62,12 @@ test('R-31-01 AC-14-01 只有 ZJ-01 的员工：菜单只有首页待办和资�
 test('外壳：当前页高亮、顶栏显示页名；没做的页是占位页，写明第几批', async () => {
   // 审批中心第 1 批 D2 已做好（不再是占位页），换成第 2 批的"客户"；客户页第 2 批也做好了，换成"MT5 基础信息"；
   // MT5 页第 2 批也做好了，资金页第 3 批也做好了；换成第 5 批的"IB 列表"；返佣方案第 5 批 B5-1 做好了，第二页换成"佣金与日结"；佣金明细 B5-2 也做好了，换成"IB 申请"；IB 申请 B5-6 做好了，换成"业绩"；
-  // IB 列表 B5-7 也做好了，只剩"业绩"是占位页：从首页点进去
+  // IB 列表 B5-7、业绩 B5-9 都做好了，第 5 批没有占位页了：从首页点进"业绩"，高亮、页名对，占位说明没有
   renderAt('/home');
   await userEvent.click(await screen.findByRole('link', { name: '业绩' }));
-  expect(screen.getByRole('link', { name: '业绩' })).toHaveClass('on');
   expect(await screen.findByRole('heading', { name: '业绩' })).toBeInTheDocument();
-  expect(screen.getByText('按开发计划第 5 批做。')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '业绩' })).toHaveClass('on');
+  expect(screen.queryByText('按开发计划第 5 批做。')).toBeNull();
 });
 
 test('首页跳到首页待办；不存在的路径显示没有这个页面', async () => {

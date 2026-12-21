@@ -524,9 +524,9 @@ class CommissionCalcService implements CommissionCalcOps {
       long customer = x.customer();
       // 同一事务同一快照里读的 mt_account，客户一定在事务开头锁过的那批里
       if (!salesOf.containsKey(customer)) throw new IllegalStateException("成交 " + d.deal() + " 的客户 " + customer + " 没有在事务开头锁上");
-      Long sales = salesOf.get(customer);
       BigDecimal lots = BigDecimal.valueOf(d.qty()).divide(LOT).setScale(2, RoundingMode.HALF_UP);
-      perf.record(PerfEvents.CLOSE, String.valueOf(d.deal()), customer, sales, null, d.t().toInstant(ZoneOffset.UTC), lots);
+      // B5-9：记给成交时刻所在分配段的销售和他当时的团队（PerfEvents#record 按事件时刻找段），迟到的成交也不记给"现在的销售"
+      perf.record(PerfEvents.CLOSE, String.valueOf(d.deal()), customer, d.t().toInstant(ZoneOffset.UTC), lots);
     }
     // 有副作用的提醒都在 decide 外面（B5-5 合 #96：decide 是只读的，提佣核对"重算一遍"也调它，不能写 mt_alert / 发件箱）
     if (x.whyZh() != null) incomplete(d, x.ib(), x.whyZh(), x.whyEn());
