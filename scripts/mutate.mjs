@@ -21,6 +21,13 @@
 //      以前用 mv / shutil.move 还原，备份带着改之前的旧时间，Maven 增量编译看源文件比 class 旧就不重编，变异体的 class 留在 target 里（项目索引问题索引 D4-1 那行，第 3 次）。
 //   ③ 真跑到用例：跑之前清掉报告目录，跑完数报告里的用例数；0 条算"无效"（例如 -Dtest 里写中文方法名匹配不到，Maven 照样退出 0）。
 //   ④ 一条一条来：清单里 from 不是恰好一次的，整份清单一条都不改、直接报错。
+//   ⑤ 先跑基线（#121 审查 🔴1）：每个不同的 test 先在原代码上跑一遍，必须退出 0、真跑到用例、没有红的，才开始变异；
+//      判"抓到"要报告里真有红的用例（基线里跑过且通过的那些），只有准备阶段 / 类级失败（例如 Spring 上下文起不来）、命令起不来、进程崩了报告却全过，都算"无效"；
+//      不给报告目录（reports: null）不跑；全部跳过算"无效"。
+//   ⑥ 子进程整组停（#121 审查 🔴2）：测试命令放进自己的进程组，还原前把整组杀掉并等它们都退出（复合命令里 bash 不 exec，mvn 是孙进程）；
+//      日志里记进程组号，--restore 先确认上一轮的进程都退出了；还原后再扫一遍，比源文件新的对应 class 删掉。
+//   ⑦ 只动仓库里的东西（#121 审查 🟡1、🟡5）：file 必须在仓库里；报告目录必须在仓库里某个 target 目录下面（清目录前核）。
+//      test 只许字母、数字和 _ . , * # + -（🟡4：不让它被 bash 展开或注入）。
 import { readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync, utimesSync, mkdirSync } from 'node:fs';
 import { join, dirname, basename, resolve, relative, sep } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -29,6 +36,25 @@ import { fileURLToPath } from 'node:url';
 export const JOURNAL = '.mutate-journal.json';
 export const DEFAULT_REPORTS = 'crm-app/target/surefire-reports';
 export const DEFAULT_CMD = 'mvn -B -ntp -q -f crm-app/pom.xml -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest={test} test';
+/** 准备阶段的失败（不是被测代码的断言）：出现在出错信息里就不算"抓到" */
+export const SETUP_ERRORS = ['Failed to load ApplicationContext', 'ApplicationContext failure threshold'];
+const TEST_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.,*#+-';
+
+/** p 在 root 里面（不是 root 本身）。返回相对路径（/ 分隔），不在里面返回 null */
+export function insideRoot(root, p) {
+  const rel = relative(resolve(root), resolve(root, p));
+  if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || resolve(rel) === rel) return null;
+  return rel.split(sep).join('/');
+}
+
+/** 报告目录只许在仓库里某个 target 目录下面（例如 crm-app/target/surefire-reports），否则清目录可能删掉整个仓库 */
+export function checkReportsDir(root, reports) {
+  const rel = insideRoot(root, reports);
+  const parts = rel ? rel.split('/') : [];
+  const t = parts.indexOf('target');
+  if (!rel || t < 0 || t === parts.length - 1) throw new Error(`报告目录 ${reports} 不行：必须在仓库里某个 target 目录下面（例如 ${DEFAULT_REPORTS}）`);
+  return resolve(root, reports);
+}
 
 /** 源文件对应的编译产物：.../src/main/java/a/B.java → .../target/classes/a/B.class 和 B$*.class（test 同理到 test-classes）。不是 Java 返回空 */
 export function classFilesOf(root, file) {
@@ -49,6 +75,7 @@ export function classFilesOf(root, file) {
 
 /** 写回原文 → 时间刷成现在 → 删掉编出来的 class。返回删掉的 class 数 */
 export function restoreFile(root, file, original) {
+  if (!insideRoot(root, file)) throw new Error(`不在仓库里，不动：${file}`);
   const abs = resolve(root, file);
   writeFileSync(abs, original);
   const now = new Date();
@@ -58,32 +85,96 @@ export function restoreFile(root, file, original) {
   return stale.length;
 }
 
+/** 还原后再扫一遍：对应的 class 比源文件新（还原后又被写回来的变异体）就删。返回删掉的个数 */
+export function sweepNewerClasses(root, file) {
+  const src = statSync(resolve(root, file)).mtimeMs;
+  let n = 0;
+  for (const c of classFilesOf(root, file)) {
+    if (statSync(c).mtimeMs >= src) {
+      rmSync(c, { force: true });
+      n++;
+    }
+  }
+  return n;
+}
+
+/** 这个进程组（负数 pid）或进程还在不在 */
+export function alive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 停掉整个进程组：先 SIGTERM，等 graceMs 还在就 SIGKILL，直到组里一个都不剩 */
+export async function stopGroup(pgid, graceMs = 5000) {
+  if (!pgid || !alive(-pgid)) return;
+  try { process.kill(-pgid, 'SIGTERM'); } catch { /* 已经没了 */ }
+  for (let waited = 0; alive(-pgid); waited += 50) {
+    if (waited === graceMs) try { process.kill(-pgid, 'SIGKILL'); } catch { /* 已经没了 */ }
+    await sleep(50);
+  }
+}
+
 function readJournal(root) {
   const p = join(root, JOURNAL);
   return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
 }
 
-/** 按日志还原（--restore，以及信号处理里用）。返回还原的文件列表 */
-export function restoreFromJournal(root) {
+function writeJournal(root, j) {
+  writeFileSync(join(root, JOURNAL), JSON.stringify(j));
+}
+
+/**
+ * 按日志还原（--restore，以及信号处理里用）。返回还原的文件列表。
+ * checkAlive：上一轮的变异进程或它的测试命令进程组还活着就拒绝（--restore 用；信号处理里是自己停完了再调，不查）。
+ */
+export function restoreFromJournal(root, { checkAlive = false } = {}) {
   const j = readJournal(root);
   if (!j) return [];
+  if (checkAlive) {
+    if (j.runner && j.runner !== process.pid && alive(j.runner)) throw new Error(`上一轮变异脚本（进程 ${j.runner}）还在跑，先停掉它（它收到 Ctrl-C / kill 会自己还原）`);
+    if (j.pgid && alive(-j.pgid)) throw new Error(`上一轮的测试命令（进程组 ${j.pgid}）还在跑，会在还原后把变异体的 class 写回来；先 kill -- -${j.pgid} 再 --restore`);
+  }
   const done = [];
   for (const e of j.files) {
     restoreFile(root, e.file, Buffer.from(e.original, 'base64'));
+    sweepNewerClasses(root, e.file);
     done.push(e.file);
   }
   rmSync(join(root, JOURNAL), { force: true });
   return done;
 }
 
-/** 清单检查：每条都有 name / file / from / to / test，from 在文件里恰好一次。有问题抛错，什么都不改 */
+function okTest(t) {
+  for (const ch of t) if (!TEST_CHARS.includes(ch)) return false;
+  return t.length > 0;
+}
+
+/** 清单检查：每条都有 name / file / from / to / test，file 在仓库里，from 在文件里恰好一次，test 字符合规；报告目录合规。有问题抛错，什么都不改 */
 export function validate(root, spec) {
   if (!spec || !Array.isArray(spec.mutations) || spec.mutations.length === 0) throw new Error('清单里没有 mutations');
   const problems = [];
+  if (spec.reports === null) problems.push('reports 不能是 null：没有报告就判断不了是不是真有用例红了（#121 审查 🔴1）');
+  else {
+    try {
+      checkReportsDir(root, spec.reports === undefined ? DEFAULT_REPORTS : spec.reports);
+    } catch (e) {
+      problems.push(e.message);
+    }
+  }
   spec.mutations.forEach((m, i) => {
     const tag = `第 ${i + 1} 条（${m?.name ?? '没写 name'}）`;
-    for (const k of ['name', 'file', 'from', 'to', 'test']) if (typeof m?.[k] !== 'string' || m[k] === '') problems.push(`${tag}：缺 ${k}`);
+    for (const k of ['name', 'file', 'from', 'test']) if (typeof m?.[k] !== 'string' || m[k] === '') problems.push(`${tag}：缺 ${k}`);
+    if (typeof m?.to !== 'string') problems.push(`${tag}：缺 to（删掉一段写空字符串）`);
+    if (typeof m?.test === 'string' && m.test !== '' && !okTest(m.test)) problems.push(`${tag}：test 只许字母、数字和 _ . , * # + -（内部类用外层类名跑）：${m.test}`);
     if (typeof m?.file !== 'string' || typeof m?.from !== 'string') return;
+    if (!insideRoot(root, m.file)) return problems.push(`${tag}：文件不在仓库里 ${m.file}`);
     const abs = resolve(root, m.file);
     if (!existsSync(abs)) return problems.push(`${tag}：文件不存在 ${m.file}`);
     const n = readFileSync(abs, 'utf8').split(m.from).length - 1;
@@ -107,35 +198,51 @@ function unescapeXml(v) {
   return v.split('&quot;').join('"').split('&apos;').join("'").split('&lt;').join('<').split('&gt;').join('>').split('&amp;').join('&');
 }
 
-/** 数报告目录里的用例：总数、失败 / 出错的用例名 */
+/**
+ * 读报告目录里的用例（JUnit XML，surefire / vitest / node 都是这个格式）：
+ * tests = 真跑了的（不算跳过的）、skipped = 跳过的、passed = 通过的用例名、failed = 红的用例名、setupFailed = 只是准备阶段红的（出错信息是 {@link SETUP_ERRORS}）。
+ * 用例名 = 类名.方法名（没有类名就只有方法名）。
+ */
 export function readReports(dir) {
-  const out = { tests: 0, failed: [] };
+  const out = { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [] };
   if (!dir || !existsSync(dir)) return out;
   for (const f of readdirSync(dir)) {
     if (!f.endsWith('.xml')) continue;
     const xml = readFileSync(join(dir, f), 'utf8');
-    for (const part of xml.split('<testsuite').slice(1)) {
-      if (part[0] !== ' ' && part[0] !== '>') continue; // <testsuites> 不算
-      out.tests += Number(attr(part.slice(0, part.indexOf('>')), 'tests') ?? 0);
-    }
     for (const part of xml.split('<testcase').slice(1)) {
+      if (part[0] !== ' ' && part[0] !== '>' && part[0] !== '/') continue; // <testcases> 之类不算
       const end = part.indexOf('>');
       const head = part.slice(0, end);
-      if (head.endsWith('/')) continue; // 自闭合：通过
-      const body = part.slice(end + 1, part.indexOf('</testcase>') < 0 ? undefined : part.indexOf('</testcase>'));
-      if (!body.includes('<failure') && !body.includes('<error')) continue;
       const name = attr(head, 'name') ?? '?';
       const cls = attr(head, 'classname');
-      out.failed.push(cls ? `${cls}.${name}` : name);
+      const id = cls ? `${cls}.${name}` : name;
+      const close = part.indexOf('</testcase>');
+      const body = head.endsWith('/') ? '' : part.slice(end + 1, close < 0 ? undefined : close);
+      if (body.includes('<skipped')) {
+        out.skipped++;
+        continue;
+      }
+      out.tests++;
+      if (!body.includes('<failure') && !body.includes('<error')) {
+        out.passed.push(id);
+        continue;
+      }
+      (SETUP_ERRORS.some((e) => body.includes(e)) ? out.setupFailed : out.failed).push(id);
     }
   }
   return out;
 }
 
-function runCmd(cmd, root, log, onChild) {
+/** 跑一条命令：放进自己的进程组（detached），onChild 拿到进程组号；结束后把整组停干净再返回退出码 */
+function runCmd(cmd, root, log, onGroup) {
   return new Promise((res) => {
-    const child = spawn('bash', ['-c', cmd], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-    onChild(child);
+    let child;
+    try {
+      child = spawn('bash', ['-c', cmd], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    } catch {
+      return res(127);
+    }
+    onGroup(child.pid);
     child.stdout.on('data', (d) => log(d.toString()));
     child.stderr.on('data', (d) => log(d.toString()));
     child.on('error', () => res(127));
@@ -143,50 +250,97 @@ function runCmd(cmd, root, log, onChild) {
   });
 }
 
+/** {test} 换成 test（不用 replaceAll 的替换串，免得 $& 之类被当成特殊写法） */
+const fill = (tpl, test) => tpl.split('{test}').join(test);
+
 /**
- * 跑整份清单。返回 [{ name, result: 'KILLED' | 'SURVIVED' | 'INVALID', exit, tests, failed }]。
- * 任何情况下返回前都已还原并删掉日志；被信号打断时还原后以 130 退出。
+ * 判一条变异：抓到 = 退出码非 0 且至少有一条"基线里通过、这次红了"的用例（不算准备阶段的红）；
+ * 没抓到 = 退出 0、真跑到了用例、一条都没红；别的（0 条、全跳过、只有准备阶段红、命令起不来、退出非 0 但报告全过、退出 0 但报告有红）都是无效。
  */
-export async function runSpec(spec, { root = process.cwd(), log = () => {}, installSignals = true } = {}) {
+export function judge(exit, rep, baselinePassed) {
+  const real = rep.failed.filter((id) => baselinePassed.has(id));
+  if (rep.tests === 0) return { result: 'INVALID', why: rep.skipped > 0 ? '全部跳过' : '没跑到用例', real };
+  if (exit !== 0 && real.length > 0) return { result: 'KILLED', why: '', real };
+  if (exit === 0 && rep.failed.length === 0 && rep.setupFailed.length === 0) return { result: 'SURVIVED', why: '', real };
+  if (rep.setupFailed.length > 0 && real.length === 0) return { result: 'INVALID', why: '只有准备阶段红（例如上下文起不来）', real };
+  if (exit !== 0 && rep.failed.length === 0) return { result: 'INVALID', why: `退出码 ${exit} 但报告里没有红的用例（命令起不来 / 进程崩了 / 编译失败）`, real };
+  return { result: 'INVALID', why: '红的用例基线里没有（类级失败或新冒出来的用例）', real };
+}
+
+/**
+ * 跑整份清单。返回 [{ name, result: 'KILLED' | 'SURVIVED' | 'INVALID', why, exit, tests, failed }]。
+ * 先跑基线（每个不同的 test 一遍，原代码上必须全绿），任何情况下返回前都已停掉测试命令的进程组、还原并删掉日志；被信号打断时还原后以 130 退出。
+ */
+export async function runSpec(spec, { root = process.cwd(), log = () => {}, installSignals = true, graceMs = 5000 } = {}) {
   root = resolve(root);
   if (readJournal(root)) throw new Error(`${JOURNAL} 还在：上一次变异没还原完（被 kill -9 或机器重启打断）。先跑 node scripts/mutate.mjs --restore`);
   validate(root, spec);
-  const reports = spec.reports === undefined ? DEFAULT_REPORTS : spec.reports;
+  const reportsDir = checkReportsDir(root, spec.reports === undefined ? DEFAULT_REPORTS : spec.reports);
   const cmdTpl = spec.cmd || DEFAULT_CMD;
-  let child = null;
-  const onSignal = (sig) => {
-    if (child && child.exitCode === null) child.kill('SIGTERM');
+  let pgid = null;
+  let stopping = false;
+  // 收到信号后主循环不再往下走（不开下一条变异），等信号处理停组、还原、退出
+  const halt = () => new Promise(() => {});
+  const onSignal = async (sig) => {
+    if (stopping) return;
+    stopping = true;
+    await stopGroup(pgid, graceMs);
     const files = restoreFromJournal(root);
-    process.stderr.write(`\n收到 ${sig}，已还原：${files.join('、') || '（没有正在改的文件）'}\n`);
+    process.stderr.write(`\n收到 ${sig}，测试命令已停，已还原：${files.join('、') || '（没有正在改的文件）'}\n`);
     process.exit(130);
   };
-  const onExit = () => restoreFromJournal(root); // 兜底：异常退出时同步还原
+  const onExit = () => {
+    // 兜底：异常退出时同步杀组、还原（exit 里不能等，SIGKILL 直接打掉）
+    if (pgid && alive(-pgid)) try { process.kill(-pgid, 'SIGKILL'); } catch { /* 已经没了 */ }
+    restoreFromJournal(root);
+  };
   if (installSignals) {
     for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, onSignal);
     process.on('exit', onExit);
   }
+  const run = async (test) => {
+    rmSync(reportsDir, { recursive: true, force: true });
+    if (stopping) await halt();
+    const exit = await runCmd(fill(cmdTpl, test), root, log, (g) => {
+      pgid = g;
+      const j = readJournal(root);
+      if (j) writeJournal(root, { ...j, pgid: g });
+    });
+    if (stopping) await halt();
+    await stopGroup(pgid, graceMs); // bash 退了，孙进程（mvn 等）也要停干净再往下走
+    pgid = null;
+    return { exit, rep: readReports(reportsDir) };
+  };
   const results = [];
   try {
+    // 基线：原代码上每个不同的 test 跑一遍，必须全绿
+    const baseline = new Map();
+    for (const test of [...new Set(spec.mutations.map((m) => m.test))]) {
+      log(`\n=== 基线 ${test}\n`);
+      const { exit, rep } = await run(test);
+      const bad = exit !== 0 ? `退出码 ${exit}` : rep.tests === 0 ? '没跑到用例' : rep.failed.length + rep.setupFailed.length > 0 ? `有红的：${[...rep.failed, ...rep.setupFailed].join('、')}` : '';
+      if (bad) throw new Error(`基线没通过（原代码上跑 ${test}：${bad}），一条变异都没做。先把环境和用例弄绿（数据库连得上？-Dtest 写对了？）`);
+      baseline.set(test, new Set(rep.passed));
+    }
     for (const m of spec.mutations) {
+      if (stopping) await halt();
       const abs = resolve(root, m.file);
       const original = readFileSync(abs);
-      writeFileSync(join(root, JOURNAL), JSON.stringify({ files: [{ file: m.file, original: original.toString('base64') }] }));
+      writeJournal(root, { runner: process.pid, pgid: null, files: [{ file: m.file, original: original.toString('base64') }] });
       let exit;
-      let rep = { tests: 0, failed: [] };
+      let rep = { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [] };
       try {
         writeFileSync(abs, original.toString('utf8').replace(m.from, () => m.to));
-        if (reports) rmSync(resolve(root, reports), { recursive: true, force: true });
         log(`\n=== 变异 ${m.name}：${m.file}，跑 ${m.test}\n`);
-        exit = await runCmd(cmdTpl.replaceAll('{test}', m.test), root, log, (c) => { child = c; });
-        child = null;
-        if (reports) rep = readReports(resolve(root, reports));
+        ({ exit, rep } = await run(m.test));
       } finally {
+        await stopGroup(pgid, graceMs);
         restoreFile(root, m.file, original);
+        sweepNewerClasses(root, m.file);
         rmSync(join(root, JOURNAL), { force: true });
       }
-      const counted = reports ? rep.tests > 0 : true;
-      const result = !counted ? 'INVALID' : exit === 0 ? 'SURVIVED' : 'KILLED';
-      results.push({ name: m.name, result, exit, tests: rep.tests, failed: rep.failed });
+      const j = judge(exit, rep, baseline.get(m.test));
+      results.push({ name: m.name, result: j.result, why: j.why, exit, tests: rep.tests, failed: j.real.length ? j.real : [...rep.failed, ...rep.setupFailed] });
     }
   } finally {
     if (installSignals) {
@@ -198,8 +352,8 @@ export async function runSpec(spec, { root = process.cwd(), log = () => {}, inst
 }
 
 export function format(results) {
-  const word = { KILLED: '抓到', SURVIVED: '没抓到', INVALID: '无效（没跑到用例）' };
-  const lines = results.map((r) => `${word[r.result]}  ${r.name}  （退出码 ${r.exit}，用例 ${r.tests} 条${r.failed.length ? '，红的：' + r.failed.join('、') : ''}）`);
+  const word = { KILLED: '抓到', SURVIVED: '没抓到', INVALID: '无效' };
+  const lines = results.map((r) => `${word[r.result]}  ${r.name}  （${r.why ? r.why + '；' : ''}退出码 ${r.exit}，用例 ${r.tests} 条${r.failed.length ? '，红的：' + r.failed.join('、') : ''}）`);
   const k = results.filter((r) => r.result === 'KILLED').length;
   lines.push(`共 ${results.length} 个变异：抓到 ${k}，没抓到 ${results.filter((r) => r.result === 'SURVIVED').length}，无效 ${results.filter((r) => r.result === 'INVALID').length}`);
   return lines.join('\n');
@@ -208,7 +362,7 @@ export function format(results) {
 async function main(argv) {
   const root = process.cwd();
   if (argv[0] === '--restore') {
-    const files = restoreFromJournal(root);
+    const files = restoreFromJournal(root, { checkAlive: true });
     console.log(files.length ? `已还原并删掉对应 class：${files.join('、')}` : `没有 ${JOURNAL}，不用还原`);
     return 0;
   }
