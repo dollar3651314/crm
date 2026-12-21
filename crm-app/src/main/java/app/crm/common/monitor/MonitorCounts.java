@@ -70,8 +70,45 @@ public class MonitorCounts {
     pending.merge(new Pending(cut(kind), hourNow()), 1L, Long::sum);
   }
 
+  /** 同一小时同一个汇总键（例如某个 /48）下最多记几个不同的细键（/64、IPv4 单个地址）；超了只记汇总键（#113 复审 🟡A） */
+  public static final int MAX_CHILDREN_PER_PARENT = 16;
+  /** 同一小时最多记几个不同的汇总键；超了这一请求只记全站合计（#113 复审 🟡A：换 /48 也不能让行数无限涨） */
+  public static final int MAX_PARENTS_PER_HOUR = 2000;
+
+  private final java.util.concurrent.ConcurrentHashMap<LocalDateTime, java.util.Map<String, java.util.Set<String>>> children = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * 请求线程上记一次"汇总键 + 细键"（例如 429 的网段和 IP）：只在内存里加。同一小时一个汇总键下最多 {@link #MAX_CHILDREN_PER_PARENT} 个不同的细键，
+   * 已经记过的细键照加，新的超了上限就只记汇总键；不同汇总键最多 {@link #MAX_PARENTS_PER_HOUR} 个，超了两个都不记。
+   * 这样在一个 /48 里不停换 /64 的人，内存里的待写计数和 {@code monitor_count} 的行数都有上限（ClientIp 汇总层"超了就不再建 /64 键"的同一个意思）。
+   * 返回细键记上没有。
+   */
+  public boolean hitLaterUnder(String parentKind, String childKind) {
+    LocalDateTime hour = hourNow();
+    java.util.Map<String, java.util.Set<String>> byParent = children.computeIfAbsent(hour, h -> new java.util.HashMap<>());
+    boolean parentOk;
+    boolean childOk;
+    synchronized (byParent) {
+      java.util.Set<String> kids = byParent.get(parentKind);
+      if (kids == null && byParent.size() >= MAX_PARENTS_PER_HOUR) {
+        parentOk = false;
+        childOk = false;
+      } else {
+        if (kids == null) byParent.put(parentKind, kids = new java.util.HashSet<>());
+        parentOk = true;
+        childOk = kids.contains(childKind) || (kids.size() < MAX_CHILDREN_PER_PARENT && kids.add(childKind));
+      }
+    }
+    if (parentOk) hitLater(parentKind);
+    if (childOk) hitLater(childKind);
+    return childOk;
+  }
+
   /** 把内存里攒下的计数写进库（每个（种类、整点）一句 upsert），返回写了几行；写失败的加回内存、下次再写 */
   public int flush() {
+    // 过去的小时不会再记细键了：丢掉它们的去重集合
+    LocalDateTime hour = hourNow();
+    children.keySet().removeIf(h -> h.isBefore(hour));
     int rows = 0;
     for (Pending k : new java.util.ArrayList<>(pending.keySet())) {
       Long n = pending.remove(k);

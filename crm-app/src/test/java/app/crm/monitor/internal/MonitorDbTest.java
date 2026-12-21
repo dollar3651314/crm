@@ -372,6 +372,28 @@ class MonitorDbTest {
     assertThat(subjects()).contains("【普通提醒】限流：这一小时拦下验证码、登录请求 200 次 / [Normal alert] Rate limit: 200 code / sign-in requests blocked this hour");
   }
 
+  @Test
+  @DisplayName("#113 复审 🟡A：同一个 /48 里换 300 个 /64 各被拦一次 → 网段计 300、全站计 300，按 /64 的键这一小时最多 16 个（内存里的待写计数、monitor_count 行数都有上限）；已经记过的 /64 照加")
+  void rateLimitKeysBoundedPerNet() {
+    int g = 0x100 + (int) (System.nanoTime() % 0xe00);
+    String net = "2001:db8:" + Integer.toHexString(g);
+    LocalDateTime hour = counts.hourNow();
+    for (int i = 0; i < 300; i++) {
+      MockHttpServletRequest req = new MockHttpServletRequest();
+      req.setRemoteAddr(net + ":" + Integer.toHexString(i) + "::1");
+      handler.biz(new BizException(429, "TOO_FREQUENT", "太频繁"), req);
+    }
+    MockHttpServletRequest first = new MockHttpServletRequest();
+    first.setRemoteAddr(net + ":0::2");
+    handler.biz(new BizException(429, "TOO_FREQUENT", "太频繁"), first);
+    assertThat(counts.flush()).as("全站 1 + 网段 1 + /64 最多 16").isEqualTo(18);
+    assertThat(counts.count(MonitorCounts.RL429_NET + net + "::/48", hour)).isEqualTo(301);
+    assertThat(counts.count(MonitorCounts.RL429, hour)).isEqualTo(301);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM monitor_count WHERE kind LIKE ? AND hour_utc = ?", Long.class, MonitorCounts.RL429_IP + net + ":%", hour))
+        .isEqualTo(MonitorCounts.MAX_CHILDREN_PER_PARENT);
+    assertThat(counts.count(MonitorCounts.RL429_IP + net + ":0::/64", hour)).as("记过的 /64 照加").isEqualTo(2);
+  }
+
   /** 这一小时某个 IP 被拦 n 次（经请求线程那条路记，再写进库） */
   void blocked(String ip, int n) {
     MockHttpServletRequest req = new MockHttpServletRequest();

@@ -48,14 +48,15 @@ public class ApiExceptionHandler {
   /**
    * 13.7 限流 429（B6-7）：这一小时全站合计、按 IP、按网段（IPv4 /24、IPv6 /48）各记一次，运行监控按 ≥ 200 / ≥ 50 判。
    * 只在内存里加（{@link MonitorCounts#hitLater}），不在请求线程上等数据库（#113 审查 🟡4）；每分钟写进库一次。
+   * 按 IP 的键经 {@link MonitorCounts#hitLaterUnder} 记：同一网段这一小时最多 16 个不同的 IP / 64 键，超了只记网段（#113 复审 🟡A）。
    */
   private void countRateLimited(jakarta.servlet.http.HttpServletRequest req) {
     counts.hitLater(MonitorCounts.RL429);
     if (req == null) return;
     String ip = ClientIp.of(req);
     if (ip == null || ip.isBlank()) return;
-    counts.hitLater(MonitorCounts.RL429_IP + ClientIp.rateKey(ip));
-    counts.hitLater(MonitorCounts.RL429_NET + ClientIp.wideKey(ip));
+    // #113 复审 🟡A：同一网段下不同 IP / 64 的键有上限（超了只记网段），换 /64 撑不大内存和 monitor_count
+    counts.hitLaterUnder(MonitorCounts.RL429_NET + ClientIp.wideKey(ip), MonitorCounts.RL429_IP + ClientIp.rateKey(ip));
   }
 
   public ResponseEntity<Map<String, Object>> biz(BizException e) {

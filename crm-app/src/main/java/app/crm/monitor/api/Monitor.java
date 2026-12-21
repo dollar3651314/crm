@@ -6,7 +6,7 @@ import java.time.LocalDate;
  * 运行监控给别的模块的入口（第 6 批 B6-7，技术方案 13.7、7.2、7.5）。每分钟一轮的监控任务在模块内部，不经这里。
  * <ul>
  *   <li>{@link #disk}：{@code crm update} 每分钟查磁盘后经 {@code /internal/ops/disk} 报进来。</li>
- *   <li>{@link #heartbeat}、{@link #nightlyChecks}：夜间任务链（B6-1）第 ④ 步完成后、第 ⑤ 步调；本块先把口子留好，B6-1 合并后接上。</li>
+ *   <li>{@link #heartbeat}、{@link #nightlyChecks}：夜间任务链（B6-1 的 {@code NightlyChainService}）第 ④ 步完成时、第 ⑤ 步调（#113 跟进接上）。</li>
  * </ul>
  */
 public interface Monitor {

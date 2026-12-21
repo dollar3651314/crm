@@ -607,7 +607,7 @@ class StaffPageTest extends AdminTestSupport {
 
   /** 链在这套上下文里跑过一轮（库里别的用例留下没结的天）可能发了夜间链提醒：删掉，免得后面数安全类邮件的用例多数到 */
   void nightlyMailsCleanup() {
-    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'NIGHTLY_ALERT' AND status = 'PENDING'");
+    jdbc.update("DELETE FROM mail_outbox WHERE kind IN ('NIGHTLY_ALERT', 'MONITOR_ALERT') AND status = 'PENDING'");
   }
 
   @Test
@@ -645,11 +645,11 @@ class StaffPageTest extends AdminTestSupport {
     assertThat(a.get("actor_type")).isEqualTo("SERVER_CMD");
     assertThat(a.get("actor_name")).isEqualTo("服务器命令·Amos");
     assertThat(String.valueOf(a.get("extra_json"))).contains("SHA256:n");
-    // 重跑后拉起一轮（异步）：第 ③④ 步接着做完、⑤ 跳过，①② 不重做
+    // 重跑后拉起一轮（异步）：第 ③④⑤ 步接着做完（⑤ 是 B6-7 的核对），①② 不重做
     opsController.lastKickForTests().get(60, java.util.concurrent.TimeUnit.SECONDS);
     nightlyMailsCleanup();
     assertThat(jdbc.queryForList("SELECT CONCAT(step, ':', status, ':', attempt) FROM nightly_run WHERE server_day = ? ORDER BY step", String.class, sd))
-        .containsExactly("1:DONE:1", "2:DONE:1", "3:DONE:2", "4:DONE:1", "5:SKIPPED:1");
+        .containsExactly("1:DONE:1", "2:DONE:1", "3:DONE:2", "4:DONE:1", "5:DONE:1");
   }
 
   @Test
