@@ -13,6 +13,8 @@
     "应用方案到 IB": { "zh": "应用方案到 IB / 更换方案", "en": "Apply / change rebate plan" },
     "提交链路额度复核": { "zh": "提交链路额度复核", "en": "Submit chain quota for review" },
     "发起调账": { "zh": "发起调账", "en": "Create adjustment" },
+    "补单入账": { "zh": "对账差异补单入账", "en": "Credit missing deposit from reconciliation diff" },
+    "出金改判已完成": { "zh": "出金改判已完成（退回后 TopUP 又付了）", "en": "Withdrawal re-judged as completed (paid after refund)" },
     "改出金设置": { "zh": "改出金设置", "en": "Change withdrawal settings" },
     "提交认证": { "zh": "提交 KYC 认证", "en": "Submit KYC application" },
     "撤销认证": { "zh": "撤销 KYC 认证", "en": "Revoke KYC verification" },
@@ -92,8 +94,14 @@
     "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
     "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" },
+    "划转标失败日对账后解冻": { "zh": "划转标失败、日对账后解冻退回", "en": "Failed transfer unfrozen after daily reconciliation" },
+    "划转改判完成": { "zh": "划转标失败后 MT5 又出现、改判完成（★）", "en": "★ Failed transfer re-judged as completed (found in MT5)" },
     "加限制": { "zh": "加客户限制（★）", "en": "★ Add customer restriction" },
-    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" }
+    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" },
+    "领取对账差异": { "zh": "领取对账差异", "en": "Claim reconciliation diff" },
+    "放回对账差异": { "zh": "放回对账差异", "en": "Release reconciliation diff" },
+    "认领对账差异": { "zh": "认领对账差异（MT5 后台改余额）", "en": "Acknowledge reconciliation diff (MT5 back-office balance)" },
+    "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
@@ -124,7 +132,8 @@
     "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" },
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
     "fund_tx": { "zh": "资金单", "en": "Funding order" },
-    "restriction": { "zh": "客户限制", "en": "Customer restriction" }
+    "restriction": { "zh": "客户限制", "en": "Customer restriction" },
+    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

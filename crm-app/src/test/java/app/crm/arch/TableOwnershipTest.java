@@ -101,7 +101,9 @@ class TableOwnershipTest {
       // 第 5 批 B5-5（V41）：夏令时结束那一小时的整小时查询读数（10.4 第 5 条），算佣拉成交时写、判"确定第二遍"时读
       Map.entry("dst_hour_query", "rebate"),
       // 第 6 批 B6-1 夜间任务链（V46）；B241 业绩日快照水位归 sales
-      Map.entry("nightly_day", "nightly"), Map.entry("nightly_run", "nightly"), Map.entry("nightly_alert", "nightly"), Map.entry("perf_daily_mark", "sales"));
+      Map.entry("nightly_day", "nightly"), Map.entry("nightly_run", "nightly"), Map.entry("nightly_alert", "nightly"), Map.entry("perf_daily_mark", "sales"),
+      // 第 6 批 B6-2 对账批次（V47）
+      Map.entry("recon_batch", "recon"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(

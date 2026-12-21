@@ -259,6 +259,7 @@ final class LockOrder {
       // fund_tx 有「资金单」「出金单」两层以后（第 4 批 Q1 A），第 3 批划转 / 互转锁 fund_tx 的三处登记「资金单」，顺序和以前一样（资金单 → 钱包）
       Map.entry("app.crm.funds.transfer.TransferService#claim", "资金单"),
       Map.entry("app.crm.funds.transfer.TransferService#lock", "资金单"),
+      Map.entry("app.crm.funds.transfer.TransferService#unfrozenAtLocked", "资金单"),
       Map.entry("app.crm.funds.transfer.AccountTransferService#lock", "资金单"),
       // 第 4 批派工前登记（不合并的登记分支；方法名照第 4 批任务书（三）B4-1 写死的）：出金锁出金单只经这一个方法，在钱包之后（Q1 A）。
       // 外包实现之前这个方法不存在，规则 6 会报"没有对应的加锁读"，所以不进 staging

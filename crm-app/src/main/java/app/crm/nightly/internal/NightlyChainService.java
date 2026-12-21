@@ -12,6 +12,7 @@ import app.crm.notify.api.MailVars;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import app.crm.rebate.api.SettlementOps;
+import app.crm.recon.api.ReconOps;
 import app.crm.sales.api.PerfDailyOps;
 import java.sql.Date;
 import java.time.Clock;
@@ -63,6 +64,7 @@ class NightlyChainService implements NightlyOps {
   private final SettlementOps settlement;
   private final PerfDailyOps perf;
   private final app.crm.monitor.api.Monitor monitor;
+  private final ReconOps recon;
   private final TemplateMailer mailer;
   private final AlertRecipients recipients;
   private final Audit audit;
@@ -70,7 +72,7 @@ class NightlyChainService implements NightlyOps {
   private final ObjectProvider<StepHook> hooks;
 
   NightlyChainService(JdbcTemplate jdbc, PlatformTransactionManager txm, EffectiveTime effective, Clock clock, SettlementOps settlement, PerfDailyOps perf,
-      app.crm.monitor.api.Monitor monitor, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
+      app.crm.monitor.api.Monitor monitor, ReconOps recon, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.effective = effective;
@@ -78,6 +80,7 @@ class NightlyChainService implements NightlyOps {
     this.settlement = settlement;
     this.perf = perf;
     this.monitor = monitor;
+    this.recon = recon;
     this.mailer = mailer;
     this.recipients = recipients;
     this.audit = audit;
@@ -227,9 +230,16 @@ class NightlyChainService implements NightlyOps {
         return r.outcome() == SettlementOps.Outcome.DONE ? Result.done("新出日结单 " + r.settled() + " 张，迟到成交 " + r.late() + " 笔")
             : Result.waiting(waitText(r.outcome()));
       }
-      case 3:
-        // B6-2 换成真对账（crm ↔ MT5、crm ↔ TopUP）
-        return Result.done("还没有对账方（第 6 批 B6-2 接）");
+      case 3: {
+        // B6-4 crm ↔ TopUP 入金先跑（查不通的客户不判、不抛，不挡链），B6-2 crm ↔ MT5 后跑（补拉完成标记对不上 / 比的时候出错 → 抛出，
+        // 这一步失败、发高级提醒；重跑两个都再跑，差异只加次数）；B6-5 TopUP 出金付款状态在入金之后、MT5 之前（同样查不通不抛）
+        ReconOps.Batch t = recon.runTopUpDeposits(day);
+        ReconOps.Batch p = recon.runTopUpPayouts(day);
+        ReconOps.Batch b = recon.runMt5(day);
+        return Result.done("MT5：一致 " + b.matched() + "、差异 " + b.diffs() + "；TopUP 入金：覆盖 " + t.covered() + " / " + t.coverageTotal()
+            + " 个客户、一致 " + t.matched() + "、差异 " + t.diffs() + "；TopUP 出金：覆盖 " + p.covered() + " / " + p.coverageTotal()
+            + " 张、一致 " + p.matched() + "、差异 " + p.diffs());
+      }
       case 4: {
         int rows = perf.runThrough(day);
         // B6-7：第 ④ 步做完报一次外部心跳（N14）。心跳失败只提醒、不挡链：Monitor.heartbeat 自己不抛，这里再兜一层

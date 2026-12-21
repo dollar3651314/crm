@@ -620,6 +620,9 @@ class StaffPageTest extends AdminTestSupport {
     java.time.LocalDateTime t = java.time.LocalDateTime.of(2020, 1, 1, 0, 0);
     jdbc.update("INSERT INTO nightly_run (server_day, step, status, attempt, started_utc, ended_utc) VALUES (?, 1, 'DONE', 1, ?, ?), (?, 2, 'DONE', 1, ?, ?),"
         + " (?, 3, 'FAILED', 1, ?, ?)", sd, t, t, sd, t, t, sd, t, t);
+    // 第 ① 步做完的标记（B6-2 起第 ③ 步真对账，只在整天补拉完成标记对得上后比；这一天 MT5 没有成交，对出来"一致 0、差异 0"）
+    jdbc.update("INSERT INTO settle_run (server_day, refill_deals, refill_pages, refill_last_partial, refill_done_utc) VALUES (?, 0, 1, 1, ?)"
+        + " ON DUPLICATE KEY UPDATE refill_done_utc = VALUES(refill_done_utc), refill_last_partial = 1", sd, t);
     Map<String, String> idn = Map.of("path", "ssh-key", "loginUser", "amos", "loginUid", "1000", "sshKeyFingerprint", "SHA256:n");
     ops("/internal/ops/nightly/status", Map.of("day", d.toString())).andExpect(status().isOk()).andExpect(jsonPath("$.steps.length()").value(5))
         .andExpect(jsonPath("$.steps[2].status").value("FAILED")).andExpect(jsonPath("$.steps[3].status").doesNotExist());

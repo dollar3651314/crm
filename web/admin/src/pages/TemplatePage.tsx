@@ -152,6 +152,7 @@ export function SettingsIndex() {
  * 第 1 批 D4-3：提醒邮箱的两个模板按后端的 recipients 写真实收件人——测试邮件发给刚加的提醒邮箱（ALERT_NEW），
  * "提醒收件人被改"发给安全提醒邮箱 + 这一类原来的收件人（SECURITY_AND_ALERT）；以前都按 audience 写成"安全提醒邮箱"（D4-1 研发自查）。
  * B147：时钟告警发给提醒邮箱"MT5 异常"那一类现在的收件人（ALERT_LIST）。
+ * B6-6：E-44 只发客户站内信、不发邮件（CUSTOMER_NOTICE）。
  */
 export function audienceText(t: (k: string) => string, audience: string): string {
   if (audience === 'STAFF') return t('tpl.toStaff');
@@ -160,6 +161,7 @@ export function audienceText(t: (k: string) => string, audience: string): string
   if (audience === 'ALERT_NEW') return t('tpl.toAlertNew');
   if (audience === 'SECURITY_AND_ALERT') return t('tpl.toSecurityAndAlert');
   if (audience === 'ALERT_LIST') return t('tpl.toAlertList');
+  if (audience === 'CUSTOMER_NOTICE') return t('tpl.toCustomerNotice');
   return audience;
 }
 

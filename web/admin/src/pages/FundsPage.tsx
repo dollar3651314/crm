@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
@@ -35,6 +36,8 @@ interface Page {
   next: string | null;
 }
 
+/** 调账来源：普通、扣回（B6-3）、补加（B6-6：MT5 → 钱包划转改判完成后加回，只能加、必须关联差异） */
+const ADJ_SOURCES = ['NORMAL', 'CLAWBACK', 'ADD_BACK'];
 const URL = '/api/admin/funds/transfers';
 
 interface WdRow {
@@ -165,7 +168,13 @@ function Withdrawals({ canView }: { canView: boolean }) {
             <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
             {detail.refundable
               ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
-              : <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>}
+              : (
+                <Space wrap>
+                  <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>
+                  {/* AC-05-54（B6-5）：置灰时原因直接写出来，不只放在悬停提示里 */}
+                  {detail.refundBlockedReason ? <Typography.Text type="secondary" data-testid="refund-blocked-reason">{String(detail.refundBlockedReason)}</Typography.Text> : null}
+                </Space>
+              )}
           </Space>
         )}
       </Modal>
@@ -231,12 +240,12 @@ function Adjustments({ canView }: { canView: boolean }) {
     if (!customerNo.trim()) return setError(t('funds.adjCustomerRequired'));
     if (!amount || amount <= 0) return setError(t('funds.adjAmountRequired'));
     if (!reason.trim()) return setError(t('funds.adjReasonRequired'));
-    if (src === 'CLAWBACK' && !diffId) return setError(t('funds.adjDiffRequired'));
+    if (src !== 'NORMAL' && !diffId) return setError(t('funds.adjDiffRequired'));
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
         customerNo: customerNo.trim(), walletKind, direction, amount, source: src,
-        reconDiffId: src === 'CLAWBACK' ? diffId : null, reason: reason.trim(),
+        reconDiffId: src !== 'NORMAL' ? diffId : null, reason: reason.trim(),
       });
       setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD'); setWalletKind('MAIN');
       await load();
@@ -268,7 +277,7 @@ function Adjustments({ canView }: { canView: boolean }) {
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
           options={['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
-          options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
       </Space>
       {error && <Alert type="error" showIcon message={error} />}
@@ -286,8 +295,8 @@ function Adjustments({ canView }: { canView: boolean }) {
             options={['ADD', 'SUBTRACT'].map((v) => ({ value: v, label: t(`funds.adjDir.${v}`) }))} />
           <InputNumber min={0.01} precision={2} placeholder={t('funds.amount')} value={amount} onChange={setAmount} style={{ width: '100%' }} />
           <Select value={src} onChange={setSrc} style={{ width: '100%' }}
-            options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
-          {src === 'CLAWBACK' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
+            options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          {src !== 'NORMAL' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
           <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={reason} onChange={(e) => setReason(e.target.value)} />
         </Space>
       </Modal>
@@ -392,7 +401,8 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 
 export function FundsPage() {
   const me = useMe();
-  return <><Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  const { t } = useTranslation();
+  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {

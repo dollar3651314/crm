@@ -9,6 +9,7 @@ import app.crm.mtsync.api.GroupCoverage;
 import app.crm.mtsync.api.MtAlerts;
 import app.crm.mtsync.api.MtDirectory;
 import app.crm.mtsync.api.MtSync;
+import app.crm.recon.api.ReconDiffs;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -57,12 +58,14 @@ public class MtSyncService implements MtSync {
   private final GroupSegments segments;
   private final MtAlerts alerts;
   private final GroupCoverage coverage;
+  private final ReconDiffs reconDiffs;
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
 
   public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm,
-      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage) {
+      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage, ReconDiffs reconDiffs) {
     this.segments = segments;
+    this.reconDiffs = reconDiffs;
     this.alerts = alerts;
     this.coverage = coverage;
     this.jdbc = jdbc;
@@ -279,6 +282,11 @@ public class MtSyncService implements MtSync {
           jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT',?,'login',NULL,?,'RECON','LOW','NEW',?)",
               a.login(), String.valueOf(a.login()), now);
         }
+        // 第 6 批 B6-2（R-08-07、AC-08-06、AC-08-60）：对账差异"crm 没有这个账号"，每轮都记——没处理完之前同一个账号只一条
+        // （open_login 唯一键，跨日也只更新次数）；服务器日取这一轮的；crm 不管的组上面已经筛掉了
+        reconDiffs.record(new ReconDiffs.NewDiff(app.crm.common.time.ServerTime.serverDay(clock.instant()), ReconDiffs.PARTY_MT5, ReconDiffs.UNKNOWN_LOGIN,
+            String.valueOf(a.login()), null, null, null, null, null, "账号同步：MT5 组 " + a.group() + " 里有账号 " + a.login() + "，crm 没有这个账号（不自动建档）",
+            a.login(), null, null));
         return 0;
       }
       jdbc.update("INSERT INTO mt_account (login, account_type_code, group_name, leverage, balance, credit, status, opened_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?)",

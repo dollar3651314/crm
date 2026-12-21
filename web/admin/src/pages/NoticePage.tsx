@@ -83,6 +83,8 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
     // 高级提醒：日结结完一遍还有 IB 的明细待结算（漏入账），这天的闸没关、每分钟重试（第 5 批 B5-3 #95 审查）
     return t('notices.settleStuck', { count: p.count ?? '', day: p.day ?? '' });
   }
+  // 第 6 批 B6-3：对账差异停在等调账审批超过 3 天（每天一条，同一天不重复）
+  if (n.event === 'RC-WAIT') return t('notices.rcWait', { ref: p.refNo ?? '' });
   return t('notices.unknown', { event: n.event, no: p.no ?? '' });
 }
 

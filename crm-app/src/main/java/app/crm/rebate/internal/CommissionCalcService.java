@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.LongConsumer;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -140,10 +140,10 @@ class CommissionCalcService implements CommissionCalcOps {
   record Refill(Outcome outcome, int deals, int pages, boolean lastPartial, int inserted) {}
 
   /**
-   * 整天补拉（B5-3，技术方案 7.1 第 2 步）：和 {@link #pull} 一样只入库、不算、不动游标、共用租约；另把拉回来的每个 deal 号交给 {@code seen}
+   * 整天补拉（B5-3，技术方案 7.1 第 2 步）：和 {@link #pull} 一样只入库、不算、不动游标、共用租约；另把拉回来的每笔成交（回包原样）交给 {@code seen}
    * （日结记进 {@code refill_seen}），返回页数、条数、最后一页不满。不是契约 E 的方法（契约文件一字不改），日结同包直接调。
    */
-  Refill pullDay(Instant fromUtc, Instant toUtc, LongConsumer seen) {
+  Refill pullDay(Instant fromUtc, Instant toUtc, Consumer<JsonNode> seen) {
     String owner = UUID.randomUUID().toString();
     if (!lease.acquire(JobLease.DEAL_CALC, owner)) return new Refill(Outcome.BUSY, 0, 0, false, 0);
     try {
@@ -197,14 +197,14 @@ class CommissionCalcService implements CommissionCalcOps {
 
   /**
    * 拉 [fromUtc, toUtc]（两头都含）入库，返回新入库的笔数。满一页挪时间起点接着拉（不认 offset，任务书 -8）。
-   * seen 不为空时每笔回包的 deal 号交给它（整天补拉，B5-3）；stat = {回包条数, 页数, 最后一页不满 1 / 0}。
+   * seen 不为空时每笔回包交给它（整天补拉，B5-3；B6-2 起对账要登录号、成交量、金额、备注）；stat = {回包条数, 页数, 最后一页不满 1 / 0}。
    *
    * <p>夏令时结束那一小时（10.4，B185）：窗口碰到这一小时 → 按墙上时间把整个 08:00:00～08:59:59 都拉上（第 2 条；墙上时间两遍重叠，
    * 只拉一半会漏、跨过切换点的窗口墙上时间还会倒着）；每页拉完立即调 {@code time/server} 取读数 R（第 5 条），用来判这一小时里的成交是第几遍
    * （{@link #pass}）。整轮拉完记下这次"整小时查询"的读数（取最早一页的，保守），给以后判"确定第二遍"用。
    * 定时一轮、手动补拉、整天补拉都走这里（同一个入库函数）。
    */
-  private int pullRange(Instant fromUtc, Instant toUtc, Instant seenAfter, LongConsumer seen, int[] stat) {
+  private int pullRange(Instant fromUtc, Instant toUtc, Instant seenAfter, Consumer<JsonNode> seen, int[] stat) {
     long from = ServerTime.toMt5Seconds(fromUtc);
     long to = ServerTime.toMt5Seconds(toUtc);
     List<DstHour> hours = dstHours(fromUtc, toUtc);
@@ -229,7 +229,7 @@ class CommissionCalcService implements CommissionCalcOps {
         n++;
         last = d.path("Time").asLong();
         inserted += insertDeal(d, symbolGroups, seenAfter, hours, reading);
-        if (seen != null) seen.accept(d.path("Deal").asLong());
+        if (seen != null) seen.accept(d);
       }
       stat[0] += n;
       if (n < PAGE_MAX) {

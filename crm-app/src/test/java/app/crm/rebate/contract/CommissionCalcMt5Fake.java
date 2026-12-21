@@ -64,6 +64,7 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
   private final Clock clock;
   private final List<Deal> deals = new ArrayList<>();
   private int batchCalls;
+  private int failAt;
 
   CommissionCalcMt5Fake(Clock clock) {
     super("", "", Duration.ofSeconds(1), Duration.ofSeconds(1));
@@ -73,6 +74,7 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
   synchronized void reset() {
     deals.clear();
     batchCalls = 0;
+    failAt = 0;
   }
 
   /** MT5 里多了这笔成交（同一笔加两次，回包里就出现两次） */
@@ -82,6 +84,22 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
 
   synchronized int batchCalls() {
     return batchCalls;
+  }
+
+  /** B6-2：MT5 删了这笔（整天补拉拉不到） */
+  synchronized void remove(long deal) {
+    deals.removeIf(d -> d.deal() == deal);
+  }
+
+  /** B6-2：MT5 改了这笔（同一 deal 号换成新的内容，比如成交量） */
+  synchronized void replace(Deal d) {
+    remove(d.deal());
+    deals.add(d);
+  }
+
+  /** B6-2：从现在起第 n 次 {@code deal/get_batch} 回查询失败（只失败那一次；分页中途失败用） */
+  synchronized void failBatchCall(int n) {
+    failAt = batchCalls + n;
   }
 
   @Override
@@ -96,6 +114,10 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
 
   private synchronized GatewayResult batch(Map<String, ?> params) {
     batchCalls++;
+    if (failAt != 0 && batchCalls == failAt) {
+      failAt = 0;
+      return new GatewayResult("FAILED", "3", null, true, true);
+    }
     Object group = params == null ? null : params.get("group");
     Long from = num(params, "from");
     Long to = num(params, "to");

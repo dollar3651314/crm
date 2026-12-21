@@ -24,13 +24,88 @@ public interface ReconDiffs {
   String TOPUP_MISSING = "TOPUP_MISSING";
   /** TopUP 冲正（入账后收到 {@code deposit.reversed}，R-04-13、R-13-03）：ref_no = 被冲正的入金单号，server_day = 那张入金单的服务器日 */
   String TOPUP_REVERSED = "TOPUP_REVERSED";
+  /** TopUP 和 crm 都有这笔到账、取到分不相等（第 6 批 B6-4 入金对账，R-13-03；实付 100.123456 对 crm 100.12 算相等，AC-13-57）：
+   * ref_no = TopUP 到账编号，server_day = 到账时刻的服务器日，crm_amount = crm 入账、party_amount = TopUP 实付到分、party_amount_raw = 实付原文 */
+  String TOPUP_AMOUNT_MISMATCH = "TOPUP_AMOUNT_MISMATCH";
+  /**
+   * 出金付款状态不一致（第 6 批 B6-5，R-13-03 付款状态、AC-13-55）：crm 是付款状态不明 / 失败，TopUP 已付款。ref_no = 出金单号，
+   * server_day = 出金单建单的服务器日（日对账和以后再见到同一单只更新），crm_amount = 出金金额。没处理完之前这张单不能退回钱包（R-13-07）。
+   */
+  String PAYOUT_STATUS_MISMATCH = "PAYOUT_STATUS_MISMATCH";
+  /**
+   * 出金已退回钱包后 TopUP 又付了（第 6 批 B6-5，R-05-16、AC-05-60）：回调 / 查询 / 日对账见到都记这一条（同一唯一键只更新），单子不自动变。
+   * 处理：领取 → 改判已完成（{@link #markRejudged}）→ 发起扣回调账（主钱包，扣到 0 记欠款）→ 调账通过自动已处理。ref_no、server_day 同上。
+   */
+  String PAYOUT_PAID_AFTER_REFUND = "PAYOUT_PAID_AFTER_REFUND";
 
-  /** 新差异的状态：待处理（领取、处理、标已处理在第 4、6 批的差异处理页做） */
+  // ---- crm ↔ MT5 日对账（第 6 批 B6-2，技术方案 7.3、R-13-02、F17、F19、R-08-07；party = MT5，server_day = 对账的那个服务器日）
+  /** 余额类成交备注不是 CRM#（MT5 后台直接改余额，4.8）：ref_no = deal 号 */
+  String MT5_NON_CRM_BALANCE = "MT5_NON_CRM_BALANCE";
+  /** crm 完成、MT5 没有这个 CRM#单号的成交：ref_no = crm 单号 */
+  String MT5_MISSING = "MT5_MISSING";
+  /** MT5 有这个 CRM#单号的成交、crm 失败或不明（不是完成）：ref_no = crm 单号 */
+  String CRM_NOT_DONE = "CRM_NOT_DONE";
+  /** 两边都有、金额不一致（两边金额都记，按到分比）：ref_no = crm 单号 */
+  String AMOUNT_MISMATCH = "AMOUNT_MISMATCH";
+  /** 交易成交 crm 有、整天补拉没有（MT5 删了，F17）：有佣金明细的每个拿过钱的 IB 一条（ref_no = deal号:IB号，Q3），没有明细的整笔一条（ref_no = deal 号） */
+  String DEAL_MISSING = "DEAL_MISSING";
+  /** 交易成交量和副本不一致（副本不改，3.11、F17）：同上按 IB 拆 */
+  String VOLUME_MISMATCH = "VOLUME_MISMATCH";
+  /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
+  String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
+
+  /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";
+  /** 处理中：有人领取了（B6-3；{@code claimed_by} = 领取人），30 分钟不动自动放回 {@link #OPEN} */
+  String PROCESSING = "PROCESSING";
   /** 已从这条差异发起调账，等调账审批（B4-3）；不参加 30 分钟释放 */
   String WAITING_ADJUSTMENT = "WAITING_ADJUSTMENT";
-  /** 调账已通过，差异处理完 */
+  /** 已处理：认领、核实后标已处理、扣回调账通过（B6-3） */
   String DONE = "DONE";
+
+  /** 处理方式（{@code handle_method}，B6-3）：认领（MT5 后台改余额，另记一张 MT5_BALANCE 资金单） */
+  String METHOD_ACKNOWLEDGE = "ACKNOWLEDGE";
+  /** 处理方式：核实后标已处理（不涉及钱，任务书 Q4 A） */
+  String METHOD_CLOSE = "CLOSE";
+  /** 处理方式：扣回调账审批通过 */
+  String METHOD_CLAWBACK = "CLAWBACK";
+  /** 处理方式：补单入账（第 6 批 B6-4，{@link #TOPUP_MISSING} 按 TopUP 实付建入金单入账；handle_fund_tx_id = 那张入金单） */
+  String METHOD_MAKEUP = "MAKEUP";
+  /**
+   * 已改判（第 6 批 B6-5）：{@link #PAYOUT_PAID_AFTER_REFUND} 的出金单已经从已退回改判已完成，差异<b>仍在处理中</b>，等扣回调账；
+   * 调账通过时处理方式改成 {@link #METHOD_CLAWBACK}。没改判的这类差异不能发起扣回（{@link #beginAdjustment} 条件里挡）。
+   */
+  String METHOD_REJUDGE = "REJUDGE";
+  /** 处理方式：补加调账审批通过（第 6 批 B6-6，{@link #CRM_NOT_DONE} 的 MT5 → 钱包单改判完成后补加进钱包，AC-06-53） */
+  String METHOD_ADD_BACK = "ADD_BACK";
+
+  /**
+   * 一条差异里调账要用的几样（{@link #find}）。{@code ibId} 是佣金类差异的扣回对象（#114 审查 🟡3）：按 IB 拆的 = 这个 IB，整笔一条为空；
+   * 扣回只看它，不看 {@code customerId}（整笔一条的 customerId 是交易员，交易员本人也是 IB 时不能从他的佣金钱包扣）。
+   */
+  record Diff(long id, String party, String type, String refNo, Long customerId, BigDecimal crmAmount, String status, Long claimedBy, Long ibId,
+      Long crmVolumeRaw, Long partyVolumeRaw) {}
+
+  /**
+   * 佣金类差异的扣回（第 6 批 B6-3）：扣回对象 {@code ibId}、能扣的上限 {@code max}、页面预填 {@code suggested}、{@code exact} = 金额必须正好是 max。
+   * <ul>
+   *   <li>{@link #DEAL_MISSING}（成交被删）：这个 IB 在这笔成交上的佣金全部扣回，金额必须 = crmAmount。</li>
+   *   <li>{@link #VOLUME_MISMATCH}（成交量变了）：crmAmount 是这个 IB 按 crm 成交量拿的<b>整笔</b>佣金，不是差额。成交量变小才扣回，
+   *       预填 crmAmount ×（crm 量 − MT5 量）÷ crm 量、往下取到分（推断：按量线性，明细是"量 × 每手额度"再到分）；财务可以改，但不能超过 crmAmount。
+   *       成交量变大（IB 少拿了）不是扣回，返回 null（补发不在本批）。</li>
+   * </ul>
+   * 别的类型、没有扣回对象（整笔一条）、没有佣金金额的返回 null。
+   */
+  record Clawback(long ibId, BigDecimal max, BigDecimal suggested, boolean exact) {}
+
+  static Clawback clawbackOf(String type, Long ibId, BigDecimal crmAmount, Long crmVolumeRaw, Long partyVolumeRaw) {
+    if (ibId == null || crmAmount == null || crmAmount.signum() <= 0) return null;
+    if (DEAL_MISSING.equals(type)) return new Clawback(ibId, crmAmount, crmAmount, true);
+    if (!VOLUME_MISMATCH.equals(type)) return null;
+    if (crmVolumeRaw == null || partyVolumeRaw == null || crmVolumeRaw <= 0 || partyVolumeRaw < 0 || partyVolumeRaw >= crmVolumeRaw) return null;
+    BigDecimal s = crmAmount.multiply(BigDecimal.valueOf(crmVolumeRaw - partyVolumeRaw)).divide(BigDecimal.valueOf(crmVolumeRaw), 2, java.math.RoundingMode.DOWN);
+    return s.signum() > 0 ? new Clawback(ibId, crmAmount, s, false) : null;
+  }
 
   /**
    * 一条差异。
@@ -45,25 +120,66 @@ public interface ReconDiffs {
    * @param partyAmount 对方的金额（取到分，R-13-03；对方没有为 null）
    * @param partyAmountRaw 对方金额原文（TopUP 实付原文；没有为 null，最多 64 字）
    * @param detail 给财务看的说明（最多 500 字，超了截短）
+   * @param login MT5 登录号（MT5 对账的差异；别的为 null）
+   * @param crmVolumeRaw crm 成交副本的成交量原值（{@link #VOLUME_MISMATCH}；别的为 null）
+   * @param partyVolumeRaw 整天补拉的成交量原值（同上）
+   * @param ibId <b>扣回对象</b>（#114 审查 🟡3）：{@link #DEAL_MISSING} / {@link #VOLUME_MISMATCH} 按 IB 拆的那几条 = 这个 IB 的 {@code ib_node.id}
+   *     （此时 customerId = 这个 IB 的客户、crmAmount = 它在这笔成交上的佣金合计，关联号 "deal:ib"）；这笔没有佣金明细的整笔一条、别的类型都为 null——
+   *     那时 customerId 是交易员（或对方单据的客户），<b>不能拿来扣回佣金</b>。差异处理页按 ibId 判断能不能从佣金钱包扣回，不按类型、不按关联号里有没有冒号
    */
   record NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
-      BigDecimal partyAmount, String partyAmountRaw, String detail) {}
+      BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw, Long ibId) {
+    /** 不是按 IB 拆的（ibId 空） */
+    public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
+        BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw) {
+      this(serverDay, party, type, refNo, customerId, fundTxId, crmAmount, partyAmount, partyAmountRaw, detail, login, crmVolumeRaw, partyVolumeRaw, null);
+    }
+
+    /** 不带登录号、成交量的（TopUP 的差异） */
+    public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
+        BigDecimal partyAmount, String partyAmountRaw, String detail) {
+      this(serverDay, party, type, refNo, customerId, fundTxId, crmAmount, partyAmount, partyAmountRaw, detail, null, null, null);
+    }
+  }
 
   /**
    * 记一条差异。新的返回 true；同一 {@code (serverDay, party, type, refNo)} 已经有了返回 false（只更新最后发现时间和次数，不算错）。
+   * {@link #UNKNOWN_LOGIN} 另有"没处理完之前同一个登录号只一条"（{@code open_login} 唯一键，B6-2）：别的天再发现也只更新那一条。
    * 参数不合法（日子 / 对账方 / 类型 / 关联号为空，对账方不认识，超长）抛 {@link IllegalArgumentException}、不写。
    */
   boolean record(NewDiff diff);
 
+  /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
+  Diff find(long diffId);
+
   /**
-   * 调账发起：把差异从待处理 / 处理中改成等调账审批，并记下调账单（B4-3）。
-   * 只有 {@code OPEN} / {@code PROCESSING} 能进；条件更新，返回 false 表示别人已经处理 / 已经在等别的调账。
+   * 调账发起的第一句（第 6 批 B6-3 改：只能由领取人发起，"没领取、别人领取的不能处理"）：条件更新把<b>本人领取</b>的差异从处理中改成等调账审批、
+   * 记下进入等调账的时刻。返回 false 表示没领取、别人领取、已经处理或在等别的调账。锁顺序：差异 → 调账资金单 → 审批单。
    */
-  boolean beginAdjustment(long diffId, long customerId, long fundTxId);
+  boolean beginAdjustment(long diffId, long customerId, long staffId);
 
-  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理。 */
-  void finishAdjustment(long diffId, long fundTxId);
+  /** 调账资金单建好后，把单号记到上一步改成等调账的差异上（同一事务，差异行已经被上一步锁住） */
+  void attachAdjustment(long diffId, long fundTxId);
 
-  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，并清空调账单号。 */
+  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理（处理方式 = 扣回 / 补加（B6-6），处理人 = 领取人）。在动钱的事务里放最后一句。 */
+  void finishAdjustment(long diffId, long fundTxId, String method);
+
+  /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，清空调账单号和领取人（可以再领取）。 */
   void reopenAdjustment(long fundTxId);
+
+  /**
+   * 补单入账做完（B6-4）：把"本人领取、处理中、TopUP 缺单"的这条差异标已处理、处理方式补单、记入金单。条件更新，改到 0 行返回 false
+   * （别人领的、已处理的、类型不对）——调用方要抛错让整个补单事务回滚。<b>必须是补单事务的最后一句</b>（任务书 -6：钱的事务里差异更新放最后）。
+   */
+  boolean finishMakeup(long diffId, long staffId, long fundTxId);
+
+  /**
+   * 改判已完成做完（B6-5）：把"本人领取、处理中、还没改判"的 {@link #PAYOUT_PAID_AFTER_REFUND} 标成已改判（处理方式 {@link #METHOD_REJUDGE}，
+   * 状态仍是处理中，等扣回调账）。条件更新，改到 0 行返回 false，调用方抛错回滚。<b>改判事务的最后一句</b>。
+   * 第 6 批 B6-6：MT5 一方的 {@link #CRM_NOT_DONE}（划转单改判完成，钱包 → MT5 之后扣回、MT5 → 钱包之后补加）同样走这里。
+   */
+  boolean markRejudged(long diffId, long staffId);
+
+  /** 这个客户、这个类型、这个关联号有没有没处理完（不是已处理）的差异：有返回最早那条的 id，没有返回 null。普通读：调用方要在锁住出金单之后读（B6-5 退回钱包"锁后再查"）；带客户号是为了走客户索引 */
+  Long openDiff(long customerId, String type, String refNo);
 }

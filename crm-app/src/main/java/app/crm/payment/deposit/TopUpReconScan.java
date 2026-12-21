@@ -80,7 +80,7 @@ public class TopUpReconScan {
       } catch (BizException e) {
         continue;
       }
-      if (booked(crmChain, txid)) continue;
+      if (booked(customerId, crmChain, txid)) continue;
       String raw = item.path("amount").asString("0");
       BigDecimal amount;
       try {
@@ -99,11 +99,9 @@ public class TopUpReconScan {
     }
   }
 
-  /** 我方有没有这笔到账：按（链、交易哈希）找已接受的入金回调，事件号和到账编号都不用。 */
-  private boolean booked(String crmChain, String txid) {
-    List<Long> ids = jdbc.queryForList(
-        "SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED' AND chain=? AND txid=? ORDER BY id LIMIT 1",
-        Long.class, crmChain, txid);
-    return !ids.isEmpty() && ids.get(0) != null && funds.byId(ids.get(0)) != null;
+  /** 我方有没有这笔到账：按（链、交易哈希）找已接受的入金回调或补单那一行（B6-4 起和入金对账同一个口径），事件号和到账编号都不用。 */
+  private boolean booked(long customerId, String crmChain, String txid) {
+    Long id = TopUpCallbackService.bookedFund(jdbc, customerId, crmChain, txid);
+    return id != null && funds.byId(id) != null;
   }
 }

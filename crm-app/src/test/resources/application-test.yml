@@ -79,6 +79,12 @@ crm:
     flush-ms: 3600000
     flush-initial-delay-ms: 3600000
     heartbeat-url: ""
+  # B6-3 对账差异的放回、等调账提醒同样不自己跑，用例直接调 ReconDiffService；登记进调度器由 ReconDiffJobsRegisteredTest 核对
+  recon:
+    release-ms: 3600000
+    release-initial-delay-ms: 3600000
+    remind-ms: 3600000
+    remind-initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
   doc:
