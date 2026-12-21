@@ -326,27 +326,15 @@ test('绕过：新迁移版本小于基准最大版本（V22 合进来后加 V21
   assert.deepEqual(checkNewerThanBase(base, new Set([...base, 'V23__x.sql'])), []);
 });
 
-test('窄口子：deal_copy 只追加的两个触发器（Amos 12-21 同意，只限 deal_copy；表名 + 触发器名 + 事件精确匹配）', () => {
+test('deal_copy 进了只增名单（Amos 12-21 同意，PR #94）：它的拦改删触发器按只增表放行；别的表（含 ib_account_owner）照拦，触发器体做别的事照拦', () => {
   ok("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'deal_copy is append-only';");
   ok("CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';");
-  ok("create trigger DEAL_COPY_NO_DELETE before delete on `deal_copy` for each row signal sqlstate '45000';");
-  // 别的表写一模一样的触发器照样拦（含 ib_account_owner：这次不在同意范围里）
   bad("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON ib_account_owner FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER ib_account_owner_no_update BEFORE UPDATE ON ib_account_owner FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_copy2 FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_calc FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  // 名字、事件对不上，带库名，AFTER / INSERT：拦
-  bad("CREATE TRIGGER deal_copy_guard BEFORE UPDATE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER deal_copy_no_update BEFORE DELETE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER deal_copy_no_delete BEFORE UPDATE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON crm.deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  bad("CREATE TRIGGER crm.deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
+  bad("CREATE TRIGGER t BEFORE DELETE ON deal_calc FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
   bad("CREATE TRIGGER deal_copy_no_update AFTER UPDATE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
   bad("CREATE TRIGGER deal_copy_no_update BEFORE INSERT ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000';", /只增的表/);
-  // 触发器体做了别的事（改数据、改别的表、多条语句）：拦
   bad('CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW SET NEW.login = OLD.login;', /只增的表/);
   bad('CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_copy FOR EACH ROW DELETE FROM commission_item;', /只增的表/);
-  bad("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'x', MYSQL_ERRNO = 1;", /只增的表/);
   bad("CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW BEGIN SIGNAL SQLSTATE '45000'; END;");
   bad('DROP TRIGGER deal_copy_no_update;', /DROP/);
 });

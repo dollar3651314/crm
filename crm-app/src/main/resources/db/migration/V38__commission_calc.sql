@@ -2,8 +2,8 @@
 -- 迁移号：staging 最大 V35（B5-1）；V36 是 #92（B147）的时钟告警邮件模板，V37 被契约 E 证明分支（#93，不合并）用，正式实现取 V38，避免同一个库上撞号。
 
 -- 成交副本：主键 = MT5 deal 号（同一笔拉到两次只入一次，F15）。只追加：原始列和入库时定下的列写一次，不改不删（3.11）。
--- 处理状态不放这张表（放 deal_calc），这样 deal_copy 能整张拦 UPDATE / DELETE：下面两个触发器是迁移检查的窄口子，
--- 经 Amos 12-21 同意、只限 deal_copy 这一张表（scripts/check-migrations.mjs DEAL_COPY_TRIGGERS，按表名 + 触发器名 + BEFORE UPDATE / DELETE 精确匹配）
+-- 处理状态不放这张表（放 deal_calc），这样 deal_copy 能整张只追加：经 Amos 12-21 同意加进只增名单 db/append-only.json，
+-- 运行账号只有 SELECT、INSERT（RuntimeGrants 迁移后收回 UPDATE / DELETE），下面两个触发器是第二道保险
 CREATE TABLE deal_copy (
   deal               BIGINT UNSIGNED NOT NULL COMMENT 'MT5 deal 号',
   login              BIGINT UNSIGNED NOT NULL,
