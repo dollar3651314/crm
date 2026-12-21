@@ -128,6 +128,11 @@ public class MtGatewayClient {
     return ok;
   }
 
+  /** 网关地址和服务令牌都配了（没配时 {@link #connected} 一定是 false，运行监控不把"没配"当成断开，B6-7） */
+  public boolean configured() {
+    return !baseUrl.isEmpty() && !token.isEmpty();
+  }
+
   /** 测试用：忘掉缓存的网关状态，下一次 {@link #connected} 重新问 */
   public void forgetStatus() {
     statusAt = Long.MIN_VALUE;

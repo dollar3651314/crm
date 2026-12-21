@@ -559,6 +559,32 @@ class StaffPageTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("磁盘（crm update 调 /internal/ops/disk，B6-7）：70% 写一条中级提醒发 SECURITY_ALERT_EMAILS，69% 自动关；路径、百分比不合法 400；令牌不对 404")
+  void 磁盘用量上报() throws Exception {
+    String clean = "DELETE FROM mt_alert WHERE open_key LIKE 'MON:MON_DISK:/opt/b67-disk%'";
+    jdbc.update(clean);
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT'");
+    jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'MON_DISK:/opt/b67-disk%'");
+    try {
+      ops("/internal/ops/disk", Map.of("path", "/opt/b67-disk", "usedPercent", 70)).andExpect(status().isOk()).andExpect(jsonPath("$.over").value(true));
+      assertThat(jdbc.queryForList("SELECT status FROM mt_alert WHERE open_key = 'MON:MON_DISK:/opt/b67-disk'", String.class)).containsExactly("OPEN");
+      assertThat(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'MONITOR_ALERT' ORDER BY to_addr", String.class))
+          .containsExactly("alert1@example.test", "alert2@example.test");
+      ops("/internal/ops/disk", Map.of("path", "/opt/b67-disk", "usedPercent", 69)).andExpect(jsonPath("$.over").value(false));
+      assertThat(jdbc.queryForList("SELECT status FROM mt_alert WHERE open_key = 'MON:MON_DISK:/opt/b67-disk'", String.class)).containsExactly("ACK");
+      ops("/internal/ops/disk", Map.of("path", "/opt/b67-disk; rm", "usedPercent", 70)).andExpect(status().isBadRequest());
+      ops("/internal/ops/disk", Map.of("path", "/opt/b67-disk", "usedPercent", 101)).andExpect(status().isBadRequest());
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/ops/disk").header("X-Crm-Ops", "wrong")
+          .contentType("application/json").content("{\"path\":\"/opt/b67-disk\",\"usedPercent\":90}")).andExpect(status().isNotFound());
+      assertThat(jdbc.queryForList("SELECT status FROM mt_alert WHERE open_key = 'MON:MON_DISK:/opt/b67-disk'", String.class)).containsExactly("ACK");
+    } finally {
+      jdbc.update(clean);
+      jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT'");
+      jdbc.update("DELETE FROM monitor_count WHERE kind LIKE 'MON_DISK:/opt/b67-disk%'");
+    }
+  }
+
+  @Test
   @DisplayName("夜间任务链入口（crm nightly --from-timer）：记一条\"系统·定时器\"审计，第 1 批没有任务；没有服务器命令令牌一律 404")
   void 夜间任务链入口() throws Exception {
     ops("/internal/ops/nightly", Map.of("identity", Map.of("path", "timer", "invocationId", "abc"))).andExpect(status().isOk())

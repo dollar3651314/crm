@@ -29,8 +29,12 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
   static final int MAX = 1000;
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
-  /** 一笔成交：time 是 UTC；entry 0 IN / 1 OUT / 2 INOUT / 3 OUT_BY；action 0 买 / 1 卖 / 2 余额 */
-  record Deal(long deal, long login, Instant time, int action, int entry, String symbol, long volume, long volumeClosed) {
+  /** 一笔成交：time 是 UTC；entry 0 IN / 1 OUT / 2 INOUT / 3 OUT_BY；action 0 买 / 1 卖 / 2 余额；余额类的金额在 profit、备注在 comment（B6-7） */
+  record Deal(long deal, long login, Instant time, int action, int entry, String symbol, long volume, long volumeClosed, String comment, double profit) {
+    Deal(long deal, long login, Instant time, int action, int entry, String symbol, long volume, long volumeClosed) {
+      this(deal, login, time, action, entry, symbol, volume, volumeClosed, "", 0.0);
+    }
+
     long serverSeconds() {
       return ServerTime.toMt5Seconds(time);
     }
@@ -47,10 +51,10 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
       m.put("Volume", volume);
       m.put("VolumeClosed", volumeClosed);
       m.put("Price", 1.1);
-      m.put("Profit", 0.0);
+      m.put("Profit", profit);
       m.put("Commission", 0.0);
       m.put("Storage", 0.0);
-      m.put("Comment", "");
+      m.put("Comment", comment);
       m.put("Time", serverSeconds());
       m.put("TimeMsc", serverSeconds() * 1000);
       return m;

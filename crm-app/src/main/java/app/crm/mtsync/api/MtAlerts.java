@@ -19,4 +19,21 @@ public interface MtAlerts {
 
   /** 写一条；同一件事已经有一条待处理的返回 false、什么都不写 */
   boolean raise(Alert alert);
+
+  /**
+   * 运行监控的提醒（第 6 批 B6-7，技术方案 13.7、4.9）：和 {@link #raise} 同一张表、同一条"同一 openKey 待处理时只一条"，进后台 MT5 › 提醒和首页待办；
+   * 不同的是收件人按 13.7"发给谁"列：提醒邮箱的 categories 这几类，security = true 时再加 {@code SECURITY_ALERT_EMAILS}（Amos、安全类），
+   * 地址按小写合并去重后发一封模板 {@code MONITOR_ALERT}；高级、中级都在写成时立即发（中级"一小时最多一封"由调用方按（类型、对象、小时）的名额闸住），
+   * 不进 {@link #raise} 那套"未配返佣"汇总信。写成返回 true；已有一条待处理返回 false、不发信。
+   */
+  boolean raiseMonitor(Alert alert, java.util.Set<app.crm.alert.api.AlertCategory> categories, boolean security);
+
+  /**
+   * 条件消失后自动关掉（B6-7"恢复就清"）：这个 openKey 还待处理的那一条改成已处理（{@code ack_by} 空 = 系统自动关），返回关了没有。
+   * 已被人处理过的、没有的，什么都不做。
+   */
+  boolean resolve(String openKey);
+
+  /** 这个 openKey 还待处理的那一条是什么时候发现的（UTC）；没有待处理的返回空 */
+  java.util.Optional<java.time.LocalDateTime> openSince(String openKey);
 }

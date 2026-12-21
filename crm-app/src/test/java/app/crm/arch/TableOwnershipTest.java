@@ -83,6 +83,8 @@ class TableOwnershipTest {
       Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"),
       // 第 5 批派工前（我方先给，Q2 A，V34）：时钟取样归 common（生效时刻函数 EffectiveTime 读、ClockSamples 是唯一写入口；取样的定时任务在 mtsync，经 common 写）
       Map.entry("clock_sample", "common"),
+      // 第 6 批 B6-7（V50）：监控计数归 common（记数的地方分在 payment、统一错误处理，判阈值的在 monitor；唯一写入口 common.monitor.MonitorCounts）
+      Map.entry("monitor_count", "common"),
       // 第 5 批 B5-1 派工前登记（表名照第 5 批任务书（三）B5-1 写死的；归属照任务书（二）第二节：方案、版本、链路额度、方案绑定段归 rebate，
       // 在审登记、IB 上级段归 ib）
       Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),

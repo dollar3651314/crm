@@ -111,6 +111,12 @@ crm:
   sales:
     perf-daily-ms: ${CRM_SALES_PERF_DAILY_MS:600000}
     perf-daily-initial-delay-ms: ${CRM_SALES_PERF_DAILY_INITIAL_DELAY_MS:120000}
+  # 第 6 批 B6-7 运行监控（MonitorJob，技术方案 13.7）：每轮间隔、启动后多久跑第一轮（毫秒，默认都是 1 分钟）。
+  # 外部心跳网址（N14）：夜间任务链第 ④ 步做完时 GET 一次；生产值由 Amos 填进服务器 .env（按密钥对待，仓库里没有值），空 = 不发（crm update 提醒"心跳没配"）
+  monitor:
+    poll-ms: ${CRM_MONITOR_POLL_MS:60000}
+    initial-delay-ms: ${CRM_MONITOR_INITIAL_DELAY_MS:60000}
+    heartbeat-url: ${CRM_HEARTBEAT_URL:}
   # 证件加密（技术方案 11.2；开发计划 07 第 1 节）：变量名 CRM_DOC_*，值由 Amos 在服务器上生成、另存全部版本，仓库里没有值。
   # keys 格式 v1:base64,v2:base64；current-key 是当前写入用的版本（不填用最大的）；换密钥时加一个版本、改 current-key，旧版本不能删
   doc:

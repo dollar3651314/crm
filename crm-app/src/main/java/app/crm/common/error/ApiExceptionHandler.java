@@ -1,6 +1,8 @@
 package app.crm.common.error;
 
+import app.crm.common.monitor.MonitorCounts;
 import app.crm.common.trace.TraceIdFilter;
+import app.crm.common.web.ClientIp;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -22,8 +24,40 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @RestControllerAdvice
 public class ApiExceptionHandler {
   private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+  /** 记进限流计数的 429：验证码、登录被限流（门户 TOO_FREQUENT、后台 RATE_LIMITED）；查询排队 BUSY、出金限流不算（13.7"被拦的验证码、登录请求"） */
+  static final java.util.Set<String> RATE_LIMIT_CODES = java.util.Set.of("TOO_FREQUENT", "RATE_LIMITED");
+
+  private final MonitorCounts counts;
+
+  /** 单元测试用：不记限流计数 */
+  public ApiExceptionHandler() {
+    this(null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public ApiExceptionHandler(MonitorCounts counts) {
+    this.counts = counts;
+  }
 
   @ExceptionHandler(BizException.class)
+  public ResponseEntity<Map<String, Object>> biz(BizException e, jakarta.servlet.http.HttpServletRequest req) {
+    if (e.status() == 429 && counts != null && RATE_LIMIT_CODES.contains(e.code())) countRateLimited(req);
+    return biz(e);
+  }
+
+  /**
+   * 13.7 限流 429（B6-7）：这一小时全站合计、按 IP、按网段（IPv4 /24、IPv6 /48）各记一次，运行监控按 ≥ 200 / ≥ 50 判。
+   * 计数失败不影响回 429（{@link MonitorCounts#hit} 自己吞掉数据库错误）。
+   */
+  private void countRateLimited(jakarta.servlet.http.HttpServletRequest req) {
+    counts.hit(MonitorCounts.RL429);
+    if (req == null) return;
+    String ip = ClientIp.of(req);
+    if (ip == null || ip.isBlank()) return;
+    counts.hit(MonitorCounts.RL429_IP + ClientIp.rateKey(ip));
+    counts.hit(MonitorCounts.RL429_NET + ClientIp.wideKey(ip));
+  }
+
   public ResponseEntity<Map<String, Object>> biz(BizException e) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("code", e.code());

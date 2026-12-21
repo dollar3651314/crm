@@ -61,7 +61,11 @@ public enum TemplateKey {
   CLOCK_ALERT("CLOCK_ALERT", Audience.SECURITY, "提醒：MT5 时钟异常", "Alert: MT5 clock problem", List.of("level", "what", "detail"), List.of()),
   // 第 5 批 B5-5（R-08-05、6.4 第 7 步、R-11-19）：未配返佣、新增用户组、客户被移进没配返佣的组、数据不完整等返佣提醒，发给"设置 › 提醒邮箱"里
   // "未配返佣的成交"那一类（{@link TemplateMailer#alertList}）；高级立即发，中级同一类 1 小时一封。只读（同 CLOCK_ALERT），V41 种子
-  REBATE_ALERT("REBATE_ALERT", Audience.SECURITY, "提醒：返佣", "Alert: rebate", List.of("level", "what", "detail"), List.of());
+  REBATE_ALERT("REBATE_ALERT", Audience.SECURITY, "提醒：返佣", "Alert: rebate", List.of("level", "what", "detail"), List.of()),
+  // 第 6 批 B6-7（技术方案 13.7、4.9 运行监控）：网关断开、成交同步落后、出金付款积压、验签失败、磁盘、邮件连续失败、限流、外部心跳、
+  // MT5 后台改余额、钱包核对 / 重算对比不一致。收件人按 13.7"发给谁"列：提醒邮箱某几类 + / 或 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alertList}，
+  // 调用方合并去重后传进来）。只读（同 CLOCK_ALERT），V50 种子
+  MONITOR_ALERT("MONITOR_ALERT", Audience.SECURITY, "提醒：运行监控", "Alert: system monitoring", List.of("level", "what", "detail"), List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }

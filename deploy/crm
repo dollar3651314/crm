@@ -183,6 +183,10 @@ CRM_ADMIN_URL=
 CRM_WEB_PUBLIC=
 CRM_DOMAIN=
 CRM_COOKIE_SECURE=
+# 外部心跳（第 6 批 B6-7，技术方案 13.7）：夜间任务链第 ④ 步做完后 crm-app GET 一次这个网址；外部服务到点收不到会发邮件（"链没跑"也能发现）。
+# 测试环境默认指向 mt5-sim 的假心跳（GET /sim/heartbeats 看收到几次）；生产由 Amos 在 Healthchecks.io 免费版建检查后把网址填在这里（网址本身就是凭据，不进仓库、不发对话）。
+# 留空 = 不报到（crm update 会提醒）
+CRM_HEARTBEAT_URL=http://mt5-sim:8095/sim/heartbeat/staging
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
@@ -478,6 +482,10 @@ cmd_update() {
   if [ -z "$sec" ] || [[ "$sec" == *example.test* ]]; then
     say "提醒：.env 的 SECURITY_ALERT_EMAILS 没填或是假地址（${sec:-空}），2FA 重置等安全类提醒只进 mt5-sim 的假邮箱，没人收得到"
   fi
+  # 外部心跳（B6-7）：没填就没人知道夜间任务链漏跑
+  if [ -z "$(env_value CRM_HEARTBEAT_URL)" ]; then
+    say "提醒：.env 的 CRM_HEARTBEAT_URL 没填，夜间任务链做完不向外部心跳报到，链没跑也没人知道（测试环境填 http://mt5-sim:8095/sim/heartbeat/staging）"
+  fi
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
   others="$(other_projects)"
@@ -511,6 +519,26 @@ cmd_update() {
   say "更新完成，健康检查通过"
   web_watch
   if [ -n "$cert_expiring" ]; then cert_mail "$domain"; fi
+  disk_check
+}
+
+# 磁盘用量（第 6 批 B6-7，技术方案 13.7）：$CRM_HOME 所在磁盘 ≥ 70% → 告警（打印 + 系统日志），再报给 crm-app（/internal/ops/disk），
+# crm-app 写一条中级提醒发 SECURITY_ALERT_EMAILS（同一小时只一封）。报过之后记 $CRM_HOME/.disk-alert；降回 70% 以下时再报一次，crm-app 把提醒自动关掉、删记号。
+# 没超也没记号：什么都不调。读不到用量只提醒，不挡 update。
+DISK_PERCENT=70
+disk_json() { python3 -c 'import json, sys; print(json.dumps({"path": sys.argv[1], "usedPercent": int(sys.argv[2])}))' "$1" "$2"; }
+disk_check() {
+  local pct marker="$CRM_HOME/.disk-alert" out
+  pct="$(df -P "$CRM_HOME" 2>/dev/null | awk 'NR > 1 { v = $5; sub("%", "", v); if (v + 0 > m) m = v + 0; n++ } END { if (n) print m + 0 }')" || pct=""
+  case "$pct" in '' | *[!0-9]*) say "提醒：读不到 $CRM_HOME 所在磁盘的用量（df 失败）"; return 0 ;; esac
+  if [ "$pct" -ge "$DISK_PERCENT" ]; then
+    alert "$CRM_HOME 所在磁盘已用 ${pct}%（阈值 ${DISK_PERCENT}%）：清理旧镜像、日志或扩容"
+  elif [ ! -e "$marker" ]; then
+    return 0
+  fi
+  out="$(ops_call /internal/ops/disk "$(disk_json "$CRM_HOME" "$pct")" | ops_result | head -n 1)" || out=""
+  if [ "$out" != 200 ]; then alert "磁盘用量没报给 crm-app（回 ${out:-无响应}），提醒邮件可能没发"; return 0; fi
+  if [ "$pct" -ge "$DISK_PERCENT" ]; then : >"$marker"; else rm -f "$marker"; fi
 }
 
 # web（Nginx）被 OOM 杀、重启过就告警（PR #29 第 2 轮 🟢1）：compose 里 web 是 restart: unless-stopped，被杀了会被拉起来、健康检查照样绿，

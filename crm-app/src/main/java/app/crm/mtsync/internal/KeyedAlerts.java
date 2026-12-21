@@ -74,6 +74,43 @@ class KeyedAlerts implements MtAlerts {
     return true;
   }
 
+  @Override
+  public boolean raiseMonitor(Alert a, java.util.Set<AlertCategory> categories, boolean security) {
+    if (a.openKey() == null || a.openKey().isBlank() || a.openKey().length() > 160) throw new IllegalArgumentException("openKey 必填、最多 160 个字符");
+    if (a.category() == null || a.category().isBlank() || a.category().length() > 16) throw new IllegalArgumentException("category 必填、最多 16 个字符");
+    LocalDateTime now = ClockConfig.utc(clock);
+    try {
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, open_key) VALUES (?,?,?,?,?,?,'OPEN',?,?)",
+          a.level().name(), a.category(), cut(a.titleZh(), 200), cut(a.titleEn(), 200), cut(a.bodyZh(), 1000), cut(a.bodyEn(), 1000), now, a.openKey());
+    } catch (DuplicateKeyException e) {
+      return false;
+    }
+    long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    log.warn("监控提醒（{} / {}）：{}", a.category(), a.openKey(), a.titleZh());
+    List<String> to = new ArrayList<>();
+    if (security) to.addAll(mailer.securityAlertEmails());
+    if (categories != null) for (AlertCategory c : categories) to.addAll(recipients.emailsOf(c));
+    boolean high = a.level() == Level.HIGH;
+    int n = mailer.alertList(TemplateKey.MONITOR_ALERT, to, MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal")
+        .put("what", a.titleZh(), a.titleEn()).put("detail", a.bodyZh(), a.bodyEn()));
+    // 记 mailed_at：一封没发出去（收件人全空）也记，免得"未配返佣"的汇总信把它当成自己那类再发一遍
+    jdbc.update("UPDATE mt_alert SET mailed_at = ? WHERE id = ?", now, id);
+    if (n == 0) log.error("监控提醒 {} 没有收件人，邮件没发出去", a.openKey());
+    return true;
+  }
+
+  @Override
+  public boolean resolve(String openKey) {
+    if (openKey == null || openKey.isBlank()) return false;
+    return jdbc.update("UPDATE mt_alert SET status = 'ACK', ack_by = NULL, ack_at = ? WHERE open_key_u = ?", ClockConfig.utc(clock), openKey) > 0;
+  }
+
+  @Override
+  public java.util.Optional<LocalDateTime> openSince(String openKey) {
+    if (openKey == null || openKey.isBlank()) return java.util.Optional.empty();
+    return jdbc.queryForList("SELECT created_at FROM mt_alert WHERE open_key_u = ?", LocalDateTime.class, openKey).stream().findFirst();
+  }
+
   /**
    * 中级提醒的汇总信（{@link RebateAlertMailJob} 每 5 分钟调一次）：每一类还没发信的待处理提醒，这一类 1 小时内没发过信 → 合成一封发出去。
    * 两个实例同时跑：先条件更新 {@code mailed_at}（只改还空着的），改到几条就列几条，改 0 条不发。返回发了几封汇总。
