@@ -280,7 +280,13 @@
     "TOP_ONLY": "只能选顶级 IB",
     "CAP_CHANGED": "上限已变，请退回重填",
     "ROW_PARTIAL": "这一格要么都填、要么都不填",
-    "NAME_TAKEN": "已有同名方案"
+    "NAME_TAKEN": "已有同名方案",
+    "ACCOUNTS_BUSY": "交易账号正在被别的操作锁住，请稍后再批",
+    "MOVE_CYCLE": "新上级在这个 IB 的下线里，不能换（会成环）",
+    "SAME_PARENT": "新上级和现在的上级一样",
+    "TOO_DEEP": "换过去会超过 5 级",
+    "CHAIN_MISSING": "受影响的每条链都要重填额度",
+    "PARENT_NO_PLAN": "新上级还没有返佣方案，先给它的顶级 IB 应用方案"
   },
   "staff": {
     "noPermission": "没有权限",
@@ -726,7 +732,11 @@
     "unknown": "通知 {{event}} {{no}}",
     "empty": "还没有通知。",
     "emptyD": "你发起的审批被通过或驳回时会出现在这里。",
-    "qMin": "搜索至少输 2 个字"
+    "qMin": "搜索至少输 2 个字",
+    "ibMove": {
+      "created": "新的 IB 换上级单 {{no}} 待审批",
+      "effective": "IB 换上级单 {{no}} 已生效：{{ib}}（生效时间 {{at}}，服务器时间）"
+    }
   },
   "audit": {
     "title": "审计日志",
@@ -1866,5 +1876,75 @@
       "REJECTED": "已驳回",
       "WITHDRAWN": "已撤回"
     }
+  },
+  "ibtree": {
+    "sub": "所有 IB 的层级、上级、方案、直属客户和下级；点一行进详情。换上级在详情里发起，O2 在审批中心批准那一刻生效。",
+    "listTab": "IB 列表",
+    "ordersTab": "换上级单",
+    "search": "姓名 / 客户号 / 推广码",
+    "level": "层级",
+    "levelN": "第 {{n}} 级",
+    "plan": "方案",
+    "status": "状态",
+    "st": {
+      "ACTIVE": "正常",
+      "SUSPENDED": "已停用"
+    },
+    "ib": "IB",
+    "parent": "上级",
+    "none": "无（顶级）",
+    "customers": "直属客户",
+    "subIbs": "下级 IB",
+    "sales": "对接销售",
+    "empty": "还没有 IB",
+    "emptyFiltered": "没有符合筛选的 IB",
+    "clear": "清除筛选",
+    "total": "共 {{n}} 个",
+    "more": "加载更多",
+    "promo": "推广码",
+    "pendingOn": "有在审的单压着这个 IB：{{no}}（处理完才能再换上级 / 更换方案）",
+    "move": "换上级",
+    "subTab": "下级 IB（{{n}}）",
+    "custTab": "直属客户（{{n}}）",
+    "noSubIbs": "还没有下级 IB",
+    "noCustomers": "还没有直属客户",
+    "customer": "客户",
+    "accounts": "交易账号数",
+    "split": "单独挂靠",
+    "moveTitle": "换上级：{{ib}}",
+    "newParent": "新上级",
+    "newParentPh": "新上级 IB 的客户号或推广码",
+    "withSubtree": "连同下线",
+    "withoutHint": "不连同下线：直属下级 IB 挂回原上级，方案不变",
+    "next": "下一步",
+    "back": "上一步",
+    "cancel": "取消",
+    "submit": "提交审核",
+    "impact": "影响 {{n}} 个 IB：上级从 {{from}} 换到 {{to}}",
+    "crossTree": "跨到另一棵树：被搬的 IB 改用新顶级的方案「{{plan}}」，额度按它的上限重填",
+    "samePlan": "方案不变（{{plan}}），受影响的链按新人员重填额度",
+    "pendingBlock": "有在审的单（{{no}}），先等它处理完",
+    "levelChange": "层级",
+    "fromTo": "{{from}} → {{to}}",
+    "parentChanged": "上级变了",
+    "yes": "是",
+    "no": "否",
+    "chainOf": "链：{{chain}}",
+    "rowsBad": "有格子超上限或只填了一部分（要么都填、要么都不填）",
+    "reason": "原因",
+    "submitted": "已提交换上级单 {{no}}，等 O2 在审批中心批准",
+    "oldParent": "原上级",
+    "effective": "生效时间（服务器）",
+    "rejectReason": "驳回原因",
+    "orderNo": "单号",
+    "orderStatus": "单据状态",
+    "ost": {
+      "PENDING": "审核中",
+      "APPROVED": "已生效",
+      "REJECTED": "已驳回",
+      "WITHDRAWN": "已撤回"
+    },
+    "initiator": "发起人",
+    "noOrders": "还没有换上级单"
   }
 }
