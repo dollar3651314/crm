@@ -102,6 +102,25 @@ test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时�
     .toContain('已查 TopUP 后台');
 });
 
+test('AC-05-54（页面）：对账有"TopUP 已付款"差异的付款状态不明单，退回按钮置灰并写出原因', async () => {
+  const FIN_REF = { ...FIN, perms: ['KH-17', 'ZJ-05'] };
+  const BLOCKED = {
+    ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'FAILED', payoutMismatch: false,
+    refundable: false, needManualCheck: false, refundBlockedReason: 'TopUP 已付款（对账差异 77）',
+    unknownAt: '2026-12-18T08:00:00', manualCheckResult: null, refundedAt: null,
+  };
+  loggedIn({
+    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20': () => json({ items: [BLOCKED], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals/9': () => json(BLOCKED),
+  }, FIN_REF);
+  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  const details = await screen.findAllByText('详情');
+  await userEvent.click(details[details.length - 1]);
+  expect(await screen.findByRole('button', { name: '退回钱包' })).toBeDisabled();
+  expect(screen.getByTestId('refund-blocked-reason')).toHaveTextContent('TopUP 已付款（对账差异 77）');
+});
+
 const ADJ = {
   id: 31, txNo: 'ADJ-261219-000031', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', status: 'PENDING',
   amount: '20.00', direction: 'ADD', source: 'NORMAL', reason: '补偿', reconDiffId: null,
