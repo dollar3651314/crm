@@ -11,5 +11,9 @@ services:
     build: ../mt-gateway
   crm-app:
     build: ../crm-app
+    # 拉成交、算佣的定时任务（B5-2）第一轮推到 1 天后：它调的 deal/get_batch 是模拟器推断实现，后台定时调会被 e2e 的推断标记计数
+    # 记到恰好在跑的用例头上（PR #94 第二次 CI coverage-run）。服务器不用这份文件，照常每 5 分钟一轮
+    environment:
+      CRM_REBATE_CALC_INITIAL_DELAY_MS: "86400000"
   web:
     build: ../web
