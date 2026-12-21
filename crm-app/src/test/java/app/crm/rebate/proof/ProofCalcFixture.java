@@ -8,7 +8,7 @@ import java.time.ZoneOffset;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** 契约 E 证明用（不合并）：契约测试的造数口子，写证明用的最小表（V36）。B5-2 外包按自己的表另写一个。 */
+/** 契约 E 证明用（不合并）：契约测试的造数口子，写证明用的最小表（V37）。B5-2 外包按自己的表另写一个。 */
 @Component
 class ProofCalcFixture implements CommissionCalcFixture {
   private final JdbcTemplate jdbc;

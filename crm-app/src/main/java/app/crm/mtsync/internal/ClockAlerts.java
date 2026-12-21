@@ -1,7 +1,12 @@
 package app.crm.mtsync.internal;
 
+import app.crm.alert.api.AlertCategory;
+import app.crm.alert.api.AlertRecipients;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ClockHealth;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import org.slf4j.Logger;
@@ -19,7 +24,10 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li>相邻两条样本变化 &gt; 30 秒 → 高级提醒（红，{@link #JUMP}），算佣暂停。</li>
  * </ul>
  * 不刷屏：同一类还有没处理的提醒，或 {@link #REPEAT_MINUTES} 分钟内发过，就不再发。暂停算佣本身不存状态，B5-2 每轮调 {@link ClockHealth#check()}。
- * 邮件：MT5 提醒现在都不发邮件（{@code mt_alert.mailed_at} 没有地方写），和已有的 MT5 提醒一样，等提醒邮件统一做时一起接（待统一修复清单）。
+ * <p>邮件（说明书 32 的 E-40"时钟偏差异常、暂停算佣 → 提醒邮箱：高级，立即发"）：每写一条提醒，同一事务里立即给提醒邮箱"MT5 异常"那一类发一封
+ * （模板 {@code CLOCK_ALERT}，{@link TemplateMailer#alertList}），记 {@code mt_alert.mailed_at}；不重发的规则和站内提醒同一条（没写提醒就不发信）。
+ * 红的两种标"高级"；旧标"普通"【推断：E-40 只写了"时钟偏差异常"，10.5 对旧只说"发提醒"、对另两种说"发高级提醒"】，也立即发——
+ * 同一类 60 分钟内最多一条，等于 TZ-6"普通提醒同一类 1 小时内合并成一封"。发到"MT5 异常"那一类是【推断】（提醒邮箱 6 类里没有"时钟"）。
  */
 @Component
 class ClockAlerts {
@@ -33,11 +41,15 @@ class ClockAlerts {
   private final ClockHealth health;
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final AlertRecipients recipients;
+  private final TemplateMailer mailer;
 
-  ClockAlerts(ClockHealth health, JdbcTemplate jdbc, Clock clock) {
+  ClockAlerts(ClockHealth health, JdbcTemplate jdbc, Clock clock, AlertRecipients recipients, TemplateMailer mailer) {
     this.health = health;
     this.jdbc = jdbc;
     this.clock = clock;
+    this.recipients = recipients;
+    this.mailer = mailer;
   }
 
   /** 判一次、该发的发；返回这次判断的结果 */
@@ -72,7 +84,12 @@ class ClockAlerts {
     if (recent != null && recent > 0) return false;
     jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES (?,?,?,?,?,?,?,?)", level, category,
         titleZh, titleEn, bodyZh, bodyEn, "OPEN", now);
+    long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     log.warn("时钟告警（{}）：{}", category, bodyZh);
+    boolean high = "HIGH".equals(level);
+    int sent = mailer.alertList(TemplateKey.CLOCK_ALERT, recipients.emailsOf(AlertCategory.MT5),
+        MailVars.of().put("level", high ? "高级" : "普通", high ? "High" : "Normal").put("what", titleZh, titleEn).put("detail", bodyZh, bodyEn));
+    if (sent > 0) jdbc.update("UPDATE mt_alert SET mailed_at = ? WHERE id = ?", now, id);
     return true;
   }
 }

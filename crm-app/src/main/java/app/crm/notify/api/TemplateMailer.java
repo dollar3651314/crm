@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
  * <ul>
  *   <li>{@link #send}：发给员工本人（邀请、验证码、2FA 已重置 / 已重新绑定）。</li>
  *   <li>{@link #alert}：安全类提醒，发给 {@code SECURITY_ALERT_EMAILS} 里的每个地址（只从环境变量读，后台改不了，11.1、G-4）；没配就不发、记 ERROR。</li>
+ *   <li>{@link #alertList}：发给提醒邮箱某一类的收件人（B147 时钟告警，E-40）。</li>
  *   <li>{@link #templateChanged}：模板被改的提醒，<b>正文写死在这里、不走模板表</b>（D3 方案 Q5、攻击者走查：后台账号被盗也改不了这封信）。</li>
  * </ul>
  * 一封信中英双语（Q3，员工表还没有语言列）：主题 = 中文主题 + " / " + 英文主题，正文 = 中文正文 + 空一行 + 英文正文。
@@ -109,6 +110,23 @@ public final class TemplateMailer {
     if (also != null) for (String t : also) if (t != null && t.contains("@")) to.putIfAbsent(t.strip().toLowerCase(java.util.Locale.ROOT), t.strip());
     for (String t : to.values()) outbox.enqueueRaw(key.kind, t, r.subject(), r.body());
     return to.size();
+  }
+
+  /** 能用 {@link #alertList} 发给提醒邮箱某一类收件人的模板（只读模板；B147 时钟告警，说明书 32 的 E-40） */
+  static final java.util.Set<TemplateKey> LIST = java.util.EnumSet.of(TemplateKey.CLOCK_ALERT);
+
+  /**
+   * 发给"设置 › 提醒邮箱"里某一类的收件人（调用方经 {@code alert.api.AlertRecipients} 取地址传进来），和业务同一事务、立即排进发件箱（"高级，立即发"，TZ-6）。
+   * 只许 {@link #LIST} 里的模板；地址按小写去重、不像邮箱的丢掉。这一类一个收件人都没有时一封不发、记 ERROR（每类至少 1 个由提醒邮箱页面保证）。返回发了几封。
+   */
+  public int alertList(TemplateKey key, java.util.Collection<String> to, MailVars vars) {
+    if (!LIST.contains(key)) throw new IllegalArgumentException(key + " 不能发给提醒邮箱，用 send / alert");
+    Rendered r = render(key, vars);
+    java.util.Map<String, String> addrs = new java.util.LinkedHashMap<>();
+    if (to != null) for (String t : to) if (t != null && t.contains("@")) addrs.putIfAbsent(t.strip().toLowerCase(java.util.Locale.ROOT), t.strip());
+    if (addrs.isEmpty()) log.error("提醒邮箱这一类没有收件人：{} 这封提醒没发出去", key.kind);
+    for (String t : addrs.values()) outbox.enqueueRaw(key.kind, t, r.subject(), r.body());
+    return addrs.size();
   }
 
   public static final String TEMPLATE_CHECK_KIND = "TEMPLATE_CHECK";

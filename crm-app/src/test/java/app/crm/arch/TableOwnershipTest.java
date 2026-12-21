@@ -86,7 +86,7 @@ class TableOwnershipTest {
       Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
       Map.entry("chain_quota_version", "rebate"), Map.entry("chain_quota_member", "rebate"), Map.entry("chain_quota", "rebate"),
       Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"),
-      // 契约 E 证明分支（不合并，V36 最小表）：归属照任务书（二）第二节；B5-2 的登记分支另登
+      // 契约 E 证明分支（不合并，V37 最小表）：归属照任务书（二）第二节；B5-2 的登记分支另登
       Map.entry("deal_copy", "rebate"), Map.entry("commission_item", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("calc_lease", "rebate"),
       Map.entry("account_attr_log", "ib"), Map.entry("account_group_log", "mtsync"));
 
