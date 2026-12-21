@@ -12,15 +12,31 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
-/** {@link FundsHealth} 的实现（第 6 批 B6-7）：只普通读，不加锁、不写。 */
+/**
+ * {@link FundsHealth} 的实现（第 6 批 B6-7）：只普通读，不加锁、不写。
+ *
+ * <p><b>同一个快照</b>（#113 第三轮 B283）：钱包核对先按规则读冻着钱的单子、再读钱包，两段之间有出金冻结 / 解冻提交的话，
+ * 两段看到的不是同一时刻，会报假的"钱包对不上"（高级提醒发安全类收件人，还占掉当天的名额、盖住同一天真的对不上）。
+ * 所以 {@link #check} 整个包在一个只读、可重复读的事务里：MySQL 在第一次一致性读时定快照，后面几句都看同一个快照。
+ * 全是普通读，没有加锁读，不进锁顺序。
+ */
 @Component
 class FundsHealthImpl implements FundsHealth {
   private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2);
   private final JdbcTemplate jdbc;
+  private final TransactionTemplate snapshot;
+  /** 测试用：读完冻着钱的单子、读钱包之前调一下（FundsHealthSnapshotDbTest 在这里让别的连接提交一笔冻结）；生产什么都不做 */
+  volatile Runnable betweenReads = () -> {};
 
-  FundsHealthImpl(JdbcTemplate jdbc) {
+  FundsHealthImpl(JdbcTemplate jdbc, PlatformTransactionManager txm) {
     this.jdbc = jdbc;
+    this.snapshot = new TransactionTemplate(txm);
+    snapshot.setReadOnly(true);
+    snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
   }
 
   /** 出金付款异常的条件（和 WithdrawalFinanceTodoSource 同一口径）、从什么时候起算 */
@@ -52,6 +68,10 @@ class FundsHealthImpl implements FundsHealth {
   }
 
   private WalletCheck check(Long customerId) {
+    return snapshot.execute(st -> read(customerId));
+  }
+
+  private WalletCheck read(Long customerId) {
     String only = customerId == null ? "" : " AND customer_id = " + customerId;
     Map<Key, BigDecimal> frozen = new HashMap<>();
     for (FrozenRule r : FROZEN) {
@@ -62,6 +82,7 @@ class FundsHealthImpl implements FundsHealth {
         frozen.merge(new Key(rs.getLong(1), r.walletKind()), rs.getBigDecimal(2), BigDecimal::add);
       }, r.type().name());
     }
+    betweenReads.run();
     List<WalletMismatch> out = new ArrayList<>();
     int[] wallets = {0};
     int[] mismatches = {0};
