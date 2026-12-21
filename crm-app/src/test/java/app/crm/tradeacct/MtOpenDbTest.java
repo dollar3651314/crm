@@ -67,7 +67,7 @@ class MtOpenDbTest {
   }
 
   private void clean() {
-    jdbc.update("DELETE FROM ib_account_owner WHERE login >= 8000000 AND login < 9000000");
+    jdbc.update("DELETE FROM account_attr_log WHERE login >= 8000000 AND login < 9000000");
     jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE email_lc LIKE 'openib%@example.test' OR parent_ib_id IN"
         + " (SELECT id FROM (SELECT n.id FROM ib_node n JOIN customer c ON c.id = n.customer_id WHERE c.email_lc LIKE 'openib%@example.test') x)");
     jdbc.update("DELETE FROM ib_node WHERE customer_id IN (SELECT id FROM customer WHERE email_lc LIKE 'openib%@example.test')");
@@ -394,7 +394,7 @@ class MtOpenDbTest {
     assertThat(jdbc.queryForObject("SELECT status FROM mt_open_order WHERE id=?", String.class, r.orderId())).isEqualTo("DONE");
     assertThat(jdbc.queryForObject("SELECT status FROM mt_login_pool WHERE login=?", String.class, r.login())).isEqualTo("USED");
     assertThat(jdbc.queryForObject("SELECT account_type_code FROM mt_account WHERE login=?", String.class, r.login())).isEqualTo("STANDARD");
-    assertThat(jdbc.queryForObject("SELECT ib_id FROM ib_account_owner WHERE login=? AND effective_to IS NULL", Long.class, r.login())).isEqualTo(ib);
+    assertThat(jdbc.queryForObject("SELECT ib_id FROM account_attr_log WHERE login=? AND effective_to_mt5_utc IS NULL", Long.class, r.login())).isEqualTo(ib);
   }
 
   @Test
@@ -409,7 +409,7 @@ class MtOpenDbTest {
     assertThat(open.check(a.orderId()).get("status")).isEqualTo("DONE");
     open.manual(b.orderId(), "DONE");
     for (long login : List.of(a.login(), b.login())) {
-      assertThat(jdbc.queryForObject("SELECT ib_id FROM ib_account_owner WHERE login=? AND effective_to IS NULL", Long.class, login)).isEqualTo(ib);
+      assertThat(jdbc.queryForObject("SELECT ib_id FROM account_attr_log WHERE login=? AND effective_to_mt5_utc IS NULL", Long.class, login)).isEqualTo(ib);
       assertThat(jdbc.queryForObject("SELECT account_type_code FROM mt_account WHERE login=?", String.class, login)).isEqualTo("STANDARD");
     }
   }

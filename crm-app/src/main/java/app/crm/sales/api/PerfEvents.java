@@ -19,6 +19,11 @@ public interface PerfEvents {
   String DEPOSIT_REVERSED = "DEPOSIT_REVERSED";
   /** 首次入金冲正（第 3 批 B3-4 登记）：被冲正的是当前 FTD（{@code Customers.clearFirstDeposit} 返回 true）时同一刻再写，amount、source_id 同 {@link #DEPOSIT_REVERSED} */
   String FIRST_DEPOSIT_REVERSED = "FIRST_DEPOSIT_REVERSED";
+  /**
+   * 平仓（第 5 批 B5-2 登记；技术方案 6.1 输出、7.7）：算佣写明细的同一事务里写，不管有没有上级 IB；source_id = MT5 deal 号，
+   * amount = 计佣量换成手（计佣量原值 ÷ 10,000，到分），eventAt = 成交时刻。
+   */
+  String CLOSE = "CLOSE";
 
   /**
    * 写一条业绩事件。同一 {@code (eventType, sourceId)} 已经有了（重放、补发）返回 false，不算错，也不改已有的那行；

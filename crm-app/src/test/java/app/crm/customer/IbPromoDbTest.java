@@ -53,7 +53,7 @@ class IbPromoDbTest {
     // resolveIbByCustomerNoOrPromo 把第二个 IB 换成了新格式客户号：先改回 KH-IB- 开头，下面按前缀才删得到
     jdbc.update("UPDATE customer SET customer_no = CONCAT('KH-IB-X', id) WHERE email = 'ib2@example.test' AND customer_no NOT LIKE 'KH-IB-%'");
     jdbc.update("DELETE FROM ib_owner_request");
-    jdbc.update("DELETE FROM ib_account_owner");
+    jdbc.update("DELETE FROM account_attr_log");
     jdbc.update("DELETE FROM mt_account WHERE login = 8300001");
     jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE customer_no LIKE 'KH-IB-%'");
     jdbc.update("UPDATE ib_node SET parent_ib_id = NULL WHERE customer_id IN (SELECT id FROM customer WHERE customer_no LIKE 'KH-IB-%')");
@@ -86,7 +86,7 @@ class IbPromoDbTest {
   void ownerNeedsApproval() {
     service.assignOwner(ctx(), 8_300_001L, ibNodeId, "首挂");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_owner_request WHERE status='PENDING'", Integer.class)).isEqualTo(1);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001", Integer.class)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001", Integer.class)).isZero();
   }
 
   @Test
@@ -101,8 +101,8 @@ class IbPromoDbTest {
     long next = request(8_300_001L, secondNode);
     service.applyOwner(next, 8_300_001L, secondNode);
     assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(secondNode);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001", Integer.class)).isEqualTo(2);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=8300001 AND effective_to IS NULL", Integer.class)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001", Integer.class)).isEqualTo(2);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001 AND effective_to_mt5_utc IS NULL", Integer.class)).isEqualTo(1);
   }
 
   private long request(long login, long ib) {

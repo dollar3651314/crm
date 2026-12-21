@@ -1585,5 +1585,37 @@
       "DRAFT": "Draft",
       "SUPERSEDED": "Superseded"
     }
+  },
+  "comm": {
+    "title": "Commission items",
+    "sub": "Deals are pulled from MT5 every 5 minutes; each IB on the chain gets one line per deal by the rebate plan and chain quota in effect at the deal time (0.00 when not configured).",
+    "from": "Server day from",
+    "to": "Server day to",
+    "login": "Account",
+    "deal": "MT5 deal",
+    "ibNo": "IB customer no.",
+    "search": "Search",
+    "reset": "Reset",
+    "time": "Deal time (UTC)",
+    "serverDay": "Server day",
+    "ib": "IB",
+    "layer": "Layer",
+    "group": "Group",
+    "symbol": "Symbol / group",
+    "lots": "Lots",
+    "rate": "Rate per lot",
+    "amount": "Commission USD",
+    "status": "Status",
+    "statuses": {
+      "PENDING": "Pending settlement",
+      "SETTLED": "Settled"
+    },
+    "unconfigured": "Not configured",
+    "statItems": "Items",
+    "statDeals": "Deals",
+    "statAmount": "Total USD",
+    "empty": "No commission items",
+    "total": "{{n}} in total",
+    "more": "Load more"
   }
 }

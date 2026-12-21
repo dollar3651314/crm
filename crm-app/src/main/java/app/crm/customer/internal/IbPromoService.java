@@ -31,8 +31,11 @@ public class IbPromoService {
   private final Clock clock;
 
   private final app.crm.common.param.SysParams params;
+  private final app.crm.ib.api.AccountAttrs attrs;
 
-  public IbPromoService(JdbcTemplate jdbc, Audit audit, @Lazy ApprovalCenter approvals, Clock clock, app.crm.common.param.SysParams params) {
+  public IbPromoService(JdbcTemplate jdbc, Audit audit, @Lazy ApprovalCenter approvals, Clock clock, app.crm.common.param.SysParams params,
+      app.crm.ib.api.AccountAttrs attrs) {
+    this.attrs = attrs;
     this.params = params;
     this.jdbc = jdbc;
     this.audit = audit;
@@ -84,8 +87,9 @@ public class IbPromoService {
   /** 账号当前归属；没有段返回 null */
   public Map<String, Object> owner(long login) {
     List<Map<String, Object>> rows = jdbc.query(
-        "SELECT o.login, o.ib_id, c.name AS ib_name, o.effective_from, c.customer_no, n.promo_code FROM ib_account_owner o JOIN ib_node n ON n.id = o.ib_id"
-            + " JOIN customer c ON c.id = n.customer_id WHERE o.login = ? AND o.effective_to IS NULL",
+        "SELECT o.login, o.ib_id, c.name AS ib_name, COALESCE(o.effective_from_mt5_utc, o.created_at), c.customer_no, n.promo_code FROM account_attr_log o"
+            + " JOIN ib_node n ON n.id = o.ib_id"
+            + " JOIN customer c ON c.id = n.customer_id WHERE o.login = ? AND o.effective_to_mt5_utc IS NULL",
         (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
           m.put("login", rs.getLong(1));
@@ -119,7 +123,7 @@ public class IbPromoService {
   }
 
   public List<Map<String, Object>> accountsOf(long ibId) {
-    return jdbc.query("SELECT login, effective_from FROM ib_account_owner WHERE ib_id = ? AND effective_to IS NULL ORDER BY login",
+    return jdbc.query("SELECT login, COALESCE(effective_from_mt5_utc, created_at) FROM account_attr_log WHERE ib_id = ? AND effective_to_mt5_utc IS NULL ORDER BY login",
         (rs, i) -> Map.of("login", rs.getLong(1), "effectiveFrom", String.valueOf(rs.getTimestamp(2).toLocalDateTime())), ibId);
   }
 
@@ -138,7 +142,7 @@ public class IbPromoService {
     approvals.create(OWNER_TYPE, String.valueOf(reqId), "账号 " + login + " 归属改为 " + ibId + "（申请 " + reqId + "）",
         "{\"login\":" + login + ",\"ibId\":" + ibId + "}", "STAFF", ctx.staffId(), ctx.name(),
         new Actor(Audit.ActorType.STAFF, ctx.staffId(), ctx.name()), ctx.ip());
-    audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), "IB 结构", "ib_account_owner", String.valueOf(login), "申请改账号归属",
+    audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), "IB 结构", "account_attr_log", String.valueOf(login), "申请改账号归属",
         before == null ? Map.of() : Map.of("ibId", before.get("ibId")), Map.of("ibId", ibId), Map.of("request", reqId), ctx.ip(), why, true));
     return Map.of("status", "PENDING", "login", login);
   }
@@ -146,10 +150,10 @@ public class IbPromoService {
   /** 审批通过后真正写段（MtOwnerApprovalHandler 调，同一个事务） */
   public void applyOwner(long requestId, long login, long ibId) {
     LocalDateTime now = ClockConfig.utc(clock);
-    jdbc.update("UPDATE ib_account_owner SET effective_to = ? WHERE login = ? AND effective_to IS NULL", now, login);
-    jdbc.update("INSERT INTO ib_account_owner (login, ib_id, effective_from, effective_to, created_at) VALUES (?,?,?,NULL,?)", login, ibId, now, now);
+    // 第 5 批 B5-2：归属段改写 account_attr_log（ib 模块，生效时刻用 EffectiveTime.forReview），ib_account_owner 停写
+    attrs.reassign(login, ibId, "OWNER_REQUEST");
     jdbc.update("UPDATE ib_owner_request SET status='APPROVED', finished_at=? WHERE id=?", now, requestId);
-    audit.write(new Audit.Entry(Actor.system(), "IB 结构", "ib_account_owner", String.valueOf(login), "改账号归属生效",
+    audit.write(new Audit.Entry(Actor.system(), "IB 结构", "account_attr_log", String.valueOf(login), "改账号归属生效",
         Map.of(), Map.of("ibId", ibId), Map.of("request", requestId), null, null, true));
   }
 

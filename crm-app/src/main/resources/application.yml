@@ -98,6 +98,12 @@ crm:
     # 定时释放多久跑一轮、启动后多久跑第一轮（毫秒，默认都是 60000 = 1 分钟）；测试配置设成 1 小时（用例手动调）
     release-poll-ms: ${CRM_APPROVAL_RELEASE_POLL_MS:60000}
     release-initial-delay-ms: ${CRM_APPROVAL_RELEASE_INITIAL_DELAY_MS:60000}
+  # 第 5 批 B5-2 拉成交、算佣（CommissionCalcJob）：每轮间隔、启动后多久跑第一轮（毫秒，默认 5 分钟 / 1 分钟）、成交的组掩码。
+  # 本机和 CI 的 e2e（deploy/compose.build.yml）把第一轮推到 1 天后：后台定时调 deal/get_batch（模拟器推断实现）会被记到恰好在跑的 e2e 用例头上
+  rebate:
+    calc-ms: ${CRM_REBATE_CALC_MS:300000}
+    calc-initial-delay-ms: ${CRM_REBATE_CALC_INITIAL_DELAY_MS:60000}
+    deal-group-mask: ${CRM_REBATE_DEAL_GROUP_MASK:*}
   # 证件加密（技术方案 11.2；开发计划 07 第 1 节）：变量名 CRM_DOC_*，值由 Amos 在服务器上生成、另存全部版本，仓库里没有值。
   # keys 格式 v1:base64,v2:base64；current-key 是当前写入用的版本（不填用最大的）；换密钥时加一个版本、改 current-key，旧版本不能删
   doc:

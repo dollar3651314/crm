@@ -16,6 +16,7 @@
 //   CREATE TRIGGER 只认一种写法（第 1 批 B，技术方案 8.6）：给只增的表（audit_log、approval_step，后者 PR #17 运维安全审查 🟡5；staff_notice、notice_read，第 1 批 D3a）加"拦改删"的触发器——
 //     CREATE TRIGGER 名 BEFORE UPDATE|DELETE ON 只增表 FOR EACH ROW SIGNAL SQLSTATE '45000' [SET MESSAGE_TEXT = '…']
 //     触发器体里只有一条 SIGNAL，不能写别的（不能借触发器改别的表）；别的表、AFTER、INSERT 触发器一律拦；DROP TRIGGER 不在白名单。
+//     deal_copy（第 5 批 B5-2 成交副本）经 Amos 2026-12-21 同意加进只增名单，按只增表走这条，不另开口子。
 //   外键不许 ON DELETE / ON UPDATE CASCADE、SET NULL、SET DEFAULT（会连带删改旧数据）。
 // 词法：先按 MySQL 的规则切出字符串（'' "" ``，反斜杠和双写转义）和注释（-- 加空白、#、/* */），字符串里的 # 和 /* 不算注释；
 //   /*! 和 /*+ （MySQL 会执行的注释、优化器提示）、DELIMITER 直接拦。

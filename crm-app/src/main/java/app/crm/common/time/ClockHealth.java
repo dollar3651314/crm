@@ -19,8 +19,8 @@ import org.springframework.stereotype.Component;
  *   <li><b>偏差太大</b>（{@link Status#skewTooLarge}）：最近一条的偏差绝对值 &gt; {@link #MAX_SKEW}（60 秒）→ 高级提醒 + 暂停算佣。</li>
  *   <li><b>跳变</b>（{@link Status#jumped}）：最近两条样本（按写入先后，即 id）的偏差相差 &gt; {@link #MAX_JUMP}（30 秒）→ 高级提醒 + 暂停算佣。</li>
  *   <li><b>暂停算佣</b>（{@link Status#calcPaused}）= 偏差太大或跳变；<b>不暂停审批</b>。暂停不存状态、每次现算：最近两条样本都在 60 秒内且互相差 ≤ 30 秒
- *       （即跳变后再来一条和新值一致的样本）就自动恢复，算佣从游标接着算【推断：10.5 只写"恢复后从游标接着算"，没写怎么算恢复，
- *       按"连续两条一致"取，待产品确认】。B5-2 每一轮开始先调 {@link #check()}，{@code calcPaused()} 为真这一轮不拉不算、游标不动。</li>
+ *       （即跳变后再来一条和新值一致的样本）就自动恢复，算佣从游标接着算（Amos 12-21 定：自动恢复）。B5-2 每一轮开始先调 {@link #check()}（{@code rebate.internal.CommissionCalcService#runRound}，
+ *       {@code arch/CalcPauseGateTest} 守），{@code calcPaused()} 为真这一轮不拉不算、游标不动。</li>
  * </ul>
  * 边界：正好 10 分钟、正好 60 秒、正好 30 秒都<b>不算</b>（"超过"）。按 id 取最近两条，不按取样时刻排（crm 时钟回拨时取样时刻会倒着走，B149）。
  */

@@ -83,9 +83,12 @@ public class MtOpenService {
   private final SecureRandom random = new SecureRandom();
 
   private final app.crm.common.param.SysParams params;
+  private final app.crm.ib.api.AccountAttrs attrs;
 
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params) {
+      Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
+      app.crm.ib.api.AccountAttrs attrs) {
+    this.attrs = attrs;
     this.params = params;
     this.notices = notices;
     this.jdbc = jdbc;
@@ -232,14 +235,12 @@ public class MtOpenService {
 
   /** 开户成功后按客户的上级 IB 写当前归属段（🟡3 / 🔴D 共用段写法） */
   private void writeOwnerSegment(long login, long customerId) {
-    // customer.parent_ib_id 存的是上级 IB 的客户 id；ib_account_owner.ib_id 是 ib_node.id
+    // customer.parent_ib_id 存的是上级 IB 的客户 id；account_attr_log.ib_id 是 ib_node.id
     Long ib = jdbc.query("SELECT n.id FROM customer c JOIN ib_node n ON n.customer_id = c.parent_ib_id WHERE c.id=?",
         rs -> rs.next() ? rs.getObject(1, Long.class) : null, customerId);
     if (ib == null) return;
-    LocalDateTime now = ClockConfig.utc(clock);
-    Integer has = jdbc.queryForObject("SELECT COUNT(*) FROM ib_account_owner WHERE login=? AND effective_to IS NULL", Integer.class, login);
-    if (has != null && has > 0) return;
-    jdbc.update("INSERT INTO ib_account_owner (login, ib_id, effective_from, effective_to, created_at) VALUES (?,?,?,NULL,?)", login, ib, now, now);
+    // 第 5 批 B5-2：第一段写 account_attr_log（ib 模块的 AccountAttrs，不设起点），ib_account_owner 停写
+    attrs.openFirst(login, ib, ClockConfig.utc(clock));
   }
 
   /** 风控禁开：sys_param 里按客户单独置 1（风控批次前的最小实现） */
