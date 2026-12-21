@@ -347,7 +347,8 @@ function StaffActions({ r, size, onDone, onReload }: { r: StaffRow; size?: 'smal
               {t('staff.changeRole')}
             </Button>
           )}
-          {r.canChangeRole && (
+          {/* 设团队只放在详情页：列表 1280 宽再多一个按钮就横滑（e2e staff-roles-layout） */}
+          {r.canChangeRole && size !== 'small' && (
             <Button size={size} onClick={() => open('team')}>
               {t('staff.setTeam')}
             </Button>
@@ -545,7 +546,6 @@ export function StaffListPage() {
           { title: t('staff.role'), dataIndex: 'roleName', className: 'staff-role', width: 200, render: (v: string) => <span className="cell-min-role">{v}</span> },
           // 数据范围（D4-2）：表头、单元格都不折行（"数据范/围"，PR #27 联合审查 🟡1）
           dataScopeColumn<StaffRow>(t('role.scope'), (r) => r.dataScope),
-          { title: t('staff.team'), dataIndex: 'team', className: 'dl-nowrap', render: (v: string | undefined) => v || '—' },
           { title: t('staff.email'), dataIndex: 'email' },
           // 日期、时分各自不折（英文 1280 宽"2026-12-09 10:00"会在连字符处折成 3 行，第 3 轮排版检查抓到的）
           // D4-3：空格放在两段中间（以前放在第二段里面，不折行的段里的空格不算折行点，日期和时分其实从来分不开）
@@ -677,6 +677,7 @@ export function StaffDetailPage() {
           <Descriptions.Item label={t('role.scope')}>
             <DataScopeLabel v={d.dataScope} />
           </Descriptions.Item>
+          <Descriptions.Item label={t('staff.team')}>{d.team || '—'}</Descriptions.Item>
           <Descriptions.Item label={t('staff.status')}>
             <StatusTag v={d.status} />
           </Descriptions.Item>
