@@ -46,7 +46,7 @@ import tools.jackson.databind.JsonNode;
  * 明细唯一 {@code (deal, ib_id)} 兜底；一批里撞了唯一键整批回滚、改逐笔（6.5）。一笔成交的明细、业绩事件、统计、状态在同一事务里写。
  *
  * <p>本类用到 {@link EffectiveTime}，受 B152 {@code arch/EffectiveTimeOnlyTest} 管：不自己取时间，"现在"只用 {@link EffectiveTime#mt5Now()}。
- * {@code deal_copy} 只追加（3.11；V38 的两个触发器拦改删，迁移检查窄口子经 Amos 12-21 同意）；处理状态在 {@code deal_calc}，只有本类改它的 {@code calc_status}。
+ * {@code deal_copy} 只追加（3.11；经 Amos 12-21 同意进只增名单：运行账号只有 SELECT、INSERT，V38 两个触发器是第二道保险）；处理状态在 {@code deal_calc}，只有本类改它的 {@code calc_status}。
  */
 @Service
 class CommissionCalcService implements CommissionCalcOps {
