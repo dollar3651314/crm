@@ -48,7 +48,10 @@ public enum TemplateKey {
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
   ALERT_CHANGED("ALERT_CHANGED", Audience.SECURITY, "安全提醒：提醒收件人被改", "Security alert: alert recipients changed",
-      List.of("operator", "action", "category", "email"), List.of());
+      List.of("operator", "action", "category", "email"), List.of()),
+  // B147（说明书 32 的 E-40"时钟偏差异常、暂停算佣 → 提醒邮箱：高级，立即发"；技术方案 10.5 末段）：发给"设置 › 提醒邮箱"里"MT5 异常"那一类（{@link TemplateMailer#alertList}）。
+  // 只读（audience 归 SECURITY 只为不能改，真实收件人见 recipients()）；V36 种子
+  CLOCK_ALERT("CLOCK_ALERT", Audience.SECURITY, "提醒：MT5 时钟异常", "Alert: MT5 clock problem", List.of("level", "what", "detail"), List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
@@ -80,6 +83,7 @@ public enum TemplateKey {
    * 实际收件人不是这样）。和 {@link #audience} 分开：audience 管能不能改、走哪个发信入口；这里只管说清楚真实收件人（需求 32 的 E-32、技术方案 4.9）：
    * <ul>
    *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
+   *   <li>{@code ALERT_LIST}：提醒邮箱里某一类现在的收件人（时钟告警发"MT5 异常"那一类，{@link TemplateMailer#alertList}）；</li>
    *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
    *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
    * </ul>
@@ -88,6 +92,7 @@ public enum TemplateKey {
     return switch (this) {
       case ALERT_TEST -> "ALERT_NEW";
       case ALERT_CHANGED -> "SECURITY_AND_ALERT";
+      case CLOCK_ALERT -> "ALERT_LIST";
       default -> audience.name();
     };
   }
@@ -109,7 +114,8 @@ public enum TemplateKey {
   /** 变量值拼进邮件前按字截到多少（先转义再截，不把转义截成半截）；没列的按 {@link #VAR_MAX_DEFAULT} */
   public static final Map<String, Integer> VAR_MAX = Map.ofEntries(Map.entry("reason", 500), Map.entry("perms", 2000), Map.entry("link", 1000),
       Map.entry("notAfter", 80), Map.entry("operator", 128), Map.entry("customerNo", 16), Map.entry("promoCode", 24), Map.entry("minutes", 8), Map.entry("maskedName", 8),
-      Map.entry("login", 20), Map.entry("server", 64));
+      Map.entry("login", 20), Map.entry("server", 64),
+      Map.entry("detail", 500));
   public static final int VAR_MAX_DEFAULT = 200;
 
   /** 预览用的样例值（中文、英文） */
@@ -124,6 +130,9 @@ public enum TemplateKey {
       Map.entry("email", List.of("z***@example.test", "z***@example.test")),
       Map.entry("category", List.of("MT5 异常", "MT5 anomaly")),
       Map.entry("service", List.of("Redis 固定窗口", "Redis fixed window")),
+      Map.entry("level", List.of("高级", "High")),
+      Map.entry("what", List.of("MT5 时钟偏差超过 60 秒，算佣已暂停", "MT5 clock skew over 60 s, commission paused")),
+      Map.entry("detail", List.of("MT5 时钟和 crm 时钟相差 61000 毫秒（超过 60 秒）。", "MT5 clock differs from crm by 61000 ms (over 60 s).")),
       Map.entry("action", List.of("添加", "added")),
       Map.entry("reason", List.of("新同事入职", "New hire")),
       Map.entry("fromRole", List.of("客服", "Support")),

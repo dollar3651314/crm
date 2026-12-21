@@ -24,7 +24,9 @@ import org.springframework.test.context.ActiveProfiles;
 /**
  * B147 时钟告警连真库（技术方案 10.5 末段，N4 默认）：按 clock_sample 最近两条（按 id）判，写 mt_alert（后台 MT5 › 提醒）；
  * 旧 → 黄提醒、不暂停；偏差 &gt; 60 秒 / 相邻变化 &gt; 30 秒 → 红提醒 + 暂停算佣；同类没处理或 60 分钟内发过不重发。
- * 前后都清 clock_sample 和本类的三类提醒（B151：不给后面的用例留样本）。
+ * 邮件（说明书 32 的 E-40）：每写一条提醒同一事务立即给提醒邮箱"MT5 异常"那一类发一封（发件箱 kind = CLOCK_ALERT，只排进发件箱、不真发），红的标"高级"、旧标"普通"；
+ * 不写提醒就不发信，记 mailed_at。
+ * 前后都清 clock_sample、本类的三类提醒、本类加的提醒邮箱和发件箱里的 CLOCK_ALERT（B151：不给后面的用例留东西）。
  */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-clock-alerts")
 @ActiveProfiles("test")
@@ -41,12 +43,28 @@ class ClockAlertsDbTest {
   @Autowired
   JdbcTemplate jdbc;
 
-  @BeforeEach
+  static final String TO = "clock-alert-b147@example.test";
+  static final String TO2 = "clock-alert-b147-2@example.test";
+
   @AfterEach
   void clean() {
     jdbc.update("DELETE FROM clock_sample");
     jdbc.update("DELETE FROM mt_alert WHERE category IN (?, ?, ?)", ClockAlerts.STALE, ClockAlerts.SKEW, ClockAlerts.JUMP);
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CLOCK_ALERT'");
+    jdbc.update("DELETE FROM alert_recipient WHERE email IN (?, ?)", TO, TO2);
     clock.set(T0);
+  }
+
+  @BeforeEach
+  void setUp() {
+    clean();
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('MT5', ?, ?), ('RECON', ?, ?)", TO, LocalDateTime.of(2026, 12, 9, 8, 0), TO2,
+        LocalDateTime.of(2026, 12, 9, 8, 0));
+  }
+
+  /** 发件箱里发给 TO 的时钟告警的主题（按 id） */
+  List<String> mails() {
+    return jdbc.queryForList("SELECT subject FROM mail_outbox WHERE kind = 'CLOCK_ALERT' AND to_addr = ? ORDER BY id", String.class, TO);
   }
 
   void sample(Instant at, long skewMs) {
@@ -67,6 +85,7 @@ class ClockAlertsDbTest {
     ClockHealth.Status s = alerts.check();
     assertThat(s.stale() || s.calcPaused()).isFalse();
     assertThat(clockAlerts()).isEmpty();
+    assertThat(mails()).isEmpty();
   }
 
   @Test
@@ -80,16 +99,22 @@ class ClockAlertsDbTest {
     assertThat(s.calcPaused()).isFalse();
     assertThat(clockAlerts()).hasSize(1);
     assertThat(clockAlerts().get(0)).containsEntry("level", "MEDIUM").containsEntry("category", ClockAlerts.STALE).containsEntry("status", "OPEN");
+    assertThat(mails()).containsExactly("【普通提醒】MT5 时钟取样中断 / [Normal alert] MT5 clock sampling stopped");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'CLOCK_ALERT' AND to_addr = ?", Long.class, TO2)).as("只发 MT5 异常那一类").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = ? AND mailed_at IS NOT NULL", Long.class, ClockAlerts.STALE)).isEqualTo(1);
     clock.set(T0.plusSeconds(60));
     alerts.check();
     assertThat(clockAlerts()).hasSize(1);
+    assertThat(mails()).as("不重发：和站内提醒同一条规则").hasSize(1);
     jdbc.update("UPDATE mt_alert SET status = 'ACK' WHERE category = ?", ClockAlerts.STALE);
     clock.set(T0.plusSeconds(120));
     alerts.check();
     assertThat(clockAlerts()).hasSize(1);
+    assertThat(mails()).hasSize(1);
     clock.set(T0.plus(Duration.ofMinutes(61)));
     alerts.check();
     assertThat(clockAlerts()).hasSize(2);
+    assertThat(mails()).hasSize(2);
   }
 
   @Test
@@ -110,6 +135,12 @@ class ClockAlertsDbTest {
     assertThat(health.check().calcPaused()).isTrue();
     assertThat(clockAlerts()).hasSize(1);
     assertThat(clockAlerts().get(0)).containsEntry("level", "HIGH").containsEntry("category", ClockAlerts.SKEW);
+    assertThat(mails()).containsExactly("【高级提醒】MT5 时钟偏差超过 60 秒，算佣已暂停 / [High alert] MT5 clock skew over 60 s, commission paused");
+    String body = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'CLOCK_ALERT' AND to_addr = ?", String.class, TO);
+    assertThat(body).contains("-61000 毫秒").contains("-61000 ms");
+    assertThat(body.indexOf("毫秒")).as("先中文后英文（S-Q49）").isLessThan(body.indexOf(" ms "));
+    alerts.check();
+    assertThat(mails()).as("还开着不重发").hasSize(1);
     sample(T0, -59_000);
     assertThat(health.check().calcPaused()).isFalse();
   }
@@ -125,8 +156,10 @@ class ClockAlertsDbTest {
     assertThat(s.calcPaused()).isTrue();
     assertThat(clockAlerts()).extracting(m -> m.get("category")).containsExactly(ClockAlerts.JUMP);
     assertThat(clockAlerts().get(0)).containsEntry("level", "HIGH");
+    assertThat(mails()).containsExactly("【高级提醒】MT5 时钟偏差突变超过 30 秒，算佣已暂停 / [High alert] MT5 clock skew jumped over 30 s, commission paused");
     sample(T0, 31_000);
     assertThat(alerts.check().calcPaused()).isFalse();
     assertThat(clockAlerts()).hasSize(1);
+    assertThat(mails()).hasSize(1);
   }
 }

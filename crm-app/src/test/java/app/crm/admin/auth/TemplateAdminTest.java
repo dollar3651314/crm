@@ -117,7 +117,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
         "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED", "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED",
-        "CUST_WITHDRAW_COMPLETED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED");
+        "CUST_WITHDRAW_COMPLETED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED", "CLOCK_ALERT");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
     assertThat(list.get(4).get("audience").asString()).isEqualTo("SECURITY");
@@ -139,6 +139,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (TemplateKey k : TemplateKey.values()) want.put(k.name(), k.audience.name());
     want.put("ALERT_TEST", "ALERT_NEW");
     want.put("ALERT_CHANGED", "SECURITY_AND_ALERT");
+    want.put("CLOCK_ALERT", "ALERT_LIST"); // B147 时钟告警：提醒邮箱"MT5 异常"那一类
     Map<String, String> got = new java.util.LinkedHashMap<>();
     for (JsonNode r : list) got.put(r.get("key").asString(), r.get("recipients").asString());
     assertThat(got).containsExactlyEntriesOf(want);
@@ -146,6 +147,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (JsonNode r : list) if (r.get("key").asString().startsWith("ALERT_")) assertThat(r.get("audience").asString()).isEqualTo("SECURITY");
     assertThat(get(URL + "ALERT_TEST", sa).get("recipients").asString()).isEqualTo("ALERT_NEW");
     assertThat(get(URL + "ALERT_CHANGED", sa).get("recipients").asString()).isEqualTo("SECURITY_AND_ALERT");
+    assertThat(get(URL + "CLOCK_ALERT", sa).get("recipients").asString()).isEqualTo("ALERT_LIST");
     assertThat(get(URL + "E49_ALERT", sa).get("recipients").asString()).isEqualTo("SECURITY");
   }
 
@@ -510,7 +512,9 @@ class TemplateAdminTest extends ConcurrencySupport {
     List<String> locked = new ArrayList<>();
     for (JsonNode i : items) if (!i.get("editable").asBoolean()) locked.add(i.get("key").asString());
     // 第 1 批 D4-c 加了两个只读模板（提醒邮箱的测试邮件、"提醒收件人被改"安全提醒），排在最后
-    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED");
+    // B147 加了时钟告警（CLOCK_ALERT，发提醒邮箱"MT5 异常"那一类，只读）
+    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED",
+        "CLOCK_ALERT");
     long v0 = versions();
     long a0 = tplAudits();
     long o0 = outbox();
