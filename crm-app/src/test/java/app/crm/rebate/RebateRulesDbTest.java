@@ -176,16 +176,20 @@ class RebateRulesDbTest extends RebateTestSupport {
   }
 
   @Test
-  @DisplayName("AC-09-09 以 C 为链底有待复核的额度，再把\"标准 B\"应用到 A：不能发起，提示\"子树里有待复核的链路额度，先等复核完\"（带单号）；编辑器同样提示")
+  @DisplayName("AC-09-09 以 C 为链底有待复核的额度，再把\"标准 B\"应用到 A：不能发起；编辑页红条和提交被拒是同一句\"有在审的单（单号），先等它处理完\"（Amos 2026-12-20 统一）")
   void ac0909子树有待复核额度() {
     World w = new World().standard();
     long planB = w.planB("12.00");
     String pending = w.quotaC("1.00", "4.00", "5.00");
-    assertThat(rebate.applyPreview(planB, w.a).get("blocked")).asString().contains("子树里有待复核的链路额度，先等复核完").contains(pending);
+    String expected = "有在审的单（" + pending + "），先等它处理完";
+    Map<String, Object> pre = rebate.applyPreview(planB, w.a);
+    assertThat(pre.get("blocked")).isEqualTo(expected);
+    assertThat(pre.get("blockedOrderNo")).isEqualTo(pending);
     assertThatThrownBy(() -> rebate.apply(ctx(w.o1), planB, w.a, "换方案", List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00"))))
         .satisfies(t -> {
           assertThat(biz(t).code()).isEqualTo(ReviewScopeOps.CONFLICT);
-          assertThat(t.getMessage()).startsWith("子树里有待复核的链路额度，先等复核完");
+          assertThat(t.getMessage()).isEqualTo(expected);
+          assertThat(biz(t).extra()).containsEntry("orderNo", pending);
         });
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval a WHERE a.type = 'RB_APPLY' AND a.ref_id = ?", Integer.class, "IB-" + w.a)).isEqualTo(1);
   }
@@ -200,7 +204,7 @@ class RebateRulesDbTest extends RebateTestSupport {
     assertThatThrownBy(() -> rebate.apply(ctx(w.o1), planB, w.a, "换方案", List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00"))))
         .satisfies(t -> {
           assertThat(biz(t).code()).isEqualTo(ReviewScopeOps.CONFLICT);
-          assertThat(t.getMessage()).contains(expected);
+          assertThat(t.getMessage()).isEqualTo(expected);
           assertThat(biz(t).extra()).containsEntry("orderNo", pending);
         });
     assertThatThrownBy(() -> rebate.submit(ctx(w.o1), w.planA, w.caps("9.00"), "调低", List.of(w.chainC("1.00", "3.00", "5.00"), w.chainB("1.00", "8.00"))))

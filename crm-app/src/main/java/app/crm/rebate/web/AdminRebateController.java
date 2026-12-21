@@ -75,21 +75,22 @@ public class AdminRebateController {
     return out;
   }
 
+  /** 读接口：返佣四个权限点（方案、链路额度、应用方案、复核）任一即可看（Amos 2026-12-20 定）；写接口照旧只认自己那一个 */
   @GetMapping("/plans")
-  @RequiresPermission("FY-01")
+  @RequiresPermission({"FY-01", "FY-02", "FY-03", "FY-04"})
   @NoDataScope("返佣方案是公司级配置，不属于哪位客户、不按销售归属分")
   public Paging.Page<Map<String, Object>> plans(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
     return service.plans(size, after);
   }
 
   @GetMapping("/plans/{planId}")
-  @RequiresPermission("FY-01")
+  @RequiresPermission({"FY-01", "FY-02", "FY-03", "FY-04"})
   public Map<String, Object> plan(@PathVariable long planId) {
     return service.detail(planId);
   }
 
   @GetMapping("/plans/{planId}/chains")
-  @RequiresPermission("FY-01")
+  @RequiresPermission({"FY-01", "FY-02", "FY-03", "FY-04"})
   @NoDataScope("方案的 IB 链是返佣配置（运营按方案看全部链），不按销售归属分；IB 客户资料不在这里出")
   public Paging.Page<Map<String, Object>> chains(@PathVariable long planId, @RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String q) {
@@ -103,7 +104,7 @@ public class AdminRebateController {
   }
 
   @GetMapping("/options")
-  @RequiresPermission("FY-01")
+  @RequiresPermission({"FY-01", "FY-02", "FY-03", "FY-04"})
   public Map<String, Object> options() {
     return service.options();
   }

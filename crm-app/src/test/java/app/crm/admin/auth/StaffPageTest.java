@@ -600,9 +600,10 @@ class StaffPageTest extends AdminTestSupport {
     for (var e : mappings.getHandlerMethods().entrySet()) {
       var paths = e.getKey().getPatternValues();
       if (paths.stream().noneMatch(p -> p.startsWith("/api/admin/")) || paths.stream().allMatch(p -> p.startsWith("/api/admin/auth/"))) continue;
-      String d = AdminInterceptor.declared(e.getValue());
+      java.util.List<String> d = AdminInterceptor.declared(e.getValue());
       assertThat(d).as(paths.toString()).isNotNull();
-      if (!d.isEmpty()) assertThat(app.crm.admin.api.Perms.CODES).as(paths.toString()).contains(d);
+      // 声明了多个（任一即可）时每个都要在总表里
+      for (String p : d) assertThat(app.crm.admin.api.Perms.CODES).as(paths.toString()).contains(p);
       n++;
     }
     assertThat(n).isGreaterThanOrEqualTo(7);

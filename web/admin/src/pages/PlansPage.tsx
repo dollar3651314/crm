@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Empty, Input, InputNumber, Select, Space, Table, Tabs, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api, errorText } from '../api';
+import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 
 /**
@@ -74,6 +74,8 @@ interface Preview {
   cells: CellView[];
   chains: ChainView[];
   blocked: string | null;
+  /** 子树里压着的在审单号：红条用统一的"有在审的单（单号），先等它处理完"（AC-09-09 / 59） */
+  blockedOrderNo?: string | null;
 }
 
 /** 编辑中的一格上限 */
@@ -402,19 +404,63 @@ function PlanSettings({ p, reload }: { p: PlanDetail; reload: () => void }) {
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
   const [busy, setBusy] = useState(false);
+  /** 调低上限时超额的链（AC-09-06）：同一页一起改，上限按改后的预填；null = 没有要一起改的 */
+  const [over, setOver] = useState<ChainView[] | null>(null);
+  const [overRates, setOverRates] = useState<Record<number, Rates>>({});
   const pending = p.open?.status === 'PENDING' ? p.open : null;
   const draft = p.open?.status === 'DRAFT' ? p.open : null;
   const shown = p.active ?? p.open;
-  const run = async (f: () => Promise<{ approvalNo?: string }>) => {
+  const overLeft = over ? over.filter((c) => chainProblems(c, overRates[c.bottomIbId] ?? {}) > 0).length : 0;
+  const stopEditing = () => {
+    setEditing(false);
+    setOver(null);
+  };
+  /** 后端说还有超额的链：把这些链取来（链列表翻到底），上限换成改后的 */
+  const loadOver = async (bottoms: number[], cells: ReturnType<typeof capsBody>) => {
+    const want = new Set(bottoms);
+    const found: ChainView[] = [];
+    let after: string | null = null;
+    do {
+      const qs = new URLSearchParams({ size: '50' });
+      if (after) qs.set('after', after);
+      const r: Page<ChainView> = await api<Page<ChainView>>(`/api/admin/rebate/plans/${p.id}/chains?${qs.toString()}`);
+      found.push(...r.items.filter((c) => want.has(c.bottomIbId)));
+      after = r.next;
+    } while (after && found.length < want.size);
+    const capOf = (c: CellView) => cells.find((x) => x.group === c.group && x.symbolGroup === c.symbolGroup && x.symbol === c.symbol)?.cap ?? null;
+    const list = found.map((c) => ({
+      ...c,
+      cells: c.cells.filter((x) => capOf(x) !== null).map((x) => ({ ...x, cap: capOf(x) ?? x.cap })),
+    }));
+    setOver(list);
+    setOverRates(Object.fromEntries(list.map((c) => [c.bottomIbId, ratesOf(c)])));
+  };
+  const chainsBody = () => (over ?? []).map((c) => ({ bottomIbId: c.bottomIbId, rates: ratesBody(c, overRates[c.bottomIbId] ?? {}) }));
+  /** cells：这次提交的上限（后端说有超额的链时，按它预填那些链的上限）；只存草稿时不传 */
+  const run = async (f: () => Promise<{ approvalNo?: string }>, cells?: ReturnType<typeof capsBody>) => {
     setBusy(true);
     setError('');
     try {
       const r = await f();
       setDone(r.approvalNo ? t('plans.submitted', { no: r.approvalNo }) : t('plans.saved'));
-      setEditing(false);
+      stopEditing();
       reload();
     } catch (e) {
-      setError(errorText(t, e));
+      if (e instanceof ApiError && e.code === 'OVER_CHAINS' && cells !== undefined) {
+        const list = (e.extra.chains as { bottomIbId: number }[] | undefined) ?? [];
+        try {
+          await loadOver([...new Set([...(over ?? []).map((c) => c.bottomIbId), ...list.map((c) => c.bottomIbId)])], cells);
+          if (!editing) {
+            // 从"只提交方案复核"来的：进编辑，上限是草稿的，和超额的链一起改
+            setRows(toRows(draft?.cells ?? []));
+            setEditing(true);
+          }
+        } catch (e2) {
+          setError(errorText(t, e2));
+        }
+      } else {
+        setError(errorText(t, e));
+      }
     } finally {
       setBusy(false);
     }
@@ -432,21 +478,34 @@ function PlanSettings({ p, reload }: { p: PlanDetail; reload: () => void }) {
         <span className="muted">{p.active ? t('plans.activeSince', { at: p.active.effectiveFrom }) : t('plans.draftNotActive')}</span>
       </div>
       {!editing && shown && <CapsTable v={shown} />}
-      {editing && o && <CapEditor rows={rows} onChange={setRows} o={o} />}
+      {editing && o && <CapEditor rows={rows} onChange={(r) => { setRows(r); setOver(null); }} o={o} />}
+      {editing && over && over.length > 0 && (
+        <div data-testid="over-chains" style={{ marginTop: 12 }}>
+          <h3>{t('plans.overTitle', { n: over.length })}</h3>
+          <p className="muted">{t('plans.overSub')}</p>
+          {over.map((c) => (
+            <div key={c.bottomIbId} className="chain-box" data-testid={`over-chain-${c.bottomIbId}`}>
+              <b>{chainName(c)}</b>
+              <ChainTable chain={c} rates={overRates[c.bottomIbId] ?? {}} onChange={(r) => setOverRates({ ...overRates, [c.bottomIbId]: r })} />
+            </div>
+          ))}
+          {overLeft > 0 && <Alert type="error" showIcon message={t('plans.overLeft', { n: overLeft })} />}
+        </div>
+      )}
       {editing && <ReasonBox value={reason} onChange={setReason} />}
       {!pending && can(me, 'FY-01') && (
         <Space style={{ marginTop: 12 }} wrap>
-          {!editing && <Button onClick={() => { setRows(toRows((draft ?? shown)?.cells ?? [])); setEditing(true); }}>{t('plans.editCaps')}</Button>}
-          {editing && <Button onClick={() => setEditing(false)}>{t('plans.cancel')}</Button>}
+          {!editing && <Button onClick={() => { setRows(toRows((draft ?? shown)?.cells ?? [])); setOver(null); setEditing(true); }}>{t('plans.editCaps')}</Button>}
+          {editing && <Button onClick={stopEditing}>{t('plans.cancel')}</Button>}
           {editing && <Button loading={busy} onClick={() => void run(async () => { await api(`/api/admin/rebate/plans/${p.id}/draft`, { cells: capsBody(rows) }, 'PUT'); return {}; })}>{t('plans.saveDraft')}</Button>}
           {editing && (
-            <Button type="primary" loading={busy} disabled={!reason.trim()}
-              onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: capsBody(rows), reason, chains: [] }))}>{t('plans.submit')}</Button>
+            <Button type="primary" loading={busy} disabled={!reason.trim() || overLeft > 0}
+              onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: capsBody(rows), reason, chains: chainsBody() }), capsBody(rows))}>{t('plans.submit')}</Button>
           )}
           {!editing && draft && (
             <>
               <Input aria-label={t('plans.reason')} placeholder={t('plans.reason')} style={{ width: 220 }} value={reason} onChange={(e) => setReason(e.target.value)} />
-              <Button loading={busy} disabled={!reason.trim()} onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: null, reason, chains: [] }))}>{t('plans.submitOnly')}</Button>
+              <Button loading={busy} disabled={!reason.trim()} onClick={() => void run(() => api(`/api/admin/rebate/plans/${p.id}/submit`, { cells: null, reason, chains: [] }), capsBody(toRows(draft.cells)))}>{t('plans.submitOnly')}</Button>
             </>
           )}
         </Space>
@@ -595,7 +654,10 @@ function ApplyPage() {
     <>
       <h1>{t('plans.applyTitle', { plan: pre.plan.name, top: pre.top.name })}</h1>
       <p className="muted">{t('plans.applySub')}</p>
-      {pre.blocked && <Alert type="error" showIcon message={pre.blocked} style={{ marginBottom: 12 }} />}
+      {pre.blocked && (
+        <Alert type="error" showIcon style={{ marginBottom: 12 }}
+          message={pre.blockedOrderNo ? t('err.REVIEW_CONFLICT', { orderNo: pre.blockedOrderNo }) : pre.blocked} />
+      )}
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
       <div className="card">
         <p>{t('plans.applyInfo', { n: pre.ibCount, c: pre.chains.length })}{pre.plan.draft && <Tag color="orange" style={{ marginLeft: 6 }}>{t('plans.draftBundle')}</Tag>}</p>
@@ -715,7 +777,7 @@ export function RebateReviewBlock({ no }: { no: string }) {
 export function PlansPage({ view }: { view: 'list' | 'new' | 'plan' | 'apply' | 'quota' }) {
   const { t } = useTranslation();
   const me = useMe();
-  if (!can(me, 'FY-01') && !can(me, 'FY-02') && !can(me, 'FY-03')) return <Alert type="error" showIcon message={t('err.NO_PERMISSION')} />;
+  if (!['FY-01', 'FY-02', 'FY-03', 'FY-04'].some((x) => can(me, x))) return <Alert type="error" showIcon message={t('err.NO_PERMISSION')} />;
   if (view === 'new') return <PlanNew />;
   if (view === 'plan') return <PlanPage />;
   if (view === 'apply') return <ApplyPage />;
