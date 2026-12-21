@@ -21,6 +21,7 @@ import { DepositPage } from './pages/DepositPage';
 import { TransferPage } from './pages/TransferPage';
 import { WithdrawPage } from './pages/WithdrawPage';
 import { CommissionPage } from './pages/CommissionPage';
+import { InvitePage } from './pages/InvitePage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -76,7 +77,7 @@ const TAB_ICONS: Record<string, ReactNode> = {
 
 /** 导航项：宽屏在顶栏（.pnav），手机宽度（≤ 760px，照原型）换成固定在底部的标签栏（.tabbar），两处同一份。
  * soon=true 的只在宽屏导航占位（出金后续批次做，本批不实现、不可点）；wideOnly=true 的只在宽屏导航显示（划转不进手机底部标签栏）。 */
-const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wideOnly?: boolean }[] = [
+const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wideOnly?: boolean; ibOnly?: boolean }[] = [
   { to: '/', key: 'home', end: true },
   { to: '/kyc', key: 'kyc' },
   { to: '/deposit', key: 'deposit' },
@@ -85,6 +86,8 @@ const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wide
   { to: '/withdraw', key: 'withdraw', wideOnly: true },
   // 第 5 批 B5-3：IB 门户·佣金（不是 IB 的进去看到"你还不是 IB"；要不要只给 IB 显示已列给产品定）
   { to: '/commission', key: 'commission', wideOnly: true },
+  // 第 5 批 B5-6：邀请下级 IB，只给 IB 显示（R-07-01：不是 IB 的看不到任何"邀请下级 IB"的文字）
+  { to: '/invite', key: 'invite', wideOnly: true, ibOnly: true },
   { to: '/me', key: 'me' },
 ];
 
@@ -95,6 +98,8 @@ function Shell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const zh = i18n.language.startsWith('zh');
   const signedIn = state.kind === 'in';
+  const isIb = state.kind === 'in' && state.me.isIb === true;
+  const navItems = NAV_ITEMS.filter((n) => !n.ibOnly || isIb);
   const switchLang = () => {
     const next = zh ? 'en' : 'zh-CN';
     setLanguage(next);
@@ -110,7 +115,7 @@ function Shell({ children }: { children: ReactNode }) {
         </Link>
         {signedIn && (
           <nav className="pnav" aria-label={t('nav.label')}>
-          {NAV_ITEMS.map((n) =>
+          {navItems.map((n) =>
             n.soon ? (
               <span key={n.key} className="nav-soon" aria-disabled="true" title={t('deposit.recentHint')}>
                 {t(`nav.${n.key}`)}
@@ -141,7 +146,7 @@ function Shell({ children }: { children: ReactNode }) {
       <main className={signedIn ? 'pmain with-tabbar' : 'pmain'}>{children}</main>
       {signedIn && (
         <nav className="tabbar" aria-label={t('nav.tabLabel')} data-testid="tabbar">
-          {NAV_ITEMS.filter((n) => !n.soon && !n.wideOnly).map((n) => (
+          {navItems.filter((n) => !n.soon && !n.wideOnly).map((n) => (
             <NavLink key={n.key} to={n.to!} end={n.end}>
               <svg className="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {TAB_ICONS[n.key]}
@@ -196,6 +201,7 @@ export function AppRoutes() {
       <Shell>
         <Routes>
           <Route path="/r/:code" element={<PromoLanding />} />
+          <Route path="/ri/:code" element={<PromoLanding invite />} />
           <Route
             path="/register"
             element={
@@ -289,6 +295,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <CommissionPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/invite"
+            element={
+              <Guard>
+                <InvitePage />
               </Guard>
             }
           />

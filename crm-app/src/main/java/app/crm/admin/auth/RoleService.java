@@ -258,7 +258,10 @@ public class RoleService {
     if (r.version() != version) throw changed();
     String to = enable ? "ACTIVE" : "DISABLED";
     if (to.equals(r.status())) throw new BizException(409, "ROLE_STATUS_SAME", enable ? "这个角色已经是启用的" : "这个角色已经停用了");
-    if (!enable && r.users() > 0) throw new BizException(409, "ROLE_IN_USE", "先把 " + r.users() + " 位员工换成别的角色", Map.of("n", r.users()));
+    if (!enable) {
+      int users = repo.roleUsers(id);
+      if (users > 0) throw new BizException(409, "ROLE_IN_USE", "先把 " + users + " 位员工换成别的角色", Map.of("n", users));
+    }
     if (!repo.setRoleStatus(id, version, to)) throw changed();
     audit.write(new Entry(actor(ctx), AdminAuthService.CATEGORY, "role", String.valueOf(id), enable ? "启用角色" : "停用角色", Map.of("status", r.status()),
         Map.of("status", to), null, ctx.ip(), reason.strip(), true));

@@ -453,7 +453,8 @@
     "src": {
       "PROMO_LINK": "Referral link",
       "PROMO_CODE": "Referral code",
-      "NATURAL": "Organic"
+      "NATURAL": "Organic",
+      "IB_INVITE": "IB invite"
     },
     "col": {
       "no": "No.",
@@ -679,6 +680,11 @@
     "batchFail": "{{id}}: {{reason}}"
   },
   "notices": {
+    "ibApply": {
+      "created": "New IB application {{no}} (customer {{customer}}) is waiting to be claimed",
+      "approved": "IB application {{no}} approved: customer {{customer}} is now an IB (code {{code}})",
+      "rejected": "IB application {{no}} rejected (customer {{customer}}): {{reason}}"
+    },
     "title": "Notifications",
     "sub": "Messages sent to you. Only you can see them. Click one to mark it read and open the related page. Shows all time by default (matching the unread count on the bell).",
     "search": "Search number, type, rejection reason",
@@ -973,7 +979,8 @@
     "src": {
       "PROMO_LINK": "Referral link",
       "PROMO_CODE": "Referral code",
-      "NATURAL": "Organic"
+      "NATURAL": "Organic",
+      "IB_INVITE": "IB invite"
     },
     "kycOk": "Verified",
     "kycNo": "Not verified",
@@ -1761,5 +1768,81 @@
     "statAmount": "Total USD",
     "statFrozen": "Frozen",
     "empty": "No settlements"
+  },
+  "ibapp": {
+    "typedPromo": "Typed promo code {{code}} at sign-up",
+    "upgrade": "Upgrade to IB",
+    "needKyc": "Verify identity first",
+    "pending": "Application under review",
+    "withdraw": "Withdraw application",
+    "wizardSub": "Three steps: parent → plan → chain quota. Operations review it in the approval center; the customer becomes an IB the moment it is approved.",
+    "step1": "Parent",
+    "step2": "Plan",
+    "step3": "Chain quota",
+    "defaultParent": "Current default parent",
+    "noParent": "None (top level)",
+    "parent": "Parent IB",
+    "parentPh": "IB customer no. or referral code",
+    "none": "None, become a top-level IB",
+    "check": "Prefill for this parent",
+    "levelIs": "Will be level {{level}}",
+    "tooDeep": "More than 5 levels; this parent cannot be used",
+    "parentChanged": "The parent of the customer's own trading accounts will also change to the selected parent",
+    "alone": "Accounts assigned separately will not change: {{list}}",
+    "uncovered": "The plan does not cover {{groups}} (no rebate on those trades); you can continue",
+    "planOfParent": "Same plan as the parent (read-only): {{plan}}",
+    "plan": "Plan",
+    "pickPlan": "Choose a plan",
+    "cell": "Cell",
+    "sum": "Total",
+    "cap": "Cap",
+    "rowsBad": "Some cells exceed the cap or are only partly filled (fill all or none)",
+    "reason": "Reason",
+    "prev": "Back",
+    "next": "Next",
+    "submit": "Submit for review",
+    "reviewTitle": "Upgrade to IB: {{name}}",
+    "source": "Source",
+    "src": {
+      "ADMIN": "Admin",
+      "INVITE": "IB invitation"
+    },
+    "kyc": "Verification",
+    "verified": "Verified",
+    "notVerified": "Not verified",
+    "becameIb": "Became IB",
+    "rejectedBefore": "Rejected before: {{reason}} ({{by}}, {{at}})",
+    "block": {
+      "NOT_VERIFIED": "The customer is not verified yet",
+      "OVER_CAP": "Some cells exceed the cap",
+      "CAP_CHANGED": "The plan or cap has changed; refill the quota and save",
+      "STRUCTURE_CHANGED": "The parent's chain has changed; refill and save",
+      "REVIEW_CONFLICT": "Order {{no}} is under review; wait until it is finished"
+    },
+    "edit": "Edit steps",
+    "save": "Save",
+    "cancel": "Cancel",
+    "editHint": "Save before approving",
+    "saved": "Saved",
+    "claimedBy": "Being reviewed by {{name}}",
+    "listTitle": "IB applications",
+    "listSub": "Upgrade applications started in admin or created by IB invitation sign-ups; reviewed in the approval center.",
+    "status": "Status",
+    "no": "No.",
+    "customer": "Customer",
+    "initiator": "Initiator",
+    "system": "System",
+    "createdAt": "Created",
+    "empty": "No IB applications",
+    "total": "{{n}} in total",
+    "more": "Load more",
+    "st": {
+      "PENDING": "Unclaimed",
+      "CLAIMED": "In review",
+      "SUSPENDED": "Suspended",
+      "APPROVED": "Approved",
+      "REJECTED": "Rejected",
+      "WITHDRAWN": "Withdrawn"
+    }
   }
 }

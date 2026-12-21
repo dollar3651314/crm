@@ -13,6 +13,8 @@ export interface Me {
   referrer: string | null;
   accountManager: { name: string; email: string } | null;
   lang: string | null;
+  /** 是不是 IB（第 5 批 B5-6：只给 IB 显示"邀请下级 IB"） */
+  isIb?: boolean;
 }
 
 export type SessionState = { kind: 'loading' } | { kind: 'anon'; why?: 'logout' | 'expired' } | { kind: 'error'; error: unknown } | { kind: 'in'; me: Me; fresh?: boolean };

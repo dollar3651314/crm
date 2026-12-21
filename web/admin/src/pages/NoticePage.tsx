@@ -69,6 +69,9 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
     const cells = lang.startsWith('en') ? (p.cells ?? '').split('、').join(', ') : p.cells ?? '';
     return t('notices.rbCell', { plan: p.plan ?? '', cells, chains: p.chains ?? '' });
   }
+  if (n.event === 'E-21') return t('notices.ibApply.created', { no: p.no ?? '', customer: p.customer ?? '' });
+  if (n.event === 'E-22') return t('notices.ibApply.approved', { no: p.no ?? '', customer: p.customer ?? '', code: p.promoCode ?? '' });
+  if (n.event === 'E-23') return t('notices.ibApply.rejected', { no: p.no ?? '', customer: p.customer ?? '', reason: p.reason ?? '' });
   if (n.event === 'E-45') {
     // 日结后才算到的前一天成交，记进了"发现那天"的日结单（第 5 批 B5-3，P19 ①）
     return t('notices.lateDeals', { count: p.count ?? '', day: p.day ?? '' });
@@ -153,6 +156,7 @@ export function NoticeListPage() {
     }
     if (n.objectType === 'approval' && n.objectId) navigate(`/approvals/${n.objectId}`);
     else if (n.objectType === 'rebate_plan' && n.objectId) navigate(`/plans/${n.objectId}/chains`);
+    else if (n.objectType === 'ib_application' && n.objectId) navigate(`/ibapps/${encodeURIComponent(n.objectId)}`);
     else list.current?.reload();
   };
   const readAll = async () => {

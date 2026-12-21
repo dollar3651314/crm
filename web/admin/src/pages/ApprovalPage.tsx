@@ -12,6 +12,7 @@ import { Kpis } from '../components/ListBits';
 import { NoPermission } from './StaffPage';
 import { KycRejectModal, KycReviewBlock, type KycReviewData } from './kyc/KycReview';
 import { RebateReviewBlock } from './PlansPage';
+import { IbApplyReviewBlock } from './IbApplyPage';
 import { CommissionReviewBlock, type CwdReview } from './CommissionReview';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
@@ -649,6 +650,8 @@ export function ApprovalDetailPage() {
   const [busy, setBusy] = useState(false);
   const [kyc, setKyc] = useState<KycReviewData | null>(null);
   const [kycKey, setKycKey] = useState(0);
+  /** IB 申请：三步里有拦着的（没认证、超上限、结构变了、有在审的单）或正在改 → "通过"灰（后端通过时再判一次） */
+  const [ibBlocked, setIbBlocked] = useState(false);
   // 提佣核对的红色异常（B5-4，R-11-12）：有就要在确认框里写说明再通过
   const [cwdRed, setCwdRed] = useState<string[]>([]);
   const [note, setNote] = useState('');
@@ -720,6 +723,7 @@ export function ApprovalDetailPage() {
           {d.type === 'KYC' && d.refId && <KycReviewBlock reload={kycKey} refId={d.refId} onData={setKyc} />}
           {d.type === 'WITHDRAW' && d.refId && <WithdrawalReviewBlock refId={d.refId} />}
           {d.type.startsWith('RB_') && <RebateReviewBlock no={d.no} />}
+          {d.type === 'IB_APPLY' && <IbApplyReviewBlock no={d.no} reload={kycKey} onBlocked={setIbBlocked} />}
           {d.type === 'CWD' && d.refId && <CommissionReviewBlock key={kycKey} refId={d.refId} onData={onCwd} />}
           {d.suspends.length > 0 && (
             <Alert
@@ -777,7 +781,7 @@ export function ApprovalDetailPage() {
               {d.claimUntil && <Alert type="info" showIcon style={{ marginTop: 12 }} data-testid="claim-until" message={t('apr.claimUntil', { at: d.claimUntil, minutes: d.claimMinutes })} />}
               {d.dstLocked && <Alert type="warning" showIcon style={{ marginTop: 12 }} data-testid="dst-locked" message={t('apr.dstLocked')} />}
               <Space wrap style={{ marginTop: 12 }} className="pass-bar">
-                <Button type="primary" disabled={busy || d.dstLocked === true} onClick={() => setConfirming(true)}>
+                <Button type="primary" disabled={busy || d.dstLocked === true || (d.type === 'IB_APPLY' && ibBlocked)} onClick={() => setConfirming(true)}>
                   {t('apr.approve')}
                 </Button>
                 <Button danger disabled={busy} onClick={() => setRejecting(true)}>

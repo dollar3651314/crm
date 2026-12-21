@@ -36,4 +36,11 @@ class AccountAttrService implements AccountAttrs {
     jdbc.update("INSERT INTO account_attr_log (login, ib_id, effective_from_mt5_utc, effective_to_mt5_utc, source, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
         login, ibId, at.mt5Utc(), source, at.crmAtUtc());
   }
+
+  @Override
+  public void reassignAt(long login, Long ibId, String source, EffectiveTime.Stamp at) {
+    jdbc.update("UPDATE account_attr_log SET effective_to_mt5_utc = ? WHERE login = ? AND effective_to_mt5_utc IS NULL", at.mt5Utc(), login);
+    jdbc.update("INSERT INTO account_attr_log (login, ib_id, effective_from_mt5_utc, effective_to_mt5_utc, source, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
+        login, ibId, at.mt5Utc(), source, at.crmAtUtc());
+  }
 }

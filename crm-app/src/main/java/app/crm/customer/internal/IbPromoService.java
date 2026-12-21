@@ -151,8 +151,11 @@ public class IbPromoService {
   public void applyOwner(long requestId, long login, long ibId) {
     LocalDateTime now = ClockConfig.utc(clock);
     // 第 5 批 B5-2：归属段改写 account_attr_log（ib 模块，生效时刻用 EffectiveTime.forReview），ib_account_owner 停写
+    // 规则 14：申请单是 lockSubject 普通读的（快照早于加锁），先按"还在待审"条件改状态，改不到 = 已被别人处理，不写段
+    if (jdbc.update("UPDATE ib_owner_request SET status='APPROVED', finished_at=? WHERE id=? AND status='PENDING'", now, requestId) == 0) {
+      throw new BizException(409, "REQUEST_STATE", "这张归属申请已经不在待审状态");
+    }
     attrs.reassign(login, ibId, "OWNER_REQUEST");
-    jdbc.update("UPDATE ib_owner_request SET status='APPROVED', finished_at=? WHERE id=?", now, requestId);
     audit.write(new Audit.Entry(Actor.system(), "IB 结构", "account_attr_log", String.valueOf(login), "改账号归属生效",
         Map.of(), Map.of("ibId", ibId), Map.of("request", requestId), null, null, true));
   }

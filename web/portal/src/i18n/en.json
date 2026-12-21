@@ -17,7 +17,8 @@
     "withdrawSoon": "Withdraw",
     "tabLabel": "Bottom menu",
     "withdraw": "Withdraw",
-    "commission": "Commission"
+    "commission": "Commission",
+    "invite": "Invite sub-IBs"
   },
   "commission": {
     "title": "Commission",
@@ -550,5 +551,22 @@
       "REJECTED": "Rejected"
     },
     "unknown": "The withdrawal result is unknown. Do not submit it again; check back later."
+  },
+  "invite": {
+    "title": "Invite sub-IBs",
+    "note": "Share the link below with people who want to become your sub-IB. When they sign up with it, an IB application is created for our team to review; once approved they become your sub-IB.",
+    "link": "Invite link",
+    "copy": "Copy",
+    "copied": "Copied",
+    "records": "Invitations",
+    "invitee": "Invitee",
+    "registeredAt": "Signed up",
+    "status": "Status",
+    "empty": "No one has signed up with your invite link yet",
+    "statuses": {
+      "PENDING": "Under review",
+      "APPROVED": "Now your sub-IB",
+      "REJECTED": "Not approved"
+    }
   }
 }

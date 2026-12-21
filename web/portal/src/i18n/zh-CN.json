@@ -17,7 +17,8 @@
     "withdrawSoon": "出金",
     "tabLabel": "底部菜单",
     "withdraw": "出金",
-    "commission": "佣金"
+    "commission": "佣金",
+    "invite": "邀请下级 IB"
   },
   "commission": {
     "title": "佣金",
@@ -548,5 +549,22 @@
       "REJECTED": "已拒绝"
     },
     "unknown": "出金结果不明，请勿重复提交，稍后查看。"
+  },
+  "invite": {
+    "title": "邀请下级 IB",
+    "note": "把下面的链接发给想成为你下级 IB 的人。对方用这个链接注册后会自动生成 IB 申请，由运营审核；通过后对方成为你的下级 IB。",
+    "link": "邀请链接",
+    "copy": "复制",
+    "copied": "已复制",
+    "records": "邀请记录",
+    "invitee": "被邀请人",
+    "registeredAt": "注册时间",
+    "status": "状态",
+    "empty": "还没有人用你的邀请链接注册",
+    "statuses": {
+      "PENDING": "待审核",
+      "APPROVED": "已成为下级 IB",
+      "REJECTED": "未通过"
+    }
   }
 }

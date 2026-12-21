@@ -63,7 +63,10 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
   public void onApproved(Approval a, Reviewer by, Object subject) {
     Map<String, Object> o = (Map<String, Object>) subject;
     if (!"PENDING".equals(o.get("status"))) throw new BizException(409, "ORDER_STATE", "这张改杠杆单已经不在待审状态");
-    jdbc.update("UPDATE mt_leverage_order SET status='APPROVED', approved_at=? WHERE id=?", ClockConfig.utc(clock), o.get("id"));
+    // 规则 14：改杠杆单是 lockSubject 普通读的（快照早于加锁），按"还在待审"条件改，改不到 = 状态已变
+    if (jdbc.update("UPDATE mt_leverage_order SET status='APPROVED', approved_at=? WHERE id=? AND status='PENDING'", ClockConfig.utc(clock), o.get("id")) == 0) {
+      throw new BizException(409, "ORDER_STATE", "这张改杠杆单已经不在待审状态");
+    }
     service.sendAfterCommit((Long) o.get("id"));
   }
 
@@ -71,7 +74,9 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
   @SuppressWarnings("unchecked")
   public void onRejected(Approval a, Reviewer by, String reason, Object subject) {
     Map<String, Object> o = (Map<String, Object>) subject;
-    jdbc.update("UPDATE mt_leverage_order SET status='REJECTED', finished_at=? WHERE id=?", ClockConfig.utc(clock), o.get("id"));
+    if (jdbc.update("UPDATE mt_leverage_order SET status='REJECTED', finished_at=? WHERE id=? AND status='PENDING'", ClockConfig.utc(clock), o.get("id")) == 0) {
+      throw new BizException(409, "ORDER_STATE", "这张改杠杆单已经不在待审状态");
+    }
     // 🟡7：拒绝后把本方这条待对账记录作废，别留在窗口里把外部真改动吞掉（经 mtsync 的 api）
     service.voidLocalChanges(a.refId());
     // E-10、AC-15-04 b：驳回给客户站内信，带原因

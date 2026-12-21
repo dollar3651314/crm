@@ -120,6 +120,26 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public Locked lockAndRead(long id) {
+    requireTx();
+    List<Locked> rows = jdbc.query("SELECT c.*, c.kyc_verified_at IS NOT NULL AS verified FROM customer c WHERE c.id = ? FOR UPDATE OF c",
+        (rs, i) -> new Locked(MAPPER.mapRow(rs, i), rs.getBoolean("verified")), id);
+    if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    return rows.get(0);
+  }
+
+  @Override
+  public boolean kycVerified(long id) {
+    List<Boolean> l = jdbc.query("SELECT kyc_verified_at IS NOT NULL FROM customer WHERE id = ?", (rs, i) -> rs.getBoolean(1), id);
+    return !l.isEmpty() && l.get(0);
+  }
+
+  @Override
+  public void setParentIb(long id, Long parentIbCustomerId, LocalDateTime atUtc) {
+    jdbc.update("UPDATE customer SET parent_ib_id = ?, updated_at = ? WHERE id = ?", parentIbCustomerId, atUtc, id);
+  }
+
+  @Override
   public boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc) {
     lockForUpdate(id);
     return jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL", atUtc, depositId, id) == 1;

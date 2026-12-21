@@ -7,6 +7,7 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe, type Me } from '../auth/me';
 import { DataList, type BatchAction, type BatchResult, type FilterDef, type ListState } from '../components/DataList';
 import { NoPermission, ReasonModal } from './StaffPage';
+import { IbApplyButton } from './IbApplyPage';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -788,6 +789,8 @@ function CustomerDetailView({ me }: { me: Me | null }) {
               <Descriptions.Item label={t('cust.col.lastLogin')}>{at(d.lastLoginAt)}</Descriptions.Item>
             </Descriptions>
             {!can(me, 'KH-02') && <p className="hint">{t('cust.emailMasked')}</p>}
+            {/* 升级为 IB（第 5 批 B5-6，KH-14）：已经是 IB 的不显示 */}
+            {!d.ibId && can(me, 'KH-14') && <div className="row-actions" data-testid="ib-apply"><IbApplyButton customerId={d.id} me={me} onChanged={load} /></div>}
             {can(me, 'XS-04') && salesInfo.dstFreeze && <p className="hint" data-testid="dst-freeze">{t('cust.dstFreeze')}</p>}
             {(can(me, 'XS-04') || (can(me, 'KH-13') && !!d.kycVerifiedAt)) && (
               <div className="row-actions">
