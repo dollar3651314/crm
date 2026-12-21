@@ -132,7 +132,7 @@ class TemplateTextTest {
         .containsExactlyInAnyOrder("E49_RESET", "E49_REBOUND", "STAFF_CODE", "STAFF_INVITE", "CUST_CODE", "CUST_REGISTERED",
             "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED",
             "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED", "CUST_WITHDRAW_COMPLETED", "CUST_COMMISSION_SETTLED",
-            "CUST_CWD_REJECTED", "CUST_IB_APPROVED");
+            "CUST_CWD_REJECTED", "CUST_IB_APPROVED", "CUST_TRANSFER_RETURNED");
   }
 
   @Test
@@ -164,7 +164,8 @@ class TemplateTextTest {
       } else {
         assertThat(k.fixedTail("zh")).as(k + " 不加").isNull();
         assertThat(k.fixedTail("en")).isNull();
-        assertThat(k.editable()).isFalse();
+        // B6-6 E-44 只发客户站内信（不是邮件），后台可改、不加邮件的固定结尾；其余不加结尾的都是只读的安全提醒
+        assertThat(k.editable()).as(k + " 能不能改").isEqualTo(k == TemplateKey.CUST_TRANSFER_RETURNED);
       }
     }
     assertThat(TemplateText.withTail(TemplateKey.STAFF_INVITE, "正文", "zh")).isEqualTo("正文\n\n没想加入或不认识邀请你的人，不要打开链接，删掉这封信即可。");

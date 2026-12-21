@@ -322,3 +322,60 @@ test('窄屏（≤ 860px）：差异一条一张卡片（不是横滑表格）�
     window.matchMedia = orig;
   }
 });
+
+// 第 6 批 B6-6：划转标失败后 MT5 又出现（"MT5 有、crm 没完成"）→ 改判完成 → 钱包 → MT5 从主钱包扣回、MT5 → 钱包补加
+const W2M = {
+  ...BASE, id: 41, type: 'CRM_NOT_DONE', refNo: 'W2M-261209-000001', customerNo: 'C8M3QZ7KD2X9', customerName: 'Sari', crmAmount: '30.00',
+  partyAmount: '30.00', status: 'PROCESSING', foundAt: '2026-12-10T06:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'rejudge'],
+};
+const M2W = { ...W2M, id: 42, refNo: 'M2W-261209-000002' };
+
+test('AC-06-07（页面）：钱包 → MT5 的"crm 没完成"→ 改判完成（写明日对账已退回、不动钱包、之后扣回）→ 从主钱包扣回 30.00', async () => {
+  const user = userEvent.setup();
+  let rows: object[] = [W2M];
+  const api = loggedIn({
+    [URL]: () => page(rows),
+    '/api/admin/recon/diffs/41/rejudge': () => { rows = [{ ...W2M, handleMethod: 'REJUDGE', actions: ['release', 'clawback'] }]; return json({ id: 41, status: 'PROCESSING' }); },
+    '/api/admin/funds/adjustments': () => json({ id: 3, txNo: 'ADJ-3' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('W2M-261209-000001', {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '改判已完成' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/把钱包 → MT5 划转单 W2M-261209-000001（30.00，客户 C8M3QZ7KD2X9）从"已失败"改判为"已完成"/)).toBeInTheDocument();
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), 'MT5 成交 70000123');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/recon/diffs/41/rejudge')).toEqual([{ reason: 'MT5 成交 70000123' }]), LONG);
+  await user.click(await screen.findByRole('button', { name: '发起扣回调账' }, LONG));
+  const claw = await screen.findByRole('dialog', {}, LONG);
+  expect(within(claw).getByText(/从客户 C8M3QZ7KD2X9 的主钱包扣回 30.00/)).toBeInTheDocument();
+  await user.type(within(claw).getByPlaceholderText('调账原因'), 'MT5 又出现，扣回');
+  await user.click(within(claw).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
+    customerNo: 'C8M3QZ7KD2X9', walletKind: 'MAIN', direction: 'SUBTRACT', amount: 30, source: 'CLAWBACK', reconDiffId: 41, reason: 'MT5 又出现，扣回',
+  });
+});
+
+test('AC-06-53（页面）：MT5 → 钱包的"crm 没完成"改判后只有"发起补加调账"→ 主钱包加 30.00、来源补加、带差异编号', async () => {
+  const user = userEvent.setup();
+  const api = loggedIn({
+    [URL]: () => page([{ ...M2W, handleMethod: 'REJUDGE', actions: ['release', 'addBack'] }]),
+    '/api/admin/funds/adjustments': () => json({ id: 4, txNo: 'ADJ-4' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('M2W-261209-000002', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '发起扣回调账' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: '发起补加调账' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(within(dialog).getByText(/给客户 C8M3QZ7KD2X9 的主钱包补加 30.00（划转单 M2W-261209-000002/)).toBeInTheDocument();
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  expect(await screen.findByText('原因必填', {}, LONG)).toBeInTheDocument();
+  await user.type(within(dialog).getByPlaceholderText('调账原因'), 'MT5 已扣、钱包没进');
+  await user.click(within(dialog).getByRole('button', { name: '确认' }));
+  await waitFor(() => expect(bodyOf(api, '/api/admin/funds/adjustments')).toHaveLength(1), LONG);
+  expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
+    customerNo: 'C8M3QZ7KD2X9', walletKind: 'MAIN', direction: 'ADD', amount: 30, source: 'ADD_BACK', reconDiffId: 42, reason: 'MT5 已扣、钱包没进',
+  });
+});

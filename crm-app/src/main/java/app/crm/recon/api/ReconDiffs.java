@@ -76,6 +76,8 @@ public interface ReconDiffs {
    * 调账通过时处理方式改成 {@link #METHOD_CLAWBACK}。没改判的这类差异不能发起扣回（{@link #beginAdjustment} 条件里挡）。
    */
   String METHOD_REJUDGE = "REJUDGE";
+  /** 处理方式：补加调账审批通过（第 6 批 B6-6，{@link #CRM_NOT_DONE} 的 MT5 → 钱包单改判完成后补加进钱包，AC-06-53） */
+  String METHOD_ADD_BACK = "ADD_BACK";
 
   /**
    * 一条差异里调账要用的几样（{@link #find}）。{@code ibId} 是佣金类差异的扣回对象（#114 审查 🟡3）：按 IB 拆的 = 这个 IB，整笔一条为空；
@@ -159,8 +161,8 @@ public interface ReconDiffs {
   /** 调账资金单建好后，把单号记到上一步改成等调账的差异上（同一事务，差异行已经被上一步锁住） */
   void attachAdjustment(long diffId, long fundTxId);
 
-  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理（处理方式 = 扣回，处理人 = 领取人）。在动钱的事务里放最后一句。 */
-  void finishAdjustment(long diffId, long fundTxId);
+  /** 调账通过：把这条调账关联的、仍在等审批的差异标成已处理（处理方式 = 扣回 / 补加（B6-6），处理人 = 领取人）。在动钱的事务里放最后一句。 */
+  void finishAdjustment(long diffId, long fundTxId, String method);
 
   /** 调账驳回 / 撤回：把这条调账单关联的、仍在等审批的差异退回待处理，清空调账单号和领取人（可以再领取）。 */
   void reopenAdjustment(long fundTxId);
@@ -174,6 +176,7 @@ public interface ReconDiffs {
   /**
    * 改判已完成做完（B6-5）：把"本人领取、处理中、还没改判"的 {@link #PAYOUT_PAID_AFTER_REFUND} 标成已改判（处理方式 {@link #METHOD_REJUDGE}，
    * 状态仍是处理中，等扣回调账）。条件更新，改到 0 行返回 false，调用方抛错回滚。<b>改判事务的最后一句</b>。
+   * 第 6 批 B6-6：MT5 一方的 {@link #CRM_NOT_DONE}（划转单改判完成，钱包 → MT5 之后扣回、MT5 → 钱包之后补加）同样走这里。
    */
   boolean markRejudged(long diffId, long staffId);
 

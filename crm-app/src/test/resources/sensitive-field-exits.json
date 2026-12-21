@@ -78,6 +78,12 @@
    "guard": "门户划转请求体（客户本人）"
   },
   {
+   "file": "funds/transfer/TransferReconService.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "E-44 划转退回站内信的模板变量（只发给客户本人，不是后台出口；B6-6 #120 合进来）"
+  },
+  {
    "file": "funds/transfer/TransferService.java",
    "kind": "key:login",
    "count": 4,

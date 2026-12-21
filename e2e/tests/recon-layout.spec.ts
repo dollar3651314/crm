@@ -30,8 +30,11 @@ const DIFFS = {
     { ...BASE, id: 13, type: 'DEAL_MISSING', refNo: '880013:42', customerNo: 'C8M3QZ7KD2X7', customerName: 'IB 丙', crmAmount: '6.00', partyAmount: null,
       status: 'PROCESSING', foundAt: '2026-12-09T06:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'clawback', 'close'],
       clawback: { max: '6.00', suggested: '6.00', exact: true } },
+    // B6-6：MT5 → 钱包划转改判完成后的"发起补加调账"（英文按钮最长）
+    { ...BASE, id: 14, type: 'CRM_NOT_DONE', refNo: 'M2W-261208-1000002', customerNo: 'C8M3QZ7KD2X8', customerName: 'Sari', crmAmount: '30.00', partyAmount: '30.00',
+      status: 'PROCESSING', foundAt: '2026-12-09T06:30:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, handleMethod: 'REJUDGE', actions: ['release', 'addBack'] },
   ],
-  total: 3, size: 20, next: null, stats: { diffs: 3, open: 2, overdue: 1, waitOver3d: 0, waiting: 0, done: 0 },
+  total: 4, size: 20, next: null, stats: { diffs: 4, open: 2, overdue: 1, waitOver3d: 0, waiting: 0, done: 0 },
 };
 
 async function open(page: Page, lang: 'zh-CN' | 'en', theme: 'light' | 'dark' = 'light') {
@@ -80,22 +83,24 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(page.locator('[data-testid=recon-stats] .kpi')).toHaveCount(6);
       await expect(page.getByTestId('recon-batch').first()).toContainText(LONG_ERR);
       if (width > 860) {
-        await expect(page.locator('.ant-table-tbody tr.ant-table-row')).toHaveCount(3);
+        await expect(page.locator('.ant-table-tbody tr.ant-table-row')).toHaveCount(4);
         await expect(page.locator('.ant-table-tbody tr.row-danger')).toHaveCount(1);
         await expect(page.getByTestId('recon-diff-card')).toHaveCount(0);
+        await expect(page.locator('.ant-table-tbody tr.ant-table-row').nth(3).getByRole('button')).toHaveCount(2);
       } else {
-        await expect(page.getByTestId('recon-diff-card')).toHaveCount(3);
+        await expect(page.getByTestId('recon-diff-card')).toHaveCount(4);
         await expect(page.locator('[data-testid=recon-diff-card].row-danger')).toHaveCount(1);
         await expect(page.locator('.ant-table')).toHaveCount(0);
         await expect(page.getByTestId('recon-diff-card').nth(2).getByRole('button')).toHaveCount(3);
+        await expect(page.getByTestId('recon-diff-card').nth(3).getByRole('button')).toHaveCount(2);
       }
       await noPageScroll(page, label('对账差异'));
       await inside(page, '[data-testid=recon-batch]', width, label('批次卡'), 3);
       await inside(page, '[data-testid=recon-batch] .ant-btn', width, label('批次卡按钮'), 3);
       await inside(page, '[data-testid=recon-stats] .kpi', width, label('统计卡'), 6);
       if (width <= 860) {
-        await inside(page, '[data-testid=recon-diff-card]', width, label('差异卡片'), 3);
-        await inside(page, '[data-testid=recon-diff-card] .ant-btn', width, label('差异卡片按钮'), 4);
+        await inside(page, '[data-testid=recon-diff-card]', width, label('差异卡片'), 4);
+        await inside(page, '[data-testid=recon-diff-card] .ant-btn', width, label('差异卡片按钮'), 6);
         // 窄屏批次卡一张一行：每张从同一个左边开始、上下排
         const xs = await page.getByTestId('recon-batch').evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().x)));
         expect(new Set(xs).size, label('批次卡一张一行')).toBe(1);

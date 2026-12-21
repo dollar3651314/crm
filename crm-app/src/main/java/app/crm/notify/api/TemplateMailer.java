@@ -67,6 +67,7 @@ public final class TemplateMailer {
   /** 发给员工本人或客户本人（客户邮件的正文在同一个模板表里，Amos 2026-12-11 裁决） */
   public void send(TemplateKey key, String to, MailVars vars) {
     if (key.audience == TemplateKey.Audience.SECURITY) throw new IllegalArgumentException(key + " 是安全提醒，用 alert");
+    if ("CUSTOMER_NOTICE".equals(key.recipients())) throw new IllegalArgumentException(key + " 只发站内信，用 Templates.renderNotice");
     Rendered r = render(key, vars);
     outbox.enqueueRaw(key.kind, to, r.subject(), r.body());
   }

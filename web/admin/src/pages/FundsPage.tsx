@@ -36,6 +36,8 @@ interface Page {
   next: string | null;
 }
 
+/** 调账来源：普通、扣回（B6-3）、补加（B6-6：MT5 → 钱包划转改判完成后加回，只能加、必须关联差异） */
+const ADJ_SOURCES = ['NORMAL', 'CLAWBACK', 'ADD_BACK'];
 const URL = '/api/admin/funds/transfers';
 
 interface WdRow {
@@ -238,12 +240,12 @@ function Adjustments({ canView }: { canView: boolean }) {
     if (!customerNo.trim()) return setError(t('funds.adjCustomerRequired'));
     if (!amount || amount <= 0) return setError(t('funds.adjAmountRequired'));
     if (!reason.trim()) return setError(t('funds.adjReasonRequired'));
-    if (src === 'CLAWBACK' && !diffId) return setError(t('funds.adjDiffRequired'));
+    if (src !== 'NORMAL' && !diffId) return setError(t('funds.adjDiffRequired'));
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
         customerNo: customerNo.trim(), walletKind, direction, amount, source: src,
-        reconDiffId: src === 'CLAWBACK' ? diffId : null, reason: reason.trim(),
+        reconDiffId: src !== 'NORMAL' ? diffId : null, reason: reason.trim(),
       });
       setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD'); setWalletKind('MAIN');
       await load();
@@ -275,7 +277,7 @@ function Adjustments({ canView }: { canView: boolean }) {
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
           options={['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
-          options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
       </Space>
       {error && <Alert type="error" showIcon message={error} />}
@@ -293,8 +295,8 @@ function Adjustments({ canView }: { canView: boolean }) {
             options={['ADD', 'SUBTRACT'].map((v) => ({ value: v, label: t(`funds.adjDir.${v}`) }))} />
           <InputNumber min={0.01} precision={2} placeholder={t('funds.amount')} value={amount} onChange={setAmount} style={{ width: '100%' }} />
           <Select value={src} onChange={setSrc} style={{ width: '100%' }}
-            options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
-          {src === 'CLAWBACK' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
+            options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          {src !== 'NORMAL' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
           <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={reason} onChange={(e) => setReason(e.target.value)} />
         </Space>
       </Modal>
