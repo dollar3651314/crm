@@ -1,0 +1,24 @@
+{
+  "说明": "SensitiveExitScanTest 的登记表。unscanned：填不了路径变量 / 必填参数、没扫的后台 GET 接口 → 理由；allow：「角色 权限点 GET 路径」→ 该角色缺这个权限点但本就该看到这份内容的理由。两张表理由至少 10 个字，和 staging 比只许删不许加（scripts/check-scan-registry.mjs，CI basic）；要加先报主会话。",
+  "unscanned": {
+    "GET /api/admin/commission/withdrawals/{id}": "佣金提取是佣金钱包转主钱包，表里交易账号、出金地址恒为空；列表照扫",
+    "GET /api/admin/funds/adjustments/{id}": "调账单只动钱包，表里交易账号、出金地址恒为空，也不带 KYC 审核信息；列表 /funds/adjustments 照扫",
+    "GET /api/admin/ib/applications/{no}": "建 IB 申请单要上级 IB 先应用返佣方案并审批通过，造数据代价大；详情按 KH-15 收口由 IbApplyTeamScopeTest 逐条断言（登录号原文不在整份返回里）",
+    "GET /api/admin/ib/move-orders/{no}": "改上级单要两层 IB 和方案审批；单子只有 IB 客户号和层级，不带交易账号、地址、KYC 审核信息",
+    "GET /api/admin/ib/move/preview": "改上级预览要新上级先有返佣方案（没有就 400），造方案代价大；返回只有 IB 客户号、层级、方案和额度链，不带交易账号、地址、KYC 审核信息",
+    "GET /api/admin/rebate/plans/{planId}": "返佣方案只有品种组、点值和适用 IB，不带交易账号、地址、KYC 审核信息",
+    "GET /api/admin/rebate/plans/{planId}/apply-preview": "方案应用预览只列 IB 链和格子上限，不带交易账号、地址、KYC 审核信息；造方案代价大",
+    "GET /api/admin/rebate/plans/{planId}/chains": "方案的 IB 链只有 IB 客户号和层级，不带交易账号、地址、KYC 审核信息",
+    "GET /api/admin/rebate/reviews/{approvalNo}": "返佣方案审批详情只有方案改动，不带交易账号、地址、KYC 审核信息；造方案审批代价大"
+  },
+  "allow": {
+    "op KH-05 GET /api/admin/customers": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "op KH-05 GET /api/admin/customers/{id}": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "fn KH-05 GET /api/admin/customers": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "fn KH-05 GET /api/admin/customers/{id}": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "sl KH-05 GET /api/admin/customers": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "sl KH-05 GET /api/admin/customers/{id}": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "slm KH-05 GET /api/admin/customers": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行",
+    "slm KH-05 GET /api/admin/customers/{id}": "客户列表和档案概况（KH-01）的 KYC 列用 kycVerifiedAt 表示已认证和认证时刻，属于概况；要不要按 KH-05 收起待产品定（#122 复审已报主会话），定了就删这一行"
+  }
+}

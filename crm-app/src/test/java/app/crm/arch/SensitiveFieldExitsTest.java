@@ -36,6 +36,9 @@ import tools.jackson.databind.json.JsonMapper;
  * 用 Java 解析器扫 crm-app/src/main/java 里所有写出这些字段的地方（方法调用里当键用的字符串 {@code put("login", …)}、record 里同名的组件），按 文件 + 种类 数次数，
  * 必须和 src/test/resources/sensitive-field-exits.json 逐条一致，并且每条写明守它的权限点（或为什么不算出口）。
  * 新加一个出口没登记、登记的出口没了、次数变了都红：改代码的人得想清楚这个出口给谁看，再改清单。
+ *
+ * <p><b>它只是登记表，不核守卫</b>（#122 复审 🔴R2：键来自 SQL 列名、非字面量键、原始 JSON 换键透传、新接口直接返回已有 record、换名 mt5Login 这几种写法它都看不见）。
+ * 守卫靠行为扫描 {@code app.crm.admin.auth.SensitiveExitScanTest}：造哨兵数据，用缺 KH-15 / KH-06 / KH-05 的预置角色调全部后台 GET 接口，看整份返回体。
  */
 class SensitiveFieldExitsTest {
   static final List<String> KEYS = List.of("login", "logins", "accounts", "address", "toAddress", "rejectCount", "decidedByName", "verifiedByName",
