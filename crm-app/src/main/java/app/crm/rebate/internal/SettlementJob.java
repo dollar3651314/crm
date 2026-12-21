@@ -31,6 +31,7 @@ class SettlementJob {
           case WAITING_CALC -> log.warn("日结 {}：当天还有待算的成交，等算完再结", r.serverDay());
           case PAUSED_CLOCK -> log.warn("日结 {}：时钟告警暂停算佣，恢复后自动接着结", r.serverDay());
           case BUSY -> log.info("日结 {}：拉成交的任务在跑，下一分钟再来", r.serverDay());
+          case UNSETTLED -> log.error("日结 {}：结完一遍还有待结算的明细，闸没关、已发高级提醒，下一分钟重试", r.serverDay());
           case NOT_DUE -> { }
         }
       }

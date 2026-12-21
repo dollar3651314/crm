@@ -50,3 +50,7 @@ CREATE TABLE settle_run (
 INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES
   ('CUST_COMMISSION_SETTLED', 'zh', 1, '【crm】日结完成：{amount} USD', '你 {day}（服务器日）的佣金 {amount} USD 已结算进佣金钱包。', 'SYSTEM', NULL, UTC_TIMESTAMP(3)),
   ('CUST_COMMISSION_SETTLED', 'en', 1, 'Daily settlement completed: {amount} USD', 'Your commission of {amount} USD for {day} (server day) has been credited to your commission wallet.', 'SYSTEM', NULL, UTC_TIMESTAMP(3));
+
+-- 日结每个 IB 一个事务按 (ib_id, settle_day, status) 改明细：可重复读下没有这条索引，UPDATE 会顺着 (ib_id, server_day) 把这个 IB 所有天的明细和间隙都锁上，
+-- 挡住同时算到这个 IB 别的天的算佣事务（#95 审查第 4 条）
+CREATE INDEX idx_commission_item_ib_settle ON commission_item (ib_id, settle_day, status);

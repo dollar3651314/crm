@@ -508,13 +508,13 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     Cookie sessionA3 = postJson("/api/portal/auth/login", Map.of("email", aEmail, "password", "Portal-pass-10")).andExpect(status().isOk())
         .andReturn().getResponse().getCookie("crm_portal");
     err("GET /api/portal/ib/commission-summary", a, getAs("/api/portal/ib/commission-summary", sessionA3)).andExpect(status().isNotFound());
-    String commNext = com.jayway.jsonpath.JsonPath.read(call("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?size=10", sessionIb))
+    String commNext = com.jayway.jsonpath.JsonPath.read(call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10", sessionIb))
         .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(10)).andReturn().getResponse().getContentAsString(), "$.next");
     assertThat(commNext).as("11 条明细、每页 10 条：有下一页").isNotNull();
-    call("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?size=10&after=" + commNext, sessionIb)).andExpect(status().isOk())
+    call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10&after=" + commNext, sessionIb)).andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1));
-    err("GET /api/portal/ib/commission-items", null, getAs("/api/portal/ib/commission-items")).andExpect(status().isUnauthorized());
-    err("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
+    err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
 
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());

@@ -141,7 +141,7 @@ public class SettlementQuery {
     return m;
   }
 
-  /** 门户本人的佣金明细（只有自己那一层，按成交时刻倒序、游标翻页）；交易账号只露头两位和末两位（B5-10 名下客户另做打码规则前的默认） */
+  /** 门户本人的佣金明细（只有自己那一层，按成交时刻倒序、游标翻页）；显示 MT5 成交号和交易账号，不回明细 id（任务书 -3 Q9，Amos 12-20 定 A） */
   public Paging.Page<Map<String, Object>> myItems(long customerId, Integer size, String after) {
     long ib = ibOf(customerId);
     Paging pg = Paging.of(size, after);
@@ -151,7 +151,7 @@ public class SettlementQuery {
     long total = jdbc.queryForObject("SELECT COUNT(*)" + base, Long.class, ib);
     String keyset = pg.keyset(ITEM_CURSOR, false, args);
     args.add(pg.fetch());
-    List<Map<String, Object>> rows = jdbc.queryForList("SELECT i.id, i.login, i.symbol, i.volume_raw, i.rate_per_lot, i.amount, i.status, i.server_day, i.settle_day, i.time_utc"
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT i.id, i.deal, i.login, i.symbol, i.volume_raw, i.rate_per_lot, i.amount, i.status, i.server_day, i.settle_day, i.time_utc"
         + base + keyset + " ORDER BY i.time_utc DESC, i.id DESC LIMIT ?", args.toArray());
     List<Map<String, Object>> items = new ArrayList<>();
     String next = null;
@@ -166,7 +166,8 @@ public class SettlementQuery {
       m.put("timeUtc", String.valueOf(r.get("time_utc")));
       m.put("serverDay", String.valueOf(r.get("server_day")));
       m.put("settleDay", String.valueOf(r.get("settle_day")));
-      m.put("login", mask(String.valueOf(((Number) r.get("login")).longValue())));
+      m.put("deal", String.valueOf(((Number) r.get("deal")).longValue()));
+      m.put("login", String.valueOf(((Number) r.get("login")).longValue()));
       m.put("symbol", r.get("symbol"));
       m.put("lots", lots(((Number) r.get("volume_raw")).longValue()));
       m.put("rate", ((BigDecimal) r.get("rate_per_lot")).toPlainString());
@@ -181,11 +182,6 @@ public class SettlementQuery {
     List<Long> ib = jdbc.queryForList("SELECT id FROM ib_node WHERE customer_id = ?", Long.class, customerId);
     if (ib.isEmpty()) throw new BizException(404, "NOT_IB", "你还不是 IB");
     return ib.get(0);
-  }
-
-  static String mask(String login) {
-    if (login.length() <= 4) return "*".repeat(login.length());
-    return login.substring(0, 2) + "*".repeat(login.length() - 4) + login.substring(login.length() - 2);
   }
 
   private static String lots(long volumeRaw) {

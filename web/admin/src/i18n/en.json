@@ -619,6 +619,7 @@
     },
     "rbCell": "Plan {{plan}} added cells {{cells}}; {{chains}} chains not filled",
     "lateDeals": "{{count}} late deal(s) recorded in the settlement for {{day}}",
+    "settleStuck": "[High] {{count}} IB(s) still have unsettled commission for {{day}}; the day stays open and is retried every minute. Please investigate",
     "unknown": "Notification {{event}} {{no}}",
     "empty": "No notifications yet.",
     "emptyD": "You will see one here when an approval you started is approved or rejected.",

@@ -54,11 +54,11 @@ class SettlementService implements SettlementOps {
   private static final Logger log = LoggerFactory.getLogger(SettlementService.class);
   /** 定时：服务器时间几点起结前一天（R-11-04） */
   static final LocalTime DUE_AT = LocalTime.of(0, 20);
-  /** 定时补结只回看这么多天；更早还没关的日闸只报错不自动结（停机这么久要人工看过再用 settle(day) 补）。 */
-  static final int CATCHUP_DAYS = 31;
   /** E-45 发给有这个权限点的员工（佣金明细、日结单查看 = 运营、财务） */
   static final String LATE_NOTICE_PERM = "FY-05";
   static final String LATE_EVENT = "E-45";
+  /** 结完一遍还有待结算明细（漏入账）的高级提醒：员工站内信事件号（说明书 32 没有这一条，编号是我方定的【推断】） */
+  static final String STUCK_EVENT = "RB-STUCK";
 
   private final JdbcTemplate jdbc;
   private final TransactionTemplate tx;
@@ -109,11 +109,9 @@ class SettlementService implements SettlementOps {
     ensureGate(today);
     ensureGate(today.plusDays(1));
     List<Run> out = new ArrayList<>();
-    LocalDate oldest = today.minusDays(CATCHUP_DAYS);
-    Integer stale = jdbc.queryForObject("SELECT COUNT(*) FROM day_gate WHERE status <> 'CLOSED' AND server_day < ?", Integer.class, Date.valueOf(oldest));
-    if (stale != null && stale > 0) log.error("有 {} 个日闸早于 {} 还没关：超出 {} 天补结窗口，不自动结，请人工核对后补结", stale, oldest, CATCHUP_DAYS);
-    for (LocalDate day : jdbc.queryForList("SELECT server_day FROM day_gate WHERE status <> 'CLOSED' AND server_day >= ? AND server_day < ? ORDER BY server_day",
-        LocalDate.class, Date.valueOf(oldest), Date.valueOf(today))) {
+    // 早于今天、还没关的日闸全部补结（不设回看窗口：手动补拉很久以前的成交会建一个很早的开放日闸，不结就漏入账）
+    for (LocalDate day : jdbc.queryForList("SELECT server_day FROM day_gate WHERE status <> 'CLOSED' AND server_day < ? ORDER BY server_day", LocalDate.class,
+        Date.valueOf(today))) {
       // 前一天要到服务器 00:20 才结；更早的（停机、等算完）随时补结
       if (day.equals(today.minusDays(1)) && wall.toLocalTime().isBefore(DUE_AT)) {
         out.add(new Run(Outcome.NOT_DUE, day, 0, 0));
@@ -175,10 +173,25 @@ class SettlementService implements SettlementOps {
     int settled = 0;
     for (long ib : jdbc.queryForList("SELECT DISTINCT ib_id FROM commission_item WHERE settle_day = ? AND status = ? ORDER BY ib_id", Long.class,
         Date.valueOf(day), CommissionCalcOps.ITEM_PENDING)) {
-      Optional<Settlement> s = settleIb(ib, day);
+      Optional<Settlement> s;
+      try {
+        s = settleIb(ib, day);
+      } catch (RuntimeException e) {
+        // 这个 IB 没结成（不是"已经结过"）：记下来，别的 IB 照常结；下面的核对会拦住关闸
+        log.error("日结 {}：IB {} 没结成（明细留在待结算，闸不关）：{}", day, ib, e.toString(), e);
+        continue;
+      }
       if (s.isEmpty()) continue;
       settled++;
       if (CREDITED.equals(s.get().status()) && s.get().amount().signum() > 0) notifySettled(s.get());
+    }
+    // 关之前核对：D 日不能还有待结算明细（漏入账）。有就不关（停在 CLOSING，下一分钟重试）、发高级提醒
+    List<Long> left = jdbc.queryForList("SELECT DISTINCT ib_id FROM commission_item WHERE settle_day = ? AND status = ? ORDER BY ib_id", Long.class,
+        Date.valueOf(day), CommissionCalcOps.ITEM_PENDING);
+    if (!left.isEmpty()) {
+      log.error("日结 {}：结完一遍还有 {} 个 IB 的明细待结算 {}，闸不关、已发高级提醒", day, left.size(), left);
+      notifyStuck(day, left);
+      return new Run(Outcome.UNSETTLED, day, settled, 0);
     }
     jdbc.update("UPDATE day_gate SET status = 'CLOSED' WHERE server_day = ? AND status = 'CLOSING'", Date.valueOf(day));
     Map<String, Object> agg = jdbc.queryForMap("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount FROM settlement WHERE server_day = ?", Date.valueOf(day));
@@ -195,15 +208,13 @@ class SettlementService implements SettlementOps {
   }
 
   /**
-   * 一个 IB 一个事务（7.1 第 5 步）；这次新出了日结单返回它，已经结过（撞唯一键）返回空。
+   * 一个 IB 一个事务（7.1 第 5 步）；这次新出了日结单返回它；确认这个 IB 这天的日结单已经在库里（别的一轮结过）才返回空，
+   * 别的情况（IB 不在树里、撞了别的唯一键、入账出错）一律抛出，由调用方记下、拦住关闸。
    * IB → 客户号、单号都在事务外拿（不可变 / 号可以有空洞），事务里第一件事锁客户行，之后的普通读（冻没冻）快照晚于加锁。
    */
   private Optional<Settlement> settleIb(long ib, LocalDate day) {
     IbTrees.Node node = trees.node(ib);
-    if (node == null) {
-      log.error("日结 {}：明细里的 IB {} 不在 IB 树里，跳过（明细留在待结算）", day, ib);
-      return Optional.empty();
-    }
+    if (node == null) throw new IllegalStateException("明细里的 IB " + ib + " 不在 IB 树里");
     long customer = node.customerId();
     BigDecimal before = jdbc.queryForObject("SELECT COALESCE(SUM(amount), 0) FROM commission_item WHERE ib_id = ? AND settle_day = ? AND status = ?", BigDecimal.class,
         ib, Date.valueOf(day), CommissionCalcOps.ITEM_PENDING);
@@ -212,7 +223,10 @@ class SettlementService implements SettlementOps {
     try {
       return Optional.ofNullable(tx.execute(s -> settleIbInTx(ib, customer, day, no, at)));
     } catch (DuplicateKeyException e) {
-      return Optional.empty();
+      // 只有 settlement (ib_id, server_day) 这一行真的在了才算"已经结过"；撞的是别的唯一键（资金单号等）照样抛
+      Integer had = jdbc.queryForObject("SELECT COUNT(*) FROM settlement WHERE ib_id = ? AND server_day = ?", Integer.class, ib, Date.valueOf(day));
+      if (had != null && had > 0) return Optional.empty();
+      throw e;
     }
   }
 
@@ -267,6 +281,20 @@ class SettlementService implements SettlementOps {
   }
 
   /** E-45：运营"迟到成交 N 笔，已记进 x 日"（P19 ①）；同一天同一人只一条（sourceKey） */
+  /** 漏入账高级提醒：给有 FY-05 的员工各一条站内信，同一天同一人只一条（每分钟重试不刷屏） */
+  private void notifyStuck(LocalDate day, List<Long> ibs) {
+    for (long id : staff.activeWithPerm(LATE_NOTICE_PERM)) {
+      try {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("count", String.valueOf(ibs.size()));
+        p.put("day", day.toString());
+        notices.add(id, "REBATE", STUCK_EVENT, p, "settle_run", day.toString(), STUCK_EVENT + ":" + day + ":" + id);
+      } catch (RuntimeException e) {
+        log.warn("漏入账提醒没写进员工 {} 的站内信", id, e);
+      }
+    }
+  }
+
   private void notifyLate(LocalDate day, int n) {
     for (long id : staff.activeWithPerm(LATE_NOTICE_PERM)) {
       try {
