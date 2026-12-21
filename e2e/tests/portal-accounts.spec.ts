@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 
 // 第 2 批门户交易账号页（Amos 第 2 批要亲手走的路径）：C 的推广链接注册（真界面）→ 提交 KYC、后台通过（接口造数据，整条真界面另有 portal-kyc-ui）
 // → 首页 MT5 卡片"去开户" → 交易账号页开 STANDARD 1:100（真经 Nginx → crm-app → mt-gateway → mt5-sim）拿到登录号 → 设主密码
-// → 档内改杠杆 1:200 → 改只读密码。到模拟器按登录号核对组、杠杆、两个密码；库里核对账号上级 = C（ib_account_owner）。
+// → 档内改杠杆 1:200 → 改只读密码。到模拟器按登录号核对组、杠杆、两个密码；库里核对账号上级 = C（account_attr_log，第 5 批 B5-2 起替代 ib_account_owner）。
 // 再在 390 / 1280 / 1440 宽、亮 / 暗下量交易账号页和改密码弹窗的排版和对比度。请求里有 MT5 密码，不留 trace。
 test.use({ trace: 'off' });
 test.setTimeout(180_000);
@@ -157,7 +157,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   expect(got.answer?.Group).toBe('real\\standard');
   expect(got.answer?.Leverage).toBe(100);
   // 账号的上级 = C（第一段归属）
-  expect(sql(`SELECT ib_id FROM ib_account_owner WHERE login = ${login} AND effective_to IS NULL;`)).toBe(ibId);
+  expect(sql(`SELECT ib_id FROM account_attr_log WHERE login = ${login} AND effective_to_mt5_utc IS NULL;`)).toBe(ibId);
   await expect(page.getByTestId('open-orders')).toContainText('已开户');
   // 卡片上有服务器名（compose 默认 crm-mt5-sim）和开户时间
   await expect(page.getByTestId(`acc-${login}`).getByTestId('acc-server')).toHaveText('crm-mt5-sim');
