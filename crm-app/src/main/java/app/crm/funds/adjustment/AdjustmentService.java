@@ -22,6 +22,7 @@ import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.funds.withdraw.WithdrawalRepo;
 import app.crm.funds.transfer.TransferService;
+import app.crm.ib.api.IbTrees;
 import app.crm.recon.api.ReconDiffs;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -52,6 +53,7 @@ public class AdjustmentService implements AdjustmentOps {
   private final WalletOps wallet;
   private final Wallets wallets;
   private final ReconDiffs reconDiffs;
+  private final IbTrees ibTrees;
   private final TransferService transfers;
   private final ApprovalCenter approvals;
   private final Customers customers;
@@ -64,8 +66,9 @@ public class AdjustmentService implements AdjustmentOps {
 
   public AdjustmentService(AdjustmentRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets, ReconDiffs reconDiffs,
       TransferService transfers, ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, Audit audit, JdbcTemplate jdbc,
-      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events) {
+      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events, IbTrees ibTrees) {
     this.repo = repo;
+    this.ibTrees = ibTrees;
     this.funds = funds;
     this.wallet = wallet;
     this.wallets = wallets;
@@ -126,7 +129,7 @@ public class AdjustmentService implements AdjustmentOps {
     }
     Customers.Customer customer = customers.get(customerId);
     if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
-    if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind);
+    if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind, amt);
     wallets.createBoth(customerId);
     if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
       WalletOps.State state = wallet.read(customerId, kind);
@@ -355,19 +358,31 @@ public class AdjustmentService implements AdjustmentOps {
    * 从差异发起前在事务外核一遍（给清楚的错误；真正挡并发的是事务第一句的条件更新）：差异要有、是这个客户的；
    * 佣金类（成交被删 / 成交量变了，按 IB 拆的那几行）只能扣 IB 的佣金钱包（任务书 Q3）。
    */
-  private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind) {
+  private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind, BigDecimal amt) {
     ReconDiffs.Diff d = reconDiffs.find(diffId);
-    if (d == null || d.customerId() == null || d.customerId() != customerId) {
-      throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
-    }
+    if (d == null) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
     boolean commission = ReconDiffs.DEAL_MISSING.equals(d.type()) || ReconDiffs.VOLUME_MISMATCH.equals(d.type());
-    if (commission && !Wallets.COMMISSION.equals(kind)) {
-      throw new BizException(400, "DIFF_WALLET", "成交被删 / 成交量变了的差异只能扣回 IB 的佣金钱包");
+    if (!commission) {
+      if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+      return;
     }
-    if (commission && d.crmAmount() == null) {
-      throw new BizException(400, "DIFF_NO_AMOUNT", "这条差异没有佣金明细（整笔一条），不涉及钱，请核实后标已处理");
+    // 佣金类（第 6 批 B6-3，#114 审查 🟡3）：扣回对象只看差异上的 ib_id，不看 customer_id（整笔一条的 customer_id 是交易员）
+    if (d.ibId() == null) {
+      throw new BizException(400, "DIFF_NO_IB", "这条是整笔一条（这笔成交没有佣金明细），没有扣回对象，不能从交易员的钱包扣；请核实后标已处理");
+    }
+    ReconDiffs.Clawback cb = ReconDiffs.clawbackOf(d.type(), d.ibId(), d.crmAmount(), d.crmVolumeRaw(), d.partyVolumeRaw());
+    if (cb == null) throw new BizException(400, "DIFF_NO_AMOUNT", "这条差异不用扣回（没有佣金，或成交量变大了），请核实后标已处理");
+    IbTrees.Node ib = ibTrees.node(cb.ibId());
+    if (ib == null || ib.customerId() != customerId) {
+      throw new BizException(400, DIFF_STATE, "扣回对象是这笔成交上拿佣金的那个 IB，不是这个客户");
+    }
+    if (!Wallets.COMMISSION.equals(kind)) throw new BizException(400, "DIFF_WALLET", "成交被删 / 成交量变了的差异只能扣回 IB 的佣金钱包");
+    if (cb.exact() ? amt.compareTo(cb.max()) != 0 : amt.compareTo(cb.max()) > 0) {
+      throw new BizException(400, "DIFF_AMOUNT", cb.exact() ? "成交被删：扣回金额要等于这个 IB 在这笔成交上的佣金 " + cb.max().toPlainString()
+          : "成交量变了：扣回金额不能超过这个 IB 在这笔成交上拿的佣金 " + cb.max().toPlainString(), java.util.Map.of("max", cb.max().toPlainString()));
     }
   }
+
 
   private long visibleCustomerNo(AdminContext ctx, String customerNo) {
     DataScope.Clause scope = ctx.scope("c.sales_id");

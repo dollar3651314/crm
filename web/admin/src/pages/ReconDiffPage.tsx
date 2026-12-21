@@ -35,6 +35,10 @@ export interface DiffRow {
   handledAt: string | null;
   overdue: boolean;
   waitOver3d: boolean;
+  crmVolumeRaw?: number | null;
+  partyVolumeRaw?: number | null;
+  /** 能扣回时：上限（这个 IB 在这笔拿的佣金）、预填、是不是必须正好是上限（成交被删）；不能扣回为空。扣回对象是差异上的 IB（ib_id），不是交易员 */
+  clawback?: { max: string | number; suggested: string | number; exact: boolean } | null;
   actions: string[];
 }
 
@@ -70,6 +74,7 @@ export function ReconDiffPage() {
   const [reasonFor, setReasonFor] = useState<{ row: DiffRow; action: 'acknowledge' | 'close' } | null>(null);
   const [claw, setClaw] = useState<DiffRow | null>(null);
   const [clawReason, setClawReason] = useState('');
+  const [clawAmount, setClawAmount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async (after?: string) => {
@@ -111,10 +116,12 @@ export function ReconDiffPage() {
   const submitClaw = async () => {
     if (!claw) return;
     if (!clawReason.trim()) return setError(t('funds.adjReasonRequired'));
+    const max = Number(claw.clawback?.max ?? 0);
+    if (!clawAmount || clawAmount <= 0 || clawAmount > max) return setError(t('recon.clawAmountRange', { max: money(claw.clawback?.max ?? null) }));
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
-        customerNo: claw.customerNo, walletKind: 'COMMISSION', direction: 'SUBTRACT', amount: Number(claw.crmAmount), source: 'CLAWBACK',
+        customerNo: claw.customerNo, walletKind: 'COMMISSION', direction: 'SUBTRACT', amount: clawAmount, source: 'CLAWBACK',
         reconDiffId: claw.id, reason: clawReason.trim(),
       });
       setClaw(null); setClawReason('');
@@ -140,7 +147,7 @@ export function ReconDiffPage() {
       <Space size={0} wrap>
         {r.actions.includes('claim') && <Button size="small" type="link" disabled={busy} onClick={() => void act(r, 'claim')}>{t('recon.claim')}</Button>}
         {r.actions.includes('acknowledge') && <Button size="small" type="link" onClick={() => setReasonFor({ row: r, action: 'acknowledge' })}>{t('recon.acknowledge')}</Button>}
-        {r.actions.includes('clawback') && <Button size="small" type="link" danger onClick={() => { setClaw(r); setClawReason(''); }}>{t('recon.clawback')}</Button>}
+        {r.actions.includes('clawback') && <Button size="small" type="link" danger onClick={() => { setClaw(r); setClawReason(''); setClawAmount(Number(r.clawback?.suggested ?? 0)); }}>{t('recon.clawback')}</Button>}
         {r.actions.includes('close') && <Button size="small" type="link" onClick={() => setReasonFor({ row: r, action: 'close' })}>{t('recon.close')}</Button>}
         {r.actions.includes('release') && <Button size="small" type="link" disabled={busy} onClick={() => void act(r, 'release')}>{t('recon.release')}</Button>}
       </Space>
@@ -204,9 +211,15 @@ export function ReconDiffPage() {
       <Modal open={!!claw} title={t('recon.clawback')} onCancel={() => setClaw(null)} onOk={() => void submitClaw()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
         {claw && (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <Alert type="warning" showIcon message={t('recon.clawWarn', { customer: claw.customerNo ?? '', amount: money(claw.crmAmount), ref: claw.refNo })} />
+            <Alert type="warning" showIcon message={t('recon.clawWarn', { customer: claw.customerNo ?? '', amount: money(clawAmount), ref: claw.refNo })} />
+            {claw.clawback && !claw.clawback.exact && (
+              <Alert type="info" showIcon message={t('recon.clawVolumeHint', {
+                crm: claw.crmVolumeRaw ?? '—', party: claw.partyVolumeRaw ?? '—', paid: money(claw.clawback.max), suggested: money(claw.clawback.suggested),
+              })} />
+            )}
             <Input aria-label={t('funds.adjCustomerNo')} value={claw.customerNo ?? ''} disabled />
-            <InputNumber aria-label={t('funds.amount')} value={Number(claw.crmAmount)} precision={2} disabled style={{ width: '100%' }} />
+            <InputNumber aria-label={t('funds.amount')} value={clawAmount} min={0.01} max={Number(claw.clawback?.max ?? 0)} precision={2}
+              disabled={claw.clawback?.exact ?? true} onChange={setClawAmount} style={{ width: '100%' }} />
             <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={clawReason} onChange={(e) => setClawReason(e.target.value)} />
           </Space>
         )}

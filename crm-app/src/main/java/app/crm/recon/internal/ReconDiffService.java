@@ -86,7 +86,7 @@ public class ReconDiffService {
 
   /** 一条差异（事务外普通读，只用来报错、拿认领要用的金额；改状态靠条件更新） */
   record Row(long id, String party, String type, String refNo, Long customerId, BigDecimal crmAmount, BigDecimal partyAmount, String status,
-      Long claimedBy) {}
+      Long claimedBy, Long ibId, Long crmVolumeRaw, Long partyVolumeRaw) {}
 
   // ---------------------------------------------------------------- 列表
 
@@ -169,6 +169,7 @@ public class ReconDiffService {
     List<Map<String, Object>> items = jdbc.query("SELECT d.id, d.server_day, d.party, d.diff_type, d.ref_no, d.customer_id, d.crm_amount,"
             + " d.party_amount, d.detail, d.status, d.found_at_utc, d.last_seen_at_utc, d.seen_count, d.claimed_by, d.claimed_at_utc,"
             + " d.adjustment_fund_tx_id, d.wait_since_utc, d.handle_method, d.handle_reason, d.handled_at_utc, d.handle_fund_tx_id,"
+            + " d.ib_id, d.crm_volume_raw, d.party_volume_raw,"
             + " c.customer_no, c.name AS customer_name, s.name AS claimed_name"
             + " FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id LEFT JOIN staff s ON s.id=d.claimed_by"
             + " WHERE " + listWhere + keyset + " ORDER BY d.found_at_utc DESC, d.id DESC LIMIT ?", (rs, i) -> {
@@ -202,8 +203,15 @@ public class ReconDiffService {
           // R-13-06：没处理完超过 24 小时标红（含等调账的）；等调账超过 3 天另标（N17 ④）
           m.put("overdue", !ReconDiffs.DONE.equals(st) && !found.isAfter(overdueAt));
           m.put("waitOver3d", ReconDiffs.WAITING_ADJUSTMENT.equals(st) && waitSince != null && !waitSince.isAfter(waitAt));
-          m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class),
-              rs.getBigDecimal("crm_amount")));
+          Long ibId = rs.getObject("ib_id", Long.class);
+          Long crmVol = rs.getObject("crm_volume_raw", Long.class);
+          Long partyVol = rs.getObject("party_volume_raw", Long.class);
+          m.put("crmVolumeRaw", crmVol);
+          m.put("partyVolumeRaw", partyVol);
+          // 扣回（只看 ib_id，#114 审查 🟡3）：上限、预填、是不是必须正好这个数；不能扣回的为空
+          ReconDiffs.Clawback cb = ReconDiffs.clawbackOf(rs.getString("diff_type"), ibId, rs.getBigDecimal("crm_amount"), crmVol, partyVol);
+          m.put("clawback", cb == null ? null : Map.of("max", cb.max(), "suggested", cb.suggested(), "exact", cb.exact()));
+          m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class), cb));
           m.put("_at", found);
           return m;
         }, pageArgs.toArray());
@@ -218,14 +226,14 @@ public class ReconDiffService {
   }
 
   /** 这一行现在能点哪些按钮（页面照这个显示；后端每个动作另有条件更新把关） */
-  static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount) {
+  static List<String> actions(String type, String status, boolean mine, Long customerId, ReconDiffs.Clawback cb) {
     List<String> out = new ArrayList<>();
     if (ReconDiffs.OPEN.equals(status)) out.add("claim");
     if (!ReconDiffs.PROCESSING.equals(status) || !mine) return out;
     out.add("release");
     if (canAcknowledge(type, customerId)) out.add("acknowledge");
-    if (canClose(type, crmAmount)) out.add("close");
-    if (COMMISSION_TYPES.contains(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
+    if (canClose(type, cb)) out.add("close");
+    if (COMMISSION_TYPES.contains(type) && cb != null) out.add("clawback");
     return out;
   }
 
@@ -233,8 +241,13 @@ public class ReconDiffService {
     return ReconDiffs.MT5_NON_CRM_BALANCE.equals(type) && customerId != null;
   }
 
-  static boolean canClose(String type, BigDecimal crmAmount) {
-    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || (COMMISSION_TYPES.contains(type) && crmAmount == null);
+  /** 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了） */
+  static boolean canClose(String type, ReconDiffs.Clawback cb) {
+    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null);
+  }
+
+  static ReconDiffs.Clawback clawbackOf(Row r) {
+    return ReconDiffs.clawbackOf(r.type(), r.ibId(), r.crmAmount(), r.crmVolumeRaw(), r.partyVolumeRaw());
   }
 
   // ---------------------------------------------------------------- 领取、放回
@@ -310,13 +323,14 @@ public class ReconDiffService {
   public Map<String, Object> close(AdminContext ctx, long id, String reason) {
     String why = reason(reason);
     Row r = visibleRow(ctx, id, "close");
-    if (!canClose(r.type(), r.crmAmount())) {
+    if (!canClose(r.type(), clawbackOf(r))) {
       throw new BizException(409, "DIFF_METHOD", "这类差异涉及钱，不能直接标已处理（成交差异请发起扣回调账）");
     }
     LocalDateTime now = ClockConfig.utc(clock);
     tx.executeWithoutResult(s -> {
       int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
-              + " WHERE id=? AND status=? AND claimed_by=? AND (diff_type=? OR (diff_type IN (?, ?) AND crm_amount IS NULL))",
+              // 能不能标（不用扣回）在事务外按 ib_id、金额、成交量判（这几列写入后不变）；这里把关状态、领取人、类型
+              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?)",
           ReconDiffs.DONE, ctx.staffId(), now, ReconDiffs.METHOD_CLOSE, why, id, ReconDiffs.PROCESSING, ctx.staffId(), ReconDiffs.UNKNOWN_LOGIN,
           ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH);
       if (n != 1) throw new BizException(409, "DIFF_NOT_MINE", "先领取这条差异，且只能由领取人处理（别人领取的、已处理的都不行），请刷新");
@@ -378,11 +392,13 @@ public class ReconDiffService {
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(id);
-    List<Row> rows = jdbc.query("SELECT d.id, d.party, d.diff_type, d.ref_no, d.customer_id, d.crm_amount, d.party_amount, d.status, d.claimed_by"
+    List<Row> rows = jdbc.query("SELECT d.id, d.party, d.diff_type, d.ref_no, d.customer_id, d.crm_amount, d.party_amount, d.status, d.claimed_by,"
+            + " d.ib_id, d.crm_volume_raw, d.party_volume_raw"
             + " FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id WHERE (" + scope.sql() + ")"
             + (ctx.dataScope().seesAll() ? "" : " AND d.customer_id IS NOT NULL") + " AND d.id=?",
         (rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getBigDecimal(6),
-            rs.getBigDecimal(7), rs.getString(8), rs.getObject(9, Long.class)), args.toArray());
+            rs.getBigDecimal(7), rs.getString(8), rs.getObject(9, Long.class), rs.getObject(10, Long.class), rs.getObject(11, Long.class),
+            rs.getObject(12, Long.class)), args.toArray());
     if (!rows.isEmpty()) return rows.get(0);
     Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id=?", Integer.class, id);
     if (exists != null && exists > 0) {

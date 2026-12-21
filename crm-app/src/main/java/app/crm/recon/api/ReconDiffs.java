@@ -57,8 +57,33 @@ public interface ReconDiffs {
   /** 处理方式：扣回调账审批通过 */
   String METHOD_CLAWBACK = "CLAWBACK";
 
-  /** 一条差异里调账要用的几样（{@link #find}） */
-  record Diff(long id, String party, String type, String refNo, Long customerId, java.math.BigDecimal crmAmount, String status, Long claimedBy) {}
+  /**
+   * 一条差异里调账要用的几样（{@link #find}）。{@code ibId} 是佣金类差异的扣回对象（#114 审查 🟡3）：按 IB 拆的 = 这个 IB，整笔一条为空；
+   * 扣回只看它，不看 {@code customerId}（整笔一条的 customerId 是交易员，交易员本人也是 IB 时不能从他的佣金钱包扣）。
+   */
+  record Diff(long id, String party, String type, String refNo, Long customerId, BigDecimal crmAmount, String status, Long claimedBy, Long ibId,
+      Long crmVolumeRaw, Long partyVolumeRaw) {}
+
+  /**
+   * 佣金类差异的扣回（第 6 批 B6-3）：扣回对象 {@code ibId}、能扣的上限 {@code max}、页面预填 {@code suggested}、{@code exact} = 金额必须正好是 max。
+   * <ul>
+   *   <li>{@link #DEAL_MISSING}（成交被删）：这个 IB 在这笔成交上的佣金全部扣回，金额必须 = crmAmount。</li>
+   *   <li>{@link #VOLUME_MISMATCH}（成交量变了）：crmAmount 是这个 IB 按 crm 成交量拿的<b>整笔</b>佣金，不是差额。成交量变小才扣回，
+   *       预填 crmAmount ×（crm 量 − MT5 量）÷ crm 量、往下取到分（推断：按量线性，明细是"量 × 每手额度"再到分）；财务可以改，但不能超过 crmAmount。
+   *       成交量变大（IB 少拿了）不是扣回，返回 null（补发不在本批）。</li>
+   * </ul>
+   * 别的类型、没有扣回对象（整笔一条）、没有佣金金额的返回 null。
+   */
+  record Clawback(long ibId, BigDecimal max, BigDecimal suggested, boolean exact) {}
+
+  static Clawback clawbackOf(String type, Long ibId, BigDecimal crmAmount, Long crmVolumeRaw, Long partyVolumeRaw) {
+    if (ibId == null || crmAmount == null || crmAmount.signum() <= 0) return null;
+    if (DEAL_MISSING.equals(type)) return new Clawback(ibId, crmAmount, crmAmount, true);
+    if (!VOLUME_MISMATCH.equals(type)) return null;
+    if (crmVolumeRaw == null || partyVolumeRaw == null || crmVolumeRaw <= 0 || partyVolumeRaw < 0 || partyVolumeRaw >= crmVolumeRaw) return null;
+    BigDecimal s = crmAmount.multiply(BigDecimal.valueOf(crmVolumeRaw - partyVolumeRaw)).divide(BigDecimal.valueOf(crmVolumeRaw), 2, java.math.RoundingMode.DOWN);
+    return s.signum() > 0 ? new Clawback(ibId, crmAmount, s, false) : null;
+  }
 
   /**
    * 一条差异。
@@ -73,12 +98,31 @@ public interface ReconDiffs {
    * @param partyAmount 对方的金额（取到分，R-13-03；对方没有为 null）
    * @param partyAmountRaw 对方金额原文（TopUP 实付原文；没有为 null，最多 64 字）
    * @param detail 给财务看的说明（最多 500 字，超了截短）
+   * @param login MT5 登录号（MT5 对账的差异；别的为 null）
+   * @param crmVolumeRaw crm 成交副本的成交量原值（{@link #VOLUME_MISMATCH}；别的为 null）
+   * @param partyVolumeRaw 整天补拉的成交量原值（同上）
+   * @param ibId <b>扣回对象</b>（#114 审查 🟡3）：{@link #DEAL_MISSING} / {@link #VOLUME_MISMATCH} 按 IB 拆的那几条 = 这个 IB 的 {@code ib_node.id}
+   *     （此时 customerId = 这个 IB 的客户、crmAmount = 它在这笔成交上的佣金合计，关联号 "deal:ib"）；这笔没有佣金明细的整笔一条、别的类型都为 null——
+   *     那时 customerId 是交易员（或对方单据的客户），<b>不能拿来扣回佣金</b>。差异处理页按 ibId 判断能不能从佣金钱包扣回，不按类型、不按关联号里有没有冒号
    */
   record NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
-      BigDecimal partyAmount, String partyAmountRaw, String detail) {}
+      BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw, Long ibId) {
+    /** 不是按 IB 拆的（ibId 空） */
+    public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
+        BigDecimal partyAmount, String partyAmountRaw, String detail, Long login, Long crmVolumeRaw, Long partyVolumeRaw) {
+      this(serverDay, party, type, refNo, customerId, fundTxId, crmAmount, partyAmount, partyAmountRaw, detail, login, crmVolumeRaw, partyVolumeRaw, null);
+    }
+
+    /** 不带登录号、成交量的（TopUP 的差异） */
+    public NewDiff(LocalDate serverDay, String party, String type, String refNo, Long customerId, Long fundTxId, BigDecimal crmAmount,
+        BigDecimal partyAmount, String partyAmountRaw, String detail) {
+      this(serverDay, party, type, refNo, customerId, fundTxId, crmAmount, partyAmount, partyAmountRaw, detail, null, null, null);
+    }
+  }
 
   /**
    * 记一条差异。新的返回 true；同一 {@code (serverDay, party, type, refNo)} 已经有了返回 false（只更新最后发现时间和次数，不算错）。
+   * {@link #UNKNOWN_LOGIN} 另有"没处理完之前同一个登录号只一条"（{@code open_login} 唯一键，B6-2）：别的天再发现也只更新那一条。
    * 参数不合法（日子 / 对账方 / 类型 / 关联号为空，对账方不认识，超长）抛 {@link IllegalArgumentException}、不写。
    */
   boolean record(NewDiff diff);

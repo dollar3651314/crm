@@ -36,26 +36,31 @@ class ReconDiffRepo implements ReconDiffs {
     LocalDateTime now = ClockConfig.utc(clock);
     // 新插：影响 1 行；已有、更新了 last_seen / seen_count：影响 2 行（MySQL 的约定，seen_count 每次都变，所以不会是 0）
     int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
-            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)"
+            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw, ib_id)"
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)"
             + " ON DUPLICATE KEY UPDATE last_seen_at_utc = ?, seen_count = seen_count + 1",
         d.serverDay(), d.party(), d.type(), d.refNo(), d.customerId(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
-        clip(d.detail(), 500), OPEN, now, now, now);
+        clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now);
     return n == 1;
   }
 
   @Override
   public Diff find(long diffId) {
-    var rows = jdbc.query("SELECT id, party, diff_type, ref_no, customer_id, crm_amount, status, claimed_by FROM recon_diff WHERE id=?",
+    var rows = jdbc.query("SELECT id, party, diff_type, ref_no, customer_id, crm_amount, status, claimed_by, ib_id, crm_volume_raw, party_volume_raw"
+        + " FROM recon_diff WHERE id=?",
         (rs, i) -> new Diff(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getBigDecimal(6),
-            rs.getString(7), rs.getObject(8, Long.class)), diffId);
+            rs.getString(7), rs.getObject(8, Long.class), rs.getObject(9, Long.class), rs.getObject(10, Long.class), rs.getObject(11, Long.class)), diffId);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
   @Override
   public boolean beginAdjustment(long diffId, long customerId, long staffId) {
     return jdbc.update("UPDATE recon_diff SET status=?, wait_since_utc=?, reminded_day=NULL"
-        + " WHERE id=? AND customer_id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL",
-        WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, customerId, PROCESSING, staffId) > 0;
+        + " WHERE id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL"
+        // 佣金类只认按 IB 拆的（扣回对象 ib_id，整笔一条为空不能扣）；客户核对在事务外按 ib_id 找 IB 的客户做（ib_id 写入后不变）。别的类型按差异上的客户
+        + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))",
+        WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
+        customerId) > 0;
   }
 
   @Override

@@ -29,8 +29,12 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
   static final int MAX = 1000;
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
-  /** 一笔成交：time 是 UTC；entry 0 IN / 1 OUT / 2 INOUT / 3 OUT_BY；action 0 买 / 1 卖 / 2 余额 */
-  record Deal(long deal, long login, Instant time, int action, int entry, String symbol, long volume, long volumeClosed) {
+  /** 一笔成交：time 是 UTC；entry 0 IN / 1 OUT / 2 INOUT / 3 OUT_BY；action 0 买 / 1 卖 / 2 余额；余额类的金额在 profit、备注在 comment（B6-7） */
+  record Deal(long deal, long login, Instant time, int action, int entry, String symbol, long volume, long volumeClosed, String comment, double profit) {
+    Deal(long deal, long login, Instant time, int action, int entry, String symbol, long volume, long volumeClosed) {
+      this(deal, login, time, action, entry, symbol, volume, volumeClosed, "", 0.0);
+    }
+
     long serverSeconds() {
       return ServerTime.toMt5Seconds(time);
     }
@@ -47,10 +51,10 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
       m.put("Volume", volume);
       m.put("VolumeClosed", volumeClosed);
       m.put("Price", 1.1);
-      m.put("Profit", 0.0);
+      m.put("Profit", profit);
       m.put("Commission", 0.0);
       m.put("Storage", 0.0);
-      m.put("Comment", "");
+      m.put("Comment", comment);
       m.put("Time", serverSeconds());
       m.put("TimeMsc", serverSeconds() * 1000);
       return m;
@@ -60,6 +64,7 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
   private final Clock clock;
   private final List<Deal> deals = new ArrayList<>();
   private int batchCalls;
+  private int failAt;
 
   CommissionCalcMt5Fake(Clock clock) {
     super("", "", Duration.ofSeconds(1), Duration.ofSeconds(1));
@@ -69,6 +74,7 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
   synchronized void reset() {
     deals.clear();
     batchCalls = 0;
+    failAt = 0;
   }
 
   /** MT5 里多了这笔成交（同一笔加两次，回包里就出现两次） */
@@ -78,6 +84,22 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
 
   synchronized int batchCalls() {
     return batchCalls;
+  }
+
+  /** B6-2：MT5 删了这笔（整天补拉拉不到） */
+  synchronized void remove(long deal) {
+    deals.removeIf(d -> d.deal() == deal);
+  }
+
+  /** B6-2：MT5 改了这笔（同一 deal 号换成新的内容，比如成交量） */
+  synchronized void replace(Deal d) {
+    remove(d.deal());
+    deals.add(d);
+  }
+
+  /** B6-2：从现在起第 n 次 {@code deal/get_batch} 回查询失败（只失败那一次；分页中途失败用） */
+  synchronized void failBatchCall(int n) {
+    failAt = batchCalls + n;
   }
 
   @Override
@@ -92,6 +114,10 @@ final class CommissionCalcMt5Fake extends MtGatewayClient {
 
   private synchronized GatewayResult batch(Map<String, ?> params) {
     batchCalls++;
+    if (failAt != 0 && batchCalls == failAt) {
+      failAt = 0;
+      return new GatewayResult("FAILED", "3", null, true, true);
+    }
     Object group = params == null ? null : params.get("group");
     Long from = num(params, "from");
     Long to = num(params, "to");

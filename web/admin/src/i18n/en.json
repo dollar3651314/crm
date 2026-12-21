@@ -294,7 +294,9 @@
     "DIFF_NOT_MINE": "This diff isn't claimed by you (or was released / handled); please refresh",
     "DIFF_NOT_OPEN": "This diff was already claimed by someone else or handled; please refresh",
     "RECON_DIFF_NOT_FOUND": "Reconciliation diff not found",
-    "BAD_DAY": "Invalid date (yyyy-MM-dd)"
+    "BAD_DAY": "Invalid date (yyyy-MM-dd)",
+    "DIFF_NO_IB": "This is a whole-deal row (no commission lines): there is no clawback target and the trader is never debited; close it after review",
+    "DIFF_AMOUNT": "Wrong clawback amount (deleted deal: exactly this IB's commission on the deal; changed volume: at most {{max}})"
   },
   "staff": {
     "noPermission": "You don't have permission to view this page",
@@ -2012,6 +2014,8 @@
     "clawback": "Claw back by adjustment",
     "ackWarn": "Confirm that {{amount}} (deal {{ref}}) was changed in the MT5 back office: an \"MT5 back-office balance\" funding order is recorded, the customer's wallet is not touched, and the diff is marked done.",
     "closeWarn": "Close after review: no money moves; the reason goes into the audit log.",
-    "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn."
+    "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
+    "clawAmountRange": "Clawback must be greater than 0 and at most {{max}} (the commission this IB earned on the deal)",
+    "clawVolumeHint": "Volume changed from {{crm}} to {{party}} (raw): this IB earned {{paid}} on the original volume (full commission, not the difference). Prefilled {{suggested}} pro rata by volume; please check before submitting. It cannot exceed {{paid}}."
   }
 }

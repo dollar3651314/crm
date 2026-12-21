@@ -64,7 +64,10 @@ public enum TemplateKey {
   REBATE_ALERT("REBATE_ALERT", Audience.SECURITY, "提醒：返佣", "Alert: rebate", List.of("level", "what", "detail"), List.of()),
   // 第 6 批 B6-1（说明书 32 的 E-40"日结、对账任务失败 → 提醒邮箱：高级，立即发"；技术方案 7.2、13.9）：夜间任务链某一步失败、01:00 还没做完，
   // 发给"设置 › 提醒邮箱"里"MT5 异常"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V46 种子
-  NIGHTLY_ALERT("NIGHTLY_ALERT", Audience.SECURITY, "提醒：夜间任务链", "Alert: nightly chain", List.of("what", "detail", "day", "step"), List.of());
+  NIGHTLY_ALERT("NIGHTLY_ALERT", Audience.SECURITY, "提醒：夜间任务链", "Alert: nightly chain", List.of("what", "detail", "day", "step"), List.of()),
+  // 第 6 批 B6-2（R-13-04"有差异 → 邮件发到提醒邮箱里『对账差异』这一类"；说明书 32 的 E-17）：对账批次有差异时一封，重跑不重复发。
+  // 发给"设置 › 提醒邮箱"里"对账差异"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V47 种子
+  RECON_DIFF("RECON_DIFF", Audience.SECURITY, "提醒：对账差异", "Alert: reconciliation differences", List.of("day", "party", "match", "diff", "detail"), List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
@@ -105,7 +108,7 @@ public enum TemplateKey {
     return switch (this) {
       case ALERT_TEST -> "ALERT_NEW";
       case ALERT_CHANGED -> "SECURITY_AND_ALERT";
-      case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT -> "ALERT_LIST";
+      case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF -> "ALERT_LIST";
       default -> audience.name();
     };
   }
@@ -162,6 +165,9 @@ public enum TemplateKey {
       Map.entry("amount", List.of("300.00", "300.00")),
       Map.entry("day", List.of("2026-12-08", "2026-12-08")),
       Map.entry("step", List.of("3", "3")),
+      Map.entry("party", List.of("MT5", "MT5")),
+      Map.entry("match", List.of("120", "120")),
+      Map.entry("diff", List.of("2", "2")),
       Map.entry("chain", List.of("TRC20", "TRC20")),
       Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")));
 
