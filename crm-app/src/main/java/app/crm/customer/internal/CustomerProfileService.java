@@ -47,7 +47,7 @@ public class CustomerProfileService {
   }
 
   private void checkScope(AdminContext ctx, long customerId) {
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(customerId);
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND c.id = ?", Integer.class, args.toArray());
@@ -119,7 +119,7 @@ public class CustomerProfileService {
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
     List<Object> args = new ArrayList<>();
-    DataScope.Clause scope = ctx.dataScope().clause("c.sales_id", ctx.staffId(), null);
+    DataScope.Clause scope = ctx.scope("c.sales_id");
     where.append(" AND ").append(scope.sql());
     args.addAll(scope.args());
     if (q != null && !q.isBlank()) {

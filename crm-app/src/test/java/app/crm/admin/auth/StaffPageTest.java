@@ -281,7 +281,8 @@ class StaffPageTest extends AdminTestSupport {
         .andExpect(jsonPath("$.code").value("TEAM_REQUIRED"));
     nothingHappened.run();
     List<String> hRoles = body(getAs("/api/admin/staff/roles", OFFICE_IP, hC)).findValuesAsString("code");
-    assertThat(hRoles).contains("fn", "cs").doesNotContain("sa", "sl", "slm");
+    // 第 5 批团队（V43）上线后销售类角色可选（带 needsTeam，新建要带团队，见 TeamScopeTest）；"超管"仍只有超管看得到
+    assertThat(hRoles).contains("fn", "cs", "sl", "slm").doesNotContain("sa");
     assertThat(body(getAs("/api/admin/staff/roles", OFFICE_IP, saC)).findValuesAsString("code")).contains("sa");
   }
 

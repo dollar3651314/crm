@@ -19,7 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 class StaffController {
   record ReasonReq(String reason, Boolean confirm) {}
 
-  record CreateReq(String email, String name, Long roleId, String reason, Boolean confirm) {}
+  record CreateReq(String email, String name, Long roleId, String reason, Boolean confirm, Long teamId) {}
+
+  record TeamReq(Long teamId, String reason, Boolean confirm) {}
+
+  record NewTeamReq(String name, String reason, Boolean confirm) {}
 
   record RoleChangeReq(Long roleId, String reason, Boolean confirm) {}
 
@@ -30,8 +34,10 @@ class StaffController {
   private final StaffService staff;
   private final Reset2faService reset;
   private final RoleService roles;
+  private final TeamService teams;
 
-  StaffController(StaffService staff, Reset2faService reset, RoleService roles) {
+  StaffController(StaffService staff, Reset2faService reset, RoleService roles, TeamService teams) {
+    this.teams = teams;
     this.staff = staff;
     this.reset = reset;
     this.roles = roles;
@@ -59,8 +65,31 @@ class StaffController {
   @RequiresPermission(Perms.XT_01)
   @PostMapping("/api/admin/staff")
   Map<String, Object> create(@RequestBody CreateReq r, HttpServletRequest req) {
-    long id = staff.create(AdminContext.of(req), r.email(), r.name(), r.roleId() == null ? 0 : r.roleId(), r.reason(), Boolean.TRUE.equals(r.confirm()));
+    long id = staff.create(AdminContext.of(req), r.email(), r.name(), r.roleId() == null ? 0 : r.roleId(), r.teamId(), r.reason(), Boolean.TRUE.equals(r.confirm()));
     return Map.of("id", id);
+  }
+
+  /** 设 / 换员工的团队（第 5 批我方先给第 7 项，V43；XT-01 ★） */
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/staff/{id}/team")
+  Map<String, Object> setTeam(@PathVariable long id, @RequestBody TeamReq r, HttpServletRequest req) {
+    staff.setTeam(AdminContext.of(req), id, r.teamId(), r.reason(), Boolean.TRUE.equals(r.confirm()));
+    return Map.of("ok", true);
+  }
+
+  @NoDataScope("团队列表是员工的组织结构，按 XT-01 权限点隔离，不是客户数据")
+  @RequiresPermission(Perms.XT_01)
+  @GetMapping("/api/admin/teams")
+  app.crm.common.web.Paging.Page<Map<String, Object>> teams(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    // 团队是后台维护的小目录（几十个以内），一页给全（同客户标签目录）
+    var all = teams.list();
+    return new app.crm.common.web.Paging.Page<>(all, all.size(), all.size(), null, Map.of());
+  }
+
+  @RequiresPermission(Perms.XT_01)
+  @PostMapping("/api/admin/teams")
+  Map<String, Object> createTeam(@RequestBody NewTeamReq r, HttpServletRequest req) {
+    return Map.of("id", teams.create(AdminContext.of(req), r.name(), r.reason(), Boolean.TRUE.equals(r.confirm())));
   }
 
   @RequiresPermission(Perms.XT_01)

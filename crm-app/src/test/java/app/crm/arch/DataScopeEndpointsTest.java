@@ -102,7 +102,7 @@ class DataScopeEndpointsTest {
     List<String> lists = new ArrayList<>();
     for (Endpoint e : PagingEndpointsTest.endpoints(classes)) if (isAdminList(e, PagingEndpointsTest.EXEMPT, notList, WRAPPED.keySet())) lists.add(e.path());
     assertThat(lists).as("扫到的后台列表接口（包名没写错、老列表、用 Map 包着的列表也算进来）")
-        .containsExactlyInAnyOrder("/api/admin/audit", "/api/admin/notices", "/api/admin/staff", "/api/admin/roles", "/api/admin/approvals", "/api/admin/home/todos",
+        .containsExactlyInAnyOrder("/api/admin/audit", "/api/admin/notices", "/api/admin/staff", "/api/admin/teams", "/api/admin/roles", "/api/admin/approvals", "/api/admin/home/todos",
             // B2-2～B2-8（外包第 2 版）：客户、IB 推广与归属、MT5 账号类型 / 同步 / 开户 / 改杠杆的后台列表，共 14 个（第 2 轮：去掉推广码列表、加账号类型）
             "/api/admin/customers", "/api/admin/customers/tags",
             "/api/admin/ib/accounts", "/api/admin/ib/default-parent",
