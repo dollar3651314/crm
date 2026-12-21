@@ -18,7 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 第 5 批 B5-9 业绩（AC-12-02 主路径；说明书 R-12-09～R-12-12；技术方案 7.7）。
+ * 第 5 批 B5-9 业绩（AC-12-02 主路径、AC-12-64 换团队；说明书 R-12-09～R-12-12；技术方案 7.7）。
  * 用 2027-03-03（冬令时，服务器 = UTC+2）这一天，和别的用例的数据错开；客户的转移走后台接口，事件直接调 {@link PerfEvents}
  * （入金、出金、算佣、开户各自写事件的那一处另有用例核对）。
  */
@@ -155,6 +155,55 @@ class PerfBoardTest extends AdminTestSupport {
     assertThat(rowOf(board(m1c, DAY), zhang.id()).get("lots").asString()).isEqualTo("1.50");
     assertThat(jdbc.queryForObject("SELECT computed_at FROM perf_daily WHERE sales_id = ? AND server_day = ?", LocalDateTime.class, li.id(), DAY))
         .as("没受影响的行不重算").isEqualTo(liComputed);
+  }
+
+  @Test
+  @DisplayName("AC-12-64 换团队：张三 14:00:00 从 M1 团队调到 M2 团队；Rina 10:00 入金 100.00、16:00 入金 50.00 → perf_daily 张三两行 (M1 团队 100.00)、(M2 团队 50.00)；"
+      + "M1 看板 100.00、M2 看板 50.00（按事件当时的团队，不按当前成员）、张三自己 150.00；今天截至此刻同样")
+  void AC_12_64_换团队() throws Exception {
+    // 日期早于 AC-12-02 的 03-03：perf_daily 的"上次生成时刻"取全表最大值，测试时钟往回拨会让另一条用例的迟到事件看着像已经算过（生产时钟不回拨）
+    String day = "2027-02-24";
+    clock.set(Instant.parse("2027-02-24T06:00:00Z"));
+    Staff saStaff = staff("sa", "换团队超管");
+    Cookie sa = login(saStaff, OFFICE_IP);
+    long t1 = team(sa, "换团队一组" + System.nanoTime());
+    long t2 = team(sa, "换团队二组" + System.nanoTime());
+    Staff m1 = staff("slm", "主管M1");
+    Staff m2 = staff("slm", "主管M2");
+    Staff zhang = staff("sl", "张三");
+    setTeam(sa, m1.id(), t1);
+    setTeam(sa, m2.id(), t2);
+    setTeam(sa, zhang.id(), t1);
+    long rina = customer(zhang.id());
+
+    perf.record(PerfEvents.DEPOSIT, "PB64-A-" + rina, rina, Instant.parse("2027-02-24T08:00:00Z"), new BigDecimal("100.00"));
+    // 服务器 14:00:00 = UTC 12:00:00：超管把张三调到 M2 团队
+    clock.set(Instant.parse("2027-02-24T12:00:00Z"));
+    sa = login(saStaff, OFFICE_IP);
+    setTeam(sa, zhang.id(), t2);
+    clock.set(Instant.parse("2027-02-24T14:00:00Z"));
+    perf.record(PerfEvents.DEPOSIT, "PB64-B-" + rina, rina, Instant.parse("2027-02-24T14:00:00Z"), new BigDecimal("50.00"));
+
+    // 今天截至此刻（直接查事件）
+    assertThat(rowOf(board(login(m1, OFFICE_IP), null), zhang.id()).get("netDeposit").asString()).as("M1 今天：调走之前的 100.00").isEqualTo("100.00");
+    assertThat(rowOf(board(login(m2, OFFICE_IP), null), zhang.id()).get("netDeposit").asString()).as("M2 今天：调来之后的 50.00").isEqualTo("50.00");
+
+    // 次日服务器 01:05 生成
+    clock.set(Instant.parse("2027-02-24T23:05:00Z"));
+    daily.runDue();
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT team_id, deposit FROM perf_daily WHERE sales_id = ? AND server_day = ? ORDER BY deposit DESC", zhang.id(), day);
+    assertThat(rows).extracting(m -> ((Number) m.get("team_id")).longValue() + ":" + m.get("deposit")).containsExactly(t1 + ":100.00", t2 + ":50.00");
+
+    JsonNode b1 = board(login(m1, OFFICE_IP), day);
+    assertThat(rowOf(b1, zhang.id()).get("netDeposit").asString()).isEqualTo("100.00");
+    assertThat(rowOf(b1, zhang.id()).get("teams")).hasSize(1);
+    assertThat(b1.get("totals").get("netDeposit").asString()).isEqualTo("100.00");
+    JsonNode b2 = board(login(m2, OFFICE_IP), day);
+    assertThat(rowOf(b2, zhang.id()).get("netDeposit").asString()).isEqualTo("50.00");
+    assertThat(b2.get("totals").get("netDeposit").asString()).isEqualTo("50.00");
+    JsonNode own = board(login(zhang, OFFICE_IP), day);
+    assertThat(rowOf(own, zhang.id()).get("netDeposit").asString()).as("张三自己看两段相加").isEqualTo("150.00");
+    assertThat(rowOf(own, zhang.id()).get("teams")).hasSize(2);
   }
 
   @Test

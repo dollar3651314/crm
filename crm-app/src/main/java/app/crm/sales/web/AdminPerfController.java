@@ -1,6 +1,7 @@
 package app.crm.sales.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.DataScoped;
 import app.crm.admin.api.RequiresPermission;
 import app.crm.sales.internal.PerfBoardService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,6 +22,7 @@ public class AdminPerfController {
   /** 某个服务器日的业绩（不传 = 今天截至此刻）：合计 + 每人一行 */
   @GetMapping("/api/admin/perf/board")
   @RequiresPermission("XS-01")
+  @DataScoped
   public Map<String, Object> board(@RequestParam(required = false) String day, HttpServletRequest req) {
     return board.board(AdminContext.of(req), day);
   }
