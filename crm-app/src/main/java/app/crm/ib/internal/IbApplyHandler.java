@@ -37,7 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p><b>锁</b>（审批中心锁审批单之前，{@link #lockSubject}；只用加锁读，LockOrder 规则 10）：
  * 客户行（{@link Customers#lockAndRead}，客户 id 取审批单 payload）→ IB 申请单（「IB 申请单」层，先拿到最新的拟定上级 / 方案 / 额度，才知道锁哪棵树）
- * → 契约 H {@link ReviewScopeOps#probe}（所选上级的顶级 IB 行 → 往上每一级 → 在审登记）→ 「版本」层（方案行 → 方案生效版本 → 上级的方案绑定段，{@link NewIbQuota#lock}）。
+ * → 契约 H {@link ReviewScopeOps#probe}（所选上级的顶级 IB 行 → 往上每一级 → 在审登记）→ 「版本」层（方案行 → 方案生效版本 → 上级的方案绑定段，{@link NewIbQuota#lock}）
+ * → 「账号」层（客户的账号 → 当前归属段，{@link IbApplyRepo#lockAccounts}；读最新提交的，#99 审查 🔴）。
  * {@link #onApproved} 只用锁住时读到的这一份（{@link Subject}），不再普通读这些表（规则 8）。
  *
  * <p><b>通过</b>（同一事务、同一生效时刻 e = {@link EffectiveTime#forReview()}，R-07-11）：IB 节点（上级、层级、状态正常、推广码、当前方案冗余列）、
@@ -81,7 +82,8 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   }
 
   /** 锁住时读到的 */
-  record Subject(App app, Customers.Locked customer, Optional<Conflict> conflict, Map<Long, Long> parents, NewIbQuota.Locked quota) {}
+  record Subject(App app, Customers.Locked customer, Optional<Conflict> conflict, Map<Long, Long> parents, NewIbQuota.Locked quota,
+      List<IbApplyRepo.Owned> accounts) {}
 
   @Override
   public Object lockSubject(Approval a) {
@@ -97,7 +99,9 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     }
     Map<Long, Long> parents = trees.lockedParents();
     NewIbQuota.Locked q = quota.lock(app.planId(), app.parentIbId());
-    return new Subject(app, c, conflict, parents, q);
+    // 「账号」层：客户的账号和当前归属段，加锁读最新的（#99 审查 🔴：普通读会用审批中心定下的旧快照选"跟着客户的账号"）
+    List<IbApplyRepo.Owned> accounts = repo.lockAccounts(app.customerId());
+    return new Subject(app, c, conflict, parents, q, accounts);
   }
 
   static long customerOf(Approval a) {
@@ -154,9 +158,10 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     Long oldDefault = repo.nodeOfCustomer(s.customer().customer().parentIbId());
     List<Long> moved = new ArrayList<>();
     if (!Objects.equals(parent, oldDefault)) {
-      for (Long login : repo.followingAccounts(app.customerId(), oldDefault)) {
-        attrs.reassignAt(login, parent, a.no(), e);
-        moved.add(login);
+      for (IbApplyRepo.Owned acc : s.accounts()) {
+        if (!Objects.equals(acc.ibId(), oldDefault)) continue;
+        attrs.reassignAt(acc.login(), parent, a.no(), e);
+        moved.add(acc.login());
       }
       customers.setParentIb(app.customerId(), parentCustomer, e.crmAtUtc());
     }

@@ -314,4 +314,50 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
     }
     System.out.println("B5-6 只能一个 ⑥：改额度先放进去 " + quotaFirst + " 轮");
   }
+
+  @Autowired app.crm.customer.internal.IbPromoService promo;
+  @Autowired app.crm.mtsync.api.MtSync mtSync;
+
+  @Test
+  @DisplayName("只能一个 ⑦（#99 审查 🔴，\"RR 快照早于加锁\"第 5 次）：Rina 的账号 L 跟着默认上级 C；IB 申请（上级改成 B）\"通过\"和\"L 单独挂到 D\"的归属变更通过同时，"
+      + "闸门锁住 Rina 的客户行放开（6 轮，两种先后）：两张都通过，L 最后归 D（单独挂靠的不跟着搬，AC-07-53）。"
+      + "改前通过时用普通读选\"跟着客户的账号\"，读的是审批中心先普通读审批单时定的快照：归属变更先提交的那几轮 L 被搬回 B")
+  void ownerChangeVsApprove() throws Exception {
+    for (int round = 0; round < 6; round++) {
+      World w = new World().standard();
+      Reviewer zs = staff("销售张三");
+      Reviewer o1 = staff("运营 O1", "SP-08");
+      Reviewer o3 = staff("运营 O3", "IB-03");
+      long rina = rina(w, zs.staffId());
+      long login = 7_000_000_000L + next() % 1_000_000_000L;
+      mtSync.upsertLocalAccount(login, rina, null, w.group, 100, null);
+      jdbc.update("INSERT INTO account_attr_log (login, ib_id, effective_from_mt5_utc, effective_to_mt5_utc, source, created_at) VALUES (?, ?, NULL, NULL, 'TEST', ?)",
+          login, w.c, LocalDateTime.of(2026, 1, 1, 0, 0));
+      SubmitReq toB = new SubmitReq(rina, customerNo(customerOf(w.b)), null,
+          List.of(new RowReq(w.group, w.symbolGroup, "", List.of("1.00", "8.00", "1.00"))), "并发", UUID.randomUUID().toString());
+      String no = (String) apply.submit(sales(zs), toB).get("no");
+      claim(o1, no);
+      long applyId = approvalId(no);
+      promo.assignOwner(ctx(w.o1), login, w.d, "单独挂靠");
+      long ownId = jdbc.queryForObject("SELECT id FROM approval WHERE type = 'MT_OWN' AND ref_id = (SELECT CAST(MAX(id) AS CHAR) FROM ib_owner_request WHERE login = ?)",
+          Long.class, login);
+      tx(() -> center.claim(o3, ownId));
+      List<Callable<Object>> jobs = new ArrayList<>();
+      jobs.add(() -> tx(() -> {
+        center.approve(o3, ownId);
+        return "owner";
+      }));
+      jobs.add(() -> tx(() -> {
+        center.approve(o1, applyId);
+        return "approved";
+      }));
+      if (round % 2 == 1) java.util.Collections.reverse(jobs);
+      Gate gate = new Gate("SELECT id FROM customer WHERE id = ? FOR UPDATE", rina);
+      int ok = race(gate, jobs, Set.of(), true);
+      assertThat(ok).as("第 %d 轮两张都通过", round + 1).isEqualTo(2);
+      assertThat(jdbc.queryForList("SELECT ib_id FROM account_attr_log WHERE login = ? AND effective_to_mt5_utc IS NULL", Long.class, login))
+          .as("第 %d 轮：L 单独挂到了 D，不跟着搬到 B", round + 1).containsExactly(w.d);
+      assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE id = ?", Long.class, rina)).isEqualTo(customerOf(w.b));
+    }
+  }
 }

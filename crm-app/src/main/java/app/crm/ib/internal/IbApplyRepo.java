@@ -157,7 +157,29 @@ public class IbApplyRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
-  /** 客户的账号里跟着客户的（当前归属 = 默认上级 defaultNode；默认上级为空时 = 当前没有上级的） */
+  /** 一个账号和它当前归属段的 IB（没有段为 null） */
+  public record Owned(long login, Long ibId) {}
+
+  /**
+   * 「账号」层加锁读（IB 申请通过的 lockSubject 里、锁过客户行之后调）：这位客户的全部账号（FOR SHARE，按 customer_id 索引锁住这一段，
+   * 别人这时给他新开账号要等）→ 这些账号当前的归属段（FOR UPDATE）。读的是最新提交的，不是审批中心先普通读审批单时定下的快照：
+   * 以前用 {@link #followingAccounts} 普通读选"跟着客户走的账号"，等客户行锁期间别人刚通过的"账号归属变更"看不到，会把单独挂走的账号又搬回来
+   * （#99 审查 🔴，问题索引"RR 快照早于加锁"第 5 次）。
+   */
+  public List<Owned> lockAccounts(long customerId) {
+    List<Long> logins = jdbc.queryForList("SELECT a.login FROM mt_account a WHERE a.customer_id = ? ORDER BY a.login FOR SHARE OF a", Long.class, customerId);
+    if (logins.isEmpty()) return List.of();
+    java.util.Map<Long, Long> cur = new java.util.HashMap<>();
+    jdbc.query("SELECT o.login, o.ib_id FROM account_attr_log o WHERE o.login IN (" + String.join(", ", java.util.Collections.nCopies(logins.size(), "?"))
+        + ") AND o.effective_to_mt5_utc IS NULL ORDER BY o.id FOR UPDATE OF o", rs -> {
+          cur.put(rs.getLong(1), rs.getObject(2, Long.class));
+        }, logins.toArray());
+    List<Owned> out = new ArrayList<>();
+    for (Long l : logins) out.add(new Owned(l, cur.get(l)));
+    return out;
+  }
+
+  /** 客户的账号里跟着客户的（当前归属 = 默认上级 defaultNode；默认上级为空时 = 当前没有上级的）。普通读，只给页面预览用；审批通过用 {@link #lockAccounts} */
   public List<Long> followingAccounts(long customerId, Long defaultNode) {
     return jdbc.queryForList("SELECT a.login FROM mt_account a WHERE a.customer_id = ? AND (SELECT o.ib_id FROM account_attr_log o WHERE o.login = a.login"
         + " AND o.effective_to_mt5_utc IS NULL ORDER BY o.id DESC LIMIT 1) <=> ? ORDER BY a.login", Long.class, customerId, defaultNode);

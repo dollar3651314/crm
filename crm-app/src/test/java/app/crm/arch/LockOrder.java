@@ -72,6 +72,12 @@ import javax.tools.ToolProvider;
  *   <li>{@link #R_STALE}</li>
  *   <li>{@link #R_COMPILE}</li>
  * </ol>
+ * 另有规则 13 {@link #R_CTE_FIRST}、规则 14 {@link #R_READ_WRITE}，也进 {@link Result#problems}。
+ * <p><b>规则 14 查什么、查不到什么</b>（#99 审查 🔴，"RR 快照早于加锁"第 5 次）：只看<b>审批处理器</b>（{@link Registry#subjectLockers} 所在接口的任一方法）
+ * 及它调到的方法里的 UPDATE / DELETE / REPLACE——本事务之前普通读过这张表、却没锁过它（没加锁读过、所在层也没锁过）就报；WHERE 里比较 status 的 UPDATE 算带条件、不报，
+ * 而且之后本事务再写这张表也不报（改到了就是锁住了）。INSERT 不管（新行不是从快照里选的）。按表比、不按行比：同一张表别的行加锁读过、选行却用普通读的（#99 修的
+ * "加锁读了账号却拿普通读选账号"那种半错）查不到，靠 IbApplyConcurrencyDbTest ⑦ 这类并发闸门测；处理器方法自己带 @Transactional、调用方只 requireTx 的路径
+ * 检查看不到外层事务，不查（从带事务的入口走到的同一段代码照查）；审批处理器之外的服务全局开过一次有 80 处左右命中，没开。
  *
  * <p><b>加锁前后的普通读</b>（规则 8～11；外包 B4-1 第 2 轮契约 C-4 偶发 409、B4-3 第 1 轮调账处理器，同类第 2 次，C165 ③ 改机器检查）：
  * MySQL 默认可重复读，事务里<b>第一次普通读</b>（不带 FOR UPDATE / SHARE 的 SELECT，读到了表）就定下快照，之后的普通读都读这个快照，
@@ -154,6 +160,9 @@ final class LockOrder {
       + "里面那部分（OF 没点名的表）是一致性读，语句一开始（还没等到锁）就把快照定下了，等锁期间别人提交的行之后的普通读都看不到（问题索引\"RR 快照早于加锁\"第 4 次，C165 ③ 升机器检查）。"
       + "快照还没定的时候（事务里还没有过普通读），加锁读只能单表、按主键或唯一键锁一行 / 一组行，不带 WITH、子查询、JOIN；要用 CTE 找行的，先在它前面按主键锁住要排队的那一行"
       + "（如 IbTrees.lockTop），再做别的读。没有豁免名单";
+  static final String R_READ_WRITE = "规则 14（不用快照选要改的行）：事务里普通读读的是快照（可能早于本事务的加锁，例如审批中心先普通读了审批单），"
+      + "用它选出要改的行、算出要写的值，再写同一张表，等锁期间别人提交的改动会被覆盖或漏掉（#99 审查 🔴，问题索引\"RR 快照早于加锁\"第 5 次）。"
+      + "改法：要改的行先用加锁读（FOR UPDATE / SHARE）读出来再改；或者写成带条件的 UPDATE（WHERE 当前值 = 读到的值），改不到的另行处理。没有豁免名单";
   static final String R_COMPILE = "规则 7（解析完整）：被检代码要能完整编译解析（类路径不全时检查会漏，宁可报错）";
   static final String R_SNAPSHOT = "规则 8（加锁后不用普通读）：MySQL 可重复读下，事务里第一次普通读就定下快照；快照定下之后才加锁的表，再用普通读读它，"
       + "读到的是快照里的旧行（不是刚锁住的最新行；契约 C-4 偶发 409 的原因）。改法：要用的字段从加锁读（FOR UPDATE）返回的那一行拿、往下传；"
@@ -204,6 +213,10 @@ final class LockOrder {
       // 改 chain_quota_version.plan_id 时外键还会对 rebate_plan 加共享锁——复核先锁版本表再碰方案行就和发起路径互等死锁（RebateReviewLockDbTest ①）。
       // 外键检查、触发器这类隐式加锁本检查看不到，层内先后也不判（判定不变，靠审查和上面那个真并发用例）
       new Level("版本", Set.of("rebate_plan", "plan_version", "plan_rule", "chain_quota_version", "chain_quota_member", "chain_quota", "ib_plan_binding")),
+      // #99 审查 🔴 登记（技术方案 6.6 第 31 行"最后锁账号"）：交易账号和当前归属段。IB 申请通过 / 换上级要按最新的归属选"跟着客户走的账号"再搬，
+      // 选和搬之前先锁：mt_account（这位客户的账号，FOR SHARE，挡住同时新开账号）→ account_attr_log（这些账号当前的段，FOR UPDATE）。
+      // 排在 IB 节点、版本之后：锁账号的事务都先锁了客户行和 IB 结构；账号归属变更（MT_OWN）只锁客户行、不锁这两张表（靠客户行排队）
+      new Level("账号", Set.of("mt_account", "account_attr_log")),
       // 第 5 批 B5-2 登记（Q1 A 的"版本 → 日闸"）：算佣写明细的事务对成交所在服务器日的 day_gate 行 FOR SHARE（技术方案 6.5、7.1 第 4 步），
       // 日结关闸（B5-3）改这一行。算佣只普通读版本表、不锁，所以日闸排在版本之后不会反向
       new Level("日闸", Set.of("day_gate")),
@@ -357,7 +370,9 @@ final class LockOrder {
     /** 不是参数的 lambda：按出现的位置执行一次 */
     INLINE,
     /** 普通读（不加锁的 SELECT，读到的表在 tables） */
-    READ
+    READ,
+    /** 改已有行的写（UPDATE / DELETE / REPLACE，写的表在 tables，规则 14） */
+    WRITE
   }
 
   /**
@@ -644,6 +659,42 @@ final class LockOrder {
     if (!w.isEmpty() && w.get(0).equals("WITH")) return true;
     if (w.contains("JOIN")) return true;
     return w.stream().filter("SELECT"::equals).count() > 1;
+  }
+
+  /**
+   * 改已有行的写语句写的表（小写、去库名）：UPDATE t / DELETE FROM t / REPLACE INTO t；别的（含 INSERT）返回 null（规则 14 只管"选出要改的行"，
+   * 新插的行不是从快照里选的）
+   */
+  static String writtenTable(String sql) {
+    List<String> w = words(sql);
+    if (w.isEmpty()) return null;
+    int i;
+    switch (w.get(0)) {
+      case "UPDATE" -> i = 1;
+      case "REPLACE" -> {
+        if (w.size() < 2 || !w.get(1).equals("INTO")) return null;
+        i = 2;
+      }
+      case "DELETE" -> {
+        if (w.size() < 2 || !w.get(1).equals("FROM")) return null;
+        i = 2;
+      }
+      default -> {
+        return null;
+      }
+    }
+    if (i >= w.size()) return null;
+    // 只认紧跟着的表名：拿原文里的那个词（words 已转大写），库名点号前的去掉
+    String t = w.get(i);
+    if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    return t.toLowerCase(Locale.ROOT);
+  }
+
+  /** 带状态条件的 UPDATE / DELETE：WHERE 里比较了 status 列（{@code status = ?}、{@code status='PENDING'}）——改不到说明状态已变，调用方按 0 行处理（规则 14 的另一种改法） */
+  static boolean conditional(String sql) {
+    String u = sql.toUpperCase(Locale.ROOT);
+    int w = u.lastIndexOf(" WHERE ");
+    return w >= 0 && java.util.regex.Pattern.compile("(^|[^A-Z_])([A-Z_]+\\.)?STATUS\\s*(=|IN\\b)").matcher(u.substring(w)).find();
   }
 
   /** 是不是查询：第一个词是 SELECT，或者 WITH 开头、里面有 SELECT */
@@ -1066,6 +1117,17 @@ final class LockOrder {
       String text = eval((ExpressionTree) node);
       if (text == null) return;
       if (!isLock(text)) {
+        // 写（规则 14）：只认方法里的
+        String written = writtenTable(text);
+        if (written != null) {
+          MInfo m = method();
+          if (m == NONE || m == null) return;
+          Event ev = new Event(Kind.WRITE, end(node), where(node));
+          ev.sql = squash(text);
+          ev.tables = Set.of(written);
+          m.events.add(ev);
+          return;
+        }
         // 普通读：只认方法里的（字段里的常量在用到的地方认）
         Set<String> tables = isSelect(text) ? readTables(text) : Set.of();
         MInfo m = method();
@@ -1185,6 +1247,13 @@ final class LockOrder {
     int exempt;
     /** 在 lockSubject 实现里（非空：哪个实现，规则 10） */
     String subject;
+    /** 在审批处理器（lockSubject 所在的接口）任一方法的实现里（非空：哪个方法，规则 14） */
+    String handler;
+    /**
+     * 当前事务是从审批处理器里才开的（规则 14 不看）：处理器方法自己带 @Transactional、调用方（如 ApprovalCenter#approve，只 requireTx）不带，
+     * 检查看不到外层事务、也看不到 lockSubject 锁过的行，报出来全是假的；真实路径从带事务的入口（ApprovalAdminService 等）走，照查
+     */
+    boolean txInHandler;
 
     Walker(Map<ExecutableElement, MInfo> methods, Map<String, List<MInfo>> byName, Elements elements, Types types, Map<Event, Site> sites, Registry reg,
         List<String> problems, Set<VariableElement> usedParams, Map<VariableElement, Object> localFns) {
@@ -1295,6 +1364,57 @@ final class LockOrder {
       return new State(base.level(), base.where(), base.held(), snap, base.locked(), plus(base.read(), tagged(e.tables), reader + SEP + e.where));
     }
 
+    /**
+     * 规则 14：事务里普通读过表 t（快照里的旧数据），之后又写 t，本事务从没锁过 t——用旧快照选出要改的行、决定改成什么
+     * （#99 审查 🔴：IB 申请通过普通读选"跟着客户的账号"再改归属段）。只报一次（按 读的方法 → 写的地方）。
+     */
+    State write(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
+      if (!inTx || s == null) return s;
+      if (conditional(e.sql)) {
+        // 带状态条件的 UPDATE：改到了 = 行是最新的、而且本事务已经 X 锁住它，之后再写这张表不报（照 FundTxServiceImpl#transitionLocked）。
+        // 记成 "!表"：只给规则 14 用，规则 8、9 按表名找不到它（写过的行再普通读读到的是自己写的，不算快照旧行）
+        Set<String> marks = new java.util.TreeSet<>();
+        for (String t : e.tables) marks.add(COND + t);
+        return new State(s.level(), s.where(), s.held(), s.snap(), plus(s.locked(), tagged(marks), method(stack) + SEP + e.where), s.read());
+      }
+      if (exempt > 0 || handler == null || txInHandler) return s;
+      for (String t : e.tables) {
+        String readAt = find(s.read(), t);
+        if (readAt == null) continue;
+        if (find(s.locked(), t) != null || find(s.locked(), COND + t) != null || heldTable(s, t)) continue;
+        String key = "规则14|" + method(readAt) + "|" + e.where;
+        if (!reported.add(key)) continue;
+        problems.add(R_READ_WRITE + "：入口 " + entry.key + "（" + entry.where + "）里在 " + at(readAt) + "（" + method(readAt) + "）普通读 " + t + "，之后在 "
+            + e.where + "（" + chain(stack) + "）写 " + t + "，本事务没锁过 " + t + "：" + e.sql);
+      }
+      return s;
+    }
+
+    /** 本事务带状态条件改过的表在 locked 里的前缀（规则 14） */
+    static final String COND = "!";
+
+    static String method(Deque<MInfo> stack) {
+      return stack.isEmpty() ? "?" : stack.peek().key;
+    }
+
+    /** 声明在审批处理器接口（{@link Registry#subjectLockers} 所在的类）上的方法 */
+    boolean handlerMethod(String declared) {
+      int i = declared.indexOf('#');
+      if (i < 0) return false;
+      String cls = declared.substring(0, i + 1);
+      for (String k : reg.subjectLockers()) if (k.startsWith(cls)) return true;
+      return false;
+    }
+
+    /** 这张表所在的某一层在本事务里锁过（快照定下之前锁的不进 locked，看 held） */
+    boolean heldTable(State s, String t) {
+      for (String h : s.held()) {
+        int level = Integer.parseInt(h.substring(0, h.indexOf('@')));
+        if (level >= 0 && reg.order().get(level).tables().contains(t)) return true;
+      }
+      return false;
+    }
+
     /** 表名带上当前的分派选择（{@code 表@接口=实现,…}）：另一个实现里锁的 / 读的不算（审批中心对每个处理器各走一遍，互不相干） */
     Set<String> tagged(Set<String> tables) {
       String c = String.join(",", new java.util.TreeSet<>(ctx));
@@ -1334,7 +1454,7 @@ final class LockOrder {
     /** 走一个方法 / lambda 体 / 循环体：in 是进来时锁到的最高层，inTx 是不是在事务里，env 是函数式参数的值 */
     State walk(MInfo m, State in, boolean inTx, Map<VariableElement, List<Bound>> env, Deque<MInfo> stack, MInfo entry) {
       if (stack.contains(m)) return in;
-      String mk = id(m) + "@" + (in == null ? "-" : in.key()) + "@" + String.join(",", ctx) + "@" + inTx + "@" + sig(env) + "@" + exempt + "@" + subject;
+      String mk = id(m) + "@" + (in == null ? "-" : in.key()) + "@" + String.join(",", ctx) + "@" + inTx + "@" + sig(env) + "@" + exempt + "@" + subject + "@" + handler + "@" + txInHandler;
       if (memo.containsKey(mk)) return memo.get(mk);
       stack.push(m);
       State s = in;
@@ -1353,6 +1473,7 @@ final class LockOrder {
           }
           case INLINE -> s = expand(new Bound(e.body, env), s, inTx, stack, entry);
           case READ -> s = read(e, s, inTx, stack, entry);
+          case WRITE -> s = write(e, s, inTx, stack, entry);
         }
       }
       stack.pop();
@@ -1444,13 +1565,19 @@ final class LockOrder {
     State enter(MInfo t, State s, boolean inTx, Map<VariableElement, List<Bound>> tenv, Deque<MInfo> stack, MInfo entry) {
       boolean newTx = !inTx && t.tx;
       boolean tx = inTx || t.tx;
-      State r = walk(t, newTx ? null : s, tx, tenv, stack, entry);
-      for (Map.Entry<VariableElement, List<Bound>> be : tenv.entrySet()) {
-        if (usedParams.contains(be.getKey())) continue;
-        State at = r;
-        for (Bound b : be.getValue()) r = max(r, expand(b, at, tx, stack, entry));
+      boolean outerTxInHandler = txInHandler;
+      if (newTx) txInHandler = handler != null;
+      try {
+        State r = walk(t, newTx ? null : s, tx, tenv, stack, entry);
+        for (Map.Entry<VariableElement, List<Bound>> be : tenv.entrySet()) {
+          if (usedParams.contains(be.getKey())) continue;
+          State at = r;
+          for (Bound b : be.getValue()) r = max(r, expand(b, at, tx, stack, entry));
+        }
+        return newTx ? s : r;
+      } finally {
+        txInHandler = outerTxInHandler;
       }
-      return newTx ? s : r;
     }
 
     State expand(Bound b, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
@@ -1520,12 +1647,15 @@ final class LockOrder {
         }
         String outer = subject;
         if (subject == null && reg.subjectLockers().contains(declared)) subject = t.key;
+        String outerHandler = handler;
+        if (handler == null && handlerMethod(declared)) handler = t.key;
         try {
           best = max(best, enter(t, s, inTx, tenv, stack, entry));
         } finally {
           if (choice != null) ctx.remove(ctx.size() - 1);
           if (ok != null) exempt--;
           subject = outer;
+          handler = outerHandler;
         }
       }
       if (ts.isEmpty() && e.txTemplate) {

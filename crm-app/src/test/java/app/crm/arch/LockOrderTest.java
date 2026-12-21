@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 import javax.tools.JavaFileObject;
@@ -552,5 +553,72 @@ class LockOrderTest {
     assertThat(LockOrder.consistentPart("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE s.id = ? FOR UPDATE OF s")).isTrue();
     assertThat(LockOrder.consistentPart("SELECT t.parent_ib_id IS NULL FROM ib_node t WHERE t.id IN (?, ?) ORDER BY t.id FOR UPDATE OF t")).isFalse();
     assertThat(LockOrder.consistentPart("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c")).isFalse();
+  }
+
+  // ------------------------------------------------------------------ 规则 14（问题索引"RR 快照早于加锁"第 5 次，#99 审查 🔴，C165 ③）
+
+  static final String HANDLER = "interface Handler { default void lockSubject(long id) {} default void onApproved(long id) {} }\n";
+  static final String ATTR_READ = "db.query(\"SELECT o.id FROM account_attr_log o WHERE o.login = ? AND o.effective_to_mt5_utc IS NULL\");";
+  static final String ATTR_LOCK = "db.query(\"SELECT o.id FROM account_attr_log o WHERE o.login = ? AND o.effective_to_mt5_utc IS NULL FOR UPDATE OF o\");";
+  static final String ATTR_CLOSE = "db.query(\"UPDATE account_attr_log SET effective_to_mt5_utc = ? WHERE id = ?\");";
+
+  static Registry handlerReg() {
+    return new Registry(LockOrder.ORDER, Map.of(), Map.of(), Map.of(), Set.of("fx.Handler#lockSubject"), Map.of());
+  }
+
+  /** 审批处理器 onApproved 里 body，经带事务的入口调到 */
+  static String approve(String body) {
+    return HANDLER + "class IbHandler implements Handler { Db db; @Override public void onApproved(long id) {\n " + body + "\n } }\n"
+        + "class Svc { Db db; Handler h;\n @Transactional void entry() { h.lockSubject(1L); h.onApproved(1L); }\n}\n";
+  }
+
+  @Test
+  @DisplayName("规则 14 反例：审批处理器 onApproved 里普通读选出要改的归属段，再 UPDATE 同一张表（#99 IbApplyHandler 修之前的原样）")
+  void 规则14_普通读选行再改() {
+    String svc = approve(ATTR_READ + "\n " + ATTR_CLOSE + " // W");
+    one(run(svc, handlerReg()), LockOrder.R_READ_WRITE, at(svc, "// W"), "fx.IbHandler#onApproved", "account_attr_log", "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("规则 14 反例：普通读和写在处理器调到的两个方法里（经调用链也查）")
+  void 规则14_经调用链() {
+    String svc = HANDLER + "class Repo { Db db; void pick() { " + ATTR_READ + " } void close() { " + ATTR_CLOSE + " } }\n"
+        + "class IbHandler implements Handler { Repo r; @Override public void onApproved(long id) { r.pick(); r.close(); } }\n"
+        + "class Svc { Db db; Handler h;\n @Transactional void entry() { h.onApproved(1L); }\n}\n";
+    one(run(svc, handlerReg()), LockOrder.R_READ_WRITE, at(svc, "class Repo"), "fx.Repo#pick");
+  }
+
+  @Test
+  @DisplayName("规则 14 不报：先加锁读再改；带状态条件的 UPDATE；没普通读过就写；只 INSERT；不在审批处理器里")
+  void 规则14_正例() {
+    assertThat(run(approve(ATTR_LOCK + "\n " + ATTR_CLOSE), handlerReg()).problems()).isEmpty();
+    assertThat(run(approve(ATTR_READ + "\n " + ATTR_LOCK + "\n " + ATTR_CLOSE), handlerReg()).problems()).isEmpty();
+    String cond = "db.query(\"SELECT o.id, o.status FROM ib_owner_request o WHERE o.id = ?\");\n"
+        + " db.query(\"UPDATE ib_owner_request SET status = 'APPROVED' WHERE id = ? AND status = 'PENDING'\");\n"
+        + " db.query(\"UPDATE ib_owner_request SET finished_at = ? WHERE id = ?\");";
+    assertThat(run(approve(cond), handlerReg()).problems()).isEmpty();
+    // 带条件改过不算"加锁读过"：之后再普通读这张表不报规则 8（全量第一次跑时 FundTxServiceImpl、PlanRepo 等冒出来过）
+    Result after = run(approve(cond + "\n db.query(\"SELECT o.finished_at FROM ib_owner_request o WHERE o.id = ?\");"), handlerReg());
+    assertThat(after.problems()).isEmpty();
+    assertThat(after.plainReads()).isEmpty();
+    assertThat(run(approve(ATTR_CLOSE), handlerReg()).problems()).isEmpty();
+    assertThat(run(approve(ATTR_READ + "\n db.query(\"INSERT INTO account_attr_log (login) VALUES (?)\");"), handlerReg()).problems()).isEmpty();
+    String notHandler = "class Svc { Db db;\n @Transactional void entry() { " + ATTR_READ + " " + ATTR_CLOSE + " }\n}\n";
+    assertThat(run(notHandler, handlerReg()).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 14 词法：只认改已有行的写（UPDATE / DELETE / REPLACE），WHERE 比较 status 才算带条件")
+  void 规则14_词法() {
+    assertThat(LockOrder.writtenTable("UPDATE account_attr_log SET x = 1 WHERE id = ?")).isEqualTo("account_attr_log");
+    assertThat(LockOrder.writtenTable("DELETE FROM review_scope WHERE id = ?")).isEqualTo("review_scope");
+    assertThat(LockOrder.writtenTable("REPLACE INTO sys_param (k, v) VALUES (?, ?)")).isEqualTo("sys_param");
+    assertThat(LockOrder.writtenTable("INSERT INTO account_attr_log (login) VALUES (?)")).isNull();
+    assertThat(LockOrder.writtenTable("SELECT 1 FROM approval")).isNull();
+    assertThat(LockOrder.conditional("UPDATE fund_tx SET status=? WHERE id=? AND status=?")).isTrue();
+    assertThat(LockOrder.conditional("UPDATE t SET a=1 WHERE id=? AND o.status IN ('A','B')")).isTrue();
+    assertThat(LockOrder.conditional("UPDATE ib_owner_request SET status='APPROVED' WHERE id=?")).isFalse();
+    assertThat(LockOrder.conditional("UPDATE account_attr_log SET effective_to_mt5_utc=? WHERE login=? AND effective_to_mt5_utc IS NULL")).isFalse();
+    assertThat(LockOrder.conditional("UPDATE t SET a=1 WHERE id=? AND payout_status=?")).isFalse();
   }
 }
