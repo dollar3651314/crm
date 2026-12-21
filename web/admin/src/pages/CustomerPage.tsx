@@ -28,9 +28,8 @@ export interface CustomerRow {
   status: string;
   salesId: number | null;
   salesName?: string | null;
-  parentIbId: number | null;
   parentIbName?: string | null;
-  /** 上级 IB 本人的客户号（显示用；parentIbId 只给程序用） */
+  /** 上级 IB 本人的客户号；空 = 没有上级（B223：接口不再回上级的内部 id） */
   parentIbNo?: string | null;
   tags: string[];
   createdAt: string;
@@ -140,10 +139,10 @@ export function sourceText(t: TFunction, v?: string | null) {
 }
 
 /** 上级 IB：名字 + 客户号（不显示内部 id，PR #43 审查 🟡）；没有写"没有上级（不返佣）"（原型 v6） */
-export function ParentIb({ r }: { r: Pick<CustomerRow, 'parentIbId' | 'parentIbName' | 'parentIbNo'> }) {
+export function ParentIb({ r }: { r: Pick<CustomerRow, 'parentIbName' | 'parentIbNo'> }) {
   const { t } = useTranslation();
-  if (!r.parentIbId) return <span className="subtle">{t('cust.noParent')}</span>;
-  return <span>{r.parentIbName ?? ''} {r.parentIbNo && <span className="subtle mono">{r.parentIbNo}</span>}</span>;
+  if (!r.parentIbNo) return <span className="subtle">{t('cust.noParent')}</span>;
+  return <span>{r.parentIbName ?? ''} <span className="subtle mono">{r.parentIbNo}</span></span>;
 }
 
 export function SalesCell({ r }: { r: Pick<CustomerRow, 'salesId' | 'salesName'> }) {
