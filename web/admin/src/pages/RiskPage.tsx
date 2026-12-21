@@ -35,6 +35,8 @@ interface Page {
 }
 
 const URL = '/api/admin/risk/restrictions';
+/** B5-8：冻结佣金的加 / 解除单独一个路径（FY-06），写接口一个路径只标一个权限点 */
+const FREEZE_URL = '/api/admin/risk/commission-freezes';
 
 export function RiskPage() {
   const { t } = useTranslation();
@@ -80,7 +82,9 @@ export function RiskPage() {
   useEffect(() => { void load(); }, [load]);
 
   const doAdd = async (reason: string) => {
-    await api(URL, { customerNo: customerNo.trim(), type: addTypes.includes(type) ? type : addTypes[0], reason, confirm: true });
+    const kind = addTypes.includes(type) ? type : addTypes[0];
+    if (kind === 'COMMISSION_FREEZE') await api(FREEZE_URL, { customerNo: customerNo.trim(), reason, confirm: true });
+    else await api(URL, { customerNo: customerNo.trim(), type: 'WITHDRAWAL', reason, confirm: true });
     setAddOpen(false);
     setCustomerNo('');
     await load();
@@ -88,7 +92,7 @@ export function RiskPage() {
 
   const doRelease = async (reason: string) => {
     if (!releaseRow) return;
-    await api(`${URL}/${releaseRow.id}/release`, { reason, confirm: true });
+    await api(`${releaseRow.type === 'COMMISSION_FREEZE' ? FREEZE_URL : URL}/${releaseRow.id}/release`, { reason, confirm: true });
     setReleaseRow(null);
     await load();
   };

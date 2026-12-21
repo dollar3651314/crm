@@ -34,7 +34,7 @@ class WithdrawalSuspendAcDbTest extends WithdrawalSuspendContractSupport {
   }
 
   private void unrestrict(long restrictionId) {
-    risk.release(admin(), restrictionId, "R1 解除", true);
+    risk.release(admin(), restrictionId, "WITHDRAWAL", "R1 解除", true);
   }
 
   private WithdrawalPayoutOps.View approve(long customerId, String amount) {

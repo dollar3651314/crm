@@ -162,7 +162,7 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     assertThat(wallet(customerOf(w.b))[0]).as("B 照常入账").isGreaterThan(bBefore);
 
     BigDecimal frozenSum = jdbc.queryForObject("SELECT SUM(amount) FROM settlement WHERE ib_id = ? AND status = 'FROZEN'", BigDecimal.class, w.c);
-    risk.release(ctx(r1, "FY-06"), id, "核查无问题", true);
+    risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true);
     assertThat(settlementStatus(w.c, d1)).isEqualTo("CREDITED");
     assertThat(settlementStatus(w.c, d2)).isEqualTo("CREDITED");
     assertThat(wallet(w.cCust)[0]).isEqualByComparingTo(new BigDecimal("12.00").add(frozenSum));
@@ -210,7 +210,47 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     assertThat(risk.list(ctx(r1, "FK-02"), 50, null, "ACTIVE").items()).extracting(m -> ((Number) m.get("id")).longValue())
         .contains(frozen, wd);
     // 只有 FY-06 的不能解除限制出金
-    assertThat(code(() -> risk.release(ctx(r1, "FY-06"), wd, "x", true))).isEqualTo("FORBIDDEN");
+    assertThat(code(() -> risk.release(ctx(r1, "FY-06"), wd, "WITHDRAWAL", "x", true))).isEqualTo("FORBIDDEN");
+  }
+
+  int denied(String api) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND category = '账号与权限' AND actor_id = ?"
+        + " AND JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.api')) = ?", Integer.class, r1, api);
+  }
+
+  @Test
+  @DisplayName("反例（B171 拆路径后）：服务里按种类卡出的 403 也记一条\"越权访问\"（单独事务），被拒后没有副作用；路径和这条限制的种类不符 → 409、不动")
+  void deniedWritesAuditOnly() {
+    CommissionWithdrawalRepo.Row cwd = withdrawals.submit(w.cCust, new BigDecimal("5.00"), "rq-" + next(), "127.0.0.1");
+    // 1. 只有 FK-01 的加冻结佣金 → 403，不加限制、提佣单不挂起，审计多一条
+    int addDenied = denied("POST /api/admin/risk/commission-freezes");
+    assertThat(code(() -> risk.add(ctx(r1, "FK-01"), customerNo(w.cCust), "COMMISSION_FREEZE", "x", true))).isEqualTo("FORBIDDEN");
+    assertThat(denied("POST /api/admin/risk/commission-freezes")).isEqualTo(addDenied + 1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id = ?", Integer.class, w.cCust)).isZero();
+    assertThat(approvalStatus(cwd)).isEqualTo("PENDING");
+
+    // 2. 冻结后，只有 FK-01 的从"解除限制出金"路径解这条冻结 → 403，限制仍生效、日结单仍冻结、提佣单仍挂起、钱包不动，审计多一条（带限制编号）
+    long id = freeze(w.cCust);
+    LocalDate d1 = tradeAndSettle(1);
+    BigDecimal[] before = wallet(w.cCust);
+    String relApi = "POST /api/admin/risk/restrictions/{id}/release";
+    int relDenied = denied(relApi);
+    int auditAll = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    assertThat(code(() -> risk.release(ctx(r1, "FK-01"), id, "WITHDRAWAL", "x", true))).isEqualTo("FORBIDDEN");
+    assertThat(denied(relApi)).isEqualTo(relDenied + 1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).as("只多这一条").isEqualTo(auditAll + 1);
+    assertThat(jdbc.queryForObject("SELECT object_id FROM audit_log WHERE action = '越权访问' ORDER BY id DESC LIMIT 1", String.class))
+        .isEqualTo(String.valueOf(id));
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).isEqualTo("ACTIVE");
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("FROZEN");
+    assertThat(approvalStatus(cwd)).isEqualTo("SUSPENDED");
+    assertThat(wallet(w.cCust)).containsExactly(before);
+
+    // 3. 两个权限都有、但走错路径 → 409 RESTRICTION_TYPE_MISMATCH，不动、也不算越权
+    assertThat(code(() -> risk.release(ctx(r1, "FK-01", "FY-06"), id, "WITHDRAWAL", "x", true))).isEqualTo("RESTRICTION_TYPE_MISMATCH");
+    assertThat(denied(relApi)).isEqualTo(relDenied + 1);
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).isEqualTo("ACTIVE");
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("FROZEN");
   }
 
   // ------------------------------------------------------------------ 佣金钱包调账（R-11-18、38 的 F17、S-Q39）
@@ -285,7 +325,7 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     try {
       List<java.util.concurrent.Future<String>> fs;
       try (CustomerGate g = new CustomerGate(w.cCust)) {
-        fs = List.of(pool.submit(() -> code(() -> risk.release(ctx(r1, "FY-06"), id, "核查无问题", true))), pool.submit(() -> settle.settle(d2).outcome().name()));
+        fs = List.of(pool.submit(() -> code(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true))), pool.submit(() -> settle.settle(d2).outcome().name()));
         g.await(2, fs);
       }
       assertThat(fs.get(0).get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("OK");

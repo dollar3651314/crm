@@ -125,6 +125,8 @@
     "POST /api/admin/rebate/plans/{planId}/apply",
     "POST /api/admin/rebate/plans/{planId}/submit",
     "POST /api/admin/register/switch",
+    "POST /api/admin/risk/commission-freezes",
+    "POST /api/admin/risk/commission-freezes/{id}/release",
     "POST /api/admin/risk/restrictions",
     "POST /api/admin/risk/restrictions/{id}/release",
     "POST /api/admin/roles",

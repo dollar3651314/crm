@@ -126,7 +126,7 @@ public class RiskRestrictionService implements Restrictions {
     if (!Restrictions.WITHDRAWAL.equals(t) && !Restrictions.COMMISSION_FREEZE.equals(t)) {
       throw new BizException(400, "RESTRICTION_TYPE_UNSUPPORTED", "只能加限制出金、冻结佣金");
     }
-    requirePerm(ctx, t);
+    requirePerm(ctx, t, api(t, false), null);
     String why = checkReason(reason, "加限制原因必填");
     String no = customerNo == null ? "" : customerNo.strip();
     if (no.isEmpty()) throw new BizException(400, "CUSTOMER_NO_REQUIRED", "请填客户号");
@@ -231,14 +231,22 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   /** 解除限制：原因必填；挂起的单回待领取（要重新领取），客户收站内信「已恢复」，冻结金额不动。 */
-  public Map<String, Object> release(AdminContext ctx, long id, String reason, boolean confirm) {
+  /**
+   * 解除（B5-8：按种类拆了路径，{@code routeType} 是调用的路径对应的种类）。权限按这条限制的种类卡（不够 → 403 + 审计"越权访问"），
+   * 种类和路径不符 → 409 {@code RESTRICTION_TYPE_MISMATCH}。
+   */
+  public Map<String, Object> release(AdminContext ctx, long id, String routeType, String reason, boolean confirm) {
     if (!confirm) throw new BizException(400, "CONFIRM_REQUIRED", "请二次确认");
     String why = checkReason(reason, "解除原因必填");
     Row peek = byIdRow(id);
     if (peek == null) throw new BizException(404, "RESTRICTION_NOT_FOUND", "没有这条限制");
     if (!"ACTIVE".equals(peek.status())) throw new BizException(409, "RESTRICTION_NOT_ACTIVE", "这条限制已经解除");
     visibleCustomer(ctx, peek.customerId());
-    requirePerm(ctx, peek.type());
+    requirePerm(ctx, peek.type(), api(routeType, true), id);
+    if (!peek.type().equals(routeType)) {
+      throw new BizException(409, "RESTRICTION_TYPE_MISMATCH", Restrictions.COMMISSION_FREEZE.equals(peek.type())
+          ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
+    }
     boolean commission = Restrictions.COMMISSION_FREEZE.equals(peek.type());
     // 冻结期间的日结单解冻时一次入账、每张一条"佣金入账"资金单（R-17-05）：单号在事务外先取好
     List<String> txNos = commission ? freeze.reserveTxNos(peek.customerId()) : List.of();
@@ -248,10 +256,25 @@ public class RiskRestrictionService implements Restrictions {
     return byId(id);
   }
 
-  /** 限制出金要 FK-01，冻结佣金要 FY-06（风控、财务都有，AC-17-54）；接口上两个都写了（任一能进），这里按种类再卡 */
-  private static void requirePerm(AdminContext ctx, String type) {
+  /** 越权访问审计的类别：和权限点被拒（AdminInterceptor）同一个 */
+  static final String DENIED_CATEGORY = "账号与权限";
+
+  /** 按种类拆开的写接口路径（B5-8，B171：写接口一个路径只标一个权限点） */
+  static String api(String type, boolean release) {
+    String base = Restrictions.COMMISSION_FREEZE.equals(type) ? "/api/admin/risk/commission-freezes" : "/api/admin/risk/restrictions";
+    return "POST " + base + (release ? "/{id}/release" : "");
+  }
+
+  /**
+   * 限制出金要 FK-01，冻结佣金要 FY-06（AC-17-54）。接口上已按路径只标一个权限点，这里按这条限制的种类再卡一次（解除时路径和行的种类可能不符）；
+   * 不够 → 和拦截器一样单独事务记一条审计"越权访问"（不随业务回滚），再 403。在任何写之前调。
+   */
+  private void requirePerm(AdminContext ctx, String type, String api, Long objectId) {
     String need = Restrictions.COMMISSION_FREEZE.equals(type) ? "FY-06" : "FK-01";
-    if (!ctx.has(need)) throw new BizException(403, "FORBIDDEN", "没有权限（" + need + "）");
+    if (ctx.has(need)) return;
+    audit.writeAlone(new Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), DENIED_CATEGORY, null, objectId == null ? null : String.valueOf(objectId),
+        "越权访问", null, null, Map.of("api", api, "perm", need), ctx.ip(), null, false));
+    throw new BizException(403, "FORBIDDEN", "没有权限", Map.<String, Object>of("perm", need));
   }
 
   /** 锁客户行（客户层；LockOrder 认的是具体 SQL，不认 Customers 接口方法，所以这里直接写。表只读，写仍归 customer 模块）。 */
