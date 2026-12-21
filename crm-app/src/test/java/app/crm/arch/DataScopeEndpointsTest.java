@@ -132,7 +132,9 @@ class DataScopeEndpointsTest {
             // 第 5 批 B5-2（我方做，路径照第 5 批任务书（三）B5-2"接口写死"）：佣金明细
             "/api/admin/commission/items",
             // 第 5 批 B5-3（我方做，路径照第 5 批任务书（四）B5-3"接口写死"）：日结单
-            "/api/admin/commission/settlements");
+            "/api/admin/commission/settlements",
+            // 第 5 批 B5-4（我方做，路径照第 5 批任务书（四）B5-4"接口写死"）：提佣单
+            "/api/admin/commission/withdrawals");
   }
 
   @Test

@@ -41,7 +41,38 @@
       "SETTLED": "Settled"
     },
     "empty": "No commission yet",
-    "more": "Load more"
+    "more": "Load more",
+    "wd": {
+      "title": "Withdraw commission",
+      "hint": "Goes to your crm wallet (main wallet). To cash out, use Withdraw; to trade, transfer it to MT5. Finance reviews every request, usually within 1 business day.",
+      "placeholder": "Up to {{available}}",
+      "max": "Up to {{available}} USD. Requests under review don't block a new one; you can withdraw what is left.",
+      "submit": "Withdraw",
+      "submitted": "Submitted {{amount}} USD; it is on hold in your commission wallet until finance approves it",
+      "cancel": "Cancel",
+      "cancelled": "Cancelled; the amount is available again",
+      "processing": "Finance is reviewing it",
+      "frozen": "Your commission is frozen, so you can't withdraw it now. Please contact support.",
+      "empty": "No withdrawals yet",
+      "colTime": "Requested (UTC)",
+      "colAmount": "Amount USD",
+      "colTo": "To",
+      "colStatus": "Status",
+      "toMain": "My wallet",
+      "st": {
+        "PENDING": "Under review",
+        "DONE": "Credited",
+        "REJECTED": "Rejected",
+        "WITHDRAWN": "Cancelled"
+      },
+      "err": {
+        "COMMISSION_OVER_AVAILABLE": "That's more than you can withdraw. Up to {{available}} USD",
+        "COMMISSION_FROZEN": "Your commission is frozen, so you can't withdraw it now. Please contact support",
+        "NOT_WITHDRAWABLE": "Finance is already reviewing it, so it can't be cancelled",
+        "AMOUNT_INVALID": "Enter an amount above 0 with at most two decimals",
+        "REQUEST_ID_USED": "This doesn't match your last submission. Refresh the page and submit again"
+      }
+    }
   },
   "common": {
     "retry": "Retry"
