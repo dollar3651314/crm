@@ -23,6 +23,14 @@ export function spanParams(v: SpanValue): { span?: string; from?: string; to?: s
 }
 
 /**
+ * 第 6 批 B6-9（LB-2 / AC-35-06）"前端显式发"约定：后端接口没给时间参数就不按时间筛（同一个接口还有别的页面在用，不能悄悄变成近 30 天），
+ * 所以列表页没选时也把默认的 span 发出去（默认 30d）。审计日志、日报那种"后端默认 30 天"的仍用 {@link spanParams}。
+ */
+export function explicitSpanParams(v: SpanValue, fallback: Span = '30d'): { span?: string; from?: string; to?: string } {
+  return spanParams(v.span ? v : { span: fallback });
+}
+
+/**
  * 时间筛选：一个下拉（全部 / 今天 / 近 7 天 / 近 30 天 / 自定义），选"自定义"才出现日期范围。
  * allLabel：审计日志的"全部"是最近 12 个月（受 12 个月上限），通知中心是真的全部。
  */

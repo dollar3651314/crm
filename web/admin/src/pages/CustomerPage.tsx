@@ -6,6 +6,7 @@ import type { TFunction } from 'i18next';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe, type Me } from '../auth/me';
 import { DataList, type BatchAction, type BatchResult, type FilterDef, type ListState } from '../components/DataList';
+import { explicitSpanParams } from '../components/ListFilters';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { IbApplyButton } from './IbApplyPage';
 
@@ -106,6 +107,9 @@ interface TagOption {
 
 interface Stats {
   verified?: number;
+  /** B6-9：这次按时间段查的服务器日起止（前端总带时间参数，后端就回） */
+  from?: string | null;
+  to?: string;
 }
 
 /** 后端 Paging.Page（标签、IB 名下账号、默认上级这几个小目录也用它） */
@@ -244,7 +248,7 @@ interface Filters extends ListState {
   verified?: string;
 }
 const DEFAULTS: Filters = { q: '', sort: 'desc', size: 10 };
-const CLEARED: Partial<Filters> = { q: '', status: undefined, tagId: undefined, salesId: undefined, verified: undefined };
+const CLEARED: Partial<Filters> = { q: '', status: undefined, tagId: undefined, salesId: undefined, verified: undefined, span: undefined, from: undefined, to: undefined };
 
 /** 打标签（KH-11）的批量动作：一位一位 POST，失败的写原因（禁用的客户也能打，AC-35-07） */
 function useTagBatch(me: Me | null, tags: TagOption[], t: TFunction): BatchAction<CustomerRow> | null {
@@ -279,7 +283,8 @@ function useTagBatch(me: Me | null, tags: TagOption[], t: TFunction): BatchActio
 /**
  * 客户列表（L1，原型 v6 customers）：统计卡（客户总数、已认证）、搜索（客户号精确 / 姓名前缀，后端规则）、状态、认证（AC-35-05）、标签、销售筛选，
  * 整行点进档案；勾选后批量分配销售（XS-04）、批量打标签（KH-11）。名下 / 本团队的人标题写"名下客户"，列表上方写数据范围。
- * 原型里的"今日新增""已入金"、国家 / 来源 / 上级 IB 筛选、注册时间范围后端没有，这次不做（PR 里列了）。
+ * 原型里的"今日新增""已入金"、国家 / 来源 / 上级 IB 筛选后端没有，这次不做（PR 里列了）。
+ * 第 6 批 B6-9：注册时间筛选（LB-2，默认近 30 天，前端显式发 span）。
  */
 export function CustomerListPage() {
   const me = useMe();
@@ -302,6 +307,12 @@ function CustomerList({ me }: { me: Me | null }) {
   /** 这一次请求的网址（参数按名字 set，机器检查 M7） */
   const url = (f: Filters, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
+    // B6-9 LB-2：按注册时间，默认近 30 天；前端显式发（后端不带时间参数就不筛，待分配池也用这个接口）
+    const sp = explicitSpanParams(f);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v) ps.set(k, v);
+    }
     for (const k of ['status', 'tagId', 'salesId', 'verified'] as const) {
       const v = f[k];
       if (v) ps.set(k, v);
@@ -312,6 +323,7 @@ function CustomerList({ me }: { me: Me | null }) {
   };
   const filters: FilterDef<Filters>[] = [
     { kind: 'search', key: 'q', label: t('cust.search') },
+    { kind: 'span' },
     { kind: 'select', key: 'status', label: t('cust.col.status'), testId: 'f-status', options: ['REGISTERED', 'ACTIVE', 'DISABLED'].map((v) => ({ value: v, label: t(`cust.st.${v}`) })) },
     { kind: 'select', key: 'verified', label: t('cust.col.kyc'), testId: 'f-verified', options: [{ value: 'true', label: t('cust.kycOk') }, { value: 'false', label: t('cust.kycNo') }] },
     { kind: 'select', key: 'tagId', label: t('cust.tag'), testId: 'f-tag', options: tags.map((x) => ({ value: String(x.id), label: x.name })) },
@@ -335,6 +347,7 @@ function CustomerList({ me }: { me: Me | null }) {
         filters={filters}
         scoped={!all}
         rowKey={(r) => r.id}
+        range={(s) => (s.to ? { from: s.from ?? null, to: s.to } : null)}
         onData={(d) => setTotal(d.total)}
         kpis={(s) => [
           { k: t('cust.kpiTotal'), v: total ?? 0, id: 'total' },
@@ -373,7 +386,7 @@ function CustomerList({ me }: { me: Me | null }) {
           { title: t('cust.col.country'), dataIndex: 'countryCode', className: 'dl-nowrap' },
           { title: t('cust.col.status'), dataIndex: 'status', className: 'dl-nowrap', render: (v: string) => <CustomerStatus v={v} /> },
           { title: t('cust.col.kyc'), key: 'kyc', className: 'dl-nowrap', render: (_: unknown, r) => <Kyc v={r.kycVerifiedAt} /> },
-          { title: t('cust.col.parent'), key: 'parent', render: (_: unknown, r) => <ParentIb r={r} /> },
+          { title: t('cust.col.parent'), key: 'parent', className: 'dl-nowrap', render: (_: unknown, r) => <ParentIb r={r} /> },
           { title: t('cust.col.sales'), key: 'sales', render: (_: unknown, r) => <SalesCell r={r} /> },
           { title: t('cust.tag'), dataIndex: 'tags', className: 'dl-nowrap', render: (v: string[]) => (v.length ? v.map((x) => <Tag key={x}>{x}</Tag>) : '—') },
           { title: t('cust.col.lastLogin'), dataIndex: 'lastLoginAt', className: 'dl-nowrap', render: (v: string | null) => at(v) },

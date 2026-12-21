@@ -228,6 +228,38 @@ class CustomerProfileDbTest {
     assertThat(((Number) jdbc.queryForObject("SELECT sales_id FROM customer WHERE id=?", Object.class, c1)).longValue()).isEqualTo(ownStaff);
   }
   @Test
+  @DisplayName("B6-9 LB-2（AC-35-06 L1）按注册时间筛：span=30d 含第 30 天服务器日 0 点、不含前一毫秒；不带时间参数不筛（待分配池同接口）；"
+      + "\"全部\" = 最近 12 个月；自定义按服务器日；自定义超 12 个月 400 RANGE_TOO_LONG；总数、统计卡同样按时间段")
+  void b69RegisteredRange() {
+    LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC);
+    java.time.LocalDate today = app.crm.common.time.ServerTime.serverDay(clock.instant());
+    LocalDateTime start30 = LocalDateTime.ofInstant(app.crm.common.time.ServerTime.dayStartUtc(today.minusDays(29)), java.time.ZoneOffset.UTC);
+    String[][] rows = {{"KH-T-R1", now.minusDays(5).toString()}, {"KH-T-R2", start30.toString()}, {"KH-T-R3", start30.minusNanos(1_000_000).toString()},
+        {"KH-T-R4", now.minusDays(100).toString()}, {"KH-T-R5", now.minusDays(400).toString()}};
+    for (String[] r : rows) {
+      LocalDateTime at = LocalDateTime.parse(r[1]);
+      jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, sales_id, ref_source, created_at, updated_at, kyc_verified_at)"
+          + " VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', NULL, '自然流量', ?, ?, ?)", r[0], r[0] + "@example.test", r[0] + "@example.test", r[0], at, at, at);
+    }
+    AdminContext all = buildCtx(allStaff, "ALL", "KH-01");
+    java.util.function.Function<app.crm.common.web.Paging.Page<Map<String, Object>>, List<Object>> nos = pg -> pg.items().stream().map(m -> m.get("customerNo")).toList();
+    var d30 = service.list(all, "KH-T-R", null, null, null, null, null, null, "30d", null, null, 20, null);
+    assertThat(nos.apply(d30)).containsExactly("KH-T-R2", "KH-T-R1");
+    assertThat(d30.total()).isEqualTo(2);
+    assertThat(d30.stats()).containsEntry("verified", 2);
+    assertThat(d30.stats()).containsEntry("from", today.minusDays(29).toString()).containsEntry("to", today.toString());
+    var none = service.list(all, "KH-T-R", null, null, null, null, null, null, null, null, null, 20, null);
+    assertThat(none.total()).as("不带时间参数不筛").isEqualTo(5);
+    assertThat(none.stats()).doesNotContainKeys("from", "to");
+    assertThat(nos.apply(service.list(all, "KH-T-R", null, null, null, null, null, null, "all", null, null, 20, null)))
+        .as("全部 = 最近 12 个月").containsExactlyInAnyOrder("KH-T-R1", "KH-T-R2", "KH-T-R3", "KH-T-R4");
+    String day100 = app.crm.common.time.ServerTime.serverDay(now.minusDays(100).toInstant(java.time.ZoneOffset.UTC)).toString();
+    assertThat(nos.apply(service.list(all, "KH-T-R", null, null, null, null, null, null, null, day100, day100, 20, null))).containsExactly("KH-T-R4");
+    assertThatThrownBy(() -> service.list(all, "KH-T-R", null, null, null, null, null, null, null, today.minusMonths(12).minusDays(1).toString(),
+        today.toString(), 20, null)).isInstanceOf(BizException.class).extracting("code").isEqualTo("RANGE_TOO_LONG");
+  }
+
+  @Test
   @DisplayName("AC-35-03：23 个客户注册时间完全相同，每页 10 条翻 3 页，合起来正好 23 个、不重复不漏；每页的总数都是 23（游标是 注册时间_id）")
   void ac3503SameTimePaging() {
     LocalDateTime same = LocalDateTime.of(2026, 12, 9, 11, 0, 0);

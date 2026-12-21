@@ -134,7 +134,7 @@ export interface DataListProps<T, S, F extends ListState> {
   state?: [F, (patch: Partial<F>) => void];
   kpis?: (s: S) => KpiItem[];
   /** 时间范围小字（后端回的服务器日期） */
-  range?: (s: S) => { from: string | null; to: string };
+  range?: (s: S) => { from: string | null; to: string } | null;
   /** "还没有数据"那一种空状态：说明什么时候会有，可带去做的按钮（LB-8） */
   empty: { title: string; desc: string; action?: ReactNode };
   /** 列表按看的人的数据范围过滤（后端 @DataScoped）：上方一行提示 */
@@ -375,7 +375,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       </div>
       {draftErr && <p className="field-error" role="alert" data-testid="q-err">{draftErr}</p>}
       {tooLong && <p className="field-error" role="alert" data-testid="range-err">{t('dl.rangeTooLong')}</p>}
-      {s && range && <RangeHint {...range(s)} />}
+      {s && range && range(s) && <RangeHint {...range(s)!} />}
       {/* ③ 批量条：勾选后出现（LB-9） */}
       {batch && <BatchBar actions={batch} rows={selectedRows} onDone={reload} />}
       {/* ④ 表格 / 手机卡片；第一次取数用骨架屏 */}
