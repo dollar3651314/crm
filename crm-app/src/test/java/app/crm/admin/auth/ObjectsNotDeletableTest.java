@@ -42,4 +42,18 @@ class ObjectsNotDeletableTest extends AdminTestSupport {
     assertThat(deletes).as("DELETE 接口").isEqualTo(DELETE_ALLOWED);
     assertThat(verbs).as("带删除动作词的路径").isEmpty();
   }
+
+  @Test
+  @DisplayName("AC-35-06 LB-10 没有导出：实际注册的路由里没有 export / download / csv / xlsx（第一期不做导出，FL-Q28）")
+  void AC_35_06_没有导出接口() {
+    Set<String> hits = new TreeSet<>();
+    mapping.getHandlerMethods().forEach((info, method) -> {
+      for (String p : info.getPatternValues()) {
+        String low = p.toLowerCase(Locale.ROOT);
+        if (low.contains("export") || low.contains("download") || low.contains("csv") || low.contains("xlsx")) hits.add(p);
+      }
+    });
+    assertThat(mapping.getHandlerMethods()).as("真读到了路由").hasSizeGreaterThan(100);
+    assertThat(hits).as("导出类接口").isEmpty();
+  }
 }
