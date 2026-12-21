@@ -2,6 +2,7 @@ package app.crm.admin.auth;
 
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
+import app.crm.nightly.api.NightlyOps;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -42,6 +43,10 @@ class OpsController {
 
   record NightlyReq(Map<String, String> identity) {}
 
+  record NightlyStatusReq(String day) {}
+
+  record NightlyRerunReq(String day, Integer from, String operator, Map<String, String> identity) {}
+
   record CertReq(String domain, String notAfter) {}
 
   record DiskReq(String path, Integer usedPercent) {}
@@ -55,10 +60,12 @@ class OpsController {
   private final Clock clock;
   private final app.crm.kyc.api.Kyc kyc;
   private final app.crm.monitor.api.Monitor monitor;
+  private final NightlyOps nightly;
 
-  OpsController(Reset2faService reset, StaffService staff, Audit audit, TemplateMailer mail, JdbcTemplate jdbc, Clock clock, app.crm.kyc.api.Kyc kyc,
+  OpsController(Reset2faService reset, StaffService staff, Audit audit, TemplateMailer mail, JdbcTemplate jdbc, Clock clock, app.crm.kyc.api.Kyc kyc, NightlyOps nightly,
       app.crm.monitor.api.Monitor monitor, @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
     this.kyc = kyc;
+    this.nightly = nightly;
     this.monitor = monitor;
     this.reset = reset;
     this.staff = staff;
@@ -84,6 +91,13 @@ class OpsController {
    */
   String tokenForTests() {
     return new String(token, StandardCharsets.US_ASCII);
+  }
+
+  /** 最近一次拉起的夜间链那一轮（异步）；只给同包的测试等它做完，免得它和后面的用例同时跑 */
+  private volatile java.util.concurrent.Future<?> lastKick;
+
+  java.util.concurrent.Future<?> lastKickForTests() {
+    return lastKick;
   }
 
   private void check(HttpServletRequest req) {
@@ -153,22 +167,61 @@ class OpsController {
    * 业务上的拒绝（没有这个员工、已有在职超管等）照旧只回错误，不在这里记
    */
   /** crm-app 拒掉、要记"拒绝·服务器命令"的错误码：经办人没填 / 超长 / 有不许的字，--reason、--name 有不许的字（PR #15 测试审查 🟡3） */
-  static final java.util.Set<String> REFUSED_AUDITED = java.util.Set.of("OPERATOR_REQUIRED", "OPERATOR_TOO_LONG", "OPERATOR_INVALID", "REASON_INVALID", "NAME_BAD_CHAR");
+  static final java.util.Set<String> REFUSED_AUDITED = java.util.Set.of("OPERATOR_REQUIRED", "OPERATOR_TOO_LONG", "OPERATOR_INVALID", "REASON_INVALID", "NAME_BAD_CHAR",
+      "NIGHTLY_BAD_DAY", "NIGHTLY_BAD_STEP");
 
   private void refusedOperator(BizException e, String command, String operator, Map<String, String> rawIdentity) {
     if (REFUSED_AUDITED.contains(e.code())) reset.serverRefused(command, operator, e.getMessage(), identity(rawIdentity));
   }
 
   /**
-   * 夜间任务链（{@code crm nightly --from-timer}，技术方案 13.4）：宿主机脚本已核对是 crm-nightly.service 拉起的。
-   * 第 1 批还没有任务（日结、对账、业绩、提醒从第 5 批起加进来），只记一条"系统·定时器"的审计，证明定时器和入口是通的。
+   * 夜间任务链（{@code crm nightly --from-timer}，技术方案 13.4、7.2）：宿主机脚本已核对是 crm-nightly.service 拉起的。
+   * 记一条"系统·定时器"的审计，再让调度线程马上跑一轮（{@link NightlyOps#kick}，异步、带后台任务来源）：前一天的链没开始就开始，已经在跑 / 做完的不重复（同一天一把锁）。
    */
   @PostMapping("/internal/ops/nightly")
   Map<String, Object> nightly(@RequestBody NightlyReq r, HttpServletRequest req) {
     check(req);
-    audit.write(new Audit.Entry(new Audit.Actor(Audit.ActorType.SYSTEM, null, "系统·定时器"), "系统", null, null, "夜间任务链", null, Map.of("tasks", 0),
+    audit.write(new Audit.Entry(new Audit.Actor(Audit.ActorType.SYSTEM, null, "系统·定时器"), "系统", null, null, "夜间任务链", null, Map.of("tasks", NightlyOps.STEPS),
         identity(r.identity()), null, null, false));
-    return Map.of("ok", true, "tasks", java.util.List.of());
+    lastKick = nightly.kick();
+    return Map.of("ok", true, "tasks", NightlyOps.STEP_NAMES);
+  }
+
+  /** {@code crm nightly status <D>}（13.9）：每一步的状态、开始结束时刻、失败原因；只读，不记审计 */
+  @PostMapping("/internal/ops/nightly/status")
+  NightlyOps.Status nightlyStatus(@RequestBody NightlyStatusReq r, HttpServletRequest req) {
+    check(req);
+    return nightly.status(day(r.day()));
+  }
+
+  /**
+   * {@code crm nightly rerun <D> --from <步骤> --operator <姓名>}（13.9）：宿主机脚本已按允许名单核对执行人。经办人"服务器命令·姓名"，另记登录身份；
+   * 经办人、日期、步骤不合格 → 400，记"拒绝·服务器命令"；链正在跑、前面的步骤没完成、D 日没过完 → 409，只回错误。
+   */
+  @PostMapping("/internal/ops/nightly/rerun")
+  NightlyOps.Status nightlyRerun(@RequestBody NightlyRerunReq r, HttpServletRequest req) {
+    check(req);
+    try {
+      Reset2faService.checkOperator(r.operator());
+      if (r.from() == null) throw new BizException(400, "NIGHTLY_BAD_STEP", "--from 必填（1～" + NightlyOps.STEPS + "）");
+      java.time.LocalDate d = day(r.day());
+      NightlyOps.Status st = nightly.rerun(d, r.from(), Reset2faService.serverActorName(r.identity(), r.operator()), identity(r.identity()));
+      lastKick = nightly.kick();
+      return st;
+    } catch (BizException e) {
+      refusedOperator(e, "nightly rerun", r.operator(), r.identity());
+      throw e;
+    }
+  }
+
+  /** 服务器日：只认 yyyy-MM-dd */
+  static java.time.LocalDate day(String s) {
+    if (s == null || !s.strip().matches("\\d{4}-\\d{2}-\\d{2}")) throw new BizException(400, "NIGHTLY_BAD_DAY", "日期要写成 2026-12-21 这样");
+    try {
+      return java.time.LocalDate.parse(s.strip());
+    } catch (java.time.format.DateTimeParseException e) {
+      throw new BizException(400, "NIGHTLY_BAD_DAY", "日期要写成 2026-12-21 这样");
+    }
   }
 
   /**

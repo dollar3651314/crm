@@ -33,6 +33,7 @@
     "重新绑定 2FA": { "zh": "重新绑定 2FA", "en": "Re-bind 2FA" },
     "接受邀请": { "zh": "接受邀请（激活）", "en": "Accept invite (activate)" },
     "夜间任务链": { "zh": "夜间任务链", "en": "Nightly job chain" },
+    "夜间任务链·重跑": { "zh": "夜间任务链·重跑", "en": "Nightly job chain · rerun" },
     "新建角色": { "zh": "新建角色", "en": "Create role" },
     "编辑角色": { "zh": "编辑角色", "en": "Edit role" },
     "启用角色": { "zh": "启用角色", "en": "Enable role" },
@@ -96,6 +97,7 @@
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
+    "nightly_run": { "zh": "夜间任务链（服务器日）", "en": "Nightly job chain (server day)" },
     "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },
     "ib_application": { "zh": "IB 申请", "en": "IB application" },
     "ib_move_order": { "zh": "IB 换上级单", "en": "IB parent change order" },

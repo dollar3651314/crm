@@ -68,6 +68,10 @@ crm:
   sales:
     perf-daily-ms: 3600000
     perf-daily-initial-delay-ms: 3600000
+  # B6-1 夜间任务链同样不自己跑（时钟是可设定的），用例直接调 NightlyOps；登记进调度器由 NightlyChainJobRegisteredTest 核对
+  nightly:
+    tick-ms: 3600000
+    tick-initial-delay-ms: 3600000
   # B6-7 运行监控同样不自己跑（时钟是可设定的），用例直接调 MonitorService；登记进调度器由 MonitorJobRegisteredTest 核对。外部心跳网址为空（不连外部）
   monitor:
     poll-ms: 3600000

@@ -112,8 +112,8 @@ public final class TemplateMailer {
     return to.size();
   }
 
-  /** 能用 {@link #alertList} 发给提醒邮箱某一类收件人的模板（只读模板；B147 时钟告警，说明书 32 的 E-40；B5-5 返佣提醒；B6-7 运行监控） */
-  static final java.util.Set<TemplateKey> LIST = java.util.EnumSet.of(TemplateKey.CLOCK_ALERT, TemplateKey.REBATE_ALERT, TemplateKey.MONITOR_ALERT);
+  /** 能用 {@link #alertList} 发给提醒邮箱某一类收件人的模板（只读模板；B147 时钟告警，说明书 32 的 E-40；B5-5 返佣提醒；B6-1 夜间任务链；B6-7 运行监控） */
+  static final java.util.Set<TemplateKey> LIST = java.util.EnumSet.of(TemplateKey.CLOCK_ALERT, TemplateKey.REBATE_ALERT, TemplateKey.NIGHTLY_ALERT, TemplateKey.MONITOR_ALERT);
 
   /**
    * 发给"设置 › 提醒邮箱"里某一类的收件人（调用方经 {@code alert.api.AlertRecipients} 取地址传进来），和业务同一事务、立即排进发件箱（"高级，立即发"，TZ-6）。

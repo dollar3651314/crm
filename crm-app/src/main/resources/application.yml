@@ -104,13 +104,17 @@ crm:
     calc-ms: ${CRM_REBATE_CALC_MS:300000}
     calc-initial-delay-ms: ${CRM_REBATE_CALC_INITIAL_DELAY_MS:60000}
     deal-group-mask: ${CRM_REBATE_DEAL_GROUP_MASK:*}
-    # 第 5 批 B5-3 日结（SettlementJob）：每分钟一轮（预建日闸；服务器 00:20 起结前一天）、启动后多久跑第一轮（毫秒）
+    # 第 5 批 B5-3 日闸预建（SettlementJob）：每分钟一轮预建今天、明天的日闸（第 6 批 B6-1 起结前一天改由夜间任务链做）、启动后多久跑第一轮（毫秒）
     settle-ms: ${CRM_REBATE_SETTLE_MS:60000}
     settle-initial-delay-ms: ${CRM_REBATE_SETTLE_INITIAL_DELAY_MS:60000}
-  # 第 5 批 B5-9 业绩日快照（PerfDailyJob）：每 10 分钟一轮（服务器 01:00 起生成前一天的，晚到事件只重算受影响的行）、启动后多久跑第一轮（毫秒）
+  # 第 5 批 B5-9 业绩日快照（PerfDailyJob）：每 10 分钟一轮重算晚到事件涉及的行（第 6 批 B6-1 起前一天整天的快照由夜间任务链第 ④ 步生成）、启动后多久跑第一轮（毫秒）
   sales:
     perf-daily-ms: ${CRM_SALES_PERF_DAILY_MS:600000}
     perf-daily-initial-delay-ms: ${CRM_SALES_PERF_DAILY_INITIAL_DELAY_MS:120000}
+  # 第 6 批 B6-1 夜间任务链（NightlyChainJob，技术方案 7.2）：每分钟一轮（服务器 00:20 起推进前一天的链，和定时器 crm nightly --from-timer 谁先到谁做）、启动后多久跑第一轮（毫秒）
+  nightly:
+    tick-ms: ${CRM_NIGHTLY_TICK_MS:60000}
+    tick-initial-delay-ms: ${CRM_NIGHTLY_TICK_INITIAL_DELAY_MS:60000}
   # 第 6 批 B6-7 运行监控（MonitorJob，技术方案 13.7）：每轮间隔、启动后多久跑第一轮（毫秒，默认都是 1 分钟）。
   # 外部心跳网址（N14）：夜间任务链第 ④ 步做完时 GET 一次；生产值由 Amos 填进服务器 .env（按密钥对待，仓库里没有值），空 = 不发（crm update 提醒"心跳没配"）
   monitor:
