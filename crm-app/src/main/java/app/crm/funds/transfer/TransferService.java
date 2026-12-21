@@ -328,7 +328,7 @@ public class TransferService {
     return n;
   }
 
-  private static boolean matches(FundTx f, Map<String, Object> d) {
+  static boolean matches(FundTx f, Map<String, Object> d) {
     Object action = value(d, "action");
     if (action != null && !"2".equals(String.valueOf(action))) return false;
     Object profit = value(d, "profit");
@@ -352,6 +352,14 @@ public class TransferService {
   public FundTx lock(long id) {
     List<FundTx> rows = jdbc.query("SELECT " + FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
         FundTxServiceImpl::mapRow, id);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  /**
+   * 第 6 批 B6-6：钱包 → MT5 标失败后日对账解冻的时刻（空 = 还冻着）。带锁读（同一行、已经由 {@link #lock} 锁住，只为不在锁后做普通读）。
+   */
+  public java.time.LocalDateTime unfrozenAtLocked(long id) {
+    List<java.time.LocalDateTime> rows = jdbc.queryForList("SELECT f.unfrozen_at_utc FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", java.time.LocalDateTime.class, id);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
@@ -531,7 +539,7 @@ public class TransferService {
     }
   }
 
-  private void checkVisible(AdminContext ctx, long id, String api) {
+  void checkVisible(AdminContext ctx, long id, String api) {
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(id);

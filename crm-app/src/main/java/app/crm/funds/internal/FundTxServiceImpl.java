@@ -204,6 +204,19 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   @Override
+  public void rejudgeTransferDone(long id, Audit.Actor actor, String reason) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalTransactionStateException("划转改判必须在调用方事务里调用（先锁资金单）");
+    }
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填写改判原因");
+    int n = jdbc.update("UPDATE fund_tx SET status=?, updated_at=? WHERE id=? AND type IN (?, ?) AND status=?",
+        FundTxStatus.DONE.name(), ClockConfig.utc(clock), id, FundTxType.WALLET_TO_MT5.name(), FundTxType.MT5_TO_WALLET.name(), FundTxStatus.FAILED.name());
+    if (n == 0) throw new BizException(409, STATE_CHANGED, "划转单不是已失败，不能改判");
+    FundTx after = byId(id);
+    auditTransition(id, actor, reason, FundTxStatus.FAILED, FundTxStatus.DONE, after.txNo(), after.type(), after.amount());
+  }
+
+  @Override
   public boolean markReversed(long id, Audit.Actor actor, String reason) {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalTransactionStateException("入金单标已冲正必须在调用方事务里调用");
