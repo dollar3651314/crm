@@ -47,15 +47,15 @@ public class ApiExceptionHandler {
 
   /**
    * 13.7 限流 429（B6-7）：这一小时全站合计、按 IP、按网段（IPv4 /24、IPv6 /48）各记一次，运行监控按 ≥ 200 / ≥ 50 判。
-   * 计数失败不影响回 429（{@link MonitorCounts#hit} 自己吞掉数据库错误）。
+   * 只在内存里加（{@link MonitorCounts#hitLater}），不在请求线程上等数据库（#113 审查 🟡4）；每分钟写进库一次。
    */
   private void countRateLimited(jakarta.servlet.http.HttpServletRequest req) {
-    counts.hit(MonitorCounts.RL429);
+    counts.hitLater(MonitorCounts.RL429);
     if (req == null) return;
     String ip = ClientIp.of(req);
     if (ip == null || ip.isBlank()) return;
-    counts.hit(MonitorCounts.RL429_IP + ClientIp.rateKey(ip));
-    counts.hit(MonitorCounts.RL429_NET + ClientIp.wideKey(ip));
+    counts.hitLater(MonitorCounts.RL429_IP + ClientIp.rateKey(ip));
+    counts.hitLater(MonitorCounts.RL429_NET + ClientIp.wideKey(ip));
   }
 
   public ResponseEntity<Map<String, Object>> biz(BizException e) {

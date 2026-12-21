@@ -89,6 +89,7 @@ class MonitorDbTest {
   void clean() {
     jdbc.update("DELETE FROM mt_alert WHERE category LIKE 'MON\\_%'");
     jdbc.update("DELETE FROM mail_outbox WHERE kind IN ('MONITOR_ALERT', 'B67_TEST')");
+    counts.flush(); // 别的用例（登录限流等）攒在内存里的先写进库再一起删，免得漏到本类的用例里
     jdbc.update("DELETE FROM monitor_count");
     jdbc.update("DELETE FROM alert_recipient WHERE email IN (?, ?, ?)", OPS, FIN, SIG);
     jdbc.update("DELETE FROM provider_callback WHERE event_id LIKE 'b67-sig-%'");
@@ -127,7 +128,7 @@ class MonitorDbTest {
   // ------------------------------------------------------------------ 网关
 
   @Test
-  @DisplayName("网关断开：正好 2 分钟不提醒、2 分 1 秒高级提醒发运营（MT5 类）一封；连上自动关；同一小时再断不重发；下个小时还断再发")
+  @DisplayName("网关断开：正好 2 分钟不提醒、2 分 1 秒高级提醒发运营（MT5 类）一封；连上自动关；同一小时再断记一条、不重发信；下个小时还断补发")
   void gateway() {
     service.checkGateway(true, false);
     clock.set(T0.plusSeconds(120));
@@ -150,11 +151,16 @@ class MonitorDbTest {
     service.checkGateway(true, false);
     clock.set(T0.plusSeconds(500));
     service.checkGateway(true, false);
-    assertThat(alertsOf(MonitorService.T_GATEWAY)).as("同一小时又断超过 2 分钟：这一小时的名额用过了，不再提醒").hasSize(1);
+    // #113 审查 🟡1：名额只闸邮件，提醒行照写
+    assertThat(alertsOf(MonitorService.T_GATEWAY)).as("同一小时又断超过 2 分钟：提醒照写一条（后台看得到）").hasSize(2);
+    assertThat(alertsOf(MonitorService.T_GATEWAY).get(1)).containsEntry("status", "OPEN");
+    assertThat(mails()).as("这一小时的邮件名额用过了，不再发信").isEqualTo(1);
     clock.set(Instant.parse("2031-03-04T06:00:05Z"));
     service.checkGateway(true, false);
-    assertThat(alertsOf(MonitorService.T_GATEWAY)).as("下个小时还断着 → 再提醒一条").hasSize(2);
-    assertThat(mails()).isEqualTo(2);
+    assertThat(alertsOf(MonitorService.T_GATEWAY)).as("下个小时还断着：还是那一条待处理的，不多写").hasSize(2);
+    assertThat(mails()).as("下个小时有新名额 → 补发一封").isEqualTo(2);
+    service.checkGateway(true, false);
+    assertThat(mails()).as("同一小时不再发").isEqualTo(2);
   }
 
   @Test
@@ -345,6 +351,9 @@ class MonitorDbTest {
     handler.biz(new BizException(429, "BUSY", "排队"), req);
     handler.biz(new BizException(400, "TOO_FREQUENT", "不是 429"), req);
     LocalDateTime hour = counts.hourNow();
+    // #113 审查 🟡4：请求线程上只在内存里加，写进库之前库里还是 0
+    assertThat(counts.count(MonitorCounts.RL429, hour)).isZero();
+    assertThat(counts.flush()).as("全站、IP、网段三行").isEqualTo(3);
     assertThat(counts.count(MonitorCounts.RL429, hour)).isEqualTo(2);
     assertThat(counts.count(MonitorCounts.RL429_IP + "203.0.113.7", hour)).isEqualTo(2);
     assertThat(counts.count(MonitorCounts.RL429_NET + "203.0.113.0/24", hour)).isEqualTo(2);
@@ -361,6 +370,54 @@ class MonitorDbTest {
     assertThat(a).allMatch(m -> "MEDIUM".equals(m.get("level")));
     assertThat(recipients()).isEqualTo(SECURITY);
     assertThat(subjects()).contains("【普通提醒】限流：这一小时拦下验证码、登录请求 200 次 / [Normal alert] Rate limit: 200 code / sign-in requests blocked this hour");
+  }
+
+  /** 这一小时某个 IP 被拦 n 次（经请求线程那条路记，再写进库） */
+  void blocked(String ip, int n) {
+    MockHttpServletRequest req = new MockHttpServletRequest();
+    req.setRemoteAddr(ip);
+    for (int i = 0; i < n; i++) handler.biz(new BizException(429, "TOO_FREQUENT", "太频繁"), req);
+    counts.flush();
+  }
+
+  List<String> openRl() {
+    return jdbc.queryForList("SELECT open_key FROM mt_alert WHERE category = ? AND status = 'OPEN' ORDER BY open_key", String.class, MonitorService.T_RL);
+  }
+
+  @Test
+  @DisplayName("#113 审查 🔴1 限流按 IP / 网段：这一小时 50 次 → 两条提醒；下个小时归零 → 两条都自动关；再涨到 50 → 再提醒、再发信")
+  void rateLimitPerSourceAutoCloses() {
+    blocked("198.51.100.9", 50);
+    service.checkRateLimit();
+    assertThat(openRl()).containsExactly("MON:MON_RATE_LIMIT:IP:198.51.100.9", "MON:MON_RATE_LIMIT:NET:198.51.100.0/24");
+    long m1 = mails();
+    assertThat(m1).as("两条各发 Amos + 安全两个地址").isEqualTo(4);
+
+    clock.set(Instant.parse("2031-03-04T06:02:00Z"));
+    service.checkRateLimit();
+    assertThat(openRl()).as("下个小时这个 IP 一次都没被拦：按 IP、按网段的都自动关").isEmpty();
+    assertThat(jdbc.queryForList("SELECT CONCAT(status, '/', IFNULL(ack_by, '-')) FROM mt_alert WHERE category = ? ORDER BY id", String.class, MonitorService.T_RL))
+        .as("系统关（ack_by 空）").containsExactly("ACK/-", "ACK/-");
+
+    blocked("198.51.100.9", 50);
+    service.checkRateLimit();
+    assertThat(openRl()).as("又涨上来 → 再提醒").containsExactly("MON:MON_RATE_LIMIT:IP:198.51.100.9", "MON:MON_RATE_LIMIT:NET:198.51.100.0/24");
+    assertThat(mails()).as("新的一小时有名额 → 再发信").isEqualTo(m1 + 4);
+  }
+
+  @Test
+  @DisplayName("#113 审查 🟡2：拿到名额之后发信那一步失败 → 提醒行、名额一起回滚（名额不白用）；下一轮照常写行、发信")
+  void quotaRolledBackWhenMailFails() {
+    String key = "MON:MON_DISK:/b67-quota";
+    MtAlerts.Alert a = new MtAlerts.Alert(MtAlerts.Level.MEDIUM, MonitorService.T_DISK, key, "磁盘用量 90%", "Disk 90%", "测试", "test");
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> alerts.raiseMonitor(a, Set.of(), true, () -> {
+      assertThat(counts.once(MonitorService.T_DISK + ":/b67-quota")).isTrue();
+      throw new IllegalStateException("模拟：发件箱写不进去");
+    })).hasMessageContaining("模拟");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM monitor_count WHERE kind LIKE 'GATE:%'", Long.class)).as("名额回滚了").isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, key)).as("提醒行也回滚了").isZero();
+    assertThat(alerts.raiseMonitor(a, Set.of(), true, () -> counts.once(MonitorService.T_DISK + ":/b67-quota"))).isTrue();
+    assertThat(mails()).as("名额还在 → 这次发出去（安全类两个地址）").isEqualTo(2);
   }
 
   // ------------------------------------------------------------------ 去重
@@ -393,7 +450,7 @@ class MonitorDbTest {
   }
 
   @Test
-  @DisplayName("处理掉、条件还在：同一小时不再提醒；下个小时再提醒一条")
+  @DisplayName("处理掉、条件还在：同一小时再记一条、不发信；下个小时补发（#113 审查 🟡1：名额只闸邮件）")
   void ackedStillOn() {
     for (int i = 0; i < 5; i++) counts.hit(MonitorCounts.TOPUP_SIG_FAIL);
     service.checkSigFails();
@@ -401,11 +458,14 @@ class MonitorDbTest {
     clock.set(T0.plusSeconds(600));
     for (int i = 0; i < 5; i++) counts.hit(MonitorCounts.TOPUP_SIG_FAIL);
     service.checkSigFails();
-    assertThat(alertsOf(MonitorService.T_SIG)).hasSize(1);
+    long m1 = mails();
+    assertThat(alertsOf(MonitorService.T_SIG)).as("#113 🟡1：行照写（后台看得到）").hasSize(2);
+    assertThat(m1).as("同一小时不再发信（安全类 2 个 + 验签失败类 1 个，只有第一次那 3 封）").isEqualTo(3);
     clock.set(Instant.parse("2031-03-04T06:01:00Z"));
     for (int i = 0; i < 5; i++) counts.hit(MonitorCounts.TOPUP_SIG_FAIL);
     service.checkSigFails();
-    assertThat(alertsOf(MonitorService.T_SIG)).hasSize(2);
+    assertThat(alertsOf(MonitorService.T_SIG)).as("还是那条待处理的").hasSize(2);
+    assertThat(mails()).as("下个小时补发一组").isEqualTo(6);
   }
 
   // ------------------------------------------------------------------ 外部心跳

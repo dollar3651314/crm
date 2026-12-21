@@ -122,10 +122,12 @@ class MonitorImpl implements Monitor {
     };
   }
 
-  /** 任务类提醒（4.9）：同一 (服务器日, 类型) 只提醒一次，任务重跑不重复发 */
+  /**
+   * 任务类提醒（4.9）：同一 (服务器日, 类型) 只提醒一次（行和信都只一次，确认后重跑也不再写），任务重跑不重复发；
+   * 名额和写行、排信同一事务（#113 审查 🟡2）。🟡1"名额只闸邮件"只用于按小时的那几类（MonitorRules）
+   */
   private void once(String type, LocalDate serverDay, MonitorRules.Route route, MonitorRules.Text t) {
-    if (!counts.once(type + ":" + serverDay, serverDay.atStartOfDay())) return;
-    alerts.raiseMonitor(new MtAlerts.Alert(route.level(), type, MonitorRules.openKey(type, serverDay.toString()), t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn()),
-        route.categories(), route.security());
+    alerts.raiseMonitorOnce(new MtAlerts.Alert(route.level(), type, MonitorRules.openKey(type, serverDay.toString()), t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn()),
+        route.categories(), route.security(), () -> counts.once(type + ":" + serverDay, serverDay.atStartOfDay()));
   }
 }

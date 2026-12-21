@@ -20,6 +20,8 @@ import org.springframework.stereotype.Component;
  *   <li>{@link #hit}：一句 {@code INSERT … ON DUPLICATE KEY UPDATE n = n + 1}，不先读再写，多实例同时记也不丢；记失败只记日志，不连累调用方。</li>
  *   <li>{@link #once}：这一小时这件事的"提醒名额"：插 {@code GATE:} 开头的一行，插进去返回 true，撞主键（同一小时已经有人拿过）返回 false。
  *       两个实例同时判同一件事只有一个拿到（问题索引 B178：不先 COUNT 再 INSERT）。</li>
+ *   <li>{@link #hitLater}：请求线程上记数（限流 429）只在内存里加，不等数据库（#113 审查 🟡4，问题索引"请求线程里不等待"第 2 次）；
+ *       {@link #flush} 把攒下的一次写进库（{@link MonitorCountsFlushJob} 每分钟、运行监控判限流前、应用停止前各调一次）。</li>
  * </ul>
  * 在调用方事务外用（自动提交）：撞主键时 MySQL 只回滚这一句。
  */
@@ -39,6 +41,10 @@ public class MonitorCounts {
 
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  /** 还没写进库的计数：（种类、整点）→ 次数；加和取走都经 ConcurrentHashMap 的按键原子操作，取走时不会丢正在加的那一次 */
+  private final java.util.concurrent.ConcurrentHashMap<Pending, Long> pending = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private record Pending(String kind, LocalDateTime hourUtc) {}
 
   public MonitorCounts(JdbcTemplate jdbc, Clock clock) {
     this.jdbc = jdbc;
@@ -56,6 +62,38 @@ public class MonitorCounts {
       jdbc.update("INSERT INTO monitor_count (kind, hour_utc, n) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE n = n + 1", cut(kind), hourNow());
     } catch (DataAccessException e) {
       log.warn("监控计数没记上（{}）：{}", kind, e.getClass().getName());
+    }
+  }
+
+  /** 请求线程上记一次（这一小时）：只在内存里加，不碰数据库；{@link #flush} 才写进库 */
+  public void hitLater(String kind) {
+    pending.merge(new Pending(cut(kind), hourNow()), 1L, Long::sum);
+  }
+
+  /** 把内存里攒下的计数写进库（每个（种类、整点）一句 upsert），返回写了几行；写失败的加回内存、下次再写 */
+  public int flush() {
+    int rows = 0;
+    for (Pending k : new java.util.ArrayList<>(pending.keySet())) {
+      Long n = pending.remove(k);
+      if (n == null || n == 0) continue;
+      try {
+        jdbc.update("INSERT INTO monitor_count (kind, hour_utc, n) VALUES (?, ?, ?) AS v ON DUPLICATE KEY UPDATE n = monitor_count.n + v.n", k.kind(), k.hourUtc(), n);
+        rows++;
+      } catch (DataAccessException e) {
+        pending.merge(k, n, Long::sum);
+        log.warn("监控计数没写进库（{}，下次再写）：{}", k.kind(), e.getClass().getName());
+      }
+    }
+    return rows;
+  }
+
+  /** 应用停止前把攒下的写进库（尽力而为） */
+  @jakarta.annotation.PreDestroy
+  void flushOnStop() {
+    try {
+      flush();
+    } catch (RuntimeException e) {
+      log.warn("停止前监控计数没写完：{}", e.toString());
     }
   }
 

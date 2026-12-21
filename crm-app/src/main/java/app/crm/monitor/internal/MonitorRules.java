@@ -11,8 +11,8 @@ import org.springframework.stereotype.Component;
 /**
  * 监控提醒的"开 / 关"（第 6 批 B6-7）：每条监控项每轮判一次，条件成立 → {@link #on}，不成立 → {@link #off}。
  * <ul>
- *   <li>去重两层：同一件事（类型 + 对象）还待处理时 {@code mt_alert.open_key_u} 唯一键只留一条；同一件事每个 UTC 小时只有一次"提醒名额"
- *       （{@link MonitorCounts#once}，唯一键 (kind, hour_utc)），两个实例同时判只一个拿到。都不先 COUNT 再 INSERT（问题索引 B178）。</li>
+ *   <li>去重两层：同一件事（类型 + 对象）还待处理时 {@code mt_alert.open_key_u} 唯一键只留一条（行总写）；同一件事每个 UTC 小时只有一次"邮件名额"
+ *       （{@link MonitorCounts#once}，唯一键 (kind, hour_utc)），两个实例同时判只一个拿到；名额只闸邮件（#113 审查 🟡1）。都不先 COUNT 再 INSERT（问题索引 B178）。</li>
  *   <li>恢复就清：条件不成立时把还待处理的那条自动关掉（{@link MtAlerts#resolve}）；被人处理掉、条件还在 → 下一个小时再提醒一次。</li>
  * </ul>
  */
@@ -51,13 +51,22 @@ class MonitorRules {
     return "MON:" + type + ":" + object;
   }
 
-  /** 条件成立：这一小时的名额拿到了才写提醒；写成（之前没有待处理的）返回 true */
+  /**
+   * 条件成立：提醒行总写（同一件事待处理时只一条，由 open_key_u 挡）；这一小时的名额只闸邮件，写行、拿名额、发信同一事务（#113 审查 🟡1 🟡2）。
+   * 写成（之前没有待处理的）返回 true。
+   */
   boolean on(String type, String object, Route route, Text text) {
-    if (!counts.once(type + ":" + object)) return false;
     boolean raised = alerts.raiseMonitor(new MtAlerts.Alert(route.level(), type, openKey(type, object), text.titleZh(), text.titleEn(), text.bodyZh(), text.bodyEn()),
-        route.categories(), route.security());
+        route.categories(), route.security(), () -> counts.once(type + ":" + object));
     if (raised) log.warn("监控：{} / {} 触发", type, object);
     return raised;
+  }
+
+  /** 还待处理的、这一类里对象以 objectPrefix 开头的对象（#113 审查 🔴1：按 IP / 网段的提醒要按"这一小时还热不热"逐个关） */
+  java.util.List<String> openObjects(String type, String objectPrefix) {
+    String p = openKey(type, objectPrefix);
+    String head = openKey(type, "");
+    return alerts.openKeys(p, 500).stream().map(k -> k.substring(head.length())).toList();
   }
 
   /** 条件不成立：还待处理的那条自动关掉 */

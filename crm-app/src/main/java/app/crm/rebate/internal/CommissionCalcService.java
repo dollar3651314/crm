@@ -359,7 +359,7 @@ class CommissionCalcService implements CommissionCalcOps {
           "MT5 account " + login + " has a balance deal " + deal + " (amount " + amount + ", MT5 server time " + wall + ", comment "
               + (comment.isBlank() ? "(empty)" : comment) + ") that crm did not send (the comment does not start with CRM#). Check who changed the balance"
               + " in the MT5 back office; the difference shows up in the next day's reconciliation for finance to claim."),
-          java.util.Set.of(), true);
+          java.util.Set.of(), true, null);
     } catch (RuntimeException e) {
       log.error("成交 {}：MT5 后台改余额的提醒没写上", deal, e);
     }

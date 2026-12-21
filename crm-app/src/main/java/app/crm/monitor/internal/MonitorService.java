@@ -185,6 +185,7 @@ class MonitorService {
 
   /** 限流 429：这一小时验证码、登录被拦合计 ≥ 200，或同一 IP / 网段 ≥ 50（各算一件事，按 IP / 网段去重） */
   void checkRateLimit() {
+    counts.flush(); // 本实例内存里攒的先写进库（别的实例的由它们自己每分钟写）
     LocalDateTime hour = counts.hourNow();
     long total = counts.count(C_RL, hour);
     if (total >= RL_TOTAL) {
@@ -198,9 +199,15 @@ class MonitorService {
     }
     for (String prefix : new String[] {C_RL_IP, C_RL_NET}) {
       Map<String, Long> hot = counts.atLeast(prefix, hour, RL_PER_SOURCE, 20);
+      String kind = prefix.equals(C_RL_IP) ? "IP:" : "NET:";
+      // #113 审查 🔴1：这一小时不在热名单里的 IP / 网段，还待处理的提醒自动关（以前只有合计那条会关）
+      // 判"还热不热"用不截到 20 个的名单（只是提醒最多发前 20 个），免得第 21 个以后的被误关
+      java.util.Set<String> hotObjects = new java.util.HashSet<>();
+      for (String k : counts.atLeast(prefix, hour, RL_PER_SOURCE, 500).keySet()) hotObjects.add(kind + k.substring(prefix.length()));
+      for (String open : rules.openObjects(T_RL, kind)) if (!hotObjects.contains(open)) rules.off(T_RL, open);
       for (Map.Entry<String, Long> e : hot.entrySet()) {
         String source = e.getKey().substring(prefix.length());
-        String object = (prefix.equals(C_RL_IP) ? "IP:" : "NET:") + source;
+        String object = kind + source;
         rules.on(T_RL, object, MonitorRules.AMOS_MEDIUM, new MonitorRules.Text("限流：" + source + " 这一小时被拦 " + e.getValue() + " 次",
             "Rate limit: " + source + " blocked " + e.getValue() + " times this hour",
             (prefix.equals(C_RL_IP) ? "同一 IP " : "同一网段 ") + source + " 这一小时（UTC " + hour + " 起）的验证码、登录请求被限流拦下 " + e.getValue()
