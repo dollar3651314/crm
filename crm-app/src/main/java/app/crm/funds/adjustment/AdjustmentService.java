@@ -127,9 +127,13 @@ public class AdjustmentService implements AdjustmentOps {
       if (!SUBTRACT.equals(dir)) throw new BizException(400, DIRECTION_INVALID, "扣回类调账只能减钱");
       if (reconDiffId == null) throw new BizException(400, DIFF_REQUIRED, "扣回类调账必须关联对账差异");
     }
+    if (ADD_BACK.equals(src)) {
+      if (!ADD.equals(dir)) throw new BizException(400, DIRECTION_INVALID, "补加类调账只能加钱");
+      if (reconDiffId == null) throw new BizException(400, DIFF_REQUIRED, "补加类调账必须关联对账差异");
+    }
     Customers.Customer customer = customers.get(customerId);
     if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
-    if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind, amt);
+    if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind, amt, src);
     wallets.createBoth(customerId);
     if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
       WalletOps.State state = wallet.read(customerId, kind);
@@ -310,7 +314,7 @@ public class AdjustmentService implements AdjustmentOps {
     }
     funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
     repo.result(row.id(), actual, debt, reviewerId);
-    if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id());
+    if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id(), ADD_BACK.equals(d.source()) ? ReconDiffs.METHOD_ADD_BACK : ReconDiffs.METHOD_CLAWBACK);
     // Q-D5 / Q-D6：扣回提交后另开事务，冲正差异全部 DONE 才撤 REVERSAL；失败就保持挂起。
     if (CLAWBACK.equals(d.source())) events.publishEvent(new AdjustmentCommitted(row.customerId()));
     notice(row.customerId(), kind, d, actual, debt, state);
@@ -347,7 +351,7 @@ public class AdjustmentService implements AdjustmentOps {
 
   private static String normalizeSource(String source) {
     String s = source == null || source.isBlank() ? NORMAL : source.strip().toUpperCase(Locale.ROOT);
-    if (!NORMAL.equals(s) && !CLAWBACK.equals(s)) throw new BizException(400, SOURCE_INVALID, "来源只能是 NORMAL / CLAWBACK");
+    if (!NORMAL.equals(s) && !CLAWBACK.equals(s) && !ADD_BACK.equals(s)) throw new BizException(400, SOURCE_INVALID, "来源只能是 NORMAL / CLAWBACK / ADD_BACK");
     return s;
   }
 
@@ -370,9 +374,26 @@ public class AdjustmentService implements AdjustmentOps {
    * TopUP 冲正、出金退回后又付：只能扣主钱包、金额等于差异上的 crm 金额（差异的类型和金额记下后不变，事务外核即可）；
    * 佣金类（成交被删 / 成交量变了，按 IB 拆的那几行）只能扣 IB 的佣金钱包（任务书 Q3）。
    */
-  private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind, BigDecimal amt) {
+  private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind, BigDecimal amt, String src) {
     ReconDiffs.Diff d = reconDiffs.find(diffId);
     if (d == null) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+    // 第 6 批 B6-6："MT5 有、crm 没完成"的划转单改判完成后：钱包 → MT5 扣回（AC-06-07）、MT5 → 钱包补加（AC-06-53），主钱包、金额 = 单子金额；
+    // 补加只认这一种差异（改判过没有由差异的条件更新挡）
+    boolean transfer = ReconDiffs.CRM_NOT_DONE.equals(d.type());
+    if (ADD_BACK.equals(src) && !transfer) throw new BizException(400, SOURCE_INVALID, "补加类调账只能从\"MT5 有、crm 没完成\"的划转差异发起");
+    if (transfer) {
+      if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+      String ref = d.refNo() == null ? "" : d.refNo();
+      String want = ref.startsWith("M2W-") ? ADD_BACK : ref.startsWith("W2M-") ? CLAWBACK : null;
+      if (!src.equals(want)) {
+        throw new BizException(400, SOURCE_INVALID, "钱包 → MT5 的单改判完成后只能扣回，MT5 → 钱包的单改判完成后只能补加");
+      }
+      if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "划转差异只能调主钱包");
+      if (d.crmAmount() == null || amt.compareTo(d.crmAmount().abs()) != 0) {
+        throw new BizException(400, "DIFF_AMOUNT", "金额要等于划转单金额 " + (d.crmAmount() == null ? "-" : d.crmAmount().abs().setScale(2).toPlainString()));
+      }
+      return;
+    }
     boolean commission = ReconDiffs.DEAL_MISSING.equals(d.type()) || ReconDiffs.VOLUME_MISMATCH.equals(d.type());
     if (!commission) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");

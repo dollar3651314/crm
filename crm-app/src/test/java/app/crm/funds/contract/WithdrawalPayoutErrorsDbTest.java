@@ -80,6 +80,9 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
         .isEqualTo(1);
     TodoSource todo = todos.stream().filter(t -> t.source().equals("WITHDRAW_FINANCE")).findFirst().orElseThrow();
     assertThat(todo.items(admin())).hasSize(1);
+    // B6-7：状态不明的出金算"还冻着钱"（钱包核对对得上），也算进出金付款异常积压（运行监控）
+    assertThat(health.checkCustomer(c).mismatches()).isEmpty();
+    assertThat(health.payoutBacklog().count()).isGreaterThanOrEqualTo(1);
 
     // 1 小时：未满 24 小时，按钮不可用
     setUnknownAt(v.id(), LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
@@ -98,7 +101,11 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertWallet(c, "1000.00", "0.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND title_zh='出金已退回钱包'", Long.class, c))
         .isEqualTo(1);
+    assertThat(health.checkCustomer(c).mismatches()).as("B6-7：退回后不再冻结，钱包核对对得上").isEmpty();
   }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  app.crm.funds.api.FundsHealth health;
 
   @Test
   @DisplayName("AC-05-10 余额不足：先待付款不建单，恢复后同一单号自动重发，最终只完成一笔")
@@ -110,6 +117,7 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertThat(v.payoutNo()).isNull();
     assertThat(TOPUP.created.get()).isZero();
     assertWallet(c, "1000.00", "100.00");
+    assertThat(health.checkCustomer(c).mismatches()).as("B6-7：待付款的出金算还冻着钱").isEmpty();
 
     TOPUP.available = new BigDecimal("100000.00");
     assertThat(svc.retryWaiting()).isGreaterThanOrEqualTo(1);
@@ -123,6 +131,7 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertThat(ops.get(v.id()).status()).isEqualTo("DONE");
     assertThat(TOPUP.created.get()).isEqualTo(1);
     assertThat(counting.settlesOf(c)).isEqualTo(1);
+    assertThat(health.checkCustomer(c).mismatches()).as("B6-7：付完结算后钱包核对对得上").isEmpty();
   }
 
   @Test

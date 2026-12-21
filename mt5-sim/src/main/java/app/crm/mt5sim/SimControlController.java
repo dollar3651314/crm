@@ -241,9 +241,41 @@ public class SimControlController {
     return WebApiController.ok(null);
   }
 
-  /** 清空全部数据、异常、推送登记、会话状态、假邮箱，时钟回到系统时间。 */
+  /** 假的外部心跳服务（crm 第 6 批 B6-7，N14）：编号 → 收到几次。测试环境 crm-app 的 CRM_HEARTBEAT_URL 指向 /sim/heartbeat/{编号} */
+  private final Map<String, java.util.concurrent.atomic.AtomicLong> heartbeats = new java.util.concurrent.ConcurrentHashMap<>();
+  private static final java.util.regex.Pattern HEARTBEAT_ID = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,64}");
+
+  /**
+   * 收一次心跳（照 Healthchecks.io 的报到网址：GET / POST 都算一次，回纯文本 OK）。编号只许字母、数字、- 和 _，最长 64，否则 400。
+   * 只有控制接口开着（dev、test profile）才有，生产编排里没有模拟器。
+   */
+  @org.springframework.web.bind.annotation.RequestMapping(value = "/heartbeat/{id}", method = {org.springframework.web.bind.annotation.RequestMethod.GET,
+      org.springframework.web.bind.annotation.RequestMethod.POST}, produces = "text/plain")
+  public org.springframework.http.ResponseEntity<String> heartbeat(@org.springframework.web.bind.annotation.PathVariable String id) {
+    if (!HEARTBEAT_ID.matcher(id).matches()) return org.springframework.http.ResponseEntity.badRequest().body("bad id");
+    heartbeats.computeIfAbsent(id, k -> new java.util.concurrent.atomic.AtomicLong()).incrementAndGet();
+    return org.springframework.http.ResponseEntity.ok("OK");
+  }
+
+  /** 每个编号收到几次心跳：{counts: {编号: 次数}} */
+  @GetMapping("/heartbeats")
+  public Map<String, Object> heartbeats() {
+    Map<String, Long> counts = new java.util.TreeMap<>();
+    heartbeats.forEach((k, v) -> counts.put(k, v.get()));
+    return WebApiController.ok(Map.of("counts", counts));
+  }
+
+  /** 清空心跳计数 */
+  @DeleteMapping("/heartbeats")
+  public Map<String, Object> clearHeartbeats() {
+    heartbeats.clear();
+    return WebApiController.ok(null);
+  }
+
+  /** 清空全部数据、异常、推送登记、会话状态、假邮箱、心跳计数，时钟回到系统时间。 */
   @PostMapping("/reset")
   public Map<String, Object> reset() {
+    heartbeats.clear();
     sim.reset();
     events.reset();
     faults.clear();

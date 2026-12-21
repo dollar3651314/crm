@@ -3,6 +3,7 @@ package app.crm.payment.deposit;
 import app.crm.common.audit.Audit;
 import app.crm.common.docno.DocNoAllocator;
 import app.crm.common.error.BizException;
+import app.crm.common.monitor.MonitorCounts;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
 import app.crm.customer.api.Customers;
@@ -65,12 +66,14 @@ public class TopUpCallbackService {
   private final String secret;
   private final WithdrawalPayoutApply withdrawals;
   private final ReversalSuspendOps suspends;
+  private final MonitorCounts counts;
   private final MtAlerts alerts;
 
   public TopUpCallbackService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallet, Wallets wallets, Customers customers,
       PerfEvents perf, Notices notices, ReconDiffs reconDiffs, DocNoAllocator docNo, TransactionTemplate tx, Clock clock,
-      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends, MtAlerts alerts,
+      WithdrawalPayoutApply withdrawals, ReversalSuspendOps suspends, MonitorCounts counts, MtAlerts alerts,
       @Value("${crm.payment.topup.secret:${CRM_TOPUP_SECRET:}}") String secret) {
+    this.counts = counts;
     this.jdbc = jdbc;
     this.funds = funds;
     this.wallet = wallet;
@@ -457,6 +460,8 @@ public class TopUpCallbackService {
     tx.executeWithoutResult(s -> insertCallback(eventId, "unknown", "INVALID", "SIGNATURE_FAILED", null, null, null, null, null, null, raw,
         message, now()));
     log.warn("TopUP 回调验签失败 eventId={}", eventId == null ? "" : eventId);
+    // 13.7：每小时 ≥ 5 次高级提醒（运行监控按这个计数判，B6-7）
+    counts.hit(MonitorCounts.TOPUP_SIG_FAIL);
   }
 
   private void insertCallback(String eventId, String type, String verify, String handle, Long fundTxId, Long customerId,

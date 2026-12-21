@@ -59,10 +59,10 @@ class ReconDiffRepo implements ReconDiffs {
         + " WHERE id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL"
         // 佣金类只认按 IB 拆的（扣回对象 ib_id，整笔一条为空不能扣）；客户核对在事务外按 ib_id 找 IB 的客户做（ib_id 写入后不变）。别的类型按差异上的客户
         + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))"
-        // B6-5：出金退回后又付的，先改判已完成才能扣回（R-05-16）
-        + " AND (diff_type <> ? OR handle_method = ?)",
+        // B6-5：出金退回后又付的，先改判已完成才能扣回（R-05-16）；B6-6：划转"MT5 有、crm 没完成"先改判完成才能扣回 / 补加
+        + " AND (diff_type NOT IN (?, ?) OR handle_method = ?)",
         WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
-        customerId, PAYOUT_PAID_AFTER_REFUND, METHOD_REJUDGE) > 0;
+        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE) > 0;
   }
 
   @Override
@@ -73,10 +73,10 @@ class ReconDiffRepo implements ReconDiffs {
   }
 
   @Override
-  public void finishAdjustment(long diffId, long fundTxId) {
+  public void finishAdjustment(long diffId, long fundTxId, String method) {
     jdbc.update("UPDATE recon_diff SET status=?, handled_by=claimed_by, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?"
         + " WHERE id=? AND adjustment_fund_tx_id=? AND status=?",
-        DONE, ClockConfig.utc(clock), METHOD_CLAWBACK, fundTxId, diffId, fundTxId, WAITING_ADJUSTMENT);
+        DONE, ClockConfig.utc(clock), method, fundTxId, diffId, fundTxId, WAITING_ADJUSTMENT);
   }
 
   @Override
@@ -96,8 +96,8 @@ class ReconDiffRepo implements ReconDiffs {
   @Override
   public boolean markRejudged(long diffId, long staffId) {
     return jdbc.update("UPDATE recon_diff SET handle_method=?, handled_by=?, handled_at_utc=?"
-        + " WHERE id=? AND party=? AND diff_type=? AND status=? AND claimed_by=? AND handle_method IS NULL",
-        METHOD_REJUDGE, staffId, ClockConfig.utc(clock), diffId, PARTY_TOPUP, PAYOUT_PAID_AFTER_REFUND, PROCESSING, staffId) == 1;
+        + " WHERE id=? AND ((party=? AND diff_type=?) OR (party=? AND diff_type=?)) AND status=? AND claimed_by=? AND handle_method IS NULL",
+        METHOD_REJUDGE, staffId, ClockConfig.utc(clock), diffId, PARTY_TOPUP, PAYOUT_PAID_AFTER_REFUND, PARTY_MT5, CRM_NOT_DONE, PROCESSING, staffId) == 1;
   }
 
   @Override

@@ -40,6 +40,24 @@ public class Templates {
     this.clock = clock;
   }
 
+  /** 一条客户站内信的中英标题、正文（{@link #renderNotice}） */
+  public record Notice(String titleZh, String titleEn, String bodyZh, String bodyEn) {}
+
+  /**
+   * 第 6 批 B6-6：只发站内信的模板（不经发件箱，所以不放在 TemplateMailer，M1 的发信入口白名单不变）（收件人 CUSTOMER_NOTICE，如 E-44）用当前版本渲染成站内信——主题当标题、正文当正文，中英分开（站内信按客户语言显示一种），
+   * 不加邮件的固定结尾。变量少给一个抛 IllegalStateException（同 {@link TemplateMailer} 发信时）。
+   */
+  public Notice renderNotice(TemplateKey key, MailVars vars) {
+    if (!"CUSTOMER_NOTICE".equals(key.recipients())) throw new IllegalArgumentException(key + " 不是站内信模板");
+    for (String n : key.vars()) if (!vars.names().contains(n)) throw new IllegalStateException(key + " 少了变量 " + n);
+    Map<String, TemplateRepo.Row> cur = repo.current(key.name());
+    TemplateRepo.Row zh = cur.get("zh");
+    TemplateRepo.Row en = cur.get("en");
+    if (zh == null || en == null) throw new IllegalStateException("通知模板 " + key + " 缺中文或英文");
+    java.util.function.BiFunction<String, String, String> r = (text, lang) -> TemplateText.render(text, n -> key.vars().contains(n) ? vars.get(n, lang) : null);
+    return new Notice(r.apply(zh.subject(), "zh"), r.apply(en.subject(), "en"), r.apply(zh.body(), "zh"), r.apply(en.body(), "en"));
+  }
+
   /** 谁在改（员工号、姓名、IP） */
   public record Editor(long staffId, String name, String ip) {}
 

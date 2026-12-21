@@ -818,6 +818,7 @@
     "toAlertNew": "The newly added alert address",
     "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
     "toAlertList": "Alert addresses in the MT5 alerts category",
+    "toCustomerNotice": "The customer (site notice only, no email)",
     "version": "Version {{n}}",
     "changed": "Edited",
     "edit": "Edit",
@@ -1542,7 +1543,8 @@
     },
     "adjSrc": {
       "NORMAL": "Normal",
-      "CLAWBACK": "Clawback"
+      "CLAWBACK": "Clawback",
+      "ADD_BACK": "Add back"
     },
     "adjStatus": {
       "PENDING": "Pending review",
@@ -2046,6 +2048,10 @@
     "closeWarn": "Close after review: no money moves; the reason goes into the audit log.",
     "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
     "clawAmountRange": "Clawback must be greater than 0 and at most {{max}} (the commission this IB earned on the deal)",
-    "clawVolumeHint": "Volume changed from {{crm}} to {{party}} (raw): this IB earned {{paid}} on the original volume (full commission, not the difference). Prefilled {{suggested}} pro rata by volume; please check before submitting. It cannot exceed {{paid}}."
+    "clawVolumeHint": "Volume changed from {{crm}} to {{party}} (raw): this IB earned {{paid}} on the original volume (full commission, not the difference). Prefilled {{suggested}} pro rata by volume; please check before submitting. It cannot exceed {{paid}}.",
+    "addBack": "Add back by adjustment",
+    "addBackWarn": "Add {{amount}} back to customer {{customer}}'s main wallet (transfer {{ref}}: MT5 deducted it but the wallet never received it). The diff becomes \"waiting for adjustment approval\"; once approved the amount is credited (any debt is repaid first) and the diff closes automatically; it returns to open if rejected or withdrawn.",
+    "rejudgeW2mWarn": "Change wallet → MT5 transfer {{ref}} ({{amount}}, customer {{customer}}) from \"failed\" to \"completed\": MT5 has it, but the daily reconciliation already returned the money to the wallet. The wallet is not touched now; then use \"Claw back by adjustment\" on this diff to deduct {{amount}} from the main wallet (any shortfall becomes debt). The diff closes once the adjustment is approved. This can only be done once.",
+    "rejudgeM2wWarn": "Change MT5 → wallet transfer {{ref}} ({{amount}}, customer {{customer}}) from \"failed\" to \"completed\": MT5 already deducted it but the wallet never received it. The wallet is not touched now; then use \"Add back by adjustment\" on this diff to credit {{amount}} to the main wallet. The diff closes once the adjustment is approved. This can only be done once."
   }
 }

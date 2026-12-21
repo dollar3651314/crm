@@ -94,6 +94,8 @@
     "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
     "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" },
+    "划转标失败日对账后解冻": { "zh": "划转标失败、日对账后解冻退回", "en": "Failed transfer unfrozen after daily reconciliation" },
+    "划转改判完成": { "zh": "划转标失败后 MT5 又出现、改判完成（★）", "en": "★ Failed transfer re-judged as completed (found in MT5)" },
     "加限制": { "zh": "加客户限制（★）", "en": "★ Add customer restriction" },
     "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" },
     "领取对账差异": { "zh": "领取对账差异", "en": "Claim reconciliation diff" },

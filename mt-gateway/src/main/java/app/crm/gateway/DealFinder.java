@@ -36,7 +36,8 @@ public class DealFinder {
    *
    * @param fromEpoch MT5 服务器时间秒数（含；不是 UTC 秒，见 {@link GatewayController#find}）
    * @param toEpoch   MT5 服务器时间秒数（含）
-   * @throws IllegalStateException 查询本身失败（不是"没找到"）；调用方按"这一轮没查到，下一轮再来"处理
+   * @throws IllegalStateException 查询本身失败（不是"没找到"）：MT5 回失败、回包不是列表、翻满 {@link #MAX_PAGES} 页还没翻完；
+   *     调用方按"这一轮没查到，下一轮再来"处理
    */
   public List<Found> byRemark(long login, String remark, long fromEpoch, long toEpoch) {
     if (remark == null || remark.isBlank()) throw new IllegalArgumentException("备注不能为空");
@@ -52,19 +53,20 @@ public class DealFinder {
       Mt5Client.Result r = client.execute("deal/get_page", q);
       if (!r.done()) throw new IllegalStateException("deal/get_page 失败：" + r.outcome() + " " + r.retcode());
       JsonNode a = r.answer();
-      int n = a == null || !a.isArray() ? 0 : a.size();
-      if (a != null && a.isArray()) {
-        for (JsonNode d : a) {
-          String c = text(d, "Comment", "comment");
-          if (!remark.equals(c)) continue;
-          out.add(new Found(number(d, "Deal", "ticket").longValue(), c, number(d, "Profit", "profit").doubleValue(),
-              text(d, "Action", "action"), number(d, "Time", "time").longValue()));
-        }
+      // B6-6（#120 审查 🟡3）：回包不是数组不能当"这一页没有"——crm 会把"查不到"当成 MT5 没这笔去解冻；算查询失败
+      if (a == null || !a.isArray()) throw new IllegalStateException("deal/get_page 回包不是列表");
+      int n = a.size();
+      for (JsonNode d : a) {
+        String c = text(d, "Comment", "comment");
+        if (!remark.equals(c)) continue;
+        out.add(new Found(number(d, "Deal", "ticket").longValue(), c, number(d, "Profit", "profit").doubleValue(),
+            text(d, "Action", "action"), number(d, "Time", "time").longValue()));
       }
-      if (n < PAGE) break;
+      if (n < PAGE) return List.copyOf(out);
       offset += n;
     }
-    return List.copyOf(out);
+    // 翻满 MAX_PAGES 页最后一页还是满的 = 没翻完：不能把翻到的部分当全部（同上，会被当成"查不到"），算查询失败
+    throw new IllegalStateException("翻满 " + MAX_PAGES + " 页（" + (long) MAX_PAGES * PAGE + " 笔）还没翻完，时间段太长");
   }
 
   /** MT5 返回首字母大写键（Deal/Comment/Profit），本地双写用小写；两种都认 */

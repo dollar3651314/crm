@@ -35,6 +35,10 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'ss'), `#!/bin/sh\ncase "$*" in *':80 '*) cat "${bin}/ss80" ;; *':443 '*) cat "${bin}/ss443" ;; esac\n`);
   chmodSync(join(bin, 'ss'), 0o755);
   writeFileSync(join(bin, 'ps'), psNames);
+  // 假的 df（B6-7 磁盘检查）：opts.df 是用量百分比，默认 10%（不报、不调 crm-app，原有用例的调用记录不变）；之后可用 setDf 换
+  writeFileSync(join(bin, 'dfpct'), String(opts.df ?? 10));
+  writeFileSync(join(bin, 'df'), `#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho "/dev/vda1 1000 100 900 $(cat '${bin}/dfpct')% /"\n`);
+  chmodSync(join(bin, 'df'), 0o755);
   if (config !== null) writeFileSync(join(bin, 'config'), config);
   writeFileSync(join(bin, 'exec'), opts.exec ?? 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"ok":true}');
   const fail = opts.fail ? `case "$*" in *'${opts.fail}'*) echo "$*" >> "${bin}/calls"; exit 1 ;; esac\n` : '';
@@ -50,7 +54,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
   if (opts.inspect !== undefined) writeFileSync(join(bin, 'inspect'), opts.inspect);
-  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), setDf: (p) => writeFileSync(join(bin, 'dfpct'), String(p)), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -173,6 +177,45 @@ function homeWithEnv(values) {
   return home;
 }
 const update = (home, d, extra = {}) => run(['update'], { CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), PATH: `${d.bin}:${process.env.PATH}`, ...extra });
+
+test('update：.env 的 CRM_HEARTBEAT_URL 没填 → 提醒（B6-7 外部心跳）；填了不提醒', () => {
+  assert.match(update(homeWithEnv({}), fakeDocker('crm-crm-app-1\n')).stdout, /提醒：.env 的 CRM_HEARTBEAT_URL 没填/);
+  assert.doesNotMatch(update(homeWithEnv({ CRM_HEARTBEAT_URL: 'http://mt5-sim:8095/sim/heartbeat/staging' }), fakeDocker('crm-crm-app-1\n')).stdout, /CRM_HEARTBEAT_URL/);
+});
+
+test('update：磁盘 69% 不报；70% 告警并报给 crm-app（/internal/ops/disk）、记下；降回 69% 再报一次让提醒自动关、删记号，之后不再调（B6-7）', () => {
+  const home = homeWithEnv({});
+  const marker = join(home, '.disk-alert');
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolved(), { df: 69 });
+  let r = update(home, d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.deepEqual(resetCalls(d), [], '69% 没超、没记号：不调');
+  assert.ok(!existsSync(marker));
+  assert.doesNotMatch(r.stdout, /磁盘/);
+  d.setDf(70);
+  r = update(home, d);
+  assert.match(r.stdout, /告警：.* 所在磁盘已用 70%（阈值 70%）/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/disk']);
+  assert.deepEqual(d.execIn().at(-1), { path: home, usedPercent: 70 });
+  assert.ok(existsSync(marker));
+  d.setDf(69);
+  r = update(home, d);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/disk', '/internal/ops/disk'], '降回来报一次');
+  assert.deepEqual(d.execIn().at(-1), { path: home, usedPercent: 69 });
+  assert.ok(!existsSync(marker));
+  update(home, d);
+  assert.equal(resetCalls(d).length, 2, '恢复报过之后不再调');
+});
+
+test('update：磁盘超了但 crm-app 没接住（回 500）→ 告警"没报给 crm-app"，不记号，下一轮再报（B6-7）', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolved(), { df: 85, exec: 'HTTP/1.1 500 \r\nContent-Type: application/json\r\n\r\n{"message":"x"}' });
+  const r = update(home, d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /告警：磁盘用量没报给 crm-app（回 500）/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/disk']);
+  assert.ok(!existsSync(join(home, '.disk-alert')));
+});
 
 test('update：已装好的 .env 没有网关服务令牌（B2-2～B2-8 第 3 轮新加）→ update 在本机补上（原行、64 位十六进制、不打印），再跑不改', () => {
   for (const line of ['', '=']) {
