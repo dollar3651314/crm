@@ -481,3 +481,20 @@ test('CI：每个测试报告 artifact 的名字都带 --a${{ github.run_attempt
   for (const n of names) assert.match(n, /--a\$\{\{ github\.run_attempt \}\}$/, `${n} 没带第几次运行`);
   assert.match(ci, /pattern: test-reports-\*/);
 });
+
+test('后台任务调到推断接口（job-inferred-hits*.txt）：单列一行显示，不算到任何用例头上、不改三栏（#94 审查第 1 条）', () => {
+  // 接口名用假的（这个文件是 AC-39-02 的用例，静态扫会把真的推断命令名当成"用到推断"）
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  mkdirSync(join(dir, 'test-reports-e2e'));
+  writeFileSync(join(dir, 'test-reports-e2e', 'job-inferred-hits-e2e.txt'), 'demo/cmd_a\t12\ndemo/cmd_b\t1\n');
+  writeFileSync(join(dir, 'test-reports-e2e', 'inferred-hits-e2e.txt'), 'smoke.spec.ts\tAC-01-01 x\n');
+  const r = readReports(dir);
+  assert.deepEqual([...r.jobInferred], [['demo/cmd_a', 12], ['demo/cmd_b', 1]]);
+  assert.deepEqual([...r.inferred], ['smoke.spec.ts\tAC-01-01 x'], '后台任务的不进用例的推断名单');
+  const out = check(base(), { ...opts(), runs: r });
+  assert.match(out.report.join('\n'), /后台任务调到推断实现的接口.*demo\/cmd_a 12 次、demo\/cmd_b 1 次/);
+  // 没有这个文件：不出这一行
+  const empty = mkdtempSync(join(tmpdir(), 'reports-'));
+  mkdirSync(join(empty, 'test-reports-e2e'));
+  assert.doesNotMatch(check(base(), { ...opts(), runs: readReports(empty) }).report.join('\n'), /后台任务/);
+});

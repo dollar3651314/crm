@@ -1,8 +1,9 @@
 -- 第 5 批 B5-2 拉成交、算佣（任务书 -3 B5-2；技术方案 3.11、4.5、4.10、6.1、6.4、6.5、7.1 第 4 步）。
 -- 迁移号：staging 最大 V35（B5-1）；V36 是 #92（B147）的时钟告警邮件模板，V37 被契约 E 证明分支（#93，不合并）用，正式实现取 V38，避免同一个库上撞号。
 
--- 成交副本：主键 = MT5 deal 号（同一笔拉到两次只入一次，F15）。原始列和入库时定下的列写一次不改，只有 calc_status 能变（3.11）。
--- 触发器拦不了：scripts/check-migrations.mjs 白名单只许只增表的拦改删触发器（要 Amos 同意加口子，PR 待统一修复第 1 条），先靠代码：只有 CommissionCalcService 改 deal_copy，且只改 calc_status
+-- 成交副本：主键 = MT5 deal 号（同一笔拉到两次只入一次，F15）。只追加：原始列和入库时定下的列写一次，不改不删（3.11）。
+-- 处理状态不放这张表（放 deal_calc），这样 deal_copy 能整张拦 UPDATE / DELETE：下面两个触发器是迁移检查的窄口子，
+-- 经 Amos 12-21 同意、只限 deal_copy 这一张表（scripts/check-migrations.mjs DEAL_COPY_TRIGGERS，按表名 + 触发器名 + BEFORE UPDATE / DELETE 精确匹配）
 CREATE TABLE deal_copy (
   deal               BIGINT UNSIGNED NOT NULL COMMENT 'MT5 deal 号',
   login              BIGINT UNSIGNED NOT NULL,
@@ -19,11 +20,25 @@ CREATE TABLE deal_copy (
   symbol_group       VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '入库时按 mt_symbol.path 记下的产品组（3.11，之后挪文件夹不影响重跑）',
   seen_after_mt5_utc DATETIME        NOT NULL COMMENT '这一轮窗口终点（MT5 时钟 UTC）',
   raw_json           JSON            NOT NULL COMMENT 'MT5 回包原样',
-  calc_status        VARCHAR(24)     NOT NULL COMMENT 'PENDING 待算 / CALCULATED 已算 / NOT_COUNTED 不计佣 / SKIPPED_NO_ACCOUNT / SKIPPED_INCOMPLETE',
   PRIMARY KEY (deal),
-  KEY idx_deal_copy_status (calc_status, time_utc, deal),
-  KEY idx_deal_copy_day (server_day, login)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '成交副本（只有 calc_status 会变）';
+  KEY idx_deal_copy_day (server_day, login),
+  KEY idx_deal_copy_login (login, time_utc)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '成交副本（只追加，不改不删）';
+
+CREATE TRIGGER deal_copy_no_update BEFORE UPDATE ON deal_copy FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'deal_copy is append-only';
+
+CREATE TRIGGER deal_copy_no_delete BEFORE DELETE ON deal_copy FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'deal_copy is append-only';
+
+-- 成交的处理状态（一笔一行，和 deal_copy 同一事务插入）：只有这一列会变。time_utc 抄一份，"按 (成交时刻, deal) 取待算"走索引不回 deal_copy
+CREATE TABLE deal_calc (
+  deal        BIGINT UNSIGNED NOT NULL COMMENT 'MT5 deal 号（= deal_copy.deal）',
+  time_utc    DATETIME        NOT NULL COMMENT '= deal_copy.time_utc',
+  calc_status VARCHAR(24)     NOT NULL COMMENT 'PENDING 待算 / CALCULATED 已算 / NOT_COUNTED 不计佣 / SKIPPED_NO_ACCOUNT / SKIPPED_INCOMPLETE',
+  PRIMARY KEY (deal),
+  KEY idx_deal_calc_status (calc_status, time_utc, deal)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '成交处理状态（拆出来让 deal_copy 只追加）';
 
 
 -- 拉取游标（存 UTC，不存服务器时间，10.4）：一条流一行

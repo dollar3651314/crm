@@ -1,6 +1,7 @@
 package app.crm.mtsync.api;
 
 import app.crm.common.error.BizException;
+import app.crm.common.trace.CallOrigin;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -56,12 +57,14 @@ public class MtGatewayClient {
     int status;
     String text;
     try {
-      HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/mt5/call"))
+      HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/mt5/call"))
           .header("Content-Type", "application/json")
           .header("X-Gateway-Token", token)
           .timeout(FUND_COMMANDS.contains(command) ? fundReadTimeout : Duration.ofSeconds(15))
-          .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
-          .build();
+          .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+      // 定时任务发起的调用带来源标记（#94 审查第 1 条；网关转给 MT5，模拟器分开计推断标记）
+      if (CallOrigin.JOB.equals(CallOrigin.current())) b.header(CallOrigin.HEADER, CallOrigin.JOB);
+      HttpRequest req = b.build();
       HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
       status = res.statusCode();
       text = res.body();

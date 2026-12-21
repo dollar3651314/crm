@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -40,11 +41,11 @@ import tools.jackson.databind.JsonNode;
  * <p>一轮：先判时钟（B147 暂停就什么都不做）→ 拿 {@code job_lease} 租约 → 窗口 [游标 − 10 分钟, MT5 现在 − 2 分钟] 经网关 {@code deal/get_batch} 拉、
  * 按 deal 号去重入 {@code deal_copy} → 按 (成交时刻, deal) 顺序每 500 笔一个事务算 → 全部成功才推游标。
  *
- * <p>"只能一个"：一笔成交先用条件更新抢（{@code UPDATE deal_copy … WHERE calc_status = 'PENDING'}，后来的等先到的提交后读到最新值、改 0 行就返回 false），
+ * <p>"只能一个"：一笔成交先用条件更新抢（{@code UPDATE deal_calc … WHERE calc_status = 'PENDING'}，后来的等先到的提交后读到最新值、改 0 行就返回 false），
  * 明细唯一 {@code (deal, ib_id)} 兜底；一批里撞了唯一键整批回滚、改逐笔（6.5）。一笔成交的明细、业绩事件、统计、状态在同一事务里写。
  *
  * <p>本类用到 {@link EffectiveTime}，受 B152 {@code arch/EffectiveTimeOnlyTest} 管：不自己取时间，"现在"只用 {@link EffectiveTime#mt5Now()}。
- * 只有本类改 {@code deal_copy}，而且只改 {@code calc_status}（3.11；触发器加不了，见 V38 开头）。
+ * {@code deal_copy} 只追加（3.11；V38 的两个触发器拦改删，迁移检查窄口子经 Amos 12-21 同意）；处理状态在 {@code deal_calc}，只有本类改它的 {@code calc_status}。
  */
 @Service
 class CommissionCalcService implements CommissionCalcOps {
@@ -165,11 +166,20 @@ class CommissionCalcService implements CommissionCalcOps {
     // 夏令时结束那一小时的"分遍"在 B5-5；这里按第一遍换（ServerTime 唯一换算入口）
     Instant t = ServerTime.toUtc(wall, ServerTime.Pass.FIRST);
     long position = d.path("PositionID").asLong(0);
-    return jdbc.update("INSERT INTO deal_copy (deal, login, position_id, symbol, action, entry, volume_raw, volume_closed_raw, time_server, time_utc, server_offset,"
-        + " server_day, symbol_group, seen_after_mt5_utc, raw_json, calc_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')"
-        + " ON DUPLICATE KEY UPDATE deal = deal", d.path("Deal").asLong(), d.path("Login").asLong(), position == 0 ? null : position, symbol,
-        d.path("Action").asInt(), d.path("Entry").asInt(), d.path("Volume").asLong(), d.path("VolumeClosed").asLong(), wall, utc(t), ServerTime.offsetHours(t),
-        Date.valueOf(ServerTime.serverDay(t)), symbolGroup, utc(seenAfter), d.toString()) > 0 ? 1 : 0;
+    long deal = d.path("Deal").asLong();
+    // 副本和状态同一事务插（deal_copy 只追加、有拦改的触发器，不能用 ON DUPLICATE KEY UPDATE：撞主键时会走 UPDATE 触发器）
+    try {
+      tx.executeWithoutResult(s -> {
+        jdbc.update("INSERT INTO deal_copy (deal, login, position_id, symbol, action, entry, volume_raw, volume_closed_raw, time_server, time_utc, server_offset,"
+            + " server_day, symbol_group, seen_after_mt5_utc, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deal, d.path("Login").asLong(),
+            position == 0 ? null : position, symbol, d.path("Action").asInt(), d.path("Entry").asInt(), d.path("Volume").asLong(), d.path("VolumeClosed").asLong(),
+            wall, utc(t), ServerTime.offsetHours(t), Date.valueOf(ServerTime.serverDay(t)), symbolGroup, utc(seenAfter), d.toString());
+        jdbc.update("INSERT INTO deal_calc (deal, time_utc, calc_status) VALUES (?, ?, 'PENDING')", deal, utc(t));
+      });
+      return 1;
+    } catch (DuplicateKeyException e) {
+      return 0;
+    }
   }
 
   /** 产品组 = mt_symbol.path 去掉最后一段（入库时记下，3.11）；没有映射为空串 */
@@ -186,32 +196,74 @@ class CommissionCalcService implements CommissionCalcOps {
   private int calcUpTo(Instant end, String owner) {
     int total = 0;
     while (true) {
-      List<Long> ids = jdbc.queryForList("SELECT deal FROM deal_copy WHERE calc_status = 'PENDING' AND time_utc <= ? ORDER BY time_utc, deal LIMIT " + BATCH,
+      List<Long> ids = jdbc.queryForList("SELECT deal FROM deal_calc WHERE calc_status = 'PENDING' AND time_utc <= ? ORDER BY time_utc, deal LIMIT " + BATCH,
           Long.class, utc(end));
       if (ids.isEmpty()) return total;
       if (!lease.renew(JobLease.DEAL_CALC, owner)) throw new IllegalStateException("算佣租约过期被别的实例拿走，这一轮停下、游标不动");
       try {
         tx.executeWithoutResult(s -> {
-          for (long id : ids) calcInTx(id);
+          Map<Long, Long> sales = lockCustomers(ids);
+          for (long id : ids) calcInTx(id, sales);
         });
-      } catch (DuplicateKeyException e) {
-        // 6.5：撞唯一键说明有别的进程算过其中几笔 → 整批已回滚，改逐笔（已算的那笔条件更新改 0 行，不重复写）
-        log.warn("算佣一批撞唯一键，改逐笔：{}", e.getMessage());
-        for (long id : ids) tx.execute(s -> calcInTx(id));
+      } catch (DuplicateKeyException | PessimisticLockingFailureException e) {
+        // 6.5：撞唯一键说明有别的进程算过其中几笔；死锁 / 锁超时（外键等隐式锁没算到的情况）→ 整批已回滚，改逐笔（已算的那笔条件更新改 0 行，不重复写）
+        log.warn("算佣一批撞唯一键或锁冲突，改逐笔：{}", e.getMessage());
+        for (long id : ids) {
+          if (calcOne(id) == null) throw new IllegalStateException("成交 " + id + " 重试 " + LOCK_RETRIES + " 次仍锁冲突，这一轮停下、游标不动");
+        }
       }
       total += ids.size();
       if (ids.size() < BATCH) return total;
     }
   }
 
+  /** 锁冲突（死锁、锁超时）重试几次 */
+  static final int LOCK_RETRIES = 3;
+
+  /**
+   * 单笔一个事务（先锁客户行）。撞唯一键 → false（别人算了）；死锁 / 锁超时重试 {@link #LOCK_RETRIES} 次，回滚后这笔还是待算，重来要么算掉、要么读到别人已算；
+   * 还不行返回 null（这笔仍是待算，下一轮再算）。
+   */
+  private Boolean calcOne(long deal) {
+    for (int i = 1; ; i++) {
+      try {
+        return Boolean.TRUE.equals(tx.execute(s -> {
+          return calcInTx(deal, lockCustomers(List.of(deal)));
+        }));
+      } catch (DuplicateKeyException e) {
+        return false;
+      } catch (PessimisticLockingFailureException e) {
+        log.warn("算成交 {} 锁冲突（第 {} 次）：{}", deal, i, e.getMessage());
+        if (i >= LOCK_RETRIES) return null;
+      }
+    }
+  }
+
+  /**
+   * 锁顺序（LockOrder「客户行」在「日闸」等之前）：写业绩事件时 {@code perf_event} 指向 {@code customer} 的外键会对客户行加共享锁，
+   * 而批量改销售 / 离职交接（{@code CustomerProfileService.assign / handover}）按 id 升序对客户行加排他锁。一批成交的客户顺序是乱的，
+   * 不先锁就会和它们交叉死锁（问题索引"外键隐式锁"第 2 次）。所以每个事务开头，按 id 升序对这批涉及的客户行先 {@code FOR SHARE}。
+   * 返回 客户 id → 销售 id（从加锁读那一行拿：快照在这之前就定了，之后普通读 customer 会读到旧的销售，PlainReadTest 规则 8）。
+   */
+  private Map<Long, Long> lockCustomers(List<Long> deals) {
+    Map<Long, Long> sales = new HashMap<>();
+    if (deals.isEmpty()) return sales;
+    String in = String.join(",", java.util.Collections.nCopies(deals.size(), "?"));
+    List<Long> customers = jdbc.queryForList("SELECT DISTINCT a.customer_id FROM deal_copy d JOIN mt_account a ON a.login = d.login"
+        + " WHERE d.deal IN (" + in + ") AND a.customer_id IS NOT NULL ORDER BY a.customer_id", Long.class, deals.toArray());
+    for (Long c : customers) {
+      jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
+        sales.put(rs.getLong(1), rs.getObject(2, Long.class));
+      }, c);
+    }
+    return sales;
+  }
+
   @Override
   public boolean calcDeal(long deal) {
     if (stateOf(deal).isEmpty()) throw new IllegalArgumentException("成交 " + deal + " 没入库");
-    try {
-      return Boolean.TRUE.equals(tx.execute(s -> calcInTx(deal)));
-    } catch (DuplicateKeyException e) {
-      return false;
-    }
+    // 契约 E：撞唯一键、死锁、锁超时都不漏成异常——前者 false，后两者重试后仍不行也是 false（这笔仍待算）
+    return Boolean.TRUE.equals(calcOne(deal));
   }
 
   /** 成交副本里定下的列 */
@@ -232,14 +284,14 @@ class CommissionCalcService implements CommissionCalcOps {
   private record Line(int layer, long ib, BigDecimal rate) {}
 
   /** 在调用方的事务里算一笔；这次写了明细返回 true。不是待算（别人算过）返回 false、什么都不写 */
-  private boolean calcInTx(long dealNo) {
-    if (jdbc.update("UPDATE deal_copy SET calc_status = 'CALCULATED' WHERE deal = ? AND calc_status = 'PENDING'", dealNo) == 0) return false;
+  private boolean calcInTx(long dealNo, Map<Long, Long> salesOf) {
+    if (jdbc.update("UPDATE deal_calc SET calc_status = 'CALCULATED' WHERE deal = ? AND calc_status = 'PENDING'", dealNo) == 0) return false;
     Deal d = jdbc.queryForObject("SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy WHERE deal = ?",
         (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7),
             rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class)),
         dealNo);
-    DealState state = decideAndWrite(d);
-    if (state != DealState.CALCULATED) jdbc.update("UPDATE deal_copy SET calc_status = ? WHERE deal = ?", state.name(), dealNo);
+    DealState state = decideAndWrite(d, salesOf);
+    if (state != DealState.CALCULATED) jdbc.update("UPDATE deal_calc SET calc_status = ? WHERE deal = ?", state.name(), dealNo);
     AfterDealHook hook = hooks.getIfAvailable();
     if (hook != null) hook.afterDeal(dealNo);
     return state == DealState.CALCULATED && wroteItems(dealNo);
@@ -251,17 +303,19 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /** 6.1、6.4：定这笔的状态，要写的明细、业绩事件、统计都在这里写 */
-  private DealState decideAndWrite(Deal d) {
+  private DealState decideAndWrite(Deal d, Map<Long, Long> salesOf) {
     if (!d.counted()) return DealState.NOT_COUNTED;
-    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id, a.group_name, c.sales_id FROM mt_account a LEFT JOIN customer c ON c.id = a.customer_id"
-        + " WHERE a.login = ?", d.login());
+    List<Map<String, Object>> acct = jdbc.queryForList("SELECT a.customer_id, a.group_name FROM mt_account a WHERE a.login = ?", d.login());
     if (acct.isEmpty()) return DealState.SKIPPED_NO_ACCOUNT;
     Map<String, Object> a = acct.get(0);
     // 业绩"平仓"（7.7）：没有上级的客户也写；账号不归哪位客户（后台代客开户对不上）就没有业绩可记
     if (a.get("customer_id") != null) {
-      Long sales = a.get("sales_id") == null ? null : ((Number) a.get("sales_id")).longValue();
+      long customer = ((Number) a.get("customer_id")).longValue();
+      // 同一事务同一快照里读的 mt_account，客户一定在事务开头锁过的那批里
+      if (!salesOf.containsKey(customer)) throw new IllegalStateException("成交 " + d.deal() + " 的客户 " + customer + " 没有在事务开头锁上");
+      Long sales = salesOf.get(customer);
       BigDecimal lots = BigDecimal.valueOf(d.qty()).divide(LOT).setScale(2, RoundingMode.HALF_UP);
-      perf.record(PerfEvents.CLOSE, String.valueOf(d.deal()), ((Number) a.get("customer_id")).longValue(), sales, null, d.t().toInstant(ZoneOffset.UTC), lots);
+      perf.record(PerfEvents.CLOSE, String.valueOf(d.deal()), customer, sales, null, d.t().toInstant(ZoneOffset.UTC), lots);
     }
     // 1. 归属段 → 上级 IB C（F8：没有段或段里上级为空 → 不返佣；F9：IB 本人的账号段里记的就是他的上级）
     List<Long> attr = jdbc.query("SELECT ib_id FROM account_attr_log WHERE login = ? AND (effective_from_mt5_utc IS NULL OR effective_from_mt5_utc <= ?)"
@@ -395,7 +449,7 @@ class CommissionCalcService implements CommissionCalcOps {
 
   @Override
   public Optional<DealState> stateOf(long deal) {
-    return jdbc.queryForList("SELECT calc_status FROM deal_copy WHERE deal = ?", String.class, deal).stream().findFirst().map(DealState::valueOf);
+    return jdbc.queryForList("SELECT calc_status FROM deal_calc WHERE deal = ?", String.class, deal).stream().findFirst().map(DealState::valueOf);
   }
 
   @Override

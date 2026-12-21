@@ -134,10 +134,23 @@ class AuditAppendOnlyTest {
     }
     assertThat(byTable).as("看到了触发器（账号没看错）").isNotEmpty();
     assertThat(triggerProblems(byTable, RuntimeGrants.APPEND_ONLY)).isEmpty();
+    for (String t : TRIGGER_EXCEPTIONS) assertThat(byTable.get(t)).as(t + "（窄口子）两个触发器都要有").containsExactlyInAnyOrder("UPDATE", "DELETE");
   }
 
-  /** 名单和触发器对账：名单里的表缺拦改或拦删、有拦改删触发器的表不在名单里，都报 */
+  /**
+   * 不在只增名单、但有拦改删触发器的表（迁移检查窄口子，和 scripts/check-migrations.mjs 的 DEAL_COPY_TRIGGERS 一致）：
+   * deal_copy 只追加（Amos 2026-12-21 同意，只限这张表，PR #94）。名单外只认这一张，而且两个触发器都要有。
+   */
+  static final java.util.Set<String> TRIGGER_EXCEPTIONS = java.util.Set.of("deal_copy");
+
+  /** 名单和触发器对账：名单里的表缺拦改或拦删、有拦改删触发器的表不在名单里（窄口子 {@link #TRIGGER_EXCEPTIONS} 除外），都报 */
   static java.util.List<String> triggerProblems(Map<String, java.util.Set<String>> byTable, java.util.Collection<String> appendOnly) {
+    Map<String, java.util.Set<String>> rest = new java.util.TreeMap<>(byTable);
+    rest.keySet().removeAll(TRIGGER_EXCEPTIONS);
+    return listProblems(rest, appendOnly);
+  }
+
+  static java.util.List<String> listProblems(Map<String, java.util.Set<String>> byTable, java.util.Collection<String> appendOnly) {
     java.util.List<String> bad = new java.util.ArrayList<>();
     for (String t : appendOnly) {
       java.util.Set<String> has = byTable.getOrDefault(t, java.util.Set.of());
@@ -154,6 +167,9 @@ class AuditAppendOnlyTest {
     assertThat(triggerProblems(db, java.util.List.of("a", "b"))).containsExactlyInAnyOrder("b 在只增名单里，但没有拦 DELETE 的触发器",
         "c 有拦改删触发器，但不在只增名单（db/append-only.json）里");
     assertThat(triggerProblems(Map.of("a", java.util.Set.of("UPDATE", "DELETE")), java.util.List.of("a"))).isEmpty();
+    // 窄口子只放过 deal_copy 一张；别的名单外的表（例如 ib_account_owner）照报
+    assertThat(triggerProblems(Map.of("deal_copy", java.util.Set.of("UPDATE", "DELETE"), "ib_account_owner", java.util.Set.of("UPDATE", "DELETE")), java.util.List.of()))
+        .containsExactly("ib_account_owner 有拦改删触发器，但不在只增名单（db/append-only.json）里");
   }
 
   @Test

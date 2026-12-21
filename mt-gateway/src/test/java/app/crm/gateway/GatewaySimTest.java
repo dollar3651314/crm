@@ -58,6 +58,20 @@ class GatewaySimTest {
   }
 
   @Test
+  void 来源标记原样转给模拟器_后台任务的推断调用单独计数() throws Exception {
+    var props = new GatewayProperties(url, "", "", Duration.ofSeconds(5), List.of("auth/start", "auth/answer", "deal/get_batch"));
+    Mt5Client c = new Mt5Client(props, false);
+    long before = app.crm.mt5sim.MarkerFilter.inferredHits();
+    long jobBefore = app.crm.mt5sim.MarkerFilter.jobInferredHits().getOrDefault("deal/get_batch", 0L);
+    var r = c.execute("deal/get_batch", Map.of("group", "*", "from", 0, "to", 1), Mt5Client.JOB_ORIGIN);
+    assertThat(r.inferred()).isTrue();
+    assertThat(app.crm.mt5sim.MarkerFilter.inferredHits()).isEqualTo(before);
+    assertThat(app.crm.mt5sim.MarkerFilter.jobInferredHits()).containsEntry("deal/get_batch", jobBefore + 1);
+    c.execute("deal/get_batch", Map.of("group", "*", "from", 0, "to", 1));
+    assertThat(app.crm.mt5sim.MarkerFilter.inferredHits()).isEqualTo(before + 1);
+  }
+
+  @Test
   void 白名单外的命令不转() {
     assertThatThrownBy(() -> client(false).call("deal/get_batch", Map.of())).hasMessageContaining("白名单");
   }

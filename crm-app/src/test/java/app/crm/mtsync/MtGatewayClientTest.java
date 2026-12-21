@@ -37,6 +37,8 @@ class MtGatewayClientTest {
   /** 最近一次请求的路径和正文（B3-5 登记：核对发给网关的参数） */
   private volatile String lastPath;
   private volatile JsonNode lastBody;
+  /** 最近一次请求的来源头（#94 审查第 1 条） */
+  private volatile String lastOrigin;
 
   @BeforeEach
   void start() throws IOException {
@@ -57,6 +59,7 @@ class MtGatewayClientTest {
     JsonNode req = body.length == 0 ? json.createObjectNode() : json.readTree(body);
     lastPath = ex.getRequestURI().getPath();
     lastBody = req;
+    lastOrigin = ex.getRequestHeaders().getFirst("X-Crm-Origin");
     String command = req.path("command").asString("");
     String outcome = forcedOutcome != null ? forcedOutcome
         : command.equals("trade/refused") ? "REFUSED" : "DONE";
@@ -88,6 +91,18 @@ class MtGatewayClientTest {
     GatewayResult r = client("tok").call("time/server", Map.of());
     assertThat(r.done()).isTrue();
     assertThat(r.simulator()).isTrue();
+  }
+
+  @Test
+  @DisplayName("来源标记：定时任务线程（CallOrigin.asJob 包着）调网关带 X-Crm-Origin: job，请求线程不带")
+  void originHeader() {
+    client("tok").call("deal/get_batch", Map.of());
+    assertThat(lastOrigin).isNull();
+    app.crm.common.trace.CallOrigin.asJob(() -> client("tok").call("deal/get_batch", Map.of())).run();
+    assertThat(lastOrigin).isEqualTo("job");
+    assertThat(app.crm.common.trace.CallOrigin.current()).as("跑完恢复").isNull();
+    client("tok").call("deal/get_batch", Map.of());
+    assertThat(lastOrigin).isNull();
   }
 
   @Test
