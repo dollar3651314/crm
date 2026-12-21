@@ -48,6 +48,15 @@ class TeamScopeTest extends AdminTestSupport {
     return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND actor_type = 'STAFF' AND actor_id = ?", Integer.class, staffId);
   }
 
+  /** 这位员工写的审计条数（被拒的写操作要核对没多写） */
+  long audits(long staffId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", Long.class, staffId);
+  }
+
+  long segments(long staffId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM staff_team_log WHERE staff_id = ?", Long.class, staffId);
+  }
+
   long openSegments(long staffId) {
     return jdbc.queryForObject("SELECT COUNT(*) FROM staff_team_log WHERE staff_id = ? AND effective_to_mt5_utc IS NULL", Long.class, staffId);
   }
@@ -56,13 +65,18 @@ class TeamScopeTest extends AdminTestSupport {
   @DisplayName("AC-07-54 前提 / R-31-02 主流程：主管王五带张三（同一团队），李四在别的团队 → 王五看得到自己和张三名下的客户、看不到李四的；"
       + "打开李四名下的客户 404 + 越权访问；张三（名下）只看自己的；李四换进王五的团队后，王五下一次请求就看得到")
   void 主管看本团队() throws Exception {
-    Cookie sa = login(staff("sa", "团队超管"), OFFICE_IP);
+    Staff saStaff = staff("sa", "团队超管");
+    Cookie sa = login(saStaff, OFFICE_IP);
     long t1 = team(sa, "华东一组" + System.nanoTime());
     long t2 = team(sa, "华东二组" + System.nanoTime());
 
-    // 新建销售要选团队（R-14-05）：不带 → 400 TEAM_REQUIRED，带了 → 写第一段（不设起点）
+    // 新建销售要选团队（R-14-05）：不带 → 400 TEAM_REQUIRED（不建员工、不写审计），带了 → 写第一段（不设起点）
+    long staff0 = jdbc.queryForObject("SELECT COUNT(*) FROM staff", Long.class);
+    long a0 = audits(saStaff.id());
     postJson("/api/admin/staff", OFFICE_IP, Map.of("email", "nt" + System.nanoTime() + "@example.test", "name", "没团队", "roleId", roleId("sl"),
         "reason", "r", "confirm", true), sa).andExpect(jsonPath("$.code").value("TEAM_REQUIRED"));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff", Long.class)).isEqualTo(staff0);
+    assertThat(audits(saStaff.id())).isEqualTo(a0);
     long invited = body(postJson("/api/admin/staff", OFFICE_IP, Map.of("email", "wt" + System.nanoTime() + "@example.test", "name", "带团队", "roleId",
         roleId("sl"), "teamId", t1, "reason", "r", "confirm", true), sa).andExpect(status().isOk())).get("id").asLong();
     assertThat(jdbc.queryForObject("SELECT team_id FROM staff_team_log WHERE staff_id = ? AND effective_from_mt5_utc IS NULL AND effective_to_mt5_utc IS NULL",
@@ -101,7 +115,8 @@ class TeamScopeTest extends AdminTestSupport {
   @Test
   @DisplayName("越权反例：没有 XT-01 的主管给自己 / 别人设团队、建团队 → 403、记越权访问，团队段和团队表都不变；改成销售角色要先有团队")
   void 设团队要XT01() throws Exception {
-    Cookie sa = login(staff("sa", "团队超管2"), OFFICE_IP);
+    Staff saStaff = staff("sa", "团队超管2");
+    Cookie sa = login(saStaff, OFFICE_IP);
     long t1 = team(sa, "华南一组" + System.nanoTime());
     long t2 = team(sa, "华南二组" + System.nanoTime());
     Staff wang = staff("slm", "王五二");
@@ -122,11 +137,20 @@ class TeamScopeTest extends AdminTestSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff_team_log", Long.class)).isEqualTo(segs0);
     assertThat(jdbc.queryForObject("SELECT team_id FROM staff_team_log WHERE open_staff = ?", Long.class, li.id())).isEqualTo(t2);
 
-    // 同一个团队不算换；改成销售要先有团队
+    // 同一个团队不算换（段不变、不写审计）；改成销售要先有团队（角色不变、不写审计）
+    long a0 = audits(saStaff.id());
+    long liSegs = segments(li.id());
     postJson("/api/admin/staff/" + li.id() + "/team", OFFICE_IP, Map.of("teamId", t2, "reason", "r", "confirm", true), sa).andExpect(jsonPath("$.code").value("SAME_TEAM"));
+    assertThat(segments(li.id())).isEqualTo(liSegs);
+    assertThat(audits(saStaff.id())).isEqualTo(a0);
     Staff ops = staff("cs", "客服无团队");
+    long a1 = audits(saStaff.id());
+    long role0 = jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, ops.id());
     postJson("/api/admin/staff/" + ops.id() + "/role", OFFICE_IP, Map.of("roleId", roleId("sl"), "reason", "r", "confirm", true), sa)
         .andExpect(jsonPath("$.code").value("TEAM_REQUIRED"));
+    assertThat(jdbc.queryForObject("SELECT role_id FROM staff WHERE id = ?", Long.class, ops.id())).isEqualTo(role0);
+    assertThat(audits(saStaff.id())).isEqualTo(a1);
+    assertThat(segments(ops.id())).isZero();
     setTeam(sa, ops.id(), t1);
     postJson("/api/admin/staff/" + ops.id() + "/role", OFFICE_IP, Map.of("roleId", roleId("sl"), "reason", "r", "confirm", true), sa).andExpect(status().isOk());
   }
