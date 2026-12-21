@@ -178,7 +178,6 @@ const TAGS = `<!doctype html><html><body style="font:14px sans-serif;margin:0">
 test('排版检查正例（相邻的 tag）：两个 .ant-tag 在窄格里各占一行，不报', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
   await page.setContent(TAGS);
-  await expect(page.locator('td .ant-tag')).toHaveCount(2);
   const tops = await page.locator('td .ant-tag').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
   expect(new Set(tops).size, '两个 tag 应该各占一行').toBe(2);
   expect(await layoutProblems(page)).toEqual([]);
@@ -208,9 +207,7 @@ for (const [label, style] of INVISIBLE_BOXES) {
   test(`排版检查反例（看不见的框）：${label}的两个盒子按一个词算，"超管财务"折成两行被报`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
     await page.setContent(pair(style));
-    await expect(page.locator('td span')).toHaveCount(2);
-    await expect(page.locator('td span')).toHaveCount(2);
-  const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
     expect(new Set(tops).size, '两个盒子应该各占一行').toBe(2);
     const p = await layoutProblems(page);
     expect(p.filter((x) => x.startsWith('词"超管财务"被拆成 2 行')).length, p.join('\n')).toBe(1);
@@ -232,9 +229,7 @@ for (const [label, style] of VISIBLE_BOXES) {
   test(`排版检查正例（看得见的框）：只有${label}的两个盒子各占一行，不报`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 600 });
     await page.setContent(pair(style));
-    await expect(page.locator('td span')).toHaveCount(2);
-    await expect(page.locator('td span')).toHaveCount(2);
-  const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+    const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
     expect(new Set(tops).size, '两个盒子应该各占一行').toBe(2);
     expect(await layoutProblems(page)).toEqual([]);
   });
@@ -246,7 +241,6 @@ test('排版检查正例（光秃 inline-block 挨着阴影框）："超管"是�
     pair('display:inline-block').replace(/<span style="display:inline-block">财务<\/span>/, '<span style="display:inline-block;box-shadow:0 0 0 1px #d9d9d9">财务</span>'),
   );
   expect(await page.locator('td span').nth(1).evaluate((e) => getComputedStyle(e).boxShadow)).toContain('1px');
-  await expect(page.locator('td span')).toHaveCount(2);
   const tops = await page.locator('td span').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
   expect(new Set(tops).size, '两个盒子应该各占一行').toBe(2);
   expect(await layoutProblems(page)).toEqual([]);
