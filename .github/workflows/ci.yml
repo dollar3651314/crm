@@ -113,6 +113,8 @@ jobs:
         run: node scripts/check-nginx.mjs
       - name: e2e 按文字找元素要精确匹配（getByText 要写 exact 为 true 或用正则；Playwright 默认子串匹配，同类第 3 次，C165 ③）
         run: node scripts/check-e2e-text.mjs
+      - name: e2e 量排版之前要先等被量的元素（evaluate 里读 getBoundingClientRect / scrollWidth 等之前，同一个函数里等过同一批元素；#114 只等了时区标记，同类第 2 次，C165 ③）
+        run: node scripts/check-e2e-measure.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和 staging 比只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
         run: node scripts/check-admin-entries.mjs --base-ref origin/staging
       - name: 测试里按 actor_id / initiator_id 找行要带类型列（客户 id 和员工 id 两套自增会撞号，同类第 3 次，C165 ③）
