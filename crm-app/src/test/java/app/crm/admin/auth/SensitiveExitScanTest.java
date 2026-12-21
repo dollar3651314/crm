@@ -228,11 +228,16 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     long roleId = jdbc.queryForObject("SELECT id FROM role WHERE code = 'sl'", Long.class);
     // 升级为 IB 申请单（#122 第 3 轮 🟡3 纳入扫描）：申请"无上级客户"升级，主管 slm 是发起人（没有 KH-15，发起人看得到详情）。
     // 直接插一行（和 IbApplyRepo 的插入同列；走 POST /ib/apply 要先给上级应用方案、审批通过，IbApplyTeamScopeTest 那样，这里只要一张单子给详情扫）
+    // 申请时刻和审核时刻错开：同一秒时申请列表的"申请时间"会撞上"审核时刻"哨兵（CI 7273c31 实测误报，不是泄露）
+    LocalDateTime appAt = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).minusHours(1).minusMinutes(23).minusSeconds(37);
     String appNo = "APR-261209-" + (100_000 + System.nanoTime() % 899_999);
     jdbc.update("INSERT INTO ib_application (order_no, request_id, status, customer_id, source, initiator_staff_id, parent_ib_id, plan_id, draft_json, rev, reason,"
         + " created_at, updated_at) VALUES (?, NULL, 'PENDING', ?, 'ADMIN', ?, NULL, 0, '{\"rows\": [], \"members\": []}', 1, '敏感字段行为扫描', ?, ?)",
-        appNo, top, slm.id(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+        appNo, top, slm.id(), appAt, appAt);
     ibApps.add(appNo);
+    // 自检：扫描自己造的、自带时刻的行不得和"审核时刻"哨兵同一秒（哨兵要能唯一指向审核时刻，撞值会误报或掩盖）
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_application WHERE order_no = ? AND (DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') = ?"
+        + " OR DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') = ?)", Long.class, appNo, decidedAt.get(1), decidedAt.get(1))).as("申请单时刻撞审核时刻哨兵").isZero();
     return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, appNo, reviewer, decidedAt);
   }
 
@@ -311,7 +316,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
   }
 
   static JsonNode registry() throws Exception {
-    return JSON.readTree(Files.readString(REGISTRY));
+    return JSON.readTree(REGISTRY.toFile()); // 本类写了 crm.ops.token-file，OpsTokenFileIsolationTest 把"同一文件提到 token-file 又用 Files.read…"当成读令牌；这里读的是登记表，不是令牌
   }
 
   /** 扫出来的问题（纯函数，反例在 {@link #扫描自测}）：正文里出现该权限点的哨兵原文、又没登记 allow */
