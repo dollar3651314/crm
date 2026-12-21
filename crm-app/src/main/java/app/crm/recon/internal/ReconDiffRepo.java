@@ -58,9 +58,11 @@ class ReconDiffRepo implements ReconDiffs {
     return jdbc.update("UPDATE recon_diff SET status=?, wait_since_utc=?, reminded_day=NULL"
         + " WHERE id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL"
         // 佣金类只认按 IB 拆的（扣回对象 ib_id，整笔一条为空不能扣）；客户核对在事务外按 ib_id 找 IB 的客户做（ib_id 写入后不变）。别的类型按差异上的客户
-        + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))",
+        + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))"
+        // B6-5：出金退回后又付的，先改判已完成才能扣回（R-05-16）
+        + " AND (diff_type <> ? OR handle_method = ?)",
         WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
-        customerId) > 0;
+        customerId, PAYOUT_PAID_AFTER_REFUND, METHOD_REJUDGE) > 0;
   }
 
   @Override
@@ -89,6 +91,20 @@ class ReconDiffRepo implements ReconDiffs {
     return jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?, fund_tx_id=?"
         + " WHERE id=? AND party=? AND diff_type=? AND status=? AND claimed_by=?",
         DONE, staffId, ClockConfig.utc(clock), METHOD_MAKEUP, fundTxId, fundTxId, diffId, PARTY_TOPUP, TOPUP_MISSING, PROCESSING, staffId) == 1;
+  }
+
+  @Override
+  public boolean markRejudged(long diffId, long staffId) {
+    return jdbc.update("UPDATE recon_diff SET handle_method=?, handled_by=?, handled_at_utc=?"
+        + " WHERE id=? AND party=? AND diff_type=? AND status=? AND claimed_by=? AND handle_method IS NULL",
+        METHOD_REJUDGE, staffId, ClockConfig.utc(clock), diffId, PARTY_TOPUP, PAYOUT_PAID_AFTER_REFUND, PROCESSING, staffId) == 1;
+  }
+
+  @Override
+  public Long openDiff(long customerId, String type, String refNo) {
+    var ids = jdbc.queryForList("SELECT id FROM recon_diff WHERE customer_id=? AND diff_type=? AND ref_no=? AND status<>? ORDER BY id LIMIT 1",
+        Long.class, customerId, type, refNo, DONE);
+    return ids.isEmpty() ? null : ids.get(0);
   }
 
   private static String clip(String s, int max) {

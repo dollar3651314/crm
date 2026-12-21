@@ -14,6 +14,7 @@
     "提交链路额度复核": { "zh": "提交链路额度复核", "en": "Submit chain quota for review" },
     "发起调账": { "zh": "发起调账", "en": "Create adjustment" },
     "补单入账": { "zh": "对账差异补单入账", "en": "Credit missing deposit from reconciliation diff" },
+    "出金改判已完成": { "zh": "出金改判已完成（退回后 TopUP 又付了）", "en": "Withdrawal re-judged as completed (paid after refund)" },
     "改出金设置": { "zh": "改出金设置", "en": "Change withdrawal settings" },
     "提交认证": { "zh": "提交 KYC 认证", "en": "Submit KYC application" },
     "撤销认证": { "zh": "撤销 KYC 认证", "en": "Revoke KYC verification" },

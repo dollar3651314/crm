@@ -27,6 +27,16 @@ public interface ReconDiffs {
   /** TopUP 和 crm 都有这笔到账、取到分不相等（第 6 批 B6-4 入金对账，R-13-03；实付 100.123456 对 crm 100.12 算相等，AC-13-57）：
    * ref_no = TopUP 到账编号，server_day = 到账时刻的服务器日，crm_amount = crm 入账、party_amount = TopUP 实付到分、party_amount_raw = 实付原文 */
   String TOPUP_AMOUNT_MISMATCH = "TOPUP_AMOUNT_MISMATCH";
+  /**
+   * 出金付款状态不一致（第 6 批 B6-5，R-13-03 付款状态、AC-13-55）：crm 是付款状态不明 / 失败，TopUP 已付款。ref_no = 出金单号，
+   * server_day = 出金单建单的服务器日（日对账和以后再见到同一单只更新），crm_amount = 出金金额。没处理完之前这张单不能退回钱包（R-13-07）。
+   */
+  String PAYOUT_STATUS_MISMATCH = "PAYOUT_STATUS_MISMATCH";
+  /**
+   * 出金已退回钱包后 TopUP 又付了（第 6 批 B6-5，R-05-16、AC-05-60）：回调 / 查询 / 日对账见到都记这一条（同一唯一键只更新），单子不自动变。
+   * 处理：领取 → 改判已完成（{@link #markRejudged}）→ 发起扣回调账（主钱包，扣到 0 记欠款）→ 调账通过自动已处理。ref_no、server_day 同上。
+   */
+  String PAYOUT_PAID_AFTER_REFUND = "PAYOUT_PAID_AFTER_REFUND";
 
   // ---- crm ↔ MT5 日对账（第 6 批 B6-2，技术方案 7.3、R-13-02、F17、F19、R-08-07；party = MT5，server_day = 对账的那个服务器日）
   /** 余额类成交备注不是 CRM#（MT5 后台直接改余额，4.8）：ref_no = deal 号 */
@@ -61,6 +71,11 @@ public interface ReconDiffs {
   String METHOD_CLAWBACK = "CLAWBACK";
   /** 处理方式：补单入账（第 6 批 B6-4，{@link #TOPUP_MISSING} 按 TopUP 实付建入金单入账；handle_fund_tx_id = 那张入金单） */
   String METHOD_MAKEUP = "MAKEUP";
+  /**
+   * 已改判（第 6 批 B6-5）：{@link #PAYOUT_PAID_AFTER_REFUND} 的出金单已经从已退回改判已完成，差异<b>仍在处理中</b>，等扣回调账；
+   * 调账通过时处理方式改成 {@link #METHOD_CLAWBACK}。没改判的这类差异不能发起扣回（{@link #beginAdjustment} 条件里挡）。
+   */
+  String METHOD_REJUDGE = "REJUDGE";
 
   /**
    * 一条差异里调账要用的几样（{@link #find}）。{@code ibId} 是佣金类差异的扣回对象（#114 审查 🟡3）：按 IB 拆的 = 这个 IB，整笔一条为空；
@@ -155,4 +170,13 @@ public interface ReconDiffs {
    * （别人领的、已处理的、类型不对）——调用方要抛错让整个补单事务回滚。<b>必须是补单事务的最后一句</b>（任务书 -6：钱的事务里差异更新放最后）。
    */
   boolean finishMakeup(long diffId, long staffId, long fundTxId);
+
+  /**
+   * 改判已完成做完（B6-5）：把"本人领取、处理中、还没改判"的 {@link #PAYOUT_PAID_AFTER_REFUND} 标成已改判（处理方式 {@link #METHOD_REJUDGE}，
+   * 状态仍是处理中，等扣回调账）。条件更新，改到 0 行返回 false，调用方抛错回滚。<b>改判事务的最后一句</b>。
+   */
+  boolean markRejudged(long diffId, long staffId);
+
+  /** 这个客户、这个类型、这个关联号有没有没处理完（不是已处理）的差异：有返回最早那条的 id，没有返回 null。普通读：调用方要在锁住出金单之后读（B6-5 退回钱包"锁后再查"）；带客户号是为了走客户索引 */
+  Long openDiff(long customerId, String type, String refNo);
 }

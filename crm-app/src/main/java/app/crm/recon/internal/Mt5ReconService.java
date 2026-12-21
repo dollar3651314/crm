@@ -66,9 +66,11 @@ class Mt5ReconService implements ReconOps {
   private final TemplateMailer mailer;
   private final AlertRecipients recipients;
   private final app.crm.payment.api.TopUpArrivals topup;
+  private final app.crm.funds.api.WithdrawalPayoutRecon payouts;
 
   Mt5ReconService(JdbcTemplate jdbc, PlatformTransactionManager txm, Clock clock, ReconDiffs diffs, TemplateMailer mailer, AlertRecipients recipients,
-      app.crm.payment.api.TopUpArrivals topup) {
+      app.crm.payment.api.TopUpArrivals topup, app.crm.funds.api.WithdrawalPayoutRecon payouts) {
+    this.payouts = payouts;
     this.topup = topup;
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
@@ -124,6 +126,27 @@ class Mt5ReconService implements ReconOps {
     });
   }
 
+  /**
+   * 第 6 批 B6-5 出金付款状态对 D 日（R-13-03、R-13-07、AC-13-55）：逐笔查和记差异都在 funds（先锁出金单再记，和退回钱包串行），这里只汇总成批次
+   * {@code (D, TOPUP_PAYOUT)}；覆盖 = 查成功判过的单 / 应判的单（TG-1 没上线、没有付款编号的不判，任务书 -6 Q6 A）。
+   */
+  @Override
+  public Batch runTopUpPayouts(LocalDate day) {
+    return runBatch(day, ReconOps.PARTY_TOPUP_PAYOUT, () -> {
+      app.crm.funds.api.WithdrawalPayoutRecon.Day got = payouts.reconcile(day);
+      Run run = new Run();
+      run.recorded = true;
+      run.covered = got.checked();
+      run.total = got.candidates();
+      run.matched = got.matched();
+      for (app.crm.funds.api.WithdrawalPayoutRecon.Found f : got.found()) {
+        run.found.add(new NewDiff(day, ReconDiffs.PARTY_TOPUP, f.type(), f.txNo(), f.customerId(), null, null, null, null, null));
+        if (f.fresh()) run.fresh++;
+      }
+      return run;
+    });
+  }
+
   /** 一个批次：upsert 成对账中 → 比 → 记差异 → 批次完成（一致、差异、覆盖）→ 有差异且没发过发一封；出错批次记失败再抛出 */
   private Batch runBatch(LocalDate day, String party, java.util.function.Supplier<Run> compare) {
     LocalDateTime now = ClockConfig.utc(clock);
@@ -132,8 +155,8 @@ class Mt5ReconService implements ReconOps {
         Date.valueOf(day), party, now);
     try {
       Run run = compare.get();
-      int fresh = 0;
-      for (NewDiff d : run.found) if (diffs.record(d)) fresh++;
+      int fresh = run.fresh;
+      if (!run.recorded) for (NewDiff d : run.found) if (diffs.record(d)) fresh++;
       jdbc.update("UPDATE recon_batch SET status = 'DONE', match_count = ?, diff_count = ?, coverage_done = ?, coverage_total = ?, ended_utc = ?"
           + " WHERE server_day = ? AND party = ?", run.matched, run.found.size(), run.covered, run.total, ClockConfig.utc(clock), Date.valueOf(day), party);
       boolean mailed = !run.found.isEmpty() && mail(day, party, run);
@@ -168,6 +191,9 @@ class Mt5ReconService implements ReconOps {
     int matched;
     int covered;
     int total;
+    /** 差异已经由调用方记好（B6-5 出金：锁出金单后记），这里只汇总，不再 record */
+    boolean recorded;
+    int fresh;
   }
 
   private Run compare(LocalDate day) {

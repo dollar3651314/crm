@@ -171,7 +171,8 @@ class NightlyChainTest extends CommissionCalcContractSupport {
     assertThat(nightly.tick()).contains(day);
     assertThat(chain()).containsExactly("DONE×1", "DONE×1", "DONE×1", "DONE×1", "SKIPPED×1");
     assertThat(step(2).detail()).isEqualTo("新出日结单 3 张，迟到成交 0 笔");
-    assertThat(step(3).detail()).startsWith("MT5：一致 2、差异 0；TopUP 入金：覆盖 0 / ").endsWith(" 个客户、一致 0、差异 0");
+    assertThat(step(3).detail()).startsWith("MT5：一致 2、差异 0；TopUP 入金：覆盖 0 / ")
+        .matches("^.* 个客户、一致 0、差异 0；TopUP 出金：覆盖 0 / \\d+ 张、一致 0、差异 0$");
     assertThat(nightly.status(day).running()).as("做完放锁").isFalse();
     // 真结果：日结单、钱包、资金单、闸
     assertThat(settle.of(w.c, day).orElseThrow().amount()).isEqualByComparingTo("12.00");
