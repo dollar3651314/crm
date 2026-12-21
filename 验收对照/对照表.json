@@ -364,7 +364,7 @@
   {"id": "AC-17-57", "batch": 5, "priority": "P1", "tests": []},
   {"id": "AC-17-58", "batch": 5, "priority": "P1", "tests": []},
   {"id": "AC-30-01", "batch": 6, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/admin/auth/ObjectsNotDeletableTest.java"], "partial": "第 6 批 B6-8：后台没有删除入口已核（读 Spring 实际路由）；\"改错只能作废或冲正、原记录还在\"逐个对象列用例还没做，见 验收对照/口径总核.md"},
-  {"id": "AC-30-02", "batch": 6, "priority": "P1", "tests": []},
+  {"id": "AC-30-02", "batch": 6, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/rebate/internal/CalcLookupsTest.java"]},
   {"id": "AC-31-01", "batch": 6, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/admin/auth/PresetRolesTest.java", "web/admin/src/presetRoles.test.tsx"], "partial": "第 6 批 B6-8：7 个预置角色的权限点、数据范围（PresetRolesTest，逐角色登录读 /api/admin/me）和菜单（presetRoles.test.tsx）已和说明书 31 第 2 节逐条核；按钮、档案分块、e2e 真登录还没核，见 验收对照/口径总核.md"},
   {"id": "AC-31-02", "batch": 2, "priority": "P0", "tests": ["web/admin/src/pages/CustomerPage.test.tsx", "crm-app/src/test/java/app/crm/customer/CustomerProfileDbTest.java", "crm-app/src/test/java/app/crm/admin/auth/CustomerParentIbScopeTest.java"]},
   {"id": "AC-31-03", "batch": 4, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/funds/contract/WithdrawalB4DbTest.java"]},
