@@ -31,7 +31,7 @@ class ReferrerLimitUnitTest {
   final PromoCodes promos = mock(PromoCodes.class);
   final PortalAuthService svc = new PortalAuthService(mock(Customers.class), mock(Wallets.class), promos, mock(SalesRules.class), mock(EmailCodes.class),
       mock(PortalSessions.class), mock(TemplateMailer.class), limiter, mock(LoginFailures.class), mock(JdbcTemplate.class),
-      mock(PlatformTransactionManager.class), Clock.systemUTC(), mock(ExcludedCountries.class), mock(app.crm.common.param.SysParams.class), mock(app.crm.common.email.EmailOwners.class), "");
+      mock(PlatformTransactionManager.class), Clock.systemUTC(), mock(ExcludedCountries.class), mock(app.crm.common.param.SysParams.class), mock(app.crm.common.email.EmailOwners.class), "", mock(app.crm.ib.api.IbInvites.class));
 
   @Test
   @DisplayName("Redis 不可用：503 LIMITER_UNAVAILABLE，不查推广记录")

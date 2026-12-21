@@ -281,7 +281,10 @@ class TemplateSeedTest {
     assertThat(problems(s)).isEmpty();
     // 客户邮件模板确实在 V6 之后的迁移里（不是又塞回 V6）
     assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct())
-        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql", "V28__withdraw.sql", "V39__settlement.sql");
+        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql", "V28__withdraw.sql", "V39__settlement.sql", "V42__ib_application.sql");
+    // B5-6：IB 申请通过邮件 CUST_IB_APPROVED 只在 V42 里插、中英各一行
+    assertThat(s.stream().filter(x -> x.file().equals("V42__ib_application.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("CUST_IB_APPROVED/zh", "CUST_IB_APPROVED/en");
     // B5-3：日结入账邮件 CUST_COMMISSION_SETTLED 只在 V39 里插、中英各一行
     assertThat(s.stream().filter(x -> x.file().equals("V39__settlement.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_COMMISSION_SETTLED/zh", "CUST_COMMISSION_SETTLED/en");

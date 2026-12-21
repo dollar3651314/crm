@@ -356,7 +356,8 @@
     "src": {
       "PROMO_LINK": "推广链接",
       "PROMO_CODE": "推广码",
-      "NATURAL": "自然流量"
+      "NATURAL": "自然流量",
+      "IB_INVITE": "IB 邀请"
     },
     "col": {
       "no": "单号",
@@ -582,6 +583,11 @@
     "batchFail": "{{id}}：{{reason}}"
   },
   "notices": {
+    "ibApply": {
+      "created": "新的 IB 申请 {{no}}（客户 {{customer}}）待领取",
+      "approved": "IB 申请 {{no}} 已通过：客户 {{customer}} 已成为 IB（推广码 {{code}}）",
+      "rejected": "IB 申请 {{no}} 已驳回（客户 {{customer}}）：{{reason}}"
+    },
     "title": "通知中心",
     "sub": "发给你的站内信：只有你自己看得到。点一条标为已读并打开对应的页。默认显示全部时间（和铃铛的未读数一致）。",
     "search": "搜单号、类型、驳回原因",
@@ -876,7 +882,8 @@
     "src": {
       "PROMO_LINK": "推广链接",
       "PROMO_CODE": "推广码",
-      "NATURAL": "自然流量"
+      "NATURAL": "自然流量",
+      "IB_INVITE": "IB 邀请"
     },
     "kycOk": "已认证",
     "kycNo": "未认证",
@@ -1639,5 +1646,81 @@
     "statAmount": "金额合计 USD",
     "statFrozen": "已冻结张数",
     "empty": "没有日结单"
+  },
+  "ibapp": {
+    "typedPromo": "注册时手填了 {{code}}",
+    "upgrade": "升级为 IB",
+    "needKyc": "先完成认证",
+    "pending": "申请审核中",
+    "withdraw": "撤回申请",
+    "wizardSub": "三步：上级 → 方案 → 链路额度。提交后运营在审批中心领取审核，通过那一刻成为 IB。",
+    "step1": "上级",
+    "step2": "方案",
+    "step3": "链路额度",
+    "defaultParent": "现在的默认上级",
+    "noParent": "无（顶级）",
+    "parent": "上级 IB",
+    "parentPh": "IB 的客户号或推广码",
+    "none": "无，成为顶级 IB",
+    "check": "按这个上级预填",
+    "levelIs": "成为 IB 后在第 {{level}} 级",
+    "tooDeep": "超过 5 级，不能选这个上级",
+    "parentChanged": "本人交易账号的上级也会改成所选上级",
+    "alone": "单独挂靠的账号不会改：{{list}}",
+    "uncovered": "方案没覆盖 {{groups}}（这些组的成交不返佣），能继续",
+    "planOfParent": "方案跟上级一致（只读）：{{plan}}",
+    "plan": "方案",
+    "pickPlan": "选一个方案",
+    "cell": "格子",
+    "sum": "合计",
+    "cap": "上限",
+    "rowsBad": "有格子超上限或只填了一部分（要么都填、要么都不填）",
+    "reason": "原因",
+    "prev": "上一步",
+    "next": "下一步",
+    "submit": "提交审核",
+    "reviewTitle": "升级为 IB：{{name}}",
+    "source": "来源",
+    "src": {
+      "ADMIN": "后台发起",
+      "INVITE": "IB 邀请"
+    },
+    "kyc": "认证",
+    "verified": "已认证",
+    "notVerified": "未认证",
+    "becameIb": "已成为 IB",
+    "rejectedBefore": "以前被驳回：{{reason}}（{{by}}，{{at}}）",
+    "block": {
+      "NOT_VERIFIED": "客户还没认证，不能通过",
+      "OVER_CAP": "有格子超上限，不能通过",
+      "CAP_CHANGED": "方案或上限已变，请按上级重填额度后保存",
+      "STRUCTURE_CHANGED": "上级那条链已变化，请重填后保存",
+      "REVIEW_CONFLICT": "有在审的单（{{no}}），先等它处理完"
+    },
+    "edit": "修改三步",
+    "save": "保存",
+    "cancel": "取消",
+    "editHint": "改完保存后才能通过",
+    "saved": "已保存",
+    "claimedBy": "{{name}} 审核中",
+    "listTitle": "IB 申请",
+    "listSub": "后台发起和 IB 邀请注册生成的升级申请；审核在审批中心。",
+    "status": "状态",
+    "no": "单号",
+    "customer": "客户",
+    "initiator": "发起人",
+    "system": "系统",
+    "createdAt": "发起时间",
+    "empty": "没有 IB 申请",
+    "total": "共 {{n}} 张",
+    "more": "加载更多",
+    "st": {
+      "PENDING": "待领取",
+      "CLAIMED": "审核中",
+      "SUSPENDED": "已挂起",
+      "APPROVED": "已通过",
+      "REJECTED": "已驳回",
+      "WITHDRAWN": "已撤回"
+    }
   }
 }

@@ -516,6 +516,20 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
 
+    // B5-6 邀请下级 IB：邀请链接的码、邀请记录（放一张 a 被这个 IB 邀请、已驳回的单；回应扫一遍）；没登录 401；不是 IB 404
+    jdbc.update("INSERT INTO ib_application (order_no, status, customer_id, source, inviter_ib_id, parent_ib_id, plan_id, draft_json, rev, reason, reject_reason,"
+        + " created_at, updated_at) VALUES (?, 'REJECTED', ?, 'INVITE', ?, ?, 1, '{\"members\":[],\"rows\":[]}', 1, 'IB 邀请注册', '不符合条件', ?, ?)",
+        "LK" + Math.floorMod(System.nanoTime(), 1_000_000_000_000L), a, ibNodeId, ibNodeId, LocalDateTime.parse("2026-01-05T10:00:00"),
+        LocalDateTime.parse("2026-01-05T10:00:00"));
+    call("GET /api/portal/ib/invite-link", ib, getAs("/api/portal/ib/invite-link", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/invite-link", null, getAs("/api/portal/ib/invite-link")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/invite-link", a, getAs("/api/portal/ib/invite-link", sessionA3)).andExpect(status().isNotFound());
+    call("GET /api/portal/ib/invites", ib, getAs("/api/portal/ib/invites?size=10", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1)).andExpect(jsonPath("$.items[0].status").value("REJECTED"))
+        .andExpect(jsonPath("$.items[0].rejectReason").doesNotExist());
+    err("GET /api/portal/ib/invites", null, getAs("/api/portal/ib/invites")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/invites", a, getAs("/api/portal/ib/invites", sessionA3)).andExpect(status().isNotFound());
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();

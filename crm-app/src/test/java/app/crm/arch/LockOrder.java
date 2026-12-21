@@ -179,6 +179,9 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // 第 5 批 B5-6 登记（我方）：IB 申请单（ib_application）。通过 / 驳回 / 撤回时处理器从审批单的 payload 拿客户 id（建单后不变）先锁客户行，
+      // 再锁申请单拿最新的拟定上级 / 方案 / 额度，才知道下一步锁哪棵 IB 树；所以排在客户行之后、IB 节点之前（Q1 A 的顺序不变，只在中间插一层）
+      new Level("IB 申请单", Set.of("ib_application")),
       // 第 5 批 B5-1 派工前登记（Amos 2026-12-20 定 Q1 A：客户行 → IB 节点（顶级先、按 id）→ 在审登记 → 版本 → 日闸 → 资金单 → …；
       // 技术方案 06-返佣引擎-1.md 6.6 第 31～32 行"先锁顶级 IB 行、锁住后再确认"）。ib_node 分「顶级」「其余」两层，靠 SITES 按方法分（规则 3）：
       // 先按 id 从小到大 FOR UPDATE 锁顶级 IB 行，再 FOR SHARE 读往上每一级重查（契约 H 规矩第 7 条写死的两个方法名）。
@@ -241,7 +244,9 @@ final class LockOrder {
       Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单"),
       // 第 5 批 B5-1 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：契约 H 规矩第 7 条写死的方法名（Q1 A）
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockTops", "IB 节点（顶级）"),
-      Map.entry("app.crm.ib.internal.IbTreeRepo#lockNodes", "IB 节点（其余）"));
+      Map.entry("app.crm.ib.internal.IbTreeRepo#lockNodes", "IB 节点（其余）"),
+      // 第 5 批 B5-6（我方）：事务第一句只按主键锁一个顶级（不带 CTE，快照定在拿到锁之后）
+      Map.entry("app.crm.ib.internal.IbTreeRepo#lockTop", "IB 节点（顶级）"));
 
   /**
    * 同一事务里可以"再锁一次已经锁过的层"的加锁点：方法（类的二进制名#方法名）→ 层名（Amos 2026-12-18 定第 4 批 Q1 A：锁顺序检查放过"同一行重锁"）。
@@ -279,7 +284,12 @@ final class LockOrder {
       "app.crm.approval.api.ApprovalCenter#lock → app.crm.approval.internal.ApprovalRepo#peek",
       "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
       "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
-      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行");
+      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
+      // 第 5 批 B5-6 登记（我方）：IB 申请通过时把"上级 IB 节点 id ↔ 上级客户 id"互转（customer.parent_ib_id 存客户 id、ib_node.parent_ib_id 存节点 id）
+      "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#customerOfNode",
+      "只读 ib_node.customer_id：IB 节点和客户一一对应，建了不改（没有改 customer_id 的写法）；所选上级在 lockSubject 的 probe 里已锁住、确认存在。状态、上级一律用锁住时的",
+      "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#nodeOfCustomer",
+      "只读 ib_node.id（按 customer_id）：客户默认上级（客户 id）对应的 IB 节点，一一对应、建了不改；只用来比「所选上级是不是现在的默认上级」，状态、上级一律用锁住时的");
 
   record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
       Set<String> subjectLockers, Map<String, String> plainReadOk, Map<String, String> plainReadBaseline) {

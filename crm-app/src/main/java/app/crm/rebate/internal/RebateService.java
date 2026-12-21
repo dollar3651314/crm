@@ -382,6 +382,9 @@ public class RebateService {
     LocalDateTime now = now();
     String summary = trim("把 " + p.name() + " 应用到 " + top.name() + "（" + q.size() + " 条链" + (bundle ? "，方案一起复核" : "") + "）· " + reason);
     return inTx(() -> {
+      // 事务第一句：只按主键锁这个顶级（不带 CTE、不定快照）。下面 register 锁顶级那句的递归 CTE 是普通读，要是它在等锁，快照就定在等锁之前，
+      // 等锁期间 IB 申请"通过"新加的下级之后的普通读（shape）都看不到，两边都会成功（第 5 批 B5-6 真并发用例测到过，问题索引"RR 快照早于加锁"第 4 次）
+      if (!trees.lockTop(topIbId)) throw busy();
       scopes.register(new Order(RB_APPLY, no), Kind.PLAN_CHANGE, new Scope(new LinkedHashSet<>(s.ibs()), Set.of(), plans));
       if (repo.lockPlan(planId) == null) throw new BizException(404, "PLAN_NOT_FOUND", "没有这个方案");
       Shape now2 = shape(topIbId);

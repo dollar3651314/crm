@@ -4,6 +4,8 @@
     "/api/admin/funds/withdrawals": ["after", "chain", "size", "status"],
     "/api/admin/funds/adjustments": ["after", "size", "source", "status"],
     "/api/admin/rebate/plans": ["after", "size"],
+    "/api/admin/ib/applications": ["after", "size", "source", "status"],
+    "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],
     "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "to"],
     "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "status", "to"],
     "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
