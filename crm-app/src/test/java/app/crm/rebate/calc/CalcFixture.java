@@ -9,7 +9,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * 契约 E 的造数口子（{@link CommissionCalcFixture}）：只造数，写 B5-2 自己的表（V38）——账号快照（经 mtsync 的 api）、归属段第一段、组段第一段、拉取游标。
+ * 契约 E 的造数口子（{@link CommissionCalcFixture}）：只造数，写 B5-2 自己的表（V38）——账号快照（经 mtsync 的 api）、归属段第一段、拉取游标。
+ * 组段第一段由 {@code MtSync.upsertLocalAccount} 自己写（B5-5 起开户落快照就写第一段，不设起点），这里不再另插。
  */
 @Component
 class CalcFixture implements CommissionCalcFixture {
@@ -26,7 +27,6 @@ class CalcFixture implements CommissionCalcFixture {
     mt.upsertLocalAccount(login, customerId, null, group, 100, null);
     jdbc.update("INSERT INTO account_attr_log (login, ib_id, effective_from_mt5_utc, effective_to_mt5_utc, source, created_at) VALUES (?, ?, NULL, NULL, 'TEST', ?)",
         login, ibId, LocalDateTime.of(2026, 1, 1, 0, 0));
-    jdbc.update("INSERT INTO account_group_log (login, old_group, new_group, effective_from_mt5_utc, effective_to_mt5_utc) VALUES (?, NULL, ?, NULL, NULL)", login, group);
   }
 
   @Override

@@ -5,21 +5,24 @@ import { useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { SettlementsTab } from './SettlementsTab';
+import { SkippedTab } from './SkippedTab';
 import { CommissionWithdrawalsTab } from './CommissionWithdrawalsTab';
 
 /**
- * 后台「佣金与日结」：两个标签——佣金明细（第 5 批 B5-2）、日结单（B5-3，{@link SettlementsTab}），都要 FY-05；提佣单（B5-4，{@link CommissionWithdrawalsTab}，SP-07）；地址带 ?tab=settlements / ?tab=withdrawals 打开对应标签。
+ * 后台「佣金与日结」：四个标签——佣金明细（第 5 批 B5-2）、跳过（B5-5 跳过·数据不完整的成交，{@link SkippedTab}）、日结单（B5-3，{@link SettlementsTab}），
+ * 都要 FY-05；提佣单（B5-4，{@link CommissionWithdrawalsTab}，SP-07）；地址带 ?tab=skipped / ?tab=settlements / ?tab=withdrawals 打开对应标签。
  */
 export function CommissionPage() {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const p = params.get('tab');
-  const tab = p === 'settlements' || p === 'withdrawals' ? p : 'items';
+  const tab = p === 'settlements' || p === 'skipped' || p === 'withdrawals' ? p : 'items';
   return (
     <>
       <Segmented style={{ marginBottom: 12 }} value={tab} onChange={(v) => setParams(v === 'items' ? {} : { tab: String(v) })}
-        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('settle.tab'), value: 'settlements' }, { label: t('cwd.tab'), value: 'withdrawals' }]} />
-      {tab === 'items' ? <ItemsTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
+        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('skip.tab'), value: 'skipped' }, { label: t('settle.tab'), value: 'settlements' },
+          { label: t('cwd.tab'), value: 'withdrawals' }]} />
+      {tab === 'items' ? <ItemsTab /> : tab === 'skipped' ? <SkippedTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
     </>
   );
 }
@@ -32,6 +35,9 @@ interface Row {
   deal: number;
   login: number;
   timeUtc: string;
+  /** 夏令时结束那一小时的成交才有（T-12）：服务器时间、GMT 偏移 */
+  dstServerTime?: string | null;
+  dstGmt?: number | null;
   serverDay: string;
   ibId: number;
   ibNo: string;
@@ -122,7 +128,12 @@ function ItemsTab() {
   );
 
   const cols = [
-    { title: t('comm.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: Row) => r.timeUtc.replace('T', ' ') },
+    { title: t('comm.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: Row) => (
+      <span>
+        {r.timeUtc.replace('T', ' ')}
+        {r.dstGmt && r.dstServerTime && <Tag style={{ marginLeft: 4 }}>{t('comm.dstGmt', { time: r.dstServerTime.replace('T', ' '), gmt: r.dstGmt })}</Tag>}
+      </span>
+    ) },
     { title: t('comm.deal'), dataIndex: 'deal', key: 'deal', className: 'dl-nowrap' },
     { title: t('comm.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
     { title: t('comm.ib'), key: 'ib', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },

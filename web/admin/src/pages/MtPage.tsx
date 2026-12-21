@@ -511,7 +511,8 @@ interface AlertF extends ListState {
 const ALERT_DEFAULTS: AlertF = { status: 'OPEN', level: undefined, q: '', sort: 'desc', size: 10 };
 
 /** 原型"去配规则"：客户被挪进没配返佣的组、出现新产品这类提醒，处理办法是去返佣方案配规则（返佣方案页第 5 批做，现在是占位页） */
-const RULE_CATEGORIES = new Set(['GROUP', 'SYMBOL']);
+// B5-5：新增用户组·未配返佣、客户被移进没配返佣的组、开户的组没配返佣、格子没配（NORULE）也给"去配返佣"
+const RULE_CATEGORIES = new Set(['GROUP', 'SYMBOL', 'NORULE']);
 
 function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () => void; version: number }) {
   const { t, i18n } = useTranslation();
