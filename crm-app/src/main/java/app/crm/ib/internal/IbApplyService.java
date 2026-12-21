@@ -166,6 +166,9 @@ public class IbApplyService {
   }
 
   /** 客户的交易账号和当前归属：跟着客户（归属 = 默认上级）的、单独挂靠到别处的（R-07-08、AC-07-53） */
+  /** KH-15（看客户的交易账号，31 §2）：预填、申请详情里的交易账号（登录号、用户组）只给有它的人；没覆盖的用户组提示照给（审批要用） */
+  static final String ACCOUNTS_PERM = "KH-15";
+
   List<Map<String, Object>> accounts(long customerId, Long defaultNode) {
     List<Map<String, Object>> out = new ArrayList<>();
     jdbc.query("SELECT a.login, a.group_name, (SELECT o.ib_id FROM account_attr_log o WHERE o.login = a.login AND o.effective_to_mt5_utc IS NULL"
@@ -294,7 +297,7 @@ public class IbApplyService {
       out.put("plan", null);
       out.put("members", List.of());
       out.put("rows", List.of());
-      out.put("accounts", accounts(customerId, defaultNode));
+      if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", accounts(customerId, defaultNode));
       out.put("parentChanged", !java.util.Objects.equals(parent, defaultNode));
       out.put("uncoveredGroups", List.of());
       return out;
@@ -304,7 +307,7 @@ public class IbApplyService {
     out.put("members", membersView(chain));
     out.put("rows", rowsView(d.rows(), Map.of()));
     List<Map<String, Object>> acc = accounts(customerId, defaultNode);
-    out.put("accounts", acc);
+    if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", acc);
     out.put("parentChanged", !java.util.Objects.equals(parent, defaultNode));
     Map<String, BigDecimal> caps = new LinkedHashMap<>();
     for (NewIbQuota.Row r : d.rows()) caps.put(r.cell().key(), r.cap());
@@ -457,7 +460,7 @@ public class IbApplyService {
     List<Map<String, Object>> rows = rowsView(a.draft().rows(), caps);
     out.put("rows", rows);
     List<Map<String, Object>> acc = accounts(a.customerId(), defaultNode);
-    out.put("accounts", acc);
+    if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", acc);
     out.put("uncoveredGroups", uncovered(acc, caps));
     out.put("ib", a.ibId() == null ? null : ibView(a.ibId()));
     out.put("effectiveServer", a.effectiveServer() == null ? null : a.effectiveServer().toString().replace('T', ' '));

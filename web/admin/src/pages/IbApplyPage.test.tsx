@@ -4,6 +4,7 @@ import { Providers } from '../Providers';
 import { App } from '../App';
 import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
+import { MeContext } from '../auth/me';
 import { IbApplyButton, IbApplyReviewBlock, rowCheck } from './IbApplyPage';
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -135,6 +136,26 @@ describe('B5-6 IB 申请', () => {
     expect(screen.getByTestId('blocker-REVIEW_CONFLICT')).toHaveTextContent('有在审的单（SP-9），先等它处理完');
     expect(screen.getByTestId('rejected-before')).toHaveTextContent('以前被驳回：资料不全（运营 O1，2026-12-09 10:00:00）');
     await waitFor(() => expect(blocked).toHaveBeenLastCalledWith(true));
+  });
+
+  it('返回体按权限点分块：换了上级时黄条列单独挂靠的登录号只给有 KH-15 的人；销售主管（有 KH-14、没有 KH-15）只看到黄条、看不到登录号', async () => {
+    const detail = {
+      ...PREVIEW, no: 'SP-3', customerId: 3, status: 'PENDING', approvalStatus: 'PENDING', approvalId: 79, claimedByName: null, editable: false, rev: 1,
+      source: 'ADMIN', inviter: null, reason: '做得好', rejectReason: null, ib: null, effectiveServer: null, blockers: [], rejectedBefore: [],
+      parentChanged: true, accounts: [{ login: 5100777, group: 'real\\std', follows: false, owner: 'C-1' }],
+    };
+    // 预置角色"销售主管"的真实权限点（presetRoles / V3）；接口就算多给了 accounts 也不显示
+    const SLM = { staffId: 11, name: '主管李四', superAdmin: false, testAdmin: false, perms: ['KH-01', 'KH-02', 'KH-10', 'KH-14', 'XS-01', 'XS-03'] };
+    loggedIn({ '/api/admin/ib/applications/SP-3': () => json(detail) }, SLM);
+    const r = renderEl(<MeContext.Provider value={SLM}><IbApplyReviewBlock no="SP-3" onBlocked={vi.fn()} /></MeContext.Provider>);
+    expect(await screen.findByTestId('parent-changed', {}, LONG)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('5100777');
+    r.unmount();
+
+    const ops = { ...OPS, perms: [...OPS.perms, 'KH-15'] };
+    loggedIn({ '/api/admin/ib/applications/SP-3': () => json(detail) }, ops);
+    renderEl(<MeContext.Provider value={ops}><IbApplyReviewBlock no="SP-3" onBlocked={vi.fn()} /></MeContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId('parent-changed')).toHaveTextContent('5100777'), LONG);
   });
 
   it('审核页：邀请来的单写来源"IB 邀请 · 邀请人"；注册时改填了推广码 → 写"注册时手填了 B1001"（AC-01-09）', async () => {

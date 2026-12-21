@@ -1,0 +1,435 @@
+{
+ "_说明": [
+  "后台返回体里的敏感字段出口清单（#122 审查：返回体按权限点分块，同类第 2 次 → 机器检查）。字段：交易账号（login、logins、accounts，KH-15）、钱包地址（address、toAddress，KH-06 / LB-11）、KYC 审核结果（rejectCount、decidedAt、decidedByName、verifiedAt、verifiedByName，KH-05）。",
+  "SensitiveFieldExitsTest 扫 crm-app/src/main/java：Java 字符串键 \"字段\", 和 record 里同名的组件，按 文件 + 种类 数次数；和这里逐条一致才过（新出口没登记、登记的没了、次数变了都红）。",
+  "guard 写这个出口守它的是什么权限点 / 为什么不算出口（门户本人、内部）；写着\"口径差异\"的是守它的不是该字段的权限点，主会话记清单（代码走查，未逐个实测）。"
+ ],
+ "exits": [
+  {
+   "file": "customer/internal/CustomerProfileService.java",
+   "kind": "key:accounts",
+   "count": 1,
+   "guard": "后台客户详情（KH-01）：没有 KH-15 整块不回（PermFieldGapsTest）"
+  },
+  {
+   "file": "customer/internal/CustomerProfileService.java",
+   "kind": "key:login",
+   "count": 2,
+   "guard": "客户详情 accounts / mt5Changes 里的登录号：同上，没有 KH-15 不回"
+  },
+  {
+   "file": "customer/internal/IbPromoService.java",
+   "kind": "key:login",
+   "count": 3,
+   "guard": "后台 IB 列表·IB 详情、改账号归属（IB-01 / IB-02，不看 KH-15；口径差异，主会话记清单）"
+  },
+  {
+   "file": "customer/internal/MtOwnerApprovalHandler.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "审批中心·改账号归属单详情（SP-01 + 能审这类单，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "funds/api/FundTx.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部记录：资金单（出后台接口时由各服务挑字段）"
+  },
+  {
+   "file": "funds/api/FundTx.java",
+   "kind": "record:toAddress",
+   "count": 1,
+   "guard": "内部记录：资金单出金地址（后台出金接口按 LB-11 / KH-06 打码，见 WithdrawalPayoutService）"
+  },
+  {
+   "file": "funds/api/WithdrawalPayoutApply.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "内部接口参数：提交出金的收款地址（不出后台接口）"
+  },
+  {
+   "file": "funds/api/WithdrawalPayoutOps.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "内部记录：出金单视图（门户本人、服务之间用；后台按 LB-11 / KH-06）"
+  },
+  {
+   "file": "funds/internal/FundTxServiceImpl.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "内部：读资金单行的列名（不出接口）"
+  },
+  {
+   "file": "funds/transfer/AccountTransferService.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "门户互转记录（客户本人的账号）"
+  },
+  {
+   "file": "funds/transfer/PortalTransferController.java",
+   "kind": "key:login",
+   "count": 2,
+   "guard": "门户划转（客户本人的账号）"
+  },
+  {
+   "file": "funds/transfer/PortalTransferController.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "门户划转请求体（客户本人）"
+  },
+  {
+   "file": "funds/transfer/TransferService.java",
+   "kind": "key:login",
+   "count": 4,
+   "guard": "后台划转 / 互转列表、详情（KH-17，不看 KH-15；预置角色里有 KH-17 的都有 KH-15，自定义角色可能漏，口径差异）"
+  },
+  {
+   "file": "funds/withdraw/PortalWithdrawalsController.java",
+   "kind": "key:address",
+   "count": 1,
+   "guard": "门户出金记录（客户本人的地址）"
+  },
+  {
+   "file": "funds/withdraw/PortalWithdrawalsController.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "门户出金请求体（客户本人）"
+  },
+  {
+   "file": "funds/withdraw/WithdrawalPayoutService.java",
+   "kind": "key:address",
+   "count": 4,
+   "guard": "后台出金列表一律前 6 后 4（LB-11）、详情没有 KH-06 打码（PermFieldGapsTest）；审批 payload 里的地址没有 KH-06 不回；其余是审批 payload、站内信里打码的地址"
+  },
+  {
+   "file": "funds/withdraw/WithdrawalRepo.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "内部记录：出金单行"
+  },
+  {
+   "file": "ib/internal/IbApplyHandler.java",
+   "kind": "record:accounts",
+   "count": 1,
+   "guard": "内部：IB 申请审批事务里核对账号（不出接口）"
+  },
+  {
+   "file": "ib/internal/IbApplyRepo.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部记录：IB 申请草稿"
+  },
+  {
+   "file": "ib/internal/IbApplyService.java",
+   "kind": "key:accounts",
+   "count": 3,
+   "guard": "IB 申请预填（KH-14 / SP-08）、申请详情（SP-08 / KH-14 发起人）：没有 KH-15 不回（IbApplyTeamScopeTest）"
+  },
+  {
+   "file": "ib/internal/IbApplyService.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "同上 accounts 里的登录号"
+  },
+  {
+   "file": "ib/internal/IbListService.java",
+   "kind": "key:accounts",
+   "count": 1,
+   "guard": "后台 IB 列表的\"账号数\"（IB-01，只是个数，不是登录号）"
+  },
+  {
+   "file": "ib/internal/IbPortalCustomersService.java",
+   "kind": "key:accounts",
+   "count": 1,
+   "guard": "IB 门户名下客户（IB 本人看下级，按 07 脱敏）"
+  },
+  {
+   "file": "kyc/api/Kyc.java",
+   "kind": "record:address",
+   "count": 3,
+   "guard": "内部记录：KYC 居住地址（后台按 KH-02 / SP-02）"
+  },
+  {
+   "file": "kyc/api/Kyc.java",
+   "kind": "record:decidedAt",
+   "count": 2,
+   "guard": "内部记录：KYC 审核结果（后台档案按 KH-05，见 AdminKycController）"
+  },
+  {
+   "file": "kyc/api/Kyc.java",
+   "kind": "record:decidedByName",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "kyc/api/Kyc.java",
+   "kind": "record:rejectCount",
+   "count": 2,
+   "guard": "内部记录：驳回次数（后台档案按 KH-05；审核页按 SP-02）"
+  },
+  {
+   "file": "kyc/api/Kyc.java",
+   "kind": "record:verifiedAt",
+   "count": 1,
+   "guard": "内部记录：曾认证（后台档案按 KH-05）"
+  },
+  {
+   "file": "kyc/api/Kyc.java",
+   "kind": "record:verifiedByName",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "kyc/internal/KycService.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "内部：KYC 资料参数"
+  },
+  {
+   "file": "kyc/web/AdminKycController.java",
+   "kind": "key:address",
+   "count": 1,
+   "guard": "KYC 档案居住地址（KH-02 个人资料）"
+  },
+  {
+   "file": "kyc/web/AdminKycController.java",
+   "kind": "key:decidedAt",
+   "count": 2,
+   "guard": "KYC 档案（KH-02）：没有 KH-05 不回（PermFieldGapsTest）；审核页（SP-02）"
+  },
+  {
+   "file": "kyc/web/AdminKycController.java",
+   "kind": "key:decidedByName",
+   "count": 2,
+   "guard": "同上"
+  },
+  {
+   "file": "kyc/web/AdminKycController.java",
+   "kind": "key:rejectCount",
+   "count": 2,
+   "guard": "同上"
+  },
+  {
+   "file": "kyc/web/AdminKycController.java",
+   "kind": "key:verifiedAt",
+   "count": 2,
+   "guard": "同上"
+  },
+  {
+   "file": "kyc/web/AdminKycController.java",
+   "kind": "key:verifiedByName",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "mtsync/api/MtDirectory.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部：MT5 账号目录"
+  },
+  {
+   "file": "mtsync/api/MtGatewayClient.java",
+   "kind": "key:login",
+   "count": 3,
+   "guard": "内部：调 MT5 网关的参数"
+  },
+  {
+   "file": "mtsync/api/MtGatewayClient.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部：网关返回"
+  },
+  {
+   "file": "mtsync/api/MtSync.java",
+   "kind": "record:accounts",
+   "count": 1,
+   "guard": "内部：同步统计（个数）"
+  },
+  {
+   "file": "mtsync/internal/GatewayMtDirectory.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "内部：调 MT5 网关的参数"
+  },
+  {
+   "file": "mtsync/internal/MtSyncService.java",
+   "kind": "key:accounts",
+   "count": 2,
+   "guard": "MT5 基础信息概况、同步记录的账号个数（MT-01）"
+  },
+  {
+   "file": "mtsync/internal/MtSyncService.java",
+   "kind": "key:login",
+   "count": 3,
+   "guard": "MT5 提醒 / 变更（MT-01，不看 KH-15；口径差异）和审计 extra"
+  },
+  {
+   "file": "mtsync/internal/MtSyncService.java",
+   "kind": "record:accounts",
+   "count": 1,
+   "guard": "内部：同步统计"
+  },
+  {
+   "file": "mtsync/web/AdminMtController.java",
+   "kind": "key:accounts",
+   "count": 4,
+   "guard": "MT5 基础信息（MT-01）：账号个数、账号列表（不看 KH-15；口径差异）"
+  },
+  {
+   "file": "mtsync/web/AdminMtController.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "notify/api/TemplateKey.java",
+   "kind": "key:login",
+   "count": 3,
+   "guard": "通知模板变量说明（不是数据）"
+  },
+  {
+   "file": "payment/deposit/PortalDepositController.java",
+   "kind": "key:address",
+   "count": 2,
+   "guard": "门户入金地址（客户本人）"
+  },
+  {
+   "file": "payment/deposit/TopUpArrivalsService.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "内部：TopUP 到账记录"
+  },
+  {
+   "file": "payment/deposit/TopUpCallbackService.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "内部：TopUP 回调"
+  },
+  {
+   "file": "rebate/api/CommissionCalcOps.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部：算佣输入"
+  },
+  {
+   "file": "rebate/internal/CommissionCalcService.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部：算佣"
+  },
+  {
+   "file": "rebate/internal/CommissionQuery.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "后台佣金明细（FY 相关权限点，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "rebate/internal/CommissionQuery.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "rebate/internal/CommissionRecalc.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "后台重算跳过的成交（FY 相关，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "rebate/internal/CommissionWithdrawalReview.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "后台提佣单复核（SP-07，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "rebate/internal/CommissionWithdrawalReview.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "rebate/internal/SettlementQuery.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "后台日结单明细（FY 相关，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "recon/api/ReconDiffs.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "对账差异（ZJ 相关，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "recon/internal/Mt5ReconService.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "内部：MT5 对账"
+  },
+  {
+   "file": "tradeacct/internal/MtLeverageApprovalHandler.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "审批中心·改杠杆单（SP-03，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "tradeacct/internal/MtLeverageService.java",
+   "kind": "key:login",
+   "count": 8,
+   "guard": "后台改杠杆单列表（SP-03）和门户本人改杠杆（不看 KH-15；口径差异）"
+  },
+  {
+   "file": "tradeacct/internal/MtLiveService.java",
+   "kind": "key:login",
+   "count": 2,
+   "guard": "内部：调 MT5 网关的参数"
+  },
+  {
+   "file": "tradeacct/internal/MtOpenService.java",
+   "kind": "key:login",
+   "count": 12,
+   "guard": "门户本人开户、后台开户单（SP-01，不看 KH-15；口径差异）"
+  },
+  {
+   "file": "tradeacct/internal/MtOpenService.java",
+   "kind": "record:login",
+   "count": 3,
+   "guard": "同上"
+  },
+  {
+   "file": "tradeacct/internal/TradeNotices.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "发给客户本人的通知 / 邮件"
+  },
+  {
+   "file": "tradeacct/internal/TradeNotices.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "同上"
+  },
+  {
+   "file": "tradeacct/web/PortalAccountsController.java",
+   "kind": "key:accounts",
+   "count": 1,
+   "guard": "门户本人交易账号"
+  },
+  {
+   "file": "tradeacct/web/PortalAccountsController.java",
+   "kind": "key:login",
+   "count": 3,
+   "guard": "门户本人交易账号"
+  },
+  {
+   "file": "tradeacct/web/PortalLeverageController.java",
+   "kind": "key:login",
+   "count": 1,
+   "guard": "门户本人改杠杆"
+  },
+  {
+   "file": "tradeacct/web/PortalLeverageController.java",
+   "kind": "record:login",
+   "count": 1,
+   "guard": "门户本人改杠杆请求体"
+  }
+ ]
+}

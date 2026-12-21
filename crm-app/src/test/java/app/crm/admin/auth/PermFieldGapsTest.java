@@ -220,8 +220,13 @@ class PermFieldGapsTest extends ApprovalTestSupport {
     assertThat(dj.get("riskFlags").isArray()).as("风险标记照常给").isTrue();
     long auditBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", Long.class, sl.id());
     assertThat(raw("/api/admin/funds/withdrawals/" + w2.id(), sl).getStatus()).as("范围外的单详情 404").isEqualTo(404);
+    // #122 审查 🟡2：范围外的单和客户、划转、差异同一口径（AC-31-02），404 之外记一条"越权访问"（原来这里断言"不写审计"是错的期望）
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", Long.class, sl.id()))
-        .as("只读被拒不写审计").isEqualTo(auditBefore);
+        .as("范围外看详情：多一条审计").isEqualTo(auditBefore + 1);
+    assertThat(jdbc.queryForMap("SELECT category, object_type, object_id, action, ip FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?"
+        + " ORDER BY id DESC LIMIT 1", sl.id()))
+        .containsEntry("category", "账号与权限").containsEntry("object_type", "fund_tx").containsEntry("object_id", String.valueOf(w2.id()))
+        .containsEntry("action", "越权访问").containsEntry("ip", OFFICE_IP);
 
     JsonNode fl = getOk("/api/admin/funds/withdrawals/" + w.id(), f1);
     assertThat(fl.get("address").asString()).as("有 KH-06 看完整地址").isEqualTo(TRON_ADDRESS);
