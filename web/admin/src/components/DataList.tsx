@@ -9,7 +9,7 @@ import { useNarrow } from '../hooks';
 import { useListState } from '../listState';
 import { useCursorPages, type Page } from '../pages/listPaging';
 import { Kpis } from './ListBits';
-import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, type Span } from './ListFilters';
+import { DEFAULT_SPAN, ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, type Span } from './ListFilters';
 
 /**
  * 通用列表组件（第 1 批 D4-2；说明书 35 的 LB-1～LB-13，任务书 D4-a2）。从上到下五层（LB-1）：统计卡、筛选条、批量条（有批量的才有）、
@@ -289,7 +289,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   const ks = s && kpis ? kpis(s) : [];
   const filtersId = `${id}-filters`;
   const rows = view?.items ?? [];
-  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action} /> : null;
+  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action}
+    timed={filters.some((d) => d.kind === 'span' && (d.fallback ?? DEFAULT_SPAN) !== 'all')} /> : null;
 
   const sortCol = (c: DataListColumn<T>): ColumnType<T> => {
     const { sortable, ...rest } = c;
@@ -336,7 +337,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       )}
       <div className="filters" id={filtersId} hidden={narrow && !showFilters}>
         {filters.map((d, i) => {
-          if (d.kind === 'span') return <SpanFilter key={`span-${i}`} value={f} fallback={d.fallback ?? '30d'} allLabel={d.allLabel} onChange={(v) => filter(v as Partial<F>)} />;
+          if (d.kind === 'span') return <SpanFilter key={`span-${i}`} value={f} fallback={d.fallback ?? DEFAULT_SPAN} allLabel={d.allLabel} onChange={(v) => filter(v as Partial<F>)} />;
           if (d.kind === 'select')
             return (
               <Select key={d.key} allowClear showSearch={d.showSearch} optionFilterProp={d.showSearch ? 'label' : undefined} aria-label={d.label} placeholder={d.label}

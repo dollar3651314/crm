@@ -9,7 +9,9 @@ import { expectNoLayoutProblems } from '../support/layout';
 const OP = { staffId: 7, name: '运营O1', superAdmin: false, testAdmin: false, dataScope: 'ALL', perms: ['KH-01', 'KH-11', 'XS-04'] };
 const row = (i: number) => ({
   id: i, customerNo: `C8M3QZ7KD2X${i}`, email: `c***${i}@example.test`, name: i === 1 ? 'Konstantinopolskaya-Wahlberg Alexandrovna' : `客户${i}`,
-  countryCode: 'TH', status: 'ACTIVE', salesId: 31, salesName: 'Bartholomew-Featherstonehaugh', parentIbName: null, parentIbNo: null,
+  countryCode: 'TH', status: 'ACTIVE', salesId: 31, salesName: 'Bartholomew-Featherstonehaugh',
+  // 第 2 行给长的上级 IB 名、其余没有上级（"没有上级（不返佣）"）：两种都曾在 1440 / 1280 中文被挤成竖条（#123 审查：假数据要能触发这个修复）
+  parentIbName: i === 2 ? 'Featherstonehaugh-Cholmondeley Holdings' : null, parentIbNo: i === 2 ? 'IB7Q2M9K4D1X' : null,
   tags: ['重点客户', 'High-net-worth'], createdAt: '2026-12-08T09:00:00', refSource: '自然流量', kycVerifiedAt: '2026-12-08T10:00:00',
   lastLoginAt: null, lastFollowUp: null, lastFollowUpAt: null,
 });
@@ -33,6 +35,24 @@ async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[]) {
 async function noPageScroll(page: Page, label: string) {
   const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   expect(sw, `${label}：整页内容宽 ${sw} 超过窗口 ${iw}`).toBeLessThanOrEqual(iw);
+}
+
+/** 桌面宽："上级 IB"列每一格只占一行（不被长客户名、长销售名挤成竖条；B6-9 排版 e2e 第一次跑抓到的问题） */
+async function parentOneLine(page: Page, header: string, label: string) {
+  const rows = page.locator('.ant-table-tbody tr.ant-table-row');
+  await expect(rows).toHaveCount(3);
+  await expect(page.locator('.ant-table-thead th').filter({ hasText: header })).toBeVisible();
+  const col = (await page.locator('.ant-table-thead th').allTextContents()).findIndex((t) => t.trim() === header);
+  expect(col, `${label}：找不到"${header}"列`).toBeGreaterThanOrEqual(0);
+  const cells = await rows.evaluateAll((trs, c) => trs.map((tr) => {
+    const td = tr.children[c] as HTMLElement;
+    const cs = getComputedStyle(td);
+    const line = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.5715;
+    const range = document.createRange();
+    range.selectNodeContents(td);
+    return { text: td.textContent ?? '', h: range.getBoundingClientRect().height, line };
+  }), col);
+  for (const x of cells) expect(x.h, `${label}："${x.text}" 折成了 ${Math.round(x.h / x.line)} 行`).toBeLessThan(x.line * 1.5);
 }
 
 async function inside(page: Page, sel: string, width: number, label: string, min = 1) {
@@ -60,12 +80,14 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(span).toContainText(lang === 'en' ? 'Last 30 days' : '近 30 天');
       await expect(page.getByTestId('range-hint')).toBeVisible();
       await expect(page.getByText('Konstantinopolskaya-Wahlberg Alexandrovna', { exact: true }).first()).toBeVisible();
+      await expect(page.getByText(/Featherstonehaugh-Cholmondeley Holdings/).first()).toBeVisible();
       expect(new URL(urls[0]).searchParams.get('span'), label('首次请求带 span')).toBe('30d');
       await noPageScroll(page, label('客户列表'));
       await inside(page, '[data-testid=span]', width, label('时间下拉'));
       await inside(page, '[data-testid=range-hint]', width, label('范围提示'));
       await inside(page, '[data-testid^=kpi-]', width, label('统计卡'), 2);
       if (width === 390) await inside(page, '.dl-card', width, label('客户卡片'), 3);
+      else await parentOneLine(page, lang === 'en' ? 'Parent IB' : '上级 IB', label('上级 IB 列'));
       await expectNoLayoutProblems(page, label('客户列表'));
       await ctx.close();
     });

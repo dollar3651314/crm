@@ -575,3 +575,44 @@ test('B6-9 LB-2（AC-35-06 L1）客户列表按注册时间：首次请求就带
   await waitFor(() => expect(screen.queryByText('客户2')).toBeNull(), LONG);
   expect(calls(f)).toContain(S7);
 });
+
+test('B6-9 #123 审查：后端回的起止写在列表上方（范围提示）；选"自定义"但没填日期时仍发默认 span=30d（不发不带时间的请求，后端会不筛、返回全部历史）', async () => {
+  const f = loggedIn({
+    [LIST]: () => json(page([row(1), row(2)], { total: 2, stats: { verified: 0, from: '2026-11-10', to: '2026-12-09' } })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  await screen.findByText('客户2', {}, LONG);
+  expect(await screen.findByTestId('range-hint', {}, LONG)).toHaveTextContent('2026-11-10 至 2026-12-09');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('自定义', {}, LONG));
+  await screen.findByPlaceholderText('开始日期', {}, LONG);
+  const list = calls(f).filter((u) => u.startsWith('/api/admin/customers?'));
+  for (const u of list) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+});
+
+test('B6-9 #123 审查：选"近 7 天"没有结果 → "没有符合筛选的结果"，点"清除筛选"回到近 30 天（再发 span=30d）；没有筛选的空列表说明只显示所选时间段', async () => {
+  const S7 = '/api/admin/customers?size=10&span=7d';
+  let first = true;
+  const f = loggedIn({
+    [LIST]: () => {
+      const r = first ? page([row(1)], { total: 1 }) : page([], { total: 0 });
+      first = false;
+      return json(r);
+    },
+    [S7]: () => json(page([], { total: 0 })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  await screen.findByText('客户1', {}, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+  await waitFor(() => expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?')).slice(-1)[0]).toBe(LIST), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+});

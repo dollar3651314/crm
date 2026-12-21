@@ -124,12 +124,12 @@ public class CustomerProfileService {
   /**
    * 第 6 批 B6-9（说明书 35 LB-2、AC-35-06 L1）：按注册时间（{@code c.created_at}，UTC）筛。span / from / to 都空 = 不按时间筛
    * （待分配池、销售跟进也调这个接口，不能悄悄变成近 30 天）；客户列表页总是显式发 span（默认 30d）。规则见 {@link app.crm.common.web.DayRange}
-   * （"全部" = 最近 12 个月、自定义最长 12 个月）；走 {@code idx_customer_created}。
+   * （"全部" = 最近 12 个月、自定义最长 12 个月）。索引以 EXPLAIN 实测（测试库，数据很少，2026-12-21）为准：不带名下 / 团队范围走 {@code idx_customer_created}，
+   * 带名下范围走 {@code idx_customer_sales} 再排序（{@code (sales_id, created_at, id)} 复合索引主会话记进待统一修复）。
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
       Boolean unassigned, Boolean verified, String span, String from, String to, Integer size, String after) {
-    boolean timed = !(isBlank(span) && isBlank(from) && isBlank(to));
-    app.crm.common.web.DayRange range = timed ? app.crm.common.web.DayRange.of(span, from, to, clock) : null;
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
@@ -435,9 +435,5 @@ public class CustomerProfileService {
     m.put("openFollowUps", null);
     m.put("dstFreeze", dstFreeze());
     return m;
-  }
-
-  private static boolean isBlank(String v) {
-    return v == null || v.isBlank();
   }
 }

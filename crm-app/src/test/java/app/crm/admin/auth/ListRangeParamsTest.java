@@ -1,0 +1,31 @@
+package app.crm.admin.auth;
+
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 第 6 批 B6-9 列表默认近 30 天（LB-2、AC-35-06）"前端显式发"的接口：真的把 span / from / to 收进来交给后端筛
+ * （坏 span 400 BAD_RANGE、自定义超 12 个月 400 RANGE_TOO_LONG、带 span 时 stats 回起止、不带不回）。
+ * 后端筛的边界在各自的 DbTest（客户 CustomerProfileDbTest、资金 FundsListRangeDbTest）；这里只证接口没把参数丢掉。
+ */
+class ListRangeParamsTest extends AdminTestSupport {
+  static final List<String> LISTS = List.of(
+      "/api/admin/customers?size=10");
+
+  @Test
+  @DisplayName("B6-9 LB-2：客户（L1）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
+  void listsTakeRange() throws Exception {
+    Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
+    for (String u : LISTS) {
+      getAs(u + "&span=90d", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_RANGE"));
+      getAs(u + "&from=2024-01-01&to=2026-01-01", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("RANGE_TOO_LONG"));
+      getAs(u + "&span=30d", OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath("$.stats.to").exists()).andExpect(jsonPath("$.stats.from").exists());
+      getAs(u, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath("$.stats.to").doesNotExist());
+    }
+  }
+}

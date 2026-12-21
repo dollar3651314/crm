@@ -6,7 +6,7 @@ import { ME, apiError, json, stubApi } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState, useListState } from '../listState';
 import { DataList, dataScopeColumn, rangeTooLong, Q_MAX_BYTES, Q_MAX_CHARS, Q_MAX_CJK, type DataListProps, type FilterDef, type ListState } from './DataList';
-import { spanParams } from './ListFilters';
+import { DEFAULT_SPAN, explicitSpanParams, spanParams } from './ListFilters';
 
 // 通用列表组件 DataList（第 1 批 D4-2，任务书 D4-a2；说明书 35 的 LB-1～LB-13）：每条要求至少一个用例。
 // 接口用 stubApi 按网址给假回应（网址一字不差，参数顺序也算）；排版（长串不撑宽、整页不横滑）jsdom 量不了，在 e2e datalist-layout.spec.ts 量。
@@ -306,7 +306,8 @@ test('LB-8 空状态一："还没有数据"——页面给的说明和去做的�
   stubApi({ [BASE]: () => json(page([])) });
   show();
   const e = await screen.findByTestId('empty-never', {}, LONG);
-  expect(e).toHaveTextContent('还没有客户客户注册后出现在这里去邀请');
+  expect(e).toHaveTextContent('还没有客户客户注册后出现在这里只显示所选时间段里的记录（见上方日期），更早的可在“日期范围”里选更长的时间去邀请');
+  expect(screen.getByTestId('empty-span'), 'B6-9 #123 审查：没有筛选的空列表也说明只显示所选时间段，免得以为没有数据').toBeInTheDocument();
   expect(within(e).getByRole('button', { name: '去邀请' })).toBeInTheDocument();
   expect(screen.queryByTestId('clear-filters')).toBeNull();
   expect(screen.queryByTestId('empty-filtered')).toBeNull();
@@ -527,4 +528,14 @@ test('连着换筛选：先发的请求后回来，不覆盖后发的结果', as
   });
   expect(screen.queryByText('客户6')).toBeNull();
   expect(screen.getByText('客户5')).toBeInTheDocument();
+});
+
+test('B6-9 "前端显式发"：没选、选了"自定义"但两端都没填 → 发默认 span（只写一处 DEFAULT_SPAN = 30d）；自定义只填一端照发那一端；选了快捷项照发', () => {
+  expect(DEFAULT_SPAN).toBe('30d');
+  expect(explicitSpanParams({})).toEqual({ span: '30d' });
+  expect(explicitSpanParams({ span: 'custom' })).toEqual({ span: '30d' });
+  expect(explicitSpanParams({ span: 'custom', from: '', to: '' })).toEqual({ span: '30d' });
+  expect(explicitSpanParams({ span: 'custom', from: '2026-12-01' })).toEqual({ from: '2026-12-01', to: undefined });
+  expect(explicitSpanParams({ span: '7d' })).toEqual({ span: '7d' });
+  expect(explicitSpanParams({}, 'all')).toEqual({ span: 'all' });
 });
