@@ -587,7 +587,9 @@ class StaffPageTest extends AdminTestSupport {
   @Test
   @DisplayName("crm nightly status / rerun（13.9）：status 回 5 步；rerun 经办人\"服务器命令·姓名\"+ 登录身份记审计、从第 3 步重跑；没填 --operator、--from 0 / 6 / 没填、日期不对 → 400 并记\"拒绝·服务器命令\"；前面没完成 → 409 不记拒绝")
   void 夜间任务链状态和重跑() throws Exception {
-    java.time.LocalDate d = java.time.LocalDate.of(2020, 1, 1).plusDays(System.nanoTime() % 3000);
+    // 随机日子要早于测试时钟最早的值（TestClockConfig 2026-12-09，测试里没有更早的 set）：2020-01-01 + 2000 天 = 2025-06-23 为止。
+    // 原来 + 3000 天能落到 2028 年，比上下文时钟晚就成了"还没过完"（NIGHTLY_NOT_DUE），CI 上偶发红
+    java.time.LocalDate d = java.time.LocalDate.of(2020, 1, 1).plusDays(System.nanoTime() % 2000);
     java.sql.Date sd = java.sql.Date.valueOf(d);
     java.time.LocalDateTime t = java.time.LocalDateTime.of(2020, 1, 1, 0, 0);
     jdbc.update("INSERT INTO nightly_run (server_day, step, status, attempt, started_utc, ended_utc) VALUES (?, 1, 'DONE', 1, ?, ?), (?, 2, 'DONE', 1, ?, ?),"

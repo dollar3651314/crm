@@ -33,16 +33,18 @@ CREATE TABLE nightly_alert (
   PRIMARY KEY (server_day, kind, step)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '夜间任务链提醒（同一天同一类同一步只发一次）';
 
--- B241：业绩日快照的增量水位改按事件编号（原来按 perf_daily 最大汇总时刻 − 10 分钟：一轮中途失败、时钟回拨都会漏迟到事件）。
--- 一整轮做完才往前挪；只进不退（GREATEST）
+-- B241：业绩日快照的增量水位（原来按 perf_daily 最大汇总时刻 − 10 分钟：一轮中途失败、时钟回拨都会漏迟到事件）。
+-- 两样一起认：事件编号大于 last_event_id；或 created_at 不早于"上一整轮的开头 − 余量"（round_start_utc，管早分到编号、晚提交的事务——
+-- 编号写入时就分了、提交后才看得见，不能只按编号；#112 审查 🔴1）。一整轮做完才往前挪；只进不退（GREATEST）
 CREATE TABLE perf_daily_mark (
-  id            TINYINT         NOT NULL,
-  last_event_id BIGINT UNSIGNED NOT NULL COMMENT '这个编号以内的事件都已汇总进 perf_daily',
-  updated_at    DATETIME(3)     NOT NULL,
+  id              TINYINT         NOT NULL,
+  last_event_id   BIGINT UNSIGNED NOT NULL COMMENT '上一整轮开头读到的最大事件编号（编号以内、那时已提交的都已汇总进 perf_daily）',
+  round_start_utc DATETIME(3)     NOT NULL COMMENT '上一整轮的开头时刻：下一轮把 created_at 不早于它 − 余量的事件也再算一遍',
+  updated_at      DATETIME(3)     NOT NULL,
   PRIMARY KEY (id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '业绩日快照的事件编号水位（只一行）';
 
-INSERT INTO perf_daily_mark (id, last_event_id, updated_at) VALUES (1, 0, UTC_TIMESTAMP(3));
+INSERT INTO perf_daily_mark (id, last_event_id, round_start_utc, updated_at) VALUES (1, 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3));
 
 -- E-40"日结、对账任务失败 → 提醒邮箱：高级，立即发"：发给提醒邮箱"MT5 异常"那一类（同 V36 的 CLOCK_ALERT；只读）
 INSERT INTO notify_template (template_key, lang, version, subject, body, created_by_type, created_by_id, created_at) VALUES

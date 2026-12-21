@@ -22,10 +22,16 @@ import org.springframework.stereotype.Service;
  * 前一天的由夜间任务链第 ④ 步生成（{@link #runThrough}，第 6 批 B6-1 接进链，H6）；之后这一天又来了事件（迟到的成交、对账补单），
  * 每 10 分钟一轮的 {@link #runLate} 只重算受影响的那几行。
  *
- * <p>"新来的事件"（B241，#102 审查）：按事件编号水位 {@code perf_daily_mark.last_event_id}——编号大于水位的都算新的；一整轮做完才把水位挪到这一轮开头读到的最大编号
- * （中途失败不挪，下一轮从头再来，不会漏）。另外 {@code created_at} 在这一轮开头往前 {@link #MARGIN_MINUTES} 分钟以内的也算：编号在写入时就分了，
- * 一个早分到编号、晚提交的事务，提交时编号可能已经小于水位。原来只按"perf_daily 最大汇总时刻 − 10 分钟"，一轮中途失败（已更新的行把最大时刻推前了）、
- * 时钟回拨都会漏。两轮同时跑结果一样（每行都是"按事件从头合计"再覆盖），水位只进不退。"今天截至此刻"不读这张表，直接查事件。
+ * <p>"新来的事件"（B241，#102 审查；#112 审查 🔴1、🔴2 改）：两样一起认，满足一样就算——
+ * <ul>
+ *   <li>事件编号大于水位 {@code perf_daily_mark.last_event_id}（上一整轮开头读到的最大编号）：管一轮中途失败、时钟回拨；</li>
+ *   <li>{@code created_at} 不早于"上一整轮的开头 {@code round_start_utc} − {@link #MARGIN_MINUTES} 分钟"：编号在写入时就分了、提交后才看得见，
+ *       一个早分到编号、上一轮读完最大编号之后才提交的事务（入金回调、出金打款的大事务里写事件），编号已经小于水位，只能按写入时刻再捞一遍。
+ *       锚在上一整轮的开头（不是这一轮的开头）：两轮之间提交的都在窗口里；事务从写事件到提交超过余量的仍会漏（进待统一修复清单）。</li>
+ * </ul>
+ * 一整轮做完才把水位（只进不退）、开头时刻往前挪（中途失败不挪，下一轮从头再来）。水位是全局的，而一轮只算到它的 maxDay：
+ * maxDay 早于前一天的那一轮（重跑、补算老日子）不挪，之后几天的迟到事件留给下一轮。两轮同时跑结果一样（每行都是"按事件从头合计"再覆盖）。
+ * "今天截至此刻"不读这张表，直接查事件；今天的行由那天的链第 ④ 步整天生成。
  */
 @Service
 public class PerfDailyService implements PerfDailyOps {
@@ -69,20 +75,31 @@ public class PerfDailyService implements PerfDailyOps {
     return run(ServerTime.toWall(clock.instant()).toLocalDate().minusDays(1), false);
   }
 
-  /** wholeDay：maxDay 这一天的全部键都算（链第 ④ 步）；否则只算新事件的键 */
+  /** 水位那一行 */
+  record Mark(long lastEventId, LocalDateTime roundStart) {}
+
+  /** wholeDay：maxDay 这一天的全部键都算（链第 ④ 步）；新事件的键算到 maxDay 为止 */
   private int run(LocalDate maxDay, boolean wholeDay) {
     LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-    // 先读水位和这一轮的上界：上界之后来的事件下一轮再算
-    long mark = jdbc.queryForObject("SELECT last_event_id FROM perf_daily_mark WHERE id = 1", Long.class);
+    // 先读水位、上一整轮的开头和这一轮的上界：上界之后来的事件下一轮再算
+    Mark m = jdbc.queryForObject("SELECT last_event_id, round_start_utc FROM perf_daily_mark WHERE id = 1",
+        (rs, i) -> new Mark(rs.getLong(1), rs.getObject(2, LocalDateTime.class)));
+    LocalDateTime since = m.roundStart().minusMinutes(MARGIN_MINUTES);
     Long top = jdbc.queryForObject("SELECT MAX(id) FROM perf_event", Long.class);
     List<Key> keys = jdbc.query("SELECT DISTINCT IFNULL(sales_id, 0), IFNULL(team_id, 0), server_day FROM perf_event"
             + " WHERE server_day <= ? AND (" + (wholeDay ? "server_day = ? OR " : "") + "id > ? OR created_at >= ?)",
         (rs, i) -> new Key(rs.getLong(1), rs.getLong(2), rs.getDate(3).toLocalDate()),
-        wholeDay ? new Object[] {Date.valueOf(maxDay), Date.valueOf(maxDay), mark, now.minusMinutes(MARGIN_MINUTES)}
-            : new Object[] {Date.valueOf(maxDay), mark, now.minusMinutes(MARGIN_MINUTES)});
+        wholeDay ? new Object[] {Date.valueOf(maxDay), Date.valueOf(maxDay), m.lastEventId(), since}
+            : new Object[] {Date.valueOf(maxDay), m.lastEventId(), since});
     for (Key k : keys) upsert(k, now);
-    // 整轮做完才挪水位（中途抛出就不挪，下一轮全部再来）。只管 maxDay 及以前：之后日子的事件由那天的链第 ④ 步整天生成
-    if (top != null && top > mark) jdbc.update("UPDATE perf_daily_mark SET last_event_id = GREATEST(last_event_id, ?), updated_at = ? WHERE id = 1", top, now);
+    // 整轮做完才挪（中途抛出就不挪，下一轮全部再来）。水位是全局的：这一轮只算到 maxDay，maxDay 早于前一天（重跑、补算老日子）就不挪，
+    // 不然 (maxDay, 前一天] 的迟到事件会被越过（#112 审查 🔴2）。开头时刻直接写这一轮的（不取较大的）：两轮交错时写回较早的只会让窗口更宽；
+    // 时钟回拨后也不会卡在"未来"
+    LocalDate yesterday = ServerTime.toWall(clock.instant()).toLocalDate().minusDays(1);
+    if (!maxDay.isBefore(yesterday)) {
+      jdbc.update("UPDATE perf_daily_mark SET last_event_id = GREATEST(last_event_id, ?), round_start_utc = ?, updated_at = ? WHERE id = 1",
+          top == null ? 0L : top, now, now);
+    }
     return keys.size();
   }
 
