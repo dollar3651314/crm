@@ -508,13 +508,13 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     Cookie sessionA3 = postJson("/api/portal/auth/login", Map.of("email", aEmail, "password", "Portal-pass-10")).andExpect(status().isOk())
         .andReturn().getResponse().getCookie("crm_portal");
     err("GET /api/portal/ib/commission-summary", a, getAs("/api/portal/ib/commission-summary", sessionA3)).andExpect(status().isNotFound());
-    String commNext = com.jayway.jsonpath.JsonPath.read(call("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?size=10", sessionIb))
+    String commNext = com.jayway.jsonpath.JsonPath.read(call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10", sessionIb))
         .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(10)).andReturn().getResponse().getContentAsString(), "$.next");
     assertThat(commNext).as("11 条明细、每页 10 条：有下一页").isNotNull();
-    call("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?size=10&after=" + commNext, sessionIb)).andExpect(status().isOk())
+    call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10&after=" + commNext, sessionIb)).andExpect(status().isOk())
         .andExpect(jsonPath("$.items.length()").value(1));
-    err("GET /api/portal/ib/commission-items", null, getAs("/api/portal/ib/commission-items")).andExpect(status().isUnauthorized());
-    err("GET /api/portal/ib/commission-items", ib, getAs("/api/portal/ib/commission-items?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
+    err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
 
     // ---- 第 5 批 B5-4 提佣：只用请求编号认单，回应里不带 id、提佣单号
     jdbc.update("INSERT INTO wallet (customer_id, kind, balance, frozen, debt, version, created_at, updated_at) VALUES (?, 'COMMISSION', 20.00, 0.00, 0.00, 0,"

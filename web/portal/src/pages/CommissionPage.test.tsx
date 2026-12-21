@@ -10,7 +10,7 @@ import { money } from './CommissionPage';
 vi.setConfig({ testTimeout: 30_000 });
 
 const SUMMARY = { pending: '12.00', balance: '0.00', frozen: '0.00', debt: '0.00', available: '0.00', commissionFrozen: false, frozenSettlements: '0.00' };
-const item = (amount: string, status = 'PENDING') => ({ timeUtc: '2027-01-05T09:56:00', serverDay: '2027-01-05', settleDay: '2027-01-05', login: '88**01',
+const item = (amount: string, status = 'PENDING') => ({ timeUtc: '2027-01-05T09:56:00', serverDay: '2027-01-05', settleDay: '2027-01-05', deal: '7001', login: '880001',
   symbol: 'EURUSD', lots: '1.00', rate: amount, amount, status });
 
 function backend(routes: Record<string, Reply> = {}) {
@@ -18,7 +18,7 @@ function backend(routes: Record<string, Reply> = {}) {
     'GET /api/portal/auth/me': { body: ME },
     'GET /api/ping': { body: { serverDay: '2027-01-05', serverOffsetHours: 2 } },
     'GET /api/portal/ib/commission-summary': { body: SUMMARY },
-    'GET /api/portal/ib/commission-items?size=20': { body: { items: [item('6.00'), item('6.00')], total: 2, size: 20, next: null, stats: {} } },
+    'GET /api/portal/ib/commissions?size=20': { body: { items: [item('6.00'), item('6.00')], total: 2, size: 20, next: null, stats: {} } },
     'GET /api/portal/ib/withdrawals': { body: { items: [] } },
     ...routes,
   });
@@ -45,18 +45,20 @@ test('千分位、两位小数，不经浮点', () => {
   expect(money('0.00')).toBe('0.00');
 });
 
-test('AC-11-57 日结前：待结算 12.00、佣金钱包 0.00；明细 2 行，每行只有自己的 6.00、账号打码', async () => {
+test('AC-11-57 日结前：待结算 12.00、佣金钱包 0.00；明细 2 行，每行只有自己的 6.00、显示成交号和账号', async () => {
   backend();
   renderAt();
   expect(await screen.findByRole('heading', { level: 1, name: '佣金' })).toBeInTheDocument();
   expect(screen.getByTestId('c-pending')).toHaveTextContent('12.00');
   expect(screen.getByTestId('c-balance')).toHaveTextContent('0.00');
   // 明细表（提佣卡片 data-testid="cwd" 里另有一张提佣记录表，B5-4）
-  await screen.findAllByText('88**01');
+  await screen.findAllByText('880001');
   const table = screen.getAllByRole('table').find((el) => !el.closest('[data-testid="cwd"]'))!;
   expect(within(table).getAllByText('6.00')).toHaveLength(2);
   expect(within(table).getAllByText('待结算')).toHaveLength(2);
-  expect(within(table).getAllByText('88**01')).toHaveLength(2);
+  // Q9 A：显示 MT5 成交号和账号，不打码
+  expect(within(table).getAllByText('880001')).toHaveLength(2);
+  expect(within(table).getAllByText('7001')).toHaveLength(2);
 });
 
 test('AC-11-57 日结后：待结算 0、佣金钱包 12.00、可提 12.00；佣金被冻结时提示已冻结的日结', async () => {

@@ -691,6 +691,7 @@
     },
     "rbCell": "方案{{plan}} 新加格子 {{cells}}，{{chains}} 条链没填",
     "lateDeals": "迟到成交 {{count}} 笔，已记进 {{day}} 的日结单",
+    "settleStuck": "【高级】{{day}} 日结后还有 {{count}} 个 IB 的佣金没入账，这天的闸没关、每分钟重试，请尽快排查",
     "unknown": "通知 {{event}} {{no}}",
     "empty": "还没有通知。",
     "emptyD": "你发起的审批被通过或驳回时会出现在这里。",

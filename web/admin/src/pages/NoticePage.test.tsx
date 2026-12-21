@@ -404,3 +404,22 @@ test('AC-09-63 返佣汇总提醒 RB-CELL：通知中心显示"方案标准 A �
   await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/plans/42/chains'), LONG);
   expect(bodyOf(f, '/api/admin/notices/7/read')).toHaveLength(1);
 });
+
+test('B5-3 漏入账高级提醒 RB-STUCK：通知中心显示"【高级】… 还有 2 个 IB 的佣金没入账"（中英文），不显示"通知 RB-STUCK"', async () => {
+  loggedIn({
+    [LIST]: () =>
+      json(page([{ ...rbCell(8), event: 'RB-STUCK', params: JSON.stringify({ count: '2', day: '2026-12-20' }), objectType: 'settle_run', objectId: '2026-12-20' }])),
+    '/api/admin/notices/badge': () => json({ unread: 1 }),
+  });
+  renderAt('/notices');
+  const table = await screen.findByRole('table', {}, LONG);
+  expect(within(table).getByText('【高级】2026-12-20 日结后还有 2 个 IB 的佣金没入账，这天的闸没关、每分钟重试，请尽快排查')).toBeInTheDocument();
+  expect(within(table).queryByText(/通知 RB-STUCK/)).toBeNull();
+  await act(async () => {
+    await i18n.changeLanguage('en');
+  });
+  expect(await within(table).findByText(/\[High\] 2 IB\(s\) still have unsettled commission for 2026-12-20/, {}, LONG)).toBeInTheDocument();
+  await act(async () => {
+    await i18n.changeLanguage('zh-CN');
+  });
+});

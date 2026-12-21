@@ -45,7 +45,9 @@ public interface SettlementOps {
     /** 拉成交的租约在别人手里，下一分钟再来 */
     BUSY,
     /** D 日还有"待算"的成交，等算完 */
-    WAITING_CALC
+    WAITING_CALC,
+    /** 结完一遍 D 日还有待结算的明细（IB 不在树里、入账出错等）：闸不关（停在"关闸中"），给有 FY-05 的员工发高级提醒，下一分钟重试 */
+    UNSETTLED
   }
 
   /** 一天的结果：settled = 这次新出的日结单张数（已结过跳过的不算）；late = 这天的迟到成交笔数 */

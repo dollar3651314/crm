@@ -29,6 +29,7 @@
     "frozenNote": "Your commission is frozen: settled commission of {{amount}} USD is held and will be credited once unfrozen.",
     "notIb": "You are not an IB yet, so there is no commission.",
     "time": "Deal time (UTC)",
+    "deal": "Deal",
     "login": "Trading account",
     "symbol": "Symbol",
     "lots": "Lots",

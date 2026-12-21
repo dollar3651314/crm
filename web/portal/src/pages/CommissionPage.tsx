@@ -7,7 +7,7 @@ import { CommissionWithdraw } from './CommissionWithdraw';
 
 /**
  * 门户 › 佣金（第 5 批 B5-3；接口写死 GET /api/portal/ib/commission-summary）：待结算、佣金钱包余额、冻结、可提；
- * 下面是本人的佣金明细（每行只有自己那一层，AC-11-57），交易账号打码。不是 IB 显示"你还不是 IB"。
+ * 下面是本人的佣金明细（每行只有自己那一层，AC-11-57），显示 MT5 成交号和交易账号（任务书 -3 Q9，Amos 12-20 定 A）。不是 IB 显示"你还不是 IB"。
  * 金额后端给两位小数的字符串，这里只加千分位，不经浮点；页面不显示自增 id（C162）。
  */
 interface Summary {
@@ -24,6 +24,7 @@ interface ItemRow {
   timeUtc: string;
   serverDay: string;
   settleDay: string;
+  deal: string;
   login: string;
   symbol: string;
   lots: string;
@@ -61,7 +62,7 @@ export function CommissionPage() {
     setError(null);
     try {
       setSummary(await api<Summary>('/api/portal/ib/commission-summary'));
-      const p = await api<ItemPage>('/api/portal/ib/commission-items?size=20');
+      const p = await api<ItemPage>('/api/portal/ib/commissions?size=20');
       setRows(p.items.map((r, i) => ({ ...r, k: i })));
       setNext(p.next);
     } catch (e) {
@@ -76,7 +77,7 @@ export function CommissionPage() {
     if (!next) return;
     setLoading(true);
     try {
-      const p = await api<ItemPage>(`/api/portal/ib/commission-items?size=20&after=${encodeURIComponent(next)}`);
+      const p = await api<ItemPage>(`/api/portal/ib/commissions?size=20&after=${encodeURIComponent(next)}`);
       setRows((old) => [...old, ...p.items.map((r, i) => ({ ...r, k: old.length + i }))]);
       setNext(p.next);
     } catch (e) {
@@ -99,6 +100,7 @@ export function CommissionPage() {
 
   const cols = [
     { title: t('commission.time'), key: 'time', className: 'dl-nowrap', render: (_: unknown, r: ItemRow) => r.timeUtc.replace('T', ' ').slice(0, 19) },
+    { title: t('commission.deal'), dataIndex: 'deal', key: 'deal', className: 'num dl-nowrap' },
     { title: t('commission.login'), dataIndex: 'login', key: 'login', className: 'dl-nowrap' },
     { title: t('commission.symbol'), dataIndex: 'symbol', key: 'symbol' },
     { title: t('commission.lots'), dataIndex: 'lots', key: 'lots', className: 'num dl-nowrap' },

@@ -93,6 +93,24 @@ class SettlementContractTest extends CommissionCalcContractSupport {
     fixture.cursorAt(now.minus(Duration.ofMinutes(30)));
     day = ServerTime.serverDay(now);
     ibHook.action = ib -> {};
+    // 隔离（#95 审查第 1 条）：只清自己占的这几天（D−1～D+4）留下的日闸、补拉记录——本机测试库跨运行复用，上一次运行的 runDue 可能已经把这几天关了。
+    // runDue 会补结所有早于今天还开着的日闸（不设窗口），所以断言一律只看自己的这几天
+    clearDays(day.minusDays(1), day.plusDays(4));
+  }
+
+  /** 用迁移账号删 [from, to] 这几天的 day_gate / settle_run / refill_seen 和进这几天的明细（运行账号没有 DELETE；deal_copy 只追加，不删） */
+  void clearDays(LocalDate from, LocalDate to) {
+    try (Connection c = connect()) {
+      for (String t : List.of("day_gate", "settle_run", "refill_seen", "commission_item")) {
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + t + " WHERE " + ("commission_item".equals(t) ? "settle_day" : "server_day") + " BETWEEN ? AND ?")) {
+          ps.setDate(1, Date.valueOf(from));
+          ps.setDate(2, Date.valueOf(to));
+          ps.executeUpdate();
+        }
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @AfterEach
@@ -155,17 +173,18 @@ class SettlementContractTest extends CommissionCalcContractSupport {
     assertThat(settle.runDue()).anySatisfy(r -> assertThat(r).isEqualTo(new SettlementOps.Run(SettlementOps.Outcome.NOT_DUE, day, 0, 0)));
     assertThat(settle.of(w.c, day)).isEmpty();
 
-    // 补结窗口：早于 31 天还开着的日闸（这里人为放一个 D-40）定时不去结，只报错等人工（共用库里别的用例的日子也靠这条不被扫到）
-    LocalDate ancient = day.minusDays(40);
-    jdbc.update("INSERT INTO day_gate (server_day, status) VALUES (?, 'OPEN') ON DUPLICATE KEY UPDATE status = 'OPEN'", Date.valueOf(ancient));
+    // 补结不设窗口：很久以前还开着的日闸（例如手动补拉一笔一年多前的成交时建的）定时照样结
+    LocalDate ancient = day.minusDays(400);
+    clearDays(ancient, ancient);
+    jdbc.update("INSERT INTO day_gate (server_day, status) VALUES (?, 'OPEN')", Date.valueOf(ancient));
     at(day.plusDays(1), 0, 20);
     var runs = settle.runDue();
     assertThat(runs).anySatisfy(r -> {
       assertThat(r.serverDay()).isEqualTo(day);
       assertThat(r.outcome()).isEqualTo(SettlementOps.Outcome.DONE);
     });
-    assertThat(runs).noneSatisfy(r -> assertThat(r.serverDay()).isEqualTo(ancient));
-    assertThat(jdbc.queryForObject("SELECT status FROM day_gate WHERE server_day = ?", String.class, Date.valueOf(ancient))).isEqualTo("OPEN");
+    assertThat(runs).anySatisfy(r -> assertThat(r).isEqualTo(new SettlementOps.Run(SettlementOps.Outcome.DONE, ancient, 0, 0)));
+    assertThat(jdbc.queryForObject("SELECT status FROM day_gate WHERE server_day = ?", String.class, Date.valueOf(ancient))).isEqualTo("CLOSED");
     Settlement c = of(w.c);
     assertThat(c.status()).isEqualTo(SettlementOps.CREDITED);
     assertThat(c.amount()).isEqualByComparingTo("12.00");
@@ -324,6 +343,69 @@ class SettlementContractTest extends CommissionCalcContractSupport {
         + " FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-45'", staffId)).containsEntry("n", "1").containsEntry("d", next.toString());
   }
 
+  // ------------------------------------------------------------------ 漏入账（#95 审查第 2 条）
+
+  @Test
+  @DisplayName("漏入账 ①：C 那个事务撞了别的唯一键（不是日结单已存在）→ C 没结成、明细留在待结算；B、A 照常入账；闸不关（CLOSING）、给 FY-05 发高级提醒 RB-STUCK；修好后下一轮结掉、闸关上")
+  void otherDuplicateIsNotSettled() {
+    long staffId = opsStaff();
+    twoDeals();
+    ibHook.action = ib -> {
+      if (ib == w.c) throw new org.springframework.dao.DuplicateKeyException("模拟：撞了别的唯一键");
+    };
+    at(day.plusDays(1), 0, 20);
+    var r = settle.settle(day);
+    assertThat(r.outcome()).isEqualTo(SettlementOps.Outcome.UNSETTLED);
+    assertThat(settle.of(w.c, day)).as("C 的事务回滚了：没有日结单").isEmpty();
+    assertThat(count("SELECT COUNT(*) FROM commission_item WHERE ib_id = ? AND settle_day = ? AND status = 'PENDING'", w.c, Date.valueOf(day))).isEqualTo(2);
+    assertThat(wallet(w.cCust)[0]).isEqualByComparingTo("0.00");
+    assertThat(of(w.b).amount()).isEqualByComparingTo("6.00");
+    assertThat(of(w.a).amount()).isEqualByComparingTo("2.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM day_gate WHERE server_day = ?", String.class, Date.valueOf(day))).isEqualTo("CLOSING");
+    assertThat(jdbc.queryForMap("SELECT JSON_UNQUOTE(JSON_EXTRACT(params_json, '$.count')) AS n, JSON_UNQUOTE(JSON_EXTRACT(params_json, '$.day')) AS d"
+        + " FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'RB-STUCK'", staffId)).containsEntry("n", "1").containsEntry("d", day.toString());
+    // 每分钟重试不刷屏：同一天同一人只一条
+    assertThat(settle.settle(day).outcome()).isEqualTo(SettlementOps.Outcome.UNSETTLED);
+    assertThat(count("SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'RB-STUCK'", staffId)).isEqualTo(1);
+    // 修好（不再撞）→ 定时下一轮结掉 C、闸关上
+    ibHook.action = ib -> {};
+    at(day.plusDays(1), 0, 21);
+    assertThat(settle.runDue()).anySatisfy(x -> assertThat(x).isEqualTo(new SettlementOps.Run(SettlementOps.Outcome.DONE, day, 1, 0)));
+    assertThat(of(w.c).amount()).isEqualByComparingTo("12.00");
+    assertThat(wallet(w.cCust)[0]).isEqualByComparingTo("12.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM day_gate WHERE server_day = ?", String.class, Date.valueOf(day))).isEqualTo("CLOSED");
+  }
+
+  @Test
+  @DisplayName("漏入账 ②：明细里的 IB 不在 IB 树里 → 不算\"已结\"、闸不关（CLOSING）、发 RB-STUCK；别的 IB 照常入账")
+  void unknownIbKeepsGateOpen() {
+    long staffId = opsStaff();
+    twoDeals();
+    long ghost = 900_000_000L + next();
+    try {
+      ghostCase(staffId, ghost);
+    } finally {
+      // 别留一条永远结不掉的明细给后面用例的 runDue
+      try (Connection c = connect(); PreparedStatement ps = c.prepareStatement("DELETE FROM commission_item WHERE ib_id = ?")) {
+        ps.setLong(1, ghost);
+        ps.executeUpdate();
+      } catch (SQLException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
+  void ghostCase(long staffId, long ghost) {
+    jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, volume_raw, rate_per_lot, amount, status, server_day, settle_day, time_utc)"
+        + " VALUES (?, ?, 1, ?, 10000, 1.00, 1.00, 'PENDING', ?, ?, ?)", 990_000_000L + next(), ghost, w.budi, Date.valueOf(day), Date.valueOf(day),
+        LocalDateTime.ofInstant(now.minusSeconds(200), ZoneOffset.UTC));
+    at(day.plusDays(1), 0, 20);
+    assertThat(settle.settle(day).outcome()).isEqualTo(SettlementOps.Outcome.UNSETTLED);
+    assertThat(of(w.c).amount()).isEqualByComparingTo("12.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM day_gate WHERE server_day = ?", String.class, Date.valueOf(day))).isEqualTo("CLOSING");
+    assertThat(count("SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'RB-STUCK'", staffId)).isEqualTo(1);
+  }
+
   /** 一位只有 FY-05 的在职员工 */
   long opsStaff() {
     String name = "b53ops" + next();
@@ -342,6 +424,7 @@ class SettlementContractTest extends CommissionCalcContractSupport {
   @DisplayName("AC-34-02（T-10）：夏令时结束那天（11 月第一个星期日）25 小时，08:30 两遍都有成交 → 整天补拉拉回的 deal 号和模拟器当天的逐个比对差 0、都进当天日结")
   void dstEndDay25Hours() {
     LocalDate d = LocalDate.of(day.getYear(), 11, 1).with(TemporalAdjusters.firstInMonth(DayOfWeek.SUNDAY));
+    clearDays(d.minusDays(1), d.plusDays(1));
     assertThat(Duration.between(ServerTime.dayStartUtc(d), ServerTime.dayEndUtc(d))).isEqualTo(Duration.ofHours(25));
     Instant first = ServerTime.toUtc(d.atTime(8, 30), ServerTime.Pass.FIRST);
     Instant second = ServerTime.toUtc(d.atTime(8, 30), ServerTime.Pass.SECOND);
@@ -363,6 +446,7 @@ class SettlementContractTest extends CommissionCalcContractSupport {
     assertThat(ServerTime.dayStartUtc(LocalDate.of(2027, 3, 14))).isEqualTo(Instant.parse("2027-03-13T22:00:00Z"));
     assertThat(ServerTime.dayEndUtc(LocalDate.of(2027, 3, 14))).isEqualTo(Instant.parse("2027-03-14T21:00:00Z"));
     LocalDate d = LocalDate.of(day.getYear(), 3, 1).with(TemporalAdjusters.dayOfWeekInMonth(2, DayOfWeek.SUNDAY));
+    clearDays(d.minusDays(1), d.plusDays(1));
     assertThat(Duration.between(ServerTime.dayStartUtc(d), ServerTime.dayEndUtc(d))).isEqualTo(Duration.ofHours(23));
     out(w.budi, wall(d, 0, 30, 0), w.eur, 10_000);
     out(w.budi, wall(d, 23, 30, 0), w.eur, 10_000);
