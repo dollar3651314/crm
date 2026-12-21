@@ -2016,6 +2016,27 @@
     "closeWarn": "核实后标已处理：不动任何钱，原因会写进审计。",
     "clawWarn": "从客户 {{customer}} 的佣金钱包扣回 {{amount}}（差异 {{ref}}）。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
     "clawAmountRange": "扣回金额要大于 0、不超过 {{max}}（这个 IB 在这笔成交上拿的佣金）",
-    "clawVolumeHint": "成交量从 {{crm}} 变成 {{party}}（原值）：这个 IB 按原成交量拿了 {{paid}}（整笔佣金，不是差额）。预填按成交量比例算的 {{suggested}}，请核对后再提交，不能超过 {{paid}}。"
+    "clawVolumeHint": "成交量从 {{crm}} 变成 {{party}}（原值）：这个 IB 按原成交量拿了 {{paid}}（整笔佣金，不是差额）。预填按成交量比例算的 {{suggested}}，请核对后再提交，不能超过 {{paid}}。",
+    "colon": "：",
+    "emptyList": "没有符合条件的差异",
+    "batch": {
+      "title": "对账批次",
+      "empty": "还没有对账批次（夜间任务链第 ③ 步对完一天就有一张）",
+      "status": {
+        "RUNNING": "对账中",
+        "DONE": "已对完",
+        "FAILED": "对账失败"
+      },
+      "counts": "一致 {{match}} 条、差异 {{diff}} 条",
+      "unhandled": "还没处理完 {{n}} 条",
+      "endedAt": "对完于 {{at}}",
+      "startedAt": "开始于 {{at}}",
+      "attempt": "第 {{n}} 次",
+      "error": "失败原因：{{msg}}",
+      "rerunHint": "修好后请运维重跑：crm nightly rerun {{day}} --from 3",
+      "view": "看这一批的差异",
+      "filter": "对账日 {{day}} · {{party}}",
+      "clear": "看全部差异"
+    }
   }
 }

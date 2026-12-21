@@ -2007,6 +2007,27 @@
     "to": "To (server day)",
     "q": "Ref / deal / customer no.",
     "defaultRange": "Without dates, diffs found in the last 30 days are shown; the stats cards ignore the status filter.",
+    "colon": ": ",
+    "emptyList": "No matching diffs",
+    "batch": {
+      "title": "Reconciliation batches",
+      "empty": "No batches yet (one appears after step 3 of the nightly chain finishes a day)",
+      "status": {
+        "RUNNING": "Running",
+        "DONE": "Done",
+        "FAILED": "Failed"
+      },
+      "counts": "{{match}} matched, {{diff}} differences",
+      "unhandled": "{{n}} not handled yet",
+      "endedAt": "Finished {{at}}",
+      "startedAt": "Started {{at}}",
+      "attempt": "attempt {{n}}",
+      "error": "Reason: {{msg}}",
+      "rerunHint": "After the fix, ask ops to rerun: crm nightly rerun {{day}} --from 3",
+      "view": "View this batch's diffs",
+      "filter": "Recon day {{day}} · {{party}}",
+      "clear": "Show all diffs"
+    },
     "claim": "Claim",
     "release": "Release",
     "acknowledge": "Acknowledge MT5 back-office balance",

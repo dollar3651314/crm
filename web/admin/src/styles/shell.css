@@ -359,3 +359,13 @@ td .row-actions{margin-top:0}
 .text-danger{color:var(--danger)}
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media (max-width:860px){.grid-2{grid-template-columns:1fr}}
+/* 资金管理 › 对账差异 上方的对账批次（第 6 批 B6-3，#115 审查 🔴1）：宽屏一行几张卡、窄屏一张一行；点中的那批描主色边；差异列表窄屏卡片标红同表格行 */
+.recon-batches h2{font-size:16px;margin:8px 0}
+.recon-batch-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;margin-bottom:8px}
+.recon-batch[aria-current="true"]{border-color:var(--primary)}
+.recon-batch-err{color:var(--danger)}
+.recon-batch-open{font-weight:600}
+.au-card.row-danger{border-color:var(--danger);background:color-mix(in srgb, var(--danger) 8%, var(--s1))}
+@media (max-width:860px){
+  .recon-batch-grid{grid-template-columns:1fr}
+}
