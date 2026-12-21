@@ -205,7 +205,7 @@ public class CommissionWithdrawalService {
     if (!"PENDING".equals(r.status())) return false;
     List<String> st = jdbc.queryForList("SELECT status FROM approval WHERE type = ? AND ref_id = ? ORDER BY id DESC LIMIT 1", String.class,
         CommissionWithdrawalApprovalHandler.TYPE, String.valueOf(r.id()));
-    return !st.isEmpty() && "PENDING".equals(st.get(0));
+    return !st.isEmpty() && ("PENDING".equals(st.get(0)) || "SUSPENDED".equals(st.get(0))); // 挂起期间也能撤（R-11-15，B5-8）
   }
 
   // ------------------------------------------------------------------ 审批结果（处理器在审批中心的事务里调；钱包、提佣单都已锁住）

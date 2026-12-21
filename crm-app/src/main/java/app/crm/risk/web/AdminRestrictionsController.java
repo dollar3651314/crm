@@ -32,7 +32,7 @@ public class AdminRestrictionsController {
   public record ReleaseReq(String reason, Boolean confirm) {}
 
   @GetMapping
-  @RequiresPermission("FK-02")
+  @RequiresPermission({"FK-02", "FY-06"}) // B5-8：只有 FY-06 的（财务）只看到冻结佣金这一种，服务里按权限过滤
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String status,
@@ -41,14 +41,14 @@ public class AdminRestrictionsController {
   }
 
   @PostMapping
-  @RequiresPermission("FK-01")
+  @RequiresPermission({"FK-01", "FY-06"}) // 限制出金 FK-01、冻结佣金 FY-06（B5-8，AC-17-54），按种类在服务里再卡
   public Map<String, Object> add(@RequestBody(required = false) AddReq body, HttpServletRequest req) {
     AddReq b = body == null ? new AddReq(null, null, null, false) : body;
     return service.add(AdminContext.of(req), b.customerNo(), b.type(), b.reason(), Boolean.TRUE.equals(b.confirm()));
   }
 
   @PostMapping("/{id}/release")
-  @RequiresPermission("FK-01")
+  @RequiresPermission({"FK-01", "FY-06"}) // 同上，按这条限制的种类在服务里再卡
   public Map<String, Object> release(@PathVariable long id, @RequestBody(required = false) ReleaseReq body,
       HttpServletRequest req) {
     ReleaseReq b = body == null ? new ReleaseReq(null, false) : body;

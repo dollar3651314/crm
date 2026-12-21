@@ -10,6 +10,7 @@ import { ReasonModal } from './StaffPage';
  * 后台「风控 › 客户限制」（B4-2）。本批只做限制出金：
  * 加限制要客户号 + 原因 + 二次确认；解除要原因 + 二次确认。
  * 列表看要 FK-02；加 / 解除要 FK-01（★）。
+ * B5-8：加「冻结佣金」（只认 FY-06 加 / 解除；限制出金仍要 FK-01；只有 FY-06 的只看到冻结佣金这一种，后端过滤）。
  */
 interface Row {
   id: number;
@@ -48,8 +49,13 @@ export function RiskPage() {
   const [customerNo, setCustomerNo] = useState('');
   const [releaseRow, setReleaseRow] = useState<Row | null>(null);
 
-  const canView = can(me, 'FK-02');
-  const canWrite = can(me, 'FK-01');
+  const fk = can(me, 'FK-01');
+  const fy = can(me, 'FY-06');
+  const canView = can(me, 'FK-02') || fy;
+  const canWrite = fk || fy;
+  const addTypes = [...(fk ? ['WITHDRAWAL'] : []), ...(fy ? ['COMMISSION_FREEZE'] : [])];
+  const [type, setType] = useState('WITHDRAWAL');
+  const canRelease = (r: Row) => (r.type === 'COMMISSION_FREEZE' ? fy : fk);
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
@@ -74,7 +80,7 @@ export function RiskPage() {
   useEffect(() => { void load(); }, [load]);
 
   const doAdd = async (reason: string) => {
-    await api(URL, { customerNo: customerNo.trim(), type: 'WITHDRAWAL', reason, confirm: true });
+    await api(URL, { customerNo: customerNo.trim(), type: addTypes.includes(type) ? type : addTypes[0], reason, confirm: true });
     setAddOpen(false);
     setCustomerNo('');
     await load();
@@ -101,7 +107,7 @@ export function RiskPage() {
     { title: t('risk.releasedBy'), key: 'releasedBy', render: (_: unknown, r: Row) => r.releasedAt
       ? `${r.releasedByName ?? '—'} · ${at(r.releasedAt)}` : '—' },
     { title: '', key: 'act', render: (_: unknown, r: Row) => (
-      canWrite && r.status === 'ACTIVE'
+      canRelease(r) && r.status === 'ACTIVE'
         ? <Button size="small" type="link" danger onClick={() => setReleaseRow(r)}>{t('risk.release')}</Button>
         : null
     ) },
@@ -139,7 +145,7 @@ export function RiskPage() {
       <ReasonModal
         open={addOpen}
         title={t('risk.addTitle')}
-        warn={t('risk.addWarn')}
+        warn={t((addTypes.includes(type) ? type : addTypes[0]) === 'COMMISSION_FREEZE' ? 'risk.freezeWarn' : 'risk.addWarn')}
         okText={t('risk.add')}
         onCancel={() => setAddOpen(false)}
         onOk={doAdd}
@@ -152,14 +158,15 @@ export function RiskPage() {
         </label>
         <label className="field">
           <span className="field-label">{t('risk.type')}</span>
-          <Input aria-label={t('risk.type')} value={t('risk.types.WITHDRAWAL')} disabled />
+          <Select aria-label={t('risk.type')} value={addTypes.includes(type) ? type : addTypes[0]} onChange={setType}
+            style={{ width: '100%' }} options={addTypes.map((v) => ({ value: v, label: t(`risk.types.${v}`) }))} />
         </label>
       </ReasonModal>
 
       <ReasonModal
         open={!!releaseRow}
         title={t('risk.releaseTitle')}
-        warn={t('risk.releaseWarn')}
+        warn={t(releaseRow?.type === 'COMMISSION_FREEZE' ? 'risk.unfreezeWarn' : 'risk.releaseWarn')}
         okText={t('risk.release')}
         onCancel={() => setReleaseRow(null)}
         onOk={doRelease}

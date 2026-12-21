@@ -632,8 +632,16 @@ public class ApprovalCenter {
    * 已有同代码未撤原因时返回 false，不重复插。
    */
   public boolean addSuspendForWithdrawal(long withdrawalId, String code, String reason, Actor actor) {
+    return addSuspendCoded("WITHDRAW", String.valueOf(withdrawalId), code, reason, actor);
+  }
+
+  /**
+   * 给某种业务单的审批单加一个带代码的挂起原因（B4-6 出金那一套推广到别的类型；第 5 批 B5-8 提佣 CWD 的"风控冻结佣金"用）。
+   * 调用方已按全局锁顺序锁好排在审批单之前的行；这里锁审批单 → 原因行。没有审批单、已撤回 / 已结束、已有同代码未撤原因时返回 false。
+   */
+  public boolean addSuspendCoded(String type, String refId, String code, String reason, Actor actor) {
     requireTx();
-    Approval a = repo.lockForUpdate("WITHDRAW", String.valueOf(withdrawalId));
+    Approval a = repo.lockForUpdate(type, refId);
     if (a == null || Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
     List<Suspend> active = repo.activeSuspends(a.id());
     if (active.stream().anyMatch(x -> code.equals(x.code()))) return false;
@@ -648,8 +656,13 @@ public class ApprovalCenter {
 
   /** B4-6：撤一个带代码的审批阶段挂起原因；撤完没有别的原因才回待领取。 */
   public boolean removeSuspendForWithdrawal(long withdrawalId, String code, Actor actor) {
+    return removeSuspendCoded("WITHDRAW", String.valueOf(withdrawalId), code, actor);
+  }
+
+  /** 撤一个带代码的审批阶段挂起原因（{@link #addSuspendCoded} 的反向）；撤完没有别的原因才回待领取（要重新领取，R-17-05）。 */
+  public boolean removeSuspendCoded(String type, String refId, String code, Actor actor) {
     requireTx();
-    Approval a = repo.lockForUpdate("WITHDRAW", String.valueOf(withdrawalId));
+    Approval a = repo.lockForUpdate(type, refId);
     if (a == null) return false;
     List<Suspend> active = repo.activeSuspends(a.id());
     Suspend s = active.stream().filter(x -> code.equals(x.code())).findFirst().orElse(null);

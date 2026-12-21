@@ -96,6 +96,12 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
     service.withdrawn(subject(subject, a), a.initiatorName());
   }
 
+  /** 没人领取时能撤；被风控冻结佣金挂起期间也能撤（R-11-15，同出金 R-05-10；B5-8，AC-17-58） */
+  @Override
+  public boolean withdrawableIn(String status) {
+    return Approval.PENDING.equals(status) || Approval.SUSPENDED.equals(status);
+  }
+
   @Override
   public boolean notifiesOwnResult() {
     return true; // 提交 / 驳回 / 到账给 IB 的站内信、驳回邮件都由 CommissionWithdrawalNotices 发（E-29）
