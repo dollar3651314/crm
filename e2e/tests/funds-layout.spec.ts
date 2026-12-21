@@ -65,7 +65,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(spans).toHaveCount(4);
       for (let i = 0; i < 4; i++) await expect(spans.nth(i)).toContainText(lang === 'en' ? 'Last 30 days' : '近 30 天');
       await expect(page.getByTestId('range-hint')).toHaveCount(4);
-      await expect(page.getByText(new RegExp(NAME))).toHaveCount(4);
+      await expect(page.getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/)).toHaveCount(4);
       for (const p of ['transfers', 'withdrawals', 'adjustments', 'deposit-exceptions']) {
         const first = urls.find((u) => new URL(u).pathname === `/api/admin/funds/${p}`);
         expect(first && new URL(first).searchParams.get('span'), label(`${p} 首次请求带 span`)).toBe('30d');
