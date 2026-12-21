@@ -69,6 +69,16 @@ public class RiskRestrictionService implements Restrictions {
     return n != null && n > 0;
   }
 
+  @Override
+  public boolean activeLocked(long customerId, String type) {
+    if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("activeLocked 要在调用方事务里调（先锁客户行）");
+    }
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r",
+        Integer.class, customerId, type);
+    return n != null && n > 0;
+  }
+
   /** 后台风控·客户限制列表（分页、数据范围按客户当前销售；路径写死 /api/admin/risk/restrictions）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
     Paging p = Paging.of(size, after);
@@ -167,7 +177,7 @@ public class RiskRestrictionService implements Restrictions {
     visibleCustomer(ctx, peek.customerId());
 
     tx.executeWithoutResult(s -> {
-      // 先锁客户行，再改 restriction、撤挂起（restriction 不在临时锁顺序名单里，不直接 FOR UPDATE）
+      // 先锁客户行，再改 restriction、撤挂起（restriction 是"客户限制"层，排在客户行之后；这里只写不加锁读）
       lockCustomer(peek.customerId());
       LocalDateTime now = ClockConfig.utc(clock);
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());

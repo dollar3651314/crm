@@ -12,6 +12,7 @@ import { Kpis } from '../components/ListBits';
 import { NoPermission } from './StaffPage';
 import { KycRejectModal, KycReviewBlock, type KycReviewData } from './kyc/KycReview';
 import { RebateReviewBlock } from './PlansPage';
+import { CommissionReviewBlock, type CwdReview } from './CommissionReview';
 
 /** 审批中心查看（说明书 31）：看列表、详情、领取、审批都要它；能审哪些类型再按各类型的审核权限点（后端算好 canAct / why） */
 export const APPROVAL_VIEW_PERM = 'SP-01';
@@ -648,6 +649,10 @@ export function ApprovalDetailPage() {
   const [busy, setBusy] = useState(false);
   const [kyc, setKyc] = useState<KycReviewData | null>(null);
   const [kycKey, setKycKey] = useState(0);
+  // 提佣核对的红色异常（B5-4，R-11-12）：有就要在确认框里写说明再通过
+  const [cwdRed, setCwdRed] = useState<string[]>([]);
+  const [note, setNote] = useState('');
+  const onCwd = useCallback((x: CwdReview) => setCwdRed(x.red), []);
   const allowed = can(me, APPROVAL_VIEW_PERM);
   const load = useCallback(() => {
     api<Detail>(`/api/admin/approvals/${id}`)
@@ -715,6 +720,7 @@ export function ApprovalDetailPage() {
           {d.type === 'KYC' && d.refId && <KycReviewBlock reload={kycKey} refId={d.refId} onData={setKyc} />}
           {d.type === 'WITHDRAW' && d.refId && <WithdrawalReviewBlock refId={d.refId} />}
           {d.type.startsWith('RB_') && <RebateReviewBlock no={d.no} />}
+          {d.type === 'CWD' && d.refId && <CommissionReviewBlock key={kycKey} refId={d.refId} onData={onCwd} />}
           {d.suspends.length > 0 && (
             <Alert
               type="warning"
@@ -810,17 +816,26 @@ export function ApprovalDetailPage() {
       )}
       <Modal
         open={confirming}
-        title={t('apr.approveTitle')}
+        title={cwdRed.length ? t('cwd.noteTitle') : t('apr.approveTitle')}
         onCancel={() => setConfirming(false)}
         onOk={() => {
           setConfirming(false);
-          void act('approve', t('apr.approved'));
+          void act('approve', t('apr.approved'), note.trim() ? { note: note.trim() } : {});
+          setNote('');
         }}
         okText={t('apr.approve')}
+        okButtonProps={{ disabled: cwdRed.length > 0 && !note.trim(), danger: cwdRed.length > 0 }}
         cancelText={t('staff.cancel')}
         destroyOnHidden
       >
         {t('apr.approveConfirm', { no: d?.no ?? '' })}
+        {cwdRed.length > 0 && (
+          <>
+            <Alert type="error" showIcon style={{ marginTop: 12 }} message={t('cwd.noteHint', { list: cwdRed.map((c) => t(`cwd.code.${c}`, { defaultValue: c })).join('、') })} />
+            <Input.TextArea data-testid="approve-note" style={{ marginTop: 8 }} rows={3} maxLength={500} value={note} placeholder={t('cwd.notePlaceholder')}
+              onChange={(e) => setNote(e.target.value)} />
+          </>
+        )}
       </Modal>
       {/* 撤回不能恢复：先确认（产品审查 PR #17 🟡5） */}
       <Modal

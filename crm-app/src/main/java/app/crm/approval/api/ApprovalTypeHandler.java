@@ -43,6 +43,15 @@ public interface ApprovalTypeHandler {
    */
   boolean notifiesOwnResult();
 
+  /**
+   * 这一刻"通过"要不要写说明（第 5 批 B5-4，R-11-12：提佣重算不一致或异常超阈值 → 红条，"通过"要再确认并写说明）。
+   * 返回 null = 不用；返回非空 = 要写说明的原因（审批中心没收到说明就回 409 {@code APPROVE_NOTE_REQUIRED}，单子留在审核中）。
+   * 在审批中心锁好业务单、审批单之后调，subject 是 {@link #lockSubject} 的结果；只许普通读本事务没加锁的表（LockOrder 规则 8）。
+   */
+  default String approveNoteRequired(Approval a, Object subject) {
+    return null;
+  }
+
   /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 
