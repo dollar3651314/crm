@@ -16,7 +16,32 @@
     "transfer": "Transfer",
     "withdrawSoon": "Withdraw",
     "tabLabel": "Bottom menu",
-    "withdraw": "Withdraw"
+    "withdraw": "Withdraw",
+    "commission": "Commission"
+  },
+  "commission": {
+    "title": "Commission",
+    "pending": "Pending settlement",
+    "balance": "Commission wallet",
+    "frozen": "Frozen (withdrawal under review)",
+    "available": "Available to withdraw",
+    "note": "Commission is calculated for every closed deal at its deal time and shown as pending; at 00:20 server time the previous day is settled into your commission wallet (any debt is repaid first). Each row shows your own commission.",
+    "frozenNote": "Your commission is frozen: settled commission of {{amount}} USD is held and will be credited once unfrozen.",
+    "notIb": "You are not an IB yet, so there is no commission.",
+    "time": "Deal time (UTC)",
+    "deal": "Deal",
+    "login": "Trading account",
+    "symbol": "Symbol",
+    "lots": "Lots",
+    "amount": "Commission USD",
+    "status": "Status",
+    "settleDay": "Settlement day",
+    "statuses": {
+      "PENDING": "Pending",
+      "SETTLED": "Settled"
+    },
+    "empty": "No commission yet",
+    "more": "Load more"
   },
   "common": {
     "retry": "Retry"

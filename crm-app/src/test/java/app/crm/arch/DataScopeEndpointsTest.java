@@ -130,7 +130,9 @@ class DataScopeEndpointsTest {
             // 外包实现之前这两条接口不存在、这里是红的，放在不合并的登记分支 claude/dev-crm-b5-1-register，外包 merge 进自己的分支
             "/api/admin/rebate/plans", "/api/admin/rebate/plans/{planId}/chains",
             // 第 5 批 B5-2（我方做，路径照第 5 批任务书（三）B5-2"接口写死"）：佣金明细
-            "/api/admin/commission/items");
+            "/api/admin/commission/items",
+            // 第 5 批 B5-3（我方做，路径照第 5 批任务书（四）B5-3"接口写死"）：日结单
+            "/api/admin/commission/settlements");
   }
 
   @Test

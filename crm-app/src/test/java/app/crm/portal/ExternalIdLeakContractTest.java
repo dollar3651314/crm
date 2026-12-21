@@ -495,6 +495,27 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     call("POST /api/portal/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/withdrawals/leak-ok-withdraw/cancel", Map.of(), sessionIb));
     call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
 
+    // B5-3 门户佣金（汇总 + 明细）：给这个 IB 放 11 条明细，按每页 10 条翻页（下一页游标也扫）；没登录 401；不是 IB 的客户 404
+    long ibNodeId = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id = ?", Long.class, ib);
+    long commDeal0 = 880_000_000L + Math.floorMod(System.nanoTime(), 100_000_000L);
+    for (int k = 0; k < 11; k++) {
+      jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, group_name, symbol, volume_raw, rate_per_lot, amount, status, server_day, settle_day, time_utc)"
+          + " VALUES (?, ?, 1, ?, ?, 'EURUSD', 10000, 6.00, 6.00, 'PENDING', '2026-01-05', '2026-01-05', ?)",
+          commDeal0 + k, ibNodeId, mtLogin, "real\\standard", LocalDateTime.parse("2026-01-05T10:00:00").plusSeconds(k));
+    }
+    call("GET /api/portal/ib/commission-summary", ib, getAs("/api/portal/ib/commission-summary", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/commission-summary", null, getAs("/api/portal/ib/commission-summary")).andExpect(status().isUnauthorized());
+    Cookie sessionA3 = postJson("/api/portal/auth/login", Map.of("email", aEmail, "password", "Portal-pass-10")).andExpect(status().isOk())
+        .andReturn().getResponse().getCookie("crm_portal");
+    err("GET /api/portal/ib/commission-summary", a, getAs("/api/portal/ib/commission-summary", sessionA3)).andExpect(status().isNotFound());
+    String commNext = com.jayway.jsonpath.JsonPath.read(call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10", sessionIb))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(10)).andReturn().getResponse().getContentAsString(), "$.next");
+    assertThat(commNext).as("11 条明细、每页 10 条：有下一页").isNotNull();
+    call("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?size=10&after=" + commNext, sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.items.length()").value(1));
+    err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
+    err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
+
     // ---- 路由表里的门户接口：都写了 HTTP 方法、都调过、每个都有一次出错调用
     LeakScan.Portal portal = LeakScan.portal(mappings.getHandlerMethods().keySet());
     assertThat(portal.endpoints()).as("路由表里找得到门户接口").isNotEmpty();

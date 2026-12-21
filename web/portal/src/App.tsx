@@ -20,6 +20,7 @@ import { AccountsPage } from './pages/AccountsPage';
 import { DepositPage } from './pages/DepositPage';
 import { TransferPage } from './pages/TransferPage';
 import { WithdrawPage } from './pages/WithdrawPage';
+import { CommissionPage } from './pages/CommissionPage';
 import { LoadError } from './pages/common';
 
 /** 底部标签栏的图标：照原型 外部门户.html 的 ICONS（home / shieldok / server / user），线条图标、跟文字同色 */
@@ -82,6 +83,8 @@ const NAV_ITEMS: { to?: string; key: string; end?: boolean; soon?: boolean; wide
   { to: '/accounts', key: 'accounts' },
   { to: '/transfer', key: 'transfer', wideOnly: true },
   { to: '/withdraw', key: 'withdraw', wideOnly: true },
+  // 第 5 批 B5-3：IB 门户·佣金（不是 IB 的进去看到"你还不是 IB"；要不要只给 IB 显示已列给产品定）
+  { to: '/commission', key: 'commission', wideOnly: true },
   { to: '/me', key: 'me' },
 ];
 
@@ -278,6 +281,14 @@ export function AppRoutes() {
             element={
               <Guard>
                 <WithdrawPage />
+              </Guard>
+            }
+          />
+          <Route
+            path="/commission"
+            element={
+              <Guard>
+                <CommissionPage />
               </Guard>
             }
           />

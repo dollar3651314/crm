@@ -44,6 +44,8 @@ public class FundTxServiceImpl implements FundTxService {
   /** 每个类型一张允许的迁移表；不在表里 = 直接抛错。入金只有"已到账"，不能迁移。 */
   private static final Map<FundTxType, Map<FundTxStatus, Set<FundTxStatus>>> ALLOWED = Map.of(
       FundTxType.DEPOSIT, Map.of(),
+      // 第 5 批 B5-3：佣金入账（日结）建单即完成，和入金一样不能迁移；只在日结的事务里经 createInTx 建（建单 + WalletOps.credit 同一事务）
+      FundTxType.COMMISSION_IN, Map.of(),
       FundTxType.WALLET_TO_MT5, transfer(),
       FundTxType.TRANSFER_CHILD, transfer(),
       FundTxType.MT5_TO_WALLET, Map.of(
@@ -141,6 +143,7 @@ public class FundTxServiceImpl implements FundTxService {
     LocalDateTime now = ClockConfig.utc(clock);
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
+      case COMMISSION_IN -> FundTxStatus.DONE;
       case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
@@ -293,7 +296,7 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   private static void validate(NewFundTx c, boolean inTx) {
-    if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT))) {
+    if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT || c.type() == FundTxType.COMMISSION_IN))) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }
     if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");

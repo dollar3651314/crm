@@ -618,6 +618,8 @@
       "rejected": "Your {{type}} {{no}} was rejected: {{reason}}"
     },
     "rbCell": "Plan {{plan}} added cells {{cells}}; {{chains}} chains not filled",
+    "lateDeals": "{{count}} late deal(s) recorded in the settlement for {{day}}",
+    "settleStuck": "[High] {{count}} IB(s) still have unsettled commission for {{day}}; the day stays open and is retried every minute. Please investigate",
     "unknown": "Notification {{event}} {{no}}",
     "empty": "No notifications yet.",
     "emptyD": "You will see one here when an approval you started is approved or rejected.",
@@ -1587,6 +1589,7 @@
     }
   },
   "comm": {
+    "tabItems": "Commission items",
     "title": "Commission items",
     "sub": "Deals are pulled from MT5 every 5 minutes; each IB on the chain gets one line per deal by the rebate plan and chain quota in effect at the deal time (0.00 when not configured).",
     "from": "Server day from",
@@ -1617,5 +1620,24 @@
     "empty": "No commission items",
     "total": "{{n}} in total",
     "more": "Load more"
+  },
+  "settle": {
+    "tab": "Daily settlements",
+    "title": "Daily settlements",
+    "sub": "From 00:20 server time the previous day is settled: one per IB, credited to the commission wallet unless frozen (debt is repaid first). A 0.00 settlement is still created without a notice; frozen commission is recorded as frozen and not credited.",
+    "deals": "Deals",
+    "repaid": "Debt repaid USD",
+    "fundTx": "Fund transaction",
+    "settledAt": "Settled at (UTC)",
+    "late": "Includes {{n}} late deal(s)",
+    "allStatus": "All statuses",
+    "statuses": {
+      "CREDITED": "Credited",
+      "FROZEN": "Frozen"
+    },
+    "statCount": "Settlements",
+    "statAmount": "Total USD",
+    "statFrozen": "Frozen",
+    "empty": "No settlements"
   }
 }

@@ -1,11 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, Space, Table, Tag } from 'antd';
+import { Alert, Button, Input, Segmented, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
+import { SettlementsTab } from './SettlementsTab';
 
 /**
- * 后台「佣金与日结 › 佣金明细」（第 5 批 B5-2，FY-05）。按成交时刻倒序、游标翻页（"加载更多"）；
+ * 后台「佣金与日结」：两个标签——佣金明细（第 5 批 B5-2）、日结单（B5-3，{@link SettlementsTab}），都要 FY-05；地址带 ?tab=settlements 打开日结单。
+ */
+export function CommissionPage() {
+  const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'settlements' ? 'settlements' : 'items';
+  return (
+    <>
+      <Segmented style={{ marginBottom: 12 }} value={tab} onChange={(v) => setParams(v === 'settlements' ? { tab: 'settlements' } : {})}
+        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('settle.tab'), value: 'settlements' }]} />
+      {tab === 'items' ? <ItemsTab /> : <SettlementsTab />}
+    </>
+  );
+}
+
+/**
+ * 「佣金与日结 › 佣金明细」（第 5 批 B5-2，FY-05）。按成交时刻倒序、游标翻页（"加载更多"）；
  * 统计卡 = 当前筛选的合计（AC-34-55）；金额后端给两位小数的字符串，这里只加千分位，不经浮点。
  */
 interface Row {
@@ -54,7 +72,7 @@ export function money(v: string | null | undefined): string {
   return `${neg ? '-' : ''}${grouped}.${(frac + '00').slice(0, 2)}`;
 }
 
-export function CommissionPage() {
+function ItemsTab() {
   const { t } = useTranslation();
   const me = useMe();
   const [draft, setDraft] = useState<Filter>(EMPTY);

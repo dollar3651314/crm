@@ -22,4 +22,10 @@ class StaffDirectoryImpl implements StaffDirectory {
     List<String> s = jdbc.queryForList("SELECT status FROM staff WHERE id = ?", String.class, staffId);
     return !s.isEmpty() && "ACTIVE".equals(s.get(0));
   }
+
+  @Override
+  public List<Long> activeWithPerm(String perm) {
+    return jdbc.queryForList("SELECT s.id FROM staff s JOIN role r ON r.id = s.role_id WHERE s.status = 'ACTIVE' AND r.status = 'ACTIVE'"
+        + " AND (r.code = 'sa' OR EXISTS (SELECT 1 FROM role_permission p WHERE p.role_id = r.id AND p.perm_code = ?)) ORDER BY s.id", Long.class, perm);
+  }
 }

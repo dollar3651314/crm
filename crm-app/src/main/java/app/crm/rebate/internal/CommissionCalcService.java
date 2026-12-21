@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.LongConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -97,7 +98,7 @@ class CommissionCalcService implements CommissionCalcOps {
       Instant end = effective.mt5Now().truncatedTo(ChronoUnit.SECONDS).minus(MARGIN);
       Optional<Instant> cursor = cursor();
       Instant from = cursor.orElse(end).minus(BACK);
-      int pulled = from.isAfter(end) ? 0 : pullRange(from, end, end);
+      int pulled = from.isAfter(end) ? 0 : pullRange(from, end, end, null, new int[3]);
       int calculated = calcUpTo(end, owner);
       if (cursor.isEmpty() || cursor.get().isBefore(end)) moveCursor(end);
       return new Round(Outcome.DONE, pulled, calculated);
@@ -111,7 +112,26 @@ class CommissionCalcService implements CommissionCalcOps {
     String owner = UUID.randomUUID().toString();
     if (!lease.acquire(JobLease.DEAL_CALC, owner)) return new Round(Outcome.BUSY, 0, 0);
     try {
-      return new Round(Outcome.DONE, pullRange(fromUtc, toUtc, effective.mt5Now().truncatedTo(ChronoUnit.SECONDS)), 0);
+      return new Round(Outcome.DONE, pullRange(fromUtc, toUtc, effective.mt5Now().truncatedTo(ChronoUnit.SECONDS), null, new int[3]), 0);
+    } finally {
+      lease.release(JobLease.DEAL_CALC, owner);
+    }
+  }
+
+  /** 整天补拉的结果（7.1 第 2 步）：拉回多少笔、几页、最后一页不满（= 拉完了）、其中新入库几笔 */
+  record Refill(Outcome outcome, int deals, int pages, boolean lastPartial, int inserted) {}
+
+  /**
+   * 整天补拉（B5-3，技术方案 7.1 第 2 步）：和 {@link #pull} 一样只入库、不算、不动游标、共用租约；另把拉回来的每个 deal 号交给 {@code seen}
+   * （日结记进 {@code refill_seen}），返回页数、条数、最后一页不满。不是契约 E 的方法（契约文件一字不改），日结同包直接调。
+   */
+  Refill pullDay(Instant fromUtc, Instant toUtc, LongConsumer seen) {
+    String owner = UUID.randomUUID().toString();
+    if (!lease.acquire(JobLease.DEAL_CALC, owner)) return new Refill(Outcome.BUSY, 0, 0, false, 0);
+    try {
+      int[] stat = new int[3];
+      int inserted = pullRange(fromUtc, toUtc, effective.mt5Now().truncatedTo(ChronoUnit.SECONDS), seen, stat);
+      return new Refill(Outcome.DONE, stat[0], stat[1], stat[2] == 1, inserted);
     } finally {
       lease.release(JobLease.DEAL_CALC, owner);
     }
@@ -129,8 +149,11 @@ class CommissionCalcService implements CommissionCalcOps {
 
   // ------------------------------------------------------------------ 拉取
 
-  /** 拉 [fromUtc, toUtc]（两头都含）入库，返回新入库的笔数。满一页挪时间起点接着拉（不认 offset，任务书 -8） */
-  private int pullRange(Instant fromUtc, Instant toUtc, Instant seenAfter) {
+  /**
+   * 拉 [fromUtc, toUtc]（两头都含）入库，返回新入库的笔数。满一页挪时间起点接着拉（不认 offset，任务书 -8）。
+   * seen 不为空时每笔回包的 deal 号交给它（整天补拉，B5-3）；stat = {回包条数, 页数, 最后一页不满 1 / 0}。
+   */
+  private int pullRange(Instant fromUtc, Instant toUtc, Instant seenAfter, LongConsumer seen, int[] stat) {
     long from = ServerTime.toMt5Seconds(fromUtc);
     long to = ServerTime.toMt5Seconds(toUtc);
     Map<String, String> symbolGroups = new HashMap<>();
@@ -142,12 +165,18 @@ class CommissionCalcService implements CommissionCalcOps {
       }
       int n = 0;
       long last = from;
+      stat[1]++;
       for (JsonNode d : r.answer()) {
         n++;
         last = d.path("Time").asLong();
         inserted += insertDeal(d, symbolGroups, seenAfter);
+        if (seen != null) seen.accept(d.path("Deal").asLong());
       }
-      if (n < PAGE_MAX) return inserted;
+      stat[0] += n;
+      if (n < PAGE_MAX) {
+        stat[2] = 1;
+        return inserted;
+      }
       if (last <= from) throw new IllegalStateException("同一秒超过 " + PAGE_MAX + " 笔成交，挪不动时间起点（MT5 服务器时间 " + from + "）");
       from = last;
     }

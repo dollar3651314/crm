@@ -16,7 +16,32 @@
     "transfer": "划转",
     "withdrawSoon": "出金",
     "tabLabel": "底部菜单",
-    "withdraw": "出金"
+    "withdraw": "出金",
+    "commission": "佣金"
+  },
+  "commission": {
+    "title": "佣金",
+    "pending": "待结算",
+    "balance": "佣金钱包余额",
+    "frozen": "冻结（提佣审核中）",
+    "available": "可提",
+    "note": "每笔平仓按成交时刻算佣金，先记「待结算」；服务器每天 00:20 把前一天的结进佣金钱包（有欠款先还）。下面每行是你自己那一层的佣金。",
+    "frozenNote": "你的佣金已被冻结：已冻结的日结 {{amount}} USD 暂不进佣金钱包，解冻后一次入账。",
+    "notIb": "你还不是 IB，没有佣金。",
+    "time": "成交时刻（UTC）",
+    "deal": "成交号",
+    "login": "交易账号",
+    "symbol": "产品",
+    "lots": "手数",
+    "amount": "佣金 USD",
+    "status": "状态",
+    "settleDay": "进哪天的日结",
+    "statuses": {
+      "PENDING": "待结算",
+      "SETTLED": "已结算"
+    },
+    "empty": "还没有佣金",
+    "more": "加载更多"
   },
   "common": {
     "retry": "重试"
