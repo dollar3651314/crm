@@ -39,6 +39,8 @@ class MtGatewayClientTest {
   private volatile JsonNode lastBody;
   /** 最近一次请求的来源头（#94 审查第 1 条） */
   private volatile String lastOrigin;
+  /** B6-6：deals/find 换成这个回包（空 = 默认两笔） */
+  private volatile String findPayload;
 
   @BeforeEach
   void start() throws IOException {
@@ -71,7 +73,7 @@ class MtGatewayClientTest {
     };
     String payload = "{\"outcome\":\"" + outcome + "\",\"retcode\":\"" + retcode + "\",\"answer\":" + answer + ",\"simulator\":true}";
     if (ex.getRequestURI().getPath().equals("/internal/deals/find")) {
-      payload = "{\"found\":[{\"ticket\":101,\"comment\":\"CRM#W2M-001\",\"profit\":10.5},"
+      payload = findPayload != null ? findPayload : "{\"found\":[{\"ticket\":101,\"comment\":\"CRM#W2M-001\",\"profit\":10.5},"
           + "{\"ticket\":102,\"comment\":\"CRM#W2M-001\",\"profit\":10.5}]}";
     }
     ex.getResponseHeaders().set("Content-Type", "application/json");
@@ -171,6 +173,20 @@ class MtGatewayClientTest {
     assertThat(lastBody.path("to").asLong()).isEqualTo(summer.getEpochSecond() + 3 * 3600);
     assertThatThrownBy(() -> client("tok").findBalanceDeals(700001L, "CRM#W2M-001", now, now.minusSeconds(1)))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  @DisplayName("B6-6（#120 审查 🟡3）：查成交回包没有 found 列表（缺字段 / 不是列表）→ 抛查询失败，不当没找到；空列表才是没找到")
+  void findWithoutFoundListFails() {
+    java.time.Instant now = java.time.Instant.parse("2026-12-17T08:00:00Z");
+    findPayload = "{}";
+    assertThatThrownBy(() -> client("tok").findBalanceDeals(700001L, "CRM#W2M-001", now.minusSeconds(600), now))
+        .isInstanceOf(app.crm.common.error.BizException.class).hasMessageContaining("没有 found");
+    findPayload = "{\"found\":{\"ticket\":1}}";
+    assertThatThrownBy(() -> client("tok").findBalanceDeals(700001L, "CRM#W2M-001", now.minusSeconds(600), now))
+        .isInstanceOf(app.crm.common.error.BizException.class);
+    findPayload = "{\"found\":[]}";
+    assertThat(client("tok").findBalanceDeals(700001L, "CRM#W2M-001", now.minusSeconds(600), now)).isEmpty();
   }
 
   @Test

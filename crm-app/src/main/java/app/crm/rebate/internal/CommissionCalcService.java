@@ -327,9 +327,41 @@ class CommissionCalcService implements CommissionCalcOps {
             wall, utc(t), ServerTime.offsetHours(t), Date.valueOf(ServerTime.serverDay(t)), symbolGroup, utc(p.seenAfter()), p.basis(), d.toString());
         jdbc.update("INSERT INTO deal_calc (deal, time_utc, calc_status) VALUES (?, ?, 'PENDING')", deal, utc(t));
       });
+      balanceAlert(d, deal, wall);
       return 1;
     } catch (DuplicateKeyException e) {
       return 0;
+    }
+  }
+
+  /** MT5 deal 的 Action 里"改余额"的几种：余额 2、信用（赠金）3、奖金 6（MQL5 ENUM_DEAL_TYPE）；crm 自己只写余额、备注 CRM#单号（4.2） */
+  static final java.util.Set<Integer> BALANCE_ACTIONS = java.util.Set.of(2, 3, 6);
+  /** "MT5 后台改余额"提醒的种类（mt_alert.category） */
+  static final String ALERT_MT5_BALANCE = "MT5_BALANCE";
+
+  /**
+   * 4.10（运维安全 🟡3，第 6 批 B6-7）：拉取时新入库的余额类成交，备注不是 {@code CRM#} 开头 → 马上一条高级提醒"MT5 后台改余额"，发安全类收件人
+   * （4.9：MT5 后台改余额是安全类，只从 SECURITY_ALERT_EMAILS 读）；按成交号去重，同一笔只一条。差异照样由日对账生成（B6-2），这里不改任何数据。
+   * 提醒写失败只记日志，不挡拉取。
+   */
+  private void balanceAlert(JsonNode d, long deal, LocalDateTime wall) {
+    if (!BALANCE_ACTIONS.contains(d.path("Action").asInt(-1))) return;
+    String comment = d.path("Comment").asString("");
+    if (comment.startsWith("CRM#")) return;
+    long login = d.path("Login").asLong();
+    String amount = d.path("Profit").asString("?");
+    String shown = comment.isBlank() ? "（空）" : comment;
+    try {
+      alerts.raiseMonitor(new MtAlerts.Alert(MtAlerts.Level.HIGH, ALERT_MT5_BALANCE, "MTBAL:" + deal, "MT5 后台改余额：账号 " + login,
+          "Balance changed in the MT5 back office: account " + login,
+          "MT5 账号 " + login + " 有一笔余额类成交 " + deal + "（金额 " + amount + "，MT5 服务器时间 " + wall + "，备注 " + shown
+              + "）不是 crm 发的（备注不是 CRM# 开头）。请核对是谁在 MT5 后台改的余额；差异会在第二天的日对账里出现，由财务认领。",
+          "MT5 account " + login + " has a balance deal " + deal + " (amount " + amount + ", MT5 server time " + wall + ", comment "
+              + (comment.isBlank() ? "(empty)" : comment) + ") that crm did not send (the comment does not start with CRM#). Check who changed the balance"
+              + " in the MT5 back office; the difference shows up in the next day's reconciliation for finance to claim."),
+          java.util.Set.of(), true, null);
+    } catch (RuntimeException e) {
+      log.error("成交 {}：MT5 后台改余额的提醒没写上", deal, e);
     }
   }
 

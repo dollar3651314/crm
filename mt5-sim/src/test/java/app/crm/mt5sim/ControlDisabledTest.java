@@ -16,6 +16,7 @@ class ControlDisabledTest {
   void 默认关闭控制接口() throws Exception {
     SimClient c = new SimClient(port);
     assertThat(c.status("/sim/events")).isEqualTo(404);
+    assertThat(c.status("/sim/heartbeat/staging")).as("假心跳服务也只在控制接口开着时有（B6-7）").isEqualTo(404);
     assertThat(SimClient.done(c.api("/api/time/server"))).isTrue();
   }
 }

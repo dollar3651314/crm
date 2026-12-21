@@ -1,6 +1,8 @@
 package app.crm.common.error;
 
+import app.crm.common.monitor.MonitorCounts;
 import app.crm.common.trace.TraceIdFilter;
+import app.crm.common.web.ClientIp;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -22,8 +24,41 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 @RestControllerAdvice
 public class ApiExceptionHandler {
   private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+  /** 记进限流计数的 429：验证码、登录被限流（门户 TOO_FREQUENT、后台 RATE_LIMITED）；查询排队 BUSY、出金限流不算（13.7"被拦的验证码、登录请求"） */
+  static final java.util.Set<String> RATE_LIMIT_CODES = java.util.Set.of("TOO_FREQUENT", "RATE_LIMITED");
+
+  private final MonitorCounts counts;
+
+  /** 单元测试用：不记限流计数 */
+  public ApiExceptionHandler() {
+    this(null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public ApiExceptionHandler(MonitorCounts counts) {
+    this.counts = counts;
+  }
 
   @ExceptionHandler(BizException.class)
+  public ResponseEntity<Map<String, Object>> biz(BizException e, jakarta.servlet.http.HttpServletRequest req) {
+    if (e.status() == 429 && counts != null && RATE_LIMIT_CODES.contains(e.code())) countRateLimited(req);
+    return biz(e);
+  }
+
+  /**
+   * 13.7 限流 429（B6-7）：这一小时全站合计、按 IP、按网段（IPv4 /24、IPv6 /48）各记一次，运行监控按 ≥ 200 / ≥ 50 判。
+   * 只在内存里加（{@link MonitorCounts#hitLater}），不在请求线程上等数据库（#113 审查 🟡4）；每分钟写进库一次。
+   * 按 IP 的键经 {@link MonitorCounts#hitLaterUnder} 记：同一网段这一小时最多 16 个不同的 IP / 64 键，超了只记网段（#113 复审 🟡A）。
+   */
+  private void countRateLimited(jakarta.servlet.http.HttpServletRequest req) {
+    counts.hitLater(MonitorCounts.RL429);
+    if (req == null) return;
+    String ip = ClientIp.of(req);
+    if (ip == null || ip.isBlank()) return;
+    // #113 复审 🟡A：同一网段下不同 IP / 64 的键有上限（超了只记网段），换 /64 撑不大内存和 monitor_count
+    counts.hitLaterUnder(MonitorCounts.RL429_NET + ClientIp.wideKey(ip), MonitorCounts.RL429_IP + ClientIp.rateKey(ip));
+  }
+
   public ResponseEntity<Map<String, Object>> biz(BizException e) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("code", e.code());

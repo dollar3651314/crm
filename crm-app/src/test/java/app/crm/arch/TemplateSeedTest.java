@@ -281,7 +281,10 @@ class TemplateSeedTest {
     assertThat(problems(s)).isEmpty();
     // 客户邮件模板确实在 V6 之后的迁移里（不是又塞回 V6）
     assertThat(s.stream().filter(x -> x.key().startsWith("CUST_")).map(Seed::file).distinct())
-        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql", "V28__withdraw.sql", "V39__settlement.sql", "V40__commission_withdraw.sql", "V42__ib_application.sql");
+        .containsExactly("V9__customer_kyc.sql", "V11__portal_lang_ib_referral.sql", "V21__mt_open_notice.sql", "V28__withdraw.sql", "V39__settlement.sql", "V40__commission_withdraw.sql", "V42__ib_application.sql", "V49__transfer_unfreeze.sql");
+    // B6-6：划转退回站内信 CUST_TRANSFER_RETURNED（E-44）只在 V49 里插、中英各一行
+    assertThat(s.stream().filter(x -> x.file().equals("V49__transfer_unfreeze.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("CUST_TRANSFER_RETURNED/zh", "CUST_TRANSFER_RETURNED/en");
     // B5-4：提佣驳回邮件 CUST_CWD_REJECTED 只在 V40 里插、中英各一行
     assertThat(s.stream().filter(x -> x.file().equals("V40__commission_withdraw.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_CWD_REJECTED/zh", "CUST_CWD_REJECTED/en");

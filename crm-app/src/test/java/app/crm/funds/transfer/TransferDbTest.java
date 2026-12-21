@@ -369,6 +369,9 @@ class TransferDbTest {
     assertThat(after.reason()).contains("金额不一致");
   }
 
+  @Autowired
+  app.crm.funds.api.FundsHealth health;
+
   @Test
   @DisplayName("财务标失败：钱包→MT5 的钱仍冻结、状态 FAILED、写高危审计和站内信")
   void adminMarkFailedKeepsFrozen() {
@@ -383,6 +386,8 @@ class TransferDbTest {
     assertThat(failed.get("status")).isEqualTo("FAILED");
     assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("100.00");
     assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("20.00");
+    // B6-7 钱包核对（7.5）：已标失败等日对账的钱包 → MT5 单算"还冻着钱"，冻结 20.00 对得上
+    assertThat(health.checkCustomer(c).mismatches()).isEmpty();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=? AND action='资金单标失败' AND high_risk=1", Integer.class, String.valueOf(tx.id())))
         .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-06'", Integer.class, c))

@@ -68,8 +68,8 @@ const URL = '/api/admin/recon/diffs';
 const STATUSES = ['OPEN', 'PROCESSING', 'WAITING_ADJUSTMENT', 'DONE'];
 const PARTIES = ['MT5', 'TOPUP'];
 const TYPES = ['MT5_NON_CRM_BALANCE', 'MT5_MISSING', 'CRM_NOT_DONE', 'AMOUNT_MISMATCH', 'DEAL_MISSING', 'VOLUME_MISMATCH', 'UNKNOWN_LOGIN', 'TOPUP_MISSING', 'TOPUP_REVERSED', 'TOPUP_AMOUNT_MISMATCH', 'PAYOUT_STATUS_MISMATCH', 'PAYOUT_PAID_AFTER_REFUND'];
-/** 从客户主钱包扣回、金额 = 差异上的 CRM 金额的类型（B6-4 冲正、B6-5 出金退回后又付了）；别的扣回是佣金钱包（B6-3） */
-const MAIN_CLAW = ['TOPUP_REVERSED', 'PAYOUT_PAID_AFTER_REFUND'];
+/** 从客户主钱包扣回、金额 = 差异上的 CRM 金额的类型（B6-4 冲正、B6-5 出金退回后又付了、B6-6 钱包 → MT5 改判完成）；别的扣回是佣金钱包（B6-3） */
+const MAIN_CLAW = ['TOPUP_REVERSED', 'PAYOUT_PAID_AFTER_REFUND', 'CRM_NOT_DONE'];
 const STAT_KEYS: (keyof Stats)[] = ['diffs', 'open', 'overdue', 'waitOver3d', 'waiting', 'done'];
 
 const money = (v: string | number | null) => (v === null || v === undefined ? '—' : typeof v === 'number' ? v.toFixed(2) : v);
@@ -95,6 +95,9 @@ export function ReconDiffPage() {
   const [reasonFor, setReasonFor] = useState<{ row: DiffRow; action: 'acknowledge' | 'close' | 'rejudge' } | null>(null);
   const [claw, setClaw] = useState<DiffRow | null>(null);
   const [makeup, setMakeup] = useState<DiffRow | null>(null);
+  /** B6-6 补加（MT5 → 钱包改判完成后）：主钱包加回差异上的 crm 金额，来源 ADD_BACK */
+  const [addBack, setAddBack] = useState<DiffRow | null>(null);
+  const [addBackReason, setAddBackReason] = useState('');
   const [clawReason, setClawReason] = useState('');
   const [clawAmount, setClawAmount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -174,6 +177,20 @@ export function ReconDiffPage() {
     } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
   };
 
+  const submitAddBack = async () => {
+    if (!addBack) return;
+    if (!addBackReason.trim()) return setError(t('funds.adjReasonRequired'));
+    setBusy(true); setError('');
+    try {
+      await api('/api/admin/funds/adjustments', {
+        customerNo: addBack.customerNo, walletKind: 'MAIN', direction: 'ADD', amount: Math.abs(Number(addBack.crmAmount)), source: 'ADD_BACK',
+        reconDiffId: addBack.id, reason: addBackReason.trim(),
+      });
+      setAddBack(null); setAddBackReason('');
+      await load();
+    } catch (e) { setError(errorText(t, e)); } finally { setBusy(false); }
+  };
+
   /** B6-4 补单入账（按 TopUP 实付）：后端再向 TopUP 查一次这笔到账，一个事务建入金单、入账、通知、差异已处理 */
   const submitMakeup = async () => {
     if (!makeup) return;
@@ -207,6 +224,7 @@ export function ReconDiffPage() {
           setClaw(r); setClawReason('');
           setClawAmount(MAIN_CLAW.includes(r.type) ? Number(r.crmAmount) : Number(r.clawback?.suggested ?? 0));
         }}>{t('recon.clawback')}</Button>}
+        {r.actions.includes('addBack') && <Button size="small" type="link" onClick={() => { setAddBack(r); setAddBackReason(''); }}>{t('recon.addBack')}</Button>}
         {r.actions.includes('makeup') && <Button size="small" type="link" onClick={() => setMakeup(r)}>{t('recon.makeup')}</Button>}
         {r.actions.includes('rejudge') && <Button size="small" type="link" onClick={() => setReasonFor({ row: r, action: 'rejudge' })}>{t('recon.rejudge')}</Button>}
         {r.actions.includes('close') && <Button size="small" type="link" onClick={() => setReasonFor({ row: r, action: 'close' })}>{t('recon.close')}</Button>}
@@ -317,6 +335,7 @@ export function ReconDiffPage() {
         open={!!reasonFor}
         title={t(`recon.${reasonFor?.action ?? 'close'}`)}
         warn={reasonFor?.action === 'acknowledge' ? t('recon.ackWarn', { amount: money(reasonFor.row.partyAmount), ref: reasonFor.row.refNo })
+          : reasonFor?.action === 'rejudge' && reasonFor.row.type === 'CRM_NOT_DONE' ? t(reasonFor.row.refNo.startsWith('M2W-') ? 'recon.rejudgeM2wWarn' : 'recon.rejudgeW2mWarn', { ref: reasonFor.row.refNo, amount: money(reasonFor.row.crmAmount), customer: reasonFor.row.customerNo ?? '' })
           : reasonFor?.action === 'rejudge' ? t('recon.rejudgeWarn', { ref: reasonFor.row.refNo, amount: money(reasonFor.row.crmAmount), customer: reasonFor.row.customerNo ?? '' })
             : t('recon.closeWarn')}
         okText={t('funds.confirm')}
@@ -338,6 +357,14 @@ export function ReconDiffPage() {
             <InputNumber aria-label={t('funds.amount')} value={clawAmount} min={0.01} max={claw.clawback ? Number(claw.clawback.max) : undefined} precision={2}
               disabled={claw.clawback?.exact ?? true} onChange={setClawAmount} style={{ width: '100%' }} />
             <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={clawReason} onChange={(e) => setClawReason(e.target.value)} />
+          </Space>
+        )}
+      </Modal>
+      <Modal open={!!addBack} title={t('recon.addBack')} onCancel={() => setAddBack(null)} onOk={() => void submitAddBack()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>
+        {addBack && (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Alert type="warning" showIcon message={t('recon.addBackWarn', { customer: addBack.customerNo ?? '', amount: money(addBack.crmAmount), ref: addBack.refNo })} />
+            <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={addBackReason} onChange={(e) => setAddBackReason(e.target.value)} />
           </Space>
         )}
       </Modal>

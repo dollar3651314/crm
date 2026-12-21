@@ -49,6 +49,8 @@ class OpsController {
 
   record CertReq(String domain, String notAfter) {}
 
+  record DiskReq(String path, Integer usedPercent) {}
+
   private final Reset2faService reset;
   private final StaffService staff;
   private final Audit audit;
@@ -57,12 +59,14 @@ class OpsController {
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final app.crm.kyc.api.Kyc kyc;
+  private final app.crm.monitor.api.Monitor monitor;
   private final NightlyOps nightly;
 
   OpsController(Reset2faService reset, StaffService staff, Audit audit, TemplateMailer mail, JdbcTemplate jdbc, Clock clock, app.crm.kyc.api.Kyc kyc, NightlyOps nightly,
-      @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
+      app.crm.monitor.api.Monitor monitor, @Value("${crm.ops.token-file:/tmp/crm-ops-token}") String tokenFile) throws IOException {
     this.kyc = kyc;
     this.nightly = nightly;
+    this.monitor = monitor;
     this.reset = reset;
     this.staff = staff;
     this.audit = audit;
@@ -240,6 +244,19 @@ class OpsController {
   }
 
   static final String CERT_KIND = "CERT_EXPIRY";
+
+  /**
+   * 磁盘用量（第 6 批 B6-7，技术方案 13.7"磁盘 ≥ 70% → 中级，发 Amos"）：{@code crm update} 每分钟查一次，超过阈值、或之前超过现在降下来时调这里
+   * （宿主机记了上次超没超，见 deploy/crm 的 disk_check）。阈值判断、去重（同一路径每小时最多一封）、恢复自动关都在 crm-app（{@code Monitor#disk}）。
+   */
+  @PostMapping("/internal/ops/disk")
+  Map<String, Object> disk(@RequestBody DiskReq r, HttpServletRequest req) {
+    check(req);
+    String path = r.path() == null ? "" : r.path().strip();
+    if (!path.matches("/[A-Za-z0-9._/-]{0,200}")) throw new BizException(400, "BAD_PATH", "路径不合法");
+    if (r.usedPercent() == null || r.usedPercent() < 0 || r.usedPercent() > 100) throw new BizException(400, "BAD_PERCENT", "用量要在 0～100 之间");
+    return Map.of("ok", true, "over", monitor.disk(path, r.usedPercent()));
+  }
 
   /**
    * 孤儿证件文件核对（{@code crm kyc-orphans}，第 2 轮 🟡10）：只列出、不删除；只返回文件名（随机键）和数量，不碰内容。

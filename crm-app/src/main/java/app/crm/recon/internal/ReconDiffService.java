@@ -229,7 +229,7 @@ public class ReconDiffService {
           ReconDiffs.Clawback cb = ReconDiffs.clawbackOf(rs.getString("diff_type"), ibId, rs.getBigDecimal("crm_amount"), crmVol, partyVol);
           m.put("clawback", cb == null ? null : Map.of("max", cb.max(), "suggested", cb.suggested(), "exact", cb.exact()));
           m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class), rs.getBigDecimal("crm_amount"), cb,
-              rs.getString("handle_method")));
+              rs.getString("handle_method"), rs.getString("ref_no")));
           m.put("_at", found);
           return m;
         }, pageArgs.toArray());
@@ -244,7 +244,8 @@ public class ReconDiffService {
   }
 
   /** 这一行现在能点哪些按钮（页面照这个显示；后端每个动作另有条件更新把关） */
-  static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb, String handleMethod) {
+  static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb, String handleMethod,
+      String refNo) {
     List<String> out = new ArrayList<>();
     if (ReconDiffs.OPEN.equals(status)) out.add("claim");
     if (!ReconDiffs.PROCESSING.equals(status) || !mine) return out;
@@ -259,6 +260,11 @@ public class ReconDiffService {
     if (ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(type) && customerId != null) {
       if (handleMethod == null) out.add("rejudge");
       else if (ReconDiffs.METHOD_REJUDGE.equals(handleMethod) && crmAmount != null && crmAmount.signum() > 0) out.add("clawback");
+    }
+    // B6-6：划转"MT5 有、crm 没完成"——先改判完成；改判后钱包 → MT5 从主钱包扣回（AC-06-07），MT5 → 钱包补加进主钱包（AC-06-53）
+    if (ReconDiffs.CRM_NOT_DONE.equals(type) && customerId != null && refNo != null && (refNo.startsWith("W2M-") || refNo.startsWith("M2W-"))) {
+      if (handleMethod == null) out.add("rejudge");
+      else if (ReconDiffs.METHOD_REJUDGE.equals(handleMethod) && crmAmount != null && crmAmount.signum() != 0) out.add(refNo.startsWith("W2M-") ? "clawback" : "addBack");
     }
     return out;
   }
