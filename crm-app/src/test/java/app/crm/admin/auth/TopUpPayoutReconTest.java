@@ -315,6 +315,17 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()))).as("被拒不记审计").isEqualTo(rejAudits0);
     assertThat(withdrawPerf(c)).isEqualTo(1);
 
+    // 扣回只能等额扣主钱包（B304、#118、#119 审查，第 3 次）：多扣、扣佣金钱包都 400 带错误码，不建调账单、差异不动、不记审计
+    long fund0 = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", c);
+    long diffAudits0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'recon_diff' AND object_id = ?", String.valueOf(d));
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no, "walletKind", "MAIN", "direction", "SUBTRACT", "amount", new BigDecimal("6000.01"),
+        "source", "CLAWBACK", "reconDiffId", d, "reason", "多扣")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no, "walletKind", "COMMISSION", "direction", "SUBTRACT", "amount", new BigDecimal("6000.00"),
+        "source", "CLAWBACK", "reconDiffId", d, "reason", "扣佣金钱包")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_WALLET"));
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", c)).as("被拒不建调账单").isEqualTo(fund0);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'recon_diff' AND object_id = ?", String.valueOf(d))).as("被拒不记审计").isEqualTo(diffAudits0);
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, d)).as("被拒差异不动").isEqualTo("PROCESSING");
+
     // 扣回 6,000.00
     clawback(c, d, "6000.00", f1, f2);
     assertThat(state(c).balance()).as("余额 4,000.00").isEqualByComparingTo("4000.00");

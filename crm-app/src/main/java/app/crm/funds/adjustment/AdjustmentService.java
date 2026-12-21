@@ -360,6 +360,7 @@ public class AdjustmentService implements AdjustmentOps {
 
   /**
    * 从差异发起前在事务外核一遍（给清楚的错误；真正挡并发的是事务第一句的条件更新）：差异要有、是这个客户的；
+   * TopUP 冲正、出金退回后又付：只能扣主钱包、金额等于差异上的 crm 金额（差异的类型和金额记下后不变，事务外核即可）；
    * 佣金类（成交被删 / 成交量变了，按 IB 拆的那几行）只能扣 IB 的佣金钱包（任务书 Q3）。
    */
   private void checkDiff(AdminContext ctx, long diffId, long customerId, String kind, BigDecimal amt, String src) {
@@ -385,6 +386,15 @@ public class AdjustmentService implements AdjustmentOps {
     boolean commission = ReconDiffs.DEAL_MISSING.equals(d.type()) || ReconDiffs.VOLUME_MISMATCH.equals(d.type());
     if (!commission) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
+      // TopUP 冲正（B6-4）、出金退回后又付（B6-5）：钱是从主钱包多给的，扣回只能扣主钱包、金额等于差异上的 crm 金额（B304、#118、#119 审查，第 3 次）
+      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())) {
+        if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "TopUP 冲正 / 出金退回后又付的差异只能扣回主钱包");
+        if (d.crmAmount() == null || amt.compareTo(d.crmAmount()) != 0) {
+          String want = d.crmAmount() == null ? "（差异上没有金额）" : d.crmAmount().setScale(2).toPlainString();
+          throw new BizException(400, "DIFF_AMOUNT", "扣回金额要等于差异上的 crm 金额 " + want,
+              java.util.Map.of("max", d.crmAmount() == null ? "" : d.crmAmount().setScale(2).toPlainString()));
+        }
+      }
       return;
     }
     // 佣金类（第 6 批 B6-3，#114 审查 🟡3）：扣回对象只看差异上的 ib_id，不看 customer_id（整笔一条的 customer_id 是交易员）
