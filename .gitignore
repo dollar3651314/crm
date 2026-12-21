@@ -17,3 +17,5 @@ test-results/
 playwright-report/
 # staging-e2e 的截图（CI 上传成 artifact）
 e2e/screenshots/
+# scripts/mutate.mjs 跑变异时的还原日志（跑完自动删；留下说明上次被打断，先 --restore）
+.mutate-journal.json
