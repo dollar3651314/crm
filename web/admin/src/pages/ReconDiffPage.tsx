@@ -111,7 +111,9 @@ export function ReconDiffPage() {
   const doReason = async (reason: string) => {
     if (!reasonFor) return;
     const { row, action } = reasonFor;
-    await api(`${URL}/${row.id}/${action}`, { reason });
+    // 三个接口各写全路径（check-admin-entries 按字面找页面入口）
+    const path = action === 'acknowledge' ? `${URL}/${row.id}/acknowledge` : action === 'rejudge' ? `${URL}/${row.id}/rejudge` : `${URL}/${row.id}/close`;
+    await api(path, { reason });
     setReasonFor(null);
     await load();
   };

@@ -1,0 +1,550 @@
+package app.crm.admin.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import app.crm.common.audit.Audit;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ServerTime;
+import app.crm.customer.api.Customers;
+import app.crm.funds.api.FundTxService;
+import app.crm.funds.api.FundTxStatus;
+import app.crm.funds.api.WalletOps;
+import app.crm.funds.api.Wallets;
+import app.crm.funds.api.WithdrawalPayoutOps;
+import app.crm.payment.deposit.DepositAddressService;
+import app.crm.payment.deposit.TopUpCallbackService;
+import app.crm.payment.fake.FakeTopUp;
+import app.crm.recon.api.ReconOps;
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * 第 6 批 B6-5 出金付款对账、退回置灰、改判已完成（任务书 -4 B6-5；说明书 R-05-14、R-05-16、R-13-03、R-13-05、R-13-07、R-12-09～12）。
+ * 主流程：对账发现"crm 付款状态不明、TopUP 已付款"→ 退回按钮置灰；已退回钱包后 TopUP 又付了 → 单子不动、记差异 → 改判已完成（写业绩）→ 扣回调账 → 钱不多不少。
+ * 并发都用闸门（锁住出金单那一行）+ data_lock_waits，不靠睡。只用假 TopUP（FakeTopUp），回调不自动投递（测试自己调 handle）。
+ */
+@org.springframework.test.context.TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-topup-payout-recon")
+class TopUpPayoutReconTest extends ApprovalTestSupport {
+  static final String BASE = "/api/admin/recon/diffs";
+  static final String GATE_WITHDRAWAL = "SELECT id FROM fund_tx WHERE id = ? FOR UPDATE";
+  static final String TRON_ADDRESS = "Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv";
+  static volatile Clock now = Clock.systemUTC();
+  static final FakeTopUp TOPUP = new FakeTopUp("pr-key", "pr-secret", new Clock() {
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return now.instant();
+    }
+  });
+
+  static {
+    TOPUP.start();
+  }
+
+  @DynamicPropertySource
+  static void topup(DynamicPropertyRegistry r) {
+    r.add("crm.payment.topup.url", TOPUP::baseUrl);
+    r.add("crm.payment.topup.key", () -> "pr-key");
+    r.add("crm.payment.topup.secret", () -> "pr-secret");
+  }
+
+  @Autowired ReconOps recon;
+  @Autowired TopUpCallbackService callback;
+  @Autowired DepositAddressService addresses;
+  @Autowired Customers customers;
+  @Autowired WalletOps wallet;
+  @Autowired Wallets wallets;
+  @Autowired WithdrawalPayoutOps withdrawals;
+  @Autowired FundTxService funds;
+  @Autowired org.springframework.transaction.PlatformTransactionManager txm;
+
+  @BeforeEach
+  void setUpTopUp() {
+    now = clock;
+    TOPUP.reset();
+  }
+
+  @AfterEach
+  void tearDown() {
+    pool.shutdownNow();
+    now = Clock.systemUTC();
+  }
+
+  // ---------------------------------------------------------------- 造数据
+
+  /** 一个已认证客户，钱包经 TopUP 入金 {@code amount}（回调正常投递） */
+  long customer(String amount) {
+    String email = "b65-" + System.nanoTime() + "@example.test";
+    long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Budi", null, null, "自然流量", null,
+        "127.0.0.1", LocalDateTime.of(2026, 12, 1, 3, 0)));
+    jdbc.update("UPDATE customer SET status = 'ACTIVE' WHERE id = ?", id);
+    addresses.address(id, "TRC20");
+    wallets.createBoth(id);
+    if (amount != null) deposit(id, amount);
+    return id;
+  }
+
+  void deposit(long c, String amount) {
+    String address = jdbc.queryForObject("SELECT address FROM deposit_address WHERE customer_id = ? AND chain = 'TRC20'", String.class, c);
+    FakeTopUp.Callback cb = TOPUP.deposit("tron", address, amount).orElseThrow();
+    callback.handle(cb.body(), cb.headers());
+  }
+
+  /** 提交 → 财务领取、通过（接口）→ 通过后同一线程已发 TopUP：付款中、有付款编号 */
+  WithdrawalPayoutOps.View paying(long c, String amount, Who approver) throws Exception {
+    WithdrawalPayoutOps.View w = withdrawals.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal(amount), "b65-" + System.nanoTime());
+    long aid = withdrawals.approvalId(w.id());
+    post("/api/admin/approvals/" + aid + "/claim", approver).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", approver).andExpect(status().isOk());
+    w = withdrawals.get(w.id());
+    assertThat(w.status()).as("通过后付款中").isEqualTo(WithdrawalPayoutOps.PAYING);
+    assertThat(w.payoutNo()).as("已有付款编号").isNotNull();
+    return w;
+  }
+
+  /** TopUP 回"付款失败"（回调投递）→ crm 付款状态不明（payout_state FAILED），财务可退回 */
+  void topUpFailed(WithdrawalPayoutOps.View w) {
+    FakeTopUp.Callback cb = TOPUP.moveWithdrawal(w.payoutNo(), "failed", null, "chain error");
+    callback.handle(cb.body(), cb.headers());
+    assertThat(withdrawals.get(w.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
+  }
+
+  /** TopUP 那边变成已付款；返回这条回调（测试决定投不投） */
+  FakeTopUp.Callback topUpPaid(WithdrawalPayoutOps.View w) {
+    return TOPUP.moveWithdrawal(w.payoutNo(), "completed", "ab" + Long.toHexString(System.nanoTime()) + "cd", null);
+  }
+
+  void refund(WithdrawalPayoutOps.View w, Who f) throws Exception {
+    post("/api/admin/funds/withdrawals/" + w.id() + "/refund", f, Map.of("reason", "TopUP 后台显示失败")).andExpect(status().isOk());
+    assertThat(withdrawals.get(w.id()).status()).isEqualTo("REFUNDED");
+  }
+
+  WalletOps.State state(long c) {
+    return wallet.read(c, Wallets.MAIN);
+  }
+
+  String statusOf(WithdrawalPayoutOps.View w) {
+    return withdrawals.get(w.id()).status();
+  }
+
+  Long diffId(String type, String ref) {
+    List<Long> ids = jdbc.queryForList("SELECT id FROM recon_diff WHERE party = 'TOPUP' AND diff_type = ? AND ref_no = ?", Long.class, type, ref);
+    return ids.isEmpty() ? null : ids.get(0);
+  }
+
+  long diffs(String ref) {
+    return count("SELECT COUNT(*) FROM recon_diff WHERE ref_no = ?", ref);
+  }
+
+  long todoCount(Who w) throws Exception {
+    for (JsonNode n : getOk("/api/admin/home/todos", w).get("items")) {
+      if ("RECON_DIFF".equals(n.get("source").asString())) return Long.parseLong(n.get("titleZh").asString().split(" ")[0]);
+    }
+    return 0;
+  }
+
+  long withdrawPerf(long c) {
+    return count("SELECT COUNT(*) FROM perf_event WHERE customer_id = ? AND event_type = 'WITHDRAW'", c);
+  }
+
+  long settles(long c) {
+    return count("SELECT COUNT(*) FROM wallet_ledger l JOIN wallet w ON w.id = l.wallet_id WHERE w.customer_id = ? AND w.kind = 'MAIN' AND l.kind = 'SETTLE'", c);
+  }
+
+  JsonNode detail(WithdrawalPayoutOps.View w, Who f) throws Exception {
+    return getOk("/api/admin/funds/withdrawals/" + w.id(), f);
+  }
+
+  LocalDate today() {
+    return ServerTime.serverDay(clock.instant());
+  }
+
+  /** F1 领取 → 改判已完成 → F1 发起扣回 {@code amount}（MAIN）→ F2 领取、通过；返回调账单 id */
+  long clawback(long c, long diff, String amount, Who f1, Who f2) throws Exception {
+    String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, c);
+    long adj = body(post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no, "walletKind", "MAIN", "direction", "SUBTRACT",
+        "amount", new BigDecimal(amount), "source", "CLAWBACK", "reconDiffId", diff, "reason", "出金已退回钱包后 TopUP 又付了，扣回")).andExpect(status().isOk()))
+        .get("id").asLong();
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, diff)).as("发起后等调账审批").isEqualTo("WAITING_ADJUSTMENT");
+    long aid = jdbc.queryForObject("SELECT id FROM approval WHERE ref_id = ? ORDER BY id DESC LIMIT 1", Long.class, String.valueOf(adj));
+    post("/api/admin/approvals/" + aid + "/claim", f2).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", f2).andExpect(status().isOk());
+    return adj;
+  }
+
+  // ---------------------------------------------------------------- 主流程
+
+  @Test
+  @DisplayName("AC-13-55 AC-05-54：出金 6,000.00 TopUP 回付款失败 → crm 付款状态不明（能退回）；TopUP 后来其实付了（回调丢了）→ 跑 TopUP 出金对账 → "
+      + "差异\"付款状态不一致（TopUP 已付款）\"、财务待办 +1；退回按钮置灰、原因\"TopUP 已付款（对账差异 x）\"，退回接口 409、钱不动；重跑对账只更新同一条")
+  void AC_13_55_对账发现已付款退回置灰() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("10000.00");
+    WithdrawalPayoutOps.View w = paying(c, "6000.00", f1);
+    topUpFailed(w);
+    assertThat(detail(w, f1).get("refundable").asBoolean()).as("付款失败：本来能退").isTrue();
+    long todo0 = todoCount(f1);
+
+    topUpPaid(w); // TopUP 那边已付款，回调没到（不投递）
+    ReconOps.Batch b = recon.runTopUpPayouts(today());
+    assertThat(b.party()).isEqualTo(ReconOps.PARTY_TOPUP_PAYOUT);
+    assertThat(b.newDiffs()).isGreaterThanOrEqualTo(1);
+    Long d = diffId("PAYOUT_STATUS_MISMATCH", w.txNo());
+    assertThat(d).as("差异：付款状态不一致（TopUP 已付款）").isNotNull();
+    Map<String, Object> row = jdbc.queryForMap("SELECT customer_id, crm_amount, party_amount, status, detail FROM recon_diff WHERE id = ?", d);
+    assertThat(((Number) row.get("customer_id")).longValue()).isEqualTo(c);
+    assertThat((BigDecimal) row.get("crm_amount")).isEqualByComparingTo("6000.00");
+    assertThat((BigDecimal) row.get("party_amount")).isEqualByComparingTo("6000.00");
+    assertThat(row.get("status")).isEqualTo("OPEN");
+    assertThat((String) row.get("detail")).as("两边状态写进说明").contains("付款状态不明").contains("TopUP：已付款");
+    assertThat(todoCount(f1)).as("财务待办 +1").isEqualTo(todo0 + 1);
+
+    // AC-05-54：退回置灰、写原因；硬调接口也被挡，钱不动、不记审计
+    JsonNode det = detail(w, f1);
+    assertThat(det.get("refundable").asBoolean()).as("退回按钮置灰").isFalse();
+    assertThat(det.get("refundBlockedReason").asString()).isEqualTo("TopUP 已付款（对账差异 " + d + "）");
+    long audits0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ?", String.valueOf(w.id()));
+    post("/api/admin/funds/withdrawals/" + w.id() + "/refund", f1, Map.of("reason", "退回")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+    assertThat(statusOf(w)).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
+    assertThat(state(c).balance()).as("钱不动：余额（含冻结）").isEqualByComparingTo("10000.00");
+    assertThat(state(c).frozen()).isEqualByComparingTo("6000.00");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ?", String.valueOf(w.id()))).as("被挡不记审计").isEqualTo(audits0);
+
+    // 重跑：同一条只更新
+    recon.runTopUpPayouts(today());
+    assertThat(diffs(w.txNo())).as("日对账再见到同一单只更新").isEqualTo(1);
+    assertThat(count("SELECT seen_count FROM recon_diff WHERE id = ?", d)).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("AC-05-60（主流程）：Budi 余额 10,000.00，出金 6,000.00 付款失败、财务退回钱包（余额 10,000.00）→ TopUP 又回\"已付款\" → 单子不自动变、钱包不动、"
+      + "差异\"已退回后又付\" + 财务待办；F1 领取、改判已完成（单子已完成、审计），F1 发起扣回 6,000.00、F2 通过 → 余额 4,000.00、差异自动已处理；只结算 0 次、业绩只一条")
+  void AC_05_60_退回后又付改判扣回() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    Who f2 = who("fn", "财务F2");
+    long c = customer("10000.00");
+    WithdrawalPayoutOps.View w = paying(c, "6000.00", f2);
+    topUpFailed(w);
+    refund(w, f1);
+    assertThat(state(c).balance()).as("退回后余额 10,000.00").isEqualByComparingTo("10000.00");
+    assertThat(state(c).frozen()).isEqualByComparingTo("0.00");
+    assertThat(withdrawPerf(c)).as("退回钱包不写业绩").isZero();
+    long todo0 = todoCount(f1);
+
+    // TopUP 又回"已付款"（回调）
+    FakeTopUp.Callback paid = topUpPaid(w);
+    callback.handle(paid.body(), paid.headers());
+    assertThat(statusOf(w)).as("单子不自动变").isEqualTo("REFUNDED");
+    assertThat(state(c).balance()).as("钱包不动").isEqualByComparingTo("10000.00");
+    assertThat(settles(c)).as("没有结算").isZero();
+    Long d = diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo());
+    assertThat(d).as("差异：出金已退回钱包后 TopUP 又付了").isNotNull();
+    assertThat(todoCount(f1)).as("财务待办 +1").isEqualTo(todo0 + 1);
+    // 回调重发、日对账再见到：只更新同一条
+    callback.handle(TOPUP.redeliver(paid).body(), TOPUP.redeliver(paid).headers());
+    recon.runTopUpPayouts(today());
+    assertThat(diffs(w.txNo())).as("同一单只一条差异").isEqualTo(1);
+    assertThat(statusOf(w)).isEqualTo("REFUNDED");
+
+    // 领取 → 按钮"改判已完成"（还不能扣回）
+    post(BASE + "/" + d + "/claim", f1).andExpect(status().isOk());
+    JsonNode listed = getOk(BASE + "?q=" + w.txNo(), f1).get("items").get(0);
+    assertThat(listed.get("actions").toString()).contains("rejudge").doesNotContain("clawback");
+    String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, c);
+    long adjAudits0 = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'recon_diff' AND object_id = ?", String.valueOf(d));
+    long adjTx0 = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c);
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no, "walletKind", "MAIN", "direction", "SUBTRACT", "amount", new BigDecimal("6000.00"),
+        "source", "CLAWBACK", "reconDiffId", d, "reason", "没改判先扣")).andExpect(status().isConflict());
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, d)).as("没改判不能扣回").isEqualTo("PROCESSING");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'recon_diff' AND object_id = ?", String.valueOf(d))).as("被拒不记审计").isEqualTo(adjAudits0);
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c)).as("被拒不建调账单").isEqualTo(adjTx0);
+    // 别人（没领取）改判被挡
+    long audits0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()));
+    post(BASE + "/" + d + "/rejudge", f2, Map.of("reason", "x")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_NOT_MINE"));
+    post(BASE + "/" + d + "/rejudge", f1, Map.of("reason", " ")).andExpect(status().isBadRequest());
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()))).isEqualTo(audits0);
+    assertThat(statusOf(w)).isEqualTo("REFUNDED");
+
+    // 改判已完成
+    post(BASE + "/" + d + "/rejudge", f1, Map.of("reason", "TopUP 后台付款记录已核对")).andExpect(status().isOk())
+        .andExpect(jsonPath("$.withdrawalStatus").value("DONE"));
+    assertThat(statusOf(w)).as("出金单已完成").isEqualTo("DONE");
+    assertThat(state(c).balance()).as("改判不动钱包").isEqualByComparingTo("10000.00");
+    assertThat(settles(c)).as("改判不结算（钱在退回时已回到可用，靠扣回调账扣）").isZero();
+    assertThat(withdrawPerf(c)).as("改判那一刻写一条出金业绩").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT amount FROM perf_event WHERE customer_id = ? AND event_type = 'WITHDRAW'", BigDecimal.class, c))
+        .isEqualByComparingTo("-6000.00");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()))).as("审计").isEqualTo(1);
+    Map<String, Object> dr = jdbc.queryForMap("SELECT status, handle_method FROM recon_diff WHERE id = ?", d);
+    assertThat(dr.get("status")).as("差异还在处理中（等扣回）").isEqualTo("PROCESSING");
+    assertThat(dr.get("handle_method")).isEqualTo("REJUDGE");
+    listed = getOk(BASE + "?q=" + w.txNo(), f1).get("items").get(0);
+    assertThat(listed.get("actions").toString()).contains("clawback").doesNotContain("rejudge");
+    // 再改判一次被挡
+    long rejAudits0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()));
+    post(BASE + "/" + d + "/rejudge", f1, Map.of("reason", "再点一次")).andExpect(status().isConflict());
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()))).as("被拒不记审计").isEqualTo(rejAudits0);
+    assertThat(withdrawPerf(c)).isEqualTo(1);
+
+    // 扣回 6,000.00
+    clawback(c, d, "6000.00", f1, f2);
+    assertThat(state(c).balance()).as("余额 4,000.00").isEqualByComparingTo("4000.00");
+    assertThat(state(c).debt()).isEqualByComparingTo("0.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, d)).as("调账执行时差异自动已处理").isEqualTo("DONE");
+    assertThat(todoCount(f1)).as("待办回到原来").isEqualTo(todo0);
+  }
+
+  @Test
+  @DisplayName("AC-13-58：\"已退回后又付\"要扣回 100.00、Budi 余额 30.00 冻结 0 → F1 发起扣回、F2 通过 → 余额 0、欠款 70.00，调账单实扣 30.00 欠 70.00；"
+      + "之后入金 100.00 → 余额 30.00、欠款 0；流水调账扣回、还欠款、入金 3 条（流水记法和 AC 原文的差别见用例内注释）；客户收到\"已用入账归还欠款 70.00\"")
+  void AC_13_58_扣回不够记欠款() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    Who f2 = who("fn", "财务F2");
+    long c = customer("130.00");
+    WithdrawalPayoutOps.View w = paying(c, "100.00", f2);
+    topUpFailed(w);
+    refund(w, f1);
+    // 客户又出了一笔 100.00 正常完成：余额 30.00、冻结 0
+    WithdrawalPayoutOps.View w2 = paying(c, "100.00", f2);
+    FakeTopUp.Callback ok = TOPUP.moveWithdrawal(w2.payoutNo(), "completed", "ee" + System.nanoTime(), null);
+    callback.handle(ok.body(), ok.headers());
+    assertThat(state(c).balance()).isEqualByComparingTo("30.00");
+    assertThat(state(c).frozen()).isEqualByComparingTo("0.00");
+
+    FakeTopUp.Callback paid = topUpPaid(w);
+    callback.handle(paid.body(), paid.headers());
+    long d = diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo());
+    post(BASE + "/" + d + "/claim", f1).andExpect(status().isOk());
+    post(BASE + "/" + d + "/rejudge", f1, Map.of("reason", "TopUP 已付")).andExpect(status().isOk());
+    long walletId = jdbc.queryForObject("SELECT id FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", Long.class, c);
+    long ledger0 = count("SELECT COALESCE(MAX(id), 0) FROM wallet_ledger WHERE wallet_id = ?", walletId);
+
+    long adj = clawback(c, d, "100.00", f1, f2);
+    assertThat(state(c).balance()).as("余额 0").isEqualByComparingTo("0.00");
+    assertThat(state(c).frozen()).isEqualByComparingTo("0.00");
+    assertThat(state(c).debt()).as("欠款 70.00").isEqualByComparingTo("70.00");
+    Map<String, Object> a = jdbc.queryForMap("SELECT actual_amount, debt_amount FROM fund_tx WHERE id = ?", adj);
+    assertThat((BigDecimal) a.get("actual_amount")).as("实扣 30.00").isEqualByComparingTo("30.00");
+    assertThat((BigDecimal) a.get("debt_amount")).as("欠款 70.00").isEqualByComparingTo("70.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, d)).isEqualTo("DONE");
+
+    deposit(c, "100.00");
+    assertThat(state(c).balance()).as("入金后余额 30.00").isEqualByComparingTo("30.00");
+    assertThat(state(c).debt()).as("欠款 0").isEqualByComparingTo("0.00");
+    // 流水：扣回 −30.00（后 0、欠 70）；入金 100.00 记成"还欠款（欠款 70 → 0）"+"入金 +30.00（后 30.00）"——这是第 4 批 B4-6 现有的记法，
+    // 和 AC-13-58 写的"入金 +100（后 100）、还欠款 −70（后 30）"不一样，已报、进待统一修复清单；这里只断言钱对、三类都在
+    List<Map<String, Object>> ledger = jdbc.queryForList("SELECT kind, delta, after_balance, after_debt FROM wallet_ledger WHERE wallet_id = ? AND id > ?"
+        + " AND kind IN ('CLAWBACK', 'CREDIT', 'REPAY') ORDER BY id", walletId, ledger0);
+    assertThat(ledger).extracting(l -> (String) l.get("kind")).as("调账扣回、还欠款、入金共 3 条").containsExactly("CLAWBACK", "REPAY", "CREDIT");
+    assertThat((BigDecimal) ledger.get(0).get("delta")).as("扣回实扣 30.00").isEqualByComparingTo("-30.00");
+    assertThat((BigDecimal) ledger.get(0).get("after_debt")).isEqualByComparingTo("70.00");
+    assertThat((BigDecimal) ledger.get(1).get("after_debt")).as("还欠款后欠款 0").isEqualByComparingTo("0.00");
+    assertThat((BigDecimal) ledger.get(2).get("after_balance")).as("入金后余额 30.00").isEqualByComparingTo("30.00");
+    assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND body_zh LIKE ?", c, "%归还欠款 70.00%")).as("客户收到还欠款站内信").isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("AC-12-62：张三名下 Rina，出金 100.00 12-09 进入付款状态不明，12-10 09:30 退回钱包，10:00 转给李四；12-10 14:00 TopUP 又付了、财务改判 → "
+      + "退回时不记业绩；李四 12-10 出金 −100.00；张三 12-09、12-10 都没有出金业绩")
+  void AC_12_62_改判那一刻的销售() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    Who f2 = who("fn", "财务F2");
+    Staff zs = staff("sl", "张三");
+    Staff ls = staff("sl", "李四");
+    long c = customer("1000.00");
+    jdbc.update("UPDATE customer SET sales_id = ? WHERE id = ?", zs.id(), c);
+    jdbc.update("DELETE FROM sales_assignment_log WHERE customer_id = ?", c);
+    Instant switchAt = Instant.parse("2026-12-10T08:00:00Z");
+    jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
+        + " VALUES (?,?, 'DEFAULT', NULL, ?, UTC_TIMESTAMP(3))", c, zs.id(), LocalDateTime.ofInstant(switchAt, ZoneOffset.UTC));
+    jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
+        + " VALUES (?,?, 'DEFAULT', ?, NULL, UTC_TIMESTAMP(3))", c, ls.id(), LocalDateTime.ofInstant(switchAt, ZoneOffset.UTC));
+
+    WithdrawalPayoutOps.View w = paying(c, "100.00", f2);
+    LocalDate d09 = today();
+    topUpFailed(w);
+    clock.set(Instant.parse("2026-12-10T07:30:00Z"));
+    f1 = relogin(f1);
+    refund(w, f1);
+    LocalDate d10 = today();
+    assertThat(d10).isEqualTo(d09.plusDays(1));
+    assertThat(withdrawPerf(c)).as("退回钱包时不记业绩").isZero();
+
+    clock.set(Instant.parse("2026-12-10T12:00:00Z"));
+    FakeTopUp.Callback paid = topUpPaid(w);
+    callback.handle(paid.body(), paid.headers());
+    long d = diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo());
+    f1 = relogin(f1);
+    post(BASE + "/" + d + "/claim", f1).andExpect(status().isOk());
+    post(BASE + "/" + d + "/rejudge", f1, Map.of("reason", "TopUP 已付")).andExpect(status().isOk());
+
+    clock.set(Instant.parse("2026-12-10T23:30:00Z"));
+    BigDecimal ls10 = jdbc.queryForObject("SELECT COALESCE(SUM(amount), 0) FROM perf_event WHERE customer_id = ? AND event_type = 'WITHDRAW' AND sales_id = ? AND server_day = ?",
+        BigDecimal.class, c, ls.id(), d10);
+    assertThat(ls10).as("李四 12-10 出金 −100.00").isEqualByComparingTo("-100.00");
+    assertThat(count("SELECT COUNT(*) FROM perf_event WHERE customer_id = ? AND event_type = 'WITHDRAW' AND sales_id = ?", c, zs.id())).as("张三 12-09、12-10 都不变").isZero();
+    assertThat(withdrawPerf(c)).isEqualTo(1);
+  }
+
+  // ---------------------------------------------------------------- 并发（闸门）
+
+  @Test
+  @DisplayName("必测：退回先排队、对账后到（都等出金单的锁）→ 退回成功、对账见到已退回 → 记成\"已退回后又付\"；钱包回到 10,000.00、没有\"状态不一致\"差异")
+  void 退回先到对账后到() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("10000.00");
+    WithdrawalPayoutOps.View w = paying(c, "6000.00", f1);
+    topUpFailed(w);
+    topUpPaid(w);
+    Who f = f1;
+    List<Res> out = race(GATE_WITHDRAWAL, w.id(),
+        () -> post("/api/admin/funds/withdrawals/" + w.id() + "/refund", f, Map.of("reason", "TopUP 显示失败")).andReturn(),
+        () -> recon.runTopUpPayouts(today()));
+    assertThat(out).containsExactly(new Res(200, "OK"), new Res(200, "OK"));
+    assertThat(statusOf(w)).isEqualTo("REFUNDED");
+    assertThat(state(c).balance()).isEqualByComparingTo("10000.00");
+    assertThat(diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo())).as("对账锁后见到已退回").isNotNull();
+    assertThat(diffId("PAYOUT_STATUS_MISMATCH", w.txNo())).isNull();
+  }
+
+  @Test
+  @DisplayName("必测：对账先排队、退回后到 → 对账记\"状态不一致\"，退回锁后再查差异 → 409 被挡、钱不动（变异：退回去掉锁后再查 → 本用例失败）")
+  void 对账先到退回后到() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("10000.00");
+    WithdrawalPayoutOps.View w = paying(c, "6000.00", f1);
+    topUpFailed(w);
+    topUpPaid(w);
+    Who f = f1;
+    List<Res> out = race(GATE_WITHDRAWAL, w.id(),
+        () -> recon.runTopUpPayouts(today()),
+        () -> post("/api/admin/funds/withdrawals/" + w.id() + "/refund", f, Map.of("reason", "TopUP 显示失败")).andReturn());
+    assertThat(out).containsExactly(new Res(200, "OK"), new Res(409, "WITHDRAW_REFUND_BLOCKED"));
+    assertThat(statusOf(w)).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
+    assertThat(state(c).balance()).as("钱不动：余额（含冻结）").isEqualByComparingTo("10000.00");
+    assertThat(state(c).frozen()).isEqualByComparingTo("6000.00");
+    assertThat(diffId("PAYOUT_STATUS_MISMATCH", w.txNo())).isNotNull();
+  }
+
+  @Test
+  @DisplayName("必测：同一差异两个改判同时到（领取人连点两次）→ 一个成功、一个 409；业绩只一条、审计只一条")
+  void 改判只能一次() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = paying(c, "100.00", f1);
+    topUpFailed(w);
+    refund(w, f1);
+    FakeTopUp.Callback paid = topUpPaid(w);
+    callback.handle(paid.body(), paid.headers());
+    long d = diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo());
+    Who f = f1;
+    post(BASE + "/" + d + "/claim", f).andExpect(status().isOk());
+    List<Res> out = race(GATE_WITHDRAWAL, w.id(),
+        () -> post(BASE + "/" + d + "/rejudge", f, Map.of("reason", "第一次")).andReturn(),
+        () -> post(BASE + "/" + d + "/rejudge", f, Map.of("reason", "第二次")).andReturn());
+    assertThat(out).containsExactly(new Res(200, "OK"), new Res(409, "WITHDRAWAL_STATE"));
+    assertThat(withdrawPerf(c)).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '出金改判已完成' AND object_id = ?", String.valueOf(w.id()))).isEqualTo(1);
+    assertThat(statusOf(w)).isEqualTo("DONE");
+  }
+
+  // ---------------------------------------------------------------- 反例
+
+  @Test
+  @DisplayName("退回后普通回调不改状态：已退回的单再来\"失败 / 处理中\"不记差异；资金单普通转换 REFUNDED → DONE 被拒（只有改判能改）"
+      + "（变异：转换表放开 REFUNDED → DONE → 本用例失败）")
+  void 退回后普通回调不改状态() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = paying(c, "100.00", f1);
+    topUpFailed(w);
+    refund(w, f1);
+    FakeTopUp.Callback again = TOPUP.moveWithdrawal(w.payoutNo(), "processing", null, null);
+    callback.handle(again.body(), again.headers());
+    assertThat(statusOf(w)).isEqualTo("REFUNDED");
+    assertThat(diffs(w.txNo())).isZero();
+    assertThatThrownBy(() -> new org.springframework.transaction.support.TransactionTemplate(txm).execute(s -> funds.transition(w.id(), FundTxStatus.DONE, Audit.Actor.system(), "普通入口")))
+        .isInstanceOf(BizException.class);
+    assertThat(statusOf(w)).as("普通入口不能把已退回改成已完成").isEqualTo("REFUNDED");
+    assertThat(state(c).balance()).isEqualByComparingTo("1000.00");
+    assertThat(settles(c)).isZero();
+  }
+
+  @Test
+  @DisplayName("反例：已完成、已驳回的出金单跑对账不出差异；没有差异的单退回照旧能退")
+  void 已完成已驳回不出差异() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    // 已完成
+    WithdrawalPayoutOps.View done = paying(c, "100.00", f1);
+    FakeTopUp.Callback ok = TOPUP.moveWithdrawal(done.payoutNo(), "completed", "ff" + System.nanoTime(), null);
+    callback.handle(ok.body(), ok.headers());
+    assertThat(statusOf(done)).isEqualTo("DONE");
+    // 已驳回（审批拒绝，没发 TopUP）
+    WithdrawalPayoutOps.View rej = withdrawals.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal("50.00"), "b65-" + System.nanoTime());
+    long aid = withdrawals.approvalId(rej.id());
+    post("/api/admin/approvals/" + aid + "/claim", f1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/reject", f1, Map.of("reason", "资料不全")).andExpect(status().isOk());
+    // 付款失败、TopUP 也还是失败：没有差异，退回照旧能退
+    WithdrawalPayoutOps.View failed = paying(c, "200.00", f1);
+    topUpFailed(failed);
+
+    recon.runTopUpPayouts(today());
+    assertThat(diffs(done.txNo())).as("已完成不出差异").isZero();
+    assertThat(diffs(rej.txNo())).as("已驳回不出差异").isZero();
+    assertThat(diffs(failed.txNo())).as("两边都失败不出差异").isZero();
+    assertThat(detail(failed, f1).get("refundable").asBoolean()).isTrue();
+    refund(failed, f1);
+    assertThat(state(c).balance()).isEqualByComparingTo("900.00");
+  }
+
+  @Test
+  @DisplayName("TG-1 没上线：超时没拿到付款编号的单按单号查不了 → 不判、算没覆盖（任务书 -6 Q6 默认 A）")
+  void 没付款编号TG1前不判() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    TOPUP.loseWithdrawReply = true;
+    WithdrawalPayoutOps.View w = withdrawals.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal("100.00"), "b65-" + System.nanoTime());
+    long aid = withdrawals.approvalId(w.id());
+    post("/api/admin/approvals/" + aid + "/claim", f1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", f1).andExpect(status().isOk());
+    assertThat(statusOf(w)).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
+    assertThat(withdrawals.get(w.id()).payoutNo()).isNull();
+    FakeTopUp.Withdrawal tw = TOPUP.byMerchantRef(w.txNo()).orElseThrow();
+    TOPUP.moveWithdrawal(tw.no, "completed", "aa" + System.nanoTime(), null);
+
+    ReconOps.Batch b = recon.runTopUpPayouts(today());
+    assertThat(b.covered()).as("查不了的不算覆盖").isLessThan(b.coverageTotal());
+    assertThat(diffs(w.txNo())).as("TG-1 前不判").isZero();
+
+  }
+}
