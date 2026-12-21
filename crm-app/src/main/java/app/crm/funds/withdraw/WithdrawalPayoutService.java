@@ -869,11 +869,17 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
   }
 
-  /** KH-06（看银行和钱包地址，31 §2）：没有的员工看到的地址按 LB-11 只留前 6 后 4（短得不够打码的整段不给） */
+  /** KH-06（看银行和钱包地址，31 §2）：详情有 KH-06 才给完整地址，没有按 LB-11 只留前 6 后 4 */
   static final String ADDRESS_PERM = "KH-06";
 
   static String addressFor(AdminContext ctx, String address) {
     if (address == null || ctx.has(ADDRESS_PERM)) return address;
+    return listAddress(address);
+  }
+
+  /** 35 LB-11：列表里钱包地址一律只显示前 6 后 4（不论权限点）；短得不够打码的整段不给 */
+  static String listAddress(String address) {
+    if (address == null) return null;
     return address.length() > 10 ? address.substring(0, 6) + "…" + address.substring(address.length() - 4) : "…";
   }
 
@@ -1068,7 +1074,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           m.put("status", rs.getString("status"));
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("chain", rs.getString("to_chain"));
-          m.put("address", addressFor(ctx, rs.getString("to_address")));
+          m.put("address", listAddress(rs.getString("to_address"))); // LB-11：列表一律前 6 后 4，不论有没有 KH-06
           m.put("payoutNo", rs.getString("payout_no"));
           m.put("payoutState", rs.getString("payout_state"));
           m.put("txHash", rs.getString("paid_raw"));

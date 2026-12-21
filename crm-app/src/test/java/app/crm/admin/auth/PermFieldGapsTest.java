@@ -185,8 +185,8 @@ class PermFieldGapsTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("KH-06 + 数据范围：销售（有 KH-17、没有 KH-06）看名下客户出金，列表和详情地址都只留前 6 后 4、详情不回审批 payload；"
-      + "列表看得到的单详情也看得到（以前详情 404），别的销售的单两边都看不到；财务（有 KH-06）看到完整地址")
+  @DisplayName("KH-06 + LB-11 + 数据范围：销售（有 KH-17、没有 KH-06）看名下客户出金，列表和详情地址都只留前 6 后 4、详情不回审批 payload；"
+      + "列表看得到的单详情也看得到（以前详情 404），别的销售的单两边都看不到；财务（有 KH-06）详情看到完整地址，列表照样前 6 后 4")
   void 出金地址只给KH06() throws Exception {
     Who sl = who("sl", "销售S");
     Who other = who("sl", "销售T");
@@ -234,7 +234,7 @@ class PermFieldGapsTest extends ApprovalTestSupport {
       after = page.path("next").isNull() || page.path("next").isMissingNode() ? null : page.get("next").asString();
     } while (seen == null && after != null);
     assertThat(seen).as("财务列表里有本单").isNotNull();
-    assertThat(seen.get("address").asString()).isEqualTo(TRON_ADDRESS);
+    assertThat(seen.get("address").asString()).as("LB-11：列表一律前 6 后 4，有 KH-06 也一样").isEqualTo(masked);
   }
 
   @Test
