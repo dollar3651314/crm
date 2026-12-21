@@ -117,16 +117,35 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
   final List<Long> logins = new ArrayList<>();
   final List<Long> ibCustomers = new ArrayList<>();
   final List<Long> fundTx = new ArrayList<>();
+  final List<String> ibApps = new ArrayList<>();
+
+  /**
+   * 一个哨兵：名字（allow 按它细到"哪一个哨兵"）、同义写法（时刻有"T"和空格两种）、partial = 按"和原文连续相同超过 10 个字符"判
+   * （地址只遮最后两位也算漏；合规的前 6 后 4 打码不算；#122 第 3 轮 🟡1）
+   */
+  record Sentinel(String name, List<String> alts, boolean partial) {
+    static final int RUN = 11;
+
+    /** 在正文里找到的那段原文，没有返回 null */
+    String foundIn(String body) {
+      for (String a : alts) {
+        if (body.contains(a)) return a;
+        if (partial) for (int i = 0; i + RUN <= a.length(); i++) if (body.contains(a.substring(i, i + RUN))) return a.substring(i, i + RUN) + "…";
+      }
+      return null;
+    }
+  }
 
   /** 造好的数据 */
   record Data(long cid, String no, long login, long login2, long top, String group, long withdrawal, long kycApp, long kycDoc, long kycApproval, long sales, long ibNode,
-      long transfer, String ibNo, long roleId, String reviewer, List<String> decidedAt) {
+      long transfer, String ibNo, long roleId, String ibApp, String reviewer, List<String> decidedAt) {
     /** 权限点 → 哨兵；每个哨兵是一组同义写法（时刻有"T"和空格两种），出现任何一种都算 */
-    Map<String, List<List<String>>> sentinels() {
-      Map<String, List<List<String>>> m = new LinkedHashMap<>();
-      m.put("KH-15", List.of(List.of(String.valueOf(login)), List.of(String.valueOf(login2)), List.of(group)));
-      m.put("KH-06", List.of(List.of(TRON_ADDRESS)));
-      m.put("KH-05", List.of(List.of(reviewer), decidedAt));
+    Map<String, List<Sentinel>> sentinels() {
+      Map<String, List<Sentinel>> m = new LinkedHashMap<>();
+      m.put("KH-15", List.of(new Sentinel("登录号", List.of(String.valueOf(login)), false), new Sentinel("登录号2", List.of(String.valueOf(login2)), false),
+          new Sentinel("组名", List.of(group), false)));
+      m.put("KH-06", List.of(new Sentinel("完整地址", List.of(TRON_ADDRESS), true)));
+      m.put("KH-05", List.of(new Sentinel("审核人", List.of(reviewer), false), new Sentinel("审核时刻", decidedAt, false)));
       return m;
     }
   }
@@ -144,6 +163,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
       jdbc.update("DELETE FROM mt_account WHERE login = ?", l);
     }
     for (Long t : fundTx) jdbc.update("DELETE FROM fund_tx WHERE id = ?", t);
+    for (String a : ibApps) jdbc.update("DELETE FROM ib_application WHERE order_no = ?", a);
     for (Long c : ibCustomers) {
       jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE parent_ib_id = ?", c);
       jdbc.update("DELETE FROM ib_node WHERE customer_id = ?", c);
@@ -206,7 +226,14 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     LocalDateTime decided = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).withNano(0);
     List<String> decidedAt = List.of(decided.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), decided.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
     long roleId = jdbc.queryForObject("SELECT id FROM role WHERE code = 'sl'", Long.class);
-    return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, reviewer, decidedAt);
+    // 升级为 IB 申请单（#122 第 3 轮 🟡3 纳入扫描）：申请"无上级客户"升级，主管 slm 是发起人（没有 KH-15，发起人看得到详情）。
+    // 直接插一行（和 IbApplyRepo 的插入同列；走 POST /ib/apply 要先给上级应用方案、审批通过，IbApplyTeamScopeTest 那样，这里只要一张单子给详情扫）
+    String appNo = "APR-261209-" + (100_000 + System.nanoTime() % 899_999);
+    jdbc.update("INSERT INTO ib_application (order_no, request_id, status, customer_id, source, initiator_staff_id, parent_ib_id, plan_id, draft_json, rev, reason,"
+        + " created_at, updated_at) VALUES (?, NULL, 'PENDING', ?, 'ADMIN', ?, NULL, 0, '{\"rows\": [], \"members\": []}', 1, '敏感字段行为扫描', ?, ?)",
+        appNo, top, slm.id(), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    ibApps.add(appNo);
+    return new Data(cid, no, login, login2, top, group, w, app, doc, approval, sl.id(), ibNode, transfer, noOf(ibc), roleId, appNo, reviewer, decidedAt);
   }
 
   long newCustomer(Who sales) {
@@ -239,7 +266,8 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
         Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
         Map.entry("staff/{id}", String.valueOf(d.sales())), Map.entry("kyc/{applicationId}", String.valueOf(d.kycApp())),
         Map.entry("doc/{docId}", String.valueOf(d.kycDoc())), Map.entry("accounts/{login}", String.valueOf(d.login())), Map.entry("ib/{customerNo}", d.ibNo()),
-        Map.entry("roles/{id}", String.valueOf(d.roleId())), Map.entry("mail-templates/{key}", "STAFF_INVITE"));
+        Map.entry("roles/{id}", String.valueOf(d.roleId())), Map.entry("mail-templates/{key}", "STAFF_INVITE"),
+        Map.entry("applications/{no}", d.ibApp()));
     String[] seg = route.split("/");
     StringBuilder out = new StringBuilder();
     for (int i = 1; i < seg.length; i++) {
@@ -287,13 +315,15 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
   }
 
   /** 扫出来的问题（纯函数，反例在 {@link #扫描自测}）：正文里出现该权限点的哨兵原文、又没登记 allow */
-  static List<String> leaks(String role, String perm, String route, String body, List<List<String>> sentinels, JsonNode allow) {
+  static List<String> leaks(String role, String perm, String route, String body, List<Sentinel> sentinels, JsonNode allow) {
     List<String> out = new ArrayList<>();
-    for (String s : sentinels.stream().flatMap(List::stream).toList()) {
-      if (!body.contains(s)) continue;
-      String key = role + " " + perm + " GET " + route;
+    for (Sentinel s : sentinels) {
+      String hit = s.foundIn(body);
+      if (hit == null) continue;
+      // allow 细到"角色 权限点 接口 哪一个哨兵"（#122 第 3 轮 🔴1：按接口整类放行会把同一权限点的别的哨兵一起放掉）
+      String key = role + " " + perm + " GET " + route + " " + s.name();
       if (allow != null && allow.hasNonNull(key)) continue;
-      out.add(key + "：返回里有「" + s + "」——缺 " + perm + " 不该看到；按权限点收起，或者在 sensitive-exit-scan.json 的 allow 里写明这个角色本就有权看的理由");
+      out.add(key + "：返回里有「" + hit + "」——缺 " + perm + " 不该看到；按权限点收起，或者在 sensitive-exit-scan.json 的 allow 里写明这个角色本就有权看这一项的理由");
     }
     return out;
   }
@@ -343,8 +373,8 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
       all.append(res.getContentAsString()).append('\n');
     }
     for (var e : d.sentinels().entrySet()) {
-      for (List<String> s : e.getValue()) {
-        if (s.stream().noneMatch(all.toString()::contains)) problems.add("超管把全部接口调一遍也没看到哨兵「" + s + "」（" + e.getKey() + "）——数据没造对，扫描是空的");
+      for (Sentinel s : e.getValue()) {
+        if (s.alts().stream().noneMatch(all.toString()::contains)) problems.add("超管把全部接口调一遍也没看到哨兵「" + s.name() + " " + s.alts() + "」（" + e.getKey() + "）——数据没造对，扫描是空的");
       }
     }
 
@@ -371,16 +401,31 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("#122 R2 行为扫描自测：原文出现就报、登记了 allow 不报、打码（前 6 后 4）不报、别的权限点的哨兵不串")
+  @DisplayName("#122 R2 行为扫描自测：原文出现就报、登记了 allow 不报（只放登记的那一个哨兵）、打码（前 6 后 4）不报、部分打码（和原文连续相同超过 10 位）照报")
   void 扫描自测() throws Exception {
-    JsonNode allow = JSON.readTree("{\"op KH-06 GET /api/admin/x\": \"这个角色本就有权看完整地址\"}");
+    JsonNode allow = JSON.readTree("{\"op KH-06 GET /api/admin/x 完整地址\": \"这个角色本就有权看完整地址\", \"op KH-05 GET /api/admin/c 审核时刻\": \"概况里的认证时刻待产品定\"}");
+    List<Sentinel> addr = List.of(new Sentinel("完整地址", List.of(TRON_ADDRESS), true));
+    List<Sentinel> k15 = List.of(new Sentinel("登录号", List.of("960123456"), false), new Sentinel("组名", List.of("sesg1"), false));
+    List<Sentinel> k05 = List.of(new Sentinel("审核人", List.of("SesRv123456"), false), new Sentinel("审核时刻", List.of("2026-12-09T08:07:13"), false));
     String masked = TRON_ADDRESS.substring(0, 6) + "…" + TRON_ADDRESS.substring(TRON_ADDRESS.length() - 4);
-    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + TRON_ADDRESS + "\"}", List.of(List.of(TRON_ADDRESS)), allow)).singleElement().asString()
+    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + TRON_ADDRESS + "\"}", addr, allow)).singleElement().asString()
         .contains("sl KH-06 GET /api/admin/y");
-    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"raw\":\"{\\\"to\\\":\\\"" + TRON_ADDRESS + "\\\"}\"}", List.of(List.of(TRON_ADDRESS)), allow)).hasSize(1);
-    assertThat(leaks("op", "KH-06", "/api/admin/x", TRON_ADDRESS, List.of(List.of(TRON_ADDRESS)), allow)).isEmpty();
-    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + masked + "\"}", List.of(List.of(TRON_ADDRESS)), allow)).isEmpty();
-    assertThat(leaks("slm", "KH-15", "/api/admin/y", "{\"mt5Login\":960123456}", List.of(List.of("960123456"), List.of("sesg1")), allow)).hasSize(1);
-    assertThat(leaks("slm", "KH-15", "/api/admin/y", "{\"g\":[\"sesg1\"]}", List.of(List.of("960123456"), List.of("sesg1")), allow)).hasSize(1);
+    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"raw\":\"{\\\"to\\\":\\\"" + TRON_ADDRESS + "\\\"}\"}", addr, allow)).hasSize(1);
+    assertThat(leaks("op", "KH-06", "/api/admin/x", TRON_ADDRESS, addr, allow)).isEmpty();
+    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + masked + "\"}", addr, allow)).isEmpty();
+    assertThat(leaks("slm", "KH-15", "/api/admin/y", "{\"mt5Login\":960123456}", k15, allow)).hasSize(1);
+    assertThat(leaks("slm", "KH-15", "/api/admin/y", "{\"g\":[\"sesg1\"]}", k15, allow)).hasSize(1);
+    // 🔴1：allow 只放审核时刻，同一接口出现审核人照样报
+    assertThat(leaks("op", "KH-05", "/api/admin/c", "{\"kycVerifiedAt\":\"2026-12-09T08:07:13\"}", k05, allow)).isEmpty();
+    assertThat(leaks("op", "KH-05", "/api/admin/c", "{\"kycVerifiedAt\":\"2026-12-09T08:07:13\",\"rv\":\"SesRv123456\"}", k05, allow)).singleElement().asString()
+        .contains("op KH-05 GET /api/admin/c 审核人");
+    assertThat(leaks("op", "KH-06", "/api/admin/x", "{\"loginHint\":960123456}", addr, allow)).isEmpty();
+    // 🟡1：只遮最后两位、只遮中间一个字符的前后段（各 > 10 位）都算漏；前 6 后 4 合规打码不算
+    String last2 = TRON_ADDRESS.substring(0, TRON_ADDRESS.length() - 2) + "**";
+    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + last2 + "\"}", addr, allow)).hasSize(1);
+    String mid = TRON_ADDRESS.substring(0, 12) + "*" + TRON_ADDRESS.substring(13);
+    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + mid + "\"}", addr, allow)).hasSize(1);
+    String first10 = TRON_ADDRESS.substring(0, 10) + "…" + TRON_ADDRESS.substring(TRON_ADDRESS.length() - 10);
+    assertThat(leaks("sl", "KH-06", "/api/admin/y", "{\"address\":\"" + first10 + "\"}", addr, allow)).as("前 10 后 10 各不超过 10 位，不算").isEmpty();
   }
 }

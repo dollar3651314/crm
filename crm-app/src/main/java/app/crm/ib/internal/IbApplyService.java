@@ -311,7 +311,8 @@ public class IbApplyService {
     out.put("parentChanged", !java.util.Objects.equals(parent, defaultNode));
     Map<String, BigDecimal> caps = new LinkedHashMap<>();
     for (NewIbQuota.Row r : d.rows()) caps.put(r.cell().key(), r.cap());
-    out.put("uncoveredGroups", uncovered(acc, caps));
+    // 没覆盖的用户组名也归 KH-15（组名能看出账号挂在哪个组；#122 🟡2 主会话定的默认：审批人都有 KH-15，待 Amos 确认）
+    if (ctx.has(ACCOUNTS_PERM)) out.put("uncoveredGroups", uncovered(acc, caps));
     return out;
   }
 
@@ -461,7 +462,8 @@ public class IbApplyService {
     out.put("rows", rows);
     List<Map<String, Object>> acc = accounts(a.customerId(), defaultNode);
     if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", acc);
-    out.put("uncoveredGroups", uncovered(acc, caps));
+    // 没覆盖的用户组名也归 KH-15（组名能看出账号挂在哪个组；#122 🟡2 主会话定的默认：审批人都有 KH-15，待 Amos 确认）
+    if (ctx.has(ACCOUNTS_PERM)) out.put("uncoveredGroups", uncovered(acc, caps));
     out.put("ib", a.ibId() == null ? null : ibView(a.ibId()));
     out.put("effectiveServer", a.effectiveServer() == null ? null : a.effectiveServer().toString().replace('T', ' '));
     // "通过"灰不灰：页面提示用，真正以审批事务里的判断为准（IbApplyHandler）
