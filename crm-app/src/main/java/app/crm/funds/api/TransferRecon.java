@@ -12,22 +12,25 @@ import java.util.List;
  * <ul>
  *   <li>查不到 → 解冻（有欠款先还欠款）、记解冻时刻、客户站内信 E-44"x 已退回可用"；</li>
  *   <li>查到金额对得上的成交 → 改判完成：结算冻结（钱直接扣，不出调账单，AC-06-59）、{@code FAILED → DONE}；</li>
- *   <li>查询出错、或查到但金额对不上 → 不动，继续冻结，算进 {@link Day#kept}（调用方发高级提醒），下一天再判。</li>
+ *   <li>查询出错（含网关回包缺成交列表、翻页翻不完、查询时间段超过 31 天）、或查到但金额对不上、或这张单处理时抛错（只这张，其他单照常、批次不失败）→ 不动，继续冻结，算进 {@link Day#kept}（调用方发高级提醒），下一天再判。</li>
  * </ul>
  * 每张单一个事务：<b>第一句锁这张资金单</b>（"资金单"层，和财务标完成 / 标失败、差异页改判同一把锁）→ 锁后重读状态和解冻时刻 → 钱包 → 单子 → 通知；
  * 两边同时只一个生效（另一个锁后看到已解冻 / 已完成就跳过）。
  */
 public interface TransferRecon {
-  /** 判过的一张：结果 UNFROZEN 已解冻 / DONE 改判完成 / KEPT 继续冻结（查询出错或金额对不上） */
+  /** 判过的一张：结果 UNFROZEN 已解冻 / DONE 改判完成 / KEPT 继续冻结（查询出错、金额对不上或这张处理出错） */
   record Judged(String txNo, long customerId, String outcome, String why) {}
 
   /**
    * @param candidates 应判的单数
    * @param unfrozen 解冻了几张
    * @param done 改判完成几张
-   * @param kept 继续冻结几张（查询出错、金额对不上；调用方发高级提醒）
+   * @param kept 继续冻结几张（查询出错、金额对不上、处理出错；调用方发高级提醒）
    */
   record Day(int candidates, int unfrozen, int done, int kept, List<Judged> judged) {}
 
   Day reconcile(LocalDate serverDay);
+
+  /** 截至 D 日结束还在等判的单数（标失败、还冻着）；闸没过时提醒用 */
+  int waiting(LocalDate serverDay);
 }

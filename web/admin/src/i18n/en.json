@@ -817,6 +817,7 @@
     "toAlertNew": "The newly added alert address",
     "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
     "toAlertList": "Alert addresses in the MT5 alerts category",
+    "toCustomerNotice": "The customer (site notice only, no email)",
     "version": "Version {{n}}",
     "changed": "Edited",
     "edit": "Edit",

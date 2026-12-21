@@ -85,16 +85,44 @@ class Mt5ReconService implements ReconOps {
   @Override
   public Batch runMt5(LocalDate day) {
     app.crm.funds.api.TransferRecon.Day[] t = {null};
-    Batch b = runBatch(day, PARTY, () -> {
-      gate(day);
-      // B6-6：闸过了（条件 ①）才判标失败的钱包 → MT5 单；放在逐笔比之前——当天查到改判完成的单，下面比的时候就是完成单，不出假的"crm 没完成"
-      t[0] = transfers.reconcile(day);
-      Run run = compare(day);
-      run.total = run.covered;
-      return run;
-    });
+    String[] gateFailed = {null};
+    Batch b;
+    try {
+      b = runBatch(day, PARTY, () -> {
+        try {
+          gate(day);
+        } catch (IllegalStateException e) {
+          gateFailed[0] = e.getMessage();
+          throw e;
+        }
+        // B6-6：闸过了（条件 ①）才判标失败的钱包 → MT5 单；放在逐笔比之前——当天查到改判完成的单，下面比的时候就是完成单，不出假的"crm 没完成"
+        t[0] = transfers.reconcile(day);
+        Run run = compare(day);
+        run.total = run.covered;
+        return run;
+      });
+    } catch (RuntimeException e) {
+      if (gateFailed[0] != null) gateAlert(day, gateFailed[0]);
+      throw e;
+    }
     if (t[0] != null && t[0].kept() > 0) transferAlert(day, t[0]);
     return b;
+  }
+
+  /** B6-6 条件 ① 没满足（闸没过）：还有标失败的划转单在等判 → 高级提醒"这些单继续冻结"（收件人同 {@link #transferAlert}）；没有在等的不发 */
+  private void gateAlert(LocalDate day, String why) {
+    try {
+      int n = transfers.waiting(day);
+      if (n == 0) return;
+      List<String> to = new ArrayList<>(recipients.emailsOf(AlertCategory.MT5));
+      to.addAll(mailer.securityAlertEmails());
+      tx.executeWithoutResult(s -> mailer.alertList(TemplateKey.NIGHTLY_ALERT, to, MailVars.of()
+          .put("what", "MT5 对账的闸没过，标失败的划转单 " + n + " 张继续冻结", "MT5 reconciliation gate not passed; " + n + " failed transfer(s) stay frozen")
+          .put("detail", "闸没过，标失败的划转单 " + n + " 张继续冻结，下一天再判：" + why, "Gate not passed; " + n + " failed transfer(s) stay frozen until the next run: " + why)
+          .put("day", day.toString()).put("step", "3")));
+    } catch (RuntimeException e) {
+      log.error("划转对账（闸没过）提醒没发出去：{} {}", day, e.toString(), e);
+    }
   }
 
   /** B6-6：标失败的划转单这次没判成（查 MT5 出错、金额对不上）→ 继续冻结、高级提醒（"MT5 异常"类 + 安全提醒邮箱，同夜间链提醒），下一天再判 */

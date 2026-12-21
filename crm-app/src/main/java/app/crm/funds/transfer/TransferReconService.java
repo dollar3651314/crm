@@ -12,6 +12,9 @@ import app.crm.funds.api.FundTxStatus;
 import app.crm.funds.api.TransferRecon;
 import app.crm.funds.api.WalletOps;
 import app.crm.mtsync.api.MtGatewayClient;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.Templates;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
@@ -36,6 +39,8 @@ class TransferReconService implements TransferRecon {
   private static final Logger log = LoggerFactory.getLogger(TransferReconService.class);
   /** 实时查 MT5 的时间段从建单前 1 小时起（任务书 -4 B6-6 条件 ②） */
   static final long LOOKBACK_SECONDS = 3600;
+  /** 实时查的时间段最长 31 天（复审 🟡3 升级必修）：再长网关翻页也翻不完，超出不查、算查询出错、继续冻结 + 提醒 */
+  static final long MAX_WINDOW_SECONDS = 31L * 24 * 3600;
   static final String UNFROZEN = "UNFROZEN";
   static final String DONE = "DONE";
   static final String KEPT = "KEPT";
@@ -48,18 +53,20 @@ class TransferReconService implements TransferRecon {
   private final WalletOps wallets;
   private final MtGatewayClient gateway;
   private final Customers customers;
+  private final Templates templates;
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
 
   TransferReconService(JdbcTemplate jdbc, TransferService transfers, FundTxService funds, WalletOps wallets, MtGatewayClient gateway, Customers customers,
-      Audit audit, Clock clock, PlatformTransactionManager txm) {
+      Templates templates, Audit audit, Clock clock, PlatformTransactionManager txm) {
     this.jdbc = jdbc;
     this.transfers = transfers;
     this.funds = funds;
     this.wallets = wallets;
     this.gateway = gateway;
     this.customers = customers;
+    this.templates = templates;
     this.audit = audit;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -75,7 +82,14 @@ class TransferReconService implements TransferRecon {
     int kept = 0;
     List<Judged> judged = new ArrayList<>();
     for (long id : ids) {
-      Judged j = judge(id);
+      Judged j;
+      try {
+        j = judge(id);
+      } catch (RuntimeException e) {
+        // 复审 🟡2 升级必修：一张单出错不能拖垮整批（否则之后每晚都卡在这张）——这张记错误、继续冻结、算进提醒，其他单照常判
+        log.error("划转对账：资金单 {} 处理出错，继续冻结，下一天再判：{}", id, e.toString(), e);
+        j = failed(id, e);
+      }
       if (j == null) continue;
       judged.add(j);
       switch (j.outcome()) {
@@ -88,14 +102,43 @@ class TransferReconService implements TransferRecon {
     return new Day(ids.size(), unfrozen, done, kept, judged);
   }
 
+  @Override
+  public int waiting(LocalDate day) {
+    LocalDateTime dayEnd = LocalDateTime.ofInstant(ServerTime.dayEndUtc(day), ZoneOffset.UTC);
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type = 'WALLET_TO_MT5' AND status = 'FAILED' AND unfrozen_at_utc IS NULL"
+        + " AND created_at < ?", Integer.class, Timestamp.valueOf(dayEnd));
+    return n == null ? 0 : n;
+  }
+
+  /** 处理出错的那张：尽量带上单号和客户（再读也出错就用 #id），结果算 KEPT */
+  private Judged failed(long id, RuntimeException e) {
+    String txNo = "#" + id;
+    long customer = 0;
+    try {
+      FundTx f = funds.byId(id);
+      if (f != null) {
+        txNo = f.txNo();
+        customer = f.customerId();
+      }
+    } catch (RuntimeException again) {
+      log.warn("划转对账：资金单 {} 再读也出错：{}", id, again.toString());
+    }
+    return new Judged(txNo, customer, KEPT, "处理出错：" + e.getMessage());
+  }
+
   /** 一张单：事务外查 MT5，事务里先锁单、锁后重读再动；别人已处理过（锁后看到不是还冻着的失败单）返回 null */
   private Judged judge(long id) {
     FundTx f = funds.byId(id);
     if (f == null || f.status() != FundTxStatus.FAILED) return null;
     List<Map<String, Object>> deals;
+    java.time.Instant from = f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(LOOKBACK_SECONDS);
+    java.time.Instant to = clock.instant();
+    if (java.time.Duration.between(from, to).getSeconds() > MAX_WINDOW_SECONDS) {
+      log.warn("划转对账：{} 的查询时间段 {} ~ {} 超过 31 天上限，不查、继续冻结，要人工核", f.txNo(), from, to);
+      return new Judged(f.txNo(), f.customerId(), KEPT, "查询时间段超过 31 天上限（建单 " + f.createdAt() + "），要人工到 MT5 核");
+    }
     try {
-      deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(LOOKBACK_SECONDS),
-          clock.instant());
+      deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, to);
     } catch (RuntimeException e) {
       log.warn("划转对账：{} 查 MT5 出错，继续冻结，下一天再判：{}", f.txNo(), e.toString());
       return new Judged(f.txNo(), f.customerId(), KEPT, "查 MT5 出错：" + e.getMessage());
@@ -128,9 +171,10 @@ class TransferReconService implements TransferRecon {
         after.put("unfrozen", money(locked.amount()));
         audit.write(new Audit.Entry(system, AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "划转标失败日对账后解冻", before, after,
             Map.of("txNo", locked.txNo()), null, null, false));
-        customers.addNotice(locked.customerId(), E44, "划转金额已退回可用", "Transfer amount returned",
-            "划转到交易账号 " + locked.login() + " 的 " + money(locked.amount()) + " 经对账确认没有到账，已退回钱包可用余额。",
-            money(locked.amount()) + " for trading account " + locked.login() + " was not received by MT5 (confirmed by reconciliation) and is available in your wallet again.");
+        // E-44 只发站内信（说明书 32-2），文字在模板表（V49 种子，后台可改）
+        Templates.Notice n = templates.renderNotice(TemplateKey.CUST_TRANSFER_RETURNED,
+            MailVars.of().put("amount", money(locked.amount())).put("login", String.valueOf(locked.login())));
+        customers.addNotice(locked.customerId(), E44, n.titleZh(), n.titleEn(), n.bodyZh(), n.bodyEn());
         return new Judged(locked.txNo(), locked.customerId(), UNFROZEN, "MT5 查不到");
       }
       wallets.settleFrozen(locked.customerId(), "MAIN", locked.amount(), locked.id());

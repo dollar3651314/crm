@@ -51,6 +51,10 @@ public enum TemplateKey {
       List.of("amount", "reason"), List.of()),
   // 第 5 批 B5-6：IB 申请通过（说明书 32 的 E-22：客户邮件 + 站内信"你已成为 IB"；V42 种子）
   CUST_IB_APPROVED("CUST_IB_APPROVED", Audience.CUSTOMER, "客户：你已成为 IB", "Customer: you are now an IB", List.of("promoCode"), List.of()),
+  // 第 6 批 B6-6：标失败的钱包 → MT5 单日对账后解冻（说明书 32 的 E-44：只发客户站内信"x 已退回可用"，不发邮件；收件人 CUSTOMER_NOTICE）。
+  // 主题 = 站内信标题、正文 = 站内信正文，由 {@link Templates#renderNotice} 渲染；后台可改；站内信不加邮件的固定结尾。V49 种子
+  CUST_TRANSFER_RETURNED("CUST_TRANSFER_RETURNED", Audience.CUSTOMER, "客户站内信：划转金额已退回可用", "Customer notice: transfer amount returned",
+      List.of("amount", "login"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -101,6 +105,7 @@ public enum TemplateKey {
    *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
    *   <li>{@code ALERT_LIST}：提醒邮箱里某一类现在的收件人（时钟告警发"MT5 异常"那一类，{@link TemplateMailer#alertList}）；</li>
    *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
+   *   <li>{@code CUSTOMER_NOTICE}：客户本人的站内信，不发邮件（B6-6 的 E-44，{@link Templates#renderNotice}）；</li>
    *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
    * </ul>
    */
@@ -109,6 +114,7 @@ public enum TemplateKey {
       case ALERT_TEST -> "ALERT_NEW";
       case ALERT_CHANGED -> "SECURITY_AND_ALERT";
       case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF -> "ALERT_LIST";
+      case CUST_TRANSFER_RETURNED -> "CUSTOMER_NOTICE";
       default -> audience.name();
     };
   }

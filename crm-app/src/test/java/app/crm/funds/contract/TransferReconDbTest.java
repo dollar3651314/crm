@@ -310,7 +310,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
   }
 
   @Test
-  @DisplayName("条件 ①：D 日整天补拉没完成（中途失败：最后一页是满的 / 没有完成标记）→ 对账失败、不解冻、不查 MT5，单子还冻着")
+  @DisplayName("条件 ①：D 日整天补拉没完成（中途失败：最后一页是满的 / 没有完成标记）→ 对账失败、不解冻、不查 MT5，单子还冻着、发高级提醒")
   void refillNotDoneKeepsFrozen() {
     long c = customer("100.00");
     long login = account(c, "0.00", "0.00");
@@ -323,6 +323,9 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThatThrownBy(() -> recon.runMt5(day)).as("最后一页是满的").hasMessageContaining("没拉完");
 
     assertThat(batch()).isEqualTo("FAILED");
+    assertThat(alerts()).as("闸没过、有单在等判：每次都发高级提醒（继续冻结）").isEqualTo(2);
+    assertThat(jdbc.queryForList("SELECT body FROM mail_outbox WHERE to_addr = ? AND kind = 'NIGHTLY_ALERT'", String.class, recipient))
+        .allSatisfy(body -> assertThat(body).contains("继续冻结").contains("闸没过"));
     assertThat(flaky.finds.get()).as("闸没过不查 MT5").isEqualTo(finds);
     assertWallet(c, "100.00", "30.00", "70.00", "0.00");
     assertThat(unfrozenAt(f.id())).isNull();
@@ -433,6 +436,101 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(ledgerOf(f.id(), "UNFREEZE")).as("只解冻一次").isEqualTo(1);
     assertThat(ledgerOf(f.id(), "SETTLE")).as("不结算冻结").isZero();
     assertLedgerChain(c);
+  }
+
+  @Test
+  @DisplayName("并发（复审 🔴1）：本轮查 MT5 没查到、排队等锁时另一轮已改判完成（闸门连接锁住资金单、在锁里把它改成已完成后放行，扮演另一轮）→ 本轮锁后重读看到已完成，"
+      + "不解冻（解冻会吃掉客户别的冻结）、不发 E-44")
+  void otherRoundDoneFirstNoUnfreeze() throws Exception {
+    long c = customer("100.00");
+    long login = account(c, "0.00", "0.00");
+    FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
+    nextNight();
+    ExecutorService pool = Executors.newFixedThreadPool(1);
+    try (Connection gate = migrate()) {
+      gate.setAutoCommit(false);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT id FROM fund_tx WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, f.id());
+        ps.executeQuery().close();
+      }
+      Future<TransferRecon.Day> b = pool.submit(() -> transferRecon.reconcile(day));
+      awaitQueued(1, b);
+      assertThat(b.isDone()).as("本轮在等资金单的锁").isFalse();
+      try (PreparedStatement ps = gate.prepareStatement("UPDATE fund_tx SET status = 'DONE', mt5_deal = 'other-round' WHERE id = ?")) {
+        ps.setLong(1, f.id());
+        assertThat(ps.executeUpdate()).isEqualTo(1);
+      }
+      gate.commit();
+      assertThat(b.get(30, TimeUnit.SECONDS).judged()).extracting(TransferRecon.Judged::txNo).doesNotContain(f.txNo());
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(funds.byId(f.id()).status()).isEqualTo(FundTxStatus.DONE);
+    assertThat(unfrozenAt(f.id())).as("不解冻").isNull();
+    assertThat(ledgerOf(f.id(), "UNFREEZE")).as("不解冻").isZero();
+    assertWallet(c, "100.00", "30.00", "70.00", "0.00");
+    assertThat(notices(c, "E-44")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("复审 🟡2 升级必修：一张单处理出错（钱包冻结对不上、解冻抛错）只这张继续冻结、记进提醒；后面的单照常解冻，批次照常完成；之后每晚不卡")
+  void oneBadOrderDoesNotStopOthers() {
+    long bad = customer("100.00");
+    long badLogin = account(bad, "0.00", "0.00");
+    FundTx fb = markedFailed(bad, badLogin, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
+    long good = customer("100.00");
+    long goodLogin = account(good, "0.00", "0.00");
+    FundTx fg = markedFailed(good, goodLogin, "20.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
+    assertThat(fb.id()).as("出错的单排在前面").isLessThan(fg.id());
+    jdbc.update("UPDATE wallet SET frozen = 0 WHERE customer_id = ? AND kind = 'MAIN'", bad);
+    refill(true);
+    nextNight();
+
+    ReconOps.Batch b = recon.runMt5(day);
+
+    assertThat(batch()).as("批次不失败").isEqualTo("DONE");
+    assertThat(b.diffs()).isZero();
+    assertThat(unfrozenAt(fb.id())).as("出错的单继续冻结").isNull();
+    assertThat(ledgerOf(fb.id(), "UNFREEZE")).isZero();
+    assertThat(unfrozenAt(fg.id())).as("后面的单照常解冻").isNotNull();
+    assertWallet(good, "100.00", "0.00", "100.00", "0.00");
+    assertThat(alerts()).as("提醒").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = ? AND kind = 'NIGHTLY_ALERT'", String.class, recipient))
+        .contains(fb.txNo()).contains("处理出错").doesNotContain(fg.txNo());
+
+    // 修好数据后下一天再判 → 解冻
+    jdbc.update("UPDATE wallet SET frozen = 30 WHERE customer_id = ? AND kind = 'MAIN'", bad);
+    clock.advance(Duration.ofDays(1));
+    assertThat(transferRecon.reconcile(day.plusDays(1)).judged()).filteredOn(j -> j.txNo().equals(fb.txNo()))
+        .extracting(TransferRecon.Judged::outcome).containsExactly("UNFROZEN");
+  }
+
+  @Test
+  @DisplayName("复审 🟡3 升级必修：查询时间段超过 31 天上限（建单太早）→ 不查 MT5、算查询出错，继续冻结 + 提醒")
+  void windowTooLongKeepsFrozen() {
+    long c = customer("100.00");
+    long login = account(c, "0.00", "0.00");
+    FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
+    jdbc.update("UPDATE fund_tx SET created_at = ? WHERE id = ?", LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).minusDays(40), f.id());
+    refill(true);
+    nextNight();
+    int finds = flaky.finds.get();
+
+    recon.runMt5(day);
+
+    assertThat(batch()).isEqualTo("DONE");
+    assertThat(flaky.finds.get()).as("超上限不查").isEqualTo(finds);
+    assertThat(unfrozenAt(f.id())).isNull();
+    assertWallet(c, "100.00", "30.00", "70.00", "0.00");
+    assertThat(notices(c, "E-44")).isEmpty();
+    assertThat(alerts()).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE to_addr = ? AND kind = 'NIGHTLY_ALERT'", String.class, recipient))
+        .contains(f.txNo()).contains("31 天");
+
+    // 建单时间改回 D 日（不给后面别的用例留一张永远超上限的单）→ 再判就照常解冻
+    jdbc.update("UPDATE fund_tx SET created_at = ? WHERE id = ?", f.createdAt(), f.id());
+    assertThat(transferRecon.reconcile(day).judged()).filteredOn(j -> j.txNo().equals(f.txNo()))
+        .extracting(TransferRecon.Judged::outcome).containsExactly("UNFROZEN");
   }
 
   /** 等到"在等行锁的事务 + 已经做完的任务"至少 n 个；20 秒没到位就失败（没排上队就不是真并发） */
