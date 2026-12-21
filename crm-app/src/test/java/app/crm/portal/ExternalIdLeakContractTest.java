@@ -516,6 +516,34 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     err("GET /api/portal/ib/commissions", null, getAs("/api/portal/ib/commissions")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/commissions", ib, getAs("/api/portal/ib/commissions?after=not-a-cursor", sessionIb)).andExpect(status().isBadRequest());
 
+    // ---- 第 5 批 B5-4 提佣：只用请求编号认单，回应里不带 id、提佣单号
+    jdbc.update("INSERT INTO wallet (customer_id, kind, balance, frozen, debt, version, created_at, updated_at) VALUES (?, 'COMMISSION', 20.00, 0.00, 0.00, 0,"
+        + " UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE balance = balance + 20.00", ib);
+    String cwdCount = "SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_WITHDRAW'";
+    String cwdFrozen = "SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'COMMISSION'";
+    long cwdBefore = jdbc.queryForObject(cwdCount, Long.class, ib);
+    java.math.BigDecimal cwdFrozenBefore = jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib);
+    err("POST /api/portal/ib/withdrawals", null, postJson("/api/portal/ib/withdrawals", Map.of("amount", "1.00", "requestId", "leak-anon-cwd")))
+        .andExpect(status().isUnauthorized());
+    assertThat(jdbc.queryForObject(cwdCount, Long.class, ib)).as("提佣 没登录：没建单").isEqualTo(cwdBefore);
+    err("POST /api/portal/ib/withdrawals", ib, postJson("/api/portal/ib/withdrawals", Map.of("amount", "999.00", "requestId", "leak-over-cwd"), sessionIb))
+        .andExpect(status().isConflict());
+    assertThat(jdbc.queryForObject(cwdCount, Long.class, ib)).as("提佣 超过可提：没建单").isEqualTo(cwdBefore);
+    assertThat(jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib)).as("提佣 超过可提：没冻结").isEqualByComparingTo(cwdFrozenBefore);
+    call("POST /api/portal/ib/withdrawals", ib, postJson("/api/portal/ib/withdrawals", Map.of("amount", "5.00", "requestId", "leak-ok-cwd"), sessionIb))
+        .andExpect(status().isOk());
+    call("GET /api/portal/ib/withdrawals", ib, getAs("/api/portal/ib/withdrawals", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/withdrawals", null, getAs("/api/portal/ib/withdrawals")).andExpect(status().isUnauthorized());
+    call("GET /api/portal/ib/withdrawals/{requestId}", ib, getAs("/api/portal/ib/withdrawals/leak-ok-cwd", sessionIb)).andExpect(status().isOk());
+    err("GET /api/portal/ib/withdrawals/{requestId}", ib, getAs("/api/portal/ib/withdrawals/leak-none-cwd", sessionIb)).andExpect(status().isNotFound());
+    java.math.BigDecimal cwdFrozenOk = jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib);
+    err("POST /api/portal/ib/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/ib/withdrawals/leak-none-cwd/cancel", Map.of(), sessionIb))
+        .andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject(cwdFrozen, java.math.BigDecimal.class, ib)).as("提佣 撤回不存在的单：冻结不变").isEqualByComparingTo(cwdFrozenOk);
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE customer_id = ? AND request_id = 'leak-ok-cwd'", String.class, ib))
+        .as("提佣 撤回不存在的单：别的单不动").isEqualTo("PENDING");
+    call("POST /api/portal/ib/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/ib/withdrawals/leak-ok-cwd/cancel", Map.of(), sessionIb))
+        .andExpect(status().isOk());
     // B5-6 邀请下级 IB：邀请链接的码、邀请记录（放一张 a 被这个 IB 邀请、已驳回的单；回应扫一遍）；没登录 401；不是 IB 404
     jdbc.update("INSERT INTO ib_application (order_no, status, customer_id, source, inviter_ib_id, parent_ib_id, plan_id, draft_json, rev, reason, reject_reason,"
         + " created_at, updated_at) VALUES (?, 'REJECTED', ?, 'INVITE', ?, ?, 1, '{\"members\":[],\"rows\":[]}', 1, 'IB 邀请注册', '不符合条件', ?, ?)",

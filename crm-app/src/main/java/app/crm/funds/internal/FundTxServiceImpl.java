@@ -46,6 +46,9 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.DEPOSIT, Map.of(),
       // 第 5 批 B5-3：佣金入账（日结）建单即完成，和入金一样不能迁移；只在日结的事务里经 createInTx 建（建单 + WalletOps.credit 同一事务）
       FundTxType.COMMISSION_IN, Map.of(),
+      // 第 5 批 B5-4：提佣。待审核 → 通过（佣金钱包 settleFrozen + 主钱包 credit 同一事务）/ 驳回 / IB 撤回；挂起在 B5-8
+      FundTxType.COMMISSION_WITHDRAW, Map.of(
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
       FundTxType.WALLET_TO_MT5, transfer(),
       FundTxType.TRANSFER_CHILD, transfer(),
       FundTxType.MT5_TO_WALLET, Map.of(
@@ -144,7 +147,7 @@ public class FundTxServiceImpl implements FundTxService {
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
       case COMMISSION_IN -> FundTxStatus.DONE;
-      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT -> FundTxStatus.PENDING;
+      case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT, COMMISSION_WITHDRAW -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
@@ -296,7 +299,8 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   private static void validate(NewFundTx c, boolean inTx) {
-    if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT || c.type() == FundTxType.COMMISSION_IN))) {
+    if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT || c.type() == FundTxType.COMMISSION_IN
+        || c.type() == FundTxType.COMMISSION_WITHDRAW))) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }
     if (c.customerId() == null) throw new BizException(400, "CUSTOMER_REQUIRED", "资金单必须有客户");

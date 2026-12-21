@@ -42,7 +42,38 @@
       "SETTLED": "已结算"
     },
     "empty": "还没有佣金",
-    "more": "加载更多"
+    "more": "加载更多",
+    "wd": {
+      "title": "提佣",
+      "hint": "提到你的 crm 钱包（主钱包）；要提现再走出金，要交易再划转到 MT5。每一笔都要财务审核，一般 1 个工作日内。",
+      "placeholder": "最多 {{available}}",
+      "max": "最多 {{available}} USD；审核中的单不影响再提，可提的是剩下的余额。",
+      "submit": "确认提佣",
+      "submitted": "已提交 {{amount}} USD，已从佣金钱包冻结，等财务审核",
+      "cancel": "撤回",
+      "cancelled": "已撤回，金额回到可提",
+      "processing": "财务已在处理",
+      "frozen": "你的佣金已被冻结，暂不能提佣，请联系客服。",
+      "empty": "还没有提佣记录",
+      "colTime": "申请时间（UTC）",
+      "colAmount": "金额 USD",
+      "colTo": "到",
+      "colStatus": "状态",
+      "toMain": "我的钱包",
+      "st": {
+        "PENDING": "审核中",
+        "DONE": "已到账",
+        "REJECTED": "未通过",
+        "WITHDRAWN": "已撤回"
+      },
+      "err": {
+        "COMMISSION_OVER_AVAILABLE": "超过可提余额，最多可提 {{available}} USD",
+        "COMMISSION_FROZEN": "你的佣金已被冻结，暂不能提佣，请联系客服",
+        "NOT_WITHDRAWABLE": "财务已在处理，不能撤回",
+        "AMOUNT_INVALID": "金额要大于 0、最多两位小数",
+        "REQUEST_ID_USED": "这次提交和上一次不一致，请刷新页面后重新提交"
+      }
+    }
   },
   "common": {
     "retry": "重试"

@@ -5,19 +5,21 @@ import { useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { SettlementsTab } from './SettlementsTab';
+import { CommissionWithdrawalsTab } from './CommissionWithdrawalsTab';
 
 /**
- * 后台「佣金与日结」：两个标签——佣金明细（第 5 批 B5-2）、日结单（B5-3，{@link SettlementsTab}），都要 FY-05；地址带 ?tab=settlements 打开日结单。
+ * 后台「佣金与日结」：两个标签——佣金明细（第 5 批 B5-2）、日结单（B5-3，{@link SettlementsTab}），都要 FY-05；提佣单（B5-4，{@link CommissionWithdrawalsTab}，SP-07）；地址带 ?tab=settlements / ?tab=withdrawals 打开对应标签。
  */
 export function CommissionPage() {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'settlements' ? 'settlements' : 'items';
+  const p = params.get('tab');
+  const tab = p === 'settlements' || p === 'withdrawals' ? p : 'items';
   return (
     <>
-      <Segmented style={{ marginBottom: 12 }} value={tab} onChange={(v) => setParams(v === 'settlements' ? { tab: 'settlements' } : {})}
-        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('settle.tab'), value: 'settlements' }]} />
-      {tab === 'items' ? <ItemsTab /> : <SettlementsTab />}
+      <Segmented style={{ marginBottom: 12 }} value={tab} onChange={(v) => setParams(v === 'items' ? {} : { tab: String(v) })}
+        options={[{ label: t('comm.tabItems'), value: 'items' }, { label: t('settle.tab'), value: 'settlements' }, { label: t('cwd.tab'), value: 'withdrawals' }]} />
+      {tab === 'items' ? <ItemsTab /> : tab === 'settlements' ? <SettlementsTab /> : <CommissionWithdrawalsTab />}
     </>
   );
 }

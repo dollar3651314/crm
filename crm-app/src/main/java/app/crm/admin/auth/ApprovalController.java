@@ -29,6 +29,9 @@ class ApprovalController {
 
   record RejectReq(String reason) {}
 
+  /** 通过时的说明（B5-4 提佣红条必填；其余类型可不带请求体） */
+  record ApproveReq(String note) {}
+
   /** deadlineMinutes 收原样的 JSON：只认整数（1440.5、"180" 这类不让 Jackson 悄悄转成整数） */
   record TestCreateReq(String summary, Boolean failOnApprove, JsonNode deadlineMinutes) {}
 
@@ -77,8 +80,8 @@ class ApprovalController {
   }
 
   @PostMapping("/api/admin/approvals/{id}/approve")
-  Map<String, Object> approve(@PathVariable long id, HttpServletRequest req) {
-    svc.approve(AdminContext.of(req), id);
+  Map<String, Object> approve(@PathVariable long id, @RequestBody(required = false) ApproveReq r, HttpServletRequest req) {
+    svc.approve(AdminContext.of(req), id, r == null ? null : r.note());
     return Map.of("ok", true);
   }
 

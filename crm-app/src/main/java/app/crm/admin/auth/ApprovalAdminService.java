@@ -150,7 +150,14 @@ public class ApprovalAdminService implements ApprovalDecisions {
    */
   @Transactional(timeout = APPROVE_TX_TIMEOUT_SECONDS, noRollbackFor = ClaimExpiredException.class)
   public void approve(AdminContext ctx, long id) {
-    center.approve(lockReviewer(ctx), id);
+    approve(ctx, id, null);
+  }
+
+  /** 通过并写说明（B5-4 提佣有红条时必填，R-11-12）；说明的字符检查同驳回原因，可空 */
+  @Transactional(timeout = APPROVE_TX_TIMEOUT_SECONDS, noRollbackFor = ClaimExpiredException.class)
+  public void approve(AdminContext ctx, long id, String note) {
+    String n = note == null || note.isBlank() ? null : text(note, ApprovalCenter.REASON_MAX, "NOTE_REQUIRED", "通过说明", true);
+    center.approve(lockReviewer(ctx), id, n);
   }
 
   @Transactional(noRollbackFor = ClaimExpiredException.class)
