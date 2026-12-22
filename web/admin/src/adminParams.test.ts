@@ -362,6 +362,12 @@ function reachesExplicit(url: ts.Node, checker: ts.TypeChecker): boolean {
   return found;
 }
 
+/*
+ * 静态检查的边界（#129 审查 🟡②，记待统一修复，靠页面用例"首次请求带 span=30d"兜）：下面这些写法 M8 认不出，不算它的保证范围——
+ * a4 网址放在 let 变量里（只顺着 const 找）；a5 api 换了别名调用（const get = api; get(url)）；a7 网址路径从对象属性拼（PATHS.list）；
+ * c2 三样必用写在走不到的分支里（if (false) { useSpanState(...) }）；d3～d5 测试网址经过函数返回、数组 / 对象属性值、模板拼接后再用作打桩键或 expect。
+ * b explicitSpanParams 的结果有没有真的当参数发出去，同样只靠页面用例。
+ */
 export function explicitProblems(explicit: Record<string, unknown>, endpoints: Record<string, string[]>, files: Record<string, string>, tests: Record<string, string> = {}): string[] {
   const bad: string[] = [];
   const entries = Object.entries(explicit).filter(([id]) => !id.startsWith('_')) as [string, { endpoint: string; files: string[]; tests?: string[] }][];

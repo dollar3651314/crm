@@ -68,7 +68,7 @@ for (const c of CASES) {
   for (const lang of ['zh-CN', 'en'] as const) {
     for (const width of [1440, 1280, 390]) {
       for (const empty of [false, true]) {
-        test(`${c.id} ${width} 宽（${lang}，${empty ? '没数据' : '有数据'}）：时间下拉默认近 30 天、首次请求带 span=30d、范围提示${empty ? '、空状态说明' : ''}在屏内，不横滑（B6-9c）`, async ({ browser }) => {
+        test(`${c.id} ${width} 宽（${lang}，${empty ? '没数据' : '有数据'}）：时间下拉默认近 30 天、首次请求带 span=30d、范围提示${empty ? '、空状态说明' : ''}在屏内，新加部分不横滑（B6-9c）`, async ({ browser }) => {
           const ctx = await browser.newContext({ viewport: { width, height: 900 } });
           const page = await ctx.newPage();
           const label = (p: string) => `${c.id} / ${lang} / ${width} / ${empty ? '空' : '有'} / ${p}`;
@@ -81,11 +81,12 @@ for (const c of CASES) {
           await expect(page.getByTestId('range-hint')).toHaveCount(n);
           expect(urls[0] && new URL(urls[0]).searchParams.get('span'), label('首次请求带 span')).toBe('30d');
           if (empty) await inside(page, '[data-testid=empty-span]', width, label('空状态说明'), n);
-          else await expect(page.getByText(LONG).first()).toBeVisible();
+          else await expect(page.getByText(/Konstantinopolskaya-Wahlberg Alexandrovna/).first()).toBeVisible();
           await inside(page, '[data-testid=span]', width, label('时间下拉'), n);
           await inside(page, '[data-testid=range-hint]', width, label('范围提示'), n);
           // 通用排版检查只查这次加的部分（筛选条、范围提示、空状态）：这些页面原来的表格 / 标签页排版问题（L5 佣金明细：390 宽标签页横滑、
           // 层 / 手数列窄于 56px）不是时间段带来的，记在 PR 的待统一修复清单里，不在这里顺手改
+          if (empty) await expect(page.getByTestId('empty-never')).toHaveCount(n);
           const scopes = [page.locator('.ant-space:has([data-testid=span])').first(), ...(await page.getByTestId('range-hint').all()),
             ...(empty ? await page.getByTestId('empty-never').all() : [])];
           for (const sc of scopes) await expectNoLayoutProblems(page, label('排版'), { scope: sc });
