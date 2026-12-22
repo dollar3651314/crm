@@ -301,6 +301,7 @@ class ListRangeDbTest extends AdminTestSupport {
   // ---------------------------------------------------------------- L9 MT5 提醒、L10 MT5 变更记录（按发现时间）
 
   @Test
+  @DisplayName("B6-9f LB-2（AC-35-06 L9）MT5 提醒按发现时间筛：同一套时间段断言（待处理的全部真不限时间）；和状态一起筛；高级统计卡同一个时间段")
   void mtAlerts() {
     int k = 0;
     for (LocalDateTime t : times()) {
@@ -308,12 +309,38 @@ class ListRangeDbTest extends AdminTestSupport {
           "b69提醒" + tag + k, "b69alert" + tag + k, t);
       k++;
     }
-    check("MT5 提醒", (sp, f, t) -> mt.alerts("OPEN", null, "b69提醒" + tag, sp, f, t, 50, null));
+    // 待处理的"全部"真不限时间（#135 审查 🔴1：首页待办、角标算所有待处理提醒），所以"全部"是 5 行
+    check("MT5 提醒", (sp, f, t) -> mt.alerts("OPEN", null, "b69提醒" + tag, sp, f, t, 50, null), 5);
     assertThat(mt.alerts("ACK", null, "b69提醒" + tag, "30d", null, null, 50, null).total()).as("和状态一起筛").isZero();
     assertThat(mt.alerts("OPEN", null, "b69提醒" + tag, "30d", null, null, 50, null).stats()).as("统计卡同一个时间段").containsEntry("high", 0L);
   }
 
   @Test
+  @DisplayName("#135 审查 🔴1 L9：40 天前、400 天前的待处理提醒——近 30 天看不到、上方回 olderOpen=2；\"全部\"两条都在（真不限时间，首页待办也算它们）；"
+      + "\"超 24 小时\"不跟时间段走；已处理的\"全部\"仍是最近 12 个月；选了全部、已处理不回 olderOpen")
+  void mtAlertsOlderOpen() {
+    String q = "b69旧提醒" + tag;
+    for (LocalDateTime t : List.of(now.minusDays(40), now.minusDays(400))) {
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('MEDIUM', 'GROUP', ?, ?, 'x', 'x', 'OPEN', ?)",
+          q + t.getDayOfYear(), "b69old" + tag, t);
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, ack_at) VALUES ('MEDIUM', 'GROUP', ?, ?, 'x', 'x', 'ACK', ?, ?)",
+          q + "已" + t.getDayOfYear(), "b69old" + tag, t, t);
+    }
+    var d30 = mt.alerts("OPEN", null, q, "30d", null, null, 50, null);
+    assertThat(d30.total()).as("近 30 天看不到").isZero();
+    assertThat(d30.stats()).as("另有 2 条早于所选时间段").containsEntry("olderOpen", 2L);
+    assertThat(d30.stats()).as("超 24 小时不跟时间段走").containsEntry("overdue", 2L);
+    var all = mt.alerts("OPEN", null, q, "all", null, null, 50, null);
+    assertThat(all.total()).as("待处理的全部真不限时间：400 天前的也在").isEqualTo(2);
+    assertThat(all.stats()).as("全部不再有被挡掉的").containsEntry("olderOpen", 0L).containsEntry("from", null);
+    var ack = mt.alerts("ACK", null, q, "all", null, null, 50, null);
+    assertThat(ack.total()).as("已处理的全部仍是最近 12 个月").isEqualTo(1);
+    assertThat(ack.stats()).as("已处理不回 olderOpen").doesNotContainKey("olderOpen");
+    assertThat(mt.alerts("OPEN", null, q, null, null, null, 50, null).stats()).as("不带时间参数不回 olderOpen").doesNotContainKey("olderOpen");
+  }
+
+  @Test
+  @DisplayName("B6-9f LB-2（AC-35-06 L10）MT5 变更记录按发现时间筛：同一套时间段断言；和来源一起筛")
   void mtChanges() {
     long login = 970_000_000L + Math.abs(tag.hashCode() % 1_000_000);
     for (LocalDateTime t : times()) {

@@ -7,7 +7,8 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe, type Me } from '../auth/me';
 import { Kpis } from '../components/ListBits';
 import { DataList, type DataListColumn, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
-import { explicitSpanParams } from '../components/ListFilters';
+import { explicitSpanParams, rangeTooLong } from '../components/ListFilters';
+import { useListState } from '../listState';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { refreshHome } from './homeTodos';
@@ -524,6 +525,10 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
   const [err, setErr] = useState('');
   const zh = i18n.language.startsWith('zh');
   const [ignoring, setIgnoring] = useState<AlertRow | null>(null);
+  // #135 审查 🔴1：待处理提醒早于所选时间段的条数（后端 stats.olderOpen）；首页待办、角标一直算它们，列表上方提示"另有 N 条"、一键看全部
+  const st = useListState<AlertF>('mt-alerts', ALERT_DEFAULTS);
+  const [af, setAf] = st;
+  const [older, setOlder] = useState(0);
   const url = (f: AlertF, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
     // 第 6 批 B6-9f LB-2（AC-35-06 L9 提醒）：按发现时间，默认近 30 天、前端显式发（后端不带时间参数不筛）
@@ -578,12 +583,19 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
       <p className="hint">{t('mt.alert.hint')}</p>
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {err && <Alert type="error" showIcon closable message={err} style={{ marginBottom: 12 }} onClose={() => setErr('')} />}
-      <DataList<AlertRow, { high?: number; overdue?: number; from?: string | null; to?: string }, AlertF>
+      <DataList<AlertRow, { high?: number; overdue?: number; olderOpen?: number; from?: string | null; to?: string }, AlertF>
         key={version}
         id="mt-alerts"
         url={url}
         handle={ref}
         defaults={ALERT_DEFAULTS}
+        state={st}
+        above={
+          (af.status || 'OPEN') === 'OPEN' && af.span !== 'all' && !rangeTooLong(af) && older > 0 ? (
+            <Alert type="warning" showIcon data-testid="older-open" style={{ marginBottom: 12 }} message={t('mt.alert.older', { n: older })}
+              action={<Button size="small" onClick={() => setAf({ span: 'all', from: undefined, to: undefined })} data-testid="older-open-all">{t('mt.alert.olderAll')}</Button>} />
+          ) : null
+        }
         cleared={{ status: 'OPEN', level: undefined, q: '', span: undefined, from: undefined, to: undefined }}
         filters={[
           { kind: 'search', key: 'q', label: t('mt.alert.search') },
@@ -592,7 +604,10 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
           { kind: 'select', key: 'status', label: t('mt.alert.status'), options: ['OPEN', 'ACK'].map((v) => ({ value: v, label: t(`mt.alertSt.${v}`) })), testId: 'alert-status' },
         ]}
         rowKey={(r) => r.id}
-        onData={onTotal}
+        onData={(d) => {
+          onTotal(d);
+          setOlder(d.stats?.olderOpen ?? 0);
+        }}
         kpis={(s) => [
           { id: 'total', k: t('mt.alert.total'), v: total },
           { id: 'high', k: t('mt.alert.high'), v: s.high ?? 0, red: (s.high ?? 0) > 0 },

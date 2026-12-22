@@ -353,6 +353,34 @@ test('LB-8 出错给"重试"：写后端的原因；点重试再取，出数据�
   expect(screen.queryByTestId('error')).toBeNull();
 });
 
+test('先有数据、换时间段后接口出错：旧的行、统计、范围小字、分页都不留（不然看着像新时间段的结果），只有出错提示和重试（#135 审查 🟡1）', async () => {
+  const d7 = `${BASE}&span=7d`;
+  stubApi({ [BASE]: () => json(page(rows(1, 10), { total: 23, next: '1765357200000_10' })), [d7]: () => apiError(500, 'BOOM') });
+  let set: (p: Partial<F>) => void = () => {};
+  function Host() {
+    const st = useListState<F>('dl-test', { q: '', sort: 'desc', size: 10 });
+    set = st[1];
+    return <DataList<Row, Stats, F> {...props({ state: st })} />;
+  }
+  render(
+    <Providers>
+      <MeContext.Provider value={{ ...ME, dataScope: 'OWN' }}>
+        <Host />
+      </MeContext.Provider>
+    </Providers>,
+  );
+  await screen.findByText('客户1', {}, LONG);
+  expect(screen.getByTestId('range-hint')).toBeInTheDocument();
+  expect(screen.getByTestId('kpi-total')).toBeInTheDocument();
+  act(() => set({ span: '7d' }));
+  await screen.findByTestId('error', {}, LONG);
+  expect(screen.queryByText('客户1')).toBeNull();
+  expect(screen.queryByTestId('range-hint')).toBeNull();
+  expect(screen.queryByTestId('kpi-total')).toBeNull();
+  expect(screen.queryByTestId('pager-total')).toBeNull();
+  expect(screen.getByTestId('retry')).toBeInTheDocument();
+});
+
 test('关键字至少 2 个字（按字算，表情 1 个字）：少了就近提示、不发请求；够了带 q 回第 1 页', async () => {
   const q = `${BASE}&q=%E5%AE%A2%E6%88%B7`;
   const f = stubApi({ [BASE]: () => json(page(rows(1, 1))), [q]: () => json(page([row(3)])) });

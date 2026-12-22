@@ -1256,6 +1256,8 @@
       "total": "Alerts",
       "high": "High",
       "overdueN": "Over 24 h",
+      "older": "{{n}} more open alerts are older than the selected period (by time found; the home to-dos count them too)",
+      "olderAll": "Show all",
       "empty": "No alerts",
       "emptyD": "Alerts appear here when the sync finds unusual changes in MT5.",
       "search": "Search alerts",

@@ -248,9 +248,17 @@ public class AdminMtController {
     List<Object> filter = new ArrayList<>();
     if (lv != null) filter.add(lv);
     if (like != null) for (int i = 0; i < 4; i++) filter.add(like);
-    // 第 6 批 B6-9f LB-2（AC-35-06 L9 提醒）：按发现时间；"前端显式发"，不带时间参数不筛；统计卡（高级、超时）同一个时间段。
+    // 第 6 批 B6-9f LB-2（AC-35-06 L9 提醒）：按发现时间；"前端显式发"，不带时间参数不筛；"高级"统计卡同一个时间段。
     // EXPLAIN（测试库实测，status = OPEN + 近 30 天）：走 idx_mt_alert_status (status, created_at)，range + Backward index scan，不 filesort
-    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    // #135 审查 🔴1：待处理的"全部"真不限时间（和审批中心"我的待办·全部"同一写法）——首页待办、角标一直算所有待处理提醒，
+    // 只查 12 个月的话，更早的待处理提醒列表里永远看不到；已处理的"全部"仍是最近 12 个月
+    boolean open = "OPEN".equals(st);
+    app.crm.common.web.DayRange range = open && span != null && "all".equalsIgnoreCase(span.strip())
+        ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock)
+        : app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    // "超 24 小时"统计卡不跟时间段走（超时没处理的一条都不能因为选了近 30 天就不算），只跟状态、级别、关键字
+    String whereNoRange = where;
+    List<Object> filterNoRange = new ArrayList<>(filter);
     if (range != null) {
       where += range.sql("a.created_at");
       filter.addAll(range.args());
@@ -285,9 +293,17 @@ public class AdminMtController {
     Object[] fa = filter.toArray();
     List<Object> hi = new ArrayList<>(filter);
     stats.put("high", count("SELECT COUNT(*) FROM mt_alert a" + where + " AND a.level = 'HIGH'", hi.toArray()));
-    List<Object> od = new ArrayList<>(filter);
+    List<Object> od = new ArrayList<>(filterNoRange);
     od.add(overdueBefore);
-    stats.put("overdue", count("SELECT COUNT(*) FROM mt_alert a" + where + " AND a.status = 'OPEN' AND a.created_at < ?", od.toArray()));
+    stats.put("overdue", count("SELECT COUNT(*) FROM mt_alert a" + whereNoRange + " AND a.status = 'OPEN' AND a.created_at < ?", od.toArray()));
+    // 待处理提醒早于所选时间段的条数（页面上方"另有 N 条"，可一键看全部）；已经不限时间时没有被挡掉的
+    if (open && range != null && range.from() != null) {
+      List<Object> older = new ArrayList<>(filterNoRange);
+      older.add(range.startUtc());
+      stats.put("olderOpen", count("SELECT COUNT(*) FROM mt_alert a" + whereNoRange + " AND a.created_at < ?", older.toArray()));
+    } else if (open && range != null) {
+      stats.put("olderOpen", 0L);
+    }
     Paging.Page<Map<String, Object>> page = pageOf(rows, p.size(), count("SELECT COUNT(*) FROM mt_alert a" + where, fa), "createdAt");
     return new Paging.Page<>(page.items(), page.total(), page.size(), page.next(), app.crm.common.web.DayRange.withRange(stats, range));
   }

@@ -3,7 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
-import { ME, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
+import { ME, apiError, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 import { parseTiers, type MtOverview, type SyncRun } from './MtPage';
@@ -585,6 +585,18 @@ describe.each([
     expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
   });
 
+  it('换成近 7 天接口出错：旧行、范围提示不留，只有出错提示（#135 审查 🟡1，DataList 共用）', async () => {
+    const user = setupUser();
+    loggedIn({ [OVERVIEW]: () => json(overview(run())), [u30]: () => pg([item(3)], R30), [u7]: () => apiError(500, 'BOOM') }, OP);
+    renderAt(path);
+    expect(await screen.findByText(text(3), {}, LONG)).toBeInTheDocument();
+    expect(screen.getByTestId('range-hint')).toBeInTheDocument();
+    await pick(user, '近 7 天');
+    await screen.findByTestId('retry', {}, LONG);
+    expect(screen.queryByText(text(3))).toBeNull();
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+  });
+
   it('选"自定义"没填日期仍发 span=30d（不发不带时间的请求）；自定义超 12 个月不发请求、写提示', async () => {
     const user = setupUser();
     const f = loggedIn({ [OVERVIEW]: () => json(overview(run())), [u30]: () => pg([item(3)], R30) }, OP);
@@ -602,4 +614,23 @@ describe.each([
     expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
     expect(lists(f).length).toBe(before);
   });
+}, 25_000);
+
+// #135 审查 🔴1：待处理提醒早于所选时间段的条数，列表上方提示"另有 N 条"、一键看全部（后端对待处理的"全部"真不限时间）
+it('L9 提醒：后端回 olderOpen=2 → 上方"另有 2 条待处理提醒早于所选时间段"，点"看全部"发 span=all、提示消失；没有早于的不提示', async () => {
+  const user = setupUser();
+  const ALL = '/api/admin/mt/alerts?size=10&span=all&status=OPEN';
+  const a = (n: number) => ({ id: n, level: 'HIGH', category: 'SYMBOL', titleZh: `提醒 ${n}`, titleEn: `Alert ${n}`, bodyZh: 'x', bodyEn: 'x', status: 'OPEN', createdAt: '2026-12-14T08:00:00', ackAt: null, overdue: false });
+  const f = loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    [A30]: () => json(page([a(3)], { stats: { high: 1, overdue: 0, olderOpen: 2, from: '2026-11-10', to: '2026-12-09' } })),
+    [ALL]: () => json(page([a(3), a(2), a(1)], { stats: { high: 3, overdue: 2, olderOpen: 0, from: null, to: '2026-12-09' } })),
+  }, OP);
+  renderAt('/mt5/alerts');
+  expect(await screen.findByTestId('older-open', {}, LONG)).toHaveTextContent('另有 2 条待处理提醒早于所选时间段');
+  await user.click(screen.getByTestId('older-open-all'));
+  expect(await screen.findByText('提醒 1', {}, LONG)).toBeInTheDocument();
+  expect(f.mock.calls.map(([u]) => String(u))).toContain(ALL);
+  expect(screen.queryByTestId('older-open')).toBeNull();
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部');
 }, 25_000);
