@@ -696,6 +696,17 @@
     "batchFail": "{{id}}：{{reason}}"
   },
   "notices": {
+    "kycApproved": "你名下的客户 {{customer}} 认证已通过",
+    "kycRejected": "你名下的客户 {{customer}} 认证未通过：{{reason}}",
+    "assigned": "客户 {{customer}} 分给了你（{{source}}）",
+    "reassigned": "客户 {{customer}} 改到了你名下",
+    "handover": "{{from}} 的 {{customers}} 个客户、{{ibs}} 个 IB 交接给了你",
+    "assignSource": {
+      "PROMO": "推广码所属销售",
+      "COUNTRY": "按国家规则",
+      "DEFAULT": "默认销售"
+    },
+    "firstDeposit": "你名下的客户 {{customer}} 首次入金 {{amount}} USDT（{{no}}）",
     "ibApply": {
       "created": "新的 IB 申请 {{no}}（客户 {{customer}}）待领取",
       "approved": "IB 申请 {{no}} 已通过：客户 {{customer}} 已成为 IB（推广码 {{code}}）",

@@ -55,6 +55,14 @@ public interface ApprovalTypeHandler {
   /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 
+  /**
+   * 金额类审批通过的金额（B6-10，说明书 32 的 E-46 / E-47、技术方案 98 的 N13）：出金、调账、提佣返回单上的金额（绝对值，USD），别的类型返回 null。
+   * 在 {@link #onApproved} 之后、同一事务里调，subject 是 {@link #lockSubject} 锁住时读到的（金额不再普通读）。
+   */
+  default java.math.BigDecimal approvedAmount(Approval a, Object subject) {
+    return null;
+  }
+
   /** 撤回（旧入口：拿不到 lockSubject 的结果；新代码用下面带 subject 的重载） */
   default void onWithdrawn(Approval a) {}
 

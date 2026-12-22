@@ -180,6 +180,22 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   }
 
   @Test
+  @DisplayName("E-48（B6-10，N13）解冻佣金：解除那一刻给每个安全提醒收件人发一封（客户号、操作人、原因）；加冻结、没权限被拒的解除都不发")
+  void 解冻佣金发安全提醒() {
+    String no = app.crm.customer.api.CustomerNo.display(customerNo(w.cCust));
+    String like = "%解冻佣金：客户 " + no + "%";
+    long id = freeze(w.cCust);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ?", Integer.class, like)).as("加冻结不发").isZero();
+    assertThat(code(() -> risk.release(ctx(r1, "FK-01"), id, "COMMISSION_FREEZE", "x", true))).isEqualTo("FORBIDDEN");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ?", Integer.class, like)).as("被拒不发").isZero();
+    risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题 E48", true);
+    assertThat(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? ORDER BY to_addr", String.class, like))
+        .containsExactly("alert1@example.test", "alert2@example.test");
+    String body = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, like);
+    assertThat(body).contains("核查无问题 E48").contains("员工号 " + r1).contains("Commission unfrozen");
+  }
+
+  @Test
   @DisplayName("AC-17-58 / R-11-15：挂起中的提佣单 IB 能撤回，解冻；冻结期间提佣被拒 COMMISSION_FROZEN、不建单")
   void cancelWhileSuspended() {
     CommissionWithdrawalRepo.Row cwd = withdrawals.submit(w.cCust, new BigDecimal("5.00"), "rq-" + next(), "127.0.0.1");

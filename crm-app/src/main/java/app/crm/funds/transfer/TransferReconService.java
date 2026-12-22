@@ -182,7 +182,7 @@ class TransferReconService implements TransferRecon {
       wallets.settleFrozen(locked.customerId(), "MAIN", locked.amount(), locked.id());
       funds.rejudgeTransferDone(id, system, "日对账在 MT5 查到这笔（成交 " + ticket + "），改判完成");
       jdbc.update("UPDATE fund_tx SET mt5_deal = ?, updated_at = ? WHERE id = ?", String.valueOf(ticket), now, id);
-      customers.addNotice(locked.customerId(), "E-06", "划转完成", "Transfer completed",
+      customers.addNotice(locked.customerId(), "E-16", "划转完成", "Transfer completed",
           "已从钱包划转 " + money(locked.amount()) + " 到交易账号 " + locked.login() + "（对账确认 MT5 已到账）。",
           "Transferred " + money(locked.amount()) + " from your wallet to trading account " + locked.login() + " (confirmed by reconciliation).");
       return new Judged(locked.txNo(), locked.customerId(), DONE, "MT5 成交 " + ticket);

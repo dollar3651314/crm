@@ -14,7 +14,9 @@ import app.crm.customer.api.Customers;
 import app.crm.common.text.SafeText;
 import app.crm.kyc.api.KycReject;
 import app.crm.kyc.api.Kyc;
+import app.crm.customer.api.MaskedName;
 import app.crm.notify.api.MailVars;
+import app.crm.notify.api.Notices;
 import app.crm.notify.api.TemplateKey;
 import app.crm.notify.api.TemplateMailer;
 import java.io.ByteArrayOutputStream;
@@ -57,6 +59,8 @@ public class KycService implements Kyc {
   static final int REASON_TEXT_MAX = 500;
 
   private final JdbcTemplate jdbc;
+  /** 员工站内信（B6-10：E-05 / E-06 给销售） */
+  private final Notices staffNotices;
   private final DocCrypto crypto;
   private final Customers customers;
   private final ApprovalCenter approvals;
@@ -68,8 +72,9 @@ public class KycService implements Kyc {
 
   public KycService(JdbcTemplate jdbc, DocCrypto crypto, Customers customers,
       @org.springframework.context.annotation.Lazy ApprovalCenter approvals, TemplateMailer mailer, Audit audit, Clock clock,
-      @Value("${crm.kyc.dir:./data/kyc}") String dir, ExcludedCountries excludedCountries) {
+      @Value("${crm.kyc.dir:./data/kyc}") String dir, ExcludedCountries excludedCountries, Notices staffNotices) {
     this.jdbc = jdbc;
+    this.staffNotices = staffNotices;
     this.crypto = crypto;
     this.customers = customers;
     this.approvals = approvals;
@@ -731,6 +736,16 @@ public class KycService implements Kyc {
       notice(customerId, "E-05", "认证已通过", "Verification approved", "你的身份认证已通过，可以开户和入金。",
           "Your identity verification has been approved. You can now open a trading account and deposit.", now);
       mailer.send(TemplateKey.CUST_KYC_APPROVED, c.email(), MailVars.of().put("customerNo", CustomerNo.display(c.no())));
+      // B6-10（说明书 32 的 E-05：销售、上级 IB 站内信）。销售看后台通知中心（参数由前端按语言拼）；上级 IB 只给打码名（MG-6、C162 不带客户号）
+      if (c.salesId() != null) {
+        staffNotices.add(c.salesId(), "CUSTOMER", "E-05", Map.of("customerNo", CustomerNo.display(c.no()), "result", "APPROVED"), "customer",
+            String.valueOf(customerId), "E-05:kyc:" + applicationId + ":sales:" + c.salesId());
+      }
+      if (c.parentIbId() != null) {
+        String masked = MaskedName.of(c.name(), c.email());
+        notice(c.parentIbId(), "E-05", "名下客户认证已通过", "Referral verified", "名下客户 " + masked + " 的身份认证已通过。",
+            "Your referral " + masked + " has been verified.", now);
+      }
     }
   }
 
@@ -760,6 +775,12 @@ public class KycService implements Kyc {
           now);
       // 员工写的补充说明进客户邮件：TemplateText 先转义再按 VAR_MAX（reason 500）截断，和别的模板同一套（PR-③ 返工 🟡14）
       mailer.send(TemplateKey.CUST_KYC_REJECTED, c.email(), MailVars.of().put("customerNo", CustomerNo.display(c.no())).put("reason", zh, en));
+      // B6-10（说明书 32 的 E-06：销售站内信带原因；上级 IB 不收）。同一认证单驳回只有一次，sourceKey 按认证单
+      if (c.salesId() != null) {
+        staffNotices.add(c.salesId(), "CUSTOMER", "E-06", Map.of("customerNo", CustomerNo.display(c.no()), "result", "REJECTED", "reason", zh,
+            "reasonEn", en), "customer", String.valueOf(customerId),
+            "E-06:kyc:" + applicationId + ":sales:" + c.salesId());
+      }
     }
   }
 

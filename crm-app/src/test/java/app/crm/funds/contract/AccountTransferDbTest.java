@@ -167,6 +167,35 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
   }
 
   @Test
+  @DisplayName("E-43（B6-10）互转第 2 段按单号找到但金额不一致（100.00 / 90.00）：子单转待人工、冻结不变，提醒邮箱『资金单状态不明』那一类收到一封高级提醒；再跑几轮不重发")
+  void e43SecondLegAmountMismatchAlerts() {
+    String to = "b610-at-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('UNK', ?, UTC_TIMESTAMP(3))", to);
+    try {
+      long c = customer("1000.00");
+      long a = account(c, "500.00", "300.00");
+      long b = account(c, "0.00", "0.00");
+      mt5.next(b, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+      AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+      mt5.tamper(b, "90.00");
+      mt5.reveal(b);
+      rounds();
+      assertThat(children(v.parent().id()).get(1).get("status")).isEqualTo("MANUAL");
+      long childId = ((Number) children(v.parent().id()).get(1).get("id")).longValue();
+      String childNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, childId);
+      // 只数这张子单的信（一轮会处理库里所有状态不明的单）
+      List<java.util.Map<String, Object>> mails = jdbc.queryForList("SELECT kind, subject FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", to, "%" + childNo + "%");
+      assertThat(mails).hasSize(1);
+      assertThat(mails.get(0).get("kind")).isEqualTo("FUND_ALERT");
+      assertThat((String) mails.get(0).get("subject")).contains("划转金额不一致 100.00 / 90.00");
+      rounds();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, "%" + childNo + "%")).as("不重发").isEqualTo(1);
+    } finally {
+      jdbc.update("DELETE FROM alert_recipient WHERE email = ?", to);
+    }
+  }
+
+  @Test
   @DisplayName("AC-06-57 有欠款提交 409；同一请求编号内容不同 409")
   void ac0657DebtAndRequestMismatch() {
     long c = customer("1000.00");

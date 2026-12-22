@@ -87,10 +87,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final PerfEvents perf;
   private final ReconDiffs reconDiffs;
 
+  /** B6-10（N13、说明书 32 的 E-46）：TG-1 前人工核对后退回 ≥ 5,000 发安全提醒 */
+  private final app.crm.approval.api.LargeAmountAlerts largeAlerts;
+
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
-      Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs) {
+      Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts) {
+    this.largeAlerts = largeAlerts;
     this.perf = perf;
     this.reconDiffs = reconDiffs;
     this.repo = repo;
@@ -1178,6 +1182,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       after.put("manualCheckResult", manual.isEmpty() ? null : manual);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
           String.valueOf(id), "出金退回钱包", before, after, null, ctx.ip(), why, true));
+      // B6-10（E-46）：要附人工核对结果的退回（TG-1 没上线）才算"TG-1 前退回"；和退回同一事务
+      if (again.manualCheck()) largeAlerts.refunded(locked.txNo(), locked.amount(), ctx.staffId(), ctx.name());
     });
     notifyRefunded(row, why, false);
     return adminDetail(id, ctx);
