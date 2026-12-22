@@ -199,9 +199,37 @@ test('弹窗选择器 正例：断言不在 expect(page.locator(\'.ant-modal\'))
   assert.equal(count("await expect(page.locator('.ant-modal-wrap')).toHaveCount(0);"), 0);
   assert.equal(checkSource('e2e/support/fixtures.ts', "export async function shownDialog(page) { return page.locator('.ant-modal'); }").length, 0);
   assert.equal(count("const d = await shownDialog(page); await expectNoLayoutProblems(page, 'x', { scope: d });"), 0);
-  assert.equal(count("await page.locator('.ant-select-dropdown').click();"), 0);
+  assert.equal(count("await page.locator('.ant-picker-dropdown').click();"), 0);
   // 断言不在之后又拿来点：照样拦
   assert.equal(count("await page.locator('.ant-modal').click();"), 1);
+});
+
+test('下拉 2026-12-22 L19 IB 列表 390 宽的原写法：拦下并给出行号；修好的写法放行', () => {
+  const p = checkSource('list-range-all-layout.spec.ts', "await span.click();\nawait page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle('Last 30 days', { exact: true }).click();");
+  assert.equal(p.length, 1);
+  assert.match(p[0], /^list-range-all-layout\.spec\.ts:2：字符串里写了 antd 下拉选择器/);
+  assert.equal(count("await span.click();\nawait (await shownSelectDropdown(page)).getByTitle('Last 30 days', { exact: true }).click();"), 0);
+  assert.equal(count("await dropdownOption(await shownSelectDropdown(page), /^销售B2C1$/).click();"), 0);
+});
+
+test('绕过：下拉换写法——只拿选项（.ant-select-item-option）、双引号、模板字符串静态部分、先存常量、大小写、waitForSelector / page.click，都拦', () => {
+  assert.equal(count("await page.locator('.ant-select-item-option', { hasText: '泰国' }).first().click();"), 1);
+  assert.equal(count('await page.locator(".ant-select-dropdown .ant-select-item").click();'), 1);
+  assert.equal(count("await page.locator(`.ant-select-dropdown [title=\"${t}\"]`).click();"), 1);
+  assert.equal(count("const DD = '.ANT-SELECT-DROPDOWN'; await page.locator(DD).click();"), 1);
+  assert.equal(count("await page.waitForSelector('.ant-select-dropdown'); await page.click('.ant-select-item-option');"), 2);
+  assert.equal(count("const b = await page.locator('.ant-select-dropdown').boundingBox();"), 1);
+});
+
+test('下拉 正例：断言下拉不在放行；fixtures.ts 的 shownSelectDropdown / dropdownOption 放行、里面别的函数不放行；正则查类名不管', () => {
+  assert.equal(count("await expect(page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)')).toHaveCount(0);"), 0);
+  assert.equal(count("await expect(page.locator('.ant-select-dropdown')).toBeHidden();"), 0);
+  assert.equal(count("await expect(opt).toHaveClass(/ant-select-item-option-disabled/);"), 0);
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function shownSelectDropdown(page) { return page.locator('.ant-select-dropdown'); }\nexport function dropdownOption(d, t) { return d.locator('.ant-select-item-option', { hasText: t }); }").length, 0);
+  assert.equal(checkSource('e2e/support/fixtures.ts', "export async function other(page) { return page.locator('.ant-select-dropdown'); }").length, 1);
+  assert.equal(checkSource('x/fixtures.ts', "export async function shownSelectDropdown(page) { return page.locator('.ant-select-dropdown'); }").length, 1);
+  // 断言不在之后又拿来点：照样拦
+  assert.equal(count("await page.locator('.ant-select-dropdown').click();"), 1);
 });
 
 test('仓库里现在的 e2e 全部通过', () => {

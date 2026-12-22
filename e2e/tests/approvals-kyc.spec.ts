@@ -1,4 +1,4 @@
-import { expect, shownDialog, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp, type Staff } from '../support/backend';
 import { pdf, png } from '../support/kycFiles';
 import { randomBytes } from 'node:crypto';
@@ -127,7 +127,7 @@ test('AC-16-52 AC-36-01 后台 KYC 审核主路径（真界面）：批量领取
   await page.getByRole('button', { name: /^驳\s?回$/ }).click();
   await page.getByTestId('reject-items').getByRole('checkbox', { name: '自拍' }).check();
   await page.getByRole('combobox', { name: '自拍的原因' }).click();
-  await page.locator('.ant-select-item-option', { hasText: '看不清' }).click();
+  await dropdownOption(await shownSelectDropdown(page), '看不清').click();
   await page.getByRole('button', { name: '确认驳回' }).click();
   await expect(page.getByTestId('done')).toHaveText('已驳回');
   expect(sql(`SELECT status FROM kyc_application WHERE id = ${a.app};`)).toBe('REJECTED');
