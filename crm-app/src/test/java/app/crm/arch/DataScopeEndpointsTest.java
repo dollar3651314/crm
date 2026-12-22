@@ -106,6 +106,8 @@ class DataScopeEndpointsTest {
         .containsExactlyInAnyOrder("/api/admin/audit", "/api/admin/notices", "/api/admin/staff", "/api/admin/teams", "/api/admin/roles", "/api/admin/approvals", "/api/admin/home/todos",
             // B2-2～B2-8（外包第 2 版）：客户、IB 推广与归属、MT5 账号类型 / 同步 / 开户 / 改杠杆的后台列表，共 14 个（第 2 轮：去掉推广码列表、加账号类型）
             "/api/admin/customers", "/api/admin/customers/tags",
+            // 第 6 批 B6-11a：客户档案的登录记录（KH-08）、操作记录（KH-09），先核这位客户在数据范围内
+            "/api/admin/customers/{id}/activity", "/api/admin/customers/{id}/login-logs",
             "/api/admin/ib/accounts", "/api/admin/ib/default-parent",
             "/api/admin/mt/account-types", "/api/admin/mt/accounts", "/api/admin/mt/alerts", "/api/admin/mt/changes", "/api/admin/mt/groups",
             "/api/admin/mt/symbols", "/api/admin/mt/sync-runs", "/api/admin/mt/leverage/orders", "/api/admin/mt/open/orders",

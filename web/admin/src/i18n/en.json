@@ -337,6 +337,7 @@
     "resendDone": "New invitation queued.",
     "resetExpired": "2FA reset expired\u00a0· reset again",
     "kpiAll": "Staff",
+    "spanAll": "All (any time)",
     "kpiVoided_one": "Includes {{count}} voided invite (not counted as disabled)",
     "kpiVoided_other": "Includes {{count}} voided invites (not counted as disabled)",
     "kpiInvited": "Invited (2FA not bound)",
@@ -1134,6 +1135,31 @@
         "GROUP": "Group",
         "LEVERAGE": "Leverage"
       }
+    },
+    "blocks": {
+      "more": "Show 20 more",
+      "loginTitle": "Login history (portal)",
+      "loginEmpty": "No logins in the last 180 days",
+      "loginHint": "Kept for 180 days; 5 wrong passwords in a row lock the account for 15 minutes. Country / region and device are not recorded yet.",
+      "at": "Time (server)",
+      "country": "Country / region",
+      "device": "Device",
+      "result": "Result",
+      "ok": "Succeeded",
+      "fail": "Failed",
+      "reason": {
+        "WRONG_PASSWORD": "Wrong password",
+        "LOCKED": "Locked",
+        "IP_LIMIT": "Too many from this IP",
+        "DISABLED": "Disabled"
+      },
+      "activityTitle": "Activity",
+      "activityHint": "Approvals, money, profile changes, parent changes and ID views for this customer, newest first (from the audit log and money records).",
+      "activityEmpty": "Nothing yet",
+      "actor": "By",
+      "category": "Category",
+      "what": "What happened",
+      "system": "System"
     }
   },
   "asg": {
@@ -1267,6 +1293,8 @@
       "total": "Alerts",
       "high": "High",
       "overdueN": "Over 24 h",
+      "older": "{{n}} more open alerts are older than the selected period (by time found; the home to-dos count them too)",
+      "olderAll": "Show all",
       "empty": "No alerts",
       "emptyD": "Alerts appear here when the sync finds unusual changes in MT5.",
       "search": "Search alerts",
