@@ -398,7 +398,7 @@ public class CustomerProfileService {
       if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", at)) {
         throw new BizException(409, "SALES_CHANGED", "客户销售已变，请刷新", Map.<String, Object>of("customerId", cid));
       }
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(cid), "改销售",
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer", String.valueOf(cid), "改销售",
           Map.of("salesId", before == null ? "" : before), Map.of("salesId", salesId == null ? "" : salesId), Map.of(), ctx.ip(), reason, true));
       // B6-10（说明书 32 的 E-33、流程 ⑫-2：运营分配 / 批量改销售 → 新销售站内信）。同一事务；改回原销售、放回待分配池不发；
       // 新销售已禁用不写（TZ-7）。团队内转移"两位销售都收到"（⑫-4）随团队功能做（团队未上线，TEAM 按 OWN）
@@ -438,7 +438,7 @@ public class CustomerProfileService {
       notices.add(toStaff, "CUSTOMER", "E-34", Map.of("from", fromName == null ? "" : fromName, "customers", String.valueOf(moved), "ibs", String.valueOf(ibs)),
           null, null, "E-34:handover:" + fromStaff + ":to:" + toStaff + ":at:" + now.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
     }
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer_handover", String.valueOf(toStaff), "离职交接",
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer_handover", String.valueOf(toStaff), "离职交接",
         Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved, "ibs", ibs), Map.of(), ctx.ip(), reason.strip(), true));
     return Map.of("customers", moved, "ibs", ibs, "fromStaff", fromStaff, "toStaff", toStaff);
   }

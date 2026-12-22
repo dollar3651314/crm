@@ -79,7 +79,7 @@ public class WithdrawSettings {
     params.set(MAX_PER_DAY, after.maxPerDay().toPlainString(), staffId);
     params.set(MAKEUP_HOLD_HOURS, Integer.toString(makeupHoldHours), staffId);
     params.set(RATE_PER_MINUTE, Integer.toString(ratePerMinute), staffId);
-    audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统设置", "sys_param", "withdraw",
+    audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统", "sys_param", "withdraw",
         "改出金设置", beforeMap, afterMap, Map.of("reason", reason), ip, reason, true));
     return after;
   }
