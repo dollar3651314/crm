@@ -257,10 +257,12 @@ export function existingChecks(ctx) {
   return lsTree(ctx.repo, ctx.baseSha, 'scripts').filter((p) => /^scripts\/check-[^/]+\.mjs$/.test(p) && !p.endsWith('.test.mjs')).sort();
 }
 export const CI_FILE = '.github/workflows/ci.yml';
+/** ci.yml basic 里"和目标分支比"的写法（step 的 env 给 BASE_REF） */
+export const BASE_TOKEN = 'origin/$BASE_REF';
 /**
  * CI basic 里每个检查是怎么调的（B1：以前预检自己抄参数，check-leak-baseline、check-admin-entries 漏了 --base-ref，固定误报"不通过"）。
  * 读 ci.yml（预检读 base 上的那份），只认 jobs.basic.steps[].run 里整行是 `node scripts/check-X.mjs 参数…` 或
- * `scripts/ci-coverage.sh 参数…`（算 check-coverage.mjs 的）的行，参数只许字母数字和 ./=-，别的写法不认（当没写）。
+ * `scripts/ci-coverage.sh 参数…`（算 check-coverage.mjs 的）的行，参数只许字母数字和 ./=-（外加整段 `origin/$BASE_REF`），别的写法不认（当没写）。
  * 返回 Map<检查文件名, { cmd: 'node' | 'bash', file, args }>；ci.yml 没有、解析不了、没有 basic 返回空 Map。
  */
 export function ciBasicSteps(ciText) {
@@ -273,7 +275,7 @@ export function ciBasicSteps(ciText) {
   for (const st of steps) {
     if (typeof st?.run !== 'string') continue;
     for (const line of st.run.split('\n').map((x) => x.trim())) {
-      const m = /^(node|bash)?\s*(scripts\/(?:check-[\w-]+\.mjs|ci-coverage\.sh))((?:\s+[\w./=-]+)*)$/.exec(line);
+      const m = /^(node|bash)?\s*(scripts\/(?:check-[\w-]+\.mjs|ci-coverage\.sh))((?:\s+(?:[\w./=-]+|origin\/\$BASE_REF))*)$/.exec(line);
       if (!m) continue;
       const file = m[2];
       const isCov = file === 'scripts/ci-coverage.sh';
@@ -299,7 +301,10 @@ export function invocation(ctx, script) {
   if (!ci) {
     return { cmd: process.execPath, args: [script, ...extra], shown: `node ${[script, ...extra].join(' ')}（${CI_FILE} basic 里没有这一步，按不带参数跑）` };
   }
-  const args = ci.args.map((a) => (a === 'origin/staging' ? ctx.baseSha : a));
+  // CI 里的基准写成 origin/staging，或 origin/$BASE_REF（= PR 目标分支，push 时 staging；热修进 main 那次改的）：都换成预检的 base 提交
+  const isBase = (a) => a === 'origin/staging' || a === BASE_TOKEN;
+  const args = ci.args.map((a) => (isBase(a) ? ctx.baseSha : a));
+  // 显示：origin/staging 写成 --base；origin/$BASE_REF 照 ci.yml 原样写（和 ci.yml 那一行一字不差，实际传的是 base 提交）
   const shownArgs = ci.args.map((a) => (a === 'origin/staging' ? ctx.base : a));
   if (ci.cmd === 'bash') {
     const note = ctx.base === 'origin/staging' ? '' : `（ci-coverage.sh 固定对 origin/staging 比，不是 ${ctx.base}）`;
