@@ -221,12 +221,20 @@ public class AuditQuery {
     return new Page<>(items, (long) stats.get("records"), p.size(), next, stats);
   }
 
+  /** KycService.revoke 写的动作名（object_id 是客户号） */
+  static final String KYC_REVOKE = "撤销认证";
+  /** 越权访问的审计类别（CustomerProfileService、RiskRestrictionService、AdminAuthService 同名常量） */
+  static final String DENIED = "账号与权限";
+
   /**
    * 客户档案"操作记录"块（B6-11a，流程 20 客户档案 KH-09；原型 内部后台.html 第 1403 行）：这位客户相关的审批、资金、改资料、改上级、看证件，
    * 来自审计日志和资金流水，按时间倒序。只回 时间、经办人、类别、动作、对象（不回改前改后、附带信息、原因、IP：原型只显示"做了什么"）。
    * <p>"相关"的认法：审计对象是这位客户本人（customer），或是他的资金单（fund_tx）、KYC 申请（kyc_application）、开户单（mt_open_order）、
    * 改杠杆单（mt_leverage_order）、风控限制（restriction）、他自己提交的审批单（approval，发起人是这位客户）；资金流水每张单一行（建单时刻、单号、类型、金额、状态）。
    * 员工发起、对象不是上面几种的（例如改上级审批）认不出来，记在待办清单。
+   * <p>"撤销认证"例外：KycService.revoke 写审计时 object_id 填的是客户号、不是认证单号（老数据都这样，不改写法），所以按客户号认、不按认证单号认；
+   * 不然认证单号撞上别的客户号时，B 的撤销认证会出现在 A 的档案里、B 自己反而看不到（#133 审查 🔴1，问题索引"审计 object_id 不一定是 object_type 那张表的 id"）。
+   * <p>越权访问（类别"账号与权限"）不列：那是员工被拦下的记录，不是对这位客户做了什么（Amos 12-22 确认）。
    * <p>{@code kycReview}：看的人有没有 KH-05（看 KYC 审核结果）。没有就不列 KYC 审批单的记录（领取、通过、驳回的经办人就是审核人、动作就是审核结果，
    * 都归 KH-05 管；#122 行为扫描 SensitiveExitScanTest 抓到运营、财务看得到审核人）。
    * <p>游标：两种来源合在一起按 (时刻, sid) 倒序，sid = 审计 id × 2 或 资金单 id × 2 + 1，保证唯一。能不能看这位客户由调用方先核（数据范围）。
@@ -235,18 +243,19 @@ public class AuditQuery {
     String cid = String.valueOf(customerId);
     String rel = "(a.object_type = 'customer' AND a.object_id = ?)"
         + " OR (a.object_type = 'fund_tx' AND a.object_id IN (SELECT CAST(f.id AS CHAR) FROM fund_tx f WHERE f.customer_id = ?))"
-        + " OR (a.object_type = 'kyc_application' AND a.object_id IN (SELECT CAST(k.id AS CHAR) FROM kyc_application k WHERE k.customer_id = ?))"
+        + " OR (a.object_type = 'kyc_application' AND a.action = '" + KYC_REVOKE + "' AND a.object_id = ?)"
+        + " OR (a.object_type = 'kyc_application' AND a.action <> '" + KYC_REVOKE + "' AND a.object_id IN (SELECT CAST(k.id AS CHAR) FROM kyc_application k WHERE k.customer_id = ?))"
         + " OR (a.object_type = 'mt_open_order' AND a.object_id IN (SELECT CAST(o.id AS CHAR) FROM mt_open_order o WHERE o.customer_id = ?))"
         + " OR (a.object_type = 'mt_leverage_order' AND a.object_id IN (SELECT CAST(l.id AS CHAR) FROM mt_leverage_order l WHERE l.customer_id = ?))"
         + " OR (a.object_type = 'restriction' AND a.object_id IN (SELECT CAST(r.id AS CHAR) FROM restriction r WHERE r.customer_id = ?))"
         + " OR (a.object_type = 'approval' AND a.object_id IN (SELECT CAST(ap.id AS CHAR) FROM approval ap WHERE ap.initiator_type = 'CUSTOMER' AND ap.initiator_id = ?"
         + (kycReview ? "" : " AND ap.type <> 'KYC'") + "))";
     String union = "SELECT a.at_utc AS at, a.id * 2 AS sid, 'AUDIT' AS src, a.actor_name AS actor, a.category AS category, a.action AS action,"
-        + " a.object_type AS object_type, a.object_id AS object_id, NULL AS tx_no, NULL AS tx_type, NULL AS amount, NULL AS status FROM audit_log a WHERE " + rel
+        + " a.object_type AS object_type, a.object_id AS object_id, NULL AS tx_no, NULL AS tx_type, NULL AS amount, NULL AS status FROM audit_log a WHERE (" + rel + ") AND a.category <> '" + DENIED + "'"
         + " UNION ALL SELECT f.created_at, f.id * 2 + 1, 'FUND', NULL, '" + FUNDS + "', NULL, 'fund_tx', CAST(f.id AS CHAR), f.tx_no, f.type, f.amount, f.status"
         + " FROM fund_tx f WHERE f.customer_id = ?";
-    // 参数顺序：客户本人（字符串，object_id 是字符串列）、六个子查询的客户号、资金流水的客户号
-    List<Object> base = new ArrayList<>(List.of(cid, customerId, customerId, customerId, customerId, customerId, customerId, customerId));
+    // 参数顺序：客户本人（字符串，object_id 是字符串列）、资金单子查询的客户号、撤销认证（字符串）、五个子查询的客户号、资金流水的客户号
+    List<Object> base = new ArrayList<>(List.of(cid, customerId, cid, customerId, customerId, customerId, customerId, customerId, customerId));
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM (" + union + ") t", Long.class, base.toArray());
     List<Object> args = new ArrayList<>(base);
     String keyset = "";

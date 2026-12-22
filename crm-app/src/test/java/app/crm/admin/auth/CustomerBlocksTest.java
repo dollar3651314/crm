@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import app.crm.common.audit.Audit;
 import app.crm.customer.api.Customers;
+import app.crm.kyc.api.Kyc;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
@@ -30,14 +31,21 @@ class CustomerBlocksTest extends ApprovalTestSupport {
 
   @Autowired Customers customers;
   @Autowired Audit audit;
+  @Autowired Kyc kyc;
 
   final List<Long> fundTx = new ArrayList<>();
   final List<Long> loginLogs = new ArrayList<>();
+  final List<Long> kycApps = new ArrayList<>();
+  final List<Long> approvals = new ArrayList<>();
+  final List<Long> noticeOf = new ArrayList<>();
 
   @AfterEach
   void cleanOwn() {
     for (Long id : fundTx) jdbc.update("DELETE FROM fund_tx WHERE id = ?", id);
     for (Long id : loginLogs) jdbc.update("DELETE FROM customer_login_log WHERE id = ?", id);
+    for (Long id : kycApps) jdbc.update("DELETE FROM kyc_application WHERE id = ?", id);
+    for (Long id : approvals) jdbc.update("DELETE FROM approval WHERE id = ?", id);
+    for (Long id : noticeOf) jdbc.update("DELETE FROM customer_notice WHERE customer_id = ? AND event = 'E-07'", id);
   }
 
   long customer(Long salesId) {
@@ -60,6 +68,28 @@ class CustomerBlocksTest extends ApprovalTestSupport {
     long id = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, no);
     fundTx.add(id);
     return id;
+  }
+
+  LocalDateTime now() {
+    return LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC).withNano(0); // 应用的钟（测试里可拨）
+  }
+
+  /** 插一张认证单；id 不为空时用指定的 id（造"认证单号 = 别的客户号"） */
+  long kycApp(Long id, long cid, String status) {
+    int version = jdbc.queryForObject("SELECT COALESCE(MAX(version_no), 0) + 1 FROM kyc_application WHERE customer_id = ?", Integer.class, cid);
+    jdbc.update("INSERT INTO kyc_application (id, customer_id, version_no, status, doc_type, doc_no_enc, doc_no_hmac, doc_no_last4, submitted_at)"
+        + " VALUES (?, ?, ?, ?, 'ID_CARD', ?, ?, '1234', ?)", id, cid, version, status, new byte[] {1}, "0".repeat(64), Timestamp.valueOf(now()));
+    long got = id != null ? id : jdbc.queryForObject("SELECT MAX(id) FROM kyc_application WHERE customer_id = ?", Long.class, cid);
+    kycApps.add(got);
+    return got;
+  }
+
+  /** 操作记录一页：来源|动作|对象类型|经办人 */
+  List<String> rows(JsonNode page) {
+    List<String> got = new ArrayList<>();
+    for (JsonNode it : page.get("items"))
+      got.add(it.get("source").asString() + "|" + it.path("action").asString() + "|" + it.get("objectType").asString() + "|" + it.path("actorName").asString());
+    return got;
   }
 
   MockHttpServletResponse raw(String path, Who by) throws Exception {
@@ -117,12 +147,19 @@ class CustomerBlocksTest extends ApprovalTestSupport {
     audit.writeAlone(new Audit.Entry(Audit.Actor.staff(cs.id(), "客服C"), "客户资料", "customer", String.valueOf(c), "打标签", null, null, null, OFFICE_IP, null, false));
     audit.writeAlone(new Audit.Entry(Audit.Actor.staff(cs.id(), "客服C"), "资金", "fund_tx", String.valueOf(tx), "资金单标完成", null, null, null, OFFICE_IP, null, true));
     audit.writeAlone(new Audit.Entry(Audit.Actor.staff(cs.id(), "客服C"), "客户资料", "customer", String.valueOf(other), "改资料", null, null, null, OFFICE_IP, null, false));
+    // 别的客户的资金单和资金单审计（#133 审查 M7 / M10：资金流水、资金单审计都要按客户过滤）
+    String otherNo = "CBO" + System.nanoTime();
+    long otherTx = fund(other, otherNo, now.minusMinutes(10));
+    audit.writeAlone(new Audit.Entry(Audit.Actor.staff(cs.id(), "客服C"), "资金", "fund_tx", String.valueOf(otherTx), "资金单标失败", null, null, null, OFFICE_IP, null, true));
 
     JsonNode a = getOk("/api/admin/customers/" + c + "/activity?size=20", cs);
     List<String> got = new ArrayList<>();
     for (JsonNode it : a.get("items")) got.add(it.get("source").asString() + "|" + it.path("action").asString() + "|" + it.get("objectType").asString());
     assertThat(got).as("审计两条（客户本人、他的资金单）+ 资金流水一条").contains("AUDIT|打标签|customer", "AUDIT|资金单标完成|fund_tx", "FUND||fund_tx");
     assertThat(got).as("别的客户的审计不混进来").doesNotContain("AUDIT|改资料|customer");
+    assertThat(got).as("别的客户的资金单审计不混进来").doesNotContain("AUDIT|资金单标失败|fund_tx");
+    assertThat(a.toString()).as("别的客户的资金流水不混进来").doesNotContain(otherNo);
+    assertThat(a.get("total").asLong()).as("只有这位客户的 3 条").isEqualTo(3);
     JsonNode fundRow = null;
     for (JsonNode it : a.get("items")) if ("FUND".equals(it.get("source").asString())) fundRow = it;
     assertThat(fundRow.get("txNo").asString()).isEqualTo(no);
@@ -179,6 +216,100 @@ class CustomerBlocksTest extends ApprovalTestSupport {
       assertThat(r.getStatus()).as(block + " 范围外 404").isEqualTo(404);
       assertThat(r.getContentAsString()).doesNotContain("192.0.2.77");
       assertThat(denials(mine)).as(block + " 记越权访问").isEqualTo(before + 1);
+    }
+    // 越权访问不列进被访问客户的操作记录（Amos 12-22 确认）
+    JsonNode t = getOk("/api/admin/customers/" + theirs + "/activity?size=20", who("sa", "超管SA"));
+    assertThat(t.toString()).as("越权访问不算对这位客户做了什么").doesNotContain("越权访问");
+  }
+
+  @Test
+  @DisplayName("#133 🔴1 撞号：撤销认证的审计对象号是客户号——认证单号撞上 B 的客户号时，B 的撤销认证只在 B 的档案里，不出现在认证单主人 A 的档案里")
+  void 撤销认证不串号() throws Exception {
+    Who sa = who("sa", "超管SA");
+    long b = customer(null);
+    // A：认证单号正好等于 B 的客户号的那位客户（库里已经有这个号的单就用它的主人，没有就造一位、插一张指定号的单）
+    List<Long> owner = jdbc.queryForList("SELECT customer_id FROM kyc_application WHERE id = ?", Long.class, b);
+    long a;
+    if (owner.isEmpty()) {
+      a = customer(null);
+      kycApp(b, a, "SUBMITTED");
+    } else {
+      a = owner.get(0);
+    }
+    assertThat(a).as("撞号的认证单是别的客户的").isNotEqualTo(b);
+    long bApp = kycApp(null, b, "APPROVED");
+    assertThat(bApp).as("B 自己的认证单号不等于 B 的客户号").isNotEqualTo(b);
+    String staffName = "撤销员" + System.nanoTime() % 1_000_000;
+    noticeOf.add(b);
+    kyc.revoke(b, "撞号用例", sa.id(), staffName, OFFICE_IP);
+
+    assertThat(rows(getOk("/api/admin/customers/" + b + "/activity?size=20", sa)))
+        .as("B 自己看得到撤销认证和经办人").contains("AUDIT|撤销认证|kyc_application|" + staffName);
+    assertThat(getOk("/api/admin/customers/" + a + "/activity?size=50", sa).toString()).as("A 的档案里没有 B 的撤销认证").doesNotContain(staffName);
+  }
+
+  @Test
+  @DisplayName("#133 M5b 操作记录翻页：两种来源 26 条、同一时刻交错，20 条一页翻完不重不漏、按 (时刻, sid) 倒序")
+  void 操作记录翻页() throws Exception {
+    Who cs = who("cs", "客服C");
+    long c = customer(null);
+    String tag = "翻页" + System.nanoTime() % 1_000_000 + "-";
+    for (int i = 0; i < 13; i++) {
+      audit.writeAlone(new Audit.Entry(Audit.Actor.staff(cs.id(), "客服C"), "客户资料", "customer", String.valueOf(c), tag + i, null, null, null, OFFICE_IP, null, false));
+    }
+    // 资金单的建单时刻取审计的时刻：两种来源同一时刻交错
+    List<Timestamp> ats = jdbc.queryForList("SELECT at_utc FROM audit_log WHERE object_type = 'customer' AND object_id = ? AND action LIKE ? ORDER BY id", Timestamp.class,
+        String.valueOf(c), tag + "%");
+    assertThat(ats).hasSize(13);
+    List<String> want = new ArrayList<>();
+    for (int i = 0; i < 13; i++) {
+      String no = "CBP" + System.nanoTime();
+      fund(c, no, ats.get(i).toLocalDateTime());
+      want.add("FUND|" + no);
+      want.add("AUDIT|" + tag + i);
+    }
+    List<String> seen = new ArrayList<>();
+    List<String> order = new ArrayList<>();
+    String after = null;
+    for (int page = 0; page < 5; page++) {
+      JsonNode p = getOk("/api/admin/customers/" + c + "/activity?size=20" + (after == null ? "" : "&after=" + after), cs);
+      assertThat(p.get("total").asLong()).isEqualTo(26);
+      for (JsonNode it : p.get("items")) {
+        seen.add("FUND".equals(it.get("source").asString()) ? "FUND|" + it.get("txNo").asString() : "AUDIT|" + it.get("action").asString());
+        order.add(it.get("at").asString());
+      }
+      after = p.get("next").isNull() ? null : p.get("next").asString();
+      if (after == null) break;
+    }
+    assertThat(seen).as("翻完不重不漏").hasSize(26).doesNotHaveDuplicates().containsExactlyInAnyOrderElementsOf(want);
+    List<String> sorted = new ArrayList<>(order);
+    sorted.sort(java.util.Comparator.reverseOrder());
+    assertThat(order).as("按时刻倒序").isEqualTo(sorted);
+  }
+
+  @Test
+  @DisplayName("#133 KYC 审批单归 KH-05：运营、财务（有 KH-09、没有 KH-05）看不到这位客户的 KYC 审批单记录，别的审批单照看；超管看得到")
+  void KYC审批单只给KH05() throws Exception {
+    long c = customer(null);
+    Who sa = who("sa", "超管SA");
+    String tag = "K" + System.nanoTime() % 1_000_000;
+    for (String type : List.of("KYC", "MT_LEV")) {
+      jdbc.update("INSERT INTO approval (approval_no, type, ref_id, summary, initiator_type, initiator_id, initiator_name, status, deadline_at_utc, created_at)"
+          + " VALUES (?, ?, ?, ?, 'CUSTOMER', ?, 'Budi', 'PENDING', ?, ?)", "APR-" + tag + type.charAt(0), type, tag, type + tag, c, Timestamp.valueOf(now().plusDays(1)),
+          Timestamp.valueOf(now()));
+      long id = jdbc.queryForObject("SELECT id FROM approval WHERE approval_no = ?", Long.class, "APR-" + tag + type.charAt(0));
+      approvals.add(id);
+      audit.writeAlone(new Audit.Entry(Audit.Actor.staff(sa.id(), "审核员" + tag), "审批", "approval", String.valueOf(id), "领取" + type, null, null, null, OFFICE_IP, null, false));
+    }
+    assertThat(rows(getOk("/api/admin/customers/" + c + "/activity?size=20", sa))).as("超管两张都看得到")
+        .contains("AUDIT|领取KYC|approval|审核员" + tag, "AUDIT|领取MT_LEV|approval|审核员" + tag);
+    for (String role : List.of("op", "fn")) {
+      Who w = who(role, "档案" + role);
+      assertThat(has(w, "KH-09")).as(role + " 有 KH-09").isTrue();
+      assertThat(has(w, "KH-05")).as(role + " 没有 KH-05").isFalse();
+      List<String> got = rows(getOk("/api/admin/customers/" + c + "/activity?size=20", w));
+      assertThat(got).as(role + " 看不到 KYC 审批单（审核人、审核结果归 KH-05）").doesNotContain("AUDIT|领取KYC|approval|审核员" + tag);
+      assertThat(got).as(role + " 别的审批单照看").contains("AUDIT|领取MT_LEV|approval|审核员" + tag);
     }
   }
 }
