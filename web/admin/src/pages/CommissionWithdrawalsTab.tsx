@@ -4,13 +4,14 @@ import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { money } from './CommissionPage';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * 后台「佣金与日结 › 提佣单」（第 5 批 B5-4，SP-07；接口写死 GET /api/admin/commission/withdrawals）。
  * 每笔提佣都走审批中心（类型 CWD），这里只列单、按状态和 IB 客户号筛；核对和通过 / 驳回在审批单详情里做。按建单时间倒序、"加载更多"。
  */
 interface Row { id: number; txNo: string; ibNo: string; ibName: string | null; status: string; amount: string; createdAt: string; updatedAt: string }
-interface Page { items: Row[]; total: number; size: number; next: string | null }
+interface Page { items: Row[]; total: number; size: number; next: string | null; stats?: { from?: string | null; to?: string } }
 interface Filter { ibNo: string; status: string }
 const EMPTY: Filter = { ibNo: '', status: '' };
 const COLOR: Record<string, string> = { PENDING: 'gold', DONE: 'green', REJECTED: 'red', WITHDRAWN: 'default' };
@@ -25,33 +26,56 @@ export function CommissionWithdrawalsTab() {
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
+  // 第 6 批 B6-9d LB-2（AC-35-06 L7）：按申请时间，默认近 30 天、前端显式发（后端不带时间参数不筛）；记 sessionStorage（LB-6）
+  const [span, setSpan] = useSpanState('commission.withdrawals');
+  const tooLong = rangeTooLong(span);
   const canView = can(me, 'SP-07');
+  const clearRows = () => { setRows([]); setTotal(0); setNext(null); setRange(null); };
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      clearRows();
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
       if (after) qs.set('after', after);
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
       if (filter.status) qs.set('status', filter.status);
       const p = await api<Page>(`/api/admin/commission/withdrawals?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setTotal(p.total);
       setNext(p.next);
+      setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
     } catch (e) {
+      // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [canView, filter, t]);
+    // span 是对象，按里面的值比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canView, filter, t, span.span, span.from, span.to, tooLong]);
 
   useEffect(() => { void load(); }, [load]);
 
   if (!canView) return <Alert type="error" showIcon message={t('err.FORBIDDEN')} />;
 
+  // 清除筛选 / 重置：输入框、状态和时间段一起回默认
+  const clearFilters = () => { setDraft(EMPTY); setFilter(EMPTY); setSpan({}); };
+  const filtered = !!(filter.ibNo.trim() || filter.status) || spanFiltered(span);
   const cols = [
     { title: t('cwd.txNo'), dataIndex: 'txNo', key: 'txNo', className: 'dl-nowrap' },
     { title: t('comm.ib'), key: 'ib', render: (_: unknown, r: Row) => `${r.ibNo}${r.ibName ? ` · ${r.ibName}` : ''}` },
@@ -67,15 +91,18 @@ export function CommissionWithdrawalsTab() {
       <p className="muted">{t('cwd.listSub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Input aria-label={t('comm.ibNo')} placeholder={t('comm.ibNo')} style={{ width: 150 }} value={draft.ibNo}
           onChange={(e) => setDraft({ ...draft, ibNo: e.target.value })} onPressEnter={() => setFilter(draft)} />
         <Select aria-label={t('comm.status')} style={{ width: 130 }} value={draft.status} onChange={(v) => setDraft({ ...draft, status: v })}
           options={[{ value: '', label: t('settle.allStatus') }, ...['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((s) => ({ value: s, label: t(`cwd.st.${s}`) }))]} />
         <Button type="primary" onClick={() => setFilter(draft)}>{t('comm.search')}</Button>
-        <Button onClick={() => { setDraft(EMPTY); setFilter(EMPTY); }}>{t('comm.reset')}</Button>
+        <Button onClick={clearFilters}>{t('comm.reset')}</Button>
       </Space>
+      {tooLong && <RangeTooLong />}
+      {range && !tooLong && <RangeHint {...range} />}
       <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: true }}
-        locale={{ emptyText: t('cwd.none') }} />
+        locale={{ emptyText: <ListEmpty filtered={filtered} title={t('cwd.listEmpty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}
