@@ -1077,7 +1077,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   public Map<String, Object> adminDetail(long id, AdminContext ctx) {
     DataScope.Clause check = ctx.scope("c.sales_id");
     Long visible = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
-        + " WHERE f.id=? AND f.type='WITHDRAW' AND " + check.sql(), Long.class, appendArgs(check.args(), id));
+        // 范围条件放前面，和参数顺序（范围参数在前、单号在后）一致（移植 staging #122；原来写反了，"名下"范围在 id 对齐时能看到范围外的单）
+        + " WHERE " + check.sql() + " AND f.id=? AND f.type='WITHDRAW'", Long.class, appendArgs(check.args(), id));
     if (visible == null || visible == 0) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
