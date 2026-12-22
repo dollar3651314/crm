@@ -42,6 +42,7 @@ class CustomerActionsTest extends ApprovalTestSupport {
   @Autowired Customers customers;
   @Autowired CustomerActionsService actions;
   @Autowired WithdrawalPayoutOps payouts;
+  @Autowired org.springframework.core.env.Environment env;
 
   final List<Long> custIds = new ArrayList<>();
   final List<Long> fundTx = new ArrayList<>();
@@ -50,7 +51,6 @@ class CustomerActionsTest extends ApprovalTestSupport {
   void cleanOwn() {
     for (Long id : fundTx) jdbc.update("DELETE FROM fund_tx WHERE id = ?", id);
     for (Long c : custIds) {
-      jdbc.update("DELETE FROM customer_note WHERE customer_id = ?", c);
       jdbc.update("DELETE FROM withdraw_address_block WHERE customer_id = ?", c);
       jdbc.update("DELETE FROM customer_notice WHERE customer_id = ? AND event = 'E-51'", c);
       jdbc.update("DELETE FROM mail_outbox WHERE kind = 'CUST_WITHDRAW_ADDRESS_DISABLED' AND to_addr = (SELECT email FROM customer WHERE id = ?)", c);
@@ -224,6 +224,64 @@ class CustomerActionsTest extends ApprovalTestSupport {
     jdbc.update("UPDATE customer SET status = 'ACTIVE' WHERE id = ?", c);
     assertThatThrownBy(() -> payouts.submit(other, "ERC20", ETH, new BigDecimal("100.00"), "rid-" + System.nanoTime())).as("停用只对这位客户")
         .satisfies(e -> assertThat(e instanceof BizException b && "WITHDRAW_ADDRESS_BLOCKED".equals(b.code())).isFalse());
+  }
+
+  /** 提交出金，返回错误码（没被拒返回 "OK"；被拒于别的原因返回那个码） */
+  String submitCode(long cid, String chain, String addr) {
+    try {
+      payouts.submit(cid, chain, addr, new BigDecimal("100.00"), "rid-" + System.nanoTime());
+      return "OK";
+    } catch (BizException e) {
+      return e.code();
+    }
+  }
+
+  @Test
+  @DisplayName("B6-11b #144 审查 🔴1：0x 地址在 EVM 链之间是同一个钱包——停 ERC20 后 BSC 填同一地址（大小写不同也算）被拦，反过来停 BSC 后 ERC20 也拦；TRC20 不受影响；列表里同地址的两条链都标已停用；另一条链上再停 409")
+  void 链族同地址都拦() throws Exception {
+    Who fn = who("fn", "财务链族");
+    LocalDateTime t = now();
+    long a = customer(null, true);
+    withdrawal(a, "ERC20", ETH, t.minusDays(2));
+    withdrawal(a, "BSC", ETH, t.minusDays(1));
+    withdrawal(a, "TRC20", TRON, t.minusDays(1));
+    okPost("/api/admin/customers/" + a + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH, "reason", "疑似盗号"));
+    assertThat(submitCode(a, "BSC", ETH)).as("停 ERC20 → BSC 同地址").isEqualTo("WITHDRAW_ADDRESS_BLOCKED");
+    assertThat(submitCode(a, "BSC", ETH.toLowerCase())).as("停 ERC20 → BSC 同地址（小写）").isEqualTo("WITHDRAW_ADDRESS_BLOCKED");
+    assertThat(submitCode(a, "TRC20", TRON)).as("TRC20 不受影响").isNotEqualTo("WITHDRAW_ADDRESS_BLOCKED");
+    JsonNode l = getOk("/api/admin/customers/" + a + "/withdraw-addresses", fn);
+    for (JsonNode it : l.get("items")) {
+      assertThat(it.get("blocked").asBoolean()).as(it.get("chain").asString() + " 的停用标记").isEqualTo(!"TRC20".equals(it.get("chain").asString()));
+    }
+    long before = jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ?", Long.class, a);
+    long auditsBefore = audits(a);
+    MockHttpServletResponse again = rawPost("/api/admin/customers/" + a + "/withdraw-addresses/block", fn, Map.of("chain", "BSC", "address", ETH, "reason", "再停"));
+    assertThat(again.getStatus()).as("同链族已停用：409").isEqualTo(409);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ?", Long.class, a)).isEqualTo(before);
+    assertThat(audits(a)).as("被拒不写审计").isEqualTo(auditsBefore);
+
+    long b = customer(null, true);
+    withdrawal(b, "BSC", ETH, t.minusDays(1));
+    okPost("/api/admin/customers/" + b + "/withdraw-addresses/block", fn, Map.of("chain", "BSC", "address", ETH.toLowerCase(), "reason", "疑似盗号"));
+    assertThat(submitCode(b, "ERC20", ETH)).as("反向：停 BSC → ERC20 同地址").isEqualTo("WITHDRAW_ADDRESS_BLOCKED");
+    assertThat(submitCode(b, "TRC20", TRON)).as("TRC20 不受影响").isNotEqualTo("WITHDRAW_ADDRESS_BLOCKED");
+  }
+
+  @Test
+  @DisplayName("B6-11b #144 审查 🟡2：customer_note 只增——运行账号 UPDATE / DELETE 没有权限被拒；迁移账号改删被触发器拒；行原样不动")
+  void 备注只增() throws Exception {
+    long c = customer(null, true);
+    jdbc.update("INSERT INTO customer_note (customer_id, staff_id, staff_name, content, created_at) VALUES (?, 1, '测试', '原文', ?)", c, Timestamp.valueOf(now()));
+    long id = jdbc.queryForObject("SELECT MAX(id) FROM customer_note WHERE customer_id = ?", Long.class, c);
+    assertThatThrownBy(() -> jdbc.update("UPDATE customer_note SET content = '改' WHERE id = ?", id)).rootCause().hasMessageContaining("UPDATE command denied");
+    assertThatThrownBy(() -> jdbc.update("DELETE FROM customer_note WHERE id = ?", id)).rootCause().hasMessageContaining("DELETE command denied");
+    try (java.sql.Connection conn = java.sql.DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
+        env.getProperty("spring.flyway.password", "")); java.sql.Statement st = conn.createStatement()) {
+      for (String sql : new String[] {"UPDATE customer_note SET content = '改' WHERE id = " + id, "DELETE FROM customer_note WHERE id = " + id}) {
+        assertThatThrownBy(() -> st.executeUpdate(sql)).as(sql).hasMessageContaining("customer_note is append-only");
+      }
+    }
+    assertThat(jdbc.queryForObject("SELECT content FROM customer_note WHERE id = ?", String.class, id)).isEqualTo("原文");
   }
 
   @Test

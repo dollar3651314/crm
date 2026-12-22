@@ -13,6 +13,13 @@ CREATE TABLE customer_note (
   CONSTRAINT fk_customer_note_customer FOREIGN KEY (customer_id) REFERENCES customer (id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '客户内部备注（客户看不到；只追加，程序里没有改和删，照 customer_follow_up）';
 
+-- 只增（#144 审查 🟡2，进 db/append-only.json）：运行账号只有 SELECT、INSERT；就算有权限的账号改删，触发器也拒
+CREATE TRIGGER customer_note_no_update BEFORE UPDATE ON customer_note FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'customer_note is append-only';
+
+CREATE TRIGGER customer_note_no_delete BEFORE DELETE ON customer_note FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'customer_note is append-only';
+
 CREATE TABLE withdraw_address_block (
   id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   customer_id BIGINT UNSIGNED NOT NULL,

@@ -54,11 +54,20 @@ public class WithdrawAddressService {
     return "TRC20".equals(chain) ? a : a.toLowerCase(Locale.ROOT);
   }
 
-  /** 门户出金提交时核：这个地址被停用了没有 */
+  /**
+   * 链族（#144 审查 🔴1，Amos 12-22 确认）：0x 地址在 EVM 链（ERC20、BSC 及以后加的 EVM 链）之间是同一把私钥、同一个钱包，
+   * 停用一处全部拦；TRC20 单独一族。比对按"链族 + 规范化地址"。
+   */
+  static String family(String chain) {
+    return "TRC20".equals(chain) ? "TRON" : "EVM";
+  }
+
+  /** 门户出金提交时核：这个地址（同链族里任何一条链上）被停用了没有 */
   boolean blocked(long customerId, String chain, String address) {
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ? AND chain = ? AND address = ?", Integer.class, customerId, chain,
+    String fam = family(chain);
+    List<String> chains = jdbc.queryForList("SELECT chain FROM withdraw_address_block WHERE customer_id = ? AND address = ?", String.class, customerId,
         key(chain, address));
-    return n != null && n > 0;
+    return chains.stream().anyMatch(c -> family(c).equals(fam));
   }
 
   /** 地址列表：这位客户出金单里用过的地址，首次使用倒序（新的在前） */
@@ -80,10 +89,13 @@ public class WithdrawAddressService {
           });
         }, customerId);
     jdbc.query("SELECT chain, address, created_at, reason FROM withdraw_address_block WHERE customer_id = ?", rs -> {
-      Map<String, Object> m = byKey.get(rs.getString(1) + "|" + rs.getString(2));
-      if (m != null) {
-        m.put("blocked", true);
-        m.put("blockedAt", wall(rs.getTimestamp(3).toLocalDateTime()));
+      String fam = family(rs.getString(1));
+      for (Map<String, Object> m : byKey.values()) {
+        String c = (String) m.get("chain");
+        if (family(c).equals(fam) && key(c, (String) m.get("address")).equals(rs.getString(2)) && !Boolean.TRUE.equals(m.get("blocked"))) {
+          m.put("blocked", true);
+          m.put("blockedAt", wall(rs.getTimestamp(3).toLocalDateTime()));
+        }
       }
     }, customerId);
     List<Map<String, Object>> items = new ArrayList<>(byKey.values());
@@ -102,6 +114,7 @@ public class WithdrawAddressService {
     List<String> used = jdbc.query("SELECT DISTINCT f.to_address FROM fund_tx f WHERE f.customer_id = ? AND f.type = 'WITHDRAW' AND f.to_chain = ?"
         + " AND f.to_address IS NOT NULL", (rs, i) -> rs.getString(1), customerId, c);
     if (k.isEmpty() || used.stream().noneMatch(a -> key(c, a).equals(k))) throw new BizException(404, "ADDRESS_NOT_FOUND", "这位客户没有用过这个出金地址");
+    if (blocked(customerId, c, k)) throw new BizException(409, "ADDRESS_ALREADY_BLOCKED", "这个地址已经停用了"); // 同链族别的链上停过也算
     LocalDateTime now = ClockConfig.utc(clock);
     try {
       jdbc.update("INSERT INTO withdraw_address_block (customer_id, chain, address, reason, staff_id, created_at) VALUES (?, ?, ?, ?, ?, ?)", customerId, c, k, why,
