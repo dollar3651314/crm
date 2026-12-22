@@ -103,12 +103,21 @@ jobs:
         run: scripts/ci-coverage.sh --static
       - name: 进度门禁（要交 Amos 验收的批次：AC 全有用例、没有只覆盖一半、后台没有占位页、ALLOW 为空；Amos 2026-12-16"别再丢功能"）
         run: node scripts/progress-report.mjs --check
-      - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
-        run: node scripts/check-migrations.mjs --base-ref origin/staging
-      - name: 编号泄露契约测试的已知问题只许删不许加（基线和 staging 比；PR #31 审查 🟡5）
-        run: node scripts/check-leak-baseline.mjs --base-ref origin/staging
-      - name: 敏感字段行为扫描的登记表（没扫的接口、允许名单）只许删不许加（和 staging 比；#122 复审 🔴R2）
-        run: node scripts/check-scan-registry.mjs --base-ref origin/staging
+      - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；目标分支上已有的迁移不能改）
+        env:
+          # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+        run: node scripts/check-migrations.mjs --base-ref origin/$BASE_REF
+      - name: 编号泄露契约测试的已知问题只许删不许加（基线和目标分支比，push 和所在分支比；PR #31 审查 🟡5）
+        env:
+          # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+        run: node scripts/check-leak-baseline.mjs --base-ref origin/$BASE_REF
+      - name: 敏感字段行为扫描的登记表（没扫的接口、允许名单）只许删不许加（和目标分支比，push 和所在分支比；#122 复审 🔴R2）
+        env:
+          # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+        run: node scripts/check-scan-registry.mjs --base-ref origin/$BASE_REF
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
       - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）
@@ -117,8 +126,11 @@ jobs:
         run: node scripts/check-e2e-text.mjs
       - name: e2e 量排版之前要先等被量的元素（evaluate 里读 getBoundingClientRect / scrollWidth 等之前，同一个函数里等过同一批元素；#114 只等了时区标记，同类第 2 次，C165 ③）
         run: node scripts/check-e2e-measure.mjs
-      - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和 staging 比只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
-        run: node scripts/check-admin-entries.mjs --base-ref origin/staging
+      - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
+        env:
+          # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+        run: node scripts/check-admin-entries.mjs --base-ref origin/$BASE_REF
       - name: 测试里按 actor_id / initiator_id 找行要带类型列（客户 id 和员工 id 两套自增会撞号，同类第 3 次，C165 ③）
         run: node scripts/check-test-sql-type.mjs
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
