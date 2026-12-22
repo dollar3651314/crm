@@ -97,6 +97,77 @@ class FundListPermTest extends ApprovalTestSupport {
     }
   }
 
+  // ------------------------------------------------------------------ 出金详情的数据范围参数绑反（main 热修，移植 staging #122 的修复）
+
+  long seq;
+
+  long rawCustomer(Long salesId) {
+    String no = "H" + System.nanoTime() % 1_000_000_000L + (++seq);
+    String email = no.toLowerCase() + "@example.test";
+    jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, sales_id, ref_source, created_at, updated_at)"
+        + " VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', ?, '自然流量', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", no, email, email, no, salesId);
+    return jdbc.queryForObject("SELECT id FROM customer WHERE customer_no = ?", Long.class, no);
+  }
+
+  long rawWithdrawal(long customerId) {
+    String no = "WDR-H" + System.nanoTime() % 1_000_000_000L + (++seq);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, created_at, updated_at)"
+        + " VALUES (?, 'WITHDRAW', 'PENDING', ?, 100.00, 'MAIN', 'TRC20', 'TXYZabcdefghijklmnopqrstuvwxyz1234', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", no, customerId);
+    return jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, no);
+  }
+
+  /** 自建角色：只有 ZJ-01、范围"名下" */
+  long ownScopeRole() throws Exception {
+    Who sa = who("sa", "超管SA");
+    return body(post("/api/admin/roles", sa, Map.of("name", "名下资金" + System.nanoTime() % 1_000_000, "dataScope", "OWN", "perms", List.of("ZJ-01"),
+        "reason", "测试", "confirm", true)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())).get("id").asLong();
+  }
+
+  /** 指定 id 的员工（造"员工 id = 出金单 id"的对齐情况）；调用前要先确认这个 id 没被占 */
+  Who staffWithId(long id, long role) throws Exception {
+    String email = "own" + id + "x" + System.nanoTime() % 100_000 + "@example.test";
+    jdbc.update("INSERT INTO staff (id, email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?,?, 'ACTIVE', ?, UTC_TIMESTAMP(3))",
+        id, email, email, "名下资金员工", role, Passwords.hash(PASSWORD));
+    byte[] secret = Totp.newSecret();
+    jdbc.update("UPDATE staff SET totp_secret_enc = ? WHERE id = ?", cipher.encrypt(id, secret), id);
+    Staff t = new Staff(id, email, secret, "名下资金员工");
+    return new Who(t, login(t, OFFICE_IP));
+  }
+
+  @Test
+  @DisplayName("出金详情数据范围（main 热修，移植 #122）：名下范围的员工，员工 id 恰好等于某张出金单 id、那张单客户的销售 id 又等于范围外目标单 id 时——"
+      + "范围外的单必须 404、不带单号；名下客户的单照常 200（参数绑反时这两条都错）")
+  void 出金详情范围参数不绑反() throws Exception {
+    Staff other = staff("sl", "别的销售");
+    long role = ownScopeRole();                                       // 先把要建的员工都建好，下面挑的 id 不会再被占
+    long target;                                                      // 范围外的目标单 T（别的销售的客户）；它的 id 当员工 id 要没被占
+    do {
+      target = rawWithdrawal(rawCustomer(other.id()));
+    } while (count("SELECT COUNT(*) FROM staff WHERE id = ?", target) > 0);
+    staffWithId(target, roleId("sl"));                                // 销售 Y：员工 id = T 的单号 id（customer.sales_id 有外键，要真有这个员工）
+    long bridge;                                                      // W2：客户的销售是 Y（销售 id = T 的单号 id）
+    do {
+      bridge = rawWithdrawal(rawCustomer(target));
+    } while (count("SELECT COUNT(*) FROM staff WHERE id = ?", bridge) > 0);
+    Who viewer = staffWithId(bridge, role);                           // 看的人：员工 id = W2 的单号 id
+    assertThat(viewer.id()).isEqualTo(bridge);
+    String targetNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, target);
+
+    long audits = count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", viewer.id());
+    MockHttpServletResponse r = raw("/api/admin/funds/withdrawals/" + target, viewer);
+    assertThat(r.getStatus()).as("范围外的出金单按不存在 404").isEqualTo(404);
+    assertThat(r.getContentAsString()).doesNotContain(targetNo);
+    // staging 上范围外但存在的单和不存在一样 404，另记一条"越权访问"（AC-31-02，和客户、划转同一口径；main 热修版没有这条，回合时按 staging 改）
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", viewer.id())).as("只多一条越权访问，别的审计不写").isEqualTo(audits + 1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问' AND object_type = 'fund_tx' AND object_id = ?",
+        viewer.id(), String.valueOf(target))).as("越权访问记在目标单上").isEqualTo(1);
+
+    long mine = rawWithdrawal(rawCustomer(viewer.id()));
+    MockHttpServletResponse ok = raw("/api/admin/funds/withdrawals/" + mine, viewer);
+    assertThat(ok.getStatus()).as("名下客户的出金单能看").isEqualTo(200);
+    assertThat(ok.getContentAsString()).contains(jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, mine));
+  }
+
   Who inRole(List<String> perms) throws Exception {
     Who sa = who("sa", "超管SA");
     long role = body(post("/api/admin/roles", sa, Map.of("name", "资金" + System.nanoTime() % 1_000_000, "dataScope", "ALL", "perms", perms,
