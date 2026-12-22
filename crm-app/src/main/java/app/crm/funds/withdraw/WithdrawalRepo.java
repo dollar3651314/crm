@@ -16,7 +16,7 @@ import org.springframework.stereotype.Repository;
 public class WithdrawalRepo {
   private static final String COLS = "id, tx_no, customer_id, status, amount, to_chain, to_address, payout_no, payout_attempt,"
       + " paid_raw, request_id, sent_at_utc, unknown_at_utc, created_at, reason, payout_state, payout_mismatch,"
-      + " manual_check_result, refunded_at_utc, refunded_by";
+      + " manual_check_result, refunded_at_utc, refunded_by, restore_check";
 
   private final JdbcTemplate jdbc;
 
@@ -123,11 +123,12 @@ public class WithdrawalRepo {
         rs.getObject("sent_at_utc", LocalDateTime.class), rs.getObject("unknown_at_utc", LocalDateTime.class),
         rs.getObject("created_at", LocalDateTime.class), rs.getString("reason"), rs.getString("payout_state"),
         rs.getBoolean("payout_mismatch"), rs.getString("manual_check_result"),
-        rs.getObject("refunded_at_utc", LocalDateTime.class), rs.getObject("refunded_by", Long.class));
+        rs.getObject("refunded_at_utc", LocalDateTime.class), rs.getObject("refunded_by", Long.class),
+        "PENDING_CHECK".equals(rs.getString("restore_check")));
   }
 
   public record Row(long id, String txNo, long customerId, String status, BigDecimal amount, String chain, String address,
       String payoutNo, Integer payoutAttempt, String txHash, String requestId, LocalDateTime sentAt, LocalDateTime unknownAt,
       LocalDateTime createdAt, String reason, String payoutState, boolean payoutMismatch, String manualCheckResult,
-      LocalDateTime refundedAt, Long refundedBy) {}
+      LocalDateTime refundedAt, Long refundedBy, boolean restoreCheck) {}
 }

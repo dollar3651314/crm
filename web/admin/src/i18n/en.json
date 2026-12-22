@@ -1544,7 +1544,8 @@
       "DONE": "Completed",
       "FAILED": "Rejected",
       "WAIT_PAYMENT": "Waiting for payment",
-      "REFUNDED": "Refunded to wallet"
+      "REFUNDED": "Refunded to wallet",
+      "PENDING_FIN_CONFIRM": "Pending finance check (restore)"
     },
     "risk": {
       "FIRST_WITHDRAWAL": "First withdrawal",
@@ -1585,7 +1586,8 @@
       "PENDING": "Pending review",
       "DONE": "Done",
       "REJECTED": "Rejected",
-      "WITHDRAWN": "Withdrawn"
+      "WITHDRAWN": "Withdrawn",
+      "APPROVED_WAITING": "Approved, waiting (runs after restore is confirmed)"
     },
     "adjEventId": "Callback event",
     "adjPaid": "Callback amount",

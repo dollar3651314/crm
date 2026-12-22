@@ -12,4 +12,10 @@ public interface WithdrawalPayoutApply {
 
   /** 同一个函数处理回调和查询；返回 true = 这次推进了状态。找不到返回 false。 */
   boolean apply(String payoutNo, String topUpStatus, String txid, String reason);
+
+  /**
+   * 第 7 批 B7-2（R-43-02）：这张出金是不是恢复数据后的"待财务确认"——是的话 {@link #apply} 什么都不改，回调入口只记一行 {@code RESTORE_HELD}，
+   * 留给核对页（B7-3）看 TopUP 说了什么。
+   */
+  boolean heldForRestore(String payoutNo);
 }

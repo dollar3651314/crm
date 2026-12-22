@@ -1,5 +1,7 @@
 package app.crm.restore.api;
 
+import app.crm.common.error.BizException;
+
 import java.time.LocalDateTime;
 import java.util.Optional;
 
@@ -14,6 +16,18 @@ public interface RestoreGate {
 
   /** 当前恢复状态；从没恢复过 = 空 */
   Optional<State> state();
+
+  /** 恢复数据待确认时，新提交 / 人工动钱的接口回的错误码（409）；前端按它取翻译 */
+  String CODE = "RESTORE_PENDING";
+
+  /**
+   * 动钱的入口统一用这个（B7-2，#143 后派工"依据 RestoreGate 统一判断，不在各处散写"）：待确认时抛 409 {@link #CODE}，什么都不做。
+   *
+   * @param what 被拦下的是什么（写进错误信息，如"提交出金"）
+   */
+  default void requireOpen(String what) {
+    if (pending()) throw new BizException(409, CODE, "恢复数据待确认，暂停" + what + "：财务核对完、Amos 在服务器上确认后才恢复");
+  }
 
   /**
    * 恢复状态（一行）。时刻都是 UTC。

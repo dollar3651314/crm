@@ -1,5 +1,10 @@
 package app.crm.restore.internal;
 
+import app.crm.restore.api.RestoreConversion;
+import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.List;
+
 import app.crm.common.time.ClockConfig;
 import java.time.Clock;
 import org.slf4j.Logger;
@@ -20,11 +25,13 @@ class RestoreStartup implements ApplicationRunner {
   private final RestoreStateRepo repo;
   private final TransactionTemplate tx;
   private final Clock clock;
+  private final List<RestoreConversion> conversions;
 
-  RestoreStartup(RestoreStateRepo repo, TransactionTemplate tx, Clock clock) {
+  RestoreStartup(RestoreStateRepo repo, TransactionTemplate tx, Clock clock, List<RestoreConversion> conversions) {
     this.repo = repo;
     this.tx = tx;
     this.clock = clock;
+    this.conversions = conversions.stream().sorted(Comparator.comparingInt(RestoreConversion::order)).toList();
   }
 
   @Override
@@ -36,16 +43,20 @@ class RestoreStartup implements ApplicationRunner {
   boolean runOnce() {
     Boolean done = tx.execute(s -> {
       // 事务第一句就是条件更新（不先读，规矩 2）
-      if (!repo.claimConversion(ClockConfig.utc(clock))) return false;
-      convert();
+      LocalDateTime now = ClockConfig.utc(clock);
+      if (!repo.claimConversion(now)) return false;
+      convert(now);
       return true;
     });
     if (Boolean.TRUE.equals(done)) log.warn("恢复数据：启动后的一次性转换已做完（restore.pending 仍为真，等 crm restore-confirm）");
     return Boolean.TRUE.equals(done);
   }
 
-  /** 转换内容（B7-2 填）：现在什么都不做 */
-  void convert() {
-    // B7-2：出金 → PENDING_FIN_CONFIRM；审批中的出金、未到终态的划转 / 互转子单、调账单 → restore_check = PENDING_CHECK
+  /** 转换内容（B7-2）：各模块的 {@link RestoreConversion} 按顺序做（出金 → PENDING_FIN_CONFIRM；审批中的出金、调账、提佣、未到终态的划转 / 互转打 restore_check）。同一事务，失败整个回滚、下次启动再认领 */
+  void convert(LocalDateTime now) {
+    for (RestoreConversion c : conversions) {
+      int n = c.convert(now);
+      log.warn("恢复数据：一次性转换 {} 改了 {} 行", c.getClass().getSimpleName(), n);
+    }
   }
 }

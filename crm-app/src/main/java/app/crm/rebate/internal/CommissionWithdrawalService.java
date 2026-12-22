@@ -1,5 +1,6 @@
 package app.crm.rebate.internal;
 
+import app.crm.restore.api.RestoreGate;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.docno.DocNo;
@@ -59,9 +60,13 @@ public class CommissionWithdrawalService {
   private final ApplicationEventPublisher events;
   private final Clock clock;
   private final TransactionTemplate tx;
+  /** 第 7 批 B7-2：恢复数据待确认时不收新提佣、审批通过只记"已通过·等执行" */
+  private final RestoreGate restore;
 
   CommissionWithdrawalService(CommissionWithdrawalRepo repo, FundTxService funds, WalletOps walletOps, Wallets wallets, ApprovalCenter approvals, Customers customers,
-      Restrictions restrictions, DocNoAllocator docNo, JdbcTemplate jdbc, ApplicationEventPublisher events, Clock clock, PlatformTransactionManager txm) {
+      Restrictions restrictions, DocNoAllocator docNo, JdbcTemplate jdbc, ApplicationEventPublisher events, Clock clock, PlatformTransactionManager txm,
+      RestoreGate restore) {
+    this.restore = restore;
     this.repo = repo;
     this.funds = funds;
     this.walletOps = walletOps;
@@ -95,6 +100,7 @@ public class CommissionWithdrawalService {
     if (rid.isEmpty() || rid.length() > 64) throw new BizException(400, "REQUEST_ID_INVALID", "请求编号必填（最多 64 个字符）");
     CommissionWithdrawalRepo.Row first = repo.byRequest(customerId, rid);
     if (first != null) return replay(first, amount);
+    restore.requireOpen("提佣"); // B7-2：409，不建单、不冻结
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
     // R-11-09：佣金冻结 → 按钮灰、后端也拦（冻结 / 解冻入口在 B5-8）。这里事务外先看一眼、快速给提示；定论在事务里锁住客户行之后（#96 审查 🟡2）
     if (restrictions.active(customerId, Restrictions.COMMISSION_FREEZE)) throw frozen();
@@ -213,6 +219,11 @@ public class CommissionWithdrawalService {
   void approved(CommissionWithdrawalApprovalHandler.Subject s, long reviewerId, String reviewerName) {
     FundTx f = s.fund();
     if (f.status() != FundTxStatus.PENDING) throw new BizException(409, "WITHDRAWAL_STATE", "这张提佣单不在待审核状态");
+    if (restore.pending()) {
+      // B7-2：恢复数据待确认 → 已通过·等执行；佣金钱包仍冻结、主钱包不加，确认后执行（B7-4）
+      funds.transitionLocked(f, FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName), "提佣审批通过；恢复数据待确认，确认后自动执行");
+      return;
+    }
     WalletOps.State cw = s.commission();
     // 11.7：扣之前再查"余额 ≥ 冻结、冻结 ≥ 这笔"，不满足不让通过、告警
     if (cw == null || s.main() == null || cw.balance().compareTo(cw.frozen()) < 0 || cw.frozen().compareTo(f.amount()) < 0) {
@@ -245,7 +256,7 @@ public class CommissionWithdrawalService {
   // ------------------------------------------------------------------ 后台列表
 
   static final app.crm.common.web.Paging.CursorCols CURSOR = new app.crm.common.web.Paging.CursorCols("fund_tx", "f", "created_at", "id");
-  static final java.util.Set<String> STATUSES = java.util.Set.of("PENDING", "DONE", "REJECTED", "WITHDRAWN");
+  static final java.util.Set<String> STATUSES = java.util.Set.of("PENDING", "APPROVED_WAITING", "DONE", "REJECTED", "WITHDRAWN"); // APPROVED_WAITING：第 7 批 B7-2
 
   /** 后台提佣单列表（GET /api/admin/commission/withdrawals）：状态、IB 客户号筛选，按建单时间倒序 */
   public app.crm.common.web.Paging.Page<Map<String, Object>> adminList(String status, String ibNo, Integer size, String after) {

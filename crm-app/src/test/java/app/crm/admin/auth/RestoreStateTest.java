@@ -60,7 +60,9 @@ class RestoreStateTest extends ApprovalTestSupport {
   void restoreParams() {
     jdbc.update("DELETE FROM restore_state");
     for (String k : KEYS) {
-      if (saved.containsKey(k)) jdbc.update("UPDATE sys_param SET param_value = ? WHERE param_key = ?", saved.get(k), k);
+      // B7-2 起 TRANSFER_ENABLED 由迁移种子带着，开头被删过：按原值插回（不只 UPDATE）
+      if (saved.containsKey(k)) jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at) VALUES (?, ?, UTC_TIMESTAMP(3)) AS v"
+          + " ON DUPLICATE KEY UPDATE param_value = v.param_value", k, saved.get(k));
       else jdbc.update("DELETE FROM sys_param WHERE param_key = ?", k);
     }
   }

@@ -1,5 +1,7 @@
 package app.crm.funds.transfer;
 
+import app.crm.common.param.SysParams;
+import app.crm.restore.api.RestoreGate;
 import app.crm.admin.api.AdminContext;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.AuditQuery;
@@ -68,9 +70,18 @@ public class TransferService {
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
+  /** 第 7 批 B7-2：恢复数据待确认时不发 MT5、不收新划转（R-43-01） */
+  private final RestoreGate restore;
+  private final SysParams params;
+
+  /** 划转开关（R-06-03；第 7 批 Q5 A）：sys_param 里 '0' = 关，没有这一行按开；只在提交时查 */
+  public static final String KEY_ENABLED = "TRANSFER_ENABLED";
 
   public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
-      Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm) {
+      Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm, RestoreGate restore,
+      SysParams params) {
+    this.restore = restore;
+    this.params = params;
     this.jdbc = jdbc;
     this.funds = funds;
     this.wallets = wallets;
@@ -96,8 +107,20 @@ public class TransferService {
         inFlight.setScale(2, RoundingMode.HALF_UP), max);
   }
 
+  /**
+   * 划转、互转提交前的两道开关（B7-2）：恢复数据待确认 → 409 RESTORE_PENDING；划转开关关 → 409 TRANSFER_DISABLED（R-06-03）。
+   * 放在提交的第一句：被拦下的不建单、不冻结、不调网关。
+   */
+  void requireSubmitOpen() {
+    restore.requireOpen("划转");
+    if ("0".equals(params.get(KEY_ENABLED).orElse("1"))) {
+      throw new BizException(409, "TRANSFER_DISABLED", "划转暂停，请稍后再试");
+    }
+  }
+
   /** 钱包 → MT5：一个事务建单 + freeze；网关断开不建单。 */
   public FundTx walletToMt5(long customerId, long login, BigDecimal amount, String requestId) {
+    requireSubmitOpen();
     requireOwned(customerId, login);
     requireAmount(amount);
     requireRequest(requestId);
@@ -110,6 +133,7 @@ public class TransferService {
 
   /** MT5 → 钱包：先算最多可转，建单不动钱包；完成才 credit（先还欠款）。 */
   public FundTx mt5ToWallet(long customerId, long login, BigDecimal amount, String requestId) {
+    requireSubmitOpen();
     requireOwned(customerId, login);
     requireAmount(amount);
     requireRequest(requestId);
@@ -167,6 +191,8 @@ public class TransferService {
 
   /** 原子认领：只有 PENDING 能改成 PROCESSING；已经发过的单不再调网关。 */
   boolean claim(long id) {
+    // B7-2：恢复数据待确认，不认领、不发（单子留在待发，划转和互转两腿都只从这里发）
+    if (restore.pending()) return false;
     boolean[] claimed = {false};
     tx.executeWithoutResult(s -> {
       List<String> rows = jdbc.queryForList("SELECT status FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", String.class, id);

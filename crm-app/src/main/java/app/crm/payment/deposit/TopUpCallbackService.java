@@ -250,8 +250,11 @@ public class TopUpCallbackService {
           chainOrNull(data), data.path("to").asString(null), txid, raw, "出金回调找不到付款编号", now()));
       return Map.of("accepted", true, "unknownWithdrawal", true);
     }
+    // B7-2（R-43-02）：恢复数据后待财务确认的出金——apply 不改状态、不解冻；这里照常记一行，结果标 RESTORE_HELD 给核对页看
+    boolean held = withdrawals.heldForRestore(payoutNo);
     boolean changed = withdrawals.apply(payoutNo, status, txid, reason);
-    tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", changed ? "ACCEPTED" : "DUPLICATE_SAME", row.id(),
+    String result = held && !changed ? "RESTORE_HELD" : changed ? "ACCEPTED" : "DUPLICATE_SAME";
+    tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", result, row.id(),
         row.customerId(), null, row.chain(), row.address(), txid, raw, null, now()));
     return Map.of("accepted", true, "fundTxId", row.id(), "changed", changed);
   }
