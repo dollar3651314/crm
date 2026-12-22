@@ -48,14 +48,15 @@ import org.junit.jupiter.api.Test;
  * <p>用 JDK 自带的 Java 解析器（同 {@link AuditLabelsTest}）读 crm-app/src/main/java，找每一处写客户门户站内信的调用：
  * 按方法名认，不管接收者（{@code x.addNotice}、{@code this.addNotice}、不带接收者的 {@code addNotice} 都算）：{@code addNotice}、{@code customerNotice}
  * 任何文件；{@code notice} 在 KycService 里不管怎么调、在别的文件带接收者调（{@code kyc.notice}）都算（别的文件自己的 {@code notice(...)} 帮手不算，它里面调 addNotice 照样被认）；
- * 另核表名：字符串常量（相邻常量用 + 拼起来后再看）不分大小写含 {@code customer_notice} 的，只许在三个写表文件（{@link #WRITERS}）里，
+ * 另核表名：字符串常量（相邻常量用 + 拼起来后再看）不分大小写含 {@code customer_notice} 的，只许出现在登记过的写信方法体里（{@link #WRITERS}：文件 + 方法名，
+ * 同一文件别的方法里出现也报），
  * 收件人类别标记 {@code "CUSTOMER_NOTICE"} 单独一个常量只许在 {@link #MARKER_FILES} 里，免得新开第四条路绕过。
  * <ol>
  *   <li>每一处都要在 {@link #KINDS} 登记"文件 + 事件 + 收件人"属于哪一类：{@code SELF} 客户自己；{@code IB_OWN} IB 自己的事（自己的佣金、额度）；
  *       {@code IB_OTHER} 给 IB 讲别人（名下客户、下级 IB）。新加的、登记了但代码里已经没有的，都报。</li>
  *   <li>{@code IB_OWN}、{@code IB_OTHER} 的标题、正文里不许有客户号：{@code CustomerNo.*}、{@code x.no()}、名字叫 customerNo 的变量 / 字段。</li>
  *   <li>{@code IB_OTHER} 另外不许有金额：名字里带 amount、paid、fee、balance、usdt 的变量 / 字段 / 方法，{@code toPlainString}、{@code money}。</li>
- *   <li>拼进文字的局部变量一路追到赋值（每一处 {@code =}、{@code +=}，StringBuilder 的 {@code new StringBuilder(..)} 和每一处 {@code sb.append(..)} 都查；
+ *   <li>拼进文字的局部变量一路追到赋值（每一处 {@code =}、{@code +=}，StringBuilder 的 {@code new StringBuilder(..)} 和每一处 {@code sb.append(..)}、{@code sb.insert(..)} 都查；
  *       {@code sb.toString()} 追回 {@code sb}）；方法参数追到本文件里调这个方法的实参；追不到的（字段、for 循环变量）在 IB 两类里报"算不出"。
  *       作为方法调用接收者的变量（{@code e.promoCode()} 里的 {@code e}）不追，只看方法名。</li>
  *   <li>邮件模板：给 IB 讲别人的模板（{@link #IB_OTHER_TEMPLATES}）的变量里不许有客户号、金额；已停发的旧模板（{@link #RETIRED_TEMPLATES}）代码里不许再发。</li>
@@ -63,10 +64,15 @@ import org.junit.jupiter.api.Test;
  * <p><b>看不到的</b>（靠审查，#141 复审 B3～B10 里没改成机器检查的几条）：
  * <ul>
  *   <li>B3 方法参数从别的文件传进来（只追本文件的调用点）；</li>
- *   <li>B4 帮手方法里拼好客户号再返回（只看方法名，不进方法体），{@code String.format}、{@code MessageFormat}、{@code String.join} 等里面的局部变量只看名字不追赋值；</li>
+ *   <li>B4 帮手方法里拼好客户号再返回（只看方法名，不进方法体），{@code String.format}、{@code MessageFormat}、{@code String.join} 等里面的局部变量只看名字不追赋值；
+ *       用 SQL 直接 {@code SELECT customer_no} 查出来存进局部变量（变量名不叫 customerNo，例如 {@code String code = jdbc.queryForObject("SELECT customer_no …")}）——只看名字，看不出；</li>
  *   <li>B5 收件人登记错类（例如把给 IB 的登成 SELF）——登记表改动在审查里看；</li>
+ *   <li>B5 / N9 {@code this.x} 这种带 this 的字段：走"别的表达式只看名字"那条路，不报"算不出"，名字正常就什么都不报（不带 this 的字段才报"算不出"）；</li>
  *   <li>B6 客户号放在 DTO 或事件字段里、字段名不叫 customerNo / no（例如 {@code e.code()}、{@code evt.ref}）——只认名字；</li>
- *   <li>B9 字段、for 循环变量只报"算不出"，不追；常量（{@code static final}）里拼好的表名或文字不追，表名只看字面常量；</li>
+ *   <li>B9 字段、for 循环变量只报"算不出"，不追；常量（{@code static final}）里拼好的表名或文字不追，表名只看字面常量；
+ *       金额只认名字（amount、paid、fee、balance、usdt、toPlainString、money）：叫 {@code x}、{@code v}、{@code total} 的 BigDecimal 拼进去看不出；</li>
+ *   <li>N2 / N5 表名用 {@code String.join}、{@code concat}、{@code String.format}、字符数组等拼出来（不是 + 连的常量）看不出；</li>
+ *   <li>N11 / N14 {@code String.valueOf(sb)}、{@code StringJoiner}、{@code String.join} 拼正文：只看名字，不追 sb / joiner 的来源；</li>
  *   <li>B10 邮件模板只看变量名：变量叫 maskedName、promoCode，调用方塞进去的值却是客户号，看不出——发模板那一处的取值在审查里看；</li>
  *   <li>员工站内信（{@code Notices.add}）不在范围，员工按 MG-8 看完整客户号。</li>
  * </ul>
@@ -177,7 +183,7 @@ class IbNoticeNoLeakTest {
       } catch (IOException e) {
         throw new IllegalStateException(e);
       }
-      if (!WRITERS.containsKey(file)) tableNames(unit, file, problems);
+      tableNames(unit, file, problems);
       new TreePathScanner<Void, Void>() {
         @Override
         public Void visitMethodInvocation(MethodInvocationTree mi, Void v) {
@@ -223,7 +229,7 @@ class IbNoticeNoLeakTest {
    */
   static void tableNames(CompilationUnitTree unit, String file, List<String> problems) {
     Set<String> hits = new TreeSet<>();
-    new TreeScanner<Void, Void>() {
+    new TreePathScanner<Void, Void>() {
       @Override
       public Void visitBinary(BinaryTree b, Void v) {
         String folded = fold(b);
@@ -243,10 +249,13 @@ class IbNoticeNoLeakTest {
       void look(String str) {
         if (!str.toLowerCase(java.util.Locale.ROOT).contains("customer_notice")) return;
         if (MARKER_FILES.contains(file) && str.equals("CUSTOMER_NOTICE")) return;
+        // 登记过的写信方法体里才放过（#149 审查 N6：原来整文件豁免）
+        MethodTree m = enclosing(getCurrentPath());
+        if (m != null && m.getName().contentEquals(String.valueOf(WRITERS.get(file)))) return;
         hits.add(str);
       }
     }.scan(unit, null);
-    for (String h : hits) problems.add(file + "：直接写 customer_notice，不在 WRITERS 里（新开的写站内信路子要登记并纳入本检查）：" + h);
+    for (String h : hits) problems.add(file + "：用到 customer_notice 表，不在登记过的写信方法里（WRITERS：文件 + 方法名；新开的读写路子要登记并纳入本检查）：" + h);
   }
 
   /** 全是字符串常量用 + 连起来的，拼成整句；里面有别的就返回 null（只拼能拼的那几段由 visitLiteral 各自看）。javac 解析时已把相邻常量合成一个，这里补带括号的 */
@@ -294,7 +303,7 @@ class IbNoticeNoLeakTest {
     // sb.toString() 追回 sb；sb.append(x) 链上每一段的实参都看（#141 复审 B2）
     if (e instanceof MethodInvocationTree mi && mi.getMethodSelect() instanceof MemberSelectTree ms) {
       String mn = ms.getIdentifier().toString();
-      if (mn.equals("toString") && mi.getArguments().isEmpty() || mn.equals("append")) {
+      if (mn.equals("toString") && mi.getArguments().isEmpty() || mn.equals("append") || mn.equals("insert")) {
         analyze(ms.getExpression(), m, unit, noAmount, where, problems, visiting, depth + 1);
         for (ExpressionTree a : mi.getArguments()) analyze(a, m, unit, noAmount, where, problems, visiting, depth + 1);
         return;
@@ -352,13 +361,18 @@ class IbNoticeNoLeakTest {
     return t.endsWith("StringBuilder") || t.endsWith("StringBuffer");
   }
 
-  /** sb.append(a).append(b) 这条链最里面的接收者 */
+  /** append / insert 都往 sb 里加文字（#149 审查 N10） */
+  static boolean adds(MemberSelectTree ms) {
+    return ms.getIdentifier().contentEquals("append") || ms.getIdentifier().contentEquals("insert");
+  }
+
+  /** sb.append(a).insert(0, b) 这条链最里面的接收者 */
   static ExpressionTree appendRoot(ExpressionTree e) {
-    while (e instanceof MethodInvocationTree mi && mi.getMethodSelect() instanceof MemberSelectTree ms && ms.getIdentifier().contentEquals("append")) e = ms.getExpression();
+    while (e instanceof MethodInvocationTree mi && mi.getMethodSelect() instanceof MemberSelectTree ms && adds(ms)) e = ms.getExpression();
     return e;
   }
 
-  /** 方法 m 里名字是 n 的局部变量的初值和每一处赋值（=、+=），以及 n.append(..) 的每个实参（#141 复审 B1、B2） */
+  /** 方法 m 里名字是 n 的局部变量的初值和每一处赋值（=、+=），以及 n.append(..)、n.insert(..) 的每个实参（#141 复审 B1、B2） */
   static List<ExpressionTree> assignments(MethodTree m, String n) {
     List<ExpressionTree> out = new ArrayList<>();
     new TreeScanner<Void, Void>() {
@@ -382,7 +396,7 @@ class IbNoticeNoLeakTest {
 
       @Override
       public Void visitMethodInvocation(MethodInvocationTree mi, Void v) {
-        if (mi.getMethodSelect() instanceof MemberSelectTree ms && ms.getIdentifier().contentEquals("append")
+        if (mi.getMethodSelect() instanceof MemberSelectTree ms && adds(ms)
             && appendRoot(ms.getExpression()) instanceof IdentifierTree id && id.getName().contentEquals(n)) {
           out.addAll(mi.getArguments());
         }
@@ -519,7 +533,7 @@ class IbNoticeNoLeakTest {
     Result r = check(Map.of("x/Sneak.java", other), Map.of(), Map.of("CUST_IB_NEW_REFERRAL", Set.of("maskedName", "customerNo", "amount")));
     String all = String.join("\n", r.problems());
     assertThat(all).contains("模板 CUST_IB_NEW_REFERRAL 的变量 customerNo").contains("模板 CUST_IB_NEW_REFERRAL 的变量 amount");
-    assertThat(all).contains("Sneak.java：直接写 customer_notice，不在 WRITERS 里");
+    assertThat(all).contains("Sneak.java：用到 customer_notice 表，不在登记过的写信方法里");
     assertThat(String.join("\n", check(Map.of(), Map.of(), Map.of()).problems())).contains("模板 CUST_IB_NEW_REFERRAL 不存在");
   }
 
@@ -554,6 +568,15 @@ class IbNoticeNoLeakTest {
         void ownHelper(C c) {
           notice(c.parentIbId(), "E-86", "t", "t", "x", "x");
         }
+        void builderInsert(C c) {
+          StringBuilder sb3 = new StringBuilder(" 来了");
+          sb3.insert(0, c.no());
+          customers.addNotice(c.parentIbId(), "E-88", "t", "t", sb3.toString(), "x");
+        }
+        void builderInsertInline(C c) {
+          String code = c.no();
+          customers.addNotice(c.parentIbId(), "E-89", "t", "t", new StringBuilder(" 来了").insert(0, code).toString(), "x");
+        }
         void builderOk(C c) {
           StringBuilder ok = new StringBuilder("名下客户 ");
           ok.append(MaskedName.of(c.name(), c.email()));
@@ -572,12 +595,14 @@ class IbNoticeNoLeakTest {
       """;
 
   @Test
-  @DisplayName("反例（#141 复审）：+= 拼客户号、StringBuilder.append 拼客户号 / 金额、不带接收者的 addNotice、别的文件调 customerNotice、this.notice 都报；别的文件自己的 notice 帮手不算写信；打码名放过")
+  @DisplayName("反例（#141 复审）：+= 拼客户号、StringBuilder.append / insert 拼客户号 / 金额、不带接收者的 addNotice、别的文件调 customerNotice、this.notice 都报；别的文件自己的 notice 帮手不算写信；打码名放过")
   void 反例_绕过() {
     Map<String, Kind> k = new LinkedHashMap<>();
     for (int i = 80; i <= 84; i++) k.put("IbY.java|\"E-" + i + "\"|c.parentIbId()", Kind.IB_OTHER);
     k.put("KycService.java|\"E-85\"|c.parentIbId()", Kind.IB_OTHER);
     k.put("IbY.java|\"E-87\"|c.parentIbId()", Kind.IB_OTHER);
+    k.put("IbY.java|\"E-88\"|c.parentIbId()", Kind.IB_OTHER);
+    k.put("IbY.java|\"E-89\"|c.parentIbId()", Kind.IB_OTHER);
     Result r = check(Map.of("x/IbY.java", IB2, "x/KycService.java", KYC), k, Map.of("CUST_IB_NEW_REFERRAL", Set.of("maskedName")));
     String all = String.join("\n", r.problems());
     assertThat(all).contains("\"E-80\"|c.parentIbId()：用了 c.no（客户号）");
@@ -587,11 +612,13 @@ class IbNoticeNoLeakTest {
     assertThat(all).contains("\"E-84\"|c.parentIbId()：用了 c.no（客户号）");
     assertThat(all).contains("\"E-85\"|c.parentIbId()：用了 c.no（客户号）");
     assertThat(all).doesNotContain("E-86").doesNotContain("E-87");
-    assertThat(r.calls()).isEqualTo(7);
+    assertThat(all).contains("\"E-88\"|c.parentIbId()：用了 c.no（客户号）");
+    assertThat(all).contains("\"E-89\"|c.parentIbId()：用了 c.no（客户号）");
+    assertThat(r.calls()).isEqualTo(9);
   }
 
   @Test
-  @DisplayName("反例（#141 复审 B8a/b/c）：表名小写 / 大小写混写、拆成几段用 + 拼（含带括号的）、文本块加反引号、收件人标记文件里拼成 SQL、标记常量出现在别的文件，都报；标记文件里单独的 \"CUSTOMER_NOTICE\" 放过")
+  @DisplayName("反例（#141 复审 B8a/b/c）：表名小写 / 大小写混写、拆成几段用 + 拼（含带括号的）、文本块加反引号、收件人标记文件里拼成 SQL、标记常量出现在别的文件、写表文件里非写信方法用表，都报；标记文件里单独的 \"CUSTOMER_NOTICE\" 放过")
   void 反例_表名() {
     Map<String, String> src = new TreeMap<>();
     src.put("x/Lower.java", """
@@ -628,12 +655,17 @@ class IbNoticeNoLeakTest {
         """);
     src.put("x/CustomerRepo.java", """
         package x;
-        class CustomerRepo { void w(J j) { j.update("INSERT INTO customer_notice (customer_id) VALUES (?)", 1); } }
+        class CustomerRepo {
+          boolean addNotice(J j) { return j.update("INSERT INTO customer_notice (customer_id) VALUES (?)", 1) == 1; }
+          void purge(J j) { j.update("DELETE FROM customer_notice", 1); }
+        }
         """);
     String all = String.join("\n", check(src, Map.of(), Map.of("CUST_IB_NEW_REFERRAL", Set.of())).problems());
-    for (String f : List.of("Lower", "Split", "Paren", "Block", "Marker")) assertThat(all).contains(f + ".java：直接写 customer_notice，不在 WRITERS 里");
-    assertThat(all).contains("TemplateKey.java：直接写 customer_notice，不在 WRITERS 里（新开的写站内信路子要登记并纳入本检查）：insert into CUSTOMER_NOTICE");
-    assertThat(all).doesNotContain("CustomerRepo.java：");
+    for (String f : List.of("Lower", "Split", "Paren", "Block", "Marker")) assertThat(all).contains(f + ".java：用到 customer_notice 表，不在登记过的写信方法里");
+    assertThat(all).contains("TemplateKey.java：用到 customer_notice 表，不在登记过的写信方法里（WRITERS：文件 + 方法名；新开的读写路子要登记并纳入本检查）：insert into CUSTOMER_NOTICE");
+    // N6：写表文件里只有登记的写信方法放过，同文件别的方法照报
+    assertThat(all).contains("CustomerRepo.java：用到 customer_notice 表，不在登记过的写信方法里（WRITERS：文件 + 方法名；新开的读写路子要登记并纳入本检查）：DELETE FROM customer_notice")
+        .doesNotContain("CustomerRepo.java：用到 customer_notice 表，不在登记过的写信方法里（WRITERS：文件 + 方法名；新开的读写路子要登记并纳入本检查）：INSERT");
     assertThat(all.lines().filter(l -> l.startsWith("TemplateKey.java")).count()).isEqualTo(1);
   }
 }
