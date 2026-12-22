@@ -1,0 +1,111 @@
+package app.crm.arch;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 用例自己清理业务表（{@link LeftoverRowsGuard}）：类开始前 {@link #mark()}，类结束 {@link #deleteSince} 删掉三张表里 id 更大的行，
+ * 连同外键指向它们的子表行（按 information_schema 里的外键一层层往下找，先删子表；自己指向自己的外键先置空）。
+ *
+ * <p>用迁移账号连库（同 {@code application-test.yml} 的 flyway 账号）：运行账号对部分表没有 DELETE。
+ * 只删 id 大于开始值的行和它们的子行；不碰别的类留下的行。子表里有不许删的（审计、业绩事件这类带"禁止删除"触发器的）会抛错——
+ * 这样的类不能用它清理，要么不造这类子行，要么进存量名单。
+ *
+ * <p>用法：
+ * <pre>{@code
+ * static LeftoverRowsGuard.Marks marks;
+ * @BeforeAll static void markRows() { marks = TestRows.mark(); }
+ * @AfterAll static void deleteRows() { TestRows.deleteSince(marks); }
+ * }</pre>
+ * 表还没建（第一个起上下文的类）时 {@link #mark()} 返回 null、{@link #deleteSince} 什么都不做，守卫那时也不核。
+ */
+public final class TestRows {
+  private TestRows() {}
+
+  /** 记下三张表现在的 MAX(id)；连不上库、表还没建返回 null */
+  public static LeftoverRowsGuard.Marks mark() {
+    try (Connection c = connectMigrate()) {
+      return LeftoverRowsGuard.marks(c);
+    } catch (SQLException e) {
+      return null;
+    }
+  }
+
+  /**
+   * 删掉 {@code marks} 之后三张表新增的行和它们的子行（一个事务），删完核对三张表都不再有 id 更大的行；返回删完后的留行（应该全是 0）。
+   * {@code marks} 为 null 时什么都不做、返回 null。
+   */
+  public static LeftoverRowsGuard.Leftover deleteSince(LeftoverRowsGuard.Marks marks) {
+    if (marks == null) return null;
+    try (Connection c = connectMigrate()) {
+      c.setAutoCommit(false);
+      try {
+        // 资金单先删（它的子表：挂起原因、对账差异、回调），再删客户（客户的资金单此时已删），最后删员工（客户的销售指向员工）
+        for (String t : List.of("fund_tx", "customer", "staff")) {
+          deleteWhere(c, t, "id > ?", List.of(marks.maxIds().get(t)), 0);
+        }
+        LeftoverRowsGuard.Leftover after = LeftoverRowsGuard.leftover(c, marks);
+        c.commit();
+        return after;
+      } catch (SQLException | RuntimeException e) {
+        c.rollback();
+        throw e;
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException("清理本类造的业务表行失败：" + e.getMessage(), e);
+    }
+  }
+
+  /** 外键：子表、子表列、父表被指向的列 */
+  record Fk(String childTable, String childColumn, String parentColumn) {}
+
+  static List<Fk> children(Connection c, String table) throws SQLException {
+    List<Fk> out = new ArrayList<>();
+    try (PreparedStatement ps = c.prepareStatement("SELECT table_name, column_name, referenced_column_name FROM information_schema.key_column_usage"
+        + " WHERE table_schema = DATABASE() AND referenced_table_schema = DATABASE() AND referenced_table_name = ? ORDER BY table_name, column_name")) {
+      ps.setString(1, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) out.add(new Fk(rs.getString(1), rs.getString(2), rs.getString(3)));
+      }
+    }
+    return out;
+  }
+
+  private static void deleteWhere(Connection c, String table, String cond, List<Object> args, int depth) throws SQLException {
+    if (depth > 8) throw new SQLException("外键链太深（> 8 层）：" + table);
+    for (Fk fk : children(c, table)) {
+      // 父行集合包一层派生表：MySQL 不许在改 / 删一张表时子查询直接读同一张表
+      String parents = "SELECT x." + fk.parentColumn() + " FROM (SELECT " + fk.parentColumn() + " FROM " + table + " WHERE " + cond + ") x";
+      if (fk.childTable().equals(table)) {
+        // 自己指向自己（如上级 IB）：先把指向要删的行的引用置空
+        exec(c, "UPDATE " + table + " SET " + fk.childColumn() + " = NULL WHERE " + fk.childColumn() + " IN (" + parents + ")", args);
+      } else {
+        deleteWhere(c, fk.childTable(), fk.childColumn() + " IN (" + parents + ")", args, depth + 1);
+      }
+    }
+    exec(c, "DELETE FROM " + table + " WHERE " + cond, args);
+  }
+
+  private static void exec(Connection c, String sql, List<Object> args) throws SQLException {
+    try (PreparedStatement ps = c.prepareStatement(sql)) {
+      for (int i = 0; i < args.size(); i++) ps.setObject(i + 1, args.get(i));
+      ps.executeUpdate();
+    }
+  }
+
+  /** 迁移账号连测试库（地址同 {@link SharedRowsGuard#connect}，账号、密码和 application-test.yml 的 flyway 同一组环境变量） */
+  static Connection connectMigrate() throws SQLException {
+    String url = env("CRM_DB_URL", "jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC");
+    return DriverManager.getConnection(url, env("CRM_DB_MIGRATE_USER", "crm_migrate"), env("CRM_DB_MIGRATE_PASSWORD", ""));
+  }
+
+  private static String env(String name, String fallback) {
+    String v = System.getenv(name);
+    return v == null || v.isEmpty() ? fallback : v;
+  }
+}

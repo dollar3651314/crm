@@ -49,12 +49,23 @@ class LeftoverRowsGuardTest {
     assertThat(LeftoverRowsGuard.problems(CLS, left(2, 0, 3, List.of()), base)).isEmpty();
     assertThat(LeftoverRowsGuard.problems(CLS, left(3, 0, 3, List.of()), base))
         .containsExactly("customer 留下 3 行，超过存量名单登记的 2 行（名单只许变短）");
-    assertThat(LeftoverRowsGuard.problems(CLS, left(0, 1, 0, List.of()), base))
+    assertThat(LeftoverRowsGuard.problems(CLS, left(2, 1, 3, List.of()), base))
         .containsExactly("staff 留下 1 行，超过存量名单登记的 0 行（名单只许变短）");
-    assertThat(LeftoverRowsGuard.problems(CLS, left(0, 0, 1, List.of("9 TRANSFER_IN PENDING")), base)).hasSize(1);
+    assertThat(LeftoverRowsGuard.problems(CLS, left(2, 0, 1, List.of("9 TRANSFER_IN PENDING")), base))
+        .containsExactly("fund_tx 留下进行中的资金单（会被别的类的任务捡走）：9 TRANSFER_IN PENDING");
     Map<String, Map<String, Integer>> withActive = Map.of(CLS, Map.of("fund_tx", 3, LeftoverRowsGuard.ACTIVE_KEY, 1));
     assertThat(LeftoverRowsGuard.problems(CLS, left(0, 0, 1, List.of("9 TRANSFER_IN PENDING")), withActive)).isEmpty();
     assertThat(LeftoverRowsGuard.problems(CLS, left(0, 0, 2, List.of("9 X PENDING", "10 X PAYING")), withActive)).hasSize(2);
+  }
+
+  @Test
+  @DisplayName("名单条目不再命中就报：登记了 customer 2 行、这次一行没留 → 要删这一项；进行中的上限同样")
+  void staleEntryReported() {
+    Map<String, Map<String, Integer>> base = Map.of(CLS, Map.of("customer", 2, "fund_tx", 3, LeftoverRowsGuard.ACTIVE_KEY, 1));
+    assertThat(LeftoverRowsGuard.problems(CLS, left(0, 0, 3, List.of("9 X PENDING")), base))
+        .containsExactly("存量名单的 customer（2 行）这次一行都没留，删掉 LeftoverRowsBaseline 里这一项");
+    assertThat(LeftoverRowsGuard.problems(CLS, left(1, 0, 3, List.of()), base))
+        .containsExactly("存量名单的 fund_tx_active（1 行）这次一行都没留，删掉 LeftoverRowsBaseline 里这一项");
   }
 
   @Test
@@ -72,10 +83,20 @@ class LeftoverRowsGuardTest {
   }
 
   @Test
-  @DisplayName("名单只许变短：第 1 步只报告模式下名单是空的（量完存量第 2 步再冻结）")
-  void baselineEmptyInReportOnlyStep() {
-    assertThat(LeftoverRowsGuard.REPORT_ONLY).isTrue();
-    assertThat(LeftoverRowsBaseline.ROWS).isEmpty();
+  @DisplayName("判定打开了；名单只许变短：条目数、总行数不超过冻结时；类都还在、键只有三张表和进行中上限、数都 > 0；FundListPermTest 不在名单")
+  void baselineFrozenAndShrinkOnly() throws Exception {
+    assertThat(LeftoverRowsGuard.REPORT_ONLY).isFalse();
+    Map<String, Map<String, Integer>> rows = LeftoverRowsBaseline.ROWS;
+    assertThat(rows.size()).as("名单条目只许变少").isLessThanOrEqualTo(LeftoverRowsBaseline.FROZEN_ENTRIES);
+    assertThat(rows.values().stream().flatMap(m -> m.values().stream()).mapToInt(Integer::intValue).sum()).as("名单总行数只许变少")
+        .isLessThanOrEqualTo(LeftoverRowsBaseline.FROZEN_TOTAL);
+    for (var e : rows.entrySet()) {
+      Class.forName(e.getKey()); // 类改名、删了：名单要跟着删
+      assertThat(e.getValue()).as(e.getKey()).isNotEmpty();
+      assertThat(e.getValue().keySet()).as(e.getKey()).isSubsetOf("customer", "staff", "fund_tx", LeftoverRowsGuard.ACTIVE_KEY);
+      assertThat(e.getValue().values()).as(e.getKey()).allMatch(n -> n > 0);
+    }
+    assertThat(rows).doesNotContainKey("app.crm.admin.auth.FundListPermTest");
   }
 
   @Test
@@ -122,6 +143,43 @@ class LeftoverRowsGuardTest {
       } finally {
         c.rollback();
       }
+    }
+  }
+
+  @Test
+  @DisplayName("TestRows 清理（设了库地址时实际连库）：记下开始值后造一个员工、他名下的客户、客户的待付款出金单和单上的挂起原因，"
+      + "deleteSince 连子表一起删，删完三张表一行不留、挂起原因也没了")
+  void testRowsDeletesWithChildren() throws Exception {
+    if (System.getenv("CRM_DB_URL") == null) return;
+    LeftoverRowsGuard.Marks m = TestRows.mark();
+    assertThat(m).as("设了 CRM_DB_URL 却记不到开始值").isNotNull();
+    long fundTxId;
+    try (Connection c = TestRows.connectMigrate(); Statement st = c.createStatement()) {
+      st.executeUpdate("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+          + " SELECT 'trs@example.test', 'trs@example.test', 'trs', id, 'ACTIVE', 'x', UTC_TIMESTAMP(3) FROM role ORDER BY id LIMIT 1", Statement.RETURN_GENERATED_KEYS);
+      long staffId = key(st);
+      st.executeUpdate("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, sales_id, ref_source, created_at, updated_at)"
+          + " VALUES ('TRS0001', 'trs-c@example.test', 'trs-c@example.test', 'trs', 'x', 'CN', 'ACTIVE', " + staffId + ", '自然流量', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
+          Statement.RETURN_GENERATED_KEYS);
+      long customerId = key(st);
+      st.executeUpdate("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, created_at, updated_at)"
+          + " VALUES ('TRS-W-1', 'WITHDRAW', 'WAIT_PAYMENT', " + customerId + ", 1.00, 'MAIN', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))", Statement.RETURN_GENERATED_KEYS);
+      fundTxId = key(st);
+      st.executeUpdate("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (" + fundTxId + ", 'RISK', UTC_TIMESTAMP(3))");
+    }
+    LeftoverRowsGuard.Leftover after = TestRows.deleteSince(m);
+    assertThat(after.counts().values()).allMatch(n -> n == 0);
+    try (Connection c = TestRows.connectMigrate(); Statement st = c.createStatement();
+        ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id = " + fundTxId)) {
+      rs.next();
+      assertThat(rs.getInt(1)).isZero();
+    }
+  }
+
+  static long key(Statement st) throws Exception {
+    try (ResultSet rs = st.getGeneratedKeys()) {
+      rs.next();
+      return rs.getLong(1);
     }
   }
 }

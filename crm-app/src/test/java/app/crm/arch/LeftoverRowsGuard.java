@@ -38,14 +38,15 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  *       名单只许变短。</li>
  * </ul>
  *
- * <p><b>现在是只报告模式</b>（{@link #REPORT_ONLY}）：先让 CI 全量量出存量，写进 {@code target/surefire-reports/leftover-rows.tsv}
- * （backend job 整个目录作为产物上传），不让任何类红；量完冻结 {@link LeftoverRowsBaseline}、把它改成 false（第 2 步，另一个提交）。
+ * <p>第 1 步只报告（{@link #REPORT_ONLY}）量出存量后，第 2 步冻结了 {@link LeftoverRowsBaseline}、打开判定。每个留行的类照样写一行进
+ * {@code target/surefire-reports/leftover-rows.tsv}（backend job 整个目录作为产物上传），方便看名单能不能再变短。
+ * 名单里某一项这次一行都没留也算问题（"名单条目不再命中"），逼着删掉。用例自己清理用 {@link TestRows}。
  *
  * <p>直接用 JDBC 连测试库（同 {@link SharedRowsGuard#connect}）；连不上库、表还没建时这个类不核。
  */
 public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
-  /** 只报告、不让测试类红（第 1 步：量存量）。第 2 步冻结名单后改成 false */
-  static final boolean REPORT_ONLY = true;
+  /** 只报告、不让测试类红。第 1 步（量存量）是 true；第 2 步冻结名单后是 false（PR #145） */
+  static final boolean REPORT_ONLY = false;
 
   /** 要核的业务表（都有自增主键 id） */
   static final List<String> TABLES = List.of("customer", "staff", "fund_tx");
@@ -67,7 +68,7 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
   private static final ExtensionContext.Namespace NS = ExtensionContext.Namespace.create(LeftoverRowsGuard.class);
 
   /** 类开始前三张表的 MAX(id)（空表为 0） */
-  record Marks(Map<String, Long> maxIds) {}
+  public record Marks(Map<String, Long> maxIds) {}
 
   /**
    * 一个类留下的行。
@@ -76,7 +77,7 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
    * @param activeFundTx 进行中的资金单（"id 类型 状态"），按 id
    * @param unknownStatus 状态既不在 {@link #ACTIVE} 也不在 {@link #TERMINAL} 的资金单（"id 类型 状态"）：新加了状态没分档，按进行中处理
    */
-  record Leftover(Map<String, Integer> counts, List<String> activeFundTx, List<String> unknownStatus) {
+  public record Leftover(Map<String, Integer> counts, List<String> activeFundTx, List<String> unknownStatus) {
     boolean empty() {
       return counts.values().stream().allMatch(n -> n == 0);
     }
@@ -191,6 +192,13 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
         out.add(t + " 留下 " + n + " 行（插了没删；这个类不在存量名单里）");
       } else if (n > allowed.getOrDefault(t, 0)) {
         out.add(t + " 留下 " + n + " 行，超过存量名单登记的 " + allowed.getOrDefault(t, 0) + " 行（名单只许变短）");
+      }
+    }
+    // 名单条目不再命中：登记了能留、这次一行都没留——删掉名单里这一项（只许变短，不留空条目）
+    if (allowed != null) {
+      for (var e : allowed.entrySet()) {
+        int now = ACTIVE_KEY.equals(e.getKey()) ? left.activeFundTx().size() : left.counts().getOrDefault(e.getKey(), 0);
+        if (e.getValue() > 0 && now == 0) out.add("存量名单的 " + e.getKey() + "（" + e.getValue() + " 行）这次一行都没留，删掉 LeftoverRowsBaseline 里这一项");
       }
     }
     return out;
