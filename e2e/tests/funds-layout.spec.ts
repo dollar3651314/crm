@@ -6,7 +6,7 @@ import { expectNoLayoutProblems } from '../support/layout';
 // 先等要量的元素到齐再量（#116）：四个时间下拉都显示"近 30 天"、四条范围提示；整页不横滑；下拉、范围提示在屏幕内；通用排版检查。
 // 另核对四张表的首次请求都带 span=30d（前端显式发的约定，后端不带时间参数不筛）。
 
-const FIN = { staffId: 7, name: '财务F1', superAdmin: false, testAdmin: false, dataScope: 'ALL', perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+const FIN = { staffId: 7, name: '财务F1', superAdmin: false, testAdmin: false, dataScope: 'ALL', perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
 const R = { from: '2026-11-11', to: '2026-12-10' };
 const NAME = 'Konstantinopolskaya-Wahlberg Alexandrovna';
 const tx = { id: 1, txNo: 'TRF-261208-000001', type: 'WALLET_TO_MT5', status: 'MANUAL', customerNo: 'C8M3QZ7KD2X1', customerName: NAME, amount: '1234567.89',
@@ -19,7 +19,7 @@ const dep = { id: 4, eventId: 'evt-b69-000000000000004', customerNo: 'C8M3QZ7KD2
   diffAmount: '567.89', financeStatus: 'PENDING', message: 'amount mismatch', receivedAt: '2026-12-08T09:00:00' };
 const page1 = (items: object[]) => ({ items, total: items.length, size: 20, next: null, stats: R });
 
-async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[]) {
+async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[], empty = false) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: FIN }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
@@ -33,7 +33,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[]) {
   };
   await page.route((u) => u.pathname in lists, (r) => {
     urls.push(r.request().url());
-    return r.fulfill({ json: lists[new URL(r.request().url()).pathname] });
+    return r.fulfill({ json: empty ? page1([]) : lists[new URL(r.request().url()).pathname] });
   });
   await page.goto('/admin/funds');
 }
@@ -73,6 +73,23 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await noPageScroll(page, label('资金管理'));
       await inside(page, '[data-testid=span]', width, label('时间下拉'), 4);
       await inside(page, '[data-testid=range-hint]', width, label('范围提示'), 4);
+      await expectNoLayoutProblems(page, label('资金管理'));
+      await ctx.close();
+    });
+  }
+}
+
+// B6-9b 复审 🟡：四张表都没有数据时的空状态（说明只显示所选时间段）在屏幕内、不横滑
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [1280, 390]) {
+    test(`资金管理四张表空状态 ${width} 宽（${lang}）：每张表写"只显示所选时间段"，在屏幕内、不横滑（B6-9b）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / 空状态 ${p}`;
+      await open(page, lang, [], true);
+      await expect(page.getByTestId('range-hint')).toHaveCount(4);
+      await inside(page, '[data-testid=empty-span]', width, label('说明'), 4);
+      await noPageScroll(page, label('资金管理'));
       await expectNoLayoutProblems(page, label('资金管理'));
       await ctx.close();
     });

@@ -1467,6 +1467,10 @@
     "limitsDone": "出金限额已保存。"
   },
   "funds": {
+    "emptyWd": "暂无出金记录",
+    "emptyAdj": "暂无调账",
+    "emptyDep": "暂无待财务处理的入金回调",
+    "emptyTransfers": "暂无划转记录",
     "title": "资金管理",
     "listTitle": "划转记录",
     "customer": "客户",
@@ -1967,6 +1971,7 @@
     "noOrders": "还没有换上级单"
   },
   "recon": {
+    "emptyNone": "暂无对账差异",
     "title": "对账差异",
     "back": "← 返回资金管理",
     "noPerm": "没有查看对账差异的权限（ZJ-09）",

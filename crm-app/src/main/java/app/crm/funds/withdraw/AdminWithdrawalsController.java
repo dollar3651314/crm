@@ -24,8 +24,9 @@ public class AdminWithdrawalsController {
     this.service = service;
   }
 
+  /** B6-12：资金管理页的全局出金列表，守 ZJ-01（原来守 KH-17，客服、销售直接输网址能看，#124 审查实测） */
   @GetMapping
-  @RequiresPermission("KH-17")
+  @RequiresPermission("ZJ-01")
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String status,
@@ -33,8 +34,9 @@ public class AdminWithdrawalsController {
     return service.adminList(AdminContext.of(req), size, after, status, chain, span, from, to);
   }
 
+  /** B6-12：资金管理页点开一张（ZJ-01）或审批中心看出金单（SP-05 出金审批）；任一即可，数据范围照旧 */
   @GetMapping("/{id}")
-  @RequiresPermission("KH-17")
+  @RequiresPermission({"ZJ-01", "SP-05"})
   public Map<String, Object> detail(@PathVariable long id, HttpServletRequest req) {
     // 数据范围在列表已经过滤；详情沿用同一套范围（看不到的按不存在）
     return service.adminDetail(id, AdminContext.of(req));

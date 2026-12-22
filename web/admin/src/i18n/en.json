@@ -1467,6 +1467,10 @@
     "limitsDone": "Withdrawal limits saved."
   },
   "funds": {
+    "emptyWd": "No withdrawals yet",
+    "emptyAdj": "No adjustments yet",
+    "emptyDep": "No deposit callbacks waiting for finance",
+    "emptyTransfers": "No transfers yet",
     "title": "Funds",
     "listTitle": "Transfer records",
     "customer": "Customer",
@@ -1967,6 +1971,7 @@
     "noOrders": "No parent changes yet"
   },
   "recon": {
+    "emptyNone": "No reconciliation differences",
     "title": "Reconciliation diffs",
     "back": "← Back to Funds",
     "noPerm": "You don't have permission to view reconciliation diffs (ZJ-09)",

@@ -156,6 +156,16 @@ class PermFieldGapsTest extends ApprovalTestSupport {
     return sa;
   }
 
+  /** 超管新建一个角色（给定数据范围、权限点），放一位员工进去，返回已登录的 */
+  Who inRole(String scope, List<String> perms) throws Exception {
+    Who sa = who("sa", "超管SA");
+    long role = body(post("/api/admin/roles", sa, Map.of("name", "分块" + System.nanoTime() % 1_000_000, "dataScope", scope, "perms", perms,
+        "reason", "测试", "confirm", true)).andExpect(status().isOk())).get("id").asLong();
+    Staff t = staff("cs", "自建角色员工");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", role, t.id());
+    return new Who(t, login(t, OFFICE_IP));
+  }
+
   // ---------------------------------------------------------------- 用例
 
   @Test
@@ -185,14 +195,15 @@ class PermFieldGapsTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("KH-06 + LB-11 + 数据范围：销售（有 KH-17、没有 KH-06）看名下客户出金，列表和详情地址都只留前 6 后 4、详情不回审批 payload；"
+  @DisplayName("KH-06 + LB-11 + 数据范围：自建角色（ZJ-01、范围名下、没有 KH-06）看名下客户出金，列表和详情地址都只留前 6 后 4、详情不回审批 payload；"
       + "列表看得到的单详情也看得到（以前详情 404），别的销售的单两边都看不到；财务（有 KH-06）详情看到完整地址，列表照样前 6 后 4")
   void 出金地址只给KH06() throws Exception {
-    Who sl = who("sl", "销售S");
+    // B6-12：出金列表改守 ZJ-01，预置角色里有 ZJ-01 的都有 KH-06，所以"能进列表、没有 KH-06"改用自建角色（原来用的是销售 + KH-17）
+    Who sl = inRole("OWN", List.of("ZJ-01"));
     Who other = who("sl", "销售T");
     Who f1 = who("fn", "财务F1");
-    assertThat(has(sl, "KH-17")).as("销售能进出金列表").isTrue();
-    assertThat(has(sl, "KH-06")).as("销售确实没有 KH-06").isFalse();
+    assertThat(has(sl, "ZJ-01")).as("能进出金列表").isTrue();
+    assertThat(has(sl, "KH-06")).as("确实没有 KH-06").isFalse();
     assertThat(has(f1, "KH-06")).isTrue();
     long c = customer(sl);
     long c2 = customer(other);
