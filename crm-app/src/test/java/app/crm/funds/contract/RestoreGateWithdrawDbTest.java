@@ -207,6 +207,15 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
     assertThat(svc.retryWaiting()).isZero();
     assertThat(status(v.id())).isEqualTo("WAIT_PAYMENT");
     assertThat(TOPUP.requests.size()).as("假 TopUP 收到 0 次").isEqualTo(reqBefore);
+    // 收尾：闸门关了以后照常重发、付完（不给别的用例留没挂起的待付款单：WithdrawalPayoutErrorsDbTest 按"TopUP 只建 1 笔"核对，
+    // 会把留下的这张一起重发；#150 第 3 轮 CI backend 红过一次）
+    closeGate();
+    assertThat(svc.retryWaiting()).isGreaterThanOrEqualTo(1);
+    WithdrawalPayoutOps.View sent = ops.get(v.id());
+    assertThat(sent.status()).as("闸门关了照常重发").isEqualTo("PAYING");
+    deliver(TOPUP.moveWithdrawal(sent.payoutNo(), "completed", "0xb72resend", null));
+    assertThat(status(v.id())).isEqualTo("DONE");
+    assertWallet(c, "900.00", "0.00");
   }
 
   @Test
