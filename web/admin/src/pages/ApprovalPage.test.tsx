@@ -5,6 +5,8 @@ import { App } from '../App';
 import i18n from '../i18n';
 import { ME, apiError, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
+import { clearListState } from '../listState';
+import { waitFor } from '@testing-library/react';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -66,6 +68,8 @@ const routes = (extra: Record<string, Handler> = {}) => ({
 
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
+  // B6-9b：时间段记在 sessionStorage（LB-6），每条用例从默认近 30 天开始
+  clearListState();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -74,7 +78,7 @@ afterEach(() => {
 test('AC-16-53 截止时间：剩正好 4 小时不标色，剩 3:59:59 标橙，正好到截止仍是橙（剩不到 1 分钟），过截止 1 秒标红（已超时）；已超时计入统计卡；截止时刻是服务器时间', async () => {
   loggedIn(
     routes({
-      '/api/admin/approvals?tab=all': () =>
+      '/api/admin/approvals?tab=all&span=30d': () =>
         json(
           list([
             row({ id: 1, no: 'N-4H', due: { state: 'NORMAL', seconds: 14400, deadline: '2026-12-10 10:00:00' } }),
@@ -176,7 +180,7 @@ test('AC-16-56 驳回原因必填：空的、只有空格和看不见的字都�
 test('我的待办：标签上是"能领的 + 我领取的"（不是角标的只数能领的）；不显示已挂起、已结束两张统计卡；只有能领的单能勾选，批量领取提交勾选的单号，显示领到几张、跳过几张', async () => {
   const f = loggedIn(
     routes({
-      '/api/admin/approvals?tab=mine': () =>
+      '/api/admin/approvals?tab=mine&span=30d': () =>
         json(
           list([
             row({ id: 1, no: 'A1' }),
@@ -217,7 +221,7 @@ test('我的待办：标签上是"能领的 + 我领取的"（不是角标的只
 test('筛选和搜索：按状态、来源筛，搜单号 / 内容 / 提交人；统计卡跟着筛选后的结果', async () => {
   loggedIn(
     routes({
-      '/api/admin/approvals?tab=all': () =>
+      '/api/admin/approvals?tab=all&span=30d': () =>
         json(
           list([
             row({ id: 1, no: 'B1', summary: '出金 1,200 USD' }),
@@ -350,7 +354,7 @@ test('R-16-10：页面打开时还没到那一小时、点通过时后端回 409
 test('新建测试审批单：只在后端说能建（非生产）时有按钮；"审什么"必填，提交后进详情', async () => {
   const f = loggedIn(
     routes({
-      '/api/admin/approvals?tab=mine': () => json(list([])),
+      '/api/admin/approvals?tab=mine&span=30d': () => json(list([])),
       '/api/admin/approvals/test': () => json({ id: 9 }),
       '/api/admin/approvals/9': () => json(detail({ id: 9, no: 'APR-9', summary: '演示单' })),
     }),
@@ -376,7 +380,7 @@ test('新建测试审批单：只在后端说能建（非生产）时有按钮�
   expect(await screen.findByText('演示单', {}, LONG)).toBeInTheDocument();
   expect(bodyOf(f, '/api/admin/approvals/test')).toEqual([{ summary: '演示单', failOnApprove: true, deadlineMinutes: 180 }]);
   r.unmount();
-  loggedIn(routes({ '/api/admin/approvals?tab=mine': () => json(list([], { canCreateTest: false })) }), CS);
+  loggedIn(routes({ '/api/admin/approvals?tab=mine&span=30d': () => json(list([], { canCreateTest: false })) }), CS);
   renderAt('/approvals');
   expect(await screen.findByText('你现在没有要审的单子（切到"全部"能看到别人的单子）', {}, LONG)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '新建测试审批单' })).toBeNull();
@@ -460,7 +464,7 @@ test('测试单专用区（产品审查 PR #17 🔴1）：虚线框写明只在�
 test('列表整行单击进详情（产品审查 PR #17 🟡1）：点"审什么"那一格就进；键盘 Tab 到行上按回车也进；点勾选框只勾选、不跳', async () => {
   loggedIn(
     routes({
-      '/api/admin/approvals?tab=mine': () => json(list([row({ id: 1, no: 'A1', summary: '点我' }), row({ id: 2, no: 'A2', summary: '按回车' })])),
+      '/api/admin/approvals?tab=mine&span=30d': () => json(list([row({ id: 1, no: 'A1', summary: '点我' }), row({ id: 2, no: 'A2', summary: '按回车' })])),
       '/api/admin/approvals/1': () => json(detail({ id: 1, no: 'A1', summary: '详情一' })),
       '/api/admin/approvals/2': () => json(detail({ id: 2, no: 'A2', summary: '详情二' })),
     }),
@@ -489,7 +493,7 @@ test('列表整行单击进详情（产品审查 PR #17 🟡1）：点"审什么
 
 test('手机宽度（产品审查 PR #17 🟡2、🟢2）：统计缩成一行小字；筛选收进"筛选"按钮，点开才出来；"新建测试审批单"是文字按钮', async () => {
   vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }));
-  loggedIn(routes({ '/api/admin/approvals?tab=all': () => json(list([row({ id: 1, no: 'A1' }), row({ id: 2, no: 'A2', due: { state: 'RED', seconds: -60, deadline: '2026-12-09 10:00:00' } })])) }), CS);
+  loggedIn(routes({ '/api/admin/approvals?tab=all&span=30d': () => json(list([row({ id: 1, no: 'A1' }), row({ id: 2, no: 'A2', due: { state: 'RED', seconds: -60, deadline: '2026-12-09 10:00:00' } })])) }), CS);
   const user = setupUser();
   renderAt('/approvals?tab=all');
   const line = await screen.findByTestId('kpi-line', {}, LONG);
@@ -594,4 +598,97 @@ test('提佣审批没有红项：确认框不要说明，approve 不带 note', a
   expect(within(dialog).queryByTestId('approve-note')).toBeNull();
   await user.click(within(dialog).getByRole('button', { name: '通过' }));
   await vi.waitFor(() => expect(bodyOf(f, '/api/admin/approvals/1/approve')).toEqual([{}]));
+});
+
+
+// 第 6 批 B6-9b LB-2（AC-35-06 L4）：按提交时间默认近 30 天、前端显式发（后端不带时间参数不筛）
+const MINE30 = '/api/admin/approvals?tab=mine&span=30d';
+const calls = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/approvals?'));
+
+test('B6-9b L4 审批中心按提交时间：首次请求就带 span=30d、下拉显示"近 30 天"、写后端回的起止；选"近 7 天"发 span=7d；切到"全部"标签照样带时间段', async () => {
+  const f = loggedIn(routes({
+    [MINE30]: () => json(list([row({ id: 1, no: 'A1', summary: '近的单' })], { from: '2026-11-10', to: '2026-12-09' })),
+    '/api/admin/approvals?tab=mine&span=7d': () => json(list([], { from: '2026-12-03', to: '2026-12-09' })),
+    '/api/admin/approvals?tab=all&span=7d': () => json(list([], { from: '2026-12-03', to: '2026-12-09' })),
+  }), CS);
+  renderAt('/approvals');
+  expect(await screen.findByText('近的单', {}, LONG)).toBeInTheDocument();
+  expect(calls(f)[0]).toBe(MINE30);
+  const box = screen.getByRole('combobox', { name: '日期范围' });
+  expect(box.closest('.ant-select')).toHaveTextContent('近 30 天');
+  expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-11-10 至 2026-12-09');
+  const user = setupUser();
+  await user.click(box);
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await waitFor(() => expect(calls(f)).toContain('/api/admin/approvals?tab=mine&span=7d'), LONG);
+  await user.click(screen.getByRole('tab', { name: /全部/ }));
+  await waitFor(() => expect(calls(f)).toContain('/api/admin/approvals?tab=all&span=7d'), LONG);
+  for (const u of calls(f)) expect(u).toMatch(/[?&](span|from|to)=/);
+});
+
+test('B6-9b L4（主会话 12-22 定）："我的待办"里有早于所选时间段的单 → 顶部写"另有 N 条待办早于所选时间段"，点"看全部"发 span=all；没有就不写', async () => {
+  const f = loggedIn(routes({
+    [MINE30]: () => json(list([row()], { from: '2026-11-10', to: '2026-12-09', olderMine: 2 })),
+    '/api/admin/approvals?tab=mine&span=all': () => json(list([row()], { from: '2025-12-09', to: '2026-12-09', olderMine: 0 })),
+  }), CS);
+  renderAt('/approvals');
+  expect(await screen.findByTestId('older-mine', {}, LONG)).toHaveTextContent('另有 2 条待办早于所选时间段');
+  await setupUser().click(screen.getByTestId('older-mine-all'));
+  await waitFor(() => expect(calls(f)).toContain('/api/admin/approvals?tab=mine&span=all'), LONG);
+  await waitFor(() => expect(screen.queryByTestId('older-mine')).toBeNull(), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部');
+});
+
+test('B6-9b L4：选"近 7 天"没有单 →"没有符合筛选的结果"，点"清除筛选"回到近 30 天（再发 span=30d）；默认时间段下没有单 → 空状态说明只显示所选时间段', async () => {
+  let n = 0;
+  const f = loggedIn(routes({
+    [MINE30]: () => json(list(n++ === 0 ? [row()] : [])),
+    '/api/admin/approvals?tab=mine&span=7d': () => json(list([])),
+  }), CS);
+  renderAt('/approvals');
+  await screen.findByText('测试单 A', {}, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+  await waitFor(() => expect(calls(f).slice(-1)[0]).toBe(MINE30), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+});
+
+test('B6-9b L4：选"自定义"没填日期仍发 span=30d；自定义超过 12 个月先在前端拦（不发请求、写提示）；时间段记在 sessionStorage，重新打开还是上次选的；接口出错时不留上一次的行和范围提示', async () => {
+  const f = loggedIn(routes({
+    [MINE30]: () => json(list([row()], { from: '2026-11-10', to: '2026-12-09' })),
+    '/api/admin/approvals?tab=mine&span=7d': () => json(list([row()], { from: '2026-12-03', to: '2026-12-09' })),
+    '/api/admin/approvals?tab=all&span=7d': () => apiError(500, 'BOOM'),
+  }), CS);
+  const { unmount } = renderAt('/approvals');
+  await screen.findByText('测试单 A', {}, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('自定义', {}, LONG));
+  const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+  for (const u of calls(f)) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+  const before = calls(f).length;
+  await user.click(start);
+  await user.type(start, '2025-01-01');
+  const end = screen.getByPlaceholderText('结束日期');
+  await user.click(end);
+  await user.type(end, '2026-12-09{enter}');
+  expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+  expect(calls(f).filter((u) => u.includes('from=2025-01-01'))).toEqual([]);
+  expect(calls(f).length).toBe(before);
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await waitFor(() => expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-03 至 2026-12-09'), LONG);
+  expect(screen.getByText('测试单 A')).toBeInTheDocument();
+  // 同一页里换到出错的请求：上一次的行和范围提示都不留
+  await user.click(screen.getByRole('tab', { name: /全部/ }));
+  expect(await screen.findByTestId('error', {}, LONG)).toBeInTheDocument();
+  expect(screen.queryByText('测试单 A')).toBeNull();
+  expect(screen.queryByTestId('range-hint')).toBeNull();
+  unmount();
+  renderAt('/approvals');
+  await waitFor(() => expect(calls(f).filter((u) => u === '/api/admin/approvals?tab=mine&span=7d').length).toBeGreaterThanOrEqual(2), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 7 天');
 });

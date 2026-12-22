@@ -37,7 +37,7 @@ const DIFFS = {
   total: 4, size: 20, next: null, stats: { diffs: 4, open: 2, overdue: 1, waitOver3d: 0, waiting: 0, done: 0 },
 };
 
-async function open(page: Page, lang: 'zh-CN' | 'en', theme: 'light' | 'dark' = 'light') {
+async function open(page: Page, lang: 'zh-CN' | 'en', theme: 'light' | 'dark' = 'light', urls: string[] = []) {
   await page.addInitScript(
     ([l, th]) => {
       localStorage.setItem('crm-admin-lang', l);
@@ -51,7 +51,11 @@ async function open(page: Page, lang: 'zh-CN' | 'en', theme: 'light' | 'dark' = 
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 0, mine: 0 } }));
   await page.route((u) => u.pathname === '/api/admin/recon/batches', (r) => r.fulfill({ json: BATCHES }));
-  await page.route((u) => u.pathname === '/api/admin/recon/diffs', (r) => r.fulfill({ json: DIFFS }));
+  // B6-9：后端按时间段查时 stats 回起止；记下列表请求的网址，核对首次请求带 span=30d（前端显式发）
+  await page.route((u) => u.pathname === '/api/admin/recon/diffs', (r) => {
+    urls.push(r.request().url());
+    return r.fulfill({ json: { ...DIFFS, stats: { ...DIFFS.stats, from: '2026-11-11', to: '2026-12-10' } } });
+  });
   await page.goto('/admin/funds/recon');
 }
 
@@ -73,15 +77,20 @@ async function inside(page: Page, sel: string, width: number, label: string, min
 
 for (const lang of ['zh-CN', 'en'] as const) {
   for (const width of [1440, 1280, 390]) {
-    test(`对账差异排版 ${width} 宽（${lang}）：批次卡 3 张、统计卡 6 张、差异（宽屏表格 / 窄屏卡片）都在屏幕内，不横滑（B6-3 #115）`, async ({ browser }) => {
+    test(`对账差异排版 ${width} 宽（${lang}）：时间下拉默认近 30 天、首次请求带 span=30d（B6-9）；批次卡 3 张、统计卡 6 张、差异（宽屏表格 / 窄屏卡片）都在屏幕内，不横滑（B6-3 #115）`, async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width, height: 900 } });
       const page = await ctx.newPage();
       const label = (p: string) => `${lang} / ${width} / ${p}`;
-      await open(page, lang);
+      const urls: string[] = [];
+      await open(page, lang, 'light', urls);
       // 先等要量的元素本身到齐（#116）
       await expect(page.getByTestId('recon-batch')).toHaveCount(3);
       await expect(page.locator('[data-testid=recon-stats] .kpi')).toHaveCount(6);
       await expect(page.getByTestId('recon-batch').first()).toContainText(LONG_ERR);
+      // B6-9 LB-2（AC-35-06 L3）：时间下拉默认近 30 天、范围提示、首次请求带 span=30d
+      await expect(page.getByTestId('span')).toContainText(lang === 'en' ? 'Last 30 days' : '近 30 天');
+      await expect(page.getByTestId('range-hint')).toHaveCount(1);
+      expect(urls[0] && new URL(urls[0]).searchParams.get('span'), label('首次请求带 span')).toBe('30d');
       if (width > 860) {
         await expect(page.locator('.ant-table-tbody tr.ant-table-row')).toHaveCount(4);
         await expect(page.locator('.ant-table-tbody tr.row-danger')).toHaveCount(1);
@@ -98,6 +107,8 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await inside(page, '[data-testid=recon-batch]', width, label('批次卡'), 3);
       await inside(page, '[data-testid=recon-batch] .ant-btn', width, label('批次卡按钮'), 3);
       await inside(page, '[data-testid=recon-stats] .kpi', width, label('统计卡'), 6);
+      await inside(page, '[data-testid=span]', width, label('时间下拉'), 1);
+      await inside(page, '[data-testid=range-hint]', width, label('范围提示'), 1);
       if (width <= 860) {
         await inside(page, '[data-testid=recon-diff-card]', width, label('差异卡片'), 4);
         await inside(page, '[data-testid=recon-diff-card] .ant-btn', width, label('差异卡片按钮'), 6);

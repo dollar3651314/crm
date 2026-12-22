@@ -50,7 +50,7 @@ const DETAIL = {
   ],
 };
 
-async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
+async function open(page: Page, lang: 'zh-CN' | 'en', path: string, urls: string[] = []) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: K }));
   // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
@@ -58,7 +58,12 @@ async function open(page: Page, lang: 'zh-CN' | 'en', path: string) {
   // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 4, mine: 5 } }));
-  await page.route((u) => u.pathname === '/api/admin/approvals', (r) => r.fulfill({ json: LIST }));
+  // B6-9b（L4）：按提交时间段查时回起止；"我的待办"另回早于时间段的单数（顶部提示一行，主会话 12-22 定）。记下列表请求核对首次带 span=30d
+  await page.route((u) => u.pathname === '/api/admin/approvals', (r) => {
+    urls.push(r.request().url());
+    const mine = new URL(r.request().url()).searchParams.get('tab') === 'mine';
+    return r.fulfill({ json: { ...LIST, from: '2026-11-11', to: '2026-12-10', ...(mine ? { olderMine: 12 } : {}) } });
+  });
   await page.route('**/api/admin/approvals/3', (r) => r.fulfill({ json: DETAIL }));
   await page.goto(`/admin${path}`);
 }
@@ -80,13 +85,19 @@ async function inside(page: Page, sel: string, width: number, label: string) {
 }
 
 for (const lang of ['zh-CN', 'en'] as const) {
-  for (const width of [390, 1440]) {
-    test(`审批中心排版 ${width} 宽（${lang}）：统计卡、筛选条、表格在屏幕内、不横滑；宽屏每行"去审"不用横向滚动（第 1 批 D2）`, async ({ browser }) => {
+  for (const width of [390, 1280, 1440]) {
+    test(`审批中心排版 ${width} 宽（${lang}）：时间下拉默认近 30 天、首次请求带 span=30d（B6-9b）；统计卡、筛选条、表格在屏幕内、不横滑；宽屏每行"去审"不用横向滚动（第 1 批 D2）`, async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width, height: 900 } });
       const page = await ctx.newPage();
       const label = (p: string) => `${lang} / ${width} / ${p}`;
-      await open(page, lang, '/approvals?tab=all');
+      const urls: string[] = [];
+      await open(page, lang, '/approvals?tab=all', urls);
       await expect(page.locator('.apr-table tbody tr.ant-table-row')).toHaveCount(ROWS.length);
+      await expect(page.getByTestId('range-hint')).toHaveCount(1);
+      expect(urls[0] && new URL(urls[0]).searchParams.get('span'), label('首次请求带 span')).toBe('30d');
+      await inside(page, '[data-testid=range-hint]', width, label('范围提示'));
+      // B6-9b 加 1280 宽第一次跑就发现：来源列显示键名 apr.src.STAFF（第 2 批把 apr.src 换成了客户来源的四个值），1280 英文整页横滑 19px
+      await expect(page.locator('.apr-table')).not.toContainText('apr.src.');
       await expect(page.getByTestId('kpi-overdue').locator('.v')).toHaveText('1');
       // 手机：统计是一行小字、筛选收在"筛选"按钮后面（产品审查 PR #17 🟡2）；宽屏是统计卡、筛选条
       await inside(page, width === 390 ? '.kpi-line' : '.lstats .kpi', width, label('统计'));
@@ -95,6 +106,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
         await page.getByTestId('filters-toggle').click();
         await expect(page.locator('#apr-filters')).toBeVisible();
       }
+      await expect(page.getByTestId('span')).toContainText(lang === 'en' ? 'Last 30 days' : '近 30 天');
       await inside(page, '.filters:not([hidden]) > *', width, label('筛选条'));
       await inside(page, '.tabs a', width, label('标签页'));
       await noPageScroll(page, label('列表'));
@@ -102,7 +114,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       const [sw, cw] = await box.evaluate((el) => [el.scrollWidth, el.clientWidth]);
       expect(sw, label(`表格内容宽 ${sw} 超过可见宽 ${cw}`)).toBeLessThanOrEqual(cw);
       await inside(page, '.apr-table tbody tr.ant-table-row td', width, label('单元格'));
-      if (width === 1440) {
+      if (width >= 1280) {
         await inside(page, '.apr-table tbody .ant-btn', width, label('"去审"按钮'));
         await expect(page.locator('.apr-table tbody .ant-btn')).toHaveCount(3);
       }
@@ -141,6 +153,9 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await open(page, lang, tab === 'all' ? '/approvals?tab=all' : '/approvals');
       const first = page.locator('.apr-table tbody tr.ant-table-row').first();
       await expect(first).toBeVisible();
+      // B6-9b：范围提示、"我的待办"的"另有 N 条早于所选时间段"也在第一屏上面，第一张单仍要整行在第一屏
+      await expect(page.getByTestId('range-hint')).toHaveCount(1);
+      if (tab === 'mine') await expect(page.getByTestId('older-mine')).toBeVisible();
       const b = (await first.boundingBox())!;
       expect(b.y, `${lang}/${tab}：第一张单上沿 ${Math.round(b.y)}`).toBeGreaterThanOrEqual(0);
       expect(b.y + b.height, `${lang}/${tab}：第一张单下沿 ${Math.round(b.y + b.height)} 超过第一屏 844`).toBeLessThanOrEqual(844);

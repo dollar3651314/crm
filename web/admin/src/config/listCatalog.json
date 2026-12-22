@@ -30,7 +30,7 @@
         "web/admin/src/pages/ReconDiffPage.tsx"
       ],
       "time": "发现时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L4",
@@ -39,7 +39,7 @@
         "web/admin/src/pages/ApprovalPage.tsx"
       ],
       "time": "提交时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L5",

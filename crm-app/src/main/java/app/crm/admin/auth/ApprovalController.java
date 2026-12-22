@@ -48,9 +48,10 @@ class ApprovalController {
   @NoDataScope("现在只按审批类型的权限点（SP-0x）过滤；带客户的单（KYC）按客户归属过滤（R-31-02、TZ-9）还没做，"
       + "等数据范围接客户的批次改成 @DataScoped（项目索引第 9 节待办）")
   @GetMapping("/api/admin/approvals")
-  Map<String, Object> list(@RequestParam(defaultValue = "mine") String tab, HttpServletRequest req) {
+  Map<String, Object> list(@RequestParam(defaultValue = "mine") String tab, @RequestParam(required = false) String span,
+      @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
     if (!"mine".equals(tab) && !"all".equals(tab)) throw new BizException(400, "BAD_TAB", "tab 只能是 mine 或 all");
-    return svc.list(AdminContext.of(req), "mine".equals(tab));
+    return svc.list(AdminContext.of(req), "mine".equals(tab), span, from, to);
   }
 
   @GetMapping("/api/admin/approvals/badge")

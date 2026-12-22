@@ -9,6 +9,7 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis } from '../components/ListBits';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { NoPermission } from './StaffPage';
 import { KycRejectModal, KycReviewBlock, type KycReviewData } from './kyc/KycReview';
 import { RebateReviewBlock } from './PlansPage';
@@ -60,6 +61,11 @@ interface ListResp {
   canCreateTest: boolean;
   /** 这份列表按哪一刻算的剩余时间、橙红（服务器时间，到秒）；页面不自动刷新，表头写"截至 HH:MM" */
   now?: string;
+  /** B6-9b：按提交时间段查时回实际起止（服务器日） */
+  from?: string | null;
+  to?: string;
+  /** B6-9b："我的待办"里早于所选时间段的单数（页面顶部提示，可一键看全部） */
+  olderMine?: number;
 }
 
 interface History {
@@ -222,20 +228,37 @@ export function ApprovalListPage() {
   const [fSt, setFSt] = useState<string | undefined>();
   const [q, setQ] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  // 第 6 批 B6-9b LB-2（AC-35-06 L4）：按提交时间，默认近 30 天、前端显式发；记在 sessionStorage（LB-6）；自定义超 12 个月先在前端拦、不发请求
+  const [span, setSpan] = useSpanState('approvals');
+  const tooLong = rangeTooLong(span);
   const allowed = can(me, APPROVAL_VIEW_PERM);
   const load = useCallback(() => {
     setError('');
-    api<ListResp>(`/api/admin/approvals?tab=${tab}`)
+    if (tooLong) return;
+    const qs = new URLSearchParams();
+    qs.set('tab', tab);
+    const sp = explicitSpanParams(span);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v) qs.set(k, v);
+    }
+    api<ListResp>(`/api/admin/approvals?${qs.toString()}`)
       .then((d) => {
         setData(d);
         setSelected([]);
       })
-      .catch((e: unknown) => setError(aprError(t, e)));
+      .catch((e: unknown) => {
+        // 出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）
+        setData(null);
+        setError(aprError(t, e));
+      });
     // 标签上的数 = 能领的 + 我领取着的（产品审查 PR #17 🟡6；菜单角标、首页待办仍是 n = 只数能领的）
     api<{ n: number; mine: number }>('/api/admin/approvals/badge')
       .then((b) => setMineN(b.mine))
       .catch(() => setMineN(undefined));
-  }, [tab, t]);
+    // span 是对象，按里面的值比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, t, span.span, span.from, span.to, tooLong]);
   useEffect(() => {
     if (allowed) load();
   }, [allowed, load]);
@@ -278,6 +301,13 @@ export function ApprovalListPage() {
     ...(tab === 'all' ? [{ k: t('apr.kpiFinished'), v: n((r) => FINISHED.includes(r.status)), id: 'finished' }] : []),
   ];
   const filterN = [fType, fSrc, fSt].filter(Boolean).length + (q.trim() ? 1 : 0);
+  const clearFilters = () => {
+    setFType(undefined);
+    setFSrc(undefined);
+    setFSt(undefined);
+    setQ('');
+    setSpan({});
+  };
   return (
     <>
       <div className="ph ph-row">
@@ -346,6 +376,7 @@ export function ApprovalListPage() {
         </div>
       )}
       <div className="filters" id="apr-filters" hidden={narrow && !showFilters}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Input.Search allowClear aria-label={t('apr.search')} placeholder={t('apr.search')} value={q} onChange={(e) => setQ(e.target.value)} className="f-q" />
         <Select allowClear aria-label={t('apr.col.type')} placeholder={t('apr.col.type')} value={fType} onChange={setFType} className="f-sel"
           options={(data?.types ?? []).map((x) => ({ value: x.type, label: i.language.startsWith('en') ? x.en : x.zh }))} />
@@ -359,6 +390,12 @@ export function ApprovalListPage() {
           </Button>
         )}
       </div>
+      {tooLong && <RangeTooLong />}
+      {data?.to && !tooLong && <RangeHint from={data.from ?? null} to={data.to} />}
+      {tab === 'mine' && !tooLong && (data?.olderMine ?? 0) > 0 && (
+        <Alert type="warning" showIcon data-testid="older-mine" style={{ marginBottom: 12 }} message={t('apr.olderMine', { n: data?.olderMine })}
+          action={<Button size="small" onClick={() => setSpan({ span: 'all' })} data-testid="older-mine-all">{t('apr.olderMineAll')}</Button>} />
+      )}
       {data && data.rows.length >= data.limit && <Alert type="info" showIcon message={t('apr.limitHint', { limit: data.limit })} style={{ marginBottom: 12 }} />}
       <Table<ApprovalRow>
         rowKey="id"
@@ -367,7 +404,7 @@ export function ApprovalListPage() {
         loading={data === null && !error}
         dataSource={rows}
         pagination={false}
-        locale={{ emptyText: t(tab === 'mine' ? 'apr.emptyMine' : 'apr.emptyAll') }}
+        locale={{ emptyText: <ListEmpty filtered={filterN > 0 || spanFiltered(span)} title={t(tab === 'mine' ? 'apr.emptyMine' : 'apr.emptyAll')} desc="" onClear={clearFilters} timed /> }}
         rowSelection={
           tab === 'mine'
             ? {

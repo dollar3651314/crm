@@ -19,17 +19,22 @@ class ListRangeParamsTest extends AdminTestSupport {
       "/api/admin/funds/transfers?size=20",
       "/api/admin/funds/withdrawals?size=20",
       "/api/admin/funds/adjustments?size=20",
-      "/api/admin/funds/deposit-exceptions?size=20");
+      "/api/admin/funds/deposit-exceptions?size=20",
+      "/api/admin/recon/diffs?size=20",
+      "/api/admin/approvals?tab=mine",
+      "/api/admin/approvals?tab=all");
 
   @Test
-  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
+  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）、对账差异（L3）、审批中心两个标签（L4）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
   void listsTakeRange() throws Exception {
     Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
     for (String u : LISTS) {
+      // 审批中心不是分页列表，起止回在顶层（和 rows、now 并列）
+      String at = u.startsWith("/api/admin/approvals?") ? "$" : "$.stats";
       getAs(u + "&span=90d", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_RANGE"));
       getAs(u + "&from=2024-01-01&to=2026-01-01", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("RANGE_TOO_LONG"));
-      getAs(u + "&span=30d", OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath("$.stats.to").exists()).andExpect(jsonPath("$.stats.from").exists());
-      getAs(u, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath("$.stats.to").doesNotExist());
+      getAs(u + "&span=30d", OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath(at + ".to").exists()).andExpect(jsonPath(at + ".from").exists());
+      getAs(u, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath(at + ".to").doesNotExist());
     }
   }
 }
