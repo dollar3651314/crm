@@ -780,3 +780,79 @@ test('B6-11b 客户档案：没有 KH-06 / KH-10 / KH-12（销售）不显示出
   expect(screen.queryByTestId('cust-disable')).toBeNull();
   expect(f.mock.calls.some(([u]) => /withdraw-addresses|notes/.test(String(u)))).toBe(false);
 });
+
+test('B6-11c 客户档案：有 KH-17 看到划转 / 互转（默认近 30 天显式发、统计、钱现在在哪）；点单号块内展开详情，互转列两张子单；没有 ZJ-01 写"把单号发给财务"、不给跳转', async () => {
+  const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-17'], dataScope: 'ALL' };
+  const parent = { id: 31, txNo: 'X2612040003', type: 'TRANSFER_PARENT', status: 'PARTIAL', login: 5100288, toLogin: 5100231, leg: null, amount: 150, mt5Deal: null, reason: null, at: '2026-12-21 10:00:00' };
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/transfers?size=20&span=30d': () => json({
+      items: [parent, { id: 30, txNo: 'T2612070027', type: 'WALLET_TO_MT5', status: 'MANUAL', login: 5100231, toLogin: null, leg: null, amount: 1000, mt5Deal: null, reason: null, at: '2026-12-20 09:15:02' }],
+      total: 2, next: null, stats: { count: 2, amount: 1150, running: 1, failed: 1, from: '2026-11-22', to: '2026-12-21' },
+    }),
+    '/api/admin/customers/7/transfers/31': () => json({ ...parent, children: [
+      { id: 32, txNo: 'T2612040011', type: 'TRANSFER_CHILD', status: 'DONE', login: 5100288, toLogin: null, leg: 1, amount: 150, mt5Deal: '88116502', reason: null, at: '2026-12-21 10:00:00' },
+      { id: 33, txNo: 'T2612040012', type: 'TRANSFER_CHILD', status: 'FAILED', login: null, toLogin: 5100231, leg: 2, amount: 150, mt5Deal: null, reason: null, at: '2026-12-21 10:00:00' },
+    ] }),
+  }, CS);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-transfers', {}, LONG);
+  expect(await within(card).findByText('X2612040003', {}, LONG)).toBeInTheDocument();
+  expect(within(card).getByTestId('xf-stats')).toHaveTextContent('笔数 2');
+  expect(card).toHaveTextContent('第 1 段完成、第 2 段被拒：钱在钱包可用，没进 5100231');
+  expect(card).toHaveTextContent('30 分钟仍查不到，已转财务人工核对；客户看到"处理中"');
+  expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/customers/7/transfers?size=20&span=30d')).toBe(true);
+  const user = setupUser();
+  await user.click(within(card).getByRole('button', { name: 'X2612040003' }));
+  const det = await within(card).findByTestId('xf-detail', {}, LONG);
+  expect(await within(det).findByText('T2612040012', {}, LONG)).toBeInTheDocument();
+  expect(det).toHaveTextContent('CRM#X2612040003');
+  expect(det).toHaveTextContent('部分完成');
+  expect(within(det).getByTestId('xf-nozj')).toHaveTextContent('ZJ-01');
+  expect(within(det).queryByTestId('xf-go')).toBeNull();
+  expect(f.mock.calls.some(([u]) => String(u).startsWith('/api/admin/funds/transfers'))).toBe(false);
+});
+
+test('B6-11c 客户档案：财务（KH-17 + ZJ-01）详情里有"在资金管理打开这张单"；运营没有 KH-17 不显示这块、也不发请求', async () => {
+  const FN = { ...ME, name: '财务F', perms: ['KH-01', 'KH-17', 'ZJ-01'], dataScope: 'ALL' };
+  const row = { id: 30, txNo: 'T2612070027', type: 'WALLET_TO_MT5', status: 'DONE', login: 5100231, toLogin: null, leg: null, amount: 1000, mt5Deal: '88119871', reason: null, at: '2026-12-20 09:15:02' };
+  loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/transfers?size=20&span=30d': () => json({ items: [row], total: 1, next: null, stats: { count: 1, amount: 1000, running: 0, failed: 0, from: '2026-11-22', to: '2026-12-21' } }),
+    '/api/admin/customers/7/transfers/30': () => json(row),
+  }, FN);
+  const { unmount } = renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-transfers', {}, LONG);
+  const user = setupUser();
+  await user.click(await within(card).findByRole('button', { name: 'T2612070027' }, LONG));
+  const det = await within(card).findByTestId('xf-detail', {}, LONG);
+  expect(await within(det).findByTestId('xf-go', {}, LONG)).toHaveTextContent('在资金管理打开这张单');
+  expect(det).toHaveTextContent('88119871');
+  unmount();
+  const f = loggedIn({ '/api/admin/customers/7': () => json(DETAIL) }, OP);
+  renderAt('/customers/7');
+  await screen.findByTestId('cust-overview', {}, LONG);
+  expect(screen.queryByTestId('cust-transfers')).toBeNull();
+  expect(f.mock.calls.some(([u]) => /transfers/.test(String(u)))).toBe(false);
+});
+
+test('B6-11c #148 审查：有更早的处理中单时上方提示"另有 N 条"，点"看全部"改发 span=all；没有 KH-15 时登录号显示"—"', async () => {
+  const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-17'], dataScope: 'ALL' };
+  const row = { id: 30, txNo: 'T2612070027', type: 'WALLET_TO_MT5', status: 'DONE', login: null, toLogin: null, leg: null, amount: 10, mt5Deal: null, reason: null, at: '2026-12-20 09:15:02' };
+  const old = { ...row, id: 29, txNo: 'T2610010001', status: 'MANUAL', at: '2026-10-01 09:00:00' };
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/transfers?size=20&span=30d': () => json({ items: [row], total: 1, next: null, stats: { count: 1, amount: 10, running: 1, failed: 0, olderOpen: 1, from: '2026-11-22', to: '2026-12-21' } }),
+    '/api/admin/customers/7/transfers?size=20&span=all': () => json({ items: [row, old], total: 2, next: null, stats: { count: 2, amount: 20, running: 1, failed: 0, olderOpen: 0, from: '2025-12-22', to: '2026-12-21' } }),
+  }, CS);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-transfers', {}, LONG);
+  const older = await within(card).findByTestId('xf-older', {}, LONG);
+  expect(older).toHaveTextContent('另有 1 条更早的处理中 / 待人工单');
+  expect(card).toHaveTextContent('钱包 → —');
+  const user = setupUser();
+  await user.click(within(older).getByRole('button', { name: '看全部' }));
+  expect(await within(card).findByText('T2610010001', {}, LONG)).toBeInTheDocument();
+  expect(f.mock.calls.some(([u]) => String(u) === '/api/admin/customers/7/transfers?size=20&span=all')).toBe(true);
+  expect(within(card).queryByTestId('xf-older')).toBeNull();
+});

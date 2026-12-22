@@ -1175,6 +1175,78 @@
         "LEVERAGE": "Leverage"
       }
     },
+    "xfer": {
+      "title": "Transfers",
+      "hint": "This client's wallet ↔ MT5 transfers and account-to-account transfers (A → wallet → B), newest first, in server time. View only.",
+      "wallet": "Wallet",
+      "viaWallet": "(via wallet, 2 legs)",
+      "order": "Order no.",
+      "type": "Type",
+      "path": "From → To",
+      "amount": "Amount",
+      "amountUsd": "Amount USD",
+      "status": "Status",
+      "at": "Time (server)",
+      "statCount": "Orders {{n}}",
+      "statAmount": "Total USD {{v}}",
+      "statRunning": "Processing / unknown {{n}}",
+      "statFailed": "Failed / partly done {{n}}",
+      "olderOpen": "{{n}} earlier order(s) still processing / awaiting manual review are outside this period",
+      "showAll": "Show all",
+      "empty": "No transfers yet. Records appear here automatically once the client transfers in the portal (Funds · Transfer).",
+      "emptyFiltered": "No records match the filters",
+      "clear": "Clear filters",
+      "reload": "Reload",
+      "more": "Show 20 more",
+      "close": "Close",
+      "whereLabel": "Where the money is: ",
+      "submitted": "Submitted",
+      "comment": "MT5 comment",
+      "portal": "Client sees in the portal",
+      "note": "Note",
+      "portalStatus": {
+        "processing": "Processing",
+        "done": "Done",
+        "partial": "Partly done",
+        "failed": "Not transferred"
+      },
+      "legs": "The two legs",
+      "leg": "Leg",
+      "legNo": "Leg no.",
+      "copy": "Copy order no.",
+      "copied": "Copied",
+      "openFunds": "Open in Funds",
+      "noZj": "To mark it done or failed, send the order no. to Finance — Funds needs the \"View fund records\" permission (ZJ-01), which your role does not have.",
+      "where": {
+        "w2m": {
+          "PENDING": "Sending to MT5; funds on hold in the wallet",
+          "PROCESSING": "Sending to MT5; funds on hold in the wallet",
+          "UNKNOWN": "MT5 did not reply in time: we check by order no. every 5 min and never re-send; the client sees \"Processing\"",
+          "MANUAL": "Still unknown after 30 min; handed to Finance; the client sees \"Processing\"",
+          "DONE": "Credited to MT5 {{login}}",
+          "FAILED": "Rejected by MT5; funds returned to the wallet",
+          "FAILED_VOID": "Finance confirmed it failed; funds stay on hold until the daily reconciliation"
+        },
+        "m2w": {
+          "PENDING": "Debiting MT5; wallet not credited yet",
+          "PROCESSING": "Debiting MT5; wallet not credited yet",
+          "UNKNOWN": "MT5 did not reply in time: we check by order no. every 5 min and never re-send; the client sees \"Processing\"",
+          "MANUAL": "Still unknown after 30 min; handed to Finance; the client sees \"Processing\"",
+          "DONE": "Credited to the wallet",
+          "FAILED": "Rejected by MT5; nothing was debited"
+        },
+        "parent": {
+          "DONE": "Both legs done; funds are in {{b}}",
+          "PARTIAL": "Leg 1 done, leg 2 rejected: funds are in the wallet, not in {{b}}",
+          "PARTIAL_DEBT_REPAID": "Leg 1 done; the balance due was repaid first, nothing sent to {{b}}; the rest is in the wallet",
+          "FAILED": "Leg 1 rejected; nothing moved",
+          "PENDING": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
+          "PROCESSING": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
+          "UNKNOWN": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
+          "MANUAL": "A leg is waiting for MT5; funds are on hold and will not be re-sent"
+        }
+      }
+    },
     "blocks": {
       "more": "Show 20 more",
       "loginTitle": "Login history (portal)",

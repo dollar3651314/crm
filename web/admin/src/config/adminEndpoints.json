@@ -21,6 +21,8 @@
     "GET /api/admin/customers/{id}/activity",
     "GET /api/admin/customers/{id}/notes",
     "GET /api/admin/customers/{id}/withdraw-addresses",
+    "GET /api/admin/customers/{id}/transfers",
+    "GET /api/admin/customers/{id}/transfers/{txId}",
     "GET /api/admin/funds/adjustments",
     "GET /api/admin/recon/batches",
     "GET /api/admin/recon/diffs",
