@@ -1,7 +1,7 @@
 {
   "_说明": [
     "AC-35-06 的 23 个列表（流程 20 第 3 节 L1～L23；35 LB-2、LB-10）：time 是说明书里的时间字段（null = 没有时间字段，LB-2 说不显示时间筛选）。",
-    "timeDefault：30d = 有时间筛选、默认近 30 天（DataList 的 span 筛选默认值）；none = 没有时间字段；all = 默认全部，LB-2 例外（通知中心 L23、员工 L11，Amos 12-22 确认；理由写在 note）；gap = 说明书有时间字段、页面还没有时间筛选（B6-8 发现，进待统一修复清单，修好一个就改成 30d 或 explicit）；explicit = 前端显式发（B6-9 #123：页面有时间筛选、默认近 30 天，用 explicitSpanParams 把 span / from / to 显式带给接口，登记在 adminQueryParams.json 的 explicitSpan）。",
+    "timeDefault：30d = 有时间筛选、默认近 30 天（DataList 的 span 筛选默认值）；none = 没有时间字段（L20、L22），或说明书有时间字段但字段还没做、随功能延后（L13，note 写理由）；all = 默认全部，LB-2 例外（通知中心 L23、员工 L11，Amos 12-22 确认；理由写在 note）；gap = 说明书有时间字段、页面还没有时间筛选（B6-8 发现，进待统一修复清单，修好一个就改成 30d 或 explicit）；explicit = 前端显式发（B6-9 #123：页面有时间筛选、默认近 30 天，用 explicitSpanParams 把 span / from / to 显式带给接口，登记在 adminQueryParams.json 的 explicitSpan）。",
     "files：实现这个列表的页面源码（相对仓库根目录）；空 = 未查到对应页面。",
     "untimed：同一个列表编号里不按时间筛的部分（接口和理由），这些接口的参数清单里不许有 span / from / to（listCatalog.test 核）。"
   ],
@@ -126,7 +126,8 @@
         "web/admin/src/pages/FollowPage.tsx"
       ],
       "time": "下次提醒时间",
-      "timeDefault": "gap"
+      "timeDefault": "none",
+      "note": "还没有下次提醒时间字段（随 E-35 跟进提醒功能一起做，已延后；主会话 12-22 定，报 Amos 作默认）。这一页的接口是客户列表 /api/admin/customers，它的 span 按注册时间筛，不能拿来当跟进时间"
     },
     {
       "id": "L14",
@@ -135,7 +136,7 @@
         "web/admin/src/pages/RiskPage.tsx"
       ],
       "time": "加的时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L15",
@@ -160,7 +161,8 @@
         "web/portal/src/pages/IbClientsPage.tsx"
       ],
       "time": "开户时间",
-      "timeDefault": "gap"
+      "timeDefault": "all",
+      "note": "LB-2 例外：默认\"全部\"（名下客户是 IB 自己的客户目录，默认近 30 天老客户都看不到；同 L11 员工，沿用 Amos 12-22 确认的口径，主会话 12-22 定、报 Amos 作默认）；有时间筛选，选了才按开户时间筛（没开户的不列）"
     },
     {
       "id": "L18",
@@ -169,7 +171,7 @@
         "web/portal/src/pages/CommissionPage.tsx"
       ],
       "time": "成交时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L19",
@@ -178,7 +180,8 @@
         "web/admin/src/pages/IbTreePage.tsx"
       ],
       "time": "成为 IB 的时间",
-      "timeDefault": "gap"
+      "timeDefault": "all",
+      "note": "LB-2 例外：默认\"全部\"（IB 列表是运营找 IB 的目录，默认近 30 天大部分 IB 看不到；同 L11 员工，沿用 Amos 12-22 确认的口径，主会话 12-22 定、报 Amos 作默认）；有时间筛选，选了才按成为 IB 的时间筛"
     },
     {
       "id": "L20",
@@ -186,6 +189,7 @@
       "files": [
         "web/admin/src/pages/IbTreePage.tsx"
       ],
+      "components": ["SubIbs", "Customers"],
       "time": null,
       "timeDefault": "none"
     },
@@ -196,7 +200,8 @@
         "web/admin/src/pages/PlansPage.tsx"
       ],
       "time": "额度生效时间",
-      "timeDefault": "gap"
+      "timeDefault": "all",
+      "note": "LB-2 例外：默认\"全部\"（方案详情里看\"谁在用这个方案\"，默认近 30 天早挂上的链都看不到；同 L11 员工，沿用 Amos 12-22 确认的口径，主会话 12-22 定、报 Amos 作默认）；有时间筛选，选了才按额度生效时间筛"
     },
     {
       "id": "L22",
