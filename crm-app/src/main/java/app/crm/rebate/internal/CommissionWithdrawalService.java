@@ -249,9 +249,22 @@ public class CommissionWithdrawalService {
 
   /** 后台提佣单列表（GET /api/admin/commission/withdrawals）：状态、IB 客户号筛选，按建单时间倒序 */
   public app.crm.common.web.Paging.Page<Map<String, Object>> adminList(String status, String ibNo, Integer size, String after) {
+    return adminList(status, ibNo, null, null, null, size, after);
+  }
+
+  /**
+   * 同上，按申请（建单）时间段筛（第 6 批 B6-9d，LB-2 / AC-35-06 L7；"前端显式发"：span / from / to 都不给就不筛，页面总发、默认近 30 天；
+   * 给了回 stats.from / to）。EXPLAIN 实测（测试库造 10 万条资金单、其中提佣 3.3 万，2026-12-22）：列表和计数都走 V51 的 {@code idx_fund_tx_type_created (type, created_at, id)}（range，列表 Backward index scan、不 filesort）。
+   */
+  public app.crm.common.web.Paging.Page<Map<String, Object>> adminList(String status, String ibNo, String span, String from, String to, Integer size, String after) {
     app.crm.common.web.Paging pg = app.crm.common.web.Paging.of(size, after);
     StringBuilder where = new StringBuilder(" WHERE f.type = '" + CommissionWithdrawalRepo.TYPE + "'");
     List<Object> args = new java.util.ArrayList<>();
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    if (range != null) {
+      where.append(range.sql("f.created_at"));
+      args.addAll(range.args());
+    }
     if (status != null && !status.isBlank()) {
       if (!STATUSES.contains(status)) throw new BizException(400, "BAD_FILTER", "没有这种提佣单状态");
       where.append(" AND f.status = ?");
@@ -259,7 +272,7 @@ public class CommissionWithdrawalService {
     }
     if (ibNo != null && !ibNo.isBlank()) {
       var no = app.crm.customer.api.CustomerNo.normalize(ibNo);
-      if (no.isEmpty()) return new app.crm.common.web.Paging.Page<>(List.of(), 0, pg.size(), null, Map.of());
+      if (no.isEmpty()) return new app.crm.common.web.Paging.Page<>(List.of(), 0, pg.size(), null, app.crm.common.web.DayRange.withRange(Map.of(), range));
       where.append(" AND c.customer_no = ?");
       args.add(no.get());
     }
@@ -290,7 +303,7 @@ public class CommissionWithdrawalService {
       m.put("updatedAt", String.valueOf(r.get("updated_at")));
       items.add(m);
     }
-    return new app.crm.common.web.Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, Map.of());
+    return new app.crm.common.web.Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   /** 发起人 / 审计里的名字：没填姓名用客户号（同改杠杆 🔴I；approval.initiator_name 不许空） */

@@ -22,6 +22,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
  */
 // @MockitoSpyBean 让它另起一套 Spring 上下文：服务器命令令牌文件另用一个（同 NoticeWriteFailsTest）
 @TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-alert-fails")
+@app.crm.arch.RestoresSharedRows("alert_recipient")
 class AlertMailFailsTest extends ApprovalTestSupport {
   @MockitoSpyBean
   TemplateMailer mailer;

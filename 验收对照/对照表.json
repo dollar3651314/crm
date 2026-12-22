@@ -403,7 +403,7 @@
   {"id": "AC-35-03", "batch": 2, "priority": "P1", "tests": ["crm-app/src/test/java/app/crm/customer/CustomerProfileDbTest.java"]},
   {"id": "AC-35-04", "batch": 2, "priority": "P0", "tests": ["crm-app/src/test/java/app/crm/customer/CustomerProfileDbTest.java", "web/admin/src/pages/CustomerPage.test.tsx"]},
   {"id": "AC-35-05", "batch": 2, "priority": "P2", "tests": ["web/admin/src/pages/CustomerPage.test.tsx"]},
-  {"id": "AC-35-06", "batch": 6, "priority": "P1", "tests": ["web/admin/src/listCatalog.test.ts", "crm-app/src/test/java/app/crm/admin/auth/ObjectsNotDeletableTest.java"], "partial": "第 6 批 B6-8：没有导出 23 个列表都满足（前端源码、文案、后端路由机器检查）；默认近 30 天 L12、L15 满足，L1、L2 由 B6-9 #123、L3、L4 由 B6-9b #125、L5 由 B6-9d 补上（前端显式发），L23 默认全部、其余 13 个列表没有时间筛选，拆成新块 B6-9「列表默认近 30 天（LB-2）」补（主会话 2026-12-21 定，L23 一并改成近 30 天），见 验收对照/口径总核.md 发现 6、7"},
+  {"id": "AC-35-06", "batch": 6, "priority": "P1", "tests": ["web/admin/src/listCatalog.test.ts", "crm-app/src/test/java/app/crm/admin/auth/ObjectsNotDeletableTest.java"], "partial": "第 6 批 B6-8：没有导出 23 个列表都满足（前端源码、文案、后端路由机器检查）；默认近 30 天 L12、L15 满足，L1、L2 由 B6-9 #123、L3、L4 由 B6-9b #125、L5～L8 由 B6-9d 补上（前端显式发），L23 默认全部、其余 10 个列表没有时间筛选，拆成新块 B6-9「列表默认近 30 天（LB-2）」补（主会话 2026-12-21 定，L23 一并改成近 30 天），见 验收对照/口径总核.md 发现 6、7"},
   {"id": "AC-35-07", "batch": 2, "priority": "P2", "tests": ["crm-app/src/test/java/app/crm/customer/CustomerProfileDbTest.java", "web/admin/src/pages/CustomerPage.test.tsx"]},
   {"id": "AC-35-08", "batch": 8, "priority": "P0", "tests": []},
   {"id": "AC-35-09", "batch": 3, "priority": "P2", "tests": []},

@@ -47,8 +47,9 @@ public class AdminIbApplyController {
   @GetMapping("/applications")
   @RequiresPermission("SP-08")
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) String status, @RequestParam(required = false) String source,
+      @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to,
       @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
-    return service.list(status, source, size, after);
+    return service.list(status, source, span, from, to, size, after);
   }
 
   @GetMapping("/applications/{no}")

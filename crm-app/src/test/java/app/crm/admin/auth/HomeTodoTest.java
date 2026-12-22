@@ -19,6 +19,7 @@ import tools.jackson.databind.JsonNode;
  * 首页待办和看板框架（第 1 批 D4-b）。三个来源各一对"有权限看得到、没权限看不到"；时间、链接、标题精确断言；排序和超时由服务器判。
  * 库里有别的用例留下的员工（已邀请的很多），2FA 来源按本用例建的员工的链接筛出来再断言。
  */
+@app.crm.arch.RestoresSharedRows("alert_recipient")
 class HomeTodoTest extends ApprovalTestSupport {
   static final DateTimeFormatter WALL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
