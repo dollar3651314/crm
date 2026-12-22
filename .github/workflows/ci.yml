@@ -590,10 +590,24 @@ jobs:
         run: |
           reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for img in crm-mt5-sim crm-mt-gateway crm-web crm-app; do docker push -q "$reg/$img:$SHA"; done
+          # 只对 "unknown blob" 重试（最多 5 次，间隔 15/30/45/60 秒），其他错误照旧直接失败。
+          # 原因：docker（经典镜像存储）每传完一层就立刻 HEAD 查这一层，GHCR 偶尔刚收下就查不到（回 404），
+          # docker 把它当 "unknown blob" 并且自己不重试，整个 job 失败、staging 标签不动（2026-12-21 起约一半失败）。
+          # 再推一次时已传好的层显示 "Layer already exists"，出错的那层重传。详见项目索引问题索引"GHCR unknown blob"。
+          push() {
+            local ref="$1" n out
+            for n in 1 2 3 4 5; do
+              if out=$(docker push "$ref" 2>&1); then echo "$out"; return 0; fi
+              echo "$out"
+              if ! grep -q 'unknown blob' <<< "$out"; then echo "::error::推送 $ref 失败（不是 unknown blob，不重试）"; return 1; fi
+              if [ "$n" -lt 5 ]; then echo "::warning::推送 $ref 第 $n 次遇到 GHCR unknown blob，$((n * 15)) 秒后重试"; sleep $((n * 15)); fi
+            done
+            echo "::error::推送 $ref 连续 5 次 unknown blob"; return 1
+          }
+          for img in crm-mt5-sim crm-mt-gateway crm-web crm-app; do push "$reg/$img:$SHA"; done
           for img in crm-mt5-sim crm-mt-gateway crm-web crm-app; do
             docker tag "$reg/$img:$SHA" "$reg/$img:staging"
-            docker push -q "$reg/$img:staging"
+            push "$reg/$img:staging"
           done
           docker logout ghcr.io
           echo "已推送 crm-mt5-sim、crm-mt-gateway、crm-web、crm-app:$SHA（staging 标签已移动）" >> "$GITHUB_STEP_SUMMARY"
