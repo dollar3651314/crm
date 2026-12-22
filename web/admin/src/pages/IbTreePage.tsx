@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, Descriptions, Input, Modal, Select, Space, Tab
 import { useTranslation } from 'react-i18next';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
+import { RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, useSpanState } from '../components/ListFilters';
 import { can, useMe } from '../auth/me';
 import { NoPermission } from './StaffPage';
 import { QuotaTable, rowCheck, type IbView, type RowView } from './IbApplyPage';
@@ -36,7 +37,7 @@ interface Page<T> {
   items: T[];
   total: number;
   next: string | null;
-  stats?: { plans?: { id: number; name: string }[] };
+  stats?: { plans?: { id: number; name: string }[]; from?: string | null; to?: string };
 }
 
 interface Detail extends IbRow {
@@ -318,14 +319,29 @@ function IbList() {
   const [level, setLevel] = useState<number | undefined>();
   const [planId, setPlanId] = useState<number | undefined>();
   const [status, setStatus] = useState<string | undefined>();
+  // 第 6 批 B6-9g（AC-35-06 L19）：按成为 IB 的时间；IB 列表是目录，默认"全部"（LB-2 例外，同 L11 员工，主会话 12-22 定、报 Amos 作默认），选了时间段才带参数
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [span, setSpan] = useSpanState('ib.list');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
+  const tooLong = rangeTooLong(span);
+  const spanOn = !!span.span && span.span !== 'all';
   const load = useCallback(async (after?: string) => {
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      const sp = spanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v && v !== 'all') qs.set(k, v);
+      }
       if (q) qs.set('q', q);
       if (level) qs.set('level', String(level));
       if (planId) qs.set('planId', String(planId));
@@ -336,17 +352,21 @@ function IbList() {
       setNext(p.next);
       setTotal(p.total);
       setPlans(p.stats?.plans ?? []);
+      setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
     } catch (e) {
+      // 第一页出错不留上一次的行（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [t, q, level, planId, status]);
+  }, [t, q, level, planId, status, span, tooLong]);
   useEffect(() => {
     void load();
   }, [load]);
-  const filtered = q !== '' || level !== undefined || planId !== undefined || status !== undefined;
+  const filtered = q !== '' || level !== undefined || planId !== undefined || status !== undefined || spanOn;
   const clear = () => {
+    setSpan({});
     setQ('');
     setTyped('');
     setLevel(undefined);
@@ -356,6 +376,7 @@ function IbList() {
   return (
     <>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback="all" allLabel={t('staff.spanAll')} onChange={setSpan} />
         <Input.Search aria-label={t('ibtree.search')} placeholder={t('ibtree.search')} style={{ width: 260 }} value={typed} onChange={(e) => setTyped(e.target.value)}
           onSearch={(v) => setQ(v.trim())} allowClear />
         <Select allowClear aria-label={t('ibtree.level')} placeholder={t('ibtree.level')} style={{ width: 120 }} value={level} onChange={setLevel}
@@ -365,6 +386,8 @@ function IbList() {
         <Select allowClear aria-label={t('ibtree.status')} placeholder={t('ibtree.status')} style={{ width: 140 }} value={status} onChange={setStatus}
           options={['ACTIVE', 'SUSPENDED'].map((v) => ({ value: v, label: t(`ibtree.st.${v}`) }))} />
       </Space>
+      {range && <RangeHint {...range} />}
+      {tooLong && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
       <IbTable rows={rows} loading={loading} empty={filtered ? t('ibtree.emptyFiltered') : t('ibtree.empty')} />
       <div className="dl-foot">

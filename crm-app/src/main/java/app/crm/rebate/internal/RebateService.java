@@ -579,6 +579,18 @@ public class RebateService {
 
   /** 使用这个方案的 IB 链（R-09-09、⑨-6a）：分页、按 IB 搜（名字或编号） */
   public Paging.Page<Map<String, Object>> chains(long planId, Integer size, String after, String q) {
+    return chains(planId, size, after, q, null, null, null);
+  }
+
+  /**
+   * 同上，按额度生效时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L21）。"谁在用这个方案"是目录，页面默认"全部"、不带时间参数
+   * （LB-2 例外，同 L11 员工，主会话 12-22 定、报 Amos 作默认）；带了按 {@link app.crm.common.web.DayRange#ofAllowingAll}："全部"真不限时间。
+   * 链本来就整批取出在内存里搜（一个方案几十到几百条链），时间段也在内存里筛：生效时刻是服务器时间，按它的服务器日落在起止里算；
+   * 没有生效时刻的（还没生效过）按建立时刻（UTC）。没有 SQL、不涉及索引。
+   */
+  public Paging.Page<Map<String, Object>> chains(long planId, Integer size, String after, String q, String span, String from, String to) {
+    boolean timed = !(span == null || span.isBlank()) || !(from == null || from.isBlank()) || !(to == null || to.isBlank());
+    app.crm.common.web.DayRange range = timed ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock) : null;
     plan(planId);
     Paging pg = Paging.of(size, after);
     Map<Cell, BigDecimal> caps = repo.activeCaps(planId);
@@ -590,6 +602,7 @@ public class RebateService {
     String needle = q == null ? "" : q.strip().toLowerCase(java.util.Locale.ROOT);
     List<ChainVersion> hit = new ArrayList<>();
     for (ChainVersion c : all) {
+      if (range != null && !inRange(c, range)) continue;
       if (needle.isEmpty() || c.quota().members().stream().anyMatch(id -> String.valueOf(id).equals(needle)
           || (nodes.containsKey(id) && nodes.get(id).name().toLowerCase(java.util.Locale.ROOT).contains(needle)))) {
         hit.add(c);
@@ -628,7 +641,16 @@ public class RebateService {
     stats.put("active", active);
     stats.put("pending", pend);
     stats.put("over", over);
-    return new Paging.Page<>(views.subList(start, end), hit.size(), pg.size(), next, stats);
+    return new Paging.Page<>(views.subList(start, end), hit.size(), pg.size(), next, app.crm.common.web.DayRange.withRange(stats, range));
+  }
+
+  /** 额度生效时刻落在时间段里（生效时刻是服务器时间，按日比；没有生效时刻的按建立时刻 UTC 比） */
+  private static boolean inRange(ChainVersion c, app.crm.common.web.DayRange r) {
+    if (c.fromServer() != null) {
+      java.time.LocalDate d = c.fromServer().toLocalDate();
+      return (r.from() == null || !d.isBefore(r.from())) && !d.isAfter(r.to());
+    }
+    return (r.from() == null || !c.createdAt().isBefore(r.startUtc())) && c.createdAt().isBefore(r.endUtc());
   }
 
   /** 应用到 IB 编辑器的初始数据：子树每条链一张表，上限按新方案预填，额度预填现值（新方案没有的格子不出现，R-09-10） */

@@ -89,6 +89,17 @@ public class RiskRestrictionService implements Restrictions {
 
   /** 后台风控·客户限制列表（分页、数据范围按客户当前销售；路径写死 /api/admin/risk/restrictions）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
+    return list(ctx, size, after, status, null, null, null);
+  }
+
+  /**
+   * 同上，按加的时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L14；"前端显式发"，span / from / to 都不给 = 不筛）。
+   * 生效中的限制和 MT5 待处理提醒同一个写法（#135 审查 🔴1 方案 A，Amos 12-22 确认）：状态 = 生效中时"全部"真不限时间
+   * （限制一直挡着出金 / 佣金，早于 12 个月也不能看不到），stats 回 olderActive（早于所选时间段的生效中条数，页面上方"另有 N 条"）。
+   * EXPLAIN（测试库实测，表里只有 39 行）：优化器选全表扫 + filesort（行太少不值得走索引）；强制 V29 的 idx_restriction_added (added_at_utc, id) 时是
+   * range + Backward index scan、不 filesort。行多时会不会自己选这个索引本机没法验证（推断会），不加索引。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String span, String from, String to) {
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
@@ -102,6 +113,22 @@ public class RiskRestrictionService implements Restrictions {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!"ACTIVE".equals(s) && !"RELEASED".equals(s)) throw new BizException(400, "STATUS_INVALID", "状态只能是 ACTIVE / RELEASED");
       where.append(" AND r.status=?"); args.add(s);
+    }
+    boolean active = status != null && "ACTIVE".equalsIgnoreCase(status.strip());
+    app.crm.common.web.DayRange range = active && span != null && "all".equalsIgnoreCase(span.strip())
+        ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock)
+        : app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    Map<String, Object> stats = new java.util.LinkedHashMap<>();
+    if (active && range != null && range.from() == null) stats.put("olderActive", 0L);
+    else if (active && range != null) {
+      List<Object> older = new ArrayList<>(args);
+      older.add(range.startUtc());
+      stats.put("olderActive", jdbc.queryForObject("SELECT COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where
+          + " AND r.added_at_utc < ?", Long.class, older.toArray()));
+    }
+    if (range != null) {
+      where.append(range.sql("r.added_at_utc"));
+      args.addAll(range.args());
     }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where,
         Long.class, args.toArray());
@@ -118,7 +145,7 @@ public class RiskRestrictionService implements Restrictions {
       next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_at"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(stats, range));
   }
 
   /**
