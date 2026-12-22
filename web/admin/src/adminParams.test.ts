@@ -294,7 +294,10 @@ function kitMissing(sf: ts.SourceFile, checker: ts.TypeChecker): string[] {
   const used = new Set<string>();
   let dataList = false;
   const visit = (n: ts.Node) => {
-    if (ts.isIdentifier(n)) {
+    // #127 审查 🟡1c：要出现在调用位置（useSpanState(…) / rangeTooLong(…)）或 JSX 标签（<ListEmpty … /> / <DataList … />），光引用不算
+    const p = n.parent;
+    const site = ts.isIdentifier(n) && p && ((ts.isCallExpression(p) && p.expression === n) || ((ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p)) && p.tagName === n));
+    if (site) {
       const d = realDecl(checker, n);
       if (isListFiltersFn(d, 'DataList', 'components/DataList')) dataList = true;
       for (const k of KIT) if (isListFiltersFn(d, k)) used.add(k);
@@ -303,6 +306,27 @@ function kitMissing(sf: ts.SourceFile, checker: ts.TypeChecker): string[] {
   };
   visit(sf);
   return dataList ? [] : KIT.filter((k) => !used.has(k));
+}
+
+/**
+ * 网址表达式的文字（#127 审查 🟡1a）：字面量照抄；模板里 ${…} 是常量（const X = '…'）就换成它的文字、别的换成 \0；
+ * 标识符顺着 const 的初始值找；a + b 拼起来。认不出的给 null。
+ */
+function urlText(e: ts.Expression, checker: ts.TypeChecker, depth = 0): string | null {
+  if (depth > 10) return null;
+  const x = strip(e);
+  if (ts.isStringLiteral(x) || ts.isNoSubstitutionTemplateLiteral(x)) return x.text;
+  if (ts.isTemplateExpression(x)) return x.head.text + x.templateSpans.map((sp) => (urlText(sp.expression, checker, depth + 1) ?? '\0') + sp.literal.text).join('');
+  if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const a = urlText(x.left, checker, depth + 1);
+    const b = urlText(x.right, checker, depth + 1);
+    return a === null && b === null ? null : (a ?? '\0') + (b ?? '\0');
+  }
+  if (ts.isIdentifier(x)) {
+    const d = realDecl(checker, x);
+    if (d && ts.isVariableDeclaration(d) && d.initializer && ts.isVariableDeclarationList(d.parent) && d.parent.flags & ts.NodeFlags.Const) return urlText(d.initializer, checker, depth + 1);
+  }
+  return null;
 }
 
 /** 这个网址表达式顺着变量能不能找到对 ListFilters.explicitSpanParams 的调用 */
@@ -372,6 +396,15 @@ export function explicitProblems(explicit: Record<string, unknown>, endpoints: R
       const visit = (n: ts.Node) => {
         const t = literalText(n);
         if (t !== null && listUrl.test(t)) urls.push(n);
+        // 实参是网址的 api() 调用：网址顺着常量拼出来（const URL = '/api/…'; api(`${URL}?${qs}`)）也算一次请求
+        else if (ts.isCallExpression(n) && n.arguments[0] && !urls.includes(n.arguments[0])) {
+          const callee = n.expression;
+          const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : '';
+          const ut = name === 'api' ? urlText(n.arguments[0], checker) : null;
+          // 网址本身就是带路径的字面量的，下面按字面量算过了，不重复算
+          const lt = literalText(n.arguments[0]);
+          if (ut !== null && !(lt !== null && listUrl.test(lt)) && listUrl.test(ut)) urls.push(n.arguments[0]);
+        }
         ts.forEachChild(n, visit);
       };
       visit(sf);
@@ -386,9 +419,38 @@ export function explicitProblems(explicit: Record<string, unknown>, endpoints: R
         if (src === undefined) return false;
         const tsf = ts.createSourceFile(tf, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
         let ok = false;
+        // #127 审查 🟡1d：网址要用在打桩的键（{ '网址': … } / { [常量]: … }）或 expect(…) 里，光写在注释、没用的常量里不算
+        const inExpect = (n: ts.Node): boolean => {
+          for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+            if (ts.isCallExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === 'expect') return true;
+            if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression)) {
+              let r: ts.Expression = p.expression;
+              while (ts.isPropertyAccessExpression(r) || ts.isCallExpression(r)) r = ts.isCallExpression(r) ? r.expression : r.expression;
+              if (ts.isIdentifier(r) && r.text === 'expect' && p.arguments.some((a) => a.pos <= n.pos && n.end <= a.end)) return true;
+            }
+          }
+          return false;
+        };
+        const used = (n: ts.Node): boolean => {
+          if (n.parent && ts.isPropertyAssignment(n.parent) && n.parent.name === n) return true;
+          if (n.parent && ts.isComputedPropertyName(n.parent)) return true;
+          if (inExpect(n)) return true;
+          // const X = '网址'：X 用在打桩的键或 expect 里
+          if (n.parent && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) {
+            const name = n.parent.name.text;
+            let hit = false;
+            const w = (m: ts.Node) => {
+              if (!hit && ts.isIdentifier(m) && m.text === name && m !== (n.parent as ts.VariableDeclaration).name && (ts.isComputedPropertyName(m.parent) || inExpect(m))) hit = true;
+              if (!hit) ts.forEachChild(m, w);
+            };
+            w(n.getSourceFile());
+            return hit;
+          }
+          return false;
+        };
         const v = (n: ts.Node) => {
           const t = literalText(n);
-          if (t !== null && listUrl.test(t) && /[?&]span=30d(?=&|$|\0)/.test(t.slice(t.search(listUrl)))) ok = true;
+          if (t !== null && listUrl.test(t) && /[?&]span=30d(?=&|$|\0)/.test(t.slice(t.search(listUrl))) && used(n)) ok = true;
           if (!ok) ts.forEachChild(n, v);
         };
         v(tsf);
@@ -420,10 +482,10 @@ const LF_SRC = "export function spanParams(v: any) { return { span: v.span }; }\
   + "export function useSpanState(k: string) { return [{}, (v: any) => v]; }\nexport function rangeTooLong(v: any) { return !!v; }\nexport function ListEmpty(p: any) { return p; }\n";
 const DL_SRC = "export function DataList(p: any) { return p; }\nexport { rangeTooLong } from './ListFilters';\n";
 /** 页面都要有的三样（第 4 条） */
-const KIT_USE = "import { useSpanState, rangeTooLong, ListEmpty } from '../components/ListFilters';\nexport const kit = [useSpanState, rangeTooLong, ListEmpty];\n";
+const KIT_USE = "import { useSpanState, rangeTooLong, ListEmpty } from '../components/ListFilters';\nexport const kit = () => { useSpanState('k'); rangeTooLong({}); return <ListEmpty />; };\n";
 const OK_PAGE = (ep: string, imp = "import { explicitSpanParams } from '../components/ListFilters';") =>
   `${imp}\n${KIT_USE}export function load(f: any) {\n  const qs = new URLSearchParams();\n  const sp = explicitSpanParams(f);\n  for (const k of ['span', 'from', 'to'] as const) { const v = sp[k]; if (v) qs.set(k, v); }\n  return api(\`${ep}?\${qs.toString()}\`);\n}\n`;
-const TEST_OK = (ep: string) => `const U = '${ep}?size=20&span=30d';\n`;
+const TEST_OK = (ep: string) => `loggedIn({ '${ep}?size=20&span=30d': () => 1 });\n`;
 
 /** 跑一个反例：页面 pages/p.tsx 登记接口 eps（第一个默认），额外文件 extra */
 function m8(page: string, extra: Record<string, string> = {}, eps = ['/api/admin/x'], test: string = eps.map(TEST_OK).join('')) {
@@ -476,12 +538,39 @@ test('M8 其他反例：测试里没有"接口 + span=30d"（只有别的接口�
 test('M8 第 4 条（#125 审查，同类第 3 次改机器检查）：登记页面没用 useSpanState / rangeTooLong / ListEmpty（含本地同名、只在注释里写）要报；用 DataList 的、从 DataList 转导出的 rangeTooLong 都认', () => {
   const noKit = (p: string) => p.replace(KIT_USE, '');
   expect(m8(noKit(OK_PAGE('/api/admin/x')))).toEqual([expect.stringContaining('没用 useSpanState、rangeTooLong、ListEmpty')]);
-  const local = noKit(OK_PAGE('/api/admin/x')) + "// useSpanState rangeTooLong\nfunction useSpanState() { return 1; }\nfunction rangeTooLong() { return 1; }\nfunction ListEmpty() { return 1; }\nexport const k = [useSpanState, rangeTooLong, ListEmpty];\n";
+  const local = noKit(OK_PAGE('/api/admin/x')) + "// useSpanState rangeTooLong\nfunction useSpanState() { return 1; }\nfunction rangeTooLong() { return 1; }\nfunction ListEmpty() { return 1; }\nexport const k = () => { useSpanState(); rangeTooLong(); return <ListEmpty />; };\n";
   expect(m8(local)).toEqual([expect.stringContaining('没用 useSpanState、rangeTooLong、ListEmpty')]);
-  const two = OK_PAGE('/api/admin/x').replace('useSpanState, rangeTooLong, ListEmpty', 'useSpanState, ListEmpty').replace('[useSpanState, rangeTooLong, ListEmpty]', '[useSpanState, ListEmpty]');
+  const two = OK_PAGE('/api/admin/x').replace('useSpanState, rangeTooLong, ListEmpty', 'useSpanState, ListEmpty').replace('rangeTooLong({}); ', '');
   expect(m8(two)).toEqual([expect.stringMatching(/没用 rangeTooLong（/)]);
   const viaDl = OK_PAGE('/api/admin/x').replace("import { useSpanState, rangeTooLong, ListEmpty } from '../components/ListFilters';", "import { useSpanState, ListEmpty } from '../components/ListFilters';\nimport { rangeTooLong } from '../components/DataList';");
   expect(m8(viaDl)).toEqual([]);
-  const dl = noKit(OK_PAGE('/api/admin/x')) + "import { DataList } from '../components/DataList';\nexport const v = DataList;\n";
+  const dl = noKit(OK_PAGE('/api/admin/x')) + "import { DataList } from '../components/DataList';\nexport const v = () => <DataList />;\n";
   expect(m8(dl)).toEqual([]);
+  // #127 审查 🟡1c：只引用不调用 / 不当 JSX 标签用不算
+  const refOnly = OK_PAGE('/api/admin/x').replace("export const kit = () => { useSpanState('k'); rangeTooLong({}); return <ListEmpty />; };", 'export const kit = [useSpanState, rangeTooLong, ListEmpty];');
+  expect(m8(refOnly)).toEqual([expect.stringContaining('没用 useSpanState、rangeTooLong、ListEmpty')]);
+  const dlRef = noKit(OK_PAGE('/api/admin/x')) + "import { DataList } from '../components/DataList';\nexport const v = DataList;\n";
+  expect(m8(dlRef)).toEqual([expect.stringContaining('没用 useSpanState')]);
+});
+
+test('M8 #127 审查 🟡1a：网址顺着常量拼（const URL = 接口路径; api(`${URL}?${qs}`)）也算一次请求，要带 explicitSpanParams', () => {
+  const viaConst = (withExplicit: boolean) => `import { explicitSpanParams } from '../components/ListFilters';\n${KIT_USE}const URL = '/api/admin/x';\nexport function load(f: any) {\n  const qs = new URLSearchParams();\n`
+    + (withExplicit ? "  const sp = explicitSpanParams(f);\n  for (const k of ['span'] as const) { const v = sp[k]; if (v) qs.set(k, v); }\n" : "  qs.set('size', '20');\n")
+    + "  return api(`${URL}?${qs.toString()}`);\n}\nexport function first(f: any) { const qs = new URLSearchParams(); const sp = explicitSpanParams(f); for (const k of ['span'] as const) { const v = sp[k]; if (v) qs.set(k, v); } return api(`/api/admin/x?${qs}`); }\n";
+  expect(m8(viaConst(true))).toEqual([]);
+  expect(m8(viaConst(false))).toEqual([expect.stringMatching(/^E0：pages\/p.tsx 第 1 处请求 \/api\/admin\/x 的网址没带上/)]);
+  // 只请求路径本身（POST 新建那种，没有查询参数）不算列表请求
+  expect(m8(OK_PAGE('/api/admin/x') + "export const post = () => api('/api/admin/x', { method: 'POST' });\n")).toEqual([]);
+});
+
+test('M8 #127 审查 🟡1d：测试里的"接口 + span=30d"要用在打桩的键或 expect 里；只写在注释、没用的常量里不算', () => {
+  const page = OK_PAGE('/api/admin/x');
+  const miss = expect.stringContaining('span=30d"的字面网址');
+  expect(m8(page, {}, ['/api/admin/x'], "// '/api/admin/x?size=20&span=30d'\nconst U = '/api/admin/x?size=20&span=30d';\nconst f = loggedIn({ '/api/admin/x?size=20': () => 1 });\n")).toEqual([miss]);
+  // 常量用了，但不是打桩的键也不在 expect 里（只当普通值传）：不算
+  expect(m8(page, {}, ['/api/admin/x'], "const U = '/api/admin/x?size=20&span=30d';\nvoid U;\nconst f = loggedIn({ '/api/admin/x?size=20': () => U });\n")).toEqual([miss]);
+  expect(m8(page, {}, ['/api/admin/x'], "loggedIn({ '/api/admin/x?size=20&span=30d': () => 1 });\n")).toEqual([]);
+  expect(m8(page, {}, ['/api/admin/x'], "const U = '/api/admin/x?size=20&span=30d';\nloggedIn({ [U]: () => 1 });\n")).toEqual([]);
+  expect(m8(page, {}, ['/api/admin/x'], "expect(urls()).toContain('/api/admin/x?size=20&span=30d');\n")).toEqual([]);
+  expect(m8(page, {}, ['/api/admin/x'], "const U = '/api/admin/x?size=20&span=30d';\nexpect(calls[0]).toBe(U);\n")).toEqual([]);
 });

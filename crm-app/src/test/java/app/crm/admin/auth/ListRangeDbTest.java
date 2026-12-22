@@ -143,7 +143,11 @@ class ListRangeDbTest extends AdminTestSupport {
     long older30 = ((Number) approvals.list(reviewer, true, "30d", null, null).get("olderMine")).longValue();
     times().forEach(this::approval);
     // 不算"我的待办"的旧单：已结束的、别人领取着的；我领取着的旧单要算
-    long other = jdbc.queryForObject("SELECT id FROM staff WHERE id <> ? ORDER BY id LIMIT 1", Long.class, staffId);
+    // 另一个员工自己造（#127 审查 🟡2：单独跑这个类、空库也要过，不靠库里已有的员工）
+    String otherEmail = "b69o-" + tag + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) SELECT ?, ?, 'b69o', role_id, 'ACTIVE', 'x', ? FROM staff WHERE id = ?",
+        otherEmail, otherEmail, LocalDateTime.now(), staffId);
+    long other = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, otherEmail);
     approval(now.minusDays(60), "APPROVED", null, "b69x-" + tag);
     approval(now.minusDays(60), "CLAIMED", other, "b69x-" + tag);
     approval(now.minusDays(60), "CLAIMED", staffId, "b69x-" + tag);

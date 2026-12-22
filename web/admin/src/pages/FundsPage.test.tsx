@@ -263,3 +263,48 @@ test('B6-9b 复审 🟡 资金页：出金先显示了一页，再换筛选时�
   expect(screen.getAllByTestId('range-hint')).toHaveLength(1);
   expect(document.querySelector('.ant-alert-error')).not.toBeNull();
 });
+
+// #127 审查 🟡3：四张表是同一套代码抄四份，用例要覆盖每一份（"修复的测试没证明修复生效"又一次：原来只测了一两张，变异"出金清除不复位""调账第一页出错留旧行"存活）
+describe.each([
+  { name: '划转', i: 0, ep: 'transfers', tail: '', row: { ...ROW, customerNo: 'C9TR', customerName: '划转客户' }, text: 'C9TR · 划转客户' },
+  { name: '出金', i: 1, ep: 'withdrawals', tail: '', row: { ...WD, customerNo: 'C9WD', customerName: '出金客户' }, text: 'C9WD · 出金客户' },
+  { name: '调账', i: 2, ep: 'adjustments', tail: '', row: { id: 3, txNo: 'ADJ-1', customerNo: 'C9AD', customerName: '调账客户', status: 'PENDING', amount: '1.00', direction: 'ADD', source: 'NORMAL', reason: null, reconDiffId: null, actualAmount: null, debtAmount: null, createdAt: '2026-12-18T08:00:00' }, text: 'C9AD · 调账客户' },
+  { name: '入金回调待财务', i: 3, ep: 'deposit-exceptions', tail: '&status=PENDING', row: { id: 4, eventId: 'evt-1', customerNo: 'C9DP', customerName: '入金客户', paidAmount: '1.00', creditedAmount: '1.00', diffAmount: '0.00', financeStatus: 'PENDING', message: null, receivedAt: '2026-12-18T08:00:00' }, text: 'C9DP · 入金客户' },
+])('B6-9c 资金页 $name（四张表逐张）', ({ i, ep, tail, row, text }) => {
+  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const R = { from: '2026-11-21', to: '2026-12-20' };
+  const pg = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
+  const ALL = ['transfers', 'withdrawals', 'adjustments', 'deposit-exceptions'];
+  const base = (seven: () => Response) => Object.fromEntries(ALL.flatMap((e) => {
+    const t = e === 'deposit-exceptions' ? '&status=PENDING' : '';
+    return [[`/api/admin/funds/${e}?size=20&span=30d${t}`, () => pg(e === ep ? [row] : [])], [`/api/admin/funds/${e}?size=20&span=7d${t}`, e === ep ? seven : () => pg([])]];
+  }));
+  const render2 = () => render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+
+  test('选"近 7 天"没有 → 清除筛选：这张表的时间段回近 30 天（再发 span=30d）', async () => {
+    const f = loggedIn(base(() => pg([], { from: '2026-12-14', to: '2026-12-20' })), FIN2);
+    render2();
+    expect(await screen.findByText(text, {}, LONG)).toBeInTheDocument();
+    const box = () => screen.getAllByRole('combobox', { name: '日期范围' })[i];
+    await userEvent.click(box());
+    await userEvent.click((await screen.findAllByTitle('近 7 天', {}, LONG)).slice(-1)[0]);
+    await waitFor(() => expect(screen.queryByText(text)).toBeNull(), LONG);
+    await userEvent.click(await screen.findByTestId('clear-filters', {}, LONG));
+    const mine = () => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith(`/api/admin/funds/${ep}?`));
+    await waitFor(() => expect(mine().slice(-1)[0]).toBe(`/api/admin/funds/${ep}?size=20&span=30d${tail}`), LONG);
+    expect(await screen.findByText(text, {}, LONG)).toBeInTheDocument();
+    expect(box().closest('.ant-select')).toHaveTextContent('近 30 天');
+  });
+
+  test('第一页出错：不留这张表上一次的行和范围提示（别的表的范围提示还在）', async () => {
+    loggedIn(base(() => json({ code: 'BOOM', message: '', traceId: 't' }, 500)), FIN2);
+    render2();
+    expect(await screen.findByText(text, {}, LONG)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(4), LONG);
+    await userEvent.click(screen.getAllByRole('combobox', { name: '日期范围' })[i]);
+    await userEvent.click((await screen.findAllByTitle('近 7 天', {}, LONG)).slice(-1)[0]);
+    await waitFor(() => expect(screen.queryByText(text)).toBeNull(), LONG);
+    expect(screen.getAllByTestId('range-hint')).toHaveLength(3);
+    expect(document.querySelector('.ant-alert-error')).not.toBeNull();
+  });
+});
