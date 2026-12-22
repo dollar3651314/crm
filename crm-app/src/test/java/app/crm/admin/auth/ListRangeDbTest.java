@@ -31,6 +31,8 @@ class ListRangeDbTest extends AdminTestSupport {
   @Autowired ReconDiffService recon;
   @Autowired ApprovalAdminService approvals;
   @Autowired app.crm.rebate.internal.CommissionQuery commissions;
+  @Autowired app.crm.rebate.internal.SettlementQuery settlements;
+  @Autowired app.crm.rebate.internal.CommissionWithdrawalService commissionWithdrawals;
 
   AdminContext ctx;
   long staffId;
@@ -203,5 +205,50 @@ class ListRangeDbTest extends AdminTestSupport {
     p = commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, null, null), 20, null);
     assertThat(p.stats()).as("统计卡按时间段合计：5 天前 1 + 第 30 天 0 点 2").containsEntry("amount", "3.00").containsEntry("deals", 2L);
     assertThat(commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, deal + 3, null), 20, null).total()).as("100 天前那笔不在近 30 天里").isZero();
+  }
+
+  /** 一个正式格式客户号的 IB（按 IB 客户号筛才能只数自己的行；随机号用正式生成器，不手拼） */
+  String formalIb() {
+    String no = app.crm.customer.api.CustomerNo.generate(new java.security.SecureRandom());
+    jdbc.update("UPDATE customer SET customer_no=? WHERE id=?", no, customerId);
+    jdbc.update("INSERT INTO ib_node (customer_id, level, status, became_ib_at_utc, created_at) VALUES (?, 1, 'ACTIVE', ?, ?)", customerId, now, now);
+    return no;
+  }
+
+  // ---------------------------------------------------------------- L6 日结单（按服务器日）
+
+  @Test
+  void settlements() {
+    String no = formalIb();
+    long ib = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, customerId);
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      // 每张日结单的服务器日 = 这个时刻所在的服务器日；日结时刻故意放在第二天 00:20（筛的是服务器日，不是日结时刻）
+      LocalDate day = ServerTime.serverDay(t.toInstant(ZoneOffset.UTC));
+      jdbc.update("INSERT INTO settlement (ib_id, customer_id, server_day, status, item_count, deal_count, volume_raw, amount, settled_at_utc)"
+          + " VALUES (?, ?, ?, 'CREDITED', 1, 1, 10000, ?, ?)", ib, customerId, day, 1 + k, t.plusDays(1));
+      k++;
+    }
+    check("日结单", (sp, f, t) -> settlements.settlements(new app.crm.rebate.internal.SettlementQuery.Filter(sp, f, t, no, null), 20, null));
+    var p = settlements.settlements(new app.crm.rebate.internal.SettlementQuery.Filter("30d", null, null, no, null), 20, null);
+    assertThat(p.stats()).as("统计卡按时间段合计：5 天前 1 + 第 30 天 2").containsEntry("amount", "3.00").containsEntry("settlements", 2L);
+    assertThat(settlements.settlements(new app.crm.rebate.internal.SettlementQuery.Filter("30d", null, null, no, "FROZEN"), 20, null).total()).as("和状态一起筛").isZero();
+  }
+
+  // ---------------------------------------------------------------- L7 提佣单（按申请时间）
+
+  @Test
+  void commissionWithdrawals() {
+    String no = formalIb();
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, created_at, updated_at) VALUES (?, 'COMMISSION_WITHDRAW', ?, ?, ?, 'COMMISSION', ?, ?)",
+          "CW" + tag + k, k == 0 ? "PENDING" : "DONE", customerId, 1 + k, t, t);
+      k++;
+    }
+    check("提佣单", (sp, f, t) -> commissionWithdrawals.adminList(null, no, sp, f, t, 20, null));
+    assertThat(commissionWithdrawals.adminList("PENDING", no, "30d", null, null, 20, null).total()).as("和状态一起筛").isEqualTo(1);
+    assertThat(commissionWithdrawals.adminList(null, no, null, null, null, 20, null).total()).as("旧的四参数入口不筛时间").isEqualTo(5);
+    assertThat(commissionWithdrawals.adminList(null, no, 20, null).total()).as("旧的四参数入口不筛时间").isEqualTo(5);
   }
 }

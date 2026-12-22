@@ -33,6 +33,16 @@
     "L5": {
       "endpoint": "/api/admin/commission/items",
       "files": ["pages/CommissionPage.tsx"]
+    },
+    "L6": {
+      "endpoint": "/api/admin/commission/settlements",
+      "files": ["pages/SettlementsTab.tsx"],
+      "tests": ["pages/CommissionPage.test.tsx"]
+    },
+    "L7": {
+      "endpoint": "/api/admin/commission/withdrawals",
+      "files": ["pages/CommissionWithdrawalsTab.tsx"],
+      "tests": ["pages/CommissionPage.test.tsx"]
     }
   },
   "endpoints": {
@@ -49,9 +59,9 @@
     "/api/admin/ib/{customerNo}/sub-ibs": ["after", "size"],
     "/api/admin/ib/{customerNo}/customers": ["after", "size"],
     "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "span", "to"],
-    "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "status", "to"],
+    "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "span", "status", "to"],
     "/api/admin/commission/skipped-deals": ["after", "login", "size"],
-    "/api/admin/commission/withdrawals": ["after", "ibNo", "size", "status"],
+    "/api/admin/commission/withdrawals": ["after", "from", "ibNo", "size", "span", "status", "to"],
     "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
     "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
     "/api/admin/funds/deposit-exceptions": ["after", "from", "size", "span", "status", "to"],

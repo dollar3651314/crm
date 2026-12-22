@@ -7,9 +7,7 @@ import app.crm.funds.api.Wallets;
 import app.crm.rebate.api.SettlementOps;
 import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,29 +34,42 @@ public class SettlementQuery {
   private final JdbcTemplate jdbc;
   private final WalletOps wallets;
   private final Restrictions restrictions;
+  private final java.time.Clock clock;
 
-  SettlementQuery(JdbcTemplate jdbc, WalletOps wallets, Restrictions restrictions) {
+  SettlementQuery(JdbcTemplate jdbc, WalletOps wallets, Restrictions restrictions, java.time.Clock clock) {
     this.jdbc = jdbc;
     this.wallets = wallets;
     this.restrictions = restrictions;
+    this.clock = clock;
   }
 
-  /** 筛选：服务器日 [from, to]（yyyy-MM-dd，两头都含）、IB 客户号、状态；都可空 */
-  public record Filter(String from, String to, String ibNo, String status) {}
+  /**
+   * 筛选：服务器日段（第 6 批 B6-9d，LB-2 / AC-35-06 L6：span = all / today / 7d / 30d，或自定义 from / to 服务器日、两头都含，最长 12 个月；
+   * 都不给就不按时间筛——"前端显式发"，页面总发、默认近 30 天）、IB 客户号、状态；都可空
+   */
+  public record Filter(String span, String from, String to, String ibNo, String status) {
+    public Filter(String from, String to, String ibNo, String status) {
+      this(null, from, to, ibNo, status);
+    }
+  }
 
+  /**
+   * 日结单列表。EXPLAIN 实测（测试库造 3,000 张、近 30 天约 240 张，2026-12-22）：列表和统计都走 {@code idx_settlement_day (server_day, id)}（range）；
+   * 列表按日结时刻排序，要对 30 天内的行 filesort（每天行数 = IB 数，量级在千；要不要加 (server_day, settled_at_utc) 索引记待统一修复，迁移号要另申请）。
+   */
   public Paging.Page<Map<String, Object>> settlements(Filter f, Integer size, String after) {
     Paging pg = Paging.of(size, after);
     StringBuilder where = new StringBuilder(" WHERE 1 = 1");
     List<Object> args = new ArrayList<>();
-    LocalDate from = day(f.from(), "from");
-    LocalDate to = day(f.to(), "to");
-    if (from != null) {
-      where.append(" AND s.server_day >= ?");
-      args.add(from);
-    }
-    if (to != null) {
+    // 按日结单的服务器日（DATE 列，直接比日期，不换 UTC）；EXPLAIN 见方法上的说明
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(f.span(), f.from(), f.to(), clock);
+    if (range != null) {
+      if (range.from() != null) {
+        where.append(" AND s.server_day >= ?");
+        args.add(range.from());
+      }
       where.append(" AND s.server_day <= ?");
-      args.add(to);
+      args.add(range.to());
     }
     if (f.status() != null && !f.status().isBlank()) {
       if (!STATUSES.contains(f.status())) throw new BizException(400, "BAD_FILTER", "没有这种日结单状态");
@@ -67,7 +78,7 @@ public class SettlementQuery {
     }
     if (f.ibNo() != null && !f.ibNo().isBlank()) {
       var no = app.crm.customer.api.CustomerNo.normalize(f.ibNo());
-      if (no.isEmpty()) return new Paging.Page<>(List.of(), 0, pg.size(), null, stats(0, BigDecimal.ZERO, 0));
+      if (no.isEmpty()) return new Paging.Page<>(List.of(), 0, pg.size(), null, app.crm.common.web.DayRange.withRange(stats(0, BigDecimal.ZERO, 0), range));
       where.append(" AND c.customer_no = ?");
       args.add(no.get());
     }
@@ -107,7 +118,8 @@ public class SettlementQuery {
       items.add(m);
     }
     long total = ((Number) agg.get("cnt")).longValue();
-    return new Paging.Page<>(items, total, pg.size(), next, stats(total, (BigDecimal) agg.get("amount"), ((Number) agg.get("frozen")).longValue()));
+    return new Paging.Page<>(items, total, pg.size(), next,
+        app.crm.common.web.DayRange.withRange(stats(total, (BigDecimal) agg.get("amount"), ((Number) agg.get("frozen")).longValue()), range));
   }
 
   // ------------------------------------------------------------------ 门户
@@ -200,12 +212,4 @@ public class SettlementQuery {
     return s;
   }
 
-  private static LocalDate day(String s, String name) {
-    if (s == null || s.isBlank()) return null;
-    try {
-      return LocalDate.parse(s.strip());
-    } catch (DateTimeParseException e) {
-      throw new BizException(400, "BAD_DATE", "日期格式不对（" + name + "，要 yyyy-MM-dd）");
-    }
-  }
 }
