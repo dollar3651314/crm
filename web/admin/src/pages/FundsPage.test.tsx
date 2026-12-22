@@ -188,7 +188,7 @@ test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调
 });
 
 test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段下没有）/"没有符合筛选的结果"+清除筛选（时间段和状态一起回默认）；自定义超 12 个月前端拦、不发请求；出错不留旧行和范围提示；时间段记 sessionStorage', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const page = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
   let wdFail = false;
@@ -246,7 +246,7 @@ test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段�
 });
 
 test('B6-9b 复审 🟡 资金页：出金先显示了一页，再换筛选时出错 → 旧行和范围提示都清掉', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
