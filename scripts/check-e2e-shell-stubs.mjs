@@ -6,10 +6,13 @@
 //   ① 第 1 批 D3a 铃铛、② 第 1 批 D4-b 首页待办——当时逐个文件补，写进注释；
 //   ③ 第 7 批 B7-1 红条：补了 18 个文件（项目索引问题索引"外壳全局请求没被固定数据 e2e 接住"）；
 //   ④ 第 6 批 B6-9f / B6-9g 新写的两处固定数据页面在 B7-1 之前写的，合进来后 12 条 e2e 红（#143 CI）。
-// 规则：e2e/ 下每个文件里，接住 SHELL 任一条的次数，必须和接住其余每一条的次数相同（一个 open() 里一起接，几处 open 就几次）。
-// 用 TypeScript 解析器取出全部字符串字面量（'…'、"…"、不带插值的 `…`），文字里含这段路径、而且路径后面不是字母数字 / - _（更长的路径不算）就记一次；
-// 注释里的不算。解析出错直接报"解析不了"。拦不了：把路径拼出来（'/api/admin/' + x）、带插值的模板、在别的文件的辅助函数里接
-// ——这几种写法现在 e2e 里没有，出现了只能靠审查。外壳新加全局请求时把路径加进 SHELL。
+// 规则（#143 复审 🟡1 收紧）：只数 `xxx.route(第一个参数, 处理函数)` 这种调用——第一个参数（字符串、或 (u) => u.pathname === '…' 这种函数）
+//   里的字符串字面量含这段路径，而且处理函数里调了 `.fulfill(…)`，才算"接住"一次；标题、注释、别处的字符串不算，处理函数只 fallback / continue / abort 的不算。
+//   ① 每个文件里三条被接住的次数要一样（一个 open() 里一起接，几处 open 就几次）；
+//   ② 三条都没接、却用 route + fulfill 固定了别的 `/api/admin/` 接口的文件也报（外壳的请求照样打到真后端）。
+//   路径后面紧跟字母数字 / - _ 的是更长的路径，不算。用 TypeScript 解析器，解析出错直接报"解析不了"。
+// 拦不了：把路径拼出来（'/api/admin/' + x）、带插值的模板、处理函数写成变量或放在别的文件的辅助函数里（这时不算接住，会多报，不会漏报）；
+//   第一个参数是变量（for 循环里的 `u.pathname === p`）里没有字面量，不算。外壳新加全局请求时把路径加进 SHELL。
 // 用法：node scripts/check-e2e-shell-stubs.mjs [目录…]（默认 e2e）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -36,26 +39,62 @@ function occurrences(text, path) {
   return n;
 }
 
-/** 一段源码里每条外壳请求在字符串字面量里出现的次数；解析不了抛错 */
-export function counts(src, name = 'x.ts') {
+/** 子树里全部字符串字面量的文字 */
+function strings(node) {
+  const out = [];
+  const visit = (n) => {
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) out.push(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return out;
+}
+
+/** 子树里有没有 xxx.fulfill(…) 调用 */
+function callsFulfill(node) {
+  let found = false;
+  const visit = (n) => {
+    if (found) return;
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'fulfill') found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
+}
+
+/** 源码里所有"route(第一个参数, 处理函数里调了 fulfill)"的第一个参数里的字符串；解析不了抛错 */
+function fulfilledRoutes(src, name) {
   const sf = ts.createSourceFile(name, src, ts.ScriptTarget.Latest, true, scriptKind(name));
   if (sf.parseDiagnostics && sf.parseDiagnostics.length) throw new Error(`${name} 解析不了：${ts.flattenDiagnosticMessageText(sf.parseDiagnostics[0].messageText, ' ')}`);
-  const out = Object.fromEntries(SHELL.map((p) => [p, 0]));
-  const visit = (node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      for (const p of SHELL) out[p] += occurrences(node.text, p);
+  const out = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'route' && n.arguments.length >= 2 && callsFulfill(n.arguments[1])) {
+      out.push(strings(n.arguments[0]));
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(n, visit);
   };
   visit(sf);
   return out;
 }
 
+/** 每条外壳请求被接住（route 第一个参数含这段路径、处理函数调了 fulfill）的次数 */
+export function counts(src, name = 'x.ts') {
+  const out = Object.fromEntries(SHELL.map((p) => [p, 0]));
+  for (const texts of fulfilledRoutes(src, name)) {
+    for (const p of SHELL) if (texts.some((t) => occurrences(t, p) > 0)) out[p]++;
+  }
+  return out;
+}
+
 /** 有问题返回说明，没有返回 null */
 export function check(src, name = 'x.ts') {
+  const routes = fulfilledRoutes(src, name);
   const c = counts(src, name);
   const vals = Object.values(c);
-  if (vals.every((v) => v === 0)) return null;
+  if (vals.every((v) => v === 0)) {
+    const admin = routes.some((texts) => texts.some((t) => t.includes('/api/admin/')));
+    return admin ? `用 route 固定了后台接口，却一条外壳全局请求都没接住（${SHELL.join('、')}）：它们会打到真后端回 401、页面被带去登录页` : null;
+  }
   const max = Math.max(...vals);
   const missing = SHELL.filter((p) => c[p] !== max);
   if (missing.length === 0) return null;
