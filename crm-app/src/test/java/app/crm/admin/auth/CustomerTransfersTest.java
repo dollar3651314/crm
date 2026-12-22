@@ -188,4 +188,72 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     assertThat(denials(mine)).as("不存在的客户不记越权").isEqualTo(n0);
     assertThat(JSON.readTree(none.getContentAsString()).path("code").asString()).isEqualTo("CUSTOMER_NOT_FOUND");
   }
+
+  @Test
+  @DisplayName("B6-11c #148 审查 🟡2：默认近 30 天不藏更早的没结束的单——45 天前待人工、400 天前状态不明：默认 olderOpen 2、处理中统计不跟时间段走；选全部都能看到（不限 12 个月），已完成的 400 天前的仍不进")
+  void 更早的处理中单() throws Exception {
+    Who cs = who("cs", "客服更早");
+    long c = customer(null);
+    LocalDateTime now = now();
+    long recent = tx(c, "WALLET_TO_MT5", "DONE", 5100231L, null, null, null, "10.00", now.minusDays(1));
+    long manual = tx(c, "WALLET_TO_MT5", "MANUAL", 5100231L, null, null, null, "20.00", now.minusDays(45));
+    long unknown = tx(c, "MT5_TO_WALLET", "UNKNOWN", 5100231L, null, null, null, "30.00", now.minusDays(400));
+    long oldDone = tx(c, "MT5_TO_WALLET", "DONE", 5100231L, null, null, null, "40.00", now.minusDays(400));
+    JsonNode p = getOk("/api/admin/customers/" + c + "/transfers?size=20&span=30d", cs);
+    assertThat(p.get("total").asLong()).isEqualTo(1);
+    assertThat(p.get("stats").get("olderOpen").asLong()).as("早于近 30 天、没结束的").isEqualTo(2);
+    assertThat(p.get("stats").get("running").asLong()).as("处理中统计不跟时间段走").isEqualTo(2);
+    JsonNode all = getOk("/api/admin/customers/" + c + "/transfers?size=20&span=all", cs);
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode it : all.get("items")) ids.add(it.get("id").asLong());
+    assertThat(ids).as("全部：没结束的不限 12 个月").containsExactly(recent, manual, unknown).doesNotContain(oldDone);
+    assertThat(all.get("stats").get("olderOpen").asLong()).isZero();
+  }
+
+  @Test
+  @DisplayName("B6-11c #148 审查 🟡1：没有 KH-15（看客户的交易账号）的自建角色看不到 MT5 登录号（列表、详情、子单都是 null），有 KH-15 的看得到")
+  void 没有KH15不回登录号() throws Exception {
+    Who no15 = inRole("ALL", List.of("KH-01", "KH-17"));
+    Who with15 = inRole("ALL", List.of("KH-01", "KH-17", "KH-15"));
+    long c = customer(null);
+    long parent = tx(c, "TRANSFER_PARENT", "DONE", 5100288L, 5100231L, null, null, "15.00", now().minusHours(1));
+    tx(c, "TRANSFER_CHILD", "DONE", 5100288L, null, parent, 1, "15.00", now().minusHours(1));
+    String list = "/api/admin/customers/" + c + "/transfers?size=20";
+    String det = "/api/admin/customers/" + c + "/transfers/" + parent;
+    assertThat(raw(list, no15).getContentAsString()).doesNotContain("5100288").doesNotContain("5100231");
+    assertThat(raw(det, no15).getContentAsString()).doesNotContain("5100288").doesNotContain("5100231");
+    assertThat(getOk(det, no15).get("children").get(0).get("login").isNull()).isTrue();
+    assertThat(getOk(list, with15).get("items").get(0).get("login").asLong()).isEqualTo(5100288L);
+    assertThat(getOk(det, with15).get("children").get(0).get("login").asLong()).isEqualTo(5100288L);
+  }
+
+  @Test
+  @DisplayName("B6-11c #148 审查 🟡3：名下员工用名下客户号 + 范围外客户的单号查详情：仍 404（和不存在一样），但记一条越权访问；范围内别的客户的单号只 404 不记")
+  void 范围外单号记越权() throws Exception {
+    Who mine = inRole("OWN", List.of("KH-01", "KH-17"));
+    long own = customer(mine.id());
+    long own2 = customer(mine.id());
+    long theirs = customer(null);
+    long t = tx(theirs, "WALLET_TO_MT5", "DONE", 5100777L, null, null, null, "33.00", now().minusHours(1));
+    long t2 = tx(own2, "WALLET_TO_MT5", "DONE", 5100778L, null, null, null, "34.00", now().minusHours(1));
+    long before = denials(mine);
+    MockHttpServletResponse r = raw("/api/admin/customers/" + own + "/transfers/" + t, mine);
+    assertThat(r.getStatus()).isEqualTo(404);
+    assertThat(r.getContentAsString()).doesNotContain("5100777");
+    assertThat(denials(mine)).as("范围外的单号记越权").isEqualTo(before + 1);
+    long before2 = denials(mine);
+    assertThat(raw("/api/admin/customers/" + own + "/transfers/" + t2, mine).getStatus()).isEqualTo(404);
+    assertThat(denials(mine)).as("范围内别的客户的单号不算越权").isEqualTo(before2);
+  }
+
+  @Test
+  @DisplayName("B6-11c #148 审查 🟡5：人工处理原因里的钱包地址按 LB-11 只留前 6 后 4（0x 和 T 开头都打码），别的字原样")
+  void 原因里的地址打码() throws Exception {
+    Who cs = who("cs", "客服打码");
+    long c = customer(null);
+    long id = tx(c, "WALLET_TO_MT5", "FAILED_VOID", 5100231L, null, null, null, "10.00", now().minusHours(1));
+    jdbc.update("UPDATE fund_tx SET reason = ? WHERE id = ?", "客户说钱到了 0x52908400098527886E0F7030069857D2E4169EE7，另一个 Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv 也查过", id);
+    String reason = getOk("/api/admin/customers/" + c + "/transfers/" + id, cs).get("reason").asString();
+    assertThat(reason).isEqualTo("客户说钱到了 0x5290…9EE7，另一个 Tvd9ER…eSZv 也查过");
+  }
 }

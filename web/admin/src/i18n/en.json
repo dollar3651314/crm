@@ -1152,6 +1152,8 @@
       "statAmount": "Total USD {{v}}",
       "statRunning": "Processing / unknown {{n}}",
       "statFailed": "Failed / partly done {{n}}",
+      "olderOpen": "{{n}} earlier order(s) still processing / awaiting manual review are outside this period",
+      "showAll": "Show all",
       "empty": "No transfers yet. Records appear here automatically once the client transfers in the portal (Funds · Transfer).",
       "emptyFiltered": "No records match the filters",
       "clear": "Clear filters",

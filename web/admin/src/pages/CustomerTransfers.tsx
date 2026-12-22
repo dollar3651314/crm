@@ -32,6 +32,8 @@ interface Stats {
   amount: number | string;
   running: number;
   failed: number;
+  /** 早于所选时间段、还没结束的单（处理中 / 状态不明 / 待人工）；卡片上方提示"另有 N 条"，一键看全部（#148 审查，同 #135） */
+  olderOpen?: number;
   from?: string | null;
   to?: string;
 }
@@ -46,19 +48,22 @@ interface PageOf {
 const RUNNING = ['PENDING', 'PROCESSING', 'UNKNOWN', 'MANUAL'];
 
 /** 转出 → 转入（R-06-24）：互转写"A → B（经钱包，两段）" */
+/** 没有 KH-15 时后端不回登录号（null），显示"—" */
+const acc = (n: number | null) => <span className="mono">{n ?? '—'}</span>;
+
 function Path({ r }: { r: Row }) {
   const { t } = useTranslation();
   const w = t('cust.xfer.wallet');
-  if (r.type === 'TRANSFER_PARENT') return <span><span className="mono">{r.login}</span> → <span className="mono">{r.toLogin}</span> <span className="subtle">{t('cust.xfer.viaWallet')}</span></span>;
-  if (r.type === 'WALLET_TO_MT5' || (r.type === 'TRANSFER_CHILD' && r.leg === 2)) return <span>{w} → <span className="mono">{r.toLogin ?? r.login}</span></span>;
-  return <span><span className="mono">{r.login}</span> → {w}</span>;
+  if (r.type === 'TRANSFER_PARENT') return <span>{acc(r.login)} → {acc(r.toLogin)} <span className="subtle">{t('cust.xfer.viaWallet')}</span></span>;
+  if (r.type === 'WALLET_TO_MT5' || (r.type === 'TRANSFER_CHILD' && r.leg === 2)) return <span>{w} → {acc(r.toLogin ?? r.login)}</span>;
+  return <span>{acc(r.login)} → {w}</span>;
 }
 
 /** 一句"钱现在在哪"（06-3 的 6.11） */
 function where(t: (k: string, o?: Record<string, unknown>) => string, r: Row): string {
   const acc = r.type === 'TRANSFER_PARENT';
   const k = acc ? `parent.${r.status}` : `${r.type === 'MT5_TO_WALLET' ? 'm2w' : 'w2m'}.${r.status}`;
-  return t(`cust.xfer.where.${k}`, { defaultValue: '', login: r.type === 'MT5_TO_WALLET' ? r.login : r.toLogin ?? r.login, b: r.toLogin });
+  return t(`cust.xfer.where.${k}`, { defaultValue: '', login: (r.type === 'MT5_TO_WALLET' ? r.login : r.toLogin ?? r.login) ?? '—', b: r.toLogin ?? '—' });
 }
 
 function StatusTag({ s }: { s: string }) {
@@ -167,6 +172,10 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
       </Space>
       {stats && stats.to && <RangeHint from={stats.from ?? null} to={stats.to} />}
       {rangeTooLong(span) && <RangeTooLong />}
+      {!!stats?.olderOpen && (
+        <Alert type="warning" showIcon data-testid="xf-older" style={{ marginBottom: 8 }} message={t('cust.xfer.olderOpen', { n: stats.olderOpen })}
+          action={<Button size="small" onClick={() => setSpan({ span: 'all' })}>{t('cust.xfer.showAll')}</Button>} />
+      )}
       {stats && (
         <div className="row" data-testid="xf-stats" style={{ gap: 16, marginBottom: 8 }}>
           <span>{t('cust.xfer.statCount', { n: stats.count })}</span>
