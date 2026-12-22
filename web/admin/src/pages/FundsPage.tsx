@@ -6,7 +6,7 @@ import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
-import { DEFAULT_SPAN, RangeHint, SpanFilter, explicitSpanParams, type SpanValue } from '../components/ListFilters';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 KH-17；
@@ -76,7 +76,8 @@ function Withdrawals({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [span, setSpan] = useState<SpanValue>({});
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.withdrawals');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
@@ -89,6 +90,11 @@ function Withdrawals({ canView }: { canView: boolean }) {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -109,6 +115,8 @@ function Withdrawals({ canView }: { canView: boolean }) {
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
@@ -167,8 +175,9 @@ function Withdrawals({ canView }: { canView: boolean }) {
           options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
       </Space>
       {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<WdRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
+      <Table<WdRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || !!status || !!chain} title={t('funds.emptyWd')} desc="" onClear={() => { setSpan({}); setStatus(undefined); setChain(undefined); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -226,7 +235,8 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [span, setSpan] = useState<SpanValue>({});
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.adjustments');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>();
@@ -244,6 +254,11 @@ function Adjustments({ canView }: { canView: boolean }) {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
@@ -260,7 +275,11 @@ function Adjustments({ canView }: { canView: boolean }) {
       setRows((old) => (after ? [...old, ...(p.items as unknown as AdjRow[])] : (p.items as unknown as AdjRow[])));
       setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
-    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
+    } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
+      setError(errorText(t, e));
+    } finally { setLoading(false); }
   }, [t, canView, status, source, span]);
   useEffect(() => { void load(); }, [load]);
 
@@ -310,8 +329,9 @@ function Adjustments({ canView }: { canView: boolean }) {
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
       </Space>
       {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<AdjRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
+      <Table<AdjRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || !!status || !!source} title={t('funds.emptyAdj')} desc="" onClear={() => { setSpan({}); setStatus(undefined); setSource(undefined); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -351,7 +371,8 @@ function DepositExceptions({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [span, setSpan] = useState<SpanValue>({});
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.deposit-exceptions');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>('PENDING');
@@ -359,6 +380,11 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
@@ -374,7 +400,11 @@ function DepositExceptions({ canView }: { canView: boolean }) {
       setRows((old) => (after ? [...old, ...(p.items as unknown as DepRow[])] : (p.items as unknown as DepRow[])));
       setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
-    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
+    } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
+      setError(errorText(t, e));
+    } finally { setLoading(false); }
   }, [t, canView, status, span]);
   useEffect(() => { void load(); }, [load]);
 
@@ -421,8 +451,9 @@ function DepositExceptions({ canView }: { canView: boolean }) {
           options={['PENDING', 'CLAIMED', 'NOT_CREDITED', 'ADJUSTED'].map((v) => ({ value: v, label: t(`funds.depStatus.${v}`) }))} />
       </Space>
       {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<DepRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
+      <Table<DepRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || status !== 'PENDING'} title={t('funds.emptyDep')} desc="" onClear={() => { setSpan({}); setStatus('PENDING'); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -453,7 +484,8 @@ function Funds({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [span, setSpan] = useState<SpanValue>({});
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.transfers');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<Row | null>(null);
@@ -461,6 +493,11 @@ function Funds({ canView }: { canView: boolean }) {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -480,6 +517,8 @@ function Funds({ canView }: { canView: boolean }) {
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
@@ -533,8 +572,10 @@ function Funds({ canView }: { canView: boolean }) {
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
       </Space>
       {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
+      {/* 没有行时不显示表头：max-content 下空表的表头被挤成 40px 一格（B6-9b 空状态排版用例第一次跑发现），只留空状态说明 */}
+      <Table<Row> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span)} title={t('funds.emptyTransfers')} desc="" onClear={() => { setSpan({}); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}

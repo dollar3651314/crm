@@ -234,7 +234,11 @@ export function ApprovalListPage() {
   const allowed = can(me, APPROVAL_VIEW_PERM);
   const load = useCallback(() => {
     setError('');
-    if (tooLong) return;
+    // 超 12 个月：不发请求，也不留上一次的行（不然看着像这个时间段的结果）
+    if (tooLong) {
+      setData(null);
+      return;
+    }
     const qs = new URLSearchParams();
     qs.set('tab', tab);
     const sp = explicitSpanParams(span);
@@ -394,7 +398,8 @@ export function ApprovalListPage() {
       {data?.to && !tooLong && <RangeHint from={data.from ?? null} to={data.to} />}
       {tab === 'mine' && !tooLong && (data?.olderMine ?? 0) > 0 && (
         <Alert type="warning" showIcon data-testid="older-mine" style={{ marginBottom: 12 }} message={t('apr.olderMine', { n: data?.olderMine })}
-          action={<Button size="small" onClick={() => setSpan({ span: 'all' })} data-testid="older-mine-all">{t('apr.olderMineAll')}</Button>} />
+          // 已经是"全部"（后端对"我的待办"真不限时间，#125 审查 🟡1）还有挡掉的就不放按钮：点了也看不到更多
+          action={span.span === 'all' ? undefined : <Button size="small" onClick={() => setSpan({ span: 'all' })} data-testid="older-mine-all">{t('apr.olderMineAll')}</Button>} />
       )}
       {data && data.rows.length >= data.limit && <Alert type="info" showIcon message={t('apr.limitHint', { limit: data.limit })} style={{ marginBottom: 12 }} />}
       <Table<ApprovalRow>

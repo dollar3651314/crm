@@ -6,6 +6,7 @@ import i18n from '../i18n';
 import { json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { App } from '../App';
+import { clearListState } from '../listState';
 
 // B3-5 后台「资金」页的划转列表 / 详情；权限和写操作审计由后端 TransferDbTest 管。
 vi.setConfig({ testTimeout: 20_000 });
@@ -27,7 +28,8 @@ const CHILD = {
   customerName: '李四', login: 5100232, toLogin: null, leg: 2, amount: '100.00',
 };
 
-beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+// B6-9b：资金页时间段记在 sessionStorage（LB-6），每条用例从默认近 30 天开始
+beforeEach(async () => { await i18n.changeLanguage('zh-CN'); clearListState(); });
 afterEach(() => vi.unstubAllGlobals());
 
 test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点详情取单张并显示', async () => {
@@ -183,4 +185,81 @@ test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调
   await userEvent.click(await screen.findByTitle('近 7 天', {}, LONG));
   await waitFor(() => expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull(), LONG);
   expect(urls()).toContain('/api/admin/funds/transfers?size=20&span=7d');
+});
+
+test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段下没有）/"没有符合筛选的结果"+清除筛选（时间段和状态一起回默认）；自定义超 12 个月前端拦、不发请求；出错不留旧行和范围提示；时间段记 sessionStorage', async () => {
+  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const R = { from: '2026-11-21', to: '2026-12-20' };
+  const page = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
+  let wdFail = false;
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => page([ROW]),
+    '/api/admin/funds/transfers?size=20&span=7d': () => page([], { from: '2026-12-14', to: '2026-12-20' }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => (wdFail ? json({ code: 'BOOM', message: '', traceId: 't' }, 500) : page([{ ...WD, customerNo: 'C9WD', customerName: '王五' }])),
+    '/api/admin/funds/adjustments?size=20&span=30d': () => page([]),
+    '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING': () => page([]),
+    '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=CLAIMED': () => page([]),
+  }, FIN2);
+  const urls = () => f.mock.calls.map(([u]) => String(u));
+  const { unmount } = render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
+  // 默认时间段下没有：空状态说明只显示所选时间段（调账；入金回调默认状态"待领取"也不算筛过）
+  await waitFor(() => expect(screen.getAllByTestId('empty-span').length).toBe(2), LONG);
+  // 入金回调选"已领取" → 没有符合筛选的结果 → 清除筛选：状态回"待领取"
+  const depStatus = screen.getAllByRole('combobox').find((b) => b.closest('.ant-select')?.textContent?.includes('待领取'))!;
+  await userEvent.click(depStatus);
+  await userEvent.click(await screen.findByTitle('已领取', {}, LONG));
+  await waitFor(() => expect(urls()).toContain('/api/admin/funds/deposit-exceptions?size=20&span=30d&status=CLAIMED'), LONG);
+  await userEvent.click(await screen.findByTestId('clear-filters', {}, LONG));
+  await waitFor(() => expect(urls().filter((u) => u.startsWith('/api/admin/funds/deposit-exceptions?')).slice(-1)[0]).toBe('/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING'), LONG);
+  await waitFor(() => expect(screen.queryByTestId('clear-filters')).toBeNull(), LONG);
+  // 划转选"近 7 天" → 没有 → 清除筛选回近 30 天
+  const boxes = () => screen.getAllByRole('combobox', { name: '日期范围' });
+  await userEvent.click(boxes()[0]);
+  await userEvent.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await userEvent.click(await screen.findByTestId('clear-filters', {}, LONG));
+  await waitFor(() => expect(urls().filter((u) => u.startsWith('/api/admin/funds/transfers?')).slice(-1)[0]).toBe('/api/admin/funds/transfers?size=20&span=30d'), LONG);
+  expect(boxes()[0].closest('.ant-select')).toHaveTextContent('近 30 天');
+  // 划转自定义超过 12 个月：前端拦，不发请求，提示；不留旧行和范围提示
+  await userEvent.click(boxes()[0]);
+  await userEvent.click(await screen.findByTitle('自定义', {}, LONG));
+  const start = (await screen.findAllByPlaceholderText('开始日期', {}, LONG))[0];
+  await userEvent.click(start);
+  await userEvent.type(start, '2025-01-01');
+  const end = screen.getAllByPlaceholderText('结束日期')[0];
+  await userEvent.click(end);
+  await userEvent.type(end, '2026-12-20{enter}');
+  expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+  expect(urls().filter((u) => u.includes('from=2025-01-01'))).toEqual([]);
+  for (const u of urls().filter((x) => x.startsWith('/api/admin/funds/'))) if (!/\/\d+$/.test(u)) expect(u).toMatch(/[?&](span|from|to)=/);
+  expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull();
+  expect(screen.getAllByTestId('range-hint')).toHaveLength(3);
+  // sessionStorage：重新打开页面，划转还是自定义（超 12 个月仍拦）；出金这次出错 → 不留旧行，范围提示只剩调账、入金回调两张
+  unmount();
+  wdFail = true;
+  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByTestId('range-err', {}, LONG)).toBeInTheDocument();
+  expect(boxes()[0].closest('.ant-select')).toHaveTextContent('自定义');
+  await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(2), LONG);
+  expect(screen.queryByText('WDR-261218-000009')).toBeNull();
+  expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull();
+});
+
+test('B6-9b 复审 🟡 资金页：出金先显示了一页，再换筛选时出错 → 旧行和范围提示都清掉', async () => {
+  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04'] };
+  const R = { from: '2026-11-21', to: '2026-12-20' };
+  loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: R }),
+    '/api/admin/funds/withdrawals?size=20&span=7d': () => json({ code: 'BOOM', message: '', traceId: 't' }, 500),
+  }, FIN2);
+  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(2), LONG);
+  const box = screen.getAllByRole('combobox', { name: '日期范围' })[1];
+  await userEvent.click(box);
+  await userEvent.click((await screen.findAllByTitle('近 7 天', {}, LONG)).slice(-1)[0]);
+  await waitFor(() => expect(screen.queryByText('WDR-261218-000009')).toBeNull(), LONG);
+  expect(screen.getAllByTestId('range-hint')).toHaveLength(1);
+  expect(document.querySelector('.ant-alert-error')).not.toBeNull();
 });
