@@ -34,6 +34,8 @@ class ListRangeDbTest extends AdminTestSupport {
   @Autowired app.crm.rebate.internal.SettlementQuery settlements;
   @Autowired app.crm.rebate.internal.CommissionWithdrawalService commissionWithdrawals;
   @Autowired app.crm.ib.internal.IbApplyService ibApply;
+  @Autowired app.crm.mtsync.web.AdminMtController mt;
+  @Autowired StaffService staffService;
 
   AdminContext ctx;
   long staffId;
@@ -295,5 +297,85 @@ class ListRangeDbTest extends AdminTestSupport {
     assertThat(p.items()).as("和状态一起筛").extracting(m -> m.get("no")).contains("IA" + tag + "0").doesNotContain("IA" + tag + "3");
     assertThat(ibApply.list("REJECTED", "ADMIN", null, day5, day5, 50, null).items()).extracting(m -> m.get("no")).doesNotContain("IA" + tag + "0");
     assertThat(ibApply.list(null, null, null, null, null, 50, null).total()).as("旧的四参数入口不筛时间").isEqualTo(ibApply.list(null, null, 50, null).total());
+  }
+
+  // ---------------------------------------------------------------- L9 MT5 提醒、L10 MT5 变更记录（按发现时间）
+
+  @Test
+  @DisplayName("B6-9f LB-2（AC-35-06 L9）MT5 提醒按发现时间筛：同一套时间段断言（待处理的全部真不限时间）；和状态一起筛；高级统计卡同一个时间段")
+  void mtAlerts() {
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('MEDIUM', 'GROUP', ?, ?, 'x', 'x', 'OPEN', ?)",
+          "b69提醒" + tag + k, "b69alert" + tag + k, t);
+      k++;
+    }
+    // 待处理的"全部"真不限时间（#135 审查 🔴1：首页待办、角标算所有待处理提醒），所以"全部"是 5 行
+    check("MT5 提醒", (sp, f, t) -> mt.alerts("OPEN", null, "b69提醒" + tag, sp, f, t, 50, null), 5);
+    assertThat(mt.alerts("ACK", null, "b69提醒" + tag, "30d", null, null, 50, null).total()).as("和状态一起筛").isZero();
+    assertThat(mt.alerts("OPEN", null, "b69提醒" + tag, "30d", null, null, 50, null).stats()).as("统计卡同一个时间段").containsEntry("high", 0L);
+  }
+
+  @Test
+  @DisplayName("#135 审查 🔴1 L9：40 天前、400 天前的待处理提醒——近 30 天看不到、上方回 olderOpen=2；\"全部\"两条都在（真不限时间，首页待办也算它们）；"
+      + "\"超 24 小时\"不跟时间段走；已处理的\"全部\"仍是最近 12 个月；选了全部、已处理不回 olderOpen")
+  void mtAlertsOlderOpen() {
+    String q = "b69旧提醒" + tag;
+    for (LocalDateTime t : List.of(now.minusDays(40), now.minusDays(400))) {
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('MEDIUM', 'GROUP', ?, ?, 'x', 'x', 'OPEN', ?)",
+          q + t.getDayOfYear(), "b69old" + tag, t);
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at, ack_at) VALUES ('MEDIUM', 'GROUP', ?, ?, 'x', 'x', 'ACK', ?, ?)",
+          q + "已" + t.getDayOfYear(), "b69old" + tag, t, t);
+    }
+    var d30 = mt.alerts("OPEN", null, q, "30d", null, null, 50, null);
+    assertThat(d30.total()).as("近 30 天看不到").isZero();
+    assertThat(d30.stats()).as("另有 2 条早于所选时间段").containsEntry("olderOpen", 2L);
+    assertThat(d30.stats()).as("超 24 小时不跟时间段走").containsEntry("overdue", 2L);
+    var all = mt.alerts("OPEN", null, q, "all", null, null, 50, null);
+    assertThat(all.total()).as("待处理的全部真不限时间：400 天前的也在").isEqualTo(2);
+    assertThat(all.stats()).as("全部不再有被挡掉的").containsEntry("olderOpen", 0L).containsEntry("from", null);
+    var ack = mt.alerts("ACK", null, q, "all", null, null, 50, null);
+    assertThat(ack.total()).as("已处理的全部仍是最近 12 个月").isEqualTo(1);
+    assertThat(ack.stats()).as("已处理不回 olderOpen").doesNotContainKey("olderOpen");
+    assertThat(mt.alerts("OPEN", null, q, null, null, null, 50, null).stats()).as("不带时间参数不回 olderOpen").doesNotContainKey("olderOpen");
+  }
+
+  @Test
+  @DisplayName("B6-9f LB-2（AC-35-06 L10）MT5 变更记录按发现时间筛：同一套时间段断言；和来源一起筛")
+  void mtChanges() {
+    long login = 970_000_000L + Math.abs(tag.hashCode() % 1_000_000);
+    for (LocalDateTime t : times()) {
+      jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('LEVERAGE', ?, 'leverage', '100', '500', 'MT5', 'MEDIUM', 'NEW', ?)",
+          login, t);
+    }
+    check("MT5 变更记录", (sp, f, t) -> mt.changes(null, null, login, sp, f, t, 50, null));
+    assertThat(mt.changes("CRM", null, login, "30d", null, null, 50, null).total()).as("和来源一起筛").isZero();
+  }
+
+  // ---------------------------------------------------------------- L11 员工（按创建时间；默认"全部"，LB-2 例外，Amos 12-22 确认）
+
+  @Test
+  @DisplayName("B6-9f LB-2（AC-35-06 L11）员工按创建时间筛：近 30 天含第 30 天服务器日 0 点、不含前一毫秒；不带时间参数不筛；全部真不限时间（含 12 个月外）；"
+      + "自定义一天；超 12 个月 400、坏 span 400；和数据范围筛选一起用；旧的两参数入口不筛时间")
+  void staff() {
+    long role = jdbc.queryForObject("SELECT role_id FROM staff WHERE id=?", Long.class, staffId);
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      String email = "b69s-" + tag + k++ + "@example.test";
+      jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?,'ACTIVE','x',?)", email, email, "b69s", role, t);
+    }
+    // 只数自己插的 5 个（返回体里 email 是原文，见 StaffService.view）
+    java.util.function.Function<List<Map<String, Object>>, Long> mine = rows -> rows.stream().filter(m -> String.valueOf(m.get("email")).startsWith("b69s-" + tag)).count();
+    assertThat(mine.apply(staffService.list(ctx, null, "30d", null, null))).as("近 30 天").isEqualTo(2);
+    assertThat(mine.apply(staffService.list(ctx, null, null, null, null))).as("不带时间参数不筛（默认全部）").isEqualTo(5);
+    assertThat(mine.apply(staffService.list(ctx, null, "all", null, null))).as("全部真不限时间（400 天前的也在）").isEqualTo(5);
+    String day100 = ServerTime.serverDay(now.minusDays(100).toInstant(ZoneOffset.UTC)).toString();
+    assertThat(mine.apply(staffService.list(ctx, null, null, day100, day100))).as("自定义一天").isEqualTo(1);
+    assertThatThrownBy(() -> staffService.list(ctx, null, null, today.minusMonths(12).minusDays(1).toString(), today.toString()))
+        .isInstanceOf(BizException.class).extracting("code").isEqualTo("RANGE_TOO_LONG");
+    assertThatThrownBy(() -> staffService.list(ctx, null, "90d", null, null)).isInstanceOf(BizException.class).extracting("code").isEqualTo("BAD_RANGE");
+    assertThat(mine.apply(staffService.list(ctx, "OWN", "30d", null, null))).as("和数据范围一起筛（角色是只看名下）").isEqualTo(2);
+    assertThat(mine.apply(staffService.list(ctx, "ALL", "30d", null, null))).as("数据范围不对就没有").isZero();
+    assertThat(mine.apply(staffService.list(ctx, null))).as("旧的两参数入口不筛时间").isEqualTo(5);
   }
 }

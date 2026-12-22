@@ -11,7 +11,7 @@ import params from './config/adminQueryParams.json';
  * - 导出：后台、门户所有页面源码（不含测试、注释）里没有"导出"字样、download / csv / xlsx；文案里没有以"导出 / Export"开头的、键名不含 export。
  */
 const ROOT = resolve(process.cwd(), '../..');
-type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap' };
+type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap'; untimed?: { endpoints: string[]; reason: string } };
 const lists = catalog.lists as Entry[];
 const src = (f: string) => readFileSync(join(ROOT, f), 'utf8');
 const hasSpan = (s: string) => /kind: 'span'/.test(s) || /<SpanFilter\b/.test(s);
@@ -58,8 +58,25 @@ test.each(lists.filter((l) => l.timeDefault === 'explicit'))('AC-35-06 LB-2 $id 
   expect(keys.length, `${l.id} 在 adminQueryParams.json 的 explicitSpan 里`).toBeGreaterThan(0);
 });
 
+test.each(lists.filter((l) => l.untimed))('AC-35-06 $id $name：同一编号里不按时间筛的部分（目录类）写了理由，接口参数清单里没有 span / from / to', (l) => {
+  const u = l.untimed!;
+  expect(u.reason.length, `${l.id} 的理由`).toBeGreaterThan(10);
+  expect(u.endpoints.length).toBeGreaterThan(0);
+  const eps = (params as unknown as { endpoints: Record<string, string[] | undefined> }).endpoints;
+  for (const ep of u.endpoints) {
+    const ps = eps[ep];
+    expect(Array.isArray(ps), `${ep} 在 adminQueryParams.json 里`).toBe(true);
+    for (const k of ['span', 'from', 'to']) expect(ps as string[], `${ep} 不按时间筛`).not.toContain(k);
+  }
+});
+
 test.each(lists.filter((l) => l.timeDefault === 'all'))('AC-35-06 $id $name：默认"全部"（代码写的 LB-2 例外，口径差异已记录）', (l) => {
-  expect(l.files.map(src).join('\n')).toMatch(/fallback: 'all'/);
+  // DataList 的筛选定义写 fallback: 'all'；B6-9f 员工页不是 DataList，直接用 <SpanFilter fallback="all" />
+  const s = l.files.map(src).join('\n');
+  expect(hasSpan(s)).toBe(true);
+  expect(s).toMatch(/fallback: 'all'|<SpanFilter\b[^>]*\bfallback="all"/);
+  expect(s, '默认全部不能再写成别的默认').not.toMatch(/fallback: '(?!all')[a-z0-9]+'|fallback="(?!all")[a-z0-9]+"/);
+  expect((l as Entry & { note?: string }).note ?? '', `${l.id} 写了例外理由`).toMatch(/LB-2 例外.*Amos 12-22 确认/);
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'none'))('AC-35-06 LB-2 $id $name：没有时间字段，不显示时间筛选', (l) => {
