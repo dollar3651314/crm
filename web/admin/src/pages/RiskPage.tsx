@@ -167,7 +167,9 @@ export function RiskPage() {
         <Alert type="warning" showIcon data-testid="older-active" style={{ marginBottom: 12 }} message={t('risk.older', { n: older })}
           action={<Button size="small" onClick={() => setSpan({ span: 'all' })} data-testid="older-active-all">{t('risk.olderAll')}</Button>} />
       )}
+      {/* B6-9g e2e：390 宽英文没数据时，空表按列宽撑开、空状态说明横出屏（CI 实测 453 > 390）；同资金页：表格内横滑、没数据不显示表头 */}
       <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
+        scroll={{ x: 'max-content' }} showHeader={rows.length > 0}
         locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || status !== 'ACTIVE'} title={t('risk.empty')} desc=""
           onClear={() => { setSpan({}); setStatus('ACTIVE'); }} timed /> }} />
       <div className="dl-foot">
