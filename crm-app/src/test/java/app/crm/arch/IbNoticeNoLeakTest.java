@@ -32,7 +32,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -105,8 +104,17 @@ class IbNoticeNoLeakTest {
   static final Set<String> IB_OTHER_TEMPLATES = Set.of("CUST_IB_NEW_REFERRAL");
   static final Set<String> RETIRED_TEMPLATES = Set.of("CUST_IB_NEW_CUSTOMER");
 
-  static final Pattern NO_NAME = Pattern.compile("(?i)^(customerNo|customer_no|CustomerNo)$");
-  static final Pattern AMOUNT_NAME = Pattern.compile("(?i).*(amount|paid|fee|balance|usdt).*|^(toPlainString|money)$");
+  /** 客户号的名字：CustomerNo 类、customerNo / customer_no 变量（不分大小写）。只比名字，不用正则（ParserFirstTest） */
+  static boolean noName(String n) {
+    return n.equalsIgnoreCase("customerNo") || n.equalsIgnoreCase("customer_no");
+  }
+
+  /** 金额的名字：带 amount、paid、fee、balance、usdt（不分大小写），或 toPlainString、money */
+  static boolean amountName(String n) {
+    String l = n.toLowerCase(java.util.Locale.ROOT);
+    return l.contains("amount") || l.contains("paid") || l.contains("fee") || l.contains("balance") || l.contains("usdt") || n.equals("toPlainString")
+        || n.equals("money");
+  }
 
   static Map<String, Kind> kinds(String... kv) {
     Map<String, Kind> m = new LinkedHashMap<>();
@@ -181,7 +189,7 @@ class IbNoticeNoLeakTest {
         continue;
       }
       for (String var : vars) {
-        if (NO_NAME.matcher(var).matches() || AMOUNT_NAME.matcher(var).matches()) problems.add("模板 " + t + " 的变量 " + var + "：给 IB 讲别人的模板不许带客户号、金额");
+        if (noName(var) || amountName(var)) problems.add("模板 " + t + " 的变量 " + var + "：给 IB 讲别人的模板不许带客户号、金额");
       }
     }
     return new Result(problems, calls[0]);
@@ -256,8 +264,8 @@ class IbNoticeNoLeakTest {
   }
 
   static void banned(String n, boolean noAmount, String where, List<String> problems) {
-    if (NO_NAME.matcher(n).matches()) problems.add(where + "：用了 " + n + "（客户号）");
-    if (noAmount && AMOUNT_NAME.matcher(n).matches()) problems.add(where + "：用了 " + n + "（金额）");
+    if (noName(n)) problems.add(where + "：用了 " + n + "（客户号）");
+    if (noAmount && amountName(n)) problems.add(where + "：用了 " + n + "（金额）");
   }
 
   /** 方法 m 里名字是 n 的局部变量的初值和每一处赋值 */
