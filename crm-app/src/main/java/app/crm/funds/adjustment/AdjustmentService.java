@@ -181,6 +181,13 @@ public class AdjustmentService implements AdjustmentOps {
 
   @Override
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String source) {
+    return list(ctx, size, after, status, source, null, null, null);
+  }
+
+  /** B6-9 LB-2：按发起时间 {@code f.created_at} 筛（span / from / to 都空不筛） */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String source, String span, String from,
+      String to) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
@@ -190,6 +197,10 @@ public class AdjustmentService implements AdjustmentOps {
     }
     if (source != null && !source.isBlank()) {
       where.append(" AND f.adj_source=?"); args.add(source.strip().toUpperCase(Locale.ROOT));
+    }
+    if (range != null) {
+      where.append(range.sql("f.created_at"));
+      args.addAll(range.args());
     }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f"
         + " JOIN customer c ON c.id=f.customer_id WHERE f.type='ADJUSTMENT' AND " + where, Long.class, args.toArray());
@@ -226,7 +237,7 @@ public class AdjustmentService implements AdjustmentOps {
       next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_at"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   @Override

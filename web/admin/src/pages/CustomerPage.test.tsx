@@ -45,7 +45,8 @@ const row = (id: number, over: object = {}) => ({
   ...over,
 });
 const page = (items: object[], over: object = {}) => ({ items, total: items.length, size: 10, next: null, stats: { verified: 1 }, ...over });
-const LIST = '/api/admin/customers?size=10';
+/** B6-9：客户列表默认按注册时间近 30 天，前端显式发 span=30d（后端不带时间参数就不筛） */
+const LIST = '/api/admin/customers?size=10&span=30d';
 const TAGS = '/api/admin/customers/tags?size=50';
 const SALES = '/api/admin/customers/sales-options';
 const tags = () => json(page([{ id: 1, name: '重点客户' }, { id: 2, name: 'VIP 意向' }]));
@@ -195,8 +196,8 @@ test('批量分配销售：确认框选"分给"（只列在职的），一次 PO
 test('AC-35-05 客户列表选每页 50、筛"已认证"（verified=true），去别的页再回来还在；退出登录（清掉记住的筛选）后恢复默认每页 10、不筛', async () => {
   const f = loggedIn({
     [LIST]: () => json(page([row(1)])),
-    '/api/admin/customers?size=50': () => json(page([row(1)])),
-    '/api/admin/customers?size=50&verified=true': () => json(page([row(5)])),
+    '/api/admin/customers?size=50&span=30d': () => json(page([row(1)])),
+    '/api/admin/customers?size=50&span=30d&verified=true': () => json(page([row(5)])),
     [TAGS]: tags,
     [SALES]: sales,
     '/api/admin/home/todos': () => json({ items: [] }),
@@ -206,7 +207,7 @@ test('AC-35-05 客户列表选每页 50、筛"已认证"（verified=true），�
   const user = setupUser();
   await user.click(screen.getByRole('combobox', { name: '每页条数' }));
   await user.click(await screen.findByTitle('50 条/页', {}, LONG));
-  await waitFor(() => expect(calls(f)).toContain('/api/admin/customers?size=50'), LONG);
+  await waitFor(() => expect(calls(f)).toContain('/api/admin/customers?size=50&span=30d'), LONG);
   await user.click(screen.getByRole('combobox', { name: '认证' }));
   await user.click(await screen.findByTitle('已认证', {}, LONG));
   await screen.findByText('客户5', {}, LONG);
@@ -215,7 +216,7 @@ test('AC-35-05 客户列表选每页 50、筛"已认证"（verified=true），�
   // 回来（同一次浏览器会话）：直接按记住的每页 50 + 已认证取
   const again = renderAt('/customers');
   await screen.findByText('客户5', {}, LONG);
-  expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?'))).toEqual(['/api/admin/customers?size=50&verified=true']);
+  expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?'))).toEqual(['/api/admin/customers?size=50&span=30d&verified=true']);
   again.unmount();
   // 退出登录时清掉（AppLayout 退出调 clearListState）：重新进来是默认
   clearListState();
@@ -554,6 +555,66 @@ test('AC-15-02 档案顶上 MT5 侧修改黄条：每条写登录号、改了什
   const bar = await screen.findByTestId('mt5-changes', {}, LONG);
   expect(bar).toHaveTextContent('MT5 侧修改：5100231 的杠杆从 100 改成 500（2026-12-15 08:00:00 发现）；crm 已照 MT5 同步');
   expect(bar.querySelector('.ant-alert-warning')).not.toBeNull();
+});
+
+test('B6-9 LB-2（AC-35-06 L1）客户列表按注册时间：首次请求就带 span=30d（前端显式发，后端不带时间参数不筛）、下拉显示"近 30 天"；选"近 7 天"发 span=7d', async () => {
+  const S7 = '/api/admin/customers?size=10&span=7d';
+  const f = loggedIn({
+    [LIST]: () => json(page([row(1), row(2)], { total: 2 })),
+    [S7]: () => json(page([row(1)], { total: 1 })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  await screen.findByText('客户2', {}, LONG);
+  expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?'))[0]).toBe(LIST);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await waitFor(() => expect(screen.queryByText('客户2')).toBeNull(), LONG);
+  expect(calls(f)).toContain(S7);
+});
+
+test('B6-9 #123 审查：后端回的起止写在列表上方（范围提示）；选"自定义"但没填日期时仍发默认 span=30d（不发不带时间的请求，后端会不筛、返回全部历史）', async () => {
+  const f = loggedIn({
+    [LIST]: () => json(page([row(1), row(2)], { total: 2, stats: { verified: 0, from: '2026-11-10', to: '2026-12-09' } })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  await screen.findByText('客户2', {}, LONG);
+  expect(await screen.findByTestId('range-hint', {}, LONG)).toHaveTextContent('2026-11-10 至 2026-12-09');
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('自定义', {}, LONG));
+  await screen.findByPlaceholderText('开始日期', {}, LONG);
+  const list = calls(f).filter((u) => u.startsWith('/api/admin/customers?'));
+  for (const u of list) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+});
+
+test('B6-9 #123 审查：选"近 7 天"没有结果 → "没有符合筛选的结果"，点"清除筛选"回到近 30 天（再发 span=30d）；没有筛选的空列表说明只显示所选时间段', async () => {
+  const S7 = '/api/admin/customers?size=10&span=7d';
+  let first = true;
+  const f = loggedIn({
+    [LIST]: () => {
+      const r = first ? page([row(1)], { total: 1 }) : page([], { total: 0 });
+      first = false;
+      return json(r);
+    },
+    [S7]: () => json(page([], { total: 0 })),
+    [TAGS]: tags,
+    [SALES]: sales,
+  }, OP);
+  renderAt('/customers');
+  await screen.findByText('客户1', {}, LONG);
+  const user = setupUser();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+  await waitFor(() => expect(calls(f).filter((u) => u.startsWith('/api/admin/customers?')).slice(-1)[0]).toBe(LIST), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
 });
 
 test('返回体按权限点分块：销售主管（KH-01、KH-02，没有 KH-15、KH-05）看档案，交易账号块、MT5 改动黄条、KYC 审核结果那几行都不显示；证件号后 4 位照常', async () => {

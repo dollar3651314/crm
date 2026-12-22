@@ -9,7 +9,7 @@ import { useNarrow } from '../hooks';
 import { useListState } from '../listState';
 import { useCursorPages, type Page } from '../pages/listPaging';
 import { Kpis } from './ListBits';
-import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, type Span } from './ListFilters';
+import { DEFAULT_SPAN, ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, type Span } from './ListFilters';
 
 /**
  * 通用列表组件（第 1 批 D4-2；说明书 35 的 LB-1～LB-13，任务书 D4-a2）。从上到下五层（LB-1）：统计卡、筛选条、批量条（有批量的才有）、
@@ -134,7 +134,7 @@ export interface DataListProps<T, S, F extends ListState> {
   state?: [F, (patch: Partial<F>) => void];
   kpis?: (s: S) => KpiItem[];
   /** 时间范围小字（后端回的服务器日期） */
-  range?: (s: S) => { from: string | null; to: string };
+  range?: (s: S) => { from: string | null; to: string } | null;
   /** "还没有数据"那一种空状态：说明什么时候会有，可带去做的按钮（LB-8） */
   empty: { title: string; desc: string; action?: ReactNode };
   /** 列表按看的人的数据范围过滤（后端 @DataScoped）：上方一行提示 */
@@ -289,7 +289,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   const ks = s && kpis ? kpis(s) : [];
   const filtersId = `${id}-filters`;
   const rows = view?.items ?? [];
-  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action} /> : null;
+  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action}
+    timed={filters.some((d) => d.kind === 'span' && (d.fallback ?? DEFAULT_SPAN) !== 'all')} /> : null;
 
   const sortCol = (c: DataListColumn<T>): ColumnType<T> => {
     const { sortable, ...rest } = c;
@@ -336,7 +337,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       )}
       <div className="filters" id={filtersId} hidden={narrow && !showFilters}>
         {filters.map((d, i) => {
-          if (d.kind === 'span') return <SpanFilter key={`span-${i}`} value={f} fallback={d.fallback ?? '30d'} allLabel={d.allLabel} onChange={(v) => filter(v as Partial<F>)} />;
+          if (d.kind === 'span') return <SpanFilter key={`span-${i}`} value={f} fallback={d.fallback ?? DEFAULT_SPAN} allLabel={d.allLabel} onChange={(v) => filter(v as Partial<F>)} />;
           if (d.kind === 'select')
             return (
               <Select key={d.key} allowClear showSearch={d.showSearch} optionFilterProp={d.showSearch ? 'label' : undefined} aria-label={d.label} placeholder={d.label}
@@ -375,7 +376,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       </div>
       {draftErr && <p className="field-error" role="alert" data-testid="q-err">{draftErr}</p>}
       {tooLong && <p className="field-error" role="alert" data-testid="range-err">{t('dl.rangeTooLong')}</p>}
-      {s && range && <RangeHint {...range(s)} />}
+      {s && range && range(s) && <RangeHint {...range(s)!} />}
       {/* ③ 批量条：勾选后出现（LB-9） */}
       {batch && <BatchBar actions={batch} rows={selectedRows} onDone={reload} />}
       {/* ④ 表格 / 手机卡片；第一次取数用骨架屏 */}

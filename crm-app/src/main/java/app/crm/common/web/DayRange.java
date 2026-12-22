@@ -39,6 +39,15 @@ public record DayRange(LocalDate from, LocalDate to, LocalDateTime startUtc, Loc
     return of(span, from, to, clock, D30, false);
   }
 
+  /**
+   * 第 6 批 B6-9"前端显式发"约定：span、from、to 都空 = 不按时间筛（返回 null；同一个接口还有别的页面在用，不能悄悄变成近 30 天），
+   * 给了就按 {@link #of(String, String, String, Clock)} 的规则（"全部" = 最近 12 个月、自定义最长 12 个月）。
+   */
+  public static DayRange ofOptional(String span, String from, String to, Clock clock) {
+    if ((span == null || span.isBlank()) && (from == null || from.isBlank()) && (to == null || to.isBlank())) return null;
+    return of(span, from, to, clock);
+  }
+
   /** 有快捷选项；span、from、to 都空时用"全部"，"全部" = 真的不限时间（通知中心，LB-2 例外：和铃铛的全部未读、"全部标已读"同一口径） */
   public static DayRange ofAllowingAll(String span, String from, String to, Clock clock) {
     return of(span, from, to, clock, ALL, true);
@@ -67,6 +76,25 @@ public record DayRange(LocalDate from, LocalDate to, LocalDateTime startUtc, Loc
       throw new BizException(400, "RANGE_TOO_LONG", "时间范围最长 12 个月", Map.<String, Object>of("months", MAX_MONTHS));
     }
     return new DayRange(f, t, utc(ServerTime.dayStartUtc(f)), utc(ServerTime.dayEndUtc(t)));
+  }
+
+  /** 拼进 WHERE 的时间条件（col 是 UTC 的 DATETIME 列）："AND col >= ? AND col < ?"；参数见 {@link #args()} */
+  public String sql(String col) {
+    return " AND " + col + " >= ? AND " + col + " < ?";
+  }
+
+  /** {@link #sql} 的两个参数：起点（含）、终点（不含），UTC */
+  public java.util.List<Object> args() {
+    return java.util.List.of(startUtc, endUtc);
+  }
+
+  /** 列表 stats 里回实际起止（服务器日，页面写"x 至 y（服务器日期）"）；r 是 null（没按时间筛）就原样返回 */
+  public static Map<String, Object> withRange(Map<String, Object> stats, DayRange r) {
+    if (r == null) return stats;
+    Map<String, Object> m = new java.util.LinkedHashMap<>(stats);
+    m.put("from", r.from() == null ? null : r.from().toString());
+    m.put("to", r.to().toString());
+    return m;
   }
 
   /** 今天（服务器日）的起点，UTC：统计卡"今天"用 */

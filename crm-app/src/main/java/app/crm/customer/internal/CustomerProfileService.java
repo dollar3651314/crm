@@ -123,6 +123,18 @@ public class CustomerProfileService {
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
       Boolean unassigned, Boolean verified, Integer size, String after) {
+    return list(ctx, q, status, tagId, hasFollowUp, salesId, unassigned, verified, null, null, null, size, after);
+  }
+
+  /**
+   * 第 6 批 B6-9（说明书 35 LB-2、AC-35-06 L1）：按注册时间（{@code c.created_at}，UTC）筛。span / from / to 都空 = 不按时间筛
+   * （待分配池、销售跟进也调这个接口，不能悄悄变成近 30 天）；客户列表页总是显式发 span（默认 30d）。规则见 {@link app.crm.common.web.DayRange}
+   * （"全部" = 最近 12 个月、自定义最长 12 个月）。索引以 EXPLAIN 实测（测试库，数据很少，2026-12-21）为准：不带名下 / 团队范围走 {@code idx_customer_created}，
+   * 带名下范围走 {@code idx_customer_sales} 再排序（{@code (sales_id, created_at, id)} 复合索引主会话记进待统一修复）。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
+      Boolean unassigned, Boolean verified, String span, String from, String to, Integer size, String after) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
@@ -155,6 +167,11 @@ public class CustomerProfileService {
       args.add(salesId);
     }
     if (Boolean.TRUE.equals(unassigned)) where.append(" AND c.sales_id IS NULL");
+    if (range != null) {
+      where.append(" AND c.created_at >= ? AND c.created_at < ?");
+      args.add(range.startUtc());
+      args.add(range.endUtc());
+    }
     // AC-35-05：按"已认证"筛（kyc_verified_at 不空；false = 还没认证）
     if (Boolean.TRUE.equals(verified)) where.append(" AND c.kyc_verified_at IS NOT NULL");
     else if (Boolean.FALSE.equals(verified)) where.append(" AND c.kyc_verified_at IS NULL");
@@ -205,7 +222,14 @@ public class CustomerProfileService {
       Map<String, Object> last = pageItems.get(pageItems.size() - 1);
       next = new Paging.Cursor(LocalDateTime.parse((String) last.get("createdAt")), ((Number) last.get("id")).longValue()).encode();
     }
-    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of("verified", verifiedCnt == null ? 0 : verifiedCnt));
+    Map<String, Object> stats = new LinkedHashMap<>();
+    stats.put("verified", verifiedCnt == null ? 0 : verifiedCnt);
+    // B6-9：按时间段查时回实际的服务器日起止，页面写"x 至 y（服务器日期）"
+    if (range != null) {
+      stats.put("from", range.from() == null ? null : range.from().toString());
+      stats.put("to", range.to().toString());
+    }
+    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, stats);
   }
 
   private static String time(java.sql.Timestamp ts) {

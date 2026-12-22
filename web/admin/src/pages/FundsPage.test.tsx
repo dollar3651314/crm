@@ -32,10 +32,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点详情取单张并显示', async () => {
   loggedIn({
-    '/api/admin/funds/transfers?size=20': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/transfers': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/transfers/1': () => json(ROW),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByRole('heading', { level: 1, name: '资金管理' }, LONG)).toBeInTheDocument();
@@ -48,9 +48,9 @@ test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点
 });
 test('B3-6 互转子单 MANUAL 行没有标完成 / 标失败按钮', async () => {
   loggedIn({
-    '/api/admin/funds/transfers?size=20': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
     '/api/admin/funds/transfers': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('C8M3QZ7KD2X7 · 李四', {}, LONG)).toBeInTheDocument();
@@ -60,8 +60,8 @@ test('B3-6 互转子单 MANUAL 行没有标完成 / 标失败按钮', async () =
 
 test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情取审批和风险标记', async () => {
   loggedIn({
-    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskHints: ['首次出金', '新地址', '大额', '有欠款', '地址与历史不同'] }),
   }, FIN);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
@@ -83,8 +83,8 @@ test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时�
     unknownAt: '2026-12-18T08:00:00', manualCheckResult: null, refundedAt: null,
   };
   const f = loggedIn({
-    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [REF], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [REF], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals/9': () => json(REF),
     '/api/admin/funds/withdrawals/9/refund': () => json({ ...REF, status: 'REFUNDED', refundable: false }),
   }, FIN_REF);
@@ -110,8 +110,8 @@ test('AC-05-54（页面）：对账有"TopUP 已付款"差异的付款状态不�
     unknownAt: '2026-12-18T08:00:00', manualCheckResult: null, refundedAt: null,
   };
   loggedIn({
-    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [BLOCKED], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [BLOCKED], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals/9': () => json(BLOCKED),
   }, FIN_REF);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
@@ -135,11 +135,11 @@ const DEP = {
 test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮和差额', async () => {
   const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   loggedIn({
-    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/adjustments?size=20': () => json({ items: [ADJ], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [ADJ], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/adjustments/31': () => json({ ...ADJ, approval: { status: 'PENDING' } }),
-    '/api/admin/funds/deposit-exceptions?size=20&status=PENDING': () => json({ items: [DEP], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING': () => json({ items: [DEP], total: 1, size: 20, next: null, stats: {} }),
   }, FIN2);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByRole('heading', { level: 2, name: '调账' }, LONG)).toBeInTheDocument();
@@ -156,4 +156,31 @@ test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮
   expect(await screen.findByText('evt-b43-1', {}, LONG)).toBeInTheDocument();
   expect(screen.getByText('120.00')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '领取' })).toBeInTheDocument();
+});
+
+test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调账、入金回调待财务）：首次请求都带 span=30d（前端显式发，后端不带时间参数不筛）、下拉显示"近 30 天"、写实际起止；划转选"近 7 天"发 span=7d', async () => {
+  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const R = { from: '2026-11-21', to: '2026-12-20' };
+  const f = loggedIn({
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: R }),
+    '/api/admin/funds/transfers?size=20&span=7d': () => json({ items: [], total: 0, size: 20, next: null, stats: { from: '2026-12-14', to: '2026-12-20' } }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
+    '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
+    '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
+  }, FIN2);
+  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
+  const urls = () => f.mock.calls.map(([u]) => String(u));
+  await waitFor(() => expect(urls().some((u) => u.startsWith('/api/admin/funds/deposit-exceptions?'))).toBe(true), LONG);
+  for (const p of ['transfers', 'withdrawals', 'adjustments', 'deposit-exceptions']) {
+    expect(urls().filter((u) => u.startsWith(`/api/admin/funds/${p}?`))[0]).toMatch(/[?&]span=30d(&|$)/);
+  }
+  const boxes = screen.getAllByRole('combobox', { name: '日期范围' });
+  expect(boxes).toHaveLength(4);
+  for (const b of boxes) expect(b.closest('.ant-select')).toHaveTextContent('近 30 天');
+  expect(await screen.findAllByTestId('range-hint', {}, LONG)).toHaveLength(4);
+  await userEvent.click(boxes[0]);
+  await userEvent.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await waitFor(() => expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull(), LONG);
+  expect(urls()).toContain('/api/admin/funds/transfers?size=20&span=7d');
 });
