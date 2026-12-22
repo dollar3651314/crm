@@ -10,6 +10,7 @@ test.setTimeout(120_000);
 
 const PASSWORD = 'Portal-b77-pass-9';
 const ADDRESS = 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv';
+const CODE_SENT = '验证码已发出，请查收邮箱。';
 
 async function codeFor(email: string, after: number): Promise<string> {
   let code = '';
@@ -47,7 +48,9 @@ test('AC-05-53 改邮箱 2 小时后在门户出金页提交：提示"改邮箱�
   await page.getByTestId('wd-address').fill(ADDRESS);
   await page.getByTestId('wd-amount').fill('100');
   const mailsBefore = (await mailsTo(email)).filter((x) => /\b\d{6}\b/.test(x.text)).length;
+  resetRateLimits();   // 同一邮箱 60 秒只能发 1 次码（R-01-06），注册的码刚发过；清掉 vc:* 再发出金的码
   await page.getByTestId('wd-send-code').click();
+  await expect(page.getByTestId('wd-notice')).toHaveText(CODE_SENT);
   await page.getByTestId('wd-code').fill(await codeFor(email, mailsBefore));
   await page.getByTestId('wd-submit').click();
 
