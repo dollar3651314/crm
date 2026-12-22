@@ -271,7 +271,7 @@ describe.each([
   { name: '调账', i: 2, ep: 'adjustments', tail: '', row: { id: 3, txNo: 'ADJ-1', customerNo: 'C9AD', customerName: '调账客户', status: 'PENDING', amount: '1.00', direction: 'ADD', source: 'NORMAL', reason: null, reconDiffId: null, actualAmount: null, debtAmount: null, createdAt: '2026-12-18T08:00:00' }, text: 'C9AD · 调账客户' },
   { name: '入金回调待财务', i: 3, ep: 'deposit-exceptions', tail: '&status=PENDING', row: { id: 4, eventId: 'evt-1', customerNo: 'C9DP', customerName: '入金客户', paidAmount: '1.00', creditedAmount: '1.00', diffAmount: '0.00', financeStatus: 'PENDING', message: null, receivedAt: '2026-12-18T08:00:00' }, text: 'C9DP · 入金客户' },
 ])('B6-9c 资金页 $name（四张表逐张）', ({ i, ep, tail, row, text }) => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const pg = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
   const ALL = ['transfers', 'withdrawals', 'adjustments', 'deposit-exceptions'];
