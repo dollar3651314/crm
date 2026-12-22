@@ -635,3 +635,43 @@ test('返回体按权限点分块：销售主管（KH-01、KH-02，没有 KH-15�
   expect(screen.queryByTestId('mt5-changes')).toBeNull();
   expect(document.body).not.toHaveTextContent('5100231');
 });
+
+test('B6-11a 客户档案：有 KH-08 / KH-09 看到登录记录（失败带原因、国家设备没存显示"—"、再看 20 条带 next）和操作记录（审计 + 资金流水）；没有的两块都不显示、不发请求', async () => {
+  const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-08', 'KH-09'], dataScope: 'ALL' };
+  const login = (ip: string, ok: boolean, reason: string | null) => ({ at: '2026-12-21 10:00:00', ip, country: null, device: null, ok, reason });
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/login-logs?size=20': () => json({ items: [login('203.0.113.9', false, 'WRONG_PASSWORD')], total: 2, next: 'c1' }),
+    '/api/admin/customers/7/login-logs?size=20&after=c1': () => json({ items: [login('203.0.113.8', true, null)], total: 2, next: null }),
+    '/api/admin/customers/7/activity?size=20': () => json({
+      items: [
+        { at: '2026-12-21 11:00:00', source: 'AUDIT', actorName: '客服C', category: '客户资料', action: '打标签', objectType: 'customer', objectId: '7' },
+        { at: '2026-12-21 09:00:00', source: 'FUND', actorName: null, category: '资金', action: null, objectType: 'fund_tx', objectId: '55', txNo: 'WD-1', txType: 'WITHDRAW', amount: 12.34, status: 'DONE' },
+      ],
+      total: 2,
+      next: null,
+    }),
+  }, CS);
+  renderAt('/customers/7');
+  const lg = await screen.findByTestId('cust-login-log', {}, LONG);
+  expect(await within(lg).findByText('203.0.113.9', {}, LONG)).toBeInTheDocument();
+  expect(lg).toHaveTextContent('失败密码错误');
+  expect(lg).toHaveTextContent('保留 180 天');
+  const user = setupUser();
+  await user.click(within(lg).getByRole('button', { name: '再看 20 条' }));
+  expect(await within(lg).findByText('203.0.113.8', {}, LONG)).toBeInTheDocument();
+  const ac = await screen.findByTestId('cust-activity', {}, LONG);
+  expect(await within(ac).findByText(/WD-1/, {}, LONG)).toBeInTheDocument();
+  expect(ac).toHaveTextContent('客服C');
+  expect(ac).toHaveTextContent('系统');
+  expect(f.mock.calls.some(([u]) => String(u).includes('/login-logs'))).toBe(true);
+});
+
+test('B6-11a 客户档案：没有 KH-08 / KH-09（销售）不显示登录记录、操作记录，也不发这两个请求', async () => {
+  const f = loggedIn({ '/api/admin/customers/7': () => json(DETAIL) }, SL);
+  renderAt('/customers/7');
+  await screen.findByTestId('cust-overview', {}, LONG);
+  expect(screen.queryByTestId('cust-login-log')).toBeNull();
+  expect(screen.queryByTestId('cust-activity')).toBeNull();
+  expect(f.mock.calls.some(([u]) => /login-logs|activity/.test(String(u)))).toBe(false);
+});
