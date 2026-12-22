@@ -19,14 +19,28 @@ public interface FundsHealth {
    */
   PayoutBacklog payoutBacklog();
 
-  /** 一类还冻着钱的单子：资金单类型、段号（只有互转子单分段，别的为空）、这些状态下单子的金额还冻在 walletKind 钱包里 */
-  record FrozenRule(FundTxType type, Integer leg, Set<FundTxStatus> statuses, String walletKind) {}
+  /**
+   * 一类还冻着钱的单子：资金单类型、段号（只有互转子单分段，别的为空）、这些状态下单子的金额还冻在 walletKind 钱包里；
+   * {@code andSql} 不为空时再加这条 SQL 条件（对 fund_tx 的列，不带表别名）才算冻着。
+   */
+  record FrozenRule(FundTxType type, Integer leg, Set<FundTxStatus> statuses, String walletKind, String andSql) {
+    public FrozenRule(FundTxType type, Integer leg, Set<FundTxStatus> statuses, String walletKind) {
+      this(type, leg, statuses, walletKind, null);
+    }
+  }
+
+  /**
+   * 钱包 → MT5 已标失败、<b>钱还冻着</b>等日对账的单（N12 ⑤）：日对账在 MT5 查不到就解冻，只记 {@code unfrozen_at_utc}、状态仍是 FAILED，
+   * 所以"还冻着"= FAILED 且没记解冻时刻。代码里只此一处定义，钱包核对（{@link #FROZEN}）、日对账取单（{@code TransferReconService}）共用
+   * （第 6 批缺陷：钱包核对原来只看 FAILED，解冻后仍算冻着，夜间链每晚报"钱包核对不一致"；派工 crm-frozen-rule#1）。
+   */
+  String W2M_FAILED_FROZEN = "type = 'WALLET_TO_MT5' AND status = 'FAILED' AND unfrozen_at_utc IS NULL";
 
   /**
    * 还冻着钱的单子（技术方案 7.5，代码里只此一处定义；新增会冻钱的状态必须加进来，{@code FundsHealthDbTest} 核对每一处 {@code freeze} 调用都有对应的规则）：
    * <ul>
    *   <li>出金（主钱包）：待审批（审核中、已挂起都还是 PENDING）、付款中、付款状态不明、待付款；</li>
-   *   <li>钱包 → MT5（主钱包）：待发、处理中、状态不明、待人工、已标失败等日对账（FAILED，N12 ⑤；FAILED_VOID 已解冻）；</li>
+   *   <li>钱包 → MT5（主钱包）：待发、处理中、状态不明、待人工；已标失败等日对账、还没解冻的（{@link #W2M_FAILED_FROZEN}；日对账解冻后、FAILED_VOID 都已不冻）；</li>
    *   <li>互转子单第 2 段（钱包 → B，主钱包）：待发、处理中、状态不明、待人工。第 1 段（A → 钱包）不冻钱：第 1 段完成时入账再冻结，
    *       冻的是第 2 段要发出去的钱（{@code AccountTransferService.applyFirst}），技术方案 7.5 写的"互转第一段"按代码对应到第 2 段【推断】；</li>
    *   <li>提佣（佣金钱包）：待审核（PENDING）。</li>
@@ -34,8 +48,8 @@ public interface FundsHealth {
    */
   List<FrozenRule> FROZEN = List.of(
       new FrozenRule(FundTxType.WITHDRAW, null, Set.of(FundTxStatus.PENDING, FundTxStatus.PAYING, FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.WAIT_PAYMENT), "MAIN"),
-      new FrozenRule(FundTxType.WALLET_TO_MT5, null,
-          Set.of(FundTxStatus.PENDING, FundTxStatus.PROCESSING, FundTxStatus.UNKNOWN, FundTxStatus.MANUAL, FundTxStatus.FAILED), "MAIN"),
+      new FrozenRule(FundTxType.WALLET_TO_MT5, null, Set.of(FundTxStatus.PENDING, FundTxStatus.PROCESSING, FundTxStatus.UNKNOWN, FundTxStatus.MANUAL), "MAIN"),
+      new FrozenRule(FundTxType.WALLET_TO_MT5, null, Set.of(FundTxStatus.FAILED), "MAIN", W2M_FAILED_FROZEN),
       new FrozenRule(FundTxType.TRANSFER_CHILD, 2, Set.of(FundTxStatus.PENDING, FundTxStatus.PROCESSING, FundTxStatus.UNKNOWN, FundTxStatus.MANUAL), "MAIN"),
       new FrozenRule(FundTxType.COMMISSION_WITHDRAW, null, Set.of(FundTxStatus.PENDING), "COMMISSION"));
 
