@@ -794,9 +794,14 @@ public class ApprovalCenter {
   /**
    * 同上，按提交时间段筛（第 6 批 B6-9 LB-2、AC-35-06 L4；"前端显式发"：range 是 null 就不按时间筛，审批中心页面总是发、默认近 30 天）；
    * 按时间段查时另回实际起止 {@code from} / {@code to}（服务器日）。
+   * "我的待办"选"全部"是真的不限时间（#125 审查 🟡1：待办不能因为早于 12 个月就永远看不到；和通知中心同一个 {@code ofAllowingAll}），
+   * 这时 {@code from} 是 null、没有被挡掉的单；"全部"标签的"全部"仍是最近 12 个月（LB-2）。
    */
   public Map<String, Object> list(Reviewer r, boolean mine, String span, String from, String to) {
-    return list(r, mine, app.crm.common.web.DayRange.ofOptional(span, from, to, clock));
+    boolean allMine = mine && app.crm.common.web.DayRange.ALL.equals(span == null ? null : span.strip())
+        && (from == null || from.isBlank()) && (to == null || to.isBlank());
+    return list(r, mine, allMine ? app.crm.common.web.DayRange.ofAllowingAll(span, null, null, clock)
+        : app.crm.common.web.DayRange.ofOptional(span, from, to, clock));
   }
 
   private Map<String, Object> list(Reviewer r, boolean mine, app.crm.common.web.DayRange range) {
@@ -821,7 +826,8 @@ public class ApprovalCenter {
       out.put("from", range.from() == null ? null : range.from().toString());
       out.put("to", range.to().toString());
       // "我的待办"被时间段挡掉的单数（页面顶部提示"另有 N 条待办早于所选时间段"，可一键看全部）
-      if (mine) out.put("olderMine", repo.mineBefore(types.keySet(), r.staffId(), range.startUtc()));
+      // 不限时间（"我的待办"选"全部"）时没有被挡掉的，不用查
+      if (mine) out.put("olderMine", range.from() == null ? 0L : repo.mineBefore(types.keySet(), r.staffId(), range.startUtc()));
     }
     return out;
   }

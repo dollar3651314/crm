@@ -87,7 +87,7 @@
    "file": "funds/transfer/TransferService.java",
    "kind": "key:login",
    "count": 4,
-   "guard": "后台划转 / 互转列表、详情（KH-17，不看 KH-15；预置角色里有 KH-17 的都有 KH-15，自定义角色可能漏，口径差异）"
+   "guard": "后台划转 / 互转列表、详情（ZJ-01，B6-12 前是 KH-17；不看 KH-15：预置角色里有 ZJ-01 的都有 KH-15，自定义角色可能漏，口径差异）"
   },
   {
    "file": "funds/withdraw/PortalWithdrawalsController.java",

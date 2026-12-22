@@ -48,7 +48,7 @@
         "web/admin/src/pages/CommissionPage.tsx"
       ],
       "time": "成交时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L6",

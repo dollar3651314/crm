@@ -131,8 +131,15 @@ class TransferDbTest {
   }
 
   private AdminContext staff() {
-    return new AdminContext(1L, "财务", "finance@example.test", "sa", Set.of("KH-17", "ZJ-04"), "127.0.0.1", "x", false, "ALL");
+    return staffWith("ZJ-01", "ZJ-04");
   }
+
+  /** 角色代码写 fn：sa 是超管，按代码判断拥有全部权限点，has() 恒真 */
+  private static AdminContext staffWith(String... perms) {
+    return new AdminContext(1L, "财务", "finance@example.test", "fn", Set.of(perms), "127.0.0.1", "x", false, "ALL");
+  }
+
+  @Autowired FundManualTodoSource manualTodo;
 
   @Test
   @DisplayName("AC-06-02 钱包 → MT5 成功：建单 PENDING → 冻结 → 发送 → 结算，余额减少、流水 2 条、站内信 1 条")
@@ -420,6 +427,9 @@ class TransferDbTest {
     clock.plusSeconds(31 * 60);
     transfers.resolveUnknown();
     assertThat(funds.byId(tx.id()).status()).isEqualTo(FundTxStatus.MANUAL);
+    // B6-12：首页"划转单待人工核对"跟着资金管理页走 ZJ-01（原来是 KH-17）
+    assertThat(manualTodo.items(staffWith("ZJ-01", "ZJ-04"))).as("有 ZJ-01 + ZJ-04 给待办").isNotEmpty();
+    assertThat(manualTodo.items(staffWith("KH-17", "ZJ-04"))).as("有 KH-17 没有 ZJ-01 不给").isEmpty();
     Map<String, Object> failed = transfers.markFailed(staff(), tx.id(), "MT5 里没有这笔");
     assertThat(failed.get("status")).isEqualTo("FAILED");
     assertThat(wallets.read(c, "MAIN").balance()).isEqualByComparingTo("100.00");

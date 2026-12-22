@@ -30,6 +30,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 class ListRangeDbTest extends AdminTestSupport {
   @Autowired ReconDiffService recon;
   @Autowired ApprovalAdminService approvals;
+  @Autowired app.crm.rebate.internal.CommissionQuery commissions;
 
   AdminContext ctx;
   long staffId;
@@ -73,6 +74,11 @@ class ListRangeDbTest extends AdminTestSupport {
 
   /** 同一套断言（times() 造的 5 行）：30d 2 行、不带参数 5 行、全部 4 行、自定义 100 天前那一天 1 行、超 12 个月 400、stats 回起止 */
   void check(String what, Lister l) {
+    check(what, l, 4);
+  }
+
+  /** all：选"全部"时几行（一般 = 最近 12 个月的 4 行；"我的待办"的"全部"真不限时间，5 行） */
+  void check(String what, Lister l, int all) {
     var d30 = l.list("30d", null, null);
     assertThat(d30.total()).as(what + "：近 30 天").isEqualTo(2);
     assertThat(d30.items()).hasSize(2);
@@ -80,7 +86,7 @@ class ListRangeDbTest extends AdminTestSupport {
     var none = l.list(null, null, null);
     assertThat(none.total()).as(what + "：不带时间参数不筛").isEqualTo(5);
     assertThat(none.stats()).as(what).doesNotContainKeys("from", "to");
-    assertThat(l.list("all", null, null).total()).as(what + "：全部 = 最近 12 个月").isEqualTo(4);
+    assertThat(l.list("all", null, null).total()).as(what + "：全部" + (all == 5 ? "（真不限时间）" : " = 最近 12 个月")).isEqualTo(all);
     String day100 = ServerTime.serverDay(now.minusDays(100).toInstant(ZoneOffset.UTC)).toString();
     assertThat(l.list(null, day100, day100).total()).as(what + "：自定义一天").isEqualTo(1);
     assertThatThrownBy(() -> l.list(null, today.minusMonths(12).minusDays(1).toString(), today.toString()))
@@ -135,15 +141,26 @@ class ListRangeDbTest extends AdminTestSupport {
     AdminContext reviewer = new AdminContext(staffId, "b69r", "b69r@example.test", null, Set.of("SP-01"), "127.0.0.1", "hash", false, "OWN");
     // "我的待办"被时间段挡掉的单数（主会话 2026-12-22 定的提示）：库里别的用例也有单，按造数前后的差核对
     long older30 = ((Number) approvals.list(reviewer, true, "30d", null, null).get("olderMine")).longValue();
-    long olderAll = ((Number) approvals.list(reviewer, true, "all", null, null).get("olderMine")).longValue();
     times().forEach(this::approval);
     // 不算"我的待办"的旧单：已结束的、别人领取着的；我领取着的旧单要算
-    long other = jdbc.queryForObject("SELECT id FROM staff WHERE id <> ? ORDER BY id LIMIT 1", Long.class, staffId);
+    // 另一个员工自己造（#127 审查 🟡2：单独跑这个类、空库也要过，不靠库里已有的员工）
+    String otherEmail = "b69o-" + tag + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) SELECT ?, ?, 'b69o', role_id, 'ACTIVE', 'x', ? FROM staff WHERE id = ?",
+        otherEmail, otherEmail, LocalDateTime.now(), staffId);
+    long other = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, otherEmail);
     approval(now.minusDays(60), "APPROVED", null, "b69x-" + tag);
     approval(now.minusDays(60), "CLAIMED", other, "b69x-" + tag);
     approval(now.minusDays(60), "CLAIMED", staffId, "b69x-" + tag);
     assertThat(((Number) approvals.list(reviewer, true, "30d", null, null).get("olderMine")).longValue()).as("近 30 天挡掉 3 张待领取 + 1 张我领取着的").isEqualTo(older30 + 4);
-    assertThat(((Number) approvals.list(reviewer, true, "all", null, null).get("olderMine")).longValue()).as("全部（12 个月）挡掉 400 天前那 1 张").isEqualTo(olderAll + 1);
+    // #125 审查 🟡1："我的待办"选"全部"真不限时间：400 天前的待办也列出来，没有被挡掉的（原来是 12 个月，400 天前的永远看不到）
+    Map<String, Object> mineAll = approvals.list(reviewer, true, "all", null, null);
+    assertThat(((Number) mineAll.get("olderMine")).longValue()).as("全部不挡").isZero();
+    assertThat(mineAll.get("from")).as("不限时间时 from 是 null").isNull();
+    assertThat(mineAll).containsEntry("to", today.toString());
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> mineAllRows = (List<Map<String, Object>>) mineAll.get("rows");
+    assertThat(mineAllRows.stream().filter(r -> ("b69x-" + tag).equals(r.get("summary")))).as("60 天前我领取着的、待领取的都在，已结束、别人领取的不在").hasSize(1);
+    assertThatThrownBy(() -> approvals.list(reviewer, true, "all", today.toString(), null)).as("全部和自定义日期不能一起给").isInstanceOf(BizException.class);
     jdbc.update("DELETE FROM approval WHERE summary = ?", "b69x-" + tag);
     assertThat(approvals.list(reviewer, false, "30d", null, null)).as("全部标签不给这个数").doesNotContainKey("olderMine");
     assertThat(approvals.list(reviewer, true, null, null, null)).as("不按时间筛就没有挡掉的").doesNotContainKey("olderMine");
@@ -159,7 +176,32 @@ class ListRangeDbTest extends AdminTestSupport {
         }
         return new Paging.Page<>(rows, rows.size(), 500, null, stats);
       };
-      check(mine ? "审批中心·我的待办" : "审批中心·全部", l);
+      check(mine ? "审批中心·我的待办" : "审批中心·全部", l, mine ? 5 : 4);
     }
+  }
+
+  // ---------------------------------------------------------------- L5 佣金明细（后台）
+
+  @Test
+  @DisplayName("B6-9c LB-2（AC-35-06 L5）佣金明细按成交时间筛：同一套断言；和 IB 客户号、账号一起筛；统计卡按时间段合计")
+  void commissionItems() {
+    // 只数自己的行：账号用每个用例不同的号（造的客户号不是正式格式，按 IB 客户号筛会被当成查不到）
+    long login = 960_000_000L + Math.abs(tag.hashCode() % 1_000_000);
+    jdbc.update("INSERT INTO ib_node (customer_id, level, status, became_ib_at_utc, created_at) VALUES (?, 1, 'ACTIVE', ?, ?)", customerId, now, now);
+    long ib = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, customerId);
+    long deal = 9_690_000_000L + Math.abs(tag.hashCode() % 1_000_000) * 10L;
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      LocalDate day = ServerTime.serverDay(t.toInstant(ZoneOffset.UTC));
+      jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, volume_raw, rate_per_lot, amount, status, server_day, settle_day, time_utc)"
+          + " VALUES (?, ?, 1, ?, 10000, 1.00, ?, 'PENDING', ?, ?, ?)", deal + k, ib, login, 1 + k, day, day, t);
+      k++;
+    }
+    check("佣金明细", (sp, f, t) -> commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter(sp, f, t, login, null, null), 20, null));
+    var p = commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, deal, null), 20, null);
+    assertThat(p.total()).as("和账号、成交号一起筛").isEqualTo(1);
+    p = commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, null, null), 20, null);
+    assertThat(p.stats()).as("统计卡按时间段合计：5 天前 1 + 第 30 天 0 点 2").containsEntry("amount", "3.00").containsEntry("deals", 2L);
+    assertThat(commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, deal + 3, null), 20, null).total()).as("100 天前那笔不在近 30 天里").isZero();
   }
 }
