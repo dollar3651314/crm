@@ -7,6 +7,7 @@ import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { useNarrow } from '../hooks';
+import { DEFAULT_SPAN, RangeHint, SpanFilter, explicitSpanParams, type SpanValue } from '../components/ListFilters';
 
 /**
  * 资金管理 › 对账差异（第 6 批 B6-3，W⑬-1）：看要 ZJ-09，领取 / 放回 / 认领 / 核实后标已处理 / 发起扣回调账要 ZJ-06。
@@ -62,7 +63,8 @@ export interface BatchRow {
 interface BatchPage { items: BatchRow[]; total: number; size: number; next: string | null }
 
 interface Stats { diffs: number; open: number; overdue: number; waitOver3d: number; waiting: number; done: number }
-interface Page { items: DiffRow[]; total: number; size: number; next: string | null; stats: Stats | Record<string, never> }
+/** B6-9：按发现时间段查时 stats 另回实际起止（服务器日） */
+interface Page { items: DiffRow[]; total: number; size: number; next: string | null; stats: (Stats & { from?: string | null; to?: string }) | Record<string, never> }
 
 const URL = '/api/admin/recon/diffs';
 const STATUSES = ['OPEN', 'PROCESSING', 'WAITING_ADJUSTMENT', 'DONE'];
@@ -88,8 +90,9 @@ export function ReconDiffPage() {
   const [status, setStatus] = useState<string | undefined>();
   const [party, setParty] = useState<string | undefined>();
   const [type, setType] = useState<string | undefined>();
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  // B6-9 LB-2（AC-35-06 L3）：发现时间，默认近 30 天、前端显式发（原来是自己的开始 / 结束日期框、不填就后端默认）
+  const [span, setSpan] = useState<SpanValue>({});
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   const [reasonFor, setReasonFor] = useState<{ row: DiffRow; action: 'acknowledge' | 'close' | 'rejudge' } | null>(null);
@@ -129,15 +132,23 @@ export function ReconDiffPage() {
       if (status) qs.set('status', status);
       if (batch) { qs.set('day', batch.day); qs.set('party', batch.party); } else if (party) qs.set('party', party);
       if (type) qs.set('type', type);
-      if (from && !batch) qs.set('from', from);
-      if (to && !batch) qs.set('to', to);
+      // 从对账批次点进来（day）时按对账日看这一批，不带时间段（后端两个一起给回 400）
+      if (!batch) {
+        const sp = explicitSpanParams(span);
+        for (const k of ['span', 'from', 'to'] as const) {
+          const v = sp[k];
+          if (v) qs.set(k, v);
+        }
+      }
       if (query) qs.set('q', query);
       const p = await api<Page>(`/api/admin/recon/diffs?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setStats(p.stats as Partial<Stats>);
+      const st = p.stats as { from?: string | null; to?: string };
+      setRange(st.to ? { from: st.from ?? null, to: st.to } : null);
       setTotal(p.total); setNext(p.next);
     } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
-  }, [t, canView, status, party, type, from, to, query, batch]);
+  }, [t, canView, status, party, type, span, query, batch]);
   useEffect(() => { void load(); }, [load]);
 
   const act = async (r: DiffRow, action: 'claim' | 'release') => {
@@ -313,10 +324,10 @@ export function ReconDiffPage() {
           options={PARTIES.map((v) => ({ value: v, label: t(`recon.party.${v}`) }))} />
         <Select allowClear placeholder={t('recon.typeLabel')} value={type} onChange={setType} style={{ width: 200 }}
           options={TYPES.map((v) => ({ value: v, label: t(`recon.type.${v}`) }))} />
-        <Input type="date" aria-label={t('recon.from')} value={from} disabled={!!batch} onChange={(e) => setFrom(e.target.value)} style={{ width: 160 }} />
-        <Input type="date" aria-label={t('recon.to')} value={to} disabled={!!batch} onChange={(e) => setTo(e.target.value)} style={{ width: 160 }} />
+        {!batch && <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />}
         <Input.Search allowClear placeholder={t('recon.q')} value={q} onChange={(e) => setQ(e.target.value)} onSearch={(v) => setQuery(v.trim())} style={{ width: 240 }} />
       </Space>
+      {!batch && range && <RangeHint {...range} />}
       {!batch && <p className="kpi-line">{t('recon.defaultRange')}</p>}
       {error && <Alert type="error" showIcon message={error} />}
       {narrow ? (

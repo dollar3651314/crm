@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Alert, Button, DatePicker, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
+import { useListState } from '../listState';
 
 /** 快捷时间（说明书 35 的 LB-2；PR #18 产品审查 🟡3）：按服务器日算，后端参数 span；custom 时发 from / to */
 export type Span = 'all' | 'today' | '7d' | '30d' | 'custom';
@@ -54,6 +55,34 @@ export function SpanFilter({ value, fallback, allLabel, onChange }: { value: Spa
       )}
     </>
   );
+}
+
+const MAX_MONTHS = 12;
+
+/** 自定义时间超过 12 个月（同后端 DayRange：开始日早于"结束日往前推 12 个月"就超了）；DataList 和不用 DataList 的列表页共用这一处 */
+export function rangeTooLong(f: SpanValue): boolean {
+  if (f.span !== 'custom' || !f.from || !f.to) return false;
+  return dayjs(f.from).isBefore(dayjs(f.to).subtract(MAX_MONTHS, 'month'), 'day');
+}
+
+/**
+ * 不用 DataList 的列表页记住时间段（第 6 批 B6-9b，LB-6 / AC-35-05：和 DataList 一样存 sessionStorage，退出登录清掉）。
+ * key 每个列表一个（例如 "funds.transfers"）；记的是下拉选的值，没选过就是空（= 默认 {@link DEFAULT_SPAN}）。
+ */
+export function useSpanState(key: string): [SpanValue, (v: SpanValue) => void] {
+  const [v, set] = useListState<SpanValue>(`span.${key}`, {});
+  return [v, (n) => set({ span: n.span, from: n.from, to: n.to })];
+}
+
+/** 时间段算不算"改过的筛选"（空状态分"从来没有"和"筛选后没有"用）：选了默认以外的才算 */
+export function spanFiltered(v: SpanValue): boolean {
+  return !!v.span && v.span !== DEFAULT_SPAN;
+}
+
+/** 自定义超过 12 个月时的提示（这时不发请求），文字和 DataList 的同一条 */
+export function RangeTooLong() {
+  const { t } = useTranslation();
+  return <p className="field-error" role="alert" data-testid="range-err">{t('dl.rangeTooLong')}</p>;
 }
 
 /** 时间范围提示：后端回的服务器日期；不限时间时 from 是 null */
