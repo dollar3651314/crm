@@ -19,7 +19,7 @@ const dep = { id: 4, eventId: 'evt-b69-000000000000004', customerNo: 'C8M3QZ7KD2
   diffAmount: '567.89', financeStatus: 'PENDING', message: 'amount mismatch', receivedAt: '2026-12-08T09:00:00' };
 const page1 = (items: object[]) => ({ items, total: items.length, size: 20, next: null, stats: R });
 
-async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[]) {
+async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[], empty = false) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: FIN }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
@@ -33,7 +33,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', urls: string[]) {
   };
   await page.route((u) => u.pathname in lists, (r) => {
     urls.push(r.request().url());
-    return r.fulfill({ json: lists[new URL(r.request().url()).pathname] });
+    return r.fulfill({ json: empty ? page1([]) : lists[new URL(r.request().url()).pathname] });
   });
   await page.goto('/admin/funds');
 }
@@ -73,6 +73,23 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await noPageScroll(page, label('资金管理'));
       await inside(page, '[data-testid=span]', width, label('时间下拉'), 4);
       await inside(page, '[data-testid=range-hint]', width, label('范围提示'), 4);
+      await expectNoLayoutProblems(page, label('资金管理'));
+      await ctx.close();
+    });
+  }
+}
+
+// B6-9b 复审 🟡：四张表都没有数据时的空状态（说明只显示所选时间段）在屏幕内、不横滑
+for (const lang of ['zh-CN', 'en'] as const) {
+  for (const width of [1280, 390]) {
+    test(`资金管理四张表空状态 ${width} 宽（${lang}）：每张表写"只显示所选时间段"，在屏幕内、不横滑（B6-9b）`, async ({ browser }) => {
+      const ctx = await browser.newContext({ viewport: { width, height: 900 } });
+      const page = await ctx.newPage();
+      const label = (p: string) => `${lang} / ${width} / 空状态 ${p}`;
+      await open(page, lang, [], true);
+      await expect(page.getByTestId('range-hint')).toHaveCount(4);
+      await inside(page, '[data-testid=empty-span]', width, label('说明'), 4);
+      await noPageScroll(page, label('资金管理'));
       await expectNoLayoutProblems(page, label('资金管理'));
       await ctx.close();
     });

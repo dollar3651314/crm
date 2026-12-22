@@ -6,6 +6,7 @@ import i18n from '../i18n';
 import { bodyOf, json, loggedIn } from '../testsupport/api';
 import { LONG } from '../testsupport/user';
 import { App } from '../App';
+import { clearListState } from '../listState';
 
 // 第 6 批 B6-3 资金管理 › 对账差异：统计卡、标红、每行按后端给的 actions 显示按钮、领取 / 认领 / 扣回调账发的请求。
 // 并发领取、30 分钟放回、数据范围、越权审计、真金额在后端 ReconDiffPageTest。
@@ -39,7 +40,8 @@ const VOL = {
 };
 const page = (items: object[], stats: object = STATS) => json({ items, total: items.length, size: 20, next: null, stats });
 
-beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+// B6-9b：时间段记在 sessionStorage（LB-6），每条用例从默认近 30 天开始
+beforeEach(async () => { await i18n.changeLanguage('zh-CN'); clearListState(); });
 afterEach(() => vi.unstubAllGlobals());
 
 const renderAt = (path: string) => render(<MemoryRouter initialEntries={[path]}><Providers><App /></Providers></MemoryRouter>);
@@ -429,4 +431,69 @@ test('B6-9（#123 审查同款）对账差异选"自定义"但没填日期：仍
   await waitFor(() => expect(lists().filter((u) => u === URL).length).toBeGreaterThan(before), LONG);
   expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
   for (const u of lists()) expect(u).toMatch(/[?&](span|from|to|day)=/);
+});
+
+test('B6-9b 对账差异：默认时间段下没有 → 空状态说明只显示所选时间段；选"近 7 天"+ 状态没有 →"没有符合筛选的结果"，清除筛选（时间段、状态一起）回到 span=30d', async () => {
+  const user = userEvent.setup();
+  const S7 = '/api/admin/recon/diffs?size=20&status=OPEN&span=7d';
+  const api = loggedIn({
+    [URL]: () => page([]),
+    '/api/admin/recon/diffs?size=20&status=OPEN&span=30d': () => page([]),
+    [S7]: () => page([]),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+  expect(screen.getByTestId('empty-never')).toHaveTextContent('暂无对账差异');
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  const st = screen.getAllByRole('combobox').find((b) => b.closest('.ant-select')?.textContent?.includes('状态'))!;
+  await user.click(st);
+  await user.click(await screen.findByTitle('待处理', {}, LONG));
+  const lists = () => api.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/recon/diffs?'));
+  await waitFor(() => expect(lists()).toContain(S7), LONG);
+  await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+  await waitFor(() => expect(lists().slice(-1)[0]).toBe(URL), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+});
+
+test('B6-9b 对账差异：自定义超过 12 个月前端拦（不发请求、写提示、不留旧行）；时间段记 sessionStorage，重新打开还是上次选的；出错时不留旧行和范围提示', async () => {
+  const user = userEvent.setup();
+  const S7 = '/api/admin/recon/diffs?size=20&span=7d';
+  let fail = false;
+  const api = loggedIn({
+    [URL]: () => (fail ? json({ code: 'BOOM', message: '', traceId: 't' }, 500) : page([ACK, OLD], { ...STATS, from: '2026-11-11', to: '2026-12-10' })),
+    [S7]: () => page([ACK], { ...STATS, from: '2026-12-04', to: '2026-12-10' }),
+  }, FIN);
+  const { unmount } = renderAt('/funds/recon');
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  const lists = () => api.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/recon/diffs?'));
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('自定义', {}, LONG));
+  const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+  const before = lists().length;
+  await user.click(start);
+  await user.type(start, '2025-01-01');
+  const end = screen.getByPlaceholderText('结束日期');
+  await user.click(end);
+  await user.type(end, '2026-12-10{enter}');
+  expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+  expect(lists().length).toBe(before);
+  expect(screen.queryByText('777001')).toBeNull();
+  expect(screen.queryByTestId('range-hint')).toBeNull();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
+  unmount();
+  renderAt('/funds/recon');
+  expect(await screen.findByText('900011', {}, LONG)).toBeInTheDocument();
+  expect(lists().filter((u) => u === S7).length).toBe(2);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 7 天');
+  expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-04 至 2026-12-10');
+  // 同一页里换回近 30 天这次出错：旧行和范围提示都不留
+  fail = true;
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('近 30 天', {}, LONG));
+  await waitFor(() => expect(screen.queryByText('900011')).toBeNull(), LONG);
+  expect(screen.queryByTestId('range-hint')).toBeNull();
+  expect(document.querySelector('.ant-alert-error')).not.toBeNull();
 });
