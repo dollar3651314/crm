@@ -441,7 +441,7 @@ public class TransferService {
 
   // ------------------------------------------------------------------ 后台
 
-  /** 后台划转记录（KH-17；按客户销售数据范围过滤）。 */
+  /** 后台划转记录（ZJ-01；按客户销售数据范围过滤）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after) {
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
