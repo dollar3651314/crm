@@ -307,6 +307,45 @@ public class CustomerProfileService {
     return c;
   }
 
+  /** 登录记录保留天数（流程 20 客户档案：保留 180 天）：接口只回这段时间里的 */
+  public static final int LOGIN_LOG_DAYS = 180;
+
+  /**
+   * 客户档案"登录记录"块（B6-11a，KH-08；原型 内部后台.html 第 1399 行）：门户登录的时刻（服务器时间）、IP、成功 / 失败和原因，按时间倒序、游标翻页，
+   * 只回最近 {@link #LOGIN_LOG_DAYS} 天。原型里的"国家 / 地区""设备"表里没有存（customer_login_log 只有 IP、结果、原因），回 null、记待办清单。
+   * 能不能看这位客户由调用方先核（{@link #checkVisible}）。
+   */
+  public app.crm.common.web.Paging.Page<Map<String, Object>> loginLogs(long customerId, app.crm.common.web.Paging p) {
+    java.time.LocalDateTime since = ClockConfig.utc(clock).minusDays(LOGIN_LOG_DAYS);
+    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM customer_login_log l WHERE l.customer_id = ? AND l.at_utc >= ?", Long.class, customerId, since);
+    List<Object> args = new java.util.ArrayList<>(List.of(customerId, since));
+    String keyset = p.keyset(LOGIN_CURSOR, false, args);
+    args.add(p.fetch());
+    List<app.crm.common.web.Paging.Cursor> cursors = new java.util.ArrayList<>();
+    List<Map<String, Object>> items = jdbc.query("SELECT l.id, l.at_utc, l.ip, l.ok, l.reason FROM customer_login_log l WHERE l.customer_id = ? AND l.at_utc >= ?"
+        + keyset + " ORDER BY l.at_utc DESC, l.id DESC LIMIT ?", (rs, i) -> {
+          java.time.LocalDateTime at = rs.getTimestamp("at_utc").toLocalDateTime();
+          cursors.add(new app.crm.common.web.Paging.Cursor(at, rs.getLong("id")));
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("at", app.crm.common.time.ServerTime.toWall(at.toInstant(java.time.ZoneOffset.UTC))
+              .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+          m.put("ip", rs.getString("ip"));
+          m.put("country", null);
+          m.put("device", null);
+          m.put("ok", rs.getBoolean("ok"));
+          m.put("reason", rs.getString("reason"));
+          return m;
+        }, args.toArray());
+    String next = null;
+    if (items.size() > p.size()) {
+      items = new java.util.ArrayList<>(items.subList(0, p.size()));
+      next = cursors.get(p.size() - 1).encode();
+    }
+    return new app.crm.common.web.Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+  }
+
+  static final app.crm.common.web.Paging.CursorCols LOGIN_CURSOR = new app.crm.common.web.Paging.CursorCols("customer_login_log", "l", "at_utc", "id");
+
   public List<Map<String, Object>> followUps(long customerId) {
     return jdbc.query("SELECT f.id, f.staff_id, s.name AS staff_name, f.content, f.created_at FROM customer_follow_up f"
         + " LEFT JOIN staff s ON s.id = f.staff_id WHERE f.customer_id = ? ORDER BY f.created_at DESC, f.id DESC",
