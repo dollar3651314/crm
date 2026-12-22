@@ -15,6 +15,10 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix, relative } from 'node:path';
 import manifest from './config/adminQueryParams.json';
 
+// 整个文件 30 秒超时（B6-9f）：M7 / M8 每次都用 TypeScript 编译器把后台源码整个读一遍、建符号表，登记的列表越多越慢，
+// 机器忙时默认 5 秒会误红（只改超时，断言没动）
+vi.setConfig({ testTimeout: 30_000 });
+
 /** 不用前端发的参数（"接口 参数" → 理由）；每条都要对得上清单 */
 const ALLOW: Record<string, string> = {};
 
