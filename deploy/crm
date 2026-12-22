@@ -485,7 +485,7 @@ cmd_update() {
   esac
   # .env 里改了 JVM 参数或内存上限：上面只核对了容器上限，"JVM 各区 + 线程 + 本机开销 ≤ 上限"按默认值算过，改了就要重测（PR #6 运维安全 🟡C）
   local custom=() v2
-  for v2 in CRM_JVM_APP CRM_JVM_GATEWAY CRM_JVM_SIM CRM_MEM_MYSQL CRM_MEM_APP CRM_MEM_GATEWAY CRM_MEM_SIM CRM_MEM_WEB; do
+  for v2 in CRM_JVM_APP CRM_JVM_GATEWAY CRM_JVM_SIM CRM_MEM_MYSQL CRM_MYSQL_BUFFER_POOL CRM_MEM_APP CRM_MEM_GATEWAY CRM_MEM_SIM CRM_MEM_WEB; do
     [ -n "$(env_value "$v2")" ] && custom+=("$v2")
   done
   if [ "${#custom[@]}" -gt 0 ]; then

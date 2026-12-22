@@ -43,7 +43,9 @@ services:
       MALLOC_MMAP_THRESHOLD_: "131072"
       MALLOC_TRIM_THRESHOLD_: "131072"
     command:
-      - --innodb-buffer-pool-size=32M
+      # 缓冲池默认 32M（测试服、生产按内存预算定）；CI 的 e2e 从空库起整套时设 CRM_MYSQL_BUFFER_POOL=128M：V13 一次种 100 万个登录号，
+      # 32M 装不下表和二级索引，本机实测 V13 要 312 秒、超过 crm-app 健康检查窗口（#130、#137 e2e 偶发 unhealthy）；128M 时 68 秒
+      - --innodb-buffer-pool-size=${CRM_MYSQL_BUFFER_POOL:-32M}
       - --performance-schema=OFF
       - --max-connections=24
       - --innodb-log-buffer-size=4M
