@@ -27,11 +27,13 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-test('AC-35-06 名单是 L1～L23 一个不少，时间字段为空的只有 L20、L22（LB-2），页面文件都存在', () => {
+test('AC-35-06 名单是 L1～L23 一个不少，时间字段为空的只有 L20、L22（LB-2）且都是 none，标 none 却有时间字段的写了延后理由，页面文件都存在', () => {
   expect(lists.map((l) => l.id)).toEqual(Array.from({ length: 23 }, (_, i) => `L${i + 1}`));
   expect(lists.filter((l) => l.time === null).map((l) => l.id)).toEqual(['L20', 'L22']);
   for (const l of lists) {
-    expect(l.time === null, l.id).toBe(l.timeDefault === 'none');
+    // 没有时间字段的一定是 none；none 但说明书有时间字段的（L13：下次提醒时间字段还没做，主会话 12-22 定）要写明延后理由
+    if (l.time === null) expect(l.timeDefault, l.id).toBe('none');
+    else if (l.timeDefault === 'none') expect((l as Entry & { note?: string }).note ?? '', `${l.id} 说明书按"${l.time}"筛却标 none，要写延后理由`).toMatch(/还没有.+字段.*延后/);
     for (const f of l.files) expect(existsSync(join(ROOT, f)), `${l.id} ${f}`).toBe(true);
   }
 });
