@@ -90,6 +90,12 @@
    "guard": "后台划转 / 互转列表、详情（ZJ-01，B6-12 前是 KH-17；不看 KH-15：预置角色里有 ZJ-01 的都有 KH-15，自定义角色可能漏，口径差异）"
   },
   {
+   "file": "funds/withdraw/AdminWithdrawAddressController.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "B6-11b 停用出金地址的请求体（KH-07★，前端从地址列表带回来），不是返回出口"
+  },
+  {
    "file": "funds/withdraw/PortalWithdrawalsController.java",
    "kind": "key:address",
    "count": 1,
@@ -100,6 +106,12 @@
    "kind": "record:address",
    "count": 1,
    "guard": "门户出金请求体（客户本人）"
+  },
+  {
+   "file": "funds/withdraw/WithdrawAddressService.java",
+   "kind": "key:address",
+   "count": 2,
+   "guard": "B6-11b 客户档案出金钱包地址列表（KH-06，CustomerActionsTest 两个方向核）和停用审计的改后值"
   },
   {
    "file": "funds/withdraw/WithdrawalPayoutService.java",

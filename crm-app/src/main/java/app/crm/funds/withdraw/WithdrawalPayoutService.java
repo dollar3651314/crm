@@ -86,13 +86,15 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final TransactionTemplate tx;
   private final PerfEvents perf;
   private final ReconDiffs reconDiffs;
+  private final WithdrawAddressService addresses;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
-      Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs) {
+      Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, WithdrawAddressService addresses) {
     this.perf = perf;
     this.reconDiffs = reconDiffs;
+    this.addresses = addresses;
     this.repo = repo;
     this.suspendRepo = suspendRepo;
     this.funds = funds;
@@ -160,6 +162,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     String addr = address == null ? "" : address.strip();
     validateAddress(c, addr);
+    // B6-11b：后台停用了的地址（KH-07★）不能再出金；在途的单不受影响（只在提交时核）
+    if (addresses.blocked(customerId, c, addr)) {
+      throw new BizException(409, "WITHDRAW_ADDRESS_BLOCKED", "这个地址已停用，请换一个地址或联系客服");
+    }
     if (!s.enabled()) {
       throw new BizException(503, "WITHDRAW_DISABLED", "出金暂不可用，请稍后再试");
     }

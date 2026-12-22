@@ -36,6 +36,7 @@
     }
   },
   "endpoints": {
+    "/api/admin/customers/{id}/notes": ["after", "size"],
     "/api/admin/funds/withdrawals": ["after", "chain", "from", "size", "span", "status", "to"],
     "/api/admin/funds/adjustments": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/recon/batches": ["after", "size"],

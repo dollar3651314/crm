@@ -99,6 +99,11 @@ public class PortalAuthService implements PortalAuth {
   }
 
   @Override
+  public void revokeAllSessions(long customerId) {
+    sessions.revokeAll(customerId);
+  }
+
+  @Override
   public void sendRegisterCode(String email, String country, String ip) {
     registerOpen();
     // G3：国家先查（不查库、不发码、不建验证码记录，AC-01-55）；没带国家的照旧（提交注册时还会再查一次）

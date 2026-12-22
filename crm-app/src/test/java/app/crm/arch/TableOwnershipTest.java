@@ -55,7 +55,7 @@ class TableOwnershipTest {
       Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"),
       Map.entry("audit_log", "common"), Map.entry("doc_seq", "common"),
       Map.entry("customer", "customer"), Map.entry("customer_notice", "customer"),
-      Map.entry("customer_follow_up", "customer"), Map.entry("customer_handover", "customer"), Map.entry("customer_tag", "customer"),
+      Map.entry("customer_follow_up", "customer"), Map.entry("customer_note", "customer"), Map.entry("customer_handover", "customer"), Map.entry("customer_tag", "customer"),
       Map.entry("customer_tag_link", "customer"),
       // 待 Amos 裁决：ib_account_owner、ib_owner_request 是否挪到 ib 模块（外包写在 customer 的 IbPromoService 里，先按现状登记）
       Map.entry("ib_account_owner", "customer"), Map.entry("ib_owner_request", "customer"),
@@ -71,7 +71,7 @@ class TableOwnershipTest {
       Map.entry("sys_param", "common"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"),
       // 第 3 批 B3-1 / B3-2 登记：入金地址归 payment（DepositAddressService），资金单归 funds（FundTxService）
-      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"),
+      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"), Map.entry("withdraw_address_block", "funds"),
       // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
       // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
       Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"), Map.entry("perf_daily", "sales"),

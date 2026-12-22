@@ -635,3 +635,108 @@ test('返回体按权限点分块：销售主管（KH-01、KH-02，没有 KH-15�
   expect(screen.queryByTestId('mt5-changes')).toBeNull();
   expect(document.body).not.toHaveTextContent('5100231');
 });
+
+test('B6-11b 客户档案：客服禁用登录（KH-12★：原因必填 + 勾确认才发、发 trim 后的原因）；出金地址（KH-06）看得到，没有 KH-07 没有"停用…"；备注（KH-10）空的拦下、保存发 trim 后的内容并重取', async () => {
+  const CS2 = { ...ME, name: '客服C', perms: ['KH-01', 'KH-06', 'KH-10', 'KH-12'], dataScope: 'ALL' };
+  let notes = 0;
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/withdraw-addresses': () => json({ items: [{ chain: 'TRC20', address: 'Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', firstUsedAt: '2026-12-01 10:00:00', blocked: false }] }),
+    '/api/admin/customers/7/notes?size=20': () => json(notes++ === 0 ? { items: [], total: 0, next: null } : { items: [{ id: 1, staffName: '客服C', content: '客户要求周末不打电话', at: '2026-12-22 10:00:00' }], total: 1, next: null }),
+    '/api/admin/customers/7/notes': () => json({ id: 1 }),
+    '/api/admin/customers/7/disable': () => json({ status: 'DISABLED' }),
+  }, CS2);
+  renderAt('/customers/7');
+  const ad = await screen.findByTestId('cust-address', {}, LONG);
+  expect(await within(ad).findByText('Tvd9ERMQiVtGxUa8hzkc1kY3ZFmvtCeSZv', {}, LONG)).toBeInTheDocument();
+  expect(within(ad).queryByTestId('addr-block')).toBeNull();
+  expect(ad).toHaveTextContent('没有银行账户');
+  const user = setupUser();
+  const note = await screen.findByTestId('cust-note', {}, LONG);
+  expect(await within(note).findByText('还没有备注。', {}, LONG)).toBeInTheDocument();
+  await user.click(within(note).getByTestId('note-save'));
+  expect(within(note).getByText('备注不能为空')).toBeInTheDocument();
+  expect(bodyOf(f, '/api/admin/customers/7/notes')).toEqual([]);
+  await user.type(within(note).getByTestId('note-in'), '  客户要求周末不打电话  ');
+  await user.click(within(note).getByTestId('note-save'));
+  expect(await within(note).findByText('客户要求周末不打电话', {}, LONG)).toBeInTheDocument();
+  expect(bodyOf(f, '/api/admin/customers/7/notes')).toEqual([{ content: '客户要求周末不打电话' }]);
+
+  await user.click(screen.getByTestId('cust-disable'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('不动 MT5 账号和资金');
+  await user.click(within(dialog).getByRole('button', { name: '确认禁用' }));
+  expect(await within(dialog).findByTestId('modal-error', {}, LONG)).toHaveTextContent('原因必填');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), ' 客户要求注销 ');
+  await user.click(within(dialog).getByRole('button', { name: '确认禁用' }));
+  expect(bodyOf(f, '/api/admin/customers/7/disable')).toEqual([]);
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认禁用' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已禁用登录');
+  expect(bodyOf(f, '/api/admin/customers/7/disable')).toEqual([{ reason: '客户要求注销' }]);
+});
+
+test('B6-11b 客户档案：财务（KH-06 + KH-07★）停用出金地址——二次确认 + 原因，发链和地址，重取后显示"已停用"、没有按钮；已禁用的客户不显示"禁用登录…"', async () => {
+  const FN = { ...ME, name: '财务F', perms: ['KH-01', 'KH-06', 'KH-07', 'KH-12'], dataScope: 'ALL' };
+  let n = 0;
+  const row = { chain: 'ERC20', address: '0x52908400098527886E0F7030069857D2E4169EE7', firstUsedAt: '2026-12-01 10:00:00' };
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json({ ...DETAIL, status: 'DISABLED' }),
+    '/api/admin/customers/7/withdraw-addresses': () => json({ items: [{ ...row, blocked: n++ > 0 }] }),
+    '/api/admin/customers/7/withdraw-addresses/block': () => json({ blocked: true }),
+  }, FN);
+  renderAt('/customers/7');
+  const ad = await screen.findByTestId('cust-address', {}, LONG);
+  const user = setupUser();
+  await user.click(await within(ad).findByTestId('addr-block', {}, LONG));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('在途的出金不受影响');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '疑似盗号');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认停用' }));
+  expect(await within(ad).findByText('已停用', {}, LONG)).toBeInTheDocument();
+  expect(within(ad).queryByTestId('addr-block')).toBeNull();
+  expect(bodyOf(f, '/api/admin/customers/7/withdraw-addresses/block')).toEqual([{ chain: 'ERC20', address: row.address, reason: '疑似盗号' }]);
+  expect(screen.queryByTestId('cust-disable')).toBeNull();
+  expect(screen.getByTestId('cust-unban')).toBeInTheDocument();
+  expect(screen.queryByTestId('cust-note')).toBeNull();
+});
+
+test('B6-11b 客户档案：已禁用的客户，客服看到"解禁…"（替换"禁用登录…"）；弹窗写出禁用时间、经办人、原因和解禁后回到哪个状态；原因 + 勾确认才发；没有 KH-12（运营）没有按钮（AC-01-68 / 70）', async () => {
+  const CS3 = { ...ME, name: '客服C', perms: ['KH-01', 'KH-12'], dataScope: 'ALL' };
+  const f = loggedIn({
+    '/api/admin/customers/7': () => json({ ...DETAIL, status: 'DISABLED' }),
+    '/api/admin/customers/7/disable-info': () => json({ status: 'DISABLED', verified: true, disabled: { at: '2026-12-20 09:00:00', actorName: '客服S1', reason: '疑似盗号' } }),
+    '/api/admin/customers/7/enable': () => json({ status: 'ACTIVE' }),
+  }, CS3);
+  const { unmount } = renderAt('/customers/7');
+  const user = setupUser();
+  expect(screen.queryByTestId('cust-disable')).toBeNull();
+  await user.click(await screen.findByTestId('cust-unban', {}, LONG));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(await within(dialog).findByTestId('unban-info', {}, LONG)).toHaveTextContent('禁用于 2026-12-20 09:00:00，经办人 客服S1，原因：疑似盗号');
+  expect(dialog).toHaveTextContent('状态回到「已认证」');
+  expect(dialog).toHaveTextContent('不通知客户');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '客户已核实身份');
+  await user.click(within(dialog).getByRole('button', { name: '确认解禁' }));
+  expect(bodyOf(f, '/api/admin/customers/7/enable')).toEqual([]);
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '确认解禁' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('已解禁');
+  expect(bodyOf(f, '/api/admin/customers/7/enable')).toEqual([{ reason: '客户已核实身份' }]);
+  unmount();
+  loggedIn({ '/api/admin/customers/7': () => json({ ...DETAIL, status: 'DISABLED' }) }, OP);
+  renderAt('/customers/7');
+  await screen.findByTestId('cust-overview', {}, LONG);
+  expect(screen.queryByTestId('cust-unban')).toBeNull();
+});
+
+test('B6-11b 客户档案：没有 KH-06 / KH-10 / KH-12（销售）不显示出金地址、备注、禁用登录，也不发这些请求', async () => {
+  const f = loggedIn({ '/api/admin/customers/7': () => json(DETAIL) }, SL);
+  renderAt('/customers/7');
+  await screen.findByTestId('cust-overview', {}, LONG);
+  expect(screen.queryByTestId('cust-address')).toBeNull();
+  expect(screen.queryByTestId('cust-note')).toBeNull();
+  expect(screen.queryByTestId('cust-disable')).toBeNull();
+  expect(f.mock.calls.some(([u]) => /withdraw-addresses|notes/.test(String(u)))).toBe(false);
+});
