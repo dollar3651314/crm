@@ -1,0 +1,70 @@
+package app.crm.arch;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/** {@link SharedRowsGuard} 本身：三种情况都能报出来、没变时不报；全局注册真的打开了（不然检查悄悄不跑） */
+class SharedRowsGuardTest {
+  static SharedRowsGuard.Snapshot snap(Map<String, String> symbols) {
+    Map<String, Map<String, String>> t = new LinkedHashMap<>();
+    for (String name : SharedRowsGuard.TABLES) t.put(name, Map.of());
+    t.put("mt_symbol", symbols);
+    return new SharedRowsGuard.Snapshot(t);
+  }
+
+  @Test
+  @DisplayName("多了的行、内容变了的行、少了的行都报，报出表名和主键；完全一样不报")
+  void reportsAddedChangedRemoved() {
+    var before = snap(Map.of("symbol=EURUSD", "path=Forex\u0001digits=5\u0001", "symbol=XAUUSD", "path=Metals\u0001"));
+    assertThat(SharedRowsGuard.diff(before, before)).isEmpty();
+    var after = snap(Map.of("symbol=EURUSD", "path=Forex\\Major\u0001digits=5\u0001", "symbol=ACATSYM", "path=Acat\u0001"));
+    List<String> p = SharedRowsGuard.diff(before, after);
+    assertThat(p).containsExactlyInAnyOrder("mt_symbol 多了一行（插了没删）：symbol=ACATSYM", "mt_symbol 这一行内容变了（改了没改回）：symbol=EURUSD（path：Forex → Forex\\Major）",
+        "mt_symbol 少了一行（删了不是自己插的行）：symbol=XAUUSD");
+  }
+
+  @Test
+  @DisplayName("全局注册打开了：junit-platform.properties 开了自动注册，META-INF/services 列了 SharedRowsGuard")
+  void registered() throws IOException {
+    assertThat(Files.readString(Path.of("src/test/resources/junit-platform.properties"))).contains("junit.jupiter.extensions.autodetection.enabled=true");
+    assertThat(Files.readString(Path.of("src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension")).trim())
+        .isEqualTo("app.crm.arch.SharedRowsGuard");
+  }
+
+  @Test
+  @DisplayName("连得上测试库时快照里每张共用表都取到了（库在、表在时不会悄悄跳过）")
+  void snapshotsWhenDbIsThere() {
+    SharedRowsGuard.Snapshot s = SharedRowsGuard.take();
+    // 设了库地址（CI 的 backend job、本机按 CI 跑）就一定要取得到：取不到等于整个检查悄悄不跑
+    if (System.getenv("CRM_DB_URL") != null) assertThat(s).as("设了 CRM_DB_URL 却取不到共用表快照").isNotNull();
+    if (s != null) assertThat(s.tables().keySet()).containsExactlyElementsOf(SharedRowsGuard.TABLES);
+  }
+
+  @Test
+  @DisplayName("@RestoresSharedRows 的改回：多出来的行删掉、改过的值改回去、删掉的行插回来（设了库地址时实际连库核）")
+  void restoreUndoesAddChangeRemove() throws Exception {
+    if (System.getenv("CRM_DB_URL") == null) return; // 没起库只跑单元测试时不核；CI 的 backend job 有库
+    try (var c = SharedRowsGuard.connect(); var st = c.createStatement()) {
+      st.executeUpdate("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES ('srg.keep', 'a', '2026-12-01 00:00:00', 1),"
+          + " ('srg.gone', 'b', '2026-12-01 00:00:00', 1)");
+      try {
+        var before = RestoresSharedRows.Restore.read(c, "sys_param");
+        st.executeUpdate("UPDATE sys_param SET param_value = 'changed', updated_at = '2026-12-02 00:00:00' WHERE param_key = 'srg.keep'");
+        st.executeUpdate("DELETE FROM sys_param WHERE param_key = 'srg.gone'");
+        st.executeUpdate("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES ('srg.new', 'c', '2026-12-02 00:00:00', 1)");
+        RestoresSharedRows.Restore.restore(c, before, RestoresSharedRows.Restore.read(c, "sys_param"));
+        assertThat(RestoresSharedRows.Restore.read(c, "sys_param").rows()).isEqualTo(before.rows());
+      } finally {
+        st.executeUpdate("DELETE FROM sys_param WHERE param_key IN ('srg.keep', 'srg.gone', 'srg.new')");
+      }
+    }
+  }
+}

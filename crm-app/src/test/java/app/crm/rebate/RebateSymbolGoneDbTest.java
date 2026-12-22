@@ -34,6 +34,7 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b5-1-symbol", "crm.approval.claim-minutes=1440"})
 @ActiveProfiles("test")
 @Import({TestClockConfig.class, RebateSymbolGoneDbTest.Cfg.class})
+@app.crm.arch.RestoresSharedRows({"mt_group", "mt_symbol"})
 class RebateSymbolGoneDbTest extends RebateTestSupport {
   static final class FakeDir implements MtDirectory {
     volatile List<Group> groups = List.of();

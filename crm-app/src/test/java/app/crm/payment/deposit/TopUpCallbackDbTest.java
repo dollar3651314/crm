@@ -41,6 +41,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 /** B3-3：TopUP 主路回调验签、金额取舍、事件号去重、同一事务入账、首次入金通知记录。 */
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-callback", "crm.payment.recon.enabled=true", "crm.payment.recon.scan-ms=3600000", "crm.payment.recon.scan-initial-delay-ms=3600000"})
 @ActiveProfiles("test")
+@app.crm.arch.RestoresSharedRows("sys_param")
 class TopUpCallbackDbTest {
   static final FakeTopUp TOPUP = new FakeTopUp("test-key", "test-secret");
 

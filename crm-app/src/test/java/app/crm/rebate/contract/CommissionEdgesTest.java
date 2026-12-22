@@ -55,6 +55,7 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b55-edges"})
 @ActiveProfiles("test")
 @Import({CommissionCalcContractSupport.Config.class, CommissionEdgesTest.DirConfig.class})
+@app.crm.arch.RestoresSharedRows({"mt_group", "mt_symbol"})
 class CommissionEdgesTest extends CommissionCalcContractSupport {
   static final String TO = "norule-b55@example.test";
 
