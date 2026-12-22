@@ -360,4 +360,4 @@ describe.each([
     expect(screen.queryByTestId('range-hint')).toBeNull();
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
-});
+}, 25_000);

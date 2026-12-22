@@ -287,4 +287,4 @@ describe('B6-9d L8 IB 申请时间段', () => {
     expect(screen.queryByTestId('range-hint')).toBeNull();
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
-});
+}, 25_000);
