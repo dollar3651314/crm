@@ -11,7 +11,7 @@ import { clearListState } from '../listState';
 // B3-5 后台「资金」页的划转列表 / 详情；权限和写操作审计由后端 TransferDbTest 管。
 vi.setConfig({ testTimeout: 20_000 });
 
-const FIN = { ...{ staffId: 7, name: '财务', superAdmin: false, testAdmin: false }, perms: ['KH-17', 'ZJ-04'] };
+const FIN = { ...{ staffId: 7, name: '财务', superAdmin: false, testAdmin: false }, perms: ['ZJ-01', 'ZJ-04'] };
 const ROW = {
   id: 1, txNo: 'W2M-261217-000001', type: 'WALLET_TO_MT5', status: 'MANUAL', customerId: 2,
   customerNo: 'C8M3QZ7KD2X6', customerName: '张三', login: 5100231, amount: '20.00', mt5Deal: null,
@@ -78,7 +78,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
 
 
 test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时必须填核对结果', async () => {
-  const FIN_REF = { ...FIN, perms: ['KH-17', 'ZJ-05'] };
+  const FIN_REF = { ...FIN, perms: ['ZJ-01', 'ZJ-05'] };
   const REF = {
     ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'UNKNOWN', payoutMismatch: false,
     refundable: true, needManualCheck: true, refundBlockedReason: null,
@@ -105,7 +105,7 @@ test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时�
 });
 
 test('AC-05-54（页面）：对账有"TopUP 已付款"差异的付款状态不明单，退回按钮置灰并写出原因', async () => {
-  const FIN_REF = { ...FIN, perms: ['KH-17', 'ZJ-05'] };
+  const FIN_REF = { ...FIN, perms: ['ZJ-01', 'ZJ-05'] };
   const BLOCKED = {
     ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'FAILED', payoutMismatch: false,
     refundable: false, needManualCheck: false, refundBlockedReason: 'TopUP 已付款（对账差异 77）',
@@ -135,7 +135,7 @@ const DEP = {
 };
 
 test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮和差额', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
@@ -161,7 +161,7 @@ test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮
 });
 
 test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调账、入金回调待财务）：首次请求都带 span=30d（前端显式发，后端不带时间参数不筛）、下拉显示"近 30 天"、写实际起止；划转选"近 7 天"发 span=7d', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const f = loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: R }),
@@ -188,7 +188,7 @@ test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调
 });
 
 test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段下没有）/"没有符合筛选的结果"+清除筛选（时间段和状态一起回默认）；自定义超 12 个月前端拦、不发请求；出错不留旧行和范围提示；时间段记 sessionStorage', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const page = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
   let wdFail = false;
@@ -246,7 +246,7 @@ test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段�
 });
 
 test('B6-9b 复审 🟡 资金页：出金先显示了一页，再换筛选时出错 → 旧行和范围提示都清掉', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   loggedIn({
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
