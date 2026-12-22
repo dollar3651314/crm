@@ -63,8 +63,9 @@ public class AdminCommissionController {
   @RequiresPermission("SP-07")
   @NoDataScope("提佣单由财务按 SP-07 每笔都审（R-11-10），看全部 IB 的提佣单，不按销售归属分；同佣金明细，要不要按销售范围分已列给产品定")
   public Paging.Page<Map<String, Object>> withdrawals(@RequestParam(required = false) String status, @RequestParam(required = false) String ibNo,
+      @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to,
       @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
-    return withdrawals.adminList(status, ibNo, size, after);
+    return withdrawals.adminList(status, ibNo, span, from, to, size, after);
   }
 
   /** 提佣审批核对（审批单详情里"提佣核对"一块）：id 是审批单的关联单号（fund_tx.id） */
@@ -86,9 +87,9 @@ public class AdminCommissionController {
   @GetMapping("/settlements")
   @RequiresPermission("FY-05")
   @NoDataScope("日结单是返佣财务口径（FY-05 给运营、财务看全部 IB 的佣金和日结），不按销售归属分；同佣金明细，要不要按销售范围分已列给产品定")
-  public Paging.Page<Map<String, Object>> settlements(@RequestParam(required = false) String from, @RequestParam(required = false) String to,
-      @RequestParam(required = false) String ibNo, @RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
-      @RequestParam(required = false) String after) {
-    return settlements.settlements(new SettlementQuery.Filter(from, to, ibNo, status), size, after);
+  public Paging.Page<Map<String, Object>> settlements(@RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to, @RequestParam(required = false) String ibNo, @RequestParam(required = false) String status,
+      @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+    return settlements.settlements(new SettlementQuery.Filter(span, from, to, ibNo, status), size, after);
   }
 }

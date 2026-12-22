@@ -70,7 +70,8 @@
     "notePlaceholder": "Note (required)",
     "tab": "Withdrawals",
     "listTitle": "Commission withdrawals",
-    "listSub": "IBs move commission to their main wallet. Finance reviews every one in the approval center (type \"Commission withdrawal\"); checks, approval and rejection happen there."
+    "listSub": "IBs move commission to their main wallet. Finance reviews every one in the approval center (type \"Commission withdrawal\"); checks, approval and rejection happen there.",
+    "listEmpty": "No commission withdrawals"
   },
   "menu": {
     "group": {
