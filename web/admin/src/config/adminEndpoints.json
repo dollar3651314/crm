@@ -18,6 +18,8 @@
     "GET /api/admin/customers/{id}/follow-ups",
     "GET /api/admin/customers/{id}/login-logs",
     "GET /api/admin/customers/{id}/activity",
+    "GET /api/admin/customers/{id}/transfers",
+    "GET /api/admin/customers/{id}/transfers/{txId}",
     "GET /api/admin/funds/adjustments",
     "GET /api/admin/recon/batches",
     "GET /api/admin/recon/diffs",

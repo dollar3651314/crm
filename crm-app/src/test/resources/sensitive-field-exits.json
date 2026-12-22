@@ -66,6 +66,12 @@
    "guard": "门户互转记录（客户本人的账号）"
   },
   {
+   "file": "funds/transfer/CustomerTransfersService.java",
+   "kind": "key:login",
+   "count": 2,
+   "guard": "B6-11c 客户档案划转 / 互转（KH-17，06-3 R-06-28：MT5 登录号照常显示，KH-17 的角色本来能看账号；CustomerTransfersTest 两个方向核；读列一处、返回体一处）"
+  },
+  {
    "file": "funds/transfer/PortalTransferController.java",
    "kind": "key:login",
    "count": 2,

@@ -10,6 +10,7 @@ import { explicitSpanParams } from '../components/ListFilters';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { IbApplyButton } from './IbApplyPage';
 import { ActivityCard, LoginLogCard } from './CustomerBlocks';
+import { TransferCard } from './CustomerTransfers';
 
 /**
  * 后台第 2 批：客户列表（L1）+ 客户档案（原型 v6 的 customers / customer 页；说明书 12、30、35）。
@@ -697,7 +698,7 @@ function Mt5Changes({ list }: { list: Mt5Change[] }) {
 /**
  * 客户档案（原型 v6 customer 页）：MT5 侧修改黄条（AC-15-02）+ 概况（默认上级、销售、认证……；撤销认证 KH-13）+ KYC 资料（KH-02）+ 标签 + 交易账号（每个账号的上级 IB、改这个账号的上级）
  * + 这位客户是 IB 时的名下账号和默认上级 + 跟进记录。
- * B6-11a 加了登录记录（KH-08）、操作记录（KH-09）两块（`CustomerBlocks.tsx`）；原型里的银行和钱包地址、备注，以及改客户整体的默认上级、禁用登录、重发 MT5 信息、改资料还没做（B6-11b 等）。
+ * B6-11a 加了登录记录（KH-08）、操作记录（KH-09）两块（`CustomerBlocks.tsx`）；B6-11c 加了划转 / 互转（KH-17，`CustomerTransfers.tsx`）；原型里的银行和钱包地址、备注，以及改客户整体的默认上级、禁用登录、重发 MT5 信息、改资料还没做（B6-11b 等）。
  * 不在数据范围内的客户后端回 404（并记一条"越权访问"审计，AC-31-02），这里写"无权查看或客户不存在"（不区分，免得探出客户存在）。
  */
 export function CustomerDetailPage() {
@@ -934,6 +935,7 @@ function CustomerDetailView({ me }: { me: Me | null }) {
             )}
             <p className="hint">{t('cust.fuHint')}</p>
           </div>
+          {can(me, 'KH-17') && <TransferCard customerId={d.id} canFunds={can(me, 'ZJ-01')} />}
           {can(me, 'KH-08') && <LoginLogCard customerId={d.id} />}
           {can(me, 'KH-09') && <ActivityCard customerId={d.id} />}
         </div>

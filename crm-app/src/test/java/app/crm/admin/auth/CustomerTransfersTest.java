@@ -1,0 +1,187 @@
+package app.crm.admin.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+
+import app.crm.customer.api.Customers;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * B6-11c 客户档案"划转 / 互转"块（说明书 06-划转与互转-3 的 R-06-21～30、AC-06-65～67；原型 内部后台.html 客户档案第 5 个标签）。
+ * 主流程：客服打开客户档案 → 划转 / 互转：默认近 30 天、新 → 旧，选"全部"看到更早的，统计跟着变；点单号看详情，互转带两张子单。
+ * 权限两个方向（沿用 CustomerBlocksTest 写法）：7 个预置角色真登录，有 KH-17 的放行、没有的 403 FORBIDDEN 并记越权访问；
+ * 数据范围：只能看范围内的客户，范围外 404 并记越权访问；别的客户的单号按不存在 404。
+ */
+class CustomerTransfersTest extends ApprovalTestSupport {
+  static final List<String> PRESETS = List.of("sa", "cs", "op", "fn", "rk", "sl", "slm");
+
+  @Autowired Customers customers;
+
+  final List<Long> fundTx = new ArrayList<>();
+
+  @AfterEach
+  void cleanOwn() {
+    // 子单先删（parent_tx_id 指向父单）
+    for (int i = fundTx.size() - 1; i >= 0; i--) jdbc.update("DELETE FROM fund_tx WHERE id = ?", fundTx.get(i));
+  }
+
+  long customer(Long salesId) {
+    String email = "ct-" + System.nanoTime() + "@example.test";
+    long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "TH", "Budi", null, null, "自然流量", null,
+        "127.0.0.1", LocalDateTime.of(2026, 12, 1, 3, 0)));
+    jdbc.update("UPDATE customer SET status = 'ACTIVE', sales_id = ? WHERE id = ?", salesId, id);
+    return id;
+  }
+
+  LocalDateTime now() {
+    return LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC).withNano(0); // 应用的钟（测试里可拨）
+  }
+
+  long tx(long cid, String type, String status, Long login, Long toLogin, Long parent, Integer leg, String amount, LocalDateTime at) {
+    String no = "CT" + System.nanoTime();
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, parent_tx_id, leg, amount, wallet_kind, created_at, updated_at)"
+        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'MAIN', ?, ?)", no, type, status, cid, login, toLogin, parent, leg, new BigDecimal(amount), Timestamp.valueOf(at),
+        Timestamp.valueOf(at));
+    long id = jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, no);
+    fundTx.add(id);
+    return id;
+  }
+
+  MockHttpServletResponse raw(String path, Who by) throws Exception {
+    return mvc.perform(get(path).with(r -> {
+      r.setRemoteAddr(OFFICE_IP);
+      return r;
+    }).cookie(by.c())).andReturn().getResponse();
+  }
+
+  boolean has(Who w, String perm) throws Exception {
+    for (JsonNode p : getOk("/api/admin/me", w).get("perms")) if (perm.equals(p.asString())) return true;
+    return false;
+  }
+
+  long denials(Who w) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", Long.class, w.id());
+  }
+
+  Who inRole(String scope, List<String> perms) throws Exception {
+    Who sa = who("sa", "超管SA");
+    long role = body(post("/api/admin/roles", sa, Map.of("name", "划转" + System.nanoTime() % 1_000_000, "dataScope", scope, "perms", perms,
+        "reason", "测试", "confirm", true)).andExpect(MockMvcResultMatchers.status().isOk())).get("id").asLong();
+    Staff t = staff("cs", "划转员工");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", role, t.id());
+    return new Who(t, login(t, OFFICE_IP));
+  }
+
+  @Test
+  @DisplayName("B6-11c 主流程（AC-06-65）：客服看这位客户的划转 / 互转——默认近 30 天 10 笔新→旧，选全部 11 笔、统计跟着变；子单不单独成行；点单号看详情，互转带两张子单；别的客户的单不混进来")
+  void 客服看划转互转() throws Exception {
+    Who cs = who("cs", "客服C");
+    long c = customer(null);
+    long other = customer(null);
+    LocalDateTime now = now();
+    List<Long> recent = new ArrayList<>();
+    for (int i = 0; i < 9; i++) {
+      recent.add(tx(c, i % 2 == 0 ? "WALLET_TO_MT5" : "MT5_TO_WALLET", i == 0 ? "MANUAL" : "DONE", 5100231L, null, null, null, "100.00", now.minusDays(i + 1)));
+    }
+    long parent = tx(c, "TRANSFER_PARENT", "PARTIAL", 5100288L, 5100231L, null, null, "150.00", now.minusHours(1));
+    long leg1 = tx(c, "TRANSFER_CHILD", "DONE", 5100288L, null, parent, 1, "150.00", now.minusHours(1));
+    long leg2 = tx(c, "TRANSFER_CHILD", "FAILED", null, 5100231L, parent, 2, "150.00", now.minusHours(1));
+    long old = tx(c, "WALLET_TO_MT5", "DONE", 5100231L, null, null, null, "2000.00", now.minusDays(31));
+    long theirs = tx(other, "WALLET_TO_MT5", "DONE", 5100999L, null, null, null, "7.00", now.minusMinutes(5));
+
+    JsonNode p = getOk("/api/admin/customers/" + c + "/transfers?size=20", cs);
+    assertThat(p.get("total").asLong()).as("默认近 30 天：9 笔划转 + 1 张互转父单，子单、31 天前的不算").isEqualTo(10);
+    assertThat(p.get("items").get(0).get("id").asLong()).as("新的在前").isEqualTo(parent);
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode it : p.get("items")) ids.add(it.get("id").asLong());
+    assertThat(ids).doesNotContain(leg1, leg2, old, theirs);
+    assertThat(p.get("stats").get("count").asLong()).isEqualTo(10);
+    assertThat(p.get("stats").get("amount").decimalValue()).isEqualByComparingTo("1050.00");
+    assertThat(p.get("stats").get("running").asLong()).as("处理中 / 状态不明：一笔待人工").isEqualTo(1);
+    assertThat(p.get("stats").get("failed").asLong()).as("失败 / 部分完成：互转部分完成").isEqualTo(1);
+    assertThat(p.get("items").get(0).get("at").asString()).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+
+    JsonNode all = getOk("/api/admin/customers/" + c + "/transfers?size=10&span=all", cs);
+    assertThat(all.get("total").asLong()).as("全部时间 11 笔").isEqualTo(11);
+    assertThat(all.get("items")).hasSize(10);
+    assertThat(all.get("stats").get("count").asLong()).isEqualTo(11);
+    JsonNode page2 = getOk("/api/admin/customers/" + c + "/transfers?size=10&span=all&after=" + all.get("next").asString(), cs);
+    assertThat(page2.get("items")).hasSize(1);
+    assertThat(page2.get("items").get(0).get("id").asLong()).as("最早那笔在第二页").isEqualTo(old);
+
+    JsonNode d = getOk("/api/admin/customers/" + c + "/transfers/" + parent, cs);
+    assertThat(d.get("status").asString()).isEqualTo("PARTIAL");
+    assertThat(d.get("children")).hasSize(2);
+    assertThat(d.get("children").get(0).get("id").asLong()).isEqualTo(leg1);
+    assertThat(d.get("children").get(1).get("status").asString()).isEqualTo("FAILED");
+    assertThat(getOk("/api/admin/customers/" + c + "/transfers/" + recent.get(0), cs).get("status").asString()).isEqualTo("MANUAL");
+    assertThat(raw("/api/admin/customers/" + c + "/transfers/" + theirs, cs).getStatus()).as("别的客户的单号按不存在").isEqualTo(404);
+    assertThat(raw("/api/admin/customers/" + c + "/transfers/" + leg1, cs).getStatus()).as("子单不单独看（在父单详情里）").isEqualTo(404);
+  }
+
+  @Test
+  @DisplayName("B6-11c 两个方向（AC-06-66）：7 个预置角色真登录——有 KH-17 的放行，没有的（运营、销售主管）403 FORBIDDEN 并记越权访问")
+  void 预置角色两个方向() throws Exception {
+    long c = customer(null);
+    long t = tx(c, "WALLET_TO_MT5", "DONE", 5100231L, null, null, null, "10.00", now().minusHours(2));
+    List<String> bad = new ArrayList<>();
+    Map<String, Who> by = new HashMap<>();
+    for (String role : PRESETS) {
+      Who w = who(role, "划转" + role); // 每个角色只登录一次（同一 IP 登录有频率限制）
+      by.put(role, w);
+      boolean allowed = has(w, "KH-17");
+      boolean all = "sa".equals(role) || "ALL".equals(jdbc.queryForObject("SELECT data_scope FROM role WHERE code = ?", String.class, role));
+      for (String path : List.of("/api/admin/customers/" + c + "/transfers?size=20", "/api/admin/customers/" + c + "/transfers/" + t)) {
+        long before = denials(w);
+        MockHttpServletResponse r = raw(path, w);
+        String where = role + " " + path;
+        if (allowed) {
+          // 没有销售的客户：范围不是全部的按不在范围 404
+          if (r.getStatus() != (all ? 200 : 404)) bad.add(where + "：该放行，实际 " + r.getStatus());
+        } else if (r.getStatus() != 403) bad.add(where + "：该拒（403），实际 " + r.getStatus());
+        else if (!"FORBIDDEN".equals(JSON.readTree(r.getContentAsString()).path("code").asString())) bad.add(where + "：错误码不是 FORBIDDEN");
+        else if (r.getContentAsString().contains("items")) bad.add(where + "：403 还带了列表");
+        else if (denials(w) != before + 1) bad.add(where + "：没记越权访问");
+      }
+    }
+    assertThat(bad).isEmpty();
+    // 钉住说明书 31 / 06-3 R-06-22：KH-17 客服、财务、风控、销售（名下）有；运营、销售主管没有
+    for (String role : List.of("cs", "fn", "rk", "sl")) assertThat(has(by.get(role), "KH-17")).as(role + " 有 KH-17").isTrue();
+    for (String role : List.of("op", "slm")) assertThat(has(by.get(role), "KH-17")).as(role + " 没有 KH-17").isFalse();
+  }
+
+  @Test
+  @DisplayName("B6-11c 数据范围（AC-06-67）：名下范围的自建角色（KH-17）看名下客户 200，看别人的客户列表、详情都 404 并记越权访问，和不存在的客户号一样")
+  void 数据范围() throws Exception {
+    Who mine = inRole("OWN", List.of("KH-01", "KH-17"));
+    long own = customer(mine.id());
+    long theirs = customer(null);
+    long t = tx(theirs, "WALLET_TO_MT5", "DONE", 5100777L, null, null, null, "33.00", now().minusHours(1));
+    tx(own, "MT5_TO_WALLET", "DONE", 5100666L, null, null, null, "44.00", now().minusHours(1));
+    assertThat(getOk("/api/admin/customers/" + own + "/transfers?size=20", mine).get("total").asLong()).isEqualTo(1);
+    for (String path : List.of("/api/admin/customers/" + theirs + "/transfers?size=20", "/api/admin/customers/" + theirs + "/transfers/" + t)) {
+      long before = denials(mine);
+      MockHttpServletResponse r = raw(path, mine);
+      assertThat(r.getStatus()).as(path + " 范围外 404").isEqualTo(404);
+      assertThat(JSON.readTree(r.getContentAsString()).path("code").asString()).isEqualTo("CUSTOMER_NOT_FOUND");
+      assertThat(r.getContentAsString()).doesNotContain("5100777");
+      assertThat(denials(mine)).as(path + " 记越权访问").isEqualTo(before + 1);
+    }
+    MockHttpServletResponse none = raw("/api/admin/customers/9000000000/transfers?size=20", mine);
+    assertThat(none.getStatus()).as("不存在的客户号也是 404").isEqualTo(404);
+    assertThat(JSON.readTree(none.getContentAsString()).path("code").asString()).isEqualTo("CUSTOMER_NOT_FOUND");
+  }
+}

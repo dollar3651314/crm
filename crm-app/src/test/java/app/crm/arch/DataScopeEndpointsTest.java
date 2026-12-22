@@ -108,6 +108,8 @@ class DataScopeEndpointsTest {
             "/api/admin/customers", "/api/admin/customers/tags",
             // 第 6 批 B6-11a：客户档案的登录记录（KH-08）、操作记录（KH-09），先核这位客户在数据范围内
             "/api/admin/customers/{id}/activity", "/api/admin/customers/{id}/login-logs",
+            // 第 6 批 B6-11c：客户档案的划转 / 互转（KH-17），先核这位客户在数据范围内
+            "/api/admin/customers/{id}/transfers",
             "/api/admin/ib/accounts", "/api/admin/ib/default-parent",
             "/api/admin/mt/account-types", "/api/admin/mt/accounts", "/api/admin/mt/alerts", "/api/admin/mt/changes", "/api/admin/mt/groups",
             "/api/admin/mt/symbols", "/api/admin/mt/sync-runs", "/api/admin/mt/leverage/orders", "/api/admin/mt/open/orders",
