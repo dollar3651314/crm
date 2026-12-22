@@ -11,9 +11,6 @@ import app.crm.funds.withdraw.WithdrawalPayoutService;
 import app.crm.payment.fake.FakeTopUp;
 import app.crm.restore.api.RestoreConversion;
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
@@ -44,13 +41,17 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
     jdbc.update("DELETE FROM restore_state");
   }
 
-  /** 启动转换（同 RestoreStartup 的顺序，在一个事务里） */
-  void convert() {
+  @Autowired
+  org.springframework.core.env.Environment env;
+
+  /** 启动转换（同 RestoreStartup 的顺序，在一个事务里）；只留下这几位客户的改动，别的用例留下的单改回去（ScopedRestoreConversion） */
+  void convert(long... keep) {
+    java.util.Map<Long, Object[]> others = ScopedRestoreConversion.snapshotOthers(jdbc, keep);
     tx(() -> {
-      LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-      conversions.stream().sorted(Comparator.comparingInt(RestoreConversion::order)).forEach(c -> c.convert(now));
+      ScopedRestoreConversion.convertAll(conversions);
       return null;
     });
+    ScopedRestoreConversion.restoreOthers(jdbc, others);
   }
 
   WithdrawalPayoutOps.View approve(long id) {
@@ -150,7 +151,16 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
     WithdrawalPayoutOps.View approving = ops.submit(c2, "TRC20", TRON_ADDRESS, m("104.00"), rid());
 
     openGate();
-    convert();
+    long auditBefore = audits();
+    convert(c, c2);
+    assertThat(audits()).as("转换写一条汇总审计").isEqualTo(auditBefore + 1);
+    java.util.Map<String, Object> a = jdbc.queryForMap("SELECT actor_type, actor_name, category, action, high_risk, JSON_EXTRACT(after_json, '$.withdrawToFinConfirm') AS fin,"
+        + " JSON_EXTRACT(after_json, '$.withdrawApprovingMarked') AS appr FROM audit_log ORDER BY id DESC LIMIT 1");
+    assertThat(a.get("actor_type")).isEqualTo("SYSTEM");
+    assertThat(a.get("actor_name")).isEqualTo("系统·恢复数据");
+    assertThat(a.get("action")).isEqualTo("恢复后资金单转换");
+    assertThat(String.valueOf(a.get("fin"))).as("这两位客户 4 笔转待财务确认（别的客户的已改回，计数里可能有）").satisfies(v -> assertThat(Integer.parseInt(v)).isGreaterThanOrEqualTo(4));
+    assertThat(Integer.parseInt(String.valueOf(a.get("appr")))).isGreaterThanOrEqualTo(1);
     for (WithdrawalPayoutOps.View v : List.of(paying, unknown, waiting, suspended)) {
       assertThat(status(v.id())).as(v.txNo()).isEqualTo("PENDING_FIN_CONFIRM");
     }
@@ -169,7 +179,7 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
     long c = customer("1000.00");
     WithdrawalPayoutOps.View v = paying(c, "100.00");
     openGate();
-    convert();
+    convert(c);
     FakeTopUp.Callback done = TOPUP.moveWithdrawal(v.payoutNo(), "completed", "0xb72held", null);
     FakeTopUp.Callback rejected = TOPUP.moveWithdrawal(v.payoutNo(), "rejected", null, "risk");
     int reqBefore = TOPUP.requests.size();
@@ -219,7 +229,7 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
     long c = customer("1000.00");
     WithdrawalPayoutOps.View v = paying(c, "100.00");
     openGate();
-    convert();
+    convert(c);
     long auditBefore = audits();
     assertThatThrownBy(() -> svc.withdrawByCustomer(c, v.id(), "127.0.0.1"))
         .isInstanceOfSatisfying(BizException.class, e -> {
@@ -232,5 +242,87 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
     assertThat(counting.unfreezesOf(c)).isZero();
     assertWallet(c, "1000.00", "100.00");
     assertThat(audits()).as("审计条数不变").isEqualTo(auditBefore);
+  }
+  @Test
+  @DisplayName("B7-2 #150 🟡②：应用启动到转换做完之间（闸门为真、单子还是付款中）收到 TopUP 回调（拒绝 / 失败 / 完成）→ 只记 RESTORE_HELD，不退回钱包、不结算、不复查")
+  void callbackBeforeConversion() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = paying(c, "100.00");
+    openGate(); // 还没转换：单子仍是 PAYING
+    FakeTopUp.Callback rejected = TOPUP.moveWithdrawal(v.payoutNo(), "rejected", null, "risk");
+    FakeTopUp.Callback failed = TOPUP.moveWithdrawal(v.payoutNo(), "failed", null, "chain");
+    FakeTopUp.Callback done = TOPUP.moveWithdrawal(v.payoutNo(), "completed", "0xb72early", null);
+    int reqBefore = TOPUP.requests.size();
+    deliver(rejected);
+    deliver(failed);
+    deliver(done);
+    assertThat(TOPUP.requests.size()).as("拒绝也不复查").isEqualTo(reqBefore);
+    assertThat(status(v.id())).as("没被改成已退回 / 失败 / 完成").isEqualTo("PAYING");
+    assertThat(counting.unfreezesOf(c)).as("没退回钱包").isZero();
+    assertThat(counting.settlesOf(c)).as("没结算").isZero();
+    assertWallet(c, "1000.00", "100.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE fund_tx_id = ? AND handle_result = 'RESTORE_HELD'", Long.class, v.id()))
+        .isEqualTo(3);
+    // 查询入口同样不推进
+    assertThat(svc.applyPayout(v.id(), "failed", null, "query")).isFalse();
+    assertThat(status(v.id())).isEqualTo("PAYING");
+  }
+
+  @Test
+  @DisplayName("B7-2 #150 🟡②：闸门为真时已终态的单照旧——已退回钱包后再收到『已付款』只记差异（不改单、不动钱），不当成 RESTORE_HELD")
+  void terminalUnaffected() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = paying(c, "100.00");
+    jdbc.update("UPDATE fund_tx SET status = 'REFUNDED' WHERE id = ?", v.id());
+    openGate();
+    assertThat(svc.heldForRestore(v.payoutNo())).isFalse();
+    jdbc.update("UPDATE fund_tx SET status = 'PAYING' WHERE id = ?", v.id());
+    assertThat(svc.heldForRestore(v.payoutNo())).as("没到终态 → 恢复期只记").isTrue();
+    jdbc.update("DELETE FROM restore_state");
+    assertThat(svc.heldForRestore(v.payoutNo())).as("闸门关了不拦").isFalse();
+  }
+
+  @Test
+  @DisplayName("B7-2 ⑦ 并发：审批通过 vs 启动转换，两种先后都只有一种结果——待财务确认、TopUP 0 次、钱还冻着（闸门锁住出金单，两个事务都排上再放开）")
+  void approveVsConversion() throws Exception {
+    for (boolean approveFirst : new boolean[] {true, false}) {
+      long c = customer("1000.00");
+      WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+      long aid = ops.approvalId(v.id());
+      Reviewer r = reviewer();
+      tx(() -> center.claim(r, aid));
+      openGate();
+      int reqBefore = TOPUP.requests.size();
+      java.util.Map<Long, Object[]> others = ScopedRestoreConversion.snapshotOthers(jdbc, c);
+      java.util.concurrent.Callable<Object> approve = () -> tx(() -> {
+        center.approve(r, aid);
+        return null;
+      });
+      java.util.concurrent.Callable<Object> convert = () -> tx(() -> {
+        ScopedRestoreConversion.convertAll(conversions);
+        return null;
+      });
+      java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try (WalletGate gate = WalletGate.fundTx(env, v.id())) {
+        List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
+        fs.add(pool.submit(approveFirst ? approve : convert));
+        gate.await(1, fs);
+        fs.add(pool.submit(approveFirst ? convert : approve));
+        gate.await(2, fs);
+        assertThat(gate.waiting()).as("两个事务都排在出金单的锁上").isEqualTo(2);
+        gate.close();
+        for (java.util.concurrent.Future<?> f : fs) f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      } finally {
+        pool.shutdownNow();
+        ScopedRestoreConversion.restoreOthers(jdbc, others);
+      }
+      String why = approveFirst ? "审批先" : "转换先";
+      assertThat(status(v.id())).as(why).isEqualTo("PENDING_FIN_CONFIRM");
+      assertThat(ops.get(v.id()).payoutNo()).as(why).isNull();
+      assertThat(TOPUP.requests.size()).as(why + "：假 TopUP 收到 0 次").isEqualTo(reqBefore);
+      assertWallet(c, "1000.00", "100.00");
+      if (!approveFirst) assertThat(restoreCheck(v.id())).as("转换先：打了待核对").isEqualTo("PENDING_CHECK");
+      jdbc.update("DELETE FROM restore_state");
+    }
   }
 }

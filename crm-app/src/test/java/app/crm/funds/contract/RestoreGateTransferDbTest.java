@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import app.crm.restore.api.RestoreConversion;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
@@ -170,5 +171,59 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
     assertThat(jdbc.queryForObject("SELECT reviewed_by FROM fund_tx WHERE id = ?", Long.class, id)).isEqualTo(f2.staffId());
     assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
     assertThat(ledger(c)).as("没有新流水").hasSize(ledgerBefore);
+  }
+  @Autowired
+  List<RestoreConversion> conversions;
+
+  /** 跑一次转换（一个事务），返回这几张单的 restore_check；别的客户的行改回去 */
+  Map<Long, String> convertAndRead(long customer, List<Long> ids) {
+    Map<Long, Object[]> others = ScopedRestoreConversion.snapshotOthers(jdbc, customer);
+    tx(() -> {
+      ScopedRestoreConversion.convertAll(conversions);
+      return null;
+    });
+    ScopedRestoreConversion.restoreOthers(jdbc, others);
+    Map<Long, String> out = new java.util.HashMap<>();
+    for (long id : ids) out.put(id, jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id = ?", String.class, id));
+    return out;
+  }
+
+  @Test
+  @DisplayName("B7-2 #150 🟡④ 启动转换的划转口径：钱包→MT5、MT5→钱包、互转子单在 PENDING / PROCESSING / UNKNOWN / MANUAL / FAILED_VOID 打待核对；DONE、FAILED（终态，钱已退回）不打；待审批调账打、已通过的不打；状态不改")
+  void conversionMarksTransfersAndAdjustments() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    transfers.walletToMt5(c, a, m("10.00"), rid());
+    transfers.mt5ToWallet(c, a, m("10.00"), rid());
+    ops.submit(c, a, b, m("10.00"), rid());
+    long w2m = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'WALLET_TO_MT5'", Long.class, c);
+    long m2w = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'MT5_TO_WALLET'", Long.class, c);
+    long child = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'TRANSFER_CHILD'", Long.class, c);
+    Reviewer f1 = staff("转换调账 F1");
+    AdminContext ctx = new AdminContext(f1.staffId(), f1.name(), f1.emailLc(), "fin", Set.of("ZJ-07"), "127.0.0.1", "x", false, "ALL");
+    long adj = adjustments.createForCustomer(ctx, c, AdjustmentOps.ADD, m("5.00"), AdjustmentOps.NORMAL, null, "转换口径");
+    long adjDone = adjustments.createForCustomer(ctx, c, AdjustmentOps.ADD, m("6.00"), AdjustmentOps.NORMAL, null, "转换口径·已结束");
+    openGate();
+    // 每个状态各跑一次（直接改状态：只核转换的条件；真实走到这些状态的路径在 TransferDbTest）
+    for (String st : List.of("PENDING", "PROCESSING", "UNKNOWN", "MANUAL", "FAILED_VOID", "FAILED", "DONE")) {
+      for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = ?, restore_check = 'NONE' WHERE id = ?", st, id);
+      jdbc.update("UPDATE fund_tx SET status = 'PENDING', restore_check = 'NONE' WHERE id = ?", adj);
+      jdbc.update("UPDATE fund_tx SET status = 'REJECTED', restore_check = 'NONE' WHERE id = ?", adjDone);
+      Map<Long, String> got = convertAndRead(c, List.of(w2m, m2w, child, adj, adjDone));
+      String want = List.of("DONE", "FAILED").contains(st) ? "NONE" : "PENDING_CHECK";
+      assertThat(got.get(w2m)).as("钱包→MT5 " + st).isEqualTo(want);
+      assertThat(got.get(m2w)).as("MT5→钱包 " + st).isEqualTo(want);
+      assertThat(got.get(child)).as("互转子单 " + st).isEqualTo(want);
+      assertThat(got.get(adj)).as("待审批调账").isEqualTo("PENDING_CHECK");
+      assertThat(got.get(adjDone)).as("已结束的调账不打").isEqualTo("NONE");
+      for (long id : List.of(w2m, m2w, child)) {
+        assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, id)).as("划转状态不改 " + st).isEqualTo(st);
+      }
+    }
+    // 收尾：改回终态，不给别的用例（划转定时任务）留下处理中的单
+    for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = 'DONE', restore_check = 'NONE' WHERE id = ?", id);
+    jdbc.update("UPDATE fund_tx SET status = 'REJECTED', restore_check = 'NONE' WHERE id IN (?, ?)", adj, adjDone);
+    jdbc.update("UPDATE approval SET status = 'WITHDRAWN' WHERE type = 'ADJUSTMENT' AND ref_id IN (?, ?) AND status IN ('PENDING', 'CLAIMED')", String.valueOf(adj), String.valueOf(adjDone));
   }
 }

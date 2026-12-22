@@ -14,7 +14,7 @@ public interface WithdrawalPayoutApply {
   boolean apply(String payoutNo, String topUpStatus, String txid, String reason);
 
   /**
-   * 第 7 批 B7-2（R-43-02）：这张出金是不是恢复数据后的"待财务确认"——是的话 {@link #apply} 什么都不改，回调入口只记一行 {@code RESTORE_HELD}，
+   * 第 7 批 B7-2（R-43-02）：这张出金是不是恢复数据后的"待财务确认"，或恢复数据待确认期间还没到终态（#150 🟡②）——是的话 {@link #apply} 什么都不改，回调入口只记一行 {@code RESTORE_HELD}，
    * 留给核对页（B7-3）看 TopUP 说了什么。
    */
   boolean heldForRestore(String payoutNo);

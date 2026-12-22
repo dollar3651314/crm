@@ -545,6 +545,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (before == null || DONE.equals(before.status())) return false;
     // B7-2（R-43-02）：待财务确认的出金收到付款结果——回调入口照常记 provider_callback，这里不改状态、不解冻、不再查
     if (PENDING_FIN_CONFIRM.equals(before.status())) return false;
+    // B7-2（#150 审查 🟡②）：恢复数据待确认、单子没到终态（应用启动到转换做完之间还是付款中 / 待付款 / 不明）——同样只记、不推进，
+    // 堵住"转换前回调把付款中改成已退回、钱退回钱包"的窗口；已完成 / 已退回等终态照旧（已退回再收"已付款"只记差异）
+    if (heldOpen(before)) return false;
     // B6-5（R-05-16、AC-05-60）：已退回钱包之后又说"已付款"——单子不动，记差异 + 财务待办；别的状态对已退回的单照旧不理
     if (REFUNDED.equals(before.status())) {
       if (!"completed".equals(s)) return false;
@@ -1067,7 +1070,15 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   @Override
   public boolean heldForRestore(String payoutNo) {
     WithdrawalRepo.Row row = repo.byPayoutNo(payoutNo);
-    return row != null && PENDING_FIN_CONFIRM.equals(row.status());
+    return row != null && (PENDING_FIN_CONFIRM.equals(row.status()) || heldOpen(row));
+  }
+
+  /** 出金在恢复数据期间还没到终态的状态（转换会把后三种改成待财务确认；待审批的通过后也只到待财务确认） */
+  static final java.util.Set<String> RESTORE_OPEN = java.util.Set.of("PENDING", "WAIT_PAYMENT", "PAYING", "PAYOUT_UNKNOWN");
+
+  /** 恢复数据待确认、这张出金单还没到终态：付款结果只记不推进（B7-2 #150 🟡②） */
+  private boolean heldOpen(WithdrawalRepo.Row row) {
+    return RESTORE_OPEN.contains(row.status()) && restore.pending();
   }
 
   @Override
