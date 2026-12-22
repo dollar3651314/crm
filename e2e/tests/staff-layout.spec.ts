@@ -93,6 +93,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
       await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/roles', (r) => r.fulfill({ json: [] }));
       await page.route((u) => u.pathname === '/api/admin/staff', (r) => {
