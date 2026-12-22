@@ -55,7 +55,9 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
       `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl"; echo "\${CRM_COOKIE_SECURE:-}" >> "${bin}/cookiesecure" ;; esac\n` +
       `if [ "$1" = exec ]; then cat >> "${bin}/execin"; echo >> "${bin}/execin"; cat "${bin}/exec"; exit 0; fi\n` +
       // 正在跑的 crm-app 容器的环境变量（B7-1 生产判断）：appenv 没有 = inspect 失败；noapp = 没在跑
-      `case "$*" in inspect*Config.Env*) [ -f "${bin}/appenv" ] || exit 1; cat "${bin}/appenv"; exit 0 ;; ps*service=crm-app*) [ -f "${bin}/noapp" ] && exit 0 ;; esac\n` +
+      // opts.apps（#143 复审 ①）：多个 crm-app 容器，ps 列出 app1、app2…，各自的环境变量在 appenv-<id>（null = 这个读不到）
+      `case "$*" in inspect*Config.Env*) eval "last=\\\${$#}"; if [ -f "${bin}/appids" ]; then [ -f "${bin}/appenv-$last" ] || exit 1; cat "${bin}/appenv-$last"; exit 0; fi; [ -f "${bin}/appenv" ] || exit 1; cat "${bin}/appenv"; exit 0 ;; ` +
+      `ps*service=crm-app*) [ -f "${bin}/noapp" ] && exit 0; [ -f "${bin}/appids" ] && { cat "${bin}/appids"; exit 0; } ;; esac\n` +
       `if [ "$1" = inspect ]; then [ -f "${bin}/inspect" ] || exit 1; cat "${bin}/inspect"; exit 0; fi\n` +
       `if [ "$1" = ps ]; then case "$*" in *' -q '*) echo cid123 ;; *) cat "${bin}/ps" ;; esac; fi\nexit 0\n`,
   );
@@ -70,6 +72,10 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'refused'), opts.refused ?? '2\n');
   if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
   if (opts.noApp) writeFileSync(join(bin, 'noapp'), '');
+  if (opts.apps) {
+    writeFileSync(join(bin, 'appids'), opts.apps.map((_, i) => `app${i + 1}\n`).join(''));
+    opts.apps.forEach((p, i) => p !== null && writeFileSync(join(bin, `appenv-app${i + 1}`), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${p}\nTZ=UTC\n`));
+  }
   return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), setDf: (p) => writeFileSync(join(bin, 'dfpct'), String(p)), calls: () => read('calls'), mysqlIn: () => read('mysqlin').split('\n----\n').filter(Boolean), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), composeEnv: () => read('composeenv'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
@@ -1421,6 +1427,35 @@ test('B7-1 #143 🟡1 生产判断两处都看：compose 是测试 profile、正
   }
   // 没在跑：只看 compose（测试 profile → 照常恢复）
   const d = fakeDocker('', resolved(), { appProfiles: null, noApp: true });
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(composeCalls(d).length, 5);
+});
+
+test('B7-1 #143 复审 ① 生产判断每个在跑的 crm-app 容器都查：第二个是 prod / 读不到 → 按生产（restore 和 backup --test-only 都拒绝）；都是测试 profile → 照常', () => {
+  const f = backupFile();
+  for (const [why, apps] of [
+    ['第二个容器是 prod', ['staging,test', 'prod']],
+    ['第三个容器 staging,prod', ['staging', 'test', 'staging,prod']],
+    ['第二个容器读不到', ['staging,test', null]],
+  ]) {
+    let d = fakeDocker('', resolved(), { apps });
+    const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+    assert.equal(r.status, 1, `${why}：${r.stdout}`);
+    assert.match(r.stdout, /这是生产配置/, why);
+    dbUntouched(d, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    assert.equal((d.calls().match(/^inspect -f \{\{range \.Config\.Env\}\}/gm) || []).length >= 2, true, `${why}：每个容器都要 inspect`);
+    const ph = tmp('crm-home-');
+    d = fakeDocker('', resolved(), { apps });
+    const b = restoreRun(['backup', '--test-only'], sys(), d, '', { env: { CRM_HOME: ph } });
+    assert.equal(b.status, 1, `${why}（backup --test-only）：${b.stdout}`);
+    assert.match(b.stdout, /生产配置下不能用 crm backup --test-only/, why);
+    dbUntouched(d, `${why}（备份）`);
+    assert.deepEqual(readdirSync(ph), [], why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+  }
+  const d = fakeDocker('', resolved(), { apps: ['staging,test', 'test'] });
   const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(composeCalls(d).length, 5);

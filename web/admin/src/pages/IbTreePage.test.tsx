@@ -2,7 +2,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
-import { bodyOf, json, loggedIn } from '../testsupport/api';
+import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
+import { clearListState } from '../listState';
 import { LONG, setupUser } from '../testsupport/user';
 import { IbMoveReviewBlock, chainsBlocked } from './IbTreePage';
 
@@ -134,4 +135,66 @@ describe('B5-7 IB 列表、换上级', () => {
     expect(chainsBlocked(chains, { 'C-2': { 'real\\std|Forex|': ['5', '9'] }, 'C-3': { 'real\\std|Forex|': ['2', '3', '6'] } })).toBe(true);
     expect(chainsBlocked(chains, { 'C-2': { 'real\\std|Forex|': ['2', '9'] }, 'C-3': { 'real\\std|Forex|': ['2', '', '6'] } })).toBe(true);
   });
+});
+
+// 第 6 批 B6-9g（AC-35-06 L19）：IB 列表按成为 IB 的时间；目录类，默认"全部"不带时间参数（LB-2 例外，同 L11 员工）
+describe('B6-9g L19 IB 列表时间段', () => {
+  beforeEach(() => clearListState());
+  const ALL = '/api/admin/ib/list?size=20';
+  const D30 = '/api/admin/ib/list?size=20&span=30d';
+  const page = (items: object[], stats: object = { plans: [] }) => json({ items, total: items.length, size: 20, next: null, stats });
+  const lists = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/ib/list'));
+  const pick = async (user: ReturnType<typeof setupUser>, title: string) => {
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle(title, {}, LONG));
+  };
+
+  it('默认"全部（不限时间）"、不带时间参数；选近 30 天带 span=30d、写起止；没有 → 筛选后为空 + 清除筛选回到不带时间参数', async () => {
+    const user = setupUser();
+    const f = loggedIn({
+      [ALL]: () => page([ROW_B]),
+      [D30]: () => page([], { plans: [], from: '2026-11-10', to: '2026-12-09' }),
+      '/api/admin/approvals/badge': () => json({ count: 0 }),
+    }, VIEW);
+    renderAt('/ibtree');
+    expect(await screen.findByRole('link', { name: 'B C-2' }, LONG)).toBeInTheDocument();
+    expect(lists(f)[0]).toBe(ALL);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部（不限时间）');
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    await pick(user, '近 30 天');
+    expect(await screen.findByTestId('range-hint', {}, LONG)).toHaveTextContent('2026-11-10 至 2026-12-09');
+    expect(lists(f)).toContain(D30);
+    expect(screen.queryByRole('link', { name: 'B C-2' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '清除筛选' }));
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(ALL), LONG);
+    expect(await screen.findByRole('link', { name: 'B C-2' }, LONG)).toBeInTheDocument();
+  });
+
+  it('自定义没填日期仍是全部（不带时间参数）；超 12 个月不发请求、写提示、不留旧行；换近 7 天出错不留旧行', async () => {
+    const user = setupUser();
+    const f = loggedIn({
+      [ALL]: () => page([ROW_B]),
+      '/api/admin/ib/list?size=20&span=7d': () => apiError(500, 'BOOM'),
+      '/api/admin/approvals/badge': () => json({ count: 0 }),
+    }, VIEW);
+    renderAt('/ibtree');
+    expect(await screen.findByRole('link', { name: 'B C-2' }, LONG)).toBeInTheDocument();
+    await pick(user, '自定义');
+    const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(ALL), LONG);
+    const before = lists(f).length;
+    await user.click(start);
+    await user.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await user.click(end);
+    await user.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+    expect(lists(f).length).toBe(before);
+    expect(screen.queryByRole('link', { name: 'B C-2' })).toBeNull();
+    await pick(user, '全部（不限时间）');
+    expect(await screen.findByRole('link', { name: 'B C-2' }, LONG)).toBeInTheDocument();
+    await pick(user, '近 7 天');
+    await waitFor(() => expect(document.querySelector('.ant-alert-error')).not.toBeNull(), LONG);
+    expect(screen.queryByRole('link', { name: 'B C-2' })).toBeNull();
+  }, 90_000);
 });

@@ -4,11 +4,13 @@ import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
 import i18n from '../i18n';
 import { ME, mockApi, type Reply } from '../test/mockApi';
+import userEvent from '@testing-library/user-event';
 import { money } from './CommissionPage';
 
 // B5-3 IB 门户 › 佣金：待结算、佣金钱包、冻结、可提；本人那一层的明细。钱由 crm-app 的 SettlementContractTest 管。
 vi.setConfig({ testTimeout: 30_000 });
 
+const D30 = 'GET /api/portal/ib/commissions?size=20&span=30d';
 const SUMMARY = { pending: '12.00', balance: '0.00', frozen: '0.00', debt: '0.00', available: '0.00', commissionFrozen: false, frozenSettlements: '0.00' };
 const item = (amount: string, status = 'PENDING') => ({ timeUtc: '2027-01-05T09:56:00', serverDay: '2027-01-05', settleDay: '2027-01-05', deal: '7001', login: '880001',
   symbol: 'EURUSD', lots: '1.00', rate: amount, amount, status });
@@ -18,7 +20,8 @@ function backend(routes: Record<string, Reply> = {}) {
     'GET /api/portal/auth/me': { body: ME },
     'GET /api/ping': { body: { serverDay: '2027-01-05', serverOffsetHours: 2 } },
     'GET /api/portal/ib/commission-summary': { body: SUMMARY },
-    'GET /api/portal/ib/commissions?size=20': { body: { items: [item('6.00'), item('6.00')], total: 2, size: 20, next: null, stats: {} } },
+    // 第 6 批 B6-9g L18：明细首次请求就带 span=30d（前端显式发）
+    [D30]: { body: { items: [item('6.00'), item('6.00')], total: 2, size: 20, next: null, stats: { from: '2026-12-07', to: '2027-01-05' } } },
     'GET /api/portal/ib/withdrawals': { body: { items: [] } },
     ...routes,
   });
@@ -121,4 +124,67 @@ test('R-11-09 佣金被冻结：提佣按钮灰', async () => {
   backend({ 'GET /api/portal/ib/commission-summary': { body: { ...SUMMARY, balance: '12.00', available: '0.00', commissionFrozen: true } } });
   renderAt();
   expect(await screen.findByTestId('wd-submit')).toBeDisabled();
+});
+
+// 第 6 批 B6-9g LB-2（AC-35-06 L18）：明细按成交时间，默认近 30 天、前端显式发；"全部" = 最近 12 个月
+describe('B6-9g L18 佣金明细时间段', () => {
+  const D7 = 'GET /api/portal/ib/commissions?size=20&span=7d';
+  const lists = (calls: { method: string; path: string }[]) => calls.filter((c) => c.path.startsWith('/api/portal/ib/commissions?')).map((c) => `${c.method} ${c.path}`);
+  const pick = async (title: string) => {
+    await userEvent.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await userEvent.click(await screen.findByTitle(title));
+  };
+  const table = () => screen.getAllByRole('table').find((el) => !el.closest('[data-testid="cwd"]'))!;
+
+  test('首次就带 span=30d、下拉"近 30 天"、写后端回的起止；近 7 天没有 → "没有符合筛选条件的结果"，清除筛选回到 span=30d；"全部"写"最近 12 个月"', async () => {
+    const calls = backend({ [D7]: { body: { items: [], total: 0, size: 20, next: null, stats: { from: '2026-12-30', to: '2027-01-05' } } } });
+    renderAt();
+    await screen.findAllByText('880001');
+    expect(lists(calls)[0]).toBe(D30);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-07 至 2027-01-05');
+    await pick('近 7 天');
+    expect(await screen.findByTestId('empty-filtered')).toHaveTextContent('没有符合筛选条件的结果');
+    expect(lists(calls)).toContain(D7);
+    expect(screen.queryByText('880001')).toBeNull();
+    await userEvent.click(screen.getByTestId('clear-filters'));
+    await waitFor(() => expect(lists(calls).slice(-1)[0]).toBe(D30));
+    await userEvent.click(screen.getByRole('combobox', { name: '日期范围' }));
+    expect(await screen.findByTitle('全部（最近 12 个月）')).toBeInTheDocument();
+  }, 90_000);
+
+  test('默认时间段下没有：说明只显示所选时间段（没有清除筛选）', async () => {
+    backend({ [D30]: { body: { items: [], total: 0, size: 20, next: null, stats: { from: '2026-12-07', to: '2027-01-05' } } } });
+    renderAt();
+    expect(await screen.findByTestId('empty-span')).toHaveTextContent('只显示所选时间段');
+    expect(screen.queryByTestId('clear-filters')).toBeNull();
+  });
+
+  test('"自定义"没填日期仍发 span=30d；超 12 个月不发请求、写提示、不留旧行；换近 7 天出错不留旧行和范围提示、可重试', async () => {
+    let fail = false;
+    const calls = backend({ [D7]: () => (fail ? { status: 500, body: { code: 'BOOM' } } : { body: { items: [], total: 0, size: 20, next: null, stats: {} } }) });
+    renderAt();
+    await screen.findAllByText('880001');
+    await pick('自定义');
+    const start = await screen.findByPlaceholderText('开始日期');
+    for (const u of lists(calls)) expect(u, '每个明细请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+    const before = lists(calls).length;
+    await userEvent.click(start);
+    await userEvent.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await userEvent.click(end);
+    await userEvent.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err')).toHaveTextContent('最长 12 个月');
+    expect(lists(calls).length).toBe(before);
+    expect(within(table()).queryByText('880001')).toBeNull();
+    await pick('近 30 天');
+    expect(await within(table()).findAllByText('880001')).toHaveLength(2);
+    fail = true;
+    await pick('近 7 天');
+    expect(await screen.findByTestId('load-error')).toBeInTheDocument();
+    expect(within(table()).queryByText('880001')).toBeNull();
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    // 上面的汇总卡片还在（只是明细出错）
+    expect(screen.getByTestId('c-pending')).toHaveTextContent('12.00');
+  }, 90_000);
 });

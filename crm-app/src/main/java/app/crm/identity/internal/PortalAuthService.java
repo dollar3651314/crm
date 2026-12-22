@@ -99,6 +99,11 @@ public class PortalAuthService implements PortalAuth {
   }
 
   @Override
+  public void revokeAllSessions(long customerId) {
+    sessions.revokeAll(customerId);
+  }
+
+  @Override
   public void sendRegisterCode(String email, String country, String ip) {
     registerOpen();
     // G3：国家先查（不查库、不发码、不建验证码记录，AC-01-55）；没带国家的照旧（提交注册时还会再查一次）
@@ -457,7 +462,7 @@ public class PortalAuthService implements PortalAuth {
       return;
     }
     // 不带新客户的客户号（C162、G12）：只给打码名；邮件用新模板键 CUST_IB_NEW_REFERRAL（旧键 CUST_IB_NEW_CUSTOMER 不再发送）
-    customerNotice(ibCustomerId, "E-01", "你有新客户注册", "You have a new customer", "新客户 " + maskedName + " 已通过你的推广链接注册。",
+    customerNotice(ibCustomerId, "E-02", "你有新客户注册", "You have a new customer", "新客户 " + maskedName + " 已通过你的推广链接注册。",
         "A new customer " + maskedName + " registered through your promotion link.", ClockConfig.utc(clock));
     mailer.send(TemplateKey.CUST_IB_NEW_REFERRAL, ib.email(), MailVars.of().put("maskedName", maskedName).put("promoCode", promoCode == null ? "—" : promoCode));
   }

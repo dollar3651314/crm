@@ -155,12 +155,25 @@ public class SettlementQuery {
 
   /** 门户本人的佣金明细（只有自己那一层，按成交时刻倒序、游标翻页）；显示 MT5 成交号和交易账号，不回明细 id（任务书 -3 Q9，Amos 12-20 定 A） */
   public Paging.Page<Map<String, Object>> myItems(long customerId, Integer size, String after) {
+    return myItems(customerId, size, after, null, null, null);
+  }
+
+  /**
+   * 同上，按成交时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L18；"前端显式发"，span / from / to 都不给 = 不筛；"全部" = 最近 12 个月）。
+   * EXPLAIN 见 PR：按 IB 筛加时间段，走 idx_commission_item_ib_day 或 idx_commission_item_time（测试库行少，结果写在 PR）。
+   */
+  public Paging.Page<Map<String, Object>> myItems(long customerId, Integer size, String after, String span, String from, String to) {
     long ib = ibOf(customerId);
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging pg = Paging.of(size, after);
     List<Object> args = new ArrayList<>();
     args.add(ib);
     String base = " FROM commission_item i WHERE i.ib_id = ?";
-    long total = jdbc.queryForObject("SELECT COUNT(*)" + base, Long.class, ib);
+    if (range != null) {
+      base += range.sql("i.time_utc");
+      args.addAll(range.args());
+    }
+    long total = jdbc.queryForObject("SELECT COUNT(*)" + base, Long.class, args.toArray());
     String keyset = pg.keyset(ITEM_CURSOR, false, args);
     args.add(pg.fetch());
     List<Map<String, Object>> rows = jdbc.queryForList("SELECT i.id, i.deal, i.login, i.symbol, i.volume_raw, i.rate_per_lot, i.amount, i.status, i.server_day, i.settle_day, i.time_utc"
@@ -187,7 +200,7 @@ public class SettlementQuery {
       m.put("status", r.get("status"));
       items.add(m);
     }
-    return new Paging.Page<>(items, total, pg.size(), next, Map.of());
+    return new Paging.Page<>(items, total, pg.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   private long ibOf(long customerId) {

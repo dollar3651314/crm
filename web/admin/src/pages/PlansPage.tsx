@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
+import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, useSpanState } from '../components/ListFilters';
 
 /**
  * 后台「返佣 › 返佣方案」（第 5 批 B5-1；原型 内部后台.html 的 plans / qedit 页，说明书 09 ⑨-1～⑨-10）。
@@ -59,6 +60,9 @@ interface Page<T> {
   next: string | null;
   stats: Record<string, number>;
 }
+
+/** 链列表的 stats：几个计数，带了时间参数时还有起止（服务器日期） */
+type ChainStats = Record<string, number> & { from?: string | null; to?: string };
 
 interface Options {
   groups: string[];
@@ -528,16 +532,30 @@ function PlanChains({ p }: { p: PlanDetail }) {
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   const [rows, setRows] = useState<ChainView[]>([]);
-  const [stats, setStats] = useState<Record<string, number>>({});
+  const [stats, setStats] = useState<ChainStats>({});
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // 第 6 批 B6-9g（AC-35-06 L21）：按额度生效时间；"谁在用这个方案"是目录，默认"全部"（LB-2 例外，同 L11 员工，主会话 12-22 定、报 Amos 作默认），选了时间段才带参数
+  const [span, setSpan] = useSpanState('plans.chains');
+  const tooLong = rangeTooLong(span);
+  const spanOn = !!span.span && span.span !== 'all';
   const load = useCallback(async (after?: string) => {
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的链
+    if (tooLong) {
+      setRows([]); setStats({}); setNext(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      const sp = spanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v && v !== 'all') qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (query) qs.set('q', query);
       const r = await api<Page<ChainView>>(`/api/admin/rebate/plans/${p.id}/chains?${qs.toString()}`);
@@ -545,22 +563,30 @@ function PlanChains({ p }: { p: PlanDetail }) {
       setStats(r.stats);
       setNext(r.next);
     } catch (e) {
+      // 第一页出错不留上一次的链（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setStats({}); setNext(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [p.id, query, t]);
+  }, [p.id, query, t, span, tooLong]);
   useEffect(() => { void load(); }, [load]);
-  if (!loading && !error && !query && rows.length === 0) {
+  if (!loading && !error && !query && !spanOn && !tooLong && rows.length === 0) {
     return <div className="card"><Empty description={t('plans.noChains')} /></div>;
   }
   return (
     <div className="card">
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
+        <SpanFilter value={span} fallback="all" allLabel={t('staff.spanAll')} onChange={setSpan} />
         <Input.Search aria-label={t('plans.searchIb')} placeholder={t('plans.searchIb')} value={q} onChange={(e) => setQ(e.target.value)} onSearch={(v) => setQuery(v.trim())} allowClear />
         <span className="muted">{t('plans.chainStats', { n: stats.chains ?? 0, a: stats.active ?? 0, p: stats.pending ?? 0, o: stats.over ?? 0 })}</span>
       </Space>
+      {stats.to && <RangeHint from={stats.from ?? null} to={stats.to} />}
+      {tooLong && <RangeTooLong />}
+      {!loading && !error && rows.length === 0 && (
+        <ListEmpty filtered title="" desc="" onClear={() => { setSpan({}); setQ(''); setQuery(''); }} />
+      )}
       {rows.map((c) => (
         <div key={c.bottomIbId} className="chain-box" data-testid={`chain-${c.bottomIbId}`}>
           <div className="row between">

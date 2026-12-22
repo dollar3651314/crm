@@ -11,7 +11,15 @@ import params from './config/adminQueryParams.json';
  * - 导出：后台、门户所有页面源码（不含测试、注释）里没有"导出"字样、download / csv / xlsx；文案里没有以"导出 / Export"开头的、键名不含 export。
  */
 const ROOT = resolve(process.cwd(), '../..');
-type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap' };
+type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap'; untimed?: { endpoints: string[]; reason: string }; components?: string[] };
+/** 文件里某个顶层函数组件的源码（到下一个顶层 function 为止）：同一个页面文件里几个列表分开核（B6-9g：L19 和 L20 同一个 IbTreePage.tsx） */
+function component(s: string, name: string): string {
+  const i = s.search(new RegExp(`^(export )?function ${name}\\b`, 'm'));
+  expect(i, `组件 ${name}`).toBeGreaterThanOrEqual(0);
+  const rest = s.slice(i + 1);
+  const j = rest.search(/^(export )?function /m);
+  return j < 0 ? s.slice(i) : s.slice(i, i + 1 + j);
+}
 const lists = catalog.lists as Entry[];
 const src = (f: string) => readFileSync(join(ROOT, f), 'utf8');
 const hasSpan = (s: string) => /kind: 'span'/.test(s) || /<SpanFilter\b/.test(s);
@@ -27,11 +35,13 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-test('AC-35-06 名单是 L1～L23 一个不少，时间字段为空的只有 L20、L22（LB-2），页面文件都存在', () => {
+test('AC-35-06 名单是 L1～L23 一个不少，时间字段为空的只有 L20、L22（LB-2）且都是 none，标 none 却有时间字段的写了延后理由，页面文件都存在', () => {
   expect(lists.map((l) => l.id)).toEqual(Array.from({ length: 23 }, (_, i) => `L${i + 1}`));
   expect(lists.filter((l) => l.time === null).map((l) => l.id)).toEqual(['L20', 'L22']);
   for (const l of lists) {
-    expect(l.time === null, l.id).toBe(l.timeDefault === 'none');
+    // 没有时间字段的一定是 none；none 但说明书有时间字段的（L13：下次提醒时间字段还没做，主会话 12-22 定）要写明延后理由
+    if (l.time === null) expect(l.timeDefault, l.id).toBe('none');
+    else if (l.timeDefault === 'none') expect((l as Entry & { note?: string }).note ?? '', `${l.id} 说明书按"${l.time}"筛却标 none，要写延后理由`).toMatch(/还没有.+字段.*延后/);
     for (const f of l.files) expect(existsSync(join(ROOT, f)), `${l.id} ${f}`).toBe(true);
   }
 });
@@ -54,17 +64,45 @@ test.each(lists.filter((l) => l.timeDefault === 'explicit'))('AC-35-06 LB-2 $id 
   expect(hasSpan(s)).toBe(true);
   expect(s).toMatch(/explicitSpanParams\(/);
   for (const m of s.matchAll(/fallback: '([a-z0-9]+)'/g)) expect(m[1]).toBe('30d');
+  if (l.files.every((f) => f.startsWith('web/portal/'))) {
+    // B6-9g 门户页（L18）：门户不在管理后台的接口参数清单 / M8 里；核用的是门户 pages/listSpan 的 explicitSpanParams，同名测试文件里有"接口 + span=30d"的字面网址
+    for (const f of l.files) {
+      expect(src(f), f).toMatch(/import \{[^}]*\bexplicitSpanParams\b[^}]*\} from '\.\/listSpan'/);
+      expect(src(f.replace(/\.tsx$/, '.test.tsx')), `${f} 的测试首次请求带 span=30d`).toMatch(/\/api\/portal\/[^'"`\s]*\?[^'"`\s]*span=30d/);
+    }
+    return;
+  }
   const keys = Object.keys((params as unknown as { explicitSpan: Record<string, unknown> }).explicitSpan).filter((k) => k === l.id || k.startsWith(`${l.id}-`));
   expect(keys.length, `${l.id} 在 adminQueryParams.json 的 explicitSpan 里`).toBeGreaterThan(0);
 });
 
+test.each(lists.filter((l) => l.untimed))('AC-35-06 $id $name：同一编号里不按时间筛的部分（目录类）写了理由，接口参数清单里没有 span / from / to', (l) => {
+  const u = l.untimed!;
+  expect(u.reason.length, `${l.id} 的理由`).toBeGreaterThan(10);
+  expect(u.endpoints.length).toBeGreaterThan(0);
+  const eps = (params as unknown as { endpoints: Record<string, string[] | undefined> }).endpoints;
+  for (const ep of u.endpoints) {
+    const ps = eps[ep];
+    expect(Array.isArray(ps), `${ep} 在 adminQueryParams.json 里`).toBe(true);
+    for (const k of ['span', 'from', 'to']) expect(ps as string[], `${ep} 不按时间筛`).not.toContain(k);
+  }
+});
+
 test.each(lists.filter((l) => l.timeDefault === 'all'))('AC-35-06 $id $name：默认"全部"（代码写的 LB-2 例外，口径差异已记录）', (l) => {
-  expect(l.files.map(src).join('\n')).toMatch(/fallback: 'all'/);
+  // DataList 的筛选定义写 fallback: 'all'；B6-9f 员工页不是 DataList，直接用 <SpanFilter fallback="all" />
+  const s = l.files.map(src).join('\n');
+  expect(hasSpan(s)).toBe(true);
+  expect(s).toMatch(/fallback: 'all'|<SpanFilter\b[^>]*\bfallback="all"/);
+  expect(s, '默认全部不能再写成别的默认').not.toMatch(/fallback: '(?!all')[a-z0-9]+'|fallback="(?!all")[a-z0-9]+"/);
+  expect((l as Entry & { note?: string }).note ?? '', `${l.id} 写了例外理由`).toMatch(/LB-2 例外.*Amos 12-22 确认/);
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'none'))('AC-35-06 LB-2 $id $name：没有时间字段，不显示时间筛选', (l) => {
-  // L20 和 L19 同一个页面文件、L22 和员工同一个文件：只核这个文件里没有时间筛选
-  for (const f of l.files) expect(hasSpan(src(f)), f).toBe(false);
+  // L20 和 L19 同一个页面文件（B6-9g 起 L19 有时间筛选）：写了 components 的只核这几个组件里没有；L22 和员工不同文件
+  for (const f of l.files) {
+    if (l.components) for (const c of l.components) expect(hasSpan(component(src(f), c)), `${f} ${c}`).toBe(false);
+    else expect(hasSpan(src(f)), f).toBe(false);
+  }
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'gap'))('AC-35-06 缺口（待统一修复）$id $name：说明书按"$time"筛、页面还没有时间筛选；补上后把 catalog 改成 30d', (l) => {

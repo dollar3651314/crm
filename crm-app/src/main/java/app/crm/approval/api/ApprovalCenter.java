@@ -480,7 +480,10 @@ public class ApprovalCenter {
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
         Map.of("status", Approval.APPROVED), null, r.ip(), why, false));
-    events.publishEvent(finished(l.k(), a, Approval.APPROVED, r.staffId(), null));
+    java.math.BigDecimal amount = l.k().handler().approvedAmount(a, l.subject());
+    ApprovalFinished f = finished(l.k(), a, Approval.APPROVED, r.staffId(), null);
+    events.publishEvent(amount == null ? f : new ApprovalFinished(f.approvalId(), f.no(), f.type(), f.typeNameZh(), f.typeNameEn(), f.typeNotifies(), f.result(),
+        f.initiatorType(), f.initiatorId(), f.reviewerId(), f.reason(), amount.abs(), r.name()));
   }
 
   /** 这种类型现在"通过"是不是灰（R-16-10）：会产生生效时刻、而且按 MT5 时钟正在夏令时结束那一小时里 */
