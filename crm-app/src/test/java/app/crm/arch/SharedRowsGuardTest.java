@@ -67,4 +67,20 @@ class SharedRowsGuardTest {
       }
     }
   }
+
+  /** 标了 @RestoresSharedRows 的测试类（完整类名）。只许变短：能用 @AfterEach 删自己那几行的就别标（#130 审查 🟡1） */
+  static final java.util.Set<String> RESTORES = java.util.Set.of(
+      "app.crm.admin.auth.AlertMailFailsTest", "app.crm.admin.auth.HomeTodoTest", "app.crm.mtsync.MtSyncDbTest", "app.crm.mtsync.MtSyncPerfTest",
+      "app.crm.rebate.contract.CommissionEdgesTest", "app.crm.rebate.RebateSymbolGoneDbTest");
+
+  @Test
+  @DisplayName("@RestoresSharedRows 登记名单：扫测试类，标了注解的正好是名单里这 6 个（多一个红、名单里的类不再标也红）")
+  void restoresRegistered() {
+    var found = new java.util.TreeSet<String>();
+    for (var c : new com.tngtech.archunit.core.importer.ClassFileImporter().withImportOption(com.tngtech.archunit.core.importer.ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+        .importPackages("app.crm")) {
+      if (c.isAnnotatedWith(RestoresSharedRows.class)) found.add(c.getName());
+    }
+    assertThat(found).as("标了 @RestoresSharedRows 的类要登记进 RESTORES，名单只许变短").isEqualTo(new java.util.TreeSet<>(RESTORES));
+  }
 }
