@@ -183,8 +183,10 @@ class NotifyGapsTest extends ApprovalTestSupport {
     long c4 = customer("钱七", sales.id(), null);
     long a4 = kycApproval(c4);
     post("/api/admin/approvals/" + a4 + "/claim", cs).andExpect(status().isOk());
+    long auditBefore = count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ?", String.valueOf(a4));
     post("/api/admin/approvals/" + a4 + "/approve", other).andExpect(status().isConflict());
     assertThat(statusOf(a4)).isEqualTo("CLAIMED");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ?", String.valueOf(a4))).as("非领取人通过被拒：审批单的审计不多").isEqualTo(auditBefore);
     assertThat(staffNoticeCount(sales.id())).as("c3 被禁用、c4 没通过：这位销售一条都没有").isZero();
   }
 
