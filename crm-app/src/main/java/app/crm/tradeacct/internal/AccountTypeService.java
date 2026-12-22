@@ -81,7 +81,7 @@ public class AccountTypeService {
       jdbc.update("UPDATE mt_account_type SET name_zh=?, name_en=?, mt_group=?, leverage_tiers=?, visible=?, sort=?, updated_by=?, updated_at=? WHERE code=?",
           zh, en, g, tierText, Boolean.TRUE.equals(visible), sort == null ? 0 : sort, ctx.staffId(), ClockConfig.utc(clock), c);
     }
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "风控", "mt_account_type", c, old.isEmpty() ? "新增账号类型" : "改账号类型",
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "系统", "mt_account_type", c, old.isEmpty() ? "新增账号类型" : "改账号类型",
         old.isEmpty() ? Map.of() : old.get(0), Map.of("nameZh", zh, "group", g, "tiers", tierText, "visible", Boolean.TRUE.equals(visible)),
         Map.of(), ctx.ip(), why, true));
     return Map.of("code", c, "ok", true);

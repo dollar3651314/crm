@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import { Alert, Button, Checkbox, Input, Modal, Select, Skeleton, Spin, Table, type TableProps } from 'antd';
 import type { ColumnType } from 'antd/es/table';
-import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { useMe } from '../auth/me';
@@ -9,7 +8,7 @@ import { useNarrow } from '../hooks';
 import { useListState } from '../listState';
 import { useCursorPages, type Page } from '../pages/listPaging';
 import { Kpis } from './ListBits';
-import { ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, type Span } from './ListFilters';
+import { DEFAULT_SPAN, ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, rangeTooLong, type Span } from './ListFilters';
 
 /**
  * 通用列表组件（第 1 批 D4-2；说明书 35 的 LB-1～LB-13，任务书 D4-a2）。从上到下五层（LB-1）：统计卡、筛选条、批量条（有批量的才有）、
@@ -134,7 +133,7 @@ export interface DataListProps<T, S, F extends ListState> {
   state?: [F, (patch: Partial<F>) => void];
   kpis?: (s: S) => KpiItem[];
   /** 时间范围小字（后端回的服务器日期） */
-  range?: (s: S) => { from: string | null; to: string };
+  range?: (s: S) => { from: string | null; to: string } | null;
   /** "还没有数据"那一种空状态：说明什么时候会有，可带去做的按钮（LB-8） */
   empty: { title: string; desc: string; action?: ReactNode };
   /** 列表按看的人的数据范围过滤（后端 @DataScoped）：上方一行提示 */
@@ -154,13 +153,8 @@ export interface DataListProps<T, S, F extends ListState> {
   fetcher?: (url: string) => Promise<Page<T, S>>;
 }
 
-const MAX_MONTHS = 12;
-
-/** 自定义时间超过 12 个月（同后端 DayRange：开始日早于"结束日往前推 12 个月"就超了） */
-export function rangeTooLong(f: Pick<ListState, 'span' | 'from' | 'to'>): boolean {
-  if (f.span !== 'custom' || !f.from || !f.to) return false;
-  return dayjs(f.from).isBefore(dayjs(f.to).subtract(MAX_MONTHS, 'month'), 'day');
-}
+/** 自定义时间超过 12 个月：判断只写一处，在 ListFilters（B6-9b：不用 DataList 的列表页也要先在前端拦） */
+export { rangeTooLong } from './ListFilters';
 
 /** 按"字"（码点）数 */
 const chars = (s: string) => [...s].length;
@@ -244,6 +238,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       })
       .catch((e: unknown) => {
         if (my !== seq.current) return;
+        // 出错不留上一次的行、统计、范围提示（不然看着像新筛选 / 新时间段的结果；#135 审查 🟡1）；点"重试"再取这一页
+        setData(null);
         setLoading(false);
         setError(errRef.current?.(e) || errorText(t, e));
       });
@@ -289,7 +285,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
   const ks = s && kpis ? kpis(s) : [];
   const filtersId = `${id}-filters`;
   const rows = view?.items ?? [];
-  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action} /> : null;
+  const emptyNode = view && rows.length === 0 ? <ListEmpty filtered={filtered} onClear={clear} title={empty.title} desc={empty.desc} action={empty.action}
+    timed={filters.some((d) => d.kind === 'span' && (d.fallback ?? DEFAULT_SPAN) !== 'all')} /> : null;
 
   const sortCol = (c: DataListColumn<T>): ColumnType<T> => {
     const { sortable, ...rest } = c;
@@ -336,7 +333,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       )}
       <div className="filters" id={filtersId} hidden={narrow && !showFilters}>
         {filters.map((d, i) => {
-          if (d.kind === 'span') return <SpanFilter key={`span-${i}`} value={f} fallback={d.fallback ?? '30d'} allLabel={d.allLabel} onChange={(v) => filter(v as Partial<F>)} />;
+          if (d.kind === 'span') return <SpanFilter key={`span-${i}`} value={f} fallback={d.fallback ?? DEFAULT_SPAN} allLabel={d.allLabel} onChange={(v) => filter(v as Partial<F>)} />;
           if (d.kind === 'select')
             return (
               <Select key={d.key} allowClear showSearch={d.showSearch} optionFilterProp={d.showSearch ? 'label' : undefined} aria-label={d.label} placeholder={d.label}
@@ -375,7 +372,7 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       </div>
       {draftErr && <p className="field-error" role="alert" data-testid="q-err">{draftErr}</p>}
       {tooLong && <p className="field-error" role="alert" data-testid="range-err">{t('dl.rangeTooLong')}</p>}
-      {s && range && <RangeHint {...range(s)} />}
+      {s && range && range(s) && <RangeHint {...range(s)!} />}
       {/* ③ 批量条：勾选后出现（LB-9） */}
       {batch && <BatchBar actions={batch} rows={selectedRows} onDone={reload} />}
       {/* ④ 表格 / 手机卡片；第一次取数用骨架屏 */}

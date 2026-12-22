@@ -11,7 +11,7 @@ import java.util.Optional;
  *
  * <p>共同规矩（契约测试 {@code app.crm.rebate.contract.Settlement*} 逐条测）：
  * <ol>
- *   <li><b>一天分两步</b>（7.2 夜间任务链第 1、2 步，本批按时间触发、不接任务链）：{@link #refill} 整天补拉 D、等 D 日"待算"清零；
+ *   <li><b>一天分两步</b>（7.2 夜间任务链第 1、2 步；第 6 批 B6-1 起由夜间任务链按天调）：{@link #refill} 整天补拉 D、等 D 日"待算"清零；
  *       {@link #closeAndSettle} 关闸（{@code day_gate} 开放 → 结算中）、每个 IB 一张日结单、全部结完关闸"已结"。{@link #settle} = 两步连着做。</li>
  *   <li><b>关闸</b>：算佣写明细的事务对成交日的 {@code day_gate} 行 {@code FOR SHARE}（B5-2）；关闸是一条条件更新，要等手上正在写 D 日明细的算佣事务提交。
  *       关闸之后再算到的 D 日成交进"发现那天"（{@code settle_day} = 写明细那一刻的服务器日），日结时数进那天的迟到成交、给运营 E-45。
@@ -62,8 +62,14 @@ public interface SettlementOps {
     void afterIb(long ibId);
   }
 
-  /** 定时一轮（每分钟）：预建今天、明天的日闸；结所有到点、还没结完的天（每天各自做，一天等着不挡别的天） */
+  /** 定时一轮（每分钟）：预建今天、明天的日闸；结所有到点、还没结完的天（每天各自做，一天等着不挡别的天）。第 6 批 B6-1 起生产不调它（改由夜间任务链按天调 {@link #refill}、{@link #closeAndSettle}），留给测试、手动 */
   List<Run> runDue();
+
+  /** 预建今天、明天的日闸（"开放"），算佣写明细时总有行可锁（7.1 第 4 步；B6-1 起 {@code SettlementJob} 每分钟只做这个） */
+  void prepareGates();
+
+  /** 早于 before、日闸还没关的服务器日（夜间任务链补结更早没结完的天：手动补拉很久以前的成交会建一个很早的开放日闸，不设回看窗口） */
+  List<LocalDate> openDaysBefore(LocalDate before);
 
   /** 结这一天（手动重跑也调它）：{@link #refill} 做完再 {@link #closeAndSettle}；闸已经不是"开放"时直接 {@link #closeAndSettle} */
   Run settle(LocalDate serverDay);

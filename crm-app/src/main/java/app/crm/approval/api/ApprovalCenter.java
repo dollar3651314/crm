@@ -480,7 +480,10 @@ public class ApprovalCenter {
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
         Map.of("status", Approval.APPROVED), null, r.ip(), why, false));
-    events.publishEvent(finished(l.k(), a, Approval.APPROVED, r.staffId(), null));
+    java.math.BigDecimal amount = l.k().handler().approvedAmount(a, l.subject());
+    ApprovalFinished f = finished(l.k(), a, Approval.APPROVED, r.staffId(), null);
+    events.publishEvent(amount == null ? f : new ApprovalFinished(f.approvalId(), f.no(), f.type(), f.typeNameZh(), f.typeNameEn(), f.typeNotifies(), f.result(),
+        f.initiatorType(), f.initiatorId(), f.reviewerId(), f.reason(), amount.abs(), r.name()));
   }
 
   /** 这种类型现在"通过"是不是灰（R-16-10）：会产生生效时刻、而且按 MT5 时钟正在夏令时结束那一小时里 */
@@ -785,10 +788,27 @@ public class ApprovalCenter {
 
   /** 列表（R-16-01）：tab = mine 我的待办（待领取 + 自己领取的）/ all 全部（含已结束的） */
   public Map<String, Object> list(Reviewer r, boolean mine) {
+    return list(r, mine, (app.crm.common.web.DayRange) null);
+  }
+
+  /**
+   * 同上，按提交时间段筛（第 6 批 B6-9 LB-2、AC-35-06 L4；"前端显式发"：range 是 null 就不按时间筛，审批中心页面总是发、默认近 30 天）；
+   * 按时间段查时另回实际起止 {@code from} / {@code to}（服务器日）。
+   * "我的待办"选"全部"是真的不限时间（#125 审查 🟡1：待办不能因为早于 12 个月就永远看不到；和通知中心同一个 {@code ofAllowingAll}），
+   * 这时 {@code from} 是 null、没有被挡掉的单；"全部"标签的"全部"仍是最近 12 个月（LB-2）。
+   */
+  public Map<String, Object> list(Reviewer r, boolean mine, String span, String from, String to) {
+    boolean allMine = mine && app.crm.common.web.DayRange.ALL.equals(span == null ? null : span.strip())
+        && (from == null || from.isBlank()) && (to == null || to.isBlank());
+    return list(r, mine, allMine ? app.crm.common.web.DayRange.ofAllowingAll(span, null, null, clock)
+        : app.crm.common.web.DayRange.ofOptional(span, from, to, clock));
+  }
+
+  private Map<String, Object> list(Reviewer r, boolean mine, app.crm.common.web.DayRange range) {
     Map<String, TypeRow> types = reviewable(r);
     LocalDateTime now = now();
     List<Map<String, Object>> rows = new ArrayList<>();
-    for (Approval a : repo.list(types.keySet(), mine ? r.staffId() : null, LIST_MAX)) {
+    for (Approval a : repo.list(types.keySet(), mine ? r.staffId() : null, LIST_MAX, range)) {
       Kind k = kind(a.type());
       if (k != null) rows.add(row(r, a, k, now));
     }
@@ -802,6 +822,13 @@ public class ApprovalCenter {
     out.put("canCreateTest", !production && kind("TEST") != null && r.has(Reviewer.VIEW_PERM));
     // 这份列表按哪一刻算的剩余时间、橙红（服务器时间）：页面不自动刷新，写"截至 HH:MM"（PR #17 测试审查 🟢4）
     out.put("now", wall(now));
+    if (range != null) {
+      out.put("from", range.from() == null ? null : range.from().toString());
+      out.put("to", range.to().toString());
+      // "我的待办"被时间段挡掉的单数（页面顶部提示"另有 N 条待办早于所选时间段"，可一键看全部）
+      // 不限时间（"我的待办"选"全部"）时没有被挡掉的，不用查
+      if (mine) out.put("olderMine", range.from() == null ? 0L : repo.mineBefore(types.keySet(), r.staffId(), range.startUtc()));
+    }
     return out;
   }
 

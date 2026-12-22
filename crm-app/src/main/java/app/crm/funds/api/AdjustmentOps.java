@@ -26,6 +26,8 @@ public interface AdjustmentOps {
   String SUBTRACT = "SUBTRACT";
   String NORMAL = "NORMAL";
   String CLAWBACK = "CLAWBACK";
+  /** 第 6 批 B6-6 补加（AC-06-53）：MT5 → 钱包划转标失败后 MT5 又出现这笔（"MT5 有、crm 没完成"改判完成后），把没进钱包的钱加回主钱包；只能加、必须关联改判过的差异 */
+  String ADD_BACK = "ADD_BACK";
 
   /** 按客户号发起（后台页面）。 */
   long create(AdminContext ctx, String customerNo, String direction, BigDecimal amount, String source, Long reconDiffId, String reason);

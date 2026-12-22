@@ -127,6 +127,18 @@ class SettlementService implements SettlementOps {
   }
 
   @Override
+  public void prepareGates() {
+    LocalDate today = ServerTime.toWall(effective.mt5Now()).toLocalDate();
+    ensureGate(today);
+    ensureGate(today.plusDays(1));
+  }
+
+  @Override
+  public List<LocalDate> openDaysBefore(LocalDate before) {
+    return jdbc.queryForList("SELECT server_day FROM day_gate WHERE status <> 'CLOSED' AND server_day < ? ORDER BY server_day", LocalDate.class, Date.valueOf(before));
+  }
+
+  @Override
   public Run settle(LocalDate day) {
     Run r = refill(day);
     if (r.outcome() != Outcome.DONE) return r;
@@ -142,10 +154,12 @@ class SettlementService implements SettlementOps {
     if (health.check().calcPaused()) return new Run(Outcome.PAUSED_CLOCK, day, 0, 0);
     ensureRun(day);
     Integer done = jdbc.queryForObject("SELECT COUNT(*) FROM settle_run WHERE server_day = ? AND refill_done_utc IS NOT NULL", Integer.class, Date.valueOf(day));
-    if (done == null || done == 0) {
+    // V47 之前记的补拉没有类型、金额、备注（action 为空），对账用不了：重拉一遍（入库按 deal 号去重，补漏不会多算）
+    Integer legacy = jdbc.queryForObject("SELECT COUNT(*) FROM refill_seen WHERE server_day = ? AND action IS NULL", Integer.class, Date.valueOf(day));
+    if (done == null || done == 0 || (legacy != null && legacy > 0)) {
       // 墙上整天 [D 00:00, D+1 00:00)，两头都含的接口取到 D+1 00:00 前一秒；夏令时结束那天 25 小时，墙上 08 点那一小时两遍都在这个范围里（10.4 第 6 条）
       CommissionCalcService.Refill f = calc.pullDay(ServerTime.dayStartUtc(day), ServerTime.dayEndUtc(day).minusSeconds(1),
-          deal -> jdbc.update("INSERT INTO refill_seen (server_day, deal) VALUES (?, ?) ON DUPLICATE KEY UPDATE deal = deal", Date.valueOf(day), deal));
+          d -> seen(day, d));
       if (f.outcome() != CommissionCalcOps.Outcome.DONE) return new Run(Outcome.BUSY, day, 0, 0);
       jdbc.update("UPDATE settle_run SET refill_deals = ?, refill_pages = ?, refill_last_partial = ?, missing_deals = ?, refill_done_utc = ? WHERE server_day = ?",
           f.deals(), f.pages(), f.lastPartial(), f.inserted(), utc(effective.mt5Now()), Date.valueOf(day));
@@ -159,6 +173,22 @@ class SettlementService implements SettlementOps {
         utc(ServerTime.dayStartUtc(day)), utc(ServerTime.dayEndUtc(day)));
     if (pending != null && pending > 0) return new Run(round.outcome() == CommissionCalcOps.Outcome.BUSY ? Outcome.BUSY : Outcome.WAITING_CALC, day, 0, 0);
     return new Run(Outcome.DONE, day, 0, 0);
+  }
+
+  /**
+   * 整天补拉见到的一笔记进 {@code refill_seen}（B6-2：对账把这张表当"MT5 这一天有什么"，所以登录号、类型、成交量、金额原文、备注都记下）。
+   * 分页挪时间起点时同一笔会出现两次、中途失败重拉也会再见到：按 (server_day, deal) 覆盖成最新的回包。
+   */
+  private void seen(LocalDate day, tools.jackson.databind.JsonNode d) {
+    String comment = d.path("Comment").asString("");
+    if (comment.length() > 64) comment = comment.substring(0, 64);
+    // 数字原样转成十进制文本（不经 double 再格式化：100.001 记 "100.001"，对账按到分四舍五入）
+    tools.jackson.databind.JsonNode p = d.path("Profit");
+    String profit = p.isNumber() ? p.decimalValue().toPlainString() : p.asString("");
+    if (profit.length() > 64) profit = profit.substring(0, 64);
+    jdbc.update("INSERT INTO refill_seen (server_day, deal, login, action, volume_raw, profit_raw, comment) VALUES (?, ?, ?, ?, ?, ?, ?) AS n"
+        + " ON DUPLICATE KEY UPDATE login = n.login, action = n.action, volume_raw = n.volume_raw, profit_raw = n.profit_raw, comment = n.comment",
+        Date.valueOf(day), d.path("Deal").asLong(), d.path("Login").asLong(), d.path("Action").asInt(), d.path("Volume").asLong(), profit, comment);
   }
 
   // ------------------------------------------------------------------ 第 2 步：关闸、逐个 IB 结

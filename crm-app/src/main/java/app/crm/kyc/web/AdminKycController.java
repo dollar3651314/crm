@@ -154,10 +154,35 @@ public class AdminKycController {
   @GetMapping("/customers/{customerId}/archive")
   @RequiresPermission("KH-02")
   public Map<String, Object> archive(@PathVariable long customerId, HttpServletRequest req) {
-    inScope(AdminContext.of(req), customerId);
+    AdminContext ctx = AdminContext.of(req);
+    inScope(ctx, customerId);
     Map<String, Object> out = new java.util.HashMap<>();
-    out.put("kyc", kyc.archive(customerId).orElse(null));
+    out.put("kyc", kyc.archive(customerId).map(a -> archiveView(ctx, a)).orElse(null));
     return out;
+  }
+
+  /** KYC 审核结果那几项（KH-05：看 KYC 资料·审核结果，31 §2）；没有 KH-05 的只看个人资料（KH-02），这几项整项不回 */
+  static final List<String> REVIEW_FIELDS = List.of("status", "decidedAt", "decidedByName", "rejectCount", "verifiedAt", "verifiedByName");
+
+  private static Map<String, Object> archiveView(AdminContext ctx, Kyc.Archive a) {
+    Map<String, Object> m = new java.util.LinkedHashMap<>();
+    m.put("applicationId", a.applicationId());
+    m.put("version", a.version());
+    m.put("status", a.status());
+    m.put("docType", a.docType());
+    m.put("last4", a.last4());
+    m.put("submittedAt", a.submittedAt());
+    m.put("decidedAt", a.decidedAt());
+    m.put("decidedByName", a.decidedByName());
+    m.put("rejectCount", a.rejectCount());
+    m.put("fullName", a.fullName());
+    m.put("address", a.address());
+    m.put("phone", a.phone());
+    m.put("purgedAt", a.purgedAt());
+    m.put("verifiedAt", a.verifiedAt());
+    m.put("verifiedByName", a.verifiedByName());
+    if (!ctx.has("KH-05")) REVIEW_FIELDS.forEach(m::remove);
+    return m;
   }
 
   /** 看完整证件号（AC-36-01，KH-03）：每次记一条高危审计"查看证件"；前端显示 30 秒后收起 */

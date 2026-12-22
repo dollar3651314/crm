@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe, type Me } from '../auth/me';
 import { NoPermission } from './StaffPage';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * IB 申请（第 5 批 B5-6；说明书 07 ⑦-1～⑦-18，原型 截图-后台-升级为IB / 销售发起升级 / IB邀请申请单）：
@@ -184,7 +185,9 @@ function blockedByRows(rows: RowView[] | undefined, v: Values): boolean {
 /** 黄条：所选上级和客户现在的默认上级不同 → 跟着客户的账号一起改；单独挂靠到别处的不动（R-07-08、AC-07-15、AC-07-53） */
 function ParentChangeWarn({ p }: { p: Pick<Preview, 'parentChanged' | 'accounts' | 'uncoveredGroups'> }) {
   const { t } = useTranslation();
-  const alone = (p.accounts ?? []).filter((a) => !a.follows);
+  const me = useMe();
+  // KH-15（看客户的交易账号）：没有就不列登录号（接口本来也不回 accounts）
+  const alone = can(me, 'KH-15') ? (p.accounts ?? []).filter((a) => !a.follows) : [];
   return (
     <>
       {p.parentChanged && (
@@ -531,6 +534,7 @@ interface Page<T> {
   items: T[];
   total: number;
   next: string | null;
+  stats?: { from?: string | null; to?: string };
 }
 
 function StatusTag({ r }: { r: Pick<ListRow, 'status' | 'approvalStatus'> }) {
@@ -551,12 +555,27 @@ export function IbAppsPage() {
   const [source, setSource] = useState<string | undefined>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
+  // 第 6 批 B6-9d LB-2（AC-35-06 L8）：按发起时间，默认近 30 天、前端显式发（后端不带时间参数不筛）；记 sessionStorage（LB-6）
+  const [span, setSpan] = useSpanState('ibapps');
+  const tooLong = rangeTooLong(span);
+  const clearRows = () => { setRows([]); setNext(null); setTotal(0); setRange(null); };
   const load = useCallback(async (after?: string) => {
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      clearRows();
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (status) qs.set('status', status);
       if (source) qs.set('source', source);
       if (after) qs.set('after', after);
@@ -564,12 +583,17 @@ export function IbAppsPage() {
       setRows((old) => (after ? [...old, ...p.items] : p.items));
       setNext(p.next);
       setTotal(p.total);
+      setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
     } catch (e) {
+      // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [t, status, source]);
+    // span 是对象，按里面的值比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t, status, source, span.span, span.from, span.to, tooLong]);
   useEffect(() => {
     if (can(me, 'SP-08') && !no) void load();
   }, [me, load, no]);
@@ -583,6 +607,9 @@ export function IbAppsPage() {
       </>
     );
   }
+  // 清除筛选：状态、来源和时间段一起回默认
+  const clearFilters = () => { setStatus(undefined); setSource(undefined); setSpan({}); };
+  const filtered = !!(status || source) || spanFiltered(span);
   return (
     <>
       <div className="ph">
@@ -590,11 +617,14 @@ export function IbAppsPage() {
         <p className="muted">{t('ibapp.listSub')}</p>
       </div>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear aria-label={t('ibapp.status')} placeholder={t('ibapp.status')} style={{ width: 160 }} value={status} onChange={setStatus}
           options={['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`ibapp.st.${v}`) }))} />
         <Select allowClear aria-label={t('ibapp.source')} placeholder={t('ibapp.source')} style={{ width: 160 }} value={source} onChange={setSource}
           options={['ADMIN', 'INVITE'].map((v) => ({ value: v, label: t(`ibapp.src.${v}`) }))} />
       </Space>
+      {tooLong && <RangeTooLong />}
+      {range && !tooLong && <RangeHint {...range} />}
       {error && <Alert type="error" showIcon message={error} />}
       <Table<ListRow>
         rowKey="no"
@@ -602,7 +632,9 @@ export function IbAppsPage() {
         loading={loading}
         dataSource={rows}
         pagination={false}
-        locale={{ emptyText: t('ibapp.empty') }}
+        // 窄屏表格横向滚动：不然 390 宽英文下表格比屏宽，空状态说明跟着表格宽度居中、跑到屏外（B6-9d e2e 量出来的）
+        scroll={{ x: true }}
+        locale={{ emptyText: <ListEmpty filtered={filtered} title={t('ibapp.empty')} desc="" onClear={clearFilters} timed /> }}
         columns={[
           { title: t('ibapp.no'), key: 'no', render: (_: unknown, r) => (r.approvalId ? <Link to={`/approvals/${r.approvalId}`}>{r.no}</Link> : <Link to={`/ibapps/${r.no}`}>{r.no}</Link>) },
           { title: t('ibapp.customer'), key: 'c', render: (_: unknown, r) => `${r.customerName || ''} ${r.customerNo}` },

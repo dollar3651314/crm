@@ -31,6 +31,20 @@ public interface FundTxService {
   void transitionLocked(FundTx before, FundTxStatus to, Audit.Actor actor, String reason);
 
   /**
+   * 出金单改判已完成（第 6 批 B6-5，R-05-16）：<b>只有这一个入口</b>能把出金单从已退回（REFUNDED）改成已完成（DONE），
+   * {@link #transition} / {@link #transitionLocked} 的允许表里没有这一步（别的入口仍 409）。调用方先锁住这张出金单；
+   * 条件更新 {@code status = REFUNDED → DONE}，改到 0 行 409 STATE_CHANGED；写审计（原因必填）。不动钱包（钱走扣回调账）。
+   */
+  void rejudgeWithdrawalDone(long id, Audit.Actor actor, String reason);
+
+  /**
+   * 划转单改判完成（第 6 批 B6-6，R-06-07、R-06-08、N12 ⑤）：<b>只有这一个入口</b>能把钱包 ↔ MT5 单从失败（FAILED，财务标失败 = 单号作废）
+   * 改成完成（DONE），{@link #transition} / {@link #transitionLocked} 的允许表里没有这一步（别的入口仍 409）。调用方先锁住这张单（"资金单"层）；
+   * 条件更新 {@code status = FAILED → DONE}，改到 0 行 409 STATE_CHANGED；写审计（原因必填）。不动钱包（调用方按情况结算冻结或走调账）。
+   */
+  void rejudgeTransferDone(long id, Audit.Actor actor, String reason);
+
+  /**
    * 入金单标"已冲正"（第 3 批 B3-4 登记；说明书 04 的 4.3 / R-04-13：冲正是加标记、不改状态，钱由财务走扣回调账，这里不动钱包）。
    * 条件更新 {@code reversed = 0 → 1}（不加锁读，和 {@link #transition} 同一做法），同一事务写审计"入金冲正"（对象 {@code fund_tx}）。
    * 返回 true = 这次标上的；false = 已经标过（重复的 {@code deposit.reversed}，调用方只记回调记录，不再记差异、写业绩、发通知）。

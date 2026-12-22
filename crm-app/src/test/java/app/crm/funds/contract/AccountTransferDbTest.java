@@ -90,6 +90,9 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     assertThat(notices(c, "E-16")).hasSize(1);
   }
 
+  @org.springframework.beans.factory.annotation.Autowired
+  app.crm.funds.api.FundsHealth health;
+
   @Test
   @DisplayName("AC-06-54 第二段不明：父单处理中、冻结不动；查到成交后父单 DONE、结算、E-16")
   void ac0654SecondLegUnknownThenFound() {
@@ -101,10 +104,13 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     assertThat(v.parent().status()).isEqualTo(FundTxStatus.PROCESSING);
     assertThat(children(v.parent().id()).get(1).get("status")).isEqualTo("UNKNOWN");
     assertWallet(c, "1100.00", "100.00", "1000.00", "0.00");
+    // B6-7 钱包核对（7.5）：第 2 段状态不明，冻着的 100.00 算在第 2 段子单上，对得上
+    assertThat(health.checkCustomer(c).mismatches()).isEmpty();
     mt5.reveal(b);
     rounds();
     assertThat(view(c, v.parent().id()).parent().status()).isEqualTo(FundTxStatus.DONE);
     assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
+    assertThat(health.checkCustomer(c).mismatches()).isEmpty();
     assertThat(notices(c, "E-16")).hasSize(1);
   }
 
@@ -158,6 +164,35 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     assertRejected(() -> ops.submit(c, b, a, m("100.00"), rid()), 404, "NOT_OWN_ACCOUNT", "只能在自己的账号");
     assertRejected(() -> ops.submit(c, a, a, m("100.00"), rid()), 400, "SAME_ACCOUNT", "同一个账号");
     assertThat(fundTxCount(c)).isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("E-43（B6-10）互转第 2 段按单号找到但金额不一致（100.00 / 90.00）：子单转待人工、冻结不变，提醒邮箱『资金单状态不明』那一类收到一封高级提醒；再跑几轮不重发")
+  void e43SecondLegAmountMismatchAlerts() {
+    String to = "b610-at-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('UNK', ?, UTC_TIMESTAMP(3))", to);
+    try {
+      long c = customer("1000.00");
+      long a = account(c, "500.00", "300.00");
+      long b = account(c, "0.00", "0.00");
+      mt5.next(b, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+      AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+      mt5.tamper(b, "90.00");
+      mt5.reveal(b);
+      rounds();
+      assertThat(children(v.parent().id()).get(1).get("status")).isEqualTo("MANUAL");
+      long childId = ((Number) children(v.parent().id()).get(1).get("id")).longValue();
+      String childNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id = ?", String.class, childId);
+      // 只数这张子单的信（一轮会处理库里所有状态不明的单）
+      List<java.util.Map<String, Object>> mails = jdbc.queryForList("SELECT kind, subject FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", to, "%" + childNo + "%");
+      assertThat(mails).hasSize(1);
+      assertThat(mails.get(0).get("kind")).isEqualTo("FUND_ALERT");
+      assertThat((String) mails.get(0).get("subject")).contains("划转金额不一致 100.00 / 90.00");
+      rounds();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, "%" + childNo + "%")).as("不重发").isEqualTo(1);
+    } finally {
+      jdbc.update("DELETE FROM alert_recipient WHERE email = ?", to);
+    }
   }
 
   @Test
@@ -293,9 +328,10 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     Reviewer f1 = staff("调账 F1");
     Reviewer f2 = staff("调账 F2");
     String ref = "acctb-claw-" + UUID.randomUUID();
-    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status,"
-            + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)",
-        ref, customerId, m(amount), m(amount));
+    // 第 6 批 B6-3 起只有领取人能从差异发起扣回：差异建成 F1 已领取
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
+            + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, ?, ?, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)",
+        ref, customerId, m(amount), m(amount), f1.staffId());
     long diff = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     long id = adjustments.createForCustomer(adjCtx(f1), customerId, AdjustmentOps.SUBTRACT, m(amount),
         AdjustmentOps.CLAWBACK, diff, "互转前扣回");

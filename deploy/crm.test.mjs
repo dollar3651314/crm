@@ -35,6 +35,10 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'ss'), `#!/bin/sh\ncase "$*" in *':80 '*) cat "${bin}/ss80" ;; *':443 '*) cat "${bin}/ss443" ;; esac\n`);
   chmodSync(join(bin, 'ss'), 0o755);
   writeFileSync(join(bin, 'ps'), psNames);
+  // 假的 df（B6-7 磁盘检查）：opts.df 是用量百分比，默认 10%（不报、不调 crm-app，原有用例的调用记录不变）；之后可用 setDf 换
+  writeFileSync(join(bin, 'dfpct'), String(opts.df ?? 10));
+  writeFileSync(join(bin, 'df'), `#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho "/dev/vda1 1000 100 900 $(cat '${bin}/dfpct')% /"\n`);
+  chmodSync(join(bin, 'df'), 0o755);
   if (config !== null) writeFileSync(join(bin, 'config'), config);
   writeFileSync(join(bin, 'exec'), opts.exec ?? 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"ok":true}');
   const fail = opts.fail ? `case "$*" in *'${opts.fail}'*) echo "$*" >> "${bin}/calls"; exit 1 ;; esac\n` : '';
@@ -50,7 +54,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
   if (opts.inspect !== undefined) writeFileSync(join(bin, 'inspect'), opts.inspect);
-  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), setDf: (p) => writeFileSync(join(bin, 'dfpct'), String(p)), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -173,6 +177,45 @@ function homeWithEnv(values) {
   return home;
 }
 const update = (home, d, extra = {}) => run(['update'], { CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), PATH: `${d.bin}:${process.env.PATH}`, ...extra });
+
+test('update：.env 的 CRM_HEARTBEAT_URL 没填 → 提醒（B6-7 外部心跳）；填了不提醒', () => {
+  assert.match(update(homeWithEnv({}), fakeDocker('crm-crm-app-1\n')).stdout, /提醒：.env 的 CRM_HEARTBEAT_URL 没填/);
+  assert.doesNotMatch(update(homeWithEnv({ CRM_HEARTBEAT_URL: 'http://mt5-sim:8095/sim/heartbeat/staging' }), fakeDocker('crm-crm-app-1\n')).stdout, /CRM_HEARTBEAT_URL/);
+});
+
+test('update：磁盘 69% 不报；70% 告警并报给 crm-app（/internal/ops/disk）、记下；降回 69% 再报一次让提醒自动关、删记号，之后不再调（B6-7）', () => {
+  const home = homeWithEnv({});
+  const marker = join(home, '.disk-alert');
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolved(), { df: 69 });
+  let r = update(home, d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.deepEqual(resetCalls(d), [], '69% 没超、没记号：不调');
+  assert.ok(!existsSync(marker));
+  assert.doesNotMatch(r.stdout, /磁盘/);
+  d.setDf(70);
+  r = update(home, d);
+  assert.match(r.stdout, /告警：.* 所在磁盘已用 70%（阈值 70%）/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/disk']);
+  assert.deepEqual(d.execIn().at(-1), { path: home, usedPercent: 70 });
+  assert.ok(existsSync(marker));
+  d.setDf(69);
+  r = update(home, d);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/disk', '/internal/ops/disk'], '降回来报一次');
+  assert.deepEqual(d.execIn().at(-1), { path: home, usedPercent: 69 });
+  assert.ok(!existsSync(marker));
+  update(home, d);
+  assert.equal(resetCalls(d).length, 2, '恢复报过之后不再调');
+});
+
+test('update：磁盘超了但 crm-app 没接住（回 500）→ 告警"没报给 crm-app"，不记号，下一轮再报（B6-7）', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolved(), { df: 85, exec: 'HTTP/1.1 500 \r\nContent-Type: application/json\r\n\r\n{"message":"x"}' });
+  const r = update(home, d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /告警：磁盘用量没报给 crm-app（回 500）/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/disk']);
+  assert.ok(!existsSync(join(home, '.disk-alert')));
+});
 
 test('update：已装好的 .env 没有网关服务令牌（B2-2～B2-8 第 3 轮新加）→ update 在本机补上（原行、64 位十六进制、不打印），再跑不改', () => {
   for (const line of ['', '=']) {
@@ -733,7 +776,7 @@ test('admin-init：执行人核对同 reset-2fa；通过后进容器建首位超
   assert.doesNotMatch(taken.stdout, /链接已被别人用掉/);
 });
 
-test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（loginuid 没设、cgroup、INVOCATION_ID 对得上），进容器跑任务链；人手动执行、带别的参数一律拒绝', () => {
+test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（loginuid 没设、cgroup、INVOCATION_ID 对得上），进容器拉起任务链；人手动执行、带别的参数一律拒绝', () => {
   const timer = (o = {}) => sys({ luid: UNSET, tty: 0, procs: [[100, 1, 'crm']], logs: {}, cgroup: '0::/system.slice/crm-nightly.service\n', nightly: 'abc', ...o });
   let d = fakeDocker();
   const r = crm(['nightly', '--from-timer'], timer(), d, { INVOCATION_ID: 'abc' });
@@ -751,6 +794,83 @@ test('nightly --from-timer：只认系统级 crm-nightly.service 拉起的（log
     d = fakeDocker();
     assert.equal(crm(args, timer(), d, { INVOCATION_ID: 'abc' }).status, 2, args.join(' '));
     assert.equal(d.calls(), '');
+  }
+});
+
+const STATUS_BODY = {
+  serverDay: '2026-12-20', running: false,
+  steps: [
+    { step: 1, name: '整天补拉、算完', status: 'DONE', attempt: 1, startedUtc: '2026-12-20T22:20:00', endedUtc: '2026-12-20T22:21:00', detail: '整天补拉完成、D 日没有待算' },
+    { step: 2, name: '日结', status: 'DONE', attempt: 1, detail: '新出日结单 3 张，迟到成交 0 笔' },
+    { step: 3, name: '对账', status: 'FAILED', attempt: 1, error: 'java.lang.IllegalStateException: 对账方连不上' },
+    { step: 4, name: '业绩日快照', status: null, attempt: 0 },
+    { step: 5, name: '核对', status: null, attempt: 0 },
+  ],
+};
+const okJson = (o) => `HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n${JSON.stringify(o)}`;
+
+test('nightly status（13.9）：root 进容器查那一天每一步的状态，按步打一行（失败原因、次数）；不是 root、日期不对、缺日期 → 退出码 2、不进容器', () => {
+  let d = fakeDocker('', resolved(), { exec: okJson(STATUS_BODY) });
+  const r = crm(['nightly', 'status', '2026-12-20'], sys(), d);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly/status']);
+  assert.deepEqual(d.execIn()[0], { day: '2026-12-20' });
+  assert.match(r.stdout, /服务器日 2026-12-20：这会儿没有在跑/);
+  assert.match(r.stdout, /^ {2}2\. 日结：完成，做过 1 次｜新出日结单 3 张，迟到成交 0 笔$/m);
+  assert.match(r.stdout, /^ {2}3\. 对账：失败，做过 1 次｜失败原因：java\.lang\.IllegalStateException: 对账方连不上$/m);
+  assert.match(r.stdout, /^ {2}4\. 业绩日快照：未开始$/m);
+  for (const [why, args, o] of [['不是 root', ['nightly', 'status', '2026-12-20'], { ruid: 1000 }], ['日期不对', ['nightly', 'status', '20261220'], {}], ['缺日期', ['nightly', 'status'], {}]]) {
+    d = fakeDocker();
+    const x = crm(args, sys(o), d);
+    assert.equal(x.status, 2, why);
+    assert.equal(d.calls(), '', why);
+  }
+});
+
+const RERUN = ['nightly', 'rerun', '2026-12-20', '--from', '3', '--operator', 'Amos'];
+test('nightly rerun（13.9）：执行人核对同 reset-2fa，通过后进容器从第 N 步重跑，带登录身份，打出重跑后的状态；容器回 409 → 显示原因、退出码 1', () => {
+  const after = { ...STATUS_BODY, steps: STATUS_BODY.steps.map((s) => (s.step === 3 ? { ...s, status: 'PENDING', error: null, operator: '服务器命令·Amos' } : s)) };
+  let d = fakeDocker('', resolved(), { exec: okJson(after) });
+  const r = crm(RERUN, sys(), d, { SUDO_USER: 'amos' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly/rerun']);
+  const [body] = d.execIn();
+  assert.deepEqual([body.day, body.from, body.operator], ['2026-12-20', 3, 'Amos']);
+  assert.deepEqual(body.identity, { path: 'ssh-key', loginUser: 'amos', loginUid: '1000', sudoUser: 'amos', tty: 'pts/0', sshKeyFingerprint: FP_AMOS, loginuidLocked: 'yes' });
+  assert.match(r.stdout, /✓ 已从第 3 步重跑 2026-12-20/);
+  assert.match(r.stdout, /3\. 对账：等着跑（重跑）.*｜重跑人：服务器命令·Amos/);
+  d = fakeDocker('', resolved(), { exec: 'HTTP/1.1 409 \r\nContent-Type: application/json\r\n\r\n{"code":"NIGHTLY_RUNNING","message":"2026-12-20 的链正在跑"}' });
+  const busy = crm(RERUN, sys(), d);
+  assert.equal(busy.status, 1);
+  assert.match(busy.stdout, /✗ 没有重跑（409）：2026-12-20 的链正在跑/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/nightly/rerun'], '只发了这一次');
+});
+
+test('nightly rerun 拒绝：没 --operator、--operator 不对、不在名单、定时器、--from 0 / 6 / 没填、日期不对 → 退出码 1，记"拒绝·服务器命令"，不重跑；不是 root、缺日期 → 退出码 2、不进容器', () => {
+  const timer = sys({ luid: UNSET, tty: 0, procs: [[100, 1, 'crm']], logs: {}, cgroup: '0::/system.slice/crm-nightly.service\n', nightly: 'abc' });
+  const cases = [
+    ['没 --operator', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '3'], /--operator 必填/],
+    ['--operator 填别人', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '3', '--operator', 'Bob'], /--operator 和允许名单里 amos 的姓名不一致/],
+    ['bob 不在名单', sys({ luid: '1001', logs: { 70: accepted('bob', FP_BOB) } }), {}, RERUN, /登录名 bob 不在允许名单里/],
+    ['定时器', timer, { INVOCATION_ID: 'abc' }, RERUN, /定时器不能执行 nightly rerun/],
+    ['--from 0', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '0', '--operator', 'Amos'], /--from 只能是 1～5/],
+    ['--from 6', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--from', '6', '--operator', 'Amos'], /--from 只能是 1～5/],
+    ['没 --from', sys(), {}, ['nightly', 'rerun', '2026-12-20', '--operator', 'Amos'], /--from 只能是 1～5/],
+    ['日期不对', sys(), {}, ['nightly', 'rerun', '2026/12/20', '--from', '3', '--operator', 'Amos'], /日期要写成 2026-12-21 这样/],
+  ];
+  for (const [why, fake, env, args, re] of cases) {
+    const d = fakeDocker();
+    const r = crm(args, fake, d, env);
+    assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, re, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    assert.equal(d.execIn()[0].command, 'nightly rerun', why);
+  }
+  for (const [why, args, o] of [['不是 root', RERUN, { ruid: 1000 }], ['缺日期', ['nightly', 'rerun', '--from', '3', '--operator', 'Amos'], {}]]) {
+    const d = fakeDocker();
+    const r = crm(args, sys(o), d);
+    assert.equal(r.status, 2, why);
+    assert.equal(d.calls(), '', why);
   }
 });
 
@@ -1101,4 +1221,15 @@ test('kyc-orphans（第 2 轮 🟡10）：只调 /internal/ops/kyc-orphans 一�
   const text = readFileSync(CRM, 'utf8');
   const fn = text.slice(text.indexOf('cmd_kyc_orphans() {'), text.indexOf('cmd_whoami() {'));
   assert.doesNotMatch(fn, /\brm\b|find .*-delete|unlink/, 'kyc-orphans 的代码里不该有删除');
+});
+
+test('机器检查：set -o pipefail 下管道里不许用读到一半就退出的命令（head、grep -q / -m），否则前面的命令偶发 SIGPIPE 让整条管道失败（#143 复审：磁盘、证书提醒偶发误判"没报给 crm-app"）', () => {
+  const lines = readFileSync(CRM, 'utf8').split('\n');
+  const bad = [];
+  lines.forEach((l, i) => {
+    const code = l.replace(/^\s*#.*$/, '');
+    // 只看管道后面接的命令（"| head"、"| grep -q…"、"| grep -m…"）；从文件、here-string 读的 grep -q 不走管道，不算
+    if (/\|\s*head\b/.test(code) || /\|\s*grep\s+(?:-\w*[qm]|--quiet|--max-count)/.test(code)) bad.push(`${i + 1}: ${l.trim()}`);
+  });
+  assert.deepEqual(bad, [], '改成 sed -n 1p（读完全部输入）或 grep … >/dev/null');
 });

@@ -52,10 +52,10 @@ class TableOwnershipTest {
       Map.entry("staff_email_code", "admin"), Map.entry("staff_invite", "admin"),
       // 第 5 批我方先给第 7 项（V43）：团队、员工团队段
       Map.entry("team", "admin"), Map.entry("staff_team_log", "admin"),
-      Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"),
+      Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"), Map.entry("approval_day_total", "approval"),
       Map.entry("audit_log", "common"), Map.entry("doc_seq", "common"),
       Map.entry("customer", "customer"), Map.entry("customer_notice", "customer"),
-      Map.entry("customer_follow_up", "customer"), Map.entry("customer_handover", "customer"), Map.entry("customer_tag", "customer"),
+      Map.entry("customer_follow_up", "customer"), Map.entry("customer_note", "customer"), Map.entry("customer_handover", "customer"), Map.entry("customer_tag", "customer"),
       Map.entry("customer_tag_link", "customer"),
       // 待 Amos 裁决：ib_account_owner、ib_owner_request 是否挪到 ib 模块（外包写在 customer 的 IbPromoService 里，先按现状登记）
       Map.entry("ib_account_owner", "customer"), Map.entry("ib_owner_request", "customer"),
@@ -71,7 +71,7 @@ class TableOwnershipTest {
       Map.entry("sys_param", "common"),
       Map.entry("wallet", "funds"), Map.entry("wallet_ledger", "funds"),
       // 第 3 批 B3-1 / B3-2 登记：入金地址归 payment（DepositAddressService），资金单归 funds（FundTxService）
-      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"),
+      Map.entry("deposit_address", "payment"), Map.entry("fund_tx", "funds"), Map.entry("withdraw_address_block", "funds"),
       // 第 3 批 B3-3 登记（V24）：回调记录归 payment（技术方案 1.4"payment = 支付接口层"、5.7 / 5.8 每次回调记一行）；
       // 业绩事件归 sales（1.4"sales 管分配段、业绩事件、业绩日快照"、7.7）。别的模块写 perf_event（回调入账、以后返佣引擎）经 sales 的 api，不加例外
       Map.entry("provider_callback", "payment"), Map.entry("perf_event", "sales"), Map.entry("perf_daily", "sales"),
@@ -83,6 +83,8 @@ class TableOwnershipTest {
       Map.entry("restriction", "risk"), Map.entry("payout_suspend", "funds"),
       // 第 5 批派工前（我方先给，Q2 A，V34）：时钟取样归 common（生效时刻函数 EffectiveTime 读、ClockSamples 是唯一写入口；取样的定时任务在 mtsync，经 common 写）
       Map.entry("clock_sample", "common"),
+      // 第 6 批 B6-7（V50）：监控计数归 common（记数的地方分在 payment、统一错误处理，判阈值的在 monitor；唯一写入口 common.monitor.MonitorCounts）
+      Map.entry("monitor_count", "common"),
       // 第 5 批 B5-1 派工前登记（表名照第 5 批任务书（三）B5-1 写死的；归属照任务书（二）第二节：方案、版本、链路额度、方案绑定段归 rebate，
       // 在审登记、IB 上级段归 ib）
       Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
@@ -97,7 +99,11 @@ class TableOwnershipTest {
       // 第 5 批 B5-4（V40；#96 审查 🔴）：提佣核对快照
       Map.entry("cwd_review", "rebate"),
       // 第 5 批 B5-5（V41）：夏令时结束那一小时的整小时查询读数（10.4 第 5 条），算佣拉成交时写、判"确定第二遍"时读
-      Map.entry("dst_hour_query", "rebate"));
+      Map.entry("dst_hour_query", "rebate"),
+      // 第 6 批 B6-1 夜间任务链（V46）；B241 业绩日快照水位归 sales
+      Map.entry("nightly_day", "nightly"), Map.entry("nightly_run", "nightly"), Map.entry("nightly_alert", "nightly"), Map.entry("perf_daily_mark", "sales"),
+      // 第 6 批 B6-2 对账批次（V47）
+      Map.entry("recon_batch", "recon"));
 
   /** 允许的跨模块写（"写的模块 -> 表"）和原因。改这里要同时改项目地图第 4 节"模块边界的例外" */
   static final Map<String, String> EXCEPTIONS = Map.of(

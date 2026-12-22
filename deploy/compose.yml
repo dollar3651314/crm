@@ -43,7 +43,9 @@ services:
       MALLOC_MMAP_THRESHOLD_: "131072"
       MALLOC_TRIM_THRESHOLD_: "131072"
     command:
-      - --innodb-buffer-pool-size=32M
+      # 缓冲池默认 32M（测试服、生产按内存预算定）；CI 的 e2e 从空库起整套时设 CRM_MYSQL_BUFFER_POOL=128M：V13 一次种 100 万个登录号，
+      # 32M 装不下表和二级索引，本机实测 V13 要 312 秒、超过 crm-app 健康检查窗口（#130、#137 e2e 偶发 unhealthy）；128M 时 68 秒
+      - --innodb-buffer-pool-size=${CRM_MYSQL_BUFFER_POOL:-32M}
       - --performance-schema=OFF
       - --max-connections=24
       - --innodb-log-buffer-size=4M
@@ -177,6 +179,8 @@ services:
       CRM_SMTP_SSL: "false"
       # 安全类提醒收件人：只从环境变量读（技术方案 11.1）；测试环境的信都进假邮箱，没填时给一个假地址
       SECURITY_ALERT_EMAILS: ${SECURITY_ALERT_EMAILS:-security-alert@crm.example.test}
+      # 外部心跳网址（B6-7）：夜间任务链做完 GET 一次；测试环境指向 mt5-sim 的假心跳，生产由 Amos 填 Healthchecks.io 的网址（不进仓库）。空 = 不报到
+      CRM_HEARTBEAT_URL: ${CRM_HEARTBEAT_URL:-}
       # 测试管理员令牌的 SHA-256（开发计划 07）：不填 = 关；值由 Amos 生成后填进 .env，只存哈希
       CRM_TEST_ADMIN_TOKEN_SHA256: ${CRM_TEST_ADMIN_TOKEN_SHA256:-}
     volumes:

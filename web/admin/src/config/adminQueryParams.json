@@ -1,36 +1,103 @@
 {
   "_说明": "后台 GET 接口的查询参数清单（机器检查 M7，C165）。后端 AdminParamsUsedTest 核对它和控制器一字不差；前端 src/adminParams.test.ts 核对每个参数在调这个接口的文件里真的发了（或者登记在那边的 ALLOW 里写明理由）。加了参数先改这里。",
+  "explicitSpan": {
+    "_说明": "第 6 批 B6-9（LB-2 / AC-35-06）\"前端显式发\"的列表（机器检查 M8，src/adminParams.test.ts）：接口不带时间参数就不按时间筛（同一个接口还有别的页面在用），所以这些页面必须用 explicitSpanParams（没选、自定义没填日期都发默认 span），不能用 spanParams；接口参数里要有 span / from / to。键是 listCatalog 的列表编号；B6-8 的 listCatalog 合进来后在那边记\"前端显式发\"。",
+    "L1": {
+      "endpoint": "/api/admin/customers",
+      "files": ["pages/CustomerPage.tsx"]
+    },
+    "L2-划转": {
+      "endpoint": "/api/admin/funds/transfers",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L2-出金": {
+      "endpoint": "/api/admin/funds/withdrawals",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L2-调账": {
+      "endpoint": "/api/admin/funds/adjustments",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L2-入金回调待财务": {
+      "endpoint": "/api/admin/funds/deposit-exceptions",
+      "files": ["pages/FundsPage.tsx"]
+    },
+    "L3": {
+      "endpoint": "/api/admin/recon/diffs",
+      "files": ["pages/ReconDiffPage.tsx"]
+    },
+    "L4": {
+      "endpoint": "/api/admin/approvals",
+      "files": ["pages/ApprovalPage.tsx"]
+    },
+    "L5": {
+      "endpoint": "/api/admin/commission/items",
+      "files": ["pages/CommissionPage.tsx"]
+    },
+    "L6": {
+      "endpoint": "/api/admin/commission/settlements",
+      "files": ["pages/SettlementsTab.tsx"],
+      "tests": ["pages/CommissionPage.test.tsx"]
+    },
+    "L7": {
+      "endpoint": "/api/admin/commission/withdrawals",
+      "files": ["pages/CommissionWithdrawalsTab.tsx"],
+      "tests": ["pages/CommissionPage.test.tsx"]
+    },
+    "L8": {
+      "endpoint": "/api/admin/ib/applications",
+      "files": ["pages/IbApplyPage.tsx"]
+    },
+    "L9": {
+      "endpoint": "/api/admin/mt/alerts",
+      "files": ["pages/MtPage.tsx"]
+    },
+    "L10": {
+      "endpoint": "/api/admin/mt/changes",
+      "files": ["pages/MtPage.tsx"]
+    },
+    "L14": {
+      "endpoint": "/api/admin/risk/restrictions",
+      "files": ["pages/RiskPage.tsx"]
+    }
+  },
   "endpoints": {
-    "/api/admin/funds/withdrawals": ["after", "chain", "size", "status"],
-    "/api/admin/funds/adjustments": ["after", "size", "source", "status"],
+    "/api/admin/customers/{id}/notes": ["after", "size"],
+    "/api/admin/funds/withdrawals": ["after", "chain", "from", "size", "span", "status", "to"],
+    "/api/admin/funds/adjustments": ["after", "from", "size", "source", "span", "status", "to"],
+    "/api/admin/recon/batches": ["after", "size"],
+    "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "span", "status", "to", "type"],
     "/api/admin/rebate/plans": ["after", "size"],
-    "/api/admin/ib/applications": ["after", "size", "source", "status"],
+    "/api/admin/ib/applications": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],
-    "/api/admin/ib/list": ["after", "level", "planId", "q", "size", "status"],
+    "/api/admin/ib/list": ["after", "from", "level", "planId", "q", "size", "span", "status", "to"],
     "/api/admin/ib/move-orders": ["after", "size", "status"],
     "/api/admin/ib/move/preview": ["ib", "parent", "withSubtree"],
     "/api/admin/ib/{customerNo}/sub-ibs": ["after", "size"],
     "/api/admin/ib/{customerNo}/customers": ["after", "size"],
-    "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "to"],
-    "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "status", "to"],
+    "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "span", "to"],
+    "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "span", "status", "to"],
     "/api/admin/commission/skipped-deals": ["after", "login", "size"],
-    "/api/admin/commission/withdrawals": ["after", "ibNo", "size", "status"],
-    "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
+    "/api/admin/commission/withdrawals": ["after", "from", "ibNo", "size", "span", "status", "to"],
+    "/api/admin/rebate/plans/{planId}/chains": ["after", "from", "q", "size", "span", "to"],
     "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
-    "/api/admin/funds/deposit-exceptions": ["after", "size", "status"],
-    "/api/admin/approvals": ["tab"],
+    "/api/admin/funds/deposit-exceptions": ["after", "from", "size", "span", "status", "to"],
+    "/api/admin/approvals": ["from", "span", "tab", "to"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
     "/api/admin/audit/options": ["from", "span", "to"],
-    "/api/admin/customers": ["after", "hasFollowUp", "q", "salesId", "size", "status", "tagId", "unassigned", "verified"],
+    "/api/admin/customers": ["after", "from", "hasFollowUp", "q", "salesId", "size", "span", "status", "tagId", "to", "unassigned", "verified"],
     "/api/admin/customers/handover-preview": ["fromStaff"],
     "/api/admin/customers/tags": ["after", "size"],
-    "/api/admin/funds/transfers": ["after", "size"],
+    "/api/admin/funds/transfers": ["after", "from", "size", "span", "to"],
     "/api/admin/ib/accounts": ["after", "ibId", "size"],
     "/api/admin/ib/default-parent": ["after", "size"],
     "/api/admin/mt/account-types": ["after", "size"],
     "/api/admin/mt/accounts": ["after", "group", "keyword", "login", "size"],
-    "/api/admin/mt/alerts": ["after", "level", "q", "size", "status"],
-    "/api/admin/mt/changes": ["after", "login", "severity", "size", "source"],
+    "/api/admin/mt/alerts": ["after", "from", "level", "q", "size", "span", "status", "to"],
+    "/api/admin/mt/changes": ["after", "from", "login", "severity", "size", "source", "span", "to"],
+    "/api/admin/customers/{id}/login-logs": ["after", "size"],
+    "/api/admin/customers/{id}/activity": ["after", "size"],
+    "/api/admin/customers/{id}/transfers": ["after", "from", "size", "span", "to"],
     "/api/admin/mt/groups": ["after", "size"],
     "/api/admin/mt/leverage/orders": ["after", "size", "status"],
     "/api/admin/mt/open/orders": ["after", "size", "status"],
@@ -40,8 +107,8 @@
     "/api/admin/notices": ["after", "from", "q", "read", "size", "sort", "span", "to", "type"],
     "/api/admin/perf/board": ["day"],
     "/api/admin/reports/daily": ["after", "from", "size", "span", "to"],
-    "/api/admin/risk/restrictions": ["after", "size", "status"],
-    "/api/admin/staff": ["dataScope"],
+    "/api/admin/risk/restrictions": ["after", "from", "size", "span", "status", "to"],
+    "/api/admin/staff": ["dataScope", "from", "span", "to"],
     "/api/admin/teams": ["after", "size"]
   }
 }

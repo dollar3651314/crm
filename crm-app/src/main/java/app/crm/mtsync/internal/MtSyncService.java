@@ -9,6 +9,7 @@ import app.crm.mtsync.api.GroupCoverage;
 import app.crm.mtsync.api.MtAlerts;
 import app.crm.mtsync.api.MtDirectory;
 import app.crm.mtsync.api.MtSync;
+import app.crm.recon.api.ReconDiffs;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -57,12 +58,14 @@ public class MtSyncService implements MtSync {
   private final GroupSegments segments;
   private final MtAlerts alerts;
   private final GroupCoverage coverage;
+  private final ReconDiffs reconDiffs;
   private final AtomicBoolean running = new AtomicBoolean(false);
   private final ExecutorService async = Executors.newSingleThreadExecutor(r -> new Thread(r, "mt-sync"));
 
   public MtSyncService(JdbcTemplate jdbc, MtDirectory dir, Audit audit, Clock clock, org.springframework.transaction.PlatformTransactionManager txm,
-      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage) {
+      GroupSegments segments, MtAlerts alerts, GroupCoverage coverage, ReconDiffs reconDiffs) {
     this.segments = segments;
+    this.reconDiffs = reconDiffs;
     this.alerts = alerts;
     this.coverage = coverage;
     this.jdbc = jdbc;
@@ -279,6 +282,11 @@ public class MtSyncService implements MtSync {
           jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('ACCOUNT',?,'login',NULL,?,'RECON','LOW','NEW',?)",
               a.login(), String.valueOf(a.login()), now);
         }
+        // 第 6 批 B6-2（R-08-07、AC-08-06、AC-08-60）：对账差异"crm 没有这个账号"，每轮都记——没处理完之前同一个账号只一条
+        // （open_login 唯一键，跨日也只更新次数）；服务器日取这一轮的；crm 不管的组上面已经筛掉了
+        reconDiffs.record(new ReconDiffs.NewDiff(app.crm.common.time.ServerTime.serverDay(clock.instant()), ReconDiffs.PARTY_MT5, ReconDiffs.UNKNOWN_LOGIN,
+            String.valueOf(a.login()), null, null, null, null, null, "账号同步：MT5 组 " + a.group() + " 里有账号 " + a.login() + "，crm 没有这个账号（不自动建档）",
+            a.login(), null, null));
         return 0;
       }
       jdbc.update("INSERT INTO mt_account (login, account_type_code, group_name, leverage, balance, credit, status, opened_at, synced_at) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -492,13 +500,22 @@ public class MtSyncService implements MtSync {
 
   /** 变更记录筛选后的总条数（列表"共 N 条"） */
   public long countChanges(String source, String severity, Long login) {
+    return countChanges(source, severity, login, null);
+  }
+
+  /** 同上，加发现时间段（B6-9f L10；range 为 null 不筛） */
+  public long countChanges(String source, String severity, Long login, app.crm.common.web.DayRange range) {
     List<Object> args = new ArrayList<>();
-    String where = changeFilter(source, severity, login, args);
+    String where = changeFilter(source, severity, login, range, args);
     return count("SELECT COUNT(*) FROM mt_change c WHERE 1=1" + where, args.toArray());
   }
 
-  private static String changeFilter(String source, String severity, Long login, List<Object> args) {
+  private static String changeFilter(String source, String severity, Long login, app.crm.common.web.DayRange range, List<Object> args) {
     StringBuilder sql = new StringBuilder();
+    if (range != null) {
+      sql.append(range.sql("c.detected_at"));
+      args.addAll(range.args());
+    }
     if (source != null && !source.isBlank()) {
       sql.append(" AND c.source = ?");
       args.add(source.strip().toUpperCase());
@@ -516,10 +533,17 @@ public class MtSyncService implements MtSync {
 
   /** 变更记录的一页（按（发现时间, id）倒序，游标是 Paging 的"毫秒_编号"；以前按 id 接着取、回的游标第 2 页 400） */
   public List<Map<String, Object>> changes(String source, String severity, Long login, Paging page, int limit) {
+    return changes(source, severity, login, null, page, limit);
+  }
+
+  /**
+   * 同上，加发现时间段（第 6 批 B6-9f LB-2 / AC-35-06 L10；range 为 null 不筛）。EXPLAIN（测试库实测，近 30 天）：走 idx_mt_change_detected (detected_at, id)，range + Backward index scan，不 filesort。
+   */
+  public List<Map<String, Object>> changes(String source, String severity, Long login, app.crm.common.web.DayRange range, Paging page, int limit) {
     List<Object> args = new ArrayList<>();
     StringBuilder sql = new StringBuilder("SELECT c.id, c.kind, c.login, c.field, c.before_value, c.after_value, c.source, c.order_ref, c.severity, c.status,"
         + " c.detected_at, c.alert_id, s.name AS by_name FROM mt_change c LEFT JOIN staff s ON s.id = c.handled_by WHERE 1=1");
-    sql.append(changeFilter(source, severity, login, args));
+    sql.append(changeFilter(source, severity, login, range, args));
     sql.append(page.keyset(CHANGE_CURSOR, false, args));
     sql.append(" ORDER BY c.detected_at DESC, c.id DESC LIMIT ?");
     args.add(limit);

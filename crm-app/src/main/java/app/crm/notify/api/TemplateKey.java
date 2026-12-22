@@ -51,6 +51,14 @@ public enum TemplateKey {
       List.of("amount", "reason"), List.of()),
   // 第 5 批 B5-6：IB 申请通过（说明书 32 的 E-22：客户邮件 + 站内信"你已成为 IB"；V42 种子）
   CUST_IB_APPROVED("CUST_IB_APPROVED", Audience.CUSTOMER, "客户：你已成为 IB", "Customer: you are now an IB", List.of("promoCode"), List.of()),
+  // 第 6 批 B6-6：标失败的钱包 → MT5 单日对账后解冻（说明书 32 的 E-44：只发客户站内信"x 已退回可用"，不发邮件；收件人 CUSTOMER_NOTICE）。
+  // 主题 = 站内信标题、正文 = 站内信正文，由 {@link Templates#renderNotice} 渲染；后台可改；站内信不加邮件的固定结尾。V49 种子
+  CUST_TRANSFER_RETURNED("CUST_TRANSFER_RETURNED", Audience.CUSTOMER, "客户站内信：划转金额已退回可用", "Customer notice: transfer amount returned",
+      List.of("amount", "login"), List.of()),
+  // 第 6 批 B6-11b：出金地址被停用（说明书 32 的 E-51：站内信 + 邮件；不带停用原因；V54 种子）。邮件和别的客户邮件一样加固定结尾"这不是你本人的操作？请马上联系客服。"，
+  // 所以邮件正文不再写说明书原文的最后一句"如果不是你要求的，请联系客服。"（意思相同，免得一封信说两遍）；站内信照说明书原文
+  CUST_WITHDRAW_ADDRESS_DISABLED("CUST_WITHDRAW_ADDRESS_DISABLED", Audience.CUSTOMER, "客户：出金地址已停用", "Customer: withdrawal address disabled",
+      List.of("chain", "addressMasked"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -61,7 +69,24 @@ public enum TemplateKey {
   CLOCK_ALERT("CLOCK_ALERT", Audience.SECURITY, "提醒：MT5 时钟异常", "Alert: MT5 clock problem", List.of("level", "what", "detail"), List.of()),
   // 第 5 批 B5-5（R-08-05、6.4 第 7 步、R-11-19）：未配返佣、新增用户组、客户被移进没配返佣的组、数据不完整等返佣提醒，发给"设置 › 提醒邮箱"里
   // "未配返佣的成交"那一类（{@link TemplateMailer#alertList}）；高级立即发，中级同一类 1 小时一封。只读（同 CLOCK_ALERT），V41 种子
-  REBATE_ALERT("REBATE_ALERT", Audience.SECURITY, "提醒：返佣", "Alert: rebate", List.of("level", "what", "detail"), List.of());
+  REBATE_ALERT("REBATE_ALERT", Audience.SECURITY, "提醒：返佣", "Alert: rebate", List.of("level", "what", "detail"), List.of()),
+  // 第 6 批 B6-1（说明书 32 的 E-40"日结、对账任务失败 → 提醒邮箱：高级，立即发"；技术方案 7.2、13.9）：夜间任务链某一步失败、01:00 还没做完，
+  // 发给"设置 › 提醒邮箱"里"MT5 异常"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V46 种子
+  NIGHTLY_ALERT("NIGHTLY_ALERT", Audience.SECURITY, "提醒：夜间任务链", "Alert: nightly chain", List.of("what", "detail", "day", "step"), List.of()),
+  // 第 6 批 B6-2（R-13-04"有差异 → 邮件发到提醒邮箱里『对账差异』这一类"；说明书 32 的 E-17）：对账批次有差异时一封，重跑不重复发。
+  // 发给"设置 › 提醒邮箱"里"对账差异"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V47 种子
+  RECON_DIFF("RECON_DIFF", Audience.SECURITY, "提醒：对账差异", "Alert: reconciliation differences", List.of("day", "party", "match", "diff", "detail"), List.of()),
+  // 第 6 批 B6-7（技术方案 13.7、4.9 运行监控）：网关断开、成交同步落后、出金付款积压、验签失败、磁盘、邮件连续失败、限流、外部心跳、
+  // MT5 后台改余额、钱包核对 / 重算对比不一致。收件人按 13.7"发给谁"列：提醒邮箱某几类 + / 或 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alertList}，
+  // 调用方合并去重后传进来）。只读（同 CLOCK_ALERT），V50 种子
+  MONITOR_ALERT("MONITOR_ALERT", Audience.SECURITY, "提醒：运行监控", "Alert: system monitoring", List.of("level", "what", "detail"), List.of()),
+  // 第 6 批 B6-10（说明书 32 的 E-43、06 的 R-06-06 / AC-06-60：划转按单号在 MT5 找到但金额不一致 → 转待人工 + 高级提醒）：发给"设置 › 提醒邮箱"里
+  // "资金单状态不明"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V53 种子
+  FUND_ALERT("FUND_ALERT", Audience.SECURITY, "提醒：资金单待人工", "Alert: funding order needs a manual check", List.of("level", "what", "detail"), List.of()),
+  // 第 6 批 B6-10（技术方案 98 的 N13；说明书 32 的 E-46 大额审批通过、E-47 审批人当天累计跨 20,000 档、E-48 风控解除限制 / 解冻佣金）：
+  // 安全类提醒，只发 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alert}）；只提醒、不拦。只读，V53 种子
+  N13_ALERT("N13_ALERT", Audience.SECURITY, "安全提醒：大额审批与风控解除", "Security alert: large approvals and risk releases", List.of("what", "detail"),
+      List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
@@ -95,6 +120,7 @@ public enum TemplateKey {
    *   <li>{@code ALERT_NEW}：刚加进"设置 › 提醒邮箱"的那个地址（测试邮件"已加入 crm 提醒"，{@link TemplateMailer#sendTracked}）；</li>
    *   <li>{@code ALERT_LIST}：提醒邮箱里某一类现在的收件人（时钟告警发"MT5 异常"那一类，{@link TemplateMailer#alertList}）；</li>
    *   <li>{@code SECURITY_AND_ALERT}：安全提醒邮箱 + 这一类改之前的收件人（"提醒收件人被改"，{@link TemplateMailer#alertAlso}）；</li>
+   *   <li>{@code CUSTOMER_NOTICE}：客户本人的站内信，不发邮件（B6-6 的 E-44，{@link Templates#renderNotice}）；</li>
    *   <li>其余就是 audience 本身（STAFF / CUSTOMER / SECURITY）。</li>
    * </ul>
    */
@@ -102,7 +128,8 @@ public enum TemplateKey {
     return switch (this) {
       case ALERT_TEST -> "ALERT_NEW";
       case ALERT_CHANGED -> "SECURITY_AND_ALERT";
-      case CLOCK_ALERT, REBATE_ALERT -> "ALERT_LIST";
+      case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF, FUND_ALERT -> "ALERT_LIST";
+      case CUST_TRANSFER_RETURNED -> "CUSTOMER_NOTICE";
       default -> audience.name();
     };
   }
@@ -115,7 +142,8 @@ public enum TemplateKey {
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
-          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED,
+          CUST_WITHDRAW_ADDRESS_DISABLED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);
@@ -158,6 +186,10 @@ public enum TemplateKey {
       Map.entry("server", List.of("Broker-Live", "Broker-Live")),
       Map.entry("amount", List.of("300.00", "300.00")),
       Map.entry("day", List.of("2026-12-08", "2026-12-08")),
+      Map.entry("step", List.of("3", "3")),
+      Map.entry("party", List.of("MT5", "MT5")),
+      Map.entry("match", List.of("120", "120")),
+      Map.entry("diff", List.of("2", "2")),
       Map.entry("chain", List.of("TRC20", "TRC20")),
       Map.entry("addressMasked", List.of("Tvd9ER…eSZv", "Tvd9ER…eSZv")));
 

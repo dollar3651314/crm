@@ -128,6 +128,11 @@ public class MtGatewayClient {
     return ok;
   }
 
+  /** 网关地址和服务令牌都配了（没配时 {@link #connected} 一定是 false，运行监控不把"没配"当成断开，B6-7） */
+  public boolean configured() {
+    return !baseUrl.isEmpty() && !token.isEmpty();
+  }
+
   /** 测试用：忘掉缓存的网关状态，下一次 {@link #connected} 重新问 */
   public void forgetStatus() {
     statusAt = Long.MIN_VALUE;
@@ -246,8 +251,10 @@ public class MtGatewayClient {
       if (res.statusCode() == 502) throw new BizException(502, "GATEWAY_DEAL_QUERY", "查成交失败，下一轮再查");
       if (res.statusCode() != 200) throw new BizException(502, "GATEWAY_BAD_STATUS", "查成交 HTTP " + res.statusCode());
       JsonNode found = json.readTree(res.body()).path("found");
+      // B6-6（#120 审查 🟡3）：没有 found 列表不能当"没找到"（日对账会据此解冻），算查询失败
+      if (!found.isArray()) throw new BizException(502, "GATEWAY_DEAL_QUERY", "查成交回包没有 found 列表，下一轮再查");
       List<Map<String, Object>> out = new ArrayList<>();
-      if (found.isArray()) for (JsonNode d : found) out.add(json.convertValue(d, Map.class));
+      for (JsonNode d : found) out.add(json.convertValue(d, Map.class));
       return out;
     } catch (java.io.IOException | InterruptedException e) {
       if (e instanceof InterruptedException) Thread.currentThread().interrupt();

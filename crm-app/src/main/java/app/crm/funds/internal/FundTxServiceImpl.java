@@ -46,6 +46,8 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.DEPOSIT, Map.of(),
       // 第 5 批 B5-3：佣金入账（日结）建单即完成，和入金一样不能迁移；只在日结的事务里经 createInTx 建（建单 + WalletOps.credit 同一事务）
       FundTxType.COMMISSION_IN, Map.of(),
+      // 第 6 批 B6-3：MT5 后台改余额（认领对账差异时记一张，R-13-05）：只记录、不动钱包，建单即完成、不能迁移；只在认领的事务里经 createInTx 建
+      FundTxType.MT5_BALANCE, Map.of(),
       // 第 5 批 B5-4：提佣。待审核 → 通过（佣金钱包 settleFrozen + 主钱包 credit 同一事务）/ 驳回 / IB 撤回；挂起在 B5-8
       FundTxType.COMMISSION_WITHDRAW, Map.of(
           FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
@@ -146,18 +148,18 @@ public class FundTxServiceImpl implements FundTxService {
     LocalDateTime now = ClockConfig.utc(clock);
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
-      case COMMISSION_IN -> FundTxStatus.DONE;
+      case COMMISSION_IN, MT5_BALANCE -> FundTxStatus.DONE;
       case WITHDRAW, WALLET_TO_MT5, MT5_TO_WALLET, TRANSFER_CHILD, ADJUSTMENT, COMMISSION_WITHDRAW -> FundTxStatus.PENDING;
       default -> FundTxStatus.PROCESSING;
     };
     jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, login, to_login, leg, amount, wallet_kind, request_id,"
             + " submitter_kind, submitter_id, provider, provider_event_id, mt5_deal, paid_raw, paid_amount, provider_fee,"
-            + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at)"
-            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            + " parent_tx_id, source, payout_no, payout_attempt, to_chain, to_address, server_day, reason, created_at, updated_at, makeup)"
+            + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         no, c.type().name(), status.name(), c.customerId(), c.login(), c.toLogin(), c.leg(), c.amount(), c.walletKind(), c.requestId(),
         c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), c.paidAmount(),
         c.providerFee(), c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(),
-        ServerTime.serverDay(clock.instant()), c.reason(), now, now);
+        ServerTime.serverDay(clock.instant()), c.reason(), now, now, c.makeup() ? 1 : 0);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     auditCreate(id, c.actor(), c.reason(), status, no, c.type(), c.amount());
     return byId(id);
@@ -185,6 +187,33 @@ public class FundTxServiceImpl implements FundTxService {
         to.name(), reason, ClockConfig.utc(clock), before.id(), before.status().name());
     if (n == 0) throw new BizException(409, STATE_CHANGED, "资金单状态已变化，请刷新");
     auditTransition(before.id(), actor, reason, before.status(), to, before.txNo(), before.type(), before.amount());
+  }
+
+  @Override
+  public void rejudgeWithdrawalDone(long id, Audit.Actor actor, String reason) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalTransactionStateException("出金改判必须在调用方事务里调用（先锁出金单）");
+    }
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填写改判原因");
+    // 原因只进审计，不覆盖单子上的退回原因
+    int n = jdbc.update("UPDATE fund_tx SET status=?, updated_at=? WHERE id=? AND type=? AND status=?",
+        FundTxStatus.DONE.name(), ClockConfig.utc(clock), id, FundTxType.WITHDRAW.name(), FundTxStatus.REFUNDED.name());
+    if (n == 0) throw new BizException(409, STATE_CHANGED, "出金单不是已退回钱包，不能改判");
+    FundTx after = byId(id);
+    auditTransition(id, actor, reason, FundTxStatus.REFUNDED, FundTxStatus.DONE, after.txNo(), after.type(), after.amount());
+  }
+
+  @Override
+  public void rejudgeTransferDone(long id, Audit.Actor actor, String reason) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalTransactionStateException("划转改判必须在调用方事务里调用（先锁资金单）");
+    }
+    if (reason == null || reason.isBlank()) throw new BizException(400, "REASON_REQUIRED", "请填写改判原因");
+    int n = jdbc.update("UPDATE fund_tx SET status=?, updated_at=? WHERE id=? AND type IN (?, ?) AND status=?",
+        FundTxStatus.DONE.name(), ClockConfig.utc(clock), id, FundTxType.WALLET_TO_MT5.name(), FundTxType.MT5_TO_WALLET.name(), FundTxStatus.FAILED.name());
+    if (n == 0) throw new BizException(409, STATE_CHANGED, "划转单不是已失败，不能改判");
+    FundTx after = byId(id);
+    auditTransition(id, actor, reason, FundTxStatus.FAILED, FundTxStatus.DONE, after.txNo(), after.type(), after.amount());
   }
 
   @Override
@@ -300,6 +329,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   private static void validate(NewFundTx c, boolean inTx) {
     if (!c.type().implemented() && !(inTx && (c.type() == FundTxType.WITHDRAW || c.type() == FundTxType.ADJUSTMENT || c.type() == FundTxType.COMMISSION_IN
+        || c.type() == FundTxType.MT5_BALANCE
         || c.type() == FundTxType.COMMISSION_WITHDRAW))) {
       throw new BizException(400, TYPE_NOT_SUPPORTED, "本批未实现这种资金单：" + c.type());
     }

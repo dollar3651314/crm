@@ -106,6 +106,12 @@ class DataScopeEndpointsTest {
         .containsExactlyInAnyOrder("/api/admin/audit", "/api/admin/notices", "/api/admin/staff", "/api/admin/teams", "/api/admin/roles", "/api/admin/approvals", "/api/admin/home/todos",
             // B2-2～B2-8（外包第 2 版）：客户、IB 推广与归属、MT5 账号类型 / 同步 / 开户 / 改杠杆的后台列表，共 14 个（第 2 轮：去掉推广码列表、加账号类型）
             "/api/admin/customers", "/api/admin/customers/tags",
+            // 第 6 批 B6-11a：客户档案的登录记录（KH-08）、操作记录（KH-09），先核这位客户在数据范围内
+            "/api/admin/customers/{id}/activity", "/api/admin/customers/{id}/login-logs",
+            // 第 6 批 B6-11b：客户档案的备注（KH-10），先核这位客户在数据范围内（出金钱包地址回 Map，扫描不算列表；范围由 CustomerActionsTest 核）
+            "/api/admin/customers/{id}/notes",
+            // 第 6 批 B6-11c：客户档案的划转 / 互转（KH-17），先核这位客户在数据范围内
+            "/api/admin/customers/{id}/transfers",
             "/api/admin/ib/accounts", "/api/admin/ib/default-parent",
             "/api/admin/mt/account-types", "/api/admin/mt/accounts", "/api/admin/mt/alerts", "/api/admin/mt/changes", "/api/admin/mt/groups",
             "/api/admin/mt/symbols", "/api/admin/mt/sync-runs", "/api/admin/mt/leverage/orders", "/api/admin/mt/open/orders",
@@ -143,7 +149,11 @@ class DataScopeEndpointsTest {
             // 第 5 批 B5-7（我方做，路径照第 5 批任务书（六）B5-7"接口写死"）：IB 列表、下级 IB、名下客户、换上级单（IB-01，@NoDataScope）
             "/api/admin/ib/list", "/api/admin/ib/move-orders", "/api/admin/ib/{customerNo}/sub-ibs", "/api/admin/ib/{customerNo}/customers",
             // 第 5 批 B5-9（我方做）：业绩看板（XS-01，@DataScoped；用 Map 包着的列表，登在 WRAPPED）
-            "/api/admin/perf/board");
+            "/api/admin/perf/board",
+            // 第 6 批 B6-3：对账差异列表（ZJ-09，@DataScoped；按差异的客户的销售看范围，不是看全部的不看没对上客户的）
+            "/api/admin/recon/diffs",
+            // 第 6 批 B6-3（#115 审查 🔴1）：对账批次列表（ZJ-09，@DataScoped；一致 / 差异条数只给看全部的，未处理条数按差异的客户算范围）
+            "/api/admin/recon/batches");
   }
 
   @Test

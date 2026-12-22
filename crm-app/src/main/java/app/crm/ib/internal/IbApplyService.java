@@ -166,6 +166,9 @@ public class IbApplyService {
   }
 
   /** 客户的交易账号和当前归属：跟着客户（归属 = 默认上级）的、单独挂靠到别处的（R-07-08、AC-07-53） */
+  /** KH-15（看客户的交易账号，31 §2）：预填、申请详情里的交易账号（登录号、用户组）只给有它的人；没覆盖的用户组提示照给（审批要用） */
+  static final String ACCOUNTS_PERM = "KH-15";
+
   List<Map<String, Object>> accounts(long customerId, Long defaultNode) {
     List<Map<String, Object>> out = new ArrayList<>();
     jdbc.query("SELECT a.login, a.group_name, (SELECT o.ib_id FROM account_attr_log o WHERE o.login = a.login AND o.effective_to_mt5_utc IS NULL"
@@ -294,7 +297,7 @@ public class IbApplyService {
       out.put("plan", null);
       out.put("members", List.of());
       out.put("rows", List.of());
-      out.put("accounts", accounts(customerId, defaultNode));
+      if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", accounts(customerId, defaultNode));
       out.put("parentChanged", !java.util.Objects.equals(parent, defaultNode));
       out.put("uncoveredGroups", List.of());
       return out;
@@ -304,11 +307,12 @@ public class IbApplyService {
     out.put("members", membersView(chain));
     out.put("rows", rowsView(d.rows(), Map.of()));
     List<Map<String, Object>> acc = accounts(customerId, defaultNode);
-    out.put("accounts", acc);
+    if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", acc);
     out.put("parentChanged", !java.util.Objects.equals(parent, defaultNode));
     Map<String, BigDecimal> caps = new LinkedHashMap<>();
     for (NewIbQuota.Row r : d.rows()) caps.put(r.cell().key(), r.cap());
-    out.put("uncoveredGroups", uncovered(acc, caps));
+    // 没覆盖的用户组名也归 KH-15（组名能看出账号挂在哪个组；#122 🟡2 主会话定的默认：审批人都有 KH-15，待 Amos 确认）
+    if (ctx.has(ACCOUNTS_PERM)) out.put("uncoveredGroups", uncovered(acc, caps));
     return out;
   }
 
@@ -457,8 +461,9 @@ public class IbApplyService {
     List<Map<String, Object>> rows = rowsView(a.draft().rows(), caps);
     out.put("rows", rows);
     List<Map<String, Object>> acc = accounts(a.customerId(), defaultNode);
-    out.put("accounts", acc);
-    out.put("uncoveredGroups", uncovered(acc, caps));
+    if (ctx.has(ACCOUNTS_PERM)) out.put("accounts", acc);
+    // 没覆盖的用户组名也归 KH-15（组名能看出账号挂在哪个组；#122 🟡2 主会话定的默认：审批人都有 KH-15，待 Amos 确认）
+    if (ctx.has(ACCOUNTS_PERM)) out.put("uncoveredGroups", uncovered(acc, caps));
     out.put("ib", a.ibId() == null ? null : ibView(a.ibId()));
     out.put("effectiveServer", a.effectiveServer() == null ? null : a.effectiveServer().toString().replace('T', ' '));
     // "通过"灰不灰：页面提示用，真正以审批事务里的判断为准（IbApplyHandler）
@@ -532,9 +537,23 @@ public class IbApplyService {
   static final Paging.CursorCols CURSOR = new Paging.CursorCols("ib_application", "x", "created_at", "id");
 
   public Paging.Page<Map<String, Object>> list(String status, String source, Integer size, String after) {
+    return list(status, source, null, null, null, size, after);
+  }
+
+  /**
+   * IB 申请列表，按发起时间段筛（第 6 批 B6-9d，LB-2 / AC-35-06 L8；"前端显式发"：span / from / to 都不给就不筛，页面总发、默认近 30 天；给了 stats 回起止）。
+   * EXPLAIN 实测（测试库 76 张，2026-12-22）：按状态筛走 {@code idx_ib_application_status (status, created_at)}（range，倒序读）；不按状态时本表没有
+   * created_at 打头的索引，扫 idx_ib_application_customer + filesort（量小：每个客户最多一张在审；要不要加索引记待统一修复）。
+   */
+  public Paging.Page<Map<String, Object>> list(String status, String source, String span, String from, String to, Integer size, String after) {
     Paging pg = Paging.of(size, after);
     StringBuilder where = new StringBuilder(" WHERE 1 = 1");
     List<Object> args = new ArrayList<>();
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    if (range != null) {
+      where.append(range.sql("x.created_at"));
+      args.addAll(range.args());
+    }
     if (status != null && !status.isBlank()) {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!Set.of(IbApplyRepo.PENDING, IbApplyRepo.APPROVED, IbApplyRepo.REJECTED, IbApplyRepo.WITHDRAWN).contains(s)) {
@@ -590,6 +609,6 @@ public class IbApplyService {
       m.remove("id");
       items.add(m);
     }
-    return new Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 }

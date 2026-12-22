@@ -171,12 +171,32 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     assertThat(approvalStatus(cwd)).as("回待领取，要重新领取").isEqualTo("PENDING");
     assertThat(jdbc.queryForList("SELECT body_zh FROM customer_notice WHERE customer_id = ? AND event = 'E-20' ORDER BY id", String.class, w.cCust))
         .last().asString().contains("佣金已解冻").contains(frozenSum.toPlainString());
+    // E-48 给安全提醒邮箱：入账金额固定两位小数（说明书 32 的 TZ-4；B6-10 审查 🟡5）
+    String no = app.crm.customer.api.CustomerNo.display(customerNo(w.cCust));
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? ORDER BY id DESC LIMIT 1", String.class,
+        "%解冻佣金：客户 " + no + "%")).contains("冻结期间的佣金 " + frozenSum.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " USD 已入账");
     // 重新领取后能通过
     tx(() -> center.claim(f1, approvalOf(cwd)));
   }
 
   long customerOf(long ib) {
     return jdbc.queryForObject("SELECT customer_id FROM ib_node WHERE id = ?", Long.class, ib);
+  }
+
+  @Test
+  @DisplayName("E-48（B6-10，N13）解冻佣金：解除那一刻给每个安全提醒收件人发一封（客户号、操作人、原因）；加冻结、没权限被拒的解除都不发")
+  void 解冻佣金发安全提醒() {
+    String no = app.crm.customer.api.CustomerNo.display(customerNo(w.cCust));
+    String like = "%解冻佣金：客户 " + no + "%";
+    long id = freeze(w.cCust);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ?", Integer.class, like)).as("加冻结不发").isZero();
+    assertThat(code(() -> risk.release(ctx(r1, "FK-01"), id, "COMMISSION_FREEZE", "x", true))).isEqualTo("FORBIDDEN");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ?", Integer.class, like)).as("被拒不发").isZero();
+    risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题 E48", true);
+    assertThat(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? ORDER BY to_addr", String.class, like))
+        .containsExactly("alert1@example.test", "alert2@example.test");
+    String body = jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, like);
+    assertThat(body).contains("核查无问题 E48").contains("员工号 " + r1).contains("Commission unfrozen");
   }
 
   @Test
@@ -272,19 +292,40 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
     approveAdjustment(z2, a);
     assertThat(wallet(w.cCust)).containsExactly(new BigDecimal("5.00"), new BigDecimal("5.00"), new BigDecimal("0.00"));
 
-    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, found_at_utc, last_seen_at_utc, seen_count)"
-        + " VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, 3.00, 3.00, 'OPEN', NOW(3), NOW(3), 1)", "b58-" + UUID.randomUUID(), w.cCust);
+    // 第 6 批 B6-3 起只有领取人能从差异发起扣回：差异建成 Z1 已领取。
+    // 差异类型用 TopUP 金额不符：B6-5（#119 审查，B304 第 3 次）起 TopUP 冲正的差异只能等额扣主钱包，不能再拿来演示佣金钱包扣回
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
+        + " found_at_utc, last_seen_at_utc, seen_count)"
+        + " VALUES (CURDATE(), 'TOPUP', 'TOPUP_AMOUNT_MISMATCH', ?, ?, 3.00, 3.00, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)", "b58-" + UUID.randomUUID(), w.cCust,
+        z1.staffId());
     long diff = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     long b = adjustments.create(c1, no, "COMMISSION", "SUBTRACT", new BigDecimal("3.00"), "CLAWBACK", diff, "多发佣金扣回");
     approveAdjustment(z2, b);
     assertThat(wallet(w.cCust)).as("扣到可提 0，剩下记欠款，冻结不动").containsExactly(new BigDecimal("5.00"), new BigDecimal("5.00"), new BigDecimal("3.00"));
+    assertThat(health.checkCustomer(w.cCust).mismatches()).as("B6-7：在审提佣冻着 5.00、欠款 3.00 时钱包核对也对得上").isEmpty();
 
     tx(() -> center.claim(f1, approvalOf(cwd)));
     tx(() -> center.reject(f1, approvalOf(cwd), "核对中"));
     assertThat(wallet(w.cCust)).as("解冻回来的先还欠款（S-Q39）").containsExactly(new BigDecimal("2.00"), new BigDecimal("0.00"), new BigDecimal("0.00"));
     assertThat(mainBalance()).isEqualByComparingTo(mainBefore);
     assertThat(jdbc.queryForList("SELECT wallet_kind FROM fund_tx WHERE id IN (?, ?)", String.class, a, b)).containsOnly("COMMISSION");
+
+    // B6-7 钱包核对（技术方案 7.5 用例"用 AC-11-62 的数据跑 → 0 条；直接改库把余额加 1 → 1 条"）：调账、扣回记欠款、驳回解冻先还欠款走完，三项都对得上
+    assertThat(health.checkCustomer(w.cCust).mismatches()).as("真实流程走完，余额 = 流水合计、欠款 = 最后一条流水、冻结 = 在途单子").isEmpty();
+    jdbc.update("UPDATE wallet SET balance = balance + 1 WHERE customer_id = ? AND kind = 'COMMISSION'", w.cCust);
+    try {
+      var bad = health.checkCustomer(w.cCust);
+      assertThat(bad.mismatchCount()).isEqualTo(1);
+      assertThat(bad.mismatches().get(0)).extracting("kind", "item").containsExactly("COMMISSION", "BALANCE");
+      assertThat(bad.mismatches().get(0).wallet()).isEqualByComparingTo("3.00");
+      assertThat(bad.mismatches().get(0).expected()).isEqualByComparingTo("2.00");
+    } finally {
+      jdbc.update("UPDATE wallet SET balance = balance - 1 WHERE customer_id = ? AND kind = 'COMMISSION'", w.cCust);
+    }
   }
+
+  @Autowired
+  app.crm.funds.api.FundsHealth health;
 
   Reviewer reviewer(String name, String perm) {
     long id = staff(name);

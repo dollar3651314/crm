@@ -36,12 +36,22 @@ public class DepositExceptionService {
   }
 
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
+    return list(ctx, size, after, status, null, null, null);
+  }
+
+  /** B6-9 LB-2：按到账时间 {@code pc.received_at_utc} 筛（span / from / to 都空不筛） */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String span, String from, String to) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder("pc.handle_result='DIFFERENT_AMOUNT' AND ").append(scope.sql());
     List<Object> args = new ArrayList<>(scope.args());
     if (status != null && !status.isBlank()) {
       where.append(" AND pc.finance_status=?"); args.add(status.strip().toUpperCase());
+    }
+    if (range != null) {
+      where.append(range.sql("pc.received_at_utc"));
+      args.addAll(range.args());
     }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback pc JOIN customer c ON c.id=pc.customer_id"
         + " WHERE " + where, Long.class, args.toArray());
@@ -79,7 +89,7 @@ public class DepositExceptionService {
       next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_at"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   @Transactional

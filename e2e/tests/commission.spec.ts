@@ -130,8 +130,9 @@ test('AC-38-01 B5-2 主流程（真 mt5-sim）：开仓、平仓各一笔 → �
   await expect(stats).toContainText('成交笔数：1');
   await expect(stats).toContainText('佣金合计 USD：10.00');
 
-  // 开仓那笔查不到
+  // 开仓那笔查不到（B6-9c L5 起空状态按 LB 规范分两种：筛过没结果写"没有符合筛选条件的结果"+"清除筛选"，没筛过才写"没有佣金明细"；按成交号查属于筛过）
   await page.getByLabel('MT5 成交号').fill(String(opened));
   await page.getByRole('button', { name: '查询' }).click();
-  await expect(page.getByText('没有佣金明细', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('empty-filtered')).toBeVisible();
+  await expect(page.getByText('没有符合筛选条件的结果', { exact: true })).toBeVisible();
 });

@@ -157,7 +157,10 @@ class FundListPermTest extends ApprovalTestSupport {
     MockHttpServletResponse r = raw("/api/admin/funds/withdrawals/" + target, viewer);
     assertThat(r.getStatus()).as("范围外的出金单按不存在 404").isEqualTo(404);
     assertThat(r.getContentAsString()).doesNotContain(targetNo);
-    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", viewer.id())).as("只读，不写审计").isEqualTo(audits);
+    // staging 上范围外但存在的单和不存在一样 404，另记一条"越权访问"（AC-31-02，和客户、划转同一口径；main 热修版没有这条，回合时按 staging 改）
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ?", viewer.id())).as("只多一条越权访问，别的审计不写").isEqualTo(audits + 1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问' AND object_type = 'fund_tx' AND object_id = ?",
+        viewer.id(), String.valueOf(target))).as("越权访问记在目标单上").isEqualTo(1);
 
     long mine = rawWithdrawal(rawCustomer(viewer.id()));
     MockHttpServletResponse ok = raw("/api/admin/funds/withdrawals/" + mine, viewer);

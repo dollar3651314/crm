@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from '../Providers';
@@ -520,4 +520,98 @@ test('PR #27 第 3 轮复审 🟢C：cellWrapRules 抓得到各种写法的"格�
     '.dl-card{overflow-wrap:anywhere;word-break:break-word}',
   ];
   for (const g of ok) expect(cellWrapRules(g), g).toEqual([]);
+});
+
+// 第 6 批 B6-9f（AC-35-06 L11）：员工按创建时间筛，默认"全部"（LB-2 例外，Amos 12-22 确认）——默认不发时间参数
+describe('B6-9f L11 员工时间段', () => {
+  const ALL = '/api/admin/staff';
+  const D30 = '/api/admin/staff?span=30d';
+  const T1 = { ...F9, id: 21, name: 'T1', email: 't1@example.test' };
+  const lists = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u === ALL || u.startsWith(`${ALL}?`));
+  const pick = async (user: ReturnType<typeof setupUser>, title: string) => {
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle(title, {}, LONG));
+  };
+  beforeEach(() => sessionStorage.clear());
+
+  // #135 复审 🟡1：时间段记在 sessionStorage（LB-6），离开再回来还是上次选的（变异"键每次随机"要红）
+  it('选"近 30 天"→ 离开员工页 → 再打开：首个请求就带 span=30d、下拉还是"近 30 天"', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [ALL]: () => json([F9, T1]), [D30]: () => json([T1]), '/api/admin/roles': () => json([]) }, SA);
+    const first = renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    await pick(user, '近 30 天');
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(D30), LONG);
+    first.unmount();
+    f.mockClear();
+    renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    expect(lists(f)[0]).toBe(D30);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  });
+
+  it('默认"全部（不限时间）"、首次请求不带时间参数；选"近 30 天"发 span=30d；近 30 天没人 → 清除筛选回到不带参数的请求、下拉回"全部"', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [ALL]: () => json([F9, T1]), [D30]: () => json([]), '/api/admin/roles': () => json([]) }, SA);
+    renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    expect(lists(f)[0]).toBe(ALL);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部（不限时间）');
+    await pick(user, '近 30 天');
+    expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+    expect(lists(f)).toContain(D30);
+    f.mockClear();
+    await user.click(screen.getByTestId('clear-filters'));
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    expect(lists(f)).toEqual([ALL]);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部（不限时间）');
+  });
+
+  it('选"自定义"没填日期按默认全部发；自定义超 12 个月前端拦（不发请求、写提示、不留旧行）；出错不留旧行', async () => {
+    const user = setupUser();
+    let fail = false;
+    const f = loggedIn({ [ALL]: () => (fail ? apiError(500, 'BOOM') : json([F9, T1])), '/api/admin/roles': () => json([]) }, SA);
+    renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    await pick(user, '自定义');
+    const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+    // 选了"自定义"还没填日期：按默认"全部"发（不带时间参数），不是近 30 天
+    expect(lists(f).slice(-1)[0]).toBe(ALL);
+    const before = lists(f).length;
+    await user.click(start);
+    await user.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await user.click(end);
+    await user.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+    expect(lists(f).length).toBe(before);
+    expect(screen.queryByRole('link', { name: 'T1' })).toBeNull();
+    fail = true;
+    await pick(user, '全部（不限时间）');
+    await vi.waitFor(() => expect(document.querySelector('.ant-alert-error')).not.toBeNull(), LONG);
+    expect(screen.queryByRole('link', { name: 'T1' })).toBeNull();
+    // 选"全部"也不带时间参数（不发 span=all）
+    expect(lists(f).slice(-1)[0]).toBe(ALL);
+  });
+
+  it('先有人、换成近 30 天接口出错：不留上一次的行（不然看着像近 30 天的结果），写出错', async () => {
+    const user = setupUser();
+    loggedIn({ [ALL]: () => json([F9, T1]), [D30]: () => apiError(500, 'BOOM'), '/api/admin/roles': () => json([]) }, SA);
+    renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    await pick(user, '近 30 天');
+    await vi.waitFor(() => expect(document.querySelector('.ant-alert-error')).not.toBeNull(), LONG);
+    expect(screen.queryByRole('link', { name: 'T1' })).toBeNull();
+  });
+
+  it('手机宽度（卡片）：近 30 天没人 → "没有符合筛选条件的结果"和"清除筛选"（时间段也算筛选）', async () => {
+    narrowScreen();
+    const user = setupUser();
+    loggedIn({ [ALL]: () => json([F9, T1]), [D30]: () => json([]), '/api/admin/roles': () => json([]) }, SA);
+    renderAt('/staff');
+    expect(await screen.findAllByTestId('staff-card', {}, LONG)).toHaveLength(2);
+    await pick(user, '近 30 天');
+    expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');
+    expect(screen.getByTestId('clear-filters')).toBeInTheDocument();
+  });
 });

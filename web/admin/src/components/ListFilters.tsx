@@ -2,10 +2,13 @@ import type { ReactNode } from 'react';
 import { Alert, Button, DatePicker, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
+import { useListState } from '../listState';
 
 /** 快捷时间（说明书 35 的 LB-2；PR #18 产品审查 🟡3）：按服务器日算，后端参数 span；custom 时发 from / to */
 export type Span = 'all' | 'today' | '7d' | '30d' | 'custom';
 export const SPANS: Span[] = ['all', 'today', '7d', '30d', 'custom'];
+/** 列表没选时间时的默认（LB-2 近 30 天）：筛选下拉显示的、"前端显式发"发出去的都用它，只写这一处（#123 审查） */
+export const DEFAULT_SPAN: Span = '30d';
 
 export interface SpanValue {
   span?: Span;
@@ -20,6 +23,16 @@ export interface SpanValue {
 export function spanParams(v: SpanValue): { span?: string; from?: string; to?: string } {
   if (v.span === 'custom') return { from: v.from, to: v.to };
   return { span: v.span };
+}
+
+/**
+ * 第 6 批 B6-9（LB-2 / AC-35-06）"前端显式发"约定：后端接口没给时间参数就不按时间筛（同一个接口还有别的页面在用，不能悄悄变成近 30 天），
+ * 所以列表页没选时也把默认的 span 发出去（默认 30d）。审计日志、日报那种"后端默认 30 天"的仍用 {@link spanParams}。
+ */
+export function explicitSpanParams(v: SpanValue, fallback: Span = DEFAULT_SPAN): { span?: string; from?: string; to?: string } {
+  // 没选，或选了"自定义"却两端都没填（RangePicker 清空）：发默认 span，不能发出不带时间的请求——后端会不筛、返回全部历史（#123 审查 🔴1）
+  const empty = !v.span || (v.span === 'custom' && !v.from && !v.to);
+  return spanParams(empty ? { span: fallback } : v);
 }
 
 /**
@@ -44,6 +57,34 @@ export function SpanFilter({ value, fallback, allLabel, onChange }: { value: Spa
   );
 }
 
+const MAX_MONTHS = 12;
+
+/** 自定义时间超过 12 个月（同后端 DayRange：开始日早于"结束日往前推 12 个月"就超了）；DataList 和不用 DataList 的列表页共用这一处 */
+export function rangeTooLong(f: SpanValue): boolean {
+  if (f.span !== 'custom' || !f.from || !f.to) return false;
+  return dayjs(f.from).isBefore(dayjs(f.to).subtract(MAX_MONTHS, 'month'), 'day');
+}
+
+/**
+ * 不用 DataList 的列表页记住时间段（第 6 批 B6-9b，LB-6 / AC-35-05：和 DataList 一样存 sessionStorage，退出登录清掉）。
+ * key 每个列表一个（例如 "funds.transfers"）；记的是下拉选的值，没选过就是空（= 默认 {@link DEFAULT_SPAN}）。
+ */
+export function useSpanState(key: string): [SpanValue, (v: SpanValue) => void] {
+  const [v, set] = useListState<SpanValue>(`span.${key}`, {});
+  return [v, (n) => set({ span: n.span, from: n.from, to: n.to })];
+}
+
+/** 时间段算不算"改过的筛选"（空状态分"从来没有"和"筛选后没有"用）：选了默认以外的才算 */
+export function spanFiltered(v: SpanValue): boolean {
+  return !!v.span && v.span !== DEFAULT_SPAN;
+}
+
+/** 自定义超过 12 个月时的提示（这时不发请求），文字和 DataList 的同一条 */
+export function RangeTooLong() {
+  const { t } = useTranslation();
+  return <p className="field-error" role="alert" data-testid="range-err">{t('dl.rangeTooLong')}</p>;
+}
+
 /** 时间范围提示：后端回的服务器日期；不限时间时 from 是 null */
 export function RangeHint({ from, to }: { from: string | null; to: string }) {
   const { t } = useTranslation();
@@ -53,7 +94,7 @@ export function RangeHint({ from, to }: { from: string | null; to: string }) {
 /**
  * 空状态（LB-8；🟡4）：没有筛选 → "从来没有数据"那一种（页面自己的说明，可带"去做"的按钮 action，第 1 批 D4-2）；有筛选 → "没有符合筛选的结果" + "清除筛选"按钮。
  */
-export function ListEmpty({ filtered, title, desc, onClear, action }: { filtered: boolean; title: string; desc: string; onClear: () => void; action?: ReactNode }) {
+export function ListEmpty({ filtered, title, desc, onClear, action, timed }: { filtered: boolean; title: string; desc: string; onClear: () => void; action?: ReactNode; timed?: boolean }) {
   const { t } = useTranslation();
   if (filtered) {
     return (
@@ -68,6 +109,7 @@ export function ListEmpty({ filtered, title, desc, onClear, action }: { filtered
     <div className="empty" data-testid="empty-never">
       <b>{title}</b>
       <div className="subtle">{desc}</div>
+      {timed && <div className="subtle" data-testid="empty-span">{t('list.emptySpan')}</div>}
       {action && <div style={{ marginTop: 8 }}>{action}</div>}
     </div>
   );

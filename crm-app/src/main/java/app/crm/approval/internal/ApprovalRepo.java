@@ -241,6 +241,14 @@ public class ApprovalRepo {
    * 截止时间近 → 远（R-16-04，已结束的排在最后、按结束时间新 → 旧）。最多 limit 条
    */
   public List<Approval> list(Collection<String> types, Long mineOf, int limit) {
+    return list(types, mineOf, limit, null);
+  }
+
+  /**
+   * 同上，多一个提交时间段（第 6 批 B6-9 LB-2、AC-35-06 L4：{@code a.created_at}，UTC；null = 不按时间筛）。
+   * 索引以 EXPLAIN 实测为准（测试库，2026-12-22）：时间段选得出少数单时走 V52 的 {@code idx_approval_created}；排序是表达式，总要 filesort（最多 500 张）。
+   */
+  public List<Approval> list(Collection<String> types, Long mineOf, int limit, app.crm.common.web.DayRange range) {
     if (types.isEmpty()) return List.of();
     String marks = String.join(",", Collections.nCopies(types.size(), "?"));
     List<Object> args = new java.util.ArrayList<>(types);
@@ -249,10 +257,29 @@ public class ApprovalRepo {
       where += " AND (a.status = 'PENDING' OR (a.status = 'CLAIMED' AND a.claimed_by = ?))";
       args.add(mineOf);
     }
+    if (range != null) {
+      where += range.sql("a.created_at");
+      args.addAll(range.args());
+    }
     args.add(limit);
     return jdbc.query("SELECT " + COLS + " FROM approval a WHERE " + where
         + " ORDER BY (a.status IN ('APPROVED', 'REJECTED', 'WITHDRAWN')), CASE WHEN a.status IN ('APPROVED', 'REJECTED', 'WITHDRAWN') THEN NULL ELSE a.deadline_at_utc END,"
         + " a.finished_at DESC, a.id DESC LIMIT ?", ApprovalRepo::row, args.toArray());
+  }
+
+  /**
+   * "我的待办"里早于所选时间段的单数（第 6 批 B6-9b L4，主会话 2026-12-22 定：两个标签都按提交时间筛，"我的待办"被时间段挡掉的另提示条数、可一键看全部）：
+   * 条件同 {@link #list} 的"我的待办"（待领取，或我领取着的），提交时间早于 {@code beforeUtc}。
+   */
+  public long mineBefore(Collection<String> types, long staffId, LocalDateTime beforeUtc) {
+    if (types.isEmpty()) return 0;
+    String marks = String.join(",", Collections.nCopies(types.size(), "?"));
+    List<Object> args = new java.util.ArrayList<>(types);
+    args.add(staffId);
+    args.add(beforeUtc);
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM approval a WHERE a.type IN (" + marks + ")"
+        + " AND (a.status = 'PENDING' OR (a.status = 'CLAIMED' AND a.claimed_by = ?)) AND a.created_at < ?", Long.class, args.toArray());
+    return n == null ? 0 : n;
   }
 
   /** 角标：这些类型里待领取、不是 staffId 发起的单数 */

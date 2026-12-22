@@ -65,7 +65,7 @@ test('示例页 正常：数据范围提示、统计卡、10 行、长串、批�
 test('示例页 还没有数据：说明 + 去做的按钮；筛选后没结果：清除筛选', async () => {
   loggedIn({}, { ...ME, dataScope: 'OWN' });
   const r = renderAt('/_examples/list?state=empty');
-  expect(await screen.findByTestId('empty-never', {}, LONG)).toHaveTextContent('还没有客户客户在门户注册后会出现在这里。去看注册链接');
+  expect(await screen.findByTestId('empty-never', {}, LONG)).toHaveTextContent('还没有客户客户在门户注册后会出现在这里。只显示所选时间段里的记录（见上方日期），更早的可在“日期范围”里选更长的时间去看注册链接');
   r.unmount();
   renderAt('/_examples/list?state=filtered');
   expect(await screen.findByTestId('empty-filtered', {}, LONG)).toHaveTextContent('没有符合筛选条件的结果');

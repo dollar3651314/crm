@@ -5,6 +5,13 @@ import { Providers } from '../Providers';
 import { App } from '../App';
 import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { money } from './CommissionPage';
+import { clearListState } from '../listState';
+
+// 整个文件统一 25 秒超时（#132 审查 🟡1：负载高时 5 秒默认值会误红；原来逐条写的 25_000 收到这里）
+vi.setConfig({ testTimeout: 25_000 });
+
+// B6-9c：时间段记在 sessionStorage（LB-6），每条用例从默认近 30 天开始
+beforeEach(() => clearListState());
 
 const ME = { staffId: 7, name: '运营 O1', superAdmin: false, testAdmin: false, perms: ['FY-05'] };
 
@@ -35,8 +42,8 @@ describe('B5-2 佣金明细', () => {
     const user = setupUser();
     const items = [row(3, 3, '6.00'), row(2, 2, '3.00'), row(1, 1, '1.00', { reason: 'UNCONFIGURED' })];
     loggedIn({
-      '/api/admin/commission/items?size=20': () => json({ items, total: 3, size: 20, next: null, stats: { items: 3, deals: 1, amount: '1234.50' } }),
-      '/api/admin/commission/items?size=20&login=880001': () => json({ items: items.slice(0, 1), total: 1, size: 20, next: null,
+      '/api/admin/commission/items?size=20&span=30d': () => json({ items, total: 3, size: 20, next: null, stats: { items: 3, deals: 1, amount: '1234.50' } }),
+      '/api/admin/commission/items?size=20&span=30d&login=880001': () => json({ items: items.slice(0, 1), total: 1, size: 20, next: null,
         stats: { items: 1, deals: 1, amount: '6.00' } }),
     }, ME);
     renderAt('/commission');
@@ -55,7 +62,7 @@ describe('B5-2 佣金明细', () => {
     loggedIn({}, { ...ME, perms: ['FY-01'] });
     renderAt('/commission');
     expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
-  }, 25_000);
+  });
 });
 
 describe('B5-3 日结单', () => {
@@ -68,8 +75,8 @@ describe('B5-3 日结单', () => {
     const user = setupUser();
     const items = [st(3, 3, '12.00', { lateDeals: 1 }), st(2, 2, '6.00', { status: 'FROZEN', fundTxNo: null }), st(1, 1, '2.00')];
     loggedIn({
-      '/api/admin/commission/settlements?size=20': () => json({ items, total: 3, size: 20, next: null, stats: { settlements: 3, amount: '20.00', frozen: 1 } }),
-      '/api/admin/commission/settlements?size=20&status=FROZEN': () => json({ items: items.slice(1, 2), total: 1, size: 20, next: null,
+      '/api/admin/commission/settlements?size=20&span=30d': () => json({ items, total: 3, size: 20, next: null, stats: { settlements: 3, amount: '20.00', frozen: 1 } }),
+      '/api/admin/commission/settlements?size=20&span=30d&status=FROZEN': () => json({ items: items.slice(1, 2), total: 1, size: 20, next: null,
         stats: { settlements: 1, amount: '6.00', frozen: 1 } }),
     }, ME);
     renderAt('/commission?tab=settlements');
@@ -85,19 +92,19 @@ describe('B5-3 日结单', () => {
     await user.click(await screen.findByTitle('已冻结'));
     await user.click(screen.getByRole('button', { name: '查询' }));
     await waitFor(() => expect(within(screen.getByTestId('settle-stats')).getByText('6.00')).toBeInTheDocument(), LONG);
-  }, 25_000);
+  });
 
   it('从佣金明细切到日结单', async () => {
     const user = setupUser();
     loggedIn({
-      '/api/admin/commission/items?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: { items: 0, deals: 0, amount: '0.00' } }),
-      '/api/admin/commission/settlements?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: { settlements: 0, amount: '0.00', frozen: 0 } }),
+      '/api/admin/commission/items?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: { items: 0, deals: 0, amount: '0.00' } }),
+      '/api/admin/commission/settlements?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: { settlements: 0, amount: '0.00', frozen: 0 } }),
     }, ME);
     renderAt('/commission');
     expect(await screen.findByText('没有佣金明细', {}, LONG)).toBeInTheDocument();
     await user.click(screen.getByText('日结单'));
     expect(await screen.findByText('没有日结单', {}, LONG)).toBeInTheDocument();
-  }, 25_000);
+  });
 });
 
 describe('B5-5 跳过·数据不完整', () => {
@@ -141,7 +148,7 @@ describe('B5-5 跳过·数据不完整', () => {
     expect(await screen.findByText('成交 7001 已重新计算', {}, LONG)).toBeInTheDocument();
     expect(bodyOf(f, RECALC)).toEqual([{ reason: '补了 IB 关系', confirm: true }]);
     await waitFor(() => expect(screen.queryByTestId('recalc-7001')).not.toBeInTheDocument(), LONG);
-  }, 25_000);
+  });
 
   it('B191：后端说没算成（还不完整 / 已不是跳过）就报错，不报成功', async () => {
     const user = setupUser();
@@ -157,21 +164,203 @@ describe('B5-5 跳过·数据不完整', () => {
     await user.click(within(dialog).getByRole('button', { name: /重新计算/ }));
     expect(await within(dialog).findByText('数据还是不完整，这笔仍标「跳过·数据不完整」；请先补好数据', {}, LONG)).toBeInTheDocument();
     expect(screen.queryByText('成交 7001 已重新计算')).not.toBeInTheDocument();
-  }, 25_000);
+  });
 
   it('只有 FY-05 没有 FY-07：能看，不能重新计算', async () => {
     loggedIn({ [LIST]: () => json({ items: [sk(7001)], total: 1, size: 20, next: null }) }, ME);
     renderAt('/commission?tab=skipped');
     expect(await screen.findByText('没有重新计算权限', {}, LONG)).toBeInTheDocument();
     expect(screen.queryByTestId('recalc-7001')).not.toBeInTheDocument();
-  }, 25_000);
+  });
 
   it('T-12：明细里夏令时结束那一小时的成交带上服务器时间和 GMT', async () => {
     loggedIn({
-      '/api/admin/commission/items?size=20': () => json({ items: [row(3, 1, '6.00', { dstServerTime: '2027-11-07T08:30:00', dstGmt: 2 })], total: 1, size: 20,
+      '/api/admin/commission/items?size=20&span=30d': () => json({ items: [row(3, 1, '6.00', { dstServerTime: '2027-11-07T08:30:00', dstGmt: 2 })], total: 1, size: 20,
         next: null, stats: { items: 1, deals: 1, amount: '6.00' } }),
     }, ME);
     renderAt('/commission');
     expect(await screen.findByText('服务器 2027-11-07 08:30:00（GMT+2）', {}, LONG)).toBeInTheDocument();
-  }, 25_000);
+  });
+});
+
+// 第 6 批 B6-9c LB-2（AC-35-06 L5）：按成交时间，默认近 30 天、前端显式发（后端不带时间参数不筛）
+describe('B6-9c L5 佣金明细时间段', () => {
+  const I30 = '/api/admin/commission/items?size=20&span=30d';
+  const I7 = '/api/admin/commission/items?size=20&span=7d';
+  const pg = (items: object[], extra: object = {}) => json({ items, total: items.length, size: 20, next: null, stats: { items: items.length, deals: 1, amount: '6.00', ...extra } });
+  const R30 = { from: '2026-11-10', to: '2026-12-09' };
+  const R7 = { from: '2026-12-03', to: '2026-12-09' };
+  const lists = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/commission/items?'));
+
+  it('首次请求就带 span=30d、下拉显示"近 30 天"、写后端回的起止；选"近 7 天"发 span=7d；原来的"从 / 到"输入框没了', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [I30]: () => pg([row(3, 1, '6.00')], R30), [I7]: () => pg([], R7) }, ME);
+    renderAt('/commission');
+    expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+    expect(lists(f)[0]).toBe(I30);
+    const box = screen.getByRole('combobox', { name: '日期范围' });
+    expect(box.closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-11-10 至 2026-12-09');
+    expect(screen.queryByPlaceholderText('YYYY-MM-DD')).toBeNull();
+    await user.click(box);
+    await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+    await waitFor(() => expect(lists(f)).toContain(I7), LONG);
+    await waitFor(() => expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-03 至 2026-12-09'), LONG);
+  });
+
+  it('空状态：默认时间段下没有 → 说明只显示所选时间段；近 7 天 + 账号没有 →"没有符合筛选的结果"，清除筛选（时间段、账号一起）回到 span=30d', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [I30]: () => pg([], R30), [I7]: () => pg([], R7), '/api/admin/commission/items?size=20&span=7d&login=1': () => pg([], R7) }, ME);
+    renderAt('/commission');
+    expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+    expect(screen.getByTestId('empty-never')).toHaveTextContent('没有佣金明细');
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+    await user.type(screen.getAllByLabelText('交易账号')[0], '1');
+    await user.click(screen.getByRole('button', { name: '查询' }));
+    await waitFor(() => expect(lists(f)).toContain('/api/admin/commission/items?size=20&span=7d&login=1'), LONG);
+    await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(I30), LONG);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getAllByLabelText('交易账号')[0]).toHaveValue('');
+  });
+
+  it('选"自定义"没填日期仍发 span=30d；自定义超 12 个月前端拦（不发请求、写提示、不留旧行）；时间段记 sessionStorage；出错不留旧行和范围提示', async () => {
+    const user = setupUser();
+    let fail = false;
+    const f = loggedIn({ [I30]: () => (fail ? apiError(500, 'BOOM') : pg([row(3, 1, '6.00')], R30)), [I7]: () => pg([row(2, 2, '3.00')], R7) }, ME);
+    const { unmount } = renderAt('/commission');
+    expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle('自定义', {}, LONG));
+    const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+    for (const u of lists(f)) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+    const before = lists(f).length;
+    await user.click(start);
+    await user.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await user.click(end);
+    await user.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+    expect(lists(f).length).toBe(before);
+    expect(screen.queryByText('C000003 · IB3')).toBeNull();
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+    expect(await screen.findByText('C000002 · IB2', {}, LONG)).toBeInTheDocument();
+    unmount();
+    renderAt('/commission');
+    expect(await screen.findByText('C000002 · IB2', {}, LONG)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 7 天');
+    fail = true;
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle('近 30 天', {}, LONG));
+    await waitFor(() => expect(screen.queryByText('C000002 · IB2')).toBeNull(), LONG);
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    expect(document.querySelector('.ant-alert-error')).not.toBeNull();
+  });
+});
+
+// 第 6 批 B6-9d LB-2（AC-35-06 L6 日结单、L7 提佣单）：两张表同一套写法，按 #127 审查"同一套代码抄 N 份，用例覆盖每一份"表格驱动
+const S30 = '/api/admin/commission/settlements?size=20&span=30d';
+const W30 = '/api/admin/commission/withdrawals?size=20&span=30d';
+describe.each([
+  {
+    name: 'L6 日结单', tab: 'settlements', base: '/api/admin/commission/settlements?size=20', key: 'commission.settlements', empty: '没有日结单',
+    item: (n: number) => ({ id: n, serverDay: '2026-12-01', ibId: 3, ibNo: `C00000${n}`, ibName: `IB${n}`, status: 'CREDITED', items: 1, deals: 1, lots: '1',
+      amount: '6.00', lateDeals: 0, repaid: '0.00', fundTxNo: null, settledAtUtc: '2026-12-01T00:20:00' }),
+    stats: { settlements: 1, amount: '6.00', frozen: 0 },
+  },
+  {
+    name: 'L7 提佣单', tab: 'withdrawals', base: '/api/admin/commission/withdrawals?size=20', key: 'commission.withdrawals', empty: '没有提佣单',
+    item: (n: number) => ({ id: n, txNo: `CWD-${n}`, ibNo: `C00000${n}`, ibName: `IB${n}`, status: 'PENDING', amount: '6.00', createdAt: '2026-12-01T08:00:00', updatedAt: '2026-12-01T08:00:00' }),
+    stats: {},
+  },
+])('B6-9d $name 时间段', ({ tab, base, empty, item, stats }) => {
+  const ME2 = { ...ME, perms: ['FY-05', 'SP-07'] };
+  const U30 = `${base}&span=30d`;
+  const U7 = `${base}&span=7d`;
+  const R30 = { from: '2026-11-10', to: '2026-12-09' };
+  const R7 = { from: '2026-12-03', to: '2026-12-09' };
+  const pg = (items: object[], r: object) => json({ items, total: items.length, size: 20, next: null, stats: { ...stats, ...r } });
+  const lists = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith(`${base}&`) || u === base);
+  const pick = async (user: ReturnType<typeof setupUser>, title: string) => {
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle(title, {}, LONG));
+  };
+
+  it('首次请求就带 span=30d、下拉显示"近 30 天"、写后端回的起止；选"近 7 天"发 span=7d', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [U30]: () => pg([item(3)], R30), [U7]: () => pg([], R7) }, ME2);
+    renderAt(`/commission?tab=${tab}`);
+    expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+    expect(lists(f)[0]).toBe(U30);
+    expect([S30, W30]).toContain(lists(f)[0]);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-11-10 至 2026-12-09');
+    expect(screen.queryByPlaceholderText('YYYY-MM-DD')).toBeNull();
+    await pick(user, '近 7 天');
+    await waitFor(() => expect(lists(f)).toContain(U7), LONG);
+    await waitFor(() => expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-03 至 2026-12-09'), LONG);
+  });
+
+  it('空状态：默认时间段下没有 → 说明只显示所选时间段；近 7 天 + 客户号没有 → 清除筛选（时间段、客户号一起）回到 span=30d', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [U30]: () => pg([], R30), [U7]: () => pg([], R7), [`${U7}&ibNo=C1`]: () => pg([], R7) }, ME2);
+    renderAt(`/commission?tab=${tab}`);
+    expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+    expect(screen.getByTestId('empty-never')).toHaveTextContent(empty);
+    await pick(user, '近 7 天');
+    await user.type(screen.getByLabelText('IB 客户号'), 'C1');
+    await user.click(screen.getByRole('button', { name: '查询' }));
+    await waitFor(() => expect(lists(f)).toContain(`${U7}&ibNo=C1`), LONG);
+    await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(U30), LONG);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getByLabelText('IB 客户号')).toHaveValue('');
+  });
+
+  it('"重置"按钮也把时间段一起复位到近 30 天', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [U30]: () => pg([item(3)], R30), [U7]: () => pg([item(2)], R7) }, ME2);
+    renderAt(`/commission?tab=${tab}`);
+    expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+    await pick(user, '近 7 天');
+    expect(await screen.findByText('C000002 · IB2', {}, LONG)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '重置' }));
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(U30), LONG);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  });
+
+  it('选"自定义"没填日期仍发 span=30d；自定义超 12 个月前端拦（不发请求、写提示、不留旧行）；时间段记 sessionStorage；出错不留旧行和范围提示', async () => {
+    const user = setupUser();
+    let fail = false;
+    const f = loggedIn({ [U30]: () => (fail ? apiError(500, 'BOOM') : pg([item(3)], R30)), [U7]: () => pg([item(2)], R7) }, ME2);
+    const { unmount } = renderAt(`/commission?tab=${tab}`);
+    expect(await screen.findByText('C000003 · IB3', {}, LONG)).toBeInTheDocument();
+    await pick(user, '自定义');
+    const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+    for (const u of lists(f)) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+    const before = lists(f).length;
+    await user.click(start);
+    await user.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await user.click(end);
+    await user.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+    expect(lists(f).length).toBe(before);
+    expect(screen.queryByText('C000003 · IB3')).toBeNull();
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    await pick(user, '近 7 天');
+    expect(await screen.findByText('C000002 · IB2', {}, LONG)).toBeInTheDocument();
+    unmount();
+    renderAt(`/commission?tab=${tab}`);
+    expect(await screen.findByText('C000002 · IB2', {}, LONG)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 7 天');
+    fail = true;
+    await pick(user, '近 30 天');
+    await waitFor(() => expect(screen.queryByText('C000002 · IB2')).toBeNull(), LONG);
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    expect(document.querySelector('.ant-alert-error')).not.toBeNull();
+  });
 });

@@ -69,8 +69,15 @@ public class TransferService {
   private final Clock clock;
   private final TransactionTemplate tx;
 
+  /** B6-10（说明书 32 的 E-43）：找到单号但金额不一致 → 提醒邮箱"资金单状态不明"那一类，高级立即发 */
+  private final app.crm.alert.api.AlertRecipients alertRecipients;
+  private final app.crm.notify.api.TemplateMailer mailer;
+
   public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
-      Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm) {
+      Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm,
+      app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer) {
+    this.alertRecipients = alertRecipients;
+    this.mailer = mailer;
     this.jdbc = jdbc;
     this.funds = funds;
     this.wallets = wallets;
@@ -283,6 +290,7 @@ public class TransferService {
         List<Map<String, Object>> deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, to);
         Map<String, Object> match = null;
         boolean amountMismatch = false;
+        Object mt5Amount = null;
         for (Map<String, Object> d : deals) {
           Object action = value(d, "action");
           if (action != null && !"2".equals(String.valueOf(action))) continue;
@@ -291,7 +299,9 @@ public class TransferService {
             break;
           }
           amountMismatch = true;
+          mt5Amount = value(d, "profit");
         }
+        final Object seen = mt5Amount;
         if (match != null) {
           Object ticket = value(match, "ticket");
           apply(id, new GatewayResult("DONE", "0", null, false, false), ticket == null ? null : String.valueOf(ticket));
@@ -304,6 +314,7 @@ public class TransferService {
             FundTx now = lock(id);
             if (now == null || now.status() != FundTxStatus.UNKNOWN) return false;
             funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), "找到单号但金额不一致");
+            alertAmountMismatch(now, seen);
             return true;
           });
           if (Boolean.TRUE.equals(moved)) n++;
@@ -328,7 +339,7 @@ public class TransferService {
     return n;
   }
 
-  private static boolean matches(FundTx f, Map<String, Object> d) {
+  static boolean matches(FundTx f, Map<String, Object> d) {
     Object action = value(d, "action");
     if (action != null && !"2".equals(String.valueOf(action))) return false;
     Object profit = value(d, "profit");
@@ -352,6 +363,14 @@ public class TransferService {
   public FundTx lock(long id) {
     List<FundTx> rows = jdbc.query("SELECT " + FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
         FundTxServiceImpl::mapRow, id);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  /**
+   * 第 6 批 B6-6：钱包 → MT5 标失败后日对账解冻的时刻（空 = 还冻着）。带锁读（同一行、已经由 {@link #lock} 锁住，只为不在锁后做普通读）。
+   */
+  public java.time.LocalDateTime unfrozenAtLocked(long id) {
+    List<java.time.LocalDateTime> rows = jdbc.queryForList("SELECT f.unfrozen_at_utc FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", java.time.LocalDateTime.class, id);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
@@ -384,9 +403,32 @@ public class TransferService {
     return v == null ? BigDecimal.ZERO : v;
   }
 
+  /**
+   * E-43（说明书 32、06 的 R-06-06 / AC-06-60"财务待办 + 高级提醒『金额不一致 100.00 / 90.00』"）：和转待人工同一事务，只在 UNKNOWN → MANUAL 这一次发
+   * （条件转换只成功一次，下一轮查到同一笔不再发）。财务待办由 FundManualTodoSource 按 MANUAL 单子出。收件人是提醒邮箱"资金单状态不明"那一类（Amos 12-22 确认按默认：
+   * 说明书只写"提醒邮箱：高级"，6 类里这一类最贴近，原型写的是"资金单状态不明（转人工）"）。互转的子单也走这里（{@link AccountTransferService}）。
+   */
+  void alertAmountMismatch(FundTx f, Object mt5Amount) {
+    String crm = money(f.amount());
+    String seen = mt5Amount == null ? "?" : mt5Amount.toString().strip();
+    try {
+      seen = money(new BigDecimal(seen).abs());
+    } catch (NumberFormatException ignore) {
+      // MT5 回的不是数字：原样写（转义由模板做）
+    }
+    String kindZh = f.type() == FundTxType.WALLET_TO_MT5 ? "钱包 → MT5 划转" : f.type() == FundTxType.MT5_TO_WALLET ? "MT5 → 钱包划转" : "互转";
+    String kindEn = f.type() == FundTxType.WALLET_TO_MT5 ? "wallet → MT5 transfer" : f.type() == FundTxType.MT5_TO_WALLET ? "MT5 → wallet transfer" : "account transfer";
+    mailer.alertList(app.crm.notify.api.TemplateKey.FUND_ALERT, alertRecipients.emailsOf(app.crm.alert.api.AlertCategory.UNK), app.crm.notify.api.MailVars.of()
+        .put("level", "高级", "High")
+        .put("what", "划转金额不一致 " + crm + " / " + seen + "（" + f.txNo() + "）", "Transfer amount mismatch " + crm + " / " + seen + " (" + f.txNo() + ")")
+        .put("detail", kindZh + " " + f.txNo() + "（账号 " + f.login() + "）：crm 单上 " + crm + "，MT5 按单号查到 " + seen + "。没有自动改，已转待人工，冻结不变。",
+            "The " + kindEn + " " + f.txNo() + " (account " + f.login() + "): crm order " + crm + ", MT5 deal found by order number " + seen
+                + ". Nothing was changed automatically; the order is waiting for a manual check and the frozen amount stays."));
+  }
+
   private void notifySuccess(FundTx f, WalletOps.State state) {
     if (f.type() == FundTxType.WALLET_TO_MT5) {
-      customers.addNotice(f.customerId(), "E-06", "划转完成", "Transfer completed",
+      customers.addNotice(f.customerId(), "E-16", "划转完成", "Transfer completed",
           "已从钱包划转 " + money(f.amount()) + " 到交易账号 " + f.login() + "。",
           "Transferred " + money(f.amount()) + " from your wallet to trading account " + f.login() + ".");
     } else {
@@ -396,7 +438,7 @@ public class TransferService {
         zh = "已从交易账号 " + f.login() + " 划回 " + money(f.amount()) + "，其中 " + money(state.repaid()) + " 已归还欠款。";
         en = "Transferred " + money(f.amount()) + " from trading account " + f.login() + "; " + money(state.repaid()) + " repaid your debt.";
       }
-      customers.addNotice(f.customerId(), "E-06", "划转完成", "Transfer completed", zh, en);
+      customers.addNotice(f.customerId(), "E-16", "划转完成", "Transfer completed", zh, en);
     }
   }
 
@@ -416,7 +458,7 @@ public class TransferService {
       zh = "划转没有成功。";
       en = "Transfer failed.";
     }
-    customers.addNotice(f.customerId(), "E-06", "划转未成功", "Transfer failed", zh, en);
+    customers.addNotice(f.customerId(), "E-16", "划转未成功", "Transfer failed", zh, en);
   }
 
   private static String money(BigDecimal v) {
@@ -443,10 +485,20 @@ public class TransferService {
 
   /** 后台划转记录（ZJ-01；按客户销售数据范围过滤）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after) {
+    return list(ctx, size, after, null, null, null);
+  }
+
+  /** B6-9 LB-2：按建单时间 {@code f.created_at} 筛（span / from / to 都空不筛，见 {@link app.crm.common.web.DayRange#ofOptional}） */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String span, String from, String to) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> base = new ArrayList<>(scope.args());
     String where = " WHERE f.type IN " + TYPE_IN + " AND " + scope.sql();
+    if (range != null) {
+      where += range.sql("f.created_at");
+      base.addAll(range.args());
+    }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id" + where,
         Long.class, base.toArray());
     List<Object> args = new ArrayList<>(base);
@@ -462,7 +514,7 @@ public class TransferService {
       next = new Paging.Cursor((LocalDateTime) last.get("_createdAt"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_createdAt"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   /** 后台一张划转单；不在数据范围按不存在 404，记越权访问（不泄露存在性）。 */
@@ -531,7 +583,7 @@ public class TransferService {
     }
   }
 
-  private void checkVisible(AdminContext ctx, long id, String api) {
+  void checkVisible(AdminContext ctx, long id, String api) {
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> args = new ArrayList<>(scope.args());
     args.add(id);

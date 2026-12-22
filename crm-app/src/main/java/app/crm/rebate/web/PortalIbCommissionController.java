@@ -28,7 +28,9 @@ public class PortalIbCommissionController {
   }
 
   @GetMapping("/commissions")
-  public Paging.Page<Map<String, Object>> items(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
-    return query.myItems(PortalCustomerId.current(), size, after);
+  public Paging.Page<Map<String, Object>> items(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
+      @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to) {
+    // 第 6 批 B6-9g LB-2（AC-35-06 L18）：按成交时间；"前端显式发"，不带时间参数不筛
+    return query.myItems(PortalCustomerId.current(), size, after, span, from, to);
   }
 }

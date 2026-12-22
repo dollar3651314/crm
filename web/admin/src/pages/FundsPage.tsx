@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 ZJ-01（B6-12 前是 KH-17，那是客户详情里的划转块）；
@@ -33,8 +35,17 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
+  /** B6-9：按时间段查时后端回实际起止（服务器日） */
+  stats?: { from?: string | null; to?: string };
 }
 
+/** B6-9 LB-2：这次查的时间段（后端回的服务器日起止）；没回就不显示 */
+function rangeOf(p: Page): { from: string | null; to: string } | null {
+  return p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null;
+}
+
+/** 调账来源：普通、扣回（B6-3）、补加（B6-6：MT5 → 钱包划转改判完成后加回，只能加、必须关联差异） */
+const ADJ_SOURCES = ['NORMAL', 'CLAWBACK', 'ADD_BACK'];
 const URL = '/api/admin/funds/transfers';
 
 interface WdRow {
@@ -65,6 +76,9 @@ function Withdrawals({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.withdrawals');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [status, setStatus] = useState<string | undefined>();
@@ -76,24 +90,38 @@ function Withdrawals({ canView }: { canView: boolean }) {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       if (chain) qs.set('chain', chain);
       const p = await api<Page>(`/api/admin/funds/withdrawals?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...(p.items as unknown as WdRow[])] : (p.items as unknown as WdRow[])));
+      setRange(rangeOf(p));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [t, canView, status, chain]);
+  }, [t, canView, status, chain, span]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -140,13 +168,16 @@ function Withdrawals({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.withdrawTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
           options={['PENDING', 'PAYING', 'WAIT_PAYMENT', 'PAYOUT_UNKNOWN', 'REFUNDED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
         <Select allowClear placeholder={t('funds.chain')} value={chain} onChange={setChain} style={{ width: 140 }}
           options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
       </Space>
+      {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<WdRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1100 }} />
+      <Table<WdRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || !!status || !!chain} title={t('funds.emptyWd')} desc="" onClear={() => { setSpan({}); setStatus(undefined); setChain(undefined); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -165,7 +196,13 @@ function Withdrawals({ canView }: { canView: boolean }) {
             <pre data-testid="withdraw-detail">{JSON.stringify(detail, null, 2)}</pre>
             {detail.refundable
               ? <Button danger onClick={() => setRefundOpen(true)} disabled={!can(me, 'ZJ-05')}>{t('funds.wdRefund')}</Button>
-              : <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>}
+              : (
+                <Space wrap>
+                  <Tooltip title={String(detail.refundBlockedReason ?? '')}><Button disabled>{t('funds.wdRefund')}</Button></Tooltip>
+                  {/* AC-05-54（B6-5）：置灰时原因直接写出来，不只放在悬停提示里 */}
+                  {detail.refundBlockedReason ? <Typography.Text type="secondary" data-testid="refund-blocked-reason">{String(detail.refundBlockedReason)}</Typography.Text> : null}
+                </Space>
+              )}
           </Space>
         )}
       </Modal>
@@ -198,6 +235,9 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.adjustments');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>();
   const [source, setSource] = useState<string | undefined>();
@@ -214,29 +254,45 @@ function Adjustments({ canView }: { canView: boolean }) {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       if (source) qs.set('source', source);
       const p = await api<Page>(`/api/admin/funds/adjustments?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...(p.items as unknown as AdjRow[])] : (p.items as unknown as AdjRow[])));
+      setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
-    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
-  }, [t, canView, status, source]);
+    } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
+      setError(errorText(t, e));
+    } finally { setLoading(false); }
+  }, [t, canView, status, source, span]);
   useEffect(() => { void load(); }, [load]);
 
   const submit = async () => {
     if (!customerNo.trim()) return setError(t('funds.adjCustomerRequired'));
     if (!amount || amount <= 0) return setError(t('funds.adjAmountRequired'));
     if (!reason.trim()) return setError(t('funds.adjReasonRequired'));
-    if (src === 'CLAWBACK' && !diffId) return setError(t('funds.adjDiffRequired'));
+    if (src !== 'NORMAL' && !diffId) return setError(t('funds.adjDiffRequired'));
     setBusy(true); setError('');
     try {
       await api('/api/admin/funds/adjustments', {
         customerNo: customerNo.trim(), walletKind, direction, amount, source: src,
-        reconDiffId: src === 'CLAWBACK' ? diffId : null, reason: reason.trim(),
+        reconDiffId: src !== 'NORMAL' ? diffId : null, reason: reason.trim(),
       });
       setOpen(false); setCustomerNo(''); setAmount(null); setDiffId(null); setReason(''); setSrc('NORMAL'); setDirection('ADD'); setWalletKind('MAIN');
       await load();
@@ -252,7 +308,7 @@ function Adjustments({ canView }: { canView: boolean }) {
     { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
     { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: AdjRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
     { title: t('funds.adjWallet'), key: 'wallet', render: (_: unknown, r: AdjRow) => t(`funds.adjWalletKind.${r.walletKind ?? 'MAIN'}`) },
-    { title: t('funds.adjDirection'), key: 'dir', render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
+    { title: t('funds.adjDirection'), key: 'dir', width: 64, render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
     { title: t('funds.adjSource'), key: 'src', render: (_: unknown, r: AdjRow) => t(`funds.adjSrc.${r.source}`, { defaultValue: r.source }) },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
     { title: t('funds.adjActual'), key: 'actual', render: (_: unknown, r: AdjRow) => r.actualAmount ?? '—' },
@@ -265,14 +321,17 @@ function Adjustments({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.adjTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
           options={['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
-          options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
       </Space>
+      {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<AdjRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1180 }} />
+      <Table<AdjRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || !!status || !!source} title={t('funds.emptyAdj')} desc="" onClear={() => { setSpan({}); setStatus(undefined); setSource(undefined); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -286,8 +345,8 @@ function Adjustments({ canView }: { canView: boolean }) {
             options={['ADD', 'SUBTRACT'].map((v) => ({ value: v, label: t(`funds.adjDir.${v}`) }))} />
           <InputNumber min={0.01} precision={2} placeholder={t('funds.amount')} value={amount} onChange={setAmount} style={{ width: '100%' }} />
           <Select value={src} onChange={setSrc} style={{ width: '100%' }}
-            options={['NORMAL', 'CLAWBACK'].map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
-          {src === 'CLAWBACK' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
+            options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
+          {src !== 'NORMAL' && <InputNumber min={1} placeholder={t('funds.adjDiffId')} value={diffId} onChange={setDiffId} style={{ width: '100%' }} />}
           <Input.TextArea rows={3} placeholder={t('funds.adjReason')} value={reason} onChange={(e) => setReason(e.target.value)} />
         </Space>
       </Modal>
@@ -312,22 +371,41 @@ function DepositExceptions({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.deposit-exceptions');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>('PENDING');
   const [action, setAction] = useState<{ row: DepRow; kind: 'not-credit' | 'adjustment' } | null>(null);
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       const p = await api<Page>(`/api/admin/funds/deposit-exceptions?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...(p.items as unknown as DepRow[])] : (p.items as unknown as DepRow[])));
+      setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
-    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
-  }, [t, canView, status]);
+    } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
+      setError(errorText(t, e));
+    } finally { setLoading(false); }
+  }, [t, canView, status, span]);
   useEffect(() => { void load(); }, [load]);
 
   const claim = async (r: DepRow) => {
@@ -368,11 +446,14 @@ function DepositExceptions({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.depTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 180 }}
           options={['PENDING', 'CLAIMED', 'NOT_CREDITED', 'ADJUSTED'].map((v) => ({ value: v, label: t(`funds.depStatus.${v}`) }))} />
       </Space>
+      {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<DepRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1180 }} />
+      <Table<DepRow> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || status !== 'PENDING'} title={t('funds.emptyDep')} desc="" onClear={() => { setSpan({}); setStatus('PENDING'); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -392,7 +473,8 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 
 export function FundsPage() {
   const me = useMe();
-  return <><Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  const { t } = useTranslation();
+  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {
@@ -402,29 +484,46 @@ function Funds({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // B6-9b 复审 🟡：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('funds.transfers');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<Row | null>(null);
   const [mark, setMark] = useState<{ row: Row; done: boolean } | null>(null);
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b 复审 🟡：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       const q = `/api/admin/funds/transfers?${qs.toString()}`;
       const p = await api<Page>(q);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
+      setRange(rangeOf(p));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      // B6-9b 复审 🟡：第一页出错时不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [t, canView]);
+  }, [t, canView, span]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -469,8 +568,14 @@ function Funds({ canView }: { canView: boolean }) {
     <>
       <h1>{t('funds.title')}</h1>
       <h2>{t('funds.listTitle')}</h2>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
+      </Space>
+      {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} />
+      {/* 没有行时不显示表头：max-content 下空表的表头被挤成 40px 一格（B6-9b 空状态排版用例第一次跑发现），只留空状态说明 */}
+      <Table<Row> rowKey="id" size="small" locale={{ emptyText: <ListEmpty filtered={spanFiltered(span)} title={t('funds.emptyTransfers')} desc="" onClear={() => { setSpan({}); }} timed /> }} loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} showHeader={rows.length > 0} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}

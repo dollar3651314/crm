@@ -85,12 +85,21 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   private final Audit audit;
   private final TransactionTemplate tx;
   private final PerfEvents perf;
+  private final ReconDiffs reconDiffs;
+  private final WithdrawAddressService addresses;
+
+  /** B6-10（N13、说明书 32 的 E-46）：TG-1 前人工核对后退回 ≥ 5,000 发安全提醒 */
+  private final app.crm.approval.api.LargeAmountAlerts largeAlerts;
 
   public WithdrawalPayoutService(WithdrawalRepo repo, WithdrawalSuspendRepo suspendRepo, FundTxService funds, WalletOps wallet, Wallets wallets,
       ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, TopUpPayout topUp, TemplateMailer mailer,
       Restrictions restrictions, WithdrawSettings settings, FixedWindowLimiter limiter, JdbcTemplate jdbc, Clock clock,
-      Audit audit, PlatformTransactionManager txm, PerfEvents perf) {
+      Audit audit, PlatformTransactionManager txm, PerfEvents perf, ReconDiffs reconDiffs, app.crm.approval.api.LargeAmountAlerts largeAlerts,
+      WithdrawAddressService addresses) {
+    this.largeAlerts = largeAlerts;
     this.perf = perf;
+    this.reconDiffs = reconDiffs;
+    this.addresses = addresses;
     this.repo = repo;
     this.suspendRepo = suspendRepo;
     this.funds = funds;
@@ -158,6 +167,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     String addr = address == null ? "" : address.strip();
     validateAddress(c, addr);
+    // B6-11b：后台停用了的地址（KH-07★）不能再出金；在途的单不受影响（只在提交时核）
+    if (addresses.blocked(customerId, c, addr)) {
+      throw new BizException(409, "WITHDRAW_ADDRESS_BLOCKED", "这个地址已停用，请换一个地址或联系客服");
+    }
     if (!s.enabled()) {
       throw new BizException(503, "WITHDRAW_DISABLED", "出金暂不可用，请稍后再试");
     }
@@ -513,8 +526,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 客户号在开事务之前读：事务里必须在拿到钱包行、出金单两把锁之前不做普通读，
     // 否则可重复读的快照会定在旧状态，后面 funds.transition 的条件更新会改 0 行（契约 C-4 偶发 409）。
     WithdrawalRepo.Row before = repo.byId(id);
-    if (before == null || REFUNDED.equals(before.status()) || DONE.equals(before.status())) return false;
     String s = topUpStatus == null ? "" : topUpStatus.strip().toLowerCase(Locale.ROOT);
+    if (before == null || DONE.equals(before.status())) return false;
+    // B6-5（R-05-16、AC-05-60）：已退回钱包之后又说"已付款"——单子不动，记差异 + 财务待办；别的状态对已退回的单照旧不理
+    if (REFUNDED.equals(before.status())) {
+      if (!"completed".equals(s)) return false;
+      return Boolean.TRUE.equals(tx.execute(x -> applyPayoutInTx(id, before.customerId(), "completed", txid, reason)));
+    }
 
     // 没有付款编号时无法按编号复核拒绝，不能直接退款。
     if ("rejected".equals(s) && before.payoutNo() == null) {
@@ -556,9 +574,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 锁顺序：钱包行 → 出金单 →（审批单由审批中心自己锁；这里不动审批单）。锁之前没有普通读。
     repo.lockWallet(customerId, Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
-    if (row == null || DONE.equals(row.status()) || REFUNDED.equals(row.status())) return false;
-
     String s = topUpStatus == null ? "" : topUpStatus.strip().toLowerCase(Locale.ROOT);
+    if (row == null || DONE.equals(row.status())) return false;
+    if (REFUNDED.equals(row.status())) {
+      // B6-5：锁住出金单后才判（和财务退回钱包同一把锁串行）；单子、钱包都不动
+      if (!"completed".equals(s)) return false;
+      return recordPaidAfterRefund(row, txid, null, "TopUP " + (reason == null ? "回调 / 查询" : reason) + "：已付款");
+    }
     if ("completed".equals(s)) {
       // 先改状态再结算：并发 / 重复回调下只有一个事务能走到这里；结算失败整个事务回滚，状态也不会留下。
       funds.transition(id, FundTxStatus.DONE, Audit.Actor.system(), "TopUP 付款完成" + (reason == null ? "" : "：" + reason));
@@ -858,6 +880,20 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
   }
 
+  /** KH-06（看银行和钱包地址，31 §2）：详情有 KH-06 才给完整地址，没有按 LB-11 只留前 6 后 4 */
+  static final String ADDRESS_PERM = "KH-06";
+
+  static String addressFor(AdminContext ctx, String address) {
+    if (address == null || ctx.has(ADDRESS_PERM)) return address;
+    return listAddress(address);
+  }
+
+  /** 35 LB-11：列表里钱包地址一律只显示前 6 后 4（不论权限点）；短得不够打码的整段不给 */
+  static String listAddress(String address) {
+    if (address == null) return null;
+    return address.length() > 10 ? address.substring(0, 6) + "…" + address.substring(address.length() - 4) : "…";
+  }
+
   private static String mask(String address) {
     if (address == null || address.length() <= 12) return address == null ? "—" : address;
     return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
@@ -1018,6 +1054,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 后台资金管理·出金列表（分页、数据范围按客户当前销售；路径写死）。 */
   public Paging.Page<Map<String, Object>> adminList(AdminContext ctx, Integer size, String after, String status, String chain) {
+    return adminList(ctx, size, after, status, chain, null, null, null);
+  }
+
+  /** B6-9 LB-2：按申请时间 {@code f.created_at} 筛（span / from / to 都空不筛） */
+  public Paging.Page<Map<String, Object>> adminList(AdminContext ctx, Integer size, String after, String status, String chain, String span, String from,
+      String to) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
@@ -1027,6 +1070,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     if (chain != null && !chain.isBlank()) {
       where.append(" AND f.to_chain=?"); args.add(chain.strip().toUpperCase(Locale.ROOT));
+    }
+    if (range != null) {
+      where.append(range.sql("f.created_at"));
+      args.addAll(range.args());
     }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
         + " WHERE f.type='WITHDRAW' AND " + where, Long.class, args.toArray());
@@ -1049,7 +1096,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
           m.put("status", rs.getString("status"));
           m.put("amount", rs.getBigDecimal("amount"));
           m.put("chain", rs.getString("to_chain"));
-          m.put("address", rs.getString("to_address"));
+          m.put("address", listAddress(rs.getString("to_address"))); // LB-11：列表一律前 6 后 4，不论有没有 KH-06
           m.put("payoutNo", rs.getString("payout_no"));
           m.put("payoutState", rs.getString("payout_state"));
           m.put("txHash", rs.getString("paid_raw"));
@@ -1070,19 +1117,31 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_at"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   /** 后台出金详情：出金单 + 审批单（风险标记在 payload 里）+ 五项风险提示。 */
   public Map<String, Object> adminDetail(long id, AdminContext ctx) {
+    return adminDetail(id, ctx, "GET /api/admin/funds/withdrawals/{id}");
+  }
+
+  /** 同上；{@code api} 写进"越权访问"审计（范围外的单和不存在一样 404，但存在的记一条，和客户、划转、差异同一口径，AC-31-02） */
+  public Map<String, Object> adminDetail(long id, AdminContext ctx, String api) {
     DataScope.Clause check = ctx.scope("c.sales_id");
     Long visible = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id"
-        // 范围条件放前面，和参数顺序（范围参数在前、单号在后）一致（移植 staging #122；原来写反了，"名下"范围在 id 对齐时能看到范围外的单）
         + " WHERE " + check.sql() + " AND f.id=? AND f.type='WITHDRAW'", Long.class, appendArgs(check.args(), id));
-    if (visible == null || visible == 0) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+    if (visible == null || visible == 0) {
+      Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id=? AND type='WITHDRAW'", Long.class, id);
+      if (exists != null && exists > 0) {
+        audit.writeAlone(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "账号与权限", "fund_tx", String.valueOf(id), "越权访问",
+            null, null, Map.of("api", api, "why", "不在数据范围"), ctx.ip(), null, false));
+      }
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
+    }
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     Map<String, Object> out = adminRow(row);
+    out.put("address", addressFor(ctx, row.address()));
     List<Map<String, Object>> approvals = jdbc.queryForList("SELECT id, approval_no, status, summary, payload_json, deadline_at_utc"
         + " FROM approval WHERE type='WITHDRAW' AND ref_id=? ORDER BY id DESC LIMIT 1", String.valueOf(id));
     if (!approvals.isEmpty()) {
@@ -1094,6 +1153,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       } catch (RuntimeException ignore) {
         out.put("riskFlags", List.of());
       }
+      // 审批 payload 里也有收款地址：没有 KH-06 的不回原文（风险标记已经单独给了）
+      if (!ctx.has(ADDRESS_PERM)) a.remove("payload_json");
     }
     out.put("customer", customers.get(row.customerId()));
     out.put("riskHints", List.of("首次出金", "新地址", "大额", "有欠款", "地址与历史不同"));
@@ -1108,7 +1169,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
   /** 财务退回钱包：F1 单人确认；TG-1 未上线且已满 24 小时时必须带 TopUP 后台核对结果。 */
   public Map<String, Object> refund(long id, String reason, String manualCheckResult, AdminContext ctx) {
-    adminDetail(id, ctx); // 数据范围校验：看不到的单按不存在
+    adminDetail(id, ctx, "POST /api/admin/funds/withdrawals/{id}/refund"); // 数据范围校验：看不到的单按不存在
     WithdrawalRepo.Row row = repo.byId(id);
     if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
     RefundInfo info = refundInfo(row);
@@ -1139,6 +1200,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       after.put("manualCheckResult", manual.isEmpty() ? null : manual);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "fund_tx",
           String.valueOf(id), "出金退回钱包", before, after, null, ctx.ip(), why, true));
+      // B6-10（E-46）：要附人工核对结果的退回（TG-1 没上线）才算"TG-1 前退回"；和退回同一事务
+      if (again.manualCheck()) largeAlerts.refunded(locked.txNo(), locked.amount(), ctx.staffId(), ctx.name());
     });
     notifyRefunded(row, why, false);
     return adminDetail(id, ctx);
@@ -1148,6 +1211,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     if (r.payoutMismatch()) return new RefundInfo(false, "查回金额/地址/链对不上，不能退回", false);
     if (REFUNDED.equals(r.status())) return new RefundInfo(false, "已经退回钱包", false);
     if (DONE.equals(r.status())) return new RefundInfo(false, "已完成，不能退回", false);
+    // B6-5（R-13-07、AC-05-54）：对账发现 TopUP 已付款、差异还没处理完 → 不能退回。退回事务里在锁住出金单之后再调一次（锁后再查）
+    Long paid = reconDiffs.openDiff(r.customerId(), ReconDiffs.PAYOUT_STATUS_MISMATCH, r.txNo());
+    if (paid != null) return new RefundInfo(false, "TopUP 已付款（对账差异 " + paid + "）", false);
     if ("REJECTED".equals(r.payoutState()) || "FAILED".equals(r.payoutState()) || "CLOSED".equals(r.payoutState())) {
       return new RefundInfo(true, null, false);
     }
@@ -1164,6 +1230,46 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   private record RefundInfo(boolean ok, String reason, boolean manualCheck) {}
+
+  // ---------------------------------------------------------------- 第 6 批 B6-5 出金付款对账
+
+  /** 出金单差异的唯一键：出金单建单那天（日对账、回调、查询见到同一单都算出同一天，只更新） */
+  private static java.time.LocalDate diffDay(WithdrawalRepo.Row row) {
+    return ServerTime.serverDay(row.createdAt().toInstant(ZoneOffset.UTC));
+  }
+
+  /** 已退回钱包后 TopUP 又付了：记 {@link ReconDiffs#PAYOUT_PAID_AFTER_REFUND}（调用方已锁住出金单；单子和钱包都不动）。新记的返回 true */
+  boolean recordPaidAfterRefund(WithdrawalRepo.Row row, String txid, java.math.BigDecimal paid, String source) {
+    return reconDiffs.record(new ReconDiffs.NewDiff(diffDay(row), ReconDiffs.PARTY_TOPUP, ReconDiffs.PAYOUT_PAID_AFTER_REFUND, row.txNo(), row.customerId(),
+        row.id(), row.amount(), paid, paid == null ? null : paid.toPlainString(),
+        "crm：已退回钱包；" + source + (txid == null || txid.isBlank() ? "" : "（交易 " + txid.strip() + "）") + "。改判已完成后从主钱包扣回"));
+  }
+
+  /**
+   * 日对账一张出金单（{@link WithdrawalPayoutReconService}）：TopUP 查询（事务外）说已付款时进来。事务第一句锁住这张出金单（和退回钱包同一把锁），
+   * 按锁住的状态判：付款状态不明 / 失败 → {@link ReconDiffs#PAYOUT_STATUS_MISMATCH}；已退回 → {@link ReconDiffs#PAYOUT_PAID_AFTER_REFUND}；
+   * 别的（已完成、付款中……）不记。返回记下的差异类型（没记为 null）和是不是新记的。
+   */
+  ReconOutcome reconcilePaid(long id, TopUpPayout.PayoutResponse q) {
+    return tx.execute(x -> {
+      WithdrawalRepo.Row row = repo.lockForUpdate(id);
+      if (row == null) return new ReconOutcome(null, false, null);
+      String txid = q.txid();
+      if (REFUNDED.equals(row.status())) {
+        return new ReconOutcome(ReconDiffs.PAYOUT_PAID_AFTER_REFUND, recordPaidAfterRefund(row, txid, q.amount(), "TopUP 对账：已付款"), row);
+      }
+      if (PAYOUT_UNKNOWN.equals(row.status()) || "FAILED".equals(row.status())) {
+        String crm = PAYOUT_UNKNOWN.equals(row.status()) ? "付款状态不明" + (row.payoutState() == null ? "" : "（" + row.payoutState() + "）") : "失败";
+        boolean fresh = reconDiffs.record(new ReconDiffs.NewDiff(diffDay(row), ReconDiffs.PARTY_TOPUP, ReconDiffs.PAYOUT_STATUS_MISMATCH, row.txNo(),
+            row.customerId(), row.id(), row.amount(), q.amount(), q.amount() == null ? null : q.amount().toPlainString(),
+            "crm：" + crm + "；TopUP：已付款（付款编号 " + q.withdrawalNo() + (txid == null || txid.isBlank() ? "" : "，交易 " + txid.strip()) + "）"));
+        return new ReconOutcome(ReconDiffs.PAYOUT_STATUS_MISMATCH, fresh, row);
+      }
+      return new ReconOutcome(null, false, row);
+    });
+  }
+
+  record ReconOutcome(String diffType, boolean fresh, WithdrawalRepo.Row row) {}
 
   private static Object[] appendArgs(List<Object> args, Object last) {
     Object[] out = new Object[args.size() + 1];

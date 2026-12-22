@@ -603,5 +603,25 @@
       "APPROVED": "Now your sub-IB",
       "REJECTED": "Not approved"
     }
+  },
+  "list": {
+    "range": "Date range",
+    "from": "Start date",
+    "to": "End date",
+    "span": {
+      "all": "All",
+      "today": "Today",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days",
+      "custom": "Custom"
+    },
+    "spanAllAny": "All (any time)",
+    "spanAll12": "All (last 12 months)",
+    "spanRange": "{{from}} to {{to}} (server dates)",
+    "allRange": "All time (server dates, up to {{to}})",
+    "rangeTooLong": "A custom range can be at most 12 months. Please shorten it (not searched).",
+    "noMatch": "No results match the filters",
+    "clear": "Clear filters",
+    "emptySpan": "Only records in the selected period are shown (dates above); choose a longer period under \"Date range\" to see older ones"
   }
 }

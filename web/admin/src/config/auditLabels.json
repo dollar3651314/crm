@@ -13,6 +13,8 @@
     "应用方案到 IB": { "zh": "应用方案到 IB / 更换方案", "en": "Apply / change rebate plan" },
     "提交链路额度复核": { "zh": "提交链路额度复核", "en": "Submit chain quota for review" },
     "发起调账": { "zh": "发起调账", "en": "Create adjustment" },
+    "补单入账": { "zh": "对账差异补单入账", "en": "Credit missing deposit from reconciliation diff" },
+    "出金改判已完成": { "zh": "出金改判已完成（退回后 TopUP 又付了）", "en": "Withdrawal re-judged as completed (paid after refund)" },
     "改出金设置": { "zh": "改出金设置", "en": "Change withdrawal settings" },
     "提交认证": { "zh": "提交 KYC 认证", "en": "Submit KYC application" },
     "撤销认证": { "zh": "撤销 KYC 认证", "en": "Revoke KYC verification" },
@@ -33,6 +35,7 @@
     "重新绑定 2FA": { "zh": "重新绑定 2FA", "en": "Re-bind 2FA" },
     "接受邀请": { "zh": "接受邀请（激活）", "en": "Accept invite (activate)" },
     "夜间任务链": { "zh": "夜间任务链", "en": "Nightly job chain" },
+    "夜间任务链·重跑": { "zh": "夜间任务链·重跑", "en": "Nightly job chain · rerun" },
     "新建角色": { "zh": "新建角色", "en": "Create role" },
     "编辑角色": { "zh": "编辑角色", "en": "Edit role" },
     "启用角色": { "zh": "启用角色", "en": "Enable role" },
@@ -59,6 +62,10 @@
     "打标签": { "zh": "给客户打标签", "en": "Tag customer" },
     "去标签": { "zh": "去掉客户标签", "en": "Untag customer" },
     "写跟进": { "zh": "写客户跟进", "en": "Add customer follow-up" },
+    "写备注": { "zh": "写客户备注", "en": "Add customer note" },
+    "禁用客户": { "zh": "禁用客户登录", "en": "Disable customer" },
+    "解禁客户": { "zh": "解禁客户", "en": "Re-enable customer" },
+    "停用出金地址": { "zh": "停用客户的出金地址", "en": "Disable withdrawal address" },
     "改销售": { "zh": "改客户的销售", "en": "Change customer sales" },
     "离职交接": { "zh": "销售离职交接", "en": "Sales handover" },
     "核对改杠杆结果": { "zh": "核对改杠杆结果", "en": "Check leverage change result" },
@@ -91,11 +98,18 @@
     "入金冲正": { "zh": "入金标为已冲正", "en": "Deposit marked as reversed" },
     "资金单标完成": { "zh": "资金单人工标完成（★）", "en": "★ Funding order manually marked done" },
     "资金单标失败": { "zh": "资金单人工标失败（★）", "en": "★ Funding order manually marked failed" },
+    "划转标失败日对账后解冻": { "zh": "划转标失败、日对账后解冻退回", "en": "Failed transfer unfrozen after daily reconciliation" },
+    "划转改判完成": { "zh": "划转标失败后 MT5 又出现、改判完成（★）", "en": "★ Failed transfer re-judged as completed (found in MT5)" },
     "加限制": { "zh": "加客户限制（★）", "en": "★ Add customer restriction" },
-    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" }
+    "解除限制": { "zh": "解除客户限制（★）", "en": "★ Release customer restriction" },
+    "领取对账差异": { "zh": "领取对账差异", "en": "Claim reconciliation diff" },
+    "放回对账差异": { "zh": "放回对账差异", "en": "Release reconciliation diff" },
+    "认领对账差异": { "zh": "认领对账差异（MT5 后台改余额）", "en": "Acknowledge reconciliation diff (MT5 back-office balance)" },
+    "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
+    "nightly_run": { "zh": "夜间任务链（服务器日）", "en": "Nightly job chain (server day)" },
     "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },
     "ib_application": { "zh": "IB 申请", "en": "IB application" },
     "ib_move_order": { "zh": "IB 换上级单", "en": "IB parent change order" },
@@ -122,7 +136,8 @@
     "mt_change": { "zh": "MT5 变更记录", "en": "MT5 change record" },
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
     "fund_tx": { "zh": "资金单", "en": "Funding order" },
-    "restriction": { "zh": "客户限制", "en": "Customer restriction" }
+    "restriction": { "zh": "客户限制", "en": "Customer restriction" },
+    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

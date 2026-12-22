@@ -70,7 +70,8 @@
     "notePlaceholder": "说明（必填）",
     "tab": "提佣单",
     "listTitle": "提佣单",
-    "listSub": "IB 把佣金钱包的钱提到主钱包：每笔都由财务在审批中心审（类型「提佣审批」），核对、通过、驳回都在审批单里做。"
+    "listSub": "IB 把佣金钱包的钱提到主钱包：每笔都由财务在审批中心审（类型「提佣审批」），核对、通过、驳回都在审批单里做。",
+    "listEmpty": "没有提佣单"
   },
   "menu": {
     "group": {
@@ -286,7 +287,17 @@
     "SAME_PARENT": "新上级和现在的上级一样",
     "TOO_DEEP": "换过去会超过 5 级",
     "CHAIN_MISSING": "受影响的每条链都要重填额度",
-    "PARENT_NO_PLAN": "新上级还没有返佣方案，先给它的顶级 IB 应用方案"
+    "PARENT_NO_PLAN": "新上级还没有返佣方案，先给它的顶级 IB 应用方案",
+    "DIFF_STATE": "这条差异要先由你领取、处理中才能发起调账（别人领取的、已处理或在等别的调账的都不行）",
+    "DIFF_WALLET": "扣回钱包不对（成交被删 / 成交量变了只能扣 IB 的佣金钱包；TopUP 冲正 / 出金退回后又付只能扣主钱包）",
+    "DIFF_NO_AMOUNT": "这条差异没有佣金明细，不涉及钱，请核实后标已处理",
+    "DIFF_METHOD": "这类差异不能这样处理",
+    "DIFF_NOT_MINE": "这条差异不是你领取的（或已被放回、已处理），请刷新",
+    "DIFF_NOT_OPEN": "这条差异已被别人领取或已处理，请刷新",
+    "RECON_DIFF_NOT_FOUND": "对账差异不存在",
+    "BAD_DAY": "日期格式不对（yyyy-MM-dd）",
+    "DIFF_NO_IB": "这条是整笔一条（没有佣金明细），没有扣回对象，不能从交易员的钱包扣；请核实后标已处理",
+    "DIFF_AMOUNT": "扣回金额不对（成交被删要正好是这个 IB 在这笔的佣金；成交量变了不能超过 {{max}}；TopUP 冲正 / 出金退回后又付要正好是 {{max}}）"
   },
   "staff": {
     "noPermission": "没有权限",
@@ -326,6 +337,7 @@
     "resendDone": "新邀请已排队发送",
     "resetExpired": "2FA 重置已过期·要再重置一次",
     "kpiAll": "员工",
+    "spanAll": "全部（不限时间）",
     "kpiVoided_one": "其中 {{count}} 个邀请已作废（不算已禁用）",
     "kpiVoided_other": "其中 {{count}} 个邀请已作废（不算已禁用）",
     "kpiInvited": "已邀请（没绑 2FA）",
@@ -442,6 +454,8 @@
     }
   },
   "apr": {
+    "olderMine": "另有 {{n}} 条待办早于所选时间段（按提交时间）",
+    "olderMineAll": "看全部",
     "sub": "所有要审的单子一张表：先领取再审，领取后 {{minutes}} 分钟不提交自动释放。截止时间是服务器时间。",
     "detailSub": "先领取再审，{{minutes}} 分钟不提交自动释放。",
     "tab": {
@@ -457,6 +471,9 @@
       "WITHDRAWN": "已撤回"
     },
     "src": {
+      "STAFF": "员工发起",
+      "CUSTOMER": "客户提交",
+      "SYSTEM": "系统",
       "PROMO_LINK": "推广链接",
       "PROMO_CODE": "推广码",
       "NATURAL": "自然流量",
@@ -668,6 +685,7 @@
     "spanRange": "{{from}} 至 {{to}}（服务器日期）",
     "clear": "清除筛选",
     "retry": "重试",
+    "emptySpan": "只显示所选时间段里的记录（见上方日期），更早的可在“日期范围”里选更长的时间",
     "noMatch": "没有符合筛选条件的结果",
     "noMatchD": "换个筛选条件，或者清除筛选看全部",
     "firstPage": "回第 1 页"
@@ -686,6 +704,17 @@
     "batchFail": "{{id}}：{{reason}}"
   },
   "notices": {
+    "kycApproved": "你名下的客户 {{customer}} 认证已通过",
+    "kycRejected": "你名下的客户 {{customer}} 认证未通过：{{reason}}",
+    "assigned": "客户 {{customer}} 分给了你（{{source}}）",
+    "reassigned": "客户 {{customer}} 改到了你名下",
+    "handover": "{{from}} 的 {{customers}} 个客户、{{ibs}} 个 IB 交接给了你",
+    "assignSource": {
+      "PROMO": "推广码所属销售",
+      "COUNTRY": "按国家规则",
+      "DEFAULT": "默认销售"
+    },
+    "firstDeposit": "你名下的客户 {{customer}} 首次入金 {{amount}} USDT（{{no}}）",
     "ibApply": {
       "created": "新的 IB 申请 {{no}}（客户 {{customer}}）待领取",
       "approved": "IB 申请 {{no}} 已通过：客户 {{customer}} 已成为 IB（推广码 {{code}}）",
@@ -736,7 +765,8 @@
     "ibMove": {
       "created": "新的 IB 换上级单 {{no}} 待审批",
       "effective": "IB 换上级单 {{no}} 已生效：{{ib}}（生效时间 {{at}}，服务器时间）"
-    }
+    },
+    "rcWait": "对账差异 {{ref}} 停在等调账审批超过 3 天，请跟进"
   },
   "audit": {
     "title": "审计日志",
@@ -806,6 +836,7 @@
     "toAlertNew": "刚加的提醒邮箱",
     "toSecurityAndAlert": "安全提醒邮箱 + 这一类原来的收件人",
     "toAlertList": "提醒邮箱里「MT5 异常」那一类的收件人",
+    "toCustomerNotice": "客户本人（只发站内信，不发邮件）",
     "version": "第 {{n}} 版",
     "changed": "改过",
     "edit": "编辑",
@@ -961,6 +992,45 @@
     }
   },
   "cust": {
+    "b": {
+      "disable": "禁用登录…",
+      "disableTitle": "禁用登录（高危）：{{name}}",
+      "disableWarn": "禁用后客户所有会话立刻失效、不能登录门户；不动 MT5 账号和资金。",
+      "disableOk": "确认禁用",
+      "disableDone": "已禁用登录；已记审计日志",
+      "addrTitle": "出金钱包地址",
+      "addrEmpty": "还没有出金地址（客户在门户出金时添加）。",
+      "chain": "链",
+      "address": "地址",
+      "firstUsed": "首次使用",
+      "addrStatus": "状态",
+      "inUse": "正常",
+      "blocked": "已停用",
+      "block": "停用…",
+      "blockTitle": "停用这个出金地址（高危）",
+      "blockWarn": "停用 {{address}} 后客户不能再往这个地址出金；在途的出金不受影响。会给客户发站内信和邮件（E-51，地址只显示前 6 后 4，不带原因）。",
+      "blockOk": "确认停用",
+      "blockDone": "已停用；已给客户发站内信和邮件（E-51），已记审计日志",
+      "bankTitle": "银行账户",
+      "bankNone": "第一期只做 USDT 出入金，没有银行账户（预留这一块）。",
+      "noteTitle": "备注",
+      "noteHint": "内部备注，客户看不到；不能删，只能追加。",
+      "noteEmpty": "还没有备注。",
+      "noteAdd": "加一条备注",
+      "notePh": "例：客户要求周末不打电话",
+      "noteSave": "保存备注",
+      "noteRequired": "备注不能为空",
+      "more": "再看 20 条",
+      "unban": "解禁…",
+      "unbanTitle": "解禁（高危）",
+      "unbanLoading": "正在取禁用信息…",
+      "unbanWarn": "解禁后 {{name}} 可以重新登录门户（之前失效的会话不恢复，要重新登录）；状态回到「{{back}}」（按现在的认证结果）。推广码恢复有效。不通知客户。",
+      "backVerified": "已认证",
+      "backRegistered": "已注册",
+      "unbanInfo": "禁用于 {{at}}，经办人 {{by}}，原因：{{reason}}",
+      "unbanOk": "确认解禁",
+      "unbanDone": "已解禁，客户可以重新登录；已记审计日志（高危）"
+    },
     "title": "客户",
     "titleOwn": "名下客户",
     "profile": "客户档案",
@@ -1104,6 +1174,103 @@
         "GROUP": "用户组",
         "LEVERAGE": "杠杆"
       }
+    },
+    "xfer": {
+      "title": "划转 / 互转",
+      "hint": "这位客户的钱包 ↔ MT5 划转和账号互转（A → 钱包 → B）；按时间倒序，时间是服务器时间。这里只看不处理。",
+      "wallet": "钱包",
+      "viaWallet": "（经钱包，两段）",
+      "order": "单号",
+      "type": "类型",
+      "path": "转出 → 转入",
+      "amount": "金额",
+      "amountUsd": "金额 USD",
+      "status": "状态",
+      "at": "时间（服务器）",
+      "statCount": "笔数 {{n}}",
+      "statAmount": "金额合计 USD {{v}}",
+      "statRunning": "处理中 / 状态不明 {{n}}",
+      "statFailed": "失败 / 部分完成 {{n}}",
+      "olderOpen": "另有 {{n}} 条更早的处理中 / 待人工单不在这个时间段里",
+      "showAll": "看全部",
+      "empty": "这位客户还没有划转或互转。客户在门户\"资金 · 划转\"里操作后，记录会出现在这里，不用刷新。",
+      "emptyFiltered": "没有符合筛选条件的记录",
+      "clear": "清除筛选",
+      "reload": "重新加载",
+      "more": "再看 20 条",
+      "close": "收起",
+      "whereLabel": "钱现在在哪：",
+      "submitted": "提交时间",
+      "comment": "MT5 备注",
+      "portal": "客户在门户看到",
+      "note": "说明",
+      "portalStatus": {
+        "processing": "处理中",
+        "done": "已完成",
+        "partial": "部分完成",
+        "failed": "没转成"
+      },
+      "legs": "两段子单",
+      "leg": "段",
+      "legNo": "子单号",
+      "copy": "复制单号",
+      "copied": "已复制",
+      "openFunds": "在资金管理打开这张单",
+      "noZj": "要标完成 / 标失败请把单号发给财务：资金管理要\"看资金流水\"权限（ZJ-01），你的角色没有。",
+      "where": {
+        "w2m": {
+          "PENDING": "正在发给 MT5，钱冻结在钱包",
+          "PROCESSING": "正在发给 MT5，钱冻结在钱包",
+          "UNKNOWN": "MT5 没及时回复：每 5 分钟按单号查，不会重发；客户看到\"处理中\"",
+          "MANUAL": "30 分钟仍查不到，已转财务人工核对；客户看到\"处理中\"",
+          "DONE": "已到 MT5 {{login}}",
+          "FAILED": "MT5 拒绝，钱已退回钱包可用",
+          "FAILED_VOID": "财务已确认失败；钱仍冻结在钱包，等日对账确认后退回可用"
+        },
+        "m2w": {
+          "PENDING": "正在从 MT5 扣，钱包还没加",
+          "PROCESSING": "正在从 MT5 扣，钱包还没加",
+          "UNKNOWN": "MT5 没及时回复：每 5 分钟按单号查，不会重发；客户看到\"处理中\"",
+          "MANUAL": "30 分钟仍查不到，已转财务人工核对；客户看到\"处理中\"",
+          "DONE": "已到钱包",
+          "FAILED": "MT5 拒绝，钱没扣"
+        },
+        "parent": {
+          "DONE": "两段都完成，钱已到 {{b}}",
+          "PARTIAL": "第 1 段完成、第 2 段被拒：钱在钱包可用，没进 {{b}}",
+          "PARTIAL_DEBT_REPAID": "第 1 段完成；钱到钱包后先还了欠款，没转入 {{b}}，剩下的在钱包可用",
+          "FAILED": "第 1 段被拒，钱没动",
+          "PENDING": "有一段在等 MT5 结果，钱冻结着；不会重发",
+          "PROCESSING": "有一段在等 MT5 结果，钱冻结着；不会重发",
+          "UNKNOWN": "有一段在等 MT5 结果，钱冻结着；不会重发",
+          "MANUAL": "有一段在等 MT5 结果，钱冻结着；不会重发"
+        }
+      }
+    },
+    "blocks": {
+      "more": "再看 20 条",
+      "loginTitle": "登录记录（门户）",
+      "loginEmpty": "最近 180 天没有登录记录",
+      "loginHint": "保留 180 天；连续输错 5 次锁 15 分钟。国家 / 地区、设备暂未记录。",
+      "at": "时间（服务器）",
+      "country": "国家 / 地区",
+      "device": "设备",
+      "result": "结果",
+      "ok": "成功",
+      "fail": "失败",
+      "reason": {
+        "WRONG_PASSWORD": "密码错误",
+        "LOCKED": "已锁定",
+        "IP_LIMIT": "同 IP 太频繁",
+        "DISABLED": "已禁用"
+      },
+      "activityTitle": "操作记录",
+      "activityHint": "这位客户相关的审批、资金、改资料、改上级、看证件，按时间倒序（来自审计日志和资金流水）。",
+      "activityEmpty": "还没有记录",
+      "actor": "经办人",
+      "category": "类别",
+      "what": "做了什么",
+      "system": "系统"
     }
   },
   "asg": {
@@ -1237,6 +1404,8 @@
       "total": "提醒",
       "high": "高级",
       "overdueN": "超 24 小时",
+      "older": "另有 {{n}} 条待处理提醒早于所选时间段（按发现时间；首页待办也算它们）",
+      "olderAll": "看全部",
       "empty": "没有提醒",
       "emptyD": "同步发现 MT5 里的异常修改时会出现在这里。",
       "search": "搜提醒内容",
@@ -1449,6 +1618,10 @@
     "limitsDone": "出金限额已保存。"
   },
   "funds": {
+    "emptyWd": "暂无出金记录",
+    "emptyAdj": "暂无调账",
+    "emptyDep": "暂无待财务处理的入金回调",
+    "emptyTransfers": "暂无划转记录",
     "title": "资金管理",
     "listTitle": "划转记录",
     "customer": "客户",
@@ -1530,7 +1703,8 @@
     },
     "adjSrc": {
       "NORMAL": "普通调账",
-      "CLAWBACK": "调账扣回"
+      "CLAWBACK": "调账扣回",
+      "ADD_BACK": "补加"
     },
     "adjStatus": {
       "PENDING": "待审批",
@@ -1608,6 +1782,8 @@
     "added": "已加限制",
     "released": "已解除限制",
     "empty": "没有限制记录",
+    "older": "另有 {{n}} 条生效中的限制早于所选时间段（按加的时间）",
+    "olderAll": "看全部",
     "total": "共 {{n}} 条",
     "more": "加载更多",
     "onlyWithdrawal": "本批只做限制出金",
@@ -1946,5 +2122,99 @@
     },
     "initiator": "发起人",
     "noOrders": "还没有换上级单"
+  },
+  "recon": {
+    "emptyNone": "暂无对账差异",
+    "title": "对账差异",
+    "back": "← 返回资金管理",
+    "noPerm": "没有查看对账差异的权限（ZJ-09）",
+    "entry": "对账差异",
+    "stats": {
+      "diffs": "差异",
+      "open": "待处理",
+      "overdue": "超 24 小时",
+      "waitOver3d": "等调账超 3 天",
+      "waiting": "等调账审批",
+      "done": "已处理"
+    },
+    "status": {
+      "OPEN": "待处理",
+      "PROCESSING": "处理中",
+      "WAITING_ADJUSTMENT": "处理中·等调账审批",
+      "DONE": "已处理"
+    },
+    "party": {
+      "MT5": "MT5",
+      "TOPUP": "TopUP"
+    },
+    "type": {
+      "MT5_NON_CRM_BALANCE": "MT5 后台改余额（备注不是 CRM#）",
+      "MT5_MISSING": "CRM 有、MT5 没有",
+      "CRM_NOT_DONE": "MT5 有、CRM 没完成",
+      "AMOUNT_MISMATCH": "金额不一致",
+      "DEAL_MISSING": "成交被删（已算佣金）",
+      "VOLUME_MISMATCH": "成交量变了（已算佣金）",
+      "UNKNOWN_LOGIN": "不认识的 MT5 账号",
+      "TOPUP_MISSING": "TopUP 有、CRM 没有",
+      "TOPUP_REVERSED": "TopUP 冲正",
+      "TOPUP_AMOUNT_MISMATCH": "TopUP 实付和 CRM 入账不一致",
+      "PAYOUT_STATUS_MISMATCH": "出金付款状态不一致（TopUP 已付款）",
+      "PAYOUT_PAID_AFTER_REFUND": "出金已退回钱包后 TopUP 又付了"
+    },
+    "overdueTag": "超 24 小时",
+    "waitOver3dTag": "等调账超 3 天",
+    "foundAt": "发现时间",
+    "serverDay": "对账日",
+    "typeLabel": "差异类型",
+    "partyLabel": "对方",
+    "refNo": "单号 / 成交号",
+    "crmAmount": "CRM 金额",
+    "partyAmount": "对方金额",
+    "claimedBy": "领取人",
+    "me": "我",
+    "from": "从（服务器日）",
+    "to": "到（服务器日）",
+    "q": "单号 / 成交号 / 客户编号",
+    "defaultRange": "按发现时间筛，默认近 30 天；统计卡不随状态筛选变。",
+    "claim": "领取",
+    "release": "放回",
+    "acknowledge": "认领 MT5 后台改余额",
+    "close": "核实后标已处理",
+    "clawback": "发起扣回调账",
+    "makeup": "补单入账（按实付金额）",
+    "makeupWarn": "按 TopUP 实付 {{amount}} USDT 给客户 {{customer}} 补一张入金单并入账（TopUP 到账编号 {{ref}}）：先还欠款，这笔 24 小时内不能出金，客户收到入账通知，差异标已处理。同一笔到账只能补一次，之后迟到的回调只记\"已去重\"。",
+    "rejudge": "改判已完成",
+    "rejudgeWarn": "把出金单 {{ref}}（{{amount}} USDT，客户 {{customer}}）从\"已退回钱包\"改判为\"已完成\"：按现在这一刻记一笔出金业绩，不动钱包。之后在这条差异上\"发起扣回调账\"从主钱包扣回 {{amount}}，可用不够的记欠款；调账审批通过后差异自动标已处理。改判只能做一次。",
+    "clawMainWarn": "从客户 {{customer}} 的主钱包扣回 {{amount}}（差异 {{ref}}）：只扣可用余额，不够的记欠款。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
+    "ackWarn": "确认这笔 {{amount}}（成交 {{ref}}）是 MT5 后台改的余额：会记一张\"MT5 后台改余额\"资金单留痕，不动客户钱包，差异标已处理。",
+    "closeWarn": "核实后标已处理：不动任何钱，原因会写进审计。",
+    "clawWarn": "从客户 {{customer}} 的佣金钱包扣回 {{amount}}（差异 {{ref}}）。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
+    "clawAmountRange": "扣回金额要大于 0、不超过 {{max}}（这个 IB 在这笔成交上拿的佣金）",
+    "clawVolumeHint": "成交量从 {{crm}} 变成 {{party}}（原值）：这个 IB 按原成交量拿了 {{paid}}（整笔佣金，不是差额）。预填按成交量比例算的 {{suggested}}，请核对后再提交，不能超过 {{paid}}。",
+    "colon": "：",
+    "emptyList": "没有符合条件的差异",
+    "batch": {
+      "title": "对账批次",
+      "empty": "还没有对账批次（夜间任务链第 ③ 步对完一天就有一张）",
+      "status": {
+        "RUNNING": "对账中",
+        "DONE": "已对完",
+        "FAILED": "对账失败"
+      },
+      "counts": "一致 {{match}} 条、差异 {{diff}} 条",
+      "unhandled": "还没处理完 {{n}} 条",
+      "endedAt": "对完于 {{at}}",
+      "startedAt": "开始于 {{at}}",
+      "attempt": "第 {{n}} 次",
+      "error": "失败原因：{{msg}}",
+      "rerunHint": "修好后请运维重跑：crm nightly rerun {{day}} --from 3",
+      "view": "看这一批的差异",
+      "filter": "对账日 {{day}} · {{party}}",
+      "clear": "看全部差异"
+    },
+    "addBack": "发起补加调账",
+    "addBackWarn": "给客户 {{customer}} 的主钱包补加 {{amount}}（划转单 {{ref}}：MT5 已扣、钱包没进）。提交后差异变为\"处理中·等调账审批\"，审批通过后加进可用余额（有欠款先还）、差异自动标已处理，驳回或撤回回到待处理。",
+    "rejudgeW2mWarn": "把钱包 → MT5 划转单 {{ref}}（{{amount}}，客户 {{customer}}）从\"已失败\"改判为\"已完成\"：MT5 那边有这笔，而日对账已经把钱退回了钱包。改判不动钱包；之后在这条差异上\"发起扣回调账\"从主钱包扣回 {{amount}}，可用不够的记欠款，调账审批通过后差异自动标已处理。改判只能做一次。",
+    "rejudgeM2wWarn": "把 MT5 → 钱包划转单 {{ref}}（{{amount}}，客户 {{customer}}）从\"已失败\"改判为\"已完成\"：MT5 已经扣了这笔，钱包还没进。改判不动钱包；之后在这条差异上\"发起补加调账\"把 {{amount}} 加进主钱包，审批通过后差异自动标已处理。改判只能做一次。"
   }
 }

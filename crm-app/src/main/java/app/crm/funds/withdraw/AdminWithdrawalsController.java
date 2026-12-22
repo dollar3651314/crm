@@ -30,8 +30,8 @@ public class AdminWithdrawalsController {
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String status,
-      @RequestParam(required = false) String chain, HttpServletRequest req) {
-    return service.adminList(AdminContext.of(req), size, after, status, chain);
+      @RequestParam(required = false) String chain, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
+    return service.adminList(AdminContext.of(req), size, after, status, chain, span, from, to);
   }
 
   /** B6-12：资金管理页点开一张（ZJ-01）或审批中心看出金单（SP-05 出金审批）；任一即可，数据范围照旧 */

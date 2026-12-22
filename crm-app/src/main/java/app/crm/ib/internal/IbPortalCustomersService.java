@@ -31,14 +31,28 @@ public class IbPortalCustomersService {
   private final JdbcTemplate jdbc;
   private final IbTrees trees;
   private final IbInviteService invites;
+  private final java.time.Clock clock;
 
-  public IbPortalCustomersService(JdbcTemplate jdbc, IbTrees trees, IbInviteService invites) {
+  public IbPortalCustomersService(JdbcTemplate jdbc, IbTrees trees, IbInviteService invites, java.time.Clock clock) {
     this.jdbc = jdbc;
     this.trees = trees;
     this.invites = invites;
+    this.clock = clock;
   }
 
   public Map<String, Object> customers(long customerId) {
+    return customers(customerId, null, null, null);
+  }
+
+  /**
+   * 同上，按开户时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L17）。名下客户是 IB 自己的客户目录，页面默认"全部"、不带时间参数
+   * （LB-2 例外，同 L11 员工，主会话 12-22 定、报 Amos 作默认）；带了按 {@link app.crm.common.web.DayRange#ofAllowingAll}："全部"真不限时间。
+   * 选了时间段时只列开户时间（mt_account.opened_at，UTC）在里面的账号行；没开户的那几行（没有开户时间）不列；统计按筛完的行算，回起止。
+   * 列表本来就整批取出在内存里排序，时间段也在内存里筛，SQL 不变。
+   */
+  public Map<String, Object> customers(long customerId, String span, String from, String to) {
+    boolean timed = !(span == null || span.isBlank()) || !(from == null || from.isBlank()) || !(to == null || to.isBlank());
+    app.crm.common.web.DayRange range = timed ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock) : null;
     Long me = invites.activeNode(customerId);
     if (me == null) throw new BizException(404, "NOT_IB", "你还不是 IB");
     List<IbTrees.Node> tree = trees.subtree(me);
@@ -83,8 +97,12 @@ public class IbPortalCustomersService {
           String source = ib == me ? (parentCust != null && parentCust == myCustomer ? "DIRECT" : "MOVED") : "SUB";
           String code = rs.getString("account_type_code");
           String[] t = code != null && types.containsKey("#" + code) ? types.get("#" + code) : types.get(rs.getString("group_name"));
+          LocalDateTime opened = rs.getObject("opened_at", LocalDateTime.class);
+          if (range != null && range.from() != null
+              && (opened == null || opened.isBefore(range.startUtc()) || !opened.isBefore(range.endUtc()))) return;
+          if (range != null && range.from() == null && opened != null && !opened.isBefore(range.endUtc())) return;
           rows.add(row(rs.getLong("login"), rs.getString("name"), rs.getString("email"), rs.getObject("kyc_verified_at") != null, t, source,
-              ib == me ? null : viaName.get(viaOf.get(ib)), rs.getObject("opened_at", LocalDateTime.class)));
+              ib == me ? null : viaName.get(viaOf.get(ib)), opened));
         }, nodeIds);
     // 名下（默认上级在子树里）但账号都不在这棵子树里的客户（还没开户、账号被单独挂走的）
     Object[] custIds = tree.stream().map(IbTrees.Node::customerId).toArray();
@@ -93,6 +111,8 @@ public class IbPortalCustomersService {
         rs -> {
           long cid = rs.getLong("id");
           if (withAccount.contains(cid)) return;
+          // 选了时间段：没开户的没有开户时间，不列（"全部"照列）
+          if (range != null && range.from() != null) return;
           Long ib = nodeOfCustomer.get(rs.getLong("parent_ib_id"));
           if (ib == null) return;
           rows.add(row(null, rs.getString("name"), rs.getString("email"), rs.getObject("kyc_verified_at") != null, null, ib == me.longValue() ? "DIRECT" : "SUB",
@@ -107,7 +127,7 @@ public class IbPortalCustomersService {
     stats.put("viaSub", rows.size() - direct);
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("items", rows);
-    out.put("stats", stats);
+    out.put("stats", app.crm.common.web.DayRange.withRange(stats, range));
     return out;
   }
 

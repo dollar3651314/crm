@@ -24,6 +24,12 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class CustomerProfileService {
+  /**
+   * 待分配池的口径（B6-10 审查 🟡2，说明书 32 的 TZ-9）：没有销售、没被禁用。分配页列表（{@code unassigned=true}）和首页待办 {@code SALES_POOL}
+   * 都走 {@link #poolCount} / 本条件，两边数字一样；数据范围照常叠加（只看名下 / 团队的人数不到池里的客户）。
+   */
+  static final String POOL = "c.sales_id IS NULL AND c.status <> 'DISABLED'";
+
   private final JdbcTemplate jdbc;
   private final Audit audit;
   private final SalesRules sales;
@@ -31,7 +37,12 @@ public class CustomerProfileService {
 
   private final app.crm.ib.api.IbLiaisons liaisons;
 
-  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons) {
+  /** 员工站内信（B6-10：E-33 转入销售、E-34 离职交接接手人） */
+  private final app.crm.notify.api.Notices notices;
+
+  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons,
+      app.crm.notify.api.Notices notices) {
+    this.notices = notices;
     this.liaisons = liaisons;
     this.jdbc = jdbc;
     this.audit = audit;
@@ -118,6 +129,18 @@ public class CustomerProfileService {
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
       Boolean unassigned, Boolean verified, Integer size, String after) {
+    return list(ctx, q, status, tagId, hasFollowUp, salesId, unassigned, verified, null, null, null, size, after);
+  }
+
+  /**
+   * 第 6 批 B6-9（说明书 35 LB-2、AC-35-06 L1）：按注册时间（{@code c.created_at}，UTC）筛。span / from / to 都空 = 不按时间筛
+   * （待分配池、销售跟进也调这个接口，不能悄悄变成近 30 天）；客户列表页总是显式发 span（默认 30d）。规则见 {@link app.crm.common.web.DayRange}
+   * （"全部" = 最近 12 个月、自定义最长 12 个月）。索引以 EXPLAIN 实测（测试库，数据很少，2026-12-21）为准：不带名下 / 团队范围走 {@code idx_customer_created}，
+   * 带名下范围走 {@code idx_customer_sales} 再排序（{@code (sales_id, created_at, id)} 复合索引主会话记进待统一修复）。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, String q, String status, Long tagId, Boolean hasFollowUp, Long salesId,
+      Boolean unassigned, Boolean verified, String span, String from, String to, Integer size, String after) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     Long before = p.after() == null ? null : p.after().id();
     StringBuilder where = new StringBuilder(" WHERE 1=1");
@@ -149,7 +172,12 @@ public class CustomerProfileService {
       where.append(" AND c.sales_id = ?");
       args.add(salesId);
     }
-    if (Boolean.TRUE.equals(unassigned)) where.append(" AND c.sales_id IS NULL");
+    if (Boolean.TRUE.equals(unassigned)) where.append(" AND ").append(POOL);
+    if (range != null) {
+      where.append(" AND c.created_at >= ? AND c.created_at < ?");
+      args.add(range.startUtc());
+      args.add(range.endUtc());
+    }
     // AC-35-05：按"已认证"筛（kyc_verified_at 不空；false = 还没认证）
     if (Boolean.TRUE.equals(verified)) where.append(" AND c.kyc_verified_at IS NOT NULL");
     else if (Boolean.FALSE.equals(verified)) where.append(" AND c.kyc_verified_at IS NULL");
@@ -200,7 +228,21 @@ public class CustomerProfileService {
       Map<String, Object> last = pageItems.get(pageItems.size() - 1);
       next = new Paging.Cursor(LocalDateTime.parse((String) last.get("createdAt")), ((Number) last.get("id")).longValue()).encode();
     }
-    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, Map.of("verified", verifiedCnt == null ? 0 : verifiedCnt));
+    Map<String, Object> stats = new LinkedHashMap<>();
+    stats.put("verified", verifiedCnt == null ? 0 : verifiedCnt);
+    // B6-9：按时间段查时回实际的服务器日起止，页面写"x 至 y（服务器日期）"
+    if (range != null) {
+      stats.put("from", range.from() == null ? null : range.from().toString());
+      stats.put("to", range.to().toString());
+    }
+    return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, stats);
+  }
+
+  /** 待分配池人数（首页待办 SALES_POOL 用）：和列表 unassigned=true 同一个条件、同一个数据范围 */
+  public long poolCount(AdminContext ctx) {
+    DataScope.Clause scope = ctx.scope("c.sales_id");
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND " + POOL, Long.class, scope.args().toArray());
+    return n == null ? 0 : n;
   }
 
   private static String time(java.sql.Timestamp ts) {
@@ -264,6 +306,8 @@ public class CustomerProfileService {
     c.put("tags", jdbc.query("SELECT t.id, t.name FROM customer_tag_link l JOIN customer_tag t ON t.id = l.tag_id WHERE l.customer_id = ? ORDER BY t.name",
         (rs, i) -> Map.of("id", rs.getLong(1), "name", rs.getString(2)), id));
     c.put("followUps", followUps(id));
+    // KH-15（看客户的交易账号，31 §2）：没有的员工，交易账号和 MT5 侧改动这两块整块不回（只守接口入口 KH-01 不够）
+    if (!ctx.has("KH-15")) return c;
     c.put("accounts", jdbc.query("SELECT login, group_name, leverage, status FROM mt_account WHERE customer_id = ? ORDER BY login",
         (rs, i) -> Map.of("login", rs.getLong(1), "group", rs.getString(2), "leverage", rs.getInt(3), "status", rs.getString(4)), id));
     // AC-15-02：近 30 天 MT5 侧直接改了这位客户账号的（同步发现的外部改动，mt_change.source = MT5），档案顶上黄条；最多 5 条
@@ -280,6 +324,45 @@ public class CustomerProfileService {
         }, id, ClockConfig.utc(clock).minusDays(30)));
     return c;
   }
+
+  /** 登录记录保留天数（流程 20 客户档案：保留 180 天）：接口只回这段时间里的 */
+  public static final int LOGIN_LOG_DAYS = 180;
+
+  /**
+   * 客户档案"登录记录"块（B6-11a，KH-08；原型 内部后台.html 第 1399 行）：门户登录的时刻（服务器时间）、IP、成功 / 失败和原因，按时间倒序、游标翻页，
+   * 只回最近 {@link #LOGIN_LOG_DAYS} 天。原型里的"国家 / 地区""设备"表里没有存（customer_login_log 只有 IP、结果、原因），回 null、记待办清单。
+   * 能不能看这位客户由调用方先核（{@link #checkVisible}）。
+   */
+  public app.crm.common.web.Paging.Page<Map<String, Object>> loginLogs(long customerId, app.crm.common.web.Paging p) {
+    java.time.LocalDateTime since = ClockConfig.utc(clock).minusDays(LOGIN_LOG_DAYS);
+    Long total = jdbc.queryForObject("SELECT COUNT(*) FROM customer_login_log l WHERE l.customer_id = ? AND l.at_utc >= ?", Long.class, customerId, since);
+    List<Object> args = new java.util.ArrayList<>(List.of(customerId, since));
+    String keyset = p.keyset(LOGIN_CURSOR, false, args);
+    args.add(p.fetch());
+    List<app.crm.common.web.Paging.Cursor> cursors = new java.util.ArrayList<>();
+    List<Map<String, Object>> items = jdbc.query("SELECT l.id, l.at_utc, l.ip, l.ok, l.reason FROM customer_login_log l WHERE l.customer_id = ? AND l.at_utc >= ?"
+        + keyset + " ORDER BY l.at_utc DESC, l.id DESC LIMIT ?", (rs, i) -> {
+          java.time.LocalDateTime at = rs.getTimestamp("at_utc").toLocalDateTime();
+          cursors.add(new app.crm.common.web.Paging.Cursor(at, rs.getLong("id")));
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("at", app.crm.common.time.ServerTime.toWall(at.toInstant(java.time.ZoneOffset.UTC))
+              .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+          m.put("ip", rs.getString("ip"));
+          m.put("country", null);
+          m.put("device", null);
+          m.put("ok", rs.getBoolean("ok"));
+          m.put("reason", rs.getString("reason"));
+          return m;
+        }, args.toArray());
+    String next = null;
+    if (items.size() > p.size()) {
+      items = new java.util.ArrayList<>(items.subList(0, p.size()));
+      next = cursors.get(p.size() - 1).encode();
+    }
+    return new app.crm.common.web.Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+  }
+
+  static final app.crm.common.web.Paging.CursorCols LOGIN_CURSOR = new app.crm.common.web.Paging.CursorCols("customer_login_log", "l", "at_utc", "id");
 
   public List<Map<String, Object>> followUps(long customerId) {
     return jdbc.query("SELECT f.id, f.staff_id, s.name AS staff_name, f.content, f.created_at FROM customer_follow_up f"
@@ -367,8 +450,15 @@ public class CustomerProfileService {
       if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", at)) {
         throw new BizException(409, "SALES_CHANGED", "客户销售已变，请刷新", Map.<String, Object>of("customerId", cid));
       }
-      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer", String.valueOf(cid), "改销售",
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer", String.valueOf(cid), "改销售",
           Map.of("salesId", before == null ? "" : before), Map.of("salesId", salesId == null ? "" : salesId), Map.of(), ctx.ip(), reason, true));
+      // B6-10（说明书 32 的 E-33、流程 ⑫-2：运营分配 / 批量改销售 → 新销售站内信）。同一事务；改回原销售、放回待分配池不发；
+      // 新销售已禁用不写（TZ-7）。团队内转移"两位销售都收到"（⑫-4）随团队功能做（团队未上线，TEAM 按 OWN）
+      if (salesId != null && !salesId.equals(before)) {
+        String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, cid);
+        notices.add(salesId, "CUSTOMER", "E-33", Map.of("customerNo", app.crm.customer.api.CustomerNo.display(no)), "customer", String.valueOf(cid),
+            "E-33:customer:" + cid + ":at:" + at.toInstant(java.time.ZoneOffset.UTC).toEpochMilli() + ":sales:" + salesId);
+      }
       changed++;
     }
     return Map.of("changed", changed);
@@ -394,7 +484,13 @@ public class CustomerProfileService {
     int ibs = liaisons.handover(fromStaff, toStaff);
     jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
         fromStaff, toStaff, moved, reason.strip(), ctx.staffId(), now);
-    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "客户资料", "customer_handover", String.valueOf(toStaff), "离职交接",
+    // B6-10（说明书 32 的 E-34、流程 ⑫-7：离职交接 → 接手人站内信，一次交接一条，写交过来几个客户、几个 IB）。什么都没交过来不发
+    if (moved > 0 || ibs > 0) {
+      String fromName = jdbc.queryForObject("SELECT name FROM staff WHERE id = ?", String.class, fromStaff);
+      notices.add(toStaff, "CUSTOMER", "E-34", Map.of("from", fromName == null ? "" : fromName, "customers", String.valueOf(moved), "ibs", String.valueOf(ibs)),
+          null, null, "E-34:handover:" + fromStaff + ":to:" + toStaff + ":at:" + now.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
+    }
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer_handover", String.valueOf(toStaff), "离职交接",
         Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved, "ibs", ibs), Map.of(), ctx.ip(), reason.strip(), true));
     return Map.of("customers", moved, "ibs", ibs, "fromStaff", fromStaff, "toStaff", toStaff);
   }

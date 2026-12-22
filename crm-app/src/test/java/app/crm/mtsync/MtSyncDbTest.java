@@ -28,6 +28,7 @@ import org.springframework.test.context.ActiveProfiles;
  */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-mt-sync")
 @ActiveProfiles("test")
+@app.crm.arch.RestoresSharedRows({"mt_group", "mt_symbol"})
 class MtSyncDbTest {
   /** 假目录：用例里改 accounts 再同步 */
   static final class FakeDir implements MtDirectory {
@@ -262,7 +263,7 @@ class MtSyncDbTest {
     };
     app.crm.mtsync.internal.MtSyncService svc = new app.crm.mtsync.internal.MtSyncService(flaky, dir, ctx.getBean(app.crm.common.audit.Audit.class),
         java.time.Clock.systemUTC(), txm, ctx.getBean(app.crm.mtsync.internal.GroupSegments.class), ctx.getBean(app.crm.mtsync.api.MtAlerts.class),
-        ctx.getBean(app.crm.mtsync.api.GroupCoverage.class));
+        ctx.getBean(app.crm.mtsync.api.GroupCoverage.class), ctx.getBean(app.crm.recon.api.ReconDiffs.class));
     org.assertj.core.api.Assertions.assertThatThrownBy(svc::syncAsync).isInstanceOf(org.springframework.dao.TransientDataAccessResourceException.class);
     // 没复位的话这里是 409 SYNC_RUNNING
     org.assertj.core.api.Assertions.assertThatThrownBy(svc::syncAsync).isInstanceOf(org.springframework.dao.TransientDataAccessResourceException.class);
@@ -312,5 +313,42 @@ class MtSyncDbTest {
     jdbc.update("UPDATE mt_change SET status='ACK' WHERE login=8100072");
     sync.sync("MANUAL");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_change WHERE login=8100072 AND source='RECON' AND status='NEW'", Long.class)).isEqualTo(1);
+  }
+
+  /** 第 6 批 B6-2：用一个自己的时钟另建同步服务，能把两轮放在两个服务器日（证明跨日也只一条靠 open_login 唯一键，不是靠同一天的唯一键） */
+  app.crm.mtsync.internal.MtSyncService syncAt(app.crm.testsupport.MutableClock clock) {
+    return new app.crm.mtsync.internal.MtSyncService(jdbc, dir, ctx.getBean(app.crm.common.audit.Audit.class), clock,
+        ctx.getBean(org.springframework.transaction.PlatformTransactionManager.class), ctx.getBean(app.crm.mtsync.internal.GroupSegments.class),
+        ctx.getBean(app.crm.mtsync.api.MtAlerts.class), ctx.getBean(app.crm.mtsync.api.GroupCoverage.class), ctx.getBean(app.crm.recon.api.ReconDiffs.class));
+  }
+
+  void clearUnknownDiffs() {
+    jdbc.update("DELETE FROM recon_diff WHERE diff_type = 'UNKNOWN_LOGIN' AND login IN (5100999, 7000001)");
+  }
+
+  @Test
+  @DisplayName("AC-08-06 AC-08-60 B6-2：受管组里 MT5 有、crm 没有的账号 5100999 → 对账差异\"crm 没有这个账号\"1 条、crm 不建档；crm 不管的组 demo\\x 的 7000001 不出差异；"
+      + "第二天再跑一轮 5100999 还在 → 仍只 1 条（次数 2）")
+  void unknownLoginBecomesOneReconDiff() {
+    clearUnknownDiffs();
+    try {
+      app.crm.testsupport.MutableClock clock = new app.crm.testsupport.MutableClock(java.time.Instant.parse("2031-03-03T10:00:00Z"));
+      app.crm.mtsync.internal.MtSyncService svc = syncAt(clock);
+      dir.accounts.add(acc(8_100_081L, "real\\standard", 100, "0"));
+      svc.sync("MANUAL");
+      dir.accounts.add(acc(5_100_999L, "real\\standard", 100, "0"));
+      dir.accounts.add(acc(7_000_001L, "demo\\x", 100, "0"));
+      assertThat(svc.sync("MANUAL").result()).isEqualTo("OK");
+      assertThat(jdbc.queryForList("SELECT CONCAT(party, ' ', diff_type, ' ', ref_no, ' ', login, ' ', status, ' ', server_day, ' ', seen_count) FROM recon_diff"
+          + " WHERE login IN (5100999, 7000001)", String.class)).containsExactly("MT5 UNKNOWN_LOGIN 5100999 5100999 OPEN 2031-03-03 1");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE login IN (5100999, 7000001)", Long.class)).as("crm 不新建账号").isZero();
+
+      clock.set(java.time.Instant.parse("2031-03-04T10:00:00Z"));
+      assertThat(svc.sync("MANUAL").result()).isEqualTo("OK");
+      assertThat(jdbc.queryForList("SELECT CONCAT(diff_type, ' ', ref_no, ' ', server_day, ' ', seen_count) FROM recon_diff WHERE login IN (5100999, 7000001)", String.class))
+          .as("连续两轮（跨日）只有 1 条").containsExactly("UNKNOWN_LOGIN 5100999 2031-03-03 2");
+    } finally {
+      clearUnknownDiffs();
+    }
   }
 }

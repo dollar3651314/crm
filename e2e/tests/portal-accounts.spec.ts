@@ -1,4 +1,4 @@
-import { expect, shownDialog, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -118,7 +118,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   const country = page.getByRole('combobox', { name: '居住国家' });
   await country.click();
   await country.fill('泰国');
-  await page.locator('.ant-select-item-option', { hasText: '泰国' }).first().click();
+  await dropdownOption(await shownSelectDropdown(page), '泰国').first().click();
   await page.getByLabel('邮箱').fill(email);
   await page.getByRole('button', { name: '发送验证码' }).click();
   await page.getByLabel('验证码').fill(await codeFor(email));
@@ -238,6 +238,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${path} ${width} 横滑`).toBe(true);
       }
       await page.goto('/accounts');
+      await expect(page.getByTestId(`acc-${login}`)).toBeVisible();
       await headerFits(page, `${width} ${theme} 中文`);
       // 手机宽度：导航在底部标签栏（照原型），顶栏不放导航；宽屏相反
       await expect(page.getByTestId('tabbar')).toBeVisible({ visible: width <= 760 });
@@ -266,6 +267,10 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
  */
 async function headerFits(page: Page, label: string) {
   await expect(page.getByTestId('server-tz')).toBeVisible();
+  // 导航要等 /api/portal/auth/me 回来（登录后才渲染），时区标记等的是 /api/ping，两者先后不定：先等要量的导航到齐再量（#114 e2e 红）
+  await expect(page.locator('.ptop .pnav a:visible, .tabbar a:visible'), `${label}：导航到齐`).toHaveCount(5);
+  // 量的每一段都要等到（scripts/check-e2e-measure.mjs）：LOGO、时区标记、语言按钮各一个
+  await expect(page.locator('.ptop .lg, .ptop .server-tz, .ptop > .ant-btn'), `${label}：LOGO、时区、语言按钮`).toHaveCount(3);
   const boxes = await page.evaluate(() =>
     [...document.querySelectorAll('.ptop .lg, .ptop .pnav a, .ptop .server-tz, .ptop > .ant-btn, .tabbar a')]
       .map((el) => {

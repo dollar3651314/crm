@@ -34,6 +34,7 @@ public final class NewFundTx {
   private String payoutNo;
   private Integer payoutAttempt;
   private String txNo;
+  private boolean makeup;
 
   private NewFundTx(FundTxType type) {
     this.type = Objects.requireNonNull(type, "type");
@@ -136,6 +137,14 @@ public final class NewFundTx {
   }
 
   /** 回调等调用方先在事务外取好单号，再把建单和钱包记账放进同一事务。 */
+  /** 补单入账（B6-4，N12 ②：makeup = 1 的入账 24 小时内不能出金） */
+  public NewFundTx makeup(boolean v) {
+    this.makeup = v;
+    return this;
+  }
+
+  public boolean makeup() { return makeup; }
+
   public NewFundTx txNo(String v) {
     txNo = v;
     return this;
