@@ -97,7 +97,7 @@ class ParentIbIdSpaceTest {
         "customer_session.customer_id", "customer_login_log.customer_id", "sales_assignment_log.customer_id", "wallet.customer_id",
         "customer_notice.customer_id", "kyc_application.customer_id", "mt_open_order.customer_id", "mt_leverage_order.customer_id",
         "customer_tag_link.customer_id", "customer_follow_up.customer_id", "deposit_address.customer_id", "fund_tx.customer_id",
-        "provider_callback.customer_id", "perf_event.customer_id", "recon_diff.customer_id", "restriction.customer_id")) {
+        "provider_callback.customer_id", "perf_event.customer_id", "recon_diff.customer_id", "restriction.customer_id", "customer_note.customer_id", "withdraw_address_block.customer_id")) {
       REG.put(c, Sp.CUST);
     }
     for (String c : List.of("ib_node.id", "ib_node.parent_ib_id", "ib_application.parent_ib_id", "ib_application.inviter_ib_id", "ib_application.ib_id",

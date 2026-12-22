@@ -55,6 +55,10 @@ public enum TemplateKey {
   // 主题 = 站内信标题、正文 = 站内信正文，由 {@link Templates#renderNotice} 渲染；后台可改；站内信不加邮件的固定结尾。V49 种子
   CUST_TRANSFER_RETURNED("CUST_TRANSFER_RETURNED", Audience.CUSTOMER, "客户站内信：划转金额已退回可用", "Customer notice: transfer amount returned",
       List.of("amount", "login"), List.of()),
+  // 第 6 批 B6-11b：出金地址被停用（说明书 32 的 E-51：站内信 + 邮件；不带停用原因；V54 种子）。邮件和别的客户邮件一样加固定结尾"这不是你本人的操作？请马上联系客服。"，
+  // 所以邮件正文不再写说明书原文的最后一句"如果不是你要求的，请联系客服。"（意思相同，免得一封信说两遍）；站内信照说明书原文
+  CUST_WITHDRAW_ADDRESS_DISABLED("CUST_WITHDRAW_ADDRESS_DISABLED", Audience.CUSTOMER, "客户：出金地址已停用", "Customer: withdrawal address disabled",
+      List.of("chain", "addressMasked"), List.of()),
   LIMITER_DOWN("LIMITER_DOWN", Audience.SECURITY, "告警：出金限流服务不可用", "Alert: withdrawal rate limiter unavailable",
       List.of("service"), List.of()),
   ALERT_TEST("ALERT_TEST", Audience.SECURITY, "已加入 crm 提醒", "You are now on a crm alert list", List.of("category"), List.of()),
@@ -138,7 +142,8 @@ public enum TemplateKey {
       case STAFF_INVITE -> TAIL_INVITE;
       case CUST_CODE -> TAIL_CUSTOMER_CODE;
       case CUST_REGISTERED, CUST_IB_NEW_CUSTOMER, CUST_IB_NEW_REFERRAL, CUST_KYC_APPROVED, CUST_KYC_REJECTED, CUST_MT_OPENED,
-          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED -> TAIL_CUSTOMER;
+          CUST_WITHDRAW_SUBMITTED, CUST_WITHDRAW_REJECTED, CUST_WITHDRAW_COMPLETED, CUST_COMMISSION_SETTLED, CUST_CWD_REJECTED, CUST_IB_APPROVED,
+          CUST_WITHDRAW_ADDRESS_DISABLED -> TAIL_CUSTOMER;
       default -> null;
     };
     return t == null ? null : t.get("en".equals(lang) ? 1 : 0);

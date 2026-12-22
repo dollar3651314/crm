@@ -358,6 +358,23 @@ public class AuditQuery {
   }
 
   /** 筛选项里查经办人的 SQL（where 是 {@link #where} 拼好的，第一个条件是数据范围）；公开给执行计划测试 AuditOptionsPlanTest 用 */
+  /**
+   * 某个对象最近一次某个动作的审计：时间（服务器时间）、经办人、原因；没有回空。B6-11b 解禁弹窗要显示"禁用于什么时候、经办人、原因"
+   * （原型 custUnban；读审计只许在这个类里）。走 idx_audit_obj_at。
+   */
+  public java.util.Optional<Map<String, Object>> latest(String objectType, String objectId, String action) {
+    List<Map<String, Object>> l = jdbc.query("SELECT a.at_utc, a.actor_name, a.reason FROM audit_log a WHERE a.object_type = ? AND a.object_id = ? AND a.action = ?"
+        + " ORDER BY a.at_utc DESC, a.id DESC LIMIT 1", (rs, i) -> {
+          Map<String, Object> m = new java.util.LinkedHashMap<>();
+          m.put("at", app.crm.common.time.ServerTime.toWall(rs.getTimestamp(1).toLocalDateTime().toInstant(java.time.ZoneOffset.UTC))
+              .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
+          m.put("actorName", rs.getString(2));
+          m.put("reason", rs.getString(3));
+          return m;
+        }, objectType, objectId, action);
+    return l.stream().findFirst();
+  }
+
   public static String actorsSql(String where) {
     return "SELECT a.actor_type, a.actor_id, MAX(a.actor_name) AS name FROM audit_log a IGNORE INDEX (" + ACTOR_INDEX + ")" + where
         + " GROUP BY a.actor_type, a.actor_id ORDER BY MAX(a.id) DESC LIMIT ?";
