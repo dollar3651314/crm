@@ -325,4 +325,43 @@ class RestoreGateWithdrawDbTest extends WithdrawalPayoutContractSupport {
       jdbc.update("DELETE FROM restore_state");
     }
   }
+
+  @Test
+  @DisplayName("B7-2 #150 复审 🟡1：转换列完 id 后客户撤回挂起的待付款单 → 逐张 UPDATE 的状态条件挡住，仍是已撤回、钱已解冻、不打待核对")
+  void withdrawnAfterListing() throws Exception {
+    long c1 = customer("1000.00");
+    long c2 = customer("1000.00");
+    WithdrawalPayoutOps.View gateRow = paying(c1, "100.00");
+    TOPUP.available = new BigDecimal("1.00");
+    WithdrawalPayoutOps.View target = approve(ops.submit(c2, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
+    TOPUP.available = new BigDecimal("100000");
+    assertThat(target.status()).isEqualTo("WAIT_PAYMENT");
+    assertThat(tx(() -> svc.add(target.id(), "RISK", app.crm.common.audit.Audit.Actor.system()))).isTrue();
+    assertThat(gateRow.id()).as("闸门那张排在前面：转换列完 id、改到它时停住").isLessThan(target.id());
+    java.util.Map<Long, Object[]> others = ScopedRestoreConversion.snapshotOthers(jdbc, c1, c2);
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(1);
+    try (WalletGate gate = WalletGate.fundTx(env, gateRow.id())) {
+      List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
+      fs.add(pool.submit(() -> tx(() -> {
+        ScopedRestoreConversion.convertAll(conversions);
+        return null;
+      })));
+      gate.await(1, fs);
+      // 转换已经列完 id（停在闸门那张的 UPDATE 上）；这时客户撤回挂起的待付款单（闸门不看 restore_state：
+      // 用例里不开恢复闸门，只模拟"列完 id 到改这张之间状态变了"）
+      svc.withdrawByCustomer(c2, target.id(), "127.0.0.1");
+      assertThat(status(target.id())).isEqualTo("WITHDRAWN");
+      gate.close();
+      fs.get(0).get(30, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+      ScopedRestoreConversion.restoreOthers(jdbc, others);
+    }
+    assertThat(status(gateRow.id())).as("闸门那张照常转").isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(status(target.id())).as("撤回的不被改回待财务确认").isEqualTo("WITHDRAWN");
+    assertThat(restoreCheck(target.id())).isEqualTo("NONE");
+    assertWallet(c2, "1000.00", "0.00");
+    assertWallet(c1, "1000.00", "100.00");
+    assertThat(health.checkCustomer(c2).mismatches()).isEmpty();
+  }
 }

@@ -17,11 +17,16 @@ import org.springframework.stereotype.Component;
  *   <li>待付款（含挂起中，挂起原因不动）、付款中、付款状态不明的出金 → {@code PENDING_FIN_CONFIRM}：钱可能已经付出去了，等财务核对；</li>
  *   <li>审批阶段的出金打 {@code restore_check = PENDING_CHECK}：审批通过也只到待财务确认（N17 ①）；</li>
  *   <li>待审批的调账单打 {@code restore_check}；</li>
- *   <li>未到终态的划转（两个方向）/ 互转子单打 {@code restore_check}。</li>
+ *   <li>未到终态的划转（两个方向）/ 互转子单打 {@code restore_check}；钱包 → MT5 的 {@code FAILED}（钱还冻着、等日对账）也打。</li>
  * </ol>
  * 状态直接改、不经 {@code FundTxService.transition}：一次性批量、经办人"系统·恢复数据"，审计记一条汇总（各类笔数；B7-3 核对页按状态 / restore_check 列单）。
- * <p>划转口径（#150 审查 🟡④）：{@code FAILED_VOID}（MT5 拒了、钱包没退或要人工处理）还能自动走到 {@code DONE}，算没到终态、打标；
- * {@code FAILED} 是终态（钱已退回钱包），只能由财务"改判已完成"（只改账、不发 MT5，主会话 12-22 定不拦），不打标。
+ * <p>划转口径（#150 审查 🟡④；复审 🟡2 主会话 12-22 定）和 {@code FundsHealth.FROZEN} 对齐：
+ * <ul>
+ *   <li>钱包 → MT5 {@code FAILED} = 财务标失败、<b>钱还冻着</b>，等日对账（{@code TransferReconService}）在 MT5 查到就改判完成、查不到就解冻（记 {@code unfrozen_at_utc}）
+ *       → 钱没落定，打标，B7-3 核对页要列出来；已解冻的（{@code unfrozen_at_utc} 有值）不打；</li>
+ *   <li>钱包 → MT5 {@code FAILED_VOID} = MT5 明确拒绝、钱已解冻退回、单号作废，但还能改判完成（R-06-08）→ 照旧打标；</li>
+ *   <li>MT5 → 钱包、互转子单的 {@code FAILED} 是终态（没冻钱），只能由财务"改判已完成"（只改账、不发 MT5，主会话 12-22 定不拦）→ 不打。</li>
+ * </ul>
  * <p>锁：只有带状态条件的 UPDATE、没有加锁读，所以不进 {@code LockOrder.SITES}（规则 6：登记了却没有加锁读会报）；顺序是 restore_state（认领）→ fund_tx。
  */
 @Component
@@ -29,6 +34,9 @@ class FundsRestoreConversion implements RestoreConversion {
   private static final Logger log = LoggerFactory.getLogger(FundsRestoreConversion.class);
   /** 划转 / 互转子单还没到终态的状态（终态：DONE、FAILED） */
   static final String TRANSFER_OPEN = "('PENDING','PROCESSING','UNKNOWN','MANUAL','FAILED_VOID')";
+  /** 要打待核对的划转 / 互转子单：没到终态的，加上钱包 → MT5 已标失败、钱还冻着等日对账的（同 FundsHealth.FROZEN） */
+  static final String TRANSFER_MARK = "((type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD') AND status IN " + TRANSFER_OPEN + ")"
+      + " OR (type='WALLET_TO_MT5' AND status='FAILED' AND unfrozen_at_utc IS NULL))";
 
   private final JdbcTemplate jdbc;
   private final Audit audit;
@@ -49,7 +57,7 @@ class FundsRestoreConversion implements RestoreConversion {
         "status='PENDING_FIN_CONFIRM', restore_check='PENDING_CHECK'", now);
     int approving = each("type='WITHDRAW' AND status='PENDING'", "restore_check='PENDING_CHECK'", now);
     int adjust = each("type='ADJUSTMENT' AND status='PENDING'", "restore_check='PENDING_CHECK'", now);
-    int transfer = each("type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD') AND status IN " + TRANSFER_OPEN, "restore_check='PENDING_CHECK'", now);
+    int transfer = each(TRANSFER_MARK, "restore_check='PENDING_CHECK'", now);
     log.warn("恢复数据转换：出金转待财务确认 {} 笔，审批中出金 {} 笔、调账 {} 笔、划转 / 互转子单 {} 笔标待核对", paying, approving, adjust, transfer);
     Map<String, Object> counts = new LinkedHashMap<>();
     counts.put("withdrawToFinConfirm", paying);

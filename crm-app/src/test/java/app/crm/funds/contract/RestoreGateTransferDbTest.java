@@ -189,7 +189,7 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
   }
 
   @Test
-  @DisplayName("B7-2 #150 🟡④ 启动转换的划转口径：钱包→MT5、MT5→钱包、互转子单在 PENDING / PROCESSING / UNKNOWN / MANUAL / FAILED_VOID 打待核对；DONE、FAILED（终态，钱已退回）不打；待审批调账打、已通过的不打；状态不改")
+  @DisplayName("B7-2 #150 🟡④ 启动转换的划转口径：钱包→MT5、MT5→钱包、互转子单在 PENDING / PROCESSING / UNKNOWN / MANUAL / FAILED_VOID 打待核对；钱包→MT5 的 FAILED（钱还冻着等日对账，复审 🟡2）打、已解冻的不打；MT5→钱包、互转子单的 FAILED 和 DONE 不打；待审批调账打、已通过的不打；状态不改")
   void conversionMarksTransfersAndAdjustments() {
     long c = customer("1000.00");
     long a = account(c, "500.00", "300.00");
@@ -207,12 +207,12 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
     openGate();
     // 每个状态各跑一次（直接改状态：只核转换的条件；真实走到这些状态的路径在 TransferDbTest）
     for (String st : List.of("PENDING", "PROCESSING", "UNKNOWN", "MANUAL", "FAILED_VOID", "FAILED", "DONE")) {
-      for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = ?, restore_check = 'NONE' WHERE id = ?", st, id);
+      for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = ?, restore_check = 'NONE', unfrozen_at_utc = NULL WHERE id = ?", st, id);
       jdbc.update("UPDATE fund_tx SET status = 'PENDING', restore_check = 'NONE' WHERE id = ?", adj);
       jdbc.update("UPDATE fund_tx SET status = 'REJECTED', restore_check = 'NONE' WHERE id = ?", adjDone);
       Map<Long, String> got = convertAndRead(c, List.of(w2m, m2w, child, adj, adjDone));
       String want = List.of("DONE", "FAILED").contains(st) ? "NONE" : "PENDING_CHECK";
-      assertThat(got.get(w2m)).as("钱包→MT5 " + st).isEqualTo(want);
+      assertThat(got.get(w2m)).as("钱包→MT5 " + st).isEqualTo("FAILED".equals(st) ? "PENDING_CHECK" : want);
       assertThat(got.get(m2w)).as("MT5→钱包 " + st).isEqualTo(want);
       assertThat(got.get(child)).as("互转子单 " + st).isEqualTo(want);
       assertThat(got.get(adj)).as("待审批调账").isEqualTo("PENDING_CHECK");
@@ -221,8 +221,12 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
         assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, id)).as("划转状态不改 " + st).isEqualTo(st);
       }
     }
+    // 钱包→MT5 FAILED 已被日对账解冻（unfrozen_at_utc 有值）：钱已落定，不打
+    jdbc.update("UPDATE fund_tx SET status = 'FAILED', restore_check = 'NONE', unfrozen_at_utc = UTC_TIMESTAMP(3) WHERE id = ?", w2m);
+    jdbc.update("UPDATE fund_tx SET status = 'DONE', restore_check = 'NONE' WHERE id IN (?, ?)", m2w, child);
+    assertThat(convertAndRead(c, List.of(w2m)).get(w2m)).as("钱包→MT5 FAILED 已解冻").isEqualTo("NONE");
     // 收尾：改回终态，不给别的用例（划转定时任务）留下处理中的单
-    for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = 'DONE', restore_check = 'NONE' WHERE id = ?", id);
+    for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = 'DONE', restore_check = 'NONE', unfrozen_at_utc = NULL WHERE id = ?", id);
     jdbc.update("UPDATE fund_tx SET status = 'REJECTED', restore_check = 'NONE' WHERE id IN (?, ?)", adj, adjDone);
     jdbc.update("UPDATE approval SET status = 'WITHDRAWN' WHERE type = 'ADJUSTMENT' AND ref_id IN (?, ?) AND status IN ('PENDING', 'CLAIMED')", String.valueOf(adj), String.valueOf(adjDone));
   }
