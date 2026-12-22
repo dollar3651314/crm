@@ -28,14 +28,19 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  *   <li>少了的行（删了别人的行）。</li>
  * </ul>
  * 有一样就让这个测试类红，报出表名和主键。全局生效（{@code META-INF/services} 自动注册，{@code junit-platform.properties} 打开自动注册），
- * 用例不用写任何东西；没有豁免名单——要动共用表的用例自己在 {@code @AfterEach} / {@code @AfterAll} 改回去。
+ * 用例不用写任何东西；没有豁免名单——要动共用表的用例自己在 {@code @AfterEach} / {@code @AfterAll} 改回去；被测代码自己往共用表写、
+ * 用例拿不到主键的（同步按 MT5 目录建组、建产品，按名字建组，整表清掉重插提醒收件人）标 {@link RestoresSharedRows}，类结束时按开始时的快照改回，
+ * 改回之后这里照样再核一次。
+ * <p>不比 {@link #META_COLUMNS}（updated_at、updated_by、synced_at）：开关切回原值、同步刷新时刻，值是对的，只是"谁、什么时候改的"变了。
+ * <p>{@code review_scope}（返佣在审登记）不在名单里：它是业务单据表，每条按审批单、IB 写，别的用例都按自己的 IB / 单号查，没有按整表数的
+ * （RebatePermissionTest 只比同一个用例前后的差）；9 个返佣用例类都留行，这次没收（主会话定）。
  *
  * <p>直接用 JDBC 连测试库（地址、账号和 {@code application-test.yml} 同一组环境变量、同样的默认值），不经 Spring：类结束时上下文可能已被
  * {@code @DirtiesContext} 关掉。连不上库（只跑纯单元测试、没起 MySQL）或者表还没建（第一个起上下文的类之前还没跑迁移）时这个类不核，
  * CI 的 backend job 一定有库（{@link SharedRowsGuardTest} 核对：设了 CRM_DB_URL 就必须取得到快照；三种情况都能报出来）。
  */
 public class SharedRowsGuard implements BeforeAllCallback, AfterAllCallback {
-  /** 共用表。加表：确认别的用例会按整表数或照值算、而且用例里有人写它 */
+  /** 共用表（字典 / 配置）。加表：确认别的用例会按整表数或照值算、而且用例里有人写它 */
   static final List<String> TABLES = List.of("mt_symbol", "mt_group", "mt_account_type", "alert_recipient", "sys_param", "admin_ip_allow");
 
   /** 只记"谁、什么时候改的"的列不比：值改回去了、只是这几列变了不算没改回（同步会刷新 synced_at，开关切回去 updated_at 也会变） */
