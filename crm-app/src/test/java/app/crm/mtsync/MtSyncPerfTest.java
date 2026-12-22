@@ -28,6 +28,7 @@ import org.springframework.test.context.DynamicPropertySource;
  */
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-perf", "mt.gateway.token=test-token", "crm.mt.sync-initial-delay-ms=3600000"})
 @ActiveProfiles("test")
+@app.crm.arch.RestoresSharedRows({"mt_group", "mt_symbol"})
 class MtSyncPerfTest {
   static final int ACCOUNTS = 4000;
   static final HttpServer SERVER;
