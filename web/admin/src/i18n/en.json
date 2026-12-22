@@ -2064,5 +2064,9 @@
     "addBackWarn": "Add {{amount}} back to customer {{customer}}'s main wallet (transfer {{ref}}: MT5 deducted it but the wallet never received it). The diff becomes \"waiting for adjustment approval\"; once approved the amount is credited (any debt is repaid first) and the diff closes automatically; it returns to open if rejected or withdrawn.",
     "rejudgeW2mWarn": "Change wallet → MT5 transfer {{ref}} ({{amount}}, customer {{customer}}) from \"failed\" to \"completed\": MT5 has it, but the daily reconciliation already returned the money to the wallet. The wallet is not touched now; then use \"Claw back by adjustment\" on this diff to deduct {{amount}} from the main wallet (any shortfall becomes debt). The diff closes once the adjustment is approved. This can only be done once.",
     "rejudgeM2wWarn": "Change MT5 → wallet transfer {{ref}} ({{amount}}, customer {{customer}}) from \"failed\" to \"completed\": MT5 already deducted it but the wallet never received it. The wallet is not touched now; then use \"Add back by adjustment\" on this diff to credit {{amount}} to the main wallet. The diff closes once the adjustment is approved. This can only be done once."
+  },
+  "restore": {
+    "pending": "Data restore pending confirmation (restored at {{at}})",
+    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, Amos confirms on the server; then super admins turn the switches back on one by one."
   }
 }

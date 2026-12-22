@@ -20,6 +20,14 @@
 #                             修好原因后从第几步重跑（13.9）：执行人核对同 reset-2fa，审计经办人"服务器命令·<姓名>"；前面完成的步骤不重做
 #   crm reload-web            把 Let's Encrypt 的 crm 证书（/etc/letsencrypt/live/crm）拷到 /opt/crm/tls，再让 web 容器重新生成配置、重读；
 #                             certbot 的 deploy-hook 调它（--cert-name crm，只管这一张证书）。.env 里 CRM_WEB_PUBLIC=1 时才有用
+#   crm backup --test-only    测试环境的最小备份（第 7 批 Q2；全版、加密、异地在第 8 批）：在 mysql 容器里 mysqldump crm 库、压缩，
+#                             写到 $CRM_HOME/backups/crm-test-<UTC 时刻>.sql.gz，旁边同名 .meta.json 记备份时刻（= 恢复点，Q7）、每张表的行数、sha256。
+#                             生产配置（crm-app 的 profile 不是 dev / test / e2e / staging，或带了 prod，同 ProductionGuard）下拒绝运行
+#   crm restore <备份 .sql.gz> --operator <姓名> [--production]
+#                             恢复数据（第 7 批 B7-1，技术方案 8.7 续、13.6；R-43-09、AC-43-14）：执行人核对同 reset-2fa；生产配置不带 --production 拒绝，
+#                             带了再输一次"确认恢复生产"；先输入"旧实例已停止"或"已轮换密钥"（没有终端、空、输错都不执行、库不动、记"拒绝·服务器命令"）；
+#                             只停 crm-app、mt-gateway，只往 crm-mysql 的 crm 库导入（先删 crm 库里的全部表）；导入后、启动应用前写：5 个业务开关全关、
+#                             restore.pending = 真、审计。之后出金、调账、划转都停着，等财务核对和 crm restore-confirm（B7-4）
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -447,6 +455,8 @@ cmd_install() {
 
 cmd_update() {
   guard_paths
+  # 恢复数据进行中（crm restore 建的记号）：不拉起任何容器，免得导入到一半 crm-app 被拉起来（B7-1）
+  if [ -e "$CRM_HOME/.restoring" ]; then say "跳过：正在恢复数据（$CRM_HOME/.restoring 在；恢复失败时看 crm restore 的输出）"; return 0; fi
   local missing=() v
   ensure_gateway_token || return 1
   for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
@@ -967,6 +977,227 @@ cmd_whoami() {
   fi
 }
 
+# ---- 备份（测试环境最小版）和恢复数据（第 7 批 B7-1）----
+# 目标写死（任务书 -5 经验《同机共存漏查对方的占用和共享组件》《清理共享目录用通配符误删》）：compose 项目 crm 的 mysql 服务、crm 库、迁移账号；
+# 恢复只停 crm-app、mt-gateway 两个容器。deploy/crm.test.mjs 断言这几处原样出现在 docker 调用里（变异成别的库 / 别的服务 → 用例红）。
+RESTORE_STOP=(crm-app mt-gateway)
+RESTORE_ACKS=("旧实例已停止" "已轮换密钥")
+RESTORE_PROD_ACK="确认恢复生产"
+crm_dc() { docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env" "$@"; }
+# 在 crm-mysql 里用迁移账号连 crm 库执行（标准输入是 SQL；参数原样给 mysql）。密码只在容器的环境变量里，不经过本机
+crm_mysql() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_migrate "$@" crm' _ "$@"
+}
+crm_dump() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --triggers -ucrm_migrate crm'
+}
+
+# 生产配置吗（和 crm-app 的 ProductionGuard 同一条规则、同一个来源：compose 解析后 crm-app 的 SPRING_PROFILES_ACTIVE）：
+# 带了 dev / test / e2e / staging 之一、又没带 prod 才算非生产；读不到配置、没设 profile 一律按生产
+is_production_config() {
+  local v
+  v="$(crm_dc config --format json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    env = (json.load(sys.stdin).get("services") or {}).get("crm-app", {}).get("environment") or {}
+except Exception:
+    print("prod"); sys.exit(0)
+p = {x.strip() for x in str(env.get("SPRING_PROFILES_ACTIVE") or "").split(",") if x.strip()}
+print("nonprod" if (p & {"dev", "test", "e2e", "staging"}) and "prod" not in p else "prod")' 2>/dev/null || true)"
+  [ "$v" != nonprod ]
+}
+
+# 恢复前要人在终端上输入（R-43-09"没有终端 → 不执行"）。测试 source 本文件后替换它
+have_tty() { [ -t 0 ]; }
+# 读一行输入；没有终端返回 1
+ask() {
+  have_tty || return 1
+  printf '%s' "$1"
+  local line=""
+  IFS= read -r line || true
+  printf '\n'
+  REPLY_LINE=$line
+}
+# 正在跑的那次 crm update（crm-deploy.service，Type=oneshot）；测试 source 后替换
+deploy_service_busy() { systemctl is-active --quiet crm-deploy.service 2>/dev/null; }
+
+# 审计经办人（同 crm-app 的 Reset2faService.serverActorName）
+server_actor_name() {
+  local p=""
+  if [ "${id_path:-}" = console-root ]; then
+    if [ "${id_locked:-}" = yes ]; then p="控制台 root·"; else p="控制台 root（未锁定，仅记录）·"; fi
+  fi
+  printf '服务器命令·%s%s' "$p" "$1"
+}
+
+cmd_backup() {
+  if [ "$#" -ne 1 ] || [ "$1" != --test-only ]; then
+    say "用法：crm backup --test-only（本批只有测试环境的最小备份：不加密、不异地；全版在第 8 批）"; exit 2
+  fi
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm backup --test-only）"; exit 2; }
+  guard_paths
+  identify
+  if is_production_config; then refuse "backup --test-only" "" "生产配置下不能用 crm backup --test-only（不加密、不异地，只给测试环境；全版备份在第 8 批）"; fi
+  local dir="$CRM_HOME/backups" ts at name tmpf tables
+  mkdir -p "$dir"; chmod 700 "$dir"
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"; at="$(date -u '+%Y-%m-%d %H:%M:%S')"
+  name="crm-test-$ts.sql.gz"; tmpf="$dir/.$name.tmp"
+  # 备份时刻取在导出开始前（--single-transaction 的快照在开始时定）：恢复点只会偏早不会偏晚，R-43-08 往前多取 1 小时也盖得住
+  if ! (umask 077; crm_dump < /dev/null | gzip -c > "$tmpf"); then
+    rm -f -- "$tmpf"; say "✗ 备份失败：mysqldump 没成功（crm-mysql 没在跑？看 docker compose -p crm logs mysql）"; exit 1
+  fi
+  # 每张表的行数（恢复时核对备份里有 restore_state、sys_param；第 8 批演练按它比对）。导出完另数的，测试环境基本没有并发写
+  if ! tables="$(crm_mysql -N -B < <(printf '%s\n' "SELECT CONCAT('SELECT ''', table_name, ''', COUNT(*) FROM \`', table_name, '\`') FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name;") \
+      | python3 -c 'import sys; q = [l.strip() for l in sys.stdin if l.strip()]; print(" UNION ALL ".join(q) + ";" if q else "SELECT 1 FROM DUAL WHERE FALSE;")' \
+      | crm_mysql -N -B)"; then
+    rm -f -- "$tmpf"; say "✗ 备份失败：数不了表行数"; exit 1
+  fi
+  mv -- "$tmpf" "$dir/$name"
+  python3 -c '
+import hashlib, json, os, sys
+path, at, rows = sys.argv[1], sys.argv[2], sys.argv[3]
+h = hashlib.sha256()
+with open(path, "rb") as f:
+    for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+tables = {}
+for line in rows.splitlines():
+    if "\t" in line:
+        k, v = line.split("\t", 1); tables[k] = int(v)
+meta = {"format": 1, "kind": "test-only", "database": "crm", "backupAtUtc": at, "file": os.path.basename(path), "sha256": h.hexdigest(), "sizeBytes": os.path.getsize(path), "tables": tables}
+out = path[: -len(".sql.gz")] + ".meta.json"
+fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f: json.dump(meta, f, ensure_ascii=False, indent=1)
+print(out)' "$dir/$name" "$at" "$tables" >/dev/null
+  chmod 600 "$dir/$name"
+  say "✓ 已备份 crm 库：$dir/$name（备份时刻 $at UTC，同名 .meta.json 记表行数和 sha256）"
+  say "  只给测试环境：不加密、不异地，不要拷到别处；恢复用 sudo crm restore $dir/$name --operator <姓名>"
+}
+
+# 读备份旁边的 .meta.json：核对 sha256、必须有的表，打印恢复点（UTC，"2026-12-22 10:00:00"）；不对就打印原因、返回 1
+restore_meta() {
+  python3 -c '
+import hashlib, json, os, re, sys
+path = sys.argv[1]
+meta_path = path[: -len(".sql.gz")] + ".meta.json"
+try:
+    with open(meta_path, encoding="utf-8") as f: m = json.load(f)
+except Exception:
+    print("没有同名的元数据文件 " + os.path.basename(meta_path) + "（crm backup 和备份一起写的）"); sys.exit(1)
+h = hashlib.sha256()
+with open(path, "rb") as f:
+    for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+if m.get("database") != "crm": print("元数据里的库不是 crm"); sys.exit(1)
+if m.get("sha256") != h.hexdigest(): print("备份文件和元数据里的 sha256 对不上（文件不完整或被改过）"); sys.exit(1)
+at = str(m.get("backupAtUtc") or "")
+if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", at): print("元数据里没有备份时刻"); sys.exit(1)
+miss = [t for t in ("restore_state", "sys_param", "audit_log", "flyway_schema_history") if t not in (m.get("tables") or {})]
+if miss: print("备份里没有 " + "、".join(miss) + " 表（太老的备份：第 7 批 V55 之前的不能用这个命令恢复）"); sys.exit(1)
+print(at)' "$1"
+}
+
+# 恢复后、启动应用前写的 SQL（技术方案 8.7 续第 1、2 条；Java 用例 RestoreSqlTest 从本文件取出这一段在测试库上执行，所以只写 MySQL 能执行的语句，一行一句以 ; 结尾）。
+# 前面由 restore_vars 设好 @operator、@actor、@ack、@identity、@restore_point、@backup。
+restore_sql() {
+  cat <<'SQL'
+-- restore.sql 开始
+SET @now = UTC_TIMESTAMP(3);
+INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES ('withdraw.enabled', '0', @now, NULL), ('DEPOSIT_ENABLED', '0', @now, NULL), ('DEPOSIT_PAUSE_REASON', '系统恢复数据中，入金暂停', @now, NULL), ('MT_OPEN_PAUSED', '1', @now, NULL), ('REGISTER_PAUSED', '系统维护中，暂停注册', @now, NULL), ('TRANSFER_ENABLED', '0', @now, NULL) AS v ON DUPLICATE KEY UPDATE param_value = v.param_value, updated_at = v.updated_at, updated_by = NULL;
+INSERT INTO restore_state (id, pending, restored_at_utc, restore_point_utc, converted_at_utc, confirmed_at_utc, operator, identity_json, ack_text, backup_file) VALUES (1, 1, @now, @restore_point, NULL, NULL, @operator, @identity, @ack, @backup) AS v ON DUPLICATE KEY UPDATE pending = 1, restored_at_utc = v.restored_at_utc, restore_point_utc = v.restore_point_utc, converted_at_utc = NULL, confirmed_at_utc = NULL, operator = v.operator, identity_json = v.identity_json, ack_text = v.ack_text, backup_file = v.backup_file;
+INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, before_json, after_json, extra_json, ip, reason, high_risk) VALUES ('SERVER_CMD', NULL, @actor, @now, '系统', 'restore_state', '1', '恢复数据', NULL, JSON_OBJECT('pending', TRUE, 'restorePointUtc', @restore_point, 'backupFile', @backup), JSON_MERGE_PATCH(CAST(@identity AS JSON), JSON_OBJECT('command', 'restore', 'ackText', @ack)), NULL, @ack, 1);
+INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, before_json, after_json, extra_json, ip, reason, high_risk) VALUES ('SYSTEM', NULL, '系统·恢复数据', @now, '系统', 'sys_param', 'restore', '恢复后关闭业务开关', NULL, JSON_OBJECT('withdraw.enabled', '0', 'DEPOSIT_ENABLED', '0', 'MT_OPEN_PAUSED', '1', 'REGISTER_PAUSED', '系统维护中，暂停注册', 'TRANSFER_ENABLED', '0'), NULL, NULL, '恢复数据后 5 个业务开关全关，确认后由超管逐个打开', 1);
+-- restore.sql 结束
+SQL
+}
+# 把这次的参数写成 SET 语句（字符串按 MySQL 规则转义：反斜杠、单引号）
+restore_vars() {
+  python3 -c '
+import sys
+def q(v): return "NULL" if v == "" else "\x27" + v.replace("\\", "\\\\").replace("\x27", "\\\x27") + "\x27"
+op, actor, ack, ident, point, backup = sys.argv[1:7]
+print("SET @operator = %s, @actor = %s, @ack = %s, @identity = %s, @restore_point = %s, @backup = %s;" % (q(op), q(actor), q(ack), q(ident), q(point), q(backup)))' "$@"
+}
+
+cmd_restore() {
+  local file="" op="" prod=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --production) prod=1; shift ;;
+      -*) say "不认识的选项 $1"; exit 2 ;;
+      *) [ -z "$file" ] || { say "只能给一个备份文件"; exit 2; }; file=$1; shift ;;
+    esac
+  done
+  [ -n "$file" ] || { say "用法：crm restore <备份 .sql.gz> --operator <姓名> [--production]"; exit 2; }
+  check_operator restore "$op"
+  guard_paths
+  # ① 备份文件：存在、是 crm backup 写的（同名元数据、sha256 对得上、能解压）
+  case "$file" in *.sql.gz) ;; *) refuse restore "$op" "备份文件要是 crm backup 写的 .sql.gz（$file）" ;; esac
+  [ -f "$file" ] || refuse restore "$op" "没有这个备份文件：$file"
+  local point why
+  if ! point="$(restore_meta "$file")"; then refuse restore "$op" "备份不能用：$point"; fi
+  gzip -t -- "$file" 2>/dev/null || refuse restore "$op" "备份文件解压不了（不完整？）：$file"
+  # ② 生产（安全验收 ①）：生产配置不带 --production 拒绝；带了再输一次
+  if is_production_config; then
+    [ "$prod" = 1 ] || refuse restore "$op" "这是生产配置：恢复生产要加 --production（会覆盖生产库的全部数据）"
+    ask "这是生产环境，会用备份覆盖生产库的全部数据。确认就输入\"$RESTORE_PROD_ACK\"：" || refuse restore "$op" "没有终端，不能确认恢复生产"
+    [ "$REPLY_LINE" = "$RESTORE_PROD_ACK" ] || refuse restore "$op" "恢复生产的确认没输对（输入了\"$REPLY_LINE\"）"
+  fi
+  # ③ 旧实例确认（R-43-09、AC-43-14）：没有终端、空、输错 → 不执行、库不动、记"拒绝·服务器命令"（含输入内容）
+  say "恢复会删掉现在 crm 库里的全部数据，换成备份里的（恢复点 $point UTC），之后出金、调账、划转都停着，5 个业务开关全关。"
+  say "先确认旧实例不会再往外发：旧服务器的 crm-app、mt-gateway 已停（关机或断网）；做不到就先自己到 TopUP 后台轮换商户 API Key、让旧网关的 MT5 凭据失效。"
+  ask "确认后输入\"${RESTORE_ACKS[0]}\"或\"${RESTORE_ACKS[1]}\"：" || refuse restore "$op" "没有终端，不能确认旧实例已停止"
+  local ack=$REPLY_LINE ok=0 a
+  for a in "${RESTORE_ACKS[@]}"; do [ "$ack" = "$a" ] && ok=1; done
+  if [ "$ok" != 1 ]; then
+    if [ -z "$ack" ]; then why="没有输入"; else why="输入了\"$ack\""; fi
+    refuse restore "$op" "旧实例确认不对（$why；要输入\"${RESTORE_ACKS[0]}\"或\"${RESTORE_ACKS[1]}\"），库没动"
+  fi
+  # ④ 停 crm 的两个应用容器、导入、写暂停状态。期间 crm update 看到记号就跳过（不会把 crm-app 拉起来）
+  local marker="$CRM_HOME/.restoring" n=0
+  : > "$marker"
+  while deploy_service_busy; do
+    n=$((n + 1))
+    if [ "$n" -gt 60 ]; then rm -f -- "$marker"; say "✗ 没有恢复：crm-deploy.service（crm update）5 分钟还没跑完，库没动；稍后再执行"; exit 1; fi
+    sleep 5
+  done
+  say "停 crm-app、mt-gateway（只停这两个，mysql、redis、web 和别的项目的容器不动）……"
+  crm_dc stop "${RESTORE_STOP[@]}" || { rm -f -- "$marker"; say "✗ 没有恢复：停不了 crm-app、mt-gateway，库没动"; exit 1; }
+  local tables vars drops="" t ty
+  if ! tables="$(printf '%s\n' "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = DATABASE();" | crm_mysql -N -B)"; then
+    say "✗ 没有恢复：连不上 crm-mysql，库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）：查明后重新执行 crm restore，或删掉记号让 crm update 拉起来"; exit 1
+  fi
+  # 先删 crm 库里现有的全部表（备份之后新加的表不删的话，Flyway 会按备份里的版本号再建一次、起不来）；表名先全部核对完再删
+  while IFS=$'\t' read -r t ty; do
+    [ -n "$t" ] || continue
+    if ! [[ "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
+      say "✗ 没有恢复：crm 库里有认不出的表名（$t），库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）"; exit 1
+    fi
+    if [ "$ty" = VIEW ]; then drops+="DROP VIEW \`$t\`;"$'\n'; else drops+="DROP TABLE \`$t\`;"$'\n'; fi
+  done <<< "$tables"
+  vars="$(restore_vars "$op" "$(server_actor_name "$op")" "$ack" "$(identity_json)" "$point" "$(basename -- "$file")")"
+  say "导入备份 $(basename -- "$file") 到 crm 库……"
+  # 一个 mysql 会话、遇错就停（不加 --force）：删表 → 导入 → 写暂停状态；中途失败，后面的不执行，应用也不启动
+  if ! {
+    printf 'SET FOREIGN_KEY_CHECKS = 0;\n%s' "$drops"
+    gzip -dc -- "$file"
+    printf 'SET FOREIGN_KEY_CHECKS = 1;\n%s\n' "$vars"
+    restore_sql
+  } | crm_mysql; then
+    alert "恢复失败：导入或写暂停状态没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"
+    exit 1
+  fi
+  rm -f -- "$marker"
+  say "已写：5 个业务开关全关、restore.pending = 真、审计（经办人 $(server_actor_name "$op")）。启动 crm-app、mt-gateway……"
+  if ! crm_dc up -d --no-deps --wait --wait-timeout "${CRM_HEALTH_WAIT_S:-240}" "${RESTORE_STOP[@]}"; then
+    alert "恢复后启动 crm-app、mt-gateway 没在 ${CRM_HEALTH_WAIT_S:-240} 秒内通过健康检查（看 docker compose -p crm logs crm-app）；库里已是暂停状态，不会往外发"
+    exit 3
+  fi
+  say "✓ 已恢复到 $point UTC 的备份。现在：后台顶部红条\"恢复数据待确认\"、5 个业务开关全关、出金不发、调账和划转停在待发；"
+  say "  财务在后台逐笔核对完后，由你执行 crm restore-confirm（第 7 批 B7-4）；确认前每小时一条高级提醒"
+}
+
 main() {
   case "${1:-help}" in
     install) shift; cmd_install "$@" ;;
@@ -977,6 +1208,8 @@ main() {
     reload-web) shift; cmd_reload_web ;;
     whoami) shift; cmd_whoami ;;
     kyc-orphans) shift; cmd_kyc_orphans ;;
+    backup) shift; cmd_backup "$@" ;;
+    restore) shift; cmd_restore "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac

@@ -50,6 +50,16 @@ management:
     web:
       exposure:
         include: health
+  endpoint:
+    health:
+      # 第 7 批 B7-1（Q9 默认 A）：显示各组件的状态（不显示细节），restore 组件恢复数据待确认时是 RESTORE_PENDING；
+      # 它排在 UP 前面（整体也显示待确认，crm update、监控读它），但 HTTP 仍回 200：不让 DOWN 把 web 拖起不来、财务没法核对。
+      # /actuator 只在容器网络里（web 的 Nginx 只转 /api/），容器健康检查用的是 /api/ping
+      show-components: always
+      status:
+        order: DOWN, OUT_OF_SERVICE, RESTORE_PENDING, UP, UNKNOWN
+        http-mapping:
+          "RESTORE_PENDING": 200
   health:
     # 邮件服务连不上不算 crm 不健康（发送失败有重试和失败记录，9.5）
     mail:
