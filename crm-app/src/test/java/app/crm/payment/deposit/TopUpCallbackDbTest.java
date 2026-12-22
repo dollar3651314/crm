@@ -313,6 +313,13 @@ class TopUpCallbackDbTest {
           .doesNotContain(cNo).doesNotContain(cNo.substring(cNo.length() - 6)).doesNotContain("100.12").doesNotContain("100.123456")
           .doesNotContain("99.12").doesNotContain("USDT").doesNotContain("回调客户");
     }
+    // 销售该看到的仍看到（说明书 36 MG-8：员工站内信给完整客户号；E-11 写实付金额、入金单号；#141 审查 🟡1）
+    Map<String, Object> salesNotice = jdbc.queryForMap(
+        "SELECT event_code, params_json FROM staff_notice WHERE recipient_staff_id=? AND object_id=?", sales, String.valueOf(fundId));
+    assertThat(salesNotice.get("event_code")).isEqualTo("E-11");
+    String fundTxNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id=?", String.class, fundId);
+    assertThat(String.valueOf(salesNotice.get("params_json"))).contains("\"customerNo\": \"" + cNo + "\"").contains("\"amount\": \"100.12\"")
+        .contains("\"fundTxNo\": \"" + fundTxNo + "\"");
     // 客户自己那条照常写实付金额（E-11"写实付金额"）
     assertThat(jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", String.class, c))
         .contains("100.12");
