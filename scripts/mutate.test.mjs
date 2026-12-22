@@ -293,7 +293,7 @@ test('报告解析：按 testcase 数，跳过的单算，准备阶段的红单�
   assert.deepEqual(r.passed, ['a']);
   assert.deepEqual(r.failed, ['C.b']);
   assert.deepEqual(r.setupFailed, ['C.ctx']);
-  assert.deepEqual(readReports(join(root, 'nope')), { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [] });
+  assert.deepEqual(readReports(join(root, 'nope')), { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [], failedText: {} });
   writeFileSync(join(root, 'c.xml'), '<testsuite tests="1"><testcase classname="D" name="回&quot;已付款&quot; &amp;quot; &lt;x&gt;"><failure/></testcase></testsuite>');
   assert.deepEqual(readReports(root).failed.sort(), ['C.b', 'D.回"已付款" &quot; <x>']);
 });
@@ -308,4 +308,36 @@ test('判定表：抓到要"退出非 0 且有基线里通过的用例红了"', 
   assert.equal(judge(1, rep({ setupFailed: ['C.a'] }), base).result, 'INVALID');
   assert.equal(judge(0, rep({ failed: ['C.a'] }), base).result, 'INVALID');
   assert.equal(judge(0, rep({ tests: 0, skipped: 2 }), base).why, '全部跳过');
+});
+
+test('判定表：类级守卫失败写了 expectClassFailure 且信息对得上才算抓到；信息对不上、没写、退出 0、只红了准备阶段都不算（PR #145）', () => {
+  const base = new Set(['C.a']);
+  const rep = (o) => ({ tests: 1, skipped: 0, passed: ['C.a'], failed: [], setupFailed: [], failedText: {}, ...o });
+  const cls = { failed: ['C'], failedText: { C: '测试类 C 跑完，业务表里留下了本类造的行' } };
+  const k = judge(1, rep(cls), base, '业务表里留下了本类造的行');
+  assert.equal(k.result, 'KILLED');
+  assert.deepEqual(k.real, ['C']);
+  assert.equal(judge(1, rep(cls), base, '共用表和开始时不一样').result, 'INVALID');
+  assert.equal(judge(1, rep(cls), base).result, 'INVALID');
+  assert.equal(judge(0, rep(cls), base, '业务表里留下了本类造的行').result, 'INVALID');
+  assert.equal(judge(1, rep({ setupFailed: ['C'] }), base, '业务表里留下了本类造的行').result, 'INVALID');
+});
+
+test('报告解析：红的用例记下出错信息（还原 XML 转义），准备阶段的不记', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mutate-txt-'));
+  writeFileSync(join(root, 'a.xml'), '<testsuite tests="2"><testcase classname="C" name=""><error message="测试类 C 跑完，业务表里留下了本类造的行：&quot;x&quot;"/></testcase>'
+    + '<testcase classname="D" name="ctx"><error message="Failed to load ApplicationContext"/></testcase></testsuite>');
+  const r = readReports(root);
+  assert.ok(r.failedText['C.'].includes('业务表里留下了本类造的行："x"'));
+  assert.equal(r.failedText['D.ctx'], undefined);
+});
+
+test('清单检查：expectClassFailure 写了就要是非空字符串', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mutate-ecf-'));
+  mkdirSync(join(root, 'crm-app/src/main/java/app'), { recursive: true });
+  writeFileSync(join(root, 'crm-app/src/main/java/app/S.java'), 'class S { int x = 1; }');
+  const m = { name: 'n', file: 'crm-app/src/main/java/app/S.java', from: 'x = 1', to: 'x = 2', test: 'STest' };
+  assert.doesNotThrow(() => validate(root, { mutations: [{ ...m, expectClassFailure: '留下了' }] }));
+  assert.throws(() => validate(root, { mutations: [{ ...m, expectClassFailure: ' ' }] }), /expectClassFailure/);
+  assert.throws(() => validate(root, { mutations: [{ ...m, expectClassFailure: 3 }] }), /expectClassFailure/);
 });
