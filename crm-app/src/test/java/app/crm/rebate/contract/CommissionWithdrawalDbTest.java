@@ -199,6 +199,23 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
   }
 
   @Test
+  @DisplayName("E-47（B6-10，N13）提佣通过的金额算进审批人当天累计（approval_day_total +10.00）；驳回的不算")
+  void 提佣通过算进审批人当天累计() {
+    java.util.function.Supplier<BigDecimal> total = () -> jdbc.queryForObject(
+        "SELECT COALESCE(SUM(total), 0) FROM approval_day_total WHERE reviewer_id = ?", BigDecimal.class, f1.staffId());
+    BigDecimal before = total.get();
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    review.review(r.id(), day.plusDays(1)); // 先打开提佣核对（R-11-06），才能通过
+    approve(f1, r, null);
+    assertThat(total.get().subtract(before)).isEqualByComparingTo("10.00");
+    CommissionWithdrawalRepo.Row r2 = submit("1.00");
+    claim(f1, r2);
+    tx(() -> center.reject(f1, approvalOf(r2), "不提"));
+    assertThat(total.get().subtract(before)).as("驳回不算").isEqualByComparingTo("10.00");
+  }
+
+  @Test
   @DisplayName("AC-11-02 驳回：原因必填，解冻、可提回到 12.00，C 收到带原因的站内信 + 邮件")
   void reject() {
     CommissionWithdrawalRepo.Row r = submit("10.00");

@@ -265,6 +265,7 @@ public class AccountTransferService implements AccountTransferOps {
         List<Map<String, Object>> deals = gateway.findBalanceDeals(child.login(), DocNo.mt5Comment(child.txNo()), from, clock.instant());
         Map<String, Object> match = null;
         boolean mismatch = false;
+        Object mt5Amount = null;
         for (Map<String, Object> d : deals) {
           Object action = value(d, "action");
           if (action != null && !"2".equals(String.valueOf(action))) continue;
@@ -273,6 +274,7 @@ public class AccountTransferService implements AccountTransferOps {
             break;
           }
           mismatch = true;
+          mt5Amount = value(d, "profit");
         }
         if (match != null) {
           Object ticket = value(match, "ticket");
@@ -285,7 +287,7 @@ public class AccountTransferService implements AccountTransferOps {
           continue;
         }
         if (mismatch && child.status() == FundTxStatus.UNKNOWN) {
-          if (toManual(id, "找到单号但金额不一致")) n++;
+          if (toManual(id, "找到单号但金额不一致", mt5Amount == null ? "?" : mt5Amount)) n++;
           continue;
         }
         if (child.status() == FundTxStatus.UNKNOWN) {
@@ -320,10 +322,16 @@ public class AccountTransferService implements AccountTransferOps {
   }
 
   private boolean toManual(long id, String reason) {
+    return toManual(id, reason, null);
+  }
+
+  /** 转待人工；mismatchSeen 不为空 = 找到单号但金额不一致（E-43），同一事务发高级提醒（{@link TransferService#alertAmountMismatch}） */
+  private boolean toManual(long id, String reason, Object mismatchSeen) {
     Boolean changed = tx.execute(s -> {
       FundTx child = lock(id);
       if (child == null || child.status() != FundTxStatus.UNKNOWN) return false;
       funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), reason);
+      if (mismatchSeen != null) transfers.alertAmountMismatch(child, mismatchSeen);
       return true;
     });
     return Boolean.TRUE.equals(changed);

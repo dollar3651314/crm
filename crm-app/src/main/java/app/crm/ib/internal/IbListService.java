@@ -27,11 +27,13 @@ public class IbListService {
   private final JdbcTemplate jdbc;
   private final IbTrees trees;
   private final ReviewScopeOps scopes;
+  private final java.time.Clock clock;
 
-  public IbListService(JdbcTemplate jdbc, IbTrees trees, ReviewScopeOps scopes) {
+  public IbListService(JdbcTemplate jdbc, IbTrees trees, ReviewScopeOps scopes, java.time.Clock clock) {
     this.jdbc = jdbc;
     this.trees = trees;
     this.scopes = scopes;
+    this.clock = clock;
   }
 
   private static final String ROW = "SELECT n.id, n.created_at, c.customer_no, c.name, n.level, n.status, n.promo_code, pc.customer_no AS parent_no,"
@@ -86,6 +88,18 @@ public class IbListService {
 
   /** IB 列表（R-10-01）：q 搜姓名 / 客户号 / 推广码；筛层级、方案、状态 */
   public Paging.Page<Map<String, Object>> list(String q, Integer level, Long planId, String status, Integer size, String after) {
+    return list(q, level, planId, status, size, after, null, null, null);
+  }
+
+  /**
+   * 同上，按成为 IB 的时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L19）。IB 列表是目录，页面默认"全部"、不带时间参数（LB-2 例外，主会话 12-22 定、报 Amos 作默认，
+   * 同 L11 员工）；选了时间段才带 span / from / to。"全部"（span=all）真不限时间（目录不受 12 个月上限）。
+   * EXPLAIN：became_ib_at_utc 没有索引，按时间段筛是在 ib_node 上全表扫再过滤（IB 数量是几百到几千，不加索引）；排序和翻页还按 created_at 走原来的写法。
+   */
+  public Paging.Page<Map<String, Object>> list(String q, Integer level, Long planId, String status, Integer size, String after,
+      String span, String from, String to) {
+    boolean timed = !(span == null || span.isBlank()) || !(from == null || from.isBlank()) || !(to == null || to.isBlank());
+    app.crm.common.web.DayRange range = timed ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock) : null;
     StringBuilder w = new StringBuilder(" WHERE 1 = 1");
     List<Object> args = new ArrayList<>();
     if (q != null && !q.isBlank()) {
@@ -115,11 +129,16 @@ public class IbListService {
       w.append(" AND n.status = ?");
       args.add(s);
     }
+    if (range != null) {
+      w.append(range.sql("n.became_ib_at_utc"));
+      args.addAll(range.args());
+    }
     Paging.Page<Map<String, Object>> pg = page(w.toString(), args, size, after);
     // 筛"方案"的下拉：IB 在用的方案（IB-01 不一定有返佣方案的权限，不另调方案接口）
     List<Map<String, Object>> plans = jdbc.query("SELECT DISTINCT p.id, p.name FROM rebate_plan p JOIN ib_node n ON n.plan_id = p.id ORDER BY p.id",
         (rs, i) -> Map.of("id", rs.getLong(1), "name", rs.getString(2)));
-    return new Paging.Page<>(pg.items(), pg.total(), pg.size(), pg.next(), Map.of("plans", plans));
+    return new Paging.Page<>(pg.items(), pg.total(), pg.size(), pg.next(),
+        app.crm.common.web.DayRange.withRange(new LinkedHashMap<>(Map.of("plans", plans)), range));
   }
 
   /** IB 本人客户号 → ib_node.id；不是 IB → 404 */

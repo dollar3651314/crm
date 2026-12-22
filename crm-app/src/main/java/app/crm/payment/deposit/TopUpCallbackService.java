@@ -7,6 +7,7 @@ import app.crm.common.monitor.MonitorCounts;
 import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
 import app.crm.customer.api.Customers;
+import app.crm.customer.api.MaskedName;
 import app.crm.funds.api.FundTx;
 import app.crm.funds.api.FundTxService;
 import app.crm.funds.api.FundTxType;
@@ -232,7 +233,7 @@ public class TopUpCallbackService {
   /** 补单要用：按客户 id 拿通知要的几样（客户号、销售、上级 IB） */
   CustomerRow customerRow(long customerId) {
     Customers.Customer c = customers.get(customerId);
-    return new CustomerRow(c.id(), c.no(), c.email(), c.status(), c.salesId(), c.parentIbId(), null);
+    return new CustomerRow(c.id(), c.no(), c.email(), c.name(), c.status(), c.salesId(), c.parentIbId(), null);
   }
 
   /**
@@ -396,14 +397,14 @@ public class TopUpCallbackService {
     if (customerRef == null || customerRef.isBlank()) throw new BizException(422, "CALLBACK_CUSTOMER", "回调缺客户号");
     if (address == null || address.isBlank()) throw new BizException(422, "CALLBACK_ADDRESS", "回调缺地址");
     List<Map<String, Object>> rows = jdbc.queryForList(
-        "SELECT c.id, c.customer_no, c.email, c.status, c.sales_id, c.parent_ib_id, c.ftd_deposit_id"
+        "SELECT c.id, c.customer_no, c.email, c.name, c.status, c.sales_id, c.parent_ib_id, c.ftd_deposit_id"
             + " FROM customer c JOIN deposit_address d ON d.customer_id = c.id"
             + " WHERE c.customer_no = ? AND d.chain = ? AND d.address = ?",
         customerRef, crmChain, address);
     if (rows.isEmpty()) throw new BizException(422, "CALLBACK_ADDRESS_MISMATCH", "回调地址不属于这个客户");
     Map<String, Object> r = rows.get(0);
     return new CustomerRow(((Number) r.get("id")).longValue(), (String) r.get("customer_no"), (String) r.get("email"),
-        (String) r.get("status"), r.get("sales_id") == null ? null : ((Number) r.get("sales_id")).longValue(),
+        (String) r.get("name"), (String) r.get("status"), r.get("sales_id") == null ? null : ((Number) r.get("sales_id")).longValue(),
         r.get("parent_ib_id") == null ? null : ((Number) r.get("parent_ib_id")).longValue(),
         r.get("ftd_deposit_id") == null ? null : ((Number) r.get("ftd_deposit_id")).longValue());
   }
@@ -448,9 +449,10 @@ public class TopUpCallbackService {
           "fund_tx", String.valueOf(fund.id()), "E-11_FTD:sales:" + customer.salesId() + ":" + fund.txNo());
     }
     if (first && customer.parentIbId() != null) {
+      // 给上级 IB 的门户站内信：说明书 36 的 MG-6（IB 门户新客户通知只给打码名、只说"已入金"，不显示入金金额）、C162（不带客户号）
+      String masked = MaskedName.of(customer.name(), customer.email());
       customers.addNotice(customer.parentIbId(), "E-11_FTD", "名下客户首次入金", "Referral first deposit",
-          "名下客户 " + customer.no() + " 首次入金 " + amountText + " USDT。",
-          "Your referral " + customer.no() + " made a first deposit of " + amountText + " USDT.");
+          "名下客户 " + masked + " 已完成首次入金。", "Your referral " + masked + " has made a first deposit.");
     }
   }
 
@@ -486,5 +488,5 @@ public class TopUpCallbackService {
     return "";
   }
 
-  record CustomerRow(long id, String no, String email, String status, Long salesId, Long parentIbId, Long ftdDepositId) {}
+  record CustomerRow(long id, String no, String email, String name, String status, Long salesId, Long parentIbId, Long ftdDepositId) {}
 }

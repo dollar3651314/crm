@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Skeleton, Table, Tag } from 'antd';
+import { Alert, Skeleton, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api } from '../api';
 import { LoadError } from './common';
+import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type SpanValue } from './listSpan';
 
 /** GET /api/portal/ib/customers 一行（客户只给打码；没有手机、证件、金额、客户号；账号类型给我方的类型名，不给组名） */
 export interface IbClientRow {
@@ -19,7 +20,7 @@ export interface IbClientRow {
 
 interface IbClients {
   items: IbClientRow[];
-  stats: { accounts: number; direct: number; viaSub: number };
+  stats: { accounts: number; direct: number; viaSub: number; from?: string | null; to?: string };
 }
 
 const SOURCE_COLOR: Record<string, string> = { DIRECT: 'green', MOVED: 'gold', SUB: 'blue' };
@@ -34,16 +35,33 @@ export function IbClientsPage() {
   const [data, setData] = useState<IbClients | null>(null);
   const [notIb, setNotIb] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // 第 6 批 B6-9g（AC-35-06 L17）：按开户时间；名下客户是 IB 自己的客户目录，默认"全部"（LB-2 例外，同管理后台 L11 员工，主会话 12-22 定、报 Amos 作默认），
+  // 选了时间段才带参数（只列开户时间在里面的账号，没开户的不列）
+  const [span, setSpan] = useState<SpanValue>({});
+  const tooLong = rangeTooLong(span);
+  const spanOn = !!span.span && span.span !== 'all';
 
   const load = useCallback(async () => {
     setError(null);
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      setData((d) => (d ? { items: [], stats: { accounts: 0, direct: 0, viaSub: 0 } } : d));
+      return;
+    }
+    const qs = new URLSearchParams();
+    const sp = spanParams(span);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v && v !== 'all') qs.set(k, v);
+    }
+    const q = qs.toString();
     try {
-      setData(await api<IbClients>('/api/portal/ib/customers'));
+      setData(await api<IbClients>(`/api/portal/ib/customers${q ? `?${q}` : ''}`));
     } catch (e) {
       if (e instanceof ApiError && e.code === 'NOT_IB') setNotIb(true);
-      else setError(e);
+      else { setData(null); setError(e); }
     }
-  }, []);
+  }, [span, tooLong]);
   useEffect(() => { void load(); }, [load]);
 
   if (notIb) return <Alert type="info" showIcon message={t('ibPortal.notIb')} />;
@@ -65,9 +83,15 @@ export function IbClientsPage() {
     <>
       <h1>{t('ibPortal.clientsTitle')}</h1>
       <p className="muted">{t('ibPortal.clientsSub')}</p>
+      <Space wrap style={{ marginBottom: 8 }}>
+        <SpanFilter value={span} fallback="all" allLabel={t('list.spanAllAny')} onChange={setSpan} />
+      </Space>
+      {data.stats.to && <RangeHint from={data.stats.from ?? null} to={data.stats.to} />}
+      {tooLong && <RangeTooLong />}
       <p data-testid="ib-clients-stats">{t('ibPortal.stats', data.stats)}</p>
       <Table<IbClientRow & { k: number }> rowKey="k" size="small" dataSource={data.items.map((r, i) => ({ ...r, k: i }))} columns={cols}
-        pagination={false} scroll={{ x: true }} locale={{ emptyText: t('ibPortal.clientsEmpty') }} />
+        pagination={false} scroll={{ x: true }}
+        locale={{ emptyText: spanOn || tooLong ? <ListEmpty filtered title="" onClear={() => setSpan({})} /> : t('ibPortal.clientsEmpty') }} />
       <p className="muted">{t('ibPortal.clientsNote')}</p>
     </>
   );

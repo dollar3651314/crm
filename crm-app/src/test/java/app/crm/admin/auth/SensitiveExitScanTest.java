@@ -268,7 +268,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     Map<String, String> v = Map.ofEntries(
         Map.entry("customers/{id}", String.valueOf(d.cid())), Map.entry("customers/{customerId}", String.valueOf(d.cid())),
         Map.entry("funds/withdrawals/{id}", String.valueOf(d.withdrawal())),
-        Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
+        Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("transfers/{txId}", String.valueOf(d.transfer())), Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
         Map.entry("staff/{id}", String.valueOf(d.sales())), Map.entry("kyc/{applicationId}", String.valueOf(d.kycApp())),
         Map.entry("doc/{docId}", String.valueOf(d.kycDoc())), Map.entry("accounts/{login}", String.valueOf(d.login())), Map.entry("ib/{customerNo}", d.ibNo()),
         Map.entry("roles/{id}", String.valueOf(d.roleId())), Map.entry("mail-templates/{key}", "STAFF_INVITE"),

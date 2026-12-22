@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
+import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.MaskedName;
 import app.crm.ib.api.ReviewScopeOps;
 import app.crm.ib.internal.IbApplyRepo;
 import app.crm.ib.internal.IbApplyService.RowReq;
@@ -304,6 +306,24 @@ class IbMoveDbTest extends RebateTestSupport {
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ?", Integer.class, customerOf(ib)))
           .as("站内信：被搬的 IB、新旧上级").isPositive();
     }
+    // E-27 给新上级 E、原上级 A 的信只给 B 的打码名，不带 B 的客户号（含后 6 位）（说明书 36 MG-6、C162；#141 审查）
+    String bNo = no(w.b);
+    Map<String, Object> bRow = jdbc.queryForMap("SELECT name, email FROM customer WHERE id = ?", customerOf(w.b));
+    String masked = MaskedName.of((String) bRow.get("name"), (String) bRow.get("email"));
+    for (long ib : new long[] {e, w.a}) {
+      Map<String, Object> n = jdbc.queryForMap("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-27'",
+          customerOf(ib));
+      assertThat((String) n.get("body_zh")).contains("IB " + masked + " 的上级已变更");
+      assertThat((String) n.get("body_en")).contains("The upline of IB " + masked + " has changed");
+      for (Object v : n.values()) {
+        // 去掉空白、连字符再比：显示格式（CustomerNo.display，四位一组）和原样都算
+        assertThat(((String) v).replaceAll("[\\s\\-]", "")).as("E-27 给上级 IB 的信不带被搬 IB 的客户号").doesNotContain(bNo)
+            .doesNotContain(bNo.substring(bNo.length() - 6));
+      }
+    }
+    // 员工站内信照旧给完整客户号（MG-8）
+    assertThat(jdbc.queryForList("SELECT params_json FROM staff_notice WHERE event_code = 'E-27' AND object_id = ?", String.class, moveNo))
+        .isNotEmpty().allMatch(j -> j.contains(CustomerNo.display(bNo)));
   }
 
   @Test

@@ -3,6 +3,7 @@ package app.crm.ib.internal;
 import app.crm.admin.api.StaffDirectory;
 import app.crm.customer.api.CustomerNo;
 import app.crm.customer.api.Customers;
+import app.crm.customer.api.MaskedName;
 import app.crm.ib.api.IbTrees;
 import app.crm.notify.api.MailVars;
 import app.crm.notify.api.Notices;
@@ -112,7 +113,8 @@ public class IbApplyNotices {
       try {
         IbTrees.Node p = trees.nodes(List.of(e.parentIbId())).get(e.parentIbId());
         if (p != null) {
-          String who = c == null ? "" : CustomerNo.display(c.no());
+          // 给上级 IB 的信只给打码名，不给下级的客户号（说明书 36 MG-6、C162；#141 审查，同 E-11_FTD）
+          String who = c == null ? "***" : MaskedName.of(c.name(), c.email());
           customers.addNotice(p.customerId(), "E-22", "新下级", "New sub-IB", "你有了新的下级 IB（" + who + "）。", "You have a new sub-IB (" + who + ").");
         }
       } catch (RuntimeException ex) {

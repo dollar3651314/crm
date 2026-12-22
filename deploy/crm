@@ -1016,16 +1016,18 @@ sys.exit(0 if (p & {"dev", "test", "e2e", "staging"}) and "prod" not in p else 1
 # 生产配置吗：两处都看，任一像生产就按生产（#143 审查 🟡1）——① compose 解析后 crm-app 的 SPRING_PROFILES_ACTIVE（读不到按生产）；
 # ② 正在跑的 crm-app 容器的 SPRING_PROFILES_ACTIVE（docker inspect；没在跑就只看 ①，在跑却读不到按生产）
 is_production_config() {
-  local cfg id envs
+  local cfg id ids envs
   cfg="$(crm_dc config --format json 2>/dev/null | python3 -c '
 import json, sys
 env = (json.load(sys.stdin).get("services") or {}).get("crm-app", {}).get("environment") or {}
 print(env.get("SPRING_PROFILES_ACTIVE") or "")' 2>/dev/null)" || return 0
   profiles_nonprod "$cfg" || return 0
-  id="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null | head -n 1)" || return 0
-  [ -n "$id" ] || return 1
-  envs="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null)" || return 0
-  profiles_nonprod "$(printf '%s\n' "$envs" | sed -n 's/^SPRING_PROFILES_ACTIVE=//p' | head -n 1)" || return 0
+  # 每个在跑的 crm-app 容器都查（#143 复审 🟡1：原来只看第一个）：任一读不出或像生产，就按生产
+  ids="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null)" || return 0
+  for id in $ids; do
+    envs="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null)" || return 0
+    profiles_nonprod "$(printf '%s\n' "$envs" | sed -n 's/^SPRING_PROFILES_ACTIVE=//p' | sed -n 1p)" || return 0
+  done
   return 1
 }
 
@@ -1206,7 +1208,7 @@ cmd_restore() {
   crm_dc stop "${RESTORE_STOP[@]}" || { rm -f -- "$marker"; say "✗ 没有恢复：停不了 crm-app、mt-gateway，库没动"; exit 1; }
   local tables vars drops="" t ty refused
   # 恢复会把备份之后的审计一起换掉：先数近 24 小时 crm restore 被拒了几次，写进这次恢复的审计（#143 审查 🟡4）；数不了记 NULL
-  refused="$(restore_refused_sql | crm_mysql -N -B 2>/dev/null | head -n 1)" || refused=""
+  refused="$(restore_refused_sql | crm_mysql -N -B 2>/dev/null | sed -n 1p)" || refused=""
   [[ "$refused" =~ ^[0-9]+$ ]] || refused=""
   if ! tables="$(printf '%s\n' "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = DATABASE();" | crm_mysql -N -B)"; then
     say "✗ 没有恢复：连不上 crm-mysql，库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）：查明后重新执行 crm restore，或删掉记号让 crm update 拉起来"; exit 1

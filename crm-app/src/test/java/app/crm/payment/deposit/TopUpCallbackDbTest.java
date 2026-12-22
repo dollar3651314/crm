@@ -302,6 +302,27 @@ class TopUpCallbackDbTest {
         Integer.class, sales, String.valueOf(fundId))).isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", Integer.class, ib))
         .isEqualTo(1);
+    // 给上级 IB 的门户站内信：说明书 36 的 MG-6（只给打码名、只说"已入金"，不显示入金金额）、C162（不带客户号）
+    String cNo = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, c);
+    Map<String, Object> ibNotice = jdbc.queryForMap(
+        "SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", ib);
+    assertThat((String) ibNotice.get("body_zh")).isEqualTo("名下客户 回** 已完成首次入金。");
+    assertThat((String) ibNotice.get("body_en")).isEqualTo("Your referral 回** has made a first deposit.");
+    for (Object v : ibNotice.values()) {
+      assertThat((String) v).as("IB 信不带客户号、金额、客户全名")
+          .doesNotContain(cNo).doesNotContain(cNo.substring(cNo.length() - 6)).doesNotContain("100.12").doesNotContain("100.123456")
+          .doesNotContain("99.12").doesNotContain("USDT").doesNotContain("回调客户");
+    }
+    // 销售该看到的仍看到（说明书 36 MG-8：员工站内信给完整客户号；E-11 写实付金额、入金单号；#141 审查 🟡1）
+    Map<String, Object> salesNotice = jdbc.queryForMap(
+        "SELECT event_code, params_json FROM staff_notice WHERE recipient_staff_id=? AND object_id=?", sales, String.valueOf(fundId));
+    assertThat(salesNotice.get("event_code")).isEqualTo("E-11");
+    String fundTxNo = jdbc.queryForObject("SELECT tx_no FROM fund_tx WHERE id=?", String.class, fundId);
+    assertThat(String.valueOf(salesNotice.get("params_json"))).contains("\"customerNo\": \"" + cNo + "\"").contains("\"amount\": \"100.12\"")
+        .contains("\"fundTxNo\": \"" + fundTxNo + "\"");
+    // 客户自己那条照常写实付金额（E-11"写实付金额"）
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM customer_notice WHERE customer_id=? AND event='E-11_FTD'", String.class, c))
+        .contains("100.12");
     assertThat(jdbc.queryForObject("SELECT handle_result FROM provider_callback WHERE event_id=?", String.class, cb.eventId()))
         .isEqualTo("ACCEPTED");
 
