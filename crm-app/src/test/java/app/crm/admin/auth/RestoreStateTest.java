@@ -67,11 +67,16 @@ class RestoreStateTest extends ApprovalTestSupport {
 
   /** deploy/crm 里 restore_sql 那一段（一行一句） */
   static List<String> restoreSql() throws IOException {
+    return section("restore.sql");
+  }
+
+  /** deploy/crm 里"-- 名字 开始 / 结束"之间的 SQL（一行一句） */
+  static List<String> section(String name) throws IOException {
     List<String> lines = Files.readAllLines(CRM, StandardCharsets.UTF_8);
-    int from = lines.indexOf("-- restore.sql 开始");
-    int to = lines.indexOf("-- restore.sql 结束");
-    assertThat(from).as("deploy/crm 里找到 restore.sql 开始").isNotNegative();
-    assertThat(to).as("deploy/crm 里找到 restore.sql 结束").isGreaterThan(from);
+    int from = lines.indexOf("-- " + name + " 开始");
+    int to = lines.indexOf("-- " + name + " 结束");
+    assertThat(from).as("deploy/crm 里找到 " + name + " 开始").isNotNegative();
+    assertThat(to).as("deploy/crm 里找到 " + name + " 结束").isGreaterThan(from);
     List<String> out = new ArrayList<>();
     for (String l : lines.subList(from + 1, to)) {
       if (l.isBlank() || l.startsWith("--")) continue;
@@ -83,9 +88,13 @@ class RestoreStateTest extends ApprovalTestSupport {
 
   /** 用 deploy/crm 的 restore_vars 生成 SET 语句（真的跑脚本） */
   static String vars(String op, String actor, String ack, String identity, String point, String backup) throws Exception {
+    return vars(op, actor, ack, identity, point, backup, "3");
+  }
+
+  static String vars(String op, String actor, String ack, String identity, String point, String backup, String refused) throws Exception {
     // 参数经 UTF-8 文件传（命令行参数的编码跟着 JVM 的区域设置走，没设 LANG 时中文会变成 ?）
     Path args = Files.createTempFile("restore-vars-", ".txt");
-    Files.writeString(args, String.join("\n", op, actor, ack, identity, point, backup) + "\n", StandardCharsets.UTF_8);
+    Files.writeString(args, String.join("\n", op, actor, ack, identity, point, backup, refused) + "\n", StandardCharsets.UTF_8);
     Process p = new ProcessBuilder("bash", "-c", "source \"$1\"; mapfile -t a < \"$2\"; restore_vars \"${a[@]}\"", "_", CRM.toString(), args.toString())
         .redirectErrorStream(true).start();
     String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
@@ -154,9 +163,11 @@ class RestoreStateTest extends ApprovalTestSupport {
     // 审计两条：服务器命令·Amos（输入内容、登录身份）+ 系统·恢复数据（关开关）
     assertThat(restoreAudits()).isEqualTo(audits0 + 2);
     Map<String, Object> a = jdbc.queryForMap("SELECT actor_type, actor_name, category, reason, high_risk, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.ackText')) ack,"
-        + " JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.loginUser')) login, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.command')) cmd FROM audit_log WHERE action = '恢复数据' ORDER BY id DESC LIMIT 1");
+        + " JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.loginUser')) login, JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.command')) cmd,"
+        + " JSON_EXTRACT(extra_json, '$.refusedBefore24h') refused FROM audit_log WHERE action = '恢复数据' ORDER BY id DESC LIMIT 1");
     assertThat(a).containsEntry("actor_type", "SERVER_CMD").containsEntry("actor_name", "服务器命令·Amos").containsEntry("category", "系统").containsEntry("reason", "旧实例已停止")
         .containsEntry("ack", "旧实例已停止").containsEntry("login", "amos").containsEntry("cmd", "restore");
+    assertThat(String.valueOf(a.get("refused"))).as("#143 🟡4：导入前数的被拒次数").isEqualTo("3");
     assertThat(a.get("high_risk")).isIn(true, 1, 1L);
     Map<String, Object> b = jdbc.queryForMap("SELECT actor_type, actor_name, category FROM audit_log WHERE action = '恢复后关闭业务开关' ORDER BY id DESC LIMIT 1");
     assertThat(b).containsEntry("actor_type", "SYSTEM").containsEntry("actor_name", "系统·恢复数据").containsEntry("category", "系统");
@@ -201,5 +212,24 @@ class RestoreStateTest extends ApprovalTestSupport {
       return r;
     })).andExpect(status().isUnauthorized());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).isEqualTo(audits);
+  }
+
+  @Test
+  @DisplayName("#143 🟡4 导入前数近 24 小时 crm restore 被拒几次（deploy/crm 的 refused.sql 原样执行）：只算 command = restore、24 小时内的；数不了记 NULL")
+  void refusedCount() throws Exception {
+    List<String> q = section("refused.sql");
+    assertThat(q).hasSize(1);
+    long before = jdbc.queryForObject(q.get(0), Long.class);
+    String ins = "INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, extra_json, high_risk)"
+        + " VALUES ('SERVER_CMD', NULL, '服务器命令·Amos', ?, '系统', NULL, NULL, '拒绝·服务器命令', ?, 1)";
+    java.time.LocalDateTime now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+    jdbc.update(ins, now.minusMinutes(5), "{\"command\": \"restore\", \"why\": \"x\"}");
+    jdbc.update(ins, now.minusHours(23), "{\"command\": \"restore\", \"why\": \"x\"}");
+    jdbc.update(ins, now.minusHours(25), "{\"command\": \"restore\", \"why\": \"太早\"}");
+    jdbc.update(ins, now.minusMinutes(5), "{\"command\": \"reset-2fa\", \"why\": \"别的命令\"}");
+    assertThat(jdbc.queryForObject(q.get(0), Long.class)).isEqualTo(before + 2);
+    // 数不了（脚本传空）→ NULL，不是 0
+    assertThat(vars("Amos", "服务器命令·Amos", "旧实例已停止", "{}", "2026-12-22 03:00:00", "a.sql.gz", "")).endsWith("@refused = NULL");
+    assertThat(vars("Amos", "服务器命令·Amos", "旧实例已停止", "{}", "2026-12-22 03:00:00", "a.sql.gz", "1; DROP TABLE x")).endsWith("@refused = NULL");
   }
 }
