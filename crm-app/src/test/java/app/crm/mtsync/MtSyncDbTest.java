@@ -28,6 +28,7 @@ import org.springframework.test.context.ActiveProfiles;
  */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-mt-sync")
 @ActiveProfiles("test")
+@app.crm.arch.RestoresSharedRows({"mt_group", "mt_symbol"})
 class MtSyncDbTest {
   /** 假目录：用例里改 accounts 再同步 */
   static final class FakeDir implements MtDirectory {

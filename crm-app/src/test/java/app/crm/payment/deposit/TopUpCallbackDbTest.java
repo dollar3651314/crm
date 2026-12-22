@@ -82,6 +82,8 @@ class TopUpCallbackDbTest {
   @AfterEach
   void tearDown() {
     // 只增表不给运行账号 DELETE；用唯一客户号 / 事件号隔离断言，不清理生产表。
+    // 入金开关是共用表 sys_param 里的两行：用例切过就删掉（照 AdminDepositSwitchHttpTest，SharedRowsGuard 核）
+    jdbc.update("DELETE FROM sys_param WHERE param_key IN ('DEPOSIT_ENABLED','DEPOSIT_PAUSE_REASON')");
   }
 
   private long newCustomer(String chain) {
