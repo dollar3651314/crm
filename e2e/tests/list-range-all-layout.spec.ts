@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { expectNoLayoutProblems } from '../support/layout';
 
 // 第 6 批 B6-9g（LB-2 / AC-35-06）在真浏览器里量这次加的时间下拉：
@@ -122,7 +122,7 @@ for (const c of CASES) {
           await expect(span).toContainText(lang === 'en' ? 'All (any time)' : '全部（不限时间）');
           await expect(page.getByTestId('range-hint')).toHaveCount(0);
           await span.click();
-          await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle(lang === 'en' ? 'Last 30 days' : '近 30 天', { exact: true }).click();
+          await (await shownSelectDropdown(page)).getByTitle(lang === 'en' ? 'Last 30 days' : '近 30 天', { exact: true }).click();
           await expect.poll(() => urls.length).toBeGreaterThan(1);
           expect(new URL(urls[urls.length - 1]).searchParams.get('span'), label('选近 30 天后')).toBe('30d');
         }
