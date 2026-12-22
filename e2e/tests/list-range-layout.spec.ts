@@ -55,6 +55,16 @@ const CASES: Case[] = [
     row: { id: 1, txNo: 'CWD-261208-000001', ibNo: 'C8M3QZ7KD2X1', ibName: LONG, status: 'WITHDRAWN', amount: '1234567.89',
       createdAt: '2026-12-08T09:56:00.123', updatedAt: '2026-12-08T09:56:00' },
   },
+  {
+    id: 'L8 IB 申请',
+    path: '/ibapps',
+    endpoint: '/api/admin/ib/applications',
+    perms: ['SP-08'],
+    wrap: (rows) => ({ items: rows, total: rows.length, size: 20, next: null, stats: R }),
+    others: { '/api/admin/approvals/badge': { count: 0 } },
+    row: { no: 'SP-261208-000001', status: 'PENDING', approvalStatus: 'CLAIMED', approvalId: 78, claimedByName: LONG, source: 'ADMIN', customerNo: 'C8M3QZ7KD2X1',
+      customerName: LONG, initiator: LONG, parentNo: 'C8M3QZ7KD2X2', parentName: LONG, inviterNo: null, createdAt: '2026-12-08 09:56:00' },
+  },
 ];
 
 async function open(page: Page, c: Case, lang: 'zh-CN' | 'en', empty: boolean, urls: string[]) {

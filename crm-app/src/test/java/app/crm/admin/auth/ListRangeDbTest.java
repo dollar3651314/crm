@@ -33,6 +33,7 @@ class ListRangeDbTest extends AdminTestSupport {
   @Autowired app.crm.rebate.internal.CommissionQuery commissions;
   @Autowired app.crm.rebate.internal.SettlementQuery settlements;
   @Autowired app.crm.rebate.internal.CommissionWithdrawalService commissionWithdrawals;
+  @Autowired app.crm.ib.internal.IbApplyService ibApply;
 
   AdminContext ctx;
   long staffId;
@@ -250,5 +251,49 @@ class ListRangeDbTest extends AdminTestSupport {
     assertThat(commissionWithdrawals.adminList("PENDING", no, "30d", null, null, 20, null).total()).as("和状态一起筛").isEqualTo(1);
     assertThat(commissionWithdrawals.adminList(null, no, null, null, null, 20, null).total()).as("旧的四参数入口不筛时间").isEqualTo(5);
     assertThat(commissionWithdrawals.adminList(null, no, 20, null).total()).as("旧的四参数入口不筛时间").isEqualTo(5);
+  }
+
+  /**
+   * 接口没有能只筛出自己这几行的条件（IB 申请列表只按状态、来源筛）时用：先记下各种时间段的行数，造完 times() 的 5 行后，
+   * 断言每种时间段多出来的行数和 {@link #check} 一样（30d +2、不带参数 +5、全部 +4、自定义一天 +1），报错码也一样
+   */
+  void checkDelta(String what, Lister l, Runnable insert) {
+    String day100 = ServerTime.serverDay(now.minusDays(100).toInstant(ZoneOffset.UTC)).toString();
+    java.util.function.Supplier<long[]> counts = () -> new long[] {
+        l.list("30d", null, null).total(), l.list(null, null, null).total(), l.list("all", null, null).total(), l.list(null, day100, day100).total()};
+    long[] before = counts.get();
+    insert.run();
+    long[] after = counts.get();
+    assertThat(after[0] - before[0]).as(what + "：近 30 天").isEqualTo(2);
+    assertThat(after[1] - before[1]).as(what + "：不带时间参数不筛").isEqualTo(5);
+    assertThat(after[2] - before[2]).as(what + "：全部 = 最近 12 个月").isEqualTo(4);
+    assertThat(after[3] - before[3]).as(what + "：自定义一天").isEqualTo(1);
+    assertThat(l.list("30d", null, null).stats()).as(what).containsEntry("from", today.minusDays(29).toString()).containsEntry("to", today.toString());
+    assertThat(l.list(null, null, null).stats()).as(what).doesNotContainKeys("from", "to");
+    assertThatThrownBy(() -> l.list(null, today.minusMonths(12).minusDays(1).toString(), today.toString()))
+        .as(what).isInstanceOf(BizException.class).extracting("code").isEqualTo("RANGE_TOO_LONG");
+    assertThatThrownBy(() -> l.list("90d", null, null)).as(what).isInstanceOf(BizException.class).extracting("code").isEqualTo("BAD_RANGE");
+  }
+
+  // ---------------------------------------------------------------- L8 IB 申请（按发起时间）
+
+  @Test
+  void ibApplications() {
+    checkDelta("IB 申请", (sp, f, t) -> ibApply.list(null, "ADMIN", sp, f, t, 20, null), () -> {
+      int k = 0;
+      for (LocalDateTime t : times()) {
+        // 每张一个新客户（同一客户同时只能一张在审）；单号用 tag 防撞；updated_at 都是现在（筛的是发起时间，不是最后更新时间）
+        long c = customer(staffId, t);
+        jdbc.update("INSERT INTO ib_application (order_no, status, customer_id, source, initiator_staff_id, plan_id, draft_json, created_at, updated_at)"
+            + " VALUES (?, 'PENDING', ?, 'ADMIN', ?, 1, '{}', ?, ?)", "IA" + tag + k, c, staffId, t, now);
+        k++;
+      }
+    });
+    // 和状态一起筛：5 天前那一天（别的用例的行少，一页 50 张装得下）里有自己那张，100 天前那张不在
+    String day5 = ServerTime.serverDay(now.minusDays(5).toInstant(ZoneOffset.UTC)).toString();
+    var p = ibApply.list("PENDING", "ADMIN", null, day5, day5, 50, null);
+    assertThat(p.items()).as("和状态一起筛").extracting(m -> m.get("no")).contains("IA" + tag + "0").doesNotContain("IA" + tag + "3");
+    assertThat(ibApply.list("REJECTED", "ADMIN", null, day5, day5, 50, null).items()).extracting(m -> m.get("no")).doesNotContain("IA" + tag + "0");
+    assertThat(ibApply.list(null, null, null, null, null, 50, null).total()).as("旧的四参数入口不筛时间").isEqualTo(ibApply.list(null, null, 50, null).total());
   }
 }

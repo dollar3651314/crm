@@ -43,6 +43,10 @@
       "endpoint": "/api/admin/commission/withdrawals",
       "files": ["pages/CommissionWithdrawalsTab.tsx"],
       "tests": ["pages/CommissionPage.test.tsx"]
+    },
+    "L8": {
+      "endpoint": "/api/admin/ib/applications",
+      "files": ["pages/IbApplyPage.tsx"]
     }
   },
   "endpoints": {
@@ -51,7 +55,7 @@
     "/api/admin/recon/batches": ["after", "size"],
     "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "span", "status", "to", "type"],
     "/api/admin/rebate/plans": ["after", "size"],
-    "/api/admin/ib/applications": ["after", "size", "source", "status"],
+    "/api/admin/ib/applications": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],
     "/api/admin/ib/list": ["after", "level", "planId", "q", "size", "status"],
     "/api/admin/ib/move-orders": ["after", "size", "status"],

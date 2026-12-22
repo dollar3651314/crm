@@ -75,7 +75,7 @@
         "web/admin/src/pages/IbApplyPage.tsx"
       ],
       "time": "发起时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L9",

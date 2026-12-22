@@ -25,10 +25,11 @@ class ListRangeParamsTest extends AdminTestSupport {
       "/api/admin/approvals?tab=all",
       "/api/admin/commission/items?size=20",
       "/api/admin/commission/settlements?size=20",
-      "/api/admin/commission/withdrawals?size=20");
+      "/api/admin/commission/withdrawals?size=20",
+      "/api/admin/ib/applications?size=20");
 
   @Test
-  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）、对账差异（L3）、审批中心两个标签（L4）、佣金明细（L5）、日结单（L6）、提佣单（L7）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
+  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）、对账差异（L3）、审批中心两个标签（L4）、佣金明细（L5）、日结单（L6）、提佣单（L7）、IB 申请（L8）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
   void listsTakeRange() throws Exception {
     Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
     for (String u : LISTS) {
