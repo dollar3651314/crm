@@ -452,6 +452,8 @@
     }
   },
   "apr": {
+    "olderMine": "{{n}} more to-dos were submitted before the selected period",
+    "olderMineAll": "Show all",
     "sub": "Everything waiting for review in one table: claim first, then review. A claim is released automatically after {{minutes}} minutes without a decision. Deadlines are in server time.",
     "detailSub": "Claim first, then review. Released automatically after {{minutes}} minutes without a decision.",
     "tab": {
@@ -467,6 +469,9 @@
       "WITHDRAWN": "Withdrawn"
     },
     "src": {
+      "STAFF": "Staff",
+      "CUSTOMER": "Customer",
+      "SYSTEM": "System",
       "PROMO_LINK": "Referral link",
       "PROMO_CODE": "Referral code",
       "NATURAL": "Organic",
@@ -2023,7 +2028,7 @@
     "from": "From (server day)",
     "to": "To (server day)",
     "q": "Ref / deal / customer no.",
-    "defaultRange": "Without dates, diffs found in the last 30 days are shown; the stats cards ignore the status filter.",
+    "defaultRange": "Filtered by when the diff was found, last 30 days by default; the stats cards ignore the status filter.",
     "colon": ": ",
     "emptyList": "No matching diffs",
     "batch": {

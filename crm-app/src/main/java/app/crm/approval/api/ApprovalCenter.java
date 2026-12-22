@@ -788,10 +788,22 @@ public class ApprovalCenter {
 
   /** 列表（R-16-01）：tab = mine 我的待办（待领取 + 自己领取的）/ all 全部（含已结束的） */
   public Map<String, Object> list(Reviewer r, boolean mine) {
+    return list(r, mine, (app.crm.common.web.DayRange) null);
+  }
+
+  /**
+   * 同上，按提交时间段筛（第 6 批 B6-9 LB-2、AC-35-06 L4；"前端显式发"：range 是 null 就不按时间筛，审批中心页面总是发、默认近 30 天）；
+   * 按时间段查时另回实际起止 {@code from} / {@code to}（服务器日）。
+   */
+  public Map<String, Object> list(Reviewer r, boolean mine, String span, String from, String to) {
+    return list(r, mine, app.crm.common.web.DayRange.ofOptional(span, from, to, clock));
+  }
+
+  private Map<String, Object> list(Reviewer r, boolean mine, app.crm.common.web.DayRange range) {
     Map<String, TypeRow> types = reviewable(r);
     LocalDateTime now = now();
     List<Map<String, Object>> rows = new ArrayList<>();
-    for (Approval a : repo.list(types.keySet(), mine ? r.staffId() : null, LIST_MAX)) {
+    for (Approval a : repo.list(types.keySet(), mine ? r.staffId() : null, LIST_MAX, range)) {
       Kind k = kind(a.type());
       if (k != null) rows.add(row(r, a, k, now));
     }
@@ -805,6 +817,12 @@ public class ApprovalCenter {
     out.put("canCreateTest", !production && kind("TEST") != null && r.has(Reviewer.VIEW_PERM));
     // 这份列表按哪一刻算的剩余时间、橙红（服务器时间）：页面不自动刷新，写"截至 HH:MM"（PR #17 测试审查 🟢4）
     out.put("now", wall(now));
+    if (range != null) {
+      out.put("from", range.from() == null ? null : range.from().toString());
+      out.put("to", range.to().toString());
+      // "我的待办"被时间段挡掉的单数（页面顶部提示"另有 N 条待办早于所选时间段"，可一键看全部）
+      if (mine) out.put("olderMine", repo.mineBefore(types.keySet(), r.staffId(), range.startUtc()));
+    }
     return out;
   }
 

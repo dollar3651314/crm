@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react';
 import { Alert, Button, Checkbox, Input, Modal, Select, Skeleton, Spin, Table, type TableProps } from 'antd';
 import type { ColumnType } from 'antd/es/table';
-import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { useMe } from '../auth/me';
@@ -9,7 +8,7 @@ import { useNarrow } from '../hooks';
 import { useListState } from '../listState';
 import { useCursorPages, type Page } from '../pages/listPaging';
 import { Kpis } from './ListBits';
-import { DEFAULT_SPAN, ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, type Span } from './ListFilters';
+import { DEFAULT_SPAN, ErrorRetry, ListEmpty, ListPager, RangeHint, SpanFilter, rangeTooLong, type Span } from './ListFilters';
 
 /**
  * 通用列表组件（第 1 批 D4-2；说明书 35 的 LB-1～LB-13，任务书 D4-a2）。从上到下五层（LB-1）：统计卡、筛选条、批量条（有批量的才有）、
@@ -154,13 +153,8 @@ export interface DataListProps<T, S, F extends ListState> {
   fetcher?: (url: string) => Promise<Page<T, S>>;
 }
 
-const MAX_MONTHS = 12;
-
-/** 自定义时间超过 12 个月（同后端 DayRange：开始日早于"结束日往前推 12 个月"就超了） */
-export function rangeTooLong(f: Pick<ListState, 'span' | 'from' | 'to'>): boolean {
-  if (f.span !== 'custom' || !f.from || !f.to) return false;
-  return dayjs(f.from).isBefore(dayjs(f.to).subtract(MAX_MONTHS, 'month'), 'day');
-}
+/** 自定义时间超过 12 个月：判断只写一处，在 ListFilters（B6-9b：不用 DataList 的列表页也要先在前端拦） */
+export { rangeTooLong } from './ListFilters';
 
 /** 按"字"（码点）数 */
 const chars = (s: string) => [...s].length;

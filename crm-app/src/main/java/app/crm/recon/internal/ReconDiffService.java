@@ -52,8 +52,6 @@ public class ReconDiffService {
   static final Duration RELEASE_AFTER = Duration.ofMinutes(30);
   static final Duration OVERDUE = Duration.ofHours(24);
   static final Duration WAIT_REMIND = Duration.ofDays(3);
-  /** 列表默认看近几天（按发现时刻，服务器日） */
-  static final int DEFAULT_DAYS = 30;
   static final String NOT_FOUND = "RECON_DIFF_NOT_FOUND";
   /** 站内信事件号："对账差异等调账审批超过 3 天"（N17 ④；32 章没有单独事件号，我方定，前端按它拼文案） */
   static final String WAIT_EVENT = "RC-WAIT";
@@ -92,7 +90,7 @@ public class ReconDiffService {
 
   /**
    * 差异列表（ZJ-09；数据范围按差异上的客户：看全部的人连没有客户的差异也看到，只看自己 / 本团队的只看到自己客户的）。
-   * 默认近 {@link #DEFAULT_DAYS} 天（按发现时刻）；统计卡按同样的范围、日期、对账方、类型、关键字算（不按状态，不然"待处理 / 已处理"互相看不到）。
+   * 按发现时刻筛时间段（B6-9 起见下面带 span 的重载）；统计卡按同样的范围、日期、对账方、类型、关键字算（不按状态，不然"待处理 / 已处理"互相看不到）。
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String party, String type, String from,
       String to, String q) {
@@ -105,25 +103,34 @@ public class ReconDiffService {
    */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String party, String type, String from,
       String to, String q, String day) {
+    return list(ctx, size, after, status, party, type, null, from, to, q, day);
+  }
+
+  /**
+   * 第 6 批 B6-9（说明书 35 LB-2、AC-35-06 L3）：发现时间按 {@link app.crm.common.web.DayRange} 的规则（span = all / today / 7d / 30d 或自定义 from / to，
+   * "全部" = 最近 12 个月、自定义最长 12 个月 400 {@code RANGE_TOO_LONG}）；"前端显式发"约定：span、from、to 都空就不按时间筛（对账差异页总是发，默认 30d）。
+   * 原来后端默认近 30 天（今天往前 30 天，共 31 天）、没有 12 个月上限，这次改成和别的列表同一套规则。给了对账日 {@code day} 就不按发现时间筛，
+   * 这时 span / from / to 都不能给（400 {@code BAD_FILTER}）。stats 回实际起止 from / to（服务器日）。
+   * 索引以 EXPLAIN 实测为准（测试库，2026-12-21）：看全部的人时间段选得出少数行时走 V52 的 {@code idx_recon_diff_found}（倒序扫、不排序），带名下范围先走 {@code idx_customer_sales}。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String party, String type, String span,
+      String from, String to, String q, String day) {
     Paging p = Paging.of(size, after);
-    LocalDate today = ServerTime.serverDay(clock.instant());
-    if (day != null && !day.isBlank() && ((from != null && !from.isBlank()) || (to != null && !to.isBlank()))) {
+    boolean byDay = day != null && !day.isBlank();
+    if (byDay && ((span != null && !span.isBlank()) || (from != null && !from.isBlank()) || (to != null && !to.isBlank()))) {
       throw new BizException(400, "BAD_FILTER", "对账日和发现日期只能给一个");
     }
-    LocalDate fromDay = day(from, today.minusDays(DEFAULT_DAYS));
-    LocalDate toDay = day(to, today);
-    if (toDay.isBefore(fromDay)) throw new BizException(400, "BAD_RANGE", "结束日期不能早于开始日期");
+    app.crm.common.web.DayRange range = byDay ? null : app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder("(").append(scope.sql()).append(")");
     List<Object> args = new ArrayList<>(scope.args());
     if (!ctx.dataScope().seesAll()) where.append(" AND d.customer_id IS NOT NULL");
-    if (day != null && !day.isBlank()) {
+    if (byDay) {
       where.append(" AND d.server_day = ?");
       args.add(java.sql.Date.valueOf(day(day, null)));
-    } else {
-      where.append(" AND d.found_at_utc >= ? AND d.found_at_utc < ?");
-      args.add(LocalDateTime.ofInstant(ServerTime.dayStartUtc(fromDay), java.time.ZoneOffset.UTC));
-      args.add(LocalDateTime.ofInstant(ServerTime.dayEndUtc(toDay), java.time.ZoneOffset.UTC));
+    } else if (range != null) {
+      where.append(range.sql("d.found_at_utc"));
+      args.addAll(range.args());
     }
     if (party != null && !party.isBlank()) {
       String v = party.strip().toUpperCase(Locale.ROOT);
@@ -240,7 +247,7 @@ public class ReconDiffService {
       next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_at"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, stats);
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(stats, range));
   }
 
   /** 这一行现在能点哪些按钮（页面照这个显示；后端每个动作另有条件更新把关） */
