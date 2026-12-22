@@ -76,6 +76,11 @@ final class ContractMt5Fake extends MtGatewayClient {
     for (Object[] d : deals) if ((long) d[1] == login) d[5] = Boolean.TRUE;
   }
 
+  /** B6-10（E-43）：把这个账号记下的成交金额改成别的数（模拟"按单号找到了、金额不一致"，06 的 AC-06-60） */
+  synchronized void tamper(long login, String signedAmount) {
+    for (Object[] d : deals) if ((long) d[1] == login) d[3] = new BigDecimal(signedAmount).doubleValue();
+  }
+
   synchronized BigDecimal balanceOf(long login) {
     return balance.get(login);
   }

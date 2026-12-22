@@ -300,6 +300,10 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(ledgerOf(f.id(), "SETTLE")).isEqualTo(1);
     assertThat(ledgerOf(f.id(), "UNFREEZE")).isZero();
     assertThat(notices(c, "E-44")).isEmpty();
+    // 改判完成给客户的站内信是 E-16（划转完成，说明书 32），不是 E-06（KYC 驳回）；B6-10 审查 🟡4
+    // 标失败时已发过一条 E-16"划转没有成功"，改判完成再发一条"已划转"
+    assertThat(notices(c, "E-16")).last().isEqualTo("已从钱包划转 30.00 到交易账号 " + login + "（对账确认 MT5 已到账）。");
+    assertThat(notices(c, "E-06")).as("不是 KYC 驳回的事件码").isEmpty();
     assertThat(jdbc.queryForObject("SELECT mt5_deal FROM fund_tx WHERE id = ?", String.class, f.id())).isEqualTo(onlySendTo(login).ticket());
     assertThat(mt5.balanceOf(login)).as("AC-06-01 MT5 余额只加一次").isEqualByComparingTo("30.00");
     assertThat(b.diffs()).as("D 日不出差异").isZero();
