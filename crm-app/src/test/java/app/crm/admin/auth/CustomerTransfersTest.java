@@ -128,8 +128,10 @@ class CustomerTransfersTest extends ApprovalTestSupport {
     assertThat(d.get("children").get(0).get("id").asLong()).isEqualTo(leg1);
     assertThat(d.get("children").get(1).get("status").asString()).isEqualTo("FAILED");
     assertThat(getOk("/api/admin/customers/" + c + "/transfers/" + recent.get(0), cs).get("status").asString()).isEqualTo("MANUAL");
+    long d0 = denials(cs);
     assertThat(raw("/api/admin/customers/" + c + "/transfers/" + theirs, cs).getStatus()).as("别的客户的单号按不存在").isEqualTo(404);
     assertThat(raw("/api/admin/customers/" + c + "/transfers/" + leg1, cs).getStatus()).as("子单不单独看（在父单详情里）").isEqualTo(404);
+    assertThat(denials(cs)).as("客户在范围内：单号不存在不算越权").isEqualTo(d0);
   }
 
   @Test
@@ -180,8 +182,10 @@ class CustomerTransfersTest extends ApprovalTestSupport {
       assertThat(r.getContentAsString()).doesNotContain("5100777");
       assertThat(denials(mine)).as(path + " 记越权访问").isEqualTo(before + 1);
     }
+    long n0 = denials(mine);
     MockHttpServletResponse none = raw("/api/admin/customers/9000000000/transfers?size=20", mine);
     assertThat(none.getStatus()).as("不存在的客户号也是 404").isEqualTo(404);
+    assertThat(denials(mine)).as("不存在的客户不记越权").isEqualTo(n0);
     assertThat(JSON.readTree(none.getContentAsString()).path("code").asString()).isEqualTo("CUSTOMER_NOT_FOUND");
   }
 }
