@@ -53,7 +53,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>用 JDK 自带的 Java 解析器（javac 的语法树，{@code JavacTask.parse}，不做编译）读 crm-app/src/main/java 每一个文件，找每一处审计的
  * {@code new Entry(…)}（文件 import 了 {@code app.crm.common.audit.Audit.Entry} 或 {@code Audit.*}、写成 {@code Audit.Entry} / 全限定名，
- * 或者文件就在 {@code app.crm.common.audit} 包里），取第 5 个参数（动作）和第 3 个参数（对象类型），静态算出所有可能的值，每个都要在对照表里有非空的 zh、en。
+ * 或者文件就在 {@code app.crm.common.audit} 包里），取第 5 个参数（动作）和第 3 个参数（对象类型），静态算出所有可能的值，每个都要在对照表里有非空的 zh、en；
+ * 第 2 个参数（类别）同样算出来，必须是 SJ-2 的十类之一（{@code AuditQuery.CATEGORIES}，B6-8 / AC-33-01 加）。
  * 不用正则读 Java（项目索引问题索引《机器检查自己能被绕过》第 6 次的做法：结构化输入用现成的解析器）。
  *
  * <p>算得出的写法：字符串字面量；{@code static final String} 常量——按 Java 的作用域找（从最里层的类往外、再静态 import；类名按外层类和嵌套类 →
@@ -68,7 +69,7 @@ class AuditLabelsTest {
   static final Path MAIN = Path.of("src/main/java");
   static final Path LABELS = Path.of("../web/admin/src/config/auditLabels.json");
 
-  record Result(List<String> problems, Set<String> actions, int calls) {}
+  record Result(List<String> problems, Set<String> actions, int calls, Set<String> pairs) {}
 
   /** 一个可能的值集合；error 不为空就是算不出 */
   record Vals(List<String> values, String error) {
@@ -82,6 +83,11 @@ class AuditLabelsTest {
   }
 
   static Result check(Map<String, String> sources, JsonNode labels, String auditJava) throws IOException {
+    return check(sources, labels, auditJava, app.crm.common.audit.AuditQuery.CATEGORIES);
+  }
+
+  /** categories：SJ-2 的十类（{@code AuditQuery.CATEGORIES}，审计页按它分类筛选；B6-8 审计类别记错：写成"客户""系统设置"的记录在页面上哪一类都筛不到） */
+  static Result check(Map<String, String> sources, JsonNode labels, String auditJava, List<String> categories) throws IOException {
     JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
     List<JavaFileObject> files = new ArrayList<>();
     sources.forEach((name, src) -> files.add(new SimpleJavaFileObject(URI.create("string:///" + name.replace('\\', '/')), JavaFileObject.Kind.SOURCE) {
@@ -96,6 +102,7 @@ class AuditLabelsTest {
     SourcePositions pos = Trees.instance(task).getSourcePositions();
     List<String> problems = new ArrayList<>();
     Set<String> actions = new TreeSet<>();
+    Set<String> pairs = new TreeSet<>();
     int[] calls = {0};
     for (var e : units.entrySet()) {
       CompilationUnitTree unit = e.getValue();
@@ -114,10 +121,16 @@ class AuditLabelsTest {
             if (args.size() != 11) {
               problems.add(where + "：new Entry( 不是 11 个参数（" + args.size() + "）");
             } else {
+              Vals c = resolve(args.get(1), getCurrentPath(), unit, units, false, new java.util.HashSet<>());
+              if (c.error() != null) problems.add(where + "：类别" + c.error());
+              for (String x : c.values()) {
+                if (!categories.contains(x)) problems.add(where + "：类别「" + x + "」不是 SJ-2 的十类之一 " + categories + "（审计页按类别筛不到它）");
+              }
               Vals a = resolve(args.get(4), getCurrentPath(), unit, units, false, new java.util.HashSet<>());
               if (a.error() != null) problems.add(where + "：动作" + a.error() + "——动作要写成字符串字面量或常量，好让对照表核得上");
               for (String x : a.values()) {
                 actions.add(x);
+                for (String y : c.values()) pairs.add(y + "/" + x);
                 if (!has(labels.get("actions"), x)) problems.add(where + "：动作「" + x + "」在 auditLabels.json 的 actions 里没有 zh、en");
               }
               Vals t = resolve(args.get(2), getCurrentPath(), unit, units, true, new java.util.HashSet<>());
@@ -137,7 +150,7 @@ class AuditLabelsTest {
     if (labels.get("sensitive") != null) for (JsonNode x : labels.get("sensitive")) json.add(x.asString());
     if (java == null) problems.add("Audit.java 里找不到 SENSITIVE = Set.of(\"…\", …)");
     else if (!java.equals(json)) problems.add("对照表 sensitive " + json + " 和 Audit.SENSITIVE " + java + " 不一致");
-    return new Result(problems, actions, calls[0]);
+    return new Result(problems, actions, calls[0], pairs);
   }
 
   private static boolean isAuditPackage(CompilationUnitTree u) {
@@ -368,7 +381,7 @@ class AuditLabelsTest {
   }
 
   @Test
-  @DisplayName("M8：crm-app 每一处 new Audit.Entry( 的动作、对象类型都在 auditLabels.json 里有 zh、en；对照表 sensitive 和 Audit.SENSITIVE 一致")
+  @DisplayName("M8：crm-app 每一处 new Audit.Entry( 的类别是 SJ-2 十类之一（AC-33-01），动作、对象类型都在 auditLabels.json 里有 zh、en；对照表 sensitive 和 Audit.SENSITIVE 一致")
   void 审计动作都有中英对照() throws IOException {
     Map<String, String> src = new LinkedHashMap<>();
     try (Stream<Path> s = Files.walk(MAIN)) {
@@ -377,6 +390,15 @@ class AuditLabelsTest {
     Result r = check(src, labels(), Files.readString(MAIN.resolve("app/crm/common/audit/Audit.java")));
     assertThat(r.problems()).isEmpty();
     assertThat(r.calls()).as("扫到了现有的审计写入（路径没写错）").isGreaterThanOrEqualTo(20);
+    // AC-33-01 / B6-8 审计类别记错：这几类动作按 SJ-2 归类（只看"在十类里"挡不住归错类，逐条钉住）
+    // 每处写入都要归对（同一动作有两处写入的，例如"查看证件"单张和整份，任一处归错都报）
+    Map<String, String> want = Map.ofEntries(Map.entry("查看证件", "证件查看"), Map.entry("提交认证", "客户资料"), Map.entry("撤销认证", "客户资料"),
+        Map.entry("重置 KYC 驳回次数", "客户资料"), Map.entry("清理证件资料", "客户资料"), Map.entry("改销售", "销售"), Map.entry("离职交接", "销售"),
+        Map.entry("改出金设置", "系统"), Map.entry("开入金", "系统"), Map.entry("关入金", "系统"), Map.entry("新增账号类型", "系统"), Map.entry("改账号类型", "系统"));
+    for (var w : want.entrySet()) {
+      List<String> seen = r.pairs().stream().filter(x -> x.substring(x.indexOf('/') + 1).equals(w.getKey())).toList(); // 类别里没有"/"
+      assertThat(seen).as("动作「%s」的每处写入都归到「%s」", w.getKey(), w.getValue()).isNotEmpty().allMatch(x -> x.equals(w.getValue() + "/" + w.getKey()));
+    }
     assertThat(r.actions()).contains("释放", "重置 2FA", "首位超管·新建", "首位超管·重发邀请", "首位超管·作废其余邀请", "启用角色", "停用角色");
   }
 
@@ -404,6 +426,18 @@ class AuditLabelsTest {
 
   static List<String> run(Map<String, String> src) throws IOException {
     return check(src, fake(), AUDIT).problems();
+  }
+
+  @Test
+  @DisplayName("M8 反例（AC-33-01）：审计类别不在 SJ-2 十类里（例如\"客户\"\"系统设置\"）、算不出，都报")
+  void 类别不在十类里() throws IOException {
+    String bad = "audit.write(new Entry(actor, \"客户\", \"approval\", String.valueOf(id), \"通过\", null, null, null, ip, null, false));";
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x() { " + bad + " } }"))).singleElement().asString().contains("类别「客户」");
+    String alias = "audit.write(new Entry(actor, CAT, \"approval\", String.valueOf(id), \"通过\", null, null, null, ip, null, false));";
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { static final String CAT = \"系统设置\"; void x() { " + alias + " } }"))).singleElement().asString()
+        .contains("类别「系统设置」");
+    String param = "audit.write(new Entry(actor, cat, \"approval\", String.valueOf(id), \"通过\", null, null, null, ip, null, false));";
+    assertThat(run(Map.of("app/crm/x/A.java", IMP + "class A { void x(String cat) { " + param + " } }"))).singleElement().asString().contains("类别是方法参数");
   }
 
   @Test
@@ -485,7 +519,7 @@ class AuditLabelsTest {
   @Test
   @DisplayName("M8 反例：全限定名、Audit.Entry、通配 import 也算审计的 Entry；sensitive 不一致、一处都找不到，都报")
   void 换个写法() throws IOException {
-    String body = "(a, \"c\", null, null, \"没登记\", null, null, null, null, null, false)";
+    String body = "(a, \"审批\", null, null, \"没登记\", null, null, null, null, null, false)";
     assertThat(run(Map.of("app/crm/x/A.java", "package app.crm.x; class A { void x() { audit.write(new app.crm.common.audit.Audit.Entry" + body + "); } }")))
         .singleElement().asString().contains("「没登记」");
     assertThat(run(Map.of("app/crm/x/A.java", "package app.crm.x; import app.crm.common.audit.Audit; class A { void x() { audit.write(new Audit.Entry" + body
