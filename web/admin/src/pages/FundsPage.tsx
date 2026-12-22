@@ -6,6 +6,7 @@ import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
+import { DEFAULT_SPAN, RangeHint, SpanFilter, explicitSpanParams, type SpanValue } from '../components/ListFilters';
 
 /**
  * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 KH-17；
@@ -34,6 +35,13 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
+  /** B6-9：按时间段查时后端回实际起止（服务器日） */
+  stats?: { from?: string | null; to?: string };
+}
+
+/** B6-9 LB-2：这次查的时间段（后端回的服务器日起止）；没回就不显示 */
+function rangeOf(p: Page): { from: string | null; to: string } | null {
+  return p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null;
 }
 
 /** 调账来源：普通、扣回（B6-3）、补加（B6-6：MT5 → 钱包划转改判完成后加回，只能加、必须关联差异） */
@@ -68,6 +76,8 @@ function Withdrawals({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [span, setSpan] = useState<SpanValue>({});
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [status, setStatus] = useState<string | undefined>();
@@ -84,11 +94,18 @@ function Withdrawals({ canView }: { canView: boolean }) {
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       if (chain) qs.set('chain', chain);
       const p = await api<Page>(`/api/admin/funds/withdrawals?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...(p.items as unknown as WdRow[])] : (p.items as unknown as WdRow[])));
+      setRange(rangeOf(p));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
@@ -96,7 +113,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, [t, canView, status, chain]);
+  }, [t, canView, status, chain, span]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -143,13 +160,15 @@ function Withdrawals({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.withdrawTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
           options={['PENDING', 'PAYING', 'WAIT_PAYMENT', 'PAYOUT_UNKNOWN', 'REFUNDED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
         <Select allowClear placeholder={t('funds.chain')} value={chain} onChange={setChain} style={{ width: 140 }}
           options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
       </Space>
+      {range && <RangeHint {...range} />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<WdRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1100 }} />
+      <Table<WdRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -207,6 +226,8 @@ function Adjustments({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [span, setSpan] = useState<SpanValue>({});
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>();
   const [source, setSource] = useState<string | undefined>();
@@ -226,14 +247,21 @@ function Adjustments({ canView }: { canView: boolean }) {
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       if (source) qs.set('source', source);
       const p = await api<Page>(`/api/admin/funds/adjustments?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...(p.items as unknown as AdjRow[])] : (p.items as unknown as AdjRow[])));
+      setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
     } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
-  }, [t, canView, status, source]);
+  }, [t, canView, status, source, span]);
   useEffect(() => { void load(); }, [load]);
 
   const submit = async () => {
@@ -261,7 +289,7 @@ function Adjustments({ canView }: { canView: boolean }) {
     { title: t('funds.txNo'), dataIndex: 'txNo', key: 'txNo' },
     { title: t('funds.customer'), key: 'cust', render: (_: unknown, r: AdjRow) => `${r.customerNo}${r.customerName ? ` · ${r.customerName}` : ''}` },
     { title: t('funds.adjWallet'), key: 'wallet', render: (_: unknown, r: AdjRow) => t(`funds.adjWalletKind.${r.walletKind ?? 'MAIN'}`) },
-    { title: t('funds.adjDirection'), key: 'dir', render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
+    { title: t('funds.adjDirection'), key: 'dir', width: 64, render: (_: unknown, r: AdjRow) => t(`funds.adjDir.${r.direction}`, { defaultValue: r.direction }) },
     { title: t('funds.adjSource'), key: 'src', render: (_: unknown, r: AdjRow) => t(`funds.adjSrc.${r.source}`, { defaultValue: r.source }) },
     { title: t('funds.amount'), dataIndex: 'amount', key: 'amount' },
     { title: t('funds.adjActual'), key: 'actual', render: (_: unknown, r: AdjRow) => r.actualAmount ?? '—' },
@@ -274,14 +302,16 @@ function Adjustments({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.adjTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
           options={['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
           options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
       </Space>
+      {range && <RangeHint {...range} />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<AdjRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1180 }} />
+      <Table<AdjRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -321,6 +351,8 @@ function DepositExceptions({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [span, setSpan] = useState<SpanValue>({});
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>('PENDING');
   const [action, setAction] = useState<{ row: DepRow; kind: 'not-credit' | 'adjustment' } | null>(null);
@@ -330,13 +362,20 @@ function DepositExceptions({ canView }: { canView: boolean }) {
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       const p = await api<Page>(`/api/admin/funds/deposit-exceptions?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...(p.items as unknown as DepRow[])] : (p.items as unknown as DepRow[])));
+      setRange(rangeOf(p));
       setTotal(p.total); setNext(p.next);
     } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
-  }, [t, canView, status]);
+  }, [t, canView, status, span]);
   useEffect(() => { void load(); }, [load]);
 
   const claim = async (r: DepRow) => {
@@ -377,11 +416,13 @@ function DepositExceptions({ canView }: { canView: boolean }) {
     <>
       <h2>{t('funds.depTitle')}</h2>
       <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 180 }}
           options={['PENDING', 'CLAIMED', 'NOT_CREDITED', 'ADJUSTED'].map((v) => ({ value: v, label: t(`funds.depStatus.${v}`) }))} />
       </Space>
+      {range && <RangeHint {...range} />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<DepRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 1180 }} />
+      <Table<DepRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}
@@ -412,6 +453,8 @@ function Funds({ canView }: { canView: boolean }) {
   const [total, setTotal] = useState(0);
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [span, setSpan] = useState<SpanValue>({});
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [error, setError] = useState('');
   const [detail, setDetail] = useState<Row | null>(null);
   const [mark, setMark] = useState<{ row: Row; done: boolean } | null>(null);
@@ -423,10 +466,17 @@ function Funds({ canView }: { canView: boolean }) {
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      // B6-9 LB-2：默认近 30 天，前端显式发
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       const q = `/api/admin/funds/transfers?${qs.toString()}`;
       const p = await api<Page>(q);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
+      setRange(rangeOf(p));
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
@@ -434,7 +484,7 @@ function Funds({ canView }: { canView: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, [t, canView]);
+  }, [t, canView, span]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -479,8 +529,12 @@ function Funds({ canView }: { canView: boolean }) {
     <>
       <h1>{t('funds.title')}</h1>
       <h2>{t('funds.listTitle')}</h2>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
+      </Space>
+      {range && <RangeHint {...range} />}
       {error && <Alert type="error" showIcon message={error} />}
-      <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} />
+      <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} />
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('funds.more')}</Button>}

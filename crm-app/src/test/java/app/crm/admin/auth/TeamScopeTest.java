@@ -94,6 +94,13 @@ class TeamScopeTest extends AdminTestSupport {
 
     Cookie wangC = login(wang, OFFICE_IP);
     assertThat(visible(wangC)).contains(cWang, cZhang).doesNotContain(cLi);
+    // B6-9 LB-2：客户列表接口收时间段（注册时间）：包含建单那天的时间段看得到（客户按真实时间建，不用测试时钟的快捷值）；很久以前那天看不到；快捷值不认识 400
+    java.time.LocalDate d = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+    assertThat(body(getAs("/api/admin/customers?size=50&from=" + d.minusDays(2) + "&to=" + d.plusDays(2), OFFICE_IP, wangC).andExpect(status().isOk())).get("items").findValues("id"))
+        .extracting(JsonNode::asLong).contains(cWang, cZhang).doesNotContain(cLi);
+    assertThat(body(getAs("/api/admin/customers?size=50&from=2001-01-01&to=2001-01-02", OFFICE_IP, wangC).andExpect(status().isOk())).get("items"))
+        .isEmpty();
+    getAs("/api/admin/customers?size=50&span=90d", OFFICE_IP, wangC).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_RANGE"));
     getAs("/api/admin/customers/" + cZhang, OFFICE_IP, wangC).andExpect(status().isOk());
     int d0 = denied(wang.id());
     getAs("/api/admin/customers/" + cLi, OFFICE_IP, wangC).andExpect(status().isNotFound());

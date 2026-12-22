@@ -451,10 +451,20 @@ public class TransferService {
 
   /** 后台划转记录（KH-17；按客户销售数据范围过滤）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after) {
+    return list(ctx, size, after, null, null, null);
+  }
+
+  /** B6-9 LB-2：按建单时间 {@code f.created_at} 筛（span / from / to 都空不筛，见 {@link app.crm.common.web.DayRange#ofOptional}） */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String span, String from, String to) {
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     List<Object> base = new ArrayList<>(scope.args());
     String where = " WHERE f.type IN " + TYPE_IN + " AND " + scope.sql();
+    if (range != null) {
+      where += range.sql("f.created_at");
+      base.addAll(range.args());
+    }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f JOIN customer c ON c.id=f.customer_id" + where,
         Long.class, base.toArray());
     List<Object> args = new ArrayList<>(base);
@@ -470,7 +480,7 @@ public class TransferService {
       next = new Paging.Cursor((LocalDateTime) last.get("_createdAt"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_createdAt"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 
   /** 后台一张划转单；不在数据范围按不存在 404，记越权访问（不泄露存在性）。 */

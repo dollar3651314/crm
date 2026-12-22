@@ -43,9 +43,10 @@ public class CustomerProfileController {
   public app.crm.common.web.Paging.Page<Map<String, Object>> list(@RequestParam(required = false) String q, @RequestParam(required = false) String status,
       @RequestParam(required = false) Long tagId, @RequestParam(required = false) Boolean hasFollowUp,
       @RequestParam(required = false) Long salesId, @RequestParam(required = false) Boolean unassigned,
-      @RequestParam(required = false) Boolean verified, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
+      @RequestParam(required = false) Boolean verified, @RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
       HttpServletRequest req) {
-    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, salesId, unassigned, verified, size, after);
+    return service.list(AdminContext.of(req), q, status, tagId, hasFollowUp, salesId, unassigned, verified, span, from, to, size, after);
   }
 
   /**

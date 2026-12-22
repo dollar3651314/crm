@@ -131,8 +131,8 @@ test('成交量变了：预填按比例的 2.00（可改、不能超过这个 IB
 test('只有 ZJ-09 没有 ZJ-06：看得到列表，没有领取、放回、处理按钮；资金管理页有入口', async () => {
   loggedIn({
     [URL]: () => page([ACK, CLAW]),
-    '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
-    '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
   }, VIEWER);
   renderAt('/funds');
   const user = userEvent.setup();
