@@ -68,7 +68,10 @@ class AuditCategoriesTest extends ApprovalTestSupport {
     for (String g : groups) jdbc.update("DELETE FROM mt_group WHERE name = ?", g);
     for (Long r : recipients) jdbc.update("DELETE FROM alert_recipient WHERE id = ?", r);
     for (Long d : diffs) jdbc.update("DELETE FROM recon_diff WHERE id = ?", d);
+    if (ownSymbol) jdbc.update("DELETE FROM mt_symbol WHERE symbol = 'ACATSYM'");
   }
+
+  boolean ownSymbol;
 
   long newCustomer(Who sales) {
     String email = "acat-" + System.nanoTime() + "@example.test";
@@ -183,8 +186,9 @@ class AuditCategoriesTest extends ApprovalTestSupport {
     String group = "acat\\g" + System.nanoTime() % 1_000_000L;
     jdbc.update("INSERT INTO mt_group (name, currency, synced_at) VALUES (?, 'USD', ?)", group, LocalDateTime.of(2026, 12, 1, 0, 0));
     groups.add(group);
-    jdbc.update("INSERT IGNORE INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES ('ACATSYM', 'ACATSYM', 'Acat\\\\ACATSYM', 5, ?)",
-        LocalDateTime.of(2026, 12, 1, 0, 0));
+    // 自己插的产品自己删（漏删时 MtSyncDbTest 数 mt_symbol 总行数会多 1；B6-8 合 staging 后本机全量实测）
+    ownSymbol = jdbc.update("INSERT IGNORE INTO mt_symbol (symbol, description, path, digits, synced_at) VALUES ('ACATSYM', 'ACATSYM', 'Acat\\\\ACATSYM', 5, ?)",
+        LocalDateTime.of(2026, 12, 1, 0, 0)) == 1;
     AdminContext o = new AdminContext(op.id(), op.s().name(), op.s().email(), "op", Set.of("FY-01", "FY-02", "FY-03"), OFFICE_IP, "x", false, "ALL");
     long plan = rebate.create(o, "审计方案" + System.nanoTime(), List.of(new Cap(new Cell(group, "Acat", ""), new BigDecimal("10.00"))));
     check("返佣", "新建返佣方案", "rebate_plan", String.valueOf(plan), "FY-01");
