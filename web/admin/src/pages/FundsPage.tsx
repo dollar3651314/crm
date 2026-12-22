@@ -9,7 +9,7 @@ import { at } from './CustomerPage';
 import { DEFAULT_SPAN, RangeHint, SpanFilter, explicitSpanParams, type SpanValue } from '../components/ListFilters';
 
 /**
- * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 KH-17；
+ * 后台「资金 › 划转记录」（B3-5；原型 v6 funds 页的划转列表）。看要 ZJ-01（B6-12 前是 KH-17，那是客户详情里的划转块）；
  * 财务标完成 / 标失败要 ZJ-04（★），只能对待人工的单做，原因必填。
  */
 interface Row {
@@ -443,7 +443,7 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 export function FundsPage() {
   const me = useMe();
   const { t } = useTranslation();
-  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'KH-17')} /><Withdrawals canView={can(me, 'KH-17')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {

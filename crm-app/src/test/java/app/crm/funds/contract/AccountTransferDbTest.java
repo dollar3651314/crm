@@ -225,7 +225,7 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     jdbc.update("UPDATE fund_tx SET status='MANUAL' WHERE id=?", childId);
 
     AdminContext staff = new AdminContext(1L, "财务", "finance@example.test", "sa",
-        Set.of("KH-17", "ZJ-04"), "127.0.0.1", "x", false, "ALL");
+        Set.of("ZJ-01", "ZJ-04"), "127.0.0.1", "x", false, "ALL");
     String parentBefore = jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, v.parent().id());
     String childBefore = jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, childId);
     long auditsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=?",
@@ -268,7 +268,7 @@ class AccountTransferDbTest extends AccountTransferContractSupport {
     assertThat(((Number) history.get(0).get("toLogin")).longValue()).isEqualTo(b);
 
     AdminContext staff = new AdminContext(1L, "财务", "finance@example.test", "sa",
-        Set.of("KH-17", "ZJ-04"), "127.0.0.1", "x", false, "ALL");
+        Set.of("ZJ-01", "ZJ-04"), "127.0.0.1", "x", false, "ALL");
     var page = transfers.list(staff, 50, null);
     assertThat(page.items().stream().filter(x -> ((Number) x.get("customerId")).longValue() == c).count())
         .as("后台列表父单和两张子单都在").isEqualTo(3);

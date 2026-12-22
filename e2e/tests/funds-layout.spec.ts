@@ -6,7 +6,7 @@ import { expectNoLayoutProblems } from '../support/layout';
 // 先等要量的元素到齐再量（#116）：四个时间下拉都显示"近 30 天"、四条范围提示；整页不横滑；下拉、范围提示在屏幕内；通用排版检查。
 // 另核对四张表的首次请求都带 span=30d（前端显式发的约定，后端不带时间参数不筛）。
 
-const FIN = { staffId: 7, name: '财务F1', superAdmin: false, testAdmin: false, dataScope: 'ALL', perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+const FIN = { staffId: 7, name: '财务F1', superAdmin: false, testAdmin: false, dataScope: 'ALL', perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
 const R = { from: '2026-11-11', to: '2026-12-10' };
 const NAME = 'Konstantinopolskaya-Wahlberg Alexandrovna';
 const tx = { id: 1, txNo: 'TRF-261208-000001', type: 'WALLET_TO_MT5', status: 'MANUAL', customerNo: 'C8M3QZ7KD2X1', customerName: NAME, amount: '1234567.89',
