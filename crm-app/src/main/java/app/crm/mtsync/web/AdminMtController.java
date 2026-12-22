@@ -220,17 +220,22 @@ public class AdminMtController {
   @GetMapping("/changes")
   @RequiresPermission("MT-01")
   public Paging.Page<Map<String, Object>> changes(@RequestParam(required = false) String source, @RequestParam(required = false) String severity,
-      @RequestParam(required = false) Long login, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+      @RequestParam(required = false) Long login, @RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
     Paging p = Paging.of(size, after);
-    List<Map<String, Object>> rows = service.changes(source, severity, login, p, p.fetch());
-    return pageOf(rows, p.size(), service.countChanges(source, severity, login), "at");
+    // 第 6 批 B6-9f LB-2（AC-35-06 L10）：按发现时间；"前端显式发"，不带时间参数不筛
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    List<Map<String, Object>> rows = service.changes(source, severity, login, range, p, p.fetch());
+    Paging.Page<Map<String, Object>> page = pageOf(rows, p.size(), service.countChanges(source, severity, login, range), "at");
+    return new Paging.Page<>(page.items(), page.total(), page.size(), page.next(), app.crm.common.web.DayRange.withRange(page.stats(), range));
   }
 
   @NoDataScope("MT5 提醒队列：平台运维用，不按客户数据范围")
   @GetMapping("/alerts")
   @RequiresPermission("MT-01")
   public Paging.Page<Map<String, Object>> alerts(@RequestParam(required = false) String status, @RequestParam(required = false) String level,
-      @RequestParam(required = false) String q, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
+      @RequestParam(required = false) String q, @RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to, @RequestParam(required = false) Integer size, @RequestParam(required = false) String after) {
     String st = status == null || status.isBlank() ? "OPEN" : status.strip().toUpperCase();
     if (!"OPEN".equals(st) && !"ACK".equals(st)) throw new BizException(400, "BAD_STATUS", "状态只能是待处理或已处理");
     // #46 偏离第 6 条（原型的提醒列表）：按级别筛、搜提醒内容；"已处理"里含"确认无需处理"（IGNORED）
@@ -243,6 +248,13 @@ public class AdminMtController {
     List<Object> filter = new ArrayList<>();
     if (lv != null) filter.add(lv);
     if (like != null) for (int i = 0; i < 4; i++) filter.add(like);
+    // 第 6 批 B6-9f LB-2（AC-35-06 L9 提醒）：按发现时间；"前端显式发"，不带时间参数不筛；统计卡（高级、超时）同一个时间段。
+    // EXPLAIN（测试库实测，status = OPEN + 近 30 天）：走 idx_mt_alert_status (status, created_at)，range + Backward index scan，不 filesort
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    if (range != null) {
+      where += range.sql("a.created_at");
+      filter.addAll(range.args());
+    }
     Paging p = Paging.of(size, after);
     LocalDateTime overdueBefore = ClockConfig.utc(clock).minusHours(MtSyncService.ALERT_OVERDUE_HOURS);
     List<Object> args = new ArrayList<>();
@@ -277,7 +289,7 @@ public class AdminMtController {
     od.add(overdueBefore);
     stats.put("overdue", count("SELECT COUNT(*) FROM mt_alert a" + where + " AND a.status = 'OPEN' AND a.created_at < ?", od.toArray()));
     Paging.Page<Map<String, Object>> page = pageOf(rows, p.size(), count("SELECT COUNT(*) FROM mt_alert a" + where, fa), "createdAt");
-    return new Paging.Page<>(page.items(), page.total(), page.size(), page.next(), stats);
+    return new Paging.Page<>(page.items(), page.total(), page.size(), page.next(), app.crm.common.web.DayRange.withRange(stats, range));
   }
 
   @PostMapping("/alerts/{id}/ack")

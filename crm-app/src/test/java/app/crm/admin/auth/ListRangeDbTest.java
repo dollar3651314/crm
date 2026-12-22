@@ -34,6 +34,7 @@ class ListRangeDbTest extends AdminTestSupport {
   @Autowired app.crm.rebate.internal.SettlementQuery settlements;
   @Autowired app.crm.rebate.internal.CommissionWithdrawalService commissionWithdrawals;
   @Autowired app.crm.ib.internal.IbApplyService ibApply;
+  @Autowired app.crm.mtsync.web.AdminMtController mt;
 
   AdminContext ctx;
   long staffId;
@@ -295,5 +296,31 @@ class ListRangeDbTest extends AdminTestSupport {
     assertThat(p.items()).as("和状态一起筛").extracting(m -> m.get("no")).contains("IA" + tag + "0").doesNotContain("IA" + tag + "3");
     assertThat(ibApply.list("REJECTED", "ADMIN", null, day5, day5, 50, null).items()).extracting(m -> m.get("no")).doesNotContain("IA" + tag + "0");
     assertThat(ibApply.list(null, null, null, null, null, 50, null).total()).as("旧的四参数入口不筛时间").isEqualTo(ibApply.list(null, null, 50, null).total());
+  }
+
+  // ---------------------------------------------------------------- L9 MT5 提醒、L10 MT5 变更记录（按发现时间）
+
+  @Test
+  void mtAlerts() {
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      jdbc.update("INSERT INTO mt_alert (level, category, title_zh, title_en, body_zh, body_en, status, created_at) VALUES ('MEDIUM', 'GROUP', ?, ?, 'x', 'x', 'OPEN', ?)",
+          "b69提醒" + tag + k, "b69alert" + tag + k, t);
+      k++;
+    }
+    check("MT5 提醒", (sp, f, t) -> mt.alerts("OPEN", null, "b69提醒" + tag, sp, f, t, 50, null));
+    assertThat(mt.alerts("ACK", null, "b69提醒" + tag, "30d", null, null, 50, null).total()).as("和状态一起筛").isZero();
+    assertThat(mt.alerts("OPEN", null, "b69提醒" + tag, "30d", null, null, 50, null).stats()).as("统计卡同一个时间段").containsEntry("high", 0L);
+  }
+
+  @Test
+  void mtChanges() {
+    long login = 970_000_000L + Math.abs(tag.hashCode() % 1_000_000);
+    for (LocalDateTime t : times()) {
+      jdbc.update("INSERT INTO mt_change (kind, login, field, before_value, after_value, source, severity, status, detected_at) VALUES ('LEVERAGE', ?, 'leverage', '100', '500', 'MT5', 'MEDIUM', 'NEW', ?)",
+          login, t);
+    }
+    check("MT5 变更记录", (sp, f, t) -> mt.changes(null, null, login, sp, f, t, 50, null));
+    assertThat(mt.changes("CRM", null, login, "30d", null, null, 50, null).total()).as("和来源一起筛").isZero();
   }
 }
