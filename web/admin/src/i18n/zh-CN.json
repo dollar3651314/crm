@@ -70,7 +70,8 @@
     "notePlaceholder": "说明（必填）",
     "tab": "提佣单",
     "listTitle": "提佣单",
-    "listSub": "IB 把佣金钱包的钱提到主钱包：每笔都由财务在审批中心审（类型「提佣审批」），核对、通过、驳回都在审批单里做。"
+    "listSub": "IB 把佣金钱包的钱提到主钱包：每笔都由财务在审批中心审（类型「提佣审批」），核对、通过、驳回都在审批单里做。",
+    "listEmpty": "没有提佣单"
   },
   "menu": {
     "group": {
@@ -1161,6 +1162,31 @@
         "GROUP": "用户组",
         "LEVERAGE": "杠杆"
       }
+    },
+    "blocks": {
+      "more": "再看 20 条",
+      "loginTitle": "登录记录（门户）",
+      "loginEmpty": "最近 180 天没有登录记录",
+      "loginHint": "保留 180 天；连续输错 5 次锁 15 分钟。国家 / 地区、设备暂未记录。",
+      "at": "时间（服务器）",
+      "country": "国家 / 地区",
+      "device": "设备",
+      "result": "结果",
+      "ok": "成功",
+      "fail": "失败",
+      "reason": {
+        "WRONG_PASSWORD": "密码错误",
+        "LOCKED": "已锁定",
+        "IP_LIMIT": "同 IP 太频繁",
+        "DISABLED": "已禁用"
+      },
+      "activityTitle": "操作记录",
+      "activityHint": "这位客户相关的审批、资金、改资料、改上级、看证件，按时间倒序（来自审计日志和资金流水）。",
+      "activityEmpty": "还没有记录",
+      "actor": "经办人",
+      "category": "类别",
+      "what": "做了什么",
+      "system": "系统"
     }
   },
   "asg": {

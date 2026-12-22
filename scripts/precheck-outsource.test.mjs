@@ -925,3 +925,15 @@ test('🟢 第 2 项只算 head 新增的符号链接，base 上原有的不算'
   const r = checkExisting(fixture({ baseLinks: { 'docs/link.md': '../flag.txt' } }));
   assert.equal(r.status, PASS, text(r));
 });
+
+test('ci.yml 基准写成 origin/$BASE_REF（PR 目标分支，热修进 main 时改的）：ciBasicSteps 认得出，预检换成 base 提交；别的 $ 写法照旧不认', () => {
+  const ci = "jobs:\n  basic:\n    steps:\n      - env:\n          BASE_REF: x\n        run: node scripts/check-a.mjs --base-ref origin/$BASE_REF\n      - run: node scripts/check-b.mjs --base-ref origin/$OTHER\n      - run: node scripts/check-c.mjs --base-ref $(id)\n";
+  const m = ciBasicSteps(ci);
+  assert.deepEqual(m.get('check-a.mjs').args, ['--base-ref', 'origin/$BASE_REF']);
+  assert.ok(!m.has('check-b.mjs'), '别的变量名不认');
+  assert.ok(!m.has('check-c.mjs'), '命令替换不认');
+  const ctx = { repo: '.', base: 'origin/main', baseSha: 'BASESHA', ciBasic: m };
+  const inv = invocation(ctx, 'scripts/check-a.mjs');
+  assert.equal(inv.args[inv.args.indexOf('--base-ref') + 1], 'BASESHA');
+  assert.equal(inv.shown, 'node scripts/check-a.mjs --base-ref origin/$BASE_REF');
+});

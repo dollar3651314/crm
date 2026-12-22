@@ -32,9 +32,11 @@ public class CustomerProfileController {
   public record HandoverReq(Long fromStaff, Long toStaff, String reason) {}
 
   private final CustomerProfileService service;
+  private final app.crm.common.audit.AuditQuery auditQuery;
 
-  public CustomerProfileController(CustomerProfileService service) {
+  public CustomerProfileController(CustomerProfileService service, app.crm.common.audit.AuditQuery auditQuery) {
     this.service = service;
+    this.auditQuery = auditQuery;
   }
 
   @GetMapping
@@ -87,6 +89,29 @@ public class CustomerProfileController {
   public Map<String, Object> followUps(@PathVariable long id, HttpServletRequest req) {
     service.checkVisible(AdminContext.of(req), id, "GET /api/admin/customers/{id}/follow-ups");
     return Map.of("items", service.followUps(id));
+  }
+
+  /** B6-11a 客户档案"登录记录"块（KH-08；数据范围外 404 并记越权） */
+  @GetMapping("/{id}/login-logs")
+  @RequiresPermission("KH-08")
+  @DataScoped
+  public app.crm.common.web.Paging.Page<Map<String, Object>> loginLogs(@PathVariable long id, @RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after, HttpServletRequest req) {
+    app.crm.common.web.Paging p = app.crm.common.web.Paging.of(size, after);
+    service.checkVisible(AdminContext.of(req), id, "GET /api/admin/customers/{id}/login-logs");
+    return service.loginLogs(id, p);
+  }
+
+  /** B6-11a 客户档案"操作记录"块（KH-09；这位客户相关的审计和资金流水，数据范围外 404 并记越权） */
+  @GetMapping("/{id}/activity")
+  @RequiresPermission("KH-09")
+  @DataScoped
+  public app.crm.common.web.Paging.Page<Map<String, Object>> activity(@PathVariable long id, @RequestParam(required = false) Integer size,
+      @RequestParam(required = false) String after, HttpServletRequest req) {
+    app.crm.common.web.Paging p = app.crm.common.web.Paging.of(size, after);
+    service.checkVisible(AdminContext.of(req), id, "GET /api/admin/customers/{id}/activity");
+    AdminContext ctx = AdminContext.of(req);
+    return auditQuery.forCustomer(id, ctx.has("KH-05"), p);
   }
 
   @PostMapping("/{id}/follow-ups")

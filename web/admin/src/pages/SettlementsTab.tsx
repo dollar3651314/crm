@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { money } from './CommissionPage';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * 后台「佣金与日结 › 日结单」（第 5 批 B5-3，FY-05；接口写死 GET /api/admin/commission/settlements）。
@@ -31,17 +32,15 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
-  stats: { settlements: number; amount: string; frozen: number };
+  stats: { settlements: number; amount: string; frozen: number; from?: string | null; to?: string };
 }
 
 interface Filter {
-  from: string;
-  to: string;
   ibNo: string;
   status: string;
 }
 
-const EMPTY: Filter = { from: '', to: '', ibNo: '', status: '' };
+const EMPTY: Filter = { ibNo: '', status: '' };
 
 export function SettlementsTab() {
   const { t } = useTranslation();
@@ -54,18 +53,30 @@ export function SettlementsTab() {
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 第 6 批 B6-9d LB-2（AC-35-06 L6）：按服务器日，默认近 30 天、前端显式发（后端不带时间参数不筛）；记 sessionStorage（LB-6）；原来的"从 / 到"输入框换成时间下拉
+  const [span, setSpan] = useSpanState('commission.settlements');
+  const tooLong = rangeTooLong(span);
   const canView = can(me, 'FY-05');
+  const clearRows = () => { setRows([]); setTotal(0); setStats(null); setNext(null); };
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      clearRows();
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
       if (after) qs.set('after', after);
-      if (filter.from) qs.set('from', filter.from);
-      if (filter.to) qs.set('to', filter.to);
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
       if (filter.status) qs.set('status', filter.status);
       const p = await api<Page>(`/api/admin/commission/settlements?${qs.toString()}`);
@@ -74,17 +85,24 @@ export function SettlementsTab() {
       setStats(p.stats);
       setNext(p.next);
     } catch (e) {
+      // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [canView, filter, t]);
+    // span 是对象，按里面的值比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canView, filter, t, span.span, span.from, span.to, tooLong]);
 
   useEffect(() => { void load(); }, [load]);
 
   if (!canView) return <Alert type="error" showIcon message={t('err.FORBIDDEN')} />;
 
-  const field = (k: 'from' | 'to' | 'ibNo', label: string, placeholder?: string) => (
+  // 清除筛选 / 重置：输入框、状态和时间段一起回默认
+  const clearFilters = () => { setDraft(EMPTY); setFilter(EMPTY); setSpan({}); };
+  const filtered = !!(filter.ibNo.trim() || filter.status) || spanFiltered(span);
+  const field = (k: 'ibNo', label: string, placeholder?: string) => (
     <Input aria-label={label} placeholder={placeholder ?? label} style={{ width: 150 }} value={draft[k]}
       onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} onPressEnter={() => setFilter(draft)} />
   );
@@ -112,22 +130,23 @@ export function SettlementsTab() {
       <p className="muted">{t('settle.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
-        {field('from', t('comm.from'), 'YYYY-MM-DD')}
-        {field('to', t('comm.to'), 'YYYY-MM-DD')}
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         {field('ibNo', t('comm.ibNo'))}
         <Select aria-label={t('comm.status')} style={{ width: 130 }} value={draft.status} onChange={(v) => setDraft({ ...draft, status: v })}
           options={[{ value: '', label: t('settle.allStatus') }, { value: 'CREDITED', label: t('settle.statuses.CREDITED') },
             { value: 'FROZEN', label: t('settle.statuses.FROZEN') }]} />
         <Button type="primary" onClick={() => setFilter(draft)}>{t('comm.search')}</Button>
-        <Button onClick={() => { setDraft(EMPTY); setFilter(EMPTY); }}>{t('comm.reset')}</Button>
+        <Button onClick={clearFilters}>{t('comm.reset')}</Button>
       </Space>
+      {tooLong && <RangeTooLong />}
+      {stats?.to && !tooLong && <RangeHint from={stats.from ?? null} to={stats.to} />}
       <Space style={{ marginBottom: 12 }} wrap size={24} data-testid="settle-stats">
         <span>{t('settle.statCount')}：<b>{stats ? stats.settlements.toLocaleString('en-US') : '—'}</b></span>
         <span>{t('settle.statAmount')}：<b>{stats ? money(stats.amount) : '—'}</b></span>
         <span>{t('settle.statFrozen')}：<b>{stats ? stats.frozen.toLocaleString('en-US') : '—'}</b></span>
       </Space>
       <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: true }}
-        locale={{ emptyText: t('settle.empty') }} />
+        locale={{ emptyText: <ListEmpty filtered={filtered} title={t('settle.empty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}

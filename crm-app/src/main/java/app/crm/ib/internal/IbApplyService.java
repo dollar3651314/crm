@@ -537,9 +537,23 @@ public class IbApplyService {
   static final Paging.CursorCols CURSOR = new Paging.CursorCols("ib_application", "x", "created_at", "id");
 
   public Paging.Page<Map<String, Object>> list(String status, String source, Integer size, String after) {
+    return list(status, source, null, null, null, size, after);
+  }
+
+  /**
+   * IB 申请列表，按发起时间段筛（第 6 批 B6-9d，LB-2 / AC-35-06 L8；"前端显式发"：span / from / to 都不给就不筛，页面总发、默认近 30 天；给了 stats 回起止）。
+   * EXPLAIN 实测（测试库 76 张，2026-12-22）：按状态筛走 {@code idx_ib_application_status (status, created_at)}（range，倒序读）；不按状态时本表没有
+   * created_at 打头的索引，扫 idx_ib_application_customer + filesort（量小：每个客户最多一张在审；要不要加索引记待统一修复）。
+   */
+  public Paging.Page<Map<String, Object>> list(String status, String source, String span, String from, String to, Integer size, String after) {
     Paging pg = Paging.of(size, after);
     StringBuilder where = new StringBuilder(" WHERE 1 = 1");
     List<Object> args = new ArrayList<>();
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    if (range != null) {
+      where.append(range.sql("x.created_at"));
+      args.addAll(range.args());
+    }
     if (status != null && !status.isBlank()) {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!Set.of(IbApplyRepo.PENDING, IbApplyRepo.APPROVED, IbApplyRepo.REJECTED, IbApplyRepo.WITHDRAWN).contains(s)) {
@@ -595,6 +609,6 @@ public class IbApplyService {
       m.remove("id");
       items.add(m);
     }
-    return new Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, pg.size(), next, app.crm.common.web.DayRange.withRange(Map.of(), range));
   }
 }

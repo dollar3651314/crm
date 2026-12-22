@@ -6,6 +6,10 @@ import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { MeContext } from '../auth/me';
 import { IbApplyButton, IbApplyReviewBlock, rowCheck } from './IbApplyPage';
+import { clearListState } from '../listState';
+
+// B6-9d：时间段记在 sessionStorage（LB-6），每条用例从默认近 30 天开始
+beforeEach(() => clearListState());
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -197,7 +201,7 @@ describe('B5-6 IB 申请', () => {
     const item = { no: 'SP-2', status: 'PENDING', approvalStatus: 'PENDING', approvalId: 78, claimedByName: null, source: 'INVITE', customerNo: 'C-8', customerName: 'Dewi',
       initiator: null, parentNo: 'C-3', parentName: 'C', inviterNo: 'C-3', createdAt: '2026-12-09 10:00:00' };
     loggedIn({
-      '/api/admin/ib/applications?size=20': () => json({ items: [item], total: 1, size: 20, next: null, stats: {} }),
+      '/api/admin/ib/applications?size=20&span=30d': () => json({ items: [item], total: 1, size: 20, next: null, stats: {} }),
       '/api/admin/approvals/badge': () => json({ count: 0 }),
     }, OPS);
     renderAt('/ibapps');
@@ -207,3 +211,80 @@ describe('B5-6 IB 申请', () => {
     expect(screen.getByText('共 1 张')).toBeInTheDocument();
   });
 });
+
+// 第 6 批 B6-9d LB-2（AC-35-06 L8）：按发起时间，默认近 30 天、前端显式发（后端不带时间参数不筛）
+describe('B6-9d L8 IB 申请时间段', () => {
+  const A30 = '/api/admin/ib/applications?size=20&span=30d';
+  const A7 = '/api/admin/ib/applications?size=20&span=7d';
+  const R30 = { from: '2026-11-10', to: '2026-12-09' };
+  const R7 = { from: '2026-12-03', to: '2026-12-09' };
+  const it8 = (no: string) => ({ no, status: 'PENDING', approvalStatus: 'PENDING', approvalId: 78, claimedByName: null, source: 'ADMIN', customerNo: 'C-8', customerName: 'Dewi',
+    initiator: '运营 O1', parentNo: null, parentName: null, inviterNo: null, createdAt: '2026-12-09 10:00:00' });
+  const pg = (items: object[], r: object) => json({ items, total: items.length, size: 20, next: null, stats: r });
+  const lists = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/ib/applications?'));
+  const BADGE = { '/api/admin/approvals/badge': () => json({ count: 0 }) };
+  const pick = async (user: ReturnType<typeof setupUser>, title: string) => {
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle(title, {}, LONG));
+  };
+
+  it('首次请求就带 span=30d、下拉显示"近 30 天"、写后端回的起止；选"近 7 天"发 span=7d', async () => {
+    const user = setupUser();
+    const f = loggedIn({ ...BADGE, [A30]: () => pg([it8('SP-3')], R30), [A7]: () => pg([], R7) }, OPS);
+    renderAt('/ibapps');
+    expect(await screen.findByRole('link', { name: 'SP-3' }, LONG)).toBeInTheDocument();
+    expect(lists(f)[0]).toBe(A30);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-11-10 至 2026-12-09');
+    await pick(user, '近 7 天');
+    await waitFor(() => expect(lists(f)).toContain(A7), LONG);
+    await waitFor(() => expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-03 至 2026-12-09'), LONG);
+  });
+
+  it('空状态：默认时间段下没有 → 说明只显示所选时间段；近 7 天 + 状态没有 → 清除筛选（时间段、状态一起）回到 span=30d', async () => {
+    const user = setupUser();
+    const f = loggedIn({ ...BADGE, [A30]: () => pg([], R30), [A7]: () => pg([], R7), [`${A7}&status=REJECTED`]: () => pg([], R7) }, OPS);
+    renderAt('/ibapps');
+    expect(await screen.findByTestId('empty-span', {}, LONG)).toHaveTextContent('只显示所选时间段');
+    expect(screen.getByTestId('empty-never')).toHaveTextContent('没有 IB 申请');
+    await pick(user, '近 7 天');
+    await user.click(screen.getByRole('combobox', { name: '状态' }));
+    await user.click(await screen.findByTitle('已驳回', {}, LONG));
+    await waitFor(() => expect(lists(f)).toContain(`${A7}&status=REJECTED`), LONG);
+    await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(A30), LONG);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  });
+
+  it('选"自定义"没填日期仍发 span=30d；自定义超 12 个月前端拦（不发请求、写提示、不留旧行）；时间段记 sessionStorage；出错不留旧行和范围提示', async () => {
+    const user = setupUser();
+    let fail = false;
+    const f = loggedIn({ ...BADGE, [A30]: () => (fail ? apiError(500, 'BOOM') : pg([it8('SP-3')], R30)), [A7]: () => pg([it8('SP-2')], R7) }, OPS);
+    const { unmount } = renderAt('/ibapps');
+    expect(await screen.findByRole('link', { name: 'SP-3' }, LONG)).toBeInTheDocument();
+    await pick(user, '自定义');
+    const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+    for (const u of lists(f)) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+    const before = lists(f).length;
+    await user.click(start);
+    await user.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await user.click(end);
+    await user.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+    expect(lists(f).length).toBe(before);
+    expect(screen.queryByRole('link', { name: 'SP-3' })).toBeNull();
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    await pick(user, '近 7 天');
+    expect(await screen.findByRole('link', { name: 'SP-2' }, LONG)).toBeInTheDocument();
+    unmount();
+    renderAt('/ibapps');
+    expect(await screen.findByRole('link', { name: 'SP-2' }, LONG)).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 7 天');
+    fail = true;
+    await pick(user, '近 30 天');
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'SP-2' })).toBeNull(), LONG);
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    expect(document.querySelector('.ant-alert-error')).not.toBeNull();
+  });
+}, 25_000);

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '../support/fixtures';
 import { expectNoLayoutProblems } from '../support/layout';
 
-// 第 6 批 B6-9c（LB-2 / AC-35-06）L5 起各后台列表加了时间下拉后在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
+// 第 6 批 B6-9c / B6-9d（LB-2 / AC-35-06）L5 起各后台列表加了时间下拉后在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
 // 页面、样式都是真的；接口换成固定数据（长名字）。每个列表量：时间下拉显示"近 30 天"、首次请求带 span=30d、范围提示在屏内；
 // 有数据 / 没数据（空状态说明只显示所选时间段）两种，这次加的筛选条、范围提示、空状态在屏内、过通用排版检查。加一个列表就往 CASES 里加一条。
 
@@ -36,6 +36,34 @@ const CASES: Case[] = [
     perms: ['FY-05'],
     row: { deal: 5001, login: 880001, timeUtc: '2026-12-08T09:56:00', serverDay: '2026-12-08', ibId: 3, ibNo: 'C8M3QZ7KD2X1', ibName: LONG, layer: 1,
       group: 'real\\std', symbolGroup: 'Forex\\Major', symbol: 'EURUSD', lots: '1', rate: '6.00', amount: '1234567.89', reason: null, status: 'PENDING' },
+  },
+  {
+    id: 'L6 日结单',
+    path: '/commission?tab=settlements',
+    endpoint: '/api/admin/commission/settlements',
+    perms: ['FY-05'],
+    wrap: (rows) => ({ items: rows, total: rows.length, size: 20, next: null, stats: { settlements: rows.length, amount: '1234567.89', frozen: 0, ...R } }),
+    row: { id: 1, serverDay: '2026-12-08', ibId: 3, ibNo: 'C8M3QZ7KD2X1', ibName: LONG, status: 'FROZEN', items: 12, deals: 12, lots: '123.45',
+      amount: '1234567.89', lateDeals: 3, repaid: '1234.56', fundTxNo: 'COM-261208-000001', settledAtUtc: '2026-12-09T00:20:00' },
+  },
+  {
+    id: 'L7 提佣单',
+    path: '/commission?tab=withdrawals',
+    endpoint: '/api/admin/commission/withdrawals',
+    perms: ['FY-05', 'SP-07'],
+    wrap: (rows) => ({ items: rows, total: rows.length, size: 20, next: null, stats: R }),
+    row: { id: 1, txNo: 'CWD-261208-000001', ibNo: 'C8M3QZ7KD2X1', ibName: LONG, status: 'WITHDRAWN', amount: '1234567.89',
+      createdAt: '2026-12-08T09:56:00.123', updatedAt: '2026-12-08T09:56:00' },
+  },
+  {
+    id: 'L8 IB 申请',
+    path: '/ibapps',
+    endpoint: '/api/admin/ib/applications',
+    perms: ['SP-08'],
+    wrap: (rows) => ({ items: rows, total: rows.length, size: 20, next: null, stats: R }),
+    others: { '/api/admin/approvals/badge': { count: 0 } },
+    row: { no: 'SP-261208-000001', status: 'PENDING', approvalStatus: 'CLAIMED', approvalId: 78, claimedByName: LONG, source: 'ADMIN', customerNo: 'C8M3QZ7KD2X1',
+      customerName: LONG, initiator: LONG, parentNo: 'C8M3QZ7KD2X2', parentName: LONG, inviterNo: null, createdAt: '2026-12-08 09:56:00' },
   },
 ];
 

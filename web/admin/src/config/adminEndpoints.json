@@ -17,6 +17,8 @@
     "GET /api/admin/customers/{id}",
     "GET /api/admin/customers/{id}/disable-info",
     "GET /api/admin/customers/{id}/follow-ups",
+    "GET /api/admin/customers/{id}/login-logs",
+    "GET /api/admin/customers/{id}/activity",
     "GET /api/admin/customers/{id}/notes",
     "GET /api/admin/customers/{id}/withdraw-addresses",
     "GET /api/admin/funds/adjustments",
