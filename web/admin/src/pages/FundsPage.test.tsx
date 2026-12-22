@@ -10,7 +10,7 @@ import { App } from '../App';
 // B3-5 后台「资金」页的划转列表 / 详情；权限和写操作审计由后端 TransferDbTest 管。
 vi.setConfig({ testTimeout: 20_000 });
 
-const FIN = { ...{ staffId: 7, name: '财务', superAdmin: false, testAdmin: false }, perms: ['KH-17', 'ZJ-04'] };
+const FIN = { ...{ staffId: 7, name: '财务', superAdmin: false, testAdmin: false }, perms: ['ZJ-01', 'ZJ-04'] };
 const ROW = {
   id: 1, txNo: 'W2M-261217-000001', type: 'WALLET_TO_MT5', status: 'MANUAL', customerId: 2,
   customerNo: 'C8M3QZ7KD2X6', customerName: '张三', login: 5100231, amount: '20.00', mt5Deal: null,
@@ -76,7 +76,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
 
 
 test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时必须填核对结果', async () => {
-  const FIN_REF = { ...FIN, perms: ['KH-17', 'ZJ-05'] };
+  const FIN_REF = { ...FIN, perms: ['ZJ-01', 'ZJ-05'] };
   const REF = {
     ...WD, status: 'PAYOUT_UNKNOWN', payoutState: 'UNKNOWN', payoutMismatch: false,
     refundable: true, needManualCheck: true, refundBlockedReason: null,
@@ -114,7 +114,7 @@ const DEP = {
 };
 
 test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮和差额', async () => {
-  const FIN2 = { ...FIN, perms: ['KH-17', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
+  const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   loggedIn({
     '/api/admin/funds/transfers?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),

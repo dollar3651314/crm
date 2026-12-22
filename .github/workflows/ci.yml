@@ -103,18 +103,25 @@ jobs:
         run: scripts/ci-coverage.sh --static
       - name: 进度门禁（要交 Amos 验收的批次：AC 全有用例、没有只覆盖一半、后台没有占位页、ALLOW 为空；Amos 2026-12-16"别再丢功能"）
         run: node scripts/progress-report.mjs --check
-      - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；staging 上已有的迁移不能改）
-        run: node scripts/check-migrations.mjs --base-ref origin/staging
-      - name: 编号泄露契约测试的已知问题只许删不许加（基线和 staging 比；PR #31 审查 🟡5）
-        run: node scripts/check-leak-baseline.mjs --base-ref origin/staging
+      - name: 迁移脚本检查（白名单：只建表、建索引、加列、插数据；审计只增；目标分支上已有的迁移不能改）
+        env:
+          # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意），push 事件仍和 staging 比
+          BASE_REF: ${{ github.base_ref || 'staging' }}
+        run: node scripts/check-migrations.mjs --base-ref origin/$BASE_REF
+      - name: 编号泄露契约测试的已知问题只许删不许加（基线和目标分支比，push 和 staging 比；PR #31 审查 🟡5）
+        env:
+          BASE_REF: ${{ github.base_ref || 'staging' }}
+        run: node scripts/check-leak-baseline.mjs --base-ref origin/$BASE_REF
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
       - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）
         run: node scripts/check-nginx.mjs
       - name: e2e 按文字找元素要精确匹配（getByText 要写 exact 为 true 或用正则；Playwright 默认子串匹配，同类第 3 次，C165 ③）
         run: node scripts/check-e2e-text.mjs
-      - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和 staging 比只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
-        run: node scripts/check-admin-entries.mjs --base-ref origin/staging
+      - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和 staging 比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
+        env:
+          BASE_REF: ${{ github.base_ref || 'staging' }}
+        run: node scripts/check-admin-entries.mjs --base-ref origin/$BASE_REF
       - name: 测试里按 actor_id / initiator_id 找行要带类型列（客户 id 和员工 id 两套自增会撞号，同类第 3 次，C165 ③）
         run: node scripts/check-test-sql-type.mjs
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
