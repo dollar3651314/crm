@@ -71,7 +71,12 @@ test.each(lists.filter((l) => l.untimed))('AC-35-06 $id $name：同一编号里�
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'all'))('AC-35-06 $id $name：默认"全部"（代码写的 LB-2 例外，口径差异已记录）', (l) => {
-  expect(l.files.map(src).join('\n')).toMatch(/fallback: 'all'/);
+  // DataList 的筛选定义写 fallback: 'all'；B6-9f 员工页不是 DataList，直接用 <SpanFilter fallback="all" />
+  const s = l.files.map(src).join('\n');
+  expect(hasSpan(s)).toBe(true);
+  expect(s).toMatch(/fallback: 'all'|<SpanFilter\b[^>]*\bfallback="all"/);
+  expect(s, '默认全部不能再写成别的默认').not.toMatch(/fallback: '(?!all')[a-z0-9]+'|fallback="(?!all")[a-z0-9]+"/);
+  expect((l as Entry & { note?: string }).note ?? '', `${l.id} 写了例外理由`).toMatch(/LB-2 例外.*Amos 12-22 确认/);
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'none'))('AC-35-06 LB-2 $id $name：没有时间字段，不显示时间筛选', (l) => {

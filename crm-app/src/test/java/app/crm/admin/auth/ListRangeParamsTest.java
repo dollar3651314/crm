@@ -43,4 +43,13 @@ class ListRangeParamsTest extends AdminTestSupport {
       getAs(u, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath(at + ".to").doesNotExist());
     }
   }
+
+  @Test
+  @DisplayName("B6-9f LB-2：员工（L11，默认全部，LB-2 例外）的接口收 span / from / to：坏 span 400、超 12 个月 400；span=30d、全部、不带都 200（返回体还是数组，没有起止）")
+  void staffTakesRange() throws Exception {
+    Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
+    getAs("/api/admin/staff?span=90d", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_RANGE"));
+    getAs("/api/admin/staff?from=2024-01-01&to=2026-01-01", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("RANGE_TOO_LONG"));
+    for (String q : List.of("?span=30d", "?span=all", "")) getAs("/api/admin/staff" + q, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath("$").isArray());
+  }
 }

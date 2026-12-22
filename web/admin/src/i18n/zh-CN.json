@@ -337,6 +337,7 @@
     "resendDone": "新邀请已排队发送",
     "resetExpired": "2FA 重置已过期·要再重置一次",
     "kpiAll": "员工",
+    "spanAll": "全部（不限时间）",
     "kpiVoided_one": "其中 {{count}} 个邀请已作废（不算已禁用）",
     "kpiVoided_other": "其中 {{count}} 个邀请已作废（不算已禁用）",
     "kpiInvited": "已邀请（没绑 2FA）",

@@ -100,7 +100,7 @@
     "/api/admin/perf/board": ["day"],
     "/api/admin/reports/daily": ["after", "from", "size", "span", "to"],
     "/api/admin/risk/restrictions": ["after", "size", "status"],
-    "/api/admin/staff": ["dataScope"],
+    "/api/admin/staff": ["dataScope", "from", "span", "to"],
     "/api/admin/teams": ["after", "size"]
   }
 }

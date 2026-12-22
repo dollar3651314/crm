@@ -35,6 +35,7 @@ class ListRangeDbTest extends AdminTestSupport {
   @Autowired app.crm.rebate.internal.CommissionWithdrawalService commissionWithdrawals;
   @Autowired app.crm.ib.internal.IbApplyService ibApply;
   @Autowired app.crm.mtsync.web.AdminMtController mt;
+  @Autowired StaffService staffService;
 
   AdminContext ctx;
   long staffId;
@@ -349,5 +350,32 @@ class ListRangeDbTest extends AdminTestSupport {
     }
     check("MT5 变更记录", (sp, f, t) -> mt.changes(null, null, login, sp, f, t, 50, null));
     assertThat(mt.changes("CRM", null, login, "30d", null, null, 50, null).total()).as("和来源一起筛").isZero();
+  }
+
+  // ---------------------------------------------------------------- L11 员工（按创建时间；默认"全部"，LB-2 例外，Amos 12-22 确认）
+
+  @Test
+  @DisplayName("B6-9f LB-2（AC-35-06 L11）员工按创建时间筛：近 30 天含第 30 天服务器日 0 点、不含前一毫秒；不带时间参数不筛；全部真不限时间（含 12 个月外）；"
+      + "自定义一天；超 12 个月 400、坏 span 400；和数据范围筛选一起用；旧的两参数入口不筛时间")
+  void staff() {
+    long role = jdbc.queryForObject("SELECT role_id FROM staff WHERE id=?", Long.class, staffId);
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      String email = "b69s-" + tag + k++ + "@example.test";
+      jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?,'ACTIVE','x',?)", email, email, "b69s", role, t);
+    }
+    // 只数自己插的 5 个（返回体里 email 是原文，见 StaffService.view）
+    java.util.function.Function<List<Map<String, Object>>, Long> mine = rows -> rows.stream().filter(m -> String.valueOf(m.get("email")).startsWith("b69s-" + tag)).count();
+    assertThat(mine.apply(staffService.list(ctx, null, "30d", null, null))).as("近 30 天").isEqualTo(2);
+    assertThat(mine.apply(staffService.list(ctx, null, null, null, null))).as("不带时间参数不筛（默认全部）").isEqualTo(5);
+    assertThat(mine.apply(staffService.list(ctx, null, "all", null, null))).as("全部真不限时间（400 天前的也在）").isEqualTo(5);
+    String day100 = ServerTime.serverDay(now.minusDays(100).toInstant(ZoneOffset.UTC)).toString();
+    assertThat(mine.apply(staffService.list(ctx, null, null, day100, day100))).as("自定义一天").isEqualTo(1);
+    assertThatThrownBy(() -> staffService.list(ctx, null, null, today.minusMonths(12).minusDays(1).toString(), today.toString()))
+        .isInstanceOf(BizException.class).extracting("code").isEqualTo("RANGE_TOO_LONG");
+    assertThatThrownBy(() -> staffService.list(ctx, null, "90d", null, null)).isInstanceOf(BizException.class).extracting("code").isEqualTo("BAD_RANGE");
+    assertThat(mine.apply(staffService.list(ctx, "OWN", "30d", null, null))).as("和数据范围一起筛（角色是只看名下）").isEqualTo(2);
+    assertThat(mine.apply(staffService.list(ctx, "ALL", "30d", null, null))).as("数据范围不对就没有").isZero();
+    assertThat(mine.apply(staffService.list(ctx, null))).as("旧的两参数入口不筛时间").isEqualTo(5);
   }
 }

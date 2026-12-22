@@ -337,6 +337,7 @@
     "resendDone": "New invitation queued.",
     "resetExpired": "2FA reset expired\u00a0· reset again",
     "kpiAll": "Staff",
+    "spanAll": "All (any time)",
     "kpiVoided_one": "Includes {{count}} voided invite (not counted as disabled)",
     "kpiVoided_other": "Includes {{count}} voided invites (not counted as disabled)",
     "kpiInvited": "Invited (2FA not bound)",
