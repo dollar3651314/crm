@@ -30,6 +30,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 class ListRangeDbTest extends AdminTestSupport {
   @Autowired ReconDiffService recon;
   @Autowired ApprovalAdminService approvals;
+  @Autowired app.crm.rebate.internal.CommissionQuery commissions;
 
   AdminContext ctx;
   long staffId;
@@ -142,7 +143,11 @@ class ListRangeDbTest extends AdminTestSupport {
     long older30 = ((Number) approvals.list(reviewer, true, "30d", null, null).get("olderMine")).longValue();
     times().forEach(this::approval);
     // 不算"我的待办"的旧单：已结束的、别人领取着的；我领取着的旧单要算
-    long other = jdbc.queryForObject("SELECT id FROM staff WHERE id <> ? ORDER BY id LIMIT 1", Long.class, staffId);
+    // 另一个员工自己造（#127 审查 🟡2：单独跑这个类、空库也要过，不靠库里已有的员工）
+    String otherEmail = "b69o-" + tag + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) SELECT ?, ?, 'b69o', role_id, 'ACTIVE', 'x', ? FROM staff WHERE id = ?",
+        otherEmail, otherEmail, LocalDateTime.now(), staffId);
+    long other = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, otherEmail);
     approval(now.minusDays(60), "APPROVED", null, "b69x-" + tag);
     approval(now.minusDays(60), "CLAIMED", other, "b69x-" + tag);
     approval(now.minusDays(60), "CLAIMED", staffId, "b69x-" + tag);
@@ -173,5 +178,30 @@ class ListRangeDbTest extends AdminTestSupport {
       };
       check(mine ? "审批中心·我的待办" : "审批中心·全部", l, mine ? 5 : 4);
     }
+  }
+
+  // ---------------------------------------------------------------- L5 佣金明细（后台）
+
+  @Test
+  @DisplayName("B6-9c LB-2（AC-35-06 L5）佣金明细按成交时间筛：同一套断言；和 IB 客户号、账号一起筛；统计卡按时间段合计")
+  void commissionItems() {
+    // 只数自己的行：账号用每个用例不同的号（造的客户号不是正式格式，按 IB 客户号筛会被当成查不到）
+    long login = 960_000_000L + Math.abs(tag.hashCode() % 1_000_000);
+    jdbc.update("INSERT INTO ib_node (customer_id, level, status, became_ib_at_utc, created_at) VALUES (?, 1, 'ACTIVE', ?, ?)", customerId, now, now);
+    long ib = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, customerId);
+    long deal = 9_690_000_000L + Math.abs(tag.hashCode() % 1_000_000) * 10L;
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      LocalDate day = ServerTime.serverDay(t.toInstant(ZoneOffset.UTC));
+      jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, volume_raw, rate_per_lot, amount, status, server_day, settle_day, time_utc)"
+          + " VALUES (?, ?, 1, ?, 10000, 1.00, ?, 'PENDING', ?, ?, ?)", deal + k, ib, login, 1 + k, day, day, t);
+      k++;
+    }
+    check("佣金明细", (sp, f, t) -> commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter(sp, f, t, login, null, null), 20, null));
+    var p = commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, deal, null), 20, null);
+    assertThat(p.total()).as("和账号、成交号一起筛").isEqualTo(1);
+    p = commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, null, null), 20, null);
+    assertThat(p.stats()).as("统计卡按时间段合计：5 天前 1 + 第 30 天 0 点 2").containsEntry("amount", "3.00").containsEntry("deals", 2L);
+    assertThat(commissions.items(new app.crm.rebate.internal.CommissionQuery.Filter("30d", null, null, login, deal + 3, null), 20, null).total()).as("100 天前那笔不在近 30 天里").isZero();
   }
 }

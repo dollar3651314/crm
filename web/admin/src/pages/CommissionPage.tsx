@@ -7,6 +7,7 @@ import { can, useMe } from '../auth/me';
 import { SettlementsTab } from './SettlementsTab';
 import { SkippedTab } from './SkippedTab';
 import { CommissionWithdrawalsTab } from './CommissionWithdrawalsTab';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * 后台「佣金与日结」：四个标签——佣金明细（第 5 批 B5-2）、跳过（B5-5 跳过·数据不完整的成交，{@link SkippedTab}）、日结单（B5-3，{@link SettlementsTab}），
@@ -58,18 +59,16 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
-  stats: { items: number; deals: number; amount: string };
+  stats: { items: number; deals: number; amount: string; from?: string | null; to?: string };
 }
 
 interface Filter {
-  from: string;
-  to: string;
   login: string;
   deal: string;
   ibNo: string;
 }
 
-const EMPTY: Filter = { from: '', to: '', login: '', deal: '', ibNo: '' };
+const EMPTY: Filter = { login: '', deal: '', ibNo: '' };
 
 /** "1234567.5" → "1,234,567.50"（按字符串处理，不经浮点） */
 export function money(v: string | null | undefined): string {
@@ -91,18 +90,30 @@ function ItemsTab() {
   const [next, setNext] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // 第 6 批 B6-9c LB-2（AC-35-06 L5）：按成交时间，默认近 30 天、前端显式发（后端不带时间参数不筛）；记 sessionStorage（LB-6）；原来的"从 / 到"两个输入框换成时间下拉
+  const [span, setSpan] = useSpanState('commission.items');
+  const tooLong = rangeTooLong(span);
   const canView = can(me, 'FY-05');
 
+  const clearRows = () => { setRows([]); setTotal(0); setStats(null); setNext(null); };
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      clearRows();
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
       if (after) qs.set('after', after);
-      if (filter.from) qs.set('from', filter.from);
-      if (filter.to) qs.set('to', filter.to);
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (filter.login.trim()) qs.set('login', filter.login.trim());
       if (filter.deal.trim()) qs.set('deal', filter.deal.trim());
       if (filter.ibNo.trim()) qs.set('ibNo', filter.ibNo.trim());
@@ -112,15 +123,23 @@ function ItemsTab() {
       setStats(p.stats);
       setNext(p.next);
     } catch (e) {
+      // 第一页出错不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!after) clearRows();
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [canView, filter, t]);
+    // span 是对象，按里面的值比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canView, filter, t, span.span, span.from, span.to, tooLong]);
 
   useEffect(() => { void load(); }, [load]);
 
   if (!canView) return <Alert type="error" showIcon message={t('err.FORBIDDEN')} />;
+
+  // 清除筛选 / 重置：输入框和时间段一起回默认
+  const clearFilters = () => { setDraft(EMPTY); setFilter(EMPTY); setSpan({}); };
+  const filtered = !!(filter.login.trim() || filter.deal.trim() || filter.ibNo.trim()) || spanFiltered(span);
 
   const field = (k: keyof Filter, label: string, width = 150, placeholder?: string) => (
     <Input aria-label={label} placeholder={placeholder ?? label} style={{ width }} value={draft[k]}
@@ -158,21 +177,22 @@ function ItemsTab() {
       <p className="muted">{t('comm.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
-        {field('from', t('comm.from'), 150, 'YYYY-MM-DD')}
-        {field('to', t('comm.to'), 150, 'YYYY-MM-DD')}
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         {field('login', t('comm.login'))}
         {field('deal', t('comm.deal'))}
         {field('ibNo', t('comm.ibNo'))}
         <Button type="primary" onClick={() => setFilter(draft)}>{t('comm.search')}</Button>
-        <Button onClick={() => { setDraft(EMPTY); setFilter(EMPTY); }}>{t('comm.reset')}</Button>
+        <Button onClick={clearFilters}>{t('comm.reset')}</Button>
       </Space>
+      {tooLong && <RangeTooLong />}
+      {stats?.to && !tooLong && <RangeHint from={stats.from ?? null} to={stats.to} />}
       <Space style={{ marginBottom: 12 }} wrap size={24} data-testid="comm-stats">
         <span>{t('comm.statItems')}：<b>{stats ? stats.items.toLocaleString('en-US') : '—'}</b></span>
         <span>{t('comm.statDeals')}：<b>{stats ? stats.deals.toLocaleString('en-US') : '—'}</b></span>
         <span>{t('comm.statAmount')}：<b>{stats ? money(stats.amount) : '—'}</b></span>
       </Space>
       <Table<Row> rowKey={(r) => `${r.deal}-${r.ibId}`} size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
-        scroll={{ x: true }} locale={{ emptyText: t('comm.empty') }} />
+        scroll={{ x: true }} locale={{ emptyText: <ListEmpty filtered={filtered} title={t('comm.empty')} desc="" onClear={clearFilters} timed /> }} />
       <div className="dl-foot">
         <span>{t('comm.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('comm.more')}</Button>}

@@ -1,11 +1,8 @@
 package app.crm.rebate.internal;
 
-import app.crm.common.error.BizException;
 import app.crm.common.web.Paging;
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,27 +20,35 @@ public class CommissionQuery {
   private static final BigDecimal LOT = BigDecimal.valueOf(10_000);
 
   private final JdbcTemplate jdbc;
+  private final java.time.Clock clock;
 
-  CommissionQuery(JdbcTemplate jdbc) {
+  CommissionQuery(JdbcTemplate jdbc, java.time.Clock clock) {
     this.jdbc = jdbc;
+    this.clock = clock;
   }
 
-  /** 筛选：服务器日 [from, to]（yyyy-MM-dd，两头都含）、交易账号、MT5 成交号、IB 客户号；都可空 */
-  public record Filter(String from, String to, Long login, Long deal, String ibNo) {}
+  /**
+   * 筛选：成交时间段（第 6 批 B6-9c，LB-2 / AC-35-06 L5：span = all / today / 7d / 30d，或自定义服务器日 from / to，最长 12 个月；
+   * 都不给就不按时间筛——"前端显式发"，页面总发、默认近 30 天）、交易账号、MT5 成交号、IB 客户号；都可空
+   */
+  public record Filter(String span, String from, String to, Long login, Long deal, String ibNo) {
+    public Filter(String from, String to, Long login, Long deal, String ibNo) {
+      this(null, from, to, login, deal, ibNo);
+    }
+  }
 
+  /**
+   * 时间按成交时刻 {@code i.time_utc}（服务器日的起止换成 UTC，和原来按 server_day 两头都含一样），
+   * EXPLAIN 实测（测试库 11.5 万条，2026-12-22）：列表和统计都走 {@code idx_commission_item_time (time_utc, id)}（range；列表倒序读索引，不 filesort）。
+   */
   public Paging.Page<Map<String, Object>> items(Filter f, Integer size, String after) {
     Paging pg = Paging.of(size, after);
     StringBuilder where = new StringBuilder(" WHERE 1 = 1");
     List<Object> args = new ArrayList<>();
-    LocalDate from = day(f.from(), "from");
-    LocalDate to = day(f.to(), "to");
-    if (from != null) {
-      where.append(" AND i.server_day >= ?");
-      args.add(from);
-    }
-    if (to != null) {
-      where.append(" AND i.server_day <= ?");
-      args.add(to);
+    app.crm.common.web.DayRange range = app.crm.common.web.DayRange.ofOptional(f.span(), f.from(), f.to(), clock);
+    if (range != null) {
+      where.append(range.sql("i.time_utc"));
+      args.addAll(range.args());
     }
     if (f.login() != null) {
       where.append(" AND i.login = ?");
@@ -55,7 +60,7 @@ public class CommissionQuery {
     }
     if (f.ibNo() != null && !f.ibNo().isBlank()) {
       var no = app.crm.customer.api.CustomerNo.normalize(f.ibNo());
-      if (no.isEmpty()) return new Paging.Page<>(List.of(), 0, pg.size(), null, stats(0, 0, BigDecimal.ZERO));
+      if (no.isEmpty()) return new Paging.Page<>(List.of(), 0, pg.size(), null, app.crm.common.web.DayRange.withRange(stats(0, 0, BigDecimal.ZERO), range));
       where.append(" AND c.customer_no = ?");
       args.add(no.get());
     }
@@ -103,7 +108,8 @@ public class CommissionQuery {
       items.add(m);
     }
     long total = ((Number) agg.get("cnt")).longValue();
-    return new Paging.Page<>(items, total, pg.size(), next, stats(total, ((Number) agg.get("deals")).longValue(), (BigDecimal) agg.get("amount")));
+    return new Paging.Page<>(items, total, pg.size(), next,
+        app.crm.common.web.DayRange.withRange(stats(total, ((Number) agg.get("deals")).longValue(), (BigDecimal) agg.get("amount")), range));
   }
 
   private static Map<String, Object> stats(long items, long deals, BigDecimal amount) {
@@ -112,14 +118,5 @@ public class CommissionQuery {
     s.put("deals", deals);
     s.put("amount", amount.setScale(2).toPlainString());
     return s;
-  }
-
-  private static LocalDate day(String s, String name) {
-    if (s == null || s.isBlank()) return null;
-    try {
-      return LocalDate.parse(s.strip());
-    } catch (DateTimeParseException e) {
-      throw new BizException(400, "BAD_DATE", "日期格式不对（" + name + "，要 yyyy-MM-dd）");
-    }
   }
 }
