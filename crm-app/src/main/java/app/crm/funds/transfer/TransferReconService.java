@@ -7,6 +7,7 @@ import app.crm.common.time.ClockConfig;
 import app.crm.common.time.ServerTime;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.FundTx;
+import app.crm.funds.api.FundsHealth;
 import app.crm.funds.api.FundTxService;
 import app.crm.funds.api.FundTxStatus;
 import app.crm.funds.api.TransferRecon;
@@ -78,7 +79,7 @@ class TransferReconService implements TransferRecon {
   @Override
   public Day reconcile(LocalDate day) {
     LocalDateTime dayEnd = LocalDateTime.ofInstant(ServerTime.dayEndUtc(day), ZoneOffset.UTC);
-    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE type = 'WALLET_TO_MT5' AND status = 'FAILED' AND unfrozen_at_utc IS NULL"
+    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE " + FundsHealth.W2M_FAILED_FROZEN
         + " AND created_at < ? ORDER BY id", Long.class, Timestamp.valueOf(dayEnd));
     int unfrozen = 0;
     int done = 0;
@@ -108,7 +109,7 @@ class TransferReconService implements TransferRecon {
   @Override
   public int waiting(LocalDate day) {
     LocalDateTime dayEnd = LocalDateTime.ofInstant(ServerTime.dayEndUtc(day), ZoneOffset.UTC);
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type = 'WALLET_TO_MT5' AND status = 'FAILED' AND unfrozen_at_utc IS NULL"
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE " + FundsHealth.W2M_FAILED_FROZEN
         + " AND created_at < ?", Integer.class, Timestamp.valueOf(dayEnd));
     return n == null ? 0 : n;
   }
