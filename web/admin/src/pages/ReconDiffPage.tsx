@@ -7,7 +7,7 @@ import { can, useMe } from '../auth/me';
 import { ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { useNarrow } from '../hooks';
-import { DEFAULT_SPAN, RangeHint, SpanFilter, explicitSpanParams, type SpanValue } from '../components/ListFilters';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 
 /**
  * 资金管理 › 对账差异（第 6 批 B6-3，W⑬-1）：看要 ZJ-09，领取 / 放回 / 认领 / 核实后标已处理 / 发起扣回调账要 ZJ-06。
@@ -91,7 +91,8 @@ export function ReconDiffPage() {
   const [party, setParty] = useState<string | undefined>();
   const [type, setType] = useState<string | undefined>();
   // B6-9 LB-2（AC-35-06 L3）：发现时间，默认近 30 天、前端显式发（原来是自己的开始 / 结束日期框、不填就后端默认）
-  const [span, setSpan] = useState<SpanValue>({});
+  // B6-9b：时间段记 sessionStorage（LB-6），退出登录清掉
+  const [span, setSpan] = useSpanState('recon.diffs');
   const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
@@ -125,6 +126,11 @@ export function ReconDiffPage() {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // B6-9b：自定义超过 12 个月先在前端拦，不发请求；不留上一次的行和范围提示（看一批时不带时间段，不拦）
+    if (!batch && rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null);
+      return;
+    }
     setLoading(true); setError('');
     try {
       const qs = new URLSearchParams(); qs.set('size', '20');
@@ -147,9 +153,18 @@ export function ReconDiffPage() {
       const st = p.stats as { from?: string | null; to?: string };
       setRange(st.to ? { from: st.from ?? null, to: st.to } : null);
       setTotal(p.total); setNext(p.next);
-    } catch (e) { setError(errorText(t, e)); } finally { setLoading(false); }
+    } catch (e) {
+      // B6-9b：第一页出错时不留上一次的行和范围提示；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); }
+      setError(errorText(t, e));
+    } finally { setLoading(false); }
   }, [t, canView, status, party, type, span, query, batch]);
   useEffect(() => { void load(); }, [load]);
+  // 空状态（LB-8 / B6-9b）：说明只显示所选时间段；有筛选时"没有符合筛选的结果"+ 清除筛选（时间段、状态、对方、类型、搜索一起回默认，看一批的用批次那边的"清掉"）
+  const clearFilters = () => { setStatus(undefined); setParty(undefined); setType(undefined); setQ(''); setQuery(''); setSpan({}); };
+  const empty = (
+    <ListEmpty filtered={!!(status || party || type || query) || (!batch && spanFiltered(span))} title={t('recon.emptyNone')} desc="" onClear={clearFilters} timed={!batch} />
+  );
 
   const act = async (r: DiffRow, action: 'claim' | 'release') => {
     setBusy(true); setError('');
@@ -328,15 +343,16 @@ export function ReconDiffPage() {
         <Input.Search allowClear placeholder={t('recon.q')} value={q} onChange={(e) => setQ(e.target.value)} onSearch={(v) => setQuery(v.trim())} style={{ width: 240 }} />
       </Space>
       {!batch && range && <RangeHint {...range} />}
+      {!batch && rangeTooLong(span) && <RangeTooLong />}
       {!batch && <p className="kpi-line">{t('recon.defaultRange')}</p>}
       {error && <Alert type="error" showIcon message={error} />}
       {narrow ? (
         <div className="au-cards" data-testid="recon-diff-cards" aria-busy={loading}>
-          {rows.length === 0 && !loading ? <p className="subtle">{t('recon.emptyList')}</p> : rows.map(diffCard)}
+          {rows.length === 0 && !loading ? empty : rows.map(diffCard)}
         </div>
       ) : (
         <Table<DiffRow> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false} scroll={{ x: 'max-content' }} tableLayout="fixed"
-          rowClassName={(r) => (r.overdue ? 'row-danger' : '')} />
+          rowClassName={(r) => (r.overdue ? 'row-danger' : '')} locale={{ emptyText: empty }} />
       )}
       <div className="dl-foot">
         <span>{t('funds.total', { n: total })}</span>

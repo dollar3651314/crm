@@ -12,7 +12,7 @@
 //   入口藏在永远走不到的条件里——这些靠截图和产品审查。这些都是"多报"方向，不会漏报。
 import ts from 'typescript';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, posix, relative } from 'node:path';
 import manifest from './config/adminQueryParams.json';
 
 /** 不用前端发的参数（"接口 参数" → 理由）；每条都要对得上清单 */
@@ -229,68 +229,259 @@ test('M7 反例：ALLOW 登记了不在清单里的参数、没写理由，都�
 });
 
 /**
- * 机器检查 M8（第 6 批 B6-9，#123 审查）："前端显式发"的列表页（清单 explicitSpan）必须调 explicitSpanParams、不能调 spanParams，
- * 页面要请求登记的接口，接口参数里要有 span / from / to。按语法树找调用（注释、字符串里出现这个名字不算）。
- * 看不到的：页面调了 explicitSpanParams 但结果没 set 进这个接口的网址（M7 和页面用例"首次请求带 span=30d"兜着）。
+ * 机器检查 M8（第 6 批 B6-9，#123 审查；B6-9b 复审 🟡 改用类型检查器）："前端显式发"的列表页（清单 explicitSpan）：
+ *   1. 每处请求登记接口的列表网址（接口路径后面跟 ? 或 ${…}）都要顺着变量（初始值、对它的 .set / .append 的实参）找到一次对
+ *      components/ListFilters 里 explicitSpanParams 声明的调用——用类型检查器解析（改名导入、re-export、命名空间导入都按真正的声明认），
+ *      页面里本地同名函数、包了一层的 hook 都不算；一个文件里几个接口各自核对，不是"文件里调过一次就算"；
+ *   2. 页面不许以任何形式引用 spanParams（解析到 ListFilters 的 spanParams 声明的任何名字、字面写出 spanParams 的标识符 / 字符串），
+ *      也不许动态 import ListFilters（拿到模块对象后可以拼名字取）；
+ *   3. 页面的测试文件（同名 .test.tsx，或清单里的 tests）里，每个接口都要有一个"接口路径 + span=30d"的字面网址（首次请求带默认时间段）。
+ * 看不到的（都是"多报"方向）：网址先存进对象再传、参数在别的文件里 set、explicitSpanParams 的结果经过函数参数传进来——这些写法页面不用。
  */
-export function explicitProblems(explicit: Record<string, unknown>, endpoints: Record<string, string[]>, files: Record<string, string>): string[] {
+const M8_ROOT = '/m8/';
+const LISTFILTERS = 'components/ListFilters';
+
+/** 内存里的源码 → 程序：只解析相对路径的 import（第三方库不读），类型检查器才能把改名 / re-export / 命名空间导入解析到真正的声明 */
+function resolvingProgram(files: Record<string, string>, roots: string[]): ts.Program {
+  const host = ts.createCompilerHost({}, true);
+  const key = (fn: string) => (fn.startsWith(M8_ROOT) ? fn.slice(M8_ROOT.length) : null);
+  host.getSourceFile = (fn, lv) => {
+    const k = key(fn);
+    if (k === null || !(k in files)) return undefined;
+    return ts.createSourceFile(fn, files[k], lv, true, fn.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  };
+  host.fileExists = (fn) => {
+    const k = key(fn);
+    return k !== null && k in files;
+  };
+  host.readFile = (fn) => {
+    const k = key(fn);
+    return k === null ? undefined : files[k];
+  };
+  host.resolveModuleNames = (names, containing) =>
+    names.map((n) => {
+      if (!n.startsWith('.')) return undefined;
+      const base = posix.normalize(posix.join(posix.dirname(containing.slice(M8_ROOT.length)), n));
+      for (const ext of ['.ts', '.tsx', '/index.ts', '/index.tsx']) {
+        if (base + ext in files) return { resolvedFileName: M8_ROOT + base + ext, extension: ext.endsWith('x') ? ts.Extension.Tsx : ts.Extension.Ts };
+      }
+      return undefined;
+    });
+  return ts.createProgram(roots.map((f) => M8_ROOT + f), { noLib: true, types: [], jsx: ts.JsxEmit.Preserve, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }, host);
+}
+
+/** 符号一直顺着别名（导入、re-export、改名）找到真正的声明 */
+function realDecl(checker: ts.TypeChecker, n: ts.Node): ts.Declaration | undefined {
+  let s = checker.getSymbolAtLocation(n);
+  // getAliasedSymbol 一次就顺着整条别名链（导入 → re-export → 改名）找到最终的声明
+  if (s && s.flags & ts.SymbolFlags.Alias) s = checker.getAliasedSymbol(s);
+  return s?.valueDeclaration ?? s?.declarations?.[0];
+}
+
+/** 声明是不是 file（默认 ListFilters）里叫 name 的那个函数 */
+function isListFiltersFn(d: ts.Declaration | undefined, name: string, file = LISTFILTERS): boolean {
+  if (!d || !ts.isFunctionDeclaration(d) || d.name?.text !== name) return false;
+  const f = d.getSourceFile().fileName.slice(M8_ROOT.length).replace(/\.tsx?$/, '');
+  return f === file;
+}
+
+/**
+ * 第 4 条（#125 审查：时间段记 sessionStorage、超 12 个月前端拦、空状态说明，这类缺口第 3 次，C165 改成机器检查）：
+ * 登记页面要么用 DataList（里面都有），要么三样都引用到 ListFilters 的声明：useSpanState、rangeTooLong、ListEmpty。
+ */
+const KIT = ['useSpanState', 'rangeTooLong', 'ListEmpty'] as const;
+function kitMissing(sf: ts.SourceFile, checker: ts.TypeChecker): string[] {
+  const used = new Set<string>();
+  let dataList = false;
+  const visit = (n: ts.Node) => {
+    if (ts.isIdentifier(n)) {
+      const d = realDecl(checker, n);
+      if (isListFiltersFn(d, 'DataList', 'components/DataList')) dataList = true;
+      for (const k of KIT) if (isListFiltersFn(d, k)) used.add(k);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return dataList ? [] : KIT.filter((k) => !used.has(k));
+}
+
+/** 这个网址表达式顺着变量能不能找到对 ListFilters.explicitSpanParams 的调用 */
+function reachesExplicit(url: ts.Node, checker: ts.TypeChecker): boolean {
+  const seen = new Set<ts.Symbol>();
+  let found = false;
+  const sf = url.getSourceFile();
+  const walk = (n: ts.Node) => {
+    if (found) return;
+    if (ts.isCallExpression(n) && isListFiltersFn(realDecl(checker, n.expression), 'explicitSpanParams')) {
+      found = true;
+      return;
+    }
+    if (ts.isIdentifier(n)) {
+      const sym = checker.getSymbolAtLocation(n);
+      if (sym && !seen.has(sym) && !(sym.flags & ts.SymbolFlags.Alias)) {
+        seen.add(sym);
+        const d = sym.valueDeclaration;
+        if (d && ts.isVariableDeclaration(d) && d.getSourceFile() === sf) {
+          if (d.initializer) walk(d.initializer);
+          // 对【这个变量】的 .set / .append：实参里的变量接着找
+          const visit = (m: ts.Node) => {
+            if (isSetCall(m) && ts.isIdentifier(m.expression.expression) && checker.getSymbolAtLocation(m.expression.expression) === sym) m.arguments.forEach(walk);
+            ts.forEachChild(m, visit);
+          };
+          visit(sf);
+        }
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(url);
+  return found;
+}
+
+export function explicitProblems(explicit: Record<string, unknown>, endpoints: Record<string, string[]>, files: Record<string, string>, tests: Record<string, string> = {}): string[] {
   const bad: string[] = [];
-  for (const [id, v] of Object.entries(explicit)) {
-    if (id.startsWith('_')) continue;
-    const { endpoint, files: fs } = v as { endpoint: string; files: string[] };
+  const entries = Object.entries(explicit).filter(([id]) => !id.startsWith('_')) as [string, { endpoint: string; files: string[]; tests?: string[] }][];
+  const pages = [...new Set(entries.flatMap(([, v]) => v.files))].filter((f) => f in files);
+  const prog = resolvingProgram(files, pages);
+  const checker = prog.getTypeChecker();
+  const banned = new Set<string>();
+  for (const f of pages) {
+    const sf = prog.getSourceFile(M8_ROOT + f)!;
+    const visit = (n: ts.Node) => {
+      if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && (n.text === 'spanParams' || isListFiltersFn(realDecl(checker, n), 'spanParams'))) banned.add(`${f}：引用了 spanParams（没选 / 自定义没填日期时不发时间参数，后端会不筛），改用 explicitSpanParams`);
+      if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) banned.add(`${f}：动态 import（拿到模块对象可以拼名字调 spanParams），改成静态 import { explicitSpanParams }`);
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    const miss = kitMissing(sf, checker);
+    if (miss.length) banned.add(`${f}：没用 ${miss.join('、')}（时间段记 sessionStorage、自定义超 12 个月前端拦、空状态说明时间段 + 清除筛选；用 DataList 的不用另写）`);
+  }
+  bad.push(...banned);
+  for (const [id, { endpoint, files: fs, tests: ts_ }] of entries) {
     const params = endpoints[endpoint] ?? [];
     for (const p of ['span', 'from', 'to']) if (!params.includes(p)) bad.push(`${id}：接口 ${endpoint} 的参数清单里没有 ${p}`);
     const re = pathRegex(endpoint);
+    const listUrl = new RegExp(re.source.replace(/\(\?=\[\?\\0\]\|\$\)$/, '(?=[?\\0])'));
     for (const f of fs) {
-      const src = files[f];
-      if (src === undefined) {
+      if (!(f in files)) {
         bad.push(`${id}：页面 ${f} 不存在`);
         continue;
       }
-      const sf = ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true, f.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-      const called = new Set<string>();
-      const imported = new Set<string>();
-      let requests = false;
+      const sf = prog.getSourceFile(M8_ROOT + f)!;
+      const urls: ts.Node[] = [];
       const visit = (n: ts.Node) => {
-        if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) called.add(n.expression.text);
-        // 改名导入（import { spanParams as explicitSpanParams }）按原名算：调到的是 spanParams
-        if (ts.isImportSpecifier(n)) {
-          const orig = (n.propertyName ?? n.name).text;
-          if (orig === 'spanParams') called.add('spanParams');
-          if (orig !== n.name.text && n.name.text === 'explicitSpanParams') imported.add(n.name.text);
-        }
         const t = literalText(n);
-        if (t !== null && re.test(t)) requests = true;
+        if (t !== null && listUrl.test(t)) urls.push(n);
         ts.forEachChild(n, visit);
       };
       visit(sf);
-      if (!requests) bad.push(`${id}：${f} 没有请求 ${endpoint}`);
-      if (!called.has('explicitSpanParams') || imported.has('explicitSpanParams')) bad.push(`${id}：${f} 没有调 explicitSpanParams（"前端显式发"的列表没选时间也要发默认 span）`);
-      if (called.has('spanParams')) bad.push(`${id}：${f} 调了 spanParams（没选 / 自定义没填日期时不发时间参数，后端会不筛），改用 explicitSpanParams`);
+      if (!urls.length) bad.push(`${id}：${f} 没有请求 ${endpoint}（带查询参数的列表网址）`);
+      urls.forEach((u, i) => {
+        if (!reachesExplicit(u, checker)) bad.push(`${id}：${f} 第 ${i + 1} 处请求 ${endpoint} 的网址没带上 ListFilters 的 explicitSpanParams（"前端显式发"的列表没选时间也要发默认 span）`);
+      });
+      // 页面测试里要有"接口 + span=30d"的字面网址
+      const tfs = ts_ ?? [f.replace(/\.tsx?$/, '.test.tsx')];
+      const hit = tfs.some((tf) => {
+        const src = tests[tf];
+        if (src === undefined) return false;
+        const tsf = ts.createSourceFile(tf, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+        let ok = false;
+        const v = (n: ts.Node) => {
+          const t = literalText(n);
+          if (t !== null && listUrl.test(t) && /[?&]span=30d(?=&|$|\0)/.test(t.slice(t.search(listUrl)))) ok = true;
+          if (!ok) ts.forEachChild(n, v);
+        };
+        v(tsf);
+        return ok;
+      });
+      if (!hit) bad.push(`${id}：${tfs.join('、')} 里没有"${endpoint}…span=30d"的字面网址（首次请求带默认时间段要有用例）`);
     }
   }
   return bad;
 }
 
-test('M8（B6-9）："前端显式发"的列表页都用 explicitSpanParams、不用 spanParams，接口参数里有 span / from / to', () => {
+/** 页面测试文件（M8 第 3 条） */
+function testSources(dir: string, out: Record<string, string> = {}): Record<string, string> {
+  for (const n of readdirSync(dir)) {
+    const p = join(dir, n);
+    if (statSync(p).isDirectory()) testSources(p, out);
+    else if (/\.test\.tsx?$/.test(n)) out[relative(SRC, p)] = readFileSync(p, 'utf8');
+  }
+  return out;
+}
+
+test('M8（B6-9 / B6-9b）："前端显式发"的列表页每个接口的列表网址都带上 explicitSpanParams、不引用 spanParams，测试里有"接口 + span=30d"，接口参数里有 span / from / to', () => {
   const files = sources(SRC);
   expect(Object.keys(manifest.explicitSpan)).toContain('L1');
-  expect(explicitProblems(manifest.explicitSpan, manifest.endpoints, files)).toEqual([]);
+  expect(explicitProblems(manifest.explicitSpan, manifest.endpoints, files, testSources(SRC))).toEqual([]);
 });
 
-test('M8 反例：页面用 spanParams（含改名导入成 explicitSpanParams）、没调 explicitSpanParams（只在注释里写）、没请求这个接口、接口没有 span 参数、页面文件不存在，都报', () => {
-  const eps = { '/api/admin/x': ['size', 'span', 'from', 'to'], '/api/admin/y': ['size'] };
-  const files = {
-    'a.tsx': "const p = spanParams(f); api(`/api/admin/x?${p}`);",
-    'b.tsx': "// explicitSpanParams(f)\nconst p = explicitSpanParams(f); api('/api/admin/other?size=1');",
-    'c.tsx': "const p = explicitSpanParams(f); api(`/api/admin/y?${p}`);",
-    'ok.tsx': "const p = explicitSpanParams(f); api(`/api/admin/x?${p}`);",
-    'e.tsx': "import { spanParams as explicitSpanParams } from './ListFilters';\nconst p = explicitSpanParams(f); api(`/api/admin/x?${p}`);",
-  };
-  const got = explicitProblems({
-    _说明: 'x', A: { endpoint: '/api/admin/x', files: ['a.tsx'] }, B: { endpoint: '/api/admin/x', files: ['b.tsx'] },
-    C: { endpoint: '/api/admin/y', files: ['c.tsx'] }, E: { endpoint: '/api/admin/x', files: ['e.tsx'] }, D: { endpoint: '/api/admin/x', files: ['nope.tsx'] }, OK: { endpoint: '/api/admin/x', files: ['ok.tsx'] },
-  }, eps, files);
-  expect(got.map((b) => b.split('：')[0]).sort()).toEqual(['A', 'A', 'B', 'C', 'C', 'C', 'D', 'E', 'E']);
-  expect(got.join('\n')).not.toContain('OK：');
+const LF_SRC = "export function spanParams(v: any) { return { span: v.span }; }\nexport function explicitSpanParams(v: any) { return { span: v.span ?? '30d' }; }\n"
+  + "export function useSpanState(k: string) { return [{}, (v: any) => v]; }\nexport function rangeTooLong(v: any) { return !!v; }\nexport function ListEmpty(p: any) { return p; }\n";
+const DL_SRC = "export function DataList(p: any) { return p; }\nexport { rangeTooLong } from './ListFilters';\n";
+/** 页面都要有的三样（第 4 条） */
+const KIT_USE = "import { useSpanState, rangeTooLong, ListEmpty } from '../components/ListFilters';\nexport const kit = [useSpanState, rangeTooLong, ListEmpty];\n";
+const OK_PAGE = (ep: string, imp = "import { explicitSpanParams } from '../components/ListFilters';") =>
+  `${imp}\n${KIT_USE}export function load(f: any) {\n  const qs = new URLSearchParams();\n  const sp = explicitSpanParams(f);\n  for (const k of ['span', 'from', 'to'] as const) { const v = sp[k]; if (v) qs.set(k, v); }\n  return api(\`${ep}?\${qs.toString()}\`);\n}\n`;
+const TEST_OK = (ep: string) => `const U = '${ep}?size=20&span=30d';\n`;
+
+/** 跑一个反例：页面 pages/p.tsx 登记接口 eps（第一个默认），额外文件 extra */
+function m8(page: string, extra: Record<string, string> = {}, eps = ['/api/admin/x'], test: string = eps.map(TEST_OK).join('')) {
+  const explicit = Object.fromEntries(eps.map((e, i) => [`E${i}`, { endpoint: e, files: ['pages/p.tsx'] }]));
+  const endpoints = Object.fromEntries(eps.map((e) => [e, ['size', 'span', 'from', 'to']]));
+  return explicitProblems(explicit, endpoints, { 'components/ListFilters.tsx': LF_SRC, 'components/DataList.tsx': DL_SRC, 'pages/p.tsx': page, ...extra }, { 'pages/p.test.tsx': test });
+}
+
+test('M8 正例：直接导入、命名空间导入（LF.explicitSpanParams）都认；测试有"接口 + span=30d"', () => {
+  expect(m8(OK_PAGE('/api/admin/x'))).toEqual([]);
+  const ns = OK_PAGE('/api/admin/x', "import * as LF from '../components/ListFilters';").replace('= explicitSpanParams(f)', '= LF.explicitSpanParams(f)');
+  expect(m8(ns)).toEqual([]);
+});
+
+test('M8 复审 7 个必拦反例（B6-9b）：改名导入、本地同名函数、re-export 改名、命名空间调 spanParams、动态 import、包一层 hook、一个文件多个接口只调一次', () => {
+  // 1 改名导入：import { spanParams as explicitSpanParams }
+  expect(m8(OK_PAGE('/api/admin/x', "import { spanParams as explicitSpanParams } from '../components/ListFilters';")).join('\n')).toMatch(/引用了 spanParams[\s\S]*没带上 ListFilters 的 explicitSpanParams/);
+  // 2 本地同名函数：不是 ListFilters 的声明
+  const local = OK_PAGE('/api/admin/x', 'function explicitSpanParams(v: any) { return { span: v.span }; }');
+  expect(m8(local)).toEqual([expect.stringContaining('没带上 ListFilters 的 explicitSpanParams')]);
+  // 3 re-export 改名：别的文件 export { spanParams as explicitSpanParams }
+  const re = { 'pages/re.ts': "export { spanParams as explicitSpanParams } from '../components/ListFilters';\n" };
+  expect(m8(OK_PAGE('/api/admin/x', "import { explicitSpanParams } from './re';"), re).join('\n')).toMatch(/引用了 spanParams[\s\S]*没带上/);
+  // 4 命名空间导入调 LF.spanParams
+  const ns = OK_PAGE('/api/admin/x', "import * as LF from '../components/ListFilters';").replace('= explicitSpanParams(f)', '= LF.spanParams(f)');
+  expect(m8(ns).join('\n')).toMatch(/引用了 spanParams[\s\S]*没带上/);
+  // 4b 命名空间导入用拼出来的名字（字面里没有 spanParams 这个词）：拿不到 explicitSpanParams 的调用，照样拦
+  const ns2 = OK_PAGE('/api/admin/x', "import * as LF from '../components/ListFilters';").replace('= explicitSpanParams(f)', "= (LF as any)['span' + 'Params'](f)");
+  expect(m8(ns2)).toEqual([expect.stringContaining('没带上')]);
+  // 5 动态 import
+  const dyn = OK_PAGE('/api/admin/x', '').replace('const sp = explicitSpanParams(f);', "const sp = (await import('../components/ListFilters')).spanParams(f);").replace('export function', 'export async function');
+  expect(m8(dyn).join('\n')).toMatch(/动态 import[\s\S]*没带上/);
+  // 6 包一层 hook：页面调 useSpan()，hook 里用 spanParams
+  const hook = { 'pages/useSpan.ts': "import { spanParams } from '../components/ListFilters';\nexport const useSpan = (v: any) => spanParams(v);\n" };
+  expect(m8(OK_PAGE('/api/admin/x', "import { useSpan as explicitSpanParams } from './useSpan';"), hook)).toEqual([expect.stringContaining('没带上')]);
+  expect(m8(OK_PAGE('/api/admin/x', "import { useSpan } from './useSpan';").replace('= explicitSpanParams(f)', '= useSpan(f)'), hook)).toEqual([expect.stringContaining('没带上')]);
+  // 7 一个文件两个接口，只有一个网址带了 explicitSpanParams（同一个函数里调过一次也不算另一个的）
+  const two = OK_PAGE('/api/admin/x') + "export function load2(f: any) {\n  const qs = new URLSearchParams();\n  qs.set('size', '20');\n  const sp = explicitSpanParams(f);\n  void sp;\n  return api(`/api/admin/y?${qs.toString()}`);\n}\n";
+  expect(m8(two, {}, ['/api/admin/x', '/api/admin/y'])).toEqual([expect.stringMatching(/^E1：.*第 1 处请求 \/api\/admin\/y/)]);
+});
+
+test('M8 其他反例：测试里没有"接口 + span=30d"（只有别的接口的 / span=7d 的不算）、没请求接口、接口参数清单没 span、页面不存在，都报', () => {
+  expect(m8(OK_PAGE('/api/admin/x'), {}, ['/api/admin/x'], "const U = '/api/admin/x?size=20&span=7d'; const V = '/api/admin/xy?span=30d';")).toEqual([expect.stringContaining('span=30d"的字面网址')]);
+  expect(m8(OK_PAGE('/api/admin/z'), {}, ['/api/admin/x'])).toEqual([expect.stringContaining('没有请求 /api/admin/x')]);
+  const got = explicitProblems({ _说明: 'x', A: { endpoint: '/api/admin/y', files: ['pages/p.tsx'] }, D: { endpoint: '/api/admin/x', files: ['nope.tsx'] } },
+    { '/api/admin/x': ['span', 'from', 'to'], '/api/admin/y': ['size'] }, { 'components/ListFilters.tsx': LF_SRC, 'pages/p.tsx': OK_PAGE('/api/admin/y') }, { 'pages/p.test.tsx': TEST_OK('/api/admin/y') });
+  expect(got.map((b) => b.split('：')[0]).sort()).toEqual(['A', 'A', 'A', 'D']);
+});
+
+test('M8 第 4 条（#125 审查，同类第 3 次改机器检查）：登记页面没用 useSpanState / rangeTooLong / ListEmpty（含本地同名、只在注释里写）要报；用 DataList 的、从 DataList 转导出的 rangeTooLong 都认', () => {
+  const noKit = (p: string) => p.replace(KIT_USE, '');
+  expect(m8(noKit(OK_PAGE('/api/admin/x')))).toEqual([expect.stringContaining('没用 useSpanState、rangeTooLong、ListEmpty')]);
+  const local = noKit(OK_PAGE('/api/admin/x')) + "// useSpanState rangeTooLong\nfunction useSpanState() { return 1; }\nfunction rangeTooLong() { return 1; }\nfunction ListEmpty() { return 1; }\nexport const k = [useSpanState, rangeTooLong, ListEmpty];\n";
+  expect(m8(local)).toEqual([expect.stringContaining('没用 useSpanState、rangeTooLong、ListEmpty')]);
+  const two = OK_PAGE('/api/admin/x').replace('useSpanState, rangeTooLong, ListEmpty', 'useSpanState, ListEmpty').replace('[useSpanState, rangeTooLong, ListEmpty]', '[useSpanState, ListEmpty]');
+  expect(m8(two)).toEqual([expect.stringMatching(/没用 rangeTooLong（/)]);
+  const viaDl = OK_PAGE('/api/admin/x').replace("import { useSpanState, rangeTooLong, ListEmpty } from '../components/ListFilters';", "import { useSpanState, ListEmpty } from '../components/ListFilters';\nimport { rangeTooLong } from '../components/DataList';");
+  expect(m8(viaDl)).toEqual([]);
+  const dl = noKit(OK_PAGE('/api/admin/x')) + "import { DataList } from '../components/DataList';\nexport const v = DataList;\n";
+  expect(m8(dl)).toEqual([]);
 });

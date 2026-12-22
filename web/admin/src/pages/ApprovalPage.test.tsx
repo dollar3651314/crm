@@ -639,6 +639,24 @@ test('B6-9b L4（主会话 12-22 定）："我的待办"里有早于所选时间
   expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部');
 });
 
+test('#125 审查 🟡1："我的待办"选"全部"后端真不限时间：400 天前的待办也列出来、范围提示写"全部时间"、不再提示；万一"全部"时还回了挡掉的单数，只提示不放按钮（点了也看不到更多）', async () => {
+  let older = 0;
+  loggedIn(routes({
+    [MINE30]: () => json(list([row()], { from: '2026-11-10', to: '2026-12-09', olderMine: 1 })),
+    '/api/admin/approvals?tab=mine&span=all': () => json(list([row(), row({ id: 9, no: 'APR-2025-0009', summary: '400 天前的待办', createdAt: '2025-11-04 10:00:00' })], { from: null, to: '2026-12-09', olderMine: older })),
+  }), CS);
+  const { unmount } = renderAt('/approvals');
+  await setupUser().click(await screen.findByTestId('older-mine-all', {}, LONG));
+  expect(await screen.findByText('400 天前的待办', {}, LONG)).toBeInTheDocument();
+  expect(screen.getByTestId('range-hint')).toHaveTextContent('全部时间');
+  expect(screen.queryByTestId('older-mine')).toBeNull();
+  unmount();
+  older = 3;
+  renderAt('/approvals');
+  expect(await screen.findByTestId('older-mine', {}, LONG)).toHaveTextContent('另有 3 条待办早于所选时间段');
+  expect(screen.queryByTestId('older-mine-all')).toBeNull();
+});
+
 test('B6-9b L4：选"近 7 天"没有单 →"没有符合筛选的结果"，点"清除筛选"回到近 30 天（再发 span=30d）；默认时间段下没有单 → 空状态说明只显示所选时间段', async () => {
   let n = 0;
   const f = loggedIn(routes({
@@ -678,6 +696,7 @@ test('B6-9b L4：选"自定义"没填日期仍发 span=30d；自定义超过 12 
   expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
   expect(calls(f).filter((u) => u.includes('from=2025-01-01'))).toEqual([]);
   expect(calls(f).length).toBe(before);
+  expect(screen.queryByText('测试单 A')).toBeNull();
   await user.click(screen.getByRole('combobox', { name: '日期范围' }));
   await user.click(await screen.findByTitle('近 7 天', {}, LONG));
   await waitFor(() => expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-03 至 2026-12-09'), LONG);
