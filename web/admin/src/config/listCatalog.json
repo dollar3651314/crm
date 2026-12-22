@@ -136,7 +136,7 @@
         "web/admin/src/pages/RiskPage.tsx"
       ],
       "time": "加的时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L15",
@@ -161,7 +161,8 @@
         "web/portal/src/pages/IbClientsPage.tsx"
       ],
       "time": "开户时间",
-      "timeDefault": "gap"
+      "timeDefault": "all",
+      "note": "LB-2 例外：默认\"全部\"（名下客户是 IB 自己的客户目录，默认近 30 天老客户都看不到；同 L11 员工，沿用 Amos 12-22 确认的口径，主会话 12-22 定、报 Amos 作默认）；有时间筛选，选了才按开户时间筛（没开户的不列）"
     },
     {
       "id": "L18",
@@ -170,7 +171,7 @@
         "web/portal/src/pages/CommissionPage.tsx"
       ],
       "time": "成交时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L19",
@@ -179,7 +180,8 @@
         "web/admin/src/pages/IbTreePage.tsx"
       ],
       "time": "成为 IB 的时间",
-      "timeDefault": "gap"
+      "timeDefault": "all",
+      "note": "LB-2 例外：默认\"全部\"（IB 列表是运营找 IB 的目录，默认近 30 天大部分 IB 看不到；同 L11 员工，沿用 Amos 12-22 确认的口径，主会话 12-22 定、报 Amos 作默认）；有时间筛选，选了才按成为 IB 的时间筛"
     },
     {
       "id": "L20",
@@ -187,6 +189,7 @@
       "files": [
         "web/admin/src/pages/IbTreePage.tsx"
       ],
+      "components": ["SubIbs", "Customers"],
       "time": null,
       "timeDefault": "none"
     },
@@ -197,7 +200,8 @@
         "web/admin/src/pages/PlansPage.tsx"
       ],
       "time": "额度生效时间",
-      "timeDefault": "gap"
+      "timeDefault": "all",
+      "note": "LB-2 例外：默认\"全部\"（方案详情里看\"谁在用这个方案\"，默认近 30 天早挂上的链都看不到；同 L11 员工，沿用 Amos 12-22 确认的口径，主会话 12-22 定、报 Amos 作默认）；有时间筛选，选了才按额度生效时间筛"
     },
     {
       "id": "L22",

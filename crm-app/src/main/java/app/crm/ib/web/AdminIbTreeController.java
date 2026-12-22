@@ -36,8 +36,10 @@ public class AdminIbTreeController {
   @RequiresPermission("IB-01")
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) String q, @RequestParam(required = false) Integer level,
       @RequestParam(required = false) Long planId, @RequestParam(required = false) String status, @RequestParam(required = false) Integer size,
-      @RequestParam(required = false) String after) {
-    return list.list(q, level, planId, status, size, after);
+      @RequestParam(required = false) String after, @RequestParam(required = false) String span, @RequestParam(required = false) String from,
+      @RequestParam(required = false) String to) {
+    // 第 6 批 B6-9g LB-2（AC-35-06 L19）：按成为 IB 的时间；页面默认"全部"不带时间参数（LB-2 例外，同 L11）
+    return list.list(q, level, planId, status, size, after, span, from, to);
   }
 
   @NoDataScope("换上级单列表：IB-01，数据范围全部")

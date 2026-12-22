@@ -1635,6 +1635,8 @@
     "added": "Restriction added",
     "released": "Restriction released",
     "empty": "No restrictions",
+    "older": "{{n}} more active restrictions are older than the selected period (by time added)",
+    "olderAll": "Show all",
     "total": "{{n}} total",
     "more": "Load more",
     "onlyWithdrawal": "Only withdrawal restrictions in this batch",

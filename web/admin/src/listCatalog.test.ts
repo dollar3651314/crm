@@ -11,7 +11,15 @@ import params from './config/adminQueryParams.json';
  * - 导出：后台、门户所有页面源码（不含测试、注释）里没有"导出"字样、download / csv / xlsx；文案里没有以"导出 / Export"开头的、键名不含 export。
  */
 const ROOT = resolve(process.cwd(), '../..');
-type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap'; untimed?: { endpoints: string[]; reason: string } };
+type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap'; untimed?: { endpoints: string[]; reason: string }; components?: string[] };
+/** 文件里某个顶层函数组件的源码（到下一个顶层 function 为止）：同一个页面文件里几个列表分开核（B6-9g：L19 和 L20 同一个 IbTreePage.tsx） */
+function component(s: string, name: string): string {
+  const i = s.search(new RegExp(`^(export )?function ${name}\\b`, 'm'));
+  expect(i, `组件 ${name}`).toBeGreaterThanOrEqual(0);
+  const rest = s.slice(i + 1);
+  const j = rest.search(/^(export )?function /m);
+  return j < 0 ? s.slice(i) : s.slice(i, i + 1 + j);
+}
 const lists = catalog.lists as Entry[];
 const src = (f: string) => readFileSync(join(ROOT, f), 'utf8');
 const hasSpan = (s: string) => /kind: 'span'/.test(s) || /<SpanFilter\b/.test(s);
@@ -56,6 +64,14 @@ test.each(lists.filter((l) => l.timeDefault === 'explicit'))('AC-35-06 LB-2 $id 
   expect(hasSpan(s)).toBe(true);
   expect(s).toMatch(/explicitSpanParams\(/);
   for (const m of s.matchAll(/fallback: '([a-z0-9]+)'/g)) expect(m[1]).toBe('30d');
+  if (l.files.every((f) => f.startsWith('web/portal/'))) {
+    // B6-9g 门户页（L18）：门户不在管理后台的接口参数清单 / M8 里；核用的是门户 pages/listSpan 的 explicitSpanParams，同名测试文件里有"接口 + span=30d"的字面网址
+    for (const f of l.files) {
+      expect(src(f), f).toMatch(/import \{[^}]*\bexplicitSpanParams\b[^}]*\} from '\.\/listSpan'/);
+      expect(src(f.replace(/\.tsx$/, '.test.tsx')), `${f} 的测试首次请求带 span=30d`).toMatch(/\/api\/portal\/[^'"`\s]*\?[^'"`\s]*span=30d/);
+    }
+    return;
+  }
   const keys = Object.keys((params as unknown as { explicitSpan: Record<string, unknown> }).explicitSpan).filter((k) => k === l.id || k.startsWith(`${l.id}-`));
   expect(keys.length, `${l.id} 在 adminQueryParams.json 的 explicitSpan 里`).toBeGreaterThan(0);
 });
@@ -82,8 +98,11 @@ test.each(lists.filter((l) => l.timeDefault === 'all'))('AC-35-06 $id $name：�
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'none'))('AC-35-06 LB-2 $id $name：没有时间字段，不显示时间筛选', (l) => {
-  // L20 和 L19 同一个页面文件、L22 和员工同一个文件：只核这个文件里没有时间筛选
-  for (const f of l.files) expect(hasSpan(src(f)), f).toBe(false);
+  // L20 和 L19 同一个页面文件（B6-9g 起 L19 有时间筛选）：写了 components 的只核这几个组件里没有；L22 和员工不同文件
+  for (const f of l.files) {
+    if (l.components) for (const c of l.components) expect(hasSpan(component(src(f), c)), `${f} ${c}`).toBe(false);
+    else expect(hasSpan(src(f)), f).toBe(false);
+  }
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'gap'))('AC-35-06 缺口（待统一修复）$id $name：说明书按"$time"筛、页面还没有时间筛选；补上后把 catalog 改成 30d', (l) => {

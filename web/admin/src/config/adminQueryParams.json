@@ -55,6 +55,10 @@
     "L10": {
       "endpoint": "/api/admin/mt/changes",
       "files": ["pages/MtPage.tsx"]
+    },
+    "L14": {
+      "endpoint": "/api/admin/risk/restrictions",
+      "files": ["pages/RiskPage.tsx"]
     }
   },
   "endpoints": {
@@ -65,7 +69,7 @@
     "/api/admin/rebate/plans": ["after", "size"],
     "/api/admin/ib/applications": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],
-    "/api/admin/ib/list": ["after", "level", "planId", "q", "size", "status"],
+    "/api/admin/ib/list": ["after", "from", "level", "planId", "q", "size", "span", "status", "to"],
     "/api/admin/ib/move-orders": ["after", "size", "status"],
     "/api/admin/ib/move/preview": ["ib", "parent", "withSubtree"],
     "/api/admin/ib/{customerNo}/sub-ibs": ["after", "size"],
@@ -74,7 +78,7 @@
     "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "span", "status", "to"],
     "/api/admin/commission/skipped-deals": ["after", "login", "size"],
     "/api/admin/commission/withdrawals": ["after", "from", "ibNo", "size", "span", "status", "to"],
-    "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
+    "/api/admin/rebate/plans/{planId}/chains": ["after", "from", "q", "size", "span", "to"],
     "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
     "/api/admin/funds/deposit-exceptions": ["after", "from", "size", "span", "status", "to"],
     "/api/admin/approvals": ["from", "span", "tab", "to"],
@@ -99,7 +103,7 @@
     "/api/admin/notices": ["after", "from", "q", "read", "size", "sort", "span", "to", "type"],
     "/api/admin/perf/board": ["day"],
     "/api/admin/reports/daily": ["after", "from", "size", "span", "to"],
-    "/api/admin/risk/restrictions": ["after", "size", "status"],
+    "/api/admin/risk/restrictions": ["after", "from", "size", "span", "status", "to"],
     "/api/admin/staff": ["dataScope", "from", "span", "to"],
     "/api/admin/teams": ["after", "size"]
   }

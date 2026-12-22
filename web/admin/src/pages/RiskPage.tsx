@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Input, Select, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
+import { DEFAULT_SPAN, ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, spanFiltered, useSpanState } from '../components/ListFilters';
 import { can, useMe } from '../auth/me';
 import { at } from './CustomerPage';
 import { ReasonModal } from './StaffPage';
@@ -32,6 +33,7 @@ interface Page {
   total: number;
   size: number;
   next: string | null;
+  stats?: { from?: string | null; to?: string; olderActive?: number };
 }
 
 const URL = '/api/admin/risk/restrictions';
@@ -47,6 +49,11 @@ export function RiskPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<string | undefined>('ACTIVE');
+  // 第 6 批 B6-9g LB-2（AC-35-06 L14）：按加的时间，默认近 30 天、前端显式发；时间段记 sessionStorage（LB-6）
+  const [span, setSpan] = useSpanState('risk.restrictions');
+  const [range, setRange] = useState<{ from: string | null; to: string } | null>(null);
+  // 生效中的限制早于所选时间段的条数（同 MT5 待处理提醒，#135 审查 🔴1 方案 A）：上方"另有 N 条"、一键看全部
+  const [older, setOlder] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [customerNo, setCustomerNo] = useState('');
   const [releaseRow, setReleaseRow] = useState<Row | null>(null);
@@ -61,23 +68,37 @@ export function RiskPage() {
 
   const load = useCallback(async (after?: string) => {
     if (!canView) return;
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行和范围提示
+    if (rangeTooLong(span)) {
+      setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const qs = new URLSearchParams();
       qs.set('size', '20');
+      const sp = explicitSpanParams(span);
+      for (const k of ['span', 'from', 'to'] as const) {
+        const v = sp[k];
+        if (v) qs.set(k, v);
+      }
       if (after) qs.set('after', after);
       if (status) qs.set('status', status);
       const p = await api<Page>(`/api/admin/risk/restrictions?${qs.toString()}`);
       setRows((old) => (after ? [...old, ...p.items] : p.items));
+      setRange(p.stats?.to ? { from: p.stats.from ?? null, to: p.stats.to } : null);
+      setOlder(p.stats?.olderActive ?? 0);
       setTotal(p.total);
       setNext(p.next);
     } catch (e) {
+      // 第一页出错不留上一次的行和范围提示（不然看着像这个时间段的结果）；"加载更多"出错保留已经显示的
+      if (!after) { setRows([]); setRange(null); setTotal(0); setNext(null); setOlder(0); }
       setError(errorText(t, e));
     } finally {
       setLoading(false);
     }
-  }, [canView, status, t]);
+  }, [canView, status, span, t]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -125,6 +146,7 @@ export function RiskPage() {
       <p className="muted">{t('risk.sub')}</p>
       {error && <Alert type="error" showIcon message={error} />}
       <Space style={{ marginBottom: 12 }} wrap>
+        <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select
           aria-label={t('risk.status')}
           value={status}
@@ -139,8 +161,15 @@ export function RiskPage() {
         />
         {canWrite && <Button type="primary" danger onClick={() => setAddOpen(true)}>{t('risk.add')}</Button>}
       </Space>
+      {range && <RangeHint {...range} />}
+      {rangeTooLong(span) && <RangeTooLong />}
+      {status === 'ACTIVE' && span.span !== 'all' && !rangeTooLong(span) && older > 0 && (
+        <Alert type="warning" showIcon data-testid="older-active" style={{ marginBottom: 12 }} message={t('risk.older', { n: older })}
+          action={<Button size="small" onClick={() => setSpan({ span: 'all' })} data-testid="older-active-all">{t('risk.olderAll')}</Button>} />
+      )}
       <Table<Row> rowKey="id" size="small" loading={loading} dataSource={rows} columns={cols} pagination={false}
-        locale={{ emptyText: t('risk.empty') }} />
+        locale={{ emptyText: <ListEmpty filtered={spanFiltered(span) || status !== 'ACTIVE'} title={t('risk.empty')} desc=""
+          onClear={() => { setSpan({}); setStatus('ACTIVE'); }} timed /> }} />
       <div className="dl-foot">
         <span>{t('risk.total', { n: total })}</span>
         {next && <Button onClick={() => void load(next)} loading={loading}>{t('risk.more')}</Button>}
