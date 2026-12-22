@@ -1222,3 +1222,14 @@ test('kyc-orphans（第 2 轮 🟡10）：只调 /internal/ops/kyc-orphans 一�
   const fn = text.slice(text.indexOf('cmd_kyc_orphans() {'), text.indexOf('cmd_whoami() {'));
   assert.doesNotMatch(fn, /\brm\b|find .*-delete|unlink/, 'kyc-orphans 的代码里不该有删除');
 });
+
+test('机器检查：set -o pipefail 下管道里不许用读到一半就退出的命令（head、grep -q / -m），否则前面的命令偶发 SIGPIPE 让整条管道失败（#143 复审：磁盘、证书提醒偶发误判"没报给 crm-app"）', () => {
+  const lines = readFileSync(CRM, 'utf8').split('\n');
+  const bad = [];
+  lines.forEach((l, i) => {
+    const code = l.replace(/^\s*#.*$/, '');
+    // 只看管道后面接的命令（"| head"、"| grep -q…"、"| grep -m…"）；从文件、here-string 读的 grep -q 不走管道，不算
+    if (/\|\s*head\b/.test(code) || /\|\s*grep\s+(?:-\w*[qm]|--quiet|--max-count)/.test(code)) bad.push(`${i + 1}: ${l.trim()}`);
+  });
+  assert.deepEqual(bad, [], '改成 sed -n 1p（读完全部输入）或 grep … >/dev/null');
+});
