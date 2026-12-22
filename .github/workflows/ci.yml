@@ -62,6 +62,8 @@ jobs:
               - 'web/admin/src/**'
               # LockingReadTest 读网关的源码（锁顺序检查）：网关源码改了也要跑（PR #18 运维安全审查 🟢7）
               - 'mt-gateway/src/main/java/**'
+              # backend job 用它建库账号、设全局参数：脚本改了也要跑（PR #142 自己就没跑到）
+              - 'scripts/ci-db-accounts.sh'
             web:
               - 'web/**'
             e2e:
