@@ -1,4 +1,5 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { AppRoutes } from '../App';
@@ -85,4 +86,48 @@ test('AC-07-57 我每手拿多少：直属客户 6.00、经 R** 的客户 4.00�
   expect(within(table).getByText('4.00')).toBeInTheDocument();
   expect(within(table).getAllByText('未配置，成交记 0')).toHaveLength(2);
   expect(screen.getByTestId('ib-rates-version')).toHaveTextContent('标准方案 A · 链路额度 v3 · 2026-12-05 10:12:40 起生效（服务器时间）');
+});
+
+// 第 6 批 B6-9g LB-2（AC-35-06 L17）：名下客户按开户时间；IB 自己的客户目录，默认"全部"不带时间参数（LB-2 例外，同管理后台 L11 员工）
+describe('B6-9g L17 名下客户时间段', () => {
+  const D30 = 'GET /api/portal/ib/customers?span=30d';
+  const lists = (calls: { method: string; path: string }[]) => calls.filter((c) => c.path.startsWith('/api/portal/ib/customers')).map((c) => `${c.method} ${c.path}`);
+  const pick = async (title: string) => {
+    await userEvent.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await userEvent.click(await screen.findByTitle(title));
+  };
+
+  test('默认"全部（不限时间）"、不带时间参数；选近 30 天带 span=30d、写起止、统计按筛完的；没有 → 筛选后为空 + 清除筛选回到不带时间参数', async () => {
+    const calls = backend(true, { [D30]: { body: { items: [], stats: { accounts: 0, direct: 0, viaSub: 0, from: '2026-12-07', to: '2027-01-05' } } } });
+    renderAt('/ib/clients');
+    expect(await within(await screen.findByRole('table')).findByText('R**')).toBeInTheDocument();
+    expect(lists(calls)[0]).toBe('GET /api/portal/ib/customers');
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部（不限时间）');
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+    await pick('近 30 天');
+    expect(await screen.findByTestId('empty-filtered')).toHaveTextContent('没有符合筛选条件的结果');
+    expect(lists(calls)).toContain(D30);
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-07 至 2027-01-05');
+    expect(screen.getByTestId('ib-clients-stats')).toHaveTextContent('交易账号 0 · 直属 0 · 经下级 0');
+    await userEvent.click(screen.getByTestId('clear-filters'));
+    await waitFor(() => expect(lists(calls).slice(-1)[0]).toBe('GET /api/portal/ib/customers'));
+    expect(await within(screen.getByRole('table')).findByText('R**')).toBeInTheDocument();
+  }, 90_000);
+
+  test('自定义超 12 个月不发请求、写提示、不留旧行', async () => {
+    const calls = backend(true);
+    renderAt('/ib/clients');
+    expect(await within(await screen.findByRole('table')).findByText('R**')).toBeInTheDocument();
+    await pick('自定义');
+    const start = await screen.findByPlaceholderText('开始日期');
+    const before = lists(calls).length;
+    await userEvent.click(start);
+    await userEvent.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await userEvent.click(end);
+    await userEvent.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err')).toHaveTextContent('最长 12 个月');
+    expect(lists(calls).length).toBe(before);
+    expect(within(screen.getByRole('table')).queryByText('R**')).toBeNull();
+  }, 90_000);
 });

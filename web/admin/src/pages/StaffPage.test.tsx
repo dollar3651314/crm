@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from '../Providers';
@@ -533,6 +533,22 @@ describe('B6-9f L11 员工时间段', () => {
     await user.click(await screen.findByTitle(title, {}, LONG));
   };
   beforeEach(() => sessionStorage.clear());
+
+  // #135 复审 🟡1：时间段记在 sessionStorage（LB-6），离开再回来还是上次选的（变异"键每次随机"要红）
+  it('选"近 30 天"→ 离开员工页 → 再打开：首个请求就带 span=30d、下拉还是"近 30 天"', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [ALL]: () => json([F9, T1]), [D30]: () => json([T1]), '/api/admin/roles': () => json([]) }, SA);
+    const first = renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    await pick(user, '近 30 天');
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(D30), LONG);
+    first.unmount();
+    f.mockClear();
+    renderAt('/staff');
+    await screen.findByRole('link', { name: 'T1' }, LONG);
+    expect(lists(f)[0]).toBe(D30);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  });
 
   it('默认"全部（不限时间）"、首次请求不带时间参数；选"近 30 天"发 span=30d；近 30 天没人 → 清除筛选回到不带参数的请求、下拉回"全部"', async () => {
     const user = setupUser();
