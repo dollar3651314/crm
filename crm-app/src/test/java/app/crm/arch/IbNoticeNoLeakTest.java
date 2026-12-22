@@ -77,9 +77,9 @@ class IbNoticeNoLeakTest {
       "WalletOpsImpl.java|\"DEBT_REPAID\"|customerId", "SELF",
       "AccountTransferService.java|\"E-16\"|customerId", "SELF",
       "AccountTransferService.java|\"E-42\"|customerId", "SELF",
-      "TransferService.java|\"E-06\"|f.customerId()", "SELF",
+      "TransferService.java|\"E-16\"|f.customerId()", "SELF",
       "TransferReconService.java|E44|locked.customerId()", "SELF",
-      "TransferReconService.java|\"E-06\"|locked.customerId()", "SELF",
+      "TransferReconService.java|\"E-16\"|locked.customerId()", "SELF",
       "RiskRestrictionService.java|\"E-20\"|peek.customerId()", "SELF",
       "TopUpCallbackService.java|\"E-41\"|fund.customerId()", "SELF",
       "TopUpCallbackService.java|first ? \"E-11_FTD\" : \"E-11\"|customer.id()", "SELF",
@@ -93,8 +93,9 @@ class IbNoticeNoLeakTest {
       "CommissionWithdrawalNotices.java|\"E-29\"|e.customerId()", "IB_OWN",
       "CommissionWithdrawalNotices.java|\"E-30\"|e.customerId()", "IB_OWN",
       "PortalAuthService.java|\"E-01\"|id", "SELF",
-      "PortalAuthService.java|\"E-01\"|ibCustomerId", "IB_OTHER",
+      "PortalAuthService.java|\"E-02\"|ibCustomerId", "IB_OTHER",
       "KycService.java|\"E-05\"|customerId", "SELF",
+      "KycService.java|\"E-05\"|c.parentIbId()", "IB_OTHER",
       "KycService.java|\"E-06\"|customerId", "SELF",
       "KycService.java|\"E-07\"|customerId", "SELF");
 
