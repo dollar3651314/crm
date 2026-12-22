@@ -1,0 +1,64 @@
+{
+  "_说明": [
+    "AC-31-01 口径总核（第 6 批 B6-8）：说明书 31 第 2 节\"预置角色\"一列抄成清单（只放编号）。sa = 超管，拥有全部权限点（R-31-05），perms 写 \"ALL\"。",
+    "menu = 这个角色登录后左侧菜单应有的页（按顺序），由第 2 节的权限点对照菜单要的权限点手算后冻结，不从 menu.ts 生成；改菜单或改预置角色要同步改这里。",
+    "void = 说明书里作废、编号不复用的权限点：代码目录和 permission 表还留着这一行（启动比对要用），超管的 /me 也带着它。",
+    "starByDecision = 说明书第 2 节没标 ★、但已决定标 ★ 的（XT-06：第 1 批 D3b V8，PR #19 运维安全审查，Amos 2026-12-11 同意，说明书由产品同步，到 B6-8 时还没改）。",
+    "用这份清单的用例：后端 PresetRolesTest（逐角色登录，/api/admin/me 的权限点、数据范围和这里一致；代码目录和 permission 表的 ★ 和 star 一致）；前端 presetRoles.test.tsx（逐角色看菜单，没有的页直接输网址显示没有权限）。"
+  ],
+  "all": ["KH-01", "KH-02", "KH-03", "KH-04", "KH-05", "KH-06", "KH-07", "KH-08", "KH-09", "KH-10", "KH-11", "KH-12", "KH-13", "KH-14", "KH-15", "KH-16", "KH-17", "KH-18", "SP-01", "SP-02", "SP-03", "SP-04", "SP-05", "SP-07", "SP-08", "SP-09", "ZJ-01", "ZJ-02", "ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-07", "ZJ-08", "ZJ-09", "FY-01", "FY-02", "FY-03", "FY-04", "FY-05", "FY-06", "FY-07", "IB-01", "IB-02", "IB-03", "MT-01", "MT-02", "MT-03", "XS-01", "XS-02", "XS-03", "XS-04", "XS-05", "XS-06", "XS-07", "FK-01", "FK-02", "XT-01", "XT-02", "XT-03", "XT-04", "XT-05", "XT-06", "XT-07", "XT-08", "XT-09"],
+  "void": ["SP-06"],
+  "starByDecision": ["XT-06"],
+  "star": ["KH-03", "KH-07", "KH-12", "KH-13", "KH-18", "SP-04", "SP-07", "SP-08", "SP-09", "ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-07", "ZJ-08", "FY-04", "FY-06", "FY-07", "IB-02", "IB-03", "XS-07", "FK-01", "XT-01", "XT-02", "XT-04", "XT-05", "XT-09"],
+  "roles": [
+    {
+      "code": "sa",
+      "name": "超管",
+      "dataScope": "ALL",
+      "perms": "ALL",
+      "menu": ["home", "approvals", "customers", "funds", "report", "ibtree", "plans", "commission", "ibapps", "mt5", "assign", "follow", "perf", "risk", "staff", "settings", "audit"]
+    },
+    {
+      "code": "cs",
+      "name": "客服",
+      "dataScope": "ALL",
+      "perms": ["KH-01", "KH-02", "KH-03", "KH-04", "KH-05", "KH-06", "KH-08", "KH-09", "KH-10", "KH-11", "KH-12", "KH-13", "KH-15", "KH-16", "KH-17", "SP-01", "SP-02", "SP-03", "SP-04", "SP-09"],
+      "menu": ["home", "approvals", "customers"]
+    },
+    {
+      "code": "op",
+      "name": "运营",
+      "dataScope": "ALL",
+      "perms": ["FY-01", "FY-02", "FY-03", "FY-04", "FY-05", "FY-07", "IB-01", "IB-02", "IB-03", "KH-01", "KH-02", "KH-09", "KH-10", "KH-14", "KH-15", "KH-16", "MT-01", "MT-02", "MT-03", "SP-01", "SP-08", "XS-01", "XS-04", "XS-05", "XS-06", "XS-07"],
+      "menu": ["home", "approvals", "customers", "ibtree", "plans", "commission", "ibapps", "mt5", "assign", "perf"]
+    },
+    {
+      "code": "fn",
+      "name": "财务",
+      "dataScope": "ALL",
+      "perms": ["FK-02", "FY-05", "FY-06", "IB-01", "KH-01", "KH-02", "KH-06", "KH-07", "KH-09", "KH-10", "KH-15", "KH-16", "KH-17", "SP-01", "SP-05", "SP-07", "XT-08", "ZJ-01", "ZJ-02", "ZJ-03", "ZJ-04", "ZJ-05", "ZJ-06", "ZJ-07", "ZJ-08", "ZJ-09"],
+      "menu": ["home", "approvals", "customers", "funds", "report", "ibtree", "commission", "risk", "settings", "audit"]
+    },
+    {
+      "code": "rk",
+      "name": "风控",
+      "dataScope": "ALL",
+      "perms": ["FK-01", "FK-02", "FY-06", "KH-01", "KH-02", "KH-05", "KH-06", "KH-08", "KH-09", "KH-10", "KH-15", "KH-16", "KH-17", "ZJ-01"],
+      "menu": ["home", "customers", "funds", "risk"]
+    },
+    {
+      "code": "sl",
+      "name": "销售",
+      "dataScope": "OWN",
+      "perms": ["KH-01", "KH-02", "KH-10", "KH-14", "KH-15", "KH-16", "KH-17", "XS-01", "XS-02"],
+      "menu": ["home", "customers", "follow", "perf"]
+    },
+    {
+      "code": "slm",
+      "name": "销售主管",
+      "dataScope": "TEAM",
+      "perms": ["KH-01", "KH-02", "KH-10", "KH-14", "XS-01", "XS-03"],
+      "menu": ["home", "customers", "perf"]
+    }
+  ]
+}

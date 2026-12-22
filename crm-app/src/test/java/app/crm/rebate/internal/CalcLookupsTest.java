@@ -259,4 +259,61 @@ class CalcLookupsTest {
     assertThat(direct.members(c1)).containsExactly(new CalcLookups.Member(x, 1), new CalcLookups.Member(y, 2), new CalcLookups.Member(z, 3));
     assertThat(direct.rates(c2, cells.get(0))).containsExactly(Map.entry(x, new BigDecimal("2.00")), Map.entry(z, new BigDecimal("3.00")));
   }
+
+  // ------------------------------------------------------------------ AC-30-02（B6-8 口径总核）
+
+  @Test
+  @DisplayName("AC-30-02：用户组变更段、账号归属段、IB 上级段、IB 方案绑定段、方案版本、链路额度版本——生效起那一秒（含带毫秒）查到新值，前一秒是旧值；"
+      + "direct 和 preloaded 两种查法都核（销售分配段在 PerfBoardTest.AC_12_02_主路径：13:59:59 记旧销售、14:00:00 记新销售）")
+  void AC_30_02_生效那一秒切换() {
+    LocalDateTime b = T1; // 切换时刻
+    List<LocalDateTime> before = List.of(b.minusSeconds(1), b.minusNanos(1_000_000));
+    List<LocalDateTime> after = List.of(b, b.plusNanos(500_000_000), b.plusSeconds(1));
+    long oldIb = ib(null);
+    long newIb = ib(null);
+    // 组段、归属段：一个账号 T1 前在 old 组、归 oldIb，T1 起在 new 组、归 newIb
+    long login = login();
+    seg(login, "ac3002-old", oldIb, null, b);
+    seg(login, "ac3002-new", newIb, b, null);
+    // 上级段：z 的上级 T1 前是 oldIb，T1 起是 newIb
+    long z = ib(oldIb);
+    parent(z, oldIb, null, b);
+    parent(z, newIb, b, null);
+    // 方案绑定段：z T1 前绑方案 A、T1 起绑方案 B（两个方案各只有一个版本，从 T0 起）
+    long pa = plan();
+    long pav = planVersion(pa, 1, "ACTIVE", T0, null);
+    long pb = plan();
+    long pbv = planVersion(pb, 1, "ACTIVE", T0, null);
+    bind(z, pa, T0, b);
+    bind(z, pb, b, null);
+    // 方案版本：w 一直绑方案 C，C 的 v1 [T0, T1)、v2 [T1, ∞)
+    long w = ib(null);
+    long pc = plan();
+    long pcv1 = planVersion(pc, 1, "SUPERSEDED", T0, b);
+    long pcv2 = planVersion(pc, 2, "ACTIVE", b, null);
+    bind(w, pc, T0, null);
+    // 链路额度版本：链 z 的 c1 [T0, T1)、c2 [T1, ∞)
+    String group = "real\\ac3002-" + System.nanoTime();
+    long c1 = chain(z, pa, 1, "SUPERSEDED", T0, b, List.of(oldIb, z), group, "1.00");
+    long c2 = chain(z, pa, 2, "ACTIVE", b, null, List.of(newIb, z), group, "2.00");
+    // 不清数据：这几张段 / 版本表只增（运行账号没有 DELETE，同本类别的用例）；起点都在 2031 年、账号和 IB 都是新造的，不影响别的用例
+    for (CalcLookups q : List.of(CalcLookups.direct(jdbc), CalcLookups.preloaded(jdbc))) {
+      for (LocalDateTime t : before) {
+        assertThat(q.groupAt(login, t)).as("用户组变更段 前一秒 t=%s", t).isEqualTo("ac3002-old");
+        assertThat(q.attrAt(login, t)).as("账号归属段 前一秒 t=%s", t).isEqualTo(oldIb);
+        assertThat(q.parentAt(z, t).parent()).as("IB 上级段 前一秒 t=%s", t).isEqualTo(oldIb);
+        assertThat(q.planVersionAt(z, t)).as("IB 方案绑定段 前一秒 t=%s", t).isEqualTo(pav);
+        assertThat(q.planVersionAt(w, t)).as("方案版本 前一秒 t=%s", t).isEqualTo(pcv1);
+        assertThat(q.chainAt(z, t)).as("链路额度版本 前一秒 t=%s", t).isEqualTo(c1);
+      }
+      for (LocalDateTime t : after) {
+        assertThat(q.groupAt(login, t)).as("用户组变更段 那一秒起 t=%s", t).isEqualTo("ac3002-new");
+        assertThat(q.attrAt(login, t)).as("账号归属段 那一秒起 t=%s", t).isEqualTo(newIb);
+        assertThat(q.parentAt(z, t).parent()).as("IB 上级段 那一秒起 t=%s", t).isEqualTo(newIb);
+        assertThat(q.planVersionAt(z, t)).as("IB 方案绑定段 那一秒起 t=%s", t).isEqualTo(pbv);
+        assertThat(q.planVersionAt(w, t)).as("方案版本 那一秒起 t=%s", t).isEqualTo(pcv2);
+        assertThat(q.chainAt(z, t)).as("链路额度版本 那一秒起 t=%s", t).isEqualTo(c2);
+      }
+    }
+  }
 }

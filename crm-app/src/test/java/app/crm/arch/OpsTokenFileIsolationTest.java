@@ -49,7 +49,8 @@ class OpsTokenFileIsolationTest {
       String name = e.getKey();
       String src = code(e.getValue());
       if (READ_TOKEN_FILE.matcher(src).find()) out.add("读令牌文件路径（${crm.ops.token-file}）：" + name + "，改用 OpsController.tokenForTests()");
-      else if (src.contains("token-file") && FILE_READ.matcher(src).find()) out.add("像是在读令牌文件：" + name + "，改用 OpsController.tokenForTests()");
+      else if (src.contains("token-file") && FILE_READ.matcher(src).find()) out.add("像是在读令牌文件：" + name + "，改用 OpsController.tokenForTests()；若只是读别的文件（登记表、样例 JSON 等），"
+            + "用 Jackson readTree(File) 等不经 Files.read… / readAllBytes 的方式（PR #29、#122 两次误判）");
       if (!NEW_CONTEXT.matcher(src).find()) continue;
       Matcher m = TOKEN_FILE.matcher(src);
       if (!m.find()) {
@@ -88,7 +89,7 @@ class OpsTokenFileIsolationTest {
     bad.put("Dup1.java", "@SpringBootTest(properties = " + q + "crm.ops.token-file=/tmp/x" + q + ") class D {}");
     bad.put("Dup2.java", "@MockitoBean @TestPropertySource(properties = " + q + "crm.ops.token-file=/tmp/x" + q + ") class E {}");
     List<String> p = problems(bad);
-    assertThat(p).anyMatch(s -> s.contains("ReadsValue.java")).anyMatch(s -> s.contains("ReadsFile.java")).anyMatch(s -> s.contains("NoOwnFile.java"))
+    assertThat(p).anyMatch(s -> s.contains("ReadsValue.java")).anyMatch(s -> s.contains("ReadsFile.java") && s.contains("readTree(File)")).anyMatch(s -> s.contains("NoOwnFile.java"))
         .anyMatch(s -> s.contains("Dup1.java") && s.contains("Dup2.java"));
     Map<String, String> ok = new LinkedHashMap<>();
     ok.put("Comment.java", "/** 用 @Import 它的用例 */ class F {}\n// @SpringBootTest 只是注释\nclass G {}");

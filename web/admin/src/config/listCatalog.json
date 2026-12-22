@@ -1,0 +1,214 @@
+{
+  "_说明": [
+    "AC-35-06 的 23 个列表（流程 20 第 3 节 L1～L23；35 LB-2、LB-10）：time 是说明书里的时间字段（null = 没有时间字段，LB-2 说不显示时间筛选）。",
+    "timeDefault：30d = 有时间筛选、默认近 30 天（DataList 的 span 筛选默认值）；none = 没有时间字段；all = 通知中心代码写成默认全部（DataList 注释称 LB-2 例外，说明书 LB-2 原文没写这个例外，记口径差异）；gap = 说明书有时间字段、页面还没有时间筛选（B6-8 发现，进待统一修复清单，修好一个就改成 30d 或 explicit）；explicit = 前端显式发（B6-9 #123：页面有时间筛选、默认近 30 天，用 explicitSpanParams 把 span / from / to 显式带给接口，登记在 adminQueryParams.json 的 explicitSpan）。",
+    "files：实现这个列表的页面源码（相对仓库根目录）；空 = 未查到对应页面。"
+  ],
+  "lists": [
+    {
+      "id": "L1",
+      "name": "客户",
+      "files": [
+        "web/admin/src/pages/CustomerPage.tsx"
+      ],
+      "time": "注册时间",
+      "timeDefault": "explicit"
+    },
+    {
+      "id": "L2",
+      "name": "资金流水",
+      "files": [
+        "web/admin/src/pages/FundsPage.tsx"
+      ],
+      "time": "时间",
+      "timeDefault": "explicit"
+    },
+    {
+      "id": "L3",
+      "name": "对账差异",
+      "files": [
+        "web/admin/src/pages/ReconDiffPage.tsx"
+      ],
+      "time": "发现时间",
+      "timeDefault": "explicit"
+    },
+    {
+      "id": "L4",
+      "name": "审批中心",
+      "files": [
+        "web/admin/src/pages/ApprovalPage.tsx"
+      ],
+      "time": "提交时间",
+      "timeDefault": "explicit"
+    },
+    {
+      "id": "L5",
+      "name": "佣金明细（后台）",
+      "files": [
+        "web/admin/src/pages/CommissionPage.tsx"
+      ],
+      "time": "成交时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L6",
+      "name": "日结单",
+      "files": [
+        "web/admin/src/pages/SettlementsTab.tsx"
+      ],
+      "time": "服务器日",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L7",
+      "name": "提佣单",
+      "files": [
+        "web/admin/src/pages/CommissionWithdrawalsTab.tsx"
+      ],
+      "time": "申请时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L8",
+      "name": "IB 申请",
+      "files": [
+        "web/admin/src/pages/IbApplyPage.tsx"
+      ],
+      "time": "发起时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L9",
+      "name": "MT5 提醒 / 用户组 / 产品组 / 产品",
+      "files": [
+        "web/admin/src/pages/MtPage.tsx"
+      ],
+      "time": "发现时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L10",
+      "name": "MT5 变更记录",
+      "files": [
+        "web/admin/src/pages/MtPage.tsx"
+      ],
+      "time": "发现时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L11",
+      "name": "员工",
+      "files": [
+        "web/admin/src/pages/StaffPage.tsx"
+      ],
+      "time": "创建时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L12",
+      "name": "审计日志",
+      "files": [
+        "web/admin/src/pages/AuditPage.tsx"
+      ],
+      "time": "时间",
+      "timeDefault": "30d"
+    },
+    {
+      "id": "L13",
+      "name": "销售跟进",
+      "files": [
+        "web/admin/src/pages/FollowPage.tsx"
+      ],
+      "time": "下次提醒时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L14",
+      "name": "风控限制",
+      "files": [
+        "web/admin/src/pages/RiskPage.tsx"
+      ],
+      "time": "加的时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L15",
+      "name": "日报",
+      "files": [
+        "web/admin/src/pages/ReportPage.tsx"
+      ],
+      "time": "服务器日",
+      "timeDefault": "30d"
+    },
+    {
+      "id": "L16",
+      "name": "资金记录（门户）",
+      "files": [],
+      "time": "时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L17",
+      "name": "名下客户（IB 门户）",
+      "files": [
+        "web/portal/src/pages/IbClientsPage.tsx"
+      ],
+      "time": "开户时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L18",
+      "name": "佣金明细（IB 门户）",
+      "files": [
+        "web/portal/src/pages/CommissionPage.tsx"
+      ],
+      "time": "成交时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L19",
+      "name": "IB 列表",
+      "files": [
+        "web/admin/src/pages/IbTreePage.tsx"
+      ],
+      "time": "成为 IB 的时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L20",
+      "name": "IB 详情·下级 IB / 直属客户",
+      "files": [
+        "web/admin/src/pages/IbTreePage.tsx"
+      ],
+      "time": null,
+      "timeDefault": "none"
+    },
+    {
+      "id": "L21",
+      "name": "使用这个方案的 IB 链",
+      "files": [
+        "web/admin/src/pages/PlansPage.tsx"
+      ],
+      "time": "额度生效时间",
+      "timeDefault": "gap"
+    },
+    {
+      "id": "L22",
+      "name": "角色",
+      "files": [
+        "web/admin/src/pages/RolePage.tsx"
+      ],
+      "time": null,
+      "timeDefault": "none"
+    },
+    {
+      "id": "L23",
+      "name": "通知中心",
+      "files": [
+        "web/admin/src/pages/NoticePage.tsx"
+      ],
+      "time": "时间",
+      "timeDefault": "all"
+    }
+  ]
+}
