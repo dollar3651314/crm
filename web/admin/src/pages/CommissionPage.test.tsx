@@ -7,6 +7,9 @@ import { apiError, bodyOf, json, loggedIn } from '../testsupport/api';
 import { money } from './CommissionPage';
 import { clearListState } from '../listState';
 
+// 整个文件统一 25 秒超时（#132 审查 🟡1：负载高时 5 秒默认值会误红；原来逐条写的 25_000 收到这里）
+vi.setConfig({ testTimeout: 25_000 });
+
 // B6-9c：时间段记在 sessionStorage（LB-6），每条用例从默认近 30 天开始
 beforeEach(() => clearListState());
 
@@ -59,7 +62,7 @@ describe('B5-2 佣金明细', () => {
     loggedIn({}, { ...ME, perms: ['FY-01'] });
     renderAt('/commission');
     expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
-  }, 25_000);
+  });
 });
 
 describe('B5-3 日结单', () => {
@@ -89,7 +92,7 @@ describe('B5-3 日结单', () => {
     await user.click(await screen.findByTitle('已冻结'));
     await user.click(screen.getByRole('button', { name: '查询' }));
     await waitFor(() => expect(within(screen.getByTestId('settle-stats')).getByText('6.00')).toBeInTheDocument(), LONG);
-  }, 25_000);
+  });
 
   it('从佣金明细切到日结单', async () => {
     const user = setupUser();
@@ -101,7 +104,7 @@ describe('B5-3 日结单', () => {
     expect(await screen.findByText('没有佣金明细', {}, LONG)).toBeInTheDocument();
     await user.click(screen.getByText('日结单'));
     expect(await screen.findByText('没有日结单', {}, LONG)).toBeInTheDocument();
-  }, 25_000);
+  });
 });
 
 describe('B5-5 跳过·数据不完整', () => {
@@ -145,7 +148,7 @@ describe('B5-5 跳过·数据不完整', () => {
     expect(await screen.findByText('成交 7001 已重新计算', {}, LONG)).toBeInTheDocument();
     expect(bodyOf(f, RECALC)).toEqual([{ reason: '补了 IB 关系', confirm: true }]);
     await waitFor(() => expect(screen.queryByTestId('recalc-7001')).not.toBeInTheDocument(), LONG);
-  }, 25_000);
+  });
 
   it('B191：后端说没算成（还不完整 / 已不是跳过）就报错，不报成功', async () => {
     const user = setupUser();
@@ -161,14 +164,14 @@ describe('B5-5 跳过·数据不完整', () => {
     await user.click(within(dialog).getByRole('button', { name: /重新计算/ }));
     expect(await within(dialog).findByText('数据还是不完整，这笔仍标「跳过·数据不完整」；请先补好数据', {}, LONG)).toBeInTheDocument();
     expect(screen.queryByText('成交 7001 已重新计算')).not.toBeInTheDocument();
-  }, 25_000);
+  });
 
   it('只有 FY-05 没有 FY-07：能看，不能重新计算', async () => {
     loggedIn({ [LIST]: () => json({ items: [sk(7001)], total: 1, size: 20, next: null }) }, ME);
     renderAt('/commission?tab=skipped');
     expect(await screen.findByText('没有重新计算权限', {}, LONG)).toBeInTheDocument();
     expect(screen.queryByTestId('recalc-7001')).not.toBeInTheDocument();
-  }, 25_000);
+  });
 
   it('T-12：明细里夏令时结束那一小时的成交带上服务器时间和 GMT', async () => {
     loggedIn({
@@ -177,7 +180,7 @@ describe('B5-5 跳过·数据不完整', () => {
     }, ME);
     renderAt('/commission');
     expect(await screen.findByText('服务器 2027-11-07 08:30:00（GMT+2）', {}, LONG)).toBeInTheDocument();
-  }, 25_000);
+  });
 });
 
 // 第 6 批 B6-9c LB-2（AC-35-06 L5）：按成交时间，默认近 30 天、前端显式发（后端不带时间参数不筛）
@@ -360,4 +363,4 @@ describe.each([
     expect(screen.queryByTestId('range-hint')).toBeNull();
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
-}, 25_000);
+});

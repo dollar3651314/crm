@@ -47,6 +47,14 @@
     "L8": {
       "endpoint": "/api/admin/ib/applications",
       "files": ["pages/IbApplyPage.tsx"]
+    },
+    "L9": {
+      "endpoint": "/api/admin/mt/alerts",
+      "files": ["pages/MtPage.tsx"]
+    },
+    "L10": {
+      "endpoint": "/api/admin/mt/changes",
+      "files": ["pages/MtPage.tsx"]
     }
   },
   "endpoints": {
@@ -80,8 +88,8 @@
     "/api/admin/ib/default-parent": ["after", "size"],
     "/api/admin/mt/account-types": ["after", "size"],
     "/api/admin/mt/accounts": ["after", "group", "keyword", "login", "size"],
-    "/api/admin/mt/alerts": ["after", "level", "q", "size", "status"],
-    "/api/admin/mt/changes": ["after", "login", "severity", "size", "source"],
+    "/api/admin/mt/alerts": ["after", "from", "level", "q", "size", "span", "status", "to"],
+    "/api/admin/mt/changes": ["after", "from", "login", "severity", "size", "source", "span", "to"],
     "/api/admin/customers/{id}/login-logs": ["after", "size"],
     "/api/admin/customers/{id}/activity": ["after", "size"],
     "/api/admin/customers/{id}/transfers": ["after", "from", "size", "span", "to"],
@@ -95,7 +103,7 @@
     "/api/admin/perf/board": ["day"],
     "/api/admin/reports/daily": ["after", "from", "size", "span", "to"],
     "/api/admin/risk/restrictions": ["after", "size", "status"],
-    "/api/admin/staff": ["dataScope"],
+    "/api/admin/staff": ["dataScope", "from", "span", "to"],
     "/api/admin/teams": ["after", "size"]
   }
 }
