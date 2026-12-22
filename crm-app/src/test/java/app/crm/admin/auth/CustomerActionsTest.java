@@ -111,6 +111,11 @@ class CustomerActionsTest extends ApprovalTestSupport {
     return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'STAFF' AND actor_id = ? AND action = '越权访问'", Long.class, w.id());
   }
 
+  /** 这位客户的审计条数（被拒的写不该多出审计） */
+  long audits(long cid) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'customer' AND object_id = ?", Long.class, String.valueOf(cid));
+  }
+
   JsonNode lastAudit(long cid, String action) throws Exception {
     Map<String, Object> m = jdbc.queryForMap("SELECT high_risk, reason, before_json, after_json FROM audit_log WHERE object_type = 'customer' AND object_id = ? AND action = ?"
         + " ORDER BY id DESC LIMIT 1", String.valueOf(cid), action);
@@ -140,12 +145,14 @@ class CustomerActionsTest extends ApprovalTestSupport {
     assertThat(n.get("items").get(1).get("content").asString()).as("去首尾空格").isEqualTo("客户要求周末不打电话");
     assertThat(n.get("items").get(0).get("staffName").asString()).isEqualTo("客服C");
     assertThat(n.get("items").get(0).get("at").asString()).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+    long auditsBefore = audits(c);
     MockHttpServletResponse blank = rawPost("/api/admin/customers/" + c + "/notes", cs, Map.of("content", "   "));
     assertThat(blank.getStatus()).isEqualTo(400);
     assertThat(code(blank)).isEqualTo("NOTE_REQUIRED");
     MockHttpServletResponse longOne = rawPost("/api/admin/customers/" + c + "/notes", cs, Map.of("content", "长".repeat(501)));
     assertThat(code(longOne)).isEqualTo("NOTE_TOO_LONG");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_note WHERE customer_id = ?", Long.class, c)).as("拦下的不写").isEqualTo(2);
+    assertThat(audits(c)).as("拦下的不记审计").isEqualTo(auditsBefore);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'customer' AND object_id = ? AND action = '写备注'", Long.class, String.valueOf(c)))
         .isEqualTo(2);
     // 翻页：再放 9 条更早的，共 11 条；每页 10 条，第二页是最早那条
@@ -180,10 +187,13 @@ class CustomerActionsTest extends ApprovalTestSupport {
     assertThat(l.get("items").get(1).get("address").asString()).as("有 KH-06 看完整地址").isEqualTo(TRON);
     assertThat(l.toString()).doesNotContain(TRON2);
 
+    long addrAudits = audits(c);
     MockHttpServletResponse noReason = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH, "reason", " "));
     assertThat(code(noReason)).isEqualTo("REASON_REQUIRED");
     MockHttpServletResponse notUsed = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "TRC20", "address", TRON2, "reason", "疑似盗号"));
     assertThat(notUsed.getStatus()).as("别人的地址、没用过的地址不能停").isEqualTo(404);
+    assertThat(audits(c)).as("拦下的不记审计").isEqualTo(addrAudits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM withdraw_address_block WHERE customer_id = ?", Long.class, c)).as("拦下的不写").isEqualTo(0);
     okPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH, "reason", "疑似盗号"));
     MockHttpServletResponse again = rawPost("/api/admin/customers/" + c + "/withdraw-addresses/block", fn, Map.of("chain", "ERC20", "address", ETH.toLowerCase(), "reason", "再停"));
     assertThat(code(again)).as("已停用的（换大小写也算同一个）409").isEqualTo("ADDRESS_ALREADY_BLOCKED");
@@ -309,7 +319,9 @@ class CustomerActionsTest extends ApprovalTestSupport {
     // 预置角色有 KH-01 的都有 KH-10，分不出"看备注守的是 KH-10 还是 KH-01"：自建一个只有 KH-01 的角色，三个看的接口都该 403
     Who only01 = inRole("ALL", List.of("KH-01"));
     for (String path : List.of("/notes?size=20", "/withdraw-addresses", "/disable-info")) {
+      long before = denials(only01);
       assertThat(raw("/api/admin/customers/" + c + path, only01).getStatus()).as("只有 KH-01 看 " + path).isEqualTo(403);
+      assertThat(denials(only01)).as("记越权访问").isEqualTo(before + 1);
     }
   }
 
