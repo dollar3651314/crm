@@ -144,8 +144,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     want.put("REBATE_ALERT", "ALERT_LIST"); // B5-5 返佣提醒：提醒邮箱"未配返佣的成交"那一类
     want.put("RECON_DIFF", "ALERT_LIST"); // B6-2 对账差异：提醒邮箱"对账差异"那一类
     want.put("CUST_TRANSFER_RETURNED", "CUSTOMER_NOTICE"); // B6-6 E-44：只发客户站内信、不发邮件
-    want.put("NIGHTLY_ALERT", "ALERT_LIST");
-    want.put("FUND_ALERT", "ALERT_LIST"); // B6-10 E-43 划转金额不一致：提醒邮箱"资金单状态不明"那一类 // B6-1 夜间任务链失败 / 01:00 没做完：提醒邮箱"MT5 异常"那一类（另加安全类收件人，页面文案见 PR 待统一修复）
+    want.put("NIGHTLY_ALERT", "ALERT_LIST"); // B6-1 夜间任务链失败 / 01:00 没做完：提醒邮箱"MT5 异常"那一类（另加安全类收件人，页面文案见 PR 待统一修复）
+    want.put("FUND_ALERT", "ALERT_LIST"); // B6-10 E-43 划转金额不一致：提醒邮箱"资金单状态不明"那一类
     Map<String, String> got = new java.util.LinkedHashMap<>();
     for (JsonNode r : list) got.put(r.get("key").asString(), r.get("recipients").asString());
     assertThat(got).containsExactlyEntriesOf(want);

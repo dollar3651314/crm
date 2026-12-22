@@ -405,7 +405,7 @@ public class TransferService {
 
   /**
    * E-43（说明书 32、06 的 R-06-06 / AC-06-60"财务待办 + 高级提醒『金额不一致 100.00 / 90.00』"）：和转待人工同一事务，只在 UNKNOWN → MANUAL 这一次发
-   * （条件转换只成功一次，下一轮查到同一笔不再发）。财务待办由 FundManualTodoSource 按 MANUAL 单子出。收件人是提醒邮箱"资金单状态不明"那一类（推断：
+   * （条件转换只成功一次，下一轮查到同一笔不再发）。财务待办由 FundManualTodoSource 按 MANUAL 单子出。收件人是提醒邮箱"资金单状态不明"那一类（Amos 12-22 确认按默认：
    * 说明书只写"提醒邮箱：高级"，6 类里这一类最贴近，原型写的是"资金单状态不明（转人工）"）。互转的子单也走这里（{@link AccountTransferService}）。
    */
   void alertAmountMismatch(FundTx f, Object mt5Amount) {

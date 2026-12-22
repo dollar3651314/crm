@@ -200,8 +200,10 @@ public class RiskRestrictionService implements Restrictions {
    */
   private void securityAlert(AdminContext ctx, Row peek, String why, String whatZh, String whatEn, java.math.BigDecimal credited) {
     String no = app.crm.customer.api.CustomerNo.display(peek.customerNo());
-    String moneyZh = credited != null && credited.signum() > 0 ? "，冻结期间的佣金 " + credited.toPlainString() + " USD 已入账" : "";
-    String moneyEn = credited != null && credited.signum() > 0 ? "; " + credited.toPlainString() + " USD from the frozen period credited" : "";
+    // 金额固定两位小数（说明书 32 的 TZ-4）
+    String money = credited == null ? null : credited.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+    String moneyZh = credited != null && credited.signum() > 0 ? "，冻结期间的佣金 " + money + " USD 已入账" : "";
+    String moneyEn = credited != null && credited.signum() > 0 ? "; " + money + " USD from the frozen period credited" : "";
     mailer.alert(app.crm.notify.api.TemplateKey.N13_ALERT, app.crm.notify.api.MailVars.of()
         .put("what", "风控" + whatZh + "：客户 " + no, whatEn + ": customer " + no)
         .put("detail", "客户 " + no + " 的" + whatZh + "已由 " + ctx.name() + "（员工号 " + ctx.staffId() + "）解除" + moneyZh + "。原因：" + why,

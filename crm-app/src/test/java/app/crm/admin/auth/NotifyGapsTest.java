@@ -340,6 +340,69 @@ class NotifyGapsTest extends ApprovalTestSupport {
     String who = "员工号 " + f2.id() + "）";
     assertThat(n13(who)).as("13,999.99：还没到").isEmpty();
     approveAdjustment(adjustment(f1, c, "6000.01"), f2);
-    assertThat(n13("跨过 20000 USD：财务 E46 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
+    assertThat(n13("跨过 20,000 USD：财务 E46 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
+  }
+
+  @Test
+  @DisplayName("E-47『当天』按服务器日（可设定时钟）：服务器日 23:59:59 通过 15,000.00、次日 00:00:00 再通过 15,000.00 → 分两天各 15,000.00、都不发；次日再通过 6,000.00 → 次日累计 21,000.00 跨过 20,000 发一封")
+  void e47按服务器日换日() throws Exception {
+    java.time.LocalDate d = java.time.LocalDate.of(2026, 12, 9);
+    Who f1 = who("fn", "财务 E47 发起");
+    Who f2 = who("fn", "财务 E47 审批");
+    long c = customer("换日客户", null, null);
+    String who = "员工号 " + f2.id() + "）";
+    // 12 月服务器时区 GMT+2：23:59:59 = 21:59:59Z（UTC 还是 12-09），00:00:00 = 22:00:00Z（UTC 也还是 12-09）
+    clock.set(app.crm.common.time.ServerTime.toUtc(d.atTime(23, 59, 59), null));
+    f1 = relogin(f1);
+    f2 = relogin(f2);
+    approveAdjustment(adjustment(f1, c, "15000.00"), f2);
+    clock.set(app.crm.common.time.ServerTime.toUtc(d.plusDays(1).atStartOfDay(), null));
+    approveAdjustment(adjustment(f1, c, "15000.00"), f2);
+    assertThat(jdbc.queryForList("SELECT CONCAT(server_day, '=', total) FROM approval_day_total WHERE reviewer_id = ? ORDER BY server_day", String.class, f2.id()))
+        .as("分两天累计").containsExactly("2026-12-09=15000.00", "2026-12-10=15000.00");
+    assertThat(n13(who)).as("两天各 15,000.00，都没到 20,000").isEmpty();
+    clock.advance(java.time.Duration.ofMinutes(1));
+    approveAdjustment(adjustment(f1, c, "6000.00"), f2);
+    assertThat(n13("跨过 20,000 USD：财务 E47 审批（" + who)).containsExactly("alert1@example.test", "alert2@example.test");
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + who + "%"))
+        .contains("服务器日 2026-12-10").contains("合计 21,000.00 USD");
+  }
+
+  // ------------------------------------------------------------------ 首页待办 SALES_POOL 和分配页列表同口径（TZ-9）
+
+  /** 只带给定权限点、给定数据范围的角色，返回角色代码 */
+  String role(String prefix, String scope, String... perms) {
+    String code = prefix + "_" + SEQ.incrementAndGet();
+    jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?,?, 0, 'ACTIVE', UTC_TIMESTAMP(3))", code, code, scope);
+    long id = roleId(code);
+    for (String p : perms) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?,?)", id, p);
+    return code;
+  }
+
+  long poolListTotal(Who w) throws Exception {
+    return getOk("/api/admin/customers?unassigned=true&size=10", w).get("total").asLong();
+  }
+
+  @Test
+  @DisplayName("SALES_POOL 待办和分配页列表『未分配』同一口径（TZ-9）：两边数字相等，禁用的客户两边都不算；只看名下的人（XS-04 + KH-01、范围 OWN）列表 0、没有待办；有 XS-04 没有 KH-01 没有待办")
+  void 待分配池待办和列表同口径() throws Exception {
+    Who op = who("op", "运营 池口径");
+    String tag = "池口径" + SEQ.incrementAndGet();
+    long pooled = customer(tag + "甲", null, null);
+    long gone = customer(tag + "乙", null, null);
+    jdbc.update("UPDATE customer SET status = 'DISABLED' WHERE id = ?", gone);
+    long listed = poolListTotal(op);
+    assertThat(listed).as("列表口径 = 没有销售、没被禁用").isEqualTo(pool());
+    List<JsonNode> todo = todosOf(todos(op), "SALES_POOL");
+    assertThat(todo).hasSize(1);
+    assertThat(todo.get(0).get("titleZh").asString()).isEqualTo("待分配池有 " + listed + " 个客户还没分销售");
+    JsonNode found = getOk("/api/admin/customers?unassigned=true&size=50&q=" + tag, op);
+    assertThat(found.get("items").valueStream().map(n -> n.get("id").asLong()).toList()).as("禁用的不在列表里").containsExactly(pooled);
+
+    Who mine = who(role("pool_own", "OWN", "XS-04", "KH-01"), "只看名下 池口径");
+    assertThat(poolListTotal(mine)).as("只看名下：池里的客户不在范围内").isZero();
+    assertThat(todosOf(todos(mine), "SALES_POOL")).as("只看名下：没有全库的待分配数").isEmpty();
+    Who noList = who(role("pool_nolist", "ALL", "XS-04"), "没有列表权限 池口径");
+    assertThat(todosOf(todos(noList), "SALES_POOL")).as("没有 KH-01 进不了分配页的列表").isEmpty();
   }
 }

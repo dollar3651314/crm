@@ -79,7 +79,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("E-47 同一审批人当天累计：4,999.99 + 5,000.00 + 9,000.00 = 18,999.99 不发；再通过 1,000.01 到 20,000.00 发一封『跨过 20000』；再 100.00 不再发；另一位审批人各算各的")
+  @DisplayName("E-47 同一审批人当天累计：4,999.99 + 5,000.00 + 9,000.00 = 18,999.99 不发；再通过 1,000.01 到 20,000.00 发一封『跨过 20,000』；再 100.00 不再发；另一位审批人各算各的")
   void 当天累计跨档() {
     Reviewer r = reviewer();
     Reviewer other = reviewer();
@@ -93,7 +93,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     approveBy(r, "1000.01");
     assertThat(n13To(who)).containsExactlyElementsOf(SECURITY);
     String subject = jdbc.queryForObject("SELECT subject FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + who + "%");
-    assertThat(subject).contains("跨过 20000 USD").contains("passed 20000 USD");
+    assertThat(subject).contains("跨过 20,000 USD").contains("passed 20,000 USD");
     approveBy(r, "100.00");
     assertThat(n13To(who)).as("同一档只发一次").hasSize(2);
     assertThat(jdbc.queryForMap("SELECT total, alerted_tier FROM approval_day_total WHERE reviewer_id = ?", r.staffId()))
@@ -102,7 +102,7 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
           assertThat(((Number) m.get("alerted_tier")).intValue()).isEqualTo(1);
         });
     approveBy(r, "19900.00"); // 20,100.00 + 19,900.00 = 40,000.00：正好到第 2 档
-    assertThat(n13To("跨过 40000 USD：出金契约审批人（" + who)).as("跨过 40,000 再发一封").containsExactlyElementsOf(SECURITY);
+    assertThat(n13To("跨过 40,000 USD：出金契约审批人（" + who)).as("跨过 40,000 再发一封").containsExactlyElementsOf(SECURITY);
   }
 
   @Test
@@ -136,6 +136,57 @@ class WithdrawalN13DbTest extends WithdrawalPayoutContractSupport {
     assertThat(jdbc.queryForObject("SELECT total FROM approval_day_total WHERE reviewer_id = ?", java.math.BigDecimal.class, r.staffId()))
         .isEqualByComparingTo("20010.00");
     assertThat(n13To(who)).as("跨过 20,000 只发一封").containsExactlyElementsOf(SECURITY);
+  }
+
+  @Test
+  @DisplayName("E-47 一张单一次跨过两档（当天 0 → 45,000.00）：只发最高一档『跨过 40,000』一封（每个收件人一封），不补发 20,000 那档；累计行记到第 2 档；再通过 100.00 不再发")
+  void 一次跨多档只发最高一档() {
+    Reviewer r = reviewer();
+    String who = "员工号 " + r.staffId() + "）";
+    approveBy(r, "45000.00");
+    assertThat(n13To(who)).as("只发一封（每个收件人一封）").containsExactlyElementsOf(SECURITY);
+    assertThat(n13To("跨过 40,000 USD：出金契约审批人（" + who)).containsExactlyElementsOf(SECURITY);
+    assertThat(n13To("跨过 20,000 USD：出金契约审批人（" + who)).as("不补发低的那档").isEmpty();
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, "%" + who + "%"))
+        .as("合计带千分位、两位小数（TZ-4）").contains("合计 45,000.00 USD");
+    assertThat(jdbc.queryForObject("SELECT alerted_tier FROM approval_day_total WHERE reviewer_id = ?", Integer.class, r.staffId())).isEqualTo(2);
+    approveBy(r, "100.00");
+    assertThat(n13To(who)).as("45,100.00 还在第 2 档").hasSize(SECURITY.size());
+  }
+
+  @Test
+  @DisplayName("E-47 并发（当天第一笔，累计行还不存在）：同一审批人同时通过两张 15,000.00（闸门同时放、5 轮）→ 两张都算进去 30,000.00、跨过 20,000 只发一封，不漏加、不重发")
+  void 累计行还不存在时两张同时通过() throws Exception {
+    for (int round = 0; round < 5; round++) {
+      Reviewer r = reviewer();
+      String who = "员工号 " + r.staffId() + "）";
+      long[] aids = new long[2];
+      for (int i = 0; i < 2; i++) {
+        WithdrawalPayoutOps.View v = ops.submit(customer("15010.00"), "TRC20", TRON_ADDRESS, m("15000.00"), rid());
+        aids[i] = ops.approvalId(v.id());
+        long aid = aids[i];
+        tx(() -> center.claim(r, aid));
+      }
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval_day_total WHERE reviewer_id = ?", Integer.class, r.staffId())).as("开始时还没有累计行").isZero();
+      java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
+      java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try {
+        List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
+        for (long aid : aids) fs.add(pool.submit(() -> {
+          start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          return tx(() -> {
+            center.approve(r, aid);
+            return null;
+          });
+        }));
+        for (java.util.concurrent.Future<?> f : fs) f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      } finally {
+        pool.shutdownNow();
+      }
+      assertThat(jdbc.queryForObject("SELECT total FROM approval_day_total WHERE reviewer_id = ?", java.math.BigDecimal.class, r.staffId()))
+          .as("第 " + round + " 轮：两张都算进去").isEqualByComparingTo("30000.00");
+      assertThat(n13To(who)).as("第 " + round + " 轮：跨过 20,000 只发一封").containsExactlyElementsOf(SECURITY);
+    }
   }
 
   @Test

@@ -24,6 +24,12 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class CustomerProfileService {
+  /**
+   * 待分配池的口径（B6-10 审查 🟡2，说明书 32 的 TZ-9）：没有销售、没被禁用。分配页列表（{@code unassigned=true}）和首页待办 {@code SALES_POOL}
+   * 都走 {@link #poolCount} / 本条件，两边数字一样；数据范围照常叠加（只看名下 / 团队的人数不到池里的客户）。
+   */
+  static final String POOL = "c.sales_id IS NULL AND c.status <> 'DISABLED'";
+
   private final JdbcTemplate jdbc;
   private final Audit audit;
   private final SalesRules sales;
@@ -166,7 +172,7 @@ public class CustomerProfileService {
       where.append(" AND c.sales_id = ?");
       args.add(salesId);
     }
-    if (Boolean.TRUE.equals(unassigned)) where.append(" AND c.sales_id IS NULL");
+    if (Boolean.TRUE.equals(unassigned)) where.append(" AND ").append(POOL);
     if (range != null) {
       where.append(" AND c.created_at >= ? AND c.created_at < ?");
       args.add(range.startUtc());
@@ -230,6 +236,13 @@ public class CustomerProfileService {
       stats.put("to", range.to().toString());
     }
     return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, stats);
+  }
+
+  /** 待分配池人数（首页待办 SALES_POOL 用）：和列表 unassigned=true 同一个条件、同一个数据范围 */
+  public long poolCount(AdminContext ctx) {
+    DataScope.Clause scope = ctx.scope("c.sales_id");
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND " + POOL, Long.class, scope.args().toArray());
+    return n == null ? 0 : n;
   }
 
   private static String time(java.sql.Timestamp ts) {

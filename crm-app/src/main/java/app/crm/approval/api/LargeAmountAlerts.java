@@ -87,8 +87,9 @@ public class LargeAmountAlerts {
     if (jdbc.update("UPDATE approval_day_total SET alerted_tier = ? WHERE reviewer_id = ? AND server_day = ? AND alerted_tier < ?", tier, reviewerId, day, tier) != 1) {
       return;
     }
-    String line = TIER.multiply(BigDecimal.valueOf(tier)).setScale(0, RoundingMode.UNNECESSARY).toPlainString();
-    String sum = total.setScale(2, RoundingMode.HALF_UP).toPlainString();
+    // 金额带千分位（20,000、20,100.00），合计固定两位小数（说明书 32 的 TZ-4）
+    String line = String.format(java.util.Locale.ROOT, "%,d", TIER.multiply(BigDecimal.valueOf(tier)).setScale(0, RoundingMode.UNNECESSARY).longValueExact());
+    String sum = String.format(java.util.Locale.ROOT, "%,.2f", total.setScale(2, RoundingMode.HALF_UP));
     mailer.alert(TemplateKey.N13_ALERT, MailVars.of()
         .put("what", "审批人当天累计通过金额跨过 " + line + " USD：" + who + "（员工号 " + reviewerId + "）", "Approver's total for the day passed " + line + " USD: " + who + " (staff ID " + reviewerId + ")")
         .put("detail", "审批人 " + who + "（员工号 " + reviewerId + "）服务器日 " + day + " 通过的出金、调账、提佣合计 " + sum + " USD（最近一张 " + no + "）。",
