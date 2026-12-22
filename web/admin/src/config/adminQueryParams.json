@@ -29,6 +29,10 @@
     "L4": {
       "endpoint": "/api/admin/approvals",
       "files": ["pages/ApprovalPage.tsx"]
+    },
+    "L5": {
+      "endpoint": "/api/admin/commission/items",
+      "files": ["pages/CommissionPage.tsx"]
     }
   },
   "endpoints": {
@@ -44,7 +48,7 @@
     "/api/admin/ib/move/preview": ["ib", "parent", "withSubtree"],
     "/api/admin/ib/{customerNo}/sub-ibs": ["after", "size"],
     "/api/admin/ib/{customerNo}/customers": ["after", "size"],
-    "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "to"],
+    "/api/admin/commission/items": ["after", "deal", "from", "ibNo", "login", "size", "span", "to"],
     "/api/admin/commission/settlements": ["after", "from", "ibNo", "size", "status", "to"],
     "/api/admin/commission/skipped-deals": ["after", "login", "size"],
     "/api/admin/commission/withdrawals": ["after", "ibNo", "size", "status"],
