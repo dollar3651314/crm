@@ -53,8 +53,13 @@ public class RiskRestrictionService implements Restrictions {
   private final TransactionTemplate tx;
   private final CommissionFreezeOps freeze;
 
+  /** B6-10（N13、说明书 32 的 E-48：风控解除限制、解冻佣金 → 安全提醒邮箱） */
+  private final app.crm.notify.api.TemplateMailer mailer;
+
   public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
-      @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze) {
+      @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze,
+      app.crm.notify.api.TemplateMailer mailer) {
+    this.mailer = mailer;
     this.freeze = freeze;
     this.jdbc = jdbc;
     this.customers = customers;
@@ -200,6 +205,7 @@ public class RiskRestrictionService implements Restrictions {
           "你的佣金已解冻" + (r.amount().signum() > 0 ? "，冻结期间的佣金 " + r.amount().toPlainString() + " USD 已入佣金钱包" : "") + "，可以继续申请提佣。",
           "Your commission has been unfrozen" + (r.amount().signum() > 0 ? "; " + r.amount().toPlainString() + " USD from the frozen period has been credited to your"
               + " commission wallet" : "") + ". You can request commission withdrawals again.");
+      securityAlert(ctx, peek, why, "解冻佣金", "Commission unfrozen", r.amount());
     });
   }
 
@@ -211,7 +217,24 @@ public class RiskRestrictionService implements Restrictions {
       suspends.removeForCustomer(peek.customerId(), WithdrawalSuspendOps.RISK, actor);
       customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
           "你的出金限制已解除，可以继续提交出金申请。", "Your withdrawal restriction has been lifted. You can submit withdrawal requests again.");
+      securityAlert(ctx, peek, why, "解除限制出金", "Withdrawal restriction lifted", null);
     });
+  }
+
+  /**
+   * E-48（技术方案 98 的 N13"风控解除立即提醒"）：和解除同一事务，只发 SECURITY_ALERT_EMAILS；只提醒、不拦。解冻佣金时写入账了多少。
+   * 解除原因是员工写的，经模板转义、按 VAR_MAX 截断（detail 500）。
+   */
+  private void securityAlert(AdminContext ctx, Row peek, String why, String whatZh, String whatEn, java.math.BigDecimal credited) {
+    String no = app.crm.customer.api.CustomerNo.display(peek.customerNo());
+    // 金额固定两位小数（说明书 32 的 TZ-4）
+    String money = credited == null ? null : credited.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+    String moneyZh = credited != null && credited.signum() > 0 ? "，冻结期间的佣金 " + money + " USD 已入账" : "";
+    String moneyEn = credited != null && credited.signum() > 0 ? "; " + money + " USD from the frozen period credited" : "";
+    mailer.alert(app.crm.notify.api.TemplateKey.N13_ALERT, app.crm.notify.api.MailVars.of()
+        .put("what", "风控" + whatZh + "：客户 " + no, whatEn + ": customer " + no)
+        .put("detail", "客户 " + no + " 的" + whatZh + "已由 " + ctx.name() + "（员工号 " + ctx.staffId() + "）解除" + moneyZh + "。原因：" + why,
+            whatEn + " for customer " + no + " by " + ctx.name() + " (staff ID " + ctx.staffId() + ")" + moneyEn + ". Reason: " + why));
   }
 
   /** 解除的共同部分（在调用方事务里）：先锁客户行，再改 restriction（"客户限制"层，排在客户行之后；只写不加锁读），记审计；返回操作人 */

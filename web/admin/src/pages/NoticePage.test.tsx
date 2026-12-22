@@ -423,3 +423,58 @@ test('B5-3 漏入账高级提醒 RB-STUCK：通知中心显示"【高级】… �
     await i18n.changeLanguage('zh-CN');
   });
 });
+
+const crmNote = (id: number, event: string, params: object, objectType: string | null = 'customer', objectId: string | null = '501') => ({
+  id,
+  type: 'CUSTOMER',
+  event,
+  params: JSON.stringify(params),
+  objectType,
+  objectId,
+  at: '2026-12-10 09:00:00',
+  read: false,
+});
+
+test('B6-10 给销售的客户类站内信 E-03 / E-05 / E-06 / E-11 / E-33 / E-34：中英文都有文案、不显示"通知 E-xx"；E-06 原因随语言；点客户类的打开客户详情', async () => {
+  const f = loggedIn({
+    [LIST]: () =>
+      json(
+        page([
+          crmNote(31, 'E-03', { customerNo: 'C-00000501', source: 'PROMO' }),
+          crmNote(32, 'E-05', { customerNo: 'C-00000502', result: 'APPROVED' }),
+          crmNote(33, 'E-06', { customerNo: 'C-00000503', result: 'REJECTED', reason: '照片看不清', reasonEn: 'Unreadable' }),
+          crmNote(34, 'E-11', { customerNo: 'C-00000504', amount: '100.00', fundTxNo: 'DEP-1' }),
+          crmNote(35, 'E-33', { customerNo: 'C-00000505' }),
+          crmNote(36, 'E-34', { from: '张三', customers: '2', ibs: '1' }, null, null),
+        ]),
+      ),
+    '/api/admin/notices/31/read': () => json({ ok: true }),
+    '/api/admin/notices/badge': () => json({ unread: 6 }),
+    '/api/admin/customers/501': () => apiError(404, 'NOT_FOUND'),
+  });
+  renderAt('/notices');
+  const table = await screen.findByRole('table', {}, LONG);
+  for (const text of [
+    '客户 C-00000501 分给了你（推广码所属销售）',
+    '你名下的客户 C-00000502 认证已通过',
+    '你名下的客户 C-00000503 认证未通过：照片看不清',
+    '你名下的客户 C-00000504 首次入金 100.00 USDT（DEP-1）',
+    '客户 C-00000505 改到了你名下',
+    '张三 的 2 个客户、1 个 IB 交接给了你',
+  ])
+    expect(within(table).getByText(text)).toBeInTheDocument();
+  expect(within(table).queryByText(/通知 E-/)).toBeNull();
+  await act(async () => {
+    await i18n.changeLanguage('en');
+  });
+  expect(await within(table).findByText('Customer C-00000501 was assigned to you (promo code owner)', {}, LONG)).toBeInTheDocument();
+  expect(within(table).getByText('Your customer C-00000503 was not verified: Unreadable')).toBeInTheDocument();
+  expect(within(table).getByText('Customer C-00000505 has been moved to you')).toBeInTheDocument();
+  expect(within(table).getByText('2 customers and 1 IBs of 张三 have been handed over to you')).toBeInTheDocument();
+  await act(async () => {
+    await i18n.changeLanguage('zh-CN');
+  });
+  await setupUser().click(within(table).getByText('客户 C-00000501 分给了你（推广码所属销售）'));
+  await vi.waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/customers/501'), LONG);
+  expect(bodyOf(f, '/api/admin/notices/31/read')).toHaveLength(1);
+});

@@ -133,11 +133,11 @@ class PortalReworkTest extends PortalTestSupport {
     // 只数这条用例自己的收件人：测试库在本机会复用，全库计数会被别的运行（例如变异）留下的行带红
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'CUST_IB_NEW_CUSTOMER' AND to_addr IN (?, ?)", Integer.class, ibEmail,
         email)).as("旧键不再发送").isZero();
-    var notice = jdbc.queryForMap("SELECT body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", ibCustomer);
+    var notice = jdbc.queryForMap("SELECT body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-02'", ibCustomer);
     assertThat(notice.values()).allSatisfy(v -> assertThat((String) v).contains("李**").doesNotContain(no).doesNotContain("李四"));
     assertThat(mailsTo(email)).as("客户本人的欢迎信里是分段显示的客户号（B0）").anySatisfy(m -> assertThat(decoded(m)).contains(app.crm.customer.api.CustomerNo.display(no)));
     assertThat(mailsTo(ibEmail)).as("IB 的信是「有新客户」，不是验证码").allSatisfy(m -> assertThat(decoded(m)).doesNotContain("验证码"));
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-01'", Integer.class, ibCustomer))
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-02'", Integer.class, ibCustomer))
         .isEqualTo(1);
   }
 

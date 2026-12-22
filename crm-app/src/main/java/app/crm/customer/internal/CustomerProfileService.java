@@ -24,6 +24,12 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class CustomerProfileService {
+  /**
+   * 待分配池的口径（B6-10 审查 🟡2，说明书 32 的 TZ-9）：没有销售、没被禁用。分配页列表（{@code unassigned=true}）和首页待办 {@code SALES_POOL}
+   * 都走 {@link #poolCount} / 本条件，两边数字一样；数据范围照常叠加（只看名下 / 团队的人数不到池里的客户）。
+   */
+  static final String POOL = "c.sales_id IS NULL AND c.status <> 'DISABLED'";
+
   private final JdbcTemplate jdbc;
   private final Audit audit;
   private final SalesRules sales;
@@ -31,7 +37,12 @@ public class CustomerProfileService {
 
   private final app.crm.ib.api.IbLiaisons liaisons;
 
-  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons) {
+  /** 员工站内信（B6-10：E-33 转入销售、E-34 离职交接接手人） */
+  private final app.crm.notify.api.Notices notices;
+
+  public CustomerProfileService(JdbcTemplate jdbc, Audit audit, SalesRules sales, Clock clock, app.crm.ib.api.IbLiaisons liaisons,
+      app.crm.notify.api.Notices notices) {
+    this.notices = notices;
     this.liaisons = liaisons;
     this.jdbc = jdbc;
     this.audit = audit;
@@ -161,7 +172,7 @@ public class CustomerProfileService {
       where.append(" AND c.sales_id = ?");
       args.add(salesId);
     }
-    if (Boolean.TRUE.equals(unassigned)) where.append(" AND c.sales_id IS NULL");
+    if (Boolean.TRUE.equals(unassigned)) where.append(" AND ").append(POOL);
     if (range != null) {
       where.append(" AND c.created_at >= ? AND c.created_at < ?");
       args.add(range.startUtc());
@@ -225,6 +236,13 @@ public class CustomerProfileService {
       stats.put("to", range.to().toString());
     }
     return new Paging.Page<>(pageItems, total == null ? 0 : total, p.size(), next, stats);
+  }
+
+  /** 待分配池人数（首页待办 SALES_POOL 用）：和列表 unassigned=true 同一个条件、同一个数据范围 */
+  public long poolCount(AdminContext ctx) {
+    DataScope.Clause scope = ctx.scope("c.sales_id");
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM customer c WHERE " + scope.sql() + " AND " + POOL, Long.class, scope.args().toArray());
+    return n == null ? 0 : n;
   }
 
   private static String time(java.sql.Timestamp ts) {
@@ -434,6 +452,13 @@ public class CustomerProfileService {
       }
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer", String.valueOf(cid), "改销售",
           Map.of("salesId", before == null ? "" : before), Map.of("salesId", salesId == null ? "" : salesId), Map.of(), ctx.ip(), reason, true));
+      // B6-10（说明书 32 的 E-33、流程 ⑫-2：运营分配 / 批量改销售 → 新销售站内信）。同一事务；改回原销售、放回待分配池不发；
+      // 新销售已禁用不写（TZ-7）。团队内转移"两位销售都收到"（⑫-4）随团队功能做（团队未上线，TEAM 按 OWN）
+      if (salesId != null && !salesId.equals(before)) {
+        String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, cid);
+        notices.add(salesId, "CUSTOMER", "E-33", Map.of("customerNo", app.crm.customer.api.CustomerNo.display(no)), "customer", String.valueOf(cid),
+            "E-33:customer:" + cid + ":at:" + at.toInstant(java.time.ZoneOffset.UTC).toEpochMilli() + ":sales:" + salesId);
+      }
       changed++;
     }
     return Map.of("changed", changed);
@@ -459,6 +484,12 @@ public class CustomerProfileService {
     int ibs = liaisons.handover(fromStaff, toStaff);
     jdbc.update("INSERT INTO customer_handover (from_staff, to_staff, customer_cnt, reason, created_by, created_at) VALUES (?,?,?,?,?,?)",
         fromStaff, toStaff, moved, reason.strip(), ctx.staffId(), now);
+    // B6-10（说明书 32 的 E-34、流程 ⑫-7：离职交接 → 接手人站内信，一次交接一条，写交过来几个客户、几个 IB）。什么都没交过来不发
+    if (moved > 0 || ibs > 0) {
+      String fromName = jdbc.queryForObject("SELECT name FROM staff WHERE id = ?", String.class, fromStaff);
+      notices.add(toStaff, "CUSTOMER", "E-34", Map.of("from", fromName == null ? "" : fromName, "customers", String.valueOf(moved), "ibs", String.valueOf(ibs)),
+          null, null, "E-34:handover:" + fromStaff + ":to:" + toStaff + ":at:" + now.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
+    }
     audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), "销售", "customer_handover", String.valueOf(toStaff), "离职交接",
         Map.of("fromStaff", fromStaff), Map.of("toStaff", toStaff, "customers", moved, "ibs", ibs), Map.of(), ctx.ip(), reason.strip(), true));
     return Map.of("customers", moved, "ibs", ibs, "fromStaff", fromStaff, "toStaff", toStaff);

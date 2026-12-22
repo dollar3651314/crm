@@ -320,7 +320,10 @@ final class LockOrder {
       "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#lockSubject → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
       "提佣处理器锁之前只拿客户号去锁两只钱包（技术方案 6.11：按钱包 id 从小到大锁佣金钱包和主钱包，再锁提佣单），提佣单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
       "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#involvedCustomers → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
-      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿");
+      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿",
+      // 第 6 批 B6-10 登记（我方）：注册时分到销售发 E-03 站内信，写客户号
+      "app.crm.sales.internal.SalesRepo#firstSegment → app.crm.sales.internal.SalesRepo#customerNo",
+      "只读 customer.customer_no 写进给销售的站内信（说明书 32 的 E-03）：客户号建了不改；分配用的销售、来源都是本方法自己算的，不从这次读拿");
 
   record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
       Set<String> subjectLockers, Map<String, String> plainReadOk, Map<String, String> plainReadBaseline) {
