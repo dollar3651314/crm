@@ -385,7 +385,7 @@ check_cert() {
 # 让 crm-app 给 SECURITY_ALERT_EMAILS 发证书到期提醒（crm-app 自己按 24 小时限一封）；发不出去只记日志
 cert_mail() {
   local domain=$1 out
-  out="$(ops_call /internal/ops/cert-expiry "$(json_obj domain "$domain" notAfter "$cert_expiring")" | ops_result | head -n 1)" || out=""
+  out="$(ops_call /internal/ops/cert-expiry "$(json_obj domain "$domain" notAfter "$cert_expiring")" | ops_result | sed -n 1p)" || out=""
   [ "$out" = 200 ] || alert "证书到期提醒邮件没发出去（crm-app 回 ${out:-无响应}）"
 }
 
@@ -405,7 +405,7 @@ cmd_reload_web() {
   mv -f "$CRM_HOME/tls/privkey.pem.new" "$CRM_HOME/tls/privkey.pem"
   say "✓ 证书已拷到 $CRM_HOME/tls"
   local web
-  web="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=web | head -n 1)"
+  web="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=web | sed -n 1p)"
   if [ -z "$web" ]; then say "web 容器没在跑：下次 crm update 起来时就会用上新证书"; return 0; fi
   if docker exec "$web" sh -c '/docker-entrypoint.d/50-crm-tls.sh && nginx -t -q && nginx -s reload'; then
     say "✓ web 已重读证书"
@@ -553,7 +553,7 @@ disk_check() {
   elif [ ! -e "$marker" ]; then
     return 0
   fi
-  out="$(ops_call /internal/ops/disk "$(disk_json "$CRM_HOME" "$pct")" | ops_result | head -n 1)" || out=""
+  out="$(ops_call /internal/ops/disk "$(disk_json "$CRM_HOME" "$pct")" | ops_result | sed -n 1p)" || out=""
   if [ "$out" != 200 ]; then alert "磁盘用量没报给 crm-app（回 ${out:-无响应}），提醒邮件可能没发"; return 0; fi
   if [ "$pct" -ge "$DISK_PERCENT" ]; then : >"$marker"; else rm -f "$marker"; fi
 }
@@ -566,7 +566,7 @@ disk_check() {
 # 读不到（还没装、docker inspect 失败）什么都不做；只读，不碰容器。
 web_watch() {
   local id state prev cid restarts oom pcid prestarts poom
-  id="$(docker ps -a -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=web 2>/dev/null | head -n 1)"
+  id="$(docker ps -a -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=web 2>/dev/null | sed -n 1p)"
   [ -n "$id" ] || return 0
   state="$(docker inspect -f '{{.Id}} {{.RestartCount}} {{.State.OOMKilled}}' "$id" 2>/dev/null)" || return 0
   read -r cid restarts oom <<<"$state"
@@ -612,7 +612,7 @@ ssh_auth_log() {
 }
 nightly_invocation() { systemctl show crm-nightly.service -p InvocationID --value 2>/dev/null || true; }
 # 内核审计的 loginuid 是否已锁定（auditctl -s 里 loginuid_immutable 1）
-loginuid_locked() { auditctl -s 2>/dev/null | grep -qE '^loginuid_immutable 1'; }
+loginuid_locked() { auditctl -s 2>/dev/null | grep -E '^loginuid_immutable 1' >/dev/null; }
 sshd_permit_root_login() { { sshd -T 2>/dev/null || true; } | awk '$1 == "permitrootlogin" { print $2; exit }'; }
 # 文件属于 root、组和别人都不能写
 file_owner_ok() { [ "$(stat -c '%u' "$1")" = 0 ] && [ $((8#$(stat -c '%a' "$1") & 8#022)) = 0 ]; }
@@ -722,7 +722,7 @@ identity_json() { json_obj path "$id_path" loginUser "${id_login:-无}" loginUid
 # 进 crm-app 容器调内部接口（容器里用 bash 的 /dev/tcp 发请求；令牌在容器里 /tmp/crm-ops-token，只有能 docker exec 的人读得到）
 ops_call() {
   local path=$1 body=$2 cid
-  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | head -n 1)"
+  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | sed -n 1p)"
   [ -n "$cid" ] || { say "crm-app 没在跑"; return 4; }
   # shellcheck disable=SC2016 # 这段在容器里展开
   printf '%s' "$body" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat); t=$(cat /tmp/crm-ops-token) || exit 9
