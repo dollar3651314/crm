@@ -86,6 +86,22 @@ class RiskRestrictionDbTest {
   }
 
   @Test
+  @DisplayName("E-48（B6-10，N13）解除限制出金：给每个安全提醒收件人发一封（客户号、操作人、原因）；加限制、重复解除（409）都不发")
+  void 解除限制出金发安全提醒() {
+    long c = customer("100.00");
+    String like = "%解除限制出金：客户 " + app.crm.customer.api.CustomerNo.display(customerNo(c)) + "%";
+    long id = ((Number) restrictions.add(ctx(), customerNo(c), "WITHDRAWAL", "核查资金来源", true).get("id")).longValue();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ?", Integer.class, like)).as("加限制不发").isZero();
+    restrictions.release(ctx(), id, "WITHDRAWAL", "核查完毕 E48", true);
+    assertThat(jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? ORDER BY to_addr", String.class, like))
+        .containsExactly("alert1@example.test", "alert2@example.test");
+    assertThat(jdbc.queryForObject("SELECT body FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ? LIMIT 1", String.class, like))
+        .contains("核查完毕 E48").contains("风控 R1").contains("Withdrawal restriction lifted");
+    assertThatThrownBy(() -> restrictions.release(ctx(), id, "WITHDRAWAL", "再来一次", true)).isInstanceOf(BizException.class);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'N13_ALERT' AND subject LIKE ?", Integer.class, like)).as("重复解除被拒不再发").isEqualTo(2);
+  }
+
+  @Test
   @DisplayName("AC-05-05 限制出金：6,000.00 待审批、F1 已领取 → 已挂起、领取释放、冻结不变；解除后回待领取，F1/F2 都能重新领")
   void suspendAndReleaseClaimedWithdrawal() {
     long c = customer("10000.00");

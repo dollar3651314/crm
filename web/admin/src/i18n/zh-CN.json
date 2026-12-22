@@ -337,6 +337,7 @@
     "resendDone": "新邀请已排队发送",
     "resetExpired": "2FA 重置已过期·要再重置一次",
     "kpiAll": "员工",
+    "spanAll": "全部（不限时间）",
     "kpiVoided_one": "其中 {{count}} 个邀请已作废（不算已禁用）",
     "kpiVoided_other": "其中 {{count}} 个邀请已作废（不算已禁用）",
     "kpiInvited": "已邀请（没绑 2FA）",
@@ -703,6 +704,17 @@
     "batchFail": "{{id}}：{{reason}}"
   },
   "notices": {
+    "kycApproved": "你名下的客户 {{customer}} 认证已通过",
+    "kycRejected": "你名下的客户 {{customer}} 认证未通过：{{reason}}",
+    "assigned": "客户 {{customer}} 分给了你（{{source}}）",
+    "reassigned": "客户 {{customer}} 改到了你名下",
+    "handover": "{{from}} 的 {{customers}} 个客户、{{ibs}} 个 IB 交接给了你",
+    "assignSource": {
+      "PROMO": "推广码所属销售",
+      "COUNTRY": "按国家规则",
+      "DEFAULT": "默认销售"
+    },
+    "firstDeposit": "你名下的客户 {{customer}} 首次入金 {{amount}} USDT（{{no}}）",
     "ibApply": {
       "created": "新的 IB 申请 {{no}}（客户 {{customer}}）待领取",
       "approved": "IB 申请 {{no}} 已通过：客户 {{customer}} 已成为 IB（推广码 {{code}}）",
@@ -1320,6 +1332,8 @@
       "total": "提醒",
       "high": "高级",
       "overdueN": "超 24 小时",
+      "older": "另有 {{n}} 条待处理提醒早于所选时间段（按发现时间；首页待办也算它们）",
+      "olderAll": "看全部",
       "empty": "没有提醒",
       "emptyD": "同步发现 MT5 里的异常修改时会出现在这里。",
       "search": "搜提醒内容",

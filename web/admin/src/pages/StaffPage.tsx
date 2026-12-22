@@ -8,7 +8,7 @@ import { can, useMe } from '../auth/me';
 import { useNarrow } from '../hooks';
 import { Kpis, StaffTabs } from '../components/ListBits';
 import { DataScopeLabel, dataScopeColumn, dataScopeOptions } from '../components/DataList';
-import { ListEmpty } from '../components/ListFilters';
+import { ListEmpty, RangeTooLong, SpanFilter, rangeTooLong, spanParams, type SpanValue } from '../components/ListFilters';
 import { useListState } from '../listState';
 
 /** 员工列表、详情里的一行（时间是服务器时间，到分钟） */
@@ -451,17 +451,38 @@ export function StaffListPage() {
   const [newTeam, setNewTeam] = useState(false);
   const [teamName, setTeamName] = useState('');
   const [roleN, setRoleN] = useState<number | undefined>();
-  const [f, setF] = useListState<{ dataScope?: string }>('staff', {});
+  // 第 6 批 B6-9f（AC-35-06 L11）：按创建时间筛，默认"全部"——LB-2 的例外（Amos 12-22 确认，同通知中心；员工就几十上百人，默认近 30 天平常找人要先切"全部"）。
+  // 默认"全部"时不发时间参数（后端不带就不筛），所以不用 explicitSpanParams
+  const [f, setF] = useListState<{ dataScope?: string } & SpanValue>('staff', {});
+  const tooLong = rangeTooLong(f);
+  const spanOn = !!f.span && f.span !== 'all';
+  const clearFilters = () => setF({ dataScope: undefined, span: undefined, from: undefined, to: undefined });
   const load = useCallback(() => {
+    // 自定义超过 12 个月：前端拦，不发请求，不留上一次的行
+    if (tooLong) {
+      setRows([]);
+      return;
+    }
     // 参数按名字 set（机器检查 M7）；不筛时网址不带问号
     const ps = new URLSearchParams();
     if (f.dataScope) ps.set('dataScope', f.dataScope);
+    const sp = spanParams(f);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v && v !== 'all') ps.set(k, v);
+    }
     const qs = ps.toString();
     setError('');
     api<StaffRow[]>(`/api/admin/staff${qs ? `?${qs}` : ''}`)
       .then(setRows)
-      .catch((e: unknown) => setError(errorText(t, e)));
-  }, [t, f.dataScope]);
+      .catch((e: unknown) => {
+        // 出错不留上一次的行（不然看着像这个时间段的结果）
+        setRows([]);
+        setError(errorText(t, e));
+      });
+    // f 是对象，按里面的值比
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t, f.dataScope, f.span, f.from, f.to, tooLong]);
   useEffect(() => {
     if (!can(me, 'XT-01')) return;
     load();
@@ -498,9 +519,11 @@ export function StaffListPage() {
         />
       )}
       <div className="filters">
+        <SpanFilter value={f} fallback="all" allLabel={t('staff.spanAll')} onChange={(v) => setF({ span: v.span, from: v.from, to: v.to })} />
         <Select allowClear aria-label={t('role.scope')} placeholder={t('role.scope')} value={f.dataScope} className="f-sel" data-testid="scope-filter"
           onChange={(v: string | undefined) => setF({ dataScope: v })} options={dataScopeOptions(t)} />
       </div>
+      {tooLong && <RangeTooLong />}
       {/* 手机宽度（≤ 860）每人一张卡片（LB-13，PR #27 联合审查 🟡1）：姓名 + 状态，2FA、角色、数据范围各一行；按钮在详情页。
           以前是 4 列小号表格，390 宽表头、状态、2FA 会被逐字折断 */}
       {narrow ? (
@@ -510,7 +533,7 @@ export function StaffListPage() {
               <Skeleton active title={false} paragraph={{ rows: 6 }} />
             </div>
           ) : rows !== null && rows.length === 0 ? (
-            f.dataScope ? <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            f.dataScope || spanOn ? <ListEmpty filtered onClear={clearFilters} title="" desc="" /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
           ) : (
             (rows ?? []).map((r) => (
               <div key={r.id} className="card dl-card staff-card" data-testid="staff-card">
@@ -533,7 +556,7 @@ export function StaffListPage() {
         loading={rows === null && !error}
         dataSource={rows ?? []}
         pagination={false}
-        locale={f.dataScope ? { emptyText: <ListEmpty filtered onClear={() => setF({ dataScope: undefined })} title="" desc="" /> } : undefined}
+        locale={f.dataScope || spanOn ? { emptyText: <ListEmpty filtered onClear={clearFilters} title="" desc="" /> } : undefined}
         columns={[
           // 姓名、2FA 两列给够宽度（PR #27 复审 🟡1：1280 宽中文"Staff 1"折成两行、"已绑定"拆成"已绑/定"）：格子里包一层 .cell-fit，
           // 宽度 = 不折行时的宽度，超过上限（姓名 14em、2FA 10em）才折——短的不被挤折，没空格的长名字也不把表格撑宽

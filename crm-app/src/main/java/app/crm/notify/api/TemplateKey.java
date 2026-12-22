@@ -79,7 +79,14 @@ public enum TemplateKey {
   // 第 6 批 B6-7（技术方案 13.7、4.9 运行监控）：网关断开、成交同步落后、出金付款积压、验签失败、磁盘、邮件连续失败、限流、外部心跳、
   // MT5 后台改余额、钱包核对 / 重算对比不一致。收件人按 13.7"发给谁"列：提醒邮箱某几类 + / 或 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alertList}，
   // 调用方合并去重后传进来）。只读（同 CLOCK_ALERT），V50 种子
-  MONITOR_ALERT("MONITOR_ALERT", Audience.SECURITY, "提醒：运行监控", "Alert: system monitoring", List.of("level", "what", "detail"), List.of());
+  MONITOR_ALERT("MONITOR_ALERT", Audience.SECURITY, "提醒：运行监控", "Alert: system monitoring", List.of("level", "what", "detail"), List.of()),
+  // 第 6 批 B6-10（说明书 32 的 E-43、06 的 R-06-06 / AC-06-60：划转按单号在 MT5 找到但金额不一致 → 转待人工 + 高级提醒）：发给"设置 › 提醒邮箱"里
+  // "资金单状态不明"那一类（{@link TemplateMailer#alertList}）。只读（同 CLOCK_ALERT），V53 种子
+  FUND_ALERT("FUND_ALERT", Audience.SECURITY, "提醒：资金单待人工", "Alert: funding order needs a manual check", List.of("level", "what", "detail"), List.of()),
+  // 第 6 批 B6-10（技术方案 98 的 N13；说明书 32 的 E-46 大额审批通过、E-47 审批人当天累计跨 20,000 档、E-48 风控解除限制 / 解冻佣金）：
+  // 安全类提醒，只发 SECURITY_ALERT_EMAILS（{@link TemplateMailer#alert}）；只提醒、不拦。只读，V53 种子
+  N13_ALERT("N13_ALERT", Audience.SECURITY, "安全提醒：大额审批与风控解除", "Security alert: large approvals and risk releases", List.of("what", "detail"),
+      List.of());
 
   /** 发给谁：员工本人、客户本人，或 SECURITY_ALERT_EMAILS 里的安全提醒收件人（只从环境变量读，后台改不了） */
   public enum Audience { STAFF, CUSTOMER, SECURITY }
@@ -121,7 +128,7 @@ public enum TemplateKey {
     return switch (this) {
       case ALERT_TEST -> "ALERT_NEW";
       case ALERT_CHANGED -> "SECURITY_AND_ALERT";
-      case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF -> "ALERT_LIST";
+      case CLOCK_ALERT, REBATE_ALERT, NIGHTLY_ALERT, RECON_DIFF, FUND_ALERT -> "ALERT_LIST";
       case CUST_TRANSFER_RETURNED -> "CUSTOMER_NOTICE";
       default -> audience.name();
     };

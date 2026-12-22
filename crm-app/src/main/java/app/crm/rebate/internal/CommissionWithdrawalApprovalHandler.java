@@ -81,6 +81,12 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
     return review.redOnApprove(s.fund().id(), s.print(), s.frozen());
   }
 
+  /** B6-10（N13，说明书 32 的 E-46 / E-47）：通过的金额，锁住时读到的 */
+  @Override
+  public java.math.BigDecimal approvedAmount(Approval a, Object subject) {
+    return subject(subject, a).fund().amount().abs();
+  }
+
   @Override
   public void onApproved(Approval a, Reviewer by, Object subject) {
     service.approved(subject(subject, a), by.staffId(), by.name());

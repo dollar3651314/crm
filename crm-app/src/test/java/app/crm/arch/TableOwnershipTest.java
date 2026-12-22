@@ -52,7 +52,7 @@ class TableOwnershipTest {
       Map.entry("staff_email_code", "admin"), Map.entry("staff_invite", "admin"),
       // 第 5 批我方先给第 7 项（V43）：团队、员工团队段
       Map.entry("team", "admin"), Map.entry("staff_team_log", "admin"),
-      Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"),
+      Map.entry("approval", "approval"), Map.entry("approval_step", "approval"), Map.entry("approval_suspend", "approval"), Map.entry("approval_type", "approval"), Map.entry("approval_day_total", "approval"),
       Map.entry("audit_log", "common"), Map.entry("doc_seq", "common"),
       Map.entry("customer", "customer"), Map.entry("customer_notice", "customer"),
       Map.entry("customer_follow_up", "customer"), Map.entry("customer_note", "customer"), Map.entry("customer_handover", "customer"), Map.entry("customer_tag", "customer"),
