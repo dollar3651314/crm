@@ -113,10 +113,24 @@ public class StaffService {
    * （筛选参数是人点出来的，拼错了要说出来，不按 OWN 悄悄筛）。比的是解析后的值，和列表里显示的"数据范围"一致。
    */
   public List<Map<String, Object>> list(AdminContext ctx, String dataScope) {
+    return list(ctx, dataScope, null, null, null);
+  }
+
+  /**
+   * 同上，按创建时间筛（第 6 批 B6-9f，AC-35-06 L11）：默认"全部"，是 LB-2 的例外（Amos 12-22 确认，同通知中心）——
+   * span / from / to 都不给 = 不筛；给了按 {@link app.crm.common.web.DayRange#ofAllowingAll}："全部"真不限时间，自定义最长 12 个月。
+   * 员工就几十上百人，列表一次全取、在内存里筛（和按数据范围筛一样），返回体不变（还是数组，没有起止）。
+   */
+  public List<Map<String, Object>> list(AdminContext ctx, String dataScope, String span, String from, String to) {
     DataScope want = dataScopeFilter(dataScope);
+    boolean timed = !(span == null || span.isBlank()) || !(from == null || from.isBlank()) || !(to == null || to.isBlank());
+    app.crm.common.web.DayRange range = timed ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock) : null;
+    LocalDateTime start = range == null ? null : range.startUtc();
+    LocalDateTime end = range == null ? null : range.endUtc();
     int activeSa = repo.activeSuperAdmins();
     java.util.Set<Long> star = starRoles();
-    return repo.staffList().stream().filter(r -> want == null || want == DataScope.of(r.dataScope())).map(r -> {
+    return repo.staffList().stream().filter(r -> want == null || want == DataScope.of(r.dataScope()))
+        .filter(r -> range == null || (!r.createdAt().isBefore(start) && r.createdAt().isBefore(end))).map(r -> {
       Map<String, Object> m = view(r);
       m.putAll(actions(ctx, r, activeSa, star));
       return m;

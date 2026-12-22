@@ -337,6 +337,7 @@
     "resendDone": "New invitation queued.",
     "resetExpired": "2FA reset expired\u00a0· reset again",
     "kpiAll": "Staff",
+    "spanAll": "All (any time)",
     "kpiVoided_one": "Includes {{count}} voided invite (not counted as disabled)",
     "kpiVoided_other": "Includes {{count}} voided invites (not counted as disabled)",
     "kpiInvited": "Invited (2FA not bound)",
@@ -703,6 +704,17 @@
     "batchFail": "{{id}}: {{reason}}"
   },
   "notices": {
+    "kycApproved": "Your customer {{customer}} has been verified",
+    "kycRejected": "Your customer {{customer}} was not verified: {{reason}}",
+    "assigned": "Customer {{customer}} was assigned to you ({{source}})",
+    "reassigned": "Customer {{customer}} has been moved to you",
+    "handover": "{{customers}} customers and {{ibs}} IBs of {{from}} have been handed over to you",
+    "assignSource": {
+      "PROMO": "promo code owner",
+      "COUNTRY": "country rule",
+      "DEFAULT": "default sales"
+    },
+    "firstDeposit": "Your customer {{customer}} made a first deposit of {{amount}} USDT ({{no}})",
     "ibApply": {
       "created": "New IB application {{no}} (customer {{customer}}) is waiting to be claimed",
       "approved": "IB application {{no}} approved: customer {{customer}} is now an IB (code {{code}})",
@@ -1281,6 +1293,8 @@
       "total": "Alerts",
       "high": "High",
       "overdueN": "Over 24 h",
+      "older": "{{n}} more open alerts are older than the selected period (by time found; the home to-dos count them too)",
+      "olderAll": "Show all",
       "empty": "No alerts",
       "emptyD": "Alerts appear here when the sync finds unusual changes in MT5.",
       "search": "Search alerts",
@@ -1657,6 +1671,8 @@
     "added": "Restriction added",
     "released": "Restriction released",
     "empty": "No restrictions",
+    "older": "{{n}} more active restrictions are older than the selected period (by time added)",
+    "olderAll": "Show all",
     "total": "{{n}} total",
     "more": "Load more",
     "onlyWithdrawal": "Only withdrawal restrictions in this batch",

@@ -26,10 +26,14 @@ class ListRangeParamsTest extends AdminTestSupport {
       "/api/admin/commission/items?size=20",
       "/api/admin/commission/settlements?size=20",
       "/api/admin/commission/withdrawals?size=20",
-      "/api/admin/ib/applications?size=20");
+      "/api/admin/ib/applications?size=20",
+      "/api/admin/mt/alerts?size=20",
+      "/api/admin/mt/changes?size=20",
+      "/api/admin/risk/restrictions?size=20",
+      "/api/admin/ib/list?size=20");
 
   @Test
-  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）、对账差异（L3）、审批中心两个标签（L4）、佣金明细（L5）、日结单（L6）、提佣单（L7）、IB 申请（L8）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
+  @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）、对账差异（L3）、审批中心两个标签（L4）、佣金明细（L5）、日结单（L6）、提佣单（L7）、IB 申请（L8）、MT5 提醒（L9）、MT5 变更记录（L10）、风控限制（L14）、IB 列表（L19，默认全部）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")
   void listsTakeRange() throws Exception {
     Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
     for (String u : LISTS) {
@@ -40,5 +44,14 @@ class ListRangeParamsTest extends AdminTestSupport {
       getAs(u + "&span=30d", OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath(at + ".to").exists()).andExpect(jsonPath(at + ".from").exists());
       getAs(u, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath(at + ".to").doesNotExist());
     }
+  }
+
+  @Test
+  @DisplayName("B6-9f LB-2：员工（L11，默认全部，LB-2 例外）的接口收 span / from / to：坏 span 400、超 12 个月 400；span=30d、全部、不带都 200（返回体还是数组，没有起止）")
+  void staffTakesRange() throws Exception {
+    Cookie sa = login(staff("sa", "范围超管"), OFFICE_IP);
+    getAs("/api/admin/staff?span=90d", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("BAD_RANGE"));
+    getAs("/api/admin/staff?from=2024-01-01&to=2026-01-01", OFFICE_IP, sa).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("RANGE_TOO_LONG"));
+    for (String q : List.of("?span=30d", "?span=all", "")) getAs("/api/admin/staff" + q, OFFICE_IP, sa).andExpect(status().isOk()).andExpect(jsonPath("$").isArray());
   }
 }

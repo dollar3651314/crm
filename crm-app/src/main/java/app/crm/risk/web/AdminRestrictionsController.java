@@ -38,8 +38,10 @@ public class AdminRestrictionsController {
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
       @RequestParam(required = false) String after, @RequestParam(required = false) String status,
+      @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to,
       HttpServletRequest req) {
-    return service.list(AdminContext.of(req), size, after, status);
+    // 第 6 批 B6-9g LB-2（AC-35-06 L14）：按加的时间；"前端显式发"，不带时间参数不筛
+    return service.list(AdminContext.of(req), size, after, status, span, from, to);
   }
 
   /** 加限制出金（FK-01）。冻结佣金走 {@code /api/admin/risk/commission-freezes}（B5-8：写接口按种类拆路径，一个路径只标一个权限点，B171） */

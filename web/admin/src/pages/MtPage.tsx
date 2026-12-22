@@ -7,6 +7,8 @@ import { ApiError, api, errorText } from '../api';
 import { can, useMe, type Me } from '../auth/me';
 import { Kpis } from '../components/ListBits';
 import { DataList, type DataListColumn, type DataListHandle, type FilterDef, type ListState } from '../components/DataList';
+import { explicitSpanParams, rangeTooLong } from '../components/ListFilters';
+import { useListState } from '../listState';
 import { NoPermission, ReasonModal } from './StaffPage';
 import { at } from './CustomerPage';
 import { refreshHome } from './homeTodos';
@@ -523,8 +525,18 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
   const [err, setErr] = useState('');
   const zh = i18n.language.startsWith('zh');
   const [ignoring, setIgnoring] = useState<AlertRow | null>(null);
+  // #135 审查 🔴1：待处理提醒早于所选时间段的条数（后端 stats.olderOpen）；首页待办、角标一直算它们，列表上方提示"另有 N 条"、一键看全部
+  const st = useListState<AlertF>('mt-alerts', ALERT_DEFAULTS);
+  const [af, setAf] = st;
+  const [older, setOlder] = useState(0);
   const url = (f: AlertF, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
+    // 第 6 批 B6-9f LB-2（AC-35-06 L9 提醒）：按发现时间，默认近 30 天、前端显式发（后端不带时间参数不筛）
+    const sp = explicitSpanParams(f);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v) ps.set(k, v);
+    }
     ps.set('status', f.status || 'OPEN');
     if (f.level) ps.set('level', f.level);
     if (f.q.trim()) ps.set('q', f.q.trim());
@@ -571,25 +583,37 @@ function AlertsTab({ me, onChanged, version }: { me: Me | null; onChanged: () =>
       <p className="hint">{t('mt.alert.hint')}</p>
       {done && <Alert type="success" showIcon closable message={done} style={{ marginBottom: 12 }} data-testid="done" onClose={() => setDone('')} />}
       {err && <Alert type="error" showIcon closable message={err} style={{ marginBottom: 12 }} onClose={() => setErr('')} />}
-      <DataList<AlertRow, { high?: number; overdue?: number }, AlertF>
+      <DataList<AlertRow, { high?: number; overdue?: number; olderOpen?: number; from?: string | null; to?: string }, AlertF>
         key={version}
         id="mt-alerts"
         url={url}
         handle={ref}
         defaults={ALERT_DEFAULTS}
-        cleared={{ status: 'OPEN', level: undefined, q: '' }}
+        state={st}
+        above={
+          (af.status || 'OPEN') === 'OPEN' && af.span !== 'all' && !rangeTooLong(af) && older > 0 ? (
+            <Alert type="warning" showIcon data-testid="older-open" style={{ marginBottom: 12 }} message={t('mt.alert.older', { n: older })}
+              action={<Button size="small" onClick={() => setAf({ span: 'all', from: undefined, to: undefined })} data-testid="older-open-all">{t('mt.alert.olderAll')}</Button>} />
+          ) : null
+        }
+        cleared={{ status: 'OPEN', level: undefined, q: '', span: undefined, from: undefined, to: undefined }}
         filters={[
           { kind: 'search', key: 'q', label: t('mt.alert.search') },
+          { kind: 'span' },
           { kind: 'select', key: 'level', label: t('mt.alert.level'), options: ['HIGH', 'MEDIUM'].map((v) => ({ value: v, label: t(`mt.level.${v}`) })), testId: 'alert-level' },
           { kind: 'select', key: 'status', label: t('mt.alert.status'), options: ['OPEN', 'ACK'].map((v) => ({ value: v, label: t(`mt.alertSt.${v}`) })), testId: 'alert-status' },
         ]}
         rowKey={(r) => r.id}
-        onData={onTotal}
+        onData={(d) => {
+          onTotal(d);
+          setOlder(d.stats?.olderOpen ?? 0);
+        }}
         kpis={(s) => [
           { id: 'total', k: t('mt.alert.total'), v: total },
           { id: 'high', k: t('mt.alert.high'), v: s.high ?? 0, red: (s.high ?? 0) > 0 },
           { id: 'overdue', k: t('mt.alert.overdueN'), v: s.overdue ?? 0, red: (s.overdue ?? 0) > 0 },
         ]}
+        range={(s) => (s.to ? { from: s.from ?? null, to: s.to } : null)}
         rowProps={(r) => ({ className: r.overdue ? 'row-overdue' : undefined })}
         empty={{ title: t('mt.alert.empty'), desc: t('mt.alert.emptyD') }}
         card={{
@@ -653,6 +677,12 @@ function ChangesTab({ version }: { version: number }) {
   const [total, onTotal] = useTotal();
   const url = (f: ChangeF, after: string | null) => {
     const ps = new URLSearchParams({ size: String(f.size) });
+    // 第 6 批 B6-9f LB-2（AC-35-06 L10）：按发现时间，默认近 30 天、前端显式发（后端不带时间参数不筛）
+    const sp = explicitSpanParams(f);
+    for (const k of ['span', 'from', 'to'] as const) {
+      const v = sp[k];
+      if (v) ps.set(k, v);
+    }
     if (f.source) ps.set('source', f.source);
     if (f.severity) ps.set('severity', f.severity);
     if (f.login.trim()) ps.set('login', f.login.trim());
@@ -662,13 +692,14 @@ function ChangesTab({ version }: { version: number }) {
   return (
     <section className="card">
       <p className="hint">{t('mt.chg.hint')}</p>
-      <DataList<ChangeRow, object, ChangeF>
+      <DataList<ChangeRow, { from?: string | null; to?: string }, ChangeF>
         key={version}
         id="mt-changes"
         url={url}
         defaults={CHANGE_DEFAULTS}
-        cleared={{ source: undefined, severity: undefined, login: '' }}
+        cleared={{ source: undefined, severity: undefined, login: '', span: undefined, from: undefined, to: undefined }}
         filters={[
+          { kind: 'span' },
           { kind: 'select', key: 'source', label: t('mt.chg.source'), options: ['MT5', 'CRM', 'RECON'].map((v) => ({ value: v, label: t(`mt.chg.src.${v}`) })), testId: 'chg-source' },
           { kind: 'select', key: 'severity', label: t('mt.chg.severity'), options: ['HIGH', 'MEDIUM', 'LOW'].map((v) => ({ value: v, label: t(`mt.chg.sev.${v}`) })), testId: 'chg-severity' },
           { kind: 'text', key: 'login', label: t('mt.acc.login'), testId: 'chg-login' },
@@ -676,6 +707,7 @@ function ChangesTab({ version }: { version: number }) {
         rowKey={(r) => r.id}
         onData={onTotal}
         kpis={() => [{ id: 'total', k: t('mt.chg.total'), v: total }]}
+        range={(s) => (s.to ? { from: s.from ?? null, to: s.to } : null)}
         empty={{ title: t('mt.chg.empty'), desc: t('mt.chg.emptyD') }}
         card={{
           testId: 'chg-card',
