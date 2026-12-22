@@ -6,6 +6,8 @@ import dayjs from 'dayjs';
 /** 快捷时间（说明书 35 的 LB-2；PR #18 产品审查 🟡3）：按服务器日算，后端参数 span；custom 时发 from / to */
 export type Span = 'all' | 'today' | '7d' | '30d' | 'custom';
 export const SPANS: Span[] = ['all', 'today', '7d', '30d', 'custom'];
+/** 列表没选时间时的默认（LB-2 近 30 天）：筛选下拉显示的、"前端显式发"发出去的都用它，只写这一处（#123 审查） */
+export const DEFAULT_SPAN: Span = '30d';
 
 export interface SpanValue {
   span?: Span;
@@ -20,6 +22,16 @@ export interface SpanValue {
 export function spanParams(v: SpanValue): { span?: string; from?: string; to?: string } {
   if (v.span === 'custom') return { from: v.from, to: v.to };
   return { span: v.span };
+}
+
+/**
+ * 第 6 批 B6-9（LB-2 / AC-35-06）"前端显式发"约定：后端接口没给时间参数就不按时间筛（同一个接口还有别的页面在用，不能悄悄变成近 30 天），
+ * 所以列表页没选时也把默认的 span 发出去（默认 30d）。审计日志、日报那种"后端默认 30 天"的仍用 {@link spanParams}。
+ */
+export function explicitSpanParams(v: SpanValue, fallback: Span = DEFAULT_SPAN): { span?: string; from?: string; to?: string } {
+  // 没选，或选了"自定义"却两端都没填（RangePicker 清空）：发默认 span，不能发出不带时间的请求——后端会不筛、返回全部历史（#123 审查 🔴1）
+  const empty = !v.span || (v.span === 'custom' && !v.from && !v.to);
+  return spanParams(empty ? { span: fallback } : v);
 }
 
 /**
@@ -53,7 +65,7 @@ export function RangeHint({ from, to }: { from: string | null; to: string }) {
 /**
  * 空状态（LB-8；🟡4）：没有筛选 → "从来没有数据"那一种（页面自己的说明，可带"去做"的按钮 action，第 1 批 D4-2）；有筛选 → "没有符合筛选的结果" + "清除筛选"按钮。
  */
-export function ListEmpty({ filtered, title, desc, onClear, action }: { filtered: boolean; title: string; desc: string; onClear: () => void; action?: ReactNode }) {
+export function ListEmpty({ filtered, title, desc, onClear, action, timed }: { filtered: boolean; title: string; desc: string; onClear: () => void; action?: ReactNode; timed?: boolean }) {
   const { t } = useTranslation();
   if (filtered) {
     return (
@@ -68,6 +80,7 @@ export function ListEmpty({ filtered, title, desc, onClear, action }: { filtered
     <div className="empty" data-testid="empty-never">
       <b>{title}</b>
       <div className="subtle">{desc}</div>
+      {timed && <div className="subtle" data-testid="empty-span">{t('list.emptySpan')}</div>}
       {action && <div style={{ marginTop: 8 }}>{action}</div>}
     </div>
   );

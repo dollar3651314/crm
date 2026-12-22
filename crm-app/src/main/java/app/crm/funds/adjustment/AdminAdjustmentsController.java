@@ -29,8 +29,8 @@ public class AdminAdjustmentsController {
   @RequiresPermission("ZJ-07")
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size, @RequestParam(required = false) String after,
-      @RequestParam(required = false) String status, @RequestParam(required = false) String source, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), size, after, status, source);
+      @RequestParam(required = false) String status, @RequestParam(required = false) String source, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
+    return service.list(AdminContext.of(req), size, after, status, source, span, from, to);
   }
 
   @PostMapping

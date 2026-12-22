@@ -678,6 +678,7 @@
     "spanRange": "{{from}} to {{to}} (server dates)",
     "clear": "Clear filters",
     "retry": "Retry",
+    "emptySpan": "Only records in the selected period are shown (dates above); choose a longer period under \"Date range\" to see older ones",
     "noMatch": "Nothing matches these filters",
     "noMatchD": "Change the filters, or clear them to see everything",
     "firstPage": "First page"

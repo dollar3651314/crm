@@ -28,8 +28,8 @@ public class AdminDepositExceptionsController {
   @RequiresPermission("ZJ-03")
   @DataScoped
   public Paging.Page<Map<String, Object>> list(@RequestParam(required = false) Integer size,
-      @RequestParam(required = false) String after, @RequestParam(required = false) String status, HttpServletRequest req) {
-    return service.list(AdminContext.of(req), size, after, status);
+      @RequestParam(required = false) String after, @RequestParam(required = false) String status, @RequestParam(required = false) String span, @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
+    return service.list(AdminContext.of(req), size, after, status, span, from, to);
   }
 
   @PostMapping("/{id}/claim")

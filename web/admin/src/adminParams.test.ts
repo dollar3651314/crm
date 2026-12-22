@@ -227,3 +227,70 @@ test('M7 反例：ALLOW 登记了不在清单里的参数、没写理由，都�
   const b = problems(EPS, { 'caller.tsx': GOOD }, { '/api/admin/h1 g': '测试', '/api/admin/h1 h': ' ', '/api/admin/h1 j': 'x', '/api/admin/h3 m': 'x', '/api/admin/h1 nothing': '不存在' });
   expect(b.sort()).toEqual(['ALLOW 里的 /api/admin/h1 h 没写理由', 'ALLOW 里的 /api/admin/h1 nothing 不在清单里（删掉这条）'].sort());
 });
+
+/**
+ * 机器检查 M8（第 6 批 B6-9，#123 审查）："前端显式发"的列表页（清单 explicitSpan）必须调 explicitSpanParams、不能调 spanParams，
+ * 页面要请求登记的接口，接口参数里要有 span / from / to。按语法树找调用（注释、字符串里出现这个名字不算）。
+ * 看不到的：页面调了 explicitSpanParams 但结果没 set 进这个接口的网址（M7 和页面用例"首次请求带 span=30d"兜着）。
+ */
+export function explicitProblems(explicit: Record<string, unknown>, endpoints: Record<string, string[]>, files: Record<string, string>): string[] {
+  const bad: string[] = [];
+  for (const [id, v] of Object.entries(explicit)) {
+    if (id.startsWith('_')) continue;
+    const { endpoint, files: fs } = v as { endpoint: string; files: string[] };
+    const params = endpoints[endpoint] ?? [];
+    for (const p of ['span', 'from', 'to']) if (!params.includes(p)) bad.push(`${id}：接口 ${endpoint} 的参数清单里没有 ${p}`);
+    const re = pathRegex(endpoint);
+    for (const f of fs) {
+      const src = files[f];
+      if (src === undefined) {
+        bad.push(`${id}：页面 ${f} 不存在`);
+        continue;
+      }
+      const sf = ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true, f.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      const called = new Set<string>();
+      const imported = new Set<string>();
+      let requests = false;
+      const visit = (n: ts.Node) => {
+        if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) called.add(n.expression.text);
+        // 改名导入（import { spanParams as explicitSpanParams }）按原名算：调到的是 spanParams
+        if (ts.isImportSpecifier(n)) {
+          const orig = (n.propertyName ?? n.name).text;
+          if (orig === 'spanParams') called.add('spanParams');
+          if (orig !== n.name.text && n.name.text === 'explicitSpanParams') imported.add(n.name.text);
+        }
+        const t = literalText(n);
+        if (t !== null && re.test(t)) requests = true;
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+      if (!requests) bad.push(`${id}：${f} 没有请求 ${endpoint}`);
+      if (!called.has('explicitSpanParams') || imported.has('explicitSpanParams')) bad.push(`${id}：${f} 没有调 explicitSpanParams（"前端显式发"的列表没选时间也要发默认 span）`);
+      if (called.has('spanParams')) bad.push(`${id}：${f} 调了 spanParams（没选 / 自定义没填日期时不发时间参数，后端会不筛），改用 explicitSpanParams`);
+    }
+  }
+  return bad;
+}
+
+test('M8（B6-9）："前端显式发"的列表页都用 explicitSpanParams、不用 spanParams，接口参数里有 span / from / to', () => {
+  const files = sources(SRC);
+  expect(Object.keys(manifest.explicitSpan)).toContain('L1');
+  expect(explicitProblems(manifest.explicitSpan, manifest.endpoints, files)).toEqual([]);
+});
+
+test('M8 反例：页面用 spanParams（含改名导入成 explicitSpanParams）、没调 explicitSpanParams（只在注释里写）、没请求这个接口、接口没有 span 参数、页面文件不存在，都报', () => {
+  const eps = { '/api/admin/x': ['size', 'span', 'from', 'to'], '/api/admin/y': ['size'] };
+  const files = {
+    'a.tsx': "const p = spanParams(f); api(`/api/admin/x?${p}`);",
+    'b.tsx': "// explicitSpanParams(f)\nconst p = explicitSpanParams(f); api('/api/admin/other?size=1');",
+    'c.tsx': "const p = explicitSpanParams(f); api(`/api/admin/y?${p}`);",
+    'ok.tsx': "const p = explicitSpanParams(f); api(`/api/admin/x?${p}`);",
+    'e.tsx': "import { spanParams as explicitSpanParams } from './ListFilters';\nconst p = explicitSpanParams(f); api(`/api/admin/x?${p}`);",
+  };
+  const got = explicitProblems({
+    _说明: 'x', A: { endpoint: '/api/admin/x', files: ['a.tsx'] }, B: { endpoint: '/api/admin/x', files: ['b.tsx'] },
+    C: { endpoint: '/api/admin/y', files: ['c.tsx'] }, E: { endpoint: '/api/admin/x', files: ['e.tsx'] }, D: { endpoint: '/api/admin/x', files: ['nope.tsx'] }, OK: { endpoint: '/api/admin/x', files: ['ok.tsx'] },
+  }, eps, files);
+  expect(got.map((b) => b.split('：')[0]).sort()).toEqual(['A', 'A', 'B', 'C', 'C', 'C', 'D', 'E', 'E']);
+  expect(got.join('\n')).not.toContain('OK：');
+});

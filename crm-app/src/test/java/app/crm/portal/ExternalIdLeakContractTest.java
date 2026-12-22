@@ -549,7 +549,14 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         + " created_at, updated_at) VALUES (?, 'REJECTED', ?, 'INVITE', ?, ?, 1, '{\"members\":[],\"rows\":[]}', 1, 'IB 邀请注册', '不符合条件', ?, ?)",
         "LK" + Math.floorMod(System.nanoTime(), 1_000_000_000_000L), a, ibNodeId, ibNodeId, LocalDateTime.parse("2026-01-05T10:00:00"),
         LocalDateTime.parse("2026-01-05T10:00:00"));
-    call("GET /api/portal/ib/invite-link", ib, getAs("/api/portal/ib/invite-link", sessionIb)).andExpect(status().isOk());
+    // 邀请码先定好（#123 CI 重跑根因）：生产按 "IV" + 12 位随机大写十六进制生成（PromoRepo.inviteCodeFor），12 位碰巧全是 0～9 时
+    // （概率 (10/16)^12 ≈ 1/280）就是"2～3 个大写字母 + 12 位数字"，扫描规则 LeakScan.SEQUENTIAL 按可推算的单号报出来，用例随机红。
+    // 判定不放宽：这里只把码定成同一格式、带至少一个 A～F 的随机码，再核对接口回的就是它（码是 ib_node 上已有的就原样返回）。
+    String inviteCode = "IV" + String.format("%011X", java.util.concurrent.ThreadLocalRandom.current().nextLong(1L << 44)) + "ABCDEF".charAt(
+        java.util.concurrent.ThreadLocalRandom.current().nextInt(6));
+    jdbc.update("UPDATE ib_node SET invite_code = ? WHERE id = ?", inviteCode, ibNodeId);
+    call("GET /api/portal/ib/invite-link", ib, getAs("/api/portal/ib/invite-link", sessionIb)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.inviteCode").value(inviteCode));
     err("GET /api/portal/ib/invite-link", null, getAs("/api/portal/ib/invite-link")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/invite-link", a, getAs("/api/portal/ib/invite-link", sessionA3)).andExpect(status().isNotFound());
     call("GET /api/portal/ib/invites", ib, getAs("/api/portal/ib/invites?size=10", sessionIb)).andExpect(status().isOk())

@@ -1,16 +1,17 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import catalog from './config/listCatalog.json';
+import params from './config/adminQueryParams.json';
 
 /**
  * AC-35-06（B6-8 口径总核）：23 个列表逐个核"没有导出按钮；有时间字段的默认近 30 天"（35 LB-2、LB-10，流程 20 第 3 节）。
  * 读页面源码判断（单元测试，不起页面）：
- * - 时间：catalog 里标 30d 的页面要有 span 时间筛选、不能把默认改成别的；标 gap 的（说明书有时间字段、页面还没有时间筛选）断言"确实还没有"，
+ * - 时间：catalog 里标 30d 的页面要有 span 时间筛选、不能把默认改成别的；标 explicit 的（B6-9 前端显式发）还要用 explicitSpanParams、登记在 explicitSpan；标 gap 的（说明书有时间字段、页面还没有时间筛选）断言"确实还没有"，
  *   哪天补上了这条就红，提醒把 catalog 改成 30d（名单只许变短）；标 none 的（L20、L22 没有时间字段）不许有时间筛选。
  * - 导出：后台、门户所有页面源码（不含测试、注释）里没有"导出"字样、download / csv / xlsx；文案里没有以"导出 / Export"开头的、键名不含 export。
  */
 const ROOT = resolve(process.cwd(), '../..');
-type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'all' | 'none' | 'gap' };
+type Entry = { id: string; name: string; files: string[]; time: string | null; timeDefault: '30d' | 'explicit' | 'all' | 'none' | 'gap' };
 const lists = catalog.lists as Entry[];
 const src = (f: string) => readFileSync(join(ROOT, f), 'utf8');
 const hasSpan = (s: string) => /kind: 'span'/.test(s) || /<SpanFilter\b/.test(s);
@@ -36,7 +37,9 @@ test('AC-35-06 名单是 L1～L23 一个不少，时间字段为空的只有 L20
 });
 
 test('AC-35-06 LB-2：DataList 的时间筛选没写 fallback 时默认近 30 天', () => {
-  expect(src('web/admin/src/components/DataList.tsx')).toMatch(/fallback=\{d\.fallback \?\? '30d'\}/);
+  // B6-9 起默认值收成常量 DEFAULT_SPAN（ListFilters.tsx），DataList 没写 fallback 时用它
+  expect(src('web/admin/src/components/DataList.tsx')).toMatch(/fallback=\{d\.fallback \?\? DEFAULT_SPAN\}/);
+  expect(src('web/admin/src/components/ListFilters.tsx')).toMatch(/export const DEFAULT_SPAN: Span = '30d';/);
 });
 
 test.each(lists.filter((l) => l.timeDefault === '30d'))('AC-35-06 LB-2 $id $name：有时间筛选、默认近 30 天', (l) => {
@@ -44,6 +47,15 @@ test.each(lists.filter((l) => l.timeDefault === '30d'))('AC-35-06 LB-2 $id $name
   expect(hasSpan(s)).toBe(true);
   // 写了 fallback 的只能是 '30d'
   for (const m of s.matchAll(/fallback: '([a-z0-9]+)'/g)) expect(m[1]).toBe('30d');
+});
+
+test.each(lists.filter((l) => l.timeDefault === 'explicit'))('AC-35-06 LB-2 $id $name：前端显式发（B6-9）——有时间筛选、用 explicitSpanParams 发、登记在 explicitSpan', (l) => {
+  const s = l.files.map(src).join('\n');
+  expect(hasSpan(s)).toBe(true);
+  expect(s).toMatch(/explicitSpanParams\(/);
+  for (const m of s.matchAll(/fallback: '([a-z0-9]+)'/g)) expect(m[1]).toBe('30d');
+  const keys = Object.keys((params as unknown as { explicitSpan: Record<string, unknown> }).explicitSpan).filter((k) => k === l.id || k.startsWith(`${l.id}-`));
+  expect(keys.length, `${l.id} 在 adminQueryParams.json 的 explicitSpan 里`).toBeGreaterThan(0);
 });
 
 test.each(lists.filter((l) => l.timeDefault === 'all'))('AC-35-06 $id $name：默认"全部"（代码写的 LB-2 例外，口径差异已记录）', (l) => {
