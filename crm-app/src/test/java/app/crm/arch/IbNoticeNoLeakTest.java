@@ -71,6 +71,7 @@ class IbNoticeNoLeakTest {
       "TradeNotices.java|\"E-10\"|o.customerId()", "SELF",
       "TradeNotices.java|\"MT5_PASSWORD\"|customerId", "SELF",
       "AdjustmentService.java|\"E-18\"|customerId", "SELF",
+      "WithdrawAddressService.java|\"E-51\"|customerId", "SELF",
       "WithdrawalPayoutService.java|\"E-14\"|row.customerId()", "SELF",
       "WithdrawalPayoutService.java|\"E-14\"|customerId", "SELF",
       "WalletOpsImpl.java|\"DEBT_REPAID\"|customerId", "SELF",
