@@ -21,13 +21,21 @@
     "L2-入金回调待财务": {
       "endpoint": "/api/admin/funds/deposit-exceptions",
       "files": ["pages/FundsPage.tsx"]
+    },
+    "L3": {
+      "endpoint": "/api/admin/recon/diffs",
+      "files": ["pages/ReconDiffPage.tsx"]
+    },
+    "L4": {
+      "endpoint": "/api/admin/approvals",
+      "files": ["pages/ApprovalPage.tsx"]
     }
   },
   "endpoints": {
     "/api/admin/funds/withdrawals": ["after", "chain", "from", "size", "span", "status", "to"],
     "/api/admin/funds/adjustments": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/recon/batches": ["after", "size"],
-    "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "status", "to", "type"],
+    "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "span", "status", "to", "type"],
     "/api/admin/rebate/plans": ["after", "size"],
     "/api/admin/ib/applications": ["after", "size", "source", "status"],
     "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],
@@ -43,7 +51,7 @@
     "/api/admin/rebate/plans/{planId}/chains": ["after", "q", "size"],
     "/api/admin/rebate/plans/{planId}/apply-preview": ["topIbId"],
     "/api/admin/funds/deposit-exceptions": ["after", "from", "size", "span", "status", "to"],
-    "/api/admin/approvals": ["tab"],
+    "/api/admin/approvals": ["from", "span", "tab", "to"],
     "/api/admin/audit": ["action", "actor", "after", "category", "from", "highRisk", "objectId", "objectType", "q", "size", "sort", "span", "to"],
     "/api/admin/audit/options": ["from", "span", "to"],
     "/api/admin/customers": ["after", "from", "hasFollowUp", "q", "salesId", "size", "span", "status", "tagId", "to", "unassigned", "verified"],

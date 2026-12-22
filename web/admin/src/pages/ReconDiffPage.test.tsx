@@ -13,7 +13,8 @@ vi.setConfig({ testTimeout: 20_000 });
 
 const FIN = { staffId: 7, name: '财务F1', superAdmin: false, testAdmin: false, perms: ['ZJ-01', 'ZJ-09', 'ZJ-06'] };
 const VIEWER = { ...FIN, perms: ['ZJ-01', 'ZJ-09'] };
-const URL = '/api/admin/recon/diffs?size=20';
+/** B6-9：对账差异默认按发现时间近 30 天，前端显式发 span=30d */
+const URL = '/api/admin/recon/diffs?size=20&span=30d';
 const STATS = { diffs: 3, open: 1, overdue: 1, waitOver3d: 0, waiting: 0, done: 1 };
 const BASE = {
   serverDay: '2026-12-08', party: 'MT5', customerName: '张三', detail: null, claimedAt: null, adjustmentFundTxId: null,
@@ -148,13 +149,13 @@ test('筛选：状态、对方、类型、日期、搜索都发给后端；英�
   const user = userEvent.setup();
   const api = loggedIn({
     [URL]: () => page([ACK]),
-    '/api/admin/recon/diffs?size=20&q=900011': () => page([ACK]),
+    '/api/admin/recon/diffs?size=20&span=30d&q=900011': () => page([ACK]),
   }, FIN);
   renderAt('/funds/recon');
   expect(await screen.findByRole('heading', { level: 1, name: 'Reconciliation diffs' }, LONG)).toBeInTheDocument();
   expect(await screen.findByText('MT5 · MT5 back-office balance (comment not CRM#)', {}, LONG)).toBeInTheDocument();
   await user.type(screen.getByPlaceholderText('Ref / deal / customer no.'), '900011{enter}');
-  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/admin/recon/diffs?size=20&q=900011')).toBe(true), LONG);
+  await waitFor(() => expect(api.mock.calls.some(([u]) => u === '/api/admin/recon/diffs?size=20&span=30d&q=900011')).toBe(true), LONG);
 });
 
 // 第 6 批 B6-4：TopUP 缺单补单入账、TopUP 冲正从主钱包扣回
@@ -378,4 +379,54 @@ test('AC-06-53（页面）：MT5 → 钱包的"crm 没完成"改判后只有"发
   expect(bodyOf(api, '/api/admin/funds/adjustments')[0]).toEqual({
     customerNo: 'C8M3QZ7KD2X9', walletKind: 'MAIN', direction: 'ADD', amount: 30, source: 'ADD_BACK', reconDiffId: 42, reason: 'MT5 已扣、钱包没进',
   });
+});
+
+// 第 6 批 B6-9 LB-2（AC-35-06 L3）：发现时间默认近 30 天、前端显式发（后端不带时间参数不筛）；原来的开始 / 结束日期框换成和别的列表一样的时间下拉
+test('B6-9 LB-2（AC-35-06 L3）对账差异按发现时间：首次请求就带 span=30d、下拉显示"近 30 天"、写后端回的起止；选"近 7 天"发 span=7d；不再有自己的开始 / 结束日期框', async () => {
+  const user = userEvent.setup();
+  const S7 = '/api/admin/recon/diffs?size=20&span=7d';
+  const api = loggedIn({
+    [URL]: () => page([ACK, OLD], { ...STATS, from: '2026-11-11', to: '2026-12-10' }),
+    [S7]: () => page([ACK], { ...STATS, from: '2026-12-04', to: '2026-12-10' }),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  expect(api.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/recon/diffs?'))[0]).toBe(URL);
+  const box = screen.getByRole('combobox', { name: '日期范围' });
+  expect(box.closest('.ant-select')).toHaveTextContent('近 30 天');
+  expect(await screen.findByTestId('range-hint', {}, LONG)).toHaveTextContent('2026-11-11 至 2026-12-10');
+  expect(screen.queryByLabelText('从（服务器日）')).toBeNull();
+  await user.click(box);
+  await user.click(await screen.findByTitle('近 7 天', {}, LONG));
+  await waitFor(() => expect(screen.queryByText('777001')).toBeNull(), LONG);
+  expect(api.mock.calls.map(([u]) => String(u))).toContain(S7);
+  expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-04 至 2026-12-10');
+});
+
+test('B6-9（#123 审查同款）对账差异选"自定义"但没填日期：仍发默认 span=30d，不发不带时间的请求（后端会不筛、返回全部历史）；点一批看对账日时不带时间段、不显示时间下拉，"看全部差异"回到 span=30d', async () => {
+  const user = userEvent.setup();
+  const DRILL = '/api/admin/recon/diffs?size=20&day=2026-12-08&party=MT5';
+  const api = loggedIn({
+    [URL]: () => page([ACK, OLD]),
+    [BATCHES]: () => batchPage([B_DONE]),
+    [DRILL]: () => page([ACK]),
+  }, FIN);
+  renderAt('/funds/recon');
+  expect(await screen.findByText('777001', {}, LONG)).toBeInTheDocument();
+  await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+  await user.click(await screen.findByTitle('自定义', {}, LONG));
+  await screen.findByPlaceholderText('开始日期', {}, LONG);
+  const lists = () => api.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith('/api/admin/recon/diffs?'));
+  for (const u of lists()) expect(u, '每个列表请求都带时间参数或对账日').toMatch(/[?&](span|from|to|day)=/);
+  await user.click(screen.getAllByRole('combobox', { name: '日期范围' })[0]);
+  await user.click(await screen.findByTitle('近 30 天', {}, LONG));
+  await user.click(within((await screen.findAllByTestId('recon-batch', {}, LONG))[0]).getByRole('button', { name: '看这一批的差异' }));
+  await waitFor(() => expect(lists()).toContain(DRILL), LONG);
+  expect(screen.queryByRole('combobox', { name: '日期范围' })).toBeNull();
+  expect(screen.queryByTestId('range-hint')).toBeNull();
+  const before = lists().filter((u) => u === URL).length;
+  await user.click(within(screen.getByTestId('recon-batch-filter')).getByRole('button', { name: '看全部差异' }));
+  await waitFor(() => expect(lists().filter((u) => u === URL).length).toBeGreaterThan(before), LONG);
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  for (const u of lists()) expect(u).toMatch(/[?&](span|from|to|day)=/);
 });

@@ -92,6 +92,11 @@ public class ApprovalAdminService implements ApprovalDecisions {
     return center.list(view(ctx), mine);
   }
 
+  /** 第 6 批 B6-9 LB-2（AC-35-06 L4）：按提交时间筛，span / from / to 都空不筛（见 {@link app.crm.common.web.DayRange#ofOptional}） */
+  public Map<String, Object> list(AdminContext ctx, boolean mine, String span, String from, String to) {
+    return center.list(view(ctx), mine, span, from, to);
+  }
+
   public Map<String, Object> badge(AdminContext ctx) {
     Reviewer r = view(ctx);
     return Map.of("n", center.badge(r), "mine", center.mineCount(r));
