@@ -223,7 +223,7 @@ test('AC-16-52 批量领取：逐张写跳过原因', async () => {
   loggedIn(
     {
       '/api/admin/approvals/badge': () => json({ n: 2, mine: 2 }),
-      '/api/admin/approvals?tab=mine': () => json({ rows: [row(1, 'APR-A'), row(2, 'APR-B')], types: [], limit: 500, claimMinutes: 30, canCreateTest: false }),
+      '/api/admin/approvals?tab=mine&span=30d': () => json({ rows: [row(1, 'APR-A'), row(2, 'APR-B')], types: [], limit: 500, claimMinutes: 30, canCreateTest: false }),
       '/api/admin/approvals/claim-batch': () => json({ claimed: 1, skipped: 1, items: [{ id: 1, code: 'OK' }, { id: 2, code: 'ALREADY_CLAIMED' }] }),
     },
     K1,

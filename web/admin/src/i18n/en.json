@@ -452,6 +452,8 @@
     }
   },
   "apr": {
+    "olderMine": "{{n}} more to-dos were submitted before the selected period",
+    "olderMineAll": "Show all",
     "sub": "Everything waiting for review in one table: claim first, then review. A claim is released automatically after {{minutes}} minutes without a decision. Deadlines are in server time.",
     "detailSub": "Claim first, then review. Released automatically after {{minutes}} minutes without a decision.",
     "tab": {
@@ -467,6 +469,9 @@
       "WITHDRAWN": "Withdrawn"
     },
     "src": {
+      "STAFF": "Staff",
+      "CUSTOMER": "Customer",
+      "SYSTEM": "System",
       "PROMO_LINK": "Referral link",
       "PROMO_CODE": "Referral code",
       "NATURAL": "Organic",

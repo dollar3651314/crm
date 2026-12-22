@@ -29,6 +29,7 @@ import org.springframework.beans.factory.annotation.Autowired;
  */
 class ListRangeDbTest extends AdminTestSupport {
   @Autowired ReconDiffService recon;
+  @Autowired ApprovalAdminService approvals;
 
   AdminContext ctx;
   long staffId;
@@ -112,5 +113,53 @@ class ListRangeDbTest extends AdminTestSupport {
     assertThat(recon.list(ctx, 20, null, null, null, null, null, null, null, null, day5).total()).as("按对账日不按时间段").isEqualTo(1);
     assertThatThrownBy(() -> recon.list(ctx, 20, null, null, null, null, "30d", null, null, null, day5))
         .isInstanceOf(BizException.class).extracting("code").isEqualTo("BAD_FILTER");
+  }
+
+  // ---------------------------------------------------------------- L4 审批中心
+
+  /** 一张测试类型的待领取单：截止时刻放在 2000 年，排在"待处理按截止先后"的最前面（列表最多 500 张，库里别的单挤不掉它） */
+  void approval(LocalDateTime createdAt) {
+    approval(createdAt, "PENDING", null, "b69-" + tag);
+  }
+
+  void approval(LocalDateTime createdAt, String status, Long claimedBy, String summary) {
+    String no = "B69" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+    jdbc.update("INSERT INTO approval (approval_no, type, ref_id, summary, initiator_type, initiator_id, initiator_name, status, claimed_by, deadline_at_utc, created_at)"
+        + " VALUES (?, 'TEST', ?, ?, 'SYSTEM', NULL, '系统', ?, ?, ?, ?)", no, no, summary, status, claimedBy, LocalDateTime.of(2000, 1, 1, 0, 0), createdAt);
+  }
+
+  @Test
+  @DisplayName("B6-9 LB-2（AC-35-06 L4）审批中心按提交时间筛（我的待办、全部两个标签都是）：span=30d 含第 30 天服务器日 0 点、不含前一毫秒；不带时间参数不筛；"
+      + "全部 = 12 个月；自定义；超 12 个月 400；回起止")
+  void approvals() {
+    AdminContext reviewer = new AdminContext(staffId, "b69r", "b69r@example.test", null, Set.of("SP-01"), "127.0.0.1", "hash", false, "OWN");
+    // "我的待办"被时间段挡掉的单数（主会话 2026-12-22 定的提示）：库里别的用例也有单，按造数前后的差核对
+    long older30 = ((Number) approvals.list(reviewer, true, "30d", null, null).get("olderMine")).longValue();
+    long olderAll = ((Number) approvals.list(reviewer, true, "all", null, null).get("olderMine")).longValue();
+    times().forEach(this::approval);
+    // 不算"我的待办"的旧单：已结束的、别人领取着的；我领取着的旧单要算
+    long other = jdbc.queryForObject("SELECT id FROM staff WHERE id <> ? ORDER BY id LIMIT 1", Long.class, staffId);
+    approval(now.minusDays(60), "APPROVED", null, "b69x-" + tag);
+    approval(now.minusDays(60), "CLAIMED", other, "b69x-" + tag);
+    approval(now.minusDays(60), "CLAIMED", staffId, "b69x-" + tag);
+    assertThat(((Number) approvals.list(reviewer, true, "30d", null, null).get("olderMine")).longValue()).as("近 30 天挡掉 3 张待领取 + 1 张我领取着的").isEqualTo(older30 + 4);
+    assertThat(((Number) approvals.list(reviewer, true, "all", null, null).get("olderMine")).longValue()).as("全部（12 个月）挡掉 400 天前那 1 张").isEqualTo(olderAll + 1);
+    jdbc.update("DELETE FROM approval WHERE summary = ?", "b69x-" + tag);
+    assertThat(approvals.list(reviewer, false, "30d", null, null)).as("全部标签不给这个数").doesNotContainKey("olderMine");
+    assertThat(approvals.list(reviewer, true, null, null, null)).as("不按时间筛就没有挡掉的").doesNotContainKey("olderMine");
+    for (boolean mine : new boolean[] {true, false}) {
+      Lister l = (s, f, t) -> {
+        Map<String, Object> out = approvals.list(reviewer, mine, s, f, t);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = ((List<Map<String, Object>>) out.get("rows")).stream().filter(r -> ("b69-" + tag).equals(r.get("summary"))).toList();
+        Map<String, Object> stats = new java.util.LinkedHashMap<>();
+        if (out.containsKey("to")) {
+          stats.put("from", out.get("from"));
+          stats.put("to", out.get("to"));
+        }
+        return new Paging.Page<>(rows, rows.size(), 500, null, stats);
+      };
+      check(mine ? "审批中心·我的待办" : "审批中心·全部", l);
+    }
   }
 }
