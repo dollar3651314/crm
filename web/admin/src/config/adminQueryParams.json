@@ -21,13 +21,17 @@
     "L2-入金回调待财务": {
       "endpoint": "/api/admin/funds/deposit-exceptions",
       "files": ["pages/FundsPage.tsx"]
+    },
+    "L3": {
+      "endpoint": "/api/admin/recon/diffs",
+      "files": ["pages/ReconDiffPage.tsx"]
     }
   },
   "endpoints": {
     "/api/admin/funds/withdrawals": ["after", "chain", "from", "size", "span", "status", "to"],
     "/api/admin/funds/adjustments": ["after", "from", "size", "source", "span", "status", "to"],
     "/api/admin/recon/batches": ["after", "size"],
-    "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "status", "to", "type"],
+    "/api/admin/recon/diffs": ["after", "day", "from", "party", "q", "size", "span", "status", "to", "type"],
     "/api/admin/rebate/plans": ["after", "size"],
     "/api/admin/ib/applications": ["after", "size", "source", "status"],
     "/api/admin/ib/apply/preview": ["customerId", "parent", "planId"],

@@ -19,7 +19,8 @@ class ListRangeParamsTest extends AdminTestSupport {
       "/api/admin/funds/transfers?size=20",
       "/api/admin/funds/withdrawals?size=20",
       "/api/admin/funds/adjustments?size=20",
-      "/api/admin/funds/deposit-exceptions?size=20");
+      "/api/admin/funds/deposit-exceptions?size=20",
+      "/api/admin/recon/diffs?size=20");
 
   @Test
   @DisplayName("B6-9 LB-2：客户（L1）、资金流水四张表（L2）的列表接口收 span / from / to：坏 span 400、超 12 个月 400、span=30d 时 stats 回起止、不带时不回")

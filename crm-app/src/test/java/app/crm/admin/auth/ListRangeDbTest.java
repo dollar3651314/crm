@@ -1,0 +1,116 @@
+package app.crm.admin.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ServerTime;
+import app.crm.common.web.Paging;
+import app.crm.recon.internal.ReconDiffService;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+/**
+ * 第 6 批 B6-9 列表默认近 30 天（说明书 35 LB-2、AC-35-06）L3 起各列表的后端时间段：带 span / from / to 才筛（"前端显式发"约定），不带不筛；
+ * 规则同 {@code FundsListRangeDbTest}（第 30 天服务器日 0 点含、前一毫秒不含；全部 = 最近 12 个月；自定义按服务器日；超 12 个月 400；stats 回起止）。
+ * 继承 {@link AdminTestSupport}，和它共用一套 Spring 上下文（不另起上下文、不另写令牌文件，见问题索引"每个测试类一套上下文把连接用光"）；
+ * 时钟固定在 {@link AdminTestSupport#T0}。每个用例新建一个"只看名下"的员工和名下客户，只数自己的行；
+ * 数据范围用"只看名下"，这样数据范围的参数和时间段的参数一起进 SQL（参数顺序错了就查不到或报错）。
+ */
+class ListRangeDbTest extends AdminTestSupport {
+  @Autowired ReconDiffService recon;
+
+  AdminContext ctx;
+  long staffId;
+  long customerId;
+  LocalDate today;
+  LocalDateTime start30;
+  LocalDateTime now;
+  String tag;
+
+  @BeforeEach
+  void setUpOwn() {
+    tag = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+    jdbc.update("INSERT INTO role (name, data_scope, builtin, status, version, created_at) VALUES (?, 'OWN', 0, 'ACTIVE', 0, ?)", "b69r-" + tag, LocalDateTime.now());
+    long role = jdbc.queryForObject("SELECT id FROM role WHERE name=?", Long.class, "b69r-" + tag);
+    String email = "b69r-" + tag + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?,?,?,?,'ACTIVE','x',?)",
+        email, email, "b69r", role, LocalDateTime.now());
+    staffId = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, email);
+    customerId = customer(staffId, LocalDateTime.now());
+    ctx = new AdminContext(staffId, "b69r", email, null, Set.of("ZJ-09", "ZJ-06"), "127.0.0.1", "hash", false, "OWN");
+    now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    today = ServerTime.serverDay(clock.instant());
+    start30 = LocalDateTime.ofInstant(ServerTime.dayStartUtc(today.minusDays(29)), ZoneOffset.UTC);
+  }
+
+  long customer(Long sales, LocalDateTime createdAt) {
+    String no = "R69" + UUID.randomUUID().toString().replace("-", "").substring(0, 9).toUpperCase();
+    jdbc.update("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, sales_id, ref_source, created_at, updated_at)"
+        + " VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', ?, '自然流量', ?, ?)", no, no + "@example.test", no.toLowerCase() + "@example.test", no, sales, createdAt, createdAt);
+    return jdbc.queryForObject("SELECT id FROM customer WHERE customer_no=?", Long.class, no);
+  }
+
+  /** 第 30 天服务器日 0 点（含）、前一毫秒（不含）、5 天前、100 天前、400 天前（12 个月外） */
+  List<LocalDateTime> times() {
+    return List.of(now.minusDays(5), start30, start30.minusNanos(1_000_000), now.minusDays(100), now.minusDays(400));
+  }
+
+  interface Lister {
+    Paging.Page<Map<String, Object>> list(String span, String from, String to);
+  }
+
+  /** 同一套断言（times() 造的 5 行）：30d 2 行、不带参数 5 行、全部 4 行、自定义 100 天前那一天 1 行、超 12 个月 400、stats 回起止 */
+  void check(String what, Lister l) {
+    var d30 = l.list("30d", null, null);
+    assertThat(d30.total()).as(what + "：近 30 天").isEqualTo(2);
+    assertThat(d30.items()).hasSize(2);
+    assertThat(d30.stats()).as(what).containsEntry("from", today.minusDays(29).toString()).containsEntry("to", today.toString());
+    var none = l.list(null, null, null);
+    assertThat(none.total()).as(what + "：不带时间参数不筛").isEqualTo(5);
+    assertThat(none.stats()).as(what).doesNotContainKeys("from", "to");
+    assertThat(l.list("all", null, null).total()).as(what + "：全部 = 最近 12 个月").isEqualTo(4);
+    String day100 = ServerTime.serverDay(now.minusDays(100).toInstant(ZoneOffset.UTC)).toString();
+    assertThat(l.list(null, day100, day100).total()).as(what + "：自定义一天").isEqualTo(1);
+    assertThatThrownBy(() -> l.list(null, today.minusMonths(12).minusDays(1).toString(), today.toString()))
+        .as(what).isInstanceOf(BizException.class).extracting("code").isEqualTo("RANGE_TOO_LONG");
+    assertThatThrownBy(() -> l.list("90d", null, null)).as(what).isInstanceOf(BizException.class).extracting("code").isEqualTo("BAD_RANGE");
+  }
+
+  // ---------------------------------------------------------------- L3 对账差异
+
+  void diff(LocalDateTime foundAt, String status) {
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, status, found_at_utc, last_seen_at_utc)"
+        + " VALUES (?, 'MT5', 'MT5_MISSING', ?, ?, 1.00, ?, ?, ?)", ServerTime.serverDay(foundAt.toInstant(ZoneOffset.UTC)), "b69-" + UUID.randomUUID(),
+        customerId, status, foundAt, foundAt);
+  }
+
+  @Test
+  @DisplayName("B6-9 LB-2（AC-35-06 L3）对账差异按发现时间筛：span=30d 含第 30 天服务器日 0 点、不含前一毫秒；不带时间参数不筛；全部 = 12 个月；自定义；超 12 个月 400；"
+      + "统计卡跟着时间段；和状态、关键字（客户号）筛选一起用；对账日 day 和时间段一起给 400")
+  void reconDiffs() {
+    times().forEach(t -> diff(t, "OPEN"));
+    check("对账差异", (s, f, t) -> recon.list(ctx, 20, null, null, null, null, s, f, t, null, null));
+    var d30 = recon.list(ctx, 20, null, null, null, null, "30d", null, null, null, null);
+    assertThat(d30.stats()).as("统计卡跟着时间段").containsEntry("diffs", 2L).containsEntry("open", 2L);
+    String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id=?", String.class, customerId);
+    // 数据范围（名下）+ 时间段 + 状态 + 关键字：四组参数一起进 SQL
+    assertThat(recon.list(ctx, 20, null, "OPEN", "MT5", "MT5_MISSING", "30d", null, null, no, null).total()).isEqualTo(2);
+    assertThat(recon.list(ctx, 20, null, "DONE", null, null, "30d", null, null, no, null).total()).isZero();
+    assertThat(recon.list(ctx, 20, null, null, null, null, "all", null, null, no, null).total()).isEqualTo(4);
+    String day5 = ServerTime.serverDay(now.minusDays(5).toInstant(ZoneOffset.UTC)).toString();
+    assertThat(recon.list(ctx, 20, null, null, null, null, null, null, null, null, day5).total()).as("按对账日不按时间段").isEqualTo(1);
+    assertThatThrownBy(() -> recon.list(ctx, 20, null, null, null, null, "30d", null, null, null, day5))
+        .isInstanceOf(BizException.class).extracting("code").isEqualTo("BAD_FILTER");
+  }
+}
