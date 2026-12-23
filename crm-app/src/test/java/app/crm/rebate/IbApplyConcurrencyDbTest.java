@@ -56,7 +56,6 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
   final class Gate implements AutoCloseable {
     final Connection conn;
     final long threadId;
-    final long trxId;
     /** true：数所有在等锁的事务（排在闸门后面、又被前一个排队的挡住的也算） */
     boolean anyBlocker;
 
@@ -72,40 +71,19 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
         rs.next();
         threadId = rs.getLong(1);
       }
-      // 没提交的 INSERT 占着唯一键是隐式锁，别人撞上时才转成显式锁，data_lock_waits 里按事务号认更稳
-      try (PreparedStatement ps = conn.prepareStatement("SELECT ENGINE_TRANSACTION_ID FROM performance_schema.data_locks WHERE THREAD_ID = ? LIMIT 1")) {
-        ps.setLong(1, threadId);
-        try (ResultSet rs = ps.executeQuery()) {
-          trxId = rs.next() ? rs.getLong(1) : -1;
-        }
-      }
     }
 
+    /**
+     * 在等闸门的事务数：按阻塞事务认（没提交的 INSERT 占着唯一键是隐式锁，别人撞上时才转成显式锁、记在闸门事务名下；
+     * 页重组也会把行锁挂到等待者的线程号下，所以不按线程号，见 {@link app.crm.testsupport.LockWaits}）；anyBlocker 时数所有在等锁的
+     */
     long waiting() throws SQLException {
-      try (Connection c = DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
-          env.getProperty("spring.flyway.password", ""));
-          PreparedStatement ps = c.prepareStatement(
-              "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits WHERE BLOCKING_THREAD_ID = ?"
-                  + " OR BLOCKING_ENGINE_TRANSACTION_ID = ?" + (anyBlocker ? " OR 1 = 1" : ""))) {
-        ps.setLong(1, threadId);
-        ps.setLong(2, trxId);
-        try (ResultSet rs = ps.executeQuery()) {
-          rs.next();
-          return rs.getLong(1);
-        }
-      }
+      return anyBlocker ? app.crm.testsupport.LockWaits.waitingAny(env) : app.crm.testsupport.LockWaits.waitingFor(env, threadId);
     }
 
     /** 等到"在等闸门的事务 + 已经做完的任务"至少 n 个（20 秒没到位就失败：没排上队就测不出） */
     void await(int n, List<? extends Future<?>> tasks) throws Exception {
-      long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (true) {
-        long w = waiting();
-        long done = tasks.stream().filter(Future::isDone).count();
-        if (w + done >= n) return;
-        if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：等闸门的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个");
-        Thread.sleep(20);
-      }
+      app.crm.testsupport.LockWaits.await(env, threadId, this::waiting, n, tasks, "等闸门的事务");
     }
 
     @Override
