@@ -61,8 +61,42 @@ public class DocKeyCheck implements ApplicationRunner {
     check(crypto, !verify);
   }
 
+  /**
+   * {@code crm verify-keys}（第 7 批 B7-6 第二次交付，技术方案 13.6）：用操作人在服务器终端隐藏输入的另存密钥（只在内存里的 {@code with}）
+   * 逐条核对库里的校验样本——不补样本、不发提醒（输错一次不是系统故障），只记一行合计日志（只有版本数和通过 / 失败数）。
+   * 库里有样本、输入里没有这个版本的算失败（NO_KEY）；输入里有、库里没有样本的算失败（NO_SAMPLE）。
+   */
+  public List<Result> verify(DocCrypto with) {
+    List<Result> out = results(with, false);
+    long failed = out.stream().filter(r -> !r.pass()).count();
+    log.info("{}（crm verify-keys）：共 {} 个版本，通过 {}、失败 {}", PREFIX, out.size(), out.size() - failed, failed);
+    return out;
+  }
+
   /** 补样本（seedMissing 为真时）+ 逐版本校验 + 打日志；返回每个版本的结果（按版本号） */
   public List<Result> check(DocCrypto with, boolean seedMissing) {
+    List<Result> out = results(with, seedMissing);
+    long failed = out.stream().filter(r -> !r.pass()).count();
+    for (Result r : out) {
+      if (r.pass()) log.info("{} v{}：{}", PREFIX, r.version(), r.verdict());
+      else log.error("{} v{}：{}", PREFIX, r.version(), r.verdict());
+    }
+    String sum = PREFIX + "：共 " + out.size() + " 个版本，通过 " + (out.size() - failed) + "、失败 " + failed;
+    if (failed > 0) log.error(sum);
+    else log.info(sum);
+    for (Result r : out) {
+      if (r.pass()) continue;
+      try {
+        events.publishEvent(new DocKeyCheckFailed(r.version(), r.reason(), r.verdict()));
+      } catch (RuntimeException e) {
+        // 提醒发不出去也不挡启动（只记类名，不带消息里可能有的东西）
+        log.error("{} v{}：提醒没发出去（{}）", PREFIX, r.version(), e.getClass().getSimpleName());
+      }
+    }
+    return out;
+  }
+
+  private List<Result> results(DocCrypto with, boolean seedMissing) {
     Map<Integer, Object[]> rows = new LinkedHashMap<>();
     jdbc.query("SELECT key_version, sample_enc, sample_hmac FROM doc_key_check ORDER BY key_version",
         rs -> {
@@ -90,23 +124,6 @@ public class DocKeyCheck implements ApplicationRunner {
         case DECRYPT_FAILED -> "失败（解不开校验样本：这个版本的密钥不对）";
         case HMAC_MISMATCH -> "失败（HMAC 对不上：CRM_DOC_HMAC_KEY 不对）";
       }, k == KeyCheck.PASS, k.name()));
-    }
-    long failed = out.stream().filter(r -> !r.pass()).count();
-    for (Result r : out) {
-      if (r.pass()) log.info("{} v{}：{}", PREFIX, r.version(), r.verdict());
-      else log.error("{} v{}：{}", PREFIX, r.version(), r.verdict());
-    }
-    String sum = PREFIX + "：共 " + out.size() + " 个版本，通过 " + (out.size() - failed) + "、失败 " + failed;
-    if (failed > 0) log.error(sum);
-    else log.info(sum);
-    for (Result r : out) {
-      if (r.pass()) continue;
-      try {
-        events.publishEvent(new DocKeyCheckFailed(r.version(), r.reason(), r.verdict()));
-      } catch (RuntimeException e) {
-        // 提醒发不出去也不挡启动（只记类名，不带消息里可能有的东西）
-        log.error("{} v{}：提醒没发出去（{}）", PREFIX, r.version(), e.getClass().getSimpleName());
-      }
     }
     return out;
   }

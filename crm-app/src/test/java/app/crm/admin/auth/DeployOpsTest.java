@@ -71,7 +71,7 @@ class DeployOpsTest extends AdminTestSupport {
     long before = jdbc.queryForObject(q, Long.class);
     try {
       var identity = Map.of("path", "console-root", "loginUser", "root", "tty", "tty1", "evil", "x");
-      for (String[] c : new String[][] {{"operators add-temp", "允许名单·临时加入"}, {"operators remove-temp", "允许名单·删除临时"}, {"rollback", "回滚版本"}, {"update --resume", "恢复自动更新"}}) {
+      for (String[] c : new String[][] {{"operators add-temp", "允许名单·临时加入"}, {"operators remove-temp", "允许名单·删除临时"}, {"rollback", "回滚版本"}, {"update --resume", "恢复自动更新"}, {"set-doc-keys", "写入证件密钥"}}) {
         post("/internal/ops/server-audit", Map.of("command", c[0], "operator", "Amos", "detail", "细节 " + c[0], "atUtc", "2026-12-23T10:0" + c[0].length() % 10 + ":00", "identity", identity),
             ops.tokenForTests()).andExpect(status().isOk());
         var row = jdbc.queryForMap("SELECT actor_type, actor_name, category, action, object_id, high_risk, reason, extra_json FROM audit_log WHERE object_type = 'server' ORDER BY id DESC LIMIT 1");
@@ -84,11 +84,11 @@ class DeployOpsTest extends AdminTestSupport {
         assertThat(row.get("reason")).isEqualTo("细节 " + c[0]);
         assertThat(String.valueOf(row.get("extra_json"))).contains("console-root").contains("atUtcOnServer").doesNotContain("evil");
       }
-      assertThat(jdbc.queryForObject(q, Long.class)).isEqualTo(before + 4);
+      assertThat(jdbc.queryForObject(q, Long.class)).isEqualTo(before + 5);
       assertThat(openKeys()).allMatch(k -> k.startsWith("MON:MON_SERVER:server-cmd@")).isNotEmpty();
       post("/internal/ops/server-audit", Map.of("command", "restore", "operator", "Amos", "detail", "x", "atUtc", "2026-12-23T10:00:00"), ops.tokenForTests()).andExpect(status().isBadRequest());
       post("/internal/ops/server-audit", Map.of("command", "rollback", "operator", "Amos", "detail", "x", "atUtc", "2026-12-23T10:00:00"), null).andExpect(status().isNotFound());
-      assertThat(jdbc.queryForObject(q, Long.class)).as("被拒的不记").isEqualTo(before + 4);
+      assertThat(jdbc.queryForObject(q, Long.class)).as("被拒的不记").isEqualTo(before + 5);
     } finally {
       clean();
     }
