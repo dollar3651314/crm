@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -26,6 +27,7 @@ import org.springframework.test.web.servlet.MvcResult;
  * 审批中心锁审批单（{@code ApprovalRepo#lockForUpdate}，在所有加锁之后）时用同一个事务普通读这行标记——必须读到新名字。
  * 变异"改回先 peek"（事务里先读员工行）时读到旧名字，用例红。
  */
+@TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-approval-snapshot-gate")
 class ApprovalSnapshotGateTest extends ApprovalTestSupport {
   @MockitoSpyBean
   ApprovalRepo approvals;
