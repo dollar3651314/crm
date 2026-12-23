@@ -1758,7 +1758,7 @@ const SETUP_ORDER = Object.keys(FAKE_SETUP);
 /** 生产机的 .env（install --production 之后、setup 之前或之后） */
 function prodHome(values = {}, { setup = true } = {}) {
   const home = tmp('crm-home-');
-  const base = { CRM_DEPLOY: 'production', CRM_DB_PASSWORD: 'a1', CRM_DB_MIGRATE_PASSWORD: 'b2', CRM_DB_BACKUP_PASSWORD: 'c3', CRM_DB_RESTORE_PASSWORD: 'd4', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_CURRENT_KEY: '1', CRM_DOC_HMAC_KEY: 'aG1hYw==', GATEWAY_SERVICE_TOKEN: 'g', CRM_GATEWAY_IMAGE: 'ghcr.io/x/crm-mt-gateway:production', CRM_APP_IMAGE: 'ghcr.io/x/crm-app:production', CRM_WEB_IMAGE: 'ghcr.io/x/crm-web:production', CRM_WEB_PUBLIC: '1', ...(setup ? { ...FAKE_SETUP, CRM_ADMIN_URL: 'https://crm.brand.example.com/admin' } : {}), ...values };
+  const base = { CRM_DEPLOY: 'production', CRM_DB_PASSWORD: 'a1', CRM_DB_MIGRATE_PASSWORD: 'b2', CRM_DB_BACKUP_PASSWORD: 'c3', CRM_DB_RESTORE_PASSWORD: 'd4', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_CURRENT_KEY: '1', CRM_DOC_HMAC_KEY: 'aG1hYw==', GATEWAY_SERVICE_TOKEN: 'g', CRM_GATEWAY_IMAGE: 'ghcr.io/dollar3651314/crm-mt-gateway:production', CRM_APP_IMAGE: 'ghcr.io/dollar3651314/crm-app:production', CRM_WEB_IMAGE: 'ghcr.io/dollar3651314/crm-web:production', CRM_WEB_PUBLIC: '1', ...(setup ? { ...FAKE_SETUP, CRM_ADMIN_URL: 'https://crm.brand.example.com/admin' } : {}), ...values };
   writeFileSync(join(home, '.env'), Object.entries(base).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
   writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
   writeFileSync(join(home, 'compose.public.yml'), 'services: {}\n');
@@ -1925,14 +1925,34 @@ test('B8-1 check_resolved 生产核对的拒绝路径：带 mt5-sim、profile �
   // 生产不用本机构建的镜像（compose.prod.yml 的镜像变量按 check-images 的规矩带 crm-…:local 默认值，.env 没填时解析出来就是它）
   assert.match(chk(resolvedProd({ 'crm-app': { image: 'crm-app:local' } })), /crm-app 的镜像是 crm-app:local：生产不用本机构建的镜像/);
   assert.match(chk(resolvedProd({ web: { image: '' } })), /web 的镜像是 空/);
-  // #163 审查 🟡8：只认 :production 或钉死的 digest；staging、latest、不写标签、别的镜像名都拒绝
-  for (const bad of ['ghcr.io/dollar3651314/crm-app:staging', 'ghcr.io/dollar3651314/crm-app:latest', 'ghcr.io/dollar3651314/crm-app', 'ghcr.io/dollar3651314/crm-app:production-old', 'ghcr.io/dollar3651314/crm-web:production', 'ghcr.io/x/crm-app@sha256:abc'])
-    assert.match(chk(resolvedProd({ 'crm-app': { image: bad } })), /crm-app 的镜像是 .*只用 production 标签/, bad);
-  for (const ok of ['ghcr.io/dollar3651314/crm-app:production', '127.0.0.1:5000/crm-app:production', `ghcr.io/dollar3651314/crm-app@sha256:${'a'.repeat(64)}`, `sha256:${'b'.repeat(64)}`])
+  // #163 审查 🟡8：只认 :production 或钉死的 digest；staging、latest、不写标签、别的镜像名都拒绝（合 staging 后实现换成 B8-3 的，
+  // 提示文字跟着改；仓库前缀只认 PROD_IMAGE_REGISTRY 是 #170 复审 🟡4 的规定，原来这里放行的 127.0.0.1:5000/crm-app:production 现在按设计拒绝，下面 B8-3 的用例核）
+  for (const bad of ['ghcr.io/dollar3651314/crm-app:staging', 'ghcr.io/dollar3651314/crm-app:latest', 'ghcr.io/dollar3651314/crm-app', 'ghcr.io/dollar3651314/crm-app:production-old', 'ghcr.io/dollar3651314/crm-web:production', 'ghcr.io/x/crm-app@sha256:abc', '127.0.0.1:5000/crm-app:production'])
+    assert.match(chk(resolvedProd({ 'crm-app': { image: bad } })), /crm-app 的镜像是 .*生产机只认 ghcr\.io\/dollar3651314\/crm-app:production 标签/, bad);
+  for (const ok of ['ghcr.io/dollar3651314/crm-app:production', `ghcr.io/dollar3651314/crm-app@sha256:${'a'.repeat(64)}`, `sha256:${'b'.repeat(64)}`])
     assert.match(chk(resolvedProd({ 'crm-app': { image: ok } })), /^OK /, ok);
   // 测试环境的核对不认 prod（原来的白名单不变）
   const stg = spawnSync('bash', ['-c', 'source "$1"; check_resolved 0', '_', CRM], { input: resolvedProd(), encoding: 'utf8' }).stdout;
   assert.match(stg, /profile 只能是/);
+});
+
+test('B8-3（B8-1 复审 🟡8、#170 复审 🟡4）生产配置的 crm update 只认 ghcr.io/dollar3651314 的 :production 标签或回滚钉住的 digest：:staging、提交号、prod-<提交号>、别的仓库名、别的仓库前缀、没有仓库名、换了服务的镜像 → 拒绝', () => {
+  const chk = (cfg) => spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  const sha = 'a'.repeat(40);
+  const dig = 'b'.repeat(64);
+  for (const img of ['ghcr.io/dollar3651314/crm-app:staging', `ghcr.io/dollar3651314/crm-app:${sha}`, `ghcr.io/dollar3651314/crm-app:prod-${sha}`, 'ghcr.io/dollar3651314/crm-app',
+    'ghcr.io/dollar3651314/crm-app:latest', 'ghcr.io/dollar3651314/crm-web:production', 'ghcr.io/dollar3651314/crm-app:production-old', `ghcr.io/dollar3651314/crm-app@sha256:${dig.slice(1)}`,
+    // #170 复审 🟡4：仓库前缀不对、没有仓库名；digest 是别的仓库或别的服务
+    'docker.io/x/crm-app:production', 'crm-app:production', 'ghcr.io/someone/crm-app:production', 'ghcr.io/dollar3651314/x/crm-app:production',
+    'evil.example/ghcr.io/dollar3651314/crm-app:production', `docker.io/x/crm-app@sha256:${dig}`, `ghcr.io/dollar3651314/crm-web@sha256:${dig}`]) {
+    assert.match(chk(resolvedProd({ 'crm-app': { image: img } })), /crm-app 的镜像是 .*生产机只认 ghcr\.io\/dollar3651314\/crm-app:production 标签/, img);
+  }
+  assert.match(chk(resolvedProd({ 'mt-gateway': { image: 'ghcr.io/dollar3651314/crm-mt-gateway:staging' } })), /mt-gateway 的镜像是 .*crm-mt-gateway:production/);
+  assert.match(chk(resolvedProd({ web: { image: 'ghcr.io/dollar3651314/crm-web:staging' } })), /web 的镜像是 .*crm-web:production/);
+  // 通过：:production 标签；回滚钉的仓库 digest、本机镜像号（crm rollback 写进 compose.rollback.yml 的两种）
+  for (const img of ['ghcr.io/dollar3651314/crm-app:production', `ghcr.io/dollar3651314/crm-app@sha256:${dig}`, `sha256:${dig}`]) {
+    assert.equal(chk(resolvedProd({ 'crm-app': { image: img } })), 'OK 合计 918 MB', img);
+  }
 });
 
 test('B8-1 crm setup（生产机）：逐项隐藏输入，值只写进 .env、屏幕上一个都不出现；后台地址按域名写；启动检查只说"通过"', () => {
@@ -2149,7 +2169,7 @@ test('B8-1 crm operators 拒绝：SSH 登录的（哪怕在名单里、sudo）�
 });
 
 // ---- crm rollback ----
-const REF = (c) => `ghcr.io/x/crm-app@sha256:${c.repeat(64)}`;
+const REF = (c) => `ghcr.io/dollar3651314/crm-app@sha256:${c.repeat(64)}`;
 function rollbackHome() {
   const home = prodHome();
   const line = (at, rev, v, c) => `${at}\t${rev}\tV${v}\tmt-gateway=${REF(c).replace('crm-app', 'crm-mt-gateway')} crm-app=${REF(c)} web=${REF(c).replace('crm-app', 'crm-web')}\n`;
@@ -2250,7 +2270,7 @@ test('B8-1 update 拿不到部署锁（rollback / restore 正在执行）→ 跳
 test('B8-1 update 成功后记下这一版（回滚用）：镜像 digest、版本号、库迁移号；和上一行一样不再记', () => {
   const home = prodHome();
   const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { counts: '62\n' });
-  const extra = `service_image_ref() { echo "ghcr.io/x/$1@sha256:${'d'.repeat(64)}"; }; docker() { case "$*" in *'image.revision'*) echo 0123456789abcdef ;; *) command docker "$@" ;; esac; };`;
+  const extra = `service_image_ref() { echo "ghcr.io/dollar3651314/$1@sha256:${'d'.repeat(64)}"; }; docker() { case "$*" in *'image.revision'*) echo 0123456789abcdef ;; *) command docker "$@" ;; esac; };`;
   const run1 = () => b8(['update'], { d, home, extra: extra + ` crm_mysql() { cat >/dev/null; echo 62; };` });
   const r = run1();
   assert.equal(r.status, 0, r.stdout + r.stderr);
