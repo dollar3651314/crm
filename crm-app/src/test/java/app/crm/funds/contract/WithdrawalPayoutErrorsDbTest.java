@@ -129,7 +129,9 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     FakeTopUp.Callback done = TOPUP.moveWithdrawal(sent.payoutNo(), "completed", "0xac0510", null);
     deliver(done);
     assertThat(ops.get(v.id()).status()).isEqualTo("DONE");
-    assertThat(TOPUP.created.get()).isEqualTo(1);
+    // 只数本单的付款（crm-leftover-rows#2）：retryWaiting() 重发全库的待付款，测试类按字母序跑后排在前面的 WithdrawalN13DbTest
+    // 留下的 4 张待付款（客户有只增的钱包流水，删不掉，进了存量名单）也会被一起发出去，全局的 TOPUP.created 1 → 5（CI d927d91）
+    assertThat(topupPayouts(v.txNo())).as("本单从头到尾只建了一笔付款").isEqualTo(1);
     assertThat(counting.settlesOf(c)).isEqualTo(1);
     assertThat(health.checkCustomer(c).mismatches()).as("B6-7：付完结算后钱包核对对得上").isEmpty();
   }
