@@ -286,9 +286,10 @@ class StaffAuthRepo {
    * 只是把已邀请的也返回：首位超管激活后要作废的"其余已邀请超管"直接从这里取，不再在锁住员工行之后另锁一次
    * （以前的 otherInvitedSuperAdmins 是"员工行 → 超管集合"，锁顺序机器检查初跑查出，Amos 2026-12-12 定改代码）
    */
-  List<SaRow> lockSuperAdminRows() {
-    return jdbc.query("SELECT s.id, s.status FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') ORDER BY s.id FOR UPDATE OF s",
-        (rs, i) -> new SaRow(rs.getLong(1), rs.getString(2)));
+  List<SaRow> lockSuperAdminRows(long saRoleId) {
+    // "超管"角色号由调用方给（事务外看的那一眼，角色代码不变）：不带子查询，事务第一句也不会先定快照（LockOrder 规则 13 / 15 #10）
+    return jdbc.query("SELECT s.id, s.status FROM staff s WHERE s.role_id = ? ORDER BY s.id FOR UPDATE OF s",
+        (rs, i) -> new SaRow(rs.getLong(1), rs.getString(2)), saRoleId);
   }
 
   /**
@@ -357,10 +358,10 @@ class StaffAuthRepo {
    * status 不在索引里，要回表才过滤）加 next-key 锁，连同这一段的间隙——别的事务这时不能往"超管"那一段插人或改进来。
    * 比"只锁在职超管"宽，但都是超管行，功能上无害（推断；PR #13 运维安全审查 🟢4 更正了原来"只锁超管这几行"的说法）
    */
-  List<Long> lockActiveSuperAdmins() {
-    // 从"超管"角色的 role_id 索引进去（JOIN 写法会让优化器扫整张员工表、把扫过的员工行全锁上）
-    return jdbc.queryForList("SELECT s.id FROM staff s WHERE s.role_id = (SELECT r.id FROM role r WHERE r.code = 'sa') AND s.status = 'ACTIVE'"
-        + " ORDER BY s.id FOR UPDATE OF s", Long.class);
+  List<Long> lockActiveSuperAdmins(long saRoleId) {
+    // 从"超管"角色的 role_id 索引进去（JOIN 写法会让优化器扫整张员工表、把扫过的员工行全锁上）；
+    // "超管"角色号由调用方给（事务外看的那一眼，角色代码不变）：不带子查询，事务第一句也不会先定快照（LockOrder 规则 13 / 15 #4）
+    return jdbc.queryForList("SELECT s.id FROM staff s WHERE s.role_id = ? AND s.status = 'ACTIVE' ORDER BY s.id FOR UPDATE OF s", Long.class, saRoleId);
   }
 
   /** 改员工的角色：权限版本 +1（"权限已变更"提示，技术方案 8.2） */
