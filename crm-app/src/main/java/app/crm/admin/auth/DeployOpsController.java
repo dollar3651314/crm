@@ -34,8 +34,8 @@ class DeployOpsController {
 
   record AuditReq(String command, String operator, String detail, String atUtc, Map<String, String> identity) {}
 
-  /** 部署告警的类别（宿主机 deploy/crm 的 alert_mail 只用这几个） */
-  static final Set<String> ALERT_KINDS = Set.of("health", "config", "busy", "memory", "web", "operators-temp");
+  /** 部署告警的类别（宿主机 deploy/crm 的 alert_mail 只用这几个；backup 是 crm backup 报的，第 8 批 B8-2） */
+  static final Set<String> ALERT_KINDS = Set.of("health", "config", "busy", "memory", "web", "operators-temp", "backup");
   /** 记审计的服务器命令（动作名见 {@link #serverAudit}：要写成字面量的三目，机器检查 AuditLabelsTest 才算得出） */
   static final Set<String> AUDIT_COMMANDS = Set.of("operators add-temp", "operators remove-temp", "rollback", "update --resume");
   /** 一次最多报几条告警（宿主机队列最多留 100 行） */
@@ -67,7 +67,8 @@ class DeployOpsController {
     int raised = 0;
     for (AlertItem a : items) {
       // 同一类每 UTC 小时一条（宿主机每分钟一次 crm update，告警一直在就一直报）
-      if (monitor.serverAlert(a.kind(), a.atUtc().substring(0, 13), "服务器告警（crm update）：" + kindZh(a.kind()), text(a.detail()))) raised++;
+      String from = "backup".equals(a.kind()) ? "crm backup" : "crm update";
+      if (monitor.serverAlert(a.kind(), a.atUtc().substring(0, 13), "服务器告警（" + from + "）：" + kindZh(a.kind()), text(a.detail()))) raised++;
     }
     return Map.of("ok", true, "raised", raised);
   }
@@ -102,6 +103,7 @@ class DeployOpsController {
       case "memory" -> "可用内存不够、没有启动";
       case "web" -> "web 被 OOM 杀或重启过";
       case "operators-temp" -> "临时允许名单还没删";
+      case "backup" -> "备份没做成或没传到异地";
       default -> kind;
     };
   }

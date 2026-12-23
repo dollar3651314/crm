@@ -66,6 +66,8 @@ sudo test -f "$HOME_DIR/compose.yml" || fail "没有 $HOME_DIR/compose.yml"
 sudo grep -q '^CRM_DEPLOY=production$' "$HOME_DIR/.env" || fail ".env 不是生产模板"
 if sudo grep -qE '^  mt5-sim:' "$HOME_DIR/compose.yml"; then fail "生产编排里有 mt5-sim 服务"; fi
 systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
+systemctl is-active --quiet crm-backup.timer || fail "crm-backup.timer 没开"
+command -v age >/dev/null || fail "install --production 没装 age"
 # CI 专用（见开头）：镜像改指本机仓库，发信服务器改成不存在的地址
 sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
 echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
@@ -77,12 +79,18 @@ grep -q 'crm setup' /tmp/mainflow-update0.txt || fail "缺外部变量时没提�
 [ -z "$(docker ps -q --filter label=com.docker.compose.project=crm)" ] || fail "setup 之前就起了容器"
 
 step "② sudo crm setup（在伪终端里逐项输入假值；核对屏幕输出里一个值都没有）"
-# 假值，格式和 setup 的核对规则一致；顺序同 deploy/crm 的 SETUP_ITEMS
+# 第 8 批 B8-2：备份公钥。Amos 在自己电脑上 age-keygen、私钥进密码管理器；这里在 CI 的临时目录（不在 /opt/crm）生成假的一对，私钥给 backup-mainflow.sh 恢复时用
+AGEKEY="${RUNNER_TEMP:-/tmp}/mainflow-amos.agekey"
+rm -f "$AGEKEY"; age-keygen -o "$AGEKEY" 2>/dev/null
+AGEPUB="$(age-keygen -y "$AGEKEY")"
+# 异地目的地：Q2 没定，用本机另一个目录假装
+sudo mkdir -p /srv/crm-offsite && sudo chmod 700 /srv/crm-offsite
+# 假值，格式和 setup 的核对规则一致；顺序同 deploy/crm 的 SETUP_ITEMS，后面两项是 BACKUP_ITEMS
 sudo python3 -I - "$HOME_DIR/crm" \
   'https://mt5.mainflow.invalid' '1000' 'fake-mt5-password-1' \
   'https://topup.mainflow.invalid' 'fake-topup-key-00000001' 'fake-topup-secret-000001' \
   're_fake_mainflow_00000001' 'noreply@mainflow.invalid' 'https://hc.mainflow.invalid/ping/fake' \
-  'ops@mainflow.invalid' 'US,KP' 'crm.mainflow.invalid' <<'PY'
+  'ops@mainflow.invalid' 'US,KP' 'crm.mainflow.invalid' "$AGEPUB" /srv/crm-offsite <<'PY'
 import os, pty, select, sys, time
 tool, vals = sys.argv[1], sys.argv[2:]
 pid, fd = pty.fork()
@@ -112,6 +120,7 @@ leaked = [n for n, v in enumerate(vals) if v in text]
 if i != len(vals): sys.exit("setup 只问了 %d 项（应 %d 项）" % (i, len(vals)))
 if leaked: sys.exit("setup 的屏幕输出里出现了输入的值（第 %s 项）" % leaked)
 if "启动检查：通过" not in text: sys.exit("setup 最后的启动检查没通过")
+if "备份配置：通过" not in text: sys.exit("setup 的备份配置没通过")
 sys.exit(os.waitstatus_to_exitcode(st))
 PY
 [ "$(sudo stat -c '%a' "$HOME_DIR/.env")" = 600 ] || fail ".env 权限不是 600"

@@ -70,6 +70,8 @@ jobs:
               - 'e2e/**'
               - 'deploy/**'
               - 'scripts/web-tls-check.sh'
+              - 'scripts/deploy-mainflow.sh'
+              - 'scripts/backup-mainflow.sh'
             coverage:
               - '验收对照/**'
               - 'scripts/check-coverage*'
@@ -367,8 +369,10 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
         with:
           node-version: 22
+      # 第 8 批 B8-2：备份的用例用真的 age 加密、解密（开源系统包，不花钱）；没装就红，不跳过
       - name: deploy/crm 最小版的测试
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
           scripts/node-junit.sh e2e/reports deploy/crm.test.mjs
       - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
@@ -433,6 +437,9 @@ jobs:
       # 和真生产机不一样的地方（本机镜像仓库、假外部密钥、执行人核对放行）写在脚本开头
       - name: 生产机主流程（install --production、setup、发布、operators、rollback）
         run: scripts/deploy-mainflow.sh
+      # 第 8 批 B8-2 主流程（C166）：接着上一步装好的生产机，定时器全量 → 加密包传到异地目录 → binlog → 离线私钥恢复（--until / 全部回放），证件卷回来、恢复前审计导出加密
+      - name: 生产机备份主流程（加密全量、binlog、传异地、离线私钥恢复）
+        run: scripts/backup-mainflow.sh
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）

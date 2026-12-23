@@ -50,6 +50,12 @@ class DeployOpsTest extends AdminTestSupport {
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T11:00:00"))), ops.tokenForTests())
           .andExpect(jsonPath("$.raised").value(1));
       assertThat(openKeys()).hasSize(3);
+      // 第 8 批 B8-2：crm backup 报的（备份没做成 / 没传到异地）同样是高级提醒，标题写明是 crm backup
+      post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "backup", "detail", "上传异地失败 1 个", "atUtc", "2026-12-23T11:07:00"))), ops.tokenForTests())
+          .andExpect(jsonPath("$.raised").value(1));
+      assertThat(jdbc.queryForObject("SELECT title_zh FROM mt_alert WHERE open_key = 'MON:MON_SERVER:backup@2026-12-23T11'", String.class))
+          .isEqualTo("服务器告警（crm backup）：备份没做成或没传到异地");
+      assertThat(openKeys()).hasSize(4);
       // 拒绝：什么都不写
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "rm -rf", "detail", "x", "atUtc", "2026-12-23T12:00:00"))), ops.tokenForTests()).andExpect(status().isBadRequest());
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "昨天"))), ops.tokenForTests()).andExpect(status().isBadRequest());
@@ -57,7 +63,7 @@ class DeployOpsTest extends AdminTestSupport {
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T13:00:00"))), null).andExpect(status().isNotFound());
       post("/internal/ops/deploy-alerts", Map.of("alerts", List.of(Map.of("kind", "health", "detail", "x", "atUtc", "2026-12-23T13:00:00"))), "x" + ops.tokenForTests())
           .andExpect(status().isNotFound());
-      assertThat(openKeys()).as("被拒的一条都没写").hasSize(3);
+      assertThat(openKeys()).as("被拒的一条都没写").hasSize(4);
     } finally {
       clean();
     }
