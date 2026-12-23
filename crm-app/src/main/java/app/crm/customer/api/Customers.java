@@ -93,6 +93,9 @@ public interface Customers {
   /** 认证过没有（普通读，页面提示用） */
   boolean kycVerified(long id);
 
+  /** 最近一次改邮箱的时刻（UTC，第 7 批 B7-7）；没改过或没有这个客户是 null。出金提交判"改邮箱后 N 小时内不能出金"用 */
+  LocalDateTime emailChangedAt(long id);
+
   /**
    * 改客户的默认上级（{@code customer.parent_ib_id} 存的是上级 IB 的<b>客户 id</b>，空 = 没有上级；第 5 批 B5-6 IB 申请通过时、
    * B5-7 换上级时调，任务书 -6 Q7 A）。调用方先锁好客户行。

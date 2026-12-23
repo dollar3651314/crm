@@ -36,7 +36,7 @@ interface Switches {
   /** B3-1：GET/PUT /api/admin/settings/deposit 的回应（AdminDepositSettingsController.View） */
   deposit: { enabled: boolean; reason: string | null; chains: string[] };
   /** B4-4：GET/PUT /api/admin/settings/withdraw（AdminWithdrawSettingsController） */
-  withdraw: { enabled: boolean; min: number; maxPerTx: number; maxPerDay: number; makeupHoldHours: number; ratePerMinute: number };
+  withdraw: { enabled: boolean; min: number; maxPerTx: number; maxPerDay: number; makeupHoldHours: number; ratePerMinute: number; emailChangeHoldHours: number };
 }
 
 type Which = 'register' | 'open' | 'deposit' | 'withdraw';
@@ -122,6 +122,9 @@ function SwitchList() {
                   onChange={(x) => setWd({ ...wd, makeupHoldHours: Number(x ?? 1) })} data-testid="sw-wd-hold" /></label>
                 <label>{t('sw.wdRate')}<InputNumber min={1} max={60} precision={0} value={wd.ratePerMinute}
                   onChange={(x) => setWd({ ...wd, ratePerMinute: Number(x ?? 1) })} data-testid="sw-wd-rate" /></label>
+                {/* B7-7（R-05-02、AC-05-53）：改邮箱后多少小时内不能出金，默认 24 */}
+                <label>{t('sw.wdEmailHold')}<InputNumber min={1} max={168} precision={0} value={wd.emailChangeHoldHours}
+                  onChange={(x) => setWd({ ...wd, emailChangeHoldHours: Number(x ?? 1) })} data-testid="sw-wd-email-hold" /></label>
               </Space>
               <div style={{ marginTop: 8 }}>
                 <Button size="small" onClick={() => setLimitsOpen(true)} data-testid="sw-wd-save">{t('sw.saveLimits')}</Button>
