@@ -91,9 +91,29 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
 
   final List<Call> calls = new ArrayList<>();
 
-  /** 正常调用里允许不是 2xx 的（测试里没配 MT5 网关 / TopUP）："接口 状态码"，每个出现几次就写几次 */
-  static final List<String> NO_EXTERNAL = List.of("GET /api/portal/transfers/max 503", "POST /api/portal/transfers/wallet-to-mt5 409",
-      "POST /api/portal/transfers/mt5-to-wallet 409", "POST /api/portal/transfers/account-to-account 409");
+  /** 这条测试自己发过的请求编号（请求正文里的 requestId）：扫描时回应里 requestId 等于其中之一才不算"内部 id"（#165 复审方案 A） */
+  final Set<String> sentRequestIds = new TreeSet<>();
+
+  /** 回应里的错误码（JSON 的 code 字段）；没有或读不出就是"-" */
+  static String errorCode(MockHttpServletResponse res) {
+    try {
+      var n = tools.jackson.databind.json.JsonMapper.builder().build().readTree(res.getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+      return n != null && n.hasNonNull("code") ? n.get("code").asString() : "-";
+    } catch (Exception e) {
+      return "-";
+    }
+  }
+
+  @Override
+  protected org.springframework.test.web.servlet.ResultActions postJson(String url, Map<String, ?> body, jakarta.servlet.http.Cookie... cookies) throws Exception {
+    Object rid = body == null ? null : body.get("requestId");
+    if (rid instanceof String r) sentRequestIds.add(r);
+    return super.postJson(url, body, cookies);
+  }
+
+  /** 正常调用里允许不是 2xx 的（测试里没配 MT5 网关 / TopUP）："接口 状态码 错误码"，每个出现几次就写几次；错误码也要对上（换成别的错就红） */
+  static final List<String> NO_EXTERNAL = List.of("GET /api/portal/transfers/max 503 GATEWAY_URL_MISSING", "POST /api/portal/transfers/wallet-to-mt5 409 MT5_PAUSED",
+      "POST /api/portal/transfers/mt5-to-wallet 409 MT5_PAUSED", "POST /api/portal/transfers/account-to-account 409 MT5_PAUSED");
 
   /** 正常调用 */
   ResultActions call(String endpoint, Long self, ResultActions a) throws Exception {
@@ -610,7 +630,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     List<String> non2xx = new ArrayList<>();
     for (Call c : calls) {
       int st = c.res().getStatus();
-      if (!c.errorCase() && (st < 200 || st > 299)) non2xx.add(c.endpoint() + " " + st);
+      if (!c.errorCase() && (st < 200 || st > 299)) non2xx.add(c.endpoint() + " " + st + " " + errorCode(c.res()));
     }
     assertThat(non2xx).as("正常调用不是 2xx（错误路径用 err；没配外部服务的登记在 NO_EXTERNAL）").containsExactlyInAnyOrderElementsOf(NO_EXTERNAL);
     assertThat(failedOnce).as("每个门户接口至少一次出错调用").containsAll(portal.endpoints());
@@ -621,7 +641,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(nos.values()).as("B0 起新注册的都是新格式").allSatisfy(n -> assertThat(CustomerNo.isNew(n)).as(n).isTrue());
     Set<String> found = new LinkedHashSet<>();
     for (Call c : calls) {
-      LeakScan.scanBody(c.endpoint(), c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), c.self(), nos, found);
+      LeakScan.scanBody(c.endpoint(), c.res().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), c.self(), nos, sentRequestIds, found);
       LeakScan.scanHeaders(c.endpoint(), c.res(), c.self(), nos, found);
     }
     Map<String, Long> people = Map.of(ibEmail, ib, aEmail, a, bEmail, b);

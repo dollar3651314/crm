@@ -113,6 +113,48 @@ class AdjustmentDbTest {
   }
 
   @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管发起 -30 调账、自己领取、自己通过 → 照常执行（钱包 70、流水一条），审计\"领取\"\"通过\"标管理员单人完成，发一条高级提醒")
+  void adminAloneAdjustment() {
+    long c = customer("100.00");
+    Reviewer sa0 = staff("超管 SA", "ZJ-08");
+    Reviewer sa = new Reviewer(sa0.staffId(), sa0.name(), sa0.emailLc(), true, sa0.perms(), null, "127.0.0.1");
+    long id = create(ctx(sa), c, AdjustmentOps.SUBTRACT, "30.00", AdjustmentOps.NORMAL, null, "扣回");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(sa, aid); return null; });
+    tx(() -> { center.approve(sa, aid); return null; });
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("70.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("DONE");
+    assertThat(((Number) adj(id).get("reviewed_by")).longValue()).isEqualTo(sa.staffId());
+    for (String action : java.util.List.of("领取", "通过")) {
+      assertThat(jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type='approval' AND object_id=? AND action=?",
+          String.class, String.valueOf(aid), action)).contains("管理员单人完成");
+    }
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id=?", String.class, aid);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key=? AND level='HIGH'", Integer.class, "ADMIN_ALONE:" + no)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE open_key=?", String.class, "ADMIN_ALONE:" + no)).contains("30.00 USD");
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）的反面：非管理员 F1 自己发起的调账自己领取仍 403 SELF_INITIATED，审批单、钱包、审计、提醒都不变")
+  void nonAdminSelfAdjustmentRefused() {
+    long c = customer("100.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "20.00", AdjustmentOps.NORMAL, null, "补偿");
+    long aid = approvalId(id);
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
+    assertThatThrownBy(() -> tx(() -> { center.claim(f1, aid); return null; }))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(403);
+          assertThat(e.code()).isEqualTo("SELF_INITIATED");
+        });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class)).isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id=?", String.class, aid)).isEqualTo("PENDING");
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
+  }
+
+  @Test
   @DisplayName("AC-13-02 后台调账列表按状态 / 来源筛、详情带方向和审批单")
   void ac1302ListAndDetail() {
     long c = customer("100.00");

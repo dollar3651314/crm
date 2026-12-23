@@ -296,13 +296,30 @@ public class ApprovalCenter {
     return new BizException(404, "NOT_FOUND", "没有这张审批单");
   }
 
+  /**
+   * 管理员一个人就可以做所有事情（已定：Amos 12-23）：管理员（预置角色 sa 超管，{@link Reviewer#superAdmin}；测试管理员不能审批、不算）
+   * 自己发起的单可以自己领取、通过、驳回。非管理员照旧拦"不能审自己发起的单"。各类型自己的分人规则（{@link ApprovalTypeHandler#reviewerBlocked}）由处理器自己对管理员放行。
+   */
+  static boolean adminAlone(Reviewer r) {
+    return r.superAdmin();
+  }
+
+  /** 审计 after 里的"管理员单人完成"标记（{@link #ADMIN_ALONE_KEY}）：管理员审自己发起的单时加上 */
+  public static final String ADMIN_ALONE_KEY = "adminAlone";
+  public static final String ADMIN_ALONE_TEXT = "管理员单人完成（自己发起、自己审）";
+
+  private static Map<String, Object> after(Reviewer r, Approval a, String status) {
+    if (!(adminAlone(r) && a.initiatedByStaff(r.staffId()))) return Map.of("status", status);
+    return Map.of("status", status, ADMIN_ALONE_KEY, ADMIN_ALONE_TEXT);
+  }
+
   /** 这个人现在能不能动这张单：能 → null，不能 → 原因码（列表的"去审"、详情的提示、执行时都用这一个判断） */
   String blocker(Reviewer r, Approval a, Kind k, LocalDateTime now) {
     if (Approval.WITHDRAWN.equals(a.status())) return "WITHDRAWN";
     if (a.finished()) return "FINISHED";
     if (Approval.SUSPENDED.equals(a.status())) return "SUSPENDED";
     if (!r.canReview(k.row().reviewPerm())) return "NO_PERMISSION";
-    if (a.initiatedByStaff(r.staffId())) return "SELF_INITIATED";
+    if (a.initiatedByStaff(r.staffId()) && !adminAlone(r)) return "SELF_INITIATED";
     if (selfCustomer(r, a, k)) return "SELF_CUSTOMER";
     String typeRule = k.handler().reviewerBlocked(r, a);
     if (typeRule != null) return typeRule;
@@ -366,7 +383,7 @@ public class ApprovalCenter {
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
     if (!repo.claim(id, r.staffId(), r.name(), now)) throw stateChanged();
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "领取", Map.of("status", a.status()),
-        Map.of("status", Approval.CLAIMED), null, r.ip(), null, false));
+        after(r, a, Approval.CLAIMED), null, r.ip(), null, false));
     return true;
   }
 
@@ -577,7 +594,7 @@ public class ApprovalCenter {
       throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
-        Map.of("status", Approval.APPROVED), null, r.ip(), why, false));
+        after(r, a, Approval.APPROVED), null, r.ip(), why, false));
     java.math.BigDecimal amount = l.k().handler().approvedAmount(a, l.subject());
     ApprovalFinished f = finished(l.k(), a, Approval.APPROVED, r.staffId(), null);
     events.publishEvent(amount == null ? f : new ApprovalFinished(f.approvalId(), f.no(), f.type(), f.typeNameZh(), f.typeNameEn(), f.typeNotifies(), f.result(),
@@ -618,7 +635,7 @@ public class ApprovalCenter {
     repo.insertStep(id, r.staffId(), r.name(), Approval.REJECTED, why, now);
     l.k().handler().onRejected(a, r, why, l.subject());
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "驳回", Map.of("status", Approval.CLAIMED),
-        Map.of("status", Approval.REJECTED), null, r.ip(), why, false));
+        after(r, a, Approval.REJECTED), null, r.ip(), why, false));
     events.publishEvent(finished(l.k(), a, Approval.REJECTED, r.staffId(), why));
   }
 

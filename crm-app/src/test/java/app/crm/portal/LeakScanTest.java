@@ -49,18 +49,26 @@ class LeakScanTest {
     return found;
   }
 
+  static Set<String> sent(String body, String... requestIds) {
+    Set<String> found = new LinkedHashSet<>();
+    LeakScan.scanBody("GET /api/portal/x", body, SELF, NOS, Set.of(requestIds), found);
+    return found;
+  }
+
   @Test
-  @DisplayName("#165 复审 🟡1：requestId（客户自带的请求编号）是非纯数字字符串时不报；是数字、纯数字字符串、空串、对象时照样报；requestid / request_id / orderRequestId 等别的写法照样报；值里有别人的客户号照样报")
+  @DisplayName("#165 复审（方案 A）：requestId 的值等于契约测试自己发过的请求编号才不报；服务端生成的（r-1234 这种非纯数字的也算）、没发过的、数字、空串、对象照样报；别的键名写法照样报；值里有别人的客户号照样报")
   void 客户自带的请求编号() {
-    assertThat(body("{\"requestId\":\"leak-ok-withdraw\"}")).isEmpty();
-    assertThat(body("{\"requestId\":12345}")).containsExactly("KEY GET /api/portal/x requestId");
-    assertThat(body("{\"requestId\":\"12345\"}")).containsExactly("KEY GET /api/portal/x requestId");
-    assertThat(body("{\"requestId\":\"\"}")).containsExactly("KEY GET /api/portal/x requestId");
-    assertThat(body("{\"requestId\":{\"a\":1}}")).contains("KEY GET /api/portal/x requestId");
-    assertThat(body("{\"requestid\":\"abc\"}")).containsExactly("KEY GET /api/portal/x requestid");
-    assertThat(body("{\"request_id\":\"abc\"}")).containsExactly("KEY GET /api/portal/x request_id");
-    assertThat(body("{\"orderRequestId\":\"abc\"}")).containsExactly("KEY GET /api/portal/x orderRequestId");
-    assertThat(body("{\"requestId\":\"x-C8M3QZ7KD2X6\"}")).containsExactly("OTHER_NO GET /api/portal/x");
+    assertThat(sent("{\"requestId\":\"leak-ok-withdraw\"}", "leak-ok-withdraw")).isEmpty();
+    // 反例：服务端生成、非纯数字（以前按"非纯数字就放行"会漏）
+    assertThat(sent("{\"requestId\":\"r-1234\"}", "leak-ok-withdraw")).containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(body("{\"requestId\":\"leak-ok-withdraw\"}")).as("没告诉扫描器发过什么 = 一个都不放").containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(sent("{\"requestId\":12345}", "12345")).as("数字不是字符串，不算客户发的").containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(sent("{\"requestId\":\"\"}", "leak-ok-withdraw")).containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(sent("{\"requestId\":{\"a\":1}}", "leak-ok-withdraw")).contains("KEY GET /api/portal/x requestId");
+    assertThat(sent("{\"requestid\":\"abc\"}", "abc")).containsExactly("KEY GET /api/portal/x requestid");
+    assertThat(sent("{\"request_id\":\"abc\"}", "abc")).containsExactly("KEY GET /api/portal/x request_id");
+    assertThat(sent("{\"orderRequestId\":\"abc\"}", "abc")).containsExactly("KEY GET /api/portal/x orderRequestId");
+    assertThat(sent("{\"requestId\":\"x-C8M3QZ7KD2X6\"}", "x-C8M3QZ7KD2X6")).as("放过的是键名，值照样扫").containsExactly("OTHER_NO GET /api/portal/x");
   }
 
   @Test
