@@ -31,12 +31,12 @@ const compose = ({ extra = '', services } = {}) => ({
 const reg = () => ({
   accounts: {
     crm_migrate: {
-      密码变量: 'CRM_DB_MIGRATE_PASSWORD', 密码给谁: ['mysql', 'crm-app'],
+      主机: '%', 密码变量: 'CRM_DB_MIGRATE_PASSWORD', 密码给谁: ['mysql', 'crm-app'],
       授权: ["GRANT ALL PRIVILEGES ON `crm`.* TO 'crm_migrate'@'%' WITH GRANT OPTION"], 全局权限: {},
       拒绝用例: [{ 文件: 'T.java', 含: '迁移账号改删也被拦' }],
     },
     crm_bk: {
-      密码变量: 'CRM_DB_BK_PASSWORD', 密码给谁: ['mysql'],
+      主机: '%', 密码变量: 'CRM_DB_BK_PASSWORD', 密码给谁: ['mysql'],
       授权: ["GRANT SELECT ON `crm`.* TO 'crm_bk'@'%'", "GRANT RELOAD ON *.* TO 'crm_bk'@'%'"], 全局权限: { RELOAD: '切 binlog 要它（FLUSH BINARY LOGS）' },
       拒绝用例: [{ 文件: 'm.sh', 含: 'DELETE 被拒 1142' }],
     },
@@ -48,8 +48,10 @@ const run = (c = compose(), r = reg()) => check([c], r, io);
 
 test('登记一致：通过', () => {
   assert.deepEqual(run(), []);
-  const { users, grants } = parseAccounts(SCRIPT());
+  const { users, hosts, grants, unknown } = parseAccounts(SCRIPT());
   assert.deepEqual(users, { crm_migrate: 'CRM_DB_MIGRATE_PASSWORD', crm_bk: 'CRM_DB_BK_PASSWORD' });
+  assert.deepEqual(hosts, { crm_migrate: '%', crm_bk: '%' });
+  assert.deepEqual(unknown, []);
   assert.deepEqual(grants.crm_bk, ["GRANT SELECT ON `crm`.* TO 'crm_bk'@'%'", "GRANT RELOAD ON *.* TO 'crm_bk'@'%'"]);
 });
 
@@ -67,7 +69,7 @@ test('绕过：新建账号不登记、多授一条、改一项权限、换密�
 test('绕过：小写关键字、多余空格、不带引号的账号名、拆成两行、给没建的账号授权、认不出的写法都不放过', () => {
   assert.match(run(compose({ extra: "grant   delete\n  on *.* to crm_bk@'%';\n" })).join(), /crm_bk 的授权和登记的不一样/);
   assert.match(run(compose({ extra: "GRANT SELECT ON *.* TO 'ghost'@'%';\n" })).join(), /给没在这里建的账号 ghost 授权/);
-  assert.match(run(compose({ extra: "CREATE USER IF NOT EXISTS 'y'@'%' IDENTIFIED WITH caching_sha2_password BY 'x';\n" })).join(), /认不出的建账号语句/);
+  assert.match(run(compose({ extra: "CREATE USER IF NOT EXISTS 'y'@'%' IDENTIFIED WITH caching_sha2_password BY 'x';\n" })).join(), /认不出的语句/);
   assert.match(run(compose({ extra: "GRANT PROXY ON ''@'' TO 'crm_bk'@'%';\n" })).join(), /认不出的授权语句|授权和登记的不一样/);
 });
 
@@ -127,4 +129,51 @@ test('真仓库：deploy/compose*.yml 和 deploy/db-accounts.json 一致', () =>
   assert.ok(composes.some((c) => c.doc?.configs?.['crm-mysql-accounts']), '至少一个 compose 建账号');
   const r = JSON.parse(readFileSync(join(ROOT, 'deploy/db-accounts.json'), 'utf8'));
   assert.deepEqual(check(composes, r, { exists: (f) => existsSync(join(ROOT, f)), read: (f) => readFileSync(join(ROOT, f), 'utf8') }), []);
+});
+
+test('绕过：compose 少授一条、登记表多写一条都报（不是"compose 的是登记的子集就行"，#179 审查 🟡2）', () => {
+  // compose 少授：登记了 RELOAD，compose 里删掉这一条
+  const less = compose();
+  less.doc.configs['crm-mysql-accounts'].content = SCRIPT().replace("GRANT RELOAD ON *.* TO 'crm_bk'@'%';\n", '');
+  assert.match(run(less).join(), /crm_bk 的授权和登记的不一样/);
+  // 登记表多写：compose 没授 DELETE，登记表多一条
+  const r = reg();
+  r.accounts.crm_bk['授权'].push("GRANT DELETE ON `crm`.* TO 'crm_bk'@'%'");
+  assert.match(run(compose(), r).join(), /crm_bk 的授权和登记的不一样/);
+});
+
+test('绕过：主机名保留比对，\'10.%\' 不等于 \'%\'（建账号、授权都看，#179 审查 🟡3）', () => {
+  const host = compose();
+  host.doc.configs['crm-mysql-accounts'].content = SCRIPT().replace("CREATE USER 'crm_bk'@'%'", "CREATE USER 'crm_bk'@'10.%'");
+  assert.match(run(host).join(), /crm_bk 建在主机 '10\.%'，登记的是 '%'/);
+  const g = compose();
+  g.doc.configs['crm-mysql-accounts'].content = SCRIPT().replace("GRANT SELECT ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_bk'@'%'", () => "GRANT SELECT ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_bk'@'10.%'");
+  assert.equal(g.doc.configs['crm-mysql-accounts'].content, SCRIPT().replace("'crm_bk'@'%';\nGRANT RELOAD", () => "'crm_bk'@'10.%';\nGRANT RELOAD"), '只改了主机（替换串里的 $$ 用函数，不被当成 $）');
+  assert.match(run(g).join(), /crm_bk 的授权和登记的不一样/);
+  assert.match(run(compose({ extra: "CREATE USER 'crm_bk'@'localhost' IDENTIFIED BY '$${CRM_DB_BK_PASSWORD}';\n" })).join(), /crm_bk 建了两次/);
+});
+
+test('绕过：系统表、ALTER USER、角色、heredoc 外的 SQL 一律报认不出的语句（#179 审查 🟡4）', () => {
+  for (const extra of [
+    "INSERT INTO mysql.user (Host, User) VALUES ('%', 'x');\n",
+    "UPDATE \\`mysql\\`.db SET Delete_priv = 'Y';\n",
+    "GRANT SELECT ON mysql.* TO 'crm_bk'@'%';\n",
+    "ALTER USER 'crm_bk'@'%' IDENTIFIED BY 'x';\n",
+    "CREATE ROLE 'r_all';\n",
+    "GRANT 'r_all' TO 'crm_bk'@'%';\n",
+    "SET DEFAULT ROLE ALL TO 'crm_bk'@'%';\n",
+    "FLUSH PRIVILEGES;\n",
+  ]) {
+    assert.match(run(compose({ extra })).join(), /认不出的语句/, extra);
+  }
+  const out = compose();
+  out.doc.configs['crm-mysql-accounts'].content = SCRIPT() + `mysql -uroot -e "GRANT ALL ON *.* TO 'crm_bk'@'%'"\n`;
+  assert.match(run(out).join(), /认不出的语句（[^）]*）：（heredoc 外）mysql -uroot -e/);
+});
+
+test('绕过：服务用 env_file 直接报（.env 里全部密码都给了它，#179 审查 🟡1）', () => {
+  const base = compose().doc.services;
+  for (const env_file of [['.env'], '.env', [{ path: '.env', required: false }]]) {
+    assert.match(run(compose({ services: { ...base, web: { ...base.web, env_file } } })).join(), /服务 web 用了 env_file/, JSON.stringify(env_file));
+  }
 });

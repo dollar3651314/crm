@@ -15,30 +15,57 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 
-/** 建账号脚本（compose 里 configs.crm-mysql-accounts.content）→ { users: {名字: 密码变量}, grants: {名字: [规范化的 GRANT]} } */
+/**
+ * 建账号脚本（compose 里 configs.crm-mysql-accounts.content）→
+ * { users: {名字: 密码变量}, hosts: {名字: 主机}, grants: {名字: [规范化的 GRANT（保留主机）]}, unknown: [认不出的语句], dup: [建了两次的名字] }
+ * SQL 只认 heredoc（<<SQL … SQL）里的，每条只能是 CREATE USER '名字'@'主机' IDENTIFIED BY '$${变量}' 或 GRANT … ON … TO '名字'@'主机' [WITH GRANT OPTION]；
+ * 别的一律进 unknown（ALTER USER、CREATE ROLE、SET DEFAULT ROLE、碰 mysql. 系统表……：#179 审查 🟡4）。heredoc 外出现 SQL 关键字的行也进 unknown。
+ * 主机原样保留（#179 审查 🟡3：'crm_migrate'@'10.%' 和 '%' 是两个账号）。
+ */
+const Q = "['`\"]?";
+const CREATE_RE = new RegExp(`^CREATE USER (?:IF NOT EXISTS )?(${Q})([\\w$]+)\\1@(${Q})([^'\`"\\s]+)\\3 IDENTIFIED BY '\\$\\$\\{(\\w+)\\}'$`, 'i');
+const GRANT_RE = new RegExp(`^GRANT (.+?) ON (\\S+) TO (${Q})([\\w$]+)\\3@(${Q})([^'\`"\\s]+)\\5( WITH GRANT OPTION)?$`, 'i');
+/** 系统库：mysql.xxx、`mysql`.xxx */
+const SYS_RE = /(^|[^\w$`])`?mysql`?\s*\./i;
+/** heredoc 外不该出现的 SQL（含 mysql -e "…" 这类） */
+const OUTSIDE_RE = /\b(?:CREATE|ALTER|DROP|RENAME)\s+(?:USER|ROLE)\b|\bSET\s+(?:DEFAULT\s+)?ROLE\b|\bGRANT\b|\bREVOKE\b|\b(?:INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|REPLACE\s+INTO)\b|(^|[^\w$`])`?mysql`?\s*\./i;
+const HEREDOC_RE = /<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g;
+
 export function parseAccounts(content) {
   const users = {};
+  const hosts = {};
   const grants = {};
-  const stmts = String(content).replace(/\\`/g, '`').split(';').map((s) => s.replace(/\s+/g, ' ').trim());
-  for (const s0 of stmts) {
-    const s = s0.replace(/^.*?\b(CREATE USER|GRANT)\b/i, '$1');
-    let m = /^CREATE USER (?:IF NOT EXISTS )?['`"]?([\w$]+)['`"]?@\S+ IDENTIFIED BY '\$\$\{(\w+)\}'/i.exec(s);
+  const unknown = [];
+  const dup = [];
+  const bodies = [];
+  const outside = String(content).replace(HEREDOC_RE, (_, q, tag, body) => {
+    bodies.push(body);
+    return '\n';
+  });
+  for (const line of outside.split('\n')) if (OUTSIDE_RE.test(line)) unknown.push(`（heredoc 外）${line.trim()}`);
+  const stmts = bodies.join(';\n').replace(/\\`/g, '`').split(';').map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  for (const st of stmts) {
+    if (SYS_RE.test(st)) {
+      unknown.push(st);
+      continue;
+    }
+    let m = CREATE_RE.exec(st);
     if (m) {
-      users[m[1]] = m[2];
+      if (m[2] in users) dup.push(m[2]);
+      users[m[2]] = m[5];
+      hosts[m[2]] = m[4];
       continue;
     }
-    if (/^CREATE USER\b/i.test(s)) {
-      users[`?${s}`] = null;
-      continue;
-    }
-    m = /^GRANT (.+?) ON (\S+) TO ['`"]?([\w$]+)['`"]?@\S+?( WITH GRANT OPTION)?$/i.exec(s);
+    m = GRANT_RE.exec(st);
     if (m) {
       const target = m[2].replace(/`\$\$\{MYSQL_DATABASE\}`/g, '`crm`');
-      const privs = m[1].split(',').map((p) => p.trim().toUpperCase().replace(/\s+/g, ' ')).join(', ');
-      (grants[m[3]] ??= []).push(`GRANT ${privs} ON ${target} TO '${m[3]}'@'%'${m[4] ? ' WITH GRANT OPTION' : ''}`);
-    } else if (/^GRANT\b/i.test(s)) (grants['?'] ??= []).push(s);
+      const privs = m[1].split(',').map((x) => x.trim().toUpperCase().replace(/\s+/g, ' ')).join(', ');
+      (grants[m[4]] ??= []).push(`GRANT ${privs} ON ${target} TO '${m[4]}'@'${m[6]}'${m[7] ? ' WITH GRANT OPTION' : ''}`);
+      continue;
+    }
+    unknown.push(st);
   }
-  return { users, grants };
+  return { users, hosts, grants, unknown, dup };
 }
 
 const norm = (g) => g.replace(/\s+/g, ' ').trim().replace(/^GRANT (.+?) ON/i, (_, p) => `GRANT ${p.split(',').map((x) => x.trim().toUpperCase()).join(', ')} ON`);
@@ -60,18 +87,19 @@ export function check(composes, registry, { exists = existsSync, read = (f) => r
     const content = doc?.configs?.['crm-mysql-accounts']?.content;
     const services = doc?.services ?? {};
     if (content !== undefined) {
-      const { users, grants } = parseAccounts(content);
+      const { users, hosts, grants, unknown, dup } = parseAccounts(content);
+      for (const st of unknown) {
+        problems.push(`${file}：认不出的语句（建账号脚本只认 heredoc 里的 CREATE USER '名字'@'主机' IDENTIFIED BY '$\${变量}' 和 GRANT … TO '名字'@'主机'；ALTER USER、角色、系统表 mysql.* 一律不认）：${st}`);
+      }
+      for (const u of dup) problems.push(`${file}：账号 ${u} 建了两次（不同主机就是两个账号，各要登记）`);
       for (const [u, v] of Object.entries(users)) {
-        if (v === null) {
-          problems.push(`${file}：认不出的建账号语句（只认 CREATE USER '名字'@'%' IDENTIFIED BY '$\${变量}'）：${u.slice(1)}`);
-          continue;
-        }
         created.add(u);
         if (!acc[u]) {
-          problems.push(`${file}：账号 ${u} 没在 deploy/db-accounts.json 登记（用途、密码给谁、授权、全局权限用途、拒绝用例）`);
+          problems.push(`${file}：账号 ${u} 没在 deploy/db-accounts.json 登记（用途、主机、密码给谁、授权、全局权限用途、拒绝用例）`);
           continue;
         }
         if (acc[u]['密码变量'] !== v) problems.push(`${file}：账号 ${u} 的密码变量是 ${v}，登记的是 ${acc[u]['密码变量']}`);
+        if (acc[u]['主机'] !== hosts[u]) problems.push(`${file}：账号 ${u} 建在主机 '${hosts[u]}'，登记的是 '${acc[u]['主机']}'（'%' 和 '10.%' 是两个账号）`);
         const got = (grants[u] ?? []).map(norm);
         const want = (acc[u]['授权'] ?? []).map(norm);
         if (JSON.stringify([...got].sort()) !== JSON.stringify([...want].sort())) {
@@ -79,11 +107,12 @@ export function check(composes, registry, { exists = existsSync, read = (f) => r
         }
       }
       for (const [u, gs] of Object.entries(grants)) {
-        if (u === '?') for (const g of gs) problems.push(`${file}：认不出的授权语句：${g}`);
-        else if (!(u in users)) problems.push(`${file}：给没在这里建的账号 ${u} 授权：${gs.join('；')}`);
+        if (!(u in users)) problems.push(`${file}：给没在这里建的账号 ${u} 授权：${gs.join('；')}`);
       }
     }
     for (const [svc, def] of Object.entries(services)) {
+      // env_file：.env 整个交给这个服务，看不出拿到了哪些密码，等于拿到全部账号（#179 审查 🟡1）
+      if (def && Object.hasOwn(def, 'env_file')) problems.push(`${file}：服务 ${svc} 用了 env_file，看不出它拿到了哪些密码（.env 里全部账号的密码都给了它）；改成 environment 逐个写`);
       const text = JSON.stringify(def ?? {});
       for (const [u, a] of Object.entries(acc)) {
         const v = a['密码变量'];
