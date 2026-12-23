@@ -1863,7 +1863,9 @@ print(json.dumps({"file": None, "atUtc": at, "serverUuid": uuid, "binlogFile": p
 backup_full() { # $1 用途（daily / before-topup / manual）
   local why=$1 dir="$CRM_HOME/backups" r ts at name tables uuid last
   r="$(env_value CRM_BACKUP_AGE_RECIPIENT)"
-  ts="$(date -u +%Y%m%dT%H%M%SZ)"; at="$(date -u '+%Y-%m-%d %H:%M:%S')"
+  # 文件名按秒：同一秒里已有一份（手动连着跑两次）就等到下一秒，不覆盖已有的备份
+  while ts="$(date -u +%Y%m%dT%H%M%SZ)"; [ -e "$dir/crm-full-$ts.tar.age" ]; do sleep 1; done
+  at="$(date -u '+%Y-%m-%d %H:%M:%S')"
   name="crm-full-$ts.tar.age"
   say "全量备份（$why）：crm 库 + 证件卷 → $dir/$name"
   BACKUP_STAGE="$(mktemp -d "$dir/.stage-XXXXXX")" || { backup_failed "全量备份没做：建不了临时目录"; return 1; }
@@ -1924,7 +1926,8 @@ for n in closed:
     "") say "没有新的 binlog 要传"; return 0 ;;
   esac
   mapfile -t names <<< "$sel"
-  ts="$(date -u +%Y%m%dT%H%M%SZ)"; name="crm-binlog-$ts.tar.age"
+  while ts="$(date -u +%Y%m%dT%H%M%SZ)"; [ -e "$dir/crm-binlog-$ts.tar.age" ]; do sleep 1; done
+  name="crm-binlog-$ts.tar.age"
   say "binlog 备份：${names[*]} → $dir/$name"
   BACKUP_STAGE="$(mktemp -d "$dir/.stage-XXXXXX")" || { backup_failed "binlog 备份没做：建不了临时目录"; return 1; }
   for n in "${names[@]}"; do

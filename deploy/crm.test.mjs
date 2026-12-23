@@ -2535,6 +2535,14 @@ test('B8-2 上传异地失败 → 高级提醒（类别 backup）、本机那份
   assert.equal(d5.execIn().find((b) => b.alerts).alerts[0].kind, 'backup');
 });
 
+test('B8-2 同一秒里连着做两次全量：第二份等到下一秒，不覆盖第一份', () => {
+  const { home, dest } = backupHome();
+  const d = fakeDocker('', resolvedProd(), { dump: FULL_DUMP, kyc: kycTar() });
+  for (let i = 0; i < 2; i++) assert.equal(bk(['backup', '--full'], { home, d }).status, 0);
+  assert.equal(pkgs(join(home, 'backups'), 'full').length, 2);
+  assert.equal(pkgs(dest, 'full').length, 2);
+});
+
 test('B8-2 备份中途失败（导出 / 证件卷 / 没有 binlog 位置）→ 高级提醒、这次不留半成品和明文临时目录，上一份好的不动、不删', () => {
   const { home } = backupHome();
   const d = fakeDocker('', resolvedProd(), { dump: FULL_DUMP, kyc: kycTar() });
