@@ -104,8 +104,8 @@ class OpsController {
   void check(HttpServletRequest req) {
     boolean local;
     try {
-      local = InetAddress.getByName(req.getRemoteAddr()).isLoopbackAddress();
-    } catch (IOException e) {
+      local = InetAddress.ofLiteral(req.getRemoteAddr()).isLoopbackAddress();
+    } catch (IllegalArgumentException | NullPointerException e) {
       local = false;
     }
     String h = req.getHeader("X-Crm-Ops");

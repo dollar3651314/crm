@@ -24,5 +24,11 @@ class RestoreOpsProfilesTest extends AdminTestSupport {
     mvc.perform(MockMvcRequestBuilders.post("/internal/ops/profiles").header("X-Crm-Ops", "x" + ops.tokenForTests()).contentType("application/json").content("{}"))
         .andExpect(status().isNotFound());
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).isEqualTo(audits);
+    // crm-arch-hardening#2：来源地址只按 IP 字面量认（InetAddress.ofLiteral，不查 DNS）——"localhost" 不算本机，带对的令牌也 404
+    mvc.perform(MockMvcRequestBuilders.post("/internal/ops/profiles").with(r -> {
+      r.setRemoteAddr("localhost");
+      return r;
+    }).header("X-Crm-Ops", ops.tokenForTests()).contentType("application/json").content("{}")).andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).isEqualTo(audits);
   }
 }
