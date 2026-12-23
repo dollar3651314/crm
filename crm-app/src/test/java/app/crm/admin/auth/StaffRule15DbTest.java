@@ -154,34 +154,48 @@ class StaffRule15DbTest extends ConcurrencySupport {
   }
 
   /**
-   * #5 误报的证据（EmailOwners#staffUses → 锁 lockActiveSuperAdmins / roleForUpdate / rolePermsForShare，新建员工）：快照由邮箱锁之后的第一句普通读定下，
-   * 之后锁上的角色行、权限点、在职超管都是加锁读（读最新）；锁后剩下的普通读只有两类：① 按邮箱查员工（byEmail）——写这个邮箱的都要先拿同一把邮箱锁
-   *（EmailClaimRuleTest 机器检查），这把锁在快照之前就拿到了，快照之后不会有人改这个邮箱：下面实测同邮箱的另一笔新建在等邮箱锁，放开后它回"邮箱已存在"；
-   * ② 团队（checkTeam）——生产代码没有改 team 行的语句（PlainReadFirstTest#误报5_团队行只插不改 守着，以后加了"停用团队"这条证据就不成立，要重判）。
-   * 注册那一条（staffUses → 锁 CustomerRepo#clashedOnCustomerNo）的证据是 CustomerNoClashTest#快照之后别人提交的撞号：撞号判断本身用当前读。
+   * #5（EmailOwners 查占用定快照 → 之后才锁在职超管 / 角色行 / 权限点，新建员工；crm-rule15-legacy-review#1 🔴1 定直接修）：
+   * 乙（新建员工）在等邮箱锁期间，同一邮箱有客户注册提交了；乙拿到锁后必须看得到这个客户、回 409 EMAIL_EXISTS，不能建出同邮箱的员工。
+   * 闸门是迁移账号的另一条连接：先拿同一把邮箱锁（模拟正在注册的事务），乙排上队后插客户、提交、放锁。
+   * 变异 V5（审查给的：在 claim 之前加一句 repo.byEmail，让快照早于邮箱锁）下这条红：乙的快照里没有这个客户，建出了同邮箱员工。
    */
   @Test
-  @DisplayName("#5 误报证据：新建员工（邮箱锁之后定快照）排在角色行的锁后面时，同邮箱的另一笔新建在等邮箱锁、做不完；放开后先来的成功，后来的 409 EMAIL_EXISTS。"
-      + "生产代码没有改 team 行的语句（团队状态不会在快照之后变）")
-  void createSnapshotAfterEmailLock() throws Exception {
+  @DisplayName("#5 新建员工等邮箱锁期间，同一邮箱的客户注册提交了：拿到锁后看得到这个客户，回 409 EMAIL_EXISTS，不建出同邮箱员工")
+  void createSeesCustomerRegisteredWhileWaitingEmailLock() throws Exception {
     Staff sa = staff("sa", "R15-SA");
     String email = "r15five" + System.nanoTime() + "@example.test";
-    long op = roleId("op");
-    try (Connection g = gate("SELECT id FROM role WHERE id = ? FOR UPDATE", op)) {
-      Future<Long> a = pool.submit(() -> staffService.create(saCtx(sa), email, "R15 甲", op, "新建", true));
-      await(g, a, "新建员工甲");
-      Future<Long> b = pool.submit(() -> staffService.create(saCtx(sa), email, "R15 乙", roleId("cs"), "新建", true));
-      // 等"在等邮箱锁（命名锁）的连接"数到 1（LockWaits.await 只要一个计数函数，这里数命名锁，不数行锁）
-      LockWaits.await(env, LockWaits.threadId(g), this::userLockWaits, 1, List.of(b), "等邮箱锁的新建员工乙");
-      assertThat(b.isDone()).as("同邮箱的另一笔新建应当在等邮箱锁").isFalse();
-      assertThat(userLockWaits()).as("在等邮箱锁的连接").isEqualTo(1);
-      g.rollback();
-      assertThat(a.get()).isPositive();
+    String lc = email.toLowerCase(java.util.Locale.ROOT);
+    try (Connection g = LockWaits.connect(env)) {
+      try (PreparedStatement ps = g.prepareStatement("SELECT GET_LOCK(" + EMAIL_LOCK_NAME + ", 0)")) {
+        ps.setString(1, lc);
+        try (java.sql.ResultSet rs = ps.executeQuery()) {
+          rs.next();
+          assertThat(rs.getInt(1)).as("闸门拿到邮箱锁").isEqualTo(1);
+        }
+      }
+      Future<Long> b = pool.submit(() -> staffService.create(saCtx(sa), email, "R15 乙", roleId("op"), "新建", true));
+      LockWaits.await(env, LockWaits.threadId(g), () -> emailLockWaits(lc), 1, List.of(b), "等邮箱锁的新建员工乙");
+      assertThat(b.isDone()).as("闸门没放锁时乙应该还在等邮箱锁").isFalse();
+      // 闸门这边（自动提交）插同邮箱的客户，再放锁
+      try (PreparedStatement ps = g.prepareStatement("INSERT INTO customer (customer_no, email, email_lc, name, password_hash, country_code, status, ref_source,"
+          + " created_at, updated_at) VALUES (?,?,?,?, 'x', 'CN', 'ACTIVE', '自然流量', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))")) {
+        ps.setString(1, "KH-R15-" + (System.nanoTime() % 1_000_000_000L));
+        ps.setString(2, email);
+        ps.setString(3, lc);
+        ps.setString(4, "R15 客户");
+        ps.executeUpdate();
+      }
+      try (PreparedStatement ps = g.prepareStatement("SELECT RELEASE_LOCK(" + EMAIL_LOCK_NAME + ")")) {
+        ps.setString(1, lc);
+        ps.executeQuery().close();
+      }
       assertThat(cause(b)).isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("EMAIL_EXISTS"));
+    } finally {
+      jdbc.update("DELETE FROM customer WHERE email_lc = ? AND customer_no LIKE 'KH-R15-%'", lc);
     }
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE email_lc = ?", Integer.class, email)).isEqualTo(1);
-    // 团队状态不会变（生产代码只插 team 行、不改）：PlainReadFirstTest#误报5_团队行只插不改 用解析器守着
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE email_lc = ?", Integer.class, lc)).as("没建出同邮箱的员工").isZero();
   }
+
 
   @Test
   @DisplayName("#4 / #10 / #19 改法本身：员工不存在、链接无效、凭据无效仍在事务外直接拒（不开事务、不加锁）")

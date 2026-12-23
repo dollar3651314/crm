@@ -260,32 +260,43 @@ public class StaffService {
     return email == null ? "" : email.strip().toLowerCase(Locale.ROOT);
   }
 
-  /** 新建员工（已邀请）并发邀请邮件；返回员工号 */
-  @Transactional
+  /** 新建员工（已邀请）并发邀请邮件；返回员工号（不开事务：下面那个重载自己在事务外看角色、再开事务，规则 15 #5） */
   public long create(AdminContext ctx, String email, String name, long roleId, String reason, boolean confirmed) {
     return create(ctx, email, name, roleId, null, reason, confirmed);
   }
 
   /** 新建员工；销售类角色要带 teamId（R-14-05），写第一段团队段（不设起点，T-13） */
-  @Transactional
   public long create(AdminContext ctx, String email, String name, long roleId, Long teamId, String reason, boolean confirmed) {
     String e = email == null ? "" : email.strip();
     if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
-    reason = requireReason(reason, confirmed);
+    String why = requireReason(reason, confirmed);
     String lc = normEmail(e);
-    // 邮箱全系统唯一（Amos 2026-12-18，员工和客户也不能重复）：事务第一条语句拿邮箱锁再查两张表（EmailOwners；之前读过表的话快照太早，查不到同时注册的客户）。
+    // 事务外看一眼角色是不是超管（角色代码建了不改）：事务里第一句就能直接锁在职超管集合，不先普通读角色（规则 15 #5，crm-rule15-legacy-review#1 🔴1）
+    StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
+    Long saRoleId = peekRole != null && "sa".equals(peekRole.code()) ? peekRole.id() : null;
+    Long id = tx.execute(st -> createTx(ctx, e, n, lc, roleId, saRoleId, teamId, why));
+    return id;
+  }
+
+  private long createTx(AdminContext ctx, String e, String n, String lc, long roleId, Long saRoleId, Long teamId, String reason) {
+    // 邮箱全系统唯一（Amos 2026-12-18，员工和客户也不能重复）：事务第一句拿邮箱锁（EmailOwners.claim 只拿锁不读表），
+    // 再做完加锁读（在职超管集合 → 角色行 → 角色权限点），之后才查员工、客户两张表占没占用（快照定在邮箱锁之后、所有加锁读之后，规则 15 #5）。
     // 客户用着 → 和员工重复一样回"邮箱已存在"（R-14-05、AC-14-02），在原来判员工重复的地方报（角色不对之类先报，顺序不变）
-    EmailOwners.Owner holder = owners.claim(lc);
+    owners.claim(lc);
     // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）。
     // 全局锁顺序（见 lockTarget）：新建的是超管时先锁在职超管集合，再锁角色，再插员工
-    StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
-    if (peekRole != null && "sa".equals(peekRole.code())) repo.lockActiveSuperAdmins(peekRole.id());
+    if (saRoleId != null) repo.lockActiveSuperAdmins(saRoleId);
     StaffAuthRepo.RoleFull rf = repo.roleForUpdate(roleId);
+    // 事务外看的"是不是超管"和锁住的对不上（角色代码不改，正常走不到）→ 409 请刷新，不倒过来补锁
+    if (rf != null && "sa".equals(rf.code()) != (saRoleId != null)) throw stateChanged();
     StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
     // 角色行 → 角色权限点（共享锁），之后才插员工
-    checkRole(ctx, role, rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId));
+    List<String> perms = rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId);
+    // 加锁读都做完了，才普通读（快照从这里定）
+    EmailOwners.Owner holder = owners.owner(lc);
+    checkRole(ctx, role, perms);
     TeamRepo.Team team = checkTeam(role, teamId);
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff same = repo.byEmail(lc);
@@ -620,8 +631,10 @@ public class StaffService {
     // 员工名会显示在后台、写进审计和邀请：和经办人同一套字符检查（PR #15 测试审查 🟡3）
     Reset2faService.checkChars("NAME_BAD_CHAR", "--name", n);
     String lc = normEmail(e);
-    // 邮箱全系统唯一（Amos 2026-12-18）：和后台新建员工一样，事务第一条语句拿邮箱锁；客户用着 → "邮箱已存在"（R-14-05 原文），在原来判邮箱的地方报
-    EmailOwners.Owner holder = owners.claim(lc);
+    // 邮箱全系统唯一（Amos 2026-12-18）：和后台新建员工一样，事务第一条语句拿邮箱锁；客户用着 → "邮箱已存在"（R-14-05 原文），在原来判邮箱的地方报。
+    // 这里锁后没有加锁读，拿完锁直接查占用
+    owners.claim(lc);
+    EmailOwners.Owner holder = owners.owner(lc);
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
     if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");

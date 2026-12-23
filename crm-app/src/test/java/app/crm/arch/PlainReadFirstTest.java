@@ -135,8 +135,9 @@ class PlainReadFirstTest {
     assertThat(PlainReadFirstBaseline.FROZEN).isEqualTo(50);
     assertThat(PlainReadFirstBaseline.ENTRIES.keySet()).noneMatch(k -> k.contains("StaffAuthRepo#reviewer ") || k.contains("ApprovalRepo#idByRef"));
     assertThat(PlainReadFirstBaseline.ENTRIES.values()).allMatch(v -> PlainReadFirstBaseline.KIND.matcher(v).matches());
-    // #183 审查 🟡3：没有并发复现证据的不判误报；判误报的每一条理由都引了真实存在的 DB 并发用例（crm-rule15-legacy#1）
-    assertThat(PlainReadFirstBaseline.evidenceProblems(PlainReadFirstBaseline.FALSE_POSITIVE, java.nio.file.Path.of("src/test/java"))).isEmpty();
+    // #183 审查 🟡3：没有并发复现证据的不判误报（rule15-fix 判的 6 处改回待定），现在名单里没有误报
+    assertThat(PlainReadFirstBaseline.ENTRIES.values()).noneMatch(v -> v.endsWith(" 误报"));
+    assertThat(PlainReadFirstBaseline.FALSE_POSITIVE).isEmpty();
     assertThat(PlainReadFirstBaseline.staleReasons(PlainReadFirstBaseline.ENTRIES)).isEmpty();
   }
 
@@ -150,16 +151,8 @@ class PlainReadFirstTest {
     assertThat(p.get(0)).contains("#99", "没有", "理由");
     assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#5 误报"), reasons)).isEmpty();
     assertThat(PlainReadFirstBaseline.staleReasons(Map.of(LIFT_KEY, "#5 误报"), reasons)).hasSize(5).noneMatch(x -> x.contains("#5 "));
-    // 生产理由表里没有的编号判误报报红
-    assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#11 误报"))).hasSize(1);
-    // 理由要带证据，证据要真有：没写"证据："、写了但没有"类#方法"、引的方法不存在，都报
-    java.nio.file.Path root = java.nio.file.Path.of("src/test/java");
-    assertThat(PlainReadFirstBaseline.evidenceProblems(Map.of("5", "走查看过没事"), root)).singleElement().asString().contains("没有", "证据");
-    assertThat(PlainReadFirstBaseline.evidenceProblems(Map.of("5", "证据：见 PR 正文"), root)).singleElement().asString().contains("后面没有");
-    assertThat(PlainReadFirstBaseline.evidenceProblems(Map.of("5", "证据：StaffRule15DbTest#noSuchMethod"), root)).singleElement().asString()
-        .contains("找不到");
-    assertThat(PlainReadFirstBaseline.evidenceProblems(Map.of("5", "证据：StaffRule15DbTest#createSnapshotAfterEmailLock、CustomerNoClashTest#快照之后别人提交的撞号"), root))
-        .isEmpty();
+    // 生产理由表为空时，判误报一律报红
+    assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#5 误报"))).hasSize(1);
   }
 
   @Test
@@ -169,14 +162,5 @@ class PlainReadFirstTest {
         PlainReadTest.reg(Map.of("archfixture.plainread.good.WithdrawalRepoOk#lockForUpdate", "出金单"), PlainReadTest.GOOD_OK));
     assertThat(r.plainReads()).as("规则 8～10 被登记放过").isEmpty();
     assertThat(r.snapFirst()).as("规则 15 照报").anyMatch(p -> Stream.of("CenterOk#peek", "规则15").allMatch(p::contains));
-  }
-
-  @Test
-  @DisplayName("#5 误报证据②（crm-rule15-legacy#1）：生产代码写 team 表的只有 TeamRepo 建团队那一句（团队行只插不改，新建员工锁后读到的团队状态不会是旧的）；"
-      + "以后加了改团队的语句这条就红，#5 要重判")
-  void 误报5_团队行只插不改() throws IOException {
-    List<TableOwnershipTest.Write> team = TableOwnershipTest.writes(TableOwnershipTest.mainSources(), java.util.Set.of("team")).stream()
-        .filter(w -> w.table().equals("team")).toList();
-    assertThat(team).singleElement().satisfies(w -> assertThat(w.where()).startsWith("admin/auth/TeamRepo.java:"));
   }
 }

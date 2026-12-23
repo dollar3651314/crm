@@ -245,7 +245,8 @@ class EmailUniqueTest extends PortalTestSupport {
     assertThatThrownBy(() -> owners.claim(lc)).isInstanceOf(IllegalStateException.class);
     TransactionTemplate tx = new TransactionTemplate(txm);
     tx.executeWithoutResult(s -> {
-      assertThat(owners.claim(lc)).isEqualTo(EmailOwners.Owner.NONE);
+      owners.claim(lc);
+        assertThat(owners.owner(lc)).isEqualTo(EmailOwners.Owner.NONE);
       assertThat(held(lc)).as("事务里锁着").isTrue();
     });
     assertThat(held(lc)).as("提交后放了").isFalse();
@@ -298,7 +299,8 @@ class EmailUniqueTest extends PortalTestSupport {
     // 闸门：模拟正在进行的注册事务（和 PortalAuthService.register 一样：第一条语句 claim，再插客户）
     Future<?> gate = pool.submit(() -> {
       new TransactionTemplate(txm).executeWithoutResult(s -> {
-        assertThat(owners.claim(lc)).isEqualTo(EmailOwners.Owner.NONE);
+        owners.claim(lc);
+        assertThat(owners.owner(lc)).isEqualTo(EmailOwners.Owner.NONE);
         customers.create(new app.crm.customer.api.Customers.NewCustomer(email, lc, "x", "TH", null, null, null, "NATURAL", null, "127.0.0.1",
             LocalDateTime.parse("2026-01-01T00:00:00")));
         inserted.countDown();
@@ -333,7 +335,8 @@ class EmailUniqueTest extends PortalTestSupport {
     CountDownLatch release = new CountDownLatch(1);
     Future<?> gate = pool.submit(() -> {
       new TransactionTemplate(txm).executeWithoutResult(s -> {
-        assertThat(owners.claim(lc)).isEqualTo(EmailOwners.Owner.NONE);
+        owners.claim(lc);
+        assertThat(owners.owner(lc)).isEqualTo(EmailOwners.Owner.NONE);
         jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, created_at) VALUES (?,?,?,?, 'INVITED', UTC_TIMESTAMP(3))", email, lc, "闸门",
             roleId("fn"));
         inserted.countDown();
