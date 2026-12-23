@@ -198,4 +198,17 @@ class LockWaitsDbTest extends WithdrawalPayoutContractSupport {
     }
     assertThat(bad).as("改用 app.crm.testsupport.LockWaits（按阻塞事务认，页重组后线程号不可靠）").isEmpty();
   }
+
+  @Test
+  @DisplayName("诊断里有各账号空闲连接（Sleep）数和所有池合计（#190 审查 🟡2）：本用例拿着 3 个空闲连接，有账号 Sleep ≥ 3（诊断自己那条在跑语句、不算），池合计总数 ≥ 1")
+  void diagnoseShowsSleepAndPoolTotals() throws Exception {
+    try (Connection a = LockWaits.connect(env); Connection b2 = LockWaits.connect(env); Connection c3 = LockWaits.connect(env)) {
+      String d = LockWaits.diagnose(env, LockWaits.threadId(a));
+      assertThat(d).contains("[各账号空闲连接（Sleep）数 / 连接总数").contains("所有池合计 | ");
+      String sleepBlock = d.substring(d.indexOf("[各账号空闲连接（Sleep）数"), d.indexOf("[本 JVM 的连接池"));
+      assertThat(sleepBlock.lines().skip(1).anyMatch(l -> l.matches("  \\S+ \\| ([3-9]|[1-9]\\d+) \\| [1-9]\\d*"))).as(sleepBlock).isTrue();
+      String total = d.lines().filter(l -> l.startsWith("  所有池合计 | ")).findFirst().orElseThrow();
+      assertThat(total).as(total).matches("  所有池合计 \\| \\d+ / \\d+ / [1-9]\\d* / \\d+（.*");
+    }
+  }
 }
