@@ -28,6 +28,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import app.crm.arch.LeftoverRowsGuard;
+import app.crm.arch.TestRows;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 
 /**
  * 返佣方案用例的共用造数（第 5 批 B5-1）。共同前置照说明书 09-2：顶级 A，下面 B、D，B 下面 C（3 条链：以 B、C、D 为链底）；
@@ -35,6 +39,22 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 用户组、方案名每个用例各用一套（库是共用的）。子类要 @Import(TestClockConfig.class)（可设定时钟）并写自己的 crm.ops.token-file。
  */
 abstract class RebateTestSupport {
+
+  /**
+   * 本类写的返佣在审登记（review_scope）类结束删掉（arch/LeftoverRowsGuard，#130 ②，crm-leftover-rows#2）：并发用例每次留的行数不一样
+   * （CI 两次 70 / 72），留着名单对不上；在审的行还会挡住后面用例按 IB 的互斥检查。客户、员工不删（有的连着只增的钱包流水），照旧按存量名单。
+   */
+  static LeftoverRowsGuard.Marks reviewScopeMarks;
+
+  @BeforeAll
+  static void markReviewScope() {
+    reviewScopeMarks = TestRows.mark();
+  }
+
+  @AfterAll
+  static void deleteReviewScope() {
+    assertThat(TestRows.deleteReviewScopeSince(reviewScopeMarks)).as("清理后本类在 review_scope 一行不留").isZero();
+  }
   static final AtomicLong SEQ = new AtomicLong(System.nanoTime() % 1_000_000_000L);
 
   @Autowired RebateService rebate;

@@ -11,6 +11,8 @@ import java.util.Map;
  * 库还没迁移时按 0 记（以前排第一的类不核）、加了 {@code review_scope}（#130 ②）。125 个类、总 6317 行（第一次冻结是 106 个类、4152 行；
  * 多出来的：review_scope 1432 行 / 8 个返佣类，PR #145 之后 staging 新加的 19 个类，PerfEventsDbTest 以前排第一没量到）。之后只许变短。
  * {@code FundListPermTest}（#131 新加，一个类留 261 张待审批出金）没进名单，直接加了清理（主会话 12-22 定）。
+ * 之后 8 个返佣类加了 review_scope 清理（RebateTestSupport、ReviewScopeContractSupport、IbApplyTeamScopeTest 类结束删掉本类写的行），
+ * 名单去掉这 8 项 review_scope（1432 行），总数改成 4885（并发类每次留的行数不一样：CI 两次 70 / 72、233 / 237、469 / 471）。
  * 留进行中资金单的 28 个类（{@code ACTIVE}）先进名单，排进项目索引待统一修复清单；客户有只增的钱包流水（wallet_ledger）的删不掉，要另想办法。
  * 名单里某一项这次一行都没留（"不再命中"）也让这个类红：删掉那一项（{@link LeftoverRowsGuard#problems}）。
  */
@@ -21,7 +23,7 @@ final class LeftoverRowsBaseline {
 
   /** 冻结时的条目数、总行数（只许变小，LeftoverRowsGuardTest 核） */
   static final int FROZEN_ENTRIES = 125;
-  static final int FROZEN_TOTAL = 6317;
+  static final int FROZEN_TOTAL = 4885;
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -44,7 +46,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.admin.auth.CustomerTransfersTest", "customer", 11, "staff", 18),
       e("app.crm.admin.auth.DailyReportTest", "customer", 15, "staff", 12, "fund_tx", 2),
       e("app.crm.admin.auth.HomeTodoTest", "staff", 25),
-      e("app.crm.admin.auth.IbApplyTeamScopeTest", "customer", 5, "staff", 7, "review_scope", 3),
+      e("app.crm.admin.auth.IbApplyTeamScopeTest", "customer", 5, "staff", 7),
       e("app.crm.admin.auth.ListRangeDbTest", "customer", 30, "staff", 20, "fund_tx", 5, ACTIVE, 1),
       e("app.crm.admin.auth.ListRangeParamsTest", "staff", 2),
       e("app.crm.admin.auth.LockOrderConcurrencyTest", "staff", 28),
@@ -107,7 +109,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest", "customer", 1, "staff", 1, "fund_tx", 1, ACTIVE, 1),
       e("app.crm.funds.internal.FundsHealthSnapshotDbTest", "customer", 1, "fund_tx", 2, ACTIVE, 1),
       e("app.crm.funds.transfer.TransferDbTest", "customer", 19, "fund_tx", 24, ACTIVE, 11),
-      e("app.crm.ib.contract.ReviewScopeContractTest", "customer", 414, "review_scope", 471),
+      e("app.crm.ib.contract.ReviewScopeContractTest", "customer", 414),
       e("app.crm.kyc.internal.KycFileWriteFailsTest", "customer", 1),
       e("app.crm.kyc.internal.PortalKycB2Test", "customer", 16, "staff", 2),
       e("app.crm.kyc.internal.PortalKycTest", "customer", 8, "staff", 1),
@@ -123,12 +125,12 @@ final class LeftoverRowsBaseline {
       e("app.crm.portal.PortalReworkTest", "customer", 12, "staff", 1),
       e("app.crm.portal.PortalWithdrawEmailHoldTest", "customer", 1),
       e("app.crm.portal.RestoreGatePortalHttpTest", "customer", 1),
-      e("app.crm.rebate.IbApplyConcurrencyDbTest", "customer", 139, "staff", 145, "review_scope", 217),
-      e("app.crm.rebate.IbMoveDbTest", "customer", 71, "staff", 47, "review_scope", 215),
-      e("app.crm.rebate.RebateConcurrencyDbTest", "customer", 40, "staff", 100, "review_scope", 70),
-      e("app.crm.rebate.RebateMainPathDbTest", "customer", 8, "staff", 4, "review_scope", 10),
-      e("app.crm.rebate.RebateReviewLockDbTest", "customer", 104, "staff", 102, "review_scope", 237),
-      e("app.crm.rebate.RebateRulesDbTest", "customer", 88, "staff", 47, "review_scope", 209),
+      e("app.crm.rebate.IbApplyConcurrencyDbTest", "customer", 139, "staff", 145),
+      e("app.crm.rebate.IbMoveDbTest", "customer", 71, "staff", 47),
+      e("app.crm.rebate.RebateConcurrencyDbTest", "customer", 40, "staff", 100),
+      e("app.crm.rebate.RebateMainPathDbTest", "customer", 8, "staff", 4),
+      e("app.crm.rebate.RebateReviewLockDbTest", "customer", 104, "staff", 102),
+      e("app.crm.rebate.RebateRulesDbTest", "customer", 88, "staff", 47),
       e("app.crm.rebate.RebateSymbolGoneDbTest", "customer", 4, "staff", 2),
       e("app.crm.rebate.contract.BalanceDealAlertTest", "customer", 6),
       e("app.crm.rebate.contract.CommissionCalcContractTest", "customer", 54),

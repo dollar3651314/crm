@@ -100,6 +100,27 @@ public final class TestRows {
   }
 
   /** 迁移账号连测试库（地址同 {@link SharedRowsGuard#connect}，账号、密码和 application-test.yml 的 flyway 同一组环境变量） */
+  /**
+   * 只删 {@code review_scope} 里 {@code marks} 之后新增的行（返佣在审登记，没有外键、不连钱包流水：客户删不掉的类也能删它；#130 ②，
+   * crm-leftover-rows#2——并发用例每次留的行数不一样，留着名单对不上）。返回删完还剩几行（应为 0）；{@code marks} 为 null 时什么都不做、返回 0。
+   */
+  public static int deleteReviewScopeSince(LeftoverRowsGuard.Marks marks) {
+    if (marks == null) return 0;
+    long from = marks.maxIds().get("review_scope");
+    try (Connection c = connectMigrate()) {
+      exec(c, "DELETE FROM review_scope WHERE id > ?", List.of(from));
+      try (var ps = c.prepareStatement("SELECT COUNT(*) FROM review_scope WHERE id > ?")) {
+        ps.setLong(1, from);
+        try (var rs = ps.executeQuery()) {
+          rs.next();
+          return rs.getInt(1);
+        }
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException("清理本类写的 review_scope 失败：" + e.getMessage(), e);
+    }
+  }
+
   static Connection connectMigrate() throws SQLException {
     String url = env("CRM_DB_URL", "jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC");
     return DriverManager.getConnection(url, env("CRM_DB_MIGRATE_USER", "crm_migrate"), env("CRM_DB_MIGRATE_PASSWORD", ""));
