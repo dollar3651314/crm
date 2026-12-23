@@ -24,7 +24,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * 契约 H 在审互斥的实现（第 5 批 B5-1；技术方案 6.6、6.6a、3.11 {@code review_scope}）。
  * 一行登记一个 IB / 链 / 方案（{@code role} = IB / CHAIN / PLAN，对应 {@code ib_id} / {@code chain_id} / {@code plan_id}）；释放只改状态不删行。
  * 锁：{@link IbTreeRepo#lockTops}（顶级，FOR UPDATE）→ {@link IbTreeRepo#lockNodes}（其余，FOR SHARE）→ 在审登记（先闸门行 {@link #gate}，再登记行的加锁读）。
- * <p><b>闸门行</b>（crm-review-scope-deadlock#1，V63 {@code review_scope_gate}）：review_scope 只有普通索引，可重复读下加锁读会连带锁间隙，
+ * <p><b>闸门行</b>（crm-review-scope-deadlock#1，V62 {@code review_scope_gate}）：review_scope 只有普通索引，可重复读下加锁读会连带锁间隙，
  * 别的事务插登记行、释放时改 status（等于插新的索引项）都要等这段间隙。不排队时有两种真死锁：发起时两张单（不同的树、同一个方案）各自 FOR SHARE 查冲突再插；
  * 复核时一张锁着自己登记行前面的间隙去等方案行，另一张拿着方案行、释放登记行要插进这段间隙（RebateReviewLockDbTest ② 在 CI 上漏出的死锁）。
  * 所以 {@link #register}、{@link #probe}、{@link #lock} 进这一层先按主键锁闸门行，持到事务结束，碰 review_scope 的事务排成一队。
@@ -109,7 +109,7 @@ public class ReviewScopeService implements ReviewScopeOps {
   private static final String GATE = "SELECT g.id FROM review_scope_gate g WHERE g.id = 1 FOR UPDATE OF g";
 
   private void gate() {
-    if (jdbc.queryForList(GATE, Long.class).isEmpty()) throw new IllegalStateException("review_scope_gate 少了 id = 1 那一行（V63 种的闸门行）");
+    if (jdbc.queryForList(GATE, Long.class).isEmpty()) throw new IllegalStateException("review_scope_gate 少了 id = 1 那一行（V62 种的闸门行）");
   }
 
   private void lockTree(Collection<Long> ibIds) {

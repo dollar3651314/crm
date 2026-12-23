@@ -1,4 +1,4 @@
--- 在审登记的闸门行（crm-review-scope-deadlock#1，#145 裁决 a）。迁移号：#181 在途占 V62，这里先占 V63；合并时按 staging 当时最大号 + 1 改名，文件内容不变。
+-- 在审登记的闸门行（crm-review-scope-deadlock#1，#145 裁决 a）。迁移号 V62（staging 最大 V61；主会话 12-23 定本 PR 先占 V62，#181 改用 V62；Flyway 没开 outOfOrder，迁移号先合先占）。
 --
 -- review_scope 只有普通索引，可重复读下按索引加锁读会连带锁住"间隙"，别的事务往这段间隙插行（登记、释放时改 status 也算插新的索引项）就要等。
 -- 两种真死锁（本机 performance_schema / innodb_print_all_deadlocks 抓到）：

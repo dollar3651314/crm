@@ -14,7 +14,7 @@
 #     rollback、update --resume 这两步 source 装好的 /opt/crm/crm、只把 check_operator 换成放行再调 main，别的逻辑原样执行
 #   - 证书：没有 Let's Encrypt，web 的 80 只回答证书验证、别的回 503（健康检查照常通过），443 不验
 #   - 对外端口（crm-ci-443#1）：runner 上 80 / 443 被别的进程占着时（#172、#177 见过 outbound-proxy 占 443），crm update 按约定不替别人停、
-#     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射和 /opt/crm/crm 里
+#     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射（改成 127.0.0.1:<高端口>，过得了 B8-5 的对外端口核对）和 /opt/crm/crm 里
 #     port_holders 查的端口（scripts/ci-web-ports.sh，scripts/ci-web-ports.test.mjs 测过）；仓库里的模板、生产机"只开 80 / 443"的检查都不动
 set -euo pipefail
 [ "${CI:-}" = true ] || { echo "只在 CI 里跑（会改整台机器）"; exit 2; }

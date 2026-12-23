@@ -64,6 +64,8 @@ export const HAND_SCAN = {
   'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
   'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',
   'precheck-outsource.mjs': '外包交付预检：读的是 git diff 的文本、Markdown 完成表、Java 测试源码（node 里没有可用的 Java 解析器），JS / TS 测试和 Java 共用一套先去掉注释和字符串再按行认的扫描；审计、放宽测试两项明说是启发式，查不到的写法列在文件头',
+  'scan-maven-osv.mjs': '不读源码：读的是 mvn dependency:list 的输出（每行一个 坐标:版本:范围，纯文本），正则只用来拆空白、认依赖范围、去掉结尾的 =，没有语法结构',
+  'scan-log-leaks.mjs': '不读源码：扫的是运行日志（纯文本），正则只用来认证件号的样子（命令行给的）和去掉密钥的版本号前缀、结尾的 =，按行找，没有语法结构',
   'check-rejection-side-effects.mjs': '扫的是 Java 测试源码，node 里没有可用的 Java 解析器；按方法边界切段后用正则认写请求和断言，认不出的按"要核对副作用"处理，宁可误报',
 };
 

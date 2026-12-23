@@ -21,7 +21,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 /**
- * 在审登记的闸门行（crm-review-scope-deadlock#1，V63 {@code review_scope_gate}）：review_scope 只有普通索引，可重复读下加锁读连带锁间隙。
+ * 在审登记的闸门行（crm-review-scope-deadlock#1，V62 {@code review_scope_gate}）：review_scope 只有普通索引，可重复读下加锁读连带锁间隙。
  * 两个用例各造一种本机抓到的真死锁，用 {@link LockWaits} 等排上队再放开（不靠睡固定时间）；去掉 {@code ReviewScopeService} 里的闸门行，两个都红（PR 说明里有两次输出）。
  * <ul>
  *   <li>① 发起：两张不冲突的单（两棵树、同一个方案）同时登记，各自 FOR SHARE 查到同一段 plan_id 间隙再插，互相等插入意向锁；
