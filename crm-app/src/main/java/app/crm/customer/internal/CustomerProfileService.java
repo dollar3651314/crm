@@ -433,19 +433,26 @@ public class CustomerProfileService {
     checkDst();
     if (customerIds == null || customerIds.isEmpty()) throw new BizException(400, "CUSTOMER_IDS_EMPTY", "要选客户");
     if (customerIds.size() > 200) throw new BizException(400, "TOO_MANY_CUSTOMERS", "一次最多 200 个客户");
+    List<Long> ids = customerIds.stream().distinct().sorted().toList();
+    // 规则 15 #22（crm-rule15-legacy#1）：事务第一句起先按 id 升序锁完整批客户、加锁读出现在的销售，之后才做普通读（查销售在职、数据范围）。
+    // 以前先普通读销售在职定了快照，锁上后读客户的销售是排队前的旧值：等锁期间别人刚改过销售，按旧值条件更新改不到，整批回 409
+    Map<Long, Long> current = new LinkedHashMap<>();
+    for (Long cid : ids) {
+      List<Long[]> row = jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR UPDATE OF c",
+          (rs, i) -> new Long[] {rs.getLong(1), rs.getObject(2, Long.class)}, cid);
+      if (row.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
+      app.crm.customer.api.CustomerLocks.registerHeld(cid);
+      current.put(cid, row.get(0)[1]);
+    }
     if (salesId != null) {
       Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id = ? AND status = 'ACTIVE'", Integer.class, salesId);
       if (n == null || n == 0) throw new BizException(400, "SALES_NOT_FOUND", "销售不存在或已停用");
     }
-    List<Long> ids = customerIds.stream().distinct().sorted().toList();
     LocalDateTime at = ClockConfig.utc(clock);
     int changed = 0;
     for (Long cid : ids) {
-      jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
-      app.crm.customer.api.CustomerLocks.registerHeld(cid);
       checkScope(ctx, cid);
-      Object raw = jdbc.query("SELECT sales_id FROM customer WHERE id = ?", rs -> rs.next() ? rs.getObject(1) : null, cid);
-      Long before = raw == null ? null : ((Number) raw).longValue();
+      Long before = current.get(cid);
       boolean check = expectedSales != null && expectedSales.containsKey(cid);
       Long expected = check ? expectedSales.get(cid) : before;
       if (check && !java.util.Objects.equals(before, expected) || !sales.newSegmentIf(cid, expected, salesId, "ADMIN", at)) {
@@ -471,15 +478,17 @@ public class CustomerProfileService {
     checkDst();
     if (fromStaff == toStaff) throw new BizException(400, "SAME_STAFF", "交接双方不能是同一个人");
     if (reason == null || reason.strip().isEmpty()) throw new BizException(400, "REASON_REQUIRED", "交接要写原因");
+    // 规则 15 #23（crm-rule15-legacy#1）：事务第一句就按销售加锁读出他名下的客户（当前读，按 id 升序锁），之后才做普通读。
+    // 以前先普通读接手人在职、再普通读名下客户列表，再逐个锁：等锁期间刚分给他的客户不在列表里，交接后还挂在离职的人名下。
+    // 走 idx_customer_sales（FORCE INDEX：只锁他名下的客户和这段索引间隙，不让优化器改成全表扫描、把别人的客户也锁上）
+    List<Long> ids = jdbc.query("SELECT c.id FROM customer c FORCE INDEX (idx_customer_sales) WHERE c.sales_id = ? ORDER BY c.id FOR UPDATE OF c", (rs, i) -> rs.getLong(1), fromStaff);
+    for (Long cid : ids) app.crm.customer.api.CustomerLocks.registerHeld(cid);
     Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id=? AND status='ACTIVE'", Integer.class, toStaff);
     if (active == null || active == 0) throw new BizException(400, "STAFF_NOT_ACTIVE", "接手人不存在或已离职");
-    List<Long> ids = jdbc.queryForList("SELECT id FROM customer WHERE sales_id = ? ORDER BY id", Long.class, fromStaff);
-    // 整次交接同一个生效时刻（和批量改销售同一口径，AC-12-56）；锁住之后已经不归他的（别人刚改走）跳过
+    // 整次交接同一个生效时刻（和批量改销售同一口径，AC-12-56）；客户行都锁着，条件更新兜底
     LocalDateTime now = ClockConfig.utc(clock);
     int moved = 0;
     for (Long cid : ids) {
-      jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
-      app.crm.customer.api.CustomerLocks.registerHeld(cid);
       if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", now)) moved++;
     }
     // B5-9（R-12-11、AC-12-03）：IB 的对接销售一起换成接手人；之前的业绩留在原销售（业绩事件按事件时刻的段记，交接不改已写的事件）
