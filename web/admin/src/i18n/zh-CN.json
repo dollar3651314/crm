@@ -1716,7 +1716,8 @@
       "DONE": "已完成",
       "REJECTED": "已驳回",
       "WITHDRAWN": "已撤回",
-      "APPROVED_WAITING": "已通过·等执行（恢复数据确认后自动执行）"
+      "APPROVED_WAITING": "已通过·等执行（恢复数据确认后自动执行）",
+      "EXEC_FAILED": "执行失败·可用不足（回财务处理）"
     },
     "adjEventId": "回调事件号",
     "adjPaid": "回调金额",

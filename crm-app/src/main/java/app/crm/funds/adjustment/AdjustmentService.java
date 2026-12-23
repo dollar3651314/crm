@@ -309,6 +309,11 @@ public class AdjustmentService implements AdjustmentOps {
       repo.reviewed(row.id(), reviewerId);
       return;
     }
+    execute(fund, row, d, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过", reviewerId);
+  }
+
+  /** 动钱 + 资金单完成 + 差异已处理 + 冲正挂起（提交后）+ 客户 E-18；审批通过和恢复确认后执行（B7-4）共用，调用方已锁住资金单。 */
+  private void execute(FundTx fund, AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, Audit.Actor actor, String why, Long reviewerId) {
     WalletOps.State state;
     BigDecimal actual;
     BigDecimal debt = BigDecimal.ZERO;
@@ -324,12 +329,52 @@ public class AdjustmentService implements AdjustmentOps {
       state = wallet.debit(row.customerId(), kind, row.amount(), row.id());
       actual = row.amount();
     }
-    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
-    repo.result(row.id(), actual, debt, reviewerId);
+    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, actor, why);
+    if (reviewerId != null) repo.result(row.id(), actual, debt, reviewerId);
+    else repo.resultBySystem(row.id(), actual, debt);
     if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id(), ADD_BACK.equals(d.source()) ? ReconDiffs.METHOD_ADD_BACK : ReconDiffs.METHOD_CLAWBACK);
     // Q-D5 / Q-D6：扣回提交后另开事务，冲正差异全部 DONE 才撤 REVERSAL；失败就保持挂起。
     if (CLAWBACK.equals(d.source())) events.publishEvent(new AdjustmentCommitted(row.customerId()));
     notice(row.customerId(), kind, d, actual, debt, state);
+  }
+
+  // ------------------------------------------------------------------ 第 7 批 B7-4：恢复确认后执行"已通过·等执行"的调账
+
+  /**
+   * 恢复确认后要执行的调账（已通过·等执行），按审批通过时间（审批单的完成时刻）排；只读。
+   *
+   * @param exclude 不在这一组的（了结孤儿差异的调账，R-43-05 ① 单独一组先执行）
+   */
+  public List<Long> waitingForRestore(java.util.Collection<Long> exclude) {
+    List<Long> ids = jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type = 'ADJUSTMENT' AND f.status = 'APPROVED_WAITING'"
+        + " ORDER BY (SELECT MAX(a.finished_at) FROM approval a WHERE a.type = ? AND a.ref_id = CAST(f.id AS CHAR)), f.id", Long.class, AdjustmentApprovalHandler.TYPE);
+    return ids.stream().filter(id -> !exclude.contains(id)).toList();
+  }
+
+  /** 执行结果：做完 / 可用不足执行失败 / 已不是等执行 */
+  public enum Executed { DONE, FAILED_AVAILABLE, SKIPPED }
+
+  /**
+   * 恢复确认后执行一张"已通过·等执行"的调账（R-43-05 ②、R-43-06、R-43-07），经办人"系统"，自己开事务。
+   * 锁顺序同审批通过：资金单（lockDetail，审批中心"员工 → 业务单 → 审批单"里的业务单层；这里没有员工、审批单已结束）→ 钱包（WalletOps 里锁）。
+   * 扣回照常扣到 0、剩下记欠款；撤冲正挂起原因（提交后的事件）、差异标已处理都在这里做（R-43-06），不在审批通过时做。
+   * 普通减钱可用不够 → "执行失败·可用不足"、不动钱（R-43-07）。
+   */
+  public Executed executeWaiting(long fundTxId) {
+    return tx.execute(s -> {
+      Locked l = lockDetail(fundTxId);
+      if (l.fund().status() != app.crm.funds.api.FundTxStatus.APPROVED_WAITING) return Executed.SKIPPED;
+      AdjustmentRepo.FundRow row = fundRow(l.detail());
+      try {
+        execute(l.fund(), row, l.detail(), Audit.Actor.system(), "恢复数据确认后执行（审批已通过）", null);
+        return Executed.DONE;
+      } catch (BizException e) {
+        if (!WalletOps.AVAILABLE_INSUFFICIENT.equals(e.code())) throw e;
+        // WalletOps 的业务拒绝不把事务标成只能回滚（WalletOps 类注释），同一事务里转执行失败
+        funds.transitionLocked(l.fund(), app.crm.funds.api.FundTxStatus.EXEC_FAILED, Audit.Actor.system(), "恢复数据确认后执行：可用余额不足，未动钱，回财务处理");
+        return Executed.FAILED_AVAILABLE;
+      }
+    });
   }
 
   void rejected(FundTx fund, AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {
