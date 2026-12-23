@@ -2727,9 +2727,10 @@ function encryptedBackup(home) {
   assert.equal(bk(['backup', '--binlog'], { home, d }).status, 0);
   return join(home, 'backups', pkgs(join(home, 'backups'), 'full')[0]);
 }
-/** 假的 mysqlbinlog：记下参数，输出两条事件头（UTC）和一句好认的 SQL */
-function fakeMysqlbinlog(d) {
-  writeFileSync(join(d.bin, 'mysqlbinlog'), `#!/bin/sh\nprintf '%s\\n' "TZ=$TZ" "$@" > "${d.bin}/mysqlbinlog-args"\nfor f in "$@"; do case "$f" in -*) ;; *) cat "$f" >/dev/null || exit 1 ;; esac; done\nprintf '%s\\n' '# at 2043' '#991230  3:00:05 server id 1  end_log_pos 2100' '-- 假的 binlog 回放' '#991230  4:15:09 server id 1  end_log_pos 2665 CRC32 0x1' 'COMMIT;'\n`);
+/** 假的 mysqlbinlog：记下参数，输出两条事件头（UTC）和一句好认的 SQL；extra（可选）原样接在后面（crm-restore-grant#1：带 GRANT 的真实格式） */
+function fakeMysqlbinlog(d, extra = '') {
+  writeFileSync(join(d.bin, 'mysqlbinlog-extra'), extra);
+  writeFileSync(join(d.bin, 'mysqlbinlog'), `#!/bin/sh\nprintf '%s\\n' "TZ=$TZ" "$@" > "${d.bin}/mysqlbinlog-args"\nfor f in "$@"; do case "$f" in -*) ;; *) cat "$f" >/dev/null || exit 1 ;; esac; done\nprintf '%s\\n' '# at 2043' '#991230  3:00:05 server id 1  end_log_pos 2100' '-- 假的 binlog 回放' '#991230  4:15:09 server id 1  end_log_pos 2665 CRC32 0x1' 'COMMIT;'\ncat "${d.bin}/mysqlbinlog-extra"\n`);
   chmodSync(join(d.bin, 'mysqlbinlog'), 0o755);
   return () => readFileSync(join(d.bin, 'mysqlbinlog-args'), 'utf8').split('\n').filter(Boolean);
 }
@@ -2747,8 +2748,9 @@ test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管
   // mysqlbinlog：UTC、从全量记下的位置起、只要 crm 库、按编号排好
   const a = args();
   assert.equal(a[0], 'TZ=UTC');
-  assert.deepEqual(a.slice(1, 3), ['--start-position=2043', '--database=crm']);
-  assert.deepEqual(a.slice(3).map((x) => x.split('/').at(-1)), ['binlog.000002', 'binlog.000003']);
+  // --skip-gtids（#193 审查 🔴1）：不输出 SET @@SESSION.GTID_NEXT，跳过账号语句后不会 1790
+  assert.deepEqual(a.slice(1, 4), ['--start-position=2043', '--database=crm', '--skip-gtids']);
+  assert.deepEqual(a.slice(4).map((x) => x.split('/').at(-1)), ['binlog.000002', 'binlog.000003']);
   // 进 mysql 的顺序：被拒次数、表清单、（审计导出走 mysqldump）、导入全量、回放 binlog、写暂停状态
   const ins = d.mysqlIn();
   const imp = ins.findIndex((x) => x.includes('INSERT INTO audit_log VALUES (1);'));
@@ -2784,6 +2786,115 @@ test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管
   const walk = (p) => (statSync(p).isDirectory() ? readdirSync(p).flatMap((x) => walk(join(p, x))) : [p]);
   for (const p of walk(home)) assert.ok(!readFileSync(p).includes(AMOS.key), `私钥落盘了：${p}`);
   assert.deepEqual(backupsOf(home).filter((x) => x.startsWith('.restore-')), [], '不留解开的明文');
+});
+
+// crm-restore-grant#1：mysqlbinlog 真实输出的样子（DELIMITER /*!*/;、SET TIMESTAMP、行格式的 BINLOG 块、语句格式的 DDL / 授权）
+const BINLOG_WITH_GRANTS = [
+  'DELIMITER /*!*/;',
+  '# at 3000',
+  '#991230  4:20:00 server id 1  end_log_pos 3100 CRC32 0x2 \tQuery\tthread_id=9\texec_time=0\terror_code=0',
+  'SET TIMESTAMP=4102287600/*!*/;',
+  "GRANT SELECT, INSERT, UPDATE, DELETE ON `crm`.`account_attr_log` TO 'crm'@'%'",
+  '/*!*/;',
+  '# at 3100',
+  "  /* 前导注释 */ revoke if exists UPDATE, DELETE ON `crm`.`audit_log` FROM 'crm'@'%'",
+  '/*!*/;',
+  "/*!80001 CREATE USER 'x'@'%' IDENTIFIED BY 'p'*/",
+  '/*!*/;',
+  '-- 前导行注释',
+  "ALTER USER 'crm'@'%' ACCOUNT LOCK",
+  '/*!*/;',
+  "SET PASSWORD FOR 'crm'@'%' = 'p'",
+  '/*!*/;',
+  'FLUSH PRIVILEGES',
+  '/*!*/;',
+  "INSERT INTO sys_param (param_key, param_value) VALUES ('GRANT', 'REVOKE SELECT ON x FROM y')",
+  '/*!*/;',
+  "UPDATE grants_note SET `grant` = 'GRANT ALL'",
+  '/*!*/;',
+  "CREATE TABLE grant_probe (id INT)",
+  '/*!*/;',
+  "BINLOG '",
+  'R1JBTlQgU0VMRUNU',
+  "'/*!*/;",
+  'COMMIT/*!*/;',
+  'DELIMITER ;',
+  '# End of log file',
+  '',
+].join('\n');
+
+test('crm-restore-grant#1 restore_skip_account_stmts：去掉开头是 GRANT / REVOKE / CREATE·ALTER USER / SET PASSWORD / FLUSH PRIVILEGES 的语句（大小写、前导空白、/* */、/*!版本 */、-- 注释都认），列名 / 字符串里有 GRANT 的 INSERT、UPDATE，grant_probe 建表、BINLOG 块、SET TIMESTAMP、事件头都留着；打印跳过条数', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crm-skip-'));
+  const f = join(dir, 'binlog.sql');
+  writeFileSync(f, BINLOG_WITH_GRANTS);
+  const r = spawnSync('bash', ['-c', 'source "$1"; restore_skip_account_stmts "$2"', '_', CRM, f], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '6');
+  const out = readFileSync(f, 'utf8');
+  for (const gone of [/GRANT SELECT, INSERT/, /revoke if exists/, /CREATE USER/, /ALTER USER/, /SET PASSWORD/, /FLUSH PRIVILEGES/]) assert.doesNotMatch(out, gone);
+  for (const kept of ['DELIMITER /*!*/;', 'SET TIMESTAMP=4102287600/*!*/;', "INSERT INTO sys_param (param_key, param_value) VALUES ('GRANT', 'REVOKE SELECT ON x FROM y')",
+    "UPDATE grants_note SET `grant` = 'GRANT ALL'", 'CREATE TABLE grant_probe (id INT)', "BINLOG '\nR1JBTlQgU0VMRUNU\n'/*!*/;", 'COMMIT/*!*/;', 'DELIMITER ;',
+    '#991230  4:20:00 server id 1', '# End of log file']) assert.ok(out.includes(kept), `应保留：${kept}`);
+  // 去掉之后剩下的语句和原来逐条一样（没有被拆开、合并）
+  assert.equal(out.split('/*!*/;').length, BINLOG_WITH_GRANTS.split('/*!*/;').length - 6);
+  // 没有账号语句：文件不变，打印 0
+  const plain = "DELIMITER /*!*/;\nINSERT INTO t VALUES (1)\n/*!*/;\nDELIMITER ;\n";
+  writeFileSync(f, plain);
+  assert.equal(spawnSync('bash', ['-c', 'source "$1"; restore_skip_account_stmts "$2"', '_', CRM, f], { encoding: 'utf8' }).stdout.trim(), '0');
+  assert.equal(readFileSync(f, 'utf8'), plain);
+  rmSync(dir, { recursive: true });
+});
+
+// 真实的 mysqlbinlog 8.0 输出（#193 审查 🔴1：fixture 要来自真实输出）。在 MySQL 8.4（gtid_mode OFF、ROW）上用一个和 crm_migrate 一样
+// 只有 crm 库全部权限 + GRANT OPTION 的账号执行：建库、两张表、触发器、GRANT、写一行（字符串里有 GRANT）、REVOKE、写一行、最后一个事件是 GRANT；
+// 再用 Ubuntu 24.04 的 mysqlbinlog 8.0.46 `--database=crm`（带 / 不带 --skip-gtids）转出来，原样存进 deploy/testdata/。
+// 同一份在真库上回放过（权限同 crm_restore 的账号）：带 --skip-gtids + 过滤 → 成功、两行、触发器在；不带 --skip-gtids + 过滤 → 1790；不过滤 → 1142。
+const REAL_SKIP = readFileSync(join(dirname(CRM), 'testdata', 'binlog-8.0-skip-gtids.sql'), 'utf8');
+const REAL_GTIDS = readFileSync(join(dirname(CRM), 'testdata', 'binlog-8.0-with-gtids.sql'), 'utf8');
+const skipStmts = (text) => {
+  const dir = mkdtempSync(join(tmpdir(), 'crm-skip-'));
+  const f = join(dir, 'binlog.sql');
+  writeFileSync(f, text);
+  const r = spawnSync('bash', ['-c', 'source "$1"; restore_skip_account_stmts "$2"', '_', CRM, f], { encoding: 'utf8' });
+  const out = readFileSync(f, 'utf8');
+  const left = readdirSync(dir);
+  rmSync(dir, { recursive: true });
+  return { r, out, left };
+};
+
+test('crm-restore-grant#1 真实 mysqlbinlog 8.0 输出（--skip-gtids）：去掉 3 条 GRANT / REVOKE（含最后一个事件），建表、触发器、BINLOG 行事件、字符串里有 GRANT 的那行、结尾的 GTID_NEXT=AUTOMATIC 都在；没有残留的临时文件', () => {
+  assert.doesNotMatch(REAL_SKIP, /GTID_NEXT= 'ANONYMOUS'/, 'fixture 是 --skip-gtids 的输出');
+  const { r, out, left } = skipStmts(REAL_SKIP);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '3');
+  assert.deepEqual(left, ['binlog.sql'], '流式写的新文件已改名替换，不留 .filtered');
+  assert.doesNotMatch(out, /^(GRANT|REVOKE)\b/m);
+  for (const kept of ['CREATE TABLE t (id INT PRIMARY KEY, note VARCHAR(100))', 'CREATE DEFINER=`fx_mig`@`%` TRIGGER t_ai', "SET @@SESSION.GTID_NEXT='AUTOMATIC'", 'DELIMITER ;']) {
+    assert.ok(out.includes(kept), `应保留：${kept}`);
+  }
+  assert.equal(out.match(/^BINLOG '/gm).length, REAL_SKIP.match(/^BINLOG '/gm).length, 'BINLOG 行事件一个不少');
+  // 去掉的正好是 3 条语句：其余逐字不变
+  assert.equal(out.split('/*!*/;').length, REAL_SKIP.split('/*!*/;').length - 3);
+});
+
+test('crm-restore-grant#1 为什么要 --skip-gtids：不带时的真实输出每个事务前有 SET GTID_NEXT=ANONYMOUS，只删 GRANT 会留下它们（回放时下一句 SET GTID_NEXT 报 1790）', () => {
+  const { out } = skipStmts(REAL_GTIDS);
+  assert.doesNotMatch(out, /^(GRANT|REVOKE)\b/m);
+  assert.ok((out.match(/GTID_NEXT= 'ANONYMOUS'/g) || []).length > 0, '过滤不负责去掉 GTID_NEXT：靠 mysqlbinlog --skip-gtids');
+});
+
+test('crm-restore-grant#1 crm restore：binlog 里有 crm-app 启动时发的 GRANT / REVOKE（真实输出）→ 回放时跳过（屏幕上说跳过几条）、业务语句照常回放、恢复成功', () => {
+  const { home } = backupHome();
+  const f = encryptedBackup(home);
+  const d = fakeDocker('', undefined, { tables: RESTORE_TABLES });
+  fakeMysqlbinlog(d, REAL_SKIP);
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, `${AMOS.key}\n旧实例已停止\n`, { env: { CRM_HOME: home } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /回放时跳过 3 条账号 \/ 授权语句（GRANT、REVOKE 等；crm-app 启动时会按 RuntimeGrants 重新授权）/);
+  const replay = d.mysqlIn().find((x) => x.includes('-- 假的 binlog 回放'));
+  assert.ok(replay, '回放了 binlog');
+  assert.doesNotMatch(replay, /^(GRANT|REVOKE)\b/m);
+  assert.ok(replay.includes('CREATE DEFINER=`fx_mig`@`%` TRIGGER t_ai'));
 });
 
 test('B8-2 crm restore --until：binlog 只回放到那个 UTC 时刻（mysqlbinlog --stop-datetime）；早于全量的备份时刻 → 拒绝、库不动；格式不对 → 退出码 2', () => {
