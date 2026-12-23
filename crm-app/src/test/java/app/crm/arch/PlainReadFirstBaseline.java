@@ -37,12 +37,7 @@ final class PlainReadFirstBaseline {
       Map.entry("规则15 | 读 app.crm.admin.auth.StaffAuthRepo#byId → 锁 app.crm.admin.auth.StaffAuthRepo#byIdForUpdate", "#17 低风险"),
       Map.entry("规则15 | 读 app.crm.admin.auth.StaffAuthRepo#rolePerms → 锁 app.crm.approval.internal.ApprovalRepo#claimedByForUpdate", "#18 低风险"),
       Map.entry("规则15 | 读 app.crm.alert.internal.AlertRecipientRepo#byId → 锁 app.crm.alert.internal.AlertRecipientRepo#lockCategory", "#20 低风险"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.CustomerRepo#get → 锁 app.crm.kyc.internal.KycService#resetRejectCount", "#24 低风险"),
-      Map.entry("规则15 | 读 app.crm.rebate.internal.CommissionCalcService#lockCustomers → 锁 app.crm.rebate.internal.CommissionCalcService#lockCustomers", "#13 待定"),
-      Map.entry("规则15 | 读 app.crm.rebate.internal.CommissionCalcService#lockCustomers → 锁 app.crm.rebate.internal.CommissionCalcService#settleDay", "#13 待定"),
-      Map.entry("规则15 | 读 app.crm.rebate.internal.SettlementService#settleIbInTx → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#14 真问题"),
-      Map.entry("规则15 | 读 app.crm.rebate.internal.SettlementService#settleIbInTx → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#14 真问题"),
-      Map.entry("规则15 | 读 app.crm.tradeacct.internal.MtOpenService#accountsInUse → 锁 app.crm.tradeacct.internal.LoginPoolRepo#claimReserved", "#28 待定"));
+      Map.entry("规则15 | 读 app.crm.customer.internal.CustomerRepo#get → 锁 app.crm.kyc.internal.KycService#resetRejectCount", "#24 低风险"));
 
   private static final Pattern KEY = Pattern.compile("（键：(规则15 \\| [^）]*)）$");
 
