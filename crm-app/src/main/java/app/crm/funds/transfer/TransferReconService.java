@@ -159,7 +159,9 @@ class TransferReconService implements TransferRecon {
     }
     Object ticket = match == null ? null : match.get("ticket");
     return tx.execute(s -> {
-      // 第一句：锁这张资金单（"资金单"层，不带 JOIN / 子查询）
+      // #177 方向 B：第一句锁客户行（后面写站内信、钱包流水，都带客户外键）；资金单的客户号建单后不变，用事务外读到的
+      customers.lockForUpdate(f.customerId());
+      // 再锁这张资金单（"资金单"层，不带 JOIN / 子查询）
       FundTx locked = transfers.lock(id);
       if (locked == null || locked.status() != FundTxStatus.FAILED) return null;
       if (transfers.unfrozenAtLocked(id) != null) return null;

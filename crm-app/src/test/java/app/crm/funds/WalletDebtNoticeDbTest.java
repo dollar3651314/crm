@@ -48,7 +48,10 @@ class WalletDebtNoticeDbTest {
       ops.freeze(c, Wallets.MAIN, new BigDecimal("30.00"), null);
       ops.claw(c, Wallets.MAIN, new BigDecimal("200.00"), null);
     });
-    tx.executeWithoutResult(s -> ops.credit(c, Wallets.MAIN, new BigDecimal("50.00"), null));
+    tx.executeWithoutResult(s -> {
+      customers.lockForUpdate(c); // #177 方向 B：调用方事务先锁客户行（还欠款写站内信）
+      ops.credit(c, Wallets.MAIN, new BigDecimal("50.00"), null);
+    });
 
     WalletOps.State state = ops.read(c, Wallets.MAIN);
     assertThat(state.balance()).isEqualByComparingTo("30.00");

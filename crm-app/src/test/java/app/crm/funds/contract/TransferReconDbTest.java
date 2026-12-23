@@ -579,4 +579,58 @@ class TransferReconDbTest extends AccountTransferContractSupport {
       Thread.sleep(20);
     }
   }
+
+  @Test
+  @DisplayName("已知死锁 E2（#177 复审，方向 B 待审，只在分支）：划转改判 vs 恢复后孤儿差异导入加限制（客户行 → 这位客户全部差异 FOR SHARE → 锁未完成出金单，"
+      + "走客户号索引连划转单一起锁）——旧顺序（划转单 → 改差异）死锁；#177 现在的\"先锁差异\"不死锁（但撞 🔴A、🔴B）")
+  void 已知死锁_划转改判对导入加限制() throws Exception {
+    long c = customer("100.00");
+    long login = account(c, "0.00", "0.00");
+    FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
+    refill(true);
+    nextNight();
+    recon.runMt5(day);
+    assertWallet(c, "100.00", "0.00", "100.00", "0.00");
+    diffs.record(new ReconDiffs.NewDiff(day, ReconDiffs.PARTY_MT5, ReconDiffs.CRM_NOT_DONE, f.txNo(), c, f.id(), m("30.00"), m("30.00"), "30.0", "E2", login, null, null));
+    long d = jdbc.queryForObject("SELECT id FROM recon_diff WHERE ref_no = ? AND diff_type = 'CRM_NOT_DONE'", Long.class, f.txNo());
+    jdbc.update("UPDATE recon_diff SET status = 'PROCESSING', claimed_by = ?, claimed_at_utc = UTC_TIMESTAMP(3) WHERE id = ?", staff().staffId(), d);
+    ExecutorService two = Executors.newFixedThreadPool(2);
+    try (Connection gate = migrate()) {
+      gate.setAutoCommit(false);
+      try (java.sql.Statement st = gate.createStatement()) {
+        st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+      }
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      for (String sql : List.of("SELECT id FROM customer WHERE id=? FOR UPDATE",
+          "SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type='RESTORE_ORPHAN_PAYOUT' AND d.status<>'DONE' FOR SHARE OF d")) {
+        try (PreparedStatement ps = gate.prepareStatement(sql)) {
+          ps.setLong(1, c);
+          ps.executeQuery().close();
+        }
+      }
+      Future<Object> judge = two.submit(() -> rejudges.rejudge(staff(), d, "MT5 成交号已核对"));
+      app.crm.testsupport.LockWaits.await(env, gateThread, () -> app.crm.testsupport.LockWaits.waitingAny(env), 1, List.of(judge), "改判排在闸门后面");
+      Future<Object> scan = two.submit(() -> {
+        try (PreparedStatement ps = gate.prepareStatement(
+            "SELECT f.id FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f")) {
+          ps.setLong(1, c);
+          ps.executeQuery().close();
+        }
+        gate.commit();
+        return null;
+      });
+      Throwable gateError = null;
+      try {
+        scan.get(30, TimeUnit.SECONDS);
+      } catch (java.util.concurrent.ExecutionException e) {
+        gateError = e.getCause();
+        gate.rollback();
+      }
+      judge.get(30, TimeUnit.SECONDS);
+      assertThat(gateError).as("闸门（导入加限制的锁顺序）不许被判死锁").isNull();
+    } finally {
+      two.shutdownNow();
+    }
+    assertThat(funds.byId(f.id()).status()).isEqualTo(FundTxStatus.DONE);
+  }
 }

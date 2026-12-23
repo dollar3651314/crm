@@ -25,6 +25,8 @@ spring:
       mail.smtp.auth: false
       mail.smtp.ssl.enable: false
 crm:
+  # #177 方向 B：写带客户外键的行、改对账差异之前本事务要先锁过那位客户（CustomerLocks 运行时断言，生产不开）
+  lock-asserts: true
   db:
     app-user: ${CRM_DB_USER:crm_app}
   mail:

@@ -401,6 +401,44 @@ class MtOpenDbTest {
     assertThat(jdbc.queryForObject("SELECT status FROM mt_login_pool WHERE login=?", String.class, r.login())).isEqualTo("VOID");
   }
 
+  /**
+   * #177 方向 B 复审 ①（P3，两位客户）：开户成功的事务要给上级 IB 写站内信（customer_notice 外键给上级的客户行加共享锁）。
+   * 上级 IB 的客户号比客户小；另一个事务按升序"先锁上级、再锁客户"（闸门模拟）。以前开户事务"先锁客户、写信时才碰上级" → 和闸门互等，1213；
+   * 现在第一步按升序把客户和上级一起锁上（lockWithParent），只是排在闸门后面等，闸门接着锁客户能拿到。
+   */
+  @Test
+  @DisplayName("#177 方向 B P3：开户通知上级 IB 和\"先锁上级再锁客户\"的事务只排队、不死锁")
+  void p3OpenNotifiesParentWithoutDeadlock() throws Exception {
+    long ibCustomer = otherCustomer("openib");
+    jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at) VALUES (?,NULL,1,NULL,'ACTIVE',?,?)",
+        ibCustomer, LocalDateTime.now(), LocalDateTime.now());
+    long kh = otherCustomer("openKH-p3");
+    jdbc.update("UPDATE customer SET parent_ib_id=? WHERE id=?", ibCustomer, kh);
+    assertThat(ibCustomer).as("上级的客户号比客户小（升序才是先锁上级）").isLessThan(kh);
+    ExecutorService ex = Executors.newSingleThreadExecutor();
+    try (java.sql.Connection gate = app.crm.testsupport.LockWaits.connect(env)) {
+      gate.setAutoCommit(false);
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      try (var ps = gate.prepareStatement("SELECT id FROM customer WHERE id=? FOR UPDATE")) {
+        ps.setLong(1, ibCustomer);
+        ps.executeQuery().close();
+      }
+      Future<MtOpenService.Result> f = ex.submit(() -> open.openByType(kh, "STANDARD", 200, null));
+      app.crm.testsupport.LockWaits.await(env, gateThread, () -> app.crm.testsupport.LockWaits.waitingFor(env, gateThread), 1, List.of(f), "开户事务等上级 IB 的客户行");
+      // 闸门按升序接着锁客户：现在开户事务还没锁客户（排在上级那把锁上），马上拿到；以前它已锁着客户、在等上级 → 死锁
+      try (var ps = gate.prepareStatement("SELECT id FROM customer WHERE id=? FOR UPDATE")) {
+        ps.setLong(1, kh);
+        ps.executeQuery().close();
+      }
+      gate.commit();
+      MtOpenService.Result r = f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      assertThat(r.status()).isEqualTo("DONE");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-08'", Long.class, ibCustomer)).isEqualTo(1);
+    } finally {
+      ex.shutdownNow();
+    }
+  }
+
   /** 给客户挂一个上级 IB（ib_node），返回 ib_node.id */
   private long withParentIb() {
     long ibCustomer = otherCustomer("openib");

@@ -438,6 +438,8 @@ class CommissionCalcService implements CommissionCalcOps {
       jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
         sales.put(rs.getLong(1), rs.getObject(2, Long.class));
       }, c);
+      // 共享锁也算锁过（外键检查要的就是共享锁；#177 方向 B 运行时断言）
+      app.crm.customer.api.CustomerLocks.registerHeld(c);
     }
     return sales;
   }

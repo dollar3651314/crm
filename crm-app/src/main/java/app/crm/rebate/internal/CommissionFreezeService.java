@@ -28,8 +28,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /**
  * 冻结佣金对返佣这边的影响（第 5 批 B5-8，契约见 {@link CommissionFreezeOps}）。
  *
- * <p>锁：调用方（风控）已锁 IB 的客户行。冻结：读这位 IB 待审的提佣单号（客户行锁住后，提交 / 审批都排在后面，单号不会再变）→ 审批中心逐张加挂起原因（锁审批单 → 原因行）。
- * 解冻：{@link CommissionWithdrawalRepo#lockWallets} 锁钱包 → {@link #lockFrozen} 锁"已冻结"的日结单（「日结单」层）→ 撤提佣单挂起（审批单）→ 每张 credit（同一钱包行重锁；
+ * <p>锁：调用方（风控）已锁 IB 的客户行。冻结：加锁读这位 IB 待审的提佣单（{@link CommissionWithdrawalRepo#lockPendingByCustomer}，rule15-fix #9）→ 审批中心两段式加挂起原因
+ * （先锁完审批单，再锁原因行，rule15-fix #21）。
+ * 解冻：{@link CommissionWithdrawalRepo#lockWallets} 锁钱包 → 锁待审提佣单 → {@link #lockFrozen} 锁"已冻结"的日结单（「日结单」层）→ 撤提佣单挂起（审批单）→ 每张 credit（同一钱包行重锁；
  * 还欠款时会撤出金单的"欠款"挂起原因，挂起原因层在审批单之后，所以入账放最后）。
  */
 @Service
@@ -56,11 +57,9 @@ public class CommissionFreezeService implements CommissionFreezeOps {
   @Override
   public int suspendForFreeze(long customerId, String reason, Audit.Actor actor) {
     requireTx();
-    int n = 0;
-    for (long id : pendingWithdrawals(customerId)) {
-      if (approvals.addSuspendCoded(CommissionWithdrawalApprovalHandler.TYPE, String.valueOf(id), SUSPEND_CODE, "风控冻结佣金：" + reason, actor)) n++;
-    }
-    return n;
+    // 两段式（规则 15 #21）：先锁完这些提佣单的审批单，再逐张锁原因行、插原因
+    return approvals.addSuspendCodedAll(CommissionWithdrawalApprovalHandler.TYPE, repo.lockPendingByCustomer(customerId).stream().map(String::valueOf).toList(),
+        SUSPEND_CODE, "风控冻结佣金：" + reason, actor, false);
   }
 
   @Override
@@ -83,12 +82,13 @@ public class CommissionFreezeService implements CommissionFreezeOps {
   public Released releaseFreeze(long customerId, List<String> txNos, Audit.Actor actor) {
     requireTx();
     repo.lockWallets(customerId);
+    // 加锁读（rule15-fix #9）：待审提佣单在日结单之前锁（钱包 → 提佣单 → 日结单 → 审批单）
+    List<Long> pending = repo.lockPendingByCustomer(customerId);
     List<Frozen> frozen = lockFrozen(customerId);
     // 先撤提佣单挂起（审批单层），再逐张入账：credit 还欠款时会撤出金单的"欠款"挂起原因（挂起原因层，在审批单之后），反过来就逆了锁顺序
-    int unsuspended = 0;
-    for (long id : pendingWithdrawals(customerId)) {
-      if (approvals.removeSuspendCoded(CommissionWithdrawalApprovalHandler.TYPE, String.valueOf(id), SUSPEND_CODE, actor)) unsuspended++;
-    }
+    // 两段式（规则 15 #21）
+    int unsuspended = approvals.removeSuspendCodedAll(CommissionWithdrawalApprovalHandler.TYPE,
+        pending.stream().map(String::valueOf).toList(), SUSPEND_CODE, actor);
     LocalDateTime at = ClockConfig.utc(clock);
     int used = 0;
     BigDecimal total = BigDecimal.ZERO.setScale(2);
@@ -119,11 +119,6 @@ public class CommissionFreezeService implements CommissionFreezeOps {
   }
 
   /** 这位 IB 还在审批中的提佣单（资金单 PENDING；客户行已锁，提交 / 审批 / 撤回都排在后面） */
-  private List<Long> pendingWithdrawals(long customerId) {
-    return jdbc.queryForList("SELECT id FROM fund_tx WHERE customer_id = ? AND type = ? AND status = 'PENDING' ORDER BY id", Long.class, customerId,
-        CommissionWithdrawalRepo.TYPE);
-  }
-
   private static void requireTx() {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("要在调用方事务里调（先锁客户行）");
   }

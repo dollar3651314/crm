@@ -62,6 +62,7 @@ public class ReconDiffService {
   private static final Set<String> PARTIES = Set.of(ReconDiffs.PARTY_MT5, ReconDiffs.PARTY_TOPUP);
 
   private final JdbcTemplate jdbc;
+  private final app.crm.customer.api.Customers customers;
   private final Clock clock;
   private final TransactionTemplate tx;
   private final Audit audit;
@@ -74,7 +75,8 @@ public class ReconDiffService {
 
   public ReconDiffService(JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm, Audit audit, FundTxService funds, DocNoAllocator docNo,
       Notices notices, StaffDirectory staff, org.springframework.context.ApplicationEventPublisher events,
-      @org.springframework.context.annotation.Lazy app.crm.approval.api.ApprovalCenter approvals) {
+      @org.springframework.context.annotation.Lazy app.crm.approval.api.ApprovalCenter approvals, app.crm.customer.api.Customers customers) {
+    this.customers = customers;
     this.events = events;
     this.approvals = approvals;
     this.jdbc = jdbc;
@@ -369,7 +371,10 @@ public class ReconDiffService {
     String txNo = docNo.next(FundTxType.MT5_BALANCE.docNoType(), ServerTime.serverDay(clock.instant()));
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
     FundTx fund = tx.execute(s -> {
-      // 第一句：条件更新（本人领取、处理中、类型对）
+      // 第一句：锁客户行（#177 审查 🔴1：先改差异、后建资金单是"对账差异 → 客户行"，和扣回监听器"客户行 → 对账差异"反向死锁）；
+      // 认领只给认得出客户的差异（canAcknowledge），customer_id 写入后不变
+      customers.lockForUpdate(r.customerId());
+      // 再条件更新（本人领取、处理中、类型对）
       int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
               + " WHERE id=? AND status=? AND claimed_by=? AND diff_type=?",
           ReconDiffs.DONE, ctx.staffId(), now, ReconDiffs.METHOD_ACKNOWLEDGE, why, id, ReconDiffs.PROCESSING, ctx.staffId(),

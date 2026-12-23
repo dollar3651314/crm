@@ -80,23 +80,19 @@ public class IbMoveNotices {
     IbTrees.Node moved = nodes.get(e.ibs().get(0));
     // 给新上级、原上级 IB 的信只给被搬 IB 的打码名，不给客户号（说明书 36 MG-6、C162；#141 审查，同 E-11_FTD）
     // 员工站内信（下面 params "ib"）照旧给完整客户号（MG-8）
-    String who = "";
-    String masked = "***";
-    if (moved != null) {
-      Customers.Customer mc = customers.get(moved.customerId());
-      who = CustomerNo.display(mc.no());
-      masked = MaskedName.of(mc.name(), mc.email());
-    }
+    Customers.Customer mc = moved == null ? null : customers.get(moved.customerId());
+    String who = mc == null ? "" : CustomerNo.display(mc.no());
+    String masked = mc == null ? "***" : MaskedName.of(mc.name(), mc.email());
     Set<Long> sent = new LinkedHashSet<>();
     for (Long ib : e.ibs()) {
       IbTrees.Node n = nodes.get(ib);
       if (n == null || !sent.add(n.customerId())) continue;
       try {
         boolean self = moved != null && n.id() == moved.id();
-        customers.addNotice(n.customerId(), "E-27", self ? "你的上级已变更" : "下级 IB 变更", self ? "Your upline has changed" : "Sub-IB change",
+        customers.inOwnTxLocked(n.customerId(), () -> customers.addNotice(n.customerId(), "E-27", self ? "你的上级已变更" : "下级 IB 变更", self ? "Your upline has changed" : "Sub-IB change",
             self ? "你的上级 IB 已变更，自 " + at + "（服务器时间）起生效。" : "IB " + masked + " 的上级已变更，自 " + at + "（服务器时间）起生效。",
             self ? "Your upline IB has changed, effective " + at + " (server time)." : "The upline of IB " + masked + " has changed, effective " + at
-                + " (server time).");
+                + " (server time)."));
       } catch (RuntimeException ex) {
         log.warn("{} E-27 门户站内信没发出去：{}", e.no(), ib, ex);
       }

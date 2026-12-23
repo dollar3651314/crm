@@ -28,6 +28,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -557,5 +558,132 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
     assertThat(b.covered()).as("查不了的不算覆盖").isLessThan(b.coverageTotal());
     assertThat(diffs(w.txNo())).as("TG-1 前不判").isZero();
 
+  }
+
+  // ---------------------------------------------------------------- #177 复审：已知会死锁的交错（方向待 Amos 定，只在分支 claude/dev-crm-rule15-fix-deadlock-cases，不进主干）
+
+  /** 闸门连接上的一句：SQL + 参数 */
+  record Sql(String sql, Object... args) {
+  }
+
+  /**
+   * 闸门连接先跑 first（拿住第一把锁）→ 发出 request、等它排上队 → 闸门在另一线程接着跑 then、提交。两边都不许出错（死锁、锁超时）：
+   * 返回 request 的结果；闸门那边出错直接抛出来
+   */
+  Res interleave(List<Sql> first, Callable<?> request, List<Sql> then) throws Exception {
+    java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try (java.sql.Connection gate = app.crm.testsupport.LockWaits.connect(env)) {
+      gate.setAutoCommit(false);
+      try (java.sql.Statement st = gate.createStatement()) {
+        st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+      }
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      for (Sql q : first) exec(gate, q);
+      java.util.concurrent.Future<?> r = two.submit(request);
+      app.crm.testsupport.LockWaits.await(env, gateThread, () -> app.crm.testsupport.LockWaits.waitingAny(env), 1, List.of(r), "请求排在闸门后面");
+      java.util.concurrent.Future<?> g = two.submit(() -> {
+        for (Sql q : then) exec(gate, q);
+        gate.commit();
+        return null;
+      });
+      Throwable gateError = null;
+      try {
+        g.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      } catch (java.util.concurrent.ExecutionException e) {
+        gateError = e.getCause();
+        gate.rollback();
+      }
+      Res out = res(r.get(30, java.util.concurrent.TimeUnit.SECONDS));
+      assertThat(gateError).as("闸门那边（另一条路径的锁顺序）不许被判死锁 / 锁超时").isNull();
+      return out;
+    } finally {
+      two.shutdownNow();
+    }
+  }
+
+  static void exec(java.sql.Connection c, Sql q) throws java.sql.SQLException {
+    try (java.sql.PreparedStatement ps = c.prepareStatement(q.sql())) {
+      for (int i = 0; i < q.args().length; i++) ps.setObject(i + 1, q.args()[i]);
+      ps.execute();
+    }
+  }
+
+  static final String LOCK_CUSTOMER = "SELECT id FROM customer WHERE id=? FOR UPDATE";
+  static final String LOCK_WALLET = "SELECT id FROM wallet WHERE customer_id=? AND kind='MAIN' FOR UPDATE";
+  /** WithdrawalRepo#lockOpenByCustomer 原样（B-0 #181 起 FORCE INDEX 走 idx_fund_tx_customer_type_status，只锁这位客户未完成的出金单） */
+  static final String LOCK_OPEN_WITHDRAWALS = "SELECT f.id FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f";
+  static final String COUNT_REVERSED = "SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type='TOPUP_REVERSED' AND d.status<>'DONE' FOR SHARE OF d";
+  static final String COUNT_ORPHAN = "SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type IN ('RESTORE_ORPHAN_PAYOUT','RESTORE_ORPHAN_DEPOSIT','RESTORE_ORPHAN_DEAL') AND d.status<>'DONE' FOR SHARE OF d";
+
+  /** 退回钱包后 TopUP 又付了：差异已记、F1 已领取；返回 {出金单, 差异 id} */
+  record Paid(WithdrawalPayoutOps.View w, long diff) {
+  }
+
+  Paid paidAfterRefund(long c, Who f1) throws Exception {
+    WithdrawalPayoutOps.View w = paying(c, "100.00", f1);
+    topUpFailed(w);
+    refund(w, f1);
+    FakeTopUp.Callback paid = topUpPaid(w);
+    callback.handle(paid.body(), paid.headers());
+    long d = diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo());
+    post(BASE + "/" + d + "/claim", f1).andExpect(status().isOk());
+    return new Paid(w, d);
+  }
+
+  @Test
+  @DisplayName("已知死锁 🔴A / E1：出金改判 vs 扣回监听器（客户行 → 冲正差异 FOR SHARE → 钱包 → 锁未完成出金单）——新顺序卡在差异共享锁、旧顺序卡在扫出金单")
+  void 已知死锁_出金改判对扣回监听器() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    Paid p = paidAfterRefund(c, f1);
+    Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c)), () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
+        List.of(new Sql(COUNT_REVERSED, c), new Sql(LOCK_WALLET, c), new Sql(LOCK_OPEN_WITHDRAWALS, c)));
+    assertThat(r).isEqualTo(new Res(200, "OK"));
+    assertThat(statusOf(p.w())).isEqualTo("DONE");
+  }
+
+  @Test
+  @DisplayName("已知死锁 🔴A / E5：出金改判 vs 恢复后孤儿差异导入加限制（客户行 → 孤儿差异 FOR SHARE → 锁未完成出金单）；E5 去掉 FOR SHARE 的 staging 现状同样死锁")
+  void 已知死锁_出金改判对导入加限制() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    Paid p = paidAfterRefund(c, f1);
+    Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c)), () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
+        List.of(new Sql(COUNT_ORPHAN, c), new Sql(LOCK_OPEN_WITHDRAWALS, c)));
+    assertThat(r).isEqualTo(new Res(200, "OK"));
+  }
+
+  @Test
+  @DisplayName("已知死锁 🔴B：出金改判（新顺序：差异 → 出金单）vs TopUP 回调 / 对账记差异（出金单 → INSERT … ON DUPLICATE KEY UPDATE 同一条差异）")
+  void 已知死锁_出金改判对回调记差异() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    Paid p = paidAfterRefund(c, f1);
+    Res r = interleave(List.of(new Sql(GATE_WITHDRAWAL, p.w().id())),
+        () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
+        // recordPaidAfterRefund 原样：同一个唯一键（服务器日、对账方、类型、单号）→ 撞上已有那条差异、改它
+        List.of(new Sql("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, status, found_at_utc, last_seen_at_utc, seen_count)"
+            + " VALUES (?, 'TOPUP', 'PAYOUT_PAID_AFTER_REFUND', ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)"
+            + " ON DUPLICATE KEY UPDATE last_seen_at_utc = NOW(3), seen_count = seen_count + 1",
+            jdbc.queryForObject("SELECT server_day FROM recon_diff WHERE id = ?", java.sql.Date.class, p.diff()), p.w().txNo(), c, p.w().id())));
+    assertThat(r).isEqualTo(new Res(200, "OK"));
+  }
+
+  @Test
+  @DisplayName("已知死锁 E3：TopUP 回\"已付款\"（applyPayout：钱包 → 出金单 → 记差异，插入的外键给客户行加共享锁）vs 扣回监听器（客户行 → 差异 → 钱包 → 锁未完成出金单）")
+  void 已知死锁_回调记差异对扣回监听器() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = paying(c, "100.00", f1);
+    topUpFailed(w);
+    refund(w, f1);
+    FakeTopUp.Callback paid = topUpPaid(w);
+    // 闸门先只拿客户行：回调拿到钱包、出金单后插差异，外键等客户行；闸门再按监听器的顺序数差异 → 等钱包
+    Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c)), () -> {
+      callback.handle(paid.body(), paid.headers());
+      return null;
+    }, List.of(new Sql(COUNT_REVERSED, c), new Sql(LOCK_WALLET, c), new Sql(LOCK_OPEN_WITHDRAWALS, c)));
+    assertThat(r).isEqualTo(new Res(200, "OK"));
+    assertThat(diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo())).isNotNull();
   }
 }
