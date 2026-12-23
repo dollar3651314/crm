@@ -33,9 +33,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-open-withdrawal-lock")
 @ActiveProfiles("test")
 class OpenWithdrawalLockScopeDbTest {
-  /** WithdrawalRepo#lockOpenByCustomer 的 FROM / WHERE 原样（EXPLAIN 用；改了那边这里同步） */
-  static final String OPEN_SQL = "SELECT f.id FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f";
-
   @Autowired
   WithdrawalRepo repo;
   @Autowired
@@ -121,15 +118,63 @@ class OpenWithdrawalLockScopeDbTest {
     } finally {
       release.countDown();
       pool.shutdownNow();
-      // 这些单的客户没有钱包：留着的话，别的用例跑重发待付款（resendRound 扫全表）会锁不到钱包而失败（B-0 第一次 CI 实测）
-      jdbc.update("DELETE FROM fund_tx WHERE customer_id IN (?,?)", c, other);
+      cleanup(c, other);
     }
   }
 
+  /**
+   * 删掉这次造的资金单和客户（#181 审查 🟡3）：资金单的客户没有钱包，留着的话别的用例跑重发待付款（resendRound 扫全表）会锁不到钱包而失败
+   *（B-0 第一次 CI 实测）；客户注册时写的子表（外键指向客户）先删
+   */
+  void cleanup(long... ids) {
+    // 用迁移账号删：运行账号对客户子表没有 DELETE 权限（customer_note 等，最小权限）
+    try (Connection c = migrate()) {
+      List<String[]> fks = new java.util.ArrayList<>();
+      try (var rs = c.createStatement().executeQuery("SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE()"
+          + " AND REFERENCED_TABLE_NAME='customer' AND TABLE_NAME<>'customer'")) {
+        while (rs.next()) fks.add(new String[] {rs.getString(1), rs.getString(2)});
+      }
+      for (long id : ids) {
+        exec(c, "DELETE FROM fund_tx WHERE customer_id=?", id);
+        for (String[] fk : fks) exec(c, "DELETE FROM " + fk[0] + " WHERE " + fk[1] + "=?", id);
+        exec(c, "DELETE FROM customer WHERE id=?", id);
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException("清理造数失败", e);
+    }
+  }
+
+  static void exec(Connection c, String sql, long id) throws SQLException {
+    try (PreparedStatement ps = c.prepareStatement(sql)) {
+      ps.setLong(1, id);
+      ps.executeUpdate();
+    }
+  }
+
+
   @Test
-  @DisplayName("V62：锁未完成出金单那句 EXPLAIN 走 idx_fund_tx_customer_type_status")
+  @DisplayName("V62：WithdrawalRepo 里锁未完成出金单的那一句（不是测试里抄的）EXPLAIN 走 idx_fund_tx_customer_type_status，按范围扫（type=range）")
   void usesIndex() {
-    List<Map<String, Object>> plan = jdbc.queryForList("EXPLAIN " + OPEN_SQL, 1L);
-    assertThat(plan).singleElement().satisfies(r -> assertThat(r.get("key")).isEqualTo("idx_fund_tx_customer_type_status"));
+    // 指定索引写在语句里（#181 审查 🟡2：行多时优化器自己也可能选它，只看 EXPLAIN 抓不到"去掉 FORCE INDEX"；小表上不指定会选客户号索引）
+    assertThat(WithdrawalRepo.LOCK_OPEN_SQL).contains("FORCE INDEX (idx_fund_tx_customer_type_status)");
+    // 造够行（#181 审查 🟡2：两行的小表就算指定索引也是 type=index 全索引扫描，看不出走没走范围）
+    long c = customer();
+    long other = customer();
+    try {
+      for (int i = 0; i < 40; i++) {
+        fundTx(c, "WITHDRAW", i % 2 == 0 ? "REFUNDED" : "DONE");
+        fundTx(c, "DEPOSIT", "DONE");
+        fundTx(other, "WITHDRAW", "PENDING");
+      }
+      fundTx(c, "WITHDRAW", "PENDING");
+      jdbc.execute("ANALYZE TABLE fund_tx");
+      List<Map<String, Object>> plan = jdbc.queryForList("EXPLAIN " + WithdrawalRepo.LOCK_OPEN_SQL, c);
+      assertThat(plan).singleElement().satisfies(r -> {
+        assertThat(r.get("key")).isEqualTo("idx_fund_tx_customer_type_status");
+        assertThat(r.get("type")).isEqualTo("range");
+      });
+    } finally {
+      cleanup(c, other);
+    }
   }
 }
