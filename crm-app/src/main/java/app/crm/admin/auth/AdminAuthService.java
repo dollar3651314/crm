@@ -30,7 +30,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 员工登录（说明书 R-14-06、R-14-07、R-14-11；技术方案 8.1、11.7）：IP 白名单 → 密码 → 2FA（TOTP）。
@@ -95,9 +97,16 @@ public class AdminAuthService {
   private final AtomicLong lastWarn = new AtomicLong(Long.MIN_VALUE / 2);
 
   private final TeamRepo teams;
+  /**
+   * 凭据那几步（输 2FA、重新绑定 2FA）的事务（LockOrder 规则 15 #19，"RR 快照早于加锁"）：凭据先在事务外看一眼拿员工号，
+   * 事务第一句就是锁员工行，锁上后再核对凭据。以前在事务里先读凭据，快照定在锁员工行之前：锁员工行时等着的"发验证码"刚插的新码，
+   * 锁上后读最新验证码读不到，按旧码判对错（还给旧码记一次错）。
+   */
+  private final TransactionTemplate tx;
 
   AdminAuthService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, FixedWindowLimiter limiter, ActivityStore activity, TotpCipher cipher, Clock clock,
-      TrustedProxies proxies, Environment env, TeamRepo teams) {
+      TrustedProxies proxies, Environment env, TeamRepo teams, PlatformTransactionManager txm) {
+    this.tx = new TransactionTemplate(txm);
     this.teams = teams;
     this.proxies = proxies;
     this.production = ProductionGuard.isProduction(env);
@@ -289,6 +298,33 @@ public class AdminAuthService {
     return t;
   }
 
+  /**
+   * 原来是 {@code @Transactional(noRollbackFor = BizException.class)}：业务拒绝（记了失败次数、登录日志）照样提交，提交后再抛。
+   * 事务里第一句是锁员工行（员工号来自事务外看的凭据），锁上后再核对一遍凭据（{@link #lockedTicket}）
+   */
+  private <T> T underStaffLock(java.util.function.Supplier<T> body) {
+    Object[] out = {null};
+    BizException[] refused = {null};
+    tx.executeWithoutResult(st -> {
+      try {
+        out[0] = body.get();
+      } catch (BizException e) {
+        refused[0] = e;
+      }
+    });
+    if (refused[0] != null) throw refused[0];
+    @SuppressWarnings("unchecked")
+    T r = (T) out[0];
+    return r;
+  }
+
+  /** 锁上员工行之后再核对凭据：员工号和事务外看的那一眼不同（不会发生）也按"请重新输入密码" */
+  private StaffAuthRepo.Ticket lockedTicket(String ticket, String purpose, long staffId) {
+    StaffAuthRepo.Ticket t = validTicket(ticket, purpose);
+    if (t.staffId() != staffId) throw new BizException(401, "TICKET_INVALID", "登录已过期，请重新输入密码");
+    return t;
+  }
+
   /** 取有效的登录凭据：没有、过期、用过、用途不对都按"请重新输入密码" */
   private StaffAuthRepo.Ticket validTicket(String ticket, String purpose) {
     StaffAuthRepo.Ticket t = ticket == null || ticket.isBlank() ? null : repo.ticket(Tokens.sha256(ticket.strip()));
@@ -300,11 +336,15 @@ public class AdminAuthService {
 
   // ---------------------------------------------------------------- 第二步：2FA
 
-  @Transactional(noRollbackFor = BizException.class)
   public Login totp(String ticket, String code, String ip) {
     limitLogin(ip);
-    StaffAuthRepo.Ticket t = validTicket(ticket, "TOTP");
-    StaffAuthRepo.Staff s = repo.byIdForUpdate(t.staffId());
+    long staffId = validTicket(ticket, "TOTP").staffId();
+    return underStaffLock(() -> totpTx(ticket, code, ip, staffId));
+  }
+
+  private Login totpTx(String ticket, String code, String ip, long staffId) {
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(staffId);
+    StaffAuthRepo.Ticket t = lockedTicket(ticket, "TOTP", staffId);
     if (!ipAllowed(ip)) denyIp(s, s.emailLc(), ip);
     checkLocked(s, ip);
     if (!"ACTIVE".equals(s.status()) || s.totpSecretEnc() == null || s.totpResetAt() != null) {
@@ -333,8 +373,9 @@ public class AdminAuthService {
 
   // ---------------------------------------------------------------- 重新绑定 2FA（R-14-11、N17 ②）
 
-  private StaffAuthRepo.Staff rebindStaff(StaffAuthRepo.Ticket t, String ip) {
-    StaffAuthRepo.Staff s = repo.byIdForUpdate(t.staffId());
+  /** 事务里第一句：锁员工行（员工号来自事务外看的凭据） */
+  private StaffAuthRepo.Staff rebindStaff(long staffId, String ip) {
+    StaffAuthRepo.Staff s = repo.byIdForUpdate(staffId);
     if (!ipAllowed(ip)) denyIp(s, s.emailLc(), ip);
     if (!"ACTIVE".equals(s.status()) || s.totpResetAt() == null) throw new BizException(401, "TICKET_INVALID", "登录已过期，请重新输入密码");
     if (resetExpired(s)) throw new BizException(403, "RESET_EXPIRED", "2FA 重置已过期，请联系超管");
@@ -345,10 +386,17 @@ public class AdminAuthService {
    * 发邮箱验证码（6 位、5 分钟、错 5 次作废，码只存哈希）。员工单独一组计数（11.7"员工"一行）：同一员工 60 秒 1 次、每整点小时 10 封；
    * 按 IP（IPv6 按 /64）和客户共用：每整分钟 10 封、每整点小时 100 封。限流服务出故障时不放行，提示"系统繁忙，请稍后再试"。
    */
-  @Transactional(noRollbackFor = BizException.class)
   public void sendRebindCode(String ticket, String ip) {
-    StaffAuthRepo.Ticket t = validTicket(ticket, "REBIND");
-    StaffAuthRepo.Staff s = rebindStaff(t, ip);
+    long staffId = validTicket(ticket, "REBIND").staffId();
+    underStaffLock(() -> {
+      sendRebindCodeTx(ticket, ip, staffId);
+      return null;
+    });
+  }
+
+  private void sendRebindCodeTx(String ticket, String ip, long staffId) {
+    StaffAuthRepo.Staff s = rebindStaff(staffId, ip);
+    lockedTicket(ticket, "REBIND", staffId);
     String ipk = ClientIp.rateKey(ip);
     try {
       if (!limiter.once("vc:staff60:" + s.id(), Duration.ofSeconds(60))) {
@@ -373,10 +421,14 @@ public class AdminAuthService {
   }
 
   /** 验邮箱验证码：对了才生成新密钥（加密存成"待绑定"），返回扫码地址 */
-  @Transactional(noRollbackFor = BizException.class)
   public NewSecret verifyRebindCode(String ticket, String code, String ip) {
-    StaffAuthRepo.Ticket t = validTicket(ticket, "REBIND");
-    StaffAuthRepo.Staff s = rebindStaff(t, ip);
+    long staffId = validTicket(ticket, "REBIND").staffId();
+    return underStaffLock(() -> verifyRebindCodeTx(ticket, code, ip, staffId));
+  }
+
+  private NewSecret verifyRebindCodeTx(String ticket, String code, String ip, long staffId) {
+    StaffAuthRepo.Staff s = rebindStaff(staffId, ip);
+    StaffAuthRepo.Ticket t = lockedTicket(ticket, "REBIND", staffId);
     StaffAuthRepo.EmailCode c = repo.latestCode(s.id());
     LocalDateTime now = now();
     if (c == null || c.usedAt() != null || !c.expiresAt().isAfter(now) || c.attempts() >= 5) {
@@ -394,10 +446,14 @@ public class AdminAuthService {
   }
 
   /** 输新 Authenticator 上的码：对了把新密钥换上去、清掉重置标记、发"你的 2FA 已重新绑定"，然后照原型回到"输 2FA 登录"那一步 */
-  @Transactional(noRollbackFor = BizException.class)
   public Step confirmRebind(String ticket, String code, String ip) {
-    StaffAuthRepo.Ticket t = validTicket(ticket, "REBIND");
-    StaffAuthRepo.Staff s = rebindStaff(t, ip);
+    long staffId = validTicket(ticket, "REBIND").staffId();
+    return underStaffLock(() -> confirmRebindTx(ticket, code, ip, staffId));
+  }
+
+  private Step confirmRebindTx(String ticket, String code, String ip, long staffId) {
+    StaffAuthRepo.Staff s = rebindStaff(staffId, ip);
+    StaffAuthRepo.Ticket t = lockedTicket(ticket, "REBIND", staffId);
     if (t.emailVerifiedAt() == null || s.totpPendingEnc() == null) throw new BizException(400, "EMAIL_CODE_REQUIRED", "请先验邮箱验证码");
     checkLocked(s, ip);
     byte[] pending = cipher.decrypt(s.id(), s.totpPendingEnc());

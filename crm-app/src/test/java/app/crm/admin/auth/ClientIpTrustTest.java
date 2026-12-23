@@ -147,10 +147,13 @@ class ClientIpTrustTest {
     assertThat(ipLogged(e)).isEqualTo("198.51.100.99");
   }
 
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
+
   AdminAuthService service(boolean production) {
     MockEnvironment env = new MockEnvironment();
     if (!production) env.setActiveProfiles("test");
-    return new AdminAuthService(repo, audit, mail, limiter, activity, cipher, clock, proxies, env, teams);
+    return new AdminAuthService(repo, audit, mail, limiter, activity, cipher, clock, proxies, env, teams, txm);
   }
 
   void allowIp(String cidr) {
