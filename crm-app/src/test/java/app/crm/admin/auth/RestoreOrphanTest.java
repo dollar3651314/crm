@@ -244,7 +244,8 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     // 出金开关打不开
     assertThat(setWithdrawSwitch(sa, false)).as("关开关不拦").startsWith("200");
     long a0 = count("SELECT COUNT(*) FROM audit_log");
-    assertThat(setWithdrawSwitch(sa, true)).startsWith("409").contains("RESTORE_ORPHANS_OPEN").contains("还有 2 条恢复后孤儿差异未处理");
+    assertThat(setWithdrawSwitch(sa, true)).startsWith("409").contains("RESTORE_ORPHANS_OPEN").contains("还有 2 条恢复后孤儿差异未处理")
+        .contains("\"reason\":\"WITHDRAW\""); // #167 复审 🟡1：后台按 reason 取出金开关的文案
     assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(a0);
     assertThat(jdbc.queryForObject("SELECT param_value FROM sys_param WHERE param_key = 'withdraw.enabled'", String.class)).as("开关没打开").isEqualTo("false");
 

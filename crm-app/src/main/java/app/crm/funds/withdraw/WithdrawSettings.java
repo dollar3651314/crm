@@ -84,7 +84,8 @@ public class WithdrawSettings {
       app.crm.restore.api.RestoreOrphans o = orphans.getIfAvailable();
       int open = o == null ? 0 : o.notDone().size();
       if (open > 0) {
-        throw new BizException(409, "RESTORE_ORPHANS_OPEN", "还有 " + open + " 条恢复后孤儿差异未处理，出金开关打不开", Map.of("count", open));
+        throw new BizException(409, "RESTORE_ORPHANS_OPEN", "还有 " + open + " 条恢复后孤儿差异未处理，出金开关打不开",
+            Map.of("count", open, "reason", "WITHDRAW")); // reason：后台按开关取文案（err.RESTORE_ORPHANS_OPEN_WITHDRAW）
       }
     }
     Snapshot after = new Snapshot(enabled, money(min), money(maxPerTx), money(maxPerDay), makeupHoldHours, ratePerMinute, emailChangeHoldHours);
