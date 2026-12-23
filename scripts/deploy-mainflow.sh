@@ -201,12 +201,17 @@ queue_empty
 echo "✓ 恢复自动更新的审计已报进 crm-app"
 
 step "⑧ sudo crm admin-ip（prod-blockers#1）：生产白名单空表拒登 → add 后能过白名单 → 删最后一行要 --allow-empty"
-# 从 web 容器里发后台登录（Nginx 记 X-Forwarded-For = 127.0.0.1；宿主机经端口映射进来的在 crm-app 看来是网桥网关，生产一律 503，测不了白名单）。
+# 在 crm-app 容器里直接发后台登录（来源 127.0.0.1，不经 web）。不经 web 的原因：生产模板开了 CRM_WEB_PUBLIC=1，CI 没证书时 web 的 80 只回答证书验证、
+# 别的回 503（#187 第一次走这步时就是这个 503）；宿主机经端口映射进来的在 crm-app 看来是网桥网关，生产一律 503，也测不了白名单。
 # 只看白名单这一关：空表 → 403 IP_DENIED；加了 127.0.0.1 → 不再是 403（邮箱不存在，回登录失败）。
+# shellcheck disable=SC2016 # 这段在容器里展开
 login_status() {
-  docker exec crm-web-1 wget -q -S -O /dev/null --header 'Content-Type: application/json' --post-data '{"email":"nobody@ci.invalid","password":"x"}' \
-    http://127.0.0.1/api/admin/auth/login 2>&1 | sed -n 's/^ *HTTP\/1\.[01] \([0-9]*\).*/\1/p' | tail -1
+  docker exec crm-crm-app-1 bash -c 'export LC_ALL=C; b="{\"email\":\"nobody@ci.invalid\",\"password\":\"x\"}"
+exec 3<>/dev/tcp/127.0.0.1/8080 || exit 9
+printf "POST /api/admin/auth/login HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "${#b}" "$b" >&3
+IFS=" " read -r _ code _ <&3; printf "%s" "$code"'
 }
+wait_for 120 "crm-app 健康" app_healthy
 $CRM admin-ip list | tee /dev/stderr | grep -q '白名单是空的' || fail "新装的生产机白名单应是空的"
 [ "$(login_status)" = 403 ] || fail "生产空白名单时后台登录应是 403（实际 $(login_status)）"
 set +e; as_operator admin-ip add 0.0.0.0/0 --operator CI; rc=$?; set -e
