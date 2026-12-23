@@ -77,6 +77,7 @@ class OpenWithdrawalLockScopeDbTest {
     }
   }
 
+  /** 只插资金单本身（不建钱包、不建审批）；用例结束删掉，不留给扫全表的定时任务 */
   @Test
   @DisplayName("V62 后锁未完成出金单：只锁这位客户 PENDING / WAIT_PAYMENT 的出金单；他的已退回出金单、划转单、入金单，别的客户的出金单都锁得到")
   void locksOnlyOpenWithdrawals() throws Exception {
@@ -120,6 +121,8 @@ class OpenWithdrawalLockScopeDbTest {
     } finally {
       release.countDown();
       pool.shutdownNow();
+      // 这些单的客户没有钱包：留着的话，别的用例跑重发待付款（resendRound 扫全表）会锁不到钱包而失败（B-0 第一次 CI 实测）
+      jdbc.update("DELETE FROM fund_tx WHERE customer_id IN (?,?)", c, other);
     }
   }
 
