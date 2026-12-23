@@ -20,8 +20,8 @@ import java.util.regex.Pattern;
 final class PlainReadFirstBaseline {
   private PlainReadFirstBaseline() {}
 
-  /** 冻结时的条数：只减不增（75 → rule15-fix 第 1 个 PR 修掉 #31、#32、#6、#7、#21、#9 和 #3 的入金冲正一处后 51） */
-  static final int FROZEN = 51;
+  /** 冻结时的条数：只减不增（75 → rule15-fix 第 1 个 PR 修掉 #31、#32、#6、#7、#21、#9 和 #3 的入金冲正一处后 51 → #177 方向 B（B-1）出金审批通过后的付款改到提交后、#29 少一对，50） */
+  static final int FROZEN = 50;
 
   static final Pattern KIND = Pattern.compile("#(\\d+) (真问题|待定|低风险|误报)");
 
@@ -64,7 +64,6 @@ final class PlainReadFirstBaseline {
       Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject", "#29 真问题"),
       Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#29 真问题"),
       Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockWallet", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive", "#29 真问题"),
       Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#29 真问题"),
       Map.entry("规则15 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#3 真问题"),
       Map.entry("规则15 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.transfer.AccountTransferService#lock", "#3 真问题"),

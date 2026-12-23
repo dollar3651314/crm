@@ -412,6 +412,7 @@ public class RiskRestrictionService implements Restrictions {
   private void lockCustomer(long customerId) {
     List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
   }
 
   private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {

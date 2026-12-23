@@ -132,7 +132,7 @@ class PlainReadFirstTest {
   @DisplayName("存量名单范围：不超过冻结时的条数；已修的 #1（审批操作 peek 员工行）、#2（客户撤回 idByRef）不在名单里；分类齐全")
   void 存量_名单范围() {
     assertThat(PlainReadFirstBaseline.ENTRIES).hasSizeLessThanOrEqualTo(PlainReadFirstBaseline.FROZEN);
-    assertThat(PlainReadFirstBaseline.FROZEN).isEqualTo(51);
+    assertThat(PlainReadFirstBaseline.FROZEN).isEqualTo(50);
     assertThat(PlainReadFirstBaseline.ENTRIES.keySet()).noneMatch(k -> k.contains("StaffAuthRepo#reviewer ") || k.contains("ApprovalRepo#idByRef"));
     assertThat(PlainReadFirstBaseline.ENTRIES.values()).allMatch(v -> PlainReadFirstBaseline.KIND.matcher(v).matches());
     // rule15-fix：判成误报的 6 处都有理由，理由也都对得上名单里的误报登记

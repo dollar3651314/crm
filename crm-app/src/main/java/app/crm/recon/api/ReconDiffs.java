@@ -166,6 +166,12 @@ public interface ReconDiffs {
    */
   boolean record(NewDiff diff);
 
+  /**
+   * 同 {@link #record}，给认不出客户的差异（{@code customerId} 必须为空，否则 {@link IllegalArgumentException}）：SQL 里客户号写死 NULL，
+   * 不经外键锁客户行，调用方不用先锁客户行（#177 方向 B：账号同步"crm 没有这个账号"）。锁顺序检查（LockOrder 规则 17）按字面 NULL 认。
+   */
+  boolean recordWithoutCustomer(NewDiff diff);
+
   /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
   Diff find(long diffId);
 

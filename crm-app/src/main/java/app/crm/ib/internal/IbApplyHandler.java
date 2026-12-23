@@ -88,6 +88,8 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   @Override
   public Object lockSubject(Approval a) {
     // 客户 id 从审批单 payload 拿（建单时写死、不变），先锁客户行，再锁申请单（LockOrder：客户行 → IB 申请单 → IB 节点 → 在审登记 → 版本）
+    // #177 方向 B（C3）：所选上级的客户（通过时 setParentIb 的外键）和客户本人一起按升序先锁上
+    customers.lockAll(java.util.Arrays.asList(customerOf(a), parentCustomerOf(a)));
     Customers.Locked c = customers.lockAndRead(customerOf(a));
     App app = repo.lockByNo(a.no());
     if (app == null) throw new BizException(404, "APPLY_NOT_FOUND", "没有这张申请");
@@ -106,6 +108,12 @@ public class IbApplyHandler implements ApprovalTypeHandler {
 
   static long customerOf(Approval a) {
     return JSON.readTree(a.payloadJson()).path("customerId").asLong();
+  }
+
+  /** 所选上级 IB 的客户号（建单时写进 payload；没选上级、或旧单没有这一项为 null） */
+  static Long parentCustomerOf(Approval a) {
+    var n = JSON.readTree(a.payloadJson()).path("parentCustomer");
+    return n.isMissingNode() || n.isNull() ? null : n.asLong();
   }
 
   @Override

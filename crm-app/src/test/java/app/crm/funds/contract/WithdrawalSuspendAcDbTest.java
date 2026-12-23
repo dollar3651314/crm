@@ -117,7 +117,7 @@ class WithdrawalSuspendAcDbTest extends WithdrawalSuspendContractSupport {
     assertThat(ops.get(v.id()).status()).isEqualTo("PENDING");
     assertThat(approvalStatus(aid)).isEqualTo("CLAIMED");
 
-    tx(() -> wallet.credit(c, MAIN, m("70.00"), null));
+    txLocked(c, () -> wallet.credit(c, MAIN, m("70.00"), null));
     assertWallet(c, "50.00", "50.00", "0.00");
     tx(() -> {
       center.approve(r, aid);
@@ -165,7 +165,7 @@ class WithdrawalSuspendAcDbTest extends WithdrawalSuspendContractSupport {
     assertSuspended(v.id(), WithdrawalSuspendOps.DEBT);
     assertThat(accepted(v)).as("有欠款不发").isZero();
 
-    tx(() -> wallet.credit(c, MAIN, m("30.00"), null));
+    txLocked(c, () -> wallet.credit(c, MAIN, m("30.00"), null));
     assertThat(suspend.activeReasons(v.id())).as("欠款还到 0，DEBT 自动撤掉").isEmpty();
     svc.resendRound();
     WithdrawalPayoutOps.View sent = ops.get(v.id());

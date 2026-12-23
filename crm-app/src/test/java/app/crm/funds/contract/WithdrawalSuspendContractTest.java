@@ -209,11 +209,11 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
     assertSuspended(v.id(), DEBT);
     assertThat(accepted(v)).as("有欠款不放款（R-05-20）：TopUP 0 笔").isZero();
 
-    tx(() -> wallet.credit(c, MAIN, m("30.00"), null));
+    txLocked(c, () -> wallet.credit(c, MAIN, m("30.00"), null));
     assertWallet(c, "100.00", "100.00", "20.00");
     assertSuspended(v.id(), DEBT);
 
-    assertThatThrownBy(() -> tx(() -> {
+    assertThatThrownBy(() -> txLocked(c, () -> {
       wallet.credit(c, MAIN, m("20.00"), null);
       assertThat(suspend.activeReasons(v.id())).as("欠款还到 0 的同一事务里，欠款原因已撤").isEmpty();
       throw new IllegalStateException("回滚这个事务");
@@ -221,7 +221,7 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
     assertWallet(c, "100.00", "100.00", "20.00");
     assertSuspended(v.id(), DEBT);
 
-    tx(() -> wallet.credit(c, MAIN, m("20.00"), null));
+    txLocked(c, () -> wallet.credit(c, MAIN, m("20.00"), null));
     assertWallet(c, "100.00", "100.00", "0.00");
     assertThat(suspend.activeReasons(v.id())).as("欠款还清，原因由系统撤掉").isEmpty();
     assertThat(ops.get(v.id()).status()).isEqualTo(WAIT_PAYMENT);
@@ -294,7 +294,7 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
     assertThat(tx(() -> suspend.add(uid, RISK, SYSTEM))).as("付款状态不明不挂起").isFalse();
     assertThat(suspend.activeReasons(p.id())).isEmpty();
     assertThat(suspend.activeReasons(uid)).isEmpty();
-    assertThat(tx(() -> suspend.addForCustomer(c, RISK, SYSTEM))).as("按客户加：只有待付款那张").isEqualTo(1);
+    assertThat(txLocked(c, () -> suspend.addForCustomer(c, RISK, SYSTEM))).as("按客户加：只有待付款那张").isEqualTo(1);
     assertSuspended(w.id(), RISK);
     assertThat(ops.get(p.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYING);
     assertThat(ops.get(uid).status()).isEqualTo(WithdrawalPayoutOps.PAYOUT_UNKNOWN);
@@ -308,7 +308,7 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
     assertThat(ops.get(p.id()).status()).as("付款中那张照常走完").isEqualTo(WithdrawalPayoutOps.DONE);
     assertThat(counting.settlesOf(c)).isEqualTo(1);
 
-    assertThat(tx(() -> suspend.removeForCustomer(c, RISK, SYSTEM))).as("解除：撤掉 1 张").isEqualTo(1);
+    assertThat(txLocked(c, () -> suspend.removeForCustomer(c, RISK, SYSTEM))).as("解除：撤掉 1 张").isEqualTo(1);
     suspend.resendRound();
     assertThat(ops.get(w.id()).status()).isEqualTo(WithdrawalPayoutOps.PAYING);
     assertThat(accepted(w)).isEqualTo(1);

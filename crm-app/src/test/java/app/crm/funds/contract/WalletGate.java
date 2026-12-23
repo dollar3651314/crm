@@ -49,6 +49,21 @@ final class WalletGate implements AutoCloseable {
     return new WalletGate(env, c, tid);
   }
 
+  /** #177 方向 B：先锁客户行、再按 (customer_id, kind) 锁钱包行（同 {@link #lock}）；先锁客户行的事务都排在闸门后面 */
+  static WalletGate customerThenWallet(Environment env, long customerId, String kind) throws SQLException {
+    return open(env, c -> {
+      try (PreparedStatement ps = c.prepareStatement("SELECT id FROM customer WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, customerId);
+        ps.executeQuery().close();
+      }
+      try (PreparedStatement ps = c.prepareStatement("SELECT id FROM wallet WHERE customer_id = ? AND kind = ? FOR UPDATE")) {
+        ps.setLong(1, customerId);
+        ps.setString(2, kind);
+        ps.executeQuery().close();
+      }
+    });
+  }
+
   /** B6-10（E-47）：锁住某审批人某服务器日的累计行（主键），并发通过的两张都排在它后面 */
   static WalletGate dayTotal(Environment env, long reviewerId, java.time.LocalDate day) throws SQLException {
     Connection c = connect(env);

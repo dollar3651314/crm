@@ -159,7 +159,10 @@ public class PortalAuthService implements PortalAuth {
     LocalDateTime now = ClockConfig.utc(clock);
     String passwordHash = ENCODER.encode(password);
     return tx.execute(status -> {
-      // 邮箱全系统唯一（Amos 2026-12-18）：事务第一条语句拿邮箱锁，再查员工、客户两张表；和同一邮箱的新建员工 / 注册一个接一个（EmailOwners）
+      // #177 方向 B（C1）：插客户的外键要给上级 IB 的客户行加共享锁、后面还给上级发站内信 → 事务第一句先锁上级 IB 的客户行
+      //（新客户 id 一定比它大，顺序是升序；排在邮箱锁里的普通读之前，规则 15）
+      if (parentIb != null) customers.lockForUpdate(parentIb);
+      // 邮箱全系统唯一（Amos 2026-12-18）：拿邮箱锁，再查员工、客户两张表；和同一邮箱的新建员工 / 注册一个接一个（EmailOwners）
       EmailOwners.Owner owner = owners.claim(emailLc);
       if (owner == EmailOwners.Owner.STAFF || owner == EmailOwners.Owner.CUSTOMER) throw emailTaken();
       long id;

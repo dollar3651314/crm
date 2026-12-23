@@ -36,6 +36,8 @@ class ReconDiffRepo implements ReconDiffs {
     if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
     if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
     if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+    // 插 / 撞上已有差异的外键给客户行加共享锁（#177 方向 B）；认不出客户的（customer_id 空）不锁客户行
+    if (d.customerId() != null) app.crm.customer.api.CustomerLocks.requireHeld(d.customerId(), "记对账差异 recon_diff");
     LocalDateTime now = ClockConfig.utc(clock);
     // 新插：影响 1 行；已有、更新了 last_seen / seen_count：影响 2 行（MySQL 的约定，seen_count 每次都变，所以不会是 0）
     int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
@@ -43,6 +45,25 @@ class ReconDiffRepo implements ReconDiffs {
             + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)"
             + " ON DUPLICATE KEY UPDATE last_seen_at_utc = ?, seen_count = seen_count + 1",
         d.serverDay(), d.party(), d.type(), d.refNo(), d.customerId(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
+        clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now);
+    return n == 1;
+  }
+
+  @Override
+  public boolean recordWithoutCustomer(NewDiff d) {
+    Objects.requireNonNull(d, "diff");
+    if (d.customerId() != null) throw new IllegalArgumentException("recordWithoutCustomer 只给认不出客户的差异用");
+    if (d.serverDay() == null) throw new IllegalArgumentException("差异的服务器日不能为空");
+    if (d.party() == null || !PARTIES.contains(d.party())) throw new IllegalArgumentException("对账方只许 " + PARTIES);
+    if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
+    if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
+    if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+    LocalDateTime now = ClockConfig.utc(clock);
+    int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
+            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw, ib_id)"
+            + " VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,1,?,?,?,?)"
+            + " ON DUPLICATE KEY UPDATE last_seen_at_utc = ?, seen_count = seen_count + 1",
+        d.serverDay(), d.party(), d.type(), d.refNo(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
         clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now);
     return n == 1;
   }

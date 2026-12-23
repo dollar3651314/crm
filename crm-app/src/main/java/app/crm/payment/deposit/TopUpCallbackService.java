@@ -124,6 +124,7 @@ public class TopUpCallbackService {
       String result = existing.paidAmount() != null && existing.paidAmount().compareTo(paid) == 0
           ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
       tx.executeWithoutResult(s -> {
+        customers.lockForUpdate(customer.id());
         insertCallback(eventId, type, "VALID", result, existing.id(), customer.id(), customer.no(),
             chain(data), data.path("address").asString(null), data.path("txid").asString(null), raw,
             "同一事件号重复回调", now());
@@ -142,9 +143,10 @@ public class TopUpCallbackService {
         .to(crmChain, address).actor(Audit.Actor.system()).txNo(no);
     Map<String, Object> out;
     try {
-      out = tx.execute(s -> {
-        // 第一句：锁客户行（同一客户的钱包只建一次；和补单同一把锁排队，B6-4）
-        customers.lockForUpdate(customer.id());
+      out = app.crm.customer.api.CustomerLocks.retrying(customer.parentIbId(), guess -> tx.execute(s -> {
+        // 第一句：锁客户行（同一客户的钱包只建一次；和补单同一把锁排队，B6-4）。#177 方向 B 复审 ②：连上级 IB 一起按升序锁
+        //（首次入金给上级发站内信），上级按锁住时读到的核对，变了在这里整体重试
+        CustomerRow cur = customer.withParent(customers.lockWithParent(customer.id(), guess).customer().parentIbId());
         // B6-4 AC-04-52：这笔到账（链、交易哈希）已经由补单（或别的事件号）入过账 → 只记一条"已去重"指向那张单，不入账、不通知
         Long prior = bookedFund(jdbc, customer.id(), crmChain, txid);
         if (prior != null) {
@@ -157,15 +159,16 @@ public class TopUpCallbackService {
           return Map.<String, Object>of("accepted", true, "duplicate", true, "result", result, "fundTxId", prior);
         }
         wallets.createBoth(customer.id());
-        FundTx fund = book(customer, cmd, paid, at, new CallbackRow(eventId, type, crmChain, address, txid, raw, null));
+        FundTx fund = book(cur, cmd, paid, at, new CallbackRow(eventId, type, crmChain, address, txid, raw, null));
         return Map.<String, Object>of("accepted", true, "fundTxId", fund.id(), "paidAmount", paid.toPlainString());
-      });
+      }));
     } catch (org.springframework.dao.DuplicateKeyException e) {
       FundTx again = funds.byProviderEvent("TOPUP", eventId);
       if (again == null) throw e;
       String result = again.paidAmount() != null && again.paidAmount().compareTo(paid) == 0
           ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
       tx.executeWithoutResult(s -> {
+        customers.lockForUpdate(customer.id());
         insertCallback(eventId, type, "VALID", result, again.id(), customer.id(), customer.no(),
             crmChain, address, txid, raw, "并发到达：同一事件号已入账", now());
         if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(paid);
@@ -181,7 +184,7 @@ public class TopUpCallbackService {
   /**
    * 入金入账的公共一段（回调入账和补单入账共用，B6-4 任务书"抽成一个方法，不复制"）：建入金单 → 标首次入金 → {@link WalletOps#credit}（先还欠款）
    * → 业绩入金事件（按 TopUP 到账时刻 {@code at}，7.7）/ 首次入金事件 → 客户入账通知（首次入金另通知销售、上级 IB）→ 一条已接受的回调记录。
-   * <b>必须在调用方事务里、调用方已锁客户行并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
+   * <b>必须在调用方事务里、调用方已锁客户行（和上级 IB，{@code customer.parentIbId()} 要是锁住时读到的）并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
    */
   FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, CallbackRow row) {
     FundTx fund = funds.createInTx(cmd);
@@ -255,8 +258,10 @@ public class TopUpCallbackService {
     boolean held = withdrawals.heldForRestore(payoutNo);
     boolean changed = withdrawals.apply(payoutNo, status, txid, reason);
     String result = held && !changed ? "RESTORE_HELD" : changed ? "ACCEPTED" : "DUPLICATE_SAME";
-    tx.executeWithoutResult(s -> insertCallback(eventId, type, "VALID", result, row.id(),
-        row.customerId(), null, row.chain(), row.address(), txid, raw, null, now()));
+    tx.executeWithoutResult(s -> {
+      customers.lockForUpdate(row.customerId());
+      insertCallback(eventId, type, "VALID", result, row.id(), row.customerId(), null, row.chain(), row.address(), txid, raw, null, now());
+    });
     return Map.of("accepted", true, "fundTxId", row.id(), "changed", changed);
   }
 
@@ -473,6 +478,7 @@ public class TopUpCallbackService {
 
   private void insertCallback(String eventId, String type, String verify, String handle, Long fundTxId, Long customerId,
       String customerRef, String chain, String address, String txid, String raw, String message, LocalDateTime at) {
+    if (customerId != null) app.crm.customer.api.CustomerLocks.requireHeld(customerId, "记回调 provider_callback");
     jdbc.update("INSERT INTO provider_callback (provider,event_id,callback_type,verify_result,handle_result,fund_tx_id,customer_id,"
             + "customer_ref,chain,address,txid,raw_body,message,received_at_utc,processed_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         "TOPUP", eventId == null ? "" : eventId, type, verify, handle, fundTxId, customerId, customerRef, chain, address, normTxid(chain, txid), raw, message,
@@ -490,5 +496,10 @@ public class TopUpCallbackService {
     return "";
   }
 
-  record CustomerRow(long id, String no, String email, String name, String status, Long salesId, Long parentIbId, Long ftdDepositId) {}
+  record CustomerRow(long id, String no, String email, String name, String status, Long salesId, Long parentIbId, Long ftdDepositId) {
+    /** 换成锁住时读到的上级（#177 方向 B 复审 ②） */
+    CustomerRow withParent(Long parent) {
+      return new CustomerRow(id, no, email, name, status, salesId, parent, ftdDepositId);
+    }
+  }
 }

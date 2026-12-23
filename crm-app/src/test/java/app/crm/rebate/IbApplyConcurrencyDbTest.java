@@ -187,6 +187,44 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
     }
   }
 
+  /**
+   * #177 方向 B 复审 ①（P2，两位客户）：IB 申请通过要把客户的默认上级改成所选上级（customer 自引用外键 fk_customer_parent_ib 给上级的客户行加共享锁）。
+   * 所选上级 C 的客户号比 Rina 小；另一个事务按升序"先锁 C、再锁 Rina"（闸门模拟）。以前通过的事务"先锁 Rina、改上级时才碰 C" → 和闸门互等，1213；
+   * 现在审批中心锁审批单之前就按升序把 Rina 和 C 一起锁上（payload 里的 parentCustomer），只是排在闸门后面等，闸门接着锁 Rina 能拿到。
+   */
+  @Test
+  @DisplayName("#177 方向 B P2：IB 申请通过（改默认上级）和\"先锁上级再锁客户\"的事务只排队、不死锁")
+  void p2ApproveSetsParentWithoutDeadlock() throws Exception {
+    World w = new World().standard();
+    Reviewer zs = staff("销售张三");
+    Reviewer o1 = staff("运营 O1", "SP-08");
+    long rina = rina(w, zs.staffId());
+    // Rina 原来没有默认上级：通过时要改成所选上级 C（setParentIb）
+    jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE id = ?", rina);
+    long c = customerOf(w.c);
+    assertThat(c).as("所选上级的客户号比 Rina 小（升序才是先锁上级）").isLessThan(rina);
+    String no = (String) apply.submit(sales(zs), req(w, rina, "2.00")).get("no");
+    claim(o1, no);
+    long id = approvalId(no);
+    ExecutorService ex = Executors.newSingleThreadExecutor();
+    try (Gate gate = new Gate("SELECT id FROM customer WHERE id = ? FOR UPDATE", c)) {
+      Future<Object> f = ex.submit(() -> tx(() -> {
+        center.approve(o1, id);
+        return "approved";
+      }));
+      gate.await(1, List.of(f));
+      try (PreparedStatement ps = gate.conn.prepareStatement("SELECT id FROM customer WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, rina);
+        ps.executeQuery().close();
+      }
+      gate.conn.commit();
+      assertThat(f.get(30, TimeUnit.SECONDS)).isEqualTo("approved");
+    } finally {
+      ex.shutdownNow();
+    }
+    assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE id = ?", Long.class, rina)).isEqualTo(c);
+  }
+
   @Test
   @DisplayName("只能一个 ④：IB 申请（上级 C）\"通过\"和同子树（A）发起更换方案同时，闸门锁住顶级 A 行放开后只一个成功（6 轮）；"
       + "两种先后都跑（通过先 → 更换方案 409 结构正在变化；更换方案先 → 通过 409 有在审的单）")

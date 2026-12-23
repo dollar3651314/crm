@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
  */
 class CallerLocksCustomerTest {
   static final String LOCK_OWNER = "app.crm.customer.api.Customers";
-  static final Set<String> LOCKS = Set.of("lockForUpdate", "lockAndRead");
+  static final Set<String> LOCKS = Set.of("lockForUpdate", "lockAndRead", "lockWithParent", "lockAll");
   /** 受管的方法：类型（接口和实现都算）→ 方法名 */
   static final Map<String, Set<String>> GUARDED = Map.of(
       "app.crm.risk.api.Restrictions", Set.of("addBySystem", "releaseBySystem"),

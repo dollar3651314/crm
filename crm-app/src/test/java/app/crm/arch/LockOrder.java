@@ -1735,7 +1735,7 @@ final class LockOrder {
           Level hi = reg.order().get(s.level());
           Level lo = reg.order().get(site.level());
           problems.add(R_ORDER + "（" + reg.orderText() + "）：入口 " + entry.key + "（" + entry.where + "）里先锁「" + hi.name() + "」（" + s.where()
-              + "），后锁「" + lo.name() + "」" + site.table() + "（" + site.where() + "）");
+              + "），后锁「" + lo.name() + "」" + site.table() + "（" + site.where() + "，" + chain(stack) + "）");
         }
       }
       Set<String> held = new HashSet<>(s == null ? Set.of() : s.held());
@@ -1755,7 +1755,7 @@ final class LockOrder {
         // 规则 17：共享锁，不算锁过客户行（之后 FOR UPDATE 客户行是升级，另说），也不抬层
         boolean ok = s == null || s.level() < 0 || site.level() >= s.level() || heldCompatible(s, site.level());
         if (Boolean.getBoolean("lockorder.dump")) DUMP.add(entry.key + " | 插 " + e.fkChild + " | 之前「" + (s == null || s.level() < 0 ? "无" : reg.order().get(s.level()).name()) + "」 | "
-            + (ok ? "守住" : "没守住") + " | " + e.where);
+            + (ok ? "守住" : "没守住") + " | " + e.where + " | 先锁 " + (s == null ? "" : s.where()) + " | 分派 " + String.join(",", new java.util.TreeSet<>(ctx)));
         if (!ok) {
           String k = "fk|" + s.where() + "|" + e.where;
           if (reported.add(k)) {
