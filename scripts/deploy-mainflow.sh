@@ -47,6 +47,9 @@ wait_for() { # $1 秒数，$2 说明，其余是判断命令
   echo "✓ $what（约 $t 秒）"
 }
 releases() { sudo cat "$HOME_DIR/.releases" 2>/dev/null | wc -l; }
+# 给 wait_for 用的判断：每次调用时重新读（把 $(releases) 直接写在 wait_for 的参数里，只在调用那一刻展开一次，第一次 CI 就卡在这里）
+releases_at_least() { [ "$(releases)" -ge "$1" ]; }
+rev_is() { [ "$(running_rev)" = "$1" ]; }
 
 step "准备：拆掉前面 e2e 起的整套（只按 compose 项目名 crm 认；不用 docker compose：它要先解析 e2e 的必填变量）"
 docker ps -aq --filter label=com.docker.compose.project=crm | xargs -r docker rm -f -v >/dev/null
@@ -115,7 +118,7 @@ PY
 
 step "③ 发布并启动：等定时器每分钟的 crm update 第一次起来（新装库跑全部迁移）"
 wait_for 1200 "crm-app 健康" app_healthy
-wait_for 120 "记下第一版" test "$(releases)" -ge 1
+wait_for 120 "记下第一版" releases_at_least 1
 [ "$(running_rev)" = 1111111 ] || fail "跑的不是第一版（$(running_rev)）"
 for s in mysql redis mt-gateway crm-app web; do
   [ -n "$(docker ps -q --filter label=com.docker.compose.project=crm --filter "label=com.docker.compose.service=$s")" ] || fail "$s 没在跑"
@@ -129,8 +132,8 @@ $CRM operators list
 
 step "⑤ 再发一版（2222222），等定时器换上"
 publish 2222222
-wait_for 600 "换上第二版" test "$(running_rev)" = 2222222
-wait_for 120 "记下第二版" test "$(releases)" -ge 2
+wait_for 600 "换上第二版" rev_is 2222222
+wait_for 120 "记下第二版" releases_at_least 2
 sudo cat "$HOME_DIR/.releases"
 
 # CI 专用的执行人核对放行（见开头）：其余原样执行装好的 /opt/crm/crm
@@ -147,7 +150,8 @@ done
 [ "$ok" = 1 ] || fail "回滚没成功"
 [ "$(running_rev)" = 1111111 ] || fail "回滚后跑的不是第一版（$(running_rev)）"
 sudo test -f "$HOME_DIR/.paused" || fail "回滚后没有暂停记号"
-$CRM update | grep -q '自动更新已暂停' || fail "回滚后 crm update 没有跳过"
+out=$($CRM update)
+grep -q '自动更新已暂停' <<<"$out" || fail "回滚后 crm update 没有跳过：$out"
 sleep 75
 [ "$(running_rev)" = 1111111 ] || fail "暂停期间定时器把版本换回去了"
 app_healthy || fail "回滚后 crm-app 不健康"
@@ -160,7 +164,7 @@ for _ in $(seq 1 12); do
   sleep 10
 done
 [ "$ok" = 1 ] || fail "恢复自动更新没成功"
-wait_for 600 "回到第二版" test "$(running_rev)" = 2222222
+wait_for 600 "回到第二版" rev_is 2222222
 app_healthy || fail "恢复后 crm-app 不健康"
 sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加文件还在"
 
