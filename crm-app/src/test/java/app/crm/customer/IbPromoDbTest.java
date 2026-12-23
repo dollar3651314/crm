@@ -81,6 +81,69 @@ class IbPromoDbTest {
     assertThat(promoCodes.resolve(code)).isEmpty();
   }
 
+  @Autowired
+  app.crm.approval.api.ApprovalCenter center;
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
+
+  private <T> T tx(java.util.function.Supplier<T> body) {
+    return new org.springframework.transaction.support.TransactionTemplate(txm).execute(st -> body.get());
+  }
+
+  /** 一位员工；admin = 预置角色 sa 超管（AdminContext#superAdmin、Reviewer#superAdmin 都为真） */
+  private app.crm.approval.api.Reviewer staff(String name, boolean admin) {
+    String email = "ibp-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, name, "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc = ?", Long.class, email);
+    return new app.crm.approval.api.Reviewer(id, name, email, admin, Set.of(app.crm.approval.api.Reviewer.VIEW_PERM, "IB-03"), null, "127.0.0.1");
+  }
+
+  private AdminContext ctxOf(app.crm.approval.api.Reviewer r) {
+    return new AdminContext(r.staffId(), r.name(), r.emailLc(), r.superAdmin() ? "sa" : "ops", Set.of(), "127.0.0.1", "hash", false);
+  }
+
+  private long ownerApproval() {
+    long req = jdbc.queryForObject("SELECT MAX(id) FROM ib_owner_request", Long.class);
+    return jdbc.queryForObject("SELECT id FROM approval WHERE type = 'MT_OWN' AND ref_id = ?", Long.class, String.valueOf(req));
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管发起 MT5 账号归属变更（MT_OWN），自己领取、自己通过 → 照常生效（归属是这个 IB），审计标管理员单人完成，发高级提醒")
+  void adminAloneOwner() {
+    var sa = staff("超管 SA", true);
+    service.assignOwner(ctxOf(sa), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    tx(() -> center.claim(sa, aid));
+    tx(() -> {
+      center.approve(sa, aid);
+      return null;
+    });
+    assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(ibNodeId);
+    assertThat(jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'",
+        String.class, String.valueOf(aid))).contains("管理员单人完成");
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, aid);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Integer.class, "ADMIN_ALONE:" + no)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("管理员单人完成的反面：非管理员发起的归属变更自己领取仍 403 SELF_INITIATED，审批单、归属、审计、提醒都不变")
+  void nonAdminSelfOwnerRefused() {
+    var o1 = staff("运营 O1", false);
+    service.assignOwner(ctxOf(o1), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
+    assertThatThrownBy(() -> tx(() -> center.claim(o1, aid))).isInstanceOfSatisfying(BizException.class, e -> {
+      assertThat(e.status()).isEqualTo(403);
+      assertThat(e.code()).isEqualTo("SELF_INITIATED");
+    });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class)).isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("PENDING");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login = 8300001", Integer.class)).isZero();
+  }
+
   @Test
   @DisplayName("换归属只建 PENDING 审批，不改现有段")
   void ownerNeedsApproval() {
