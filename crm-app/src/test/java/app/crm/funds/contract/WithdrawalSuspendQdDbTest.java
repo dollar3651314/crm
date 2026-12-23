@@ -162,13 +162,12 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
 
   // ------------------------------------------------------------------ rule15-fix#2（#177 审查 🔴1、🔴2：死锁，审查用 SQL 实测；修前两个用例都红）
 
-  /** 等到至少 n 个事务在等行锁（不管等谁），20 秒没到位就失败 */
-  void awaitAnyWaiting(int n, List<? extends Future<?>> tasks) throws Exception {
-    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-    while (app.crm.testsupport.LockWaits.waitingAny(env) + tasks.stream().filter(Future::isDone).count() < n) {
-      if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：要 " + n + " 个在等锁");
-      Thread.sleep(20);
-    }
+  /**
+   * 等到"在等行锁的事务（不管等谁）+ 已经做完的任务"至少 n 个；20 秒没到位就失败，带 {@link app.crm.testsupport.LockWaits#diagnose}（#177 复审 🟡3：
+   * 不另写一套等法）。gateThread 是闸门连接的线程号，诊断里列它名下的锁；没有闸门传 -1
+   */
+  void awaitAnyWaiting(long gateThread, int n, List<? extends Future<?>> tasks, String what) throws Exception {
+    app.crm.testsupport.LockWaits.await(env, gateThread, () -> app.crm.testsupport.LockWaits.waitingAny(env), n, tasks, what);
   }
 
   Reviewer financeStaff() {
@@ -204,7 +203,7 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
           center.approve(f2, aid);
           return null;
         }));
-        awaitAnyWaiting(1, List.of(approve));
+        gate.await(1, List.of(approve));
         // 扣回监听器（AdjustmentReversalListener#on）的锁顺序原样，用另一条连接跑：它在应用里吞掉异常，死锁看不出来
         listenerOrder = pool.submit(() -> {
           try (Connection conn = app.crm.testsupport.LockWaits.connect(env)) {
@@ -224,7 +223,7 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
           }
           return null;
         });
-        awaitAnyWaiting(2, List.of(approve, listenerOrder));
+        awaitAnyWaiting(gate.threadId(), 2, List.of(approve, listenerOrder), "等钱包闸门的调账通过 + 排在它后面的监听器");
       }
       approve.get(30, TimeUnit.SECONDS);
       listenerOrder.get(30, TimeUnit.SECONDS);
@@ -257,7 +256,7 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
         center.suspend(x1, "风控核查", SYSTEM, IP);
         first.countDown();
         try {
-          awaitAnyWaiting(1, others);
+          awaitAnyWaiting(-1, 1, others, "挂 y 的事务排在挂 x1 的后面");
         } catch (Exception e) {
           throw new IllegalStateException(e);
         }
@@ -271,6 +270,47 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
       pool.shutdownNow();
     }
     for (long id : List.of(x1, y, x2)) assertThat(approvalStatus(id)).as("审批单 " + id).isEqualTo("SUSPENDED");
+  }
+
+  @Test
+  @DisplayName("rule15-fix#2 🔴2（#177 复审 🟡1）：按出金单加挂起原因（addSuspendCoded → addSuspendLocked）时，另一位客户的相邻空审批单正在\"加锁读原因、再插\"：不死锁、两边都插上"
+      + "（变异：addSuspendLocked 改回\"先加锁读、再插\" → 两边各拿同一个间隙锁再插 → 死锁，本用例红）")
+  void rule15fix2AddSuspendCodedVsNeighbourGap() throws Exception {
+    long a = customer("1000.00");
+    long b = customer("1000.00");
+    WithdrawalPayoutOps.View va = ops.submit(a, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+    long x = ops.approvalId(va.id());
+    long y = ops.approvalId(ops.submit(b, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
+    assertThat(x).as("x、y 相邻：两张都没有原因行，加锁读锁的是同一个间隙").isLessThan(y);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval_suspend WHERE approval_id >= ?", Long.class, x)).as("都还没有挂起原因").isZero();
+    // 经 addSuspendCoded 的两个事务在应用里碰不到一起：按 (type, ref_id) 锁审批单走主键从头扫、把单号更小的都锁上（见项目索引待办），
+    // 所以另一边用闸门连接原样跑"加锁读 y 的原因（空 → 锁间隙）→ 插 y 的原因"
+    ExecutorService pool = Executors.newFixedThreadPool(1);
+    try (Connection gate = app.crm.testsupport.LockWaits.connect(env)) {
+      gate.setAutoCommit(false);
+      try (Statement st = gate.createStatement()) {
+        st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+      }
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT s.id FROM approval_suspend s WHERE s.approval_id=? AND s.removed_at_utc IS NULL FOR UPDATE OF s")) {
+        ps.setLong(1, y);
+        ps.executeQuery().close();
+      }
+      Future<Boolean> add = pool.submit(() -> tx(() -> center.addSuspendCoded("WITHDRAW", String.valueOf(va.id()), WithdrawalSuspendOps.RISK, "限制出金：风控", SYSTEM)));
+      awaitAnyWaiting(gateThread, 1, List.of(add), "加 x 的原因等闸门的间隙锁");
+      try (PreparedStatement ps = gate.prepareStatement("INSERT INTO approval_suspend (approval_id, reason, code, added_at_utc, added_by) VALUES (?,?,?,UTC_TIMESTAMP(3),?)")) {
+        ps.setLong(1, y);
+        ps.setString(2, "限制出金：风控");
+        ps.setString(3, WithdrawalSuspendOps.RISK);
+        ps.setString(4, "闸门");
+        assertThat(ps.executeUpdate()).as("闸门插 y 的原因不被判死锁").isEqualTo(1);
+      }
+      gate.rollback();
+      assertThat(add.get(30, TimeUnit.SECONDS)).as("x 的原因加上了").isTrue();
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(approvalStatus(x)).isEqualTo("SUSPENDED");
   }
 
   @Test

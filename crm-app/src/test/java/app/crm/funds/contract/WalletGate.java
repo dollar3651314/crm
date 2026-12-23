@@ -114,6 +114,11 @@ final class WalletGate implements AutoCloseable {
     }
   }
 
+  /** 闸门连接在 performance_schema 里的线程号（给 {@link app.crm.testsupport.LockWaits#await} 的诊断用） */
+  long threadId() {
+    return threadId;
+  }
+
   /** 在等闸门的事务数（按阻塞事务认，不按线程号：页重组会把闸门的行锁挂到等待者名下，见 {@link app.crm.testsupport.LockWaits}） */
   long waiting() throws SQLException {
     return app.crm.testsupport.LockWaits.waitingFor(env, threadId);
