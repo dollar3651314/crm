@@ -40,10 +40,11 @@ class IpAllowOpsHttpTest extends AdminTestSupport {
   @Autowired FixedWindowLimiter limiter;
   @Autowired ActivityStore activity;
   @Autowired TrustedProxies proxies;
+  @Autowired org.springframework.transaction.PlatformTransactionManager txm;
 
   /** 按生产对待的登录服务（没有非生产 profile），只用来问"这个地址过不过白名单" */
   AdminAuthService prod() {
-    return new AdminAuthService(repo, audit, mail, limiter, activity, cipher, clock, proxies, new MockEnvironment(), teams);
+    return new AdminAuthService(repo, audit, mail, limiter, activity, cipher, clock, proxies, new MockEnvironment(), teams, txm);
   }
 
   ResultActions call(String action, String cidr, String note, Boolean allowEmpty, String operator, boolean token) throws Exception {
