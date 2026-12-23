@@ -100,7 +100,8 @@ class OpsController {
     return lastKick;
   }
 
-  void check(HttpServletRequest req) { // 包内可见：RestoreOpsController（B7-4）共用这两道关
+  /** 两道关（本机来源 + 令牌）；同包的 {@link RestoreOpsController} 也用它（第 7 批 B7-6、B7-4，OpsController 不再加接口） */
+  void check(HttpServletRequest req) {
     boolean local;
     try {
       local = InetAddress.getByName(req.getRemoteAddr()).isLoopbackAddress();

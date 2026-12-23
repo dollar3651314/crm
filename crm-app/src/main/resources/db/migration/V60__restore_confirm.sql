@@ -1,5 +1,5 @@
 -- 第 7 批 B7-4 crm restore-confirm 和确认后按顺序执行（说明书 R-43-04～07、AC-43-05；技术方案 8.7 续"确认前的清单""确认后怎么发"）。
--- 迁移号：派工补充定 V59（staging 最大 V57、B7-3 V58、B7-6 改后的号另排）；合并时若被占，按 staging 当时最大号 + 1 改名（文件内容不变）。
+-- 迁移号：派工补充定 V59；合 staging 59a5902 时 V59 已被 B7-6（V59__doc_key_check.sql）占，按 staging 最大号 + 1 改 V60（文件内容不变）。
 --
 -- 1. restore_confirm_log：每次预览 / 确认一行（拒绝的也记）。清单摘要 JSON = 每组笔数、总金额、单号；digest = 清单的 SHA-256（预览给出，确认时带回来比）。
 CREATE TABLE restore_confirm_log (
