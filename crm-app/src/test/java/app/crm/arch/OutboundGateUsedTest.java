@@ -23,7 +23,8 @@ import org.junit.jupiter.api.Test;
  *       {@code java.nio.channels.}、外部进程、各家 HTTP 客户端和 {@code RestOperations} 接口、邮件包……）里，只许 {@link #IO_ALLOWED} 上的成员——真正连出去的只有
  *       {@code HttpClient.send / sendAsync} 和 {@code JavaMailSender.send}；生产类也不许继承 / 实现范围内的类型（JavaMailSender 除外）。逐个放行的调用点登记在 {@link #IO_SITES}（精确签名，每个正好一处）。</li>
  * </ol>
- * <p>看不到的（靠代码审查）：类里问过闸门、但某个发请求的方法没先问（按类判，不按方法判）；问了闸门却不看结果；字段在别处被换成 SEND；反射；JNI；不在 {@link #IO_PREFIXES} 里的库（加依赖时把它的包补进来）。
+ * <p>看不到的（靠代码审查）：类里问过闸门、但某个发请求的方法没先问（按类判，不按方法判）；问了闸门却不看结果；字段在别处被换成 SEND；反射；JNI；不在 {@link #IO_PREFIXES} 里的库（加依赖时把它的包补进来；
+ * crm-arch-hardening#3 补了 ImageIO、XML、SAX、DriverManager、MethodHandles.Lookup，URI 去掉 toURL）。
  */
 class OutboundGateUsedTest {
   static final String GATE = "app.crm.common.outbound.OutboundGate";
@@ -36,7 +37,16 @@ class OutboundGateUsedTest {
       "java.net.", "java.nio.channels.", "javax.net.", "jdk.net.", "sun.net.", "com.sun.net.", "java.rmi.", "javax.naming.", "javax.management.remote.",
       "jakarta.mail.", "org.springframework.mail.", "org.springframework.web.client.", "org.springframework.web.reactive.", "org.springframework.web.socket.",
       "org.springframework.http.client.", "org.apache.hc.", "org.apache.http.", "okhttp3.", "io.netty.", "reactor.netty.",
-      "java.lang.ProcessBuilder", "java.lang.Process", "java.lang.ProcessHandle", "java.lang.Runtime");
+      "java.lang.ProcessBuilder", "java.lang.Process", "java.lang.ProcessHandle", "java.lang.Runtime",
+      // crm-arch-hardening#3（#162 复审 🟡A）：按网址取内容的库——ImageIO.read(URL)（P1）、XML 解析 / 转换按系统标识符（网址）取文档（P2，
+      // DocumentBuilder.parse("http://…")、Transformer、SAX XMLReader.parse(String)）、DriverManager.getConnection 连任意 JDBC 地址（P3）；
+      // MethodHandles.Lookup.find* 按名字找方法再调，和反射一样看不到调的是谁（P6），整类禁（生产代码现在都没用到，所以范围里不放行任何成员）
+      "javax.imageio.", "javax.xml.", "org.xml.sax.", "java.sql.DriverManager", "java.lang.invoke.MethodHandles", "java.lang.invoke.MethodHandles$Lookup");
+
+  /** java.net.URI 允许的成员：全部公开成员去掉 toURL（用例里拿反射核对，JDK 加了新方法会报出来再判） */
+  static final Set<String> URI_MEMBERS = Set.of("<init>", "create", "resolve", "relativize", "normalize", "parseServerAuthority", "getScheme", "isAbsolute", "isOpaque",
+      "getRawSchemeSpecificPart", "getSchemeSpecificPart", "getRawAuthority", "getAuthority", "getRawUserInfo", "getUserInfo", "getHost", "getPort", "getRawPath",
+      "getPath", "getRawQuery", "getQuery", "getRawFragment", "getFragment", "equals", "hashCode", "compareTo", "toString", "toASCIIString");
 
   /** 范围里允许的成员（数据类、构造请求、读响应、地址字面量；真正连出去的只有 HttpClient.send / sendAsync 和 JavaMailSender.send） */
   static final java.util.Map<String, Set<String>> IO_ALLOWED = java.util.Map.ofEntries(
@@ -48,7 +58,8 @@ class OutboundGateUsedTest {
       java.util.Map.entry("java.net.http.HttpResponse", Set.of("*")),
       java.util.Map.entry("java.net.http.HttpResponse$BodyHandlers", Set.of("*")),
       java.util.Map.entry("java.net.http.HttpHeaders", Set.of("*")),
-      java.util.Map.entry("java.net.URI", Set.of("*")),
+      // URI：除 toURL 以外都行（#162 复审 🟡A P1：URI.toURL() 拿到 URL 就能交给 ImageIO.read / URL.openStream 之类连出去）；URI_MEMBERS 用例核对清单齐全
+      java.util.Map.entry("java.net.URI", URI_MEMBERS),
       java.util.Map.entry("java.net.URLEncoder", Set.of("*")),
       java.util.Map.entry("java.net.URLDecoder", Set.of("*")),
       // 地址：只许读字面量和判断类别（ofLiteral 不查 DNS）
@@ -120,6 +131,16 @@ class OutboundGateUsedTest {
     }
   }
 
+  @Test
+  @DisplayName("URI 允许清单 = URI 的全部公开成员去掉 toURL（#162 复审 🟡A P1；JDK 加了新成员这里会红，判过再补）")
+  void URI除toURL都行() {
+    Set<String> all = new TreeSet<>();
+    for (var m : java.net.URI.class.getMethods()) if (m.getDeclaringClass() == java.net.URI.class) all.add(m.getName());
+    all.add("<init>");
+    all.remove("toURL");
+    assertThat(new TreeSet<>(URI_MEMBERS)).isEqualTo(all);
+  }
+
   /** 每个反例类（外层类）→ 它那几行问题 */
   static java.util.Map<String, List<String>> byClass(List<String> problems) {
     java.util.Map<String, List<String>> out = new java.util.TreeMap<>();
@@ -128,14 +149,14 @@ class OutboundGateUsedTest {
   }
 
   @Test
-  @DisplayName("反例：没问闸门直接发、方法引用 http::send、拿 SEND 常量问、static 字段 = SEND、自己实现闸门；I/O 允许清单外的 URL.openConnection / getContent、new JavaMailSenderImpl、RestTemplate、RestClient、Socket 子类、Transport.send，以及 #160 复审 N1 WebSocket builder、N2 SocketChannel / AsynchronousSocketChannel.open、N3 ProcessBuilder / Runtime.exec、N4 经 RestOperations 接口调，都红；先问闸门再发（含 lambda）不报")
+  @DisplayName("反例（含 #162 复审 🟡A：URI.toURL + ImageIO.read、DocumentBuilder.parse / Transformer / XMLReader 按网址取、DriverManager.getConnection、MethodHandles.Lookup.find*）：没问闸门直接发、方法引用 http::send、拿 SEND 常量问、static 字段 = SEND、自己实现闸门；I/O 允许清单外的 URL.openConnection / getContent、new JavaMailSenderImpl、RestTemplate、RestClient、Socket 子类、Transport.send，以及 #160 复审 N1 WebSocket builder、N2 SocketChannel / AsynchronousSocketChannel.open、N3 ProcessBuilder / Runtime.exec、N4 经 RestOperations 接口调，都红；先问闸门再发（含 lambda）不报")
   void 反例() {
     var fx = new ClassFileImporter().importPackages("archfixture.outbound");
     var p = byClass(problems(fx, Set.of()));
     String f = "archfixture.outbound.";
     assertThat(p.keySet()).containsExactlyInAnyOrder(f + "BadSender", f + "BadMethodRef", f + "BadSendConstant", f + "BadStaticSend", f + "BadOwnGate", f + "BadUrl",
         f + "BadUrlContent", f + "BadMailImpl", f + "BadRestTemplate", f + "BadRestClient", f + "BadSocket", f + "BadTransport",
-        f + "BadWebSocket", f + "BadChannel", f + "BadProcess", f + "BadRestOperations");
+        f + "BadWebSocket", f + "BadChannel", f + "BadProcess", f + "BadRestOperations", f + "BadImageIo", f + "BadXml", f + "BadDriverManager", f + "BadLookup");
     assertThat(p.get(f + "BadSender")).singleElement().asString().contains("用了 HttpClient.send");
     assertThat(p.get(f + "BadMethodRef")).singleElement().asString().contains("用了 HttpClient.send");
     assertThat(p.get(f + "BadSendConstant")).singleElement().asString().contains("在方法 go 里读 OutboundGate.SEND");
@@ -156,5 +177,16 @@ class OutboundGateUsedTest {
         .anySatisfy(x -> assertThat(x).contains("java.lang.Runtime.exec"))
         .noneSatisfy(x -> assertThat(x).contains("Runtime.getRuntime"));
     assertThat(p.get(f + "BadRestOperations")).anySatisfy(x -> assertThat(x).contains("org.springframework.web.client.RestOperations.getForObject"));
+    // crm-arch-hardening#3（#162 复审 🟡A P1/P2/P3/P6）
+    assertThat(p.get(f + "BadImageIo")).anySatisfy(x -> assertThat(x).contains("java.net.URI.toURL"))
+        .anySatisfy(x -> assertThat(x).contains("javax.imageio.ImageIO.read"))
+        .noneSatisfy(x -> assertThat(x).contains("java.net.URI.create"));
+    assertThat(p.get(f + "BadXml")).anySatisfy(x -> assertThat(x).contains("javax.xml.parsers.DocumentBuilder.parse"))
+        .anySatisfy(x -> assertThat(x).contains("javax.xml.transform.Transformer.transform"))
+        .anySatisfy(x -> assertThat(x).contains("org.xml.sax.XMLReader.parse"));
+    assertThat(p.get(f + "BadDriverManager")).anySatisfy(x -> assertThat(x).contains("java.sql.DriverManager.getConnection"));
+    assertThat(p.get(f + "BadLookup")).anySatisfy(x -> assertThat(x).contains("java.lang.invoke.MethodHandles$Lookup.findVirtual"))
+        .anySatisfy(x -> assertThat(x).contains("java.lang.invoke.MethodHandles$Lookup.findStatic"))
+        .anySatisfy(x -> assertThat(x).contains("java.lang.invoke.MethodHandles.lookup"));
   }
 }

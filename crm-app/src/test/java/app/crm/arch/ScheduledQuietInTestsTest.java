@@ -28,7 +28,7 @@ import org.springframework.scheduling.annotation.Scheduled;
  * <p>crm-arch-hardening（#158 复审第 2 轮 S1～S3、S6，"检查形式漏看"第 3 次）：注解按 {@link CallSites#annotations} 找（直接、元注解、{@code @Schedules} 容器都算）；
  * 首轮延迟按 Spring 自己的方式换算成毫秒（数字按 {@code timeUnit}，字符串也可以写 {@code PT30S}、{@code 30s}）；
  * 另加 {@link #programmatic}（#160 复审 N5、N6 后改成允许清单）：调度相关的类型（Spring 调度包、Timer、定时线程池、Executors 造定时线程池、
- * CompletableFuture.delayedExecutor……，见 {@link #scheduleScope}）一律不许用、不许继承 / 实现；例外按精确调用点登记在 {@link #SCHEDULE_SITES}（夜间任务链手动拉起、调度器装任务装饰两处），每个正好匹配一处。
+ * CompletableFuture.delayedExecutor / orTimeout / completeOnTimeout、JMX 和 Swing 的 Timer……，见 {@link #scheduleScope}）一律不许用、不许继承 / 实现；例外按精确调用点登记在 {@link #SCHEDULE_SITES}（夜间任务链手动拉起、调度器装任务装饰两处），每个正好匹配一处。
  * <p>看不到的：用例自己在 {@code @SpringBootTest(properties=…)} 里把延迟改短；自己 {@code new Thread} 循环；反射。
  */
 class ScheduledQuietInTestsTest {
@@ -64,7 +64,10 @@ class ScheduledQuietInTestsTest {
     if (type.startsWith("org.springframework.scheduling.") || type.startsWith("org.springframework.boot.task.")) return true;
     if (type.equals("java.util.Timer") || type.equals("java.util.TimerTask") || type.startsWith("java.util.concurrent.Scheduled")) return true;
     if (type.equals("java.util.concurrent.Executors")) return member.contains("Scheduled");
-    if (type.equals("java.util.concurrent.CompletableFuture")) return member.equals("delayedExecutor");
+    // crm-arch-hardening#3（#162 复审 🟡B）：orTimeout / completeOnTimeout 内部用 JDK 的定时线程到点触发，等于按延迟调度
+    if (type.equals("java.util.concurrent.CompletableFuture")) return member.equals("delayedExecutor") || member.equals("orTimeout") || member.equals("completeOnTimeout");
+    // 同上：JMX 的定时器、Swing 的 Timer
+    if (type.startsWith("javax.management.timer.") || type.equals("javax.swing.Timer")) return true;
     return member.isEmpty() && type.equals("java.util.concurrent.Delayed");
   }
 
@@ -162,7 +165,7 @@ class ScheduledQuietInTestsTest {
   }
 
   @Test
-  @DisplayName("反例 S6 + #160 复审 N5：实现 SchedulingConfigurer、TaskScheduler.scheduleAtFixedRate（含方法引用）、ScheduledExecutorService.schedule、java.util.Timer.schedule、CompletableFuture.delayedExecutor、Executors.newScheduledThreadPool 都红")
+  @DisplayName("反例 S6 + #160 复审 N5 + #162 复审 🟡B（CompletableFuture.orTimeout / completeOnTimeout、JMX Timer、Swing Timer）：实现 SchedulingConfigurer、TaskScheduler.scheduleAtFixedRate（含方法引用）、ScheduledExecutorService.schedule、java.util.Timer.schedule、CompletableFuture.delayedExecutor、Executors.newScheduledThreadPool 都红")
   void 反例_手动调度() {
     var fx = new ClassFileImporter().importPackages("archfixture.scheduled").stream().filter(c -> !c.getName().startsWith("archfixture.scheduled.Kick")).toList();
     List<String> p = programmatic(fx, Set.of());
@@ -173,6 +176,11 @@ class ScheduledQuietInTestsTest {
         .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.DelayedSchedule：调用 java.util.Timer.schedule"))
         .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.DelayedSchedule：调用 java.util.concurrent.CompletableFuture.delayedExecutor"))
         .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.DelayedSchedule：调用 java.util.concurrent.Executors.newScheduledThreadPool"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.TimeoutSchedule：调用 java.util.concurrent.CompletableFuture.orTimeout"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.TimeoutSchedule：调用 java.util.concurrent.CompletableFuture.completeOnTimeout"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.TimeoutSchedule：构造 javax.management.timer.Timer.<init>"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.TimeoutSchedule：调用 javax.management.timer.Timer.addNotification"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.TimeoutSchedule：构造 javax.swing.Timer.<init>"))
         .noneSatisfy(x -> assertThat(x).contains("Executors.newSingleThreadExecutor"))
         .noneSatisfy(x -> assertThat(x).contains("CompletableFuture.supplyAsync"))
         .noneSatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.Jobs"));
