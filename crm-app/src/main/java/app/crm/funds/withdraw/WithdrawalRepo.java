@@ -82,7 +82,8 @@ public class WithdrawalRepo {
 
   /** 待付款：TopUP 明确没受理，后台任务恢复后重发；挂起中的不发（B4-6）。 */
   public List<Long> waitPaymentIds(int limit) {
-    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT'"
+    // B7-3：恢复核对标了再发的单（restore_check 还是 PENDING_CHECK）不在自动重发里，等 B7-4 确认后按顺序发
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT' AND f.restore_check<>'PENDING_CHECK'"
         + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
         + " ORDER BY f.id LIMIT ?", Long.class, limit);
   }

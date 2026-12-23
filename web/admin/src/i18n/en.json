@@ -2222,6 +2222,87 @@
   },
   "restore": {
     "pending": "Data restore pending confirmation (restored at {{at}})",
-    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, Amos confirms on the server; then super admins turn the switches back on one by one."
+    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, Amos confirms on the server; then super admins turn the switches back on one by one.",
+    "toCheck": "Go to restore check"
+  },
+  "restoreCheck": {
+    "entry": "Restore check",
+    "title": "Restore check",
+    "noPerm": "No permission for restore check (ZJ-06)",
+    "none": "No data restore on record; nothing to check",
+    "listTitle": "Checklist (check every item before Amos confirms on the server)",
+    "restored": "Restored at {{at}} to the backup of {{point}}",
+    "group": "Category",
+    "total": "Total",
+    "checked": "Checked",
+    "groupName": {
+      "withdrawals": "Withdrawals pending finance confirmation (paid / failed / not found)",
+      "marked": "Approving withdrawals, adjustments and transfers marked after restore",
+      "waiting": "Approved, waiting adjustments and commission withdrawals"
+    },
+    "allDone": "All checked; ready for Amos to confirm",
+    "left": "{{n}} item(s) left to check",
+    "gateNote": "\"Not found\" can be marked for resend only after the gate: the later of the last send and the restore command + 24 hours (TopUP may still be processing).",
+    "wdTitle": "Withdrawals pending finance confirmation (attach a TopUP record no. or screenshot file name; high-risk audit)",
+    "markedTitle": "Marked after restore: approving withdrawals, adjustments, transfers",
+    "waitingTitle": "Approved, waiting: adjustments, commission withdrawals",
+    "empty": "Nothing to check",
+    "prev": "Before restore",
+    "suspended": "Suspended: {{reasons}}",
+    "sentGate": "Last sent / gate",
+    "lastSent": "Last sent",
+    "neverSent": "Never sent",
+    "gate": "Gate",
+    "callbacks": "TopUP callbacks after restore (recorded only)",
+    "noCallback": "None",
+    "verdictCol": "Check",
+    "failedBlocked": "Cannot mark as finally failed (refund to wallet): {{reason}}",
+    "reviewing": "TopUP is still reviewing; check after the result",
+    "btn": {
+      "PAID": "Paid → done",
+      "FAILED": "Failed → refund",
+      "RESEND": "Not found → resend"
+    },
+    "verdict": {
+      "PAID": "Paid · done",
+      "FAILED": "Failed · refunded",
+      "RESEND": "Not found · resend",
+      "CHECKED": "Checked"
+    },
+    "beforeGate": "Resend is allowed after the gate ({{at}})",
+    "type": {
+      "WITHDRAW": "Withdrawal (approving)",
+      "ADJUSTMENT": "Adjustment",
+      "WALLET_TO_MT5": "Wallet → MT5",
+      "MT5_TO_WALLET": "MT5 → wallet",
+      "TRANSFER_CHILD": "Transfer child",
+      "COMMISSION_WITHDRAW": "Commission withdrawal"
+    },
+    "frozenFailed": "Failed · still frozen",
+    "markChecked": "Mark checked",
+    "toAdjust": "Create adjustment",
+    "modalTitle": "{{verdict}}: {{no}}",
+    "markTitle": "Mark checked: {{no}}",
+    "markPlaceholder": "What you checked and the result",
+    "auditNote": "★ The verdict is a high-risk audit with you as the actor",
+    "topupRef": "TopUP record no. or screenshot file name (required)",
+    "topupRefRequired": "Enter the TopUP record no. or screenshot file name",
+    "checkedAt": "Check time (required, server time: when you looked in TopUP)",
+    "checkedAtRequired": "Enter the check time",
+    "txHash": "Transaction hash (required)",
+    "txHashRequired": "Enter the transaction hash",
+    "note": "Note",
+    "noteRequired": "Describe what you checked",
+    "submit": "Submit",
+    "err": {
+      "STATE_CHANGED": "This withdrawal was just handled by someone else; refresh",
+      "CHECK_TOO_EARLY": "Before the gate; mark for resend after {{gateAt}}",
+      "TOPUP_REVIEWING": "TopUP is still reviewing; check after the result",
+      "TOPUP_REF_REQUIRED": "Enter the TopUP record no. or screenshot file name",
+      "CHECKED_AT_FUTURE": "The check time can't be in the future",
+      "CHECKED_AT_INVALID": "Invalid check time (server time, e.g. 2026-12-23 12:00)",
+      "ALREADY_CHECKED": "Already checked",
+      "RESTORE_NONE": "No data restore on record; nothing to check"
+    }
   }
 }

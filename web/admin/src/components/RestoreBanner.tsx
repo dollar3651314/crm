@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert } from 'antd';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { at } from '../pages/CustomerPage';
@@ -41,7 +42,7 @@ export function RestoreBanner() {
       data-testid="restore-pending"
       style={{ marginBottom: 12 }}
       message={t('restore.pending', { at: at(s.restoredAt) })}
-      description={t('restore.pendingD', { point: at(s.restorePoint) })}
+      description={<>{t('restore.pendingD', { point: at(s.restorePoint) })} <Link to="/funds/restore-check">{t('restore.toCheck')} →</Link></>}
     />
   );
 }

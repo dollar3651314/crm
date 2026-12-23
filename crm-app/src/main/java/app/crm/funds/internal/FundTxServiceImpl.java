@@ -76,7 +76,9 @@ public class FundTxServiceImpl implements FundTxService {
           FundTxStatus.WAIT_PAYMENT, EnumSet.of(FundTxStatus.WAIT_PAYMENT, FundTxStatus.PAYING, FundTxStatus.PAYOUT_UNKNOWN,
               FundTxStatus.REFUNDED, FundTxStatus.WITHDRAWN),
           FundTxStatus.PAYOUT_UNKNOWN, EnumSet.of(FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.DONE, FundTxStatus.PAYING,
-              FundTxStatus.FAILED, FundTxStatus.REFUNDED)));
+              FundTxStatus.FAILED, FundTxStatus.REFUNDED),
+          // 第 7 批 B7-3：恢复核对页的三种结论——已付 → 已完成、终态失败 / 审核拒绝 → 退回钱包、查不到 → 标再发（回待付款，确认后 B7-4 发）
+          FundTxStatus.PENDING_FIN_CONFIRM, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REFUNDED, FundTxStatus.WAIT_PAYMENT)));
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(
