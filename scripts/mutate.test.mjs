@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runSpec, restoreFromJournal, validate, classFilesOf, readReports, format, judge, checkReportsDir, alive, JOURNAL } from './mutate.mjs';
+import { runSpec, restoreFromJournal, validate, classFilesOf, readReports, format, judge, checkReportsDir, alive, JOURNAL, resetHint } from './mutate.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./mutate.mjs', import.meta.url));
 const SRC = 'crm-app/src/main/java/app/crm/x/Svc.java';
@@ -308,4 +308,50 @@ test('判定表：抓到要"退出非 0 且有基线里通过的用例红了"', 
   assert.equal(judge(1, rep({ setupFailed: ['C.a'] }), base).result, 'INVALID');
   assert.equal(judge(0, rep({ failed: ['C.a'] }), base).result, 'INVALID');
   assert.equal(judge(0, rep({ tests: 0, skipped: 2 }), base).why, '全部跳过');
+});
+
+// ⑧ 测试库残留（crm-B8-8 #171：变异体往测试库补了一条样本，源码还原了、库里的行还在，之后原代码的用例误红）
+/** 假"测试库"：变异体跑的时候往 db.txt 追加一行；reset 清空它，并记下清的时候源文件是不是已经还原 */
+const DB_WRITE = `node -e 'const fs=require("fs");if(fs.readFileSync(${JSON.stringify(SRC)},"utf8")!==${JSON.stringify(ORIGINAL).replace(/'/g, "'\\''")})fs.appendFileSync("db.txt","mutant\\n")'`;
+const RESET = `node -e 'const fs=require("fs");const clean=fs.readFileSync(${JSON.stringify(SRC)},"utf8")===${JSON.stringify(ORIGINAL).replace(/'/g, "'\\''")};fs.appendFileSync("reset.log",(clean?"源码已还原":"源码还是变异体")+"\\n");fs.writeFileSync("db.txt","")'`;
+
+test('⑧ reset：跑基线前清一次、每条变异还原源码之后清一次；变异体写进"测试库"的行被清掉，下一条从干净的库开始', async () => {
+  const root = repo();
+  const M7 = { ...M6, name: '第二条', from: 'return true;', to: 'return false;' };
+  const r = await run(root, { cmd: `${DB_WRITE}; ${fakeRun()}`, reset: RESET, mutations: [M6, M7] });
+  assert.deepEqual(r.map((x) => x.result), ['KILLED', 'KILLED']);
+  assert.deepEqual(readFileSync(join(root, 'reset.log'), 'utf8').trim().split('\n'), ['源码已还原', '源码已还原', '源码已还原'], '基线前 1 次 + 每条变异后 1 次，清的时候源码都已还原');
+  assert.equal(readFileSync(join(root, 'db.txt'), 'utf8'), '', '变异体写的行清掉了');
+  assert.equal(readFileSync(join(root, SRC), 'utf8'), ORIGINAL);
+});
+
+test('⑧ 反例：不写 reset，变异体写进"测试库"的行留下来（就是 #171 本机误红的样子）；结果后面要打提醒', async () => {
+  const root = repo();
+  const spec = { cmd: `${DB_WRITE}; ${fakeRun()}`, mutations: [M6] };
+  const r = await run(root, spec);
+  assert.equal(r[0].result, 'KILLED');
+  assert.equal(readFileSync(join(root, SRC), 'utf8'), ORIGINAL, '源码还原了');
+  assert.equal(readFileSync(join(root, 'db.txt'), 'utf8'), 'mutant\n', '库里的行还在');
+  assert.match(resetHint(spec), /只还原源码，不还原测试库/);
+  assert.equal(resetHint({ ...spec, reset: 'true' }), '', '写了 reset 就不提醒');
+});
+
+test('⑧ reset 失败就停：抛错说明后面的结果不可信，源码已还原、日志删掉；不再跑后面的变异', async () => {
+  const root = repo();
+  const M7 = { ...M6, name: '第二条', from: 'return true;', to: 'return false;' };
+  let calls = 0;
+  await assert.rejects(
+    run(root, { cmd: fakeRun(), reset: 'test -e reset-ok || { touch reset-ok; exit 0; }; exit 3', mutations: [M6, M7] }, { log: (t) => { if (t.includes('=== 变异')) calls++; } }),
+    /清理命令（reset）退出码 3（变异"改判不判已退回"之后）.*源码已还原/,
+  );
+  assert.equal(calls, 1, '第二条变异没跑');
+  assert.equal(readFileSync(join(root, SRC), 'utf8'), ORIGINAL);
+  assert.ok(!existsSync(join(root, JOURNAL)));
+});
+
+test('⑧ 清单校验：reset 不是非空字符串 → 一条都不改', () => {
+  const root = repo();
+  for (const bad of ['', '  ', 3, ['x'], null]) assert.throws(() => validate(root, { reset: bad, mutations: [M6] }), /reset 要是一条非空的命令/);
+  validate(root, { reset: 'true', mutations: [M6] });
+  assert.equal(readFileSync(join(root, SRC), 'utf8'), ORIGINAL);
 });

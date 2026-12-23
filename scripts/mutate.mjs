@@ -9,6 +9,7 @@
 //   {
 //     "cmd": "可选：跑测试的命令，{test} 换成每条变异的 test；不写就用下面的 Maven 默认命令（数据库等环境变量照常从外面带进来）",
 //     "reports": "可选：测试报告目录（JUnit XML），默认 crm-app/target/surefire-reports；写 null 不核对报告",
+//     "reset": "可选：清测试库残留的命令（在仓库根目录跑）。跑基线前一次、每条变异还原源码之后一次；退出码不是 0 就停下",
 //     "mutations": [
 //       { "name": "退回去掉锁后再查", "file": "crm-app/src/main/java/.../X.java", "from": "原文（必须恰好出现一次）", "to": "变异后", "test": "TopUpPayoutReconTest" }
 //     ]
@@ -28,6 +29,9 @@
 //      日志里记进程组号，--restore 先确认上一轮的进程都退出了；还原后再扫一遍，比源文件新的对应 class 删掉。
 //   ⑦ 只动仓库里的东西（#121 审查 🟡1、🟡5）：file 必须在仓库里；报告目录必须在仓库里某个 target 目录下面（清目录前核）。
 //      test 只许字母、数字和 _ . , * # + -（🟡4：不让它被 bash 展开或注入）。
+//   ⑧ 测试库残留（crm-B8-8 #171 跑变异时发现：变异体"核对时补样本"往测试库写了一条样本，源码还原了、库里的行还在，之后原代码的用例在本机误红）：
+//      本工具只还原源码，不还原测试库。清单写了 reset，就在跑基线前、每条变异还原之后各跑一次（失败就停，后面的结果不可信）；
+//      没写 reset 的，跑完在结果后面打一行提醒（resetHint）。
 import { readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync, utimesSync, mkdirSync } from 'node:fs';
 import { join, dirname, basename, resolve, relative, sep } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -160,6 +164,7 @@ function okTest(t) {
 export function validate(root, spec) {
   if (!spec || !Array.isArray(spec.mutations) || spec.mutations.length === 0) throw new Error('清单里没有 mutations');
   const problems = [];
+  if (spec.reset !== undefined && (typeof spec.reset !== 'string' || spec.reset.trim() === '')) problems.push('reset 要是一条非空的命令（字符串）；不清库就别写这一项');
   if (spec.reports === null) problems.push('reports 不能是 null：没有报告就判断不了是不是真有用例红了（#121 审查 🔴1）');
   else {
     try {
@@ -311,10 +316,22 @@ export async function runSpec(spec, { root = process.cwd(), log = () => {}, inst
     pgid = null;
     return { exit, rep: readReports(reportsDir) };
   };
+  // ⑧ 清测试库残留：源码已还原后跑；失败就停（变异写进库的数据还在，后面基线 / 变异的结果都不可信）
+  const reset = async (when) => {
+    if (!spec.reset) return;
+    if (stopping) await halt();
+    log(`\n=== 清理（reset）：${when}\n`);
+    const exit = await runCmd(spec.reset, root, log, (g) => { pgid = g; });
+    if (stopping) await halt();
+    await stopGroup(pgid, graceMs);
+    pgid = null;
+    if (exit !== 0) throw new Error(`清理命令（reset）退出码 ${exit}（${when}）：测试库里可能还留着变异体写的数据，后面的结果不可信，停下。源码已还原`);
+  };
   const results = [];
   try {
     // 基线：原代码上每个不同的 test 跑一遍，必须全绿
     const baseline = new Map();
+    await reset('跑基线前');
     for (const test of [...new Set(spec.mutations.map((m) => m.test))]) {
       log(`\n=== 基线 ${test}\n`);
       const { exit, rep } = await run(test);
@@ -341,6 +358,7 @@ export async function runSpec(spec, { root = process.cwd(), log = () => {}, inst
       }
       const j = judge(exit, rep, baseline.get(m.test));
       results.push({ name: m.name, result: j.result, why: j.why, exit, tests: rep.tests, failed: j.real.length ? j.real : [...rep.failed, ...rep.setupFailed] });
+      await reset(`变异"${m.name}"之后`);
     }
   } finally {
     if (installSignals) {
@@ -349,6 +367,13 @@ export async function runSpec(spec, { root = process.cwd(), log = () => {}, inst
     }
   }
   return results;
+}
+
+/** ⑧ 没写 reset 时打在结果后面的提醒；写了返回空串 */
+export function resetHint(spec) {
+  if (spec?.reset) return '';
+  return '提醒：本工具只还原源码，不还原测试库。变异体写进测试库的数据（新行、新样本、改过的状态）还留着，会让之后原代码的用例误红；' +
+    '跑完先清残留（或在清单里写 "reset": "<清库命令>"，每条变异之后自动清）。';
 }
 
 export function format(results) {
@@ -377,6 +402,8 @@ async function main(argv) {
   const results = await runSpec(spec, { root, log: (s) => writeFileSync(logFile, s, { flag: 'a' }) });
   console.log(format(results));
   console.log(`命令输出在 ${relative(root, logFile) || logFile}`);
+  const hint = resetHint(spec);
+  if (hint) console.log(hint);
   // 有没抓到或无效的退出 1，全部抓到退出 0
   return results.every((r) => r.result === 'KILLED') ? 0 : 1;
 }
