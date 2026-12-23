@@ -621,4 +621,40 @@ class LockOrderTest {
     assertThat(LockOrder.conditional("UPDATE account_attr_log SET effective_to_mt5_utc=? WHERE login=? AND effective_to_mt5_utc IS NULL")).isFalse();
     assertThat(LockOrder.conditional("UPDATE t SET a=1 WHERE id=? AND payout_status=?")).isFalse();
   }
+
+  // ------------------------------------------------------------------ 规则 16（#177 审查 🔴1：UPDATE recon_diff 也按层查）
+
+  static final String WALLET = "db.query(\"SELECT w.id FROM wallet w WHERE w.id = ? FOR UPDATE OF w\");";
+  static final String DIFF_UPDATE = "db.query(\"UPDATE recon_diff SET status = 'DONE' WHERE id = ?\");";
+  static final String DIFF_LOCK = "db.query(\"SELECT d.id FROM recon_diff d WHERE d.id = ? FOR UPDATE OF d\");";
+
+  @Test
+  @DisplayName("规则 16 反例（#177 🔴1 调账通过的原样）：锁了钱包之后改对账差异，本事务没先锁客户行")
+  void 改差异_钱包之后没锁客户行() {
+    String svc = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + " // W\n " + DIFF_UPDATE + " // D\n }\n}\n";
+    one(run(svc), LockOrder.R_WRITE, "「钱包」", "「对账差异」recon_diff", at(svc, "// W"), at(svc, "// D"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("规则 16：先锁客户行（经过一层调用返回后也算锁着）、或先加锁读锁住差异行，再锁钱包、改差异 → 不报")
+  void 改差异_有守护层() {
+    String byCustomer = "class Svc { Db db;\n @Transactional void entry() {\n lockCustomer();\n " + WALLET + "\n " + DIFF_UPDATE + "\n }\n void lockCustomer() { " + CUSTOMER + " }\n}\n";
+    assertThat(run(byCustomer).problems()).isEmpty();
+    String byRow = "class Svc { Db db;\n @Transactional void entry() {\n " + DIFF_LOCK + "\n " + APPROVAL + "\n " + DIFF_UPDATE + "\n }\n}\n";
+    assertThat(run(byRow).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 16 + 规则 1 反例（#177 🔴1 认领差异的原样）：先改对账差异、后锁客户行，改差异算锁过「对账差异」这一层")
+  void 改差异_之后锁客户行() {
+    String svc = "class Svc { Db db;\n @Transactional void entry() {\n " + DIFF_UPDATE + " // D\n " + CUSTOMER + " // C\n }\n}\n";
+    one(run(svc), LockOrder.R_ORDER, "「对账差异」", "「客户行」customer", at(svc, "// D"), at(svc, "// C"));
+  }
+
+  @Test
+  @DisplayName("规则 16：事务外的单句 UPDATE（自动提交，语句结束锁就放）不要求走到事务入口；别的表的 UPDATE 不参加层序")
+  void 改差异_事务外和别的表() {
+    String svc = "class Svc { Db db;\n void job() { " + DIFF_UPDATE + " }\n @Transactional void entry() { " + APPROVAL + " db.query(\"UPDATE customer SET status = 'X' WHERE id = ?\"); }\n}\n";
+    assertThat(run(svc).problems()).isEmpty();
+  }
 }

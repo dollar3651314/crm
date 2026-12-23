@@ -806,6 +806,8 @@ public class ApprovalCenter {
       Approval a = repo.lockForUpdate(type, refId);
       if (a != null) locked.add(a);
     }
+    // 第二段按审批单号从小到大（各事务插原因的位置都往同一个方向走，见 addSuspendLocked）
+    locked.sort(java.util.Comparator.comparingLong(Approval::id));
     int n = 0;
     for (Approval a : locked) {
       try {
@@ -817,14 +819,22 @@ public class ApprovalCenter {
     return n;
   }
 
-  /** 审批单已锁：加锁读还挂着的原因 → 没有同代码的才插 */
+  /**
+   * 审批单已锁：<b>先插</b>这条原因，再加锁读还挂着的原因；已有同代码的（不是刚插的这条）就删掉刚插的、返回 false。
+   * 不能"先加锁读、没有再插"（#177 审查 🔴2，SQL 实测）：没有原因的审批单，加锁读锁的是索引上的间隙，两张相邻审批单（不同客户、互不排队）
+   * 各自锁了同一个间隙再往里插，互相等对方的间隙锁 → 死锁。先插再读：插入只和别人的间隙锁冲突，自己插之前不持有任何间隙锁，等的一方不会反过来挡住对方。
+   * 同一张审批单的原因只在锁住审批单时改（加、撤都先锁审批单），所以"插了再判重"不会和别人的插入交错。
+   */
   private boolean addSuspendLocked(Approval a, String code, String reason, Actor actor) {
     if (Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
-    List<Suspend> active = repo.activeSuspendsForUpdate(a.id());
-    if (active.stream().anyMatch(x -> code.equals(x.code()))) return false;
     LocalDateTime now = now();
+    long sid = repo.insertSuspend(a.id(), reason, code, actor.name(), now);
+    List<Suspend> active = repo.activeSuspendsForUpdate(a.id());
+    if (active.stream().anyMatch(x -> x.id() != sid && code.equals(x.code()))) {
+      repo.deleteSuspend(sid);
+      return false;
+    }
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, null, WHY_SUSPENDED);
-    repo.insertSuspend(a.id(), reason, code, actor.name(), now);
     if (!Approval.SUSPENDED.equals(a.status()) && !repo.setSuspended(a.id())) throw stateChanged();
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "挂起", Map.of("status", a.status()),
         Map.of("status", Approval.SUSPENDED, "code", code), null, null, reason, false));
@@ -899,10 +909,11 @@ public class ApprovalCenter {
     long id = a.id();
     if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
     if (a.finished()) throw refuse("FINISHED", a);
-    repo.activeSuspendsForUpdate(id);
     LocalDateTime now = now();
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, ip, WHY_SUSPENDED);
     long sid = repo.insertSuspend(id, why, actor.name(), now);
+    // 先插、再锁原因行（同 addSuspendLocked，#177 审查 🔴2：先加锁读再插，两张相邻的空审批单会在同一个间隙上互等死锁）
+    repo.activeSuspendsForUpdate(id);
     if (!repo.setSuspended(id)) throw stateChanged();
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "挂起", Map.of("status", a.status()), Map.of("status", Approval.SUSPENDED, "suspendId", sid),
         null, ip, why, false));

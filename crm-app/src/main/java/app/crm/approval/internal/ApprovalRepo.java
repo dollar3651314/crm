@@ -219,6 +219,11 @@ public class ApprovalRepo {
         String.class, type, refId);
   }
 
+  /** 删掉本事务刚插、判重后多余的那条原因（{@code ApprovalCenter#addSuspendLocked}：先插再判重）；只删还挂着的 */
+  public void deleteSuspend(long suspendId) {
+    if (jdbc.update("DELETE FROM approval_suspend WHERE id = ? AND removed_at_utc IS NULL", suspendId) != 1) throw new IllegalStateException("刚插的挂起原因 " + suspendId + " 不见了");
+  }
+
   public boolean removeSuspend(long suspendId, String by, LocalDateTime now) {
     return jdbc.update("UPDATE approval_suspend SET removed_at_utc = ?, removed_by = ? WHERE id = ? AND removed_at_utc IS NULL", now, by, suspendId) == 1;
   }

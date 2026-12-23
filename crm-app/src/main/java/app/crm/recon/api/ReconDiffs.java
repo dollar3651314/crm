@@ -203,6 +203,12 @@ public interface ReconDiffs {
   boolean markRejudged(long diffId, long staffId);
 
   /**
+   * 按主键锁一条差异（「对账差异」层，只锁这一行）：事务里之后要改这条差异、又要先锁资金单 / 出金单 / 审批单的（改判、孤儿付款复核），
+   * 先锁它（#177 审查 🔴1，LockOrder 规则 16 的守护层）
+   */
+  void lockForUpdate(long diffId);
+
+  /**
    * 这位员工是不是导入这条孤儿付款的人（首次记下它的、或最后改它 TopUP 状态的；第 7 批 B7-5 #161 复审，主会话默认）：是的话不能标已处理、不能发起扣回。
    * 普通读，事务外报错用；真正把关在 {@link #beginAdjustment} 和标已处理的条件更新里。别的类型一律 false。
    */

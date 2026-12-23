@@ -112,6 +112,11 @@ class ReconDiffRepo implements ReconDiffs {
   }
 
   @Override
+  public void lockForUpdate(long diffId) {
+    jdbc.queryForList("SELECT d.id FROM recon_diff d WHERE d.id=? FOR UPDATE OF d", Long.class, diffId);
+  }
+
+  @Override
   public boolean markRejudged(long diffId, long staffId) {
     return jdbc.update("UPDATE recon_diff SET handle_method=?, handled_by=?, handled_at_utc=?"
         + " WHERE id=? AND ((party=? AND diff_type=?) OR (party=? AND diff_type=?)) AND status=? AND claimed_by=? AND handle_method IS NULL",

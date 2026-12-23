@@ -2,14 +2,23 @@ package app.crm.funds.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.Reviewer;
 import app.crm.funds.adjustment.AdjustmentCommitted;
 import app.crm.funds.adjustment.AdjustmentReversalListener;
+import app.crm.funds.api.AdjustmentOps;
 import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.funds.withdraw.WithdrawalPayoutService;
 import app.crm.funds.withdraw.WithdrawalRepo;
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.time.LocalDateTime;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,6 +36,8 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
   AdjustmentReversalListener listener;
   @Autowired
   WithdrawalRepo wrepo;
+  @Autowired
+  AdjustmentOps adjustments;
 
   private long openReversal(long customerId, String ref) {
     jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, status,"
@@ -147,5 +158,130 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
     done(jdbc.queryForObject("SELECT id FROM recon_diff WHERE diff_type='TOPUP_REVERSED' AND ref_no=?", Long.class, ref));
     listener.on(new AdjustmentCommitted(c));
     assertThat(center.activeCodesForWithdrawal(v.id())).doesNotContain(WithdrawalSuspendOps.REVERSAL);
+  }
+
+  // ------------------------------------------------------------------ rule15-fix#2（#177 审查 🔴1、🔴2：死锁，审查用 SQL 实测；修前两个用例都红）
+
+  /** 等到至少 n 个事务在等行锁（不管等谁），20 秒没到位就失败 */
+  void awaitAnyWaiting(int n, List<? extends Future<?>> tasks) throws Exception {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (app.crm.testsupport.LockWaits.waitingAny(env) + tasks.stream().filter(Future::isDone).count() < n) {
+      if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：要 " + n + " 个在等锁");
+      Thread.sleep(20);
+    }
+  }
+
+  Reviewer financeStaff() {
+    String email = "r15f2-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, "财务", "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc = ?", Long.class, email);
+    return new Reviewer(id, "财务", email, false, Set.of(Reviewer.VIEW_PERM, "ZJ-08"), null, IP);
+  }
+
+  @Test
+  @DisplayName("rule15-fix#2 🔴1：扣回调账审批通过（改关联的冲正差异）和扣回监听器的锁顺序（客户行 → 差异 FOR SHARE → 钱包）同时进行：不死锁、两边都做完、差异已处理"
+      + "（改前：通过是\"资金单 → 钱包 → 改差异\"，监听器拿着差异的共享锁等钱包 → 死锁）")
+  void rule15fix2AdjustmentApproveVsReversalListenerOrder() throws Exception {
+    long c = customer("100.00");
+    Reviewer f1 = financeStaff();
+    Reviewer f2 = financeStaff();
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, party_amount, status, claimed_by, claimed_at_utc,"
+        + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURDATE(), 'TOPUP', 'TOPUP_REVERSED', ?, ?, 30.00, 30.00, 'PROCESSING', ?, NOW(3), NOW(3), NOW(3), 1)",
+        "R15F2-" + UUID.randomUUID(), c, f1.staffId());
+    long d = jdbc.queryForObject("SELECT MAX(id) FROM recon_diff WHERE customer_id=?", Long.class, c);
+    AdminContext fc = new AdminContext(f1.staffId(), f1.name(), f1.emailLc(), "fin", Set.of("ZJ-07"), IP, "x", false, "ALL");
+    long adj = adjustments.createForCustomer(fc, c, AdjustmentOps.SUBTRACT, m("30.00"), AdjustmentOps.CLAWBACK, d, "冲正扣回");
+    long aid = jdbc.queryForObject("SELECT id FROM approval WHERE type='ADJUSTMENT' AND ref_id=?", Long.class, String.valueOf(adj));
+    tx(() -> center.claim(f2, aid));
+
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> approve;
+      Future<?> listenerOrder;
+      try (WalletGate gate = WalletGate.lock(env, c, MAIN)) {
+        approve = pool.submit(() -> tx(() -> {
+          center.approve(f2, aid);
+          return null;
+        }));
+        awaitAnyWaiting(1, List.of(approve));
+        // 扣回监听器（AdjustmentReversalListener#on）的锁顺序原样，用另一条连接跑：它在应用里吞掉异常，死锁看不出来
+        listenerOrder = pool.submit(() -> {
+          try (Connection conn = app.crm.testsupport.LockWaits.connect(env)) {
+            conn.setAutoCommit(false);
+            try (Statement st = conn.createStatement()) {
+              st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+            }
+            for (String sql : List.of("SELECT id FROM customer WHERE id=? FOR UPDATE",
+                "SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type='TOPUP_REVERSED' AND d.status<>'DONE' FOR SHARE OF d",
+                "SELECT id FROM wallet WHERE customer_id=? AND kind='MAIN' FOR UPDATE")) {
+              try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, c);
+                ps.executeQuery().close();
+              }
+            }
+            conn.commit();
+          }
+          return null;
+        });
+        awaitAnyWaiting(2, List.of(approve, listenerOrder));
+      }
+      approve.get(30, TimeUnit.SECONDS);
+      listenerOrder.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, adj)).isEqualTo("DONE");
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).isEqualTo("DONE");
+  }
+
+  @Test
+  @DisplayName("rule15-fix#2 🔴2：两位客户的出金审批单（单号相邻、都还没有挂起原因）同时被挂起：不死锁、三张都挂上"
+      + "（改前：\"先加锁读原因、再插\"，空审批单的加锁读锁的是同一个间隙，两边都往里插 → 死锁）")
+  void rule15fix2TwoCustomersSuspendedTogether() throws Exception {
+    long a = customer("1000.00");
+    long b = customer("1000.00");
+    long c = customer("1000.00");
+    long x1 = ops.approvalId(ops.submit(a, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
+    long y = ops.approvalId(ops.submit(b, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
+    long x2 = ops.approvalId(ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
+    assertThat(List.of(x1, y, x2)).as("审批单号递增：y 插原因的位置夹在 x1、x2 中间").isSorted();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval_suspend WHERE approval_id >= ?", Long.class, x1)).as("都还没有挂起原因").isZero();
+
+    // 审批中心按单号锁审批单（ApprovalCenter#suspend → suspendLocked）：t1 一个事务先后挂 x1、x2，中间等 t2（挂 y）排上队
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    CountDownLatch first = new CountDownLatch(1);
+    List<Future<?>> others = new java.util.concurrent.CopyOnWriteArrayList<>();
+    try {
+      Future<?> t1 = pool.submit(() -> tx(() -> {
+        center.suspend(x1, "风控核查", SYSTEM, IP);
+        first.countDown();
+        try {
+          awaitAnyWaiting(1, others);
+        } catch (Exception e) {
+          throw new IllegalStateException(e);
+        }
+        return center.suspend(x2, "风控核查", SYSTEM, IP);
+      }));
+      assertThat(first.await(20, TimeUnit.SECONDS)).isTrue();
+      others.add(pool.submit(() -> tx(() -> center.suspend(y, "风控核查", SYSTEM, IP))));
+      t1.get(30, TimeUnit.SECONDS);
+      others.get(0).get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+    for (long id : List.of(x1, y, x2)) assertThat(approvalStatus(id)).as("审批单 " + id).isEqualTo("SUSPENDED");
+  }
+
+  @Test
+  @DisplayName("rule15-fix#2 🔴2：先插再判重——同一张审批单再加一次同代码的挂起原因，不多插、不留多余的行")
+  void rule15fix2SameCodeTwiceKeepsOneRow() {
+    long a = customer("1000.00");
+    WithdrawalPayoutOps.View va = ops.submit(a, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+    long aid = ops.approvalId(va.id());
+    assertThat(tx(() -> center.addSuspendCoded("WITHDRAW", String.valueOf(va.id()), WithdrawalSuspendOps.RISK, "限制出金：风控", SYSTEM))).isTrue();
+    assertThat(tx(() -> center.addSuspendCoded("WITHDRAW", String.valueOf(va.id()), WithdrawalSuspendOps.RISK, "限制出金：风控", SYSTEM))).isFalse();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval_suspend WHERE approval_id=?", Long.class, aid)).isEqualTo(1);
+    assertThat(approvalStatus(aid)).isEqualTo("SUSPENDED");
   }
 }

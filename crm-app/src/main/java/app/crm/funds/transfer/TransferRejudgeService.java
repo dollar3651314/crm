@@ -19,7 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 第 6 批 B6-6 划转"改判完成"（AC-06-07、AC-06-53）：差异"MT5 有、crm 没完成"（{@link ReconDiffs#CRM_NOT_DONE}）——标了失败的划转单 MT5 那边又出现了。
- * 一个事务：<b>第一句锁划转单</b>（和日对账解冻、财务标失败同一把锁）→ 锁后重读：要是已失败；钱包 → MT5 的单还要已经解冻（还冻着的由日对账自己判，
+ * 一个事务：先锁这条差异（#177 审查 🔴1），<b>再锁划转单</b>（和日对账解冻、财务标失败同一把锁）→ 锁后重读：要是已失败；钱包 → MT5 的单还要已经解冻（还冻着的由日对账自己判，
  * 不在这里结算）→ 已失败 → 已完成（{@link FundTxService#rejudgeTransferDone}，唯一入口）→ 审计 → 最后一句差异条件更新成"已改判"。
  * 不动钱包：钱包 → MT5 之后从这条差异发起扣回调账（主钱包，扣到 0 记欠款），MT5 → 钱包之后发起补加调账（{@code ADD_BACK}），调账通过时差异自动已处理。
  */
@@ -62,7 +62,10 @@ public class TransferRejudgeService {
     transfers.checkVisible(ctx, id, "POST /api/admin/recon/diffs/{id}/rejudge"); // 数据范围：看不到的单按不存在
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
     FundTx done = tx.execute(s -> {
-      // 第一句：锁划转单（"资金单"层，不带 JOIN / 子查询）
+      // 第一句：按主键锁这条差异（「对账差异」层，#177 审查 🔴1 后 UPDATE recon_diff 按层查，LockOrder 规则 16）。不先锁客户行：
+      // 日对账是"资金单 → 插差异（外键对客户行加共享锁）"，这里先锁客户行再锁资金单就和它互等死锁（TransferReconDbTest 并发用例实测）
+      diffs.lockForUpdate(diffId);
+      // 再锁划转单（"资金单"层，不带 JOIN / 子查询）
       FundTx f = transfers.lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "划转单不存在");
       if (f.status() != FundTxStatus.FAILED) {

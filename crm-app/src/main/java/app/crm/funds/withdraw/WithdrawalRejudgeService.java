@@ -19,7 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 第 6 批 B6-5 出金"改判已完成"（R-05-16、R-13-05、AC-05-60、AC-12-62）：差异"已退回钱包后 TopUP 又付了"由领取人改判。
- * 一个事务：<b>第一句锁出金单</b>（和退回钱包、回调、日对账同一把锁）→ 已退回 → 已完成（{@link FundTxService#rejudgeWithdrawalDone}，唯一入口）
+ * 一个事务：先锁这条差异（#177 审查 🔴1），<b>再锁出金单</b>（和退回钱包、回调、日对账同一把锁）→ 已退回 → 已完成（{@link FundTxService#rejudgeWithdrawalDone}，唯一入口）
  * → 按<b>改判那一刻</b>写出金业绩（记给那一刻的销售；退回时没写过，所以这里写第一次）→ 审计 → 最后一句差异条件更新成"已改判"。
  * 不动钱包：钱由之后从这条差异发起的扣回调账（B6-3 / B4-3）扣，调账通过时差异自动已处理。
  */
@@ -66,7 +66,10 @@ public class WithdrawalRejudgeService {
     payouts.adminDetail(id, ctx); // 数据范围：看不到的单按不存在
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
     tx.executeWithoutResult(s -> {
-      // 第一句：锁出金单（"出金单"层，不带 JOIN / 子查询）
+      // 第一句：按主键锁这条差异（「对账差异」层，#177 审查 🔴1 后 UPDATE recon_diff 按层查，LockOrder 规则 16）。不先锁客户行：
+      // 日对账、退回是"出金单 → 插差异（外键对客户行加共享锁）"，这里先锁客户行再锁资金单就和它互等死锁（同划转改判，TransferReconDbTest 并发用例实测）
+      diffs.lockForUpdate(diffId);
+      // 再锁出金单（"出金单"层，不带 JOIN / 子查询）
       WithdrawalRepo.Row row = repo.lockForUpdate(id);
       if (row == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
       if (!"REFUNDED".equals(row.status())) {
