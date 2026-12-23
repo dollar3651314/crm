@@ -246,7 +246,7 @@ class EmailUniqueTest extends PortalTestSupport {
     TransactionTemplate tx = new TransactionTemplate(txm);
     tx.executeWithoutResult(s -> {
       owners.claim(lc);
-        assertThat(owners.owner(lc)).isEqualTo(EmailOwners.Owner.NONE);
+      assertThat(owners.owner(lc)).isEqualTo(EmailOwners.Owner.NONE);
       assertThat(held(lc)).as("事务里锁着").isTrue();
     });
     assertThat(held(lc)).as("提交后放了").isFalse();
@@ -296,13 +296,13 @@ class EmailUniqueTest extends PortalTestSupport {
     AdminContext ctx = sa();
     CountDownLatch inserted = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    // 闸门：模拟正在进行的注册事务（和 PortalAuthService.register 一样：第一条语句 claim，再插客户）
+    // 闸门：模拟正在进行的注册事务（和 PortalAuthService.register 一样：claim 拿邮箱锁 → 建客户 → 再查员工占没占用；#188 复审 🟡B）
     Future<?> gate = pool.submit(() -> {
       new TransactionTemplate(txm).executeWithoutResult(s -> {
         owners.claim(lc);
-        assertThat(owners.owner(lc)).isEqualTo(EmailOwners.Owner.NONE);
         customers.create(new app.crm.customer.api.Customers.NewCustomer(email, lc, "x", "TH", null, null, null, "NATURAL", null, "127.0.0.1",
             LocalDateTime.parse("2026-01-01T00:00:00")));
+        assertThat(owners.staffUses(lc)).isFalse();
         inserted.countDown();
         try {
           release.await(30, TimeUnit.SECONDS);
@@ -333,6 +333,7 @@ class EmailUniqueTest extends PortalTestSupport {
     String code = sendCode(email);
     CountDownLatch inserted = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
+    // 闸门：模拟正在进行的新建员工事务（和 StaffService.createTx 一样：claim 拿邮箱锁 →（加锁读）→ 查邮箱占用 → 插员工；这里没有要锁的超管 / 角色行）
     Future<?> gate = pool.submit(() -> {
       new TransactionTemplate(txm).executeWithoutResult(s -> {
         owners.claim(lc);
