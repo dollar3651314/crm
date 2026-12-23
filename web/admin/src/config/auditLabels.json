@@ -113,6 +113,7 @@
     "领取对账差异": { "zh": "领取对账差异", "en": "Claim reconciliation diff" },
     "放回对账差异": { "zh": "放回对账差异", "en": "Release reconciliation diff" },
     "认领对账差异": { "zh": "认领对账差异（MT5 后台改余额）", "en": "Acknowledge reconciliation diff (MT5 back-office balance)" },
+    "提交核实关闭对账差异": { "zh": "提交核实关闭对账差异（等复核）", "en": "Submit diff close for review" },
     "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
@@ -176,6 +177,7 @@
     "chains": { "zh": "一起改的链数", "en": "Chains included" },
     "topIbId": { "zh": "顶级 IB", "en": "Top-level IB" },
     "approvalNo": { "zh": "审批单号", "en": "Approval no." },
+    "adminAlone": { "zh": "管理员单人完成", "en": "Done by an admin alone" },
     "status": { "zh": "状态", "en": "Status" },
     "role": { "zh": "角色", "en": "Role" },
     "name": { "zh": "名字", "en": "Name" },

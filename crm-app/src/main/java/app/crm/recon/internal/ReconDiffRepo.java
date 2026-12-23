@@ -57,15 +57,24 @@ class ReconDiffRepo implements ReconDiffs {
   }
 
   @Override
-  public boolean beginAdjustment(long diffId, long customerId, long staffId) {
+  public boolean beginAdjustment(long diffId, long customerId, long staffId, boolean admin) {
     return jdbc.update("UPDATE recon_diff SET status=?, wait_since_utc=?, reminded_day=NULL"
         + " WHERE id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL"
         // 佣金类只认按 IB 拆的（扣回对象 ib_id，整笔一条为空不能扣）；客户核对在事务外按 ib_id 找 IB 的客户做（ib_id 写入后不变）。别的类型按差异上的客户
         + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))"
         // B6-5：出金退回后又付的，先改判已完成才能扣回（R-05-16）；B6-6：划转"MT5 有、crm 没完成"先改判完成才能扣回 / 补加
-        + " AND (diff_type NOT IN (?, ?) OR handle_method = ?)",
+        + " AND (diff_type NOT IN (?, ?) OR handle_method = ?)"
+        // 第 7 批 B7-5 #161 复审：导入这条孤儿付款的人不能发起扣回
+        + " AND (diff_type <> ? OR ? OR ((recorded_by IS NULL OR recorded_by <> ?) AND (party_status_by IS NULL OR party_status_by <> ?)))",
         WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
-        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE) > 0;
+        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE, RESTORE_ORPHAN_PAYOUT, admin, staffId, staffId) > 0;
+  }
+
+  @Override
+  public boolean importedBy(long diffId, long staffId) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id=? AND diff_type=? AND (recorded_by=? OR party_status_by=?)", Long.class,
+        diffId, RESTORE_ORPHAN_PAYOUT, staffId, staffId);
+    return n != null && n > 0;
   }
 
   @Override

@@ -2149,6 +2149,7 @@
       "OPEN": "Open",
       "PROCESSING": "In progress",
       "WAITING_ADJUSTMENT": "In progress · waiting for adjustment approval",
+      "WAITING_REVIEW": "In progress · awaiting review",
       "DONE": "Done"
     },
     "party": {
@@ -2220,6 +2221,7 @@
     "clawMainWarn": "Deduct {{amount}} from customer {{customer}}'s main wallet (diff {{ref}}): only the available balance is deducted and the rest becomes debt. The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
     "ackWarn": "Confirm that {{amount}} (deal {{ref}}) was changed in the MT5 back office: an \"MT5 back-office balance\" funding order is recorded, the customer's wallet is not touched, and the diff is marked done.",
     "closeWarn": "Close after review: no money moves; the reason goes into the audit log.",
+    "closeReviewWarn": "Orphan payout with no matched customer: after you submit, another colleague must approve it in the approval center before it counts as done. No money moves; the reason goes into the audit log.",
     "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
     "clawAmountRange": "Clawback must be greater than 0 and at most {{max}} (the commission this IB earned on the deal)",
     "clawVolumeHint": "Volume changed from {{crm}} to {{party}} (raw): this IB earned {{paid}} on the original volume (full commission, not the difference). Prefilled {{suggested}} pro rata by volume; please check before submitting. It cannot exceed {{paid}}.",

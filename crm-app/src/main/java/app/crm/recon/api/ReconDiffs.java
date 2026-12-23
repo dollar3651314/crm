@@ -77,6 +77,8 @@ public interface ReconDiffs {
   String WAITING_ADJUSTMENT = "WAITING_ADJUSTMENT";
   /** 已处理：认领、核实后标已处理、扣回调账通过（B6-3） */
   String DONE = "DONE";
+  /** 处理中·等复核（第 7 批 B7-5 #161 复审：认不出客户的孤儿付款，一人提交"核实后标已处理"、另一人复核通过才 {@link #DONE}） */
+  String WAITING_REVIEW = "WAITING_REVIEW";
 
   /** 处理方式（{@code handle_method}，B6-3）：认领（MT5 后台改余额，另记一张 MT5_BALANCE 资金单） */
   String METHOD_ACKNOWLEDGE = "ACKNOWLEDGE";
@@ -171,7 +173,12 @@ public interface ReconDiffs {
    * 调账发起的第一句（第 6 批 B6-3 改：只能由领取人发起，"没领取、别人领取的不能处理"）：条件更新把<b>本人领取</b>的差异从处理中改成等调账审批、
    * 记下进入等调账的时刻。返回 false 表示没领取、别人领取、已经处理或在等别的调账。锁顺序：差异 → 调账资金单 → 审批单。
    */
-  boolean beginAdjustment(long diffId, long customerId, long staffId);
+  default boolean beginAdjustment(long diffId, long customerId, long staffId) {
+    return beginAdjustment(diffId, customerId, staffId, false);
+  }
+
+  /** 同上；admin = 发起人是管理员（超管）：孤儿付款"导入人不能发起扣回"对管理员不适用（Amos 12-23 定"管理员一个人就可以做所有事情"） */
+  boolean beginAdjustment(long diffId, long customerId, long staffId, boolean admin);
 
   /** 调账资金单建好后，把单号记到上一步改成等调账的差异上（同一事务，差异行已经被上一步锁住） */
   void attachAdjustment(long diffId, long fundTxId);
@@ -194,6 +201,12 @@ public interface ReconDiffs {
    * 第 6 批 B6-6：MT5 一方的 {@link #CRM_NOT_DONE}（划转单改判完成，钱包 → MT5 之后扣回、MT5 → 钱包之后补加）同样走这里。
    */
   boolean markRejudged(long diffId, long staffId);
+
+  /**
+   * 这位员工是不是导入这条孤儿付款的人（首次记下它的、或最后改它 TopUP 状态的；第 7 批 B7-5 #161 复审，主会话默认）：是的话不能标已处理、不能发起扣回。
+   * 普通读，事务外报错用；真正把关在 {@link #beginAdjustment} 和标已处理的条件更新里。别的类型一律 false。
+   */
+  boolean importedBy(long diffId, long staffId);
 
   /** 这个客户、这个类型、这个关联号有没有没处理完（不是已处理）的差异：有返回最早那条的 id，没有返回 null。普通读：调用方要在锁住出金单之后读（B6-5 退回钱包"锁后再查"）；带客户号是为了走客户索引 */
   Long openDiff(long customerId, String type, String refNo);

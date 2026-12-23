@@ -26,3 +26,12 @@ CREATE TABLE restore_orphan_import (
 -- #161 审查 🔴3：孤儿付款记下 TopUP 付款状态（导入的最新一次，小写原文），已付的只能扣回调账了结，只有后来变失败 / 拒绝 / 关闭的才能附记录标已处理。
 -- 别的差异类型不填（NULL）。
 ALTER TABLE recon_diff ADD COLUMN party_status VARCHAR(16) NULL COMMENT '对账方的单子状态（B7-5 孤儿付款：TopUP 付款状态，最新导入为准）';
+
+-- #161 复审（B7-5#3，主会话默认、报 Amos）：导入清单的人不能处理同一条孤儿付款（标已处理 / 发起扣回），记下"首次导入记下这条的人"和"最后改 TopUP 状态的人"。
+ALTER TABLE recon_diff
+  ADD COLUMN recorded_by     BIGINT UNSIGNED NULL COMMENT '首次记下这条的员工（B7-5 孤儿付款：导入人；系统记的为空）',
+  ADD COLUMN party_status_by BIGINT UNSIGNED NULL COMMENT '最后一次改 party_status 的员工（B7-5 孤儿付款：导入人）';
+
+-- #161 复审：认不出客户的孤儿付款，附记录标已处理要两个人（一人提交、另一位有 ZJ-06 的复核通过才算了结）。
+INSERT INTO approval_type (type, name_zh, name_en, review_perm, deadline_minutes, test_only, enabled) VALUES
+  ('ORPHAN_CLOSE', '孤儿付款核实关闭', 'Orphan payout close review', 'ZJ-06', 1440, 0, 1);

@@ -136,8 +136,7 @@ public class RestoreOrphanService implements RestoreOrphans {
     // #161 审查 🔴3：已经记过的孤儿付款，TopUP 后来变成失败 / 拒绝 / 关闭（审核中那种）——只更新记下的 TopUP 状态（之后才能附记录标已处理），不新记差异
     for (PayoutRow r : rows) {
       if (r.createdAt().isBefore(fromAt) || !NOT_PAID.contains(r.status())) continue;
-      jdbc.update("UPDATE recon_diff SET party_status=? WHERE party=? AND diff_type=? AND ref_no=? AND status<>?", r.status(), ReconDiffs.PARTY_TOPUP,
-          ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+      setPartyStatus(r, ctx.staffId());
     }
 
     int fresh = 0;
@@ -150,11 +149,14 @@ public class RestoreOrphanService implements RestoreOrphans {
       Long customerId = m.customerId();
       String detail = "恢复点之后 TopUP 有这笔付款、库里没有对应出金单：TopUP 状态 " + r.status() + "，" + r.chain() + " " + mask(r.address())
           + "，商户单号 " + (r.merchantRef().isEmpty() ? "（空）" : r.merchantRef()) + "，付款时刻 " + ServerTime.toWall(r.createdAt())
-          + (customerId == null ? "；待人工：" + m.why() + "（不加限制、不能扣回，核实后附记录标已处理）" : "");
+          + (customerId == null ? "；认不出客户：" + m.why() + "（不加限制、不能扣回；核实后提交标已处理，另一位同事复核通过才算了结）"
+              : m.why() == null ? "" : "；扣回前人工确认：" + m.why());
       boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
           r.withdrawalNo(), customerId, null, r.amount(), r.amount(), r.amountRaw(), detail));
-      jdbc.update("UPDATE recon_diff SET party_status=? WHERE party=? AND diff_type=? AND ref_no=? AND status<>?", r.status(), ReconDiffs.PARTY_TOPUP,
-          ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+      setPartyStatus(r, ctx.staffId());
+      // 首次记下这条的人（#161 复审：导入人不能标已处理 / 发起扣回）
+      jdbc.update("UPDATE recon_diff SET recorded_by=? WHERE party=? AND diff_type=? AND ref_no=? AND recorded_by IS NULL", ctx.staffId(),
+          ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo());
       if (isNew) {
         fresh++;
         newRefs.add(r.withdrawalNo());
@@ -216,21 +218,33 @@ public class RestoreOrphanService implements RestoreOrphans {
     return n != null && n > 0;
   }
 
-  /** 认出来的客户（空 = 待人工）和认不出的原因 */
+  /** 写 TopUP 状态（没处理完的那条）；状态真的变了才记"最后改状态的人"（SET 从左往右算，先算改的人） */
+  private void setPartyStatus(PayoutRow r, long staffId) {
+    jdbc.update("UPDATE recon_diff SET party_status_by = IF(party_status <=> ?, party_status_by, ?), party_status = ?"
+            + " WHERE party=? AND diff_type=? AND ref_no=? AND status<>?",
+        r.status(), staffId, r.status(), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+  }
+
+  /** 认出来的客户（空 = 认不出）；why：认不出的原因，或认出了但要扣回前人工确认的提示（没有为空） */
   record Match(Long customerId, String why) {}
 
   /**
-   * 认客户（#161 审查 🟡5：两项都对上才算）：customer_id 列是库里的客户，<b>并且</b>这位客户在 crm 出过金到这个收款地址（同链）。
-   * 只对上一项（id 对、地址没用过；或 id 空 / 不认识）一律待人工：记差异、不加限制、不能扣回。
+   * 认客户（#161 复审 🔴4，宁可多限制）：customer_id 列是库里的客户 → 就按这位客户（加限制）；他在 crm 没出过金到这个收款地址只作"扣回前人工确认"的提示。
+   * customer_id 为空、不是数字或库里没有 → 认不出（不加限制、不能扣回，标已处理要两人）。
+   * 地址比对：TRC20（base58）区分大小写；ERC20 / BSC（0x 十六进制）不区分大小写（to_address 列是 utf8mb4_bin，按原样比会把大小写不同的同一地址当成两个）。
    */
   private Match customerOf(PayoutRow r) {
     if (!r.customerId().matches("[0-9]{1,18}")) return new Match(null, "customer_id 为空或不是数字");
     long id = Long.parseLong(r.customerId());
     Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE id=?", Long.class, id);
     if (exists == null || exists == 0) return new Match(null, "customer_id " + id + " 库里没有");
-    if (r.address().isEmpty()) return new Match(null, "收款地址为空，核对不了");
-    Long used = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND to_address=?", Long.class, id, r.address());
-    if (used == null || used == 0) return new Match(null, "customer_id " + id + " 的客户在 crm 没出过金到这个地址");
+    if (r.address().isEmpty()) return new Match(id, "TopUP 清单里收款地址为空，核对不了是不是这位客户的地址");
+    boolean hex = r.address().startsWith("0x") || r.address().startsWith("0X");
+    Long used = hex
+        ? jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND LOWER(to_address)=?", Long.class, id,
+            r.address().toLowerCase(java.util.Locale.ROOT))
+        : jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND to_address=?", Long.class, id, r.address());
+    if (used == null || used == 0) return new Match(id, "这位客户在 crm 没出过金到这个地址");
     return new Match(id, null);
   }
 
