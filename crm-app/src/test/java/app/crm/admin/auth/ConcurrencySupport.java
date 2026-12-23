@@ -64,6 +64,25 @@ abstract class ConcurrencySupport extends AdminTestSupport {
   }
 
   /**
+   * 在等这个邮箱的邮箱锁（{@code EmailOwners.claim}）的连接数：按锁名数 performance_schema.metadata_locks 里 PENDING 的用户级锁
+   * （crm-rule15-legacy-review#1 🟡1：不按锁名数的话，别的用例、别的邮箱在等命名锁也会算进来）。迁移账号连（有 metadata_locks 的 SELECT，scripts/ci-db-accounts.sh）
+   */
+  long emailLockWaits(String emailLc) throws java.sql.SQLException {
+    try (java.sql.Connection c = app.crm.testsupport.LockWaits.connect(env);
+        java.sql.PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM performance_schema.metadata_locks WHERE OBJECT_TYPE = 'USER LEVEL LOCK'"
+            + " AND LOCK_STATUS = 'PENDING' AND OBJECT_NAME = " + EMAIL_LOCK_NAME)) {
+      ps.setString(1, emailLc);
+      try (java.sql.ResultSet rs = ps.executeQuery()) {
+        rs.next();
+        return rs.getLong(1);
+      }
+    }
+  }
+
+  /** 邮箱锁的锁名（和 EmailOwners.LOCK_NAME 同一个式子；迁移账号连的是同一个库，DATABASE() 一样） */
+  static final String EMAIL_LOCK_NAME = "CONCAT('crm-email:', LEFT(SHA2(CONCAT(DATABASE(), '/', ?), 256), 48))";
+
+  /**
    * 等到"在等锁的事务 + done 里已经做完的任务"至少 n 个（第二个请求不用等锁就做完了也算到位：那说明它根本不和第一个争锁）。
    * 20 秒没到位就失败：没排上队就不是真并发，测不出锁顺序。
    */
