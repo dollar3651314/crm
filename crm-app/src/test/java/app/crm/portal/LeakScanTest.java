@@ -50,6 +50,20 @@ class LeakScanTest {
   }
 
   @Test
+  @DisplayName("#165 复审 🟡1：requestId（客户自带的请求编号）是非纯数字字符串时不报；是数字、纯数字字符串、空串、对象时照样报；requestid / request_id / orderRequestId 等别的写法照样报；值里有别人的客户号照样报")
+  void 客户自带的请求编号() {
+    assertThat(body("{\"requestId\":\"leak-ok-withdraw\"}")).isEmpty();
+    assertThat(body("{\"requestId\":12345}")).containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(body("{\"requestId\":\"12345\"}")).containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(body("{\"requestId\":\"\"}")).containsExactly("KEY GET /api/portal/x requestId");
+    assertThat(body("{\"requestId\":{\"a\":1}}")).contains("KEY GET /api/portal/x requestId");
+    assertThat(body("{\"requestid\":\"abc\"}")).containsExactly("KEY GET /api/portal/x requestid");
+    assertThat(body("{\"request_id\":\"abc\"}")).containsExactly("KEY GET /api/portal/x request_id");
+    assertThat(body("{\"orderRequestId\":\"abc\"}")).containsExactly("KEY GET /api/portal/x orderRequestId");
+    assertThat(body("{\"requestId\":\"x-C8M3QZ7KD2X6\"}")).containsExactly("OTHER_NO GET /api/portal/x");
+  }
+
+  @Test
   @DisplayName("🟡1 审查的 probe：@RequestMapping 不写方法的门户接口进 noMethod（契约测试直接红）；写了方法的照常进清单，非门户的不管")
   void 不写方法的接口() {
     var probe = RequestMappingInfo.paths("/api/portal/probe").build();

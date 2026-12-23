@@ -50,6 +50,14 @@ final class LeakScan {
     return n.endsWith("id") || n.endsWith("ids");
   }
 
+  /**
+   * 客户提交时自带的请求编号（键名正好是 requestId）：只在值是字符串、且不是纯数字时放过（#165 复审 🟡1 补合法出金后第一次扫到真回应）。
+   * 值是数字、纯数字字符串（像自增 id）、对象数组，照样按"键名像内部 id"报
+   */
+  static boolean clientRequestId(String name, JsonNode v) {
+    return name.equals("requestId") && v.isString() && !v.asString().isEmpty() && !v.asString().chars().allMatch(Character::isDigit);
+  }
+
   /** 追踪号（traceId 键、X-Trace-Id 头）：值是每个请求随机的 32 位十六进制，不是内部 id */
   static boolean traceName(String name) {
     String n = name.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "");
@@ -110,6 +118,8 @@ final class LeakScan {
           if (!e.getValue().isNull() && !(e.getValue().isString() && UUID32.matcher(e.getValue().asString()).matches())) {
             found.add("KEY " + endpoint + " " + k + " 不是随机 UUID");
           }
+        } else if (clientRequestId(k, e.getValue())) {
+          // 客户自己提交时带的请求编号（Q6 A：门户按 requestId 认出金单，不显示单号）：不是我们生成的编号；值照样按文本扫
         } else if (idName(k)) {
           found.add("KEY " + endpoint + " " + k);
         }

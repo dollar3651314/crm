@@ -68,6 +68,10 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 class ExternalIdLeakContractTest extends PortalTestSupport {
   @Autowired
   app.crm.kyc.internal.KycService kycService;
+  @Autowired
+  app.crm.funds.api.WalletOps walletOps;
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
 
   /**
    * 基线：B0 合并时已知没修的全部问题。<b>只许删行、不许加行、不许改字</b>（check-leak-baseline 拿它和 staging 上的比；
@@ -86,6 +90,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
   record Call(String endpoint, Long self, boolean errorCase, MockHttpServletResponse res) {}
 
   final List<Call> calls = new ArrayList<>();
+
+  /** 正常调用里允许不是 2xx 的（测试里没配 MT5 网关 / TopUP）："接口 状态码"，每个出现几次就写几次 */
+  static final List<String> NO_EXTERNAL = List.of("GET /api/portal/transfers/max 503", "POST /api/portal/transfers/wallet-to-mt5 409",
+      "POST /api/portal/transfers/mt5-to-wallet 409", "POST /api/portal/transfers/account-to-account 409");
 
   /** 正常调用 */
   ResultActions call(String endpoint, Long self, ResultActions a) throws Exception {
@@ -368,7 +376,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(status().isUnauthorized());
     assertThat(mtPasswordAudits(mtLogin, null)).as("没登录：不记审计").isEqualTo(pwBefore);
     long failedBefore = mtPasswordAudits(mtLogin, "FAILED");
-    call("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "investor", "password", "Abcdef12"), sessionIb))
+    err("POST /api/portal/accounts/{login}/password", ib, postJson(pw.formatted(mtLogin), Map.of("type", "investor", "password", "Abcdef12"), sessionIb))
         .andExpect(status().is5xxServerError());
     assertThat(mtPasswordAudits(mtLogin, "FAILED")).as("真去改了（这里没配网关、没改成）：记一条结果 FAILED 的审计").isEqualTo(failedBefore + 1);
 
@@ -447,8 +455,13 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
 
     // B4-1 出金（第 4 批派工前我方登记，路径、请求体照第 4 批任务书（三）B4-1"门户接口写死"）：外包实现前路由不存在、回 4xx，照样扫；被拒不建单、不冻结。
     // Q6 A（Amos 2026-12-18）：门户不显示出金单号，按请求编号认单——出金记录、详情、站内信、邮件里出现"类型-日期-序号"的单号（WDR-…）就红（C162）。
-    // 钱包先放 100.00 可用（直接改库：这里只扫回应，不验记账），验证码按"登录后"用途 withdraw 发到邮箱（发不出就用一个错的码，回应照样扫）
-    jdbc.update("UPDATE wallet SET balance = balance + 100.00 WHERE customer_id = ? AND kind = 'MAIN'", ib);
+    // 钱包先放 100.00 可用（经 WalletOps 入账），验证码按"登录后"用途 withdraw 发到邮箱（发不出就用一个错的码，回应照样扫）
+    // 出金这段给 IB 补上姓名：没姓名的客户提交出金，审计的 actor_name 是 null（audit_log 非空）→ 500（#165 复审 🟡1 补合法提交时发现，
+    // 已报协调另排；改杠杆那段要的"没姓名按客户号兜底"在上面已经走过）
+    jdbc.update("UPDATE customer SET name = ? WHERE id = ?", "编号契约 IB", ib);
+    // 走 WalletOps 入账（带流水）：直接改库的余额没有流水，合法提交冻结时流水接不上会 500（#165 复审 🟡1 补合法提交时发现）
+    new org.springframework.transaction.support.TransactionTemplate(txm).executeWithoutResult(st ->
+        walletOps.credit(ib, app.crm.funds.api.Wallets.MAIN, new java.math.BigDecimal("100.00"), null));
     int mailsBefore = mailsTo(ibEmail).size();
     postJson("/api/portal/auth/code", Map.of("email", ibEmail, "purpose", "withdraw"), sessionIb);
     String wdrCode = mailsTo(ibEmail).size() > mailsBefore ? codeSentTo(ibEmail) : "000000";
@@ -479,8 +492,15 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     assertThat(withdrawFundTxOf(ib)).as("出金 可用不足：没建单").isEqualTo(wdrTxBefore);
     assertThat(frozenOf(ib)).as("出金 可用不足：没冻结").isEqualByComparingTo(frozenBefore);
     // 本人、地址和金额合法：建单冻结、进审批（回什么由实现定），回应照样扫；再按请求编号查回、看列表、撤回
+    // 合法提交要一个有效的出金验证码：前面发码已经撞上按 IP 限次（发不出时用的是错码 000000），这里直接放一条码进库（只在测试里；码不经过邮件也不影响扫回应），
+    // 这样"本人撤回待审出金"真的走到（#165 复审 🟡1：以前这里提交就 400，撤回 404，状态码没人看）
+    String wdrCodeOk = "246810";
+    java.time.LocalDateTime codeNow = java.time.LocalDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC);
+    jdbc.update("INSERT INTO customer_email_code (email_lc, purpose, code_hash, sent_at, expires_at, ip) VALUES (?,?,?,?,?,?)", ibEmail.toLowerCase(java.util.Locale.ROOT),
+        "WITHDRAW", app.crm.common.crypto.DocCrypto.sha256(wdrCodeOk.getBytes(java.nio.charset.StandardCharsets.UTF_8)), codeNow, codeNow.plusMinutes(5), "127.0.0.1");
     call("POST /api/portal/withdrawals", ib, postJson("/api/portal/withdrawals",
-        Map.of("chain", "TRC20", "address", wdrAddr, "amount", "10.00", "code", wdrCode, "requestId", "leak-ok-withdraw"), sessionIb));
+        Map.of("chain", "TRC20", "address", wdrAddr, "amount", "10.00", "code", wdrCodeOk, "requestId", "leak-ok-withdraw"), sessionIb));
+    assertThat(frozenOf(ib)).as("合法提交：冻结 10.00").isEqualByComparingTo(frozenBefore.add(new java.math.BigDecimal("10.00")));
     call("GET /api/portal/withdrawals/{requestId}", ib, getAs("/api/portal/withdrawals/leak-ok-withdraw", sessionIb));
     err("GET /api/portal/withdrawals/{requestId}", ib, getAs("/api/portal/withdrawals/leak-no-such-withdraw", sessionIb)).andExpect(status().is4xxClientError());
     call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
@@ -493,6 +513,7 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
         .andExpect(status().is4xxClientError());
     assertThat(frozenOf(ib)).as("没登录撤回：冻结不变（单没被撤）").isEqualByComparingTo(frozenBeforeAnonCancel);
     call("POST /api/portal/withdrawals/{requestId}/cancel", ib, postJson("/api/portal/withdrawals/leak-ok-withdraw/cancel", Map.of(), sessionIb));
+    assertThat(frozenOf(ib)).as("本人撤回待审出金：冻结回到出金前（#165 复审 🟡1）").isEqualByComparingTo(frozenBefore);
     call("GET /api/portal/withdrawals", ib, getAs("/api/portal/withdrawals", sessionIb));
 
     // B5-3 门户佣金（汇总 + 明细）：给这个 IB 放 11 条明细，按每页 10 条翻页（下一页游标也扫）；没登录 401；不是 IB 的客户 404
@@ -584,6 +605,14 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
       if (c.errorCase()) failedOnce.add(c.endpoint());
     }
     assertThat(called).as("门户接口要全部调到（新接口请加进这条测试）").containsAll(portal.endpoints());
+    // 正常调用必须是 2xx（#165 复审 🟡1：门户撤回待审出金回 500，这里只扫编号、不看状态码，把它掩盖了）。
+    // 例外只有 NO_EXTERNAL 里登记的：测试里没配 MT5 网关 / TopUP，回什么由实现定，逐个写明状态码
+    List<String> non2xx = new ArrayList<>();
+    for (Call c : calls) {
+      int st = c.res().getStatus();
+      if (!c.errorCase() && (st < 200 || st > 299)) non2xx.add(c.endpoint() + " " + st);
+    }
+    assertThat(non2xx).as("正常调用不是 2xx（错误路径用 err；没配外部服务的登记在 NO_EXTERNAL）").containsExactlyInAnyOrderElementsOf(NO_EXTERNAL);
     assertThat(failedOnce).as("每个门户接口至少一次出错调用").containsAll(portal.endpoints());
 
     // ---- 扫
