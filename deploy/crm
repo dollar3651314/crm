@@ -444,6 +444,19 @@ else:
         p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
         if p not in ok:
             print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
+# 对外端口（第 8 批 B8-5，07 页第 4 节第 2 条）：只有 web 能听非本机地址，而且只能是 80、443；mt-gateway、MySQL、Redis、crm-app 不上公网；
+# 本机地址（127.0.0.1、::1）上的映射不算对外（SSH 隧道用）。任何服务都不许 network_mode: host（绕过端口映射，容器直接听宿主机所有地址）
+LOOP = {"127.0.0.1", "::1", "localhost"}
+for name, s in svcs.items():
+    if str(s.get("network_mode") or "").lower() == "host": print(f"{name} 用了 network_mode: host（容器直接听宿主机所有地址，端口核对管不住）"); sys.exit(0)
+    for p in s.get("ports") or []:
+        if not isinstance(p, dict): print(f"{name} 的端口写法读不懂：{p!r}"); sys.exit(0)
+        hip = str(p.get("host_ip") or "").strip("[]").lower()
+        if hip in LOOP: continue
+        pub, tgt = str(p.get("published") or ""), str(p.get("target") or "")
+        if name != "web" or pub not in ("80", "443") or tgt != pub:
+            where = (hip or "所有地址") + ":" + (pub or "随机端口")
+            print(f"{name} 把端口 {tgt} 映射到了 {where}：对外只许 web 的 80、443，其余只能映射到 127.0.0.1"); sys.exit(0)
 if os.environ.get("PUBLIC") == "1":
     env = (svcs.get("crm-app") or {}).get("environment") or {}
     c = env.get("CRM_COOKIE_SECURE") if isinstance(env, dict) else None

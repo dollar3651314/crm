@@ -1885,6 +1885,36 @@ test('B8-1 check_resolved 生产核对的拒绝路径：带 mt5-sim、profile �
   assert.match(stg, /profile 只能是/);
 });
 
+test('B8-5（07 页第 4 节第 2 条）check_resolved 对外端口：只有 web 的 80、443 能对外；mt-gateway、MySQL、Redis、crm-app 映射到公网 / 所有地址、web 开别的端口、network_mode: host → 不通过；映射到 127.0.0.1 / ::1 的照常通过（测试、生产两种都查）', () => {
+  const chk = (cfg, mode = 'production') => spawnSync('bash', ['-c', `source "$1"; check_resolved 0 ${mode}`, '_', CRM], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  const port = (host_ip, published, target = published) => ({ mode: 'ingress', host_ip, target: Number(target), published: String(published), protocol: 'tcp' });
+  const web = (ports) => ({ web: { image: 'ghcr.io/dollar3651314/crm-web:production', mem_limit: 16 * MB, memswap_limit: 16 * MB, ports } });
+  // 生产：本机 8081 + 公网 80、443（compose.prod.yml + compose.public.yml 叠起来的样子）
+  assert.equal(chk(resolvedProd(web([port('127.0.0.1', 8081, 80), port('0.0.0.0', 80), port('0.0.0.0', 443)]))), 'OK 合计 918 MB');
+  assert.equal(chk(resolvedProd(web([port('::1', 8081, 80), port('', 80), port('[::]', 443)]))), 'OK 合计 918 MB');
+  // 绕过：数据库、Redis、网关、crm-app 上公网（写 0.0.0.0、不写 host_ip、写公网 IP 都算）
+  for (const [svc, tgt] of [['mysql', 3306], ['redis', 6379], ['mt-gateway', 8090], ['crm-app', 8080]]) {
+    for (const hip of ['0.0.0.0', '', '203.0.113.7', '::']) {
+      const cfg = JSON.parse(resolvedProd());
+      cfg.services[svc].ports = [port(hip, tgt)];
+      assert.match(chk(JSON.stringify(cfg)), new RegExp(`${svc} 把端口 ${tgt} 映射到了 .*对外只许 web 的 80、443`), `${svc} ${hip}`);
+    }
+    const loop = JSON.parse(resolvedProd());
+    loop.services[svc].ports = [port('127.0.0.1', tgt)];
+    assert.equal(chk(JSON.stringify(loop)), 'OK 合计 918 MB', `${svc} 只映射到本机`);
+  }
+  // 绕过：web 开 80、443 以外的口，或把 80 接到容器的别的端口，或随机端口；CRM_WEB_PORT 写成 0.0.0.0:8081
+  assert.match(chk(resolvedProd(web([port('0.0.0.0', 8081, 80)]))), /web 把端口 80 映射到了 0\.0\.0\.0:8081/);
+  assert.match(chk(resolvedProd(web([port('0.0.0.0', 443, 80)]))), /web 把端口 80 映射到了 0\.0\.0\.0:443/);
+  assert.match(chk(resolvedProd(web([port('0.0.0.0', '', 80)]))), /随机端口/);
+  // 绕过：network_mode: host；端口写成读不懂的样子
+  assert.match(chk(resolvedProd({ redis: { mem_limit: 10 * MB, memswap_limit: 10 * MB, network_mode: 'host' } })), /redis 用了 network_mode: host/);
+  assert.match(chk(resolvedProd(web(['0.0.0.0:80:80']))), /端口写法读不懂/);
+  // 测试环境同一条规矩（compose.yml 的 web 默认 127.0.0.1:8081）
+  assert.match(chk(resolved({ mysql: { mem_limit: 256 * MB, memswap_limit: 256 * MB, ports: [port('0.0.0.0', 3306)] } }), ''), /mysql 把端口 3306/);
+  assert.match(chk(resolved({ web: { mem_limit: 16 * MB, memswap_limit: 16 * MB, ports: [port('127.0.0.1', 8081, 80)] } }), ''), /^OK/);
+});
+
 test('B8-1 crm setup（生产机）：逐项隐藏输入，值只写进 .env、屏幕上一个都不出现；后台地址按域名写；启动检查只说"通过"', () => {
   const home = prodHome({}, { setup: false });
   const d = fakeDocker();
