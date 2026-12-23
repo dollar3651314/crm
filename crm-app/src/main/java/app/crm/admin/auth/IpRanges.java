@@ -2,7 +2,6 @@ package app.crm.admin.auth;
 
 import java.math.BigInteger;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -68,9 +67,9 @@ public final class IpRanges {
     String v = s.strip();
     if (v.indexOf(':') < 0 && v.chars().filter(c -> c == '.').count() != 3) return Optional.empty();
     try {
-      byte[] b = InetAddress.getByName(v).getAddress();
+      byte[] b = InetAddress.ofLiteral(v).getAddress();
       return Optional.of(b);
-    } catch (UnknownHostException e) {
+    } catch (IllegalArgumentException e) {
       return Optional.empty();
     }
   }
