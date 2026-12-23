@@ -41,9 +41,12 @@ class RestoreConfirmService implements RestoreConfirmOps {
   private final List<RestoreResume> groups;
   private final RestoreResumeJob job;
   private final OutboundGate outbound;
+  private final org.springframework.beans.factory.ObjectProvider<app.crm.restore.api.RestoreOrphans> orphans;
 
   RestoreConfirmService(RestoreStateRepo repo, TransactionTemplate tx, Clock clock, Audit audit, List<RestoreResume> groups, RestoreResumeJob job,
-      org.springframework.beans.factory.ObjectProvider<OutboundGate> outbound) {
+      org.springframework.beans.factory.ObjectProvider<OutboundGate> outbound,
+      org.springframework.beans.factory.ObjectProvider<app.crm.restore.api.RestoreOrphans> orphans) {
+    this.orphans = orphans;
     // 平时没有 OutboundGate 这个 Bean（照常发 = SEND），只有 verify profile 注册只记录的那个
     this.outbound = outbound.getIfAvailable(() -> OutboundGate.SEND);
     this.repo = repo;
@@ -105,8 +108,15 @@ class RestoreConfirmService implements RestoreConfirmOps {
     requirePending("PREVIEW", operator, actorName, identity, null);
     requireNoBlockers("PREVIEW", operator, actorName, identity, null);
     Listing l = listing();
-    log("PREVIEW", "LISTED", l.view(), l.digest(), null, l.total(), operator, actorName, identity);
-    return l.view();
+    Map<String, Object> view = l.view();
+    // B7-5 接线：清单第一行"孤儿差异：共 x 条、已了结 x 条、挂等执行调账 x 条"（只给人看，不进摘要：孤儿调账那一组的单号已经在摘要里）
+    app.crm.restore.api.RestoreOrphans o = orphans.getIfAvailable();
+    if (o != null) {
+      app.crm.restore.api.RestoreOrphans.Summary sm = o.summary();
+      view.put("orphans", Map.of("total", sm.total(), "done", sm.done(), "waitingAdjustment", sm.waitingAdjustment(), "unsettled", sm.unsettled()));
+    }
+    log("PREVIEW", "LISTED", view, l.digest(), null, l.total(), operator, actorName, identity);
+    return view;
   }
 
   @Override

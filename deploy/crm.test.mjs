@@ -2278,6 +2278,20 @@ test('B7-4 restore-confirm（#159 审查 🟡3）：挂起中的再发出金单�
   assert.equal(d.execIn()[1].inputCount, 3);
 });
 
+test('B7-5 接线 restore-confirm：预览带孤儿差异汇总时，清单最前打一行（共 / 已了结 / 挂等执行调账，第一组先执行）；不带时不打', () => {
+  const listing = structuredClone(LISTING);
+  listing.orphans = { total: 3, done: 2, waitingAdjustment: 1, unsettled: 0 };
+  Object.assign(listing.groups[0], { count: 1, amount: '70.00', nos: ['J9'] });
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, listing) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, '3\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const line = r.stdout.indexOf('恢复后孤儿差异：共 3 条，已了结 2 条，挂已通过·等执行调账 1 条（下面第一组先执行）');
+  assert.ok(line >= 0, r.stdout);
+  assert.ok(line < r.stdout.indexOf('了结孤儿差异的调账：1 笔，70.00 USDT：J9'), '汇总在各组前面');
+  const d2 = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  assert.doesNotMatch(confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d2, '3\n').stdout, /恢复后孤儿差异/);
+});
+
 test('B7-4 restore-confirm：输错的笔数原样交给 crm-app 判（不在脚本里放行），不是数字的记成 -1', () => {
   for (const [input, want] of [['4\n', 4], ['三\n', -1], ['\n', -1]]) {
     const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });

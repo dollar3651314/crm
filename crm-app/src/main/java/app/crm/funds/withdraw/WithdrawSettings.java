@@ -34,10 +34,12 @@ public class WithdrawSettings {
 
   private final SysParams params;
   private final Audit audit;
+  private final org.springframework.beans.factory.ObjectProvider<app.crm.restore.api.RestoreOrphans> orphans;
 
-  public WithdrawSettings(SysParams params, Audit audit) {
+  public WithdrawSettings(SysParams params, Audit audit, org.springframework.beans.factory.ObjectProvider<app.crm.restore.api.RestoreOrphans> orphans) {
     this.params = params;
     this.audit = audit;
+    this.orphans = orphans;
   }
 
   public record Snapshot(boolean enabled, BigDecimal min, BigDecimal maxPerTx, BigDecimal maxPerDay,
@@ -77,6 +79,14 @@ public class WithdrawSettings {
       throw new BizException(400, "WITHDRAW_EMAIL_HOLD_INVALID", "改邮箱后禁止出金时长需在 1～168 小时");
     }
 
+    // 第 7 批 B7-5（R-43-08）：还有没了结的恢复后孤儿差异，出金开关打不开（关着的不能打开；开着的照常可改别的项）；恢复确认后也一直有效
+    if (enabled && !before.enabled()) {
+      app.crm.restore.api.RestoreOrphans o = orphans.getIfAvailable();
+      int open = o == null ? 0 : o.notDone().size();
+      if (open > 0) {
+        throw new BizException(409, "RESTORE_ORPHANS_OPEN", "还有 " + open + " 条恢复后孤儿差异未处理，出金开关打不开", Map.of("count", open));
+      }
+    }
     Snapshot after = new Snapshot(enabled, money(min), money(maxPerTx), money(maxPerDay), makeupHoldHours, ratePerMinute, emailChangeHoldHours);
     Map<String, Object> beforeMap = map(before);
     Map<String, Object> afterMap = map(after);

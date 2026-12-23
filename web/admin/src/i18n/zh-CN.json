@@ -166,6 +166,9 @@
     "TEAM_NOT_FOUND": "团队不存在",
     "CUSTOMER_NOT_FOUND": "无权查看或客户不存在",
     "WITHDRAW_RESTRICTED": "暂不能出金，请联系客服",
+    "RESTORE_DIFF": "客户有恢复后差异限制，暂时不能出金、划转、互转",
+    "RESTORE_ORPHANS_OPEN": "还有 {{count}} 条恢复后孤儿差异未处理，出金开关打不开",
+    "IMPORT_TOO_LARGE": "文件最大 2 MB",
     "ALREADY_RESTRICTED": "已在限制中",
     "SALES_NOT_FOUND": "销售不存在或已停用",
     "CUSTOMER_IDS_EMPTY": "要选客户",
@@ -516,6 +519,7 @@
       "NO_PERMISSION": "你没有这种单的审核权限",
       "SELF_INITIATED": "不能审自己发起的单",
       "SELF_CUSTOMER": "不能审自己作为客户的单",
+      "IMPORTER_SELF": "导入这条孤儿付款的人不能复核它",
       "CLAIMED_BY_OTHER": "{{by}} 审核中"
     },
     "createTest": "新建测试审批单",
@@ -601,6 +605,7 @@
       "NO_PERMISSION": "你现在不能审这种单（权限已变更）",
       "SELF_INITIATED": "不能审自己发起的单",
       "SELF_CUSTOMER": "不能审自己作为客户的单",
+      "IMPORTER_SELF": "导入这条孤儿付款的人不能复核它（管理员除外），请换一位同事",
       "NOT_CLAIMED": "这张单不在你手上（可能已被释放）",
       "NOT_INITIATOR": "只有发起人能撤回",
       "NOT_WITHDRAWABLE": "{{by}} 已领取，不能撤回",
@@ -630,6 +635,7 @@
       "FINISHED": "已结束",
       "SELF_INITIATED": "不能审自己的单",
       "SELF_CUSTOMER": "不能审自己的单",
+      "IMPORTER_SELF": "导入人不能复核",
       "NO_PERMISSION": "你现在不能审这种单",
       "NOT_FOUND": "单子不存在",
       "BUSY": "数据库忙，可再领一次",
@@ -1760,7 +1766,8 @@
     "types": {
       "WITHDRAWAL": "限制出金",
       "COMMISSION_FREEZE": "冻结佣金",
-      "OPEN_ACCOUNT_BAN": "禁开新账号"
+      "OPEN_ACCOUNT_BAN": "禁开新账号",
+      "RESTORE_DIFF": "恢复后差异（系统加，孤儿差异处理完系统撤）"
     },
     "status": "状态",
     "statuses": {
@@ -2145,6 +2152,7 @@
       "OPEN": "待处理",
       "PROCESSING": "处理中",
       "WAITING_ADJUSTMENT": "处理中·等调账审批",
+      "WAITING_REVIEW": "处理中·等复核",
       "DONE": "已处理"
     },
     "party": {
@@ -2163,7 +2171,10 @@
       "TOPUP_REVERSED": "TopUP 冲正",
       "TOPUP_AMOUNT_MISMATCH": "TopUP 实付和 CRM 入账不一致",
       "PAYOUT_STATUS_MISMATCH": "出金付款状态不一致（TopUP 已付款）",
-      "PAYOUT_PAID_AFTER_REFUND": "出金已退回钱包后 TopUP 又付了"
+      "PAYOUT_PAID_AFTER_REFUND": "出金已退回钱包后 TopUP 又付了",
+      "RESTORE_ORPHAN_PAYOUT": "恢复后孤儿付款（TopUP 付了、库里没有出金单）",
+      "RESTORE_ORPHAN_DEPOSIT": "恢复后孤儿到账（TopUP 到了、库里没有入金单）",
+      "RESTORE_ORPHAN_DEAL": "恢复后孤儿成交（MT5 有、库里没有单）"
     },
     "overdueTag": "超 24 小时",
     "waitOver3dTag": "等调账超 3 天",
@@ -2192,6 +2203,7 @@
     "clawMainWarn": "从客户 {{customer}} 的主钱包扣回 {{amount}}（差异 {{ref}}）：只扣可用余额，不够的记欠款。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
     "ackWarn": "确认这笔 {{amount}}（成交 {{ref}}）是 MT5 后台改的余额：会记一张\"MT5 后台改余额\"资金单留痕，不动客户钱包，差异标已处理。",
     "closeWarn": "核实后标已处理：不动任何钱，原因会写进审计。",
+    "closeReviewWarn": "认不出客户的孤儿付款：提交后要另一位同事在审批中心复核通过才算已处理；不动任何钱，原因会写进审计。",
     "clawWarn": "从客户 {{customer}} 的佣金钱包扣回 {{amount}}（差异 {{ref}}）。提交后差异变为\"处理中·等调账审批\"，审批通过后自动标已处理，驳回或撤回回到待处理。",
     "clawAmountRange": "扣回金额要大于 0、不超过 {{max}}（这个 IB 在这笔成交上拿的佣金）",
     "clawVolumeHint": "成交量从 {{crm}} 变成 {{party}}（原值）：这个 IB 按原成交量拿了 {{paid}}（整笔佣金，不是差额）。预填按成交量比例算的 {{suggested}}，请核对后再提交，不能超过 {{paid}}。",
@@ -2227,6 +2239,30 @@
     "toCheck": "去恢复核对"
   },
   "restoreCheck": {
+    "orphan": {
+      "title": "恢复后孤儿差异（恢复点前 1 小时起，TopUP 有、库里没有的单）",
+      "window": "比对起点：{{from}}（恢复点 − 1 小时）",
+      "summary": "共 {{total}} 条：已处理 {{done}}，已挂已通过·等执行的调账 {{waiting}}，还没了结 {{unsettled}}",
+      "allSettled": "孤儿差异都已了结（或已挂已通过·等执行的调账），恢复确认这一项放行",
+      "notSettled": "还有 {{n}} 条没了结：恢复确认执行不了、出金开关打不开。请在差异页领取后扣回 / 补单 / 附记录标已处理",
+      "importBtn": "导入 TopUP 付款清单",
+      "importHint": "TopUP 后台导出的付款清单（CSV，最大 2 MB）。同一个文件导两次不会重复记差异。导入记高危审计",
+      "imported": "导入完成：{{rows}} 行，比对范围内 {{inWindow}} 行，新差异 {{new}} 条，已有 {{seen}} 条",
+      "scanBtn": "比对 TopUP 到账",
+      "scanned": "到账比对完成：新差异 {{new}} 条，已有 {{seen}} 条",
+      "scanIncomplete": "这几天有客户没查到（TopUP 出错），没拉完，请稍后再点：{{days}}",
+      "colType": "类型",
+      "colRef": "TopUP 单号",
+      "colCustomer": "客户",
+      "colAmount": "金额",
+      "colStatus": "状态",
+      "colAdj": "调账",
+      "blocking": "挡确认",
+      "noCustomer": "对不上客户",
+      "toDiffs": "去差异页处理",
+      "imports": "最近导入",
+      "empty": "没有孤儿差异"
+    },
     "entry": "恢复核对",
     "title": "恢复核对",
     "noPerm": "没有恢复核对的权限（ZJ-06）",

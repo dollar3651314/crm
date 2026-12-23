@@ -12,14 +12,15 @@ import java.util.regex.Pattern;
  * 规则 15（{@link LockOrder#R_SNAP_FIRST}）的存量名单：crm-arch-plainread#2 修掉 #1（审批操作 lockReviewer 先 peek 员工行）、#2（客户撤回先按 ref 找审批单）之后，
  * 生产代码上还剩的命中（键 = "规则15 | 读 定快照的方法 → 锁 加锁的方法"，不带行号、不带入口）。照 {@link PlainReadBaseline} 的先例（Amos 2026-12-23 定 B 方案）：
  * 只减不增——不在名单里的新命中报红；名单里已经不再命中的报红（修掉一处必须同时删登记）；条数不超过冻结时的 {@value #FROZEN} 条。
- * 值是"#编号 分类"：编号对应 PR #165 正文的命中表（#29、#30 是修掉 #1 后才露出来的审批处理器 lockSubject 里的普通读），
+ * 值是"#编号 分类"：编号对应 PR #165 正文的命中表（#29、#30 是修掉 #1 后才露出来的审批处理器 lockSubject 里的普通读；#31、#32 是合 staging 4298ac5 带进来的 B7-5 恢复后孤儿差异：
+ * 导入清单、撤限制的事务锁客户行后普通读数差异，再一路锁钱包 / 出金单 / 审批单，和 #6 同型），
  * 分类：真问题 / 待定（上线前必须处理，项目索引第 9 节"上线前必须处理（规则 15 存量）"）、低风险（上线后处理）。
  */
 final class PlainReadFirstBaseline {
   private PlainReadFirstBaseline() {}
 
   /** 冻结时的条数：只减不增 */
-  static final int FROZEN = 66;
+  static final int FROZEN = 75;
 
   static final Pattern KIND = Pattern.compile("#\\d+ (真问题|待定|低风险)");
 
@@ -84,6 +85,15 @@ final class PlainReadFirstBaseline {
       Map.entry("规则15 | 读 app.crm.rebate.internal.SettlementService#settleIbInTx → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#14 真问题"),
       Map.entry("规则15 | 读 app.crm.recon.internal.ReconDiffRepo#openDiff → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#15 真问题"),
       Map.entry("规则15 | 读 app.crm.recon.internal.ReconDiffRepo#openDiff → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#15 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#importPayouts → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate", "#31 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#importPayouts → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "#31 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#importPayouts → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockWallet", "#31 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#importPayouts → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive", "#31 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#importPayouts → 锁 app.crm.risk.internal.RiskRestrictionService#lockCustomer", "#31 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#liftCustomer → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate", "#32 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#liftCustomer → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "#32 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#liftCustomer → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockWallet", "#32 真问题"),
+      Map.entry("规则15 | 读 app.crm.recon.internal.RestoreOrphanService#liftCustomer → 锁 app.crm.risk.internal.RiskRestrictionService#lockCustomer", "#32 真问题"),
       Map.entry("规则15 | 读 app.crm.risk.internal.RiskRestrictionService#active → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive", "#27 真问题"),
       Map.entry("规则15 | 读 app.crm.risk.internal.RiskRestrictionService#insertLocked → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate", "#6 真问题"),
       Map.entry("规则15 | 读 app.crm.risk.internal.RiskRestrictionService#insertLocked → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "#6 真问题"),

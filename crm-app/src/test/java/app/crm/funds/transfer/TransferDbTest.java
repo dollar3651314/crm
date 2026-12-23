@@ -66,6 +66,7 @@ class TransferDbTest {
   @Autowired Clock appClock;
   @Autowired app.crm.restore.api.RestoreGate restoreGate;
   @Autowired app.crm.common.param.SysParams sysParams;
+  @Autowired app.crm.risk.api.Restrictions restrictions;
 
   MutableClock clock;
   FakeGateway gateway;
@@ -112,7 +113,7 @@ class TransferDbTest {
   void setUp() {
     clock = new MutableClock();
     gateway = new FakeGateway();
-    transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams);
+    transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams, restrictions);
   }
 
   private long customer() {

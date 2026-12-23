@@ -75,7 +75,7 @@ public class AccountTransferService implements AccountTransferOps {
 
   @Override
   public View submit(long customerId, long fromLogin, long toLogin, BigDecimal amount, String requestId) {
-    transfers.requireSubmitOpen(); // B7-2：恢复数据待确认 / 划转开关关 → 409，不建单
+    transfers.requireSubmitOpen(customerId); // B7-2：恢复数据待确认 / 划转开关关 → 409，不建单
     requireOwned(customerId, fromLogin);
     requireOwned(customerId, toLogin);
     if (fromLogin == toLogin) throw new BizException(400, "SAME_ACCOUNT", "转出和转入不能是同一个账号");

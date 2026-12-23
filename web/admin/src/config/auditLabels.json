@@ -54,6 +54,8 @@
     "恢复数据确认": { "zh": "恢复数据确认", "en": "Restore confirmed" },
     "恢复确认后转人工": { "zh": "恢复确认后转人工", "en": "Sent to manual after restore confirm" },
     "核对结论": { "zh": "核对结论（★）", "en": "★ Restore check verdict" },
+    "导入恢复后付款清单": { "zh": "导入恢复后付款清单（★）", "en": "★ Import post-restore payout list" },
+    "比对恢复后到账": { "zh": "比对恢复后到账", "en": "Compare post-restore arrivals" },
     "新建": { "zh": "新建", "en": "Create" },
     "领取": { "zh": "领取", "en": "Claim" },
     "释放": { "zh": "释放", "en": "Release" },
@@ -115,6 +117,7 @@
     "领取对账差异": { "zh": "领取对账差异", "en": "Claim reconciliation diff" },
     "放回对账差异": { "zh": "放回对账差异", "en": "Release reconciliation diff" },
     "认领对账差异": { "zh": "认领对账差异（MT5 后台改余额）", "en": "Acknowledge reconciliation diff (MT5 back-office balance)" },
+    "提交核实关闭对账差异": { "zh": "提交核实关闭对账差异（等复核）", "en": "Submit diff close for review" },
     "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
@@ -149,7 +152,8 @@
     "restriction": { "zh": "客户限制", "en": "Customer restriction" },
     "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" },
     "restore_state": { "zh": "恢复数据状态", "en": "Restore state" },
-    "server": { "zh": "服务器", "en": "Server" }
+    "server": { "zh": "服务器", "en": "Server" },
+    "restore_orphan_import": { "zh": "恢复后付款清单", "en": "Post-restore payout list" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
@@ -178,6 +182,7 @@
     "chains": { "zh": "一起改的链数", "en": "Chains included" },
     "topIbId": { "zh": "顶级 IB", "en": "Top-level IB" },
     "approvalNo": { "zh": "审批单号", "en": "Approval no." },
+    "adminAlone": { "zh": "管理员单人完成", "en": "Done by an admin alone" },
     "status": { "zh": "状态", "en": "Status" },
     "role": { "zh": "角色", "en": "Role" },
     "name": { "zh": "名字", "en": "Name" },
