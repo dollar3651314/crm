@@ -55,6 +55,7 @@
         "SET_ANY_DEFINER": "备份之后迁移新建的触发器带 DEFINER=crm_migrate，回放要它；实测不加报 1227（deploy/crm 注释）"
       },
       "拒绝用例": [
+        { "文件": "scripts/backup-mainflow.sh", "含": "echo \"✓ crm_restore 建别的库 1044、读写 mysql.* / sys 1142、建 / 改账号 1227、授权 1044，都被拒\"" },
         { "文件": "scripts/backup-mainflow.sh", "含": "fail \"crm-app 容器里有恢复 / 备份账号的密码变量\"" }
       ]
     }
