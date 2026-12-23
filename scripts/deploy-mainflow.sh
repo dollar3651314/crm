@@ -14,7 +14,7 @@
 #     rollback、update --resume 这两步 source 装好的 /opt/crm/crm、只把 check_operator 换成放行再调 main，别的逻辑原样执行
 #   - 证书：没有 Let's Encrypt，web 的 80 只回答证书验证、别的回 503（健康检查照常通过），443 不验
 #   - 对外端口（crm-ci-443#1）：runner 上 80 / 443 被别的进程占着时（#172、#177 见过 outbound-proxy 占 443），crm update 按约定不替别人停、
-#     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射和 /opt/crm/crm 里
+#     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射（改成 127.0.0.1:<高端口>，过得了 B8-5 的对外端口核对）和 /opt/crm/crm 里
 #     port_holders 查的端口（scripts/ci-web-ports.sh，scripts/ci-web-ports.test.mjs 测过）；仓库里的模板、生产机"只开 80 / 443"的检查都不动
 set -euo pipefail
 [ "${CI:-}" = true ] || { echo "只在 CI 里跑（会改整台机器）"; exit 2; }
@@ -30,7 +30,8 @@ fail() { printf '主流程失败：%s\n' "$*"; exit 1; }
 publish() { # $1 版本号（7 位十六进制）
   local s
   for s in crm-app crm-mt-gateway crm-web; do
-    printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s\n' "$s" "$1" | docker build -q -t "$REG/$s:production" - >/dev/null
+    # 工具校验值标签同 ci.yml 的 image job（crm update 拿它比对 /opt/crm/crm）
+    printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s app.crm.deploy-tool.sha256=%s\n' "$s" "$1" "$(sha256sum deploy/crm | cut -d' ' -f1)" | docker build -q -t "$REG/$s:production" - >/dev/null
     docker push -q "$REG/$s:production" >/dev/null
   done
   echo "已推 $1 → $REG/crm-*:production"
@@ -74,6 +75,8 @@ sudo test -f "$HOME_DIR/compose.yml" || fail "没有 $HOME_DIR/compose.yml"
 sudo grep -q '^CRM_DEPLOY=production$' "$HOME_DIR/.env" || fail ".env 不是生产模板"
 if sudo grep -qE '^  mt5-sim:' "$HOME_DIR/compose.yml"; then fail "生产编排里有 mt5-sim 服务"; fi
 systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
+systemctl is-active --quiet crm-backup.timer || fail "crm-backup.timer 没开"
+command -v age >/dev/null || fail "install --production 没装 age"
 # CI 专用（见开头）：镜像改指本机仓库，发信服务器改成不存在的地址
 sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
 echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
@@ -90,12 +93,18 @@ grep -q 'crm setup' /tmp/mainflow-update0.txt || fail "缺外部变量时没提�
 [ -z "$(docker ps -q --filter label=com.docker.compose.project=crm)" ] || fail "setup 之前就起了容器"
 
 step "② sudo crm setup（在伪终端里逐项输入假值；核对屏幕输出里一个值都没有）"
-# 假值，格式和 setup 的核对规则一致；顺序同 deploy/crm 的 SETUP_ITEMS
+# 第 8 批 B8-2：备份公钥。Amos 在自己电脑上 age-keygen、私钥进密码管理器；这里在 CI 的临时目录（不在 /opt/crm）生成假的一对，私钥给 backup-mainflow.sh 恢复时用
+AGEKEY="${RUNNER_TEMP:-/tmp}/mainflow-amos.agekey"
+rm -f "$AGEKEY"; age-keygen -o "$AGEKEY" 2>/dev/null
+AGEPUB="$(age-keygen -y "$AGEKEY")"
+# 异地目的地：Q2 没定，用本机另一个目录假装
+sudo mkdir -p /srv/crm-offsite && sudo chmod 700 /srv/crm-offsite
+# 假值，格式和 setup 的核对规则一致；顺序同 deploy/crm 的 SETUP_ITEMS，后面两项是 BACKUP_ITEMS
 sudo python3 -I - "$HOME_DIR/crm" \
   'https://mt5.mainflow.invalid' '1000' 'fake-mt5-password-1' \
   'https://topup.mainflow.invalid' 'fake-topup-key-00000001' 'fake-topup-secret-000001' \
   're_fake_mainflow_00000001' 'noreply@mainflow.invalid' 'https://hc.mainflow.invalid/ping/fake' \
-  'ops@mainflow.invalid' 'US,KP' 'crm.mainflow.invalid' <<'PY'
+  'ops@mainflow.invalid' 'US,KP' 'crm.mainflow.invalid' "$AGEPUB" /srv/crm-offsite <<'PY'
 import os, pty, select, sys, time
 tool, vals = sys.argv[1], sys.argv[2:]
 pid, fd = pty.fork()
@@ -125,6 +134,7 @@ leaked = [n for n, v in enumerate(vals) if v in text]
 if i != len(vals): sys.exit("setup 只问了 %d 项（应 %d 项）" % (i, len(vals)))
 if leaked: sys.exit("setup 的屏幕输出里出现了输入的值（第 %s 项）" % leaked)
 if "启动检查：通过" not in text: sys.exit("setup 最后的启动检查没通过")
+if "备份配置：通过" not in text: sys.exit("setup 的备份配置没通过")
 sys.exit(os.waitstatus_to_exitcode(st))
 PY
 [ "$(sudo stat -c '%a' "$HOME_DIR/.env")" = 600 ] || fail ".env 权限不是 600"

@@ -5,6 +5,7 @@
 #   ③ http 任意 Host 都 301 到 https://<固定域名>（不用请求里的 Host）；④ 证书验证路径 /.well-known/acme-challenge/ 在 80 上直接回文件；
 #   ⑤ 用 IP、用别的域名（SNI）握手被拒；
 #   ⑦ 还没有证书时（第 8 批 B8-1 主流程发现 web 起不来）：另起一个不挂证书的容器，nginx -t 通过、80 回 503、证书验证路径回文件、健康检查 /healthz 200；
+#   ⑧ /actuator 对外 404、后台页面带 CSP（第 8 批 B8-5）；
 #   ⑥ HTTP/2（PR #29 第 4 轮 🔴1）：不带 Content-Length 的 POST（请求体用 DATA 帧送）没登录时后台、证件上传都立刻 401 + JSON，
 #      不转给 crm-app、不读请求体；HTTP/2 的 GET 照常（/api/ping 200；有 CRM_E2E_TEST_ADMIN_TOKEN 时测试管理员 GET /api/admin/me 200）。
 # 不连外网、不碰真证书；结束时删掉临时容器和临时目录。用法：scripts/web-tls-check.sh [镜像，默认 crm-web:local] [网络，默认 crm-net]
@@ -114,6 +115,17 @@ else
   me="（本机没给 CRM_E2E_TEST_ADMIN_TOKEN，测试管理员那条没跑）"
 fi
 echo "✓ ⑥ HTTP/2 不带长度、送了一半的 POST 没登录 5 秒内 401（后台、证件上传、门户其余接口），GET /api/ping 200$me"
+# ⑧ 第 8 批 B8-5（13.8 第 5 条）：/actuator 对外一律 404（Nginx 直接回，不落到门户首页的 200）；/api/ 下冒充的 actuator 路径到 crm-app 也不是 200；
+#   后台页面带 CSP（frame-ancestors 'none'），HSTS 在 ② 已核
+for path in /actuator/env /actuator/health /actuator /actuator/heapdump; do
+  code=$("${c[@]}" --cacert "$dir/tls/fullchain.pem" --resolve "$domain:$https_port:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$domain:$https_port$path") || fail "$path 连不上"
+  [ "$code" = 404 ] || fail "公网访问 $path 应为 404，实际 $code"
+done
+code=$("${c[@]}" --cacert "$dir/tls/fullchain.pem" --resolve "$domain:$https_port:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$domain:$https_port/api/actuator/env") || fail "/api/actuator/env 连不上"
+[ "$code" != 200 ] || fail "/api/actuator/env 不该是 200"
+hdr=$("${c[@]}" --cacert "$dir/tls/fullchain.pem" --resolve "$domain:$https_port:127.0.0.1" -o /dev/null -D - "https://$domain:$https_port/admin/") || fail "/admin/ 连不上"
+grep -i '^content-security-policy:' <<<"$hdr" | grep -q "frame-ancestors 'none'" || fail "/admin/ 没有带 frame-ancestors 'none' 的 CSP"
+echo "✓ ⑧ /actuator 对外 404（env、health、heapdump），/api/actuator/env 不是 200（$code），/admin/ 带 CSP"
 # ⑦ 还没有证书：生产机、测试服第一次起来时就是这样（certbot 要靠这时的 80 拿证书）。修复前 Nginx 报 unknown "crm_auth_code" variable、一直重启
 docker run -d --name "$name-nocert" --network "$net" -e CRM_DOMAIN="$domain" -v "$dir/certbot:/var/www/certbot:ro" \
   -p "127.0.0.1:$((http_port + 1)):80" "$image" >/dev/null
