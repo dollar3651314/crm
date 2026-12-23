@@ -27,7 +27,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * B-0（#177 方向 B，V62）：{@link WithdrawalRepo#lockOpenByCustomer} 只锁这位客户未完成（PENDING / WAIT_PAYMENT）的出金单，
+ * B-0（#177 方向 B，V63）：{@link WithdrawalRepo#lockOpenByCustomer} 只锁这位客户未完成（PENDING / WAIT_PAYMENT）的出金单，
  * 不再锁他的已退回出金单、划转单（以前走客户号索引全锁上，扣回监听器、导入加限制因此和改判、回调互等，#177 复审 E1～E5）。
  */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-open-withdrawal-lock")
@@ -76,7 +76,7 @@ class OpenWithdrawalLockScopeDbTest {
 
   /** 只插资金单本身（不建钱包、不建审批）；用例结束删掉，不留给扫全表的定时任务 */
   @Test
-  @DisplayName("V62 后锁未完成出金单：只锁这位客户 PENDING / WAIT_PAYMENT 的出金单；他的已退回出金单、划转单、入金单，别的客户的出金单都锁得到")
+  @DisplayName("V63 后锁未完成出金单：只锁这位客户 PENDING / WAIT_PAYMENT 的出金单；他的已退回出金单、划转单、入金单，别的客户的出金单都锁得到")
   void locksOnlyOpenWithdrawals() throws Exception {
     long c = customer();
     long other = customer();
@@ -153,7 +153,7 @@ class OpenWithdrawalLockScopeDbTest {
 
 
   @Test
-  @DisplayName("V62：WithdrawalRepo 里锁未完成出金单的那一句（不是测试里抄的）EXPLAIN 走 idx_fund_tx_customer_type_status，按范围扫（type=range）")
+  @DisplayName("V63：WithdrawalRepo 里锁未完成出金单的那一句（不是测试里抄的）EXPLAIN 走 idx_fund_tx_customer_type_status，按范围扫（type=range）")
   void usesIndex() {
     // 指定索引写在语句里（#181 审查 🟡2：行多时优化器自己也可能选它，只看 EXPLAIN 抓不到"去掉 FORCE INDEX"；小表上不指定会选客户号索引）
     assertThat(WithdrawalRepo.LOCK_OPEN_SQL).contains("FORCE INDEX (idx_fund_tx_customer_type_status)");
