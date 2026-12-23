@@ -117,7 +117,9 @@ PY
 [ "$(sudo stat -c '%a' "$HOME_DIR/.env")" = 600 ] || fail ".env 权限不是 600"
 
 step "③ 发布并启动：等定时器每分钟的 crm update 第一次起来（新装库跑全部迁移）"
-wait_for 1200 "crm-app 健康" app_healthy
+# 上限 600 秒：e2e job 30 分钟，前面冒烟用到约 16 分钟，这一步正常约 6 分钟；以前 1200 秒比剩余时间长，卡住时 job 被"取消"、
+# 诊断那一步不跑（B8-3 协调）。新装库跑全部迁移本机 / CI 约 68 秒（V13 种 100 万登录号），600 秒仍有余量
+wait_for 600 "crm-app 健康" app_healthy
 wait_for 120 "记下第一版" releases_at_least 1
 [ "$(running_rev)" = 1111111 ] || fail "跑的不是第一版（$(running_rev)）"
 for s in mysql redis mt-gateway crm-app web; do

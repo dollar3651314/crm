@@ -436,7 +436,9 @@ jobs:
         run: scripts/web-tls-check.sh crm-web:local crm-net
       # 第 8 批 B8-1 主流程（C166）：这台一次性虚拟机当"装好 Docker 的空机器"，真跑 install --production → setup → 自动发布启动 → operators list → rollback → update --resume。
       # 和真生产机不一样的地方（本机镜像仓库、假外部密钥、执行人核对放行）写在脚本开头
+      # 步骤限时 12 分钟（正常约 6 分钟）：超时算这一步失败、job 不被取消，后面的诊断照样跑（B8-3 协调：以前 wait_for 1200 秒比 job 剩余时间长）
       - name: 生产机主流程（install --production、setup、发布、operators、rollback）
+        timeout-minutes: 12
         run: scripts/deploy-mainflow.sh
       - name: 上传测试报告
         if: always()
@@ -446,8 +448,9 @@ jobs:
           path: e2e/reports/
           retention-days: 7
           if-no-files-found: error
-      - name: 失败时打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1）
-        if: failure()
+      # if: always()（B8-3 协调）：job 被取消（超时）时也打印，成功时多打一份日志无害
+      - name: 打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1；失败、取消、成功都打）
+        if: always()
         # 只用 docker 命令，不用 docker compose：compose 要先解析 compose.yml 里的必填变量（CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV），
         # 以前这一步自己就报"缺变量"退出，什么日志都没打出来（第 2 批 PR-③ 收尾发现）
         run: |
