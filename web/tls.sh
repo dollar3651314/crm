@@ -54,13 +54,13 @@ server {
 CONF
   echo "crm：HTTPS 已开（$d），80 跳到 443"
 else
+  # 下面的 set：http.conf 的 map 用到 $crm_auth_code，它平时由站点配置的 auth_request_set 声明；没证书这一段不带站点配置，
+  # 不声明的话 Nginx 报 unknown "crm_auth_code" variable、起不来（第 8 批 B8-1 主流程在 CI 虚拟机上发现：没证书时 web 一直重启）
   cat > "$out" <<CONF
 server {
   listen 80 default_server;
   server_tokens off;
   charset utf-8;
-  # http.conf 的 map 用到 \$crm_auth_code，它平时由站点配置（crm-site.conf）的 auth_request_set 声明；这一段不带站点配置，
-  # 不在这里声明的话 Nginx 报 unknown "crm_auth_code" variable、起不来（第 8 批 B8-1 主流程在 CI 虚拟机上发现：没证书时 web 一直重启）
   set \$crm_auth_code "";
 $acme
   location / {
