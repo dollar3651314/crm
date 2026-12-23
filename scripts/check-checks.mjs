@@ -60,6 +60,7 @@ export const HAND_SCAN = {
   'company-report.mjs': '不读源码：只用一个正则去掉 GITHUB_API_URL 末尾的斜杠，读的是环境变量里的网址',
   'check-coverage.mjs': '对照表是 JSON（JSON.parse）、报告是 JUnit XML；正则只用来认用例名里的 AC 编号、按行扫 Java / Kotlin / TS 测试源码里的跳过写法做静态兜底，真正的"跑过并通过"按测试报告核对',
   'check-nginx.mjs': 'Nginx 配置用按 Nginx 语法手写的分词器读（没有现成的 node 解析器）；正则只用在 web/tls.sh 上：它是 shell 脚本、Nginx 配置在 heredoc 里，没有可用的 shell 解析器，按行（去掉注释）找 http2 / quic 和不许写的指令名，宁可误报（第 4 轮）',
+  'check-db-accounts.mjs': 'compose 用 yaml 解析器读；建账号脚本里的 SQL 是 MySQL 方言、没有可靠的 node 解析器，按分号拆句、空白规范化后正则只认 CREATE USER / GRANT 两种固定写法，认不出的一律报；找密码变量名用词边界正则在服务定义的 JSON 文本里搜',
   'check-images.mjs': 'Dockerfile 没有现成的解析器，FROM 行格式固定按行认；yml 里的 image: 也按行认、带变量的一律报错，宁可误报',
   'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
   'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',

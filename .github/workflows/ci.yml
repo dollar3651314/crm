@@ -127,6 +127,8 @@ jobs:
         run: node scripts/check-images.mjs
       - name: 生产发布流水线检查（写镜像仓库的权限只在 image / promote-production，移动 production 标签要过 production 环境的批准；第 8 批 B8-3）
         run: node scripts/check-release.mjs
+      - name: 数据库账号和登记表一致（授权逐字、全局权限写用途、密码只给登记的服务、每个账号有拒绝用例；研发案例《新账号没核不该能做什么》第 2 次，C165 ③）
+        run: node scripts/check-db-accounts.mjs
       - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）
         run: node scripts/check-nginx.mjs
       - name: e2e 按文字找元素要精确匹配（getByText 要写 exact 为 true 或用正则；Playwright 默认子串匹配，同类第 3 次，C165 ③）

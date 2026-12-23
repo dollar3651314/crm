@@ -1,0 +1,30 @@
+{
+  "_说明": [
+    "数据库账号登记表（scripts/check-db-accounts.mjs 核对；研发交付前清单\"新建数据库账号 / 加权限\"那一条，研发案例《新账号没核不该能做什么》第 2 次，C165 ③）。",
+    "每个在 deploy/compose*.yml 的 crm-mysql-accounts 里建的账号都要登记：用途；密码变量和\"密码给谁\"（compose 里哪些服务的定义里出现这个变量名，出现了就等于拿到这个账号的全部权限）；",
+    "授权（compose 里 GRANT 原样，只把 \\`$${MYSQL_DATABASE}\\` 写成 `crm`、空白压成一个）；全局权限（ON *.* 的每一项）写用途和\"不加会怎样\"；",
+    "拒绝用例：至少一条实跑\"这个账号不能做什么\"的用例的位置（文件 + 文件里的一段原文），检查只核这段原文在文件里，挑的事是不是最不该做的靠审查。"
+  ],
+  "accounts": {
+    "crm_migrate": {
+      "用途": "迁移账号：只在 crm-app 启动跑 Flyway 时用；迁移跑完由它给运行账号 crm 按表授权（RuntimeGrants）",
+      "密码变量": "CRM_DB_MIGRATE_PASSWORD",
+      "密码给谁": ["mysql", "crm-app"],
+      "授权": ["GRANT ALL PRIVILEGES ON `crm`.* TO 'crm_migrate'@'%' WITH GRANT OPTION"],
+      "全局权限": {},
+      "拒绝用例": [
+        { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "第二道：有权限的迁移账号逐行改、删也被触发器拦" }
+      ]
+    },
+    "crm": {
+      "用途": "运行账号：crm-app 平时连库；compose 只建账号不授权，迁移跑完由 RuntimeGrants 按表授权（普通表增删改查，只增的表只有 SELECT、INSERT）",
+      "密码变量": "CRM_DB_PASSWORD",
+      "密码给谁": ["mysql", "crm-app"],
+      "授权": [],
+      "全局权限": {},
+      "拒绝用例": [
+        { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "用运行账号（crm-app 连库的账号）直接 UPDATE、DELETE、TRUNCATE、DROP TRIGGER、DROP / ALTER / RENAME TABLE 都失败" }
+      ]
+    }
+  }
+}
