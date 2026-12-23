@@ -33,6 +33,10 @@ public class ApprovalRepo {
   private static final String COLS = "a.id, a.approval_no, a.type, a.ref_id, a.summary, a.payload_json, a.initiator_type, a.initiator_id, a.initiator_name,"
       + " a.status, a.claimed_by, a.claimed_by_name, a.claimed_at, a.deadline_at_utc, a.created_at, a.finished_at, a.finished_by, a.result_reason";
 
+  /** {@link #lockForUpdate(String, String)} 的那一句（用例直接 EXPLAIN 它） */
+  static final String LOCK_BY_REF_SQL = "SELECT " + COLS + " FROM approval a FORCE INDEX (idx_approval_type_ref) WHERE a.type = ? AND a.ref_id = ?"
+      + " ORDER BY a.id LIMIT 1 FOR UPDATE OF a";
+
   private final JdbcTemplate jdbc;
 
   public ApprovalRepo(JdbcTemplate jdbc) {
@@ -110,10 +114,12 @@ public class ApprovalRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
-  /** 按类型 + 关联对象加锁读审批单（B4-6：出金挂起只知道出金单号；LockOrder 仍认“审批单”）。 */
+  /**
+   * 按类型 + 关联对象加锁读审批单（B4-6：出金挂起只知道出金单号；LockOrder 仍认“审批单”）。
+   * 指定走 idx_approval_type_ref（V64，#183 审查 🟡4）：只锁这一张；以前走 PRIMARY 全索引扫描，把扫过的别的审批单也锁上。
+   */
   public Approval lockForUpdate(String type, String refId) {
-    List<Approval> l = jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.type = ? AND a.ref_id = ? ORDER BY a.id LIMIT 1 FOR UPDATE OF a",
-        ApprovalRepo::row, type, refId);
+    List<Approval> l = jdbc.query(LOCK_BY_REF_SQL, ApprovalRepo::row, type, refId);
     return l.isEmpty() ? null : l.get(0);
   }
 
