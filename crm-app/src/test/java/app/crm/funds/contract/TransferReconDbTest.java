@@ -612,7 +612,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
       app.crm.testsupport.LockWaits.await(env, gateThread, () -> app.crm.testsupport.LockWaits.waitingAny(env), 1, List.of(judge), "改判排在闸门后面");
       Future<Object> scan = two.submit(() -> {
         try (PreparedStatement ps = gate.prepareStatement(
-            "SELECT f.id FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f")) {
+            "SELECT f.id FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f")) {
           ps.setLong(1, c);
           ps.executeQuery().close();
         }

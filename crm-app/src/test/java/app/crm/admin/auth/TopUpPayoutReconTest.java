@@ -610,8 +610,8 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
 
   static final String LOCK_CUSTOMER = "SELECT id FROM customer WHERE id=? FOR UPDATE";
   static final String LOCK_WALLET = "SELECT id FROM wallet WHERE customer_id=? AND kind='MAIN' FOR UPDATE";
-  /** WithdrawalRepo#lockOpenByCustomer 原样（走 idx_fund_tx_customer：RR 下锁这位客户全部资金单） */
-  static final String LOCK_OPEN_WITHDRAWALS = "SELECT f.id FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f";
+  /** WithdrawalRepo#lockOpenByCustomer 原样（B-0 #181 起 FORCE INDEX 走 idx_fund_tx_customer_type_status，只锁这位客户未完成的出金单） */
+  static final String LOCK_OPEN_WITHDRAWALS = "SELECT f.id FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW' AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f";
   static final String COUNT_REVERSED = "SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type='TOPUP_REVERSED' AND d.status<>'DONE' FOR SHARE OF d";
   static final String COUNT_ORPHAN = "SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type IN ('RESTORE_ORPHAN_PAYOUT','RESTORE_ORPHAN_DEPOSIT','RESTORE_ORPHAN_DEAL') AND d.status<>'DONE' FOR SHARE OF d";
 
