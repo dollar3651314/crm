@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
  *       自己实现 {@code OutboundGate} 的类只许 OutboundGate 自己（SEND）和 RecordOnlyOutbound；</li>
  *   <li>对外 I/O 按<b>允许清单</b>（{@link #IO}，{@link CallSites#outside}；#160 复审 N1～N4 后从禁止清单改来）：{@link #IO_PREFIXES} 圈住的类型（整个 {@code java.net.}、
  *       {@code java.nio.channels.}、外部进程、各家 HTTP 客户端和 {@code RestOperations} 接口、邮件包……）里，只许 {@link #IO_ALLOWED} 上的成员——真正连出去的只有
- *       {@code HttpClient.send / sendAsync} 和 {@code JavaMailSender.send}；生产类也不许继承 / 实现范围内的类型（JavaMailSender 除外）。{@link #IO_PENDING} 是待确认的真实用法。</li>
+ *       {@code HttpClient.send / sendAsync} 和 {@code JavaMailSender.send}；生产类也不许继承 / 实现范围内的类型（JavaMailSender 除外）。逐个放行的调用点登记在 {@link #IO_SITES}（精确签名，每个正好一处）。</li>
  * </ol>
  * <p>看不到的（靠代码审查）：类里问过闸门、但某个发请求的方法没先问（按类判，不按方法判）；问了闸门却不看结果；字段在别处被换成 SEND；反射；JNI；不在 {@link #IO_PREFIXES} 里的库（加依赖时把它的包补进来）。
  */
@@ -60,34 +60,28 @@ class OutboundGateUsedTest {
       java.util.Map.entry("org.springframework.mail.SimpleMailMessage", Set.of("*")));
 
   /**
-   * 待确认的真实用法（crm-arch-hardening#2 发现，<b>没当成定论</b>，等复审 / Amos 定是改代码还是留着）：
-   * {@code InetAddress.getByName} 传主机名时会查 DNS（现在 4 处都传 IP 字面量：请求的来源地址、配置的网段 / 代理，可以改成 {@code InetAddress.ofLiteral}）；
-   * {@code jakarta.mail.Session.getInstance}、{@code new MimeMessage(Session)}：只记录的发信实现造空信件用，不连邮件服务器。
+   * 对外 I/O 范围里逐个放行的调用点（{@link CallSites.Access#site()}：调用方完整签名 → 目标完整签名，每个必须正好匹配一处；crm-arch-hardening#2 定）：
+   * 只记录的发信实现（演练模式）造空信件——{@code Session.getInstance(new Properties())} 只是空配置，{@code new MimeMessage(session)} 只在内存里建信，都不连邮件服务器。
    */
-  static final java.util.Map<String, Set<String>> IO_PENDING = java.util.Map.of(
-      "java.net.InetAddress", Set.of("getByName"),
-      "jakarta.mail.Session", Set.of("getInstance"),
-      "jakarta.mail.internet.MimeMessage", Set.of("<init>"));
-
-  static java.util.Map<String, Set<String>> merged(java.util.Map<String, Set<String>> a, java.util.Map<String, Set<String>> b) {
-    java.util.Map<String, Set<String>> out = new java.util.HashMap<>();
-    for (var m : List.of(a, b)) m.forEach((k, v) -> out.merge(k, v, (x, y) -> {
-      Set<String> u = new java.util.HashSet<>(x);
-      u.addAll(y);
-      return u;
-    }));
-    return out;
-  }
+  static final Set<String> IO_SITES = Set.of(
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage() -> jakarta.mail.Session.getInstance(java.util.Properties)",
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage() -> jakarta.mail.internet.MimeMessage.<init>(jakarta.mail.Session)",
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage(java.io.InputStream) -> jakarta.mail.Session.getInstance(java.util.Properties)",
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage(java.io.InputStream) -> jakarta.mail.internet.MimeMessage.<init>(jakarta.mail.Session, java.io.InputStream)");
 
   static boolean ioScope(String type, String member) {
     for (String p : IO_PREFIXES) if (type.equals(p) || (p.endsWith(".") && type.startsWith(p))) return true;
     return false;
   }
 
-  static final CallSites.Allowlist IO = new CallSites.Allowlist("对外 I/O", OutboundGateUsedTest::ioScope, merged(IO_ALLOWED, IO_PENDING),
+  static final CallSites.Allowlist IO = new CallSites.Allowlist("对外 I/O", OutboundGateUsedTest::ioScope, IO_ALLOWED,
       Set.of("org.springframework.mail.javamail.JavaMailSender", "org.springframework.mail.MailSender"), WHY);
 
   static List<String> problems(Iterable<JavaClass> classes) {
+    return problems(classes, IO_SITES);
+  }
+
+  static List<String> problems(Iterable<JavaClass> classes, Set<String> sites) {
     TreeSet<String> sends = new TreeSet<>();
     TreeSet<String> gated = new TreeSet<>();
     List<String> out = new ArrayList<>();
@@ -105,7 +99,7 @@ class OutboundGateUsedTest {
         out.add(top + "：自己实现了 OutboundGate（" + c.getName() + "）；只许 OutboundGate.SEND 和 RecordOnlyOutbound");
       }
     }
-    out.addAll(CallSites.outside(classes, IO, Set.of()));
+    out.addAll(CallSites.outside(classes, IO, sites));
     for (String s : sends) if (!gated.contains(s)) out.add(s + "：用了 HttpClient.send 却没先问 OutboundGate.recordOnly()（演练模式会真的发出去，见 OutboundGate 说明）");
     return out;
   }
@@ -121,7 +115,7 @@ class OutboundGateUsedTest {
     assertThat(senders).contains("app.crm.payment.topup.TopUpClient", "app.crm.mtsync.api.MtGatewayClient", "app.crm.monitor.internal.HeartbeatClient");
     assertThat(problems(prod)).isEmpty();
     // 允许清单里的类型都认得出（拼错了 = 允许的东西被当成没允许，或反过来）
-    for (String t : merged(IO_ALLOWED, IO_PENDING).keySet()) {
+    for (String t : IO_ALLOWED.keySet()) {
       assertThat(org.springframework.util.ClassUtils.isPresent(t, getClass().getClassLoader())).as(t).isTrue();
     }
   }
@@ -137,7 +131,7 @@ class OutboundGateUsedTest {
   @DisplayName("反例：没问闸门直接发、方法引用 http::send、拿 SEND 常量问、static 字段 = SEND、自己实现闸门；I/O 允许清单外的 URL.openConnection / getContent、new JavaMailSenderImpl、RestTemplate、RestClient、Socket 子类、Transport.send，以及 #160 复审 N1 WebSocket builder、N2 SocketChannel / AsynchronousSocketChannel.open、N3 ProcessBuilder / Runtime.exec、N4 经 RestOperations 接口调，都红；先问闸门再发（含 lambda）不报")
   void 反例() {
     var fx = new ClassFileImporter().importPackages("archfixture.outbound");
-    var p = byClass(problems(fx));
+    var p = byClass(problems(fx, Set.of()));
     String f = "archfixture.outbound.";
     assertThat(p.keySet()).containsExactlyInAnyOrder(f + "BadSender", f + "BadMethodRef", f + "BadSendConstant", f + "BadStaticSend", f + "BadOwnGate", f + "BadUrl",
         f + "BadUrlContent", f + "BadMailImpl", f + "BadRestTemplate", f + "BadRestClient", f + "BadSocket", f + "BadTransport",

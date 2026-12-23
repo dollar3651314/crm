@@ -28,7 +28,7 @@ import org.springframework.scheduling.annotation.Scheduled;
  * <p>crm-arch-hardening（#158 复审第 2 轮 S1～S3、S6，"检查形式漏看"第 3 次）：注解按 {@link CallSites#annotations} 找（直接、元注解、{@code @Schedules} 容器都算）；
  * 首轮延迟按 Spring 自己的方式换算成毫秒（数字按 {@code timeUnit}，字符串也可以写 {@code PT30S}、{@code 30s}）；
  * 另加 {@link #programmatic}（#160 复审 N5、N6 后改成允许清单）：调度相关的类型（Spring 调度包、Timer、定时线程池、Executors 造定时线程池、
- * CompletableFuture.delayedExecutor……，见 {@link #scheduleScope}）一律不许用、不许继承 / 实现；例外按精确调用点登记在 {@link #SCHEDULE_SITES}，每个正好匹配一处。
+ * CompletableFuture.delayedExecutor……，见 {@link #scheduleScope}）一律不许用、不许继承 / 实现；例外按精确调用点登记在 {@link #SCHEDULE_SITES}（夜间任务链手动拉起、调度器装任务装饰两处），每个正好匹配一处。
  * <p>看不到的：用例自己在 {@code @SpringBootTest(properties=…)} 里把延迟改短；自己 {@code new Thread} 循环；反射。
  */
 class ScheduledQuietInTestsTest {
@@ -53,7 +53,9 @@ class ScheduledQuietInTestsTest {
    * 夜间任务链手动拉起（/internal/ops/nightly、crm nightly）：一次性、立刻交给调度线程跑，只有被调用时才跑，测试里不调就不跑。
    */
   static final Set<String> SCHEDULE_SITES = Set.of(
-      "app.crm.nightly.internal.NightlyChainService.kick() -> org.springframework.scheduling.TaskScheduler.schedule(java.lang.Runnable, java.time.Instant)");
+      "app.crm.nightly.internal.NightlyChainService.kick() -> org.springframework.scheduling.TaskScheduler.schedule(java.lang.Runnable, java.time.Instant)",
+      // 给 Spring 的调度器装任务装饰（后台任务带 X-Crm-Origin: job），不登记任务、不调度（crm-arch-hardening#2 定）；lambda 里的调用 ArchUnit 算在外层方法上
+      "app.crm.common.trace.JobOriginConfig.jobOriginDecorator() -> org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler.setTaskDecorator(org.springframework.core.task.TaskDecorator)");
 
   static final String SCHEDULE_WHY = "定时 / 延后执行只许用 @Scheduled + 首轮延迟占位符（测试配置管得到）；手动调度要按精确调用点登记 SCHEDULE_SITES 写理由";
 
@@ -66,14 +68,7 @@ class ScheduledQuietInTestsTest {
     return member.isEmpty() && type.equals("java.util.concurrent.Delayed");
   }
 
-  /**
-   * 待确认的真实用法（crm-arch-hardening#2 发现，没当成定论）：{@code JobOriginConfig} 给 Spring 的调度器装任务装饰（{@code setTaskDecorator}，
-   * 让后台任务带 X-Crm-Origin: job），不登记任务、不调度。
-   */
-  static final java.util.Map<String, Set<String>> SCHEDULE_PENDING = java.util.Map.of(
-      "org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler", Set.of("setTaskDecorator"));
-
-  static final CallSites.Allowlist SCHEDULE = new CallSites.Allowlist("调度", ScheduledQuietInTestsTest::scheduleScope, SCHEDULE_PENDING, Set.of(), SCHEDULE_WHY);
+  static final CallSites.Allowlist SCHEDULE = new CallSites.Allowlist("调度", ScheduledQuietInTestsTest::scheduleScope, java.util.Map.of(), Set.of(), SCHEDULE_WHY);
 
   /** Spring 的写法：数字按 timeUnit，字符串可以是 ISO-8601（PT30S）或简写（30s），没带单位的按 timeUnit */
   static long millis(String v, java.util.concurrent.TimeUnit unit) {
@@ -118,7 +113,7 @@ class ScheduledQuietInTestsTest {
     return out;
   }
 
-  /** S6 + #160 复审 N5、N6：绕开 @Scheduled 的手动调度按允许清单查（范围里只许 SCHEDULE_PENDING 上的），例外按精确调用点 */
+  /** S6 + #160 复审 N5、N6：绕开 @Scheduled 的手动调度按允许清单查（范围里一律不许），例外按精确调用点 */
   static List<String> programmatic(Iterable<JavaClass> classes, Set<String> exactSites) {
     return CallSites.outside(classes, SCHEDULE, exactSites);
   }
