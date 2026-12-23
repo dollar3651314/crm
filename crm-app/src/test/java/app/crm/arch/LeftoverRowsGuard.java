@@ -26,7 +26,7 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  * #131 复审代码走查发现新用例往这三张表插了没删；C165 ③ 升机器检查，主会话 2026-12-22 定方案 A）。
  *
  * <p>和 {@link SharedRowsGuard} 的分工：那个对字典 / 配置表取整行快照、逐列比；这三张是业务表，几乎每个业务用例都建客户、资金单，
- * 整表快照又慢又全红。这里只按 id 区间数"本类新增的行"：类开始前记下三张表的 {@code MAX(id)}，类结束后数 {@code id > 开始值} 的行
+ * 整表快照又慢又全红。这里只按 id 区间数"本类新增的行"：类开始前记下每张表（customer、staff、fund_tx，crm-leftover-rows#2 起加 review_scope）的 {@code MAX(id)}，类结束后数 {@code id > 开始值} 的行
  * （surefire 单进程、按类先后跑，pom 没开并行，所以这一段新增的行就是这个类造的；Spring 上下文里的定时任务在测试 profile 下大多关着，
  * 开着的会把它造的行算到当时在跑的类头上）。
  *
@@ -49,7 +49,11 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
   static final boolean REPORT_ONLY = false;
 
   /** 要核的业务表（都有自增主键 id） */
-  static final List<String> TABLES = List.of("customer", "staff", "fund_tx");
+  /**
+   * 核的表。{@code review_scope}（返佣在审登记，只改状态不删）是 #130 ② 留下的：不进 SharedRowsGuard 的整表快照（业务单据），
+   * 9 个返佣用例类留行没人管，crm-leftover-rows#2 起按同样的 id 区间数、进存量名单（只许变短）
+   */
+  static final List<String> TABLES = List.of("customer", "staff", "fund_tx", "review_scope");
 
   /** 进行中的资金单：留下就会被别的类的全局任务捡走（硬规则） */
   static final Set<FundTxStatus> ACTIVE = EnumSet.of(FundTxStatus.PENDING, FundTxStatus.PROCESSING, FundTxStatus.PAYING, FundTxStatus.WAIT_PAYMENT,
@@ -71,13 +75,13 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
 
   private static final ExtensionContext.Namespace NS = ExtensionContext.Namespace.create(LeftoverRowsGuard.class);
 
-  /** 类开始前三张表的 MAX(id)（空表为 0） */
+  /** 类开始前每张表（TABLES）的 MAX(id)（空表为 0） */
   public record Marks(Map<String, Long> maxIds) {}
 
   /**
    * 一个类留下的行。
    *
-   * @param counts 每张表新增几行（表名 → 行数，三张表都有，没有为 0）
+   * @param counts 每张表新增几行（表名 → 行数，TABLES 里每张都有，没有为 0）
    * @param activeFundTx 进行中的资金单（"id 类型 状态"），按 id
    * @param unknownStatus 状态既不在 {@link #ACTIVE} 也不在 {@link #TERMINAL} 的资金单（"id 类型 状态"）：新加了状态没分档，按进行中处理
    */
@@ -122,7 +126,7 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
   static final int DB_ACCESS_DENIED = 1044;
 
   /**
-   * 第一个类开始时库还没迁移：运行账号连库就报 1044。这时三张表都还没有，开始值按 0 记，照样核——
+   * 第一个类开始时库还没迁移：运行账号连库就报 1044。这时这些表都还没有，开始值按 0 记，照样核——
    * 以前直接不核，排第一的类造的行就漏了（PR #145 第 2 步 PerfEventsDbTest 两次排第一量成 0，换了顺序就红）。别的错返回 null（不核）
    */
   static Marks beforeMigration(SQLException e) {
@@ -132,7 +136,7 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
     return new Marks(m);
   }
 
-  /** 记下三张表现在的 MAX(id)（库还没迁移时见 {@link #beforeMigration}） */
+  /** 记下每张表（TABLES）现在的 MAX(id)（库还没迁移时见 {@link #beforeMigration}） */
   static Marks marks(Connection c) throws SQLException {
     Map<String, Long> m = new LinkedHashMap<>();
     try (Statement st = c.createStatement()) {
@@ -224,7 +228,7 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
     return out;
   }
 
-  /** 报告一行：类名、三张表各留几行、进行中的资金单、没分档的资金单（制表符分隔） */
+  /** 报告一行：类名、每张表各留几行（按 {@link #TABLES} 的顺序）、进行中的资金单、没分档的资金单（制表符分隔） */
   static String reportLine(String cls, Leftover left) {
     StringBuilder b = new StringBuilder(cls);
     for (String t : TABLES) b.append('\t').append(left.counts().getOrDefault(t, 0));
@@ -236,7 +240,7 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
   private static synchronized void report(String cls, Leftover left) throws IOException {
     Files.createDirectories(REPORT.getParent());
     boolean fresh = !Files.exists(REPORT);
-    String header = fresh ? "class\tcustomer\tstaff\tfund_tx\tactive_fund_tx\tunknown_status\n" : "";
+    String header = fresh ? "class\t" + String.join("\t", TABLES) + "\tactive_fund_tx\tunknown_status\n" : "";
     Files.writeString(REPORT, header + reportLine(cls, left) + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
   }
 }

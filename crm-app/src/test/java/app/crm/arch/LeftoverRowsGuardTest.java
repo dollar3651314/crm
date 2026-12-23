@@ -93,7 +93,7 @@ class LeftoverRowsGuardTest {
     for (var e : rows.entrySet()) {
       Class.forName(e.getKey()); // 类改名、删了：名单要跟着删
       assertThat(e.getValue()).as(e.getKey()).isNotEmpty();
-      assertThat(e.getValue().keySet()).as(e.getKey()).isSubsetOf("customer", "staff", "fund_tx", LeftoverRowsGuard.ACTIVE_KEY);
+      assertThat(e.getValue().keySet()).as(e.getKey()).isSubsetOf("customer", "staff", "fund_tx", "review_scope", LeftoverRowsGuard.ACTIVE_KEY);
       assertThat(e.getValue().values()).as(e.getKey()).allMatch(n -> n > 0);
     }
     assertThat(rows).doesNotContainKey("app.crm.admin.auth.FundListPermTest");
@@ -103,7 +103,18 @@ class LeftoverRowsGuardTest {
   @DisplayName("报告一行：类名、三张表行数、进行中的资金单，制表符分隔")
   void reportLine() {
     assertThat(LeftoverRowsGuard.reportLine(CLS, left(1, 0, 2, List.of("7 WITHDRAW WAIT_PAYMENT"))))
-        .isEqualTo(CLS + "\t1\t0\t2\t7 WITHDRAW WAIT_PAYMENT\t");
+        .isEqualTo(CLS + "\t1\t0\t2\t0\t7 WITHDRAW WAIT_PAYMENT\t");
+    assertThat(LeftoverRowsGuard.TABLES).containsExactly("customer", "staff", "fund_tx", "review_scope");
+  }
+
+  @Test
+  @DisplayName("返佣在审登记 review_scope 也核（#130 ②）：名单外的类留一行要报，名单内不超不报")
+  void reviewScopeReported() {
+    Map<String, Integer> c = new LinkedHashMap<>(Map.of("customer", 0, "staff", 0, "fund_tx", 0, "review_scope", 2));
+    LeftoverRowsGuard.Leftover l = new LeftoverRowsGuard.Leftover(c, List.of(), List.of());
+    assertThat(LeftoverRowsGuard.problems(CLS, l, Map.of())).singleElement().asString().contains("review_scope 留下 2 行");
+    assertThat(LeftoverRowsGuard.problems(CLS, l, Map.of(CLS, Map.of("review_scope", 2)))).isEmpty();
+    assertThat(LeftoverRowsGuard.problems(CLS, l, Map.of(CLS, Map.of("review_scope", 1)))).singleElement().asString().contains("超过存量名单");
   }
 
   @Test
@@ -111,7 +122,7 @@ class LeftoverRowsGuardTest {
   void beforeMigrationCountsFromZero() {
     LeftoverRowsGuard.Marks m = LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Access denied for user", "42000", 1044));
     assertThat(m).isNotNull();
-    assertThat(m.maxIds()).containsExactly(Map.entry("customer", 0L), Map.entry("staff", 0L), Map.entry("fund_tx", 0L));
+    assertThat(m.maxIds()).containsExactly(Map.entry("customer", 0L), Map.entry("staff", 0L), Map.entry("fund_tx", 0L), Map.entry("review_scope", 0L));
     assertThat(LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Communications link failure", "08S01", 0))).isNull();
     assertThat(LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Access denied", "28000", 1045))).isNull();
   }

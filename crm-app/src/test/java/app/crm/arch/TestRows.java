@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 用例自己清理业务表（{@link LeftoverRowsGuard}）：类开始前 {@link #mark()}，类结束 {@link #deleteSince} 删掉三张表里 id 更大的行，
+ * 用例自己清理业务表（{@link LeftoverRowsGuard}）：类开始前 {@link #mark()}，类结束 {@link #deleteSince} 删掉 LeftoverRowsGuard.TABLES 里 id 更大的行，
  * 连同外键指向它们的子表行（按 information_schema 里的外键一层层往下找，先删子表；自己指向自己的外键先置空）。
  *
  * <p>用迁移账号连库（同 {@code application-test.yml} 的 flyway 账号）：运行账号对部分表没有 DELETE。
@@ -22,12 +22,13 @@ import java.util.List;
  * @BeforeAll static void markRows() { marks = TestRows.mark(); }
  * @AfterAll static void deleteRows() { TestRows.deleteSince(marks); }
  * }</pre>
- * 表还没建（第一个起上下文的类）时 {@link #mark()} 返回 null、{@link #deleteSince} 什么都不做，守卫那时也不核。
+ * 表还没建（第一个起上下文的类）时 {@link #mark()} 返回 null、{@link #deleteSince} 什么都不做（不按 0 删：迁移自带的行也会被删）；
+ * 守卫那时按 0 记、照样核（{@link LeftoverRowsGuard#beforeMigration}）。
  */
 public final class TestRows {
   private TestRows() {}
 
-  /** 记下三张表现在的 MAX(id)；连不上库、表还没建返回 null */
+  /** 记下每张表现在的 MAX(id)；连不上库、表还没建返回 null */
   public static LeftoverRowsGuard.Marks mark() {
     try (Connection c = connectMigrate()) {
       return LeftoverRowsGuard.marks(c);
@@ -37,7 +38,7 @@ public final class TestRows {
   }
 
   /**
-   * 删掉 {@code marks} 之后三张表新增的行和它们的子行（一个事务），删完核对三张表都不再有 id 更大的行；返回删完后的留行（应该全是 0）。
+   * 删掉 {@code marks} 之后每张表新增的行和它们的子行（一个事务），删完核对每张表都不再有 id 更大的行；返回删完后的留行（应该全是 0）。
    * {@code marks} 为 null 时什么都不做、返回 null。
    */
   public static LeftoverRowsGuard.Leftover deleteSince(LeftoverRowsGuard.Marks marks) {
@@ -45,8 +46,8 @@ public final class TestRows {
     try (Connection c = connectMigrate()) {
       c.setAutoCommit(false);
       try {
-        // 资金单先删（它的子表：挂起原因、对账差异、回调），再删客户（客户的资金单此时已删），最后删员工（客户的销售指向员工）
-        for (String t : List.of("fund_tx", "customer", "staff")) {
+        // 在审登记（没有外键）、资金单先删（它的子表：挂起原因、对账差异、回调），再删客户（客户的资金单此时已删），最后删员工（客户的销售指向员工）
+        for (String t : List.of("review_scope", "fund_tx", "customer", "staff")) {
           deleteWhere(c, t, "id > ?", List.of(marks.maxIds().get(t)), 0);
         }
         LeftoverRowsGuard.Leftover after = LeftoverRowsGuard.leftover(c, marks);
