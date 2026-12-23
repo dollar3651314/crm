@@ -211,8 +211,9 @@ final class LockOrder {
       // 只登 B5-1 用到的层（日闸等第 5 批别的块派工前再登，"一块一个登记分支"，任务书 -2 第二节）
       new Level("IB 节点（顶级）", Set.of("ib_node")),
       new Level("IB 节点（其余）", Set.of("ib_node")),
-      // 在审登记：契约 H 发起时 / 批准时的加锁读（任务书 -3 B5-1 写死的表名 review_scope）
-      new Level("在审登记", Set.of("review_scope")),
+      // 在审登记：契约 H 发起时 / 批准时的加锁读（任务书 -3 B5-1 写死的表名 review_scope）。
+      // 层内先闸门行 review_scope_gate（V63，crm-review-scope-deadlock#1：按主键锁一行排队，挡住登记行间隙锁交叉的死锁）、再登记行；层内先后本检查不判，靠 ReviewScopeGateDbTest
+      new Level("在审登记", Set.of("review_scope_gate", "review_scope")),
       // 版本：B5-1 的方案、方案版本、格子、链路额度版本 / 人员快照 / 额度、方案绑定段（任务书 -3 B5-1 写死的表名；技术方案 3.11）。
       // 层内顺序（2026-12-20 PR #90 审查 🔴 后登记，和 ReviewRepo、RebateReview.lock 的注释一致）：rebate_plan（方案行）→ plan_version
       // → ib_plan_binding → chain_quota_version，每张表内按 id 从小到大；plan_rule、chain_quota_member、chain_quota 只增不锁。
