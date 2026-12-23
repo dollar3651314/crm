@@ -27,6 +27,8 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class TopUpClient implements TopUpPayout {
   private static final Logger log = LoggerFactory.getLogger(TopUpClient.class);
+  /** 演练模式下没发出时的错误码（第 7 批 B7-6） */
+  public static final String VERIFY_ONLY = "VERIFY_ONLY_NOT_SENT";
   private static final Map<String, String> CHAIN = Map.of("TRC20", "tron", "ERC20", "eth", "BSC", "bsc");
 
   private final String baseUrl;
@@ -36,6 +38,8 @@ public class TopUpClient implements TopUpPayout {
   private final boolean tg1Online;
   private final HttpClient http;
   private final JsonMapper json = JsonMapper.builder().build();
+  /** 第 7 批 B7-6：演练模式（verify profile）只记录、不发出；平时照常发 */
+  private app.crm.common.outbound.OutboundGate gate = app.crm.common.outbound.OutboundGate.SEND;
 
   public TopUpClient(@Value("${crm.payment.topup.url:${CRM_TOPUP_URL:}}") String baseUrl,
       @Value("${crm.payment.topup.key:${CRM_TOPUP_KEY:}}") String apiKey,
@@ -47,6 +51,12 @@ public class TopUpClient implements TopUpPayout {
     this.clock = clock;
     this.tg1Online = tg1Online;
     this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+  }
+
+  /** 演练模式（verify profile）才有这个 Bean；没有时照常发 */
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void setOutboundGate(app.crm.common.outbound.OutboundGate gate) {
+    if (gate != null) this.gate = gate;
   }
 
   public static String providerChain(String crmChain) {
@@ -129,6 +139,11 @@ public class TopUpClient implements TopUpPayout {
   }
 
   private TopUpPayout.PayoutResponse raw(String method, String path, Map<String, ?> body, String idem) {
+    // B7-6：第一句先问闸门（地址、密钥没配也照样记下这次尝试）；只记录时按"没发出"返回（同连不上）
+    if (gate.recordOnly()) {
+      gate.record(app.crm.common.outbound.OutboundGate.Channel.TOPUP, method, path, refOf(body));
+      return new TopUpPayout.PayoutResponse(0, null, null, null, null, VERIFY_ONLY, true, null, null, null);
+    }
     if (baseUrl.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_URL_MISSING", true, null, null, null);
     if (apiKey.isEmpty() || secret.isEmpty()) return new TopUpPayout.PayoutResponse(503, null, null, null, null, "TOPUP_KEY_MISSING", true, null, null, null);
     String raw = body == null ? "" : json.writeValueAsString(body);
@@ -181,6 +196,10 @@ public class TopUpClient implements TopUpPayout {
   }
 
   private JsonNode call(String method, String path, Map<String, ?> body, String idem) {
+    if (gate.recordOnly()) {
+      gate.record(app.crm.common.outbound.OutboundGate.Channel.TOPUP, method, path, refOf(body));
+      throw new BizException(502, "TOPUP_UNREACHABLE", "演练模式只记录、不发出（TopUP）");
+    }
     if (baseUrl.isEmpty()) throw new BizException(503, "TOPUP_URL_MISSING", "TopUP 地址未配置");
     if (apiKey.isEmpty() || secret.isEmpty()) throw new BizException(503, "TOPUP_KEY_MISSING", "TopUP 密钥未配置");
     String raw = body == null ? "" : json.writeValueAsString(body);
@@ -211,5 +230,11 @@ public class TopUpClient implements TopUpPayout {
     } catch (tools.jackson.core.JacksonException e) {
       throw new BizException(502, "TOPUP_BAD_JSON", "TopUP 返回不是 JSON");
     }
+  }
+
+  /** 记录里只留商户单号（crm 出金单号），不留地址、金额、客户号 */
+  private static String refOf(Map<String, ?> body) {
+    Object ref = body == null ? null : body.get("merchant_ref");
+    return ref == null ? "" : ref.toString();
   }
 }
