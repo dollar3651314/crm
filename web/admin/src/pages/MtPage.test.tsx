@@ -364,6 +364,36 @@ test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原�
   expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
 });
 
+test('#167 复审 🟡1 设置 › 应急开关：打开被 409 RESTORE_ORPHANS_OPEN 拒绝时按开关显示——划转说"划转 / 互转开关打不开"、出金说"出金开关打不开"、没带开关的说"这个开关打不开"', async () => {
+  const refuse = (reason?: string) => json({ code: 'RESTORE_ORPHANS_OPEN', message: '后端原文', traceId: 't', count: 2, ...(reason ? { reason } : {}) }, 409);
+  let transferReason: string | undefined = 'TRANSFER';
+  loggedIn({
+    '/api/admin/register/switch': () => json({ paused: false, reason: '' }),
+    '/api/admin/mt/open/pause': () => json({ paused: false }),
+    '/api/admin/settings/deposit': () => json({ enabled: true, reason: '', chains: ['TRC20'] }),
+    '/api/admin/settings/withdraw': (init) => (init?.method === 'PUT' ? refuse('WITHDRAW')
+      : json({ enabled: false, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3, emailChangeHoldHours: 24 })),
+    '/api/admin/settings/transfer': (init) => (init?.method === 'PUT' ? refuse(transferReason) : json({ enabled: false })),
+  }, { ...ME, perms: ['XT-05'] });
+  renderAt('/settings/switches');
+  const user = setupUser();
+  const tryOpen = async (w: string) => {
+    await user.click(await screen.findByTestId(`sw-${w}-btn`, {}, LONG));
+    const dialog = await screen.findByRole('dialog', {}, LONG);
+    await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '恢复已确认');
+    await user.click(within(dialog).getByRole('checkbox'));
+    await user.click(within(dialog).getByRole('button', { name: '打开' }));
+    const text = (await within(dialog).findByTestId('modal-error', {}, LONG)).textContent;
+    await user.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), LONG);
+    return text;
+  };
+  expect(await tryOpen('transfer')).toBe('还有 2 条恢复后孤儿差异未处理，划转 / 互转开关打不开');
+  expect(await tryOpen('withdraw')).toBe('还有 2 条恢复后孤儿差异未处理，出金开关打不开');
+  transferReason = undefined;
+  expect(await tryOpen('transfer')).toBe('还有 2 条恢复后孤儿差异未处理，这个开关打不开');
+});
+
 test('AC-05-53（B7-7）设置 › 应急开关 › 出金限额：显示"改邮箱后禁出金（小时）"当前值 24，改成 48 写原因保存，PUT 带 emailChangeHoldHours: 48', async () => {
   let wd = { enabled: true, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3, emailChangeHoldHours: 24 };
   const f = loggedIn({
