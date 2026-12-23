@@ -62,7 +62,12 @@ public interface ReconDiffs {
   /** MT5 带 CRM# 的余额 deal 库里没有对应单子：ref_no = deal 号 */
   String RESTORE_ORPHAN_DEAL = "RESTORE_ORPHAN_DEAL";
   /** 三种孤儿差异 */
-  java.util.List<String> RESTORE_ORPHAN_TYPES = java.util.List.of(RESTORE_ORPHAN_PAYOUT, RESTORE_ORPHAN_DEPOSIT, RESTORE_ORPHAN_DEAL);
+/**
+   * B7-5（#161 审查 🔴3）：TopUP 付款的这几种状态是钱没付出去（孤儿付款比对不算；已有的孤儿付款最新状态变成这几种才能附记录标已处理）。
+   * 存在 {@code recon_diff.party_status}（小写，TopUP 原文）。
+   */
+  java.util.List<String> PAYOUT_NOT_PAID = java.util.List.of("failed", "rejected", "closed", "cancelled", "canceled");
+    java.util.List<String> RESTORE_ORPHAN_TYPES = java.util.List.of(RESTORE_ORPHAN_PAYOUT, RESTORE_ORPHAN_DEPOSIT, RESTORE_ORPHAN_DEAL);
 
   /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";

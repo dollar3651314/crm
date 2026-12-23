@@ -84,13 +84,16 @@ public class RestoreOrphanService implements RestoreOrphans {
   private final RestoreGate restore;
   private final ReconDiffs diffs;
   private final Restrictions restrictions;
+  private final app.crm.customer.api.Customers customers;
   private final TopUpArrivals arrivals;
   private final Audit audit;
   private final TemplateMailer mailer;
   private final AlertRecipients recipients;
 
   public RestoreOrphanService(JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm, RestoreGate restore, ReconDiffs diffs,
-      @Lazy Restrictions restrictions, @Lazy TopUpArrivals arrivals, Audit audit, TemplateMailer mailer, AlertRecipients recipients) {
+      @Lazy Restrictions restrictions, @Lazy TopUpArrivals arrivals, Audit audit, TemplateMailer mailer, AlertRecipients recipients,
+      @Lazy app.crm.customer.api.Customers customers) {
+    this.customers = customers;
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -130,6 +133,12 @@ public class RestoreOrphanService implements RestoreOrphans {
     LocalDateTime from = s.restorePointUtc().minus(LOOKBACK);
     Instant fromAt = from.toInstant(ZoneOffset.UTC);
     List<PayoutRow> inWindow = rows.stream().filter(r -> !r.createdAt().isBefore(fromAt) && !NOT_PAID.contains(r.status())).toList();
+    // #161 审查 🔴3：已经记过的孤儿付款，TopUP 后来变成失败 / 拒绝 / 关闭（审核中那种）——只更新记下的 TopUP 状态（之后才能附记录标已处理），不新记差异
+    for (PayoutRow r : rows) {
+      if (r.createdAt().isBefore(fromAt) || !NOT_PAID.contains(r.status())) continue;
+      jdbc.update("UPDATE recon_diff SET party_status=? WHERE party=? AND diff_type=? AND ref_no=? AND status<>?", r.status(), ReconDiffs.PARTY_TOPUP,
+          ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+    }
 
     int fresh = 0;
     int seen = 0;
@@ -137,12 +146,15 @@ public class RestoreOrphanService implements RestoreOrphans {
     Set<Long> restrict = new LinkedHashSet<>();
     for (PayoutRow r : inWindow) {
       if (inCrm(r)) continue;
-      Long customerId = customerOf(r);
+      Match m = customerOf(r);
+      Long customerId = m.customerId();
       String detail = "恢复点之后 TopUP 有这笔付款、库里没有对应出金单：TopUP 状态 " + r.status() + "，" + r.chain() + " " + mask(r.address())
           + "，商户单号 " + (r.merchantRef().isEmpty() ? "（空）" : r.merchantRef()) + "，付款时刻 " + ServerTime.toWall(r.createdAt())
-          + (customerId == null ? "；客户对不上（customer_id、地址都找不到唯一的客户）" : "");
+          + (customerId == null ? "；待人工：" + m.why() + "（不加限制、不能扣回，核实后附记录标已处理）" : "");
       boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
           r.withdrawalNo(), customerId, null, r.amount(), r.amount(), r.amountRaw(), detail));
+      jdbc.update("UPDATE recon_diff SET party_status=? WHERE party=? AND diff_type=? AND ref_no=? AND status<>?", r.status(), ReconDiffs.PARTY_TOPUP,
+          ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
       if (isNew) {
         fresh++;
         newRefs.add(r.withdrawalNo());
@@ -157,9 +169,12 @@ public class RestoreOrphanService implements RestoreOrphans {
     final int nNew = fresh;
     final int nSeen = seen;
     // 多拿了钱的客户：系统加"恢复后差异"限制（已经在限制中的不重复加）；这个客户的孤儿付款差异还有没处理完的才加（导入时已标已处理的不再限制）。
-    // 一位客户一个事务（锁客户行 → 他的出金单 → 挂起原因；几位客户放一个事务锁顺序就乱了，LockOrderTest）
+    // 一位客户一个事务（锁客户行 → 他的出金单 → 挂起原因；几位客户放一个事务锁顺序就乱了，LockOrderTest）。
+    // #161 审查 🔴2：事务第一句先锁客户行，锁后再数（RR 下普通读的快照从锁后第一句普通读开始），和撤限制（liftCustomer，同样先锁客户行）串行：
+    // 不会出现"撤的那边按旧快照数到 0、这边看到限制还在就不加"，结果新差异没处理、限制却撤了
     for (long c : restrict) {
       tx.executeWithoutResult(st -> {
+        customers.lockForUpdate(c);
         Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>?", Long.class, c,
             ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.DONE);
         if (open != null && open > 0) restrictions.addBySystem(c, Restrictions.RESTORE_DIFF, "恢复后差异：恢复点之后 TopUP 付款库里没有对应出金单");
@@ -201,14 +216,22 @@ public class RestoreOrphanService implements RestoreOrphans {
     return n != null && n > 0;
   }
 
-  private Long customerOf(PayoutRow r) {
-    if (r.customerId().matches("[0-9]{1,18}")) {
-      List<Long> ids = jdbc.queryForList("SELECT id FROM customer WHERE id=?", Long.class, Long.parseLong(r.customerId()));
-      if (!ids.isEmpty()) return ids.get(0);
-    }
-    if (r.address().isEmpty()) return null;
-    List<Long> ids = jdbc.queryForList("SELECT DISTINCT customer_id FROM fund_tx WHERE type='WITHDRAW' AND to_address=? LIMIT 2", Long.class, r.address());
-    return ids.size() == 1 ? ids.get(0) : null;
+  /** 认出来的客户（空 = 待人工）和认不出的原因 */
+  record Match(Long customerId, String why) {}
+
+  /**
+   * 认客户（#161 审查 🟡5：两项都对上才算）：customer_id 列是库里的客户，<b>并且</b>这位客户在 crm 出过金到这个收款地址（同链）。
+   * 只对上一项（id 对、地址没用过；或 id 空 / 不认识）一律待人工：记差异、不加限制、不能扣回。
+   */
+  private Match customerOf(PayoutRow r) {
+    if (!r.customerId().matches("[0-9]{1,18}")) return new Match(null, "customer_id 为空或不是数字");
+    long id = Long.parseLong(r.customerId());
+    Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE id=?", Long.class, id);
+    if (exists == null || exists == 0) return new Match(null, "customer_id " + id + " 库里没有");
+    if (r.address().isEmpty()) return new Match(null, "收款地址为空，核对不了");
+    Long used = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND to_address=?", Long.class, id, r.address());
+    if (used == null || used == 0) return new Match(null, "customer_id " + id + " 的客户在 crm 没出过金到这个地址");
+    return new Match(id, null);
   }
 
   static List<PayoutRow> parse(String content) {
@@ -353,6 +376,7 @@ public class RestoreOrphanService implements RestoreOrphans {
 
   /** 恢复核对页上的"恢复后孤儿差异"块：汇总、差异列表（按数据范围）、最近的导入 */
   public Map<String, Object> page(AdminContext ctx) {
+    reconcileLifts(); // #161 审查 🟡1：兜底重算
     Map<String, Object> out = new LinkedHashMap<>();
     RestoreGate.State s = restore.state().orElse(null);
     out.put("present", s != null);
@@ -365,7 +389,7 @@ public class RestoreOrphanService implements RestoreOrphans {
     args.addAll(scope.args());
     Set<Long> blocking = new LinkedHashSet<>(unsettled());
     String in = "?,?,?";
-    out.put("diffs", jdbc.query("SELECT d.id, d.diff_type, d.ref_no, d.status, d.crm_amount, d.party_amount, d.party_amount_raw, d.detail, d.found_at_utc,"
+    out.put("diffs", jdbc.query("SELECT d.id, d.diff_type, d.ref_no, d.status, d.party_status, d.crm_amount, d.party_amount, d.party_amount_raw, d.detail, d.found_at_utc,"
         + " d.seen_count, d.handle_method, d.adjustment_fund_tx_id, a.tx_no AS adj_no, a.status AS adj_status, c.customer_no"
         + " FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id LEFT JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id"
         + " WHERE d.diff_type IN (" + in + ") AND (d.customer_id IS NULL OR " + scope.sql() + ") ORDER BY d.id DESC LIMIT 500", (rs, i) -> {
@@ -375,6 +399,7 @@ public class RestoreOrphanService implements RestoreOrphans {
           m.put("type", rs.getString("diff_type"));
           m.put("refNo", rs.getString("ref_no"));
           m.put("status", rs.getString("status"));
+          m.put("topupStatus", rs.getString("party_status"));
           m.put("customerNo", rs.getString("customer_no"));
           BigDecimal amt = rs.getBigDecimal("party_amount") != null ? rs.getBigDecimal("party_amount") : rs.getBigDecimal("crm_amount");
           m.put("amount", amt == null ? null : amt.setScale(2, RoundingMode.HALF_UP).toPlainString());
@@ -458,14 +483,36 @@ public class RestoreOrphanService implements RestoreOrphans {
     if (rows.isEmpty()) return;
     Object c = rows.get(0).get("customer_id");
     if (c == null || !ReconDiffs.RESTORE_ORPHAN_TYPES.contains((String) rows.get(0).get("diff_type"))) return;
-    long customerId = ((Number) c).longValue();
-    liftTx.executeWithoutResult(st -> {
+    liftCustomer(((Number) c).longValue(), "恢复后孤儿差异全部已处理（最后一条差异 " + diffId + "），系统撤限制");
+  }
+
+  /**
+   * 这位客户的孤儿差异全部已处理 → 撤"恢复后差异"限制。另开事务，第一句先锁客户行、锁后再数（#161 审查 🔴2，和导入加限制串行）。返回撤没撤。
+   */
+  boolean liftCustomer(long customerId, String why) {
+    Boolean done = liftTx.execute(st -> {
+      customers.lockForUpdate(customerId);
       Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type IN (?,?,?) AND status<>?", Long.class,
           customerId, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE);
-      if (open != null && open == 0) {
-        restrictions.releaseBySystem(customerId, Restrictions.RESTORE_DIFF, "恢复后孤儿差异全部已处理（最后一条差异 " + diffId + "），系统撤限制");
-      }
+      return open != null && open == 0 && restrictions.releaseBySystem(customerId, Restrictions.RESTORE_DIFF, why);
     });
+    return Boolean.TRUE.equals(done);
+  }
+
+  /**
+   * 兜底重算（#161 审查 🟡1）：提交后撤限制那一步失败 / 进程崩了，限制会一直挂着。打开核对页、导入清单、比对到账时，
+   * 对"还挂着恢复后差异限制、孤儿差异却已全部处理"的客户再撤一次（每位客户同样先锁客户行再数）。返回撤了几位。
+   */
+  int reconcileLifts() {
+    int n = 0;
+    for (long c : restrictions.activeCustomers(Restrictions.RESTORE_DIFF)) {
+      try {
+        if (liftCustomer(c, "兜底重算：恢复后孤儿差异全部已处理，系统撤限制")) n++;
+      } catch (RuntimeException e) {
+        log.warn("兜底撤恢复后差异限制失败（客户 {}），限制保持", c, e);
+      }
+    }
+    return n;
   }
 
   // ---------------------------------------------------------------- 小工具

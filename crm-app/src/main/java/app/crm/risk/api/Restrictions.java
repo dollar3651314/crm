@@ -19,6 +19,9 @@ public interface Restrictions {
   /** 这个客户这一种限制现在有没有生效中的。 */
   boolean active(long customerId, String type);
 
+  /** 这种限制还在生效的客户 id（第 7 批 B7-5 #161 🟡1：恢复后差异限制的兜底重算用；只读） */
+  java.util.List<Long> activeCustomers(String type);
+
   /**
    * 同 {@link #active}，但用加锁读（{@code FOR SHARE}）读最新提交的那一版（第 5 批 B5-4，#96 审查 🟡2）。给快照已定的事务用（审批中心"通过"在加锁前已普通读过）。
    * 调用方必须已在本事务里锁住这个客户行：全局锁顺序"客户行 → 客户限制"，风控加 / 解除限制也是先锁客户行再写 restriction，所以锁住客户行后读到的就是定论。

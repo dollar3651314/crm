@@ -22,3 +22,7 @@ CREATE TABLE restore_orphan_import (
   PRIMARY KEY (id),
   KEY idx_restore_orphan_import_round (restore_at_utc, id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = '恢复后孤儿差异：TopUP 付款清单导入记录（第 7 批 B7-5）';
+
+-- #161 审查 🔴3：孤儿付款记下 TopUP 付款状态（导入的最新一次，小写原文），已付的只能扣回调账了结，只有后来变失败 / 拒绝 / 关闭的才能附记录标已处理。
+-- 别的差异类型不填（NULL）。
+ALTER TABLE recon_diff ADD COLUMN party_status VARCHAR(16) NULL COMMENT '对账方的单子状态（B7-5 孤儿付款：TopUP 付款状态，最新导入为准）';

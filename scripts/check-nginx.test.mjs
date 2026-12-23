@@ -152,7 +152,7 @@ test('绕过：免登录的接口加回全站区、上限调大、缓冲比上�
 
 test('绕过：要登录的接口把 limit_conn 挪回外面、去掉 auth_request、会话查询转错、两边共用一个全站区、上限调大（🟡1）', () => {
   assert.match(siteIn('location /api/admin/ {', '  auth_request /_crm_admin_session;\n', '  auth_request /_crm_admin_session;\n  limit_conn crm_api_ip 16;\n'), /location \/api\/admin\/ 自己不许有 limit_conn/);
-  assert.match(site('  auth_request /_crm_admin_session;\n', ''), /location \/api\/admin\/ 要 auth_request/);
+  assert.match(siteIn('location /api/admin/ {', '  auth_request /_crm_admin_session;\n', ''), /location \/api\/admin\/ 要 auth_request/);
   assert.match(siteIn('location /api/portal/ {', '  auth_request /_crm_portal_session;\n', '  auth_request /_crm_admin_session;\n'), /要转给 crm-app 的 \/api\/portal\/auth\/session/);
   assert.match(site('  limit_conn crm_portal_all 32;\n', '  limit_conn crm_admin_all 32;\n'), /全站区是同一个/);
   assert.match(site('  limit_conn crm_admin_all 32;\n', ''), /@admin_api 要正好两个 limit_conn/);
@@ -191,4 +191,16 @@ test('绕过：BUSY、401 不带 traceId、某个转发不传 X-Trace-Id', () =>
   assert.match(site('"提交的人太多，请稍后再试","traceId":"$request_id"}', '"提交的人太多，请稍后再试"}'), /traceId/);
   assert.match(site('"code":"$crm_admin_401","message":"请重新登录","traceId":"$request_id"}', '"code":"$crm_admin_401","message":"请重新登录"}'), /@admin_unauth 要 return 401/);
   assert.match(siteIn('location @portal_api {', '  proxy_set_header X-Trace-Id $request_id;\n', ''), /@portal_api.*X-Trace-Id/);
+});
+
+test('第 7 批 B7-5 #161 🟡3：导入付款清单单开 location——上限调大 / 调小、缓冲小于上限、全站名额调大或和后台共用、去掉会话查询都拦', () => {
+  const head = 'location = /api/admin/funds/restore-check/orphans/import {';
+  assert.match(siteIn(head, '  client_max_body_size 2200k;\n', '  client_max_body_size 10m;\n'), /2m～2200k/);
+  assert.match(siteIn(head, '  client_max_body_size 2200k;\n', '  client_max_body_size 64k;\n'), /2m～2200k/);
+  assert.match(siteIn(head, '  auth_request /_crm_admin_session;\n', ''), /auth_request/);
+  assert.match(siteIn('location @orphan_import {', '  client_body_buffer_size 2200k;\n', '  client_body_buffer_size 64k;\n'), /client_body_buffer_size/);
+  assert.match(siteIn('location @orphan_import {', '  client_max_body_size 2200k;\n', '  client_max_body_size 64k;\n'), /不能小于 2m/);
+  assert.match(siteIn('location @orphan_import {', '  limit_conn crm_import_all 2;\n', '  limit_conn crm_import_all 8;\n'), /全站名额要不超过 2/);
+  assert.match(siteIn('location @orphan_import {', '  limit_conn crm_import_all 2;\n', '  limit_conn crm_admin_all 2;\n'), /共用/);
+  assert.match(site(head, 'location = /api/admin/funds/restore-check/orphans/importx {'), /落在 \/api 下面|没有 location = \/api\/admin\/funds/);
 });

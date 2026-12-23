@@ -377,6 +377,11 @@ public class RiskRestrictionService implements Restrictions {
    * 记审计（经办人"系统"）；<b>不发 E-48</b>（只记审计，R-43-08）。别的限制不动。
    */
   @Override
+  public List<Long> activeCustomers(String type) {
+    return jdbc.queryForList("SELECT DISTINCT customer_id FROM restriction WHERE type=? AND status='ACTIVE' ORDER BY customer_id", Long.class, type);
+  }
+
+  @Override
   public boolean releaseBySystem(long customerId, String type, String reason) {
     requireSystemType(type);
     requireTx();

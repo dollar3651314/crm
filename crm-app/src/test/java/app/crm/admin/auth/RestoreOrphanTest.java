@@ -128,6 +128,14 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     return id;
   }
 
+  /** 这位客户以前在 crm 出过金到 TRON_ADDRESS（一张已完成的出金单）：孤儿付款认客户要 customer_id 和收款地址都对上（#161 🟡5） */
+  void usedAddress(long c) {
+    String tx = "WDR-HIST-" + System.nanoTime();
+    LocalDateTime t = utc(clock.instant().minus(Duration.ofDays(3)));
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, server_day, created_at, updated_at)"
+        + " VALUES (?, 'WITHDRAW', 'DONE', ?, 10.00, 'MAIN', 'TRC20', ?, ?, ?, ?)", tx, c, TRON_ADDRESS, t.toLocalDate(), t, t);
+  }
+
   String no(long c) {
     return jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, c);
   }
@@ -239,8 +247,24 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(a0);
     assertThat(jdbc.queryForObject("SELECT param_value FROM sys_param WHERE param_key = 'withdraw.enabled'", String.class)).as("开关没打开").isEqualTo("false");
 
-    // X2：TopUP 出了终态失败 → 附 TopUP 记录标已处理
+    // #161 🔴3：已付的 X1、审核中的 X2 都不能一个人附记录标已处理（已付只能扣回调账，双人审批）
+    post(DIFFS + "/" + d1 + "/claim", f1).andExpect(status().isOk());
+    long au1 = count("SELECT COUNT(*) FROM audit_log");
+    post(DIFFS + "/" + d1 + "/close", f1, Map.of("reason", "想直接标")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au1);
+    assertThat(diffStatus(d1)).isEqualTo("PROCESSING");
+    post(DIFFS + "/" + d1 + "/release", f1).andExpect(status().isOk());
     post(DIFFS + "/" + d2 + "/claim", f1).andExpect(status().isOk());
+    long au2 = count("SELECT COUNT(*) FROM audit_log");
+    post(DIFFS + "/" + d2 + "/close", f1, Map.of("reason", "还在审核")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).as("被拒不记审计").isEqualTo(au2);
+    assertThat(diffStatus(d1)).isEqualTo("OPEN");
+    assertThat(diffStatus(d2)).isEqualTo("PROCESSING");
+    // X2：TopUP 出了终态（审核拒绝）→ 再导入一次清单，记下的 TopUP 状态变成 rejected（不新记差异）→ 才能附 TopUP 记录标已处理
+    x2.status = "rejected";
+    JsonNode again = importCsv(f1, "topup-payouts-2.csv", TOPUP.exportWithdrawalsCsv());
+    assertThat(again.get("orphansNew").asInt()).isZero();
+    assertThat(jdbc.queryForObject("SELECT party_status FROM recon_diff WHERE id = ?", String.class, d2)).isEqualTo("rejected");
     post(DIFFS + "/" + d2 + "/close", f1, Map.of("reason", "TopUP 记录 " + x2.no + " 已审核拒绝（截图 x2.png）")).andExpect(status().isOk());
     assertThat(diffStatus(d2)).isEqualTo("DONE");
     assertThat(restricted(c)).as("X1 还没处理完，限制留着").isTrue();
@@ -271,6 +295,7 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     Who f2 = who("fn", "财务F2");
     Who sa = who("sa", "超管");
     long c = customer("1000.00");
+    usedAddress(c);
     restore();
     FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("200.00"), String.valueOf(c), "WDR-LOST-W", "completed",
         point.plus(Duration.ofMinutes(5)));
@@ -348,6 +373,7 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     Who f1 = who("fn", "财务F1");
     Who sa = who("sa", "超管");
     long c = customer("1000.00");
+    usedAddress(c);
     restore();
     TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("20.00"), String.valueOf(c), "WDR-LOST-R", "completed", point.plus(Duration.ofMinutes(3)));
     importCsv(f1, "r.csv", TOPUP.exportWithdrawalsCsv());
@@ -383,12 +409,16 @@ class RestoreOrphanTest extends ApprovalTestSupport {
   void liftOnceAfterLast() throws Exception {
     Who f1 = who("fn", "财务F1");
     long c = customer("1000.00");
+    usedAddress(c);
     restore();
     FakeTopUp.Withdrawal a = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("1.00"), String.valueOf(c), "WDR-L-A", "reviewing",
         point.plus(Duration.ofMinutes(1)));
     FakeTopUp.Withdrawal b = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("2.00"), String.valueOf(c), "WDR-L-B", "reviewing",
         point.plus(Duration.ofMinutes(2)));
     importCsv(f1, "l.csv", TOPUP.exportWithdrawalsCsv());
+    a.status = "closed"; // 审核中的两笔后来都出了终态（关闭 / 失败）→ 再导入一次，才能附记录标已处理（#161 🔴3）
+    b.status = "failed";
+    importCsv(f1, "l2.csv", TOPUP.exportWithdrawalsCsv());
     long da = diffId(a.no);
     long db = diffId(b.no);
     post(DIFFS + "/" + da + "/claim", f1).andExpect(status().isOk());
@@ -464,5 +494,197 @@ class RestoreOrphanTest extends ApprovalTestSupport {
     assertThat(diffStatus(d)).isEqualTo("DONE");
     assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("25.50");
     assertThat(orphans.unsettled()).doesNotContain(d);
+  }
+
+  // ---------------------------------------------------------------- #161 审查跟进（B7-5#2）
+
+  /** 差异页上这条（按单号搜）能点的按钮 */
+  String rowActions(String refNo, Who by) throws Exception {
+    JsonNode items = getOk(DIFFS + "?q=" + refNo, by).get("items");
+    assertThat(items.size()).as("按单号搜到这一条").isEqualTo(1);
+    return items.get(0).get("actions").toString();
+  }
+
+  /** 另一条连接拿住客户行锁做 gateWork（不提交），work 在池里跑、排上锁等待后提交闸门；返回 work 的结果（Res） */
+  Res gateThenCommit(long c, java.sql.Connection gate, String gateWork, List<?> args, java.util.concurrent.Callable<?> work) throws Exception {
+    gate.setAutoCommit(false);
+    try (java.sql.PreparedStatement ps = gate.prepareStatement("SELECT id FROM customer WHERE id = ? FOR UPDATE")) {
+      ps.setLong(1, c);
+      ps.execute();
+    }
+    try (java.sql.PreparedStatement ps = gate.prepareStatement(gateWork)) {
+      for (int i = 0; i < args.size(); i++) ps.setObject(i + 1, args.get(i));
+      ps.execute();
+    }
+    java.util.concurrent.Future<?> f = pool.submit(work);
+    awaitQueued(1, "排在客户行锁后面");
+    assertThat(f.isDone()).as("闸门没放开时应该在等客户行锁").isFalse();
+    gate.commit();
+    return res(f.get(30, java.util.concurrent.TimeUnit.SECONDS));
+  }
+
+  @Test
+  @DisplayName("B7-5 #161 🔴2 导入先：导入拿着客户行锁记下新的孤儿付款 B（还没提交），A 处理完的撤限制排在后面 → 锁后再数看到 B，不撤（限制还是那一条、没有系统解除）")
+  void importFirstThenLift() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    usedAddress(c);
+    restore();
+    FakeTopUp.Withdrawal a = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("1.00"), String.valueOf(c), "WDR-G1-A", "completed",
+        point.plus(Duration.ofMinutes(1)));
+    FakeTopUp.Withdrawal b = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("500.00"), String.valueOf(c), "WDR-G1-B", "completed",
+        point.plus(Duration.ofMinutes(2)));
+    importCsv(f1, "g1.csv", TOPUP.exportWithdrawalsCsv());
+    long da = diffId(a.no);
+    long db = diffId(b.no);
+    assertThat(restricted(c)).isTrue();
+    // A 已处理；B 当作"还没记"（DONE），闸门那条连接里把它记成 OPEN——等于导入拿着客户行锁正在记 B
+    jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE id IN (?, ?)", da, db);
+    long rel0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '解除限制' AND actor_type = 'SYSTEM'");
+    Res r;
+    try (java.sql.Connection gate = dataSource.getConnection()) {
+      r = gateThenCommit(c, gate, "UPDATE recon_diff SET status = 'OPEN' WHERE id = ?", List.of(db), () -> {
+        orphanService.onSettled(newSettled(da));
+        return null;
+      });
+    }
+    assertThat(r.code()).isEqualTo("OK");
+    assertThat(diffStatus(db)).isEqualTo("OPEN");
+    assertThat(restricted(c)).as("B 还没处理，限制不能撤").isTrue();
+    assertThat(count("SELECT COUNT(*) FROM restriction WHERE customer_id = ? AND type = 'RESTORE_DIFF'", c)).as("一直是那一条（没撤过再加）").isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '解除限制' AND actor_type = 'SYSTEM'")).isEqualTo(rel0);
+  }
+
+  @Test
+  @DisplayName("B7-5 #161 🔴2 撤限制先：撤限制拿着客户行锁、已撤（还没提交），同时再次导入看到 B 还没处理 → 导入锁后再数、看到限制已撤，重新加上（不会 B OPEN、限制没了）")
+  void liftFirstThenImport() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    usedAddress(c);
+    restore();
+    FakeTopUp.Withdrawal b = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("500.00"), String.valueOf(c), "WDR-G2-B", "completed",
+        point.plus(Duration.ofMinutes(2)));
+    String csv = TOPUP.exportWithdrawalsCsv();
+    importCsv(f1, "g2.csv", csv);
+    long db = diffId(b.no);
+    assertThat(restricted(c)).isTrue();
+    long rid = jdbc.queryForObject("SELECT id FROM restriction WHERE customer_id = ? AND type = 'RESTORE_DIFF' AND status = 'ACTIVE'", Long.class, c);
+    Res r;
+    try (java.sql.Connection gate = dataSource.getConnection()) {
+      r = gateThenCommit(c, gate, "UPDATE restriction SET status = 'RELEASED', released_by_type = 'SYSTEM', released_by_name = '系统' WHERE id = ?",
+          List.of(rid), () -> post(BASE + "/import", f1, Map.of("fileName", "g2-again.csv", "content", csv)).andReturn());
+    }
+    assertThat(r.code()).isEqualTo("OK");
+    assertThat(diffStatus(db)).isEqualTo("OPEN");
+    assertThat(restricted(c)).as("B 还没处理：导入锁后看到限制已撤，重新加上").isTrue();
+    assertThat(count("SELECT COUNT(*) FROM restriction WHERE customer_id = ? AND type = 'RESTORE_DIFF'", c)).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("B7-5 #161 🔴3 已付的孤儿付款：领取后标已处理 409 DIFF_METHOD（不改状态、不记审计、限制还在），按钮只有扣回；审核中的再导入成 closed 后才有标已处理")
+  void paidOrphanCannotClose() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    usedAddress(c);
+    restore();
+    FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("30.00"), String.valueOf(c), "WDR-P-1", "completed",
+        point.plus(Duration.ofMinutes(3)));
+    FakeTopUp.Withdrawal y = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("40.00"), String.valueOf(c), "WDR-P-2", "reviewing",
+        point.plus(Duration.ofMinutes(4)));
+    importCsv(f1, "p.csv", TOPUP.exportWithdrawalsCsv());
+    long dx = diffId(x.no);
+    long dy = diffId(y.no);
+    post(DIFFS + "/" + dx + "/claim", f1).andExpect(status().isOk());
+    post(DIFFS + "/" + dy + "/claim", f1).andExpect(status().isOk());
+    long a0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '核实后标已处理对账差异'");
+    post(DIFFS + "/" + dx + "/close", f1, Map.of("reason", "已付想直接标")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    post(DIFFS + "/" + dy + "/close", f1, Map.of("reason", "审核中想直接标")).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("DIFF_METHOD"));
+    assertThat(diffStatus(dx)).isEqualTo("PROCESSING");
+    assertThat(diffStatus(dy)).isEqualTo("PROCESSING");
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '核实后标已处理对账差异'")).isEqualTo(a0);
+    assertThat(restricted(c)).isTrue();
+    assertThat(rowActions(x.no, f1)).contains("clawback").doesNotContain("close");
+    assertThat(rowActions(y.no, f1)).doesNotContain("close");
+    // 已付的就算之后清单里变成 closed 也不认（已付 → 没付不会发生；只认审核中的那笔）——这里只验审核中那笔：变 closed 后能标
+    y.status = "closed";
+    importCsv(f1, "p2.csv", TOPUP.exportWithdrawalsCsv());
+    assertThat(jdbc.queryForObject("SELECT party_status FROM recon_diff WHERE id = ?", String.class, dy)).isEqualTo("closed");
+    assertThat(jdbc.queryForObject("SELECT party_status FROM recon_diff WHERE id = ?", String.class, dx)).isEqualTo("completed");
+    assertThat(rowActions(y.no, f1)).contains("close");
+    post(DIFFS + "/" + dy + "/close", f1, Map.of("reason", "TopUP 记录 " + y.no + " 已关闭")).andExpect(status().isOk());
+    assertThat(diffStatus(dy)).isEqualTo("DONE");
+    assertThat(restricted(c)).as("已付的 X 还没扣回").isTrue();
+  }
+
+  @Test
+  @DisplayName("B7-5 #161 🟡1 兜底重算：孤儿差异已全部处理、限制却还挂着（提交后撤限制那一步没做成）→ 打开核对页时系统补撤一次，再打开不重复撤")
+  void reconcileLiftsOnPage() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    usedAddress(c);
+    restore();
+    FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("5.00"), String.valueOf(c), "WDR-F-1", "completed",
+        point.plus(Duration.ofMinutes(3)));
+    importCsv(f1, "f.csv", TOPUP.exportWithdrawalsCsv());
+    long d = diffId(x.no);
+    assertThat(restricted(c)).isTrue();
+    getOk(BASE, f1);
+    assertThat(restricted(c)).as("差异还没处理，打开核对页不撤").isTrue();
+    jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE id = ?", d); // 已处理、但提交后那一步没跑（崩了）
+    assertThat(restricted(c)).isTrue();
+    long rel0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '解除限制' AND actor_type = 'SYSTEM'");
+    getOk(BASE, f1);
+    assertThat(restricted(c)).as("兜底补撤").isFalse();
+    getOk(BASE, f1);
+    assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '解除限制' AND actor_type = 'SYSTEM'")).as("只撤一次").isEqualTo(rel0 + 1);
+  }
+
+  @Test
+  @DisplayName("B7-5 #161 🟡2 孤儿付款扣回只许主钱包、金额必须等于付款额：佣金钱包 400 DIFF_WALLET、金额不等 400 DIFF_AMOUNT（不建调账单、差异还是处理中）")
+  void clawbackWalletAndAmount() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    usedAddress(c);
+    restore();
+    FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("60.00"), String.valueOf(c), "WDR-C-1", "completed",
+        point.plus(Duration.ofMinutes(3)));
+    importCsv(f1, "c.csv", TOPUP.exportWithdrawalsCsv());
+    long d = diffId(x.no);
+    post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
+    long adj0 = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c);
+    long au0 = count("SELECT COUNT(*) FROM audit_log");
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no(c), "walletKind", "COMMISSION", "direction", "SUBTRACT", "amount", new BigDecimal("60.00"),
+        "source", "CLAWBACK", "reconDiffId", d, "reason", "扣回")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_WALLET"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(au0);
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no(c), "walletKind", "MAIN", "direction", "SUBTRACT", "amount", new BigDecimal("59.99"),
+        "source", "CLAWBACK", "reconDiffId", d, "reason", "扣回")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("DIFF_AMOUNT"));
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(au0);
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c)).isEqualTo(adj0);
+    assertThat(diffStatus(d)).isEqualTo("PROCESSING");
+  }
+
+  @Test
+  @DisplayName("B7-5 #161 🟡5 customer_id 是库里的客户、但他没出过金到这个地址 → 记差异、客户留空、说明写待人工；不加限制、不能扣回；核实后可附记录标已处理")
+  void customerIdWithoutAddressIsManual() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long c = customer("1000.00");
+    restore();
+    FakeTopUp.Withdrawal x = TOPUP.addOrphanWithdrawal("tron", TRON_ADDRESS, new BigDecimal("70.00"), String.valueOf(c), "WDR-M-1", "completed",
+        point.plus(Duration.ofMinutes(3)));
+    importCsv(f1, "m.csv", TOPUP.exportWithdrawalsCsv());
+    long d = diffId(x.no);
+    Map<String, Object> row = jdbc.queryForMap("SELECT customer_id, detail FROM recon_diff WHERE id = ?", d);
+    assertThat(row.get("customer_id")).isNull();
+    assertThat((String) row.get("detail")).contains("待人工").contains("没出过金到这个地址");
+    assertThat(restricted(c)).as("对不上不限制").isFalse();
+    post(DIFFS + "/" + d + "/claim", f1).andExpect(status().isOk());
+    long adj0 = count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c);
+    long au0 = count("SELECT COUNT(*) FROM audit_log");
+    post("/api/admin/funds/adjustments", f1, Map.of("customerNo", no(c), "walletKind", "MAIN", "direction", "SUBTRACT", "amount", new BigDecimal("70.00"),
+        "source", "CLAWBACK", "reconDiffId", d, "reason", "扣回")).andExpect(status().isBadRequest());
+    assertThat(count("SELECT COUNT(*) FROM audit_log")).isEqualTo(au0);
+    assertThat(count("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'ADJUSTMENT'", c)).as("不能扣").isEqualTo(adj0);
+    post(DIFFS + "/" + d + "/close", f1, Map.of("reason", "核实：不是本公司客户的付款（截图 m.png）")).andExpect(status().isOk());
+    assertThat(diffStatus(d)).isEqualTo("DONE");
   }
 }
