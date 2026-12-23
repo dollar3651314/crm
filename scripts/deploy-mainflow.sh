@@ -13,6 +13,9 @@
 #   - 执行人核对：CI 的虚拟机既不是 SSH 登录、也不是控制台终端，真核对一定拒绝（deploy/crm.test.mjs 测了每条路）。
 #     rollback、update --resume 这两步 source 装好的 /opt/crm/crm、只把 check_operator 换成放行再调 main，别的逻辑原样执行
 #   - 证书：没有 Let's Encrypt，web 的 80 只回答证书验证、别的回 503（健康检查照常通过），443 不验
+#   - 对外端口（crm-ci-443#1）：runner 上 80 / 443 被别的进程占着时（#172、#177 见过 outbound-proxy 占 443），crm update 按约定不替别人停、
+#     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射和 /opt/crm/crm 里
+#     port_holders 查的端口（scripts/ci-web-ports.sh，scripts/ci-web-ports.test.mjs 测过）；仓库里的模板、生产机"只开 80 / 443"的检查都不动
 set -euo pipefail
 [ "${CI:-}" = true ] || { echo "只在 CI 里跑（会改整台机器）"; exit 2; }
 
@@ -62,6 +65,10 @@ docker run -d --name crm-mainflow-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMA
 for _ in $(seq 1 30); do curl -fsS "http://$REG/v2/" >/dev/null 2>&1 && break; sleep 1; done
 publish 1111111
 
+step "准备：宿主机 80 / 443 有没有人占（被占就改用空闲高端口，只在 CI）"
+read -r WEB_HTTP WEB_HTTPS < <(scripts/ci-web-ports.sh pick) || fail "挑不到空闲端口"
+echo "这次 web 对外端口：$WEB_HTTP、$WEB_HTTPS"
+
 step "① sudo crm install --production（默认开 loginuid 加固）"
 sudo deploy/crm install --production
 sudo test -f "$HOME_DIR/compose.yml" || fail "没有 $HOME_DIR/compose.yml"
@@ -77,6 +84,8 @@ echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/
 # 生产只认的镜像仓库前缀写死在脚本里（#170 复审 🟡4，不从 .env 读），CI 改装好的 /opt/crm/crm 里这一行（只改这一行，改完核对）
 sudo sed -i -E "s#^PROD_IMAGE_REGISTRY=ghcr\.io/dollar3651314\$#PROD_IMAGE_REGISTRY=$REG#" "$HOME_DIR/crm"
 [ "$(sudo grep -c "^PROD_IMAGE_REGISTRY=$REG\$" "$HOME_DIR/crm")" = 1 ] || fail "装好的 crm 里镜像仓库前缀没改成本机仓库"
+# CI 专用（见开头"对外端口"）：80 / 443 被占时只改装好的这一份
+sudo scripts/ci-web-ports.sh patch "$HOME_DIR" "$WEB_HTTP" "$WEB_HTTPS" || fail "改对外端口失败"
 
 step "  setup 之前：定时器的 crm update 只说缺哪些变量名、不启动"
 $CRM update | tee /tmp/mainflow-update0.txt
