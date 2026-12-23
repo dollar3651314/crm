@@ -101,6 +101,8 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
           <enablePropertiesElement>false</enablePropertiesElement>
+          <!-- 类按名字字母序跑，每次 CI 一样（LeftoverRowsGuard 按 id 区间把留行算到每个类，顺序一变归属就变；PR #145 第 2 步两次红在不同的类上） -->
+          <runOrder>alphabetical</runOrder>
           <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">
             <usePhrasedFileName>false</usePhrasedFileName>
             <usePhrasedTestSuiteClassName>true</usePhrasedTestSuiteClassName>

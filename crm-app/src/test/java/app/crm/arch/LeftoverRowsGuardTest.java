@@ -107,6 +107,23 @@ class LeftoverRowsGuardTest {
   }
 
   @Test
+  @DisplayName("库还没迁移（运行账号连库报 1044）：开始值三张表都按 0 记、照样核；别的连库错不核")
+  void beforeMigrationCountsFromZero() {
+    LeftoverRowsGuard.Marks m = LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Access denied for user", "42000", 1044));
+    assertThat(m).isNotNull();
+    assertThat(m.maxIds()).containsExactly(Map.entry("customer", 0L), Map.entry("staff", 0L), Map.entry("fund_tx", 0L));
+    assertThat(LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Communications link failure", "08S01", 0))).isNull();
+    assertThat(LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Access denied", "28000", 1045))).isNull();
+  }
+
+  @Test
+  @DisplayName("crm-app 的 surefire 按类名字母序跑（按 id 区间归属留行，顺序要固定）")
+  void runOrderFixed() throws Exception {
+    String pom = java.nio.file.Files.readString(java.nio.file.Path.of("pom.xml"));
+    assertThat(pom).contains("<runOrder>alphabetical</runOrder>");
+  }
+
+  @Test
   @DisplayName("设了库地址时实际连库：开始值之后插一个客户、一张待付款出金单，数得到 1 / 1 并列出那张单（事务里做，最后回滚不留行）")
   void countsRealRows() throws Exception {
     if (System.getenv("CRM_DB_URL") == null) return; // 没起库只跑单元测试时不核；CI 的 backend job 有库

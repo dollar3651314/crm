@@ -53,11 +53,15 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
 
   /** 进行中的资金单：留下就会被别的类的全局任务捡走（硬规则） */
   static final Set<FundTxStatus> ACTIVE = EnumSet.of(FundTxStatus.PENDING, FundTxStatus.PROCESSING, FundTxStatus.PAYING, FundTxStatus.WAIT_PAYMENT,
-      FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.UNKNOWN, FundTxStatus.MANUAL);
+      FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.UNKNOWN, FundTxStatus.MANUAL,
+      // 第 7 批 B7-2：恢复数据后停住、等确认后由 B7-3 / B7-4 接着处理的（合 staging 时新加的状态）
+      FundTxStatus.PENDING_FIN_CONFIRM, FundTxStatus.APPROVED_WAITING);
 
   /** 终态的资金单：不会再被任务捡走，留下只算"插了没删"（进存量名单） */
   static final Set<FundTxStatus> TERMINAL = EnumSet.of(FundTxStatus.RECEIVED, FundTxStatus.DONE, FundTxStatus.FAILED, FundTxStatus.FAILED_VOID,
-      FundTxStatus.REFUNDED, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.PARTIAL, FundTxStatus.PARTIAL_DEBT_REPAID);
+      FundTxStatus.REFUNDED, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.PARTIAL, FundTxStatus.PARTIAL_DEBT_REPAID,
+      // 第 7 批 B7-4：调账执行失败·可用不足（FundTxServiceImpl 里没有从它出去的转移）
+      FundTxStatus.EXEC_FAILED);
 
   /** 存量名单里"进行中资金单最多留几张"的键（和表名放在同一张小表里） */
   static final String ACTIVE_KEY = "fund_tx_active";
@@ -88,7 +92,9 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
     try (Connection c = SharedRowsGuard.connect()) {
       context.getStore(NS).put("marks", marks(c));
     } catch (SQLException e) {
-      // 连不上库或表还没建：这个类不核（同 SharedRowsGuard）
+      Marks zero = beforeMigration(e);
+      if (zero != null) context.getStore(NS).put("marks", zero);
+      // 其余连不上库的：这个类不核（同 SharedRowsGuard）
     }
   }
 
@@ -112,7 +118,21 @@ public class LeftoverRowsGuard implements BeforeAllCallback, AfterAllCallback {
     }
   }
 
-  /** 记下三张表现在的 MAX(id) */
+  /** MySQL：账号对这个库没有任何权限（运行账号的权限是迁移跑完由 RuntimeGrants 给的，第一个类开始时还没有） */
+  static final int DB_ACCESS_DENIED = 1044;
+
+  /**
+   * 第一个类开始时库还没迁移：运行账号连库就报 1044。这时三张表都还没有，开始值按 0 记，照样核——
+   * 以前直接不核，排第一的类造的行就漏了（PR #145 第 2 步 PerfEventsDbTest 两次排第一量成 0，换了顺序就红）。别的错返回 null（不核）
+   */
+  static Marks beforeMigration(SQLException e) {
+    if (e.getErrorCode() != DB_ACCESS_DENIED) return null;
+    Map<String, Long> m = new LinkedHashMap<>();
+    for (String t : TABLES) m.put(t, 0L);
+    return new Marks(m);
+  }
+
+  /** 记下三张表现在的 MAX(id)（库还没迁移时见 {@link #beforeMigration}） */
   static Marks marks(Connection c) throws SQLException {
     Map<String, Long> m = new LinkedHashMap<>();
     try (Statement st = c.createStatement()) {
