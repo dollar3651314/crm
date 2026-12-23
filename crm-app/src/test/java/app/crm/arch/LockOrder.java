@@ -316,7 +316,7 @@ final class LockOrder {
    * 只许登记读不可变字段（客户号、类型码、发起人、关联单号）的调用；读状态、金额等会变的字段不许登记，要改成加锁读。
    */
   static final Map<String, String> PLAIN_READ_OK = Map.of(
-      "app.crm.approval.api.ApprovalCenter#lock → app.crm.approval.internal.ApprovalRepo#peek",
+      "app.crm.approval.api.ApprovalCenter#inTx → app.crm.approval.internal.ApprovalRepo#peek",
       "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
       "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
       "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
@@ -325,8 +325,6 @@ final class LockOrder {
       "只读 ib_node.customer_id：IB 节点和客户一一对应，建了不改（没有改 customer_id 的写法）；所选上级在 lockSubject 的 probe 里已锁住、确认存在。状态、上级一律用锁住时的",
       "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#nodeOfCustomer",
       "只读 ib_node.id（按 customer_id）：客户默认上级（客户 id）对应的 IB 节点，一一对应、建了不改；只用来比「所选上级是不是现在的默认上级」，状态、上级一律用锁住时的",
-      "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#lockSubject → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
-      "提佣处理器锁之前只拿客户号去锁两只钱包（技术方案 6.11：按钱包 id 从小到大锁佣金钱包和主钱包，再锁提佣单），提佣单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
       "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#involvedCustomers → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
       "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿",
       // 第 6 批 B6-10 登记（我方）：注册时分到销售发 E-03 站内信，写客户号

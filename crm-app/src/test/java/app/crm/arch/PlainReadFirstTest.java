@@ -14,7 +14,8 @@ import org.junit.jupiter.api.Test;
 /**
  * 规则 15（{@link LockOrder#R_SNAP_FIRST}）：事务里（{@code @Transactional}、{@code TransactionTemplate} 回调含 REQUIRES_NEW）只要后面有加锁读，
  * 之前任何普通读（不论哪张表）都报。"RR 快照早于加锁"第 7 次（#161 审查 🔴2：撤限制的 REQUIRES_NEW 回调第一句普通读 recon_diff、之后才锁客户行），
- * 规则 8、9 按表比、跨表抓不到 → 按 C165 ③ 改成机器检查。没有存量名单、没有登记豁免；PLAIN_READ_OK 登记的普通读照样算（照样定快照）。
+ * 规则 8、9 按表比、跨表抓不到 → 按 C165 ③ 改成机器检查。没有登记豁免，PLAIN_READ_OK 登记的普通读照样算（照样定快照）；
+ * 上线时的存量冻结在 {@link PlainReadFirstBaseline}（只减不增，crm-arch-plainread#2）。
  * 夹具在 {@code archfixture/plainread/first/}：#161 原样、同表、跨表、经 repo 方法间接读、lambda 里读各一个反例，正例不报。
  */
 class PlainReadFirstTest {
@@ -36,10 +37,11 @@ class PlainReadFirstTest {
   }
 
   @Test
-  @DisplayName("crm-app 生产代码：事务里加锁读之前没有普通读（规则 15，没有存量名单）")
+  @DisplayName("crm-app 生产代码：事务里加锁读之前没有普通读（规则 15；存量名单 PlainReadFirstBaseline 只减不增）")
   void 生产代码加锁读排在普通读之前() throws IOException {
     Result r = LockOrder.analyze(LockOrderTest.read(LockOrderTest.MAIN), LockOrderTest.classpath(), Registry.production());
-    assertThat(r.snapFirst()).as("规则 15：快照定下之后才加锁（改法见每条报错）").isEmpty();
+    assertThat(PlainReadFirstBaseline.problems(r.snapFirst(), PlainReadFirstBaseline.ENTRIES))
+        .as("规则 15：快照定下之后才加锁（改法见每条报错）；存量名单只减不增").isEmpty();
     assertThat(r.lockSites()).as("至少扫到了现有的加锁读（路径没写错）").isGreaterThanOrEqualTo(50);
   }
 
@@ -90,6 +92,49 @@ class PlainReadFirstTest {
     assertThat(r.snapFirst()).isEmpty();
     assertThat(r.readSites()).isGreaterThanOrEqualTo(4);
     assertThat(r.lockSites()).isEqualTo(3);
+  }
+
+  static final String LIFT_KEY =
+      "规则15 | 读 archfixture.plainread.first.lift.LiftFx#liftIfAllDone → 锁 archfixture.plainread.first.lift.RestrictionsFx#releaseBySystem";
+
+  @Test
+  @DisplayName("存量名单：liftTx 那一处在名单里 → 不报；键不带行号、不带入口")
+  void 存量名单冻结() throws IOException {
+    assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#1 真问题"))).isEmpty();
+  }
+
+  @Test
+  @DisplayName("存量只减不增①：名单里没有的命中报红（新增）")
+  void 存量_新增命中报红() throws IOException {
+    List<String> p = PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of());
+    assertThat(p).hasSize(1);
+    assertThat(p.get(0)).contains("新增命中", "LiftFx.java");
+  }
+
+  @Test
+  @DisplayName("存量只减不增②：名单里的登记已经不再命中（修掉了没删登记、或名单里多出一条）报红")
+  void 存量_不再命中报红() throws IOException {
+    String gone = "规则15 | 读 archfixture.Gone#read → 锁 archfixture.Gone#lock";
+    List<String> p = PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#1 真问题", gone, "#2 待定"));
+    assertThat(p).hasSize(1);
+    assertThat(p.get(0)).contains(gone, "不再命中", "删掉");
+  }
+
+  @Test
+  @DisplayName("存量名单：分类必须是\"#编号 真问题 / 待定 / 低风险\"")
+  void 存量_分类不对报红() throws IOException {
+    List<String> p = PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "以后再说"));
+    assertThat(p).hasSize(1);
+    assertThat(p.get(0)).contains("以后再说");
+  }
+
+  @Test
+  @DisplayName("存量名单范围：不超过冻结时的条数；已修的 #1（审批操作 peek 员工行）、#2（客户撤回 idByRef）不在名单里；分类齐全")
+  void 存量_名单范围() {
+    assertThat(PlainReadFirstBaseline.ENTRIES).hasSizeLessThanOrEqualTo(PlainReadFirstBaseline.FROZEN);
+    assertThat(PlainReadFirstBaseline.FROZEN).isEqualTo(66);
+    assertThat(PlainReadFirstBaseline.ENTRIES.keySet()).noneMatch(k -> k.contains("StaffAuthRepo#reviewer ") || k.contains("ApprovalRepo#idByRef"));
+    assertThat(PlainReadFirstBaseline.ENTRIES.values()).allMatch(v -> PlainReadFirstBaseline.KIND.matcher(v).matches());
   }
 
   @Test

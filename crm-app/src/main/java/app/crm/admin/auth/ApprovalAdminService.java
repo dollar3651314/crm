@@ -40,11 +40,51 @@ public class ApprovalAdminService implements ApprovalDecisions {
   private final StaffAuthRepo repo;
   private final ApprovalCenter center;
   private final TransactionTemplate tx;
+  /** "通过"用的事务：超时 {@link #APPROVE_TX_TIMEOUT_SECONDS} 秒 */
+  private final TransactionTemplate approveTx;
 
   ApprovalAdminService(StaffAuthRepo repo, ApprovalCenter center, PlatformTransactionManager txm) {
     this.repo = repo;
     this.center = center;
     this.tx = new TransactionTemplate(txm);
+    this.approveTx = new TransactionTemplate(txm);
+    this.approveTx.setTimeout(APPROVE_TX_TIMEOUT_SECONDS);
+  }
+
+  /**
+   * 事务外定位操作人（LockOrder 规则 15，"RR 快照早于加锁"第 7 次）：普通读员工行只为拿角色号（先锁哪一行角色），不在事务里读——
+   * 以前在事务里先 peek，可重复读的快照就定在了加锁之前，之后处理器锁住业务单再普通读（限制、挂起、差异、客户状态……）读的都是加锁前的旧快照。
+   * 测试管理员不能审批；员工不在了 → 401。
+   */
+  long locateRole(AdminContext ctx) {
+    if (ctx.testAdmin()) throw new BizException(403, "TEST_ADMIN_FORBIDDEN", "测试管理员不能审批");
+    StaffAuthRepo.Reviewing peek = repo.reviewer(ctx.staffId());
+    if (peek == null) throw new BizException(401, "UNAUTHORIZED", "请重新登录");
+    return peek.roleId();
+  }
+
+  /** 事务外定位好的：操作人的角色号、审批单（{@link ApprovalCenter#locate}） */
+  record Target(long roleId, ApprovalCenter.Located approval) {}
+
+  Target locate(AdminContext ctx, long id) {
+    long roleId = locateRole(ctx);
+    return new Target(roleId, center.locate(id));
+  }
+
+  /**
+   * 通过 / 驳回的事务：领取已过期时 ApprovalCenter 放回待领取再抛 ClaimExpiredException，这一步要提交（以前的 noRollbackFor）——
+   * 在事务里接住、提交后再抛
+   */
+  private void decide(TransactionTemplate t, Runnable body) {
+    ClaimExpiredException[] expired = {null};
+    t.executeWithoutResult(st -> {
+      try {
+        body.run();
+      } catch (ClaimExpiredException e) {
+        expired[0] = e;
+      }
+    });
+    if (expired[0] != null) throw expired[0];
   }
 
   /** 角色的权限点能不能审某种类型（审核权限点 + SP-01；超管全部能审）：释放手上的单时按它判断 */
@@ -54,14 +94,13 @@ public class ApprovalAdminService implements ApprovalDecisions {
   }
 
   /**
-   * 锁住操作人（全局顺序：角色行 → 角色权限点 → 员工行，都是共享锁），返回这一刻的身份。先不加锁看一眼他在哪个角色，锁上后角色变了 → 403 NO_PERMISSION（请刷新）。
+   * 锁住操作人（全局顺序：角色行 → 角色权限点 → 员工行，都是共享锁），返回这一刻的身份。角色号由事务外的 {@link #locateRole} 给（规则 15），
+   * 锁上后角色变了 → 403 NO_PERMISSION（请刷新）。
    * 测试管理员不能审批（接口也不在它的允许列表里）
    */
-  Reviewer lockReviewer(AdminContext ctx) {
+  Reviewer lockReviewer(AdminContext ctx, long roleId) {
     if (ctx.testAdmin()) throw new BizException(403, "TEST_ADMIN_FORBIDDEN", "测试管理员不能审批");
-    StaffAuthRepo.Reviewing peek = repo.reviewer(ctx.staffId());
-    if (peek == null) throw new BizException(401, "UNAUTHORIZED", "请重新登录");
-    StaffAuthRepo.RoleRow role = repo.roleForShare(peek.roleId());
+    StaffAuthRepo.RoleRow role = repo.roleForShare(roleId);
     List<String> perms = role == null ? List.of() : repo.rolePermsForShare(role.id());
     StaffAuthRepo.Reviewing s = repo.reviewerForShare(ctx.staffId());
     if (s == null || !"ACTIVE".equals(s.status())) throw new BizException(401, "UNAUTHORIZED", "请重新登录");
@@ -112,9 +151,9 @@ public class ApprovalAdminService implements ApprovalDecisions {
     return center.detail(view(ctx), id);
   }
 
-  @Transactional
   public boolean claim(AdminContext ctx, long id) {
-    return center.claim(lockReviewer(ctx), id);
+    Target l = locate(ctx, id);
+    return Boolean.TRUE.equals(tx.execute(st -> center.claim(lockReviewer(ctx, l.roleId()), l.approval())));
   }
 
   /**
@@ -125,13 +164,19 @@ public class ApprovalAdminService implements ApprovalDecisions {
    * 这个方法本身不开事务（不加 @Transactional），不然每张单的事务会并进外层、又变回一个事务锁多张。
    */
   public Map<String, Object> claimBatch(AdminContext ctx, List<Long> ids) {
-    tx.executeWithoutResult(st -> lockReviewer(ctx));
+    long roleId = locateRole(ctx);
+    tx.executeWithoutResult(st -> lockReviewer(ctx, roleId));
     List<Long> sorted = ApprovalCenter.batchIds(ids);
     List<String> codes = new ArrayList<>();
     for (long id : sorted) {
       String code;
       try {
-        code = tx.execute(st -> center.claimOne(lockReviewer(ctx), id));
+        // 每张单事务外定位（规则 15）；没有 / 看不出类型 → 404 码跳过，和以前在 claimOne 里一样
+        Target l = new Target(locateRole(ctx), center.locate(id));
+        code = tx.execute(st -> center.claimOne(lockReviewer(ctx, l.roleId()), l.approval()));
+      } catch (BizException e) {
+        if (e.status() == 401 || e.status() == 403) throw e;
+        code = e.code();
       } catch (TransientDataAccessException e) {
         // 这一张等锁超时、被选为死锁牺牲方、查询超时（PR #25 联合审查 🟢1）：这一张的事务已回滚，记 BUSY 接着领下一张，
         // 不让整个请求报错、看不出前面已经领到哪几张（每张单独提交）
@@ -143,9 +188,9 @@ public class ApprovalAdminService implements ApprovalDecisions {
     return ApprovalCenter.batchResult(sorted, codes);
   }
 
-  @Transactional
   public void release(AdminContext ctx, long id) {
-    center.release(lockReviewer(ctx), id);
+    Target l = locate(ctx, id);
+    tx.executeWithoutResult(st -> center.release(lockReviewer(ctx, l.roleId()), l.approval()));
   }
 
   /**
@@ -153,62 +198,71 @@ public class ApprovalAdminService implements ApprovalDecisions {
    * 事务超时 30 秒（技术方案 10.5 第 4 条前半句，B145）：通过会产生生效时刻（返佣方案复核等，{@code EffectiveTime}），从取 s 到提交不能超过 30 秒；
    * Spring 的超时只在执行语句时查（JdbcTemplate 把剩余秒数设成语句超时），提交前那一下由 {@code EffectiveTime} 登记的提交前回调再查（后半句，不动）。
    */
-  @Transactional(timeout = APPROVE_TX_TIMEOUT_SECONDS, noRollbackFor = ClaimExpiredException.class)
   public void approve(AdminContext ctx, long id) {
     approve(ctx, id, null);
   }
 
   /** 通过并写说明（B5-4 提佣有红条时必填，R-11-12）；说明的字符检查同驳回原因，可空 */
-  @Transactional(timeout = APPROVE_TX_TIMEOUT_SECONDS, noRollbackFor = ClaimExpiredException.class)
   public void approve(AdminContext ctx, long id, String note) {
     String n = note == null || note.isBlank() ? null : text(note, ApprovalCenter.REASON_MAX, "NOTE_REQUIRED", "通过说明", true);
-    center.approve(lockReviewer(ctx), id, n);
+    Target l = locate(ctx, id);
+    decide(approveTx, () -> center.approve(lockReviewer(ctx, l.roleId()), l.approval(), n));
   }
 
-  @Transactional(noRollbackFor = ClaimExpiredException.class)
   public void reject(AdminContext ctx, long id, String reason) {
-    String r = text(reason, ApprovalCenter.REASON_MAX, "REASON_REQUIRED", "驳回原因", true);
-    center.reject(lockReviewer(ctx), id, r);
+    reject(ctx, id, reason, a -> {});
   }
 
   /** 带"锁好之后"动作的驳回（KYC 驳回写逐项原因）：和上面同一条路径——查原因字符、锁操作人（带关联客户号）、领取过期放回要提交 */
   @Override
-  @Transactional(noRollbackFor = ClaimExpiredException.class)
   public void reject(AdminContext ctx, long id, String reason, Consumer<Approval> afterLocked) {
     String r = text(reason, ApprovalCenter.REASON_MAX, "REASON_REQUIRED", "驳回原因", true);
-    center.reject(lockReviewer(ctx), id, r, afterLocked);
+    Target l = locate(ctx, id);
+    decide(tx, () -> center.reject(lockReviewer(ctx, l.roleId()), l.approval(), r, afterLocked));
   }
 
-  @Transactional
   public void withdraw(AdminContext ctx, long id) {
-    center.withdraw(lockReviewer(ctx), id);
+    Target l = locate(ctx, id);
+    tx.executeWithoutResult(st -> center.withdraw(lockReviewer(ctx, l.roleId()), l.approval()));
   }
 
   // ---------------------------------------------------------------- 测试类型（只在非生产；生产没有 TEST 的处理器，ApprovalCenter 也拒）
 
   /** 新建一张测试审批单：发起人是自己；failOnApprove = 通过时"原流程"不过（R-16-08）；deadlineMinutes 空 = 按类型配置（24 小时），否则只能是 1440 / 180 / -60 */
-  @Transactional
   public long createTest(AdminContext ctx, String summary, boolean failOnApprove, Integer deadlineMinutes) {
     String s = text(summary, ApprovalCenter.SUMMARY_MAX, "SUMMARY_REQUIRED", "审什么", false);
-    Reviewer r = lockReviewer(ctx);
+    long roleId = locateRole(ctx);
     String payload = JSON.writeValueAsString(Map.of("failOnApprove", failOnApprove));
+    return tx.execute(st -> createTestInTx(lockReviewer(ctx, roleId), s, payload, deadlineMinutes));
+  }
+
+  private long createTestInTx(Reviewer r, String s, String payload, Integer deadlineMinutes) {
     return center.create("TEST", null, s, payload, "STAFF", r.staffId(), r.name(), Actor.staff(r.staffId(), r.name()), r.ip(), deadlineMinutes);
   }
 
   /** 测试接口：给一张测试单加挂起原因（第 4 批风控限制、入金冲正接上真的） */
-  @Transactional
   public long suspendTest(AdminContext ctx, long id, String reason) {
     String s = text(reason, ApprovalCenter.SUSPEND_REASON_MAX, "REASON_REQUIRED", "挂起原因", true);
-    Reviewer r = lockReviewer(ctx);
-    requireTestType(r, id);
-    return center.suspend(id, s, Actor.staff(r.staffId(), r.name()), r.ip());
+    Target t = locateTest(ctx, id);
+    return tx.execute(st -> {
+      Reviewer r = lockReviewer(ctx, t.roleId());
+      return center.suspend(t.approval(), s, Actor.staff(r.staffId(), r.name()), r.ip());
+    });
   }
 
-  @Transactional
   public int unsuspendTest(AdminContext ctx, long id, long suspendId) {
-    Reviewer r = lockReviewer(ctx);
-    requireTestType(r, id);
-    return center.unsuspend(id, suspendId, Actor.staff(r.staffId(), r.name()), r.ip());
+    Target t = locateTest(ctx, id);
+    return tx.execute(st -> {
+      Reviewer r = lockReviewer(ctx, t.roleId());
+      return center.unsuspend(t.approval(), suspendId, Actor.staff(r.staffId(), r.name()), r.ip());
+    });
+  }
+
+  /** 测试单接口的事务外定位：看得到、是测试单（详情按会话里的身份判，和以前锁内判一样的结果），再定位（规则 15） */
+  private Target locateTest(AdminContext ctx, long id) {
+    long roleId = locateRole(ctx);
+    requireTestType(view(ctx), id);
+    return new Target(roleId, center.locate(id));
   }
 
   private void requireTestType(Reviewer r, long id) {
