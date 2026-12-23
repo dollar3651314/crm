@@ -2375,7 +2375,9 @@ restore_open_encrypted() { # $1 全量文件（完整路径），$2 回放到的
   # binlog 里的时刻按 UTC 读写（--stop-datetime 也按 UTC）；只要 crm 库
   local stop=()
   if [ -n "$until" ]; then stop=(--stop-datetime="$until"); fi
-  if ! TZ=UTC mysqlbinlog --start-position="$pos" --database=crm "${stop[@]}" "${files[@]}" > "$RESTORE_STAGE/binlog.sql" 2>/dev/null; then
+  # --skip-gtids（#193 审查 🔴1）：不输出 SET @@SESSION.GTID_NEXT。前提是 MySQL 的 gtid_mode = OFF（compose 没开 GTID，每个事务都是 ANONYMOUS）；
+  # 生产将来要开 GTID，这里和下面跳过账号语句的做法要重审。
+  if ! TZ=UTC mysqlbinlog --start-position="$pos" --database=crm --skip-gtids "${stop[@]}" "${files[@]}" > "$RESTORE_STAGE/binlog.sql" 2>/dev/null; then
     RESTORE_WHY="mysqlbinlog 读不了这些 binlog"; return 1
   fi
   RESTORE_BINLOG="$RESTORE_STAGE/binlog.sql"
@@ -2398,12 +2400,17 @@ print(last or "")' "$RESTORE_BINLOG")"
   say "回放 ${#files[@]} 个 binlog（从 $(basename -- "${files[0]}") 第 $pos 字节起${until:+，到 $until UTC 为止}）"
 }
 # 从 mysqlbinlog 的输出里去掉账号类语句（GRANT、REVOKE、CREATE / ALTER / DROP / RENAME USER、CREATE / DROP ROLE、SET PASSWORD、
-# SET DEFAULT ROLE、FLUSH PRIVILEGES），原地改写文件，打印跳过的条数。按 mysqlbinlog 的 DELIMITER 切语句；
-# 判断时先去掉语句开头的空白、/* */ 注释（/*!NNNNN …*/ 这种带版本号的可执行注释只去掉记号、里面的内容照样算）、-- 和 # 注释；
-# 只看开头的关键字，INSERT / UPDATE 里列名或字符串含 GRANT 的不受影响。读写失败返回非 0。
+# SET DEFAULT ROLE、FLUSH PRIVILEGES），逐行读、流式写到同目录的新文件再改名替换，打印跳过的条数；读写失败返回非 0。
+# 按 mysqlbinlog 的 DELIMITER 切语句；判断时先去掉语句开头的空白、/* */ 注释（/*!NNNNN …*/ 这种带版本号的可执行注释只去掉记号、
+# 里面的内容照样算）、-- 和 # 注释；只看开头的关键字，INSERT / UPDATE 里列名或字符串含 GRANT 的不受影响。
+# 前提：mysqlbinlog 带 --skip-gtids（见 restore_open_backup）。不带时每个事务前有 SET @@SESSION.GTID_NEXT，GRANT 删掉后没有语句把
+# 这个 GTID 用掉，下一句 SET GTID_NEXT 报 1790（#193 审查 🔴1）。
+# 已知限制（#193 审查 🟡1）：语句格式的字符串字面量里如果恰好有"换行 + 一行以 /*!*/; 结尾"，会被当成语句结束切开；
+# crm 用 ROW 格式，业务数据都在 BINLOG 块里（base64），语句格式的只有 DDL 和账号语句，实际碰不到。
 restore_skip_account_stmts() { python3 -I -c '
-import re, sys
+import os, re, sys
 path = sys.argv[1]
+tmp = path + ".filtered"
 ACCOUNT = re.compile(r"(GRANT|REVOKE|(CREATE|ALTER|DROP|RENAME)\s+USER|(CREATE|DROP)\s+ROLE|SET\s+PASSWORD|SET\s+DEFAULT\s+ROLE|FLUSH\s+PRIVILEGES)\b", re.I)
 def head(stmt):
     s = stmt
@@ -2416,22 +2423,20 @@ def head(stmt):
         if s.startswith("--") or s.startswith("#"):
             i = s.find("\n"); s = s[i + 1:] if i >= 0 else ""; continue
         return s
-with open(path, encoding="utf-8", errors="surrogateescape") as f:
-    lines = f.readlines()
-out, buf, delim, n = [], [], ";", 0
-for line in lines:
-    if not buf:
-        m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
-        if m: delim = m.group(1); out.append(line); continue
-        if line.startswith("#") or not line.strip(): out.append(line); continue
-    buf.append(line)
-    if line.rstrip("\r\n").rstrip().endswith(delim):
-        stmt = "".join(buf); buf = []
-        if ACCOUNT.match(head(stmt)): n += 1
-        else: out.extend(stmt.splitlines(True))
-out.extend(buf)
-with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
-    f.writelines(out)
+buf, delim, n = [], ";", 0
+with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
+    for line in src:
+        if not buf:
+            m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
+            if m: delim = m.group(1); out.write(line); continue
+            if line.startswith("#") or not line.strip(): out.write(line); continue
+        buf.append(line)
+        if line.rstrip().endswith(delim):
+            stmt = "".join(buf); buf = []
+            if ACCOUNT.match(head(stmt)): n += 1
+            else: out.write(stmt)
+    out.writelines(buf)
+os.replace(tmp, path)
 print(n)' "$1"; }
 # Q9：恢复前把现在库里的审计表导出、用同一个公钥加密留存（恢复会把备份之后的审计换掉，B7-1 残留 ④），再传异地
 restore_export_audit() { # 前面已核对有公钥；失败返回 1（库还没动）
