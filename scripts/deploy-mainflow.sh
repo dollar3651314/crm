@@ -7,6 +7,7 @@
 # 和真生产机不一样的地方（都是 CI 做不到或不该做的，逐条写在这里，审查看得见）：
 #   - 镜像：生产机拉 ghcr.io/dollar3651314/crm-*:production；这里起一个本机镜像仓库（127.0.0.1:5000），把这次 CI 构建的 crm-*:local
 #     加一层"版本号"标签推进去当 production 标签，.env 里的三个镜像变量改指它（install 写的模板值本身由 deploy/crm.test.mjs 核对）
+#     生产只认的仓库前缀（PROD_IMAGE_REGISTRY，写死在 crm 脚本里、不从 .env 读）在装好的 /opt/crm/crm 里改成本机仓库，只改那一行
 #   - 外部密钥：setup 里输的全是假值（.invalid 域名、写明 fake 的字符串），不连真 MT5、TopUP、Resend、Healthchecks；
 #     发信服务器另外改成 smtp.mainflow.invalid（CRM_SMTP_HOST，不是 setup 的项），免得拿假钥匙去连 Resend
 #   - 执行人核对：CI 的虚拟机既不是 SSH 登录、也不是控制台终端，真核对一定拒绝（deploy/crm.test.mjs 测了每条路）。
@@ -70,6 +71,9 @@ systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
 sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
 echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
 [ "$(sudo grep -c "^CRM_[A-Z_]*_IMAGE=$REG/" "$HOME_DIR/.env")" = 3 ] || fail "三个镜像变量没改成本机仓库"
+# 生产只认的镜像仓库前缀写死在脚本里（#170 复审 🟡4，不从 .env 读），CI 改装好的 /opt/crm/crm 里这一行（只改这一行，改完核对）
+sudo sed -i -E "s#^PROD_IMAGE_REGISTRY=ghcr\.io/dollar3651314\$#PROD_IMAGE_REGISTRY=$REG#" "$HOME_DIR/crm"
+[ "$(sudo grep -c "^PROD_IMAGE_REGISTRY=$REG\$" "$HOME_DIR/crm")" = 1 ] || fail "装好的 crm 里镜像仓库前缀没改成本机仓库"
 
 step "  setup 之前：定时器的 crm update 只说缺哪些变量名、不启动"
 $CRM update | tee /tmp/mainflow-update0.txt

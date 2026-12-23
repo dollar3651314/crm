@@ -407,6 +407,23 @@ class IbMoveDbTest extends RebateTestSupport {
     assertThat(status(moveNo)).isEqualTo("PENDING");
   }
 
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管发起 B 换到 D 下（IB_MOVE），自己领取、通过 → B 上级是 D、审计标记 + 高级提醒；有审核权限的非管理员自己发起的仍 403")
+  void adminAloneMove() {
+    World w = tree();
+    Reviewer sa = superAdmin("超管 SA");
+    Reviewer o3 = staff("运营 O3（有 IB-03）", "IB-03"); // 有审核权限点，才走到"不能审自己发起的单"这一步
+    String o1No = (String) move.submit(ctx(o3), req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00")))
+        .get("no");
+    assertSelfRefused(o3, o1No);
+    reject(staff("运营 O2", "IB-03"), o1No, "先不换");
+    String no = (String) move.submit(ctx(sa), req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00")))
+        .get("no");
+    approve(sa, no);
+    assertAdminAlone(no);
+    assertThat(parentOf(w.b)).isEqualTo(w.d);
+  }
+
   // ------------------------------------------------------------------ #99 复审两点
 
   /** B（下面有 C）换到 D 下（连同下线），O2 已领取；返回单号 */

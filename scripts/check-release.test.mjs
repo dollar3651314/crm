@@ -73,13 +73,26 @@ test('绕过：别的 job 加写权限（packages: write、带引号的键、wri
 
 test('绕过：promote 的 if 不限 main / 不限 push、needs 不等 prod-image；image 的 if 不限 staging；prod-image 不限 main 或不在 → 报', () => {
   const promoteIf = "    needs: [prod-image]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n";
-  assert.match(problems({ 'ci.yml': mutate(promoteIf, "    needs: [prod-image]\n    if: github.event_name == 'push'\n") }).join(), /promote-production：if 要限定合并到 main/);
-  assert.match(problems({ 'ci.yml': mutate(promoteIf, "    needs: [prod-image]\n    if: github.ref == 'refs/heads/main'\n") }).join(), /promote-production：if 要限定合并到 main/);
+  assert.match(problems({ 'ci.yml': mutate(promoteIf, "    needs: [prod-image]\n    if: github.event_name == 'push'\n") }).join(), /promote-production：if 必须正好是/);
+  assert.match(problems({ 'ci.yml': mutate(promoteIf, "    needs: [prod-image]\n    if: github.ref == 'refs/heads/main'\n") }).join(), /promote-production：if 必须正好是/);
   assert.match(problems({ 'ci.yml': mutate(promoteIf, "    needs: [ci-ok]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n") }).join(), /needs 里要有 prod-image/);
   assert.match(problems({ 'ci.yml': mutate("github.ref == 'refs/heads/staging'", "github.ref != ''") }).join(), /job image：.*staging/);
   const prodIf = "    needs: [ci-ok]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    permissions:\n      contents: read\n    steps:";
-  assert.match(problems({ 'ci.yml': mutate(prodIf, "    needs: [ci-ok]\n    permissions:\n      contents: read\n    steps:") }).join(), /prod-image：if 要限定合并到 main/);
+  assert.match(problems({ 'ci.yml': mutate(prodIf, "    needs: [ci-ok]\n    permissions:\n      contents: read\n    steps:") }).join(), /prod-image：if 必须正好是/);
   assert.match(problems({ 'ci.yml': mutate('  prod-image:', '  build-prod:') }).join(), /没有 prod-image/);
+});
+
+test('绕过（#170 复审 🟡5）：promote-production / prod-image 的 if 在"合并到 main"后面再接条件（手动触发、别的分支、always()）→ 报；子串都在也不行', () => {
+  const promoteIf = "    needs: [prod-image]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n";
+  for (const extra of [" || github.event_name == 'workflow_dispatch'", " || github.ref == 'refs/heads/staging'", ' || always()', " || (github.event_name == 'push' && github.ref == 'refs/heads/main')"]) {
+    const bad = mutate(promoteIf, `    needs: [prod-image]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'${extra}\n`);
+    assert.match(problems({ 'ci.yml': bad }).join(), /job promote-production：if 必须正好是/, extra);
+    const prodIf = "    needs: [ci-ok]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    permissions:\n      contents: read\n    steps:";
+    const bad2 = mutate(prodIf, `    needs: [ci-ok]\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'${extra}\n    permissions:\n      contents: read\n    steps:`);
+    assert.match(problems({ 'ci.yml': bad2 }).join(), /job prod-image：if 必须正好是/, extra);
+  }
+  // 包一层 \${{ }} 也不认（ci.yml 里就是裸写的这一句）
+  assert.match(problems({ 'ci.yml': mutate(promoteIf, "    needs: [prod-image]\n    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}\n") }).join(), /promote-production：if 必须正好是/);
 });
 
 test('绕过：在 promote-production 以外移动 production 标签（prod-image、image、别的工作流文件）、job 调别的工作流 → 报', () => {

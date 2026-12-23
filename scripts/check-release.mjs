@@ -32,6 +32,10 @@ const envName = (e) => (typeof e === 'string' ? e : e && typeof e === 'object' ?
 const cond = (job) => String(job.if ?? '');
 // if 是 GitHub 表达式（不是 YAML），按 ci.yml 里的固定写法找子串
 const onPush = (c, branch) => c.includes("github.event_name == 'push'") && c.includes(`github.ref == 'refs/heads/${branch}'`);
+// 生产两段（prod-image、promote-production）的 if 必须一字不差是这一句（#170 复审 🟡5）：按子串找的话，
+// 后面接 "|| github.event_name == 'workflow_dispatch'" 这类条件也能过，手动触发就绕开了"只在合并到 main 后"
+const MAIN_ONLY = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+const mainOnly = (c) => c.trim() === MAIN_ONLY;
 const needs = (job) => (Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : []);
 const mentionsProduction = (job) => typeof job.uses === 'string' || (job.steps || []).some((s) => s && typeof s.run === 'string' && s.run.includes(':production'));
 
@@ -57,7 +61,7 @@ export function problems(files) {
           if (!onPush(c, 'staging')) out.push(`${where}：有写镜像仓库权限，if 要限定合并到 staging（push + refs/heads/staging）`);
         } else if (ci && id === 'promote-production') {
           if (envName(job.environment) !== 'production') out.push(`${where}：有写镜像仓库权限，必须 environment: production（Amos 在 GitHub 批准后才跑）`);
-          if (!onPush(c, 'main')) out.push(`${where}：if 要限定合并到 main（push + refs/heads/main）`);
+          if (!mainOnly(c)) out.push(`${where}：if 必须正好是 \`${MAIN_ONLY}\`（只在合并到 main 后；不许再接别的条件）`);
           if (!needs(job).includes('prod-image')) out.push(`${where}：needs 里要有 prod-image（推的是它打的、核对过的镜像）`);
         } else {
           out.push(`${where}：有写镜像仓库权限（packages: write / write-all）；只许 ci.yml 的 image（staging）和 promote-production（environment: production）`);
@@ -68,7 +72,7 @@ export function problems(files) {
       }
       if (ci && id === 'prod-image') {
         prodImage = true;
-        if (!onPush(c, 'main')) out.push(`${where}：if 要限定合并到 main（push + refs/heads/main）`);
+        if (!mainOnly(c)) out.push(`${where}：if 必须正好是 \`${MAIN_ONLY}\`（只在合并到 main 后；不许再接别的条件）`);
       }
     }
   }
