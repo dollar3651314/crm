@@ -756,6 +756,7 @@ cmd_update() {
     return 3
   fi
   say "更新完成，健康检查通过"
+  tool_version_check
   web_watch
   if [ -n "$cert_expiring" ]; then cert_mail "$domain"; fi
   disk_check
@@ -1304,6 +1305,26 @@ restore_pending_notice() {
 # ---- 发布记录（回滚用）：每次 update 成功后，记下应用容器实际跑的镜像（digest）、版本号、库里迁移到第几号；和上一行一样就不记 ----
 releases_path() { printf '%s/.releases' "$CRM_HOME"; }
 # 某个服务正在跑的镜像：优先仓库 digest（repo@sha256:…，换机器也拉得到），没有就用本机镜像号（sha256:…）
+# 工具本身的版本（B8-2 追加）：crm update 只换镜像，不换 $CRM_HOME/crm。CI 打镜像时把同一个提交里 deploy/crm 的 sha256 写进镜像标签
+# app.crm.deploy-tool.sha256；这里拿正在跑的 crm-app 的标签和本机工具比，不一样就醒目提示、给出更新步骤（只提示，不自动替换）。
+# 镜像没有这个标签（老镜像、本机构建的）就不比
+TOOL_LABEL=app.crm.deploy-tool.sha256
+tool_version_check() {
+  local cid want rev have
+  cid="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null | sed -n 1p)"
+  [ -n "$cid" ] || return 0
+  want="$(docker container inspect -f "{{index .Config.Labels \"$TOOL_LABEL\"}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}" "$cid" 2>/dev/null)" || return 0
+  rev="${want#* }"; want="${want%% *}"
+  [[ "$want" =~ ^[0-9a-f]{64}$ ]] || return 0
+  [ -f "$CRM_HOME/crm" ] || return 0
+  have="$(sha256sum "$CRM_HOME/crm" | cut -d' ' -f1)"
+  [ "$have" != "$want" ] || return 0
+  [[ "$rev" =~ ^[0-9a-f]{7,40}$ ]] || rev=staging
+  alert "！！！工具版本旧：$CRM_HOME/crm 和正在跑的镜像（版本 ${rev:0:12}）配套的那一版不一样（本机 ${have:0:12}…，应为 ${want:0:12}…）。请按项目地图\"更新工具\"一节更新工具（只提示，不会自动替换）"
+  say "  更新步骤（在服务器上由 Amos 执行；下载后先核对校验值，对上了才替换）："
+  say "    t=\$(mktemp -d); curl -fsSL https://raw.githubusercontent.com/dollar3651314/crm/$rev/deploy/crm -o \"\$t/crm\""
+  say "    echo \"$want  \$t/crm\" | sha256sum -c && sudo install -m 755 \"\$t/crm\" $CRM_HOME/crm"
+}
 service_image_ref() {
   local cid img ref
   cid="$(docker ps -q --filter label=com.docker.compose.project=crm --filter "label=com.docker.compose.service=$1" 2>/dev/null | sed -n 1p)"
@@ -2390,7 +2411,8 @@ cmd_restore() {
     exit 3
   fi
   say "✓ 已恢复到 $point UTC 的备份。现在：后台顶部红条\"恢复数据待确认\"、5 个业务开关全关（新的出金、入金、开户、注册、划转进不来）；"
-  say "  注意：备份里已在途的出金、调账、划转单还不会自动停（B7-2 合入后才有闸门），核对完之前不要在后台处理这些单"
+  say "  备份里已在途的单由 crm-app 启动时自动转换（B7-2 闸门）：待付款 / 付款中 / 不明的出金 → 待财务确认，审批中出金、待审批调账、没到终态的划转打\"待核对\"；"
+  say "  确认前出金付款、调账执行、划转发送、开户、夜间链都停着。财务在后台逐笔核对这些单"
   say "  财务在后台逐笔核对完后，由你执行 crm restore-confirm（第 7 批 B7-4）；确认前每小时一条高级提醒"
 }
 

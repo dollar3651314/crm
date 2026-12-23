@@ -48,6 +48,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
     `#!/bin/sh\ncase "$1" in compose) env | grep -E '^(CRM_PROFILE|CRM_SIM_PROFILE|COMPOSE_PROFILES|COMPOSE_FILE)=' >> "${bin}/composeenv" ;; esac\n` +
       `case "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; sed "s/${COOKIE_PLACEHOLDER}/\${CRM_COOKIE_SECURE:-false}/" "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
+      // B8-2 追加：正在跑的 crm-app 镜像上的工具校验值标签（opts.toolLabel = "<sha256> <提交号>"；没有 = 镜像不带这个标签）
+      `case "$*" in 'container inspect'*deploy-tool.sha256*) [ -f "${bin}/toollabel" ] && cat "${bin}/toollabel"; exit 0 ;; esac\n` +
       // 第 7 批 B7-6：`compose … logs … crm-app` 回 opts.logs（crm-app 启动日志里的证件密钥自检）
       `case "$*" in compose*' logs '*) [ -f "${bin}/logs" ] && cat "${bin}/logs"; exit 0 ;; esac\n` +
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
@@ -75,6 +77,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'counts'), opts.counts ?? 'audit_log\t12\nflyway_schema_history\t55\nrestore_state\t0\nsys_param\t9\n');
   if (opts.mysqlFail) writeFileSync(join(bin, 'mysqlfail'), '');
   if (opts.binlogFail) writeFileSync(join(bin, 'binlogfail'), '');
+  if (opts.toolLabel !== undefined) writeFileSync(join(bin, 'toollabel'), `${opts.toolLabel}\n`);
   writeFileSync(join(bin, 'binlogs'), opts.binlogs ?? 'binlog.000002\t2665\tNo\nbinlog.000003\t900\tNo\nbinlog.000004\t158\tNo\n');
   writeFileSync(join(bin, 'uuid'), `${opts.uuid ?? 'uuid-aaaa'}\n`);
   writeFileSync(join(bin, 'binlogdata'), opts.binlogData ?? 'FAKE-BINLOG-BYTES sys_param audit_log\n');
@@ -1334,7 +1337,10 @@ test('B7-1 AC-43-14 a crm restore：先不输入、再输"旧实例停了" → �
   assert.match(imp, /"loginUser": "amos"/);
   assert.match(imp, /@refused = 2;/, '🟡4：导入前数的被拒次数带进恢复审计');
   assert.match(imp, /'refusedBefore24h', @refused/);
-  assert.match(r.stdout, /在途的出金、调账、划转单还不会自动停/, 'B7-2 合入前如实说');
+  // B7-2 已合：提示改成闸门已在（启动转换 + 确认前动钱的都停着），不再说"还不会自动停"
+  assert.match(r.stdout, /由 crm-app 启动时自动转换（B7-2 闸门）/);
+  assert.match(r.stdout, /确认前出金付款、调账执行、划转发送、开户、夜间链都停着/);
+  assert.doesNotMatch(r.stdout, /还不会自动停|合入后才有闸门/);
   assert.doesNotMatch(r.stdout, /出金不发/);
   assert.match(imp, /'withdraw\.enabled', '0'.*'DEPOSIT_ENABLED', '0'.*'MT_OPEN_PAUSED', '1'.*'REGISTER_PAUSED'.*'TRANSFER_ENABLED', '0'/);
   assert.match(imp, /INSERT INTO restore_state .* VALUES \(1, 1, /);
@@ -2916,4 +2922,34 @@ test('#163 🟡7 .ops-queue 满 100 行时只丢最旧的告警，服务器命�
   add(JSON.stringify({ alerts: [{ kind: 'web', detail: 'z', atUtc: '2026-12-23T10:00:00' }] }));
   const l2 = readFileSync(q, 'utf8').split('\n').filter(Boolean);
   assert.equal(l2.filter((l) => l === audit).length, 100);
+});
+
+test('B8-2 追加 crm update 比对工具版本：正在跑的 crm-app 镜像标签里的 deploy/crm 校验值和本机 $CRM_HOME/crm 不一样 → 醒目提示 + 带提交号和校验值的更新步骤，不自动替换；一样、镜像没标签、本机没有工具 → 不提示', () => {
+  const tool = '#!/bin/sh\n# 旧版工具\n';
+  const sha = (t) => execFileSync('sha256sum', { input: t, encoding: 'utf8' }).split(' ')[0];
+  const rev = 'abcdef1234567890abcdef1234567890abcdef12';
+  const newSha = 'e'.repeat(64);
+  const home = homeWithEnv({});
+  writeFileSync(join(home, 'crm'), tool, { mode: 0o755 });
+  const d = fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { toolLabel: `${newSha} ${rev}` });
+  const r = update(home, d);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /！！！工具版本旧：\S+\/crm 和正在跑的镜像（版本 abcdef123456）配套的那一版不一样（本机 [0-9a-f]{12}…，应为 eeeeeeeeeeee…）/);
+  assert.match(r.stdout, /请按项目地图"更新工具"一节更新工具（只提示，不会自动替换）/);
+  assert.ok(r.stdout.includes(`curl -fsSL https://raw.githubusercontent.com/dollar3651314/crm/${rev}/deploy/crm -o "$t/crm"`), r.stdout);
+  assert.ok(r.stdout.includes(`echo "${newSha}  $t/crm" | sha256sum -c && sudo install -m 755 "$t/crm" ${home}/crm`), r.stdout);
+  assert.equal(readFileSync(join(home, 'crm'), 'utf8'), tool, '不自动替换');
+  assert.ok(d.calls().includes('container inspect -f'), '读的是正在跑的容器的标签');
+  for (const [label, why] of [[`${sha(tool)} ${rev}`, '一样'], ['', '镜像没有标签'], ['<no value> <no value>', '老镜像']]) {
+    const d2 = fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { toolLabel: label });
+    const r2 = update(home, d2);
+    assert.equal(r2.status, 0);
+    assert.doesNotMatch(r2.stdout, /工具版本旧/, why);
+  }
+  const h2 = homeWithEnv({});
+  const r3 = update(h2, fakeDocker('crm-crm-app-1\ncrm-mysql-1\n', resolved(), { toolLabel: `${newSha} ${rev}` }));
+  assert.doesNotMatch(r3.stdout, /工具版本旧/, '本机没有工具文件（只在测试里）');
+  // CI 打镜像带上这个标签，值是同一个提交的 deploy/crm 校验值
+  const ci = readFileSync(join(dirname(CRM), '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ci, /--label app\.crm\.deploy-tool\.sha256="\$\(sha256sum deploy\/crm \| cut -d' ' -f1\)"/);
 });

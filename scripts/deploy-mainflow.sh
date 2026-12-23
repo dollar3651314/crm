@@ -26,7 +26,8 @@ fail() { printf '主流程失败：%s\n' "$*"; exit 1; }
 publish() { # $1 版本号（7 位十六进制）
   local s
   for s in crm-app crm-mt-gateway crm-web; do
-    printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s\n' "$s" "$1" | docker build -q -t "$REG/$s:production" - >/dev/null
+    # 工具校验值标签同 ci.yml 的 image job（crm update 拿它比对 /opt/crm/crm）
+    printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s app.crm.deploy-tool.sha256=%s\n' "$s" "$1" "$(sha256sum deploy/crm | cut -d' ' -f1)" | docker build -q -t "$REG/$s:production" - >/dev/null
     docker push -q "$REG/$s:production" >/dev/null
   done
   echo "已推 $1 → $REG/crm-*:production"
