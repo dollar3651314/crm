@@ -61,6 +61,15 @@ public interface ApprovalTypeHandler {
     return null;
   }
 
+  /**
+   * 同 {@link #reviewerBlocked}，在审批事务里（领取、通过、驳回）调，subject 是 {@link #lockSubject} 锁住时返回的那一份：类型规则要的数据从加锁读里拿，
+   * 不在这里普通读（规则 15：锁完审批单之后普通读定快照，后面通过时还要加锁；crm-rule15-legacy#1）。
+   * 实现了 {@link #reviewerBlocked} 的类型必须同时实现这一个（ApprovalCenterUnitTest 检查），默认不拦
+   */
+  default String reviewerBlockedLocked(Reviewer r, Approval a, Object subject) {
+    return null;
+  }
+
   /** {@link #reviewerBlocked} 原因码的提示文字 */
   default String reviewerBlockedText(String code) {
     return code;

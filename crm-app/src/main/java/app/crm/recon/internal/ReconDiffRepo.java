@@ -133,8 +133,16 @@ class ReconDiffRepo implements ReconDiffs {
   }
 
   @Override
-  public void lockForUpdate(long diffId) {
-    jdbc.queryForList("SELECT d.id FROM recon_diff d WHERE d.id=? FOR UPDATE OF d", Long.class, diffId);
+  public java.util.Set<Long> lockImporters(long diffId) {
+    java.util.Set<Long> out = new java.util.HashSet<>();
+    jdbc.query("SELECT d.diff_type, d.recorded_by, d.party_status_by FROM recon_diff d WHERE d.id=? FOR UPDATE OF d", rs -> {
+      if (!RESTORE_ORPHAN_PAYOUT.equals(rs.getString(1))) return;
+      Long a = rs.getObject(2, Long.class);
+      Long b = rs.getObject(3, Long.class);
+      if (a != null) out.add(a);
+      if (b != null) out.add(b);
+    }, diffId);
+    return java.util.Set.copyOf(out);
   }
 
   @Override
@@ -147,6 +155,13 @@ class ReconDiffRepo implements ReconDiffs {
   @Override
   public Long openDiff(long customerId, String type, String refNo) {
     var ids = jdbc.queryForList("SELECT id FROM recon_diff WHERE customer_id=? AND diff_type=? AND ref_no=? AND status<>? ORDER BY id LIMIT 1",
+        Long.class, customerId, type, refNo, DONE);
+    return ids.isEmpty() ? null : ids.get(0);
+  }
+
+  @Override
+  public Long openDiffLocked(long customerId, String type, String refNo) {
+    var ids = jdbc.queryForList("SELECT d.id FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.ref_no=? AND d.status<>? ORDER BY d.id FOR SHARE OF d",
         Long.class, customerId, type, refNo, DONE);
     return ids.isEmpty() ? null : ids.get(0);
   }

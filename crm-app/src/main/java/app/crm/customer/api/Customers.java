@@ -82,6 +82,7 @@ public interface Customers {
    */
   boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn);
 
+
   /**
    * 在调用方事务里锁这个客户行（{@code SELECT … FOR UPDATE OF c}，全局锁顺序"客户行"层，排在"钱包"之前；第 3 批 B3-3 登记）。
    * 给回调入账用：同一客户的几笔入金排队，事务里第一件事就锁（在建钱包、建入金单之前，免得入金单的外键先给客户行加了共享锁、两边再升级成排他锁互等）。
@@ -144,6 +145,12 @@ public interface Customers {
    * @param atUtc 到账时刻（UTC）
    */
   boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc);
+
+  /**
+   * 同 {@link #markFirstDeposit}，调用方事务<b>已经锁着</b>这位客户的客户行，不再重锁（入金入账：锁客户行后先加锁读回调记录，
+   * 再重锁客户行会排在「回调记录」层之后，违反锁顺序；规则 15 #8，crm-rule15-legacy#1 PR②）。本事务没锁这位客户抛 {@link IllegalStateException}
+   */
+  boolean markFirstDepositLocked(long id, long depositId, LocalDateTime atUtc);
 
   /**
    * 冲正掉首次入金时清空 FTD（技术方案 5.7"冲正掉 FTD 那一笔时两列清空，下一笔到账的入金成为新的 FTD"、7.7、说明书 R-04-13；第 3 批 B3-4 登记）。

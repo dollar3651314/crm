@@ -33,6 +33,11 @@ public interface Restrictions {
     return !active(customerId, WITHDRAWAL) && !active(customerId, RESTORE_DIFF);
   }
 
+  /** 同 {@link #canWithdraw}，加锁读（{@link #activeLocked}；调用方已锁客户行）：快照还没定、之后还要加锁的事务用（规则 15 #27，crm-rule15-legacy#1 PR②） */
+  default boolean canWithdrawLocked(long customerId) {
+    return !activeLocked(customerId, WITHDRAWAL) && !activeLocked(customerId, RESTORE_DIFF);
+  }
+
   /**
    * 第 7 批 B7-5：系统加一条限制（现在只给 {@link #RESTORE_DIFF} 用）。必须在调用方事务里调，<b>调用方必须已在本事务里先锁住这个客户行</b>
    * （{@code Customers#lockForUpdate}；rule15-fix：调用方锁客户行后要先加锁读自己的依据（对账差异）再来这里，这里再锁一次客户行会被锁顺序检查报"后锁客户行"，所以不再自己锁）。

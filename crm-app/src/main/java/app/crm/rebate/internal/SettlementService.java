@@ -268,18 +268,25 @@ class SettlementService implements SettlementOps {
       + " COUNT(DISTINCT CASE WHEN i.server_day < i.settle_day THEN i.deal END) AS late_deals FROM commission_item i FORCE INDEX (idx_commission_item_ib_settle)"
       + " WHERE i.ib_id = ? AND i.settle_day = ? AND i.status = ? AND i.settlement_id = ? FOR SHARE OF i";
 
+  /**
+   * 把这个 IB 这一天待结的明细标成已结、记上日结单号（「佣金明细」层的写）。FORCE INDEX 走 {@code idx_commission_item_ib_settle}，只锁这个 IB 这一天的明细，
+   * 不按优化器可能选的 idx_commission_item_ib_day 锁他所有日子的明细（#191 审查 🟡3；SettlementContractTest#settleSumUsesIbSettleIndex 用 EXPLAIN 守）
+   */
+  static final String SETTLE_ITEMS_SQL = "UPDATE commission_item FORCE INDEX (idx_commission_item_ib_settle) SET status = ?, settlement_id = ?"
+      + " WHERE ib_id = ? AND settle_day = ? AND status = ?";
+
   private Settlement settleIbInTx(long ib, long customer, LocalDate day, String no, LocalDateTime at) {
     customers.lockForUpdate(customer);
     // 规则 15 #14（crm-rule15-legacy#1）：事务里只用加锁读，快照定在全部加锁之后。冻没冻在锁客户行后马上加锁读（「客户限制」层紧跟客户行；
     // F18：冻结 / 解冻、风控加限制同样先锁客户行，所以和这里排队）
     boolean frozen = restrictions.activeLocked(customer, Restrictions.COMMISSION_FREEZE);
-    wallets.createBoth(customer);
     jdbc.update("INSERT INTO settlement (ib_id, customer_id, server_day, status, item_count, deal_count, volume_raw, amount, settled_at_utc) VALUES (?, ?, ?, ?, 0, 0, 0, 0.00, ?)",
         ib, customer, Date.valueOf(day), CREDITED, at);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-    jdbc.update("UPDATE commission_item SET status = ?, settlement_id = ? WHERE ib_id = ? AND settle_day = ? AND status = ?", ITEM_SETTLED, id, ib, Date.valueOf(day),
-        CommissionCalcOps.ITEM_PENDING);
+    jdbc.update(SETTLE_ITEMS_SQL, ITEM_SETTLED, id, ib, Date.valueOf(day), CommissionCalcOps.ITEM_PENDING);
     Map<String, Object> a = jdbc.queryForMap(SUM_SQL, ib, Date.valueOf(day), ITEM_SETTLED, id);
+    // 钱包（ODKU 建两只钱包，「钱包」层）排在明细之后（#191 审查 🟡2：以前在 UPDATE 明细之前，和「佣金明细 → 资金单 → 钱包」反了）
+    wallets.createBoth(customer);
     BigDecimal amount = ((BigDecimal) a.get("amount")).setScale(2);
     String status = CREDITED;
     Long fundTx = null;
@@ -311,8 +318,9 @@ class SettlementService implements SettlementOps {
   private void notifySettled(Settlement s) {
     try {
       String amount = s.amount().toPlainString();
-      customers.addNotice(s.customerId(), "E-28", "日结完成", "Daily settlement completed", "你 " + s.serverDay() + "（服务器日）的佣金 " + amount + " USD 已结算进佣金钱包。",
-          "Your commission of " + amount + " USD for " + s.serverDay() + " (server day) has been credited to your commission wallet.");
+      // 每个 IB 的结算事务提交之后在事务外发：站内信自己开事务、先锁客户行（规则 15 #11，Customers#inOwnTxLocked）
+      customers.inOwnTxLocked(s.customerId(), () -> customers.addNotice(s.customerId(), "E-28", "日结完成", "Daily settlement completed", "你 " + s.serverDay() + "（服务器日）的佣金 " + amount + " USD 已结算进佣金钱包。",
+          "Your commission of " + amount + " USD for " + s.serverDay() + " (server day) has been credited to your commission wallet."));
       mailer.send(TemplateKey.CUST_COMMISSION_SETTLED, customers.get(s.customerId()).email(), MailVars.of().put("amount", amount).put("day", s.serverDay().toString()));
     } catch (RuntimeException e) {
       log.warn("日结完成通知没发出去：IB {} {}", s.ibId(), s.serverDay(), e);

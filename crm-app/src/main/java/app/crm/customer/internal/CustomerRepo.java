@@ -66,7 +66,7 @@ public class CustomerRepo implements Customers {
     }
     Long id = jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, c.emailLc());
     // 新插的行本事务拿着排他锁
-    if (id != null) app.crm.customer.api.CustomerLocks.registerHeld(id);
+    if (id != null) app.crm.customer.api.CustomerLocks.registerHeld(id, REGISTERED);
     return id == null ? 0 : id;
   }
 
@@ -113,9 +113,10 @@ public class CustomerRepo implements Customers {
   @Override
   public boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn) {
     // 插 customer_notice 的外键给客户行加共享锁；下面读 status 也要在锁客户行之后（#177 复审 ⑥）
-    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "写站内信 customer_notice");
-    List<String> st = jdbc.query("SELECT status FROM customer WHERE id = ?", (rs, i) -> rs.getString(1), customerId);
-    if (st.isEmpty() || DISABLED.equals(st.get(0))) return false;
+    // 规则 15 #11（crm-rule15-legacy#1 PR②，选 C）：不再普通读客户行的 status（普通读定下快照，调用方之后常还要锁钱包 / 挂起），
+    // 用本事务锁客户行时加锁读出、存在 CustomerLocks 里的状态（本事务自己改状态的写入点同步过）；本事务没锁这位客户直接报错（生产也报）
+    String st = app.crm.customer.api.CustomerLocks.heldStatus(customerId, "写站内信 customer_notice");
+    if (DISABLED.equals(st)) return false;
     jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId, event,
         clip(titleZh, 200), clip(titleEn, 200), clip(bodyZh, 2000), clip(bodyEn, 2000), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     return true;
@@ -124,9 +125,9 @@ public class CustomerRepo implements Customers {
   @Override
   public void lockForUpdate(long id) {
     requireTx();
-    List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), id);
+    List<String> rows = jdbc.query("SELECT c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getString(1), id);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
-    app.crm.customer.api.CustomerLocks.registerHeld(id);
+    app.crm.customer.api.CustomerLocks.registerHeld(id, rows.get(0));
   }
 
   @Override
@@ -135,7 +136,7 @@ public class CustomerRepo implements Customers {
     List<Locked> rows = jdbc.query("SELECT c.*, c.kyc_verified_at IS NOT NULL AS verified FROM customer c WHERE c.id = ? FOR UPDATE OF c",
         (rs, i) -> new Locked(MAPPER.mapRow(rs, i), rs.getBoolean("verified")), id);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
-    app.crm.customer.api.CustomerLocks.registerHeld(id);
+    app.crm.customer.api.CustomerLocks.registerHeld(id, rows.get(0).customer().status());
     return rows.get(0);
   }
 
@@ -205,6 +206,13 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public boolean markFirstDepositLocked(long id, long depositId, LocalDateTime atUtc) {
+    requireTx();
+    app.crm.customer.api.CustomerLocks.heldStatus(id, "记首次入金");
+    return jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL", atUtc, depositId, id) == 1;
+  }
+
+  @Override
   public boolean clearFirstDeposit(long id, long depositId) {
     lockForUpdate(id);
     return jdbc.update("UPDATE customer SET ftd_at_utc = NULL, ftd_deposit_id = NULL WHERE id = ? AND ftd_deposit_id = ?", id, depositId) == 1;
@@ -241,5 +249,6 @@ public class CustomerRepo implements Customers {
   @Override
   public void setStatus(long id, String status, String byType, Long byId, LocalDateTime atUtc) {
     jdbc.update("UPDATE customer SET status = ?, updated_by_type = ?, updated_by = ?, updated_at = ? WHERE id = ?", status, byType, byId, atUtc, id);
+    app.crm.customer.api.CustomerLocks.noteStatus(id, status); // 规则 15 #11：同步本事务存的客户状态（addNotice 用）
   }
 }

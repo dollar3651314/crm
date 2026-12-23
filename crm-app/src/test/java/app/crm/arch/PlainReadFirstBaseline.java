@@ -37,32 +37,7 @@ final class PlainReadFirstBaseline {
       Map.entry("规则15 | 读 app.crm.admin.auth.StaffAuthRepo#byId → 锁 app.crm.admin.auth.StaffAuthRepo#byIdForUpdate", "#17 低风险"),
       Map.entry("规则15 | 读 app.crm.admin.auth.StaffAuthRepo#rolePerms → 锁 app.crm.approval.internal.ApprovalRepo#claimedByForUpdate", "#18 低风险"),
       Map.entry("规则15 | 读 app.crm.alert.internal.AlertRecipientRepo#byId → 锁 app.crm.alert.internal.AlertRecipientRepo#lockCategory", "#20 低风险"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.CustomerRepo#addNotice → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#11 待定"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.CustomerRepo#addNotice → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#11 待定"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.CustomerRepo#get → 锁 app.crm.kyc.internal.KycService#resetRejectCount", "#24 低风险"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.approval.internal.ApprovalRepo#activeSuspendsForUpdate", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockWallet", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.customer.internal.MtOwnerApprovalHandler#lockSubject → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#29 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#3 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.transfer.AccountTransferService#lock", "#3 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#3 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.withdraw.WithdrawalRepo#byId → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "#25 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.withdraw.WithdrawalRepo#byId → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockMakeupCredits", "#25 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.withdraw.WithdrawalRepo#byId → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockWallet", "#25 真问题"),
-      Map.entry("规则15 | 读 app.crm.funds.withdraw.WithdrawalRepo#byId → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive", "#25 真问题"),
-      Map.entry("规则15 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockCustomer", "#30 真问题"),
-      Map.entry("规则15 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockForReview", "#30 真问题"),
-      Map.entry("规则15 | 读 app.crm.payment.deposit.PayoutCallbacksImpl#since → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#12 真问题"),
-      Map.entry("规则15 | 读 app.crm.payment.deposit.PayoutCallbacksImpl#since → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#12 真问题"),
-      Map.entry("规则15 | 读 app.crm.payment.deposit.TopUpCallbackService#bookedFund → 锁 app.crm.customer.internal.CustomerRepo#lockForUpdate", "#8 真问题"),
-      Map.entry("规则15 | 读 app.crm.payment.deposit.TopUpCallbackService#bookedFund → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#8 真问题"),
-      Map.entry("规则15 | 读 app.crm.payment.deposit.TopUpCallbackService#bookedFund → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#8 真问题"),
-      Map.entry("规则15 | 读 app.crm.recon.internal.ReconDiffRepo#openDiff → 锁 app.crm.funds.internal.WalletOpsImpl#lock", "#15 真问题"),
-      Map.entry("规则15 | 读 app.crm.recon.internal.ReconDiffRepo#openDiff → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActiveByCustomer", "#15 真问题"),
-      Map.entry("规则15 | 读 app.crm.risk.internal.RiskRestrictionService#active → 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive", "#27 真问题"));
+      Map.entry("规则15 | 读 app.crm.customer.internal.CustomerRepo#get → 锁 app.crm.kyc.internal.KycService#resetRejectCount", "#24 低风险"));
 
   private static final Pattern KEY = Pattern.compile("（键：(规则15 \\| [^）]*)）$");
 

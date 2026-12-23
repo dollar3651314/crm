@@ -192,7 +192,7 @@ public class CommissionWithdrawalReview {
    * 没打开过核对 → 409 REVIEW_REQUIRED；核对之后又入账了日结单 → 409 REVIEW_STALE（让财务刷新核对）。没有红项返回 null
    */
   String redOnApprove(long fundTxId, String print, boolean frozen) {
-    CommissionWithdrawalRepo.Snapshot snap = repo.review(fundTxId);
+    CommissionWithdrawalRepo.Snapshot snap = repo.reviewLocked(fundTxId);
     if (snap == null) throw new BizException(409, "REVIEW_REQUIRED", "请先打开提佣核对再通过");
     if (!snap.fingerprint().equals(print)) {
       throw new BizException(409, "REVIEW_STALE", "核对之后又有新入账的佣金明细，请刷新提佣核对后再通过");

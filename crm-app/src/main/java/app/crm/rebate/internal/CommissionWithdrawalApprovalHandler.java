@@ -72,8 +72,9 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
 
   @Override
   public List<Long> involvedCustomers(Approval a) {
-    CommissionWithdrawalRepo.Row row = repo.byId(Long.parseLong(a.refId()));
-    return row == null ? List.of() : List.of(row.customerId());
+    // 提佣单只由 IB 本人在门户发起（发起人 = 客户号，lockSubject 锁住提佣单后核对过）：涉及的客户就是发起人，
+    // 不再普通读提佣单（规则 15：crm-rule15-legacy#1 修 #29 后露出）
+    return Approval.BY_CUSTOMER.equals(a.initiatorType()) && a.initiatorId() != null ? List.of(a.initiatorId()) : List.of();
   }
 
   /**

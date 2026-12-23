@@ -38,6 +38,18 @@ class PayoutCallbacksImpl implements PayoutCallbacks {
     return out;
   }
 
+  @Override
+  public List<Callback> sinceLocked(long fundTxId, LocalDateTime sinceUtc) {
+    List<Callback> out = new ArrayList<>();
+    jdbc.query("SELECT p.received_at_utc, p.callback_type, p.handle_result, p.raw_body FROM provider_callback p FORCE INDEX (fk_provider_callback_fund_tx)"
+        + " WHERE p.fund_tx_id = ? AND p.received_at_utc >= ? ORDER BY p.received_at_utc, p.id FOR SHARE OF p", rs -> {
+          JsonNode data = parse(rs.getString("raw_body"));
+          out.add(new Callback(rs.getObject("received_at_utc", LocalDateTime.class), rs.getString("callback_type"), rs.getString("handle_result"),
+              text(data, "status"), text(data, "txid"), text(data, "reason")));
+        }, fundTxId, sinceUtc);
+    return out;
+  }
+
   private static JsonNode parse(String raw) {
     try {
       JsonNode n = JSON.readTree(raw == null ? "{}" : raw);

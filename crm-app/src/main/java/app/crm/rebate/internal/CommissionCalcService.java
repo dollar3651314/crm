@@ -439,11 +439,11 @@ class CommissionCalcService implements CommissionCalcOps {
   private Map<Long, Long> lockCustomers(List<Long> customers) {
     Map<Long, Long> sales = new HashMap<>();
     for (Long c : customers) {
-      jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
+      jdbc.query("SELECT c.id, c.sales_id, c.status FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
         sales.put(rs.getLong(1), rs.getObject(2, Long.class));
+        // 共享锁也算锁过（外键检查要的就是共享锁；#177 方向 B 运行时断言）
+        app.crm.customer.api.CustomerLocks.registerHeld(rs.getLong(1), rs.getString(3));
       }, c);
-      // 共享锁也算锁过（外键检查要的就是共享锁；#177 方向 B 运行时断言）
-      app.crm.customer.api.CustomerLocks.registerHeld(c);
     }
     return sales;
   }

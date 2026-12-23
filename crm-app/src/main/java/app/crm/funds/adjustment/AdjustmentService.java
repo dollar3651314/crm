@@ -303,7 +303,8 @@ public class AdjustmentService implements AdjustmentOps {
   /** 审批通过：wallet 操作 + 资金单完成 + 差异已处理 + 客户 E-18；同一事务。 */
   void approved(FundTx fund, AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, long reviewerId, String reviewerName) {
     if (!"PENDING".equals(row.status())) throw new BizException(409, ADJUSTMENT_STATE, "这张调账单不在待审批状态");
-    if (restore.pending()) {
+    // 规则 15（crm-rule15-legacy#1 PR②）：审批事务里锁完审批单后看恢复待确认，用加锁读（之后 execute 还要锁钱包、出金挂起）
+    if (restore.pendingLocked()) {
       // B7-2：恢复数据待确认 → 已通过·等执行；钱包、差异、挂起都不动，确认后由 B7-4 按审批通过时间执行
       funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName),
           "调账审批通过；恢复数据待确认，确认后自动执行");
