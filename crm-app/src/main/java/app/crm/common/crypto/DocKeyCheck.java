@@ -13,6 +13,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -25,7 +26,9 @@ import org.springframework.stereotype.Component;
  *   <li>演练模式（{@code verify} profile，{@code crm restore --verify-only}）不补样本：恢复出来的库里有哪些样本就校验哪些，配置里有、样本里没有的报"没有样本"。
  *       {@code crm restore --verify-only} 启动后把这几行日志原样打出来，就是演练记录里"各密钥版本结果"。</li>
  * </ol>
- * 日志、输出只有版本号和结论，不写密钥、样本、明文（底线 1）。自检失败只记 ERROR 日志、不挡启动（要不要挡交 Amos 定，见交付说明）。
+ * 日志、输出只有版本号和结论，不写密钥、样本、明文（底线 1）。
+ * <p>失败时（Amos 12-23 定）：记 ERROR 日志 + 每个失败的版本发一个 {@link DocKeyCheckFailed} 事件，运行监控（{@code monitor/internal/DocKeyAlert}）
+ * 收到后发一条高级提醒（同一版本同一原因待处理时只一条，重启不重复轰炸；演练模式只记录不发）；<b>不挡启动、不暂停上传</b>。
  */
 @Component
 public class DocKeyCheck implements ApplicationRunner {
@@ -37,16 +40,21 @@ public class DocKeyCheck implements ApplicationRunner {
   private final JdbcTemplate jdbc;
   private final Clock clock;
   private final boolean verify;
+  private final ApplicationEventPublisher events;
 
-  public DocKeyCheck(DocCrypto crypto, JdbcTemplate jdbc, Clock clock, Environment env) {
+  public DocKeyCheck(DocCrypto crypto, JdbcTemplate jdbc, Clock clock, Environment env, ApplicationEventPublisher events) {
+    this.events = events;
     this.crypto = crypto;
     this.jdbc = jdbc;
     this.clock = clock;
     this.verify = env.acceptsProfiles(Profiles.of(ProductionGuard.VERIFY));
   }
 
-  /** 一个版本的结果 */
-  public record Result(int version, String verdict, boolean pass) {}
+  /** 一个版本的结果；reason 是原因的代号（PASS、NO_KEY、DECRYPT_FAILED、HMAC_MISMATCH、NO_SAMPLE），提醒按"版本 + 代号"去重 */
+  public record Result(int version, String verdict, boolean pass, String reason) {}
+
+  /** 自检有一个版本失败（同步事件，在 {@link #check} 里逐个发；只带版本号、代号、结论，不带密钥和样本） */
+  public record DocKeyCheckFailed(int version, String reason, String verdict) {}
 
   @Override
   public void run(ApplicationArguments args) {
@@ -67,7 +75,7 @@ public class DocKeyCheck implements ApplicationRunner {
       Object[] row = rows.get(v);
       if (row == null) {
         if (!seedMissing) {
-          out.add(new Result(v, "失败（库里没有这个版本的校验样本）", false));
+          out.add(new Result(v, "失败（库里没有这个版本的校验样本）", false, "NO_SAMPLE"));
           continue;
         }
         jdbc.update("INSERT IGNORE INTO doc_key_check (key_version, sample_enc, sample_hmac, created_at_utc) VALUES (?, ?, ?, ?)",
@@ -81,7 +89,7 @@ public class DocKeyCheck implements ApplicationRunner {
         case NO_KEY -> "失败（CRM_DOC_KEYS 里没有这个版本）";
         case DECRYPT_FAILED -> "失败（解不开校验样本：这个版本的密钥不对）";
         case HMAC_MISMATCH -> "失败（HMAC 对不上：CRM_DOC_HMAC_KEY 不对）";
-      }, k == KeyCheck.PASS));
+      }, k == KeyCheck.PASS, k.name()));
     }
     long failed = out.stream().filter(r -> !r.pass()).count();
     for (Result r : out) {
@@ -91,6 +99,15 @@ public class DocKeyCheck implements ApplicationRunner {
     String sum = PREFIX + "：共 " + out.size() + " 个版本，通过 " + (out.size() - failed) + "、失败 " + failed;
     if (failed > 0) log.error(sum);
     else log.info(sum);
+    for (Result r : out) {
+      if (r.pass()) continue;
+      try {
+        events.publishEvent(new DocKeyCheckFailed(r.version(), r.reason(), r.verdict()));
+      } catch (RuntimeException e) {
+        // 提醒发不出去也不挡启动（只记类名，不带消息里可能有的东西）
+        log.error("{} v{}：提醒没发出去（{}）", PREFIX, r.version(), e.getClass().getSimpleName());
+      }
+    }
     return out;
   }
 }

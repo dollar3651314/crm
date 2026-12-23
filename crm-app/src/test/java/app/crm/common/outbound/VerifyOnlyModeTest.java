@@ -147,4 +147,29 @@ class VerifyOnlyModeTest {
     assertThat(recorder.attempts()).singleElement().satisfies(a -> assertThat(a.channel()).isEqualTo(Channel.SMTP));
     assertThat(recorder.attempts().toString()).doesNotContain("someone@example.test");
   }
+
+  @Autowired app.crm.common.crypto.DocKeyCheck docKeyCheck;
+  @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+  @Test
+  @DisplayName("B7-6 证件密钥自检失败（Amos 12-23 定发高级提醒）：演练模式下提醒只记录（SMTP / ALERT），不写提醒行、不排邮件，发出 0 次")
+  void docKeyAlertRecordedNotSent() {
+    long alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = 'MON_DOC_KEY'", Long.class);
+    long mails = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT'", Long.class);
+    byte[] k = new byte[32];
+    new java.security.SecureRandom().nextBytes(k);
+    // 仅测试：现生成的随机密钥，配置里只有 v99（表里没有样本）→ 演练模式不补样本 → 失败
+    var typo = new app.crm.common.crypto.DocCrypto(Map.of(99, k), 99, k);
+    var rs = docKeyCheck.check(typo, false);
+    assertThat(rs).anySatisfy(r -> assertThat(r.version()).isEqualTo(99)).noneMatch(app.crm.common.crypto.DocKeyCheck.Result::pass);
+    assertThat(recorder.attempts()).hasSize(rs.size()).allSatisfy(a -> {
+      assertThat(a.channel()).isEqualTo(Channel.SMTP);
+      assertThat(a.method()).isEqualTo("ALERT");
+      assertThat(a.path()).isEqualTo("MON_DOC_KEY");
+    });
+    assertThat(recorder.attempts()).extracting(RecordOnlyOutbound.Attempt::ref).contains("v99:NO_SAMPLE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE category = 'MON_DOC_KEY'", Long.class)).as("不写提醒行").isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'MONITOR_ALERT'", Long.class)).as("不排邮件").isEqualTo(mails);
+    assertThat(HITS.get()).isZero();
+  }
 }

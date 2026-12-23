@@ -45,14 +45,24 @@ class DocKeyCheckTest {
     return k;
   }
 
+  static final String ALERTS = "SELECT COUNT(*) FROM mt_alert WHERE category = 'MON_DOC_KEY'";
+
+  void clearAlerts() {
+    jdbc.update("DELETE FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND body LIKE '%证件密钥%'");
+    jdbc.update("DELETE FROM mt_alert WHERE category = 'MON_DOC_KEY'");
+    jdbc.update("DELETE FROM monitor_count WHERE kind LIKE '%MON_DOC_KEY%'");
+  }
+
   @BeforeEach
   void save() {
+    clearAlerts();
     saved = jdbc.queryForList("SELECT key_version, sample_enc, sample_hmac, created_at_utc FROM doc_key_check");
     jdbc.update("DELETE FROM doc_key_check");
   }
 
   @AfterEach
   void restore() {
+    clearAlerts();
     jdbc.update("DELETE FROM doc_key_check");
     for (Map<String, Object> r : saved) {
       jdbc.update("INSERT INTO doc_key_check (key_version, sample_enc, sample_hmac, created_at_utc) VALUES (?, ?, ?, ?)",
@@ -122,5 +132,42 @@ class DocKeyCheckTest {
     byte[] v1 = jdbc.queryForObject("SELECT sample_enc FROM doc_key_check WHERE key_version = 1", byte[].class);
     jdbc.update("UPDATE doc_key_check SET sample_enc = ? WHERE key_version = 2", (Object) v1);
     assertThat(verdicts(check.check(c, false))).isEqualTo("[v1=通过, v2=失败（解不开校验样本：这个版本的密钥不对）]");
+  }
+
+  /** 证件密钥自检那一类提醒邮件的正文（MONITOR_ALERT，正文含"证件密钥"） */
+  List<String> alertMails() {
+    return jdbc.queryForList("SELECT CONCAT(subject, '\n', COALESCE(body, '')) FROM mail_outbox WHERE kind = 'MONITOR_ALERT' AND body LIKE '%证件密钥%'", String.class);
+  }
+
+  @Test
+  @DisplayName("B7-6 自检失败发提醒（Amos 12-23 定）：一个版本失败 → 提醒 1 条、级别 HIGH、邮件正文只有版本号 / 结论 / 变量名、不含密钥；再跑一次（重启）不重复；全通过 → 0 条")
+  void failureRaisesOneHighAlert() {
+    byte[] k1 = key(), k2 = key(), hmac = key(), wrong = key();
+    DocCrypto real = new DocCrypto(Map.of(1, k1, 2, k2), 2, hmac);
+    check.check(real, true);
+    check.check(real, false);
+    assertThat(jdbc.queryForObject(ALERTS, Long.class)).as("全通过 → 0 条").isZero();
+    assertThat(alertMails()).isEmpty();
+
+    DocCrypto typo = new DocCrypto(Map.of(1, k1, 2, wrong), 2, hmac);
+    check.check(typo, false);
+    check.check(typo, false); // 再启动一次：同一版本同一原因还待处理，不再加
+    assertThat(jdbc.queryForList("SELECT level, open_key FROM mt_alert WHERE category = 'MON_DOC_KEY'"))
+        .singleElement().satisfies(r -> {
+          assertThat(r.get("level")).isEqualTo("HIGH");
+          assertThat(r.get("open_key")).isEqualTo("MON:MON_DOC_KEY:v2:DECRYPT_FAILED");
+        });
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE category = 'MON_DOC_KEY'", String.class))
+        .contains("v2").contains("解不开校验样本").contains("CRM_DOC_KEYS");
+    List<String> mails = alertMails();
+    assertThat(mails).isNotEmpty().allSatisfy(m -> assertThat(m).contains("v2"));
+    String all = String.join("\n", mails) + jdbc.queryForList("SELECT CONCAT(title_zh, body_zh, title_en, body_en) FROM mt_alert WHERE category = 'MON_DOC_KEY'", String.class);
+    for (byte[] k : List.of(k1, k2, hmac, wrong)) {
+      assertThat(all).doesNotContain(Base64.getEncoder().encodeToString(k)).doesNotContain(HexFormat.of().formatHex(k));
+    }
+    assertThat(all).doesNotContain("crm-doc-key-check");
+    int addressed = mails.size();
+    check.check(typo, false);
+    assertThat(alertMails()).as("重启不重复发信").hasSize(addressed);
   }
 }
