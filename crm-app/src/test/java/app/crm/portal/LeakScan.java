@@ -50,6 +50,14 @@ final class LeakScan {
     return n.endsWith("id") || n.endsWith("ids");
   }
 
+  /**
+   * 客户提交时自带的请求编号（#165 复审：方案 A）：键名正好是 requestId，而且值<b>等于这条契约测试自己发过的某个请求编号</b>才放过。
+   * 服务端生成的值（哪怕长得像请求编号，例如 r-1234）、数字、对象数组、别的键名写法，照样按"键名像内部 id"报
+   */
+  static boolean clientRequestId(String name, JsonNode v, Set<String> sentRequestIds) {
+    return name.equals("requestId") && v.isString() && sentRequestIds.contains(v.asString());
+  }
+
   /** 追踪号（traceId 键、X-Trace-Id 头）：值是每个请求随机的 32 位十六进制，不是内部 id */
   static boolean traceName(String name) {
     String n = name.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "");
@@ -103,6 +111,11 @@ final class LeakScan {
 
   /** JSON：键名像内部 id、字符串值按文本扫；对象、数组、顶层是什么都扫 */
   static void scanJson(String endpoint, JsonNode n, Long self, Map<Long, String> nos, Set<String> found) {
+    scanJson(endpoint, n, self, nos, Set.of(), found);
+  }
+
+  /** 同上；sentRequestIds：契约测试自己发过的请求编号（只有回应里 requestId 的值等于其中之一才放过） */
+  static void scanJson(String endpoint, JsonNode n, Long self, Map<Long, String> nos, Set<String> sentRequestIds, Set<String> found) {
     if (n.isObject()) {
       for (var e : n.properties()) {
         String k = e.getKey();
@@ -110,14 +123,16 @@ final class LeakScan {
           if (!e.getValue().isNull() && !(e.getValue().isString() && UUID32.matcher(e.getValue().asString()).matches())) {
             found.add("KEY " + endpoint + " " + k + " 不是随机 UUID");
           }
+        } else if (clientRequestId(k, e.getValue(), sentRequestIds)) {
+          // 客户自己提交时带的请求编号（Q6 A：门户按 requestId 认出金单，不显示单号）：不是我们生成的编号；值照样按文本扫
         } else if (idName(k)) {
           found.add("KEY " + endpoint + " " + k);
         }
         scanText(endpoint, k, self, nos, found);
-        scanJson(endpoint, e.getValue(), self, nos, found);
+        scanJson(endpoint, e.getValue(), self, nos, sentRequestIds, found);
       }
     } else if (n.isArray()) {
-      for (JsonNode x : n) scanJson(endpoint, x, self, nos, found);
+      for (JsonNode x : n) scanJson(endpoint, x, self, nos, sentRequestIds, found);
     } else if (!n.isNull()) {
       scanText(endpoint, n.isString() ? n.asString() : n.toString(), self, nos, found);
     }
@@ -125,6 +140,11 @@ final class LeakScan {
 
   /** 响应正文（🟡2）：先整段按文本扫（不是 JSON 的也扫），能按 JSON 解析的再按 JSON 扫键名（顶层是数组、字符串也扫） */
   static void scanBody(String endpoint, String body, Long self, Map<Long, String> nos, Set<String> found) {
+    scanBody(endpoint, body, self, nos, Set.of(), found);
+  }
+
+  /** 同上；sentRequestIds 见 {@link #clientRequestId} */
+  static void scanBody(String endpoint, String body, Long self, Map<Long, String> nos, Set<String> sentRequestIds, Set<String> found) {
     if (body == null || body.isBlank()) return;
     scanText(endpoint, body, self, nos, found);
     JsonNode n;
@@ -133,7 +153,7 @@ final class LeakScan {
     } catch (JacksonException e) {
       return;
     }
-    if (n != null && !n.isMissingNode()) scanJson(endpoint, n, self, nos, found);
+    if (n != null && !n.isMissingNode()) scanJson(endpoint, n, self, nos, sentRequestIds, found);
   }
 
   /** 响应头（🟡3）：所有头都扫，不用白名单；头名像内部 id 的报（X-Trace-Id 例外，但值必须是随机 UUID），头名和值都按文本扫 */

@@ -196,8 +196,14 @@ public class CommissionWithdrawalService {
     if (!"PENDING".equals(row.status())) throw new BizException(409, "NOT_WITHDRAWABLE", "现在不能撤回");
     Customers.Customer c = customers.get(customerId);
     try {
-      tx.executeWithoutResult(s -> approvals.withdrawByCustomer(CommissionWithdrawalApprovalHandler.TYPE, String.valueOf(row.id()), customerId,
-          new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, who(c)), ip));
+      // 事务外定位审批单（LockOrder 规则 15，"RR 快照早于加锁"第 7 次：以前事务里先 idByRef 普通读，快照定在锁之前）
+      app.crm.approval.api.ApprovalCenter.Located located = approvals.locateByCustomer(CommissionWithdrawalApprovalHandler.TYPE, String.valueOf(row.id()), customerId);
+      tx.executeWithoutResult(s -> {
+        // 客户撤回的事务第一把锁：客户行（按主键，全局锁顺序里客户行在这三种单的业务单之前）。审批单已在事务外定位，事务里不再有加锁前的普通读（规则 15）；
+        // 也让处理器里带 CTE 的加锁读不会成为事务第一句（规则 13）
+        customers.lockForUpdate(customerId);
+        approvals.withdrawByCustomer(located, new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, who(c)), ip);
+      });
     } catch (BizException e) {
       // S-Q37：领取后不能撤，提示"财务已在处理"
       if ("NOT_WITHDRAWABLE".equals(e.code())) throw new BizException(409, "NOT_WITHDRAWABLE", "财务已在处理，不能撤回");
