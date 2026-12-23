@@ -503,8 +503,8 @@ public class ReconDiffService {
       boolean mine = ReconDiffs.PROCESSING.equals(m.get("status")) && m.get("claimed_by") != null && ((Number) m.get("claimed_by")).longValue() == staffId;
       if (mine && ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(m.get("diff_type"))) {
         Long st = Long.valueOf(staffId);
-        if (!admin && st.equals(m.get("recorded_by") == null ? null : ((Number) m.get("recorded_by")).longValue())
-            || st.equals(m.get("party_status_by") == null ? null : ((Number) m.get("party_status_by")).longValue())) {
+        if (!admin && (st.equals(m.get("recorded_by") == null ? null : ((Number) m.get("recorded_by")).longValue())
+            || st.equals(m.get("party_status_by") == null ? null : ((Number) m.get("party_status_by")).longValue()))) {
           return importerSelf();
         }
         String ps = (String) m.get("party_status");

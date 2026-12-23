@@ -52,6 +52,20 @@ public interface ApprovalTypeHandler {
     return null;
   }
 
+  /**
+   * 这一位能不能审这张单，类型自己的规则（第 7 批 B7-5 #161 复审 🟡1：孤儿付款复核要排除导入人，管理员除外）。
+   * 返回 null = 不拦；返回原因码 = 拦（领取、通过、驳回都拦，列表"去审"置灰），回 409 原因码、提示用 {@link #reviewerBlockedText}。
+   * 在审批中心的通用判断（权限、发起人、客户本人）之后调；只许普通读本事务没加锁的表（LockOrder 规则 8）。
+   */
+  default String reviewerBlocked(Reviewer r, Approval a) {
+    return null;
+  }
+
+  /** {@link #reviewerBlocked} 原因码的提示文字 */
+  default String reviewerBlockedText(String code) {
+    return code;
+  }
+
   /** 驳回（原因已校验必填）：交回原流程。subject 是 {@link #lockSubject} 锁住时返回的那一份 */
   default void onRejected(Approval a, Reviewer by, String reason, Object subject) {}
 

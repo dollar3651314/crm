@@ -519,6 +519,7 @@
       "NO_PERMISSION": "你没有这种单的审核权限",
       "SELF_INITIATED": "不能审自己发起的单",
       "SELF_CUSTOMER": "不能审自己作为客户的单",
+      "IMPORTER_SELF": "导入这条孤儿付款的人不能复核它",
       "CLAIMED_BY_OTHER": "{{by}} 审核中"
     },
     "createTest": "新建测试审批单",
@@ -604,6 +605,7 @@
       "NO_PERMISSION": "你现在不能审这种单（权限已变更）",
       "SELF_INITIATED": "不能审自己发起的单",
       "SELF_CUSTOMER": "不能审自己作为客户的单",
+      "IMPORTER_SELF": "导入这条孤儿付款的人不能复核它（管理员除外），请换一位同事",
       "NOT_CLAIMED": "这张单不在你手上（可能已被释放）",
       "NOT_INITIATOR": "只有发起人能撤回",
       "NOT_WITHDRAWABLE": "{{by}} 已领取，不能撤回",
@@ -633,6 +635,7 @@
       "FINISHED": "已结束",
       "SELF_INITIATED": "不能审自己的单",
       "SELF_CUSTOMER": "不能审自己的单",
+      "IMPORTER_SELF": "导入人不能复核",
       "NO_PERMISSION": "你现在不能审这种单",
       "NOT_FOUND": "单子不存在",
       "BUSY": "数据库忙，可再领一次",

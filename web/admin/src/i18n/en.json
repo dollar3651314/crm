@@ -519,6 +519,7 @@
       "NO_PERMISSION": "You can't review this type",
       "SELF_INITIATED": "You can't review your own submission",
       "SELF_CUSTOMER": "You can't review an item where you are the customer",
+      "IMPORTER_SELF": "The importer of this orphan payout can't review it",
       "CLAIMED_BY_OTHER": "In review by {{by}}"
     },
     "createTest": "New test approval",
@@ -604,6 +605,7 @@
       "NO_PERMISSION": "You can't review this type now (permissions changed)",
       "SELF_INITIATED": "You can't review your own submission",
       "SELF_CUSTOMER": "You can't review an item where you are the customer",
+      "IMPORTER_SELF": "The importer of this orphan payout can't review it (admins excepted); ask a colleague",
       "NOT_CLAIMED": "This item isn't claimed by you (it may have been released)",
       "NOT_INITIATOR": "Only the submitter can withdraw",
       "NOT_WITHDRAWABLE": "Claimed by {{by}}; it can't be withdrawn now",
@@ -633,6 +635,7 @@
       "FINISHED": "Finished",
       "SELF_INITIATED": "Can't review your own",
       "SELF_CUSTOMER": "Can't review your own",
+      "IMPORTER_SELF": "Importer can't review",
       "NO_PERMISSION": "No longer permitted",
       "NOT_FOUND": "Not found",
       "BUSY": "Database busy, try again",

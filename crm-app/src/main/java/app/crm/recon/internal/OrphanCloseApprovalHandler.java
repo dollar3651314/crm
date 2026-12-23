@@ -3,6 +3,7 @@ package app.crm.recon.internal;
 import app.crm.approval.api.Approval;
 import app.crm.approval.api.ApprovalTypeHandler;
 import app.crm.approval.api.Reviewer;
+import app.crm.recon.api.ReconDiffs;
 import java.util.List;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
@@ -15,10 +16,28 @@ import org.springframework.stereotype.Component;
 @Component
 class OrphanCloseApprovalHandler implements ApprovalTypeHandler {
   static final String TYPE = "ORPHAN_CLOSE";
+  static final String IMPORTER_SELF = "IMPORTER_SELF";
   private final ReconDiffService diffs;
+  private final ReconDiffs rows;
 
-  OrphanCloseApprovalHandler(@Lazy ReconDiffService diffs) {
+  OrphanCloseApprovalHandler(@Lazy ReconDiffService diffs, ReconDiffs rows) {
     this.diffs = diffs;
+    this.rows = rows;
+  }
+
+  /**
+   * #161 复审 🟡1：导入这条孤儿付款的人（首次导入人、最后改 TopUP 状态的导入人）不能复核它，和"导入人不能了结"一个口径；
+   * 管理员（超管）除外（已定：Amos 12-23，管理员一个人就可以做所有事情）。普通读 recon_diff（这个事务没锁它）。
+   */
+  @Override
+  public String reviewerBlocked(Reviewer r, Approval a) {
+    if (r.superAdmin()) return null;
+    return rows.importedBy(Long.parseLong(a.refId()), r.staffId()) ? IMPORTER_SELF : null;
+  }
+
+  @Override
+  public String reviewerBlockedText(String code) {
+    return IMPORTER_SELF.equals(code) ? "导入这条孤儿付款的人不能复核它（管理员除外），请换一位同事" : code;
   }
 
   @Override
