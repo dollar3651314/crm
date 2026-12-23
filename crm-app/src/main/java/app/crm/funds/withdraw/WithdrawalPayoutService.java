@@ -453,7 +453,14 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     if ("PENDING".equals(peek.status())) {
       Audit.Actor actor = new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customerName(customerId));
-      approvals.withdrawByCustomer(WithdrawalApprovalHandler.TYPE, String.valueOf(withdrawalId), customerId, actor, ip);
+      // 事务外定位审批单，再开事务（在调用方事务里调时并进去）；LockOrder 规则 15
+      app.crm.approval.api.ApprovalCenter.Located located = approvals.locateByCustomer(WithdrawalApprovalHandler.TYPE, String.valueOf(withdrawalId), customerId);
+      tx.executeWithoutResult(s -> {
+        // 客户撤回的事务第一把锁：客户行（按主键，全局锁顺序里客户行在这三种单的业务单之前）。审批单已在事务外定位，事务里不再有加锁前的普通读（规则 15）；
+        // 也让处理器里带 CTE 的加锁读不会成为事务第一句（规则 13）
+        customers.lockForUpdate(customerId);
+        approvals.withdrawByCustomer(located, actor, ip);
+      });
       return get(withdrawalId);
     }
     if (!WAIT_PAYMENT.equals(peek.status())) {

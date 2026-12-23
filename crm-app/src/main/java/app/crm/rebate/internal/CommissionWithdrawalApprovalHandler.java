@@ -49,15 +49,21 @@ public class CommissionWithdrawalApprovalHandler implements ApprovalTypeHandler 
   @Override
   public Object lockSubject(Approval a) {
     long id = Long.parseLong(a.refId());
-    // 只拿客户号（建单后不变）去锁客户行、钱包；状态、金额用随后加锁读的那一行（LockOrder.PLAIN_READ_OK 登记）
-    CommissionWithdrawalRepo.Row peek = repo.byId(id);
-    if (peek == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的提佣单不存在");
-    // 客户行 → 客户限制（#96 审查 🟡2：风控加冻结也是先锁客户行；审批中心加锁前已普通读过、快照已定，所以冻结用加锁读）
-    customers.lockForUpdate(peek.customerId());
-    boolean frozen = restrictions.activeLocked(peek.customerId(), Restrictions.COMMISSION_FREEZE);
-    Map<String, WalletOps.State> w = repo.lockWallets(peek.customerId());
+    // 客户号取审批单的发起人（提佣单只由 IB 本人在门户发起，CommissionWithdrawalService#submit 建单时发起人 = 客户号，建单后不变）：
+    // 事务里第一句就是锁客户行，不再先普通读提佣单（LockOrder 规则 15，"RR 快照早于加锁"第 7 次；以前先 repo.byId 定了快照）。
+    // 锁住提佣单后再核对它的客户号就是发起人
+    if (!Approval.BY_CUSTOMER.equals(a.initiatorType()) || a.initiatorId() == null) {
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的提佣单不存在");
+    }
+    long customerId = a.initiatorId();
+    // 客户行 → 客户限制（#96 审查 🟡2：风控加冻结也是先锁客户行；冻结用加锁读）
+    customers.lockForUpdate(customerId);
+    boolean frozen = restrictions.activeLocked(customerId, Restrictions.COMMISSION_FREEZE);
+    Map<String, WalletOps.State> w = repo.lockWallets(customerId);
     FundTx f = repo.lockForUpdate(id);
-    if (f == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的提佣单不存在");
+    if (f == null || f.customerId() == null || f.customerId() != customerId) {
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的提佣单不存在");
+    }
     // 日结单层（提佣单之后、审批单之前）：核对范围的指纹，和审批页打开核对时存下的比（#96 审查 🔴：重算不在这个事务里做）
     CommissionWithdrawalService.Scope s = CommissionWithdrawalService.scope(a.payloadJson());
     String print = repo.settledPrintLocked(s.ibId(), s.since());

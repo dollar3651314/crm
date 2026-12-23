@@ -283,7 +283,14 @@ public class MtLeverageService {
         (rs, i) -> rs.getString(1), customerId, login);
     if (nos.isEmpty()) throw new BizException(404, "ORDER_NOT_FOUND", "这个账号没有待审的改杠杆单");
     String who = actorName(c);
-    tx.executeWithoutResult(st -> approvals.withdrawByCustomer(TYPE, nos.get(0), customerId, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip));
+    // 事务外定位审批单（LockOrder 规则 15：事务里第一句就是处理器锁业务单）
+    app.crm.approval.api.ApprovalCenter.Located located = approvals.locateByCustomer(TYPE, nos.get(0), customerId);
+    tx.executeWithoutResult(st -> {
+      // 客户撤回的事务第一把锁：客户行（按主键，全局锁顺序里客户行在这三种单的业务单之前）。审批单已在事务外定位，事务里不再有加锁前的普通读（规则 15）；
+      // 也让处理器里带 CTE 的加锁读不会成为事务第一句（规则 13）
+      customers.lockForUpdate(customerId);
+      approvals.withdrawByCustomer(located, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip);
+    });
   }
 
   /** 人工核对（SP-09）：查 {@code user/get} 的杠杆与目标一致就算成功；不一致 / 查不到仍是原状态（不明 / 待人工） */
