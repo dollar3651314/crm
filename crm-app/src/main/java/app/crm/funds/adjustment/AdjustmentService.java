@@ -410,7 +410,9 @@ public class AdjustmentService implements AdjustmentOps {
     if (!commission) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
       // TopUP 冲正（B6-4）、出金退回后又付（B6-5）：钱是从主钱包多给的，扣回只能扣主钱包、金额等于差异上的 crm 金额（B304、#118、#119 审查，第 3 次）
-      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())) {
+      // B7-5：恢复后孤儿付款（TopUP 付了、库里没有这张单）同样从主钱包扣回付款金额（R-43-08）
+      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())
+          || ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(d.type())) {
         if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "TopUP 冲正 / 出金退回后又付的差异只能扣回主钱包");
         if (d.crmAmount() == null || amt.compareTo(d.crmAmount()) != 0) {
           String want = d.crmAmount() == null ? "（差异上没有金额）" : d.crmAmount().setScale(2).toPlainString();

@@ -104,6 +104,7 @@ class TableOwnershipTest {
       // 第 7 批 B7-1 登记（V55）：恢复数据状态归 restore（只由服务器命令写 pending，应用里只读和记转换时刻）
       Map.entry("restore_state", "restore"),
       Map.entry("restore_payout_check", "funds"),
+      Map.entry("restore_orphan_import", "recon"),
       Map.entry("nightly_day", "nightly"), Map.entry("nightly_run", "nightly"), Map.entry("nightly_alert", "nightly"), Map.entry("perf_daily_mark", "sales"),
       // 第 6 批 B6-2 对账批次（V47）
       Map.entry("recon_batch", "recon"));

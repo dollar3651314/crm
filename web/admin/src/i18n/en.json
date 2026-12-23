@@ -166,6 +166,9 @@
     "TEAM_NOT_FOUND": "Team not found",
     "CUSTOMER_NOT_FOUND": "No access, or the customer doesn't exist",
     "WITHDRAW_RESTRICTED": "Withdrawals are unavailable. Please contact support.",
+    "RESTORE_DIFF": "The customer has a post-restore difference restriction: withdrawals and transfers are blocked",
+    "RESTORE_ORPHANS_OPEN": "{{count}} post-restore orphan differences are still open; the withdrawal switch cannot be turned on",
+    "IMPORT_TOO_LARGE": "The file can be up to 2 MB",
     "ALREADY_RESTRICTED": "Already restricted",
     "SALES_NOT_FOUND": "Salesperson not found or disabled",
     "CUSTOMER_IDS_EMPTY": "Pick customers first",
@@ -1759,7 +1762,8 @@
     "types": {
       "WITHDRAWAL": "Withdrawal restriction",
       "COMMISSION_FREEZE": "Commission freeze",
-      "OPEN_ACCOUNT_BAN": "New account ban"
+      "OPEN_ACCOUNT_BAN": "New account ban",
+      "RESTORE_DIFF": "Post-restore difference (added and lifted by the system)"
     },
     "status": "Status",
     "statuses": {
@@ -2162,7 +2166,10 @@
       "TOPUP_REVERSED": "TopUP reversal",
       "TOPUP_AMOUNT_MISMATCH": "TopUP paid amount differs from CRM credit",
       "PAYOUT_STATUS_MISMATCH": "Payout status mismatch (paid at TopUP)",
-      "PAYOUT_PAID_AFTER_REFUND": "TopUP paid after the withdrawal was refunded"
+      "PAYOUT_PAID_AFTER_REFUND": "TopUP paid after the withdrawal was refunded",
+      "RESTORE_ORPHAN_PAYOUT": "Orphan payout after restore (paid by TopUP, no withdrawal in crm)",
+      "RESTORE_ORPHAN_DEPOSIT": "Orphan arrival after restore (received by TopUP, no deposit in crm)",
+      "RESTORE_ORPHAN_DEAL": "Orphan deal after restore (in MT5, no order in crm)"
     },
     "overdueTag": "Over 24 h",
     "waitOver3dTag": "Waiting > 3 days",
@@ -2226,6 +2233,30 @@
     "toCheck": "Go to restore check"
   },
   "restoreCheck": {
+    "orphan": {
+      "title": "Orphan differences after restore (from 1 hour before the restore point: in TopUP, missing in crm)",
+      "window": "Compared from: {{from}} (restore point − 1 hour)",
+      "summary": "{{total}} in total: {{done}} done, {{waiting}} with an approved adjustment waiting to run, {{unsettled}} unsettled",
+      "allSettled": "All orphan differences are settled (or have an approved adjustment waiting); this item no longer blocks restore confirmation",
+      "notSettled": "{{n}} still unsettled: restore confirmation and the withdrawal switch stay blocked. Claim them on the differences page to claw back, make up or close with a record",
+      "importBtn": "Import TopUP payout list",
+      "importHint": "The payout list exported from the TopUP back office (CSV, up to 2 MB). Importing the same file twice records no duplicate differences. Imports are audited as high risk",
+      "imported": "Imported: {{rows}} rows, {{inWindow}} in range, {{new}} new differences, {{seen}} already recorded",
+      "scanBtn": "Compare TopUP arrivals",
+      "scanned": "Arrivals compared: {{new}} new differences, {{seen}} already recorded",
+      "scanIncomplete": "Some customers could not be queried on these days (TopUP error); try again later: {{days}}",
+      "colType": "Type",
+      "colRef": "TopUP ref",
+      "colCustomer": "Customer",
+      "colAmount": "Amount",
+      "colStatus": "Status",
+      "colAdj": "Adjustment",
+      "blocking": "Blocks confirmation",
+      "noCustomer": "No matching customer",
+      "toDiffs": "Handle on the differences page",
+      "imports": "Recent imports",
+      "empty": "No orphan differences"
+    },
     "entry": "Restore check",
     "title": "Restore check",
     "noPerm": "No permission for restore check (ZJ-06)",

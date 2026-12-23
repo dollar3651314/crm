@@ -10,6 +10,11 @@ public interface Restrictions {
   String COMMISSION_FREEZE = "COMMISSION_FREEZE";
   /** 禁开新账号（不在第 4 批；表结构先留类型）。 */
   String OPEN_ACCOUNT_BAN = "OPEN_ACCOUNT_BAN";
+  /**
+   * 恢复后差异（第 7 批 B7-5，R-43-08）：恢复点之后多拿了钱（孤儿付款、钱包 → MT5 的孤儿 deal）的客户，由系统加；限制出金、划转、互转。
+   * 风控的"解除限制"撤不掉，这个客户的孤儿差异全部已处理后由系统撤（{@link #releaseBySystem}，不发 E-48，只记审计）。
+   */
+  String RESTORE_DIFF = "RESTORE_DIFF";
 
   /** 这个客户这一种限制现在有没有生效中的。 */
   boolean active(long customerId, String type);
@@ -22,6 +27,15 @@ public interface Restrictions {
 
   /** 这个客户现在能不能出金：没有生效中的「限制出金」。 */
   default boolean canWithdraw(long customerId) {
-    return !active(customerId, WITHDRAWAL);
+    return !active(customerId, WITHDRAWAL) && !active(customerId, RESTORE_DIFF);
   }
+
+  /**
+   * 第 7 批 B7-5：系统加一条限制（现在只给 {@link #RESTORE_DIFF} 用）。必须在调用方事务里调；先锁客户行再写（同风控加限制）。
+   * 已经在限制中返回 false、什么都不写；加上了记审计（经办人"系统"）返回 true。
+   */
+  boolean addBySystem(long customerId, String type, String reason);
+
+  /** 第 7 批 B7-5：系统撤一条限制（条件更新，只撤还在的；不发 E-48，只记审计，经办人"系统"）。必须在调用方事务里调。撤掉了返回 true */
+  boolean releaseBySystem(long customerId, String type, String reason);
 }

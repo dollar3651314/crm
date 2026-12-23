@@ -48,6 +48,8 @@
     "恢复后关闭业务开关": { "zh": "恢复后关闭业务开关", "en": "Switches off after restore" },
     "恢复后资金单转换": { "zh": "恢复后资金单转换", "en": "Funding orders converted after restore" },
     "核对结论": { "zh": "核对结论（★）", "en": "★ Restore check verdict" },
+    "导入恢复后付款清单": { "zh": "导入恢复后付款清单（★）", "en": "★ Import post-restore payout list" },
+    "比对恢复后到账": { "zh": "比对恢复后到账", "en": "Compare post-restore arrivals" },
     "新建": { "zh": "新建", "en": "Create" },
     "领取": { "zh": "领取", "en": "Claim" },
     "释放": { "zh": "释放", "en": "Release" },
@@ -112,6 +114,8 @@
     "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
+    "restore_orphan_import": { "zh": "恢复后付款清单", "en": "Post-restore payout list" },
+    "restore_state": { "zh": "恢复数据状态", "en": "Data restore state" },
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
     "nightly_run": { "zh": "夜间任务链（服务器日）", "en": "Nightly job chain (server day)" },
     "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },

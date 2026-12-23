@@ -73,6 +73,7 @@ public class TransferService {
   /** 第 7 批 B7-2：恢复数据待确认时不发 MT5、不收新划转（R-43-01） */
   private final RestoreGate restore;
   private final SysParams params;
+  private final app.crm.risk.api.Restrictions restrictions;
 
   /** 划转开关（R-06-03；第 7 批 Q5 A）：sys_param 里 '0' = 关，没有这一行按开；只在提交时查 */
   public static final String KEY_ENABLED = "TRANSFER_ENABLED";
@@ -83,7 +84,9 @@ public class TransferService {
 
   public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
       Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm,
-      app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer, RestoreGate restore, SysParams params) {
+      app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer, RestoreGate restore, SysParams params,
+      @org.springframework.context.annotation.Lazy app.crm.risk.api.Restrictions restrictions) {
+    this.restrictions = restrictions;
     this.alertRecipients = alertRecipients;
     this.mailer = mailer;
     this.restore = restore;
@@ -116,17 +119,21 @@ public class TransferService {
   /**
    * 划转、互转提交前的两道开关（B7-2）：恢复数据待确认 → 409 RESTORE_PENDING；划转开关关 → 409 TRANSFER_DISABLED（R-06-03）。
    * 放在提交的第一句：被拦下的不建单、不冻结、不调网关。
+   * 第 7 批 B7-5（R-43-08）：客户有"恢复后差异"限制 → 409 RESTORE_DIFF（限制出金、划转、互转；孤儿差异全部处理完由系统撤）。
    */
-  void requireSubmitOpen() {
+  void requireSubmitOpen(long customerId) {
     restore.requireOpen("划转");
     if ("0".equals(params.get(KEY_ENABLED).orElse("1"))) {
       throw new BizException(409, "TRANSFER_DISABLED", "划转暂停，请稍后再试");
+    }
+    if (restrictions.active(customerId, app.crm.risk.api.Restrictions.RESTORE_DIFF)) {
+      throw new BizException(409, "RESTORE_DIFF", "账户有恢复数据后的差异待处理，暂时不能划转，请联系客服");
     }
   }
 
   /** 钱包 → MT5：一个事务建单 + freeze；网关断开不建单。 */
   public FundTx walletToMt5(long customerId, long login, BigDecimal amount, String requestId) {
-    requireSubmitOpen();
+    requireSubmitOpen(customerId);
     requireOwned(customerId, login);
     requireAmount(amount);
     requireRequest(requestId);
@@ -139,7 +146,7 @@ public class TransferService {
 
   /** MT5 → 钱包：先算最多可转，建单不动钱包；完成才 credit（先还欠款）。 */
   public FundTx mt5ToWallet(long customerId, long login, BigDecimal amount, String requestId) {
-    requireSubmitOpen();
+    requireSubmitOpen(customerId);
     requireOwned(customerId, login);
     requireAmount(amount);
     requireRequest(requestId);

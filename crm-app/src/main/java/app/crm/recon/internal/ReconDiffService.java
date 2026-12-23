@@ -69,9 +69,11 @@ public class ReconDiffService {
   private final DocNoAllocator docNo;
   private final Notices notices;
   private final StaffDirectory staff;
+  private final org.springframework.context.ApplicationEventPublisher events;
 
   public ReconDiffService(JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm, Audit audit, FundTxService funds, DocNoAllocator docNo,
-      Notices notices, StaffDirectory staff) {
+      Notices notices, StaffDirectory staff, org.springframework.context.ApplicationEventPublisher events) {
+    this.events = events;
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -263,6 +265,9 @@ public class ReconDiffService {
     // B6-4：TopUP 冲正从主钱包扣回（AC-04-55，调账只扣可用、不够记欠款，金额 = crm 入账额）；TopUP 缺单按实付补单入账（AC-04-01）
     if (ReconDiffs.TOPUP_REVERSED.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
     if (ReconDiffs.TOPUP_MISSING.equals(type) && customerId != null) out.add("makeup");
+    // B7-5：恢复后孤儿付款从主钱包扣回（金额 = 付款金额，执行后才记欠款）；孤儿入金按实付补单入账（R-43-08）
+    if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
+    if (ReconDiffs.RESTORE_ORPHAN_DEPOSIT.equals(type) && customerId != null) out.add("makeup");
     // B6-5：出金退回后又付了——先改判已完成，改判后才能从主钱包扣回（R-05-16）
     if (ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(type) && customerId != null) {
       if (handleMethod == null) out.add("rejudge");
@@ -282,7 +287,8 @@ public class ReconDiffService {
 
   /** 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了） */
   static boolean canClose(String type, ReconDiffs.Clawback cb) {
-    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null);
+    // B7-5：恢复后孤儿差异可以附 TopUP 记录直接标已处理（审核中的付款出了终态失败 / 关闭、库里其实有等，R-43-08；原因里写 TopUP 记录）
+    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null) || ReconDiffs.RESTORE_ORPHAN_TYPES.contains(type);
   }
 
   static ReconDiffs.Clawback clawbackOf(Row r) {
@@ -369,12 +375,14 @@ public class ReconDiffService {
     tx.executeWithoutResult(s -> {
       int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
               // 能不能标（不用扣回）在事务外按 ib_id、金额、成交量判（这几列写入后不变）；这里把关状态、领取人、类型
-              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?)",
+              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?, ?, ?, ?)",
           ReconDiffs.DONE, ctx.staffId(), now, ReconDiffs.METHOD_CLOSE, why, id, ReconDiffs.PROCESSING, ctx.staffId(), ReconDiffs.UNKNOWN_LOGIN,
-          ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH);
+          ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT,
+          ReconDiffs.RESTORE_ORPHAN_DEAL);
       if (n != 1) throw new BizException(409, "DIFF_NOT_MINE", "先领取这条差异，且只能由领取人处理（别人领取的、已处理的都不行），请刷新");
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "recon_diff", String.valueOf(id), "核实后标已处理对账差异", Map.of("status", ReconDiffs.PROCESSING),
           Map.of("status", ReconDiffs.DONE, "method", ReconDiffs.METHOD_CLOSE), extra(r), ctx.ip(), why, true));
+      events.publishEvent(new RestoreOrphanSettled(id)); // B7-5：孤儿差异标已处理，提交后看要不要撤"恢复后差异"限制
     });
     return Map.of("id", id, "status", ReconDiffs.DONE);
   }

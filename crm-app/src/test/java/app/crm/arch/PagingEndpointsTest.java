@@ -78,6 +78,7 @@ class PagingEndpointsTest {
       Map.entry("/api/admin/restore/status", "恢复数据待确认的状态（单行表的一个对象；第 7 批 B7-1 后台红条）"),
       // 第 7 批 B7-3：恢复核对页一次取全（单子量 = 恢复那一刻的在途单，几类清单 + 计数；B7-4 放行前要核完全部，不分页）
       Map.entry("/api/admin/funds/restore-check", "恢复核对页（恢复状态 + 待财务确认的出金 / 待核对 / 等执行几类清单和计数，量 = 恢复那一刻的在途单；不翻页）"),
+      Map.entry("/api/admin/funds/restore-check/orphans", "恢复后孤儿差异块（汇总 + 孤儿差异最多 500 条 + 最近 20 次导入；量 = 恢复点之后对不上的单，第 7 批 B7-5；不翻页）"),
       Map.entry("/api/admin/alert-recipients", "提醒邮箱设置（固定 6 类，每类几个邮箱，一个对象；第 1 批 D4-c）"),
       Map.entry("/api/admin/register/switch", "应急开关\"注册\"现在开着还是关着、关的原因（一个对象；第 2 批收尾 AC-01-06）"),
       Map.entry("/api/admin/mt/open/pause", "应急开关\"开户\"现在开着还是关着（一个对象；第 2 批收尾，设置 › 应急开关）"),

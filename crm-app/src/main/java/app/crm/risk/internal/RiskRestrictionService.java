@@ -334,6 +334,76 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   /** 锁客户行（客户层；LockOrder 认的是具体 SQL，不认 Customers 接口方法，所以这里直接写。表只读，写仍归 customer 模块）。 */
+  /**
+   * 第 7 批 B7-5：系统加"恢复后差异"限制（R-43-08）：先锁客户行、查重、插一行（经办人"系统"），这个客户待审 / 待付款的出金挂"恢复后差异"原因
+   * （同风控加限制出金：钱包 → 出金单 / 审批单 → 原因行），记审计。不发站内信 / 提醒（提醒由孤儿差异那边发高级提醒）。
+   */
+  @Override
+  public boolean addBySystem(long customerId, String type, String reason) {
+    requireSystemType(type);
+    requireTx();
+    lockCustomer(customerId);
+    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
+        Integer.class, customerId, type);
+    if (active != null && active > 0) return false;
+    LocalDateTime now = ClockConfig.utc(clock);
+    String why = reason == null ? "" : (reason.length() > 500 ? reason.substring(0, 500) : reason);
+    KeyHolder keys = new GeneratedKeyHolder();
+    try {
+      jdbc.update(con -> {
+        PreparedStatement ps = con.prepareStatement("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_id,"
+            + " added_by_name, added_at_utc, created_at, updated_at) VALUES (?,?,'ACTIVE',?,'SYSTEM',NULL,'系统',?,?,?)", Statement.RETURN_GENERATED_KEYS);
+        ps.setLong(1, customerId);
+        ps.setString(2, type);
+        ps.setString(3, why);
+        ps.setObject(4, now);
+        ps.setObject(5, now);
+        ps.setObject(6, now);
+        return ps;
+      }, keys);
+    } catch (DuplicateKeyException e) {
+      return false;
+    }
+    long id = keys.getKey().longValue();
+    Audit.Actor actor = Audit.Actor.system();
+    int suspended = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RESTORE_DIFF, actor);
+    audit.write(new Entry(actor, "风控", "restriction", String.valueOf(id), "加限制", null,
+        Map.of("status", "ACTIVE", "type", type, "customerId", customerId, "suspendedCount", suspended), null, null, why, true));
+    return true;
+  }
+
+  /**
+   * 第 7 批 B7-5：系统撤"恢复后差异"限制（这个客户的孤儿差异全部已处理后）：先锁客户行，条件更新只撤还在的那一条，撤出金上的同名挂起原因，
+   * 记审计（经办人"系统"）；<b>不发 E-48</b>（只记审计，R-43-08）。别的限制不动。
+   */
+  @Override
+  public boolean releaseBySystem(long customerId, String type, String reason) {
+    requireSystemType(type);
+    requireTx();
+    lockCustomer(customerId);
+    LocalDateTime now = ClockConfig.utc(clock);
+    String why = reason == null ? "" : (reason.length() > 500 ? reason.substring(0, 500) : reason);
+    List<Long> ids = jdbc.queryForList("SELECT id FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'", Long.class, customerId, type);
+    int changed = jdbc.update("UPDATE restriction SET status='RELEASED', released_by_type='SYSTEM', released_by_id=NULL, released_by_name='系统',"
+        + " released_at_utc=?, release_reason=?, updated_at=? WHERE customer_id=? AND type=? AND status='ACTIVE'", now, why, now, customerId, type);
+    if (changed == 0) return false;
+    Audit.Actor actor = Audit.Actor.system();
+    int removed = suspends.removeForCustomer(customerId, WithdrawalSuspendOps.RESTORE_DIFF, actor);
+    audit.write(new Entry(actor, "风控", "restriction", ids.isEmpty() ? String.valueOf(customerId) : String.valueOf(ids.get(0)), "解除限制",
+        Map.of("status", "ACTIVE"), Map.of("status", "RELEASED", "type", type, "customerId", customerId, "unsuspendedCount", removed), null, null, why, true));
+    return true;
+  }
+
+  private static void requireSystemType(String type) {
+    if (!Restrictions.RESTORE_DIFF.equals(type)) throw new IllegalArgumentException("系统只加 / 撤恢复后差异限制：" + type);
+  }
+
+  private static void requireTx() {
+    if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new org.springframework.transaction.IllegalTransactionStateException("系统加 / 撤限制要在调用方事务里调");
+    }
+  }
+
   private void lockCustomer(long customerId) {
     List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");

@@ -119,6 +119,9 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
   final List<Long> fundTx = new ArrayList<>();
   /** B7-3：本用例插的恢复状态（pending = 0，不开闸门、只让核对页列单），收尾删掉 */
   boolean restoreSeeded;
+  /** B7-5：本用例导入的孤儿付款（提现号、客户），收尾删掉 */
+  String orphanRef;
+  long orphanCustomer;
   final List<String> ibApps = new ArrayList<>();
 
   /**
@@ -166,6 +169,11 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     }
     for (Long t : fundTx) jdbc.update("DELETE FROM fund_tx WHERE id = ?", t);
     if (restoreSeeded) jdbc.update("DELETE FROM restore_state");
+    if (orphanRef != null) {
+      jdbc.update("DELETE FROM recon_diff WHERE diff_type = 'RESTORE_ORPHAN_PAYOUT' AND ref_no = ?", orphanRef);
+      jdbc.update("DELETE FROM restore_orphan_import WHERE file_name = 'ses.csv'");
+      jdbc.update("DELETE FROM restriction WHERE customer_id = ? AND type = 'RESTORE_DIFF'", orphanCustomer);
+    }
     for (String a : ibApps) jdbc.update("DELETE FROM ib_application WHERE order_no = ?", a);
     for (Long c : ibCustomers) {
       jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE parent_ib_id = ?", c);
@@ -220,8 +228,14 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
         fin, cid, TRON_ADDRESS, nowUtc, nowUtc);
     fundTx.add(jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, fin));
     if (jdbc.queryForObject("SELECT COUNT(*) FROM restore_state", Long.class) == 0) {
-      jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 0, ?)", nowUtc);
+      jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc, restore_point_utc) VALUES (1, 0, ?, ?)", nowUtc, nowUtc.minusHours(2));
       restoreSeeded = true;
+      // 第 7 批 B7-5：恢复后孤儿差异（差异页、恢复核对页的孤儿块都列它；说明里的收款地址是哨兵，只许打码）——照财务的做法导入一份付款清单
+      orphanRef = "WD-SES-" + System.nanoTime();
+      String csv = "withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at\n" + orphanRef + ",," + cid + ",tron," + TRON_ADDRESS
+          + ",12.00,completed," + clock.instant().minus(Duration.ofMinutes(30)) + "\n";
+      post("/api/admin/funds/restore-check/orphans/import", sa, Map.of("fileName", "ses.csv", "content", csv)).andExpect(status().isOk());
+      orphanCustomer = cid;
     }
 
     Map<String, Kyc.Upload> files = new LinkedHashMap<>();

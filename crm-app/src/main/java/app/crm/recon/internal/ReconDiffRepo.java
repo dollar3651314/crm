@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -19,10 +20,12 @@ class ReconDiffRepo implements ReconDiffs {
 
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final ApplicationEventPublisher events;
 
-  ReconDiffRepo(JdbcTemplate jdbc, Clock clock) {
+  ReconDiffRepo(JdbcTemplate jdbc, Clock clock, ApplicationEventPublisher events) {
     this.jdbc = jdbc;
     this.clock = clock;
+    this.events = events;
   }
 
   @Override
@@ -74,9 +77,11 @@ class ReconDiffRepo implements ReconDiffs {
 
   @Override
   public void finishAdjustment(long diffId, long fundTxId, String method) {
-    jdbc.update("UPDATE recon_diff SET status=?, handled_by=claimed_by, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?"
+    int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=claimed_by, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?"
         + " WHERE id=? AND adjustment_fund_tx_id=? AND status=?",
         DONE, ClockConfig.utc(clock), method, fundTxId, diffId, fundTxId, WAITING_ADJUSTMENT);
+    // B7-5：孤儿差异标已处理后，提交后另开事务看要不要撤"恢复后差异"限制（不是孤儿差异的，监听那边直接跳过）
+    if (n == 1) events.publishEvent(new RestoreOrphanSettled(diffId));
   }
 
   @Override
@@ -88,9 +93,13 @@ class ReconDiffRepo implements ReconDiffs {
 
   @Override
   public boolean finishMakeup(long diffId, long staffId, long fundTxId) {
-    return jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?, fund_tx_id=?"
-        + " WHERE id=? AND party=? AND diff_type=? AND status=? AND claimed_by=?",
-        DONE, staffId, ClockConfig.utc(clock), METHOD_MAKEUP, fundTxId, fundTxId, diffId, PARTY_TOPUP, TOPUP_MISSING, PROCESSING, staffId) == 1;
+    boolean ok = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?, fund_tx_id=?"
+        + " WHERE id=? AND party=? AND diff_type IN (?, ?) AND status=? AND claimed_by=?",
+        DONE, staffId, ClockConfig.utc(clock), METHOD_MAKEUP, fundTxId, fundTxId, diffId, PARTY_TOPUP, TOPUP_MISSING, RESTORE_ORPHAN_DEPOSIT, PROCESSING,
+        staffId) == 1;
+    // B7-5：恢复后孤儿入金补单了结（少拿钱的一方，本来不加限制；统一发事件，监听那边按客户判）
+    if (ok) events.publishEvent(new RestoreOrphanSettled(diffId));
+    return ok;
   }
 
   @Override

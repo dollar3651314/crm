@@ -54,6 +54,16 @@ public interface ReconDiffs {
   /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
   String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
 
+  // ---- 恢复点之后的孤儿差异（第 7 批 B7-5，R-43-08；server_day = 对方记录时刻的服务器日；对方有、库里没有对应单子）
+  /** TopUP 付款库里没有（财务导入 TopUP 后台导出的付款清单比出来；处理中、审核中的也算）：ref_no = TopUP 提现号，crm_amount = 付款金额（多拿的钱） */
+  String RESTORE_ORPHAN_PAYOUT = "RESTORE_ORPHAN_PAYOUT";
+  /** TopUP 到账库里没有（按天拉到账比出来）：ref_no = TopUP 到账编号，party_amount = 实付到分（少拿的钱，补单入账了结） */
+  String RESTORE_ORPHAN_DEPOSIT = "RESTORE_ORPHAN_DEPOSIT";
+  /** MT5 带 CRM# 的余额 deal 库里没有对应单子：ref_no = deal 号 */
+  String RESTORE_ORPHAN_DEAL = "RESTORE_ORPHAN_DEAL";
+  /** 三种孤儿差异 */
+  java.util.List<String> RESTORE_ORPHAN_TYPES = java.util.List.of(RESTORE_ORPHAN_PAYOUT, RESTORE_ORPHAN_DEPOSIT, RESTORE_ORPHAN_DEAL);
+
   /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";
   /** 处理中：有人领取了（B6-3；{@code claimed_by} = 领取人），30 分钟不动自动放回 {@link #OPEN} */

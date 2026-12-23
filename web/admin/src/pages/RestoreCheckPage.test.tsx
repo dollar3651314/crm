@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
@@ -11,6 +11,8 @@ import { LONG, setupUser } from '../testsupport/user';
 vi.setConfig({ testTimeout: 20_000 });
 const URL = '/api/admin/funds/restore-check';
 const FIN = { ...ME, perms: ['ZJ-01', 'ZJ-06'] };
+const ORPHANS = `${URL}/orphans`;
+const NO_ORPHANS = { present: true, windowFrom: '2026-12-22T05:00:00', summary: { total: 0, done: 0, waitingAdjustment: 0, unsettled: 0 }, diffs: [], imports: [] };
 
 const WD = {
   id: 9, txNo: 'WDR-261222-000009', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', amount: '100.00', chain: 'TRC20', addressMasked: 'Tvd9ER…eSZv',
@@ -39,7 +41,7 @@ test('B7-3 主流程：确认清单 + 待财务确认的出金（恢复前、最
     withdrawals: [{ ...WD, status: 'DONE', check: { verdict: 'PAID', topupRef: 'TopUP W-001', txHash: '0xb73', note: null, prevStatus: 'PAYING', checkedAt: '2026-12-22T10:00:00', staffName: '刘洁', at: '2026-12-22T10:00:00' } }, REVIEW],
     counts: { withdrawals: { total: 2, checked: 1 }, marked: { total: 2, checked: 0 }, waiting: { total: 0, checked: 0 } },
   });
-  const f = loggedIn({ [URL]: () => json(page()), [`${URL}/withdrawals/9/verdict`]: () => json(done) }, FIN);
+  const f = loggedIn({ [ORPHANS]: () => json(NO_ORPHANS), [URL]: () => json(page()), [`${URL}/withdrawals/9/verdict`]: () => json(done) }, FIN);
   renderAt('/funds/restore-check');
   expect(await screen.findByRole('heading', { level: 1, name: '恢复核对' }, LONG)).toBeInTheDocument();
   expect(await screen.findByTestId('restore-check-list', {}, LONG)).toHaveTextContent('确认清单');
@@ -74,7 +76,7 @@ test('B7-3 主流程：确认清单 + 待财务确认的出金（恢复前、最
 });
 
 test('B7-3 被拒：状态已变化显示本页说明（不是员工那条）', async () => {
-  loggedIn({
+  loggedIn({ [ORPHANS]: () => json(NO_ORPHANS),
     [URL]: () => json(page({ withdrawals: [{ ...WD, canResend: true }] })),
     [`${URL}/withdrawals/9/verdict`]: () => apiError(409, 'STATE_CHANGED', '出金单状态已变化（不是待财务确认），请刷新'),
   }, FIN);
@@ -89,7 +91,7 @@ test('B7-3 被拒：状态已变化显示本页说明（不是员工那条）', 
 });
 
 test('B7-3 其他类标已核对：不写说明不发请求；写了提交后显示已核对', async () => {
-  const f = loggedIn({
+  const f = loggedIn({ [ORPHANS]: () => json(NO_ORPHANS),
     [URL]: () => json(page({ withdrawals: [] })),
     [`${URL}/items/20/checked`]: () => json(page({ withdrawals: [], marked: [{ ...ADJ, check: { verdict: 'CHECKED', topupRef: null, txHash: null, note: '一致', prevStatus: 'PENDING', checkedAt: null, staffName: '刘洁', at: '2026-12-22T10:00:00' } }, W2M] })),
   }, FIN);
@@ -110,22 +112,44 @@ test('B7-3 其他类标已核对：不写说明不发请求；写了提交后显
 });
 
 test('B7-3 没有恢复记录：写"不用核对"；没有 ZJ-06：写没有权限、不发请求', async () => {
-  loggedIn({ [URL]: () => json({ present: false }) }, FIN);
+  loggedIn({ [ORPHANS]: () => json(NO_ORPHANS), [URL]: () => json({ present: false }) }, FIN);
   const { unmount } = renderAt('/funds/restore-check');
   expect(await screen.findByText('没有恢复数据记录，不用核对', {}, LONG)).toBeInTheDocument();
   unmount();
-  const f = loggedIn({ [URL]: () => json(page()) }, { ...ME, perms: ['ZJ-01'] });
+  const f = loggedIn({ [ORPHANS]: () => json(NO_ORPHANS), [URL]: () => json(page()) }, { ...ME, perms: ['ZJ-01'] });
   renderAt('/funds/restore-check');
   expect(await screen.findByText('没有恢复核对的权限（ZJ-06）', {}, LONG)).toBeInTheDocument();
   expect(f.mock.calls.filter(([u]) => u === URL)).toHaveLength(0);
 });
 
 test('#157 🔴2：终态失败被拦（查回对不上 / TopUP 已付差异没处理）→ 行里写原因、"终态失败 → 退回"置灰，已付照常可点', async () => {
-  loggedIn({ [URL]: () => json(page({ withdrawals: [{ ...WD, failedBlockedReason: '查回金额/地址/链对不上，不能退回' }] })) }, FIN);
+  loggedIn({ [ORPHANS]: () => json(NO_ORPHANS), [URL]: () => json(page({ withdrawals: [{ ...WD, failedBlockedReason: '查回金额/地址/链对不上，不能退回' }] })) }, FIN);
   renderAt('/funds/restore-check');
   const reason = await screen.findByTestId('failed-blocked-9', {}, LONG);
   expect(reason).toHaveTextContent('不能标终态失败（退回钱包）：查回金额/地址/链对不上，不能退回');
   const row = reason.closest('tr') as HTMLElement;
   expect(within(row).getByRole('button', { name: '终态失败 → 退回' })).toBeDisabled();
   expect(within(row).getByRole('button', { name: '已付 → 已完成' })).toBeEnabled();
+});
+
+test('B7-5 恢复后孤儿差异：汇总 + 没了结的写"挡确认"；选 TopUP 付款清单 → 发文件名和原文 → 显示导入结果、列表刷新；比对到账没拉完 → 提示哪几天', async () => {
+  const D = { id: 31, type: 'RESTORE_ORPHAN_PAYOUT', refNo: 'WD-901', status: 'OPEN', customerNo: 'C8M3QZ7KD2X6', amount: '300.00', detail: 'x', foundAt: '2026-12-22T10:00:00',
+    seenCount: 1, adjustmentNo: null, adjustmentStatus: null, blocking: true };
+  const after = { ...NO_ORPHANS, summary: { total: 1, done: 0, waitingAdjustment: 0, unsettled: 1 }, diffs: [D],
+    imports: [{ id: 1, fileName: 'payouts.csv', rows: 3, inWindow: 2, orphansNew: 1, orphansSeen: 0, staffName: '刘洁', at: '2026-12-22T10:00:00' }] };
+  const f = loggedIn({ [URL]: () => json(page()), [ORPHANS]: () => json(NO_ORPHANS),
+    [`${ORPHANS}/import`]: () => json({ rows: 3, inWindow: 2, orphansNew: 1, orphansSeen: 0, page: after }),
+    [`${ORPHANS}/scan-arrivals`]: () => json({ orphansNew: 0, orphansSeen: 0, incompleteDays: ['2026-12-22'], complete: false, page: after }) }, FIN);
+  renderAt('/funds/restore-check');
+  expect(await screen.findByTestId('orphan-summary', {}, LONG)).toHaveTextContent('共 0 条');
+  expect(screen.getByText(/孤儿差异都已了结/)).toBeInTheDocument();
+  const csv = 'withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at\nWD-901,,8,tron,T1,300.00,completed,2026-12-22T06:20:00Z\n';
+  fireEvent.change(screen.getByTestId('orphan-file'), { target: { files: [new File([csv], 'payouts.csv', { type: 'text/csv' })] } });
+  expect(await screen.findByTestId('orphan-note', {}, LONG)).toHaveTextContent('新差异 1 条');
+  expect(bodyOf(f, `${ORPHANS}/import`)).toEqual([{ fileName: 'payouts.csv', content: csv }]);
+  expect(screen.getByTestId('orphan-blocking-31')).toHaveTextContent('挡确认');
+  expect(screen.getByText(/还有 1 条没了结/)).toBeInTheDocument();
+  expect(screen.getByText('恢复后孤儿付款（TopUP 付了、库里没有出金单）')).toBeInTheDocument();
+  await setupUser().click(screen.getByTestId('orphan-scan'));
+  expect(await screen.findByText(/没拉完，请稍后再点：2026-12-22/, {}, LONG)).toBeInTheDocument();
 });

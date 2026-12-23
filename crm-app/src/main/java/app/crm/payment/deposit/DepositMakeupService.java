@@ -72,7 +72,9 @@ public class DepositMakeupService {
   public Map<String, Object> makeup(AdminContext ctx, long diffId) {
     ReconDiffs.Diff d = diffs.find(diffId);
     if (d == null) throw new BizException(404, "NOT_FOUND", "没有这条差异");
-    if (!ReconDiffs.PARTY_TOPUP.equals(d.party()) || !ReconDiffs.TOPUP_MISSING.equals(d.type()) || d.customerId() == null) {
+    // B7-5：恢复后孤儿入金（备份后到账、恢复后库里没有）同样按实付补单入账（R-43-08；补单入账 24 小时内不能出金照旧）
+    boolean orphan = ReconDiffs.RESTORE_ORPHAN_DEPOSIT.equals(d.type());
+    if (!ReconDiffs.PARTY_TOPUP.equals(d.party()) || !(ReconDiffs.TOPUP_MISSING.equals(d.type()) || orphan) || d.customerId() == null) {
       throw new BizException(409, "DIFF_METHOD", "只有\"TopUP 有到账、crm 没有\"的差异能补单入账");
     }
     if (!ReconDiffs.PROCESSING.equals(d.status()) || d.claimedBy() == null || d.claimedBy() != ctx.staffId()) {
