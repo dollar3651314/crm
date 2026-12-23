@@ -2407,9 +2407,8 @@ test('B8-8 verify-keys 拒绝：没有终端 / 没输入 / 只输一项 / 不在
   assert.deepEqual(resetCalls(dx), []);
 });
 
-test('B8-8 verify-keys 伪终端：真终端里输入不回显（read -s），屏幕上没有任何密钥值；提示、结论照常显示', () => {
-  const d = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
-  const py = `
+// 伪终端里跑 crm（真 pty：read -s 才有意义）。看到提示（以"："结尾）就依次输入 vals；返回屏幕上的全部输出。crm 换成去掉 -s 的副本可做对照
+const PTY_PY = `
 import os, pty, select, sys, time
 args, vals = sys.argv[1:6], sys.argv[6:]
 pid, fd = pty.fork()
@@ -2435,9 +2434,23 @@ _, st = os.waitpid(pid, 0)
 sys.stdout.write(out.decode("utf-8", "replace"))
 sys.exit(os.waitstatus_to_exitcode(st))
 `;
-  const r = spawnSync('python3', ['-I', '-c', py, CRM, sys(), 'verify-keys', '--operator', 'Amos', VK_KEYS, VK_HMAC], {
-    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), PATH: `${d.bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 60_000,
+function ptyRun(crm, args, vals, d, home = tmp('crm-home-')) {
+  return spawnSync('python3', ['-I', '-c', PTY_PY, crm, sys(), ...args, ...vals], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: home, PATH: `${d.bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 60_000,
   });
+}
+/** 对照用：把 ask_secret 的 read -s 去掉的副本（测的是"伪终端用例真能看到回显"，#171 复审 🟡4） */
+function crmWithEcho() {
+  const src = readFileSync(CRM, 'utf8');
+  assert.equal(src.split('IFS= read -r -s line || true').length - 1, 1, 'ask_secret 里的 read -s 只有一处');
+  const p = join(tmp('crm-echo-'), 'crm');
+  writeFileSync(p, src.replace('IFS= read -r -s line || true', 'IFS= read -r line || true'));
+  return p;
+}
+
+test('B8-8 verify-keys 伪终端：真终端里输入不回显（read -s），屏幕上没有任何密钥值；提示、结论照常显示；对照：去掉 -s 的副本屏幕上看得到值（证明这条用例真能抓到回显）', () => {
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+  const r = ptyRun(CRM, ['verify-keys', '--operator', 'Amos'], [VK_KEYS, VK_HMAC], d);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /CRM_DOC_KEYS（全部版本/);
   assert.match(r.stdout, /CRM_DOC_HMAC_KEY（Base64）：/);
@@ -2445,4 +2458,106 @@ sys.exit(os.waitstatus_to_exitcode(st))
   noSecret(r.stdout, '伪终端屏幕');
   const [body] = d.execIn();
   assert.deepEqual([body.docKeys, body.hmacKey], [VK_KEYS, VK_HMAC]);
+  const de = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+  const re = ptyRun(crmWithEcho(), ['verify-keys', '--operator', 'Amos'], [VK_KEYS, VK_HMAC], de);
+  assert.equal(re.status, 0, re.stdout + re.stderr);
+  assert.ok(re.stdout.includes(VK_HMAC), '对照：去掉 -s 后屏幕上应该看得到输入');
+  assert.deepEqual(resetCalls(de), ['/internal/ops/verify-keys']);
+});
+
+// ---- #171 审查 🔴1：crm set-doc-keys（把另存的证件密钥写回 .env；值不进参数、不打印、不进审计；覆盖前二次确认）----
+const ENV_EMPTY = 'CRM_DB_PASSWORD=x\nCRM_DOC_KEYS=\nCRM_DOC_HMAC_KEY=\nCRM_DOC_CURRENT_KEY=1\n';
+// 仅测试：install 生成的"旧值"假密钥
+const OLD_KEYS = 'v1:b2xkLWRvYy1rZXktZmFrZS12MS0wMDAwMDAwMDAwMDA=';
+const OLD_HMAC = 'b2xkLWRvYy1obWFjLWZha2UtMDAwMDAwMDAwMDAwMDA=';
+const ENV_HAD = `CRM_DB_PASSWORD=x\nCRM_DOC_KEYS=${OLD_KEYS}\nCRM_DOC_HMAC_KEY=${OLD_HMAC}\nCRM_DOC_CURRENT_KEY=1\n`;
+const envHome = (content) => { const h = tmp('crm-home-'); writeFileSync(join(h, '.env'), content); return h; };
+const sdkEnv = (h) => readFileSync(join(h, '.env'), 'utf8');
+const sdkClean = (r, d, h, why) => {
+  noSecret(r.stdout + r.stderr + d.calls() + JSON.stringify(d.execIn()), why);
+  for (const f of ['.ops-queue']) if (existsSync(join(h, f))) noSecret(readFileSync(join(h, f), 'utf8'), `${why}：${f}`);
+};
+
+test('#171 🔴1 set-doc-keys 主流程：.env 里两项为空 → 隐藏输入另存的两项 → 写进 .env、当前版本指到最大的 v2；值不在输出、docker 参数、审计里；记一条服务器命令审计（原来为空）；提示下一步 verify-keys', () => {
+  const d = fakeDocker('', resolved());
+  const h = envHome(ENV_EMPTY);
+  const r = confirmRun(['set-doc-keys', '--operator', 'Amos'], d, `${VK_KEYS}\n${VK_HMAC}\n`, { home: h });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const env = sdkEnv(h);
+  assert.match(env, new RegExp(`^CRM_DOC_KEYS=${VK_KEYS.replace(/[+/=]/g, '\\$&')}$`, 'm'));
+  assert.match(env, new RegExp(`^CRM_DOC_HMAC_KEY=${VK_HMAC.replace(/[+/=]/g, '\\$&')}$`, 'm'));
+  assert.match(env, /^CRM_DOC_CURRENT_KEY=2$/m);
+  assert.match(env, /^CRM_DB_PASSWORD=x$/m, '别的变量不动');
+  assert.equal(statSync(join(h, '.env')).mode & 0o777, 0o600);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/server-audit']);
+  const [a] = d.execIn();
+  assert.equal(a.command, 'set-doc-keys');
+  assert.match(a.detail, /原来为空；当前版本 v2；值不记录/);
+  assert.match(r.stdout, /crm verify-keys --operator/);
+  assert.doesNotMatch(r.stdout, /已经有证件密钥/, '原来为空不用确认覆盖');
+  sdkClean(r, d, h, '主流程');
+});
+
+test('#171 🔴1 set-doc-keys 覆盖：.env 里已有值 → 先警告"已有证件会解不开"，确认没输对 → 拒绝、.env 不变；输对"确认覆盖证件密钥" → 覆盖、审计写"覆盖了已有的值"', () => {
+  const d = fakeDocker('', resolved());
+  const h = envHome(ENV_HAD);
+  const r = confirmRun(['set-doc-keys', '--operator', 'Amos'], d, `${VK_KEYS}\n${VK_HMAC}\n确认\n`, { home: h });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /已经有证件密钥.*解不开/);
+  assert.match(r.stdout, /覆盖的确认没输对/);
+  assert.equal(sdkEnv(h), ENV_HAD, '.env 一个字没动');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  sdkClean(r, d, h, '覆盖被拒');
+  const d2 = fakeDocker('', resolved());
+  const r2 = confirmRun(['set-doc-keys', '--operator', 'Amos'], d2, `${VK_KEYS}\n${VK_HMAC}\n确认覆盖证件密钥\n`, { home: h });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.ok(sdkEnv(h).includes(`CRM_DOC_KEYS=${VK_KEYS}\n`) && !sdkEnv(h).includes(OLD_KEYS));
+  assert.deepEqual(resetCalls(d2), ['/internal/ops/server-audit']);
+  assert.match(d2.execIn()[0].detail, /覆盖了已有的值/);
+  sdkClean(r2, d2, h, '覆盖');
+  for (const v of [OLD_KEYS, OLD_HMAC]) assert.ok(!(r2.stdout + JSON.stringify(d2.execIn())).includes(v), '旧值也不打印');
+});
+
+test('#171 🔴1 set-doc-keys 拒绝：没有终端 / 没输入 / 只输一项 / 格式不对 / 版本重复 / 没 --operator → 退出码 1、.env 不变、只记"拒绝·服务器命令"（不带值）；值写在命令行上 → 退出码 2、什么都不调', () => {
+  const cases = [
+    ['没有终端', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS}\n${VK_HMAC}\n`, { tty: false }, /没有终端：crm set-doc-keys 只在服务器终端里/],
+    ['没输入', ['set-doc-keys', '--operator', 'Amos'], '', {}, /两项都要输入；\.env 没动/],
+    ['只输一项', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS}\n\n`, {}, /两项都要输入/],
+    ['格式不对', ['set-doc-keys', '--operator', 'Amos'], `abc\n${VK_HMAC}\n`, {}, /格式不对：CRM_DOC_KEYS 要是 v<版本>:<Base64>/],
+    ['HMAC 不是 32 字节', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS}\nYWJj\n`, {}, /格式不对：CRM_DOC_HMAC_KEY 要是 32 字节/],
+    ['版本重复', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS},${VK_KEYS.split(',')[0]}\n${VK_HMAC}\n`, {}, /重复的版本号/],
+    ['没 --operator', ['set-doc-keys'], `${VK_KEYS}\n${VK_HMAC}\n`, {}, /--operator 必填/],
+  ];
+  for (const [why, args, input, o, msg] of cases) {
+    const d = fakeDocker('', resolved());
+    const h = envHome(ENV_EMPTY);
+    const r = confirmRun(args, d, input, { ...o, home: h });
+    assert.equal(r.status, 1, why + r.stdout + r.stderr);
+    assert.match(r.stdout, msg, why);
+    assert.equal(sdkEnv(h), ENV_EMPTY, `${why}：.env 不变`);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    sdkClean(r, d, h, why);
+  }
+  const dx = fakeDocker('', resolved());
+  const hx = envHome(ENV_EMPTY);
+  const rx = confirmRun(['set-doc-keys', '--operator', 'Amos', VK_KEYS], dx, '', { home: hx });
+  assert.equal(rx.status, 2);
+  assert.match(rx.stdout, /密钥不要写在命令行上/);
+  assert.deepEqual(resetCalls(dx), []);
+  assert.equal(sdkEnv(hx), ENV_EMPTY);
+});
+
+test('#171 🔴1 set-doc-keys 伪终端：输入不回显，屏幕上没有值、.env 里写对了；对照：去掉 -s 的副本屏幕上看得到值', () => {
+  const d = fakeDocker('', resolved());
+  const h = envHome(ENV_EMPTY);
+  const r = ptyRun(CRM, ['set-doc-keys', '--operator', 'Amos'], [VK_KEYS, VK_HMAC], d, h);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  noSecret(r.stdout, '伪终端屏幕');
+  assert.ok(sdkEnv(h).includes(`CRM_DOC_HMAC_KEY=${VK_HMAC}\n`));
+  assert.deepEqual(resetCalls(d), ['/internal/ops/server-audit']);
+  const de = fakeDocker('', resolved());
+  const re = ptyRun(crmWithEcho(), ['set-doc-keys', '--operator', 'Amos'], [VK_KEYS, VK_HMAC], de, envHome(ENV_EMPTY));
+  assert.equal(re.status, 0, re.stdout + re.stderr);
+  assert.ok(re.stdout.includes(VK_HMAC), '对照：去掉 -s 后屏幕上应该看得到输入');
+  assert.deepEqual(resetCalls(de), ['/internal/ops/server-audit']);
 });

@@ -121,7 +121,8 @@
     "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" },
     "关闭划转": { "zh": "关闭划转 / 互转（应急开关）", "en": "Close transfers (emergency switch)" },
     "打开划转": { "zh": "打开划转 / 互转（应急开关）", "en": "Reopen transfers (emergency switch)" },
-    "核对证件密钥": { "zh": "核对证件密钥（crm verify-keys）", "en": "Verify document keys (crm verify-keys)" }
+    "核对证件密钥": { "zh": "核对证件密钥（crm verify-keys）", "en": "Verify document keys (crm verify-keys)" },
+    "写入证件密钥": { "zh": "写入证件密钥（crm set-doc-keys）", "en": "Write document keys (crm set-doc-keys)" }
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },

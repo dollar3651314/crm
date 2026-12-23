@@ -56,6 +56,11 @@
 #                             CRM_DOC_KEYS（全部版本，v1:<base64>,v2:<base64>）和 CRM_DOC_HMAC_KEY，经容器里的本机回环交给 crm-app，只在内存里核对能不能解开库里
 #                             doc_key_check 的校验样本（不解开真实证件）；打出每个版本"通过 / 失败"。值不进命令行参数、不写文件、不打印、不写日志和审计；
 #                             不改 .env、不补样本。没有终端、没输入都不执行（记"拒绝·服务器命令"）。全部通过退出 0，有失败退出 1
+#   crm set-doc-keys --operator <姓名>
+#                             把 Amos 另存的证件密钥写回 .env（#171 审查 🔴1：恢复到新机器时 install 已生成新密钥、setup 不管这两项，没法写回旧的）：执行人核对同 reset-2fa；
+#                             要真终端，隐藏输入 CRM_DOC_KEYS（全部版本）和 CRM_DOC_HMAC_KEY，核格式（每个版本 32 字节 Base64），经标准输入写进 .env（值不进命令行参数、
+#                             不打印、不写日志），CRM_DOC_CURRENT_KEY 指到最大的版本；.env 里已有值时先警告"已有证件会解不开"、输入"确认覆盖证件密钥"才写。
+#                             记一条服务器命令审计（只记版本号、覆盖与否）。crm-app 下次被 crm update / crm restore 拉起时读新值；写完用 crm verify-keys 核对
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -2057,6 +2062,63 @@ cmd_verify_keys() {
   exit 1
 }
 
+# ---- #171 审查 🔴1：crm set-doc-keys（把另存的证件密钥写回 .env）----
+SET_DOC_KEYS_ACK="确认覆盖证件密钥"
+# 核格式：标准输入两行（CRM_DOC_KEYS、CRM_DOC_HMAC_KEY），值不进参数。通过打印最大版本号；不通过退出 1、只打印原因（不带值）
+doc_keys_check() { python3 -c '
+import base64, binascii, re, sys
+lines = sys.stdin.read().split("\n")
+keys, hmac = lines[0], (lines[1] if len(lines) > 1 else "")
+def b32(v):
+    try: return len(base64.b64decode(v, validate=True)) == 32
+    except (binascii.Error, ValueError): return False
+vs = []
+for part in keys.split(","):
+    m = re.fullmatch(r"v([1-9][0-9]{0,2}):(\S+)", part.strip())
+    if not m or not b32(m.group(2)): print("CRM_DOC_KEYS 要是 v<版本>:<Base64>（多个版本用逗号隔开，每个 32 字节）"); sys.exit(1)
+    vs.append(int(m.group(1)))
+if len(set(vs)) != len(vs): print("CRM_DOC_KEYS 里有重复的版本号"); sys.exit(1)
+if not b32(hmac.strip()): print("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64"); sys.exit(1)
+print(max(vs))'; }
+cmd_set_doc_keys() {
+  local op="" keys hmac why top had=0 v
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      *) say "用法：sudo crm set-doc-keys --operator <姓名>（密钥不要写在命令行上：回车后按提示隐藏输入）"; exit 2 ;;
+    esac
+  done
+  check_operator set-doc-keys "$op"
+  guard_paths
+  [ -f "$CRM_HOME/.env" ] || refuse set-doc-keys "$op" "没有 $CRM_HOME/.env：先执行 crm install；.env 没动"
+  have_tty || refuse set-doc-keys "$op" "没有终端：crm set-doc-keys 只在服务器终端里由人输入（不接受管道、脚本）；.env 没动"
+  say "把另存的证件密钥写回 $CRM_HOME/.env。输入时屏幕上不显示；值不打印、不写日志、不进审计。"
+  ask_secret "CRM_DOC_KEYS（全部版本，格式 v1:<base64>,v2:<base64>）：" || refuse set-doc-keys "$op" "没有终端；.env 没动"
+  keys=$REPLY_LINE; REPLY_LINE=""
+  ask_secret "CRM_DOC_HMAC_KEY（Base64）：" || refuse set-doc-keys "$op" "没有终端；.env 没动"
+  hmac=$REPLY_LINE; REPLY_LINE=""
+  if [ -z "$keys" ] || [ -z "$hmac" ]; then keys=""; hmac=""; refuse set-doc-keys "$op" "两项都要输入；.env 没动"; fi
+  if ! why="$(printf '%s\n%s' "$keys" "$hmac" | doc_keys_check)"; then keys=""; hmac=""; refuse set-doc-keys "$op" "格式不对：$why（值不显示）；.env 没动"; fi
+  top=$why
+  for v in CRM_DOC_KEYS CRM_DOC_HMAC_KEY; do [ -n "$(env_value "$v")" ] && had=1; done
+  if [ "$had" = 1 ]; then
+    say "⚠ $CRM_HOME/.env 里已经有证件密钥（install 生成的或以前写的）。覆盖后，用原来那套密钥加密的证件会解不开——"
+    say "  只有在恢复到新机器、要换回另存的那套时才覆盖；不确定就先用 crm verify-keys 核对另存的那套。"
+    ask "确认覆盖就输入\"$SET_DOC_KEYS_ACK\"：" || { keys=""; hmac=""; refuse set-doc-keys "$op" "没有终端，不能确认覆盖；.env 没动"; }
+    if [ "$REPLY_LINE" != "$SET_DOC_KEYS_ACK" ]; then keys=""; hmac=""; refuse set-doc-keys "$op" "覆盖的确认没输对（$(input_brief "$REPLY_LINE")）；.env 没动"; fi
+  fi
+  printf '%s' "$keys" | env_put CRM_DOC_KEYS || { keys=""; hmac=""; say "✗ 没写进去（.env 写不了）"; exit 1; }
+  printf '%s' "$hmac" | env_put CRM_DOC_HMAC_KEY || { keys=""; hmac=""; say "✗ CRM_DOC_HMAC_KEY 没写进去（.env 写不了）；CRM_DOC_KEYS 已换，重新执行一次"; exit 1; }
+  keys=""; hmac=""
+  printf '%s' "$top" | env_put CRM_DOC_CURRENT_KEY
+  chmod 600 "$CRM_HOME/.env"
+  if [ "$had" = 1 ]; then why="覆盖了已有的值"; else why="原来为空"; fi
+  server_audit set-doc-keys "$op" "写入证件密钥（$why；当前版本 v$top；值不记录）"
+  say "✓ 已写进 $CRM_HOME/.env（值不打印）：CRM_DOC_KEYS、CRM_DOC_HMAC_KEY，CRM_DOC_CURRENT_KEY = $top"
+  say "  crm-app 下次被拉起时读新值（恢复流程里 crm restore 启动它；平时定时器的 crm update 发现配置变了会重建它）"
+  say "  下一步：sudo crm verify-keys --operator <姓名>，输入同一套，核对每个版本都\"通过\""
+}
+
 main() {
   case "${1:-help}" in
     install) shift; cmd_install "$@" ;;
@@ -2075,6 +2137,7 @@ main() {
     restore) shift; cmd_restore "$@" ;;
     restore-confirm) shift; cmd_restore_confirm "$@" ;;
     verify-keys) shift; cmd_verify_keys "$@" ;;
+    set-doc-keys) shift; cmd_set_doc_keys "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac
