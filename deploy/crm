@@ -1356,6 +1356,8 @@ if len(sys.argv) > 2: print(d.get("digest", "")); sys.exit(0)
 for g in d.get("groups", []):
     nos = "、".join(g.get("nos", [])) or "（无）"
     print("  %s：%d 笔，%s USDT：%s" % (g.get("label", g.get("group")), g.get("count", 0), g.get("amount", "0.00"), nos))
+    if g.get("heldCount", 0):
+        print("    另有挂起中 %d 笔，%s USDT（挂起解除后由执行任务发，不计入合计）：%s" % (g["heldCount"], g.get("heldAmount", "0.00"), "、".join(g.get("heldNos", []))))
 print("  合计：%d 笔，%s USDT" % (d.get("totalCount", 0), d.get("totalAmount", "0.00")))' "$@"; }
 # 接口拒绝时的说明（message + 挡住的单号）
 restore_refusal() { python3 -c '

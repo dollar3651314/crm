@@ -5,8 +5,8 @@
 CREATE TABLE restore_confirm_log (
   id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   kind           VARCHAR(16)     NOT NULL COMMENT 'PREVIEW 预览 / CONFIRM 确认',
-  result         VARCHAR(32)     NOT NULL COMMENT 'LISTED 已列清单 / BLOCKED 有挡确认的单 / COUNT_MISMATCH 笔数对不上 / LIST_CHANGED 清单变了 / NOT_PENDING 不在待确认 / CONFIRMED 已确认',
-  summary_json   JSON            NULL COMMENT '清单摘要（每组笔数、总金额、单号；被挡时是挡住的单号）',
+  result         VARCHAR(32)     NOT NULL COMMENT 'LISTED 已列清单 / BLOCKED 有挡确认的单 / COUNT_MISMATCH 笔数对不上 / LIST_CHANGED 清单变了 / NOT_PENDING 不在待确认 / VERIFY_ONLY 演练模式不许确认 / CONFIRMED 已确认',
+  summary_json   JSON            NULL COMMENT '清单摘要（每组笔数、总金额、单号、挂起中不计入合计的单；被挡时是挡住的单号）',
   digest         CHAR(64)        NULL COMMENT '清单摘要的 SHA-256',
   input_count    INT             NULL COMMENT 'Amos 输入的总笔数（预览没有）',
   total_count    INT             NULL COMMENT '清单的总笔数',
@@ -24,5 +24,5 @@ ALTER TABLE restore_state
   ADD COLUMN resume_owner     VARCHAR(64) NULL COMMENT '确认后执行任务的租约持有者（第 7 批 B7-4）',
   ADD COLUMN resume_until_utc DATETIME(3) NULL COMMENT '租约到期（UTC）';
 
--- 3. 待发划转（两个方向）确认后先按 CRM#单号 查 MT5：查询失败的连续次数，满 3 次转人工（restore_check = MANUAL，不再自动发）。
+-- 3. 待发划转（两个方向）确认后先按 CRM#单号 查 MT5：查询失败的连续次数，满 3 次转待人工（status = MANUAL，进财务待办，不再自动发）。
 ALTER TABLE fund_tx ADD COLUMN restore_query_fails TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '确认后按 CRM# 查 MT5 连续失败次数（第 7 批 B7-4）' AFTER restore_prev_status;

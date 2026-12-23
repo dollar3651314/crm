@@ -63,6 +63,11 @@ class RestoreOpsHttpTest extends AdminTestSupport {
     return jdbc.queryForObject(sql, Long.class);
   }
 
+  /** 除"拒绝·服务器命令"以外的审计条数（被拒的请求不许写别的审计，尤其"恢复数据确认"） */
+  long otherAudits() {
+    return count("SELECT COUNT(*) FROM audit_log WHERE action <> '拒绝·服务器命令'");
+  }
+
   boolean pending() {
     return Boolean.TRUE.equals(jdbc.queryForObject("SELECT pending FROM restore_state WHERE id=1", Boolean.class));
   }
@@ -83,15 +88,18 @@ class RestoreOpsHttpTest extends AdminTestSupport {
   void refusedAtTheDoor() throws Exception {
     openGate();
     String token = opsController.tokenForTests();
-    long r0 = count(REFUSED), l0 = count(LOGS), c0 = count(CONFIRMED);
+    long r0 = count(REFUSED), l0 = count(LOGS), c0 = count(CONFIRMED), o0 = otherAudits();
     ops(PREVIEW, null, body("operator", "Amos", "identity", IDN)).andExpect(status().isNotFound());
+    assertThat(otherAudits()).isEqualTo(o0);
     ops(CONFIRM, "wrong", body("operator", "Amos", "identity", IDN, "digest", "x", "inputCount", 0)).andExpect(status().isNotFound());
+    assertThat(otherAudits()).isEqualTo(o0);
     assertThat(count(REFUSED)).as("令牌不对不记拒绝（和别的服务器命令一样）").isEqualTo(r0);
     assertThat(count(LOGS)).isEqualTo(l0);
     assertThat(pending()).isTrue();
 
     ops(CONFIRM, token, body("identity", IDN, "digest", "x", "inputCount", 0)).andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("OPERATOR_REQUIRED"));
+    assertThat(otherAudits()).isEqualTo(o0);
     assertThat(count(REFUSED)).as("没填执行人记一条拒绝").isEqualTo(r0 + 1);
     assertThat(count(LOGS)).isEqualTo(l0);
     assertThat(count(CONFIRMED)).isEqualTo(c0);
@@ -99,6 +107,7 @@ class RestoreOpsHttpTest extends AdminTestSupport {
 
     jdbc.update("UPDATE restore_state SET pending=0 WHERE id=1");
     ops(PREVIEW, token, body("operator", "Amos", "identity", IDN)).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESTORE_NOT_PENDING"));
+    assertThat(otherAudits()).isEqualTo(o0);
     assertThat(count(LOGS)).as("不在待确认也记一行").isEqualTo(l0 + 1);
     assertThat(count(CONFIRMED)).isEqualTo(c0);
   }
@@ -112,13 +121,15 @@ class RestoreOpsHttpTest extends AdminTestSupport {
     JsonNode p = JSON.readTree(pre.getResponse().getContentAsString());
     int total = p.get("totalCount").asInt();
     String digest = p.get("digest").asString();
-    long c0 = count(CONFIRMED);
+    long c0 = count(CONFIRMED), o0 = otherAudits();
     ops(CONFIRM, token, body("operator", "Amos", "identity", IDN, "digest", digest, "inputCount", total + 1)).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("RESTORE_COUNT_MISMATCH"));
+    assertThat(otherAudits()).isEqualTo(o0);
     assertThat(pending()).isTrue();
     assertThat(count(CONFIRMED)).isEqualTo(c0);
     ops(CONFIRM, token, body("operator", "Amos", "identity", IDN, "digest", "0".repeat(64), "inputCount", total)).andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("RESTORE_LIST_CHANGED"));
+    assertThat(otherAudits()).isEqualTo(o0);
     assertThat(pending()).isTrue();
     assertThat(count(CONFIRMED)).isEqualTo(c0);
     ops(CONFIRM, token, body("operator", "Amos", "identity", IDN, "digest", digest, "inputCount", total)).andExpect(status().isOk());

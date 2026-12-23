@@ -56,7 +56,7 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.WALLET_TO_MT5, transfer(),
       FundTxType.TRANSFER_CHILD, transfer(),
       FundTxType.MT5_TO_WALLET, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED, FundTxStatus.MANUAL), // MANUAL：第 7 批 B7-4
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED, FundTxStatus.UNKNOWN),
           FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
           FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED)),
@@ -86,8 +86,9 @@ public class FundTxServiceImpl implements FundTxService {
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(
+        // 第 7 批 B7-4：恢复确认后待发的单查 MT5 失败 3 轮 / 同号不同额 → 待人工（不发，进财务待办）
         FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED,
-            FundTxStatus.FAILED_VOID),
+            FundTxStatus.FAILED_VOID, FundTxStatus.MANUAL),
         FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED,
             FundTxStatus.FAILED_VOID, FundTxStatus.UNKNOWN),
         FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),

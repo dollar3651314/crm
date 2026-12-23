@@ -146,6 +146,7 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
   void unpark() {
     stuck.on = false;
     mt5.failFind = false;
+    mt5.crashOnSend = false;
     jdbc.update("DELETE FROM restore_state");
     for (Long c : mine) {
       // 本用例的单收尾成终态（不留给别的用例的全局重发 / 定时任务捡）
@@ -270,6 +271,15 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
   long maxAudit() {
     Long id = jdbc.queryForObject("SELECT COALESCE(MAX(id),0) FROM audit_log", Long.class);
     return id;
+  }
+
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> group(Map<String, Object> view, String group) {
+    for (Object o : (List<Object>) view.get("groups")) {
+      Map<String, Object> g = (Map<String, Object>) o;
+      if (group.equals(g.get("group"))) return g;
+    }
+    throw new AssertionError("没有这一组 " + group);
   }
 
   @SuppressWarnings("unchecked")
@@ -440,8 +450,13 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
     assertWallet(c, "970.00", "0.00");
   }
 
+  /** 财务待办"划转待人工"那一条按这个数（FundManualTodoSource） */
+  boolean inManualTodo(long id) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type IN ('WALLET_TO_MT5','MT5_TO_WALLET') AND status='MANUAL' AND id=?", Long.class, id) == 1;
+  }
+
   @Test
-  @DisplayName("B7-4 查 MT5 失败：不发、下一轮再查（后面的出金照发）；连续 3 轮 → 转人工（restore_check = MANUAL）、MT5 0 次")
+  @DisplayName("B7-4 查 MT5 失败：不发、下一轮再查（后面的出金照发）；连续 3 轮 → 待人工（MANUAL，进财务待办、清掉待核对标记、高危审计）、MT5 0 次")
   void mt5QueryFailsThreeTimes() {
     long c = cust("1000.00");
     long login = account(c, "0.00");
@@ -454,12 +469,87 @@ class RestoreConfirmDbTest extends WithdrawalPayoutContractSupport {
     mt5.failFind = true;
     assertThat(confirm.resumeRound().get(RestoreResume.TRANSFER)).containsEntry(RestoreResume.Result.RETRY, 1);
     assertThat(confirm.resumeRound().get(RestoreResume.TRANSFER)).containsEntry(RestoreResume.Result.RETRY, 1);
-    assertThat(confirm.resumeRound().get(RestoreResume.TRANSFER)).containsEntry(RestoreResume.Result.FAILED, 1);
-    assertThat(jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id=?", String.class, t.id())).isEqualTo("MANUAL");
     assertThat(status(t.id())).isEqualTo("PENDING");
+    assertThat(confirm.resumeRound().get(RestoreResume.TRANSFER)).containsEntry(RestoreResume.Result.FAILED, 1);
+    assertThat(status(t.id())).as("#159 审查 🟡1：有出口（待人工）").isEqualTo("MANUAL");
+    assertThat(inManualTodo(t.id())).as("进财务待办").isTrue();
+    assertThat(jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id=?", String.class, t.id())).isEqualTo("NONE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='恢复确认后转人工' AND object_id=? AND high_risk=1", Long.class, String.valueOf(t.id())))
+        .isEqualTo(1L);
     mt5.failFind = false;
     assertThat(confirm.resumeRound()).as("转人工后不再自动发").isEmpty();
     assertThat(mt5.sendsTo(login)).hasSize(sends);
+    assertWallet(c, "1000.00", "30.00");
+  }
+
+  @Test
+  @DisplayName("B7-4（#159 审查 🟡1）：认领后、发 MT5 前进程崩了 → 标记已和认领一起清、单子是处理中有发出时刻；不会再被执行任务发；"
+      + "现有的超时转状态不明 → 按单号查不到满 30 分钟 → 待人工（财务待办），全程 MT5 0 次")
+  void crashAfterClaim() {
+    long c = cust("1000.00");
+    long login = account(c, "0.00");
+    FundTx t = pendingTransfer(c, login, "30.00", false);
+    int sends = mt5.sendsTo(login).size();
+    openGate(25);
+    checks.markChecked(t.id(), "看了", finance());
+    Map<String, Object> pre = confirm.preview("Amos", "服务器命令·Amos", ID);
+    confirm.confirm("Amos", "服务器命令·Amos", ID, (String) pre.get("digest"), 1);
+    mt5.crashOnSend = true;
+    assertThatThrownBy(() -> confirm.resumeRound()).isInstanceOf(ContractMt5Fake.Crash.class);
+    mt5.crashOnSend = false;
+    Map<String, Object> row = jdbc.queryForMap("SELECT status, restore_check, sent_at_utc FROM fund_tx WHERE id=?", t.id());
+    assertThat(row.get("status")).isEqualTo("PROCESSING");
+    assertThat(row.get("restore_check")).as("清标记和认领同一事务").isEqualTo("NONE");
+    assertThat(row.get("sent_at_utc")).isNotNull();
+    assertThat(confirm.resumeRound()).as("不在清单里了，执行任务不会再发").isEmpty();
+    // 现有出口：处理中超过 30 秒 → 状态不明 → 按单号查不到满 30 分钟 → 待人工
+    jdbc.update("UPDATE fund_tx SET sent_at_utc = sent_at_utc - INTERVAL 1 MINUTE WHERE id=?", t.id());
+    transfers.markStaleUnknown();
+    assertThat(status(t.id())).isEqualTo("UNKNOWN");
+    jdbc.update("UPDATE fund_tx SET unknown_at_utc = unknown_at_utc - INTERVAL 31 MINUTE, sent_at_utc = sent_at_utc - INTERVAL 31 MINUTE WHERE id=?", t.id());
+    transfers.resolveUnknown();
+    assertThat(status(t.id())).isEqualTo("MANUAL");
+    assertThat(inManualTodo(t.id())).isTrue();
+    assertThat(mt5.sendsTo(login)).as("没发过、也不重发").hasSize(sends);
+    assertWallet(c, "1000.00", "30.00");
+  }
+
+  @Test
+  @DisplayName("B7-4：恢复后发划转只认还标着待核对的单（锁后重看）：标记已被别处清掉的 → 跳过、MT5 0 次")
+  void resumeRequiresMarkAfterLock() {
+    long c = cust("1000.00");
+    long login = account(c, "0.00");
+    FundTx t = pendingTransfer(c, login, "30.00", false);
+    int sends = mt5.sendsTo(login).size();
+    openGate(25);
+    checks.markChecked(t.id(), "看了", finance());
+    Map<String, Object> pre = confirm.preview("Amos", "服务器命令·Amos", ID);
+    confirm.confirm("Amos", "服务器命令·Amos", ID, (String) pre.get("digest"), 1);
+    jdbc.update("UPDATE fund_tx SET restore_check='NONE' WHERE id=?", t.id());
+    assertThat(transfers.resumeAfterRestore(t.id())).isEqualTo(TransferService.Resumed.SKIPPED);
+    assertThat(status(t.id())).isEqualTo("PENDING");
+    assertThat(mt5.sendsTo(login)).hasSize(sends);
+  }
+
+  @Test
+  @DisplayName("B7-4（#159 审查 🟡3）：标再发但挂起中的出金 → 预览单列（不计入合计、单号看得见）；挂起解除后执行任务发")
+  void heldPayoutListedSeparately() {
+    long c = cust("300.00");
+    openGate(25);
+    WithdrawalPayoutOps.View w = finConfirm(c, "50.00");
+    checks.verdict(w.id(), RestoreCheckService.RESEND, "TopUP 查无此单", wallClock(), null, null, finance());
+    tx(() -> payouts.add(w.id(), "RISK", app.crm.common.audit.Audit.Actor.system()));
+    Map<String, Object> pre = confirm.preview("Amos", "服务器命令·Amos", ID);
+    assertThat(pre.get("totalCount")).as("不计入合计").isEqualTo(0);
+    assertThat(nos(pre, RestoreResume.PAYOUT)).isEmpty();
+    assertThat(group(pre, RestoreResume.PAYOUT).get("heldNos")).isEqualTo(List.of(w.txNo()));
+    assertThat(group(pre, RestoreResume.PAYOUT).get("heldCount")).isEqualTo(1);
+    confirm.confirm("Amos", "服务器命令·Amos", ID, (String) pre.get("digest"), 0);
+    confirm.resumeRound();
+    assertThat(topupPayouts(w.txNo())).as("挂起中不发").isZero();
+    tx(() -> payouts.remove(w.id(), "RISK", app.crm.common.audit.Audit.Actor.system()));
+    assertThat(confirm.resumeRound().get(RestoreResume.PAYOUT)).containsEntry(RestoreResume.Result.SENT, 1);
+    assertThat(topupPayouts(w.txNo())).isEqualTo(1);
   }
 
   @Test

@@ -2,6 +2,7 @@ package app.crm.restore.internal;
 
 import app.crm.common.audit.Audit;
 import app.crm.common.error.BizException;
+import app.crm.common.outbound.OutboundGate;
 import app.crm.common.time.ClockConfig;
 import app.crm.restore.api.RestoreConfirmOps;
 import app.crm.restore.api.RestoreResume;
@@ -39,8 +40,12 @@ class RestoreConfirmService implements RestoreConfirmOps {
   private final Audit audit;
   private final List<RestoreResume> groups;
   private final RestoreResumeJob job;
+  private final OutboundGate outbound;
 
-  RestoreConfirmService(RestoreStateRepo repo, TransactionTemplate tx, Clock clock, Audit audit, List<RestoreResume> groups, RestoreResumeJob job) {
+  RestoreConfirmService(RestoreStateRepo repo, TransactionTemplate tx, Clock clock, Audit audit, List<RestoreResume> groups, RestoreResumeJob job,
+      org.springframework.beans.factory.ObjectProvider<OutboundGate> outbound) {
+    // 平时没有 OutboundGate 这个 Bean（照常发 = SEND），只有 verify profile 注册只记录的那个
+    this.outbound = outbound.getIfAvailable(() -> OutboundGate.SEND);
     this.repo = repo;
     this.tx = tx;
     this.clock = clock;
@@ -82,6 +87,11 @@ class RestoreConfirmService implements RestoreConfirmOps {
       m.put("count", items.size());
       m.put("amount", amount.setScale(2).toPlainString());
       m.put("nos", items.stream().map(RestoreResume.Item::no).toList());
+      // #159 审查 🟡3：暂时不执行的（挂起中的再发出金）单列，不计入合计；也进摘要（挂起状态变了要重新预览）
+      List<RestoreResume.Item> held = g.held();
+      m.put("heldCount", held.size());
+      m.put("heldAmount", held.stream().map(RestoreResume.Item::amount).reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2).toPlainString());
+      m.put("heldNos", held.stream().map(RestoreResume.Item::no).toList());
       out.add(m);
       total += items.size();
       sum = sum.add(amount);
@@ -91,6 +101,7 @@ class RestoreConfirmService implements RestoreConfirmOps {
 
   @Override
   public Map<String, Object> preview(String operator, String actorName, Map<String, String> identity) {
+    requireNotVerifyOnly("PREVIEW", operator, actorName, identity, null);
     requirePending("PREVIEW", operator, actorName, identity, null);
     requireNoBlockers("PREVIEW", operator, actorName, identity, null);
     Listing l = listing();
@@ -100,6 +111,7 @@ class RestoreConfirmService implements RestoreConfirmOps {
 
   @Override
   public Map<String, Object> confirm(String operator, String actorName, Map<String, String> identity, String digest, Integer inputCount) {
+    requireNotVerifyOnly("CONFIRM", operator, actorName, identity, inputCount);
     requirePending("CONFIRM", operator, actorName, identity, inputCount);
     requireNoBlockers("CONFIRM", operator, actorName, identity, inputCount);
     Listing l = listing();
@@ -129,7 +141,6 @@ class RestoreConfirmService implements RestoreConfirmOps {
       log("CONFIRM", "NOT_PENDING", null, l.digest(), inputCount, l.total(), operator, actorName, identity);
       throw new BizException(409, "RESTORE_NOT_PENDING", "已经确认过了（或不在恢复数据待确认状态），这次什么都没执行");
     }
-    job.kick();
     Map<String, Object> out = l.view();
     out.put("confirmedAt", now.toString());
     return out;
@@ -145,6 +156,16 @@ class RestoreConfirmService implements RestoreConfirmOps {
     if (pending) return;
     log(kind, "NOT_PENDING", null, null, input, null, operator, actorName, identity);
     throw new BizException(409, "RESTORE_NOT_PENDING", "现在不在恢复数据待确认状态（没恢复过，或已经确认过了）");
+  }
+
+  /**
+   * #159 审查 🟡2：演练模式（verify profile，{@code crm restore --verify-only} 起的 crm-app）只校验、不外发，不许确认。
+   * 宿主机脚本已按 {@code .verify-only} 拒一次，这里是 Java 侧第二道（不信宿主机那一道一定在）。
+   */
+  private void requireNotVerifyOnly(String kind, String operator, String actorName, Map<String, String> identity, Integer input) {
+    if (!outbound.recordOnly()) return;
+    log(kind, "VERIFY_ONLY", null, null, input, null, operator, actorName, identity);
+    throw new BizException(409, "RESTORE_VERIFY_ONLY", "演练模式（只校验、不外发）不能确认恢复数据；restore.pending 仍为真");
   }
 
   private void requireNoBlockers(String kind, String operator, String actorName, Map<String, String> identity, Integer input) {

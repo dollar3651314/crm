@@ -22,7 +22,7 @@ public interface RestoreConfirmOps {
   Map<String, Object> confirm(String operator, String actorName, Map<String, String> identity, String digest, Integer inputCount);
 
   /**
-   * 确认后的执行任务跑一轮（每分钟的定时任务、确认后马上那一轮都走这里；没拿到租约 / 还没确认 = 空）：返回每组每种结果的张数（组键 → 结果 → 张数）。
+   * 确认后的执行任务跑一轮（每分钟的定时任务走这里；没拿到租约 / 还没确认 = 空）：返回每组每种结果的张数（组键 → 结果 → 张数）。
    * 不能在事务里调（要发 HTTP）。
    */
   Map<String, Map<RestoreResume.Result, Integer>> resumeRound();

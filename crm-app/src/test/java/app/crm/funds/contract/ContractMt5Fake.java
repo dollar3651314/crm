@@ -52,6 +52,16 @@ final class ContractMt5Fake extends MtGatewayClient {
   /** 已执行的余额成交：ticket、login、comment、profit、time（服务器秒）、看得见没有 */
   private final List<Object[]> deals = new ArrayList<>();
 
+  /** 第 7 批 B7-4（#159 审查 🟡1）：为真时 tradeBalance 一进来就抛 {@link Crash}（Error，调用方不 catch），模拟"认领提交后、发 MT5 前进程崩了" */
+  volatile boolean crashOnSend;
+
+  /** 模拟进程崩溃（不是业务异常，各层的 catch (RuntimeException) 都接不住） */
+  static final class Crash extends Error {
+    Crash() {
+      super("用例：模拟进程崩溃");
+    }
+  }
+
   /** 第 7 批 B7-4：为真时按单号查成交抛 502（和 MtGatewayClient.findDeals 查询失败一样），模拟"查询失败" */
   volatile boolean failFind;
 
@@ -104,6 +114,7 @@ final class ContractMt5Fake extends MtGatewayClient {
 
   @Override
   public synchronized GatewayResult tradeBalance(long login, BigDecimal signedAmount, String comment, boolean checkMargin) {
+    if (crashOnSend) throw new Crash();
     // 和 MtGatewayClient.tradeBalance 开头的校验一样
     if (signedAmount == null || signedAmount.signum() == 0 || signedAmount.stripTrailingZeros().scale() > 2) {
       throw new IllegalArgumentException("金额不能为 0、最多两位小数");

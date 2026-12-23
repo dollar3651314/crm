@@ -8,8 +8,6 @@ import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -30,15 +28,10 @@ class RestoreResumeJob {
   static final int LEASE_MINUTES = 10;
   private final RestoreStateRepo repo;
   private final List<RestoreResume> groups;
-  private final ObjectProvider<TaskScheduler> scheduler;
-  private final boolean kickAfterConfirm;
 
-  RestoreResumeJob(RestoreStateRepo repo, List<RestoreResume> groups, ObjectProvider<TaskScheduler> scheduler,
-      @org.springframework.beans.factory.annotation.Value("${crm.restore.kick-after-confirm:true}") boolean kickAfterConfirm) {
-    this.kickAfterConfirm = kickAfterConfirm;
+  RestoreResumeJob(RestoreStateRepo repo, List<RestoreResume> groups) {
     this.repo = repo;
     this.groups = groups.stream().sorted(Comparator.comparingInt(RestoreResume::order)).toList();
-    this.scheduler = scheduler;
   }
 
   @Scheduled(fixedDelayString = "${crm.restore.resume-ms:60000}", initialDelayString = "${crm.restore.resume-initial-delay-ms:60000}")
@@ -51,12 +44,6 @@ class RestoreResumeJob {
     }
   }
 
-  /** 确认之后马上交给调度线程跑一轮（不在请求线程上发 HTTP）；没有调度器就等每分钟那一轮 */
-  void kick() {
-    if (!kickAfterConfirm) return; // 测试 profile 关掉：用例自己调 runOnce，结果确定
-    TaskScheduler s = scheduler.getIfAvailable();
-    if (s != null) s.schedule(this::run, java.time.Instant.now());
-  }
 
   /**
    * 跑一轮；返回每组每种结果的张数（没拿到租约 = 空）。

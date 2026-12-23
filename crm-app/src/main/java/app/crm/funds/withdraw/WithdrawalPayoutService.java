@@ -532,6 +532,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL) ORDER BY f.id", Long.class);
   }
 
+  /** 标了再发、但还在挂起中的出金（预览单列，不计入合计；挂起解除后进 {@link #restoreResendIds}）；只读 */
+  public List<Long> restoreResendHeldIds() {
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT' AND f.restore_check='PENDING_CHECK'"
+        + " AND EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL) ORDER BY f.id", Long.class);
+  }
+
   /**
    * 恢复确认后发一张标了再发的出金（R-43-05 ③、R-05-19、AC-05-74、AC-05-75 a）：原单号、新 Idempotency-Key（第 n+1 次），出金开关关着也发（开关只拦新提交）。
    * 锁顺序同 {@link #resendRound}：钱包行 → 出金单；锁后再判状态和标记，发前查风控限制、欠款、冲正（R-05-20，有就挂起、不发）。

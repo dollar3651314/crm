@@ -116,7 +116,6 @@
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
     "nightly_run": { "zh": "夜间任务链（服务器日）", "en": "Nightly job chain (server day)" },
-    "restore_state": { "zh": "恢复数据状态", "en": "Restore state" },
     "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },
     "ib_application": { "zh": "IB 申请", "en": "IB application" },
     "ib_move_order": { "zh": "IB 换上级单", "en": "IB parent change order" },
@@ -144,7 +143,8 @@
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
     "fund_tx": { "zh": "资金单", "en": "Funding order" },
     "restriction": { "zh": "客户限制", "en": "Customer restriction" },
-    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" }
+    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" },
+    "restore_state": { "zh": "恢复数据状态", "en": "Restore state" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

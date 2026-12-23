@@ -43,6 +43,14 @@ public interface RestoreResume {
    */
   Result run(long id);
 
+  /**
+   * 这一组里暂时不执行、但要让确认的人看得见的单（#159 审查 🟡3：标了再发、还在挂起中的出金，挂起解除后由执行任务发）。
+   * 预览清单里单列，<b>不计入</b>要输入的合计；只读。
+   */
+  default List<Item> held() {
+    return List.of();
+  }
+
   /** 挡确认的单号 / 差异号（还没核完、不支持自动发的）；空 = 不挡 */
   default List<String> blockers() {
     return List.of();

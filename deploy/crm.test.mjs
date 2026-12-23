@@ -1752,6 +1752,17 @@ test('B7-4 restore-confirm：列清单 → 输对总笔数 → 调确认接口�
   assert.equal(conf.inputCount, 3);
 });
 
+test('B7-4 restore-confirm（#159 审查 🟡3）：挂起中的再发出金单列一行、写明不计入合计，合计仍是要执行的笔数', () => {
+  const listing = structuredClone(LISTING);
+  Object.assign(listing.groups[3], { heldCount: 1, heldAmount: '30.00', heldNos: ['W5'] });
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, listing) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, '3\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /另有挂起中 1 笔，30\.00 USDT（挂起解除后由执行任务发，不计入合计）：W5/);
+  assert.match(r.stdout, /合计：3 笔，110\.00 USDT/);
+  assert.equal(d.execIn()[1].inputCount, 3);
+});
+
 test('B7-4 restore-confirm：输错的笔数原样交给 crm-app 判（不在脚本里放行），不是数字的记成 -1', () => {
   for (const [input, want] of [['4\n', 4], ['三\n', -1], ['\n', -1]]) {
     const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });

@@ -47,6 +47,17 @@ class PayoutRestoreResume implements RestoreResume {
     return out;
   }
 
+  /** 标了再发、还在挂起中（风控 / 欠款 / 冲正）：挂起解除后由执行任务发，预览里单列、不计入合计 */
+  @Override
+  public List<Item> held() {
+    List<Item> out = new ArrayList<>();
+    for (Long id : payouts.restoreResendHeldIds()) {
+      WithdrawalRepo.Row r = repo.byId(id);
+      if (r != null) out.add(new Item(id, r.txNo(), r.amount()));
+    }
+    return out;
+  }
+
   @Override
   public Result run(long id) {
     return payouts.resendAfterRestore(id) ? Result.SENT : Result.SKIPPED;
