@@ -6,7 +6,7 @@
 //   - 算 2FA 6 位码（RFC 6238：HMAC-SHA1、30 秒、6 位）
 // 数据库密码不经过这里：mysql 容器里本来就有运行账号 crm 的密码（环境变量 CRM_DB_PASSWORD，给初始化脚本建账号用）；用运行账号，只能增删改查。
 import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 const LOCAL_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
 /** 服务器上的 compose 项目名（项目地图第 4 节第 10 条：固定 crm，不能改）；本机、CI 用它时要多一道核对，见 serverProjectRefusal */
@@ -204,7 +204,12 @@ export function base32(s: string): Buffer {
 export function resetRateLimits(): void {
   // rl:* 是后台（员工）的限次；门户的是 vc:*（发码、验证码、防探测）、lg:*（客户登录）、promo:*（推广落地），第 2 批 PR-③ 起一起清
   for (const pattern of ['rl:*', 'vc:*', 'lg:*', 'promo:*']) {
-    execFileSync('docker', ['exec', container('redis'), 'sh', '-c', `redis-cli --scan --pattern '${pattern}' | xargs -r redis-cli del >/dev/null`], { encoding: 'utf8' });
+    // 诊断（#193：这条偶发非 0，原来的报错只有"Command failed"，看不出原因）：失败时原样打出退出码、信号、stdout、stderr。
+    // 不重试、不吞错误、清理命令不变。
+    const r = spawnSync('docker', ['exec', container('redis'), 'sh', '-c', `redis-cli --scan --pattern '${pattern}' | xargs -r redis-cli del >/dev/null`], { encoding: 'utf8' });
+    if (r.error || r.status !== 0) {
+      throw new Error(`resetRateLimits 清 ${pattern} 失败：退出码 ${r.status}，信号 ${r.signal}${r.error ? `，启动错误 ${r.error.message}` : ''}\n--- stdout ---\n${r.stdout}\n--- stderr ---\n${r.stderr}`);
+    }
   }
 }
 
