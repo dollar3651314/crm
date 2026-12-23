@@ -357,6 +357,21 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
     assertThat(accepted(v)).isEqualTo(1);
   }
 
+  @Test
+  @DisplayName("回归（#165 复审 🟡1）：客户撤回待审出金，调用方不包事务直接调 withdrawByCustomer → 撤回成功、审批单已撤回、冻结回 0（以前要求事务的方法在事务外被调，门户回 500）")
+  void withdrawPendingWithoutCallerTx() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+    long aid = ops.approvalId(v.id());
+    assertThat(ops.get(v.id()).status()).isEqualTo("PENDING");
+    assertWallet(c, "1000.00", "100.00", "0.00");
+    WithdrawalPayoutOps.View after = suspend.withdrawByCustomer(c, v.id(), IP);
+    assertThat(after.status()).as("撤回成功").isEqualTo(WITHDRAWN);
+    assertThat(approvalStatus(aid)).as("审批单已撤回").isEqualTo("WITHDRAWN");
+    assertWallet(c, "1000.00", "0.00", "0.00");
+    assertLedgerChain(c);
+  }
+
   // ------------------------------------------------------------------ 规矩：事务、原因、谁能撤
 
   @Test
