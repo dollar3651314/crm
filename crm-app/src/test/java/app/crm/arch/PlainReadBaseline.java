@@ -102,9 +102,8 @@ final class PlainReadBaseline {
       // 互转：本事务刚建的资金单读回后再锁（初判，代码走查；staging 9443546 上首先从 funds.transfer.AccountTransferService#submit 走到）
       Map.entry("规则9 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.transfer.AccountTransferService#lock（fund_tx）", OWN_WRITE),
       // 只取认证单客户号（lockForReview 里锁前那一句）（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#claim 走到）
-      Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE),
-      // 加限制时普通读该客户待审出金的审批单号再逐张锁，锁后是否复核待核对（初判，代码走查；staging 9443546 上首先从 risk.internal.RiskRestrictionService#add 走到）
-      Map.entry("规则9 | 读 app.crm.risk.internal.RiskRestrictionService#add → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate（approval）", REAL));
+      Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE));
+  // rule15-fix 第 1 个 PR 删掉：规则9 | 读 RiskRestrictionService#add → 锁 ApprovalRepo#lockForUpdate（加限制时"存量口径"那句没用的普通读已删）
 
   private PlainReadBaseline() {}
 }

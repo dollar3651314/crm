@@ -216,6 +216,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
 
     try {
       FundTx fund = tx.execute(txSt -> {
+        // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+        customers.lockForUpdate(customerId);
         FundTx f = funds.createInTx(cmd);
         wallet.freeze(customerId, Wallets.MAIN, amount, f.id());
         approvals.createWithNo(aprNo, WithdrawalApprovalHandler.TYPE, String.valueOf(f.id()), summary, payload,
@@ -360,19 +362,15 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   @Override
   public int addForCustomer(long customerId, String reason, Audit.Actor actor) {
     requireTx();
+    // #177 方向 B：调用方已锁这位客户的客户行（审批中心按客户挂起 / 撤挂起不再自己锁、也不重锁），测试配置下断言
+    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "按客户挂起 / 撤挂起出金");
     String text = reasonText(reason);
     repo.lockWallet(customerId, Wallets.MAIN);
     List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
     int n = 0;
-    // 先审批单（审批层），再待付款原因（挂起原因层）；LockOrder 按源码顺序看。
-    for (WithdrawalRepo.Row row : open) {
-      if (!"PENDING".equals(row.status())) continue;
-      try {
-        if (addApprovalReason(row.id(), reason, text, actor)) n++;
-      } catch (BizException e) {
-        if (!"FINISHED".equals(e.code()) && !"WITHDRAWN".equals(e.code()) && !"STATE_CHANGED".equals(e.code())) throw e;
-      }
-    }
+    // 先审批单（审批层，两段式：先锁完所有审批单再锁原因行，规则 15 #21），再待付款原因（挂起原因层）；LockOrder 按源码顺序看。
+    // 某一张状态已变（FINISHED / WITHDRAWN / STATE_CHANGED）只跳过这一张
+    n += approvals.addSuspendForWithdrawals(pendingIds(open), reason, text, actor == null ? Audit.Actor.system() : actor);
     for (WithdrawalRepo.Row row : open) {
       if (WAIT_PAYMENT.equals(row.status()) && addPayoutReasonLocked(row, reason, text, actor)) n++;
     }
@@ -382,17 +380,22 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   @Override
   public int removeForCustomer(long customerId, String reason, Audit.Actor actor) {
     requireTx();
+    // #177 方向 B：调用方已锁这位客户的客户行（审批中心按客户挂起 / 撤挂起不再自己锁、也不重锁），测试配置下断言
+    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "按客户挂起 / 撤挂起出金");
     reasonText(reason);
     repo.lockWallet(customerId, Wallets.MAIN);
     List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
     int n = 0;
-    for (WithdrawalRepo.Row row : open) {
-      if ("PENDING".equals(row.status()) && removeApprovalReason(row.id(), reason, actor)) n++;
-    }
+    n += approvals.removeSuspendForWithdrawals(pendingIds(open), reason, actor == null ? Audit.Actor.system() : actor);
     for (WithdrawalRepo.Row row : open) {
       if (WAIT_PAYMENT.equals(row.status()) && removePayoutReasonLocked(row.id(), reason, actor)) n++;
     }
     return n;
+  }
+
+  /** 待审批（PENDING）的出金单号，按出金单号从小到大（lockOpenByCustomer 已排好） */
+  private static List<Long> pendingIds(List<WithdrawalRepo.Row> rows) {
+    return rows.stream().filter(r -> "PENDING".equals(r.status())).map(WithdrawalRepo.Row::id).toList();
   }
 
   private boolean addApprovalReason(long withdrawalId, String code, String text, Audit.Actor actor) {
@@ -403,18 +406,21 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return approvals.removeSuspendForWithdrawal(withdrawalId, code, actor == null ? Audit.Actor.system() : actor);
   }
 
-  /** 回调冲正专用：钱包已锁，先审批单（PENDING）再待付款原因（WAIT_PAYMENT），不锁出金单。 */
+  /**
+   * 回调冲正专用：调用方已锁客户行；锁钱包 → 加锁读出金单（rule15-fix #3：以前普通读，排在锁审批单、挂起原因之前定下快照）→ 先审批单（PENDING，两段式）
+   * 再待付款原因（WAIT_PAYMENT）。
+   */
   @Override
   public int addReversalForCustomer(long customerId) {
     requireTx();
-    customers.lockForUpdate(customerId);
+    // #177 方向 B：调用方已锁这位客户的客户行（审批中心按客户挂起 / 撤挂起不再自己锁、也不重锁），测试配置下断言
+    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "按客户挂起 / 撤挂起出金");
+    // 客户行由调用方先锁（接口注释；rule15-fix：调用方锁客户行后先锁入金单，这里再锁客户行会违反全局锁顺序；CallerLocksCustomerTest 守）
     repo.lockWallet(customerId, Wallets.MAIN);
-    int n = 0;
-    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
-      if ("PENDING".equals(row.status()) && addApprovalReason(row.id(), REVERSAL, reasonText(REVERSAL), Audit.Actor.system())) n++;
-    }
+    List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
+    int n = approvals.addSuspendForWithdrawals(pendingIds(open), REVERSAL, reasonText(REVERSAL), Audit.Actor.system());
     LocalDateTime now = ClockConfig.utc(clock);
-    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
+    for (WithdrawalRepo.Row row : open) {
       if (WAIT_PAYMENT.equals(row.status()) && suspendRepo.addReversalIfAbsent(row.id(), now)) n++;
     }
     return n;
@@ -423,11 +429,10 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   /** Q-D5：钱包锁已拿到后，撤这个客户全部 REVERSAL（approval_suspend + payout_suspend），不锁 fund_tx。 */
   public int clearReversalForCustomer(long customerId) {
     requireTx();
+    // #177 方向 B：调用方已锁这位客户的客户行（审批中心按客户挂起 / 撤挂起不再自己锁、也不重锁），测试配置下断言
+    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "按客户挂起 / 撤挂起出金");
     repo.lockWallet(customerId, Wallets.MAIN);
-    int n = 0;
-    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
-      if ("PENDING".equals(row.status()) && removeApprovalReason(row.id(), REVERSAL, Audit.Actor.system())) n++;
-    }
+    int n = approvals.removeSuspendForWithdrawals(pendingIds(repo.lockOpenByCustomer(customerId)), REVERSAL, Audit.Actor.system());
     n += suspendRepo.removeByCustomerReason(customerId, REVERSAL, ClockConfig.utc(clock));
     return n;
   }
@@ -476,6 +481,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
     Audit.Actor actor = new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customerName(customerId));
     tx.executeWithoutResult(s -> {
+      // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+      customers.lockForUpdate(customerId);
       repo.lockWallet(customerId, Wallets.MAIN);
       WithdrawalRepo.Row row = repo.lockForUpdate(withdrawalId);
       if (row == null || row.customerId() != customerId) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "没有这笔出金");
@@ -504,6 +511,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       WithdrawalRepo.Row peek = repo.byId(id);
       if (peek == null || !WAIT_PAYMENT.equals(peek.status())) continue;
       Boolean claimed = tx.execute(s -> {
+        // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+        customers.lockForUpdate(peek.customerId());
         WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
         WithdrawalRepo.Row row = repo.lockForUpdate(id);
         if (row == null || !WAIT_PAYMENT.equals(row.status())) return false;
@@ -559,6 +568,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     WithdrawalRepo.Row peek = repo.byId(id);
     if (peek == null || !WAIT_PAYMENT.equals(peek.status())) return false;
     Boolean claimed = tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+      customers.lockForUpdate(peek.customerId());
       WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row row = repo.lockForUpdate(id);
       if (row == null || !WAIT_PAYMENT.equals(row.status()) || !row.restoreCheck()) return false;
@@ -668,7 +679,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   private boolean applyPayoutInTx(long id, long customerId, String topUpStatus, String txid, String reason) {
-    // 锁顺序：钱包行 → 出金单 →（审批单由审批中心自己锁；这里不动审批单）。锁之前没有普通读。
+    // 锁顺序：客户行 → 钱包行 → 出金单 →（审批单由审批中心自己锁；这里不动审批单）。锁之前没有普通读。
+    // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+    customers.lockForUpdate(customerId);
     repo.lockWallet(customerId, Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);
     String s = topUpStatus == null ? "" : topUpStatus.strip().toLowerCase(Locale.ROOT);
@@ -781,7 +794,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         }
       });
     } else {
-      r.run();
+      // 只在审批通过的事务里调；不在事务里直接跑会把发送这一段算进调用方事务（锁顺序检查按调用链走），#177 方向 B
+      throw new IllegalStateException("afterCommit 要在事务里调");
     }
   }
 
@@ -861,6 +875,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       WithdrawalRepo.Row peek = repo.byId(id);
       if (peek == null) return;
       tx.executeWithoutResult(s -> {
+        // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+        customers.lockForUpdate(peek.customerId());
         WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
         WithdrawalRepo.Row row = repo.byId(id);
         if (row == null) return;
@@ -1301,6 +1317,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       throw new BizException(400, "MANUAL_CHECK_REQUIRED", "请先填写 TopUP 后台核对结果");
     }
     tx.executeWithoutResult(s -> {
+      // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+      customers.lockForUpdate(row.customerId());
       repo.lockWallet(row.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row locked = repo.lockForUpdate(id);
       if (locked == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "出金单不存在");
@@ -1387,7 +1405,11 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
    * 别的（已完成、付款中……）不记。返回记下的差异类型（没记为 null）和是不是新记的。
    */
   ReconOutcome reconcilePaid(long id, TopUpPayout.PayoutResponse q) {
+    WithdrawalRepo.Row peek = repo.byId(id);
+    if (peek == null) return new ReconOutcome(null, false, null);
     return tx.execute(x -> {
+      // #177 方向 B：第一步锁客户行（全局"客户行 → 钱包 → 出金单"；本事务会写站内信 / 业绩 / 差异等带客户外键的行）
+      customers.lockForUpdate(peek.customerId());
       WithdrawalRepo.Row row = repo.lockForUpdate(id);
       if (row == null) return new ReconOutcome(null, false, null);
       String txid = q.txid();

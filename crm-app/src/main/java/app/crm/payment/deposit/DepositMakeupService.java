@@ -113,14 +113,15 @@ public class DepositMakeupService {
         .paid(paidRaw.toPlainString(), paid, fee).source("MAKEUP").to(it.chain(), it.address()).makeup(true)
         .reason("对账差异补单（TopUP 到账编号 " + d.refNo() + "）").actor(actor).txNo(no);
     try {
-      FundTx fund = tx.execute(s -> {
-        customers.lockForUpdate(customerId);
+      FundTx fund = app.crm.customer.api.CustomerLocks.retrying(customer.parentIbId(), guess -> tx.execute(s -> {
+        // #177 方向 B 复审 ②：第一步锁本人和上级 IB（首次入金要给上级发站内信），上级按锁住时读到的核对
+        Long lockedParent = customers.lockWithParent(customerId, guess).customer().parentIbId();
         Long prior = TopUpCallbackService.bookedFund(jdbc, customerId, it.chain(), it.txid());
         if (prior != null) {
           throw new BizException(409, "MAKEUP_DONE", "这笔到账已经入账（入金单 " + funds.byId(prior).txNo() + "），不能再补");
         }
         wallets.createBoth(customerId);
-        FundTx f = callback.book(customer, cmd, paid, it.at(),
+        FundTx f = callback.book(customer.withParent(lockedParent), cmd, paid, it.at(),
             new TopUpCallbackService.CallbackRow(eventId, "makeup", it.chain(), it.address(), it.txid(), itemRaw,
                 "对账差异 " + diffId + " 补单入账（" + ctx.name() + "）"));
         Map<String, Object> after = new LinkedHashMap<>();
@@ -136,7 +137,7 @@ public class DepositMakeupService {
           throw new BizException(409, "DIFF_NOT_MINE", "这条差异刚被放回或处理了，补单没做，请刷新");
         }
         return f;
-      });
+      }));
       return Map.of("id", diffId, "status", ReconDiffs.DONE, "fundTxId", fund.id(), "fundTxNo", fund.txNo(), "paidAmount", paid.toPlainString());
     } catch (DuplicateKeyException e) {
       // 入金单唯一键 (provider, provider_event_id) 挡住的第二张：同一到账编号已经补过

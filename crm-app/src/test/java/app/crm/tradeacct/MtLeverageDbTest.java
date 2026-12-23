@@ -184,7 +184,7 @@ class MtLeverageDbTest {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
     long id = (Long) r.get("orderId");
     new TransactionTemplate(txm).executeWithoutResult(st -> {
-      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC());
+      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC(), customers);
       Approval a = approval(approvalIdOf((String) r.get("orderNo")));
       Object subject = h.lockSubject(a);
       h.onRejected(a, null, "风险", subject);
@@ -310,7 +310,7 @@ class MtLeverageDbTest {
 
   private void approveViaHandler(String orderNo) {
     new TransactionTemplate(txm).executeWithoutResult(st -> {
-      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC());
+      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC(), customers);
       Approval a = approval(approvalIdOf(orderNo));
       h.onApproved(a, null, h.lockSubject(a));
     });

@@ -57,6 +57,23 @@ abstract class WalletContractSupport {
     }
   }
 
+  /** #177 方向 B：生产里调钱包写入口的事务第一步都先锁客户行（还欠款会写站内信，写入口断言本事务已锁客户行）；夹具照这样先锁再调 */
+  <T> T txLocked(long customerId, Supplier<T> body) {
+    return new TransactionTemplate(txm).execute(s -> {
+      customers.lockForUpdate(customerId);
+      return body.get();
+    });
+  }
+
+  /** 同 {@link #call}，事务第一步先锁客户行（{@link #txLocked}） */
+  Object callLocked(long customerId, Supplier<WalletOps.State> body) {
+    try {
+      return txLocked(customerId, body);
+    } catch (BizException e) {
+      return e.code();
+    }
+  }
+
   long walletId(long customerId, String kind) {
     return jdbc.queryForObject("SELECT id FROM wallet WHERE customer_id = ? AND kind = ?", Long.class, customerId, kind);
   }

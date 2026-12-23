@@ -43,25 +43,25 @@ public class CommissionWithdrawalNotices {
     String rep = repaid ? CommissionWithdrawalService.money(e.repaid()) : null;
     try {
       switch (e.kind()) {
-        case SUBMITTED -> customers.addNotice(e.customerId(), "E-29", "提佣已提交", "Commission withdrawal submitted",
+        case SUBMITTED -> customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-29", "提佣已提交", "Commission withdrawal submitted",
             "你的提佣申请已提交：" + amount + " USD，已从佣金钱包冻结，财务审核后转入你的 crm 钱包。",
-            "Your commission withdrawal of " + amount + " USD has been submitted and is on hold in your commission wallet. It will go to your crm wallet once finance approves it.");
-        case ARRIVED -> customers.addNotice(e.customerId(), "E-29", "提佣已到你的钱包", "Commission withdrawal credited",
+            "Your commission withdrawal of " + amount + " USD has been submitted and is on hold in your commission wallet. It will go to your crm wallet once finance approves it."));
+        case ARRIVED -> customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-29", "提佣已到你的钱包", "Commission withdrawal credited",
             "提佣 " + amount + " USD 已到你的钱包" + (repaid ? "，已归还欠款 " + rep + " USD" : "") + "。",
-            "Your commission withdrawal of " + amount + " USD has arrived in your wallet" + (repaid ? "; " + rep + " USD was used to repay your debt" : "") + ".");
+            "Your commission withdrawal of " + amount + " USD has arrived in your wallet" + (repaid ? "; " + rep + " USD was used to repay your debt" : "") + "."));
         case REJECTED -> {
           String why = e.reason() == null ? "请联系客服" : e.reason();
-          customers.addNotice(e.customerId(), "E-29", "提佣未通过", "Commission withdrawal rejected",
+          customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-29", "提佣未通过", "Commission withdrawal rejected",
               "你的提佣申请（" + amount + " USD）未通过：" + why + "。金额已退回佣金钱包。",
-              "Your commission withdrawal of " + amount + " USD was rejected: " + why + ". The amount has been returned to your commission wallet.");
+              "Your commission withdrawal of " + amount + " USD was rejected: " + why + ". The amount has been returned to your commission wallet."));
           mailer.send(TemplateKey.CUST_CWD_REJECTED, customers.get(e.customerId()).email(),
               MailVars.of().put("amount", amount).put("reason", why));
         }
         case WITHDRAWN -> { }
       }
       if (repaid && (e.kind() == Kind.REJECTED || e.kind() == Kind.WITHDRAWN)) {
-        customers.addNotice(e.customerId(), "E-30", "佣金钱包欠款已归还", "Commission wallet debt repaid",
-            "已归还佣金钱包欠款 " + rep + " USD。", "Commission wallet debt of " + rep + " USD has been repaid.");
+        customers.inOwnTxLocked(e.customerId(), () -> customers.addNotice(e.customerId(), "E-30", "佣金钱包欠款已归还", "Commission wallet debt repaid",
+            "已归还佣金钱包欠款 " + rep + " USD。", "Commission wallet debt of " + rep + " USD has been repaid."));
       }
     } catch (RuntimeException ex) {
       log.warn("提佣通知没发出去：{} customer={}", e.kind(), e.customerId(), ex);
