@@ -189,6 +189,26 @@ class TopUpCallbackDbTest {
   }
 
   @Test
+  @DisplayName("B8-5（13.8 第 5 条）回调时间戳差 300 秒以上（早 301 秒、晚 301 秒）→ 401、不入账；签名对、差 290 秒的照收；同一笔再投一次（重放）只入一次")
+  void staleTimestampAndReplay() {
+    long c = newCustomer("TRC20");
+    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
+    long now = java.time.Instant.now().getEpochSecond();
+    for (long at : new long[] {now - 301, now + 301}) {
+      FakeTopUp.Callback old = TOPUP.signedAt(cb, at);
+      assertThatThrownBy(() -> callback.handle(old.body(), old.headers()))
+          .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("TOPUP_SIGNATURE"));
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).isZero();
+    FakeTopUp.Callback ok = TOPUP.signedAt(cb, now - 290);
+    callback.handle(ok.body(), ok.headers());
+    FakeTopUp.Callback again = TOPUP.resign(cb);
+    callback.handle(again.body(), again.headers());
+    callback.handle(ok.body(), ok.headers());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).as("重放只入一次").isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("未知类型：返回接受并记 UNKNOWN_TYPE，不建资金单")
   void unknownTypeIsIgnored() {
     FakeTopUp.Callback cb = TOPUP.emit("withdrawal.updated", Map.of("withdrawal_no", "WD-X", "kind", "payout"));

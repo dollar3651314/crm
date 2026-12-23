@@ -67,8 +67,9 @@ test('patch：只改装好的那一份；compose 映射和 port_holders 都换�
   const r = run(['patch', home, '28080', '28443'], '');
   assert.equal(r.status, 0, r.stderr);
   const pub = readFileSync(join(home, 'compose.public.yml'), 'utf8');
-  assert.match(pub, /"0\.0\.0\.0:28080:80"/);
-  assert.match(pub, /"0\.0\.0\.0:28443:443"/);
+  assert.match(pub, /"127\.0\.0\.1:28080:80"/);
+  assert.match(pub, /"127\.0\.0\.1:28443:443"/);
+  assert.doesNotMatch(pub, /0\.0\.0\.0:284/, '高端口不对外（B8-5 端口核对只许 web 的 80、443 对外）');
   assert.doesNotMatch(pub, /"0\.0\.0\.0:(80:80|443:443)"/);
   const crm = readFileSync(join(home, 'crm'), 'utf8');
   assert.match(crm, / {2}for p in 28080 28443; do/);

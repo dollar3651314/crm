@@ -68,6 +68,8 @@ export const HAND_SCAN = {
   'loadtest/report.mjs': '压测报告（第 8 批 B8-4）：正则只用来认 k6 汇总 JSON 里的指标名（http_req_duration{ep:…}），不读源码',
   'loadtest/run.mjs': '压测（第 8 批 B8-4）：正则只校验命令行参数（--duration 60s）、网址和接口路径里的 {占位符}，不读源码',
   'loadtest/seed.mjs': '压测造数（第 8 批 B8-4）：正则只做 SQL 字符串转义、日期格式、compose 标签里的文件名和命令行参数，不读源码',
+  'scan-maven-osv.mjs': '不读源码：读的是 mvn dependency:list 的输出（每行一个 坐标:版本:范围，纯文本），正则只用来拆空白、认依赖范围、去掉结尾的 =，没有语法结构',
+  'scan-log-leaks.mjs': '不读源码：扫的是运行日志（纯文本），正则只用来认证件号的样子（命令行给的）和去掉密钥的版本号前缀、结尾的 =，按行找，没有语法结构',
   'check-rejection-side-effects.mjs': '扫的是 Java 测试源码，node 里没有可用的 Java 解析器；按方法边界切段后用正则认写请求和断言，认不出的按"要核对副作用"处理，宁可误报',
 };
 
