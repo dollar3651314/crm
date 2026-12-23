@@ -74,6 +74,9 @@ jobs:
               - 'e2e/**'
               - 'deploy/**'
               - 'scripts/web-tls-check.sh'
+              # e2e 末尾的生产机主流程（crm-ci-443#1 发现：以前只改这两个脚本时 e2e 被跳过，改动根本没跑）
+              - 'scripts/deploy-mainflow.sh'
+              - 'scripts/ci-web-ports.sh'
             # 压测小规模冒烟（第 8 批 B8-4）：只在改了压测脚本时跑（push、改了 .github/ 时全跑）
             loadtest:
               - 'scripts/loadtest/**'
