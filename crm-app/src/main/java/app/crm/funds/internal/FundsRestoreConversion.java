@@ -36,7 +36,7 @@ class FundsRestoreConversion implements RestoreConversion {
   static final String TRANSFER_OPEN = "('PENDING','PROCESSING','UNKNOWN','MANUAL','FAILED_VOID')";
   /** 要打待核对的划转 / 互转子单：没到终态的，加上钱包 → MT5 已标失败、钱还冻着等日对账的（同 FundsHealth.FROZEN） */
   static final String TRANSFER_MARK = "((type IN ('WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD') AND status IN " + TRANSFER_OPEN + ")"
-      + " OR (type='WALLET_TO_MT5' AND status='FAILED' AND unfrozen_at_utc IS NULL))";
+      + " OR (" + app.crm.funds.api.FundsHealth.W2M_FAILED_FROZEN + "))";
 
   private final JdbcTemplate jdbc;
   private final Audit audit;
