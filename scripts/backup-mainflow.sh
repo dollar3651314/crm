@@ -20,7 +20,7 @@ step() { printf '\n==== %s\n' "$*"; }
 fail() { printf '备份主流程失败：%s\n' "$*"; exit 1; }
 app_healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' crm-crm-app-1 2>/dev/null || true)" = healthy ]; }
 # 用迁移账号查 crm 库（密码只在 mysql 容器的环境变量里）
-q() { docker exec -i crm-crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysql -N -B -ucrm_migrate crm' <<<"$1"; }
+q() { docker exec -i crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysql -N -B -ucrm_migrate crm' <<<"$1"; }
 probe_count() { q "SELECT COUNT(*) FROM sys_param WHERE param_key = 'mainflow.probe.$1';"; }
 probe_add() { q "INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES ('mainflow.probe.$1', '1', UTC_TIMESTAMP(3), NULL);"; }
 kyc_probe() { docker exec crm-crm-app-1 cat /var/lib/crm/kyc/mainflow-probe.enc 2>/dev/null || true; }
