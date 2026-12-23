@@ -440,7 +440,9 @@ public class KycService implements Kyc {
     Integer files = jdbc.queryForObject("SELECT COUNT(*) FROM kyc_doc d JOIN kyc_application a ON a.id = d.application_id WHERE a.customer_id = ?"
         + " AND d.purged_at IS NULL", Integer.class, customerId);
     if ((left == null || left == 0) && (files == null || files == 0)) throw new BizException(409, "ALREADY_PURGED", "证件资料已经清理过了");
-    int n = purgeCustomerDocs(customerId);
+    // 客户行上面已锁：直接清，不再锁一次（规则 15 #26：以前进 purgeCustomerDocs 又锁一次客户行，排在上面的普通读之后，分析器按"读后锁"报；
+    // 锁的是本事务已持有的同一行，没有真正的等待，改成不重锁）
+    int n = purgeDocsLocked(customerId);
     // 证件号也清掉（AC-36-09"证件号都没了"）：密文、后 4 位置空串（两列 NOT NULL，不改表）；盲索引留着查重复证件用，看不出号码
     jdbc.update("UPDATE kyc_application SET doc_no_enc = ?, doc_no_last4 = '' WHERE customer_id = ?", new byte[0], customerId);
     audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户资料", "customer", String.valueOf(customerId), "清理证件资料",
@@ -470,6 +472,11 @@ public class KycService implements Kyc {
   @Transactional
   public int purgeCustomerDocs(long customerId) {
     lockCustomer(customerId);
+    return purgeDocsLocked(customerId);
+  }
+
+  /** 清这个客户的证件文件（调用方已锁客户行） */
+  private int purgeDocsLocked(long customerId) {
     LocalDateTime now = ClockConfig.utc(clock);
     // 只按客户整体（D11 ①）：这个客户所有版本上传过的文件，每个文件（kyc_doc 一行）删一次，不管被几版共用
     // 客户行已锁：提交、补件、审核都先锁客户行，这里不再另锁文件行
@@ -620,6 +627,7 @@ public class KycService implements Kyc {
   private void lockCustomer(long customerId) {
     List<Long> l = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
     if (l.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
   }
 
   /** 18 岁：生日 + 18 年 ≤ 服务器日（AC-37-01：2008-12-10 不行、2008-12-09 行） */

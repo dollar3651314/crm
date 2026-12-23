@@ -260,7 +260,11 @@ public class IbMoveService {
     LocalDateTime now = ClockConfig.utc(clock);
     Set<Long> customerIds = new TreeSet<>();
     for (Moving m : customers) customerIds.add(m.customer());
-    String payload = "{\"ib\":" + ib + ",\"plan\":" + plan + ",\"customers\":" + customerIds + "}";
+    // #177 方向 B（C3）：跟着走的客户默认上级要改成新上级的客户（外键给它加共享锁），审批中心锁审批单之前和这些客户一起按升序先锁上
+    //（连同下线 / 不连同下线时各客户的新上级可能不同：直属下级挂回原上级），全部写进 payload
+    Set<Long> toCustomers = new TreeSet<>();
+    for (Moving m : customers) if (m.toCustomer() != null) toCustomers.add(m.toCustomer());
+    String payload = "{\"ib\":" + ib + ",\"plan\":" + plan + ",\"customers\":" + customerIds + ",\"toCustomers\":" + toCustomers + "}";
     try {
       tx.executeWithoutResult(st -> {
         // 第一句：按主键锁两棵树的顶级（不带 CTE，快照定在拿到锁之后，LockOrder 规则 13）；锁住后发现已不是顶级 → 409 重来

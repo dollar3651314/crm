@@ -181,6 +181,7 @@ public class TransferService {
     FundTx created;
     try {
       created = tx.execute(s -> {
+        customers.lockForUpdate(customerId); // #177 方向 B：客户行 → 资金单 → 钱包
         FundTx f = funds.createInTx(cmd);
         wallets.freeze(customerId, "MAIN", cmd.amount(), f.id());
         return f;
@@ -253,7 +254,10 @@ public class TransferService {
 
   /** 结算一次网关结果；先锁 fund_tx 行，再动钱包（锁顺序：客户行 → 资金单 → 钱包）。 */
   FundTx apply(long id, GatewayResult result, String dealTicket) {
+    Long cid = customerOf(id);
     return tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（结果通知写站内信；钱包先还欠款也写站内信）。客户号建单后不变，事务外读
+      if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       if (result.done()) return done(f, dealTicket);
@@ -496,6 +500,12 @@ public class TransferService {
   }
 
   /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。锁到的那一行直接映射成 FundTx，锁后不再普通读。 */
+  /** 资金单的客户号（事务外普通读；资金单的客户号建单后不变），没有这张单返回 null */
+  Long customerOf(long id) {
+    List<Long> l = jdbc.queryForList("SELECT customer_id FROM fund_tx WHERE id=?", Long.class, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
   public FundTx lock(long id) {
     List<FundTx> rows = jdbc.query("SELECT " + FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
         FundTxServiceImpl::mapRow, id);
@@ -676,7 +686,10 @@ public class TransferService {
   public Map<String, Object> markDone(AdminContext ctx, long id, String reason) {
     String why = requireReason(reason);
     checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/mark-done");
+    Long cid = customerOf(id);
     FundTx done = tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（结果通知写站内信；钱包先还欠款也写站内信）。客户号建单后不变，事务外读
+      if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);
@@ -697,7 +710,10 @@ public class TransferService {
   public Map<String, Object> markFailed(AdminContext ctx, long id, String reason) {
     String why = requireReason(reason);
     checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/mark-failed");
+    Long cid = customerOf(id);
     FundTx failed = tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（结果通知写站内信；钱包先还欠款也写站内信）。客户号建单后不变，事务外读
+      if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);

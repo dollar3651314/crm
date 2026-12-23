@@ -90,6 +90,24 @@ rsq() { docker exec -i crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_RESTORE_PASSWORD" e
 [ "$(rsq 'SET sql_log_bin = 0; SELECT 1;')" = 1 ] || fail "crm_restore 关不了 binlog（回放 binlog 要用）"
 echo "✓ crm_migrate SET sql_log_bin=0 报 1227；crm-app 里没有恢复 / 备份账号的变量；crm_restore 可以"
 
+step "恢复账号 crm_restore 只碰 crm 库（#179 复审）：建别的库 1044、读写 mysql.* / 别的库 1142、建 / 改 / 删账号 1227、授权 1044，一律被拒"
+restore_denied=(
+  '1044|CREATE DATABASE crm_restore_probe;'
+  '1142|SELECT COUNT(*) FROM sys.sys_config;'
+  '1142|SELECT COUNT(*) FROM mysql.user;'
+  "1142|UPDATE mysql.db SET Select_priv = 'Y' WHERE 1 = 0;"
+  '1142|CREATE TABLE mysql.restore_probe (id INT);'
+  "1227|CREATE USER 'restore_probe'@'%' IDENTIFIED BY 'x';"
+  "1227|ALTER USER 'crm'@'%' ACCOUNT LOCK;"
+  "1044|GRANT SELECT ON crm.* TO 'crm'@'%';"
+)
+for d in "${restore_denied[@]}"; do
+  code="${d%%|*}" w="${d#*|}"
+  if out="$(rsq "$w" 2>&1)"; then fail "crm_restore 能做不该做的事：$w"; fi
+  [[ "$out" == *"ERROR $code"* ]] || fail "crm_restore 没有按权限被拒（要 $code，$w）：$out"
+done
+echo "✓ crm_restore 建别的库 1044、读写 mysql.* / sys 1142、建 / 改账号 1227、授权 1044，都被拒"
+
 step "准备：库里写一行 A、证件卷里放一个假证件"
 probe_add a
 docker exec crm-crm-app-1 sh -c 'printf "%s" "%PDF-mainflow-probe" > /var/lib/crm/kyc/mainflow-probe.enc'

@@ -77,8 +77,12 @@ public class RestoreCheckService {
   private final PayoutCallbacks callbacks;
   private final Audit audit;
 
+  private final app.crm.customer.api.Customers customers;
+
   public RestoreCheckService(JdbcTemplate jdbc, TransactionTemplate tx, Clock clock, RestoreGate restore, WithdrawalRepo repo,
-      WithdrawalPayoutService payouts, FundTxService funds, WalletOps wallet, PerfEvents perf, PayoutCallbacks callbacks, Audit audit) {
+      WithdrawalPayoutService payouts, FundTxService funds, WalletOps wallet, PerfEvents perf, PayoutCallbacks callbacks, Audit audit,
+      app.crm.customer.api.Customers customers) {
+    this.customers = customers;
     this.jdbc = jdbc;
     this.tx = tx;
     this.clock = clock;
@@ -278,6 +282,8 @@ public class RestoreCheckService {
     RestoreGate.State s = restore.state().orElseThrow(() -> new BizException(409, "RESTORE_NONE", "没有恢复数据记录，不用核对"));
     WithdrawalRepo.Row row = visible(id, ctx);
     tx.executeWithoutResult(st -> {
+      // #177 方向 B：客户行 → 钱包 → 出金单（结论会写业绩、退回通知、回到待付款）
+      customers.lockForUpdate(row.customerId());
       repo.lockWallet(row.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row locked = repo.lockForUpdate(id);
       if (locked == null || !"PENDING_FIN_CONFIRM".equals(locked.status())) {

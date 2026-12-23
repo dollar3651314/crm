@@ -111,6 +111,8 @@ public class WithdrawAddressService {
     if (why.codePointCount(0, why.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     String c = chain == null ? "" : chain.strip().toUpperCase(Locale.ROOT);
     String k = key(c, address);
+    // #177 方向 B：第一句锁客户行（后面插停用记录、写站内信都带客户外键）
+    customers.lockForUpdate(customerId);
     List<String> used = jdbc.query("SELECT DISTINCT f.to_address FROM fund_tx f WHERE f.customer_id = ? AND f.type = 'WITHDRAW' AND f.to_chain = ?"
         + " AND f.to_address IS NOT NULL", (rs, i) -> rs.getString(1), customerId, c);
     if (k.isEmpty() || used.stream().noneMatch(a -> key(c, a).equals(k))) throw new BizException(404, "ADDRESS_NOT_FOUND", "这位客户没有用过这个出金地址");

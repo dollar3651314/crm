@@ -95,7 +95,7 @@ public class IbInviteService implements IbInvites {
     LocalDateTime now = ClockConfig.utc(clock);
     Customers.Customer c = customers.get(customerId);
     repo.insert(no, null, customerId, IbApplyRepo.SRC_INVITE, inviter, null, inviter, plan, new Draft(chain, rows), REASON, now);
-    approvals.createWithNo(no, IbApplyService.TYPE, no, IbApplyService.summary(c), "{\"customerId\":" + customerId + "}", Approval.BY_SYSTEM, null, "系统",
+    approvals.createWithNo(no, IbApplyService.TYPE, no, IbApplyService.summary(c), IbApplyService.payload(customerId, inviter, inviterCustomerId), Approval.BY_SYSTEM, null, "系统",
         Actor.system(), ip);
     Map<String, Object> after = new LinkedHashMap<>();
     after.put("parent", customers.get(inviterCustomerId).no());

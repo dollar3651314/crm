@@ -153,6 +153,7 @@ public class AccountTransferService implements AccountTransferOps {
   private View applyFirst(long parentId, long childId, long customerId, GatewayResult result, String ticket) {
     String secondNo = result.done() ? docNo.next(DocNo.Type.TRF, ServerTime.serverDay(clock.instant())) : null;
     Long secondId = tx.execute(s -> {
+      customers.lockForUpdate(customerId); // #177 方向 B：客户行 → 资金单 → 钱包（结果通知写站内信）
       FundTx parent = lock(parentId);
       FundTx child = lock(childId);
       if (parent == null || child == null || parent.status() != FundTxStatus.PROCESSING) return null;
@@ -207,6 +208,7 @@ public class AccountTransferService implements AccountTransferOps {
 
   private View applySecond(long parentId, long childId, long customerId, GatewayResult result, String ticket) {
     tx.executeWithoutResult(s -> {
+      customers.lockForUpdate(customerId); // #177 方向 B：客户行 → 资金单 → 钱包（结果通知写站内信）
       FundTx parent = lock(parentId);
       FundTx child = lock(childId);
       if (parent == null || child == null || parent.status() != FundTxStatus.PROCESSING) return;

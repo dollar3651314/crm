@@ -9,8 +9,14 @@ spring:
       # 🔴2：测试上下文多，每套默认 10 个连接会把 CI 的 151 用光；压到 5、空闲即释放（实测峰值 22）。
       # B4-6 契约 D 的并发用例要 8 个事务同时排队（主线程 + 7 个对手），5 个连接连排队都排不上，提到 10。
       maximum-pool-size: 10
-      minimum-idle: 0
+      # crm-review-scope-gate-flaky#1：空闲 0 时 HikariCP 7.0.2 / 7.1.0 有"等连接的线程没人给建连接"的竞态（8 个线程同时借、池里有刚还回的空闲连接时，
+      # 建连接的任务看到"等的人 ≤ 空闲"就不建，最后一个借的人又以为有任务在排 → 池只有 7 个、1 个线程一直等到超时；本机探针 2000 轮 2 次）。
+      # 留 1 个空闲 + 管家每秒补（pom 里 surefire 的 com.zaxxer.hikari.housekeeping.periodMs=1000）：卡住的最多 1 秒就有人给建；探针 3000 轮 0 次。
+      # 每套上下文多占 1 个空闲连接，缓存最多 32 套，本机整套峰值仍远低于 151（见项目索引问题索引）。
+      minimum-idle: 1
       idle-timeout: 10000
+      # crm-review-scope-gate-flaky#1：并发闸门没排上队时 testsupport/LockWaits 按 JMX 打出每个池借出 / 空闲 / 在等的线程数
+      register-mbeans: true
   flyway:
     user: ${CRM_DB_MIGRATE_USER:crm_migrate}
     password: ${CRM_DB_MIGRATE_PASSWORD:}
@@ -25,6 +31,8 @@ spring:
       mail.smtp.auth: false
       mail.smtp.ssl.enable: false
 crm:
+  # #177 方向 B：写带客户外键的行、改对账差异之前本事务要先锁过那位客户（CustomerLocks 运行时断言，生产不开）
+  lock-asserts: true
   db:
     app-user: ${CRM_DB_USER:crm_app}
   mail:

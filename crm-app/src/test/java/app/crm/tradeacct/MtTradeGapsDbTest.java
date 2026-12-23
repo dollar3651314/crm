@@ -285,7 +285,7 @@ class MtTradeGapsDbTest {
     Map<String, Object> r = lev.apply(customerId, login, 300, null, null);
     assertThat(r.get("direct")).isEqualTo(false);
     new TransactionTemplate(txm).executeWithoutResult(st -> {
-      MtLeverageApprovalHandler h = new MtLeverageApprovalHandler(jdbc, lev, java.time.Clock.systemUTC());
+      MtLeverageApprovalHandler h = new MtLeverageApprovalHandler(jdbc, lev, java.time.Clock.systemUTC(), customers);
       Approval a = approvalOf((String) r.get("orderNo"));
       h.onApproved(a, null, h.lockSubject(a));
     });
@@ -300,7 +300,7 @@ class MtTradeGapsDbTest {
     long login = account(100);
     Map<String, Object> r = lev.apply(customerId, login, 300, null, null);
     new TransactionTemplate(txm).executeWithoutResult(st -> {
-      MtLeverageApprovalHandler h = new MtLeverageApprovalHandler(jdbc, lev, java.time.Clock.systemUTC());
+      MtLeverageApprovalHandler h = new MtLeverageApprovalHandler(jdbc, lev, java.time.Clock.systemUTC(), customers);
       Approval a = approvalOf((String) r.get("orderNo"));
       h.onRejected(a, null, "风险评估不通过", h.lockSubject(a));
       jdbc.update("UPDATE approval SET status='REJECTED', result_reason=? WHERE id=?", "风险评估不通过", a.id());
@@ -309,7 +309,7 @@ class MtTradeGapsDbTest {
     assertThat(portalOrder(login).get("rejectReason")).isEqualTo("风险评估不通过");
     assertThat((String) notices(customerId).get(0).get("body_zh")).contains("风险评估不通过", "1:100");
     assertThat(jdbc.queryForObject("SELECT leverage FROM mt_account WHERE login=?", Integer.class, login)).isEqualTo(100);
-    assertThat(new MtLeverageApprovalHandler(jdbc, lev, java.time.Clock.systemUTC()).notifiesOwnResult()).as("通知中心不再另发 E-39").isTrue();
+    assertThat(new MtLeverageApprovalHandler(jdbc, lev, java.time.Clock.systemUTC(), customers).notifiesOwnResult()).as("通知中心不再另发 E-39").isTrue();
   }
 
   @Test

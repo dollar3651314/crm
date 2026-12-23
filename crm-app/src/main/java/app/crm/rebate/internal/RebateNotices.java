@@ -52,8 +52,8 @@ public class RebateNotices {
     String at = e.server().format(HMS);
     for (IbTrees.Node n : trees.nodes(e.ibIds()).values()) {
       try {
-        customers.addNotice(n.customerId(), "E-25", "额度已更新", "Rebate quota updated", "额度已更新，自 " + at + "（服务器时间）起按新额度",
-            "Your rebate quota has been updated. The new quota applies from " + at + " (server time).");
+        customers.inOwnTxLocked(n.customerId(), () -> customers.addNotice(n.customerId(), "E-25", "额度已更新", "Rebate quota updated", "额度已更新，自 " + at + "（服务器时间）起按新额度",
+            "Your rebate quota has been updated. The new quota applies from " + at + " (server time)."));
       } catch (RuntimeException ex) {
         log.warn("{} 额度生效站内信没发出去：IB {}", e.approvalNo(), n.id(), ex);
       }

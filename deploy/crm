@@ -1839,13 +1839,20 @@ cmd_scan_logs() {
   command -v python3 >/dev/null 2>&1 || { say "服务器上没有 python3，扫不了"; exit 2; }
   for name in "${envs[@]}"; do [[ "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || { say "变量名不对：$name"; exit 2; }; done
   dir="$(mktemp -d)" || { say "建临时目录失败"; exit 2; }
+  # 日志里可能正好有密钥（这正是要查的），临时文件只有 root 能读、做完就删；
+  # 中途被 Ctrl-C / kill 打断也删（#175 复审 🟡2）：目录记在全局变量里，EXIT、INT、TERM 都清
+  SCAN_TMP=$dir
+  trap scan_tmp_cleanup EXIT
+  trap 'scan_tmp_cleanup; exit 130' INT
+  trap 'scan_tmp_cleanup; exit 143' TERM
   chmod 700 "$dir"
-  # 日志里可能正好有密钥（这正是要查的），临时文件只有 root 能读、做完就删
   rc=0
   scan_logs_in "$dir" envs docs || rc=$?
-  rm -rf "$dir"
+  scan_tmp_cleanup
   return "$rc"
 }
+SCAN_TMP=""
+scan_tmp_cleanup() { if [ -n "$SCAN_TMP" ]; then rm -rf "$SCAN_TMP"; SCAN_TMP=""; fi; }
 # $1 临时目录，$2 / $3 变量名列表、证件号样子的数组名
 scan_logs_in() {
   local dir="$1" c i=0 files=() name cfg
