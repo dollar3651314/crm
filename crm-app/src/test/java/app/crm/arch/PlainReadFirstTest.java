@@ -170,4 +170,13 @@ class PlainReadFirstTest {
     assertThat(r.plainReads()).as("规则 8～10 被登记放过").isEmpty();
     assertThat(r.snapFirst()).as("规则 15 照报").anyMatch(p -> Stream.of("CenterOk#peek", "规则15").allMatch(p::contains));
   }
+
+  @Test
+  @DisplayName("#5 误报证据②（crm-rule15-legacy#1）：生产代码写 team 表的只有 TeamRepo 建团队那一句（团队行只插不改，新建员工锁后读到的团队状态不会是旧的）；"
+      + "以后加了改团队的语句这条就红，#5 要重判")
+  void 误报5_团队行只插不改() throws IOException {
+    List<TableOwnershipTest.Write> team = TableOwnershipTest.writes(TableOwnershipTest.mainSources(), java.util.Set.of("team")).stream()
+        .filter(w -> w.table().equals("team")).toList();
+    assertThat(team).singleElement().satisfies(w -> assertThat(w.where()).startsWith("admin/auth/TeamRepo.java:"));
+  }
 }

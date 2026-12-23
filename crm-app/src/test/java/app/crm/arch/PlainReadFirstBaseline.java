@@ -33,7 +33,7 @@ final class PlainReadFirstBaseline {
    */
   static final Map<String, String> FALSE_POSITIVE = Map.of(
       "5", "新建员工：快照由邮箱锁之后的第一句普通读定下，写这个邮箱的都先拿同一把邮箱锁（EmailClaimRuleTest），锁后剩下的普通读只有按邮箱查员工和团队（生产代码不改 team 行）；"
-          + "注册：撞号判断本身是当前读。证据：StaffRule15DbTest#createSnapshotAfterEmailLock、CustomerNoClashTest#快照之后别人提交的撞号");
+          + "注册：撞号判断本身是当前读。证据：StaffRule15DbTest#createSnapshotAfterEmailLock、PlainReadFirstTest#误报5_团队行只插不改、CustomerNoClashTest#快照之后别人提交的撞号");
 
   /** 证据引用："证据："后面用"、"隔开的"用例类#方法" */
   static final Pattern EVIDENCE = Pattern.compile("([A-Za-z0-9_]+)#([^\\s、，；。）)]+)");

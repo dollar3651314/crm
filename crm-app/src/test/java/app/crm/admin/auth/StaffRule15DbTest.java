@@ -157,7 +157,7 @@ class StaffRule15DbTest extends ConcurrencySupport {
    * #5 误报的证据（EmailOwners#staffUses → 锁 lockActiveSuperAdmins / roleForUpdate / rolePermsForShare，新建员工）：快照由邮箱锁之后的第一句普通读定下，
    * 之后锁上的角色行、权限点、在职超管都是加锁读（读最新）；锁后剩下的普通读只有两类：① 按邮箱查员工（byEmail）——写这个邮箱的都要先拿同一把邮箱锁
    *（EmailClaimRuleTest 机器检查），这把锁在快照之前就拿到了，快照之后不会有人改这个邮箱：下面实测同邮箱的另一笔新建在等邮箱锁，放开后它回"邮箱已存在"；
-   * ② 团队（checkTeam）——生产代码没有改 team 行的语句（下面源码扫描守着，以后加了"停用团队"这条证据就不成立，要重判）。
+   * ② 团队（checkTeam）——生产代码没有改 team 行的语句（PlainReadFirstTest#误报5_团队行只插不改 守着，以后加了"停用团队"这条证据就不成立，要重判）。
    * 注册那一条（staffUses → 锁 CustomerRepo#clashedOnCustomerNo）的证据是 CustomerNoClashTest#快照之后别人提交的撞号：撞号判断本身用当前读。
    */
   @Test
@@ -180,18 +180,7 @@ class StaffRule15DbTest extends ConcurrencySupport {
       assertThat(cause(b)).isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("EMAIL_EXISTS"));
     }
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE email_lc = ?", Integer.class, email)).isEqualTo(1);
-    // 团队状态不会变：生产代码里没有 UPDATE team
-    java.util.regex.Pattern upd = java.util.regex.Pattern.compile("UPDATE\\s+team\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
-    try (var files = java.nio.file.Files.walk(java.nio.file.Path.of("src/main/java"))) {
-      List<String> hits = files.filter(f -> f.toString().endsWith(".java")).filter(f -> {
-        try {
-          return upd.matcher(java.nio.file.Files.readString(f)).find();
-        } catch (java.io.IOException e) {
-          throw new java.io.UncheckedIOException(e);
-        }
-      }).map(Object::toString).toList();
-      assertThat(hits).as("有了改 team 行的语句：#5 的误报证据②不再成立，重判 PlainReadFirstBaseline #5").isEmpty();
-    }
+    // 团队状态不会变（生产代码只插 team 行、不改）：PlainReadFirstTest#误报5_团队行只插不改 用解析器守着
   }
 
   @Test
