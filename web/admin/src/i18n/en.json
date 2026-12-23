@@ -1713,7 +1713,8 @@
       "DONE": "Done",
       "REJECTED": "Rejected",
       "WITHDRAWN": "Withdrawn",
-      "APPROVED_WAITING": "Approved, waiting (runs after restore is confirmed)"
+      "APPROVED_WAITING": "Approved, waiting (runs after restore is confirmed)",
+      "EXEC_FAILED": "Execution failed: available balance insufficient"
     },
     "adjEventId": "Callback event",
     "adjPaid": "Callback amount",

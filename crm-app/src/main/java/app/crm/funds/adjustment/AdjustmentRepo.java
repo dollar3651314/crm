@@ -63,6 +63,11 @@ class AdjustmentRepo {
         actual, debt, reviewerId, now, now, fundTxId);
   }
 
+  /** 恢复确认后由系统执行（B7-4）：审批人已在通过时记下（reviewed），这里只记实际金额和欠款 */
+  void resultBySystem(long fundTxId, BigDecimal actual, BigDecimal debt) {
+    jdbc.update("UPDATE fund_tx SET actual_amount=?, debt_amount=?, updated_at=? WHERE id=?", actual, debt, ClockConfig.utc(clock), fundTxId);
+  }
+
   void reviewed(long fundTxId, long reviewerId) {
     LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("UPDATE fund_tx SET reviewed_by=?, reviewed_at_utc=?, updated_at=? WHERE id=?",

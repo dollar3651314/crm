@@ -50,11 +50,13 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.MT5_BALANCE, Map.of(),
       // 第 5 批 B5-4：提佣。待审核 → 通过（佣金钱包 settleFrozen + 主钱包 credit 同一事务）/ 驳回 / IB 撤回；挂起在 B5-8
       FundTxType.COMMISSION_WITHDRAW, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.APPROVED_WAITING)),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.APPROVED_WAITING),
+          // 第 7 批 B7-4：恢复确认后执行
+          FundTxStatus.APPROVED_WAITING, EnumSet.of(FundTxStatus.DONE)),
       FundTxType.WALLET_TO_MT5, transfer(),
       FundTxType.TRANSFER_CHILD, transfer(),
       FundTxType.MT5_TO_WALLET, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED, FundTxStatus.MANUAL), // MANUAL：第 7 批 B7-4
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED, FundTxStatus.UNKNOWN),
           FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
           FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED)),
@@ -64,7 +66,9 @@ public class FundTxServiceImpl implements FundTxService {
       // 第 4 批 B4-3：调账。待审批 → 通过动钱 / 驳回 / 发起人撤回；钱只经 WalletOps。
       // 第 7 批 B7-2：恢复数据期间审批通过 → 已通过·等执行（不动钱，确认后 B7-4 执行）
       FundTxType.ADJUSTMENT, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.APPROVED_WAITING)),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.APPROVED_WAITING),
+          // 第 7 批 B7-4：恢复确认后执行 → 完成，或普通减钱可用不足 → 执行失败·可用不足（R-43-07）
+          FundTxStatus.APPROVED_WAITING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.EXEC_FAILED)),
       // 第 4 批 B4-1：出金。PENDING 待审批 → PAYING 已发付款；付款结果只从 PAYING / PAYOUT_UNKNOWN 走到 DONE 或失败。
       // 付款状态不明可以回到 PAYING（查询确认仍在处理），失败只能人工处理（B4-5 才接自动退款）。
       FundTxType.WITHDRAW, Map.of(
@@ -82,8 +86,9 @@ public class FundTxServiceImpl implements FundTxService {
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(
+        // 第 7 批 B7-4：恢复确认后待发的单查 MT5 失败 3 轮 / 同号不同额 → 待人工（不发，进财务待办）
         FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED,
-            FundTxStatus.FAILED_VOID),
+            FundTxStatus.FAILED_VOID, FundTxStatus.MANUAL),
         FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED,
             FundTxStatus.FAILED_VOID, FundTxStatus.UNKNOWN),
         FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),

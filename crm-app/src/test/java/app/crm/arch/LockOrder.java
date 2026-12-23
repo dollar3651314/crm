@@ -258,6 +258,7 @@ final class LockOrder {
       Map.entry("app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行"),
       // fund_tx 有「资金单」「出金单」两层以后（第 4 批 Q1 A），第 3 批划转 / 互转锁 fund_tx 的三处登记「资金单」，顺序和以前一样（资金单 → 钱包）
       Map.entry("app.crm.funds.transfer.TransferService#claim", "资金单"),
+      Map.entry("app.crm.funds.transfer.TransferService#toRestoreManual", "资金单"), // 第 7 批 B7-4
       Map.entry("app.crm.funds.transfer.TransferService#lock", "资金单"),
       Map.entry("app.crm.funds.transfer.TransferService#unfrozenAtLocked", "资金单"),
       Map.entry("app.crm.funds.transfer.AccountTransferService#lock", "资金单"),
