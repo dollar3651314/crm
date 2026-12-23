@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { expectNoLayoutProblems } from '../support/layout';
 
 // 员工列表在手机宽度（390）的实际排版（PR #11 产品复审 🟡1）：以前只断言了标签的 CSS 属性（white-space、max-width），
@@ -114,9 +114,9 @@ for (const lang of ['zh-CN', 'en'] as const) {
       };
       await inside('[data-testid=span]', '时间下拉');
       await inside('[data-testid=scope-filter]', '数据范围筛选');
-      const opt = (title: string) => page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle(title, { exact: true });
+      const opt = async (title: string) => (await shownSelectDropdown(page)).getByTitle(title, { exact: true });
       await span.click();
-      await opt(lang === 'en' ? 'Last 30 days' : '近 30 天').click();
+      await (await opt(lang === 'en' ? 'Last 30 days' : '近 30 天')).click();
       await expect(page.getByTestId('empty-filtered')).toHaveCount(1);
       expect(urls.some((u) => new URL(u).searchParams.get('span') === '30d'), label('近 30 天发 span=30d')).toBe(true);
       await inside('[data-testid=empty-filtered]', '空状态');
@@ -124,7 +124,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), label('整页不横滑')).toBe(true);
       await expectNoLayoutProblems(page, label('排版'));
       await span.click();
-      await opt(lang === 'en' ? 'Custom' : '自定义').click();
+      await (await opt(lang === 'en' ? 'Custom' : '自定义')).click();
       await expect(page.locator('.ant-picker-range')).toHaveCount(1);
       await inside('.ant-picker-range', '日期范围');
       // 只量新加的筛选条：选"自定义"没填日期按"全部"取回长姓名、长角色的行，1280 宽表格本身横出 26px 是老问题（记待统一修复，B6-9f 发现）

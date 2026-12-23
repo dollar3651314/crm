@@ -90,6 +90,8 @@ class TransferReconDbTest extends AccountTransferContractSupport {
   app.crm.funds.transfer.TransferRejudgeService rejudges;
   @Autowired
   ReconDiffs diffs;
+  @Autowired
+  app.crm.funds.api.FundsHealth health;
 
   @TestConfiguration
   static class Config {
@@ -252,6 +254,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     long login = account(c, "0.00", "0.00");
     FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
     assertWallet(c, "100.00", "30.00", "70.00", "0.00");
+    assertThat(health.checkCustomer(c).mismatches()).as("标失败、还没解冻：算冻着，核对对得上").isEmpty();
     refill(true);
     nextNight();
 
@@ -262,6 +265,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(unfrozenAt(f.id())).as("解冻时刻").isEqualTo(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     assertThat(funds.byId(f.id()).status()).as("状态还是已失败（解冻记在列上，不加状态）").isEqualTo(FundTxStatus.FAILED);
     assertThat(ledgerOf(f.id(), "UNFREEZE")).isEqualTo(1);
+    assertThat(health.checkCustomer(c).mismatches()).as("crm-frozen-rule#1：解冻后钱包核对对得上（FAILED 但记了解冻时刻的不算冻着），夜间链不告警").isEmpty();
     assertThat(notices(c, "E-44")).singleElement().asString().contains("30.00").contains(String.valueOf(login));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '划转标失败日对账后解冻'",
         Integer.class, String.valueOf(f.id()))).isEqualTo(1);
@@ -272,6 +276,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(transferRecon.reconcile(day.plusDays(1)).judged()).extracting(TransferRecon.Judged::txNo).doesNotContain(f.txNo());
     assertWallet(c, "100.00", "0.00", "100.00", "0.00");
     assertThat(ledgerOf(f.id(), "UNFREEZE")).as("只解冻一次").isEqualTo(1);
+    assertThat(health.checkCustomer(c).mismatches()).as("重跑后钱包核对仍对得上").isEmpty();
     assertThat(notices(c, "E-44")).hasSize(1);
     assertLedgerChain(c);
   }
