@@ -93,6 +93,12 @@ public class IbApplyHandler implements ApprovalTypeHandler {
     Customers.Locked c = customers.lockAndRead(customerOf(a));
     App app = repo.lockByNo(a.no());
     if (app == null) throw new BizException(404, "APPLY_NOT_FOUND", "没有这张申请");
+    // #183 审查 🟡5：上面按 payload 锁的上级客户，要和锁住的申请单上的所选上级对得上（审核人改上级时同一事务改 payload；
+    // 审批中心事务外看的那一眼早于改动时这里对不上）→ 409，什么都没做，刷新后重试
+    var payloadParent = JSON.readTree(a.payloadJson()).path("parentIb");
+    if (!payloadParent.isMissingNode() && !java.util.Objects.equals(payloadParent.isNull() ? null : payloadParent.asLong(), app.parentIbId())) {
+      throw new BizException(409, "STATE_CHANGED", "申请单的上级刚被改过，请刷新后重试");
+    }
     Optional<Conflict> conflict = Optional.empty();
     if (app.parentIbId() != null) {
       // 冲突表"IB 申请'通过'"一行只看链（所选上级那条链 = 链底是上级的链）和子树（所选上级在别人的子树里），所以 ibIds 给上级一个就够判；

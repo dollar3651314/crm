@@ -226,6 +226,14 @@ public class ApprovalCenter {
     return docNo.next(DocNo.Type.APR, ServerTime.serverDay(now().toInstant(ZoneOffset.UTC)));
   }
 
+  /**
+   * 业务单在审时改了建单时写进 payload 的东西（IB 申请审核人改所选上级，#183 审查 🟡5）：在调用方事务里把还没结束的审批单 payload 换成新的；
+   * 审批单已结束（通过 / 驳回 / 撤回）改不到抛 409 STATE_CHANGED
+   */
+  public void updatePayload(String type, String no, String payloadJson) {
+    if (!repo.setPayload(no, type, payloadJson)) throw new BizException(409, "STATE_CHANGED", "审批单状态已变化，请刷新");
+  }
+
   /** 用事务外取好的单号（{@link #allocateNo}）建单；别的和 {@link #create(String, String, String, String, String, Long, String, Actor, String)} 一样 */
   public long createWithNo(String no, String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName,
       Actor actor, String ip) {

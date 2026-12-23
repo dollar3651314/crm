@@ -135,20 +135,24 @@ class PlainReadFirstTest {
     assertThat(PlainReadFirstBaseline.FROZEN).isEqualTo(50);
     assertThat(PlainReadFirstBaseline.ENTRIES.keySet()).noneMatch(k -> k.contains("StaffAuthRepo#reviewer ") || k.contains("ApprovalRepo#idByRef"));
     assertThat(PlainReadFirstBaseline.ENTRIES.values()).allMatch(v -> PlainReadFirstBaseline.KIND.matcher(v).matches());
-    // rule15-fix：判成误报的 6 处都有理由，理由也都对得上名单里的误报登记
-    assertThat(PlainReadFirstBaseline.ENTRIES.values().stream().filter(v -> v.endsWith(" 误报")).map(v -> v.split(" ")[0]).distinct().sorted())
-        .containsExactly("#11", "#13", "#19", "#23", "#28", "#5");
+    // #183 审查 🟡3：没有并发复现证据的不判误报（rule15-fix 判的 6 处改回待定），现在名单里没有误报
+    assertThat(PlainReadFirstBaseline.ENTRIES.values()).noneMatch(v -> v.endsWith(" 误报"));
+    assertThat(PlainReadFirstBaseline.FALSE_POSITIVE).isEmpty();
     assertThat(PlainReadFirstBaseline.staleReasons(PlainReadFirstBaseline.ENTRIES)).isEmpty();
   }
 
   @Test
   @DisplayName("存量名单：判误报必须在 FALSE_POSITIVE 里有理由；有理由却没有误报登记的报红")
   void 存量_误报要有理由() throws IOException {
-    List<String> p = PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#99 误报"));
+    // 机制用例自带一份理由表（生产名单现在没有误报）
+    Map<String, String> reasons = Map.of("5", "理由", "11", "理由", "13", "理由", "19", "理由", "23", "理由", "28", "理由");
+    List<String> p = PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#99 误报"), reasons);
     assertThat(p).hasSize(1);
     assertThat(p.get(0)).contains("#99", "没有", "理由");
-    assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#5 误报"))).isEmpty();
-    assertThat(PlainReadFirstBaseline.staleReasons(Map.of(LIFT_KEY, "#5 误报"))).hasSize(5).noneMatch(x -> x.contains("#5 "));
+    assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#5 误报"), reasons)).isEmpty();
+    assertThat(PlainReadFirstBaseline.staleReasons(Map.of(LIFT_KEY, "#5 误报"), reasons)).hasSize(5).noneMatch(x -> x.contains("#5 "));
+    // 生产理由表为空时，判误报一律报红
+    assertThat(PlainReadFirstBaseline.problems(run("lift").snapFirst(), Map.of(LIFT_KEY, "#5 误报"))).hasSize(1);
   }
 
   @Test

@@ -87,6 +87,11 @@ public class ApprovalRepo {
     return kh.getKey().longValue();
   }
 
+  /** 业务单在审时改了审批单 payload 里记的东西（IB 申请审核人改所选上级，#183 审查 🟡5）：只改还没结束的；返回改了没有 */
+  public boolean setPayload(String no, String type, String payloadJson) {
+    return jdbc.update("UPDATE approval SET payload_json = ? WHERE approval_no = ? AND type = ? AND status IN ('PENDING', 'CLAIMED')", payloadJson, no, type) == 1;
+  }
+
   /** 测试类型建单时关联对象就是单号本身（建好才知道） */
   public void setRef(long id, String refId) {
     jdbc.update("UPDATE approval SET ref_id = ? WHERE id = ?", refId, id);
