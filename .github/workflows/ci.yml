@@ -459,7 +459,8 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: 失败时打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1）
-        if: failure()
+        # 超时被取消也打（#174 第 1 次 CI：生产机主流程 ③ 等 crm-app 健康时整个 job 到 30 分钟被取消，这一步没跑，什么日志都没有）
+        if: failure() || cancelled()
         # 只用 docker 命令，不用 docker compose：compose 要先解析 compose.yml 里的必填变量（CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV），
         # 以前这一步自己就报"缺变量"退出，什么日志都没打出来（第 2 批 PR-③ 收尾发现）
         run: |
@@ -471,6 +472,8 @@ jobs:
             echo "===== $c（最后 200 行）"
             docker logs --tail 200 "$c" 2>&1
           done
+          # 生产机主流程装了 crm-deploy.timer：它每分钟的 crm update 的输出（工具不打印密钥的值）
+          if systemctl list-unit-files crm-deploy.service >/dev/null 2>&1; then sudo journalctl -u crm-deploy.service --no-pager -n 120 || true; fi
       # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
       - name: 失败时去掉含测试管理员令牌的 trace
         if: failure()
