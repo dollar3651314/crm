@@ -166,6 +166,12 @@ public interface ReconDiffs {
    */
   boolean record(NewDiff diff);
 
+  /**
+   * 同 {@link #record}，给认不出客户的差异（{@code customerId} 必须为空，否则 {@link IllegalArgumentException}）：SQL 里客户号写死 NULL，
+   * 不经外键锁客户行，调用方不用先锁客户行（#177 方向 B：账号同步"crm 没有这个账号"）。锁顺序检查（LockOrder 规则 17）按字面 NULL 认。
+   */
+  boolean recordWithoutCustomer(NewDiff diff);
+
   /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
   Diff find(long diffId);
 
@@ -201,6 +207,12 @@ public interface ReconDiffs {
    * 第 6 批 B6-6：MT5 一方的 {@link #CRM_NOT_DONE}（划转单改判完成，钱包 → MT5 之后扣回、MT5 → 钱包之后补加）同样走这里。
    */
   boolean markRejudged(long diffId, long staffId);
+
+  /**
+   * 按主键锁一条差异（「对账差异」层，只锁这一行）：事务里之后要改这条差异、又要先锁资金单 / 出金单 / 审批单的（改判、孤儿付款复核），
+   * 先锁它（#177 审查 🔴1，LockOrder 规则 16 的守护层）
+   */
+  void lockForUpdate(long diffId);
 
   /**
    * 这位员工是不是导入这条孤儿付款的人（首次记下它的、或最后改它 TopUP 状态的；第 7 批 B7-5 #161 复审，主会话默认）：是的话不能标已处理、不能发起扣回。

@@ -196,7 +196,7 @@ abstract class WithdrawalSuspendContractSupport extends WithdrawalPayoutContract
     try (Connection c = monitor();
         PreparedStatement ps = c.prepareStatement("SELECT COUNT(DISTINCT w.REQUESTING_ENGINE_TRANSACTION_ID)"
             + " FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID"
-            + " WHERE l.OBJECT_SCHEMA = DATABASE() AND l.OBJECT_NAME IN ('wallet', 'fund_tx', 'payout_suspend', 'approval', 'approval_suspend')");
+            + " WHERE l.OBJECT_SCHEMA = DATABASE() AND l.OBJECT_NAME IN ('customer', 'wallet', 'fund_tx', 'payout_suspend', 'approval', 'approval_suspend')");
         ResultSet rs = ps.executeQuery()) {
       rs.next();
       return rs.getLong(1);

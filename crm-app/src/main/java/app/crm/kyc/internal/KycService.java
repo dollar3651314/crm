@@ -620,6 +620,7 @@ public class KycService implements Kyc {
   private void lockCustomer(long customerId) {
     List<Long> l = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
     if (l.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
   }
 
   /** 18 岁：生日 + 18 年 ≤ 服务器日（AC-37-01：2008-12-10 不行、2008-12-09 行） */

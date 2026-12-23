@@ -98,6 +98,27 @@ public interface Customers {
    */
   Locked lockAndRead(long id);
 
+  /**
+   * 在<b>自己的新事务</b>（REQUIRES_NEW）里：第一步锁这位客户的客户行，再跑 body（写这位客户的站内信之类），提交（#177 方向 B）。
+   * 给提交后监听器（AFTER_COMMIT）、几位客户各发一条的地方用：一位一个事务，不会同时拿着几位客户的锁互等。
+   * body 只许写这一位客户的带客户外键的行。
+   */
+  void inOwnTxLocked(long customerId, Runnable body);
+
+  /**
+   * #177 方向 B：按 id 升序锁一组客户行（去重、跳过 null 和本事务已锁过的）。凡一个事务要写几位客户的带客户外键的行（站内信、业绩……），
+   * 第一步用它把这几位一起锁上，免得两个事务各锁一位再互等。必须在事务里调；有不存在的客户回 404。
+   * 本事务已锁过比这组里最小 id 还大的客户时抛 {@link CustomerLocks.OrderRetry}（顺序已经乱了，调用方在最外层事务边界整体重试，见 {@link CustomerLocks#retrying}）。
+   */
+  void lockAll(java.util.Collection<Long> ids);
+
+  /**
+   * #177 方向 B 复审 ②：锁本人和上级 IB（升序）。{@code guessedParent} 是事务外普通读到的上级；锁住本人后按<b>锁住时</b>读到的上级核对：
+   * 一样（或新上级比已锁的都大，可以接着按升序锁）就返回锁住的行；新上级比已锁的小 → 抛 {@link CustomerLocks.OrderRetry}，
+   * 调用方在最外层事务边界整体回滚重试（带上 {@link CustomerLocks.OrderRetry#parentIbId()} 作为新的猜测）。
+   */
+  Locked lockWithParent(long id, Long guessedParent);
+
   /** 认证过没有（普通读，页面提示用） */
   boolean kycVerified(long id);
 

@@ -48,6 +48,14 @@ class AdjustmentDbTest {
     return new TransactionTemplate(txm).execute(s -> body.get());
   }
 
+  /** #177 方向 B：生产里调钱包写入口的事务第一步都先锁客户行（还欠款会写站内信，写入口断言本事务已锁客户行）；夹具照这样先锁再调 */
+  private <T> T txLocked(long customerId, java.util.function.Supplier<T> body) {
+    return new TransactionTemplate(txm).execute(s -> {
+      customers.lockForUpdate(customerId);
+      return body.get();
+    });
+  }
+
   private long customer(String balance) {
     String email = "b43-" + System.nanoTime() + "@example.test";
     long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Budi",
@@ -312,7 +320,7 @@ class AdjustmentDbTest {
     assertThat(adj(id).get("debt_amount")).isEqualTo(new BigDecimal("70.00"));
     assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).isEqualTo("DONE");
 
-    tx(() -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
+    txLocked(c, () -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
     WalletOps.State after = wallet.read(c, Wallets.MAIN);
     assertThat(after.balance()).isEqualByComparingTo("30.00");
     assertThat(after.debt()).isEqualByComparingTo("0.00");
@@ -351,7 +359,7 @@ class AdjustmentDbTest {
     assertThat(s.balance()).isEqualByComparingTo("70.00");
     assertThat(s.frozen()).isEqualByComparingTo("70.00");
     assertThat(s.debt()).isEqualByComparingTo("70.00");
-    tx(() -> { wallet.unfreeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
+    txLocked(c, () -> { wallet.unfreeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
     assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("0.00");
     assertThat(wallet.read(c, Wallets.MAIN).debt()).isEqualByComparingTo("0.00");
   }
@@ -375,7 +383,7 @@ class AdjustmentDbTest {
   void ac0454DepositRepaysDebt() {
     long c = customer("0.00");
     tx(() -> { wallet.claw(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
-    tx(() -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
+    txLocked(c, () -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
     WalletOps.State s = wallet.read(c, Wallets.MAIN);
     assertThat(s.balance()).isEqualByComparingTo("30.00");
     assertThat(s.debt()).isEqualByComparingTo("0.00");

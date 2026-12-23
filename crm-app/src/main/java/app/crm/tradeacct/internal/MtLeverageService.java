@@ -116,6 +116,7 @@ public class MtLeverageService {
     tx.executeWithoutResult(st -> {
       // 🟡5：锁、数、插在同一个事务里
       jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+      app.crm.customer.api.CustomerLocks.registerHeld(customerId);
       if (pendingOf(login) > 0) throw pending();
       jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, reason, created_at, approved_at)"
           + " VALUES (?,?,?,?,?,?,?,?,?)", no, customerId, login, from, to, direct ? "APPROVED" : "PENDING", why.isEmpty() ? null : why, ClockConfig.utc(clock),
@@ -210,6 +211,13 @@ public class MtLeverageService {
     return conclude(orderId, second.startsWith("UNKNOWN") ? "UNKNOWN|RESENT_" + second.substring(second.indexOf('|') + 1) : second);
   }
 
+  /** 改杠杆单的客户号（事务外普通读；建单后不变）；没有这张单 404 */
+  private long ownerOf(long orderId) {
+    List<Long> l = jdbc.queryForList("SELECT customer_id FROM mt_leverage_order WHERE id=?", Long.class, orderId);
+    if (l.isEmpty()) throw new BizException(404, "ORDER_NOT_FOUND", "没有这张改杠杆单");
+    return l.get(0);
+  }
+
   /** 发一次 user/update，返回 DONE / REFUSED|原因 / UNKNOWN|原因 */
   private String update(Map<String, Object> o) {
     GatewayResult r;
@@ -244,7 +252,9 @@ public class MtLeverageService {
 
   private void finish(long orderId, String status, String err) {
     String error = err == null || err.length() <= 64 ? err : err.substring(0, 64);
+    long owner = ownerOf(orderId);
     tx.executeWithoutResult(st -> {
+      customers.lockForUpdate(owner); // #177 方向 B：客户行最先（结论要写站内信）
       jdbc.update("UPDATE mt_leverage_order SET status=?, retcode=?, error_code=?, finished_at=? WHERE id=?",
           status, null, error, "UNKNOWN".equals(status) ? null : ClockConfig.utc(clock), orderId);
       afterResult(orderId, status, false);
@@ -327,7 +337,9 @@ public class MtLeverageService {
   public void manual(long orderId, String status) {
     String s = status == null ? "" : status.toUpperCase();
     if (!"DONE".equals(s) && !"REFUSED".equals(s)) throw new BizException(400, "BAD_STATUS", "只能标完成或失败");
+    long owner = ownerOf(orderId);
     tx.executeWithoutResult(st -> {
+      customers.lockForUpdate(owner); // #177 方向 B：客户行最先（结论要写站内信）
       int n = jdbc.update("UPDATE mt_leverage_order SET status=?, finished_at=? WHERE id=? AND status IN ('UNKNOWN','MANUAL')", s, ClockConfig.utc(clock), orderId);
       if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明 / 待人工的单能人工标结果");
       afterResult(orderId, s, true);
@@ -479,7 +491,8 @@ public class MtLeverageService {
         }
       });
     } else {
-      send(orderId);
+      // 只在事务里调（客户申请、审批通过）；不在事务里直接发会把发送这一段算进调用方事务（锁顺序检查按调用链走），#177 方向 B
+      throw new IllegalStateException("sendAfterCommit 要在事务里调");
     }
   }
 }

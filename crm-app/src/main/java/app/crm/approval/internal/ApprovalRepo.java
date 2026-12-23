@@ -91,6 +91,11 @@ public class ApprovalRepo {
     return kh.getKey().longValue();
   }
 
+  /** 业务单在审时改了审批单 payload 里记的东西（IB 申请审核人改所选上级，#183 审查 🟡5）：只改还没结束的；返回改了没有 */
+  public boolean setPayload(String no, String type, String payloadJson) {
+    return jdbc.update("UPDATE approval SET payload_json = ? WHERE approval_no = ? AND type = ? AND status IN ('PENDING', 'CLAIMED')", payloadJson, no, type) == 1;
+  }
+
   /** 测试类型建单时关联对象就是单号本身（建好才知道） */
   public void setRef(long id, String refId) {
     jdbc.update("UPDATE approval SET ref_id = ? WHERE id = ?", refId, id);
@@ -223,6 +228,11 @@ public class ApprovalRepo {
     return jdbc.queryForList("SELECT COALESCE(s.code, CASE WHEN s.reason LIKE '限制出金：%' THEN 'RISK' END) FROM approval_suspend s JOIN approval a ON a.id=s.approval_id"
         + " WHERE a.type=? AND a.ref_id=? AND s.removed_at_utc IS NULL AND s.code IS NOT NULL ORDER BY s.id",
         String.class, type, refId);
+  }
+
+  /** 删掉本事务刚插、判重后多余的那条原因（{@code ApprovalCenter#addSuspendLocked}：先插再判重）；只删还挂着的 */
+  public void deleteSuspend(long suspendId) {
+    if (jdbc.update("DELETE FROM approval_suspend WHERE id = ? AND removed_at_utc IS NULL", suspendId) != 1) throw new IllegalStateException("刚插的挂起原因 " + suspendId + " 不见了");
   }
 
   public boolean removeSuspend(long suspendId, String by, LocalDateTime now) {

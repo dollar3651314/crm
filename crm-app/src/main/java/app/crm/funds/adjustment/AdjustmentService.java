@@ -357,13 +357,19 @@ public class AdjustmentService implements AdjustmentOps {
 
   /**
    * 恢复确认后执行一张"已通过·等执行"的调账（R-43-05 ②、R-43-06、R-43-07），经办人"系统"，自己开事务。
-   * 锁顺序同审批通过：资金单（lockDetail，审批中心"员工 → 业务单 → 审批单"里的业务单层；这里没有员工、审批单已结束）→ 钱包（WalletOps 里锁）。
+   * 锁顺序同审批通过：客户行 → 资金单（lockDetail，审批中心"员工 → 业务单 → 审批单"里的业务单层；这里没有员工、审批单已结束）→ 钱包（WalletOps 里锁）。
    * 扣回照常扣到 0、剩下记欠款；撤冲正挂起原因（提交后的事件）、差异标已处理都在这里做（R-43-06），不在审批通过时做。
    * 普通减钱可用不够 → "执行失败·可用不足"、不动钱（R-43-07）。
    */
   public Executed executeWaiting(long fundTxId) {
+    // 客户号在事务外先拿（建单后不变；恢复执行任务不在事务里调，RestoreResumeJob#runOnce），事务里先锁客户行（同审批通过，#177 审查 🔴1）
+    List<Long> owner = jdbc.queryForList("SELECT customer_id FROM fund_tx WHERE id=? AND type='ADJUSTMENT'", Long.class, fundTxId);
+    if (owner.isEmpty() || owner.get(0) == null) return Executed.SKIPPED;
+    long customerId = owner.get(0);
     return tx.execute(s -> {
+      customers.lockForUpdate(customerId);
       Locked l = lockDetail(fundTxId);
+      if (l.detail().customerId() != customerId) throw new IllegalStateException("调账单的客户变了");
       if (l.fund().status() != app.crm.funds.api.FundTxStatus.APPROVED_WAITING) return Executed.SKIPPED;
       AdjustmentRepo.FundRow row = fundRow(l.detail());
       try {
