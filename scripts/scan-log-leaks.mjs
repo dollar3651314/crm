@@ -13,6 +13,7 @@
 //   拦不了（只能靠审查）：日志里拆成两段、加了别的编码（十六进制、再 Base64 一次）、截掉一部分；没收进日志文件的输出（只打到别的流）；
 //     --doc 的正则写得太窄（换了证件号生成规则没同步；后端 PortalKycB2Test 的 E + 36 进制时间戳和 UUID 段长得一样，没扫）；--doc-case 的证件号被转成小写后打进日志；扫的不是这次运行的日志。
 import { readFileSync, existsSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const MIN_SECRET = 12;
 
@@ -75,7 +76,8 @@ export function run(argv, env = process.env) {
   return problems;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// 入口判断用 fileURLToPath（#175 审查：原来拿 import.meta.url 和 file:// 拼路径比，路径带空格时 URL 里是 %20、对不上，脚本什么都不做、退出码 0）
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const problems = run(process.argv.slice(2));
     if (problems.length) {

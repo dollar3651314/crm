@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, symlink
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomBytes, createHash } from 'node:crypto';
 
 const CRM = join(dirname(fileURLToPath(import.meta.url)), 'crm');
 const tmp = (p) => mkdtempSync(join(tmpdir(), p));
@@ -1899,6 +1900,12 @@ test('B8-5（07 页第 4 节第 2 条）check_resolved 对外端口：只有 web
       cfg.services[svc].ports = [port(hip, tgt)];
       assert.match(chk(JSON.stringify(cfg)), new RegExp(`${svc} 把端口 ${tgt} 映射到了 .*对外只许 web 的 80、443`), `${svc} ${hip}`);
     }
+    // 反例（#175 审查：变异 MJ2"只看端口号、不看是不是 web"必须被抓）：别的服务把 80、443 原样映射到公网
+    for (const p of [80, 443]) {
+      const pub80 = JSON.parse(resolvedProd());
+      pub80.services[svc].ports = [port('0.0.0.0', p)];
+      assert.match(chk(JSON.stringify(pub80)), new RegExp(`${svc} 把端口 ${p} 映射到了 0\\.0\\.0\\.0:${p}`), `${svc} 公网 ${p}:${p}`);
+    }
     const loop = JSON.parse(resolvedProd());
     loop.services[svc].ports = [port('127.0.0.1', tgt)];
     assert.equal(chk(JSON.stringify(loop)), 'OK 合计 918 MB', `${svc} 只映射到本机`);
@@ -2266,18 +2273,20 @@ test('B8-1 update 成功后记下这一版（回滚用）：镜像 digest、版�
 
 test('B8-1 crm harden-check（只读）：sshd、防火墙、自动安全更新、loginuid 逐条"✓ / 提醒"，不改任何东西；不是 root → 2', () => {
   const good = `sshd_dump() { printf 'port 22\\npermitrootlogin no\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n\\nTo Action From\\n22/tcp ALLOW Anywhere\\n80/tcp ALLOW Anywhere\\n443/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; };`;
+  // 系统用户表换成空的（不读跑测试这台机器的真用户和公钥；公钥那段见 B8-5 的用例）
+  const NOUSERS = 'passwd_entries() { :; };';
   const d = fakeDocker();
   const home = tmp('crm-home-');
-  const r = b8(['harden-check'], { d, home, extra: good });
+  const r = b8(['harden-check'], { d, home, extra: good + NOUSERS });
   assert.equal(r.status, 0, r.stdout);
   assert.match(r.stdout, /加固检查：全部通过/);
   const bad = `sshd_dump() { printf 'permitrootlogin yes\\npasswordauthentication yes\\n'; }; ufw_status() { printf 'Status: active\\n3306/tcp ALLOW Anywhere\\n22/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { :; };`;
-  const r2 = b8(['harden-check'], { fake: sys({ locked: false }), d, home, extra: bad });
+  const r2 = b8(['harden-check'], { fake: sys({ locked: false }), d, home, extra: bad + NOUSERS });
   assert.equal(r2.status, 0);
   for (const w of [/PermitRootLogin 是 yes/, /PasswordAuthentication 是 yes/, /还放行了 3306/, /自动安全更新没开/, /loginuid 没锁定/, /加固检查：5 条提醒/]) assert.match(r2.stdout, w);
-  const r3 = b8(['harden-check'], { d, home, extra: 'ufw_status() { :; };' });
+  const r3 = b8(['harden-check'], { d, home, extra: 'ufw_status() { :; };' + NOUSERS });
   assert.match(r3.stdout, /防火墙（ufw）没开或读不到/);
-  const nr = b8(['harden-check'], { fake: sys({ ruid: 1000 }), d, home });
+  const nr = b8(['harden-check'], { fake: sys({ ruid: 1000 }), d, home, extra: NOUSERS });
   assert.equal(nr.status, 2);
   assert.equal(d.calls(), '');
   assert.deepEqual(readdirSync(home), []);
@@ -2377,4 +2386,129 @@ test('B7-4 restore-confirm 拒绝：演练模式 / 没有终端 / 没输入（�
   assert.equal(r2.status, 1);
   assert.match(r2.stdout, /--operator 必填/);
   assert.deepEqual(resetCalls(d2), ['/internal/ops/refused']);
+});
+
+// ---- 第 8 批 B8-5（#175 审查 🔴1 第 3、4 条）：生产机上的日志扫描、SSH 公钥核对 ----
+/** 跑 sudo crm scan-logs：logs = { 容器名: 日志原文 }（null = docker logs 失败）；envFile = .env 内容 */
+function scanLogs(args, { logs = {}, envFile = '', ruid = 0 } = {}) {
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), envFile);
+  const ld = tmp('crm-logs-');
+  for (const [c, t] of Object.entries(logs)) if (t !== null) writeFileSync(join(ld, c), t);
+  const d = fakeDocker();
+  const extra = `crm_container_names() { printf '%s\\n' ${Object.keys(logs).map((c) => `'${c}'`).join(' ')}; }; docker() { echo "$*" >> '${ld}/calls'; case "$1" in logs) [ -f '${ld}/'"$2" ] || return 1; cat '${ld}/'"$2" ;; esac; };`;
+  const tmpd = tmp('crm-tmpd-');
+  const r = b8(['scan-logs', ...args], { fake: sys({ ruid }), d, home, extra, env: { TMPDIR: tmpd } });
+  return { ...r, calls: () => (existsSync(join(ld, 'calls')) ? readFileSync(join(ld, 'calls'), 'utf8') : ''), home, tmpd };
+}
+/** scan-logs 只读：docker 只调了 logs、家目录里只有 .env（没写任何东西）、临时目录用完删了 */
+function readOnly(r, msg = '') {
+  for (const l of r.calls().split('\n').filter(Boolean)) assert.ok(l.startsWith('logs '), `${msg} 除了 docker logs 不该有别的调用：${l}`);
+  assert.deepEqual(readdirSync(r.home), ['.env'], msg);
+  assert.deepEqual(readdirSync(r.tmpd), [], `${msg} 临时目录没删`);
+}
+const rnd = (n = 32) => Buffer.from(Array.from({ length: n }, () => Math.floor(Math.random() * 256))).toString('base64');
+const rhex = () => Buffer.from(Array.from({ length: 24 }, () => Math.floor(Math.random() * 256))).toString('hex');
+/** 生产 .env 里 6 个内部密钥都有值（随机生成，不是真密钥） */
+function prodEnvFile(over = {}) {
+  const v = { CRM_DB_PASSWORD: rhex(), CRM_DB_MIGRATE_PASSWORD: rhex(), CRM_TOTP_KEY: rnd(), CRM_DOC_KEYS: `v1:${rnd()},v2:${rnd()}`, CRM_DOC_HMAC_KEY: rnd(), GATEWAY_SERVICE_TOKEN: rhex(), ...over };
+  return { v, text: Object.entries(v).map(([k, x]) => `${k}=${x}`).join('\n') + '\n' };
+}
+
+test('B8-5 crm scan-logs（生产机没有 node）：各容器日志里出现 .env 的内部密钥（原样、去掉结尾 =、URL 编码、多把里的第 2 把）、证件号 → 退出码 1，只打"容器:行号 名字"不打值；干净 → 0', () => {
+  const { v, text } = prodEnvFile();
+  let totp = v.CRM_TOTP_KEY;
+  const k2 = v.CRM_DOC_KEYS.split(',')[1].slice(3);
+  const ok = scanLogs([], { envFile: text, logs: { 'crm-web-1': 'GET / 200\n', 'crm-crm-app-1': 'started\nCRM_DB_PASSWORD=***\n' } });
+  assert.equal(ok.status, 0, ok.stdout);
+  assert.match(ok.stdout, /日志里没有搜到密钥和证件号（扫了 2 个容器、3 行）/);
+  const leak = scanLogs(['--doc', '护照=\\bE[0-9]{8}\\b', '--doc-case', '补件=(?<![-\\w])F[23][0-9A-F]{10}\\b'], { envFile: text, logs: {
+    'crm-web-1': `a\nurl?k=${encodeURIComponent(totp)}\n`,
+    'crm-crm-app-1': `x ${totp.replace(/=+$/, '')}\ndb ${v.CRM_DB_MIGRATE_PASSWORD}\nkey ${k2}\nkyc e12345678\nf2abcdef0123 F2ABCDEF0123\n`,
+  } });
+  assert.equal(leak.status, 1, leak.stdout);
+  assert.deepEqual(readdirSync(leak.home), ['.env']); readOnly(leak);
+  const lines = leak.stdout.split('\n').filter((l) => l.startsWith('✗'));
+  assert.deepEqual(lines, [
+    '✗ crm-web-1:2 出现了密钥 CRM_TOTP_KEY',
+    '✗ crm-crm-app-1:1 出现了密钥 CRM_TOTP_KEY',
+    '✗ crm-crm-app-1:2 出现了密钥 CRM_DB_MIGRATE_PASSWORD',
+    '✗ crm-crm-app-1:3 出现了密钥 CRM_DOC_KEYS 第 2 把',
+    '✗ crm-crm-app-1:4 出现了证件号 护照',
+    '✗ crm-crm-app-1:5 出现了证件号 补件',
+  ]);
+  for (const x of [...Object.values(v), k2, 'e12345678', 'F2ABCDEF0123']) assert.ok(!leak.stdout.includes(x), '不打印值');
+  // 值不经过任何外部进程的命令行：docker 调用里没有密钥
+  for (const x of Object.values(v)) assert.ok(!leak.calls().includes(x));
+});
+
+test('B8-5 crm scan-logs 和 scripts/scan-log-leaks.mjs 同一套规则：同样的日志、同样的密钥，命中的行和名字一样', async () => {
+  const { run: nodeRun } = await import('../scripts/scan-log-leaks.mjs');
+  const { v, text } = prodEnvFile();
+  const log = [`p=${v.CRM_DB_PASSWORD}`, encodeURIComponent(v.CRM_DOC_HMAC_KEY.replace(/=+$/, '')), `${v.CRM_DOC_KEYS.split(',')[0].slice(3)}`, 'E2E0123456789AB e2e0123456789ab', `tok ${v.GATEWAY_SERVICE_TOKEN} ${v.GATEWAY_SERVICE_TOKEN}`, 'clean'].join('\n') + '\n';
+  const docs = ['--doc', 'e2e=\\bE2E[0-9A-F]{12}\\b'];
+  const py = scanLogs(docs, { envFile: text, logs: { c1: log } });
+  const dir = tmp('crm-parity-');
+  writeFileSync(join(dir, 'c1'), log);
+  const js = nodeRun(['--env', Object.keys(v).join(','), ...docs, join(dir, 'c1')], v);
+  const norm = (xs) => xs.map((x) => x.replace(/^✗ /, '').replace(`${dir}/`, ''));
+  assert.deepEqual(norm(py.stdout.split('\n').filter((l) => l.startsWith('✗'))), norm(js));
+  assert.equal(js.length, 5);
+});
+
+test('B8-5 crm scan-logs 拒绝：.env 里内部密钥没有值或短于 12、没有 crm 容器、读不到某个容器的日志、日志全空、不是 root、参数不对 → 退出码 2，不算"没泄露"', () => {
+  const lg = { 'crm-web-1': 'x\n' };
+  const { text: noTotp } = prodEnvFile({ CRM_TOTP_KEY: '' });
+  let r = scanLogs([], { envFile: noTotp, logs: lg });
+  assert.equal(r.status, 2); assert.match(r.stdout, /CRM_TOTP_KEY 没有值/); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  const { text: short } = prodEnvFile({ GATEWAY_SERVICE_TOKEN: 'abc123' });
+  r = scanLogs([], { envFile: short, logs: lg });
+  assert.equal(r.status, 2); assert.match(r.stdout, /GATEWAY_SERVICE_TOKEN 第 1 把只有 6 个字符/); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  const { text } = prodEnvFile();
+  r = scanLogs(['--env', 'SMTP_PASSWORD'], { envFile: text, logs: lg });
+  assert.equal(r.status, 2, '加的变量 .env 里没有'); assert.match(r.stdout, /SMTP_PASSWORD 没有值/); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  r = scanLogs([], { envFile: text, logs: {} });
+  assert.equal(r.status, 2); assert.match(r.stdout, /没有 crm 的容器/); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  r = scanLogs([], { envFile: text, logs: { 'crm-web-1': 'x\n', 'crm-mysql-1': null } });
+  assert.equal(r.status, 2); assert.match(r.stdout, /读不到容器 crm-mysql-1 的日志/); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  r = scanLogs([], { envFile: text, logs: { 'crm-web-1': '' } });
+  assert.equal(r.status, 2); assert.match(r.stdout, /日志都是空的/); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  r = scanLogs([], { envFile: text, logs: lg, ruid: 1000 });
+  assert.equal(r.status, 2); assert.match(r.stdout, /要用 root 运行/); assert.equal(r.calls(), '', '不是 root 不读日志'); assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+  for (const bad of [['--doc', '护照'], ['--doc', '=E1'], ['--doc'], ['--env', 'bad-name'], ['--x']]) {
+    r = scanLogs(bad, { envFile: text, logs: lg });
+    assert.equal(r.status, 2, bad.join(' '));
+    assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r, bad.join(' '));
+  }
+  r = scanLogs(['--doc', 'x=(['], { envFile: text, logs: lg });
+  assert.equal(r.status, 2, '正则写错');
+  assert.deepEqual(readdirSync(r.home), ['.env']); readOnly(r);
+});
+
+test('B8-5 crm harden-check 列出 root 和每个能登录的用户名下的 SSH 公钥指纹（不打公钥和注释）；nologin / false 的不列；root 名下有公钥 → 提醒', () => {
+  const homes = tmp('crm-homes-');
+  // 假的 ed25519 公钥（SSH 线格式：长度 + "ssh-ed25519" + 长度 + 32 字节）；指纹按 ssh-keygen -l 的算法：SHA256(blob) 的 Base64 去掉 =
+  const blobs = {};
+  const pub = (n) => {
+    const str = (b) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]);
+    blobs[n] = Buffer.concat([str(Buffer.from('ssh-ed25519')), str(randomBytes(32))]);
+    return `ssh-ed25519 ${blobs[n].toString('base64')} ${n}@example.com`;
+  };
+  const fp = (n) => 'SHA256:' + createHash('sha256').update(blobs[n]).digest('base64').replace(/=+$/, '');
+  const put = (u, lines, f = 'authorized_keys') => { mkdirSync(join(homes, u, '.ssh'), { recursive: true }); writeFileSync(join(homes, u, '.ssh', f), lines.join('\n') + '\n'); };
+  const amos = pub('amos'), other = pub('other'), rootk = pub('rootk'), svc = pub('svc');
+  put('amos', ['# 注释', '', `no-port-forwarding,from="203.0.113.5" ${amos}`]);
+  put('amos', [other], 'authorized_keys2');
+  put('root', [rootk]);
+  put('www', [svc]);
+  mkdirSync(join(homes, 'deploy'), { recursive: true });
+  const passwd = [`root:x:0:0:root:${homes}/root:/bin/bash`, `www:x:33:33:www:${homes}/www:/usr/sbin/nologin`, `amos:x:1000:1000:Amos:${homes}/amos:/bin/bash`, `deploy:x:1001:1001::${homes}/deploy:/bin/sh`, `sync:x:4:65534:sync:/bin:/bin/sync`].join('\\n');
+  const good = `sshd_dump() { printf 'permitrootlogin no\\npasswordauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n22/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }; passwd_entries() { printf '${passwd}\\n'; };`;
+  const r = b8(['harden-check'], { d: fakeDocker(), home: tmp('crm-home-'), extra: good });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const w of [`root：${fp('rootk')}（.ssh/authorized_keys）`, `amos：${fp('amos')}（.ssh/authorized_keys）`, `amos：${fp('other')}（.ssh/authorized_keys2）`, 'deploy：没有公钥', '提醒：root 名下有 1 把公钥', '共 3 把公钥', '加固检查：1 条提醒']) assert.ok(r.stdout.includes(w), `${w}\n${r.stdout}`);
+  assert.ok(!r.stdout.includes('www') && !r.stdout.includes(fp('svc')), 'nologin 的不列');
+  assert.ok(!r.stdout.includes('sync：'), '/bin/sync 的不列');
+  for (const k of [amos, other, rootk]) assert.ok(!r.stdout.includes(k.split(' ')[1]), '不打公钥本身');
+  assert.ok(!r.stdout.includes('@example.com'), '不打注释');
 });

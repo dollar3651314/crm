@@ -1,7 +1,9 @@
 // scripts/scan-log-leaks.mjs 的测试（node --test scripts/）。密钥都是这里现生成的随机值，不是真密钥。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -80,4 +82,17 @@ test('绕过：日志文件不存在、是空的、没给日志 → 不算通过
   });
   assert.throws(() => run(['--env', 'P'], env), /没给日志文件/);
   assert.throws(() => run(['x.log'], env), /至少给一个/);
+});
+
+test('直接执行时路径带空格也认得出是入口（#175 审查：原来静默 0 退出）：日志文件不存在 → 退出码 1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'log leaks 带 空格-'));
+  try {
+    const script = join(dir, 'scan-log-leaks.mjs');
+    writeFileSync(script, readFileSync(fileURLToPath(new URL('./scan-log-leaks.mjs', import.meta.url))));
+    const r = spawnSync(process.execPath, [script, '--doc', 'x=E[0-9]{8}', join(dir, 'nope.log')], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /日志文件不存在/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
