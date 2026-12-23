@@ -21,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 /** B4-5：出金付款异常的用户可见行为；默认 TG-1 未上线（人工核对路径）。 */
 class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
   @Autowired
+  app.crm.funds.withdraw.WithdrawalRepo waitingRepo;
+  @Autowired
   WithdrawalPayoutService svc;
 
   @Autowired
@@ -120,9 +122,9 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertThat(health.checkCustomer(c).mismatches()).as("B6-7：待付款的出金算还冻着钱").isEmpty();
 
     TOPUP.available = new BigDecimal("100000.00");
-    // #145 审查：全库口径也要对上——重发一轮建的付款笔数 = 调用前库里能重发的待付款单数（和 WithdrawalRepo.waitPaymentIds 同一条件），不多发也不漏发
-    long waitingBefore = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx f WHERE f.type = 'WITHDRAW' AND f.status = 'WAIT_PAYMENT'"
-        + " AND f.restore_check <> 'PENDING_CHECK' AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id = f.id AND s.removed_at_utc IS NULL)", Long.class);
+    // #145 审查：全库口径也要对上——重发一轮建的付款笔数 = 调用前库里能重发的待付款单数，不多发也不漏发；
+    // 单数直接调重发用的同一个查询（WithdrawalRepo.waitPaymentIds，同样的一轮上限 200），不另抄一份 SQL（#145 复审 🟡3）
+    long waitingBefore = waitingRepo.waitPaymentIds(200).size();
     int createdBefore = TOPUP.created.get();
     assertThat(svc.retryWaiting()).isGreaterThanOrEqualTo(1);
     assertThat((long) (TOPUP.created.get() - createdBefore)).as("重发一轮建的付款笔数 = 调用前库里待付款单数 %d", waitingBefore).isEqualTo(waitingBefore);

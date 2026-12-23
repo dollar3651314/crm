@@ -121,6 +121,20 @@ public final class TestRows {
     }
   }
 
+  /**
+   * 不起 Spring 上下文的连库用例（LeftoverRowsGuardTest）先跑一次迁移，和 crm-app 启动时一样：迁移账号跑 Flyway，跑完 RuntimeGrants 给运行账号按表授权。
+   * 库已是最新时什么都不迁、只重新授权一遍。#145 复审 🟡2：按名字字母序它排在最前面时，库还没迁移，运行账号连库报 1044。
+   */
+  public static void migrate() {
+    String url = env("CRM_DB_URL", "jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC");
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, env("CRM_DB_MIGRATE_USER", "crm_migrate"), env("CRM_DB_MIGRATE_PASSWORD", ""))
+        .locations("classpath:db/migration")
+        .callbacks(new app.crm.common.db.RuntimeGrants(env("CRM_DB_USER", "crm_app"), "%"))
+        .load()
+        .migrate();
+  }
+
   static Connection connectMigrate() throws SQLException {
     String url = env("CRM_DB_URL", "jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC");
     return DriverManager.getConnection(url, env("CRM_DB_MIGRATE_USER", "crm_migrate"), env("CRM_DB_MIGRATE_PASSWORD", ""));

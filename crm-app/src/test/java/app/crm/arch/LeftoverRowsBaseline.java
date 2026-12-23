@@ -14,8 +14,8 @@ import java.util.Map;
  * 之后 8 个返佣类加了 review_scope 清理（RebateTestSupport、ReviewScopeContractSupport、IbApplyTeamScopeTest 类结束删掉本类写的行），
  * 名单去掉这 8 项 review_scope（1432 行），总数改成 4885（并发类每次留的行数不一样：CI 两次 70 / 72、233 / 237、469 / 471）。
  * 合 staging 8bc3616（#172）带进来两个新类 WithdrawalNamelessContractTest、PortalNamelessWithdrawTest，留 1 客户、1 张已撤回的出金、
- * WithdrawalNamelessContractTest 另留 1 员工（本机实测；客户有钱包流水删不掉。PortalNamelessWithdrawTest 的"审核员"按名字复用，
- * 字母序在它前面的 PortalKycB2Test 已建过，CI 里不新建），按实测加进名单：127 个类、4890 行（之后 LockWaitsDbTest 随 staging 改成不留客户、移出；上限常量不动，只许变小）。
+ * WithdrawalNamelessContractTest 另留 1 员工（本机实测；客户有钱包流水删不掉。PortalNamelessWithdrawTest 的审核员
+ * 后来改成本类自建自删，#145 复审 🟡2），按实测加进名单：127 个类、4890 行（之后 LockWaitsDbTest 随 staging 改成不留客户、移出；上限常量不动，只许变小）。
  * 留进行中资金单的 27 个类（{@code ACTIVE}；CommissionFreezeDbTest 已改成用例收尾撤回 / 驳回自己的提佣单、移出）先进名单，排进项目索引待统一修复清单；客户有只增的钱包流水（wallet_ledger）的删不掉，要另想办法。
  * 名单里某一项这次一行都没留（"不再命中"）也让这个类红：删掉那一项（{@link LeftoverRowsGuard#problems}）。
  */
@@ -117,8 +117,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.kyc.internal.PortalKycB2Test", "customer", 16, "staff", 2),
       e("app.crm.kyc.internal.PortalKycTest", "customer", 8, "staff", 1),
       e("app.crm.notify.StaffNoticeAddDbTest", "staff", 3),
-      // +1 客户、+1 资金单：staging #175（B8-5）新加 staleTimestampAndReplay，入金会写只增的 perf_event，TestRows 删不掉；条目上调要主会话确认（总数仍在冻结值内）
-      e("app.crm.payment.deposit.TopUpCallbackDbTest", "customer", 15, "staff", 3, "fund_tx", 12),
+      e("app.crm.payment.deposit.TopUpCallbackDbTest", "customer", 14, "staff", 3, "fund_tx", 11),
       e("app.crm.payment.deposit.TopUpReversalRollbackDbTest", "customer", 1, "fund_tx", 1),
       e("app.crm.portal.EmailUniqueTest", "customer", 5, "staff", 10),
       e("app.crm.portal.ExternalIdLeakContractTest", "customer", 3, "fund_tx", 6),

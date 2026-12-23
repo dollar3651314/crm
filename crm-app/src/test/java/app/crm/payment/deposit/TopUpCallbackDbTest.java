@@ -135,11 +135,14 @@ class TopUpCallbackDbTest {
   }
 
   @Test
-  @DisplayName("同一事件号同额重复投递：只入账一次，第二行记 DUPLICATE_SAME")
+  @DisplayName("同一事件号同额重复投递：只入账一次，第二行记 DUPLICATE_SAME；B8-5（13.8 第 5 条）签名对、时间戳差 290 秒的照收，同一笔重签名再投、原样重放都只入一次")
   void duplicateSameAmountIsReplayedNotBooked() {
     long c = newCustomer("TRC20");
     FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
-    Object first = callback.handle(cb.body(), cb.headers());
+    // B8-5（13.8 第 5 条）签名对、时间戳差 290 秒的照收：第一次投递就用 290 秒前签的（本类不为它多建客户、多入一笔——入金写只增的业绩事件，删不掉，#145 残留行）
+    FakeTopUp.Callback at290 = TOPUP.signedAt(cb, java.time.Instant.now().getEpochSecond() - 290);
+    Map<String, Object> first = callback.handle(at290.body(), at290.headers());
+    assertThat(first.get("accepted")).as("签名对、差 290 秒照收").isEqualTo(true);
     FakeTopUp.Callback again = TOPUP.redeliver(cb);
 
     Map<String, Object> second = callback.handle(again.body(), again.headers());
@@ -151,6 +154,13 @@ class TopUpCallbackDbTest {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='DUPLICATE_SAME'",
         Integer.class, cb.eventId())).isEqualTo(1);
     assertThat(first).isNotNull();
+
+    // B8-5：同一笔重签名再投、原样重放（290 秒那次）都只入一次
+    FakeTopUp.Callback resigned = TOPUP.resign(cb);
+    callback.handle(resigned.body(), resigned.headers());
+    callback.handle(at290.body(), at290.headers());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).as("重放只入一次").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c)).isEqualByComparingTo("10.00");
   }
 
   @Test
@@ -186,26 +196,16 @@ class TopUpCallbackDbTest {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND verify_result='INVALID'",
         Integer.class, cb.eventId())).isEqualTo(1);
-  }
 
-  @Test
-  @DisplayName("B8-5（13.8 第 5 条）回调时间戳差 300 秒以上（早 301 秒、晚 301 秒）→ 401、不入账；签名对、差 290 秒的照收；同一笔再投一次（重放）只入一次")
-  void staleTimestampAndReplay() {
-    long c = newCustomer("TRC20");
-    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
+    // B8-5（13.8 第 5 条）：时间戳差 300 秒以上（早 301 秒、晚 301 秒）→ 401、不入账（同一位客户另一笔，不多建客户）
+    FakeTopUp.Callback cb2 = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
     long now = java.time.Instant.now().getEpochSecond();
     for (long at : new long[] {now - 301, now + 301}) {
-      FakeTopUp.Callback old = TOPUP.signedAt(cb, at);
+      FakeTopUp.Callback old = TOPUP.signedAt(cb2, at);
       assertThatThrownBy(() -> callback.handle(old.body(), old.headers()))
           .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("TOPUP_SIGNATURE"));
     }
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).isZero();
-    FakeTopUp.Callback ok = TOPUP.signedAt(cb, now - 290);
-    callback.handle(ok.body(), ok.headers());
-    FakeTopUp.Callback again = TOPUP.resign(cb);
-    callback.handle(again.body(), again.headers());
-    callback.handle(ok.body(), ok.headers());
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).as("重放只入一次").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb2.eventId())).isZero();
   }
 
   @Test

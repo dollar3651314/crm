@@ -17,6 +17,12 @@ import org.junit.jupiter.api.Test;
 
 /** {@link LeftoverRowsGuard} 本身：反例都报得出来、干净的不报；状态全分了档；设了库地址时真的数得到新增的行 */
 class LeftoverRowsGuardTest {
+  /** 连库的用例要表已建好、运行账号已授权：本类按字母序可能第一个跑（#145 复审 🟡2） */
+  @org.junit.jupiter.api.BeforeAll
+  static void migrateFirst() {
+    if (System.getenv("CRM_DB_URL") != null) TestRows.migrate();
+  }
+
   static final String CLS = "app.crm.x.SomeDbTest";
 
   static LeftoverRowsGuard.Leftover left(int customer, int staff, int fundTx, List<String> active) {
@@ -97,6 +103,63 @@ class LeftoverRowsGuardTest {
       assertThat(e.getValue().values()).as(e.getKey()).allMatch(n -> n > 0);
     }
     assertThat(rows).doesNotContainKey("app.crm.admin.auth.FundListPermTest");
+  }
+
+  /** 读逐条冻结的名单（test resources 的 arch/leftover-rows-frozen.txt） */
+  static Map<String, Map<String, Integer>> frozenEntries() throws Exception {
+    Map<String, Map<String, Integer>> out = new java.util.TreeMap<>();
+    try (var in = LeftoverRowsGuardTest.class.getResourceAsStream("/arch/leftover-rows-frozen.txt")) {
+      for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+        if (line.isBlank() || line.startsWith("#")) continue;
+        String[] parts = line.trim().split(" ");
+        Map<String, Integer> kv = new java.util.LinkedHashMap<>();
+        for (int i = 1; i < parts.length; i++) {
+          String[] p = parts[i].split("=");
+          kv.put(p[0], Integer.parseInt(p[1]));
+        }
+        out.put(parts[0], kv);
+      }
+    }
+    return out;
+  }
+
+  /** 名单比冻结时多出来的地方：新类、新键、单条调大；空表示没变大 */
+  static List<String> grownEntries(Map<String, Map<String, Integer>> rows, Map<String, Map<String, Integer>> frozen) {
+    List<String> out = new java.util.ArrayList<>();
+    for (var e : new java.util.TreeMap<>(rows).entrySet()) {
+      Map<String, Integer> was = frozen.get(e.getKey());
+      if (was == null) {
+        out.add(e.getKey() + "：冻结时不在名单（新类要自己删干净，不能进名单）");
+        continue;
+      }
+      e.getValue().forEach((k, n) -> {
+        Integer before = was.get(k);
+        if (before == null) out.add(e.getKey() + " " + k + "：冻结时没有这一项");
+        else if (n > before) out.add(e.getKey() + " " + k + "：" + n + " > 冻结时 " + before);
+      });
+    }
+    return out;
+  }
+
+  @Test
+  @DisplayName("名单逐条只许变小（#145 复审）：每个类、每个键的数 ≤ arch/leftover-rows-frozen.txt 里的；新类、新键、单条调大都报；冻结名单本身也不超过冻结的条目数和总数")
+  void baselineEntriesFrozen() throws Exception {
+    Map<String, Map<String, Integer>> frozen = frozenEntries();
+    assertThat(frozen.size()).isLessThanOrEqualTo(LeftoverRowsBaseline.FROZEN_ENTRIES);
+    assertThat(frozen.values().stream().flatMap(m -> m.values().stream()).mapToInt(Integer::intValue).sum())
+        .isLessThanOrEqualTo(LeftoverRowsBaseline.FROZEN_TOTAL);
+    assertThat(grownEntries(LeftoverRowsBaseline.ROWS, frozen)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("绕过用例：总数不变、只把一条调大（别处调小凑平）也要报；新类、已有类加新键都报；调小、删条不报")
+  void grownEntriesBypasses() {
+    Map<String, Map<String, Integer>> frozen = Map.of("A", Map.of("customer", 5, "staff", 3), "B", Map.of("customer", 2));
+    assertThat(grownEntries(Map.of("A", Map.of("customer", 6, "staff", 2), "B", Map.of("customer", 2)), frozen)).hasSize(1);
+    assertThat(grownEntries(Map.of("A", Map.of("customer", 5, "staff", 3), "C", Map.of("customer", 1)), frozen)).hasSize(1);
+    assertThat(grownEntries(Map.of("B", Map.of("customer", 2, "fund_tx", 1)), frozen)).hasSize(1);
+    assertThat(grownEntries(Map.of("A", Map.of("customer", 4)), frozen)).isEmpty();
+    assertThat(grownEntries(Map.of(), frozen)).isEmpty();
   }
 
   @Test
