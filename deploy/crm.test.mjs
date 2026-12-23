@@ -1916,6 +1916,9 @@ test('B8-5（07 页第 4 节第 2 条）check_resolved 对外端口：只有 web
   assert.match(chk(resolvedProd(web([port('0.0.0.0', 8081, 80)]))), /web 把端口 80 映射到了 0\.0\.0\.0:8081/);
   assert.match(chk(resolvedProd(web([port('0.0.0.0', 443, 80)]))), /web 把端口 80 映射到了 0\.0\.0\.0:443/);
   assert.match(chk(resolvedProd(web([port('0.0.0.0', '', 80)]))), /随机端口/);
+  // 反例（#175 复审 🟡1：变异"放宽成 80/443/8443"或"放宽成 80/443/8080"必须被抓）：web 原样开 8443、8080 到公网也拒
+  assert.match(chk(resolvedProd(web([port('0.0.0.0', 8443)]))), /web 把端口 8443 映射到了 0\.0\.0\.0:8443/);
+  assert.match(chk(resolvedProd(web([port('0.0.0.0', 8080)]))), /web 把端口 8080 映射到了 0\.0\.0\.0:8080/);
   // 绕过：network_mode: host；端口写成读不懂的样子
   assert.match(chk(resolvedProd({ redis: { mem_limit: 10 * MB, memswap_limit: 10 * MB, network_mode: 'host' } })), /redis 用了 network_mode: host/);
   assert.match(chk(resolvedProd(web(['0.0.0.0:80:80']))), /端口写法读不懂/);
@@ -2392,16 +2395,16 @@ test('B7-4 restore-confirm 拒绝：演练模式 / 没有终端 / 没输入（�
 
 // ---- 第 8 批 B8-5（#175 审查 🔴1 第 3、4 条）：生产机上的日志扫描、SSH 公钥核对 ----
 /** 跑 sudo crm scan-logs：logs = { 容器名: 日志原文 }（null = docker logs 失败）；envFile = .env 内容 */
-function scanLogs(args, { logs = {}, envFile = '', ruid = 0 } = {}) {
+function scanLogs(args, { logs = {}, envFile = '', ruid = 0, killOn = null } = {}) {
   const home = tmp('crm-home-');
   writeFileSync(join(home, '.env'), envFile);
   const ld = tmp('crm-logs-');
   for (const [c, t] of Object.entries(logs)) if (t !== null) writeFileSync(join(ld, c), t);
   const d = fakeDocker();
-  const extra = `crm_container_names() { printf '%s\\n' ${Object.keys(logs).map((c) => `'${c}'`).join(' ')}; }; docker() { echo "$*" >> '${ld}/calls'; case "$1" in logs) [ -f '${ld}/'"$2" ] || return 1; cat '${ld}/'"$2" ;; esac; };`;
+  const extra = `crm_container_names() { printf '%s\\n' ${Object.keys(logs).map((c) => `'${c}'`).join(' ')}; }; docker() { echo "$*" >> '${ld}/calls'; case "$1" in logs) [ "$2" = '${killOn?.[0] ?? ''}' ] && { ls "\${TMPDIR}" > '${ld}/during'; kill -${killOn?.[1] ?? 'TERM'} $$; }; [ -f '${ld}/'"$2" ] || return 1; cat '${ld}/'"$2" ;; esac; };`;
   const tmpd = tmp('crm-tmpd-');
   const r = b8(['scan-logs', ...args], { fake: sys({ ruid }), d, home, extra, env: { TMPDIR: tmpd } });
-  return { ...r, calls: () => (existsSync(join(ld, 'calls')) ? readFileSync(join(ld, 'calls'), 'utf8') : ''), home, tmpd };
+  return { ...r, calls: () => (existsSync(join(ld, 'calls')) ? readFileSync(join(ld, 'calls'), 'utf8') : ''), during: () => (existsSync(join(ld, 'during')) ? readFileSync(join(ld, 'during'), 'utf8') : null), home, tmpd };
 }
 /** scan-logs 只读：docker 只调了 logs、家目录里只有 .env（没写任何东西）、临时目录用完删了 */
 function readOnly(r, msg = '') {
@@ -2774,4 +2777,16 @@ test('#171 🔴1 set-doc-keys 伪终端：输入不回显，屏幕上没有值�
   assert.equal(re.status, 0, re.stdout + re.stderr);
   assert.ok(re.stdout.includes(VK_HMAC), '对照：去掉 -s 后屏幕上应该看得到输入');
   assert.deepEqual(resetCalls(de), ['/internal/ops/server-audit']);
+});
+
+test('B8-5 crm scan-logs（#175 复审 🟡2）：中途被 kill（TERM）或 Ctrl-C（INT）打断，临时目录照样删掉；没写别的东西', () => {
+  const { text } = prodEnvFile();
+  for (const [sig, code] of [['TERM', 143], ['INT', 130]]) {
+    const r = scanLogs([], { envFile: text, logs: { 'crm-web-1': 'GET / 200\n', 'crm-crm-app-1': 'started\n' }, killOn: ['crm-crm-app-1', sig] });
+    assert.equal(r.status, code, `${sig}：${r.stdout}${r.stderr}`);
+    assert.equal(r.during().trim().split('\n').filter(Boolean).length, 1, `${sig}：打断时临时目录应当已经建好（否则这条用例证明不了什么）`);
+    assert.deepEqual(readdirSync(r.tmpd), [], `${sig}：打断后临时目录没删`);
+    assert.deepEqual(readdirSync(r.home), ['.env'], `${sig}：家目录里不该多出东西`);
+    readOnly(r, sig);
+  }
 });
