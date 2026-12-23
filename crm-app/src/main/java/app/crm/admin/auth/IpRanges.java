@@ -26,20 +26,13 @@ public final class IpRanges {
 
   /**
    * 有没有"太宽"的网段（{@code crm admin-ip add} 用，prod-blockers#1）：前缀 0（{@code 0.0.0.0/0}、{@code ::/0}，等于不设白名单），
-   * 或 IPv4 短于 /8、IPv6 短于 /16。返回第一个太宽的写法（"地址/前缀"），没有就空。
+   * 或 IPv4 短于 /8、IPv6 短于 /16。只看字节数和前缀长度，不碰 java.net（OutboundGateUsedTest）。
    */
-  public Optional<String> tooBroad() {
+  public boolean tooBroad() {
     for (Range r : ranges) {
-      int min = r.network.length == 4 ? 8 : 16;
-      if (r.prefix < min) {
-        try {
-          return Optional.of(InetAddress.getByAddress(r.network).getHostAddress() + "/" + r.prefix);
-        } catch (java.net.UnknownHostException e) {
-          return Optional.of("/" + r.prefix);
-        }
-      }
+      if (r.prefix < (r.network.length == 4 ? 8 : 16)) return true;
     }
-    return Optional.empty();
+    return false;
   }
 
   /** 解析；有一项不合法就返回空 */

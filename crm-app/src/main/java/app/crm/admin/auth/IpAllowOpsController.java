@@ -68,8 +68,7 @@ class IpAllowOpsController {
   private Map<String, Object> add(String cmd, String cidr, Req r) {
     Optional<IpRanges> parsed = IpAllowCheck.parseRow(cidr);
     if (parsed.isEmpty()) refuse(cmd, r, "BAD_CIDR", "\"" + Reset2faService.clip(Reset2faService.visible(cidr), 64) + "\" 不是一个 IP 或网段（一次只写一个，例如 203.0.113.7 或 203.0.113.0/24）");
-    Optional<String> wide = parsed.get().tooBroad();
-    if (wide.isPresent()) refuse(cmd, r, "TOO_BROAD", wide.get() + " 太宽：等于不设白名单（IPv4 至少 /8、IPv6 至少 /16，只写办公室或你自己的出口地址）");
+    if (parsed.get().tooBroad()) refuse(cmd, r, "TOO_BROAD", cidr + " 太宽：等于不设白名单（IPv4 至少 /8、IPv6 至少 /16，只写办公室或你自己的出口地址）");
     String note = r.note() == null ? "" : r.note().strip();
     try {
       Reset2faService.checkChars("NOTE_INVALID", "--note", note);
