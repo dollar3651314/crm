@@ -54,24 +54,19 @@ class CommissionCustomerLockTest extends CommissionCalcContractSupport {
   org.springframework.core.env.Environment env;
 
   /**
-   * 等到有事务在等 {@code blockingThread}（算佣事务的连接）拿着的锁（performance_schema.data_lock_waits；迁移账号连，测试库专门给了 SELECT，
+   * 等到有事务在等 {@code blockingThread}（算佣事务的连接）拿着的锁（{@link app.crm.testsupport.LockWaits}；迁移账号连，测试库专门给了 SELECT，
    * scripts/ci-db-accounts.sh）；20 秒等不到直接失败。改销售先做完了（没排队）也算失败：那就没测到并发。
    */
   void awaitBlockedBy(long blockingThread, CompletableFuture<?> other) throws Exception {
     long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
-    try (java.sql.Connection c = java.sql.DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
-        env.getProperty("spring.flyway.password", ""));
-        java.sql.PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM performance_schema.data_lock_waits WHERE BLOCKING_THREAD_ID = ?")) {
-      ps.setLong(1, blockingThread);
-      while (true) {
-        try (java.sql.ResultSet rs = ps.executeQuery()) {
-          rs.next();
-          if (rs.getLong(1) > 0) return;
-        }
-        if (other.isDone()) throw new AssertionError("改销售没排队就做完了：没测到并发");
-        if (System.nanoTime() > end) throw new AssertionError("20 秒内改销售没排到算佣事务的锁上");
-        Thread.sleep(20);
+    while (true) {
+      // 按阻塞事务认（不按线程号：页重组会把算佣事务的行锁挂到等待者名下，见 LockWaits）
+      if (app.crm.testsupport.LockWaits.waitingFor(env, blockingThread) > 0) return;
+      if (other.isDone()) throw new AssertionError("改销售没排队就做完了：没测到并发");
+      if (System.nanoTime() > end) {
+        throw new AssertionError("20 秒内改销售没排到算佣事务的锁上（算佣线程 " + blockingThread + "）\n" + app.crm.testsupport.LockWaits.diagnose(env, blockingThread));
       }
+      Thread.sleep(20);
     }
   }
 

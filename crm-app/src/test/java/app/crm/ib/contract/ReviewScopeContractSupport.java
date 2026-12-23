@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -217,28 +216,14 @@ abstract class ReviewScopeContractSupport {
       return new Gate(env, c, tid);
     }
 
+    /** 在等闸门的事务数（按阻塞事务认，不按线程号：页重组会把闸门的行锁挂到等待者名下，见 {@link app.crm.testsupport.LockWaits}） */
     long waiting() throws SQLException {
-      try (Connection c = connect(env);
-          PreparedStatement ps = c.prepareStatement(
-              "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits WHERE BLOCKING_THREAD_ID = ?")) {
-        ps.setLong(1, threadId);
-        try (ResultSet rs = ps.executeQuery()) {
-          rs.next();
-          return rs.getLong(1);
-        }
-      }
+      return app.crm.testsupport.LockWaits.waitingFor(env, threadId);
     }
 
     /** 等到"在等闸门的事务 + 已经做完的任务"至少 n 个；20 秒没到位就失败 */
     void await(int n, List<? extends Future<?>> tasks) throws Exception {
-      long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (true) {
-        long w = waiting();
-        long done = tasks.stream().filter(Future::isDone).count();
-        if (w + done >= n) return;
-        if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：等闸门的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个");
-        Thread.sleep(20);
-      }
+      app.crm.testsupport.LockWaits.await(env, threadId, this::waiting, n, tasks, "等闸门的事务");
     }
 
     /** 在闸门的事务里执行一条写语句（例如把顶级 IB 挂到别人下面），close 时提交 */

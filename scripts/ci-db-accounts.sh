@@ -45,6 +45,8 @@ ALTER USER 'crm_migrate'@'%' IDENTIFIED BY '$CRM_DB_MIGRATE_PASSWORD';
 GRANT ALL PRIVILEGES ON \`$db\`.* TO 'crm_migrate'@'%' WITH GRANT OPTION;
 GRANT SELECT ON performance_schema.data_lock_waits TO 'crm_migrate'@'%';
 GRANT SELECT ON performance_schema.data_locks TO 'crm_migrate'@'%';
+GRANT SELECT ON performance_schema.metadata_locks TO 'crm_migrate'@'%';
+GRANT SELECT ON performance_schema.threads TO 'crm_migrate'@'%';
 CREATE USER IF NOT EXISTS 'crm_app'@'%' IDENTIFIED BY '$CRM_DB_PASSWORD';
 ALTER USER 'crm_app'@'%' IDENTIFIED BY '$CRM_DB_PASSWORD';
 SET GLOBAL log_bin_trust_function_creators = 1;
