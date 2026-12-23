@@ -75,3 +75,25 @@ test('绕过：索引里写着已经删掉的文件、入口文件不指向地�
   assert.equal(r2.code, 1);
   assert.match(r2.out, /AGENTS\.md 没有指向 项目地图\.md/);
 });
+
+// ⑦ 版本行冻结（crm #185）
+const FIXED = '- 只写当前状态。版本行冻结：看 PR 正文。';
+const frozen = (map) => ({
+  '项目地图.md': map,
+  '项目索引.config.json': JSON.stringify({ files: { include: ['src/**', 'docs/**'] }, mapFixedLine: { line: 2, text: FIXED, forbid: '版本：v\\d' } }),
+});
+test('版本行冻结：第 2 行是固定那句、别处没有版本说明 → 通过', () => {
+  const r = run(repo(frozen(`# 地图\n${FIXED}\n文件在《项目索引.md》\n`)));
+  assert.equal(r.code, 0, r.out);
+});
+test('绕过：改了冻结的版本行、在下一行接着写版本、把固定那句挪到别的行——都拦', () => {
+  const changed = run(repo(frozen(`# 地图\n- 只写当前状态。版本：v0.9.118（新改动）上一版 …\n文件在《项目索引.md》\n`)));
+  assert.equal(changed.code, 1, changed.out);
+  assert.match(changed.out, /第 2 行不是固定的那句/);
+  const below = run(repo(frozen(`# 地图\n${FIXED}\n- 版本：v0.9.118（新改动）\n文件在《项目索引.md》\n`)));
+  assert.equal(below.code, 1, below.out);
+  assert.match(below.out, /第 3 行又写了版本说明/);
+  const moved = run(repo(frozen(`# 地图\n文件在《项目索引.md》\n${FIXED}\n`)));
+  assert.equal(moved.code, 1, moved.out);
+  assert.match(moved.out, /第 2 行不是固定的那句/);
+});

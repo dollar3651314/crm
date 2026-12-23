@@ -8,6 +8,7 @@
 
 ## 每次改动都要做
 - 在同一个提交里更新《项目地图》和《项目索引》；`node scripts/check-project-index.mjs` 会检查，CI 也会跑。
+- 地图第 3 行（版本行）冻结，不改它；新约定写进所属主题的小节、开头标"（#PR号）"，问题索引新行插到同主题的行旁边，不往表尾或第 4 节末尾追加。合 staging 时地图和索引只解真正的内容冲突（#185）。
 - 开发分支 PR 到 `staging`；`staging` → `main` 用 merge commit，合完把 `main` 合回 `staging`。
 - PR 的 CI（`.github/workflows/ci.yml`，汇总检查 `ci-ok`）必须通过才能合并。
 - 密钥、密码、API Key、MT5 登录凭据不进仓库。
