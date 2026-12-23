@@ -77,7 +77,8 @@ class FundsHealthImpl implements FundsHealth {
     for (FrozenRule r : FROZEN) {
       String in = r.statuses().stream().map(FundTxStatus::name).sorted().map(x -> "'" + x + "'").collect(Collectors.joining(","));
       String sql = "SELECT customer_id, COALESCE(SUM(amount), 0) FROM fund_tx WHERE type = ? AND status IN (" + in + ")"
-          + (r.leg() == null ? "" : " AND leg = " + r.leg()) + " AND customer_id IS NOT NULL" + only + " GROUP BY customer_id";
+          + (r.leg() == null ? "" : " AND leg = " + r.leg()) + (r.andSql() == null ? "" : " AND (" + r.andSql() + ")")
+          + " AND customer_id IS NOT NULL" + only + " GROUP BY customer_id";
       jdbc.query(sql, rs -> {
         frozen.merge(new Key(rs.getLong(1), r.walletKind()), rs.getBigDecimal(2), BigDecimal::add);
       }, r.type().name());
