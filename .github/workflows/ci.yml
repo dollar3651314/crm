@@ -429,6 +429,10 @@ jobs:
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
         run: scripts/web-tls-check.sh crm-web:local crm-net
+      # 第 8 批 B8-1 主流程（C166）：这台一次性虚拟机当"装好 Docker 的空机器"，真跑 install --production → setup → 自动发布启动 → operators list → rollback → update --resume。
+      # 和真生产机不一样的地方（本机镜像仓库、假外部密钥、执行人核对放行）写在脚本开头
+      - name: 生产机主流程（install --production、setup、发布、operators、rollback）
+        run: scripts/deploy-mainflow.sh
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
