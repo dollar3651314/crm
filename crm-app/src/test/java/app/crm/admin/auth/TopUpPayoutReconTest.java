@@ -661,14 +661,16 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
     Paid p = paidAfterRefund(c, f1);
     Res r = interleave(List.of(new Sql(GATE_WITHDRAWAL, p.w().id())),
         () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
+        // recordPaidAfterRefund 原样：同一个唯一键（服务器日、对账方、类型、单号）→ 撞上已有那条差异、改它
         List.of(new Sql("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, status, found_at_utc, last_seen_at_utc, seen_count)"
-            + " VALUES (CURDATE(), 'TOPUP', 'PAYOUT_PAID_AFTER_REFUND', ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)"
-            + " ON DUPLICATE KEY UPDATE last_seen_at_utc = NOW(3), seen_count = seen_count + 1", p.w().txNo(), c, p.w().id())));
+            + " VALUES (?, 'TOPUP', 'PAYOUT_PAID_AFTER_REFUND', ?, ?, ?, 'OPEN', NOW(3), NOW(3), 1)"
+            + " ON DUPLICATE KEY UPDATE last_seen_at_utc = NOW(3), seen_count = seen_count + 1",
+            jdbc.queryForObject("SELECT server_day FROM recon_diff WHERE id = ?", java.sql.Date.class, p.diff()), p.w().txNo(), c, p.w().id())));
     assertThat(r).isEqualTo(new Res(200, "OK"));
   }
 
   @Test
-  @DisplayName("已知死锁 E3：TopUP 回\"已付款\"（applyPayout：出金单 → 记差异，插入的外键给客户行加共享锁）vs 扣回监听器（客户行 → 差异 → 钱包 → 锁未完成出金单）")
+  @DisplayName("已知死锁 E3：TopUP 回\"已付款\"（applyPayout：钱包 → 出金单 → 记差异，插入的外键给客户行加共享锁）vs 扣回监听器（客户行 → 差异 → 钱包 → 锁未完成出金单）")
   void 已知死锁_回调记差异对扣回监听器() throws Exception {
     Who f1 = who("fn", "财务F1");
     long c = customer("1000.00");
@@ -676,10 +678,11 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
     topUpFailed(w);
     refund(w, f1);
     FakeTopUp.Callback paid = topUpPaid(w);
-    Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c), new Sql(COUNT_REVERSED, c), new Sql(LOCK_WALLET, c)), () -> {
+    // 闸门先只拿客户行：回调拿到钱包、出金单后插差异，外键等客户行；闸门再按监听器的顺序数差异 → 等钱包
+    Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c)), () -> {
       callback.handle(paid.body(), paid.headers());
       return null;
-    }, List.of(new Sql(LOCK_OPEN_WITHDRAWALS, c)));
+    }, List.of(new Sql(COUNT_REVERSED, c), new Sql(LOCK_WALLET, c), new Sql(LOCK_OPEN_WITHDRAWALS, c)));
     assertThat(r).isEqualTo(new Res(200, "OK"));
     assertThat(diffId("PAYOUT_PAID_AFTER_REFUND", w.txNo())).isNotNull();
   }
