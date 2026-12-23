@@ -82,6 +82,7 @@
     "GET /api/admin/rebate/reviews/{approvalNo}",
     "GET /api/admin/register/switch",
     "GET /api/admin/reports/daily",
+    "GET /api/admin/restore/status",
     "GET /api/admin/risk/restrictions",
     "GET /api/admin/roles",
     "GET /api/admin/roles/permissions",

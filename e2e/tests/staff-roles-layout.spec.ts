@@ -42,6 +42,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', path: string, theme: 'ligh
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+  await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
   // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
@@ -187,6 +188,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: KH14 }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
       // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.goto('/admin/ibapps');
@@ -247,6 +249,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
       // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, BLOCKED] }));
@@ -296,6 +299,7 @@ for (const width of [390, 1440]) {
     await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
     // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
     await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+    await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
     // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
     await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
     await page.route('**/api/admin/staff', (r) => r.fulfill({ json: STAFF }));
@@ -364,6 +368,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await page.route('**/api/admin/me', (r) => r.fulfill({ json: HR }));
       // 第 1 批 D3a 起外壳的铃铛人人都取未读数：固定数据页面也要接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+      await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
       // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
       await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
       await page.route('**/api/admin/staff', (r) => r.fulfill({ json: [...STAFF, STAR_BLOCKED] }));

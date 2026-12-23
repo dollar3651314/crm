@@ -461,7 +461,7 @@
   {"id": "AC-43-11", "batch": 7, "priority": "P0", "dependsOnInferred": true, "tests": []},
   {"id": "AC-43-12", "batch": 7, "priority": "P0", "dependsOnInferred": true, "tests": []},
   {"id": "AC-43-13", "batch": 7, "priority": "P0", "dependsOnInferred": true, "tests": []},
-  {"id": "AC-43-14", "batch": 7, "priority": "P0", "dependsOnInferred": true, "tests": []}
+  {"id": "AC-43-14", "batch": 7, "priority": "P0", "dependsOnInferred": true, "tests": ["deploy/crm.test.mjs", "crm-app/src/test/java/app/crm/admin/auth/RestoreStateTest.java"]}
  ],
  "paths": [
   {"id": "W①-1", "type": "主路径", "ac": "AC-01-01"},

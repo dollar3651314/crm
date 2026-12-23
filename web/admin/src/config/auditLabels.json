@@ -44,6 +44,8 @@
     "越权·★": { "zh": "越权·★（被拒）", "en": "★ action denied" },
     "拒绝·服务器命令": { "zh": "拒绝服务器命令", "en": "Server command refused" },
     "重置 2FA": { "zh": "重置 2FA", "en": "Reset 2FA" },
+    "恢复数据": { "zh": "恢复数据", "en": "Restore data" },
+    "恢复后关闭业务开关": { "zh": "恢复后关闭业务开关", "en": "Switches off after restore" },
     "新建": { "zh": "新建", "en": "Create" },
     "领取": { "zh": "领取", "en": "Claim" },
     "释放": { "zh": "释放", "en": "Release" },
