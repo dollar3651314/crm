@@ -47,6 +47,8 @@
     "恢复数据": { "zh": "恢复数据", "en": "Restore data" },
     "恢复后关闭业务开关": { "zh": "恢复后关闭业务开关", "en": "Switches off after restore" },
     "恢复后资金单转换": { "zh": "恢复后资金单转换", "en": "Funding orders converted after restore" },
+    "恢复数据确认": { "zh": "恢复数据确认", "en": "Restore confirmed" },
+    "恢复确认后转人工": { "zh": "恢复确认后转人工", "en": "Sent to manual after restore confirm" },
     "核对结论": { "zh": "核对结论（★）", "en": "★ Restore check verdict" },
     "新建": { "zh": "新建", "en": "Create" },
     "领取": { "zh": "领取", "en": "Claim" },
@@ -141,7 +143,8 @@
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
     "fund_tx": { "zh": "资金单", "en": "Funding order" },
     "restriction": { "zh": "客户限制", "en": "Customer restriction" },
-    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" }
+    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" },
+    "restore_state": { "zh": "恢复数据状态", "en": "Restore state" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },

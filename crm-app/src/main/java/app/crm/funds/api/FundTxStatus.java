@@ -33,6 +33,8 @@ public enum FundTxStatus {
   PENDING_FIN_CONFIRM,
   /** 调账 / 提佣：恢复数据期间审批通过，等确认后再执行（第 7 批 B7-2；钱没动） */
   APPROVED_WAITING,
+  /** 调账：恢复确认后执行时可用不够 → 执行失败·可用不足，钱没动，回财务（第 7 批 B7-4，R-43-07） */
+  EXEC_FAILED,
   /** 状态不明（MT5 超时） */
   UNKNOWN,
   /** 待人工（状态不明查不清） */

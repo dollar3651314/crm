@@ -197,16 +197,29 @@ public class TransferService {
 
   /** 原子认领：只有 PENDING 能改成 PROCESSING；已经发过的单不再调网关。 */
   boolean claim(long id) {
+    return claim(id, false);
+  }
+
+  /**
+   * 认领；{@code afterRestore} 为真时（B7-4 恢复确认后）锁后还要求这张单仍标着待核对，并在<b>同一事务</b>里清掉标记（#159 审查 🟡1）：
+   * 清标记和改处理中、记发出时刻一起提交，之后崩了也是"处理中、有发出时刻"，由现有的超时转状态不明 → 按单号查 MT5 接住，不会停在没人管的待发。
+   */
+  private boolean claim(long id, boolean afterRestore) {
     // B7-2：恢复数据待确认，不认领、不发（单子留在待发，划转和互转两腿都只从这里发）
     if (restore.pending()) return false;
     boolean[] claimed = {false};
     tx.executeWithoutResult(s -> {
-      List<String> rows = jdbc.queryForList("SELECT status FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", String.class, id);
+      List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, restore_check FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", id);
       if (rows.isEmpty()) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
-      if (!FundTxStatus.PENDING.name().equals(rows.get(0))) return;
-      funds.transition(id, FundTxStatus.PROCESSING, Audit.Actor.system(), "发送到 MT5");
+      if (!FundTxStatus.PENDING.name().equals(rows.get(0).get("status"))) return;
+      if (afterRestore && !"PENDING_CHECK".equals(rows.get(0).get("restore_check"))) return;
+      funds.transition(id, FundTxStatus.PROCESSING, Audit.Actor.system(), afterRestore ? "恢复确认后发送到 MT5" : "发送到 MT5");
       LocalDateTime now = ClockConfig.utc(clock);
-      jdbc.update("UPDATE fund_tx SET sent_at_utc=?, updated_at=? WHERE id=?", now, now, id);
+      if (afterRestore) {
+        jdbc.update("UPDATE fund_tx SET sent_at_utc=?, restore_check='NONE', restore_query_fails=0, updated_at=? WHERE id=?", now, now, id);
+      } else {
+        jdbc.update("UPDATE fund_tx SET sent_at_utc=?, updated_at=? WHERE id=?", now, now, id);
+      }
       claimed[0] = true;
     });
     return claimed[0];
@@ -215,6 +228,11 @@ public class TransferService {
   /** 发送（调用前已经提交了冻结 / 建单）；网络调用不在事务里。 */
   FundTx dispatch(long id) {
     if (!claim(id)) return funds.byId(id);
+    return send(id);
+  }
+
+  /** 已认领（处理中）的单发 MT5 并结算结果 */
+  private FundTx send(long id) {
     FundTx f = funds.byId(id);
     GatewayResult r;
     try {
@@ -362,6 +380,92 @@ public class TransferService {
       }
     }
     return n;
+  }
+
+  // ------------------------------------------------------------------ 第 7 批 B7-4：恢复确认后发待发的划转（两个方向）
+
+  /** 恢复确认后查 MT5 连续失败几次转人工（R-43-05） */
+  static final int RESTORE_QUERY_TRIES = 3;
+
+  /** 恢复确认后要发的划转：待发、标了待核对（restore_check = PENDING_CHECK），按建单先后；只读 */
+  public List<Long> restorePendingIds() {
+    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + W2M_M2W + " AND status='PENDING' AND restore_check='PENDING_CHECK' ORDER BY id",
+        Long.class);
+  }
+
+  /** 恢复确认后发一张待发划转的结果 */
+  public enum Resumed { DONE_FOUND, SENT, MANUAL, RETRY, SKIPPED }
+
+  /**
+   * 恢复确认后发一张待发划转（R-43-05 ③、技术方案 8.7 续"会动 MT5 的单"、AC-43-10）：发前先按 {@code CRM#单号} 查 MT5，时间段 [建单 − 1 小时, 现在]。
+   * <ul>
+   *   <li>查到金额一致的 → 认领成处理中、按已完成结算（不再发，余额不再加）；</li>
+   *   <li>查到同单号但金额不一致 → 不发，转待人工（MANUAL，进财务待办）；</li>
+   *   <li>查不到 → 认领（同一事务清掉标记）、发；</li>
+   *   <li>查询失败 → 不发、下一轮再查，连续 {@value #RESTORE_QUERY_TRIES} 轮失败转待人工。</li>
+   * </ul>
+   * 查询、发送都在事务外；认领、转人工都锁资金单行、锁后重看状态和标记。
+   */
+  public Resumed resumeAfterRestore(long id) {
+    FundTx f = funds.byId(id);
+    if (f == null || f.status() != FundTxStatus.PENDING || (f.type() != FundTxType.WALLET_TO_MT5 && f.type() != FundTxType.MT5_TO_WALLET)) return Resumed.SKIPPED;
+    List<Map<String, Object>> deals;
+    try {
+      Instant from = f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(3600);
+      deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, clock.instant());
+    } catch (RuntimeException e) {
+      int fails = tx.execute(s -> {
+        jdbc.update("UPDATE fund_tx SET restore_query_fails = restore_query_fails + 1, updated_at=? WHERE id=? AND status='PENDING' AND restore_check='PENDING_CHECK'",
+            ClockConfig.utc(clock), id);
+        Integer n = jdbc.queryForObject("SELECT restore_query_fails FROM fund_tx WHERE id=?", Integer.class, id);
+        return n == null ? 0 : n;
+      });
+      if (fails >= RESTORE_QUERY_TRIES && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工")) return Resumed.MANUAL;
+      return Resumed.RETRY;
+    }
+    Map<String, Object> match = null;
+    boolean sameNoOtherAmount = false;
+    for (Map<String, Object> d : deals) {
+      Object action = value(d, "action");
+      if (action != null && !"2".equals(String.valueOf(action))) continue;
+      if (matches(f, d)) {
+        match = d;
+        break;
+      }
+      sameNoOtherAmount = true;
+    }
+    if (match != null) {
+      // MT5 已经有这一笔（备份后发过）：认领成处理中再按已完成结算，不再发
+      if (!claim(id, true)) return Resumed.SKIPPED; // 同一事务清标记（崩了由超时转状态不明 → 按单号查接住）
+      Object ticket = value(match, "ticket");
+      apply(id, new GatewayResult("DONE", "0", null, false, false), ticket == null ? null : String.valueOf(ticket));
+      return Resumed.DONE_FOUND;
+    }
+    if (sameNoOtherAmount) {
+      return toRestoreManual(id, "恢复确认后在 MT5 找到同单号但金额不一致，不发，转人工") ? Resumed.MANUAL : Resumed.SKIPPED;
+    }
+    if (!claim(id, true)) return Resumed.SKIPPED;
+    FundTx after = send(id);
+    return after != null && after.status() != FundTxStatus.PENDING ? Resumed.SENT : Resumed.SKIPPED;
+  }
+
+  /**
+   * 转人工（#159 审查 🟡1）：待发 → <b>待人工</b>（MANUAL，没发过、没有发出时刻），清掉待核对标记，高危审计一条（经办人系统）。
+   * 之后走现有人工出口：财务待办（FundManualTodoSource 按 MANUAL 出）、资金单"标完成 / 标失败"（ZJ-04）；按单号查的定时任务只查发出过的，不碰它。
+   */
+  private boolean toRestoreManual(long id, String why) {
+    Boolean ok = tx.execute(s -> {
+      List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, restore_check FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", id);
+      if (rows.isEmpty() || !FundTxStatus.PENDING.name().equals(rows.get(0).get("status")) || !"PENDING_CHECK".equals(rows.get(0).get("restore_check"))) {
+        return false;
+      }
+      funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), why);
+      jdbc.update("UPDATE fund_tx SET restore_check='NONE', updated_at=? WHERE id=?", ClockConfig.utc(clock), id);
+      audit.write(new Audit.Entry(Audit.Actor.system(), AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "恢复确认后转人工", Map.of("status", "PENDING"),
+          Map.of("status", "MANUAL"), null, null, why, true));
+      return true;
+    });
+    return Boolean.TRUE.equals(ok);
   }
 
   static boolean matches(FundTx f, Map<String, Object> d) {

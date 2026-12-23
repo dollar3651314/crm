@@ -223,6 +223,27 @@ public class RestoreCheckService {
     return s.restoredAtUtc();
   }
 
+  /**
+   * 第 7 批 B7-4 用：还没核完、挡 {@code crm restore-confirm} 的单号（R-43-04；派工口径"全部核完"）：
+   * 还在待财务确认的出金，和核对页"待核对""等执行"两张表里这一轮还没标已核对的单。不分数据范围；没有恢复记录 = 空。
+   * B7-4 只调这一个方法，不直接查 restore_payout_check（这张表的键归 B7-3 管）。
+   */
+  public List<String> unfinished() {
+    RestoreGate.State s = restore.state().orElse(null);
+    if (s == null || s.restoredAtUtc() == null) return List.of();
+    List<String> out = new ArrayList<>();
+    for (String no : jdbc.queryForList("SELECT tx_no FROM fund_tx WHERE type='WITHDRAW' AND status='PENDING_FIN_CONFIRM' ORDER BY id", String.class)) {
+      out.add(no + "（出金·待财务确认）");
+    }
+    for (String no : jdbc.queryForList("SELECT f.tx_no FROM fund_tx f WHERE ((f.restore_check='PENDING_CHECK' AND ((f.type='WITHDRAW' AND f.status='PENDING')"
+        + " OR f.type='ADJUSTMENT' OR f.type IN " + TRANSFER_TYPES + ")) OR f.status='APPROVED_WAITING')"
+        + " AND NOT EXISTS (SELECT 1 FROM restore_payout_check k WHERE k.fund_tx_id=f.id AND k.kind=? AND k.restore_at_utc=?) ORDER BY f.id", String.class,
+        KIND_CHECKED, Timestamp.valueOf(s.restoredAtUtc()))) {
+      out.add(no + "（还没标已核对）");
+    }
+    return out;
+  }
+
   /** 门槛：库里最后一次发出、恢复命令两者晚的 + 24 小时（R-43-03；没发过的按恢复命令） */
   static LocalDateTime gateAt(LocalDateTime lastSent, LocalDateTime restoredAt) {
     LocalDateTime base = lastSent != null && lastSent.isAfter(restoredAt) ? lastSent : restoredAt;
@@ -289,7 +310,11 @@ public class RestoreCheckService {
           jdbc.update("UPDATE fund_tx SET refunded_at_utc=?, refunded_by=?, manual_check_result=?, updated_at=? WHERE id=? AND type='WITHDRAW'",
               now, ctx.staffId(), trim("恢复核对：" + ref, 500), now, id);
         }
-        default -> funds.transition(id, FundTxStatus.WAIT_PAYMENT, actor, "恢复核对：TopUP 查不到，标再发（" + ref + "）");
+        default -> {
+          funds.transition(id, FundTxStatus.WAIT_PAYMENT, actor, "恢复核对：TopUP 查不到，标再发（" + ref + "）");
+          // B7-4：再发的标记一律落在 restore_check（恢复期间审批通过的单没经过启动转换、原来没打标）：自动重发不捡，等确认后的执行任务按顺序发
+          jdbc.update("UPDATE fund_tx SET restore_check='PENDING_CHECK' WHERE id=? AND type='WITHDRAW' AND status='WAIT_PAYMENT'", id);
+        }
       }
       insertCheck(id, KIND_PAYOUT, v, ref, PAID.equals(v) ? hash : null, memo, prev, checked, gate, round(s), ctx, now);
       Map<String, Object> before = new LinkedHashMap<>();

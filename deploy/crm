@@ -31,6 +31,10 @@
 #                             --verify-only（第 7 批 B7-6，演练机 / 测试机，技术方案 13.6）：生产配置下拒绝；不问旧实例（只校验、不外发）；导入同上，
 #                             之后只起 crm-app（叠 compose.verify.yml，profile 加 verify：TopUP、MT5 网关、邮件只记录、不发出，不读外部密钥），mt-gateway 不起；
 #                             留下记号 .verify-only（crm update 跳过，不会把它换回普通模式）；最后打出每个证件密钥版本"通过 / 失败"（crm-app 启动自检的日志）
+#   crm restore-confirm --operator <姓名> --confirm
+#                             恢复数据后确认（第 7 批 B7-4，R-43-04、技术方案 8.7 续）：执行人核对同 reset-2fa；演练模式（有 .verify-only）拒绝；
+#                             还有待财务确认 / 没核完的单就拒绝并列单号；否则打印确认后会自动执行的清单（每组笔数、总金额、单号，最后合计），
+#                             要你输入总笔数：对不上、5 分钟没输入、没有终端 → 什么都不执行、restore.pending 仍为真；对上 → 清 pending，之后每分钟按顺序执行
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -1323,6 +1327,89 @@ print(",".join(p))' 2>/dev/null)" || prof=""
   say "  退出演练：演练机整台销毁；测试机上重新执行一次普通的 crm restore（会删掉 .verify-only 和 compose.verify.yml）"
 }
 
+# ---- 第 7 批 B7-4：crm restore-confirm（新函数，不改 cmd_restore / crm_dc / cmd_update）----
+# 等输入总笔数的秒数（R-43-04"5 分钟没输入 → 不执行"）；测试 source 本文件后替换
+confirm_wait_s() { printf '300'; }
+# 读总笔数：没有终端返回 1、超时返回 2；读到的放 REPLY_LINE。测试 source 后替换
+ask_count() {
+  have_tty || return 1
+  printf '%s' "$1"
+  local line=""
+  if ! IFS= read -r -t "$(confirm_wait_s)" line; then printf '\n'; return 2; fi
+  printf '\n'
+  REPLY_LINE=$line
+}
+# 把接口响应（HTTP 原文）变成：第一行状态码，第二行正文（JSON 原样，一行）
+ops_json() { python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+print(parts[1] if len(parts) > 1 else "000")
+try: print(json.dumps(json.loads(body), ensure_ascii=False))
+except Exception: print("{}")'; }
+# 打印清单（每组笔数、总金额、单号，最后合计）；第二个参数给 digest 就只打印 digest
+restore_listing() { python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+if len(sys.argv) > 2: print(d.get("digest", "")); sys.exit(0)
+for g in d.get("groups", []):
+    nos = "、".join(g.get("nos", [])) or "（无）"
+    print("  %s：%d 笔，%s USDT：%s" % (g.get("label", g.get("group")), g.get("count", 0), g.get("amount", "0.00"), nos))
+    if g.get("heldCount", 0):
+        print("    另有挂起中 %d 笔，%s USDT（挂起解除后由执行任务发，不计入合计）：%s" % (g["heldCount"], g.get("heldAmount", "0.00"), "、".join(g.get("heldNos", []))))
+print("  合计：%d 笔，%s USDT" % (d.get("totalCount", 0), d.get("totalAmount", "0.00")))' "$@"; }
+# 接口拒绝时的说明（message + 挡住的单号）
+restore_refusal() { python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+print(d.get("message", ""))
+for b in (d.get("blockers") or []): print("  - " + str(b))' "$1"; }
+restore_confirm_body() { python3 -c '
+import json, sys
+op, ident, digest, n = sys.argv[1:5]
+body = {"operator": op, "identity": json.loads(ident)}
+if digest: body["digest"] = digest
+if n != "": body["inputCount"] = int(n) if n.isdigit() and n.isascii() and len(n) < 10 else -1
+print(json.dumps(body, ensure_ascii=False))' "$@"; }
+
+cmd_restore_confirm() {
+  local op="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      *) say "不认识的参数 $1（用法：crm restore-confirm --operator <姓名> --confirm）"; exit 2 ;;
+    esac
+  done
+  check_operator restore-confirm "$op"
+  # 演练模式（B7-6 crm restore --verify-only 留下的记号）：只校验、不外发，不许确认
+  if [ -e "$CRM_HOME/.verify-only" ]; then refuse restore-confirm "$op" "演练模式（$CRM_HOME/.verify-only 在）：只校验、不外发，不能执行 restore-confirm"; fi
+  [ "$confirm" = 1 ] || { say "确认后会按顺序执行调账、发划转、提佣转入和出金。确认就加 --confirm 再执行一次（之后还要输入总笔数）"; exit 2; }
+  local out code body digest n
+  out="$(ops_call /internal/ops/restore/confirm-preview "$(restore_confirm_body "$op" "$(identity_json)" "" "")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r body; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 不能确认（$code）：$(restore_refusal "$body")"; exit 1; fi
+  digest="$(restore_listing "$body" digest)"
+  say "确认后会按下面的顺序自动执行（经办人\"系统\"）："
+  restore_listing "$body"
+  ask_count "核对无误就输入上面的合计笔数（$(( $(confirm_wait_s) / 60 )) 分钟内）：" || {
+    case $? in
+      1) refuse restore-confirm "$op" "没有终端，不能输入总笔数；什么都没执行，restore.pending 仍为真" ;;
+      *) refuse restore-confirm "$op" "$(( $(confirm_wait_s) / 60 )) 分钟没输入总笔数；什么都没执行，restore.pending 仍为真" ;;
+    esac
+  }
+  n=$REPLY_LINE
+  [ -n "$n" ] || n="-1"
+  out="$(ops_call /internal/ops/restore/confirm "$(restore_confirm_body "$op" "$(identity_json)" "$digest" "$n")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r body; } < <(ops_json <<< "$out")
+  if [ "$code" = 200 ]; then
+    say "✓ 已确认：restore.pending 已清（经办人 $(server_actor_name "$op")）。执行任务每分钟一轮，按清单顺序执行；之后由超管在后台逐个打开业务开关"
+    return 0
+  fi
+  say "✗ 没有确认（$code）：$(restore_refusal "$body")"; exit 1
+}
+
 main() {
   case "${1:-help}" in
     install) shift; cmd_install "$@" ;;
@@ -1335,6 +1422,7 @@ main() {
     kyc-orphans) shift; cmd_kyc_orphans ;;
     backup) shift; cmd_backup "$@" ;;
     restore) shift; cmd_restore "$@" ;;
+    restore-confirm) shift; cmd_restore_confirm "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac

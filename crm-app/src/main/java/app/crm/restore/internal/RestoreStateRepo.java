@@ -34,6 +34,35 @@ class RestoreStateRepo {
     return jdbc.update("UPDATE restore_state SET converted_at_utc = ? WHERE id = ? AND pending = 1 AND converted_at_utc IS NULL", now, ROW) == 1;
   }
 
+  /**
+   * 确认（B7-4）：条件更新清 pending、写确认时刻；两个终端同时确认只有一个改得到（返回 true 的那个）。
+   * 调用方在同一个事务里写记录和审计。
+   */
+  boolean confirm(LocalDateTime now) {
+    return jdbc.update("UPDATE restore_state SET pending = 0, confirmed_at_utc = ? WHERE id = ? AND pending = 1", now, ROW) == 1;
+  }
+
+  /** 恢复确认命令的一行记录（预览、确认，拒绝的也记） */
+  void insertConfirmLog(String kind, String result, String summaryJson, String digest, Integer input, Integer total, String operator, String actorName,
+      String identityJson, LocalDateTime now) {
+    jdbc.update("INSERT INTO restore_confirm_log (kind, result, summary_json, digest, input_count, total_count, operator, actor_name, identity_json, created_at)"
+        + " VALUES (?,?,?,?,?,?,?,?,?,?)", kind, result, summaryJson, digest, input, total, operator == null ? "" : operator, actorName == null ? "" : actorName,
+        identityJson, now);
+  }
+
+  /**
+   * 确认后执行任务拿租约（自动提交的单条 UPDATE，按数据库时钟判过期）：只有已确认（pending = 0、confirmed_at 有值）才拿得到。
+   * 放租约把到期设成 1970（研发做法 01 C106）。
+   */
+  boolean acquireResume(String owner, int minutes) {
+    return jdbc.update("UPDATE restore_state SET resume_owner = ?, resume_until_utc = UTC_TIMESTAMP(3) + INTERVAL " + minutes + " MINUTE"
+        + " WHERE id = ? AND pending = 0 AND confirmed_at_utc IS NOT NULL AND (resume_owner IS NULL OR resume_until_utc < UTC_TIMESTAMP(3))", owner, ROW) == 1;
+  }
+
+  void releaseResume(String owner) {
+    jdbc.update("UPDATE restore_state SET resume_owner = NULL, resume_until_utc = '1970-01-01 00:00:01' WHERE id = ? AND resume_owner = ?", ROW, owner);
+  }
+
   private static RestoreGate.State map(ResultSet rs, int i) throws SQLException {
     return new RestoreGate.State(rs.getBoolean(1), dt(rs.getTimestamp(2)), dt(rs.getTimestamp(3)), dt(rs.getTimestamp(4)), dt(rs.getTimestamp(5)), rs.getString(6),
         rs.getString(7), rs.getString(8));
