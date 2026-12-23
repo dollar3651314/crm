@@ -15,13 +15,15 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p><b>并发怎么保证（不加迁移）</b>：V28～V33 预留给外包第 4 批、还没合进来（{@code db/migration-reserved.json}，{@code check-migrations.mjs} 的
  * checkReserved 不许我方用这些号、也不许用更大的号），所以不建"邮箱登记表"、不加跨表唯一键，改用 MySQL 命名锁：
- * 每个新建员工 / 注册客户的事务<b>第一条语句</b>调 {@link #claim}，按"库名 + 小写邮箱"的 SHA-256 拿命名锁（{@code GET_LOCK}），
+ * 每个新建员工 / 注册客户的事务在<b>第一次普通读之前</b>调 {@link #claim}，按"库名 + 小写邮箱"的 SHA-256 拿命名锁（{@code GET_LOCK}），
  * 事务提交或回滚之后才放（{@link TransactionSynchronization#afterCompletion}，同一条连接上 {@code RELEASE_LOCK}）。
  * 同一邮箱（不分大小写）的两个事务因此一个接一个：后一个拿到锁时前一个已经提交，它的第一次读（可重复读的快照这时才建）看得到前一个插的行，查到就拦。
+ * claim 只拿锁、不读表（crm-rule15-legacy-review#1 🔴1：以前拿锁后马上读员工、客户两张表，快照定在之后的角色行 / 客户号等加锁读之前，LockOrder 规则 15 #5）；
+ * 调用方拿完锁、再做完本事务要的加锁读，然后才调 {@link #owner} / {@link #staffUses} 查占用。
  *
  * <p><b>局限</b>（写进项目地图第 4 节）：
  * <ul>
- *   <li>必须是事务里第一条读表的语句：之前已经读过表的话，快照早于前一个事务的提交，查不到它插的行。调用点都放在方法开头，
+ *   <li>必须排在事务里第一次普通读之前：之前已经普通读过表的话，快照早于前一个事务的提交，查不到它插的行。调用点都放在方法开头，
  *       {@code EmailClaimRuleTest} 查"写 staff / customer 邮箱列的 SQL、调登记的仓库方法的地方都先调了 claim"；先后顺序靠审查和并发用例。</li>
  *   <li>只挡走应用的写入；直接在库里插（测试种子、e2e 的 {@code seedStaff}）不经过这里。库里已有的跨表重复不会被清掉（没有迁移），只是之后新建不出来。</li>
  *   <li>命名锁跟着连接走：放锁那一步失败（连接已断）时，锁随连接关闭才放；日志关键字 {@code EMAIL_LOCK_RELEASE_FAILED}。</li>
@@ -72,10 +74,10 @@ public class EmailOwners {
   }
 
   /**
-   * 在事务里、作为第一条读表的语句调：拿这个邮箱的命名锁（事务结束才放），再看它现在被谁用着。
+   * 在事务里、第一次普通读之前调：拿这个邮箱的命名锁（事务结束才放）。只拿锁、不读表：调用方做完本事务的加锁读之后再调 {@link #owner} 查占用（规则 15）。
    * 不在事务里调直接报错（锁会一直挂在连接上）；等锁超过 {@link #WAIT_SECONDS} 秒抛 {@link IllegalStateException}（兜底回 500，日志关键字 EMAIL_LOCK_TIMEOUT）。
    */
-  public Owner claim(String emailLc) {
+  public void claim(String emailLc) {
     if (!TransactionSynchronizationManager.isActualTransactionActive() || !TransactionSynchronizationManager.isSynchronizationActive()) {
       throw new IllegalStateException("EmailOwners.claim 要在事务里调（命名锁在事务结束时放）");
     }
@@ -92,7 +94,6 @@ public class EmailOwners {
       log.error("EMAIL_LOCK_TIMEOUT 等邮箱锁超过 {} 秒（同一邮箱的另一个新建 / 注册事务没做完）", WAIT_SECONDS);
       throw new IllegalStateException("EMAIL_LOCK_TIMEOUT");
     }
-    return owner(emailLc);
   }
 
   /** 事务结束后放锁：这时连接还绑在当前线程上（Spring 先通知 afterCompletion、再还连接），用的是拿锁的同一条连接 */
