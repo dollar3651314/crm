@@ -354,7 +354,7 @@ public class CommissionWithdrawalService {
 
   /** 发起人 / 审计里的名字：没填姓名用客户号（同改杠杆 🔴I；approval.initiator_name 不许空） */
   static String who(Customers.Customer c) {
-    return c.name() == null || c.name().isBlank() ? c.no() : c.name();
+    return c.auditName();
   }
 
   static String money(BigDecimal v) {

@@ -590,8 +590,7 @@ public class MtOpenService {
 
   /** 审计人员名兜底（🔴I）：客户名空白时用客户号，保证 actor_name 非空 */
   private static String actorName(Customers.Customer c) {
-    String n = c.name();
-    return n == null || n.isBlank() ? c.no() : n;
+    return c.auditName();
   }
 
   private static String shortName(String email) {

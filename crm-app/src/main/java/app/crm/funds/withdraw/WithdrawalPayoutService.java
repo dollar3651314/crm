@@ -209,9 +209,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     String txNo = docNo.next(DocNo.Type.WDR, ServerTime.serverDay(clock.instant()));
     String aprNo = approvals.allocateNo();
     String payload = payload(customer, c, addr, amount);
-    String summary = customer.name() + " · " + amount.setScale(2).toPlainString() + " USDT · " + c;
+    String summary = customer.auditName() + " · " + amount.setScale(2).toPlainString() + " USDT · " + c;
     NewFundTx cmd = NewFundTx.of(FundTxType.WITHDRAW).customer(customerId).amount(amount).walletKind(Wallets.MAIN)
-        .request("CUSTOMER", customerId, rid).actor(new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customer.name()))
+        .request("CUSTOMER", customerId, rid).actor(new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customer.auditName()))
         .source("PORTAL").to(c, addr).txNo(txNo);
 
     try {
@@ -219,8 +219,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         FundTx f = funds.createInTx(cmd);
         wallet.freeze(customerId, Wallets.MAIN, amount, f.id());
         approvals.createWithNo(aprNo, WithdrawalApprovalHandler.TYPE, String.valueOf(f.id()), summary, payload,
-            "CUSTOMER", customerId, customer.name(),
-            new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customer.name()), "127.0.0.1");
+            "CUSTOMER", customerId, customer.auditName(),
+            new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, customer.auditName()), "127.0.0.1");
         return f;
       });
       notifySubmitted(customerId, amount, customer, addr, c);
@@ -597,11 +597,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return removed;
   }
 
+  /** 撤回出金的审计经办人名：姓名空白用客户号（{@link Customers.Customer#auditName}）；读不到客户也不给 null（audit_log.actor_name 非空） */
   private String customerName(long customerId) {
     try {
-      return customers.get(customerId).name();
+      return customers.get(customerId).auditName();
     } catch (RuntimeException e) {
-      return null;
+      return "客户 " + customerId;
     }
   }
 
