@@ -101,6 +101,15 @@ jobs:
         run: npm ci --prefix scripts --ignore-scripts
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
+      # 第 8 批 B8-5（07 页第 4 节第 6 条）：npm 依赖没有高危漏洞（npm 自带的 audit，0 元、不用账号；只读 package-lock.json，不装）。
+      # 两个前端只管进产物的依赖（--omit=dev）：开发依赖 jsdom 27 有一条高危（parse5，只在单元测试里用），升到 31 是大版本，进《待统一修复清单》；
+      # e2e、scripts 全部依赖都管（现在都是 0）。Maven 依赖的扫描要用外部漏洞库，待 Amos 定（B8-5 PR 说明）
+      - name: npm 依赖没有高危漏洞
+        run: |
+          npm audit --prefix web/portal --omit=dev --audit-level=high
+          npm audit --prefix web/admin --omit=dev --audit-level=high
+          npm audit --prefix e2e --audit-level=high
+          npm audit --prefix scripts --audit-level=high
       - name: 验收对照表静态检查（三栏统计、门禁①②、和 staging 比只能往前走；"真的跑过"在 coverage-run 查）
         run: scripts/ci-coverage.sh --static
       - name: 进度门禁（要交 Amos 验收的批次：AC 全有用例、没有只覆盖一半、后台没有占位页、ALLOW 为空；Amos 2026-12-16"别再丢功能"）
@@ -296,7 +305,17 @@ jobs:
           CRM_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
           CRM_DB_USER: crm_app
           CRM_DB_MIGRATE_USER: crm_migrate
-        run: mvn -B -ntp -f crm-app/pom.xml verify
+        # 输出同时存一份给下一步扫（B8-5）；pipefail：mvn 失败这一步照样失败，不被 tee 吞掉
+        run: |
+          set -o pipefail
+          mvn -B -ntp -f crm-app/pom.xml verify 2>&1 | tee "$RUNNER_TEMP/backend.log"
+      # 第 8 批 B8-5（07 页第 4 节第 5 条）：全量用例的日志里搜不到这次的数据库密码和用例交过的证件号（只打位置不打值）。
+      # 证件号的样子：KycSamples / 各用例的 E、PG、AC、SE + 8 位数字，身份证样例 11010119900101…，几个固定的；PortalKycB2Test 的 36 进制那种没扫（见脚本文件头）
+      - name: 后端日志里没有密钥和证件号
+        run: >-
+          node scripts/check-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD
+          --doc '样例=\b(?:E|PG|AC|SE)[0-9]{8}\b' --doc '身份证样例=\b11010119900101[0-9]{0,4}\b'
+          --doc '固定=\b(?:P1234567|G9876543|E7654321|E12345678)\b' "$RUNNER_TEMP/backend.log"
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -426,6 +445,17 @@ jobs:
           # e2e 进容器改库前要求显式给项目名（e2e/support/backend.ts 的 localStackRefusal；D4-3 第 2 轮 🟢5），和上面 docker compose -p crm 一致
           CRM_E2E_COMPOSE_PROJECT: crm
         run: npx playwright test
+      # 第 8 批 B8-5（07 页第 4 节第 5 条）：整套跑完 e2e 后，各容器的日志里搜不到这次随机生成的密钥和 e2e 交过的证件号（只打位置不打值）。
+      # e2e 的证件号都是大写前缀 + 大写十六进制（E2E、ACC、F2、F3）；F2 / F3 那种和小写的 UUID 段长得一样，分大小写扫
+      - name: 整套日志里没有密钥和证件号
+        # 只用 docker 命令不用 docker compose（compose 要先解析必填变量，CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV，见下面"失败时打印"那一步）
+        run: |
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c"
+            docker logs "$c" 2>&1
+          done > "$RUNNER_TEMP/stack.log"
+          node scripts/check-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_TOTP_KEY,CRM_E2E_TEST_ADMIN_TOKEN,CRM_DOC_KEYS,CRM_DOC_HMAC_KEY,GATEWAY_SERVICE_TOKEN \
+            --doc 'e2e=\b(?:E2E[0-9A-F]{12}|ACC[0-9A-F]{10})\b' --doc-case 'e2e 补件=(?<![-\w])F[23][0-9A-F]{10}\b' "$RUNNER_TEMP/stack.log"
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
         run: scripts/web-tls-check.sh crm-web:local crm-net
