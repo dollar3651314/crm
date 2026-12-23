@@ -19,31 +19,69 @@ import org.junit.jupiter.api.Test;
  *   <li>X2（#158 审查 🟡2）、Y1（复审第 2 轮）：{@code OutboundGate.SEND}（照常发）只许在构造、<b>实例</b>字段初始化里读（当注入前的默认值）；在普通方法里读就是"拿常量问闸门"，
  *       在静态初始化里读（{@code static} 字段 = SEND）就是注入不进来的常量，都等于永远照常发；
  *       自己实现 {@code OutboundGate} 的类只许 OutboundGate 自己（SEND）和 RecordOnlyOutbound；</li>
- *   <li>禁止调用清单 {@link #BANS}（{@link CallSites#banned}，调用对象是子类型也算；Y2/Y3）：绕开 HttpClient 和闸门的发法——{@code URL.openConnection / openStream / getContent}、
- *       {@code RestTemplate}、{@code RestClient}、{@code WebClient}、{@code new Socket}、{@code SocketFactory.createSocket}；绕开 JavaMailSender Bean 的发信——自己 {@code new JavaMailSenderImpl}、
- *       {@code jakarta.mail.Transport.send / sendMessage}（邮件只经 Spring 的 JavaMailSender Bean，演练模式换成只记录的）。</li>
+ *   <li>对外 I/O 按<b>允许清单</b>（{@link #IO}，{@link CallSites#outside}；#160 复审 N1～N4 后从禁止清单改来）：{@link #IO_PREFIXES} 圈住的类型（整个 {@code java.net.}、
+ *       {@code java.nio.channels.}、外部进程、各家 HTTP 客户端和 {@code RestOperations} 接口、邮件包……）里，只许 {@link #IO_ALLOWED} 上的成员——真正连出去的只有
+ *       {@code HttpClient.send / sendAsync} 和 {@code JavaMailSender.send}；生产类也不许继承 / 实现范围内的类型（JavaMailSender 除外）。逐个放行的调用点登记在 {@link #IO_SITES}（精确签名，每个正好一处）。</li>
  * </ol>
- * <p>看不到的（靠代码审查）：类里问过闸门、但某个发请求的方法没先问（按类判，不按方法判）；问了闸门却不看结果；字段在别处被换成 SEND；反射；别的 HTTP 库（现在没有）。
+ * <p>看不到的（靠代码审查）：类里问过闸门、但某个发请求的方法没先问（按类判，不按方法判）；问了闸门却不看结果；字段在别处被换成 SEND；反射；JNI；不在 {@link #IO_PREFIXES} 里的库（加依赖时把它的包补进来）。
  */
 class OutboundGateUsedTest {
   static final String GATE = "app.crm.common.outbound.OutboundGate";
   static final Set<String> GATE_IMPLS = Set.of(GATE, "app.crm.common.outbound.RecordOnlyOutbound");
 
-  static final String HTTP = "改用 java.net.http.HttpClient，发之前先问注入的 OutboundGate.recordOnly()";
-  static final String MAIL = "注入 JavaMailSender（演练模式换成只记录的）";
+  static final String WHY = "对外 I/O 只许经两个入口：java.net.http.HttpClient.send / sendAsync（发之前先问注入的 OutboundGate.recordOnly()）和注入的 JavaMailSender（演练模式换成只记录的）";
 
-  /** 禁止调用清单（复审 Y2/Y3）。WebClient 在 spring-webflux 里，现在不在依赖里，按名字先列上（加依赖那天起生效） */
-  static final List<CallSites.Ban> BANS = List.of(
-      CallSites.Ban.only("java.net.URL", Set.of("openConnection", "openStream", "getContent"), "URL.openConnection / openStream / getContent", HTTP),
-      CallSites.Ban.any("org.springframework.web.client.RestTemplate", "RestTemplate", HTTP),
-      CallSites.Ban.any("org.springframework.web.client.RestClient", "RestClient", HTTP),
-      CallSites.Ban.any("org.springframework.web.reactive.function.client.WebClient", "WebClient", HTTP),
-      CallSites.Ban.only("java.net.Socket", Set.of("<init>"), "new Socket", HTTP),
-      CallSites.Ban.prefix("javax.net.SocketFactory", "createSocket", "SocketFactory.createSocket", HTTP),
-      CallSites.Ban.only("org.springframework.mail.javamail.JavaMailSenderImpl", Set.of("<init>"), "new JavaMailSenderImpl", MAIL),
-      CallSites.Ban.only("jakarta.mail.Transport", Set.of("send", "sendMessage"), "jakarta.mail.Transport.send / sendMessage", MAIL));
+  /** 归"对外 I/O"管的类型：网络、套接字通道、外部进程、远程调用 / 目录服务、各家 HTTP 客户端（含接口 RestOperations），包按前缀圈 */
+  static final List<String> IO_PREFIXES = List.of(
+      "java.net.", "java.nio.channels.", "javax.net.", "jdk.net.", "sun.net.", "com.sun.net.", "java.rmi.", "javax.naming.", "javax.management.remote.",
+      "jakarta.mail.", "org.springframework.mail.", "org.springframework.web.client.", "org.springframework.web.reactive.", "org.springframework.web.socket.",
+      "org.springframework.http.client.", "org.apache.hc.", "org.apache.http.", "okhttp3.", "io.netty.", "reactor.netty.",
+      "java.lang.ProcessBuilder", "java.lang.Process", "java.lang.ProcessHandle", "java.lang.Runtime");
+
+  /** 范围里允许的成员（数据类、构造请求、读响应、地址字面量；真正连出去的只有 HttpClient.send / sendAsync 和 JavaMailSender.send） */
+  static final java.util.Map<String, Set<String>> IO_ALLOWED = java.util.Map.ofEntries(
+      java.util.Map.entry("java.net.http.HttpClient", Set.of("newBuilder", "newHttpClient", "send", "sendAsync")),
+      java.util.Map.entry("java.net.http.HttpClient$Builder", Set.of("*")),
+      java.util.Map.entry("java.net.http.HttpRequest", Set.of("*")),
+      java.util.Map.entry("java.net.http.HttpRequest$Builder", Set.of("*")),
+      java.util.Map.entry("java.net.http.HttpRequest$BodyPublishers", Set.of("*")),
+      java.util.Map.entry("java.net.http.HttpResponse", Set.of("*")),
+      java.util.Map.entry("java.net.http.HttpResponse$BodyHandlers", Set.of("*")),
+      java.util.Map.entry("java.net.http.HttpHeaders", Set.of("*")),
+      java.util.Map.entry("java.net.URI", Set.of("*")),
+      java.util.Map.entry("java.net.URLEncoder", Set.of("*")),
+      java.util.Map.entry("java.net.URLDecoder", Set.of("*")),
+      // 地址：只许读字面量和判断类别（ofLiteral 不查 DNS）
+      java.util.Map.entry("java.net.InetAddress", Set.of("ofLiteral", "getAddress", "getHostAddress", "isLoopbackAddress", "isAnyLocalAddress", "isLinkLocalAddress", "isSiteLocalAddress")),
+      java.util.Map.entry("java.lang.Runtime", Set.of("getRuntime", "availableProcessors", "totalMemory", "freeMemory", "maxMemory")),
+      java.util.Map.entry("org.springframework.mail.javamail.JavaMailSender", Set.of("send", "createMimeMessage")),
+      java.util.Map.entry("org.springframework.mail.MailSender", Set.of("send")),
+      java.util.Map.entry("org.springframework.mail.javamail.MimeMessageHelper", Set.of("*")),
+      java.util.Map.entry("org.springframework.mail.SimpleMailMessage", Set.of("*")));
+
+  /**
+   * 对外 I/O 范围里逐个放行的调用点（{@link CallSites.Access#site()}：调用方完整签名 → 目标完整签名，每个必须正好匹配一处；crm-arch-hardening#2 定）：
+   * 只记录的发信实现（演练模式）造空信件——{@code Session.getInstance(new Properties())} 只是空配置，{@code new MimeMessage(session)} 只在内存里建信，都不连邮件服务器。
+   */
+  static final Set<String> IO_SITES = Set.of(
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage() -> jakarta.mail.Session.getInstance(java.util.Properties)",
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage() -> jakarta.mail.internet.MimeMessage.<init>(jakarta.mail.Session)",
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage(java.io.InputStream) -> jakarta.mail.Session.getInstance(java.util.Properties)",
+      "app.crm.common.outbound.RecordOnlyMailSender.createMimeMessage(java.io.InputStream) -> jakarta.mail.internet.MimeMessage.<init>(jakarta.mail.Session, java.io.InputStream)");
+
+  static boolean ioScope(String type, String member) {
+    for (String p : IO_PREFIXES) if (type.equals(p) || (p.endsWith(".") && type.startsWith(p))) return true;
+    return false;
+  }
+
+  static final CallSites.Allowlist IO = new CallSites.Allowlist("对外 I/O", OutboundGateUsedTest::ioScope, IO_ALLOWED,
+      Set.of("org.springframework.mail.javamail.JavaMailSender", "org.springframework.mail.MailSender"), WHY);
 
   static List<String> problems(Iterable<JavaClass> classes) {
+    return problems(classes, IO_SITES);
+  }
+
+  static List<String> problems(Iterable<JavaClass> classes, Set<String> sites) {
     TreeSet<String> sends = new TreeSet<>();
     TreeSet<String> gated = new TreeSet<>();
     List<String> out = new ArrayList<>();
@@ -61,7 +99,7 @@ class OutboundGateUsedTest {
         out.add(top + "：自己实现了 OutboundGate（" + c.getName() + "）；只许 OutboundGate.SEND 和 RecordOnlyOutbound");
       }
     }
-    out.addAll(CallSites.banned(classes, BANS, Set.of()));
+    out.addAll(CallSites.outside(classes, IO, sites));
     for (String s : sends) if (!gated.contains(s)) out.add(s + "：用了 HttpClient.send 却没先问 OutboundGate.recordOnly()（演练模式会真的发出去，见 OutboundGate 说明）");
     return out;
   }
@@ -76,32 +114,47 @@ class OutboundGateUsedTest {
     // 现在的三个都要被认出来（认不出说明检查本身失效了）
     assertThat(senders).contains("app.crm.payment.topup.TopUpClient", "app.crm.mtsync.api.MtGatewayClient", "app.crm.monitor.internal.HeartbeatClient");
     assertThat(problems(prod)).isEmpty();
-    // 清单里的类型都认得出（拼错了检查就形同虚设）；WebClient 现在不在依赖里，除外
-    for (CallSites.Ban b : BANS) {
-      if (b.type().endsWith(".WebClient")) continue;
-      assertThat(org.springframework.util.ClassUtils.isPresent(b.type(), getClass().getClassLoader())).as(b.type()).isTrue();
+    // 允许清单里的类型都认得出（拼错了 = 允许的东西被当成没允许，或反过来）
+    for (String t : IO_ALLOWED.keySet()) {
+      assertThat(org.springframework.util.ClassUtils.isPresent(t, getClass().getClassLoader())).as(t).isTrue();
     }
   }
 
+  /** 每个反例类（外层类）→ 它那几行问题 */
+  static java.util.Map<String, List<String>> byClass(List<String> problems) {
+    java.util.Map<String, List<String>> out = new java.util.TreeMap<>();
+    for (String p : problems) out.computeIfAbsent(p.substring(0, p.indexOf('：')).replaceAll("\\$.*", ""), k -> new ArrayList<>()).add(p);
+    return out;
+  }
+
   @Test
-  @DisplayName("反例（每个只违反一条）：没问闸门直接发、方法引用 http::send、拿 SEND 常量问、static 字段 = SEND（Y1）、自己实现闸门、URL.openConnection / getContent、new JavaMailSenderImpl、RestTemplate、RestClient（Y2）、new Socket 子类、Transport.send（Y3）都红；先问闸门再发（含 lambda）不报")
+  @DisplayName("反例：没问闸门直接发、方法引用 http::send、拿 SEND 常量问、static 字段 = SEND、自己实现闸门；I/O 允许清单外的 URL.openConnection / getContent、new JavaMailSenderImpl、RestTemplate、RestClient、Socket 子类、Transport.send，以及 #160 复审 N1 WebSocket builder、N2 SocketChannel / AsynchronousSocketChannel.open、N3 ProcessBuilder / Runtime.exec、N4 经 RestOperations 接口调，都红；先问闸门再发（含 lambda）不报")
   void 反例() {
     var fx = new ClassFileImporter().importPackages("archfixture.outbound");
-    List<String> p = problems(fx);
-    assertThat(p).hasSize(13)
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadSender：用了 HttpClient.send"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadMethodRef：用了 HttpClient.send"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadSendConstant：在方法 go 里读 OutboundGate.SEND"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadStaticSend：在静态初始化里读 OutboundGate.SEND"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadOwnGate：自己实现了 OutboundGate"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadUrl：调用 URL.openConnection"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadUrlContent：调用 URL.openConnection / openStream / getContent"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadMailImpl：构造 new JavaMailSenderImpl"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadRestTemplate：调用 RestTemplate"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadRestClient：调用 RestClient"))
-        .anySatisfy(x -> assertThat(x).startsWith("archfixture.outbound.BadTransport：调用 jakarta.mail.Transport.send"))
-        .filteredOn(x -> x.startsWith("archfixture.outbound.BadSocket：构造 new Socket")).hasSize(2);
-    assertThat(p)
-        .noneSatisfy(x -> assertThat(x).contains("GoodSender"));
+    var p = byClass(problems(fx, Set.of()));
+    String f = "archfixture.outbound.";
+    assertThat(p.keySet()).containsExactlyInAnyOrder(f + "BadSender", f + "BadMethodRef", f + "BadSendConstant", f + "BadStaticSend", f + "BadOwnGate", f + "BadUrl",
+        f + "BadUrlContent", f + "BadMailImpl", f + "BadRestTemplate", f + "BadRestClient", f + "BadSocket", f + "BadTransport",
+        f + "BadWebSocket", f + "BadChannel", f + "BadProcess", f + "BadRestOperations");
+    assertThat(p.get(f + "BadSender")).singleElement().asString().contains("用了 HttpClient.send");
+    assertThat(p.get(f + "BadMethodRef")).singleElement().asString().contains("用了 HttpClient.send");
+    assertThat(p.get(f + "BadSendConstant")).singleElement().asString().contains("在方法 go 里读 OutboundGate.SEND");
+    assertThat(p.get(f + "BadStaticSend")).singleElement().asString().contains("在静态初始化里读 OutboundGate.SEND");
+    assertThat(p.get(f + "BadOwnGate")).singleElement().asString().contains("自己实现了 OutboundGate");
+    assertThat(p.get(f + "BadUrl")).anySatisfy(x -> assertThat(x).contains("java.net.URL.openConnection"));
+    assertThat(p.get(f + "BadUrlContent")).anySatisfy(x -> assertThat(x).contains("java.net.URL.getContent"));
+    assertThat(p.get(f + "BadMailImpl")).anySatisfy(x -> assertThat(x).contains("构造 org.springframework.mail.javamail.JavaMailSenderImpl.<init>"));
+    assertThat(p.get(f + "BadRestTemplate")).anySatisfy(x -> assertThat(x).contains("org.springframework.web.client.RestTemplate.getForObject"));
+    assertThat(p.get(f + "BadRestClient")).anySatisfy(x -> assertThat(x).contains("org.springframework.web.client.RestClient.create"));
+    assertThat(p.get(f + "BadSocket")).anySatisfy(x -> assertThat(x).contains("继承 / 实现了 java.net.Socket"))
+        .anySatisfy(x -> assertThat(x).contains("构造 java.net.Socket.<init>"));
+    assertThat(p.get(f + "BadTransport")).anySatisfy(x -> assertThat(x).contains("jakarta.mail.Transport.send"));
+    assertThat(p.get(f + "BadWebSocket")).anySatisfy(x -> assertThat(x).contains("java.net.http.HttpClient.newWebSocketBuilder"));
+    assertThat(p.get(f + "BadChannel")).anySatisfy(x -> assertThat(x).contains("java.nio.channels.SocketChannel.open"))
+        .anySatisfy(x -> assertThat(x).contains("java.nio.channels.AsynchronousSocketChannel.open"));
+    assertThat(p.get(f + "BadProcess")).anySatisfy(x -> assertThat(x).contains("java.lang.ProcessBuilder.start"))
+        .anySatisfy(x -> assertThat(x).contains("java.lang.Runtime.exec"))
+        .noneSatisfy(x -> assertThat(x).contains("Runtime.getRuntime"));
+    assertThat(p.get(f + "BadRestOperations")).anySatisfy(x -> assertThat(x).contains("org.springframework.web.client.RestOperations.getForObject"));
   }
 }
