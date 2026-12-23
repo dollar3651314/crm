@@ -125,7 +125,7 @@ class LockWaitsDbTest extends WithdrawalPayoutContractSupport {
   }
 
   @Test
-  @DisplayName("对照：等待者不改别的行（页不重组）→ 新旧两种数法都数到 1")
+  @DisplayName("对照：等待者不改别的行 → 新数法数到 1；旧数法至多 1（同一页上别的线程改长行也会搬锁，旧数法可能是 0，所以不要求它是 1）")
   void countsWaiterWithoutReorganize() throws Exception {
     long c = customer("0");
     long gated = newRow(c);
@@ -136,7 +136,9 @@ class LockWaitsDbTest extends WithdrawalPayoutContractSupport {
       fs.add(pool.submit(() -> tx(() -> jdbc.update("UPDATE fund_tx SET reason = 'z' WHERE id = ?", gated))));
       LockWaits.await(env, tid, () -> LockWaits.waitingFor(env, tid), 1, fs, "等闸门的事务");
       assertThat(LockWaits.waitingFor(env, tid)).isEqualTo(1);
-      assertThat(LockWaits.waitingByBlockingThreadLegacy(env, tid)).isEqualTo(1);
+      // 原来断言旧数法 = 1：#171 的 CI（staging b2f7219 合进去后）数到 0——这一行所在的页被别的线程（测试上下文里的定时任务等）改动时同样会搬锁，
+      // 正是本修复要绕开的现象；旧数法只保证不多数
+      assertThat(LockWaits.waitingByBlockingThreadLegacy(env, tid)).isBetween(0L, 1L);
       g.rollback();
       assertThat(fs.get(0).get(30, TimeUnit.SECONDS)).isEqualTo(1);
     } finally {
