@@ -9,7 +9,7 @@
 #   - 内存：没有 mt5-sim 省下 176 MB，mysql 256 → 384（缓冲池 32M → 128M，R7：V13 一次种 100 万个登录号，32M 时本机实测 312 秒、128M 时 68 秒，
 #     新装库第一次迁移会超过健康检查窗口）；合计 384 + 316 + 192 + 10 + 16 = 918 ≤ 966（DP-2 第 ⑦ 条）
 #   - crm-app 健康检查的 start_period 120s → 600s（R7：只是"这段时间里失败不算"，迁移一跑完、/api/ping 一回 200 就算健康，不会多等）
-#   - 三个应用的镜像变量写成 ${CRM_X_IMAGE:-crm-x:local}（scripts/check-images.mjs 只认这种写法）；生产用不上默认值：.env 模板写的是 GHCR 的 :production，
+#   - 三个应用的镜像变量写成 ${CRM_APP_IMAGE:-crm-app:local} 这种（scripts/check-images.mjs 只认这种写法）；生产用不上默认值：.env 模板写的是 GHCR 的 :production，
 #     没填时 crm update 先说缺哪个变量、不启动；解析后还是 crm-…:local 的，crm update 按生产规则拒绝（生产不用本机构建的镜像）
 # 生产机到位、实测（DP-6 选项一）期间，这份编排连的是 MT5 测试服、TopUP 测试网商户，按测试环境对待（项目地图"环境"一节）。
 name: crm
