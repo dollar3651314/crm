@@ -161,8 +161,10 @@ public class MtOpenService {
   private Pending create(long customerId, String group, int leverage, String email, String no, String typeCode) {
     jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
     app.crm.customer.api.CustomerLocks.registerHeld(customerId);
-    if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
+    // 规则 15 #28（crm-rule15-legacy#1）：先做完加锁读（客户行 → 号池取号），再普通读数账号；超限抛错整个事务回滚，取的号跟着放回。
+    // 事务外已经预检过超限（open 里），正常情况报错先后不变
     long login = pool.claimReserved();
+    if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
     pool.markSent(login);
     LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("INSERT INTO mt_open_order (order_no, customer_id, group_name, leverage, status, login, created_at, sent_at, account_type_code)"
