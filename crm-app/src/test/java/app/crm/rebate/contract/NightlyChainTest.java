@@ -220,6 +220,26 @@ class NightlyChainTest extends CommissionCalcContractSupport {
   // ------------------------------------------------------------------ 主流程
 
   @Test
+  @DisplayName("B7-2 恢复数据待确认：00:20 到了夜间链也不启动（不补拉、不日结、佣金钱包不入账）；闸门关了下一轮照常跑")
+  void restorePendingNoStart() {
+    twoDeals();
+    at(day.plusDays(1), 0, 20);
+    jdbc.update("DELETE FROM restore_state");
+    jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 1, UTC_TIMESTAMP(3))");
+    try {
+      assertThat(nightly.tick()).doesNotContain(day);
+      assertThat(nightly.runDay(day)).isFalse();
+      assertThat(chain()).containsOnly("-");
+      assertThat(settle.of(w.c, day)).isEmpty();
+      assertThat(walletC()).isEqualByComparingTo("0.00");
+    } finally {
+      jdbc.update("DELETE FROM restore_state");
+    }
+    assertThat(nightly.tick()).contains(day);
+    assertThat(walletC()).isEqualByComparingTo("12.00");
+  }
+
+  @Test
   @DisplayName("主流程：00:19 不开始；00:20 一轮 ①补拉 → ②日结（C 12.00 入账一次）→ ③对账（MT5 两笔都一致）→ ④业绩（报外部心跳）→ ⑤核对（钱包、重算，只比不改）；再来一轮什么都不重做")
   void mainFlow() {
     twoDeals();

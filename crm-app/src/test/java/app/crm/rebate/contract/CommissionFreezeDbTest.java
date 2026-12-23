@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -142,6 +143,43 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   }
 
   // ------------------------------------------------------------------ 主路径
+
+  @AfterEach
+  void closeRestoreGate() {
+    jdbc.update("DELETE FROM restore_state");
+  }
+
+  @Test
+  @DisplayName("B7-2 #150 🔴1 恢复数据待确认：解除佣金冻结 409 RESTORE_PENDING——日结单仍已冻结、佣金钱包 0 次入账、没有佣金入账资金单、没取单号、限制仍生效、没发 E-20 / E-48；闸门关了照常解冻入账")
+  void restorePendingRelease() {
+    long id = freeze(w.cCust);
+    LocalDate d1 = tradeAndSettle(1);
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("FROZEN");
+    jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 1, UTC_TIMESTAMP(3))");
+    BigDecimal[] before = wallet(w.cCust);
+    int ledgerBefore = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger l JOIN wallet x ON x.id = l.wallet_id WHERE x.customer_id = ? AND x.kind = 'COMMISSION'",
+        Integer.class, w.cCust);
+    int inBefore = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", Integer.class, w.cCust);
+    int docBefore = jdbc.queryForObject("SELECT COALESCE(SUM(last_seq), 0) FROM doc_seq", Integer.class);
+    int auditBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int mailBefore = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox", Integer.class);
+
+    assertThat(code(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true))).isEqualTo("RESTORE_PENDING");
+    assertThat(settlementStatus(w.c, d1)).as("日结单仍已冻结").isEqualTo("FROZEN");
+    assertThat(wallet(w.cCust)).as("佣金钱包不变").containsExactly(before);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger l JOIN wallet x ON x.id = l.wallet_id WHERE x.customer_id = ? AND x.kind = 'COMMISSION'",
+        Integer.class, w.cCust)).as("佣金钱包 0 次入账").isEqualTo(ledgerBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", Integer.class, w.cCust)).isEqualTo(inBefore);
+    assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(last_seq), 0) FROM doc_seq", Integer.class)).as("没取单号").isEqualTo(docBefore);
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).as("限制不撤").isEqualTo("ACTIVE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(auditBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox", Integer.class)).as("没发提醒").isEqualTo(mailBefore);
+
+    jdbc.update("DELETE FROM restore_state");
+    risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true);
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("CREDITED");
+    assertThat(wallet(w.cCust)[0]).isGreaterThan(before[0]);
+  }
 
   @Test
   @DisplayName("AC-17-01 W⑰-1 主路径：R1 冻结 C 的佣金 → 提佣单已挂起；冻结期间两天日结 C 的日结单已冻结、佣金钱包不变，B、A 照常入账 → R1 解除 → 两张一次入账、各一条佣金入账资金单，提佣单回待领取（要重新领取），C 收到已恢复")

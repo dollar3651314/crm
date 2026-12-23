@@ -23,6 +23,7 @@ import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.funds.withdraw.WithdrawalRepo;
 import app.crm.funds.transfer.TransferService;
 import app.crm.ib.api.IbTrees;
+import app.crm.restore.api.RestoreGate;
 import app.crm.recon.api.ReconDiffs;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -63,10 +64,14 @@ public class AdjustmentService implements AdjustmentOps {
   private final Clock clock;
   private final TransactionTemplate tx;
   private final org.springframework.context.ApplicationEventPublisher events;
+  /** 第 7 批 B7-2：恢复数据待确认时审批通过只记"已通过·等执行"，不动钱（R-43-01） */
+  private final RestoreGate restore;
 
   public AdjustmentService(AdjustmentRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets, ReconDiffs reconDiffs,
       TransferService transfers, ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, Audit audit, JdbcTemplate jdbc,
-      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events, IbTrees ibTrees) {
+      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events, IbTrees ibTrees,
+      RestoreGate restore) {
+    this.restore = restore;
     this.repo = repo;
     this.ibTrees = ibTrees;
     this.funds = funds;
@@ -297,6 +302,13 @@ public class AdjustmentService implements AdjustmentOps {
   /** 审批通过：wallet 操作 + 资金单完成 + 差异已处理 + 客户 E-18；同一事务。 */
   void approved(FundTx fund, AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, long reviewerId, String reviewerName) {
     if (!"PENDING".equals(row.status())) throw new BizException(409, ADJUSTMENT_STATE, "这张调账单不在待审批状态");
+    if (restore.pending()) {
+      // B7-2：恢复数据待确认 → 已通过·等执行；钱包、差异、挂起都不动，确认后由 B7-4 按审批通过时间执行
+      funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName),
+          "调账审批通过；恢复数据待确认，确认后自动执行");
+      repo.reviewed(row.id(), reviewerId);
+      return;
+    }
     WalletOps.State state;
     BigDecimal actual;
     BigDecimal debt = BigDecimal.ZERO;

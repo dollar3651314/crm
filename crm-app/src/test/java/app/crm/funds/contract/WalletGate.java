@@ -71,6 +71,22 @@ final class WalletGate implements AutoCloseable {
     return new WalletGate(env, c, tid);
   }
 
+  /** 第 7 批 B7-2 ⑦：锁住一张资金单（主键），审批通过和启动转换都排在它后面 */
+  static WalletGate fundTx(Environment env, long fundTxId) throws SQLException {
+    Connection c = connect(env);
+    c.setAutoCommit(false);
+    try (PreparedStatement ps = c.prepareStatement("SELECT id FROM fund_tx WHERE id = ? FOR UPDATE")) {
+      ps.setLong(1, fundTxId);
+      ps.executeQuery().close();
+    }
+    long tid;
+    try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT PS_CURRENT_THREAD_ID()")) {
+      rs.next();
+      tid = rs.getLong(1);
+    }
+    return new WalletGate(env, c, tid);
+  }
+
   long waiting() throws SQLException {
     try (Connection c = connect(env);
         PreparedStatement ps = c.prepareStatement(

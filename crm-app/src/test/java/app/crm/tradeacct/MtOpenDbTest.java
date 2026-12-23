@@ -165,6 +165,27 @@ class MtOpenDbTest {
   }
 
   @Test
+  @DisplayName("B7-2 恢复数据待确认：开户开关开着也 409 RESTORE_PENDING，不建单、不占号、网关 0 次、审计不变")
+  void restorePending() {
+    activate();
+    jdbc.update("DELETE FROM restore_state");
+    jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 1, UTC_TIMESTAMP(3))");
+    try {
+      long usedBefore = jdbc.queryForObject("SELECT COUNT(*) FROM mt_login_pool WHERE status <> 'FREE'", Long.class);
+      long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+      int calls = GW.calls.size();
+      assertThatThrownBy(() -> open.open(customerId, "real\\standard", 100, null))
+          .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("RESTORE_PENDING"));
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_open_order WHERE customer_id = ?", Long.class, customerId)).isZero();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_login_pool WHERE status <> 'FREE'", Long.class)).isEqualTo(usedBefore);
+      assertThat(GW.calls).as("网关 0 次").hasSize(calls);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).isEqualTo(audits);
+    } finally {
+      jdbc.update("DELETE FROM restore_state");
+    }
+  }
+
+  @Test
   @DisplayName("AC-03-04 未认证客户不能开户：403 KYC_REQUIRED")
   void kycRequired() {
     assertThatThrownBy(() -> open.open(customerId, "real\\standard", 100, null))

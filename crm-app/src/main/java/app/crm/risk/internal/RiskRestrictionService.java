@@ -11,6 +11,7 @@ import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.rebate.api.CommissionFreezeOps;
+import app.crm.restore.api.RestoreGate;
 import app.crm.risk.api.Restrictions;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -55,11 +56,14 @@ public class RiskRestrictionService implements Restrictions {
 
   /** B6-10（N13、说明书 32 的 E-48：风控解除限制、解冻佣金 → 安全提醒邮箱） */
   private final app.crm.notify.api.TemplateMailer mailer;
+  /** 第 7 批 B7-2（#150 审查 🔴1，主会话 12-22 定）：解除佣金冻结会给佣金钱包入账，恢复数据待确认期间算出口、要拦 */
+  private final RestoreGate restore;
 
   public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
       @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze,
-      app.crm.notify.api.TemplateMailer mailer) {
+      app.crm.notify.api.TemplateMailer mailer, RestoreGate restore) {
     this.mailer = mailer;
+    this.restore = restore;
     this.freeze = freeze;
     this.jdbc = jdbc;
     this.customers = customers;
@@ -298,6 +302,8 @@ public class RiskRestrictionService implements Restrictions {
           ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
     }
     boolean commission = Restrictions.COMMISSION_FREEZE.equals(peek.type());
+    // B7-2（#150 🔴1）：解冻会把冻结期间的日结佣金一次入佣金钱包——恢复数据待确认时 409，限制不撤、不取单号、不入账
+    if (commission) restore.requireOpen("解除佣金冻结");
     // 冻结期间的日结单解冻时一次入账、每张一条"佣金入账"资金单（R-17-05）：单号在事务外先取好
     List<String> txNos = commission ? freeze.reserveTxNos(peek.customerId()) : List.of();
 

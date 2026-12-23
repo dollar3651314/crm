@@ -1669,7 +1669,8 @@
       "DONE": "已完成",
       "FAILED": "已驳回",
       "WAIT_PAYMENT": "待付款",
-      "REFUNDED": "已退回钱包"
+      "REFUNDED": "已退回钱包",
+      "PENDING_FIN_CONFIRM": "待财务确认（恢复数据）"
     },
     "risk": {
       "FIRST_WITHDRAWAL": "首次出金",
@@ -1710,7 +1711,8 @@
       "PENDING": "待审批",
       "DONE": "已完成",
       "REJECTED": "已驳回",
-      "WITHDRAWN": "已撤回"
+      "WITHDRAWN": "已撤回",
+      "APPROVED_WAITING": "已通过·等执行（恢复数据确认后自动执行）"
     },
     "adjEventId": "回调事件号",
     "adjPaid": "回调金额",
