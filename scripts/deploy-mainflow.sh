@@ -200,6 +200,25 @@ sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加�
 queue_empty
 echo "✓ 恢复自动更新的审计已报进 crm-app"
 
+step "⑧ sudo crm admin-ip（prod-blockers#1）：生产白名单空表拒登 → add 后能过白名单 → 删最后一行要 --allow-empty"
+# 从 web 容器里发后台登录（Nginx 记 X-Forwarded-For = 127.0.0.1；宿主机经端口映射进来的在 crm-app 看来是网桥网关，生产一律 503，测不了白名单）。
+# 只看白名单这一关：空表 → 403 IP_DENIED；加了 127.0.0.1 → 不再是 403（邮箱不存在，回登录失败）。
+login_status() {
+  docker exec crm-web-1 wget -q -S -O /dev/null --header 'Content-Type: application/json' --post-data '{"email":"nobody@ci.invalid","password":"x"}' \
+    http://127.0.0.1/api/admin/auth/login 2>&1 | sed -n 's/^ *HTTP\/1\.[01] \([0-9]*\).*/\1/p' | tail -1
+}
+$CRM admin-ip list | tee /dev/stderr | grep -q '白名单是空的' || fail "新装的生产机白名单应是空的"
+[ "$(login_status)" = 403 ] || fail "生产空白名单时后台登录应是 403（实际 $(login_status)）"
+set +e; as_operator admin-ip add 0.0.0.0/0 --operator CI; rc=$?; set -e
+[ "$rc" = 1 ] || fail "0.0.0.0/0 应被拒（退出码 1，实际 $rc）"
+as_operator admin-ip add 127.0.0.1 --note 'CI 主流程' --operator CI | tee /dev/stderr | grep -q '合计 1 行' || fail "add 后白名单应有 1 行"
+st=$(login_status); [ -n "$st" ] && [ "$st" != 403 ] || fail "加了 127.0.0.1 后登录不应再是 403（实际 ${st:-无响应}）"
+set +e; out=$(as_operator admin-ip remove 127.0.0.1 --operator CI); rc=$?; set -e
+[ "$rc" = 1 ] && grep -q '最后一行' <<<"$out" || fail "删最后一行没带 --allow-empty 应被拒并提示（退出码 $rc：$out）"
+as_operator admin-ip remove 127.0.0.1 --operator CI --allow-empty | grep -q '合计 0 行' || fail "带 --allow-empty 应删掉"
+[ "$(login_status)" = 403 ] || fail "删空后后台登录应回到 403"
+echo "✓ crm admin-ip 主流程走通"
+
 step "加固检查（只读）"
 $CRM harden-check || true
 
