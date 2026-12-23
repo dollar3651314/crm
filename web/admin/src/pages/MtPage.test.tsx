@@ -259,8 +259,8 @@ test('开户单"查 MT5"：只查不重发，查不到时写还是什么状态�
   expect(screen.queryByTestId('open-pause-btn')).toBeNull();
 });
 
-test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原因、勾确认，发 {paused: true, reason}，行里写访客看到的原因；关开户发 {paused: true, reason}；打开发 {paused: false, reason}；入金一行关/开发 {enabled, reason}，关后行里写入金原因；没有 XT-05 显示没有权限', async () => {
-  const st = { register: { paused: false, reason: '' }, open: { paused: false }, deposit: { enabled: true, reason: '', chains: ['TRC20', 'ERC20', 'BSC'] }, withdraw: { enabled: true, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3 } };
+test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原因、勾确认，发 {paused: true, reason}，行里写访客看到的原因；关开户发 {paused: true, reason}；打开发 {paused: false, reason}；入金一行关/开发 {enabled, reason}，关后行里写入金原因；划转 / 互转一行（恢复后是关的）打开发 {enabled: true, reason}；没有 XT-05 显示没有权限', async () => {
+  const st = { register: { paused: false, reason: '' }, open: { paused: false }, deposit: { enabled: true, reason: '', chains: ['TRC20', 'ERC20', 'BSC'] }, withdraw: { enabled: true, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3 }, transfer: { enabled: false } };
   const f = loggedIn({
     '/api/admin/register/switch': (init) => {
       if (init?.method === 'POST') {
@@ -286,6 +286,11 @@ test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原�
         st.withdraw = { ...st.withdraw, enabled: b.enabled };
       }
       return json(st.withdraw);
+    },
+    // 第七批验收插队：划转 / 互转开关（恢复数据后被写成关）
+    '/api/admin/settings/transfer': (init) => {
+      if (init?.method === 'PUT') st.transfer = { enabled: (JSON.parse(String(init.body)) as { enabled: boolean }).enabled };
+      return json(st.transfer);
     },
   }, { ...ME, perms: ['XT-05'] });
   const { unmount } = renderAt('/settings');
@@ -340,10 +345,53 @@ test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原�
   await user.click(within(dialog).getByRole('button', { name: '打开' }));
   await waitFor(() => expect(screen.queryByTestId('sw-deposit-reason')).toBeNull(), LONG);
   expect(bodyOf(f, '/api/admin/settings/deposit')).toEqual([{ enabled: false, reason: 'TopUP 维护中' }, { enabled: true, reason: '' }]);
+  // 划转 / 互转（恢复数据后是关的）：行里显示"关"和"划转 / 互转已关闭"，打开写原因 → PUT {enabled: true, reason}
+  const tr = screen.getByTestId('sw-transfer');
+  expect(tr).toHaveTextContent('划转 / 互转');
+  expect(screen.getByTestId('sw-transfer-reason')).toHaveTextContent('划转 / 互转已关闭');
+  await user.click(screen.getByTestId('sw-transfer-btn'));
+  dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('打开"划转 / 互转"');
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '恢复已确认');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '打开' }));
+  await waitFor(() => expect(screen.queryByTestId('sw-transfer-reason')).toBeNull(), LONG);
+  expect(bodyOf(f, '/api/admin/settings/transfer')).toEqual([{ enabled: true, reason: '恢复已确认' }]);
+  expect(screen.queryByText(/划转 \/ 互转、提佣的开关随后续批次上线/)).toBeNull();
   unmount();
   loggedIn({}, { ...ME, perms: ['XT-02'] });
   renderAt('/settings/switches');
   expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
+});
+
+test('#167 复审 🟡1 设置 › 应急开关：打开被 409 RESTORE_ORPHANS_OPEN 拒绝时按开关显示——划转说"划转 / 互转开关打不开"、出金说"出金开关打不开"、没带开关的说"这个开关打不开"', async () => {
+  const refuse = (reason?: string) => json({ code: 'RESTORE_ORPHANS_OPEN', message: '后端原文', traceId: 't', count: 2, ...(reason ? { reason } : {}) }, 409);
+  let transferReason: string | undefined = 'TRANSFER';
+  loggedIn({
+    '/api/admin/register/switch': () => json({ paused: false, reason: '' }),
+    '/api/admin/mt/open/pause': () => json({ paused: false }),
+    '/api/admin/settings/deposit': () => json({ enabled: true, reason: '', chains: ['TRC20'] }),
+    '/api/admin/settings/withdraw': (init) => (init?.method === 'PUT' ? refuse('WITHDRAW')
+      : json({ enabled: false, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3, emailChangeHoldHours: 24 })),
+    '/api/admin/settings/transfer': (init) => (init?.method === 'PUT' ? refuse(transferReason) : json({ enabled: false })),
+  }, { ...ME, perms: ['XT-05'] });
+  renderAt('/settings/switches');
+  const user = setupUser();
+  const tryOpen = async (w: string) => {
+    await user.click(await screen.findByTestId(`sw-${w}-btn`, {}, LONG));
+    const dialog = await screen.findByRole('dialog', {}, LONG);
+    await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '恢复已确认');
+    await user.click(within(dialog).getByRole('checkbox'));
+    await user.click(within(dialog).getByRole('button', { name: '打开' }));
+    const text = (await within(dialog).findByTestId('modal-error', {}, LONG)).textContent;
+    await user.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), LONG);
+    return text;
+  };
+  expect(await tryOpen('transfer')).toBe('还有 2 条恢复后孤儿差异未处理，划转 / 互转开关打不开');
+  expect(await tryOpen('withdraw')).toBe('还有 2 条恢复后孤儿差异未处理，出金开关打不开');
+  transferReason = undefined;
+  expect(await tryOpen('transfer')).toBe('还有 2 条恢复后孤儿差异未处理，这个开关打不开');
 });
 
 test('AC-05-53（B7-7）设置 › 应急开关 › 出金限额：显示"改邮箱后禁出金（小时）"当前值 24，改成 48 写原因保存，PUT 带 emailChangeHoldHours: 48', async () => {
@@ -359,6 +407,7 @@ test('AC-05-53（B7-7）设置 › 应急开关 › 出金限额：显示"改邮
       }
       return json(wd);
     },
+    '/api/admin/settings/transfer': () => json({ enabled: true }),
   }, { ...ME, perms: ['XT-05'] });
   renderAt('/settings/switches');
   const input = await screen.findByTestId('sw-wd-email-hold', {}, LONG);

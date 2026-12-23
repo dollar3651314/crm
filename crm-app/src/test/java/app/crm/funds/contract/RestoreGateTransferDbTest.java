@@ -42,6 +42,18 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
   AdjustmentOps adjustments;
   @Autowired
   ApprovalCenter center;
+  @Autowired
+  app.crm.funds.transfer.TransferSettings switches;
+
+  static final String SA = "超管·开关";
+
+  /** 划转开关这一行开始时的样子：后台写会改 updated_at / updated_by，用例结束整行改回（arch/SharedRowsGuard，同 RestoreOrphanTest 的出金开关） */
+  List<Map<String, Object>> switchRow;
+
+  @org.junit.jupiter.api.BeforeEach
+  void keepSwitchRow() {
+    switchRow = jdbc.queryForList("SELECT * FROM sys_param WHERE param_key = 'TRANSFER_ENABLED'");
+  }
 
   void openGate() {
     jdbc.update("DELETE FROM restore_state");
@@ -51,6 +63,11 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
   @AfterEach
   void closeGate() {
     jdbc.update("DELETE FROM restore_state");
+    jdbc.update("DELETE FROM sys_param WHERE param_key = 'TRANSFER_ENABLED'");
+    for (Map<String, Object> r : switchRow) {
+      jdbc.update("INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?)", r.get("param_key"), r.get("param_value"),
+          r.get("updated_at"), r.get("updated_by"));
+    }
     jdbc.update("UPDATE sys_param SET param_value = '1' WHERE param_key = 'TRANSFER_ENABLED'");
   }
 
@@ -97,6 +114,91 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
         .as("迁移种子：默认开").isEqualTo("1");
     jdbc.update("UPDATE sys_param SET param_value = '0' WHERE param_key = 'TRANSFER_ENABLED'");
     assertAllSubmitsRejected("TRANSFER_DISABLED");
+  }
+
+  long switchParam() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM sys_param WHERE param_key = 'TRANSFER_ENABLED' AND param_value = '0'", Long.class);
+  }
+
+  /** 后台"划转 / 互转"开关被拒：码对、开关还是关、审计条数不变、没有一行改了 updated_by */
+  void assertSwitchRefused(String reason, int status, String code, String text) {
+    long auditBefore = audits();
+    assertRejected(() -> switches.update(true, reason, 9001L, SA, "127.0.0.1"), status, code, text);
+    assertThat(switchParam()).as("开关还是关").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT updated_by FROM sys_param WHERE param_key = 'TRANSFER_ENABLED'", Long.class)).as("没人写过这一行").isNull();
+    assertThat(audits()).as("被拒不记审计").isEqualTo(auditBefore);
+  }
+
+  long openOrphan(long customerId) {
+    String ref = "tsw-" + UUID.randomUUID();
+    jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, status, found_at_utc, last_seen_at_utc, seen_count)"
+        + " VALUES (CURRENT_DATE, 'TOPUP', 'RESTORE_ORPHAN_PAYOUT', ?, ?, 50.00, 'OPEN', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 1)", ref, customerId);
+    return jdbc.queryForObject("SELECT id FROM recon_diff WHERE ref_no = ?", Long.class, ref);
+  }
+
+  @Test
+  @DisplayName("第七批验收主线（插队 crm-transfer-switch）：恢复后划转开关是关的 → 待确认时超管打不开（409 RESTORE_PENDING）→ 确认后有孤儿差异仍打不开（409 RESTORE_ORPHANS_OPEN）"
+      + "，被拒都不写开关、不记审计 → 差异处理完超管打开（高危审计带原因）→ 客户能划转，假 MT5 收到 1 次")
+  void restoreConfirmedThenAdminTurnsOnThenCustomerTransfers() {
+    // 别的用例留下的孤儿差异不算这个用例的（放行条件是全局的）：先标已处理（同 RestoreOrphanTest）
+    jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE diff_type IN ('RESTORE_ORPHAN_PAYOUT', 'RESTORE_ORPHAN_DEPOSIT', 'RESTORE_ORPHAN_DEAL')");
+    // 恢复 SQL 写的样子（deploy/crm：updated_by = NULL）
+    jdbc.update("UPDATE sys_param SET param_value = '0', updated_by = NULL WHERE param_key = 'TRANSFER_ENABLED'");
+    openGate();
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    assertThat(switches.snapshot().enabled()).isFalse();
+    assertSwitchRefused("恢复后打开划转", 409, "RESTORE_PENDING", "恢复数据待确认");
+
+    long orphan = openOrphan(c);
+    jdbc.update("UPDATE restore_state SET pending = 0, confirmed_at_utc = UTC_TIMESTAMP(3)");
+    assertSwitchRefused("恢复后打开划转", 409, "RESTORE_ORPHANS_OPEN", "还有 1 条恢复后孤儿差异未处理");
+    // #167 复审 🟡1：带 reason = TRANSFER，后台按它取"划转 / 互转开关打不开"的文案（不是出金的）
+    try {
+      switches.update(true, "恢复后打开划转", 9001L, SA, "127.0.0.1");
+    } catch (app.crm.common.error.BizException e) {
+      assertThat(e.extra()).containsEntry("reason", "TRANSFER").containsEntry("count", 1);
+    }
+    assertRejected(() -> transfers.walletToMt5(c, a, m("10.00"), rid()), 409, "TRANSFER_DISABLED", "划转暂停");
+    // 关掉不拦（开关已经关着，再关一次照样写审计）
+    assertThat(switches.update(false, "确认关着", 9001L, SA, "127.0.0.1").enabled()).isFalse();
+
+    jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE id = ?", orphan);
+    long auditBefore = audits();
+    assertThat(switches.update(true, "恢复已确认、孤儿差异处理完", 9001L, SA, "127.0.0.1").enabled()).isTrue();
+    assertThat(switchParam()).as("开关打开").isZero();
+    assertThat(audits()).isEqualTo(auditBefore + 1);
+    Map<String, Object> au = jdbc.queryForMap("SELECT action, high_risk, reason, actor_name, CAST(after_json AS CHAR) AS after_json FROM audit_log"
+        + " WHERE object_type = 'sys_param' AND object_id = 'TRANSFER_ENABLED' ORDER BY id DESC LIMIT 1");
+    assertThat(au.get("action")).isEqualTo("打开划转");
+    assertThat(au.get("high_risk")).as("高危审计").isEqualTo(Boolean.TRUE);
+    assertThat(au.get("reason")).isEqualTo("恢复已确认、孤儿差异处理完");
+    assertThat(au.get("actor_name")).isEqualTo(SA);
+    assertThat((String) au.get("after_json")).contains("true");
+
+    long before = fundTx(c);
+    transfers.walletToMt5(c, a, m("10.00"), rid());
+    assertThat(fundTx(c)).as("建了划转单").isEqualTo(before + 1);
+    assertThat(mt5.sendsTo(a)).as("假 MT5 收到 1 次").hasSize(1);
+  }
+
+  @Test
+  @DisplayName("划转开关的细节：没写原因 400、不写不记审计；开着时关掉不看恢复状态（待确认、有孤儿差异都能关）")
+  void switchReasonAndTurnOff() {
+    jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE diff_type IN ('RESTORE_ORPHAN_PAYOUT', 'RESTORE_ORPHAN_DEPOSIT', 'RESTORE_ORPHAN_DEAL')");
+    jdbc.update("UPDATE sys_param SET param_value = '0', updated_by = NULL WHERE param_key = 'TRANSFER_ENABLED'");
+    assertSwitchRefused("  ", 400, "REASON_REQUIRED", "请填写修改原因");
+    jdbc.update("UPDATE sys_param SET param_value = '1' WHERE param_key = 'TRANSFER_ENABLED'");
+    openGate();
+    long c = customer("10.00");
+    openOrphan(c);
+    long auditBefore = audits();
+    assertThat(switches.update(false, "应急关划转", 9001L, SA, "127.0.0.1").enabled()).isFalse();
+    assertThat(switchParam()).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT action FROM audit_log WHERE object_type = 'sys_param' AND object_id = 'TRANSFER_ENABLED' ORDER BY id DESC LIMIT 1",
+        String.class)).isEqualTo("关闭划转");
+    assertThat(audits()).isEqualTo(auditBefore + 1);
+    jdbc.update("UPDATE recon_diff SET status = 'DONE' WHERE diff_type = 'RESTORE_ORPHAN_PAYOUT' AND customer_id = ?", c);
   }
 
   @Test
