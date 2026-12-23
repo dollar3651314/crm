@@ -565,19 +565,26 @@ class AdminKycTest extends ApprovalTestSupport {
   @Test
   @DisplayName("B8-5（07 页第 4 节第 4 条）证件文件换 ID 读别人的：用自己能看的申请单号配别人的文件号 → 404、不给文件、不记\"查看证件\"；两边各自配对照常 200")
   void 证件文件换ID读别人的() throws Exception {
-    long a = submit(customer());
-    long b = submit(customer());
-    long docA = firstDoc(a), docB = firstDoc(b);
-    Who cs = claimed(approvalOf(a), "客服看图");
-    Integer before = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND object_id = ?", Integer.class, String.valueOf(docB));
-    var r = getKyc("/api/admin/kyc/" + a + "/doc/" + docB, cs).andExpect(status().isNotFound()).andReturn();
-    assertThat(r.getResponse().getContentAsByteArray().length).as("不给文件内容").isLessThan(200);
-    assertThat(r.getResponse().getContentAsString()).contains("DOC_NOT_FOUND");
-    getKyc("/api/admin/kyc/" + b + "/doc/" + docA, cs).andExpect(status().isNotFound());
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND object_id = ?", Integer.class, String.valueOf(docB)))
-        .as("没记查看").isEqualTo(before);
-    getKyc("/api/admin/kyc/" + a + "/doc/" + docA, cs).andExpect(status().isOk());
-    getKyc("/api/admin/kyc/" + b + "/doc/" + docB, cs).andExpect(status().isOk());
+    // #145 残留行检查：本用例（B8-5 新加）造的客户、员工、资金单用例结束删掉，不进存量名单
+    app.crm.arch.LeftoverRowsGuard.Marks rowMarks = app.crm.arch.TestRows.mark();
+    try {
+      long a = submit(customer());
+      long b = submit(customer());
+      long docA = firstDoc(a), docB = firstDoc(b);
+      Who cs = claimed(approvalOf(a), "客服看图");
+      Integer before = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND object_id = ?", Integer.class, String.valueOf(docB));
+      var r = getKyc("/api/admin/kyc/" + a + "/doc/" + docB, cs).andExpect(status().isNotFound()).andReturn();
+      assertThat(r.getResponse().getContentAsByteArray().length).as("不给文件内容").isLessThan(200);
+      assertThat(r.getResponse().getContentAsString()).contains("DOC_NOT_FOUND");
+      getKyc("/api/admin/kyc/" + b + "/doc/" + docA, cs).andExpect(status().isNotFound());
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND object_id = ?", Integer.class, String.valueOf(docB)))
+          .as("没记查看").isEqualTo(before);
+      getKyc("/api/admin/kyc/" + a + "/doc/" + docA, cs).andExpect(status().isOk());
+      getKyc("/api/admin/kyc/" + b + "/doc/" + docB, cs).andExpect(status().isOk());
+  
+    } finally {
+      app.crm.arch.TestRows.deleteSince(rowMarks);
+    }
   }
 
   @Test

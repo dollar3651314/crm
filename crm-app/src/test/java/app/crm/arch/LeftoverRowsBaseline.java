@@ -117,7 +117,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.kyc.internal.PortalKycB2Test", "customer", 16, "staff", 2),
       e("app.crm.kyc.internal.PortalKycTest", "customer", 8, "staff", 1),
       e("app.crm.notify.StaffNoticeAddDbTest", "staff", 3),
-      e("app.crm.payment.deposit.TopUpCallbackDbTest", "customer", 14, "staff", 3, "fund_tx", 11),
+      // +1 客户、+1 资金单：staging #175（B8-5）新加 staleTimestampAndReplay，入金会写只增的 perf_event，TestRows 删不掉；条目上调要主会话确认（总数仍在冻结值内）
+      e("app.crm.payment.deposit.TopUpCallbackDbTest", "customer", 15, "staff", 3, "fund_tx", 12),
       e("app.crm.payment.deposit.TopUpReversalRollbackDbTest", "customer", 1, "fund_tx", 1),
       e("app.crm.portal.EmailUniqueTest", "customer", 5, "staff", 10),
       e("app.crm.portal.ExternalIdLeakContractTest", "customer", 3, "fund_tx", 6),
