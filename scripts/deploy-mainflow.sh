@@ -137,7 +137,10 @@ wait_for 120 "记下第二版" releases_at_least 2
 sudo cat "$HOME_DIR/.releases"
 
 # CI 专用的执行人核对放行（见开头）：其余原样执行装好的 /opt/crm/crm
-as_operator() { sudo bash -c 'source /opt/crm/crm; check_operator() { say "（CI：执行人核对放行；真核对见 deploy/crm.test.mjs）"; }; main "$@"' _ "$@"; }
+# 只跳过"认不认这个人"，照样 identify（审计要带登录身份；第 3 次 CI 没调它，审计因 id_path 未设没记进去）
+as_operator() { sudo bash -c 'source /opt/crm/crm; check_operator() { identify; say "（CI：执行人核对放行，登录身份 $id_path；真核对见 deploy/crm.test.mjs）"; }; main "$@"' _ "$@"; }
+# 告警、审计都报进了 crm-app（报不进去的才留在队列里）
+queue_empty() { sudo test ! -s "$HOME_DIR/.ops-queue" || { sudo cat "$HOME_DIR/.ops-queue"; fail "还有告警 / 审计没报进 crm-app"; }; }
 
 step "⑥ sudo crm rollback --operator CI：先看计划，再 --confirm（定时器正在更新时拿不到锁就重试）"
 set +e; as_operator rollback --operator CI; rc=$?; set -e
@@ -155,6 +158,8 @@ grep -q '自动更新已暂停' <<<"$out" || fail "回滚后 crm update 没有�
 sleep 75
 [ "$(running_rev)" = 1111111 ] || fail "暂停期间定时器把版本换回去了"
 app_healthy || fail "回滚后 crm-app 不健康"
+queue_empty
+echo "✓ 回滚的审计已报进 crm-app"
 
 step "⑦ sudo crm update --resume --operator CI：恢复自动更新，回到 production 标签（第二版）"
 ok=0
@@ -167,6 +172,8 @@ done
 wait_for 600 "回到第二版" rev_is 2222222
 app_healthy || fail "恢复后 crm-app 不健康"
 sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加文件还在"
+queue_empty
+echo "✓ 恢复自动更新的审计已报进 crm-app"
 
 step "加固检查（只读）"
 $CRM harden-check || true
