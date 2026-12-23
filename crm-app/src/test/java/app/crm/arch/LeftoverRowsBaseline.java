@@ -15,8 +15,8 @@ import java.util.Map;
  * 名单去掉这 8 项 review_scope（1432 行），总数改成 4885（并发类每次留的行数不一样：CI 两次 70 / 72、233 / 237、469 / 471）。
  * 合 staging 8bc3616（#172）带进来两个新类 WithdrawalNamelessContractTest、PortalNamelessWithdrawTest，留 1 客户、1 张已撤回的出金、
  * WithdrawalNamelessContractTest 另留 1 员工（本机实测；客户有钱包流水删不掉。PortalNamelessWithdrawTest 的"审核员"按名字复用，
- * 字母序在它前面的 PortalKycB2Test 已建过，CI 里不新建），按实测加进名单：127 个类、4890 行。
- * 留进行中资金单的 28 个类（{@code ACTIVE}）先进名单，排进项目索引待统一修复清单；客户有只增的钱包流水（wallet_ledger）的删不掉，要另想办法。
+ * 字母序在它前面的 PortalKycB2Test 已建过，CI 里不新建），按实测加进名单：127 个类、4890 行（之后 LockWaitsDbTest 随 staging 改成不留客户、移出；上限常量不动，只许变小）。
+ * 留进行中资金单的 27 个类（{@code ACTIVE}；CommissionFreezeDbTest 已改成用例收尾撤回 / 驳回自己的提佣单、移出）先进名单，排进项目索引待统一修复清单；客户有只增的钱包流水（wallet_ledger）的删不掉，要另想办法。
  * 名单里某一项这次一行都没留（"不再命中"）也让这个类红：删掉那一项（{@link LeftoverRowsGuard#problems}）。
  */
 final class LeftoverRowsBaseline {
@@ -91,7 +91,6 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.AccountTransferContractTest", "customer", 12, "fund_tx", 23),
       e("app.crm.funds.contract.AccountTransferDbTest", "customer", 20, "staff", 4, "fund_tx", 47, ACTIVE, 14),
       e("app.crm.funds.contract.FundsListRangeDbTest", "customer", 5, "staff", 5, "fund_tx", 30),
-      e("app.crm.funds.contract.LockWaitsDbTest", "customer", 3),
       e("app.crm.funds.contract.RestoreConfirmDbTest", "customer", 17, "staff", 38, "fund_tx", 21),
       e("app.crm.funds.contract.RestoreGateTransferDbTest", "customer", 8, "staff", 3, "fund_tx", 17, ACTIVE, 7),
       e("app.crm.funds.contract.RestoreGateWithdrawDbTest", "customer", 15, "staff", 16, "fund_tx", 17, ACTIVE, 15),
@@ -141,7 +140,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.rebate.contract.CommissionCalcContractTest", "customer", 54),
       e("app.crm.rebate.contract.CommissionCustomerLockTest", "customer", 6, "staff", 1),
       e("app.crm.rebate.contract.CommissionEdgesTest", "customer", 76),
-      e("app.crm.rebate.contract.CommissionFreezeDbTest", "customer", 55, "staff", 20, "fund_tx", 51, ACTIVE, 2),
+      e("app.crm.rebate.contract.CommissionFreezeDbTest", "customer", 55, "staff", 20, "fund_tx", 51),
       e("app.crm.rebate.contract.CommissionMainPathTest", "customer", 12),
       e("app.crm.rebate.contract.CommissionWithdrawalDbTest", "customer", 156, "staff", 44, "fund_tx", 94, ACTIVE, 9),
       e("app.crm.rebate.contract.IbApplyMainPathTest", "customer", 68, "staff", 21),
