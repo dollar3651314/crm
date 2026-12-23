@@ -46,6 +46,7 @@
     "重置 2FA": { "zh": "重置 2FA", "en": "Reset 2FA" },
     "恢复数据": { "zh": "恢复数据", "en": "Restore data" },
     "恢复后关闭业务开关": { "zh": "恢复后关闭业务开关", "en": "Switches off after restore" },
+    "恢复后资金单转换": { "zh": "恢复后资金单转换", "en": "Funding orders converted after restore" },
     "新建": { "zh": "新建", "en": "Create" },
     "领取": { "zh": "领取", "en": "Claim" },
     "释放": { "zh": "释放", "en": "Release" },

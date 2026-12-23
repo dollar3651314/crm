@@ -1,5 +1,6 @@
 package app.crm.tradeacct.internal;
 
+import app.crm.restore.api.RestoreGate;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
@@ -88,9 +89,13 @@ public class MtOpenService {
 
   private final PerfEvents perf;
 
+  /** 第 7 批 B7-2：恢复数据待确认时的闸门 */
+  private final RestoreGate restore;
+
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
       Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
-      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf) {
+      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf, RestoreGate restore) {
+    this.restore = restore;
     this.perf = perf;
     this.attrs = attrs;
     this.params = params;
@@ -127,6 +132,7 @@ public class MtOpenService {
     if (g.isEmpty() || g.length() > 64) throw new BizException(400, "GROUP_REQUIRED", "请选择账号类型");
     if (lev < LEV_MIN || lev > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 1000 之间");
     if (manualPaused()) throw new BizException(409, "MT_OPEN_PAUSED", "开户暂时关闭，请稍后再试或联系客服");
+    restore.requireOpen("开户"); // B7-2：开户开关可能被提前打开，闸门在确认前一直关着；409，不建单、不占号、不调 user/add
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
