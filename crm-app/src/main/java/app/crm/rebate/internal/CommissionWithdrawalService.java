@@ -225,7 +225,8 @@ public class CommissionWithdrawalService {
   void approved(CommissionWithdrawalApprovalHandler.Subject s, long reviewerId, String reviewerName) {
     FundTx f = s.fund();
     if (f.status() != FundTxStatus.PENDING) throw new BizException(409, "WITHDRAWAL_STATE", "这张提佣单不在待审核状态");
-    if (restore.pending()) {
+    // 规则 15（crm-rule15-legacy#1 PR②）：审批通过事务里锁完审批单后看恢复待确认，用加锁读（「审批时核对」层；之后还要锁钱包）
+    if (restore.pendingLocked()) {
       // B7-2：恢复数据待确认 → 已通过·等执行；佣金钱包仍冻结、主钱包不加，确认后执行（B7-4）
       funds.transitionLocked(f, FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName), "提佣审批通过；恢复数据待确认，确认后自动执行");
       return;

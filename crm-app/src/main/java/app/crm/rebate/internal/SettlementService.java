@@ -302,8 +302,9 @@ class SettlementService implements SettlementOps {
   private void notifySettled(Settlement s) {
     try {
       String amount = s.amount().toPlainString();
-      customers.addNotice(s.customerId(), "E-28", "日结完成", "Daily settlement completed", "你 " + s.serverDay() + "（服务器日）的佣金 " + amount + " USD 已结算进佣金钱包。",
-          "Your commission of " + amount + " USD for " + s.serverDay() + " (server day) has been credited to your commission wallet.");
+      // 每个 IB 的结算事务提交之后在事务外发：站内信自己开事务、先锁客户行（规则 15 #11，Customers#inOwnTxLocked）
+      customers.inOwnTxLocked(s.customerId(), () -> customers.addNotice(s.customerId(), "E-28", "日结完成", "Daily settlement completed", "你 " + s.serverDay() + "（服务器日）的佣金 " + amount + " USD 已结算进佣金钱包。",
+          "Your commission of " + amount + " USD for " + s.serverDay() + " (server day) has been credited to your commission wallet."));
       mailer.send(TemplateKey.CUST_COMMISSION_SETTLED, customers.get(s.customerId()).email(), MailVars.of().put("amount", amount).put("day", s.serverDay().toString()));
     } catch (RuntimeException e) {
       log.warn("日结完成通知没发出去：IB {} {}", s.ibId(), s.serverDay(), e);

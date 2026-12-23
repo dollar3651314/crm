@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 账号归属变更审批（MT_OWN，IB-03 审）。锁顺序：审批中心先锁业务单 {@code ib_owner_request}，再锁审批单；
@@ -31,36 +32,48 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
 
   @Override
   public Object lockSubject(Approval a) {
-    List<Map<String, Object>> rows = jdbc.query("SELECT id, login, ib_id, status FROM ib_owner_request WHERE id=?", (rs, i) -> {
-      Map<String, Object> m = new LinkedHashMap<>();
-      m.put("id", rs.getLong(1));
-      m.put("login", rs.getLong(2));
-      m.put("ibId", rs.getLong(3));
-      m.put("status", rs.getString(4));
-      return m;
-    }, Long.parseLong(a.refId()));
-    if (rows.isEmpty()) throw new BizException(404, "REQUEST_NOT_FOUND", "归属变更申请不存在");
-    // 客户行要在审批单之前锁（全局锁顺序：客户行 → 审批单），审批中心随后才锁审批单
-    Long customerId = jdbc.query("SELECT customer_id FROM mt_account WHERE login=?", rs -> rs.next() ? rs.getObject(1, Long.class) : null,
-        rows.get(0).get("login"));
-    if (customerId != null) {
-      jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
-      app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+    // 规则 15 #29（crm-rule15-legacy#1）：以前先普通读申请单、账号定了快照，锁上客户行后读的都是旧数据。现在只用审批单上不会变的东西：
+    // 申请单号（ref）、payload 里的登录号、目标 IB、发起时账号的主人（customerId）。事务第一句就锁这位客户（客户行在审批单之前），
+    // 再加锁读账号核对主人没变（账号层在客户行之后、审批单之前）；变了 409，请驳回后重新发起。申请单状态不在这里读：
+    // 通过 / 驳回 / 撤回都按"还在待审"条件改（IbPromoService.applyOwner / finishRequest），改不到 = 已被处理
+    var p = JSON.readTree(a.payloadJson() == null ? "{}" : a.payloadJson());
+    if (p.path("login").isMissingNode() || p.path("customerId").isMissingNode()) {
+      throw new BizException(409, "STATE_CHANGED", "这张归属申请缺少发起时的账号信息，请驳回后重新发起");
     }
-    return rows.get(0);
+    long login = p.path("login").asLong();
+    Long customerId = p.path("customerId").isNull() ? null : p.path("customerId").asLong();
+    if (customerId != null) {
+      List<String> st = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
+      if (!st.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, st.get(0));
+    }
+    List<Long[]> acct = jdbc.query("SELECT m.login, m.customer_id FROM mt_account m WHERE m.login=? FOR SHARE OF m",
+        (rs, i) -> new Long[] {rs.getLong(1), rs.getObject(2, Long.class)}, login);
+    if (acct.isEmpty()) throw new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在");
+    if (!java.util.Objects.equals(acct.get(0)[1], customerId)) {
+      throw new BizException(409, "STATE_CHANGED", "这个账号的主人在申请之后变了，请驳回后重新发起");
+    }
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", Long.parseLong(a.refId()));
+    m.put("login", login);
+    m.put("ibId", p.path("ibId").asLong());
+    return m;
   }
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
 
   /** 涉及的客户 = 这个 MT5 账号的主人（customer_id，不是登录号；🔴F）。账号还没落快照（没有主人）时为空 */
   @Override
   public List<Long> involvedCustomers(Approval a) {
-    return jdbc.query("SELECT m.customer_id FROM ib_owner_request r JOIN mt_account m ON m.login = r.login WHERE r.id = ? AND m.customer_id IS NOT NULL",
-        (rs, i) -> rs.getLong(1), Long.parseLong(a.refId()));
+    // 发起时账号的主人（payload，建单写死）；审批时 lockSubject 加锁核对主人没变，变了 409，所以能审下去的单这就是当前主人。
+    // 不再普通读申请单和账号（规则 15 #29）
+    var c = JSON.readTree(a.payloadJson() == null ? "{}" : a.payloadJson()).path("customerId");
+    return c.isMissingNode() || c.isNull() ? List.of() : List.of(c.asLong());
   }
 
   @Override
   public void onApproved(Approval a, Reviewer by, Object subject) {
     @SuppressWarnings("unchecked") Map<String, Object> r = (Map<String, Object>) subject;
-    if (!"PENDING".equals(r.get("status"))) throw new BizException(409, "REQUEST_STATE", "这张归属申请已经不在待审状态");
+    // 申请单状态由 applyOwner 按"还在待审"条件改，改不到回 409 REQUEST_STATE
     service.applyOwner((Long) r.get("id"), (Long) r.get("login"), (Long) r.get("ibId"));
   }
 

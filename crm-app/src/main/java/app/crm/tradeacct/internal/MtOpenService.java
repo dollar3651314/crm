@@ -159,8 +159,8 @@ public class MtOpenService {
    * 锁顺序：客户行 → MT5 登录号池（项目地图第 4 节第 34 条）。同一个客户同时开户的请求在客户行上排队，后来的数得到前面刚写的开户单（🟡3）。
    */
   private Pending create(long customerId, String group, int leverage, String email, String no, String typeCode) {
-    jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
-    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+    List<String> st = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
+    if (!st.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, st.get(0));
     if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
     long login = pool.claimReserved();
     pool.markSent(login);

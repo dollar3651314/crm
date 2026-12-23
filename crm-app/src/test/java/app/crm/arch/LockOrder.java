@@ -206,6 +206,11 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // crm-rule15-legacy#1 PR②（规则 15 #8、#12，主会话 12-23 定）：回调记录。入金入账（回调、补单）锁客户行后要按最新的"这笔到账入过账没有"
+      // "以前的首次入金冲正过没有"决定入不入、发不发首次入金通知；恢复核对出金看锁住时最新的付款回调。都用 FOR SHARE（走 customer_id / fund_tx_id 索引），
+      // 之后才建 / 锁钱包、出金单。写这张表的路径：入账、冲正、重复回调记录（insertCallback）都先锁了同一位客户的客户行；
+      // 入金异常处理（DepositExceptionService）只单句 UPDATE finance_status，不拿别的锁
+      new Level("回调记录", Set.of("provider_callback")),
       // rule15-fix 第 1 个 PR 登记（规则 15 #31、#32、#7）：对账差异。恢复后孤儿差异导入加限制、撤限制、冲正扣回后撤挂起，锁客户行后要按最新的
       // "这位客户还有没处理完的差异"决定加 / 撤，用 FOR SHARE 数（沿 idx_recon_diff_customer 锁这位客户的<b>全部</b>差异行和两边的间隙，不只没处理完的）；
       // 之后才锁限制、钱包、出金单、审批单。
@@ -267,6 +272,11 @@ final class LockOrder {
       new Level("钱包流水", Set.of("wallet_ledger")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
+      // crm-rule15-legacy#1 PR② 登记（主会话定，代码设计、不放宽检查）：审批通过事务里锁完审批单后要看的两张核对表，加锁读（FOR SHARE）：
+      // cwd_review（提佣通过比核对指纹，CommissionWithdrawalRepo#reviewLocked）、restore_state（调账通过看恢复待确认，RestoreStateRepo#pendingLocked）。
+      // 之后处理器还要锁钱包、出金挂起，以前普通读定了快照（规则 15）。写这两张表的路径不拿别的锁：打开核对页 saveReview 自动提交、确认恢复事务只改 restore_state + 审计，
+      // 所以不会和审批事务反向等锁（审查用 SQL 实测"确认恢复 vs 调账通过""saveReview vs 提佣通过"）
+      new Level("审批时核对", Set.of("cwd_review", "restore_state")),
       // payout_suspend：第 4 批 B4-6 的待付款挂起原因表（技术方案 5.5 续第 20～23 行，任务书写死的表名），和审批阶段的 approval_suspend 同一层"挂起原因行"
       new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend", "payout_suspend")),
       new Level("提醒邮箱", Set.of("alert_recipient")),
@@ -466,15 +476,11 @@ final class LockOrder {
   static final Map<String, String> PLAIN_READ_OK = Map.of(
       "app.crm.approval.api.ApprovalCenter#inTx → app.crm.approval.internal.ApprovalRepo#peek",
       "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
-      "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
-      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
       // 第 5 批 B5-6 登记（我方）：IB 申请通过时把"上级 IB 节点 id ↔ 上级客户 id"互转（customer.parent_ib_id 存客户 id、ib_node.parent_ib_id 存节点 id）
       "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#customerOfNode",
       "只读 ib_node.customer_id：IB 节点和客户一一对应，建了不改（没有改 customer_id 的写法）；所选上级在 lockSubject 的 probe 里已锁住、确认存在。状态、上级一律用锁住时的",
       "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#nodeOfCustomer",
       "只读 ib_node.id（按 customer_id）：客户默认上级（客户 id）对应的 IB 节点，一一对应、建了不改；只用来比「所选上级是不是现在的默认上级」，状态、上级一律用锁住时的",
-      "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#involvedCustomers → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
-      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿",
       // 第 6 批 B6-10 登记（我方）：注册时分到销售发 E-03 站内信，写客户号
       "app.crm.sales.internal.SalesRepo#firstSegment → app.crm.sales.internal.SalesRepo#customerNo",
       "只读 customer.customer_no 写进给销售的站内信（说明书 32 的 E-03）：客户号建了不改；分配用的销售、来源都是本方法自己算的，不从这次读拿");

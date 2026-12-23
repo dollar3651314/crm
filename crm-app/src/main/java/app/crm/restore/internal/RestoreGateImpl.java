@@ -19,6 +19,11 @@ class RestoreGateImpl implements RestoreGate {
   }
 
   @Override
+  public boolean pendingLocked() {
+    return repo.pendingLocked();
+  }
+
+  @Override
   public Optional<State> state() {
     return repo.read();
   }

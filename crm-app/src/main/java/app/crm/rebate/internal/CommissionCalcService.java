@@ -435,11 +435,11 @@ class CommissionCalcService implements CommissionCalcOps {
     List<Long> customers = jdbc.queryForList("SELECT DISTINCT a.customer_id FROM deal_copy d JOIN mt_account a ON a.login = d.login"
         + " WHERE d.deal IN (" + in + ") AND a.customer_id IS NOT NULL ORDER BY a.customer_id", Long.class, deals.toArray());
     for (Long c : customers) {
-      jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
+      jdbc.query("SELECT c.id, c.sales_id, c.status FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
         sales.put(rs.getLong(1), rs.getObject(2, Long.class));
+        // 共享锁也算锁过（外键检查要的就是共享锁；#177 方向 B 运行时断言）
+        app.crm.customer.api.CustomerLocks.registerHeld(rs.getLong(1), rs.getString(3));
       }, c);
-      // 共享锁也算锁过（外键检查要的就是共享锁；#177 方向 B 运行时断言）
-      app.crm.customer.api.CustomerLocks.registerHeld(c);
     }
     return sales;
   }

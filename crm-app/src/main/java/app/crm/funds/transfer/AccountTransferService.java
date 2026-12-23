@@ -161,7 +161,7 @@ public class AccountTransferService implements AccountTransferOps {
       if (child.status() != FundTxStatus.PROCESSING && child.status() != FundTxStatus.UNKNOWN
           && child.status() != FundTxStatus.MANUAL) return null;
       if (result.done()) {
-        FundTx firstDone = markDone(child, ticket);
+        markDone(child, ticket);
         WalletOps.State state = wallets.credit(customerId, "MAIN", child.amount(), child.id());
         // credit 之前有欠款（repaid > 0）就不再 freeze；否则可用够才冻结
         if (state.repaid().signum() == 0 && state.available().compareTo(child.amount()) >= 0) {
@@ -174,14 +174,15 @@ public class AccountTransferService implements AccountTransferOps {
         FundTx second = funds.createInTx(NewFundTx.of(FundTxType.TRANSFER_CHILD).customer(customerId)
             .login(parent.toLogin()).toLogin(parent.login()).leg(2).amount(child.amount()).walletKind("MAIN")
             .parent(parent.id()).actor(Audit.Actor.system()).txNo(secondNo));
-        funds.transition(second.id(), FundTxStatus.FAILED, Audit.Actor.system(), "失败·未发：第一段完成时已归还欠款");
-        funds.transition(parent.id(), FundTxStatus.PARTIAL_DEBT_REPAID, Audit.Actor.system(), "第一段完成时已归还欠款");
+        // 规则 15 #3：母单、子单都已锁着（第二段是本事务刚插的），用 transitionLocked，不走 transition 里的普通读回
+        funds.transitionLocked(second, FundTxStatus.FAILED, Audit.Actor.system(), "失败·未发：第一段完成时已归还欠款");
+        funds.transitionLocked(parent, FundTxStatus.PARTIAL_DEBT_REPAID, Audit.Actor.system(), "第一段完成时已归还欠款");
         noticeDebtRepaid(customerId, parent, state.repaid());
         return null;
       }
       if (result.refused()) {
-        funds.transition(child.id(), FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝" + retcode(result));
-        funds.transition(parent.id(), FundTxStatus.FAILED, Audit.Actor.system(), "第一段明确拒绝");
+        funds.transitionLocked(child, FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝" + retcode(result));
+        funds.transitionLocked(parent, FundTxStatus.FAILED, Audit.Actor.system(), "第一段明确拒绝");
         noticeE16(customerId, parent, FundTxStatus.FAILED);
         return null;
       }
@@ -218,12 +219,12 @@ public class AccountTransferService implements AccountTransferOps {
       if (result.done()) {
         markDone(child, ticket);
         wallets.settleFrozen(customerId, "MAIN", child.amount(), child.id());
-        funds.transition(parent.id(), FundTxStatus.DONE, Audit.Actor.system(), "两段都完成");
+        funds.transitionLocked(parent, FundTxStatus.DONE, Audit.Actor.system(), "两段都完成");
         noticeE16(customerId, parent, FundTxStatus.DONE);
       } else if (result.refused()) {
         wallets.unfreeze(customerId, "MAIN", child.amount(), child.id());
-        funds.transition(child.id(), FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝" + retcode(result));
-        funds.transition(parent.id(), FundTxStatus.PARTIAL, Audit.Actor.system(), "第二段明确拒绝");
+        funds.transitionLocked(child, FundTxStatus.FAILED, Audit.Actor.system(), "MT5 明确拒绝" + retcode(result));
+        funds.transitionLocked(parent, FundTxStatus.PARTIAL, Audit.Actor.system(), "第二段明确拒绝");
         noticeE16(customerId, parent, FundTxStatus.PARTIAL);
       } else {
         markUnknown(child);
@@ -232,18 +233,20 @@ public class AccountTransferService implements AccountTransferOps {
     return get(customerId, parentId);
   }
 
-  private FundTx markDone(FundTx child, String ticket) {
-    FundTx done = funds.transition(child.id(), FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
+  /**
+   * 调用方已锁这张子单（{@link #lock}）。规则 15 #3（crm-rule15-legacy#1 PR②）：用 transitionLocked 拿锁住的那一份改状态，
+   * 不再走 transition（里面普通读回资金单，之后还要锁钱包 / 建第二段），也不再普通读回（返回值没人用）
+   */
+  private void markDone(FundTx child, String ticket) {
+    funds.transitionLocked(child, FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
     if (ticket != null) {
       jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", ticket, ClockConfig.utc(clock), child.id());
-      done = funds.byId(child.id());
     }
-    return done;
   }
 
   private void markUnknown(FundTx child) {
     if (child.status() == FundTxStatus.UNKNOWN || child.status() == FundTxStatus.MANUAL) return;
-    funds.transition(child.id(), FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
+    funds.transitionLocked(child, FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
     LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("UPDATE fund_tx SET unknown_at_utc=COALESCE(unknown_at_utc, ?), updated_at=? WHERE id=?", now, now, child.id());
   }
@@ -357,9 +360,11 @@ public class AccountTransferService implements AccountTransferOps {
     return null;
   }
 
+  /** 规则 15 #3（crm-rule15-legacy#1 PR②）：加锁读直接带回整行（以前锁 id 后普通读回，锁母单后读回、再锁子单就是"普通读之后加锁"） */
   private FundTx lock(long id) {
-    List<Long> rows = jdbc.queryForList("SELECT id FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", Long.class, id);
-    return rows.isEmpty() ? null : funds.byId(id);
+    List<FundTx> rows = jdbc.query("SELECT " + app.crm.funds.internal.FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
+        app.crm.funds.internal.FundTxServiceImpl::mapRow, id);
+    return rows.isEmpty() ? null : rows.get(0);
   }
 
   private void requireOwned(long customerId, long login) {

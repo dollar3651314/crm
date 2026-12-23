@@ -26,10 +26,50 @@ public final class CustomerLocks {
     asserting = on;
   }
 
-  /** 锁住客户行之后登记（客户模块内部调） */
-  public static void registerHeld(long customerId) {
+  /**
+   * 锁住客户行之后登记，连同<b>加锁读读到的</b> {@code customer.status}（客户模块内部调；规则 15 #11，crm-rule15-legacy#1 PR②）。
+   * {@link Customers#addNotice} 用这里存的状态判断"已停用不发"，事务里不再普通读客户行（普通读会定下快照，之后常还要锁钱包 / 挂起）。
+   * 客户行锁到事务结束，别的事务改不了状态；本事务自己改状态的写入点调 {@link #noteStatus} 同步。
+   */
+  public static void registerHeld(long customerId, String status) {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) return;
-    heldMutable().add(customerId);
+    Held h = heldMutable();
+    h.add(customerId);
+    h.status.put(customerId, java.util.Objects.requireNonNull(status, "客户行加锁要连 status 一起读出"));
+  }
+
+  /** 本事务改了客户状态（UPDATE customer SET status）之后调：本事务锁着这位客户就更新存的状态 */
+  public static void noteStatus(long customerId, String status) {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) return;
+    Held h = current();
+    if (h != null && h.contains(customerId)) h.status.put(customerId, status);
+  }
+
+  /**
+   * 本事务锁住这位客户时读到的状态（含本事务之后自己改的）。没在事务里、或本事务没锁这位客户 → 抛 {@link IllegalStateException}
+   * （生产也抛：站内信必须在锁住客户行的事务里写，#177 方向 B）。
+   */
+  public static String heldStatus(long customerId, String what) {
+    Held h = TransactionSynchronizationManager.isActualTransactionActive() ? current() : null;
+    String st = h == null || !h.contains(customerId) ? null : h.status.get(customerId);
+    if (st == null) throw new IllegalStateException("锁顺序（#177 方向 B）：" + what + " 之前本事务没先锁客户 " + customerId + " 的客户行");
+    return st;
+  }
+
+  private static Held current() {
+    return (Held) TransactionSynchronizationManager.getResource(KEY);
+  }
+
+  /** 本事务锁过的客户（升序）+ 锁住时读到的状态 */
+  private static final class Held extends TreeSet<Long> {
+    private static final long serialVersionUID = 1L;
+    final java.util.Map<Long, String> status = new java.util.HashMap<>();
+
+    @Override
+    public void clear() {
+      super.clear();
+      status.clear();
+    }
   }
 
   /** 本事务已锁过的客户里最大的 id；没锁过返回 0 */
@@ -109,11 +149,10 @@ public final class CustomerLocks {
     }
   }
 
-  private static Set<Long> heldMutable() {
-    @SuppressWarnings("unchecked")
-    Set<Long> s = (Set<Long>) TransactionSynchronizationManager.getResource(KEY);
+  private static Held heldMutable() {
+    Held s = current();
     if (s != null) return s;
-    Set<Long> fresh = new TreeSet<>();
+    Held fresh = new Held();
     TransactionSynchronizationManager.bindResource(KEY, fresh);
     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
       private Set<Long> suspended;

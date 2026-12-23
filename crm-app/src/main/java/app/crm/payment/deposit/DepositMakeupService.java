@@ -117,13 +117,13 @@ public class DepositMakeupService {
         // #177 方向 B 复审 ②：第一步锁本人和上级 IB（首次入金要给上级发站内信），上级按锁住时读到的核对
         Long lockedParent = customers.lockWithParent(customerId, guess).customer().parentIbId();
         Long prior = TopUpCallbackService.bookedFund(jdbc, customerId, it.chain(), it.txid());
-        if (prior != null) {
-          throw new BizException(409, "MAKEUP_DONE", "这笔到账已经入账（入金单 " + funds.byId(prior).txNo() + "），不能再补");
-        }
+        boolean ftdReversed = TopUpCallbackService.ftdReversedBefore(jdbc, customerId);
+        // 规则 15（crm-rule15-legacy#1 PR②）：已入账就回滚出事务再读入金单号报错（事务里普通读会被当成锁钱包之前定了快照）
+        if (prior != null) throw new AlreadyBooked(prior);
         wallets.createBoth(customerId);
         FundTx f = callback.book(customer.withParent(lockedParent), cmd, paid, it.at(),
             new TopUpCallbackService.CallbackRow(eventId, "makeup", it.chain(), it.address(), it.txid(), itemRaw,
-                "对账差异 " + diffId + " 补单入账（" + ctx.name() + "）"));
+                "对账差异 " + diffId + " 补单入账（" + ctx.name() + "）"), ftdReversed);
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("status", ReconDiffs.DONE);
         after.put("method", ReconDiffs.METHOD_MAKEUP);
@@ -139,9 +139,22 @@ public class DepositMakeupService {
         return f;
       }));
       return Map.of("id", diffId, "status", ReconDiffs.DONE, "fundTxId", fund.id(), "fundTxNo", fund.txNo(), "paidAmount", paid.toPlainString());
+    } catch (AlreadyBooked e) {
+      throw new BizException(409, "MAKEUP_DONE", "这笔到账已经入账（入金单 " + funds.byId(e.fundTxId).txNo() + "），不能再补");
     } catch (DuplicateKeyException e) {
       // 入金单唯一键 (provider, provider_event_id) 挡住的第二张：同一到账编号已经补过
       throw new BizException(409, "MAKEUP_DONE", "这笔到账已经补过单，不能再补");
+    }
+  }
+
+  /** 补单事务里发现这笔到账已入账：带着那张入金单的 id 回滚出事务 */
+  private static final class AlreadyBooked extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    final long fundTxId;
+
+    AlreadyBooked(long fundTxId) {
+      super(null, null, false, false);
+      this.fundTxId = fundTxId;
     }
   }
 }

@@ -192,13 +192,19 @@ class IbPromoDbTest {
   void ownerApprovalInvolvesAccountOwner() {
     long reqId = request(8_300_001L, ibNodeId);
     app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service);
-    app.crm.approval.api.Approval a = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属", null,
+    // crm-rule15-legacy#1 PR②（规则 15 #29）：涉及的客户改成发起时写进审批单 payload 的账号主人（建单同 IbPromoService：login、ibId、customerId），
+    // 不再普通读申请单和账号；审批时 lockSubject 加锁核对主人没变。夹具按建单的真实 payload 造
+    long owner = jdbc.queryForObject("SELECT customer_id FROM mt_account WHERE login = 8300001", Long.class);
+    app.crm.approval.api.Approval a = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属",
+        "{\"login\":8300001,\"ibId\":" + ibNodeId + ",\"customerId\":" + owner + "}",
         "STAFF", 1L, "tester", "PENDING", null, null, null, null, null, null, null, null);
     assertThat(h.involvedCustomers(a)).containsExactly(ibCustomer);
     assertThat(h.involvedCustomers(a)).doesNotContain(8_300_001L);
-    // 账号还没有主人（没落快照）：不涉及任何客户
-    jdbc.update("UPDATE mt_account SET customer_id = NULL WHERE login = 8300001");
-    assertThat(h.involvedCustomers(a)).isEmpty();
+    // 账号还没有主人（没落快照）：发起时 payload 的 customerId 是 null，不涉及任何客户
+    app.crm.approval.api.Approval none = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属",
+        "{\"login\":8300001,\"ibId\":" + ibNodeId + ",\"customerId\":null}",
+        "STAFF", 1L, "tester", "PENDING", null, null, null, null, null, null, null, null);
+    assertThat(h.involvedCustomers(none)).isEmpty();
   }
   @Test
   @DisplayName("PR #43 审查 🟡：换上级的输入填 IB 的客户号（分段、小写都认）或推广码（小写、带空格都认），换成内部 id；都对不上 400 IB_NOT_FOUND；归属回显带客户号和推广码")

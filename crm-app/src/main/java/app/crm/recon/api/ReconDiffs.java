@@ -209,10 +209,11 @@ public interface ReconDiffs {
   boolean markRejudged(long diffId, long staffId);
 
   /**
-   * 按主键锁一条差异（「对账差异」层，只锁这一行）：事务里之后要改这条差异、又要先锁资金单 / 出金单 / 审批单的（改判、孤儿付款复核），
-   * 先锁它（#177 审查 🔴1，LockOrder 规则 16 的守护层）
+   * 按主键锁一条差异（「对账差异」层，只锁这一行）：事务里之后要改这条差异、又要先锁资金单 / 出金单 / 审批单的（孤儿付款复核），
+   * 先锁它（#177 审查 🔴1，LockOrder 规则 16 的守护层）；顺带用这句加锁读带回导入这条孤儿付款的人（首次记下的、最后改 TopUP 状态的；不是孤儿付款返回空集）。
+   * 孤儿付款复核在审批事务里判"导入人不能复核"用它，不再普通读（规则 15：crm-rule15-legacy#1 修 #29 后露出；原来只锁不读的 lockForUpdate 随之没有调用方，删掉）
    */
-  void lockForUpdate(long diffId);
+  java.util.Set<Long> lockImporters(long diffId);
 
   /**
    * 这位员工是不是导入这条孤儿付款的人（首次记下它的、或最后改它 TopUP 状态的；第 7 批 B7-5 #161 复审，主会话默认）：是的话不能标已处理、不能发起扣回。
@@ -222,4 +223,10 @@ public interface ReconDiffs {
 
   /** 这个客户、这个类型、这个关联号有没有没处理完（不是已处理）的差异：有返回最早那条的 id，没有返回 null。普通读：调用方要在锁住出金单之后读（B6-5 退回钱包"锁后再查"）；带客户号是为了走客户索引 */
   Long openDiff(long customerId, String type, String refNo);
+
+  /**
+   * 同 {@link #openDiff}，加锁读（{@code FOR SHARE}，「对账差异」层；调用方已锁这位客户的客户行，沿 idx_recon_diff_customer 锁这位客户的差异行）：
+   * 快照还没定、之后还要锁钱包 / 挂起的事务用（规则 15 #15，crm-rule15-legacy#1 PR②）
+   */
+  Long openDiffLocked(long customerId, String type, String refNo);
 }

@@ -96,7 +96,7 @@ class PortalKycB2Test extends PortalTestSupport {
   void reject(long app, String... itemAndCode) {
     List<Kyc.RejectItem> l = new java.util.ArrayList<>();
     for (int i = 0; i < itemAndCode.length; i += 2) l.add(new Kyc.RejectItem(itemAndCode[i], itemAndCode[i + 1], null));
-    service.markRejected(service.lockForReview(app), l, null, true);
+    service.markRejected(service.lockForReview(app, service.customerOfOrNull(app)), l, null, true);
   }
 
   Map<String, Long> uses(long app) {
@@ -383,7 +383,7 @@ class PortalKycB2Test extends PortalTestSupport {
     getAs("/api/portal/kyc", session).andExpect(jsonPath("$.agreementsNeeded").value(true)).andExpect(jsonPath("$.agreementVersions.TERMS").value("v1"))
         .andExpect(jsonPath("$.requiredSlots.length()").value(4)).andExpect(jsonPath("$.openItems.length()").value(5)).andExpect(jsonPath("$.openItems[4]").value("PROFILE"));
     long v1 = service.submit(id, idCard(), PORTAL_IP);
-    service.markRejected(service.lockForReview(v1), List.of(new Kyc.RejectItem("SELFIE", "OTHER", "请露出整张脸"), new Kyc.RejectItem("ID_FRONT", "UNREADABLE",
+    service.markRejected(service.lockForReview(v1, service.customerOfOrNull(v1)), List.of(new Kyc.RejectItem("SELFIE", "OTHER", "请露出整张脸"), new Kyc.RejectItem("ID_FRONT", "UNREADABLE",
         null)), null, true);
     String zh = "证件正面：看不清；自拍：其他（请露出整张脸）";
     String en = "ID front: Unreadable; Selfie: Other (请露出整张脸)";

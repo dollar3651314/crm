@@ -127,7 +127,15 @@ public class ApprovalCenter {
     Approval p = repo.peek(id);
     Kind k = p == null ? null : kind(p.type());
     if (k == null) throw notFound();
-    return new Located(p, k);
+    return located(p, k);
+  }
+
+  /**
+   * 夏令时结束那一小时（R-16-10）在定位时就判好（规则 15，crm-rule15-legacy#1 PR②：以前在审批事务里锁完单子后才读 clock_sample 取偏差，
+   * 这次普通读定了快照、之后处理器还要锁钱包）。只给会产生生效时刻的类型读；处理器里 {@link EffectiveTime#forReview()} 取生效时刻时再判一次、以那次为准（10.5 第 3 条）
+   */
+  private Located located(Approval p, Kind k) {
+    return new Located(p, k, k.handler().producesEffectiveTime() && effectiveTime.inDstEndHourNow());
   }
 
   /**
@@ -137,10 +145,13 @@ public class ApprovalCenter {
   public static final class Located {
     private final Approval approval;
     private final Kind kind;
+    /** 定位时判的"通过要灰"：会产生生效时刻、而且按 MT5 时钟在夏令时结束那一小时里（{@link #located}） */
+    private final boolean dstEndHour;
 
-    private Located(Approval approval, Kind kind) {
+    private Located(Approval approval, Kind kind, boolean dstEndHour) {
       this.approval = approval;
       this.kind = kind;
+      this.dstEndHour = dstEndHour;
     }
 
     public Approval approval() {
@@ -159,14 +170,14 @@ public class ApprovalCenter {
     Kind k = peek == null ? null : kind(peek.type());
     if (k == null) throw notFound();
     if (!Approval.BY_CUSTOMER.equals(peek.initiatorType()) || peek.initiatorId() == null || peek.initiatorId() != customerId) throw notFound();
-    return new Located(peek, k);
+    return located(peek, k);
   }
 
   /** 事务里按单号找（旧写法，测试和挂起类接口用）：普通读审批单 + 类型表，快照定在这里 */
   private Located inTx(long id) {
     Approval p = repo.peek(id);
     Kind k = p == null ? null : kind(p.type());
-    return k == null ? null : new Located(p, k);
+    return k == null ? null : located(p, k);
   }
 
   private static void requireTx() {
@@ -323,14 +334,36 @@ public class ApprovalCenter {
 
   /** 这个人现在能不能动这张单：能 → null，不能 → 原因码（列表的"去审"、详情的提示、执行时都用这一个判断） */
   String blocker(Reviewer r, Approval a, Kind k, LocalDateTime now) {
+    String why = commonBlocker(r, a, k);
+    if (why != null) return why;
+    String typeRule = k.handler().reviewerBlocked(r, a);
+    if (typeRule != null) return typeRule;
+    return claimedByOther(r, a, now);
+  }
+
+  /**
+   * 同 {@link #blocker}，审批事务里（领取、通过、驳回，单子已锁）用：类型规则走 {@link ApprovalTypeHandler#reviewerBlockedLocked}，
+   * 拿 lockSubject 锁住时读的数据，不普通读（规则 15，crm-rule15-legacy#1）。两条路分开写，不用一个方法里分支（静态检查按调用链走）
+   */
+  private String lockedBlocker(Reviewer r, Locked l, LocalDateTime now) {
+    String why = commonBlocker(r, l.a(), l.k());
+    if (why != null) return why;
+    String typeRule = l.k().handler().reviewerBlockedLocked(r, l.a(), l.subject());
+    if (typeRule != null) return typeRule;
+    return claimedByOther(r, l.a(), now);
+  }
+
+  private String commonBlocker(Reviewer r, Approval a, Kind k) {
     if (Approval.WITHDRAWN.equals(a.status())) return "WITHDRAWN";
     if (a.finished()) return "FINISHED";
     if (Approval.SUSPENDED.equals(a.status())) return "SUSPENDED";
     if (!r.canReview(k.row().reviewPerm())) return "NO_PERMISSION";
     if (a.initiatedByStaff(r.staffId()) && !adminAlone(r)) return "SELF_INITIATED";
     if (selfCustomer(r, a, k)) return "SELF_CUSTOMER";
-    String typeRule = k.handler().reviewerBlocked(r, a);
-    if (typeRule != null) return typeRule;
+    return null;
+  }
+
+  private String claimedByOther(Reviewer r, Approval a, LocalDateTime now) {
     if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() != r.staffId() && !expired(a, now)) return "CLAIMED_BY_OTHER";
     return null;
   }
@@ -385,7 +418,7 @@ public class ApprovalCenter {
     long id = l.a().id();
     Approval a = l.a();
     LocalDateTime now = now();
-    String why = blocker(r, a, l.k(), now);
+    String why = lockedBlocker(r, l, now);
     if (why != null) throw refuse(why, a, l.k());
     if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() == r.staffId() && !expired(a, now)) return false;
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
@@ -545,7 +578,7 @@ public class ApprovalCenter {
     Locked l = lock(located, r);
     Approval a = l.a();
     LocalDateTime now = now();
-    String why = blocker(r, a, l.k(), now);
+    String why = lockedBlocker(r, l, now);
     if (why != null) throw refuse(why, a, l.k());
     // 待领取：已被释放（定时任务、领取人被禁用 / 改权限、自己放弃），或者根本没领过——都要重新领取（AC-16-54）
     if (Approval.PENDING.equals(a.status())) throw new ClaimExpiredException();
@@ -587,7 +620,7 @@ public class ApprovalCenter {
     Locked l = forDecision(r, located);
     Approval a = l.a();
     long id = a.id();
-    if (dstLocked(l.k())) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
+    if (located.dstEndHour) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
     String why = note == null || note.isBlank() ? null : checkReason(note, REASON_MAX);
     String need = l.k().handler().approveNoteRequired(a, l.subject());
     if (need != null && why == null) {

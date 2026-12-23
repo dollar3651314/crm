@@ -371,6 +371,7 @@ public class KycService implements Kyc {
     String after = Customers.DISABLED.equals(before) ? Customers.DISABLED : Customers.REGISTERED;
     jdbc.update("UPDATE customer SET status = ?, kyc_verified_at = NULL, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", after,
         staffId, now, customerId);
+    app.crm.customer.api.CustomerLocks.noteStatus(customerId, after); // 规则 15 #11：同步本事务存的客户状态（addNotice 用）
     notice(customerId, "E-07", "认证已撤销", "Verification revoked", "你的身份认证已被撤销，原因：" + reason.strip() + "。请重新提交认证资料。",
         "Your identity verification has been revoked. Reason: " + reason.strip() + ". Please submit your documents again.", now);
     audit.write(new Entry(new Actor(Audit.ActorType.STAFF, staffId, staffName), "客户资料", "kyc_application", String.valueOf(customerId), "撤销认证",
@@ -608,13 +609,14 @@ public class KycService implements Kyc {
    * 审核（通过 / 驳回）前按全局顺序锁：<b>客户行 → 这张认证单</b>（第 2 轮 🟡2），和提交、撤销、重置驳回次数同向。
    * 客户号先不加锁读出来（认证单的 customer_id 建好就不变），锁上客户后再锁认证单。
    */
-  ReviewLock lockForReview(long applicationId) {
-    List<Long> owner = jdbc.query("SELECT customer_id FROM kyc_application WHERE id = ?", (rs, i) -> rs.getLong(1), applicationId);
-    if (owner.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
-    lockCustomer(owner.get(0));
-    List<String> st = jdbc.query("SELECT a.status FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a", (rs, i) -> rs.getString(1), applicationId);
-    if (st.isEmpty()) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
-    return new ReviewLock(applicationId, owner.get(0), st.get(0));
+  ReviewLock lockForReview(long applicationId, Long customerId) {
+    // 客户号由调用方事务外看好（认证单的 customer_id 建好就不变；规则 15 #30：以前在事务里先普通读认证单定了快照，锁上后读客户状态是旧的）
+    if (customerId == null) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
+    lockCustomer(customerId);
+    List<Object[]> st = jdbc.query("SELECT a.status, a.customer_id FROM kyc_application a WHERE a.id = ? FOR UPDATE OF a",
+        (rs, i) -> new Object[] {rs.getString(1), rs.getLong(2)}, applicationId);
+    if (st.isEmpty() || (long) st.get(0)[1] != customerId) throw new BizException(404, "KYC_NOT_FOUND", "没有这张认证单");
+    return new ReviewLock(applicationId, customerId, (String) st.get(0)[0]);
   }
 
   /**
@@ -625,9 +627,9 @@ public class KycService implements Kyc {
   record ReviewLock(long applicationId, long customerId, String status) {}
 
   private void lockCustomer(long customerId) {
-    List<Long> l = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+    List<String> l = jdbc.query("SELECT c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
     if (l.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
-    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId, l.get(0));
   }
 
   /** 18 岁：生日 + 18 年 ≤ 服务器日（AC-37-01：2008-12-10 不行、2008-12-09 行） */
@@ -739,6 +741,7 @@ public class KycService implements Kyc {
     String residence = jdbc.queryForObject("SELECT residence_country FROM kyc_application WHERE id = ?", String.class, applicationId);
     jdbc.update("UPDATE customer SET status = ?, kyc_verified_at = ?, country_code = COALESCE(?, country_code), updated_by_type = 'SYSTEM', updated_at = ?"
         + " WHERE id = ?", Customers.DISABLED.equals(status) ? Customers.DISABLED : Customers.ACTIVE, now, residence, now, customerId);
+    app.crm.customer.api.CustomerLocks.noteStatus(customerId, Customers.DISABLED.equals(status) ? Customers.DISABLED : Customers.ACTIVE); // 规则 15 #11：同步本事务存的客户状态（addNotice 用）
     if (notify) {
       Customers.Customer c = customers.get(customerId);
       notice(customerId, "E-05", "认证已通过", "Verification approved", "你的身份认证已通过，可以开户和入金。",
@@ -796,6 +799,12 @@ public class KycService implements Kyc {
   private static long requireSubmitted(ReviewLock lk) {
     if (!"SUBMITTED".equals(lk.status())) throw new BizException(409, "KYC_ALREADY_DECIDED", "这张认证单已经处理过了");
     return lk.applicationId();
+  }
+
+  /** 认证单的客户号（建好就不变）；没有这张单回 null */
+  Long customerOfOrNull(long applicationId) {
+    List<Long> l = jdbc.query("SELECT customer_id FROM kyc_application WHERE id = ?", (rs, i) -> rs.getLong(1), applicationId);
+    return l.isEmpty() ? null : l.get(0);
   }
 
   long customerOf(long applicationId) {
