@@ -2428,19 +2428,23 @@ def head(stmt):
             i = s.find("\n"); s = s[i + 1:] if i >= 0 else ""; continue
         return s
 buf, delim, n = [], ";", 0
-with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
-    for line in src:
-        if not buf:
-            m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
-            if m: delim = m.group(1); out.write(line); continue
-            if line.startswith("#") or not line.strip(): out.write(line); continue
-        buf.append(line)
-        if line.rstrip().endswith(delim):
-            stmt = "".join(buf); buf = []
-            if ACCOUNT.match(head(stmt)): n += 1
-            else: out.write(stmt)
-    out.writelines(buf)
-os.replace(tmp, path)
+try:
+    with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
+        for line in src:
+            if not buf:
+                m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
+                if m: delim = m.group(1); out.write(line); continue
+                if line.startswith("#") or not line.strip(): out.write(line); continue
+            buf.append(line)
+            if line.rstrip().endswith(delim):
+                stmt = "".join(buf); buf = []
+                if ACCOUNT.match(head(stmt)): n += 1
+                else: out.write(stmt)
+        out.writelines(buf)
+    os.replace(tmp, path)
+finally:
+    # 中途失败（磁盘满、读错）不留半截的 .filtered（#193 复核 🟡1）；成功时已被 os.replace 换走，这里什么都不删
+    if os.path.exists(tmp): os.remove(tmp)
 print(n)' "$1"; }
 # Q9：恢复前把现在库里的审计表导出、用同一个公钥加密留存（恢复会把备份之后的审计换掉，B7-1 残留 ④），再传异地
 restore_export_audit() { # 前面已核对有公钥；失败返回 1（库还没动）

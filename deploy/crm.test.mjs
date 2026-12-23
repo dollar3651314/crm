@@ -2914,6 +2914,23 @@ const skipStmts = (text) => {
   return { r, out, left };
 };
 
+test('prod-blockers② restore_skip_account_stmts 写到一半失败（文件大小超限）：退出码非 0、不留半截的 .filtered、原文件逐字不变（#193 复核 🟡1）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crm-skip-fail-'));
+  const f = join(dir, 'binlog.sql');
+  const big = REAL_SKIP.repeat(Math.ceil(64 * 1024 / REAL_SKIP.length));
+  writeFileSync(f, big);
+  // ulimit -f 16：只许写 16 KB，过滤后的新文件写不完（Python 忽略 SIGXFSZ，写失败抛 OSError，走 finally）
+  const r = spawnSync('bash', ['-c', 'source "$1"; ulimit -f 16; restore_skip_account_stmts "$2"', '_', CRM, f], { encoding: 'utf8' });
+  try {
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(readdirSync(dir), ['binlog.sql'], '半截的 .filtered 当场删掉');
+    assert.match(r.stderr, /File too large|Errno 27/);
+    assert.equal(readFileSync(f, 'utf8'), big, '原文件没动');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test('crm-restore-grant#1 真实 mysqlbinlog 8.0 输出（--skip-gtids）：去掉 3 条 GRANT / REVOKE（含最后一个事件），建表、触发器、BINLOG 行事件、字符串里有 GRANT 的那行、结尾的 GTID_NEXT=AUTOMATIC 都在；没有残留的临时文件', () => {
   assert.doesNotMatch(REAL_SKIP, /GTID_NEXT= 'ANONYMOUS'/, 'fixture 是 --skip-gtids 的输出');
   const { r, out, left } = skipStmts(REAL_SKIP);
