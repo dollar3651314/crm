@@ -14,7 +14,8 @@
       "授权": ["GRANT ALL PRIVILEGES ON `crm`.* TO 'crm_migrate'@'%' WITH GRANT OPTION"],
       "全局权限": {},
       "拒绝用例": [
-        { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "第二道：有权限的迁移账号逐行改、删也被触发器拦" }
+        { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "第二道：有权限的迁移账号逐行改、删也被触发器拦" },
+        { "文件": "scripts/backup-mainflow.sh", "含": "fail \"crm_migrate 关 binlog 没有按权限被拒：$out\"" }
       ]
     },
     "crm": {
@@ -26,6 +27,35 @@
       "全局权限": {},
       "拒绝用例": [
         { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "用运行账号（crm-app 连库的账号）直接 UPDATE、DELETE、TRUNCATE、DROP TRIGGER、DROP / ALTER / RENAME TABLE 都失败" }
+      ]
+    },
+    "crm_backup": {
+      "用途": "备份账号（第 8 批 B8-2）：crm backup 用 mysqldump 导出带 binlog 位置的一致快照、切 binlog；只读",
+      "主机": "%",
+      "密码变量": "CRM_DB_BACKUP_PASSWORD",
+      "密码给谁": ["mysql"],
+      "授权": ["GRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON `crm`.* TO 'crm_backup'@'%'", "GRANT RELOAD, REPLICATION CLIENT ON *.* TO 'crm_backup'@'%'"],
+      "全局权限": {
+        "RELOAD": "备份时 FLUSH BINARY LOGS 切 binlog、mysqldump 拿一致快照要它；不加 crm backup 切不了 binlog，增量恢复接不上",
+        "REPLICATION CLIENT": "mysqldump --source-data=2 读当前 binlog 位置（SHOW BINARY LOG STATUS）要它；不加全量里记不下 binlog 位置"
+      },
+      "拒绝用例": [
+        { "文件": "scripts/backup-mainflow.sh", "含": "echo \"✓ crm_backup 读、切 binlog 可以；DELETE / UPDATE / INSERT / DROP 都 1142 被拒\"" }
+      ]
+    },
+    "crm_restore": {
+      "用途": "恢复账号（#166 复审 🟡A）：只在 crm restore 回放 binlog 时用；能关 binlog 写库，所以密码只在 mysql 容器里",
+      "主机": "%",
+      "密码变量": "CRM_DB_RESTORE_PASSWORD",
+      "密码给谁": ["mysql"],
+      "授权": ["GRANT ALL PRIVILEGES ON `crm`.* TO 'crm_restore'@'%'", "GRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN, SET_ANY_DEFINER ON *.* TO 'crm_restore'@'%'"],
+      "全局权限": {
+        "REPLICATION_APPLIER": "回放 binlog 里的 BINLOG 语句要它；不加 crm restore 回放增量直接报错",
+        "SESSION_VARIABLES_ADMIN": "binlog 里带会话变量（含 sql_log_bin 等）要它；不加回放报 1227",
+        "SET_ANY_DEFINER": "备份之后迁移新建的触发器带 DEFINER=crm_migrate，回放要它；实测不加报 1227（deploy/crm 注释）"
+      },
+      "拒绝用例": [
+        { "文件": "scripts/backup-mainflow.sh", "含": "fail \"crm-app 容器里有恢复 / 备份账号的密码变量\"" }
       ]
     }
   }
