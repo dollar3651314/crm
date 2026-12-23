@@ -237,6 +237,41 @@ public class CommissionWithdrawalService {
     events.publishEvent(new CommissionWithdrawalNotices.Event(CommissionWithdrawalNotices.Kind.ARRIVED, f.customerId(), f.amount(), null, main.repaid()));
   }
 
+  // ------------------------------------------------------------------ 第 7 批 B7-4：恢复确认后执行"已通过·等执行"的提佣（提佣转入）
+
+  /** 恢复确认后要执行的提佣单（已通过·等执行），按单号先后；只读 */
+  List<Long> waitingForRestore() {
+    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='COMMISSION_WITHDRAW' AND status='APPROVED_WAITING' ORDER BY id", Long.class);
+  }
+
+  /**
+   * 恢复确认后执行一张（R-43-05 ③"提佣转入"）：经办人"系统"，自己开事务。锁顺序同审批通过（lockSubject）：客户行 → 钱包（id 从小到大）→ 提佣单；
+   * 锁后再判状态，再核"余额 ≥ 冻结 ≥ 这笔"（11.7，对不上不动钱、留在等执行、记错误日志）；佣金钱包结算冻结 + 主钱包加钱，到账通知照旧。
+   *
+   * @return true = 执行了
+   */
+  boolean executeWaiting(long id) {
+    FundTx peek = funds.byId(id);
+    if (peek == null || peek.status() != FundTxStatus.APPROVED_WAITING) return false;
+    return Boolean.TRUE.equals(tx.execute(st -> {
+      customers.lockForUpdate(peek.customerId());
+      Map<String, WalletOps.State> w = repo.lockWallets(peek.customerId());
+      FundTx f = repo.lockForUpdate(id);
+      if (f == null || f.status() != FundTxStatus.APPROVED_WAITING) return false;
+      WalletOps.State cw = w.get(Wallets.COMMISSION);
+      if (cw == null || w.get(Wallets.MAIN) == null || cw.balance().compareTo(cw.frozen()) < 0 || cw.frozen().compareTo(f.amount()) < 0) {
+        log.error("提佣单 {} 恢复确认后执行前核对佣金钱包不对：余额 {}、冻结 {}、本单 {}，先不执行", f.txNo(), cw == null ? null : cw.balance(), cw == null ? null : cw.frozen(),
+            f.amount());
+        throw new BizException(409, "COMMISSION_WALLET_MISMATCH", "佣金钱包余额 / 冻结和单子对不上");
+      }
+      walletOps.settleFrozen(f.customerId(), Wallets.COMMISSION, f.amount(), f.id());
+      WalletOps.State main = walletOps.credit(f.customerId(), Wallets.MAIN, f.amount(), f.id());
+      funds.transitionLocked(f, FundTxStatus.DONE, Audit.Actor.system(), "恢复数据确认后执行（提佣审批已通过），转入主钱包");
+      events.publishEvent(new CommissionWithdrawalNotices.Event(CommissionWithdrawalNotices.Kind.ARRIVED, f.customerId(), f.amount(), null, main.repaid()));
+      return true;
+    }));
+  }
+
   void rejected(CommissionWithdrawalApprovalHandler.Subject s, long reviewerId, String reviewerName, String reason) {
     FundTx f = s.fund();
     if (f.status() != FundTxStatus.PENDING) throw new BizException(409, "WITHDRAWAL_STATE", "这张提佣单不在待审核状态");

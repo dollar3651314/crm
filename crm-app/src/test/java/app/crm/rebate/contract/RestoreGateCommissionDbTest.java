@@ -197,4 +197,29 @@ class RestoreGateCommissionDbTest extends CommissionCalcContractSupport {
     assertThat(main()[0]).isEqualByComparingTo("0.00");
     assertThat(count("SELECT COUNT(*) FROM wallet_ledger WHERE fund_tx_id = ? AND kind <> 'FREEZE'", r.id())).isZero();
   }
+
+  @Autowired
+  java.util.List<app.crm.restore.api.RestoreResume> resumes;
+
+  app.crm.restore.api.RestoreResume commissionGroup() {
+    return resumes.stream().filter(g -> g.group().equals(app.crm.restore.api.RestoreResume.COMMISSION)).findFirst().orElseThrow();
+  }
+
+  @Test
+  @DisplayName("B7-4 确认后执行提佣（R-43-05 ②）：已通过·等执行 → 已到账；佣金钱包结算 10、主钱包加 10、E 到账通知一封；再执行一次不重复")
+  void executesAfterConfirm() {
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    open(r);
+    openGate();
+    approve(f1, r, null);
+    assertThat(commissionGroup().waiting()).extracting(app.crm.restore.api.RestoreResume.Item::id).contains(r.id());
+    assertThat(commissionGroup().run(r.id())).isEqualTo(app.crm.restore.api.RestoreResume.Result.DONE);
+    assertThat(status(r)).isEqualTo("DONE");
+    assertThat(commission()).containsExactly(new BigDecimal("2.00"), new BigDecimal("0.00"), new BigDecimal("0.00"));
+    assertThat(main()[0]).isEqualByComparingTo("10.00");
+    assertThat(commissionGroup().run(r.id())).as("已执行过的跳过").isEqualTo(app.crm.restore.api.RestoreResume.Result.SKIPPED);
+    assertThat(main()[0]).isEqualByComparingTo("10.00");
+    assertThat(commissionGroup().waiting()).extracting(app.crm.restore.api.RestoreResume.Item::id).doesNotContain(r.id());
+  }
 }
