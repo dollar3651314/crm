@@ -103,6 +103,11 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
           <enablePropertiesElement>false</enablePropertiesElement>
+          <!-- crm-review-scope-gate-flaky#1：连接池管家每秒跑一次（默认 30 秒），和 application-test.yml 的 minimum-idle: 1 一起，
+               让 HikariCP"等连接的线程没人给建连接"的竞态最多卡 1 秒（并发闸门等 20 秒）；arch/TestPoolConfigTest 核对这两项 -->
+          <systemPropertyVariables>
+            <com.zaxxer.hikari.housekeeping.periodMs>1000</com.zaxxer.hikari.housekeeping.periodMs>
+          </systemPropertyVariables>
           <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">
             <usePhrasedFileName>false</usePhrasedFileName>
             <usePhrasedTestSuiteClassName>true</usePhrasedTestSuiteClassName>
