@@ -179,7 +179,7 @@ public class RestoreOrphanService implements RestoreOrphans {
         customers.lockForUpdate(c);
         // 加锁读（规则 15）：锁客户行后普通读会定下快照，之后 addBySystem 锁限制 / 钱包 / 出金单 / 审批单再读的就是旧状态；
         // 按客户的索引 idx_recon_diff_customer 锁这位客户的差异行（全局锁顺序：客户行 → 对账差异 → 客户限制 → …）
-        Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>? FOR SHARE", Long.class, c,
+        Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.status<>? FOR SHARE OF d", Long.class, c,
             ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.DONE);
         if (open != null && open > 0) restrictions.addBySystem(c, Restrictions.RESTORE_DIFF, "恢复后差异：恢复点之后 TopUP 付款库里没有对应出金单");
       });
@@ -509,7 +509,7 @@ public class RestoreOrphanService implements RestoreOrphans {
     Boolean done = liftTx.execute(st -> {
       customers.lockForUpdate(customerId);
       // 加锁读（规则 15，同导入加限制）
-      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type IN (?,?,?) AND status<>? FOR SHARE", Long.class,
+      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type IN (?,?,?) AND d.status<>? FOR SHARE OF d", Long.class,
           customerId, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE);
       return open != null && open == 0 && restrictions.releaseBySystem(customerId, Restrictions.RESTORE_DIFF, why);
     });

@@ -38,7 +38,7 @@ public class AdjustmentReversalListener {
   public void on(AdjustmentCommitted event) {
     try {
       customers.lockForUpdate(event.customerId());
-      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>? FOR SHARE",
+      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.status<>? FOR SHARE OF d",
           Long.class, event.customerId(), ReconDiffs.TOPUP_REVERSED, ReconDiffs.DONE);
       repo.lockWallet(event.customerId(), Wallets.MAIN);
       if (open != null && open == 0) {

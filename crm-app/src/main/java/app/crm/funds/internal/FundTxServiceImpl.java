@@ -275,7 +275,7 @@ public class FundTxServiceImpl implements FundTxService {
 
   /** 冲正前锁入金单（{@link #markReversed} 专用；LockOrder.SITES「资金单」）。调用方已锁客户行 */
   private FundTx lockDepositForReversal(long id) {
-    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE id=? FOR UPDATE", FundTxServiceImpl::mapRow, id);
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", FundTxServiceImpl::mapRow, id);
     return rows.isEmpty() ? null : rows.get(0);
   }
 
