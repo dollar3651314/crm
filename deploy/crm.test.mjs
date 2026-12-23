@@ -1893,6 +1893,8 @@ test('B8-5（07 页第 4 节第 2 条）check_resolved 对外端口：只有 web
   // 生产：本机 8081 + 公网 80、443（compose.prod.yml + compose.public.yml 叠起来的样子）
   assert.equal(chk(resolvedProd(web([port('127.0.0.1', 8081, 80), port('0.0.0.0', 80), port('0.0.0.0', 443)]))), 'OK 合计 918 MB');
   assert.equal(chk(resolvedProd(web([port('::1', 8081, 80), port('', 80), port('[::]', 443)]))), 'OK 合计 918 MB');
+  // CI 主流程 80 / 443 被占时（scripts/ci-web-ports.sh）改成本机高端口：照常通过
+  assert.equal(chk(resolvedProd(web([port('127.0.0.1', 8081, 80), port('127.0.0.1', 28080, 80), port('127.0.0.1', 28443, 443)]))), 'OK 合计 918 MB');
   // 绕过：数据库、Redis、网关、crm-app 上公网（写 0.0.0.0、不写 host_ip、写公网 IP 都算）
   for (const [svc, tgt] of [['mysql', 3306], ['redis', 6379], ['mt-gateway', 8090], ['crm-app', 8080]]) {
     for (const hip of ['0.0.0.0', '', '203.0.113.7', '::']) {
