@@ -43,6 +43,8 @@ jobs:
       gateway: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       backend: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.build == 'true' }}
       web: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.web == 'true' }}
+      # 生产机主流程的"443 被占"分支只在这几样改了时真走一遍（e2e 里人为占住 443；B8-5 × crm-ci-443#1）
+      occupy443: ${{ steps.f.outputs.mainflow == 'true' }}
       e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' }}
     steps:
       - name: 改动路径（只在 PR 上判断；用 GitHub 接口取文件列表，不用 checkout）
@@ -77,6 +79,10 @@ jobs:
               - 'scripts/deploy-mainflow.sh'
               - 'scripts/ci-web-ports.sh'
               - 'scripts/backup-mainflow.sh'
+            mainflow:
+              - 'deploy/crm'
+              - 'scripts/deploy-mainflow.sh'
+              - 'scripts/ci-web-ports.sh'
             coverage:
               - '验收对照/**'
               - 'scripts/check-coverage*'
@@ -108,6 +114,15 @@ jobs:
         run: npm ci --prefix scripts --ignore-scripts
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
+      # 第 8 批 B8-5（07 页第 4 节第 6 条）：npm 依赖没有高危漏洞（npm 自带的 audit，0 元、不用账号；只读 package-lock.json，不装）。
+      # 两个前端只管进产物的依赖（--omit=dev）：开发依赖 jsdom 25.0.1 有一条高危（经 parse5，GHSA-wp8c-jm64-5g84；只在单元测试里用），npm 给的修法是升到 31.3.0、大版本，进《待统一修复清单》；
+      # e2e、scripts 全部依赖都管（现在都是 0）。Maven 依赖在 maven-osv 那个 job 查 OSV
+      - name: npm 依赖没有高危漏洞
+        run: |
+          npm audit --prefix web/portal --omit=dev --audit-level=high
+          npm audit --prefix web/admin --omit=dev --audit-level=high
+          npm audit --prefix e2e --audit-level=high
+          npm audit --prefix scripts --audit-level=high
       - name: 验收对照表静态检查（三栏统计、门禁①②、和 staging 比只能往前走；"真的跑过"在 coverage-run 查）
         run: scripts/ci-coverage.sh --static
       - name: 进度门禁（要交 Amos 验收的批次：AC 全有用例、没有只覆盖一半、后台没有占位页、ALLOW 为空；Amos 2026-12-16"别再丢功能"）
@@ -216,6 +231,35 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # 第 8 批 B8-5（07 页第 4 节第 6 条；Amos 2026-12-23 定 A）：三个 Java 模块的运行时依赖查 OSV 公开漏洞库（api.osv.dev，0 元、不用账号），
+  # HIGH / CRITICAL / 没有等级的都红；OSV 连不上、回包不对也红（"失败必须红"，不当"没有漏洞"）。每次都跑（不看改了哪些文件：漏洞库每天在变）
+  maven-osv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      # compile 让 mt-gateway 在同一次构建里拿到 mt5-sim（不装进本地仓库）；每个模块写自己的 target/deps-runtime.txt
+      - name: 列出三个模块的运行时依赖
+        run: mvn -B -ntp -DskipTests compile dependency:list -DincludeScope=runtime -DoutputFile=target/deps-runtime.txt
+      - name: Maven 依赖没有高危漏洞（OSV）
+        run: node scripts/scan-maven-osv.mjs mt5-sim/target/deps-runtime.txt mt-gateway/target/deps-runtime.txt crm-app/target/deps-runtime.txt
+
   # mt-gateway：Maven 一起构建 mt5-sim（测试里要用它的普通 jar），跑两边的测试
   gateway:
     needs: changes
@@ -305,7 +349,17 @@ jobs:
           CRM_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
           CRM_DB_USER: crm_app
           CRM_DB_MIGRATE_USER: crm_migrate
-        run: mvn -B -ntp -f crm-app/pom.xml verify
+        # 输出同时存一份给下一步扫（B8-5）；pipefail：mvn 失败这一步照样失败，不被 tee 吞掉
+        run: |
+          set -o pipefail
+          mvn -B -ntp -f crm-app/pom.xml verify 2>&1 | tee "$RUNNER_TEMP/backend.log"
+      # 第 8 批 B8-5（07 页第 4 节第 5 条）：全量用例的日志里搜不到这次的数据库密码和用例交过的证件号（只打位置不打值）。
+      # 证件号的样子：KycSamples / 各用例的 E、PG、AC、SE + 8 位数字，身份证样例 11010119900101…，几个固定的；PortalKycB2Test 的 36 进制那种没扫（见脚本文件头）
+      - name: 后端日志里没有密钥和证件号
+        run: >-
+          node scripts/scan-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD
+          --doc '样例=\b(?:E|PG|AC|SE)[0-9]{8}\b' --doc '身份证样例=\b11010119900101[0-9]{0,4}\b'
+          --doc '固定=\b(?:P1234567|G9876543|E7654321|E12345678)\b' "$RUNNER_TEMP/backend.log"
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -437,18 +491,49 @@ jobs:
           # e2e 进容器改库前要求显式给项目名（e2e/support/backend.ts 的 localStackRefusal；D4-3 第 2 轮 🟢5），和上面 docker compose -p crm 一致
           CRM_E2E_COMPOSE_PROJECT: crm
         run: npx playwright test
+      # 第 8 批 B8-5（07 页第 4 节第 5 条）：整套跑完 e2e 后，各容器的日志里搜不到这次随机生成的密钥和 e2e 交过的证件号（只打位置不打值）。
+      # e2e 的证件号都是大写前缀 + 大写十六进制（E2E、ACC、F2、F3）；F2 / F3 那种和小写的 UUID 段长得一样，分大小写扫
+      - name: 整套日志里没有密钥和证件号
+        # 只用 docker 命令不用 docker compose（compose 要先解析必填变量，CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV，见下面"失败时打印"那一步）
+        # 迁移账号密码（#175 审查：原来漏了）不进 GITHUB_ENV，这一步从 mysql 容器的环境变量读回来，只给扫描脚本；读不到为空，扫描脚本报"没有值"、这一步红
+        run: |
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c"
+            docker logs "$c" 2>&1
+          done > "$RUNNER_TEMP/stack.log"
+          mysql_id=$(docker ps -aq --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=mysql)
+          CRM_DB_MIGRATE_PASSWORD=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$mysql_id" | sed -n 's/^CRM_DB_MIGRATE_PASSWORD=//p' | head -n 1)
+          [ -z "$CRM_DB_MIGRATE_PASSWORD" ] || echo "::add-mask::$CRM_DB_MIGRATE_PASSWORD"
+          export CRM_DB_MIGRATE_PASSWORD
+          node scripts/scan-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD,CRM_TOTP_KEY,CRM_E2E_TEST_ADMIN_TOKEN,CRM_DOC_KEYS,CRM_DOC_HMAC_KEY,GATEWAY_SERVICE_TOKEN \
+            --doc 'e2e=\b(?:E2E[0-9A-F]{12}|ACC[0-9A-F]{10})\b' --doc-case 'e2e 补件=(?<![-\w])F[23][0-9A-F]{10}\b' "$RUNNER_TEMP/stack.log"
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
         run: scripts/web-tls-check.sh crm-web:local crm-net
       # 第 8 批 B8-1 主流程（C166）：这台一次性虚拟机当"装好 Docker 的空机器"，真跑 install --production → setup → 自动发布启动 → operators list → rollback → update --resume。
       # 和真生产机不一样的地方（本机镜像仓库、假外部密钥、执行人核对放行）写在脚本开头
       # 步骤限时 12 分钟（正常约 6 分钟）：超时算这一步失败、job 不被取消，后面的诊断照样跑（B8-3 协调：以前 wait_for 1200 秒比 job 剩余时间长）
+      # 改了 deploy/crm、deploy-mainflow.sh、ci-web-ports.sh 时：主流程前人为占住宿主机 443，让"被占 → 换本机高端口"那条分支在真机上完整走一遍
+      # （B8-5 端口核对和 crm-ci-443#1 的交叉；只在 PR 上，跑完下面一步停掉）。443 本来就被别人占着时不再起，照样算被占
+      - name: 人为占住 443（只在改了主流程相关文件时）
+        if: needs.changes.outputs.occupy443 == 'true'
+        run: |
+          if [ -z "$(ss -ltnH '( sport = :443 )')" ]; then
+            sudo nohup python3 -m http.server 443 --bind 0.0.0.0 >/dev/null 2>&1 &
+          fi
+          for _ in $(seq 1 20); do [ -n "$(ss -ltnH '( sport = :443 )')" ] && break; sleep 0.5; done
+          [ -n "$(ss -ltnH '( sport = :443 )')" ] || { echo "没占住 443"; exit 1; }
+          echo "443 已被占："; sudo ss -ltnpH '( sport = :443 )'
       - name: 生产机主流程（install --production、setup、发布、operators、rollback）
         timeout-minutes: 12
         run: scripts/deploy-mainflow.sh
       # 第 8 批 B8-2 主流程（C166）：接着上一步装好的生产机，定时器全量 → 加密包传到异地目录 → binlog → 离线私钥恢复（--until / 全部回放），证件卷回来、恢复前审计导出加密
       - name: 生产机备份主流程（加密全量、binlog、传异地、离线私钥恢复）
         run: scripts/backup-mainflow.sh
+      - name: 停掉人为占 443 的进程
+        if: always() && needs.changes.outputs.occupy443 == 'true'
+        run: |
+          sudo pkill -f 'python3 -m http.server 443' || true
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -528,7 +613,7 @@ jobs:
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [changes, basic, main-ancestor, mt5-sim, gateway, backend, web, e2e, coverage-run]
+    needs: [changes, basic, main-ancestor, mt5-sim, maven-osv, gateway, backend, web, e2e, coverage-run]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
