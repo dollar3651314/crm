@@ -180,30 +180,17 @@ class IbMoveDbTest extends RebateTestSupport {
       }
     }
 
-    /** 在等锁的事务数：any = true 时数所有在等锁的（排在闸门后面、又被前一个排队的挡住的也算） */
+    /**
+     * 在等锁的事务数：any = true 时数所有在等锁的（排在闸门后面、又被前一个排队的挡住的也算）；
+     * false 时按阻塞事务认闸门（不按线程号：页重组会把闸门的行锁挂到等待者名下，见 {@link app.crm.testsupport.LockWaits}）
+     */
     long waiting(boolean any) throws SQLException {
-      try (Connection c = DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
-          env.getProperty("spring.flyway.password", ""));
-          PreparedStatement ps = c.prepareStatement("SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits"
-              + (any ? "" : " WHERE BLOCKING_THREAD_ID = ?"))) {
-        if (!any) ps.setLong(1, threadId);
-        try (ResultSet rs = ps.executeQuery()) {
-          rs.next();
-          return rs.getLong(1);
-        }
-      }
+      return any ? app.crm.testsupport.LockWaits.waitingAny(env) : app.crm.testsupport.LockWaits.waitingFor(env, threadId);
     }
 
-    /** 等到"在等锁的事务 + 已经做完的任务"至少 n 个（20 秒没到位就失败） */
+    /** 等到"在等锁的事务 + 已经做完的任务"至少 n 个（20 秒没到位就失败，带诊断） */
     void await(int n, boolean any, List<? extends Future<?>> tasks) throws Exception {
-      long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (true) {
-        long w = waiting(any);
-        long done = tasks.stream().filter(Future::isDone).count();
-        if (w + done >= n) return;
-        if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：等锁的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个");
-        Thread.sleep(20);
-      }
+      app.crm.testsupport.LockWaits.await(env, threadId, () -> waiting(any), n, tasks, "等锁的事务");
     }
 
     void commit() throws SQLException {
