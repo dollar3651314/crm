@@ -45,6 +45,15 @@
 //   只放行 shownDialog 函数自己和"断言弹窗不在"（expect(page.locator('.ant-modal')).toBeHidden() 之类）。
 //   拦不了（只能靠审查）：shownDialog 拿到弹窗后又自己 locator('..') 往上找；getByTestId 指到弹窗外壳上的 data-testid；
 //     getByLabel / getByText 找弹窗标题再往上走；动态拼出来的成员名（page['getBy' + 'Role']）；Drawer 之类不是 Modal 的弹层（shownDialog 等不到它们的动画）。
+//
+// **第三条规则：antd Select 下拉不许直接拿来点选项或量坐标**（C165 ③：antd 弹出层动画中操作同类第 3 次——前两次是 Modal（上面第二条），
+//   2026-12-22 #153 合并后 staging e2e 红：list-range-all-layout L19 IB 列表 390 宽 en"时间下拉左边出界 -4"。下拉打开动画里点选项，Playwright 判"不稳定"重试，
+//   第 3 次重试用 inline: 'start' 滚动对齐，整页能横滑时被横着滚 16 像素，之后量的坐标全偏；本机 30 次 3 次）：
+//   **任何**字符串字面量（含模板字面量的静态部分）含 ant-select-dropdown 或 ant-select-item（选项、选项分组）→ 报"用 shownSelectDropdown(页面) / dropdownOption(下拉, 文字)"；
+//   只放行 ① e2e/support/fixtures.ts 里 shownSelectDropdown、dropdownOption 两个函数自己；② 断言下拉不在（expect(page.locator('.ant-select-dropdown')).toBeHidden() 之类，同第二条）。
+//   正则字面量不算（toHaveClass(/ant-select-item-option-disabled/) 是查类名，不拿元素）。
+//   拦不了（只能靠审查）：getByRole('option') / getByRole('listbox')（antd 的这两个是读屏用的隐藏列表，点不到，现在仓库里没有）、getByTitle 直接在 page 上找选项文字、
+//     动态拼出来的类名（'ant-select-' + 'dropdown'）、Cascader / TreeSelect / DatePicker 等别的弹出层（类名不同，shownSelectDropdown 也等不到它们的动画）。
 // 用法：node scripts/check-e2e-text.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
@@ -200,6 +209,35 @@ function dialogProblems(name, sf, node, problems, line) {
   }
 }
 
+/** fixtures.ts 里允许直接写下拉类名的函数 */
+const SELECT_HELPERS = new Set(['shownSelectDropdown', 'dropdownOption']);
+/** 选择器里拿下拉或选项：ant-select-dropdown（含 -hidden 等）、ant-select-item（含 -option、-group）；参数已经是小写 */
+const SELECT_SELECTOR = { test: (low) => low.includes('ant-select-dropdown') || low.includes('ant-select-item') };
+
+/** 节点是不是在 fixtures.ts 的 shownSelectDropdown / dropdownOption 里 */
+function insideSelectHelper(name, node) {
+  if (name !== FIXTURES) return false;
+  for (let p = node.parent; p; p = p.parent) {
+    if (ts.isFunctionDeclaration(p) && p.name && SELECT_HELPERS.has(p.name.text)) return true;
+  }
+  return false;
+}
+
+/** 第三条规则：antd Select 下拉（见文件头） */
+function selectProblems(name, node, problems, line) {
+  if (!(ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node))) return;
+  if (!SELECT_SELECTOR.test(node.text.toLowerCase())) return;
+  if (insideSelectHelper(name, node)) return;
+  let lit = node;
+  if (!ts.isStringLiteral(lit) && !ts.isNoSubstitutionTemplateLiteral(lit)) lit = lit.parent && ts.isTemplateSpan(lit.parent) ? lit.parent.parent : lit.parent;
+  let arg = lit;
+  while (arg.parent && ts.isParenthesizedExpression(arg.parent)) arg = arg.parent;
+  const call = arg.parent;
+  // 断言下拉不在：expect(page.locator('.ant-select-dropdown')).toBeHidden()
+  if (call && ts.isCallExpression(call) && call.arguments.includes(arg) && isAbsentAssert(call)) return;
+  problems.push(`${name}:${line(node)}：字符串里写了 antd 下拉选择器（'${node.text}'），打开动画里点选项 Playwright 会按重试换滚动对齐、把整页横着滚——改用 await shownSelectDropdown(页面)（e2e/support/fixtures.ts，等打开动画放完），选项用 dropdownOption(下拉, 文字) 或 下拉.getByTitle(…, { exact: true })`);
+}
+
 /** 选择器里拿弹窗的写法：.ant-modal（含 ant-modal-wrap 等）、role=dialog / role="alertdialog"（含 [role=…]、= 两边有空格）；参数已经是小写 */
 const DIALOG_SELECTOR = {
   test(low) {
@@ -226,6 +264,7 @@ export function checkSource(name, src) {
   const alias = (n, k) => problems.push(`${name}:${line(n)}：${k} 被解构或当作键用，这里看不出有没有 exact: true，直接写 页面.${k}(…, { exact: true })`);
   const visit = (node) => {
     dialogProblems(name, sf, node, problems, line);
+    selectProblems(name, node, problems, line);
     const m = memberName(node);
     if (m && NAMES.has(m)) {
       const call = node.parent;
@@ -307,8 +346,8 @@ export function checkRepo(root = ROOT) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const problems = checkRepo();
   if (problems.length) {
-    console.error(`e2e 按文字找元素要精确匹配、弹窗用 shownDialog，${problems.length} 处：\n  ${problems.join('\n  ')}`);
+    console.error(`e2e 按文字找元素要精确匹配、弹窗用 shownDialog、下拉用 shownSelectDropdown，${problems.length} 处：\n  ${problems.join('\n  ')}`);
     process.exit(1);
   }
-  console.log('e2e 的 getByText / getByPlaceholder / getByAltText / getByTitle 都是精确匹配或正则；弹窗都经 shownDialog 拿');
+  console.log('e2e 的 getByText / getByPlaceholder / getByAltText / getByTitle 都是精确匹配或正则；弹窗都经 shownDialog 拿；Select 下拉都经 shownSelectDropdown 拿');
 }

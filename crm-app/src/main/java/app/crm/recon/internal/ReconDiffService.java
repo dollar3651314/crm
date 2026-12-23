@@ -58,7 +58,7 @@ public class ReconDiffService {
   /** 能"核实后标已处理"的（任务书 Q4 A：crm 没有这个账号、不涉及钱的成交差异） */
   static final Set<String> COMMISSION_TYPES = Set.of(ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH);
   private static final Paging.CursorCols CURSOR = new Paging.CursorCols("recon_diff", "d", "found_at_utc", "id");
-  private static final Set<String> STATUSES = Set.of(ReconDiffs.OPEN, ReconDiffs.PROCESSING, ReconDiffs.WAITING_ADJUSTMENT, ReconDiffs.DONE);
+  private static final Set<String> STATUSES = Set.of(ReconDiffs.OPEN, ReconDiffs.PROCESSING, ReconDiffs.WAITING_ADJUSTMENT, ReconDiffs.WAITING_REVIEW, ReconDiffs.DONE);
   private static final Set<String> PARTIES = Set.of(ReconDiffs.PARTY_MT5, ReconDiffs.PARTY_TOPUP);
 
   private final JdbcTemplate jdbc;
@@ -69,9 +69,14 @@ public class ReconDiffService {
   private final DocNoAllocator docNo;
   private final Notices notices;
   private final StaffDirectory staff;
+  private final org.springframework.context.ApplicationEventPublisher events;
+  private final app.crm.approval.api.ApprovalCenter approvals;
 
   public ReconDiffService(JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm, Audit audit, FundTxService funds, DocNoAllocator docNo,
-      Notices notices, StaffDirectory staff) {
+      Notices notices, StaffDirectory staff, org.springframework.context.ApplicationEventPublisher events,
+      @org.springframework.context.annotation.Lazy app.crm.approval.api.ApprovalCenter approvals) {
+    this.events = events;
+    this.approvals = approvals;
     this.jdbc = jdbc;
     this.clock = clock;
     this.tx = new TransactionTemplate(txm);
@@ -84,7 +89,12 @@ public class ReconDiffService {
 
   /** 一条差异（事务外普通读，只用来报错、拿认领要用的金额；改状态靠条件更新） */
   record Row(long id, String party, String type, String refNo, Long customerId, BigDecimal crmAmount, BigDecimal partyAmount, String status,
-      Long claimedBy, Long ibId, Long crmVolumeRaw, Long partyVolumeRaw) {}
+      Long claimedBy, Long ibId, Long crmVolumeRaw, Long partyVolumeRaw, String partyStatus, Long recordedBy, Long partyStatusBy) {
+    /** 这位员工是导入这条孤儿付款的人（#161 复审：不能标已处理 / 发起扣回） */
+    boolean importedBy(long staffId) {
+      return ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type) && (Long.valueOf(staffId).equals(recordedBy) || Long.valueOf(staffId).equals(partyStatusBy));
+    }
+  }
 
   // ---------------------------------------------------------------- 列表
 
@@ -193,7 +203,7 @@ public class ReconDiffService {
     List<Map<String, Object>> items = jdbc.query("SELECT d.id, d.server_day, d.party, d.diff_type, d.ref_no, d.customer_id, d.crm_amount,"
             + " d.party_amount, d.detail, d.status, d.found_at_utc, d.last_seen_at_utc, d.seen_count, d.claimed_by, d.claimed_at_utc,"
             + " d.adjustment_fund_tx_id, d.wait_since_utc, d.handle_method, d.handle_reason, d.handled_at_utc, d.handle_fund_tx_id,"
-            + " d.ib_id, d.crm_volume_raw, d.party_volume_raw,"
+            + " d.ib_id, d.crm_volume_raw, d.party_volume_raw, d.party_status, d.recorded_by, d.party_status_by,"
             + " c.customer_no, c.name AS customer_name, s.name AS claimed_name"
             + " FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id LEFT JOIN staff s ON s.id=d.claimed_by"
             + " WHERE " + listWhere + keyset + " ORDER BY d.found_at_utc DESC, d.id DESC LIMIT ?", (rs, i) -> {
@@ -236,7 +246,9 @@ public class ReconDiffService {
           ReconDiffs.Clawback cb = ReconDiffs.clawbackOf(rs.getString("diff_type"), ibId, rs.getBigDecimal("crm_amount"), crmVol, partyVol);
           m.put("clawback", cb == null ? null : Map.of("max", cb.max(), "suggested", cb.suggested(), "exact", cb.exact()));
           m.put("actions", actions(rs.getString("diff_type"), st, claimedBy != null && claimedBy == me, rs.getObject("customer_id", Long.class), rs.getBigDecimal("crm_amount"), cb,
-              rs.getString("handle_method"), rs.getString("ref_no")));
+              rs.getString("handle_method"), rs.getString("ref_no"), rs.getString("party_status"),
+              ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(rs.getString("diff_type")) && !ctx.superAdmin()
+                  && (Long.valueOf(me).equals(rs.getObject("recorded_by", Long.class)) || Long.valueOf(me).equals(rs.getObject("party_status_by", Long.class)))));
           m.put("_at", found);
           return m;
         }, pageArgs.toArray());
@@ -252,17 +264,33 @@ public class ReconDiffService {
 
   /** 这一行现在能点哪些按钮（页面照这个显示；后端每个动作另有条件更新把关） */
   static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb, String handleMethod,
-      String refNo) {
+      String refNo, String partyStatus) {
+    return actions(type, status, mine, customerId, crmAmount, cb, handleMethod, refNo, partyStatus, false);
+  }
+
+  /** importer：看的人是导入这条孤儿付款的人（#161 复审）——标已处理、扣回都不给 */
+  static List<String> actions(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb, String handleMethod,
+      String refNo, String partyStatus, boolean importer) {
+    List<String> out = actionsOf(type, status, mine, customerId, crmAmount, cb, handleMethod, refNo, partyStatus);
+    if (importer) out.removeAll(List.of("close", "clawback"));
+    return out;
+  }
+
+  private static List<String> actionsOf(String type, String status, boolean mine, Long customerId, BigDecimal crmAmount, ReconDiffs.Clawback cb,
+      String handleMethod, String refNo, String partyStatus) {
     List<String> out = new ArrayList<>();
     if (ReconDiffs.OPEN.equals(status)) out.add("claim");
     if (!ReconDiffs.PROCESSING.equals(status) || !mine) return out;
     out.add("release");
     if (canAcknowledge(type, customerId)) out.add("acknowledge");
-    if (canClose(type, cb)) out.add("close");
+    if (canClose(type, cb, partyStatus, customerId)) out.add("close");
     if (COMMISSION_TYPES.contains(type) && cb != null) out.add("clawback");
     // B6-4：TopUP 冲正从主钱包扣回（AC-04-55，调账只扣可用、不够记欠款，金额 = crm 入账额）；TopUP 缺单按实付补单入账（AC-04-01）
     if (ReconDiffs.TOPUP_REVERSED.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
     if (ReconDiffs.TOPUP_MISSING.equals(type) && customerId != null) out.add("makeup");
+    // B7-5：恢复后孤儿付款从主钱包扣回（金额 = 付款金额，执行后才记欠款）；孤儿入金按实付补单入账（R-43-08）
+    if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type) && crmAmount != null && crmAmount.signum() > 0 && customerId != null) out.add("clawback");
+    if (ReconDiffs.RESTORE_ORPHAN_DEPOSIT.equals(type) && customerId != null) out.add("makeup");
     // B6-5：出金退回后又付了——先改判已完成，改判后才能从主钱包扣回（R-05-16）
     if (ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(type) && customerId != null) {
       if (handleMethod == null) out.add("rejudge");
@@ -281,8 +309,12 @@ public class ReconDiffService {
   }
 
   /** 能核实后标已处理：crm 没有的账号；佣金类里不用扣回的（整笔一条没有扣回对象、没有佣金、成交量变大了） */
-  static boolean canClose(String type, ReconDiffs.Clawback cb) {
-    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null);
+  static boolean canClose(String type, ReconDiffs.Clawback cb, String partyStatus, Long customerId) {
+    // B7-5（#161 审查 🔴3）：孤儿付款只有"审核中后来变失败 / 拒绝 / 关闭"（最新导入的 TopUP 状态）才能附记录标已处理；已付 / 还没终态的只能扣回调账（双人审批）。
+    // 例外：认不出客户的（customer_id 空，"待人工"，#161 🟡5）没有扣回对象、也没加限制，只能核实后附记录标已处理。
+    // 孤儿到账 / 成交照旧可附记录标已处理（客户少拿钱，不撤限制以外的事）
+    if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(type)) return customerId == null || (partyStatus != null && ReconDiffs.PAYOUT_NOT_PAID.contains(partyStatus));
+    return ReconDiffs.UNKNOWN_LOGIN.equals(type) || (COMMISSION_TYPES.contains(type) && cb == null) || ReconDiffs.RESTORE_ORPHAN_TYPES.contains(type);
   }
 
   static ReconDiffs.Clawback clawbackOf(Row r) {
@@ -358,25 +390,142 @@ public class ReconDiffService {
     return Map.of("id", id, "status", ReconDiffs.DONE, "fundTxNo", fund.txNo());
   }
 
-  /** 核实后标已处理（ZJ-06，任务书 Q4 A）：只给"crm 没有这个账号"和不涉及钱的成交差异（整笔一条、没有佣金明细的），原因必填、只记录 */
+  /**
+   * 核实后标已处理（ZJ-06，任务书 Q4 A）：只给"crm 没有这个账号"和不涉及钱的成交差异（整笔一条、没有佣金明细的），原因必填、只记录。
+   * 第 7 批 B7-5 孤儿付款（#161 审查 🔴3、复审）：认出客户的，只有 TopUP 最新状态是没付出去的（失败 / 拒绝 / 关闭）才能标，已付的只能扣回调账；
+   * 认不出客户的，这里只是<b>提交复核</b>（处理中·等复核 + 一张 {@code ORPHAN_CLOSE} 审批单），另一位同事通过才已处理；导入这条的人都不能标。
+   */
   public Map<String, Object> close(AdminContext ctx, long id, String reason) {
     String why = reason(reason);
     Row r = visibleRow(ctx, id, "close");
-    if (!canClose(r.type(), clawbackOf(r))) {
+    boolean payout = ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(r.type());
+    // Amos 12-23："管理员一个人就可以做所有事情"——导入人不能处理、认不出客户要两人，这两条对管理员（超管，AdminContext#superAdmin）不适用，审计标"管理员单人完成"
+    boolean admin = ctx.superAdmin();
+    if (payout && !admin && r.importedBy(ctx.staffId())) throw importerSelf();
+    if (payout && !canClose(r.type(), clawbackOf(r), r.partyStatus(), r.customerId())) throw paidOrphan(r.partyStatus());
+    if (!canClose(r.type(), clawbackOf(r), r.partyStatus(), r.customerId())) {
       throw new BizException(409, "DIFF_METHOD", "这类差异涉及钱，不能直接标已处理（成交差异请发起扣回调账）");
     }
+    if (payout && r.customerId() == null) return submitCloseReview(ctx, r, why);
     LocalDateTime now = ClockConfig.utc(clock);
+    Map<String, Object> after = new java.util.LinkedHashMap<>(Map.of("status", ReconDiffs.DONE, "method", ReconDiffs.METHOD_CLOSE));
+    if (admin && r.importedBy(ctx.staffId())) after.put("adminAlone", ADMIN_ALONE_IMPORTER);
     tx.executeWithoutResult(s -> {
       int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
               // 能不能标（不用扣回）在事务外按 ib_id、金额、成交量判（这几列写入后不变）；这里把关状态、领取人、类型
-              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?)",
-          ReconDiffs.DONE, ctx.staffId(), now, ReconDiffs.METHOD_CLOSE, why, id, ReconDiffs.PROCESSING, ctx.staffId(), ReconDiffs.UNKNOWN_LOGIN,
-          ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH);
-      if (n != 1) throw new BizException(409, "DIFF_NOT_MINE", "先领取这条差异，且只能由领取人处理（别人领取的、已处理的都不行），请刷新");
+              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type IN (?, ?, ?, ?, ?, ?)"
+              // 孤儿付款：认出客户、TopUP 最新状态是没付出去的、不是导入人（事务外判过，这里再把一次关：判完到写之间又导入成已付 / 换了导入人）。
+              // 认不出客户的不走这里（提交复核）
+              + " AND (diff_type<>? OR (customer_id IS NOT NULL AND party_status IN (" + String.join(",", java.util.Collections.nCopies(ReconDiffs.PAYOUT_NOT_PAID.size(), "?")) + ")"
+              + " AND (? OR ((recorded_by IS NULL OR recorded_by<>?) AND (party_status_by IS NULL OR party_status_by<>?)))))",
+          closeArgs(id, ctx.staffId(), now, why, admin));
+      if (n != 1) throw closeRefused(id, ctx.staffId(), admin);
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "recon_diff", String.valueOf(id), "核实后标已处理对账差异", Map.of("status", ReconDiffs.PROCESSING),
-          Map.of("status", ReconDiffs.DONE, "method", ReconDiffs.METHOD_CLOSE), extra(r), ctx.ip(), why, true));
+          after, extra(r), ctx.ip(), why, true));
+      events.publishEvent(new RestoreOrphanSettled(id)); // B7-5：孤儿差异标已处理，提交后看要不要撤"恢复后差异"限制
     });
     return Map.of("id", id, "status", ReconDiffs.DONE);
+  }
+
+  static final String ADMIN_ALONE_IMPORTER = "管理员单人完成（导入这条孤儿付款的也是本人）";
+  static final String ADMIN_ALONE_REVIEW = "管理员单人完成（认不出客户的孤儿付款，不经第二人复核）";
+
+  /** 认不出客户的孤儿付款：本人领取、处理中 → 处理中·等复核，建一张 ORPHAN_CLOSE 审批单（锁顺序：差异 → 审批单） */
+  private Map<String, Object> submitCloseReview(AdminContext ctx, Row r, String why) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    if (ctx.superAdmin()) {
+      // Amos 12-23：管理员一个人就可以做完——直接已处理，审计标"管理员单人完成"
+      tx.executeWithoutResult(s -> {
+        int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_reason=?"
+                + " WHERE id=? AND status=? AND claimed_by=? AND diff_type=? AND customer_id IS NULL",
+            ReconDiffs.DONE, ctx.staffId(), now, ReconDiffs.METHOD_CLOSE, why, r.id(), ReconDiffs.PROCESSING, ctx.staffId(), ReconDiffs.RESTORE_ORPHAN_PAYOUT);
+        if (n != 1) throw closeRefused(r.id(), ctx.staffId(), ctx.superAdmin());
+        Map<String, Object> after = new java.util.LinkedHashMap<>(Map.of("status", ReconDiffs.DONE, "method", ReconDiffs.METHOD_CLOSE));
+        after.put("adminAlone", ADMIN_ALONE_REVIEW);
+        audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "recon_diff", String.valueOf(r.id()), "核实后标已处理对账差异",
+            Map.of("status", ReconDiffs.PROCESSING), after, extra(r), ctx.ip(), why, true));
+        events.publishEvent(new RestoreOrphanSettled(r.id()));
+      });
+      return Map.of("id", r.id(), "status", ReconDiffs.DONE);
+    }
+    String aprNo = approvals.allocateNo();
+    String summary = "孤儿付款 " + r.refNo() + " · " + (r.crmAmount() == null ? "-" : r.crmAmount().setScale(2).toPlainString()) + " · " + why;
+    if (summary.codePointCount(0, summary.length()) > 200) summary = summary.substring(0, summary.offsetByCodePoints(0, 200));
+    final String sum = summary;
+    tx.executeWithoutResult(s -> {
+      int n = jdbc.update("UPDATE recon_diff SET status=?, handle_reason=?, wait_since_utc=?"
+              + " WHERE id=? AND status=? AND claimed_by=? AND diff_type=? AND customer_id IS NULL"
+              + " AND (recorded_by IS NULL OR recorded_by<>?) AND (party_status_by IS NULL OR party_status_by<>?)",
+          ReconDiffs.WAITING_REVIEW, why, now, r.id(), ReconDiffs.PROCESSING, ctx.staffId(), ReconDiffs.RESTORE_ORPHAN_PAYOUT, ctx.staffId(), ctx.staffId());
+      if (n != 1) throw closeRefused(r.id(), ctx.staffId(), ctx.superAdmin());
+      approvals.createWithNo(aprNo, OrphanCloseApprovalHandler.TYPE, String.valueOf(r.id()), sum, "{\"diffId\":" + r.id() + "}",
+          app.crm.approval.api.Approval.BY_STAFF, ctx.staffId(), ctx.name(), Audit.Actor.staff(ctx.staffId(), ctx.name()), ctx.ip());
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "recon_diff", String.valueOf(r.id()), "提交核实关闭对账差异",
+          Map.of("status", ReconDiffs.PROCESSING), Map.of("status", ReconDiffs.WAITING_REVIEW, "approvalNo", aprNo), extra(r), ctx.ip(), why, true));
+    });
+    return Map.of("id", r.id(), "status", ReconDiffs.WAITING_REVIEW, "approvalNo", aprNo);
+  }
+
+  /** 复核通过（{@link OrphanCloseApprovalHandler#onApproved}，审批中心的事务里、差异行已锁）：等复核 → 已处理，处理人 = 复核人 */
+  void finishCloseReview(long id, long reviewerId, String reviewerName) {
+    LocalDateTime now = ClockConfig.utc(clock);
+    int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=? WHERE id=? AND status=?",
+        ReconDiffs.DONE, reviewerId, now, ReconDiffs.METHOD_CLOSE, id, ReconDiffs.WAITING_REVIEW);
+    if (n != 1) throw new BizException(409, DIFF_STATE_REVIEW, "这条差异已经不在等复核");
+    audit.write(new Audit.Entry(Audit.Actor.staff(reviewerId, reviewerName), AuditQuery.FUNDS, "recon_diff", String.valueOf(id), "核实后标已处理对账差异",
+        Map.of("status", ReconDiffs.WAITING_REVIEW), Map.of("status", ReconDiffs.DONE, "method", ReconDiffs.METHOD_CLOSE), null, null, null, true));
+    events.publishEvent(new RestoreOrphanSettled(id));
+  }
+
+  /** 复核驳回 / 撤回：等复核 → 待处理（清领取人，可以重新领取） */
+  void reopenCloseReview(long id) {
+    jdbc.update("UPDATE recon_diff SET status=?, claimed_by=NULL, claimed_at_utc=NULL, wait_since_utc=NULL WHERE id=? AND status=?",
+        ReconDiffs.OPEN, id, ReconDiffs.WAITING_REVIEW);
+  }
+
+  static final String DIFF_STATE_REVIEW = "DIFF_STATE";
+
+  static BizException importerSelf() {
+    return new BizException(409, "IMPORTER_SELF", "这条孤儿付款是你导入清单时记下的（或你最后改了它的 TopUP 状态），不能由你标已处理或发起扣回，请换一位同事处理");
+  }
+
+  static BizException paidOrphan(String partyStatus) {
+    return new BizException(409, "DIFF_METHOD", "TopUP 上这笔付款的最新状态是「" + (partyStatus == null ? "未知" : partyStatus)
+        + "」，不是失败 / 拒绝 / 关闭：已付的只能发起扣回调账（双人审批）；还在审核中的，等 TopUP 出终态后再导入一次清单");
+  }
+
+  /** 条件更新改到 0 行：锁后（这一刻）再读一次，说准是哪一条不满足 */
+  private BizException closeRefused(long id, long staffId, boolean admin) {
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, claimed_by, diff_type, customer_id, party_status, recorded_by, party_status_by"
+        + " FROM recon_diff WHERE id=?", id);
+    if (!rows.isEmpty()) {
+      Map<String, Object> m = rows.get(0);
+      boolean mine = ReconDiffs.PROCESSING.equals(m.get("status")) && m.get("claimed_by") != null && ((Number) m.get("claimed_by")).longValue() == staffId;
+      if (mine && ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(m.get("diff_type"))) {
+        Long st = Long.valueOf(staffId);
+        if (!admin && (st.equals(m.get("recorded_by") == null ? null : ((Number) m.get("recorded_by")).longValue())
+            || st.equals(m.get("party_status_by") == null ? null : ((Number) m.get("party_status_by")).longValue()))) {
+          return importerSelf();
+        }
+        String ps = (String) m.get("party_status");
+        if (m.get("customer_id") != null && (ps == null || !ReconDiffs.PAYOUT_NOT_PAID.contains(ps))) {
+          return new BizException(409, "DIFF_METHOD", "刚才有人重新导入了清单，TopUP 上这笔付款的最新状态变成了「" + (ps == null ? "未知" : ps)
+              + "」，不能再直接标已处理（已付的只能发起扣回调账）；请刷新");
+        }
+      }
+    }
+    return new BizException(409, "DIFF_NOT_MINE", "先领取这条差异，且只能由领取人处理（别人领取的、已处理的都不行），请刷新");
+  }
+
+  private static Object[] closeArgs(long id, long staffId, LocalDateTime now, String why, boolean admin) {
+    List<Object> a = new ArrayList<>(List.of(ReconDiffs.DONE, staffId, now, ReconDiffs.METHOD_CLOSE, why, id, ReconDiffs.PROCESSING, staffId,
+        ReconDiffs.UNKNOWN_LOGIN, ReconDiffs.DEAL_MISSING, ReconDiffs.VOLUME_MISMATCH, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT,
+        ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.RESTORE_ORPHAN_PAYOUT));
+    a.addAll(ReconDiffs.PAYOUT_NOT_PAID);
+    a.add(admin);
+    a.add(staffId);
+    a.add(staffId);
+    return a.toArray();
   }
 
   // ---------------------------------------------------------------- 定时任务
@@ -432,12 +581,12 @@ public class ReconDiffService {
     List<Object> args = new ArrayList<>(scope.args());
     args.add(id);
     List<Row> rows = jdbc.query("SELECT d.id, d.party, d.diff_type, d.ref_no, d.customer_id, d.crm_amount, d.party_amount, d.status, d.claimed_by,"
-            + " d.ib_id, d.crm_volume_raw, d.party_volume_raw"
+            + " d.ib_id, d.crm_volume_raw, d.party_volume_raw, d.party_status, d.recorded_by, d.party_status_by"
             + " FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id WHERE (" + scope.sql() + ")"
             + (ctx.dataScope().seesAll() ? "" : " AND d.customer_id IS NOT NULL") + " AND d.id=?",
         (rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getBigDecimal(6),
             rs.getBigDecimal(7), rs.getString(8), rs.getObject(9, Long.class), rs.getObject(10, Long.class), rs.getObject(11, Long.class),
-            rs.getObject(12, Long.class)), args.toArray());
+            rs.getObject(12, Long.class), rs.getString(13), rs.getObject(14, Long.class), rs.getObject(15, Long.class)), args.toArray());
     if (!rows.isEmpty()) return rows.get(0);
     Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id=?", Integer.class, id);
     if (exists != null && exists > 0) {

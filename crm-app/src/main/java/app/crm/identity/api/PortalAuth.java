@@ -40,6 +40,9 @@ public interface PortalAuth {
   /** 按推广链接 Cookie 的令牌回当前推荐人（G1）；没有、过期、码已无效（含 IB 被禁用，AC-01-04）回空。按 IP 限次（同 /promo） */
   Optional<Referrer> referrer(String promoToken, String ip);
 
+  /** B6-11b 禁用客户（KH-12★，R-01-15）：撤销这个客户的全部门户会话。在调用方事务里写；解禁不恢复（R-01-16） */
+  void revokeAllSessions(long customerId);
+
   /** 注册页常量（G3） */
   Config config();
 

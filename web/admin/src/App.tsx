@@ -31,6 +31,7 @@ import { PlansPage } from './pages/PlansPage';
 import { IbAppsPage, IbApplyWizard } from './pages/IbApplyPage';
 import { IbTreePage } from './pages/IbTreePage';
 import { ReconDiffPage } from './pages/ReconDiffPage';
+import { RestoreCheckPage } from './pages/RestoreCheckPage';
 
 /**
  * 示例页 /_examples/list（DataList 的各个状态，第 1 批 D4-2）：只进开发、测试构建。白名单写法（PR #27 联合审查 🟢2）：
@@ -85,6 +86,7 @@ export function App() {
         <Route path="/mt5/:tab" element={<MtPage />} />
         <Route path="/funds" element={<FundsPage />} />
         <Route path="/funds/recon" element={<ReconDiffPage />} />
+        <Route path="/funds/restore-check" element={<RestoreCheckPage />} />
         <Route path="/report" element={<ReportPage />} />
         <Route path="/perf" element={<PerfPage />} />
         <Route path="/risk" element={<RiskPage />} />

@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# 生产机主流程演示（第 8 批 B8-1，C166）：在 CI 的一次性 Ubuntu 虚拟机上，照 Amos 在空机器上的顺序真跑一遍
+#   ① sudo crm install --production → ② sudo crm setup（中文向导，隐藏输入）→ ③ 定时器的 crm update 拉镜像、第一次启动
+#   → ④ sudo crm operators list → ⑤ 再发一版、定时器换上 → ⑥ sudo crm rollback --confirm 回到上一版 → ⑦ sudo crm update --resume 回到最新版
+# 只在 CI 里跑（会写 /opt/crm、/etc/systemd、开 crm 的定时器、装 auditd 锁 loginuid、占 80 / 443），本机和服务器上都不要跑。
+#
+# 和真生产机不一样的地方（都是 CI 做不到或不该做的，逐条写在这里，审查看得见）：
+#   - 镜像：生产机拉 ghcr.io/dollar3651314/crm-*:production；这里起一个本机镜像仓库（127.0.0.1:5000），把这次 CI 构建的 crm-*:local
+#     加一层"版本号"标签推进去当 production 标签，.env 里的三个镜像变量改指它（install 写的模板值本身由 deploy/crm.test.mjs 核对）
+#     生产只认的仓库前缀（PROD_IMAGE_REGISTRY，写死在 crm 脚本里、不从 .env 读）在装好的 /opt/crm/crm 里改成本机仓库，只改那一行
+#   - 外部密钥：setup 里输的全是假值（.invalid 域名、写明 fake 的字符串），不连真 MT5、TopUP、Resend、Healthchecks；
+#     发信服务器另外改成 smtp.mainflow.invalid（CRM_SMTP_HOST，不是 setup 的项），免得拿假钥匙去连 Resend
+#   - 执行人核对：CI 的虚拟机既不是 SSH 登录、也不是控制台终端，真核对一定拒绝（deploy/crm.test.mjs 测了每条路）。
+#     rollback、update --resume 这两步 source 装好的 /opt/crm/crm、只把 check_operator 换成放行再调 main，别的逻辑原样执行
+#   - 证书：没有 Let's Encrypt，web 的 80 只回答证书验证、别的回 503（健康检查照常通过），443 不验
+set -euo pipefail
+[ "${CI:-}" = true ] || { echo "只在 CI 里跑（会改整台机器）"; exit 2; }
+
+REG=127.0.0.1:5000
+HOME_DIR=/opt/crm
+CRM="sudo $HOME_DIR/crm"
+REGISTRY_IMAGE='registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373'
+step() { printf '\n==== %s\n' "$*"; }
+fail() { printf '主流程失败：%s\n' "$*"; exit 1; }
+
+# 推一版：每个应用镜像加一层带版本号标签的镜像（record_release 从 org.opencontainers.image.revision 读版本号），推成 production 标签
+publish() { # $1 版本号（7 位十六进制）
+  local s
+  for s in crm-app crm-mt-gateway crm-web; do
+    printf 'FROM %s:local\nLABEL org.opencontainers.image.revision=%s\n' "$s" "$1" | docker build -q -t "$REG/$s:production" - >/dev/null
+    docker push -q "$REG/$s:production" >/dev/null
+  done
+  echo "已推 $1 → $REG/crm-*:production"
+}
+running_rev() {
+  local cid
+  cid="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app | sed -n 1p)"
+  [ -n "$cid" ] || return 0
+  docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(docker container inspect -f '{{.Image}}' "$cid")" 2>/dev/null || true
+}
+app_healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' crm-crm-app-1 2>/dev/null || true)" = healthy ]; }
+wait_for() { # $1 秒数，$2 说明，其余是判断命令
+  local limit=$1 what=$2 t=0; shift 2
+  until "$@"; do
+    t=$((t + 10)); [ "$t" -le "$limit" ] || { sudo journalctl -u crm-deploy.service --no-pager -n 80 || true; fail "$limit 秒内没等到：$what"; }
+    sleep 10
+  done
+  echo "✓ $what（约 $t 秒）"
+}
+releases() { sudo cat "$HOME_DIR/.releases" 2>/dev/null | wc -l; }
+# 给 wait_for 用的判断：每次调用时重新读（把 $(releases) 直接写在 wait_for 的参数里，只在调用那一刻展开一次，第一次 CI 就卡在这里）
+releases_at_least() { [ "$(releases)" -ge "$1" ]; }
+rev_is() { [ "$(running_rev)" = "$1" ]; }
+
+step "准备：拆掉前面 e2e 起的整套（只按 compose 项目名 crm 认；不用 docker compose：它要先解析 e2e 的必填变量）"
+docker ps -aq --filter label=com.docker.compose.project=crm | xargs -r docker rm -f -v >/dev/null
+docker volume ls -q --filter label=com.docker.compose.project=crm | xargs -r docker volume rm >/dev/null
+docker network ls -q --filter label=com.docker.compose.project=crm | xargs -r docker network rm >/dev/null
+step "准备：本机镜像仓库 + 第一版（1111111）"
+docker run -d --name crm-mainflow-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE" >/dev/null
+for _ in $(seq 1 30); do curl -fsS "http://$REG/v2/" >/dev/null 2>&1 && break; sleep 1; done
+publish 1111111
+
+step "① sudo crm install --production（默认开 loginuid 加固）"
+sudo deploy/crm install --production
+sudo test -f "$HOME_DIR/compose.yml" || fail "没有 $HOME_DIR/compose.yml"
+sudo grep -q '^CRM_DEPLOY=production$' "$HOME_DIR/.env" || fail ".env 不是生产模板"
+if sudo grep -qE '^  mt5-sim:' "$HOME_DIR/compose.yml"; then fail "生产编排里有 mt5-sim 服务"; fi
+systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
+# CI 专用（见开头）：镜像改指本机仓库，发信服务器改成不存在的地址
+sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
+echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
+[ "$(sudo grep -c "^CRM_[A-Z_]*_IMAGE=$REG/" "$HOME_DIR/.env")" = 3 ] || fail "三个镜像变量没改成本机仓库"
+# 生产只认的镜像仓库前缀写死在脚本里（#170 复审 🟡4，不从 .env 读），CI 改装好的 /opt/crm/crm 里这一行（只改这一行，改完核对）
+sudo sed -i -E "s#^PROD_IMAGE_REGISTRY=ghcr\.io/dollar3651314\$#PROD_IMAGE_REGISTRY=$REG#" "$HOME_DIR/crm"
+[ "$(sudo grep -c "^PROD_IMAGE_REGISTRY=$REG\$" "$HOME_DIR/crm")" = 1 ] || fail "装好的 crm 里镜像仓库前缀没改成本机仓库"
+
+step "  setup 之前：定时器的 crm update 只说缺哪些变量名、不启动"
+$CRM update | tee /tmp/mainflow-update0.txt
+grep -q 'crm setup' /tmp/mainflow-update0.txt || fail "缺外部变量时没提示用 crm setup"
+[ -z "$(docker ps -q --filter label=com.docker.compose.project=crm)" ] || fail "setup 之前就起了容器"
+
+step "② sudo crm setup（在伪终端里逐项输入假值；核对屏幕输出里一个值都没有）"
+# 假值，格式和 setup 的核对规则一致；顺序同 deploy/crm 的 SETUP_ITEMS
+sudo python3 -I - "$HOME_DIR/crm" \
+  'https://mt5.mainflow.invalid' '1000' 'fake-mt5-password-1' \
+  'https://topup.mainflow.invalid' 'fake-topup-key-00000001' 'fake-topup-secret-000001' \
+  're_fake_mainflow_00000001' 'noreply@mainflow.invalid' 'https://hc.mainflow.invalid/ping/fake' \
+  'ops@mainflow.invalid' 'US,KP' 'crm.mainflow.invalid' <<'PY'
+import os, pty, select, sys, time
+tool, vals = sys.argv[1], sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(tool, [tool, "setup"])
+out, i, end = b"", 0, time.time() + 120
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 1)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    sys.stdout.write(chunk.decode("utf-8", "replace")); sys.stdout.flush()
+    # 提示语以全角冒号结尾、不换行：等 read -s 关掉回显再输
+    if i < len(vals) and out.rstrip(b" ").endswith("：".encode()):
+        time.sleep(0.5)
+        os.write(fd, vals[i].encode() + b"\r")
+        i += 1
+_, st = os.waitpid(pid, 0)
+text = out.decode("utf-8", "replace")
+leaked = [n for n, v in enumerate(vals) if v in text]
+if i != len(vals): sys.exit("setup 只问了 %d 项（应 %d 项）" % (i, len(vals)))
+if leaked: sys.exit("setup 的屏幕输出里出现了输入的值（第 %s 项）" % leaked)
+if "启动检查：通过" not in text: sys.exit("setup 最后的启动检查没通过")
+sys.exit(os.waitstatus_to_exitcode(st))
+PY
+[ "$(sudo stat -c '%a' "$HOME_DIR/.env")" = 600 ] || fail ".env 权限不是 600"
+
+step "③ 发布并启动：等定时器每分钟的 crm update 第一次起来（新装库跑全部迁移）"
+# 上限 600 秒：e2e job 30 分钟，前面冒烟用到约 16 分钟，这一步正常约 6 分钟；以前 1200 秒比剩余时间长，卡住时 job 被"取消"、
+# 诊断那一步不跑（B8-3 协调）。新装库跑全部迁移本机 / CI 约 68 秒（V13 种 100 万登录号），600 秒仍有余量
+wait_for 600 "crm-app 健康" app_healthy
+wait_for 120 "记下第一版" releases_at_least 1
+[ "$(running_rev)" = 1111111 ] || fail "跑的不是第一版（$(running_rev)）"
+for s in mysql redis mt-gateway crm-app web; do
+  [ -n "$(docker ps -q --filter label=com.docker.compose.project=crm --filter "label=com.docker.compose.service=$s")" ] || fail "$s 没在跑"
+done
+[ -z "$(docker ps -a -q --filter label=com.docker.compose.service=mt5-sim)" ] || fail "生产机起了 mt5-sim"
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' crm-crm-app-1 | grep -qx 'SPRING_PROFILES_ACTIVE=prod' || fail "crm-app 的 profile 不是 prod"
+curl -fsS http://127.0.0.1:8081/api/ping >/dev/null || true
+
+step "④ sudo crm operators list"
+$CRM operators list
+
+step "⑤ 再发一版（2222222），等定时器换上"
+publish 2222222
+wait_for 600 "换上第二版" rev_is 2222222
+wait_for 120 "记下第二版" releases_at_least 2
+sudo cat "$HOME_DIR/.releases"
+
+# CI 专用的执行人核对放行（见开头）：其余原样执行装好的 /opt/crm/crm
+# 只跳过"认不认这个人"，照样 identify（审计要带登录身份；第 3 次 CI 没调它，审计因 id_path 未设没记进去）
+as_operator() { sudo bash -c 'source /opt/crm/crm; check_operator() { identify; say "（CI：执行人核对放行，登录身份 $id_path；真核对见 deploy/crm.test.mjs）"; }; main "$@"' _ "$@"; }
+# 告警、审计都报进了 crm-app（报不进去的才留在队列里）
+queue_empty() { sudo test ! -s "$HOME_DIR/.ops-queue" || { sudo cat "$HOME_DIR/.ops-queue"; fail "还有告警 / 审计没报进 crm-app"; }; }
+
+step "⑥ sudo crm rollback --operator CI：先看计划，再 --confirm（定时器正在更新时拿不到锁就重试）"
+set +e; as_operator rollback --operator CI; rc=$?; set -e
+[ "$rc" = 2 ] || fail "不带 --confirm 应只打印计划、退出码 2（实际 $rc）"
+ok=0
+for _ in $(seq 1 12); do
+  if as_operator rollback --operator CI --confirm; then ok=1; break; fi
+  sleep 10
+done
+[ "$ok" = 1 ] || fail "回滚没成功"
+[ "$(running_rev)" = 1111111 ] || fail "回滚后跑的不是第一版（$(running_rev)）"
+sudo test -f "$HOME_DIR/.paused" || fail "回滚后没有暂停记号"
+out=$($CRM update)
+grep -q '自动更新已暂停' <<<"$out" || fail "回滚后 crm update 没有跳过：$out"
+sleep 75
+[ "$(running_rev)" = 1111111 ] || fail "暂停期间定时器把版本换回去了"
+app_healthy || fail "回滚后 crm-app 不健康"
+queue_empty
+echo "✓ 回滚的审计已报进 crm-app"
+
+step "⑦ sudo crm update --resume --operator CI：恢复自动更新，回到 production 标签（第二版）"
+ok=0
+for _ in $(seq 1 12); do
+  if sudo test ! -f "$HOME_DIR/.paused"; then ok=1; break; fi
+  as_operator update --resume --operator CI && { ok=1; break; }
+  sleep 10
+done
+[ "$ok" = 1 ] || fail "恢复自动更新没成功"
+wait_for 600 "回到第二版" rev_is 2222222
+app_healthy || fail "恢复后 crm-app 不健康"
+sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加文件还在"
+queue_empty
+echo "✓ 恢复自动更新的审计已报进 crm-app"
+
+step "加固检查（只读）"
+$CRM harden-check || true
+
+echo
+echo "主流程通过：install --production → setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume"

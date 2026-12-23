@@ -73,6 +73,9 @@ import javax.tools.ToolProvider;
  *   <li>{@link #R_COMPILE}</li>
  * </ol>
  * 另有规则 13 {@link #R_CTE_FIRST}、规则 14 {@link #R_READ_WRITE}，也进 {@link Result#problems}。
+ * <p><b>规则 15</b> {@link #R_SNAP_FIRST}（"RR 快照早于加锁"第 7 次，#161 审查 🔴2，C165 ③）：事务里快照已由之前的普通读定下（不论哪张表、
+ * 含 PLAIN_READ_OK 登记的），之后的每一处加锁读都报，键"规则15 | 读 定快照的方法 → 锁 加锁的方法"。结果单独放在 {@link Result#snapFirst}，
+ * 没有存量名单、没有豁免（PlainReadFirstTest）。和规则 8～10 一样沿调用链走；{@code REQUIRES_NEW} 在外层事务里被调时按并进外层算（宁可多报）。
  * <p><b>规则 14 查什么、查不到什么</b>（#99 审查 🔴，"RR 快照早于加锁"第 5 次）：只看<b>审批处理器</b>（{@link Registry#subjectLockers} 所在接口的任一方法）
  * 及它调到的方法里的 UPDATE / DELETE / REPLACE——本事务之前普通读过这张表、却没锁过它（没加锁读过、所在层也没锁过）就报；WHERE 里比较 status 的 UPDATE 算带条件、不报，
  * 而且之后本事务再写这张表也不报（改到了就是锁住了）。INSERT 不管（新行不是从快照里选的）。按表比、不按行比：同一张表别的行加锁读过、选行却用普通读的（#99 修的
@@ -175,6 +178,10 @@ final class LockOrder {
       + "只拿不可变字段的普通读在 LockOrder.PLAIN_READ_OK 登记「调用方法 → 被调方法」和原因";
   static final String R_BASELINE = "规则 12（存量名单只减不增）：PlainReadBaseline 只收 staging 9443546 上已有的规则 8～10 违反（Amos 2026-12-19 定：检查先上线，存量冻结，"
       + "第 8 批后的优化列表处理阶段再修）。不在名单里的新违反照报，新代码按规则 8～10 的改法改好，不许往名单里加；名单里已经不再命中的条目要删掉";
+  static final String R_SNAP_FIRST = "规则 15（事务里加锁读排在所有普通读之前）：MySQL 可重复读下，事务里第一次普通读（不管读哪张表）就定下整个事务的快照；"
+      + "之后再加锁读，锁住的是最新行，但本事务之后的普通读（含调到的别的方法里的）读的仍是加锁之前的快照，并发改过的行看不到"
+      + "（\"RR 快照早于加锁\"第 7 次，#161 撤限制：REQUIRES_NEW 回调第一句普通读 recon_diff、之后才锁 customer；规则 8、9 按表比，跨表抓不到）。"
+      + "改法：把加锁读挪到本事务第一次普通读之前（先锁、再读）；或把加锁前的普通读挪到事务外。PLAIN_READ_OK 登记的普通读也算（照样定快照）。没有豁免名单";
   static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -258,6 +265,7 @@ final class LockOrder {
       Map.entry("app.crm.admin.auth.StaffAuthRepo#reviewerForShare", "员工行"),
       // fund_tx 有「资金单」「出金单」两层以后（第 4 批 Q1 A），第 3 批划转 / 互转锁 fund_tx 的三处登记「资金单」，顺序和以前一样（资金单 → 钱包）
       Map.entry("app.crm.funds.transfer.TransferService#claim", "资金单"),
+      Map.entry("app.crm.funds.transfer.TransferService#toRestoreManual", "资金单"), // 第 7 批 B7-4
       Map.entry("app.crm.funds.transfer.TransferService#lock", "资金单"),
       Map.entry("app.crm.funds.transfer.TransferService#unfrozenAtLocked", "资金单"),
       Map.entry("app.crm.funds.transfer.AccountTransferService#lock", "资金单"),
@@ -308,7 +316,7 @@ final class LockOrder {
    * 只许登记读不可变字段（客户号、类型码、发起人、关联单号）的调用；读状态、金额等会变的字段不许登记，要改成加锁读。
    */
   static final Map<String, String> PLAIN_READ_OK = Map.of(
-      "app.crm.approval.api.ApprovalCenter#lock → app.crm.approval.internal.ApprovalRepo#peek",
+      "app.crm.approval.api.ApprovalCenter#inTx → app.crm.approval.internal.ApprovalRepo#peek",
       "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
       "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
       "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
@@ -317,10 +325,11 @@ final class LockOrder {
       "只读 ib_node.customer_id：IB 节点和客户一一对应，建了不改（没有改 customer_id 的写法）；所选上级在 lockSubject 的 probe 里已锁住、确认存在。状态、上级一律用锁住时的",
       "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#nodeOfCustomer",
       "只读 ib_node.id（按 customer_id）：客户默认上级（客户 id）对应的 IB 节点，一一对应、建了不改；只用来比「所选上级是不是现在的默认上级」，状态、上级一律用锁住时的",
-      "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#lockSubject → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
-      "提佣处理器锁之前只拿客户号去锁两只钱包（技术方案 6.11：按钱包 id 从小到大锁佣金钱包和主钱包，再锁提佣单），提佣单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
       "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#involvedCustomers → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
-      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿");
+      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿",
+      // 第 6 批 B6-10 登记（我方）：注册时分到销售发 E-03 站内信，写客户号
+      "app.crm.sales.internal.SalesRepo#firstSegment → app.crm.sales.internal.SalesRepo#customerNo",
+      "只读 customer.customer_no 写进给销售的站内信（说明书 32 的 E-03）：客户号建了不改；分配用的销售、来源都是本方法自己算的，不从这次读拿");
 
   record Registry(List<Level> order, Map<String, String> sites, Map<String, String> extraEntries, Map<String, String> relock,
       Set<String> subjectLockers, Map<String, String> plainReadOk, Map<String, String> plainReadBaseline) {
@@ -350,10 +359,13 @@ final class LockOrder {
     }
   }
 
-  /** 分析结果：锁顺序违规（规则 1～7，每条一行）、扫到的加锁点数、入口数；加锁前后普通读的违规（规则 8～11）、扫到的普通读数 */
-  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites) {
+  /**
+   * 分析结果：锁顺序违规（规则 1～7，每条一行）、扫到的加锁点数、入口数；加锁前后普通读的违规（规则 8～11）、扫到的普通读数；
+   * 规则 15（快照定下之后才加锁，不论哪张表）单独一份 {@code snapFirst}，没有存量名单、没有登记豁免（PlainReadFirstTest）
+   */
+  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites, List<String> snapFirst) {
     Result(List<String> problems, int lockSites, int entries) {
-      this(problems, lockSites, entries, List.of(), 0);
+      this(problems, lockSites, entries, List.of(), 0, List.of());
     }
   }
 
@@ -572,7 +584,7 @@ final class LockOrder {
     }
     int reads = 0;
     for (MInfo m : bodies) for (Event e : m.events) if (e.kind == Kind.READ) reads++;
-    return new Result(problems, sites.size(), entries, w.plainReads, reads);
+    return new Result(problems, sites.size(), entries, w.plainReads, reads, w.snapFirst);
   }
 
   /** 一处加锁读属于哪一层；有问题的写进 problems，返回 level = -1 */
@@ -1242,6 +1254,8 @@ final class LockOrder {
     final List<String> ctx = new ArrayList<>();
     /** 规则 8～11 的结果 */
     final List<String> plainReads = new ArrayList<>();
+    /** 规则 15 的违反（键：读定快照的方法 → 加锁的方法，不带行号） */
+    final List<String> snapFirst = new ArrayList<>();
     final Set<String> usedReadOk = new HashSet<>();
     final Set<String> usedBaseline = new HashSet<>();
     /** 在 PLAIN_READ_OK 登记的调用里（> 0：普通读不报规则 8～10） */
@@ -1346,9 +1360,9 @@ final class LockOrder {
     State read(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
       if (!inTx) return s;
       State base = s == null ? new State(-1, null, Set.of()) : s;
-      String snap = base.snap() != null ? base.snap() : e.where;
-      if (exempt > 0) return new State(base.level(), base.where(), base.held(), snap, base.locked(), base.read());
       String reader = stack.isEmpty() ? "?" : stack.peek().key;
+      String snap = base.snap() != null ? base.snap() : reader + SEP + e.where;
+      if (exempt > 0) return new State(base.level(), base.where(), base.held(), snap, base.locked(), base.read());
       if (subject != null) {
         report("规则10 | " + subject + " → 读 " + reader + "（" + String.join("、", e.tables) + "）",
             R_SUBJECT + "：入口 " + entry.key + "（" + entry.where + "），" + subject + " 的调用链（" + chain(stack) + "）在 " + e.where
@@ -1358,7 +1372,7 @@ final class LockOrder {
         String lockedAt = find(base.locked(), t);
         if (lockedAt != null) {
           report("规则8 | 锁 " + method(lockedAt) + "（" + t + "）→ 读 " + reader,
-              R_SNAPSHOT + "：入口 " + entry.key + "（" + entry.where + "）里快照在 " + base.snap() + " 定下，之后在 " + at(lockedAt) + " 加锁读 " + t
+              R_SNAPSHOT + "：入口 " + entry.key + "（" + entry.where + "）里快照在 " + at(base.snap()) + " 定下，之后在 " + at(lockedAt) + " 加锁读 " + t
               + "，又在 " + e.where + "（" + chain(stack) + "）普通读 " + t + "：" + e.sql);
         }
       }
@@ -1461,7 +1475,7 @@ final class LockOrder {
       State s = in;
       for (Event e : m.events) {
         switch (e.kind) {
-          case LOCK -> s = lock(e, s, inTx, entry);
+          case LOCK -> s = lock(e, s, inTx, stack, entry);
           case CALL -> s = call(e, s, inTx, env, stack, entry);
           case PARAM -> {
             State best = s;
@@ -1482,10 +1496,17 @@ final class LockOrder {
       return s;
     }
 
-    State lock(Event e, State s, boolean inTx, MInfo entry) {
+    State lock(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
       // 事务外的加锁读：语句结束锁就放，不计层、不算走到入口
       if (!inTx) return s;
       Site site = sites.get(e);
+      if (s != null && s.snap() != null) {
+        // 规则 15（"RR 快照早于加锁"第 7 次）：快照已由本事务之前的普通读定下（不论哪张表），之后的加锁读一律报
+        String locker = site != null ? site.method() : method(stack);
+        String key = "规则15 | 读 " + method(s.snap()) + " → 锁 " + locker;
+        if (reported.add(key)) snapFirst.add(R_SNAP_FIRST + "：入口 " + entry.key + "（" + entry.where + "）里先在 " + at(s.snap()) + "（" + method(s.snap()) + "）普通读定下快照，之后在 "
+            + e.where + "（" + chain(stack) + "）加锁读：" + e.sql + "（键：" + key + "）");
+      }
       reached.add(e);
       if ((s == null || (s.snap() == null && s.held().isEmpty())) && consistentPart(e.sql) && reported.add("规则13|" + e.where)) {
         problems.add(R_CTE_FIRST + "：入口 " + entry.key + "（" + entry.where + "）里快照还没定，" + e.where + " 的加锁读带 CTE、子查询或 JOIN：" + e.sql);

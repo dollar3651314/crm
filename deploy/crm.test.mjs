@@ -44,17 +44,42 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   const fail = opts.fail ? `case "$*" in *'${opts.fail}'*) echo "$*" >> "${bin}/calls"; exit 1 ;; esac\n` : '';
   writeFileSync(
     join(bin, 'docker'),
-    `#!/bin/sh\ncase "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; sed "s/${COOKIE_PLACEHOLDER}/\${CRM_COOKIE_SECURE:-false}/" "${bin}/config"; exit 0 ;; esac\n${fail}` +
+    // 第 7 批 B7-1（#143 🟡1）：compose 调用时环境里还剩的插值变量记到 composeenv（应当是空的）
+    `#!/bin/sh\ncase "$1" in compose) env | grep -E '^(CRM_PROFILE|CRM_SIM_PROFILE|COMPOSE_PROFILES|COMPOSE_FILE)=' >> "${bin}/composeenv" ;; esac\n` +
+      `case "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; sed "s/${COOKIE_PLACEHOLDER}/\${CRM_COOKIE_SECURE:-false}/" "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
+      // 第 7 批 B7-6：`compose … logs … crm-app` 回 opts.logs（crm-app 启动日志里的证件密钥自检）
+      `case "$*" in compose*' logs '*) [ -f "${bin}/logs" ] && cat "${bin}/logs"; exit 0 ;; esac\n` +
+      // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
+      `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; esac; ` +
+      `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; esac; ` +
+      `case "$in" in *'restore.sql'*) [ -f "${bin}/mysqlfail" ] && exit 1 ;; esac; exit 0 ;; esac\n` +
       `case "$1" in compose) echo "\${CRM_ADMIN_URL:-}" >> "${bin}/adminurl"; echo "\${CRM_COOKIE_SECURE:-}" >> "${bin}/cookiesecure" ;; esac\n` +
       `if [ "$1" = exec ]; then cat >> "${bin}/execin"; echo >> "${bin}/execin"; cat "${bin}/exec"; exit 0; fi\n` +
+      // 正在跑的 crm-app 容器的环境变量（B7-1 生产判断）：appenv 没有 = inspect 失败；noapp = 没在跑
+      // opts.apps（#143 复审 ①）：多个 crm-app 容器，ps 列出 app1、app2…，各自的环境变量在 appenv-<id>（null = 这个读不到）
+      `case "$*" in inspect*Config.Env*) eval "last=\\\${$#}"; if [ -f "${bin}/appids" ]; then [ -f "${bin}/appenv-$last" ] || exit 1; cat "${bin}/appenv-$last"; exit 0; fi; [ -f "${bin}/appenv" ] || exit 1; cat "${bin}/appenv"; exit 0 ;; ` +
+      `ps*service=crm-app*) [ -f "${bin}/noapp" ] && exit 0; [ -f "${bin}/appids" ] && { cat "${bin}/appids"; exit 0; } ;; esac\n` +
       `if [ "$1" = inspect ]; then [ -f "${bin}/inspect" ] || exit 1; cat "${bin}/inspect"; exit 0; fi\n` +
       `if [ "$1" = ps ]; then case "$*" in *' -q '*) echo cid123 ;; *) cat "${bin}/ps" ;; esac; fi\nexit 0\n`,
   );
   chmodSync(join(bin, 'docker'), 0o755);
   const read = (f) => (existsSync(join(bin, f)) ? readFileSync(join(bin, f), 'utf8') : '');
   if (opts.inspect !== undefined) writeFileSync(join(bin, 'inspect'), opts.inspect);
-  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), setDf: (p) => writeFileSync(join(bin, 'dfpct'), String(p)), calls: () => read('calls'), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
+  writeFileSync(join(bin, 'tables'), opts.tables ?? 'sys_param\tBASE TABLE\nrestore_state\tBASE TABLE\nv_x\tVIEW\n');
+  writeFileSync(join(bin, 'dump'), opts.dump ?? '-- 假的 mysqldump\nCREATE TABLE sys_param (k INT);\n');
+  writeFileSync(join(bin, 'countq'), "SELECT 'audit_log', COUNT(*) FROM `audit_log`\nSELECT 'restore_state', COUNT(*) FROM `restore_state`\n");
+  writeFileSync(join(bin, 'counts'), opts.counts ?? 'audit_log\t12\nflyway_schema_history\t55\nrestore_state\t0\nsys_param\t9\n');
+  if (opts.mysqlFail) writeFileSync(join(bin, 'mysqlfail'), '');
+  writeFileSync(join(bin, 'refused'), opts.refused ?? '2\n');
+  if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
+  if (opts.noApp) writeFileSync(join(bin, 'noapp'), '');
+  if (opts.logs !== undefined) writeFileSync(join(bin, 'logs'), opts.logs);
+  if (opts.apps) {
+    writeFileSync(join(bin, 'appids'), opts.apps.map((_, i) => `app${i + 1}\n`).join(''));
+    opts.apps.forEach((p, i) => p !== null && writeFileSync(join(bin, `appenv-app${i + 1}`), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${p}\nTZ=UTC\n`));
+  }
+  return { bin, setInspect: (t) => writeFileSync(join(bin, 'inspect'), t), setDf: (p) => writeFileSync(join(bin, 'dfpct'), String(p)), calls: () => read('calls'), mysqlIn: () => read('mysqlin').split('\n----\n').filter(Boolean), adminUrl: () => read('adminurl'), cookieSecure: () => [...new Set(read('cookiesecure').split('\n').filter(Boolean))], configCalls: () => read('configcalls'), composeEnv: () => read('composeenv'), execIn: () => read('execin').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 /** PATH 里只有基本命令（没有 docker） */
 function pathWithout() {
@@ -1221,4 +1246,1105 @@ test('kyc-orphans（第 2 轮 🟡10）：只调 /internal/ops/kyc-orphans 一�
   const text = readFileSync(CRM, 'utf8');
   const fn = text.slice(text.indexOf('cmd_kyc_orphans() {'), text.indexOf('cmd_whoami() {'));
   assert.doesNotMatch(fn, /\brm\b|find .*-delete|unlink/, 'kyc-orphans 的代码里不该有删除');
+});
+
+// ---- 第 7 批 B7-1：crm backup --test-only、crm restore（AC-43-14；安全验收 ①②；只动 crm）----
+const PROD = resolved({ 'crm-app': { mem_limit: 316 * MB, memswap_limit: 316 * MB, environment: { SPRING_PROFILES_ACTIVE: 'prod', CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } } });
+const REQUIRED_TABLES = { audit_log: 3, flyway_schema_history: 55, restore_state: 0, sys_param: 9 };
+/** 一份 crm backup 写的那种备份（.sql.gz + 同名 .meta.json）；over 改元数据 */
+function backupFile(over = {}, sql = '-- 备份里的 SQL\nCREATE TABLE sys_param (k INT);\n') {
+  const dir = tmp('crm-bak-');
+  const f = join(dir, 'crm-test-20261222T030000Z.sql.gz');
+  writeFileSync(f, execFileSync('gzip', ['-c'], { input: sql }));
+  const sha = execFileSync('sha256sum', [f], { encoding: 'utf8' }).split(' ')[0];
+  const meta = { format: 1, kind: 'test-only', database: 'crm', backupAtUtc: '2026-12-22 03:00:00', file: 'crm-test-20261222T030000Z.sql.gz', sha256: sha, tables: REQUIRED_TABLES, ...over };
+  writeFileSync(join(dir, 'crm-test-20261222T030000Z.meta.json'), JSON.stringify(meta));
+  return f;
+}
+/** 带终端（have_tty 换成真）、输入 input 执行；crm update 没在跑 */
+const restoreRun = (args, fake, d, input = '', { tty = true, env = {}, busy = 'return 1' } = {}) =>
+  spawnSync('bash', ['-c', `source "$1"; source "$2"; have_tty() { ${tty ? 'return 0' : 'return 1'}; }; deploy_service_busy() { ${busy}; }; sleep() { :; }; shift 2; main "$@"`, '_', CRM, fake, ...args], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), ...env, PATH: `${d.bin}:${process.env.PATH}` },
+    input,
+    encoding: 'utf8',
+  });
+// 写死的目标（只动 crm）：compose 项目 crm、mysql 服务、迁移账号连 crm 库；只停 crm-app、mt-gateway
+const MYSQL_EXEC = 'exec -T mysql sh -c MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_migrate "$@" crm _';
+const composeCalls = (d) => d.calls().split('\n').filter((l) => l.startsWith('compose '));
+/** 库没动：没有任何 compose 调用（停容器、进 mysql、起容器都没有），也没进 mysql */
+function dbUntouched(d, why) {
+  assert.deepEqual(composeCalls(d), [], `${why}：不该停容器或进 mysql`);
+  assert.deepEqual(d.mysqlIn(), [], `${why}：不该进 mysql`);
+}
+
+test('B7-1 AC-43-14 a crm restore：先不输入、再输"旧实例停了" → 不执行、库不动、记"拒绝·服务器命令"（含输入内容）；再输"旧实例已停止" → 只停 crm 两个容器、只导 crm 库、写暂停状态、再起应用', () => {
+  const f = backupFile();
+  for (const [input, why] of [['\n', /旧实例确认不对（没有输入；/], ['旧实例停了\n', /旧实例确认不对（输入了 5 个字、开头"旧实"；/]]) {
+    const d = fakeDocker();
+    const home = tmp('crm-home-');
+    const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, input, { env: { CRM_HOME: home } });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, why);
+    assert.match(r.stdout, /库没动/);
+    dbUntouched(d, input);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+    const [body] = d.execIn();
+    assert.equal(body.command, 'restore');
+    assert.equal(body.operator, 'Amos');
+    assert.match(body.why, why);
+    assert.equal(body.identity.loginUser, 'amos');
+    // 🟡5：审计和屏幕都不留原始输入（只留几个字、开头 2 个字）
+    assert.doesNotMatch(JSON.stringify(body) + r.stdout, /旧实例停了/);
+    assert.deepEqual(readdirSync(home), [], '没留下恢复记号');
+  }
+  const d = fakeDocker();
+  const home = tmp('crm-home-');
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_HOME: home } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /恢复点 2026-12-22 03:00:00 UTC/);
+  assert.match(r.stdout, /✓ 已恢复到 2026-12-22 03:00:00 UTC 的备份/);
+  assert.deepEqual(resetCalls(d), [], '成功不记"被拒"');
+  const pre = `compose -p crm -f ${home}/compose.yml --env-file ${home}/.env`;
+  assert.deepEqual(composeCalls(d), [
+    `${pre} stop crm-app mt-gateway`,
+    `${pre} ${MYSQL_EXEC} -N -B`,
+    `${pre} ${MYSQL_EXEC} -N -B`,
+    `${pre} ${MYSQL_EXEC}`,
+    `${pre} up -d --no-deps --wait --wait-timeout 240 crm-app mt-gateway`,
+  ]);
+  const [rq, q, imp] = d.mysqlIn();
+  assert.match(rq, /action = '拒绝·服务器命令' AND .*'restore' AND at_utc >= UTC_TIMESTAMP\(\) - INTERVAL 24 HOUR/);
+  assert.match(q, /table_schema = DATABASE\(\)/);
+  // 一个会话：先删 crm 库现有的表 → 导入备份 → 参数 → 写暂停状态（顺序不能反）
+  const at = (s) => imp.indexOf(s);
+  for (const s of ['DROP TABLE `sys_param`;', 'DROP TABLE `restore_state`;', 'DROP VIEW `v_x`;', '-- 备份里的 SQL', "@ack = '旧实例已停止'", "@actor = '服务器命令·Amos'", '-- restore.sql 开始']) {
+    assert.ok(at(s) >= 0, `导入里没有 ${s}`);
+  }
+  assert.ok(at('DROP VIEW `v_x`;') < at('-- 备份里的 SQL') && at('-- 备份里的 SQL') < at('SET @operator') && at('SET @operator') < at('-- restore.sql 开始'));
+  assert.match(imp, /@restore_point = '2026-12-22 03:00:00'/);
+  assert.match(imp, /@backup = 'crm-test-20261222T030000Z\.sql\.gz'/);
+  assert.match(imp, /"loginUser": "amos"/);
+  assert.match(imp, /@refused = 2;/, '🟡4：导入前数的被拒次数带进恢复审计');
+  assert.match(imp, /'refusedBefore24h', @refused/);
+  assert.match(r.stdout, /在途的出金、调账、划转单还不会自动停/, 'B7-2 合入前如实说');
+  assert.doesNotMatch(r.stdout, /出金不发/);
+  assert.match(imp, /'withdraw\.enabled', '0'.*'DEPOSIT_ENABLED', '0'.*'MT_OPEN_PAUSED', '1'.*'REGISTER_PAUSED'.*'TRANSFER_ENABLED', '0'/);
+  assert.match(imp, /INSERT INTO restore_state .* VALUES \(1, 1, /);
+  assert.deepEqual(readdirSync(home), [], '恢复记号删了');
+});
+
+test('B7-1 AC-43-14 b crm restore：直接输"已轮换密钥"也能继续，参数里记的是"已轮换密钥"；控制台 root 的经办人照 crm-app 的写法', () => {
+  const d = fakeDocker();
+  const r = restoreRun(['restore', backupFile(), '--operator', 'Amos'], sys(), d, '已轮换密钥\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(d.mysqlIn()[2], /@ack = '已轮换密钥'/);
+  const d2 = fakeDocker();
+  const r2 = restoreRun(['restore', backupFile(), '--operator', 'Amos'], sys({ luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {}, operators: null, locked: false }), d2, '旧实例已停止\n');
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.match(d2.mysqlIn()[2], /@actor = '服务器命令·控制台 root（未锁定，仅记录）·Amos'/);
+});
+
+test('B7-1 crm restore 拒绝：没有终端、不在名单、没 --operator、备份不对（没元数据 / sha256 对不上 / 太老没有 restore_state / 不是 .sql.gz / 不存在）→ 退出码 1、库不动；不是 root、缺参数 → 退出码 2、什么都不调', () => {
+  const ok = backupFile();
+  const cases = [
+    ['没有终端', sys(), ['restore', ok, '--operator', 'Amos'], { tty: false }, /没有终端，不能确认旧实例已停止/],
+    ['不在名单', sys({ luid: '1001', logs: { 70: accepted('bob', FP_BOB) } }), ['restore', ok, '--operator', 'Bob'], {}, /登录名 bob 不在允许名单里/],
+    ['没 --operator', sys(), ['restore', ok], {}, /--operator 必填/],
+    ['没元数据', sys(), ['restore', (() => { const f = backupFile(); rmSync(f.replace('.sql.gz', '.meta.json')); return f; })(), '--operator', 'Amos'], {}, /没有同名的元数据文件/],
+    ['sha256 对不上', sys(), ['restore', backupFile({ sha256: 'ab'.repeat(32) }), '--operator', 'Amos'], {}, /sha256 对不上/],
+    ['太老的备份', sys(), ['restore', backupFile({ tables: { sys_param: 1, audit_log: 1, flyway_schema_history: 50 } }), '--operator', 'Amos'], {}, /没有 restore_state 表/],
+    ['不是 .sql.gz', sys(), ['restore', '/tmp/x.sql', '--operator', 'Amos'], {}, /要是 crm backup 写的 \.sql\.gz/],
+    ['不存在', sys(), ['restore', '/nonexistent/crm-x.sql.gz', '--operator', 'Amos'], {}, /没有这个备份文件/],
+  ];
+  for (const [why, fake, args, o, re] of cases) {
+    const d = fakeDocker();
+    const r = restoreRun(args, fake, d, '旧实例已停止\n', o);
+    assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, re, why);
+    dbUntouched(d, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    assert.equal(d.execIn()[0].command, 'restore', why);
+  }
+  let d = fakeDocker();
+  assert.equal(restoreRun(['restore', ok, '--operator', 'Amos'], sys({ ruid: 1000 }), d, '旧实例已停止\n').status, 2);
+  assert.equal(d.calls(), '');
+  d = fakeDocker();
+  const r = restoreRun(['restore', '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /用法：crm restore/);
+  assert.equal(d.calls(), '');
+});
+
+test('B7-1 安全验收 ① 生产配置：不带 --production → 拒绝、不问、库不动；带了但"确认恢复生产"输错 → 拒绝、库不动；都输对才恢复。读不到 compose 配置按生产', () => {
+  const f = backupFile();
+  let d = fakeDocker('', PROD);
+  let r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /这是生产配置：恢复生产要加 --production/);
+  assert.doesNotMatch(r.stdout, /确认后输入/);
+  dbUntouched(d, '生产没带 --production');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  // 非生产 profile 和 prod 一起带、没设 profile：都按生产（同 ProductionGuard）
+  for (const p of ['staging,prod', '']) {
+    d = fakeDocker('', resolved({ 'crm-app': { mem_limit: 316 * MB, memswap_limit: 316 * MB, environment: { SPRING_PROFILES_ACTIVE: p, CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } } }));
+    r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+    assert.equal(r.status, 1, `${p}：${r.stdout}`);
+    assert.match(r.stdout, /这是生产配置/, p);
+    dbUntouched(d, p);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], p);
+  }
+  d = fakeDocker('', null);
+  r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /这是生产配置/);
+  dbUntouched(d, '读不到配置');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  d = fakeDocker('', PROD);
+  r = restoreRun(['restore', f, '--operator', 'Amos', '--production'], sys(), d, '确认\n旧实例已停止\n');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /恢复生产的确认没输对（输入了 2 个字、开头"确认"）/);
+  dbUntouched(d, '二次确认输错');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  d = fakeDocker('', PROD);
+  r = restoreRun(['restore', f, '--operator', 'Amos', '--production'], sys(), d, '确认恢复生产\n旧实例已停止\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(composeCalls(d).length, 5);
+});
+
+test('B7-1 #143 🟡1 生产判断两处都看：compose 是测试 profile、正在跑的 crm-app 是 prod / 读不到 → 按生产；"Staging"（大小写不对）按生产；crm-app 没在跑只看 compose', () => {
+  const f = backupFile();
+  const staging = (p) => resolved({ 'crm-app': { mem_limit: 316 * MB, memswap_limit: 316 * MB, environment: { SPRING_PROFILES_ACTIVE: p, CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } } });
+  for (const [why, config, opts] of [
+    ['在跑的容器是 prod', resolved(), { appProfiles: 'prod' }],
+    ['在跑的容器 staging,prod', resolved(), { appProfiles: 'staging,prod' }],
+    ['在跑的容器读不到', resolved(), { appProfiles: null }],
+    ['compose 写 Staging', staging('Staging'), {}],
+    ['在跑的容器 Staging', resolved(), { appProfiles: 'Staging' }],
+  ]) {
+    const d = fakeDocker('', config, opts);
+    const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+    assert.equal(r.status, 1, `${why}：${r.stdout}`);
+    assert.match(r.stdout, /这是生产配置/, why);
+    dbUntouched(d, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+  }
+  // 没在跑：只看 compose（测试 profile → 照常恢复）
+  const d = fakeDocker('', resolved(), { appProfiles: null, noApp: true });
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(composeCalls(d).length, 5);
+});
+
+test('B7-1 #143 复审 ① 生产判断每个在跑的 crm-app 容器都查：第二个是 prod / 读不到 → 按生产（restore 和 backup --test-only 都拒绝）；都是测试 profile → 照常', () => {
+  const f = backupFile();
+  for (const [why, apps] of [
+    ['第二个容器是 prod', ['staging,test', 'prod']],
+    ['第三个容器 staging,prod', ['staging', 'test', 'staging,prod']],
+    ['第二个容器读不到', ['staging,test', null]],
+  ]) {
+    let d = fakeDocker('', resolved(), { apps });
+    const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+    assert.equal(r.status, 1, `${why}：${r.stdout}`);
+    assert.match(r.stdout, /这是生产配置/, why);
+    dbUntouched(d, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    assert.equal((d.calls().match(/^inspect -f \{\{range \.Config\.Env\}\}/gm) || []).length >= 2, true, `${why}：每个容器都要 inspect`);
+    const ph = tmp('crm-home-');
+    d = fakeDocker('', resolved(), { apps });
+    const b = restoreRun(['backup', '--test-only'], sys(), d, '', { env: { CRM_HOME: ph } });
+    assert.equal(b.status, 1, `${why}（backup --test-only）：${b.stdout}`);
+    assert.match(b.stdout, /生产配置下不能用 crm backup --test-only/, why);
+    dbUntouched(d, `${why}（备份）`);
+    assert.deepEqual(readdirSync(ph), [], why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+  }
+  const d = fakeDocker('', resolved(), { apps: ['staging,test', 'test'] });
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(composeCalls(d).length, 5);
+});
+
+test('B7-1 #143 🟡1 调 compose 前清掉插值变量（CRM_PROFILE、COMPOSE_PROFILES 等）；直接执行时环境变量 CRM_HOME 不认（只给 source 本文件的测试用）', () => {
+  const d = fakeDocker();
+  const r = restoreRun(['restore', backupFile(), '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_PROFILE: 'staging', CRM_SIM_PROFILE: 'sim', COMPOSE_PROFILES: 'sim', COMPOSE_FILE: '/tmp/x.yml' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(composeCalls(d).length > 0 && d.configCalls() !== '');
+  assert.equal(d.composeEnv(), '', 'compose 调用时环境里不该还有这些变量');
+  for (const cmd of [['restore', backupFile(), '--operator', 'Amos'], ['backup', '--test-only']]) {
+    const home = tmp('crm-home-');
+    const d2 = fakeDocker();
+    const r2 = run(cmd, { CRM_HOME: home, PATH: `${d2.bin}:${process.env.PATH}` });
+    assert.equal(r2.status, 2, r2.stdout + r2.stderr);
+    assert.match(r2.stdout, /环境变量 CRM_HOME 只给测试用/);
+    assert.equal(d2.calls(), '');
+    assert.deepEqual(readdirSync(home), []);
+  }
+});
+
+test('B7-1 #143 🟡2 旧实例确认要一字不差：多一个字、前后多空格、两句连写 → 拒绝、库不动', () => {
+  const f = backupFile();
+  for (const input of ['旧实例已停止了\n', ' 旧实例已停止\n', '旧实例已停止 \n', '旧实例已停止，已轮换密钥\n', '已轮换\n']) {
+    const d = fakeDocker();
+    const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, input);
+    assert.equal(r.status, 1, `${JSON.stringify(input)}：${r.stdout}`);
+    assert.match(r.stdout, /旧实例确认不对（输入了 \d+ 个字/);
+    dbUntouched(d, input);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], input);
+  }
+});
+
+test('B7-1 #143 🟡2 正在跑的 crm update（crm-deploy.service）：等它跑完再停容器；5 分钟还没完 → 不恢复、库不动、删记号', () => {
+  const f = backupFile();
+  const home = tmp('crm-home-');
+  const cnt = join(tmp('crm-busy-'), 'n');
+  writeFileSync(cnt, '0');
+  const d = fakeDocker();
+  // 前两次问还在跑，第三次跑完；每问一次在 docker 调用记录里留一行，核对"停容器"在跑完之后
+  const busy = `n=$(cat '${cnt}'); n=$((n + 1)); echo $n > '${cnt}'; echo "busy-check $n" >> '${d.bin}/calls'; [ $n -lt 3 ]`;
+  const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_HOME: home }, busy });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = d.calls().split('\n').filter(Boolean);
+  assert.deepEqual(lines.filter((l) => l.startsWith('busy-check')), ['busy-check 1', 'busy-check 2', 'busy-check 3']);
+  assert.ok(lines.indexOf('busy-check 3') < lines.findIndex((l) => / stop crm-app mt-gateway$/.test(l)), '跑完才停容器');
+  // 一直在跑：不恢复
+  const d2 = fakeDocker();
+  const h2 = tmp('crm-home-');
+  const r2 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d2, '旧实例已停止\n', { env: { CRM_HOME: h2 }, busy: 'return 0' });
+  assert.equal(r2.status, 1, r2.stdout);
+  assert.match(r2.stdout, /crm-deploy\.service（crm update）5 分钟还没跑完，库没动/);
+  dbUntouched(d2, '一直在跑');
+  assert.deepEqual(readdirSync(h2), [], '记号删了');
+});
+
+test('B7-1 #143 🟡2 crm 库里有认不出的表名（反引号、横杠、空格）→ 一张都不删、不导入、不启动，记号留着', () => {
+  for (const bad of ['a`b', 'a-b', 'a b']) {
+    const d = fakeDocker('', resolved(), { tables: `sys_param\tBASE TABLE\n${bad}\tBASE TABLE\n` });
+    const home = tmp('crm-home-');
+    const r = restoreRun(['restore', backupFile(), '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_HOME: home } });
+    assert.equal(r.status, 1, `${bad}：${r.stdout}`);
+    assert.match(r.stdout, /crm 库里有认不出的表名/);
+    assert.equal(d.mysqlIn().length, 2, `${bad}：只数了被拒次数、查了表，没导入`);
+    assert.ok(!d.mysqlIn().some((x) => /DROP|restore\.sql/.test(x)), bad);
+    assert.ok(!composeCalls(d).some((l) => / up /.test(l)), bad);
+    assert.ok(existsSync(join(home, '.restoring')), bad);
+  }
+});
+
+test('B7-1 crm restore 导入失败（mysql 报错）→ 退出码 1、不启动应用、恢复记号留着（crm update 跳过、不把 crm-app 拉起来）', () => {
+  const d = fakeDocker('', resolved(), { mysqlFail: true });
+  const home = tmp('crm-home-');
+  const r = restoreRun(['restore', backupFile(), '--operator', 'Amos'], sys(), d, '旧实例已停止\n', { env: { CRM_HOME: home } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /恢复失败：导入或写暂停状态没成功/);
+  assert.ok(!composeCalls(d).some((l) => / up /.test(l)), '不该启动应用');
+  assert.ok(existsSync(join(home, '.restoring')));
+  // 记号在：crm update 什么都不做
+  const u = homeWithEnv({});
+  writeFileSync(join(u, '.restoring'), '');
+  const d2 = fakeDocker();
+  const r2 = update(u, d2);
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.match(r2.stdout, /跳过：正在恢复数据/);
+  assert.equal(d2.calls(), '');
+  assert.equal(d2.configCalls(), '');
+});
+
+test('B7-1 机器检查：恢复只动 crm——停的容器、进的服务、库名、账号写死在脚本里（变异成通配 / 别的库 → 上面的用例红）', () => {
+  const text = readFileSync(CRM, 'utf8');
+  assert.match(text, /^RESTORE_STOP=\(crm-app mt-gateway\)$/m);
+  // 第 8 批 B8-1：crm_dc 按 update 的叠法加 compose.public.yml、compose.rollback.yml，第一个文件和项目名、.env 仍写死
+  assert.match(text, /^crm_dc\(\) \{\n  \(\n[^]*?\n    local files=\(-f "\$CRM_HOME\/compose\.yml"\)\n[^]*?\n    exec docker compose -p crm "\$\{files\[@\]\}" --env-file "\$CRM_HOME\/\.env" "\$@"\n  \)\n\}$/m);
+  const fn = text.slice(text.indexOf('cmd_restore() {'), text.indexOf('\nmain() {'));
+  assert.doesNotMatch(fn, /docker (exec|stop|rm|kill)|\/opt\/(trading|topup)|DROP DATABASE|rm -rf/, '恢复里不能直接调 docker、碰别的项目、删库');
+});
+
+test('B7-1 crm backup --test-only（Q2）：mysqldump crm 库 → .sql.gz + 同名 .meta.json（备份时刻、表行数、sha256，600）；生产配置 → 拒绝、不导出、不写文件；没带 --test-only → 退出码 2', () => {
+  const home = tmp('crm-home-');
+  const d = fakeDocker();
+  const r = restoreRun(['backup', '--test-only'], sys(), d, '', { env: { CRM_HOME: home } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const pre = `compose -p crm -f ${home}/compose.yml --env-file ${home}/.env`;
+  const calls = composeCalls(d);
+  assert.equal(calls[0], `${pre} exec -T mysql sh -c MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --triggers -ucrm_migrate crm`);
+  assert.deepEqual(calls.slice(1), [`${pre} ${MYSQL_EXEC} -N -B`, `${pre} ${MYSQL_EXEC} -N -B`]);
+  assert.equal(d.mysqlIn().length, 2, '导出不往 mysql 送东西，数行数两次');
+  assert.match(d.mysqlIn()[1], /SELECT 'audit_log', COUNT\(\*\) FROM `audit_log` UNION ALL SELECT 'restore_state'/);
+  const files = readdirSync(join(home, 'backups')).sort();
+  assert.equal(files.length, 2, files.join());
+  const [gz, meta] = [files.find((x) => x.endsWith('.sql.gz')), files.find((x) => x.endsWith('.meta.json'))];
+  assert.match(gz, /^crm-test-\d{8}T\d{6}Z\.sql\.gz$/);
+  assert.equal(meta, gz.replace('.sql.gz', '.meta.json'));
+  assert.equal(execFileSync('gzip', ['-dc', join(home, 'backups', gz)], { encoding: 'utf8' }), '-- 假的 mysqldump\nCREATE TABLE sys_param (k INT);\n');
+  const m = JSON.parse(readFileSync(join(home, 'backups', meta), 'utf8'));
+  assert.deepEqual(m.tables, { audit_log: 12, flyway_schema_history: 55, restore_state: 0, sys_param: 9 });
+  assert.match(m.backupAtUtc, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(m.sha256, execFileSync('sha256sum', [join(home, 'backups', gz)], { encoding: 'utf8' }).split(' ')[0]);
+  for (const x of files) assert.equal(statSync(join(home, 'backups', x)).mode & 0o777, 0o600, x);
+  assert.equal(statSync(join(home, 'backups')).mode & 0o777, 0o700);
+  // 这份备份能直接给 crm restore 用
+  const d2 = fakeDocker();
+  const r2 = restoreRun(['restore', join(home, 'backups', gz), '--operator', 'Amos'], sys(), d2, '旧实例已停止\n', { env: { CRM_HOME: home } });
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.match(d2.mysqlIn()[2], /-- 假的 mysqldump/);
+  // 生产配置：拒绝，不导出、不写文件，记"拒绝·服务器命令"
+  const ph = tmp('crm-home-');
+  const d3 = fakeDocker('', PROD);
+  const r3 = restoreRun(['backup', '--test-only'], sys(), d3, '', { env: { CRM_HOME: ph } });
+  assert.equal(r3.status, 1, r3.stdout);
+  assert.match(r3.stdout, /生产配置下不能用 crm backup --test-only/);
+  dbUntouched(d3, '生产备份');
+  assert.deepEqual(readdirSync(ph), []);
+  assert.deepEqual(resetCalls(d3), ['/internal/ops/refused']);
+  assert.equal(d3.execIn()[0].command, 'backup --test-only');
+  // 没带 --test-only、不是 root：退出码 2，什么都不调
+  for (const [args, o] of [[['backup'], {}], [['backup', '--full'], {}], [['backup', '--test-only'], { ruid: 1000 }]]) {
+    const d4 = fakeDocker();
+    const h4 = tmp('crm-home-');
+    const r4 = restoreRun(args, sys(o), d4, '', { env: { CRM_HOME: h4 } });
+    assert.equal(r4.status, 2, r4.stdout);
+    assert.equal(d4.calls(), '');
+    assert.deepEqual(readdirSync(h4), []);
+  }
+});
+
+test('机器检查：set -o pipefail 下管道里不许用读到一半就退出的命令（head、grep -q / -m），否则前面的命令偶发 SIGPIPE 让整条管道失败（#143 复审：磁盘、证书提醒偶发误判"没报给 crm-app"）', () => {
+  const lines = readFileSync(CRM, 'utf8').split('\n');
+  const bad = [];
+  lines.forEach((l, i) => {
+    const code = l.replace(/^\s*#.*$/, '');
+    // 只看管道后面接的命令（"| head"、"| grep -q…"、"| grep -m…"）；从文件、here-string 读的 grep -q 不走管道，不算
+    if (/\|\s*head\b/.test(code) || /\|\s*grep\s+(?:-\w*[qm]|--quiet|--max-count)/.test(code)) bad.push(`${i + 1}: ${l.trim()}`);
+  });
+  assert.deepEqual(bad, [], '改成 sed -n 1p（读完全部输入）或 grep … >/dev/null');
+});
+
+// ---- 第 7 批 B7-6：crm restore --verify-only（演练模式：只校验、不外发；技术方案 13.6）----
+const KEY_LOGS =
+  '2026-12-22T03:00:01Z  INFO 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检 v1：通过\n' +
+  '2026-12-22T03:00:01Z ERROR 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检 v2：失败（解不开校验样本：这个版本的密钥不对）\n' +
+  '2026-12-22T03:00:01Z ERROR 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检：共 2 个版本，通过 1、失败 1\n' +
+  '2026-12-22T03:00:02Z  WARN 1 --- [main] app.crm.common.outbound.RecordOnlyOutbound : VERIFY-ONLY 未发出：TOPUP POST /api/v1/withdrawals\n';
+/** crm-app 回的实际生效 profile（/internal/ops/profiles 的 HTTP 原文） */
+const profilesResp = (list, code = 200) => `HTTP/1.1 ${code} \r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ profiles: list })}`;
+
+test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 compose.verify.yml、profile 加 verify）、mt-gateway 不起、留记号；打出每个证件密钥版本通过 / 失败；之后 crm update 跳过', () => {
+  const f = backupFile();
+  const d = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS, exec: profilesResp(['staging', 'verify']) });
+  const home = tmp('crm-home-');
+  const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d, '', { env: { CRM_HOME: home } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /确认后输入/, '演练模式不问旧实例');
+  const pre = `compose -p crm -f ${home}/compose.yml --env-file ${home}/.env`;
+  const ver = `compose -p crm -f ${home}/compose.yml -f ${home}/compose.verify.yml --env-file ${home}/.env`;
+  assert.deepEqual(composeCalls(d), [
+    `${pre} stop crm-app mt-gateway`,
+    `${pre} ${MYSQL_EXEC} -N -B`,
+    `${pre} ${MYSQL_EXEC} -N -B`,
+    `${pre} ${MYSQL_EXEC}`,
+    `${ver} up -d --no-deps --wait --wait-timeout 240 crm-app`,
+    `${ver} logs --no-log-prefix crm-app`,
+  ]);
+  const imp = d.mysqlIn()[2];
+  assert.match(imp, /@ack = '只校验（--verify-only）'/);
+  assert.match(imp, /INSERT INTO restore_state .* VALUES \(1, 1, /, 'pending 照样为真');
+  assert.deepEqual(readdirSync(home).sort(), ['.verify-only', 'compose.verify.yml']);
+  assert.match(readFileSync(join(home, 'compose.verify.yml'), 'utf8'), /^ {6}SPRING_PROFILES_ACTIVE: \$\{CRM_PROFILE:-staging\},verify$/m);
+  assert.match(r.stdout, /✓ 演练模式已起：crm-app（profile staging,verify）/);
+  assert.match(r.stdout, /^ {2}证件密钥自检 v1：通过$/m);
+  assert.match(r.stdout, /^ {2}证件密钥自检 v2：失败（解不开校验样本：这个版本的密钥不对）$/m);
+  assert.match(r.stdout, /^ {2}证件密钥自检：共 2 个版本，通过 1、失败 1$/m);
+  assert.doesNotMatch(r.stdout, /VERIFY-ONLY 未发出：TOPUP/, '只打密钥自检那几行');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/profiles'], '成功不记"被拒"，只问了一次实际生效的 profile');
+  // 之后定时器的 crm update：看到记号就跳过，不把 crm-app 换回普通模式、不起 mt-gateway
+  const envHome = homeWithEnv({});
+  writeFileSync(join(envHome, '.verify-only'), '');
+  const d2 = fakeDocker();
+  const u = update(envHome, d2);
+  assert.equal(u.status, 0, u.stdout);
+  assert.match(u.stdout, /跳过：演练模式/);
+  assert.equal(d2.calls(), '', '不碰任何容器');
+  // 再做一次普通恢复：演练记号和叠加文件一起删掉
+  const d3 = fakeDocker();
+  const r3 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d3, '旧实例已停止\n', { env: { CRM_HOME: home } });
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  assert.deepEqual(readdirSync(home), []);
+  assert.ok(composeCalls(d3).every((c) => !c.includes('compose.verify.yml')));
+});
+
+test('B7-6 crm restore --verify-only 拒绝：生产配置（prod / 没设 profile / 读不到）→ 拒绝、库不动、记"拒绝·服务器命令"；和 --production 一起 → 退出码 2；起来的 crm-app 没带 verify → 停掉它、退出码 3', () => {
+  const f = backupFile();
+  for (const cfg of [PROD, resolved({ 'crm-app': { mem_limit: 316 * MB, memswap_limit: 316 * MB, environment: { SPRING_PROFILES_ACTIVE: '', CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } } }), null]) {
+    const d = fakeDocker('', cfg);
+    const home = tmp('crm-home-');
+    const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d, '', { env: { CRM_HOME: home } });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /这是生产配置：--verify-only 只在演练机 \/ 测试机上用/);
+    dbUntouched(d, '生产 + verify');
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+    assert.deepEqual(readdirSync(home), []);
+  }
+  const d = fakeDocker();
+  const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only', '--production'], sys(), d, '');
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /--production 和 --verify-only 不能一起用/);
+  assert.equal(d.calls(), '', '什么都不调');
+  // 没生效（#158 🟡3：问 crm-app 实际生效的 profile，不看容器环境变量——环境变量写着 verify、JAVA_TOOL_OPTIONS 压成 staging 也算没生效）：
+  // 回的没有 verify / 是 verifyx / 不是 200 / 不是 JSON / 问不到 → 停掉 crm-app，不打"已起"
+  for (const resp of [profilesResp(['staging']), profilesResp(['staging', 'verifyx']), profilesResp(['staging', 'verify'], 404), 'HTTP/1.1 200 \r\n\r\nverify', '']) {
+    const d4 = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS, exec: resp });
+    const home = tmp('crm-home-');
+    const r4 = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d4, '', { env: { CRM_HOME: home } });
+    assert.equal(r4.status, 3, r4.stdout);
+    assert.match(r4.stdout, /演练模式没生效/);
+    assert.doesNotMatch(r4.stdout, /✓ 演练模式已起/);
+    assert.equal(composeCalls(d4).at(-1), `compose -p crm -f ${home}/compose.yml -f ${home}/compose.verify.yml --env-file ${home}/.env stop crm-app`);
+    assert.ok(readdirSync(home).includes('.verify-only'), '记号留着：crm update 不会把它换回普通模式');
+    assert.deepEqual(resetCalls(d4), ['/internal/ops/profiles']);
+  }
+});
+
+test('B7-6 真实 compose.yml + 演练模式叠加文件解析后：crm-app 的 profile = .env 里的 CRM_PROFILE（默认 staging）后面加 verify；prod 的也只是加上 verify（crm-app 那边照样拒绝启动）', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
+    return;
+  }
+  const overlay = join(tmp('crm-ov-'), 'compose.verify.yml');
+  writeFileSync(overlay, execFileSync('bash', ['-c', 'source "$1"; restore_verify_overlay', '_', CRM], { encoding: 'utf8' }));
+  for (const [envs, want] of [[{}, 'staging,verify'], [{ CRM_PROFILE: 'test' }, 'test,verify'], [{ CRM_PROFILE: 'prod' }, 'prod,verify']]) {
+    const home = homeWithEnv(envs);
+    const cfg = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(dirname(CRM), 'compose.yml'), '-f', overlay, '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CRM_|COMPOSE_)/.test(k))) });
+    assert.equal(cfg.status, 0, cfg.stderr);
+    assert.equal(JSON.parse(cfg.stdout).services['crm-app'].environment.SPRING_PROFILES_ACTIVE, want);
+  }
+});
+
+// ======================= 第 8 批 B8-1：install --production、setup、生产配置的 update、operators、rollback、加固检查 =======================
+// 测试里所有"外部密钥"都是假值（仅测试），不连任何外部服务
+const FAKE_SETUP = {
+  MT5_URL: 'https://mt5-test.example.invalid:443',
+  MT5_MANAGER_LOGIN: '1001',
+  MT5_MANAGER_PASSWORD: 'FakeMgrPass-only-test-7',
+  CRM_TOPUP_URL: 'https://topup-test.example.invalid/api',
+  CRM_TOPUP_KEY: 'FAKEtopupKEYonlytest1234',
+  CRM_TOPUP_SECRET: 'FAKEtopupSECRETonlytest5678',
+  CRM_SMTP_PASSWORD: 're_FAKEresendKEYonlytest90',
+  CRM_MAIL_FROM: 'noreply@brand.example.com',
+  CRM_HEARTBEAT_URL: 'https://hc-ping.example.invalid/fake-uuid-only-test',
+  SECURITY_ALERT_EMAILS: 'amos@brand.example.com',
+  CRM_EXCLUDED_COUNTRIES: 'US,KP,IR',
+  CRM_DOMAIN: 'crm.brand.example.com',
+};
+const SETUP_ORDER = Object.keys(FAKE_SETUP);
+/** 生产机的 .env（install --production 之后、setup 之前或之后） */
+function prodHome(values = {}, { setup = true } = {}) {
+  const home = tmp('crm-home-');
+  const base = { CRM_DEPLOY: 'production', CRM_DB_PASSWORD: 'a1', CRM_DB_MIGRATE_PASSWORD: 'b2', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_CURRENT_KEY: '1', CRM_DOC_HMAC_KEY: 'aG1hYw==', GATEWAY_SERVICE_TOKEN: 'g', CRM_GATEWAY_IMAGE: 'ghcr.io/dollar3651314/crm-mt-gateway:production', CRM_APP_IMAGE: 'ghcr.io/dollar3651314/crm-app:production', CRM_WEB_IMAGE: 'ghcr.io/dollar3651314/crm-web:production', CRM_WEB_PUBLIC: '1', ...(setup ? { ...FAKE_SETUP, CRM_ADMIN_URL: 'https://crm.brand.example.com/admin' } : {}), ...values };
+  writeFileSync(join(home, '.env'), Object.entries(base).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
+  writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
+  writeFileSync(join(home, 'compose.public.yml'), 'services: {}\n');
+  return home;
+}
+/** 生产编排解析后的样子：没有 mt5-sim，profile 都是 prod */
+function resolvedProd(over = {}) {
+  const svc = (mem, profile) => ({ mem_limit: mem * MB, memswap_limit: mem * MB, ...(profile ? { environment: { SPRING_PROFILES_ACTIVE: profile } } : {}) });
+  const s = { mysql: svc(384), redis: svc(10), 'mt-gateway': svc(192, 'prod'), 'crm-app': svc(316, 'prod'), web: svc(16) };
+  s['crm-app'].environment.CRM_COOKIE_SECURE = COOKIE_PLACEHOLDER;
+  for (const n of ['mt-gateway', 'crm-app', 'web']) s[n].image = `ghcr.io/dollar3651314/crm-${n === 'mt-gateway' ? 'mt-gateway' : n === 'web' ? 'web' : 'app'}:production`;
+  for (const [k, v] of Object.entries(over)) {
+    if (v === null) delete s[k];
+    else s[k] = { ...s[k], ...v };
+  }
+  return JSON.stringify({ name: 'crm', services: s });
+}
+/** source 本文件 + 假系统，再换掉若干读系统的函数（extra 是 bash 代码），带终端、输入 input */
+const b8 = (args, { fake = sys(), d, home, input = '', tty = true, extra = '', env = {} }) =>
+  spawnSync('bash', ['-c', `source "$1"; source "$2"; have_tty() { ${tty ? 'return 0' : 'return 1'}; }; deploy_service_busy() { return 1; }; sleep() { :; }; ${extra}\nshift 2; main "$@"`, '_', CRM, fake, ...args], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), ...env, PATH: `${d.bin}:${process.env.PATH}` },
+    input,
+    encoding: 'utf8',
+  });
+const envOf = (home) => Object.fromEntries(readFileSync(join(home, '.env'), 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+
+test('B8-1 install --production：复制生产编排（没有 mt5-sim）、写生产 .env（CRM_DEPLOY=production）、在本机生成内部密码（不打印），外部密钥全空；重跑一个字节都不动', () => {
+  const home = tmp('crm-home-');
+  const sd = tmp('crm-sd-');
+  const d = fakeDocker();
+  const r = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const compose = readFileSync(join(home, 'compose.yml'), 'utf8');
+  assert.equal(compose, readFileSync(join(dirname(CRM), 'compose.prod.yml'), 'utf8'), '服务器上的 compose.yml 就是生产编排');
+  assert.doesNotMatch(compose, /^ {2}mt5-sim:/m);
+  const env = envOf(home);
+  assert.equal(env.CRM_DEPLOY, 'production');
+  assert.match(env.CRM_DB_PASSWORD, /^[0-9a-f]{48}$/);
+  assert.match(env.CRM_DB_MIGRATE_PASSWORD, /^[0-9a-f]{48}$/);
+  assert.notEqual(env.CRM_DB_PASSWORD, env.CRM_DB_MIGRATE_PASSWORD);
+  assert.equal(Buffer.from(env.CRM_TOTP_KEY, 'base64').length, 32);
+  assert.match(env.CRM_DOC_KEYS, /^v1:/);
+  assert.match(env.GATEWAY_SERVICE_TOKEN, /^[0-9a-f]{64}$/);
+  for (const k of SETUP_ORDER) assert.equal(env[k], k === 'CRM_DOMAIN' ? '' : '', `${k} 由 Amos 用 setup 填，install 不碰`);
+  assert.equal(env.CRM_HEARTBEAT_URL, '', 'R8：生产模板的心跳网址没有默认值（不指向 mt5-sim）');
+  assert.doesNotMatch(readFileSync(join(home, '.env'), 'utf8'), /mt5-sim|CRM_PROFILE=/);
+  assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
+  for (const v of [env.CRM_DB_PASSWORD, env.CRM_DB_MIGRATE_PASSWORD, env.CRM_TOTP_KEY, env.GATEWAY_SERVICE_TOKEN]) assert.ok(!(r.stdout + r.stderr).includes(v), '内部密码不打印');
+  assert.match(r.stdout, /加固检查/);
+  assert.match(r.stdout, /下一步：sudo .*crm setup/);
+  assert.equal(d.calls(), '', 'install 不起容器');
+  // 重跑：一个字节都不动
+  const before = readFileSync(join(home, '.env'), 'utf8');
+  const r2 = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.equal(readFileSync(join(home, '.env'), 'utf8'), before);
+});
+
+test('B8-1 install 装反了 → 拒绝、什么都不动：测试环境上装 --production、生产机上不带 --production 重装；--no-harden-loginuid 不带 --production、和 --harden-loginuid 一起 → 退出码 2', () => {
+  const stg = homeWithEnv({});
+  const before = readFileSync(join(stg, '.env'), 'utf8');
+  const d = fakeDocker();
+  const r = asRoot(['install', '--production'], { CRM_HOME: stg, CRM_SYSTEMD_DIR: stg, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /已经按测试环境装过/);
+  assert.deepEqual(readdirSync(stg).sort(), ['.env', 'meminfo'], '没复制任何文件');
+  assert.equal(readFileSync(join(stg, '.env'), 'utf8'), before);
+  const prod = prodHome();
+  const pbefore = readFileSync(join(prod, '.env'), 'utf8');
+  const r2 = asRoot(['install'], { CRM_HOME: prod, CRM_SYSTEMD_DIR: prod, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 2, r2.stdout);
+  assert.match(r2.stdout, /是生产机/);
+  assert.ok(!existsSync(join(prod, 'compose.yml')), '没换成带模拟器的编排');
+  assert.equal(readFileSync(join(prod, '.env'), 'utf8'), pbefore);
+  for (const args of [['install', '--no-harden-loginuid'], ['install', '--production', '--harden-loginuid', '--no-harden-loginuid']]) {
+    const h = tmp('crm-home-');
+    const r3 = asRoot(args, { CRM_HOME: h, CRM_SYSTEMD_DIR: h, PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r3.status, 2, args.join(' '));
+    assert.deepEqual(readdirSync(h), []);
+  }
+  assert.equal(d.calls(), '');
+});
+
+test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对：没有 mt5-sim、profile 都是 prod、任何地方没有 mt5-sim 和 /sim/、没有 build、合计 918 MB；缺外部密钥时 compose 直接报错（不起来）', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
+    return;
+  }
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CRM_|COMPOSE_|MT5_|SECURITY_)/.test(k)));
+  const home = prodHome();
+  const cfgOf = (h, files = ['compose.prod.yml']) => spawnSync('docker', ['compose', '-p', 'crm', ...files.flatMap((f) => ['-f', f.startsWith('/') ? f : join(dirname(CRM), f)]), '--env-file', join(h, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: clean });
+  const cfg = cfgOf(home);
+  assert.equal(cfg.status, 0, cfg.stderr);
+  const v = spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg.stdout, encoding: 'utf8' });
+  assert.equal(v.stdout.trim(), 'OK 合计 918 MB');
+  const svcs = JSON.parse(cfg.stdout).services;
+  assert.deepEqual(Object.keys(svcs).sort(), ['crm-app', 'mt-gateway', 'mysql', 'redis', 'web']);
+  assert.equal(svcs['crm-app'].environment.SPRING_PROFILES_ACTIVE, 'prod');
+  assert.equal(svcs['mt-gateway'].environment.SPRING_PROFILES_ACTIVE, 'prod');
+  assert.equal(svcs['crm-app'].environment.CRM_SMTP_HOST, 'smtp.resend.com');
+  assert.ok(!('CRM_TEST_ADMIN_TOKEN_SHA256' in svcs['crm-app'].environment), '生产没有测试管理员令牌');
+  assert.equal(svcs['crm-app'].environment.CRM_HEARTBEAT_URL, FAKE_SETUP.CRM_HEARTBEAT_URL);
+  assert.match(svcs.mysql.command.join(' '), /--innodb-buffer-pool-size=128M/, 'R7：缓冲池 128M');
+  assert.equal(svcs['crm-app'].healthcheck.start_period, '10m0s', 'R7：首次迁移');
+  // CRM_PROFILE 写成 staging 也变不成测试配置（profile 写死）
+  const h2 = prodHome({ CRM_PROFILE: 'staging' });
+  assert.equal(JSON.parse(cfgOf(h2).stdout).services['crm-app'].environment.SPRING_PROFILES_ACTIVE, 'prod');
+  // 和测试编排共同的部分一样（改一处要两份一起改）
+  const base = JSON.parse(cfgOf(homeWithEnv({}), ['compose.yml']).stdout);
+  for (const s of ['redis', 'web']) assert.deepEqual({ ...svcs[s], mem_limit: 0, memswap_limit: 0, image: 0 }, { ...base.services[s], mem_limit: 0, memswap_limit: 0, image: 0 }, s);
+  assert.equal(svcs.mysql.image, base.services.mysql.image);
+  assert.deepEqual(JSON.parse(cfg.stdout).configs, base.configs);
+  assert.deepEqual(JSON.parse(cfg.stdout).networks, base.networks);
+  // 叠公网层：照样通过（web 另听 80 / 443）
+  const pub = cfgOf(home, ['compose.prod.yml', 'compose.public.yml']);
+  assert.equal(pub.status, 0, pub.stderr);
+  // 缺一个外部密钥：compose 报错、说变量名（crm update 在这之前就会说"用 crm setup 填"）
+  const h3 = prodHome({ CRM_TOPUP_SECRET: '' });
+  const bad = cfgOf(h3);
+  assert.notEqual(bad.status, 0);
+  assert.deepEqual(readdirSync(h3).sort(), ['.env', 'compose.public.yml', 'meminfo'], 'compose config 只读');
+  assert.match(bad.stderr, /CRM_TOPUP_SECRET/);
+  assert.doesNotMatch(bad.stderr, /FAKE/, '报错里没有别的值');
+});
+
+test('B8-1 check_resolved 生产核对的拒绝路径：带 mt5-sim、profile 不是 prod、哪里写了 /sim/ 或 mt5-sim、带 build、缺服务 → 不通过；测试编排装在生产机上 → 不通过', () => {
+  const chk = (cfg) => spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  assert.equal(chk(resolvedProd()), 'OK 合计 918 MB');
+  assert.match(chk(resolved()), /mt5-sim/);
+  assert.match(chk(resolvedProd({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: 'staging' } } })), /crm-app 的 profile 只能是 prod/);
+  assert.match(chk(resolvedProd({ 'mt-gateway': { environment: { SPRING_PROFILES_ACTIVE: 'prod', MT5_URL: 'http://mt5-sim:8095' } } })), /指向模拟器/);
+  assert.match(chk(resolvedProd({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: 'prod', CRM_HEARTBEAT_URL: 'http://x:8095/sim/heartbeat/staging' } } })), /指向模拟器/);
+  assert.match(chk(resolvedProd({ web: { build: { context: '../web' }, mem_limit: 16 * MB, memswap_limit: 16 * MB } })), /带了 build/);
+  assert.match(chk(resolvedProd({ redis: null })), /缺服务：redis/);
+  // 生产不用本机构建的镜像（compose.prod.yml 的镜像变量按 check-images 的规矩带 crm-…:local 默认值，.env 没填时解析出来就是它）
+  assert.match(chk(resolvedProd({ 'crm-app': { image: 'crm-app:local' } })), /crm-app 的镜像是 crm-app:local：生产不用本机构建的镜像/);
+  assert.match(chk(resolvedProd({ web: { image: '' } })), /web 的镜像是 空/);
+  // 测试环境的核对不认 prod（原来的白名单不变）
+  const stg = spawnSync('bash', ['-c', 'source "$1"; check_resolved 0', '_', CRM], { input: resolvedProd(), encoding: 'utf8' }).stdout;
+  assert.match(stg, /profile 只能是/);
+});
+
+test('B8-3（B8-1 复审 🟡8、#170 复审 🟡4）生产配置的 crm update 只认 ghcr.io/dollar3651314 的 :production 标签或回滚钉住的 digest：:staging、提交号、prod-<提交号>、别的仓库名、别的仓库前缀、没有仓库名、换了服务的镜像 → 拒绝', () => {
+  const chk = (cfg) => spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  const sha = 'a'.repeat(40);
+  const dig = 'b'.repeat(64);
+  for (const img of ['ghcr.io/dollar3651314/crm-app:staging', `ghcr.io/dollar3651314/crm-app:${sha}`, `ghcr.io/dollar3651314/crm-app:prod-${sha}`, 'ghcr.io/dollar3651314/crm-app',
+    'ghcr.io/dollar3651314/crm-app:latest', 'ghcr.io/dollar3651314/crm-web:production', 'ghcr.io/dollar3651314/crm-app:production-old', `ghcr.io/dollar3651314/crm-app@sha256:${dig.slice(1)}`,
+    // #170 复审 🟡4：仓库前缀不对、没有仓库名；digest 是别的仓库或别的服务
+    'docker.io/x/crm-app:production', 'crm-app:production', 'ghcr.io/someone/crm-app:production', 'ghcr.io/dollar3651314/x/crm-app:production',
+    'evil.example/ghcr.io/dollar3651314/crm-app:production', `docker.io/x/crm-app@sha256:${dig}`, `ghcr.io/dollar3651314/crm-web@sha256:${dig}`]) {
+    assert.match(chk(resolvedProd({ 'crm-app': { image: img } })), /crm-app 的镜像是 .*生产机只认 ghcr\.io\/dollar3651314\/crm-app:production 标签/, img);
+  }
+  assert.match(chk(resolvedProd({ 'mt-gateway': { image: 'ghcr.io/dollar3651314/crm-mt-gateway:staging' } })), /mt-gateway 的镜像是 .*crm-mt-gateway:production/);
+  assert.match(chk(resolvedProd({ web: { image: 'ghcr.io/dollar3651314/crm-web:staging' } })), /web 的镜像是 .*crm-web:production/);
+  // 通过：:production 标签；回滚钉的仓库 digest、本机镜像号（crm rollback 写进 compose.rollback.yml 的两种）
+  for (const img of ['ghcr.io/dollar3651314/crm-app:production', `ghcr.io/dollar3651314/crm-app@sha256:${dig}`, `sha256:${dig}`]) {
+    assert.equal(chk(resolvedProd({ 'crm-app': { image: img } })), 'OK 合计 918 MB', img);
+  }
+});
+
+test('B8-1 crm setup（生产机）：逐项隐藏输入，值只写进 .env、屏幕上一个都不出现；后台地址按域名写；启动检查只说"通过"', () => {
+  const home = prodHome({}, { setup: false });
+  const d = fakeDocker();
+  const input = SETUP_ORDER.map((k) => FAKE_SETUP[k]).join('\n') + '\n';
+  const r = b8(['setup'], { d, home, input });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const env = envOf(home);
+  for (const k of SETUP_ORDER) assert.equal(env[k], FAKE_SETUP[k], k);
+  assert.equal(env.CRM_ADMIN_URL, 'https://crm.brand.example.com/admin');
+  for (const v of Object.values(FAKE_SETUP)) assert.ok(!(r.stdout + r.stderr).includes(v), `屏幕上出现了填进去的值：${v}`);
+  assert.match(r.stdout, /启动检查：通过/);
+  assert.equal(statSync(join(home, '.env')).mode & 0o777, 0o600);
+  assert.equal(d.calls(), '', 'setup 不碰容器');
+  assert.deepEqual(readdirSync(home).filter((f) => f.startsWith('.env')), ['.env'], '不留临时文件');
+  // 再跑一次：全部回车 = 全部保留，只显示"已填"
+  const r2 = b8(['setup'], { d, home, input: '\n'.repeat(SETUP_ORDER.length) });
+  assert.equal(r2.status, 0);
+  assert.equal((r2.stdout.match(/已填。回车保留/g) || []).length, SETUP_ORDER.length);
+  assert.deepEqual(envOf(home), env);
+  for (const v of Object.values(FAKE_SETUP)) assert.ok(!r2.stdout.includes(v));
+});
+
+test('B8-1 crm setup 拒绝和格式核对：没有终端 / 不是 root / 带参数 → 退出码 2、.env 不动；格式不对的不写（3 次都错就跳过）、不打印输入；缺的只列变量名', () => {
+  const home = prodHome({}, { setup: false });
+  const before = readFileSync(join(home, '.env'), 'utf8');
+  const d = fakeDocker();
+  const no = b8(['setup'], { d, home, input: 'x\n', tty: false });
+  assert.equal(no.status, 2, no.stdout);
+  assert.equal(d.calls(), '');
+  assert.match(no.stdout, /没有终端/);
+  assert.equal(readFileSync(join(home, '.env'), 'utf8'), before);
+  const nr = b8(['setup'], { fake: sys({ ruid: 1000 }), d, home, input: 'x\n' });
+  assert.equal(nr.status, 2);
+  assert.equal(d.calls(), '');
+  assert.equal(readFileSync(join(home, '.env'), 'utf8'), before);
+  const arg = b8(['setup', 'MT5_MANAGER_PASSWORD=x'], { d, home });
+  assert.equal(arg.status, 2);
+  assert.equal(readFileSync(join(home, '.env'), 'utf8'), before, '值不许从命令行参数进来');
+  // MT5_URL 指向模拟器、三次都错 → 跳过；Manager 账号先错（字母）后对；其余回车跳过
+  const wrong = ['http://mt5-sim:8095', 'ftp://x', 'https://127.0.0.1:8095/x', 'abc', '2002'];
+  const r = b8(['setup'], { d, home, input: wrong.join('\n') + '\n' + '\n'.repeat(SETUP_ORDER.length) });
+  assert.equal(r.status, 0, r.stdout);
+  const env = envOf(home);
+  assert.ok(!env.MT5_URL, '三次都错：没写');
+  assert.equal(env.MT5_MANAGER_LOGIN, '2002');
+  assert.match(r.stdout, /MT5_URL：3 次都不对，跳过/);
+  for (const w of wrong) assert.ok(!r.stdout.includes(w), `打印了输入：${w}`);
+  assert.match(r.stdout, /启动检查：不通过；缺 MT5_URL MT5_MANAGER_PASSWORD CRM_TOPUP_URL .* CRM_DOMAIN/);
+  assert.equal(d.calls(), '');
+});
+
+test('B8-1 crm setup（测试环境）：只问 SECURITY_ALERT_EMAILS（外部都是替身），假地址 example.test 不收', () => {
+  const home = homeWithEnv({});
+  const d = fakeDocker();
+  const r = b8(['setup'], { d, home, input: 'x@crm.example.test\nops@company.example.com\n' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(envOf(home).SECURITY_ALERT_EMAILS, 'ops@company.example.com');
+  assert.doesNotMatch(r.stdout, /MT5_|TOPUP/);
+  assert.equal(d.calls(), '');
+});
+
+test('B8-1 生产配置的 update：外部密钥没填 → 跳过并说"用 crm setup 填"、不碰容器；填齐后只拉、只换三个应用容器（没有 mt5-sim），按生产规则核对', () => {
+  const d0 = fakeDocker('', resolvedProd());
+  const r0 = update(prodHome({}, { setup: false }), d0);
+  assert.equal(r0.status, 0);
+  assert.match(r0.stdout, /跳过：.env 还没填 MT5_URL .*CRM_DOMAIN（外部的用 sudo crm setup 填）/);
+  assert.equal(d0.calls(), '');
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const r = update(prodHome(), d);
+  assert.equal(r.status, 0, r.stdout);
+  const calls = composeCalls(d);
+  assert.match(calls[1], /pull mt-gateway crm-app web$/);
+  assert.match(calls[2], /up -d --no-deps --wait --wait-timeout 240 mt-gateway crm-app web$/);
+  for (const c of calls) assert.doesNotMatch(c, /mt5-sim/);
+  // 测试编排（带 mt5-sim）装到了生产机上 → 拒绝，不碰容器
+  const d2 = fakeDocker('crm-crm-app-1 crm\n', resolved());
+  const r2 = update(prodHome(), d2);
+  assert.equal(r2.status, 2, r2.stdout);
+  assert.match(r2.stdout, /生产编排里不能有 mt5-sim/);
+  onlyPs(d2);
+});
+
+test('B8-1 R7 第一次启动（一个 crm-app 容器都没有过）：等 CRM_FIRST_WAIT_S（默认 900 秒）；之后照旧 240', () => {
+  const d = fakeDocker('', resolvedProd(), { noApp: true });
+  const r = update(prodHome(), d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /第一次启动/);
+  assert.match(composeCalls(d)[2], /--wait-timeout 900 /);
+});
+
+test('B8-1 R9 生产配置下 update 的告警记进 .ops-queue（同一类同一小时一条），下一次成功更新后报给 crm-app 发邮件、清掉；报不进去（回 404：旧版本没有这个接口）就留着；测试环境不记', () => {
+  const home = prodHome();
+  const q = join(home, '.ops-queue');
+  // 换镜像后健康检查没过 → 告警进队列，退出码 3
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { fail: '--wait' });
+  assert.equal(update(home, d).status, 3);
+  assert.match(d.calls(), /--wait/, '真的换过镜像、等过健康');
+  assert.equal(update(home, d).status, 3);
+  assert.ok(existsSync(q));
+  const lines = readFileSync(q, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines.length, 1, '同一类同一小时只留一条');
+  assert.equal(lines[0].path, '/internal/ops/deploy-alerts');
+  assert.equal(lines[0].body.alerts[0].kind, 'health');
+  assert.match(lines[0].body.alerts[0].detail, /健康检查没通过/);
+  assert.equal(statSync(q).mode & 0o777, 0o600);
+  assert.deepEqual(resetCalls(d), [], 'crm-app 不健康时不报');
+  // crm-app 回 404（回滚到了旧版本）→ 留着
+  const d404 = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { exec: 'HTTP/1.1 404 \r\n\r\n{}' });
+  assert.equal(update(home, d404).status, 0);
+  assert.deepEqual(resetCalls(d404), ['/internal/ops/deploy-alerts']);
+  assert.ok(existsSync(q), '没报进去就留着');
+  // 成功一次 → 报进去、清掉
+  const ok = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const r = update(home, ok);
+  assert.equal(r.status, 0, r.stdout);
+  assert.deepEqual(resetCalls(ok), ['/internal/ops/deploy-alerts']);
+  assert.equal(ok.execIn().at(-1).alerts[0].kind, 'health');
+  assert.ok(!existsSync(q));
+  // 测试环境：只打印和写系统日志，不记队列（别的项目轮流用机器是常态）
+  const sh = homeWithEnv({});
+  const ds = fakeDocker('crm-crm-app-1\n', resolved(), { fail: '--wait' });
+  assert.equal(update(sh, ds).status, 3);
+  assert.ok(!existsSync(join(sh, '.ops-queue')));
+});
+
+test('B8-1 R4 update 换完读 crm-app 的 /actuator/health：恢复数据待确认（RESTORE_PENDING）→ 提醒 restore-confirm；正常不提醒', () => {
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolved(), { exec: 'HTTP/1.1 200 \r\n\r\n{"status":"RESTORE_PENDING","components":{"restore":{"status":"RESTORE_PENDING"}}}' });
+  const r = update(homeWithEnv({}), d);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /提醒：恢复数据待确认/);
+  assert.match(d.calls(), /GET \/actuator\/health/);
+  assert.doesNotMatch(update(homeWithEnv({}), fakeDocker('crm-crm-app-1 crm\n')).stdout, /恢复数据待确认/);
+});
+
+// ---- crm operators ----
+const consoleRoot = (o = {}) => sys({ luid: '0', tty: TTY1, procs: CONSOLE_CHAIN, logs: {}, ...o });
+const FP_NEW = FP('amosNewKey');
+
+test('B8-1 crm operators add-temp / remove-temp（13.4 应急入口）：控制台 root 才能加删；临时行 1 小时内能过名单（reset-2fa 用新钥匙）、到期自动失效；加删都报高危审计；没删 → update 提醒', () => {
+  const fake = consoleRoot();
+  const home = tmp('crm-home-');
+  const d = fakeDocker('crm-crm-app-1 crm\n');
+  const add = b8(['operators', 'add-temp', 'amos', 'Amos', FP_NEW], { fake, d, home, extra: 'now_epoch() { echo 1000; };' });
+  assert.equal(add.status, 0, add.stdout + add.stderr);
+  const tmpFile = readFileSync(fake.replace('fake.sh', 'operators.temp'), 'utf8');
+  assert.equal(tmpFile, `amos Amos ${FP_NEW} 4600\n`);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/server-audit']);
+  const a = d.execIn().at(-1);
+  assert.equal(a.command, 'operators add-temp');
+  assert.equal(a.operator, 'Amos');
+  assert.equal(a.identity.path, 'console-root');
+  // SSH 用新钥匙登录：名单里没有，临时行有 → 放行（时刻 1000 < 4600）；到期后（5000）→ 拒绝
+  const sshNew = sys({ logs: { 70: accepted('amos', FP_NEW) } }).replace(/$/, '');
+  writeFileSync(sshNew.replace('fake.sh', 'operators.temp'), tmpFile);
+  const d2 = fakeDocker('crm-crm-app-1 crm\n');
+  const ok = b8(RESET, { fake: sshNew, d: d2, home, extra: 'now_epoch() { echo 1000; };' });
+  assert.equal(ok.status, 0, ok.stdout);
+  assert.deepEqual(resetCalls(d2), ['/internal/ops/reset-2fa']);
+  const d3 = fakeDocker('crm-crm-app-1 crm\n');
+  const late = b8(RESET, { fake: sshNew, d: d3, home, extra: 'now_epoch() { echo 5000; };' });
+  assert.equal(late.status, 1, late.stdout);
+  assert.match(late.stdout, /不是允许名单里给 amos 登记的/);
+  assert.deepEqual(resetCalls(d3), ['/internal/ops/refused'], '到期后不重置');
+  // list：显示名单和临时行（剩几分钟）
+  const l = b8(['operators', 'list'], { fake, d, home, extra: 'now_epoch() { echo 1000; };' });
+  assert.equal(l.status, 0);
+  assert.match(l.stdout, new RegExp(`amos Amos ${FP_AMOS.replace(/[+/]/g, '\\$&')}`));
+  assert.match(l.stdout, /临时允许名单 .*\n {2}amos Amos SHA256:\S+（还有 60 分钟）/);
+  // 没删：update 每次提醒（测试环境只打印；生产另报邮件，见上一条）
+  const hu = homeWithEnv({});
+  const du = fakeDocker('crm-crm-app-1\n');
+  const ur = spawnSync('bash', ['-c', `source "$1"; source "$2"; shift 2; main "$@"`, '_', CRM, fake, 'update'], { env: { ...process.env, ...CLEAN_ENV, CRM_HOME: hu, CRM_MEMINFO: join(hu, 'meminfo'), PATH: `${du.bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.match(ur.stdout, /临时允许名单还有 1 行没删/);
+  // remove-temp
+  const d4 = fakeDocker('crm-crm-app-1 crm\n');
+  const rm = b8(['operators', 'remove-temp'], { fake, d: d4, home });
+  assert.equal(rm.status, 0, rm.stdout);
+  assert.ok(!existsSync(fake.replace('fake.sh', 'operators.temp')));
+  assert.deepEqual(resetCalls(d4), ['/internal/ops/server-audit']);
+  assert.equal(d4.execIn().at(-1).command, 'operators remove-temp');
+});
+
+test('B8-1 crm operators 拒绝：SSH 登录的（哪怕在名单里、sudo）不能 add-temp / remove-temp；格式不对的登录名、姓名、指纹；没有终端 → 退出码 1、不写临时名单；不是 root → 2', () => {
+  const home = tmp('crm-home-');
+  for (const [fake, args, why] of [
+    [sys(), ['operators', 'add-temp', 'amos', 'Amos', FP_NEW], /只许从云厂商控制台用 root 登录后执行/],
+    [sys({ luid: '0', logs: {} }), ['operators', 'add-temp', 'root', 'Amos', FP_NEW], /只许从云厂商控制台/],
+    [sys(), ['operators', 'remove-temp'], /只许从云厂商控制台/],
+    [consoleRoot(), ['operators', 'add-temp', 'Amos!', 'Amos', FP_NEW], /登录名格式不对/],
+    [consoleRoot(), ['operators', 'add-temp', 'amos', 'A m', FP_NEW], /姓名不能有空格/],
+    [consoleRoot(), ['operators', 'add-temp', 'amos', 'Amos', 'SHA256:short'], /公钥指纹要是/],
+  ]) {
+    const d = fakeDocker('crm-crm-app-1 crm\n');
+    const r = b8(args, { fake, d, home });
+    assert.equal(r.status, 1, `${args.join(' ')}：${r.stdout}`);
+    assert.match(r.stdout, why);
+    assert.ok(!existsSync(fake.replace('fake.sh', 'operators.temp')), '没写临时名单');
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  }
+  const fake = consoleRoot();
+  const d = fakeDocker('crm-crm-app-1 crm\n');
+  const nt = b8(['operators', 'add-temp', 'amos', 'Amos', FP_NEW], { fake, d, home, tty: false });
+  assert.equal(nt.status, 1);
+  assert.ok(!existsSync(fake.replace('fake.sh', 'operators.temp')));
+  const d2 = fakeDocker();
+  const nr = b8(['operators', 'list'], { fake: sys({ ruid: 1000 }), d: d2, home });
+  assert.equal(nr.status, 2);
+  assert.equal(d2.calls(), '');
+  const bad = b8(['operators', 'grant', 'x'], { fake, d: d2, home });
+  assert.equal(bad.status, 2);
+  assert.equal(d2.calls(), '');
+});
+
+// ---- crm rollback ----
+const REF = (c) => `ghcr.io/dollar3651314/crm-app@sha256:${c.repeat(64)}`;
+function rollbackHome() {
+  const home = prodHome();
+  const line = (at, rev, v, c) => `${at}\t${rev}\tV${v}\tmt-gateway=${REF(c).replace('crm-app', 'crm-mt-gateway')} crm-app=${REF(c)} web=${REF(c).replace('crm-app', 'crm-web')}\n`;
+  writeFileSync(join(home, '.releases'), line('2026-12-20T10:00:00', 'aaaaaaa1111', 58, 'a') + line('2026-12-21T10:00:00', 'bbbbbbb2222', 60, 'b') + line('2026-12-22T10:00:00', 'ccccccc3333', 62, 'c'));
+  return home;
+}
+// 假 docker 认不出正在跑的镜像（container inspect 没输出）：现在跑的 = "无"，回滚目标 = 最新一条
+test('B8-1 crm rollback：不带 --confirm 只打印计划（新旧版本、迁移只进不退 V61～V62）、不碰容器；带 --confirm 钉到旧版本 digest、暂停自动更新、起三个应用容器、报审计；之后 update 跳过；update --resume 恢复', () => {
+  const home = rollbackHome();
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const plan = b8(['rollback', 'bbbbbbb', '--operator', 'Amos'], { d, home });
+  assert.equal(plan.status, 2, plan.stdout);
+  assert.match(plan.stdout, /回到 bbbbbbb2222（当时库迁移到 V60/);
+  assert.match(plan.stdout, /确认就加 --confirm/);
+  assert.equal(composeCalls(d).length, 0, '只打印计划');
+  assert.ok(!existsSync(join(home, '.paused')));
+  // 把"现在"定成 ccc（最新一条），没指定提交号 → 回到 bbb；迁移 V61～V62 不撤
+  const cur = `service_image_ref() { case "$1" in mt-gateway) echo ${REF('c').replace('crm-app', 'crm-mt-gateway')} ;; crm-app) echo ${REF('c')} ;; web) echo ${REF('c').replace('crm-app', 'crm-web')} ;; esac; };`;
+  const r = b8(['rollback', '--operator', 'Amos', '--confirm'], { d, home, extra: cur });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /现在的版本 ccccccc3333（库迁移到 V62）→ 回到 bbbbbbb2222/);
+  assert.match(r.stdout, /迁移只进不退：V61～V62 留在库里/);
+  const ov = readFileSync(join(home, 'compose.rollback.yml'), 'utf8');
+  assert.match(ov, new RegExp(`crm-app:\\n {4}image: ${REF('b').replace(/[.]/g, '\\.')}`));
+  assert.match(readFileSync(join(home, '.paused'), 'utf8'), /由 Amos 回滚到 bbbbbbb2222/);
+  const up = composeCalls(d).at(-1);
+  assert.match(up, /-f \S+\/compose\.public\.yml -f \S+\/compose\.rollback\.yml --env-file .* up -d --no-deps --wait --wait-timeout 240 mt-gateway crm-app web$/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/server-audit']);
+  assert.equal(d.execIn().at(-1).command, 'rollback');
+  // 暂停时 update 跳过、不碰容器
+  const du = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const u = update(home, du);
+  assert.match(u.stdout, /跳过：自动更新已暂停/);
+  assert.equal(du.calls(), '');
+  // restore 也叠回滚层（crm_dc），不会被换回 production 标签
+  assert.match(spawnSync('bash', ['-c', 'source "$1"; crm_dc ps', '_', CRM], { env: { ...process.env, CRM_HOME: home, PATH: `${du.bin}:${process.env.PATH}` }, encoding: 'utf8' }).status === 0 ? du.calls() : '', /compose\.rollback\.yml/);
+  // 恢复
+  const dr = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const res = b8(['update', '--resume', '--operator', 'Amos'], { d: dr, home });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.ok(!existsSync(join(home, '.paused')));
+  assert.ok(!existsSync(join(home, 'compose.rollback.yml')));
+  assert.match(res.stdout, /更新完成，健康检查通过/);
+  for (const c of composeCalls(dr)) assert.doesNotMatch(c, /compose\.rollback\.yml/);
+  assert.equal(dr.execIn().find((b) => b.command)?.command, 'update --resume');
+});
+
+test('B8-1 crm rollback 拒绝：没 --operator / 不在名单 / 没有发布记录 / 提交号找不到或格式不对 / 正在恢复数据 / 部署锁被占 → 退出码 1、不写叠加文件、不暂停、不碰容器；没暂停时 update --resume 也拒绝', () => {
+  for (const [args, why, prep, fake] of [
+    [['rollback', '--confirm'], /--operator 必填/],
+    [['rollback', '--operator', 'Bob', '--confirm'], /--operator 和允许名单/],
+    [['rollback', '--operator', 'Amos', '--confirm'], /没有发布记录/, (h) => rmSync(join(h, '.releases'))],
+    [['rollback', 'deadbee', '--operator', 'Amos', '--confirm'], /提交号 deadbee 没找到/],
+    [['rollback', 'XYZ', '--operator', 'Amos', '--confirm'], /提交号要是/],
+    [['rollback', '--operator', 'Amos', '--confirm'], /正在恢复数据/, (h) => writeFileSync(join(h, '.restoring'), '')],
+    [['rollback', '--operator', 'Amos', '--confirm'], /登录名 bob 不在允许名单里/, null, sys({ luid: '1001', logs: { 70: accepted('bob', FP_BOB) } })],
+  ]) {
+    const home = rollbackHome();
+    if (prep) prep(home);
+    const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+    const r = b8(args, { fake: fake || sys(), d, home });
+    assert.equal(r.status, 1, `${args.join(' ')}：${r.stdout}`);
+    assert.match(r.stdout, why);
+    assert.ok(!existsSync(join(home, 'compose.rollback.yml')) && !existsSync(join(home, '.paused')), '没写叠加文件、没暂停');
+    assert.equal(composeCalls(d).length, 0);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  }
+  // 部署锁被占（另一个进程拿着）
+  const home = rollbackHome();
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const holder = spawnSync('bash', ['-c', `exec 9<"$1"; flock -n 9 || exit 9; source "$2"; source "$3"; have_tty() { return 0; }; shift 3; ( exec 9<&-; main "$@" )`, '_', home, CRM, sys(), 'rollback', '--operator', 'Amos', '--confirm'], { env: { ...process.env, ...CLEAN_ENV, CRM_HOME: home, PATH: `${d.bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(holder.status, 1, holder.stdout);
+  assert.match(holder.stdout, /部署锁被占/);
+  assert.ok(!existsSync(join(home, '.paused')));
+  assert.equal(composeCalls(d).length, 0);
+  const d2 = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const nr = b8(['update', '--resume', '--operator', 'Amos'], { d: d2, home: rollbackHome() });
+  assert.equal(nr.status, 1);
+  assert.equal(d2.calls().split('\n').filter((l) => l.startsWith('compose ')).length, 0);
+  assert.match(nr.stdout, /自动更新没有暂停/);
+  assert.equal(composeCalls(d2).length, 0);
+  const d3 = fakeDocker();
+  const bad = update(prodHome(), d3, {});
+  assert.equal(spawnSync(CRM, ['update', '--now'], { env: { ...process.env, PATH: `${d3.bin}:${process.env.PATH}` }, encoding: 'utf8' }).status, 2, '不认识的参数');
+  assert.equal(d3.calls().includes('--now'), false);
+  assert.ok(bad.status !== undefined);
+});
+
+test('B8-1 update 拿不到部署锁（rollback / restore 正在执行）→ 跳过这一分钟、不碰容器', () => {
+  const home = prodHome();
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
+  const r = spawnSync('bash', ['-c', `exec 9<"$1"; flock -n 9 || exit 9; shift; ( exec 9<&-; "$@" )`, '_', home, CRM, 'update'], { env: { ...process.env, CRM_HOME: home, CRM_MEMINFO: join(home, 'meminfo'), PATH: `${d.bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /跳过：部署锁被占/);
+  assert.equal(d.calls(), '');
+});
+
+test('B8-1 update 成功后记下这一版（回滚用）：镜像 digest、版本号、库迁移号；和上一行一样不再记', () => {
+  const home = prodHome();
+  const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd(), { counts: '62\n' });
+  const extra = `service_image_ref() { echo "ghcr.io/dollar3651314/$1@sha256:${'d'.repeat(64)}"; }; docker() { case "$*" in *'image.revision'*) echo 0123456789abcdef ;; *) command docker "$@" ;; esac; };`;
+  const run1 = () => b8(['update'], { d, home, extra: extra + ` crm_mysql() { cat >/dev/null; echo 62; };` });
+  const r = run1();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const rel = readFileSync(join(home, '.releases'), 'utf8').trim().split('\n');
+  assert.equal(rel.length, 1);
+  const [at, rev, v, refs] = rel[0].split('\t');
+  assert.match(at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+  assert.equal(rev, '0123456789abcdef');
+  assert.equal(v, 'V62');
+  assert.equal(refs.split(' ').length, 3);
+  run1();
+  assert.equal(readFileSync(join(home, '.releases'), 'utf8').trim().split('\n').length, 1, '没换版本不再记');
+});
+
+test('B8-1 crm harden-check（只读）：sshd、防火墙、自动安全更新、loginuid 逐条"✓ / 提醒"，不改任何东西；不是 root → 2', () => {
+  const good = `sshd_dump() { printf 'port 22\\npermitrootlogin no\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n'; }; ufw_status() { printf 'Status: active\\n\\nTo Action From\\n22/tcp ALLOW Anywhere\\n80/tcp ALLOW Anywhere\\n443/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { echo 'APT::Periodic::Unattended-Upgrade "1";'; };`;
+  const d = fakeDocker();
+  const home = tmp('crm-home-');
+  const r = b8(['harden-check'], { d, home, extra: good });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /加固检查：全部通过/);
+  const bad = `sshd_dump() { printf 'permitrootlogin yes\\npasswordauthentication yes\\n'; }; ufw_status() { printf 'Status: active\\n3306/tcp ALLOW Anywhere\\n22/tcp ALLOW Anywhere\\n'; }; auto_upgrades_conf() { :; };`;
+  const r2 = b8(['harden-check'], { fake: sys({ locked: false }), d, home, extra: bad });
+  assert.equal(r2.status, 0);
+  for (const w of [/PermitRootLogin 是 yes/, /PasswordAuthentication 是 yes/, /还放行了 3306/, /自动安全更新没开/, /loginuid 没锁定/, /加固检查：5 条提醒/]) assert.match(r2.stdout, w);
+  const r3 = b8(['harden-check'], { d, home, extra: 'ufw_status() { :; };' });
+  assert.match(r3.stdout, /防火墙（ufw）没开或读不到/);
+  const nr = b8(['harden-check'], { fake: sys({ ruid: 1000 }), d, home });
+  assert.equal(nr.status, 2);
+  assert.equal(d.calls(), '');
+  assert.deepEqual(readdirSync(home), []);
+});
+
+// ---- 第 7 批 B7-4：crm restore-confirm（R-43-04、AC-43-05；拒绝路径都核：没进确认接口、库没动）----
+const LISTING = { groups: [
+  { group: 'ORPHAN_ADJUST', label: '了结孤儿差异的调账', count: 0, amount: '0.00', nos: [] },
+  { group: 'ADJUST', label: '其他已通过·等执行的调账', count: 1, amount: '10.00', nos: ['J1'] },
+  { group: 'TRANSFER', label: '待发的划转（钱包 ↔ MT5）', count: 1, amount: '20.00', nos: ['T1'] },
+  { group: 'PAYOUT', label: '出金（核对后标了再发的）', count: 1, amount: '80.00', nos: ['W2'] },
+], totalCount: 3, totalAmount: '110.00', digest: 'd'.repeat(64) };
+const httpJson = (code, body) => `HTTP/1.1 ${code} \r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`;
+/** restore-confirm：带 / 不带终端，输入 input；confirm_wait_s 可换 */
+const confirmRun = (args, d, input = '', { tty = true, home = tmp('crm-home-') } = {}) =>
+  spawnSync('bash', ['-c', `source "$1"; source "$2"; have_tty() { ${tty ? 'return 0' : 'return 1'}; }; shift 2; main "$@"`, '_', CRM, sys(), ...args], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: home, PATH: `${d.bin}:${process.env.PATH}` },
+    input,
+    encoding: 'utf8',
+  });
+
+test('B7-4 restore-confirm：列清单 → 输对总笔数 → 调确认接口（带预览的摘要、输入的笔数），打印"已确认"', () => {
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, '3\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /其他已通过·等执行的调账：1 笔，10\.00 USDT：J1/);
+  assert.match(r.stdout, /出金（核对后标了再发的）：1 笔，80\.00 USDT：W2/);
+  assert.match(r.stdout, /合计：3 笔，110\.00 USDT/);
+  assert.match(r.stdout, /✓ 已确认/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/restore/confirm-preview', '/internal/ops/restore/confirm']);
+  const [pre, conf] = d.execIn();
+  assert.equal(pre.operator, 'Amos');
+  assert.equal(pre.identity.loginUser, 'amos');
+  assert.equal(pre.digest, undefined);
+  assert.equal(conf.digest, 'd'.repeat(64));
+  assert.equal(conf.inputCount, 3);
+});
+
+test('B7-4 restore-confirm（#159 审查 🟡3）：挂起中的再发出金单列一行、写明不计入合计，合计仍是要执行的笔数', () => {
+  const listing = structuredClone(LISTING);
+  Object.assign(listing.groups[3], { heldCount: 1, heldAmount: '30.00', heldNos: ['W5'] });
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, listing) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, '3\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /另有挂起中 1 笔，30\.00 USDT（挂起解除后由执行任务发，不计入合计）：W5/);
+  assert.match(r.stdout, /合计：3 笔，110\.00 USDT/);
+  assert.equal(d.execIn()[1].inputCount, 3);
+});
+
+test('B7-5 接线 restore-confirm：预览带孤儿差异汇总时，清单最前打一行（共 / 已了结 / 挂等执行调账，第一组先执行）；不带时不打', () => {
+  const listing = structuredClone(LISTING);
+  listing.orphans = { total: 3, done: 2, waitingAdjustment: 1, unsettled: 0 };
+  Object.assign(listing.groups[0], { count: 1, amount: '70.00', nos: ['J9'] });
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, listing) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, '3\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const line = r.stdout.indexOf('恢复后孤儿差异：共 3 条，已了结 2 条，挂已通过·等执行调账 1 条（下面第一组先执行）');
+  assert.ok(line >= 0, r.stdout);
+  assert.ok(line < r.stdout.indexOf('了结孤儿差异的调账：1 笔，70.00 USDT：J9'), '汇总在各组前面');
+  const d2 = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  assert.doesNotMatch(confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d2, '3\n').stdout, /恢复后孤儿差异/);
+});
+
+test('B7-4 restore-confirm：输错的笔数原样交给 crm-app 判（不在脚本里放行），不是数字的记成 -1', () => {
+  for (const [input, want] of [['4\n', 4], ['三\n', -1], ['\n', -1]]) {
+    const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+    confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, input);
+    assert.equal(d.execIn()[1].inputCount, want, input);
+  }
+});
+
+test('B7-4 restore-confirm 拒绝：演练模式 / 没有终端 / 没输入（超时）/ 有挡确认的单 / 不在名单 → 退出码 1、没调确认接口；没 --confirm → 退出码 2、什么都不调', () => {
+  const verifyHome = tmp('crm-home-');
+  writeFileSync(join(verifyHome, '.verify-only'), '');
+  const cases = [
+    ['演练模式', fakeDocker('', resolved(), { exec: httpJson(200, LISTING) }), '3\n', { home: verifyHome }, /演练模式.*不能执行 restore-confirm/, ['/internal/ops/refused']],
+    ['没有终端', fakeDocker('', resolved(), { exec: httpJson(200, LISTING) }), '3\n', { tty: false }, /没有终端，不能输入总笔数；什么都没执行/, ['/internal/ops/restore/confirm-preview', '/internal/ops/refused']],
+    ['没输入（读到头 = 超时）', fakeDocker('', resolved(), { exec: httpJson(200, LISTING) }), '', {}, /5 分钟没输入总笔数；什么都没执行/, ['/internal/ops/restore/confirm-preview', '/internal/ops/refused']],
+    ['有挡确认的单', fakeDocker('', resolved(), { exec: httpJson(409, { code: 'RESTORE_BLOCKED', message: '还有 1 张单没核完', blockers: ['W9（出金·待财务确认）'] }) }), '3\n', {},
+      /不能确认（409）：还有 1 张单没核完\n {2}- W9（出金·待财务确认）/, ['/internal/ops/restore/confirm-preview']],
+  ];
+  for (const [why, d, input, o, msg, calls] of cases) {
+    const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, input, o);
+    assert.equal(r.status, 1, why + r.stdout + r.stderr);
+    assert.match(r.stdout, msg, why);
+    assert.deepEqual(resetCalls(d), calls, why);
+    assert.ok(!resetCalls(d).includes('/internal/ops/restore/confirm'), `${why}：没调确认接口`);
+    assert.deepEqual(composeCalls(d), [], `${why}：没动容器、没进 mysql`);
+  }
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos'], d, '3\n');
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /加 --confirm 再执行一次/);
+  assert.deepEqual(resetCalls(d), []);
+  const d2 = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  const r2 = confirmRun(['restore-confirm', '--confirm'], d2, '3\n');
+  assert.equal(r2.status, 1);
+  assert.match(r2.stdout, /--operator 必填/);
+  assert.deepEqual(resetCalls(d2), ['/internal/ops/refused']);
 });

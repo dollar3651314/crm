@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { expectNoLayoutProblems } from '../support/layout';
 
 // 通用列表组件 DataList（第 1 批 D4-2，任务书 D4-a2）在真浏览器里：1280 / 1440 / 390 三个宽度、没空格的长串、往回翻、筛选回第 1 页；
@@ -59,6 +59,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', path: string): Promise<str
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 0, mine: 0 } }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 3 } }));
+  await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
   // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/roles', (r) => r.fulfill({ json: [] }));
@@ -126,7 +127,7 @@ for (const width of WIDTHS) {
     // 第 2 页上换"已读"筛选：回第 1 页，请求不带 after
     if (width === 390) await page.getByTestId('filters-toggle').click();
     await page.getByRole('combobox', { name: '状态', exact: true }).click();
-    await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle('未读', { exact: true }).click();
+    await (await shownSelectDropdown(page)).getByTitle('未读', { exact: true }).click();
     await expect(total).toHaveText('共 23 条 · 第 1 / 3 页');
     const last = seen[seen.length - 1];
     expect(last, label('换筛选后的请求')).toContain('read=unread');
@@ -210,7 +211,7 @@ for (const width of WIDTHS) {
     }
     await inside(page, '[data-testid=scope-filter]', width, label('数据范围筛选'));
     await page.getByRole('combobox', { name: '数据范围', exact: true }).click();
-    await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)').getByTitle('本团队', { exact: true }).click();
+    await (await shownSelectDropdown(page)).getByTitle('本团队', { exact: true }).click();
     await expectNoLayoutProblems(page, label('员工列表排版（筛选前）'));
     await expect(rowsOf()).toHaveCount(2);
     expect(seen[seen.length - 1], label('筛选请求')).toBe('?dataScope=TEAM');

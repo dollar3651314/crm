@@ -72,6 +72,10 @@ crm:
   nightly:
     tick-ms: 3600000
     tick-initial-delay-ms: 3600000
+  # 第 7 批 B7-4 恢复确认后执行任务同样不自己跑，用例直接调 RestoreResumeJob.runOnce
+  restore:
+    resume-ms: 3600000
+    resume-initial-delay-ms: 3600000
   # B6-7 运行监控同样不自己跑（时钟是可设定的），用例直接调 MonitorService；登记进调度器由 MonitorJobRegisteredTest 核对。外部心跳网址为空（不连外部）
   monitor:
     poll-ms: 3600000
@@ -85,6 +89,17 @@ crm:
     release-initial-delay-ms: 3600000
     remind-ms: 3600000
     remind-initial-delay-ms: 3600000
+  # 第 7 批 B7-6 #158 审查 🟡1：划转两个定时任务（TransferJobs）不自己跑——原来只在 TransferJobsTest 里覆盖，别的测试上下文里首轮 60 秒后会去查库里残留的状态不明划转单、
+  # 往网关（演练模式下是 RecordOnlyOutbound）发请求，让 VerifyOnlyModeTest 偶发多一笔 MT5_GATEWAY。用例手动调 TransferService / AccountTransferService
+  transfer:
+    stale-scan-ms: 3600000
+    stale-scan-initial-delay-ms: 3600000
+    unknown-query-ms: 3600000
+    unknown-query-initial-delay-ms: 3600000
+  # 同上：TopUP 入金补漏扫描（TopUpReconScan，默认关，但调度照样登记）首轮也推到 1 小时后
+  payment:
+    recon:
+      scan-initial-delay-ms: 3600000
   security-alert-emails: alert1@example.test, alert2@example.test
   # 证件加密：测试环境用仓库里的已知假密钥（生产出现这几个值拒绝启动，见生产检查的用例）；KYC 文件写到 target 下
   doc:

@@ -8,6 +8,8 @@ import app.crm.approval.api.ApprovalCenter;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
 import app.crm.common.web.Paging;
+import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.MaskedName;
 import app.crm.identity.api.PortalAuth;
 import app.crm.identity.internal.EmailCodes;
 import app.crm.ib.api.PromoCodes;
@@ -146,6 +148,55 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
   }
 
   @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管替 Rina 发起 IB 申请（IB_APPLY），自己领取、通过 → Rina 成为 IB（上级 C、第 4 级），审计标管理员单人完成，发高级提醒")
+  void adminAloneIbApply() {
+    Front f = new Front();
+    Reviewer sa0 = staff("超管 SA", "KH-14", "SP-08");
+    Reviewer sa = new Reviewer(sa0.staffId(), sa0.name(), sa0.emailLc(), true, sa0.perms(), null, "127.0.0.1");
+    String no = (String) apply.submit(ctx(sa, "ALL"), new SubmitReq(f.rina, f.cNo(), null, f.rows("1.00", "3.00", "4.00", "2.00"), "做得好",
+        UUID.randomUUID().toString())).get("no");
+    now = now.plusSeconds(60);
+    clock.set(now);
+    long id = approvalId(no);
+    tx(() -> center.claim(sa, id));
+    tx(() -> {
+      center.approve(sa, id);
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, id)).isEqualTo("APPROVED");
+    assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM ib_node WHERE customer_id = ?", Long.class, f.rina)).isEqualTo(w.c);
+    assertThat(jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'",
+        String.class, String.valueOf(id))).contains("管理员单人完成");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Integer.class, "ADMIN_ALONE:" + no)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("管理员单人完成的反面：非管理员（有 SP-08 审核权限）自己发起的 IB 申请自己领取仍 403 SELF_INITIATED，审批单、IB、审计、提醒都不变")
+  void nonAdminSelfIbApplyRefused() {
+    Front f = new Front();
+    Reviewer li = staff("销售运营李四", "KH-14", "SP-08");
+    String no = (String) apply.submit(ctx(li, "ALL"), new SubmitReq(f.rina, f.cNo(), null, f.rows("1.00", "3.00", "4.00", "2.00"), "做得好",
+        UUID.randomUUID().toString())).get("no");
+    long id = approvalId(no);
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
+    assertThatThrownBy(() -> tx(() -> center.claim(li, id))).isInstanceOfSatisfying(BizException.class, e -> {
+      assertThat(e.status()).isEqualTo(403);
+      assertThat(e.code()).isEqualTo("SELF_INITIATED");
+    });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class)).isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, id)).isEqualTo("PENDING");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ib_node WHERE customer_id = ?", Integer.class, f.rina)).isZero();
+    // 收尾：别人退回，放开在审登记（不挡后面的用例）
+    tx(() -> center.claim(f.o1, id));
+    tx(() -> {
+      center.reject(f.o1, id, "用例收尾");
+      return null;
+    });
+  }
+
+  @Test
   @DisplayName("AC-07-01 主路径 + AC-07-18：张三发起（上级 C、方案只读、A 1 / B 3 / C 4 / Rina 2）→ O1 领取通过 → 节点、上级段、方案绑定段、链路额度 v1 同一生效时刻；"
       + "Rina 账号平仓仍按以 C 为链底的链 C 6 / B 3 / A 1，Rina 没有明细")
   void mainPath() {
@@ -205,6 +256,22 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
         .containsExactly("新下级");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-22' AND object_id = ?", Integer.class,
         f.zs.staffId(), no)).isEqualTo(1);
+    // E-22 给上级 C 的信只给 Rina 的打码名，不带 Rina 的客户号（含后 6 位）（说明书 36 MG-6、C162；#141 审查）
+    Map<String, Object> rina = jdbc.queryForMap("SELECT customer_no, name, email FROM customer WHERE id = ?", f.rina);
+    String rinaNo = (String) rina.get("customer_no");
+    String masked = MaskedName.of((String) rina.get("name"), (String) rina.get("email"));
+    Map<String, Object> toC = jdbc.queryForMap("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-22'",
+        w.cCust);
+    assertThat((String) toC.get("body_zh")).isEqualTo("你有了新的下级 IB（" + masked + "）。");
+    assertThat((String) toC.get("body_en")).isEqualTo("You have a new sub-IB (" + masked + ").");
+    for (Object cell : toC.values()) {
+      // 去掉空白、连字符再比：显示格式（CustomerNo.display，四位一组）和原样都算
+      assertThat(((String) cell).replaceAll("[\\s\\-]", "")).as("E-22 给上级 IB 的信不带下级的客户号").doesNotContain(rinaNo)
+          .doesNotContain(rinaNo.substring(rinaNo.length() - 6));
+    }
+    // 员工站内信照旧给完整客户号（MG-8）
+    assertThat(jdbc.queryForObject("SELECT params_json FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-22' AND object_id = ?", String.class,
+        f.zs.staffId(), no)).contains(CustomerNo.display(rinaNo));
     // 同一客户不能再发起
     assertThatThrownBy(() -> f.submit(f.rows("1.00", "3.00", "4.00", "2.00"))).isInstanceOf(BizException.class).extracting("code").isEqualTo("ALREADY_IB");
 

@@ -62,6 +62,7 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
     setParam("withdraw.max-per-day", "100000.00");
     setParam("withdraw.makeup-hold-hours", "24");
     setParam("withdraw.rate-per-minute", "3");
+    setParam("withdraw.email-change-hold-hours", "24");
   }
 
   private void setParam(String key, String value) {
@@ -272,12 +273,12 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
   @Test
   @DisplayName("改设置立即生效：单笔上限改成 100 后 101 被拦、100 放行；改设置要原因")
   void settingsApplyImmediatelyKept() {
-    settings.update(true, m("10.00"), m("100.00"), m("1000.00"), 24, 3, "调低单笔上限", 1L, "测试", "127.0.0.1");
+    settings.update(true, m("10.00"), m("100.00"), m("1000.00"), 24, 3, 24, "调低单笔上限", 1L, "测试", "127.0.0.1");
     long c = customer("1000.00");
     assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.01"), rid()))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getMessage()).contains("单笔最多 100.00"));
     assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()).amount()).isEqualByComparingTo("100.00");
-    assertThatThrownBy(() -> settings.update(false, m("10.00"), m("100.00"), m("1000.00"), 24, 3, " ", 1L, "测试", "127.0.0.1"))
+    assertThatThrownBy(() -> settings.update(false, m("10.00"), m("100.00"), m("1000.00"), 24, 3, 24, " ", 1L, "测试", "127.0.0.1"))
         .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.status()).isEqualTo(400));
   }
 
@@ -364,5 +365,111 @@ class WithdrawalSubmitChecksDbTest extends WithdrawalPayoutContractSupport {
       center.approve(fin, aid);
       return null;
     });
+  }
+
+  // ------------------------------------------------------------------ 第 7 批 B7-7：改邮箱后 24 小时内不能出金（R-05-02、AC-05-53）
+
+  private void emailChangedAt(long customerId, Instant at) {
+    jdbc.update("UPDATE customer SET email_changed_at=? WHERE id=?", LocalDateTime.ofInstant(at, java.time.ZoneOffset.UTC), customerId);
+  }
+
+  private long withdrawRows(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=?", Long.class, customerId);
+  }
+
+  private long customerAudits(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE actor_type='CUSTOMER' AND actor_id=?", Long.class, customerId);
+  }
+
+  @Test
+  @DisplayName("AC-05-53 Budi 2 小时前改了邮箱：提交出金提示“改邮箱后 24 小时内不能出金”，不建单、不冻结、不建审批单、不写审计")
+  void emailChangedTwoHoursAgoBlocked() {
+    // 时钟拨到注册 10 天后：注册时刻、邮箱验证时刻都早于 24 小时，只有 email_changed_at 在 2 小时前（防"按别的时刻判"）
+    Instant now = T0.plus(Duration.ofDays(10));
+    clock.set(now);
+    long c = customer("1000.00");
+    emailChangedAt(c, now.minus(Duration.ofHours(2)));
+    long rows = withdrawRows(c);
+    long audits = customerAudits(c);
+    long approvalsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type='WITHDRAW' AND initiator_type='CUSTOMER' AND initiator_id=?", Long.class, c);
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(409);
+          assertThat(e.code()).isEqualTo("WITHDRAW_EMAIL_CHANGED");
+          assertThat(e.getMessage()).isEqualTo("改邮箱后 24 小时内不能出金");
+          assertThat(e.extra()).containsEntry("hours", 24);
+        });
+    assertThat(withdrawRows(c)).as("不建单").isEqualTo(rows);
+    assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c)).as("不冻结")
+        .isEqualByComparingTo("0.00");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval WHERE type='WITHDRAW' AND initiator_type='CUSTOMER' AND initiator_id=?", Long.class, c)).as("不建审批单")
+        .isEqualTo(approvalsBefore);
+    assertThat(customerAudits(c)).as("被拒不写审计").isEqualTo(audits);
+  }
+
+  @Test
+  @DisplayName("AC-05-53 边界：改邮箱后 23:59:59 还拦，正好 24:00:00 放行；没改过邮箱（空）照常")
+  void emailChangeHoldBoundary() {
+    Instant now = T0.plus(Duration.ofDays(10));
+    Instant changed = now.minus(Duration.ofHours(24)).plusSeconds(1);   // 到 now 正好过了 23:59:59
+    clock.set(now);
+    long c = customer("1000.00");
+    emailChangedAt(c, changed);
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("WITHDRAW_EMAIL_CHANGED"));
+    assertThat(withdrawRows(c)).isZero();
+
+    clock.set(changed.plus(Duration.ofHours(24)));                        // 正好 24:00:00
+    assertThat(ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()).amount()).isEqualByComparingTo("100.00");
+
+    // 没改过邮箱：注册才 22 小时（customer() 建在 12-18 02:00，T0 是 12-19 00:00）也照常能提
+    clock.set(T0);
+    long fresh = customer("1000.00");
+    assertThat(ops.submit(fresh, "TRC20", TRON_ADDRESS, m("100.00"), rid()).amount()).isEqualByComparingTo("100.00");
+  }
+
+  @Test
+  @DisplayName("B7-7 顺序（R-05-02）：被限制出金又刚改邮箱，先提示限制出金；改邮箱拦在单笔上限之前")
+  void emailChangeHoldOrder() {
+    Instant now = T0.plus(Duration.ofDays(10));
+    clock.set(now);
+    long c = customer("1000.00");
+    emailChangedAt(c, now.minus(Duration.ofHours(2)));
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("50000.01"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("WITHDRAW_EMAIL_CHANGED"));
+    LocalDateTime at = LocalDateTime.ofInstant(now, java.time.ZoneOffset.UTC);
+    jdbc.update("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_at_utc, created_at, updated_at)"
+        + " VALUES (?, 'WITHDRAWAL', 'ACTIVE', '核查', 'SYSTEM', ?, ?, ?)", c, at, at, at);
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("WITHDRAW_RESTRICTED"));
+    assertThat(withdrawRows(c)).isZero();
+  }
+
+  @Test
+  @DisplayName("B7-7 设置：默认 24 小时；超管改成 48 后 30 小时前改的邮箱也拦、提示 48 小时；改设置写审计；超出 1～168 小时不让存")
+  void emailChangeHoldSetting() {
+    assertThat(settings.snapshot().emailChangeHoldHours()).isEqualTo(24);
+    long auditsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='改出金设置' AND object_id='withdraw'", Long.class);
+    settings.update(true, m("10.00"), m("50000.00"), m("100000.00"), 24, 3, 48, "改邮箱后禁出金改 48 小时", 1L, "测试", "127.0.0.1");
+    assertThat(settings.snapshot().emailChangeHoldHours()).isEqualTo(48);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action='改出金设置' AND object_id='withdraw'", Long.class))
+        .isEqualTo(auditsBefore + 1);
+    Map<String, Object> last = jdbc.queryForMap("SELECT JSON_EXTRACT(before_json, '$.emailChangeHoldHours') b, JSON_EXTRACT(after_json, '$.emailChangeHoldHours') a"
+        + " FROM audit_log WHERE action='改出金设置' AND object_id='withdraw' ORDER BY id DESC LIMIT 1");
+    assertThat(String.valueOf(last.get("b"))).isEqualTo("24");
+    assertThat(String.valueOf(last.get("a"))).isEqualTo("48");
+
+    Instant now = T0.plus(Duration.ofDays(10));
+    clock.set(now);
+    long c = customer("1000.00");
+    emailChangedAt(c, now.minus(Duration.ofHours(30)));
+    assertThatThrownBy(() -> ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()))
+        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getMessage()).isEqualTo("改邮箱后 48 小时内不能出金"));
+
+    for (int bad : new int[] {0, 169}) {
+      assertThatThrownBy(() -> settings.update(true, m("10.00"), m("50000.00"), m("100000.00"), 24, 3, bad, "越界", 1L, "测试", "127.0.0.1"))
+          .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("WITHDRAW_EMAIL_HOLD_INVALID"));
+    }
+    assertThat(settings.snapshot().emailChangeHoldHours()).as("越界没存进去").isEqualTo(48);
   }
 }

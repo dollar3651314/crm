@@ -68,6 +68,9 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
   PlatformTransactionManager txm;
   @Autowired
   Environment env;
+  /** 闸门用例（规则 15）在锁审批单后读标记；别的用例照常走真方法 */
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  app.crm.approval.internal.ApprovalRepo approvalRepo;
 
   /** 和日结契约一样往后挪年份（共用库里日闸按服务器日只有一份）；和 SettlementContractTest 的 3～42 年错开 */
   static final int YEARS = 50 + (int) (SEQ.get() / 1000 % 40);
@@ -196,6 +199,23 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     assertThat(jdbc.queryForList("SELECT CONCAT(w.kind, ':', l.kind, ':', l.delta) FROM wallet_ledger l JOIN wallet w ON w.id = l.wallet_id WHERE l.fund_tx_id = ?"
         + " AND l.kind <> 'FREEZE' ORDER BY l.id", String.class, r.id())).containsExactly("COMMISSION:SETTLE:-10.00", "MAIN:CREDIT:10.00");
     assertThat(notices("E-29")).hasSize(2).last().asString().contains("已到你的钱包").doesNotContain("欠款");
+  }
+
+  @Test
+  @DisplayName("E-47（B6-10，N13）提佣通过的金额算进审批人当天累计（approval_day_total +10.00）；驳回的不算")
+  void 提佣通过算进审批人当天累计() {
+    java.util.function.Supplier<BigDecimal> total = () -> jdbc.queryForObject(
+        "SELECT COALESCE(SUM(total), 0) FROM approval_day_total WHERE reviewer_id = ?", BigDecimal.class, f1.staffId());
+    BigDecimal before = total.get();
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    claim(f1, r);
+    review.review(r.id(), day.plusDays(1)); // 先打开提佣核对（R-11-06），才能通过
+    approve(f1, r, null);
+    assertThat(total.get().subtract(before)).isEqualByComparingTo("10.00");
+    CommissionWithdrawalRepo.Row r2 = submit("1.00");
+    claim(f1, r2);
+    tx(() -> center.reject(f1, approvalOf(r2), "不提"));
+    assertThat(total.get().subtract(before)).as("驳回不算").isEqualByComparingTo("10.00");
   }
 
   @Test
@@ -648,6 +668,34 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     assertThat(commission()[1]).isEqualByComparingTo("10.00");
   }
 
+  @Test
+  @DisplayName("规则 15 闸门（crm-arch-plainread#2 修 #2）：IB 撤回的事务里第一句就是锁客户行——审批单在事务外定位、处理器不再先普通读提佣单；"
+      + "等客户行锁期间别人提交的改动，锁后的普通读看得到")
+  void cancelSnapshotAfterLock() throws Exception {
+    CommissionWithdrawalRepo.Row r = submit("10.00");
+    Reviewer marker = finance("标记旧", null);
+    List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    org.mockito.Mockito.doAnswer(inv -> {
+      Object o = inv.callRealMethod();
+      seen.add(jdbc.queryForObject("SELECT name FROM staff WHERE id = ?", String.class, marker.staffId()));
+      return o;
+    }).when(approvalRepo).lockForUpdate(org.mockito.ArgumentMatchers.anyLong());
+    Future<String> f;
+    try (Gate g = Gate.customer(env, w.cCust)) {
+      f = pool.submit(call(() -> code(() -> service.cancel(w.cCust, r.requestId(), "127.0.0.1"))));
+      g.await(1, List.of(f));
+      try (PreparedStatement ps = g.conn.prepareStatement("UPDATE staff SET name = ? WHERE id = ?")) {
+        ps.setString(1, "标记新");
+        ps.setLong(2, marker.staffId());
+        ps.executeUpdate();
+      }
+      g.conn.commit();
+    }
+    assertThat(f.get(20, TimeUnit.SECONDS)).isEqualTo("OK");
+    assertThat(status(r)).isEqualTo("WITHDRAWN");
+    assertThat(seen).as("锁审批单后读标记：读到闸门提交的新值（快照晚于加锁）").isNotEmpty().allMatch("标记新"::equals);
+  }
+
   static <T> Callable<T> call(Supplier<T> s) {
     return s::get;
   }
@@ -665,6 +713,17 @@ class CommissionWithdrawalDbTest extends CommissionCalcContractSupport {
     static Connection connect(Environment env) throws SQLException {
       return DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
           env.getProperty("spring.flyway.password", ""));
+    }
+
+    /** 锁住客户行（提佣审批处理器的第一把锁） */
+    static Gate customer(Environment env, long customer) throws SQLException {
+      Connection c = connect(env);
+      c.setAutoCommit(false);
+      try (PreparedStatement ps = c.prepareStatement("SELECT id FROM customer WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, customer);
+        ps.executeQuery().close();
+      }
+      return new Gate(env, c);
     }
 
     static Gate wallets(Environment env, long customer) throws SQLException {

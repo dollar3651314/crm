@@ -117,6 +117,11 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
   final List<Long> logins = new ArrayList<>();
   final List<Long> ibCustomers = new ArrayList<>();
   final List<Long> fundTx = new ArrayList<>();
+  /** B7-3：本用例插的恢复状态（pending = 0，不开闸门、只让核对页列单），收尾删掉 */
+  boolean restoreSeeded;
+  /** B7-5：本用例导入的孤儿付款（提现号、客户），收尾删掉 */
+  String orphanRef;
+  long orphanCustomer;
   final List<String> ibApps = new ArrayList<>();
 
   /**
@@ -163,6 +168,12 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
       jdbc.update("DELETE FROM mt_account WHERE login = ?", l);
     }
     for (Long t : fundTx) jdbc.update("DELETE FROM fund_tx WHERE id = ?", t);
+    if (restoreSeeded) jdbc.update("DELETE FROM restore_state");
+    if (orphanRef != null) {
+      jdbc.update("DELETE FROM recon_diff WHERE diff_type = 'RESTORE_ORPHAN_PAYOUT' AND ref_no = ?", orphanRef);
+      jdbc.update("DELETE FROM restore_orphan_import WHERE file_name = 'ses.csv'");
+      jdbc.update("DELETE FROM restriction WHERE customer_id = ? AND type = 'RESTORE_DIFF'", orphanCustomer);
+    }
     for (String a : ibApps) jdbc.update("DELETE FROM ib_application WHERE order_no = ?", a);
     for (Long c : ibCustomers) {
       jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE parent_ib_id = ?", c);
@@ -209,6 +220,23 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     fundTx.add(transfer);
 
     long w = withdrawals.submit(cid, "TRC20", TRON_ADDRESS, new BigDecimal("100.00"), "ses-" + System.nanoTime()).id();
+    // 第 7 批 B7-3：恢复核对页（只在有恢复记录时列单）——插一行恢复状态 + 一张待财务确认的出金（完整地址是哨兵），收尾删掉
+    String fin = "WD-261209-" + (100_000 + System.nanoTime() % 899_999);
+    LocalDateTime nowUtc = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    jdbc.update("INSERT INTO fund_tx (tx_no, type, status, customer_id, amount, wallet_kind, to_chain, to_address, restore_check, restore_prev_status,"
+        + " server_day, created_at, updated_at) VALUES (?, 'WITHDRAW', 'PENDING_FIN_CONFIRM', ?, 50.00, 'MAIN', 'TRC20', ?, 'PENDING_CHECK', 'PAYING', '2026-12-09', ?, ?)",
+        fin, cid, TRON_ADDRESS, nowUtc, nowUtc);
+    fundTx.add(jdbc.queryForObject("SELECT id FROM fund_tx WHERE tx_no = ?", Long.class, fin));
+    if (jdbc.queryForObject("SELECT COUNT(*) FROM restore_state", Long.class) == 0) {
+      jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc, restore_point_utc) VALUES (1, 0, ?, ?)", nowUtc, nowUtc.minusHours(2));
+      restoreSeeded = true;
+      // 第 7 批 B7-5：恢复后孤儿差异（差异页、恢复核对页的孤儿块都列它；说明里的收款地址是哨兵，只许打码）——照财务的做法导入一份付款清单
+      orphanRef = "WD-SES-" + System.nanoTime();
+      String csv = "withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at\n" + orphanRef + ",," + cid + ",tron," + TRON_ADDRESS
+          + ",12.00,completed," + clock.instant().minus(Duration.ofMinutes(30)) + "\n";
+      post("/api/admin/funds/restore-check/orphans/import", sa, Map.of("fileName", "ses.csv", "content", csv)).andExpect(status().isOk());
+      orphanCustomer = cid;
+    }
 
     Map<String, Kyc.Upload> files = new LinkedHashMap<>();
     for (String k : List.of("ID_FRONT", "ID_BACK")) {
@@ -268,7 +296,7 @@ class SensitiveExitScanTest extends ApprovalTestSupport {
     Map<String, String> v = Map.ofEntries(
         Map.entry("customers/{id}", String.valueOf(d.cid())), Map.entry("customers/{customerId}", String.valueOf(d.cid())),
         Map.entry("funds/withdrawals/{id}", String.valueOf(d.withdrawal())),
-        Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
+        Map.entry("funds/transfers/{id}", String.valueOf(d.transfer())), Map.entry("transfers/{txId}", String.valueOf(d.transfer())), Map.entry("approvals/{id}", String.valueOf(d.kycApproval())),
         Map.entry("staff/{id}", String.valueOf(d.sales())), Map.entry("kyc/{applicationId}", String.valueOf(d.kycApp())),
         Map.entry("doc/{docId}", String.valueOf(d.kycDoc())), Map.entry("accounts/{login}", String.valueOf(d.login())), Map.entry("ib/{customerNo}", d.ibNo()),
         Map.entry("roles/{id}", String.valueOf(d.roleId())), Map.entry("mail-templates/{key}", "STAFF_INVITE"),

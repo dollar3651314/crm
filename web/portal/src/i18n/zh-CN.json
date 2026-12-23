@@ -91,6 +91,8 @@
     "ADDRESS_TEMPORARY": "入金地址暂时取不到，请稍后重试",
     "CHAIN_INVALID": "当前网络不支持，请换一个",
     "WITHDRAW_RESTRICTED": "暂不能出金，请联系客服",
+    "RESTORE_DIFF": "账户有恢复数据后的差异待处理，暂时不能划转，请联系客服",
+    "WITHDRAW_EMAIL_CHANGED": "改邮箱后 {{hours}} 小时内不能出金",
     "server": "服务暂时不可用（追踪号 {{traceId}}）",
     "generic": "操作没有成功，请检查后重试",
     "COUNTRY_EXCLUDED": "暂不对你所在的国家和地区提供服务",
@@ -601,5 +603,25 @@
       "APPROVED": "已成为下级 IB",
       "REJECTED": "未通过"
     }
+  },
+  "list": {
+    "range": "日期范围",
+    "from": "开始日期",
+    "to": "结束日期",
+    "span": {
+      "all": "全部",
+      "today": "今天",
+      "7d": "近 7 天",
+      "30d": "近 30 天",
+      "custom": "自定义"
+    },
+    "spanAllAny": "全部（不限时间）",
+    "spanAll12": "全部（最近 12 个月）",
+    "spanRange": "{{from}} 至 {{to}}（服务器日期）",
+    "allRange": "全部时间（服务器日期，到 {{to}}）",
+    "rangeTooLong": "自定义时间最长 12 个月，请缩短（没有查）",
+    "noMatch": "没有符合筛选条件的结果",
+    "clear": "清除筛选",
+    "emptySpan": "只显示所选时间段里的记录（见上方日期），更早的可在“日期范围”里选更长的时间"
   }
 }

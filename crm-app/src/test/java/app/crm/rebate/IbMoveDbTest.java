@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
+import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.MaskedName;
 import app.crm.ib.api.ReviewScopeOps;
 import app.crm.ib.internal.IbApplyRepo;
 import app.crm.ib.internal.IbApplyService.RowReq;
@@ -178,30 +180,17 @@ class IbMoveDbTest extends RebateTestSupport {
       }
     }
 
-    /** 在等锁的事务数：any = true 时数所有在等锁的（排在闸门后面、又被前一个排队的挡住的也算） */
+    /**
+     * 在等锁的事务数：any = true 时数所有在等锁的（排在闸门后面、又被前一个排队的挡住的也算）；
+     * false 时按阻塞事务认闸门（不按线程号：页重组会把闸门的行锁挂到等待者名下，见 {@link app.crm.testsupport.LockWaits}）
+     */
     long waiting(boolean any) throws SQLException {
-      try (Connection c = DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
-          env.getProperty("spring.flyway.password", ""));
-          PreparedStatement ps = c.prepareStatement("SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits"
-              + (any ? "" : " WHERE BLOCKING_THREAD_ID = ?"))) {
-        if (!any) ps.setLong(1, threadId);
-        try (ResultSet rs = ps.executeQuery()) {
-          rs.next();
-          return rs.getLong(1);
-        }
-      }
+      return any ? app.crm.testsupport.LockWaits.waitingAny(env) : app.crm.testsupport.LockWaits.waitingFor(env, threadId);
     }
 
-    /** 等到"在等锁的事务 + 已经做完的任务"至少 n 个（20 秒没到位就失败） */
+    /** 等到"在等锁的事务 + 已经做完的任务"至少 n 个（20 秒没到位就失败，带诊断） */
     void await(int n, boolean any, List<? extends Future<?>> tasks) throws Exception {
-      long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (true) {
-        long w = waiting(any);
-        long done = tasks.stream().filter(Future::isDone).count();
-        if (w + done >= n) return;
-        if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：等锁的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个");
-        Thread.sleep(20);
-      }
+      app.crm.testsupport.LockWaits.await(env, threadId, () -> waiting(any), n, tasks, "等锁的事务");
     }
 
     void commit() throws SQLException {
@@ -304,6 +293,24 @@ class IbMoveDbTest extends RebateTestSupport {
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ?", Integer.class, customerOf(ib)))
           .as("站内信：被搬的 IB、新旧上级").isPositive();
     }
+    // E-27 给新上级 E、原上级 A 的信只给 B 的打码名，不带 B 的客户号（含后 6 位）（说明书 36 MG-6、C162；#141 审查）
+    String bNo = no(w.b);
+    Map<String, Object> bRow = jdbc.queryForMap("SELECT name, email FROM customer WHERE id = ?", customerOf(w.b));
+    String masked = MaskedName.of((String) bRow.get("name"), (String) bRow.get("email"));
+    for (long ib : new long[] {e, w.a}) {
+      Map<String, Object> n = jdbc.queryForMap("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-27'",
+          customerOf(ib));
+      assertThat((String) n.get("body_zh")).contains("IB " + masked + " 的上级已变更");
+      assertThat((String) n.get("body_en")).contains("The upline of IB " + masked + " has changed");
+      for (Object v : n.values()) {
+        // 去掉空白、连字符再比：显示格式（CustomerNo.display，四位一组）和原样都算
+        assertThat(((String) v).replaceAll("[\\s\\-]", "")).as("E-27 给上级 IB 的信不带被搬 IB 的客户号").doesNotContain(bNo)
+            .doesNotContain(bNo.substring(bNo.length() - 6));
+      }
+    }
+    // 员工站内信照旧给完整客户号（MG-8）
+    assertThat(jdbc.queryForList("SELECT params_json FROM staff_notice WHERE event_code = 'E-27' AND object_id = ?", String.class, moveNo))
+        .isNotEmpty().allMatch(j -> j.contains(CustomerNo.display(bNo)));
   }
 
   @Test
@@ -385,6 +392,23 @@ class IbMoveDbTest extends RebateTestSupport {
     }
     String moveNo = (String) move.submit(ctx(w.o1), req(w.d, w.b, true, chain(w, w.d, "1.00", "1.00", "2.00", "6.00"))).get("no");
     assertThat(status(moveNo)).isEqualTo("PENDING");
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管发起 B 换到 D 下（IB_MOVE），自己领取、通过 → B 上级是 D、审计标记 + 高级提醒；有审核权限的非管理员自己发起的仍 403")
+  void adminAloneMove() {
+    World w = tree();
+    Reviewer sa = superAdmin("超管 SA");
+    Reviewer o3 = staff("运营 O3（有 IB-03）", "IB-03"); // 有审核权限点，才走到"不能审自己发起的单"这一步
+    String o1No = (String) move.submit(ctx(o3), req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00")))
+        .get("no");
+    assertSelfRefused(o3, o1No);
+    reject(staff("运营 O2", "IB-03"), o1No, "先不换");
+    String no = (String) move.submit(ctx(sa), req(w.b, w.d, true, chain(w, w.b, "1.00", "2.00", "7.00"), chain(w, w.c, "1.00", "1.00", "3.00", "5.00")))
+        .get("no");
+    approve(sa, no);
+    assertAdminAlone(no);
+    assertThat(parentOf(w.b)).isEqualTo(w.d);
   }
 
   // ------------------------------------------------------------------ #99 复审两点

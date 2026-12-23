@@ -50,6 +50,16 @@ management:
     web:
       exposure:
         include: health
+  endpoint:
+    health:
+      # 第 7 批 B7-1（Q9 默认 A）：显示各组件的状态（不显示细节），restore 组件恢复数据待确认时是 RESTORE_PENDING；
+      # 它排在 UP 前面（整体也显示待确认，crm update、监控读它），但 HTTP 仍回 200：不让 DOWN 把 web 拖起不来、财务没法核对。
+      # /actuator 只在容器网络里（web 的 Nginx 只转 /api/），容器健康检查用的是 /api/ping
+      show-components: always
+      status:
+        order: DOWN, OUT_OF_SERVICE, RESTORE_PENDING, UP, UNKNOWN
+        http-mapping:
+          "RESTORE_PENDING": 200
   health:
     # 邮件服务连不上不算 crm 不健康（发送失败有重试和失败记录，9.5）
     mail:
@@ -177,3 +187,22 @@ crm:
     cookie-secure: ${CRM_COOKIE_SECURE:false}
     # 测试服没配域名时经 SSH 隧道访问（ssh -L 8081:127.0.0.1:8081）
     public-url: ${CRM_ADMIN_URL:http://127.0.0.1:8081/admin}
+---
+# 第 7 批 B7-6 演练模式（crm restore --verify-only 起的 crm-app，技术方案 13.6）：只和 dev / test / e2e / staging 之一一起用，生产配置带它 ProductionGuard 拒绝启动。
+# TopUP、MT5 网关、外部心跳在发请求的第一句被闸门拦下、只记录（RecordOnlyOutbound），邮件换成只记录的 RecordOnlyMailSender，实际发出 0 次。
+# 外部密钥一律不读（就算服务器 .env 里填了也不加载进内存）：TopUP 的 Key / 签名密钥、网关服务令牌、SMTP 账号密码在这里置空；真回调在签名密钥为空时一律验签失败
+spring:
+  config:
+    activate:
+      on-profile: verify
+  mail:
+    username: ""
+    password: ""
+crm:
+  payment:
+    topup:
+      key: ""
+      secret: ""
+mt:
+  gateway:
+    token: ""

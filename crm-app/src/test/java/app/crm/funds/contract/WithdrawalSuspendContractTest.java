@@ -1,6 +1,7 @@
 package app.crm.funds.contract;
 
 import static app.crm.funds.api.WithdrawalSuspendOps.DEBT;
+import static app.crm.funds.api.WithdrawalSuspendOps.RESTORE_DIFF;
 import static app.crm.funds.api.WithdrawalSuspendOps.REVERSAL;
 import static app.crm.funds.api.WithdrawalSuspendOps.RISK;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -356,10 +357,25 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
     assertThat(accepted(v)).isEqualTo(1);
   }
 
+  @Test
+  @DisplayName("回归（#165 复审 🟡1）：客户撤回待审出金，调用方不包事务直接调 withdrawByCustomer → 撤回成功、审批单已撤回、冻结回 0（以前要求事务的方法在事务外被调，门户回 500）")
+  void withdrawPendingWithoutCallerTx() {
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View v = ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+    long aid = ops.approvalId(v.id());
+    assertThat(ops.get(v.id()).status()).isEqualTo("PENDING");
+    assertWallet(c, "1000.00", "100.00", "0.00");
+    WithdrawalPayoutOps.View after = suspend.withdrawByCustomer(c, v.id(), IP);
+    assertThat(after.status()).as("撤回成功").isEqualTo(WITHDRAWN);
+    assertThat(approvalStatus(aid)).as("审批单已撤回").isEqualTo("WITHDRAWN");
+    assertWallet(c, "1000.00", "0.00", "0.00");
+    assertLedgerChain(c);
+  }
+
   // ------------------------------------------------------------------ 规矩：事务、原因、谁能撤
 
   @Test
-  @DisplayName("契约 D-6 加 / 撤原因不在事务里 → IllegalTransactionStateException、什么都不写；原因不认识 → 400；没挂起的待付款撤不了（状态已变化）、"
+  @DisplayName("契约 D-6 加 / 撤原因不在事务里 → IllegalTransactionStateException、什么都不写；原因不认识 → 400、第 4 个原因「恢复后差异」能加能撤（B7-5）；没挂起的待付款撤不了（状态已变化）、"
       + "别人的单 404；之后照常自动再发")
   void d6Rules() {
     long c = customer("1000.00");
@@ -374,6 +390,11 @@ class WithdrawalSuspendContractTest extends WithdrawalSuspendContractSupport {
           assertThat(e.status()).isEqualTo(400);
           assertThat(e.code()).isEqualTo("REASON_INVALID");
         });
+    assertThat(suspend.activeReasons(v.id())).isEmpty();
+    // 第 7 批 B7-5：第 4 个原因"恢复后差异"认得（风控那条在后面照旧）
+    assertThat(tx(() -> suspend.add(v.id(), RESTORE_DIFF, SYSTEM))).as("恢复后差异").isTrue();
+    assertSuspended(v.id(), RESTORE_DIFF);
+    assertThat(tx(() -> suspend.remove(v.id(), RESTORE_DIFF, SYSTEM))).isTrue();
     assertThat(suspend.activeReasons(v.id())).isEmpty();
 
     assertThat(tryWithdraw(c, v.id())).as("待付款没挂起不能撤回（05 状态机「不允许」）").isEqualTo("STATE_CHANGED");

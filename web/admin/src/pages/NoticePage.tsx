@@ -69,6 +69,19 @@ export function noticeText(t: TFunction, lang: string, n: Pick<NoticeRow, 'event
     const cells = lang.startsWith('en') ? (p.cells ?? '').split('、').join(', ') : p.cells ?? '';
     return t('notices.rbCell', { plan: p.plan ?? '', cells, chains: p.chains ?? '' });
   }
+  // 第 6 批 B6-10 通知缺口（说明书 32）：给销售的客户类站内信
+  if (n.event === 'E-05') return t('notices.kycApproved', { customer: p.customerNo ?? '' });
+  if (n.event === 'E-06') {
+    const reason = (lang.startsWith('en') ? p.reasonEn : p.reason) ?? p.reason ?? '';
+    return t('notices.kycRejected', { customer: p.customerNo ?? '', reason });
+  }
+  if (n.event === 'E-03') {
+    const src = p.source && ['PROMO', 'COUNTRY', 'DEFAULT'].includes(p.source) ? t(`notices.assignSource.${p.source}`) : p.source ?? '';
+    return t('notices.assigned', { customer: p.customerNo ?? '', source: src });
+  }
+  if (n.event === 'E-33') return t('notices.reassigned', { customer: p.customerNo ?? '' });
+  if (n.event === 'E-34') return t('notices.handover', { from: p.from ?? '', customers: p.customers ?? '0', ibs: p.ibs ?? '0' });
+  if (n.event === 'E-11') return t('notices.firstDeposit', { customer: p.customerNo ?? '', amount: p.amount ?? '', no: p.fundTxNo ?? '' });
   if (n.event === 'E-21') return t('notices.ibApply.created', { no: p.no ?? '', customer: p.customer ?? '' });
   if (n.event === 'E-22') return t('notices.ibApply.approved', { no: p.no ?? '', customer: p.customer ?? '', code: p.promoCode ?? '' });
   if (n.event === 'E-23') return t('notices.ibApply.rejected', { no: p.no ?? '', customer: p.customer ?? '', reason: p.reason ?? '' });
@@ -162,6 +175,7 @@ export function NoticeListPage() {
     if (n.objectType === 'approval' && n.objectId) navigate(`/approvals/${n.objectId}`);
     else if (n.objectType === 'rebate_plan' && n.objectId) navigate(`/plans/${n.objectId}/chains`);
     else if (n.objectType === 'ib_application' && n.objectId) navigate(`/ibapps/${encodeURIComponent(n.objectId)}`);
+    else if (n.objectType === 'customer' && n.objectId) navigate(`/customers/${encodeURIComponent(n.objectId)}`);
     else list.current?.reload();
   };
   const readAll = async () => {

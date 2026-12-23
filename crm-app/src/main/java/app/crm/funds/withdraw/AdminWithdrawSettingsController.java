@@ -11,12 +11,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 超管·出金设置（XT-05）：开关、单笔下限 / 上限、每日上限、补单限制时长、每分钟次数。 */
+/** 超管·出金设置（XT-05）：开关、单笔下限 / 上限、每日上限、补单限制时长、每分钟次数、改邮箱后禁止出金时长（B7-7）。 */
 @RestController
 @RequestMapping("/api/admin/settings/withdraw")
 public class AdminWithdrawSettingsController {
   public record Update(Boolean enabled, BigDecimal min, BigDecimal maxPerTx, BigDecimal maxPerDay,
-      Integer makeupHoldHours, Integer ratePerMinute, String reason) {}
+      Integer makeupHoldHours, Integer ratePerMinute, Integer emailChangeHoldHours, String reason) {}
 
   private final WithdrawSettings settings;
 
@@ -43,6 +43,7 @@ public class AdminWithdrawSettingsController {
         b.maxPerDay() == null ? cur.maxPerDay() : b.maxPerDay(),
         b.makeupHoldHours() == null ? cur.makeupHoldHours() : b.makeupHoldHours(),
         b.ratePerMinute() == null ? cur.ratePerMinute() : b.ratePerMinute(),
+        b.emailChangeHoldHours() == null ? cur.emailChangeHoldHours() : b.emailChangeHoldHours(),
         b.reason() == null ? "" : b.reason().strip(), ctx.staffId(), ctx.name(), ctx.ip());
   }
 }

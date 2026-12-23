@@ -1,5 +1,7 @@
 package app.crm.rebate;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import app.crm.admin.api.AdminContext;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.approval.api.Reviewer;
@@ -120,10 +122,40 @@ abstract class RebateTestSupport {
     return new AdminContext(r.staffId(), r.name(), r.emailLc(), "ops", Set.of("FY-01", "FY-02", "FY-03"), "127.0.0.1", "x", false, "ALL");
   }
 
-  /** 超管（AC-09-52：超管也不能复核自己提交的） */
+  /** 超管（AC-09-52 原来是"超管也不能复核自己提交的"；Amos 12-23 改成管理员可以一人完成） */
   Reviewer superAdmin(String name) {
     Reviewer r = staff(name, "FY-04");
     return new Reviewer(r.staffId(), r.name(), r.emailLc(), true, r.perms(), null, r.ip());
+  }
+
+  /**
+   * 管理员单人完成（已定：Amos 12-23，crm-admin-alone）：这张单"领取""通过"的审计 after 标了"管理员单人完成"，
+   * 发了一条高级提醒（mt_alert，open_key = ADMIN_ALONE:单号）
+   */
+  void assertAdminAlone(String no) {
+    long id = approvalId(no);
+    assertThat(status(no)).isEqualTo("APPROVED");
+    for (String action : List.of("领取", "通过")) {
+      assertThat(jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = ?"
+          + " ORDER BY id DESC LIMIT 1", String.class, String.valueOf(id), action)).as(action).contains("管理员单人完成");
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH' AND status = 'OPEN'", Integer.class,
+        "ADMIN_ALONE:" + no)).isEqualTo(1);
+  }
+
+  /** 非管理员审自己发起的单：照旧 403 SELF_INITIATED，单子、审计、提醒都不变 */
+  void assertSelfRefused(Reviewer self, String no) {
+    long id = approvalId(no);
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> tx(() -> center.claim(self, id))).satisfies(t -> {
+      app.crm.common.error.BizException e = (app.crm.common.error.BizException) t;
+      assertThat(e.status()).isEqualTo(403);
+      assertThat(e.code()).isEqualTo("SELF_INITIATED");
+    });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class)).isEqualTo(alerts);
+    assertThat(status(no)).isEqualTo("PENDING");
   }
 
   void claim(Reviewer by, String no) {

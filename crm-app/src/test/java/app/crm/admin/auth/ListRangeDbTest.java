@@ -32,10 +32,12 @@ class ListRangeDbTest extends AdminTestSupport {
   @Autowired ApprovalAdminService approvals;
   @Autowired app.crm.rebate.internal.CommissionQuery commissions;
   @Autowired app.crm.rebate.internal.SettlementQuery settlements;
+  @Autowired app.crm.ib.internal.IbListService ibList;
   @Autowired app.crm.rebate.internal.CommissionWithdrawalService commissionWithdrawals;
   @Autowired app.crm.ib.internal.IbApplyService ibApply;
   @Autowired app.crm.mtsync.web.AdminMtController mt;
   @Autowired StaffService staffService;
+  @Autowired app.crm.risk.internal.RiskRestrictionService restrictions;
 
   AdminContext ctx;
   long staffId;
@@ -377,5 +379,81 @@ class ListRangeDbTest extends AdminTestSupport {
     assertThat(mine.apply(staffService.list(ctx, "OWN", "30d", null, null))).as("和数据范围一起筛（角色是只看名下）").isEqualTo(2);
     assertThat(mine.apply(staffService.list(ctx, "ALL", "30d", null, null))).as("数据范围不对就没有").isZero();
     assertThat(mine.apply(staffService.list(ctx, null))).as("旧的两参数入口不筛时间").isEqualTo(5);
+  }
+
+  // ---------------------------------------------------------------- L14 风控限制（按加的时间）
+
+  void restriction(long customer, String status, LocalDateTime addedAt) {
+    jdbc.update("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_name, added_at_utc, created_at, updated_at)"
+        + " VALUES (?, 'WITHDRAWAL', ?, 'b69', 'STAFF', 'b69', ?, ?, ?)", customer, status, addedAt, addedAt, addedAt);
+  }
+
+  AdminContext riskCtx() {
+    return new AdminContext(staffId, "b69r", "b69r@example.test", null, Set.of("FK-02"), "127.0.0.1", "hash", false, "OWN");
+  }
+
+  @Test
+  @DisplayName("B6-9g LB-2（AC-35-06 L14）风控限制按加的时间筛（已解除）：同一套时间段断言；和数据范围（名下）、状态一起进 SQL；旧的四参数入口不筛时间")
+  void restrictionsReleased() {
+    times().forEach(t -> restriction(customerId, "RELEASED", t));
+    AdminContext rc = riskCtx();
+    check("风控限制（已解除）", (sp, f, t) -> restrictions.list(rc, 50, null, "RELEASED", sp, f, t));
+    assertThat(restrictions.list(rc, 50, null, "ACTIVE", "30d", null, null).total()).as("和状态一起筛").isZero();
+    assertThat(restrictions.list(rc, 50, null, "RELEASED").total()).as("旧的四参数入口不筛时间").isEqualTo(5);
+  }
+
+  @Test
+  @DisplayName("B6-9g L14 生效中的限制（同 #135 🔴1 方案 A）：近 30 天 2 条、olderActive=3；\"全部\"真不限时间（400 天前的也在）、olderActive=0；不按状态时不回 olderActive")
+  void restrictionsActive() {
+    // 同一客户同一种限制只能有一条生效中：每条一个名下客户
+    for (LocalDateTime t : times()) restriction(customer(staffId, t), "ACTIVE", t);
+    AdminContext rc = riskCtx();
+    var d30 = restrictions.list(rc, 50, null, "ACTIVE", "30d", null, null);
+    assertThat(d30.total()).isEqualTo(2);
+    assertThat(d30.stats()).containsEntry("olderActive", 3L).containsEntry("from", today.minusDays(29).toString());
+    var all = restrictions.list(rc, 50, null, "ACTIVE", "all", null, null);
+    assertThat(all.total()).as("生效中的全部真不限时间").isEqualTo(5);
+    assertThat(all.stats()).containsEntry("olderActive", 0L).containsEntry("from", null);
+    assertThat(restrictions.list(rc, 50, null, null, "all", null, null).total()).as("不按状态时全部 = 最近 12 个月").isEqualTo(4);
+    assertThat(restrictions.list(rc, 50, null, null, "30d", null, null).stats()).doesNotContainKey("olderActive");
+  }
+
+  // ---------------------------------------------------------------- L18 IB 门户佣金明细（按成交时间）
+
+  @Test
+  @DisplayName("B6-9g LB-2（AC-35-06 L18）IB 门户本人佣金明细按成交时间筛：同一套时间段断言；只数本人那层；旧的三参数入口不筛时间")
+  void portalCommissionItems() {
+    long ibCustomer = customer(null, now);
+    jdbc.update("INSERT INTO ib_node (customer_id, level, status, became_ib_at_utc, created_at) VALUES (?, 1, 'ACTIVE', ?, ?)", ibCustomer, now, now);
+    long ib = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, ibCustomer);
+    long deal = 9_790_000_000L + Math.abs(tag.hashCode() % 1_000_000) * 10L;
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      LocalDate day = ServerTime.serverDay(t.toInstant(ZoneOffset.UTC));
+      jdbc.update("INSERT INTO commission_item (deal, ib_id, layer, login, volume_raw, rate_per_lot, amount, status, server_day, settle_day, time_utc)"
+          + " VALUES (?, ?, 1, 960000001, 10000, 1.00, 1.00, 'PENDING', ?, ?, ?)", deal + k, ib, day, day, t);
+      k++;
+    }
+    check("门户佣金明细", (sp, f, t) -> settlements.myItems(ibCustomer, 20, null, sp, f, t));
+    assertThat(settlements.myItems(ibCustomer, 20, null).total()).as("旧的三参数入口不筛时间").isEqualTo(5);
+  }
+
+  // ---------------------------------------------------------------- L19 IB 列表（按成为 IB 的时间；默认全部，LB-2 例外）
+
+  @Test
+  @DisplayName("B6-9g（AC-35-06 L19）IB 列表按成为 IB 的时间筛：同一套时间段断言，\"全部\"真不限时间（5 行）；和搜索一起筛；旧的六参数入口不筛、不回起止")
+  void ibList() {
+    String key = "L19" + tag;
+    int k = 0;
+    for (LocalDateTime t : times()) {
+      long c = customer(null, now);
+      jdbc.update("UPDATE customer SET name=? WHERE id=?", key + "-" + k++, c);
+      jdbc.update("INSERT INTO ib_node (customer_id, level, status, became_ib_at_utc, created_at) VALUES (?, 1, 'ACTIVE', ?, ?)", c, t, now);
+    }
+    check("IB 列表", (sp, f, t) -> ibList.list(key, null, null, null, 50, null, sp, f, t), 5);
+    var old = ibList.list(key, null, null, null, 50, null);
+    assertThat(old.total()).as("旧的六参数入口不筛时间").isEqualTo(5);
+    assertThat(old.stats()).as("不带时间参数不回起止，方案下拉还在").containsKey("plans").doesNotContainKey("to");
+    assertThat(ibList.list(key, null, null, null, 50, null, "all", null, null).stats()).containsKey("plans").containsEntry("from", null);
   }
 }

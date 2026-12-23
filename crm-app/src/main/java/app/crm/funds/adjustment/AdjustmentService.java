@@ -23,6 +23,7 @@ import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.funds.withdraw.WithdrawalRepo;
 import app.crm.funds.transfer.TransferService;
 import app.crm.ib.api.IbTrees;
+import app.crm.restore.api.RestoreGate;
 import app.crm.recon.api.ReconDiffs;
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -63,10 +64,14 @@ public class AdjustmentService implements AdjustmentOps {
   private final Clock clock;
   private final TransactionTemplate tx;
   private final org.springframework.context.ApplicationEventPublisher events;
+  /** 第 7 批 B7-2：恢复数据待确认时审批通过只记"已通过·等执行"，不动钱（R-43-01） */
+  private final RestoreGate restore;
 
   public AdjustmentService(AdjustmentRepo repo, FundTxService funds, WalletOps wallet, Wallets wallets, ReconDiffs reconDiffs,
       TransferService transfers, ApprovalCenter approvals, Customers customers, DocNoAllocator docNo, Audit audit, JdbcTemplate jdbc,
-      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events, IbTrees ibTrees) {
+      Clock clock, PlatformTransactionManager txm, org.springframework.context.ApplicationEventPublisher events, IbTrees ibTrees,
+      RestoreGate restore) {
+    this.restore = restore;
     this.repo = repo;
     this.ibTrees = ibTrees;
     this.funds = funds;
@@ -154,7 +159,7 @@ public class AdjustmentService implements AdjustmentOps {
     return tx.execute(s -> {
       // 第 6 批 B6-3：从差异发起时第一句是差异的条件更新（只有本人领取的、处理中的才行），锁顺序 差异 → 调账资金单 → 审批单；
       // 之前不做普通读（RR 快照）
-      if (reconDiffId != null && !reconDiffs.beginAdjustment(reconDiffId, customerId, ctx.staffId())) {
+      if (reconDiffId != null && !reconDiffs.beginAdjustment(reconDiffId, customerId, ctx.staffId(), ctx.superAdmin())) {
         throw new BizException(409, DIFF_STATE, "这条差异要先由你领取、处理中才能发起调账（别人领取的、已经处理或在等别的调账的都不行）");
       }
       FundTx fund = funds.createInTx(cmd);
@@ -173,6 +178,7 @@ public class AdjustmentService implements AdjustmentOps {
       after.put("walletKind", kind);
       after.put("reconDiffId", reconDiffId);
       after.put("makeup", makeup);
+      if (reconDiffId != null && ctx.superAdmin() && reconDiffs.importedBy(reconDiffId, ctx.staffId())) after.put("adminAlone", "管理员单人完成（导入这条孤儿付款的也是本人）");
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(fund.id()), "发起调账", null, after, null,
           ctx.ip(), why, true));
       return fund.id();
@@ -297,6 +303,18 @@ public class AdjustmentService implements AdjustmentOps {
   /** 审批通过：wallet 操作 + 资金单完成 + 差异已处理 + 客户 E-18；同一事务。 */
   void approved(FundTx fund, AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, long reviewerId, String reviewerName) {
     if (!"PENDING".equals(row.status())) throw new BizException(409, ADJUSTMENT_STATE, "这张调账单不在待审批状态");
+    if (restore.pending()) {
+      // B7-2：恢复数据待确认 → 已通过·等执行；钱包、差异、挂起都不动，确认后由 B7-4 按审批通过时间执行
+      funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.APPROVED_WAITING, Audit.Actor.staff(reviewerId, reviewerName),
+          "调账审批通过；恢复数据待确认，确认后自动执行");
+      repo.reviewed(row.id(), reviewerId);
+      return;
+    }
+    execute(fund, row, d, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过", reviewerId);
+  }
+
+  /** 动钱 + 资金单完成 + 差异已处理 + 冲正挂起（提交后）+ 客户 E-18；审批通过和恢复确认后执行（B7-4）共用，调用方已锁住资金单。 */
+  private void execute(FundTx fund, AdjustmentRepo.FundRow row, AdjustmentRepo.Detail d, Audit.Actor actor, String why, Long reviewerId) {
     WalletOps.State state;
     BigDecimal actual;
     BigDecimal debt = BigDecimal.ZERO;
@@ -312,12 +330,52 @@ public class AdjustmentService implements AdjustmentOps {
       state = wallet.debit(row.customerId(), kind, row.amount(), row.id());
       actual = row.amount();
     }
-    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, Audit.Actor.staff(reviewerId, reviewerName), "调账审批通过");
-    repo.result(row.id(), actual, debt, reviewerId);
+    funds.transitionLocked(fund, app.crm.funds.api.FundTxStatus.DONE, actor, why);
+    if (reviewerId != null) repo.result(row.id(), actual, debt, reviewerId);
+    else repo.resultBySystem(row.id(), actual, debt);
     if (d.reconDiffId() != null) reconDiffs.finishAdjustment(d.reconDiffId(), row.id(), ADD_BACK.equals(d.source()) ? ReconDiffs.METHOD_ADD_BACK : ReconDiffs.METHOD_CLAWBACK);
     // Q-D5 / Q-D6：扣回提交后另开事务，冲正差异全部 DONE 才撤 REVERSAL；失败就保持挂起。
     if (CLAWBACK.equals(d.source())) events.publishEvent(new AdjustmentCommitted(row.customerId()));
     notice(row.customerId(), kind, d, actual, debt, state);
+  }
+
+  // ------------------------------------------------------------------ 第 7 批 B7-4：恢复确认后执行"已通过·等执行"的调账
+
+  /**
+   * 恢复确认后要执行的调账（已通过·等执行），按审批通过时间（审批单的完成时刻）排；只读。
+   *
+   * @param exclude 不在这一组的（了结孤儿差异的调账，R-43-05 ① 单独一组先执行）
+   */
+  public List<Long> waitingForRestore(java.util.Collection<Long> exclude) {
+    List<Long> ids = jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type = 'ADJUSTMENT' AND f.status = 'APPROVED_WAITING'"
+        + " ORDER BY (SELECT MAX(a.finished_at) FROM approval a WHERE a.type = ? AND a.ref_id = CAST(f.id AS CHAR)), f.id", Long.class, AdjustmentApprovalHandler.TYPE);
+    return ids.stream().filter(id -> !exclude.contains(id)).toList();
+  }
+
+  /** 执行结果：做完 / 可用不足执行失败 / 已不是等执行 */
+  public enum Executed { DONE, FAILED_AVAILABLE, SKIPPED }
+
+  /**
+   * 恢复确认后执行一张"已通过·等执行"的调账（R-43-05 ②、R-43-06、R-43-07），经办人"系统"，自己开事务。
+   * 锁顺序同审批通过：资金单（lockDetail，审批中心"员工 → 业务单 → 审批单"里的业务单层；这里没有员工、审批单已结束）→ 钱包（WalletOps 里锁）。
+   * 扣回照常扣到 0、剩下记欠款；撤冲正挂起原因（提交后的事件）、差异标已处理都在这里做（R-43-06），不在审批通过时做。
+   * 普通减钱可用不够 → "执行失败·可用不足"、不动钱（R-43-07）。
+   */
+  public Executed executeWaiting(long fundTxId) {
+    return tx.execute(s -> {
+      Locked l = lockDetail(fundTxId);
+      if (l.fund().status() != app.crm.funds.api.FundTxStatus.APPROVED_WAITING) return Executed.SKIPPED;
+      AdjustmentRepo.FundRow row = fundRow(l.detail());
+      try {
+        execute(l.fund(), row, l.detail(), Audit.Actor.system(), "恢复数据确认后执行（审批已通过）", null);
+        return Executed.DONE;
+      } catch (BizException e) {
+        if (!WalletOps.AVAILABLE_INSUFFICIENT.equals(e.code())) throw e;
+        // WalletOps 的业务拒绝不把事务标成只能回滚（WalletOps 类注释），同一事务里转执行失败
+        funds.transitionLocked(l.fund(), app.crm.funds.api.FundTxStatus.EXEC_FAILED, Audit.Actor.system(), "恢复数据确认后执行：可用余额不足，未动钱，回财务处理");
+        return Executed.FAILED_AVAILABLE;
+      }
+    });
   }
 
   void rejected(FundTx fund, AdjustmentRepo.FundRow row, long reviewerId, String reviewerName, String reason) {
@@ -398,7 +456,14 @@ public class AdjustmentService implements AdjustmentOps {
     if (!commission) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
       // TopUP 冲正（B6-4）、出金退回后又付（B6-5）：钱是从主钱包多给的，扣回只能扣主钱包、金额等于差异上的 crm 金额（B304、#118、#119 审查，第 3 次）
-      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())) {
+      // B7-5：恢复后孤儿付款（TopUP 付了、库里没有这张单）同样从主钱包扣回付款金额（R-43-08）
+      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())
+          || ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(d.type())) {
+        // 第 7 批 B7-5 #161 复审：导入这份付款清单的人不能对同一条孤儿付款发起扣回（条件更新 beginAdjustment 里再把一次关）
+        // Amos 12-23：管理员（超管）一个人就可以做所有事情，这条对管理员不适用（发起时审计标"管理员单人完成"）
+        if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(d.type()) && !ctx.superAdmin() && reconDiffs.importedBy(diffId, ctx.staffId())) {
+          throw new BizException(409, "IMPORTER_SELF", "这条孤儿付款是你导入清单时记下的（或你最后改了它的 TopUP 状态），请换一位同事处理");
+        }
         if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "TopUP 冲正 / 出金退回后又付的差异只能扣回主钱包");
         if (d.crmAmount() == null || amt.compareTo(d.crmAmount()) != 0) {
           String want = d.crmAmount() == null ? "（差异上没有金额）" : d.crmAmount().setScale(2).toPlainString();

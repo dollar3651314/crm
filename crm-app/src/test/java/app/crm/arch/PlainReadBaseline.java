@@ -43,10 +43,6 @@ final class PlainReadBaseline {
       Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins（staff）→ 读 app.crm.notify.internal.TemplateRepo#current", OTHER_ROW),
       // 锁超管行后普通读 COUNT 在职超管（"至少保留一个超管"读快照）（初判，代码走查；staging 9443546 上首先从 admin.auth.InviteService#confirm 走到）
       Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#lockSuperAdminRows（staff）→ 读 app.crm.admin.auth.StaffAuthRepo#activeSuperAdmins", REAL),
-      // 通知监听读发起人在职状态，不是锁住的审批人行（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#approve 走到）
-      Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#reviewerForShare（staff）→ 读 app.crm.admin.auth.StaffDirectoryImpl#active", OTHER_ROW),
-      // 模板 LEFT JOIN 模板创建人名字（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#approve 走到）
-      Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#reviewerForShare（staff）→ 读 app.crm.notify.internal.TemplateRepo#current", OTHER_ROW),
       // 同上：新建员工锁角色后按邮箱查重读快照（初判，代码走查；staging 9443546 上首先从 admin.auth.StaffService#create 走到）
       Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#roleForUpdate（role）→ 读 app.crm.admin.auth.StaffAuthRepo#byEmail", REAL),
       // 改角色锁角色后普通读员工行（含角色）（初判，代码走查；staging 9443546 上首先从 admin.auth.StaffService#changeRole 走到）
@@ -83,8 +79,6 @@ final class PlainReadBaseline {
       Map.entry("规则9 | 读 app.crm.admin.auth.StaffAuthRepo#byEmail → 锁 app.crm.admin.auth.StaffAuthRepo#byIdForUpdate（staff）", IMMUTABLE),
       // 重置 2FA 先取员工号，之后用锁住的行（初判，代码走查；staging 9443546 上首先从 admin.auth.Reset2faService#byAdmin 走到）
       Map.entry("规则9 | 读 app.crm.admin.auth.StaffAuthRepo#byId → 锁 app.crm.admin.auth.StaffAuthRepo#byIdForUpdate（staff）", IMMUTABLE),
-      // 先看一眼审批人（角色号）再锁，锁后是否全部复核待核对（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#claim 走到）
-      Map.entry("规则9 | 读 app.crm.admin.auth.StaffAuthRepo#reviewer → 锁 app.crm.admin.auth.StaffAuthRepo#reviewerForShare（staff）", REAL),
       // 先看角色代码（sa）决定要不要锁超管集合，角色代码不变（初判，代码走查；staging 9443546 上首先从 admin.auth.StaffService#create 走到）
       Map.entry("规则9 | 读 app.crm.admin.auth.StaffAuthRepo#role → 锁 app.crm.admin.auth.StaffAuthRepo#roleForUpdate（role）", IMMUTABLE),
       // 先看一眼员工行（角色、是不是超管）再锁，锁后是否全部复核待核对（初判，代码走查；staging 9443546 上首先从 admin.auth.InviteService#confirm 走到）
@@ -97,12 +91,6 @@ final class PlainReadBaseline {
       Map.entry("规则9 | 读 app.crm.admin.auth.StaffAuthRepo#staffRow → 锁 app.crm.admin.auth.StaffAuthRepo#roleForUpdate（role）", REAL),
       // 只取收件人所属类别（不变）再锁这一类（初判，代码走查；staging 9443546 上首先从 alert.internal.AlertRecipientService#delete 走到）
       Map.entry("规则9 | 读 app.crm.alert.internal.AlertRecipientRepo#byId → 锁 app.crm.alert.internal.AlertRecipientRepo#lockCategory（alert_recipient）", IMMUTABLE),
-      // 挂起原因普通读后再加锁，待核对（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#suspendTest 走到）
-      Map.entry("规则9 | 读 app.crm.approval.internal.ApprovalRepo#activeSuspends → 锁 app.crm.approval.internal.ApprovalRepo#activeSuspendsForUpdate（approval_suspend）", REAL),
-      // 按类型 + 关联单号只取审批单号（初判，代码走查；staging 9443546 上首先从 funds.withdraw.PortalWithdrawalsController#cancel 走到）
-      Map.entry("规则9 | 读 app.crm.approval.internal.ApprovalRepo#idByRef → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate（approval）", IMMUTABLE),
-      // peek 只用类型码、关联单号、发起人（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#withdraw 走到）
-      Map.entry("规则9 | 读 app.crm.approval.internal.ApprovalRepo#peek → 锁 app.crm.approval.internal.ApprovalRepo#lockForUpdate（approval）", IMMUTABLE),
       // 查邮箱归属，锁的是客户号撞号的行，不是同一行（初判，代码走查；staging 9443546 上首先从 identity.internal.PortalAuthService#register 走到）
       Map.entry("规则9 | 读 app.crm.common.email.EmailOwners#owner → 锁 app.crm.customer.internal.CustomerRepo#clashedOnCustomerNo（customer）", OTHER_ROW),
       // 查邮箱归属，锁的是在职超管集合，不是同一行（初判，代码走查；staging 9443546 上首先从 admin.auth.StaffService#create 走到）
@@ -113,10 +101,6 @@ final class PlainReadBaseline {
       Map.entry("规则9 | 读 app.crm.customer.internal.CustomerProfileService#handover → 锁 app.crm.customer.internal.CustomerProfileService#handover（customer）", OTHER_ROW),
       // 互转：本事务刚建的资金单读回后再锁（初判，代码走查；staging 9443546 上首先从 funds.transfer.AccountTransferService#submit 走到）
       Map.entry("规则9 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.transfer.AccountTransferService#lock（fund_tx）", OWN_WRITE),
-      // 只取出金单客户号（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#suspendTest 走到）
-      Map.entry("规则9 | 读 app.crm.funds.withdraw.WithdrawalRepo#byId → 锁 app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate（fund_tx）", IMMUTABLE),
-      // 只取认证单客户号（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#suspendTest 走到）
-      Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#customerOf → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE),
       // 只取认证单客户号（lockForReview 里锁前那一句）（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#claim 走到）
       Map.entry("规则9 | 读 app.crm.kyc.internal.KycService#lockForReview → 锁 app.crm.kyc.internal.KycService#lockForReview（kyc_application）", IMMUTABLE),
       // 加限制时普通读该客户待审出金的审批单号再逐张锁，锁后是否复核待核对（初判，代码走查；staging 9443546 上首先从 risk.internal.RiskRestrictionService#add 走到）

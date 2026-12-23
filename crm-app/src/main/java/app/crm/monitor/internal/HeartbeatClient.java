@@ -19,8 +19,16 @@ class HeartbeatClient {
   private final String url;
   private final HttpClient http = HttpClient.newBuilder().connectTimeout(TIMEOUT).followRedirects(HttpClient.Redirect.NORMAL).build();
 
+  /** 第 7 批 B7-6：演练模式（verify profile）只记录、不发出；平时照常发 */
+  private app.crm.common.outbound.OutboundGate gate = app.crm.common.outbound.OutboundGate.SEND;
+
   HeartbeatClient(@Value("${crm.monitor.heartbeat-url:}") String url) {
     this.url = url == null ? "" : url.strip();
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void setOutboundGate(app.crm.common.outbound.OutboundGate gate) {
+    if (gate != null) this.gate = gate;
   }
 
   boolean configured() {
@@ -49,6 +57,11 @@ class HeartbeatClient {
   }
 
   String ping(String target) {
+    // 网址按密钥对待，记录里不写网址
+    if (gate.recordOnly()) {
+      gate.record(app.crm.common.outbound.OutboundGate.Channel.HEARTBEAT, "GET", "heartbeat", "");
+      return "演练模式只记录、不发出";
+    }
     return ping(http, target);
   }
 }

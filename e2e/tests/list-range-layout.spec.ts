@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '../support/fixtures';
 import { expectNoLayoutProblems } from '../support/layout';
 
-// 第 6 批 B6-9c / B6-9d（LB-2 / AC-35-06）L5 起各后台列表加了时间下拉后在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
+// 第 6 批 B6-9c / B6-9d / B6-9g（LB-2 / AC-35-06）L5 起各后台列表加了时间下拉后在真浏览器里的排版：1440 / 1280 / 390 宽 × 中英文。
 // 页面、样式都是真的；接口换成固定数据（长名字）。每个列表量：时间下拉显示"近 30 天"、首次请求带 span=30d、范围提示在屏内；
 // 有数据 / 没数据（空状态说明只显示所选时间段）两种，这次加的筛选条、范围提示、空状态在屏内、过通用排版检查。加一个列表就往 CASES 里加一条。
 
@@ -88,12 +88,23 @@ const CASES: Case[] = [
     row: { id: 1, kind: 'GROUP', login: 5100231, field: 'group', before: 'real\\std', after: `real\\${LONG}`, source: 'MT5', orderRef: `REF-${LONG}`, severity: 'MEDIUM', status: 'OPEN',
       at: '2026-12-08T09:56:00', by: LONG },
   },
+  {
+    // B6-9g L14：默认状态"生效中"不算筛选；stats 回 olderActive=0（不出"另有 N 条"）
+    id: 'L14 风控限制',
+    path: '/risk',
+    endpoint: '/api/admin/risk/restrictions',
+    perms: ['FK-01', 'FK-02'],
+    wrap: (rows) => ({ items: rows, total: rows.length, size: 20, next: null, stats: { ...R, olderActive: 0 } }),
+    row: { id: 1, customerId: 9, customerNo: 'C8M3QZ7KD2X1', customerName: LONG, type: 'WITHDRAWAL', status: 'ACTIVE', reason: `核查资金来源 ${LONG}`,
+      addedByName: LONG, addedAt: '2026-12-08T09:56:00', releasedByName: null, releasedAt: null, releaseReason: null },
+  },
 ];
 
 async function open(page: Page, c: Case, lang: 'zh-CN' | 'en', empty: boolean, urls: string[]) {
   await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: { ...STAFF, perms: c.perms } }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+  await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 0, mine: 0 } }));
   for (const [p, body] of Object.entries(c.others ?? {})) await page.route((u) => u.pathname === p, (r) => r.fulfill({ json: body }));

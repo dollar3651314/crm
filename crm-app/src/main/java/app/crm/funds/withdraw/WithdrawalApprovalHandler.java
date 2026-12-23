@@ -45,13 +45,20 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
     // 限制时长在 SQL 里读 sys_param，避免在 lockSubject 里普通读配置表（PlainRead 规则 10）。
     java.time.LocalDateTime now = app.crm.common.time.ClockConfig.utc(clock);
     java.math.BigDecimal held = repo.lockMakeupCredits(row.customerId(), now).min(wallet.balance());
-    return new Subject(row.id(), row.customerId(), row.amount(), row.status(), wallet.balance(), wallet.frozen(), wallet.debt(), held);
+    return new Subject(row.id(), row.customerId(), row.amount(), row.status(), wallet.balance(), wallet.frozen(), wallet.debt(), held,
+        row.restoreCheck());
   }
 
   @Override
   public List<Long> involvedCustomers(Approval a) {
     WithdrawalRepo.Row row = repo.byId(Long.parseLong(a.refId()));
     return row == null ? List.of() : List.of(row.customerId());
+  }
+
+  /** B6-10（N13，说明书 32 的 E-46 / E-47）：通过的金额，锁住时读到的 */
+  @Override
+  public java.math.BigDecimal approvedAmount(Approval a, Object subject) {
+    return subject(subject, a).amount().abs();
   }
 
   @Override
@@ -64,7 +71,7 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
     if ("PENDING".equals(s.status()) && s.debt().signum() > 0) {
       throw new BizException(409, "CUSTOMER_HAS_DEBT", "客户有欠款 " + s.debt().setScale(2).toPlainString() + "，请先处理");
     }
-    service.approved(s.id(), by.staffId(), by.name());
+    service.approved(s.id(), by.staffId(), by.name(), s.restoreCheck());
   }
 
   @Override
@@ -97,5 +104,6 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
   }
 
   public record Subject(long id, long customerId, java.math.BigDecimal amount, String status,
-      java.math.BigDecimal balance, java.math.BigDecimal frozen, java.math.BigDecimal debt, java.math.BigDecimal held) {}
+      java.math.BigDecimal balance, java.math.BigDecimal frozen, java.math.BigDecimal debt, java.math.BigDecimal held,
+      /* B7-2（N17 ①）：恢复数据后标了待核对（restore_check，从加锁读的那一行取） */ boolean restoreCheck) {}
 }
