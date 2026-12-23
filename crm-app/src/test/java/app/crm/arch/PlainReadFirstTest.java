@@ -1,0 +1,103 @@
+package app.crm.arch;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import app.crm.arch.LockOrder.Registry;
+import app.crm.arch.LockOrder.Result;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 规则 15（{@link LockOrder#R_SNAP_FIRST}）：事务里（{@code @Transactional}、{@code TransactionTemplate} 回调含 REQUIRES_NEW）只要后面有加锁读，
+ * 之前任何普通读（不论哪张表）都报。"RR 快照早于加锁"第 7 次（#161 审查 🔴2：撤限制的 REQUIRES_NEW 回调第一句普通读 recon_diff、之后才锁客户行），
+ * 规则 8、9 按表比、跨表抓不到 → 按 C165 ③ 改成机器检查。没有存量名单、没有登记豁免；PLAIN_READ_OK 登记的普通读照样算（照样定快照）。
+ * 夹具在 {@code archfixture/plainread/first/}：#161 原样、同表、跨表、经 repo 方法间接读、lambda 里读各一个反例，正例不报。
+ */
+class PlainReadFirstTest {
+  static Result run(String dir) throws IOException {
+    Result r = LockOrder.analyze(PlainReadTest.fixture("first/" + dir), LockOrderTest.classpath(),
+        new Registry(LockOrder.ORDER, Map.of(), Map.of(), Map.of(), LockOrder.SUBJECT_LOCKERS, Map.of()));
+    assertThat(r.problems()).as("夹具本身按全局锁顺序加锁（只测规则 15）").isEmpty();
+    return r;
+  }
+
+  /** 正好一条规则 15，同时含这些片段 */
+  static void only(Result r, String... parts) {
+    assertThat(r.snapFirst()).as("规则 15 正好一条").hasSize(1);
+    assertThat(r.snapFirst().get(0)).contains(LockOrder.R_SNAP_FIRST).contains(List.of(parts));
+  }
+
+  static String at(String dir, String file, String marker) throws IOException {
+    return PlainReadTest.at("first/" + dir, file, marker);
+  }
+
+  @Test
+  @DisplayName("crm-app 生产代码：事务里加锁读之前没有普通读（规则 15，没有存量名单）")
+  void 生产代码加锁读排在普通读之前() throws IOException {
+    Result r = LockOrder.analyze(LockOrderTest.read(LockOrderTest.MAIN), LockOrderTest.classpath(), Registry.production());
+    assertThat(r.snapFirst()).as("规则 15：快照定下之后才加锁（改法见每条报错）").isEmpty();
+    assertThat(r.lockSites()).as("至少扫到了现有的加锁读（路径没写错）").isGreaterThanOrEqualTo(50);
+  }
+
+  @Test
+  @DisplayName("反例：#161 bb606ba liftTx 原样——REQUIRES_NEW 回调（lambda）第一句普通读 recon_diff，之后 releaseBySystem 锁客户行；事务外那次读不算")
+  void 反例_liftTx原样() throws IOException {
+    Result r = run("lift");
+    only(r, at("lift", "LiftFx.java", "READ-COUNT"), at("lift", "LiftFx.java", "LOCK-CUSTOMER"),
+        "规则15 | 读 archfixture.plainread.first.lift.LiftFx#liftIfAllDone → 锁 archfixture.plainread.first.lift.RestrictionsFx#releaseBySystem", "改法");
+    assertThat(r.snapFirst().get(0)).doesNotContain(at("lift", "LiftFx.java", "OUTSIDE-TX"));
+  }
+
+  @Test
+  @DisplayName("反例：同一张表先普通读、再加锁读（规则 9 在 plainReads 里另报）")
+  void 反例_同表() throws IOException {
+    Result r = run("same");
+    only(r, at("same", "SameFx.java", "READ-SAME"), at("same", "SameFx.java", "LOCK-SAME"));
+    assertThat(r.plainReads()).anyMatch(p -> p.contains(LockOrder.R_PEEK));
+  }
+
+  @Test
+  @DisplayName("反例：跨表——普通读 recon_diff、再锁客户行，规则 8、9 都不报，只有规则 15")
+  void 反例_跨表() throws IOException {
+    Result r = run("cross");
+    only(r, at("cross", "CrossFx.java", "READ-CROSS"), at("cross", "CrossFx.java", "LOCK-CROSS"));
+    assertThat(r.plainReads()).as("规则 8～10 按表比，跨表抓不到（所以加规则 15）").isEmpty();
+  }
+
+  @Test
+  @DisplayName("反例：普通读、加锁读都在别的 repo 方法里（沿调用链）")
+  void 反例_经repo间接读() throws IOException {
+    Result r = run("indirect");
+    only(r, at("indirect", "IndirectFx.java", "READ-INDIRECT"), at("indirect", "IndirectFx.java", "LOCK-INDIRECT"),
+        "DiffRepoFx#openCount → 锁 archfixture.plainread.first.indirect.CustomerRepoFx#lockForUpdate");
+  }
+
+  @Test
+  @DisplayName("反例：普通读在 lambda 里（forEach），之后加锁")
+  void 反例_lambda里读() throws IOException {
+    Result r = run("lambda");
+    only(r, at("lambda", "LambdaFx.java", "READ-LAMBDA"), at("lambda", "LambdaFx.java", "LOCK-LAMBDA"));
+  }
+
+  @Test
+  @DisplayName("正例：先锁再读（#161 改好的写法）、普通读在事务外、读和锁在两个独立事务、事务里只读不锁 → 都不报")
+  void 正例() throws IOException {
+    Result r = run("good");
+    assertThat(r.snapFirst()).isEmpty();
+    assertThat(r.readSites()).isGreaterThanOrEqualTo(4);
+    assertThat(r.lockSites()).isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("规则 15 不放宽：PLAIN_READ_OK 登记的普通读照样算（出金处理器夹具：审批中心 peek 已登记，之后加锁照报）")
+  void 登记豁免不管规则15() throws IOException {
+    Result r = LockOrder.analyze(PlainReadTest.fixture("good"), LockOrderTest.classpath(),
+        PlainReadTest.reg(Map.of("archfixture.plainread.good.WithdrawalRepoOk#lockForUpdate", "出金单"), PlainReadTest.GOOD_OK));
+    assertThat(r.plainReads()).as("规则 8～10 被登记放过").isEmpty();
+    assertThat(r.snapFirst()).as("规则 15 照报").anyMatch(p -> Stream.of("CenterOk#peek", "规则15").allMatch(p::contains));
+  }
+}
