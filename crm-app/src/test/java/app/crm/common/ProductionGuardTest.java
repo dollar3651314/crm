@@ -222,4 +222,28 @@ class ProductionGuardTest {
     clean.registerBeanDefinition("plain", new org.springframework.beans.factory.support.RootBeanDefinition(String.class));
     prod.postProcessBeanFactory(clean);
   }
+
+  /** 第 7 批 B7-6：演练模式（verify）只许和非生产 profile 一起；生产配置（没带非生产、只带 prod、prod 和非生产一起）+ verify → 拒绝，别的配置再全对也拒 */
+  @Test
+  @org.junit.jupiter.api.DisplayName("B7-6 生产配置 + verify 模式 → 拒绝启动；verify + staging / test 照常")
+  void 生产配置开演练模式_拒绝() {
+    String why = "演练模式（verify profile：外部只记录、不发出）不能用生产配置启动";
+    assertThat(ProductionGuard.problems(real("verify"))).containsExactly(why + "；只在演练机 / 测试环境和 dev、test、e2e、staging 之一一起用（crm restore --verify-only）");
+    assertThat(ProductionGuard.problems(real("prod", "verify"))).singleElement().asString().startsWith(why);
+    assertThat(ProductionGuard.problems(real("staging", "prod", "verify"))).anySatisfy(p -> assertThat(p).startsWith(why))
+        .anySatisfy(p -> assertThat(p).contains("prod 不能和 dev、test、e2e、staging"));
+    for (String p : new String[] {"dev", "test", "e2e", "staging"}) assertThat(ProductionGuard.problems(real(p, "verify"))).as(p).isEmpty();
+    // 没带 verify 的生产配置不受影响
+    assertThat(ProductionGuard.problems(real("prod"))).isEmpty();
+  }
+
+  /** 第 7 批 B7-6：只记录的两个 Bean 都带 @NonProductionOnly——万一 @Profile 被删、生产里注册了，第二道照样拦 */
+  @Test
+  void 演练模式的只记录Bean注册进生产_拒绝() {
+    var bf = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+    bf.registerBeanDefinition("a", new org.springframework.beans.factory.support.RootBeanDefinition(app.crm.common.outbound.RecordOnlyOutbound.class));
+    bf.registerBeanDefinition("b", new org.springframework.beans.factory.support.RootBeanDefinition(app.crm.common.outbound.RecordOnlyMailSender.class));
+    assertThat(ProductionGuard.testOnlyBeans(bf)).hasSize(2).anySatisfy(p -> assertThat(p).contains("RecordOnlyOutbound"))
+        .anySatisfy(p -> assertThat(p).contains("RecordOnlyMailSender"));
+  }
 }

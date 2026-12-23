@@ -29,4 +29,13 @@ class ProductionStartupTest {
         .run("--crm.mail.mode=fake", "--server.port=0"))
         .hasStackTraceContaining("拒绝以生产配置启动").hasStackTraceContaining("邮件模式必须是 smtp");
   }
+
+  /** 第 7 批 B7-6：生产配置（只带 prod，或没带非生产 profile）开演练模式 → 在连数据库之前退出 */
+  @Test
+  void 生产配置开演练模式_启动失败() {
+    assertThatThrownBy(() -> new SpringApplicationBuilder(CrmApplication.class).profiles("prod", "verify").run("--server.port=0"))
+        .hasStackTraceContaining("拒绝以生产配置启动").hasStackTraceContaining("演练模式（verify profile");
+    assertThatThrownBy(() -> new SpringApplicationBuilder(CrmApplication.class).profiles("verify").run("--server.port=0"))
+        .hasStackTraceContaining("拒绝以生产配置启动").hasStackTraceContaining("演练模式（verify profile");
+  }
 }
