@@ -44,8 +44,8 @@ public class TrustedProxies implements WebServerFactoryCustomizer<ConfigurableTo
       String v = part.strip();
       if (!LITERAL.matcher(v).matches()) throw new IllegalStateException(name + " 里的 " + v + " 不是 IP 地址");
       try {
-        out.add(InetAddress.getByName(v).getHostAddress());
-      } catch (java.net.UnknownHostException e) {
+        out.add(InetAddress.ofLiteral(v).getHostAddress());
+      } catch (IllegalArgumentException e) {
         throw new IllegalStateException(name + " 里的 " + v + " 不是 IP 地址", e);
       }
     }
@@ -72,8 +72,8 @@ public class TrustedProxies implements WebServerFactoryCustomizer<ConfigurableTo
   public boolean unreliable(String ip) {
     if (ip == null || unreliable.isEmpty()) return false;
     try {
-      return unreliable.contains(InetAddress.getByName(ip).getHostAddress());
-    } catch (java.net.UnknownHostException e) {
+      return unreliable.contains(InetAddress.ofLiteral(ip).getHostAddress());
+    } catch (IllegalArgumentException e) {
       return false;
     }
   }
