@@ -122,7 +122,9 @@
     "关闭划转": { "zh": "关闭划转 / 互转（应急开关）", "en": "Close transfers (emergency switch)" },
     "打开划转": { "zh": "打开划转 / 互转（应急开关）", "en": "Reopen transfers (emergency switch)" },
     "核对证件密钥": { "zh": "核对证件密钥（crm verify-keys）", "en": "Verify document keys (crm verify-keys)" },
-    "写入证件密钥": { "zh": "写入证件密钥（crm set-doc-keys）", "en": "Write document keys (crm set-doc-keys)" }
+    "写入证件密钥": { "zh": "写入证件密钥（crm set-doc-keys）", "en": "Write document keys (crm set-doc-keys)" },
+    "后台 IP 白名单·添加": { "zh": "后台 IP 白名单·添加（crm admin-ip add）", "en": "Admin IP allowlist: add (crm admin-ip add)" },
+    "后台 IP 白名单·删除": { "zh": "后台 IP 白名单·删除（crm admin-ip remove）", "en": "Admin IP allowlist: remove (crm admin-ip remove)" }
   },
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
@@ -135,6 +137,7 @@
     "kyc_application": { "zh": "KYC 认证申请", "en": "KYC application" },
     "kyc_doc": { "zh": "KYC 证件", "en": "KYC document" },
     "staff": { "zh": "员工", "en": "Staff" },
+    "admin_ip_allow": { "zh": "后台 IP 白名单", "en": "Admin IP allowlist" },
     "role": { "zh": "角色", "en": "Role" },
     "team": { "zh": "团队", "en": "Team" },
     "approval": { "zh": "审批单", "en": "Approval" },
@@ -220,6 +223,8 @@
     "source": { "zh": "来源", "en": "Source" },
     "emailCode": { "zh": "邮箱验证码", "en": "Email code" },
     "command": { "zh": "命令", "en": "Command" },
+    "cidr": { "zh": "IP 或网段", "en": "IP or CIDR" },
+    "rowsAfter": { "zh": "改完后白名单行数", "en": "Allowlist rows after" },
     "operatorEscaped": { "zh": "操作人名字有特殊字符已转义", "en": "Operator name escaped" },
     "operatorTruncated": { "zh": "操作人名字太长已截断", "en": "Operator name truncated" },
     "path": { "zh": "命令路径", "en": "Command path" },
