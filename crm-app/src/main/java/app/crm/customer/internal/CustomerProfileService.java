@@ -438,11 +438,11 @@ public class CustomerProfileService {
     // 以前先普通读销售在职定了快照，锁上后读客户的销售是排队前的旧值：等锁期间别人刚改过销售，按旧值条件更新改不到，整批回 409
     Map<Long, Long> current = new LinkedHashMap<>();
     for (Long cid : ids) {
-      List<Long[]> row = jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR UPDATE OF c",
-          (rs, i) -> new Long[] {rs.getLong(1), rs.getObject(2, Long.class)}, cid);
+      List<Object[]> row = jdbc.query("SELECT c.id, c.sales_id, c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c",
+          (rs, i) -> new Object[] {rs.getLong(1), rs.getObject(2, Long.class), rs.getString(3)}, cid);
       if (row.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
-      app.crm.customer.api.CustomerLocks.registerHeld(cid);
-      current.put(cid, row.get(0)[1]);
+      app.crm.customer.api.CustomerLocks.registerHeld(cid, (String) row.get(0)[2]);
+      current.put(cid, (Long) row.get(0)[1]);
     }
     if (salesId != null) {
       Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id = ? AND status = 'ACTIVE'", Integer.class, salesId);
@@ -481,8 +481,11 @@ public class CustomerProfileService {
     // 规则 15 #23（crm-rule15-legacy#1）：事务第一句就按销售加锁读出他名下的客户（当前读，按 id 升序锁），之后才做普通读。
     // 以前先普通读接手人在职、再普通读名下客户列表，再逐个锁：等锁期间刚分给他的客户不在列表里，交接后还挂在离职的人名下。
     // 走 idx_customer_sales（FORCE INDEX：只锁他名下的客户和这段索引间隙，不让优化器改成全表扫描、把别人的客户也锁上）
-    List<Long> ids = jdbc.query("SELECT c.id FROM customer c FORCE INDEX (idx_customer_sales) WHERE c.sales_id = ? ORDER BY c.id FOR UPDATE OF c", (rs, i) -> rs.getLong(1), fromStaff);
-    for (Long cid : ids) app.crm.customer.api.CustomerLocks.registerHeld(cid);
+    Map<Long, String> lockedStatus = new LinkedHashMap<>();
+    jdbc.query("SELECT c.id, c.status FROM customer c FORCE INDEX (idx_customer_sales) WHERE c.sales_id = ? ORDER BY c.id FOR UPDATE OF c",
+        (org.springframework.jdbc.core.RowCallbackHandler) rs -> lockedStatus.put(rs.getLong(1), rs.getString(2)), fromStaff);
+    List<Long> ids = List.copyOf(lockedStatus.keySet());
+    lockedStatus.forEach(app.crm.customer.api.CustomerLocks::registerHeld);
     Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM staff WHERE id=? AND status='ACTIVE'", Integer.class, toStaff);
     if (active == null || active == 0) throw new BizException(400, "STAFF_NOT_ACTIVE", "接手人不存在或已离职");
     // 整次交接同一个生效时刻（和批量改销售同一口径，AC-12-56）；客户行都锁着，条件更新兜底

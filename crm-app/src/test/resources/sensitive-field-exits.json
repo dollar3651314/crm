@@ -324,12 +324,6 @@
    "guard": "内部：TopUP 到账记录"
   },
   {
-   "file": "payment/deposit/TopUpCallbackService.java",
-   "kind": "record:address",
-   "count": 1,
-   "guard": "内部：TopUP 回调"
-  },
-  {
    "file": "rebate/api/CommissionCalcOps.java",
    "kind": "record:login",
    "count": 1,

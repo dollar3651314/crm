@@ -260,50 +260,57 @@ public class TransferService {
       if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
-      if (result.done()) return done(f, dealTicket);
-      if (result.refused()) return refused(f, result.retcode());
-      return unknown(f);
+      // 规则 15 #3（crm-rule15-legacy#1 PR②）两段式：先把三条分支要加的锁、要写的都做完（改状态用锁住的这一份 transitionLocked），
+      // 再读回资金单、发站内信。锁顺序检查把各分支按源码先后都算走到：以前"完成"分支读回 / 发通知排在"拒绝"分支解冻（锁钱包）之前
+      WalletOps.State[] state = {null};
+      boolean changed;
+      if (result.done()) changed = done(f, dealTicket, state);
+      else if (result.refused()) changed = refused(f, result.retcode());
+      else changed = unknown(f);
+      if (!changed) return f;
+      FundTx after = funds.byId(id);
+      if (result.done()) notifySuccess(after, state[0]);
+      else if (result.refused()) notifyFailed(after, result.retcode());
+      return after;
     });
   }
 
-  private FundTx done(FundTx f, String dealTicket) {
-    if (f.status() == FundTxStatus.DONE) return f;
+  /** 第一段：钱包 + 改完成；没改（状态不对）返回 false */
+  private boolean done(FundTx f, String dealTicket, WalletOps.State[] state) {
+    if (f.status() == FundTxStatus.DONE) return false;
     if (f.status() != FundTxStatus.PROCESSING && f.status() != FundTxStatus.UNKNOWN && f.status() != FundTxStatus.MANUAL) {
-      return f;
+      return false;
     }
-    WalletOps.State state = null;
     if (f.type() == FundTxType.WALLET_TO_MT5) {
-      state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
+      state[0] = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
     } else if (f.type() == FundTxType.MT5_TO_WALLET) {
-      state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
+      state[0] = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
     }
-    FundTx done = funds.transition(f.id(), FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
+    funds.transitionLocked(f, FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
     if (dealTicket != null) {
       jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", dealTicket, ClockConfig.utc(clock), f.id());
-      done = funds.byId(f.id());
     }
-    notifySuccess(done, state);
-    return done;
+    return true;
   }
 
-  private FundTx refused(FundTx f, String retcode) {
-    if (f.status() != FundTxStatus.PROCESSING) return f;
+  /** 第一段：解冻 + 改失败；没改返回 false */
+  private boolean refused(FundTx f, String retcode) {
+    if (f.status() != FundTxStatus.PROCESSING) return false;
     if (f.type() == FundTxType.WALLET_TO_MT5) {
       wallets.unfreeze(f.customerId(), "MAIN", f.amount(), f.id());
     }
     FundTxStatus to = f.type() == FundTxType.WALLET_TO_MT5 ? FundTxStatus.FAILED_VOID : FundTxStatus.FAILED;
-    FundTx failed = funds.transition(f.id(), to, Audit.Actor.system(), "MT5 明确拒绝" + (retcode == null ? "" : "：" + retcode));
-    notifyFailed(failed, retcode);
-    return failed;
+    funds.transitionLocked(f, to, Audit.Actor.system(), "MT5 明确拒绝" + (retcode == null ? "" : "：" + retcode));
+    return true;
   }
 
-  private FundTx unknown(FundTx f) {
-    if (f.status() == FundTxStatus.UNKNOWN || f.status() == FundTxStatus.MANUAL) return f;
-    if (f.status() != FundTxStatus.PROCESSING) return f;
-    FundTx u = funds.transition(f.id(), FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
+  private boolean unknown(FundTx f) {
+    if (f.status() == FundTxStatus.UNKNOWN || f.status() == FundTxStatus.MANUAL) return false;
+    if (f.status() != FundTxStatus.PROCESSING) return false;
+    funds.transitionLocked(f, FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
     jdbc.update("UPDATE fund_tx SET unknown_at_utc=COALESCE(unknown_at_utc, ?), updated_at=? WHERE id=?",
         ClockConfig.utc(clock), ClockConfig.utc(clock), f.id());
-    return u;
+    return true;
   }
 
   /** 状态不明超过 30 秒改 UNKNOWN；由调度器每分钟跑。 */

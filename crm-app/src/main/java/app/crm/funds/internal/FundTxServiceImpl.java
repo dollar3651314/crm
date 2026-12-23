@@ -155,7 +155,9 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   private FundTx insert(NewFundTx c, String no) {
-    LocalDateTime now = ClockConfig.utc(clock);
+    // 存库是 DATETIME(3)：先截到毫秒，下面按插入的值拼出来的那一份和库里一致
+    LocalDateTime now = ClockConfig.utc(clock).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+    java.time.LocalDate day = ServerTime.serverDay(clock.instant());
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
       case COMMISSION_IN, MT5_BALANCE -> FundTxStatus.DONE;
@@ -169,10 +171,19 @@ public class FundTxServiceImpl implements FundTxService {
         no, c.type().name(), status.name(), c.customerId(), c.login(), c.toLogin(), c.leg(), c.amount(), c.walletKind(), c.requestId(),
         c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), c.paidAmount(),
         c.providerFee(), c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(),
-        ServerTime.serverDay(clock.instant()), c.reason(), now, now, c.makeup() ? 1 : 0);
+        day, c.reason(), now, now, c.makeup() ? 1 : 0);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     auditCreate(id, c.actor(), c.reason(), status, no, c.type(), c.amount());
-    return byId(id);
+    // 规则 15 #3（crm-rule15-legacy#1 PR②）：不再普通读回本事务刚插的这一行（普通读定了快照，调用方之后还要锁钱包 / 划转单 / 挂起），
+    // 按插入的值拼出来；没插的列是建表默认值（null / false）。金额列 DECIMAL(18,2)：validate 已限两位小数，统一成两位和库里读回的一样
+    return new FundTx(id, no, c.type(), status, c.customerId(), c.login(), c.toLogin(), c.leg(), scale2(c.amount()), c.walletKind(), c.requestId(),
+        c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), scale2(c.paidAmount()), scale2(c.providerFee()),
+        c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(), null, null, day, false, c.reason(), now, now,
+        null, null, null, null, null, null, null);
+  }
+
+  private static java.math.BigDecimal scale2(java.math.BigDecimal v) {
+    return v == null ? null : v.setScale(2, java.math.RoundingMode.HALF_UP);
   }
 
   @Override

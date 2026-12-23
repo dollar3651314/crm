@@ -131,8 +131,10 @@ public class IbPromoService {
   @Transactional
   public Map<String, Object> assignOwner(AdminContext ctx, long login, long ibId, String reason) {
     requireIb(ibId);
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM mt_account WHERE login = ?", Integer.class, login);
-    if (n == null || n == 0) throw new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在");
+    List<Long[]> acct = jdbc.query("SELECT login, customer_id FROM mt_account WHERE login = ?", (rs, i) -> new Long[] {rs.getLong(1), rs.getObject(2, Long.class)},
+        login);
+    if (acct.isEmpty()) throw new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在");
+    Long owner = acct.get(0)[1];
     String why = reason == null ? "" : reason.strip();
     if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "换归属要写原因");
     jdbc.update("INSERT INTO ib_owner_request (login, ib_id, status, reason, created_by, created_at) VALUES (?,?,'PENDING',?,?,?)",
@@ -140,7 +142,8 @@ public class IbPromoService {
     long reqId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     Map<String, Object> before = owner(login);
     approvals.create(OWNER_TYPE, String.valueOf(reqId), "账号 " + login + " 归属改为 " + ibId + "（申请 " + reqId + "）",
-        "{\"login\":" + login + ",\"ibId\":" + ibId + "}", "STAFF", ctx.staffId(), ctx.name(),
+        // customerId：发起时账号的主人（审批时先锁这位客户，再核对没变；规则 15 #29）
+        "{\"login\":" + login + ",\"ibId\":" + ibId + ",\"customerId\":" + owner + "}", "STAFF", ctx.staffId(), ctx.name(),
         new Actor(Audit.ActorType.STAFF, ctx.staffId(), ctx.name()), ctx.ip());
     audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), "IB 结构", "account_attr_log", String.valueOf(login), "申请改账号归属",
         before == null ? Map.of() : Map.of("ibId", before.get("ibId")), Map.of("ibId", ibId), Map.of("request", reqId), ctx.ip(), why, true));

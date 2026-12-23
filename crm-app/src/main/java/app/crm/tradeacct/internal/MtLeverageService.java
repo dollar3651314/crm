@@ -115,8 +115,8 @@ public class MtLeverageService {
     Map<String, Object> result = new LinkedHashMap<>();
     tx.executeWithoutResult(st -> {
       // 🟡5：锁、数、插在同一个事务里
-      jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
-      app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+      List<String> lockedSt = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
+      if (!lockedSt.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, lockedSt.get(0));
       if (pendingOf(login) > 0) throw pending();
       jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, reason, created_at, approved_at)"
           + " VALUES (?,?,?,?,?,?,?,?,?)", no, customerId, login, from, to, direct ? "APPROVED" : "PENDING", why.isEmpty() ? null : why, ClockConfig.utc(clock),
@@ -125,7 +125,8 @@ public class MtLeverageService {
       if (direct) {
         sendAfterCommit(id);
       } else {
-        String payload = "{\"login\":" + login + ",\"from\":" + from + ",\"to\":" + to + "}";
+        // orderId：审批处理器按它改单，不再普通读改杠杆单（规则 15，crm-rule15-legacy#1）
+        String payload = "{\"login\":" + login + ",\"from\":" + from + ",\"to\":" + to + ",\"orderId\":" + id + "}";
         // 🔴I：发起人名字和审计一样兜底（客户没填姓名用客户号），不再直接用 c.name()
         long approvalId = approvals.createWithNo(approvalNo, TYPE, no, "改杠杆 " + login + "：" + from + " → " + to + "（" + no + "）", payload,
             "CUSTOMER", customerId, who, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip);

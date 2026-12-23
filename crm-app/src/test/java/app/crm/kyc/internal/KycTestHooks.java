@@ -8,10 +8,10 @@ public final class KycTestHooks {
   private KycTestHooks() {}
 
   public static void reject(KycService s, long applicationId, List<Kyc.RejectItem> items) {
-    s.markRejected(s.lockForReview(applicationId), items, null, true);
+    s.markRejected(s.lockForReview(applicationId, s.customerOfOrNull(applicationId)), items, null, true);
   }
 
   public static void approve(KycService s, long applicationId, long staffId) {
-    s.markApproved(s.lockForReview(applicationId), staffId, "用例审核员", true);
+    s.markApproved(s.lockForReview(applicationId, s.customerOfOrNull(applicationId)), staffId, "用例审核员", true);
   }
 }

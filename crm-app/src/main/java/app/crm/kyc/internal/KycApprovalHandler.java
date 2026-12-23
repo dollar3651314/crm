@@ -39,7 +39,9 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
    */
   @Override
   public Object lockSubject(Approval a) {
-    return service.lockForReview(Long.parseLong(a.refId()));
+    // 认证单由客户本人提交（发起人 = 这位客户，建好不变）：直接按发起人锁客户行，不先普通读认证单（规则 15 #30，crm-rule15-legacy#1）；
+    // lockForReview 锁上认证单后核对它真是这位客户的
+    return service.lockForReview(Long.parseLong(a.refId()), Approval.BY_CUSTOMER.equals(a.initiatorType()) ? a.initiatorId() : null);
   }
 
   /** 审批中心交回的、本事务锁住的认证单；不是这张单的（没先 lockSubject）直接报错，不退回去重锁 */
@@ -52,7 +54,8 @@ public class KycApprovalHandler implements ApprovalTypeHandler {
 
   @Override
   public List<Long> involvedCustomers(Approval a) {
-    return List.of(service.customerOf(Long.parseLong(a.refId())));
+    // 认证单只由客户本人提交：涉及的客户就是发起人（lockSubject 锁住认证单后核对过），不再普通读认证单（规则 15 #30）
+    return Approval.BY_CUSTOMER.equals(a.initiatorType()) && a.initiatorId() != null ? List.of(a.initiatorId()) : List.of();
   }
 
   @Override

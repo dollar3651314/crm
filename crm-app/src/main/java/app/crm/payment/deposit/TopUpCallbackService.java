@@ -147,20 +147,25 @@ public class TopUpCallbackService {
         // 第一句：锁客户行（同一客户的钱包只建一次；和补单同一把锁排队，B6-4）。#177 方向 B 复审 ②：连上级 IB 一起按升序锁
         //（首次入金给上级发站内信），上级按锁住时读到的核对，变了在这里整体重试
         CustomerRow cur = customer.withParent(customers.lockWithParent(customer.id(), guess).customer().parentIbId());
+        // #194 审查 🔴1：先插这次回调的占位行、再加锁读回调记录（不然两位客户都读完同一段间隙、再各自往里插 → 死锁）；结果最后按主键改上
+        long callbackId = insertPending(eventId, type, customer.id(), customer.no(), crmChain, address, txid, raw, null);
         // B6-4 AC-04-52：这笔到账（链、交易哈希）已经由补单（或别的事件号）入过账 → 只记一条"已去重"指向那张单，不入账、不通知
         Long prior = bookedFund(jdbc, customer.id(), crmChain, txid);
-        if (prior != null) {
+        boolean ftdReversed = ftdReversedBefore(jdbc, customer.id());
+        // 规则 15 #3（crm-rule15-legacy#1 PR②）：入账分支写在前、"已去重"分支写在后——锁顺序检查把两支按源码先后都算走到，
+        // 去重分支普通读入金单排在入账分支的锁钱包之前会被当成"普通读之后加锁"；两支互斥，换先后不改行为
+        if (prior == null) {
+          wallets.createBoth(customer.id());
+          FundTx fund = book(cur, cmd, paid, at, callbackId, null, ftdReversed);
+          return Map.<String, Object>of("accepted", true, "fundTxId", fund.id(), "paidAmount", paid.toPlainString());
+        } else {
           FundTx done = funds.byId(prior);
           BigDecimal booked = done.paidAmount() == null ? done.amount() : done.paidAmount();
           String result = booked.compareTo(paid) == 0 ? "DUPLICATE_SAME" : "DIFFERENT_AMOUNT";
-          insertCallback(eventId, type, "VALID", result, prior, customer.id(), customer.no(), crmChain, address, txid, raw,
-              "已去重：这笔到账已入账（入金单 " + done.txNo() + "）", now());
-          if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(paid);
+          finishCallback(callbackId, result, prior, "已去重：这笔到账已入账（入金单 " + done.txNo() + "）");
+          if ("DIFFERENT_AMOUNT".equals(result)) markFinancePending(callbackId, paid);
           return Map.<String, Object>of("accepted", true, "duplicate", true, "result", result, "fundTxId", prior);
         }
-        wallets.createBoth(customer.id());
-        FundTx fund = book(cur, cmd, paid, at, new CallbackRow(eventId, type, crmChain, address, txid, raw, null));
-        return Map.<String, Object>of("accepted", true, "fundTxId", fund.id(), "paidAmount", paid.toPlainString());
       }));
     } catch (org.springframework.dao.DuplicateKeyException e) {
       FundTx again = funds.byProviderEvent("TOPUP", eventId);
@@ -178,32 +183,26 @@ public class TopUpCallbackService {
     return out;
   }
 
-  /** 入账时写的那条回调记录（补单：callback_type = makeup、事件号 makeup:到账编号） */
-  record CallbackRow(String eventId, String type, String chain, String address, String txid, String raw, String message) {}
 
   /**
    * 入金入账的公共一段（回调入账和补单入账共用，B6-4 任务书"抽成一个方法，不复制"）：建入金单 → 标首次入金 → {@link WalletOps#credit}（先还欠款）
-   * → 业绩入金事件（按 TopUP 到账时刻 {@code at}，7.7）/ 首次入金事件 → 客户入账通知（首次入金另通知销售、上级 IB）→ 一条已接受的回调记录。
+   * → 业绩入金事件（按 TopUP 到账时刻 {@code at}，7.7）/ 首次入金事件 → 客户入账通知（首次入金另通知销售、上级 IB）→ 把调用方先插的占位回调记录
+   * （{@code callbackId}，{@link #insertPending}）按主键改成已接受、指向这张入金单（{@code message} 为 null 时保留占位行原来的说明）。
    * <b>必须在调用方事务里、调用方已锁客户行（和上级 IB，{@code customer.parentIbId()} 要是锁住时读到的）并建好钱包之后调</b>（锁顺序：客户行 → 资金单 → 钱包 → 流水）。
    */
-  FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, CallbackRow row) {
+  FundTx book(CustomerRow customer, NewFundTx cmd, BigDecimal paid, Instant at, long callbackId, String message, boolean ftdReversedBefore) {
     FundTx fund = funds.createInTx(cmd);
-    boolean first = customers.markFirstDeposit(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
+    boolean first = customers.markFirstDepositLocked(customer.id(), fund.id(), LocalDateTime.ofInstant(at, ZoneOffset.UTC));
     wallet.credit(customer.id(), "MAIN", paid, fund.id());
     BigDecimal amount = fund.paidAmount() == null ? fund.amount() : fund.paidAmount();
     perf.record(PerfEvents.DEPOSIT, fund.txNo(), customer.id(), at, amount);
     if (first) perf.record(PerfEvents.FIRST_DEPOSIT, fund.txNo(), customer.id(), at, amount);
     // AC-04-56：以前的首次入金被冲正过，这笔成为新的 FTD（业绩照记首次入金），但不再给销售、上级 IB 发首次入金通知
-    notifyDeposit(customer, fund, amount, first && !ftdReversedBefore(customer.id()));
-    insertCallback(row.eventId(), row.type(), "VALID", "ACCEPTED", fund.id(), customer.id(), customer.no(), row.chain(), row.address(),
-        row.txid(), row.raw(), row.message(), now());
+    notifyDeposit(customer, fund, amount, first && !ftdReversedBefore);
+    finishCallback(callbackId, "ACCEPTED", fund.id(), message);
     return fund;
   }
 
-  /**
-   * 这笔到账（链、交易哈希）crm 有没有入过账：已接受的入金回调或补单那一行（{@code callback_type} = deposit / makeup）指向的入金单；没有为 null。
-   * 普通读：入账路径里要在锁住客户行之后读（回调、补单都先锁客户行，读到的是对方已提交的）。
-   */
   /**
    * 交易哈希统一写法（#118 审查）：入库和查询都经这里——去首尾空白；EVM 链（ERC20、BSC）的哈希是十六进制、大小写不区分，统一转小写；
    * 别的链（TRC20）不动大小写。{@code provider_callback.txid} 是 utf8mb4_bin（区分大小写），写法不统一就查不到"已入账"、补单会双入账。
@@ -214,11 +213,19 @@ public class TopUpCallbackService {
     return "ERC20".equals(crmChain) || "BSC".equals(crmChain) ? t.toLowerCase(java.util.Locale.ROOT) : t;
   }
 
+  /**
+   * 这笔到账（链、交易哈希）crm 有没有入过账：已接受的入金回调或补单那一行（{@code callback_type} = deposit / makeup）指向的入金单；没有为 null。
+   * 加锁读（FOR SHARE，「回调记录」层；规则 15 #8，crm-rule15-legacy#1 PR②）：入账路径里锁住客户行之后、建钱包 / 锁钱包之前读。
+   * 以前是普通读，定了快照：等客户锁期间别的事务（补单 / 回调）入了账，锁后普通读看不到、会双入账（推断，代码走查；改回普通读 PlainReadFirstTest 会红）。
+   * 走 idx_provider_callback_customer（FORCE INDEX）：只锁这位客户的回调行和两边间隙；写这张表的入账路径都先锁了同一位客户的客户行。
+   * <b>调用前本事务要先插好这次回调的占位行</b>（{@link #insertPending}），见那里的"单向等、不成环"（#194 审查 🔴1）。占位行 handle_result=PENDING、fund_tx_id 为空，这里不会认成已入账
+   */
   static Long bookedFund(JdbcTemplate jdbc, long customerId, String crmChain, String txid) {
     if (crmChain == null || txid == null || txid.isBlank()) return null;
     // 限定本客户：调用方锁的是客户行，查的范围要和锁的范围一样（别的客户同一 txid 的行不归这把锁管，也不能当成本客户已入账）
-    List<Long> ids = jdbc.queryForList("SELECT fund_tx_id FROM provider_callback WHERE provider='TOPUP' AND handle_result='ACCEPTED'"
-        + " AND callback_type IN ('deposit','makeup') AND customer_id=? AND chain=? AND txid=? AND fund_tx_id IS NOT NULL ORDER BY id LIMIT 1",
+    List<Long> ids = jdbc.queryForList("SELECT p.fund_tx_id FROM provider_callback p FORCE INDEX (idx_provider_callback_customer)"
+        + " WHERE p.customer_id=? AND p.provider='TOPUP' AND p.handle_result='ACCEPTED'"
+        + " AND p.callback_type IN ('deposit','makeup') AND p.chain=? AND p.txid=? AND p.fund_tx_id IS NOT NULL ORDER BY p.id LIMIT 1 FOR SHARE OF p",
         Long.class, customerId, crmChain, normTxid(crmChain, txid));
     return ids.isEmpty() ? null : ids.get(0);
   }
@@ -226,10 +233,13 @@ public class TopUpCallbackService {
   /** 冲正回调那一行的说明：冲正掉的是当时的首次入金（AC-04-56 据此不再给销售、IB 发第二次首次入金通知） */
   static final String FTD_REVERSED = "冲正的是首次入金";
 
-  /** 这个客户以前的首次入金被冲正过（看本模块的冲正回调记录） */
-  private boolean ftdReversedBefore(long customerId) {
-    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE customer_id=? AND callback_type='deposit.reversed'"
-        + " AND handle_result='ACCEPTED' AND message=?", Integer.class, customerId, FTD_REVERSED);
+  /**
+   * 这个客户以前的首次入金被冲正过（看本模块的冲正回调记录）。加锁读（「回调记录」层，规则 15 #8）：入账路径里紧跟 {@link #bookedFund}、
+   * 在建钱包 / 锁钱包之前查好传给 {@link #book}（以前在 book 里锁完钱包后普通读）。同样要先插占位行（{@link #insertPending}）；占位行的类型是 deposit / makeup，不会算进来
+   */
+  static boolean ftdReversedBefore(JdbcTemplate jdbc, long customerId) {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback p FORCE INDEX (idx_provider_callback_customer) WHERE p.customer_id=?"
+        + " AND p.callback_type='deposit.reversed' AND p.handle_result='ACCEPTED' AND p.message=? FOR SHARE OF p", Integer.class, customerId, FTD_REVERSED);
     return n != null && n > 0;
   }
 
@@ -474,6 +484,38 @@ public class TopUpCallbackService {
     log.warn("TopUP 回调验签失败 eventId={}", eventId == null ? "" : eventId);
     // 13.7：每小时 ≥ 5 次高级提醒（运行监控按这个计数判，B6-7）
     counts.hit(MonitorCounts.TOPUP_SIG_FAIL);
+  }
+
+  /** 占位回调记录的处理结果：只在插入它的事务里存在，同一事务里由 {@link #finishCallback} 改成最终结果，或者整个事务回滚；提交出去的行里没有它 */
+  static final String PENDING = "PENDING";
+
+  /**
+   * 入账事务（回调入账、补单入账）锁客户行之后的<b>第一件事</b>：插这次回调的占位行（handle_result = {@link #PENDING}、fund_tx_id 为空），返回行号；
+   * 之后才 {@link #bookedFund} / {@link #ftdReversedBefore} 加锁读，结果最后由 {@link #finishCallback} 按主键改上（#194 审查 🔴1）。
+   * <p>为什么先插：两句加锁读走普通索引 idx_provider_callback_customer（customer_id, id），会锁"这位客户的行 + 后面到下一条记录之前的间隙"；
+   * 两位客户在索引里相邻（新客户都在最后）时锁的是同一段间隙（间隙锁彼此兼容），以前之后再各自往这段间隙里插 → 插入意向锁互等 → 死锁 1213。
+   * 先插再读后只会<b>单向等</b>：插入只等排在前面那位的间隙锁（前一位已经读过、它的间隙盖住了新行的位置），扫描只等索引里排在后面的行
+   * （后一位刚插、还没提交的占位行）；每个事务只插这一行、插完不再往这张表插，所以"等的人"永远在索引里一个方向上，形不成环。
+   * 纯 SQL 实测（两会话所有 20 种交错 × 6 组客户对）0 死锁，旧写法 4 组里每组 12/20 死锁（#194 正文）。
+   * <p>占位行不会被当成已入账、已冲正：{@link #bookedFund} 只认 ACCEPTED 且 fund_tx_id 非空的，{@link #ftdReversedBefore} 只认 deposit.reversed。
+   * 本表没有唯一键，同一事件号的重复由 {@code fund_tx} 的 (provider, provider_event_id) 唯一键挡（建入金单时撞），撞了整个事务连占位行回滚，处理和以前一样
+   */
+  long insertPending(String eventId, String type, long customerId, String customerRef, String chain, String address, String txid, String raw,
+      String message) {
+    insertCallback(eventId, type, "VALID", PENDING, null, customerId, customerRef, chain, address, txid, raw, message, now());
+    Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+    return id == null ? 0 : id;
+  }
+
+  /** 把占位行按主键改成最终结果（不改客户、事件号等）；{@code message} 为 null 时保留原来的说明 */
+  private void finishCallback(long id, String handle, Long fundTxId, String message) {
+    int n = jdbc.update("UPDATE provider_callback SET handle_result=?, fund_tx_id=?, message=COALESCE(?, message), processed_at_utc=? WHERE id=? AND handle_result=?",
+        handle, fundTxId, message, Timestamp.valueOf(now()), id, PENDING);
+    if (n != 1) throw new IllegalStateException("回调占位行 " + id + " 不在（或已经改过），不应该发生");
+  }
+
+  private void markFinancePending(long id, BigDecimal amount) {
+    jdbc.update("UPDATE provider_callback SET finance_status='PENDING', paid_amount=? WHERE id=?", amount, id);
   }
 
   private void insertCallback(String eventId, String type, String verify, String handle, Long fundTxId, Long customerId,

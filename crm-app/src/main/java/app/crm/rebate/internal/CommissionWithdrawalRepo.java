@@ -126,10 +126,15 @@ public class CommissionWithdrawalRepo {
   /** 核对快照：指纹、红项代码；没打开过核对为 null */
   record Snapshot(LocalDateTime at, String fingerprint, List<String> redCodes) {}
 
-  Snapshot review(long fundTxId) {
-    List<Snapshot> r = jdbc.query("SELECT computed_at_utc, fingerprint, red_codes FROM cwd_review WHERE fund_tx_id = ?",
+  /**
+   * 核对快照，加锁读（{@code FOR SHARE}，「审批时核对」层，审批单之后、审批步骤 / 挂起原因之前）：提佣通过在锁完审批单后比指纹，
+   * 之后还要锁钱包、出金挂起，不能普通读定快照（规则 15，crm-rule15-legacy#1 PR②）；打开核对页存快照（saveReview，自动提交、不拿别的锁）排在它后面
+   */
+  Snapshot reviewLocked(long fundTxId) {
+    List<Snapshot> r = jdbc.query("SELECT r.computed_at_utc, r.fingerprint, r.red_codes FROM cwd_review r WHERE r.fund_tx_id = ? FOR SHARE OF r",
         (rs, n) -> new Snapshot(rs.getObject(1, LocalDateTime.class), rs.getString(2),
             rs.getString(3).isEmpty() ? List.of() : List.of(rs.getString(3).split(","))), fundTxId);
     return r.isEmpty() ? null : r.get(0);
   }
+
 }

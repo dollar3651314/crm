@@ -20,4 +20,10 @@ public interface PayoutCallbacks {
 
   /** 这些出金单从 since（UTC，含）起收到的回调，按单分组、每组按收到时刻从早到晚 */
   Map<Long, List<Callback>> since(List<Long> fundTxIds, LocalDateTime sinceUtc);
+
+  /**
+   * 同 {@link #since}，只查一张单、加锁读（FOR SHARE，「回调记录」层；规则 15 #12）：调用方已锁客户行，要在锁钱包、出金单之前调。
+   * 走 fund_tx_id 外键索引，只锁这张单的回调行和两边的间隙
+   */
+  List<Callback> sinceLocked(long fundTxId, LocalDateTime sinceUtc);
 }
