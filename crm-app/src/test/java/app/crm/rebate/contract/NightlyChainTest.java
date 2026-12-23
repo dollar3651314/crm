@@ -107,6 +107,11 @@ class NightlyChainTest extends CommissionCalcContractSupport {
       checks.incrementAndGet();
       return real.nightlyChecks(serverDay);
     }
+
+    @Override
+    public boolean serverAlert(String kind, String object, String titleZh, String detail) {
+      return real.serverAlert(kind, object, titleZh, detail);
+    }
   }
 
   @TestConfiguration

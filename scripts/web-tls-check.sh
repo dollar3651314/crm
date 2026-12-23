@@ -4,6 +4,7 @@
 #   ① nginx -t 通过；② https://域名/ 回 200，带 HSTS max-age=3600、不带 includeSubDomains / preload；
 #   ③ http 任意 Host 都 301 到 https://<固定域名>（不用请求里的 Host）；④ 证书验证路径 /.well-known/acme-challenge/ 在 80 上直接回文件；
 #   ⑤ 用 IP、用别的域名（SNI）握手被拒；
+#   ⑦ 还没有证书时（第 8 批 B8-1 主流程发现 web 起不来）：另起一个不挂证书的容器，nginx -t 通过、80 回 503、证书验证路径回文件、健康检查 /healthz 200；
 #   ⑥ HTTP/2（PR #29 第 4 轮 🔴1）：不带 Content-Length 的 POST（请求体用 DATA 帧送）没登录时后台、证件上传都立刻 401 + JSON，
 #      不转给 crm-app、不读请求体；HTTP/2 的 GET 照常（/api/ping 200；有 CRM_E2E_TEST_ADMIN_TOKEN 时测试管理员 GET /api/admin/me 200）。
 # 不连外网、不碰真证书；结束时删掉临时容器和临时目录。用法：scripts/web-tls-check.sh [镜像，默认 crm-web:local] [网络，默认 crm-net]
@@ -15,7 +16,7 @@ name=crm-tls-check-$$
 http_port=${CRM_TLS_CHECK_HTTP:-18080}
 https_port=${CRM_TLS_CHECK_HTTPS:-18443}
 dir=$(mktemp -d)
-cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$dir"; }
+cleanup() { docker rm -f "$name" "$name-nocert" >/dev/null 2>&1 || true; rm -rf "$dir"; }
 trap cleanup EXIT
 fail() { echo "✗ $*"; docker logs "$name" 2>&1 | tail -20 || true; exit 1; }
 
@@ -113,4 +114,20 @@ else
   me="（本机没给 CRM_E2E_TEST_ADMIN_TOKEN，测试管理员那条没跑）"
 fi
 echo "✓ ⑥ HTTP/2 不带长度、送了一半的 POST 没登录 5 秒内 401（后台、证件上传、门户其余接口），GET /api/ping 200$me"
+# ⑦ 还没有证书：生产机、测试服第一次起来时就是这样（certbot 要靠这时的 80 拿证书）。修复前 Nginx 报 unknown "crm_auth_code" variable、一直重启
+docker run -d --name "$name-nocert" --network "$net" -e CRM_DOMAIN="$domain" -v "$dir/certbot:/var/www/certbot:ro" \
+  -p "127.0.0.1:$((http_port + 1)):80" "$image" >/dev/null
+up=0
+for _ in $(seq 1 30); do
+  if docker exec "$name-nocert" sh -c 'test -s /var/run/nginx.pid' 2>/dev/null; then up=1; break; fi
+  sleep 1
+done
+[ "$up" = 1 ] || { docker logs "$name-nocert" 2>&1 | tail -20; fail "没有证书时 web 容器 30 秒内没起来"; }
+docker exec "$name-nocert" nginx -t -q || fail "没有证书时 nginx -t 不通过"
+code=$("${c[@]}" -o /dev/null -w '%{http_code}' -H "Host: $domain" "http://127.0.0.1:$((http_port + 1))/login") || fail "没有证书时 80 连不上"
+[ "$code" = 503 ] || fail "没有证书时 80 应回 503，实际 $code"
+body=$("${c[@]}" -H "Host: $domain" "http://127.0.0.1:$((http_port + 1))/.well-known/acme-challenge/t1") || fail "没有证书时证书验证路径连不上"
+[ "$body" = acme-ok ] || fail "没有证书时证书验证路径没回文件：$body"
+docker exec "$name-nocert" wget -q -O /dev/null -T 3 http://127.0.0.1:8079/healthz || fail "没有证书时健康检查 /healthz 不通"
+echo "✓ ⑦ 还没有证书：nginx -t 通过、80 回 503、证书验证路径回文件、/healthz 通"
 echo "web 的 HTTPS 配置核对通过（$image）"
