@@ -813,6 +813,25 @@ test('B6-11c 客户档案：有 KH-17 看到划转 / 互转（默认近 30 天�
   expect(f.mock.calls.some(([u]) => String(u).startsWith('/api/admin/funds/transfers'))).toBe(false);
 });
 
+test('客户档案划转块：第一次加载还没回来时显示骨架、不渲染只有表头的空表（#171 e2e：加载中的空表在 390 宽下表头被挤到 44px）；回来是空就显示空状态，有行才出表', async () => {
+  const CS = { ...ME, name: '客服C', perms: ['KH-01', 'KH-17'], dataScope: 'ALL' };
+  let release: (r: Response) => void = () => {};
+  const pending = new Promise<Response>((res) => { release = res; });
+  loggedIn({
+    '/api/admin/customers/7': () => json(DETAIL),
+    '/api/admin/customers/7/transfers?size=20&span=30d': () => pending,
+  }, CS);
+  renderAt('/customers/7');
+  const card = await screen.findByTestId('cust-transfers', {}, LONG);
+  expect(await within(card).findByTestId('xf-loading', {}, LONG)).toBeInTheDocument();
+  expect(card.querySelector('table')).toBeNull();
+  expect(within(card).queryByRole('columnheader')).toBeNull();
+  release(json({ items: [], total: 0, next: null, stats: { count: 0, amount: 0, running: 0, failed: 0, from: '2026-11-22', to: '2026-12-21' } }));
+  expect(await within(card).findByText('这位客户还没有划转或互转。客户在门户"资金 · 划转"里操作后，记录会出现在这里，不用刷新。', {}, LONG)).toBeInTheDocument();
+  expect(within(card).queryByTestId('xf-loading')).toBeNull();
+  expect(card.querySelector('table')).toBeNull();
+});
+
 test('B6-11c 客户档案：财务（KH-17 + ZJ-01）详情里有"在资金管理打开这张单"；运营没有 KH-17 不显示这块、也不发请求', async () => {
   const FN = { ...ME, name: '财务F', perms: ['KH-01', 'KH-17', 'ZJ-01'], dataScope: 'ALL' };
   const row = { id: 30, txNo: 'T2612070027', type: 'WALLET_TO_MT5', status: 'DONE', login: 5100231, toLogin: null, leg: null, amount: 1000, mt5Deal: '88119871', reason: null, at: '2026-12-20 09:15:02' };
