@@ -2329,3 +2329,120 @@ test('B7-4 restore-confirm 拒绝：演练模式 / 没有终端 / 没输入（�
   assert.match(r2.stdout, /--operator 必填/);
   assert.deepEqual(resetCalls(d2), ['/internal/ops/refused']);
 });
+
+// ---- 第 7 批 B7-6 第二次交付 / 第 8 批 B8-8：crm verify-keys（隐藏输入另存的证件密钥，只核对能不能解开库里的校验样本；值不打印、不进命令行参数）----
+// 仅测试：下面的密钥是假值，不是任何环境里的真密钥
+const VK_KEYS = 'v1:dmVyaWZ5LWtleXMtZmFrZS12MS0wMDAwMDAwMDAwMDA=,v2:dmVyaWZ5LWtleXMtZmFrZS12Mi0wMDAwMDAwMDAwMDA=';
+const VK_HMAC = 'dmVyaWZ5LWtleXMtZmFrZS1obWFjLTAwMDAwMDAwMDA=';
+const VK_OK = { results: [{ version: 1, verdict: '通过', pass: true }, { version: 2, verdict: '通过', pass: true }], passed: 2, failed: 0 };
+const vkRun = (args, d, input, o = {}) => confirmRun(args, d, input, o);
+const noSecret = (text, why) => {
+  for (const v of [VK_KEYS, VK_HMAC, 'dmVyaWZ5LWtleXMtZmFrZS12MS0wMDAwMDAwMDAwMDA=']) assert.ok(!text.includes(v), `${why}：输出 / 调用参数里出现了密钥值`);
+};
+
+test('B8-8 verify-keys：隐藏输入两项 → 经容器本机回环交给 crm-app 核对 → 打出每个版本通过 / 失败；值只在请求体（标准输入）里，不在输出、不在 docker 命令行参数里', () => {
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+  const r = vkRun(['verify-keys', '--operator', 'Amos'], d, `${VK_KEYS}\n${VK_HMAC}\n`);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /v1：通过\n {2}v2：通过\n合计：2 个版本，通过 2、失败 0/);
+  assert.match(r.stdout, /✓ 全部通过/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/verify-keys']);
+  const [body] = d.execIn();
+  assert.deepEqual([body.operator, body.docKeys, body.hmacKey], ['Amos', VK_KEYS, VK_HMAC]);
+  assert.equal(body.identity.loginUser, 'amos');
+  noSecret(r.stdout + r.stderr, '输出');
+  noSecret(d.calls(), 'docker 命令行参数');
+  assert.deepEqual(composeCalls(d), [], '不动容器、不进 mysql');
+});
+
+test('B8-8 verify-keys：有版本没通过 → 退出码 1，打出原因，提示不要用它恢复生产', () => {
+  const bad = { results: [{ version: 1, verdict: '通过', pass: true }, { version: 2, verdict: '失败（解不开校验样本：这个版本的密钥不对）', pass: false }], passed: 1, failed: 1 };
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, bad) });
+  const r = vkRun(['verify-keys', '--operator', 'Amos'], d, `${VK_KEYS}\n${VK_HMAC}\n`);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /v2：失败（解不开校验样本：这个版本的密钥不对）/);
+  assert.match(r.stdout, /合计：2 个版本，通过 1、失败 1/);
+  assert.match(r.stdout, /✗ 有版本没通过.*不要用它恢复生产/);
+  noSecret(r.stdout, '输出');
+  // 副作用：只调了核对接口一次（没调别的、没写拒绝）
+  assert.deepEqual(resetCalls(d), ['/internal/ops/verify-keys']);
+});
+
+test('B8-8 verify-keys 拒绝：没有终端 / 没输入 / 只输一项 / 不在名单 / 没 --operator → 退出码 1、没调核对接口、只记"拒绝·服务器命令"；格式不对（crm-app 400）→ 退出码 1、原样转述固定说明；多余参数 → 退出码 2、什么都不调', () => {
+  const cases = [
+    ['没有终端', ['verify-keys', '--operator', 'Amos'], `${VK_KEYS}\n${VK_HMAC}\n`, { tty: false }, /没有终端：crm verify-keys 只在服务器终端里由人输入/, sys()],
+    ['没输入', ['verify-keys', '--operator', 'Amos'], '', {}, /两项都要输入；什么都没核对/, sys()],
+    ['只输一项', ['verify-keys', '--operator', 'Amos'], `${VK_KEYS}\n\n`, {}, /两项都要输入；什么都没核对/, sys()],
+    ['没 --operator', ['verify-keys'], `${VK_KEYS}\n${VK_HMAC}\n`, {}, /--operator 必填/, sys()],
+  ];
+  for (const [why, args, input, o, msg, fake] of cases) {
+    const d = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+    const r = spawnSync('bash', ['-c', `source "$1"; source "$2"; have_tty() { ${o.tty === false ? 'return 1' : 'return 0'}; }; shift 2; main "$@"`, '_', CRM, fake, ...args], {
+      env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), PATH: `${d.bin}:${process.env.PATH}` }, input, encoding: 'utf8',
+    });
+    assert.equal(r.status, 1, why + r.stdout + r.stderr);
+    assert.match(r.stdout, msg, why);
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
+    noSecret(r.stdout + d.calls() + JSON.stringify(d.execIn()), why);
+  }
+  // 不在允许名单（换一把没登记的钥匙）
+  const dn = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+  const rn = spawnSync('bash', ['-c', 'source "$1"; source "$2"; have_tty() { return 0; }; shift 2; main "$@"', '_', CRM, sys({ logs: { 70: accepted('amos', 'SHA256:unknownKeyunknownKeyunknownKeyunknownKey0') } }), 'verify-keys', '--operator', 'Amos'], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), PATH: `${dn.bin}:${process.env.PATH}` }, input: `${VK_KEYS}\n${VK_HMAC}\n`, encoding: 'utf8',
+  });
+  assert.equal(rn.status, 1, rn.stdout);
+  assert.deepEqual(resetCalls(dn), ['/internal/ops/refused']);
+  // crm-app 判格式不对
+  const df = fakeDocker('', resolved(), { exec: httpJson(400, { code: 'KEYS_FORMAT', message: '输入的格式不对：CRM_DOC_KEYS 要是 v<版本>:<Base64>（值不显示）' }) });
+  const rf = vkRun(['verify-keys', '--operator', 'Amos'], df, `abc\n${VK_HMAC}\n`);
+  assert.equal(rf.status, 1);
+  assert.match(rf.stdout, /✗ 没有核对（400）：输入的格式不对/);
+  // 副作用：只调了核对接口一次（拒绝审计由 crm-app 记，KeyOpsHttpTest 核），输出和请求记录外不留值
+  assert.deepEqual(resetCalls(df), ['/internal/ops/verify-keys']);
+  // 多余参数（例如把密钥写在命令行上）：什么都不调
+  const dx = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+  const rx = vkRun(['verify-keys', '--operator', 'Amos', VK_KEYS], dx, '');
+  assert.equal(rx.status, 2);
+  assert.match(rx.stdout, /不要写在命令行上/);
+  assert.deepEqual(resetCalls(dx), []);
+});
+
+test('B8-8 verify-keys 伪终端：真终端里输入不回显（read -s），屏幕上没有任何密钥值；提示、结论照常显示', () => {
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
+  const py = `
+import os, pty, select, sys, time
+args, vals = sys.argv[1:6], sys.argv[6:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", 'source "$1"; source "$2"; shift 2; main "$@"', "_"] + args)
+out, i, end = b"", 0, time.time() + 30
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    if i < len(vals) and out.rstrip(b" ").endswith("：".encode()):
+        time.sleep(0.3)
+        os.write(fd, vals[i].encode() + b"\\r")
+        i += 1
+_, st = os.waitpid(pid, 0)
+sys.stdout.write(out.decode("utf-8", "replace"))
+sys.exit(os.waitstatus_to_exitcode(st))
+`;
+  const r = spawnSync('python3', ['-I', '-c', py, CRM, sys(), 'verify-keys', '--operator', 'Amos', VK_KEYS, VK_HMAC], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), PATH: `${d.bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 60_000,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /CRM_DOC_KEYS（全部版本/);
+  assert.match(r.stdout, /CRM_DOC_HMAC_KEY（Base64）：/);
+  assert.match(r.stdout, /✓ 全部通过/);
+  noSecret(r.stdout, '伪终端屏幕');
+  const [body] = d.execIn();
+  assert.deepEqual([body.docKeys, body.hmacKey], [VK_KEYS, VK_HMAC]);
+});

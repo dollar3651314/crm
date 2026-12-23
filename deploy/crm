@@ -51,6 +51,11 @@
 #                             恢复数据后确认（第 7 批 B7-4，R-43-04、技术方案 8.7 续）：执行人核对同 reset-2fa；演练模式（有 .verify-only）拒绝；
 #                             还有待财务确认 / 没核完的单就拒绝并列单号；否则打印确认后会自动执行的清单（每组笔数、总金额、单号，最后合计），
 #                             要你输入总笔数：对不上、5 分钟没输入、没有终端 → 什么都不执行、restore.pending 仍为真；对上 → 清 pending，之后每分钟按顺序执行
+#   crm verify-keys --operator <姓名>
+#                             核对另存的证件密钥（第 7 批 B7-6 第二次交付、第 8 批 B8-8，技术方案 13.6）：执行人核对同 reset-2fa；在服务器终端里隐藏输入
+#                             CRM_DOC_KEYS（全部版本，v1:<base64>,v2:<base64>）和 CRM_DOC_HMAC_KEY，经容器里的本机回环交给 crm-app，只在内存里核对能不能解开库里
+#                             doc_key_check 的校验样本（不解开真实证件）；打出每个版本"通过 / 失败"。值不进命令行参数、不写文件、不打印、不写日志和审计；
+#                             不改 .env、不补样本。没有终端、没输入都不执行（记"拒绝·服务器命令"）。全部通过退出 0，有失败退出 1
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -2007,6 +2012,51 @@ cmd_restore_confirm() {
   say "✗ 没有确认（$code）：$(restore_refusal "$body")"; exit 1
 }
 
+# ---- crm verify-keys（第 7 批 B7-6 第二次交付；第 8 批 B8-8；技术方案 13.6）----
+# 请求体：经办人、身份从参数来；两个密钥值从标准输入来（两行），不进任何命令行参数（ps 看不到）
+verify_keys_body() { python3 -c '
+import json, sys
+lines = sys.stdin.read().split("\n")
+print(json.dumps({"operator": sys.argv[1], "identity": json.loads(sys.argv[2]), "docKeys": lines[0], "hmacKey": lines[1] if len(lines) > 1 else ""}, ensure_ascii=False))' "$@"; }
+# 打印每个版本的结论和合计（接口只回版本号和结论）
+verify_keys_print() { python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+for r in d.get("results", []): print("  v%s：%s" % (r.get("version"), r.get("verdict")))
+print("合计：%d 个版本，通过 %d、失败 %d" % (len(d.get("results", [])), d.get("passed", 0), d.get("failed", 0)))' "$1"; }
+cmd_verify_keys() {
+  local op=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      *) say "不认识的参数 $1（用法：sudo crm verify-keys --operator <姓名>；值在提示后隐藏输入，不要写在命令行上）"; exit 2 ;;
+    esac
+  done
+  check_operator verify-keys "$op"
+  have_tty || refuse verify-keys "$op" "没有终端：crm verify-keys 只在服务器终端里由人输入（不接受管道、脚本）；什么都没核对"
+  say "crm verify-keys：核对你另存的证件密钥能不能解开库里的校验样本（不解开真实证件）。输入时屏幕上不显示；值只在内存里用这一次，不写文件、不打印、不改 .env。"
+  local keys hmac body out code res
+  ask_secret "CRM_DOC_KEYS（全部版本，格式 v1:<base64>,v2:<base64>）：" || refuse verify-keys "$op" "没有终端；什么都没核对"
+  keys=$REPLY_LINE; REPLY_LINE=""
+  ask_secret "CRM_DOC_HMAC_KEY（Base64）：" || refuse verify-keys "$op" "没有终端；什么都没核对"
+  hmac=$REPLY_LINE; REPLY_LINE=""
+  if [ -z "$keys" ] || [ -z "$hmac" ]; then keys=""; hmac=""; refuse verify-keys "$op" "两项都要输入；什么都没核对"; fi
+  body="$(printf '%s\n%s' "$keys" "$hmac" | verify_keys_body "$op" "$(identity_json)")"
+  keys=""; hmac=""
+  out="$(ops_call /internal/ops/verify-keys "$body")" || { body=""; say "调不通 crm-app（没在跑？演练机先 crm restore --verify-only）"; exit 4; }
+  body=""
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有核对（$code）：$(restore_refusal "$res")"; exit 1; fi
+  say "各密钥版本（库里 doc_key_check 的样本）："
+  verify_keys_print "$res"
+  if [ "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("failed", 1))' "$res")" = 0 ]; then
+    say "✓ 全部通过：另存的密钥能解开这份库的证件。截图或贴输出前：这一屏没有任何密钥值"
+    return 0
+  fi
+  say "✗ 有版本没通过：另存的密钥和这份库对不上（看上面的原因），不要用它恢复生产；截图或贴输出前：这一屏没有任何密钥值"
+  exit 1
+}
+
 main() {
   case "${1:-help}" in
     install) shift; cmd_install "$@" ;;
@@ -2024,6 +2074,7 @@ main() {
     backup) shift; cmd_backup "$@" ;;
     restore) shift; cmd_restore "$@" ;;
     restore-confirm) shift; cmd_restore_confirm "$@" ;;
+    verify-keys) shift; cmd_verify_keys "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac
