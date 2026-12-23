@@ -225,7 +225,6 @@
     "command": { "zh": "命令", "en": "Command" },
     "cidr": { "zh": "IP 或网段", "en": "IP or CIDR" },
     "rowsAfter": { "zh": "改完后白名单行数", "en": "Allowlist rows after" },
-    "note": { "zh": "备注", "en": "Note" },
     "operatorEscaped": { "zh": "操作人名字有特殊字符已转义", "en": "Operator name escaped" },
     "operatorTruncated": { "zh": "操作人名字太长已截断", "en": "Operator name truncated" },
     "path": { "zh": "命令路径", "en": "Command path" },
