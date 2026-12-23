@@ -73,6 +73,9 @@ jobs:
               - 'e2e/**'
               - 'deploy/**'
               - 'scripts/web-tls-check.sh'
+              # e2e 末尾的生产机主流程（crm-ci-443#1 发现：以前只改这两个脚本时 e2e 被跳过，改动根本没跑）
+              - 'scripts/deploy-mainflow.sh'
+              - 'scripts/ci-web-ports.sh'
             coverage:
               - '验收对照/**'
               - 'scripts/check-coverage*'
