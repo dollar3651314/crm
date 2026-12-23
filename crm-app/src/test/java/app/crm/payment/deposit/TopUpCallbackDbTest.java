@@ -150,6 +150,11 @@ class TopUpCallbackDbTest {
         .isEqualByComparingTo("10.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='DUPLICATE_SAME'",
         Integer.class, cb.eventId())).isEqualTo(1);
+    // #194：第一次入账那行是占位行改成的已接受（指向入金单），没有留下 PENDING
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='ACCEPTED' AND fund_tx_id IS NOT NULL",
+        Integer.class, cb.eventId())).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='PENDING'", Integer.class, cb.eventId()))
+        .isZero();
     assertThat(first).isNotNull();
   }
 
@@ -265,6 +270,14 @@ class TopUpCallbackDbTest {
         .isEqualByComparingTo("10.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=?", Integer.class, cb.eventId()))
         .isEqualTo(40);
+    // #194 审查 🔴1：入账事务先插占位行（PENDING）再读；撞 fund_tx 事件号唯一键的那些整个回滚、另记一行。提交出去的行里没有占位行，
+    // 1 行已接受，其余 39 行都是重复（和改前一样）
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='PENDING'", Integer.class, cb.eventId()))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='ACCEPTED' AND fund_tx_id=?", Integer.class,
+        cb.eventId(), fundId)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='DUPLICATE_SAME' AND fund_tx_id=?", Integer.class,
+        cb.eventId(), fundId)).isEqualTo(39);
   }
 
   @Test

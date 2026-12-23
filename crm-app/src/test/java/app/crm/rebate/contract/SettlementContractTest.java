@@ -581,7 +581,14 @@ class SettlementContractTest extends CommissionCalcContractSupport {
     List<java.util.Map<String, Object>> plan = jdbc.queryForList("EXPLAIN " + sql, w.c, Date.valueOf(day), SettlementOps.ITEM_SETTLED, c.id());
     assertThat(plan).hasSize(1);
     assertThat(plan.get(0).get("key")).as("走 (ib_id, settle_day, status) 索引：" + plan).isEqualTo("idx_commission_item_ib_settle");
-    assertThat(plan.get(0).get("type")).as("不是全表扫描：" + plan).isNotEqualTo("ALL");
+    assertThat(plan.get(0).get("type")).as("不是全表扫描、也不是整个索引扫（#191 审查 🟡1）：" + plan).isIn("range", "ref");
+    // 标明细已结那句 UPDATE 同样走 (ib_id, settle_day, status)，只锁这个 IB 这一天（#191 审查 🟡3）
+    java.lang.reflect.Field u = Class.forName("app.crm.rebate.internal.SettlementService").getDeclaredField("SETTLE_ITEMS_SQL");
+    u.setAccessible(true);
+    List<java.util.Map<String, Object>> uplan = jdbc.queryForList("EXPLAIN " + u.get(null), SettlementOps.ITEM_SETTLED, c.id(), w.c, Date.valueOf(day), app.crm.rebate.api.CommissionCalcOps.ITEM_PENDING);
+    assertThat(uplan).hasSize(1);
+    assertThat(uplan.get(0).get("key")).as("UPDATE 走 (ib_id, settle_day, status) 索引：" + uplan).isEqualTo("idx_commission_item_ib_settle");
+    assertThat(uplan.get(0).get("type")).as("UPDATE 不是全表 / 全索引扫：" + uplan).isIn("range", "ref");
     // 汇总值和日结单一致（C：两笔各 6.00）
     assertThat(jdbc.queryForMap(sql.replace(" FOR SHARE OF i", ""), w.c, Date.valueOf(day), SettlementOps.ITEM_SETTLED, c.id()).get("amount").toString())
         .isEqualTo("12.00");

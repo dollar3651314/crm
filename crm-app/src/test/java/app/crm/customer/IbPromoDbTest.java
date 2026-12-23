@@ -127,6 +127,47 @@ class IbPromoDbTest {
   }
 
   @Test
+  @DisplayName("#194 审查 🟡1：申请之后账号换了主人 → 通过 409 STATE_CHANGED、单子留在审核中（已领取）、归属不变；驳回照常结束（申请单 REJECTED），不卡死")
+  void ownerChangedApproveRefusedRejectWorks() {
+    var sa = staff("超管 SA", true);
+    service.assignOwner(ctxOf(sa), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    long req = jdbc.queryForObject("SELECT MAX(id) FROM ib_owner_request", Long.class);
+    tx(() -> center.claim(sa, aid));
+    long other = customer("KH-IB-0003", "ib3@example.test");
+    jdbc.update("UPDATE mt_account SET customer_id = ? WHERE login = 8300001", other);
+    assertThatThrownBy(() -> tx(() -> {
+      center.approve(sa, aid);
+      return null;
+    })).isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getMessage()).contains("主人在申请之后变了"));
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).as("通过被拒、整个回滚：还是领取后的审核中").isEqualTo("CLAIMED");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login = 8300001", Integer.class)).isZero();
+    tx(() -> {
+      center.reject(sa, aid, "账号换了主人，重新发起");
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("REJECTED");
+    assertThat(jdbc.queryForObject("SELECT status FROM ib_owner_request WHERE id = ?", String.class, req)).isEqualTo("REJECTED");
+  }
+
+  @Test
+  @DisplayName("#194 审查 🟡1：申请之后账号换了主人 → 发起人撤回照常结束（申请单 WITHDRAWN），不卡死")
+  void ownerChangedWithdrawWorks() {
+    var sa = staff("超管 SA", true);
+    service.assignOwner(ctxOf(sa), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    long req = jdbc.queryForObject("SELECT MAX(id) FROM ib_owner_request", Long.class);
+    long other = customer("KH-IB-0003", "ib3@example.test");
+    jdbc.update("UPDATE mt_account SET customer_id = ? WHERE login = 8300001", other);
+    tx(() -> {
+      center.withdraw(sa, aid);
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("WITHDRAWN");
+    assertThat(jdbc.queryForObject("SELECT status FROM ib_owner_request WHERE id = ?", String.class, req)).isEqualTo("WITHDRAWN");
+  }
+
+  @Test
   @DisplayName("管理员单人完成的反面：非管理员发起的归属变更自己领取仍 403 SELF_INITIATED，审批单、归属、审计、提醒都不变")
   void nonAdminSelfOwnerRefused() {
     var o1 = staff("运营 O1", false);

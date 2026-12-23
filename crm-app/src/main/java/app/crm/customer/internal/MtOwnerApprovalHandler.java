@@ -36,9 +36,14 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
     // 申请单号（ref）、payload 里的登录号、目标 IB、发起时账号的主人（customerId）。事务第一句就锁这位客户（客户行在审批单之前），
     // 再加锁读账号核对主人没变（账号层在客户行之后、审批单之前）；变了 409，请驳回后重新发起。申请单状态不在这里读：
     // 通过 / 驳回 / 撤回都按"还在待审"条件改（IbPromoService.applyOwner / finishRequest），改不到 = 已被处理
+    // #194 审查 🟡1：核对不过只记下来、不在这里抛——lockSubject 领取、通过、驳回都调，在这里抛会让驳回 / 撤回也走不下去、单子卡死。
+    // 只有通过（onApproved）才按记下的原因拒绝；驳回、撤回照常结束申请单
     var p = JSON.readTree(a.payloadJson() == null ? "{}" : a.payloadJson());
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("id", Long.parseLong(a.refId()));
     if (p.path("login").isMissingNode() || p.path("customerId").isMissingNode()) {
-      throw new BizException(409, "STATE_CHANGED", "这张归属申请缺少发起时的账号信息，请驳回后重新发起");
+      m.put("refuse", new BizException(409, "STATE_CHANGED", "这张归属申请缺少发起时的账号信息，请驳回后重新发起"));
+      return m;
     }
     long login = p.path("login").asLong();
     Long customerId = p.path("customerId").isNull() ? null : p.path("customerId").asLong();
@@ -48,14 +53,13 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
     }
     List<Long[]> acct = jdbc.query("SELECT m.login, m.customer_id FROM mt_account m WHERE m.login=? FOR SHARE OF m",
         (rs, i) -> new Long[] {rs.getLong(1), rs.getObject(2, Long.class)}, login);
-    if (acct.isEmpty()) throw new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在");
-    if (!java.util.Objects.equals(acct.get(0)[1], customerId)) {
-      throw new BizException(409, "STATE_CHANGED", "这个账号的主人在申请之后变了，请驳回后重新发起");
-    }
-    Map<String, Object> m = new LinkedHashMap<>();
-    m.put("id", Long.parseLong(a.refId()));
     m.put("login", login);
     m.put("ibId", p.path("ibId").asLong());
+    if (acct.isEmpty()) {
+      m.put("refuse", new BizException(404, "ACCOUNT_NOT_FOUND", "交易账号不存在"));
+    } else if (!java.util.Objects.equals(acct.get(0)[1], customerId)) {
+      m.put("refuse", new BizException(409, "STATE_CHANGED", "这个账号的主人在申请之后变了，请驳回后重新发起"));
+    }
     return m;
   }
 
@@ -73,6 +77,8 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
   @Override
   public void onApproved(Approval a, Reviewer by, Object subject) {
     @SuppressWarnings("unchecked") Map<String, Object> r = (Map<String, Object>) subject;
+    // 锁住时核对不过（缺 payload、账号没了、主人变了）：通过时才拒绝，单子留在审核中，可以驳回 / 撤回（#194 审查 🟡1）
+    if (r.get("refuse") instanceof BizException e) throw e;
     // 申请单状态由 applyOwner 按"还在待审"条件改，改不到回 409 REQUEST_STATE
     service.applyOwner((Long) r.get("id"), (Long) r.get("login"), (Long) r.get("ibId"));
   }

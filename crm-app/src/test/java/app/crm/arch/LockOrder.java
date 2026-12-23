@@ -209,7 +209,13 @@ final class LockOrder {
       // crm-rule15-legacy#1 PR②（规则 15 #8、#12，主会话 12-23 定）：回调记录。入金入账（回调、补单）锁客户行后要按最新的"这笔到账入过账没有"
       // "以前的首次入金冲正过没有"决定入不入、发不发首次入金通知；恢复核对出金看锁住时最新的付款回调。都用 FOR SHARE（走 customer_id / fund_tx_id 索引），
       // 之后才建 / 锁钱包、出金单。写这张表的路径：入账、冲正、重复回调记录（insertCallback）都先锁了同一位客户的客户行；
-      // 入金异常处理（DepositExceptionService）只单句 UPDATE finance_status，不拿别的锁
+      // 入金异常处理（DepositExceptionService）只单句 UPDATE finance_status，不拿别的锁。
+      // #194 审查 🔴1（SQL 实测死锁）：这两句 FOR SHARE 走普通索引 (customer_id, id)，锁到"下一条记录之前的间隙"；相邻两位客户锁的是同一段间隙，
+      // 读完再各自往里插回调记录 → 插入意向锁互等。所以入账事务（回调、补单）锁客户行后<b>先插</b>这次的占位行（PENDING）、再加锁读、最后按主键改结果
+      // （TopUpCallbackService.insertPending）。这样只会单向等：插入只等索引里排在前面那位已读过的间隙锁，扫描只等排在后面那位刚插的占位行；
+      // 每个事务只插一行、之后不再往这张表插，等待方向一致，形不成环（纯 SQL 20 种交错 × 6 组客户对 0 死锁；TopUpMakeupTest 三条并发用例）。
+      // 对账（TopUpArrivalsService、TopUpReconScan）也调 bookedFund，但不在事务里（自动提交，语句结束就放锁）、不插回调记录（代码走查）。
+      // 本检查看不到"加锁读之后又往同一个普通索引插"这种写法，靠审查和并发用例（问题索引"间隙锁 + 插入"第 3 次，机器检查记在待办）
       new Level("回调记录", Set.of("provider_callback")),
       // rule15-fix 第 1 个 PR 登记（规则 15 #31、#32、#7）：对账差异。恢复后孤儿差异导入加限制、撤限制、冲正扣回后撤挂起，锁客户行后要按最新的
       // "这位客户还有没处理完的差异"决定加 / 撤，用 FOR SHARE 数（沿 idx_recon_diff_customer 锁这位客户的<b>全部</b>差异行和两边的间隙，不只没处理完的）；

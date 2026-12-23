@@ -38,6 +38,7 @@ import tools.jackson.databind.JsonNode;
  * 假 TopUP 的钟跟着测试时钟走（回调验签比时间戳）。
  */
 @org.springframework.test.context.TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-topup-makeup")
+@org.springframework.context.annotation.Import(TopUpMakeupTest.HookConfig.class)
 class TopUpMakeupTest extends ApprovalTestSupport {
   static final String BASE = "/api/admin/recon/diffs";
   static final String GATE_CUSTOMER = "SELECT id FROM customer WHERE id = ? FOR UPDATE";
@@ -595,5 +596,168 @@ class TopUpMakeupTest extends ApprovalTestSupport {
         .as("AC-04-56 张三 12-12 首次入金人数 +1").isEqualTo(1);
     assertThat(count("SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ?", zs.id())).as("AC-04-56 不再给销售发首次入金通知").isEqualTo(salesFtdNotices);
     assertThat(count("SELECT COUNT(*) FROM customer_notice WHERE customer_id = ? AND event = 'E-11_FTD'", ib)).as("AC-04-56 不再给 IB 发首次入金通知").isEqualTo(ibFtdNotices);
+  }
+  // ---------------------------------------------------------------- 两位不同客户同时入账（#194 审查 🔴1：「回调记录」层的间隙锁 + 插入）
+
+  /**
+   * 闸门（#194 审查 🔴1 的并发用例）：入账事务"锁客户行 → 读回调记录 → 建钱包 → 建入金单 → 加钱 → … → 写回调记录"，
+   * 在"加钱"（{@link WalletOps#credit}）前由 {@link HookedWalletOps} 在<b>同一个事务里</b>按主键锁这位客户的入金地址行，闸门连接先锁住两位客户的这两行；
+   * 于是两笔入账都已经读过回调记录、还没写回调记录时排上队（等闸门，或排在先到的那笔后面），都排上后闸门回滚放开。
+   * 不用钱包行当闸门：建钱包的 ODKU 等锁时带间隙，两个等待者放开时自己就会在钱包索引上互等（staging 代码上实测也死锁），测的就不是回调记录了。
+   * 返回两边的结果：成功 OK；业务拒绝是错误码；接口请求是错误码；别的异常是"类名：信息"（死锁 1213 是 CannotAcquireLockException / DeadlockLoser…）
+   */
+  List<String> raceBeforeCredit(List<Long> owners, java.util.concurrent.Callable<?> first, java.util.concurrent.Callable<?> second) throws Exception {
+    try (java.sql.Connection g = app.crm.testsupport.LockWaits.connect(env)) {
+      g.setAutoCommit(false);
+      for (long c : owners) {
+        try (java.sql.PreparedStatement ps = g.prepareStatement(GATE_ADDRESS)) {
+          ps.setLong(1, c);
+          ps.executeQuery().close();
+        }
+      }
+      hookedWallet.gated.addAll(owners);
+      long t = app.crm.testsupport.LockWaits.threadId(g);
+      java.util.concurrent.Future<?> f1 = pool.submit(first);
+      java.util.concurrent.Future<?> f2 = pool.submit(second);
+      // 后到的那笔可能排在先到的那笔后面（两位客户建钱包的 ODKU 在钱包主键的 supremum 上排队，staging 代码就这样），所以按"在等锁的事务"数
+      app.crm.testsupport.LockWaits.await(env, t, () -> app.crm.testsupport.LockWaits.waitingAny(env), 2, List.of(f1, f2), "两笔入账（等闸门或排在前一笔后面）");
+      assertThat(f1.isDone() || f2.isDone()).as("闸门没放开时两笔入账都应该在排队").isFalse();
+      g.rollback();
+      return List.of(result(f1), result(f2));
+    } finally {
+      hookedWallet.gated.clear();
+    }
+  }
+
+  static final String GATE_ADDRESS = "SELECT customer_id FROM deposit_address WHERE customer_id = ? AND chain = 'TRC20' FOR UPDATE";
+
+  @Autowired HookedWalletOps hookedWallet;
+
+  @org.springframework.boot.test.context.TestConfiguration
+  static class HookConfig {
+    @org.springframework.context.annotation.Bean
+    @org.springframework.context.annotation.Primary
+    HookedWalletOps hookedWalletOps(@org.springframework.beans.factory.annotation.Qualifier("walletOpsImpl") WalletOps real,
+        org.springframework.jdbc.core.JdbcTemplate jdbc) {
+      return new HookedWalletOps(real, jdbc);
+    }
+  }
+
+  /** 原样转给契约 A 的实现；{@link #gated} 里的客户第一次 credit 之前，在调用方事务里按主键锁这位客户的入金地址行（闸门见 {@link #raceBeforeCredit}） */
+  static final class HookedWalletOps implements WalletOps {
+    final WalletOps real;
+    final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    final java.util.Set<Long> gated = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    HookedWalletOps(WalletOps real, org.springframework.jdbc.core.JdbcTemplate jdbc) {
+      this.real = real;
+      this.jdbc = jdbc;
+    }
+
+    @Override
+    public State credit(long customerId, String kind, BigDecimal amount, Long fundTxId) {
+      if (gated.remove(customerId)) jdbc.queryForList(GATE_ADDRESS, Long.class, customerId);
+      return real.credit(customerId, kind, amount, fundTxId);
+    }
+
+    @Override
+    public State freeze(long customerId, String kind, BigDecimal amount, Long fundTxId) {
+      return real.freeze(customerId, kind, amount, fundTxId);
+    }
+
+    @Override
+    public State unfreeze(long customerId, String kind, BigDecimal amount, Long fundTxId) {
+      return real.unfreeze(customerId, kind, amount, fundTxId);
+    }
+
+    @Override
+    public State settleFrozen(long customerId, String kind, BigDecimal amount, Long fundTxId) {
+      return real.settleFrozen(customerId, kind, amount, fundTxId);
+    }
+
+    @Override
+    public State claw(long customerId, String kind, BigDecimal amount, Long fundTxId) {
+      return real.claw(customerId, kind, amount, fundTxId);
+    }
+
+    @Override
+    public State debit(long customerId, String kind, BigDecimal amount, Long fundTxId) {
+      return real.debit(customerId, kind, amount, fundTxId);
+    }
+
+    @Override
+    public State read(long customerId, String kind) {
+      return real.read(customerId, kind);
+    }
+  }
+
+  static String result(java.util.concurrent.Future<?> f) throws Exception {
+    try {
+      Object o = f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      if (o instanceof org.springframework.test.web.servlet.MvcResult) return res(o).code();
+      return "OK";
+    } catch (java.util.concurrent.ExecutionException e) {
+      Throwable c = e.getCause();
+      return c instanceof app.crm.common.error.BizException b ? b.code() : c.getClass().getSimpleName() + "：" + c.getMessage();
+    }
+  }
+
+  long callbacksAccepted(long c) {
+    return count("SELECT COUNT(*) FROM provider_callback WHERE customer_id = ? AND handle_result = 'ACCEPTED'", c);
+  }
+
+  @Test
+  @DisplayName("#194 审查 🔴1：两位新客户同时首次入金（回调）→ 都入账，不死锁；各自钱包、入金单、首次入金、回调记录各一份")
+  void 两位新客户同时首次入金不死锁() throws Exception {
+    long a = customer();
+    long b = customer();
+    FakeTopUp.Callback ca = TOPUP.deposit("tron", address(a), "10.00").orElseThrow();
+    FakeTopUp.Callback cb = TOPUP.deposit("tron", address(b), "20.00").orElseThrow();
+    List<String> out = raceBeforeCredit(List.of(a, b), () -> callback.handle(ca.body(), ca.headers()), () -> callback.handle(cb.body(), cb.headers()));
+    assertThat(out).as("两笔都入账（以前：都读完回调记录拿着同一段间隙锁，再各自插回调记录 → 死锁 1213，一笔报错）").containsExactly("OK", "OK");
+    assertThat(balance(a)).isEqualByComparingTo("10.00");
+    assertThat(balance(b)).isEqualByComparingTo("20.00");
+    assertThat(deposits(a)).isEqualTo(1);
+    assertThat(deposits(b)).isEqualTo(1);
+    assertThat(callbacksAccepted(a)).isEqualTo(1);
+    assertThat(callbacksAccepted(b)).isEqualTo(1);
+    assertThat(count("SELECT COUNT(*) FROM customer WHERE id IN (?, ?) AND ftd_deposit_id IS NOT NULL", a, b)).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("#194 审查 🔴1：已有回调记录的客户再入金 + 新客户首次入金同时到 → 都入账，不死锁")
+  void 老客户和新客户同时入金不死锁() throws Exception {
+    long old = customer();
+    FakeTopUp.Callback first = TOPUP.deposit("tron", address(old), "5.00").orElseThrow();
+    callback.handle(first.body(), first.headers());
+    long fresh = customer();
+    FakeTopUp.Callback co = TOPUP.deposit("tron", address(old), "10.00").orElseThrow();
+    FakeTopUp.Callback cn = TOPUP.deposit("tron", address(fresh), "20.00").orElseThrow();
+    List<String> out = raceBeforeCredit(List.of(old, fresh), () -> callback.handle(co.body(), co.headers()), () -> callback.handle(cn.body(), cn.headers()));
+    assertThat(out).as("两笔都入账，不死锁").containsExactly("OK", "OK");
+    assertThat(balance(old)).isEqualByComparingTo("15.00");
+    assertThat(balance(fresh)).isEqualByComparingTo("20.00");
+    assertThat(callbacksAccepted(old)).isEqualTo(2);
+    assertThat(callbacksAccepted(fresh)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("#194 审查 🔴1：一位客户补单入账（DepositMakeupService）+ 另一位新客户回调入账同时到 → 都入账，不死锁")
+  void 补单和别的客户回调同时到不死锁() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    long m = customer();
+    Lost lost = lostDeposit(m, "100.00");
+    LocalDate day = ServerTime.serverDay(clock.instant());
+    nextDayRecon(day);
+    Who f = relogin(f1);
+    long d = diffId("TOPUP_MISSING", lost.depositId());
+    post(BASE + "/" + d + "/claim", f).andExpect(status().isOk());
+    long n = customer();
+    FakeTopUp.Callback cn = TOPUP.deposit("tron", address(n), "20.00").orElseThrow();
+    List<String> out = raceBeforeCredit(List.of(m, n), () -> post(BASE + "/" + d + "/makeup", f).andReturn(), () -> callback.handle(cn.body(), cn.headers()));
+    assertThat(out).as("补单、回调都入账，不死锁").containsExactly("OK", "OK");
+    assertThat(balance(m)).isEqualByComparingTo("100.00");
+    assertThat(balance(n)).isEqualByComparingTo("20.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, d)).isEqualTo("DONE");
   }
 }
