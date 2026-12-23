@@ -98,8 +98,8 @@ PROD_APP_SERVICES=(mt-gateway crm-app web)
 PROD_IMAGE_VARS=(CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
 # 内部密码和令牌（install 在本机生成，不经过任何人）
 INTERNAL_VARS=(CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN)
-# 生产机另有的内部密码：备份账号 crm_backup（第 8 批 B8-2，compose.prod.yml 的 mysql 建它）
-PROD_INTERNAL_VARS=(CRM_DB_BACKUP_PASSWORD)
+# 生产机另有的内部密码：备份账号 crm_backup（第 8 批 B8-2）、恢复账号 crm_restore（#166 复审 🟡A），compose.prod.yml 的 mysql 建它们；只给 mysql 容器，不给 crm-app
+PROD_INTERNAL_VARS=(CRM_DB_BACKUP_PASSWORD CRM_DB_RESTORE_PASSWORD)
 
 say() { printf '%s\n' "$*"; }
 alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }
@@ -274,6 +274,7 @@ CRM_DEPLOY=production
 CRM_DB_PASSWORD=
 CRM_DB_MIGRATE_PASSWORD=
 CRM_DB_BACKUP_PASSWORD=
+CRM_DB_RESTORE_PASSWORD=
 CRM_TOTP_KEY=
 CRM_DOC_KEYS=
 CRM_DOC_CURRENT_KEY=1
@@ -1812,7 +1813,7 @@ backup_config_check() {
   if [ "${#miss[@]}" -eq 0 ]; then say "备份配置：通过"; else say "备份配置：缺或格式不对 ${miss[*]}（不挡启动；配好之前 crm-backup.timer 每小时一条高级提醒）"; fi
 }
 # 备份账号 crm_backup 连 crm 库（密码只在 mysql 容器的环境变量里）：切 binlog、读 binlog 列表、读 server_uuid。只读账号，写不了库（#166 复审 🔴1）；
-# 恢复时回放 binlog 用迁移账号（crm_mysql，compose.prod.yml 给了它 REPLICATION_APPLIER、SESSION_VARIABLES_ADMIN）
+# 恢复时回放 binlog 用恢复账号（crm_mysql_rs）
 crm_mysql_bk() {
   # shellcheck disable=SC2016 # 这段在容器里展开
   crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_BACKUP_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_backup "$@" crm' _ "$@"
@@ -1821,6 +1822,12 @@ crm_mysql_bk() {
 crm_dump_full() {
   # shellcheck disable=SC2016 # 这段在容器里展开
   crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_BACKUP_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --source-data=2 --no-tablespaces --set-gtid-purged=OFF --triggers -ucrm_backup crm'
+}
+# 恢复账号 crm_restore 连 crm 库：只用来回放 binlog（#166 复审 🟡A）。要 REPLICATION_APPLIER（BINLOG 语句）、SESSION_VARIABLES_ADMIN（binlog 里的会话变量）、
+# SET_ANY_DEFINER（备份之后迁移新建的触发器带 DEFINER=crm_migrate，实测没有它回放报 1227）。能关 binlog 写库，所以密码只在 mysql 容器里、crm-app 拿不到
+crm_mysql_rs() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_RESTORE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_restore "$@" crm' _ "$@"
 }
 binlog_cat() { crm_dc exec -T mysql cat "/var/lib/mysql/$1"; } # $1 已核对过是 binlog.NNNNNN
 # 证件卷：用 crm-app 的镜像临时起一个容器（同一个用户、同一个挂载点），不碰正在跑的 crm-app
@@ -2409,11 +2416,11 @@ cmd_restore() {
       exit 1
     fi
   else
-    # 加密备份（B8-2）：① 迁移账号导入全量（触发器的 DEFINER 是它）→ ② 迁移账号回放 binlog（备份账号只读，#166 复审 🔴1）→ ③ 迁移账号写暂停状态 → ④ 证件卷换成备份里的。哪一步失败后面都不做、应用不启动
+    # 加密备份（B8-2）：① 迁移账号导入全量（触发器的 DEFINER 是它）→ ② 恢复账号回放 binlog（备份账号只读 #166 复审 🔴1；迁移账号不给全局权限 🟡A）→ ③ 迁移账号写暂停状态 → ④ 证件卷换成备份里的。哪一步失败后面都不做、应用不启动
     if ! { printf 'SET FOREIGN_KEY_CHECKS = 0;\n%s' "$drops"; gzip -dc -- "$RESTORE_STAGE/full/db.sql.gz"; printf 'SET FOREIGN_KEY_CHECKS = 1;\n'; } | crm_mysql; then
       alert "恢复失败：导入全量没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
     fi
-    if [ -n "$RESTORE_BINLOG" ] && ! crm_mysql < "$RESTORE_BINLOG"; then
+    if [ -n "$RESTORE_BINLOG" ] && ! crm_mysql_rs < "$RESTORE_BINLOG"; then
       alert "恢复失败：回放 binlog 没成功（全量已导入）。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
     fi
     if ! { printf '%s\n' "$vars"; restore_sql; } | crm_mysql; then

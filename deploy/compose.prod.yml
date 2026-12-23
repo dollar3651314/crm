@@ -22,8 +22,11 @@ services:
       CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD（crm install --production 会自动生成）}
       CRM_DB_MIGRATE_PASSWORD: ${CRM_DB_MIGRATE_PASSWORD:?在 .env 里填 CRM_DB_MIGRATE_PASSWORD（crm install --production 会自动生成）}
       # 备份账号 crm_backup（第 8 批 B8-2）：crm backup 导出带 binlog 位置的全量、切 binlog；只读（SELECT、LOCK TABLES、SHOW VIEW、TRIGGER + RELOAD、REPLICATION CLIENT），
-      # 写不了库（#166 复审 🔴1）。恢复时回放 binlog 用迁移账号 crm_migrate（多给 REPLICATION_APPLIER、SESSION_VARIABLES_ADMIN）；应用不用这两个账号
+      # 写不了库（#166 复审 🔴1）。应用（crm-app）不用、也拿不到这个密码
       CRM_DB_BACKUP_PASSWORD: ${CRM_DB_BACKUP_PASSWORD:?在 .env 里填 CRM_DB_BACKUP_PASSWORD（crm install --production 会自动生成）}
+      # 恢复账号 crm_restore（#166 复审 🟡A）：只在 crm restore 回放 binlog 时用（crm 库全部权限 + REPLICATION_APPLIER、SESSION_VARIABLES_ADMIN、SET_ANY_DEFINER）。
+      # 能 SET sql_log_bin=0 写库不进 binlog，所以密码只在这个 mysql 容器里，不交给 crm-app（crm-app 手里的迁移账号 crm_migrate 只有 crm 库的权限，没有这几项全局权限）
+      CRM_DB_RESTORE_PASSWORD: ${CRM_DB_RESTORE_PASSWORD:?在 .env 里填 CRM_DB_RESTORE_PASSWORD（crm install --production 会自动生成）}
       MALLOC_ARENA_MAX: "2"
       MALLOC_MMAP_THRESHOLD_: "131072"
       MALLOC_TRIM_THRESHOLD_: "131072"
@@ -195,15 +198,17 @@ volumes:
 configs:
   crm-mysql-accounts:
     content: |
-      for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_DB_BACKUP_PASSWORD; do
+      for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_DB_BACKUP_PASSWORD CRM_DB_RESTORE_PASSWORD; do
         case "$${!v}" in ''|*[!A-Za-z0-9]*) echo "$$v 只能是字母和数字（用 openssl rand -hex 24 生成）" >&2; exit 1 ;; esac
       done
       docker_process_sql --database=mysql <<SQL
       CREATE USER 'crm_migrate'@'%' IDENTIFIED BY '$${CRM_DB_MIGRATE_PASSWORD}';
       GRANT ALL PRIVILEGES ON \`$${MYSQL_DATABASE}\`.* TO 'crm_migrate'@'%' WITH GRANT OPTION;
-      GRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN ON *.* TO 'crm_migrate'@'%';
       CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';
       CREATE USER 'crm_backup'@'%' IDENTIFIED BY '$${CRM_DB_BACKUP_PASSWORD}';
       GRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON \`$${MYSQL_DATABASE}\`.* TO 'crm_backup'@'%';
       GRANT RELOAD, REPLICATION CLIENT ON *.* TO 'crm_backup'@'%';
+      CREATE USER 'crm_restore'@'%' IDENTIFIED BY '$${CRM_DB_RESTORE_PASSWORD}';
+      GRANT ALL PRIVILEGES ON \`$${MYSQL_DATABASE}\`.* TO 'crm_restore'@'%';
+      GRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN, SET_ANY_DEFINER ON *.* TO 'crm_restore'@'%';
       SQL

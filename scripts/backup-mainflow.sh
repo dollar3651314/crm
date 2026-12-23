@@ -81,6 +81,15 @@ for w in 'DELETE FROM audit_log WHERE id > 0;' "UPDATE audit_log SET reason = 'x
 done
 echo "✓ crm_backup 读、切 binlog 可以；DELETE / UPDATE / INSERT / DROP 都 1142 被拒"
 
+step "迁移账号 crm_migrate 关不了 binlog（#166 复审 🟡A：它的密码在 crm-app 环境变量里）：SET sql_log_bin=0 报 1227；能关的只有恢复账号 crm_restore"
+if out="$(q 'SET sql_log_bin = 0;' 2>&1)"; then fail "crm_migrate 能关 binlog（写库可以不进 binlog）"; fi
+[[ "$out" == *"ERROR 1227"* ]] || fail "crm_migrate 关 binlog 没有按权限被拒：$out"
+app_vars="$(docker exec crm-crm-app-1 sh -c 'env | cut -d= -f1')" || fail "读不了 crm-app 的变量名"
+if grep -qxE 'CRM_DB_(RESTORE|BACKUP)_PASSWORD' <<<"$app_vars"; then fail "crm-app 容器里有恢复 / 备份账号的密码变量"; fi
+rsq() { docker exec -i crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_RESTORE_PASSWORD" exec mysql -N -B -ucrm_restore crm' <<<"$1"; }
+[ "$(rsq 'SET sql_log_bin = 0; SELECT 1;')" = 1 ] || fail "crm_restore 关不了 binlog（回放 binlog 要用）"
+echo "✓ crm_migrate SET sql_log_bin=0 报 1227；crm-app 里没有恢复 / 备份账号的变量；crm_restore 可以"
+
 step "准备：库里写一行 A、证件卷里放一个假证件"
 probe_add a
 docker exec crm-crm-app-1 sh -c 'printf "%s" "%PDF-mainflow-probe" > /var/lib/crm/kyc/mainflow-probe.enc'

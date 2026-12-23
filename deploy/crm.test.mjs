@@ -1758,7 +1758,7 @@ const SETUP_ORDER = Object.keys(FAKE_SETUP);
 /** 生产机的 .env（install --production 之后、setup 之前或之后） */
 function prodHome(values = {}, { setup = true } = {}) {
   const home = tmp('crm-home-');
-  const base = { CRM_DEPLOY: 'production', CRM_DB_PASSWORD: 'a1', CRM_DB_MIGRATE_PASSWORD: 'b2', CRM_DB_BACKUP_PASSWORD: 'c3', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_CURRENT_KEY: '1', CRM_DOC_HMAC_KEY: 'aG1hYw==', GATEWAY_SERVICE_TOKEN: 'g', CRM_GATEWAY_IMAGE: 'ghcr.io/x/crm-mt-gateway:production', CRM_APP_IMAGE: 'ghcr.io/x/crm-app:production', CRM_WEB_IMAGE: 'ghcr.io/x/crm-web:production', CRM_WEB_PUBLIC: '1', ...(setup ? { ...FAKE_SETUP, CRM_ADMIN_URL: 'https://crm.brand.example.com/admin' } : {}), ...values };
+  const base = { CRM_DEPLOY: 'production', CRM_DB_PASSWORD: 'a1', CRM_DB_MIGRATE_PASSWORD: 'b2', CRM_DB_BACKUP_PASSWORD: 'c3', CRM_DB_RESTORE_PASSWORD: 'd4', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), CRM_DOC_KEYS: 'v1:a2V5', CRM_DOC_CURRENT_KEY: '1', CRM_DOC_HMAC_KEY: 'aG1hYw==', GATEWAY_SERVICE_TOKEN: 'g', CRM_GATEWAY_IMAGE: 'ghcr.io/x/crm-mt-gateway:production', CRM_APP_IMAGE: 'ghcr.io/x/crm-app:production', CRM_WEB_IMAGE: 'ghcr.io/x/crm-web:production', CRM_WEB_PUBLIC: '1', ...(setup ? { ...FAKE_SETUP, CRM_ADMIN_URL: 'https://crm.brand.example.com/admin' } : {}), ...values };
   writeFileSync(join(home, '.env'), Object.entries(base).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
   writeFileSync(join(home, 'meminfo'), 'MemTotal: 2000000 kB\nMemAvailable: 1100000 kB\n');
   writeFileSync(join(home, 'compose.public.yml'), 'services: {}\n');
@@ -1872,12 +1872,16 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   const base = JSON.parse(cfgOf(homeWithEnv({}), ['compose.yml']).stdout);
   for (const s of ['redis', 'web']) assert.deepEqual({ ...svcs[s], mem_limit: 0, memswap_limit: 0, image: 0 }, { ...base.services[s], mem_limit: 0, memswap_limit: 0, image: 0 }, s);
   assert.equal(svcs.mysql.image, base.services.mysql.image);
-  // 数据库账号：生产多一个只读的备份账号 crm_backup（第 8 批 B8-2：带 binlog 位置的全量、切 binlog；#166 复审 🔴1 收窄，写不了库），
-  // 迁移账号多两项全局权限（恢复时由它回放 binlog），别的一字不差
+  // 数据库账号：生产多两个账号，别的一字不差——只读的备份账号 crm_backup（第 8 批 B8-2：带 binlog 位置的全量、切 binlog；#166 复审 🔴1 收窄，写不了库）、
+  // 只在恢复时回放 binlog 的恢复账号 crm_restore（#166 复审 🟡A：能关 binlog 写库的全局权限只给它，不给 crm-app 手里的迁移账号）
   const acct = base.configs['crm-mysql-accounts'].content
-    .replace('for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD; do', 'for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_DB_BACKUP_PASSWORD; do')
-    .replace("WITH GRANT OPTION;\n", () => "WITH GRANT OPTION;\nGRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN ON *.* TO 'crm_migrate'@'%';\n")
-    .replace("CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\n", () => "CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\nCREATE USER 'crm_backup'@'%' IDENTIFIED BY '$${CRM_DB_BACKUP_PASSWORD}';\nGRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_backup'@'%';\nGRANT RELOAD, REPLICATION CLIENT ON *.* TO 'crm_backup'@'%';\n"); // 函数形式：替换串里的 $$ 原样保留
+    .replace('for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD; do', 'for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_DB_BACKUP_PASSWORD CRM_DB_RESTORE_PASSWORD; do')
+    .replace("CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\n", () => "CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\nCREATE USER 'crm_backup'@'%' IDENTIFIED BY '$${CRM_DB_BACKUP_PASSWORD}';\nGRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_backup'@'%';\nGRANT RELOAD, REPLICATION CLIENT ON *.* TO 'crm_backup'@'%';\nCREATE USER 'crm_restore'@'%' IDENTIFIED BY '$${CRM_DB_RESTORE_PASSWORD}';\nGRANT ALL PRIVILEGES ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_restore'@'%';\nGRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN, SET_ANY_DEFINER ON *.* TO 'crm_restore'@'%';\n"); // 函数形式：替换串里的 $$ 原样保留
+  // 迁移账号的授权逐字回到原样（#166 复审 🟡A）：只有 crm 库全部权限 + GRANT OPTION，没有任何 *.* 全局权限
+  const grantsOf = (u) => JSON.parse(cfg.stdout).configs['crm-mysql-accounts'].content.split('\n').filter((l) => l.includes(`TO '${u}'@'%'`));
+  assert.deepEqual(grantsOf('crm_migrate'), ["GRANT ALL PRIVILEGES ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_migrate'@'%' WITH GRANT OPTION;"]);
+  assert.deepEqual(grantsOf('crm_migrate'), base.configs['crm-mysql-accounts'].content.split('\n').filter((l) => l.includes("TO 'crm_migrate'@'%'")), '和测试编排的迁移账号一样');
+  assert.deepEqual(grantsOf('crm_restore'), ["GRANT ALL PRIVILEGES ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_restore'@'%';", "GRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN, SET_ANY_DEFINER ON *.* TO 'crm_restore'@'%';"]);
   // 备份账号只读：库级只许这四项，不许 ALL / INSERT / UPDATE / DELETE / DROP 等写权限（实跑 DELETE 被拒在 scripts/backup-mainflow.sh）
   const bkGrants = acct.split('\n').filter((l) => /^GRANT .* TO 'crm_backup'/.test(l));
   assert.deepEqual(bkGrants.map((l) => l.replace(/ ON .*/, '')), ['GRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER', 'GRANT RELOAD, REPLICATION CLIENT']);
@@ -1885,7 +1889,16 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   assert.notEqual(acct, base.configs['crm-mysql-accounts'].content, '上面的替换要真的换上了');
   assert.deepEqual(JSON.parse(cfg.stdout).configs, { ...base.configs, 'crm-mysql-accounts': { ...base.configs['crm-mysql-accounts'], content: acct } });
   assert.equal(svcs.mysql.environment.CRM_DB_BACKUP_PASSWORD, 'c3');
+  assert.equal(svcs.mysql.environment.CRM_DB_RESTORE_PASSWORD, 'd4');
   assert.ok(!('CRM_DB_BACKUP_PASSWORD' in base.services.mysql.environment), '测试编排没有备份账号');
+  assert.ok(!('CRM_DB_RESTORE_PASSWORD' in base.services.mysql.environment), '测试编排没有恢复账号');
+  // 备份、恢复两个账号的密码只在 mysql 容器里：别的容器（crm-app 等）的环境变量里没有这两个变量，值也不出现（#166 复审 🟡A）
+  for (const [name, svc] of Object.entries(svcs)) {
+    if (name === 'mysql') continue;
+    const e = JSON.stringify(svc.environment ?? {});
+    for (const k of ['CRM_DB_BACKUP_PASSWORD', 'CRM_DB_RESTORE_PASSWORD']) assert.ok(!e.includes(k), `${name} 的环境变量里有 ${k}`);
+    assert.ok(!Object.values(svc.environment ?? {}).includes('c3') && !Object.values(svc.environment ?? {}).includes('d4'), `${name} 拿到了备份 / 恢复账号的密码`);
+  }
   for (const a of ['--log-bin=binlog', '--binlog-expire-logs-seconds=691200']) assert.ok(svcs.mysql.command.includes(a), a);
   assert.deepEqual(JSON.parse(cfg.stdout).networks, base.networks);
   // 叠公网层：照样通过（web 另听 80 / 443）
@@ -2682,11 +2695,14 @@ test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管
   assert.match(ins[imp + 2], /@backup = 'crm-full-\d{8}T\d{6}Z\.tar\.age'/);
   assert.match(ins[imp + 2], /-- restore\.sql 开始/);
   const calls = composeCalls(d);
-  // binlog 由迁移账号回放（备份账号只读，#166 复审 🔴1）：进 mysql 的调用和 mysqlIn 一一对应
+  // binlog 由恢复账号回放（备份账号只读 #166 复审 🔴1；迁移账号不带全局权限 🟡A）：进 mysql 的调用和 mysqlIn 一一对应
   // （mysqldump 那次标准输入是空的，mysqlIn 里没有它，这里也去掉）
   const myCalls = d.calls().split('\n').filter((c) => c.startsWith('compose') && c.includes(' exec -T mysql ') && !c.includes(' exec mysqldump '));
   assert.equal(myCalls.length, ins.length);
-  assert.match(myCalls[imp + 1], /-ucrm_migrate "\$@" crm _$/, 'binlog 用迁移账号回放');
+  assert.match(myCalls[imp + 1], /MYSQL_PWD="\$CRM_DB_RESTORE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_restore "\$@" crm _$/, 'binlog 用恢复账号回放');
+  assert.match(myCalls[imp], /-ucrm_migrate "\$@" crm _$/, '全量用迁移账号导入（触发器的 DEFINER 是它）');
+  assert.match(myCalls[imp + 2], /-ucrm_migrate "\$@" crm _$/, '暂停状态用迁移账号写');
+  assert.equal(myCalls.filter((c) => c.includes('-ucrm_restore')).length, 1, '恢复账号只用来回放 binlog');
   assert.ok(!myCalls.some((c) => c.includes('-ucrm_backup')), '恢复时不用备份账号');
   assert.ok(calls.some((c) => c.includes('exec mysqldump') && c.endsWith('-ucrm_migrate crm audit_log')), '恢复前导出了审计表');
   // 证件卷换成备份里的
@@ -2908,7 +2924,7 @@ test('#163 🟡1 install --production 生成的内部密码、2FA 钥匙、证�
   const argv = readFileSync(log, 'utf8');
   assert.match(argv, /^awk /m, '替身确实被调到了');
   const env = envOf(home);
-  const secrets = ['CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_DB_BACKUP_PASSWORD', 'CRM_TOTP_KEY', 'CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY', 'GATEWAY_SERVICE_TOKEN'];
+  const secrets = ['CRM_DB_PASSWORD', 'CRM_DB_MIGRATE_PASSWORD', 'CRM_DB_BACKUP_PASSWORD', 'CRM_DB_RESTORE_PASSWORD', 'CRM_TOTP_KEY', 'CRM_DOC_KEYS', 'CRM_DOC_HMAC_KEY', 'GATEWAY_SERVICE_TOKEN'];
   for (const k of secrets) {
     assert.ok(env[k] && env[k].length >= 16, `${k} 生成了`);
     const bare = env[k].replace(/^v1:/, '');
@@ -2916,6 +2932,8 @@ test('#163 🟡1 install --production 生成的内部密码、2FA 钥匙、证�
   }
   // B8-2：备份账号的密码同样在本机生成；备份定时器写好了（每小时调 crm backup --scheduled）
   assert.match(env.CRM_DB_BACKUP_PASSWORD, /^[0-9a-f]{48}$/);
+  assert.match(env.CRM_DB_RESTORE_PASSWORD, /^[0-9a-f]{48}$/, '恢复账号的密码也在本机生成（#166 复审 🟡A）');
+  assert.notEqual(env.CRM_DB_RESTORE_PASSWORD, env.CRM_DB_BACKUP_PASSWORD);
   assert.match(readFileSync(join(sd, 'crm-backup.service'), 'utf8'), /ExecStart=\S+\/crm backup --scheduled$/m);
   assert.match(readFileSync(join(sd, 'crm-backup.timer'), 'utf8'), /OnCalendar=\*-\*-\* \*:07:00/);
   assert.equal(env.CRM_BACKUP_AGE_RECIPIENT, '', '公钥由 Amos 用 setup 填');
