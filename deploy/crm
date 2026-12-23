@@ -21,7 +21,11 @@
 #   crm operators list | add-temp <登录名> <姓名> <SHA256:指纹> | remove-temp
 #                             允许名单（技术方案 13.4）：list 只读（root）；add-temp、remove-temp 只许控制台 root（应急：Amos 的 SSH 钥匙坏了），
 #                             临时那一行 1 小时后自动失效；加、删都记高危审计 + 高级提醒；没删的临时行 crm update 每小时提醒一次
-#   crm harden-check          加固检查（只读，不改任何系统配置，技术方案 13.5）：sshd 只许密钥、不许 root；防火墙只开 SSH、80、443；自动安全更新；loginuid 锁定
+#   crm harden-check          加固检查（只读，不改任何系统配置，技术方案 13.5）：sshd 只许密钥、不许 root；防火墙只开 SSH、80、443；自动安全更新；loginuid 锁定；列出 root 和每个能登录的用户名下的 SSH 公钥指纹（Amos 核对只有自己的）
+#   crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…
+#                             日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；生产机没有 node，和 scripts/scan-log-leaks.mjs 同一套规则的 python3 版）：
+#                             读 crm 各容器的 docker logs，按 .env 里的内部密钥（两个数据库密码、2FA 钥匙、证件密钥、盲索引密钥、网关令牌；--env 可再加）和给的证件号样子搜；
+#                             只打"容器:行号 命中了什么（名字）"，不打值。root；只读。没有问题 0，有命中 1，用法错、读不到 2
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
 #                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
 #                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒（loginuid 没锁定时写明"未锁定，仅记录"）。核对完进 crm-app 容器重置
@@ -466,6 +470,19 @@ else:
         p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
         if p not in ok:
             print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
+# 对外端口（第 8 批 B8-5，07 页第 4 节第 2 条）：只有 web 能听非本机地址，而且只能是 80、443；mt-gateway、MySQL、Redis、crm-app 不上公网；
+# 本机地址（127.0.0.1、::1）上的映射不算对外（SSH 隧道用）。任何服务都不许 network_mode: host（绕过端口映射，容器直接听宿主机所有地址）
+LOOP = {"127.0.0.1", "::1", "localhost"}
+for name, s in svcs.items():
+    if str(s.get("network_mode") or "").lower() == "host": print(f"{name} 用了 network_mode: host（容器直接听宿主机所有地址，端口核对管不住）"); sys.exit(0)
+    for p in s.get("ports") or []:
+        if not isinstance(p, dict): print(f"{name} 的端口写法读不懂：{p!r}"); sys.exit(0)
+        hip = str(p.get("host_ip") or "").strip("[]").lower()
+        if hip in LOOP: continue
+        pub, tgt = str(p.get("published") or ""), str(p.get("target") or "")
+        if name != "web" or pub not in ("80", "443") or tgt != pub:
+            where = (hip or "所有地址") + ":" + (pub or "随机端口")
+            print(f"{name} 把端口 {tgt} 映射到了 {where}：对外只许 web 的 80、443，其余只能映射到 127.0.0.1"); sys.exit(0)
 if os.environ.get("PUBLIC") == "1":
     env = (svcs.get("crm-app") or {}).get("environment") or {}
     c = env.get("CRM_COOKIE_SECURE") if isinstance(env, dict) else None
@@ -1565,6 +1582,48 @@ cmd_setup() {
 ufw_status() { ufw status 2>/dev/null || true; }
 sshd_dump() { sshd -T 2>/dev/null || true; }
 auto_upgrades_conf() { cat /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null || true; }
+# 系统用户表（getent 读不到就读 /etc/passwd）。测试 source 本文件后替换
+passwd_entries() { getent passwd 2>/dev/null || cat /etc/passwd 2>/dev/null || true; }
+# 一把公钥（authorized_keys 的一行，前面可带选项）→ 指纹（SHA256:…，和 ssh-keygen -l 一样的算法）；不打印公钥本身和注释（注释里常有邮箱）。读不出打印空
+key_fingerprint() {
+  python3 -c '
+import base64, binascii, hashlib, sys
+t = sys.argv[1].split()
+for i, w in enumerate(t[:-1]):
+    if w.startswith(("ssh-", "ecdsa-sha2-", "sk-")):
+        try:
+            blob = base64.b64decode(t[i + 1], validate=True)
+        except (binascii.Error, ValueError):
+            break
+        if blob[4:4 + len(w)] == w.encode():
+            print("SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("="))
+        break' "$1" 2>/dev/null || true
+}
+# root 和每个能登录的用户（shell 不是 nologin / false 之类）名下的 authorized_keys、authorized_keys2：逐个列出几把、指纹（#175 审查 🔴1 第 4 条）。
+# 只列不判：哪把是 Amos 的只有 Amos 认得出；root 名下有公钥单独提醒（PermitRootLogin no 时用不上，留着就是多一个入口）
+authorized_keys_report() {
+  local name home shell f line fp c total=0
+  say "  SSH 公钥（root 和所有能登录的用户；请核对每个指纹都是 Amos 自己的）："
+  while IFS=: read -r name _ _ _ _ home shell; do
+    [ -n "$name" ] || continue
+    if [ "$name" != root ]; then
+      case "$shell" in "" | */nologin | */false | */sync | */shutdown | */halt) continue ;; esac
+    fi
+    c=0
+    for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
+      [ -f "$f" ] || continue
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "" | "#"*) continue ;; esac
+        c=$((c + 1)); total=$((total + 1))
+        fp="$(key_fingerprint "$line")"
+        say "    $name：${fp:-（读不出指纹的一行）}（${f#"$home"/}）"
+      done < "$f"
+    done
+    if [ "$c" = 0 ]; then say "    $name：没有公钥"; fi
+    if [ "$name" = root ] && [ "$c" != 0 ]; then say "  提醒：root 名下有 $c 把公钥（root 不该 SSH 登录，这些用不上，建议删掉）"; n=$((n + 1)); fi
+  done < <(passwd_entries)
+  say "  共 $total 把公钥"
+}
 harden_report() {
   say "加固检查（只检查、提醒，不改系统配置；改法见项目地图\"生产机加固\"一节）："
   local d v n=0 p ports bad
@@ -1589,12 +1648,123 @@ harden_report() {
   d="$(auto_upgrades_conf)"
   if grep -Eq 'APT::Periodic::Unattended-Upgrade[[:space:]]+"1"' <<< "$d"; then say "  ✓ 自动安装安全更新开着"; else say "  提醒：自动安全更新没开（/etc/apt/apt.conf.d/20auto-upgrades 里要有 APT::Periodic::Unattended-Upgrade \"1\"）"; n=$((n + 1)); fi
   if loginuid_locked; then say "  ✓ loginuid 已锁定"; else say "  提醒：loginuid 没锁定（crm install --production 默认开 --harden-loginuid；刚开的要重启一次才生效）"; n=$((n + 1)); fi
+  authorized_keys_report
   if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
 }
 cmd_harden_check() {
   [ "$#" -eq 0 ] || { say "用法：sudo crm harden-check"; exit 2; }
   [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm harden-check）"; exit 2; }
   harden_report
+}
+
+# ---- 日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；#175 审查 🔴1 第 3 条：生产机没有 node 和 scripts/）----
+# 规则和 scripts/scan-log-leaks.mjs 一样（两边的用例对着同样的反例）：值为空、短于 12 个字符 → 报错；逗号分隔的多把逐把搜、去掉"v数字:"前缀；
+# 每把还搜去掉结尾 = 的、URL 编码的写法；--doc 不分大小写、--doc-case 分大小写；只打位置和名字。
+# 默认搜 .env 里安装时生成的内部密钥（值只从 .env 读、只交给 python3 子进程，不打印、不进命令行）
+SCAN_LOG_ENVS=(CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN)
+# crm 各容器的名字（compose 项目 crm，含已停的）。测试 source 本文件后替换
+crm_container_names() { docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'; }
+SCAN_LOGS_PY='
+import json, os, re, sys
+from urllib.parse import quote
+MIN = 12
+def forms(name, value):
+    if not value:
+        raise ValueError("环境变量 %s 没有值（给了名字就要有值，不然等于没扫）" % name)
+    parts = [re.sub(r"^v\d+:", "", p.strip()) for p in value.split(",") if p.strip()]
+    out = []
+    for i, p in enumerate(parts):
+        if len(p) < MIN:
+            raise ValueError("环境变量 %s 第 %d 把只有 %d 个字符，短于 %d，没法可靠地搜" % (name, i + 1, len(p), MIN))
+        label = "%s 第 %d 把" % (name, i + 1) if len(parts) > 1 else name
+        safe = "-_.!~*\x27()"
+        for f in dict.fromkeys([p, p.rstrip("="), quote(p, safe=safe), quote(p.rstrip("="), safe=safe)]):
+            out.append((label, f))
+    return out
+def main():
+    cfg = json.loads(sys.argv[1])
+    secrets = []
+    for n in cfg["envs"]:
+        secrets += forms(n, os.environ.get("SCANV_" + n, ""))
+    docs = []
+    for name, pat, case in cfg["docs"]:
+        docs.append((name, re.compile(pat, 0 if case else re.I)))
+    problems, lines = [], 0
+    for path, label in cfg["files"]:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh, 1):
+                lines += 1
+                seen = set()
+                for lab, t in secrets:
+                    if lab not in seen and t in line:
+                        seen.add(lab); problems.append("%s:%d 出现了密钥 %s" % (label, i, lab))
+                for name, rx in docs:
+                    if rx.search(line):
+                        problems.append("%s:%d 出现了证件号 %s" % (label, i, name))
+    if lines == 0:
+        raise ValueError("各容器的日志都是空的（日志没收上来不能算没泄露）")
+    for p in problems:
+        print("✗ " + p)
+    if problems:
+        print("日志里有 %d 处密钥或证件号（只列位置，不打印值）" % len(problems)); return 1
+    print("日志里没有搜到密钥和证件号（扫了 %d 个容器、%d 行）" % (len(cfg["files"]), lines)); return 0
+try:
+    sys.exit(main())
+except (ValueError, re.error) as e:
+    print("✗ %s" % e); sys.exit(2)
+'
+cmd_scan_logs() {
+  local envs=("${SCAN_LOG_ENVS[@]}") docs=() a v name dir rc
+  while [ "$#" -gt 0 ]; do
+    a="$1"
+    case "$a" in
+      --env) [ "$#" -ge 2 ] || { say "用法：sudo crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…"; exit 2; }
+        IFS=, read -r -a v <<< "$2"; for name in "${v[@]}"; do name="${name// /}"; [ -n "$name" ] && envs+=("$name"); done; shift 2 ;;
+      --doc | --doc-case) [ "$#" -ge 2 ] || { say "用法：$a 名称=正则"; exit 2; }
+        v="$2"; name="${v%%=*}"
+        if [ "$name" = "$v" ] || [ -z "$name" ] || [ -z "${v#*=}" ]; then say "$a 要写成 名称=正则：$v"; exit 2; fi
+        docs+=("$name" "${v#*=}" "$([ "$a" = --doc-case ] && echo 1 || echo 0)"); shift 2 ;;
+      *) say "不认识的参数 $a（sudo crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…）"; exit 2 ;;
+    esac
+  done
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm scan-logs）：要读 .env 和 docker logs"; exit 2; }
+  command -v python3 >/dev/null 2>&1 || { say "服务器上没有 python3，扫不了"; exit 2; }
+  for name in "${envs[@]}"; do [[ "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || { say "变量名不对：$name"; exit 2; }; done
+  dir="$(mktemp -d)" || { say "建临时目录失败"; exit 2; }
+  chmod 700 "$dir"
+  # 日志里可能正好有密钥（这正是要查的），临时文件只有 root 能读、做完就删
+  rc=0
+  scan_logs_in "$dir" envs docs || rc=$?
+  rm -rf "$dir"
+  return "$rc"
+}
+# $1 临时目录，$2 / $3 变量名列表、证件号样子的数组名
+scan_logs_in() {
+  local dir="$1" c i=0 files=() name cfg
+  local -n envs_ref="$2" docs_ref="$3"
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    i=$((i + 1))
+    docker logs "$c" > "$dir/$i.log" 2>&1 || { say "读不到容器 $c 的日志"; return 2; }
+    files+=("$dir/$i.log" "$c")
+  done < <(crm_container_names)
+  [ "$i" -gt 0 ] || { say "没有 crm 的容器（docker ps -a 里没有 compose 项目 crm）：日志没收上来不能算没泄露"; return 2; }
+  cfg="$(python3 -c '
+import json, sys
+a = sys.argv[1:]
+envs, rest = a[:a.index("--")], a[a.index("--") + 1:]
+docs = [[rest[k], rest[k + 1], rest[k + 2] == "1"] for k in range(0, len(rest) - len(rest) % 3, 3)]
+print(json.dumps({"envs": envs, "docs": docs, "files": []}))' "${envs_ref[@]}" -- "${docs_ref[@]}")" || { say "参数读不懂"; return 2; }
+  cfg="$(python3 -c '
+import json, sys
+c = json.loads(sys.argv[1]); f = sys.argv[2:]
+c["files"] = [[f[k], f[k + 1]] for k in range(0, len(f), 2)]
+print(json.dumps(c))' "$cfg" "${files[@]}")"
+  # 值只放进 python3 子进程的环境变量（SCANV_名字，export 是 shell 内建、不经过别的进程的命令行），不打印
+  (
+    for name in "${envs_ref[@]}"; do export "SCANV_$name=$(env_value "$name")"; done
+    exec python3 -c "$SCAN_LOGS_PY" "$cfg"
+  )
 }
 
 # ---- 备份（测试环境最小版）和恢复数据（第 7 批 B7-1）----
@@ -2149,6 +2319,7 @@ main() {
     rollback) shift; cmd_rollback "$@" ;;
     operators) shift; cmd_operators "$@" ;;
     harden-check) shift; cmd_harden_check "$@" ;;
+    scan-logs) shift; cmd_scan_logs "$@" || exit $? ;;
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
     admin-init) shift; cmd_admin_init "$@" ;;
     nightly) shift; cmd_nightly "$@" ;;
