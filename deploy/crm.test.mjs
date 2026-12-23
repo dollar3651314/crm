@@ -48,6 +48,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
     `#!/bin/sh\ncase "$1" in compose) env | grep -E '^(CRM_PROFILE|CRM_SIM_PROFILE|COMPOSE_PROFILES|COMPOSE_FILE)=' >> "${bin}/composeenv" ;; esac\n` +
       `case "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; sed "s/${COOKIE_PLACEHOLDER}/\${CRM_COOKIE_SECURE:-false}/" "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
+      // 第 7 批 B7-6：`compose … logs … crm-app` 回 opts.logs（crm-app 启动日志里的证件密钥自检）
+      `case "$*" in compose*' logs '*) [ -f "${bin}/logs" ] && cat "${bin}/logs"; exit 0 ;; esac\n` +
       // 第 7 批 B7-1：`compose … exec -T mysql …`（备份、恢复进 crm-mysql）把标准输入（SQL）记到 mysqlin；按 SQL 内容回假的结果；opts.mysqlFail 让导入那次失败
       `case "$*" in compose*' exec -T mysql '*) in=$(cat); printf '%s\\n----\\n' "$in" >> "${bin}/mysqlin"; case "$*" in *mysqldump*) cat "${bin}/dump" ;; esac; ` +
       `case "$in" in *'拒绝·服务器命令'*) cat "${bin}/refused" ;; *"CONCAT('SELECT"*) cat "${bin}/countq" ;; *'table_name, table_type'*) cat "${bin}/tables" ;; *'COUNT(*) FROM'*) cat "${bin}/counts" ;; esac; ` +
@@ -72,6 +74,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'refused'), opts.refused ?? '2\n');
   if (opts.appProfiles !== null) writeFileSync(join(bin, 'appenv'), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${opts.appProfiles ?? 'staging,test'}\nTZ=UTC\n`);
   if (opts.noApp) writeFileSync(join(bin, 'noapp'), '');
+  if (opts.logs !== undefined) writeFileSync(join(bin, 'logs'), opts.logs);
   if (opts.apps) {
     writeFileSync(join(bin, 'appids'), opts.apps.map((_, i) => `app${i + 1}\n`).join(''));
     opts.apps.forEach((p, i) => p !== null && writeFileSync(join(bin, `appenv-app${i + 1}`), `PATH=/usr/bin\nSPRING_PROFILES_ACTIVE=${p}\nTZ=UTC\n`));
@@ -1612,4 +1615,106 @@ test('机器检查：set -o pipefail 下管道里不许用读到一半就退出�
     if (/\|\s*head\b/.test(code) || /\|\s*grep\s+(?:-\w*[qm]|--quiet|--max-count)/.test(code)) bad.push(`${i + 1}: ${l.trim()}`);
   });
   assert.deepEqual(bad, [], '改成 sed -n 1p（读完全部输入）或 grep … >/dev/null');
+});
+
+// ---- 第 7 批 B7-6：crm restore --verify-only（演练模式：只校验、不外发；技术方案 13.6）----
+const KEY_LOGS =
+  '2026-12-22T03:00:01Z  INFO 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检 v1：通过\n' +
+  '2026-12-22T03:00:01Z ERROR 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检 v2：失败（解不开校验样本：这个版本的密钥不对）\n' +
+  '2026-12-22T03:00:01Z ERROR 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检：共 2 个版本，通过 1、失败 1\n' +
+  '2026-12-22T03:00:02Z  WARN 1 --- [main] app.crm.common.outbound.RecordOnlyOutbound : VERIFY-ONLY 未发出：TOPUP POST /api/v1/withdrawals\n';
+/** crm-app 回的实际生效 profile（/internal/ops/profiles 的 HTTP 原文） */
+const profilesResp = (list, code = 200) => `HTTP/1.1 ${code} \r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ profiles: list })}`;
+
+test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 compose.verify.yml、profile 加 verify）、mt-gateway 不起、留记号；打出每个证件密钥版本通过 / 失败；之后 crm update 跳过', () => {
+  const f = backupFile();
+  const d = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS, exec: profilesResp(['staging', 'verify']) });
+  const home = tmp('crm-home-');
+  const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d, '', { env: { CRM_HOME: home } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /确认后输入/, '演练模式不问旧实例');
+  const pre = `compose -p crm -f ${home}/compose.yml --env-file ${home}/.env`;
+  const ver = `compose -p crm -f ${home}/compose.yml -f ${home}/compose.verify.yml --env-file ${home}/.env`;
+  assert.deepEqual(composeCalls(d), [
+    `${pre} stop crm-app mt-gateway`,
+    `${pre} ${MYSQL_EXEC} -N -B`,
+    `${pre} ${MYSQL_EXEC} -N -B`,
+    `${pre} ${MYSQL_EXEC}`,
+    `${ver} up -d --no-deps --wait --wait-timeout 240 crm-app`,
+    `${ver} logs --no-log-prefix crm-app`,
+  ]);
+  const imp = d.mysqlIn()[2];
+  assert.match(imp, /@ack = '只校验（--verify-only）'/);
+  assert.match(imp, /INSERT INTO restore_state .* VALUES \(1, 1, /, 'pending 照样为真');
+  assert.deepEqual(readdirSync(home).sort(), ['.verify-only', 'compose.verify.yml']);
+  assert.match(readFileSync(join(home, 'compose.verify.yml'), 'utf8'), /^ {6}SPRING_PROFILES_ACTIVE: \$\{CRM_PROFILE:-staging\},verify$/m);
+  assert.match(r.stdout, /✓ 演练模式已起：crm-app（profile staging,verify）/);
+  assert.match(r.stdout, /^ {2}证件密钥自检 v1：通过$/m);
+  assert.match(r.stdout, /^ {2}证件密钥自检 v2：失败（解不开校验样本：这个版本的密钥不对）$/m);
+  assert.match(r.stdout, /^ {2}证件密钥自检：共 2 个版本，通过 1、失败 1$/m);
+  assert.doesNotMatch(r.stdout, /VERIFY-ONLY 未发出：TOPUP/, '只打密钥自检那几行');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/profiles'], '成功不记"被拒"，只问了一次实际生效的 profile');
+  // 之后定时器的 crm update：看到记号就跳过，不把 crm-app 换回普通模式、不起 mt-gateway
+  const envHome = homeWithEnv({});
+  writeFileSync(join(envHome, '.verify-only'), '');
+  const d2 = fakeDocker();
+  const u = update(envHome, d2);
+  assert.equal(u.status, 0, u.stdout);
+  assert.match(u.stdout, /跳过：演练模式/);
+  assert.equal(d2.calls(), '', '不碰任何容器');
+  // 再做一次普通恢复：演练记号和叠加文件一起删掉
+  const d3 = fakeDocker();
+  const r3 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d3, '旧实例已停止\n', { env: { CRM_HOME: home } });
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  assert.deepEqual(readdirSync(home), []);
+  assert.ok(composeCalls(d3).every((c) => !c.includes('compose.verify.yml')));
+});
+
+test('B7-6 crm restore --verify-only 拒绝：生产配置（prod / 没设 profile / 读不到）→ 拒绝、库不动、记"拒绝·服务器命令"；和 --production 一起 → 退出码 2；起来的 crm-app 没带 verify → 停掉它、退出码 3', () => {
+  const f = backupFile();
+  for (const cfg of [PROD, resolved({ 'crm-app': { mem_limit: 316 * MB, memswap_limit: 316 * MB, environment: { SPRING_PROFILES_ACTIVE: '', CRM_COOKIE_SECURE: COOKIE_PLACEHOLDER } } }), null]) {
+    const d = fakeDocker('', cfg);
+    const home = tmp('crm-home-');
+    const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d, '', { env: { CRM_HOME: home } });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /这是生产配置：--verify-only 只在演练机 \/ 测试机上用/);
+    dbUntouched(d, '生产 + verify');
+    assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+    assert.deepEqual(readdirSync(home), []);
+  }
+  const d = fakeDocker();
+  const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only', '--production'], sys(), d, '');
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /--production 和 --verify-only 不能一起用/);
+  assert.equal(d.calls(), '', '什么都不调');
+  // 没生效（#158 🟡3：问 crm-app 实际生效的 profile，不看容器环境变量——环境变量写着 verify、JAVA_TOOL_OPTIONS 压成 staging 也算没生效）：
+  // 回的没有 verify / 是 verifyx / 不是 200 / 不是 JSON / 问不到 → 停掉 crm-app，不打"已起"
+  for (const resp of [profilesResp(['staging']), profilesResp(['staging', 'verifyx']), profilesResp(['staging', 'verify'], 404), 'HTTP/1.1 200 \r\n\r\nverify', '']) {
+    const d4 = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS, exec: resp });
+    const home = tmp('crm-home-');
+    const r4 = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d4, '', { env: { CRM_HOME: home } });
+    assert.equal(r4.status, 3, r4.stdout);
+    assert.match(r4.stdout, /演练模式没生效/);
+    assert.doesNotMatch(r4.stdout, /✓ 演练模式已起/);
+    assert.equal(composeCalls(d4).at(-1), `compose -p crm -f ${home}/compose.yml -f ${home}/compose.verify.yml --env-file ${home}/.env stop crm-app`);
+    assert.ok(readdirSync(home).includes('.verify-only'), '记号留着：crm update 不会把它换回普通模式');
+    assert.deepEqual(resetCalls(d4), ['/internal/ops/profiles']);
+  }
+});
+
+test('B7-6 真实 compose.yml + 演练模式叠加文件解析后：crm-app 的 profile = .env 里的 CRM_PROFILE（默认 staging）后面加 verify；prod 的也只是加上 verify（crm-app 那边照样拒绝启动）', (t) => {
+  const has = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (has.status !== 0) {
+    assert.ok(!process.env.CI, 'CI 上没有 docker compose：这条测试不能跳过');
+    t.skip('这台机器没有 docker compose（CI 上会跑）');
+    return;
+  }
+  const overlay = join(tmp('crm-ov-'), 'compose.verify.yml');
+  writeFileSync(overlay, execFileSync('bash', ['-c', 'source "$1"; restore_verify_overlay', '_', CRM], { encoding: 'utf8' }));
+  for (const [envs, want] of [[{}, 'staging,verify'], [{ CRM_PROFILE: 'test' }, 'test,verify'], [{ CRM_PROFILE: 'prod' }, 'prod,verify']]) {
+    const home = homeWithEnv(envs);
+    const cfg = spawnSync('docker', ['compose', '-p', 'crm', '-f', join(dirname(CRM), 'compose.yml'), '-f', overlay, '--env-file', join(home, '.env'), 'config', '--format', 'json'], { encoding: 'utf8', env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CRM_|COMPOSE_)/.test(k))) });
+    assert.equal(cfg.status, 0, cfg.stderr);
+    assert.equal(JSON.parse(cfg.stdout).services['crm-app'].environment.SPRING_PROFILES_ACTIVE, want);
+  }
 });

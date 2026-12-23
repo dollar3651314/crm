@@ -31,6 +31,9 @@ import org.springframework.util.ClassUtils;
  *   <li>后台地址 {@code crm.admin.public-url}（{@code CRM_ADMIN_URL}，邀请邮件里的链接）没填或不是 https；</li>
  *   <li>注册了只给测试环境的 Bean（类上有 {@link NonProductionOnly}，例如测试审批类型的处理器；第 1 批 D2，本来靠 {@code @Profile} 不注册，这是第二道）。</li>
  * </ul>
+ * <p><b>演练模式</b>（第 7 批 B7-6，{@link #VERIFY} profile，{@code crm restore --verify-only} 起的 crm-app：TopUP、MT5 网关、邮件只记录、不发出）：
+ * 只许和非生产 profile 一起用（演练机按测试配置起，技术方案 13.6"不是生产配置"）。带了 {@code verify} 却按生产判（没带非生产 profile，或同时带了 {@code prod}）→ 拒绝启动；
+ * 这一条在非生产时也查（别处的非生产直接放行）。
  * <p><b>能被怎么骗</b>（只靠代码审查，PR #17 测试审查 🟢5）：只给测试环境的 Bean 这一条按 Bean 定义的类名（{@code getBeanClassName}）认——
  * <ul>
  *   <li>{@code @Bean} 工厂方法注册的 Bean：定义上的类名是空的，直接跳过，认不出；</li>
@@ -42,6 +45,8 @@ import org.springframework.util.ClassUtils;
 @Component
 public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAware {
   public static final String NON_PROD = "dev | test | e2e | staging";
+  /** 演练模式（只校验、不外发）的 profile 名（第 7 批 B7-6） */
+  public static final String VERIFY = "verify";
   static final Set<String> REAL_PAYMENT = Set.of("topup");
   static final Set<String> REAL_MAIL = Set.of("smtp");
   static final Pattern EMAIL = Pattern.compile("[^@\\s,;，]+@[^@\\s,;，]+\\.[^@\\s,;，]+");
@@ -61,6 +66,10 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
   public static List<String> problems(Environment env) {
     List<String> out = new ArrayList<>();
     boolean nonProd = env.acceptsProfiles(Profiles.of(NON_PROD));
+    // B7-6：演练模式只许在非生产配置（生产配置 + verify → 拒绝启动；prod 和非生产一起带也算生产）
+    if (env.acceptsProfiles(Profiles.of(VERIFY)) && (!nonProd || env.acceptsProfiles(Profiles.of("prod")))) {
+      out.add("演练模式（verify profile：外部只记录、不发出）不能用生产配置启动；只在演练机 / 测试环境和 dev、test、e2e、staging 之一一起用（crm restore --verify-only）");
+    }
     if (nonProd && env.acceptsProfiles(Profiles.of("prod"))) {
       out.add("prod 不能和 dev、test、e2e、staging profile 同时使用");
     } else if (nonProd) {
