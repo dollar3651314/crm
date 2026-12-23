@@ -159,7 +159,8 @@ class VerifyOnlyModeTest {
     byte[] k = new byte[32];
     new java.security.SecureRandom().nextBytes(k);
     // 仅测试：现生成的随机密钥，配置里只有 v99（表里没有样本）→ 演练模式不补样本 → 失败
-    var typo = new app.crm.common.crypto.DocCrypto(Map.of(99, k), 99, k);
+    String b64 = java.util.Base64.getEncoder().encodeToString(k);
+    var typo = new app.crm.common.crypto.DocCrypto("v99:" + b64, 99, b64);
     var rs = docKeyCheck.check(typo, false);
     assertThat(rs).anySatisfy(r -> assertThat(r.version()).isEqualTo(99)).noneMatch(app.crm.common.crypto.DocKeyCheck.Result::pass);
     assertThat(recorder.attempts()).hasSize(rs.size()).allSatisfy(a -> {
