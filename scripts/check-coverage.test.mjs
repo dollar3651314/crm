@@ -60,7 +60,7 @@ test('只覆盖一半的 AC（partial）单独列出来；partial 不能是空�
 test('AC 上出现检查不认识的键就报错（PR-③ 审查 🟡4：不要用 "portal" 这种键）', () => {
   const t = base();
   t.acs[0].portal = '门户页面等前端';
-  assert.match(problems(t), /AC-01-01 有不认识的键：portal（只认 id、batch、priority、tests、manual、partial、dependsOnInferred、altPath、staging、void）/);
+  assert.match(problems(t), /AC-01-01 有不认识的键：portal（只认 id、batch、priority、tests、manual、partial、dependsOnInferred、altPath、staging、void、realEnv）/);
   delete t.acs[0].portal;
   t.acs[0].partial = '页面级等前端';
   assert.deepEqual(check(t, opts()).problems, []);
@@ -260,6 +260,23 @@ test('格式：重复编号、作废没写原因、路径指向不存在的 AC',
   assert.match(p, /AC 编号重复：AC-01-01/);
   assert.match(p, /AC-02-01 没有归批/);
   assert.match(p, /W②-9 指向的 AC 不存在/);
+});
+
+test('真实环境回归一列（B8-0）：真实对照表每条 AC 都要填 true / false，缺一条、填成别的都拦；小表要求时也拦', () => {
+  const real = JSON.parse(readFileSync(new URL('../验收对照/对照表.json', import.meta.url), 'utf8'));
+  assert.ok(real.acs.every((a) => typeof a.realEnv === 'boolean'));
+  const t = structuredClone(real);
+  delete t.acs[3].realEnv;
+  t.acs[5].realEnv = '是';
+  const p = check(t, { base: null }).problems.join('\n');
+  assert.match(p, new RegExp(`${t.acs[3].id} 的 realEnv（真实环境回归：是 / 否）要填 true 或 false`));
+  assert.match(p, new RegExp(`${t.acs[5].id} 的 realEnv`));
+  const s = base();
+  assert.equal(problems(s), '');
+  assert.match(problems(s, { requireRealEnv: true }), /AC-01-01 的 realEnv/);
+  s.acs.forEach((a) => { a.realEnv = a.id === 'AC-01-01'; });
+  assert.equal(problems(s, { requireRealEnv: true }), '');
+  assert.match(check(s, opts()).report.join('\n'), /真实环境回归（第 8 批在真实 MT5、TopUP、邮件、生产机上回归）：1 条/);
 });
 
 test('总数钉死：小表对不上就报，真实对照表对得上', () => {

@@ -28,8 +28,10 @@ class MonitorImpl implements Monitor {
   private final MonitorCounts counts;
   private final FundsHealth funds;
   private final RebateHealth rebate;
+  private final MonitorRules rules;
 
-  MonitorImpl(MonitorService service, HeartbeatClient heartbeat, MtAlerts alerts, MonitorCounts counts, FundsHealth funds, RebateHealth rebate) {
+  MonitorImpl(MonitorService service, HeartbeatClient heartbeat, MtAlerts alerts, MonitorCounts counts, FundsHealth funds, RebateHealth rebate, MonitorRules rules) {
+    this.rules = rules;
     this.service = service;
     this.heartbeat = heartbeat;
     this.alerts = alerts;
@@ -126,6 +128,26 @@ class MonitorImpl implements Monitor {
    * 任务类提醒（4.9）：同一 (服务器日, 类型) 只提醒一次（行和信都只一次，确认后重跑也不再写），任务重跑不重复发；
    * 名额和写行、排信同一事务（#113 审查 🟡2）。🟡1"名额只闸邮件"只用于按小时的那几类（MonitorRules）
    */
+  /** 宿主机 crm 命令报来的服务器事件（第 8 批 B8-1） */
+  static final String T_SERVER = "MON_SERVER";
+  /** 服务器事件的说明最多留多少个字（邮件变量按字截到 500，见 TemplateKey.VAR_MAX） */
+  static final int SERVER_DETAIL_MAX = 500;
+
+  @Override
+  public boolean serverAlert(String kind, String object, String titleZh, String detail) {
+    if (kind == null || !kind.matches("[a-z][a-z0-9-]{0,31}")) throw new IllegalArgumentException("类别只许小写字母、数字和 -（最多 32 个字）");
+    if (object == null || !object.matches("[0-9A-Za-z:T.-]{1,32}")) throw new IllegalArgumentException("对象只许时刻那样的字（最多 32 个字）");
+    String t = clip(titleZh == null || titleZh.isBlank() ? "服务器告警：" + kind : titleZh.strip(), 100);
+    String d = clip(detail == null ? "" : detail.strip(), SERVER_DETAIL_MAX);
+    return rules.on(T_SERVER, kind + "@" + object, MonitorRules.AMOS_HIGH, new MonitorRules.Text(t, "Server alert: " + kind,
+        d + "（服务器上的 crm 命令报来的，" + object + " UTC）",
+        "Reported by the crm command on the server (" + kind + ", " + object + " UTC). See the Chinese text for details."));
+  }
+
+  private static String clip(String s, int max) {
+    return s.codePointCount(0, s.length()) <= max ? s : s.substring(0, s.offsetByCodePoints(0, max));
+  }
+
   private void once(String type, LocalDate serverDay, MonitorRules.Route route, MonitorRules.Text t) {
     alerts.raiseMonitorOnce(new MtAlerts.Alert(route.level(), type, MonitorRules.openKey(type, serverDay.toString()), t.titleZh(), t.titleEn(), t.bodyZh(), t.bodyEn()),
         route.categories(), route.security(), () -> counts.once(type + ":" + serverDay, serverDay.atStartOfDay()));
