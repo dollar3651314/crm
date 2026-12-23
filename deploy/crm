@@ -1283,7 +1283,7 @@ YAML
 }
 # 演练模式导入完以后：写叠加文件和记号 → 只起 crm-app → 核对在跑的 crm-app 确实带 verify（不带就停掉它）→ 打出证件密钥自检的结果
 restore_verify_start() {
-  local marker=$1 id envs prof keys
+  local marker=$1 resp prof keys
   ( umask 077; restore_verify_overlay > "$CRM_HOME/compose.verify.yml" )
   : > "$CRM_HOME/.verify-only"
   rm -f -- "$marker"
@@ -1293,15 +1293,22 @@ restore_verify_start() {
     alert "演练模式的 crm-app 没在 ${CRM_HEALTH_WAIT_S:-240} 秒内通过健康检查（看 docker compose -p crm logs crm-app）；记号 .verify-only 留着，crm update 不会把它换回普通模式"
     exit 3
   fi
-  # 在跑的 crm-app 的 profile 必须带 verify（叠加文件没生效就会照常外发）：读不出、不带 → 停掉 crm-app、退出码 3
-  id="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null)" || id=""
-  envs=""
-  if [ -n "$id" ]; then envs="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $id 2>/dev/null)" || envs=""; fi
-  prof="$(printf '%s
-' "$envs" | sed -n 's/^SPRING_PROFILES_ACTIVE=//p' | sed -n 1p)"
-  if ! python3 -c 'import sys; sys.exit(0 if "verify" in [x.strip() for x in sys.argv[1].split(",")] else 1)' "$prof"; then
+  # 问 crm-app 实际生效的 profile（#158 审查 🟡3：容器环境变量 SPRING_PROFILES_ACTIVE 会被 JAVA_TOOL_OPTIONS / SPRING_APPLICATION_JSON 压过，只看它会看错）：
+  # 问不到、回的不是 200、里面没有 verify → 停掉 crm-app、退出码 3
+  resp="$(ops_call /internal/ops/profiles '{}' 2>/dev/null)" || resp=""
+  prof="$(printf '%s' "$resp" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+if len(parts) < 2 or parts[1] != "200": sys.exit(1)
+try: p = json.loads(body).get("profiles")
+except Exception: sys.exit(1)
+if not isinstance(p, list) or not all(isinstance(x, str) for x in p): sys.exit(1)
+print(",".join(p))' 2>/dev/null)" || prof=""
+  if ! python3 -c 'import sys; sys.exit(0 if "verify" in sys.argv[1].split(",") else 1)' "$prof"; then
     crm_dc stop crm-app || true
-    alert "演练模式没生效（在跑的 crm-app 的 profile 是\"${prof:-读不出}\"，没有 verify），已停掉 crm-app；查明前不要启动"
+    alert "演练模式没生效（crm-app 实际生效的 profile 是\"${prof:-问不到}\"，没有 verify），已停掉 crm-app；查明前不要启动"
     exit 3
   fi
   # 证件密钥自检（crm-app 启动时 DocKeyCheck 打的日志，只有版本号和通过 / 失败）。用 sed 不用 grep / head（pipefail 下不提前关管道）

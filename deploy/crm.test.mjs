@@ -1623,10 +1623,12 @@ const KEY_LOGS =
   '2026-12-22T03:00:01Z ERROR 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检 v2：失败（解不开校验样本：这个版本的密钥不对）\n' +
   '2026-12-22T03:00:01Z ERROR 1 --- [main] app.crm.common.crypto.DocKeyCheck : 证件密钥自检：共 2 个版本，通过 1、失败 1\n' +
   '2026-12-22T03:00:02Z  WARN 1 --- [main] app.crm.common.outbound.RecordOnlyOutbound : VERIFY-ONLY 未发出：TOPUP POST /api/v1/withdrawals\n';
+/** crm-app 回的实际生效 profile（/internal/ops/profiles 的 HTTP 原文） */
+const profilesResp = (list, code = 200) => `HTTP/1.1 ${code} \r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ profiles: list })}`;
 
 test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 compose.verify.yml、profile 加 verify）、mt-gateway 不起、留记号；打出每个证件密钥版本通过 / 失败；之后 crm update 跳过', () => {
   const f = backupFile();
-  const d = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS });
+  const d = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS, exec: profilesResp(['staging', 'verify']) });
   const home = tmp('crm-home-');
   const r = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d, '', { env: { CRM_HOME: home } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -1651,7 +1653,7 @@ test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 co
   assert.match(r.stdout, /^ {2}证件密钥自检 v2：失败（解不开校验样本：这个版本的密钥不对）$/m);
   assert.match(r.stdout, /^ {2}证件密钥自检：共 2 个版本，通过 1、失败 1$/m);
   assert.doesNotMatch(r.stdout, /VERIFY-ONLY 未发出：TOPUP/, '只打密钥自检那几行');
-  assert.deepEqual(resetCalls(d), [], '成功不记"被拒"');
+  assert.deepEqual(resetCalls(d), ['/internal/ops/profiles'], '成功不记"被拒"，只问了一次实际生效的 profile');
   // 之后定时器的 crm update：看到记号就跳过，不把 crm-app 换回普通模式、不起 mt-gateway
   const envHome = homeWithEnv({});
   writeFileSync(join(envHome, '.verify-only'), '');
@@ -1685,9 +1687,10 @@ test('B7-6 crm restore --verify-only 拒绝：生产配置（prod / 没设 profi
   assert.equal(r.status, 2, r.stdout);
   assert.match(r.stdout, /--production 和 --verify-only 不能一起用/);
   assert.equal(d.calls(), '', '什么都不调');
-  // 叠加文件没生效（在跑的 crm-app 的 profile 没有 verify，例如 staging,verifyx）→ 停掉 crm-app，不打"已起"
-  for (const p of ['staging', 'staging,verifyx']) {
-    const d4 = fakeDocker('', resolved(), { appProfiles: p, logs: KEY_LOGS });
+  // 没生效（#158 🟡3：问 crm-app 实际生效的 profile，不看容器环境变量——环境变量写着 verify、JAVA_TOOL_OPTIONS 压成 staging 也算没生效）：
+  // 回的没有 verify / 是 verifyx / 不是 200 / 不是 JSON / 问不到 → 停掉 crm-app，不打"已起"
+  for (const resp of [profilesResp(['staging']), profilesResp(['staging', 'verifyx']), profilesResp(['staging', 'verify'], 404), 'HTTP/1.1 200 \r\n\r\nverify', '']) {
+    const d4 = fakeDocker('', resolved(), { appProfiles: 'staging,verify', logs: KEY_LOGS, exec: resp });
     const home = tmp('crm-home-');
     const r4 = restoreRun(['restore', f, '--operator', 'Amos', '--verify-only'], sys(), d4, '', { env: { CRM_HOME: home } });
     assert.equal(r4.status, 3, r4.stdout);
@@ -1695,6 +1698,7 @@ test('B7-6 crm restore --verify-only 拒绝：生产配置（prod / 没设 profi
     assert.doesNotMatch(r4.stdout, /✓ 演练模式已起/);
     assert.equal(composeCalls(d4).at(-1), `compose -p crm -f ${home}/compose.yml -f ${home}/compose.verify.yml --env-file ${home}/.env stop crm-app`);
     assert.ok(readdirSync(home).includes('.verify-only'), '记号留着：crm update 不会把它换回普通模式');
+    assert.deepEqual(resetCalls(d4), ['/internal/ops/profiles']);
   }
 });
 
