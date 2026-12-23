@@ -700,7 +700,7 @@ jobs:
   # approve-production → promote-production（技术方案 13.2；C157）：environment: production 让这个 job 在开始前停下来，等 GitHub 环境 production 的审批人批准。
   # 审批人和保护规则由 Amos 自己在 GitHub 上设（研发不调 API 改环境、保护规则、密钥，底线 1），设置步骤见项目地图"环境"一节。
   # 批准后：读上一个 job 的附件 → 推 prod-<提交号>（四个都推完）→ 再移动 production 标签（crm-app 最后移）。生产机的 crm update 每分钟拉 :production。
-  # 同一时刻只有一个在等批准（concurrency 不取消正在跑的；GitHub 规则：后来的在排队时，更早排队的那个会被取消——只批准最新的 main）。
+  # 排队（#170 复审）：已经在等批准的那次不会被取消（cancel-in-progress: false），后合进 main 的排在后面；Amos 批准前核对页面上的提交号。
   promote-production:
     name: approve-production（Amos 在 production 环境批准后移动 production 标签）
     needs: [prod-image]
