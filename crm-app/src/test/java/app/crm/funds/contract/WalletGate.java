@@ -106,8 +106,61 @@ final class WalletGate implements AutoCloseable {
       long w = waiting();
       long done = tasks.stream().filter(Future::isDone).count();
       if (w + done >= n) return;
-      if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：等闸门的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个");
+      if (System.nanoTime() > end) {
+        throw new AssertionError("20 秒内没排上队：等闸门的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个（闸门线程 " + threadId + "）\n" + diagnose());
+      }
       Thread.sleep(20);
+    }
+  }
+
+  /**
+   * 没排上队时把"任务卡在哪"打出来（crm-restore-flaky#1：CI 上转换明明排在闸门后面、闸门一放就做完，data_lock_waits 却数到 0）：
+   * 数据库里所有在等的锁、等的是谁（data_locks / data_lock_waits）、在等的元数据锁、各连接在做什么（threads），
+   * 以及 JVM 里业务线程的调用栈（在等连接池、等数据库回包，还是别处）。读不到的项写原因，不影响断言本身。
+   */
+  String diagnose() {
+    StringBuilder b = new StringBuilder("—— 诊断 ——\n");
+    dump(b, "在等的行锁（data_locks WAITING）",
+        "SELECT THREAD_ID, ENGINE_TRANSACTION_ID, OBJECT_NAME, INDEX_NAME, LOCK_MODE, LOCK_DATA FROM performance_schema.data_locks WHERE LOCK_STATUS = 'WAITING'");
+    dump(b, "锁等待（data_lock_waits）",
+        "SELECT REQUESTING_THREAD_ID, BLOCKING_THREAD_ID, REQUESTING_ENGINE_LOCK_ID, BLOCKING_ENGINE_LOCK_ID FROM performance_schema.data_lock_waits");
+    dump(b, "闸门线程拿着的锁",
+        "SELECT OBJECT_NAME, INDEX_NAME, LOCK_TYPE, LOCK_MODE, LOCK_STATUS, LOCK_DATA FROM performance_schema.data_locks WHERE THREAD_ID = " + threadId);
+    dump(b, "在等的元数据锁（metadata_locks PENDING）",
+        "SELECT OWNER_THREAD_ID, OBJECT_TYPE, OBJECT_SCHEMA, OBJECT_NAME, LOCK_TYPE FROM performance_schema.metadata_locks WHERE LOCK_STATUS = 'PENDING'");
+    dump(b, "各连接在做什么（threads，有语句或在等的）",
+        "SELECT THREAD_ID, PROCESSLIST_ID, PROCESSLIST_USER, PROCESSLIST_COMMAND, PROCESSLIST_TIME, PROCESSLIST_STATE, LEFT(PROCESSLIST_INFO, 160)"
+            + " FROM performance_schema.threads WHERE TYPE = 'FOREGROUND' AND (PROCESSLIST_INFO IS NOT NULL OR PROCESSLIST_STATE IS NOT NULL)");
+    b.append("[JVM 业务线程调用栈]\n");
+    Thread.getAllStackTraces().forEach((t, st) -> {
+      if (t == Thread.currentThread() || !java.util.Arrays.stream(st).anyMatch(f -> f.getClassName().startsWith("app.crm."))) return;
+      b.append("  ").append(t.getName()).append(" ").append(t.getState()).append('\n');
+      // 栈顶 4 帧（卡在哪：等数据库回包 / 等连接池 / 别处）+ 连接池和本项目的帧（谁调的）
+      int shown = 0;
+      for (int i = 0; i < st.length && shown < 16; i++) {
+        String c = st[i].getClassName();
+        if (i < 4 || c.startsWith("app.crm.") || c.startsWith("com.zaxxer.")) {
+          b.append("    at ").append(st[i]).append('\n');
+          shown++;
+        }
+      }
+    });
+    return b.toString();
+  }
+
+  private void dump(StringBuilder b, String title, String sql) {
+    b.append('[').append(title).append("]\n");
+    try (Connection c = connect(env); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+      int cols = rs.getMetaData().getColumnCount();
+      int rows = 0;
+      while (rs.next() && rows++ < 40) {
+        b.append("  ");
+        for (int i = 1; i <= cols; i++) b.append(i > 1 ? " | " : "").append(rs.getString(i));
+        b.append('\n');
+      }
+      if (rows == 0) b.append("  （没有）\n");
+    } catch (SQLException e) {
+      b.append("  读不到：").append(e.getMessage()).append('\n');
     }
   }
 
