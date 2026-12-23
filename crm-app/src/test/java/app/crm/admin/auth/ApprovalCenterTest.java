@@ -323,6 +323,26 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, "ADMIN_ALONE:" + rejNo)).as("驳回不发提醒").isZero();
   }
 
+  @Test
+  @DisplayName("#169 复审（顺带补）：超管自己发起、领取后被降级成运营再点通过 → 403 SELF_INITIATED（按当时的身份判，不是领取时的），单子仍是审核中、不发管理员单人完成提醒、没有通过审计")
+  void 超管领取后被降级不能再自审() throws Exception {
+    Who sa = who("sa", "超管SA降级");
+    long id = newApproval(sa);
+    post("/api/admin/approvals/" + id + "/claim", sa).andExpect(status().isOk());
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, id);
+    long alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class);
+    long passes = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'", Long.class,
+        String.valueOf(id));
+    // 领取之后被降级（运营 op 照样有测试类型的审核权限，所以领取没被释放）
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", roleId("op"), sa.id());
+    post("/api/admin/approvals/" + id + "/approve", sa).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SELF_INITIATED"));
+    assertThat(statusOf(id)).isEqualTo("CLAIMED");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class)).as("提醒不多").isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, "ADMIN_ALONE:" + no)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'", Long.class,
+        String.valueOf(id))).isEqualTo(passes);
+  }
+
   /** 这张单最近一条某动作的审计 after */
   String afterOf(long id, String action) {
     return jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
