@@ -406,7 +406,8 @@ env_value() {
 #   profile 白名单：crm-app、mt-gateway 只许 staging、e2e、test；mt5-sim 只许 test、dev（这份编排里有模拟器，运维安全复审遗留 🟡 b）
 #   内存：每个服务都要有 mem_limit 且 = memswap_limit，合计 ≤ MEM_TOTAL_MAX_MB（DP-2 第 ⑦ 条、C75）
 # 参数 $1 = 1 表示对公网开（CRM_WEB_PUBLIC=1）：这时 crm-app 解析后的 CRM_COOKIE_SECURE 必须是 true（PR #10 运维安全复审 🟢）
-# 参数 $2 = production（生产机，第 8 批 B8-1）：profile 只能是 prod、不能有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build、五个服务都在
+# 参数 $2 = production（生产机，第 8 批 B8-1）：profile 只能是 prod、不能有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build、五个服务都在、
+#   三个应用镜像只能是 :production 标签或 digest（B8-3）
 check_resolved() {
   command -v python3 >/dev/null 2>&1 || { echo "服务器上没有 python3，核对不了 compose 配置"; return 0; }
   MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" MODE="${2:-staging}" python3 -c '
@@ -435,6 +436,12 @@ if os.environ.get("MODE") == "production":
     for name in ("crm-app", "mt-gateway", "web"):
         img = str((svcs.get(name) or {}).get("image") or "")
         if not img or re.fullmatch(r"crm-[a-z0-9-]+:local", img): print(f"生产编排里 {name} 的镜像是 {img or chr(31354)}：生产不用本机构建的镜像，.env 里填 GHCR 的 :production"); sys.exit(0)
+        # 第 8 批 B8-3（B8-1 复审 🟡8）：生产机只认 Amos 批准后移动的 :production 标签，或回滚钉住的 digest（仓库名@sha256:… / 本机镜像号 sha256:…）；
+        # :staging、提交号、prod-<提交号> 这类没经过批准的标签一律拒绝
+        repo = {"crm-app": "crm-app", "mt-gateway": "crm-mt-gateway", "web": "crm-web"}[name]
+        ok = (re.fullmatch(r"(?:[a-z0-9.-]+(?::[0-9]+)?/)?(?:[a-z0-9._-]+/)*" + repo + r":production", img)
+              or re.fullmatch(r"[a-z0-9./:_-]+@sha256:[0-9a-f]{64}", img) or re.fullmatch(r"sha256:[0-9a-f]{64}", img))
+        if not ok: print(f"生产编排里 {name} 的镜像是 {img}：生产机只认 {repo}:production 标签（Amos 在 GitHub 批准后才移动）或回滚钉住的 digest"); sys.exit(0)
     raw = json.dumps(cfg).lower()
     if "mt5-sim" in raw or "/sim/" in raw: print("生产编排解析后还有指向模拟器的地方（mt5-sim 或 /sim/）"); sys.exit(0)
 else:

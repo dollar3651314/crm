@@ -1885,6 +1885,22 @@ test('B8-1 check_resolved 生产核对的拒绝路径：带 mt5-sim、profile �
   assert.match(stg, /profile 只能是/);
 });
 
+test('B8-3（B8-1 复审 🟡8）生产配置的 crm update 只认 :production 标签或回滚钉住的 digest：:staging、提交号、prod-<提交号>、别的仓库名、换了服务的镜像 → 拒绝', () => {
+  const chk = (cfg) => spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  const sha = 'a'.repeat(40);
+  const dig = 'b'.repeat(64);
+  for (const img of ['ghcr.io/dollar3651314/crm-app:staging', `ghcr.io/dollar3651314/crm-app:${sha}`, `ghcr.io/dollar3651314/crm-app:prod-${sha}`, 'ghcr.io/dollar3651314/crm-app',
+    'ghcr.io/dollar3651314/crm-app:latest', 'ghcr.io/dollar3651314/crm-web:production', 'ghcr.io/dollar3651314/crm-app:production-old', `ghcr.io/dollar3651314/crm-app@sha256:${dig.slice(1)}`]) {
+    assert.match(chk(resolvedProd({ 'crm-app': { image: img } })), /crm-app 的镜像是 .*生产机只认 crm-app:production 标签/, img);
+  }
+  assert.match(chk(resolvedProd({ 'mt-gateway': { image: 'ghcr.io/dollar3651314/crm-mt-gateway:staging' } })), /mt-gateway 的镜像是 .*crm-mt-gateway:production/);
+  assert.match(chk(resolvedProd({ web: { image: 'ghcr.io/dollar3651314/crm-web:staging' } })), /web 的镜像是 .*crm-web:production/);
+  // 通过：:production 标签；回滚钉的仓库 digest、本机镜像号（crm rollback 写进 compose.rollback.yml 的两种）
+  for (const img of ['ghcr.io/dollar3651314/crm-app:production', `ghcr.io/dollar3651314/crm-app@sha256:${dig}`, `sha256:${dig}`]) {
+    assert.equal(chk(resolvedProd({ 'crm-app': { image: img } })), 'OK 合计 918 MB', img);
+  }
+});
+
 test('B8-1 crm setup（生产机）：逐项隐藏输入，值只写进 .env、屏幕上一个都不出现；后台地址按域名写；启动检查只说"通过"', () => {
   const home = prodHome({}, { setup: false });
   const d = fakeDocker();
