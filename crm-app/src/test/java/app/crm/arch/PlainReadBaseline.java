@@ -47,10 +47,6 @@ final class PlainReadBaseline {
       Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#roleForUpdate（role）→ 读 app.crm.admin.auth.StaffAuthRepo#byEmail", REAL),
       // 改角色锁角色后普通读员工行（含角色）（初判，代码走查；staging 9443546 上首先从 admin.auth.StaffService#changeRole 走到）
       Map.entry("规则8 | 锁 app.crm.admin.auth.StaffAuthRepo#roleForUpdate（role）→ 读 app.crm.admin.auth.StaffAuthRepo#staffRow", REAL),
-      // 改销售锁客户后普通读 sales_id（初判，代码走查；staging 9443546 上首先从 customer.internal.CustomerProfileService#assign 走到）
-      Map.entry("规则8 | 锁 app.crm.customer.internal.CustomerProfileService#assign（customer）→ 读 app.crm.customer.internal.CustomerProfileService#assign", REAL),
-      // 锁客户后按数据范围普通读客户（初判，代码走查；staging 9443546 上首先从 customer.internal.CustomerProfileService#assign 走到）
-      Map.entry("规则8 | 锁 app.crm.customer.internal.CustomerProfileService#assign（customer）→ 读 app.crm.customer.internal.CustomerProfileService#checkScope", REAL),
       // 注册：本事务刚插入的客户行读回 id（初判，代码走查；staging 9443546 上首先从 identity.internal.PortalAuthService#register 走到）
       Map.entry("规则8 | 锁 app.crm.customer.internal.CustomerRepo#clashedOnCustomerNo（customer）→ 读 app.crm.customer.internal.CustomerRepo#create", OWN_WRITE),
       // 注册：本事务刚插入的客户行读回（初判，代码走查；staging 9443546 上首先从 identity.internal.PortalAuthService#register 走到）
@@ -95,10 +91,6 @@ final class PlainReadBaseline {
       Map.entry("规则9 | 读 app.crm.common.email.EmailOwners#owner → 锁 app.crm.customer.internal.CustomerRepo#clashedOnCustomerNo（customer）", OTHER_ROW),
       // 查邮箱归属，锁的是在职超管集合，不是同一行（初判，代码走查；staging 9443546 上首先从 admin.auth.StaffService#create 走到）
       Map.entry("规则9 | 读 app.crm.common.email.EmailOwners#staffUses → 锁 app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins（staff）", OTHER_ROW),
-      // 改销售先按数据范围普通读客户再锁（初判，代码走查；staging 9443546 上首先从 customer.internal.CustomerProfileService#assign 走到）
-      Map.entry("规则9 | 读 app.crm.customer.internal.CustomerProfileService#checkScope → 锁 app.crm.customer.internal.CustomerProfileService#assign（customer）", REAL),
-      // 交接先取候选客户号，锁后用条件写复核"已经不归他的跳过"（初判，代码走查；staging 9443546 上首先从 customer.internal.CustomerProfileService#handover 走到）
-      Map.entry("规则9 | 读 app.crm.customer.internal.CustomerProfileService#handover → 锁 app.crm.customer.internal.CustomerProfileService#handover（customer）", OTHER_ROW),
       // 互转：本事务刚建的资金单读回后再锁（初判，代码走查；staging 9443546 上首先从 funds.transfer.AccountTransferService#submit 走到）
       Map.entry("规则9 | 读 app.crm.funds.internal.FundTxServiceImpl#byId → 锁 app.crm.funds.transfer.AccountTransferService#lock（fund_tx）", OWN_WRITE),
       // 只取认证单客户号（lockForReview 里锁前那一句）（初判，代码走查；staging 9443546 上首先从 admin.auth.ApprovalAdminService#claim 走到）
