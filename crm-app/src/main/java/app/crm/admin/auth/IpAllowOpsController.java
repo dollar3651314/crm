@@ -67,16 +67,16 @@ class IpAllowOpsController {
 
   private Map<String, Object> add(String cmd, String cidr, Req r) {
     Optional<IpRanges> parsed = IpAllowCheck.parseRow(cidr);
-    if (parsed.isEmpty()) refuse(cmd, r, 400, "BAD_CIDR", "\"" + Reset2faService.clip(Reset2faService.visible(cidr), 64) + "\" 不是一个 IP 或网段（一次只写一个，例如 203.0.113.7 或 203.0.113.0/24）");
+    if (parsed.isEmpty()) refuse(cmd, r, "BAD_CIDR", "\"" + Reset2faService.clip(Reset2faService.visible(cidr), 64) + "\" 不是一个 IP 或网段（一次只写一个，例如 203.0.113.7 或 203.0.113.0/24）");
     Optional<String> wide = parsed.get().tooBroad();
-    if (wide.isPresent()) refuse(cmd, r, 400, "TOO_BROAD", wide.get() + " 太宽：等于不设白名单（IPv4 至少 /8、IPv6 至少 /16，只写办公室或你自己的出口地址）");
+    if (wide.isPresent()) refuse(cmd, r, "TOO_BROAD", wide.get() + " 太宽：等于不设白名单（IPv4 至少 /8、IPv6 至少 /16，只写办公室或你自己的出口地址）");
     String note = r.note() == null ? "" : r.note().strip();
     try {
       Reset2faService.checkChars("NOTE_INVALID", "--note", note);
     } catch (BizException e) {
-      refuse(cmd, r, 400, e.code(), e.getMessage());
+      refuse(cmd, r, e.code(), e.getMessage());
     }
-    if (note.codePointCount(0, note.length()) > NOTE_MAX) refuse(cmd, r, 400, "NOTE_TOO_LONG", "--note 最多 " + NOTE_MAX + " 个字");
+    if (note.codePointCount(0, note.length()) > NOTE_MAX) refuse(cmd, r, "NOTE_TOO_LONG", "--note 最多 " + NOTE_MAX + " 个字");
     if (!repo.insert(cidr, note, ClockConfig.utc(clock))) throw new BizException(409, "EXISTS", cidr + " 已经在白名单里");
     audit.write(new Entry(actor(r), AdminAuthService.CATEGORY, "admin_ip_allow", null, "后台 IP 白名单·添加", null, null, extra(r, "admin-ip add", cidr, note), null, null, true));
     return Map.of("rows", rows());
@@ -93,9 +93,10 @@ class IpAllowOpsController {
     return Map.of("rows", rows());
   }
 
-  private void refuse(String cmd, Req r, int status, String code, String why) {
+  /** 被拒（都是 400）：先记「拒绝·服务器命令」再抛 */
+  private void refuse(String cmd, Req r, String code, String why) {
     reset.serverRefused(cmd, r.operator(), why, OpsController.identity(r.identity()));
-    throw new BizException(status, code, why);
+    throw new BizException(400, code, why);
   }
 
   /** 审计的动作、对象类型直接写在 audit.write 那一行（AuditLabelsTest 要静态算得出） */
