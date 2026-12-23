@@ -1344,7 +1344,8 @@ test('B7-1 AC-43-14 a crm restore：先不输入、再输"旧实例停了" → �
   assert.doesNotMatch(r.stdout, /出金不发/);
   assert.match(imp, /'withdraw\.enabled', '0'.*'DEPOSIT_ENABLED', '0'.*'MT_OPEN_PAUSED', '1'.*'REGISTER_PAUSED'.*'TRANSFER_ENABLED', '0'/);
   assert.match(imp, /INSERT INTO restore_state .* VALUES \(1, 1, /);
-  assert.deepEqual(readdirSync(home), [], '恢复记号删了');
+  assert.deepEqual(readdirSync(home), ['backups'], '恢复记号删了；只剩备份锁建的 backups 目录（#166 复审 🟡3：restore 也 backup_lock create）');
+  assert.deepEqual(readdirSync(join(home, 'backups')), [], 'backups 目录是空的');
 });
 
 test('B7-1 AC-43-14 b crm restore：直接输"已轮换密钥"也能继续，参数里记的是"已轮换密钥"；控制台 root 的经办人照 crm-app 的写法', () => {
@@ -1527,7 +1528,8 @@ test('B7-1 #143 🟡2 正在跑的 crm update（crm-deploy.service）：等它�
   assert.equal(r2.status, 1, r2.stdout);
   assert.match(r2.stdout, /crm-deploy\.service（crm update）5 分钟还没跑完，库没动/);
   dbUntouched(d2, '一直在跑');
-  assert.deepEqual(readdirSync(h2), [], '记号删了');
+  assert.deepEqual(readdirSync(h2), ['backups'], '记号删了；只剩备份锁建的空 backups 目录（#166 复审 🟡3）');
+  assert.deepEqual(readdirSync(join(h2, 'backups')), []);
 });
 
 test('B7-1 #143 🟡2 crm 库里有认不出的表名（反引号、横杠、空格）→ 一张都不删、不导入、不启动，记号留着', () => {
@@ -1661,7 +1663,8 @@ test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 co
   const imp = d.mysqlIn()[2];
   assert.match(imp, /@ack = '只校验（--verify-only）'/);
   assert.match(imp, /INSERT INTO restore_state .* VALUES \(1, 1, /, 'pending 照样为真');
-  assert.deepEqual(readdirSync(home).sort(), ['.verify-only', 'compose.verify.yml']);
+  assert.deepEqual(readdirSync(home).sort(), ['.verify-only', 'backups', 'compose.verify.yml'], '多一个备份锁建的空 backups 目录（#166 复审 🟡3）');
+  assert.deepEqual(readdirSync(join(home, 'backups')), []);
   assert.match(readFileSync(join(home, 'compose.verify.yml'), 'utf8'), /^ {6}SPRING_PROFILES_ACTIVE: \$\{CRM_PROFILE:-staging\},verify$/m);
   assert.match(r.stdout, /✓ 演练模式已起：crm-app（profile staging,verify）/);
   assert.match(r.stdout, /^ {2}证件密钥自检 v1：通过$/m);
@@ -1681,7 +1684,8 @@ test('B7-6 crm restore --verify-only：不问旧实例、只起 crm-app（叠 co
   const d3 = fakeDocker();
   const r3 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d3, '旧实例已停止\n', { env: { CRM_HOME: home } });
   assert.equal(r3.status, 0, r3.stdout + r3.stderr);
-  assert.deepEqual(readdirSync(home), []);
+  assert.deepEqual(readdirSync(home), ['backups'], '只剩备份锁建的空 backups 目录（#166 复审 🟡3）');
+  assert.deepEqual(readdirSync(join(home, 'backups')), []);
   assert.ok(composeCalls(d3).every((c) => !c.includes('compose.verify.yml')));
 });
 
@@ -1868,10 +1872,16 @@ test('B8-1 真实 compose.prod.yml 按生产 .env 解析后能通过生产核对
   const base = JSON.parse(cfgOf(homeWithEnv({}), ['compose.yml']).stdout);
   for (const s of ['redis', 'web']) assert.deepEqual({ ...svcs[s], mem_limit: 0, memswap_limit: 0, image: 0 }, { ...base.services[s], mem_limit: 0, memswap_limit: 0, image: 0 }, s);
   assert.equal(svcs.mysql.image, base.services.mysql.image);
-  // 数据库账号：生产多一个备份账号 crm_backup（第 8 批 B8-2：带 binlog 位置的全量、切 binlog、恢复时回放），别的一字不差
+  // 数据库账号：生产多一个只读的备份账号 crm_backup（第 8 批 B8-2：带 binlog 位置的全量、切 binlog；#166 复审 🔴1 收窄，写不了库），
+  // 迁移账号多两项全局权限（恢复时由它回放 binlog），别的一字不差
   const acct = base.configs['crm-mysql-accounts'].content
     .replace('for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD; do', 'for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_DB_BACKUP_PASSWORD; do')
-    .replace("CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\n", () => "CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\nCREATE USER 'crm_backup'@'%' IDENTIFIED BY '$${CRM_DB_BACKUP_PASSWORD}';\nGRANT ALL PRIVILEGES ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_backup'@'%';\nGRANT RELOAD, REPLICATION CLIENT, REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN, SET_ANY_DEFINER ON *.* TO 'crm_backup'@'%';\n"); // 函数形式：替换串里的 $$ 原样保留
+    .replace("WITH GRANT OPTION;\n", () => "WITH GRANT OPTION;\nGRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN ON *.* TO 'crm_migrate'@'%';\n")
+    .replace("CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\n", () => "CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';\nCREATE USER 'crm_backup'@'%' IDENTIFIED BY '$${CRM_DB_BACKUP_PASSWORD}';\nGRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON \\`$${MYSQL_DATABASE}\\`.* TO 'crm_backup'@'%';\nGRANT RELOAD, REPLICATION CLIENT ON *.* TO 'crm_backup'@'%';\n"); // 函数形式：替换串里的 $$ 原样保留
+  // 备份账号只读：库级只许这四项，不许 ALL / INSERT / UPDATE / DELETE / DROP 等写权限（实跑 DELETE 被拒在 scripts/backup-mainflow.sh）
+  const bkGrants = acct.split('\n').filter((l) => /^GRANT .* TO 'crm_backup'/.test(l));
+  assert.deepEqual(bkGrants.map((l) => l.replace(/ ON .*/, '')), ['GRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER', 'GRANT RELOAD, REPLICATION CLIENT']);
+  for (const l of bkGrants) assert.doesNotMatch(l, /ALL|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|SUPER|SET_ANY_DEFINER|REPLICATION_APPLIER/, l);
   assert.notEqual(acct, base.configs['crm-mysql-accounts'].content, '上面的替换要真的换上了');
   assert.deepEqual(JSON.parse(cfg.stdout).configs, { ...base.configs, 'crm-mysql-accounts': { ...base.configs['crm-mysql-accounts'], content: acct } });
   assert.equal(svcs.mysql.environment.CRM_DB_BACKUP_PASSWORD, 'c3');
@@ -2597,6 +2607,17 @@ test('B8-2 本机保留：超过 CRM_BACKUP_KEEP_DAYS 天的全量和它之前�
   writeFileSync(join(dest, names[2]), 'different');
   prune(home);
   assert.ok(existsSync(join(dir, names[2])), '异地内容对不上 = 没传到，不删');
+  // #166 复审 🟡1：过期的旧全量和它之前的 binlog 包，没传到异地（异地没有 / 内容不一样）就一个都不删；只删异地有、内容一样的
+  const h2 = backupHome({ CRM_BACKUP_KEEP_DAYS: '7' });
+  const dir2 = join(h2.home, 'backups');
+  mkdirSync(dir2, { mode: 0o700 });
+  const old = ['crm-full-20200101T030000Z.tar.age', 'crm-binlog-20200101T040000Z.tar.age', 'crm-full-20200102T030000Z.tar.age', 'crm-binlog-20200102T040000Z.tar.age', 'crm-full-20200103T030000Z.tar.age'];
+  for (const n of old) writeFileSync(join(dir2, n), n);
+  writeFileSync(join(h2.dest, old[1]), old[1]); // 第一天的 binlog 包传过；第一天的全量没传
+  writeFileSync(join(h2.dest, old[2]), 'different'); // 第二天的全量异地内容不一样
+  writeFileSync(join(h2.dest, old[3]), old[3]); // 第二天的 binlog 包传过
+  assert.equal(prune(h2.home).status, 0);
+  assert.deepEqual(readdirSync(dir2).sort(), [old[0], old[2], old[4]].sort(), '没传到的旧全量都留着；传过的 binlog 包删了；最新一份留着');
 });
 
 test('B8-2 crm setup（生产机）多问两项：备份公钥（age1 开头）、异地目的地（绝对路径、不在安装目录里）；把私钥粘进公钥那一项 → 不写、不显示、提醒私钥不能放服务器；启动检查另起一行说备份配好没有', () => {
@@ -2637,7 +2658,7 @@ function fakeMysqlbinlog(d) {
 }
 const RESTORE_TABLES = 'sys_param\tBASE TABLE\nrestore_state\tBASE TABLE\naudit_log\tBASE TABLE\n';
 
-test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管道给 age）→ 解开、核对 → 导出现在的审计表并加密（Q9）→ 迁移账号导入全量 → 备份账号回放之后的 binlog → 写暂停状态（恢复点 = 回放到的最后一条 binlog 时刻）→ 换证件卷；私钥哪里都没留下，明文临时目录删掉', () => {
+test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管道给 age）→ 解开、核对 → 导出现在的审计表并加密（Q9）→ 迁移账号导入全量 → 迁移账号回放之后的 binlog（备份账号只读）→ 写暂停状态（恢复点 = 回放到的最后一条 binlog 时刻）→ 换证件卷；私钥哪里都没留下，明文临时目录删掉', () => {
   const { home, dest } = backupHome();
   const f = encryptedBackup(home);
   const d = fakeDocker('', undefined, { tables: RESTORE_TABLES, dump: '-- 现在库里的审计表\nINSERT INTO audit_log VALUES (99);\n' });
@@ -2661,8 +2682,12 @@ test('B8-2 crm restore 加密全量：私钥隐藏输入（只在内存，经管
   assert.match(ins[imp + 2], /@backup = 'crm-full-\d{8}T\d{6}Z\.tar\.age'/);
   assert.match(ins[imp + 2], /-- restore\.sql 开始/);
   const calls = composeCalls(d);
-  const bkReplay = calls.findIndex((c) => c.includes('-ucrm_backup "$@" crm'));
-  assert.ok(bkReplay > 0, 'binlog 用备份账号回放');
+  // binlog 由迁移账号回放（备份账号只读，#166 复审 🔴1）：进 mysql 的调用和 mysqlIn 一一对应
+  // （mysqldump 那次标准输入是空的，mysqlIn 里没有它，这里也去掉）
+  const myCalls = d.calls().split('\n').filter((c) => c.startsWith('compose') && c.includes(' exec -T mysql ') && !c.includes(' exec mysqldump '));
+  assert.equal(myCalls.length, ins.length);
+  assert.match(myCalls[imp + 1], /-ucrm_migrate "\$@" crm _$/, 'binlog 用迁移账号回放');
+  assert.ok(!myCalls.some((c) => c.includes('-ucrm_backup')), '恢复时不用备份账号');
   assert.ok(calls.some((c) => c.includes('exec mysqldump') && c.endsWith('-ucrm_migrate crm audit_log')), '恢复前导出了审计表');
   // 证件卷换成备份里的
   assert.deepEqual(d.kycIn(), kycTar());
@@ -2780,6 +2805,90 @@ test('B8-2 机器检查：加密 / 解密只用公钥加密、私钥只经管道
   assert.doesNotMatch(text, /\$key"? *>/, '私钥不重定向进文件');
   assert.match(text, /RESTORE_STAGE="\$\(mktemp -d "\$CRM_HOME\/backups\/\.restore-XXXXXX"\)"/);
   assert.match(text, /^restore_cleanup\(\) \{ if \[ -n "\$RESTORE_STAGE" \]; then rm -rf -- "\$RESTORE_STAGE"; fi; return 0; \}$/m);
+});
+
+// ======================= #166 复审（crm-B8-2#2） =======================
+test('#166 复审 🟡2 上次被 kill -9 / 断电留下的明文临时目录（backups/.stage-*、.restore-*）：备份、加密恢复拿到备份锁后先清掉；名字不像 mktemp 建的、备份包本身不动', () => {
+  const { home } = backupHome();
+  const dir = join(home, 'backups');
+  mkdirSync(dir, { mode: 0o700 });
+  const plant = () => {
+    for (const n of ['.stage-a1B2c3', '.restore-Zz9yX8']) {
+      mkdirSync(join(dir, n), { recursive: true });
+      writeFileSync(join(dir, n, 'db.sql'), 'INSERT INTO audit_log VALUES (1); -- 明文');
+    }
+    mkdirSync(join(dir, '.stage-keep'), { recursive: true }); // 不是 6 位：不是 mktemp 建的，不碰
+  };
+  plant();
+  const d = fakeDocker('', resolvedProd(), { dump: FULL_DUMP, kyc: kycTar() });
+  const r = bk(['backup', '--full'], { home, d });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /清掉了上次中断留下的 2 个明文临时目录/);
+  assert.deepEqual(readdirSync(dir).filter((x) => /^\.(stage|restore)-/.test(x)).sort(), ['.stage-keep']);
+  assert.equal(pkgs(dir, 'full').length, 1, '这次的全量照常写好');
+  // 加密恢复：解开之前清残留，自己的临时目录用完也删
+  const f = encryptedBackup(home);
+  plant();
+  const d2 = fakeDocker('', undefined, { tables: RESTORE_TABLES, dump: '-- 审计\n' });
+  fakeMysqlbinlog(d2);
+  const r2 = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d2, `${AMOS.key}\n旧实例已停止\n`, { env: { CRM_HOME: home } });
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  assert.match(r2.stdout, /清掉了上次中断留下的 2 个明文临时目录/);
+  assert.deepEqual(readdirSync(dir).filter((x) => /^\.(stage|restore)-/.test(x)).sort(), ['.stage-keep']);
+  // 测试环境的 .sql.gz 恢复：拿锁后同样清
+  plant();
+  const h3 = tmp('crm-home-');
+  const f3 = backupFile();
+  mkdirSync(join(h3, 'backups', '.restore-Qq1Ww2'), { recursive: true });
+  const r3 = restoreRun(['restore', f3, '--operator', 'Amos'], sys(), fakeDocker(), '旧实例已停止\n', { env: { CRM_HOME: h3 } });
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  assert.ok(!existsSync(join(h3, 'backups', '.restore-Qq1Ww2')));
+});
+
+test('#166 复审 🟡3 restore 也用 backup_lock create：从没备份过（没有 backups 目录）也建目录、真拿到锁，恢复期间备份拿不到锁', () => {
+  for (const kind of ['sql.gz', 'age']) {
+    let home;
+    let f;
+    let d;
+    let input = '旧实例已停止\n';
+    if (kind === 'age') {
+      home = backupHome().home;
+      f = encryptedBackup(home);
+      d = fakeDocker('', undefined, { tables: RESTORE_TABLES, dump: '-- 审计\n' });
+      fakeMysqlbinlog(d);
+      input = `${AMOS.key}\n${input}`;
+    } else {
+      home = tmp('crm-home-');
+      f = backupFile();
+      d = fakeDocker();
+    }
+    assert.equal(existsSync(join(home, 'backups')), kind === 'age', '测试环境从没备份过：没有 backups 目录');
+    const probe = join(tmp('crm-probe-'), 'p');
+    // 恢复拿完锁后（等 crm update 那一步）另起一个进程试着拿备份锁：应该拿不到
+    const busy = `flock -n "$CRM_HOME/backups" true && echo free >> '${probe}' || echo held >> '${probe}'; return 1`;
+    const r = restoreRun(['restore', f, '--operator', 'Amos'], sys(), d, input, { env: { CRM_HOME: home }, busy });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(readFileSync(probe, 'utf8'), 'held\n', `${kind}：恢复期间备份锁被恢复占着`);
+    assert.ok(statSync(join(home, 'backups')).isDirectory());
+  }
+});
+
+test('#166 复审 🟡5 setup 粘私钥检测：去掉前后空白、不分大小写再判，对每一项都生效（不只是备份公钥那一项）；不写、不显示', () => {
+  const home = prodHome();
+  const before = readFileSync(join(home, '.env'), 'utf8');
+  const first = SETUP_ORDER[0];
+  const rest = '\n'.repeat(SETUP_ORDER.length - 1);
+  // 第一项：前后带空格的小写私钥 → 拒绝，再回车保留；备份公钥：带空格和 Tab 的私钥 → 拒绝，再填公钥
+  const input = `  ${AMOS.key.toLowerCase()}  \n\n${rest}\t${AMOS.key} \n${AMOS.pub}\n/srv/offsite-b82\n`;
+  const r = b8(['setup'], { d: fakeDocker(), home, input });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`${first}：输入的内容里有 age 私钥（AGE-SECRET-KEY），私钥不能放到服务器上，没写进去`));
+  assert.match(r.stdout, /CRM_BACKUP_AGE_RECIPIENT：这是 age 私钥（AGE-SECRET-KEY 开头），私钥不能放到服务器上，没写进去/);
+  const after = readFileSync(join(home, '.env'), 'utf8');
+  assert.ok(!after.toUpperCase().includes('AGE-SECRET-KEY'), '私钥没进 .env');
+  assert.equal(envOf(home)[first], Object.fromEntries(before.split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))[first], '第一项保留原值');
+  assert.equal(envOf(home).CRM_BACKUP_AGE_RECIPIENT, AMOS.pub);
+  assert.ok(!(r.stdout + r.stderr).toUpperCase().includes(AMOS.key.toUpperCase()), '屏幕上没有私钥');
 });
 
 // ======================= #163 审查 🟡（并进 B8-2 做） =======================

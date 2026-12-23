@@ -71,6 +71,16 @@ command -v age >/dev/null && command -v mysqlbinlog >/dev/null || fail "install 
 KEY_SHAPE='AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}'
 if sudo grep -rqsE "$KEY_SHAPE" "$HOME_DIR"; then fail "/opt/crm 里有私钥"; fi
 
+step "备份账号 crm_backup 只读（#166 复审 🔴1）：能读、能切 binlog；删、改、插、删表一律 1142 被拒"
+bkq() { docker exec -i crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_BACKUP_PASSWORD" exec mysql -N -B -ucrm_backup crm' <<<"$1"; }
+[ "$(bkq 'SELECT COUNT(*) > 0 FROM audit_log;')" = 1 ] || fail "crm_backup 读不了 audit_log"
+bkq 'FLUSH BINARY LOGS;' || fail "crm_backup 切不了 binlog"
+for w in 'DELETE FROM audit_log WHERE id > 0;' "UPDATE audit_log SET reason = 'x' WHERE id > 0;" "INSERT INTO sys_param (param_key, param_value, updated_at) VALUES ('mainflow.bk', '1', UTC_TIMESTAMP(3));" 'DROP TABLE sys_param;'; do
+  if out="$(bkq "$w" 2>&1)"; then fail "crm_backup 能写库：$w"; fi
+  [[ "$out" == *"ERROR 1142"* ]] || fail "crm_backup 写库没有按权限被拒（$w）：$out"
+done
+echo "✓ crm_backup 读、切 binlog 可以；DELETE / UPDATE / INSERT / DROP 都 1142 被拒"
+
 step "准备：库里写一行 A、证件卷里放一个假证件"
 probe_add a
 docker exec crm-crm-app-1 sh -c 'printf "%s" "%PDF-mainflow-probe" > /var/lib/crm/kyc/mainflow-probe.enc'

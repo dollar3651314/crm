@@ -1517,6 +1517,11 @@ SETUP_ITEMS=(
 )
 setup_names() { local it; for it in "${SETUP_ITEMS[@]}"; do printf '%s\n' "${it%%|*}"; done; }
 # 格式核对：只看格式和长度，不打印值。$1 格式，$2 值
+# 输入里有没有 age 私钥：去掉所有空白、转大写后找 AGE-SECRET-KEY-（#166 复审 🟡5）
+setup_is_age_identity() {
+  local t="${1//[[:space:]]/}"
+  [[ "${t^^}" == *AGE-SECRET-KEY-* ]]
+}
 setup_valid() {
   local v=$2
   case "$1" in
@@ -1611,10 +1616,15 @@ cmd_setup() {
         if [ -n "$cur" ]; then say "  $name：保留已填的"; else say "  $name：没填，跳过（之后可再执行 crm setup）"; fi
         ok=1; break
       fi
-      # 备份公钥那一项粘成了私钥：不写、不显示，提醒私钥不能放到服务器上（运维安全案例《恢复用的私钥只放在被备份的机器上》）
-      if [[ "$REPLY_LINE" =~ $AGE_IDENTITY_RE ]] || [[ "$REPLY_LINE" == AGE-SECRET-KEY-* ]]; then
+      # 粘成了 age 私钥（任何一项都查；去掉空白、不分大小写，带前后空格、换行、注释也认得出）：不写、不显示，提醒私钥不能放到服务器上
+      # （运维安全案例《恢复用的私钥只放在被备份的机器上》；#166 复审 🟡5）
+      if setup_is_age_identity "$REPLY_LINE"; then
         REPLY_LINE=""
-        say "  $name：这是 age 私钥（AGE-SECRET-KEY 开头），私钥不能放到服务器上，没写进去。私钥只存你的密码管理器；这里填 age1 开头的公钥"
+        if [ "$name" = CRM_BACKUP_AGE_RECIPIENT ]; then
+          say "  $name：这是 age 私钥（AGE-SECRET-KEY 开头），私钥不能放到服务器上，没写进去。私钥只存你的密码管理器；这里填 age1 开头的公钥"
+        else
+          say "  $name：输入的内容里有 age 私钥（AGE-SECRET-KEY），私钥不能放到服务器上，没写进去。私钥只存你的密码管理器；这里要的是 $hint"
+        fi
         continue
       fi
       if setup_valid "$fmt" "$REPLY_LINE"; then
@@ -1801,7 +1811,8 @@ backup_config_check() {
   v="$(env_value CRM_BACKUP_DEST)"; if [ -z "$v" ] || ! backup_dest_valid "$v"; then miss+=(CRM_BACKUP_DEST); fi
   if [ "${#miss[@]}" -eq 0 ]; then say "备份配置：通过"; else say "备份配置：缺或格式不对 ${miss[*]}（不挡启动；配好之前 crm-backup.timer 每小时一条高级提醒）"; fi
 }
-# 备份账号 crm_backup 连 crm 库（密码只在 mysql 容器的环境变量里）：切 binlog、读 binlog 列表、恢复时回放 binlog
+# 备份账号 crm_backup 连 crm 库（密码只在 mysql 容器的环境变量里）：切 binlog、读 binlog 列表、读 server_uuid。只读账号，写不了库（#166 复审 🔴1）；
+# 恢复时回放 binlog 用迁移账号（crm_mysql，compose.prod.yml 给了它 REPLICATION_APPLIER、SESSION_VARIABLES_ADMIN）
 crm_mysql_bk() {
   # shellcheck disable=SC2016 # 这段在容器里展开
   crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_BACKUP_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_backup "$@" crm' _ "$@"
@@ -1833,6 +1844,14 @@ backup_lock() {
   exec 8<"$dir" || return 1
   flock -n 8 || return 1
   CRM_BACKUP_LOCKED=1
+}
+# 上次被 kill -9 / 断电留下的明文临时目录（.stage-*、.restore-*，mktemp 建的）：拿到备份锁之后才删（锁保证没有别的备份 / 恢复正在用它们；#166 复审 🟡2）
+backup_sweep() {
+  local dir="$CRM_HOME/backups" n
+  [ -d "$dir" ] || return 0
+  n="$(find "$dir" -mindepth 1 -maxdepth 1 -type d \( -name '.stage-??????' -o -name '.restore-??????' \) -print -exec rm -rf -- {} + | wc -l)"
+  if [ "$n" != 0 ]; then say "清掉了上次中断留下的 $n 个明文临时目录（$dir/.stage-* / .restore-*）"; fi
+  return 0
 }
 # 中途失败：删这次的临时目录和半成品（里面是明文），上一份好的不动
 BACKUP_STAGE=""; BACKUP_TMP=""
@@ -2027,6 +2046,7 @@ cmd_backup() {
   # 定时器调的（--scheduled）遇到"正在恢复 / 锁被占"只跳过这一小时（退出码 0）；人手动执行的退出码 1
   if [ -e "$CRM_HOME/.restoring" ]; then say "跳过：正在恢复数据（$CRM_HOME/.restoring 在）"; [ "$mode" = --scheduled ] && exit 0; exit 1; fi
   backup_lock create || { say "跳过：另一次备份或 crm restore 正在执行（备份和恢复互斥）"; [ "$mode" = --scheduled ] && exit 0; exit 1; }
+  backup_sweep
   r="$(env_value CRM_BACKUP_AGE_RECIPIENT)"
   if ! [[ "$r" =~ $AGE_RECIPIENT_RE ]]; then alert_mail backup "没配备份公钥 CRM_BACKUP_AGE_RECIPIENT（用 crm setup 填 age1 开头的公钥）：这次没有备份"; ops_flush; exit 1; fi
   command -v age >/dev/null 2>&1 || { alert_mail backup "没有 age 命令（sudo apt-get install -y age）：这次没有备份"; ops_flush; exit 1; }
@@ -2304,6 +2324,9 @@ cmd_restore() {
       refuse restore "$op" "恢复前要先把现在的审计表导出加密（Q9），.env 里没有备份公钥 CRM_BACKUP_AGE_RECIPIENT：先执行 crm setup 填上，库没动"
     fi
     file="$(realpath -- "$file")"
+    # 解开之前先拿备份锁（解开的明文放在 backups 里，备份清残留时不能碰到它；#166 复审 🟡2、🟡3：restore 也建 backups 目录）
+    backup_lock create || refuse restore "$op" "crm backup 正在执行（备份和恢复互斥），库没动；稍后再执行"
+    backup_sweep
     trap restore_cleanup EXIT
     restore_open_encrypted "$file" "$until" || refuse restore "$op" "$RESTORE_WHY，库没动"
     point=$RESTORE_POINT
@@ -2341,7 +2364,8 @@ cmd_restore() {
   # 部署锁（第 8 批 B8-1）：crm rollback 正在换版本时不恢复
   deploy_lock || refuse restore "$op" "部署锁被占（crm rollback 或另一次 restore 正在执行），库没动；稍后再执行"
   # 备份锁（B8-2）：crm backup 正在跑时不恢复（备份和恢复互斥）
-  backup_lock || refuse restore "$op" "crm backup 正在执行（备份和恢复互斥），库没动；稍后再执行"
+  backup_lock create || refuse restore "$op" "crm backup 正在执行（备份和恢复互斥），库没动；稍后再执行"
+  [ "$enc" = 1 ] || backup_sweep # 加密备份上面已经清过（这时再清会删掉自己刚解开的目录）
   : > "$marker"
   while deploy_service_busy; do
     n=$((n + 1))
@@ -2385,11 +2409,11 @@ cmd_restore() {
       exit 1
     fi
   else
-    # 加密备份（B8-2）：① 迁移账号导入全量（触发器的 DEFINER 是它）→ ② 备份账号回放 binlog → ③ 迁移账号写暂停状态 → ④ 证件卷换成备份里的。哪一步失败后面都不做、应用不启动
+    # 加密备份（B8-2）：① 迁移账号导入全量（触发器的 DEFINER 是它）→ ② 迁移账号回放 binlog（备份账号只读，#166 复审 🔴1）→ ③ 迁移账号写暂停状态 → ④ 证件卷换成备份里的。哪一步失败后面都不做、应用不启动
     if ! { printf 'SET FOREIGN_KEY_CHECKS = 0;\n%s' "$drops"; gzip -dc -- "$RESTORE_STAGE/full/db.sql.gz"; printf 'SET FOREIGN_KEY_CHECKS = 1;\n'; } | crm_mysql; then
       alert "恢复失败：导入全量没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
     fi
-    if [ -n "$RESTORE_BINLOG" ] && ! crm_mysql_bk < "$RESTORE_BINLOG"; then
+    if [ -n "$RESTORE_BINLOG" ] && ! crm_mysql < "$RESTORE_BINLOG"; then
       alert "恢复失败：回放 binlog 没成功（全量已导入）。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
     fi
     if ! { printf '%s\n' "$vars"; restore_sql; } | crm_mysql; then
