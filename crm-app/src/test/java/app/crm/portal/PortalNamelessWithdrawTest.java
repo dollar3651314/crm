@@ -92,7 +92,19 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
         "SELECT DISTINCT actor_name FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ? AND object_id = ?", String.class, c, String.valueOf(fund));
     assertThat(submitActors).as("提交出金的审计经办人：客户号").containsExactly(no);
 
-    // 撤回待审出金：staging 上这条路以前事务外调要求事务的方法、和姓名无关地 500，修复在 #165（crm-arch-plainread）；#165 合并后在这里补"撤回 2xx、冻结回 0、
-    // 经办人是客户号"。撤回的经办人兜底（待付款挂起中撤回，同一个 customerName）见 WithdrawalNamelessContractTest
+    // 撤回待审出金（#165 修好事务后这条路 2xx）：冻结回 0、可用回 500；审批单变已撤回；提交、撤回的审计经办人都是客户号（没有姓名时兜底）
+    long approvalId = jdbc.queryForObject("SELECT id FROM approval WHERE ref_id = ? ORDER BY id DESC LIMIT 1", Long.class, String.valueOf(fund));
+    String countAudit = "SELECT COUNT(*) FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ? AND object_type = 'approval' AND object_id = ?";
+    int auditBefore = jdbc.queryForObject(countAudit, Integer.class, c, String.valueOf(approvalId));
+    JsonNode cancelled = body(postJson("/api/portal/withdrawals/nameless-wdr-1/cancel", Map.of(), session).andExpect(status().is2xxSuccessful()));
+    assertThat(cancelled.path("status").asString()).isEqualTo("WITHDRAWN");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, fund)).isEqualTo("WITHDRAWN");
+    assertThat(jdbc.queryForObject("SELECT frozen FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).as("冻结回 0").isEqualByComparingTo("0");
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id = ? AND kind = 'MAIN'", BigDecimal.class, c)).isEqualByComparingTo("500.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, approvalId)).as("审批单撤回").isEqualTo("WITHDRAWN");
+    assertThat(jdbc.queryForObject(countAudit, Integer.class, c, String.valueOf(approvalId))).as("撤回记了审计（对象是审批单）").isGreaterThan(auditBefore);
+    List<String> allActors = jdbc.queryForList("SELECT DISTINCT actor_name FROM audit_log WHERE actor_type = 'CUSTOMER' AND actor_id = ?"
+        + " AND ((object_type = 'fund_tx' AND object_id = ?) OR (object_type = 'approval' AND object_id = ?))", String.class, c, String.valueOf(fund), String.valueOf(approvalId));
+    assertThat(allActors).as("提交、撤回的审计经办人都是客户号").containsExactly(no);
   }
 }
