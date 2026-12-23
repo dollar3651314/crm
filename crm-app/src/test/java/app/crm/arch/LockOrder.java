@@ -199,6 +199,10 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // rule15-fix 第 1 个 PR 登记（规则 15 #31、#32、#7）：对账差异。恢复后孤儿差异导入加限制、撤限制、冲正扣回后撤挂起，锁客户行后要按最新的
+      // "这位客户还有没处理完的差异"决定加 / 撤，用 FOR SHARE 数（按 idx_recon_diff_customer 只锁这位客户的行）；之后才锁限制、钱包、出金单、审批单。
+      // 记差异的路径（入金冲正、对账、导入）插 recon_diff 时外键先对客户行加共享锁，都排在客户行之后，同向
+      new Level("对账差异", Set.of("recon_diff")),
       // 第 5 批 B5-4 登记（#96 审查 🟡2）：客户限制。风控加 / 解除限制先锁客户行再写 restriction；提佣提交、提佣审批通过要在快照已定的事务里看"佣金冻结"的最新状态，
       // 先锁客户行再 FOR SHARE 读 restriction（Restrictions#activeLocked）。排在客户行之后、IB 节点之前：读完限制才去锁钱包、提佣单
       new Level("客户限制", Set.of("restriction")),
@@ -269,6 +273,8 @@ final class LockOrder {
       Map.entry("app.crm.funds.transfer.TransferService#lock", "资金单"),
       Map.entry("app.crm.funds.transfer.TransferService#unfrozenAtLocked", "资金单"),
       Map.entry("app.crm.funds.transfer.AccountTransferService#lock", "资金单"),
+      // rule15-fix #3：入金冲正先锁入金单（客户行 → 资金单 → 钱包；入金单和划转单是不相交的两组行）
+      Map.entry("app.crm.funds.internal.FundTxServiceImpl#lockDepositForReversal", "资金单"),
       // 第 4 批派工前登记（不合并的登记分支；方法名照第 4 批任务书（三）B4-1 写死的）：出金锁出金单只经这一个方法，在钱包之后（Q1 A）。
       // 外包实现之前这个方法不存在，规则 6 会报"没有对应的加锁读"，所以不进 staging
       Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "出金单"),
@@ -277,6 +283,8 @@ final class LockOrder {
       Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单"),
       // 第 5 批 B5-4：提佣单只经这一个方法锁（任务书 -4 B5-4 写死的名字），在钱包之后（Q1 A）
       Map.entry("app.crm.rebate.internal.CommissionWithdrawalRepo#lockForUpdate", "提佣单"),
+      // rule15-fix #9：冻结 / 解冻佣金按客户锁待审提佣单（以前普通读）
+      Map.entry("app.crm.rebate.internal.CommissionWithdrawalRepo#lockPendingByCustomer", "提佣单"),
       // 第 5 批 B5-1 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：契约 H 规矩第 7 条写死的方法名（Q1 A）
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockTops", "IB 节点（顶级）"),
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockNodes", "IB 节点（其余）"),

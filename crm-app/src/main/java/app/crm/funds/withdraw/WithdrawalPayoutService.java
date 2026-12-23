@@ -364,15 +364,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     repo.lockWallet(customerId, Wallets.MAIN);
     List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
     int n = 0;
-    // 先审批单（审批层），再待付款原因（挂起原因层）；LockOrder 按源码顺序看。
-    for (WithdrawalRepo.Row row : open) {
-      if (!"PENDING".equals(row.status())) continue;
-      try {
-        if (addApprovalReason(row.id(), reason, text, actor)) n++;
-      } catch (BizException e) {
-        if (!"FINISHED".equals(e.code()) && !"WITHDRAWN".equals(e.code()) && !"STATE_CHANGED".equals(e.code())) throw e;
-      }
-    }
+    // 先审批单（审批层，两段式：先锁完所有审批单再锁原因行，规则 15 #21），再待付款原因（挂起原因层）；LockOrder 按源码顺序看。
+    // 某一张状态已变（FINISHED / WITHDRAWN / STATE_CHANGED）只跳过这一张
+    n += approvals.addSuspendForWithdrawals(pendingIds(open), reason, text, actor == null ? Audit.Actor.system() : actor);
     for (WithdrawalRepo.Row row : open) {
       if (WAIT_PAYMENT.equals(row.status()) && addPayoutReasonLocked(row, reason, text, actor)) n++;
     }
@@ -386,13 +380,16 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     repo.lockWallet(customerId, Wallets.MAIN);
     List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
     int n = 0;
-    for (WithdrawalRepo.Row row : open) {
-      if ("PENDING".equals(row.status()) && removeApprovalReason(row.id(), reason, actor)) n++;
-    }
+    n += approvals.removeSuspendForWithdrawals(pendingIds(open), reason, actor == null ? Audit.Actor.system() : actor);
     for (WithdrawalRepo.Row row : open) {
       if (WAIT_PAYMENT.equals(row.status()) && removePayoutReasonLocked(row.id(), reason, actor)) n++;
     }
     return n;
+  }
+
+  /** 待审批（PENDING）的出金单号，按出金单号从小到大（lockOpenByCustomer 已排好） */
+  private static List<Long> pendingIds(List<WithdrawalRepo.Row> rows) {
+    return rows.stream().filter(r -> "PENDING".equals(r.status())).map(WithdrawalRepo.Row::id).toList();
   }
 
   private boolean addApprovalReason(long withdrawalId, String code, String text, Audit.Actor actor) {
@@ -403,18 +400,19 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return approvals.removeSuspendForWithdrawal(withdrawalId, code, actor == null ? Audit.Actor.system() : actor);
   }
 
-  /** 回调冲正专用：钱包已锁，先审批单（PENDING）再待付款原因（WAIT_PAYMENT），不锁出金单。 */
+  /**
+   * 回调冲正专用：调用方已锁客户行；锁钱包 → 加锁读出金单（rule15-fix #3：以前普通读，排在锁审批单、挂起原因之前定下快照）→ 先审批单（PENDING，两段式）
+   * 再待付款原因（WAIT_PAYMENT）。
+   */
   @Override
   public int addReversalForCustomer(long customerId) {
     requireTx();
-    customers.lockForUpdate(customerId);
+    // 客户行由调用方先锁（接口注释；rule15-fix：调用方锁客户行后先锁入金单，这里再锁客户行会违反全局锁顺序；CallerLocksCustomerTest 守）
     repo.lockWallet(customerId, Wallets.MAIN);
-    int n = 0;
-    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
-      if ("PENDING".equals(row.status()) && addApprovalReason(row.id(), REVERSAL, reasonText(REVERSAL), Audit.Actor.system())) n++;
-    }
+    List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
+    int n = approvals.addSuspendForWithdrawals(pendingIds(open), REVERSAL, reasonText(REVERSAL), Audit.Actor.system());
     LocalDateTime now = ClockConfig.utc(clock);
-    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
+    for (WithdrawalRepo.Row row : open) {
       if (WAIT_PAYMENT.equals(row.status()) && suspendRepo.addReversalIfAbsent(row.id(), now)) n++;
     }
     return n;
@@ -424,10 +422,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   public int clearReversalForCustomer(long customerId) {
     requireTx();
     repo.lockWallet(customerId, Wallets.MAIN);
-    int n = 0;
-    for (WithdrawalRepo.Row row : repo.openByCustomer(customerId)) {
-      if ("PENDING".equals(row.status()) && removeApprovalReason(row.id(), REVERSAL, Audit.Actor.system())) n++;
-    }
+    int n = approvals.removeSuspendForWithdrawals(pendingIds(repo.lockOpenByCustomer(customerId)), REVERSAL, Audit.Actor.system());
     n += suspendRepo.removeByCustomerReason(customerId, REVERSAL, ClockConfig.utc(clock));
     return n;
   }

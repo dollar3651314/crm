@@ -1,5 +1,6 @@
 package app.crm.funds.adjustment;
 
+import app.crm.customer.api.Customers;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.withdraw.WithdrawalPayoutService;
 import app.crm.recon.api.ReconDiffs;
@@ -12,27 +13,34 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
-/** Q-D5 / Q-D6：调账提交后另开事务；锁钱包 → 查该客户未处理的 TOPUP 冲正差异 → 全部 DONE 才撤 REVERSAL。 */
+/**
+ * Q-D5 / Q-D6：调账提交后另开事务；锁客户行 → 加锁读该客户未处理的 TOPUP 冲正差异 → 锁钱包 → 全部 DONE 才撤 REVERSAL。
+ * 规则 15：以前先锁钱包再普通读数差异，快照定在之后锁出金单 / 审批单之前；改成按全局锁顺序（客户行 → 对账差异 → 钱包）都用加锁读，
+ * 和入金冲正（先锁客户行、再记差异、再挂起）同向。
+ */
 @Component
 public class AdjustmentReversalListener {
   private static final Logger log = LoggerFactory.getLogger(AdjustmentReversalListener.class);
   private final AdjustmentRepo repo;
   private final JdbcTemplate jdbc;
   private final WithdrawalPayoutService payouts;
+  private final Customers customers;
 
-  public AdjustmentReversalListener(AdjustmentRepo repo, JdbcTemplate jdbc, WithdrawalPayoutService payouts) {
+  public AdjustmentReversalListener(AdjustmentRepo repo, JdbcTemplate jdbc, WithdrawalPayoutService payouts, Customers customers) {
     this.repo = repo;
     this.jdbc = jdbc;
     this.payouts = payouts;
+    this.customers = customers;
   }
 
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void on(AdjustmentCommitted event) {
     try {
-      repo.lockWallet(event.customerId(), Wallets.MAIN);
-      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>?",
+      customers.lockForUpdate(event.customerId());
+      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE customer_id=? AND diff_type=? AND status<>? FOR SHARE",
           Long.class, event.customerId(), ReconDiffs.TOPUP_REVERSED, ReconDiffs.DONE);
+      repo.lockWallet(event.customerId(), Wallets.MAIN);
       if (open != null && open == 0) {
         payouts.clearReversalForCustomer(event.customerId());
       }

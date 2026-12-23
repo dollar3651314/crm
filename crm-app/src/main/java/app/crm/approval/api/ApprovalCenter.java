@@ -785,10 +785,42 @@ public class ApprovalCenter {
    * 调用方已按全局锁顺序锁好排在审批单之前的行；这里锁审批单 → 原因行。没有审批单、已撤回 / 已结束、已有同代码未撤原因时返回 false。
    */
   public boolean addSuspendCoded(String type, String refId, String code, String reason, Actor actor) {
+    return addSuspendCodedAll(type, List.of(refId), code, reason, actor, false) == 1;
+  }
+
+  /** 一批出金单的审批单各加一个带代码的挂起原因（按客户挂起：风控、冲正、恢复后差异）；两段式见 {@link #addSuspendCodedAll}。返回加了几张 */
+  public int addSuspendForWithdrawals(List<Long> withdrawalIds, String code, String reason, Actor actor) {
+    return addSuspendCodedAll("WITHDRAW", withdrawalIds.stream().map(String::valueOf).toList(), code, reason, actor, true);
+  }
+
+  /**
+   * 一批业务单的审批单各加一个带代码的挂起原因。<b>两段式</b>（rule15-fix，规则 15 #21）：先按传进来的顺序锁完所有审批单（审批单层），
+   * 再逐张加锁读还挂着的原因（挂起原因层）、插原因。以前逐张"锁审批单 → 普通读原因"：第一张的普通读定下快照，之后锁的审批单、出金上的原因读的都是旧状态；
+   * 改成逐张加锁读又会"锁过原因行再锁下一张审批单"，违反全局锁顺序。没有审批单、已撤回 / 已结束、已有同代码未撤原因的跳过；
+   * {@code skipChanged} 为真时，某一张状态已变（FINISHED / WITHDRAWN / STATE_CHANGED）只跳过这一张（按客户挂起的老行为），否则照抛。
+   */
+  public int addSuspendCodedAll(String type, List<String> refIds, String code, String reason, Actor actor, boolean skipChanged) {
     requireTx();
-    Approval a = repo.lockForUpdate(type, refId);
-    if (a == null || Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
-    List<Suspend> active = repo.activeSuspends(a.id());
+    List<Approval> locked = new ArrayList<>();
+    for (String refId : refIds) {
+      Approval a = repo.lockForUpdate(type, refId);
+      if (a != null) locked.add(a);
+    }
+    int n = 0;
+    for (Approval a : locked) {
+      try {
+        if (addSuspendLocked(a, code, reason, actor)) n++;
+      } catch (BizException e) {
+        if (!skipChanged || !List.of("FINISHED", "WITHDRAWN", "STATE_CHANGED").contains(e.code())) throw e;
+      }
+    }
+    return n;
+  }
+
+  /** 审批单已锁：加锁读还挂着的原因 → 没有同代码的才插 */
+  private boolean addSuspendLocked(Approval a, String code, String reason, Actor actor) {
+    if (Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
+    List<Suspend> active = repo.activeSuspendsForUpdate(a.id());
     if (active.stream().anyMatch(x -> code.equals(x.code()))) return false;
     LocalDateTime now = now();
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, null, WHY_SUSPENDED);
@@ -806,10 +838,32 @@ public class ApprovalCenter {
 
   /** 撤一个带代码的审批阶段挂起原因（{@link #addSuspendCoded} 的反向）；撤完没有别的原因才回待领取（要重新领取，R-17-05）。 */
   public boolean removeSuspendCoded(String type, String refId, String code, Actor actor) {
+    return removeSuspendCodedAll(type, List.of(refId), code, actor) == 1;
+  }
+
+  /** 一批出金单的审批单各撤一个带代码的挂起原因；两段式见 {@link #addSuspendCodedAll}。返回撤了几张 */
+  public int removeSuspendForWithdrawals(List<Long> withdrawalIds, String code, Actor actor) {
+    return removeSuspendCodedAll("WITHDRAW", withdrawalIds.stream().map(String::valueOf).toList(), code, actor);
+  }
+
+  /** 一批业务单的审批单各撤一个带代码的挂起原因。两段式（同 {@link #addSuspendCodedAll}）：先锁完所有审批单，再逐张加锁读原因、撤 */
+  public int removeSuspendCodedAll(String type, List<String> refIds, String code, Actor actor) {
     requireTx();
-    Approval a = repo.lockForUpdate(type, refId);
-    if (a == null) return false;
-    List<Suspend> active = repo.activeSuspends(a.id());
+    List<Approval> locked = new ArrayList<>();
+    for (String refId : refIds) {
+      Approval a = repo.lockForUpdate(type, refId);
+      if (a != null) locked.add(a);
+    }
+    int n = 0;
+    for (Approval a : locked) {
+      if (removeSuspendLocked(a, code, actor)) n++;
+    }
+    return n;
+  }
+
+  /** 审批单已锁：加锁读还挂着的原因 → 撤同代码的那条；撤完没有别的原因才回待领取（要重新领取，R-17-05） */
+  private boolean removeSuspendLocked(Approval a, String code, Actor actor) {
+    List<Suspend> active = repo.activeSuspendsForUpdate(a.id());
     Suspend s = active.stream().filter(x -> code.equals(x.code())).findFirst().orElse(null);
     if (s == null) return false;
     LocalDateTime now = now();

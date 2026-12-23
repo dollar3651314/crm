@@ -330,13 +330,15 @@ public class TopUpCallbackService {
     boolean[] applied = {false};
     tx.executeWithoutResult(s -> {
       customers.lockForUpdate(fund.customerId());
+      // 清首次入金放在标冲正之前（rule15-fix #3）：标冲正先锁入金单（「资金单」层），clearFirstDeposit 自己再锁客户行，放后面就是"锁过资金单再锁客户行"。
+      // 同一笔已经冲正过时这里改不到（首次入金早已清掉、ftd_deposit_id 不再是这张单），下面照旧按"重复冲正"返回
+      boolean wasFtd = customers.clearFirstDeposit(fund.customerId(), fund.id());
       boolean marked = funds.markReversed(fund.id(), Audit.Actor.system(), "TopUP 冲正 事件号 " + eventId);
       if (!marked) {
         insertCallback(eventId, type, "VALID", "DUPLICATE_REVERSED", fund.id(), fund.customerId(), customer.no(), crmChain,
             null, txid, raw, "同一笔入金已经冲正过", now());
         return;
       }
-      boolean wasFtd = customers.clearFirstDeposit(fund.customerId(), fund.id());
       reconDiffs.record(new NewDiff(fund.serverDay(), ReconDiffs.PARTY_TOPUP, ReconDiffs.TOPUP_REVERSED, fund.txNo(),
           fund.customerId(), fund.id(), amount, null, null, "TopUP 冲正 事件号 " + eventId
               + (reason == null || reason.isBlank() ? "" : "，原因：" + reason)));
