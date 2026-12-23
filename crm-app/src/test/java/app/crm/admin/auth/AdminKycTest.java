@@ -563,6 +563,24 @@ class AdminKycTest extends ApprovalTestSupport {
   }
 
   @Test
+  @DisplayName("B8-5（07 页第 4 节第 4 条）证件文件换 ID 读别人的：用自己能看的申请单号配别人的文件号 → 404、不给文件、不记\"查看证件\"；两边各自配对照常 200")
+  void 证件文件换ID读别人的() throws Exception {
+    long a = submit(customer());
+    long b = submit(customer());
+    long docA = firstDoc(a), docB = firstDoc(b);
+    Who cs = claimed(approvalOf(a), "客服看图");
+    Integer before = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND object_id = ?", Integer.class, String.valueOf(docB));
+    var r = getKyc("/api/admin/kyc/" + a + "/doc/" + docB, cs).andExpect(status().isNotFound()).andReturn();
+    assertThat(r.getResponse().getContentAsByteArray().length).as("不给文件内容").isLessThan(200);
+    assertThat(r.getResponse().getContentAsString()).contains("DOC_NOT_FOUND");
+    getKyc("/api/admin/kyc/" + b + "/doc/" + docA, cs).andExpect(status().isNotFound());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'kyc_doc' AND object_id = ?", Integer.class, String.valueOf(docB)))
+        .as("没记查看").isEqualTo(before);
+    getKyc("/api/admin/kyc/" + a + "/doc/" + docA, cs).andExpect(status().isOk());
+    getKyc("/api/admin/kyc/" + b + "/doc/" + docB, cs).andExpect(status().isOk());
+  }
+
+  @Test
   @DisplayName("AC-02-06 AC-37-05 Budi 已用同一证件号认证、Rina 护照国籍在不接受名单（IR）：审核页回 duplicateSuspected + Budi 的客户号、nationalityExcluded = IR；不自动拒，K1 照样能通过")
   void 疑似重复和证件国家在名单() throws Exception {
     String docNo = "E" + (10_000_000 + SEQ.incrementAndGet() * 7919 % 89_000_000);

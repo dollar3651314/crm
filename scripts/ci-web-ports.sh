@@ -5,7 +5,7 @@
 #
 #   ci-web-ports.sh pick                        打印"HTTP端口 HTTPS端口"：80、443 都空着就是"80 443"，否则挑一对空闲高端口；
 #                                               被占时把占用的进程打到标准错误（诊断）
-#   ci-web-ports.sh patch <crm目录> <HTTP> <HTTPS>  只改装好的那一份（<crm目录>/compose.public.yml 的两行端口映射、<crm目录>/crm 里
+#   ci-web-ports.sh patch <crm目录> <HTTP> <HTTPS>  只改装好的那一份（<crm目录>/compose.public.yml 的两行端口映射，改成 127.0.0.1:<高端口>；<crm目录>/crm 里
 #                                               port_holders 查的端口），每处先核对正好一处再改，改完再核对；"80 443"时什么都不改
 #
 # 只给 CI 用：仓库里的 deploy/crm、deploy/compose.public.yml 不动，生产机照旧只开 80 / 443、照旧查 80 / 443 有没有人占。
@@ -56,11 +56,13 @@ patch() { # $1 crm 目录 $2 HTTP $3 HTTPS
   local home=$1 h=$2 s=$3
   [[ "$h" =~ ^[0-9]+$ && "$s" =~ ^[0-9]+$ ]] || { echo "端口要是数字：$h $s" >&2; return 1; }
   if [ "$h $s" = "80 443" ]; then echo "80、443 空着，不改"; return 0; fi
-  replace_once "$home/compose.public.yml" '"0.0.0.0:80:80"' "\"0.0.0.0:$h:80\""
-  replace_once "$home/compose.public.yml" '"0.0.0.0:443:443"' "\"0.0.0.0:$s:443\""
+  # 映射到本机地址（127.0.0.1）：crm 的对外端口核对（B8-5，check_resolved）只许 web 把 80、443 原样对外，别的端口只能映射到本机；
+  # 改成 0.0.0.0:<高端口> 会被它拒、主流程起不来。主流程只从本机访问 web，用不着对外
+  replace_once "$home/compose.public.yml" '"0.0.0.0:80:80"' "\"127.0.0.1:$h:80\""
+  replace_once "$home/compose.public.yml" '"0.0.0.0:443:443"' "\"127.0.0.1:$s:443\""
   replace_once "$home/crm" '  for p in 80 443; do' "  for p in $h $s; do"
   replace_once "$home/crm" '/:(80|443)->/' "/:($h|$s)->/"
-  echo "已改（只在这台 CI 机器装好的 $home）：web 对外 $h → 80、$s → 443，port_holders 查 $h、$s"
+  echo "已改（只在这台 CI 机器装好的 $home）：web 改听本机 127.0.0.1 的 $h → 80、$s → 443，port_holders 查 $h、$s"
 }
 
 case "${1:-}" in
