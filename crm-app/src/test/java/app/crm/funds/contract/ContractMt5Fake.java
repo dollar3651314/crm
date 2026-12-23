@@ -52,6 +52,9 @@ final class ContractMt5Fake extends MtGatewayClient {
   /** 已执行的余额成交：ticket、login、comment、profit、time（服务器秒）、看得见没有 */
   private final List<Object[]> deals = new ArrayList<>();
 
+  /** 第 7 批 B7-4：为真时按单号查成交抛 502（和 MtGatewayClient.findDeals 查询失败一样），模拟"查询失败" */
+  volatile boolean failFind;
+
   ContractMt5Fake(Clock clock) {
     super("", "", Duration.ofSeconds(1), Duration.ofSeconds(1));
     this.clock = clock;
@@ -149,6 +152,7 @@ final class ContractMt5Fake extends MtGatewayClient {
   @SuppressWarnings("unchecked")
   public synchronized List<Map<String, Object>> findBalanceDeals(long login, String remark, Instant fromUtc, Instant toUtc) {
     if (fromUtc == null || toUtc == null || fromUtc.isAfter(toUtc)) throw new IllegalArgumentException("时间段要有、不能反");
+    if (failFind) throw new app.crm.common.error.BizException(502, "GATEWAY_DEAL_QUERY", "查成交失败，下一轮再查");
     long from = ServerTime.toMt5Seconds(fromUtc);
     long to = ServerTime.toMt5Seconds(toUtc);
     List<Map<String, Object>> found = new ArrayList<>();

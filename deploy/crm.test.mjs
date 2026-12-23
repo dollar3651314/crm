@@ -1613,3 +1613,74 @@ test('机器检查：set -o pipefail 下管道里不许用读到一半就退出�
   });
   assert.deepEqual(bad, [], '改成 sed -n 1p（读完全部输入）或 grep … >/dev/null');
 });
+
+// ---- 第 7 批 B7-4：crm restore-confirm（R-43-04、AC-43-05；拒绝路径都核：没进确认接口、库没动）----
+const LISTING = { groups: [
+  { group: 'ORPHAN_ADJUST', label: '了结孤儿差异的调账', count: 0, amount: '0.00', nos: [] },
+  { group: 'ADJUST', label: '其他已通过·等执行的调账', count: 1, amount: '10.00', nos: ['J1'] },
+  { group: 'TRANSFER', label: '待发的划转（钱包 ↔ MT5）', count: 1, amount: '20.00', nos: ['T1'] },
+  { group: 'PAYOUT', label: '出金（核对后标了再发的）', count: 1, amount: '80.00', nos: ['W2'] },
+], totalCount: 3, totalAmount: '110.00', digest: 'd'.repeat(64) };
+const httpJson = (code, body) => `HTTP/1.1 ${code} \r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`;
+/** restore-confirm：带 / 不带终端，输入 input；confirm_wait_s 可换 */
+const confirmRun = (args, d, input = '', { tty = true, home = tmp('crm-home-') } = {}) =>
+  spawnSync('bash', ['-c', `source "$1"; source "$2"; have_tty() { ${tty ? 'return 0' : 'return 1'}; }; shift 2; main "$@"`, '_', CRM, sys(), ...args], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: home, PATH: `${d.bin}:${process.env.PATH}` },
+    input,
+    encoding: 'utf8',
+  });
+
+test('B7-4 restore-confirm：列清单 → 输对总笔数 → 调确认接口（带预览的摘要、输入的笔数），打印"已确认"', () => {
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, '3\n');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /其他已通过·等执行的调账：1 笔，10\.00 USDT：J1/);
+  assert.match(r.stdout, /出金（核对后标了再发的）：1 笔，80\.00 USDT：W2/);
+  assert.match(r.stdout, /合计：3 笔，110\.00 USDT/);
+  assert.match(r.stdout, /✓ 已确认/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/restore/confirm-preview', '/internal/ops/restore/confirm']);
+  const [pre, conf] = d.execIn();
+  assert.equal(pre.operator, 'Amos');
+  assert.equal(pre.identity.loginUser, 'amos');
+  assert.equal(pre.digest, undefined);
+  assert.equal(conf.digest, 'd'.repeat(64));
+  assert.equal(conf.inputCount, 3);
+});
+
+test('B7-4 restore-confirm：输错的笔数原样交给 crm-app 判（不在脚本里放行），不是数字的记成 -1', () => {
+  for (const [input, want] of [['4\n', 4], ['三\n', -1], ['\n', -1]]) {
+    const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+    confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, input);
+    assert.equal(d.execIn()[1].inputCount, want, input);
+  }
+});
+
+test('B7-4 restore-confirm 拒绝：演练模式 / 没有终端 / 没输入（超时）/ 有挡确认的单 / 不在名单 → 退出码 1、没调确认接口；没 --confirm → 退出码 2、什么都不调', () => {
+  const verifyHome = tmp('crm-home-');
+  writeFileSync(join(verifyHome, '.verify-only'), '');
+  const cases = [
+    ['演练模式', fakeDocker('', resolved(), { exec: httpJson(200, LISTING) }), '3\n', { home: verifyHome }, /演练模式.*不能执行 restore-confirm/, ['/internal/ops/refused']],
+    ['没有终端', fakeDocker('', resolved(), { exec: httpJson(200, LISTING) }), '3\n', { tty: false }, /没有终端，不能输入总笔数；什么都没执行/, ['/internal/ops/restore/confirm-preview', '/internal/ops/refused']],
+    ['没输入（读到头 = 超时）', fakeDocker('', resolved(), { exec: httpJson(200, LISTING) }), '', {}, /5 分钟没输入总笔数；什么都没执行/, ['/internal/ops/restore/confirm-preview', '/internal/ops/refused']],
+    ['有挡确认的单', fakeDocker('', resolved(), { exec: httpJson(409, { code: 'RESTORE_BLOCKED', message: '还有 1 张单没核完', blockers: ['W9（出金·待财务确认）'] }) }), '3\n', {},
+      /不能确认（409）：还有 1 张单没核完\n {2}- W9（出金·待财务确认）/, ['/internal/ops/restore/confirm-preview']],
+  ];
+  for (const [why, d, input, o, msg, calls] of cases) {
+    const r = confirmRun(['restore-confirm', '--operator', 'Amos', '--confirm'], d, input, o);
+    assert.equal(r.status, 1, why + r.stdout + r.stderr);
+    assert.match(r.stdout, msg, why);
+    assert.deepEqual(resetCalls(d), calls, why);
+    assert.ok(!resetCalls(d).includes('/internal/ops/restore/confirm'), `${why}：没调确认接口`);
+    assert.deepEqual(composeCalls(d), [], `${why}：没动容器、没进 mysql`);
+  }
+  const d = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  const r = confirmRun(['restore-confirm', '--operator', 'Amos'], d, '3\n');
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /加 --confirm 再执行一次/);
+  assert.deepEqual(resetCalls(d), []);
+  const d2 = fakeDocker('', resolved(), { exec: httpJson(200, LISTING) });
+  const r2 = confirmRun(['restore-confirm', '--confirm'], d2, '3\n');
+  assert.equal(r2.status, 1);
+  assert.match(r2.stdout, /--operator 必填/);
+  assert.deepEqual(resetCalls(d2), ['/internal/ops/refused']);
+});

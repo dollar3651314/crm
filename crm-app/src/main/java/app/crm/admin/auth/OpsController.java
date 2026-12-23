@@ -100,7 +100,7 @@ class OpsController {
     return lastKick;
   }
 
-  private void check(HttpServletRequest req) {
+  void check(HttpServletRequest req) { // 包内可见：RestoreOpsController（B7-4）共用这两道关
     boolean local;
     try {
       local = InetAddress.getByName(req.getRemoteAddr()).isLoopbackAddress();

@@ -47,6 +47,8 @@
     "恢复数据": { "zh": "恢复数据", "en": "Restore data" },
     "恢复后关闭业务开关": { "zh": "恢复后关闭业务开关", "en": "Switches off after restore" },
     "恢复后资金单转换": { "zh": "恢复后资金单转换", "en": "Funding orders converted after restore" },
+    "恢复数据确认": { "zh": "恢复数据确认", "en": "Restore confirmed" },
+    "恢复确认后转人工": { "zh": "恢复确认后转人工", "en": "Sent to manual after restore confirm" },
     "核对结论": { "zh": "核对结论（★）", "en": "★ Restore check verdict" },
     "新建": { "zh": "新建", "en": "Create" },
     "领取": { "zh": "领取", "en": "Claim" },
@@ -114,6 +116,7 @@
   "objectTypes": {
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
     "nightly_run": { "zh": "夜间任务链（服务器日）", "en": "Nightly job chain (server day)" },
+    "restore_state": { "zh": "恢复数据状态", "en": "Restore state" },
     "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },
     "ib_application": { "zh": "IB 申请", "en": "IB application" },
     "ib_move_order": { "zh": "IB 换上级单", "en": "IB parent change order" },

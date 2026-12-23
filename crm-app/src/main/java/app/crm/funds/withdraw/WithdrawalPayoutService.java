@@ -524,6 +524,53 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return sent;
   }
 
+  // ------------------------------------------------------------------ 第 7 批 B7-4：恢复确认后发标了再发的出金
+
+  /** 恢复确认后要发的出金：核对标了再发（待付款、restore_check 还是 PENDING_CHECK）、没在挂起中；按单号先后，只读 */
+  public List<Long> restoreResendIds() {
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT' AND f.restore_check='PENDING_CHECK'"
+        + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL) ORDER BY f.id", Long.class);
+  }
+
+  /**
+   * 恢复确认后发一张标了再发的出金（R-43-05 ③、R-05-19、AC-05-74、AC-05-75 a）：原单号、新 Idempotency-Key（第 n+1 次），出金开关关着也发（开关只拦新提交）。
+   * 锁顺序同 {@link #resendRound}：钱包行 → 出金单；锁后再判状态和标记，发前查风控限制、欠款、冲正（R-05-20，有就挂起、不发）。
+   * 认领时同一事务清掉标记和旧的付款编号（旧编号是备份里的，TopUP 查不到才标的再发）；HTTP 在事务提交后发，409 查回照旧走 {@link #sendPayout}（AC-05-75 b～d）。
+   *
+   * @return true = 这次发出了
+   */
+  public boolean resendAfterRestore(long id) {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("resendAfterRestore 不能在事务里调（要发 HTTP）");
+    if (restore.pending()) return false;
+    WithdrawalRepo.Row peek = repo.byId(id);
+    if (peek == null || !WAIT_PAYMENT.equals(peek.status())) return false;
+    Boolean claimed = tx.execute(s -> {
+      WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
+      WithdrawalRepo.Row row = repo.lockForUpdate(id);
+      if (row == null || !WAIT_PAYMENT.equals(row.status()) || !row.restoreCheck()) return false;
+      if (!suspendRepo.lockActive(id).isEmpty()) return false;
+      if (!restrictions.canWithdraw(row.customerId())) {
+        addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
+        return false;
+      }
+      if (walletState.debt().signum() > 0) {
+        addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
+        return false;
+      }
+      if (hasUnresolvedReversal(row.customerId())) {
+        addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
+        return false;
+      }
+      funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "恢复数据确认后，核对标了再发的出金用原单号发出");
+      jdbc.update("UPDATE fund_tx SET restore_check='NONE', payout_no=NULL, payout_state=NULL, updated_at=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'",
+          ClockConfig.utc(clock), id);
+      return true;
+    });
+    if (!Boolean.TRUE.equals(claimed)) return false;
+    sendPayout(id);
+    return true;
+  }
+
   private boolean addPayoutReasonLocked(WithdrawalRepo.Row row, String reason, String text, Audit.Actor actor) {
     List<WithdrawalSuspendRepo.Row> active = suspendRepo.lockActive(row.id());
     if (!suspendRepo.add(row.id(), reason, ClockConfig.utc(clock), active)) return false;
