@@ -566,6 +566,27 @@ class SettlementContractTest extends CommissionCalcContractSupport {
     assertThat(of(w.b).status()).isEqualTo(SettlementOps.CREDITED);
   }
 
+  @Test
+  @DisplayName("规则 15 #14：日结汇总明细是加锁读（FOR SHARE），EXPLAIN 真实 SQL 走 idx_commission_item_ib_settle、不扫全表（settlement_id 没有索引，只按它筛会锁全表）")
+  void settleSumUsesIbSettleIndex() throws Exception {
+    twoDeals();
+    at(day.plusDays(1), 0, 20);
+    assertThat(settle.settle(day).outcome()).isEqualTo(SettlementOps.Outcome.DONE);
+    Settlement c = of(w.c);
+    // 取生产代码里的那一句（SettlementService 在 internal 包，契约测试不 import，反射读常量，免得这里抄一份走样）
+    java.lang.reflect.Field f = Class.forName("app.crm.rebate.internal.SettlementService").getDeclaredField("SUM_SQL");
+    f.setAccessible(true);
+    String sql = (String) f.get(null);
+    assertThat(sql).contains("FOR SHARE");
+    List<java.util.Map<String, Object>> plan = jdbc.queryForList("EXPLAIN " + sql, w.c, Date.valueOf(day), SettlementOps.ITEM_SETTLED, c.id());
+    assertThat(plan).hasSize(1);
+    assertThat(plan.get(0).get("key")).as("走 (ib_id, settle_day, status) 索引：" + plan).isEqualTo("idx_commission_item_ib_settle");
+    assertThat(plan.get(0).get("type")).as("不是全表扫描：" + plan).isNotEqualTo("ALL");
+    // 汇总值和日结单一致（C：两笔各 6.00）
+    assertThat(jdbc.queryForMap(sql.replace(" FOR SHARE OF i", ""), w.c, Date.valueOf(day), SettlementOps.ITEM_SETTLED, c.id()).get("amount").toString())
+        .isEqualTo("12.00");
+  }
+
   // ------------------------------------------------------------------ 闸门工具
 
   static void await(CountDownLatch l) {
