@@ -769,6 +769,58 @@ test('终端设备号 → 名字：虚拟终端、串口、hvc、/dev/console �
   assert.deepEqual(out.stdout.trim().split('\n'), ['tty1 Y', 'ttyS0 Y', 'hvc0 Y', 'console Y', 'pts/0 N', 'pts/1 N', 'pts/256 N', '无 N', '无 N']);
 });
 
+// ---------- crm admin-ip（prod-blockers#1：生产后台 IP 白名单的第一行从服务器上写）----------
+const IP_ROWS = (rows) => httpJson(200, { rows });
+test('admin-ip：add 执行人核对后进容器写一行、打印现在的白名单；list 只读；remove 最后一行没 --allow-empty 时照 crm-app 的 409 提示、带了才传 allowEmpty', () => {
+  let d = fakeDocker('', resolved(), { exec: IP_ROWS([{ cidr: '203.0.113.7', note: 'Amos 办公室', createdAt: '2026-12-23T10:00' }]) });
+  const r = crm(['admin-ip', 'add', '203.0.113.7', '--note', 'Amos 办公室', '--operator', 'Amos'], sys(), d, { SUDO_USER: 'amos' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/admin-ip']);
+  const body = d.execIn()[0];
+  assert.deepEqual([body.action, body.cidr, body.note, body.allowEmpty, body.operator, body.identity.loginUser], ['add', '203.0.113.7', 'Amos 办公室', false, 'Amos', 'amos']);
+  assert.match(r.stdout, /✓ 已加 203\.0\.113\.7（审计「后台 IP 白名单·添加」）/);
+  assert.match(r.stdout, /203\.0\.113\.7  Amos 办公室（2026-12-23T10:00 加）/);
+  assert.match(r.stdout, /合计 1 行/);
+  d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  const l = crm(['admin-ip', 'list'], sys(), d);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.equal(d.execIn()[0].action, 'list');
+  assert.match(l.stdout, /白名单是空的：生产后台一律拒绝登录/);
+  d = fakeDocker('', resolved(), { exec: httpJson(409, { code: 'LAST_ROW', message: '这是白名单的最后一行：删完生产后台谁都登不进（测试环境空表不限制）。确实要删就加 --allow-empty 再执行一次' }) });
+  const last = crm(['admin-ip', 'remove', '203.0.113.7', '--operator', 'Amos'], sys(), d);
+  assert.equal(last.status, 1);
+  assert.match(last.stdout, /✗ 没有改（409）：这是白名单的最后一行.*--allow-empty/);
+  assert.equal(d.execIn()[0].allowEmpty, false);
+  d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  const gone = crm(['admin-ip', 'remove', '203.0.113.7', '--operator', 'Amos', '--allow-empty'], sys(), d);
+  assert.equal(gone.status, 0, gone.stdout);
+  assert.equal(d.execIn()[0].allowEmpty, true);
+  assert.match(gone.stdout, /✓ 已删 203\.0\.113\.7/);
+});
+
+test('admin-ip 拒绝：用法错（缺子命令、缺地址、多参数、--note 用在 remove 上、--allow-empty 用在 add 上）退出 2 不进容器；不是 root 退出 2；不在允许名单 → 只记"拒绝"、不写；crm-app 拒掉全放开 → 退出 1、照它的原因说', () => {
+  for (const args of [['admin-ip'], ['admin-ip', 'add'], ['admin-ip', 'add', '--operator', 'Amos'], ['admin-ip', 'list', 'x'], ['admin-ip', 'remove', '1.2.3.4', '--note', 'x', '--operator', 'Amos'],
+    ['admin-ip', 'add', '1.2.3.4', '--allow-empty', '--operator', 'Amos'], ['admin-ip', 'add', '1.2.3.4', '--operator', 'Amos', '--confirm'], ['admin-ip', 'flush']]) {
+    const d = fakeDocker();
+    const r = crm(args, sys(), d);
+    assert.equal(r.status, 2, args.join(' ') + r.stdout);
+    assert.equal(d.calls(), '', `${args.join(' ')}：不进容器`);
+  }
+  let d = fakeDocker();
+  const nr = crm(['admin-ip', 'list'], sys({ ruid: 1000 }), d);
+  assert.equal(nr.status, 2);
+  assert.equal(d.calls(), '', '不是 root：不进容器');
+  d = fakeDocker();
+  const bad = crm(['admin-ip', 'add', '203.0.113.7', '--operator', 'Amos'], sys({ logs: { 70: accepted('amos', FP_BOB) } }), d);
+  assert.equal(bad.status, 1);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], '不在允许名单：只记拒绝，不调 admin-ip');
+  d = fakeDocker('', resolved(), { exec: httpJson(400, { code: 'TOO_BROAD', message: '0.0.0.0/0 太宽：等于不设白名单' }) });
+  const wide = crm(['admin-ip', 'add', '0.0.0.0/0', '--operator', 'Amos'], sys(), d);
+  assert.equal(wide.status, 1);
+  assert.match(wide.stdout, /✗ 没有改（400）：0\.0\.0\.0\/0 太宽/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/admin-ip'], '只调了这一次（拒绝审计由 crm-app 记）');
+});
+
 // ---------- crm admin-init（首位超管）、crm nightly --from-timer ----------
 const ADMIN_INIT = ['admin-init', '--email', 'amos@company.example', '--name', 'Amos', '--operator', 'Amos', '--confirm'];
 const BOOT_OK = 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"staffId":1,"link":"http://127.0.0.1:8081/admin/invite#abc","expiresAt":"2026-12-13 10:00"}';
