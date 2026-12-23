@@ -51,6 +51,8 @@ class LockOrderTest {
   @DisplayName("crm-app 生产代码：每个事务入口按全局锁顺序加锁，加锁读都登记了层、都走得到入口（锁顺序同类第 4 次，C165 ③）")
   void 生产代码按全局锁顺序加锁() throws IOException {
     Result r = LockOrder.analyze(read(MAIN), classpath(), Registry.production());
+    if (Boolean.getBoolean("lockorder.dump")) java.nio.file.Files.write(java.nio.file.Path.of(System.getProperty("lockorder.dumpFile", "target/lockorder-dump.txt")),
+        new java.util.TreeSet<>(LockOrder.DUMP));
     assertThat(r.problems()).as("锁顺序检查（全局锁顺序：" + Registry.production().orderText() + "）").isEmpty();
     assertThat(r.lockSites()).as("至少扫到了现有的加锁读（路径没写错）").isGreaterThanOrEqualTo(12);
     assertThat(r.entries()).as("至少认出了现有的事务入口").isGreaterThanOrEqualTo(30);
@@ -656,5 +658,22 @@ class LockOrderTest {
   void 改差异_事务外和别的表() {
     String svc = "class Svc { Db db;\n void job() { " + DIFF_UPDATE + " }\n @Transactional void entry() { " + APPROVAL + " db.query(\"UPDATE customer SET status = 'X' WHERE id = ?\"); }\n}\n";
     assertThat(run(svc).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 16（#177 复审 🔴B）：INSERT … ON DUPLICATE KEY UPDATE recon_diff 撞上已有行会改它，也按层查——锁了出金单之后记差异、没锁守护层 → 报；"
+      + "普通 INSERT 只插新行不算；表名解析")
+  void 改差异_插入撞上已有行() {
+    String odku = "db.query(\"INSERT INTO recon_diff (ref_no, seen_count) VALUES (?, 1) ON DUPLICATE KEY UPDATE seen_count = seen_count + 1\");";
+    String svc = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + " // W\n " + odku + " // D\n }\n}\n";
+    Result r = run(svc);
+    assertThat(r.problems()).as("改差异（规则 16）+ 插带客户外键的行（规则 17）各一条").hasSize(2);
+    assertThat(r.problems()).anySatisfy(p -> assertThat(p).startsWith(LockOrder.R_WRITE).contains("「钱包」", "「对账差异」recon_diff", at(svc, "// D")));
+    assertThat(r.problems()).anySatisfy(p -> assertThat(p).startsWith(LockOrder.R_FK).contains("「钱包」", "插 recon_diff", at(svc, "// D")));
+    String plain = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + "\n db.query(\"INSERT INTO recon_diff (ref_no) VALUES (?)\");\n }\n}\n";
+    assertThat(run(plain).problems()).as("普通 INSERT 不算改差异（规则 16），只报外键（规则 17）").singleElement().asString().startsWith(LockOrder.R_FK);
+    assertThat(LockOrder.upsertTable("INSERT IGNORE INTO crm.recon_diff (a) VALUES (?) ON DUPLICATE KEY UPDATE a = ?")).isEqualTo("recon_diff");
+    assertThat(LockOrder.upsertTable("INSERT INTO recon_diff (a) VALUES (?)")).isNull();
+    assertThat(LockOrder.writeLockTable("UPDATE recon_diff SET a = 1")).isEqualTo("recon_diff");
   }
 }
