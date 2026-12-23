@@ -119,6 +119,8 @@
     "认领对账差异": { "zh": "认领对账差异（MT5 后台改余额）", "en": "Acknowledge reconciliation diff (MT5 back-office balance)" },
     "提交核实关闭对账差异": { "zh": "提交核实关闭对账差异（等复核）", "en": "Submit diff close for review" },
     "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" },
+    "关闭划转": { "zh": "关闭划转 / 互转（应急开关）", "en": "Close transfers (emergency switch)" },
+    "打开划转": { "zh": "打开划转 / 互转（应急开关）", "en": "Reopen transfers (emergency switch)" },
     "核对证件密钥": { "zh": "核对证件密钥（crm verify-keys）", "en": "Verify document keys (crm verify-keys)" }
   },
   "objectTypes": {
