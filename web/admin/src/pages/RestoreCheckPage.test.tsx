@@ -16,6 +16,7 @@ const WD = {
   id: 9, txNo: 'WDR-261222-000009', customerNo: 'C8M3QZ7KD2X6', customerName: '张三', amount: '100.00', chain: 'TRC20', addressMasked: 'Tvd9ER…eSZv',
   status: 'PENDING_FIN_CONFIRM', prevStatus: 'PAYING', payoutNo: 'WD-1', payoutState: null, lastSentAt: '2026-12-22T07:00:00', gateAt: '2026-12-23T08:00:00',
   canResend: false, reviewing: false, suspendReasons: [], callbacks: [{ at: '2026-12-22T09:00:00', status: 'completed', txid: '0xabc', reason: null, held: true }], check: null,
+  failedBlockedReason: null as string | null,
 };
 const REVIEW = { ...WD, id: 10, txNo: 'WDR-261222-000010', reviewing: true, callbacks: [{ at: '2026-12-22T09:30:00', status: 'reviewing', txid: null, reason: null, held: true }] };
 const ADJ = { id: 20, txNo: 'ADJ-261222-000020', type: 'ADJUSTMENT', status: 'PENDING', frozenFailed: false, customerNo: 'C8M3QZ7KD2X7', customerName: '李四', amount: '30.00', createdAt: '2026-12-22T06:00:00', check: null };
@@ -117,4 +118,14 @@ test('B7-3 没有恢复记录：写"不用核对"；没有 ZJ-06：写没有权�
   renderAt('/funds/restore-check');
   expect(await screen.findByText('没有恢复核对的权限（ZJ-06）', {}, LONG)).toBeInTheDocument();
   expect(f.mock.calls.filter(([u]) => u === URL)).toHaveLength(0);
+});
+
+test('#157 🔴2：终态失败被拦（查回对不上 / TopUP 已付差异没处理）→ 行里写原因、"终态失败 → 退回"置灰，已付照常可点', async () => {
+  loggedIn({ [URL]: () => json(page({ withdrawals: [{ ...WD, failedBlockedReason: '查回金额/地址/链对不上，不能退回' }] })) }, FIN);
+  renderAt('/funds/restore-check');
+  const reason = await screen.findByTestId('failed-blocked-9', {}, LONG);
+  expect(reason).toHaveTextContent('不能标终态失败（退回钱包）：查回金额/地址/链对不上，不能退回');
+  const row = reason.closest('tr') as HTMLElement;
+  expect(within(row).getByRole('button', { name: '终态失败 → 退回' })).toBeDisabled();
+  expect(within(row).getByRole('button', { name: '已付 → 已完成' })).toBeEnabled();
 });

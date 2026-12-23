@@ -12,8 +12,10 @@ import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutOps;
 import app.crm.funds.contract.ScopedRestoreConversion;
 import app.crm.funds.withdraw.WithdrawalPayoutService;
+import app.crm.funds.withdraw.WithdrawalRepo;
 import app.crm.payment.deposit.TopUpCallbackService;
 import app.crm.payment.fake.FakeTopUp;
+import app.crm.recon.api.ReconDiffs;
 import app.crm.restore.api.RestoreConversion;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -84,6 +86,8 @@ class RestoreCheckTest extends ApprovalTestSupport {
   @Autowired WithdrawalPayoutService svc;
   @Autowired List<RestoreConversion> conversions;
   @Autowired org.springframework.transaction.PlatformTransactionManager txm;
+  @Autowired ReconDiffs reconDiffs;
+  @Autowired WithdrawalRepo wrepo;
 
   @BeforeEach
   void setUpTopUp() {
@@ -382,7 +386,7 @@ class RestoreCheckTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("B7-3 没有 ZJ-06（客服）→ 看核对页、下结论都 403，不改单")
+  @DisplayName("B7-3 没有 ZJ-06（客服）→ 看核对页、下结论、标已核对都 403，不改单、不记核对、不记审计")
   void noPermission() throws Exception {
     Who f = who("fn", "财务F1");
     Who cs = who("cs", "客服");
@@ -390,8 +394,11 @@ class RestoreCheckTest extends ApprovalTestSupport {
     WithdrawalPayoutOps.View w = approved(c, "100.00", f);
     restore(c);
     long a0 = count("SELECT COUNT(*) FROM audit_log WHERE action = '核对结论'");
+    getAs(BASE, OFFICE_IP, cs.c()).andExpect(status().isForbidden());
     post(BASE + "/withdrawals/" + w.id() + "/verdict", cs, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isForbidden());
+    post(BASE + "/items/" + w.id() + "/checked", cs, Map.of("note", "客服标已核对")).andExpect(status().isForbidden());
     assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(checks(w.id())).isZero();
     assertThat(count("SELECT COUNT(*) FROM audit_log WHERE action = '核对结论'")).isEqualTo(a0);
     post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isOk());
   }
@@ -429,5 +436,169 @@ class RestoreCheckTest extends ApprovalTestSupport {
     assertThat(audits()).as("审计不变").isEqualTo(a0);
     deliver(TOPUP.moveWithdrawal(w.payoutNo(), "completed", "0xb73none", null));
     assertThat(statusOf(w.id())).isEqualTo("DONE");
+  }
+
+  // ---------------------------------------------------------------- #157 审查跟进（B7-3#2）
+
+  @Test
+  @DisplayName("#157 🔴1：审批中的出金先标已核对，恢复期间再审批通过 → 待财务确认（恢复前记 PENDING）→ 出金清单这张算未核、还能下终态失败；已核对和出金结论各一条")
+  void checkedThenApproved() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = withdrawals.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal("50.00"), "b73-" + System.nanoTime());
+    restore(c);
+    post(BASE + "/items/" + w.id() + "/checked", f, Map.of("note", "审批中，恢复前后一致")).andExpect(status().isOk());
+    long aid = withdrawals.approvalId(w.id());
+    post("/api/admin/approvals/" + aid + "/claim", f).andExpect(status().isOk());
+    post("/api/admin/approvals/" + aid + "/approve", f).andExpect(status().isOk());
+    assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(jdbc.queryForObject("SELECT restore_prev_status FROM fund_tx WHERE id = ?", String.class, w.id()))
+        .as("恢复期间审批通过：恢复前记 PENDING").isEqualTo("PENDING");
+    JsonNode page = getOk(BASE, f);
+    JsonNode r = row(page, "withdrawals", w.id());
+    assertThat(r.get("prevStatus").asString()).isEqualTo("PENDING");
+    assertThat(r.get("check").isNull()).as("已核对不算出金结论").isTrue();
+    int checked0 = page.get("counts").get("withdrawals").get("checked").asInt(); // 别的用例留在同一轮里的单也在计数里，只看这张带来的变化
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 无此单", clock.instant())).andExpect(status().isOk());
+    assertThat(statusOf(w.id())).isEqualTo("REFUNDED");
+    assertThat(state(c).frozen()).isEqualByComparingTo("0.00");
+    assertThat(checks(w.id())).as("已核对一条、出金结论一条").isEqualTo(2);
+    JsonNode after = getOk(BASE, f);
+    assertThat(row(after, "withdrawals", w.id()).get("check").get("verdict").asString()).isEqualTo("FAILED");
+    assertThat(after.get("counts").get("withdrawals").get("checked").asInt()).as("这张下了出金结论才算已核").isEqualTo(checked0 + 1);
+  }
+
+  @Test
+  @DisplayName("#157 🟡1：标再发之后又一次恢复数据（新的一轮）→ 同一张单重新出现在出金清单、未核，能再下结论")
+  void secondRestoreRound() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = approved(c, "100.00", f);
+    restore(c);
+    clock.advance(Duration.ofHours(25));
+    f = relogin(f);
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("RESEND", "TopUP 查无此单", clock.instant())).andExpect(status().isOk());
+    jdbc.update("DELETE FROM restore_state");
+    clock.advance(Duration.ofHours(1));
+    restore(c);
+    assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
+    clock.advance(Duration.ofHours(25));
+    f = relogin(f);
+    JsonNode r = row(getOk(BASE, f), "withdrawals", w.id());
+    assertThat(r.get("check").isNull()).as("上一轮的结论不算这一轮").isTrue();
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 终态失败", clock.instant())).andExpect(status().isOk());
+    assertThat(statusOf(w.id())).isEqualTo("REFUNDED");
+    assertThat(checks(w.id())).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("#157 🔴2：查回金额 / 地址对不上的单 → 页上写原因，终态失败 409 WITHDRAW_REFUND_BLOCKED，不改单、不解冻、不记核对、不记审计；已付照常")
+  void failedBlockedByMismatch() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = approved(c, "100.00", f);
+    restore(c);
+    jdbc.update("UPDATE fund_tx SET payout_mismatch = 1 WHERE id = ?", w.id());
+    assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("对不上");
+    long a0 = audits();
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+    assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
+    assertThat(checks(w.id())).isZero();
+    assertThat(audits()).as("审计不变").isEqualTo(a0);
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("PAID", "TopUP 已付", clock.instant())).andExpect(status().isOk());
+    assertThat(statusOf(w.id())).isEqualTo("DONE");
+  }
+
+  @Test
+  @DisplayName("#157 🔴2（AC-05-54）：对账发现 TopUP 已付、差异没处理完 → 页上写原因，终态失败 409，不改单、不解冻、不记核对、不记审计")
+  void failedBlockedByPaidDiff() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = approved(c, "100.00", f);
+    restore(c);
+    assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").isNull()).isTrue();
+    assertThat(reconDiffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(clock.instant()), ReconDiffs.PARTY_TOPUP, ReconDiffs.PAYOUT_STATUS_MISMATCH,
+        w.txNo(), c, w.id(), new BigDecimal("100.00"), new BigDecimal("100.00"), "100.00", "TopUP 对账：已付款"))).isTrue();
+    assertThat(row(getOk(BASE, f), "withdrawals", w.id()).get("failedBlockedReason").asString()).contains("TopUP 已付款");
+    long a0 = audits();
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("WITHDRAW_REFUND_BLOCKED"));
+    assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
+    assertThat(checks(w.id())).isZero();
+    assertThat(audits()).as("审计不变").isEqualTo(a0);
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("PAID", "TopUP 已付", clock.instant())).andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("#157 🟡3 数据范围：只看名下的员工（有 ZJ-06）→ 名下外的单不在页上，下结论 / 标已核对 404，不改单、不记核对、不记审计；名下的看得到")
+  void dataScope() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = approved(c, "100.00", f);
+    long c2 = customer("1000.00");
+    WithdrawalPayoutOps.View approving = withdrawals.submit(c2, "TRC20", TRON_ADDRESS, new BigDecimal("50.00"), "b73-" + System.nanoTime());
+    restore(c, c2);
+    String name = "b73-own-" + System.nanoTime();
+    jdbc.update("INSERT INTO role (name, data_scope, builtin, status, created_at) VALUES (?, 'OWN', 0, 'ACTIVE', UTC_TIMESTAMP(3))", name);
+    long role = jdbc.queryForObject("SELECT id FROM role WHERE name = ?", Long.class, name);
+    jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?, 'ZJ-06')", role);
+    Staff s = staff("op", "名下财务");
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", role, s.id());
+    Who own = new Who(s, login(s, OFFICE_IP));
+    JsonNode page = getOk(BASE, own);
+    assertThat(row(page, "withdrawals", w.id())).isNull();
+    assertThat(row(page, "marked", approving.id())).isNull();
+    long a0 = audits();
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", own, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isNotFound());
+    post(BASE + "/items/" + approving.id() + "/checked", own, Map.of("note", "看过")).andExpect(status().isNotFound());
+    assertThat(statusOf(w.id())).isEqualTo("PENDING_FIN_CONFIRM");
+    assertThat(state(c).frozen()).isEqualByComparingTo("100.00");
+    assertThat(checks(w.id()) + checks(approving.id())).isZero();
+    assertThat(audits()).as("审计不变").isEqualTo(a0);
+    jdbc.update("UPDATE customer SET sales_id = ? WHERE id IN (?, ?)", s.id(), c, c2);
+    JsonNode mine = getOk(BASE, own);
+    assertThat(row(mine, "withdrawals", w.id())).as("名下的看得到").isNotNull();
+    post(BASE + "/items/" + approving.id() + "/checked", own, Map.of("note", "看过")).andExpect(status().isOk());
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", own, verdict("FAILED", "TopUP 失败", clock.instant())).andExpect(status().isOk());
+    cleanup(c2, approving.id());
+  }
+
+  @Test
+  @DisplayName("#157 🟡3：不在核对清单里的单（没打待核对标的审批中出金）标已核对 → 409 NOT_TO_CHECK，不记核对、不记审计")
+  void notInList() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = withdrawals.submit(c, "TRC20", TRON_ADDRESS, new BigDecimal("50.00"), "b73-" + System.nanoTime());
+    long other = customer("10.00");
+    restore(other);
+    assertThat(jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id = ?", String.class, w.id())).isEqualTo("NONE");
+    long a0 = audits();
+    post(BASE + "/items/" + w.id() + "/checked", f, Map.of("note", "看过")).andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value("NOT_TO_CHECK"));
+    assertThat(checks(w.id())).isZero();
+    assertThat(audits()).as("审计不变").isEqualTo(a0);
+    cleanup(c, w.id());
+  }
+
+  @Test
+  @DisplayName("#157 🟡4：标了再发的单（restore_check 还在）恢复确认前的自动重发不捡：闸门开了 resendRound 也不发，TopUP 0 次请求、仍是待付款")
+  void resendRoundSkipsMarked() throws Exception {
+    Who f = who("fn", "财务F1");
+    long c = customer("1000.00");
+    WithdrawalPayoutOps.View w = approved(c, "100.00", f);
+    restore(c);
+    clock.advance(Duration.ofHours(25));
+    f = relogin(f);
+    post(BASE + "/withdrawals/" + w.id() + "/verdict", f, verdict("RESEND", "TopUP 查无此单", clock.instant())).andExpect(status().isOk());
+    jdbc.update("UPDATE restore_state SET pending = 0");
+    assertThat(wrepo.waitPaymentIds(200)).doesNotContain(w.id());
+    int req0 = TOPUP.requests.size();
+    svc.resendRound();
+    assertThat(statusOf(w.id())).isEqualTo("WAIT_PAYMENT");
+    assertThat(TOPUP.requests.size()).as("不发").isEqualTo(req0);
+    cleanup(c, w.id());
   }
 }

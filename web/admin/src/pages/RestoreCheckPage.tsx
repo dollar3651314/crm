@@ -17,6 +17,7 @@ interface WdRow {
   id: number; txNo: string; customerNo: string | null; customerName: string | null; amount: string; chain: string; addressMasked: string;
   status: string; prevStatus: string | null; payoutNo: string | null; payoutState: string | null; lastSentAt: string | null; gateAt: string;
   canResend: boolean; reviewing: boolean; suspendReasons: string[]; callbacks: Callback[]; check: Check | null;
+  failedBlockedReason: string | null;
 }
 interface OtherRow {
   id: number; txNo: string; type: string; status: string; frozenFailed: boolean; customerNo: string | null; customerName: string | null;
@@ -126,9 +127,12 @@ export function RestoreCheckPage() {
     { title: t('restoreCheck.verdictCol'), key: 'act', render: (_: unknown, r: WdRow) => (r.check ? verdictTag(r.check) : (
       <Space direction="vertical" size={4}>
         {r.reviewing && <Tag color="gold">{t('restoreCheck.reviewing')}</Tag>}
+        {r.failedBlockedReason && (
+          <Typography.Text type="danger" data-testid={`failed-blocked-${r.id}`}>{t('restoreCheck.failedBlocked', { reason: r.failedBlockedReason })}</Typography.Text>
+        )}
         <Space wrap>
           <Button size="small" disabled={r.reviewing} onClick={() => openVerdict(r, 'PAID')}>{t('restoreCheck.btn.PAID')}</Button>
-          <Button size="small" disabled={r.reviewing} onClick={() => openVerdict(r, 'FAILED')}>{t('restoreCheck.btn.FAILED')}</Button>
+          <Button size="small" disabled={r.reviewing || !!r.failedBlockedReason} onClick={() => openVerdict(r, 'FAILED')}>{t('restoreCheck.btn.FAILED')}</Button>
           <Button size="small" disabled={r.reviewing || !r.canResend} title={r.canResend ? undefined : t('restoreCheck.beforeGate', { at: at(r.gateAt) })}
             onClick={() => openVerdict(r, 'RESEND')}>{t('restoreCheck.btn.RESEND')}</Button>
         </Space>

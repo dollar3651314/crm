@@ -2255,6 +2255,7 @@
     "callbacks": "TopUP 回调（恢复后，只记录）",
     "noCallback": "没收到",
     "verdictCol": "核对",
+    "failedBlocked": "不能标终态失败（退回钱包）：{{reason}}",
     "reviewing": "TopUP 审核中，等出结果再核",
     "btn": {
       "PAID": "已付 → 已完成",

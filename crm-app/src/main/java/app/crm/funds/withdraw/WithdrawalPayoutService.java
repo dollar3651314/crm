@@ -485,6 +485,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
         WithdrawalRepo.Row row = repo.lockForUpdate(id);
         if (row == null || !WAIT_PAYMENT.equals(row.status())) return false;
+        if (row.restoreCheck()) return false; // B7-3 标了再发：等 B7-4 确认后按顺序发，这里不捡（#157 审查 🟡4）
         if (!suspendRepo.lockActive(id).isEmpty()) return false;
         if (!restrictions.canWithdraw(row.customerId())) {
           addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
@@ -1251,12 +1252,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   private RefundInfo refundInfo(WithdrawalRepo.Row r) {
-    if (r.payoutMismatch()) return new RefundInfo(false, "查回金额/地址/链对不上，不能退回", false);
+    if (r.payoutMismatch()) return new RefundInfo(false, MISMATCH_BLOCK, false);
     if (REFUNDED.equals(r.status())) return new RefundInfo(false, "已经退回钱包", false);
     if (DONE.equals(r.status())) return new RefundInfo(false, "已完成，不能退回", false);
     // B6-5（R-13-07、AC-05-54）：对账发现 TopUP 已付款、差异还没处理完 → 不能退回。退回事务里在锁住出金单之后再调一次（锁后再查）
-    Long paid = reconDiffs.openDiff(r.customerId(), ReconDiffs.PAYOUT_STATUS_MISMATCH, r.txNo());
-    if (paid != null) return new RefundInfo(false, "TopUP 已付款（对账差异 " + paid + "）", false);
+    String paid = paidDiffBlock(r.customerId(), r.txNo());
+    if (paid != null) return new RefundInfo(false, paid, false);
     if ("REJECTED".equals(r.payoutState()) || "FAILED".equals(r.payoutState()) || "CLOSED".equals(r.payoutState())) {
       return new RefundInfo(true, null, false);
     }
@@ -1273,6 +1274,22 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   private record RefundInfo(boolean ok, String reason, boolean manualCheck) {}
+
+  private static final String MISMATCH_BLOCK = "查回金额/地址/链对不上，不能退回";
+
+  private String paidDiffBlock(long customerId, String txNo) {
+    Long paid = reconDiffs.openDiff(customerId, ReconDiffs.PAYOUT_STATUS_MISMATCH, txNo);
+    return paid == null ? null : "TopUP 已付款（对账差异 " + paid + "）";
+  }
+
+  /**
+   * B7-3（#157 审查 🔴2）：恢复核对"终态失败"退回钱包前，和 {@link #refund} 同样的两道拦截——查回金额 / 地址 / 链对不上、
+   * 对账发现 TopUP 已付款且差异没处理完（AC-05-54）。拦就返回原因，放行返回 null；调用方锁住出金单后再调一次。
+   */
+  String topUpRefundBlock(boolean payoutMismatch, long customerId, String txNo) {
+    if (payoutMismatch) return MISMATCH_BLOCK;
+    return paidDiffBlock(customerId, txNo);
+  }
 
   // ---------------------------------------------------------------- 第 6 批 B6-5 出金付款对账
 

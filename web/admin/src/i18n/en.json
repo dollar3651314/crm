@@ -2255,6 +2255,7 @@
     "callbacks": "TopUP callbacks after restore (recorded only)",
     "noCallback": "None",
     "verdictCol": "Check",
+    "failedBlocked": "Cannot mark as finally failed (refund to wallet): {{reason}}",
     "reviewing": "TopUP is still reviewing; check after the result",
     "btn": {
       "PAID": "Paid → done",
