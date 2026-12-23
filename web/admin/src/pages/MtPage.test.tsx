@@ -346,6 +346,39 @@ test('AC-01-06 AC-04-03 设置 › 应急开关（XT-05）：关注册要写原�
   expect(await screen.findByText('没有权限', {}, LONG)).toBeInTheDocument();
 });
 
+test('AC-05-53（B7-7）设置 › 应急开关 › 出金限额：显示"改邮箱后禁出金（小时）"当前值 24，改成 48 写原因保存，PUT 带 emailChangeHoldHours: 48', async () => {
+  let wd = { enabled: true, min: 10, maxPerTx: 50000, maxPerDay: 100000, makeupHoldHours: 24, ratePerMinute: 3, emailChangeHoldHours: 24 };
+  const f = loggedIn({
+    '/api/admin/register/switch': () => json({ paused: false, reason: '' }),
+    '/api/admin/mt/open/pause': () => json({ paused: false }),
+    '/api/admin/settings/deposit': () => json({ enabled: true, reason: '', chains: ['TRC20'] }),
+    '/api/admin/settings/withdraw': (init) => {
+      if (init?.method === 'PUT') {
+        const b = JSON.parse(String(init.body)) as typeof wd & { reason: string };
+        wd = { ...wd, emailChangeHoldHours: b.emailChangeHoldHours };
+      }
+      return json(wd);
+    },
+  }, { ...ME, perms: ['XT-05'] });
+  renderAt('/settings/switches');
+  const input = await screen.findByTestId('sw-wd-email-hold', {}, LONG);
+  expect(screen.getByTestId('sw-withdraw-limits')).toHaveTextContent('改邮箱后禁出金（小时）');
+  expect(input).toHaveValue('24');
+  const user = setupUser();
+  await user.tripleClick(input);   // 全选后直接输（clear 会被 onChange 回填成下限 1，再输就成了 148）
+  await user.keyboard('48');
+  await user.click(screen.getByTestId('sw-wd-save'));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  await user.type(within(dialog).getByLabelText('原因（必填，写进审计）'), '改邮箱后多观察一天');
+  await user.click(within(dialog).getByRole('checkbox'));
+  await user.click(within(dialog).getByRole('button', { name: '保存出金限额' }));
+  expect(await screen.findByTestId('done', {}, LONG)).toHaveTextContent('出金限额已保存');
+  const puts = bodyOf(f, '/api/admin/settings/withdraw') as Array<Record<string, unknown>>;
+  expect(puts).toHaveLength(1);
+  expect(puts[0]).toMatchObject({ emailChangeHoldHours: 48, makeupHoldHours: 24, reason: '改邮箱后多观察一天' });
+  await waitFor(() => expect(screen.getByTestId('sw-wd-email-hold')).toHaveValue('48'), LONG);
+});
+
 const levOrder = (id: number, over: object = {}) => ({
   id, orderNo: `LV-${id}`, customerId: 7, customerNo: 'KH-20261216-0007', customerName: '客户七', login: 5100231, from: 100, to: 500, status: 'MANUAL', reason: '做短线',
   error: 'MT5 超时', createdAt: '2026-12-16T08:00:00', finishedAt: null, approvalStatus: null, rejectReason: null, ...over,

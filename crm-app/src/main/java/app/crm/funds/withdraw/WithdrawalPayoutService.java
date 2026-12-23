@@ -153,10 +153,11 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
 
     String c = chain(chain);
-    // R-05-02 原文顺序：限制出金 → 单笔 / 当天上限 → 下限 → 地址格式 → 出金开关 → 欠款 → 可用余额 → 可出金额。
+    // R-05-02 原文顺序：限制出金 → 改邮箱后 N 小时内 → 单笔 / 当天上限 → 下限 → 地址格式 → 出金开关 → 欠款 → 可用余额 → 可出金额。
     if (!restrictions.canWithdraw(customerId)) {
       throw new BizException(409, "WITHDRAW_RESTRICTED", "暂不能出金，请联系客服");
     }
+    rejectIfEmailJustChanged(customerId, s.emailChangeHoldHours());
     if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
       throw new BizException(400, "AMOUNT_INVALID", "金额必须大于 0、最多两位小数");
     }
@@ -231,6 +232,19 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         throw new BizException(409, FundTxService.REQUEST_ID_USED, "请求编号已用过");
       }
       return view(again);
+    }
+  }
+
+  /**
+   * 第 7 批 B7-7（R-05-02、AC-05-53）：改邮箱后 {@code hours} 小时内不能出金。按 {@code customer.email_changed_at} + 时长判，
+   * 现在（crm 时钟）<b>早于</b>解禁时刻就拦：改后 23:59:59 拦、正好 24:00:00 放。没改过（空）不拦。只读、不写任何东西（拒绝没有副作用）。
+   */
+  private void rejectIfEmailJustChanged(long customerId, int hours) {
+    LocalDateTime changed = customers.emailChangedAt(customerId);
+    if (changed == null) return;
+    java.time.Instant unlock = changed.toInstant(ZoneOffset.UTC).plus(Duration.ofHours(hours));
+    if (clock.instant().isBefore(unlock)) {
+      throw new BizException(409, "WITHDRAW_EMAIL_CHANGED", "改邮箱后 " + hours + " 小时内不能出金", Map.of("hours", hours));
     }
   }
 

@@ -135,6 +135,13 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public LocalDateTime emailChangedAt(long id) {
+    List<LocalDateTime> l = jdbc.query("SELECT email_changed_at FROM customer WHERE id = ?",
+        (rs, i) -> rs.getObject(1, LocalDateTime.class), id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  @Override
   public void setParentIb(long id, Long parentIbCustomerId, LocalDateTime atUtc) {
     jdbc.update("UPDATE customer SET parent_ib_id = ?, updated_at = ? WHERE id = ?", parentIbCustomerId, atUtc, id);
   }

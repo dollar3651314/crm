@@ -1612,6 +1612,7 @@
     "wdMaxPerTx": "Max per transaction (USDT)",
     "wdMaxPerDay": "Daily max (USDT)",
     "wdHold": "Makeup hold (hours)",
+    "wdEmailHold": "No withdrawals after email change (hours)",
     "wdRate": "Per minute",
     "saveLimits": "Save withdrawal limits",
     "limitsWarn": "Changes apply to new submissions immediately; requests already in review or payout keep the old rules.",

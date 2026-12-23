@@ -90,6 +90,25 @@ test('AC-05-08 提交响应超时：提示结果不明、按请求编号显示�
   expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toHaveLength(1);
 });
 
+test('AC-05-53 改邮箱后 24 小时内：提交提示“改邮箱后 24 小时内不能出金”（小时数取后端回的 hours）；英文界面同样提示', async () => {
+  const calls = backend({
+    'GET /api/portal/withdrawals': { body: { items: [] } },
+    'POST /api/portal/withdrawals': { status: 409, body: { code: 'WITHDRAW_EMAIL_CHANGED', message: '改邮箱后 24 小时内不能出金', hours: 24 } },
+  });
+  renderAt();
+  await screen.findByTestId('wd-quote', {}, { timeout: 10_000 });
+  await userEvent.type(screen.getByTestId('wd-address'), ADDRESS);
+  await userEvent.type(screen.getByTestId('wd-amount'), '100');
+  await userEvent.type(screen.getByTestId('wd-code'), '123456');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  expect(await screen.findByTestId('wd-notice')).toHaveTextContent('改邮箱后 24 小时内不能出金');
+  expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/portal/withdrawals')).toHaveLength(1);
+
+  await i18n.changeLanguage('en');
+  await userEvent.click(screen.getByTestId('wd-submit'));
+  await waitFor(() => expect(screen.getByTestId('wd-notice')).toHaveTextContent('Withdrawals are unavailable for 24 hours after an email change.'));
+});
+
 test('AC-05-06 被限制出金：提交提示“暂不能出金，请联系客服”', async () => {
   const calls = backend({
     'GET /api/portal/withdrawals': { body: { items: [] } },

@@ -1613,6 +1613,7 @@
     "wdMaxPerDay": "每日上限（USDT）",
     "wdHold": "补单限制（小时）",
     "wdRate": "每分钟次数",
+    "wdEmailHold": "改邮箱后禁出金（小时）",
     "saveLimits": "保存出金限额",
     "limitsWarn": "修改后立即对新提交生效；已在审批、付款中的单按原规则走。",
     "limitsDone": "出金限额已保存。"
