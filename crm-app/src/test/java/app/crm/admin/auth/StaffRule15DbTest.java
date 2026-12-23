@@ -171,8 +171,8 @@ class StaffRule15DbTest extends ConcurrencySupport {
       Future<Long> a = pool.submit(() -> staffService.create(saCtx(sa), email, "R15 甲", op, "新建", true));
       await(g, a, "新建员工甲");
       Future<Long> b = pool.submit(() -> staffService.create(saCtx(sa), email, "R15 乙", roleId("cs"), "新建", true));
-      long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
-      while (userLockWaits() < 1 && !b.isDone() && System.nanoTime() < end) Thread.sleep(20);
+      // 等"在等邮箱锁（命名锁）的连接"数到 1（LockWaits.await 只要一个计数函数，这里数命名锁，不数行锁）
+      LockWaits.await(env, LockWaits.threadId(g), this::userLockWaits, 1, List.of(b), "等邮箱锁的新建员工乙");
       assertThat(b.isDone()).as("同邮箱的另一笔新建应当在等邮箱锁").isFalse();
       assertThat(userLockWaits()).as("在等邮箱锁的连接").isEqualTo(1);
       g.rollback();
