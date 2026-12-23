@@ -80,10 +80,10 @@ test('绕过：索引里写着已经删掉的文件、入口文件不指向地�
 const FIXED = '- 只写当前状态。版本行冻结：看 PR 正文。';
 const frozen = (map) => ({
   '项目地图.md': map,
-  '项目索引.config.json': JSON.stringify({ files: { include: ['src/**', 'docs/**'] }, mapFixedLine: { line: 2, text: FIXED, forbid: '版本：v\\d' } }),
+  '项目索引.config.json': JSON.stringify({ files: { include: ['src/**', 'docs/**'] }, mapFixedLine: { line: 2, text: FIXED, forbid: '版本：v0\\.\\d+\\.\\d+' }, mapNumberedMax: [{ section: '## 4. 约定', max: 2 }] }),
 });
 test('版本行冻结：第 2 行是固定那句、别处没有版本说明 → 通过', () => {
-  const r = run(repo(frozen(`# 地图\n${FIXED}\n文件在《项目索引.md》\n`)));
+  const r = run(repo(frozen(`# 地图\n${FIXED}\n文件在《项目索引.md》\nCI 用 Node 版本：v22，MySQL 版本：v8.4\n## 4. 约定\n1. 甲\n2. 乙\n    - （#185）新约定写在条目下面\n## 5. 别的\n3. 别的节的编号不管\n`)));
   assert.equal(r.code, 0, r.out);
 });
 test('绕过：改了冻结的版本行、在下一行接着写版本、把固定那句挪到别的行——都拦', () => {
@@ -96,4 +96,15 @@ test('绕过：改了冻结的版本行、在下一行接着写版本、把固�
   const moved = run(repo(frozen(`# 地图\n文件在《项目索引.md》\n${FIXED}\n`)));
   assert.equal(moved.code, 1, moved.out);
   assert.match(moved.out, /第 2 行不是固定的那句/);
+});
+test('绕过：第 4 节末尾接着追加编号条目（包括写在小节标题下面）——拦', () => {
+  const tail = run(repo(frozen(`# 地图\n${FIXED}\n文件在《项目索引.md》\n## 4. 约定\n1. 甲\n2. 乙\n3. 新加的\n`)));
+  assert.equal(tail.code, 1, tail.out);
+  assert.match(tail.out, /第 7 行新加了编号条目 3/);
+  const sub = run(repo(frozen(`# 地图\n${FIXED}\n文件在《项目索引.md》\n## 4. 约定\n1. 甲\n2. 乙\n### 其他\n10. 藏在小节里\n`)));
+  assert.equal(sub.code, 1, sub.out);
+  assert.match(sub.out, /编号条目 10/);
+  const gone = run(repo(frozen(`# 地图\n${FIXED}\n文件在《项目索引.md》\n## 四、约定\n1. 甲\n`)));
+  assert.equal(gone.code, 1, gone.out);
+  assert.match(gone.out, /找不到"## 4\. 约定"这一节/);
 });
