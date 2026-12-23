@@ -16,13 +16,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * 转换是整表的条件更新，测试库里别的用例留下的出金 / 调账 / 划转单也会被改成待财务确认或打待核对，之后别的用例审批它们会走到待财务确认、
  * 按跑的先后时红时绿（#150 第 2 轮自查）。所以转换前记下别的客户可能被改到的行，转换后原样改回。
  */
-final class ScopedRestoreConversion {
+public final class ScopedRestoreConversion {
   private ScopedRestoreConversion() {}
 
   static final String TYPES = "('WITHDRAW','ADJUSTMENT','WALLET_TO_MT5','MT5_TO_WALLET','TRANSFER_CHILD')";
 
   /** 别的客户可能被转换改到的行：id → [status, restore_check, updated_at] */
-  static Map<Long, Object[]> snapshotOthers(JdbcTemplate jdbc, long... keep) {
+  public static Map<Long, Object[]> snapshotOthers(JdbcTemplate jdbc, long... keep) {
     String notIn = keep.length == 0 ? "" : " AND customer_id NOT IN (" + Arrays.stream(keep).mapToObj(String::valueOf).collect(Collectors.joining(",")) + ")";
     return jdbc.query("SELECT id, status, restore_check, updated_at FROM fund_tx WHERE type IN " + TYPES + notIn, rs -> {
       Map<Long, Object[]> m = new java.util.HashMap<>();
@@ -32,14 +32,14 @@ final class ScopedRestoreConversion {
   }
 
   /** 把别的客户的行改回转换前（只改真被改过的） */
-  static void restoreOthers(JdbcTemplate jdbc, Map<Long, Object[]> before) {
+  public static void restoreOthers(JdbcTemplate jdbc, Map<Long, Object[]> before) {
     List<Object[]> args = before.entrySet().stream()
         .map(e -> new Object[] {e.getValue()[0], e.getValue()[1], (Timestamp) e.getValue()[2], e.getKey(), e.getValue()[0], e.getValue()[1]}).toList();
     jdbc.batchUpdate("UPDATE fund_tx SET status = ?, restore_check = ?, updated_at = ? WHERE id = ? AND (status <> ? OR NOT (restore_check <=> ?))", args);
   }
 
   /** 在调用方给的事务里按 order 转换一次（同 RestoreStartup#convert） */
-  static void convertAll(List<RestoreConversion> conversions) {
+  public static void convertAll(List<RestoreConversion> conversions) {
     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
     conversions.stream().sorted(Comparator.comparingInt(RestoreConversion::order)).forEach(c -> c.convert(now));
   }

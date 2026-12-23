@@ -54,7 +54,8 @@ class FundsRestoreConversion implements RestoreConversion {
   @Override
   public int convert(LocalDateTime now) {
     int paying = each("type='WITHDRAW' AND status IN ('WAIT_PAYMENT','PAYING','PAYOUT_UNKNOWN')",
-        "status='PENDING_FIN_CONFIRM', restore_check='PENDING_CHECK'", now);
+        // B7-3：先记下原来的状态（MySQL 的 SET 从左到右算，restore_prev_status 取到的是改之前的 status），核对页"恢复前"一列用
+        "restore_prev_status=status, status='PENDING_FIN_CONFIRM', restore_check='PENDING_CHECK'", now);
     int approving = each("type='WITHDRAW' AND status='PENDING'", "restore_check='PENDING_CHECK'", now);
     int adjust = each("type='ADJUSTMENT' AND status='PENDING'", "restore_check='PENDING_CHECK'", now);
     int transfer = each(TRANSFER_MARK, "restore_check='PENDING_CHECK'", now);

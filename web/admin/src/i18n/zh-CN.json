@@ -2222,6 +2222,87 @@
   },
   "restore": {
     "pending": "恢复数据待确认（{{at}} 恢复）",
-    "pendingD": "数据已恢复到 {{point}} 的备份。现在出金不发、调账和划转停在待发，5 个业务开关全关；财务逐笔核对后，由 Amos 在服务器上确认，之后超管再逐个打开开关。"
+    "pendingD": "数据已恢复到 {{point}} 的备份。现在出金不发、调账和划转停在待发，5 个业务开关全关；财务逐笔核对后，由 Amos 在服务器上确认，之后超管再逐个打开开关。",
+    "toCheck": "去恢复核对"
+  },
+  "restoreCheck": {
+    "entry": "恢复核对",
+    "title": "恢复核对",
+    "noPerm": "没有恢复核对的权限（ZJ-06）",
+    "none": "没有恢复数据记录，不用核对",
+    "listTitle": "确认清单（逐张核完，Amos 才能在服务器上确认）",
+    "restored": "{{at}} 恢复到 {{point}} 的备份",
+    "group": "类别",
+    "total": "总数",
+    "checked": "已核对",
+    "groupName": {
+      "withdrawals": "待财务确认的出金（已付 / 终态失败 / 查不到）",
+      "marked": "恢复后标了待核对的审批中出金、调账、划转 / 互转",
+      "waiting": "已通过·等执行的调账、提佣"
+    },
+    "allDone": "全部核完，可以交 Amos 确认",
+    "left": "还有 {{n}} 张没核",
+    "gateNote": "查不到要等到门槛之后才能标再发：门槛 = 最后一次发出、恢复命令两者晚的 + 24 小时（TopUP 那边可能还在处理）。",
+    "wdTitle": "待财务确认的出金（核对时必须附 TopUP 记录号或截图文件名，审计记高危）",
+    "markedTitle": "恢复后待核对：审批中出金、调账、划转 / 互转",
+    "waitingTitle": "已通过·等执行：调账、提佣",
+    "empty": "没有要核对的单",
+    "prev": "恢复前",
+    "suspended": "挂起：{{reasons}}",
+    "sentGate": "最后发出 / 门槛",
+    "lastSent": "最后发出",
+    "neverSent": "没发过",
+    "gate": "门槛",
+    "callbacks": "TopUP 回调（恢复后，只记录）",
+    "noCallback": "没收到",
+    "verdictCol": "核对",
+    "failedBlocked": "不能标终态失败（退回钱包）：{{reason}}",
+    "reviewing": "TopUP 审核中，等出结果再核",
+    "btn": {
+      "PAID": "已付 → 已完成",
+      "FAILED": "终态失败 → 退回",
+      "RESEND": "查不到 → 标再发"
+    },
+    "verdict": {
+      "PAID": "已付 · 已完成",
+      "FAILED": "终态失败 · 已退回",
+      "RESEND": "查不到 · 已标再发",
+      "CHECKED": "已核对"
+    },
+    "beforeGate": "门槛（{{at}}）之后才能标再发",
+    "type": {
+      "WITHDRAW": "出金（审批中）",
+      "ADJUSTMENT": "调账",
+      "WALLET_TO_MT5": "钱包 → MT5",
+      "MT5_TO_WALLET": "MT5 → 钱包",
+      "TRANSFER_CHILD": "互转子单",
+      "COMMISSION_WITHDRAW": "提佣"
+    },
+    "frozenFailed": "已失败·钱还冻着",
+    "markChecked": "标已核对",
+    "toAdjust": "去建调账",
+    "modalTitle": "{{verdict}}：{{no}}",
+    "markTitle": "标已核对：{{no}}",
+    "markPlaceholder": "核对说明（看了什么、结果）",
+    "auditNote": "★ 核对结论记高危审计，经办人是你",
+    "topupRef": "TopUP 记录号或截图文件名（必填）",
+    "topupRefRequired": "请填写 TopUP 记录号或截图文件名",
+    "checkedAt": "核对时刻（必填，服务器时间：你在 TopUP 里看的时刻）",
+    "checkedAtRequired": "请填写核对时刻",
+    "txHash": "交易哈希（必填）",
+    "txHashRequired": "请填写交易哈希",
+    "note": "备注",
+    "noteRequired": "请写核对说明",
+    "submit": "提交",
+    "err": {
+      "STATE_CHANGED": "这张单刚被别人处理过（不是待财务确认了），请刷新",
+      "CHECK_TOO_EARLY": "还没到门槛，不能标再发：{{gateAt}} 之后再核",
+      "TOPUP_REVIEWING": "TopUP 还在审核中，等出结果再核对",
+      "TOPUP_REF_REQUIRED": "请填写 TopUP 记录号或截图文件名",
+      "CHECKED_AT_FUTURE": "核对时刻不能晚于现在",
+      "CHECKED_AT_INVALID": "核对时刻格式不对（服务器时间，例如 2026-12-23 12:00）",
+      "ALREADY_CHECKED": "这张单已经核对过",
+      "RESTORE_NONE": "没有恢复数据记录，不用核对"
+    }
   }
 }
