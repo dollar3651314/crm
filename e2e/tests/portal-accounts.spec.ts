@@ -1,4 +1,4 @@
-import { expect, shownDialog, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, shownDialog, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -118,7 +118,7 @@ test('AC-03-03 门户开户主路径（真界面 + 真网关到模拟器）：C 
   const country = page.getByRole('combobox', { name: '居住国家' });
   await country.click();
   await country.fill('泰国');
-  await page.locator('.ant-select-item-option', { hasText: '泰国' }).first().click();
+  await dropdownOption(await shownSelectDropdown(page), '泰国').first().click();
   await page.getByLabel('邮箱').fill(email);
   await page.getByRole('button', { name: '发送验证码' }).click();
   await page.getByLabel('验证码').fill(await codeFor(email));
