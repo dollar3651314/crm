@@ -1667,6 +1667,8 @@ pin_crm_home() {
   [ "$CRM_SOURCED" = 1 ] || [ "$CRM_HOME" = /opt/crm ] || { say "拒绝：环境变量 CRM_HOME 只给测试用，crm $1 只认 /opt/crm（现在是 $CRM_HOME）"; exit 2; }
 }
 # 被拒审计、屏幕上不写原始输入（#143 审查 🟡5）：只写几个字、开头 2 个字
+# 只数字数、不带内容（#171 复审 🟡4：确认没输对时可能误把密钥粘进来，开头两个字也不记）
+input_len() { python3 -c 'import sys; print(len(sys.argv[1]))' "$1"; }
 input_brief() {
   python3 -c 'import sys; s = sys.argv[1]; print("输入了 %d 个字、开头\"%s\"" % (len(s), s[:2]))' "$1"
 }
@@ -2041,14 +2043,25 @@ import json, sys
 d = json.loads(sys.argv[1])
 for r in d.get("results", []): print("  v%s：%s" % (r.get("version"), r.get("verdict")))
 print("合计：%d 个版本，通过 %d、失败 %d" % (len(d.get("results", [])), d.get("passed", 0), d.get("failed", 0)))' "$1"; }
-cmd_verify_keys() {
-  local op=""
+# #171 复审 🟡3：密钥类命令的参数——只认 --operator <姓名>；多余的（可能是写在命令行上的密钥）不回显、不记值，记一条"拒绝·服务器命令"
+secret_cmd_args() {
+  local cmd=$1 extra=0; shift
+  SECRET_OP=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
-      *) say "不认识的参数 $1（用法：sudo crm verify-keys --operator <姓名>；值在提示后隐藏输入，不要写在命令行上）"; exit 2 ;;
+      --operator) SECRET_OP="${2:-}"; shift 2 || shift ;;
+      *) extra=$((extra + 1)); shift ;;
     esac
   done
+  if [ "$extra" -gt 0 ]; then
+    [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm $cmd）"; exit 2; }
+    identify
+    refuse "$cmd" "$SECRET_OP" "命令行上有 $extra 个不认识的参数（内容不显示、不记录）。用法：sudo crm $cmd --operator <姓名>，密钥不要写在命令行上：回车后按提示隐藏输入；什么都没做"
+  fi
+}
+cmd_verify_keys() {
+  local op=""
+  secret_cmd_args verify-keys "$@"; op=$SECRET_OP
   check_operator verify-keys "$op"
   have_tty || refuse verify-keys "$op" "没有终端：crm verify-keys 只在服务器终端里由人输入（不接受管道、脚本）；什么都没核对"
   say "crm verify-keys：核对你另存的证件密钥能不能解开库里的校验样本（不解开真实证件）。输入时屏幕上不显示；值只在内存里用这一次，不写文件、不打印、不改 .env。"
@@ -2088,18 +2101,15 @@ vs = []
 for part in keys.split(","):
     m = re.fullmatch(r"v([1-9][0-9]{0,2}):(\S+)", part.strip())
     if not m or not b32(m.group(2)): print("CRM_DOC_KEYS 要是 v<版本>:<Base64>（多个版本用逗号隔开，每个 32 字节）"); sys.exit(1)
+    # 和 DocCrypto 一致：密文第一个字节存版本号，只能 1～255（#171 复审 🟡2）
+    if int(m.group(1)) > 255: print("CRM_DOC_KEYS 的版本号要在 1～255 之间（和 crm-app 一致）"); sys.exit(1)
     vs.append(int(m.group(1)))
 if len(set(vs)) != len(vs): print("CRM_DOC_KEYS 里有重复的版本号"); sys.exit(1)
 if not b32(hmac.strip()): print("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64"); sys.exit(1)
 print(max(vs))'; }
 cmd_set_doc_keys() {
   local op="" keys hmac why top had=0 v
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --operator) op="${2:-}"; shift 2 || true ;;
-      *) say "用法：sudo crm set-doc-keys --operator <姓名>（密钥不要写在命令行上：回车后按提示隐藏输入）"; exit 2 ;;
-    esac
-  done
+  secret_cmd_args set-doc-keys "$@"; op=$SECRET_OP
   check_operator set-doc-keys "$op"
   guard_paths
   [ -f "$CRM_HOME/.env" ] || refuse set-doc-keys "$op" "没有 $CRM_HOME/.env：先执行 crm install；.env 没动"
@@ -2117,7 +2127,7 @@ cmd_set_doc_keys() {
     say "⚠ $CRM_HOME/.env 里已经有证件密钥（install 生成的或以前写的）。覆盖后，用原来那套密钥加密的证件会解不开——"
     say "  只有在恢复到新机器、要换回另存的那套时才覆盖；不确定就先用 crm verify-keys 核对另存的那套。"
     ask "确认覆盖就输入\"$SET_DOC_KEYS_ACK\"：" || { keys=""; hmac=""; refuse set-doc-keys "$op" "没有终端，不能确认覆盖；.env 没动"; }
-    if [ "$REPLY_LINE" != "$SET_DOC_KEYS_ACK" ]; then keys=""; hmac=""; refuse set-doc-keys "$op" "覆盖的确认没输对（$(input_brief "$REPLY_LINE")）；.env 没动"; fi
+    if [ "$REPLY_LINE" != "$SET_DOC_KEYS_ACK" ]; then keys=""; hmac=""; refuse set-doc-keys "$op" "覆盖的确认没输对（输入了 $(input_len "$REPLY_LINE") 个字；内容不记录）；.env 没动"; fi
   fi
   printf '%s' "$keys" | env_put CRM_DOC_KEYS || { keys=""; hmac=""; say "✗ 没写进去（.env 写不了）"; exit 1; }
   printf '%s' "$hmac" | env_put CRM_DOC_HMAC_KEY || { keys=""; hmac=""; say "✗ CRM_DOC_HMAC_KEY 没写进去（.env 写不了）；CRM_DOC_KEYS 已换，重新执行一次"; exit 1; }

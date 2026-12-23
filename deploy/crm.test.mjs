@@ -2387,7 +2387,7 @@ test('B8-8 verify-keys：有版本没通过 → 退出码 1，打出原因，提
   assert.deepEqual(resetCalls(d), ['/internal/ops/verify-keys']);
 });
 
-test('B8-8 verify-keys 拒绝：没有终端 / 没输入 / 只输一项 / 不在名单 / 没 --operator → 退出码 1、没调核对接口、只记"拒绝·服务器命令"；格式不对（crm-app 400）→ 退出码 1、原样转述固定说明；多余参数 → 退出码 2、什么都不调', () => {
+test('B8-8 verify-keys 拒绝：没有终端 / 没输入 / 只输一项 / 不在名单 / 没 --operator → 退出码 1、没调核对接口、只记"拒绝·服务器命令"；格式不对（crm-app 400）→ 退出码 1、原样转述固定说明；命令行多余参数 → 退出码 1、不核对、记"拒绝·服务器命令"（只记个数）', () => {
   const cases = [
     ['没有终端', ['verify-keys', '--operator', 'Amos'], `${VK_KEYS}\n${VK_HMAC}\n`, { tty: false }, /没有终端：crm verify-keys 只在服务器终端里由人输入/, sys()],
     ['没输入', ['verify-keys', '--operator', 'Amos'], '', {}, /两项都要输入；什么都没核对/, sys()],
@@ -2418,12 +2418,14 @@ test('B8-8 verify-keys 拒绝：没有终端 / 没输入 / 只输一项 / 不在
   assert.match(rf.stdout, /✗ 没有核对（400）：输入的格式不对/);
   // 副作用：只调了核对接口一次（拒绝审计由 crm-app 记，KeyOpsHttpTest 核），输出和请求记录外不留值
   assert.deepEqual(resetCalls(df), ['/internal/ops/verify-keys']);
-  // 多余参数（例如把密钥写在命令行上）：什么都不调
+  // 多余参数（例如把密钥写在命令行上）：不核对、不回显，记一条"拒绝·服务器命令"（只记个数；#171 复审 🟡3）
   const dx = fakeDocker('', resolved(), { exec: httpJson(200, VK_OK) });
   const rx = vkRun(['verify-keys', '--operator', 'Amos', VK_KEYS], dx, '');
-  assert.equal(rx.status, 2);
-  assert.match(rx.stdout, /不要写在命令行上/);
-  assert.deepEqual(resetCalls(dx), []);
+  assert.equal(rx.status, 1);
+  assert.match(rx.stdout, /命令行上有 1 个不认识的参数（内容不显示、不记录）.*不要写在命令行上/);
+  assert.deepEqual(resetCalls(dx), ['/internal/ops/refused']);
+  assert.equal(dx.execIn()[0].command, 'verify-keys');
+  noSecret(rx.stdout + rx.stderr + dx.calls() + JSON.stringify(dx.execIn()), 'verify-keys 命令行带值');
 });
 
 // 伪终端里跑 crm（真 pty：read -s 才有意义）。看到提示（以"："结尾）就依次输入 vals；返回屏幕上的全部输出。crm 换成去掉 -s 的副本可做对照
@@ -2520,12 +2522,15 @@ test('#171 🔴1 set-doc-keys 主流程：.env 里两项为空 → 隐藏输入�
 test('#171 🔴1 set-doc-keys 覆盖：.env 里已有值 → 先警告"已有证件会解不开"，确认没输对 → 拒绝、.env 不变；输对"确认覆盖证件密钥" → 覆盖、审计写"覆盖了已有的值"', () => {
   const d = fakeDocker('', resolved());
   const h = envHome(ENV_HAD);
-  const r = confirmRun(['set-doc-keys', '--operator', 'Amos'], d, `${VK_KEYS}\n${VK_HMAC}\n确认\n`, { home: h });
+  const r = confirmRun(['set-doc-keys', '--operator', 'Amos'], d, `${VK_KEYS}\n${VK_HMAC}\n粘错ZQ9\n`, { home: h });
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /已经有证件密钥.*解不开/);
-  assert.match(r.stdout, /覆盖的确认没输对/);
+  assert.match(r.stdout, /覆盖的确认没输对（输入了 5 个字；内容不记录）/);
   assert.equal(sdkEnv(h), ENV_HAD, '.env 一个字没动');
   assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  // #171 复审 🟡4：没输对时只记字数，开头两个字也不记（可能误把密钥粘进来）
+  assert.match(d.execIn()[0].why, /输入了 5 个字/);
+  assert.ok(!(r.stdout + JSON.stringify(d.execIn())).includes('粘错'), '输入的内容（含开头）不在输出和审计里');
   sdkClean(r, d, h, '覆盖被拒');
   const d2 = fakeDocker('', resolved());
   const r2 = confirmRun(['set-doc-keys', '--operator', 'Amos'], d2, `${VK_KEYS}\n${VK_HMAC}\n确认覆盖证件密钥\n`, { home: h });
@@ -2537,7 +2542,7 @@ test('#171 🔴1 set-doc-keys 覆盖：.env 里已有值 → 先警告"已有证
   for (const v of [OLD_KEYS, OLD_HMAC]) assert.ok(!(r2.stdout + JSON.stringify(d2.execIn())).includes(v), '旧值也不打印');
 });
 
-test('#171 🔴1 set-doc-keys 拒绝：没有终端 / 没输入 / 只输一项 / 格式不对 / 版本重复 / 没 --operator → 退出码 1、.env 不变、只记"拒绝·服务器命令"（不带值）；值写在命令行上 → 退出码 2、什么都不调', () => {
+test('#171 🔴1 set-doc-keys 拒绝：没有终端 / 没输入 / 只输一项 / 格式不对 / 版本重复 / 版本号 v256 / 没 --operator / 值写在命令行上 / 不认识的参数 → 退出码 1、.env 不变、只记"拒绝·服务器命令"（不带值）', () => {
   const cases = [
     ['没有终端', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS}\n${VK_HMAC}\n`, { tty: false }, /没有终端：crm set-doc-keys 只在服务器终端里/],
     ['没输入', ['set-doc-keys', '--operator', 'Amos'], '', {}, /两项都要输入；\.env 没动/],
@@ -2545,6 +2550,8 @@ test('#171 🔴1 set-doc-keys 拒绝：没有终端 / 没输入 / 只输一项 /
     ['格式不对', ['set-doc-keys', '--operator', 'Amos'], `abc\n${VK_HMAC}\n`, {}, /格式不对：CRM_DOC_KEYS 要是 v<版本>:<Base64>/],
     ['HMAC 不是 32 字节', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS}\nYWJj\n`, {}, /格式不对：CRM_DOC_HMAC_KEY 要是 32 字节/],
     ['版本重复', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS},${VK_KEYS.split(',')[0]}\n${VK_HMAC}\n`, {}, /重复的版本号/],
+    // #171 复审 🟡2：和 DocCrypto 一致，版本号只能 1～255
+    ['版本号 v256', ['set-doc-keys', '--operator', 'Amos'], `${VK_KEYS},v256:${VK_HMAC}\n${VK_HMAC}\n`, {}, /版本号要在 1～255 之间/],
     ['没 --operator', ['set-doc-keys'], `${VK_KEYS}\n${VK_HMAC}\n`, {}, /--operator 必填/],
   ];
   for (const [why, args, input, o, msg] of cases) {
@@ -2557,13 +2564,35 @@ test('#171 🔴1 set-doc-keys 拒绝：没有终端 / 没输入 / 只输一项 /
     assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], why);
     sdkClean(r, d, h, why);
   }
-  const dx = fakeDocker('', resolved());
-  const hx = envHome(ENV_EMPTY);
-  const rx = confirmRun(['set-doc-keys', '--operator', 'Amos', VK_KEYS], dx, '', { home: hx });
-  assert.equal(rx.status, 2);
-  assert.match(rx.stdout, /密钥不要写在命令行上/);
-  assert.deepEqual(resetCalls(dx), []);
-  assert.equal(sdkEnv(hx), ENV_EMPTY);
+  // #171 复审 🟡3：值写在命令行上 / 不认识的参数（在 --operator 前后都算）→ 拒绝、记一条"拒绝·服务器命令"（只记个数，不记内容）、.env 不变
+  for (const [why, args, n] of [
+    ['密钥写在命令行上', ['set-doc-keys', '--operator', 'Amos', VK_KEYS], 1],
+    ['不认识的参数在前', ['set-doc-keys', '--force', VK_HMAC, '--operator', 'Amos'], 2],
+  ]) {
+    const dx = fakeDocker('', resolved());
+    const hx = envHome(ENV_EMPTY);
+    const rx = confirmRun(args, dx, `${VK_KEYS}\n${VK_HMAC}\n`, { home: hx });
+    assert.equal(rx.status, 1, why + rx.stdout);
+    assert.match(rx.stdout, new RegExp(`命令行上有 ${n} 个不认识的参数（内容不显示、不记录）.*密钥不要写在命令行上`), why);
+    assert.deepEqual(resetCalls(dx), ['/internal/ops/refused'], why);
+    const [a] = dx.execIn();
+    assert.equal(a.command, 'set-doc-keys');
+    assert.equal(a.operator, 'Amos', `${why}：经办人照记`);
+    assert.ok(!JSON.stringify(a).includes('--force'), `${why}：参数内容不进审计`);
+    assert.equal(sdkEnv(hx), ENV_EMPTY, why);
+    sdkClean(rx, dx, hx, why);
+  }
+});
+
+test('#171 复审 🟡2 set-doc-keys 版本号边界：v255 收（当前版本 255），v256 拒（上一条）', () => {
+  const d = fakeDocker('', resolved());
+  const h = envHome(ENV_EMPTY);
+  const keys = `${VK_KEYS},v255:${VK_HMAC}`;
+  const r = confirmRun(['set-doc-keys', '--operator', 'Amos'], d, `${keys}\n${VK_HMAC}\n`, { home: h });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(sdkEnv(h), /^CRM_DOC_CURRENT_KEY=255$/m);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/server-audit']);
+  sdkClean(r, d, h, 'v255');
 });
 
 test('#171 🔴1 set-doc-keys 伪终端：输入不回显，屏幕上没有值、.env 里写对了；对照：去掉 -s 的副本屏幕上看得到值', () => {
