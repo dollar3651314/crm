@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
 import { FULL, MARK_DOMAIN, checkChar, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
 import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
-import { K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_SHARD, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
+import { K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
@@ -218,6 +218,8 @@ test('并发分片：每个 k6 容器不超过 10 个（web 按来源地址最�
   const perIp = Number(/limit_conn crm_api_ip (\d+);/.exec(nginx)[1]);
   const all = Number(/limit_conn crm_admin_all (\d+);/.exec(nginx)[1]);
   assert.ok(PER_SHARD < perIp, `每片 ${PER_SHARD} 要小于 web 的单地址上限 ${perIp}`);
+  const perIpAll = [...nginx.matchAll(/limit_conn crm_api_ip (\d+);/g)].map((m) => Number(m[1]));
+  assert.ok(perIpAll.length > 0 && perIpAll.every((n) => n === PER_IP_LIMIT), `报告里写的单地址上限 ${PER_IP_LIMIT} 要和 nginx.conf 每处一致：${perIpAll}`);
   assert.equal(MAX_VUS, all, '并发上限跟 web 的全站上限走');
   for (let v = 1; v <= MAX_VUS; v++) {
     const s = shardVus(v);
@@ -260,7 +262,7 @@ const sum = (eps, total = {}) => ({
 const INFO = {
   when: '2026-12-23T00:00:00Z', smoke: true, scale: 0.001, params: '--scale 0.001', host: { cpus: 4, memGb: '15.7', os: 'Linux x' },
   limits: { 'crm-app': { nproc: '4', cpuMax: '-1 100000 (v1)', memMax: '331350016 (v1)' }, mysql: { nproc: '4', cpuMax: 'max 100000', memMax: '402653184' } },
-  rows: { customer: 20 }, vus: 20, duration: '60s', base: 'http://172.31.250.10:80', shards: 2,
+  rows: { customer: 20 }, vus: 20, duration: '60s', base: 'http://172.31.250.10:80', shards: 2, split: [10, 10], perIp: 16,
 };
 
 test('报告：小规模标记、机器和容器里的限制、每个接口按 P95 从慢到快、慢接口单列', () => {
@@ -271,16 +273,18 @@ test('报告：小规模标记、机器和容器里的限制、每个接口按 P
   assert.match(markdown, /\| crm-app \| 4 \| -1 100000 \(v1\) \| 331350016 \(v1\) \|/);
   assert.match(markdown, /\| mysql \| 4 \| max 100000 \| 402653184 \|/);
   assert.match(markdown, /库里行数：customer 20/);
-  assert.match(markdown, /并发分 2 个 k6 容器/);
+  assert.match(markdown, /- 结论：[^\n]*\n- 已知限制：并发分 2 个 k6 容器跑（各 10 \/ 10 个并发），每个容器一个地址 = 假设真实用户来自不同地址；web 同一地址最多 16 个连接，超出 503（BUSY）/);
+  assert.match(markdown, /多个 k6 容器的结果：请求数、错误率按次数合并/);
   const rows = markdown.split('\n').filter((l) => /^\| L\d/.test(l)).map((l) => l.split('|')[1].trim());
   assert.deepEqual(rows, ['L5', 'L1', 'L2']);
   assert.match(markdown, /## 慢的 \/ 出错的接口\n\n- L5：P95 2500 ms、错误率 0\.00%\n- L2：P95 20 ms、错误率 2\.00%/);
   assert.equal(v.pass, true, '总的达标（总 P95 30、错误率 0）——慢接口另列');
   // 正式规模、不是 smoke：没有小规模标记
-  const formal = render(sum([['L1', 40]]), { ...INFO, smoke: false, scale: 1, shards: 1 }).markdown;
+  const formal = render(sum([['L1', 40]]), { ...INFO, smoke: false, scale: 1, shards: 1, split: [8], vus: 8 }).markdown;
   assert.match(formal, /^# 压测报告（AC-35-08）$/m);
   assert.doesNotMatch(formal, /小规模/);
-  assert.doesNotMatch(formal, /k6 容器/);
+  assert.match(formal, /已知限制：并发分 1 个 k6 容器跑（各 8 个并发）/);
+  assert.doesNotMatch(formal, /多个 k6 容器的结果/);
   assert.match(render(sum([]), { ...INFO, smoke: false, scale: 0.5 }).markdown, /小规模，不代表正式结果/);
 });
 

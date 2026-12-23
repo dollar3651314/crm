@@ -32,6 +32,8 @@ export const ROW_TABLES = ['customer', 'mt_account', 'deal_copy', 'commission_it
  * 容器接在 web 所在的网络里直连 web（各自一个地址；走本机端口转发的话 web 看到的都是网关一个地址）
  */
 export const PER_SHARD = 10;
+/** web/nginx.conf 里 limit_conn crm_api_ip 的值（同一来源地址最多几个连接，超出 503 BUSY）；用例核对和 nginx.conf 一致，写进报告的已知限制 */
+export const PER_IP_LIMIT = 16;
 export const MAX_VUS = 32;
 export function shardVus(vus) {
   const n = Math.ceil(vus / PER_SHARD);
@@ -228,7 +230,7 @@ async function main() {
     const info = {
       when: new Date().toISOString(), smoke: o.smoke, scale: Number(process.env.CRM_LOADTEST_SCALE || (o.smoke ? 0 : 1)), params: process.env.CRM_LOADTEST_PARAMS || '（没给，见造数输出）',
       host: { cpus: cpus().length, memGb: (totalmem() / 2 ** 30).toFixed(1), os: `${type()} ${release()}` },
-      limits: { 'crm-app': limits(tg.app), mysql: limits(tg.mysql) }, rows, vus: o.vus, duration: o.duration, base: `${web.url}（web 容器，${web.net} 网络里直连）`, shards: split.length,
+      limits: { 'crm-app': limits(tg.app), mysql: limits(tg.mysql) }, rows, vus: o.vus, duration: o.duration, base: `${web.url}（web 容器，${web.net} 网络里直连）`, shards: split.length, split, perIp: PER_IP_LIMIT,
     };
     const { markdown, verdict, result } = render(summary, info);
     writeFileSync(o.out, markdown);

@@ -1,5 +1,6 @@
 // 压测结果报告（第 8 批 B8-4）：k6 的汇总（handleSummary 写的 summary.json）+ 机器规格、限制、数据量 → 一页 Markdown。
 // 格式固定（用例核对）：标题、结论、"小规模，不代表正式结果"（scale < 1 或 --smoke 时）、机器、限制（容器里看到的 nproc / cgroup，研发案例《限 CPU 压测没限住容器里的测试》）、
+// 已知限制（紧跟结论：几个 k6 容器、各几个并发、同一地址最多几个连接；#174 复审 🟡1 🟡4）、
 // 数据量、参数、总的 P95 和错误率、每个接口一行（按 P95 从慢到快）、超过 2 秒的接口。
 export const P95_LIMIT_MS = 2000;
 export const ERR_LIMIT = 0.01;
@@ -64,6 +65,8 @@ export function render(summary, info) {
   L.push(`# 压测报告（AC-35-08）${small ? '——小规模，不代表正式结果' : ''}`, '');
   L.push(`- 时间：${info.when}`);
   L.push(`- 结论：${v.pass ? '达标' : '不达标'}（总 P95 ${num(r.total.p95)} ms，要 < ${P95_LIMIT_MS} ms；错误率 ${num(r.total.failRate * 100, 2)}%，要 < ${ERR_LIMIT * 100}%）${v.pass ? '' : `：${v.why.join('；')}`}`);
+  const split = info.split ?? [info.vus];
+  L.push(`- 已知限制：并发分 ${split.length} 个 k6 容器跑（各 ${split.join(' / ')} 个并发），每个容器一个地址 = 假设真实用户来自不同地址；web 同一地址最多 ${info.perIp ?? '—'} 个连接，超出 503（BUSY）——真实用户若多人共用一个出口地址（同一办公室、同一运营商 NAT），超过 ${info.perIp ?? '—'} 个同时请求会被 503，这份报告没覆盖`);
   if (small) L.push('- **小规模，不代表正式结果**：只证明造数、压测、出报告这条路走得通。正式压测按 AC-35-08 在生产规格的机器上（4 vCPU / 16 GB，N5 / Q3）、scale = 1 预造 12 个月数据再跑');
   L.push('', '## 机器和限制', '');
   L.push(`- 宿主机：${info.host.cpus} 核、内存 ${info.host.memGb} GB、${info.host.os}`);
@@ -74,7 +77,7 @@ export function render(summary, info) {
   L.push(`- 造数参数：${info.params}`);
   L.push(`- 库里行数：${Object.entries(info.rows).map(([k, n]) => `${k} ${n}`).join('、')}`);
   L.push(`- 压测：${info.vus} 个并发、${info.duration}、目标 ${info.base}；请求总数 ${num(r.total.count)}`);
-  if ((info.shards ?? 1) > 1) L.push(`- 并发分 ${info.shards} 个 k6 容器跑（各自一个地址：web 按来源地址最多 16 个连接，20 个并发从一个地址来会被 503 BUSY）；请求数、错误率按次数合并，P95、中位、最大取各容器里最大的（偏保守）`);
+  if (split.length > 1) L.push('- 多个 k6 容器的结果：请求数、错误率按次数合并，P95、中位、最大取各容器里最大的（偏保守）');
   L.push('', '## 每个接口（按 P95 从慢到快）', '');
   L.push('| 接口 | 请求数 | 中位 ms | P95 ms | 最大 ms | 错误率 | 2 秒内 |', '|---|---|---|---|---|---|---|');
   for (const e of r.eps) L.push(`| ${e.id} | ${num(e.count)} | ${num(e.med)} | ${num(e.p95)} | ${num(e.max)} | ${num(e.failRate * 100, 2)}% | ${e.p95 < P95_LIMIT_MS && e.failRate < ERR_LIMIT ? '是' : '**否**'} |`);
