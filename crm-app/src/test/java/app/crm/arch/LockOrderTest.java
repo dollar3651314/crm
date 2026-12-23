@@ -664,16 +664,65 @@ class LockOrderTest {
   @DisplayName("规则 16（#177 复审 🔴B）：INSERT … ON DUPLICATE KEY UPDATE recon_diff 撞上已有行会改它，也按层查——锁了出金单之后记差异、没锁守护层 → 报；"
       + "普通 INSERT 只插新行不算；表名解析")
   void 改差异_插入撞上已有行() {
-    String odku = "db.query(\"INSERT INTO recon_diff (ref_no, seen_count) VALUES (?, 1) ON DUPLICATE KEY UPDATE seen_count = seen_count + 1\");";
+    String odku = "db.query(\"INSERT INTO recon_diff (ref_no, customer_id, seen_count) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE seen_count = seen_count + 1\");";
     String svc = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + " // W\n " + odku + " // D\n }\n}\n";
     Result r = run(svc);
     assertThat(r.problems()).as("改差异（规则 16）+ 插带客户外键的行（规则 17）各一条").hasSize(2);
     assertThat(r.problems()).anySatisfy(p -> assertThat(p).startsWith(LockOrder.R_WRITE).contains("「钱包」", "「对账差异」recon_diff", at(svc, "// D")));
-    assertThat(r.problems()).anySatisfy(p -> assertThat(p).startsWith(LockOrder.R_FK).contains("「钱包」", "插 recon_diff", at(svc, "// D")));
-    String plain = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + "\n db.query(\"INSERT INTO recon_diff (ref_no) VALUES (?)\");\n }\n}\n";
+    assertThat(r.problems()).anySatisfy(p -> assertThat(p).startsWith(LockOrder.R_FK).contains("「钱包」", "写 recon_diff", at(svc, "// D")));
+    String plain = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + "\n db.query(\"INSERT INTO recon_diff (ref_no, customer_id) VALUES (?, ?)\");\n }\n}\n";
     assertThat(run(plain).problems()).as("普通 INSERT 不算改差异（规则 16），只报外键（规则 17）").singleElement().asString().startsWith(LockOrder.R_FK);
     assertThat(LockOrder.upsertTable("INSERT IGNORE INTO crm.recon_diff (a) VALUES (?) ON DUPLICATE KEY UPDATE a = ?")).isEqualTo("recon_diff");
     assertThat(LockOrder.upsertTable("INSERT INTO recon_diff (a) VALUES (?)")).isNull();
     assertThat(LockOrder.writeLockTable("UPDATE recon_diff SET a = 1")).isEqualTo("recon_diff");
+  }
+
+  // ------------------------------------------------------------------ 规则 17（插带客户外键的行 / 改外键列 = 给客户行加共享锁）
+
+  static final String NOTICE = "db.query(\"INSERT INTO customer_notice (customer_id, event) VALUES (?, ?)\");";
+
+  @Test
+  @DisplayName("规则 17 反例（#177 复审 E3、P1 的原样）：锁了钱包之后插站内信（外键给客户行加共享锁），本事务没先锁客户行")
+  void 外键_钱包之后插子表() {
+    String svc = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + " // W\n " + NOTICE + " // N\n }\n}\n";
+    one(run(svc), LockOrder.R_FK, "「钱包」", "写 customer_notice", at(svc, "// W"), at(svc, "// N"), "fx.Svc#entry");
+  }
+
+  @Test
+  @DisplayName("规则 17：先锁客户行再锁钱包、插子表 → 不报；插子表是本事务第一句（在任何更低层之前）→ 不报")
+  void 外键_守住() {
+    String locked = "class Svc { Db db;\n @Transactional void entry() {\n " + CUSTOMER + "\n " + WALLET + "\n " + NOTICE + "\n }\n}\n";
+    assertThat(run(locked).problems()).isEmpty();
+    String first = "class Svc { Db db;\n @Transactional void entry() {\n " + NOTICE + "\n " + WALLET + "\n }\n}\n";
+    assertThat(run(first).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 17：可证明没有客户的不算——外键列是字面量 NULL、没写外键列；改外键列成字面量 NULL 不算；客户自引用（换上级）算")
+  void 外键_空值和自引用() {
+    String nullCol = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET
+        + "\n db.query(\"INSERT INTO recon_diff (server_day, customer_id, ref_no) VALUES (?, NULL, ?)\");\n }\n}\n";
+    assertThat(run(nullCol).problems()).isEmpty();
+    String noCol = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + "\n db.query(\"INSERT INTO provider_callback (provider, event_id) VALUES (?, ?)\");\n }\n}\n";
+    assertThat(run(noCol).problems()).isEmpty();
+    String parent = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + " // W\n db.query(\"UPDATE customer SET parent_ib_id = ?, updated_at = ? WHERE id = ?\"); // P\n }\n}\n";
+    one(run(parent), LockOrder.R_FK, "「钱包」", "写 customer", at(parent, "// W"), at(parent, "// P"));
+    String clear = "class Svc { Db db;\n @Transactional void entry() {\n " + WALLET + "\n db.query(\"UPDATE customer SET parent_ib_id = NULL WHERE id = ?\");\n }\n}\n";
+    assertThat(run(clear).problems()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("规则 17 的解析：fkLockTable / insertValue / setValue")
+  void 外键_解析() {
+    assertThat(LockOrder.fkLockTable("INSERT INTO perf_event (event_type, customer_id) VALUES (?, ?)")).isEqualTo("perf_event");
+    assertThat(LockOrder.fkLockTable("INSERT INTO perf_event (event_type, customer_id) VALUES (?, NULL)")).isNull();
+    assertThat(LockOrder.fkLockTable("INSERT INTO perf_event (event_type, customer_id) SELECT ?, c.id FROM customer c")).isEqualTo("perf_event");
+    assertThat(LockOrder.fkLockTable("INSERT INTO customer (email, parent_ib_id) VALUES (?, COALESCE(?, NULL))")).isEqualTo("customer");
+    assertThat(LockOrder.fkLockTable("INSERT INTO customer (email) VALUES (?)")).isNull();
+    assertThat(LockOrder.fkLockTable("UPDATE customer SET status = 'X' WHERE id = ?")).isNull();
+    assertThat(LockOrder.fkLockTable("UPDATE customer c SET c.parent_ib_id = ? WHERE c.id = ?")).isEqualTo("customer");
+    assertThat(LockOrder.fkLockTable("INSERT INTO fund_tx (customer_id) VALUES (?)")).as("fund_tx 没有外键").isNull();
+    assertThat(LockOrder.setValue("UPDATE t SET a = f(1, 2), customer_id = ? WHERE id = ?", "customer_id")).isEqualTo("?");
+    assertThat(LockOrder.insertValue("INSERT INTO t (a, b) VALUES ('x,y', ?)", "b")).isEqualTo("?");
   }
 }

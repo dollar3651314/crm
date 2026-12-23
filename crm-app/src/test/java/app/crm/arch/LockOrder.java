@@ -188,7 +188,7 @@ final class LockOrder {
   static final String R_WRITE = "规则 16（改行也是加锁）：UPDATE / DELETE 会给改到的行加排他锁，登记在 WRITE_LOCKS 的表按它所在的层参加规则 1；"
       + "排在本事务已锁的更高层之后改这张表，只有本事务已经锁过登记的\"守护层\"（同一位客户的客户行，或先加锁读锁住了这一行）时放过——改这张表的同一位客户的事务都先锁这一行、在它上面排队"
       + "（#177 审查 🔴1：调账通过\"钱包 → 改差异\"、认领差异\"改差异 → 建资金单\"和扣回监听器\"客户行 → 差异 FOR SHARE → 钱包\"反向死锁，SQL 实测；以前本检查只看加锁读，看不到 UPDATE）。"
-      + "INSERT 的外键检查给父表行加的共享锁仍看不到（靠审查和真并发用例）";
+      + "INSERT … ON DUPLICATE KEY UPDATE 撞上已有行也算改（#177 复审）；插带客户外键的行见规则 17";
   static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -342,8 +342,101 @@ final class LockOrder {
    * 引用 customer(id) 的表（规则 17）：插行时外键检查给客户行加共享锁。和迁移里的 FOREIGN KEY … REFERENCES customer 一致，
    * {@code LockOrderTest} 用测试库的 information_schema 核对（新加外键要登记在这里）
    */
-  static final Set<String> FK_CUSTOMER = Set.of("customer_agreement", "customer_note", "customer_notice", "customer_session", "ib_node", "kyc_application",
-      "perf_event", "provider_callback", "recon_diff", "restriction", "sales_assignment_log", "wallet", "withdraw_address_block");
+  static final Map<String, String> FK_CUSTOMER = Map.ofEntries(Map.entry("customer", "parent_ib_id"), Map.entry("customer_agreement", "customer_id"),
+      Map.entry("customer_note", "customer_id"), Map.entry("customer_notice", "customer_id"), Map.entry("customer_session", "customer_id"),
+      Map.entry("ib_node", "customer_id"), Map.entry("kyc_application", "customer_id"), Map.entry("perf_event", "customer_id"),
+      Map.entry("provider_callback", "customer_id"), Map.entry("recon_diff", "customer_id"), Map.entry("restriction", "customer_id"),
+      Map.entry("sales_assignment_log", "customer_id"), Map.entry("wallet", "customer_id"), Map.entry("withdraw_address_block", "customer_id"));
+
+  /**
+   * 规则 17：这句写会不会给某位客户的客户行加外键共享锁，会的返回写的表，不会的返回 null。
+   * <ul>
+   *   <li>{@code INSERT [IGNORE] INTO t (列…) VALUES (…)}，t 在 {@link #FK_CUSTOMER}：外键列不在列清单里（默认 NULL），或 VALUES 里对应的值是字面量 NULL
+   *       → 可证明没有客户，不算；别的（占位符、表达式、INSERT … SELECT）都算；</li>
+   *   <li>{@code UPDATE t SET … 外键列 = …}：外键列被改（customer.parent_ib_id 换上级、子表换客户），新值不是字面量 NULL 就算。</li>
+   * </ul>
+   */
+  static String fkLockTable(String sql) {
+    String t = insertTable(sql);
+    if (t != null) {
+      String col = FK_CUSTOMER.get(t);
+      if (col == null) return null;
+      String v = insertValue(sql, col);
+      return v == null || v.equalsIgnoreCase("NULL") ? null : t;
+    }
+    t = writtenTable(sql);
+    if (t == null || !words(sql).get(0).equals("UPDATE")) return null;
+    String col = FK_CUSTOMER.get(t);
+    if (col == null) return null;
+    String v = setValue(sql, col);
+    return v == null || v.equalsIgnoreCase("NULL") ? null : t;
+  }
+
+  /** INSERT 里某一列的值（原文、去空白）；列不在列清单里返回 null；INSERT … SELECT 等认不出 VALUES 的返回 "?"（按有客户算） */
+  static String insertValue(String sql, String col) {
+    String u = sql.toUpperCase(Locale.ROOT);
+    int open = u.indexOf('(');
+    int vals = u.indexOf("VALUES");
+    if (open < 0 || (vals >= 0 && open > vals)) return "?";
+    int close = matching(sql, open);
+    if (close < 0) return "?";
+    List<String> cols = splitTop(sql.substring(open + 1, close));
+    int k = -1;
+    for (int i = 0; i < cols.size(); i++) if (cols.get(i).strip().replace("`", "").equalsIgnoreCase(col)) k = i;
+    if (k < 0) return null;
+    if (vals < 0) return "?";
+    int vo = sql.indexOf('(', vals);
+    int vc = vo < 0 ? -1 : matching(sql, vo);
+    if (vc < 0) return "?";
+    List<String> vs = splitTop(sql.substring(vo + 1, vc));
+    return k < vs.size() ? vs.get(k).strip() : "?";
+  }
+
+  /** UPDATE 的 SET 里某一列的新值（原文、去空白）；没改这一列返回 null */
+  static String setValue(String sql, String col) {
+    String u = sql.toUpperCase(Locale.ROOT);
+    int set = u.indexOf(" SET ");
+    if (set < 0) return null;
+    int where = u.indexOf(" WHERE ", set);
+    for (String a : splitTop(sql.substring(set + 5, where < 0 ? sql.length() : where))) {
+      int eq = a.indexOf('=');
+      if (eq < 0) continue;
+      String lhs = a.substring(0, eq).strip().replace("`", "");
+      if (lhs.contains(".")) lhs = lhs.substring(lhs.lastIndexOf('.') + 1);
+      if (lhs.equalsIgnoreCase(col)) return a.substring(eq + 1).strip();
+    }
+    return null;
+  }
+
+  private static int matching(String s, int open) {
+    int depth = 0;
+    for (int i = open; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '(') depth++;
+      else if (c == ')' && --depth == 0) return i;
+    }
+    return -1;
+  }
+
+  /** 按顶层逗号切（括号里的、引号里的逗号不切） */
+  private static List<String> splitTop(String s) {
+    List<String> out = new ArrayList<>();
+    int depth = 0;
+    boolean quote = false;
+    int from = 0;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '\'') quote = !quote;
+      else if (!quote && c == '(') depth++;
+      else if (!quote && c == ')') depth--;
+      else if (!quote && depth == 0 && c == ',') {
+        out.add(s.substring(from, i));
+        from = i + 1;
+      }
+    }
+    out.add(s.substring(from));
+    return out;
+  }
 
   /** {@code INSERT [IGNORE] INTO t …}（含 ODKU）插的表（小写、去库名）；别的返回 null */
   static String insertTable(String sql) {
@@ -1217,6 +1310,18 @@ final class LockOrder {
       String text = eval((ExpressionTree) node);
       if (text == null) return;
       if (!isLock(text)) {
+        // 规则 17：插带客户外键的行 / 改外键列（外键检查给客户行加共享锁）；先于规则 14 的写事件记，顺序和语句里的先后一致
+        String fkTable = fkLockTable(text);
+        if (fkTable != null) {
+          MInfo m = method();
+          if (m != NONE && m != null) {
+            Event fk = new Event(Kind.LOCK, end(node), where(node));
+            fk.sql = squash(text);
+            fk.write = true;
+            fk.fkChild = fkTable;
+            m.events.add(fk);
+          }
+        }
         // 写（规则 14）：只认方法里的
         String written = writtenTable(text);
         if (written != null) {
@@ -1233,18 +1338,6 @@ final class LockOrder {
             m.events.add(lk);
           }
           return;
-        }
-        // 规则 17：往引用 customer 的表插行（外键检查给客户行加共享锁）
-        String inserted = insertTable(text);
-        if (inserted != null && FK_CUSTOMER.contains(inserted)) {
-          MInfo m = method();
-          if (m != NONE && m != null) {
-            Event fk = new Event(Kind.LOCK, end(node), where(node));
-            fk.sql = squash(text);
-            fk.write = true;
-            fk.fkChild = inserted;
-            m.events.add(fk);
-          }
         }
         // 规则 16：WRITE_LOCKS 表的 INSERT … ON DUPLICATE KEY UPDATE（撞上已有行时改它，#177 复审）。不算规则 14 的写（新插的行不是从快照里选的）
         String upserted = upsertTable(text);
@@ -1667,7 +1760,7 @@ final class LockOrder {
           String k = "fk|" + s.where() + "|" + e.where;
           if (reported.add(k)) {
             problems.add(R_FK + "：入口 " + entry.key + "（" + entry.where + "）里先锁「" + reg.order().get(s.level()).name() + "」（" + s.where()
-                + "），后插 " + e.fkChild + "（" + e.where + "），本事务没先锁「客户行」");
+                + "），后写 " + e.fkChild + "（" + e.where + "），本事务没先锁「客户行」");
           }
         }
         return s;
