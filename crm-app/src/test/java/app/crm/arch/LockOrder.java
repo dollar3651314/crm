@@ -72,7 +72,7 @@ import javax.tools.ToolProvider;
  *   <li>{@link #R_STALE}</li>
  *   <li>{@link #R_COMPILE}</li>
  * </ol>
- * 另有规则 13 {@link #R_CTE_FIRST}、规则 14 {@link #R_READ_WRITE}，也进 {@link Result#problems}。
+ * 另有规则 13 {@link #R_CTE_FIRST}、规则 14 {@link #R_READ_WRITE}、规则 16 {@link #R_WRITE}（{@link #WRITE_LOCKS} 的表 UPDATE / DELETE 也按层查），也进 {@link Result#problems}。
  * <p><b>规则 15</b> {@link #R_SNAP_FIRST}（"RR 快照早于加锁"第 7 次，#161 审查 🔴2，C165 ③）：事务里快照已由之前的普通读定下（不论哪张表、
  * 含 PLAIN_READ_OK 登记的），之后的每一处加锁读都报，键"规则15 | 读 定快照的方法 → 锁 加锁的方法"。结果单独放在 {@link Result#snapFirst}，
  * 没有存量名单、没有豁免（PlainReadFirstTest）。和规则 8～10 一样沿调用链走；{@code REQUIRES_NEW} 在外层事务里被调时按并进外层算（宁可多报）。
@@ -138,7 +138,7 @@ import javax.tools.ToolProvider;
  *   <li>分支（if / else、try / catch）按源码先后都算走到（宁可多报）；</li>
  *   <li>同一条调用链里中间有终结操作再接着调的（{@code ids.stream().map(f).toList().forEach(g)}：运行时 f 全部执行完才执行 g）也按交错算（宁可多报）；
  *       链拆成几个语句、中间用局部变量接着的（{@code Stream<Long> s = ids.stream().peek(f); s.forEach(g);}）不合并，各段各自走两遍（会漏报）；</li>
- *   <li>{@code UPDATE / INSERT / DELETE} 本身加的行锁、外键检查加的共享锁不算（只看加锁读）；</li>
+ *   <li>{@code UPDATE / INSERT / DELETE} 本身加的行锁、外键检查加的共享锁不算（只看加锁读）；例外是 {@link #WRITE_LOCKS} 登记的表的 UPDATE / DELETE（规则 16）；</li>
  *   <li><b>反射</b>（{@code Method.invoke}、按名字找 bean）调起来的链看不到；{@code @Async}、{@code @TransactionalEventListener}、定时任务、
  *       MQ 之类框架调起来的也看不到入口——这种加锁读走不到任何事务入口，会按规则 5 报，要在 {@link Registry#extraEntries} 登记（登记后从空状态走）；</li>
  *   <li>lambda / 方法引用先存进<b>字段</b>（包括构造参数存进字段、在另一个方法里调）、被重新赋值的局部变量、作为返回值传出去以后再调：
@@ -182,6 +182,13 @@ final class LockOrder {
       + "之后再加锁读，锁住的是最新行，但本事务之后的普通读（含调到的别的方法里的）读的仍是加锁之前的快照，并发改过的行看不到"
       + "（\"RR 快照早于加锁\"第 7 次，#161 撤限制：REQUIRES_NEW 回调第一句普通读 recon_diff、之后才锁 customer；规则 8、9 按表比，跨表抓不到）。"
       + "改法：把加锁读挪到本事务第一次普通读之前（先锁、再读）；或把加锁前的普通读挪到事务外。PLAIN_READ_OK 登记的普通读也算（照样定快照）。没有豁免名单";
+  static final String R_FK = "规则 17（插带客户外键的行也是锁客户行）：往引用 customer 的表插行，外键检查会给这位客户的客户行加共享锁，等于在「客户行」这一层加锁；"
+      + "排在本事务已锁的更低层（资金单、钱包、出金单、审批单……）之后插，就要本事务第一步已经锁过客户行（Amos 2026-12-23 定 B：凡插带客户外键的行、改对账差异的事务，"
+      + "第一步先锁客户行；#177 复审 E1～E5、🔴A、🔴B 纯 SQL 实测都是\"先锁单子、后面外键锁客户行 / 改差异\"和\"客户行 → … → 单子\"反向）";
+  static final String R_WRITE = "规则 16（改行也是加锁）：UPDATE / DELETE 会给改到的行加排他锁，登记在 WRITE_LOCKS 的表按它所在的层参加规则 1；"
+      + "排在本事务已锁的更高层之后改这张表，只有本事务已经锁过登记的\"守护层\"（同一位客户的客户行，或先加锁读锁住了这一行）时放过——改这张表的同一位客户的事务都先锁这一行、在它上面排队"
+      + "（#177 审查 🔴1：调账通过\"钱包 → 改差异\"、认领差异\"改差异 → 建资金单\"和扣回监听器\"客户行 → 差异 FOR SHARE → 钱包\"反向死锁，SQL 实测；以前本检查只看加锁读，看不到 UPDATE）。"
+      + "INSERT … ON DUPLICATE KEY UPDATE 撞上已有行也算改（#177 复审）；插带客户外键的行见规则 17";
   static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -199,6 +206,13 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // rule15-fix 第 1 个 PR 登记（规则 15 #31、#32、#7）：对账差异。恢复后孤儿差异导入加限制、撤限制、冲正扣回后撤挂起，锁客户行后要按最新的
+      // "这位客户还有没处理完的差异"决定加 / 撤，用 FOR SHARE 数（沿 idx_recon_diff_customer 锁这位客户的<b>全部</b>差异行和两边的间隙，不只没处理完的）；
+      // 之后才锁限制、钱包、出金单、审批单。
+      // 改差异的路径（#177 审查 🔴1 更正：以前这里写"记差异的路径都排在客户行之后、同向"，不对——调账通过是"资金单 → 钱包 → 改差异"、认领是"改差异 → 建资金单"，
+      // SQL 实测和上面反向死锁）：现在都先锁同一位客户的客户行；UPDATE / DELETE recon_diff 按规则 16（WRITE_LOCKS）由机器查。
+      // INSERT recon_diff 的外键检查对客户行加共享锁、本检查看不到：插差异的路径（入金冲正、对账、导入）靠审查和真并发用例
+      new Level("对账差异", Set.of("recon_diff")),
       // 第 5 批 B5-4 登记（#96 审查 🟡2）：客户限制。风控加 / 解除限制先锁客户行再写 restriction；提佣提交、提佣审批通过要在快照已定的事务里看"佣金冻结"的最新状态，
       // 先锁客户行再 FOR SHARE 读 restriction（Restrictions#activeLocked）。排在客户行之后、IB 节点之前：读完限制才去锁钱包、提佣单
       new Level("客户限制", Set.of("restriction")),
@@ -270,6 +284,8 @@ final class LockOrder {
       Map.entry("app.crm.funds.transfer.TransferService#lock", "资金单"),
       Map.entry("app.crm.funds.transfer.TransferService#unfrozenAtLocked", "资金单"),
       Map.entry("app.crm.funds.transfer.AccountTransferService#lock", "资金单"),
+      // rule15-fix #3：入金冲正先锁入金单（客户行 → 资金单 → 钱包；入金单和划转单是不相交的两组行）
+      Map.entry("app.crm.funds.internal.FundTxServiceImpl#lockDepositForReversal", "资金单"),
       // 第 4 批派工前登记（不合并的登记分支；方法名照第 4 批任务书（三）B4-1 写死的）：出金锁出金单只经这一个方法，在钱包之后（Q1 A）。
       // 外包实现之前这个方法不存在，规则 6 会报"没有对应的加锁读"，所以不进 staging
       Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockForUpdate", "出金单"),
@@ -278,6 +294,8 @@ final class LockOrder {
       Map.entry("app.crm.funds.withdraw.WithdrawalRepo#lockOpenByCustomer", "出金单"),
       // 第 5 批 B5-4：提佣单只经这一个方法锁（任务书 -4 B5-4 写死的名字），在钱包之后（Q1 A）
       Map.entry("app.crm.rebate.internal.CommissionWithdrawalRepo#lockForUpdate", "提佣单"),
+      // rule15-fix #9：冻结 / 解冻佣金按客户锁待审提佣单（以前普通读）
+      Map.entry("app.crm.rebate.internal.CommissionWithdrawalRepo#lockPendingByCustomer", "提佣单"),
       // 第 5 批 B5-1 派工前登记（不合并的登记分支，外包实现前方法不存在、规则 6 会红）：契约 H 规矩第 7 条写死的方法名（Q1 A）
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockTops", "IB 节点（顶级）"),
       Map.entry("app.crm.ib.internal.IbTreeRepo#lockNodes", "IB 节点（其余）"),
@@ -308,6 +326,135 @@ final class LockOrder {
    * B3-3 回调入账在 {@code TransactionTemplate} 里调 {@code WalletOps.credit} 以后，钱包行的加锁读（{@code WalletOpsImpl#lock}）从真实入口走得到，按约定删掉。
    */
   static final Map<String, String> EXTRA_ENTRIES = Map.of();
+
+  /**
+   * UPDATE / DELETE 也算加锁的表（规则 16）：表 → 守护层（任一）。改这张表按它在 {@link #ORDER} 里的层参加锁顺序检查；排在已锁的更高层之后改的，
+   * 本事务已锁过任一守护层就不报：客户行（同一位客户的改动都先在客户行上排队），或这张表自己那一层（先加锁读锁住了要改的那一行再改，
+   * 如认不出客户的孤儿付款复核：lockSubject 先锁差异行；静态分不出是不是同一行，同 RELOCK，靠审查）。
+   * <ul>
+   *   <li>{@code recon_diff}（#177 审查 🔴1）：扣回监听器、恢复后孤儿差异导入是"客户行 → 对账差异 FOR SHARE → 限制 / 钱包"，
+   *       改差异的路径（调账通过 / 恢复后执行标差异已处理、认领差异）要么在客户行之后、别的层之前改，要么先锁同一位客户的客户行。
+   *       认不出客户的差异（customer_id 为空）不会被按客户的 FOR SHARE 锁到，领取、放回、标已处理这些只改差异一行的短事务也不再锁别的层。</li>
+   * </ul>
+   */
+  static final Map<String, List<String>> WRITE_LOCKS = Map.of("recon_diff", List.of("客户行", "对账差异"));
+
+  /**
+   * 引用 customer(id) 的表（规则 17）：插行时外键检查给客户行加共享锁。和迁移里的 FOREIGN KEY … REFERENCES customer 一致，
+   * {@code LockOrderTest} 用测试库的 information_schema 核对（新加外键要登记在这里）
+   */
+  static final Map<String, String> FK_CUSTOMER = Map.ofEntries(Map.entry("customer", "parent_ib_id"), Map.entry("customer_agreement", "customer_id"),
+      Map.entry("customer_note", "customer_id"), Map.entry("customer_notice", "customer_id"), Map.entry("customer_session", "customer_id"),
+      Map.entry("ib_node", "customer_id"), Map.entry("kyc_application", "customer_id"), Map.entry("perf_event", "customer_id"),
+      Map.entry("provider_callback", "customer_id"), Map.entry("recon_diff", "customer_id"), Map.entry("restriction", "customer_id"),
+      Map.entry("sales_assignment_log", "customer_id"), Map.entry("wallet", "customer_id"), Map.entry("withdraw_address_block", "customer_id"));
+
+  /**
+   * 规则 17：这句写会不会给某位客户的客户行加外键共享锁，会的返回写的表，不会的返回 null。
+   * <ul>
+   *   <li>{@code INSERT [IGNORE] INTO t (列…) VALUES (…)}，t 在 {@link #FK_CUSTOMER}：外键列不在列清单里（默认 NULL），或 VALUES 里对应的值是字面量 NULL
+   *       → 可证明没有客户，不算；别的（占位符、表达式、INSERT … SELECT）都算；</li>
+   *   <li>{@code UPDATE t SET … 外键列 = …}：外键列被改（customer.parent_ib_id 换上级、子表换客户），新值不是字面量 NULL 就算。</li>
+   * </ul>
+   */
+  static String fkLockTable(String sql) {
+    String t = insertTable(sql);
+    if (t != null) {
+      String col = FK_CUSTOMER.get(t);
+      if (col == null) return null;
+      String v = insertValue(sql, col);
+      return v == null || v.equalsIgnoreCase("NULL") ? null : t;
+    }
+    t = writtenTable(sql);
+    if (t == null || !words(sql).get(0).equals("UPDATE")) return null;
+    String col = FK_CUSTOMER.get(t);
+    if (col == null) return null;
+    String v = setValue(sql, col);
+    return v == null || v.equalsIgnoreCase("NULL") ? null : t;
+  }
+
+  /** INSERT 里某一列的值（原文、去空白）；列不在列清单里返回 null；INSERT … SELECT 等认不出 VALUES 的返回 "?"（按有客户算） */
+  static String insertValue(String sql, String col) {
+    String u = sql.toUpperCase(Locale.ROOT);
+    int open = u.indexOf('(');
+    int vals = u.indexOf("VALUES");
+    if (open < 0 || (vals >= 0 && open > vals)) return "?";
+    int close = matching(sql, open);
+    if (close < 0) return "?";
+    List<String> cols = splitTop(sql.substring(open + 1, close));
+    int k = -1;
+    for (int i = 0; i < cols.size(); i++) if (cols.get(i).strip().replace("`", "").equalsIgnoreCase(col)) k = i;
+    if (k < 0) return null;
+    if (vals < 0) return "?";
+    int vo = sql.indexOf('(', vals);
+    int vc = vo < 0 ? -1 : matching(sql, vo);
+    if (vc < 0) return "?";
+    List<String> vs = splitTop(sql.substring(vo + 1, vc));
+    return k < vs.size() ? vs.get(k).strip() : "?";
+  }
+
+  /** UPDATE 的 SET 里某一列的新值（原文、去空白）；没改这一列返回 null */
+  static String setValue(String sql, String col) {
+    String u = sql.toUpperCase(Locale.ROOT);
+    int set = u.indexOf(" SET ");
+    if (set < 0) return null;
+    int where = u.indexOf(" WHERE ", set);
+    for (String a : splitTop(sql.substring(set + 5, where < 0 ? sql.length() : where))) {
+      int eq = a.indexOf('=');
+      if (eq < 0) continue;
+      String lhs = a.substring(0, eq).strip().replace("`", "");
+      if (lhs.contains(".")) lhs = lhs.substring(lhs.lastIndexOf('.') + 1);
+      if (lhs.equalsIgnoreCase(col)) return a.substring(eq + 1).strip();
+    }
+    return null;
+  }
+
+  private static int matching(String s, int open) {
+    int depth = 0;
+    for (int i = open; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '(') depth++;
+      else if (c == ')' && --depth == 0) return i;
+    }
+    return -1;
+  }
+
+  /** 按顶层逗号切（括号里的、引号里的逗号不切） */
+  private static List<String> splitTop(String s) {
+    List<String> out = new ArrayList<>();
+    int depth = 0;
+    boolean quote = false;
+    int from = 0;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '\'') quote = !quote;
+      else if (!quote && c == '(') depth++;
+      else if (!quote && c == ')') depth--;
+      else if (!quote && depth == 0 && c == ',') {
+        out.add(s.substring(from, i));
+        from = i + 1;
+      }
+    }
+    out.add(s.substring(from));
+    return out;
+  }
+
+  /** {@code INSERT [IGNORE] INTO t …}（含 ODKU）插的表（小写、去库名）；别的返回 null */
+  static String insertTable(String sql) {
+    List<String> w = words(sql);
+    if (w.size() < 3 || !w.get(0).equals("INSERT")) return null;
+    int i = 1;
+    if (w.get(i).equals("IGNORE")) i++;
+    if (i >= w.size() || !w.get(i).equals("INTO")) return null;
+    i++;
+    if (i >= w.size()) return null;
+    String t = w.get(i);
+    if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    return t.toLowerCase(Locale.ROOT);
+  }
+
+  /** 调试：-Dlockorder.dump=true 时把每个入口里插带客户外键的行、改对账差异的地方列出来（入口、表、之前锁到的层、守没守住） */
+  static final List<String> DUMP = java.util.Collections.synchronizedList(new ArrayList<>());
 
   /** 审批处理器"锁业务单"的接口方法（类的二进制名#方法名）：生产代码里每个实现及它调到的方法按规则 10 查普通读 */
   static final Set<String> SUBJECT_LOCKERS = Set.of("app.crm.approval.api.ApprovalTypeHandler#lockSubject");
@@ -402,6 +549,10 @@ final class LockOrder {
     ExecutableElement target;
     List<Object> args = List.of();
     boolean txTemplate;
+    /** 规则 16：这个 LOCK 是 WRITE_LOCKS 表的 UPDATE / DELETE（不是加锁读） */
+    boolean write;
+    /** 规则 17：这个 LOCK 是往 {@link #FK_CUSTOMER} 的表插行（外键检查给客户行加共享锁）；值是插的表 */
+    String fkChild;
     TypeMirror published;
     VariableElement param;
     MInfo body;
@@ -558,7 +709,8 @@ final class LockOrder {
     for (MInfo m : methods.values()) if (!m.entry()) w.walk(m, null, false, Map.of(), new ArrayDeque<>(), m);
 
     for (Map.Entry<Event, Site> s : sites.entrySet()) {
-      if (s.getValue().level() >= 0 && !w.reached.contains(s.getKey())) {
+      // 规则 16 的写不要求在事务里（自动提交的单句 UPDATE 语句结束锁就放）
+      if (s.getValue().level() >= 0 && !s.getKey().write && !w.reached.contains(s.getKey())) {
         problems.add(R_ENTRY + "：" + s.getValue().where() + " 的加锁读（" + s.getValue().method() + "）走不到任何事务入口");
       }
     }
@@ -590,7 +742,7 @@ final class LockOrder {
 
   /** 一处加锁读属于哪一层；有问题的写进 problems，返回 level = -1 */
   private static Site site(String method, Event e, Registry reg, List<String> problems, Set<String> usedSites) {
-    String table = lockedTable(e.sql);
+    String table = e.fkChild != null ? "customer" : e.write ? writeLockTable(e.sql) : lockedTable(e.sql);
     if (table == null) {
       problems.add(R_PARSE + "：" + e.where + "（" + method + "）：" + e.sql);
       return new Site(method, e.where, e.sql, -1, null);
@@ -699,6 +851,34 @@ final class LockOrder {
     }
     if (i >= w.size()) return null;
     // 只认紧跟着的表名：拿原文里的那个词（words 已转大写），库名点号前的去掉
+    String t = w.get(i);
+    if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    return t.toLowerCase(Locale.ROOT);
+  }
+
+  /**
+   * 规则 16 的写：UPDATE / DELETE / REPLACE 写的表（{@link #writtenTable}），或 {@code INSERT … ON DUPLICATE KEY UPDATE} 插的表
+   * （#177 复审：撞上已有行时改那一行、给它加排他锁，和 UPDATE 一样；普通 INSERT 只插新行，不算）
+   */
+  static String writeLockTable(String sql) {
+    String t = writtenTable(sql);
+    return t != null ? t : upsertTable(sql);
+  }
+
+  /** {@code INSERT [IGNORE] INTO t … ON DUPLICATE KEY UPDATE …} 插的表（小写、去库名）；别的返回 null */
+  static String upsertTable(String sql) {
+    List<String> w = words(sql);
+    if (w.size() < 3 || !w.get(0).equals("INSERT")) return null;
+    int i = 1;
+    if (w.get(i).equals("IGNORE")) i++;
+    if (i >= w.size() || !w.get(i).equals("INTO")) return null;
+    i++;
+    if (i >= w.size()) return null;
+    boolean odku = false;
+    for (int k = i + 1; k + 3 < w.size() && !odku; k++) {
+      if (w.get(k).equals("ON") && w.get(k + 1).equals("DUPLICATE") && w.get(k + 2).equals("KEY") && w.get(k + 3).equals("UPDATE")) odku = true;
+    }
+    if (!odku) return null;
     String t = w.get(i);
     if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
     return t.toLowerCase(Locale.ROOT);
@@ -1131,6 +1311,18 @@ final class LockOrder {
       String text = eval((ExpressionTree) node);
       if (text == null) return;
       if (!isLock(text)) {
+        // 规则 17：插带客户外键的行 / 改外键列（外键检查给客户行加共享锁）；先于规则 14 的写事件记，顺序和语句里的先后一致
+        String fkTable = fkLockTable(text);
+        if (fkTable != null) {
+          MInfo m = method();
+          if (m != NONE && m != null) {
+            Event fk = new Event(Kind.LOCK, end(node), where(node));
+            fk.sql = squash(text);
+            fk.write = true;
+            fk.fkChild = fkTable;
+            m.events.add(fk);
+          }
+        }
         // 写（规则 14）：只认方法里的
         String written = writtenTable(text);
         if (written != null) {
@@ -1140,6 +1332,23 @@ final class LockOrder {
           ev.sql = squash(text);
           ev.tables = Set.of(written);
           m.events.add(ev);
+          if (WRITE_LOCKS.containsKey(written)) {
+            Event lk = new Event(Kind.LOCK, end(node), where(node));
+            lk.sql = ev.sql;
+            lk.write = true;
+            m.events.add(lk);
+          }
+          return;
+        }
+        // 规则 16：WRITE_LOCKS 表的 INSERT … ON DUPLICATE KEY UPDATE（撞上已有行时改它，#177 复审）。不算规则 14 的写（新插的行不是从快照里选的）
+        String upserted = upsertTable(text);
+        if (upserted != null && WRITE_LOCKS.containsKey(upserted)) {
+          MInfo m = method();
+          if (m == NONE || m == null) return;
+          Event lk = new Event(Kind.LOCK, end(node), where(node));
+          lk.sql = squash(text);
+          lk.write = true;
+          m.events.add(lk);
           return;
         }
         // 普通读：只认方法里的（字段里的常量在用到的地方认）
@@ -1501,6 +1710,7 @@ final class LockOrder {
       // 事务外的加锁读：语句结束锁就放，不计层、不算走到入口
       if (!inTx) return s;
       Site site = sites.get(e);
+      if (e.write) return writeLock(e, site, s, entry);
       if (s != null && s.snap() != null) {
         // 规则 15（"RR 快照早于加锁"第 7 次）：快照已由本事务之前的普通读定下（不论哪张表），之后的加锁读一律报
         String locker = site != null ? site.method() : method(stack);
@@ -1526,13 +1736,60 @@ final class LockOrder {
           Level hi = reg.order().get(s.level());
           Level lo = reg.order().get(site.level());
           problems.add(R_ORDER + "（" + reg.orderText() + "）：入口 " + entry.key + "（" + entry.where + "）里先锁「" + hi.name() + "」（" + s.where()
-              + "），后锁「" + lo.name() + "」" + site.table() + "（" + site.where() + "）");
+              + "），后锁「" + lo.name() + "」" + site.table() + "（" + site.where() + "，" + chain(stack) + "）");
         }
       }
       Set<String> held = new HashSet<>(s == null ? Set.of() : s.held());
       held.add(site.level() + "@" + String.join(",", new java.util.TreeSet<>(ctx)));
       if (s == null) return new State(site.level(), site.where(), Set.copyOf(held));
       return site.level() > s.level() ? s.at(site.level(), site.where(), Set.copyOf(held)) : s.at(s.level(), s.where(), Set.copyOf(held));
+    }
+
+    /**
+     * 规则 16：WRITE_LOCKS 表的 UPDATE / DELETE。不参加规则 8～15（改行不定快照、改到的就是最新行）；按层参加规则 1，
+     * 排在已锁的更高层之后、但本事务已锁过守护层的不报。改完这一层算锁过（之后再锁更低的层照报规则 1）
+     */
+    State writeLock(Event e, Site site, State s, MInfo entry) {
+      reached.add(e);
+      if (site == null || site.level() < 0) return s;
+      if (e.fkChild != null) {
+        // 规则 17：共享锁，不算锁过客户行（之后 FOR UPDATE 客户行是升级，另说），也不抬层
+        boolean ok = s == null || s.level() < 0 || site.level() >= s.level() || heldCompatible(s, site.level());
+        if (Boolean.getBoolean("lockorder.dump")) DUMP.add(entry.key + " | 插 " + e.fkChild + " | 之前「" + (s == null || s.level() < 0 ? "无" : reg.order().get(s.level()).name()) + "」 | "
+            + (ok ? "守住" : "没守住") + " | " + e.where + " | 先锁 " + (s == null ? "" : s.where()) + " | 分派 " + String.join(",", new java.util.TreeSet<>(ctx)));
+        if (!ok) {
+          String k = "fk|" + s.where() + "|" + e.where;
+          if (reported.add(k)) {
+            problems.add(R_FK + "：入口 " + entry.key + "（" + entry.where + "）里先锁「" + reg.order().get(s.level()).name() + "」（" + s.where()
+                + "），后写 " + e.fkChild + "（" + e.where + "），本事务没先锁「客户行」");
+          }
+        }
+        return s;
+      }
+      if (Boolean.getBoolean("lockorder.dump")) {
+        boolean g = s == null || s.level() < 0 || site.level() >= s.level();
+        if (!g) for (int i = 0; i < reg.order().size(); i++) if (WRITE_LOCKS.get(site.table()).contains(reg.order().get(i).name()) && heldCompatible(s, i)) g = true;
+        DUMP.add(entry.key + " | 改 " + site.table() + " | 之前「" + (s == null || s.level() < 0 ? "无" : reg.order().get(s.level()).name()) + "」 | " + (g ? "守住" : "没守住") + " | " + e.where);
+      }
+      if (s != null && site.level() < s.level()) {
+        List<String> guard = WRITE_LOCKS.get(site.table());
+        boolean guarded = false;
+        for (int i = 0; i < reg.order().size(); i++) if (guard.contains(reg.order().get(i).name()) && heldCompatible(s, i)) guarded = true;
+        if (!guarded) {
+          String k = s.where() + "|" + site.where();
+          if (reported.add(k)) {
+            problems.add(R_WRITE + "：入口 " + entry.key + "（" + entry.where + "）里先锁「" + reg.order().get(s.level()).name() + "」（" + s.where()
+                + "），后改「" + reg.order().get(site.level()).name() + "」" + site.table() + "（" + site.where() + "），本事务没先锁「" + String.join("」或「", guard) + "」");
+          }
+        }
+        Set<String> held = new HashSet<>(s.held());
+        held.add(site.level() + "@" + String.join(",", new java.util.TreeSet<>(ctx)));
+        return s.at(s.level(), s.where(), Set.copyOf(held));
+      }
+      Set<String> held = new HashSet<>(s == null ? Set.of() : s.held());
+      held.add(site.level() + "@" + String.join(",", new java.util.TreeSet<>(ctx)));
+      if (s == null) return new State(site.level(), site.where(), Set.copyOf(held));
+      return s.at(site.level(), site.where(), Set.copyOf(held));
     }
 
     /** 加锁读：规则 9（先普通读过这张表），快照已定的记进"快照后才锁的表" */
@@ -1570,6 +1827,27 @@ final class LockOrder {
         return;
       }
       plainReads.add(msg + "（存量名单键：" + key + "）");
+    }
+
+    /**
+     * 规则 16 的守护层：这一层在本事务里锁过，而且锁的那一刻的分派选择和现在的不冲突（同一个接口现在选的是别的实现才算冲突；
+     * 锁的那次调用已经返回、选择不在现在的上下文里的不算冲突——{@code customers.lockForUpdate} 返回后照样锁着）
+     */
+    boolean heldCompatible(State s, int level) {
+      Map<String, String> now = new HashMap<>();
+      for (String c : ctx) now.put(c.substring(0, c.indexOf('=')), c);
+      for (String h : s.held()) {
+        int at = h.indexOf('@');
+        if (Integer.parseInt(h.substring(0, at)) != level) continue;
+        String c = h.substring(at + 1);
+        boolean ok = true;
+        if (!c.isEmpty()) for (String one : c.split(",")) {
+          String cur = now.get(one.substring(0, one.indexOf('=')));
+          if (cur != null && !cur.equals(one)) ok = false;
+        }
+        if (ok) return true;
+      }
+      return false;
     }
 
     /** 这一层在本事务里锁过，而且锁的那一刻的分派选择现在全都还选着 */

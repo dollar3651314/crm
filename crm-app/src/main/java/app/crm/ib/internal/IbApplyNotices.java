@@ -88,18 +88,23 @@ public class IbApplyNotices {
     }
   }
 
-  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-  public void on(Approved e) {
-    Customers.Customer c = null;
+  /** 申请人；读不到返回 null（E-22 只发员工） */
+  private Customers.Customer applicant(Approved e) {
     try {
-      c = customers.get(e.customerId());
+      return customers.get(e.customerId());
     } catch (RuntimeException ex) {
       log.warn("{} 读客户失败，E-22 只发员工", e.no(), ex);
+      return null;
     }
+  }
+
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void on(Approved e) {
+    Customers.Customer c = applicant(e);
     if (c != null) {
       try {
-        customers.addNotice(c.id(), "E-22", "你已成为 IB", "You are now an IB", "你的 IB 申请已通过，推广码 " + e.promoCode() + "。",
-            "Your IB application has been approved. Your referral code is " + e.promoCode() + ".");
+        customers.inOwnTxLocked(c.id(), () -> customers.addNotice(c.id(), "E-22", "你已成为 IB", "You are now an IB", "你的 IB 申请已通过，推广码 " + e.promoCode() + "。",
+            "Your IB application has been approved. Your referral code is " + e.promoCode() + "."));
       } catch (RuntimeException ex) {
         log.warn("{} 客户站内信没发出去", e.no(), ex);
       }
@@ -115,7 +120,7 @@ public class IbApplyNotices {
         if (p != null) {
           // 给上级 IB 的信只给打码名，不给下级的客户号（说明书 36 MG-6、C162；#141 审查，同 E-11_FTD）
           String who = c == null ? "***" : MaskedName.of(c.name(), c.email());
-          customers.addNotice(p.customerId(), "E-22", "新下级", "New sub-IB", "你有了新的下级 IB（" + who + "）。", "You have a new sub-IB (" + who + ").");
+          customers.inOwnTxLocked(p.customerId(), () -> customers.addNotice(p.customerId(), "E-22", "新下级", "New sub-IB", "你有了新的下级 IB（" + who + "）。", "You have a new sub-IB (" + who + ")."));
         }
       } catch (RuntimeException ex) {
         log.warn("{} 上级站内信没发出去", e.no(), ex);

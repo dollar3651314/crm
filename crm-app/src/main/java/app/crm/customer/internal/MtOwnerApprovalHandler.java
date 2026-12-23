@@ -43,7 +43,10 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
     // 客户行要在审批单之前锁（全局锁顺序：客户行 → 审批单），审批中心随后才锁审批单
     Long customerId = jdbc.query("SELECT customer_id FROM mt_account WHERE login=?", rs -> rs.next() ? rs.getObject(1, Long.class) : null,
         rows.get(0).get("login"));
-    if (customerId != null) jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+    if (customerId != null) {
+      jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+      app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+    }
     return rows.get(0);
   }
 

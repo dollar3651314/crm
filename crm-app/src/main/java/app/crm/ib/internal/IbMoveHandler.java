@@ -93,6 +93,10 @@ public class IbMoveHandler implements ApprovalTypeHandler {
   @Override
   public Object lockSubject(Approval a) {
     Map<Long, Customers.Locked> locked = new LinkedHashMap<>();
+    // #177 方向 B（C3）：新上级的客户（setParentIb 的外键）和跟着走的客户一起按升序先锁上
+    List<Long> all = new ArrayList<>(customersOf(a));
+    for (JsonNode to : JSON.readTree(a.payloadJson()).path("toCustomers")) all.add(to.asLong());
+    customers.lockAll(all);
     for (Long c : new TreeSet<>(customersOf(a))) locked.put(c, customers.lockAndRead(c));
     Held held = scopes.lock(new Order(a.type(), a.no()));
     Map<Long, Long> parents = trees.lockedParents();

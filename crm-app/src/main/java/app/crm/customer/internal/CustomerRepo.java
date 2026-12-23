@@ -31,8 +31,11 @@ public class CustomerRepo implements Customers {
   private final JdbcTemplate jdbc;
   private final CustomerNoGenerator numbers;
   private final Clock clock;
+  private final org.springframework.transaction.support.TransactionTemplate ownTx;
 
-  public CustomerRepo(JdbcTemplate jdbc, CustomerNoGenerator numbers, Clock clock) {
+  public CustomerRepo(JdbcTemplate jdbc, CustomerNoGenerator numbers, Clock clock, org.springframework.transaction.PlatformTransactionManager txm) {
+    this.ownTx = new org.springframework.transaction.support.TransactionTemplate(txm);
+    this.ownTx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.jdbc = jdbc;
     this.numbers = numbers;
     this.clock = clock;
@@ -40,6 +43,8 @@ public class CustomerRepo implements Customers {
 
   @Override
   public long create(NewCustomer c) {
+    // 插客户的外键检查给上级 IB 的客户行加共享锁（customer 自引用 fk_customer_parent_ib，#177 复审 ①）
+    if (c.parentIbId() != null) app.crm.customer.api.CustomerLocks.requireHeld(c.parentIbId(), "插客户（上级 IB 外键）");
     LocalDateTime now = c.now() == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : c.now();
     for (int attempt = 1;; attempt++) {
       String no = numbers.next();
@@ -60,6 +65,8 @@ public class CustomerRepo implements Customers {
       }
     }
     Long id = jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, c.emailLc());
+    // 新插的行本事务拿着排他锁
+    if (id != null) app.crm.customer.api.CustomerLocks.registerHeld(id);
     return id == null ? 0 : id;
   }
 
@@ -105,6 +112,8 @@ public class CustomerRepo implements Customers {
 
   @Override
   public boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn) {
+    // 插 customer_notice 的外键给客户行加共享锁；下面读 status 也要在锁客户行之后（#177 复审 ⑥）
+    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "写站内信 customer_notice");
     List<String> st = jdbc.query("SELECT status FROM customer WHERE id = ?", (rs, i) -> rs.getString(1), customerId);
     if (st.isEmpty() || DISABLED.equals(st.get(0))) return false;
     jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId, event,
@@ -117,6 +126,7 @@ public class CustomerRepo implements Customers {
     requireTx();
     List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), id);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(id);
   }
 
   @Override
@@ -125,6 +135,7 @@ public class CustomerRepo implements Customers {
     List<Locked> rows = jdbc.query("SELECT c.*, c.kyc_verified_at IS NOT NULL AS verified FROM customer c WHERE c.id = ? FOR UPDATE OF c",
         (rs, i) -> new Locked(MAPPER.mapRow(rs, i), rs.getBoolean("verified")), id);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(id);
     return rows.get(0);
   }
 
@@ -142,7 +153,48 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public void inOwnTxLocked(long customerId, Runnable body) {
+    ownTx.executeWithoutResult(s -> {
+      lockForUpdate(customerId);
+      body.run();
+    });
+  }
+
+  @Override
+  public void lockAll(java.util.Collection<Long> ids) {
+    requireTx();
+    java.util.TreeSet<Long> want = new java.util.TreeSet<>();
+    for (Long id : ids) if (id != null && !app.crm.customer.api.CustomerLocks.isHeld(id)) want.add(id);
+    if (want.isEmpty()) return;
+    if (want.first() < app.crm.customer.api.CustomerLocks.maxHeld()) {
+      throw new app.crm.customer.api.CustomerLocks.OrderRetry("客户行加锁顺序：要锁 " + want.first() + "，本事务已锁过更大的 "
+          + app.crm.customer.api.CustomerLocks.maxHeld(), null);
+    }
+    for (long id : want) lockForUpdate(id);
+  }
+
+  @Override
+  public Locked lockWithParent(long id, Long guessedParent) {
+    requireTx();
+    java.util.List<Long> both = new java.util.ArrayList<>();
+    both.add(id);
+    if (guessedParent != null) both.add(guessedParent);
+    lockAll(both);
+    Locked me = lockAndRead(id);
+    Long parent = me.customer().parentIbId();
+    if (parent != null && !app.crm.customer.api.CustomerLocks.isHeld(parent)) {
+      if (parent < app.crm.customer.api.CustomerLocks.maxHeld()) {
+        throw new app.crm.customer.api.CustomerLocks.OrderRetry("客户 " + id + " 的上级锁住前后变了（" + guessedParent + " → " + parent + "）", parent);
+      }
+      lockForUpdate(parent);
+    }
+    return me;
+  }
+
+  @Override
   public void setParentIb(long id, Long parentIbCustomerId, LocalDateTime atUtc) {
+    app.crm.customer.api.CustomerLocks.requireHeld(id, "换上级（本人）");
+    if (parentIbCustomerId != null) app.crm.customer.api.CustomerLocks.requireHeld(parentIbCustomerId, "换上级（新上级 IB 外键）");
     jdbc.update("UPDATE customer SET parent_ib_id = ?, updated_at = ? WHERE id = ?", parentIbCustomerId, atUtc, id);
   }
 

@@ -30,6 +30,8 @@ class PerfEventRepo implements PerfEvents {
     if (sourceId == null || sourceId.isBlank() || sourceId.length() > 64) throw new IllegalArgumentException("业绩事件来源不能为空、最多 64 字");
     Objects.requireNonNull(eventAt, "eventAt");
     Objects.requireNonNull(amount, "amount");
+    // 插 perf_event 的外键给客户行加共享锁（#177 方向 B：本事务第一步先锁这位客户）
+    app.crm.customer.api.CustomerLocks.requireHeld(customerId, "写业绩事件 perf_event");
     LocalDateTime at = LocalDateTime.ofInstant(eventAt, ZoneOffset.UTC);
     Long sales = salesAt(customerId, at);
     Long team = sales == null ? null : teamAt(sales, at);

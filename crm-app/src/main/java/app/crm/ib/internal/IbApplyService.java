@@ -372,6 +372,9 @@ public class IbApplyService {
     long plan = planFor(parent, req.planId());
     List<NewIbQuota.Row> rows = quota.check(plan, chain.size() + 1, rowsOf(req.rows()));
     Customers.Customer c = customers.get(customerId);
+    // #177 方向 B（C3）：通过时要把客户的默认上级改成所选上级的客户（外键给它加共享锁），审批中心锁审批单之前要先把它和客户一起按升序锁上；
+    // 所选上级建单后不变，它的客户号写进审批单 payload（审批事务里不能先普通读）
+    Long parentCustomer = parent == null ? null : repo.customerOfNode(parent);
     String no = approvals.allocateNo();
     LocalDateTime now = ClockConfig.utc(clock);
     try {
@@ -383,7 +386,7 @@ public class IbApplyService {
         if (isIb(customerId)) throw new BizException(409, "ALREADY_IB", "这位客户已经是 IB");
         if (repo.openOf(customerId) != null) throw new BizException(409, "APPLY_PENDING", "已有在审申请");
         repo.insert(no, requestId, customerId, IbApplyRepo.SRC_ADMIN, null, ctx.staffId(), parent, plan, new Draft(chain, rows), why, now);
-        approvals.createWithNo(no, TYPE, no, summary(c), "{\"customerId\":" + customerId + "}", Approval.BY_STAFF, ctx.staffId(), ctx.name(),
+        approvals.createWithNo(no, TYPE, no, summary(c), payload(customerId, parent, parentCustomer), Approval.BY_STAFF, ctx.staffId(), ctx.name(),
             Actor.staff(ctx.staffId(), ctx.name()), ctx.ip());
         audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), CATEGORY, OBJECT, no, "发起升级为 IB", Map.of(),
             draftAudit(parent, plan, chain, rows), Map.of("customer", c.no()), ctx.ip(), why, false));
@@ -509,6 +512,11 @@ public class IbApplyService {
   /** 审核人保存三步（只有领取人、审核中能改；rev 对不上 → 409 STALE） */
   public record DraftReq(String parent, Long planId, List<RowReq> rows, Integer rev) {}
 
+  /** 审批单 payload：客户、所选上级 IB 节点和它的客户号（审批事务里不能先普通读，#177 方向 B C3；#183 审查 🟡5 加 parentIb 好在锁后核对） */
+  static String payload(long customerId, Long parentIb, Long parentCustomer) {
+    return "{\"customerId\":" + customerId + ",\"parentIb\":" + parentIb + (parentCustomer == null ? "" : ",\"parentCustomer\":" + parentCustomer) + "}";
+  }
+
   public Map<String, Object> saveDraft(AdminContext ctx, String no, DraftReq req) {
     App a = repo.byNo(no);
     if (a == null || !ctx.has("SP-08")) throw new BizException(404, "APPLY_NOT_FOUND", "没有这张申请");
@@ -525,8 +533,11 @@ public class IbApplyService {
     List<NewIbQuota.Row> rows = quota.check(plan, chain.size() + 1, rowsOf(req.rows()));
     Map<String, Object> before = draftAudit(a.parentIbId(), a.planId(), a.draft().members(), a.draft().rows());
     Map<String, Object> after = draftAudit(parent, plan, chain, rows);
+    // #183 审查 🟡5：审批单 payload 记着所选上级和它的客户号（通过时先按升序锁），改了上级要同一事务里一起改；节点 → 客户号建好后不变，事务外读
+    Long parentCustomer = parent == null ? null : repo.customerOfNode(parent);
     tx.executeWithoutResult(st -> {
       if (!repo.saveDraft(no, req.rev(), parent, plan, new Draft(chain, rows), now)) throw new BizException(409, "STALE", "单子刚被改过，请刷新");
+      if (!java.util.Objects.equals(parent, a.parentIbId())) approvals.updatePayload(TYPE, no, payload(a.customerId(), parent, parentCustomer));
       audit.write(new Audit.Entry(Actor.staff(ctx.staffId(), ctx.name()), CATEGORY, OBJECT, no, "改 IB 申请", before, after, Map.of(), ctx.ip(), null, false));
     });
     return detail(ctx, no);

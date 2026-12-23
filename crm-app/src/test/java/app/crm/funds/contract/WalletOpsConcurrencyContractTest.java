@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,15 +32,23 @@ class WalletOpsConcurrencyContractTest extends WalletContractSupport {
 
   /** 每轮新客户；闸门锁住钱包行后放 8 个任务，排上队再放开；返回每个任务的结果（"OK" 或错误码） */
   private List<String> race(long customerId, IntFunction<Callable<WalletOps.State>> task) throws Exception {
+    return race(customerId, task, false);
+  }
+
+  /**
+   * customerFirst：每个任务的事务第一步先锁客户行（#177 方向 B：会还欠款、写站内信的钱包写入口，生产调用方都先锁客户行），
+   * 闸门也先锁客户行再锁钱包行，8 个任务都排在闸门后面
+   */
+  private List<String> race(long customerId, IntFunction<Callable<WalletOps.State>> task, boolean customerFirst) throws Exception {
     int pool = env.getProperty("spring.datasource.hikari.maximum-pool-size", Integer.class, 10);
     ExecutorService ex = Executors.newFixedThreadPool(THREADS);
     try {
       List<Future<String>> fs = new ArrayList<>();
-      try (WalletGate gate = WalletGate.lock(env, customerId, MAIN)) {
+      try (WalletGate gate = customerFirst ? WalletGate.customerThenWallet(env, customerId, MAIN) : WalletGate.lock(env, customerId, MAIN)) {
         for (int i = 0; i < THREADS; i++) {
           Callable<WalletOps.State> t = task.apply(i);
           fs.add(ex.submit(() -> {
-            Object r = call(() -> {
+            Supplier<WalletOps.State> body = () -> {
               try {
                 return t.call();
               } catch (RuntimeException e) {
@@ -47,7 +56,8 @@ class WalletOpsConcurrencyContractTest extends WalletContractSupport {
               } catch (Exception e) {
                 throw new IllegalStateException(e);
               }
-            });
+            };
+            Object r = customerFirst ? callLocked(customerId, body) : call(body);
             return r instanceof String s ? s : "OK";
           }));
         }
@@ -94,7 +104,7 @@ class WalletOpsConcurrencyContractTest extends WalletContractSupport {
     for (int round = 1; round <= ROUNDS; round++) {
       long c = customerWithDebt(); // balance 30、frozen 30、debt 130
       // 4 个 credit 50.00、4 个 claw 10.00：不管先后，进 200、扣 40
-      List<String> out = race(c, i -> i % 2 == 0 ? () -> ops.credit(c, MAIN, m("50.00"), null) : () -> ops.claw(c, MAIN, m("10.00"), null));
+      List<String> out = race(c, i -> i % 2 == 0 ? () -> ops.credit(c, MAIN, m("50.00"), null) : () -> ops.claw(c, MAIN, m("10.00"), null), true);
       assertThat(out).as("第 " + round + " 轮").containsOnly("OK");
       assertLedgerChain(c, MAIN);
       // 净值 可用 − 欠款 和顺序无关：−130 + 200 − 40 = 30 > 0，所以最后欠款一定是 0、可用 30

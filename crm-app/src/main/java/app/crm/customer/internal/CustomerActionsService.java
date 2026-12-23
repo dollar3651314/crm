@@ -135,7 +135,9 @@ public class CustomerActionsService {
   }
 
   private String lockStatus(long customerId) {
-    return jdbc.queryForObject("SELECT c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c", String.class, customerId);
+    String status = jdbc.queryForObject("SELECT c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c", String.class, customerId);
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+    return status;
   }
 
   private void setStatus(AdminContext ctx, long customerId, String status) {

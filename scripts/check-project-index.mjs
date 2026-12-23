@@ -14,6 +14,9 @@
 //   ⑥ 禁放文件：内部资料不放进代码仓库，仓库里（git 跟踪的 + 新建还没提交的）文件路径命中 FORBIDDEN 就报错；
 //      不带 / 的名字在路径里出现就算，带 / 的名字要是一整段文件夹；代码确实要用的，在配置 forbidden.allow 里写路径（可用 * 和 **）。
 //      只看文件名，拦不住写在文件里的内容
+//   ⑦ mapFixedLine（可选）：项目地图第 line 行必须逐字等于 text，地图里任何一行都不许匹配 forbid（正则）；
+//      用来冻结版本行（crm #185：每个 PR 都往同一行累加版本说明，并行 PR 必然冲突），也防止把版本说明挪到别的行接着累加；
+//      mapNumberedMax（可选）：[{ section: "## 标题", max }]，这一节顶格编号条目不许超过 max（不再在末尾追加编号）
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -37,6 +40,26 @@ for (const f of [MAP, INDEX, ...(cfg.entry || ['CLAUDE.md', 'AGENTS.md'])]) if (
 if (problems.length) finish();
 for (const f of cfg.entry || ['CLAUDE.md', 'AGENTS.md']) if (!read(f).includes(MAP)) problems.push(`${f} 没有指向 ${MAP}`);
 if (!read(MAP).includes(INDEX)) problems.push(`${MAP} 没有指向 ${INDEX}`);
+// ⑦ 冻结的地图行
+if (cfg.mapFixedLine) {
+  const { line, text, forbid } = cfg.mapFixedLine;
+  const lines = read(MAP).split('\n');
+  if (lines[line - 1] !== text) problems.push(`${MAP} 第 ${line} 行不是固定的那句（项目索引配置 mapFixedLine）：版本行已冻结，改了什么写在 PR 正文里，不改这一行`);
+  if (forbid) {
+    const re = new RegExp(forbid);
+    lines.forEach((l, i) => { if (i !== line - 1 && re.test(l)) problems.push(`${MAP} 第 ${i + 1} 行又写了版本说明（匹配 ${forbid}）：版本行已冻结，不在地图里累加版本；要写第三方软件的版本就写成"Node 22""MySQL 8.4"，不用"版本：v…"`); });
+  }
+}
+// ⑦ 编号条目封顶：某一节（到下一个"## "为止）顶格的"N. "编号条目最大号固定，新约定按主题写进已有条目下面，不再往后追加编号
+for (const { section, max } of cfg.mapNumberedMax || []) {
+  const lines = read(MAP).split('\n');
+  const start = lines.indexOf(section);
+  if (start < 0) { problems.push(`${MAP} 里找不到"${section}"这一节（项目索引配置 mapNumberedMax）`); continue; }
+  for (let i = start + 1; i < lines.length && !lines[i].startsWith('## '); i++) {
+    const m = /^(\d+)\. /.exec(lines[i]);
+    if (m && Number(m[1]) > max) problems.push(`${MAP} 第 ${i + 1} 行新加了编号条目 ${m[1]}（"${section}"编号封顶 ${max}）：新约定写进所属主题的条目或小节下面，开头标"（#PR号）"，不再追加编号`);
+  }
+}
 // ⑤ 外部仓库：地图和索引都要提到
 for (const e of external) for (const f of [MAP, INDEX]) {
   const text = read(f);

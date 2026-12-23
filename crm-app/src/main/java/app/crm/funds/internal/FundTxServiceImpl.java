@@ -231,11 +231,13 @@ public class FundTxServiceImpl implements FundTxService {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalTransactionStateException("入金单标已冲正必须在调用方事务里调用");
     }
-    int n = jdbc.update("UPDATE fund_tx SET reversed = 1, updated_at = ? WHERE id = ? AND type = ? AND reversed = 0",
-        ClockConfig.utc(clock), id, FundTxType.DEPOSIT.name());
-    FundTx after = byId(id);
+    // rule15-fix #3：先加锁读这张入金单再改（以前先改再普通读回，那句普通读定下的快照排在之后锁钱包、审批单、挂起原因之前）。
+    // 登记在 LockOrder.SITES「资金单」（客户行 → 资金单 → 钱包）
+    FundTx after = lockDepositForReversal(id);
     if (after == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
     if (after.type() != FundTxType.DEPOSIT) throw new BizException(409, TRANSITION_INVALID, "只有入金单能标已冲正");
+    int n = jdbc.update("UPDATE fund_tx SET reversed = 1, updated_at = ? WHERE id = ? AND type = ? AND reversed = 0",
+        ClockConfig.utc(clock), id, FundTxType.DEPOSIT.name());
     if (n == 0) return false;
     Map<String, Object> before = new LinkedHashMap<>();
     before.put("reversed", false);
@@ -269,6 +271,12 @@ public class FundTxServiceImpl implements FundTxService {
     after.put("status", status.name());
     if (amount != null) after.put("amount", amount.toPlainString());
     return after;
+  }
+
+  /** 冲正前锁入金单（{@link #markReversed} 专用；LockOrder.SITES「资金单」）。调用方已锁客户行 */
+  private FundTx lockDepositForReversal(long id) {
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", FundTxServiceImpl::mapRow, id);
+    return rows.isEmpty() ? null : rows.get(0);
   }
 
   @Override

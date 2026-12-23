@@ -94,11 +94,18 @@ public class WithdrawalRepo {
         + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id", this::map, customerId);
   }
 
-  /** 这个客户所有待审批 / 待付款的出金单，按单号加锁（B4-6：风控、冲正按客户挂起）。 */
+  /**
+   * 这个客户所有待审批 / 待付款的出金单，按单号加锁（B4-6：风控、冲正按客户挂起）。
+   * 指定走 idx_fund_tx_customer_type_status（V63，#177 方向 B 的 B-0）：只锁这几张单；走客户号索引会把这位客户的全部资金单都锁上，
+   * 小表上优化器会为了省排序选客户号索引，所以锁的范围不能交给统计信息（OpenWithdrawalLockScopeDbTest）
+   */
   public List<Row> lockOpenByCustomer(long customerId) {
-    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW'"
-        + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f", this::map, customerId);
+    return jdbc.query(LOCK_OPEN_SQL, this::map, customerId);
   }
+
+  /** {@link #lockOpenByCustomer} 那一句（编译期常量；OpenWithdrawalLockScopeDbTest 直接 EXPLAIN 它，不在测试里抄一份） */
+  static final String LOCK_OPEN_SQL = "SELECT " + COLS + " FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW'"
+      + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f";
 
   public List<Row> history(long customerId, int limit) {
     return jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE type='WITHDRAW' AND submitter_kind='CUSTOMER'"
