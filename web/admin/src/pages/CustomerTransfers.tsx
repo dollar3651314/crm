@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Empty, Space, Table, Tag } from 'antd';
+import { Alert, Button, Empty, Skeleton, Space, Table, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
@@ -186,7 +186,9 @@ export function TransferCard({ customerId, canFunds }: { customerId: number; can
       )}
       {open != null && <Detail customerId={customerId} id={open} canFunds={canFunds} onClose={() => setOpen(null)} />}
       {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => void load(null)}>{t('cust.xfer.reload')}</Button>} />}
-      {!error && (items.length === 0 && !loading ? (
+      {/* 第一次加载、还没有任何行：显示骨架，不渲染只有表头的空表（#171 e2e：加载中的空表在 390 宽下每列表头只有 44px，被排版检查量到）；已有行时翻页照旧在表上转圈 */}
+      {!error && items.length === 0 && loading && <div data-testid="xf-loading"><Skeleton active title={false} paragraph={{ rows: 2 }} /></div>}
+      {!error && (items.length === 0 ? (loading ? null :
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={filtered ? t('cust.xfer.emptyFiltered') : t('cust.xfer.empty')}>
           {filtered && <Button size="small" onClick={() => setSpan({})}>{t('cust.xfer.clear')}</Button>}
         </Empty>
