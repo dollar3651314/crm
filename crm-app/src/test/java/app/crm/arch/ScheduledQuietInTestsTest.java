@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,8 +27,8 @@ import org.springframework.scheduling.annotation.Scheduled;
  * 没写首轮延迟（{@code initialDelay} 默认 = 立刻跑）、用 cron（随时会到点）一律红，除非登记在 {@link #ALLOW} 写明理由（现在是空的）。
  * <p>crm-arch-hardening（#158 复审第 2 轮 S1～S3、S6，"检查形式漏看"第 3 次）：注解按 {@link CallSites#annotations} 找（直接、元注解、{@code @Schedules} 容器都算）；
  * 首轮延迟按 Spring 自己的方式换算成毫秒（数字按 {@code timeUnit}，字符串也可以写 {@code PT30S}、{@code 30s}）；
- * 另加 {@link #programmatic}：生产代码不许实现 {@code SchedulingConfigurer}、不许调 {@code TaskScheduler / ScheduledExecutorService} 的 schedule…（绕开注解、这条检查看不到），
- * 例外登记在 {@link #ALLOW_PROGRAMMATIC} 写明理由。
+ * 另加 {@link #programmatic}（#160 复审 N5、N6 后改成允许清单）：调度相关的类型（Spring 调度包、Timer、定时线程池、Executors 造定时线程池、
+ * CompletableFuture.delayedExecutor……，见 {@link #scheduleScope}）一律不许用、不许继承 / 实现；例外按精确调用点登记在 {@link #SCHEDULE_SITES}，每个正好匹配一处。
  * <p>看不到的：用例自己在 {@code @SpringBootTest(properties=…)} 里把延迟改短；自己 {@code new Thread} 循环；反射。
  */
 class ScheduledQuietInTestsTest {
@@ -46,9 +47,33 @@ class ScheduledQuietInTestsTest {
   }
 
   /** 每个 @Scheduled 方法 → 问题（空 = 没问题） */
-  /** 生产代码里手动调度的例外："外层类#方法" → 理由 */
-  static final java.util.Map<String, String> ALLOW_PROGRAMMATIC = java.util.Map.of(
-      "app.crm.nightly.internal.NightlyChainService#kick", "夜间任务链手动拉起（/internal/ops/nightly、crm nightly）：一次性、立刻交给调度线程跑，只有被调用时才跑，测试里不调就不跑");
+  /**
+   * 生产代码里手动调度的例外：按精确调用点登记（调用方完整签名 → 目标完整签名，{@link CallSites.Access#site()}），每个必须正好匹配一处；
+   * 同名重载、内部类、lambda 的签名不同，蹭不到（#160 复审 N6）。
+   * 夜间任务链手动拉起（/internal/ops/nightly、crm nightly）：一次性、立刻交给调度线程跑，只有被调用时才跑，测试里不调就不跑。
+   */
+  static final Set<String> SCHEDULE_SITES = Set.of(
+      "app.crm.nightly.internal.NightlyChainService.kick() -> org.springframework.scheduling.TaskScheduler.schedule(java.lang.Runnable, java.time.Instant)");
+
+  static final String SCHEDULE_WHY = "定时 / 延后执行只许用 @Scheduled + 首轮延迟占位符（测试配置管得到）；手动调度要按精确调用点登记 SCHEDULE_SITES 写理由";
+
+  /** 归"调度"管的：Spring 调度包、Boot 的调度配置、JDK 的 Timer、定时线程池，以及 Executors 造定时线程池、CompletableFuture.delayedExecutor */
+  static boolean scheduleScope(String type, String member) {
+    if (type.startsWith("org.springframework.scheduling.") || type.startsWith("org.springframework.boot.task.")) return true;
+    if (type.equals("java.util.Timer") || type.equals("java.util.TimerTask") || type.startsWith("java.util.concurrent.Scheduled")) return true;
+    if (type.equals("java.util.concurrent.Executors")) return member.contains("Scheduled");
+    if (type.equals("java.util.concurrent.CompletableFuture")) return member.equals("delayedExecutor");
+    return member.isEmpty() && type.equals("java.util.concurrent.Delayed");
+  }
+
+  /**
+   * 待确认的真实用法（crm-arch-hardening#2 发现，没当成定论）：{@code JobOriginConfig} 给 Spring 的调度器装任务装饰（{@code setTaskDecorator}，
+   * 让后台任务带 X-Crm-Origin: job），不登记任务、不调度。
+   */
+  static final java.util.Map<String, Set<String>> SCHEDULE_PENDING = java.util.Map.of(
+      "org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler", Set.of("setTaskDecorator"));
+
+  static final CallSites.Allowlist SCHEDULE = new CallSites.Allowlist("调度", ScheduledQuietInTestsTest::scheduleScope, SCHEDULE_PENDING, Set.of(), SCHEDULE_WHY);
 
   /** Spring 的写法：数字按 timeUnit，字符串可以是 ISO-8601（PT30S）或简写（30s），没带单位的按 timeUnit */
   static long millis(String v, java.util.concurrent.TimeUnit unit) {
@@ -93,19 +118,13 @@ class ScheduledQuietInTestsTest {
     return out;
   }
 
-  /** S6：绕开 @Scheduled 的手动调度（实现 SchedulingConfigurer、调 schedule…）；这条检查看不到它们的首轮，所以一律不许，例外登记理由 */
+  /** S6 + #160 复审 N5、N6：绕开 @Scheduled 的手动调度按允许清单查（范围里只许 SCHEDULE_PENDING 上的），例外按精确调用点 */
+  static List<String> programmatic(Iterable<JavaClass> classes, Set<String> exactSites) {
+    return CallSites.outside(classes, SCHEDULE, exactSites);
+  }
+
   static List<String> programmatic(Iterable<JavaClass> classes) {
-    List<String> out = new ArrayList<>();
-    for (JavaClass c : classes) {
-      if (!c.isInterface() && c.isAssignableTo("org.springframework.scheduling.annotation.SchedulingConfigurer")) {
-        out.add(CallSites.top(c) + "：实现了 SchedulingConfigurer（在代码里登记定时任务，测试配置管不到；改用 @Scheduled + 首轮延迟占位符）");
-      }
-    }
-    out.addAll(CallSites.banned(classes, List.of(
-        CallSites.Ban.prefix("org.springframework.scheduling.TaskScheduler", "schedule", "TaskScheduler.schedule…", "手动调度，测试配置管不到首轮；改用 @Scheduled + 首轮延迟占位符，或登记 ALLOW_PROGRAMMATIC 写理由"),
-        CallSites.Ban.prefix("java.util.concurrent.ScheduledExecutorService", "schedule", "ScheduledExecutorService.schedule…", "同上")),
-        ALLOW_PROGRAMMATIC.keySet()));
-    return out;
+    return programmatic(classes, SCHEDULE_SITES);
   }
 
   static List<JavaClass> prod() {
@@ -124,9 +143,7 @@ class ScheduledQuietInTestsTest {
     assertThat(names).contains("TransferJobs#markStale", "TransferJobs#queryUnknown", "MailOutboxSender#scheduled", "TopUpReconScan#run").hasSizeGreaterThan(20);
     assertThat(problems(classes, env)).isEmpty();
     assertThat(programmatic(classes)).isEmpty();
-    // 例外真的还在（删掉了就把登记也删掉）
-    assertThat(CallSites.uses(classes.stream().filter(c -> c.getName().equals("app.crm.nightly.internal.NightlyChainService")).findFirst().orElseThrow(),
-        t -> t.isAssignableTo("org.springframework.scheduling.TaskScheduler"), n -> n.startsWith("schedule"))).isNotEmpty();
+    // 例外一处都没匹配到会在 programmatic 里报出来（"例外 … 一处都没匹配到"），这里不用另核
   }
 
   @Test
@@ -150,13 +167,35 @@ class ScheduledQuietInTestsTest {
   }
 
   @Test
-  @DisplayName("反例 S6：实现 SchedulingConfigurer、TaskScheduler.scheduleAtFixedRate（含方法引用）、ScheduledExecutorService.schedule 都红")
+  @DisplayName("反例 S6 + #160 复审 N5：实现 SchedulingConfigurer、TaskScheduler.scheduleAtFixedRate（含方法引用）、ScheduledExecutorService.schedule、java.util.Timer.schedule、CompletableFuture.delayedExecutor、Executors.newScheduledThreadPool 都红")
   void 反例_手动调度() {
-    var fx = new ClassFileImporter().importPackages("archfixture.scheduled");
-    assertThat(programmatic(fx)).hasSize(4)
-        .anySatisfy(p -> assertThat(p).startsWith("archfixture.scheduled.OwnConfigurer：实现了 SchedulingConfigurer"))
-        .anySatisfy(p -> assertThat(p).startsWith("archfixture.scheduled.ManualSchedule：调用 TaskScheduler.schedule…"))
-        .anySatisfy(p -> assertThat(p).startsWith("archfixture.scheduled.ManualSchedule：方法引用 TaskScheduler.schedule…"))
-        .anySatisfy(p -> assertThat(p).startsWith("archfixture.scheduled.ManualSchedule：调用 ScheduledExecutorService.schedule…"));
+    var fx = new ClassFileImporter().importPackages("archfixture.scheduled").stream().filter(c -> !c.getName().startsWith("archfixture.scheduled.Kick")).toList();
+    List<String> p = programmatic(fx, Set.of());
+    assertThat(p).anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.OwnConfigurer：继承 / 实现了 org.springframework.scheduling.annotation.SchedulingConfigurer"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.ManualSchedule：调用 org.springframework.scheduling.TaskScheduler.scheduleAtFixedRate"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.ManualSchedule：方法引用 org.springframework.scheduling.TaskScheduler.scheduleWithFixedDelay"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.ManualSchedule：调用 java.util.concurrent.ScheduledExecutorService.schedule"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.DelayedSchedule：调用 java.util.Timer.schedule"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.DelayedSchedule：调用 java.util.concurrent.CompletableFuture.delayedExecutor"))
+        .anySatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.DelayedSchedule：调用 java.util.concurrent.Executors.newScheduledThreadPool"))
+        .noneSatisfy(x -> assertThat(x).contains("Executors.newSingleThreadExecutor"))
+        .noneSatisfy(x -> assertThat(x).contains("CompletableFuture.supplyAsync"))
+        .noneSatisfy(x -> assertThat(x).startsWith("archfixture.scheduled.Jobs"));
+  }
+
+  @Test
+  @DisplayName("反例 #160 复审 N6：例外按精确调用点，只放行登记的那一处；同名重载、内部类、lambda、同一方法里第二次调用都红；登记了却没匹配到也红")
+  void 反例_例外蹭用() {
+    var fx = new ClassFileImporter().importPackages("archfixture.scheduled").stream().filter(c -> c.getName().startsWith("archfixture.scheduled.Kick")).toList();
+    String one = "archfixture.scheduled.Kick.kick() -> org.springframework.scheduling.TaskScheduler.schedule(java.lang.Runnable, java.time.Instant)";
+    String twice = "archfixture.scheduled.KickTwice.kick() -> org.springframework.scheduling.TaskScheduler.schedule(java.lang.Runnable, java.time.Instant)";
+    String stale = "archfixture.scheduled.Kick.gone() -> org.springframework.scheduling.TaskScheduler.schedule(java.lang.Runnable, java.time.Instant)";
+    List<String> p = programmatic(fx, Set.of(one, twice, stale));
+    assertThat(p).noneSatisfy(x -> assertThat(x).contains("在 archfixture.scheduled.Kick.kick()；"))
+        .anySatisfy(x -> assertThat(x).contains("在 archfixture.scheduled.Kick.kick(int)；"))
+        .anySatisfy(x -> assertThat(x).contains("在 archfixture.scheduled.Kick$Inner.kick()；"))
+        .anySatisfy(x -> assertThat(x).contains("在 archfixture.scheduled.Kick.later()；")) // ArchUnit 把 lambda 里的调用算在外层方法上
+        .anySatisfy(x -> assertThat(x).startsWith("例外 " + stale + " 一处都没匹配到"))
+        .filteredOn(x -> x.contains("在 archfixture.scheduled.KickTwice.kick()；")).hasSize(2);
   }
 }
