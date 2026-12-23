@@ -1,5 +1,5 @@
 {
-  "_说明": "项目地图和项目索引的检查配置。由 scripts/check-project-index.mjs 读取，CI 会运行。根目录文档、pom.xml、scripts/、.github/workflows/、mt5-sim/、mt-gateway/、crm-app/、web/、e2e/、deploy/、验收对照/。",
+  "_说明": "项目地图和项目索引的检查配置。由 scripts/check-project-index.mjs 读取，CI 会运行。根目录文档、pom.xml、scripts/、.github/workflows/、mt5-sim/、mt-gateway/、crm-app/、web/、e2e/、deploy/、验收对照/、运维/。",
   "map": "项目地图.md",
   "index": "项目索引.md",
   "entry": [
@@ -20,7 +20,8 @@
       "web/**",
       "e2e/**",
       "deploy/**",
-      "验收对照/**"
+      "验收对照/**",
+      "运维/**"
     ],
     "exclude": [
       "**/.gitignore",
