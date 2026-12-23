@@ -25,7 +25,15 @@ public interface Customers {
 
   /** 客户的公开视图（不含密码哈希、证件号这类不给别的模块看的东西） */
   record Customer(long id, String no, String email, String name, String countryCode, String status, Long parentIbId, Long salesId, boolean kycLocked,
-      int failedCount, LocalDateTime lockedUntil, LocalDateTime createdAt) {}
+      int failedCount, LocalDateTime lockedUntil, LocalDateTime createdAt) {
+    /**
+     * 审计经办人 / 审批发起人显示名（audit_log.actor_name、approval.initiator_name 都非空）：姓名空白时用客户号。
+     * 门户注册不收姓名、KYC 通过也不回写，自己注册的客户姓名就是空的（crm-nameless-withdraw#1；以前开户、改杠杆、提佣各自兜底，出金漏了 → 500）
+     */
+    public String auditName() {
+      return name == null || name.isBlank() ? no : name;
+    }
+  }
 
   /**
    * 注册时写进去的东西；parentIbId、salesId、promoCode 由注册流程按推广链接算好。
