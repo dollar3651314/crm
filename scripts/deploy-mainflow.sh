@@ -7,6 +7,7 @@
 # 和真生产机不一样的地方（都是 CI 做不到或不该做的，逐条写在这里，审查看得见）：
 #   - 镜像：生产机拉 ghcr.io/dollar3651314/crm-*:production；这里起一个本机镜像仓库（127.0.0.1:5000），把这次 CI 构建的 crm-*:local
 #     加一层"版本号"标签推进去当 production 标签，.env 里的三个镜像变量改指它（install 写的模板值本身由 deploy/crm.test.mjs 核对）
+#     生产只认的仓库前缀（PROD_IMAGE_REGISTRY，写死在 crm 脚本里、不从 .env 读）在装好的 /opt/crm/crm 里改成本机仓库，只改那一行
 #   - 外部密钥：setup 里输的全是假值（.invalid 域名、写明 fake 的字符串），不连真 MT5、TopUP、Resend、Healthchecks；
 #     发信服务器另外改成 smtp.mainflow.invalid（CRM_SMTP_HOST，不是 setup 的项），免得拿假钥匙去连 Resend
 #   - 执行人核对：CI 的虚拟机既不是 SSH 登录、也不是控制台终端，真核对一定拒绝（deploy/crm.test.mjs 测了每条路）。
@@ -70,6 +71,9 @@ systemctl is-active --quiet crm-deploy.timer || fail "crm-deploy.timer 没开"
 sudo sed -i -E "s#^(CRM_[A-Z_]+_IMAGE)=ghcr\.io/dollar3651314/(crm-[a-z-]+):production\$#\1=$REG/\2:production#" "$HOME_DIR/.env"
 echo 'CRM_SMTP_HOST=smtp.mainflow.invalid' | sudo tee -a "$HOME_DIR/.env" >/dev/null
 [ "$(sudo grep -c "^CRM_[A-Z_]*_IMAGE=$REG/" "$HOME_DIR/.env")" = 3 ] || fail "三个镜像变量没改成本机仓库"
+# 生产只认的镜像仓库前缀写死在脚本里（#170 复审 🟡4，不从 .env 读），CI 改装好的 /opt/crm/crm 里这一行（只改这一行，改完核对）
+sudo sed -i -E "s#^PROD_IMAGE_REGISTRY=ghcr\.io/dollar3651314\$#PROD_IMAGE_REGISTRY=$REG#" "$HOME_DIR/crm"
+[ "$(sudo grep -c "^PROD_IMAGE_REGISTRY=$REG\$" "$HOME_DIR/crm")" = 1 ] || fail "装好的 crm 里镜像仓库前缀没改成本机仓库"
 
 step "  setup 之前：定时器的 crm update 只说缺哪些变量名、不启动"
 $CRM update | tee /tmp/mainflow-update0.txt
@@ -117,7 +121,9 @@ PY
 [ "$(sudo stat -c '%a' "$HOME_DIR/.env")" = 600 ] || fail ".env 权限不是 600"
 
 step "③ 发布并启动：等定时器每分钟的 crm update 第一次起来（新装库跑全部迁移）"
-wait_for 1200 "crm-app 健康" app_healthy
+# 上限 600 秒：e2e job 30 分钟，前面冒烟用到约 16 分钟，这一步正常约 6 分钟；以前 1200 秒比剩余时间长，卡住时 job 被"取消"、
+# 诊断那一步不跑（B8-3 协调）。新装库跑全部迁移本机 / CI 约 68 秒（V13 种 100 万登录号），600 秒仍有余量
+wait_for 600 "crm-app 健康" app_healthy
 wait_for 120 "记下第一版" releases_at_least 1
 [ "$(running_rev)" = 1111111 ] || fail "跑的不是第一版（$(running_rev)）"
 for s in mysql redis mt-gateway crm-app web; do
