@@ -304,6 +304,29 @@ class ApprovalCenterUnitTest {
   }
 
   @Test
+  @DisplayName("#169 复审（顺带补）：管理员单人完成只放开\"自己发起\"，不放开\"审自己作为客户的单\"——超管关联的客户号就是这张单的客户 / 涉及客户 → 照样 403 SELF_CUSTOMER、不领取")
+  void 超管也不能审自己作为客户的单() throws Exception {
+    when(handler.type()).thenReturn("X");
+    when(repo.type("X")).thenReturn(new TypeRow("X", "某类", "Some", "SP-02", 1440, false, true));
+    Approval a = new Approval(1, "APR-1", "X", "REF-1", "单子", null, Approval.BY_CUSTOMER, 555L, "客户", Approval.PENDING, null, null, null, NOW.plusDays(1), NOW,
+        null, null, null);
+    when(repo.peek(1)).thenReturn(a);
+    when(repo.lockForUpdate(1)).thenReturn(a);
+    when(repo.claim(anyLong(), anyLong(), anyString(), any())).thenReturn(true);
+    when(handler.involvedCustomers(a)).thenReturn(List.of(777L));
+    ApprovalCenter c = center("test");
+    Set<String> perms = Set.of("SP-01", "SP-02");
+    for (long cust : new long[] {555L, 777L}) {
+      BizException e = biz(() -> c.claim(new Reviewer(7, "超管", "sa@example.test", true, perms, cust, "203.0.113.8"), 1));
+      assertThat(e.status()).isEqualTo(403);
+      assertThat(e.code()).isEqualTo("SELF_CUSTOMER");
+    }
+    verify(repo, never()).claim(anyLong(), anyLong(), anyString(), any());
+    // 对照：同一个超管关联的是别的客户 → 照常领
+    assertThat(c.claim(new Reviewer(7, "超管", "sa@example.test", true, perms, 556L, "203.0.113.8"), 1)).isTrue();
+  }
+
+  @Test
   @DisplayName("定时释放每张单单独 try（PR #17 运维安全审查 🟢2）：一张出错不拖住这一轮别的单；日志写异常类名和消息（去换行、截到 300 字）")
   void 定时释放一张出错不拖住别的() {
     Approval b = new Approval(2, "APR-2", "X", "REF-2", "单子", null, Approval.BY_STAFF, 99L, "发起人", Approval.CLAIMED, 7L, "审核人", NOW.minusHours(1),
