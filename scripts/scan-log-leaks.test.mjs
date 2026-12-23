@@ -1,11 +1,11 @@
-// scripts/check-log-leaks.mjs 的测试（node --test scripts/）。密钥都是这里现生成的随机值，不是真密钥。
+// scripts/scan-log-leaks.mjs 的测试（node --test scripts/）。密钥都是这里现生成的随机值，不是真密钥。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { run, secretForms, scanText } from './check-log-leaks.mjs';
+import { run, secretForms, scanText } from './scan-log-leaks.mjs';
 
 const b64 = () => randomBytes(32).toString('base64');
 const hex = () => randomBytes(16).toString('hex');

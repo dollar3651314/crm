@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条）：CI 跑完后端全量用例、e2e 整套之后，把日志交给它扫。
-// 用法：node scripts/check-log-leaks.mjs --env 名字1,名字2 [--doc 名称=正则]… 日志文件…
+// 不叫 check-*.mjs：它扫的是 backend、e2e 跑出来的日志，不是仓库本身，不能放进 CI basic（check-*.mjs 的约定是都在 basic 跑、外包预检照着跑）；测试照样在 basic 跑。
+// 用法：node scripts/scan-log-leaks.mjs --env 名字1,名字2 [--doc 名称=正则]… 日志文件…
 //   --env：这次运行用的密钥所在的环境变量名。值只从环境变量读，不进命令行、不打印；名字给了但值为空、短于 12 个字符 → 报错（不静默放过）。
 //          值里有逗号分隔的多把（CRM_DOC_KEYS=v1:xxx,v2:yyy）逐把搜，带"版本号:"前缀的去掉前缀。
 //          每把除了原样，还搜去掉结尾 = 的、URL 编码后的写法（Base64 的 + / = 进网址会被编码）。

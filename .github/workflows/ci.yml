@@ -318,7 +318,7 @@ jobs:
       # 证件号的样子：KycSamples / 各用例的 E、PG、AC、SE + 8 位数字，身份证样例 11010119900101…，几个固定的；PortalKycB2Test 的 36 进制那种没扫（见脚本文件头）
       - name: 后端日志里没有密钥和证件号
         run: >-
-          node scripts/check-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD
+          node scripts/scan-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD
           --doc '样例=\b(?:E|PG|AC|SE)[0-9]{8}\b' --doc '身份证样例=\b11010119900101[0-9]{0,4}\b'
           --doc '固定=\b(?:P1234567|G9876543|E7654321|E12345678)\b' "$RUNNER_TEMP/backend.log"
       - name: 上传测试报告
@@ -459,7 +459,7 @@ jobs:
             echo "===== $c"
             docker logs "$c" 2>&1
           done > "$RUNNER_TEMP/stack.log"
-          node scripts/check-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_TOTP_KEY,CRM_E2E_TEST_ADMIN_TOKEN,CRM_DOC_KEYS,CRM_DOC_HMAC_KEY,GATEWAY_SERVICE_TOKEN \
+          node scripts/scan-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_TOTP_KEY,CRM_E2E_TEST_ADMIN_TOKEN,CRM_DOC_KEYS,CRM_DOC_HMAC_KEY,GATEWAY_SERVICE_TOKEN \
             --doc 'e2e=\b(?:E2E[0-9A-F]{12}|ACC[0-9A-F]{10})\b' --doc-case 'e2e 补件=(?<![-\w])F[23][0-9A-F]{10}\b' "$RUNNER_TEMP/stack.log"
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
