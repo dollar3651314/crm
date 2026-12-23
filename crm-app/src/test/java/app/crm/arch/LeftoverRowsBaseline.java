@@ -13,6 +13,9 @@ import java.util.Map;
  * {@code FundListPermTest}（#131 新加，一个类留 261 张待审批出金）没进名单，直接加了清理（主会话 12-22 定）。
  * 之后 8 个返佣类加了 review_scope 清理（RebateTestSupport、ReviewScopeContractSupport、IbApplyTeamScopeTest 类结束删掉本类写的行），
  * 名单去掉这 8 项 review_scope（1432 行），总数改成 4885（并发类每次留的行数不一样：CI 两次 70 / 72、233 / 237、469 / 471）。
+ * 合 staging 8bc3616（#172）带进来两个新类 WithdrawalNamelessContractTest、PortalNamelessWithdrawTest，留 1 客户、1 张已撤回的出金、
+ * WithdrawalNamelessContractTest 另留 1 员工（本机实测；客户有钱包流水删不掉。PortalNamelessWithdrawTest 的"审核员"按名字复用，
+ * 字母序在它前面的 PortalKycB2Test 已建过，CI 里不新建），按实测加进名单：127 个类、4890 行。
  * 留进行中资金单的 28 个类（{@code ACTIVE}）先进名单，排进项目索引待统一修复清单；客户有只增的钱包流水（wallet_ledger）的删不掉，要另想办法。
  * 名单里某一项这次一行都没留（"不再命中"）也让这个类红：删掉那一项（{@link LeftoverRowsGuard#problems}）。
  */
@@ -22,8 +25,8 @@ final class LeftoverRowsBaseline {
   private static final String ACTIVE = LeftoverRowsGuard.ACTIVE_KEY;
 
   /** 冻结时的条目数、总行数（只许变小，LeftoverRowsGuardTest 核） */
-  static final int FROZEN_ENTRIES = 125;
-  static final int FROZEN_TOTAL = 4885;
+  static final int FROZEN_ENTRIES = 127;
+  static final int FROZEN_TOTAL = 4890;
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -99,6 +102,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.WithdrawalB4DbTest", "customer", 8, "staff", 7, "fund_tx", 10, ACTIVE, 7),
       e("app.crm.funds.contract.WithdrawalLimiterDownTest", "customer", 1),
       e("app.crm.funds.contract.WithdrawalN13DbTest", "customer", 27, "staff", 12, "fund_tx", 27, ACTIVE, 24),
+      e("app.crm.funds.contract.WithdrawalNamelessContractTest", "customer", 1, "staff", 1, "fund_tx", 1),
       e("app.crm.funds.contract.WithdrawalPayoutContractTest", "customer", 12, "staff", 12, "fund_tx", 12, ACTIVE, 6),
       e("app.crm.funds.contract.WithdrawalPayoutErrorsDbTest", "customer", 7, "staff", 7, "fund_tx", 7, ACTIVE, 1),
       e("app.crm.funds.contract.WithdrawalPayoutTg1DbTest", "customer", 5, "staff", 5, "fund_tx", 5, ACTIVE, 4),
@@ -121,6 +125,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.portal.PortalAuthB1Test", "customer", 26, "staff", 1),
       e("app.crm.portal.PortalHttpTest", "customer", 26, "staff", 1),
       e("app.crm.portal.PortalListRangeParamsTest", "customer", 1),
+      e("app.crm.portal.PortalNamelessWithdrawTest", "customer", 1, "fund_tx", 1),
       e("app.crm.portal.PortalRegisterTest", "customer", 9),
       e("app.crm.portal.PortalReworkTest", "customer", 12, "staff", 1),
       e("app.crm.portal.PortalWithdrawEmailHoldTest", "customer", 1),
