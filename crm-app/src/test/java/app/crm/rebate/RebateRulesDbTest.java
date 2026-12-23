@@ -231,25 +231,57 @@ class RebateRulesDbTest extends RebateTestSupport {
   }
 
   @Test
-  @DisplayName("AC-09-52 O1 提交的方案修改、超管 SA 提交的链路额度：各自复核自己那份都不让（不能审自己发起的单），O2 能复核")
+  @DisplayName("AC-09-52（Amos 12-23 改）O1 自己复核自己提交的方案修改不让（不能审自己发起的单），O2 能复核；超管 SA 自己提交、自己复核链路额度 / 方案修改 / 更换方案都可以（管理员单人完成：审计标记 + 高级提醒）")
   void ac0952不能复核自己() {
     World w = new World().standard();
     Reviewer sa = superAdmin("超管 SA");
     String mine = (String) rebate.submit(ctx(w.o1), w.planA,
         List.of(new Cap(w.cell, new BigDecimal("11.00")), new Cap(new Cell(w.group, "", "XAUUSD"), new BigDecimal("12.00"))), "调高", List.of()).get("approvalNo");
     String saNo = (String) rebate.submitQuota(ctx(sa), w.d, "调整", w.rates(w.cell, new long[] {w.a, w.d}, "1.00", "8.00")).get("approvalNo");
-    assertThatThrownBy(() -> claim(w.o1, mine)).satisfies(t -> {
-      assertThat(biz(t).code()).isEqualTo("SELF_INITIATED");
-      assertThat(t.getMessage()).isEqualTo("不能审自己发起的单");
-    });
-    assertThatThrownBy(() -> claim(sa, saNo)).satisfies(t -> assertThat(biz(t).code()).isEqualTo("SELF_INITIATED"));
+    assertSelfRefused(w.o1, mine);
+    assertThatThrownBy(() -> claim(w.o1, mine)).satisfies(t -> assertThat(t.getMessage()).isEqualTo("不能审自己发起的单"));
     assertThat(status(mine)).isEqualTo("PENDING");
-    assertThat(status(saNo)).isEqualTo("PENDING");
-    approve(w.o2, saNo);
+    approve(sa, saNo);
+    assertAdminAlone(saNo);
+    assertSelfRefused(w.o1, w.quotaC("1.00", "4.00", "5.00")); // 链路额度（RB_QUOTA）非管理员自审照旧拦
     approve(w.o2, mine);
     assertThat(status(mine)).isEqualTo("APPROVED");
-    assertThat(status(saNo)).isEqualTo("APPROVED");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Integer.class, "ADMIN_ALONE:" + mine)).as("别人审的不发").isZero();
   }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管自己提交方案修改（RB_PLAN）、自己复核通过 → 新版本生效、审计标记 + 高级提醒；O1 自己的仍 403")
+  void adminAlonePlan() {
+    World w = new World().standard();
+    Reviewer sa = superAdmin("超管 SA");
+    String no = (String) rebate.submit(ctx(sa), w.planA,
+        List.of(new Cap(w.cell, new BigDecimal("11.00")), new Cap(new Cell(w.group, "", "XAUUSD"), new BigDecimal("12.00"))), "调高", List.of()).get("approvalNo");
+    assertThat(jdbc.queryForObject("SELECT type FROM approval WHERE approval_no = ?", String.class, no)).isEqualTo("RB_PLAN");
+    approve(sa, no);
+    assertAdminAlone(no);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM plan_version WHERE plan_id = ? AND status = 'PENDING'", Integer.class, w.planA)).isZero();
+    String o1No = (String) rebate.submit(ctx(w.o1), w.planA,
+        List.of(new Cap(w.cell, new BigDecimal("11.50")), new Cap(new Cell(w.group, "", "XAUUSD"), new BigDecimal("12.00"))), "再调", List.of()).get("approvalNo");
+    assertSelfRefused(w.o1, o1No);
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管把\"标准 B\"应用到 A（RB_APPLY），自己领取、通过 → A 子树换绑标准 B、审计标记 + 高级提醒；O1 自己发起的仍 403")
+  void adminAloneApply() {
+    World w = new World().standard();
+    Reviewer sa = superAdmin("超管 SA");
+    long planB = w.planB("12.00");
+    String o1No = (String) rebate.apply(ctx(w.o1), planB, w.a, "换方案", List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00")))
+        .get("approvalNo");
+    assertSelfRefused(w.o1, o1No);
+    reject(w.o2, o1No, "先不换");
+    String no = (String) rebate.apply(ctx(sa), planB, w.a, "换方案", List.of(w.chainC("1.00", "3.00", "6.00"), w.chainB("1.00", "9.00"), w.chainD("1.00", "7.00")))
+        .get("approvalNo");
+    approve(sa, no);
+    assertAdminAlone(no);
+    assertThat(jdbc.queryForList("SELECT plan_id FROM ib_node WHERE id IN (?, ?, ?, ?)", Long.class, w.a, w.b, w.c, w.d)).containsOnly(planB);
+  }
+
 
   @Test
   @DisplayName("AC-09-55 链路额度退回：原因留空不让退；写\"B 太高\"退回后版本回到草稿，O1 收到带原因的站内信")
