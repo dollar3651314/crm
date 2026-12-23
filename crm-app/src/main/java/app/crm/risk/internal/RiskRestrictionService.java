@@ -186,10 +186,6 @@ public class RiskRestrictionService implements Restrictions {
       long newId = insertLocked(ctx, customerId, t, why);
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
 
-      // 存量口径：先按客户读一遍待审出金的审批单号（PlainReadBaseline 规则 9 的存量条目），再统一挂起；
-      // 这里读到的单号只用于和旧行为保持一致，实际加锁仍由 addForCustomer 按钱包 → 出金单 → 审批单完成。
-      jdbc.queryForList("SELECT a.id FROM approval a WHERE a.type='WITHDRAW' AND a.initiator_type='CUSTOMER'"
-          + " AND a.initiator_id=? AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
       // B4-6：审批阶段 + 待付款挂起都走 WithdrawalSuspendOps（先锁钱包，再出金单 / 审批单 / 原因行）。
       int suspendedCount = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RISK, actor);
       audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,
@@ -259,7 +255,8 @@ public class RiskRestrictionService implements Restrictions {
   private long insertLocked(AdminContext ctx, long customerId, String t, String why) {
     // 先锁客户行：同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前（Q1 A）
     lockCustomer(customerId);
-    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
+    // 加锁读（规则 15）：普通读会在这里定下快照，之后 addForCustomer 锁钱包 / 出金单 / 审批单再普通读到的是锁之前的旧状态
+    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r",
         Integer.class, customerId, t);
     if (active != null && active > 0) throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
     LocalDateTime now = ClockConfig.utc(clock);
@@ -342,8 +339,9 @@ public class RiskRestrictionService implements Restrictions {
   public boolean addBySystem(long customerId, String type, String reason) {
     requireSystemType(type);
     requireTx();
-    lockCustomer(customerId);
-    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
+    // 客户行由调用方先锁（接口注释；调用方锁客户行后先加锁读对账差异，这里再锁客户行会违反全局锁顺序）
+    // 加锁读（规则 15，同 insertLocked）
+    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r",
         Integer.class, customerId, type);
     if (active != null && active > 0) return false;
     LocalDateTime now = ClockConfig.utc(clock);
@@ -385,10 +383,12 @@ public class RiskRestrictionService implements Restrictions {
   public boolean releaseBySystem(long customerId, String type, String reason) {
     requireSystemType(type);
     requireTx();
-    lockCustomer(customerId);
+    // 客户行由调用方先锁（同 addBySystem）
     LocalDateTime now = ClockConfig.utc(clock);
     String why = reason == null ? "" : (reason.length() > 500 ? reason.substring(0, 500) : reason);
-    List<Long> ids = jdbc.queryForList("SELECT id FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'", Long.class, customerId, type);
+    // 加锁读（规则 15）：要撤的那一行先锁上，之后 removeForCustomer 锁钱包 / 出金单再读的不会是锁之前的快照
+    List<Long> ids = jdbc.queryForList("SELECT r.id FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' ORDER BY r.id FOR UPDATE OF r",
+        Long.class, customerId, type);
     int changed = jdbc.update("UPDATE restriction SET status='RELEASED', released_by_type='SYSTEM', released_by_id=NULL, released_by_name='系统',"
         + " released_at_utc=?, release_reason=?, updated_at=? WHERE customer_id=? AND type=? AND status='ACTIVE'", now, why, now, customerId, type);
     if (changed == 0) return false;
@@ -412,6 +412,7 @@ public class RiskRestrictionService implements Restrictions {
   private void lockCustomer(long customerId) {
     List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
   }
 
   private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {

@@ -21,7 +21,11 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
   private final WithdrawalPayoutService service;
   private final java.time.Clock clock;
 
-  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service, java.time.Clock clock) {
+  private final app.crm.customer.api.Customers customers;
+
+  public WithdrawalApprovalHandler(WithdrawalRepo repo, @Lazy WithdrawalPayoutService service, java.time.Clock clock,
+      app.crm.customer.api.Customers customers) {
+    this.customers = customers;
     this.repo = repo;
     this.service = service;
     this.clock = clock;
@@ -35,8 +39,15 @@ public class WithdrawalApprovalHandler implements ApprovalTypeHandler {
   @Override
   public Object lockSubject(Approval a) {
     long id = Long.parseLong(a.refId());
+    // #177 方向 B：第一句锁客户行（驳回 / 通过会写站内信、业绩等带客户外键的行）。客户号取审批单的发起人（出金只由客户本人在门户提交，建单后不变），
+    // 不先普通读出金单（规则 15）；读到出金单后核对它的客户就是发起人
+    if (!Approval.BY_CUSTOMER.equals(a.initiatorType()) || a.initiatorId() == null) {
+      throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
+    }
+    customers.lockForUpdate(a.initiatorId());
     WithdrawalRepo.Row peek = repo.byId(id);
     if (peek == null) throw new BizException(404, "WITHDRAWAL_NOT_FOUND", "审批单对应的出金单不存在");
+    if (peek.customerId() != a.initiatorId()) throw new IllegalStateException("出金审批单的发起人和出金单的客户对不上");
     // 先锁钱包行，再锁出金单（技术方案 5.5 续；Q1 A）；钱包快照跟着锁一起带回来，通过时复核补单限制不再普通读钱包。
     app.crm.funds.api.WalletOps.State wallet = repo.lockWallet(peek.customerId(), Wallets.MAIN);
     WithdrawalRepo.Row row = repo.lockForUpdate(id);

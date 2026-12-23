@@ -442,6 +442,7 @@ public class CustomerProfileService {
     int changed = 0;
     for (Long cid : ids) {
       jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
+      app.crm.customer.api.CustomerLocks.registerHeld(cid);
       checkScope(ctx, cid);
       Object raw = jdbc.query("SELECT sales_id FROM customer WHERE id = ?", rs -> rs.next() ? rs.getObject(1) : null, cid);
       Long before = raw == null ? null : ((Number) raw).longValue();
@@ -478,6 +479,7 @@ public class CustomerProfileService {
     int moved = 0;
     for (Long cid : ids) {
       jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), cid);
+      app.crm.customer.api.CustomerLocks.registerHeld(cid);
       if (sales.newSegmentIf(cid, fromStaff, toStaff, "HANDOVER", now)) moved++;
     }
     // B5-9（R-12-11、AC-12-03）：IB 的对接销售一起换成接手人；之前的业绩留在原销售（业绩事件按事件时刻的段记，交接不改已写的事件）

@@ -23,7 +23,10 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
   private final MtLeverageService service;
   private final Clock clock;
 
-  public MtLeverageApprovalHandler(JdbcTemplate jdbc, MtLeverageService service, Clock clock) {
+  private final app.crm.customer.api.Customers customers;
+
+  public MtLeverageApprovalHandler(JdbcTemplate jdbc, MtLeverageService service, Clock clock, app.crm.customer.api.Customers customers) {
+    this.customers = customers;
     this.jdbc = jdbc;
     this.service = service;
     this.clock = clock;
@@ -36,6 +39,12 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
 
   @Override
   public Object lockSubject(Approval a) {
+    // #177 方向 B：第一句锁客户行（驳回 / 通过要写站内信）。客户号取审批单的发起人（改杠杆只由客户本人在门户发起，建单后不变），
+    // 不先普通读改杠杆单（规则 15）；读到单子后核对它的客户就是发起人
+    if (!Approval.BY_CUSTOMER.equals(a.initiatorType()) || a.initiatorId() == null) {
+      throw new BizException(404, "ORDER_NOT_FOUND", "审批单对应的改杠杆单不存在");
+    }
+    customers.lockForUpdate(a.initiatorId());
     List<Map<String, Object>> rows = jdbc.query("SELECT o.id, o.customer_id, o.login, o.from_leverage, o.to_leverage, o.status FROM mt_leverage_order o"
         + " WHERE o.order_no=?", (rs, i) -> {
           Map<String, Object> m = new LinkedHashMap<>();
@@ -48,6 +57,7 @@ public class MtLeverageApprovalHandler implements ApprovalTypeHandler {
           return m;
         }, a.refId());
     if (rows.isEmpty()) throw new BizException(404, "ORDER_NOT_FOUND", "审批单对应的改杠杆单不存在");
+    if (((Long) rows.get(0).get("customer")).longValue() != a.initiatorId()) throw new IllegalStateException("改杠杆审批单的发起人和改杠杆单的客户对不上");
     return rows.get(0);
   }
 

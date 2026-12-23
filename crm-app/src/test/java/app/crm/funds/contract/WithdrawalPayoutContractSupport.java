@@ -175,6 +175,14 @@ abstract class WithdrawalPayoutContractSupport {
     return new TransactionTemplate(txm).execute(s -> body.get());
   }
 
+  /** #177 方向 B：生产里调钱包写入口的事务第一步都先锁客户行（还欠款会写站内信，写入口断言本事务已锁客户行）；夹具照这样先锁再调 */
+  <T> T txLocked(long customerId, Supplier<T> body) {
+    return new TransactionTemplate(txm).execute(s -> {
+      customers.lockForUpdate(customerId);
+      return body.get();
+    });
+  }
+
   /** 新客户，两个钱包；主钱包先入 main */
   long customer(String main) {
     String email = "wdrC" + System.nanoTime() + "@example.test";

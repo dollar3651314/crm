@@ -27,8 +27,10 @@ class AdjustmentReversalFailureTest {
     when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any())).thenReturn(0L);
     doThrow(new IllegalStateException("simulated clear failure")).when(payouts).clearReversalForCustomer(customerId);
 
-    AdjustmentReversalListener listener = new AdjustmentReversalListener(repo, jdbc, payouts);
+    app.crm.customer.api.Customers customers = mock(app.crm.customer.api.Customers.class);
+    AdjustmentReversalListener listener = new AdjustmentReversalListener(repo, jdbc, payouts, customers);
     assertThatCode(() -> listener.on(new AdjustmentCommitted(customerId))).doesNotThrowAnyException();
+    verify(customers).lockForUpdate(customerId);
     verify(repo).lockWallet(customerId, app.crm.funds.api.Wallets.MAIN);
     verify(payouts).clearReversalForCustomer(customerId);
   }
