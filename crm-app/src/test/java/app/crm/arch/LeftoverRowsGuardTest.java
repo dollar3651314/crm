@@ -118,7 +118,7 @@ class LeftoverRowsGuardTest {
   }
 
   @Test
-  @DisplayName("库还没迁移（运行账号连库报 1044）：开始值三张表都按 0 记、照样核；别的连库错不核")
+  @DisplayName("库还没迁移（运行账号连库报 1044）：开始值每张表都按 0 记、照样核；别的连库错不核")
   void beforeMigrationCountsFromZero() {
     LeftoverRowsGuard.Marks m = LeftoverRowsGuard.beforeMigration(new java.sql.SQLException("Access denied for user", "42000", 1044));
     assertThat(m).isNotNull();
