@@ -11,6 +11,7 @@ import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.rebate.api.CommissionFreezeOps;
+import app.crm.restore.api.RestoreGate;
 import app.crm.risk.api.Restrictions;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
@@ -53,8 +54,16 @@ public class RiskRestrictionService implements Restrictions {
   private final TransactionTemplate tx;
   private final CommissionFreezeOps freeze;
 
+  /** B6-10（N13、说明书 32 的 E-48：风控解除限制、解冻佣金 → 安全提醒邮箱） */
+  private final app.crm.notify.api.TemplateMailer mailer;
+  /** 第 7 批 B7-2（#150 审查 🔴1，主会话 12-22 定）：解除佣金冻结会给佣金钱包入账，恢复数据待确认期间算出口、要拦 */
+  private final RestoreGate restore;
+
   public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
-      @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze) {
+      @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze,
+      app.crm.notify.api.TemplateMailer mailer, RestoreGate restore) {
+    this.mailer = mailer;
+    this.restore = restore;
     this.freeze = freeze;
     this.jdbc = jdbc;
     this.customers = customers;
@@ -84,6 +93,17 @@ public class RiskRestrictionService implements Restrictions {
 
   /** 后台风控·客户限制列表（分页、数据范围按客户当前销售；路径写死 /api/admin/risk/restrictions）。 */
   public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status) {
+    return list(ctx, size, after, status, null, null, null);
+  }
+
+  /**
+   * 同上，按加的时间筛（第 6 批 B6-9g LB-2 / AC-35-06 L14；"前端显式发"，span / from / to 都不给 = 不筛）。
+   * 生效中的限制和 MT5 待处理提醒同一个写法（#135 审查 🔴1 方案 A，Amos 12-22 确认）：状态 = 生效中时"全部"真不限时间
+   * （限制一直挡着出金 / 佣金，早于 12 个月也不能看不到），stats 回 olderActive（早于所选时间段的生效中条数，页面上方"另有 N 条"）。
+   * EXPLAIN（测试库实测，表里只有 39 行）：优化器选全表扫 + filesort（行太少不值得走索引）；强制 V29 的 idx_restriction_added (added_at_utc, id) 时是
+   * range + Backward index scan、不 filesort。行多时会不会自己选这个索引本机没法验证（推断会），不加索引。
+   */
+  public Paging.Page<Map<String, Object>> list(AdminContext ctx, Integer size, String after, String status, String span, String from, String to) {
     Paging p = Paging.of(size, after);
     DataScope.Clause scope = ctx.scope("c.sales_id");
     StringBuilder where = new StringBuilder(scope.sql());
@@ -97,6 +117,22 @@ public class RiskRestrictionService implements Restrictions {
       String s = status.strip().toUpperCase(Locale.ROOT);
       if (!"ACTIVE".equals(s) && !"RELEASED".equals(s)) throw new BizException(400, "STATUS_INVALID", "状态只能是 ACTIVE / RELEASED");
       where.append(" AND r.status=?"); args.add(s);
+    }
+    boolean active = status != null && "ACTIVE".equalsIgnoreCase(status.strip());
+    app.crm.common.web.DayRange range = active && span != null && "all".equalsIgnoreCase(span.strip())
+        ? app.crm.common.web.DayRange.ofAllowingAll(span, from, to, clock)
+        : app.crm.common.web.DayRange.ofOptional(span, from, to, clock);
+    Map<String, Object> stats = new java.util.LinkedHashMap<>();
+    if (active && range != null && range.from() == null) stats.put("olderActive", 0L);
+    else if (active && range != null) {
+      List<Object> older = new ArrayList<>(args);
+      older.add(range.startUtc());
+      stats.put("olderActive", jdbc.queryForObject("SELECT COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where
+          + " AND r.added_at_utc < ?", Long.class, older.toArray()));
+    }
+    if (range != null) {
+      where.append(range.sql("r.added_at_utc"));
+      args.addAll(range.args());
     }
     Long total = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r JOIN customer c ON c.id=r.customer_id WHERE " + where,
         Long.class, args.toArray());
@@ -113,7 +149,7 @@ public class RiskRestrictionService implements Restrictions {
       next = new Paging.Cursor((LocalDateTime) last.get("_at"), ((Number) last.get("id")).longValue()).encode();
     }
     items.forEach(m -> m.remove("_at"));
-    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, Map.of());
+    return new Paging.Page<>(items, total == null ? 0 : total, p.size(), next, app.crm.common.web.DayRange.withRange(stats, range));
   }
 
   /**
@@ -173,6 +209,7 @@ public class RiskRestrictionService implements Restrictions {
           "你的佣金已解冻" + (r.amount().signum() > 0 ? "，冻结期间的佣金 " + r.amount().toPlainString() + " USD 已入佣金钱包" : "") + "，可以继续申请提佣。",
           "Your commission has been unfrozen" + (r.amount().signum() > 0 ? "; " + r.amount().toPlainString() + " USD from the frozen period has been credited to your"
               + " commission wallet" : "") + ". You can request commission withdrawals again.");
+      securityAlert(ctx, peek, why, "解冻佣金", "Commission unfrozen", r.amount());
     });
   }
 
@@ -184,7 +221,24 @@ public class RiskRestrictionService implements Restrictions {
       suspends.removeForCustomer(peek.customerId(), WithdrawalSuspendOps.RISK, actor);
       customers.addNotice(peek.customerId(), "E-20", "已恢复", "Restored",
           "你的出金限制已解除，可以继续提交出金申请。", "Your withdrawal restriction has been lifted. You can submit withdrawal requests again.");
+      securityAlert(ctx, peek, why, "解除限制出金", "Withdrawal restriction lifted", null);
     });
+  }
+
+  /**
+   * E-48（技术方案 98 的 N13"风控解除立即提醒"）：和解除同一事务，只发 SECURITY_ALERT_EMAILS；只提醒、不拦。解冻佣金时写入账了多少。
+   * 解除原因是员工写的，经模板转义、按 VAR_MAX 截断（detail 500）。
+   */
+  private void securityAlert(AdminContext ctx, Row peek, String why, String whatZh, String whatEn, java.math.BigDecimal credited) {
+    String no = app.crm.customer.api.CustomerNo.display(peek.customerNo());
+    // 金额固定两位小数（说明书 32 的 TZ-4）
+    String money = credited == null ? null : credited.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
+    String moneyZh = credited != null && credited.signum() > 0 ? "，冻结期间的佣金 " + money + " USD 已入账" : "";
+    String moneyEn = credited != null && credited.signum() > 0 ? "; " + money + " USD from the frozen period credited" : "";
+    mailer.alert(app.crm.notify.api.TemplateKey.N13_ALERT, app.crm.notify.api.MailVars.of()
+        .put("what", "风控" + whatZh + "：客户 " + no, whatEn + ": customer " + no)
+        .put("detail", "客户 " + no + " 的" + whatZh + "已由 " + ctx.name() + "（员工号 " + ctx.staffId() + "）解除" + moneyZh + "。原因：" + why,
+            whatEn + " for customer " + no + " by " + ctx.name() + " (staff ID " + ctx.staffId() + ")" + moneyEn + ". Reason: " + why));
   }
 
   /** 解除的共同部分（在调用方事务里）：先锁客户行，再改 restriction（"客户限制"层，排在客户行之后；只写不加锁读），记审计；返回操作人 */
@@ -248,6 +302,8 @@ public class RiskRestrictionService implements Restrictions {
           ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
     }
     boolean commission = Restrictions.COMMISSION_FREEZE.equals(peek.type());
+    // B7-2（#150 🔴1）：解冻会把冻结期间的日结佣金一次入佣金钱包——恢复数据待确认时 409，限制不撤、不取单号、不入账
+    if (commission) restore.requireOpen("解除佣金冻结");
     // 冻结期间的日结单解冻时一次入账、每张一条"佣金入账"资金单（R-17-05）：单号在事务外先取好
     List<String> txNos = commission ? freeze.reserveTxNos(peek.customerId()) : List.of();
 

@@ -58,10 +58,14 @@ class TransferDbTest {
   @Autowired WalletOps wallets;
   @Autowired MtSync mt;
   @Autowired Customers customers;
+  @Autowired app.crm.alert.api.AlertRecipients alertRecipients;
+  @Autowired app.crm.notify.api.TemplateMailer mailer;
   @Autowired DocNoAllocator docNo;
   @Autowired Audit audit;
   @Autowired PlatformTransactionManager txm;
   @Autowired Clock appClock;
+  @Autowired app.crm.restore.api.RestoreGate restoreGate;
+  @Autowired app.crm.common.param.SysParams sysParams;
 
   MutableClock clock;
   FakeGateway gateway;
@@ -108,7 +112,7 @@ class TransferDbTest {
   void setUp() {
     clock = new MutableClock();
     gateway = new FakeGateway();
-    transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm);
+    transfers = new TransferService(jdbc, funds, wallets, mt, gateway, customers, docNo, audit, clock, txm, alertRecipients, mailer, restoreGate, sysParams);
   }
 
   private long customer() {
@@ -153,7 +157,7 @@ class TransferDbTest {
     assertThat(wallets.read(c, "MAIN").frozen()).isEqualByComparingTo("0.00");
     assertThat(jdbc.queryForList("SELECT kind FROM wallet_ledger WHERE fund_tx_id=? ORDER BY id", String.class, tx.id()))
         .containsExactly("FREEZE", "SETTLE");
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-06'", Integer.class, c))
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-16'", Integer.class, c))
         .isEqualTo(1);
     assertThat(gateway.calls).hasSize(1).allMatch(x -> x.contains(":30.00:CRM#W2M-") && x.endsWith(":false"));
   }
@@ -376,6 +380,42 @@ class TransferDbTest {
     assertThat(after.reason()).contains("金额不一致");
   }
 
+  @Test
+  @DisplayName("E-43（B6-10）找到单号但金额不一致：转待人工的同时发一封高级提醒给提醒邮箱『资金单状态不明』那一类，写明 30.00 / 31.00；下一轮再查到不重发；金额一致的不发")
+  void resolveUnknownAmountMismatchAlerts() {
+    String to = "b610-unk-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
+    String other = "b610-mt5-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('UNK', ?, UTC_TIMESTAMP(3))", to);
+    jdbc.update("INSERT INTO alert_recipient (category, email, created_at) VALUES ('MT5', ?, UTC_TIMESTAMP(3))", other);
+    try {
+      long c = customer();
+      long login = account(c, 9001011L);
+      gateway.result = new GatewayResult("UNKNOWN", "TIMEOUT", null, false, false);
+      FundTx tx = transfers.walletToMt5(c, login, new BigDecimal("30.00"), "mis43-" + UUID.randomUUID());
+      gateway.deals = List.of(Map.of("ticket", "D-9043", "action", 2, "profit", "31.00"));
+      transfers.resolveUnknown();
+      assertThat(funds.byId(tx.id()).status()).isEqualTo(FundTxStatus.MANUAL);
+      // 只数本单的信（resolveUnknown 一轮会处理库里所有状态不明的单，别的用例留下的单也可能对不上、也发）
+      List<Map<String, Object>> mails = jdbc.queryForList("SELECT kind, subject, body FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", to, "%" + tx.txNo() + "%");
+      assertThat(mails).hasSize(1);
+      assertThat(mails.get(0).get("kind")).isEqualTo("FUND_ALERT");
+      assertThat((String) mails.get(0).get("subject")).contains("高级").contains("划转金额不一致 30.00 / 31.00").contains(tx.txNo())
+          .contains("Transfer amount mismatch 30.00 / 31.00");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ?", Integer.class, other)).as("别的类别不收").isZero();
+      transfers.resolveUnknown();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, "%" + tx.txNo() + "%")).as("已经转待人工，下一轮不重发").isEqualTo(1);
+
+      // 金额一致：照常完成，不发
+      FundTx ok = transfers.walletToMt5(c, login, new BigDecimal("20.00"), "ok43-" + UUID.randomUUID());
+      gateway.deals = List.of(Map.of("ticket", "D-9044", "action", 2, "profit", "20.00"));
+      transfers.resolveUnknown();
+      assertThat(funds.byId(ok.id()).status()).isEqualTo(FundTxStatus.DONE);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE to_addr = ? AND subject LIKE ?", Integer.class, to, "%" + ok.txNo() + "%")).as("金额一致不发").isZero();
+    } finally {
+      jdbc.update("DELETE FROM alert_recipient WHERE email IN (?, ?)", to, other);
+    }
+  }
+
   @Autowired
   app.crm.funds.api.FundsHealth health;
 
@@ -400,7 +440,7 @@ class TransferDbTest {
     assertThat(health.checkCustomer(c).mismatches()).isEmpty();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type='fund_tx' AND object_id=? AND action='资金单标失败' AND high_risk=1", Integer.class, String.valueOf(tx.id())))
         .isEqualTo(1);
-    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-06'", Integer.class, c))
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM customer_notice WHERE customer_id=? AND event='E-16'", Integer.class, c))
         .isEqualTo(1);
   }
 

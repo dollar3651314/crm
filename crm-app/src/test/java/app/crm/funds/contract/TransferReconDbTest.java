@@ -90,6 +90,8 @@ class TransferReconDbTest extends AccountTransferContractSupport {
   app.crm.funds.transfer.TransferRejudgeService rejudges;
   @Autowired
   ReconDiffs diffs;
+  @Autowired
+  app.crm.funds.api.FundsHealth health;
 
   @TestConfiguration
   static class Config {
@@ -252,6 +254,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     long login = account(c, "0.00", "0.00");
     FundTx f = markedFailed(c, login, "30.00", ContractMt5Fake.Mode.UNKNOWN_NOT_EXECUTED);
     assertWallet(c, "100.00", "30.00", "70.00", "0.00");
+    assertThat(health.checkCustomer(c).mismatches()).as("标失败、还没解冻：算冻着，核对对得上").isEmpty();
     refill(true);
     nextNight();
 
@@ -262,6 +265,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(unfrozenAt(f.id())).as("解冻时刻").isEqualTo(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     assertThat(funds.byId(f.id()).status()).as("状态还是已失败（解冻记在列上，不加状态）").isEqualTo(FundTxStatus.FAILED);
     assertThat(ledgerOf(f.id(), "UNFREEZE")).isEqualTo(1);
+    assertThat(health.checkCustomer(c).mismatches()).as("crm-frozen-rule#1：解冻后钱包核对对得上（FAILED 但记了解冻时刻的不算冻着），夜间链不告警").isEmpty();
     assertThat(notices(c, "E-44")).singleElement().asString().contains("30.00").contains(String.valueOf(login));
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'fund_tx' AND object_id = ? AND action = '划转标失败日对账后解冻'",
         Integer.class, String.valueOf(f.id()))).isEqualTo(1);
@@ -272,6 +276,7 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(transferRecon.reconcile(day.plusDays(1)).judged()).extracting(TransferRecon.Judged::txNo).doesNotContain(f.txNo());
     assertWallet(c, "100.00", "0.00", "100.00", "0.00");
     assertThat(ledgerOf(f.id(), "UNFREEZE")).as("只解冻一次").isEqualTo(1);
+    assertThat(health.checkCustomer(c).mismatches()).as("重跑后钱包核对仍对得上").isEmpty();
     assertThat(notices(c, "E-44")).hasSize(1);
     assertLedgerChain(c);
   }
@@ -300,6 +305,10 @@ class TransferReconDbTest extends AccountTransferContractSupport {
     assertThat(ledgerOf(f.id(), "SETTLE")).isEqualTo(1);
     assertThat(ledgerOf(f.id(), "UNFREEZE")).isZero();
     assertThat(notices(c, "E-44")).isEmpty();
+    // 改判完成给客户的站内信是 E-16（划转完成，说明书 32），不是 E-06（KYC 驳回）；B6-10 审查 🟡4
+    // 标失败时已发过一条 E-16"划转没有成功"，改判完成再发一条"已划转"
+    assertThat(notices(c, "E-16")).last().isEqualTo("已从钱包划转 30.00 到交易账号 " + login + "（对账确认 MT5 已到账）。");
+    assertThat(notices(c, "E-06")).as("不是 KYC 驳回的事件码").isEmpty();
     assertThat(jdbc.queryForObject("SELECT mt5_deal FROM fund_tx WHERE id = ?", String.class, f.id())).isEqualTo(onlySendTo(login).ticket());
     assertThat(mt5.balanceOf(login)).as("AC-06-01 MT5 余额只加一次").isEqualByComparingTo("30.00");
     assertThat(b.diffs()).as("D 日不出差异").isZero();

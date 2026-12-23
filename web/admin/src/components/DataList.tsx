@@ -238,6 +238,8 @@ function DataListView<T extends object, S, F extends ListState>(props: DataListP
       })
       .catch((e: unknown) => {
         if (my !== seq.current) return;
+        // 出错不留上一次的行、统计、范围提示（不然看着像新筛选 / 新时间段的结果；#135 审查 🟡1）；点"重试"再取这一页
+        setData(null);
         setLoading(false);
         setError(errRef.current?.(e) || errorText(t, e));
       });

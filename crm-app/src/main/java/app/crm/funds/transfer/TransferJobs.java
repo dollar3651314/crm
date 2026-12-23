@@ -1,5 +1,6 @@
 package app.crm.funds.transfer;
 
+import app.crm.restore.api.RestoreGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -18,8 +19,10 @@ public class TransferJobs {
   private static final Logger log = LoggerFactory.getLogger(TransferJobs.class);
   private final TransferService transfers;
   private final AccountTransferService accountTransfers;
+  private final RestoreGate restore;
 
-  public TransferJobs(TransferService transfers, AccountTransferService accountTransfers) {
+  public TransferJobs(TransferService transfers, AccountTransferService accountTransfers, RestoreGate restore) {
+    this.restore = restore;
     this.transfers = transfers;
     this.accountTransfers = accountTransfers;
   }
@@ -27,6 +30,7 @@ public class TransferJobs {
   @Scheduled(fixedDelayString = "${crm.transfer.stale-scan-ms:60000}",
       initialDelayString = "${crm.transfer.stale-scan-initial-delay-ms:60000}")
   public void markStale() {
+    if (restore.pending()) return; // B7-2：恢复数据待确认，本轮跳过（在途划转由核对页处理）
     try {
       int n = transfers.markStaleUnknown() + accountTransfers.markStaleUnknown();
       if (n > 0) log.info("划转：{} 张处理中超 30 秒改成状态不明", n);
@@ -38,6 +42,7 @@ public class TransferJobs {
   @Scheduled(fixedDelayString = "${crm.transfer.unknown-query-ms:300000}",
       initialDelayString = "${crm.transfer.unknown-query-initial-delay-ms:60000}")
   public void queryUnknown() {
+    if (restore.pending()) return; // B7-2：本轮跳过（查到结果会入账 / 发互转第二腿）
     try {
       int n = transfers.resolveUnknown() + accountTransfers.resolveRound();
       if (n > 0) log.info("划转：状态不明处理了 {} 张", n);

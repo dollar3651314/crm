@@ -1,0 +1,233 @@
+package app.crm.funds.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.approval.api.ApprovalCenter;
+import app.crm.approval.api.Reviewer;
+import app.crm.funds.api.AccountTransferOps;
+import app.crm.funds.api.AdjustmentOps;
+import app.crm.funds.transfer.TransferJobs;
+import app.crm.funds.transfer.TransferService;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import app.crm.restore.api.RestoreConversion;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
+
+/**
+ * 第 7 批 B7-2：恢复数据待确认时划转（两个方向）、互转、调账的出口都停（R-43-01、R-06-03、Q5 A）。
+ * 每条用例核"假 MT5 收到 0 次"（{@link ContractMt5Fake#sendsTo}）和钱包没动；被拒的核没建单、审计条数不变。
+ */
+@SpringBootTest(properties = {
+    "crm.transfer.stale-scan-ms=3600000", "crm.transfer.stale-scan-initial-delay-ms=3600000",
+    "crm.transfer.unknown-query-ms=3600000", "crm.transfer.unknown-query-initial-delay-ms=3600000",
+    "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b72-restore-transfer"})
+@ActiveProfiles("test")
+@Import(AccountTransferContractSupport.Config.class)
+class RestoreGateTransferDbTest extends AccountTransferContractSupport {
+  @Autowired
+  TransferService transfers;
+  @Autowired
+  TransferJobs jobs;
+  @Autowired
+  AdjustmentOps adjustments;
+  @Autowired
+  ApprovalCenter center;
+
+  void openGate() {
+    jdbc.update("DELETE FROM restore_state");
+    jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 1, UTC_TIMESTAMP(3))");
+  }
+
+  @AfterEach
+  void closeGate() {
+    jdbc.update("DELETE FROM restore_state");
+    jdbc.update("UPDATE sys_param SET param_value = '1' WHERE param_key = 'TRANSFER_ENABLED'");
+  }
+
+  long fundTx(long customerId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ?", Long.class, customerId);
+  }
+
+  long audits() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+  }
+
+  List<Map<String, Object>> children(long parentId) {
+    return jdbc.queryForList("SELECT id, status FROM fund_tx WHERE parent_tx_id = ? ORDER BY id", parentId);
+  }
+
+  /** 三个提交入口都被拒同一个码：不建单、不冻结、不调 MT5、审计不变 */
+  void assertAllSubmitsRejected(String code) {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    long before = fundTx(c);
+    long auditBefore = audits();
+    assertRejected(() -> transfers.walletToMt5(c, a, m("10.00"), rid()), 409, code, "");
+    assertRejected(() -> transfers.mt5ToWallet(c, a, m("10.00"), rid()), 409, code, "");
+    assertRejected(() -> ops.submit(c, a, b, m("10.00"), rid()), 409, code, "");
+    assertThat(fundTx(c)).as("没建单").isEqualTo(before);
+    assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
+    assertThat(counting.freezesOf(c)).as("没冻结").isEmpty();
+    assertThat(mt5.sendsTo(a, b)).as("假 MT5 收到 0 次").isEmpty();
+    assertThat(audits()).as("审计条数不变").isEqualTo(auditBefore);
+  }
+
+  @Test
+  @DisplayName("B7-2 划转两个方向、互转：闸门为真 → 409 RESTORE_PENDING，不建单、不冻结、MT5 0 次")
+  void submitsRejectedWhilePending() {
+    openGate();
+    assertAllSubmitsRejected("RESTORE_PENDING");
+  }
+
+  @Test
+  @DisplayName("B7-2 Q5 A 划转开关 TRANSFER_ENABLED=0 → 409 TRANSFER_DISABLED（R-06-03），同样没有副作用")
+  void submitsRejectedWhenSwitchOff() {
+    assertThat(jdbc.queryForObject("SELECT param_value FROM sys_param WHERE param_key = 'TRANSFER_ENABLED'", String.class))
+        .as("迁移种子：默认开").isEqualTo("1");
+    jdbc.update("UPDATE sys_param SET param_value = '0' WHERE param_key = 'TRANSFER_ENABLED'");
+    assertAllSubmitsRejected("TRANSFER_DISABLED");
+  }
+
+  @Test
+  @DisplayName("B7-2 互转第二腿：闸门为真时查到第一腿成交也不发第二腿（认领处统一拦），第二腿留在待发，MT5 0 次")
+  void secondLegHeld() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    mt5.next(a, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+    mt5.reveal(a);
+    openGate();
+    ops.resolveRound();
+    List<Map<String, Object>> legs = children(v.parent().id());
+    assertThat(legs).hasSize(2);
+    assertThat(legs.get(1).get("status")).as("第二腿留在待发").isEqualTo("PENDING");
+    assertThat(mt5.sendsTo(b)).as("假 MT5 对第二腿收到 0 次").isEmpty();
+  }
+
+  @Test
+  @DisplayName("B7-2 划转定时任务：闸门为真 → 两条任务本轮都跳过（处理中不转不明；状态不明不查、不入账、不发第二腿）")
+  void jobsSkipped() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    mt5.next(a, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    AccountTransferOps.View v = ops.submit(c, a, b, m("100.00"), rid());
+    mt5.reveal(a);
+    // 另一张互转：第一腿停在"处理中"、发出超过 30 秒（模拟发送后进程崩溃）
+    mt5.next(a, ContractMt5Fake.Mode.UNKNOWN_EXECUTED);
+    AccountTransferOps.View stuck = ops.submit(c, a, b, m("10.00"), rid());
+    long stuckLeg = ((Number) children(stuck.parent().id()).get(0).get("id")).longValue();
+    jdbc.update("UPDATE fund_tx SET status = 'PROCESSING', sent_at_utc = UTC_TIMESTAMP(3) - INTERVAL 5 MINUTE WHERE id = ?", stuckLeg);
+    openGate();
+    int sendsBefore = mt5.sendsTo(a, b).size();
+    jobs.markStale();
+    jobs.queryUnknown();
+    List<Map<String, Object>> legs = children(v.parent().id());
+    assertThat(legs).hasSize(1);
+    assertThat(legs.get(0).get("status")).as("第一腿仍是状态不明").isEqualTo("UNKNOWN");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, stuckLeg)).as("处理中没被转成不明").isEqualTo("PROCESSING");
+    assertThat(mt5.sendsTo(a, b)).hasSize(sendsBefore);
+    assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
+  }
+
+  private Reviewer staff(String name) {
+    String email = "b72-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, name,
+        "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc=?", Long.class, email);
+    return new Reviewer(id, name, email, false, Set.of(Reviewer.VIEW_PERM, "ZJ-08"), null, "127.0.0.1");
+  }
+
+  @Test
+  @DisplayName("B7-2 调账审批通过：闸门为真 → 已通过·等执行（APPROVED_WAITING），钱包不动、没有流水")
+  void adjustmentWaits() {
+    long c = customer("1000.00");
+    Reviewer f1 = staff("调账 F1");
+    Reviewer f2 = staff("调账 F2");
+    AdminContext ctx = new AdminContext(f1.staffId(), f1.name(), f1.emailLc(), "fin", Set.of("ZJ-07"), "127.0.0.1", "x", false, "ALL");
+    long id = adjustments.createForCustomer(ctx, c, AdjustmentOps.ADD, m("50.00"), AdjustmentOps.NORMAL, null, "恢复期调账");
+    long aid = jdbc.queryForObject("SELECT id FROM approval WHERE type='ADJUSTMENT' AND ref_id=?", Long.class, String.valueOf(id));
+    int ledgerBefore = ledger(c).size();
+    openGate();
+    tx(() -> {
+      center.claim(f2, aid);
+      center.approve(f2, aid);
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, id)).isEqualTo("APPROVED_WAITING");
+    assertThat(jdbc.queryForObject("SELECT reviewed_by FROM fund_tx WHERE id = ?", Long.class, id)).isEqualTo(f2.staffId());
+    assertWallet(c, "1000.00", "0.00", "1000.00", "0.00");
+    assertThat(ledger(c)).as("没有新流水").hasSize(ledgerBefore);
+  }
+  @Autowired
+  List<RestoreConversion> conversions;
+
+  /** 跑一次转换（一个事务），返回这几张单的 restore_check；别的客户的行改回去 */
+  Map<Long, String> convertAndRead(long customer, List<Long> ids) {
+    Map<Long, Object[]> others = ScopedRestoreConversion.snapshotOthers(jdbc, customer);
+    tx(() -> {
+      ScopedRestoreConversion.convertAll(conversions);
+      return null;
+    });
+    ScopedRestoreConversion.restoreOthers(jdbc, others);
+    Map<Long, String> out = new java.util.HashMap<>();
+    for (long id : ids) out.put(id, jdbc.queryForObject("SELECT restore_check FROM fund_tx WHERE id = ?", String.class, id));
+    return out;
+  }
+
+  @Test
+  @DisplayName("B7-2 #150 🟡④ 启动转换的划转口径：钱包→MT5、MT5→钱包、互转子单在 PENDING / PROCESSING / UNKNOWN / MANUAL / FAILED_VOID 打待核对；钱包→MT5 的 FAILED（钱还冻着等日对账，复审 🟡2）打、已解冻的不打；MT5→钱包、互转子单的 FAILED 和 DONE 不打；待审批调账打、已通过的不打；状态不改")
+  void conversionMarksTransfersAndAdjustments() {
+    long c = customer("1000.00");
+    long a = account(c, "500.00", "300.00");
+    long b = account(c, "0.00", "0.00");
+    transfers.walletToMt5(c, a, m("10.00"), rid());
+    transfers.mt5ToWallet(c, a, m("10.00"), rid());
+    ops.submit(c, a, b, m("10.00"), rid());
+    long w2m = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'WALLET_TO_MT5'", Long.class, c);
+    long m2w = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'MT5_TO_WALLET'", Long.class, c);
+    long child = jdbc.queryForObject("SELECT MAX(id) FROM fund_tx WHERE customer_id = ? AND type = 'TRANSFER_CHILD'", Long.class, c);
+    Reviewer f1 = staff("转换调账 F1");
+    AdminContext ctx = new AdminContext(f1.staffId(), f1.name(), f1.emailLc(), "fin", Set.of("ZJ-07"), "127.0.0.1", "x", false, "ALL");
+    long adj = adjustments.createForCustomer(ctx, c, AdjustmentOps.ADD, m("5.00"), AdjustmentOps.NORMAL, null, "转换口径");
+    long adjDone = adjustments.createForCustomer(ctx, c, AdjustmentOps.ADD, m("6.00"), AdjustmentOps.NORMAL, null, "转换口径·已结束");
+    openGate();
+    // 每个状态各跑一次（直接改状态：只核转换的条件；真实走到这些状态的路径在 TransferDbTest）
+    for (String st : List.of("PENDING", "PROCESSING", "UNKNOWN", "MANUAL", "FAILED_VOID", "FAILED", "DONE")) {
+      for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = ?, restore_check = 'NONE', unfrozen_at_utc = NULL WHERE id = ?", st, id);
+      jdbc.update("UPDATE fund_tx SET status = 'PENDING', restore_check = 'NONE' WHERE id = ?", adj);
+      jdbc.update("UPDATE fund_tx SET status = 'REJECTED', restore_check = 'NONE' WHERE id = ?", adjDone);
+      Map<Long, String> got = convertAndRead(c, List.of(w2m, m2w, child, adj, adjDone));
+      String want = List.of("DONE", "FAILED").contains(st) ? "NONE" : "PENDING_CHECK";
+      assertThat(got.get(w2m)).as("钱包→MT5 " + st).isEqualTo("FAILED".equals(st) ? "PENDING_CHECK" : want);
+      assertThat(got.get(m2w)).as("MT5→钱包 " + st).isEqualTo(want);
+      assertThat(got.get(child)).as("互转子单 " + st).isEqualTo(want);
+      assertThat(got.get(adj)).as("待审批调账").isEqualTo("PENDING_CHECK");
+      assertThat(got.get(adjDone)).as("已结束的调账不打").isEqualTo("NONE");
+      for (long id : List.of(w2m, m2w, child)) {
+        assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id = ?", String.class, id)).as("划转状态不改 " + st).isEqualTo(st);
+      }
+    }
+    // 钱包→MT5 FAILED 已被日对账解冻（unfrozen_at_utc 有值）：钱已落定，不打
+    jdbc.update("UPDATE fund_tx SET status = 'FAILED', restore_check = 'NONE', unfrozen_at_utc = UTC_TIMESTAMP(3) WHERE id = ?", w2m);
+    jdbc.update("UPDATE fund_tx SET status = 'DONE', restore_check = 'NONE' WHERE id IN (?, ?)", m2w, child);
+    assertThat(convertAndRead(c, List.of(w2m)).get(w2m)).as("钱包→MT5 FAILED 已解冻").isEqualTo("NONE");
+    // 收尾：改回终态，不给别的用例（划转定时任务）留下处理中的单
+    for (long id : List.of(w2m, m2w, child)) jdbc.update("UPDATE fund_tx SET status = 'DONE', restore_check = 'NONE', unfrozen_at_utc = NULL WHERE id = ?", id);
+    jdbc.update("UPDATE fund_tx SET status = 'REJECTED', restore_check = 'NONE' WHERE id IN (?, ?)", adj, adjDone);
+    jdbc.update("UPDATE approval SET status = 'WITHDRAWN' WHERE type = 'ADJUSTMENT' AND ref_id IN (?, ?) AND status IN ('PENDING', 'CLAIMED')", String.valueOf(adj), String.valueOf(adjDone));
+  }
+}

@@ -3,7 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { Providers } from '../Providers';
 import { App } from '../App';
 import i18n from '../i18n';
-import { ME, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
+import { ME, apiError, bodyOf, json, loggedIn, type Handler } from '../testsupport/api';
 import { LONG, setupUser } from '../testsupport/user';
 import { clearListState } from '../listState';
 import { parseTiers, type MtOverview, type SyncRun } from './MtPage';
@@ -153,7 +153,7 @@ const alert = (id: number, over: object = {}) => ({
 
 test('提醒：超 24 小时的标红；统计卡高级 / 超时数；点"标已处理"发 POST ack、提示、重取；没有 MT-03 不显示按钮', async () => {
   let acked = false;
-  const LIST = '/api/admin/mt/alerts?size=10&status=OPEN';
+  const LIST = '/api/admin/mt/alerts?size=10&span=30d&status=OPEN';
   const f = loggedIn({
     [OVERVIEW]: () => json(overview(run())),
     [LIST]: () => json(acked ? page([alert(6, { overdue: false, level: 'MEDIUM' })], { stats: { high: 0, overdue: 0 } }) : page([alert(5), alert(6, { overdue: false, level: 'MEDIUM' })], { stats: { high: 1, overdue: 1 } })),
@@ -187,8 +187,8 @@ test('变更记录：手动同步那一行写"手动同步 · 谁 · 结果"，�
   const chg = (id: number, over: object) => ({ id, kind: 'LEVERAGE', login: 5100231, field: 'leverage', before: '100', after: '500', source: 'MT5', orderRef: null, severity: 'MEDIUM', status: 'OPEN', at: '2026-12-16T08:00:00', by: null, ...over });
   loggedIn({
     [OVERVIEW]: () => json(overview(run())),
-    '/api/admin/mt/changes?size=20': () => json(page([chg(2, { kind: 'SYNC', login: null, field: 'manual', before: null, after: 'OK', source: 'CRM', orderRef: 'RUN#10', severity: 'LOW', status: 'ACK', by: '运营甲' }), chg(1, {})])),
-    '/api/admin/mt/changes?size=20&login=5100231': () => json(page([chg(1, {})])),
+    '/api/admin/mt/changes?size=20&span=30d': () => json(page([chg(2, { kind: 'SYNC', login: null, field: 'manual', before: null, after: 'OK', source: 'CRM', orderRef: 'RUN#10', severity: 'LOW', status: 'ACK', by: '运营甲' }), chg(1, {})])),
+    '/api/admin/mt/changes?size=20&span=30d&login=5100231': () => json(page([chg(1, {})])),
   }, OP);
   renderAt('/mt5/changes');
   const table = await screen.findByRole('table', {}, LONG);
@@ -506,7 +506,7 @@ async function pick(title: string) {
 
 test('AC-08-55 提醒：按内容搜发 q=、按级别筛发 level=；"确认无需处理"要写原因、勾确认，发 POST ignore {reason}，列表重取；产品 / 用户组类的提醒有"去配规则"入口', async () => {
   let ignored = false;
-  const BASE = '/api/admin/mt/alerts?size=10&status=OPEN';
+  const BASE = '/api/admin/mt/alerts?size=10&span=30d&status=OPEN';
   const f = loggedIn({
     [OVERVIEW]: () => json(overview(run())),
     [BASE]: () => json(ignored ? page([]) : page([alert(5), alert(6, { category: 'ACCOUNT', level: 'MEDIUM', overdue: false })], { stats: { high: 1, overdue: 1 } })),
@@ -564,3 +564,106 @@ test('AC-15-07 改杠杆单从待办进 /mt5/leverage?status=MANUAL：带 status
   await screen.findByText('LV-21', {}, LONG);
   expect(f.mock.calls.some(([u]) => u === '/api/admin/mt/leverage/orders?size=10')).toBe(false);
 });
+
+// 第 6 批 B6-9f LB-2（AC-35-06 L9 提醒、L10 变更记录）：两张都是 DataList，按发现时间、默认近 30 天、前端显式发；两张表格驱动（每张都测）
+const A30 = '/api/admin/mt/alerts?size=10&span=30d&status=OPEN';
+const C30 = '/api/admin/mt/changes?size=20&span=30d';
+describe.each([
+  {
+    // 提醒的状态默认"待处理"也算一项筛选（原来就这样，记待统一修复），没筛时间时空状态也是"没有符合筛选的结果"
+    name: 'L9 提醒', path: '/mt5/alerts', u30: A30, u7: '/api/admin/mt/alerts?size=10&span=7d&status=OPEN', empty: '没有提醒', firstEmpty: 'empty-filtered',
+    item: (n: number) => ({ id: n, level: 'HIGH', category: 'SYMBOL', titleZh: `提醒 ${n}`, titleEn: `Alert ${n}`, bodyZh: 'x', bodyEn: 'x', status: 'OPEN', createdAt: '2026-12-14T08:00:00', ackAt: null, overdue: false }),
+    text: (n: number) => `提醒 ${n}`,
+  },
+  {
+    name: 'L10 变更记录', path: '/mt5/changes', u30: C30, u7: '/api/admin/mt/changes?size=20&span=7d', empty: '还没有变更记录', firstEmpty: 'empty-span',
+    item: (n: number) => ({ id: n, kind: 'LEVERAGE', login: 5100000 + n, field: 'leverage', before: '100', after: '500', source: 'MT5', orderRef: `REF-${n}`, severity: 'MEDIUM', status: 'OPEN', at: '2026-12-16T08:00:00', by: null }),
+    text: (n: number) => `REF-${n}`,
+  },
+])('B6-9f $name 时间段', ({ path, u30, u7, item, text, firstEmpty }) => {
+  const R30 = { from: '2026-11-10', to: '2026-12-09' };
+  const R7 = { from: '2026-12-03', to: '2026-12-09' };
+  const pg = (items: object[], r: object) => json(page(items, { stats: { high: 0, overdue: 0, ...r } }));
+  const ep = u30.slice(0, u30.indexOf('?') + 1);
+  const lists = (f: ReturnType<typeof loggedIn>) => f.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith(ep));
+  const pick = async (user: ReturnType<typeof setupUser>, title: string) => {
+    await user.click(screen.getByRole('combobox', { name: '日期范围' }));
+    await user.click(await screen.findByTitle(title, {}, LONG));
+  };
+
+  it('首次请求就带 span=30d、下拉显示"近 30 天"、写后端回的起止；选"近 7 天"发 span=7d', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [OVERVIEW]: () => json(overview(run())), [u30]: () => pg([item(3)], R30), [u7]: () => pg([], R7) }, OP);
+    renderAt(path);
+    expect(await screen.findByText(text(3), {}, LONG)).toBeInTheDocument();
+    expect(lists(f)[0]).toBe(u30);
+    expect([A30, C30]).toContain(lists(f)[0]);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+    expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-11-10 至 2026-12-09');
+    await pick(user, '近 7 天');
+    await waitFor(() => expect(lists(f)).toContain(u7), LONG);
+    await waitFor(() => expect(screen.getByTestId('range-hint')).toHaveTextContent('2026-12-03 至 2026-12-09'), LONG);
+  });
+
+  it('近 7 天没有 → 清除筛选回到 span=30d、下拉回"近 30 天"；变更记录没筛过的空列表说明只显示所选时间段', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [OVERVIEW]: () => json(overview(run())), [u30]: () => pg([], R30), [u7]: () => pg([], R7) }, OP);
+    renderAt(path);
+    expect(await screen.findByTestId(firstEmpty, {}, LONG)).toBeInTheDocument();
+    if (firstEmpty === 'empty-span') expect(screen.getByTestId('empty-span')).toHaveTextContent('只显示所选时间段');
+    await pick(user, '近 7 天');
+    await waitFor(() => expect(lists(f)).toContain(u7), LONG);
+    await user.click(await screen.findByTestId('clear-filters', {}, LONG));
+    await waitFor(() => expect(lists(f).slice(-1)[0]).toBe(u30), LONG);
+    expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('近 30 天');
+  });
+
+  it('换成近 7 天接口出错：旧行、范围提示不留，只有出错提示（#135 审查 🟡1，DataList 共用）', async () => {
+    const user = setupUser();
+    loggedIn({ [OVERVIEW]: () => json(overview(run())), [u30]: () => pg([item(3)], R30), [u7]: () => apiError(500, 'BOOM') }, OP);
+    renderAt(path);
+    expect(await screen.findByText(text(3), {}, LONG)).toBeInTheDocument();
+    expect(screen.getByTestId('range-hint')).toBeInTheDocument();
+    await pick(user, '近 7 天');
+    await screen.findByTestId('retry', {}, LONG);
+    expect(screen.queryByText(text(3))).toBeNull();
+    expect(screen.queryByTestId('range-hint')).toBeNull();
+  });
+
+  it('选"自定义"没填日期仍发 span=30d（不发不带时间的请求）；自定义超 12 个月不发请求、写提示', async () => {
+    const user = setupUser();
+    const f = loggedIn({ [OVERVIEW]: () => json(overview(run())), [u30]: () => pg([item(3)], R30) }, OP);
+    renderAt(path);
+    expect(await screen.findByText(text(3), {}, LONG)).toBeInTheDocument();
+    await pick(user, '自定义');
+    const start = await screen.findByPlaceholderText('开始日期', {}, LONG);
+    for (const u of lists(f)) expect(u, '每个列表请求都带时间参数').toMatch(/[?&](span|from|to)=/);
+    const before = lists(f).length;
+    await user.click(start);
+    await user.type(start, '2025-01-01');
+    const end = screen.getByPlaceholderText('结束日期');
+    await user.click(end);
+    await user.type(end, '2026-12-09{enter}');
+    expect(await screen.findByTestId('range-err', {}, LONG)).toHaveTextContent('最长 12 个月');
+    expect(lists(f).length).toBe(before);
+  });
+}, 25_000);
+
+// #135 审查 🔴1：待处理提醒早于所选时间段的条数，列表上方提示"另有 N 条"、一键看全部（后端对待处理的"全部"真不限时间）
+it('L9 提醒：后端回 olderOpen=2 → 上方"另有 2 条待处理提醒早于所选时间段"，点"看全部"发 span=all、提示消失；没有早于的不提示', async () => {
+  const user = setupUser();
+  const ALL = '/api/admin/mt/alerts?size=10&span=all&status=OPEN';
+  const a = (n: number) => ({ id: n, level: 'HIGH', category: 'SYMBOL', titleZh: `提醒 ${n}`, titleEn: `Alert ${n}`, bodyZh: 'x', bodyEn: 'x', status: 'OPEN', createdAt: '2026-12-14T08:00:00', ackAt: null, overdue: false });
+  const f = loggedIn({
+    [OVERVIEW]: () => json(overview(run())),
+    [A30]: () => json(page([a(3)], { stats: { high: 1, overdue: 0, olderOpen: 2, from: '2026-11-10', to: '2026-12-09' } })),
+    [ALL]: () => json(page([a(3), a(2), a(1)], { stats: { high: 3, overdue: 2, olderOpen: 0, from: null, to: '2026-12-09' } })),
+  }, OP);
+  renderAt('/mt5/alerts');
+  expect(await screen.findByTestId('older-open', {}, LONG)).toHaveTextContent('另有 2 条待处理提醒早于所选时间段');
+  await user.click(screen.getByTestId('older-open-all'));
+  expect(await screen.findByText('提醒 1', {}, LONG)).toBeInTheDocument();
+  expect(f.mock.calls.map(([u]) => String(u))).toContain(ALL);
+  expect(screen.queryByTestId('older-open')).toBeNull();
+  expect(screen.getByRole('combobox', { name: '日期范围' }).closest('.ant-select')).toHaveTextContent('全部');
+}, 25_000);

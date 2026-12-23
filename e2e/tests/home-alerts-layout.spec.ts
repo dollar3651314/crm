@@ -62,6 +62,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', path: string, todos: objec
   );
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 0 } }));
+  await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: todos === TODOS ? APPROVALS_BADGE : NO_APPROVALS }));
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: todos }));
   await page.route('**/api/admin/home/dashboard', (r) => r.fulfill({ json: DASH }));

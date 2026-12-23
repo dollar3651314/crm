@@ -19,10 +19,13 @@ public class SalesRepo implements SalesRules {
   private final Clock clock;
   private final java.util.Map<String, Long> countryRules;
   private final Long defaultSalesId;
+  /** 员工站内信（B6-10：E-03 分到销售） */
+  private final app.crm.notify.api.Notices notices;
 
   public SalesRepo(JdbcTemplate jdbc, Clock clock, @Value("${crm.sales.country-rules:}") String rules,
-      @Value("${crm.registration.default-sales-id:0}") long defaultSalesId) {
+      @Value("${crm.registration.default-sales-id:0}") long defaultSalesId, app.crm.notify.api.Notices notices) {
     this.jdbc = jdbc;
+    this.notices = notices;
     this.clock = clock;
     this.defaultSalesId = defaultSalesId;
     java.util.Map<String, Long> m = new java.util.LinkedHashMap<>();
@@ -61,6 +64,13 @@ public class SalesRepo implements SalesRules {
     jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
         + " VALUES (?,?,?,NULL,NULL,?)", customerId, sales, source, now);
     jdbc.update("UPDATE customer SET sales_id = ? WHERE id = ?", sales, customerId);
+    // B6-10（说明书 32 的 E-03、流程 ⑫-1：分到销售 → 销售站内信 + 角标；进待分配池的由首页待办 SalesPoolTodoSource 提醒运营）。
+    // 和注册同一个事务；销售已禁用不写（TZ-7，Notices.add 自己判）；同一客户只有这一段"第一段"，sourceKey 按客户
+    if (sales != null) {
+      String no = customerNo(customerId);
+      notices.add(sales, "CUSTOMER", "E-03", java.util.Map.of("customerNo", app.crm.customer.api.CustomerNo.display(no), "source", source), "customer",
+          String.valueOf(customerId), "E-03:customer:" + customerId + ":sales:" + sales);
+    }
     return sales;
   }
 
@@ -82,6 +92,11 @@ public class SalesRepo implements SalesRules {
     jdbc.update("INSERT INTO sales_assignment_log (customer_id, sales_id, source, effective_from_mt5_utc, effective_to_mt5_utc, created_at)"
         + " VALUES (?,?,?,?,NULL,?)", customerId, salesId, source, at, at);
     return true;
+  }
+
+  /** 只读客户号（建了不改，LockOrder.PLAIN_READ_OK 登记）：E-03 站内信里写给销售看 */
+  private String customerNo(long customerId) {
+    return jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, customerId);
   }
 
   private boolean exists(long staffId) {

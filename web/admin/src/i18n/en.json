@@ -337,6 +337,7 @@
     "resendDone": "New invitation queued.",
     "resetExpired": "2FA reset expired\u00a0· reset again",
     "kpiAll": "Staff",
+    "spanAll": "All (any time)",
     "kpiVoided_one": "Includes {{count}} voided invite (not counted as disabled)",
     "kpiVoided_other": "Includes {{count}} voided invites (not counted as disabled)",
     "kpiInvited": "Invited (2FA not bound)",
@@ -703,6 +704,17 @@
     "batchFail": "{{id}}: {{reason}}"
   },
   "notices": {
+    "kycApproved": "Your customer {{customer}} has been verified",
+    "kycRejected": "Your customer {{customer}} was not verified: {{reason}}",
+    "assigned": "Customer {{customer}} was assigned to you ({{source}})",
+    "reassigned": "Customer {{customer}} has been moved to you",
+    "handover": "{{customers}} customers and {{ibs}} IBs of {{from}} have been handed over to you",
+    "assignSource": {
+      "PROMO": "promo code owner",
+      "COUNTRY": "country rule",
+      "DEFAULT": "default sales"
+    },
+    "firstDeposit": "Your customer {{customer}} made a first deposit of {{amount}} USDT ({{no}})",
     "ibApply": {
       "created": "New IB application {{no}} (customer {{customer}}) is waiting to be claimed",
       "approved": "IB application {{no}} approved: customer {{customer}} is now an IB (code {{code}})",
@@ -980,6 +992,45 @@
     }
   },
   "cust": {
+    "b": {
+      "disable": "Disable login…",
+      "disableTitle": "Disable login (high risk): {{name}}",
+      "disableWarn": "All of the customer's sessions end immediately and they cannot sign in to the portal. MT5 accounts and funds are not touched.",
+      "disableOk": "Disable",
+      "disableDone": "Login disabled; audit log recorded",
+      "addrTitle": "Withdrawal wallet addresses",
+      "addrEmpty": "No withdrawal addresses yet (the customer adds them when withdrawing in the portal).",
+      "chain": "Chain",
+      "address": "Address",
+      "firstUsed": "First used",
+      "addrStatus": "Status",
+      "inUse": "Active",
+      "blocked": "Disabled",
+      "block": "Disable…",
+      "blockTitle": "Disable this withdrawal address (high risk)",
+      "blockWarn": "After disabling {{address}}, the customer can no longer withdraw to it. Withdrawals in progress are not affected. The customer gets an in-app message and an email (E-51; address shows first 6 and last 4 characters, no reason).",
+      "blockOk": "Disable address",
+      "blockDone": "Disabled; the customer was notified (E-51). Audit log recorded",
+      "bankTitle": "Bank accounts",
+      "bankNone": "Phase 1 only supports USDT deposits and withdrawals; no bank accounts (reserved).",
+      "noteTitle": "Notes",
+      "noteHint": "Internal notes, not visible to the customer. Notes cannot be deleted, only added.",
+      "noteEmpty": "No notes yet.",
+      "noteAdd": "Add a note",
+      "notePh": "e.g. Customer asked not to be called on weekends",
+      "noteSave": "Save note",
+      "noteRequired": "Note cannot be empty",
+      "more": "Show 20 more",
+      "unban": "Re-enable…",
+      "unbanTitle": "Re-enable (high risk)",
+      "unbanLoading": "Loading…",
+      "unbanWarn": "After re-enabling, {{name}} can sign in to the portal again (sessions that ended are not restored; they must sign in again). Status returns to \"{{back}}\" (based on the current verification result). Their promo code works again. The customer is not notified.",
+      "backVerified": "Verified",
+      "backRegistered": "Registered",
+      "unbanInfo": "Disabled at {{at}} by {{by}}. Reason: {{reason}}",
+      "unbanOk": "Re-enable",
+      "unbanDone": "Re-enabled; the customer can sign in again. Audit log recorded (high risk)"
+    },
     "title": "Customers",
     "titleOwn": "My customers",
     "profile": "Profile",
@@ -1122,6 +1173,78 @@
         "CREDIT": "Credit",
         "GROUP": "Group",
         "LEVERAGE": "Leverage"
+      }
+    },
+    "xfer": {
+      "title": "Transfers",
+      "hint": "This client's wallet ↔ MT5 transfers and account-to-account transfers (A → wallet → B), newest first, in server time. View only.",
+      "wallet": "Wallet",
+      "viaWallet": "(via wallet, 2 legs)",
+      "order": "Order no.",
+      "type": "Type",
+      "path": "From → To",
+      "amount": "Amount",
+      "amountUsd": "Amount USD",
+      "status": "Status",
+      "at": "Time (server)",
+      "statCount": "Orders {{n}}",
+      "statAmount": "Total USD {{v}}",
+      "statRunning": "Processing / unknown {{n}}",
+      "statFailed": "Failed / partly done {{n}}",
+      "olderOpen": "{{n}} earlier order(s) still processing / awaiting manual review are outside this period",
+      "showAll": "Show all",
+      "empty": "No transfers yet. Records appear here automatically once the client transfers in the portal (Funds · Transfer).",
+      "emptyFiltered": "No records match the filters",
+      "clear": "Clear filters",
+      "reload": "Reload",
+      "more": "Show 20 more",
+      "close": "Close",
+      "whereLabel": "Where the money is: ",
+      "submitted": "Submitted",
+      "comment": "MT5 comment",
+      "portal": "Client sees in the portal",
+      "note": "Note",
+      "portalStatus": {
+        "processing": "Processing",
+        "done": "Done",
+        "partial": "Partly done",
+        "failed": "Not transferred"
+      },
+      "legs": "The two legs",
+      "leg": "Leg",
+      "legNo": "Leg no.",
+      "copy": "Copy order no.",
+      "copied": "Copied",
+      "openFunds": "Open in Funds",
+      "noZj": "To mark it done or failed, send the order no. to Finance — Funds needs the \"View fund records\" permission (ZJ-01), which your role does not have.",
+      "where": {
+        "w2m": {
+          "PENDING": "Sending to MT5; funds on hold in the wallet",
+          "PROCESSING": "Sending to MT5; funds on hold in the wallet",
+          "UNKNOWN": "MT5 did not reply in time: we check by order no. every 5 min and never re-send; the client sees \"Processing\"",
+          "MANUAL": "Still unknown after 30 min; handed to Finance; the client sees \"Processing\"",
+          "DONE": "Credited to MT5 {{login}}",
+          "FAILED": "Rejected by MT5; funds returned to the wallet",
+          "FAILED_VOID": "Finance confirmed it failed; funds stay on hold until the daily reconciliation"
+        },
+        "m2w": {
+          "PENDING": "Debiting MT5; wallet not credited yet",
+          "PROCESSING": "Debiting MT5; wallet not credited yet",
+          "UNKNOWN": "MT5 did not reply in time: we check by order no. every 5 min and never re-send; the client sees \"Processing\"",
+          "MANUAL": "Still unknown after 30 min; handed to Finance; the client sees \"Processing\"",
+          "DONE": "Credited to the wallet",
+          "FAILED": "Rejected by MT5; nothing was debited"
+        },
+        "parent": {
+          "DONE": "Both legs done; funds are in {{b}}",
+          "PARTIAL": "Leg 1 done, leg 2 rejected: funds are in the wallet, not in {{b}}",
+          "PARTIAL_DEBT_REPAID": "Leg 1 done; the balance due was repaid first, nothing sent to {{b}}; the rest is in the wallet",
+          "FAILED": "Leg 1 rejected; nothing moved",
+          "PENDING": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
+          "PROCESSING": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
+          "UNKNOWN": "A leg is waiting for MT5; funds are on hold and will not be re-sent",
+          "MANUAL": "A leg is waiting for MT5; funds are on hold and will not be re-sent"
+        }
       }
     },
     "blocks": {
@@ -1281,6 +1404,8 @@
       "total": "Alerts",
       "high": "High",
       "overdueN": "Over 24 h",
+      "older": "{{n}} more open alerts are older than the selected period (by time found; the home to-dos count them too)",
+      "olderAll": "Show all",
       "empty": "No alerts",
       "emptyD": "Alerts appear here when the sync finds unusual changes in MT5.",
       "search": "Search alerts",
@@ -1545,7 +1670,8 @@
       "DONE": "Completed",
       "FAILED": "Rejected",
       "WAIT_PAYMENT": "Waiting for payment",
-      "REFUNDED": "Refunded to wallet"
+      "REFUNDED": "Refunded to wallet",
+      "PENDING_FIN_CONFIRM": "Pending finance check (restore)"
     },
     "risk": {
       "FIRST_WITHDRAWAL": "First withdrawal",
@@ -1586,7 +1712,8 @@
       "PENDING": "Pending review",
       "DONE": "Done",
       "REJECTED": "Rejected",
-      "WITHDRAWN": "Withdrawn"
+      "WITHDRAWN": "Withdrawn",
+      "APPROVED_WAITING": "Approved, waiting (runs after restore is confirmed)"
     },
     "adjEventId": "Callback event",
     "adjPaid": "Callback amount",
@@ -1658,6 +1785,8 @@
     "added": "Restriction added",
     "released": "Restriction released",
     "empty": "No restrictions",
+    "older": "{{n}} more active restrictions are older than the selected period (by time added)",
+    "olderAll": "Show all",
     "total": "{{n}} total",
     "more": "Load more",
     "onlyWithdrawal": "Only withdrawal restrictions in this batch",
@@ -2090,5 +2219,9 @@
     "addBackWarn": "Add {{amount}} back to customer {{customer}}'s main wallet (transfer {{ref}}: MT5 deducted it but the wallet never received it). The diff becomes \"waiting for adjustment approval\"; once approved the amount is credited (any debt is repaid first) and the diff closes automatically; it returns to open if rejected or withdrawn.",
     "rejudgeW2mWarn": "Change wallet → MT5 transfer {{ref}} ({{amount}}, customer {{customer}}) from \"failed\" to \"completed\": MT5 has it, but the daily reconciliation already returned the money to the wallet. The wallet is not touched now; then use \"Claw back by adjustment\" on this diff to deduct {{amount}} from the main wallet (any shortfall becomes debt). The diff closes once the adjustment is approved. This can only be done once.",
     "rejudgeM2wWarn": "Change MT5 → wallet transfer {{ref}} ({{amount}}, customer {{customer}}) from \"failed\" to \"completed\": MT5 already deducted it but the wallet never received it. The wallet is not touched now; then use \"Add back by adjustment\" on this diff to credit {{amount}} to the main wallet. The diff closes once the adjustment is approved. This can only be done once."
+  },
+  "restore": {
+    "pending": "Data restore pending confirmation (restored at {{at}})",
+    "pendingD": "Data was restored to the backup taken at {{point}}. Payouts are not sent, adjustments and transfers are on hold and all 5 business switches are off. After finance checks each item, Amos confirms on the server; then super admins turn the switches back on one by one."
   }
 }

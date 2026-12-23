@@ -10,6 +10,7 @@ import { MenuIcon } from './MenuIcon';
 import { ServerTimeTag } from './ServerTimeTag';
 import { Prefs } from './Prefs';
 import { MtSyncBanner } from './MtSyncBanner';
+import { RestoreBanner } from './RestoreBanner';
 import { api } from '../api';
 import { useMe, usePermNotice } from '../auth/me';
 import { useApprovalBadge } from '../pages/HomePage';
@@ -116,6 +117,7 @@ export function AppLayout() {
               }
             />
           )}
+          <RestoreBanner />
           <MtSyncBanner />
           <Outlet />
         </main>

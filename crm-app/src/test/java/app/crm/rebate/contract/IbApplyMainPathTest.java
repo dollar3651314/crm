@@ -8,6 +8,8 @@ import app.crm.approval.api.ApprovalCenter;
 import app.crm.approval.api.Reviewer;
 import app.crm.common.error.BizException;
 import app.crm.common.web.Paging;
+import app.crm.customer.api.CustomerNo;
+import app.crm.customer.api.MaskedName;
 import app.crm.identity.api.PortalAuth;
 import app.crm.identity.internal.EmailCodes;
 import app.crm.ib.api.PromoCodes;
@@ -205,6 +207,22 @@ class IbApplyMainPathTest extends CommissionCalcContractSupport {
         .containsExactly("新下级");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-22' AND object_id = ?", Integer.class,
         f.zs.staffId(), no)).isEqualTo(1);
+    // E-22 给上级 C 的信只给 Rina 的打码名，不带 Rina 的客户号（含后 6 位）（说明书 36 MG-6、C162；#141 审查）
+    Map<String, Object> rina = jdbc.queryForMap("SELECT customer_no, name, email FROM customer WHERE id = ?", f.rina);
+    String rinaNo = (String) rina.get("customer_no");
+    String masked = MaskedName.of((String) rina.get("name"), (String) rina.get("email"));
+    Map<String, Object> toC = jdbc.queryForMap("SELECT title_zh, title_en, body_zh, body_en FROM customer_notice WHERE customer_id = ? AND event = 'E-22'",
+        w.cCust);
+    assertThat((String) toC.get("body_zh")).isEqualTo("你有了新的下级 IB（" + masked + "）。");
+    assertThat((String) toC.get("body_en")).isEqualTo("You have a new sub-IB (" + masked + ").");
+    for (Object cell : toC.values()) {
+      // 去掉空白、连字符再比：显示格式（CustomerNo.display，四位一组）和原样都算
+      assertThat(((String) cell).replaceAll("[\\s\\-]", "")).as("E-22 给上级 IB 的信不带下级的客户号").doesNotContain(rinaNo)
+          .doesNotContain(rinaNo.substring(rinaNo.length() - 6));
+    }
+    // 员工站内信照旧给完整客户号（MG-8）
+    assertThat(jdbc.queryForObject("SELECT params_json FROM staff_notice WHERE recipient_staff_id = ? AND event_code = 'E-22' AND object_id = ?", String.class,
+        f.zs.staffId(), no)).contains(CustomerNo.display(rinaNo));
     // 同一客户不能再发起
     assertThatThrownBy(() -> f.submit(f.rows("1.00", "3.00", "4.00", "2.00"))).isInstanceOf(BizException.class).extracting("code").isEqualTo("ALREADY_IB");
 

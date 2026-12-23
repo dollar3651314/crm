@@ -52,6 +52,41 @@ final class WalletGate implements AutoCloseable {
     return new WalletGate(env, c, tid);
   }
 
+  /** B6-10（E-47）：锁住某审批人某服务器日的累计行（主键），并发通过的两张都排在它后面 */
+  static WalletGate dayTotal(Environment env, long reviewerId, java.time.LocalDate day) throws SQLException {
+    Connection c = connect(env);
+    c.setAutoCommit(false);
+    try (PreparedStatement ps = c.prepareStatement("SELECT total FROM approval_day_total WHERE reviewer_id = ? AND server_day = ? FOR UPDATE")) {
+      ps.setLong(1, reviewerId);
+      ps.setObject(2, day);
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) throw new IllegalStateException("累计行还不存在：先通过一张建出来");
+      }
+    }
+    long tid;
+    try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT PS_CURRENT_THREAD_ID()")) {
+      rs.next();
+      tid = rs.getLong(1);
+    }
+    return new WalletGate(env, c, tid);
+  }
+
+  /** 第 7 批 B7-2 ⑦：锁住一张资金单（主键），审批通过和启动转换都排在它后面 */
+  static WalletGate fundTx(Environment env, long fundTxId) throws SQLException {
+    Connection c = connect(env);
+    c.setAutoCommit(false);
+    try (PreparedStatement ps = c.prepareStatement("SELECT id FROM fund_tx WHERE id = ? FOR UPDATE")) {
+      ps.setLong(1, fundTxId);
+      ps.executeQuery().close();
+    }
+    long tid;
+    try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT PS_CURRENT_THREAD_ID()")) {
+      rs.next();
+      tid = rs.getLong(1);
+    }
+    return new WalletGate(env, c, tid);
+  }
+
   long waiting() throws SQLException {
     try (Connection c = connect(env);
         PreparedStatement ps = c.prepareStatement(
@@ -78,6 +113,7 @@ final class WalletGate implements AutoCloseable {
 
   @Override
   public void close() throws SQLException {
+    if (conn.isClosed()) return; // 用例里先手动放开、try-with-resources 再关一次
     try {
       conn.rollback();
     } finally {

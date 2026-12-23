@@ -1,5 +1,6 @@
 package app.crm.tradeacct.internal;
 
+import app.crm.restore.api.RestoreGate;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
@@ -70,8 +71,12 @@ public class MtLeverageService {
   private final TransactionTemplate tx;
   private final TradeNotices notices;
 
+  /** 第 7 批 B7-2：恢复数据待确认时的闸门 */
+  private final RestoreGate restore;
+
   public MtLeverageService(JdbcTemplate jdbc, @org.springframework.context.annotation.Lazy ApprovalCenter approvals, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices) {
+      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices, RestoreGate restore) {
+    this.restore = restore;
     this.notices = notices;
     this.jdbc = jdbc;
     this.approvals = approvals;
@@ -89,6 +94,7 @@ public class MtLeverageService {
    * 档位外建审批单 / 档位内登记"提交后发送"。两个请求同时提交同一个账号，在客户行上排队，后一个数得到前一个刚插的单，回 409（🟡5）。
    */
   public Map<String, Object> apply(long customerId, long login, int to, String reason, String ip) {
+    restore.requireOpen("改杠杆"); // B7-2：409，不建单
     if (to < LEV_MIN || to > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 1000 之间");
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
@@ -169,6 +175,8 @@ public class MtLeverageService {
 
   /** 审批通过后发送（afterCommit 调；也可以人工重试）。事务只包住“认领 + 记本方变更”，网络调用在外面 */
   public String send(long orderId) {
+    // B7-2：恢复数据待确认，不认领、不发 user/update；单子留在"已通过"，确认后扫描（scanStale）自动再发
+    if (restore.pending()) return "APPROVED";
     Map<String, Object> o = tx.execute(st -> {
       int claimed = jdbc.update("UPDATE mt_leverage_order SET status='SENDING', sent_at=? WHERE id=? AND status='APPROVED'", ClockConfig.utc(clock), orderId);
       List<Map<String, Object>> rows = jdbc.query("SELECT o.order_no, o.login, o.from_leverage, o.to_leverage, o.customer_id, o.status FROM mt_leverage_order o WHERE o.id=?",

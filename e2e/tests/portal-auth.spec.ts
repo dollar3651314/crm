@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '../support/fixtures';
+import { dropdownOption, expect, shownSelectDropdown, test, type Page } from '../support/fixtures';
 import { mailsTo, resetRateLimits, seedStaff, sql } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
@@ -44,7 +44,7 @@ async function pickCountry(page: Page, name: string) {
   const sel = page.getByRole('combobox', { name: '居住国家' });
   await sel.click();
   await sel.fill(name);
-  await page.locator('.ant-select-item-option', { hasText: name }).first().click();
+  await dropdownOption(await shownSelectDropdown(page), name).first().click();
 }
 
 test.beforeEach(() => resetRateLimits());

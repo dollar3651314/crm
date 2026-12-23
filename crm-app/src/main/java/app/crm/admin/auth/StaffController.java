@@ -46,8 +46,9 @@ class StaffController {
   @NoDataScope("员工列表按 XT-01 权限点隔离，列的是员工不是客户；dataScope 参数是按员工角色上的数据范围筛选，不是看的人的范围")
   @RequiresPermission(Perms.XT_01)
   @GetMapping("/api/admin/staff")
-  List<Map<String, Object>> list(@RequestParam(required = false) String dataScope, HttpServletRequest req) {
-    return staff.list(AdminContext.of(req), dataScope);
+  List<Map<String, Object>> list(@RequestParam(required = false) String dataScope, @RequestParam(required = false) String span,
+      @RequestParam(required = false) String from, @RequestParam(required = false) String to, HttpServletRequest req) {
+    return staff.list(AdminContext.of(req), dataScope, span, from, to);
   }
 
   @RequiresPermission(Perms.XT_01)

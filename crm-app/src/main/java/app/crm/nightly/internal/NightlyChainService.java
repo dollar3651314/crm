@@ -1,5 +1,6 @@
 package app.crm.nightly.internal;
 
+import app.crm.restore.api.RestoreGate;
 import app.crm.alert.api.AlertCategory;
 import app.crm.alert.api.AlertRecipients;
 import app.crm.common.audit.Audit;
@@ -70,9 +71,13 @@ class NightlyChainService implements NightlyOps {
   private final Audit audit;
   private final ObjectProvider<TaskScheduler> scheduler;
   private final ObjectProvider<StepHook> hooks;
+  /** 第 7 批 B7-2：恢复数据待确认时夜间链不启动（日结会给佣金钱包入账，R-43-01） */
+  private final RestoreGate restore;
 
   NightlyChainService(JdbcTemplate jdbc, PlatformTransactionManager txm, EffectiveTime effective, Clock clock, SettlementOps settlement, PerfDailyOps perf,
-      app.crm.monitor.api.Monitor monitor, ReconOps recon, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks) {
+      app.crm.monitor.api.Monitor monitor, ReconOps recon, TemplateMailer mailer, AlertRecipients recipients, Audit audit, ObjectProvider<TaskScheduler> scheduler, ObjectProvider<StepHook> hooks,
+      RestoreGate restore) {
+    this.restore = restore;
     this.jdbc = jdbc;
     this.tx = new TransactionTemplate(txm);
     this.effective = effective;
@@ -139,6 +144,8 @@ class NightlyChainService implements NightlyOps {
 
   @Override
   public boolean runDay(LocalDate day) {
+    // B7-2：每分钟一轮、定时器 crm nightly、重跑后的 kick 都从这里推进一天——闸门放这一处（tick 的"超时没跑完"告警照常）
+    if (restore.pending()) return false;
     String owner = UUID.randomUUID().toString();
     if (!acquire(day, owner)) return false;
     try {

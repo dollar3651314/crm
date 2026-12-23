@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Locator, type Page } from '@playwright/test';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -64,4 +64,27 @@ export async function shownDialog(page: Page) {
   await expect(d).toBeVisible();
   await expect(d).not.toHaveClass(/\bant-zoom-(appear|enter)\b/);
   return d;
+}
+
+/**
+ * 页面上正开着的那个 antd **Select 下拉**，等它的打开动画放完再交给用例点选项或量坐标（2026-12-22，#153 合并后 staging e2e 红：
+ * list-range-all-layout L19 IB 列表 390 宽 en"时间下拉左边出界 -4"）。
+ * 为什么要等：下拉打开时挂 `ant-slide-up-appear`（在上方弹出时是 `ant-slide-down-*`，再次打开是 `-enter`），约 0.2 秒里 scaleY 0.8 → 1，
+ * 这段时间点选项 Playwright 判"不稳定"要重试；**重试时它换着用 4 种滚动对齐（不滚 / end / center / start）把元素滚进视口**，
+ * 第 3 次重试用 inline: 'start'，页面能横滑时（IB 列表 390 宽表格把整页撑到 927）整页被横着滚 16 像素，之后量到的坐标全偏，
+ * 偶发与否看重试了几次（本机 30 次 3 次）。动画放完 rc-motion 会去掉这些类，这里等的是这个状态，不是固定时长。
+ * 只有一个下拉开着时用（`toHaveCount(1)` 也等前一个下拉的收起动画放完）；选项用 `dropdownOption(下拉, 文字)` 或 `下拉.getByTitle(…, { exact: true })`。
+ * 机器检查：`scripts/check-e2e-text.mjs` 第三条规则——e2e 里字符串写 `ant-select-dropdown` / `ant-select-item` 一律报，只放行这里两个函数。
+ */
+export async function shownSelectDropdown(page: Page) {
+  const d = page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden)');
+  await expect(d).toHaveCount(1);
+  await expect(d).toBeVisible();
+  await expect(d).not.toHaveClass(/\bant-slide-(up|down)-(appear|enter)\b/);
+  return d;
+}
+
+/** `shownSelectDropdown` 拿到的下拉里的选项（hasText 语义同 Playwright：字符串是子串、不分大小写，要精确就传正则） */
+export function dropdownOption(dropdown: Locator, hasText: string | RegExp) {
+  return dropdown.locator('.ant-select-item-option', { hasText });
 }
