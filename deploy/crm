@@ -1948,6 +1948,8 @@ restore_listing() { python3 -c '
 import json, sys
 d = json.loads(sys.argv[1])
 if len(sys.argv) > 2: print(d.get("digest", "")); sys.exit(0)
+o = d.get("orphans")
+if o: print("  恢复后孤儿差异：共 %d 条，已了结 %d 条，挂已通过·等执行调账 %d 条（下面第一组先执行）" % (o.get("total", 0), o.get("done", 0), o.get("waitingAdjustment", 0)))
 for g in d.get("groups", []):
     nos = "、".join(g.get("nos", [])) or "（无）"
     print("  %s：%d 笔，%s USDT：%s" % (g.get("label", g.get("group")), g.get("count", 0), g.get("amount", "0.00"), nos))

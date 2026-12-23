@@ -166,6 +166,9 @@
     "TEAM_NOT_FOUND": "Team not found",
     "CUSTOMER_NOT_FOUND": "No access, or the customer doesn't exist",
     "WITHDRAW_RESTRICTED": "Withdrawals are unavailable. Please contact support.",
+    "RESTORE_DIFF": "The customer has a post-restore difference restriction: withdrawals and transfers are blocked",
+    "RESTORE_ORPHANS_OPEN": "{{count}} post-restore orphan differences are still open; the withdrawal switch cannot be turned on",
+    "IMPORT_TOO_LARGE": "The file can be up to 2 MB",
     "ALREADY_RESTRICTED": "Already restricted",
     "SALES_NOT_FOUND": "Salesperson not found or disabled",
     "CUSTOMER_IDS_EMPTY": "Pick customers first",
@@ -516,6 +519,7 @@
       "NO_PERMISSION": "You can't review this type",
       "SELF_INITIATED": "You can't review your own submission",
       "SELF_CUSTOMER": "You can't review an item where you are the customer",
+      "IMPORTER_SELF": "The importer of this orphan payout can't review it",
       "CLAIMED_BY_OTHER": "In review by {{by}}"
     },
     "createTest": "New test approval",
@@ -601,6 +605,7 @@
       "NO_PERMISSION": "You can't review this type now (permissions changed)",
       "SELF_INITIATED": "You can't review your own submission",
       "SELF_CUSTOMER": "You can't review an item where you are the customer",
+      "IMPORTER_SELF": "The importer of this orphan payout can't review it (admins excepted); ask a colleague",
       "NOT_CLAIMED": "This item isn't claimed by you (it may have been released)",
       "NOT_INITIATOR": "Only the submitter can withdraw",
       "NOT_WITHDRAWABLE": "Claimed by {{by}}; it can't be withdrawn now",
@@ -630,6 +635,7 @@
       "FINISHED": "Finished",
       "SELF_INITIATED": "Can't review your own",
       "SELF_CUSTOMER": "Can't review your own",
+      "IMPORTER_SELF": "Importer can't review",
       "NO_PERMISSION": "No longer permitted",
       "NOT_FOUND": "Not found",
       "BUSY": "Database busy, try again",
@@ -1760,7 +1766,8 @@
     "types": {
       "WITHDRAWAL": "Withdrawal restriction",
       "COMMISSION_FREEZE": "Commission freeze",
-      "OPEN_ACCOUNT_BAN": "New account ban"
+      "OPEN_ACCOUNT_BAN": "New account ban",
+      "RESTORE_DIFF": "Post-restore difference (added and lifted by the system)"
     },
     "status": "Status",
     "statuses": {
@@ -2145,6 +2152,7 @@
       "OPEN": "Open",
       "PROCESSING": "In progress",
       "WAITING_ADJUSTMENT": "In progress · waiting for adjustment approval",
+      "WAITING_REVIEW": "In progress · awaiting review",
       "DONE": "Done"
     },
     "party": {
@@ -2163,7 +2171,10 @@
       "TOPUP_REVERSED": "TopUP reversal",
       "TOPUP_AMOUNT_MISMATCH": "TopUP paid amount differs from CRM credit",
       "PAYOUT_STATUS_MISMATCH": "Payout status mismatch (paid at TopUP)",
-      "PAYOUT_PAID_AFTER_REFUND": "TopUP paid after the withdrawal was refunded"
+      "PAYOUT_PAID_AFTER_REFUND": "TopUP paid after the withdrawal was refunded",
+      "RESTORE_ORPHAN_PAYOUT": "Orphan payout after restore (paid by TopUP, no withdrawal in crm)",
+      "RESTORE_ORPHAN_DEPOSIT": "Orphan arrival after restore (received by TopUP, no deposit in crm)",
+      "RESTORE_ORPHAN_DEAL": "Orphan deal after restore (in MT5, no order in crm)"
     },
     "overdueTag": "Over 24 h",
     "waitOver3dTag": "Waiting > 3 days",
@@ -2213,6 +2224,7 @@
     "clawMainWarn": "Deduct {{amount}} from customer {{customer}}'s main wallet (diff {{ref}}): only the available balance is deducted and the rest becomes debt. The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
     "ackWarn": "Confirm that {{amount}} (deal {{ref}}) was changed in the MT5 back office: an \"MT5 back-office balance\" funding order is recorded, the customer's wallet is not touched, and the diff is marked done.",
     "closeWarn": "Close after review: no money moves; the reason goes into the audit log.",
+    "closeReviewWarn": "Orphan payout with no matched customer: after you submit, another colleague must approve it in the approval center before it counts as done. No money moves; the reason goes into the audit log.",
     "clawWarn": "Deduct {{amount}} from customer {{customer}}'s commission wallet (diff {{ref}}). The diff becomes \"waiting for adjustment approval\"; it closes automatically once approved, and returns to open if rejected or withdrawn.",
     "clawAmountRange": "Clawback must be greater than 0 and at most {{max}} (the commission this IB earned on the deal)",
     "clawVolumeHint": "Volume changed from {{crm}} to {{party}} (raw): this IB earned {{paid}} on the original volume (full commission, not the difference). Prefilled {{suggested}} pro rata by volume; please check before submitting. It cannot exceed {{paid}}.",
@@ -2227,6 +2239,30 @@
     "toCheck": "Go to restore check"
   },
   "restoreCheck": {
+    "orphan": {
+      "title": "Orphan differences after restore (from 1 hour before the restore point: in TopUP, missing in crm)",
+      "window": "Compared from: {{from}} (restore point − 1 hour)",
+      "summary": "{{total}} in total: {{done}} done, {{waiting}} with an approved adjustment waiting to run, {{unsettled}} unsettled",
+      "allSettled": "All orphan differences are settled (or have an approved adjustment waiting); this item no longer blocks restore confirmation",
+      "notSettled": "{{n}} still unsettled: restore confirmation and the withdrawal switch stay blocked. Claim them on the differences page to claw back, make up or close with a record",
+      "importBtn": "Import TopUP payout list",
+      "importHint": "The payout list exported from the TopUP back office (CSV, up to 2 MB). Importing the same file twice records no duplicate differences. Imports are audited as high risk",
+      "imported": "Imported: {{rows}} rows, {{inWindow}} in range, {{new}} new differences, {{seen}} already recorded",
+      "scanBtn": "Compare TopUP arrivals",
+      "scanned": "Arrivals compared: {{new}} new differences, {{seen}} already recorded",
+      "scanIncomplete": "Some customers could not be queried on these days (TopUP error); try again later: {{days}}",
+      "colType": "Type",
+      "colRef": "TopUP ref",
+      "colCustomer": "Customer",
+      "colAmount": "Amount",
+      "colStatus": "Status",
+      "colAdj": "Adjustment",
+      "blocking": "Blocks confirmation",
+      "noCustomer": "No matching customer",
+      "toDiffs": "Handle on the differences page",
+      "imports": "Recent imports",
+      "empty": "No orphan differences"
+    },
     "entry": "Restore check",
     "title": "Restore check",
     "noPerm": "No permission for restore check (ZJ-06)",

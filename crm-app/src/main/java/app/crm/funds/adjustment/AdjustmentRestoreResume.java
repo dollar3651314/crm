@@ -74,7 +74,8 @@ final class AdjustmentRestoreResume {
 
     @Override
     public List<String> blockers() {
-      return orphans.unsettled().stream().map(n -> "孤儿差异 " + n).toList();
+      // B7-5 接线：unsettled() 是差异 id（既没了结、也没挂"已通过·等执行"调账的）；到恢复核对页"恢复后孤儿差异"块或对账差异页处理
+      return orphans.unsettled().stream().map(n -> "孤儿差异 #" + n + "（没了结、也没挂已通过·等执行的调账）").toList();
     }
   }
 

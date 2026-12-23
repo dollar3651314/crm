@@ -14,7 +14,7 @@ import java.util.List;
  *
  * <p>共同规矩（契约测试逐条测）：
  * <ol>
- *   <li><b>原因</b>只有 {@link #RISK}、{@link #REVERSAL}、{@link #DEBT} 三种（"恢复后差异"在第 7 批）；别的值 → 400 {@code REASON_INVALID}。
+ *   <li><b>原因</b>只有 {@link #RISK}、{@link #REVERSAL}、{@link #DEBT}、{@link #RESTORE_DIFF}（"恢复后差异"，第 7 批 B7-5 加）四种；别的值 → 400 {@code REASON_INVALID}。
  *       一个单子可以同时挂几个原因，每个单独加、单独撤；"还挂着" = 有没撤的原因。</li>
  *   <li><b>按单子当前阶段选表</b>（技术方案第 21～22 行）：待审批（审批单待领取 / 审核中 / 已挂起）→ 审批中心现成的 {@code approval_suspend}
  *       （审核中的被释放领取，审批单变"已挂起"，不能领取、不能通过）；待付款（{@link #WAIT_PAYMENT}）→ {@code payout_suspend}
@@ -55,6 +55,8 @@ public interface WithdrawalSuspendOps {
   String REVERSAL = "REVERSAL";
   /** 欠款（R-05-20）：欠款还到 0 的同一事务由系统撤 */
   String DEBT = "DEBT";
+  /** 恢复后差异（第 7 批 B7-5，R-43-08）：这个客户恢复点之后多拿了钱；孤儿差异全部已处理后由系统撤（差异标已处理提交后另开事务撤，同 {@link #REVERSAL}） */
+  String RESTORE_DIFF = "RESTORE_DIFF";
 
   /** 待付款（= {@link FundTxStatus#WAIT_PAYMENT}）；挂起中也是这个状态 */
   String WAIT_PAYMENT = "WAIT_PAYMENT";

@@ -67,7 +67,7 @@ interface Stats { diffs: number; open: number; overdue: number; waitOver3d: numb
 interface Page { items: DiffRow[]; total: number; size: number; next: string | null; stats: (Stats & { from?: string | null; to?: string }) | Record<string, never> }
 
 const URL = '/api/admin/recon/diffs';
-const STATUSES = ['OPEN', 'PROCESSING', 'WAITING_ADJUSTMENT', 'DONE'];
+const STATUSES = ['OPEN', 'PROCESSING', 'WAITING_ADJUSTMENT', 'WAITING_REVIEW', 'DONE'];
 const PARTIES = ['MT5', 'TOPUP'];
 const TYPES = ['MT5_NON_CRM_BALANCE', 'MT5_MISSING', 'CRM_NOT_DONE', 'AMOUNT_MISMATCH', 'DEAL_MISSING', 'VOLUME_MISMATCH', 'UNKNOWN_LOGIN', 'TOPUP_MISSING', 'TOPUP_REVERSED', 'TOPUP_AMOUNT_MISMATCH', 'PAYOUT_STATUS_MISMATCH', 'PAYOUT_PAID_AFTER_REFUND'];
 /** 从客户主钱包扣回、金额 = 差异上的 CRM 金额的类型（B6-4 冲正、B6-5 出金退回后又付了、B6-6 钱包 → MT5 改判完成）；别的扣回是佣金钱包（B6-3） */
@@ -232,7 +232,7 @@ export function ReconDiffPage() {
 
   const statusTag = (r: DiffRow) => (
     <Space size={4} wrap>
-      <Tag color={r.status === 'DONE' ? 'green' : r.status === 'WAITING_ADJUSTMENT' ? 'gold' : r.status === 'PROCESSING' ? 'blue' : undefined}>
+      <Tag color={r.status === 'DONE' ? 'green' : r.status === 'WAITING_ADJUSTMENT' || r.status === 'WAITING_REVIEW' ? 'gold' : r.status === 'PROCESSING' ? 'blue' : undefined}>
         {t(`recon.status.${r.status}`, { defaultValue: r.status })}
       </Tag>
       {r.overdue && <Tag color="red">{t('recon.overdueTag')}</Tag>}
@@ -364,11 +364,11 @@ export function ReconDiffPage() {
         warn={reasonFor?.action === 'acknowledge' ? t('recon.ackWarn', { amount: money(reasonFor.row.partyAmount), ref: reasonFor.row.refNo })
           : reasonFor?.action === 'rejudge' && reasonFor.row.type === 'CRM_NOT_DONE' ? t(reasonFor.row.refNo.startsWith('M2W-') ? 'recon.rejudgeM2wWarn' : 'recon.rejudgeW2mWarn', { ref: reasonFor.row.refNo, amount: money(reasonFor.row.crmAmount), customer: reasonFor.row.customerNo ?? '' })
           : reasonFor?.action === 'rejudge' ? t('recon.rejudgeWarn', { ref: reasonFor.row.refNo, amount: money(reasonFor.row.crmAmount), customer: reasonFor.row.customerNo ?? '' })
-            : t('recon.closeWarn')}
+            : reasonFor?.row.type === 'RESTORE_ORPHAN_PAYOUT' && !reasonFor.row.customerNo ? t('recon.closeReviewWarn') : t('recon.closeWarn')}
         okText={t('funds.confirm')}
         onCancel={() => setReasonFor(null)}
         onOk={doReason}
-        staleCodes={['DIFF_NOT_MINE', 'DIFF_NOT_OPEN']}
+        staleCodes={['DIFF_NOT_MINE', 'DIFF_NOT_OPEN', 'DIFF_METHOD', 'IMPORTER_SELF']}
         onRefresh={() => { setReasonFor(null); void load(); }}
       />
       <Modal open={!!claw} title={t('recon.clawback')} onCancel={() => setClaw(null)} onOk={() => void submitClaw()} okText={t('funds.confirm')} confirmLoading={busy} destroyOnHidden>

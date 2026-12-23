@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { ApiError, api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { at } from './CustomerPage';
+import { RestoreOrphanCard } from './RestoreOrphanCard';
 
 /**
  * 资金管理 › 恢复核对（第 7 批 B7-3，R-43-02、R-43-03；原型"恢复核对"标签）：看、下结论都要 ZJ-06。
@@ -184,6 +185,7 @@ export function RestoreCheckPage() {
               : <Alert type="warning" showIcon style={{ marginTop: 12 }} message={t('restoreCheck.left', { n: left })} />}
             <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>{t('restoreCheck.gateNote')}</Typography.Paragraph>
           </Card>
+          <RestoreOrphanCard />
           <Card title={t('restoreCheck.wdTitle')} style={{ marginBottom: 16 }}>
             <Table<WdRow> rowKey="id" size="small" pagination={false} scroll={{ x: true }} dataSource={data.withdrawals ?? []} columns={wdColumns}
               locale={{ emptyText: t('restoreCheck.empty') }} />
