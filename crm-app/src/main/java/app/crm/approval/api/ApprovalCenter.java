@@ -248,6 +248,8 @@ public class ApprovalCenter {
     if (!r.canReview(k.row().reviewPerm())) return "NO_PERMISSION";
     if (a.initiatedByStaff(r.staffId())) return "SELF_INITIATED";
     if (selfCustomer(r, a, k)) return "SELF_CUSTOMER";
+    String typeRule = k.handler().reviewerBlocked(r, a);
+    if (typeRule != null) return typeRule;
     if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() != r.staffId() && !expired(a, now)) return "CLAIMED_BY_OTHER";
     return null;
   }
@@ -262,6 +264,15 @@ public class ApprovalCenter {
     if (Approval.BY_CUSTOMER.equals(a.initiatorType()) && me.equals(a.initiatorId())) return true;
     List<Long> involved = k.handler().involvedCustomers(a);
     return involved != null && involved.contains(me);
+  }
+
+  private static final java.util.Set<String> CENTER_CODES =
+      java.util.Set.of("WITHDRAWN", "FINISHED", "SUSPENDED", "NO_PERMISSION", "SELF_INITIATED", "SELF_CUSTOMER", "CLAIMED_BY_OTHER");
+
+  /** 同下，类型处理器自己的原因码（{@link ApprovalTypeHandler#reviewerBlocked}）回 409 + 处理器给的提示 */
+  private static BizException refuse(String code, Approval a, Kind k) {
+    if (CENTER_CODES.contains(code)) return refuse(code, a);
+    return new BizException(409, code, k.handler().reviewerBlockedText(code));
   }
 
   private static BizException refuse(String code, Approval a) {
@@ -287,7 +298,7 @@ public class ApprovalCenter {
     Approval a = l.a();
     LocalDateTime now = now();
     String why = blocker(r, a, l.k(), now);
-    if (why != null) throw refuse(why, a);
+    if (why != null) throw refuse(why, a, l.k());
     if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() == r.staffId() && !expired(a, now)) return false;
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
     if (!repo.claim(id, r.staffId(), r.name(), now)) throw stateChanged();
@@ -430,7 +441,7 @@ public class ApprovalCenter {
     Approval a = l.a();
     LocalDateTime now = now();
     String why = blocker(r, a, l.k(), now);
-    if (why != null) throw refuse(why, a);
+    if (why != null) throw refuse(why, a, l.k());
     // 待领取：已被释放（定时任务、领取人被禁用 / 改权限、自己放弃），或者根本没领过——都要重新领取（AC-16-54）
     if (Approval.PENDING.equals(a.status())) throw new ClaimExpiredException();
     if (a.claimedBy() == null || a.claimedBy() != r.staffId()) {

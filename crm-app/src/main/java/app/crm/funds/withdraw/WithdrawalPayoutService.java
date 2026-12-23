@@ -307,7 +307,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       case RISK -> "风控限制出金";
       case REVERSAL -> "入金冲正";
       case DEBT -> "客户有欠款";
-      default -> throw new BizException(400, "REASON_INVALID", "挂起原因只能是 RISK / REVERSAL / DEBT");
+      case RESTORE_DIFF -> "恢复后差异";
+      default -> throw new BizException(400, "REASON_INVALID", "挂起原因只能是 RISK / REVERSAL / DEBT / RESTORE_DIFF");
     };
   }
 

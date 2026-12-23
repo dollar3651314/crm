@@ -68,6 +68,8 @@ public final class FakeTopUp implements AutoCloseable {
     public volatile String status = "pending";
     public volatile String txid;
     public volatile String reason;
+    /** 建单时刻（假 TopUP 自己的钟；第 7 批 B7-5 导出付款清单用） */
+    public volatile Instant createdAt;
 
     Withdrawal(String no, String chain, String to, BigDecimal amount, String customerId, String merchantRef) {
       this.no = no;
@@ -265,8 +267,34 @@ public final class FakeTopUp implements AutoCloseable {
   public Withdrawal addWithdrawal(String chain, String to, BigDecimal amount, String merchantRef) {
     String no = "WD-" + seq.incrementAndGet();
     Withdrawal w = new Withdrawal(no, chain, to, amount, null, merchantRef);
+    w.createdAt = wall.instant();
     withdrawals.put(no, w);
     return w;
+  }
+
+  /**
+   * 第 7 批 B7-5：TopUP 那边有一笔付款、crm 库里没有（恢复点之后 crm 发的付款，恢复后库里丢了）。带客户 id、状态、建单时刻，不发回调。
+   */
+  public Withdrawal addOrphanWithdrawal(String chain, String to, BigDecimal amount, String customerId, String merchantRef, String status, Instant at) {
+    String no = "WD-" + seq.incrementAndGet();
+    Withdrawal w = new Withdrawal(no, chain, to, amount, customerId, merchantRef);
+    w.status = status;
+    w.createdAt = at;
+    withdrawals.put(no, w);
+    return w;
+  }
+
+  /**
+   * 第 7 批 B7-5（任务书 Q3 A）：TopUP 后台"导出付款清单"的格式（我方定）：CSV，表头
+   * {@code withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at}，时间是带 Z 的 UTC。按建单时刻排。
+   */
+  public String exportWithdrawalsCsv() {
+    StringBuilder b = new StringBuilder("withdrawal_no,merchant_ref,customer_id,chain,to_address,amount,status,created_at\n");
+    withdrawals.values().stream().filter(w -> w.createdAt != null).sorted(java.util.Comparator.comparing((Withdrawal w) -> w.createdAt).thenComparing(w -> w.no))
+        .forEach(w -> b.append(w.no).append(',').append(w.merchantRef == null ? "" : w.merchantRef).append(',')
+            .append(w.customerId == null ? "" : w.customerId).append(',').append(w.chain).append(',').append(w.to).append(',')
+            .append(money(w.amount)).append(',').append(w.status).append(',').append(w.createdAt).append('\n'));
+    return b.toString();
   }
 
   /** 按商户单号（crm 的出金单号）找提现 */
@@ -518,6 +546,7 @@ public final class FakeTopUp implements AutoCloseable {
         available = available.subtract(amt);
         String no = "WD-" + seq.incrementAndGet();
         Withdrawal w = new Withdrawal(no, chain, to, amt, b.path("customer_id").asString(null), b.path("merchant_ref").asString(null));
+        w.createdAt = wall.instant();
         if (reviewThreshold != null && amt.compareTo(reviewThreshold) >= 0) w.status = "reviewing";
         withdrawals.put(no, w);
         created.incrementAndGet();

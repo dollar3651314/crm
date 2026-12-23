@@ -91,6 +91,7 @@
     "ADDRESS_TEMPORARY": "Deposit address is temporarily unavailable. Please try again later.",
     "CHAIN_INVALID": "This network is not supported. Please choose another.",
     "WITHDRAW_RESTRICTED": "Withdrawals are unavailable. Please contact support.",
+    "RESTORE_DIFF": "Your account has a difference to settle after a data restore. Transfers are unavailable for now; please contact support.",
     "WITHDRAW_EMAIL_CHANGED": "Withdrawals are unavailable for {{hours}} hours after an email change.",
     "server": "Service unavailable (trace {{traceId}})",
     "generic": "That didn't work. Please check and try again.",

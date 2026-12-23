@@ -159,7 +159,7 @@ public class AdjustmentService implements AdjustmentOps {
     return tx.execute(s -> {
       // 第 6 批 B6-3：从差异发起时第一句是差异的条件更新（只有本人领取的、处理中的才行），锁顺序 差异 → 调账资金单 → 审批单；
       // 之前不做普通读（RR 快照）
-      if (reconDiffId != null && !reconDiffs.beginAdjustment(reconDiffId, customerId, ctx.staffId())) {
+      if (reconDiffId != null && !reconDiffs.beginAdjustment(reconDiffId, customerId, ctx.staffId(), ctx.superAdmin())) {
         throw new BizException(409, DIFF_STATE, "这条差异要先由你领取、处理中才能发起调账（别人领取的、已经处理或在等别的调账的都不行）");
       }
       FundTx fund = funds.createInTx(cmd);
@@ -178,6 +178,7 @@ public class AdjustmentService implements AdjustmentOps {
       after.put("walletKind", kind);
       after.put("reconDiffId", reconDiffId);
       after.put("makeup", makeup);
+      if (reconDiffId != null && ctx.superAdmin() && reconDiffs.importedBy(reconDiffId, ctx.staffId())) after.put("adminAlone", "管理员单人完成（导入这条孤儿付款的也是本人）");
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(fund.id()), "发起调账", null, after, null,
           ctx.ip(), why, true));
       return fund.id();
@@ -455,7 +456,14 @@ public class AdjustmentService implements AdjustmentOps {
     if (!commission) {
       if (d.customerId() == null || d.customerId() != customerId) throw new BizException(400, DIFF_STATE, "这条差异不存在或不是这个客户的");
       // TopUP 冲正（B6-4）、出金退回后又付（B6-5）：钱是从主钱包多给的，扣回只能扣主钱包、金额等于差异上的 crm 金额（B304、#118、#119 审查，第 3 次）
-      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())) {
+      // B7-5：恢复后孤儿付款（TopUP 付了、库里没有这张单）同样从主钱包扣回付款金额（R-43-08）
+      if (ReconDiffs.TOPUP_REVERSED.equals(d.type()) || ReconDiffs.PAYOUT_PAID_AFTER_REFUND.equals(d.type())
+          || ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(d.type())) {
+        // 第 7 批 B7-5 #161 复审：导入这份付款清单的人不能对同一条孤儿付款发起扣回（条件更新 beginAdjustment 里再把一次关）
+        // Amos 12-23：管理员（超管）一个人就可以做所有事情，这条对管理员不适用（发起时审计标"管理员单人完成"）
+        if (ReconDiffs.RESTORE_ORPHAN_PAYOUT.equals(d.type()) && !ctx.superAdmin() && reconDiffs.importedBy(diffId, ctx.staffId())) {
+          throw new BizException(409, "IMPORTER_SELF", "这条孤儿付款是你导入清单时记下的（或你最后改了它的 TopUP 状态），请换一位同事处理");
+        }
         if (!Wallets.MAIN.equals(kind)) throw new BizException(400, "DIFF_WALLET", "TopUP 冲正 / 出金退回后又付的差异只能扣回主钱包");
         if (d.crmAmount() == null || amt.compareTo(d.crmAmount()) != 0) {
           String want = d.crmAmount() == null ? "（差异上没有金额）" : d.crmAmount().setScale(2).toPlainString();
