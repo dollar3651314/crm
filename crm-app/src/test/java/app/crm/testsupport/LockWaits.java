@@ -116,6 +116,9 @@ public final class LockWaits {
     dump(env, b, "各账号连接数（按在做什么分）",
         "SELECT PROCESSLIST_USER, PROCESSLIST_COMMAND, COUNT(*) FROM performance_schema.threads WHERE TYPE = 'FOREGROUND'"
             + " GROUP BY PROCESSLIST_USER, PROCESSLIST_COMMAND ORDER BY 1, 2");
+    dump(env, b, "各账号空闲连接（Sleep）数 / 连接总数（#190 审查 🟡2：空闲多、借的人还在等 = 池没去借空闲的，不是库不给）",
+        "SELECT PROCESSLIST_USER, SUM(PROCESSLIST_COMMAND = 'Sleep'), COUNT(*) FROM performance_schema.threads WHERE TYPE = 'FOREGROUND'"
+            + " GROUP BY PROCESSLIST_USER ORDER BY 1");
     hikari(b);
     b.append("[JVM 业务线程调用栈]\n");
     Thread.getAllStackTraces().forEach((t, st) -> {
@@ -144,16 +147,24 @@ public final class LockWaits {
       javax.management.MBeanServer mbs = java.lang.management.ManagementFactory.getPlatformMBeanServer();
       var names = new java.util.TreeSet<>(mbs.queryNames(new javax.management.ObjectName("com.zaxxer.hikari:type=Pool (*"), null));
       int busy = 0;
+      int sumActive = 0, sumIdle = 0, sumTotal = 0, sumWaiting = 0;
       for (javax.management.ObjectName n : names) {
         int active = (Integer) mbs.getAttribute(n, "ActiveConnections");
         int waiting = (Integer) mbs.getAttribute(n, "ThreadsAwaitingConnection");
         int total = (Integer) mbs.getAttribute(n, "TotalConnections");
+        int idle = (Integer) mbs.getAttribute(n, "IdleConnections");
+        sumActive += active;
+        sumIdle += idle;
+        sumTotal += total;
+        sumWaiting += waiting;
         if (active == 0 && waiting == 0 && total == 0) continue;
         busy++;
-        b.append("  ").append(n.getKeyProperty("type")).append(" | ").append(active).append(" / ").append(mbs.getAttribute(n, "IdleConnections"))
+        b.append("  ").append(n.getKeyProperty("type")).append(" | ").append(active).append(" / ").append(idle)
             .append(" / ").append(total).append(" / ").append(waiting).append('\n');
       }
       b.append("  （共 ").append(names.size()).append(" 个池，上面只列有连接或有人在等的 ").append(busy).append(" 个）\n");
+      b.append("  所有池合计 | ").append(sumActive).append(" / ").append(sumIdle).append(" / ").append(sumTotal).append(" / ").append(sumWaiting)
+          .append("（池总数和上面库里本账号连接数对得上 = 没有漏掉的池）\n");
     } catch (Exception e) {
       b.append("  读不到：").append(e).append('\n');
     }
