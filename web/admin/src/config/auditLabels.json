@@ -116,7 +116,6 @@
     "核实后标已处理对账差异": { "zh": "核实后标已处理对账差异", "en": "Close reconciliation diff after review" }
   },
   "objectTypes": {
-    "server": { "zh": "服务器", "en": "Server" },
     "rebate_plan": { "zh": "返佣方案", "en": "Rebate plan" },
     "nightly_run": { "zh": "夜间任务链（服务器日）", "en": "Nightly job chain (server day)" },
     "deal_calc": { "zh": "成交算佣状态", "en": "Deal calculation status" },
@@ -146,7 +145,8 @@
     "mt_account": { "zh": "MT5 交易账号", "en": "MT5 trading account" },
     "fund_tx": { "zh": "资金单", "en": "Funding order" },
     "restriction": { "zh": "客户限制", "en": "Customer restriction" },
-    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" }
+    "recon_diff": { "zh": "对账差异", "en": "Reconciliation diff" },
+    "server": { "zh": "服务器", "en": "Server" }
   },
   "categories": {
     "账号与权限": { "zh": "账号与权限", "en": "Accounts & permissions" },
