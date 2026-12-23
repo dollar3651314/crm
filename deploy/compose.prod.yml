@@ -1,0 +1,199 @@
+# crm 的生产编排（第 8 批 B8-1，技术方案 13.3"生产：crm-app、mt-gateway、web、mysql 8.4、redis 7；测试环境多一个 mt5-sim"）。
+# 只由 `crm install --production` 复制成服务器上的 /opt/crm/compose.yml（之后 crm update / restore / rollback 都用那一份）；本机和 CI 的整套 e2e 不用它。
+# 和 compose.yml 的区别（其余照抄，改一处要两份一起改，deploy/crm.test.mjs 有用例核对两份的共同部分）：
+#   - 没有 mt5-sim；crm-app、mt-gateway 的 profile 写死 prod（不从 .env 读，CRM_PROFILE 写错也变不成测试配置），crm update 解析后核对：
+#     profile 只能是 prod、没有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build（不叠 compose.build.yml）
+#   - 外部服务全部从 .env 来、没有默认值（缺了 docker compose 直接报错，crm update 先说缺哪个变量名、让 Amos 用 crm setup 填）：
+#     MT5 地址和 Manager 账号、TopUP 地址和两把钥匙、发信（Resend 的 SMTP，密码 = Resend API Key）、外部心跳网址、SECURITY_ALERT_EMAILS
+#   - 邮件不指向 mt5-sim；没有测试管理员令牌；会话 Cookie 默认带 Secure
+#   - 内存：没有 mt5-sim 省下 176 MB，mysql 256 → 384（缓冲池 32M → 128M，R7：V13 一次种 100 万个登录号，32M 时本机实测 312 秒、128M 时 68 秒，
+#     新装库第一次迁移会超过健康检查窗口）；合计 384 + 316 + 192 + 10 + 16 = 918 ≤ 966（DP-2 第 ⑦ 条）
+#   - crm-app 健康检查的 start_period 120s → 600s（R7：只是"这段时间里失败不算"，迁移一跑完、/api/ping 一回 200 就算健康，不会多等）
+#   - 三个应用的镜像变量写成 ${CRM_APP_IMAGE:-crm-app:local} 这种（scripts/check-images.mjs 只认这种写法）；生产用不上默认值：.env 模板写的是 GHCR 的 :production，
+#     没填时 crm update 先说缺哪个变量、不启动；解析后还是 crm-…:local 的，crm update 按生产规则拒绝（生产不用本机构建的镜像）
+# 生产机到位、实测（DP-6 选项一）期间，这份编排连的是 MT5 测试服、TopUP 测试网商户，按测试环境对待（项目地图"环境"一节）。
+name: crm
+services:
+  mysql:
+    image: mysql:8.4.13@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    environment:
+      MYSQL_DATABASE: crm
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD（crm install --production 会自动生成）}
+      CRM_DB_MIGRATE_PASSWORD: ${CRM_DB_MIGRATE_PASSWORD:?在 .env 里填 CRM_DB_MIGRATE_PASSWORD（crm install --production 会自动生成）}
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_MMAP_THRESHOLD_: "131072"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+    command:
+      - --innodb-buffer-pool-size=${CRM_MYSQL_BUFFER_POOL:-128M}
+      - --performance-schema=OFF
+      - --max-connections=24
+      - --innodb-log-buffer-size=4M
+      - --key-buffer-size=1M
+      - --table-open-cache=256
+      - --table-open-cache-instances=1
+      - --table-definition-cache=400
+      - --thread-cache-size=4
+      - --temptable-max-ram=32M
+      - --tmp-table-size=16M
+      - --max-heap-table-size=16M
+      - --skip-name-resolve
+      - --host-cache-size=0
+      # 同 compose.yml：迁移账号建 audit_log 只增触发器要它（二进制日志开着；按时间点恢复的 binlog 保留和上传在 B8-2）
+      - --log-bin-trust-function-creators=1
+    mem_limit: ${CRM_MEM_MYSQL:-384m}
+    memswap_limit: ${CRM_MEM_MYSQL:-384m}
+    volumes:
+      - crm-mysql:/var/lib/mysql
+    configs:
+      - source: crm-mysql-accounts
+        target: /docker-entrypoint-initdb.d/10-crm-accounts.sh
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  mt-gateway:
+    image: ${CRM_GATEWAY_IMAGE:-crm-mt-gateway:local}
+    environment:
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_GATEWAY:--Xms32m -Xmx64m -XX:MaxMetaspaceSize=52m -XX:ReservedCodeCacheSize=28m -XX:MaxDirectMemorySize=8m -Xss256k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      # 生产编排写死 prod（不读 .env 的 CRM_PROFILE）：mt-gateway 的 ProductionGuard 照生产查 MT5 地址和 Manager 账号
+      SPRING_PROFILES_ACTIVE: prod
+      GATEWAY_ADDRESS: 0.0.0.0
+      SERVER_TOMCAT_THREADS_MAX: "16"
+      # MT5 地址和 Manager 账号（crm setup 填；实测期间是 MT5 测试服的，上线前清场后换正式的）
+      MT5_URL: ${MT5_URL:?用 crm setup 填 MT5_URL}
+      MT5_MANAGER_LOGIN: ${MT5_MANAGER_LOGIN:?用 crm setup 填 MT5_MANAGER_LOGIN}
+      MT5_MANAGER_PASSWORD: ${MT5_MANAGER_PASSWORD:?用 crm setup 填 MT5_MANAGER_PASSWORD}
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
+    mem_limit: ${CRM_MEM_GATEWAY:-192m}
+    memswap_limit: ${CRM_MEM_GATEWAY:-192m}
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && read -r s <&3 && [[ $$s == *' 200'* ]]"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    restart: unless-stopped
+  redis:
+    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "3mb", "--maxmemory-policy", "noeviction", "--io-threads", "1", "--databases", "1"]
+    restart: on-failure
+    mem_limit: ${CRM_MEM_REDIS:-10m}
+    memswap_limit: ${CRM_MEM_REDIS:-10m}
+    networks: [crm-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  crm-app:
+    image: ${CRM_APP_IMAGE:-crm-app:local}
+    environment:
+      JAVA_TOOL_OPTIONS: ${CRM_JVM_APP:--Xms64m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=32m -XX:MaxDirectMemorySize=8m -Xss512k -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:TrimNativeHeapInterval=5000}
+      # 生产编排写死 prod（同 mt-gateway）：crm-app 的 ProductionGuard 照生产查（支付 topup、邮件 smtp、不指向模拟器、Cookie 带 Secure……）
+      SPRING_PROFILES_ACTIVE: prod
+      CRM_DB_URL: jdbc:mysql://mysql:3306/crm?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
+      CRM_DB_USER: crm
+      CRM_DB_PASSWORD: ${CRM_DB_PASSWORD:?在 .env 里填 CRM_DB_PASSWORD}
+      CRM_DB_MIGRATE_USER: crm_migrate
+      CRM_DB_MIGRATE_PASSWORD: ${CRM_DB_MIGRATE_PASSWORD:?在 .env 里填 CRM_DB_MIGRATE_PASSWORD}
+      CRM_TOTP_KEY: ${CRM_TOTP_KEY:?在 .env 里填 CRM_TOTP_KEY（crm install --production 会自动生成）}
+      CRM_DOC_KEYS: ${CRM_DOC_KEYS:?在 .env 里填 CRM_DOC_KEYS（crm install 会自动生成）}
+      CRM_DOC_CURRENT_KEY: ${CRM_DOC_CURRENT_KEY:-1}
+      CRM_DOC_HMAC_KEY: ${CRM_DOC_HMAC_KEY:?在 .env 里填 CRM_DOC_HMAC_KEY（crm install 会自动生成）}
+      CRM_KYC_DIR: /var/lib/crm/kyc
+      CRM_PORTAL_COOKIE_SECURE: ${CRM_PORTAL_COOKIE_SECURE:-true}
+      CRM_PORTAL_URL: ${CRM_PORTAL_URL:-}
+      # 生产必须按合规清单填（ProductionGuard 拦；S-Q2 定之前 crm setup 会提示）
+      CRM_EXCLUDED_COUNTRIES: ${CRM_EXCLUDED_COUNTRIES:?用 crm setup 填 CRM_EXCLUDED_COUNTRIES}
+      CRM_TRUSTED_PROXIES: ${CRM_WEB_IP:-172.31.250.10}
+      CRM_UNRELIABLE_CLIENT_IPS: ${CRM_NET_GATEWAY:-172.31.250.1}
+      # 后台地址（https://，邀请链接用）：crm setup 按域名写；对公网开时 crm update 没填也会按域名补
+      CRM_ADMIN_URL: ${CRM_ADMIN_URL:?用 crm setup 填 CRM_DOMAIN（后台地址按它生成）}
+      CRM_COOKIE_SECURE: ${CRM_COOKIE_SECURE:-true}
+      CRM_GATEWAY_URL: http://mt-gateway:8090
+      CRM_MT5_SERVER_NAME: ${CRM_MT5_SERVER_NAME:-}
+      CRM_TOPUP_URL: ${CRM_TOPUP_URL:?用 crm setup 填 CRM_TOPUP_URL}
+      CRM_TOPUP_KEY: ${CRM_TOPUP_KEY:?用 crm setup 填 CRM_TOPUP_KEY}
+      CRM_TOPUP_SECRET: ${CRM_TOPUP_SECRET:?用 crm setup 填 CRM_TOPUP_SECRET}
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
+      SERVER_TOMCAT_THREADS_MAX: "20"
+      CRM_REDIS_HOST: redis
+      # 发信：Resend 的 SMTP（技术方案 9.1）；用户名固定 resend，密码 = Resend API Key（crm setup 隐藏输入填 CRM_SMTP_PASSWORD）
+      CRM_SMTP_HOST: ${CRM_SMTP_HOST:-smtp.resend.com}
+      CRM_SMTP_PORT: ${CRM_SMTP_PORT:-465}
+      CRM_SMTP_USERNAME: ${CRM_SMTP_USERNAME:-resend}
+      CRM_SMTP_PASSWORD: ${CRM_SMTP_PASSWORD:?用 crm setup 填 CRM_SMTP_PASSWORD（Resend API Key）}
+      CRM_SMTP_AUTH: "true"
+      CRM_SMTP_SSL: "true"
+      CRM_MAIL_FROM: ${CRM_MAIL_FROM:?用 crm setup 填 CRM_MAIL_FROM（发信地址，要在 Resend 验证过的域名下）}
+      SECURITY_ALERT_EMAILS: ${SECURITY_ALERT_EMAILS:?用 crm setup 填 SECURITY_ALERT_EMAILS}
+      # 外部心跳（R8：生产没有默认值，不指向 mt5-sim）：Healthchecks 的网址本身就是凭据，crm setup 隐藏输入
+      CRM_HEARTBEAT_URL: ${CRM_HEARTBEAT_URL:?用 crm setup 填 CRM_HEARTBEAT_URL}
+    volumes:
+      - crm-kyc:/var/lib/crm/kyc
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mt-gateway:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/ping HTTP/1.0\\r\\n\\r\\n' >&3 && read -r s <&3 && [[ $$s == *' 200'* ]]"]
+      interval: 10s
+      timeout: 5s
+      start_period: 600s
+      retries: 3
+    restart: unless-stopped
+    mem_limit: ${CRM_MEM_APP:-316m}
+    memswap_limit: ${CRM_MEM_APP:-316m}
+    networks: [crm-net]
+  web:
+    image: ${CRM_WEB_IMAGE:-crm-web:local}
+    ports:
+      - "${CRM_WEB_PORT:-127.0.0.1:8081}:80"
+    depends_on:
+      crm-app:
+        condition: service_healthy
+    environment:
+      CRM_REAL_IP_FROM: ${CRM_REAL_IP_FROM:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:8079/healthz"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+    mem_limit: ${CRM_MEM_WEB:-16m}
+    memswap_limit: ${CRM_MEM_WEB:-16m}
+    networks:
+      crm-net:
+        ipv4_address: ${CRM_WEB_IP:-172.31.250.10}
+networks:
+  crm-net:
+    name: crm-net
+    ipam:
+      config:
+        - subnet: ${CRM_NET_SUBNET:-172.31.250.0/24}
+          ip_range: ${CRM_NET_RANGE:-172.31.250.128/25}
+          gateway: ${CRM_NET_GATEWAY:-172.31.250.1}
+volumes:
+  crm-mysql:
+    name: crm-mysql
+  crm-kyc:
+    name: crm-kyc
+configs:
+  crm-mysql-accounts:
+    content: |
+      for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD; do
+        case "$${!v}" in ''|*[!A-Za-z0-9]*) echo "$$v 只能是字母和数字（用 openssl rand -hex 24 生成）" >&2; exit 1 ;; esac
+      done
+      docker_process_sql --database=mysql <<SQL
+      CREATE USER 'crm_migrate'@'%' IDENTIFIED BY '$${CRM_DB_MIGRATE_PASSWORD}';
+      GRANT ALL PRIVILEGES ON \`$${MYSQL_DATABASE}\`.* TO 'crm_migrate'@'%' WITH GRANT OPTION;
+      CREATE USER 'crm'@'%' IDENTIFIED BY '$${CRM_DB_PASSWORD}';
+      SQL

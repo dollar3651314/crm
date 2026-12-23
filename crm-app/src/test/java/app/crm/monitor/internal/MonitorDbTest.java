@@ -562,7 +562,7 @@ class MonitorDbTest {
         return r;
       }
     };
-    return new MonitorImpl(service, new HeartbeatClient(""), alerts, counts, f, rh);
+    return new MonitorImpl(service, new HeartbeatClient(""), alerts, counts, f, rh, rules);
   }
 
   @Test

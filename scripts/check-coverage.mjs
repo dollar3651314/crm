@@ -350,7 +350,7 @@ export function check(table, opts = {}) {
   const pinned = opts.pinned !== false;
   const problems = [];
   const report = [];
-  const KNOWN_AC_KEYS = new Set(['id', 'batch', 'priority', 'tests', 'manual', 'partial', 'dependsOnInferred', 'altPath', 'staging', 'void']);
+  const KNOWN_AC_KEYS = new Set(['id', 'batch', 'priority', 'tests', 'manual', 'partial', 'dependsOnInferred', 'altPath', 'staging', 'void', 'realEnv']);
   const acs = new Map();
   for (const a of table.acs || []) {
     if (!/^AC-\d{2}-\d{2}$/.test(a.id)) problems.push(`AC 编号格式不对：${a.id}`);
@@ -367,6 +367,9 @@ export function check(table, opts = {}) {
     }
     if ('partial' in a && (typeof a.partial !== 'string' || !a.partial.trim())) problems.push(`${a.id} 的 partial 要写清还差哪一半、在哪一批补`);
     if ('staging' in a && (typeof a.staging !== 'string' || !/^未验证：\S/.test(a.staging))) problems.push(`${a.id} 的 staging 要写成"未验证：原因"`);
+    // 真实环境回归（第 8 批 B8-0，开发计划 05 第 3 节）：true = 和真实 MT5、TopUP、邮件、生产机相关，第 8 批在真实环境回归；
+    // 真实对照表（钉死总数时）每条都要填 true / false，缺一条就红；小表（测试）不填可以，填了也要是布尔值
+    if ('realEnv' in a ? typeof a.realEnv !== 'boolean' : pinned || opts.requireRealEnv) problems.push(`${a.id} 的 realEnv（真实环境回归：是 / 否）要填 true 或 false`);
     a._auto = false;
     for (const t of a.tests || []) {
       if (!isTestFile(t)) {
@@ -482,6 +485,8 @@ export function check(table, opts = {}) {
   const onStaging = live.filter((a) => typeof a.staging === 'string' && a.staging);
   if (onStaging.length) report.push(`staging 未验证（本地用例照算，测试服上还没验证的部分）：${onStaging.map((a) => `${a.id}（${a.staging.replace(/^未验证：/, '')}）`).join('；')}`);
   const inferred = live.filter((a) => a.dependsOnInferred).map((a) => a.id);
+  const realEnv = live.filter((a) => a.realEnv === true);
+  if (realEnv.length) report.push(`真实环境回归（第 8 批在真实 MT5、TopUP、邮件、生产机上回归）：${realEnv.length} 条`);
   report.push(`依赖"推断实现"的 AC（初标 ${inferred.length} 条，有用例也只算有条件）`);
   // 门禁①：主路径 + 替代路径
   const keyAcs = new Map();
