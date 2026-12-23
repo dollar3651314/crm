@@ -67,7 +67,9 @@ sudo grep -qE '^CRM_BACKUP_AGE_RECIPIENT=age1[0-9a-z]{58}$' "$HOME_DIR/.env" || 
 sudo grep -qx "CRM_BACKUP_DEST=$DEST" "$HOME_DIR/.env" || fail ".env 里的异地目的地不对"
 systemctl is-active --quiet crm-backup.timer || fail "crm-backup.timer 没开"
 command -v age >/dev/null && command -v mysqlbinlog >/dev/null || fail "install --production 没装好 age / mysqlbinlog"
-if sudo grep -rqs 'AGE-SECRET-KEY' "$HOME_DIR"; then fail "/opt/crm 里有私钥"; fi
+# 按私钥的完整形状找（工具和提示文字里本来就有 "AGE-SECRET-KEY-1 开头" 这几个字，只搜前缀会误报）
+KEY_SHAPE='AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}'
+if sudo grep -rqsE "$KEY_SHAPE" "$HOME_DIR"; then fail "/opt/crm 里有私钥"; fi
 
 step "准备：库里写一行 A、证件卷里放一个假证件"
 probe_add a
@@ -136,9 +138,9 @@ step "Q9：每次恢复前的审计表导出都加密留存、传了异地；私
 AUD="$(sudo ls "$DEST" | grep -E '^audit-before-restore-' | tail -n 1)"
 if sudo grep -qa 'audit_log' "$DEST/$AUD"; then fail "审计导出不是加密的"; fi
 sudo cat "$DEST/$AUD" | age -d -i "$KEYFILE" | gzip -dc | grep -c 'INSERT INTO `audit_log`' >/dev/null || fail "审计导出用私钥解不开或是空的"
-if sudo grep -rqs 'AGE-SECRET-KEY' "$HOME_DIR" /dev/shm; then fail "私钥落盘了"; fi
+if sudo grep -rqsE "$KEY_SHAPE" "$HOME_DIR" /dev/shm; then fail "私钥落盘了"; fi
 for f in /tmp/mainflow-restore0.txt /tmp/mainflow-restore1.txt /tmp/mainflow-restore2.txt; do
-  if grep -q 'AGE-SECRET-KEY-1' "$f"; then fail "屏幕上出现了私钥（$f）"; fi
+  if grep -qE "$KEY_SHAPE" "$f"; then fail "屏幕上出现了私钥（$f）"; fi
 done
 [ -z "$(sudo find "$HOME_DIR/backups" -maxdepth 1 \( -name '.restore-*' -o -name '.stage-*' \))" ] || fail "留下了解开的明文临时目录"
 queue_empty
