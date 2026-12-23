@@ -1,6 +1,7 @@
 package app.crm.funds.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import app.crm.admin.api.AdminContext;
 import app.crm.approval.api.ApprovalCenter;
@@ -154,11 +155,10 @@ class RestoreGateTransferDbTest extends AccountTransferContractSupport {
     jdbc.update("UPDATE restore_state SET pending = 0, confirmed_at_utc = UTC_TIMESTAMP(3)");
     assertSwitchRefused("恢复后打开划转", 409, "RESTORE_ORPHANS_OPEN", "还有 1 条恢复后孤儿差异未处理");
     // #167 复审 🟡1：带 reason = TRANSFER，后台按它取"划转 / 互转开关打不开"的文案（不是出金的）
-    try {
-      switches.update(true, "恢复后打开划转", 9001L, SA, "127.0.0.1");
-    } catch (app.crm.common.error.BizException e) {
-      assertThat(e.extra()).containsEntry("reason", "TRANSFER").containsEntry("count", 1);
-    }
+    // #167 复审遗留 🟡：原来 try/catch 不抛也算过，改成必须抛
+    assertThatThrownBy(() -> switches.update(true, "恢复后打开划转", 9001L, SA, "127.0.0.1"))
+        .isInstanceOfSatisfying(app.crm.common.error.BizException.class,
+            e -> assertThat(e.extra()).containsEntry("reason", "TRANSFER").containsEntry("count", 1));
     assertRejected(() -> transfers.walletToMt5(c, a, m("10.00"), rid()), 409, "TRANSFER_DISABLED", "划转暂停");
     // 关掉不拦（开关已经关着，再关一次照样写审计）
     assertThat(switches.update(false, "确认关着", 9001L, SA, "127.0.0.1").enabled()).isFalse();
