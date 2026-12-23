@@ -242,6 +242,10 @@ final class LockOrder {
       // 第 5 批 B5-2 登记（Q1 A 的"版本 → 日闸"）：算佣写明细的事务对成交所在服务器日的 day_gate 行 FOR SHARE（技术方案 6.5、7.1 第 4 步），
       // 日结关闸（B5-3）改这一行。算佣只普通读版本表、不锁，所以日闸排在版本之后不会反向
       new Level("日闸", Set.of("day_gate")),
+      // 规则 15 存量 #14（crm-rule15-legacy#1，PR④，主会话定方案）：佣金明细。算佣是"客户行 → 日闸 → 插明细"，日结每个 IB 一个事务是
+      // "客户行 → 客户限制 → 改明细为已结 → FOR SHARE 汇总（SettlementService.SUM_SQL，带 ib_id / settle_day / status 走 idx_commission_item_ib_settle）→ 资金单 → 钱包"。
+      // 两条路径都同向：排在日闸之后、资金单之前。别的读明细的地方（对账、查询、提佣核对、健康检查、关闸前核对）都是普通读、不加锁
+      new Level("佣金明细", Set.of("commission_item")),
       // 第 3 批 B3-5 派工前登记：划转 / 互转的资金单（技术方案 4.2 第 1 条"原子认领：fund_tx 在一个事务里 SELECT … FOR UPDATE"、4.1 末尾"处理回包时先锁单、看当前状态"）
       // 排在钱包之前：认领 / 处理结果都是"先锁单看状态 → 再调 WalletOps（freeze / settleFrozen / unfreeze / credit）"，而 WalletOps 每个函数自己锁钱包行
       // （契约 A 第 2 条，接口不能改），钱包排在前面就只能"锁钱包 → 锁单 → 再锁钱包"，同一事务重锁低层会被规则 1 报。
