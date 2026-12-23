@@ -64,6 +64,10 @@ export const HAND_SCAN = {
   'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
   'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',
   'precheck-outsource.mjs': '外包交付预检：读的是 git diff 的文本、Markdown 完成表、Java 测试源码（node 里没有可用的 Java 解析器），JS / TS 测试和 Java 共用一套先去掉注释和字符串再按行认的扫描；审计、放宽测试两项明说是启发式，查不到的写法列在文件头',
+  'loadtest/guard.mjs': '压测守卫（第 8 批 B8-4）：正则读的是 ProductionGuard.java 里一行 NON_PROD 字符串常量（node 里没有 Java 解析器，读不到就返回 null、用例变红）、DOCKER_HOST 的值、compose 标签里的文件名，都不是要语法树的结构',
+  'loadtest/report.mjs': '压测报告（第 8 批 B8-4）：正则只用来认 k6 汇总 JSON 里的指标名（http_req_duration{ep:…}），不读源码',
+  'loadtest/run.mjs': '压测（第 8 批 B8-4）：正则只校验命令行参数（--duration 60s）、网址和接口路径里的 {占位符}，不读源码',
+  'loadtest/seed.mjs': '压测造数（第 8 批 B8-4）：正则只做 SQL 字符串转义、日期格式、compose 标签里的文件名和命令行参数，不读源码',
   'check-rejection-side-effects.mjs': '扫的是 Java 测试源码，node 里没有可用的 Java 解析器；按方法边界切段后用正则认写请求和断言，认不出的按"要核对副作用"处理，宁可误报',
 };
 

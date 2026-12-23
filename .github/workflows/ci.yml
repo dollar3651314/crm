@@ -9,7 +9,7 @@
 #   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
 #   backend：crm-app 测试（MySQL 8.4 服务容器；含 ArchUnit 模块边界、生产配置防误用、假 TopUP、SMTP 模拟）
 #   web：门户、后台两个前端的 lint、类型检查和构建、单元测试
-#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试
+#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试；改了 scripts/loadtest/ 时再跑压测小规模冒烟（第 8 批 B8-4）
 #   coverage-run：收齐各 job 的 JUnit 测试报告和推断标记记录，按报告核对"AC 用例真的跑过并通过"、运行时碰到推断接口的 AC 要标 dependsOnInferred（第 1 批）
 #   每个测试 job 都上传测试报告（artifact test-reports-<job>--a<第几次运行>，保留 7 天；只重跑失败的 job 时同一个 run 里会有新旧两份，coverage-run 每个 job 只取次数最大的那份）；
 #   e2e 失败时的 trace 同样带次数（e2e-traces--a<第几次运行>），上传前删掉含测试管理员令牌的文件
@@ -40,7 +40,8 @@ jobs:
       gateway: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       backend: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.build == 'true' }}
       web: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.web == 'true' }}
-      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' }}
+      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' || steps.f.outputs.loadtest == 'true' }}
+      loadtest: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.loadtest == 'true' }}
     steps:
       - name: 改动路径（只在 PR 上判断；用 GitHub 接口取文件列表，不用 checkout）
         id: f
@@ -70,6 +71,9 @@ jobs:
               - 'e2e/**'
               - 'deploy/**'
               - 'scripts/web-tls-check.sh'
+            # 压测小规模冒烟（第 8 批 B8-4）：只在改了压测脚本时跑（push、改了 .github/ 时全跑）
+            loadtest:
+              - 'scripts/loadtest/**'
             coverage:
               - '验收对照/**'
               - 'scripts/check-coverage*'
@@ -426,6 +430,19 @@ jobs:
           # e2e 进容器改库前要求显式给项目名（e2e/support/backend.ts 的 localStackRefusal；D4-3 第 2 轮 🟢5），和上面 docker compose -p crm 一致
           CRM_E2E_COMPOSE_PROJECT: crm
         run: npx playwright test
+      # 第 8 批 B8-4 压测的小规模冒烟（AC-35-08 正式压测要生产规格的机器，等 N5 / Q3）：只在改了 scripts/loadtest/ 时跑（push 全跑），约 1 分钟。
+      # 接在冒烟后面（造的压测数据删不掉，不能影响 Playwright 用例）；造 0.001 规模、1 个月，20 个并发压 30 秒，报告写进这次运行的摘要页。
+      # 只证明"造数 → 压测 → 出报告"这条路走得通，P95 不代表正式结果
+      - name: 压测小规模冒烟（只在改了压测脚本时跑；不代表正式结果）
+        if: needs.changes.outputs.loadtest == 'true'
+        env:
+          CRM_LOADTEST_PROJECT: crm
+          CRM_LOADTEST_SCALE: "0.001"
+          CRM_LOADTEST_PARAMS: "--scale 0.001 --months 1"
+        run: |
+          node scripts/loadtest/seed.mjs --scale 0.001 --months 1
+          node scripts/loadtest/run.mjs --smoke --vus 20 --duration 30s --out "$RUNNER_TEMP/loadtest-report.md"
+          cat "$RUNNER_TEMP/loadtest-report.md" >> "$GITHUB_STEP_SUMMARY"
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
         run: scripts/web-tls-check.sh crm-web:local crm-net

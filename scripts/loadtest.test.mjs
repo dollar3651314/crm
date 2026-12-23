@@ -1,0 +1,320 @@
+// scripts/loadtest/ 的用例（第 8 批 B8-4）：造数、压测只对非生产配置、本机构建的整套；生产 / 测试服配置拒绝且不碰库；造数可重复、按规模缩放；
+// 接口清单盖住后台列表；报告格式（小规模标记、容器里看到的限制）；并发按 web 的单地址连接数分到几个 k6 容器。
+// 跑法：node --test scripts/loadtest.test.mjs（不要 docker：真 docker 换成 PATH 里的假 docker，记下每次调用）
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createDecipheriv, createHash } from 'node:crypto';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
+import { FULL, MARK_DOMAIN, checkChar, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
+import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
+import { K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_SHARD, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => readFileSync(join(ROOT, p), 'utf8');
+
+// ---------- 生产 / 测试服配置拒绝 ----------
+const inspectOf = ({ files = '/w/deploy/compose.yml,/w/deploy/compose.build.yml', profile = 'e2e' } = {}) => ({
+  Config: { Labels: { 'com.docker.compose.project.config_files': files }, Env: ['A=1', ...(profile === null ? [] : [`SPRING_PROFILES_ACTIVE=${profile}`])] },
+});
+
+test('profile：和 ProductionGuard 一样默认按生产对待', () => {
+  for (const ok of ['e2e', 'dev', 'test', 'staging', 'e2e,foo', ' staging , x ']) assert.equal(profileRefusal(ok), null, ok);
+  for (const bad of ['', undefined, 'prod', 'prod,e2e', 'e2e,prod', 'foo', 'Staging', 'production']) assert.ok(profileRefusal(bad), String(bad));
+});
+
+test('非生产名单和 Java ProductionGuard.NON_PROD 逐字一致', () => {
+  const java = javaNonProd(read('crm-app/src/main/java/app/crm/common/guard/ProductionGuard.java'));
+  assert.ok(java, '读不到 Java 的 NON_PROD');
+  assert.deepEqual([...java].sort(), [...NON_PROD].sort());
+});
+
+test('环境：项目名要显式给，docker 只许本机', () => {
+  assert.match(envRefusal({}), /CRM_LOADTEST_PROJECT/);
+  assert.equal(envRefusal({ CRM_LOADTEST_PROJECT: 'b' }), null);
+  assert.equal(envRefusal({ CRM_LOADTEST_PROJECT: 'b', DOCKER_HOST: 'unix:///var/run/docker.sock' }), null);
+  for (const h of ['tcp://10.0.0.5:2375', 'ssh://root@server', 'unix:///tmp/other.sock']) assert.match(envRefusal({ CRM_LOADTEST_PROJECT: 'b', DOCKER_HOST: h }), /不是本机/, h);
+});
+
+test('容器：生产编排、生产 profile 拒绝', () => {
+  assert.match(containerRefusal(null), /找不到/);
+  assert.match(containerRefusal(inspectOf({ files: '/opt/crm/compose.prod.yml', profile: 'e2e' })), /生产编排/);
+  assert.match(containerRefusal(inspectOf({ profile: 'prod' })), /prod/);
+  assert.match(containerRefusal(inspectOf({ profile: null })), /按生产对待/);
+  assert.equal(containerRefusal(inspectOf()), null);
+});
+
+// 假 docker：按服务名回容器号，inspect 回给定的结果，其余调用记下来（核"被拒后没碰库"）
+function fakeDocker(inspect, { withMysql = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'lt-docker-'));
+  const log = join(dir, 'calls.log');
+  writeFileSync(join(dir, 'inspect.json'), JSON.stringify([inspect]));
+  writeFileSync(join(dir, 'docker'), `#!/bin/sh
+printf '%s\\n' "$*" >> "${log}"
+case "$*" in
+  *service=crm-app*) echo app1 ;;
+  *service=mysql*) ${withMysql ? 'echo my1' : 'true'} ;;
+  *service=*) true ;;
+  "inspect app1") cat "${join(dir, 'inspect.json')}" ;;
+  *) echo "假 docker 不该被这样调：$*" >&2; exit 97 ;;
+esac
+`);
+  chmodSync(join(dir, 'docker'), 0o755);
+  return { dir, calls: () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } } };
+}
+const runScript = (script, args, d, env = {}) => spawnSync(process.execPath, [join(ROOT, 'scripts/loadtest', script), ...args], {
+  encoding: 'utf8', env: { PATH: `${d.dir}:${process.env.PATH}`, CRM_TOTP_KEY: Buffer.alloc(32, 7).toString('base64'), ...env },
+});
+
+const REFUSED = [
+  ['生产机（生产编排 + prod）', { files: '/opt/crm/compose.prod.yml,/opt/crm/compose.public.yml', profile: 'prod' }, /生产编排/],
+  ['生产编排被改成 e2e profile', { files: '/opt/crm/compose.prod.yml', profile: 'e2e' }, /生产编排/],
+  ['测试服（crm install 的 compose.yml，staging，不是本机构建）', { files: '/opt/crm/compose.yml', profile: 'staging' }, /compose\.build\.yml.*测试服、生产机都不造数/],
+  ['本机构建但带了 prod', { profile: 'e2e,prod' }, /prod/],
+  ['本机构建但没带 profile', { profile: null }, /按生产对待/],
+];
+
+for (const [name, cfg, why] of REFUSED) {
+  test(`造数拒绝运行：${name}——退出码 2、说明原因、没进 mysql`, () => {
+    const d = fakeDocker(inspectOf(cfg));
+    const r = runScript('seed.mjs', ['--scale', '0.001'], d, { CRM_LOADTEST_PROJECT: 'crm' });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /不造数/);
+    assert.match(r.stderr, why);
+    assert.ok(d.calls().length > 0, '确实问过 docker');
+    assert.ok(!d.calls().some((c) => /^exec /.test(c)), `被拒后不该 exec 进容器：${d.calls().join(' | ')}`);
+    assert.doesNotMatch(r.stdout, /造数：/);
+  });
+  test(`压测拒绝运行：${name}——退出码 2、没进 mysql、没起 k6`, () => {
+    const d = fakeDocker(inspectOf(cfg));
+    const r = runScript('run.mjs', ['--smoke'], d, { CRM_LOADTEST_PROJECT: 'crm' });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /不压测/);
+    assert.match(r.stderr, why);
+    assert.ok(!d.calls().some((c) => /^(exec|run) /.test(c)), d.calls().join(' | '));
+  });
+}
+
+test('造数拒绝运行：没给项目名、docker 连远端——一次 docker 都不调', () => {
+  for (const env of [{}, { CRM_LOADTEST_PROJECT: 'crm', DOCKER_HOST: 'ssh://root@prod' }]) {
+    const d = fakeDocker(inspectOf());
+    const r = runScript('seed.mjs', [], d, env);
+    assert.equal(r.status, 2, r.stderr);
+    assert.deepEqual(d.calls(), []);
+  }
+});
+
+test('本机构建的非生产整套：target 放行（对照组，证明上面被拒不是因为假 docker 不全）', () => {
+  const d = fakeDocker(inspectOf());
+  const calls = [];
+  const run = (args) => {
+    calls.push(args.join(' '));
+    const r = spawnSync(join(d.dir, 'docker'), args, { encoding: 'utf8' });
+    return r.stdout;
+  };
+  assert.deepEqual(target({ CRM_LOADTEST_PROJECT: 'crm' }, run), { app: 'app1', mysql: 'my1' });
+  const d2 = fakeDocker(inspectOf(), { withMysql: false });
+  assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, (a) => spawnSync(join(d2.dir, 'docker'), a, { encoding: 'utf8' }).stdout).refusal, /没有 mysql/);
+});
+
+test('压测目标只许本机地址', () => {
+  for (const ok of ['http://127.0.0.1:8081', 'http://localhost:8081']) assert.equal(baseRefusal(ok), null, ok);
+  for (const bad of ['https://crm.example.com', 'http://10.0.0.5:8081', 'http://127.0.0.1.example.com']) assert.ok(baseRefusal(bad), bad);
+});
+
+// ---------- 造数：可重复、规模参数化、只造假数据 ----------
+const small = (o = {}) => plan({ scale: 0.001, months: 1, endDay: '2026-12-22', ...o });
+const BASES = { staff: 1, customer: 1, wallet: 1, ib_node: 1, login: 990000000, deal: 1 };
+const hash = (s) => createHash('sha256').update(s).digest('hex');
+
+test('造数可重复：同参数同种子逐字节相同；换种子、换截止日就不同', () => {
+  const a = generateAll(small(), BASES);
+  assert.equal(hash(a.sql), hash(generateAll(small(), BASES).sql));
+  assert.notEqual(hash(a.sql), hash(generateAll(small({ seed: 7 }), BASES).sql));
+  assert.notEqual(hash(a.sql), hash(generateAll(small({ endDay: '2026-12-21' }), BASES).sql));
+  const r1 = rng(5);
+  const r2 = rng(5);
+  for (let i = 0; i < 5; i++) assert.equal(r1(), r2());
+});
+
+test('规模：按 scale 乘、至少 1，月数不缩；参数越界拒绝', () => {
+  const p = plan({ scale: 1, endDay: '2026-12-22' });
+  assert.equal(p.customers, FULL.customers);
+  assert.equal(p.dealsPerDay, FULL.dealsPerDay);
+  assert.equal(p.months, 12);
+  assert.ok(p.days >= 365 && p.days <= 366, p.days);
+  const s = small();
+  assert.equal(s.customers, 20);
+  assert.equal(s.ibs, 2);
+  assert.equal(s.dealsPerDay, 200);
+  assert.equal(plan({ scale: 0.00001, endDay: '2026-12-22' }).ibs, 1);
+  const { counts } = generateAll(s, BASES);
+  assert.equal(counts.customer, 20);
+  assert.equal(counts.mt_account, 40);
+  assert.equal(counts.deal_copy, 200 * s.days);
+  assert.equal(counts.audit_log, 5 * s.days);
+  for (const bad of [{ scale: 0 }, { scale: 1.5 }, { scale: Number.NaN }, { months: 0 }, { months: 25 }]) assert.throws(() => plan({ endDay: '2026-12-22', ...bad }), JSON.stringify(bad));
+  assert.throws(() => seedArgs(['--nope']));
+  assert.deepEqual(seedArgs(['--scale', '0.5', '--months', '3', '--sql-only']), { scale: 0.5, months: 3, sqlOnly: true });
+});
+
+test('只造假数据：邮箱都在 .invalid 域、密码哈希对不上任何密码、单号 LT 开头、客户号是合法格式且 CZZ 开头', () => {
+  const { sql } = generateAll(small(), BASES);
+  const mails = sql.match(/'[^',\s]+@[^',\s]+'/g) ?? [];
+  assert.ok(mails.length > 0);
+  for (const m of mails) assert.ok(m.endsWith(`@${MARK_DOMAIN}'`), m);
+  assert.doesNotMatch(sql, /\$2a\$10\$oe\.h/, '造数不带能登录的密码（压测时 run.mjs 才给压测管理员设）');
+  const nos = [...sql.matchAll(/'(C[0-9A-Z]{11})'/g)].map((m) => m[1]);
+  assert.equal(new Set(nos).size, 20);
+  for (const n of nos) {
+    assert.ok(n.startsWith('CZZ'), n);
+    assert.equal(checkChar(n.slice(1, 11)), n[11], n);
+  }
+  // 校验字符和 crm-app CustomerNoTest 的已知值一致
+  assert.equal(checkChar('8M3QZ7KD2X'), '6');
+  assert.equal(customerNo(0), 'CZZ000000002');
+  assert.match(sql, /'LTWIT\d{8}\d{9}'|'LTDEP\d{8}\d{9}'/);
+});
+
+// ---------- 接口清单 ----------
+test('接口清单盖住后台的列表（L1～L23，除了跳过的），路径在页面源码里出现', () => {
+  const cat = JSON.parse(read('scripts/loadtest/endpoints.json'));
+  const lists = JSON.parse(read('web/admin/src/config/listCatalog.json')).lists;
+  const skipped = new Set(Object.keys(cat.skipped));
+  assert.deepEqual([...skipped].sort(), ['L16', 'L17', 'L18'], '跳过的要在项目索引第 9 节写理由');
+  const covered = new Set(cat.endpoints.map((e) => e.id.split('-')[0]).filter((x) => /^L\d+$/.test(x)));
+  for (const l of lists) if (!skipped.has(l.id)) assert.ok(covered.has(l.id), `${l.id} ${l.name} 没压`);
+  for (const id of ['D-customer', 'D-withdrawal', 'D-ib']) assert.ok(cat.endpoints.some((e) => e.id === id), id);
+  const src = lists.flatMap((l) => l.files).map((f) => read(f)).join('\n');
+  for (const e of cat.endpoints) {
+    assert.match(e.path, /^\/api\/admin\//, e.id);
+    const stem = e.path.replace(/^\/api\/admin/, '').split('?')[0].replace(/\{\w+\}.*$/, '').replace(/\/$/, '');
+    assert.ok(src.includes(stem), `${e.id} 的 ${stem} 在 listCatalog 登记的页面源码里找不到`);
+  }
+  assert.equal(new Set(cat.endpoints.map((e) => e.id)).size, cat.endpoints.length, '编号不重复');
+});
+
+test('填编号：缺哪个就去掉用到它的接口', () => {
+  const eps = [{ id: 'a', path: '/x' }, { id: 'b', path: '/c/{customerId}' }, { id: 'c', path: '/i/{ibNo}/s' }];
+  const r = fillEndpoints(eps, { customerId: '5', ibNo: null });
+  assert.deepEqual(r.endpoints, [{ id: 'a', path: '/x' }, { id: 'b', path: '/c/5' }]);
+  assert.deepEqual(r.dropped, ['c']);
+});
+
+// ---------- 压测参数、并发分片 ----------
+test('压测参数：并发 1～32（web 全站 32 个连接）、时长格式、smoke 和 formal 互斥', () => {
+  assert.deepEqual(runArgs([]), { vus: 20, duration: '5m', out: 'loadtest-report.md', smoke: false, formal: false });
+  assert.equal(MAX_VUS, 32);
+  for (const bad of [['--vus', '0'], ['--vus', '33'], ['--vus', '2.5'], ['--duration', '5'], ['--duration', '1d'], ['--smoke', '--formal'], ['--x'], ['--vus']]) assert.throws(() => runArgs(bad), bad.join(' '));
+});
+
+test('并发分片：每个 k6 容器不超过 10 个（web 按来源地址最多 16 个连接），合计等于要的并发', () => {
+  assert.equal(PER_SHARD, 10);
+  const nginx = read('web/nginx.conf');
+  const perIp = Number(/limit_conn crm_api_ip (\d+);/.exec(nginx)[1]);
+  const all = Number(/limit_conn crm_admin_all (\d+);/.exec(nginx)[1]);
+  assert.ok(PER_SHARD < perIp, `每片 ${PER_SHARD} 要小于 web 的单地址上限 ${perIp}`);
+  assert.equal(MAX_VUS, all, '并发上限跟 web 的全站上限走');
+  for (let v = 1; v <= MAX_VUS; v++) {
+    const s = shardVus(v);
+    assert.equal(s.reduce((a, b) => a + b, 0), v);
+    assert.ok(Math.max(...s) <= PER_SHARD && Math.max(...s) - Math.min(...s) <= 1, `${v} → ${s}`);
+  }
+  assert.deepEqual(shardVus(20), [10, 10]);
+});
+
+test('k6 镜像钉了 digest；压测管理员的密码和 e2e 同一个假密码', () => {
+  assert.match(K6_IMAGE, /^grafana\/k6:[\d.]+@sha256:[0-9a-f]{64}$/);
+  const be = read('e2e/support/backend.ts');
+  assert.ok(be.includes(`E2E_PASSWORD = '${PASSWORD}'`));
+  assert.ok(be.includes(`'${PASSWORD_BCRYPT}'`));
+});
+
+test('2FA：加密格式和 crm-app 一样（AES-256-GCM，nonce‖密文‖tag，AAD staff:<id>）；TOTP 是 RFC 6238 的值', () => {
+  const key = Buffer.alloc(32, 3);
+  const secret = Buffer.from('12345678901234567890');
+  const enc = encryptTotp(key.toString('base64'), 42, secret);
+  const d = createDecipheriv('aes-256-gcm', key, enc.subarray(0, 12));
+  d.setAAD(Buffer.from('staff:42'));
+  d.setAuthTag(enc.subarray(enc.length - 16));
+  assert.deepEqual(Buffer.concat([d.update(enc.subarray(12, enc.length - 16)), d.final()]), secret);
+  // RFC 6238 附录 B（SHA1，T = 59 s → 94287082 的后 6 位）
+  assert.equal(totp(secret, 1), '287082');
+});
+
+// ---------- 报告 ----------
+const sum = (eps, total = {}) => ({
+  metrics: {
+    http_req_duration: { values: { 'p(95)': 30, med: 10, max: 90, count: 100, avg: 12, ...total } },
+    http_req_failed: { values: { rate: 0, passes: 0, fails: 100 } },
+    ...Object.fromEntries(eps.flatMap(([id, p95, fail = 0, count = 50]) => [
+      [`http_req_duration{ep:${id}}`, { values: { 'p(95)': p95, med: p95 / 2, max: p95 * 2, count, avg: p95 / 2 } }],
+      [`http_req_failed{ep:${id}}`, { values: { rate: fail, passes: Math.round(fail * count), fails: count - Math.round(fail * count) } }],
+    ])),
+  },
+});
+const INFO = {
+  when: '2026-12-23T00:00:00Z', smoke: true, scale: 0.001, params: '--scale 0.001', host: { cpus: 4, memGb: '15.7', os: 'Linux x' },
+  limits: { 'crm-app': { nproc: '4', cpuMax: '-1 100000 (v1)', memMax: '331350016 (v1)' }, mysql: { nproc: '4', cpuMax: 'max 100000', memMax: '402653184' } },
+  rows: { customer: 20 }, vus: 20, duration: '60s', base: 'http://172.31.250.10:80', shards: 2,
+};
+
+test('报告：小规模标记、机器和容器里的限制、每个接口按 P95 从慢到快、慢接口单列', () => {
+  const { markdown, verdict: v } = render(sum([['L1', 40], ['L5', 2500], ['L2', 20, 0.02]]), INFO);
+  assert.match(markdown, /^# 压测报告（AC-35-08）——小规模，不代表正式结果$/m);
+  assert.match(markdown, /\*\*小规模，不代表正式结果\*\*/);
+  assert.match(markdown, /宿主机：4 核、内存 15\.7 GB/);
+  assert.match(markdown, /\| crm-app \| 4 \| -1 100000 \(v1\) \| 331350016 \(v1\) \|/);
+  assert.match(markdown, /\| mysql \| 4 \| max 100000 \| 402653184 \|/);
+  assert.match(markdown, /库里行数：customer 20/);
+  assert.match(markdown, /并发分 2 个 k6 容器/);
+  const rows = markdown.split('\n').filter((l) => /^\| L\d/.test(l)).map((l) => l.split('|')[1].trim());
+  assert.deepEqual(rows, ['L5', 'L1', 'L2']);
+  assert.match(markdown, /## 慢的 \/ 出错的接口\n\n- L5：P95 2500 ms、错误率 0\.00%\n- L2：P95 20 ms、错误率 2\.00%/);
+  assert.equal(v.pass, true, '总的达标（总 P95 30、错误率 0）——慢接口另列');
+  // 正式规模、不是 smoke：没有小规模标记
+  const formal = render(sum([['L1', 40]]), { ...INFO, smoke: false, scale: 1, shards: 1 }).markdown;
+  assert.match(formal, /^# 压测报告（AC-35-08）$/m);
+  assert.doesNotMatch(formal, /小规模/);
+  assert.doesNotMatch(formal, /k6 容器/);
+  assert.match(render(sum([]), { ...INFO, smoke: false, scale: 0.5 }).markdown, /小规模，不代表正式结果/);
+});
+
+test('判定：总 P95 < 2 秒且错误率 < 1%，一个请求都没有不算达标', () => {
+  assert.equal(P95_LIMIT_MS, 2000);
+  assert.equal(ERR_LIMIT, 0.01);
+  const r = (p95, failRate, count = 10) => verdict({ total: { p95, failRate, count } });
+  assert.equal(r(1999, 0.0099).pass, true);
+  assert.equal(r(2000, 0).pass, false);
+  assert.equal(r(10, 0.01).pass, false);
+  assert.equal(r(10, 0, 0).pass, false);
+  assert.equal(r(undefined, 0).pass, false);
+});
+
+test('分片汇总：请求数、错误次数相加；P95 取最大（偏保守）', () => {
+  const a = sum([['L1', 40, 0, 50]]);
+  const b = sum([['L1', 70, 0.1, 50]], { 'p(95)': 80, count: 300 });
+  const m = parseSummary(mergeSummaries([a, b]));
+  assert.equal(m.total.count, 400);
+  assert.equal(m.total.p95, 80);
+  const l1 = m.eps.find((e) => e.id === 'L1');
+  assert.equal(l1.count, 100);
+  assert.equal(l1.p95, 70);
+  assert.equal(l1.failRate, 5 / 100);
+  assert.equal(mergeSummaries([a]), a);
+});
+
+test('限制读法：cgroup v2 和 v1 都认，读不到写 -', () => {
+  assert.match(LIMITS_SH, /^nproc; /);
+  assert.match(LIMITS_SH, /\/sys\/fs\/cgroup\/cpu\.max/);
+  assert.match(LIMITS_SH, /cpu\.cfs_quota_us/);
+  assert.match(LIMITS_SH, /\/sys\/fs\/cgroup\/memory\.max/);
+  assert.match(LIMITS_SH, /memory\.limit_in_bytes/);
+  const r = spawnSync('sh', ['-c', LIMITS_SH], { encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout.trim().split('\n').length, 3, r.stdout);
+});
