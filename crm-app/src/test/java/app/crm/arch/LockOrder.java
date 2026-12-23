@@ -274,7 +274,10 @@ final class LockOrder {
       // payout_suspend：第 4 批 B4-6 的待付款挂起原因表（技术方案 5.5 续第 20～23 行，任务书写死的表名），和审批阶段的 approval_suspend 同一层"挂起原因行"
       new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend", "payout_suspend")),
       new Level("提醒邮箱", Set.of("alert_recipient")),
-      new Level("MT5 登录号池", Set.of("mt_login_pool")));
+      new Level("MT5 登录号池", Set.of("mt_login_pool")),
+      // prod-blockers②（#195，#187 复核 🟡1）登记：后台 IP 白名单。`crm admin-ip remove` 在一个事务里先 FOR UPDATE 锁全表、再判"是不是最后一行"再删，
+      // 两人同时删不会把表删空；这个事务只锁这一张表（之后只写审计），别的事务不锁它，放在最后
+      new Level("后台 IP 白名单", Set.of("admin_ip_allow")));
 
   /** 同表多层的加锁点：方法（类的二进制名#方法名）→ 层名 */
   static final Map<String, String> SITES = Map.ofEntries(
