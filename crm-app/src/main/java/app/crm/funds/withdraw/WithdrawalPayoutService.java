@@ -670,6 +670,8 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // B7-2（N17 ①）：恢复数据待确认，或这张单恢复后被标了要核对 → 待财务确认，不进付款、不发
     if (restore.pending() || restoreCheck) {
       funds.transition(id, FundTxStatus.PENDING_FIN_CONFIRM, Audit.Actor.staff(reviewerId, reviewerName), "出金审批通过；恢复数据待确认，等财务确认后再发");
+      // B7-3：核对页"恢复前"一列（审批中通过的，恢复前是待审批；从没发过 TopUP）
+      jdbc.update("UPDATE fund_tx SET restore_prev_status='PENDING' WHERE id=? AND type='WITHDRAW' AND status='PENDING_FIN_CONFIRM'", id);
       return;
     }
     funds.transition(id, FundTxStatus.PAYING, Audit.Actor.staff(reviewerId, reviewerName), "出金审批通过，发 TopUP");
@@ -864,7 +866,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return s == null ? "" : s.strip().toLowerCase(Locale.ROOT);
   }
 
-  private void notifyRefunded(WithdrawalRepo.Row row, String reason, boolean email) {
+  void notifyRefunded(WithdrawalRepo.Row row, String reason, boolean email) {
     try {
       String why = reason == null ? "TopUP 付款未成功" : reason;
       customers.addNotice(row.customerId(), "E-14", "出金已退回钱包", "Withdrawal refunded",
@@ -880,7 +882,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     }
   }
 
-  private void notifyDone(WithdrawalRepo.Row row, String txid) {
+  void notifyDone(WithdrawalRepo.Row row, String txid) {
     try {
       Customers.Customer c = customers.get(row.customerId());
       customers.addNotice(row.customerId(), "E-14", "出金已完成", "Withdrawal completed",
@@ -920,7 +922,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     return address.length() > 10 ? address.substring(0, 6) + "…" + address.substring(address.length() - 4) : "…";
   }
 
-  private static String mask(String address) {
+  static String mask(String address) {
     if (address == null || address.length() <= 12) return address == null ? "—" : address;
     return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
   }

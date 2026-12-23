@@ -474,7 +474,7 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 export function FundsPage() {
   const me = useMe();
   const { t } = useTranslation();
-  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}{can(me, 'ZJ-06') && <p><Link to="/funds/restore-check">{t('restoreCheck.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {
