@@ -96,11 +96,6 @@ public class ApprovalRepo {
     return jdbc.update("UPDATE approval SET payload_json = ? WHERE approval_no = ? AND type = ? AND status IN ('PENDING', 'CLAIMED')", payloadJson, no, type) == 1;
   }
 
-  /** 测试类型建单时关联对象就是单号本身（建好才知道） */
-  public void setRef(long id, String refId) {
-    jdbc.update("UPDATE approval SET ref_id = ? WHERE id = ?", refId, id);
-  }
-
   /** 不加锁看一眼（找类型、关联对象，好先锁业务单；锁上后再按 {@link #lockForUpdate} 读到的为准） */
   public Approval peek(long id) {
     List<Approval> l = jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.id = ?", ApprovalRepo::row, id);

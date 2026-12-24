@@ -164,16 +164,6 @@ public class DocCrypto {
     }
   }
 
-  /** 当前写入用的版本号 */
-  public int currentVersion() {
-    return current;
-  }
-
-  /** 某个版本在不在（读旧数据、重加密时用） */
-  public boolean hasVersion(int version) {
-    return keys.containsKey(version);
-  }
-
   /** 加密一段文本（证件号）。 */
   public byte[] encrypt(long customerId, String plain) {
     byte[] key = keys.get(current);

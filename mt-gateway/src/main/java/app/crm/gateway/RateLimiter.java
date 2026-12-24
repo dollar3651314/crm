@@ -96,13 +96,4 @@ public final class RateLimiter {
     }
   }
 
-  /** 用例用：当前正在跑的调用数 */
-  public int active() {
-    lock.lock();
-    try {
-      return active;
-    } finally {
-      lock.unlock();
-    }
-  }
 }
