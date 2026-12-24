@@ -52,11 +52,10 @@ app.crm.admin.auth.StaffRulesTest staff=32
 app.crm.admin.auth.StarRefusalAuditTest staff=13
 app.crm.admin.auth.TeamScopeTest customer=3 staff=9
 app.crm.admin.auth.TemplateAdminTest staff=21
-app.crm.admin.auth.TopUpMakeupTest customer=18 staff=9 fund_tx=19
+app.crm.admin.auth.TopUpMakeupTest customer=18 staff=1
 app.crm.admin.auth.TopUpPayoutReconTest customer=11 staff=16 fund_tx=30 fund_tx_active=3
 app.crm.admin.auth.TransferRejudgeTest customer=4 staff=6 fund_tx=5
 app.crm.customer.FirstDepositDbTest customer=9 fund_tx=47
-app.crm.customer.IbPromoDbTest staff=2
 app.crm.customer.internal.CustomerNoClashTest customer=10
 app.crm.funds.DepositReversedDbTest customer=7 fund_tx=8 fund_tx_active=1
 app.crm.funds.FundTxDbTest customer=13 fund_tx=17 fund_tx_active=1
@@ -122,7 +121,7 @@ app.crm.rebate.contract.IbApplyMainPathTest customer=68 staff=21
 app.crm.rebate.contract.NightlyChainTest customer=42 fund_tx=76
 app.crm.rebate.contract.ReconMt5Test customer=42 fund_tx=14
 app.crm.rebate.contract.RestoreGateCommissionDbTest customer=18 staff=6 fund_tx=11 fund_tx_active=1
-app.crm.rebate.contract.SettlementContractTest customer=96 staff=3 fund_tx=46
+app.crm.rebate.contract.SettlementContractTest customer=83
 app.crm.rebate.internal.CalcLookupsTest customer=7
 app.crm.recon.ReconDiffsDbTest customer=4
 app.crm.risk.internal.RiskRestrictionDbTest customer=7 staff=5 fund_tx=2 fund_tx_active=2
