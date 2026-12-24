@@ -90,7 +90,7 @@ const ts = (ms) => new Date(ms).toISOString().replace('T', ' ').replace('Z', '')
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const ymd = (ms) => day(ms).replace(/-/g, '');
 const money = (x) => x.toFixed(2);
-const DISABLED_BCRYPT = '$2a$10$loadtest.disabled.password.hash.never.matches.xxxxxxxxx';
+export const DISABLED_BCRYPT = '$2a$10$loadtest.disabled.password.hash.never.matches.xxxxxxxxx';
 
 /** 一张表按批写多行 INSERT */
 class Table {
@@ -124,11 +124,12 @@ export function* generate(p, bases) {
   const endMs = p.startMs + p.days * DAY_MS;
   const span = (lo) => lo + Math.floor(r() * (endMs - lo));
 
-  // 员工：压测管理员（超管，run.mjs 登录前再设密码和 2FA）+ 销售
+  // 员工：压测管理员（超管，造出来是停用的；run.mjs 压测时才启用、设密码和 2FA，压完停用，见 ADMIN_OFF_SQL）+ 销售
+  // 停用的原因（crm-prod-loadtest-flow#1）：生产机上压测在建首位超管之前，在职的压测超管会挡住 crm admin-init（"已经有在职超管"）
   const staff = t('staff', 'id, email, email_lc, name, role_id, status, password_hash, created_at');
   const adminId = bases.staff;
   const role = (code) => `(SELECT id FROM role WHERE code = ${q(code)})`;
-  staff.add([adminId, q(`lt-admin@${MARK_DOMAIN}`), q(`lt-admin@${MARK_DOMAIN}`), q('压测管理员'), role('sa'), q('ACTIVE'), q(DISABLED_BCRYPT), q(ts(p.startMs))]);
+  staff.add([adminId, q(`lt-admin@${MARK_DOMAIN}`), q(`lt-admin@${MARK_DOMAIN}`), q('压测管理员'), role('sa'), q('DISABLED'), q(DISABLED_BCRYPT), q(ts(p.startMs))]);
   const salesIds = [];
   for (let i = 0; i < p.sales; i++) {
     const id = adminId + 1 + i;

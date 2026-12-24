@@ -246,6 +246,16 @@ class StaffAuthRepo {
     return l.isEmpty() ? null : l.get(0);
   }
 
+  /** 压测造数的记号域名（scripts/loadtest/seed.mjs 的 MARK_DOMAIN；用例核对两边一致） */
+  static final String LOADTEST_DOMAIN = "loadtest.invalid";
+
+  /** 在职超管里压测账号（邮箱 @loadtest.invalid）有几个：首位超管被拒时区分"压测没收尾"（crm-prod-loadtest-flow#1） */
+  int activeLoadtestSuperAdmins() {
+    Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE' AND s.email_lc LIKE ?",
+        Integer.class, "%@" + LOADTEST_DOMAIN);
+    return n == null ? 0 : n;
+  }
+
   /** 在职的超管有几个（首位超管只在一个都没有时才能用服务器命令建） */
   int activeSuperAdmins() {
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'", Integer.class);

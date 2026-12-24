@@ -319,6 +319,39 @@ class StaffPageTest extends AdminTestSupport {
     }
   }
 
+  @Test
+  @DisplayName("首位超管（crm-prod-loadtest-flow#1 ①）：在职超管只有压测账号（@loadtest.invalid，压测没收尾）→ 409 LOADTEST_ADMIN_ACTIVE、提示先 crm loadtest finish，什么都不建；"
+      + "还有真超管在职 → 照旧 SUPER_ADMIN_EXISTS")
+  void 首位超管_只有压测账号在职() throws Exception {
+    Map<String, String> id = Map.of("path", "ssh-key", "loginUser", "amos", "loginUid", "1000", "sshKeyFingerprint", "SHA256:x");
+    // 本用例造的员工（SA0、压测账号）结束时删掉，不增加本类的留行
+    app.crm.arch.LeftoverRowsGuard.Marks marks = app.crm.arch.TestRows.mark();
+    staff("sa", "SA0");
+    String email = uniqueEmail("boss-lt");
+    long staffN = count("SELECT COUNT(*) FROM staff");
+    long inviteN = count("SELECT COUNT(*) FROM staff_invite");
+    List<Long> stopped = jdbc.queryForList("SELECT id FROM staff WHERE status = 'ACTIVE' AND role_id = ?", Long.class, roleId("sa"));
+    try {
+      jdbc.update("UPDATE staff SET status = 'DISABLED' WHERE status = 'ACTIVE' AND role_id = ?", roleId("sa"));
+      String lt = "lt-admin-" + System.nanoTime() + "@loadtest.invalid";
+      jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at) VALUES (?, ?, '压测管理员', ?, 'ACTIVE', 'x', UTC_TIMESTAMP())",
+          lt, lt, roleId("sa"));
+      ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id)).andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("LOADTEST_ADMIN_ACTIVE"))
+          .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("crm loadtest finish")));
+      assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email.toLowerCase())).isZero();
+      assertThat(count("SELECT COUNT(*) FROM staff_invite")).isEqualTo(inviteN);
+      // 压测账号之外还有真超管在职：照旧"已经有在职超管"
+      jdbc.update("UPDATE staff SET status = 'ACTIVE' WHERE id = ?", stopped.get(0));
+      ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "operator", "Amos", "identity", id)).andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("SUPER_ADMIN_EXISTS"));
+      assertThat(count("SELECT COUNT(*) FROM staff")).isEqualTo(staffN + 1);
+    } finally {
+      for (long sid : stopped) jdbc.update("UPDATE staff SET status = 'ACTIVE' WHERE id = ?", sid);
+      app.crm.arch.TestRows.deleteSince(marks);
+    }
+  }
+
   private void firstAdminFlow(String email, Map<String, String> id, long inviteN) throws Exception {
     ops("/internal/ops/bootstrap-admin", Map.of("email", email, "name", "Amos", "identity", id)).andExpect(jsonPath("$.code").value("OPERATOR_REQUIRED"));
     assertThat(count("SELECT COUNT(*) FROM staff WHERE email_lc = ?", email.toLowerCase())).isZero();

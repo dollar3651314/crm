@@ -10,9 +10,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
-import { FULL, LAUNCHED_FILE, LAUNCHED_SQL, MARK_DOMAIN, checkChar, installDir as installDirOf, prodReason, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
+import { DISABLED_BCRYPT, FULL, LAUNCHED_FILE, LAUNCHED_SQL, MARK_DOMAIN, checkChar, installDir as installDirOf, prodReason, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
 import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
-import { K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
+import { ADMIN_OFF_SQL, K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
@@ -265,6 +265,31 @@ test('只造假数据：邮箱都在 .invalid 域、密码哈希对不上任何�
   assert.equal(checkChar('8M3QZ7KD2X'), '6');
   assert.equal(customerNo(0), 'CZZ000000002');
   assert.match(sql, /'LTWIT\d{8}\d{9}'|'LTDEP\d{8}\d{9}'/);
+});
+
+// ---------- 压测管理员只在压测时在职（crm-prod-loadtest-flow#1：生产机上压测在建首位超管之前，在职的压测超管会挡住 crm admin-init） ----------
+test('造数：压测管理员造出来是停用的（超管、@loadtest.invalid）；销售照旧在职', () => {
+  const { sql } = generateAll(small(), BASES);
+  assert.match(sql, new RegExp(`'lt-admin@${MARK_DOMAIN}','压测管理员',\\(SELECT id FROM role WHERE code = 'sa'\\),'DISABLED'`));
+  assert.doesNotMatch(sql, /'lt-admin@[^']+','压测管理员',\(SELECT id FROM role WHERE code = 'sa'\),'ACTIVE'/);
+  assert.match(sql, /'lt-sales-0@[^']+','压测销售 0',\(SELECT id FROM role WHERE code = 'sl'\),'ACTIVE'/);
+});
+
+test('压测管理员：启用那句只认数字编号和十六进制密文；停用那句停用、换回对不上的密码哈希、清 2FA，只动压测管理员这一行', () => {
+  assert.match(adminOnSql(7, 'ab12'), /^UPDATE staff SET status = 'ACTIVE', password_hash = '\$2a\$10\$oe\.h.*UNHEX\('ab12'\).* WHERE id = 7;$/);
+  assert.throws(() => adminOnSql('7 OR 1=1', 'ab'));
+  assert.throws(() => adminOnSql(7, "ab'); DROP TABLE staff; --"));
+  assert.equal(ADMIN_OFF_SQL, `UPDATE staff SET status = 'DISABLED', password_hash = '${DISABLED_BCRYPT}', totp_secret_enc = NULL, failed_count = 0, locked_until = NULL WHERE email_lc = 'lt-admin@${MARK_DOMAIN}';`);
+  assert.notEqual(DISABLED_BCRYPT, PASSWORD_BCRYPT);
+});
+
+test('crm loadtest finish 停用压测管理员用的 SQL 和 run.mjs 的 ADMIN_OFF_SQL 逐字相同；crm-app 认压测账号的域名和 MARK_DOMAIN 一样', () => {
+  const crm = read('deploy/crm');
+  const line = crm.split('\n').find((l) => l.startsWith('LOADTEST_ADMIN_OFF_SQL='));
+  assert.ok(line, 'deploy/crm 里要有 LOADTEST_ADMIN_OFF_SQL=');
+  assert.equal(line.slice('LOADTEST_ADMIN_OFF_SQL='.length), `"${ADMIN_OFF_SQL.replaceAll('$', '\\$')}"`);
+  const java = read('crm-app/src/main/java/app/crm/admin/auth/StaffAuthRepo.java');
+  assert.ok(java.includes(`static final String LOADTEST_DOMAIN = "${MARK_DOMAIN}";`));
 });
 
 // ---------- 接口清单 ----------

@@ -14,7 +14,7 @@ import { cpus, totalmem, tmpdir, type, release } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { render } from './report.mjs';
-import { MARK_DOMAIN, containerOf, docker, target } from './seed.mjs';
+import { DISABLED_BCRYPT, MARK_DOMAIN, containerOf, docker, target } from './seed.mjs';
 import { spawn } from 'node:child_process';
 import { mergeSummaries } from './report.mjs';
 
@@ -108,6 +108,17 @@ export function totp(secret, step = Math.floor(Date.now() / 30_000)) {
 
 const sql = (mysql, s) => docker(['exec', '-i', mysql, ...MYSQL], s).trim();
 
+/**
+ * 压测管理员只在压测这段时间在职（crm-prod-loadtest-flow#1）：造数时是停用的；这里启用、设假密码和 2FA 密钥，压完（成功、失败、出错都算）停用、
+ * 密码换回对不上任何密码的哈希、清掉 2FA。生产机上压测排在建首位超管之前，在职的压测超管会挡住 crm admin-init。
+ * 进程被杀没走到 finally 时：sudo crm loadtest finish 执行同一句 ADMIN_OFF_SQL（deploy/crm 里逐字相同，用例核对）。
+ */
+export function adminOnSql(adminId, encHex) {
+  if (!Number.isInteger(adminId) || !/^[0-9a-f]+$/.test(encHex)) throw new Error('压测管理员编号或 2FA 密文不对');
+  return `UPDATE staff SET status = 'ACTIVE', password_hash = '${PASSWORD_BCRYPT}', totp_secret_enc = UNHEX('${encHex}'), failed_count = 0, locked_until = NULL WHERE id = ${adminId};`;
+}
+export const ADMIN_OFF_SQL = `UPDATE staff SET status = 'DISABLED', password_hash = '${DISABLED_BCRYPT}', totp_secret_enc = NULL, failed_count = 0, locked_until = NULL WHERE email_lc = 'lt-admin@${MARK_DOMAIN}';`;
+
 /** 逐接口先打一次（一个一个来，不并发）：状态码和错误码（回应体的 code，不打别的内容） */
 export async function probe(base, cookie, endpoints, get = fetch) {
   const out = [];
@@ -144,6 +155,21 @@ export async function login(base, email, secret) {
   return cookie;
 }
 
+/**
+ * 生产机（未上线）上压测打哪里：直连 crm-app（它所在网络里的地址:8080），不经 web（crm-prod-loadtest-flow#1）。原因：
+ *   ① 生产机清场前没有证书，web 除了证书验证一律 503（web/tls.sh）；有证书后 80 也只跳 https、443 只认正式域名；
+ *   ② 经本机端口（127.0.0.1:8081）进来的，crm-app 看到的是网桥网关地址，生产一律 503（TrustedProxies#unreliable）。
+ * 直连时 crm-app 看到的来源是这个网络里容器自己的地址（压测容器、k6 容器都在网络的动态地址段里，crm loadtest run 把这一段临时加进后台白名单）。
+ * 报告的已知限制里写明"不含 web（Nginx）这一层"。
+ */
+function appOnNet(project) {
+  const app = containerOf(project, 'crm-app');
+  if (!app) return null;
+  const nets = JSON.parse(docker(['inspect', app]))[0].NetworkSettings.Networks;
+  const [net, x] = Object.entries(nets)[0] ?? [];
+  return net && x?.IPAddress ? { net, url: `http://${x.IPAddress}:8080` } : null;
+}
+
 /** web 容器在它所在网络里的地址（k6 接进同一个网络直连它） */
 function webOnNet(project) {
   const web = containerOf(project, 'web');
@@ -176,12 +202,19 @@ function limits(container) {
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   const base = process.env.CRM_LOADTEST_BASE || 'http://127.0.0.1:8081';
-  const br = baseRefusal(base);
+  // 生产机（--pre-launch）不用 CRM_LOADTEST_BASE：直连 crm-app（见 appOnNet）
+  const br = o.preLaunch ? null : baseRefusal(base);
   const tg = br ? { refusal: br } : target(process.env, docker, { preLaunch: o.preLaunch });
   if (tg.refusal) {
     console.error(`不压测：${tg.refusal}`);
     return 2;
   }
+  const direct = tg.prod ? appOnNet(process.env.CRM_LOADTEST_PROJECT) : null;
+  if (tg.prod && !direct) {
+    console.error('不压测：找不到 crm-app 所在的网络地址');
+    return 2;
+  }
+  const entry = direct ? direct.url : base;
   if (!process.env.CRM_TOTP_KEY) {
     console.error('不压测：没有 CRM_TOTP_KEY（和起整套时给 crm-app 的同一个；压测管理员的 2FA 密钥要用它加密）');
     return 2;
@@ -194,10 +227,19 @@ async function main() {
   }
   const secret = randomBytes(20);
   const enc = encryptTotp(process.env.CRM_TOTP_KEY, adminId, secret);
-  sql(tg.mysql, `UPDATE staff SET password_hash = '${PASSWORD_BCRYPT}', totp_secret_enc = UNHEX('${enc.toString('hex')}'), failed_count = 0, locked_until = NULL WHERE id = ${adminId};`);
+  sql(tg.mysql, adminOnSql(adminId, enc.toString('hex')));
+  try {
+    return await loadtest(o, tg, entry, direct, email, secret);
+  } finally {
+    sql(tg.mysql, ADMIN_OFF_SQL);
+    console.log('压测管理员已停用（压测以外的时间不在职，不挡首位超管）');
+  }
+}
+
+async function loadtest(o, tg, entry, direct, email, secret) {
   const redis = containerOf(process.env.CRM_LOADTEST_PROJECT, 'redis');
   if (redis) docker(['exec', redis, 'sh', '-c', "redis-cli --scan --pattern 'rl:*' | xargs -r redis-cli del >/dev/null"]);
-  const cookie = await login(base, email, secret);
+  const cookie = await login(entry, email, secret);
 
   const [customerId, withdrawId, ibNo] = sql(tg.mysql, `SELECT
     (SELECT MAX(id) FROM customer WHERE email_lc LIKE '%@${MARK_DOMAIN}'),
@@ -208,7 +250,7 @@ async function main() {
   const { endpoints, dropped } = fillEndpoints(catalog.endpoints, { customerId: nul(customerId), withdrawId: nul(withdrawId), ibNo: nul(ibNo) });
 
   // 先逐接口打一次：有不是 200 的就停（并发压之前先把"接口本身就不通"和"压出来的错"分开）
-  const pre = await probe(base, cookie, endpoints);
+  const pre = await probe(entry, cookie, endpoints);
   const bad = pre.filter((x) => x.status !== 200);
   console.log(`逐接口预检：${pre.length - bad.length} / ${pre.length} 个 200${bad.length ? `；不是 200 的：${bad.map((x) => `${x.id} ${x.status}${x.code ? ` ${x.code}` : ''}`).join('、')}` : ''}`);
   if (bad.length) {
@@ -222,7 +264,7 @@ async function main() {
     chmodSync(join(dir, 'out'), 0o777);
     copyFileSync(join(HERE, 'lists.k6.js'), join(dir, 'lists.k6.js'));
     writeFileSync(join(dir, 'endpoints.json'), JSON.stringify(endpoints));
-    const web = webOnNet(process.env.CRM_LOADTEST_PROJECT);
+    const web = direct ?? webOnNet(process.env.CRM_LOADTEST_PROJECT);
     if (!web) throw new Error('找不到 web 容器所在的网络');
     const split = shardVus(o.vus);
     console.log(`压测：${o.vus} 个并发（${split.length} 个 k6 容器：${split.join(' + ')}）、${o.duration}、${endpoints.length} 个接口${dropped.length ? `（没有编号、去掉了 ${dropped.join('、')}）` : ''}`);
@@ -232,7 +274,7 @@ async function main() {
     const info = {
       when: new Date().toISOString(), smoke: o.smoke, scale: Number(process.env.CRM_LOADTEST_SCALE || (o.smoke ? 0 : 1)), params: process.env.CRM_LOADTEST_PARAMS || '（没给，见造数输出）',
       host: { cpus: cpus().length, memGb: (totalmem() / 2 ** 30).toFixed(1), os: `${type()} ${release()}` },
-      limits: { 'crm-app': limits(tg.app), mysql: limits(tg.mysql) }, rows, vus: o.vus, duration: o.duration, base: `${web.url}（web 容器，${web.net} 网络里直连）`, shards: split.length, split, perIp: PER_IP_LIMIT,
+      limits: { 'crm-app': limits(tg.app), mysql: limits(tg.mysql) }, rows, vus: o.vus, duration: o.duration, base: direct ? `${web.url}（生产机未上线：直连 crm-app，不含 web（Nginx）这一层；${web.net} 网络）` : `${web.url}（web 容器，${web.net} 网络里直连）`, shards: split.length, split, perIp: PER_IP_LIMIT,
     };
     const { markdown, verdict, result } = render(summary, info);
     writeFileSync(o.out, markdown);
