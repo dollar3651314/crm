@@ -140,6 +140,29 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
   }
 
   /** Rina：已认证、默认上级 C、销售 sales；返回客户 id */
+  /**
+   * #145 残留行：approveChecksPayloadParent、p2ApproveSetsParentWithoutDeadlock 共用一棵 IB 树和两位员工（树上有只增的链路额度，删不掉）。
+   * 两条用例都不改树，只各自新建申请人（Rina）、改申请人的上级。
+   */
+  static World sharedWorld;
+  static Reviewer sharedZs;
+  static Reviewer sharedO1;
+
+  World sharedWorld() {
+    if (sharedWorld == null) sharedWorld = new World().standard();
+    return sharedWorld;
+  }
+
+  Reviewer sharedZs() {
+    if (sharedZs == null) sharedZs = staff("销售张三");
+    return sharedZs;
+  }
+
+  Reviewer sharedO1() {
+    if (sharedO1 == null) sharedO1 = staff("运营 O1", "SP-08");
+    return sharedO1;
+  }
+
   long rina(World w, long sales) {
     String email = "ib6c" + next() + "@example.test";
     long id = customers.create(new app.crm.customer.api.Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Rina", null, null, "自然流量",
@@ -196,9 +219,9 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
   @DisplayName("#183 审查 🟡5：审核人把所选上级从 C 改成 B（存草稿同一事务改审批单 payload），通过时按新上级锁、改默认上级成 B；"
       + "申请单上级和审批单 payload 对不上（payload 没跟着改）时通过回 409、什么都没做")
   void approveChecksPayloadParent() throws Exception {
-    World w = new World().standard();
-    Reviewer zs = staff("销售张三");
-    Reviewer o1 = staff("运营 O1", "SP-08");
+    World w = sharedWorld();
+    Reviewer zs = sharedZs();
+    Reviewer o1 = sharedO1();
     AdminContext op = new AdminContext(o1.staffId(), o1.name(), o1.emailLc(), "op", Set.of("SP-08"), "127.0.0.1", "x", false, "ALL");
     // ① 存草稿改上级 → payload 跟着改 → 通过时锁的是 B 的客户、改默认上级成 B
     long rina = rina(w, zs.staffId());
@@ -243,9 +266,9 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
   @Test
   @DisplayName("#177 方向 B P2：IB 申请通过（改默认上级）和\"先锁上级再锁客户\"的事务只排队、不死锁")
   void p2ApproveSetsParentWithoutDeadlock() throws Exception {
-    World w = new World().standard();
-    Reviewer zs = staff("销售张三");
-    Reviewer o1 = staff("运营 O1", "SP-08");
+    World w = sharedWorld();
+    Reviewer zs = sharedZs();
+    Reviewer o1 = sharedO1();
     long rina = rina(w, zs.staffId());
     // Rina 原来没有默认上级：通过时要改成所选上级 C（setParentIb）
     jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE id = ?", rina);

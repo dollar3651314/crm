@@ -33,6 +33,19 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-review-gate")
 @ActiveProfiles("test")
 class ReviewScopeGateDbTest extends ReviewScopeContractSupport {
+  /** 本类造的客户、IB 节点、在审登记类结束全删（arch/LeftoverRowsGuard，#145：新类不进存量名单） */
+  static app.crm.arch.LeftoverRowsGuard.Marks rowMarks;
+
+  @org.junit.jupiter.api.BeforeAll
+  static void markRows() {
+    rowMarks = app.crm.arch.TestRows.mark();
+  }
+
+  @org.junit.jupiter.api.AfterAll
+  static void deleteRows() {
+    app.crm.arch.TestRows.deleteSince(rowMarks);
+  }
+
 
   /** 另开连接（迁移账号）对这一段 plan_id 加共享的间隙锁：登记的插入排到它后面 */
   static final class PlanGap implements AutoCloseable {

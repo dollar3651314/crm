@@ -32,11 +32,11 @@ class SharedRowsGuardTest {
   }
 
   @Test
-  @DisplayName("全局注册打开了：junit-platform.properties 开了自动注册，META-INF/services 列了 SharedRowsGuard")
+  @DisplayName("全局注册打开了：junit-platform.properties 开了自动注册，META-INF/services 正好列了 SharedRowsGuard、LeftoverRowsGuard 两个")
   void registered() throws IOException {
     assertThat(Files.readString(Path.of("src/test/resources/junit-platform.properties"))).contains("junit.jupiter.extensions.autodetection.enabled=true");
     assertThat(Files.readString(Path.of("src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension")).trim())
-        .isEqualTo("app.crm.arch.SharedRowsGuard");
+        .isEqualTo("app.crm.arch.SharedRowsGuard\napp.crm.arch.LeftoverRowsGuard");
   }
 
   @Test
