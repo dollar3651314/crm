@@ -1,7 +1,6 @@
 package app.crm.risk.internal;
 
 import app.crm.admin.api.AdminContext;
-import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
@@ -17,7 +16,6 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,7 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 客户限制（B4-2）：列表、加、解除；本批只做「限制出金」。
  *
  * <p>加限制时把该客户审批阶段（fund_tx = PENDING，审批单待领取 / 审核中 / 已挂起）的出金单挂起：先锁客户行，
- * 再走审批中心现成的 {@link ApprovalCenter#suspend}（它自己按钱包行 → 出金单 → 审批单 → 挂起原因行加锁）。
+ * 再走 {@link WithdrawalSuspendOps#addForCustomer}（B4-6 起，它自己按钱包行 → 出金单 → 审批单 → 挂起原因行加锁）。
  * 解除时只移除本限制记下的挂起原因，挂起单一律回到待领取、要重新领取；冻结金额不动。
  */
 @Service
@@ -47,7 +45,6 @@ public class RiskRestrictionService implements Restrictions {
 
   private final JdbcTemplate jdbc;
   private final Customers customers;
-  private final ApprovalCenter approvals;
   private final WithdrawalSuspendOps suspends;
   private final Audit audit;
   private final Clock clock;
@@ -59,7 +56,7 @@ public class RiskRestrictionService implements Restrictions {
   /** 第 7 批 B7-2（#150 审查 🔴1，主会话 12-22 定）：解除佣金冻结会给佣金钱包入账，恢复数据待确认期间算出口、要拦 */
   private final RestoreGate restore;
 
-  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
+  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers,
       @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze,
       app.crm.notify.api.TemplateMailer mailer, RestoreGate restore) {
     this.mailer = mailer;
@@ -67,7 +64,6 @@ public class RiskRestrictionService implements Restrictions {
     this.freeze = freeze;
     this.jdbc = jdbc;
     this.customers = customers;
-    this.approvals = approvals;
     this.suspends = suspends;
     this.audit = audit;
     this.clock = clock;
@@ -540,12 +536,6 @@ public class RiskRestrictionService implements Restrictions {
     String r = reason.strip();
     if (r.codePointCount(0, r.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     return r;
-  }
-
-  private static String approvalReason(String reason) {
-    String r = "限制出金：" + reason;
-    return r.codePointCount(0, r.length()) > ApprovalCenter.SUSPEND_REASON_MAX
-        ? r.substring(0, r.offsetByCodePoints(0, ApprovalCenter.SUSPEND_REASON_MAX)) : r;
   }
 
   private static List<Pair> pairs(String s) {

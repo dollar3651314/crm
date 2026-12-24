@@ -69,11 +69,6 @@ public class WithdrawalRepo {
     return sum;
   }
 
-  public List<Long> payoutCandidates(int limit) {
-    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')"
-        + " AND payout_no IS NOT NULL ORDER BY id LIMIT ?", Long.class, limit);
-  }
-
   /** 查询轮次也看没有付款编号的单：TG-1 上线时按单号查回来补付款编号。 */
   public List<Long> queryCandidates(int limit) {
     return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')"
@@ -86,12 +81,6 @@ public class WithdrawalRepo {
     return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT' AND f.restore_check<>'PENDING_CHECK'"
         + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
         + " ORDER BY f.id LIMIT ?", Long.class, limit);
-  }
-
-  /** 这个客户所有待审批 / 待付款的出金单，不加锁（B4-6 回调：钱包已锁，缩小范围用）。 */
-  public List<Row> openByCustomer(long customerId) {
-    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW'"
-        + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id", this::map, customerId);
   }
 
   /**

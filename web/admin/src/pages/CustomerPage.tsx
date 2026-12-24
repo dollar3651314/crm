@@ -179,10 +179,6 @@ export function useSalesInfo(enabled = true): { items: SalesOption[]; dstFreeze:
   return info;
 }
 
-export function useSalesOptions(enabled = true): SalesOption[] {
-  return useSalesInfo(enabled).items;
-}
-
 /** 夏令时切换那一小时的提示（AC-12-51～53）：放在被置灰的按钮旁边 */
 export function DstHint() {
   const { t } = useTranslation();
