@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import org.junit.jupiter.api.DisplayName;
@@ -15,8 +16,8 @@ import org.junit.jupiter.api.Test;
  * {@code WalletRepo.ensureBoth}（事务外确保在，事务里调抛错）和注册 {@code PortalAuthService}（新客户钱包还不在，ODKU 不撞键）。
  * 别处在事务里 ODKU 撞上已有钱包，会在钱包主键 supremum 上留锁，两个事务同时入账互等 → 1213。读编译后的类（ArchUnit，{@link CallSites}：调用、方法引用都算），
  * 接口 {@code Wallets} 和实现 {@code WalletRepo} 上的调用都查；白名单按方法签名（#196 复审 🟡B，不放整个类）。
- * 另查生产源码里手写往 wallet 表插行的 SQL（INSERT / REPLACE，含 IGNORE、省略 INTO、反引号、库名）只许 {@code WalletRepo} 一个文件（绕过 createBoth 自己写 ODKU 的看这里）。
- * 看不到的：SQL 拼成多段字符串、表名放变量里（靠审查）。
+ * 另查生产源码里手写往 wallet 表插行的 SQL（INSERT / REPLACE，含修饰词、省略 INTO、反引号、库名、字符串相加）只许 {@code WalletRepo} 一个文件
+ * （用 Java 解析器取字符串，复用 {@link TableOwnershipTest#writes}，不用正则）。看不到的：表名放变量里、StringBuilder 拼（靠审查）。
  */
 class CreateBothCallersTest {
   static final Set<String> OWNERS = Set.of("app.crm.funds.api.Wallets", "app.crm.funds.internal.WalletRepo");
@@ -44,22 +45,34 @@ class CreateBothCallersTest {
     assertThat(callers(prod)).as("createBoth 的调用方只能是 ensureBoth 和注册（事务里 ODKU 撞已有钱包会死锁，见项目索引第 7 节 #197）").isEmpty();
   }
 
-  /** 往 wallet 表插行的 SQL：INSERT / REPLACE，可带修饰词、可省略 INTO，表名可带反引号、库名；wallet 后面不能再接字母数字下划线（排除 wallet_ledger 等） */
-  static final java.util.regex.Pattern WALLET_INSERT = java.util.regex.Pattern.compile(
-      "\\b(?:INSERT|REPLACE)(?:\\s+(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE))*(?:\\s+INTO)?\\s+(?:`?\\w+`?\\.)?`?wallet`?(?![\\w])",
-      java.util.regex.Pattern.CASE_INSENSITIVE);
+  static final String WALLET_REPO = "funds/internal/WalletRepo.java";
+  static final Set<String> INSERT_MODIFIERS = Set.of("LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE");
 
-  static final String WALLET_REPO = "app/crm/funds/internal/WalletRepo.java";
+  /**
+   * 一段 SQL 文字里往哪些表插行（不用正则，ParserFirstTest）：按空白切词（{@link TableOwnershipTest#words}），关键字不分大小写，
+   * {@code INSERT / REPLACE} 后面可带修饰词、可省略 INTO；表名去反引号、截到括号 / 逗号（{@link TableOwnershipTest#tableWord}），带库名的取点后面那段
+   */
+  static List<String> insertTables(String sql) {
+    List<String> w = TableOwnershipTest.words(sql);
+    List<String> out = new java.util.ArrayList<>();
+    for (int i = 0; i < w.size(); i++) {
+      String k = w.get(i).toUpperCase(java.util.Locale.ROOT);
+      if (!k.equals("INSERT") && !k.equals("REPLACE")) continue;
+      int j = i + 1;
+      while (j < w.size() && INSERT_MODIFIERS.contains(w.get(j).toUpperCase(java.util.Locale.ROOT))) j++;
+      if (j < w.size() && w.get(j).toUpperCase(java.util.Locale.ROOT).equals("INTO")) j++;
+      if (j >= w.size()) continue;
+      String t = TableOwnershipTest.tableWord(w.get(j));
+      out.add(t.substring(t.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT));
+    }
+    return out;
+  }
 
-  static Set<String> walletInserts(java.nio.file.Path root) throws java.io.IOException {
+  /** 生产源码里往 wallet 插行的地方（WalletRepo 以外），"文件:行" */
+  static Set<String> walletInserts(Map<String, String> sources) {
     TreeSet<String> out = new TreeSet<>();
-    try (var files = java.nio.file.Files.walk(root)) {
-      for (var f : (Iterable<java.nio.file.Path>) files.filter(x -> x.toString().endsWith(".java"))::iterator) {
-        String rel = root.relativize(f).toString().replace('\\', '/');
-        if (rel.equals(WALLET_REPO)) continue;
-        List<String> lines = java.nio.file.Files.readAllLines(f);
-        for (int i = 0; i < lines.size(); i++) if (WALLET_INSERT.matcher(lines.get(i)).find()) out.add(rel + ":" + (i + 1));
-      }
+    for (var w : TableOwnershipTest.writes(sources, Set.of("wallet"), CreateBothCallersTest::insertTables)) {
+      if (!w.where().startsWith(WALLET_REPO + ":")) out.add(w.where());
     }
     return out;
   }
@@ -67,22 +80,25 @@ class CreateBothCallersTest {
   @Test
   @DisplayName("生产源码里手写往 wallet 表插行的 SQL 只许 WalletRepo 一处")
   void 手写插钱包只许WalletRepo() throws Exception {
-    java.nio.file.Path main = java.nio.file.Path.of("src/main/java");
-    assertThat(main.resolve(WALLET_REPO)).as("找得到 WalletRepo（工作目录是 crm-app）").exists();
-    assertThat(WALLET_INSERT.matcher(java.nio.file.Files.readString(main.resolve(WALLET_REPO))).find()).as("WalletRepo 里本身有插钱包的 SQL（正则没写坏）").isTrue();
-    assertThat(walletInserts(main)).as("手写 INSERT / REPLACE wallet 只许在 WalletRepo（别处要建钱包调 Wallets.ensureBoth）").isEmpty();
+    Map<String, String> src = TableOwnershipTest.mainSources();
+    assertThat(src).as("找得到 WalletRepo（工作目录是 crm-app）").containsKey(WALLET_REPO);
+    assertThat(TableOwnershipTest.writes(Map.of(WALLET_REPO, src.get(WALLET_REPO)), Set.of("wallet"), CreateBothCallersTest::insertTables))
+        .as("WalletRepo 里本身认得出插钱包的 SQL（检查没写坏）").isNotEmpty();
+    assertThat(walletInserts(src)).as("手写 INSERT / REPLACE wallet 只许在 WalletRepo（别处要建钱包调 Wallets.ensureBoth）").isEmpty();
   }
 
   @Test
-  @DisplayName("反例：各种写法的插钱包 SQL 都认得；wallet_ledger 等别的表不算")
-  void 插钱包正则() {
+  @DisplayName("反例：各种写法的插钱包 SQL 都认得（含字符串相加、换行）；wallet_ledger、只读、UPDATE 不算")
+  void 插钱包认法() {
     for (String hit : List.of("INSERT INTO wallet (customer_id) VALUES (?)", "insert ignore into `wallet` (a) values (1)", "INSERT wallet (a) VALUES (1)",
-        "REPLACE INTO crm.wallet (a) VALUES (1)", "INSERT LOW_PRIORITY INTO `crm`.`wallet`(a) VALUES (1)", "\"INSERT INTO wallet\"")) {
-      assertThat(WALLET_INSERT.matcher(hit).find()).as(hit).isTrue();
+        "REPLACE INTO crm.wallet (a) VALUES (1)", "INSERT LOW_PRIORITY INTO `crm`.`wallet`(a) VALUES (1)", "INSERT INTO\n  wallet(a) VALUES (1)")) {
+      assertThat(insertTables(hit)).as(hit).contains("wallet");
     }
     for (String miss : List.of("INSERT INTO wallet_ledger (a) VALUES (1)", "INSERT INTO wallets_x (a) VALUES (1)", "SELECT * FROM wallet", "UPDATE wallet SET a = 1")) {
-      assertThat(WALLET_INSERT.matcher(miss).find()).as(miss).isFalse();
+      assertThat(insertTables(miss)).as(miss).doesNotContain("wallet");
     }
+    String fx = "class X { void a(String t) { q(\"INSERT INTO \" + \"wallet (a) VALUES (\" + t + \")\"); } void q(String s) {} }";
+    assertThat(walletInserts(Map.of("other/X.java", fx))).as("字符串相加拼出来的也认得").containsExactly("other/X.java:1");
   }
 
   @Test
