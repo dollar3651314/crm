@@ -1324,6 +1324,8 @@ cmd_whoami() {
 
 # ======================= 第 8 批 B8-1：生产机工具包（新函数；前面只改了 install、update、check_resolved、crm_dc 和允许名单的读法） =======================
 
+# 部署锁被占时的提示（crm-restore-lock-flaky#1）：最常见的是每分钟一次的自动更新（crm-deploy.timer 的 crm update）正拿着，几秒就放
+LOCK_BUSY_HINT="可能是每分钟的自动更新正在执行，等 1 分钟再试"
 # 部署锁（任务书 B8-1"rollback、update、restore 互斥"）：锁的是安装目录本身（flock 一个目录，不另建锁文件），拿到的一直拿到本进程结束；拿不到返回 1、不等
 deploy_lock() {
   [ "${CRM_LOCKED:-0}" = 1 ] && return 0
@@ -1500,7 +1502,7 @@ cmd_rollback() {
     say "  迁移号不清楚（现在 $now_fly、目标 $t_fly：发布记录里没读到）：不知道跨了哪几号迁移。回滚后照项目地图\"回滚\"一节核对只增表的权限、该 REVOKE 的先 REVOKE（运维安全案例《回滚到旧镜像会放宽只增表的权限》）"
   fi
   [ "$confirm" = 1 ] || { say "确认就加 --confirm 再执行一次"; exit 2; }
-  deploy_lock || refuse rollback "$op" "部署锁被占（crm update / restore 正在执行），稍后再执行"
+  deploy_lock || refuse rollback "$op" "部署锁被占（crm update / restore 正在执行；$LOCK_BUSY_HINT），稍后再执行"
   # 写叠加文件（每个服务钉到旧版本的镜像）和暂停记号；之后 restore 也叠它（crm_dc）
   ( umask 077; python3 -c '
 import sys
@@ -2685,7 +2687,7 @@ cmd_restore() {
   # ④ 停 crm 的两个应用容器、导入、写暂停状态。期间 crm update 看到记号就跳过（不会把 crm-app 拉起来）
   local marker="$CRM_HOME/.restoring" n=0
   # 部署锁（第 8 批 B8-1）：crm rollback 正在换版本时不恢复
-  deploy_lock || refuse restore "$op" "部署锁被占（crm rollback 或另一次 restore 正在执行），库没动；稍后再执行"
+  deploy_lock || refuse restore "$op" "部署锁被占（crm rollback、另一次 restore 或自动更新正在执行；$LOCK_BUSY_HINT），库没动"
   # 备份锁（B8-2）：crm backup 正在跑时不恢复（备份和恢复互斥）
   backup_lock create || refuse restore "$op" "crm backup 正在执行（备份和恢复互斥），库没动；稍后再执行"
   [ "$enc" = 1 ] || backup_sweep # 加密备份上面已经清过（这时再清会删掉自己刚解开的目录）
