@@ -405,9 +405,9 @@ class TopUpMakeupTest extends ApprovalTestSupport {
     assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id = ?", Boolean.class, gx)).as("按金额挑中 30.00 那张").isTrue();
     assertThat(jdbc.queryForObject("SELECT reversed FROM fund_tx WHERE id = ?", Boolean.class, gy)).isFalse();
 
-    // 金额也一样：不猜
-    long c3a = customer();
-    long c3b = customer();
+    // 金额也一样：不猜（共用上一段的两位客户：冲正按 txid 找单，上一段的单不相干；#196 残留标准，本类客户名单 21 不变）
+    long c3a = c2a;
+    long c3b = c2b;
     FakeTopUp.Callback u = TOPUP.deposit("tron", address(c3a), "25.00").orElseThrow();
     long hu = ((Number) callback.handle(u.body(), u.headers()).get("fundTxId")).longValue();
     String tx3 = TOPUP.deposits.get(TOPUP.deposits.size() - 1).txid();
