@@ -619,6 +619,29 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   record Paid(WithdrawalPayoutOps.View w, long diff) {
   }
 
+  /**
+   * #145 残留行：四个"已知死锁"用例共用一位客户、一位财务（入金、出金写只增的流水 / 业绩事件，客户和资金单删不掉；员工有审批步骤，也删不掉）。
+   * 每个用例照旧各开一张新的出金单走自己的交错，客户只多扣一次 100。
+   */
+  static Long deadlockCustomer;
+  static Who deadlockF1;
+
+  long deadlockCustomer() {
+    if (deadlockCustomer == null) {
+      // 钱直接记进钱包（带流水，不走入金回调）：少留一张入金单
+      long c = customer(null);
+      new org.springframework.transaction.support.TransactionTemplate(txm).executeWithoutResult(st -> wallet.credit(c, Wallets.MAIN, new BigDecimal("1000.00"), null));
+      deadlockCustomer = c;
+    }
+    return deadlockCustomer;
+  }
+
+  /** 会话也共用：同一个 2FA 码在一个时间窗里只认一次，重新登录会被拒 */
+  Who deadlockF1() throws Exception {
+    if (deadlockF1 == null) deadlockF1 = who("fn", "财务F1");
+    return deadlockF1;
+  }
+
   Paid paidAfterRefund(long c, Who f1) throws Exception {
     WithdrawalPayoutOps.View w = paying(c, "100.00", f1);
     topUpFailed(w);
@@ -633,8 +656,8 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   @Test
   @DisplayName("已知死锁 🔴A / E1：出金改判 vs 扣回监听器（客户行 → 冲正差异 FOR SHARE → 钱包 → 锁未完成出金单）——新顺序卡在差异共享锁、旧顺序卡在扫出金单")
   void 已知死锁_出金改判对扣回监听器() throws Exception {
-    Who f1 = who("fn", "财务F1");
-    long c = customer("1000.00");
+    Who f1 = deadlockF1();
+    long c = deadlockCustomer();
     Paid p = paidAfterRefund(c, f1);
     Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c)), () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
         List.of(new Sql(COUNT_REVERSED, c), new Sql(LOCK_WALLET, c), new Sql(LOCK_OPEN_WITHDRAWALS, c)));
@@ -645,8 +668,8 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   @Test
   @DisplayName("已知死锁 🔴A / E5：出金改判 vs 恢复后孤儿差异导入加限制（客户行 → 孤儿差异 FOR SHARE → 锁未完成出金单）；E5 去掉 FOR SHARE 的 staging 现状同样死锁")
   void 已知死锁_出金改判对导入加限制() throws Exception {
-    Who f1 = who("fn", "财务F1");
-    long c = customer("1000.00");
+    Who f1 = deadlockF1();
+    long c = deadlockCustomer();
     Paid p = paidAfterRefund(c, f1);
     Res r = interleave(List.of(new Sql(LOCK_CUSTOMER, c)), () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
         List.of(new Sql(COUNT_ORPHAN, c), new Sql(LOCK_OPEN_WITHDRAWALS, c)));
@@ -656,8 +679,8 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   @Test
   @DisplayName("已知死锁 🔴B：出金改判（新顺序：差异 → 出金单）vs TopUP 回调 / 对账记差异（出金单 → INSERT … ON DUPLICATE KEY UPDATE 同一条差异）")
   void 已知死锁_出金改判对回调记差异() throws Exception {
-    Who f1 = who("fn", "财务F1");
-    long c = customer("1000.00");
+    Who f1 = deadlockF1();
+    long c = deadlockCustomer();
     Paid p = paidAfterRefund(c, f1);
     Res r = interleave(List.of(new Sql(GATE_WITHDRAWAL, p.w().id())),
         () -> post(BASE + "/" + p.diff() + "/rejudge", f1, Map.of("reason", "核对")).andReturn(),
@@ -672,8 +695,8 @@ class TopUpPayoutReconTest extends ApprovalTestSupport {
   @Test
   @DisplayName("已知死锁 E3：TopUP 回\"已付款\"（applyPayout：钱包 → 出金单 → 记差异，插入的外键给客户行加共享锁）vs 扣回监听器（客户行 → 差异 → 钱包 → 锁未完成出金单）")
   void 已知死锁_回调记差异对扣回监听器() throws Exception {
-    Who f1 = who("fn", "财务F1");
-    long c = customer("1000.00");
+    Who f1 = deadlockF1();
+    long c = deadlockCustomer();
     WithdrawalPayoutOps.View w = paying(c, "100.00", f1);
     topUpFailed(w);
     refund(w, f1);

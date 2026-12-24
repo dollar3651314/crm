@@ -150,6 +150,18 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   @AfterEach
   void closeRestoreGate() {
     jdbc.update("DELETE FROM restore_state");
+    // #145 残留行检查：本用例提交了没走完的提佣单，客户撤回（走业务入口，审批单一起撤），不留待审单给别的类的任务捡（CI 上留过 3 张）
+    if (w == null) return;
+    for (java.util.Map<String, Object> r : jdbc.queryForList(
+        "SELECT f.request_id, a.id AS approval_id, a.claimed_by FROM fund_tx f JOIN approval a ON a.type = 'CWD' AND a.ref_id = CAST(f.id AS CHAR)"
+            + " WHERE f.type = 'COMMISSION_WITHDRAW' AND f.status = 'PENDING' AND f.customer_id = ? AND a.status IN ('PENDING', 'CLAIMED', 'SUSPENDED')", w.cCust)) {
+      long approvalId = ((Number) r.get("approval_id")).longValue();
+      // 财务领取了的客户撤不了（"财务已在处理"），由领取的财务驳回；没领取的客户撤回
+      if (r.get("claimed_by") != null) tx(() -> center.reject(f1, approvalId, "用例收尾"));
+      else withdrawals.cancel(w.cCust, (String) r.get("request_id"), "127.0.0.1");
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type = 'COMMISSION_WITHDRAW' AND status = 'PENDING' AND customer_id = ?", Integer.class, w.cCust))
+        .as("本用例的提佣单都撤回了").isZero();
   }
 
   @Test

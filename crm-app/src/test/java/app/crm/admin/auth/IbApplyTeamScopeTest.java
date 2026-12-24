@@ -27,6 +27,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import app.crm.arch.LeftoverRowsGuard;
+import app.crm.arch.TestRows;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 
 /**
  * AC-07-54（B5-6 没做，团队 #100 合并后补）：销售主管王五带张三（同一团队），李四在别的团队。王五对张三名下的 Rina 发起"升级为 IB"能成功；
@@ -34,6 +38,22 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 造数：上级 IB C（顶级）下面 D，方案一格上限 10.00、已生效；自己插的用户组、产品用完删 / 还原。
  */
 class IbApplyTeamScopeTest extends AdminTestSupport {
+
+  /**
+   * 本类写的返佣在审登记（review_scope）类结束删掉（arch/LeftoverRowsGuard，#130 ②，crm-leftover-rows#2）：并发用例每次留的行数不一样
+   * （CI 两次 70 / 72），留着名单对不上；在审的行还会挡住后面用例按 IB 的互斥检查。客户、员工不删（有的连着只增的钱包流水），照旧按存量名单。
+   */
+  static LeftoverRowsGuard.Marks reviewScopeMarks;
+
+  @BeforeAll
+  static void markReviewScope() {
+    reviewScopeMarks = TestRows.mark();
+  }
+
+  @AfterAll
+  static void deleteReviewScope() {
+    assertThat(TestRows.deleteReviewScopeSince(reviewScopeMarks)).as("清理后本类在 review_scope 一行不留").isZero();
+  }
   private static int seq;
 
   @Autowired RebateService rebate;

@@ -39,6 +39,16 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
   WalletOps walletOps;
   @Autowired
   PlatformTransactionManager txm;
+  Long reviewer;
+
+  /** 删掉本类建的审核员：申请单上的经办人先置空（客户和申请单照旧留着，见 arch/LeftoverRowsBaseline） */
+  @org.junit.jupiter.api.AfterEach
+  void deleteReviewer() {
+    if (reviewer == null) return;
+    jdbc.update("UPDATE kyc_application SET decided_by = NULL WHERE decided_by = ?", reviewer);
+    assertThat(jdbc.update("DELETE FROM staff WHERE id = ?", reviewer)).as("审核员删掉了").isEqualTo(1);
+    reviewer = null;
+  }
 
   @Test
   @DisplayName("没有姓名的客户（门户注册不收姓名、KYC 通过不回写）：认证、入金后门户提交出金 2xx、冻结 100.00；审计经办人和审批发起人都是客户号")
@@ -69,7 +79,9 @@ class PortalNamelessWithdrawTest extends PortalTestSupport {
         "addressProof", new MockMultipartFile("addressProof", "addr.jpg", "image/jpeg", KycSamples.jpeg(24)));
     postMultipart("/api/portal/kyc", params, uploads, session).andExpect(status().isOk());
     long app = jdbc.queryForObject("SELECT id FROM kyc_application WHERE customer_id = ? ORDER BY id DESC LIMIT 1", Long.class, c);
-    KycTestHooks.approve(kycService, app, staff("审核员"));
+    // 审核员本类自建自删（#145 复审 🟡2：原来按名字复用"审核员"，靠字母序在前面的 PortalKycB2Test 建好；单独跑时会多留一个员工）
+    reviewer = staff("审核员-无名出金-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+    KycTestHooks.approve(kycService, app, reviewer);
     assertThat(jdbc.queryForObject("SELECT status FROM customer WHERE id = ?", String.class, c)).as("认证通过").isEqualTo("ACTIVE");
     assertThat(jdbc.queryForObject("SELECT name FROM customer WHERE id = ?", String.class, c)).as("前提：客户没有姓名").isNull();
     String no = jdbc.queryForObject("SELECT customer_no FROM customer WHERE id = ?", String.class, c);
