@@ -1,10 +1,11 @@
 // scripts/check-shrink-only.mjs 的测试（node --test scripts/）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { LISTS, read, grown, grownItems, unregistered, registryProblems, checkRepo, lex, fieldInit, parseApprovals, matchApprovals, listId, APPROVAL_HEADING } from './check-shrink-only.mjs';
+import { LISTS, read, grown, grownItems, unregistered, registryProblems, checkRepo, lex, fieldInit, parseApprovals, matchApprovals, listId, APPROVAL_HEADING, RELEASE_HINT, removedLists, baseLists } from './check-shrink-only.mjs';
 
 const SET = { kind: 'set', field: 'EXEMPT' };
 const MAP = { kind: 'mapKeys', field: 'ENTRIES' };
@@ -149,4 +150,74 @@ test('绕过：批准写在别的标题下、没有原话、日期不对、标�
 test('绕过：push 事件（没有 PR 正文）任何调高都报；真仓库加了正文也不会把没调高的放进来', () => {
   assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals('').items).length, 2);
   assert.ok(checkRepo('origin/staging', undefined, body(OK1)).some((x) => x.includes('没有对应的调高')), '真仓库没调高，批准一节多写的要报');
+});
+
+// ---------------------------------------------------------------- 目标分支那一版的 LISTS（#202 审查 A）
+
+/** 临时 git 仓库：base 提交里有 scripts/check-shrink-only.mjs（只导出 LISTS）和名单文件；返回目录和 base 的提交号 */
+function repo(baseLists, files) {
+  const root = mkdtempSync(join(tmpdir(), 'shrink-repo-'));
+  const git = (...a) => execFileSync('git', a, { cwd: root, stdio: 'pipe' }).toString().trim();
+  git('init', '-q');
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  writeFileSync(join(root, 'scripts/check-shrink-only.mjs'), `export const LISTS = ${JSON.stringify(baseLists)};\n`);
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(join(root, f, '..'), { recursive: true });
+    writeFileSync(join(root, f), text);
+  }
+  git('add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '-m', 'base');
+  return { root, base: git('rev-parse', 'HEAD') };
+}
+const PF = 'crm-app/src/test/java/x/P.java';
+const PL = { file: PF, kind: 'set', field: 'EXEMPT', what: '豁免' };
+const PID = 'P.java#EXEMPT';
+
+test('正例：目标分支的 LISTS 读得出来；名单原样都在、没调高，通过；真仓库和本分支 HEAD 比也通过', () => {
+  const { root, base } = repo([PL], { [PF]: setSrc('/a', '/b') });
+  assert.deepEqual(baseLists(base, root), [PL]);
+  assert.deepEqual(checkRepo(base, root, '', [PL]), []);
+  assert.deepEqual(removedLists([PL], [PL]), []);
+  assert.deepEqual(checkRepo('HEAD', undefined, ''), []);
+});
+
+test('绕过：字段改名同时改 LISTS（EXEMPT → EXEMPT2）再加一条，报（旧名单不在了、旧字段读不出）', () => {
+  const { root, base } = repo([PL], { [PF]: setSrc('/a') });
+  writeFileSync(join(root, PF), setSrc('/a', '/b').replace('EXEMPT', 'EXEMPT2'));
+  const found = checkRepo(base, root, '', [{ ...PL, field: 'EXEMPT2' }]);
+  assert.ok(found.some((x) => x.includes('整张名单') || x.includes('不在了')), found.join('\n'));
+});
+
+test('绕过：git mv 挪路径同时改 LISTS，报（目标分支登记的那张不在了）；在批准一节写明"整张名单 有 → 无"才放行', () => {
+  const { root, base } = repo([PL], { [PF]: setSrc('/a') });
+  const NF = 'crm-app/src/test/java/y/P.java';
+  mkdirSync(join(root, 'crm-app/src/test/java/y'), { recursive: true });
+  renameSync(join(root, PF), join(root, NF));
+  writeFileSync(join(root, NF), setSrc('/a', '/b'));
+  const moved = [{ ...PL, file: NF }];
+  assert.ok(checkRepo(base, root, '', moved).some((x) => x.includes('整张名单')));
+  const ok = `${APPROVAL_HEADING}\n- ${PID} | 整张名单 | 有 → 无 | Amos 原话：「同意挪」 | 2026-12-24\n`;
+  assert.deepEqual(checkRepo(base, root, ok, moved), [], '批准了挪走；新路径 base 上没有，当第一次引入');
+});
+
+test('绕过：删整个文件（LISTS 跟着删）报；LISTS 不删也报（文件不在了）', () => {
+  const { root, base } = repo([PL], { [PF]: setSrc('/a') });
+  rmSync(join(root, PF));
+  assert.ok(checkRepo(base, root, '', []).some((x) => x.includes('整张名单')));
+  assert.ok(checkRepo(base, root, '', [PL]).some((x) => x.includes('不在了')));
+});
+
+test('绕过：目标分支有这个文件、却读不出字段（先把字段改坏合进去），不再当第一次引入', () => {
+  const { root, base } = repo([], { [PF]: 'class P { static final Set<String> OTHER = Set.of("/a"); }' });
+  writeFileSync(join(root, PF), setSrc('/a', '/b'));
+  assert.ok(checkRepo(base, root, '', [PL]).some((x) => x.includes('读不出这张名单')));
+});
+
+test('绕过：批准一节写在 ``` 代码块里不算（D1）；发版 PR（base 是 main）漏写时提示照抄各 PR 的批准一节（C）', () => {
+  const fenced = `说明\n\`\`\`\n${APPROVAL_HEADING}\n${OK1}\n${OK2}\n\`\`\`\n`;
+  assert.equal(parseApprovals(fenced).items.length, 0);
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals(fenced).items).length, 2);
+  const rel = matchApprovals(raise(HEAD_ROWS, BASE_ROWS), [], 'origin/main');
+  assert.ok(rel.every((x) => x.includes(RELEASE_HINT)));
+  assert.ok(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), [], 'origin/staging').every((x) => !x.includes(RELEASE_HINT)));
 });

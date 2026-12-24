@@ -22,6 +22,8 @@ name: ci
 on:
   pull_request:
     branches: [staging, main]
+    # edited：改 PR 正文（"## 名单调高（Amos 批准）"一节）也触发新一轮（check-shrink-only 读的是触发那一刻的正文；#202 审查 D2）
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [staging, main]
   workflow_dispatch:

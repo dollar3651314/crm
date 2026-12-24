@@ -17,13 +17,17 @@
 //   （名单写 listId，如 LeftoverRowsBaseline.java#ROWS）。脚本把这次每一处调高和这一节逐条精确匹配，多一处、少一处、数对不上都报。
 //   CI 经环境变量 PR_BODY 传 github.event.pull_request.body（不插进 run 脚本）；push 事件没有正文，任何调高都报。
 //   **这一节可以被伪造**（谁都能改 PR 正文）：脚本只保证"调高的和写明的一一对应"，Amos 是否真批了，由主会话核实 Amos 原话后才写这一节、
-//   审查对照主会话的记录把关；改了正文要重跑 CI（正文是跑 CI 那一刻的）。
+//   审查对照主会话的记录把关。读的是触发这一轮那一刻的正文：改正文（edited）会触发新一轮；在 Actions 里点"重跑"读的还是旧正文。
+//   发版 PR（base 是 main）同样只认它自己正文里的这一节：发版 PR 要把本次发版包含的各 PR 的批准一节合并照抄（#202 审查 C）。
+//   目标分支登记过的名单（读 base 上这个脚本的 LISTS）head 上必须原样都在；删掉、改名、挪路径要在这一节写"名单 | 整张名单 | 有 → 无"（#202 审查 A）。
 // **这个检查自己能被怎么骗**：
-//   拦了（反例在 .test.mjs）：Set 加一条、改一个字；Map 加一个键；冻结常量调大；rows / 冻结文件新类、新表、单条调大（别处调小凑平也报）；
+//   拦了（反例在 .test.mjs）：字段改名同时改 LISTS、git mv 同时改 LISTS、删整个文件、base 上字段读不出（不再当第一次引入）、批准写在代码块里；Set 加一条、改一个字；Map 加一个键；冻结常量调大；rows / 冻结文件新类、新表、单条调大（别处调小凑平也报）；
 //     名单字段改名或删掉、文件删掉；字段值里藏注释、字符串里带括号和分号、文本块；写了"只减不增"却没登记的新名单。
 //   拦不了（靠审查）：先在一个 PR 删掉整个文件合进 staging、下一个 PR 再加回更大的（base 上没有就当第一次引入）；
 //     名单不是字面量（拼出来、从别处读）；没写那几个词的新名单；LISTS 本身被改（改这里，审查看得见）；常量引用别的常量（只认整数字面量，认不出直接报）。
-import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join, resolve, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +52,7 @@ export const LISTS = [
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'int', field: 'EXEMPT_MAX', what: '没分页的老列表豁免上限' },
   { file: ARCH + 'ParentIbIdSpaceTest.java', kind: 'set', field: 'SKIP', what: '解析不了的 parent_ib_id 片段' },
   { file: ARCH + 'SharedRowsGuardTest.java', kind: 'set', field: 'RESTORES', what: '标了 @RestoresSharedRows 的类' },
+  { file: ARCH + 'DataScopeEndpointsTest.java', kind: 'set', field: 'WHITELIST', what: '整个控制器不查数据范围的白名单' },
   { file: 'crm-app/src/test/java/app/crm/admin/auth/AuditCategoriesTest.java', kind: 'set', field: 'KNOWN_EXTRA_HIGH', what: '权限点不是 ★、审计却标高危的已知名单' },
   { file: 'web/admin/src/config/listCatalog.json', kind: 'catalogGap', what: '列表时间筛选缺口（timeDefault 为 gap 的列表）' },
   { file: 'crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java', coveredBy: 'check-leak-baseline.mjs', what: '编号泄露已知问题（PENDING / BASELINE）' },
@@ -64,13 +69,20 @@ export const MENTIONS_ONLY = {
   [ARCH + 'AdminEndpointsListedTest.java']: '说明豁免表 adminEntryExempt.json（check-admin-entries 和目标分支比）',
   'web/admin/src/config/adminEndpoints.json': '全部接口清单（不是只减不增的名单），说明里提到豁免表',
   [ARCH + 'GapInsertTest.java']: '规则 18 的测试，名单是 GapInsertBaseline',
+  'scripts/check-shrink-only.mjs': '本检查脚本自己（名单清单 LISTS 就在这里）',
+  'scripts/check-shrink-only.test.mjs': '本检查脚本的测试（反例里写的是假名单）',
+  'scripts/check-leak-baseline.mjs': '编号泄露基线的比对脚本，名单在 ExternalIdLeakContractTest（已登记 coveredBy）',
+  'scripts/check-leak-baseline.test.mjs': '编号泄露基线比对脚本的测试',
+  'scripts/check-scan-registry.mjs': '敏感字段扫描登记表的比对脚本，登记表是 sensitive-exit-scan.json（已登记 coveredBy）',
+  'scripts/check-admin-entries.mjs': '后台入口豁免表的比对脚本，豁免表是 adminEntryExempt.json（已登记 coveredBy）',
+  'scripts/check-admin-entries.test.mjs': '后台入口豁免表比对脚本的测试',
   [ARCH + 'LeftoverRowsGuard.java']: '残留行检查本身，名单是 LeftoverRowsBaseline 和冻结文件',
   'crm-app/src/test/java/app/crm/admin/auth/SensitiveExitScanTest.java': '敏感字段扫描本身，登记表是 sensitive-exit-scan.json（check-scan-registry 比）',
   'web/admin/src/listCatalog.test.ts': '列表口径总核的测试，缺口名单是 listCatalog.json 里 timeDefault 为 gap 的列表',
 };
 
-export const MARKERS = ['只减不增', '只许删', '只许减', '只许变小', '只许变少', '只许变短'];
-const SCAN_DIRS = ['crm-app/src', 'web', 'deploy'];
+export const MARKERS = ['只减不增', '只许删', '只许减', '只许变小', '只许变少', '只许变短', '不许再加', '只能减少', '只许少'];
+const SCAN_DIRS = ['crm-app/src', 'web', 'deploy', 'scripts'];
 const SCAN_EXT = ['.java', '.json', '.txt', '.ts', '.tsx', '.mjs', '.sh', '.yml', '.yaml', '.sql'];
 
 // ---------------------------------------------------------------- Java 词法（手写，不用正则）
@@ -345,7 +357,14 @@ export function parseApprovals(body) {
   const items = [];
   const bad = [];
   if (!body) return { items, bad };
-  const lines = String(body).split('\n').map((x) => x.replace('\r', ''));
+  // 代码块（``` 围起来的）里的内容不算：说明文字里举例写的标题和条目不当真（#202 审查 D1）
+  const lines = [];
+  let fence = false;
+  for (const raw of String(body).split('\n')) {
+    const x = raw.replace('\r', '');
+    if (x.trim().startsWith('```')) { fence = !fence; lines.push(''); continue; }
+    lines.push(fence ? '' : x);
+  }
   const at = lines.findIndex((x) => x.trim() === APPROVAL_HEADING);
   if (at < 0) return { items, bad };
   if (lines.findIndex((x, k) => k > at && x.trim() === APPROVAL_HEADING) >= 0) bad.push(`PR 正文里"${APPROVAL_HEADING}"出现了两次`);
@@ -368,7 +387,11 @@ export function parseApprovals(body) {
 }
 
 /** 调高的地方和批准一节逐条精确匹配：没写批准的调高报，批准了却没调高（或数对不上）的也报 */
-export function matchApprovals(found, approvals) {
+export const RELEASE_HINT = '发版 PR 要把本次发版包含的各 PR 的批准一节合并照抄';
+
+export function matchApprovals(found, approvals, baseRef = '') {
+  // 发版 PR（base 是 main）：批准只认发版 PR 正文里照抄过来的这一节，格式和匹配规则不变（#202 审查 C，主会话定）
+  const release = String(baseRef).endsWith('main') ? `；${RELEASE_HINT}` : '';
   const key = (x) => [x.id, x.entry, x.from, x.to].join(' | ');
   const want = new Map(found.map((g) => [key(g), g]));
   const got = new Map();
@@ -377,7 +400,7 @@ export function matchApprovals(found, approvals) {
     if (got.has(key(a))) bad.push(`批准一节写了两次：${key(a)}`);
     got.set(key(a), a);
   }
-  for (const [k, g] of want) if (!got.has(k)) bad.push(`${g.where}：${g.msg}（只许删、只许改小；Amos 批准的要在 PR 正文"${APPROVAL_HEADING}"一节逐条写：- ${g.id} | ${g.entry} | ${g.from} → ${g.to} | Amos 原话：「…」 | YYYY-MM-DD）`);
+  for (const [k, g] of want) if (!got.has(k)) bad.push(`${g.where}：${g.msg}（只许删、只许改小；Amos 批准的要在 PR 正文"${APPROVAL_HEADING}"一节逐条写：- ${g.id} | ${g.entry} | ${g.from} → ${g.to} | Amos 原话：「…」 | YYYY-MM-DD${release}）`);
   for (const k of got.keys()) if (!want.has(k)) bad.push(`PR 正文"${APPROVAL_HEADING}"写了这一条，但这次没有对应的调高（多写、写错数都算）：${k}`);
   return bad;
 }
@@ -393,10 +416,10 @@ function walk(dir, root, out) {
 }
 
 /** 写了"只减不增"那几个词、却既不在 LISTS 也不在 MENTIONS_ONLY 的文件 */
-export function unregistered(root = ROOT) {
+export function unregistered(root = ROOT, lists = LISTS) {
   const files = [];
   for (const d of SCAN_DIRS) walk(d, root, files);
-  const known = new Set([...LISTS.map((l) => l.file), ...Object.keys(MENTIONS_ONLY)]);
+  const known = new Set([...lists.map((l) => l.file), ...Object.keys(MENTIONS_ONLY)]);
   return files
     .map((f) => relative(root, join(root, f)).split('\\').join('/'))
     .filter((f) => !known.has(f) && MARKERS.some((m) => readFileSync(join(root, f), 'utf8').includes(m)))
@@ -404,10 +427,10 @@ export function unregistered(root = ROOT) {
 }
 
 /** 登记表自己：文件都在（MENTIONS_ONLY 的也在）、coveredBy 的脚本在且 CI 在跑、理由够长 */
-export function registryProblems(root = ROOT) {
+export function registryProblems(root = ROOT, lists = LISTS) {
   const bad = [];
   const ci = existsSync(join(root, '.github/workflows/ci.yml')) ? readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8') : '';
-  for (const l of LISTS) {
+  for (const l of lists) {
     if (!existsSync(join(root, l.file))) bad.push(`登记的名单文件不在了：${l.file}（改名、删名单要同步改 LISTS）`);
     if (l.coveredBy) {
       if (!existsSync(join(root, 'scripts', l.coveredBy))) bad.push(`${l.file} 登记由 ${l.coveredBy} 比，但脚本不在`);
@@ -415,22 +438,70 @@ export function registryProblems(root = ROOT) {
     } else if (!['set', 'mapKeys', 'int', 'rows', 'frozenTxt', 'catalogGap'].includes(l.kind)) bad.push(`${l.file} 名单类型 ${l.kind} 不认识`);
   }
   for (const [f, why] of Object.entries(MENTIONS_ONLY)) {
-    if (!existsSync(join(root, f))) bad.push(`MENTIONS_ONLY 的文件不在了：${f}`);
+    if (root === ROOT && !existsSync(join(root, f))) bad.push(`MENTIONS_ONLY 的文件不在了：${f}`);
     if ([...why].length < 10) bad.push(`MENTIONS_ONLY ${f} 理由不到 10 个字`);
   }
   return bad;
 }
 
-export function checkRepo(baseRef, root = ROOT, prBody = '') {
+/** 名单的身份：路径、类型、字段、由哪个脚本比（四样都一样才算同一张） */
+export function listKey(l) {
+  return [l.file, l.kind ?? '', l.field ?? '', l.coveredBy ?? ''].join(' | ');
+}
+
+/**
+ * 目标分支那一版的 LISTS（#202 审查 A）：取 base 上的 scripts/check-shrink-only.mjs，放到临时目录里用子进程 import 出 LISTS。
+ * base 是目标分支（受保护，不是这个 PR 改的），执行它是安全的。base 上还没有这个脚本返回 null（第一次引入）；有脚本但取不出 LISTS 抛错。
+ */
+export function baseLists(baseRef, root = ROOT) {
+  let text;
+  try {
+    text = execFileSync('git', ['show', `${baseRef}:scripts/check-shrink-only.mjs`], { cwd: root, stdio: 'pipe' }).toString();
+  } catch {
+    return null;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'shrink-base-'));
+  try {
+    const f = join(dir, 'base.mjs');
+    writeFileSync(f, text);
+    const code = `import(${JSON.stringify(pathToFileURL(f).href)}).then((m) => process.stdout.write(JSON.stringify(m.LISTS)))`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', code], { stdio: 'pipe' }).toString();
+    const lists = JSON.parse(out);
+    if (!Array.isArray(lists)) throw new Error('LISTS 不是数组');
+    return lists;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** 目标分支登记过、head 上不在了（删掉、改名、挪路径、改类型）的名单：每张算一处"整张名单 有 → 无"，要批准 */
+export function removedLists(base, head) {
+  if (!base) return [];
+  const have = new Set(head.map(listKey));
+  return base.filter((b) => !have.has(listKey(b))).map((b) => ({
+    id: listId(b), entry: '整张名单', from: '有', to: '无', where: `目标分支登记的 ${listKey(b)}`,
+    msg: '这张名单在 head 的 LISTS 里不在了（删掉、改名、挪路径、改类型都算）',
+  }));
+}
+
+export function checkRepo(baseRef, root = ROOT, prBody = '', headLists = LISTS) {
   if (!baseRef) return ['要给 --base-ref（和哪个分支上的名单比"只许删、只许改小"）'];
   try {
     execFileSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], { cwd: root, stdio: 'pipe' });
   } catch {
     return [`取不到 ${baseRef}（先 git fetch）`];
   }
-  const bad = [...registryProblems(root), ...unregistered(root)];
+  const bad = [...registryProblems(root, headLists), ...unregistered(root, headLists)];
   const found = [];
-  for (const l of LISTS) {
+  let base0 = null;
+  try {
+    base0 = baseLists(baseRef, root);
+  } catch (e) {
+    bad.push(`读不出 ${baseRef} 上 scripts/check-shrink-only.mjs 的 LISTS：${e.message}`);
+  }
+  if (base0 === null) console.log(`${baseRef} 上还没有 scripts/check-shrink-only.mjs，名单登记当第一次引入`);
+  found.push(...removedLists(base0, headLists));
+  for (const l of headLists) {
     if (l.coveredBy || !existsSync(join(root, l.file))) continue;
     const name = `${l.file}${l.field ? '#' + l.field : ''}（${l.what}）`;
     let head;
@@ -444,23 +515,25 @@ export function checkRepo(baseRef, root = ROOT, prBody = '') {
     try {
       baseText = execFileSync('git', ['show', `${baseRef}:${l.file}`], { cwd: root, stdio: 'pipe' }).toString();
     } catch {
-      console.log(`${baseRef} 上还没有 ${l.file}，当第一次引入`);
+      if (base0 && base0.some((b) => listKey(b) === listKey(l))) bad.push(`${name}：${baseRef} 登记过这张名单，却取不到它的文件`);
+      else console.log(`${baseRef} 上还没有 ${l.file}，当第一次引入`);
       continue;
     }
     let base;
     try {
       base = read(l, baseText);
     } catch (e) {
-      console.log(`${baseRef} 上的 ${name} 读不出来（${e.message}），当第一次引入`);
+      // 目标分支有这个文件却读不出字段：不再当第一次引入（#202 审查 A：先改名字段再加回更大的）
+      bad.push(`${name}：${baseRef} 上有这个文件，但读不出这张名单（${e.message}）；名单改名、挪位置要同步改 LISTS 并在批准一节写明`);
       continue;
     }
     for (const g of grownItems(l.kind, head, base)) found.push({ ...g, id: listId(l), where: `${name} 和 ${baseRef} 比` });
   }
   const { items, bad: fmt } = parseApprovals(prBody);
-  for (const a of items) if (!LISTS.some((l) => !l.coveredBy && listId(l) === a.id)) fmt.push(`批准一节的名单 ${a.id} 不在 LISTS 里`);
+  for (const a of items) if (![...headLists, ...(base0 ?? [])].some((l) => listId(l) === a.id)) fmt.push(`批准一节的名单 ${a.id} 不在 LISTS 里（head 和目标分支都没有）`);
   const ok = found.filter((g) => items.some((a) => a.id === g.id && a.entry === g.entry && a.from === g.from && a.to === g.to));
   if (ok.length) console.log(`按 PR 正文"${APPROVAL_HEADING}"放行 ${ok.length} 处调高：\n  ${ok.map((g) => `${g.id} | ${g.entry} | ${g.from} → ${g.to}`).join('\n  ')}`);
-  return [...bad, ...fmt, ...matchApprovals(found, items)];
+  return [...bad, ...fmt, ...matchApprovals(found, items, baseRef)];
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
