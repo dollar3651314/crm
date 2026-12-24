@@ -3820,3 +3820,135 @@ test('B8-5 crm scan-logs（#175 复审 🟡2）：中途被 kill（TERM）或 Ct
     readOnly(r, sig);
   }
 });
+
+// ---------- crm loadtest（crm-prod-loadtest-flow#1：生产机没有 node，上线前压测在 node 官方镜像的临时容器里跑）----------
+/** 生产机的安装目录：.env 有 CRM_DEPLOY=production 和一个假的 CRM_TOTP_KEY；scripts 目录有六个脚本文件 */
+function loadtestHome({ launched = false, files = ['seed.mjs', 'run.mjs', 'guard.mjs', 'report.mjs', 'lists.k6.js', 'endpoints.json'] } = {}) {
+  const home = tmp('crm-lt-home-');
+  writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\nCRM_TOTP_KEY=TOTP-SECRET-VALUE-NOT-IN-ARGV\n');
+  if (launched) writeFileSync(join(home, 'LAUNCHED'), '2026-12-24T00:00:00Z\n');
+  const scripts = tmp('crm-lt-scripts-');
+  for (const f of files) writeFileSync(join(scripts, f), '');
+  return { home, scripts };
+}
+/** 在 sys() 的假系统上再换掉读 docker 网络的三个函数（真 docker 的输出格式由 CI 生产机主流程核对） */
+function loadtestSys(o = {}) {
+  const fake = sys(o);
+  writeFileSync(fake, readFileSync(fake, 'utf8') + [
+    `loadtest_net() { printf 'crm-net'; }`,
+    `loadtest_range() { printf '172.31.250.128/25'; }`,
+    `loadtest_docker_cli() { mkdir -p "$1/bin"; : > "$1/bin/docker"; }`,
+    '',
+  ].join('\n'));
+  return fake;
+}
+const LT_OFF = (d) => d.mysqlIn().filter((s) => s.includes("SET status = 'DISABLED'") && s.includes("lt-admin@loadtest.invalid"));
+const ltRun = (d) => d.calls().split('\n').filter((l) => l.startsWith('run --rm --name crm-loadtest-'));
+
+test('loadtest run：白名单先加 crm 网络的动态地址段（备注 loadtest 开头）→ node 容器接进 crm 网络跑 run.mjs --pre-launch → 删掉那一行、停用压测管理员；2FA 钥匙只经环境变量', () => {
+  const { home, scripts } = loadtestHome();
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts, '--formal', '--vus', '20'], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const bodies = d.execIn();
+  assert.deepEqual(bodies.map((b) => [b.action, b.cidr, b.allowEmpty, b.operator]), [['add', '172.31.250.128/25', true, 'Amos'], ['remove', '172.31.250.128/25', true, 'Amos']]);
+  assert.ok(bodies[0].note.startsWith('loadtest'), '备注要 loadtest 开头（压测脚本按它认"压测用的行"）');
+  const runs = ltRun(d);
+  assert.equal(runs.length, 1);
+  assert.match(runs[0], / --network crm-net /);
+  assert.match(runs[0], /node:22-bookworm-slim@sha256:[0-9a-f]{64} node \/opt\/crm-loadtest\/run\.mjs --pre-launch --formal --vus 20$/);
+  assert.match(runs[0], / -e CRM_TOTP_KEY /);
+  assert.match(runs[0], / -v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock /);
+  assert.ok(runs[0].includes(` -v ${scripts}:/opt/crm-loadtest:ro `) || runs[0].includes(':/opt/crm-loadtest:ro '));
+  assert.doesNotMatch(d.calls(), /TOTP-SECRET-VALUE/, '2FA 钥匙的值不进 docker 的命令行');
+  assert.doesNotMatch(r.stdout + r.stderr, /TOTP-SECRET-VALUE/);
+  assert.equal(LT_OFF(d).length, 1, '压完停用压测管理员');
+  assert.match(r.stdout, /报告：.*\/loadtest\/loadtest-report\.md/);
+});
+
+test('loadtest run：压测失败（node 容器退出非 0）照样删白名单那一行、停用压测管理员，退出码非 0', () => {
+  const { home, scripts } = loadtestHome();
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([]), fail: 'node /opt/crm-loadtest/run.mjs' });
+  const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.notEqual(r.status, 0);
+  assert.deepEqual(d.execIn().map((b) => b.action), ['add', 'remove']);
+  assert.equal(LT_OFF(d).length, 1);
+});
+
+test('loadtest seed：不碰白名单，node 容器跑 seed.mjs --pre-launch（参数原样，--pre-launch 只带一次）', () => {
+  const { home, scripts } = loadtestHome();
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  const r = crm(['loadtest', 'seed', '--operator', 'Amos', '--scripts', scripts, '--pre-launch', '--scale', '0.001', '--months', '12'], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(d.execIn(), []);
+  const runs = ltRun(d);
+  assert.equal(runs.length, 1);
+  assert.match(runs[0], /node \/opt\/crm-loadtest\/seed\.mjs --pre-launch --scale 0\.001 --months 12$/);
+});
+
+test('loadtest 拒绝：不是生产机、已上线（有 LAUNCHED）、--scripts 缺文件、用法错、不在允许名单——都不起 node 容器、不碰白名单', () => {
+  // 测试服（.env 没有 CRM_DEPLOY=production）
+  let { home, scripts } = loadtestHome();
+  writeFileSync(join(home, '.env'), 'CRM_TOTP_KEY=x\n');
+  let d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  let r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /只给生产机/);
+  assert.equal(d.calls(), '');
+  // 已上线
+  ({ home, scripts } = loadtestHome({ launched: true }));
+  d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  r = crm(['loadtest', 'seed', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /已上线/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  assert.doesNotMatch(d.calls(), /^run --rm/m, '没起 node 容器');
+  // 脚本目录缺文件
+  ({ home, scripts } = loadtestHome({ files: ['seed.mjs'] }));
+  d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 2);
+  assert.match(r.stdout, /没有 run\.mjs/);
+  assert.doesNotMatch(d.calls(), /^run --rm/m, '没起 node 容器');
+  // 用法错
+  ({ home, scripts } = loadtestHome());
+  for (const args of [['loadtest'], ['loadtest', 'go'], ['loadtest', 'run', '--operator', 'Amos'], ['loadtest', 'finish', '--operator', 'Amos', '--scripts', scripts]]) {
+    d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+    r = crm(args, loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+    assert.equal(r.status, 2, args.join(' '));
+    assert.doesNotMatch(d.calls(), /^run --rm/m, '没起 node 容器');
+  }
+  // 不在允许名单
+  d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+  r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys({ logs: { 70: accepted('amos', FP_BOB) } }), d, { CRM_HOME: home });
+  assert.equal(r.status, 1);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
+  assert.doesNotMatch(d.calls(), /^run --rm/m, '没起 node 容器');
+});
+
+test('loadtest finish（进程被杀没收尾时）：停用压测管理员、只删备注 loadtest 开头的白名单行', () => {
+  const { home } = loadtestHome();
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([{ cidr: '172.31.250.128/25', note: 'loadtest（crm loadtest run 临时加，压完自动删）' }, { cidr: '203.0.113.7', note: 'Amos 办公室' }]) });
+  const r = crm(['loadtest', 'finish', '--operator', 'Amos'], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(LT_OFF(d).length, 1);
+  assert.deepEqual(d.execIn().map((b) => [b.action, b.cidr ?? '']), [['list', ''], ['remove', '172.31.250.128/25']]);
+  assert.match(r.stdout, /删了 1 行/);
+});
+
+test('admin-init 遇到"在职超管只有压测账号"（LOADTEST_ADMIN_ACTIVE）：照 crm-app 的原因说（先 crm loadtest finish），不说"链接已被别人用掉"', () => {
+  const d = fakeDocker('', resolved(), { exec: httpJson(409, { code: 'LOADTEST_ADMIN_ACTIVE', message: '在职超管只有压测账号（@loadtest.invalid，压测没收尾）：先执行 sudo crm loadtest finish --operator <姓名> 停用它，再建首位超管' }) });
+  const r = crm(ADMIN_INIT, sys(), d, { SUDO_USER: 'amos' });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /✗ 没有建（409）：在职超管只有压测账号.*crm loadtest finish/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin'], '只调了这一次');
+  assert.doesNotMatch(r.stdout, /链接已被别人用掉/);
+});
+
+test('crm loadtest 用的两个镜像钉了版本和 digest', () => {
+  const src = readFileSync(CRM, 'utf8');
+  for (const v of ['LOADTEST_NODE_IMAGE', 'LOADTEST_DOCKER_CLI_IMAGE']) {
+    const line = src.split('\n').find((l) => l.startsWith(`${v}=`));
+    assert.match(line ?? '', /^[A-Z_]+='[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}'$/, v);
+  }
+});

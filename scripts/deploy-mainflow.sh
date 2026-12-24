@@ -2,6 +2,7 @@
 # 生产机主流程演示（第 8 批 B8-1，C166）：在 CI 的一次性 Ubuntu 虚拟机上，照 Amos 在空机器上的顺序真跑一遍
 #   ① sudo crm install --production → ② sudo crm setup（中文向导，隐藏输入）→ ③ 定时器的 crm update 拉镜像、第一次启动
 #   → ④ sudo crm operators list → ⑤ 再发一版、定时器换上 → ⑥ sudo crm rollback --confirm 回到上一版 → ⑦ sudo crm update --resume 回到最新版
+#   → ⑧ sudo crm admin-ip → ⑨ sudo crm loadtest seed / run（上线前压测）→ crm admin-init 建首位超管 → 之后压测按已上线拒
 # 只在 CI 里跑（会写 /opt/crm、/etc/systemd、开 crm 的定时器、装 auditd 锁 loginuid、占 80 / 443），本机和服务器上都不要跑。
 #
 # 和真生产机不一样的地方（都是 CI 做不到或不该做的，逐条写在这里，审查看得见）：
@@ -217,8 +218,30 @@ as_operator admin-ip remove 127.0.0.1 --operator CI --allow-empty | grep -q '合
 [ "$(login_status)" = 403 ] || fail "删空后后台登录应回到 403"
 echo "✓ crm admin-ip 主流程走通"
 
+step "⑨ 上线前压测（crm-prod-loadtest-flow#1）：和 Amos 同一条命令 sudo crm loadtest seed / run（node 官方镜像的临时容器、接进 crm 网络直连 crm-app）"
+# 和真生产机一样的顺序：首次部署之后、建首位超管之前压（Q3）；规模只够走通（正式压测的规模、时长由 Amos 在生产机上按运维手册第 9 节给）
+# 脚本目录：Amos 按运维手册下载到生产机上；这里用这次检出的 scripts/loadtest（同一份文件）
+LT_DIR="$PWD/scripts/loadtest"
+as_operator loadtest seed --operator CI --scripts "$LT_DIR" --scale 0.0005 --months 1 || fail "crm loadtest seed 没成功"
+as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke --vus 4 --duration 20s || fail "crm loadtest run 没成功"
+sudo test -s "$HOME_DIR/loadtest/loadtest-report.md" || fail "没有压测报告"
+grep -q '直连 crm-app' <(sudo cat "$HOME_DIR/loadtest/loadtest-report.md") || fail "报告里没写明直连 crm-app（不含 web 这一层）"
+$CRM admin-ip list | tee /dev/stderr | grep -q '白名单是空的' || fail "压完白名单里压测那一行应已删掉"
+# shellcheck disable=SC2016 # 这段在容器里展开
+lt_status=$(docker exec crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql -ucrm crm -N -B -e "SELECT status FROM staff WHERE email_lc = '"'lt-admin@loadtest.invalid'"'"')
+[ "$lt_status" = DISABLED ] || fail "压完压测管理员应是停用的（实际 ${lt_status:-没有这一行}）"
+echo "✓ 压测走通：白名单空、压测管理员已停用"
+step "  压完建首位超管：crm admin-init 不被压测管理员挡住（邀请链接不打进日志）"
+out=$(as_operator admin-init --email amos@mainflow.invalid --name Amos --operator CI --confirm) || { grep -v 'invite' <<<"$out"; fail "压测之后 admin-init 没建成"; }
+grep -q '已建首位超管' <<<"$out" || fail "admin-init 没说已建首位超管"
+step "  建了首位超管以后：压测按已上线拒（库里有压测以外的员工）"
+set +e; out=$(as_operator loadtest seed --operator CI --scripts "$LT_DIR" --scale 0.0005 --months 1 2>&1); rc=$?; set -e
+echo "$out" | tail -3
+[ "$rc" = 2 ] && grep -q '按已上线对待' <<<"$out" || fail "建了首位超管以后 crm loadtest seed 应按已上线拒（退出码 $rc）"
+echo "✓ 首位超管建成后，压测一律拒"
+
 step "加固检查（只读）"
 $CRM harden-check || true
 
 echo
-echo "主流程通过：install --production → setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume"
+echo "主流程通过：install --production → setup → 自动发布启动 → operators list → 再发一版 → rollback → update --resume → admin-ip → 上线前压测 → 首位超管"

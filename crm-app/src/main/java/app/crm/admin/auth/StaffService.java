@@ -636,7 +636,13 @@ public class StaffService {
     owners.claim(lc);
     EmailOwners.Owner holder = owners.owner(lc);
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
-    if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
+    int activeSa = repo.activeSuperAdmins();
+    // 在职的只有压测账号（压测造数建的 @loadtest.invalid 超管，压测收尾时停用；收尾没跑完才会还在职，crm-prod-loadtest-flow#1）：单独说，
+    // 免得服务器命令把它当成"链接被别人用掉"
+    if (activeSa > 0 && activeSa == repo.activeLoadtestSuperAdmins()) {
+      throw new BizException(409, "LOADTEST_ADMIN_ACTIVE", "在职超管只有压测账号（@" + StaffAuthRepo.LOADTEST_DOMAIN + "，压测没收尾）：先执行 sudo crm loadtest finish --operator <姓名> 停用它，再建首位超管");
+    }
+    if (activeSa > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
     // 邀请已作废的旧记录不算占用：腾出邮箱、旧记录保留，下面新建一条（Amos 12-10 默认②，和后台新建员工一样）
