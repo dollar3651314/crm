@@ -61,6 +61,32 @@ test('绕过：自己包一层（f() { $CRM "$@"; } 再 f restore；g() { as_ope
   assert.deepEqual(calls(HEAD + 'h() { $CRM update; }\nh\n'), ['$CRM update']);
 });
 
+test('绕过：数组变量 "${X[@]}" / ${X[*]}、declare / typeset / local -r 赋值（#199 审查 🟡A）', () => {
+  assert.deepEqual(calls('C=(sudo /opt/crm/crm)\n"${C[@]}" restore f\n${C[*]} update\n'), ['${C[@]} restore', '${C[*]} update']);
+  for (const decl of ['declare', 'declare -r', 'typeset', 'local -r', 'readonly']) {
+    assert.deepEqual(calls(`${decl} C2="sudo /opt/crm/crm"\n$C2 rollback --confirm\n`), ['$C2 rollback'], decl);
+  }
+  // 数组经 lock_retry 照样不报
+  assert.deepEqual(calls('C=(sudo /opt/crm/crm)\nlock_retry "${C[@]}" restore f\n'), []);
+});
+
+test('绕过：包一层的函数用 "${@}"、$@、$*、"$*" 转发参数，或 main "${@}"（#199 审查 🟡A）', () => {
+  for (const fwd of ['"${@}"', '$@', '$*', '"$*"', '${*}']) {
+    assert.deepEqual(calls(HEAD + `f() { $CRM ${fwd}; }\nf restore x\n`), ['f restore'], fwd);
+    assert.deepEqual(calls(HEAD + `op3() { sudo bash -c 'source "$F"; main ${fwd}' _ ${fwd}; }\nop3 update\n`), ['op3 update'], fwd);
+  }
+});
+
+test('绕过：deploy/crm 的 main 把拿锁子命令写成多行 case 分支，照样认出来（#199 审查 🟡A）', () => {
+  const src = 'backup_lock() { :; }\ncmd_x() {\n  backup_lock\n}\ncmd_y() {\n  :\n}\nmain() {\n  case "$1" in\n    multi-x)\n      shift\n      cmd_x "$@"\n      ;;\n    y | yy)\n      cmd_y\n      ;;\n    one) shift; cmd_x "$@" ;;\n  esac\n}\n';
+  assert.deepEqual(lockingSubcommands(src), ['multi-x', 'one']);
+});
+
+test('sudo 是透明前缀：lock_retry sudo /opt/crm/crm …、lock_retry sudo -E $CRM … 不报；没有 lock_retry 的 sudo -E /opt/crm/crm 照报（#199 审查 🟡B）', () => {
+  assert.deepEqual(calls(HEAD + 'lock_retry sudo /opt/crm/crm restore f\nlock_retry sudo -E $CRM update\nlock_retry sudo sudo /opt/crm/crm backup\n'), []);
+  assert.deepEqual(calls(HEAD + 'sudo -E /opt/crm/crm restore f\necho lock_retry; sudo /opt/crm/crm update\n'), ['/opt/crm/crm restore', '/opt/crm/crm update']);
+});
+
 test('绕过：lock_retry 写在字符串里、写在注释里、写在别的词后面都不算经过封装', () => {
   assert.equal(calls(HEAD + 'echo "lock_retry" $CRM update\n').length, 1);
   assert.equal(calls(HEAD + '$CRM update # lock_retry\n').length, 1);

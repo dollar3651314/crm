@@ -172,12 +172,8 @@ queue_empty() { sudo test ! -s "$HOME_DIR/.ops-queue" || { sudo cat "$HOME_DIR/.
 step "⑥ sudo crm rollback --operator CI：先看计划，再 --confirm（定时器正在更新时拿不到锁就重试）"
 set +e; lock_retry as_operator rollback --operator CI; rc=$?; set -e
 [ "$rc" = 2 ] || fail "不带 --confirm 应只打印计划、退出码 2（实际 $rc）"
-ok=0
-for _ in $(seq 1 12); do
-  if lock_retry as_operator rollback --operator CI --confirm; then ok=1; break; fi
-  sleep 10
-done
-[ "$ok" = 1 ] || fail "回滚没成功"
+# 拿不到锁的重试只在 lock_retry 里一层（#199 审查 🟡C：原来外面还套 12 × 10 秒，两层叠加）
+lock_retry as_operator rollback --operator CI --confirm || fail "回滚没成功"
 [ "$(running_rev)" = 1111111 ] || fail "回滚后跑的不是第一版（$(running_rev)）"
 sudo test -f "$HOME_DIR/.paused" || fail "回滚后没有暂停记号"
 out=$(lock_retry $CRM update)
@@ -189,13 +185,8 @@ queue_empty
 echo "✓ 回滚的审计已报进 crm-app"
 
 step "⑦ sudo crm update --resume --operator CI：恢复自动更新，回到 production 标签（第二版）"
-ok=0
-for _ in $(seq 1 12); do
-  if sudo test ! -f "$HOME_DIR/.paused"; then ok=1; break; fi
-  lock_retry as_operator update --resume --operator CI && { ok=1; break; }
-  sleep 10
-done
-[ "$ok" = 1 ] || fail "恢复自动更新没成功"
+# 重试只在 lock_retry 里一层（#199 审查 🟡C）；--resume 已删掉暂停记号、之后那次更新没成功的，下面 wait_for 等定时器换上第二版
+lock_retry as_operator update --resume --operator CI || sudo test ! -f "$HOME_DIR/.paused" || fail "恢复自动更新没成功（还在暂停）"
 wait_for 600 "回到第二版" rev_is 2222222
 app_healthy || fail "恢复后 crm-app 不健康"
 sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加文件还在"
