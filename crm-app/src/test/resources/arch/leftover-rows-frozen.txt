@@ -1,6 +1,8 @@
 # 残留行存量名单逐条冻结（#145 复审，主会话 12-23 定）：LeftoverRowsBaseline.ROWS 里每个类、每个键的数只许 ≤ 这里的数；
 # 新类、新键、单条调大都报（arch/LeftoverRowsGuardTest#baselineEntriesFrozen）。这份只许删行、改小，不许加行、改大。
 # 格式：类名 键=行数 ...（fund_tx_active 是进行中资金单上限）
+# Amos 2026-12-24 同意 6 个类的初次量值（TopUpPayoutReconTest、TransferReconDbTest、WalletClawConcurrencyDbTest、WithdrawalSuspendQdDbTest、IbApplyConcurrencyDbTest、MtOpenDbTest）：
+# 为什么删不掉、为什么要独立数据，逐条见 crm #145 PR 正文"初次量值"一节；之后照旧只许删行、改小。
 app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
 app.crm.admin.auth.AdminKycTest customer=53 staff=62
 app.crm.admin.auth.AdminLoginTest staff=20
@@ -51,7 +53,7 @@ app.crm.admin.auth.StarRefusalAuditTest staff=13
 app.crm.admin.auth.TeamScopeTest customer=3 staff=9
 app.crm.admin.auth.TemplateAdminTest staff=21
 app.crm.admin.auth.TopUpMakeupTest customer=18 staff=9 fund_tx=19
-app.crm.admin.auth.TopUpPayoutReconTest customer=10 staff=15 fund_tx=26 fund_tx_active=3
+app.crm.admin.auth.TopUpPayoutReconTest customer=11 staff=16 fund_tx=30 fund_tx_active=3
 app.crm.admin.auth.TransferRejudgeTest customer=4 staff=6 fund_tx=5
 app.crm.customer.FirstDepositDbTest customer=9 fund_tx=47
 app.crm.customer.IbPromoDbTest staff=2
@@ -66,7 +68,8 @@ app.crm.funds.contract.FundsListRangeDbTest customer=5 staff=5 fund_tx=30
 app.crm.funds.contract.RestoreConfirmDbTest customer=17 staff=38 fund_tx=21
 app.crm.funds.contract.RestoreGateTransferDbTest customer=8 staff=3 fund_tx=17 fund_tx_active=7
 app.crm.funds.contract.RestoreGateWithdrawDbTest customer=15 staff=16 fund_tx=17 fund_tx_active=15
-app.crm.funds.contract.TransferReconDbTest customer=11 fund_tx=11
+app.crm.funds.contract.TransferReconDbTest customer=12 fund_tx=12
+app.crm.funds.contract.WalletClawConcurrencyDbTest customer=5
 app.crm.funds.contract.WalletOpsConcurrencyContractTest customer=15
 app.crm.funds.contract.WalletOpsContractTest customer=15
 app.crm.funds.contract.WalletOpsTxContractTest customer=4
@@ -80,7 +83,7 @@ app.crm.funds.contract.WithdrawalPayoutTg1DbTest customer=5 staff=5 fund_tx=5 fu
 app.crm.funds.contract.WithdrawalSubmitChecksDbTest customer=18 staff=16 fund_tx=25 fund_tx_active=19
 app.crm.funds.contract.WithdrawalSuspendAcDbTest customer=7 staff=7 fund_tx=7 fund_tx_active=2
 app.crm.funds.contract.WithdrawalSuspendContractTest customer=23 staff=24 fund_tx=25 fund_tx_active=17
-app.crm.funds.contract.WithdrawalSuspendQdDbTest customer=2 staff=2 fund_tx=2
+app.crm.funds.contract.WithdrawalSuspendQdDbTest customer=7 staff=4 fund_tx=10
 app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest customer=1 staff=1 fund_tx=1 fund_tx_active=1
 app.crm.funds.internal.FundsHealthSnapshotDbTest customer=1 fund_tx=2 fund_tx_active=1
 app.crm.funds.transfer.TransferDbTest customer=19 fund_tx=24 fund_tx_active=11
@@ -101,7 +104,7 @@ app.crm.portal.PortalRegisterTest customer=9
 app.crm.portal.PortalReworkTest customer=12 staff=1
 app.crm.portal.PortalWithdrawEmailHoldTest customer=1
 app.crm.portal.RestoreGatePortalHttpTest customer=1
-app.crm.rebate.IbApplyConcurrencyDbTest customer=139 staff=145
+app.crm.rebate.IbApplyConcurrencyDbTest customer=146 staff=149
 app.crm.rebate.IbMoveDbTest customer=71 staff=47
 app.crm.rebate.RebateConcurrencyDbTest customer=40 staff=100
 app.crm.rebate.RebateMainPathDbTest customer=8 staff=4
@@ -125,5 +128,5 @@ app.crm.recon.ReconDiffsDbTest customer=4
 app.crm.risk.internal.RiskRestrictionDbTest customer=7 staff=5 fund_tx=2 fund_tx_active=2
 app.crm.sales.PerfEventsDbTest customer=3
 app.crm.tradeacct.MtLeverageDbTest customer=19
-app.crm.tradeacct.MtOpenDbTest customer=23
+app.crm.tradeacct.MtOpenDbTest customer=25
 app.crm.tradeacct.MtTradeGapsDbTest customer=5

@@ -26,7 +26,8 @@ final class LeftoverRowsBaseline {
 
   /** 冻结时的条目数、总行数（只许变小，LeftoverRowsGuardTest 核） */
   static final int FROZEN_ENTRIES = 127;
-  static final int FROZEN_TOTAL = 4890;
+  /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
+  static final int FROZEN_TOTAL = 4926;
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -79,7 +80,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.admin.auth.TeamScopeTest", "customer", 3, "staff", 9),
       e("app.crm.admin.auth.TemplateAdminTest", "staff", 21),
       e("app.crm.admin.auth.TopUpMakeupTest", "customer", 18, "staff", 9, "fund_tx", 19),
-      e("app.crm.admin.auth.TopUpPayoutReconTest", "customer", 10, "staff", 15, "fund_tx", 26, ACTIVE, 3),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.admin.auth.TopUpPayoutReconTest", "customer", 11, "staff", 16, "fund_tx", 30, ACTIVE, 3),
       e("app.crm.admin.auth.TransferRejudgeTest", "customer", 4, "staff", 6, "fund_tx", 5),
       e("app.crm.customer.FirstDepositDbTest", "customer", 9, "fund_tx", 47),
       e("app.crm.customer.IbPromoDbTest", "staff", 2),
@@ -94,7 +96,10 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.RestoreConfirmDbTest", "customer", 17, "staff", 38, "fund_tx", 21),
       e("app.crm.funds.contract.RestoreGateTransferDbTest", "customer", 8, "staff", 3, "fund_tx", 17, ACTIVE, 7),
       e("app.crm.funds.contract.RestoreGateWithdrawDbTest", "customer", 15, "staff", 16, "fund_tx", 17, ACTIVE, 15),
-      e("app.crm.funds.contract.TransferReconDbTest", "customer", 11, "fund_tx", 11),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.funds.contract.TransferReconDbTest", "customer", 12, "fund_tx", 12),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.funds.contract.WalletClawConcurrencyDbTest", "customer", 5),
       e("app.crm.funds.contract.WalletOpsConcurrencyContractTest", "customer", 15),
       e("app.crm.funds.contract.WalletOpsContractTest", "customer", 15),
       e("app.crm.funds.contract.WalletOpsTxContractTest", "customer", 4),
@@ -108,7 +113,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.WithdrawalSubmitChecksDbTest", "customer", 18, "staff", 16, "fund_tx", 25, ACTIVE, 19),
       e("app.crm.funds.contract.WithdrawalSuspendAcDbTest", "customer", 7, "staff", 7, "fund_tx", 7, ACTIVE, 2),
       e("app.crm.funds.contract.WithdrawalSuspendContractTest", "customer", 23, "staff", 24, "fund_tx", 25, ACTIVE, 17),
-      e("app.crm.funds.contract.WithdrawalSuspendQdDbTest", "customer", 2, "staff", 2, "fund_tx", 2),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.funds.contract.WithdrawalSuspendQdDbTest", "customer", 7, "staff", 4, "fund_tx", 10),
       e("app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest", "customer", 1, "staff", 1, "fund_tx", 1, ACTIVE, 1),
       e("app.crm.funds.internal.FundsHealthSnapshotDbTest", "customer", 1, "fund_tx", 2, ACTIVE, 1),
       e("app.crm.funds.transfer.TransferDbTest", "customer", 19, "fund_tx", 24, ACTIVE, 11),
@@ -129,7 +135,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.portal.PortalReworkTest", "customer", 12, "staff", 1),
       e("app.crm.portal.PortalWithdrawEmailHoldTest", "customer", 1),
       e("app.crm.portal.RestoreGatePortalHttpTest", "customer", 1),
-      e("app.crm.rebate.IbApplyConcurrencyDbTest", "customer", 139, "staff", 145),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.rebate.IbApplyConcurrencyDbTest", "customer", 146, "staff", 149),
       e("app.crm.rebate.IbMoveDbTest", "customer", 71, "staff", 47),
       e("app.crm.rebate.RebateConcurrencyDbTest", "customer", 40, "staff", 100),
       e("app.crm.rebate.RebateMainPathDbTest", "customer", 8, "staff", 4),
@@ -153,7 +160,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.risk.internal.RiskRestrictionDbTest", "customer", 7, "staff", 5, "fund_tx", 2, ACTIVE, 2),
       e("app.crm.sales.PerfEventsDbTest", "customer", 3),
       e("app.crm.tradeacct.MtLeverageDbTest", "customer", 19),
-      e("app.crm.tradeacct.MtOpenDbTest", "customer", 23),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.tradeacct.MtOpenDbTest", "customer", 25),
       e("app.crm.tradeacct.MtTradeGapsDbTest", "customer", 5));
 
   private static Map.Entry<String, Map<String, Integer>> e(String cls, Object... kv) {
