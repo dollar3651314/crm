@@ -220,8 +220,15 @@ echo "✓ crm admin-ip 主流程走通"
 
 step "⑨ 上线前压测（crm-prod-loadtest-flow#1）：和 Amos 同一条命令 sudo crm loadtest seed / run（node 官方镜像的临时容器、接进 crm 网络直连 crm-app）"
 # 和真生产机一样的顺序：首次部署之后、建首位超管之前压（Q3）；规模只够走通（正式压测的规模、时长由 Amos 在生产机上按运维手册第 9 节给）
-# 脚本目录：Amos 按运维手册下载到生产机上；这里用这次检出的 scripts/loadtest（同一份文件）
-LT_DIR="$PWD/scripts/loadtest"
+# 脚本目录：Amos 按运维手册第 9 节下载到 /opt/crm/loadtest-scripts（属 root）；这里从这次检出的 scripts/loadtest 拷同一提交的文件到同一位置
+# 检出目录属 runner（不属 root）：crm loadtest 应拒（审查 🟡1，node 容器拿着 docker.sock，脚本等于 root 权限）
+set +e; out=$(as_operator loadtest seed --operator CI --scripts "$PWD/scripts/loadtest" --scale 0.0005 --months 1 2>&1); rc=$?; set -e
+echo "$out" | tail -2
+[ "$rc" = 2 ] && grep -q '要属 root' <<<"$out" || fail "不属 root 的脚本目录 crm loadtest 应拒（退出码 $rc）"
+# 和运维手册第 9 节一样放进属 root 的目录（手册是 sudo curl 下载，这里从检出目录拷同一提交的文件），权限 755 / 644
+LT_DIR=/opt/crm/loadtest-scripts
+sudo install -d -o root -g root -m 755 "$LT_DIR"
+for f in seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json; do sudo install -o root -g root -m 644 "scripts/loadtest/$f" "$LT_DIR/$f"; done
 as_operator loadtest seed --operator CI --scripts "$LT_DIR" --scale 0.0005 --months 1 || fail "crm loadtest seed 没成功"
 as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke --vus 4 --duration 20s || fail "crm loadtest run 没成功"
 sudo test -s "$HOME_DIR/loadtest/loadtest-report.md" || fail "没有压测报告"
@@ -231,6 +238,63 @@ $CRM admin-ip list | tee /dev/stderr | grep -q '白名单是空的' || fail "压
 lt_status=$(docker exec crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql -ucrm crm -N -B -e "SELECT status FROM staff WHERE email_lc = '"'lt-admin@loadtest.invalid'"'"')
 [ "$lt_status" = DISABLED ] || fail "压完压测管理员应是停用的（实际 ${lt_status:-没有这一行}）"
 echo "✓ 压测走通：白名单空、压测管理员已停用"
+step "  压到一半按 Ctrl-C（审查 🟡3）：在伪终端里跑同一条 crm loadtest run，k6 起来后往终端写 Ctrl-C——压测容器都停、白名单删掉、压测管理员停用"
+# 伪终端：和 Amos 在 SSH 里按 Ctrl-C 一样由终端给前台进程组发 SIGINT（sudo 用 use_pty 时它把 ^C 转进自己的伪终端，效果相同）
+python3 - "$LT_DIR" <<'PY' || fail "压到一半按 Ctrl-C 没按预期停下、收尾"
+import os, pty, select, subprocess, sys, time
+lt_dir = sys.argv[1]
+cmd = ['sudo', 'bash', '-c', 'source /opt/crm/crm; check_operator() { identify; }; main "$@"', '_',
+       'loadtest', 'run', '--operator', 'CI', '--scripts', lt_dir, '--smoke', '--vus', '2', '--duration', '300s']
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out = b''
+def pump(t):
+    global out
+    end = time.time() + t
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.5)
+        if r:
+            try:
+                b = os.read(fd, 4096)
+            except OSError:
+                return False
+            if not b:
+                return False
+            out += b
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            return False
+    return True
+def k6_running():
+    return subprocess.run(['docker', 'ps', '-q', '-f', 'label=app.crm.loadtest=k6'], capture_output=True, text=True).stdout.strip() != ''
+deadline = time.time() + 180
+while time.time() < deadline and not k6_running():
+    if not pump(1):
+        sys.stdout.write(out.decode(errors='replace')); print('✗ k6 还没起来 crm loadtest run 就退出了'); sys.exit(1)
+if not k6_running():
+    sys.stdout.write(out.decode(errors='replace')); print('✗ 180 秒内 k6 没起来'); sys.exit(1)
+time.sleep(3)
+t0 = time.time()
+os.write(fd, b'\x03')
+alive = pump(60)
+took = time.time() - t0
+sys.stdout.write(out.decode(errors='replace'))
+if alive:
+    os.kill(pid, 9); print('✗ 按 Ctrl-C 60 秒后 crm loadtest run 还没退出'); sys.exit(1)
+try:
+    os.waitpid(pid, 0)
+except ChildProcessError:
+    pass
+print(f'按 Ctrl-C 后 {took:.1f} 秒退出')
+left = subprocess.run(['sh', '-c', "docker ps -a -q -f name='^crm-loadtest-'; docker ps -a -q -f label=app.crm.loadtest=k6"], capture_output=True, text=True).stdout.strip()
+if left:
+    print('✗ 还有压测容器没停：' + left.replace('\n', ' ')); sys.exit(1)
+PY
+$CRM admin-ip list | grep -q '白名单是空的' || fail "Ctrl-C 之后白名单里压测那一行应已删掉"
+# shellcheck disable=SC2016 # 这段在容器里展开
+lt_status=$(docker exec crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_PASSWORD" mysql -ucrm crm -N -B -e "SELECT status FROM staff WHERE email_lc = '"'lt-admin@loadtest.invalid'"'"')
+[ "$lt_status" = DISABLED ] || fail "Ctrl-C 之后压测管理员应是停用的（实际 ${lt_status:-没有这一行}）"
+echo "✓ 压到一半 Ctrl-C：压测容器都停了、白名单空、压测管理员已停用"
 step "  压完建首位超管：crm admin-init 不被压测管理员挡住（邀请链接不打进日志）"
 out=$(as_operator admin-init --email amos@mainflow.invalid --name Amos --operator CI --confirm) || { grep -v 'invite' <<<"$out"; fail "压测之后 admin-init 没建成"; }
 grep -q '已建首位超管' <<<"$out" || fail "admin-init 没说已建首位超管"

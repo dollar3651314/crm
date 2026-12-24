@@ -1,8 +1,8 @@
 // deploy/crm 最小版的测试（node --test deploy/crm.test.mjs）：在临时目录里演练和真装，用假的 docker 命令记录调用，不碰 /opt、不碰真的 Docker。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, symlinkSync, chmodSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, symlinkSync, chmodSync, mkdirSync, readdirSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3823,27 +3823,34 @@ test('B8-5 crm scan-logs（#175 复审 🟡2）：中途被 kill（TERM）或 Ct
 
 // ---------- crm loadtest（crm-prod-loadtest-flow#1：生产机没有 node，上线前压测在 node 官方镜像的临时容器里跑）----------
 /** 生产机的安装目录：.env 有 CRM_DEPLOY=production 和一个假的 CRM_TOTP_KEY；scripts 目录有六个脚本文件 */
-function loadtestHome({ launched = false, files = ['seed.mjs', 'run.mjs', 'guard.mjs', 'report.mjs', 'lists.k6.js', 'endpoints.json'] } = {}) {
+const LT_FILES = ['seed.mjs', 'run.mjs', 'guard.mjs', 'report.mjs', 'lists.k6.js', 'endpoints.json'];
+const LT_SRC = join(dirname(CRM), '..', 'scripts', 'loadtest');
+/** 假的生产机安装目录 + 脚本目录（脚本是仓库里 scripts/loadtest/ 的真文件，校验值对得上） */
+function loadtestHome({ launched = false, files = LT_FILES } = {}) {
   const home = tmp('crm-lt-home-');
   writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\nCRM_TOTP_KEY=TOTP-SECRET-VALUE-NOT-IN-ARGV\n');
   if (launched) writeFileSync(join(home, 'LAUNCHED'), '2026-12-24T00:00:00Z\n');
   const scripts = tmp('crm-lt-scripts-');
-  for (const f of files) writeFileSync(join(scripts, f), '');
+  for (const f of files) writeFileSync(join(scripts, f), readFileSync(join(LT_SRC, f)));
   return { home, scripts };
 }
-/** 在 sys() 的假系统上再换掉读 docker 网络的三个函数（真 docker 的输出格式由 CI 生产机主流程核对） */
+/** 在 sys() 的假系统上再换掉读 docker 网络的三个函数（真 docker 的输出格式由 CI 生产机主流程核对）；
+ *  o.badOwner：这些路径（结尾匹配）当成"不属 root 或别人能写"，其余当成属 root（测试机上的临时文件不属 root） */
 function loadtestSys(o = {}) {
-  const fake = sys(o);
+  const { badOwner = [], ...rest } = o;
+  const fake = sys(rest);
+  const bad = badOwner.map((x) => `*'${x}') return 1 ;;`).join(' ');
   writeFileSync(fake, readFileSync(fake, 'utf8') + [
     `loadtest_net() { printf 'crm-net'; }`,
     `loadtest_range() { printf '172.31.250.128/25'; }`,
     `loadtest_docker_cli() { mkdir -p "$1/bin"; : > "$1/bin/docker"; }`,
+    `loadtest_path_ok() { case "$1" in ${bad} esac; return 0; }`,
     '',
   ].join('\n'));
   return fake;
 }
 const LT_OFF = (d) => d.mysqlIn().filter((s) => s.includes("SET status = 'DISABLED'") && s.includes("lt-admin@loadtest.invalid"));
-const ltRun = (d) => d.calls().split('\n').filter((l) => l.startsWith('run --rm --name crm-loadtest-'));
+const ltRun = (d) => d.calls().split('\n').filter((l) => l.startsWith('run --rm --init --name crm-loadtest-'));
 
 test('loadtest run：白名单先加 crm 网络的动态地址段（备注 loadtest 开头）→ node 容器接进 crm 网络跑 run.mjs --pre-launch → 删掉那一行、停用压测管理员；2FA 钥匙只经环境变量', () => {
   const { home, scripts } = loadtestHome();
@@ -3858,6 +3865,9 @@ test('loadtest run：白名单先加 crm 网络的动态地址段（备注 loadt
   assert.match(runs[0], / --network crm-net /);
   assert.match(runs[0], /node:22-bookworm-slim@sha256:[0-9a-f]{64} node \/opt\/crm-loadtest\/run\.mjs --pre-launch --formal --vus 20$/);
   assert.match(runs[0], / -e CRM_TOTP_KEY /);
+  assert.match(runs[0], /^run --rm --init /, '带 --init：Ctrl-C 能送到 node');
+  assert.ok(!runs[0].includes(` -v ${home}:`), '不挂整个安装目录（.env 里有密钥）');
+  assert.deepEqual([...runs[0].matchAll(/ -v (\S+?):/g)].map((m) => m[1]).sort(), ['/var/run/docker.sock', join(home, 'loadtest'), join(home, 'loadtest', 'bin', 'docker'), realpathSync(scripts)].sort(), '只挂这四样');
   assert.match(runs[0], / -v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock /);
   assert.ok(runs[0].includes(` -v ${scripts}:/opt/crm-loadtest:ro `) || runs[0].includes(':/opt/crm-loadtest:ro '));
   assert.doesNotMatch(d.calls(), /TOTP-SECRET-VALUE/, '2FA 钥匙的值不进 docker 的命令行');
@@ -3926,14 +3936,16 @@ test('loadtest 拒绝：不是生产机、已上线（有 LAUNCHED）、--script
   assert.doesNotMatch(d.calls(), /^run --rm/m, '没起 node 容器');
 });
 
-test('loadtest finish（进程被杀没收尾时）：停用压测管理员、只删备注 loadtest 开头的白名单行', () => {
+test('loadtest finish（进程被杀没收尾时）：停用压测管理员、只删网段是 crm 网络动态地址段且备注 loadtest 开头的白名单行', () => {
   const { home } = loadtestHome();
-  const d = fakeDocker('', resolved(), { exec: IP_ROWS([{ cidr: '172.31.250.128/25', note: 'loadtest（crm loadtest run 临时加，压完自动删）' }, { cidr: '203.0.113.7', note: 'Amos 办公室' }]) });
+  const d = fakeDocker('', resolved(), { exec: IP_ROWS([{ cidr: '172.31.250.128/25', note: 'loadtest（crm loadtest run 临时加，压完自动删）' }, { cidr: '203.0.113.7', note: 'Amos 办公室' }, { cidr: '198.51.100.9', note: 'loadtest 手加的' }]) });
   const r = crm(['loadtest', 'finish', '--operator', 'Amos'], loadtestSys(), d, { SUDO_USER: 'amos', CRM_HOME: home });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(LT_OFF(d).length, 1);
+  // 只删"网段 = crm 网络动态地址段、备注 loadtest 开头"的行（审查 🟡2）：备注 loadtest 开头但网段不同的不删，列出来
   assert.deepEqual(d.execIn().map((b) => [b.action, b.cidr ?? '']), [['list', ''], ['remove', '172.31.250.128/25']]);
-  assert.match(r.stdout, /删了 1 行/);
+  assert.match(r.stdout, /删了 1 行；另有 1 行备注 loadtest 开头的没动/);
+  assert.match(r.stdout, /没删 198\.51\.100\.9/);
 });
 
 test('admin-init 遇到"在职超管只有压测账号"（LOADTEST_ADMIN_ACTIVE）：照 crm-app 的原因说（先 crm loadtest finish），不说"链接已被别人用掉"', () => {
@@ -3943,6 +3955,64 @@ test('admin-init 遇到"在职超管只有压测账号"（LOADTEST_ADMIN_ACTIVE�
   assert.match(r.stdout, /✗ 没有建（409）：在职超管只有压测账号.*crm loadtest finish/);
   assert.deepEqual(resetCalls(d), ['/internal/ops/bootstrap-admin'], '只调了这一次');
   assert.doesNotMatch(r.stdout, /链接已被别人用掉/);
+});
+
+test('loadtest 拒绝：脚本目录 / 文件不属 root 或别人能写、文件是软链接、sha256 和工具带的清单对不上——都不起 node 容器、不碰白名单（审查 🟡1）', () => {
+  const cases = [
+    ['目录不属 root', { badOwner: ['crm-lt-scripts-X'] }, null, /--scripts 目录 .* 要属 root/],
+    ['文件不属 root', { badOwner: ['/run.mjs'] }, null, /run\.mjs 要属 root/],
+    ['文件是软链接', {}, (dir) => { const t = join(tmp('crm-lt-link-'), 'run.mjs'); writeFileSync(t, readFileSync(join(dir, 'run.mjs'))); rmSync(join(dir, 'run.mjs')); symlinkSync(t, join(dir, 'run.mjs')); }, /没有 run\.mjs（或是软链接/],
+    ['内容改过', {}, (dir) => writeFileSync(join(dir, 'guard.mjs'), readFileSync(join(dir, 'guard.mjs'), 'utf8') + '\n// 改过\n'), /校验值对不上：guard\.mjs/],
+  ];
+  for (const [name, o, mutate, re] of cases) {
+    const { home, scripts } = loadtestHome();
+    if (mutate) mutate(scripts);
+    const badOwner = (o.badOwner ?? []).map((x) => (x === 'crm-lt-scripts-X' ? realpathSync(scripts) : x));
+    const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+    const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys({ badOwner }), d, { SUDO_USER: 'amos', CRM_HOME: home });
+    assert.equal(r.status, 2, name);
+    assert.match(r.stdout, re, name);
+    assert.doesNotMatch(d.calls(), /^run --rm/m, `${name}：没起 node 容器`);
+    assert.deepEqual(d.execIn(), [], `${name}：没碰白名单`);
+  }
+});
+
+test('deploy/crm 带的压测脚本清单（LOADTEST_SHA256）和 scripts/loadtest/ 一致、文件名和 LOADTEST_FILES 一致', () => {
+  const src = readFileSync(CRM, 'utf8');
+  const start = src.indexOf("LOADTEST_SHA256='");
+  assert.ok(start >= 0);
+  const body = src.slice(start + "LOADTEST_SHA256='".length, src.indexOf("'", start + "LOADTEST_SHA256='".length));
+  const want = LT_FILES.map((f) => `${createHash('sha256').update(readFileSync(join(LT_SRC, f))).digest('hex')}  ${f}`).join('\n');
+  assert.equal(body, want, `scripts/loadtest/ 改过了：把 deploy/crm 的 LOADTEST_SHA256 改成\n${want}`);
+  const files = src.split('\n').find((l) => l.startsWith('LOADTEST_FILES=('));
+  assert.equal(files, `LOADTEST_FILES=(${LT_FILES.join(' ')})`);
+});
+
+test('loadtest run 中途 Ctrl-C / SSH 断线（SIGINT / SIGHUP / SIGTERM）：停掉压测容器、删白名单那一行、停用压测管理员（审查 🟡3）', async () => {
+  for (const sig of ['SIGINT', 'SIGHUP', 'SIGTERM']) {
+    const { home, scripts } = loadtestHome();
+    const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+    // node 容器：记下"开始了"，等 2 秒（真 docker 会把信号转进容器，--init 让 node 退出；这里只看 crm 这一层的收尾）
+    const bin = tmp('crm-lt-slow-');
+    writeFileSync(join(bin, 'docker'), `#!/bin/sh\ncase "$*" in 'run --rm --init --name crm-loadtest-run'*) echo "$*" >> "${d.bin}/calls"; : > "${bin}/started"; sleep 2; exit 130 ;; esac\nexec "${d.bin}/docker" "$@"\n`);
+    chmodSync(join(bin, 'docker'), 0o755);
+    const fake = loadtestSys();
+    const p = spawn('bash', ['-c', 'source "$1"; source "$2"; shift 2; main "$@"', '_', CRM, fake, 'loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], {
+      env: { ...process.env, ...CLEAN_ENV, SUDO_USER: 'amos', CRM_HOME: home, PATH: `${bin}:${d.bin}:${process.env.PATH}` },
+    });
+    let out = '';
+    p.stdout.on('data', (b) => { out += b; });
+    p.stderr.on('data', (b) => { out += b; });
+    const done = new Promise((res) => p.on('close', (code, signal) => res({ code, signal })));
+    for (let i = 0; i < 200 && !existsSync(join(bin, 'started')); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(join(bin, 'started')), `${sig}：node 容器没起来：${out}`);
+    p.kill(sig);
+    const { code, signal } = await done;
+    assert.notEqual(code, 0, `${sig}：退出码 ${code} / 信号 ${signal}`);
+    assert.deepEqual(d.execIn().map((b) => [b.action, b.cidr]), [['add', '172.31.250.128/25'], ['remove', '172.31.250.128/25']], `${sig}：白名单那一行删了\n${out}`);
+    assert.equal(LT_OFF(d).length, 1, `${sig}：停用了压测管理员`);
+    assert.match(d.calls(), /^stop -t 5 /m, `${sig}：停了还在跑的压测容器`);
+  }
 });
 
 test('crm loadtest 用的两个镜像钉了版本和 digest', () => {
