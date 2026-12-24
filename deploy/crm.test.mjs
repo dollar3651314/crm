@@ -2434,7 +2434,7 @@ test('B8-1 crm rollback 拒绝：没 --operator / 不在名单 / 没有发布记
   const d = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
   const holder = spawnSync('bash', ['-c', `exec 9<"$1"; flock -n 9 || exit 9; source "$2"; source "$3"; have_tty() { return 0; }; shift 3; ( exec 9<&-; main "$@" )`, '_', home, CRM, sys(), 'rollback', '--operator', 'Amos', '--confirm'], { env: { ...process.env, ...CLEAN_ENV, CRM_HOME: home, PATH: `${d.bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.equal(holder.status, 1, holder.stdout);
-  assert.match(holder.stdout, /部署锁被占/);
+  assert.match(holder.stdout, /部署锁被占（crm update \/ restore 正在执行；可能是每分钟的自动更新正在执行，等 1 分钟再试）/);
   assert.ok(!existsSync(join(home, '.paused')));
   assert.equal(composeCalls(d).length, 0);
   const d2 = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
@@ -3297,7 +3297,7 @@ test('#163 🟡2 / 🟡5 crm restore 拿不到部署锁（rollback / 另一次 r
       encoding: 'utf8',
     });
     assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.match(r.stdout, /部署锁被占（crm rollback 或另一次 restore 正在执行），库没动/);
+    assert.match(r.stdout, /部署锁被占（crm rollback、另一次 restore 或自动更新正在执行；可能是每分钟的自动更新正在执行，等 1 分钟再试），库没动/);
     dbUntouched(d, '部署锁');
     assert.ok(!existsSync(join(home, '.restoring')));
     assert.deepEqual(resetCalls(d), ['/internal/ops/refused']);
