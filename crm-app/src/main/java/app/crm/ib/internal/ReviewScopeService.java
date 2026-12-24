@@ -29,11 +29,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * 复核时一张锁着自己登记行前面的间隙去等方案行，另一张拿着方案行、释放登记行要插进这段间隙（RebateReviewLockDbTest ② 在 CI 上漏出的死锁）。
  * 所以 {@link #register}、{@link #probe}、{@link #lock} 进这一层先按主键锁闸门行，持到事务结束，碰 review_scope 的事务排成一队。
  * {@link #release} 不再锁闸门：它在审批单之后调（LockOrder 规则 1），走 {@link #lock} 的复核事务前面已经拿着闸门了；
- * IB 申请撤回 / 驳回（{@code IbApplyHandler}，lockSubject 不调 {@link #lock}）释放时不排队，留在《待统一修复清单》。
+ * IB 申请通过 / 驳回 / 撤回（{@code IbApplyHandler}，lockSubject 不调 {@link #lock}）在 lockSubject 里调 {@link #enter} 先拿闸门（crm-gap-insert-legacy#3：
+ * 没选上级时以前不排队，账号登录号交错的两张顶级 IB 申请同时通过 20/20 死锁；撤回 / 驳回的释放和发起登记 7/20 死锁，纯 SQL 实测）。
+ * 碰在审登记、方案绑定段、链路额度版本、账号归属段的间隙之前必须已经拿了闸门，LockOrder 规则 19 机器查。
  * 本类不做普通读：发起时、审批时读在审登记都用加锁读（读最新提交的）；{@link #activeOn} 是页面提示用的普通读（契约规矩第 1 条）。
  */
 @Component
-public class ReviewScopeService implements ReviewScopeOps {
+public class ReviewScopeService implements ReviewScopeOps, app.crm.ib.api.ReviewGate {
   private final JdbcTemplate jdbc;
   private final IbTreeRepo tree;
   private final Clock clock;
@@ -110,6 +112,15 @@ public class ReviewScopeService implements ReviewScopeOps {
 
   private void gate() {
     if (jdbc.queryForList(GATE, Long.class).isEmpty()) throw new IllegalStateException("review_scope_gate 少了 id = 1 那一行（V62 种的闸门行）");
+  }
+
+  @Override
+  public void enter() {
+    requireTx();
+    busyOnLock(() -> {
+      gate();
+      return null;
+    });
   }
 
   private void lockTree(Collection<Long> ibIds) {
