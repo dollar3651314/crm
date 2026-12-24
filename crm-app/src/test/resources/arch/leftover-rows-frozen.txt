@@ -3,6 +3,7 @@
 # 格式：类名 键=行数 ...（fund_tx_active 是进行中资金单上限）
 # Amos 2026-12-24 同意 6 个类的初次量值（TopUpPayoutReconTest、TransferReconDbTest、WalletClawConcurrencyDbTest、WithdrawalSuspendQdDbTest、IbApplyConcurrencyDbTest、MtOpenDbTest）：
 # 为什么删不掉、为什么要独立数据，逐条见 crm #145 PR 正文"初次量值"一节；之后照旧只许删行、改小。
+# Amos 2026-12-24 同意第二批 3 条（TopUpMakeupTest 客户 18 → 21、新增 AccountTransferRule15DbTest 客户 1、CommissionRule15DbTest 客户 4），见 crm #145 PR 正文"第二批"一节；之后照旧只许删行、改小。
 app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
 app.crm.admin.auth.AdminKycTest customer=53 staff=62
 app.crm.admin.auth.AdminLoginTest staff=20
@@ -52,7 +53,7 @@ app.crm.admin.auth.StaffRulesTest staff=32
 app.crm.admin.auth.StarRefusalAuditTest staff=13
 app.crm.admin.auth.TeamScopeTest customer=3 staff=9
 app.crm.admin.auth.TemplateAdminTest staff=21
-app.crm.admin.auth.TopUpMakeupTest customer=18 staff=1
+app.crm.admin.auth.TopUpMakeupTest customer=21 staff=1
 app.crm.admin.auth.TopUpPayoutReconTest customer=11 staff=16 fund_tx=30 fund_tx_active=3
 app.crm.admin.auth.TransferRejudgeTest customer=4 staff=6 fund_tx=5
 app.crm.customer.FirstDepositDbTest customer=9 fund_tx=47
@@ -62,6 +63,7 @@ app.crm.funds.FundTxDbTest customer=13 fund_tx=17 fund_tx_active=1
 app.crm.funds.WalletDebtNoticeDbTest customer=2
 app.crm.funds.adjustment.AdjustmentDbTest customer=15 staff=19 fund_tx=15 fund_tx_active=8
 app.crm.funds.contract.AccountTransferContractTest customer=12 fund_tx=23
+app.crm.funds.contract.AccountTransferRule15DbTest customer=1
 app.crm.funds.contract.AccountTransferDbTest customer=20 staff=4 fund_tx=47 fund_tx_active=14
 app.crm.funds.contract.FundsListRangeDbTest customer=5 staff=5 fund_tx=30
 app.crm.funds.contract.RestoreConfirmDbTest customer=17 staff=38 fund_tx=21
@@ -116,6 +118,7 @@ app.crm.rebate.contract.CommissionCustomerLockTest customer=6 staff=1
 app.crm.rebate.contract.CommissionEdgesTest customer=76
 app.crm.rebate.contract.CommissionFreezeDbTest customer=55 staff=20 fund_tx=51
 app.crm.rebate.contract.CommissionMainPathTest customer=12
+app.crm.rebate.contract.CommissionRule15DbTest customer=4
 app.crm.rebate.contract.CommissionWithdrawalDbTest customer=156 staff=44 fund_tx=94 fund_tx_active=9
 app.crm.rebate.contract.IbApplyMainPathTest customer=68 staff=21
 app.crm.rebate.contract.NightlyChainTest customer=42 fund_tx=76

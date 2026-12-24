@@ -25,7 +25,8 @@ final class LeftoverRowsBaseline {
   private static final String ACTIVE = LeftoverRowsGuard.ACTIVE_KEY;
 
   /** 冻结时的条目数、总行数（只许变小，LeftoverRowsGuardTest 核） */
-  static final int FROZEN_ENTRIES = 127;
+  /** 127 → 128：Amos 2026-12-24 同意第二批 3 条（新增 2 个类，IbPromoDbTest 已删），见 #145 PR 正文"第二批"一节；之后照旧只许变小 */
+  static final int FROZEN_ENTRIES = 128;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
   static final int FROZEN_TOTAL = 4926;
 
@@ -79,7 +80,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.admin.auth.StarRefusalAuditTest", "staff", 13),
       e("app.crm.admin.auth.TeamScopeTest", "customer", 3, "staff", 9),
       e("app.crm.admin.auth.TemplateAdminTest", "staff", 21),
-      e("app.crm.admin.auth.TopUpMakeupTest", "customer", 18, "staff", 1),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"第二批"一节）：只增表删不掉，能删的类结束已删；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.admin.auth.TopUpMakeupTest", "customer", 21, "staff", 1),
       // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
       e("app.crm.admin.auth.TopUpPayoutReconTest", "customer", 11, "staff", 16, "fund_tx", 30, ACTIVE, 3),
       e("app.crm.admin.auth.TransferRejudgeTest", "customer", 4, "staff", 6, "fund_tx", 5),
@@ -90,6 +92,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.WalletDebtNoticeDbTest", "customer", 2),
       e("app.crm.funds.adjustment.AdjustmentDbTest", "customer", 15, "staff", 19, "fund_tx", 15, ACTIVE, 8),
       e("app.crm.funds.contract.AccountTransferContractTest", "customer", 12, "fund_tx", 23),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"第二批"一节）：只增表删不掉，能删的类结束已删；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.funds.contract.AccountTransferRule15DbTest", "customer", 1),
       e("app.crm.funds.contract.AccountTransferDbTest", "customer", 20, "staff", 4, "fund_tx", 47, ACTIVE, 14),
       e("app.crm.funds.contract.FundsListRangeDbTest", "customer", 5, "staff", 5, "fund_tx", 30),
       e("app.crm.funds.contract.RestoreConfirmDbTest", "customer", 17, "staff", 38, "fund_tx", 21),
@@ -148,6 +152,8 @@ final class LeftoverRowsBaseline {
       e("app.crm.rebate.contract.CommissionEdgesTest", "customer", 76),
       e("app.crm.rebate.contract.CommissionFreezeDbTest", "customer", 55, "staff", 20, "fund_tx", 51),
       e("app.crm.rebate.contract.CommissionMainPathTest", "customer", 12),
+      // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"第二批"一节）：只增表删不掉，能删的类结束已删；数取 CI 全量的 leftover-rows.tsv
+      e("app.crm.rebate.contract.CommissionRule15DbTest", "customer", 4),
       e("app.crm.rebate.contract.CommissionWithdrawalDbTest", "customer", 156, "staff", 44, "fund_tx", 94, ACTIVE, 9),
       e("app.crm.rebate.contract.IbApplyMainPathTest", "customer", 68, "staff", 21),
       e("app.crm.rebate.contract.NightlyChainTest", "customer", 42, "fund_tx", 76),
