@@ -112,6 +112,10 @@ public class DepositMakeupService {
     NewFundTx cmd = NewFundTx.of(FundTxType.DEPOSIT).customer(customerId).amount(paid).provider("TOPUP", eventId)
         .paid(paidRaw.toPlainString(), paid, fee).source("MAKEUP").to(it.chain(), it.address()).makeup(true)
         .reason("对账差异补单（TopUP 到账编号 " + d.refNo() + "）").actor(actor).txNo(no);
+    // 钱包在入账事务之前建好、每句单独提交（crm-wallet-odku-deadlock#1）：事务里 ODKU 撞上已有的钱包时，InnoDB 把这次插入的锁留在钱包主键的 supremum 上，
+    // 两位客户同时入账，各自第二句 ODKU（COMMISSION）的插入意向锁互等 → 1213（INNODB STATUS 实测）。建钱包幂等；事务里不再建，
+    // 钱包不在时 credit 锁钱包报 404 WALLET_NOT_FOUND（不悄悄再建）
+    wallets.ensureBoth(customerId);
     try {
       FundTx fund = app.crm.customer.api.CustomerLocks.retrying(customer.parentIbId(), guess -> tx.execute(s -> {
         // #177 方向 B 复审 ②：第一步锁本人和上级 IB（首次入金要给上级发站内信），上级按锁住时读到的核对
@@ -124,7 +128,6 @@ public class DepositMakeupService {
         boolean ftdReversed = TopUpCallbackService.ftdReversedBefore(jdbc, customerId);
         // 规则 15（crm-rule15-legacy#1 PR②）：已入账就回滚出事务再读入金单号报错（事务里普通读会被当成锁钱包之前定了快照）
         if (prior != null) throw new AlreadyBooked(prior);
-        wallets.createBoth(customerId);
         FundTx f = callback.book(customer.withParent(lockedParent), cmd, paid, it.at(), callbackId, null, ftdReversed);
         Map<String, Object> after = new LinkedHashMap<>();
         after.put("status", ReconDiffs.DONE);
