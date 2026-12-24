@@ -146,18 +146,22 @@ test('认生产机：prod profile、编排文件叫 compose.prod.yml、安装目
 
 test('生产机 · 未上线 + --pre-launch：放行（没有上线标记、库里只有压测数据）；只查了一次库、查的是只读 SELECT', () => {
   const dir = installDir();
-  const d = fakeDocker(PROD(dir), { counts: '0\t0\n' });
+  const d = fakeDocker(PROD(dir), { counts: '0\t0\t0\t0\n' });
   assert.deepEqual(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(d), { preLaunch: true }), { app: 'app1', mysql: 'my1', prod: true });
   assert.equal(d.calls().filter((c) => /^exec /.test(c)).length, 1, d.calls().join(' | '));
   assert.equal(d.stdin(), LAUNCHED_SQL);
-  assert.match(LAUNCHED_SQL, /^SELECT \(SELECT COUNT\(\*\) FROM customer WHERE email_lc NOT LIKE '%@loadtest\.invalid'\), \(SELECT COUNT\(\*\) FROM fund_tx WHERE tx_no NOT LIKE 'LT%'\);\n$/);
+  assert.equal(LAUNCHED_SQL, "SELECT (SELECT COUNT(*) FROM customer WHERE email_lc NOT LIKE '%@loadtest.invalid'), (SELECT COUNT(*) FROM fund_tx WHERE tx_no NOT LIKE 'LT%'),"
+    + " (SELECT COUNT(*) FROM staff WHERE email_lc NOT LIKE '%@loadtest.invalid'), (SELECT COUNT(*) FROM admin_ip_allow WHERE note NOT LIKE 'loadtest%');\n");
 });
 
 const PROD_REFUSED = [
   ['生产机 · 没带 --pre-launch', [], null, null, /生产机.*prod profile.*--pre-launch/, 0],
-  ['生产机 · 已上线（有上线标记）', ['--pre-launch'], 'marker', '0\t0\n', /已上线.*LAUNCHED/, 0],
-  ['生产机 · 已上线（库里有真实客户）', ['--pre-launch'], null, '3\t0\n', /已上线.*3 个压测以外的客户/, 1],
-  ['生产机 · 已上线（库里有真实入金）', ['--pre-launch'], null, '0\t5\n', /已上线.*5 笔压测以外的资金单/, 1],
+  ['生产机 · 已上线（有上线标记）', ['--pre-launch'], 'marker', '0\t0\t0\t0\n', /已上线.*LAUNCHED/, 0],
+  ['生产机 · 已上线（库里有真实客户）', ['--pre-launch'], null, '3\t0\t0\t0\n', /已上线.*3 个压测以外的客户/, 1],
+  ['生产机 · 已上线（库里有真实入金）', ['--pre-launch'], null, '0\t5\t0\t0\n', /已上线.*5 笔压测以外的资金单/, 1],
+  ['生产机 · 已上线（有首位超管等压测以外的员工）', ['--pre-launch'], null, '0\t0\t1\t0\n', /已上线.*1 个压测以外的员工/, 1],
+  ['生产机 · 已上线（后台 IP 白名单有压测以外的行）', ['--pre-launch'], null, '0\t0\t0\t2\n', /已上线.*白名单 2 行压测以外的/, 1],
+  ['生产机 · 查不出（旧的两列输出）', ['--pre-launch'], null, '0\t0\n', /按已上线对待/, 1],
   ['生产机 · 查不出有没有真实客户', ['--pre-launch'], null, 'ERROR 1045\n', /按已上线对待/, 1],
 ];
 for (const [name, flags, marker, counts, why, selects] of PROD_REFUSED) {
@@ -179,7 +183,7 @@ for (const [name, flags, marker, counts, why, selects] of PROD_REFUSED) {
 
 test('测试服、本机构建的整套带 --pre-launch：拒（这个开关只给生产机），一次 exec 都没有；不带时测试服照旧拒、本机构建照旧放行', () => {
   for (const cfg of [{ files: '/opt/crm/compose.yml', profile: 'staging' }, {}]) {
-    const d = fakeDocker(inspectOf(cfg), { counts: '0\t0\n' });
+    const d = fakeDocker(inspectOf(cfg), { counts: '0\t0\t0\t0\n' });
     assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(d), { preLaunch: true }).refusal, /--pre-launch 只用于生产机/);
     assert.ok(!d.calls().some((c) => /^exec /.test(c)), d.calls().join(' | '));
     const r = runScript('seed.mjs', ['--pre-launch'], d, { CRM_LOADTEST_PROJECT: 'crm' });
@@ -193,7 +197,7 @@ test('测试服、本机构建的整套带 --pre-launch：拒（这个开关只�
 });
 
 test('生产机 · 找不到安装目录（crm-app 没有编排文件标签）：按已上线对待，一次 exec 都没有', () => {
-  const d = fakeDocker(inspectOf({ files: '', profile: 'prod' }), { counts: '0\t0\n' });
+  const d = fakeDocker(inspectOf({ files: '', profile: 'prod' }), { counts: '0\t0\t0\t0\n' });
   assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(d), { preLaunch: true }).refusal, /找不到安装目录.*按已上线对待/);
   assert.ok(!d.calls().some((c) => /^exec /.test(c)), d.calls().join(' | '));
 });

@@ -314,7 +314,9 @@ export function containerOf(project, service, run = docker) {
  *   crm-app 带 prod profile；编排文件叫 compose.prod.yml；安装目录（第一个编排文件所在目录，生产机上是 /opt/crm，
  *   crm install --production 把 compose.prod.yml 复制成那里的 compose.yml）的 .env 里有 CRM_DEPLOY=production。
  * 已上线（任一条）：① 安装目录里有上线标记文件 LAUNCHED（清场后 crm install --production --after-clear 最后一步自动写）；
- *   ② 库里有压测以外的客户或资金单（客户邮箱不是 @loadtest.invalid、资金单号不是 LT 开头）——真实的、测试阶段的都算（偏保守）；查不出也按已上线。
+ *   ② 库里有压测以外的客户、资金单、员工，或后台 IP 白名单有压测以外的行（客户 / 员工邮箱不是 @loadtest.invalid、资金单号不是 LT 开头、
+ *   白名单备注不是 loadtest 开头）——真实的、测试阶段的都算（偏保守；#195 审查 🟡A：上线后到第一位客户之间的空窗，首位超管、白名单第一行就算上线）；
+ *   查不出也按已上线。压测要登录后台，生产机白名单空表拒登：压测前用 crm admin-ip add <k6 所在网段> --note loadtest 加一行，压完删掉。
  * 测试服（crm install 的 compose.yml、staging）、本机构建的整套：和以前一样；--pre-launch 只给生产机用，别处带了也拒。
  */
 export function target(env, run = docker, { preLaunch = false, exists = existsSync, readFile = readEnvFile } = {}) {
@@ -362,8 +364,11 @@ export function prodReason(inspect, files, readFile = readEnvFile) {
 
 /** 上线标记文件名（放在安装目录，和 compose.prod.yml 同一目录） */
 export const LAUNCHED_FILE = 'LAUNCHED';
-/** 库里压测以外的客户数、资金单数（一行两列） */
-export const LAUNCHED_SQL = `SELECT (SELECT COUNT(*) FROM customer WHERE email_lc NOT LIKE '%@${MARK_DOMAIN}'), (SELECT COUNT(*) FROM fund_tx WHERE tx_no NOT LIKE 'LT%');\n`;
+/** 后台 IP 白名单里给压测加的行：备注以它开头（crm admin-ip add … --note loadtest） */
+export const LOADTEST_IP_NOTE = 'loadtest';
+/** 库里压测以外的客户数、资金单数、员工数、白名单行数（一行四列） */
+export const LAUNCHED_SQL = `SELECT (SELECT COUNT(*) FROM customer WHERE email_lc NOT LIKE '%@${MARK_DOMAIN}'), (SELECT COUNT(*) FROM fund_tx WHERE tx_no NOT LIKE 'LT%'),`
+  + ` (SELECT COUNT(*) FROM staff WHERE email_lc NOT LIKE '%@${MARK_DOMAIN}'), (SELECT COUNT(*) FROM admin_ip_allow WHERE note NOT LIKE '${LOADTEST_IP_NOTE}%');\n`;
 
 function prodTarget(project, app, why, files, run, preLaunch, exists) {
   if (!preLaunch) return { refusal: `生产机：${why}。生产机只在"未上线"时、显式带 --pre-launch 才造数 / 压测（Q3）` };
@@ -374,10 +379,12 @@ function prodTarget(project, app, why, files, run, preLaunch, exists) {
   const mysql = containerOf(project, 'mysql', run);
   if (!mysql) return { refusal: `项目 ${project} 没有 mysql 容器` };
   const out = run(['exec', '-i', mysql, ...MYSQL], LAUNCHED_SQL).trim();
-  const m = /^(\d+)\s+(\d+)$/.exec(out);
+  const m = /^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/.exec(out);
   if (!m) return { refusal: `查不出库里有没有真实客户（输出：${out.slice(0, 80)}）：按已上线对待，不造数、不压测` };
-  const [customers, funds] = [Number(m[1]), Number(m[2])];
-  if (customers > 0 || funds > 0) return { refusal: `生产机按已上线对待：库里有 ${customers} 个压测以外的客户、${funds} 笔压测以外的资金单（真实的、测试阶段的都算）：一律不造数、不压测` };
+  const [customers, funds, staff, ips] = m.slice(1, 5).map(Number);
+  if (customers > 0 || funds > 0 || staff > 0 || ips > 0) {
+    return { refusal: `生产机按已上线对待：库里有 ${customers} 个压测以外的客户、${funds} 笔压测以外的资金单、${staff} 个压测以外的员工、后台 IP 白名单 ${ips} 行压测以外的（真实的、测试阶段的都算）：一律不造数、不压测` };
+  }
   return { app, mysql, prod: true };
 }
 export const SQL_ONLY_BASES = { staff: 1, customer: 1, wallet: 1, ib_node: 1, login: 990000000, deal: 1 };

@@ -654,6 +654,14 @@ cmd_install() {
   if [ "$afterclear" = 1 ]; then
     [ "$prod" = 1 ] || { say "--after-clear 只和 --production 一起用（上线前清场是生产机的事）"; exit 2; }
     install_after_clear_check || exit 2
+  elif [ "$prod" = 1 ] && [ -f "$CRM_HOME/.env" ] && [ ! -e "$CRM_HOME/$LAUNCHED_FILE" ]; then
+    # #195 审查 🟡A：装过生产、数据卷都不在、还没有上线标记 → 像是刚清场；清场后的重装要用 --after-clear 才会写上线标记
+    local vm vk
+    vm=0; crm_volume_state crm-mysql || vm=$?
+    vk=0; crm_volume_state crm-kyc || vk=$?
+    if [ "$vm$vk" = 11 ]; then
+      say "提示：这台生产机的数据卷都不在、还没有上线标记——如果这是上线前清场后的重装，请改用 sudo $CRM_HOME/crm install --production --after-clear（核对清干净并写上线标记 $CRM_HOME/$LAUNCHED_FILE）"
+    fi
   fi
   install_docker
   say "建 $CRM_HOME"
@@ -701,16 +709,36 @@ cmd_install() {
 
 # 上线标记（prod-blockers② #195）：清场后重装成功的最后一步写；压测脚本看到它一律拒
 LAUNCHED_FILE=LAUNCHED
-# install --production --after-clear 的前提：真清干净了。任一条不满足 → 拒绝（返回 1），什么都没动
+# 数据卷在不在：0 在、1 不在、2 docker 出错（核不了；#195 审查 🟡B：不能把"出错"当成"不在"）
+crm_volume_state() {
+  local out
+  out="$(docker volume ls -q 2>/dev/null)" || return 2
+  [[ $'\n'"$out"$'\n' == *$'\n'"$1"$'\n'* ]] && return 0
+  return 1
+}
+# install --production --after-clear 的前提：真清干净了。任一条不满足 → 拒绝（返回 1）；docker 出错核不了 → 返回 2；都什么没动
 install_after_clear_check() {
-  local v left
+  local v left dest rc
   if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then say "拒绝：已经有上线标记 $CRM_HOME/$LAUNCHED_FILE（$(head -c 40 "$CRM_HOME/$LAUNCHED_FILE" 2>/dev/null)）：清场只做一次；上线后不再清场"; return 1; fi
   for v in crm-mysql crm-kyc; do
-    if docker volume inspect "$v" >/dev/null 2>&1; then say "拒绝：还没清场：数据卷 $v 还在（上线检查清单 A3：先删 crm 全部数据卷、上传文件目录、测试阶段备份）"; return 1; fi
+    rc=0; crm_volume_state "$v" || rc=$?
+    if [ "$rc" = 0 ]; then say "拒绝：还没清场：数据卷 $v 还在（上线检查清单 A3：先删 crm 全部数据卷、上传文件目录、测试阶段备份）"; return 1; fi
+    if [ "$rc" = 2 ]; then say "拒绝：docker volume ls 出错，核不了数据卷 $v 在不在（先看 docker 是否正常：systemctl status docker）；没写上线标记"; return 2; fi
   done
   if [ -d "$CRM_HOME/backups" ]; then
     left="$(find "$CRM_HOME/backups" -maxdepth 1 -name 'crm-*' -print -quit)"
     if [ -n "$left" ]; then say "拒绝：还没清场：测试阶段的备份还在（$left 等；本机和异地的都要删）"; return 1; fi
+  fi
+  # 异地（CRM_BACKUP_DEST，挂到本机的目录）：配了、读得到就核；核不了明确说要人工核（清单 A3 保留这一项）
+  dest="$(env_value CRM_BACKUP_DEST)"
+  if [ -z "$dest" ]; then
+    say "注意：.env 里没配异地目的地 CRM_BACKUP_DEST：异地需人工核对测试阶段备份已删（上线检查清单 A3）"
+  elif [ -d "$dest" ] && [ -r "$dest" ]; then
+    left="$(find "$dest" -maxdepth 1 -name 'crm-*' -print -quit)"
+    if [ -n "$left" ]; then say "拒绝：还没清场：异地 $dest 里测试阶段的备份还在（$left 等）"; return 1; fi
+    say "✓ 异地 $dest 里没有测试阶段的备份"
+  else
+    say "注意：异地目的地 $dest 读不到（没挂上或没权限）：异地需人工核对测试阶段备份已删（上线检查清单 A3）"
   fi
   return 0
 }
