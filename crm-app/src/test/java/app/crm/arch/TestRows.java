@@ -64,7 +64,8 @@ public final class TestRows {
 
   /**
    * 能删的都删（#145 收尾，主会话 12-24 授权改 7 个别人的类）：{@code marks} 之后新增的行逐行删（连同子表行），每行一个保存点；
-   * 子表里有只增表（触发器禁止删除，如 wallet_ledger、audit_log、perf_event、approval_step）挡住的那行回滚、留下，别的照删。
+   * 子表里有只增表（触发器禁止删除，如 wallet_ledger、audit_log、perf_event、approval_step）或外键挡住的那行回滚、留下，别的照删；
+   * 其他错误照常抛（{@link #keptOnPurpose}）。
    * 留下的行照样由 {@link LeftoverRowsGuard} 按存量名单核，不会被藏起来。返回删完后的留行；{@code marks} 为 null 时什么都不做、返回 null。
    */
   public static LeftoverRowsGuard.Leftover deleteDeletableSince(LeftoverRowsGuard.Marks marks) {
@@ -86,7 +87,8 @@ public final class TestRows {
               deleteWhere(c, t, "id = ?", List.of(id), 0);
               c.releaseSavepoint(sp);
             } catch (SQLException blocked) {
-              c.rollback(sp); // 只增表挡住：这行留下
+              if (!keptOnPurpose(blocked)) throw blocked; // 别的错（锁等待超时、死锁、连接断了……）照常抛，不当成"删不掉"
+              c.rollback(sp); // 只增表触发器或外键挡住：这行留下
               System.err.println("[TestRows] 留下 " + t + " id=" + id + "：" + blocked.getMessage()); // CI 日志里查每行为什么删不掉
             }
           }
@@ -101,6 +103,14 @@ public final class TestRows {
     } catch (SQLException e) {
       throw new IllegalStateException("清理本类造的业务表行失败：" + e.getMessage(), e);
     }
+  }
+
+  /**
+   * 哪些删除失败算"这行就该留下"（#145 复审 🟡B）：只增表的禁止删除触发器（SIGNAL SQLSTATE '45000'，MySQL 错误号 1644）、
+   * 外键挡住（1451：还有别的行指着它，且那张子表不在本工具按外键往下删的范围里）。其余一律不算，照常抛。
+   */
+  static boolean keptOnPurpose(SQLException e) {
+    return e.getErrorCode() == 1451 || (e.getErrorCode() == 1644 && "45000".equals(e.getSQLState()));
   }
 
   /**

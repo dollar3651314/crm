@@ -142,12 +142,13 @@ class LeftoverRowsGuardTest {
   }
 
   @Test
-  @DisplayName("名单逐条只许变小（#145 复审）：每个类、每个键的数 ≤ arch/leftover-rows-frozen.txt 里的；新类、新键、单条调大都报；冻结名单本身也不超过冻结的条目数和总数")
+  @DisplayName("名单逐条只许变小（#145 复审）：每个类、每个键的数 ≤ arch/leftover-rows-frozen.txt 里的；新类、新键、单条调大都报；冻结文件的条目数、合计和 FROZEN_ENTRIES、FROZEN_TOTAL 正好相等")
   void baselineEntriesFrozen() throws Exception {
     Map<String, Map<String, Integer>> frozen = frozenEntries();
-    assertThat(frozen.size()).isLessThanOrEqualTo(LeftoverRowsBaseline.FROZEN_ENTRIES);
+    // #145 复审 🟡A：冻结文件和两个常量必须相等（不留余量）——名单和冻结文件一起调高也要连带改常量，代码审查看得见
+    assertThat(frozen.size()).as("冻结文件条目数 == FROZEN_ENTRIES").isEqualTo(LeftoverRowsBaseline.FROZEN_ENTRIES);
     assertThat(frozen.values().stream().flatMap(m -> m.values().stream()).mapToInt(Integer::intValue).sum())
-        .isLessThanOrEqualTo(LeftoverRowsBaseline.FROZEN_TOTAL);
+        .as("冻结文件合计 == FROZEN_TOTAL").isEqualTo(LeftoverRowsBaseline.FROZEN_TOTAL);
     assertThat(grownEntries(LeftoverRowsBaseline.ROWS, frozen)).isEmpty();
   }
 
@@ -160,6 +161,51 @@ class LeftoverRowsGuardTest {
     assertThat(grownEntries(Map.of("B", Map.of("customer", 2, "fund_tx", 1)), frozen)).hasSize(1);
     assertThat(grownEntries(Map.of("A", Map.of("customer", 4)), frozen)).isEmpty();
     assertThat(grownEntries(Map.of(), frozen)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("#145 复审 🟡B：能删的都删只放过只增表触发器（1644 / 45000）和外键挡住（1451），锁等待超时、死锁、别的 SIGNAL 都不算")
+  void keptOnPurposeOnlyAppendOnlyAndFk() {
+    assertThat(TestRows.keptOnPurpose(new java.sql.SQLException("perf_event is append-only", "45000", 1644))).isTrue();
+    assertThat(TestRows.keptOnPurpose(new java.sql.SQLException("fk", "23000", 1451))).isTrue();
+    assertThat(TestRows.keptOnPurpose(new java.sql.SQLException("lock wait", "HY000", 1205))).isFalse();
+    assertThat(TestRows.keptOnPurpose(new java.sql.SQLException("deadlock", "40001", 1213))).isFalse();
+    assertThat(TestRows.keptOnPurpose(new java.sql.SQLException("other signal", "22012", 1644))).isFalse();
+  }
+
+  @Test
+  @DisplayName("#145 复审 🟡B 连库：子表触发器报 45000 → 这行留下、不抛；同一张子表触发器换成别的错（22012）→ deleteDeletableSince 抛出")
+  void deleteDeletableSinceRethrowsOtherErrors() throws Exception {
+    org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv("CRM_DB_URL") != null, "要连测试库");
+    String t = "lr_probe_" + Long.toHexString(System.nanoTime());
+    try (java.sql.Connection c = TestRows.connectMigrate(); java.sql.Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE " + t + " (id BIGINT PRIMARY KEY AUTO_INCREMENT, rs_id BIGINT UNSIGNED NOT NULL,"
+          + " CONSTRAINT fk_" + t + " FOREIGN KEY (rs_id) REFERENCES review_scope (id)) ENGINE=InnoDB");
+      try {
+        for (String state : List.of("45000", "22012")) {
+          st.execute("DROP TRIGGER IF EXISTS trg_" + t);
+          st.execute("CREATE TRIGGER trg_" + t + " BEFORE DELETE ON " + t + " FOR EACH ROW SIGNAL SQLSTATE '" + state + "' SET MESSAGE_TEXT = 'probe " + state + "'");
+          LeftoverRowsGuard.Marks marks = TestRows.mark();
+          st.execute("INSERT INTO review_scope (order_type, order_no, kind, role, status, created_at) VALUES ('PROBE', '" + t + "', 'CHAIN_QUOTA', 'CHAIN', 'RELEASED', NOW(3))");
+          st.execute("INSERT INTO " + t + " (rs_id) SELECT MAX(id) FROM review_scope");
+          try {
+            if (state.equals("45000")) {
+              LeftoverRowsGuard.Leftover after = TestRows.deleteDeletableSince(marks);
+              assertThat(after.counts().get("review_scope")).as("只增表触发器挡住：留下 1 行").isEqualTo(1);
+            } else {
+              org.assertj.core.api.Assertions.assertThatThrownBy(() -> TestRows.deleteDeletableSince(marks))
+                  .isInstanceOf(IllegalStateException.class).hasMessageContaining("probe 22012");
+            }
+          } finally {
+            st.execute("DROP TRIGGER IF EXISTS trg_" + t);
+            st.execute("DELETE FROM " + t);
+            st.execute("DELETE FROM review_scope WHERE order_no = '" + t + "'");
+          }
+        }
+      } finally {
+        st.execute("DROP TABLE IF EXISTS " + t);
+      }
+    }
   }
 
   @Test

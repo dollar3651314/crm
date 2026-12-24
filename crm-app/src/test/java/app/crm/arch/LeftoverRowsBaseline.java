@@ -28,7 +28,7 @@ final class LeftoverRowsBaseline {
   /** 127 → 128：Amos 2026-12-24 同意第二批 3 条（新增 2 个类，IbPromoDbTest 已删），见 #145 PR 正文"第二批"一节；之后照旧只许变小 */
   static final int FROZEN_ENTRIES = 128;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4926;
+  static final int FROZEN_TOTAL = 4843; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
