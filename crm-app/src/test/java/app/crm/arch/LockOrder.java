@@ -206,6 +206,17 @@ final class LockOrder {
       new Level("员工行", Set.of("staff")),
       new Level("会话行", Set.of("admin_session")),
       new Level("客户行", Set.of("customer")),
+      // crm-rule15-legacy#1 PR②（规则 15 #8、#12，主会话 12-23 定）：回调记录。入金入账（回调、补单）锁客户行后要按最新的"这笔到账入过账没有"
+      // "以前的首次入金冲正过没有"决定入不入、发不发首次入金通知；恢复核对出金看锁住时最新的付款回调。都用 FOR SHARE（走 customer_id / fund_tx_id 索引），
+      // 之后才建 / 锁钱包、出金单。写这张表的路径：入账、冲正、重复回调记录（insertCallback）都先锁了同一位客户的客户行；
+      // 入金异常处理（DepositExceptionService）只单句 UPDATE finance_status，不拿别的锁。
+      // #194 审查 🔴1（SQL 实测死锁）：这两句 FOR SHARE 走普通索引 (customer_id, id)，锁到"下一条记录之前的间隙"；相邻两位客户锁的是同一段间隙，
+      // 读完再各自往里插回调记录 → 插入意向锁互等。所以入账事务（回调、补单）锁客户行后<b>先插</b>这次的占位行（PENDING）、再加锁读、最后按主键改结果
+      // （TopUpCallbackService.insertPending）。这样只会单向等：插入只等索引里排在前面那位已读过的间隙锁，扫描只等排在后面那位刚插的占位行；
+      // 每个事务只插一行、之后不再往这张表插，等待方向一致，形不成环（纯 SQL 20 种交错 × 6 组客户对 0 死锁；TopUpMakeupTest 三条并发用例）。
+      // 对账（TopUpArrivalsService、TopUpReconScan）也调 bookedFund，但不在事务里（自动提交，语句结束就放锁）、不插回调记录（代码走查）。
+      // 本检查看不到"加锁读之后又往同一个普通索引插"这种写法，靠审查和并发用例（问题索引"间隙锁 + 插入"第 3 次，机器检查记在待办）
+      new Level("回调记录", Set.of("provider_callback")),
       // rule15-fix 第 1 个 PR 登记（规则 15 #31、#32、#7）：对账差异。恢复后孤儿差异导入加限制、撤限制、冲正扣回后撤挂起，锁客户行后要按最新的
       // "这位客户还有没处理完的差异"决定加 / 撤，用 FOR SHARE 数（沿 idx_recon_diff_customer 锁这位客户的<b>全部</b>差异行和两边的间隙，不只没处理完的）；
       // 之后才锁限制、钱包、出金单、审批单。
@@ -242,6 +253,10 @@ final class LockOrder {
       // 第 5 批 B5-2 登记（Q1 A 的"版本 → 日闸"）：算佣写明细的事务对成交所在服务器日的 day_gate 行 FOR SHARE（技术方案 6.5、7.1 第 4 步），
       // 日结关闸（B5-3）改这一行。算佣只普通读版本表、不锁，所以日闸排在版本之后不会反向
       new Level("日闸", Set.of("day_gate")),
+      // 规则 15 存量 #14（crm-rule15-legacy#1，PR④，主会话定方案）：佣金明细。算佣是"客户行 → 日闸 → 插明细"，日结每个 IB 一个事务是
+      // "客户行 → 客户限制 → 改明细为已结 → FOR SHARE 汇总（SettlementService.SUM_SQL，带 ib_id / settle_day / status 走 idx_commission_item_ib_settle）→ 资金单 → 钱包"。
+      // 两条路径都同向：排在日闸之后、资金单之前。别的读明细的地方（对账、查询、提佣核对、健康检查、关闸前核对）都是普通读、不加锁
+      new Level("佣金明细", Set.of("commission_item")),
       // 第 3 批 B3-5 派工前登记：划转 / 互转的资金单（技术方案 4.2 第 1 条"原子认领：fund_tx 在一个事务里 SELECT … FOR UPDATE"、4.1 末尾"处理回包时先锁单、看当前状态"）
       // 排在钱包之前：认领 / 处理结果都是"先锁单看状态 → 再调 WalletOps（freeze / settleFrozen / unfreeze / credit）"，而 WalletOps 每个函数自己锁钱包行
       // （契约 A 第 2 条，接口不能改），钱包排在前面就只能"锁钱包 → 锁单 → 再锁钱包"，同一事务重锁低层会被规则 1 报。
@@ -267,6 +282,11 @@ final class LockOrder {
       new Level("钱包流水", Set.of("wallet_ledger")),
       new Level("认证单", Set.of("kyc_application")),
       new Level("审批单", Set.of("approval")),
+      // crm-rule15-legacy#1 PR② 登记（主会话定，代码设计、不放宽检查）：审批通过事务里锁完审批单后要看的两张核对表，加锁读（FOR SHARE）：
+      // cwd_review（提佣通过比核对指纹，CommissionWithdrawalRepo#reviewLocked）、restore_state（调账通过看恢复待确认，RestoreStateRepo#pendingLocked）。
+      // 之后处理器还要锁钱包、出金挂起，以前普通读定了快照（规则 15）。写这两张表的路径不拿别的锁：打开核对页 saveReview 自动提交、确认恢复事务只改 restore_state + 审计，
+      // 所以不会和审批事务反向等锁（审查用 SQL 实测"确认恢复 vs 调账通过""saveReview vs 提佣通过"）
+      new Level("审批时核对", Set.of("cwd_review", "restore_state")),
       // payout_suspend：第 4 批 B4-6 的待付款挂起原因表（技术方案 5.5 续第 20～23 行，任务书写死的表名），和审批阶段的 approval_suspend 同一层"挂起原因行"
       new Level("审批步骤 / 挂起原因", Set.of("approval_step", "approval_suspend", "payout_suspend")),
       new Level("提醒邮箱", Set.of("alert_recipient")),
@@ -466,15 +486,11 @@ final class LockOrder {
   static final Map<String, String> PLAIN_READ_OK = Map.of(
       "app.crm.approval.api.ApprovalCenter#inTx → app.crm.approval.internal.ApprovalRepo#peek",
       "审批中心锁之前看一眼审批单：只用类型码（找处理器）、关联单号、发起人（判看不看得到），这几个字段建单后不变；状态等一律用随后 lockForUpdate 锁住的那一行",
-      "app.crm.funds.withdraw.WithdrawalApprovalHandler#lockSubject → app.crm.funds.withdraw.WithdrawalRepo#byId",
-      "出金处理器锁之前只拿客户号去锁钱包行（技术方案 5.5 续：钱包行 → 出金单），出金单的客户号建单后不变；状态、金额用随后 lockForUpdate 锁住的那一行",
       // 第 5 批 B5-6 登记（我方）：IB 申请通过时把"上级 IB 节点 id ↔ 上级客户 id"互转（customer.parent_ib_id 存客户 id、ib_node.parent_ib_id 存节点 id）
       "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#customerOfNode",
       "只读 ib_node.customer_id：IB 节点和客户一一对应，建了不改（没有改 customer_id 的写法）；所选上级在 lockSubject 的 probe 里已锁住、确认存在。状态、上级一律用锁住时的",
       "app.crm.ib.internal.IbApplyHandler#onApproved → app.crm.ib.internal.IbApplyRepo#nodeOfCustomer",
       "只读 ib_node.id（按 customer_id）：客户默认上级（客户 id）对应的 IB 节点，一一对应、建了不改；只用来比「所选上级是不是现在的默认上级」，状态、上级一律用锁住时的",
-      "app.crm.rebate.internal.CommissionWithdrawalApprovalHandler#involvedCustomers → app.crm.rebate.internal.CommissionWithdrawalRepo#byId",
-      "提佣\"不能审自己\"只拿提佣单的客户号（建单后不变）和审批人关联的客户号比（R-11-10）；状态、金额不从这里拿",
       // 第 6 批 B6-10 登记（我方）：注册时分到销售发 E-03 站内信，写客户号
       "app.crm.sales.internal.SalesRepo#firstSegment → app.crm.sales.internal.SalesRepo#customerNo",
       "只读 customer.customer_no 写进给销售的站内信（说明书 32 的 E-03）：客户号建了不改；分配用的销售、来源都是本方法自己算的，不从这次读拿");

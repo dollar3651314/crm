@@ -26,6 +26,10 @@
 #                             日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；生产机没有 node，和 scripts/scan-log-leaks.mjs 同一套规则的 python3 版）：
 #                             读 crm 各容器的 docker logs，按 .env 里的内部密钥（两个数据库密码、2FA 钥匙、证件密钥、盲索引密钥、网关令牌；--env 可再加）和给的证件号样子搜；
 #                             只打"容器:行号 命中了什么（名字）"，不打值。root；只读。没有问题 0，有命中 1，用法错、读不到 2
+#   crm admin-ip list | add <IP 或网段> --operator <姓名> [--note <备注>] | remove <IP 或网段> --operator <姓名> [--allow-empty]
+#                             后台 IP 白名单（prod-blockers#1）：生产的白名单空表时后台一律拒绝登录，第一行只能在服务器上加。
+#                             list 只读（root）；add、remove 执行人核对同 reset-2fa、记高危审计。一次一个 IP 或网段；0.0.0.0/0、::/0 这类全放开、
+#                             IPv4 短于 /8、IPv6 短于 /16、写错的都拒（记"拒绝·服务器命令"）；删最后一行要加 --allow-empty（删完生产后台谁都登不进）
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
 #                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
 #                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒（loginuid 没锁定时写明"未锁定，仅记录"）。核对完进 crm-app 容器重置
@@ -2375,10 +2379,18 @@ restore_open_encrypted() { # $1 全量文件（完整路径），$2 回放到的
   # binlog 里的时刻按 UTC 读写（--stop-datetime 也按 UTC）；只要 crm 库
   local stop=()
   if [ -n "$until" ]; then stop=(--stop-datetime="$until"); fi
-  if ! TZ=UTC mysqlbinlog --start-position="$pos" --database=crm "${stop[@]}" "${files[@]}" > "$RESTORE_STAGE/binlog.sql" 2>/dev/null; then
+  # --skip-gtids（#193 审查 🔴1）：不输出 SET @@SESSION.GTID_NEXT。前提是 MySQL 的 gtid_mode = OFF（compose 没开 GTID，每个事务都是 ANONYMOUS）；
+  # 生产将来要开 GTID，这里和下面跳过账号语句的做法要重审。
+  if ! TZ=UTC mysqlbinlog --start-position="$pos" --database=crm --skip-gtids "${stop[@]}" "${files[@]}" > "$RESTORE_STAGE/binlog.sql" 2>/dev/null; then
     RESTORE_WHY="mysqlbinlog 读不了这些 binlog"; return 1
   fi
   RESTORE_BINLOG="$RESTORE_STAGE/binlog.sql"
+  # 跳过账号类语句（crm-restore-grant#1）：crm-app 每次启动 RuntimeGrants 给运行账号逐表 GRANT / REVOKE，这些语句进 binlog；
+  # 恢复账号 crm_restore 没有 GRANT OPTION（db-accounts.json，故意不给），回放到它们就 1142 失败。账号和授权不属于"数据"：
+  # 恢复完 crm-app 启动时按 RuntimeGrants 重新授权。只认语句开头（去掉前导空白和注释后）的账号类关键字，业务语句不受影响。
+  local skipped
+  if ! skipped="$(restore_skip_account_stmts "$RESTORE_BINLOG")"; then RESTORE_WHY="过滤 binlog 里的账号语句失败"; return 1; fi
+  [ "$skipped" = 0 ] || say "回放时跳过 $skipped 条账号 / 授权语句（GRANT、REVOKE 等；crm-app 启动时会按 RuntimeGrants 重新授权）"
   # 恢复点 = 回放到的最后一条 binlog 的时刻（第 7 批 Q7 → 第 8 批）
   last="$(python3 -c '
 import re, sys
@@ -2391,6 +2403,45 @@ print(last or "")' "$RESTORE_BINLOG")"
   if [ -n "$last" ] && [[ "$last" > "$RESTORE_POINT" ]]; then RESTORE_POINT=$last; fi
   say "回放 ${#files[@]} 个 binlog（从 $(basename -- "${files[0]}") 第 $pos 字节起${until:+，到 $until UTC 为止}）"
 }
+# 从 mysqlbinlog 的输出里去掉账号类语句（GRANT、REVOKE、CREATE / ALTER / DROP / RENAME USER、CREATE / DROP ROLE、SET PASSWORD、
+# SET DEFAULT ROLE、FLUSH PRIVILEGES），逐行读、流式写到同目录的新文件再改名替换，打印跳过的条数；读写失败返回非 0。
+# 按 mysqlbinlog 的 DELIMITER 切语句；判断时先去掉语句开头的空白、/* */ 注释（/*!NNNNN …*/ 这种带版本号的可执行注释只去掉记号、
+# 里面的内容照样算）、-- 和 # 注释；只看开头的关键字，INSERT / UPDATE 里列名或字符串含 GRANT 的不受影响。
+# 前提：mysqlbinlog 带 --skip-gtids（见 restore_open_backup）。不带时每个事务前有 SET @@SESSION.GTID_NEXT，GRANT 删掉后没有语句把
+# 这个 GTID 用掉，下一句 SET GTID_NEXT 报 1790（#193 审查 🔴1）。
+# 已知限制（#193 审查 🟡1）：语句格式的字符串字面量里如果恰好有"换行 + 一行以 /*!*/; 结尾"，会被当成语句结束切开；
+# crm 用 ROW 格式，业务数据都在 BINLOG 块里（base64），语句格式的只有 DDL 和账号语句，实际碰不到。
+restore_skip_account_stmts() { python3 -I -c '
+import os, re, sys
+path = sys.argv[1]
+tmp = path + ".filtered"
+ACCOUNT = re.compile(r"(GRANT|REVOKE|(CREATE|ALTER|DROP|RENAME)\s+USER|(CREATE|DROP)\s+ROLE|SET\s+PASSWORD|SET\s+DEFAULT\s+ROLE|FLUSH\s+PRIVILEGES)\b", re.I)
+def head(stmt):
+    s = stmt
+    while True:
+        s = s.lstrip()
+        if s.startswith("/*!"):
+            s = re.sub(r"^/\*!\d*", "", s, count=1); continue
+        if s.startswith("/*"):
+            i = s.find("*/"); s = s[i + 2:] if i >= 0 else ""; continue
+        if s.startswith("--") or s.startswith("#"):
+            i = s.find("\n"); s = s[i + 1:] if i >= 0 else ""; continue
+        return s
+buf, delim, n = [], ";", 0
+with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
+    for line in src:
+        if not buf:
+            m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
+            if m: delim = m.group(1); out.write(line); continue
+            if line.startswith("#") or not line.strip(): out.write(line); continue
+        buf.append(line)
+        if line.rstrip().endswith(delim):
+            stmt = "".join(buf); buf = []
+            if ACCOUNT.match(head(stmt)): n += 1
+            else: out.write(stmt)
+    out.writelines(buf)
+os.replace(tmp, path)
+print(n)' "$1"; }
 # Q9：恢复前把现在库里的审计表导出、用同一个公钥加密留存（恢复会把备份之后的审计换掉，B7-1 残留 ④），再传异地
 restore_export_audit() { # 前面已核对有公钥；失败返回 1（库还没动）
   local dir="$CRM_HOME/backups" r name tmpf
@@ -2893,6 +2944,50 @@ cmd_set_doc_keys() {
   say "  下一步：sudo crm verify-keys --operator <姓名>，输入同一套，核对每个版本都\"通过\""
 }
 
+# ---- crm admin-ip（prod-blockers#1：生产后台 IP 白名单的第一行从服务器上写）----
+admin_ip_usage() { say "用法：sudo crm admin-ip list | add <IP 或网段> --operator <姓名> [--note <备注>] | remove <IP 或网段> --operator <姓名> [--allow-empty]"; exit 2; }
+admin_ip_print() { python3 -c '
+import json, sys
+rows = json.loads(sys.argv[1]).get("rows", [])
+if not rows: print("  （白名单是空的：生产后台一律拒绝登录；测试环境空表不限制）")
+for r in rows: print("  %s%s（%s 加）" % (r.get("cidr"), ("  " + r["note"]) if r.get("note") else "", r.get("createdAt") or "?"))
+print("合计 %d 行" % len(rows))' "$1"; }
+cmd_admin_ip() {
+  local action="${1:-}" cidr="" op="" note="" empty=false body out code res
+  [ -n "$action" ] || admin_ip_usage
+  shift
+  case "$action" in
+    list)
+      [ "$#" -eq 0 ] || admin_ip_usage
+      [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm admin-ip list）"; exit 2; }
+      body="$(json_obj action list)" ;;
+    add | remove)
+      [ "$#" -ge 1 ] && [ "${1#--}" = "$1" ] || admin_ip_usage
+      cidr="$1"; shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --operator) op="${2:-}"; shift 2 || shift ;;
+          --note) [ "$action" = add ] || admin_ip_usage; note="${2:-}"; shift 2 || shift ;;
+          --allow-empty) [ "$action" = remove ] || admin_ip_usage; empty=true; shift ;;
+          *) admin_ip_usage ;;
+        esac
+      done
+      check_operator "admin-ip $action" "$op"
+      body="$(python3 -c 'import json, sys; print(json.dumps({"action": sys.argv[1], "cidr": sys.argv[2], "note": sys.argv[3], "allowEmpty": sys.argv[4] == "true", "operator": sys.argv[5], "identity": json.loads(sys.argv[6])}, ensure_ascii=False))' \
+        "$action" "$cidr" "$note" "$empty" "$op" "$(identity_json)")" ;;
+    *) admin_ip_usage ;;
+  esac
+  out="$(ops_call /internal/ops/admin-ip "$body")" || { say "调不通 crm-app（没在跑？先等 crm update 把它起来）"; exit 4; }
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有改（$code）：$(restore_refusal "$res")"; exit 1; fi
+  case "$action" in
+    add) say "✓ 已加 $cidr（审计「后台 IP 白名单·添加」）。现在的白名单：" ;;
+    remove) say "✓ 已删 $cidr（审计「后台 IP 白名单·删除」）。现在的白名单：" ;;
+    *) say "后台 IP 白名单：" ;;
+  esac
+  admin_ip_print "$res"
+}
+
 main() {
   case "${1:-help}" in
     install) shift; cmd_install "$@" ;;
@@ -2904,6 +2999,7 @@ main() {
     scan-logs) shift; cmd_scan_logs "$@" || exit $? ;;
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
     admin-init) shift; cmd_admin_init "$@" ;;
+    admin-ip) shift; cmd_admin_ip "$@" ;;
     nightly) shift; cmd_nightly "$@" ;;
     reload-web) shift; cmd_reload_web ;;
     whoami) shift; cmd_whoami ;;

@@ -109,6 +109,17 @@ public final class LockWaits {
     dump(env, b, "各连接在做什么（threads，有语句或在等的）",
         "SELECT THREAD_ID, PROCESSLIST_ID, PROCESSLIST_USER, PROCESSLIST_COMMAND, PROCESSLIST_TIME, PROCESSLIST_STATE, LEFT(PROCESSLIST_INFO, 160)"
             + " FROM performance_schema.threads WHERE TYPE = 'FOREGROUND' AND (PROCESSLIST_INFO IS NOT NULL OR PROCESSLIST_STATE IS NOT NULL)");
+    dump(env, b, "数据库连接数（库的上限、现在、开机以来峰值、因上限被拒次数）",
+        "SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.global_variables WHERE VARIABLE_NAME = 'max_connections'"
+            + " UNION ALL SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.global_status"
+            + " WHERE VARIABLE_NAME IN ('Threads_connected', 'Max_used_connections', 'Connection_errors_max_connections')");
+    dump(env, b, "各账号连接数（按在做什么分）",
+        "SELECT PROCESSLIST_USER, PROCESSLIST_COMMAND, COUNT(*) FROM performance_schema.threads WHERE TYPE = 'FOREGROUND'"
+            + " GROUP BY PROCESSLIST_USER, PROCESSLIST_COMMAND ORDER BY 1, 2");
+    dump(env, b, "各账号空闲连接（Sleep）数 / 连接总数（#190 审查 🟡2：空闲多、借的人还在等 = 池没去借空闲的，不是库不给）",
+        "SELECT PROCESSLIST_USER, SUM(PROCESSLIST_COMMAND = 'Sleep'), COUNT(*) FROM performance_schema.threads WHERE TYPE = 'FOREGROUND'"
+            + " GROUP BY PROCESSLIST_USER ORDER BY 1");
+    hikari(b);
     b.append("[JVM 业务线程调用栈]\n");
     Thread.getAllStackTraces().forEach((t, st) -> {
       if (t == Thread.currentThread() || Arrays.stream(st).noneMatch(f -> f.getClassName().startsWith("app.crm."))) return;
@@ -124,6 +135,39 @@ public final class LockWaits {
       }
     });
     return b.toString();
+  }
+
+  /**
+   * 本 JVM 里每个连接池借出 / 空闲 / 总数 / 在等连接的线程数（application-test.yml 开了 register-mbeans）；
+   * 用来区分"连接池满了"（借出 = 上限）和"库不给新连接"（借出 < 上限、总数也 < 上限，还有线程在等）。
+   */
+  private static void hikari(StringBuilder b) {
+    b.append("[本 JVM 的连接池（借出 / 空闲 / 总数 / 在等的线程）]\n");
+    try {
+      javax.management.MBeanServer mbs = java.lang.management.ManagementFactory.getPlatformMBeanServer();
+      var names = new java.util.TreeSet<>(mbs.queryNames(new javax.management.ObjectName("com.zaxxer.hikari:type=Pool (*"), null));
+      int busy = 0;
+      int sumActive = 0, sumIdle = 0, sumTotal = 0, sumWaiting = 0;
+      for (javax.management.ObjectName n : names) {
+        int active = (Integer) mbs.getAttribute(n, "ActiveConnections");
+        int waiting = (Integer) mbs.getAttribute(n, "ThreadsAwaitingConnection");
+        int total = (Integer) mbs.getAttribute(n, "TotalConnections");
+        int idle = (Integer) mbs.getAttribute(n, "IdleConnections");
+        sumActive += active;
+        sumIdle += idle;
+        sumTotal += total;
+        sumWaiting += waiting;
+        if (active == 0 && waiting == 0 && total == 0) continue;
+        busy++;
+        b.append("  ").append(n.getKeyProperty("type")).append(" | ").append(active).append(" / ").append(idle)
+            .append(" / ").append(total).append(" / ").append(waiting).append('\n');
+      }
+      b.append("  （共 ").append(names.size()).append(" 个池，上面只列有连接或有人在等的 ").append(busy).append(" 个）\n");
+      b.append("  所有池合计 | ").append(sumActive).append(" / ").append(sumIdle).append(" / ").append(sumTotal).append(" / ").append(sumWaiting)
+          .append("（池总数和上面库里本账号连接数对得上 = 没有漏掉的池）\n");
+    } catch (Exception e) {
+      b.append("  读不到：").append(e).append('\n');
+    }
   }
 
   private static void dump(Environment env, StringBuilder b, String title, String sql) {

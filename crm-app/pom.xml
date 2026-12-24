@@ -105,6 +105,11 @@
           <enablePropertiesElement>false</enablePropertiesElement>
           <!-- 类按名字字母序跑，每次 CI 一样（LeftoverRowsGuard 按 id 区间把留行算到每个类，顺序一变归属就变；PR #145 第 2 步两次红在不同的类上） -->
           <runOrder>alphabetical</runOrder>
+          <!-- crm-review-scope-gate-flaky#1：连接池管家每秒跑一次（默认 30 秒），和 application-test.yml 的 minimum-idle: 1 一起，
+               让 HikariCP"等连接的线程没人给建连接"的竞态最多卡 1 秒（并发闸门等 20 秒）；arch/TestPoolConfigTest 核对这两项 -->
+          <systemPropertyVariables>
+            <com.zaxxer.hikari.housekeeping.periodMs>1000</com.zaxxer.hikari.housekeeping.periodMs>
+          </systemPropertyVariables>
           <statelessTestsetReporter implementation="org.apache.maven.plugin.surefire.extensions.junit5.JUnit5Xml30StatelessReporter">
             <usePhrasedFileName>false</usePhrasedFileName>
             <usePhrasedTestSuiteClassName>true</usePhrasedTestSuiteClassName>

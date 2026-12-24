@@ -9,7 +9,7 @@
 #   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
 #   backend：crm-app 测试（MySQL 8.4 服务容器；含 ArchUnit 模块边界、生产配置防误用、假 TopUP、SMTP 模拟）
 #   web：门户、后台两个前端的 lint、类型检查和构建、单元测试
-#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试
+#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试；改了 scripts/loadtest/ 时再跑压测小规模冒烟（第 8 批 B8-4）
 #   coverage-run：收齐各 job 的 JUnit 测试报告和推断标记记录，按报告核对"AC 用例真的跑过并通过"、运行时碰到推断接口的 AC 要标 dependsOnInferred（第 1 批）
 #   每个测试 job 都上传测试报告（artifact test-reports-<job>--a<第几次运行>，保留 7 天；只重跑失败的 job 时同一个 run 里会有新旧两份，coverage-run 每个 job 只取次数最大的那份）；
 #   e2e 失败时的 trace 同样带次数（e2e-traces--a<第几次运行>），上传前删掉含测试管理员令牌的文件
@@ -45,7 +45,8 @@ jobs:
       web: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.web == 'true' }}
       # 生产机主流程的"443 被占"分支只在这几样改了时真走一遍（e2e 里人为占住 443；B8-5 × crm-ci-443#1）
       occupy443: ${{ steps.f.outputs.mainflow == 'true' }}
-      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' }}
+      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' || steps.f.outputs.loadtest == 'true' }}
+      loadtest: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.loadtest == 'true' }}
     steps:
       - name: 改动路径（只在 PR 上判断；用 GitHub 接口取文件列表，不用 checkout）
         id: f
@@ -79,6 +80,9 @@ jobs:
               - 'scripts/deploy-mainflow.sh'
               - 'scripts/ci-web-ports.sh'
               - 'scripts/backup-mainflow.sh'
+            # 压测小规模冒烟（第 8 批 B8-4）：只在改了压测脚本时跑（push、改了 .github/ 时全跑）
+            loadtest:
+              - 'scripts/loadtest/**'
             mainflow:
               - 'deploy/crm'
               - 'scripts/deploy-mainflow.sh'
@@ -146,6 +150,8 @@ jobs:
         run: node scripts/check-images.mjs
       - name: 生产发布流水线检查（写镜像仓库的权限只在 image / promote-production，移动 production 标签要过 production 环境的批准；第 8 批 B8-3）
         run: node scripts/check-release.mjs
+      - name: 数据库账号和登记表一致（授权逐字、全局权限写用途、密码只给登记的服务、每个账号有拒绝用例；研发案例《新账号没核不该能做什么》第 2 次，C165 ③）
+        run: node scripts/check-db-accounts.mjs
       - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）
         run: node scripts/check-nginx.mjs
       - name: e2e 按文字找元素要精确匹配（getByText 要写 exact 为 true 或用正则；Playwright 默认子串匹配，同类第 3 次，C165 ③）
@@ -491,6 +497,19 @@ jobs:
           # e2e 进容器改库前要求显式给项目名（e2e/support/backend.ts 的 localStackRefusal；D4-3 第 2 轮 🟢5），和上面 docker compose -p crm 一致
           CRM_E2E_COMPOSE_PROJECT: crm
         run: npx playwright test
+      # 第 8 批 B8-4 压测的小规模冒烟（AC-35-08 正式压测要生产规格的机器，等 N5 / Q3）：只在改了 scripts/loadtest/ 时跑（push 全跑），约 1 分钟。
+      # 接在冒烟后面（造的压测数据删不掉，不能影响 Playwright 用例）；造 0.001 规模、1 个月，20 个并发压 30 秒，报告写进这次运行的摘要页。
+      # 只证明"造数 → 压测 → 出报告"这条路走得通，P95 不代表正式结果
+      - name: 压测小规模冒烟（只在改了压测脚本时跑；不代表正式结果）
+        if: needs.changes.outputs.loadtest == 'true'
+        env:
+          CRM_LOADTEST_PROJECT: crm
+          CRM_LOADTEST_SCALE: "0.001"
+          CRM_LOADTEST_PARAMS: "--scale 0.001 --months 1"
+        run: |
+          node scripts/loadtest/seed.mjs --scale 0.001 --months 1
+          node scripts/loadtest/run.mjs --smoke --vus 20 --duration 30s --out "$RUNNER_TEMP/loadtest-report.md"
+          cat "$RUNNER_TEMP/loadtest-report.md" >> "$GITHUB_STEP_SUMMARY"
       # 第 8 批 B8-5（07 页第 4 节第 5 条）：整套跑完 e2e 后，各容器的日志里搜不到这次随机生成的密钥和 e2e 交过的证件号（只打位置不打值）。
       # e2e 的证件号都是大写前缀 + 大写十六进制（E2E、ACC、F2、F3）；F2 / F3 那种和小写的 UUID 段长得一样，分大小写扫
       - name: 整套日志里没有密钥和证件号
@@ -556,6 +575,8 @@ jobs:
             echo "===== $c（最后 200 行）"
             docker logs --tail 200 "$c" 2>&1
           done
+          # 生产机主流程装了 crm-deploy.timer：它每分钟的 crm update 的输出（工具不打印密钥的值）
+          if systemctl list-unit-files crm-deploy.service >/dev/null 2>&1; then sudo journalctl -u crm-deploy.service --no-pager -n 120 || true; fi
       # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
       - name: 失败时去掉含测试管理员令牌的 trace
         if: failure()

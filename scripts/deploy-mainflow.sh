@@ -200,6 +200,30 @@ sudo test ! -f "$HOME_DIR/compose.rollback.yml" || fail "恢复后回滚叠加�
 queue_empty
 echo "✓ 恢复自动更新的审计已报进 crm-app"
 
+step "⑧ sudo crm admin-ip（prod-blockers#1）：生产白名单空表拒登 → add 后能过白名单 → 删最后一行要 --allow-empty"
+# 在 crm-app 容器里直接发后台登录（来源 127.0.0.1，不经 web）。不经 web 的原因：生产模板开了 CRM_WEB_PUBLIC=1，CI 没证书时 web 的 80 只回答证书验证、
+# 别的回 503（#187 第一次走这步时就是这个 503）；宿主机经端口映射进来的在 crm-app 看来是网桥网关，生产一律 503，也测不了白名单。
+# 只看白名单这一关：空表 → 403 IP_DENIED；加了 127.0.0.1 → 不再是 403（邮箱不存在，回登录失败）。
+# shellcheck disable=SC2016 # 这段在容器里展开
+login_status() {
+  docker exec crm-crm-app-1 bash -c 'export LC_ALL=C; b="{\"email\":\"nobody@ci.invalid\",\"password\":\"x\"}"
+exec 3<>/dev/tcp/127.0.0.1/8080 || exit 9
+printf "POST /api/admin/auth/login HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "${#b}" "$b" >&3
+IFS=" " read -r _ code _ <&3; printf "%s" "$code"'
+}
+wait_for 120 "crm-app 健康" app_healthy
+$CRM admin-ip list | tee /dev/stderr | grep -q '白名单是空的' || fail "新装的生产机白名单应是空的"
+[ "$(login_status)" = 403 ] || fail "生产空白名单时后台登录应是 403（实际 $(login_status)）"
+set +e; as_operator admin-ip add 0.0.0.0/0 --operator CI; rc=$?; set -e
+[ "$rc" = 1 ] || fail "0.0.0.0/0 应被拒（退出码 1，实际 $rc）"
+as_operator admin-ip add 127.0.0.1 --note 'CI 主流程' --operator CI | tee /dev/stderr | grep -q '合计 1 行' || fail "add 后白名单应有 1 行"
+st=$(login_status); [ -n "$st" ] && [ "$st" != 403 ] || fail "加了 127.0.0.1 后登录不应再是 403（实际 ${st:-无响应}）"
+set +e; out=$(as_operator admin-ip remove 127.0.0.1 --operator CI); rc=$?; set -e
+[ "$rc" = 1 ] && grep -q '最后一行' <<<"$out" || fail "删最后一行没带 --allow-empty 应被拒并提示（退出码 $rc：$out）"
+as_operator admin-ip remove 127.0.0.1 --operator CI --allow-empty | grep -q '合计 0 行' || fail "带 --allow-empty 应删掉"
+[ "$(login_status)" = 403 ] || fail "删空后后台登录应回到 403"
+echo "✓ crm admin-ip 主流程走通"
+
 step "加固检查（只读）"
 $CRM harden-check || true
 

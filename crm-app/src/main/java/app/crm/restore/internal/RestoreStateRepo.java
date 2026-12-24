@@ -26,6 +26,12 @@ class RestoreStateRepo {
     return v.stream().findFirst();
   }
 
+  /** 恢复待确认，加锁读（见 {@code RestoreGate#pendingLocked}）；没有这一行 = 从没恢复过 = false */
+  boolean pendingLocked() {
+    List<Boolean> v = jdbc.queryForList("SELECT s.pending FROM restore_state s WHERE s.id = ? FOR SHARE OF s", Boolean.class, ROW);
+    return !v.isEmpty() && Boolean.TRUE.equals(v.get(0));
+  }
+
   /**
    * 认领启动后的一次性转换（条件更新、不先读）：pending 为真且还没转换过 → 记转换时刻，返回 true；做过了 / 不在恢复期 → false。
    * 调用方在同一个事务里做转换内容（B7-2），失败整个回滚，下次启动再认领。

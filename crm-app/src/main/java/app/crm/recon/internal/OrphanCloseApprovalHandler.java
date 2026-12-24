@@ -54,9 +54,19 @@ class OrphanCloseApprovalHandler implements ApprovalTypeHandler {
 
   @Override
   public Object lockSubject(Approval a) {
-    rows.lockForUpdate(Long.parseLong(a.refId()));
-    return null;
+    return new Held(Long.parseLong(a.refId()), rows.lockImporters(Long.parseLong(a.refId())));
   }
+
+  /** 审批事务里判"导入人不能复核"：用 lockSubject 锁差异时一起读的导入人，不再普通读（规则 15：crm-rule15-legacy#1 修 #29 后露出） */
+  @Override
+  public String reviewerBlockedLocked(Reviewer r, Approval a, Object subject) {
+    if (r.superAdmin()) return null;
+    if (!(subject instanceof Held h) || h.diffId() != Long.parseLong(a.refId())) throw new IllegalStateException("审批中心没有先调 lockSubject 锁住这条差异");
+    return h.importers().contains(r.staffId()) ? IMPORTER_SELF : null;
+  }
+
+  /** lockSubject 锁住时读到的：差异 id、导入人 */
+  record Held(long diffId, java.util.Set<Long> importers) {}
 
   @Override
   public void onApproved(Approval a, Reviewer by, Object subject) {

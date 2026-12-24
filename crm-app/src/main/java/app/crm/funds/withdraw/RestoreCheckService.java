@@ -281,15 +281,19 @@ public class RestoreCheckService {
     if (memo != null && memo.length() > 500) throw new BizException(400, "NOTE_TOO_LONG", "备注最多 500 字");
     RestoreGate.State s = restore.state().orElseThrow(() -> new BizException(409, "RESTORE_NONE", "没有恢复数据记录，不用核对"));
     WithdrawalRepo.Row row = visible(id, ctx);
+    // 恢复前的状态：恢复转换时写一次、待财务确认期间不变（锁住后还要核对仍是待财务确认），事务外读（规则 15 #12：事务里不再普通读）
+    String prev = prevStatus(id);
     tx.executeWithoutResult(st -> {
-      // #177 方向 B：客户行 → 钱包 → 出金单（结论会写业绩、退回通知、回到待付款）
+      // #177 方向 B：客户行 → 回调记录 → 对账差异 → 钱包 → 出金单（结论会写业绩、退回通知、回到待付款）
+      // 规则 15 #12（crm-rule15-legacy#1 PR②）：回调、"TopUP 已付款"差异用加锁读，紧跟客户行（以前锁完钱包、出金单后普通读，读到的是快照）
       customers.lockForUpdate(row.customerId());
+      List<PayoutCallbacks.Callback> cbs = callbacks.sinceLocked(id, s.restoredAtUtc());
+      String paidBlock = FAILED.equals(v) ? payouts.paidDiffBlockLocked(row.customerId(), row.txNo()) : null;
       repo.lockWallet(row.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row locked = repo.lockForUpdate(id);
       if (locked == null || !"PENDING_FIN_CONFIRM".equals(locked.status())) {
         throw new BizException(409, "STATE_CHANGED", "出金单状态已变化（不是待财务确认），请刷新");
       }
-      List<PayoutCallbacks.Callback> cbs = callbacks.since(List.of(id), s.restoredAtUtc()).getOrDefault(id, List.of());
       if (reviewing(locked.payoutState(), cbs)) {
         throw new BizException(409, "TOPUP_REVIEWING", "TopUP 还在审核中，等出结果再核对");
       }
@@ -298,30 +302,31 @@ public class RestoreCheckService {
         throw new BizException(409, "CHECK_TOO_EARLY", "查不到要在门槛之后再核对：最后一次发出 / 恢复命令两者晚的 + 24 小时（" + wall(gate) + "）");
       }
       if (FAILED.equals(v)) { // #157 审查 🔴2：退回钱包前同 refund() 的两道拦截（锁后再判）
-        String blocked = payouts.topUpRefundBlock(locked.payoutMismatch(), locked.customerId(), locked.txNo());
+        String blocked = WithdrawalPayoutService.refundBlock(locked.payoutMismatch(), paidBlock);
         if (blocked != null) throw new BizException(409, "WITHDRAW_REFUND_BLOCKED", blocked);
       }
-      String prev = prevStatus(id);
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
+      // 两段式（规则 15）：先改状态（用锁住的这一份 transitionLocked）、动钱包，记业绩（普通读当时的销售）放在三条分支之后
+      app.crm.funds.api.FundTx held = WithdrawalPayoutService.lockedFund(locked);
       switch (v) {
         case PAID -> {
-          funds.transition(id, FundTxStatus.DONE, actor, "恢复核对：TopUP 已付（" + ref + "）");
+          funds.transitionLocked(held, FundTxStatus.DONE, actor, "恢复核对：TopUP 已付（" + ref + "）");
           jdbc.update("UPDATE fund_tx SET paid_raw=?, updated_at=? WHERE id=? AND type='WITHDRAW'", hash, now, id);
           wallet.settleFrozen(locked.customerId(), Wallets.MAIN, locked.amount(), id);
-          perf.record(PerfEvents.WITHDRAW, locked.txNo(), locked.customerId(), clock.instant(), locked.amount().negate());
         }
         case FAILED -> {
           wallet.unfreeze(locked.customerId(), Wallets.MAIN, locked.amount(), id);
-          funds.transition(id, FundTxStatus.REFUNDED, actor, "恢复核对：TopUP 终态失败 / 审核拒绝（" + ref + "）");
+          funds.transitionLocked(held, FundTxStatus.REFUNDED, actor, "恢复核对：TopUP 终态失败 / 审核拒绝（" + ref + "）");
           jdbc.update("UPDATE fund_tx SET refunded_at_utc=?, refunded_by=?, manual_check_result=?, updated_at=? WHERE id=? AND type='WITHDRAW'",
               now, ctx.staffId(), trim("恢复核对：" + ref, 500), now, id);
         }
         default -> {
-          funds.transition(id, FundTxStatus.WAIT_PAYMENT, actor, "恢复核对：TopUP 查不到，标再发（" + ref + "）");
+          funds.transitionLocked(held, FundTxStatus.WAIT_PAYMENT, actor, "恢复核对：TopUP 查不到，标再发（" + ref + "）");
           // B7-4：再发的标记一律落在 restore_check（恢复期间审批通过的单没经过启动转换、原来没打标）：自动重发不捡，等确认后的执行任务按顺序发
           jdbc.update("UPDATE fund_tx SET restore_check='PENDING_CHECK' WHERE id=? AND type='WITHDRAW' AND status='WAIT_PAYMENT'", id);
         }
       }
+      if (PAID.equals(v)) perf.record(PerfEvents.WITHDRAW, locked.txNo(), locked.customerId(), clock.instant(), locked.amount().negate());
       insertCheck(id, KIND_PAYOUT, v, ref, PAID.equals(v) ? hash : null, memo, prev, checked, gate, round(s), ctx, now);
       Map<String, Object> before = new LinkedHashMap<>();
       before.put("status", "PENDING_FIN_CONFIRM");
@@ -336,8 +341,8 @@ public class RestoreCheckService {
       if (PAID.equals(v)) after.put("txHash", hash);
       audit.write(new Audit.Entry(actor, AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "核对结论", before, after, null, ctx.ip(), memo, true));
     });
-    if (PAID.equals(v)) payouts.notifyDone(row, hash);
-    if (FAILED.equals(v)) payouts.notifyRefunded(row, "TopUP 付款未成功（恢复数据后财务核对）", false);
+    if (PAID.equals(v)) payouts.notifyDoneAfterCommit(row, hash);
+    if (FAILED.equals(v)) payouts.notifyRefundedAfterCommit(row, "TopUP 付款未成功（恢复数据后财务核对）", false);
     return page(ctx);
   }
 

@@ -14,6 +14,12 @@ public interface RestoreGate {
   /** 恢复数据待确认（restore.pending）：为真时出金不发、调账 / 划转停在待发、夜间链不启动（B7-2） */
   boolean pending();
 
+  /**
+   * 同 {@link #pending}，加锁读（{@code FOR SHARE}，「审批时核对」层，审批单之后、审批步骤 / 挂起原因之前）：调账审批通过在锁完审批单后看恢复待确认，
+   * 之后还要锁钱包、出金挂起，不能普通读定快照（规则 15，crm-rule15-legacy#1 PR②）。确认恢复（改 pending）排在它后面。只给审批通过事务用
+   */
+  boolean pendingLocked();
+
   /** 当前恢复状态；从没恢复过 = 空 */
   Optional<State> state();
 

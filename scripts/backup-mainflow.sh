@@ -90,6 +90,24 @@ rsq() { docker exec -i crm-mysql-1 sh -c 'MYSQL_PWD="$CRM_DB_RESTORE_PASSWORD" e
 [ "$(rsq 'SET sql_log_bin = 0; SELECT 1;')" = 1 ] || fail "crm_restore 关不了 binlog（回放 binlog 要用）"
 echo "✓ crm_migrate SET sql_log_bin=0 报 1227；crm-app 里没有恢复 / 备份账号的变量；crm_restore 可以"
 
+step "恢复账号 crm_restore 只碰 crm 库（#179 复审）：建别的库 1044、读写 mysql.* / 别的库 1142、建 / 改 / 删账号 1227、授权 1044，一律被拒"
+restore_denied=(
+  '1044|CREATE DATABASE crm_restore_probe;'
+  '1142|SELECT COUNT(*) FROM sys.sys_config;'
+  '1142|SELECT COUNT(*) FROM mysql.user;'
+  "1142|UPDATE mysql.db SET Select_priv = 'Y' WHERE 1 = 0;"
+  '1142|CREATE TABLE mysql.restore_probe (id INT);'
+  "1227|CREATE USER 'restore_probe'@'%' IDENTIFIED BY 'x';"
+  "1227|ALTER USER 'crm'@'%' ACCOUNT LOCK;"
+  "1044|GRANT SELECT ON crm.* TO 'crm'@'%';"
+)
+for d in "${restore_denied[@]}"; do
+  code="${d%%|*}" w="${d#*|}"
+  if out="$(rsq "$w" 2>&1)"; then fail "crm_restore 能做不该做的事：$w"; fi
+  [[ "$out" == *"ERROR $code"* ]] || fail "crm_restore 没有按权限被拒（要 $code，$w）：$out"
+done
+echo "✓ crm_restore 建别的库 1044、读写 mysql.* / sys 1142、建 / 改账号 1227、授权 1044，都被拒"
+
 step "准备：库里写一行 A、证件卷里放一个假证件"
 probe_add a
 docker exec crm-crm-app-1 sh -c 'printf "%s" "%PDF-mainflow-probe" > /var/lib/crm/kyc/mainflow-probe.enc'
@@ -105,8 +123,13 @@ for s in sys_param audit_log 'CREATE TABLE' '%PDF' mainflow; do
 done
 echo "✓ 全量 $FULL：本机、异地各一份，搜不到明文"
 
-step "再过一小时（第二次：只传 binlog）：中间写 B，记下时刻 T，再写 C"
+step "再过一小时（第二次：只传 binlog）：中间写 B、重启一次 crm-app，记下时刻 T，再写 C"
 probe_add b
+# crm-restore-grant#1：全量之后、恢复点 T 之前重启一次 crm-app，确定性地让 binlog 里有 RuntimeGrants 启动时发的 GRANT / REVOKE
+# （生产上 crm update 换镜像、回滚都会重启；以前靠碰巧，回放时恢复账号没有 GRANT OPTION 会 1142）
+docker restart crm-crm-app-1 >/dev/null
+for _ in $(seq 1 60); do app_healthy && break; sleep 5; done
+app_healthy || fail "重启后 crm-app 5 分钟内没健康"
 sleep 2; T="$(date -u '+%Y-%m-%d %H:%M:%S')"; sleep 2
 probe_add c
 sudo systemctl start crm-backup.service || { sudo journalctl -u crm-backup.service --no-pager -n 60; fail "crm-backup.service（binlog）失败"; }
@@ -139,6 +162,7 @@ restore_ok() { # $1 输出文件，其余是 restore 的参数；备份定时器
 }
 step "⑤ crm restore（离线私钥，--until T）：回放 binlog 到 T 为止 → A、B 回来，C 不回来；证件卷回来"
 restore_ok /tmp/mainflow-restore1.txt "$DEST/$FULL" --until "$T" || fail "恢复（--until）失败"
+grep -qE '回放时跳过 [1-9][0-9]* 条账号 / 授权语句' /tmp/mainflow-restore1.txt || fail "binlog 里应有 crm-app 重启时的 GRANT，回放时应跳过（没看到跳过的条数）"
 [ "$(probe_count a)" = 1 ] && [ "$(probe_count b)" = 1 ] || fail "A、B 没回来（A=$(probe_count a) B=$(probe_count b)）"
 [ "$(probe_count c)" = 0 ] || fail "--until $T 之后的 C 也回来了"
 [ "$(kyc_probe)" = '%PDF-mainflow-probe' ] || fail "证件卷没回来"

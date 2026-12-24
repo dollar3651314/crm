@@ -136,13 +136,14 @@ public class CustomerActionsService {
 
   private String lockStatus(long customerId) {
     String status = jdbc.queryForObject("SELECT c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c", String.class, customerId);
-    app.crm.customer.api.CustomerLocks.registerHeld(customerId);
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId, status);
     return status;
   }
 
   private void setStatus(AdminContext ctx, long customerId, String status) {
     jdbc.update("UPDATE customer SET status = ?, updated_by_type = 'STAFF', updated_by = ?, updated_at = ? WHERE id = ?", status, ctx.staffId(),
         ClockConfig.utc(clock), customerId);
+    app.crm.customer.api.CustomerLocks.noteStatus(customerId, status); // 规则 15 #11：同步本事务存的客户状态（addNotice 用）
   }
 
   private static String reason(String reason) {

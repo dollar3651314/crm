@@ -162,15 +162,17 @@ public class PortalAuthService implements PortalAuth {
       // #177 方向 B（C1）：插客户的外键要给上级 IB 的客户行加共享锁、后面还给上级发站内信 → 事务第一句先锁上级 IB 的客户行
       //（新客户 id 一定比它大，顺序是升序；排在邮箱锁里的普通读之前，规则 15）
       if (parentIb != null) customers.lockForUpdate(parentIb);
-      // 邮箱全系统唯一（Amos 2026-12-18）：拿邮箱锁，再查员工、客户两张表；和同一邮箱的新建员工 / 注册一个接一个（EmailOwners）
-      EmailOwners.Owner owner = owners.claim(emailLc);
-      if (owner == EmailOwners.Owner.STAFF || owner == EmailOwners.Owner.CUSTOMER) throw emailTaken();
+      // 邮箱全系统唯一（Amos 2026-12-18）：拿邮箱锁（只拿锁不读表），和同一邮箱的新建员工 / 注册一个接一个（EmailOwners）。
+      // 建客户（里面先加锁读查撞号）之后才普通读查员工占没占用（规则 15 #5，crm-rule15-legacy-review#1 🔴1：以前拿锁后先查两张表，快照早于撞号的加锁读）；
+      // 客户那半边由客户表邮箱唯一键挡（撞了回同一句"邮箱已被占用"），员工用着 → 整个事务回滚
+      owners.claim(emailLc);
       long id;
       try {
         id = customers.create(new NewCustomer(r.email().strip(), emailLc, passwordHash, country, name, parentIb, null, refSource, promoCode, ip, now));
       } catch (DuplicateKeyException e) {
         throw emailTaken();
       }
+      if (owners.staffUses(emailLc)) throw emailTaken();
       customers.markEmailVerified(id, now);
       if (lang != null) customers.setPortalLang(id, lang);
       sales.firstSegment(id, used == null ? null : used.ownerSalesId(), country);
