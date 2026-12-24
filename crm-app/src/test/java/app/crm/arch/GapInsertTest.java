@@ -94,7 +94,7 @@ class GapInsertTest {
 
   @Test
   @DisplayName("绕过：常量拼接、小写 / 反引号 / 库名 / INSERT IGNORE、主键等值但 OR 别的条件、主键和别的列比、IN 列表；"
-      + "#196 审查：JOIN 里别的表的主键等值、FORCE INDEX(二级)+主键等值、省略 INTO、修饰词、开头注释、REPLACE DELAYED → 都报")
+      + "#196 审查：JOIN 里别的表的主键等值、FORCE INDEX(二级)+主键等值；复审 🟡A：FORCE/**/INDEX、USE INDEX、IGNORE INDEX(PRIMARY)；省略 INTO、修饰词、开头注释、REPLACE DELAYED → 都报")
   void 绕过() throws IOException {
     Result r = run("bypass");
     assertThat(keys(r)).containsExactlyInAnyOrder(
@@ -105,6 +105,9 @@ class GapInsertTest {
         key("bypass", "BypassFx", "inList", "BypassFx", "inList", "provider_callback"),
         key("bypass", "BypassFx", "joinOtherPk", "BypassFx", "joinOtherPk", "provider_callback"),
         key("bypass", "BypassFx", "forceSecondaryPkEq", "BypassFx", "forceSecondaryPkEq", "provider_callback"),
+        key("bypass", "BypassFx", "forceCommentPkEq", "BypassFx", "forceCommentPkEq", "provider_callback"),
+        key("bypass", "BypassFx", "useIndexPkEq", "BypassFx", "useIndexPkEq", "provider_callback"),
+        key("bypass", "BypassFx", "ignorePrimaryPkEq", "BypassFx", "ignorePrimaryPkEq", "provider_callback"),
         key("bypass", "BypassFx", "noInto", "BypassFx", "noInto", "provider_callback"),
         key("bypass", "BypassFx", "modifiers", "BypassFx", "modifiers", "provider_callback"),
         key("bypass", "BypassFx", "leadingComment", "BypassFx", "leadingComment", "provider_callback"),

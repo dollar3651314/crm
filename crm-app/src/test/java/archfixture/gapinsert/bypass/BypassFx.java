@@ -58,6 +58,27 @@ class BypassFx {
     db.query("INSERT INTO provider_callback (event_id, customer_id) VALUES (?, ?)", "e", 1L);
   }
 
+  /** 复审 🟡A：FORCE 和 INDEX 中间夹注释（字符串判断看不出），主键等值 */
+  @Transactional
+  public void forceCommentPkEq(long id) {
+    db.query("SELECT p.id FROM provider_callback p FORCE/**/INDEX (idx_provider_callback_customer) WHERE p.id = ? FOR UPDATE OF p", id);
+    db.query("INSERT INTO provider_callback (event_id, customer_id) VALUES (?, ?)", "e", 1L);
+  }
+
+  /** 复审 🟡A：USE INDEX(二级) + 主键等值 */
+  @Transactional
+  public void useIndexPkEq(long id) {
+    db.query("SELECT p.id FROM provider_callback p USE INDEX (idx_provider_callback_customer) WHERE p.id = ? FOR UPDATE OF p", id);
+    db.query("INSERT INTO provider_callback (event_id, customer_id) VALUES (?, ?)", "e", 1L);
+  }
+
+  /** 复审 🟡A：IGNORE INDEX(PRIMARY) + 主键等值 */
+  @Transactional
+  public void ignorePrimaryPkEq(long id) {
+    db.query("SELECT p.id FROM provider_callback p IGNORE INDEX (PRIMARY) WHERE p.id = ? FOR UPDATE OF p", id);
+    db.query("INSERT INTO provider_callback (event_id, customer_id) VALUES (?, ?)", "e", 1L);
+  }
+
   /** 审查 🟡3：省略 INTO */
   @Transactional
   public void noInto(long c) {
