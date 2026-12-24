@@ -203,9 +203,16 @@ class IbPromoDbTest {
         second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
     long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
     long first = request(8_300_001L, ibNodeId);
-    service.applyOwner(first, 8_300_001L, ibNodeId);
+    // #202：applyOwner 只在审批事务里调（改归属段要在调用方事务里，AccountAttrs#reassign 不再自己开事务）
+    tx(() -> {
+      service.applyOwner(first, 8_300_001L, ibNodeId);
+      return null;
+    });
     long next = request(8_300_001L, secondNode);
-    service.applyOwner(next, 8_300_001L, secondNode);
+    tx(() -> {
+      service.applyOwner(next, 8_300_001L, secondNode);
+      return null;
+    });
     assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(secondNode);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001", Integer.class)).isEqualTo(2);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001 AND effective_to_mt5_utc IS NULL", Integer.class)).isEqualTo(1);
@@ -234,7 +241,7 @@ class IbPromoDbTest {
   @DisplayName("🔴F：归属审批涉及的客户是账号主人的 customer_id，不是登录号")
   void ownerApprovalInvolvesAccountOwner() {
     long reqId = request(8_300_001L, ibNodeId);
-    app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service);
+    app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service, () -> {});
     // crm-rule15-legacy#1 PR②（规则 15 #29）：涉及的客户改成发起时写进审批单 payload 的账号主人（建单同 IbPromoService：login、ibId、customerId），
     // 不再普通读申请单和账号；审批时 lockSubject 加锁核对主人没变。夹具按建单的真实 payload 造
     long owner = jdbc.queryForObject("SELECT customer_id FROM mt_account WHERE login = 8300001", Long.class);
@@ -266,7 +273,10 @@ class IbPromoDbTest {
     assertThatThrownBy(() -> service.resolveIb(String.valueOf(secondNode)))
         .as("内部 id 不当客户号、推广码认").isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("IB_NOT_FOUND"));
     long req = request(8_300_001L, secondNode);
-    service.applyOwner(req, 8_300_001L, secondNode);
+    tx(() -> {
+      service.applyOwner(req, 8_300_001L, secondNode);
+      return null;
+    });
     assertThat(service.owner(8_300_001L)).containsEntry("ibNo", no);
   }
 }

@@ -14,15 +14,20 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * 账号归属变更审批（MT_OWN，IB-03 审）。锁顺序：审批中心先锁业务单 {@code ib_owner_request}，再锁审批单；
  * 通过后才写归属段（🔴F），驳回/撤回只改申请单状态，不碰现有段。
+ * lockSubject 里：客户行 → 闸门行（{@link app.crm.ib.api.ReviewGate#enter}，crm-gap-insert-legacy#3，LockOrder 规则 19）→ 账号（FOR SHARE）。
+ * 通过时改归属段（{@code UPDATE account_attr_log … WHERE login = ?} 走普通索引，锁这个账号的段和前后的间隙，再插新段）：不排队时和顶级 IB 申请通过
+ * （锁客户全部账号的段、再各自插新段）在登录号交错时 1213 死锁（GateFirstDbTest ③ 改前实跑）。闸门是全局一行，归属变更和 IB 申请等一起串行——频率低，可以接受。
  */
 @Component
 public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
   private final JdbcTemplate jdbc;
   private final IbPromoService service;
+  private final app.crm.ib.api.ReviewGate gate;
 
-  public MtOwnerApprovalHandler(JdbcTemplate jdbc, IbPromoService service) {
+  public MtOwnerApprovalHandler(JdbcTemplate jdbc, IbPromoService service, app.crm.ib.api.ReviewGate gate) {
     this.jdbc = jdbc;
     this.service = service;
+    this.gate = gate;
   }
 
   @Override
@@ -51,6 +56,8 @@ public class MtOwnerApprovalHandler implements ApprovalTypeHandler {
       List<String> st = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
       if (!st.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, st.get(0));
     }
+    // crm-gap-insert-legacy#3（规则 19）：通过时改归属段会锁间隙再插新段，先拿闸门行排队（驳回 / 撤回不碰归属段，也一起排，lockSubject 三种都调）
+    gate.enter();
     List<Long[]> acct = jdbc.query("SELECT m.login, m.customer_id FROM mt_account m WHERE m.login=? FOR SHARE OF m",
         (rs, i) -> new Long[] {rs.getLong(1), rs.getObject(2, Long.class)}, login);
     m.put("login", login);

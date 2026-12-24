@@ -82,6 +82,11 @@ import javax.tools.ToolProvider;
  * 和规则 15 一样沿调用链走、循环体走两遍。IN 列表、OR、列和列比都不算等值（宁可多报）。
  * <b>已知盲区</b>（口径如此，#194 复审定）：主键 / 唯一键全部列等值的加锁读，要找的行<b>不存在</b>时 InnoDB 也锁间隙，之后插同表照样可能互等；
  * 这种不报（项目索引第 9 节待办）。
+ * <p><b>规则 19</b> {@link #R_GATE_FIRST}（crm-gap-insert-legacy#3 ④，规则 18 存量 #5、#13 实测死锁后补的）：事务里对 {@link #GATED} 的表
+ * 做会锁间隙的加锁读，或 UPDATE / DELETE / REPLACE 改行（WHERE 没有用等值条件覆盖主键 / 唯一键的全部列，判法同规则 18 的 {@link #uniqueEq}，
+ * 单表 UPDATE / DELETE 也解析，多表的一律算锁间隙），之前本事务必须已经加锁读过闸门行所在的表 {@link #GATE_TABLE}；没有就报，
+ * 键"规则19 | 入口 入口方法 → 加锁读 / 改行 方法（表）"，结果单独放在 {@link Result#gateFirst}（GateFirstTest），豁免登记在 {@link GateFirstExempt}（上线时为空）。
+ * 锁了闸门记成 {@code ^review_scope_gate}（按当前分派选择记，另一个处理器实现里拿的不算）。<b>拦不了</b>：分析器不分支，闸门只在 if 的一边拿也当拿了。
  * <p><b>规则 15</b> {@link #R_SNAP_FIRST}（"RR 快照早于加锁"第 7 次，#161 审查 🔴2，C165 ③）：事务里快照已由之前的普通读定下（不论哪张表、
  * 含 PLAIN_READ_OK 登记的），之后的每一处加锁读都报，键"规则15 | 读 定快照的方法 → 锁 加锁的方法"。结果单独放在 {@link Result#snapFirst}，
  * 没有存量名单、没有豁免（PlainReadFirstTest）。和规则 8～10 一样沿调用链走；{@code REQUIRES_NEW} 在外层事务里被调时按并进外层算（宁可多报）。
@@ -202,6 +207,14 @@ final class LockOrder {
       + "会锁住扫到的记录和它后面的间隙；相邻两位客户锁的是同一段间隙，各自再往这张表插行时，插入意向锁互等对方的间隙锁 → 死锁 1213"
       + "（\"间隙锁 + 插入\"第 3 次：#177 🔴2 IB 申请、#194 🔴1 入金回调 / 补单，纯 SQL 实测）。改法：先插（占位行），再加锁读，最后按主键改；"
       + "或者让加锁读用等值条件覆盖主键 / 唯一键的全部列（只锁一行）。INSERT … ON DUPLICATE KEY UPDATE、REPLACE、INSERT … SELECT 都算插";
+  static final String R_GATE_FIRST = "规则 19（碰在审登记和返佣绑定的间隙之前先拿闸门行）：事务里对 review_scope、ib_plan_binding、chain_quota_version、account_attr_log "
+      + "做会锁间隙的加锁读或改行（WHERE 没有用等值条件覆盖主键 / 唯一键的全部列），之前本事务必须已经锁了闸门行 review_scope_gate（ReviewScopeOps 的 register / probe / lock / gate）；"
+      + "不排队时两张单各锁一段间隙再往对方的间隙里插、或释放登记行要插进对方锁的间隙 → 死锁 1213（crm-gap-insert-legacy#2 实测：#13 IB 申请通过（没选上级）账号交错 20/20、"
+      + "#5 发起登记 vs IB 申请撤回 / 驳回释放 7/20；都拿闸门 0/20）。改法：在这之前调 ReviewScopeOps#gate（或走 register / probe / lock）；确实不能排队的逐条登记在 GateFirstExempt 并写原因";
+  /** 规则 19 管的表：碰它们的间隙之前要先拿闸门行 */
+  static final Set<String> GATED = Set.of("review_scope", "ib_plan_binding", "chain_quota_version", "account_attr_log");
+  /** 规则 19 的闸门行所在的表 */
+  static final String GATE_TABLE = "review_scope_gate";
   static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -557,9 +570,10 @@ final class LockOrder {
    * 分析结果：锁顺序违规（规则 1～7，每条一行）、扫到的加锁点数、入口数；加锁前后普通读的违规（规则 8～11）、扫到的普通读数；
    * 规则 15（快照定下之后才加锁，不论哪张表）单独一份 {@code snapFirst}，没有存量名单、没有登记豁免（PlainReadFirstTest）
    */
-  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites, List<String> snapFirst, List<String> gapInsert) {
+  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites, List<String> snapFirst, List<String> gapInsert,
+      List<String> gateFirst) {
     Result(List<String> problems, int lockSites, int entries) {
-      this(problems, lockSites, entries, List.of(), 0, List.of(), List.of());
+      this(problems, lockSites, entries, List.of(), 0, List.of(), List.of(), List.of());
     }
   }
 
@@ -785,7 +799,7 @@ final class LockOrder {
     }
     int reads = 0;
     for (MInfo m : bodies) for (Event e : m.events) if (e.kind == Kind.READ) reads++;
-    return new Result(problems, sites.size(), entries, w.plainReads, reads, w.snapFirst, w.gapInsert);
+    return new Result(problems, sites.size(), entries, w.plainReads, reads, w.snapFirst, w.gapInsert, w.gateFirst);
   }
 
   /** 一处加锁读属于哪一层；有问题的写进 problems，返回 level = -1 */
@@ -1133,12 +1147,27 @@ final class LockOrder {
     } catch (net.sf.jsqlparser.JSQLParserException | RuntimeException e) {
       return false;
     }
-    if (!(st instanceof net.sf.jsqlparser.statement.select.PlainSelect p) || p.getWhere() == null) return false;
+    // 规则 19：单表 UPDATE / DELETE 也按同样的办法判（改行和加锁读一样，按 WHERE 扫到的范围加 next-key 锁）；多表的一律按锁间隙算
+    net.sf.jsqlparser.expression.Expression where;
+    List<net.sf.jsqlparser.statement.select.FromItem> items = new ArrayList<>();
+    if (st instanceof net.sf.jsqlparser.statement.select.PlainSelect p) {
+      where = p.getWhere();
+      if (p.getFromItem() != null) items.add(p.getFromItem());
+      if (p.getJoins() != null) for (var j : p.getJoins()) items.add(j.getFromItem());
+    } else if (st instanceof net.sf.jsqlparser.statement.update.Update u) {
+      if ((u.getJoins() != null && !u.getJoins().isEmpty()) || (u.getStartJoins() != null && !u.getStartJoins().isEmpty()) || u.getFromItem() != null) return false;
+      where = u.getWhere();
+      items.add(u.getTable());
+    } else if (st instanceof net.sf.jsqlparser.statement.delete.Delete d) {
+      if ((d.getJoins() != null && !d.getJoins().isEmpty()) || (d.getTables() != null && !d.getTables().isEmpty()) || (d.getUsingList() != null && !d.getUsingList().isEmpty())) return false;
+      where = d.getWhere();
+      items.add(d.getTable());
+    } else {
+      return false;
+    }
+    if (where == null) return false;
     // #196 审查 🟡1：只认被锁的表（按表名 / 别名）的列；不带限定的列只在单表查询里认
     Set<String> names = new HashSet<>();
-    List<net.sf.jsqlparser.statement.select.FromItem> items = new ArrayList<>();
-    if (p.getFromItem() != null) items.add(p.getFromItem());
-    if (p.getJoins() != null) for (var j : p.getJoins()) items.add(j.getFromItem());
     for (var f : items) {
       // #196 审查 🟡2、复审 🟡A：任何一张表带索引提示（FORCE / USE / IGNORE，按解析结果判，中间夹注释也认得）一律不豁免
       //（FORCE INDEX(二级索引) + 主键等值实测是整个索引 next-key，锁全表；USE / IGNORE 也能让它不走主键）
@@ -1151,7 +1180,7 @@ final class LockOrder {
       }
     }
     Set<String> eq = new java.util.TreeSet<>();
-    eqColumns(p.getWhere(), eq, names, items.size() == 1);
+    eqColumns(where, eq, names, items.size() == 1);
     if (eq.isEmpty()) return false;
     for (List<String> k : keys.values()) if (eq.containsAll(k)) return true;
     return false;
@@ -1742,6 +1771,8 @@ final class LockOrder {
     final List<String> snapFirst = new ArrayList<>();
     /** 规则 18 的违反（键：加锁的方法（表）→ 插行的方法，不带行号） */
     final List<String> gapInsert = new ArrayList<>();
+    /** 规则 19 的违反（键：入口 → 锁 / 改的方法（表），不带行号） */
+    final List<String> gateFirst = new ArrayList<>();
     final Set<String> usedReadOk = new HashSet<>();
     final Set<String> usedBaseline = new HashSet<>();
     /** 在 PLAIN_READ_OK 登记的调用里（> 0：普通读不报规则 8～10） */
@@ -1870,6 +1901,7 @@ final class LockOrder {
      * （#99 审查 🔴：IB 申请通过普通读选"跟着客户的账号"再改归属段）。只报一次（按 读的方法 → 写的地方）。
      */
     State write(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
+      if (inTx) for (String t : e.tables) gateCheck(e, t, s, stack, entry, "改行");
       if (!inTx || s == null) return s;
       if (conditional(e.sql)) {
         // 带状态条件的 UPDATE：改到了 = 行是最新的、而且本事务已经 X 锁住它，之后再写这张表不报（照 FundTxServiceImpl#transitionLocked）。
@@ -1990,7 +2022,25 @@ final class LockOrder {
       if (!inTx) return s;
       Site site = sites.get(e);
       if (e.write) return writeLock(e, site, s, entry);
-      return gapMark(e, site, lockRead(e, site, s, stack, entry), stack);
+      String t = site != null && site.table() != null ? site.table() : lockedTable(e.sql);
+      gateCheck(e, t, s, stack, entry, "加锁读");
+      State r = gapMark(e, site, lockRead(e, site, s, stack, entry), stack);
+      if (!GATE_TABLE.equals(t)) return r;
+      // 规则 19：本事务锁了闸门行（按当前分派选择记，另一个处理器实现里锁的不算）
+      State base = r == null ? new State(-1, null, Set.of()) : r;
+      return new State(base.level(), base.where(), base.held(), base.snap(), plus(base.locked(), tagged(Set.of(GATE_MARK)), method(stack) + SEP + e.where), base.read());
+    }
+
+    /** 规则 19：locked 里"本事务锁了闸门行"的记号 */
+    static final String GATE_MARK = "^" + GATE_TABLE;
+
+    /** 规则 19：对 GATED 里的表锁间隙（加锁读或改行），之前本事务没锁闸门行 → 报 */
+    void gateCheck(Event e, String t, State s, Deque<MInfo> stack, MInfo entry, String what) {
+      if (t == null || !GATED.contains(t) || uniqueEq(e.sql, t)) return;
+      if (s != null && find(s.locked(), GATE_MARK) != null) return;
+      String key = "规则19 | 入口 " + entry.key + " → " + what + " " + method(stack) + "（" + t + "）";
+      if (reported.add(key)) gateFirst.add(R_GATE_FIRST + "：入口 " + entry.key + "（" + entry.where + "）里在 " + e.where + "（" + chain(stack) + "）对 " + t + " " + what
+          + "（WHERE 没有用等值条件覆盖主键或唯一键的全部列，会锁间隙），之前本事务没锁 " + GATE_TABLE + "：" + e.sql + "（键：" + key + "）");
     }
 
     /**
