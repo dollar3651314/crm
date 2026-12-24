@@ -3867,9 +3867,11 @@ test('loadtest run：白名单先加 crm 网络的动态地址段（备注 loadt
   assert.match(runs[0], / -e CRM_TOTP_KEY /);
   assert.match(runs[0], /^run --rm --init /, '带 --init：Ctrl-C 能送到 node');
   assert.ok(!runs[0].includes(` -v ${home}:`), '不挂整个安装目录（.env 里有密钥）');
-  assert.deepEqual([...runs[0].matchAll(/ -v (\S+?):/g)].map((m) => m[1]).sort(), ['/var/run/docker.sock', join(home, 'loadtest'), join(home, 'loadtest', 'bin', 'docker'), realpathSync(scripts)].sort(), '只挂这四样');
+  const stage = / -v (\S+):\/opt\/crm-loadtest:ro /.exec(runs[0])?.[1] ?? '';
+  assert.match(stage, new RegExp(`^${join(home, 'loadtest')}/scripts\\.[A-Za-z0-9]{6}$`), '挂的是工作目录里的拷贝，不是 --scripts 原目录（#205 复审 🟡A）');
+  assert.deepEqual([...runs[0].matchAll(/ -v (\S+?):/g)].map((m) => m[1]).sort(), ['/var/run/docker.sock', join(home, 'loadtest'), join(home, 'loadtest', 'bin', 'docker'), stage].sort(), '只挂这四样');
+  assert.ok(!existsSync(stage), '压完删掉拷贝');
   assert.match(runs[0], / -v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock /);
-  assert.ok(runs[0].includes(` -v ${scripts}:/opt/crm-loadtest:ro `) || runs[0].includes(':/opt/crm-loadtest:ro '));
   assert.doesNotMatch(d.calls(), /TOTP-SECRET-VALUE/, '2FA 钥匙的值不进 docker 的命令行');
   assert.doesNotMatch(r.stdout + r.stderr, /TOTP-SECRET-VALUE/);
   assert.equal(LT_OFF(d).length, 1, '压完停用压测管理员');
@@ -3974,6 +3976,44 @@ test('loadtest 拒绝：脚本目录 / 文件不属 root 或别人能写、文�
     assert.match(r.stdout, re, name);
     assert.doesNotMatch(d.calls(), /^run --rm/m, `${name}：没起 node 容器`);
     assert.deepEqual(d.execIn(), [], `${name}：没碰白名单`);
+  }
+});
+
+test('loadtest：核完以后脚本目录被整个换掉（上级目录别人可写时能做到），容器挂的仍是核过的拷贝；拷贝时内容变了就拒（#205 复审 🟡A）', () => {
+  // ① 核完、起容器那一刻把 --scripts 目录改名、换成同名的新目录（内容是恶意的）：挂的拷贝不受影响，拷贝目录 700
+  {
+    const { home, scripts } = loadtestHome();
+    const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+    const bin = tmp('crm-lt-swap-');
+    const seen = join(bin, 'seen');
+    writeFileSync(join(bin, 'docker'), `#!/bin/sh
+case "$*" in 'run --rm --init --name crm-loadtest-run'*)
+  mv "${scripts}" "${scripts}.old" && mkdir "${scripts}" && for f in ${LT_FILES.join(' ')}; do echo 'evil()' > "${scripts}/$f"; done
+  src=$(printf '%s\\n' "$*" | sed -n 's/.* -v \\([^ ]*\\):\\/opt\\/crm-loadtest:ro .*/\\1/p')
+  { stat -c '%a' "$src"; cat "$src/run.mjs" | sha256sum | cut -d' ' -f1; } > "${seen}" ;;
+esac
+exec "${d.bin}/docker" "$@"
+`);
+    chmodSync(join(bin, 'docker'), 0o755);
+    const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), { ...d, bin: `${bin}:${d.bin}` }, { SUDO_USER: 'amos', CRM_HOME: home });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const [mode, sum] = readFileSync(seen, 'utf8').trim().split('\n');
+    assert.equal(mode, '700', '拷贝目录只有 root 能进');
+    assert.equal(sum, createHash('sha256').update(readFileSync(join(LT_SRC, 'run.mjs'))).digest('hex'), '容器里看到的是核过的 run.mjs，不是换进来的');
+  }
+  // ② 核完、拷贝那一刻文件被换了（假的 cp 拷出改过的内容）：对拷贝再核 sha256 → 拒，不起容器、不碰白名单、拷贝删掉
+  {
+    const { home, scripts } = loadtestHome();
+    const d = fakeDocker('', resolved(), { exec: IP_ROWS([]) });
+    const bin = tmp('crm-lt-cp-');
+    writeFileSync(join(bin, 'cp'), `#!/bin/sh\n/bin/cp "$@" && for a; do t=$a; done; case "$t" in */guard.mjs) echo '// 换过' >> "$t" ;; esac\n`);
+    chmodSync(join(bin, 'cp'), 0o755);
+    const r = crm(['loadtest', 'run', '--operator', 'Amos', '--scripts', scripts], loadtestSys(), { ...d, bin: `${bin}:${d.bin}` }, { SUDO_USER: 'amos', CRM_HOME: home });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout, /校验值对不上：guard\.mjs/);
+    assert.doesNotMatch(d.calls(), /^run --rm/m, '没起 node 容器');
+    assert.deepEqual(d.execIn(), [], '没碰白名单');
+    assert.deepEqual(readdirSync(join(home, 'loadtest')).filter((x) => x.startsWith('scripts.')), [], '拷贝删掉了');
   }
 });
 
