@@ -37,7 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p><b>锁</b>（审批中心锁审批单之前，{@link #lockSubject}；只用加锁读，LockOrder 规则 10）：
  * 客户行（{@link Customers#lockAndRead}，客户 id 取审批单 payload）→ IB 申请单（「IB 申请单」层，先拿到最新的拟定上级 / 方案 / 额度，才知道锁哪棵树）
- * → 契约 H {@link ReviewScopeOps#probe}（所选上级的顶级 IB 行 → 往上每一级 → 在审登记）→ 「版本」层（方案行 → 方案生效版本 → 上级的方案绑定段，{@link NewIbQuota#lock}）
+ * → 契约 H {@link ReviewScopeOps#probe}（所选上级的顶级 IB 行 → 往上每一级 → 在审登记；没选上级不调）→ 闸门行（{@link app.crm.ib.api.ReviewGate#enter}，
+ * 不管选没选上级都拿，LockOrder 规则 19）→ 「版本」层（方案行 → 方案生效版本 → 上级的方案绑定段，{@link NewIbQuota#lock}）
  * → 「账号」层（客户的账号 → 当前归属段，{@link IbApplyRepo#lockAccounts}；读最新提交的，#99 审查 🔴）。
  * {@link #onApproved} 只用锁住时读到的这一份（{@link Subject}），不再普通读这些表（规则 8）。
  *
@@ -55,6 +56,7 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   private final IbApplyRepo repo;
   private final Customers customers;
   private final ReviewScopeOps scopes;
+  private final app.crm.ib.api.ReviewGate gate;
   private final IbTrees trees;
   private final NewIbQuota quota;
   private final AccountAttrs attrs;
@@ -62,12 +64,13 @@ public class IbApplyHandler implements ApprovalTypeHandler {
   private final Audit audit;
   private final ApplicationEventPublisher events;
 
-  public IbApplyHandler(JdbcTemplate jdbc, IbApplyRepo repo, Customers customers, ReviewScopeOps scopes, IbTrees trees, NewIbQuota quota, AccountAttrs attrs,
-      EffectiveTime effective, Audit audit, ApplicationEventPublisher events) {
+  public IbApplyHandler(JdbcTemplate jdbc, IbApplyRepo repo, Customers customers, ReviewScopeOps scopes, app.crm.ib.api.ReviewGate gate, IbTrees trees,
+      NewIbQuota quota, AccountAttrs attrs, EffectiveTime effective, Audit audit, ApplicationEventPublisher events) {
     this.jdbc = jdbc;
     this.repo = repo;
     this.customers = customers;
     this.scopes = scopes;
+    this.gate = gate;
     this.trees = trees;
     this.quota = quota;
     this.attrs = attrs;
@@ -105,6 +108,11 @@ public class IbApplyHandler implements ApprovalTypeHandler {
       // probe 先锁上级所在的顶级 IB 行、再往上每一级（lockedParents 拿到整条链）
       conflict = scopes.probe(Kind.IB_APPLY_APPROVE, new Scope(Set.of(app.parentIbId()), Set.of(app.parentIbId()), Set.of()));
     }
+    // crm-gap-insert-legacy#3（LockOrder 规则 19）：下面锁方案绑定段、账号归属段都会锁间隙，通过时还要往这几张表插行、释放在审登记，
+    // 先拿闸门行排队。选了上级时 probe 里已经拿了（同一行再锁无副作用）；没选上级时以前不排队：两张顶级 IB 申请的客户账号登录号交错，
+    // 同时通过 20/20 死锁（纯 SQL 实测；GateFirstDbTest ①）。驳回 / 撤回也走这里，释放在审登记同样排在闸门后面（GateFirstDbTest ②）。
+    // 闸门是全局一行，IB 申请的通过 / 驳回 / 撤回和别的碰这几张表的审批全串行——频率低，可以接受
+    gate.enter();
     Map<Long, Long> parents = trees.lockedParents();
     NewIbQuota.Locked q = quota.lock(app.planId(), app.parentIbId());
     // 「账号」层：客户的账号和当前归属段，加锁读最新的（#99 审查 🔴：普通读会用审批中心定下的旧快照选"跟着客户的账号"）
