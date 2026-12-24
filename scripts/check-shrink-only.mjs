@@ -18,6 +18,11 @@
 //   CI 经环境变量 PR_BODY 传 github.event.pull_request.body（不插进 run 脚本）；push 事件没有正文，任何调高都报。
 //   **这一节可以被伪造**（谁都能改 PR 正文）：脚本只保证"调高的和写明的一一对应"，Amos 是否真批了，由主会话核实 Amos 原话后才写这一节、
 //   审查对照主会话的记录把关。读的是触发这一轮那一刻的正文：改正文（edited）会触发新一轮；在 Actions 里点"重跑"读的还是旧正文。
+//   **残留名单可由主会话批准**（Amos 2026-12-24 授权，原话：「测试验证用的名单，这是不影响功能和逻辑的 内部小问题，不需要问我吧」）：
+//   LISTS 里标了 mainSession 的 4 张（LeftoverRowsBaseline 的 ROWS / FROZEN_ENTRIES / FROZEN_TOTAL、leftover-rows-frozen.txt）调高时，
+//   第 4 栏可以写"主会话批准（依据 Amos 2026-12-24 授权）：「核实：…」"——主会话先核实"已省尽、原因是只增表"再写，核实内容写在「」里；
+//   其他名单（规则 15/18/19 基线、各豁免表等）仍只认"Amos 原话：「…」"，写成主会话批准直接报。整张名单删掉（有 → 无）也仍只认 Amos 原话。
+//   哪些名单能由主会话批准，以目标分支那一版 LISTS 的标记为准（同一个 PR 里给别的名单加 mainSession 不算数；目标分支还没有本脚本时看 head）。
 //   发版 PR（base 是 main）同样只认它自己正文里的这一节：发版 PR 要把本次发版包含的各 PR 的批准一节合并照抄（#202 审查 C）。
 //   目标分支登记过的名单（读 base 上这个脚本的 LISTS）head 上必须原样都在；删掉、改名、挪路径要在这一节写"名单 | 整张名单 | 有 → 无"（#202 审查 A）。
 // **这个检查自己能被怎么骗**：
@@ -37,10 +42,10 @@ const ARCH = 'crm-app/src/test/java/app/crm/arch/';
 
 /** 所有"只减不增"的名单（一处登记） */
 export const LISTS = [
-  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'rows', field: 'ROWS', what: '残留行存量名单（类 → 表 → 行数）' },
-  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'int', field: 'FROZEN_ENTRIES', what: '残留行名单冻结条目数' },
-  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'int', field: 'FROZEN_TOTAL', what: '残留行名单冻结总行数' },
-  { file: 'crm-app/src/test/resources/arch/leftover-rows-frozen.txt', kind: 'frozenTxt', what: '残留行逐条冻结文件' },
+  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'rows', field: 'ROWS', what: '残留行存量名单（类 → 表 → 行数）', mainSession: true },
+  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'int', field: 'FROZEN_ENTRIES', what: '残留行名单冻结条目数', mainSession: true },
+  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'int', field: 'FROZEN_TOTAL', what: '残留行名单冻结总行数', mainSession: true },
+  { file: 'crm-app/src/test/resources/arch/leftover-rows-frozen.txt', kind: 'frozenTxt', what: '残留行逐条冻结文件', mainSession: true },
   { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'mapKeys', field: 'ENTRIES', what: '规则 15 存量名单' },
   { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'mapKeys', field: 'FALSE_POSITIVE', what: '规则 15 误报名单' },
   { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'int', field: 'FROZEN', what: '规则 15 存量冻结条数' },
@@ -344,12 +349,16 @@ export function listId(l) {
 }
 
 export const APPROVAL_HEADING = '## 名单调高（Amos 批准）';
+/** 残留名单（LISTS 里 mainSession: true）第 4 栏可用的写法前缀；依据 Amos 2026-12-24 原话「测试验证用的名单，这是不影响功能和逻辑的 内部小问题，不需要问我吧」 */
+export const MAIN_SESSION_PREFIX = '主会话批准（依据 Amos 2026-12-24 授权）：「';
+const AMOS_PREFIX = 'Amos 原话：「';
 
 /**
  * 读 PR 正文里"## 名单调高（Amos 批准）"一节（到下一个 ## 标题为止），每条一行：
  *   - 名单 | 条目 | 旧 → 新 | Amos 原话：「…」 | YYYY-MM-DD
+ *   残留名单还可以写 - 名单 | 条目 | 旧 → 新 | 主会话批准（依据 Amos 2026-12-24 授权）：「核实：…」 | YYYY-MM-DD（by = 'main'，能不能用由 matchApprovals 按名单判）
  * 名单写 listId（如 LeftoverRowsBaseline.java#ROWS、leftover-rows-frozen.txt），条目同 grownItems 的 entry。
- * 返回 { items: [{ id, entry, from, to }], bad: [格式问题] }。这一节没有返回空。
+ * 返回 { items: [{ id, entry, from, to, by: 'amos' | 'main' }], bad: [格式问题] }。这一节没有返回空。
  * **这一节谁都能写（PR 正文可以被伪造）**：脚本只核"调高的每一处都在这里逐条写明、这里写的每一条都真的调高了"，
  *   Amos 是不是真批了，由主会话核实原话后才写这一节、审查对照主会话记录把关。
  */
@@ -377,11 +386,12 @@ export function parseApprovals(body) {
     const quote = parts[3] ?? '';
     const date = parts[4] ?? '';
     const dateOk = date.length === 10 && date[4] === '-' && date[7] === '-' && [...date].every((c, i) => i === 4 || i === 7 || (c >= '0' && c <= '9'));
-    if (parts.length !== 5 || arrow.length !== 2 || !quote.startsWith('Amos 原话：「') || !quote.endsWith('」') || [...quote].length <= 'Amos 原话：「」'.length || !dateOk) {
-      bad.push(`批准一节这一行格式不对（要写成"- 名单 | 条目 | 旧 → 新 | Amos 原话：「…」 | YYYY-MM-DD"）：${line}`);
+    const prefix = [AMOS_PREFIX, MAIN_SESSION_PREFIX].find((x) => quote.startsWith(x));
+    if (parts.length !== 5 || arrow.length !== 2 || !prefix || !quote.endsWith('」') || [...quote].length <= [...prefix].length + 1 || !dateOk) {
+      bad.push(`批准一节这一行格式不对（要写成"- 名单 | 条目 | 旧 → 新 | Amos 原话：「…」 | YYYY-MM-DD"；残留名单也可写"${MAIN_SESSION_PREFIX}核实：…」"）：${line}`);
       continue;
     }
-    items.push({ id: parts[0], entry: parts[1], from: arrow[0].trim(), to: arrow[1].trim() });
+    items.push({ id: parts[0], entry: parts[1], from: arrow[0].trim(), to: arrow[1].trim(), by: prefix === AMOS_PREFIX ? 'amos' : 'main' });
   }
   return { items, bad };
 }
@@ -389,7 +399,8 @@ export function parseApprovals(body) {
 /** 调高的地方和批准一节逐条精确匹配：没写批准的调高报，批准了却没调高（或数对不上）的也报 */
 export const RELEASE_HINT = '发版 PR 要把本次发版包含的各 PR 的批准一节合并照抄';
 
-export function matchApprovals(found, approvals, baseRef = '') {
+/** mainIds：可由主会话批准的名单 listId（默认取 LISTS 里 mainSession 的；checkRepo 按目标分支那一版传） */
+export function matchApprovals(found, approvals, baseRef = '', mainIds = new Set(LISTS.filter((l) => l.mainSession).map(listId))) {
   // 发版 PR（base 是 main）：批准只认发版 PR 正文里照抄过来的这一节，格式和匹配规则不变（#202 审查 C，主会话定）
   const release = String(baseRef).endsWith('main') ? `；${RELEASE_HINT}` : '';
   const key = (x) => [x.id, x.entry, x.from, x.to].join(' | ');
@@ -398,9 +409,13 @@ export function matchApprovals(found, approvals, baseRef = '') {
   const bad = [];
   for (const a of approvals) {
     if (got.has(key(a))) bad.push(`批准一节写了两次：${key(a)}`);
+    if (a.by === 'main' && (!mainIds.has(a.id) || a.entry === '整张名单')) {
+      bad.push(`${key(a)}：这张名单${a.entry === '整张名单' ? '整张删掉' : '调高'}只认 Amos 原话（主会话批准只用于残留名单的调高：${[...mainIds].join('、') || '目标分支上没有'}）`);
+      continue;
+    }
     got.set(key(a), a);
   }
-  for (const [k, g] of want) if (!got.has(k)) bad.push(`${g.where}：${g.msg}（只许删、只许改小；Amos 批准的要在 PR 正文"${APPROVAL_HEADING}"一节逐条写：- ${g.id} | ${g.entry} | ${g.from} → ${g.to} | Amos 原话：「…」 | YYYY-MM-DD${release}）`);
+  for (const [k, g] of want) if (!got.has(k)) bad.push(`${g.where}：${g.msg}（只许删、只许改小；Amos 批准的要在 PR 正文"${APPROVAL_HEADING}"一节逐条写：- ${g.id} | ${g.entry} | ${g.from} → ${g.to} | Amos 原话：「…」 | YYYY-MM-DD${mainIds.has(g.id) && g.entry !== '整张名单' ? `；这张是残留名单，主会话核实"已省尽、原因是只增表"后也可写"${MAIN_SESSION_PREFIX}核实：…」"` : ''}${release}）`);
   for (const k of got.keys()) if (!want.has(k)) bad.push(`PR 正文"${APPROVAL_HEADING}"写了这一条，但这次没有对应的调高（多写、写错数都算）：${k}`);
   return bad;
 }
@@ -531,9 +546,11 @@ export function checkRepo(baseRef, root = ROOT, prBody = '', headLists = LISTS) 
   }
   const { items, bad: fmt } = parseApprovals(prBody);
   for (const a of items) if (![...headLists, ...(base0 ?? [])].some((l) => listId(l) === a.id)) fmt.push(`批准一节的名单 ${a.id} 不在 LISTS 里（head 和目标分支都没有）`);
-  const ok = found.filter((g) => items.some((a) => a.id === g.id && a.entry === g.entry && a.from === g.from && a.to === g.to));
+  // 能由主会话批准的名单：head 标了 mainSession，且目标分支那一版也标了（目标分支还没有本脚本时只看 head）
+  const mainIds = new Set(headLists.filter((l) => l.mainSession && (!base0 || base0.some((b) => listKey(b) === listKey(l) && b.mainSession))).map(listId));
+  const ok = found.filter((g) => items.some((a) => a.id === g.id && a.entry === g.entry && a.from === g.from && a.to === g.to && (a.by !== 'main' || (mainIds.has(a.id) && a.entry !== '整张名单'))));
   if (ok.length) console.log(`按 PR 正文"${APPROVAL_HEADING}"放行 ${ok.length} 处调高：\n  ${ok.map((g) => `${g.id} | ${g.entry} | ${g.from} → ${g.to}`).join('\n  ')}`);
-  return [...bad, ...fmt, ...matchApprovals(found, items, baseRef)];
+  return [...bad, ...fmt, ...matchApprovals(found, items, baseRef, mainIds)];
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

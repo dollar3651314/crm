@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { LISTS, read, grown, grownItems, unregistered, registryProblems, checkRepo, lex, fieldInit, parseApprovals, matchApprovals, listId, APPROVAL_HEADING, RELEASE_HINT, removedLists, baseLists } from './check-shrink-only.mjs';
+import { LISTS, read, grown, grownItems, unregistered, registryProblems, checkRepo, lex, fieldInit, parseApprovals, matchApprovals, listId, APPROVAL_HEADING, RELEASE_HINT, removedLists, baseLists, MAIN_SESSION_PREFIX } from './check-shrink-only.mjs';
 
 const SET = { kind: 'set', field: 'EXEMPT' };
 const MAP = { kind: 'mapKeys', field: 'ENTRIES' };
@@ -220,4 +220,44 @@ test('绕过：批准一节写在 ``` 代码块里不算（D1）；发版 PR（b
   const rel = matchApprovals(raise(HEAD_ROWS, BASE_ROWS), [], 'origin/main');
   assert.ok(rel.every((x) => x.includes(RELEASE_HINT)));
   assert.ok(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), [], 'origin/staging').every((x) => !x.includes(RELEASE_HINT)));
+});
+
+// ---------------------------------------------------------------- 残留名单可由主会话批准（Amos 2026-12-24 授权）
+
+const MAIN = (line) => line.replace('Amos 原话：「同意」', `${MAIN_SESSION_PREFIX}核实：已省尽，剩下的都是只增表」`);
+
+test('残留名单：主会话批准（依据 Amos 2026-12-24 授权）放行；登记了 mainSession 的正好是残留那 4 张', () => {
+  assert.deepEqual(LISTS.filter((l) => l.mainSession).map(listId).sort(),
+    ['LeftoverRowsBaseline.java#FROZEN_ENTRIES', 'LeftoverRowsBaseline.java#FROZEN_TOTAL', 'LeftoverRowsBaseline.java#ROWS', 'leftover-rows-frozen.txt']);
+  const { items, bad } = parseApprovals(body(MAIN(OK1), OK2));
+  assert.deepEqual(bad, []);
+  assert.deepEqual(items.map((a) => a.by), ['main', 'amos']);
+  assert.deepEqual(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), items), []);
+  assert.ok(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), []).every((x) => x.includes(MAIN_SESSION_PREFIX)), '残留名单漏写时提示可由主会话批准');
+});
+
+test('绕过：主会话批准写在别的名单（规则 15 等）上不算，仍只认 Amos 原话；核实内容为空、整张名单删掉也不算', () => {
+  const pid = 'PlainReadFirstBaseline.java#ENTRIES';
+  const found = [{ id: pid, entry: 'X', from: '无', to: '有', where: 'w', msg: 'm' }];
+  const line = `- ${pid} | X | 无 → 有 | ${MAIN_SESSION_PREFIX}核实：只增表」 | 2026-12-24`;
+  const r = matchApprovals(found, parseApprovals(`${APPROVAL_HEADING}\n${line}\n`).items);
+  assert.ok(r.some((x) => x.includes('只认 Amos 原话')), r.join('\n'));
+  assert.ok(r.some((x) => x.includes('只许删、只许改小')), '没批准的调高照报');
+  assert.ok(r.every((x) => !x.includes('也可写')), '非残留名单不提示主会话批准');
+  assert.deepEqual(matchApprovals(found, parseApprovals(`${APPROVAL_HEADING}\n${line.replace(MAIN_SESSION_PREFIX + '核实：只增表」', 'Amos 原话：「同意」')}\n`).items), []);
+  assert.equal(parseApprovals(body(`- ${RID} | a.X customer | 18 → 21 | ${MAIN_SESSION_PREFIX}」 | 2026-12-24`)).bad.length, 1, '核实内容为空');
+  assert.equal(parseApprovals(body(`- ${RID} | a.X customer | 18 → 21 | 主会话批准：「已省尽」 | 2026-12-24`)).bad.length, 1, '没写依据的授权');
+  const whole = [{ id: RID, entry: '整张名单', from: '有', to: '无', where: 'w', msg: 'm' }];
+  assert.ok(matchApprovals(whole, parseApprovals(`${APPROVAL_HEADING}\n- ${RID} | 整张名单 | 有 → 无 | ${MAIN_SESSION_PREFIX}核实：x」 | 2026-12-24\n`).items).some((x) => x.includes('只认 Amos 原话')));
+});
+
+test('绕过：同一个 PR 里给别的名单加 mainSession 标记不算数（以目标分支那一版 LISTS 为准）；目标分支也标了才放行', () => {
+  const { root, base } = repo([PL], { [PF]: setSrc('/a') });
+  writeFileSync(join(root, PF), setSrc('/a', '/b'));
+  const ok = `${APPROVAL_HEADING}\n- ${PID} | /b | 无 → 有 | ${MAIN_SESSION_PREFIX}核实：只增表」 | 2026-12-24\n`;
+  const r = checkRepo(base, root, ok, [{ ...PL, mainSession: true }]);
+  assert.ok(r.some((x) => x.includes('只认 Amos 原话')), r.join('\n'));
+  const b2 = repo([{ ...PL, mainSession: true }], { [PF]: setSrc('/a') });
+  writeFileSync(join(b2.root, PF), setSrc('/a', '/b'));
+  assert.deepEqual(checkRepo(b2.base, b2.root, ok, [{ ...PL, mainSession: true }]), []);
 });
