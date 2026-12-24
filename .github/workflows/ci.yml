@@ -80,12 +80,14 @@ jobs:
               - 'scripts/deploy-mainflow.sh'
               - 'scripts/ci-web-ports.sh'
               - 'scripts/backup-mainflow.sh'
+              - 'scripts/mainflow-lock.sh'
             # 压测小规模冒烟（第 8 批 B8-4）：只在改了压测脚本时跑（push、改了 .github/ 时全跑）
             loadtest:
               - 'scripts/loadtest/**'
             mainflow:
               - 'deploy/crm'
               - 'scripts/deploy-mainflow.sh'
+              - 'scripts/mainflow-lock.sh'
               - 'scripts/ci-web-ports.sh'
             coverage:
               - '验收对照/**'
@@ -160,6 +162,8 @@ jobs:
         run: node scripts/check-e2e-measure.mjs
       - name: e2e 固定数据页面要接住后台外壳的全局请求（铃铛、首页待办、恢复数据红条次数一致；漏一条打到真后端 401 被带去登录页，同类第 4 次，C165 ③）
         run: node scripts/check-e2e-shell-stubs.mjs
+      - name: 主流程脚本里拿部署锁 / 备份锁的 crm 子命令只许经 lock_retry（被锁挡住重试；定时器和主流程抢锁第 2 次 → C165 ③）
+        run: node scripts/check-mainflow-locks.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
         env:
           # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
