@@ -1,0 +1,396 @@
+#!/usr/bin/env node
+// "只减不增"的名单和目标分支比，只许删行或改小（crm-shrink-only-check#1；#145 复审 🟡A 记的待办：
+// 冻结文件、名单和冻结常量三处一起调高，Java 测试自己看不出来，只有和目标分支比才拦得住）。CI basic 跑：
+//   node scripts/check-shrink-only.mjs --base-ref origin/staging
+// 所有"只减不增"的名单都登记在下面的 LISTS 一处（包括早就由别的脚本和目标分支比的三张：编号泄露基线、敏感字段扫描登记表、后台入口豁免表，
+// 登记成 coveredBy，本脚本只核那个脚本在、CI 在跑它）。每种名单怎么比：
+//   set        Java 里 static final Set<String> 字段：head 的每个字符串都要在 base 里（删可以，加、改字都报）；
+//   mapKeys    Java 里 static final Map<String, …> 字段（Map.of / Map.ofEntries / Map.entry）：键只许删，值随便改（分类、理由）；
+//   int        Java 里 static final int 常量（冻结条数、上限）：只许变小；
+//   rows       LeftoverRowsBaseline.ROWS 的写法 e("类", "表", 行数, …)：类、表只许删，行数只许变小；
+//   frozenTxt  arch/leftover-rows-frozen.txt（每行"类名 表=行数 …"，# 开头是注释）：同 rows；
+//   catalogGap web/admin/src/config/listCatalog.json 里 timeDefault 为 gap 的列表编号：只许删（补上时间筛选改成 30d）。
+// base 上还没有这个文件 = 第一次引入（只打印，不报）；head 上找不到登记的文件或字段直接报（改名、删名单要同步改这里，审查看得见）。
+// 登记全不全：crm-app/src、web/*/src、deploy 下的文件只要写了"只减不增 / 只许删 / 只许减 / 只许变小 / 只许变少 / 只许变短"，
+//   就必须在 LISTS 里（或在 MENTIONS_ONLY 写明为什么只是提到、名单在别处）。
+// **这个检查自己能被怎么骗**：
+//   拦了（反例在 .test.mjs）：Set 加一条、改一个字；Map 加一个键；冻结常量调大；rows / 冻结文件新类、新表、单条调大（别处调小凑平也报）；
+//     名单字段改名或删掉、文件删掉；字段值里藏注释、字符串里带括号和分号、文本块；写了"只减不增"却没登记的新名单。
+//   拦不了（靠审查）：先在一个 PR 删掉整个文件合进 staging、下一个 PR 再加回更大的（base 上没有就当第一次引入）；
+//     名单不是字面量（拼出来、从别处读）；没写那几个词的新名单；LISTS 本身被改（改这里，审查看得见）；常量引用别的常量（只认整数字面量，认不出直接报）。
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { join, resolve, relative } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
+const ARCH = 'crm-app/src/test/java/app/crm/arch/';
+
+/** 所有"只减不增"的名单（一处登记） */
+export const LISTS = [
+  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'rows', field: 'ROWS', what: '残留行存量名单（类 → 表 → 行数）' },
+  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'int', field: 'FROZEN_ENTRIES', what: '残留行名单冻结条目数' },
+  { file: ARCH + 'LeftoverRowsBaseline.java', kind: 'int', field: 'FROZEN_TOTAL', what: '残留行名单冻结总行数' },
+  { file: 'crm-app/src/test/resources/arch/leftover-rows-frozen.txt', kind: 'frozenTxt', what: '残留行逐条冻结文件' },
+  { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'mapKeys', field: 'ENTRIES', what: '规则 15 存量名单' },
+  { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'mapKeys', field: 'FALSE_POSITIVE', what: '规则 15 误报名单' },
+  { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'int', field: 'FROZEN', what: '规则 15 存量冻结条数' },
+  { file: ARCH + 'PlainReadBaseline.java', kind: 'mapKeys', field: 'ENTRIES', what: '规则 8～10 存量名单' },
+  { file: ARCH + 'PagingEndpointsTest.java', kind: 'set', field: 'EXEMPT', what: '没分页的老列表豁免' },
+  { file: ARCH + 'PagingEndpointsTest.java', kind: 'int', field: 'EXEMPT_MAX', what: '没分页的老列表豁免上限' },
+  { file: ARCH + 'ParentIbIdSpaceTest.java', kind: 'set', field: 'SKIP', what: '解析不了的 parent_ib_id 片段' },
+  { file: ARCH + 'SharedRowsGuardTest.java', kind: 'set', field: 'RESTORES', what: '标了 @RestoresSharedRows 的类' },
+  { file: 'crm-app/src/test/java/app/crm/admin/auth/AuditCategoriesTest.java', kind: 'set', field: 'KNOWN_EXTRA_HIGH', what: '权限点不是 ★、审计却标高危的已知名单' },
+  { file: 'web/admin/src/config/listCatalog.json', kind: 'catalogGap', what: '列表时间筛选缺口（timeDefault 为 gap 的列表）' },
+  { file: 'crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java', coveredBy: 'check-leak-baseline.mjs', what: '编号泄露已知问题（PENDING / BASELINE）' },
+  { file: 'crm-app/src/test/resources/sensitive-exit-scan.json', coveredBy: 'check-scan-registry.mjs', what: '敏感字段扫描登记表' },
+  { file: 'web/admin/src/config/adminEntryExempt.json', coveredBy: 'check-admin-entries.mjs', what: '后台接口入口豁免表' },
+];
+
+/** 写了那几个词、但名单在别处（或只是说明）的文件 → 理由 */
+export const MENTIONS_ONLY = {
+  [ARCH + 'LockOrder.java']: '规则 12 的说明文字，名单是 PlainReadBaseline',
+  [ARCH + 'PlainReadFirstTest.java']: '规则 15 的测试，名单是 PlainReadFirstBaseline',
+  [ARCH + 'PlainReadTest.java']: '规则 8～12 的测试，名单是 PlainReadBaseline',
+  [ARCH + 'LeftoverRowsGuardTest.java']: '残留行检查的测试，名单是 LeftoverRowsBaseline 和冻结文件',
+  [ARCH + 'AdminEndpointsListedTest.java']: '说明豁免表 adminEntryExempt.json（check-admin-entries 和目标分支比）',
+  'web/admin/src/config/adminEndpoints.json': '全部接口清单（不是只减不增的名单），说明里提到豁免表',
+  [ARCH + 'LeftoverRowsGuard.java']: '残留行检查本身，名单是 LeftoverRowsBaseline 和冻结文件',
+  'crm-app/src/test/java/app/crm/admin/auth/SensitiveExitScanTest.java': '敏感字段扫描本身，登记表是 sensitive-exit-scan.json（check-scan-registry 比）',
+  'web/admin/src/listCatalog.test.ts': '列表口径总核的测试，缺口名单是 listCatalog.json 里 timeDefault 为 gap 的列表',
+};
+
+export const MARKERS = ['只减不增', '只许删', '只许减', '只许变小', '只许变少', '只许变短'];
+const SCAN_DIRS = ['crm-app/src', 'web', 'deploy'];
+const SCAN_EXT = ['.java', '.json', '.txt', '.ts', '.tsx', '.mjs', '.sh', '.yml', '.yaml', '.sql'];
+
+// ---------------------------------------------------------------- Java 词法（手写，不用正则）
+
+/** 切成记号：{ t: 'str' | 'num' | 'id' | 'op', v }；注释丢掉；字符串（含文本块）、字符字面量按 Java 规则取值 */
+export function lex(src) {
+  const out = [];
+  let i = 0;
+  const n = src.length;
+  const isId = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_' || c === '$' || c > '\u007f';
+  const isDigit = (c) => c >= '0' && c <= '9';
+  while (i < n) {
+    const c = src[i];
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i++; continue; }
+    if (c === '/' && src[i + 1] === '/') { while (i < n && src[i] !== '\n') i++; continue; }
+    if (c === '/' && src[i + 1] === '*') {
+      const e = src.indexOf('*/', i + 2);
+      if (e < 0) throw new Error('注释没结束');
+      i = e + 2;
+      continue;
+    }
+    if (c === '"' && src.startsWith('"""', i)) {
+      const e = src.indexOf('"""', i + 3);
+      if (e < 0) throw new Error('文本块没结束');
+      out.push({ t: 'str', v: src.slice(i + 3, e) });
+      i = e + 3;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let v = '';
+      i++;
+      while (i < n && src[i] !== c) {
+        if (src[i] === '\\') { v += src[i] + src[i + 1]; i += 2; continue; }
+        if (src[i] === '\n') throw new Error('字符串没结束');
+        v += src[i++];
+      }
+      if (i >= n) throw new Error('字符串没结束');
+      i++;
+      out.push({ t: c === '"' ? 'str' : 'chr', v });
+      continue;
+    }
+    if (isDigit(c)) {
+      let v = '';
+      while (i < n && (isId(src[i]) || src[i] === '.')) v += src[i++];
+      out.push({ t: 'num', v });
+      continue;
+    }
+    if (isId(c)) {
+      let v = '';
+      while (i < n && isId(src[i])) v += src[i++];
+      out.push({ t: 'id', v });
+      continue;
+    }
+    out.push({ t: 'op', v: c });
+    i++;
+  }
+  return out;
+}
+
+/** 字段 name 的初始化表达式的记号（static final … name = … ;），找不到返回 null；同名字段出现两次报错 */
+export function fieldInit(toks, name) {
+  let found = null;
+  for (let i = 1; i + 1 < toks.length; i++) {
+    if (toks[i].t !== 'id' || toks[i].v !== name || toks[i + 1].v !== '=' || toks[i + 1].t !== 'op' || toks[i + 2]?.v === '=') continue;
+    // 往前到上一个 ; { } 为止，要有 static 和 final（是字段声明，不是赋值、局部变量）
+    let j = i - 1;
+    let st = false;
+    let fi = false;
+    while (j >= 0 && !(toks[j].t === 'op' && (toks[j].v === ';' || toks[j].v === '{' || toks[j].v === '}'))) {
+      if (toks[j].t === 'id' && toks[j].v === 'static') st = true;
+      if (toks[j].t === 'id' && toks[j].v === 'final') fi = true;
+      j--;
+    }
+    if (!st || !fi) continue;
+    if (found) throw new Error(`字段 ${name} 声明了两次`);
+    let depth = 0;
+    let k = i + 2;
+    const body = [];
+    for (; k < toks.length; k++) {
+      const x = toks[k];
+      if (x.t === 'op' && (x.v === '(' || x.v === '{' || x.v === '[')) depth++;
+      if (x.t === 'op' && (x.v === ')' || x.v === '}' || x.v === ']')) depth--;
+      if (x.t === 'op' && x.v === ';' && depth === 0) break;
+      body.push(x);
+    }
+    if (k >= toks.length) throw new Error(`字段 ${name} 没有以 ; 结束`);
+    found = body;
+  }
+  return found;
+}
+
+/** 把 "a" + "b" 这样的字面量相加合成一个字符串记号 */
+function joinPlus(body) {
+  const out = [];
+  for (let i = 0; i < body.length; i++) {
+    const x = body[i];
+    if (x.t === 'str' && out.length >= 2 && out[out.length - 1].t === 'op' && out[out.length - 1].v === '+' && out[out.length - 2].t === 'str') {
+      out.pop();
+      out[out.length - 1] = { t: 'str', v: out[out.length - 1].v + x.v };
+      continue;
+    }
+    out.push(x);
+  }
+  return out;
+}
+
+/** 按顶层逗号切开括号里的参数（body 从 '(' 开始） */
+function args(body, start) {
+  const out = [];
+  let cur = [];
+  let depth = 0;
+  for (let k = start; k < body.length; k++) {
+    const x = body[k];
+    if (x.t === 'op' && (x.v === '(' || x.v === '{' || x.v === '[')) { depth++; if (depth === 1) continue; }
+    if (x.t === 'op' && (x.v === ')' || x.v === '}' || x.v === ']')) { depth--; if (depth === 0) { if (cur.length) out.push(cur); return { list: out, end: k }; } }
+    if (depth === 1 && x.t === 'op' && x.v === ',') { out.push(cur); cur = []; continue; }
+    cur.push(x);
+  }
+  throw new Error('括号没配上');
+}
+
+/** Set.of("a", "b") → ['a', 'b']；元素都要是字符串字面量（可以 + 拼接） */
+export function parseSet(body) {
+  const b = joinPlus(body);
+  const at = b.findIndex((x) => x.t === 'op' && x.v === '(');
+  if (at < 0) throw new Error('不是 Set.of(…) 写法');
+  return args(b, at).list.map((a) => {
+    if (a.length !== 1 || a[0].t !== 'str') throw new Error('Set 的元素要是字符串字面量');
+    return a[0].v;
+  });
+}
+
+/** Map.of("k", v, …) / Map.ofEntries(Map.entry("k", v), …) → 键数组 */
+export function parseMapKeys(body) {
+  const b = joinPlus(body);
+  const ofAt = b.findIndex((x, k) => x.t === 'id' && (x.v === 'of' || x.v === 'ofEntries') && b[k + 1]?.v === '(');
+  if (ofAt < 0) throw new Error('不是 Map.of / Map.ofEntries 写法');
+  const list = args(b, ofAt + 1).list;
+  if (b[ofAt].v === 'of') {
+    if (list.length % 2) throw new Error('Map.of 参数个数不是偶数');
+    return list.filter((_, k) => k % 2 === 0).map((a) => {
+      if (a.length !== 1 || a[0].t !== 'str') throw new Error('Map 的键要是字符串字面量');
+      return a[0].v;
+    });
+  }
+  return list.map((a) => {
+    const e = a.findIndex((x, k) => x.t === 'id' && x.v === 'entry' && a[k + 1]?.v === '(');
+    if (e < 0) throw new Error('Map.ofEntries 的元素要是 Map.entry(…)');
+    const kv = args(a, e + 1).list;
+    if (kv.length !== 2 || kv[0].length !== 1 || kv[0][0].t !== 'str') throw new Error('Map.entry 的键要是字符串字面量');
+    return kv[0][0].v;
+  });
+}
+
+/** static final int X = 123; → 123（只认整数字面量） */
+export function parseInt1(body) {
+  if (body.length !== 1 || body[0].t !== 'num' || [...body[0].v].some((c) => c < '0' || c > '9')) throw new Error('冻结常量要是整数字面量');
+  return Number(body[0].v);
+}
+
+/** Map.ofEntries(e("类", "表", 3, ACTIVE, 2), …) → { 类: { 表: 行数 } }；键可以是字符串或常量名（ACTIVE 记成常量名） */
+export function parseRows(body) {
+  const b = joinPlus(body);
+  const at = b.findIndex((x, k) => x.t === 'id' && x.v === 'ofEntries' && b[k + 1]?.v === '(');
+  if (at < 0) throw new Error('不是 Map.ofEntries(e(…), …) 写法');
+  const out = {};
+  for (const a of args(b, at + 1).list) {
+    if (a[0]?.t !== 'id' || a[0].v !== 'e' || a[1]?.v !== '(') throw new Error('ROWS 的元素要是 e(…)');
+    const kv = args(a, 1).list;
+    if (kv.length < 3 || kv.length % 2 !== 1 || kv.some((x) => x.length !== 1)) throw new Error('e(类, 键, 数, …) 参数不对');
+    const cls = kv[0][0];
+    if (cls.t !== 'str') throw new Error('e(…) 的类名要是字符串字面量');
+    if (out[cls.v]) throw new Error(`ROWS 里 ${cls.v} 出现两次`);
+    const m = {};
+    for (let k = 1; k < kv.length; k += 2) {
+      const key = kv[k][0];
+      const num = kv[k + 1][0];
+      if ((key.t !== 'str' && key.t !== 'id') || num.t !== 'num') throw new Error(`${cls.v} 的键、行数写法不对`);
+      m[key.v] = parseInt1([num]);
+    }
+    out[cls.v] = m;
+  }
+  return out;
+}
+
+/** 冻结文件：每行"类名 表=行数 …"，# 开头和空行跳过 */
+export function parseFrozenTxt(text) {
+  const out = {};
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(' ').filter(Boolean);
+    if (out[parts[0]]) throw new Error(`冻结文件里 ${parts[0]} 出现两次`);
+    const m = {};
+    for (const p of parts.slice(1)) {
+      const eq = p.indexOf('=');
+      if (eq <= 0) throw new Error(`冻结文件这一项写法不对：${p}`);
+      m[p.slice(0, eq)] = parseInt1([{ t: 'num', v: p.slice(eq + 1) }]);
+    }
+    out[parts[0]] = m;
+  }
+  return out;
+}
+
+/** listCatalog.json → timeDefault 为 gap 的列表编号 */
+export function parseCatalogGap(text) {
+  const c = JSON.parse(text);
+  if (!Array.isArray(c?.lists)) throw new Error('listCatalog.json 要有 lists 数组');
+  return c.lists.filter((l) => l?.timeDefault === 'gap').map((l) => String(l.id));
+}
+
+// ---------------------------------------------------------------- 比较
+
+/** 读出一个名单的值（head 或 base 的文件内容） */
+export function read(list, text) {
+  if (list.kind === 'frozenTxt') return parseFrozenTxt(text);
+  if (list.kind === 'catalogGap') return parseCatalogGap(text);
+  const body = fieldInit(lex(text), list.field);
+  if (!body) throw new Error(`找不到字段 ${list.field}`);
+  if (list.kind === 'set') return parseSet(body);
+  if (list.kind === 'mapKeys') return parseMapKeys(body);
+  if (list.kind === 'int') return parseInt1(body);
+  if (list.kind === 'rows') return parseRows(body);
+  throw new Error(`不认识的名单类型 ${list.kind}`);
+}
+
+/** head 比 base 多出来、变大的地方；空表示只删、只改小 */
+export function grown(kind, head, base) {
+  const bad = [];
+  if (kind === 'set' || kind === 'mapKeys' || kind === 'catalogGap') {
+    const b = new Set(base);
+    for (const k of head) if (!b.has(k)) bad.push(`多了一条：${k}`);
+  } else if (kind === 'int') {
+    if (head > base) bad.push(`${base} → ${head}，调大了`);
+  } else if (kind === 'rows' || kind === 'frozenTxt') {
+    for (const [cls, m] of Object.entries(head)) {
+      const was = base[cls];
+      if (!was) { bad.push(`多了一个类：${cls}`); continue; }
+      for (const [k, v] of Object.entries(m)) {
+        if (!(k in was)) bad.push(`${cls} 多了一项 ${k}`);
+        else if (v > was[k]) bad.push(`${cls} ${k}：${was[k]} → ${v}，调大了`);
+      }
+    }
+  } else bad.push(`不认识的名单类型 ${kind}`);
+  return bad;
+}
+
+function walk(dir, root, out) {
+  if (!existsSync(join(root, dir))) return;
+  for (const name of readdirSync(join(root, dir))) {
+    if (name === 'node_modules' || name === 'dist' || name === 'target' || name.startsWith('.')) continue;
+    const p = join(dir, name);
+    if (statSync(join(root, p)).isDirectory()) walk(p, root, out);
+    else if (SCAN_EXT.some((e) => name.endsWith(e))) out.push(p);
+  }
+}
+
+/** 写了"只减不增"那几个词、却既不在 LISTS 也不在 MENTIONS_ONLY 的文件 */
+export function unregistered(root = ROOT) {
+  const files = [];
+  for (const d of SCAN_DIRS) walk(d, root, files);
+  const known = new Set([...LISTS.map((l) => l.file), ...Object.keys(MENTIONS_ONLY)]);
+  return files
+    .map((f) => relative(root, join(root, f)).split('\\').join('/'))
+    .filter((f) => !known.has(f) && MARKERS.some((m) => readFileSync(join(root, f), 'utf8').includes(m)))
+    .map((f) => `${f} 写了"只减不增"一类的话，但没登记进 scripts/check-shrink-only.mjs 的 LISTS（名单）或 MENTIONS_ONLY（只是提到）`);
+}
+
+/** 登记表自己：文件都在（MENTIONS_ONLY 的也在）、coveredBy 的脚本在且 CI 在跑、理由够长 */
+export function registryProblems(root = ROOT) {
+  const bad = [];
+  const ci = existsSync(join(root, '.github/workflows/ci.yml')) ? readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8') : '';
+  for (const l of LISTS) {
+    if (!existsSync(join(root, l.file))) bad.push(`登记的名单文件不在了：${l.file}（改名、删名单要同步改 LISTS）`);
+    if (l.coveredBy) {
+      if (!existsSync(join(root, 'scripts', l.coveredBy))) bad.push(`${l.file} 登记由 ${l.coveredBy} 比，但脚本不在`);
+      if (!ci.includes(`node scripts/${l.coveredBy} --base-ref`)) bad.push(`${l.file} 登记由 ${l.coveredBy} 和目标分支比，但 ci.yml 里没有这样跑它`);
+    } else if (!['set', 'mapKeys', 'int', 'rows', 'frozenTxt', 'catalogGap'].includes(l.kind)) bad.push(`${l.file} 名单类型 ${l.kind} 不认识`);
+  }
+  for (const [f, why] of Object.entries(MENTIONS_ONLY)) {
+    if (!existsSync(join(root, f))) bad.push(`MENTIONS_ONLY 的文件不在了：${f}`);
+    if ([...why].length < 10) bad.push(`MENTIONS_ONLY ${f} 理由不到 10 个字`);
+  }
+  return bad;
+}
+
+export function checkRepo(baseRef, root = ROOT) {
+  if (!baseRef) return ['要给 --base-ref（和哪个分支上的名单比"只许删、只许改小"）'];
+  try {
+    execFileSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], { cwd: root, stdio: 'pipe' });
+  } catch {
+    return [`取不到 ${baseRef}（先 git fetch）`];
+  }
+  const bad = [...registryProblems(root), ...unregistered(root)];
+  for (const l of LISTS) {
+    if (l.coveredBy || !existsSync(join(root, l.file))) continue;
+    const name = `${l.file}${l.field ? '#' + l.field : ''}（${l.what}）`;
+    let head;
+    try {
+      head = read(l, readFileSync(join(root, l.file), 'utf8'));
+    } catch (e) {
+      bad.push(`${name} 读不出来：${e.message}`);
+      continue;
+    }
+    let baseText = null;
+    try {
+      baseText = execFileSync('git', ['show', `${baseRef}:${l.file}`], { cwd: root, stdio: 'pipe' }).toString();
+    } catch {
+      console.log(`${baseRef} 上还没有 ${l.file}，当第一次引入`);
+      continue;
+    }
+    let base;
+    try {
+      base = read(l, baseText);
+    } catch (e) {
+      console.log(`${baseRef} 上的 ${name} 读不出来（${e.message}），当第一次引入`);
+      continue;
+    }
+    for (const g of grown(l.kind, head, base)) bad.push(`${name} 和 ${baseRef} 比：${g}（只许删、只许改小；要加先报 Amos）`);
+  }
+  return bad;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const i = process.argv.indexOf('--base-ref');
+  const found = checkRepo(i > 0 ? process.argv[i + 1] : null);
+  if (found.length) {
+    console.error(`"只减不增"的名单变多了，${found.length} 处：\n  ${found.join('\n  ')}`);
+    process.exit(1);
+  }
+  console.log(`"只减不增"的名单都没变多（${LISTS.length} 张，其中 ${LISTS.filter((l) => l.coveredBy).length} 张由别的脚本比）`);
+}

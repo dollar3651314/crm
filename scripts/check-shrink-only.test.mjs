@@ -1,0 +1,110 @@
+// scripts/check-shrink-only.mjs 的测试（node --test scripts/）。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { LISTS, read, grown, unregistered, registryProblems, checkRepo, lex, fieldInit } from './check-shrink-only.mjs';
+
+const SET = { kind: 'set', field: 'EXEMPT' };
+const MAP = { kind: 'mapKeys', field: 'ENTRIES' };
+const INT = { kind: 'int', field: 'FROZEN' };
+const ROWS = { kind: 'rows', field: 'ROWS' };
+const TXT = { kind: 'frozenTxt' };
+const GAP = { kind: 'catalogGap' };
+
+const setSrc = (...xs) => `class A { static final Set<String> EXEMPT = Set.of(${xs.map((x) => JSON.stringify(x)).join(', ')}); }`;
+const mapSrc = (...ks) => `class A { static final Map<String, String> ENTRIES = Map.ofEntries(${ks.map((k) => `Map.entry(${JSON.stringify(k)}, "#1 低风险")`).join(', ')}); }`;
+const intSrc = (n) => `class A { /** 冻结 */ static final int FROZEN = ${n}; }`;
+const rowsSrc = (body) => `final class B { static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(${body});\n private static Object e(String c, Object... kv) { return null; } }`;
+const diff = (list, head, base) => grown(list.kind, read(list, head), read(list, base));
+
+test('正例：原样、删一条、改小都通过；值（分类、理由）改了不算', () => {
+  assert.deepEqual(diff(SET, setSrc('/a'), setSrc('/a', '/b')), []);
+  assert.deepEqual(diff(MAP, mapSrc('k1'), mapSrc('k1', 'k2')), []);
+  assert.deepEqual(diff(MAP, mapSrc('k1').replace('低风险', '真问题'), mapSrc('k1')), []);
+  assert.deepEqual(diff(INT, intSrc(49), intSrc(50)), []);
+  assert.deepEqual(diff(ROWS, rowsSrc('e("a.X", "customer", 3)'), rowsSrc('e("a.X", "customer", 4, "staff", 1), e("a.Y", "staff", 2)')), []);
+  assert.deepEqual(diff(TXT, '# 注释\na.X customer=3\n', 'a.X customer=4 staff=1\na.Y staff=2\n'), []);
+});
+
+test('绕过：Set 加一条、改一个字（等于删一加一），都报', () => {
+  assert.equal(diff(SET, setSrc('/a', '/b', '/c'), setSrc('/a', '/b')).length, 1);
+  assert.match(diff(SET, setSrc('/a', '/B'), setSrc('/a', '/b'))[0], /多了一条：\/B/);
+});
+
+test('绕过：Map 加一个键（Map.ofEntries 和 Map.of 两种写法）', () => {
+  assert.equal(diff(MAP, mapSrc('k1', 'k2'), mapSrc('k1')).length, 1);
+  const of = (...ks) => `class A { static final Map<String, String> ENTRIES = Map.of(${ks.map((k) => `"${k}", "理由"`).join(', ')}); }`;
+  assert.equal(diff(MAP, of('a', 'b'), of('a')).length, 1);
+});
+
+test('绕过：冻结常量调大；写成常量引用、带下划线认不出来直接报', () => {
+  assert.equal(diff(INT, intSrc(51), intSrc(50)).length, 1);
+  assert.throws(() => read(INT, 'class A { static final int FROZEN = OTHER + 1; }'), /整数字面量/);
+  assert.throws(() => read(INT, intSrc('4_926')), /整数字面量/);
+});
+
+test('绕过：rows 新类、新键、单条调大（别处调小凑平也报），ACTIVE 这类常量键也比', () => {
+  const base = rowsSrc('e("a.X", "customer", 4, ACTIVE, 2), e("a.Y", "staff", 2)');
+  assert.equal(diff(ROWS, rowsSrc('e("a.X", "customer", 5, ACTIVE, 2), e("a.Y", "staff", 1)'), base).length, 1, '调大一条、调小一条凑平');
+  assert.equal(diff(ROWS, rowsSrc('e("a.X", "customer", 4, ACTIVE, 3), e("a.Y", "staff", 2)'), base).length, 1, '常量键调大');
+  assert.equal(diff(ROWS, rowsSrc('e("a.X", "customer", 4, "fund_tx", 1, ACTIVE, 2), e("a.Y", "staff", 2)'), base).length, 1, '新键');
+  assert.equal(diff(ROWS, rowsSrc('e("a.X", "customer", 4, ACTIVE, 2), e("a.Y", "staff", 2), e("a.Z", "customer", 1)'), base).length, 1, '新类');
+});
+
+test('绕过：冻结文件新类、新键、单条调大；同一个类写两行报错', () => {
+  const base = 'a.X customer=4\na.Y staff=2\n';
+  assert.equal(diff(TXT, 'a.X customer=5\na.Y staff=1\n', base).length, 1);
+  assert.equal(diff(TXT, 'a.X customer=4 staff=1\na.Y staff=2\n', base).length, 1);
+  assert.equal(diff(TXT, 'a.X customer=4\na.Y staff=2\na.Z customer=1\n', base).length, 1);
+  assert.throws(() => read(TXT, 'a.X customer=1\na.X customer=9\n'), /两次/);
+});
+
+test('绕过：注释里藏的条目不算、字符串里的括号和分号不打断、文本块和 + 拼接按值算', () => {
+  const src = `class A {
+    // static final Set<String> EXEMPT = Set.of("/fake");
+    static final Set<String> EXEMPT = Set.of("/a(;)", /* "/hidden", */ "/b" + "c", """
+      /d""");
+  }`;
+  assert.deepEqual(read(SET, src).map((x) => x.trim()), ['/a(;)', '/bc', '/d']);
+  assert.equal(diff(SET, src.replace('"/b" + "c"', '"/b" + "x"'), src).length, 1);
+});
+
+test('绕过：名单字段改名、删掉、声明两次都读不出来（直接报）', () => {
+  assert.throws(() => read(SET, 'class A { static final Set<String> EXEMPT2 = Set.of("/a"); }'), /找不到字段/);
+  assert.throws(() => read(SET, setSrc('/a') + setSrc('/b')), /两次/);
+  assert.equal(fieldInit(lex('class A { void f() { EXEMPT = Set.of("/x"); } }'), 'EXEMPT'), null, '赋值语句不是字段声明');
+});
+
+test('绕过：列表时间筛选缺口加一个 gap 列表', () => {
+  const cat = (...gaps) => JSON.stringify({ lists: [{ id: 'L1', timeDefault: '30d' }, ...gaps.map((id) => ({ id, timeDefault: 'gap' }))] });
+  assert.equal(diff(GAP, cat('L16', 'L17'), cat('L16')).length, 1);
+  assert.deepEqual(diff(GAP, cat(), cat('L16')), []);
+});
+
+test('绕过：新写了"只减不增"的名单没登记进 LISTS，要报；登记表里的文件都在', () => {
+  const root = mkdtempSync(join(tmpdir(), 'shrink-'));
+  mkdirSync(join(root, 'crm-app/src/test/java/x'), { recursive: true });
+  writeFileSync(join(root, 'crm-app/src/test/java/x/NewBaseline.java'), '/** 存量名单，只减不增 */ class NewBaseline {}');
+  writeFileSync(join(root, 'crm-app/src/test/java/x/Plain.java'), 'class Plain {}');
+  const found = unregistered(root);
+  assert.equal(found.length, 1);
+  assert.match(found[0], /NewBaseline\.java/);
+  assert.deepEqual(unregistered(), [], '仓库里现在没有漏登记的');
+  assert.deepEqual(registryProblems(), []);
+  assert.ok(registryProblems(root).length >= LISTS.length, '文件不在要报');
+});
+
+test('真仓库：登记的每张名单都读得出来', () => {
+  for (const l of LISTS) {
+    if (l.coveredBy) continue;
+    const v = read(l, readFileSync(new URL('../' + l.file, import.meta.url), 'utf8'));
+    assert.ok(typeof v === 'number' ? v >= 0 : Object.keys(v).length >= 0, l.file);
+  }
+});
+
+test('不给 --base-ref、ref 取不到，直接失败', () => {
+  assert.equal(checkRepo(null).length, 1);
+  assert.ok(checkRepo('no-such-ref-zzz').some((x) => x.includes('取不到')));
+});
