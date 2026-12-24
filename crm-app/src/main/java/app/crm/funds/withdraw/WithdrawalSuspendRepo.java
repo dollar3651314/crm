@@ -48,19 +48,48 @@ public class WithdrawalSuspendRepo {
     return removeByIds(ids, now);
   }
 
-  /** 回调冲正：只对一张待付款单补 REVERSAL；调用方已锁钱包 / 审批单，这里只锁这张单的挂起原因。 */
-  public boolean addReversalIfAbsent(long fundTxId, LocalDateTime now) {
-    List<Row> active = lockActive(fundTxId);
-    if (active.stream().anyMatch(r -> "REVERSAL".equals(r.reason()))) return false;
-    jdbc.update("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (?, 'REVERSAL', ?)", fundTxId, now);
-    return true;
+  /** 要加的一条原因：哪张单、什么原因 */
+  public record Want(long fundTxId, String reason) {}
+
+  /**
+   * 先插、再加锁读、重了删自己（crm-gap-insert-legacy#1 存量 #4 / #7，照 {@code ApprovalCenter.addSuspendLocked}）：
+   * 以前"加锁读这张单的原因（空 → 锁到下一张单之前的间隙）→ 插"，两张相邻、都还没原因的单同时加，各拿同一段间隙锁再插 → 插入意向锁互等 → 1213
+   * （SQL 两会话实测 12/20）。现在先把要加的原因全插进去（插入意向锁只和别人的间隙锁冲突，本事务这时还没拿任何间隙锁），
+   * 再逐张加锁读：同一原因已经挂着（别的行）就删掉刚插的。
+   *
+   * <p>{@code skipIfAnyActive}：这张单已经挂着任何原因（不只同一原因）就不加（重发 / 恢复后再发的"已挂着就跳过"）。
+   * 调用方已锁钱包 → 出金单；返回真的加上的（按传入顺序）。
+   */
+  public List<Want> addAll(List<Want> wants, LocalDateTime now, boolean skipIfAnyActive) {
+    List<Long> mine = new java.util.ArrayList<>(wants.size());
+    for (Want w : wants) mine.add(insert(w.fundTxId(), w.reason(), now));
+    java.util.Map<Long, List<Row>> active = new java.util.HashMap<>();
+    for (Want w : wants) active.computeIfAbsent(w.fundTxId(), this::lockActive);
+    List<Want> added = new java.util.ArrayList<>();
+    java.util.Set<Long> inserted = new java.util.HashSet<>(mine);
+    java.util.Set<String> seen = new java.util.HashSet<>();
+    for (int i = 0; i < wants.size(); i++) {
+      Want w = wants.get(i);
+      long id = mine.get(i);
+      boolean dup = !seen.add(w.fundTxId() + ":" + w.reason()) || active.get(w.fundTxId()).stream()
+          .anyMatch(r -> !inserted.contains(r.id()) && (skipIfAnyActive || w.reason().equals(r.reason())));
+      if (dup) jdbc.update("DELETE FROM payout_suspend WHERE id=?", id);
+      else added.add(w);
+    }
+    return added;
   }
 
-  /** 加一个原因；同一张单同一原因已经挂着返回 false。调用方必须已经锁过这张单的 active 行。 */
-  public boolean add(long fundTxId, String reason, LocalDateTime now, List<Row> active) {
-    if (active.stream().anyMatch(r -> reason.equals(r.reason()))) return false;
-    jdbc.update("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (?,?,?)", fundTxId, reason, now);
-    return true;
+  private long insert(long fundTxId, String reason, LocalDateTime now) {
+    org.springframework.jdbc.support.KeyHolder keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
+    jdbc.update(con -> {
+      java.sql.PreparedStatement ps = con.prepareStatement("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (?,?,?)",
+          java.sql.Statement.RETURN_GENERATED_KEYS);
+      ps.setLong(1, fundTxId);
+      ps.setString(2, reason);
+      ps.setObject(3, now);
+      return ps;
+    }, keys);
+    return keys.getKey().longValue();
   }
 
   /** 撤一个原因；没挂着返回 false。调用方已经锁过 active 行。 */

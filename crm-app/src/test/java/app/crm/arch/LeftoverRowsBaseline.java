@@ -28,7 +28,7 @@ final class LeftoverRowsBaseline {
   /** 127 → 128：Amos 2026-12-24 同意第二批 3 条（新增 2 个类，IbPromoDbTest 已删），见 #145 PR 正文"第二批"一节；之后照旧只许变小 */
   static final int FROZEN_ENTRIES = 128;
   /** 4890 → 4926：Amos 2026-12-24 同意 6 个类的初次量值（名单合计 4885 → 4926，+41 行，见 #145 PR 正文"初次量值"一节）；之后照旧只许变小 */
-  static final int FROZEN_TOTAL = 4843; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等
+  static final int FROZEN_TOTAL = 4861; // #145 复审 🟡A：收紧到冻结文件合计（4926 → 4843），检查要求正好相等；#200 Amos 2026-12-24 批准 5 项调高（+18 → 4861）
 
   static final Map<String, Map<String, Integer>> ROWS = Map.ofEntries(
       e("app.crm.admin.auth.AdminDepositSwitchHttpTest", "staff", 2),
@@ -117,7 +117,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.funds.contract.WithdrawalSuspendAcDbTest", "customer", 7, "staff", 7, "fund_tx", 7, ACTIVE, 2),
       e("app.crm.funds.contract.WithdrawalSuspendContractTest", "customer", 23, "staff", 24, "fund_tx", 25, ACTIVE, 17),
       // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"初次量值"一节）：只增表删不掉 + 断言要独立数据，已共用到最少；数取 CI 全量的 leftover-rows.tsv
-      e("app.crm.funds.contract.WithdrawalSuspendQdDbTest", "customer", 7, "staff", 4, "fund_tx", 10),
+      e("app.crm.funds.contract.WithdrawalSuspendQdDbTest", "customer", 7, "staff", 5, "fund_tx", 13), // Amos 2026-12-24 批准（#200）：员工 4→5、资金单 10→13
       e("app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest", "customer", 1, "staff", 1, "fund_tx", 1, ACTIVE, 1),
       e("app.crm.funds.internal.FundsHealthSnapshotDbTest", "customer", 1, "fund_tx", 2, ACTIVE, 1),
       e("app.crm.funds.transfer.TransferDbTest", "customer", 19, "fund_tx", 24, ACTIVE, 11),
@@ -150,7 +150,7 @@ final class LeftoverRowsBaseline {
       e("app.crm.rebate.contract.CommissionCalcContractTest", "customer", 54),
       e("app.crm.rebate.contract.CommissionCustomerLockTest", "customer", 6, "staff", 1),
       e("app.crm.rebate.contract.CommissionEdgesTest", "customer", 76),
-      e("app.crm.rebate.contract.CommissionFreezeDbTest", "customer", 55, "staff", 20, "fund_tx", 51),
+      e("app.crm.rebate.contract.CommissionFreezeDbTest", "customer", 61, "staff", 22, "fund_tx", 57), // Amos 2026-12-24 批准（#200）：客户 55→61、员工 20→22、资金单 51→57
       e("app.crm.rebate.contract.CommissionMainPathTest", "customer", 12),
       // 初次量值（Amos 2026-12-24 同意，#145 PR 正文"第二批"一节）：只增表删不掉，能删的类结束已删；数取 CI 全量的 leftover-rows.tsv
       e("app.crm.rebate.contract.CommissionRule15DbTest", "customer", 4),
