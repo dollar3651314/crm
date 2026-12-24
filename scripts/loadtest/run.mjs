@@ -4,7 +4,8 @@
 //   ② 压测管理员（seed 造的 lt-admin@loadtest.invalid，超管）设测试密码和 2FA 密钥（CRM_TOTP_KEY 加密，同 e2e/support/backend.ts），真走登录 + 2FA 拿会话 Cookie
 //   ③ 接口清单 endpoints.json 填上造出来的客户、出金单、IB 编号 → k6（Cookie 经 docker run -e 名字 传，不进命令行）
 //   ④ 报告（report.mjs）：机器、容器里看到的 CPU / 内存限制、数据量、总 P95、每个接口、慢的接口
-// 用法：CRM_LOADTEST_PROJECT=crm CRM_TOTP_KEY=… node scripts/loadtest/run.mjs [--vus 20] [--duration 5m] [--out loadtest-report.md] [--smoke] [--formal]
+// 用法：CRM_LOADTEST_PROJECT=crm CRM_TOTP_KEY=… node scripts/loadtest/run.mjs [--vus 20] [--duration 5m] [--out loadtest-report.md] [--smoke] [--formal] [--pre-launch]
+//   --pre-launch：只在生产机上用，且只在"未上线"时放行（见 seed.mjs 的 target；已上线一律拒）
 //   --smoke：报告标"小规模，不代表正式结果"，不达标也退出 0（只要求跑通：请求有、错误率 < 1%）
 //   --formal：不达标退出 1
 import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
@@ -41,7 +42,7 @@ export function shardVus(vus) {
 }
 
 export function parseArgs(argv) {
-  const o = { vus: 20, duration: '5m', out: 'loadtest-report.md', smoke: false, formal: false };
+  const o = { vus: 20, duration: '5m', out: 'loadtest-report.md', smoke: false, formal: false, preLaunch: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const v = () => {
@@ -53,6 +54,7 @@ export function parseArgs(argv) {
     else if (a === '--out') o.out = v();
     else if (a === '--smoke') o.smoke = true;
     else if (a === '--formal') o.formal = true;
+    else if (a === '--pre-launch') o.preLaunch = true;
     else throw new Error(`不认识的参数：${a}`);
   }
   if (!Number.isInteger(o.vus) || o.vus < 1 || o.vus > MAX_VUS) throw new Error(`--vus 要是 1～${MAX_VUS} 的整数（实际 ${o.vus}；web 的后台接口全站最多 ${MAX_VUS} 个连接，再多压出来的是 503）`);
@@ -175,7 +177,7 @@ async function main() {
   const o = parseArgs(process.argv.slice(2));
   const base = process.env.CRM_LOADTEST_BASE || 'http://127.0.0.1:8081';
   const br = baseRefusal(base);
-  const tg = br ? { refusal: br } : target(process.env);
+  const tg = br ? { refusal: br } : target(process.env, docker, { preLaunch: o.preLaunch });
   if (tg.refusal) {
     console.error(`不压测：${tg.refusal}`);
     return 2;

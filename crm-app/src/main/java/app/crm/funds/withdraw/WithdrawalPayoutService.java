@@ -183,7 +183,7 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       throw new BizException(503, "WITHDRAW_DISABLED", "出金暂不可用，请稍后再试");
     }
 
-    wallets.createBoth(customerId);
+    wallets.ensureBoth(customerId); // 事务外（crm-wallet-odku-deadlock#1：createBoth 只许注册和 ensureBoth 调）
     WalletOps.State st = wallet.read(customerId, Wallets.MAIN);
     if (st.debt() != null && st.debt().signum() > 0) {
       throw new BizException(409, "WITHDRAW_DEBT", "请先处理欠款");

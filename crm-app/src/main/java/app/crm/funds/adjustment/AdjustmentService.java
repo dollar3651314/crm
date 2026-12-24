@@ -139,7 +139,7 @@ public class AdjustmentService implements AdjustmentOps {
     Customers.Customer customer = customers.get(customerId);
     if (!visible(ctx, customerId)) throw new BizException(404, "CUSTOMER_NOT_FOUND", "客户不存在");
     if (reconDiffId != null) checkDiff(ctx, reconDiffId, customerId, kind, amt, src);
-    wallets.createBoth(customerId);
+    wallets.ensureBoth(customerId); // 事务外（crm-wallet-odku-deadlock#1：createBoth 只许注册和 ensureBoth 调）
     if (NORMAL.equals(src) && SUBTRACT.equals(dir)) {
       WalletOps.State state = wallet.read(customerId, kind);
       if (state.available().compareTo(amt) < 0) {

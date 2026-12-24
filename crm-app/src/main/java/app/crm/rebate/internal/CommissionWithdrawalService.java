@@ -108,8 +108,8 @@ public class CommissionWithdrawalService {
     WalletOps.State w = readOrNull(customerId, Wallets.COMMISSION);
     BigDecimal available = w == null ? BigDecimal.ZERO : w.available();
     if (amount.compareTo(available) > 0) throw overAvailable(available);
-    // 通过时要往主钱包 credit：主钱包没建的先建（日结入账已建过两只，这里一般不走；建钱包会锁钱包行，所以只在缺的时候建）
-    if (readOrNull(customerId, Wallets.MAIN) == null) wallets.createBoth(customerId);
+    // 通过时要往主钱包 credit：主钱包没建的先建（日结入账已建过两只，一般都在；ensureBoth 都在时只读不写，事务外调，crm-wallet-odku-deadlock#1）
+    wallets.ensureBoth(customerId);
     Customers.Customer c = customers.get(customerId);
     Audit.Actor actor = new Audit.Actor(Audit.ActorType.CUSTOMER, customerId, who(c));
     // 单号、审批单号在事务外取（技术方案 3.6）

@@ -711,6 +711,28 @@ class TopUpMakeupTest extends ApprovalTestSupport {
     }
   }
 
+  static Object keep(List<Object> raw, Object o) {
+    synchronized (raw) {
+      raw.add(o);
+    }
+    return o;
+  }
+
+  /** 诊断：被拒那一笔的异常链（MockMvc 留下的 resolvedException；Spring 的锁异常消息里带出错的 SQL） */
+  static String rejected(List<Object> raw) {
+    StringBuilder b = new StringBuilder();
+    synchronized (raw) {
+      for (Object o : raw) {
+        if (!(o instanceof org.springframework.test.web.servlet.MvcResult r) || r.getResolvedException() == null) continue;
+        for (Throwable t = r.getResolvedException(); t != null; t = t.getCause()) {
+          b.append("\n  ").append(t.getClass().getName()).append(": ").append(t.getMessage());
+          if (t instanceof java.sql.SQLException q) b.append(" [errorCode ").append(q.getErrorCode()).append(']');
+        }
+      }
+    }
+    return b.length() == 0 ? "（没有异常）" : b.toString();
+  }
+
   static String result(java.util.concurrent.Future<?> f) throws Exception {
     try {
       Object o = f.get(30, java.util.concurrent.TimeUnit.SECONDS);
@@ -798,8 +820,12 @@ class TopUpMakeupTest extends ApprovalTestSupport {
     long db = diffId("TOPUP_MISSING", lb.depositId());
     post(BASE + "/" + da + "/claim", fa).andExpect(status().isOk());
     post(BASE + "/" + db + "/claim", fb).andExpect(status().isOk());
-    List<String> out = raceBeforePlaceholder(List.of(a, b), () -> post(BASE + "/" + da + "/makeup", fa).andReturn(), () -> post(BASE + "/" + db + "/makeup", fb).andReturn());
-    assertThat(out).as("两笔补单都入账（补单占位插入挪到加锁读回调记录之后：两边都读完同一段间隙再各自插 → 死锁 1213）").containsExactly("OK", "OK");
+    List<Object> raw = new java.util.ArrayList<>();
+    List<String> out = raceBeforePlaceholder(List.of(a, b), () -> keep(raw, post(BASE + "/" + da + "/makeup", fa).andReturn()),
+        () -> keep(raw, post(BASE + "/" + db + "/makeup", fb).andReturn()));
+    // CI 偶发一次 STATE_CHANGED（dba62709，本地 0/10 复现不出）：失败时带上被回滚那一笔的异常（含出错的 SQL）和库里最近的 1213，好定位是哪一句
+    assertThat(out).as(() -> "两笔补单都入账（补单占位插入挪到加锁读回调记录之后：两边都读完同一段间隙再各自插 → 死锁 1213）；"
+        + "被拒那一笔：" + rejected(raw)).containsExactly("OK", "OK");
     assertThat(balance(a)).isEqualByComparingTo("30.00");
     assertThat(balance(b)).isEqualByComparingTo("40.00");
     assertThat(deposits(a)).isEqualTo(1);

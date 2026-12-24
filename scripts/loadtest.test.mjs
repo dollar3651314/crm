@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
-import { FULL, MARK_DOMAIN, checkChar, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
+import { FULL, LAUNCHED_FILE, LAUNCHED_SQL, MARK_DOMAIN, checkChar, installDir as installDirOf, prodReason, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
 import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
 import { K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
 
@@ -49,10 +49,11 @@ test('容器：生产编排、生产 profile 拒绝', () => {
 });
 
 // 假 docker：按服务名回容器号，inspect 回给定的结果，其余调用记下来（核"被拒后没碰库"）
-function fakeDocker(inspect, { withMysql = true } = {}) {
+function fakeDocker(inspect, { withMysql = true, counts = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'lt-docker-'));
   const log = join(dir, 'calls.log');
   writeFileSync(join(dir, 'inspect.json'), JSON.stringify([inspect]));
+  if (counts !== null) writeFileSync(join(dir, 'counts.txt'), counts);
   writeFileSync(join(dir, 'docker'), `#!/bin/sh
 printf '%s\\n' "$*" >> "${log}"
 case "$*" in
@@ -60,21 +61,23 @@ case "$*" in
   *service=mysql*) ${withMysql ? 'echo my1' : 'true'} ;;
   *service=*) true ;;
   "inspect app1") cat "${join(dir, 'inspect.json')}" ;;
+  "exec -i my1 "*) ${counts !== null ? `cat >> "${join(dir, 'stdin.log')}"; cat "${join(dir, 'counts.txt')}"` : 'echo "假 docker 不该 exec" >&2; exit 97'} ;;
   *) echo "假 docker 不该被这样调：$*" >&2; exit 97 ;;
 esac
 `);
   chmodSync(join(dir, 'docker'), 0o755);
-  return { dir, calls: () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } } };
+  return { dir, stdin: () => { try { return readFileSync(join(dir, 'stdin.log'), 'utf8'); } catch { return ''; } }, calls: () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } } };
 }
+const runVia = (d) => (args, input) => spawnSync(join(d.dir, 'docker'), args, { encoding: 'utf8', input }).stdout;
 const runScript = (script, args, d, env = {}) => spawnSync(process.execPath, [join(ROOT, 'scripts/loadtest', script), ...args], {
   encoding: 'utf8', env: { PATH: `${d.dir}:${process.env.PATH}`, CRM_TOTP_KEY: Buffer.alloc(32, 7).toString('base64'), ...env },
 });
 
 const REFUSED = [
-  ['生产机（生产编排 + prod）', { files: '/opt/crm/compose.prod.yml,/opt/crm/compose.public.yml', profile: 'prod' }, /生产编排/],
-  ['生产编排被改成 e2e profile', { files: '/opt/crm/compose.prod.yml', profile: 'e2e' }, /生产编排/],
+  ['生产机（生产编排 + prod）', { files: '/opt/crm/compose.prod.yml,/opt/crm/compose.public.yml', profile: 'prod' }, /生产机.*prod.*--pre-launch/],
+  ['生产编排被改成 e2e profile', { files: '/opt/crm/compose.prod.yml', profile: 'e2e' }, /生产编排.*--pre-launch/],
   ['测试服（crm install 的 compose.yml，staging，不是本机构建）', { files: '/opt/crm/compose.yml', profile: 'staging' }, /compose\.build\.yml.*测试服、生产机都不造数/],
-  ['本机构建但带了 prod', { profile: 'e2e,prod' }, /prod/],
+  ['本机构建但带了 prod', { profile: 'e2e,prod' }, /prod profile.*--pre-launch/],
   ['本机构建但没带 profile', { profile: null }, /按生产对待/],
 ];
 
@@ -119,6 +122,90 @@ test('本机构建的非生产整套：target 放行（对照组，证明上面�
   assert.deepEqual(target({ CRM_LOADTEST_PROJECT: 'crm' }, run), { app: 'app1', mysql: 'my1' });
   const d2 = fakeDocker(inspectOf(), { withMysql: false });
   assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, (a) => spawnSync(join(d2.dir, 'docker'), a, { encoding: 'utf8' }).stdout).refusal, /没有 mysql/);
+});
+
+// ---------- 生产机：未上线 + --pre-launch 才放行，已上线一律拒（prod-blockers② / Q3） ----------
+// 生产机真实的样子：crm install --production 把 compose.prod.yml 复制成安装目录的 compose.yml，.env 里 CRM_DEPLOY=production，profile 写死 prod
+const PROD = (dir) => inspectOf({ files: `${dir}/compose.yml,${dir}/compose.public.yml`, profile: 'prod' });
+const installDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lt-install-'));
+  writeFileSync(join(dir, '.env'), 'CRM_DEPLOY=production\nCRM_WEB_PUBLIC=1\n');
+  return dir;
+};
+
+test('认生产机：prod profile、编排文件叫 compose.prod.yml、安装目录 .env 有 CRM_DEPLOY=production，任一条都算；测试服、本机构建都不是', () => {
+  const none = () => null;
+  assert.match(prodReason(inspectOf({ files: '/opt/crm/compose.yml', profile: 'prod' }), '/opt/crm/compose.yml', none), /prod profile/);
+  assert.match(prodReason(inspectOf({ profile: 'e2e' }), '/w/deploy/compose.prod.yml', none), /生产编排/);
+  const envOf = (text) => (p) => (p === '/opt/crm/.env' ? text : null);
+  assert.match(prodReason(inspectOf({ profile: 'staging' }), '/opt/crm/compose.yml,/opt/crm/compose.public.yml', envOf('A=1\nCRM_DEPLOY=production\n')), /CRM_DEPLOY=production/);
+  assert.equal(prodReason(inspectOf({ profile: 'staging' }), '/opt/crm/compose.yml,/opt/crm/compose.public.yml', envOf('CRM_DEPLOY=\nX=production\n')), null, '测试服');
+  assert.equal(prodReason(inspectOf(), '/w/deploy/compose.yml,/w/deploy/compose.build.yml', none), null, '本机构建');
+  assert.equal(installDirOf('/opt/crm/compose.yml,/opt/crm/compose.public.yml'), '/opt/crm');
+});
+
+test('生产机 · 未上线 + --pre-launch：放行（没有上线标记、库里只有压测数据）；只查了一次库、查的是只读 SELECT', () => {
+  const dir = installDir();
+  const d = fakeDocker(PROD(dir), { counts: '0\t0\t0\t0\n' });
+  assert.deepEqual(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(d), { preLaunch: true }), { app: 'app1', mysql: 'my1', prod: true });
+  assert.equal(d.calls().filter((c) => /^exec /.test(c)).length, 1, d.calls().join(' | '));
+  assert.equal(d.stdin(), LAUNCHED_SQL);
+  assert.equal(LAUNCHED_SQL, "SELECT (SELECT COUNT(*) FROM customer WHERE email_lc NOT LIKE '%@loadtest.invalid'), (SELECT COUNT(*) FROM fund_tx WHERE tx_no NOT LIKE 'LT%'),"
+    + " (SELECT COUNT(*) FROM staff WHERE email_lc NOT LIKE '%@loadtest.invalid'), (SELECT COUNT(*) FROM admin_ip_allow WHERE note NOT LIKE 'loadtest%');\n");
+});
+
+const PROD_REFUSED = [
+  ['生产机 · 没带 --pre-launch', [], null, null, /生产机.*prod profile.*--pre-launch/, 0],
+  ['生产机 · 已上线（有上线标记）', ['--pre-launch'], 'marker', '0\t0\t0\t0\n', /已上线.*LAUNCHED/, 0],
+  ['生产机 · 已上线（库里有真实客户）', ['--pre-launch'], null, '3\t0\t0\t0\n', /已上线.*3 个压测以外的客户/, 1],
+  ['生产机 · 已上线（库里有真实入金）', ['--pre-launch'], null, '0\t5\t0\t0\n', /已上线.*5 笔压测以外的资金单/, 1],
+  ['生产机 · 已上线（有首位超管等压测以外的员工）', ['--pre-launch'], null, '0\t0\t1\t0\n', /已上线.*1 个压测以外的员工/, 1],
+  ['生产机 · 已上线（后台 IP 白名单有压测以外的行）', ['--pre-launch'], null, '0\t0\t0\t2\n', /已上线.*白名单 2 行压测以外的/, 1],
+  ['生产机 · 查不出（旧的两列输出）', ['--pre-launch'], null, '0\t0\n', /按已上线对待/, 1],
+  ['生产机 · 查不出有没有真实客户', ['--pre-launch'], null, 'ERROR 1045\n', /按已上线对待/, 1],
+];
+for (const [name, flags, marker, counts, why, selects] of PROD_REFUSED) {
+  for (const [script, words, extra] of [['seed.mjs', /不造数/, ['--scale', '0.001']], ['run.mjs', /不压测/, ['--smoke']]]) {
+    test(`${script === 'seed.mjs' ? '造数' : '压测'}拒绝运行：${name}——退出码 2、说明原因、最多只读查一次库、没写库没起 k6`, () => {
+      const dir = installDir();
+      if (marker) writeFileSync(join(dir, LAUNCHED_FILE), '2026-12-23T00:00:00Z\n');
+      const d = fakeDocker(PROD(dir), { counts });
+      const r = runScript(script, [...extra, ...flags], d, { CRM_LOADTEST_PROJECT: 'crm' });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, words);
+      assert.match(r.stderr, why);
+      const execs = d.calls().filter((c) => /^(exec|run) /.test(c));
+      assert.equal(execs.length, selects, execs.join(' | '));
+      assert.equal(d.stdin(), selects ? LAUNCHED_SQL : '', '只许那一句只读查询');
+    });
+  }
+}
+
+test('测试服、本机构建的整套带 --pre-launch：拒（这个开关只给生产机），一次 exec 都没有；不带时测试服照旧拒、本机构建照旧放行', () => {
+  for (const cfg of [{ files: '/opt/crm/compose.yml', profile: 'staging' }, {}]) {
+    const d = fakeDocker(inspectOf(cfg), { counts: '0\t0\t0\t0\n' });
+    assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(d), { preLaunch: true }).refusal, /--pre-launch 只用于生产机/);
+    assert.ok(!d.calls().some((c) => /^exec /.test(c)), d.calls().join(' | '));
+    const r = runScript('seed.mjs', ['--pre-launch'], d, { CRM_LOADTEST_PROJECT: 'crm' });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /--pre-launch 只用于生产机/);
+  }
+  const ts = fakeDocker(inspectOf({ files: '/opt/crm/compose.yml', profile: 'staging' }));
+  assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(ts)).refusal, /测试服、生产机都不造数/);
+  const lb = fakeDocker(inspectOf());
+  assert.deepEqual(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(lb)), { app: 'app1', mysql: 'my1' });
+});
+
+test('生产机 · 找不到安装目录（crm-app 没有编排文件标签）：按已上线对待，一次 exec 都没有', () => {
+  const d = fakeDocker(inspectOf({ files: '', profile: 'prod' }), { counts: '0\t0\t0\t0\n' });
+  assert.match(target({ CRM_LOADTEST_PROJECT: 'crm' }, runVia(d), { preLaunch: true }).refusal, /找不到安装目录.*按已上线对待/);
+  assert.ok(!d.calls().some((c) => /^exec /.test(c)), d.calls().join(' | '));
+});
+
+test('参数：--pre-launch 两个脚本都认', () => {
+  assert.equal(seedArgs(['--pre-launch']).preLaunch, true);
+  assert.equal(runArgs(['--pre-launch']).preLaunch, true);
+  assert.equal(runArgs([]).preLaunch, false);
 });
 
 test('压测目标只许本机地址', () => {
@@ -207,7 +294,7 @@ test('填编号：缺哪个就去掉用到它的接口', () => {
 
 // ---------- 压测参数、并发分片 ----------
 test('压测参数：并发 1～32（web 全站 32 个连接）、时长格式、smoke 和 formal 互斥', () => {
-  assert.deepEqual(runArgs([]), { vus: 20, duration: '5m', out: 'loadtest-report.md', smoke: false, formal: false });
+  assert.deepEqual(runArgs([]), { vus: 20, duration: '5m', out: 'loadtest-report.md', smoke: false, formal: false, preLaunch: false });
   assert.equal(MAX_VUS, 32);
   for (const bad of [['--vus', '0'], ['--vus', '33'], ['--vus', '2.5'], ['--duration', '5'], ['--duration', '1d'], ['--smoke', '--formal'], ['--x'], ['--vus']]) assert.throws(() => runArgs(bad), bad.join(' '));
 });
