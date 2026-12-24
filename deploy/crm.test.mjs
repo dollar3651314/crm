@@ -41,6 +41,7 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
   writeFileSync(join(bin, 'df'), `#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho "/dev/vda1 1000 100 900 $(cat '${bin}/dfpct')% /"\n`);
   chmodSync(join(bin, 'df'), 0o755);
   if (config !== null) writeFileSync(join(bin, 'config'), config);
+  if (opts.volumes) writeFileSync(join(bin, 'volumes'), opts.volumes);
   writeFileSync(join(bin, 'exec'), opts.exec ?? 'HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{"ok":true}');
   const fail = opts.fail ? `case "$*" in *'${opts.fail}'*) echo "$*" >> "${bin}/calls"; exit 1 ;; esac\n` : '';
   writeFileSync(
@@ -49,6 +50,8 @@ function fakeDocker(psNames = '', config = resolved(), opts = {}) {
     `#!/bin/sh\ncase "$1" in compose) env | grep -E '^(CRM_PROFILE|CRM_SIM_PROFILE|COMPOSE_PROFILES|COMPOSE_FILE)=' >> "${bin}/composeenv" ;; esac\n` +
       `case "$*" in compose*' config '*) echo "$*" >> "${bin}/configcalls"; [ -f "${bin}/config" ] || exit 1; sed "s/${COOKIE_PLACEHOLDER}/\${CRM_COOKIE_SECURE:-false}/" "${bin}/config"; exit 0 ;; esac\n${fail}` +
       `echo "$*" >> "${bin}/calls"\n` +
+      // #195：`docker volume ls -q` 回 opts.volumes（数据卷名，一行一个；没给 = 没有数据卷）
+      `case "$*" in 'volume ls'*) [ -f "${bin}/volumes" ] && cat "${bin}/volumes"; exit 0 ;; esac\n` +
       // B8-2 追加：正在跑的 crm-app 镜像上的工具校验值标签（opts.toolLabel = "<sha256> <提交号>"；没有 = 镜像不带这个标签）
       `case "$*" in 'container inspect'*deploy-tool.sha256*) [ -f "${bin}/toollabel" ] && cat "${bin}/toollabel"; exit 0 ;; esac\n` +
       // 第 7 批 B7-6：`compose … logs … crm-app` 回 opts.logs（crm-app 启动日志里的证件密钥自检）
@@ -1870,6 +1873,101 @@ test('B8-1 install --production：复制生产编排（没有 mt5-sim）、写�
   assert.equal(readFileSync(join(home, '.env'), 'utf8'), before);
 });
 
+test('#195 install --production --after-clear：数据卷、测试备份都清干净了 → 照常装完，最后写上线标记 LAUNCHED（UTC 时刻）；只问过 docker 数据卷在不在', () => {
+  const home = tmp('crm-home-');
+  const sd = tmp('crm-sd-');
+  const d = fakeDocker('', resolved()); // 数据卷都不在（docker volume ls 里没有）
+  const r = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(join(home, 'LAUNCHED'), 'utf8'), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n$/);
+  assert.equal(statSync(join(home, 'LAUNCHED')).mode & 0o777, 0o644);
+  assert.ok(!existsSync(join(home, 'LAUNCHED.tmp')));
+  assert.match(r.stdout, /已写上线标记/);
+  assert.equal(envOf(home).CRM_DEPLOY, 'production', '照常装完');
+  assert.deepEqual(d.calls().split('\n').filter(Boolean), ['volume ls -q', 'volume ls -q']);
+  // 不带 --after-clear 的普通重装不写、不删标记
+  const r2 = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.ok(existsSync(join(home, 'LAUNCHED')));
+});
+
+test('#195 --after-clear 的异地核对：配了、读得到、是空的 → ✓；没配 / 读不到 → 明确写"异地需人工核对"、照常装完写标记', () => {
+  for (const [name, dest, want] of [['空的异地', 'mk', /✓ 异地 .* 里没有测试阶段的备份/], ['没配', '', /没配异地目的地.*异地需人工核对/], ['读不到', '/nonexistent/crm-offsite', /读不到.*异地需人工核对/]]) {
+    const home = tmp('crm-home-');
+    let d2 = dest;
+    if (dest === 'mk') { d2 = join(home, 'offsite'); mkdirSync(d2); writeFileSync(join(d2, 'other-file'), 'x'); }
+    writeFileSync(join(home, '.env'), `CRM_DEPLOY=production\nCRM_BACKUP_DEST=${d2}\n`, { mode: 0o600 });
+    const d = fakeDocker('', resolved());
+    const r = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r.status, 0, name + r.stdout);
+    assert.match(r.stdout, want, name);
+    assert.ok(existsSync(join(home, 'LAUNCHED')), name);
+  }
+});
+
+test('#195 普通 install --production 重装时数据卷都不在、没有上线标记 → 提示改用 --after-clear（只提示，不写标记）；数据卷在、或已有标记、或 docker 出错 → 不提示', () => {
+  const cases = [['像刚清场', {}, null, true], ['数据卷在', { volumes: 'crm-mysql\ncrm-kyc\n' }, null, false], ['只剩证件卷', { volumes: 'crm-kyc\n' }, null, false], ['只剩数据库卷', { volumes: 'crm-mysql\n' }, null, false], ['已有标记', {}, 'marker', false], ['docker 出错', { fail: 'volume ls' }, null, false]];
+  for (const [name, opts, marker, hint] of cases) {
+    const home = tmp('crm-home-');
+    writeFileSync(join(home, '.env'), 'CRM_DEPLOY=production\n', { mode: 0o600 });
+    if (marker) writeFileSync(join(home, 'LAUNCHED'), '2026-12-01T00:00:00Z\n');
+    const d = fakeDocker('', resolved(), opts);
+    const r = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r.status, 0, name + r.stdout);
+    assert.equal(/请改用 .*install --production --after-clear/.test(r.stdout), hint, name);
+    assert.equal(existsSync(join(home, 'LAUNCHED')), !!marker, `${name}：普通重装不写标记`);
+  }
+});
+
+const AFTER_CLEAR_REFUSED = [
+  ['数据卷还在', { volumes: 'other-vol\ncrm-mysql\n' }, () => {}, /数据卷 crm-mysql 还在/],
+  ['证件卷还在', { volumes: 'crm-kyc\n' }, () => {}, /数据卷 crm-kyc 还在/],
+  ['docker 出错（核不了数据卷，不当成"不在"）', { fail: 'volume ls' }, () => {}, /docker volume ls 出错.*没写上线标记/],
+  ['异地还有测试备份', {}, (home) => { const dest = join(home, 'offsite'); mkdirSync(dest); writeFileSync(join(dest, 'crm-binlog-20261201T000000Z.tar.age'), 'x'); writeFileSync(join(home, '.env'), `CRM_DEPLOY=production\nCRM_BACKUP_DEST=${dest}\n`, { mode: 0o600 }); }, /异地 .* 里测试阶段的备份还在/],
+  ['测试阶段备份还在', {}, (home) => { mkdirSync(join(home, 'backups')); writeFileSync(join(home, 'backups', 'crm-full-20261201T000000Z.tar.age'), 'x'); }, /测试阶段的备份还在/],
+  ['已经有上线标记', {}, (home) => writeFileSync(join(home, 'LAUNCHED'), '2026-12-01T00:00:00Z\n'), /已经有上线标记/],
+];
+for (const [name, opts, prep, why] of AFTER_CLEAR_REFUSED) {
+  test(`#195 install --production --after-clear 拒绝：${name} → 退出码 2、什么都没装、没写（或没改）上线标记、没开定时器`, () => {
+    const home = tmp('crm-home-');
+    const sd = tmp('crm-sd-');
+    prep(home);
+    const before = readdirSync(home).sort();
+    const marker = existsSync(join(home, 'LAUNCHED')) ? readFileSync(join(home, 'LAUNCHED'), 'utf8') : null;
+    const d = fakeDocker('', resolved(), opts);
+    const r = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.deepEqual(readdirSync(home).sort(), before, '安装目录一个文件都没多');
+    assert.deepEqual(readdirSync(sd), [], '没写定时器');
+    assert.match(r.stdout, why);
+    assert.equal(existsSync(join(home, 'LAUNCHED')) ? readFileSync(join(home, 'LAUNCHED'), 'utf8') : null, marker);
+    for (const l of d.calls().split('\n').filter(Boolean)) assert.match(l, /^volume ls -q$/, '只问过数据卷');
+  });
+}
+
+test('#195 install --after-clear 不带 --production → 退出码 2、什么都不动；上线标记写不上 → 清场算失败（退出码 1）、不留半截标记；演练不写', () => {
+  const home = tmp('crm-home-');
+  const d = fakeDocker('', resolved());
+  const r = asRoot(['install', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 2, r.stdout);
+  assert.deepEqual(readdirSync(home), []);
+  assert.match(r.stdout, /只和 --production 一起用/);
+  // 写不上：LAUNCHED.tmp 是个目录，date > 它会失败
+  const h2 = tmp('crm-home-');
+  mkdirSync(join(h2, 'LAUNCHED.tmp'));
+  const r2 = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: h2, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 1, r2.stdout);
+  assert.ok(!existsSync(join(h2, 'LAUNCHED')), '没有标记');
+  assert.match(r2.stdout, /清场没完成：上线标记 .* 写不上/);
+  assert.doesNotMatch(r2.stdout, /完成（生产机）/);
+  // 演练
+  const h3 = tmp('crm-home-');
+  const r3 = asRoot(['install', '--production', '--after-clear', '--dry-run'], { CRM_HOME: h3, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r3.status, 0, r3.stdout);
+  assert.ok(!existsSync(join(h3, 'LAUNCHED')));
+  assert.match(r3.stdout, /\[演练\] 写上线标记/);
+});
+
 test('B8-1 install 装反了 → 拒绝、什么都不动：测试环境上装 --production、生产机上不带 --production 重装；--no-harden-loginuid 不带 --production、和 --harden-loginuid 一起 → 退出码 2', () => {
   const stg = homeWithEnv({});
   const before = readFileSync(join(stg, '.env'), 'utf8');
@@ -2913,6 +3011,23 @@ const skipStmts = (text) => {
   rmSync(dir, { recursive: true });
   return { r, out, left };
 };
+
+test('prod-blockers② restore_skip_account_stmts 写到一半失败（文件大小超限）：退出码非 0、不留半截的 .filtered、原文件逐字不变（#193 复核 🟡1）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crm-skip-fail-'));
+  const f = join(dir, 'binlog.sql');
+  const big = REAL_SKIP.repeat(Math.ceil(64 * 1024 / REAL_SKIP.length));
+  writeFileSync(f, big);
+  // ulimit -f 16：只许写 16 KB，过滤后的新文件写不完（Python 忽略 SIGXFSZ，写失败抛 OSError，走 finally）
+  const r = spawnSync('bash', ['-c', 'source "$1"; ulimit -f 16; restore_skip_account_stmts "$2"', '_', CRM, f], { encoding: 'utf8' });
+  try {
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(readdirSync(dir), ['binlog.sql'], '半截的 .filtered 当场删掉');
+    assert.match(r.stderr, /File too large|Errno 27/);
+    assert.equal(readFileSync(f, 'utf8'), big, '原文件没动');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
 
 test('crm-restore-grant#1 真实 mysqlbinlog 8.0 输出（--skip-gtids）：去掉 3 条 GRANT / REVOKE（含最后一个事件），建表、触发器、BINLOG 行事件、字符串里有 GRANT 的那行、结尾的 GTID_NEXT=AUTOMATIC 都在；没有残留的临时文件', () => {
   assert.doesNotMatch(REAL_SKIP, /GTID_NEXT= 'ANONYMOUS'/, 'fixture 是 --skip-gtids 的输出');
