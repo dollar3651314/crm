@@ -203,7 +203,7 @@ class IbPromoDbTest {
         second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
     long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
     long first = request(8_300_001L, ibNodeId);
-    // #202：applyOwner 只在审批事务里调（改归属段要在调用方事务里，AccountAttrs#reassign 不再自己开事务）
+    // #203：applyOwner 只在审批事务里调（改归属段要在调用方事务里，AccountAttrs#reassign 不再自己开事务）
     tx(() -> {
       service.applyOwner(first, 8_300_001L, ibNodeId);
       return null;
