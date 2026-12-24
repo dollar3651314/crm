@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- crm-app：crm 本体，一个 Spring Boot 单体（技术方案 1.3、1.4）。模块按包分（identity、customer、tradeacct、funds、payment、mtsync、ib、
      rebate、sales、approval、recon、risk、notify、admin，加公共的 common），模块之间只能调对方的 api 包（ArchUnit 强制）。
-     数据库 MySQL 8.4（Flyway 迁移、MyBatis），缓存 Redis 7（第 1 批起用）。和 MT5 的来往都经过 mt-gateway，crm-app 不直接连 MT5。 -->
+     数据库 MySQL 8.4（Flyway 迁移、JdbcTemplate 写 SQL），缓存 Redis 7（第 1 批起用）。和 MT5 的来往都经过 mt-gateway，crm-app 不直接连 MT5。 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -21,7 +21,6 @@
     <!-- B8-5 OSV 扫出 Spring Boot 4.1.3 带的 Tomcat 11.0.27 有 CRITICAL（GHSA-hjgg-fgrg-v37h，RewriteValve，11.0.29 修复）；Boot 跟上 11.0.29 后删掉这行 -->
     <tomcat.version>11.0.29</tomcat.version>
     <archunit.version>1.5.1</archunit.version>
-    <mybatis.version>4.1.0</mybatis.version>
     <!-- 只在测试里用：LockingReadTest 规则 4 解析加锁读（PR #17 运维安全审查 🟡4）；Apache-2.0 / LGPL-2.1 双许可，没有运行时依赖 -->
     <jsqlparser.version>5.3</jsqlparser.version>
   </properties>
@@ -45,11 +44,6 @@
     <dependency>
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-mysql</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.mybatis.spring.boot</groupId>
-      <artifactId>mybatis-spring-boot-starter</artifactId>
-      <version>${mybatis.version}</version>
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
