@@ -57,6 +57,7 @@ class GateFirstDbTest extends RebateTestSupport {
   @Autowired Environment env;
   @Autowired app.crm.customer.internal.IbPromoService promo;
   @Autowired app.crm.mtsync.api.MtSync mtSync;
+  @Autowired app.crm.ib.api.AccountAttrs attrs;
 
   static LeftoverRowsGuard.Marks marks;
 
@@ -316,5 +317,25 @@ class GateFirstDbTest extends RebateTestSupport {
       return currentOwner(l + 1).equals(List.of(w.d)) ? "改归属通过" : "L2 没挂到 D";
     }));
     assertThat(runQueued(ibNodeTail(), jobs)).as("两张都通过（不许 1213 / 409）").containsExactly("甲通过", "改归属通过");
+  }
+
+  @Test
+  @DisplayName("④ 改账号归属（AccountAttrs#reassign）不在事务里调：拒绝（IllegalTransactionStateException），归属段一行没动、审计没多（#203 审查 🟡2："
+      + "它不再自己开事务，单独调就绕过了闸门行，每句自动提交）")
+  void reassignOutsideTxRejected() {
+    World w = new World();
+    Reviewer zs = staff("销售张三");
+    long jia = customer(w, zs.staffId());
+    long l = logins();
+    account(w, jia, l);
+    String segs = "SELECT CONCAT(id, ':', COALESCE(ib_id, 0), ':', COALESCE(effective_to_mt5_utc, '-')) FROM account_attr_log WHERE login = ? ORDER BY id";
+    List<String> before = jdbc.queryForList(segs, String.class, l);
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).as("用例本身不在事务里").isFalse();
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> attrs.reassign(l, w.d, "TEST"))
+        .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class).hasMessageContaining("调用方事务");
+    assertThat(jdbc.queryForList(segs, String.class, l)).as("归属段没动（没收尾旧段、没插新段）").isEqualTo(before).hasSize(1);
+    assertThat(currentOwner(l)).containsExactly(w.c);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).as("审计条数不变").isEqualTo(audits);
   }
 }

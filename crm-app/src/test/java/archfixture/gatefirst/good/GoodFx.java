@@ -5,6 +5,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 规则 19 正例：都不报 */
 class GoodFx {
   Db db;
+  InnerWork inner;
 
   void gate() {
     db.query("SELECT g.id FROM review_scope_gate g WHERE g.id = 1 FOR UPDATE OF g");
@@ -42,5 +43,19 @@ class GoodFx {
   /** 事务外：语句结束锁就放 */
   public void outsideTx(long login) {
     db.update("UPDATE account_attr_log SET effective_to_mt5_utc = NOW() WHERE login = ? AND effective_to_mt5_utc IS NULL", login);
+  }
+
+  /** REQUIRES_NEW 内层事务里先拿闸门再锁间隙；外层事务里调它（#203 审查 🟡1） */
+  @Transactional
+  public void innerGated(long ib) {
+    inner.work(ib);
+  }
+
+  /** INSERT … SELECT：先拿闸门再读；只按主键等值读的不锁间隙 */
+  @Transactional
+  public void insertSelect(long ib, long id) {
+    db.update("INSERT INTO perf_event (kind, ref_id) SELECT 'X', a.id FROM account_attr_log a WHERE a.id = ?", id);
+    gate();
+    db.update("INSERT INTO perf_event (kind, ref_id) SELECT 'SCOPE', r.id FROM review_scope r WHERE r.ib_id = ?", ib);
   }
 }

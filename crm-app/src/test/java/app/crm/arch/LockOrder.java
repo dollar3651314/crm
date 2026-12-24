@@ -86,7 +86,8 @@ import javax.tools.ToolProvider;
  * 做会锁间隙的加锁读，或 UPDATE / DELETE / REPLACE 改行（WHERE 没有用等值条件覆盖主键 / 唯一键的全部列，判法同规则 18 的 {@link #uniqueEq}，
  * 单表 UPDATE / DELETE 也解析，多表的一律算锁间隙），之前本事务必须已经加锁读过闸门行所在的表 {@link #GATE_TABLE}；没有就报，
  * 键"规则19 | 入口 入口方法 → 加锁读 / 改行 方法（表）"，结果单独放在 {@link Result#gateFirst}（GateFirstTest），豁免登记在 {@link GateFirstExempt}（上线时为空）。
- * 锁了闸门记成 {@code ^review_scope_gate}（按当前分派选择记，另一个处理器实现里拿的不算）。<b>拦不了</b>：分析器不分支，闸门只在 if 的一边拿也当拿了。
+ * INSERT … SELECT（含 REPLACE、VALUES 里的子查询）读这几张表也算锁间隙（"插入时读"）。只有 {@link #gateRow} 认的那句（单表、主键等值字面量 id = 1、FOR UPDATE、
+ * 不带 SKIP LOCKED）才算拿了闸门，记成 {@code ^review_scope_gate#事务层}（按当前分派选择记，另一个处理器实现里拿的不算；REQUIRES_NEW 内层拿的回到外层不算，#203 审查 🟡1）。<b>拦不了</b>：分析器不分支，闸门只在 if 的一边拿也当拿了。
  * <p><b>规则 15</b> {@link #R_SNAP_FIRST}（"RR 快照早于加锁"第 7 次，#161 审查 🔴2，C165 ③）：事务里快照已由之前的普通读定下（不论哪张表、
  * 含 PLAIN_READ_OK 登记的），之后的每一处加锁读都报，键"规则15 | 读 定快照的方法 → 锁 加锁的方法"。结果单独放在 {@link Result#snapFirst}，
  * 没有存量名单、没有豁免（PlainReadFirstTest）。和规则 8～10 一样沿调用链走；{@code REQUIRES_NEW} 在外层事务里被调时按并进外层算（宁可多报）。
@@ -639,6 +640,8 @@ final class LockOrder {
     boolean tx;
     /** 调了 TransactionTemplate.execute / executeWithoutResult */
     boolean template;
+    /** 规则 19（#203 审查 🟡1）：@Transactional(propagation = REQUIRES_NEW)（方法上，或方法没写、类上写的）——里面拿的闸门行出来就放了 */
+    boolean requiresNew;
     boolean extra;
     /** 同步 @EventListener 监听的事件类型（不是监听器为 null） */
     TypeMirror listens;
@@ -1337,6 +1340,9 @@ final class LockOrder {
       if (!(e instanceof ExecutableElement x)) return super.visitMethod(node, v);
       MInfo m = new MInfo(x, key(elements, x), where(node), false);
       m.tx = txAnnotation(x) != null || (Boolean.TRUE.equals(classTx.peek()) && x.getKind() == ElementKind.METHOD);
+      AnnotationMirror txa = txAnnotation(x);
+      if (txa == null && m.tx) txa = txAnnotation(x.getEnclosingElement());
+      m.requiresNew = requiresNew(txa);
       if (annotation(x, EVENT_LISTENER) && !annotation(x, ASYNC) && !annotation(x.getEnclosingElement(), ASYNC) && !x.getParameters().isEmpty()) {
         m.listens = x.getParameters().get(0).asType();
       }
@@ -1736,6 +1742,51 @@ final class LockOrder {
     return null;
   }
 
+  /** 规则 19：事务注解写了 propagation = REQUIRES_NEW */
+  static boolean requiresNew(AnnotationMirror a) {
+    if (a == null) return false;
+    for (var en : a.getElementValues().entrySet()) {
+      if (en.getKey().getSimpleName().contentEquals("propagation") && String.valueOf(en.getValue().getValue()).equals("REQUIRES_NEW")) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 规则 19（#203 审查 🟡1）：这句是不是真拿到了闸门行——单表 {@code review_scope_gate}、WHERE 只有主键等值字面量 {@code id = 1}（V62 种的那一行）、
+   * FOR UPDATE（不是 FOR SHARE / LOCK IN SHARE MODE：共享锁两边都拿得到，不排队）、不带 SKIP LOCKED（被占着时直接跳过、没锁上）。
+   * 别的（占位符 {@code id = ?}、锁不存在的 id、JOIN、子查询、解析不了）一律不算拿了闸门
+   */
+  static boolean gateRow(String sql) {
+    List<String> w = words(sql);
+    boolean forUpdate = false;
+    for (int i = 0; i + 1 < w.size(); i++) {
+      if (w.get(i).equals("SKIP") && w.get(i + 1).equals("LOCKED")) return false;
+      if (w.get(i).equals("FOR") && w.get(i + 1).equals("UPDATE")) forUpdate = true;
+    }
+    if (!forUpdate) return false; // FOR SHARE / LOCK IN SHARE MODE 没有 FOR UPDATE，在这里就不算
+    net.sf.jsqlparser.statement.Statement st;
+    try {
+      st = net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(sql);
+    } catch (net.sf.jsqlparser.JSQLParserException | RuntimeException e) {
+      return false;
+    }
+    if (!(st instanceof net.sf.jsqlparser.statement.select.PlainSelect p)) return false;
+    if (p.getJoins() != null && !p.getJoins().isEmpty()) return false;
+    if (!(p.getFromItem() instanceof net.sf.jsqlparser.schema.Table tb) || tb.getIndexHint() != null) return false;
+    String n = unquote(tb.getName()).toLowerCase(Locale.ROOT);
+    if (!n.equals(GATE_TABLE)) return false;
+    if (!(p.getWhere() instanceof net.sf.jsqlparser.expression.operators.relational.EqualsTo eq)) return false;
+    net.sf.jsqlparser.expression.Expression l = eq.getLeftExpression(), r = eq.getRightExpression();
+    net.sf.jsqlparser.schema.Column c = l instanceof net.sf.jsqlparser.schema.Column x ? x : r instanceof net.sf.jsqlparser.schema.Column x ? x : null;
+    net.sf.jsqlparser.expression.Expression v = c == l ? r : l;
+    if (c == null || !(v instanceof net.sf.jsqlparser.expression.LongValue lv) || lv.getValue() != 1L) return false;
+    if (!unquote(c.getColumnName()).equalsIgnoreCase("id")) return false;
+    var owner = c.getTable();
+    if (owner == null || owner.getName() == null) return true;
+    String q = unquote(owner.getName()).toLowerCase(Locale.ROOT);
+    return q.equals(n) || (tb.getAlias() != null && q.equals(unquote(tb.getAlias().getName()).toLowerCase(Locale.ROOT)));
+  }
+
   /** 直接带着这个注解（不看元注解：@TransactionalEventListener 不算 @EventListener） */
   static boolean annotation(Element e, String type) {
     for (AnnotationMirror a : e.getAnnotationMirrors()) {
@@ -2025,19 +2076,35 @@ final class LockOrder {
       String t = site != null && site.table() != null ? site.table() : lockedTable(e.sql);
       gateCheck(e, t, s, stack, entry, "加锁读");
       State r = gapMark(e, site, lockRead(e, site, s, stack, entry), stack);
-      if (!GATE_TABLE.equals(t)) return r;
-      // 规则 19：本事务锁了闸门行（按当前分派选择记，另一个处理器实现里锁的不算）
+      if (!GATE_TABLE.equals(t) || !gateRow(e.sql)) return r;
+      // 规则 19：本事务锁了闸门行（按当前分派选择记，另一个处理器实现里锁的不算；记上是哪一层事务，REQUIRES_NEW 里拿的出来就不算）
       State base = r == null ? new State(-1, null, Set.of()) : r;
-      return new State(base.level(), base.where(), base.held(), base.snap(), plus(base.locked(), tagged(Set.of(GATE_MARK)), method(stack) + SEP + e.where), base.read());
+      return new State(base.level(), base.where(), base.held(), base.snap(), plus(base.locked(), tagged(Set.of(gateMark(stack))), method(stack) + SEP + e.where), base.read());
     }
+
+    static final java.util.regex.Pattern SELECT_WORD = java.util.regex.Pattern.compile("(?i)\\bSELECT\\b");
 
     /** 规则 19：locked 里"本事务锁了闸门行"的记号 */
     static final String GATE_MARK = "^" + GATE_TABLE;
 
+    /**
+     * 规则 19（#203 审查 🟡1）：闸门记号带上当前这一层事务——调用栈里最里面一个 REQUIRES_NEW 方法（没有就是入口的事务）。
+     * REQUIRES_NEW 里拿的闸门行，它提交时就放了，回到外层不算；外层拿的，到 REQUIRES_NEW 里（另一个事务）也不算
+     */
+    static String gateMark(Deque<MInfo> stack) {
+      for (MInfo m : stack) if (m.requiresNew) return GATE_MARK + "#" + m.key.replace('@', '_');
+      return GATE_MARK + "#";
+    }
+
     /** 规则 19：对 GATED 里的表锁间隙（加锁读或改行），之前本事务没锁闸门行 → 报 */
     void gateCheck(Event e, String t, State s, Deque<MInfo> stack, MInfo entry, String what) {
-      if (t == null || !GATED.contains(t) || uniqueEq(e.sql, t)) return;
-      if (s != null && find(s.locked(), GATE_MARK) != null) return;
+      gateCheck(e, e.sql, t, s, stack, entry, what);
+    }
+
+    /** sql：判锁不锁间隙用的那一句（INSERT … SELECT 用 SELECT 那一段） */
+    void gateCheck(Event e, String sql, String t, State s, Deque<MInfo> stack, MInfo entry, String what) {
+      if (t == null || !GATED.contains(t) || uniqueEq(sql, t)) return;
+      if (s != null && find(s.locked(), gateMark(stack)) != null) return;
       String key = "规则19 | 入口 " + entry.key + " → " + what + " " + method(stack) + "（" + t + "）";
       if (reported.add(key)) gateFirst.add(R_GATE_FIRST + "：入口 " + entry.key + "（" + entry.where + "）里在 " + e.where + "（" + chain(stack) + "）对 " + t + " " + what
           + "（WHERE 没有用等值条件覆盖主键或唯一键的全部列，会锁间隙），之前本事务没锁 " + GATE_TABLE + "：" + e.sql + "（键：" + key + "）");
@@ -2057,6 +2124,14 @@ final class LockOrder {
 
     /** 规则 18：本事务之前对这张表加锁读锁了间隙，现在又往这张表插行 */
     State insert(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
+      if (inTx) {
+        // 规则 19（#203 审查 🟡1）：INSERT … SELECT（含 REPLACE、VALUES 里的子查询）在可重复读下对读到的行加共享 next-key 锁，读这四张表也算锁间隙
+        java.util.regex.Matcher m = SELECT_WORD.matcher(e.sql);
+        if (m.find()) {
+          String sub = e.sql.substring(m.start());
+          for (String t : readTables(sub)) gateCheck(e, sub, t, s, stack, entry, "插入时读");
+        }
+      }
       if (!inTx || s == null) return s;
       for (String t : e.tables) {
         String at = find(s.locked(), GAP + t);

@@ -61,7 +61,8 @@ class GateFirstTest {
 
   @Test
   @DisplayName("反例：在审登记 / 方案绑定段 / 链路额度版本（唯一键只等值一部分列）加锁读、释放在审登记、改归属段、删登记、先锁后拿闸门、经 repo 间接，都报；"
-      + "处理器两个实现、只有一个拿闸门：没拿的那个照报、拿了的不报（另一个实现里拿的闸门不算）")
+      + "处理器两个实现、只有一个拿闸门：没拿的那个照报、拿了的不报（另一个实现里拿的闸门不算）；"
+      + "闸门行 FOR SHARE、锁不存在的 id、占位符 id、SKIP LOCKED、REQUIRES_NEW 内层拿的不算拿了闸门；INSERT … SELECT 读这几张表算锁间隙")
   void 反例() throws IOException {
     Result r = run("bad");
     assertThat(keys(r)).containsExactlyInAnyOrder(
@@ -73,7 +74,14 @@ class GateFirstTest {
         key("bad", "BadFx", "scopeDelete", "改行", "BadFx", "scopeDelete", "review_scope"),
         key("bad", "BadFx", "gateAfter", "加锁读", "BadFx", "gateAfter", "account_attr_log"),
         key("bad", "BadFx", "viaRepo", "加锁读", "RepoFx", "lockSegments", "account_attr_log"),
-        key("bad", "CenterFx", "approve", "改行", "BareHandler", "apply", "review_scope"));
+        key("bad", "CenterFx", "approve", "改行", "BareHandler", "apply", "review_scope"),
+        // #203 审查 🟡1（审查写法 X1 FOR SHARE、X2 REQUIRES_NEW 内层、X4 id = 2、X5 INSERT … SELECT，另加占位符、SKIP LOCKED）：只有 review_scope_gate 主键等值 id = 1 的 FOR UPDATE（不带 SKIP LOCKED）、在本层事务里拿的才算拿了闸门
+        key("bad", "WeakGateFx", "sharedGate", "加锁读", "WeakGateFx", "sharedGate", "review_scope"),
+        key("bad", "WeakGateFx", "missingGate", "改行", "WeakGateFx", "missingGate", "account_attr_log"),
+        key("bad", "WeakGateFx", "paramGate", "加锁读", "WeakGateFx", "paramGate", "ib_plan_binding"),
+        key("bad", "WeakGateFx", "skipGate", "改行", "WeakGateFx", "skipGate", "review_scope"),
+        key("bad", "WeakGateFx", "innerGate", "改行", "WeakGateFx", "innerGate", "account_attr_log"),
+        key("bad", "WeakGateFx", "insertSelect", "插入时读", "WeakGateFx", "insertSelect", "account_attr_log"));
     String range = r.gateFirst().stream().filter(m -> m.contains("BadFx#scopeRange")).findFirst().orElseThrow();
     assertThat(range).contains(LockOrder.R_GATE_FIRST, "archfixture/gatefirst/bad/BadFx.java:" + line("bad", "BadFx.java", "SCOPE-RANGE"), "改法");
     String rel = r.gateFirst().stream().filter(m -> m.contains("BadFx#release")).findFirst().orElseThrow();
@@ -87,7 +95,8 @@ class GateFirstTest {
   }
 
   @Test
-  @DisplayName("正例：先拿闸门（经别的方法）再锁间隙 / 改行、主键等值的锁读 / 改行 / 删行、唯一键全部列等值、别的表、事务外 → 都不报")
+  @DisplayName("正例：先拿闸门（经别的方法）再锁间隙 / 改行、主键等值的锁读 / 改行 / 删行、唯一键全部列等值、别的表、事务外、"
+      + "REQUIRES_NEW 内层自己先拿闸门（反引号写法）、INSERT … SELECT 先拿闸门或按主键读 → 都不报")
   void 正例() throws IOException {
     Result r = run("good");
     assertThat(r.gateFirst()).isEmpty();
