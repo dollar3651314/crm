@@ -3355,7 +3355,7 @@ test('#163 🟡4 update --resume：先拿部署锁（拿不到 → 拒绝）；�
     const d2 = fakeDocker('crm-crm-app-1 crm\n', resolvedProd());
     const r2 = b8(['update', '--resume', '--operator', 'Amos'], { d: d2, home, extra: 'exec 7<"$CRM_HOME"; flock -n 7 || exit 99;', env });
     assert.equal(r2.status, 1, r2.stdout);
-    assert.match(r2.stdout, /部署锁被占/);
+    assert.match(r2.stdout, /部署锁被占（crm rollback、restore 或自动更新正在执行；可能是每分钟的自动更新正在执行，等 1 分钟再试），没恢复/);
     assert.ok(existsSync(join(home, '.paused')));
     assert.deepEqual(composeCalls(d2), []);
   }

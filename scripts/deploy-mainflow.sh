@@ -17,6 +17,8 @@
 #     不启动。这里先探 80 / 443，被占就打印占用进程，挑一对空闲高端口，只改装好的 /opt/crm/compose.public.yml 两行映射（改成 127.0.0.1:<高端口>，过得了 B8-5 的对外端口核对）和 /opt/crm/crm 里
 #     port_holders 查的端口（scripts/ci-web-ports.sh，scripts/ci-web-ports.test.mjs 测过）；仓库里的模板、生产机"只开 80 / 443"的检查都不动
 set -euo pipefail
+# 拿部署锁 / 备份锁的 crm 子命令一律经 lock_retry（被锁挡住隔 30 秒重试；scripts/check-mainflow-locks.mjs 检查）
+source "$(dirname "$0")/mainflow-lock.sh"
 [ "${CI:-}" = true ] || { echo "只在 CI 里跑（会改整台机器）"; exit 2; }
 
 REG=127.0.0.1:5000
@@ -88,7 +90,7 @@ sudo sed -i -E "s#^PROD_IMAGE_REGISTRY=ghcr\.io/dollar3651314\$#PROD_IMAGE_REGIS
 sudo scripts/ci-web-ports.sh patch "$HOME_DIR" "$WEB_HTTP" "$WEB_HTTPS" || fail "改对外端口失败"
 
 step "  setup 之前：定时器的 crm update 只说缺哪些变量名、不启动"
-$CRM update | tee /tmp/mainflow-update0.txt
+lock_retry $CRM update | tee /tmp/mainflow-update0.txt
 grep -q 'crm setup' /tmp/mainflow-update0.txt || fail "缺外部变量时没提示用 crm setup"
 [ -z "$(docker ps -q --filter label=com.docker.compose.project=crm)" ] || fail "setup 之前就起了容器"
 
@@ -168,17 +170,17 @@ as_operator() { sudo bash -c 'source /opt/crm/crm; check_operator() { identify; 
 queue_empty() { sudo test ! -s "$HOME_DIR/.ops-queue" || { sudo cat "$HOME_DIR/.ops-queue"; fail "还有告警 / 审计没报进 crm-app"; }; }
 
 step "⑥ sudo crm rollback --operator CI：先看计划，再 --confirm（定时器正在更新时拿不到锁就重试）"
-set +e; as_operator rollback --operator CI; rc=$?; set -e
+set +e; lock_retry as_operator rollback --operator CI; rc=$?; set -e
 [ "$rc" = 2 ] || fail "不带 --confirm 应只打印计划、退出码 2（实际 $rc）"
 ok=0
 for _ in $(seq 1 12); do
-  if as_operator rollback --operator CI --confirm; then ok=1; break; fi
+  if lock_retry as_operator rollback --operator CI --confirm; then ok=1; break; fi
   sleep 10
 done
 [ "$ok" = 1 ] || fail "回滚没成功"
 [ "$(running_rev)" = 1111111 ] || fail "回滚后跑的不是第一版（$(running_rev)）"
 sudo test -f "$HOME_DIR/.paused" || fail "回滚后没有暂停记号"
-out=$($CRM update)
+out=$(lock_retry $CRM update)
 grep -q '自动更新已暂停' <<<"$out" || fail "回滚后 crm update 没有跳过：$out"
 sleep 75
 [ "$(running_rev)" = 1111111 ] || fail "暂停期间定时器把版本换回去了"
@@ -190,7 +192,7 @@ step "⑦ sudo crm update --resume --operator CI：恢复自动更新，回到 p
 ok=0
 for _ in $(seq 1 12); do
   if sudo test ! -f "$HOME_DIR/.paused"; then ok=1; break; fi
-  as_operator update --resume --operator CI && { ok=1; break; }
+  lock_retry as_operator update --resume --operator CI && { ok=1; break; }
   sleep 10
 done
 [ "$ok" = 1 ] || fail "恢复自动更新没成功"
