@@ -5,7 +5,10 @@
 #   crm install [--dry-run] [--harden-loginuid]
 #                             装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器。
 #                             --harden-loginuid 才装 auditd、开内核 --loginuid-immutable（整台机器生效，默认不开）
-#   crm install --production [--dry-run] [--no-harden-loginuid]
+#   crm install --production [--dry-run] [--no-harden-loginuid] [--after-clear]
+#                             --after-clear（prod-blockers② #195）：上线前清场（上线检查清单 A3）后的重装。先核清干净了（数据卷 crm-mysql、crm-kyc 不在，
+#                             备份目录里没有 crm-* 包，还没有上线标记），没清干净就拒绝、什么都不动；装完最后一步写上线标记 $CRM_HOME/LAUNCHED（UTC 时刻），
+#                             写不上清场算失败（退出码 1）。有这个标记，压测造数 / 压测脚本在这台机器上一律拒（scripts/loadtest/seed.mjs 的 target）
 #                             生产机（第 8 批 B8-1）：复制生产编排 compose.prod.yml（没有 mt5-sim、profile 写死 prod）、写生产 .env 模板，
 #                             在本机生成内部密码（两个数据库密码、2FA 加密钥匙、证件密钥、网关令牌，不打印），开定时器；默认开 loginuid 加固（Q8），最后做加固检查。
 #                             外部密钥一个都不碰，接着由 Amos 执行 crm setup
@@ -624,14 +627,15 @@ cmd_reload_web() {
 }
 
 cmd_install() {
-  local harden=0 prod=0 noharden=0
+  local harden=0 prod=0 noharden=0 afterclear=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) DRY=1 ;;
       --harden-loginuid) harden=1 ;;
       --production) prod=1 ;;
       --no-harden-loginuid) noharden=1 ;;
-      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid、--production、--no-harden-loginuid）"; exit 2 ;;
+      --after-clear) afterclear=1 ;;
+      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid、--production、--no-harden-loginuid、--after-clear）"; exit 2 ;;
     esac
     shift
   done
@@ -646,6 +650,10 @@ cmd_install() {
     local have; have="$(deploy_mode)"
     if [ "$prod" = 1 ] && [ "$have" != production ]; then say "拒绝：$CRM_HOME 已经按测试环境装过（.env 里没有 CRM_DEPLOY=production），不能在上面装生产；生产机要是一台干净的机器"; exit 2; fi
     if [ "$prod" = 0 ] && [ "$have" = production ]; then say "拒绝：$CRM_HOME 是生产机（.env 里 CRM_DEPLOY=production），不能按测试环境重装（会换成带模拟器的编排）；要重装就加 --production"; exit 2; fi
+  fi
+  if [ "$afterclear" = 1 ]; then
+    [ "$prod" = 1 ] || { say "--after-clear 只和 --production 一起用（上线前清场是生产机的事）"; exit 2; }
+    install_after_clear_check || exit 2
   fi
   install_docker
   say "建 $CRM_HOME"
@@ -683,11 +691,39 @@ cmd_install() {
   fi
   if [ "$prod" = 1 ]; then
     harden_report
+    if [ "$afterclear" = 1 ]; then write_launched || exit 1; fi
     say "完成（生产机）。内部密码、证件密钥、网关服务令牌已在服务器上生成（不打印）。下一步：sudo $CRM_HOME/crm setup 填外部密钥；填齐之前定时器只记日志、不启动"
     return 0
   fi
   check_sshd
   say "完成。证件密钥、网关服务令牌已在服务器上生成（CRM_DOC_KEYS / CRM_DOC_HMAC_KEY / GATEWAY_SERVICE_TOKEN，不打印）。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
+}
+
+# 上线标记（prod-blockers② #195）：清场后重装成功的最后一步写；压测脚本看到它一律拒
+LAUNCHED_FILE=LAUNCHED
+# install --production --after-clear 的前提：真清干净了。任一条不满足 → 拒绝（返回 1），什么都没动
+install_after_clear_check() {
+  local v left
+  if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then say "拒绝：已经有上线标记 $CRM_HOME/$LAUNCHED_FILE（$(head -c 40 "$CRM_HOME/$LAUNCHED_FILE" 2>/dev/null)）：清场只做一次；上线后不再清场"; return 1; fi
+  for v in crm-mysql crm-kyc; do
+    if docker volume inspect "$v" >/dev/null 2>&1; then say "拒绝：还没清场：数据卷 $v 还在（上线检查清单 A3：先删 crm 全部数据卷、上传文件目录、测试阶段备份）"; return 1; fi
+  done
+  if [ -d "$CRM_HOME/backups" ]; then
+    left="$(find "$CRM_HOME/backups" -maxdepth 1 -name 'crm-*' -print -quit)"
+    if [ -n "$left" ]; then say "拒绝：还没清场：测试阶段的备份还在（$left 等；本机和异地的都要删）"; return 1; fi
+  fi
+  return 0
+}
+# 写上线标记：先写临时文件再改名；写不上返回 1（清场算失败）
+write_launched() {
+  local f="$CRM_HOME/$LAUNCHED_FILE"
+  if [ "$DRY" = 1 ]; then say "[演练] 写上线标记 $f"; return 0; fi
+  if ! { date -u '+%Y-%m-%dT%H:%M:%SZ' > "$f.tmp" && chmod 644 "$f.tmp" && mv -f -- "$f.tmp" "$f"; } 2>/dev/null; then
+    rm -f -- "$f.tmp" 2>/dev/null
+    say "✗ 清场没完成：上线标记 $f 写不上（看磁盘、权限）。修好后再执行一次 sudo $CRM_HOME/crm install --production --after-clear"
+    return 1
+  fi
+  say "✓ 已写上线标记 $f（$(cat "$f")）：从现在起这台机器按已上线对待，压测脚本一律拒"
 }
 
 cmd_update() {

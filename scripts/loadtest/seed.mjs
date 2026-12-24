@@ -313,7 +313,7 @@ export function containerOf(project, service, run = docker) {
  * 生产机（prod-blockers② / Q3）只有"未上线"且显式带 --pre-launch 才放行，已上线一律拒。认生产机（任一条）：
  *   crm-app 带 prod profile；编排文件叫 compose.prod.yml；安装目录（第一个编排文件所在目录，生产机上是 /opt/crm，
  *   crm install --production 把 compose.prod.yml 复制成那里的 compose.yml）的 .env 里有 CRM_DEPLOY=production。
- * 已上线（任一条）：① 安装目录里有上线标记文件 LAUNCHED（上线检查清单 A3 清场完成时写）；
+ * 已上线（任一条）：① 安装目录里有上线标记文件 LAUNCHED（清场后 crm install --production --after-clear 最后一步自动写）；
  *   ② 库里有压测以外的客户或资金单（客户邮箱不是 @loadtest.invalid、资金单号不是 LT 开头）——真实的、测试阶段的都算（偏保守）；查不出也按已上线。
  * 测试服（crm install 的 compose.yml、staging）、本机构建的整套：和以前一样；--pre-launch 只给生产机用，别处带了也拒。
  */

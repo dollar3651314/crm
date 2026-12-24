@@ -1870,6 +1870,70 @@ test('B8-1 install --production：复制生产编排（没有 mt5-sim）、写�
   assert.equal(readFileSync(join(home, '.env'), 'utf8'), before);
 });
 
+test('#195 install --production --after-clear：数据卷、测试备份都清干净了 → 照常装完，最后写上线标记 LAUNCHED（UTC 时刻）；只问过 docker 数据卷在不在', () => {
+  const home = tmp('crm-home-');
+  const sd = tmp('crm-sd-');
+  const d = fakeDocker('', resolved(), { fail: 'volume inspect' }); // 数据卷都不在（docker volume inspect 失败）
+  const r = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(join(home, 'LAUNCHED'), 'utf8'), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n$/);
+  assert.equal(statSync(join(home, 'LAUNCHED')).mode & 0o777, 0o644);
+  assert.ok(!existsSync(join(home, 'LAUNCHED.tmp')));
+  assert.match(r.stdout, /已写上线标记/);
+  assert.equal(envOf(home).CRM_DEPLOY, 'production', '照常装完');
+  assert.deepEqual(d.calls().split('\n').filter(Boolean), ['volume inspect crm-mysql', 'volume inspect crm-kyc']);
+  // 不带 --after-clear 的普通重装不写、不删标记
+  const r2 = asRoot(['install', '--production'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 0, r2.stdout);
+  assert.ok(existsSync(join(home, 'LAUNCHED')));
+});
+
+const AFTER_CLEAR_REFUSED = [
+  ['数据卷还在', {}, () => {}, /数据卷 crm-mysql 还在/],
+  ['测试阶段备份还在', { fail: 'volume inspect' }, (home) => { mkdirSync(join(home, 'backups')); writeFileSync(join(home, 'backups', 'crm-full-20261201T000000Z.tar.age'), 'x'); }, /测试阶段的备份还在/],
+  ['已经有上线标记', { fail: 'volume inspect' }, (home) => writeFileSync(join(home, 'LAUNCHED'), '2026-12-01T00:00:00Z\n'), /已经有上线标记/],
+];
+for (const [name, opts, prep, why] of AFTER_CLEAR_REFUSED) {
+  test(`#195 install --production --after-clear 拒绝：${name} → 退出码 2、什么都没装、没写（或没改）上线标记、没开定时器`, () => {
+    const home = tmp('crm-home-');
+    const sd = tmp('crm-sd-');
+    prep(home);
+    const before = readdirSync(home).sort();
+    const marker = existsSync(join(home, 'LAUNCHED')) ? readFileSync(join(home, 'LAUNCHED'), 'utf8') : null;
+    const d = fakeDocker('', resolved(), opts);
+    const r = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: sd, PATH: `${d.bin}:${process.env.PATH}` });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.deepEqual(readdirSync(home).sort(), before, '安装目录一个文件都没多');
+    assert.deepEqual(readdirSync(sd), [], '没写定时器');
+    assert.match(r.stdout, why);
+    assert.equal(existsSync(join(home, 'LAUNCHED')) ? readFileSync(join(home, 'LAUNCHED'), 'utf8') : null, marker);
+    for (const l of d.calls().split('\n').filter(Boolean)) assert.match(l, /^volume inspect /, '只问过数据卷');
+  });
+}
+
+test('#195 install --after-clear 不带 --production → 退出码 2、什么都不动；上线标记写不上 → 清场算失败（退出码 1）、不留半截标记；演练不写', () => {
+  const home = tmp('crm-home-');
+  const d = fakeDocker('', resolved(), { fail: 'volume inspect' });
+  const r = asRoot(['install', '--after-clear'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 2, r.stdout);
+  assert.deepEqual(readdirSync(home), []);
+  assert.match(r.stdout, /只和 --production 一起用/);
+  // 写不上：LAUNCHED.tmp 是个目录，date > 它会失败
+  const h2 = tmp('crm-home-');
+  mkdirSync(join(h2, 'LAUNCHED.tmp'));
+  const r2 = asRoot(['install', '--production', '--after-clear'], { CRM_HOME: h2, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r2.status, 1, r2.stdout);
+  assert.ok(!existsSync(join(h2, 'LAUNCHED')), '没有标记');
+  assert.match(r2.stdout, /清场没完成：上线标记 .* 写不上/);
+  assert.doesNotMatch(r2.stdout, /完成（生产机）/);
+  // 演练
+  const h3 = tmp('crm-home-');
+  const r3 = asRoot(['install', '--production', '--after-clear', '--dry-run'], { CRM_HOME: h3, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r3.status, 0, r3.stdout);
+  assert.ok(!existsSync(join(h3, 'LAUNCHED')));
+  assert.match(r3.stdout, /\[演练\] 写上线标记/);
+});
+
 test('B8-1 install 装反了 → 拒绝、什么都不动：测试环境上装 --production、生产机上不带 --production 重装；--no-harden-loginuid 不带 --production、和 --harden-loginuid 一起 → 退出码 2', () => {
   const stg = homeWithEnv({});
   const before = readFileSync(join(stg, '.env'), 'utf8');
