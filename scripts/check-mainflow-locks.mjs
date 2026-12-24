@@ -14,7 +14,9 @@
 //   ③ 用了 lock_retry 的脚本要在第一次用之前顶格 source "$(dirname "$0")/mainflow-lock.sh"（#198 第一版把封装定义在调用之后，CI 报 command not found）。
 //   ④ mainflow-lock.sh 定义了 lock_retry，LOCK_BUSY_PATTERNS 的每一条都要在 deploy/crm 里出现（拒绝文字改了、重试认不出来就报）。
 // 拦不了（靠审查）：经 systemctl start crm-backup.service 这类间接拿锁（不是直接调 crm）；子命令名是拼出来的（"res""tore"、变量）；
-//   eval、别的语言里调 crm；函数套函数、子命令写死在两层以外的函数里；lock_retry 本身被改坏（它的行为由 CI 主流程守着）。
+//   eval、别的语言里调 crm；函数套函数、子命令写死在两层以外的函数里；lock_retry 本身被改坏（它的行为由 CI 主流程守着）；
+//   命令开头之外的光秃 crm（sudo -E crm …、timeout 60 crm …、env X=1 crm …、nohup crm …——带路径的 /opt/crm/crm 照样认）；
+//   xargs / find -exec 这类把 crm 当参数再执行的（#199 审查 🟡A）。
 // 误报（宁可多报）：参数里恰好有一个词叫 update / restore 之类；自己再包一层的封装（g() { lock_retry "$@"; }）—— 直接用 lock_retry。
 // 用法：node scripts/check-mainflow-locks.mjs（在仓库根目录）；有问题退出码 1。
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -58,12 +60,18 @@ export function lockingSubcommands(crmSrc) {
   const main = fns.get('main');
   if (!main) throw new Error('deploy/crm 里没找到 main 函数');
   const subs = new Set();
-  for (const line of main.split('\n')) {
-    const m = /^\s*([a-z][a-z0-9-]*(?:\s*\|\s*[a-z-]+)*)\)(.*);;\s*$/.exec(line);
-    if (!m) continue;
-    const words = m[2].match(IDENT) ?? [];
-    if (words.some((w) => locking.has(w))) for (const s of m[1].split('|')) subs.add(s.trim());
+  // case 分支：一行写完的（restore) shift; cmd_restore "$@" ;;）和分成多行、到 ;; 为止的都认（#199 审查 🟡A）
+  let names = null, body = '';
+  const close = () => {
+    if (names && (body.match(IDENT) ?? []).some((w) => locking.has(w))) for (const n of names) subs.add(n);
+    names = null; body = '';
+  };
+  for (const line of noComments(main).split('\n')) {
+    const m = names ? null : /^\s*([a-z][a-z0-9-]*(?:\s*\|\s*[a-z-]+)*)\)(.*)$/.exec(line);
+    if (m) { names = m[1].split('|').map((x) => x.trim()); body = m[2]; } else if (names) body += '\n' + line;
+    if (names && /;;\s*$/.test(body)) close();
   }
+  close();
   return [...subs].sort();
 }
 
@@ -129,8 +137,9 @@ const CMD_START = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until',
 /** 脚本里"调 crm"的变量名、函数名 */
 export function invokers(src) {
   const vars = new Set();
-  for (const m of src.matchAll(/^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/gm)) {
-    const val = m[2].replace(/^["']|["']$/g, '');
+  // 赋值：前面可以带 export / local / readonly / declare / typeset 和它们的选项（declare -r X=…）；数组（X=(sudo /opt/crm/crm)）也认（#199 审查 🟡A）
+  for (const m of src.matchAll(/^\s*(?:(?:export|local|readonly|declare|typeset)(?:\s+-[A-Za-z]+)*\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/gm)) {
+    const val = m[2].replace(/^\(|\)\s*$/g, '').replace(/["']/g, '');
     if (/(DIR|HOME)$/.test(m[1])) continue; // HOME_DIR=/opt/crm 是目录不是命令
     if (val.split(/\s+/).some(isPathCrm)) vars.add(m[1]);
   }
@@ -142,9 +151,11 @@ export function invokers(src) {
     for (const [n, b] of fns) {
       if (funcs.has(n) || n === WRAPPER) continue;
       const body = noComments(b);
-      const viaMain = /(^|[\s;'"])main\s+"\$@"/.test(body);
+      // 转发参数："$@"、"${@}"、$@、$*、"$*"、${*} 都算（#199 审查 🟡A）
+      const fwd = /\$(\{[@*]\}|[@*])/.test(body);
+      const viaMain = fwd && /(^|[\s;'"])main\s+"?\$(\{[@*]\}|[@*])/.test(body);
       const words = body.split(/[\s;'"()]+/);
-      const viaCrm = body.includes('"$@"') && (usesVar(body) || words.some(isPathCrm) || words.some((w) => funcs.has(w)));
+      const viaCrm = fwd && (usesVar(body) || words.some(isPathCrm) || words.some((w) => funcs.has(w)));
       if (viaMain || viaCrm) { funcs.add(n); changed = true; }
     }
   }
@@ -152,7 +163,7 @@ export function invokers(src) {
 }
 
 function isInvoker(w, inv, atStart) {
-  for (const v of inv.vars) if (w === `$${v}` || w === `\${${v}}`) return true;
+  for (const v of inv.vars) if ([`$${v}`, `\${${v}}`, `\${${v}[@]}`, `\${${v}[*]}`].includes(w)) return true;
   return inv.funcs.has(w) || isPathCrm(w) || (atStart && w === 'crm');
 }
 
@@ -171,7 +182,10 @@ export function directCalls(src, subs, inv = invokers(src), lineBase = 0) {
     if (isInvoker(t.w, inv, atStart)) {
       let sub = null;
       for (let j = i + 1; j < toks.length && toks[j].sep === undefined; j++) if (subs.includes(toks[j].w)) { sub = toks[j].w; break; }
-      const prev = toks[i - 1];
+      // sudo 当透明前缀：lock_retry sudo /opt/crm/crm …、lock_retry sudo -E $CRM … 都算经过封装（#199 审查 🟡B）
+      let k = i - 1;
+      while (k >= 0 && toks[k].sep === undefined && !toks[k].raw && (toks[k].w === 'sudo' || (toks[k].w.startsWith('-') && toks.slice(0, k).some((x) => x.w === 'sudo')))) k--;
+      const prev = toks[k];
       if (sub && !(prev && prev.sep === undefined && prev.w === WRAPPER && !prev.raw)) found.push({ line: t.line + lineBase, sub, via: t.w });
     }
     atStart = CMD_START.has(t.w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.w) && atStart;

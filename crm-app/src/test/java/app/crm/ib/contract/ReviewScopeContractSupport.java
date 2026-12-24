@@ -29,6 +29,10 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import app.crm.arch.LeftoverRowsGuard;
+import app.crm.arch.TestRows;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 
 /**
  * 契约 H 的公共部分（第 5 批 B5-1 派工前，我方写，外包原样放进仓库、不许改）。
@@ -46,6 +50,22 @@ import org.springframework.transaction.support.TransactionTemplate;
  * （{@code performance_schema.data_lock_waits}），再放开，不靠睡固定时间（同契约 A 的 WalletGate）。
  */
 abstract class ReviewScopeContractSupport {
+
+  /**
+   * 本类写的返佣在审登记（review_scope）类结束删掉（arch/LeftoverRowsGuard，#130 ②，crm-leftover-rows#2）：并发用例每次留的行数不一样
+   * （CI 两次 70 / 72），留着名单对不上；在审的行还会挡住后面用例按 IB 的互斥检查。客户、员工不删（有的连着只增的钱包流水），照旧按存量名单。
+   */
+  static LeftoverRowsGuard.Marks reviewScopeMarks;
+
+  @BeforeAll
+  static void markReviewScope() {
+    reviewScopeMarks = TestRows.mark();
+  }
+
+  @AfterAll
+  static void deleteReviewScope() {
+    assertThat(TestRows.deleteReviewScopeSince(reviewScopeMarks)).as("清理后本类在 review_scope 一行不留").isZero();
+  }
   static final AtomicLong SEQ = new AtomicLong(System.currentTimeMillis() % 1_000_000_000L * 1000);
 
   @Autowired

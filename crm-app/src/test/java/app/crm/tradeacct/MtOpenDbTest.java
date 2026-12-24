@@ -409,7 +409,9 @@ class MtOpenDbTest {
   @Test
   @DisplayName("#177 方向 B P3：开户通知上级 IB 和\"先锁上级再锁客户\"的事务只排队、不死锁")
   void p3OpenNotifiesParentWithoutDeadlock() throws Exception {
-    long ibCustomer = otherCustomer("openib");
+    // #145 残留行（主会话授权改别人用例）：上级 IB 用每个用例开始时建的那位客户（比 kh 先建，号更小），不再另建；开户写只增的业绩事件，客户删不掉
+    long ibCustomer = customerId;
+    customers.setStatus(ibCustomer, Customers.ACTIVE, "STAFF", 1L, LocalDateTime.now());
     jdbc.update("INSERT INTO ib_node (customer_id, parent_ib_id, level, promo_code, status, became_ib_at_utc, created_at) VALUES (?,NULL,1,NULL,'ACTIVE',?,?)",
         ibCustomer, LocalDateTime.now(), LocalDateTime.now());
     long kh = otherCustomer("openKH-p3");

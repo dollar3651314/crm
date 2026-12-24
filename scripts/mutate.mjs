@@ -25,6 +25,8 @@
 //   ⑤ 先跑基线（#121 审查 🔴1）：每个不同的 test 先在原代码上跑一遍，必须退出 0、真跑到用例、没有红的，才开始变异；
 //      判"抓到"要报告里真有红的用例（基线里跑过且通过的那些），只有准备阶段 / 类级失败（例如 Spring 上下文起不来）、命令起不来、进程崩了报告却全过，都算"无效"；
 //      不给报告目录（reports: null）不跑；全部跳过算"无效"。
+//      类级守卫（SharedRowsGuard、LeftoverRowsGuard 这类在类结束时才红的）：变异条写 "expectClassFailure": "期望的失败信息片段"，
+//      红的不是基线用例、但出错信息里有这段文字（且退出非 0）就算"抓到"（项目索引待办 #130 ①，PR #145）；不写照旧判"无效"。
 //   ⑥ 子进程整组停（#121 审查 🔴2）：测试命令放进自己的进程组，还原前把整组杀掉并等它们都退出（复合命令里 bash 不 exec，mvn 是孙进程）；
 //      日志里记进程组号，--restore 先确认上一轮的进程都退出了；还原后再扫一遍，比源文件新的对应 class 删掉。
 //   ⑦ 只动仓库里的东西（#121 审查 🟡1、🟡5）：file 必须在仓库里；报告目录必须在仓库里某个 target 目录下面（清目录前核）。
@@ -186,6 +188,9 @@ export function validate(root, spec) {
     const n = readFileSync(abs, 'utf8').split(m.from).length - 1;
     if (n !== 1) problems.push(`${tag}：from 在 ${m.file} 里出现 ${n} 次（要恰好 1 次）`);
     if (m.from === m.to) problems.push(`${tag}：from 和 to 一样，不是变异`);
+    if (m.expectClassFailure !== undefined && (typeof m.expectClassFailure !== 'string' || m.expectClassFailure.trim() === '')) {
+      problems.push(`${tag}：expectClassFailure 要写一段非空的期望失败信息`);
+    }
   });
   if (problems.length) throw new Error('清单有问题，一条都没改：\n  ' + problems.join('\n  '));
 }
@@ -210,7 +215,7 @@ function unescapeXml(v) {
  * 用例名 = 类名.方法名（没有类名就只有方法名）。
  */
 export function readReports(dir) {
-  const out = { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [] };
+  const out = { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [], failedText: {} };
   if (!dir || !existsSync(dir)) return out;
   for (const f of readdirSync(dir)) {
     if (!f.endsWith('.xml')) continue;
@@ -233,7 +238,11 @@ export function readReports(dir) {
         out.passed.push(id);
         continue;
       }
-      (SETUP_ERRORS.some((e) => body.includes(e)) ? out.setupFailed : out.failed).push(id);
+      if (SETUP_ERRORS.some((e) => body.includes(e))) out.setupFailed.push(id);
+      else {
+        out.failed.push(id);
+        out.failedText[id] = (out.failedText[id] ?? '') + unescapeXml(body);
+      }
     }
   }
   return out;
@@ -262,11 +271,16 @@ const fill = (tpl, test) => tpl.split('{test}').join(test);
 /**
  * 判一条变异：抓到 = 退出码非 0 且至少有一条"基线里通过、这次红了"的用例（不算准备阶段的红）；
  * 没抓到 = 退出 0、真跑到了用例、一条都没红；别的（0 条、全跳过、只有准备阶段红、命令起不来、退出非 0 但报告全过、退出 0 但报告有红）都是无效。
+ * {@code expectClassFailure}（变异条里写的期望失败信息）：没有基线用例红、但有不在基线里的红（类级失败）且出错信息含这段文字、退出非 0 → 抓到。
  */
-export function judge(exit, rep, baselinePassed) {
+export function judge(exit, rep, baselinePassed, expectClassFailure) {
   const real = rep.failed.filter((id) => baselinePassed.has(id));
   if (rep.tests === 0) return { result: 'INVALID', why: rep.skipped > 0 ? '全部跳过' : '没跑到用例', real };
   if (exit !== 0 && real.length > 0) return { result: 'KILLED', why: '', real };
+  if (exit !== 0 && expectClassFailure) {
+    const hits = rep.failed.filter((id) => !baselinePassed.has(id) && (rep.failedText?.[id] ?? '').includes(expectClassFailure));
+    if (hits.length > 0) return { result: 'KILLED', why: `类级失败，信息对得上：${expectClassFailure}`, real: hits };
+  }
   if (exit === 0 && rep.failed.length === 0 && rep.setupFailed.length === 0) return { result: 'SURVIVED', why: '', real };
   if (rep.setupFailed.length > 0 && real.length === 0) return { result: 'INVALID', why: '只有准备阶段红（例如上下文起不来）', real };
   if (exit !== 0 && rep.failed.length === 0) return { result: 'INVALID', why: `退出码 ${exit} 但报告里没有红的用例（命令起不来 / 进程崩了 / 编译失败）`, real };
@@ -351,7 +365,7 @@ export async function runSpec(spec, { root = process.cwd(), log = () => {}, inst
       const original = readFileSync(abs);
       writeJournal(root, { runner: process.pid, pgid: null, files: [{ file: m.file, original: original.toString('base64') }] });
       let exit;
-      let rep = { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [] };
+      let rep = { tests: 0, skipped: 0, passed: [], failed: [], setupFailed: [], failedText: {} };
       try {
         writeFileSync(abs, original.toString('utf8').replace(m.from, () => m.to));
         log(`\n=== 变异 ${m.name}：${m.file}，跑 ${m.test}\n`);
@@ -362,7 +376,7 @@ export async function runSpec(spec, { root = process.cwd(), log = () => {}, inst
         sweepNewerClasses(root, m.file);
         rmSync(join(root, JOURNAL), { force: true });
       }
-      const j = judge(exit, rep, baseline.get(m.test));
+      const j = judge(exit, rep, baseline.get(m.test), m.expectClassFailure);
       results.push({ name: m.name, result: j.result, why: j.why, exit, tests: rep.tests, failed: j.real.length ? j.real : [...rep.failed, ...rep.setupFailed] });
     }
   } finally {
