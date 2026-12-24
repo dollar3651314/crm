@@ -220,8 +220,15 @@ echo "✓ crm admin-ip 主流程走通"
 
 step "⑨ 上线前压测（crm-prod-loadtest-flow#1）：和 Amos 同一条命令 sudo crm loadtest seed / run（node 官方镜像的临时容器、接进 crm 网络直连 crm-app）"
 # 和真生产机一样的顺序：首次部署之后、建首位超管之前压（Q3）；规模只够走通（正式压测的规模、时长由 Amos 在生产机上按运维手册第 9 节给）
-# 脚本目录：Amos 按运维手册下载到生产机上；这里用这次检出的 scripts/loadtest（同一份文件）
-LT_DIR="$PWD/scripts/loadtest"
+# 脚本目录：Amos 按运维手册第 9 节下载到 /opt/crm/loadtest-scripts（属 root）；这里从这次检出的 scripts/loadtest 拷同一提交的文件到同一位置
+# 检出目录属 runner（不属 root）：crm loadtest 应拒（审查 🟡1，node 容器拿着 docker.sock，脚本等于 root 权限）
+set +e; out=$(as_operator loadtest seed --operator CI --scripts "$PWD/scripts/loadtest" --scale 0.0005 --months 1 2>&1); rc=$?; set -e
+echo "$out" | tail -2
+[ "$rc" = 2 ] && grep -q '要属 root' <<<"$out" || fail "不属 root 的脚本目录 crm loadtest 应拒（退出码 $rc）"
+# 和运维手册第 9 节一样放进属 root 的目录（手册是 sudo curl 下载，这里从检出目录拷同一提交的文件），权限 755 / 644
+LT_DIR=/opt/crm/loadtest-scripts
+sudo install -d -o root -g root -m 755 "$LT_DIR"
+for f in seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json; do sudo install -o root -g root -m 644 "scripts/loadtest/$f" "$LT_DIR/$f"; done
 as_operator loadtest seed --operator CI --scripts "$LT_DIR" --scale 0.0005 --months 1 || fail "crm loadtest seed 没成功"
 as_operator loadtest run --operator CI --scripts "$LT_DIR" --smoke --vus 4 --duration 20s || fail "crm loadtest run 没成功"
 sudo test -s "$HOME_DIR/loadtest/loadtest-report.md" || fail "没有压测报告"
