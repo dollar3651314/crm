@@ -11,9 +11,12 @@
 //
 // 用法（本机 / CI 用 docker compose -p <项目> -f deploy/compose.yml -f deploy/compose.build.yml 起的整套）：
 //   CRM_LOADTEST_PROJECT=crm node scripts/loadtest/seed.mjs [--scale 0.001] [--months 12] [--seed 20261223] [--end-day 2026-12-22] [--sql-only]
+//   生产机（未上线时，Q3）：CRM_LOADTEST_PROJECT=<生产项目名> node scripts/loadtest/seed.mjs --pre-launch …——已上线（有上线标记或库里有压测以外的客户 / 资金单）一律拒，见 target
 //   --sql-only：不连库、不查编号，按起始编号 1 把 SQL 打到标准输出（看生成了什么、核对可重复）
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { containerRefusal, envRefusal } from './guard.mjs';
 
@@ -292,6 +295,7 @@ export function parseArgs(argv) {
     else if (a === '--seed') o.seed = Number(v());
     else if (a === '--end-day') o.endDay = v();
     else if (a === '--sql-only') o.sqlOnly = true;
+    else if (a === '--pre-launch') o.preLaunch = true;
     else throw new Error(`不认识的参数：${a}`);
   }
   return o;
@@ -304,20 +308,84 @@ export function docker(args, input) {
 export function containerOf(project, service, run = docker) {
   return run(['ps', '-q', '--filter', `label=com.docker.compose.project=${project}`, '--filter', `label=com.docker.compose.service=${service}`]).trim().split('\n')[0] || null;
 }
-/** 能不能对这套造数 / 压测：返回 { refusal } 或 { app, mysql } */
-export function target(env, run = docker) {
+/**
+ * 能不能对这套造数 / 压测：返回 { refusal } 或 { app, mysql }（生产机放行时多一个 prod: true）。
+ * 生产机（prod-blockers② / Q3）只有"未上线"且显式带 --pre-launch 才放行，已上线一律拒。认生产机（任一条）：
+ *   crm-app 带 prod profile；编排文件叫 compose.prod.yml；安装目录（第一个编排文件所在目录，生产机上是 /opt/crm，
+ *   crm install --production 把 compose.prod.yml 复制成那里的 compose.yml）的 .env 里有 CRM_DEPLOY=production。
+ * 已上线（任一条）：① 安装目录里有上线标记文件 LAUNCHED（清场后 crm install --production --after-clear 最后一步自动写）；
+ *   ② 库里有压测以外的客户、资金单、员工，或后台 IP 白名单有压测以外的行（客户 / 员工邮箱不是 @loadtest.invalid、资金单号不是 LT 开头、
+ *   白名单备注不是 loadtest 开头）——真实的、测试阶段的都算（偏保守；#195 审查 🟡A：上线后到第一位客户之间的空窗，首位超管、白名单第一行就算上线）；
+ *   查不出也按已上线。压测要登录后台，生产机白名单空表拒登：压测前用 crm admin-ip add <k6 所在网段> --note loadtest 加一行，压完删掉。
+ * 测试服（crm install 的 compose.yml、staging）、本机构建的整套：和以前一样；--pre-launch 只给生产机用，别处带了也拒。
+ */
+export function target(env, run = docker, { preLaunch = false, exists = existsSync, readFile = readEnvFile } = {}) {
   const e = envRefusal(env);
   if (e) return { refusal: e };
   const project = env.CRM_LOADTEST_PROJECT;
   const app = containerOf(project, 'crm-app', run);
   const inspect = app ? JSON.parse(run(['inspect', app]))[0] : null;
+  const files = inspect?.Config?.Labels?.['com.docker.compose.project.config_files'] ?? '';
+  const prod = inspect ? prodReason(inspect, files, readFile) : null;
+  if (prod) return prodTarget(project, app, prod, files, run, preLaunch, exists);
+  if (preLaunch) return { refusal: `--pre-launch 只用于生产机；项目 ${project} 不是生产机（${files || '没找到 crm-app'}）` };
   const c = containerRefusal(inspect);
   if (c) return { refusal: c };
-  const files = inspect.Config.Labels['com.docker.compose.project.config_files'] ?? '';
   if (!/compose\.build\.yml/.test(files)) return { refusal: `项目 ${project} 不是用 deploy/compose.build.yml 在本机构建起的整套（${files}）：测试服、生产机都不造数（造了删不掉）` };
   const mysql = containerOf(project, 'mysql', run);
   if (!mysql) return { refusal: `项目 ${project} 没有 mysql 容器` };
   return { app, mysql };
+}
+
+/** 安装目录：第一个编排文件所在目录 */
+export function installDir(files) {
+  const first = files.split(',').map((f) => f.trim()).filter(Boolean)[0];
+  return first ? dirname(first) : null;
+}
+
+function readEnvFile(path) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** 是不是生产机：返回认出来的理由（null = 不是） */
+export function prodReason(inspect, files, readFile = readEnvFile) {
+  const envs = Object.fromEntries((inspect.Config?.Env ?? []).map((x) => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]));
+  if (String(envs.SPRING_PROFILES_ACTIVE ?? '').split(',').map((x) => x.trim()).includes('prod')) return `crm-app 带了 prod profile（${envs.SPRING_PROFILES_ACTIVE}）`;
+  if (/(^|\/)compose\.prod\.yml(,|$)/.test(files)) return `crm-app 是用生产编排起的（${files}）`;
+  const dir = installDir(files);
+  const dotenv = dir ? readFile(join(dir, '.env')) : null;
+  if (dotenv && /^CRM_DEPLOY=production\s*$/m.test(dotenv)) return `安装目录 ${dir} 的 .env 里有 CRM_DEPLOY=production（crm install --production 装的生产机）`;
+  return null;
+}
+
+/** 上线标记文件名（放在安装目录，和 compose.prod.yml 同一目录） */
+export const LAUNCHED_FILE = 'LAUNCHED';
+/** 后台 IP 白名单里给压测加的行：备注以它开头（crm admin-ip add … --note loadtest） */
+export const LOADTEST_IP_NOTE = 'loadtest';
+/** 库里压测以外的客户数、资金单数、员工数、白名单行数（一行四列） */
+export const LAUNCHED_SQL = `SELECT (SELECT COUNT(*) FROM customer WHERE email_lc NOT LIKE '%@${MARK_DOMAIN}'), (SELECT COUNT(*) FROM fund_tx WHERE tx_no NOT LIKE 'LT%'),`
+  + ` (SELECT COUNT(*) FROM staff WHERE email_lc NOT LIKE '%@${MARK_DOMAIN}'), (SELECT COUNT(*) FROM admin_ip_allow WHERE note NOT LIKE '${LOADTEST_IP_NOTE}%');\n`;
+
+function prodTarget(project, app, why, files, run, preLaunch, exists) {
+  if (!preLaunch) return { refusal: `生产机：${why}。生产机只在"未上线"时、显式带 --pre-launch 才造数 / 压测（Q3）` };
+  const dir = installDir(files);
+  if (!dir) return { refusal: '生产机：找不到安装目录（crm-app 没有编排文件标签），查不了上线标记：按已上线对待' };
+  const marker = join(dir, LAUNCHED_FILE);
+  if (exists(marker)) return { refusal: `生产机已上线（有上线标记 ${marker}，清场后写的）：一律不造数、不压测` };
+  const mysql = containerOf(project, 'mysql', run);
+  if (!mysql) return { refusal: `项目 ${project} 没有 mysql 容器` };
+  const out = run(['exec', '-i', mysql, ...MYSQL], LAUNCHED_SQL).trim();
+  const m = /^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/.exec(out);
+  if (!m) return { refusal: `查不出库里有没有真实客户（输出：${out.slice(0, 80)}）：按已上线对待，不造数、不压测` };
+  const [customers, funds, staff, ips] = m.slice(1, 5).map(Number);
+  if (customers > 0 || funds > 0 || staff > 0 || ips > 0) {
+    return { refusal: `生产机按已上线对待：库里有 ${customers} 个压测以外的客户、${funds} 笔压测以外的资金单、${staff} 个压测以外的员工、后台 IP 白名单 ${ips} 行压测以外的（真实的、测试阶段的都算）：一律不造数、不压测` };
+  }
+  return { app, mysql, prod: true };
 }
 export const SQL_ONLY_BASES = { staff: 1, customer: 1, wallet: 1, ib_node: 1, login: 990000000, deal: 1 };
 const MYSQL = ['sh', '-c', 'MYSQL_PWD="$CRM_DB_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm crm -N -B'];
@@ -330,7 +398,7 @@ async function main() {
     for (let x = it.next(); !x.done; x = it.next()) if (!process.stdout.write(x.value)) await new Promise((res) => process.stdout.once('drain', res));
     return 0;
   }
-  const tg = target(process.env);
+  const tg = target(process.env, docker, { preLaunch: !!o.preLaunch });
   if (tg.refusal) {
     console.error(`不造数：${tg.refusal}`);
     return 2;

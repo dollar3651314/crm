@@ -12,6 +12,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>add：必须正好是一个 IP 或网段（{@link IpAllowCheck#parseRow}，和启动校验、登录时同一规则）；太宽的拒绝（{@link IpRanges#tooBroad}：
  *       {@code 0.0.0.0/0}、{@code ::/0} 等于不设白名单，IPv4 短于 /8、IPv6 短于 /16 也拒）；同一写法已有 → 409。审计「后台 IP 白名单·添加」（高危）。</li>
- *   <li>remove：按写法删；删的是最后一行且没带 {@code allowEmpty} → 409 {@code LAST_ROW}（删完生产后台谁都登不进）。审计「后台 IP 白名单·删除」（高危）。</li>
+ *   <li>remove：按写法删；先锁住全部行再判，删的是最后一行且没带 {@code allowEmpty} → 409 {@code LAST_ROW}（删完生产后台谁都登不进）；不在表里 → 404；这两种也记「拒绝·服务器命令」。审计「后台 IP 白名单·删除」（高危）。</li>
  *   <li>被拒（经办人不合格、写法不对、太宽）记「拒绝·服务器命令」，什么都不写进表。</li>
  * </ul>
  * 新接口放新类（OpsController 不再加方法）。
@@ -38,8 +40,10 @@ class IpAllowOpsController {
   private final IpAllowOpsRepo repo;
   private final Audit audit;
   private final Clock clock;
+  private final TransactionTemplate tx;
 
-  IpAllowOpsController(OpsController ops, Reset2faService reset, IpAllowOpsRepo repo, Audit audit, Clock clock) {
+  IpAllowOpsController(OpsController ops, Reset2faService reset, IpAllowOpsRepo repo, Audit audit, Clock clock, PlatformTransactionManager txm) {
+    this.tx = new TransactionTemplate(txm);
     this.ops = ops;
     this.reset = reset;
     this.repo = repo;
@@ -81,14 +85,30 @@ class IpAllowOpsController {
     return Map.of("rows", rows());
   }
 
+  /**
+   * 删（prod-blockers② / #187 🟡1）：锁住白名单全部行（{@code SELECT … FOR UPDATE}，同一事务里再判"在不在、是不是最后一行"再删），
+   * 两个人同时各删一行时后一个看得到前一个删完的结果，不会两边都以为"还剩一行"把表删空。
+   * 不在表里（404）、最后一行没带 allowEmpty（409）也记「拒绝·服务器命令」（#187 🟡2），事务回滚、表不动。
+   */
   private Map<String, Object> remove(String cmd, String cidr, Req r) {
-    List<IpAllowOpsRepo.Row> now = repo.rows();
-    if (now.stream().noneMatch(x -> x.cidr().equals(cidr))) throw new BizException(404, "NOT_FOUND", "白名单里没有 \"" + Reset2faService.clip(Reset2faService.visible(cidr), 64) + "\"（照 crm admin-ip list 打出来的原样写）");
-    if (now.size() == 1 && !Boolean.TRUE.equals(r.allowEmpty())) {
-      throw new BizException(409, "LAST_ROW", "这是白名单的最后一行：删完生产后台谁都登不进（测试环境空表不限制）。确实要删就加 --allow-empty 再执行一次");
+    String refusal = tx.execute(st -> {
+      List<IpAllowOpsRepo.Row> now = repo.rowsForUpdate();
+      if (now.stream().noneMatch(x -> x.cidr().equals(cidr))) return "NOT_FOUND";
+      if (now.size() == 1 && !Boolean.TRUE.equals(r.allowEmpty())) return "LAST_ROW";
+      repo.delete(cidr);
+      audit.write(new Entry(actor(r), AdminAuthService.CATEGORY, "admin_ip_allow", null, "后台 IP 白名单·删除", null, null, extra(r, "admin-ip remove", cidr, null), null, null, true));
+      return null;
+    });
+    if ("NOT_FOUND".equals(refusal)) {
+      String why = "白名单里没有 \"" + Reset2faService.clip(Reset2faService.visible(cidr), 64) + "\"（照 crm admin-ip list 打出来的原样写）";
+      reset.serverRefused(cmd, r.operator(), why, OpsController.identity(r.identity()));
+      throw new BizException(404, "NOT_FOUND", why);
     }
-    repo.delete(cidr);
-    audit.write(new Entry(actor(r), AdminAuthService.CATEGORY, "admin_ip_allow", null, "后台 IP 白名单·删除", null, null, extra(r, "admin-ip remove", cidr, null), null, null, true));
+    if ("LAST_ROW".equals(refusal)) {
+      String why = "这是白名单的最后一行：删完生产后台谁都登不进（测试环境空表不限制）。确实要删就加 --allow-empty 再执行一次";
+      reset.serverRefused(cmd, r.operator(), why, OpsController.identity(r.identity()));
+      throw new BizException(409, "LAST_ROW", why);
+    }
     return Map.of("rows", rows());
   }
 

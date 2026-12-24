@@ -24,7 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 生产的白名单空表一律拒绝后台登录 → 服务器上 add 第一行 → 这个地址能过白名单；删最后一行要显式 allowEmpty；
  * 全放开、写错、太宽都拒，记「拒绝·服务器命令」、表里不多一行。
  */
-class IpAllowOpsHttpTest extends AdminTestSupport {
+class IpAllowOpsHttpTest extends ConcurrencySupport {
   static final Map<String, String> IDENTITY = Map.of("path", "ssh-key", "loginUser", "amos", "loginUid", "1000", "sudoUser", "amos", "tty", "pts/0",
       "sshKeyFingerprint", "SHA256:x", "loginuidLocked", "yes");
   static final String ROWS = "SELECT COUNT(*) FROM admin_ip_allow";
@@ -88,22 +88,44 @@ class IpAllowOpsHttpTest extends AdminTestSupport {
   }
 
   @Test
-  @DisplayName("删最后一行：没带 allowEmpty → 409 LAST_ROW、表不动、不记删除；带了才删（审计「后台 IP 白名单·删除」，删后生产拒登）；删不存在的 → 404")
+  @DisplayName("删最后一行：没带 allowEmpty → 409 LAST_ROW、表不动、不记删除、记一条「拒绝·服务器命令」；带了才删（审计「后台 IP 白名单·删除」，删后生产拒登）；删不存在的 → 404，同样记拒绝")
   void removeLast() throws Exception {
     jdbc.update("DELETE FROM admin_ip_allow");
     call("add", "203.0.113.0/24", "", null, "Amos", true).andExpect(status().isOk());
     call("add", "2001:db8::/48", "", null, "Amos", true).andExpect(status().isOk());
     long removed = count(REMOVED);
+    long refused = count(REFUSED);
     call("remove", "2001:db8::/48", null, null, "Amos", true).andExpect(status().isOk()).andExpect(jsonPath("$.rows.length()").value(1));
     call("remove", "203.0.113.0/24", null, null, "Amos", true).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("LAST_ROW"));
     assertThat(count(ROWS)).as("最后一行没删").isEqualTo(1);
     assertThat(count(REMOVED)).isEqualTo(removed + 1);
+    assertThat(count(REFUSED)).as("最后一行被拒：记一条拒绝").isEqualTo(refused + 1);
+    assertThat(lastAudit("拒绝·服务器命令")).startsWith("SERVER_CMD|服务器命令·Amos|1|").contains("admin-ip remove").contains("最后一行");
     call("remove", "203.0.113.0/24", null, true, "Amos", true).andExpect(status().isOk()).andExpect(jsonPath("$.rows.length()").value(0));
     assertThat(count(REMOVED)).isEqualTo(removed + 2);
     assertThat(prod().ipAllowed("203.0.113.8")).as("删空后生产拒登").isFalse();
     call("remove", "192.0.2.1", null, null, "Amos", true).andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"));
     assertThat(count(REMOVED)).as("删不存在的：不记删除").isEqualTo(removed + 2);
+    assertThat(count(REFUSED)).as("删不存在的：记一条拒绝").isEqualTo(refused + 2);
+    assertThat(lastAudit("拒绝·服务器命令")).contains("admin-ip remove").contains("白名单里没有");
     assertThat(count(ROWS)).isZero();
+  }
+
+  @Test
+  @DisplayName("并发（#187 🟡1）：剩两行时两个人同时各删一行（都没带 allowEmpty）→ 一个删成、一个 409 LAST_ROW，表里还剩一行；靠删之前锁住全部行")
+  void concurrentRemoves() throws Exception {
+    jdbc.update("DELETE FROM admin_ip_allow");
+    call("add", "203.0.113.0/24", "", null, "Amos", true).andExpect(status().isOk());
+    call("add", "198.51.100.0/24", "", null, "Amos", true).andExpect(status().isOk());
+    long removed = count(REMOVED);
+    long refused = count(REFUSED);
+    List<Res> got = race("SELECT id FROM admin_ip_allow FOR UPDATE", List.of(),
+        () -> call("remove", "203.0.113.0/24", null, null, "Amos", true).andReturn(),
+        () -> call("remove", "198.51.100.0/24", null, null, "Amos", true).andReturn());
+    assertThat(got).as("先排上队的删成，后一个看到只剩一行").containsExactly(new Res(200, "OK"), new Res(409, "LAST_ROW"));
+    assertThat(count(ROWS)).as("表没被删空").isEqualTo(1);
+    assertThat(count(REMOVED)).isEqualTo(removed + 1);
+    assertThat(count(REFUSED)).isEqualTo(refused + 1);
   }
 
   @Test
