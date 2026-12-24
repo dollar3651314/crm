@@ -176,6 +176,11 @@ class TableOwnershipTest {
 
   /** 读 Java 源码（文件名 → 源码），取出字符串和字符串相加的整串，找写表语句；只认 tables 里的名字 */
   static List<Write> writes(Map<String, String> sources, Set<String> tables) {
+    return writes(sources, tables, TableOwnershipTest::writtenTables);
+  }
+
+  /** 同上，"一段 SQL 文字里写了哪些表"换成 finder（例如 CreateBothCallersTest 只认插入） */
+  static List<Write> writes(Map<String, String> sources, Set<String> tables, java.util.function.Function<String, List<String>> finder) {
     JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
     List<JavaFileObject> objs = new ArrayList<>();
     sources.forEach((name, src) -> objs.add(new SimpleJavaFileObject(URI.create("string:///" + name), JavaFileObject.Kind.SOURCE) {
@@ -194,7 +199,7 @@ class TableOwnershipTest {
         new TreeScanner<Void, Void>() {
           void record(Tree t, String text) {
             long line = u.getLineMap().getLineNumber(pos.getStartPosition(u, t));
-            for (String table : writtenTables(text)) if (tables.contains(table)) out.add(new Write(module, table, file + ":" + line));
+            for (String table : finder.apply(text)) if (tables.contains(table)) out.add(new Write(module, table, file + ":" + line));
           }
 
           /** 字符串相加：整串拼起来（变量当 ?）；里面不是字符串的部分（方法调用的参数）照常往下找 */
