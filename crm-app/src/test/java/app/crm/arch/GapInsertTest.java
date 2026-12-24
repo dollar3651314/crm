@@ -93,7 +93,8 @@ class GapInsertTest {
   }
 
   @Test
-  @DisplayName("绕过：常量拼接、小写 / 反引号 / 库名 / INSERT IGNORE、主键等值但 OR 别的条件、主键和别的列比、IN 列表 → 都报")
+  @DisplayName("绕过：常量拼接、小写 / 反引号 / 库名 / INSERT IGNORE、主键等值但 OR 别的条件、主键和别的列比、IN 列表；"
+      + "#196 审查：JOIN 里别的表的主键等值、FORCE INDEX(二级)+主键等值、省略 INTO、修饰词、开头注释、REPLACE DELAYED → 都报")
   void 绕过() throws IOException {
     Result r = run("bypass");
     assertThat(keys(r)).containsExactlyInAnyOrder(
@@ -101,7 +102,26 @@ class GapInsertTest {
         key("bypass", "BypassFx", "spelling", "BypassFx", "spelling", "provider_callback"),
         key("bypass", "BypassFx", "orEq", "BypassFx", "orEq", "provider_callback"),
         key("bypass", "BypassFx", "eqColumn", "BypassFx", "eqColumn", "provider_callback"),
-        key("bypass", "BypassFx", "inList", "BypassFx", "inList", "provider_callback"));
+        key("bypass", "BypassFx", "inList", "BypassFx", "inList", "provider_callback"),
+        key("bypass", "BypassFx", "joinOtherPk", "BypassFx", "joinOtherPk", "provider_callback"),
+        key("bypass", "BypassFx", "forceSecondaryPkEq", "BypassFx", "forceSecondaryPkEq", "provider_callback"),
+        key("bypass", "BypassFx", "noInto", "BypassFx", "noInto", "provider_callback"),
+        key("bypass", "BypassFx", "modifiers", "BypassFx", "modifiers", "provider_callback"),
+        key("bypass", "BypassFx", "leadingComment", "BypassFx", "leadingComment", "provider_callback"),
+        key("bypass", "BypassFx", "replaceDelayed", "BypassFx", "replaceDelayed", "provider_callback"));
+  }
+
+  @Test
+  @DisplayName("#196 审查 🟡5：规则 14 / 16 认写的表也去反引号（crm.`t` 认成 t）；规则 18 认插的表：省略 INTO、修饰词、开头注释")
+  void 认表() {
+    assertThat(LockOrder.writtenTable("UPDATE crm.`recon_diff` SET status = 'DONE' WHERE id = ?")).isEqualTo("recon_diff");
+    assertThat(LockOrder.writtenTable("DELETE FROM crm.`recon_diff` WHERE id = ?")).isEqualTo("recon_diff");
+    assertThat(LockOrder.upsertTable("INSERT INTO crm.`recon_diff` (id) VALUES (?) ON DUPLICATE KEY UPDATE id = id")).isEqualTo("recon_diff");
+    assertThat(LockOrder.gapInsertTable("INSERT t (a) VALUES (?)")).isEqualTo("t");
+    assertThat(LockOrder.gapInsertTable("INSERT HIGH_PRIORITY IGNORE t (a) VALUES (?)")).isEqualTo("t");
+    assertThat(LockOrder.gapInsertTable("-- 说明\n INSERT INTO t (a) VALUES (?)")).isEqualTo("t");
+    assertThat(LockOrder.gapInsertTable("REPLACE LOW_PRIORITY INTO t (a) VALUES (?)")).isEqualTo("t");
+    assertThat(LockOrder.gapInsertTable("SELECT 'INSERT INTO t' FROM dual")).isNull();
   }
 
   static final Path MAKEUP = Path.of("app/crm/payment/deposit/DepositMakeupService.java");
@@ -156,9 +176,11 @@ class GapInsertTest {
   }
 
   @Test
-  @DisplayName("存量名单范围：不超过冻结时的 16 条，分类齐全")
+  @DisplayName("存量名单范围：不超过冻结时的 16 条，键只能是冻结时那 16 个里的（修掉一条不能换新键顶上，#196 审查 🟡6），分类齐全")
   void 存量范围() {
     assertThat(GapInsertBaseline.FROZEN).isEqualTo(16);
+    assertThat(GapInsertBaseline.FROZEN_KEYS).hasSize(GapInsertBaseline.FROZEN);
+    assertThat(GapInsertBaseline.FROZEN_KEYS).containsAll(GapInsertBaseline.ENTRIES.keySet());
     assertThat(GapInsertBaseline.ENTRIES).hasSizeLessThanOrEqualTo(GapInsertBaseline.FROZEN);
     assertThat(GapInsertBaseline.ENTRIES.values()).allMatch(v -> GapInsertBaseline.KIND.matcher(v).matches());
   }

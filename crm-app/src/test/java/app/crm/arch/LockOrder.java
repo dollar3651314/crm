@@ -75,7 +75,9 @@ import javax.tools.ToolProvider;
  * 另有规则 13 {@link #R_CTE_FIRST}、规则 14 {@link #R_READ_WRITE}、规则 16 {@link #R_WRITE}（{@link #WRITE_LOCKS} 的表 UPDATE / DELETE 也按层查），也进 {@link Result#problems}。
  * <p><b>规则 18</b> {@link #R_GAP_INSERT}（"间隙锁 + 插入"第 3 次，#194 审查 🔴1，C165 ③）：同一事务里先对表 T 加锁读，之后又往 T 插行
  * （INSERT、INSERT IGNORE、INSERT … ON DUPLICATE KEY UPDATE、REPLACE、INSERT … SELECT 都算），就报；只有那句加锁读的 WHERE 里用等值条件
- * 覆盖了 T 的主键或某个唯一键的全部列时不报（{@link #uniqueKeys()}，从迁移解析；FORCE INDEX 指定唯一索引本身不豁免，唯一索引上的范围读照样锁间隙）。
+ * 覆盖了 T 的主键或某个唯一键的全部列时不报（{@link #uniqueKeys()}，从迁移解析；等值列要属于被锁的表（按表名 / 别名），JOIN 进来的别的表的列不算；
+ * 带 FORCE INDEX 的一律不豁免（#196 审查 🟡2：FORCE INDEX(二级索引) + 主键等值是整个索引 next-key，锁全表））。
+ * INSERT 省略 INTO、带 LOW_PRIORITY / DELAYED / HIGH_PRIORITY / IGNORE、开头带注释都认（🟡3）；用 StringBuilder 拼出来的 INSERT 认不出（待办）。
  * 键"规则18 | 锁 加锁的方法（T）→ 插 插行的方法"，结果单独放在 {@link Result#gapInsert}（GapInsertTest），存量冻结在 {@link GapInsertBaseline}（只减不增）。
  * 和规则 15 一样沿调用链走、循环体走两遍。IN 列表、OR、列和列比都不算等值（宁可多报）。
  * <b>已知盲区</b>（口径如此，#194 复审定）：主键 / 唯一键全部列等值的加锁读，要找的行<b>不存在</b>时 InnoDB 也锁间隙，之后插同表照样可能互等；
@@ -470,19 +472,32 @@ final class LockOrder {
     return out;
   }
 
-  /** {@code INSERT [IGNORE] INTO t …}（含 ODKU）插的表（小写、去库名）；别的返回 null */
+  /**
+   * {@code INSERT [LOW_PRIORITY | DELAYED | HIGH_PRIORITY] [IGNORE] [INTO] t …}（含 ODKU、INSERT … SELECT）插的表（小写、去库名、去反引号）；
+   * 开头的注释先去掉（#196 审查 🟡3：省略 INTO、带修饰词、开头注释都要认）；别的返回 null
+   */
   static String insertTable(String sql) {
-    List<String> w = words(sql);
-    if (w.size() < 3 || !w.get(0).equals("INSERT")) return null;
+    return tableAfter(sql, "INSERT");
+  }
+
+  /** {@code verb [修饰词…] [INTO] t} 里的表：verb 是 INSERT 或 REPLACE */
+  private static String tableAfter(String sql, String verb) {
+    String text = stripComments(sql);
+    List<String> w = words(text);
+    if (w.size() < 2 || !w.get(0).equals(verb)) return null;
     int i = 1;
-    if (w.get(i).equals("IGNORE")) i++;
-    if (i >= w.size() || !w.get(i).equals("INTO")) return null;
-    i++;
+    while (i < w.size() && Set.of("LOW_PRIORITY", "DELAYED", "HIGH_PRIORITY", "IGNORE").contains(w.get(i))) i++;
+    if (i < w.size() && w.get(i).equals("INTO")) i++;
     if (i >= w.size()) return null;
     String t = w.get(i);
     // 库名点号：反引号去掉再比（crm.`t` 也认成 t，#194 复审 🟡1 规则 18 的绕过用例）
-    if (i + 1 < w.size() && sql.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    if (i + 1 < w.size() && text.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
     return t.toLowerCase(Locale.ROOT);
+  }
+
+  /** 去掉 SQL 里的注释（{@code /* … *}{@code /}、{@code -- } 到行尾、{@code #} 到行尾），引号里的不动 */
+  static String stripComments(String sql) {
+    return String.join(" ", sqlStatements(sql + "\n")).strip();
   }
 
   /** 调试：-Dlockorder.dump=true 时把每个入口里插带客户外键的行、改对账差异的地方列出来（入口、表、之前锁到的层、守没守住） */
@@ -882,7 +897,7 @@ final class LockOrder {
     if (i >= w.size()) return null;
     // 只认紧跟着的表名：拿原文里的那个词（words 已转大写），库名点号前的去掉
     String t = w.get(i);
-    if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    if (i + 1 < w.size() && sql.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
     return t.toLowerCase(Locale.ROOT);
   }
 
@@ -910,7 +925,7 @@ final class LockOrder {
     }
     if (!odku) return null;
     String t = w.get(i);
-    if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    if (i + 1 < w.size() && sql.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
     return t.toLowerCase(Locale.ROOT);
   }
 
@@ -952,15 +967,9 @@ final class LockOrder {
   /** 规则 18：插行语句插的表（小写、去库名）：INSERT [IGNORE] INTO t（含 ODKU、INSERT … SELECT）、REPLACE [INTO] t；别的返回 null */
   static String gapInsertTable(String sql) {
     String t = insertTable(sql);
-    if (t != null) return t;
-    List<String> w = words(sql);
-    if (w.size() < 2 || !w.get(0).equals("REPLACE")) return null;
-    int i = w.get(1).equals("INTO") ? 2 : 1;
-    if (i >= w.size()) return null;
-    t = w.get(i);
-    if (i + 1 < w.size() && sql.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
-    return t.toLowerCase(Locale.ROOT);
+    return t != null ? t : tableAfter(sql, "REPLACE");
   }
+
 
   /** 迁移脚本所在目录（相对 crm-app，和 LockOrderTest.MAIN 一样按工作目录） */
   static final java.nio.file.Path MIGRATIONS = java.nio.file.Path.of("src/main/resources/db/migration");
@@ -1115,38 +1124,51 @@ final class LockOrder {
   static boolean uniqueEq(String sql, String t) {
     Map<String, List<String>> keys = uniqueKeys().get(t);
     if (keys == null || keys.isEmpty()) return false;
-    Set<String> eq = eqColumns(sql);
+    // #196 审查 🟡2：带 FORCE INDEX 的一律不豁免（FORCE INDEX(二级索引) + 主键等值实测是整个索引 next-key，锁全表）
+    String u = sql.toUpperCase(Locale.ROOT).replaceAll("\\s+", " ");
+    if (u.contains("FORCE INDEX") || u.contains("FORCE KEY")) return false;
+    net.sf.jsqlparser.statement.Statement st;
+    try {
+      st = net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(sql);
+    } catch (net.sf.jsqlparser.JSQLParserException | RuntimeException e) {
+      return false;
+    }
+    if (!(st instanceof net.sf.jsqlparser.statement.select.PlainSelect p) || p.getWhere() == null) return false;
+    // #196 审查 🟡1：只认被锁的表（按表名 / 别名）的列；不带限定的列只在单表查询里认
+    Set<String> names = new HashSet<>();
+    List<net.sf.jsqlparser.statement.select.FromItem> items = new ArrayList<>();
+    if (p.getFromItem() != null) items.add(p.getFromItem());
+    if (p.getJoins() != null) for (var j : p.getJoins()) items.add(j.getFromItem());
+    for (var f : items) {
+      if (f instanceof net.sf.jsqlparser.schema.Table tb && unquote(tb.getName()).equalsIgnoreCase(t)) {
+        names.add(unquote(tb.getName()).toLowerCase(Locale.ROOT));
+        if (tb.getAlias() != null) names.add(unquote(tb.getAlias().getName()).toLowerCase(Locale.ROOT));
+      }
+    }
+    Set<String> eq = new java.util.TreeSet<>();
+    eqColumns(p.getWhere(), eq, names, items.size() == 1);
     if (eq.isEmpty()) return false;
     for (List<String> k : keys.values()) if (eq.containsAll(k)) return true;
     return false;
   }
 
-  /** 加锁读 WHERE 顶层 AND 里"列 = 占位符 / 字面量"的列（小写、去表别名）；解析不了返回空 */
-  static Set<String> eqColumns(String sql) {
-    net.sf.jsqlparser.statement.Statement st;
-    try {
-      st = net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(sql);
-    } catch (net.sf.jsqlparser.JSQLParserException | RuntimeException e) {
-      return Set.of();
-    }
-    if (!(st instanceof net.sf.jsqlparser.statement.select.PlainSelect p) || p.getWhere() == null) return Set.of();
-    Set<String> out = new java.util.TreeSet<>();
-    eqColumns(p.getWhere(), out);
-    return out;
-  }
-
-  private static void eqColumns(net.sf.jsqlparser.expression.Expression e, Set<String> out) {
+  /** 加锁读 WHERE 顶层 AND 里"列 = 占位符 / 字面量"的列（小写），只收属于 names（被锁表的名字和别名）的；unqualifiedOk = 单表查询时不带限定的列也算 */
+  private static void eqColumns(net.sf.jsqlparser.expression.Expression e, Set<String> out, Set<String> names, boolean unqualifiedOk) {
     if (e instanceof net.sf.jsqlparser.expression.operators.conditional.AndExpression a) {
-      eqColumns(a.getLeftExpression(), out);
-      eqColumns(a.getRightExpression(), out);
+      eqColumns(a.getLeftExpression(), out, names, unqualifiedOk);
+      eqColumns(a.getRightExpression(), out, names, unqualifiedOk);
     } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList<?> pl && pl.size() == 1
         && pl.get(0) instanceof net.sf.jsqlparser.expression.Expression inner) {
-      eqColumns(inner, out);
+      eqColumns(inner, out, names, unqualifiedOk);
     } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.EqualsTo eq) {
       var l = eq.getLeftExpression();
       var r = eq.getRightExpression();
-      if (l instanceof net.sf.jsqlparser.schema.Column c && constant(r)) out.add(unquote(c.getColumnName()).toLowerCase(Locale.ROOT));
-      else if (r instanceof net.sf.jsqlparser.schema.Column c && constant(l)) out.add(unquote(c.getColumnName()).toLowerCase(Locale.ROOT));
+      net.sf.jsqlparser.schema.Column c = l instanceof net.sf.jsqlparser.schema.Column x && constant(r) ? x
+          : r instanceof net.sf.jsqlparser.schema.Column x && constant(l) ? x : null;
+      if (c == null) return;
+      var owner = c.getTable();
+      String q = owner == null || owner.getName() == null ? null : unquote(owner.getName()).toLowerCase(Locale.ROOT);
+      if (q == null ? unqualifiedOk : names.contains(q)) out.add(unquote(c.getColumnName()).toLowerCase(Locale.ROOT));
     }
   }
 

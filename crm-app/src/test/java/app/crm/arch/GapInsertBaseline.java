@@ -22,6 +22,28 @@ final class GapInsertBaseline {
 
   static final Pattern KIND = Pattern.compile("#(\\d+) (真问题|待定|低风险)");
 
+  /**
+   * 冻结时（staging b887f64）的 16 个键：名单里的键只能是这里的（#196 审查 🟡6：修掉一条后不能换一个新键顶上）。只减——修掉的从 ENTRIES 删，这里不动。
+   * 分类（值）的改动不在这里管，靠审查和 PR 正文附实测数据
+   */
+  static final Set<String> FROZEN_KEYS = Set.of(
+      "规则18 | 锁 app.crm.funds.withdraw.WithdrawalRepo#lockMakeupCredits（wallet_ledger）→ 插 app.crm.funds.internal.WalletOpsImpl#ledger",
+      "规则18 | 锁 app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins（staff）→ 插 app.crm.admin.auth.StaffAuthRepo#insertStaff",
+      "规则18 | 锁 app.crm.alert.internal.AlertRecipientRepo#lockCategory（alert_recipient）→ 插 app.crm.alert.internal.AlertRecipientRepo#doInsert",
+      "规则18 | 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive（payout_suspend）→ 插 app.crm.funds.withdraw.WithdrawalSuspendRepo#add",
+      "规则18 | 锁 app.crm.ib.internal.ReviewScopeService#overlapping（review_scope）→ 插 app.crm.ib.internal.ReviewScopeService#insert",
+      "规则18 | 锁 app.crm.approval.internal.ApprovalRepo#activeSuspendsForUpdate（approval_suspend）→ 插 app.crm.approval.internal.ApprovalRepo#insertSuspend",
+      "规则18 | 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive（payout_suspend）→ 插 app.crm.funds.withdraw.WithdrawalSuspendRepo#addReversalIfAbsent",
+      "规则18 | 锁 app.crm.risk.internal.RiskRestrictionService#addBySystem（restriction）→ 插 app.crm.risk.internal.RiskRestrictionService#addBySystem",
+      "规则18 | 锁 app.crm.risk.internal.RiskRestrictionService#insertLocked（restriction）→ 插 app.crm.risk.internal.RiskRestrictionService#insertLocked",
+      "规则18 | 锁 app.crm.rebate.internal.CommissionWithdrawalRepo#lockPendingByCustomer（fund_tx）→ 插 app.crm.funds.internal.FundTxServiceImpl#insert",
+      "规则18 | 锁 app.crm.ib.internal.IbTreeRepo#lockTops（ib_node）→ 插 app.crm.ib.internal.IbApplyHandler#insertNode",
+      "规则18 | 锁 app.crm.rebate.internal.ReviewRepo#lockOpenBindings（ib_plan_binding）→ 插 app.crm.rebate.internal.NewIbQuotaService#activate",
+      "规则18 | 锁 app.crm.ib.internal.IbApplyRepo#lockAccountsNow（account_attr_log）→ 插 app.crm.ib.internal.AccountAttrService#reassignAt",
+      "规则18 | 锁 app.crm.rebate.internal.ReviewRepo#lockAllChainVersions（chain_quota_version）→ 插 app.crm.rebate.internal.MoveQuotaService#activate",
+      "规则18 | 锁 app.crm.rebate.internal.ReviewRepo#lockOpenBindings（ib_plan_binding）→ 插 app.crm.rebate.internal.ReviewRepo#switchBindings",
+      "规则18 | 锁 app.crm.rebate.internal.ReviewRepo#lockBindingsOfPlan（ib_plan_binding）→ 插 app.crm.rebate.internal.ReviewRepo#switchBindings");
+
   static final Map<String, String> ENTRIES = Map.ofEntries(
       Map.entry("规则18 | 锁 app.crm.funds.withdraw.WithdrawalRepo#lockMakeupCredits（wallet_ledger）→ 插 app.crm.funds.internal.WalletOpsImpl#ledger", "#1 真问题"),
       Map.entry("规则18 | 锁 app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins（staff）→ 插 app.crm.admin.auth.StaffAuthRepo#insertStaff", "#2 低风险"),
