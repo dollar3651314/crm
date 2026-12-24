@@ -39,6 +39,8 @@ import tools.jackson.databind.JsonNode;
  */
 @org.springframework.test.context.TestPropertySource(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-topup-makeup")
 @org.springframework.context.annotation.Import(TopUpMakeupTest.HookConfig.class)
+// #145 收尾（主会话 12-24 授权改别人用例，只改收尾不改断言）：类结束把本类造的、能删的客户 / 员工 / 资金单删掉，只增表挡住的留下进名单
+@org.junit.jupiter.api.extension.ExtendWith(app.crm.arch.TestRows.CleanupAfterClass.class)
 class TopUpMakeupTest extends ApprovalTestSupport {
   static final String BASE = "/api/admin/recon/diffs";
   static final String GATE_CUSTOMER = "SELECT id FROM customer WHERE id = ? FOR UPDATE";

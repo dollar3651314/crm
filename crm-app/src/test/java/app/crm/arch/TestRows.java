@@ -62,6 +62,67 @@ public final class TestRows {
     }
   }
 
+  /**
+   * 能删的都删（#145 收尾，主会话 12-24 授权改 7 个别人的类）：{@code marks} 之后新增的行逐行删（连同子表行），每行一个保存点；
+   * 子表里有只增表（触发器禁止删除，如 wallet_ledger、audit_log、perf_event、approval_step）挡住的那行回滚、留下，别的照删。
+   * 留下的行照样由 {@link LeftoverRowsGuard} 按存量名单核，不会被藏起来。返回删完后的留行；{@code marks} 为 null 时什么都不做、返回 null。
+   */
+  public static LeftoverRowsGuard.Leftover deleteDeletableSince(LeftoverRowsGuard.Marks marks) {
+    if (marks == null) return null;
+    try (Connection c = connectMigrate()) {
+      c.setAutoCommit(false);
+      try {
+        for (String t : List.of("review_scope", "fund_tx", "customer", "staff")) {
+          List<Long> ids = new ArrayList<>();
+          try (PreparedStatement ps = c.prepareStatement("SELECT id FROM " + t + " WHERE id > ? ORDER BY id DESC")) {
+            ps.setObject(1, marks.maxIds().get(t));
+            try (ResultSet rs = ps.executeQuery()) {
+              while (rs.next()) ids.add(rs.getLong(1));
+            }
+          }
+          for (long id : ids) {
+            java.sql.Savepoint sp = c.setSavepoint();
+            try {
+              deleteWhere(c, t, "id = ?", List.of(id), 0);
+              c.releaseSavepoint(sp);
+            } catch (SQLException blocked) {
+              c.rollback(sp); // 只增表挡住：这行留下
+              System.err.println("[TestRows] 留下 " + t + " id=" + id + "：" + blocked.getMessage()); // CI 日志里查每行为什么删不掉
+            }
+          }
+        }
+        LeftoverRowsGuard.Leftover after = LeftoverRowsGuard.leftover(c, marks);
+        c.commit();
+        return after;
+      } catch (SQLException | RuntimeException e) {
+        c.rollback();
+        throw e;
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException("清理本类造的业务表行失败：" + e.getMessage(), e);
+    }
+  }
+
+  /**
+   * 类级收尾扩展：类开始前（在类自己的 @BeforeAll 之前）记 {@link #mark()}，类结束（在类自己的 @AfterAll 之后、残留检查之前）调
+   * {@link #deleteDeletableSince}。用法：测试类上加 {@code @ExtendWith(TestRows.CleanupAfterClass.class)}。
+   */
+  public static final class CleanupAfterClass implements org.junit.jupiter.api.extension.BeforeAllCallback, org.junit.jupiter.api.extension.AfterAllCallback {
+    private static final org.junit.jupiter.api.extension.ExtensionContext.Namespace NS =
+        org.junit.jupiter.api.extension.ExtensionContext.Namespace.create(CleanupAfterClass.class);
+
+    @Override
+    public void beforeAll(org.junit.jupiter.api.extension.ExtensionContext ctx) {
+      LeftoverRowsGuard.Marks m = mark();
+      if (m != null) ctx.getStore(NS).put("marks", m);
+    }
+
+    @Override
+    public void afterAll(org.junit.jupiter.api.extension.ExtensionContext ctx) {
+      deleteDeletableSince(ctx.getStore(NS).get("marks", LeftoverRowsGuard.Marks.class));
+    }
+  }
+
   /** 外键：子表、子表列、父表被指向的列 */
   record Fk(String childTable, String childColumn, String parentColumn) {}
 

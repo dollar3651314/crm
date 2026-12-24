@@ -21,6 +21,8 @@ import tools.jackson.databind.JsonNode;
  * 每条都造"等锁期间别人提交了一笔"的场景：闸门（迁移账号另一条连接）先锁住要排队的那一行，请求排上队（{@link LockWaits#await}）后，
  * 闸门那边或另一个事务提交一笔改动，再放开；改前的写法读的是排队前定下的旧快照，结果错（每条用例的说明里写了改前的结果）。
  */
+// #145 收尾（主会话 12-24 授权改别人用例，只改收尾不改断言）：类结束把本类造的、能删的客户 / 员工 / 资金单删掉，只增表挡住的留下进名单
+@org.junit.jupiter.api.extension.ExtendWith(app.crm.arch.TestRows.CleanupAfterClass.class)
 class StaffRule15DbTest extends ConcurrencySupport {
   @Autowired
   StaffService staffService;
