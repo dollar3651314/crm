@@ -324,4 +324,112 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval_suspend WHERE approval_id=?", Long.class, aid)).isEqualTo(1);
     assertThat(approvalStatus(aid)).isEqualTo("SUSPENDED");
   }
+
+  // ------------------------------------------------------------------ crm-gap-insert-legacy#1 存量 #4 / #7（payout_suspend：加锁读锁了间隙再插）
+
+  /** 本类共用的两位客户（存量 #4 / #7 两个用例都用，#145 残留标准：不每个用例新建客户）和一位审批人 */
+  static long gapA;
+  static long gapB;
+  static Reviewer gapReviewer;
+
+  private void gapCustomers() {
+    if (gapA != 0) return;
+    gapA = customer("1000.00");
+    gapB = customer("1000.00");
+    gapReviewer = reviewer();
+  }
+
+  /** 同 {@link #waitPayment}，用共用的审批人（不每次新建员工） */
+  private long waitPaymentShared(long customerId) {
+    TOPUP.available = BigDecimal.ZERO;
+    try {
+      WithdrawalPayoutOps.View v = ops.submit(customerId, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+      long aid = ops.approvalId(v.id());
+      tx(() -> center.claim(gapReviewer, aid));
+      tx(() -> {
+        center.approve(gapReviewer, aid);
+        return null;
+      });
+      assertThat(ops.get(v.id()).status()).isEqualTo(WAIT_PAYMENT);
+      return v.id();
+    } finally {
+      TOPUP.available = TOPUP_NORMAL;
+    }
+  }
+
+  /** 收尾撤单：还没有挂起原因的补一个，客户撤回（钱解冻回主钱包，单子终态，不留待付款单给别的类的全局任务捡） */
+  private void withdrawBoth(long x, long y) {
+    for (long[] cw : new long[][] {{gapA, x}, {gapB, y}}) {
+      if (!WAIT_PAYMENT.equals(ops.get(cw[1]).status())) continue;
+      if (suspend.activeReasons(cw[1]).isEmpty()) tx(() -> suspend.add(cw[1], WithdrawalSuspendOps.RISK, SYSTEM));
+      assertThat(tryWithdraw(cw[0], cw[1])).isEqualTo("WITHDRAWN");
+    }
+  }
+
+  /**
+   * 闸门连接照"改前"的写法对 y 走一遍：加锁读 y 还挂着的原因（空 → 锁到下一条记录之前的间隙）→ 等应用那边给 x 加原因的事务排上队 → 插 y 的原因。
+   * x、y 是相邻的两张待付款单、都没有挂起原因，两边加锁读锁的是同一段间隙；应用那边也"先加锁读再插"（改前）就和闸门互等 → 1213
+   */
+  private void gateVersus(long x, long y, java.util.concurrent.Callable<?> work, String what) throws Exception {
+    assertThat(x).as("x、y 相邻：两张都没有原因行，加锁读锁的是同一段间隙").isLessThan(y);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id >= ?", Long.class, x)).as("都还没有挂起原因").isZero();
+    ExecutorService pool = Executors.newFixedThreadPool(1);
+    try (Connection gate = app.crm.testsupport.LockWaits.connect(env)) {
+      gate.setAutoCommit(false);
+      try (Statement st = gate.createStatement()) {
+        st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+      }
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT s.id FROM payout_suspend s WHERE s.fund_tx_id=? AND s.removed_at_utc IS NULL FOR UPDATE OF s")) {
+        ps.setLong(1, y);
+        ps.executeQuery().close();
+      }
+      Future<?> f = pool.submit(work);
+      awaitAnyWaiting(gateThread, 1, List.of(f), what);
+      try (PreparedStatement ps = gate.prepareStatement("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (?, 'RISK', UTC_TIMESTAMP(3))")) {
+        ps.setLong(1, y);
+        assertThat(ps.executeUpdate()).as("闸门插 y 的原因不被判死锁").isEqualTo(1);
+      }
+      gate.rollback();
+      f.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("存量 #4（crm-gap-insert-legacy#1）：给待付款出金加挂起原因（WithdrawalSuspendOps#add → 先插、再加锁读判重）时，另一位客户的相邻待付款单正在\"加锁读原因、再插\"：不死锁、x 挂上"
+      + "（改前：先加锁读 x 的原因（空 → 同一段间隙）再插 → 两边互等 → 1213，本用例红；SQL 两会话实测 12/20）")
+  void gapLegacy4AddReasonVsNeighbour() throws Exception {
+    gapCustomers();
+    long x = waitPaymentShared(gapA);
+    long y = waitPaymentShared(gapB);
+    try {
+      gateVersus(x, y, () -> tx(() -> suspend.add(x, WithdrawalSuspendOps.RISK, SYSTEM)), "给 x 加原因的事务排在闸门的间隙锁后面");
+      assertThat(suspend.activeReasons(x)).containsExactly(WithdrawalSuspendOps.RISK);
+      // 判重照旧：同一原因再加一次返回 false、不多插（先插的那行删掉了）
+      assertThat(tx(() -> suspend.add(x, WithdrawalSuspendOps.RISK, SYSTEM))).isFalse();
+      assertThat(activePayoutSuspendRows(x)).isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id=?", Long.class, x)).as("判重删掉了刚插的，不留撤销行").isEqualTo(1);
+    } finally {
+      withdrawBoth(x, y);
+    }
+  }
+
+  @Test
+  @DisplayName("存量 #7（crm-gap-insert-legacy#1）：入金冲正按客户补挂待付款单的\"冲正\"（addReversalForCustomer → 先插、再加锁读判重）时，另一位客户的相邻待付款单正在\"加锁读原因、再插\"：不死锁、x 挂上冲正"
+      + "（改前 addReversalIfAbsent 先加锁读再插 → 1213，本用例红）")
+  void gapLegacy7ReversalVsNeighbour() throws Exception {
+    gapCustomers();
+    long x = waitPaymentShared(gapA);
+    long y = waitPaymentShared(gapB);
+    try {
+      gateVersus(x, y, () -> txLocked(gapA, () -> svc.addReversalForCustomer(gapA)), "补挂冲正的事务排在闸门的间隙锁后面");
+      assertThat(suspend.activeReasons(x)).containsExactly(WithdrawalSuspendOps.REVERSAL);
+      assertThat(txLocked(gapA, () -> svc.addReversalForCustomer(gapA))).as("已经挂着冲正：不再加").isZero();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id=?", Long.class, x)).isEqualTo(1);
+    } finally {
+      withdrawBoth(x, y);
+    }
+  }
 }

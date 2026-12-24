@@ -13,6 +13,9 @@ import java.util.regex.Pattern;
  * 不带行号、不带入口，逐条完全相等才算。照 {@link PlainReadFirstBaseline} 的先例（主会话 12-23 定 A）：只减不增——不在名单里的新命中报红；
  * 名单里已经不再命中的报红（修掉一处必须同时删登记）；条数不超过冻结时的 {@value #FROZEN} 条。值是"#编号 分类"，编号对应 PR 正文和项目索引第 9 节的命中表；
  * 分类：真问题 / 待定（要两会话 SQL 实测定性）/ 低风险。修复排期：存量①（资金：#1、#4、#6～#10）、存量②（IB / 返佣：#5、#11～#16）。
+ * 存量①（crm-gap-insert-legacy#1，SQL 两会话实测、主会话定）：#4 / #7 / #8 / #9 已修、删掉；#1 降待定（只在钱包一条流水都没有时 12/20，出金提交必写
+ * FREEZE 流水，实际不出现）；#6 降低风险（#177 已先插后查，交错单号 0/140）；#10 待定（id 大的 IB 一张资金单都没有时 12/20，已有重试兜底：
+ * {@code RiskRestrictionService#retryOnDeadlockOnce}）。
  */
 final class GapInsertBaseline {
   private GapInsertBaseline() {}
@@ -45,16 +48,12 @@ final class GapInsertBaseline {
       "规则18 | 锁 app.crm.rebate.internal.ReviewRepo#lockBindingsOfPlan（ib_plan_binding）→ 插 app.crm.rebate.internal.ReviewRepo#switchBindings");
 
   static final Map<String, String> ENTRIES = Map.ofEntries(
-      Map.entry("规则18 | 锁 app.crm.funds.withdraw.WithdrawalRepo#lockMakeupCredits（wallet_ledger）→ 插 app.crm.funds.internal.WalletOpsImpl#ledger", "#1 真问题"),
+      Map.entry("规则18 | 锁 app.crm.funds.withdraw.WithdrawalRepo#lockMakeupCredits（wallet_ledger）→ 插 app.crm.funds.internal.WalletOpsImpl#ledger", "#1 待定"),
       Map.entry("规则18 | 锁 app.crm.admin.auth.StaffAuthRepo#lockActiveSuperAdmins（staff）→ 插 app.crm.admin.auth.StaffAuthRepo#insertStaff", "#2 低风险"),
       Map.entry("规则18 | 锁 app.crm.alert.internal.AlertRecipientRepo#lockCategory（alert_recipient）→ 插 app.crm.alert.internal.AlertRecipientRepo#doInsert", "#3 低风险"),
-      Map.entry("规则18 | 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive（payout_suspend）→ 插 app.crm.funds.withdraw.WithdrawalSuspendRepo#add", "#4 待定"),
       Map.entry("规则18 | 锁 app.crm.ib.internal.ReviewScopeService#overlapping（review_scope）→ 插 app.crm.ib.internal.ReviewScopeService#insert", "#5 真问题"),
-      Map.entry("规则18 | 锁 app.crm.approval.internal.ApprovalRepo#activeSuspendsForUpdate（approval_suspend）→ 插 app.crm.approval.internal.ApprovalRepo#insertSuspend", "#6 待定"),
-      Map.entry("规则18 | 锁 app.crm.funds.withdraw.WithdrawalSuspendRepo#lockActive（payout_suspend）→ 插 app.crm.funds.withdraw.WithdrawalSuspendRepo#addReversalIfAbsent", "#7 待定"),
-      Map.entry("规则18 | 锁 app.crm.risk.internal.RiskRestrictionService#addBySystem（restriction）→ 插 app.crm.risk.internal.RiskRestrictionService#addBySystem", "#8 真问题"),
-      Map.entry("规则18 | 锁 app.crm.risk.internal.RiskRestrictionService#insertLocked（restriction）→ 插 app.crm.risk.internal.RiskRestrictionService#insertLocked", "#9 真问题"),
-      Map.entry("规则18 | 锁 app.crm.rebate.internal.CommissionWithdrawalRepo#lockPendingByCustomer（fund_tx）→ 插 app.crm.funds.internal.FundTxServiceImpl#insert", "#10 真问题"),
+      Map.entry("规则18 | 锁 app.crm.approval.internal.ApprovalRepo#activeSuspendsForUpdate（approval_suspend）→ 插 app.crm.approval.internal.ApprovalRepo#insertSuspend", "#6 低风险"),
+      Map.entry("规则18 | 锁 app.crm.rebate.internal.CommissionWithdrawalRepo#lockPendingByCustomer（fund_tx）→ 插 app.crm.funds.internal.FundTxServiceImpl#insert", "#10 待定"),
       Map.entry("规则18 | 锁 app.crm.ib.internal.IbTreeRepo#lockTops（ib_node）→ 插 app.crm.ib.internal.IbApplyHandler#insertNode", "#11 待定"),
       Map.entry("规则18 | 锁 app.crm.rebate.internal.ReviewRepo#lockOpenBindings（ib_plan_binding）→ 插 app.crm.rebate.internal.NewIbQuotaService#activate", "#12 真问题"),
       Map.entry("规则18 | 锁 app.crm.ib.internal.IbApplyRepo#lockAccountsNow（account_attr_log）→ 插 app.crm.ib.internal.AccountAttrService#reassignAt", "#13 真问题"),

@@ -50,6 +50,9 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   ApprovalCenter center;
   @Autowired
   PlatformTransactionManager txm;
+  /** 存量 #10（crm-gap-insert-legacy#1）：在"建佣金入账资金单"这一步模拟死锁 / 等锁超时；平时原样调真的 */
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  app.crm.funds.api.FundTxService fundTx;
 
   /** 和 CommissionWithdrawalDbTest（50～89 年）、SettlementContractTest（3～42 年）错开 */
   static final int YEARS = 100 + (int) (SEQ.get() / 1000 % 40);
@@ -498,5 +501,58 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
         conn.close();
       }
     }
+  }
+
+  // ------------------------------------------------------------------ crm-gap-insert-legacy#1 存量 #10（解冻佣金：锁提佣单的间隙 → 插佣金入账资金单，外层重试一次）
+
+  /** 前 n 次调"建资金单"抛 MySQL 错误码 code（1213 死锁 / 1205 等锁超时，Spring 翻成的同一类异常），之后原样调真的；返回调用次数 */
+  private java.util.concurrent.atomic.AtomicInteger failFirst(int n, int code) {
+    java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+    org.mockito.Mockito.doAnswer(inv -> {
+      if (calls.incrementAndGet() <= n) {
+        throw new org.springframework.dao.CannotAcquireLockException("模拟 " + code,
+            new java.sql.SQLException(code == 1213 ? "Deadlock found when trying to get lock" : "Lock wait timeout exceeded", "40001", code));
+      }
+      return inv.callRealMethod();
+    }).when(fundTx).createInTx(org.mockito.ArgumentMatchers.any());
+    return calls;
+  }
+
+  long commissionIn(long customer) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", Long.class, customer);
+  }
+
+  @Test
+  @DisplayName("存量 #10（crm-gap-insert-legacy#1，主会话定 A）：解冻佣金建\"佣金入账\"资金单时死锁（1213）→ 整个事务回滚、重做一次 → 照常入账、限制已解除；"
+      + "连着两次死锁照常报错、什么都没改；等锁超时（1205）不重试（改前没有重试：第一次死锁就报错，本用例红）")
+  void gapLegacy10ReleaseRetriesOnceOnDeadlock() {
+    long id = freeze(w.cCust);
+    LocalDate d1 = tradeAndSettle(1);
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("FROZEN");
+    long inBefore = commissionIn(w.cCust);
+    try {
+      // 等锁超时：不重试，照常报错，什么都没改
+      java.util.concurrent.atomic.AtomicInteger calls = failFirst(1, 1205);
+      assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true)))
+          .isInstanceOf(org.springframework.dao.PessimisticLockingFailureException.class);
+      assertThat(calls.get()).as("1205 不重试").isEqualTo(1);
+      // 连着两次死锁：只重试一次，第二次照常报错
+      calls = failFirst(2, 1213);
+      Throwable twice = org.assertj.core.api.Assertions.catchThrowable(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true));
+      assertThat(twice).isInstanceOf(org.springframework.dao.PessimisticLockingFailureException.class);
+      assertThat(calls.get()).as("死锁最多重做 1 次").isEqualTo(2);
+      assertThat(settlementStatus(w.c, d1)).as("回滚：日结单仍已冻结").isEqualTo("FROZEN");
+      assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).as("回滚：限制仍生效").isEqualTo("ACTIVE");
+      assertThat(commissionIn(w.cCust)).as("回滚：没有佣金入账资金单").isEqualTo(inBefore);
+      // 死锁一次：重做一次成功
+      calls = failFirst(1, 1213);
+      risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true);
+      assertThat(calls.get()).isEqualTo(2);
+    } finally {
+      org.mockito.Mockito.reset(fundTx);
+    }
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("CREDITED");
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).isEqualTo("RELEASED");
+    assertThat(commissionIn(w.cCust)).as("只入账一次：一张日结单一条佣金入账资金单").isEqualTo(inBefore + 1);
   }
 }
