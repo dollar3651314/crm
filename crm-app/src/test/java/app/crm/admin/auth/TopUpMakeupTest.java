@@ -72,7 +72,8 @@ class TopUpMakeupTest extends ApprovalTestSupport {
   }
 
   @Autowired ReconOps recon;
-  @Autowired TopUpCallbackService callback;
+  /** spy：两位客户补单同时做的闸门挂在插占位回调记录之前（{@link #raceBeforePlaceholder}） */
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean TopUpCallbackService callback;
   @Autowired DepositAddressService addresses;
   @Autowired Customers customers;
   @Autowired WalletOps wallet;
@@ -85,6 +86,9 @@ class TopUpMakeupTest extends ApprovalTestSupport {
   void setUpTopUp() {
     now = clock;
     TOPUP.reset();
+    app.crm.payment.deposit.InsertPendingHook.install(callback, c -> {
+      if (placeholderGated.remove(c)) jdbc.queryForList(GATE_ADDRESS, Long.class, c);
+    });
   }
 
   @AfterEach
@@ -607,6 +611,22 @@ class TopUpMakeupTest extends ApprovalTestSupport {
    * 返回两边的结果：成功 OK；业务拒绝是错误码；接口请求是错误码；别的异常是"类名：信息"（死锁 1213 是 CannotAcquireLockException / DeadlockLoser…）
    */
   List<String> raceBeforeCredit(List<Long> owners, java.util.concurrent.Callable<?> first, java.util.concurrent.Callable<?> second) throws Exception {
+    return race(hookedWallet.gated, owners, first, second);
+  }
+
+  /** 插占位回调记录之前过闸门的客户（{@link #raceBeforePlaceholder}） */
+  final java.util.Set<Long> placeholderGated = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  /**
+   * 闸门挂在"插占位回调记录"（{@code TopUpCallbackService#insertPending}）之前（#194 复审 🟡1）：现在的写法是"锁客户行 → 插占位 → 加锁读回调记录"，
+   * 两笔都只锁着各自的客户行时排上队；变异"占位挪到加锁读之后"时两笔都已读完同一段间隙再排队，放开后各自插 → 死锁 1213。
+   * 挂在加钱之前（{@link #raceBeforeCredit}）抓不到这个变异：插和读挨着，先到的那笔已经插完，后到的只是单向等它
+   */
+  List<String> raceBeforePlaceholder(List<Long> owners, java.util.concurrent.Callable<?> first, java.util.concurrent.Callable<?> second) throws Exception {
+    return race(placeholderGated, owners, first, second);
+  }
+
+  List<String> race(java.util.Set<Long> gated, List<Long> owners, java.util.concurrent.Callable<?> first, java.util.concurrent.Callable<?> second) throws Exception {
     try (java.sql.Connection g = app.crm.testsupport.LockWaits.connect(env)) {
       g.setAutoCommit(false);
       for (long c : owners) {
@@ -615,7 +635,7 @@ class TopUpMakeupTest extends ApprovalTestSupport {
           ps.executeQuery().close();
         }
       }
-      hookedWallet.gated.addAll(owners);
+      gated.addAll(owners);
       long t = app.crm.testsupport.LockWaits.threadId(g);
       java.util.concurrent.Future<?> f1 = pool.submit(first);
       java.util.concurrent.Future<?> f2 = pool.submit(second);
@@ -625,7 +645,7 @@ class TopUpMakeupTest extends ApprovalTestSupport {
       g.rollback();
       return List.of(result(f1), result(f2));
     } finally {
-      hookedWallet.gated.clear();
+      gated.clear();
     }
   }
 
@@ -759,5 +779,33 @@ class TopUpMakeupTest extends ApprovalTestSupport {
     assertThat(balance(m)).isEqualByComparingTo("100.00");
     assertThat(balance(n)).isEqualByComparingTo("20.00");
     assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id = ?", String.class, d)).isEqualTo("DONE");
+  }
+
+  @Test
+  @DisplayName("#194 复审 🟡1：两位不同客户的补单同时做（两个财务各补一条差异）→ 都入账，不死锁；各自钱包、入金单、补单回调记录各一份")
+  void 两位客户的补单同时做不死锁() throws Exception {
+    Who f1 = who("fn", "财务F1");
+    Who f2 = who("fn", "财务F2");
+    long a = customer();
+    long b = customer();
+    Lost la = lostDeposit(a, "30.00");
+    Lost lb = lostDeposit(b, "40.00");
+    LocalDate day = ServerTime.serverDay(clock.instant());
+    nextDayRecon(day);
+    Who fa = relogin(f1);
+    Who fb = relogin(f2);
+    long da = diffId("TOPUP_MISSING", la.depositId());
+    long db = diffId("TOPUP_MISSING", lb.depositId());
+    post(BASE + "/" + da + "/claim", fa).andExpect(status().isOk());
+    post(BASE + "/" + db + "/claim", fb).andExpect(status().isOk());
+    List<String> out = raceBeforePlaceholder(List.of(a, b), () -> post(BASE + "/" + da + "/makeup", fa).andReturn(), () -> post(BASE + "/" + db + "/makeup", fb).andReturn());
+    assertThat(out).as("两笔补单都入账（补单占位插入挪到加锁读回调记录之后：两边都读完同一段间隙再各自插 → 死锁 1213）").containsExactly("OK", "OK");
+    assertThat(balance(a)).isEqualByComparingTo("30.00");
+    assertThat(balance(b)).isEqualByComparingTo("40.00");
+    assertThat(deposits(a)).isEqualTo(1);
+    assertThat(deposits(b)).isEqualTo(1);
+    assertThat(callbacksAccepted(a)).isEqualTo(1);
+    assertThat(callbacksAccepted(b)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id IN (?, ?) AND status = 'DONE'", Integer.class, da, db)).isEqualTo(2);
   }
 }

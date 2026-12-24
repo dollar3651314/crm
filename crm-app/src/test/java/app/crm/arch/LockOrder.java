@@ -73,6 +73,13 @@ import javax.tools.ToolProvider;
  *   <li>{@link #R_COMPILE}</li>
  * </ol>
  * 另有规则 13 {@link #R_CTE_FIRST}、规则 14 {@link #R_READ_WRITE}、规则 16 {@link #R_WRITE}（{@link #WRITE_LOCKS} 的表 UPDATE / DELETE 也按层查），也进 {@link Result#problems}。
+ * <p><b>规则 18</b> {@link #R_GAP_INSERT}（"间隙锁 + 插入"第 3 次，#194 审查 🔴1，C165 ③）：同一事务里先对表 T 加锁读，之后又往 T 插行
+ * （INSERT、INSERT IGNORE、INSERT … ON DUPLICATE KEY UPDATE、REPLACE、INSERT … SELECT 都算），就报；只有那句加锁读的 WHERE 里用等值条件
+ * 覆盖了 T 的主键或某个唯一键的全部列时不报（{@link #uniqueKeys()}，从迁移解析；FORCE INDEX 指定唯一索引本身不豁免，唯一索引上的范围读照样锁间隙）。
+ * 键"规则18 | 锁 加锁的方法（T）→ 插 插行的方法"，结果单独放在 {@link Result#gapInsert}（GapInsertTest），存量冻结在 {@link GapInsertBaseline}（只减不增）。
+ * 和规则 15 一样沿调用链走、循环体走两遍。IN 列表、OR、列和列比都不算等值（宁可多报）。
+ * <b>已知盲区</b>（口径如此，#194 复审定）：主键 / 唯一键全部列等值的加锁读，要找的行<b>不存在</b>时 InnoDB 也锁间隙，之后插同表照样可能互等；
+ * 这种不报（项目索引第 9 节待办）。
  * <p><b>规则 15</b> {@link #R_SNAP_FIRST}（"RR 快照早于加锁"第 7 次，#161 审查 🔴2，C165 ③）：事务里快照已由之前的普通读定下（不论哪张表、
  * 含 PLAIN_READ_OK 登记的），之后的每一处加锁读都报，键"规则15 | 读 定快照的方法 → 锁 加锁的方法"。结果单独放在 {@link Result#snapFirst}，
  * 没有存量名单、没有豁免（PlainReadFirstTest）。和规则 8～10 一样沿调用链走；{@code REQUIRES_NEW} 在外层事务里被调时按并进外层算（宁可多报）。
@@ -189,6 +196,10 @@ final class LockOrder {
       + "排在本事务已锁的更高层之后改这张表，只有本事务已经锁过登记的\"守护层\"（同一位客户的客户行，或先加锁读锁住了这一行）时放过——改这张表的同一位客户的事务都先锁这一行、在它上面排队"
       + "（#177 审查 🔴1：调账通过\"钱包 → 改差异\"、认领差异\"改差异 → 建资金单\"和扣回监听器\"客户行 → 差异 FOR SHARE → 钱包\"反向死锁，SQL 实测；以前本检查只看加锁读，看不到 UPDATE）。"
       + "INSERT … ON DUPLICATE KEY UPDATE 撞上已有行也算改（#177 复审）；插带客户外键的行见规则 17";
+  static final String R_GAP_INSERT = "规则 18（加锁读之后别再插同一张表）：InnoDB 可重复读下，加锁读（FOR UPDATE / FOR SHARE）在普通索引上、或在唯一索引上按范围扫，"
+      + "会锁住扫到的记录和它后面的间隙；相邻两位客户锁的是同一段间隙，各自再往这张表插行时，插入意向锁互等对方的间隙锁 → 死锁 1213"
+      + "（\"间隙锁 + 插入\"第 3 次：#177 🔴2 IB 申请、#194 🔴1 入金回调 / 补单，纯 SQL 实测）。改法：先插（占位行），再加锁读，最后按主键改；"
+      + "或者让加锁读用等值条件覆盖主键 / 唯一键的全部列（只锁一行）。INSERT … ON DUPLICATE KEY UPDATE、REPLACE、INSERT … SELECT 都算插";
   static final String R_READ_OK = "规则 11（普通读登记表有效）：PLAIN_READ_OK 每一条都要对应生产代码里真实的一次调用（「调用方法 → 被调方法」），原因不能空";
 
   /** 全局锁顺序的一层：名字、这一层锁的表 */
@@ -469,7 +480,8 @@ final class LockOrder {
     i++;
     if (i >= w.size()) return null;
     String t = w.get(i);
-    if (i + 1 < w.size() && sql.toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    // 库名点号：反引号去掉再比（crm.`t` 也认成 t，#194 复审 🟡1 规则 18 的绕过用例）
+    if (i + 1 < w.size() && sql.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
     return t.toLowerCase(Locale.ROOT);
   }
 
@@ -527,9 +539,9 @@ final class LockOrder {
    * 分析结果：锁顺序违规（规则 1～7，每条一行）、扫到的加锁点数、入口数；加锁前后普通读的违规（规则 8～11）、扫到的普通读数；
    * 规则 15（快照定下之后才加锁，不论哪张表）单独一份 {@code snapFirst}，没有存量名单、没有登记豁免（PlainReadFirstTest）
    */
-  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites, List<String> snapFirst) {
+  record Result(List<String> problems, int lockSites, int entries, List<String> plainReads, int readSites, List<String> snapFirst, List<String> gapInsert) {
     Result(List<String> problems, int lockSites, int entries) {
-      this(problems, lockSites, entries, List.of(), 0, List.of());
+      this(problems, lockSites, entries, List.of(), 0, List.of(), List.of());
     }
   }
 
@@ -549,7 +561,9 @@ final class LockOrder {
     /** 普通读（不加锁的 SELECT，读到的表在 tables） */
     READ,
     /** 改已有行的写（UPDATE / DELETE / REPLACE，写的表在 tables，规则 14） */
-    WRITE
+    WRITE,
+    /** 插行（INSERT / INSERT IGNORE / ODKU / REPLACE / INSERT … SELECT，插的表在 tables，规则 18） */
+    INSERT
   }
 
   /**
@@ -753,7 +767,7 @@ final class LockOrder {
     }
     int reads = 0;
     for (MInfo m : bodies) for (Event e : m.events) if (e.kind == Kind.READ) reads++;
-    return new Result(problems, sites.size(), entries, w.plainReads, reads, w.snapFirst);
+    return new Result(problems, sites.size(), entries, w.plainReads, reads, w.snapFirst, w.gapInsert);
   }
 
   /** 一处加锁读属于哪一层；有问题的写进 problems，返回 level = -1 */
@@ -933,6 +947,212 @@ final class LockOrder {
       if ((w.get(i).equals("FROM") || w.get(i).equals("JOIN")) && !w.get(i + 1).equals("SELECT")) out.add(w.get(i + 1).toLowerCase(Locale.ROOT));
     }
     return out;
+  }
+
+  /** 规则 18：插行语句插的表（小写、去库名）：INSERT [IGNORE] INTO t（含 ODKU、INSERT … SELECT）、REPLACE [INTO] t；别的返回 null */
+  static String gapInsertTable(String sql) {
+    String t = insertTable(sql);
+    if (t != null) return t;
+    List<String> w = words(sql);
+    if (w.size() < 2 || !w.get(0).equals("REPLACE")) return null;
+    int i = w.get(1).equals("INTO") ? 2 : 1;
+    if (i >= w.size()) return null;
+    t = w.get(i);
+    if (i + 1 < w.size() && sql.replace("`", "").toUpperCase(Locale.ROOT).contains(t + "." + w.get(i + 1))) t = w.get(i + 1);
+    return t.toLowerCase(Locale.ROOT);
+  }
+
+  /** 迁移脚本所在目录（相对 crm-app，和 LockOrderTest.MAIN 一样按工作目录） */
+  static final java.nio.file.Path MIGRATIONS = java.nio.file.Path.of("src/main/resources/db/migration");
+
+  /**
+   * 规则 18：每张表的主键和唯一键（表 → 键名 → 列，小写；主键的键名是 PRIMARY），按版本号顺序读 {@link #MIGRATIONS} 里的
+   * CREATE TABLE（PRIMARY KEY / UNIQUE KEY 行）、ALTER TABLE … ADD UNIQUE KEY / DROP INDEX、CREATE UNIQUE INDEX、DROP INDEX … ON。
+   * FkCustomerListDbTest 用测试库的 information_schema 核对（解析漏了、迁移写法变了就红）
+   */
+  static Map<String, Map<String, List<String>>> uniqueKeys() {
+    return UniqueKeysHolder.KEYS;
+  }
+
+  /** 用到时才读迁移（静态初始化顺序：解析用的正则在下面） */
+  private static final class UniqueKeysHolder {
+    static final Map<String, Map<String, List<String>>> KEYS = uniqueKeys(MIGRATIONS);
+  }
+
+  static Map<String, Map<String, List<String>>> uniqueKeys(java.nio.file.Path dir) {
+    Map<String, Map<String, List<String>>> out = new java.util.TreeMap<>();
+    if (!java.nio.file.Files.isDirectory(dir)) return out;
+    List<java.nio.file.Path> files;
+    try (var st = java.nio.file.Files.list(dir)) {
+      files = st.filter(f -> f.getFileName().toString().matches("V\\d+.*\\.sql"))
+          .sorted(Comparator.comparingInt(f -> Integer.parseInt(f.getFileName().toString().replaceAll("^V(\\d+).*", "$1")))).toList();
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+    for (java.nio.file.Path f : files) {
+      String text;
+      try {
+        text = java.nio.file.Files.readString(f);
+      } catch (java.io.IOException e) {
+        throw new java.io.UncheckedIOException(e);
+      }
+      for (String stmt : sqlStatements(text)) uniqueStmt(stmt.replace("`", "").strip().replaceAll("\\s+", " "), out);
+    }
+    return out;
+  }
+
+  /**
+   * 迁移脚本切成语句：去掉注释（{@code -- } 到行尾、{@code #} 到行尾、{@code /* … *}{@code /}），按引号外的分号切。
+   * 引号里的 {@code --operator}、分号不算（MySQL 的 {@code --} 注释后面要跟空白）
+   */
+  static List<String> sqlStatements(String text) {
+    List<String> out = new ArrayList<>();
+    StringBuilder b = new StringBuilder();
+    char quote = 0;
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (quote != 0) {
+        b.append(c);
+        if (c == '\\' && i + 1 < text.length()) b.append(text.charAt(++i));
+        else if (c == quote) quote = 0;
+        continue;
+      }
+      if (c == '\'' || c == '"' || c == '`') {
+        quote = c;
+        b.append(c);
+      } else if ((c == '-' && text.startsWith("--", i) && (i + 2 >= text.length() || Character.isWhitespace(text.charAt(i + 2)))) || c == '#') {
+        while (i < text.length() && text.charAt(i) != '\n') i++;
+        b.append('\n');
+      } else if (c == '/' && text.startsWith("/*", i)) {
+        int end = text.indexOf("*/", i + 2);
+        i = end < 0 ? text.length() : end + 1;
+        b.append(' ');
+      } else if (c == ';') {
+        if (!b.toString().isBlank()) out.add(b.toString());
+        b.setLength(0);
+      } else {
+        b.append(c);
+      }
+    }
+    if (!b.toString().isBlank()) out.add(b.toString());
+    return out;
+  }
+
+  private static final java.util.regex.Pattern CREATE_TABLE = java.util.regex.Pattern.compile("(?i)^CREATE TABLE (?:IF NOT EXISTS )?(\\w+) \\(");
+  private static final java.util.regex.Pattern KEY_DEF = java.util.regex.Pattern.compile(
+      "(?i)^(?:CONSTRAINT (?:\\w+ )?)?(PRIMARY KEY|UNIQUE(?: KEY| INDEX)?)(?: (\\w+))? ?\\((.*)\\)$");
+  private static final java.util.regex.Pattern CREATE_UNIQUE = java.util.regex.Pattern.compile("(?i)^CREATE UNIQUE INDEX (\\w+) ON (\\w+) ?\\((.*)\\)$");
+  private static final java.util.regex.Pattern DROP_INDEX = java.util.regex.Pattern.compile("(?i)^DROP INDEX (\\w+) ON (\\w+)$");
+  private static final java.util.regex.Pattern ALTER = java.util.regex.Pattern.compile("(?i)^ALTER TABLE (\\w+) (.*)$");
+
+  private static void uniqueStmt(String stmt, Map<String, Map<String, List<String>>> out) {
+    var m = CREATE_TABLE.matcher(stmt);
+    if (m.find()) {
+      String t = m.group(1).toLowerCase(Locale.ROOT);
+      int open = m.end() - 1;
+      int close = matching(stmt, open);
+      Map<String, List<String>> keys = new java.util.TreeMap<>();
+      out.put(t, keys);
+      for (String def : splitTop(stmt.substring(open + 1, close < 0 ? stmt.length() : close))) {
+        String d = def.strip();
+        var k = KEY_DEF.matcher(d);
+        if (k.matches()) {
+          keys.put(k.group(1).equalsIgnoreCase("PRIMARY KEY") ? "PRIMARY" : String.valueOf(k.group(2)).toLowerCase(Locale.ROOT), keyCols(k.group(3)));
+          continue;
+        }
+        // 列定义里的 PRIMARY KEY（id BIGINT … PRIMARY KEY）
+        if (d.toUpperCase(Locale.ROOT).matches("^\\w+ .*\\bPRIMARY KEY\\b.*")) keys.put("PRIMARY", List.of(d.split(" ")[0].toLowerCase(Locale.ROOT)));
+        else if (d.toUpperCase(Locale.ROOT).matches("^\\w+ .*\\bUNIQUE\\b.*")) keys.put(d.split(" ")[0].toLowerCase(Locale.ROOT), List.of(d.split(" ")[0].toLowerCase(Locale.ROOT)));
+      }
+      return;
+    }
+    m = CREATE_UNIQUE.matcher(stmt);
+    if (m.matches()) {
+      out.computeIfAbsent(m.group(2).toLowerCase(Locale.ROOT), x -> new java.util.TreeMap<>()).put(m.group(1).toLowerCase(Locale.ROOT), keyCols(m.group(3)));
+      return;
+    }
+    m = DROP_INDEX.matcher(stmt);
+    if (m.matches()) {
+      Map<String, List<String>> keys = out.get(m.group(2).toLowerCase(Locale.ROOT));
+      if (keys != null) keys.remove(m.group(1).toLowerCase(Locale.ROOT));
+      return;
+    }
+    m = ALTER.matcher(stmt);
+    if (m.matches()) {
+      String t = m.group(1).toLowerCase(Locale.ROOT);
+      for (String part : splitTop(m.group(2))) {
+        String d = part.strip();
+        var drop = java.util.regex.Pattern.compile("(?i)^DROP (?:INDEX|KEY) (\\w+)$").matcher(d);
+        if (drop.matches()) {
+          Map<String, List<String>> keys = out.get(t);
+          if (keys != null) keys.remove(drop.group(1).toLowerCase(Locale.ROOT));
+          continue;
+        }
+        if (d.matches("(?i)^DROP PRIMARY KEY$")) {
+          Map<String, List<String>> keys = out.get(t);
+          if (keys != null) keys.remove("PRIMARY");
+          continue;
+        }
+        if (!d.regionMatches(true, 0, "ADD ", 0, 4)) continue;
+        var k = KEY_DEF.matcher(d.substring(4).strip());
+        if (k.matches()) out.computeIfAbsent(t, x -> new java.util.TreeMap<>())
+            .put(k.group(1).equalsIgnoreCase("PRIMARY KEY") ? "PRIMARY" : String.valueOf(k.group(2)).toLowerCase(Locale.ROOT), keyCols(k.group(3)));
+      }
+    }
+  }
+
+  /** 键的列清单 "a, b(20) DESC" → [a, b] */
+  private static List<String> keyCols(String s) {
+    List<String> out = new ArrayList<>();
+    for (String c : splitTop(s)) out.add(c.strip().split("[ (]")[0].toLowerCase(Locale.ROOT));
+    return List.copyOf(out);
+  }
+
+  /**
+   * 规则 18：这句加锁读的 WHERE 是不是用等值条件（{@code 列 = ?} / 字面量，AND 连起来的顶层条件）覆盖了表 t 的主键或某个唯一键的全部列。
+   * 认不出的（解析不了、没有 WHERE、迁移里没有这张表的键）一律按"锁间隙"算（宁可多报）；FORCE INDEX 不看
+   */
+  static boolean uniqueEq(String sql, String t) {
+    Map<String, List<String>> keys = uniqueKeys().get(t);
+    if (keys == null || keys.isEmpty()) return false;
+    Set<String> eq = eqColumns(sql);
+    if (eq.isEmpty()) return false;
+    for (List<String> k : keys.values()) if (eq.containsAll(k)) return true;
+    return false;
+  }
+
+  /** 加锁读 WHERE 顶层 AND 里"列 = 占位符 / 字面量"的列（小写、去表别名）；解析不了返回空 */
+  static Set<String> eqColumns(String sql) {
+    net.sf.jsqlparser.statement.Statement st;
+    try {
+      st = net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(sql);
+    } catch (net.sf.jsqlparser.JSQLParserException | RuntimeException e) {
+      return Set.of();
+    }
+    if (!(st instanceof net.sf.jsqlparser.statement.select.PlainSelect p) || p.getWhere() == null) return Set.of();
+    Set<String> out = new java.util.TreeSet<>();
+    eqColumns(p.getWhere(), out);
+    return out;
+  }
+
+  private static void eqColumns(net.sf.jsqlparser.expression.Expression e, Set<String> out) {
+    if (e instanceof net.sf.jsqlparser.expression.operators.conditional.AndExpression a) {
+      eqColumns(a.getLeftExpression(), out);
+      eqColumns(a.getRightExpression(), out);
+    } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList<?> pl && pl.size() == 1
+        && pl.get(0) instanceof net.sf.jsqlparser.expression.Expression inner) {
+      eqColumns(inner, out);
+    } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.EqualsTo eq) {
+      var l = eq.getLeftExpression();
+      var r = eq.getRightExpression();
+      if (l instanceof net.sf.jsqlparser.schema.Column c && constant(r)) out.add(unquote(c.getColumnName()).toLowerCase(Locale.ROOT));
+      else if (r instanceof net.sf.jsqlparser.schema.Column c && constant(l)) out.add(unquote(c.getColumnName()).toLowerCase(Locale.ROOT));
+    }
+  }
+
+  private static boolean constant(net.sf.jsqlparser.expression.Expression e) {
+    return e instanceof net.sf.jsqlparser.expression.JdbcParameter || e instanceof net.sf.jsqlparser.expression.JdbcNamedParameter
+        || e instanceof net.sf.jsqlparser.expression.StringValue || e instanceof net.sf.jsqlparser.expression.LongValue;
   }
 
   /** 用 JSqlParser 认这条加锁读锁的是哪张表（小写、去反引号和库名）；认不出返回 null */
@@ -1327,6 +1547,17 @@ final class LockOrder {
       String text = eval((ExpressionTree) node);
       if (text == null) return;
       if (!isLock(text)) {
+        // 规则 18：插行（先于别的事件记，和语句里的先后一致）
+        String inserted = gapInsertTable(text);
+        if (inserted != null) {
+          MInfo m = method();
+          if (m != NONE && m != null) {
+            Event ins = new Event(Kind.INSERT, end(node), where(node));
+            ins.sql = squash(text);
+            ins.tables = Set.of(inserted);
+            m.events.add(ins);
+          }
+        }
         // 规则 17：插带客户外键的行 / 改外键列（外键检查给客户行加共享锁）；先于规则 14 的写事件记，顺序和语句里的先后一致
         String fkTable = fkLockTable(text);
         if (fkTable != null) {
@@ -1482,6 +1713,8 @@ final class LockOrder {
     final List<String> plainReads = new ArrayList<>();
     /** 规则 15 的违反（键：读定快照的方法 → 加锁的方法，不带行号） */
     final List<String> snapFirst = new ArrayList<>();
+    /** 规则 18 的违反（键：加锁的方法（表）→ 插行的方法，不带行号） */
+    final List<String> gapInsert = new ArrayList<>();
     final Set<String> usedReadOk = new HashSet<>();
     final Set<String> usedBaseline = new HashSet<>();
     /** 在 PLAIN_READ_OK 登记的调用里（> 0：普通读不报规则 8～10） */
@@ -1633,6 +1866,8 @@ final class LockOrder {
 
     /** 本事务带状态条件改过的表在 locked 里的前缀（规则 14） */
     static final String COND = "!";
+    /** 规则 18：locked 里锁了间隙的表记成 "~表" */
+    static final String GAP = "~";
 
     static String method(Deque<MInfo> stack) {
       return stack.isEmpty() ? "?" : stack.peek().key;
@@ -1715,6 +1950,7 @@ final class LockOrder {
           case INLINE -> s = expand(new Bound(e.body, env), s, inTx, stack, entry);
           case READ -> s = read(e, s, inTx, stack, entry);
           case WRITE -> s = write(e, s, inTx, stack, entry);
+          case INSERT -> s = insert(e, s, inTx, stack, entry);
         }
       }
       stack.pop();
@@ -1727,6 +1963,35 @@ final class LockOrder {
       if (!inTx) return s;
       Site site = sites.get(e);
       if (e.write) return writeLock(e, site, s, entry);
+      return gapMark(e, site, lockRead(e, site, s, stack, entry), stack);
+    }
+
+    /**
+     * 规则 18：这句加锁读锁了间隙（不是主键 / 唯一键全部列的等值条件），记成 "~表"（只给规则 18 用，规则 8、9、14 按表名找不到它），
+     * 值是加锁的方法和位置
+     */
+    State gapMark(Event e, Site site, State s, Deque<MInfo> stack) {
+      String t = site != null && site.table() != null ? site.table() : lockedTable(e.sql);
+      if (t == null || uniqueEq(e.sql, t)) return s;
+      State base = s == null ? new State(-1, null, Set.of()) : s;
+      String locker = site != null ? site.method() : method(stack);
+      return new State(base.level(), base.where(), base.held(), base.snap(), plus(base.locked(), tagged(Set.of(GAP + t)), locker + SEP + e.where), base.read());
+    }
+
+    /** 规则 18：本事务之前对这张表加锁读锁了间隙，现在又往这张表插行 */
+    State insert(Event e, State s, boolean inTx, Deque<MInfo> stack, MInfo entry) {
+      if (!inTx || s == null) return s;
+      for (String t : e.tables) {
+        String at = find(s.locked(), GAP + t);
+        if (at == null) continue;
+        String key = "规则18 | 锁 " + method(at) + "（" + t + "）→ 插 " + method(stack);
+        if (reported.add(key)) gapInsert.add(R_GAP_INSERT + "：入口 " + entry.key + "（" + entry.where + "）里先在 " + at(at) + "（" + method(at) + "）对 " + t
+            + " 加锁读（WHERE 没有用等值条件覆盖主键或唯一键的全部列，会锁间隙），之后在 " + e.where + "（" + chain(stack) + "）往 " + t + " 插行：" + e.sql + "（键：" + key + "）");
+      }
+      return s;
+    }
+
+    State lockRead(Event e, Site site, State s, Deque<MInfo> stack, MInfo entry) {
       if (s != null && s.snap() != null) {
         // 规则 15（"RR 快照早于加锁"第 7 次）：快照已由本事务之前的普通读定下（不论哪张表），之后的加锁读一律报
         String locker = site != null ? site.method() : method(stack);
