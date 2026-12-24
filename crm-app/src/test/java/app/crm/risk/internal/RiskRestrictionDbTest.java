@@ -255,12 +255,16 @@ class RiskRestrictionDbTest {
 
   // ------------------------------------------------------------------ crm-gap-insert-legacy#1 存量 #8 / #9（restriction：COUNT … FOR SHARE 锁了间隙再插）
 
-  /** 本类共用的两位客户（#8 / #9 两个用例都用；不入钱、不写只增表）；每个用例收尾删掉自己加的限制行，下一个用例两位又都没有限制行 */
-  static long gapX;
-  static long gapY;
+  /**
+   * 两位相邻、都没有限制行的客户（#8 / #9 每个用例新建）：不入钱、不写只增表，用例收尾连同限制行、钱包一起删掉（{@link app.crm.arch.TestRows#deleteSince}，
+   * #145 残留标准：本类不多留客户）
+   */
+  long gapX;
+  long gapY;
+  app.crm.arch.LeftoverRowsGuard.Marks gapMarks;
 
   private void gapCustomers() {
-    if (gapX != 0) return;
+    gapMarks = app.crm.arch.TestRows.mark();
     for (int i = 0; i < 2; i++) {
       String email = "risk-gap-" + System.nanoTime() + "@example.test";
       long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Budi",
@@ -271,9 +275,10 @@ class RiskRestrictionDbTest {
     }
   }
 
-  /** 收尾：删掉两位共用客户的限制行（限制表不是只增表），恢复成"都没有限制行" */
+  /** 收尾：删掉本用例建的两位客户（连同限制行、钱包等子行；删不掉就报错，不悄悄留下） */
   private void dropGapRestrictions() {
-    jdbc.update("DELETE FROM restriction WHERE customer_id IN (?, ?)", gapX, gapY);
+    app.crm.arch.LeftoverRowsGuard.Leftover left = app.crm.arch.TestRows.deleteSince(gapMarks);
+    assertThat(left == null ? 0 : left.counts().getOrDefault("customer", 0)).as("本用例建的客户都删掉了").isZero();
   }
 
   /**
