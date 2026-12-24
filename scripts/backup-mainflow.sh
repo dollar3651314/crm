@@ -72,7 +72,9 @@ sudo systemctl stop crm-backup.timer
 for _ in $(seq 1 60); do systemctl is-active --quiet crm-backup.service || break; sleep 2; done
 systemctl is-active --quiet crm-backup.service && fail "定时器触发的那次备份 2 分钟还没跑完"
 sudo rm -f "$HOME_DIR/backups/.last-full" "$HOME_DIR/backups/.binlog-shipped"
-sudo find "$HOME_DIR/backups" "$DEST" -maxdepth 1 -name 'crm-*.tar.age' -delete
+for d in "$HOME_DIR/backups" "$DEST"; do
+  if sudo test -d "$d"; then sudo find "$d" -maxdepth 1 -name 'crm-*.tar.age' -delete; fi # 定时器还没跑过时目录还不在
+done
 command -v age >/dev/null && command -v mysqlbinlog >/dev/null || fail "install --production 没装好 age / mysqlbinlog"
 # 按私钥的完整形状找（工具和提示文字里本来就有 "AGE-SECRET-KEY-1 开头" 这几个字，只搜前缀会误报）
 KEY_SHAPE='AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}'
