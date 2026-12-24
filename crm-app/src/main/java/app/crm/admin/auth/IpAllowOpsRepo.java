@@ -22,6 +22,12 @@ class IpAllowOpsRepo {
         (rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getObject(4, LocalDateTime.class)));
   }
 
+  /** 删之前锁住全部行（全表 FOR UPDATE，REPEATABLE READ 下连间隙一起锁）：必须在事务里调；全局锁顺序里是「后台 IP 白名单」层（LockOrder.ORDER） */
+  List<Row> rowsForUpdate() {
+    return jdbc.query("SELECT a.id, a.cidr, a.note, a.created_at FROM admin_ip_allow a ORDER BY a.id FOR UPDATE OF a",
+        (rs, i) -> new Row(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getObject(4, LocalDateTime.class)));
+  }
+
   /** 加一行（created_by = 0：服务器命令，没有员工号）；同一写法已有返回 false（唯一键） */
   boolean insert(String cidr, String note, LocalDateTime now) {
     try {

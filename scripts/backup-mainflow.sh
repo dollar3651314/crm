@@ -66,6 +66,17 @@ step "① 备份配置：setup 填了公钥和目的地；定时器开着；私�
 sudo grep -qE '^CRM_BACKUP_AGE_RECIPIENT=age1[0-9a-z]{58}$' "$HOME_DIR/.env" || fail ".env 里没有 age 公钥"
 sudo grep -qx "CRM_BACKUP_DEST=$DEST" "$HOME_DIR/.env" || fail ".env 里的异地目的地不对"
 systemctl is-active --quiet crm-backup.timer || fail "crm-backup.timer 没开"
+# 往下由本脚本按步骤触发备份：先停定时器，免得它在每小时第 7 分钟自己跑一次（#195 第二次 CI e2e 红：00:07:00 定时器抢在"准备"之前做了当天的全量，
+# 本脚本那次 systemctl start 就只传 binlog，恢复用的全量里没有假证件 →"证件卷没回来"）。定时器已经跑过的，清掉它留下的包和进度，第一次手动触发才是全量
+sudo systemctl stop crm-backup.timer
+# oneshot 服务跑的时候是 activating（is-active 判不出来），按 ActiveState 判（#195 审查 🟡D）
+backup_busy() { case "$(systemctl show -p ActiveState --value crm-backup.service)" in active | activating | deactivating | reloading) return 0 ;; *) return 1 ;; esac; }
+for _ in $(seq 1 60); do backup_busy || break; sleep 2; done
+if backup_busy; then fail "定时器触发的那次备份 2 分钟还没跑完"; fi
+sudo rm -f "$HOME_DIR/backups/.last-full" "$HOME_DIR/backups/.binlog-shipped"
+for d in "$HOME_DIR/backups" "$DEST"; do
+  if sudo test -d "$d"; then sudo find "$d" -maxdepth 1 -name 'crm-*.tar.age' -delete; fi # 定时器还没跑过时目录还不在
+done
 command -v age >/dev/null && command -v mysqlbinlog >/dev/null || fail "install --production 没装好 age / mysqlbinlog"
 # 按私钥的完整形状找（工具和提示文字里本来就有 "AGE-SECRET-KEY-1 开头" 这几个字，只搜前缀会误报）
 KEY_SHAPE='AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}'

@@ -5,7 +5,10 @@
 #   crm install [--dry-run] [--harden-loginuid]
 #                             装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器。
 #                             --harden-loginuid 才装 auditd、开内核 --loginuid-immutable（整台机器生效，默认不开）
-#   crm install --production [--dry-run] [--no-harden-loginuid]
+#   crm install --production [--dry-run] [--no-harden-loginuid] [--after-clear]
+#                             --after-clear（prod-blockers② #195）：上线前清场（上线检查清单 A3）后的重装。先核清干净了（数据卷 crm-mysql、crm-kyc 不在，
+#                             备份目录里没有 crm-* 包，还没有上线标记），没清干净就拒绝、什么都不动；装完最后一步写上线标记 $CRM_HOME/LAUNCHED（UTC 时刻），
+#                             写不上清场算失败（退出码 1）。有这个标记，压测造数 / 压测脚本在这台机器上一律拒（scripts/loadtest/seed.mjs 的 target）
 #                             生产机（第 8 批 B8-1）：复制生产编排 compose.prod.yml（没有 mt5-sim、profile 写死 prod）、写生产 .env 模板，
 #                             在本机生成内部密码（两个数据库密码、2FA 加密钥匙、证件密钥、网关令牌，不打印），开定时器；默认开 loginuid 加固（Q8），最后做加固检查。
 #                             外部密钥一个都不碰，接着由 Amos 执行 crm setup
@@ -624,14 +627,15 @@ cmd_reload_web() {
 }
 
 cmd_install() {
-  local harden=0 prod=0 noharden=0
+  local harden=0 prod=0 noharden=0 afterclear=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) DRY=1 ;;
       --harden-loginuid) harden=1 ;;
       --production) prod=1 ;;
       --no-harden-loginuid) noharden=1 ;;
-      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid、--production、--no-harden-loginuid）"; exit 2 ;;
+      --after-clear) afterclear=1 ;;
+      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid、--production、--no-harden-loginuid、--after-clear）"; exit 2 ;;
     esac
     shift
   done
@@ -646,6 +650,18 @@ cmd_install() {
     local have; have="$(deploy_mode)"
     if [ "$prod" = 1 ] && [ "$have" != production ]; then say "拒绝：$CRM_HOME 已经按测试环境装过（.env 里没有 CRM_DEPLOY=production），不能在上面装生产；生产机要是一台干净的机器"; exit 2; fi
     if [ "$prod" = 0 ] && [ "$have" = production ]; then say "拒绝：$CRM_HOME 是生产机（.env 里 CRM_DEPLOY=production），不能按测试环境重装（会换成带模拟器的编排）；要重装就加 --production"; exit 2; fi
+  fi
+  if [ "$afterclear" = 1 ]; then
+    [ "$prod" = 1 ] || { say "--after-clear 只和 --production 一起用（上线前清场是生产机的事）"; exit 2; }
+    install_after_clear_check || exit 2
+  elif [ "$prod" = 1 ] && [ -f "$CRM_HOME/.env" ] && [ ! -e "$CRM_HOME/$LAUNCHED_FILE" ]; then
+    # #195 审查 🟡A：装过生产、数据卷都不在、还没有上线标记 → 像是刚清场；清场后的重装要用 --after-clear 才会写上线标记
+    local vm vk
+    vm=0; crm_volume_state crm-mysql || vm=$?
+    vk=0; crm_volume_state crm-kyc || vk=$?
+    if [ "$vm$vk" = 11 ]; then
+      say "提示：这台生产机的数据卷都不在、还没有上线标记——如果这是上线前清场后的重装，请改用 sudo $CRM_HOME/crm install --production --after-clear（核对清干净并写上线标记 $CRM_HOME/$LAUNCHED_FILE）"
+    fi
   fi
   install_docker
   say "建 $CRM_HOME"
@@ -683,11 +699,59 @@ cmd_install() {
   fi
   if [ "$prod" = 1 ]; then
     harden_report
+    if [ "$afterclear" = 1 ]; then write_launched || exit 1; fi
     say "完成（生产机）。内部密码、证件密钥、网关服务令牌已在服务器上生成（不打印）。下一步：sudo $CRM_HOME/crm setup 填外部密钥；填齐之前定时器只记日志、不启动"
     return 0
   fi
   check_sshd
   say "完成。证件密钥、网关服务令牌已在服务器上生成（CRM_DOC_KEYS / CRM_DOC_HMAC_KEY / GATEWAY_SERVICE_TOKEN，不打印）。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
+}
+
+# 上线标记（prod-blockers② #195）：清场后重装成功的最后一步写；压测脚本看到它一律拒
+LAUNCHED_FILE=LAUNCHED
+# 数据卷在不在：0 在、1 不在、2 docker 出错（核不了；#195 审查 🟡B：不能把"出错"当成"不在"）
+crm_volume_state() {
+  local out
+  out="$(docker volume ls -q 2>/dev/null)" || return 2
+  [[ $'\n'"$out"$'\n' == *$'\n'"$1"$'\n'* ]] && return 0
+  return 1
+}
+# install --production --after-clear 的前提：真清干净了。任一条不满足 → 拒绝（返回 1）；docker 出错核不了 → 返回 2；都什么没动
+install_after_clear_check() {
+  local v left dest rc
+  if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then say "拒绝：已经有上线标记 $CRM_HOME/$LAUNCHED_FILE（$(head -c 40 "$CRM_HOME/$LAUNCHED_FILE" 2>/dev/null)）：清场只做一次；上线后不再清场"; return 1; fi
+  for v in crm-mysql crm-kyc; do
+    rc=0; crm_volume_state "$v" || rc=$?
+    if [ "$rc" = 0 ]; then say "拒绝：还没清场：数据卷 $v 还在（上线检查清单 A3：先删 crm 全部数据卷、上传文件目录、测试阶段备份）"; return 1; fi
+    if [ "$rc" = 2 ]; then say "拒绝：docker volume ls 出错，核不了数据卷 $v 在不在（先看 docker 是否正常：systemctl status docker）；没写上线标记"; return 2; fi
+  done
+  if [ -d "$CRM_HOME/backups" ]; then
+    left="$(find "$CRM_HOME/backups" -maxdepth 1 -name 'crm-*' -print -quit)"
+    if [ -n "$left" ]; then say "拒绝：还没清场：测试阶段的备份还在（$left 等；本机和异地的都要删）"; return 1; fi
+  fi
+  # 异地（CRM_BACKUP_DEST，挂到本机的目录）：配了、读得到就核；核不了明确说要人工核（清单 A3 保留这一项）
+  dest="$(env_value CRM_BACKUP_DEST)"
+  if [ -z "$dest" ]; then
+    say "注意：.env 里没配异地目的地 CRM_BACKUP_DEST：异地需人工核对测试阶段备份已删（上线检查清单 A3）"
+  elif [ -d "$dest" ] && [ -r "$dest" ]; then
+    left="$(find "$dest" -maxdepth 1 -name 'crm-*' -print -quit)"
+    if [ -n "$left" ]; then say "拒绝：还没清场：异地 $dest 里测试阶段的备份还在（$left 等）"; return 1; fi
+    say "✓ 异地 $dest 里没有测试阶段的备份"
+  else
+    say "注意：异地目的地 $dest 读不到（没挂上或没权限）：异地需人工核对测试阶段备份已删（上线检查清单 A3）"
+  fi
+  return 0
+}
+# 写上线标记：先写临时文件再改名；写不上返回 1（清场算失败）
+write_launched() {
+  local f="$CRM_HOME/$LAUNCHED_FILE"
+  if [ "$DRY" = 1 ]; then say "[演练] 写上线标记 $f"; return 0; fi
+  if ! { date -u '+%Y-%m-%dT%H:%M:%SZ' > "$f.tmp" && chmod 644 "$f.tmp" && mv -f -- "$f.tmp" "$f"; } 2>/dev/null; then
+    rm -f -- "$f.tmp" 2>/dev/null
+    say "✗ 清场没完成：上线标记 $f 写不上（看磁盘、权限）。修好后再执行一次 sudo $CRM_HOME/crm install --production --after-clear"
+    return 1
+  fi
+  say "✓ 已写上线标记 $f（$(cat "$f")）：从现在起这台机器按已上线对待，压测脚本一律拒"
 }
 
 cmd_update() {
@@ -2428,19 +2492,23 @@ def head(stmt):
             i = s.find("\n"); s = s[i + 1:] if i >= 0 else ""; continue
         return s
 buf, delim, n = [], ";", 0
-with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
-    for line in src:
-        if not buf:
-            m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
-            if m: delim = m.group(1); out.write(line); continue
-            if line.startswith("#") or not line.strip(): out.write(line); continue
-        buf.append(line)
-        if line.rstrip().endswith(delim):
-            stmt = "".join(buf); buf = []
-            if ACCOUNT.match(head(stmt)): n += 1
-            else: out.write(stmt)
-    out.writelines(buf)
-os.replace(tmp, path)
+try:
+    with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
+        for line in src:
+            if not buf:
+                m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
+                if m: delim = m.group(1); out.write(line); continue
+                if line.startswith("#") or not line.strip(): out.write(line); continue
+            buf.append(line)
+            if line.rstrip().endswith(delim):
+                stmt = "".join(buf); buf = []
+                if ACCOUNT.match(head(stmt)): n += 1
+                else: out.write(stmt)
+        out.writelines(buf)
+    os.replace(tmp, path)
+finally:
+    # 中途失败（磁盘满、读错）不留半截的 .filtered（#193 复核 🟡1）；成功时已被 os.replace 换走，这里什么都不删
+    if os.path.exists(tmp): os.remove(tmp)
 print(n)' "$1"; }
 # Q9：恢复前把现在库里的审计表导出、用同一个公钥加密留存（恢复会把备份之后的审计换掉，B7-1 残留 ④），再传异地
 restore_export_audit() { # 前面已核对有公钥；失败返回 1（库还没动）
