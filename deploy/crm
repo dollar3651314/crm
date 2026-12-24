@@ -1536,7 +1536,7 @@ update_resume() {
   check_operator "update --resume" "$op"
   guard_paths
   # 先拿部署锁、再看恢复记号（#163 审查 🟡4）：rollback / restore 正在执行时不动；恢复数据进行中不许把应用拉起来
-  deploy_lock || refuse "update --resume" "$op" "部署锁被占（crm rollback 或 restore 正在执行），没恢复；稍后再执行"
+  deploy_lock || refuse "update --resume" "$op" "部署锁被占（crm rollback、restore 或自动更新正在执行；$LOCK_BUSY_HINT），没恢复"
   [ ! -e "$CRM_HOME/.restoring" ] || refuse "update --resume" "$op" "正在恢复数据（$CRM_HOME/.restoring 在），不能恢复自动更新；恢复完再执行"
   [ -e "$CRM_HOME/.paused" ] || refuse "update --resume" "$op" "自动更新没有暂停（没有 $CRM_HOME/.paused），不用恢复"
   local was; was="$(sed -n 1p "$CRM_HOME/.paused")"
