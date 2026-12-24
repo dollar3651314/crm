@@ -250,6 +250,9 @@ class SettlementService implements SettlementOps {
         ib, Date.valueOf(day), CommissionCalcOps.ITEM_PENDING);
     String no = before != null && before.signum() > 0 ? docNo.next(FundTxType.COMMISSION_IN.docNoType(), ServerTime.serverDay(effective.mt5Now())) : null;
     LocalDateTime at = utc(effective.mt5Now());
+    // 钱包在日结事务之前建好、每句单独提交（crm-wallet-odku-deadlock#1，同入金回调：事务里 ODKU 撞已有钱包会在钱包主键 supremum 上留锁，
+    // 和别的事务的第二句 ODKU 互等 → 1213）；事务里入账时钱包不在，credit 锁钱包报 404 WALLET_NOT_FOUND
+    wallets.ensureBoth(customer);
     try {
       return Optional.ofNullable(tx.execute(s -> settleIbInTx(ib, customer, day, no, at)));
     } catch (DuplicateKeyException e) {
@@ -285,8 +288,7 @@ class SettlementService implements SettlementOps {
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     jdbc.update(SETTLE_ITEMS_SQL, ITEM_SETTLED, id, ib, Date.valueOf(day), CommissionCalcOps.ITEM_PENDING);
     Map<String, Object> a = jdbc.queryForMap(SUM_SQL, ib, Date.valueOf(day), ITEM_SETTLED, id);
-    // 钱包（ODKU 建两只钱包，「钱包」层）排在明细之后（#191 审查 🟡2：以前在 UPDATE 明细之前，和「佣金明细 → 资金单 → 钱包」反了）
-    wallets.createBoth(customer);
+    // 钱包已在事务外建好（crm-wallet-odku-deadlock#1；#191 审查 🟡2 时它在这里、排在明细之后）
     BigDecimal amount = ((BigDecimal) a.get("amount")).setScale(2);
     String status = CREDITED;
     Long fundTx = null;

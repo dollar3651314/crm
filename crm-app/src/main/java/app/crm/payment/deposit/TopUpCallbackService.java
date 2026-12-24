@@ -142,6 +142,10 @@ public class TopUpCallbackService {
         .provider("TOPUP", eventId).paid(paidRaw.toPlainString(), paid, fee).source("CALLBACK")
         .to(crmChain, address).actor(Audit.Actor.system()).txNo(no);
     Map<String, Object> out;
+    // 钱包在入账事务之前建好、每句单独提交（crm-wallet-odku-deadlock#1）：事务里 ODKU 撞上已有的钱包时，InnoDB 把这次插入的锁留在钱包主键的 supremum 上，
+    // 两位客户同时入账，各自第二句 ODKU（COMMISSION）的插入意向锁互等 → 1213（INNODB STATUS 实测）。建钱包幂等；事务里不再建，
+    // 钱包不在时 credit 锁钱包报 404 WALLET_NOT_FOUND（不悄悄再建）
+    wallets.ensureBoth(customer.id());
     try {
       out = app.crm.customer.api.CustomerLocks.retrying(customer.parentIbId(), guess -> tx.execute(s -> {
         // 第一句：锁客户行（同一客户的钱包只建一次；和补单同一把锁排队，B6-4）。#177 方向 B 复审 ②：连上级 IB 一起按升序锁
@@ -155,7 +159,6 @@ public class TopUpCallbackService {
         // 规则 15 #3（crm-rule15-legacy#1 PR②）：入账分支写在前、"已去重"分支写在后——锁顺序检查把两支按源码先后都算走到，
         // 去重分支普通读入金单排在入账分支的锁钱包之前会被当成"普通读之后加锁"；两支互斥，换先后不改行为
         if (prior == null) {
-          wallets.createBoth(customer.id());
           FundTx fund = book(cur, cmd, paid, at, callbackId, null, ftdReversed);
           return Map.<String, Object>of("accepted", true, "fundTxId", fund.id(), "paidAmount", paid.toPlainString());
         } else {
