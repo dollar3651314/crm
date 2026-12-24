@@ -3,16 +3,17 @@
 // 跑法：node --test scripts/loadtest.test.mjs（不要 docker：真 docker 换成 PATH 里的假 docker，记下每次调用）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createDecipheriv, createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NON_PROD, containerRefusal, envRefusal, javaNonProd, profileRefusal } from './loadtest/guard.mjs';
 import { DISABLED_BCRYPT, FULL, LAUNCHED_FILE, LAUNCHED_SQL, MARK_DOMAIN, checkChar, installDir as installDirOf, prodReason, customerNo, generateAll, parseArgs as seedArgs, plan, rng, target } from './loadtest/seed.mjs';
 import { ERR_LIMIT, P95_LIMIT_MS, mergeSummaries, parseSummary, render, verdict } from './loadtest/report.mjs';
-import { ADMIN_OFF_SQL, K6_IMAGE, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
+import { ADMIN_OFF_SQL, K6_IMAGE, K6_LABEL, LIMITS_SH, MAX_VUS, PASSWORD, PASSWORD_BCRYPT, PER_IP_LIMIT, PER_SHARD, adminOnSql, baseRefusal, encryptTotp, fillEndpoints, parseArgs as runArgs, shardVus, totp } from './loadtest/run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
@@ -434,3 +435,90 @@ test('限制读法：cgroup v2 和 v1 都认，读不到写 -', () => {
   assert.equal(r.status, 0);
   assert.equal(r.stdout.trim().split('\n').length, 3, r.stdout);
 });
+
+// ---- crm-prod-loadtest-flow#2 审查 🟡4：run.mjs 自己在 finally 里停用压测管理员（变异：去掉 finally 里那句 → 下面第一条红） ----
+// 真跑 run.mjs（子进程），PATH 前面放一个假 docker（记下每次调用和标准输入，按调用回生产机未上线的样子）；
+// crm-app 的"网络地址"指向本机一个假后台：登录第一步回 500（压测中途出错）或一直不回（等着发信号）。
+function fakeRun(appAddr) {
+  const dir = mkdtempSync(join(tmpdir(), 'lt-fake-docker-'));
+  const log = join(dir, 'calls.jsonl');
+  writeFileSync(join(dir, 'docker'), `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+let input = '';
+if (args[0] === 'exec') { try { input = fs.readFileSync(0, 'utf8'); } catch {} }
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input }) + '\\n');
+const svc = (args.join(' ').match(/com\\.docker\\.compose\\.service=([\\w-]+)/) || [])[1];
+if (args[0] === 'ps') { process.stdout.write({ 'crm-app': 'app1\\n', mysql: 'mysql1\\n' }[svc] || ''); process.exit(0); }
+if (args[0] === 'inspect' && args[1] === 'app1') {
+  process.stdout.write(JSON.stringify([{ Config: { Env: ['SPRING_PROFILES_ACTIVE=prod'], Labels: { 'com.docker.compose.project.config_files': ${JSON.stringify(join(dir, 'compose.yml'))} } }, NetworkSettings: { Networks: { 'crm_crm-net': { IPAddress: ${JSON.stringify(appAddr)} } } } }]));
+  process.exit(0);
+}
+if (args[0] === 'exec') {
+  if (input.includes('NOT LIKE')) process.stdout.write('0\\t0\\t0\\t0\\n');
+  else if (input.includes('SELECT id FROM staff')) process.stdout.write('7\\n');
+  process.exit(0);
+}
+process.exit(0);
+`);
+  chmodSync(join(dir, 'docker'), 0o755);
+  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const sqls = () => calls().filter((c) => c.args[0] === 'exec').map((c) => c.input.trim());
+  const start = () => spawn(process.execPath, [join(ROOT, 'scripts', 'loadtest', 'run.mjs'), '--pre-launch', '--smoke'], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CRM_LOADTEST_PROJECT: 'crm', CRM_TOTP_KEY: Buffer.alloc(32, 1).toString('base64'), DOCKER_HOST: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { calls, sqls, start };
+}
+/** 本机假后台：reply(req, res)；返回 { addr（给 inspect 的 IPAddress：host:port/? ，run.mjs 拼上 :8080 和路径后落进查询串）, close } */
+async function fakeAdmin(reply) {
+  const srv = createServer(reply);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return { addr: `127.0.0.1:${srv.address().port}/?`, close: () => { srv.closeAllConnections?.(); srv.close(); } };
+}
+const done = (p) => new Promise((res) => { let out = ''; p.stdout.on('data', (b) => { out += b; }); p.stderr.on('data', (b) => { out += b; }); p.on('close', (code, signal) => res({ code, signal, out })); });
+
+test('run.mjs：启用压测管理员之后压测出错（登录 500），finally 里自己停用它（ADMIN_OFF_SQL 是最后一句 SQL）', async () => {
+  let hits = 0;
+  const admin = await fakeAdmin((req, res) => { hits++; res.writeHead(500); res.end('{}'); });
+  try {
+    const f = fakeRun(admin.addr);
+    const r = await done(f.start());
+    assert.notEqual(r.code, 0, r.out);
+    assert.equal(hits, 1, `登录打到了假后台：${r.out}`);
+    const sqls = f.sqls();
+    const on = sqls.findIndex((x) => x.includes("SET status = 'ACTIVE'"));
+    assert.ok(on >= 0, `先启用了压测管理员：${JSON.stringify(sqls)}`);
+    assert.equal(sqls.at(-1), ADMIN_OFF_SQL, '最后一句是停用');
+    assert.ok(sqls.indexOf(ADMIN_OFF_SQL) > on);
+  } finally {
+    admin.close();
+  }
+});
+
+test('run.mjs：压到一半收到 SIGINT / SIGTERM / SIGHUP（crm loadtest 的容器带 --init，Ctrl-C、断线会送到这里），先停用压测管理员再退出', async () => {
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    let hit;
+    const got = new Promise((r) => { hit = r; });
+    const admin = await fakeAdmin(() => hit()); // 一直不回，压测停在登录这一步
+    try {
+      const f = fakeRun(admin.addr);
+      const p = f.start();
+      const d = done(p);
+      await got;
+      p.kill(sig);
+      const r = await d;
+      assert.notEqual(r.code, 0, `${sig}：${r.out}`);
+      assert.equal(f.sqls().at(-1), ADMIN_OFF_SQL, `${sig}：收到信号后停用了压测管理员：${r.out}`);
+    } finally {
+      admin.close();
+    }
+  }
+});
+
+test('k6 容器的标签：run.mjs 的 K6_LABEL 和 deploy/crm 的 LOADTEST_K6_LABEL 相同（crm loadtest 中断收尾按它停 k6）', () => {
+  const line = read('deploy/crm').split('\n').find((l) => l.startsWith('LOADTEST_K6_LABEL='));
+  assert.equal(line, `LOADTEST_K6_LABEL='${K6_LABEL}'`);
+  assert.ok(read('scripts/loadtest/run.mjs').includes("['run', '--rm', '--label', K6_LABEL,"), 'k6 容器带这个标签');
+});
+

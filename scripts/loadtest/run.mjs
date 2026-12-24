@@ -179,9 +179,11 @@ function webOnNet(project) {
   return net && x?.IPAddress ? { net, url: `http://${x.IPAddress}:80` } : null;
 }
 
+/** k6 容器的标签：crm loadtest 中断收尾时按它找出还在跑的 k6 容器停掉（deploy/crm 里同一个值，用例核对） */
+export const K6_LABEL = 'app.crm.loadtest=k6';
 function k6(dir, net, env) {
   return new Promise((resolve, reject) => {
-    const p = spawn('docker', ['run', '--rm', '--network', net, '-v', `${dir}:/lt`, '-e', 'CRM_LT_BASE', '-e', 'CRM_LT_COOKIE', '-e', 'CRM_LT_VUS', '-e', 'CRM_LT_DURATION', '-e', 'CRM_LT_ENDPOINTS', '-e', 'CRM_LT_SHARD', K6_IMAGE, 'run', '--quiet', '/lt/lists.k6.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
+    const p = spawn('docker', ['run', '--rm', '--label', K6_LABEL, '--network', net, '-v', `${dir}:/lt`, '-e', 'CRM_LT_BASE', '-e', 'CRM_LT_COOKIE', '-e', 'CRM_LT_VUS', '-e', 'CRM_LT_DURATION', '-e', 'CRM_LT_ENDPOINTS', '-e', 'CRM_LT_SHARD', K6_IMAGE, 'run', '--quiet', '/lt/lists.k6.js'], { env, stdio: ['ignore', 'inherit', 'inherit'] });
     p.on('error', reject);
     // 99 = 阈值没过（照样出报告）；别的退出码是 k6 自己出错
     p.on('exit', (c) => (c === 0 || c === 99 ? resolve(c) : reject(new Error(`k6 退出码 ${c}`))));
@@ -228,6 +230,16 @@ async function main() {
   const secret = randomBytes(20);
   const enc = encryptTotp(process.env.CRM_TOTP_KEY, adminId, secret);
   sql(tg.mysql, adminOnSql(adminId, enc.toString('hex')));
+  // Ctrl-C、断线、被停（容器带 --init，信号能送到这里）：node 默认直接退出、不走 finally，所以收到信号先停用压测管理员再退（crm-prod-loadtest-flow#2）
+  const off = (sig) => {
+    try {
+      sql(tg.mysql, ADMIN_OFF_SQL);
+      console.error(`收到 ${sig}：压测管理员已停用`);
+    } finally {
+      process.exit(128 + (sig === 'SIGHUP' ? 1 : sig === 'SIGINT' ? 2 : 15));
+    }
+  };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => off(sig));
   try {
     return await loadtest(o, tg, entry, direct, email, secret);
   } finally {

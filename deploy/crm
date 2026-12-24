@@ -1155,11 +1155,24 @@ cmd_reset_2fa() {
 # 容器接进 crm 的网络、直连 crm-app（清场前没有证书，web 除证书验证一律 503；经本机端口进来的 crm-app 看到的是网桥网关、生产一律 503），
 # 用 docker 官方 cli 镜像里的静态 docker 程序 + 本机的 docker.sock 调 docker（造数进 mysql 容器写、压测起 k6 容器）。两个镜像都钉了 digest、0 元。
 # run：压测前把 crm 网络的动态地址段（压测容器、k6 容器都从这里拿地址）作为备注 loadtest 开头的一行临时加进后台白名单，压完（成功失败都算）删掉；
-# 压测管理员只在压测时在职（run.mjs 启用、压完停用）。进程被杀没收尾时：sudo crm loadtest finish 停用压测管理员、删掉 loadtest 开头的白名单行。
+# 压测管理员只在压测时在职（run.mjs 启用、压完停用）。进程被杀没收尾时：sudo crm loadtest finish 停用压测管理员、删掉压测加的白名单行。
+# 脚本目录（crm-prod-loadtest-flow#2 审查 🟡1）：目录和文件要属 root、组和其他人不能写（node 容器拿着 docker.sock，脚本等于 root 权限），
+# 每个文件的 sha256 要和下面 LOADTEST_SHA256 对上——清单随同一提交的本工具下发（deploy/crm.test.mjs 核对它和 scripts/loadtest/ 一致），
+# 所以脚本要按运维手册第 9 节用正在跑的版本的提交号下载，本工具也要是同一版（crm update 没提示"工具版本旧"）。
+# node 容器只挂脚本目录（只读）、工作目录 $CRM_HOME/loadtest、docker 程序和 docker.sock，不挂 $CRM_HOME（.env 里有密钥）。
 LOADTEST_NODE_IMAGE='node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e'
 LOADTEST_DOCKER_CLI_IMAGE='docker:28-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d'
 LOADTEST_FILES=(seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json)
 LOADTEST_NOTE='loadtest（crm loadtest run 临时加，压完自动删）'
+# scripts/loadtest/ 的 sha256（改了脚本不改这里，deploy/crm.test.mjs 就红，并打印新清单）
+LOADTEST_SHA256='9b6bfd490b181353014bf48525843a1de97d17d59f7837ba24dc7ee597712122  seed.mjs
+83c194bd189da8a8a7f32594311adbdd5ebd07152bedbda8cde4e6b3b1e042c0  run.mjs
+bc4de4a07390e49e87595da9e1091f1a277c1553e098127230312cbcf6f1075f  guard.mjs
+1eb290ab2d1073e257d083a8e3d1e8f68ee29d690335e6c0f5d57972d9a2a8b9  report.mjs
+e9bb203f2513d0d3aa5b0bf5344eea98b378c9254db50c3c4302ab4cd5a0bacd  lists.k6.js
+8e71f5bd95ab123e6aac46a867ab938ae87a74142010f8f61f5d5cf12f41290a  endpoints.json'
+# run.mjs 给 k6 容器打的标签（和 run.mjs 的 K6_LABEL 同一个值，scripts/loadtest.test.mjs 核对）：中断收尾时按它停掉还在跑的 k6
+LOADTEST_K6_LABEL='app.crm.loadtest=k6'
 # 和 scripts/loadtest/run.mjs 的 ADMIN_OFF_SQL 逐字相同（scripts/loadtest.test.mjs 核对）
 LOADTEST_ADMIN_OFF_SQL="UPDATE staff SET status = 'DISABLED', password_hash = '\$2a\$10\$loadtest.disabled.password.hash.never.matches.xxxxxxxxx', totp_secret_enc = NULL, failed_count = 0, locked_until = NULL WHERE email_lc = 'lt-admin@loadtest.invalid';"
 loadtest_usage() { say "用法：sudo crm loadtest seed --operator <姓名> --scripts <目录> [造数参数…] | run --operator <姓名> --scripts <目录> [压测参数…] | finish --operator <姓名>"; exit 2; }
@@ -1192,7 +1205,7 @@ loadtest_ip() {
 }
 # 停用压测管理员（迁移账号；库里没有这一行时什么都不改）
 loadtest_admin_off() { printf '%s\n' "$LOADTEST_ADMIN_OFF_SQL" | crm_mysql >/dev/null; }
-# 白名单里备注 loadtest 开头的行（一行一个网段）
+# 白名单里备注 loadtest 开头的行：一行"网段<TAB>备注"
 loadtest_rows() {
   local out code res
   out="$(ops_call /internal/ops/admin-ip "$(json_obj action list)")" || return 4
@@ -1200,15 +1213,46 @@ loadtest_rows() {
   [ "$code" = 200 ] || return 1
   python3 -c 'import json, sys
 for r in json.loads(sys.argv[1]).get("rows", []):
-    if (r.get("note") or "").startswith("loadtest"): print(r.get("cidr"))' "$res"
+    if (r.get("note") or "").startswith("loadtest"): print("%s\t%s" % (r.get("cidr"), (r.get("note") or "").replace("\t", " ").replace("\n", " ")))' "$res"
 }
+# 只删 crm loadtest run 加的那种行：网段等于 crm 网络的动态地址段、且备注 loadtest 开头（审查 🟡2）；
+# 备注碰巧 loadtest 开头、网段不是这一段的（人手加的）不删，列出来让执行人自己看
 loadtest_finish() {
-  local op=$1 rows c n=0
+  local op=$1 rows cidr note range n=0 other=0
+  loadtest_stop
   loadtest_admin_off || { say "✗ 停用压测管理员失败（mysql 没在跑？）"; exit 1; }
   say "✓ 压测管理员（lt-admin@loadtest.invalid）已停用（库里没有就什么都没改）"
+  LOADTEST_NET_NAME="$(loadtest_net)" && [ -n "$LOADTEST_NET_NAME" ] || { say "✗ crm-app 没在跑：读不到 crm 网络，白名单没动"; exit 4; }
+  range="$(loadtest_range "$LOADTEST_NET_NAME")"
+  [ -n "$range" ] || { say "✗ 读不到 $LOADTEST_NET_NAME 网络的地址段，白名单没动"; exit 1; }
   rows="$(loadtest_rows)" || { say "✗ 读不到后台白名单（crm-app 没在跑？）"; exit 1; }
-  for c in $rows; do loadtest_ip remove "$c" "$op" || exit 1; n=$((n + 1)); done
-  say "✓ 后台白名单里 loadtest 开头的行删了 $n 行"
+  while IFS=$'\t' read -r cidr note; do
+    [ -n "$cidr" ] || continue
+    if [ "$cidr" = "$range" ]; then loadtest_ip remove "$cidr" "$op" || exit 1; n=$((n + 1))
+    else say "！ 没删 $cidr（备注 \"$note\"）：备注 loadtest 开头，但网段不是压测加的 $range；不是你要的就 sudo crm admin-ip remove $cidr --operator <姓名>"; other=$((other + 1)); fi
+  done <<< "$rows"
+  say "✓ 后台白名单里压测加的行（$range）删了 $n 行$([ "$other" = 0 ] || echo "；另有 $other 行备注 loadtest 开头的没动")"
+}
+# 停掉还在跑的压测容器（node 容器有固定名字；k6 容器按 run.mjs 打的标签找）。中断收尾、finish 用；没有就什么都不做
+loadtest_stop() {
+  local ids
+  ids="$( { docker ps -q -f name='^crm-loadtest-(seed|run)$'; docker ps -q -f label="$LOADTEST_K6_LABEL"; } 2>/dev/null | sort -u)" || true
+  [ -z "$ids" ] || { docker stop -t 5 $ids >/dev/null 2>&1 || true; say "停掉了还在跑的压测容器"; }
+}
+# 脚本目录、文件的属主和权限：属 root、组和其他人不能写（测试里替换它）
+loadtest_path_ok() { file_owner_ok "$1"; }
+# 核对 --scripts 目录（审查 🟡1）：每个文件都在、是普通文件（不是软链接）、属 root、组和其他人不能写，sha256 和 LOADTEST_SHA256 一致
+loadtest_check_scripts() {
+  local dir=$1 f bad
+  loadtest_path_ok "$dir" || { say "✗ --scripts 目录 $dir 要属 root、组和其他人不能写（sudo chown root:root、sudo chmod 755）：node 容器拿着 docker.sock，脚本等于 root 权限"; return 2; }
+  for f in "${LOADTEST_FILES[@]}"; do
+    [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || { say "--scripts 目录里没有 $f（或是软链接；按运维手册第 9 节下载 scripts/loadtest/ 的六个文件）"; return 2; }
+    loadtest_path_ok "$dir/$f" || { say "✗ $dir/$f 要属 root、组和其他人不能写（按运维手册第 9 节用 sudo 下载）"; return 2; }
+  done
+  if ! bad="$(cd "$dir" && printf '%s\n' "$LOADTEST_SHA256" | sha256sum -c --strict 2>/dev/null | sed -n 's/: FAILED.*$//p')" || [ -n "$bad" ]; then
+    say "✗ 压测脚本和这版 crm 工具带的校验值对不上：${bad:-（读不了）}。脚本要和正在跑的 crm-app 同一提交（运维手册第 9 节第 ① 段）；crm update 提示过\"工具版本旧\"的先换工具，再重下脚本"
+    return 2
+  fi
 }
 # docker 官方 cli 镜像里的静态 docker 程序拷到工作目录（node 镜像里没有 docker）
 loadtest_docker_cli() {
@@ -1222,9 +1266,10 @@ loadtest_node() { # $1 seed / run，其余是脚本参数
   local action=$1 work net; shift
   work="$(loadtest_work)"; net=$LOADTEST_NET_NAME
   # CRM_TOTP_KEY 只经环境变量交给容器（-e 只写名字，值不进命令行）；压测管理员的 2FA 密钥要用它加密
-  CRM_TOTP_KEY="$(env_value CRM_TOTP_KEY)" docker run --rm --name "crm-loadtest-$action" --network "$net" \
+  # --init：node 当 1 号进程收不到 Ctrl-C（1 号进程没装处理就忽略），加 init 把信号转给它（审查 🟡3）
+  CRM_TOTP_KEY="$(env_value CRM_TOTP_KEY)" docker run --rm --init --name "crm-loadtest-$action" --network "$net" \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$work/bin/docker:/usr/local/bin/docker:ro" \
-    -v "$LOADTEST_SCRIPTS:/opt/crm-loadtest:ro" -v "$CRM_HOME:$CRM_HOME:ro" -v "$work:$work" -w "$work" \
+    -v "$LOADTEST_SCRIPTS:/opt/crm-loadtest:ro" -v "$work:$work" -w "$work" \
     -e TMPDIR="$work" -e CRM_LOADTEST_PROJECT=crm -e CRM_TOTP_KEY \
     "$LOADTEST_NODE_IMAGE" node "/opt/crm-loadtest/$action.mjs" --pre-launch "$@"
 }
@@ -1250,12 +1295,13 @@ cmd_loadtest() {
   if [ "$action" = finish ]; then loadtest_finish "$op"; return 0; fi
   [ -n "$scripts" ] || loadtest_usage
   LOADTEST_SCRIPTS="$(cd "$scripts" 2>/dev/null && pwd -P)" || { say "--scripts 目录 $scripts 不存在"; exit 2; }
-  for f in "${LOADTEST_FILES[@]}"; do [ -f "$LOADTEST_SCRIPTS/$f" ] || { say "--scripts 目录里没有 $f（按运维手册第 9 节下载 scripts/loadtest/ 整个目录）"; exit 2; }; done
+  loadtest_check_scripts "$LOADTEST_SCRIPTS" || exit 2
   if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then refuse "loadtest $action" "$op" "这台机器已上线（有上线标记 $CRM_HOME/$LAUNCHED_FILE）：一律不造数、不压测"; fi
   LOADTEST_NET_NAME="$(loadtest_net)" && [ -n "$LOADTEST_NET_NAME" ] || { say "crm-app 没在跑：先等 crm update 把它起来"; exit 4; }
   mkdir -p "$(loadtest_work)" && chmod 700 "$(loadtest_work)"
   loadtest_docker_cli "$(loadtest_work)" || { say "✗ 拿不到 docker 程序（镜像 $LOADTEST_DOCKER_CLI_IMAGE 拉不下来？）"; exit 1; }
   if [ "$action" = seed ]; then
+    trap 'trap - EXIT INT TERM HUP; loadtest_stop' EXIT INT TERM HUP
     loadtest_node seed "${args[@]}" || rc=$?
     exit "$rc"
   fi
@@ -1263,9 +1309,10 @@ cmd_loadtest() {
   [ -n "$range" ] || { say "✗ 读不到 $LOADTEST_NET_NAME 网络的地址段"; exit 1; }
   say "压测前：后台白名单临时加 crm 网络的动态地址段 $range（压测容器、k6 容器都从这一段拿地址），压完删掉"
   loadtest_ip add "$range" "$op" || exit 1
-  # 压完（成功、失败、Ctrl-C 都算）删掉这一行、停用压测管理员（run.mjs 自己也停用；这里再停一次，防它被杀）。trap 里用全局变量（exit 时函数的局部变量不一定还在）
+  # 压完（成功、失败、Ctrl-C、SSH 断线都算）先停掉还在跑的压测容器，再删掉这一行、停用压测管理员（run.mjs 自己也停用；这里再停一次，防它被杀）。
+  # trap 里用全局变量（exit 时函数的局部变量不一定还在）
   LOADTEST_RANGE=$range; LOADTEST_OP=$op
-  trap 'trap - EXIT INT TERM; loadtest_ip remove "$LOADTEST_RANGE" "$LOADTEST_OP" || true; loadtest_admin_off || say "✗ 停用压测管理员失败：执行 sudo crm loadtest finish --operator <姓名>"' EXIT INT TERM
+  trap 'trap - EXIT INT TERM HUP; loadtest_stop; loadtest_ip remove "$LOADTEST_RANGE" "$LOADTEST_OP" || true; loadtest_admin_off || say "✗ 停用压测管理员失败：执行 sudo crm loadtest finish --operator <姓名>"' EXIT INT TERM HUP
   loadtest_node run "${args[@]}" || rc=$?
   say "报告：$(loadtest_work)/$(python3 -c 'import sys
 a = sys.argv[1:]
