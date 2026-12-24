@@ -11,7 +11,8 @@ import { TypesTab } from './MtPage';
  * 设置 › 账户类型、设置 › 应急开关（第 2 批收尾，#46 偏离第 2、3 条改回原型 v6 的 settings 页）。
  * - 账户类型（/settings/account-types）：看和改都要 XT-02"账户类型（含杠杆档位）"，改要写原因（★）。以前在 MT5 页的标签里。
  * - 应急开关（/settings/switches）：XT-05 ★。现在做好三项——注册（AC-01-06：关掉后门户注册页显示原因、发不了验证码，已有客户照常登录）、
- *   开户（以前在 MT5 页开户单标签上的"暂停开户"）、入金（B3-1、AC-04-03：关掉后门户入金页隐藏地址并显示原因）。出金、划转 / 互转、提佣第 3～5 批再加。
+ *   开户（以前在 MT5 页开户单标签上的"暂停开户"）、入金（B3-1、AC-04-03：关掉后门户入金页隐藏地址并显示原因）、出金（B4-4）、
+ *   划转 / 互转（第七批验收插队：恢复数据后 TRANSFER_ENABLED 被写成 0，要在这里打开；待确认 / 孤儿差异没处理完时后端 409）。提佣开关还没有。
  *   关要写原因；开关和原因都进审计（高危）。
  */
 export function AccountTypesSettingsPage() {
@@ -36,10 +37,12 @@ interface Switches {
   /** B3-1：GET/PUT /api/admin/settings/deposit 的回应（AdminDepositSettingsController.View） */
   deposit: { enabled: boolean; reason: string | null; chains: string[] };
   /** B4-4：GET/PUT /api/admin/settings/withdraw（AdminWithdrawSettingsController） */
-  withdraw: { enabled: boolean; min: number; maxPerTx: number; maxPerDay: number; makeupHoldHours: number; ratePerMinute: number };
+  withdraw: { enabled: boolean; min: number; maxPerTx: number; maxPerDay: number; makeupHoldHours: number; ratePerMinute: number; emailChangeHoldHours: number };
+  /** 第七批验收插队：GET/PUT /api/admin/settings/transfer（AdminTransferSettingsController） */
+  transfer: { enabled: boolean };
 }
 
-type Which = 'register' | 'open' | 'deposit' | 'withdraw';
+type Which = 'register' | 'open' | 'deposit' | 'withdraw' | 'transfer';
 
 export function SwitchesPage() {
   const me = useMe();
@@ -58,13 +61,14 @@ function SwitchList() {
   const load = useCallback(async () => {
     setError('');
     try {
-      const [register, open, deposit, withdraw] = await Promise.all([
+      const [register, open, deposit, withdraw, transfer] = await Promise.all([
         api<{ paused: boolean; reason: string }>('/api/admin/register/switch'),
         api<{ paused: boolean }>('/api/admin/mt/open/pause'),
         api<Switches['deposit']>('/api/admin/settings/deposit'),
         api<Switches['withdraw']>('/api/admin/settings/withdraw'),
+        api<Switches['transfer']>('/api/admin/settings/transfer'),
       ]);
-      setV({ register, open, deposit, withdraw });
+      setV({ register, open, deposit, withdraw, transfer });
       setWd(withdraw);
     } catch (e) {
       setError(errorText(t, e));
@@ -74,7 +78,8 @@ function SwitchList() {
     void load();
   }, [load]);
   // 入金开关的后端字段是 enabled（B3-1 先行实现），页面上和其它开关一样按"关 / 开"显示
-  const paused = (w: Which) => (v ? (w === 'deposit' ? !v.deposit.enabled : w === 'withdraw' ? !v.withdraw.enabled : v[w].paused) : false);
+  const paused = (w: Which) =>
+    v ? (w === 'deposit' ? !v.deposit.enabled : w === 'withdraw' ? !v.withdraw.enabled : w === 'transfer' ? !v.transfer.enabled : v[w].paused) : false;
   const row = (w: Which) => (
     <div className="todo sw-row" key={w} data-testid={`sw-${w}`}>
       <div className="tmain">
@@ -83,6 +88,7 @@ function SwitchList() {
         {w === 'register' && v?.register.paused && <div className="subtle red" data-testid="sw-register-reason">{t('sw.reason', { why: v.register.reason })}</div>}
         {w === 'deposit' && v && !v.deposit.enabled && <div className="subtle red" data-testid="sw-deposit-reason">{t('sw.reason', { why: v.deposit.reason ?? '' })}</div>}
         {w === 'withdraw' && v && !v.withdraw.enabled && <div className="subtle red" data-testid="sw-withdraw-reason">{t('sw.reason', { why: t('sw.withdrawOff') })}</div>}
+        {w === 'transfer' && v && !v.transfer.enabled && <div className="subtle red" data-testid="sw-transfer-reason">{t('sw.transferOff')}</div>}
       </div>
       {paused(w) ? <Tag color="red">{t('sw.off')}</Tag> : <Tag color="green">{t('sw.on')}</Tag>}
       <Button size="small" danger={!paused(w)} onClick={() => setEditing(w)} data-testid={`sw-${w}-btn`}>
@@ -107,6 +113,7 @@ function SwitchList() {
           {row('open')}
           {row('deposit')}
           {row('withdraw')}
+          {row('transfer')}
           {wd && (
             <div className="card" data-testid="sw-withdraw-limits" style={{ marginTop: 12 }}>
               <b>{t('sw.withdrawLimits')}</b>
@@ -122,6 +129,9 @@ function SwitchList() {
                   onChange={(x) => setWd({ ...wd, makeupHoldHours: Number(x ?? 1) })} data-testid="sw-wd-hold" /></label>
                 <label>{t('sw.wdRate')}<InputNumber min={1} max={60} precision={0} value={wd.ratePerMinute}
                   onChange={(x) => setWd({ ...wd, ratePerMinute: Number(x ?? 1) })} data-testid="sw-wd-rate" /></label>
+                {/* B7-7（R-05-02、AC-05-53）：改邮箱后多少小时内不能出金，默认 24 */}
+                <label>{t('sw.wdEmailHold')}<InputNumber min={1} max={168} precision={0} value={wd.emailChangeHoldHours}
+                  onChange={(x) => setWd({ ...wd, emailChangeHoldHours: Number(x ?? 1) })} data-testid="sw-wd-email-hold" /></label>
               </Space>
               <div style={{ marginTop: 8 }}>
                 <Button size="small" onClick={() => setLimitsOpen(true)} data-testid="sw-wd-save">{t('sw.saveLimits')}</Button>
@@ -158,7 +168,8 @@ function SwitchList() {
           if (w === 'register') await api('/api/admin/register/switch', { paused: off, reason });
           else if (w === 'open') await api('/api/admin/mt/open/pause', { paused: off, reason });
           else if (w === 'deposit') await api('/api/admin/settings/deposit', { enabled: !off, reason: off ? reason : '' }, 'PUT');
-          else await api('/api/admin/settings/withdraw', { enabled: !off, reason }, 'PUT');
+          else if (w === 'withdraw') await api('/api/admin/settings/withdraw', { enabled: !off, reason }, 'PUT');
+          else await api('/api/admin/settings/transfer', { enabled: !off, reason }, 'PUT');
           setEditing(null);
           setDone(off ? t('sw.offDone', { what: t(`sw.${w}`) }) : t('sw.onDone', { what: t(`sw.${w}`) }));
           await load();

@@ -38,6 +38,32 @@ class AdminLoginTest extends AdminTestSupport {
   }
 
   @Test
+  @DisplayName("B8-5（07 页第 4 节第 3 条）2FA 绕不过去：只过密码这一步不发会话 Cookie；把登录凭据当会话 Cookie 用 401；2FA 码错不发 Cookie、不多出会话；凭据换不了别人的会话")
+  void 绕过2FA() throws Exception {
+    // #145 残留行检查：本用例（B8-5 新加）造的客户、员工、资金单用例结束删掉，不进存量名单
+    app.crm.arch.LeftoverRowsGuard.Marks rowMarks = app.crm.arch.TestRows.mark();
+    try {
+      allowIp("203.0.113.0/24");
+      Staff f9 = staff("fn", "F9");
+      Staff other = staff("fn", "F8");
+      var pw = postJson("/api/admin/auth/login", OFFICE_IP, Map.of("email", f9.email(), "password", PASSWORD)).andExpect(status().isOk()).andReturn();
+      assertThat(pw.getResponse().getCookie(AdminInterceptor.COOKIE)).as("密码这一步不发会话").isNull();
+      String ticket = body(pw).get("ticket").asString();
+      getAs("/api/admin/me", OFFICE_IP, new Cookie(AdminInterceptor.COOKIE, ticket)).andExpect(status().isUnauthorized());
+      var bad = postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", ticket, "code", wrongCode(f9.secret()))).andReturn();
+      assertThat(bad.getResponse().getStatus()).as("2FA 码错").isNotEqualTo(200);
+      assertThat(bad.getResponse().getCookie(AdminInterceptor.COOKIE)).isNull();
+      // 拿 F9 的凭据配 F8 的 2FA 码：凭据是谁的就只认谁的码
+      var cross = postJson("/api/admin/auth/totp", OFFICE_IP, Map.of("ticket", ticket, "code", code(other))).andReturn();
+      assertThat(cross.getResponse().getCookie(AdminInterceptor.COOKIE)).isNull();
+      assertThat(liveSessions(f9.id()) + liveSessions(other.id())).as("没多出会话").isZero();
+  
+    } finally {
+      app.crm.arch.TestRows.deleteSince(rowMarks);
+    }
+  }
+
+  @Test
   @DisplayName("没登录、乱填 Cookie 调后台接口 → 401 请重新登录")
   void 没登录() throws Exception {
     getAs("/api/admin/me", OFFICE_IP).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.message").value("请重新登录"));

@@ -25,7 +25,15 @@ public interface Customers {
 
   /** 客户的公开视图（不含密码哈希、证件号这类不给别的模块看的东西） */
   record Customer(long id, String no, String email, String name, String countryCode, String status, Long parentIbId, Long salesId, boolean kycLocked,
-      int failedCount, LocalDateTime lockedUntil, LocalDateTime createdAt) {}
+      int failedCount, LocalDateTime lockedUntil, LocalDateTime createdAt) {
+    /**
+     * 审计经办人 / 审批发起人显示名（audit_log.actor_name、approval.initiator_name 都非空）：姓名空白时用客户号。
+     * 门户注册不收姓名、KYC 通过也不回写，自己注册的客户姓名就是空的（crm-nameless-withdraw#1；以前开户、改杠杆、提佣各自兜底，出金漏了 → 500）
+     */
+    public String auditName() {
+      return name == null || name.isBlank() ? no : name;
+    }
+  }
 
   /**
    * 注册时写进去的东西；parentIbId、salesId、promoCode 由注册流程按推广链接算好。
@@ -74,6 +82,7 @@ public interface Customers {
    */
   boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn);
 
+
   /**
    * 在调用方事务里锁这个客户行（{@code SELECT … FOR UPDATE OF c}，全局锁顺序"客户行"层，排在"钱包"之前；第 3 批 B3-3 登记）。
    * 给回调入账用：同一客户的几笔入金排队，事务里第一件事就锁（在建钱包、建入金单之前，免得入金单的外键先给客户行加了共享锁、两边再升级成排他锁互等）。
@@ -90,8 +99,32 @@ public interface Customers {
    */
   Locked lockAndRead(long id);
 
+  /**
+   * 在<b>自己的新事务</b>（REQUIRES_NEW）里：第一步锁这位客户的客户行，再跑 body（写这位客户的站内信之类），提交（#177 方向 B）。
+   * 给提交后监听器（AFTER_COMMIT）、几位客户各发一条的地方用：一位一个事务，不会同时拿着几位客户的锁互等。
+   * body 只许写这一位客户的带客户外键的行。
+   */
+  void inOwnTxLocked(long customerId, Runnable body);
+
+  /**
+   * #177 方向 B：按 id 升序锁一组客户行（去重、跳过 null 和本事务已锁过的）。凡一个事务要写几位客户的带客户外键的行（站内信、业绩……），
+   * 第一步用它把这几位一起锁上，免得两个事务各锁一位再互等。必须在事务里调；有不存在的客户回 404。
+   * 本事务已锁过比这组里最小 id 还大的客户时抛 {@link CustomerLocks.OrderRetry}（顺序已经乱了，调用方在最外层事务边界整体重试，见 {@link CustomerLocks#retrying}）。
+   */
+  void lockAll(java.util.Collection<Long> ids);
+
+  /**
+   * #177 方向 B 复审 ②：锁本人和上级 IB（升序）。{@code guessedParent} 是事务外普通读到的上级；锁住本人后按<b>锁住时</b>读到的上级核对：
+   * 一样（或新上级比已锁的都大，可以接着按升序锁）就返回锁住的行；新上级比已锁的小 → 抛 {@link CustomerLocks.OrderRetry}，
+   * 调用方在最外层事务边界整体回滚重试（带上 {@link CustomerLocks.OrderRetry#parentIbId()} 作为新的猜测）。
+   */
+  Locked lockWithParent(long id, Long guessedParent);
+
   /** 认证过没有（普通读，页面提示用） */
   boolean kycVerified(long id);
+
+  /** 最近一次改邮箱的时刻（UTC，第 7 批 B7-7）；没改过或没有这个客户是 null。出金提交判"改邮箱后 N 小时内不能出金"用 */
+  LocalDateTime emailChangedAt(long id);
 
   /**
    * 改客户的默认上级（{@code customer.parent_ib_id} 存的是上级 IB 的<b>客户 id</b>，空 = 没有上级；第 5 批 B5-6 IB 申请通过时、
@@ -112,6 +145,12 @@ public interface Customers {
    * @param atUtc 到账时刻（UTC）
    */
   boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc);
+
+  /**
+   * 同 {@link #markFirstDeposit}，调用方事务<b>已经锁着</b>这位客户的客户行，不再重锁（入金入账：锁客户行后先加锁读回调记录，
+   * 再重锁客户行会排在「回调记录」层之后，违反锁顺序；规则 15 #8，crm-rule15-legacy#1 PR②）。本事务没锁这位客户抛 {@link IllegalStateException}
+   */
+  boolean markFirstDepositLocked(long id, long depositId, LocalDateTime atUtc);
 
   /**
    * 冲正掉首次入金时清空 FTD（技术方案 5.7"冲正掉 FTD 那一笔时两列清空，下一笔到账的入金成为新的 FTD"、7.7、说明书 R-04-13；第 3 批 B3-4 登记）。

@@ -118,6 +118,68 @@ public class ApprovalCenter {
     return ClockConfig.utc(clock).truncatedTo(ChronoUnit.MILLIS);
   }
 
+  /**
+   * 事务外定位一张单（规则 15，"RR 快照早于加锁"第 7 次）：普通读审批单，只用它不会变的字段（单号、类型、关联对象、发起人）找到要先锁的业务单；
+   * 没有这张单、类型认不出 → 404。之后在调用方新开的事务里按 角色 → 权限点 → 员工 → 业务单 → 审批单 加锁，状态等会变的字段一律从加锁读拿。
+   * 在事务里调（测试把整段并进外层事务）照样能用，只是快照会定在加锁之前——生产代码由 LockOrder 规则 15（PlainReadFirstTest）拦。
+   */
+  public Located locate(long id) {
+    Approval p = repo.peek(id);
+    Kind k = p == null ? null : kind(p.type());
+    if (k == null) throw notFound();
+    return located(p, k);
+  }
+
+  /**
+   * 夏令时结束那一小时（R-16-10）在定位时就判好（规则 15，crm-rule15-legacy#1 PR②：以前在审批事务里锁完单子后才读 clock_sample 取偏差，
+   * 这次普通读定了快照、之后处理器还要锁钱包）。只给会产生生效时刻的类型读；处理器里 {@link EffectiveTime#forReview()} 取生效时刻时再判一次、以那次为准（10.5 第 3 条）
+   */
+  private Located located(Approval p, Kind k) {
+    return new Located(p, k, k.handler().producesEffectiveTime() && effectiveTime.inDstEndHourNow());
+  }
+
+  /**
+   * 事务外定位好的一张单（{@link #locate}、{@link #locateByCustomer}）：普通读到的审批单（只用不会变的字段）和类型配置（审核权限点、是否启用）。
+   * 带进事务里的 claim / approve / reject / withdraw / release / suspend / unsuspend，事务里不再普通读审批单和类型表（规则 15）。
+   */
+  public static final class Located {
+    private final Approval approval;
+    private final Kind kind;
+    /** 定位时判的"通过要灰"：会产生生效时刻、而且按 MT5 时钟在夏令时结束那一小时里（{@link #located}） */
+    private final boolean dstEndHour;
+
+    private Located(Approval approval, Kind kind, boolean dstEndHour) {
+      this.approval = approval;
+      this.kind = kind;
+      this.dstEndHour = dstEndHour;
+    }
+
+    public Approval approval() {
+      return approval;
+    }
+  }
+
+  /** 事务外按类型 + 关联对象定位客户自己发起的单（门户撤回；规则 15）：没有、不是这位客户发起的一律 404 */
+  public Located locateByCustomer(String type, String refId, long customerId) {
+    return byCustomer(type, refId, customerId);
+  }
+
+  private Located byCustomer(String type, String refId, long customerId) {
+    Long id = repo.idByRef(type, refId);
+    Approval peek = id == null ? null : repo.peek(id);
+    Kind k = peek == null ? null : kind(peek.type());
+    if (k == null) throw notFound();
+    if (!Approval.BY_CUSTOMER.equals(peek.initiatorType()) || peek.initiatorId() == null || peek.initiatorId() != customerId) throw notFound();
+    return located(peek, k);
+  }
+
+  /** 事务里按单号找（旧写法，测试和挂起类接口用）：普通读审批单 + 类型表，快照定在这里 */
+  private Located inTx(long id) {
+    Approval p = repo.peek(id);
+    Kind k = p == null ? null : kind(p.type());
+    return k == null ? null : located(p, k);
+  }
+
   private static void requireTx() {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("审批中心的写操作要在调用方的事务里调");
   }
@@ -175,6 +237,14 @@ public class ApprovalCenter {
     return docNo.next(DocNo.Type.APR, ServerTime.serverDay(now().toInstant(ZoneOffset.UTC)));
   }
 
+  /**
+   * 业务单在审时改了建单时写进 payload 的东西（IB 申请审核人改所选上级，#183 审查 🟡5）：在调用方事务里把还没结束的审批单 payload 换成新的；
+   * 审批单已结束（通过 / 驳回 / 撤回）改不到抛 409 STATE_CHANGED
+   */
+  public void updatePayload(String type, String no, String payloadJson) {
+    if (!repo.setPayload(no, type, payloadJson)) throw new BizException(409, "STATE_CHANGED", "审批单状态已变化，请刷新");
+  }
+
   /** 用事务外取好的单号（{@link #allocateNo}）建单；别的和 {@link #create(String, String, String, String, String, Long, String, Actor, String)} 一样 */
   public long createWithNo(String no, String type, String refId, String summary, String payloadJson, String initiatorType, Long initiatorId, String initiatorName,
       Actor actor, String ip) {
@@ -226,10 +296,15 @@ public class ApprovalCenter {
    * r 为空是系统 / 测试接口（挂起、解除挂起），不判。普通读之后权限点不会再变：调用方已经按全局顺序给操作人的角色、权限点加了共享锁
    */
   private Locked lock(long id, Reviewer r) {
-    Approval peek = repo.peek(id);
-    if (peek == null) throw notFound();
-    Kind k = kind(peek.type());
-    if (k == null) throw notFound();
+    return lock(inTx(id), r);
+  }
+
+  /** 同上，单子已在事务外定位好（{@link #locate}）：这里不再普通读，第一句就是处理器锁业务单 */
+  private Locked lock(Located located, Reviewer r) {
+    if (located == null) throw notFound();
+    Approval peek = located.approval;
+    long id = peek.id();
+    Kind k = located.kind;
     if (r != null && !visible(r, peek, k)) throw notFound();
     Object subject = k.handler().lockSubject(peek);
     Approval a = repo.lockForUpdate(id);
@@ -240,14 +315,55 @@ public class ApprovalCenter {
     return new BizException(404, "NOT_FOUND", "没有这张审批单");
   }
 
+  /**
+   * 管理员一个人就可以做所有事情（已定：Amos 12-23）：管理员（预置角色 sa 超管，{@link Reviewer#superAdmin}；测试管理员不能审批、不算）
+   * 自己发起的单可以自己领取、通过、驳回。非管理员照旧拦"不能审自己发起的单"。各类型自己的分人规则（{@link ApprovalTypeHandler#reviewerBlocked}）由处理器自己对管理员放行。
+   */
+  static boolean adminAlone(Reviewer r) {
+    return r.superAdmin();
+  }
+
+  /** 审计 after 里的"管理员单人完成"标记（{@link #ADMIN_ALONE_KEY}）：管理员审自己发起的单时加上 */
+  public static final String ADMIN_ALONE_KEY = "adminAlone";
+  public static final String ADMIN_ALONE_TEXT = "管理员单人完成（自己发起、自己审）";
+
+  private static Map<String, Object> after(Reviewer r, Approval a, String status) {
+    if (!(adminAlone(r) && a.initiatedByStaff(r.staffId()))) return Map.of("status", status);
+    return Map.of("status", status, ADMIN_ALONE_KEY, ADMIN_ALONE_TEXT);
+  }
+
   /** 这个人现在能不能动这张单：能 → null，不能 → 原因码（列表的"去审"、详情的提示、执行时都用这一个判断） */
   String blocker(Reviewer r, Approval a, Kind k, LocalDateTime now) {
+    String why = commonBlocker(r, a, k);
+    if (why != null) return why;
+    String typeRule = k.handler().reviewerBlocked(r, a);
+    if (typeRule != null) return typeRule;
+    return claimedByOther(r, a, now);
+  }
+
+  /**
+   * 同 {@link #blocker}，审批事务里（领取、通过、驳回，单子已锁）用：类型规则走 {@link ApprovalTypeHandler#reviewerBlockedLocked}，
+   * 拿 lockSubject 锁住时读的数据，不普通读（规则 15，crm-rule15-legacy#1）。两条路分开写，不用一个方法里分支（静态检查按调用链走）
+   */
+  private String lockedBlocker(Reviewer r, Locked l, LocalDateTime now) {
+    String why = commonBlocker(r, l.a(), l.k());
+    if (why != null) return why;
+    String typeRule = l.k().handler().reviewerBlockedLocked(r, l.a(), l.subject());
+    if (typeRule != null) return typeRule;
+    return claimedByOther(r, l.a(), now);
+  }
+
+  private String commonBlocker(Reviewer r, Approval a, Kind k) {
     if (Approval.WITHDRAWN.equals(a.status())) return "WITHDRAWN";
     if (a.finished()) return "FINISHED";
     if (Approval.SUSPENDED.equals(a.status())) return "SUSPENDED";
     if (!r.canReview(k.row().reviewPerm())) return "NO_PERMISSION";
-    if (a.initiatedByStaff(r.staffId())) return "SELF_INITIATED";
+    if (a.initiatedByStaff(r.staffId()) && !adminAlone(r)) return "SELF_INITIATED";
     if (selfCustomer(r, a, k)) return "SELF_CUSTOMER";
+    return null;
+  }
+
+  private String claimedByOther(Reviewer r, Approval a, LocalDateTime now) {
     if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() != r.staffId() && !expired(a, now)) return "CLAIMED_BY_OTHER";
     return null;
   }
@@ -262,6 +378,15 @@ public class ApprovalCenter {
     if (Approval.BY_CUSTOMER.equals(a.initiatorType()) && me.equals(a.initiatorId())) return true;
     List<Long> involved = k.handler().involvedCustomers(a);
     return involved != null && involved.contains(me);
+  }
+
+  private static final java.util.Set<String> CENTER_CODES =
+      java.util.Set.of("WITHDRAWN", "FINISHED", "SUSPENDED", "NO_PERMISSION", "SELF_INITIATED", "SELF_CUSTOMER", "CLAIMED_BY_OTHER");
+
+  /** 同下，类型处理器自己的原因码（{@link ApprovalTypeHandler#reviewerBlocked}）回 409 + 处理器给的提示 */
+  private static BizException refuse(String code, Approval a, Kind k) {
+    if (CENTER_CODES.contains(code)) return refuse(code, a);
+    return new BizException(409, code, k.handler().reviewerBlockedText(code));
   }
 
   private static BizException refuse(String code, Approval a) {
@@ -283,16 +408,23 @@ public class ApprovalCenter {
    */
   public boolean claim(Reviewer r, long id) {
     requireTx();
-    Locked l = lock(id, r);
+    return claim(r, inTx(id));
+  }
+
+  /** 领取，单子已在事务外定位（{@link #locate}，规则 15） */
+  public boolean claim(Reviewer r, Located located) {
+    requireTx();
+    Locked l = lock(located, r);
+    long id = l.a().id();
     Approval a = l.a();
     LocalDateTime now = now();
-    String why = blocker(r, a, l.k(), now);
-    if (why != null) throw refuse(why, a);
+    String why = lockedBlocker(r, l, now);
+    if (why != null) throw refuse(why, a, l.k());
     if (Approval.CLAIMED.equals(a.status()) && a.claimedBy() != null && a.claimedBy() == r.staffId() && !expired(a, now)) return false;
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, Actor.system(), null, WHY_TIMEOUT);
     if (!repo.claim(id, r.staffId(), r.name(), now)) throw stateChanged();
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "领取", Map.of("status", a.status()),
-        Map.of("status", Approval.CLAIMED), null, r.ip(), null, false));
+        after(r, a, Approval.CLAIMED), null, r.ip(), null, false));
     return true;
   }
 
@@ -322,6 +454,17 @@ public class ApprovalCenter {
     }
   }
 
+  /** 批量领取里的一张，单子已在事务外定位（{@link #locate}，规则 15） */
+  public String claimOne(Reviewer r, Located located) {
+    requireTx();
+    try {
+      claim(r, located);
+      return "OK";
+    } catch (BizException e) {
+      return e.code();
+    }
+  }
+
   /** 批量领取的结果：领到几张、跳过几张、每张的原因码（codes 和 sorted 一一对应） */
   public static Map<String, Object> batchResult(List<Long> sorted, List<String> codes) {
     int ok = 0;
@@ -336,7 +479,13 @@ public class ApprovalCenter {
   /** 放弃领取（原型"放弃领取"）：只有自己领着的能放 */
   public void release(Reviewer r, long id) {
     requireTx();
-    Approval a = lock(id, r).a();
+    release(r, inTx(id));
+  }
+
+  /** 放弃领取，单子已在事务外定位（{@link #locate}，规则 15） */
+  public void release(Reviewer r, Located located) {
+    requireTx();
+    Approval a = lock(located, r).a();
     if (!Approval.CLAIMED.equals(a.status()) || a.claimedBy() == null || a.claimedBy() != r.staffId()) {
       throw new BizException(409, "NOT_CLAIMED", "这张单不在你手上（可能已被释放）");
     }
@@ -425,12 +574,12 @@ public class ApprovalCenter {
   // ------------------------------------------------------------------ 通过、驳回、撤回
 
   /** 通过 / 驳回前的共同检查：锁好、状态对、是自己领着的、没过期（过期 → 放回并抛 ClaimExpiredException） */
-  private Locked forDecision(Reviewer r, long id) {
-    Locked l = lock(id, r);
+  private Locked forDecision(Reviewer r, Located located) {
+    Locked l = lock(located, r);
     Approval a = l.a();
     LocalDateTime now = now();
-    String why = blocker(r, a, l.k(), now);
-    if (why != null) throw refuse(why, a);
+    String why = lockedBlocker(r, l, now);
+    if (why != null) throw refuse(why, a, l.k());
     // 待领取：已被释放（定时任务、领取人被禁用 / 改权限、自己放弃），或者根本没领过——都要重新领取（AC-16-54）
     if (Approval.PENDING.equals(a.status())) throw new ClaimExpiredException();
     if (a.claimedBy() == null || a.claimedBy() != r.staffId()) {
@@ -462,9 +611,16 @@ public class ApprovalCenter {
    */
   public void approve(Reviewer r, long id, String note) {
     requireTx();
-    Locked l = forDecision(r, id);
+    approve(r, inTx(id), note);
+  }
+
+  /** 通过，单子已在事务外定位（{@link #locate}，规则 15） */
+  public void approve(Reviewer r, Located located, String note) {
+    requireTx();
+    Locked l = forDecision(r, located);
     Approval a = l.a();
-    if (dstLocked(l.k())) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
+    long id = a.id();
+    if (located.dstEndHour) throw new BizException(409, EffectiveTime.DST_END_HOUR, EffectiveTime.DST_END_HOUR_TEXT);
     String why = note == null || note.isBlank() ? null : checkReason(note, REASON_MAX);
     String need = l.k().handler().approveNoteRequired(a, l.subject());
     if (need != null && why == null) {
@@ -479,7 +635,7 @@ public class ApprovalCenter {
       throw new BizException(409, "HANDLER_REJECTED", "不能通过：" + e.getMessage(), Map.<String, Object>of("why", e.code()));
     }
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "通过", Map.of("status", Approval.CLAIMED),
-        Map.of("status", Approval.APPROVED), null, r.ip(), why, false));
+        after(r, a, Approval.APPROVED), null, r.ip(), why, false));
     java.math.BigDecimal amount = l.k().handler().approvedAmount(a, l.subject());
     ApprovalFinished f = finished(l.k(), a, Approval.APPROVED, r.staffId(), null);
     events.publishEvent(amount == null ? f : new ApprovalFinished(f.approvalId(), f.no(), f.type(), f.typeNameZh(), f.typeNameEn(), f.typeNotifies(), f.result(),
@@ -503,16 +659,24 @@ public class ApprovalCenter {
    */
   public void reject(Reviewer r, long id, String reason, java.util.function.Consumer<Approval> afterLocked) {
     requireTx();
+    checkReason(reason, REASON_MAX);
+    reject(r, inTx(id), reason, afterLocked);
+  }
+
+  /** 驳回，单子已在事务外定位（{@link #locate}，规则 15） */
+  public void reject(Reviewer r, Located located, String reason, java.util.function.Consumer<Approval> afterLocked) {
+    requireTx();
     String why = checkReason(reason, REASON_MAX);
-    Locked l = forDecision(r, id);
+    Locked l = forDecision(r, located);
     Approval a = l.a();
+    long id = a.id();
     afterLocked.accept(a);
     LocalDateTime now = now();
     if (!repo.finish(id, Approval.REJECTED, r.staffId(), why, now)) throw stateChanged();
     repo.insertStep(id, r.staffId(), r.name(), Approval.REJECTED, why, now);
     l.k().handler().onRejected(a, r, why, l.subject());
     audit.write(new Entry(Actor.staff(r.staffId(), r.name()), CATEGORY, OBJECT, String.valueOf(id), "驳回", Map.of("status", Approval.CLAIMED),
-        Map.of("status", Approval.REJECTED), null, r.ip(), why, false));
+        after(r, a, Approval.REJECTED), null, r.ip(), why, false));
     events.publishEvent(finished(l.k(), a, Approval.REJECTED, r.staffId(), why));
   }
 
@@ -529,13 +693,19 @@ public class ApprovalCenter {
    */
   public void withdraw(Reviewer r, long id) {
     requireTx();
-    Approval peek = repo.peek(id);
-    if (peek == null) throw notFound();
-    Kind pk = kind(peek.type());
+    withdraw(r, inTx(id));
+  }
+
+  /** 撤回，单子已在事务外定位（{@link #locate}，规则 15） */
+  public void withdraw(Reviewer r, Located located) {
+    requireTx();
+    if (located == null) throw notFound();
+    Approval peek = located.approval;
+    Kind pk = located.kind;
     // 先判看不看得到（看不到 → 404，和详情一致），再判是不是发起人（看得到、不是发起人 → 403），都在锁业务单之前（🟡1）
     if (pk == null || !visible(r, peek, pk)) throw notFound();
     if (!peek.initiatedByStaff(r.staffId())) throw new BizException(403, "NOT_INITIATOR", "只有发起人能撤回");
-    doWithdraw(lock(id, r), Actor.staff(r.staffId(), r.name()), r.name(), r.ip(), false);
+    doWithdraw(lock(located, r), Actor.staff(r.staffId(), r.name()), r.name(), r.ip(), false);
   }
 
   /**
@@ -545,11 +715,16 @@ public class ApprovalCenter {
    */
   public void withdrawByCustomer(String type, String refId, long customerId, Actor actor, String ip) {
     requireTx();
-    Long id = repo.idByRef(type, refId);
-    Approval peek = id == null ? null : repo.peek(id);
-    if (peek == null || kind(peek.type()) == null) throw notFound();
-    if (!Approval.BY_CUSTOMER.equals(peek.initiatorType()) || peek.initiatorId() == null || peek.initiatorId() != customerId) throw notFound();
-    doWithdraw(lock(id, null), actor, actor.name(), ip, true);
+    withdrawByCustomer(byCustomer(type, refId, customerId), actor, ip);
+  }
+
+  /**
+   * 客户撤回，单子已在事务外定位（{@link #locateByCustomer}，规则 15："RR 快照早于加锁"第 7 次，事务里第一句就是处理器锁业务单）。
+   * 生产代码一律先 locateByCustomer、再开事务调这里；上面按类型 + 关联对象在事务里找的写法只留给测试。
+   */
+  public void withdrawByCustomer(Located located, Actor actor, String ip) {
+    requireTx();
+    doWithdraw(lock(located, null), actor, actor.name(), ip, true);
   }
 
   /** 撤回的共同部分（锁好之后）：状态判断、解除挂起、改状态、交回处理器、审计、结果事件。byCustomer：回应里不带领取的员工名（不给客户看员工姓名） */
@@ -589,45 +764,12 @@ public class ApprovalCenter {
     return suspendLocked(a, why, actor, ip);
   }
 
-  /**
-   * 风控加限制专用：调用方已经锁住客户行，这里只锁审批单和挂起原因行，不碰业务单（fund_tx 状态不动）。
-   * 供 {@code RiskRestrictionService} 使用，避免通用 {@link #suspend} 去分派所有业务处理器、把客户 / 认证单锁带进同一事务。
-   * 只允许 WITHDRAW，其他类型一律 404；检查、释放领取、审计和 {@link #suspend} 完全共用。
-   */
-  public long suspendRestriction(long id, String reason, Actor actor, String ip) {
+  /** 挂起，单子已在事务外定位（{@link #locate}，规则 15） */
+  public long suspend(Located located, String reason, Actor actor, String ip) {
     requireTx();
     String why = checkSuspendReason(reason);
-    Approval a = repo.lockForUpdate(id);
-    if (a == null || !"WITHDRAW".equals(a.type())) throw notFound();
-    if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
-    if (a.finished()) throw refuse("FINISHED", a);
-    // 审批单行锁已经把同一张单的挂起 / 解除串起来；这里不再锁挂起原因行，锁顺序只到审批单
-    LocalDateTime now = now();
-    if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, ip, WHY_SUSPENDED);
-    long sid = repo.insertSuspend(id, why, actor.name(), now);
-    if (!repo.setSuspended(id)) throw stateChanged();
-    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "挂起", Map.of("status", a.status()), Map.of("status", Approval.SUSPENDED, "suspendId", sid),
-        null, ip, why, false));
-    return sid;
-  }
-
-  /** 风控解除专用：只锁审批单，不锁业务单；挂起原因用非加锁读（审批单行锁已经串行化），去掉 suspendId 对应的那条。 */
-  public int unsuspendRestriction(long id, long suspendId, Actor actor, String ip) {    requireTx();
-    Approval a = repo.lockForUpdate(id);
-    if (a == null || !"WITHDRAW".equals(a.type())) throw notFound();
-    List<Suspend> active = repo.activeSuspends(id);
-    Suspend s = active.stream().filter(x -> x.id() == suspendId).findFirst().orElse(null);
-    if (s == null) throw new BizException(404, "SUSPEND_NOT_FOUND", "没有这个挂起原因，或已经解除");
-    LocalDateTime now = now();
-    if (!repo.removeSuspend(suspendId, actor.name(), now)) throw stateChanged();
-    int left = active.size() - 1;
-    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(id)) throw stateChanged();
-    Map<String, Object> after = new LinkedHashMap<>();
-    after.put("status", left == 0 ? Approval.PENDING : a.status());
-    after.put("suspendId", suspendId);
-    after.put("left", left);
-    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "解除挂起", Map.of("status", a.status()), after, null, ip, s.reason(), false));
-    return left;
+    Approval a = lock(located, null).a();
+    return suspendLocked(a, why, actor, ip);
   }
 
   /**
@@ -643,14 +785,56 @@ public class ApprovalCenter {
    * 调用方已按全局锁顺序锁好排在审批单之前的行；这里锁审批单 → 原因行。没有审批单、已撤回 / 已结束、已有同代码未撤原因时返回 false。
    */
   public boolean addSuspendCoded(String type, String refId, String code, String reason, Actor actor) {
+    return addSuspendCodedAll(type, List.of(refId), code, reason, actor, false) == 1;
+  }
+
+  /** 一批出金单的审批单各加一个带代码的挂起原因（按客户挂起：风控、冲正、恢复后差异）；两段式见 {@link #addSuspendCodedAll}。返回加了几张 */
+  public int addSuspendForWithdrawals(List<Long> withdrawalIds, String code, String reason, Actor actor) {
+    return addSuspendCodedAll("WITHDRAW", withdrawalIds.stream().map(String::valueOf).toList(), code, reason, actor, true);
+  }
+
+  /**
+   * 一批业务单的审批单各加一个带代码的挂起原因。<b>两段式</b>（rule15-fix，规则 15 #21）：先按传进来的顺序锁完所有审批单（审批单层），
+   * 再逐张加锁读还挂着的原因（挂起原因层）、插原因。以前逐张"锁审批单 → 普通读原因"：第一张的普通读定下快照，之后锁的审批单、出金上的原因读的都是旧状态；
+   * 改成逐张加锁读又会"锁过原因行再锁下一张审批单"，违反全局锁顺序。没有审批单、已撤回 / 已结束、已有同代码未撤原因的跳过；
+   * {@code skipChanged} 为真时，某一张状态已变（FINISHED / WITHDRAWN / STATE_CHANGED）只跳过这一张（按客户挂起的老行为），否则照抛。
+   */
+  public int addSuspendCodedAll(String type, List<String> refIds, String code, String reason, Actor actor, boolean skipChanged) {
     requireTx();
-    Approval a = repo.lockForUpdate(type, refId);
-    if (a == null || Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
-    List<Suspend> active = repo.activeSuspends(a.id());
-    if (active.stream().anyMatch(x -> code.equals(x.code()))) return false;
+    List<Approval> locked = new ArrayList<>();
+    for (String refId : refIds) {
+      Approval a = repo.lockForUpdate(type, refId);
+      if (a != null) locked.add(a);
+    }
+    // 第二段按审批单号从小到大（各事务插原因的位置都往同一个方向走，见 addSuspendLocked）
+    locked.sort(java.util.Comparator.comparingLong(Approval::id));
+    int n = 0;
+    for (Approval a : locked) {
+      try {
+        if (addSuspendLocked(a, code, reason, actor)) n++;
+      } catch (BizException e) {
+        if (!skipChanged || !List.of("FINISHED", "WITHDRAWN", "STATE_CHANGED").contains(e.code())) throw e;
+      }
+    }
+    return n;
+  }
+
+  /**
+   * 审批单已锁：<b>先插</b>这条原因，再加锁读还挂着的原因；已有同代码的（不是刚插的这条）就删掉刚插的、返回 false。
+   * 不能"先加锁读、没有再插"（#177 审查 🔴2，SQL 实测）：没有原因的审批单，加锁读锁的是索引上的间隙，两张相邻审批单（不同客户、互不排队）
+   * 各自锁了同一个间隙再往里插，互相等对方的间隙锁 → 死锁。先插再读：插入只和别人的间隙锁冲突，自己插之前不持有任何间隙锁，等的一方不会反过来挡住对方。
+   * 同一张审批单的原因只在锁住审批单时改（加、撤都先锁审批单），所以"插了再判重"不会和别人的插入交错。
+   */
+  private boolean addSuspendLocked(Approval a, String code, String reason, Actor actor) {
+    if (Approval.WITHDRAWN.equals(a.status()) || a.finished()) return false;
     LocalDateTime now = now();
+    long sid = repo.insertSuspend(a.id(), reason, code, actor.name(), now);
+    List<Suspend> active = repo.activeSuspendsForUpdate(a.id());
+    if (active.stream().anyMatch(x -> x.id() != sid && code.equals(x.code()))) {
+      repo.deleteSuspend(sid);
+      return false;
+    }
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, null, WHY_SUSPENDED);
-    repo.insertSuspend(a.id(), reason, code, actor.name(), now);
     if (!Approval.SUSPENDED.equals(a.status()) && !repo.setSuspended(a.id())) throw stateChanged();
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "挂起", Map.of("status", a.status()),
         Map.of("status", Approval.SUSPENDED, "code", code), null, null, reason, false));
@@ -664,10 +848,32 @@ public class ApprovalCenter {
 
   /** 撤一个带代码的审批阶段挂起原因（{@link #addSuspendCoded} 的反向）；撤完没有别的原因才回待领取（要重新领取，R-17-05）。 */
   public boolean removeSuspendCoded(String type, String refId, String code, Actor actor) {
+    return removeSuspendCodedAll(type, List.of(refId), code, actor) == 1;
+  }
+
+  /** 一批出金单的审批单各撤一个带代码的挂起原因；两段式见 {@link #addSuspendCodedAll}。返回撤了几张 */
+  public int removeSuspendForWithdrawals(List<Long> withdrawalIds, String code, Actor actor) {
+    return removeSuspendCodedAll("WITHDRAW", withdrawalIds.stream().map(String::valueOf).toList(), code, actor);
+  }
+
+  /** 一批业务单的审批单各撤一个带代码的挂起原因。两段式（同 {@link #addSuspendCodedAll}）：先锁完所有审批单，再逐张加锁读原因、撤 */
+  public int removeSuspendCodedAll(String type, List<String> refIds, String code, Actor actor) {
     requireTx();
-    Approval a = repo.lockForUpdate(type, refId);
-    if (a == null) return false;
-    List<Suspend> active = repo.activeSuspends(a.id());
+    List<Approval> locked = new ArrayList<>();
+    for (String refId : refIds) {
+      Approval a = repo.lockForUpdate(type, refId);
+      if (a != null) locked.add(a);
+    }
+    int n = 0;
+    for (Approval a : locked) {
+      if (removeSuspendLocked(a, code, actor)) n++;
+    }
+    return n;
+  }
+
+  /** 审批单已锁：加锁读还挂着的原因 → 撤同代码的那条；撤完没有别的原因才回待领取（要重新领取，R-17-05） */
+  private boolean removeSuspendLocked(Approval a, String code, Actor actor) {
+    List<Suspend> active = repo.activeSuspendsForUpdate(a.id());
     Suspend s = active.stream().filter(x -> code.equals(x.code())).findFirst().orElse(null);
     if (s == null) return false;
     LocalDateTime now = now();
@@ -684,29 +890,15 @@ public class ApprovalCenter {
     return repo.activeCodes("WITHDRAW", String.valueOf(withdrawalId));
   }
 
-  private boolean removeOneSuspendLocked(Approval a, Suspend s, int activeCount, Actor actor, String ip) {
-    LocalDateTime now = now();
-    if (!repo.removeSuspend(s.id(), actor.name(), now)) throw stateChanged();
-    int left = activeCount - 1;
-    if (left == 0 && Approval.SUSPENDED.equals(a.status()) && !repo.unsuspend(a.id())) throw stateChanged();
-    Map<String, Object> after = new LinkedHashMap<>();
-    after.put("status", left == 0 ? Approval.PENDING : a.status());
-    after.put("suspendId", s.id());
-    after.put("left", left);
-    if (s.code() != null) after.put("code", s.code());
-    audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(a.id()), "解除挂起", Map.of("status", a.status()), after, null,
-        ip, s.reason(), false));
-    return true;
-  }
-
   private long suspendLocked(Approval a, String why, Actor actor, String ip) {
     long id = a.id();
     if (Approval.WITHDRAWN.equals(a.status())) throw refuse("WITHDRAWN", a);
     if (a.finished()) throw refuse("FINISHED", a);
-    repo.activeSuspendsForUpdate(id);
     LocalDateTime now = now();
     if (Approval.CLAIMED.equals(a.status())) releaseOne(a, actor, ip, WHY_SUSPENDED);
     long sid = repo.insertSuspend(id, why, actor.name(), now);
+    // 先插、再锁原因行（同 addSuspendLocked，#177 审查 🔴2：先加锁读再插，两张相邻的空审批单会在同一个间隙上互等死锁）
+    repo.activeSuspendsForUpdate(id);
     if (!repo.setSuspended(id)) throw stateChanged();
     audit.write(new Entry(actor, CATEGORY, OBJECT, String.valueOf(id), "挂起", Map.of("status", a.status()), Map.of("status", Approval.SUSPENDED, "suspendId", sid),
         null, ip, why, false));
@@ -725,7 +917,14 @@ public class ApprovalCenter {
   /** 解除一个挂起原因；全部解除后回到待领取（要重新领取，R-16-09、R-17-05）。返回还挂着几个 */
   public int unsuspend(long id, long suspendId, Actor actor, String ip) {
     requireTx();
-    Approval a = lock(id, null).a();
+    return unsuspend(inTx(id), suspendId, actor, ip);
+  }
+
+  /** 解除挂起，单子已在事务外定位（{@link #locate}，规则 15） */
+  public int unsuspend(Located located, long suspendId, Actor actor, String ip) {
+    requireTx();
+    Approval a = lock(located, null).a();
+    long id = a.id();
     List<Suspend> active = repo.activeSuspendsForUpdate(id);
     Suspend s = active.stream().filter(x -> x.id() == suspendId).findFirst().orElse(null);
     if (s == null) throw new BizException(404, "SUSPEND_NOT_FOUND", "没有这个挂起原因，或已经解除");

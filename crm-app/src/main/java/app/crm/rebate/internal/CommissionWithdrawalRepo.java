@@ -66,6 +66,15 @@ public class CommissionWithdrawalRepo {
   }
 
   /**
+   * 这位 IB 待审（PENDING）的提佣单，按单号从小到大加锁，返回单号（rule15-fix #9：以前普通读，会在锁审批单、挂起原因之前定下快照）。
+   * 登记在 LockOrder.SITES「提佣单」；锁过钱包的事务里要在锁日结单之前调（钱包 → 提佣单 → 日结单 → 审批单）。
+   */
+  public List<Long> lockPendingByCustomer(long customerId) {
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.customer_id = ? AND f.type = '" + TYPE + "' AND f.status = 'PENDING' ORDER BY f.id FOR UPDATE OF f",
+        Long.class, customerId);
+  }
+
+  /**
    * 按钱包 id 从小到大锁这位客户的佣金钱包和主钱包（技术方案 6.11），返回锁住那一刻的值（kind → 值）。之后 WalletOps 再锁的是本事务已锁着的同一行（RELOCK）。
    */
   public Map<String, WalletOps.State> lockWallets(long customerId) {
@@ -117,10 +126,15 @@ public class CommissionWithdrawalRepo {
   /** 核对快照：指纹、红项代码；没打开过核对为 null */
   record Snapshot(LocalDateTime at, String fingerprint, List<String> redCodes) {}
 
-  Snapshot review(long fundTxId) {
-    List<Snapshot> r = jdbc.query("SELECT computed_at_utc, fingerprint, red_codes FROM cwd_review WHERE fund_tx_id = ?",
+  /**
+   * 核对快照，加锁读（{@code FOR SHARE}，「审批时核对」层，审批单之后、审批步骤 / 挂起原因之前）：提佣通过在锁完审批单后比指纹，
+   * 之后还要锁钱包、出金挂起，不能普通读定快照（规则 15，crm-rule15-legacy#1 PR②）；打开核对页存快照（saveReview，自动提交、不拿别的锁）排在它后面
+   */
+  Snapshot reviewLocked(long fundTxId) {
+    List<Snapshot> r = jdbc.query("SELECT r.computed_at_utc, r.fingerprint, r.red_codes FROM cwd_review r WHERE r.fund_tx_id = ? FOR SHARE OF r",
         (rs, n) -> new Snapshot(rs.getObject(1, LocalDateTime.class), rs.getString(2),
             rs.getString(3).isEmpty() ? List.of() : List.of(rs.getString(3).split(","))), fundTxId);
     return r.isEmpty() ? null : r.get(0);
   }
+
 }

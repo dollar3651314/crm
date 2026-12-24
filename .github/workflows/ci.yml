@@ -9,16 +9,21 @@
 #   gateway：mt-gateway 测试（同一个 JVM 里起 mt5-sim 联调）
 #   backend：crm-app 测试（MySQL 8.4 服务容器；含 ArchUnit 模块边界、生产配置防误用、假 TopUP、SMTP 模拟）
 #   web：门户、后台两个前端的 lint、类型检查和构建、单元测试
-#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试
+#   e2e：Docker Compose 起整套（deploy/compose.yml），Playwright 冒烟；deploy/crm 最小版的测试；改了 scripts/loadtest/ 时再跑压测小规模冒烟（第 8 批 B8-4）
 #   coverage-run：收齐各 job 的 JUnit 测试报告和推断标记记录，按报告核对"AC 用例真的跑过并通过"、运行时碰到推断接口的 AC 要标 dependsOnInferred（第 1 批）
 #   每个测试 job 都上传测试报告（artifact test-reports-<job>--a<第几次运行>，保留 7 天；只重跑失败的 job 时同一个 run 里会有新旧两份，coverage-run 每个 job 只取次数最大的那份）；
 #   e2e 失败时的 trace 同样带次数（e2e-traces--a<第几次运行>），上传前删掉含测试管理员令牌的文件
 #   ci-ok：汇总
 #   image：只在合并到 staging 后（push）、ci-ok 通过时：打四个镜像推到 GHCR（提交号标签 + staging 标签），测试服务器的 crm update 自己来拉
+#   prod-image：只在合并到 main 后（push）、ci-ok 通过时：打生产用的三个镜像（不含 mt5-sim），核对不带 .env / 私钥，存成本次运行的附件；没有写镜像仓库的权限（第 8 批 B8-3）
+#   promote-production（approve-production）：用 GitHub 环境 production，Amos 在 GitHub 上批准后才开始跑：推 prod-<提交号>，再移动 production 标签；
+#     生产机的 crm update 只认 :production（或回滚钉住的 digest）。整个工作流里写镜像仓库的权限只在 image（staging）和这个 job，scripts/check-release.mjs 检查
 name: ci
 on:
   pull_request:
     branches: [staging, main]
+    # edited：改 PR 正文（"## 名单调高（Amos 批准）"一节）也触发新一轮（check-shrink-only 读的是触发那一刻的正文；#202 审查 D2）
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [staging, main]
   workflow_dispatch:
@@ -40,7 +45,10 @@ jobs:
       gateway: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.build == 'true' }}
       backend: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.build == 'true' }}
       web: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.web == 'true' }}
-      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' }}
+      # 生产机主流程的"443 被占"分支只在这几样改了时真走一遍（e2e 里人为占住 443；B8-5 × crm-ci-443#1）
+      occupy443: ${{ steps.f.outputs.mainflow == 'true' }}
+      e2e: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.sim == 'true' || steps.f.outputs.gateway == 'true' || steps.f.outputs.backend == 'true' || steps.f.outputs.web == 'true' || steps.f.outputs.e2e == 'true' || steps.f.outputs.build == 'true' || steps.f.outputs.loadtest == 'true' }}
+      loadtest: ${{ steps.all.outputs.full == 'true' || steps.f.outputs.loadtest == 'true' }}
     steps:
       - name: 改动路径（只在 PR 上判断；用 GitHub 接口取文件列表，不用 checkout）
         id: f
@@ -70,6 +78,19 @@ jobs:
               - 'e2e/**'
               - 'deploy/**'
               - 'scripts/web-tls-check.sh'
+              # e2e 末尾的生产机主流程（crm-ci-443#1 发现：以前只改这两个脚本时 e2e 被跳过，改动根本没跑）
+              - 'scripts/deploy-mainflow.sh'
+              - 'scripts/ci-web-ports.sh'
+              - 'scripts/backup-mainflow.sh'
+              - 'scripts/mainflow-lock.sh'
+            # 压测小规模冒烟（第 8 批 B8-4）：只在改了压测脚本时跑（push、改了 .github/ 时全跑）
+            loadtest:
+              - 'scripts/loadtest/**'
+            mainflow:
+              - 'deploy/crm'
+              - 'scripts/deploy-mainflow.sh'
+              - 'scripts/mainflow-lock.sh'
+              - 'scripts/ci-web-ports.sh'
             coverage:
               - '验收对照/**'
               - 'scripts/check-coverage*'
@@ -101,6 +122,15 @@ jobs:
         run: npm ci --prefix scripts --ignore-scripts
       - name: 项目索引检查
         run: node scripts/check-project-index.mjs
+      # 第 8 批 B8-5（07 页第 4 节第 6 条）：npm 依赖没有高危漏洞（npm 自带的 audit，0 元、不用账号；只读 package-lock.json，不装）。
+      # 两个前端只管进产物的依赖（--omit=dev）：开发依赖 jsdom 25.0.1 有一条高危（经 parse5，GHSA-wp8c-jm64-5g84；只在单元测试里用），npm 给的修法是升到 31.3.0、大版本，进《待统一修复清单》；
+      # e2e、scripts 全部依赖都管（现在都是 0）。Maven 依赖在 maven-osv 那个 job 查 OSV
+      - name: npm 依赖没有高危漏洞
+        run: |
+          npm audit --prefix web/portal --omit=dev --audit-level=high
+          npm audit --prefix web/admin --omit=dev --audit-level=high
+          npm audit --prefix e2e --audit-level=high
+          npm audit --prefix scripts --audit-level=high
       - name: 验收对照表静态检查（三栏统计、门禁①②、和 staging 比只能往前走；"真的跑过"在 coverage-run 查）
         run: scripts/ci-coverage.sh --static
       - name: 进度门禁（要交 Amos 验收的批次：AC 全有用例、没有只覆盖一半、后台没有占位页、ALLOW 为空；Amos 2026-12-16"别再丢功能"）
@@ -122,17 +152,32 @@ jobs:
         run: node scripts/check-scan-registry.mjs --base-ref origin/$BASE_REF
       - name: 镜像检查（第三方镜像钉版本 + digest，各处一致）
         run: node scripts/check-images.mjs
+      - name: 生产发布流水线检查（写镜像仓库的权限只在 image / promote-production，移动 production 标签要过 production 环境的批准；第 8 批 B8-3）
+        run: node scripts/check-release.mjs
+      - name: 数据库账号和登记表一致（授权逐字、全局权限写用途、密码只给登记的服务、每个账号有拒绝用例；研发案例《新账号没核不该能做什么》第 2 次，C165 ③）
+        run: node scripts/check-db-accounts.mjs
       - name: web 的 Nginx 配置（证件上传不缓冲 + 先查登录 + 连接数上限、/api/ 64 KB 上限、追踪号；e2e 单独抓不住，PR #29 第 2 轮 🟡1）
         run: node scripts/check-nginx.mjs
       - name: e2e 按文字找元素要精确匹配（getByText 要写 exact 为 true 或用正则；Playwright 默认子串匹配，同类第 3 次，C165 ③）
         run: node scripts/check-e2e-text.mjs
       - name: e2e 量排版之前要先等被量的元素（evaluate 里读 getBoundingClientRect / scrollWidth 等之前，同一个函数里等过同一批元素；#114 只等了时区标记，同类第 2 次，C165 ③）
         run: node scripts/check-e2e-measure.mjs
+      - name: e2e 固定数据页面要接住后台外壳的全局请求（铃铛、首页待办、恢复数据红条次数一致；漏一条打到真后端 401 被带去登录页，同类第 4 次，C165 ③）
+        run: node scripts/check-e2e-shell-stubs.mjs
+      - name: 主流程脚本里拿部署锁 / 备份锁的 crm 子命令只许经 lock_retry（被锁挡住重试；定时器和主流程抢锁第 2 次 → C165 ③）
+        run: node scripts/check-mainflow-locks.mjs
       - name: 后台每个接口都要有页面入口（没有的进豁免表写理由，豁免和目标分支比（push 和所在分支比）只许删不许加；《后端有能力界面没入口》第 3 次，C165 ③）
         env:
           # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
           BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
         run: node scripts/check-admin-entries.mjs --base-ref origin/$BASE_REF
+      - name: 只减不增的名单（残留行名单和冻结文件、规则 15 / 18 / 8～10 存量、分页豁免等，清单在 check-shrink-only.mjs 一处）和目标分支比只许删、只许改小，Amos 批准的调高要在 PR 正文逐条写明（push 和所在分支比；#202）
+        env:
+          # 基准 = PR 的目标分支（热修 PR 进 main 时和 main 比；Amos 2026-12-22 同意）；push 事件和所在分支比：main 上的 push 和 main 比，其余和 staging 比（#131 复审 🟡1）
+          BASE_REF: ${{ github.base_ref || (github.ref_name == 'main' && 'main' || 'staging') }}
+          # PR 正文（"## 名单调高（Amos 批准）"一节）只经环境变量传，不插进 run 脚本（防注入）；push 事件为空
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/check-shrink-only.mjs --base-ref origin/$BASE_REF
       - name: 测试里按 actor_id / initiator_id 找行要带类型列（客户 id 和员工 id 两套自增会撞号，同类第 3 次，C165 ③）
         run: node scripts/check-test-sql-type.mjs
       - name: 检查脚本的绕过组（每个 scripts/check-*.mjs 都有测试、至少一条有效的"绕过："用例，CI 照常跑；C165 ③）
@@ -204,6 +249,35 @@ jobs:
           path: mt5-sim/target/surefire-reports/
           retention-days: 7
           if-no-files-found: error
+
+  # 第 8 批 B8-5（07 页第 4 节第 6 条；Amos 2026-12-23 定 A）：三个 Java 模块的运行时依赖查 OSV 公开漏洞库（api.osv.dev，0 元、不用账号），
+  # HIGH / CRITICAL / 没有等级的都红；OSV 连不上、回包不对也红（"失败必须红"，不当"没有漏洞"）。每次都跑（不看改了哪些文件：漏洞库每天在变）
+  maven-osv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      # compile 让 mt-gateway 在同一次构建里拿到 mt5-sim（不装进本地仓库）；每个模块写自己的 target/deps-runtime.txt
+      - name: 列出三个模块的运行时依赖
+        run: mvn -B -ntp -DskipTests compile dependency:list -DincludeScope=runtime -DoutputFile=target/deps-runtime.txt
+      - name: Maven 依赖没有高危漏洞（OSV）
+        run: node scripts/scan-maven-osv.mjs mt5-sim/target/deps-runtime.txt mt-gateway/target/deps-runtime.txt crm-app/target/deps-runtime.txt
 
   # mt-gateway：Maven 一起构建 mt5-sim（测试里要用它的普通 jar），跑两边的测试
   gateway:
@@ -294,7 +368,17 @@ jobs:
           CRM_DB_URL: jdbc:mysql://127.0.0.1:3306/crm_test?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
           CRM_DB_USER: crm_app
           CRM_DB_MIGRATE_USER: crm_migrate
-        run: mvn -B -ntp -f crm-app/pom.xml verify
+        # 输出同时存一份给下一步扫（B8-5）；pipefail：mvn 失败这一步照样失败，不被 tee 吞掉
+        run: |
+          set -o pipefail
+          mvn -B -ntp -f crm-app/pom.xml verify 2>&1 | tee "$RUNNER_TEMP/backend.log"
+      # 第 8 批 B8-5（07 页第 4 节第 5 条）：全量用例的日志里搜不到这次的数据库密码和用例交过的证件号（只打位置不打值）。
+      # 证件号的样子：KycSamples / 各用例的 E、PG、AC、SE + 8 位数字，身份证样例 11010119900101…，几个固定的；PortalKycB2Test 的 36 进制那种没扫（见脚本文件头）
+      - name: 后端日志里没有密钥和证件号
+        run: >-
+          node scripts/scan-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD
+          --doc '样例=\b(?:E|PG|AC|SE)[0-9]{8}\b' --doc '身份证样例=\b11010119900101[0-9]{0,4}\b'
+          --doc '固定=\b(?:P1234567|G9876543|E7654321|E12345678)\b' "$RUNNER_TEMP/backend.log"
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -365,8 +449,10 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
         with:
           node-version: 22
+      # 第 8 批 B8-2：备份的用例用真的 age 加密、解密（开源系统包，不花钱）；没装就红，不跳过
       - name: deploy/crm 最小版的测试
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
           scripts/node-junit.sh e2e/reports deploy/crm.test.mjs
       - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
         run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
@@ -424,9 +510,62 @@ jobs:
           # e2e 进容器改库前要求显式给项目名（e2e/support/backend.ts 的 localStackRefusal；D4-3 第 2 轮 🟢5），和上面 docker compose -p crm 一致
           CRM_E2E_COMPOSE_PROJECT: crm
         run: npx playwright test
+      # 第 8 批 B8-4 压测的小规模冒烟（AC-35-08 正式压测要生产规格的机器，等 N5 / Q3）：只在改了 scripts/loadtest/ 时跑（push 全跑），约 1 分钟。
+      # 接在冒烟后面（造的压测数据删不掉，不能影响 Playwright 用例）；造 0.001 规模、1 个月，20 个并发压 30 秒，报告写进这次运行的摘要页。
+      # 只证明"造数 → 压测 → 出报告"这条路走得通，P95 不代表正式结果
+      - name: 压测小规模冒烟（只在改了压测脚本时跑；不代表正式结果）
+        if: needs.changes.outputs.loadtest == 'true'
+        env:
+          CRM_LOADTEST_PROJECT: crm
+          CRM_LOADTEST_SCALE: "0.001"
+          CRM_LOADTEST_PARAMS: "--scale 0.001 --months 1"
+        run: |
+          node scripts/loadtest/seed.mjs --scale 0.001 --months 1
+          node scripts/loadtest/run.mjs --smoke --vus 20 --duration 30s --out "$RUNNER_TEMP/loadtest-report.md"
+          cat "$RUNNER_TEMP/loadtest-report.md" >> "$GITHUB_STEP_SUMMARY"
+      # 第 8 批 B8-5（07 页第 4 节第 5 条）：整套跑完 e2e 后，各容器的日志里搜不到这次随机生成的密钥和 e2e 交过的证件号（只打位置不打值）。
+      # e2e 的证件号都是大写前缀 + 大写十六进制（E2E、ACC、F2、F3）；F2 / F3 那种和小写的 UUID 段长得一样，分大小写扫
+      - name: 整套日志里没有密钥和证件号
+        # 只用 docker 命令不用 docker compose（compose 要先解析必填变量，CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV，见下面"失败时打印"那一步）
+        # 迁移账号密码（#175 审查：原来漏了）不进 GITHUB_ENV，这一步从 mysql 容器的环境变量读回来，只给扫描脚本；读不到为空，扫描脚本报"没有值"、这一步红
+        run: |
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c"
+            docker logs "$c" 2>&1
+          done > "$RUNNER_TEMP/stack.log"
+          mysql_id=$(docker ps -aq --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=mysql)
+          CRM_DB_MIGRATE_PASSWORD=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$mysql_id" | sed -n 's/^CRM_DB_MIGRATE_PASSWORD=//p' | head -n 1)
+          [ -z "$CRM_DB_MIGRATE_PASSWORD" ] || echo "::add-mask::$CRM_DB_MIGRATE_PASSWORD"
+          export CRM_DB_MIGRATE_PASSWORD
+          node scripts/scan-log-leaks.mjs --env CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD,CRM_TOTP_KEY,CRM_E2E_TEST_ADMIN_TOKEN,CRM_DOC_KEYS,CRM_DOC_HMAC_KEY,GATEWAY_SERVICE_TOKEN \
+            --doc 'e2e=\b(?:E2E[0-9A-F]{12}|ACC[0-9A-F]{10})\b' --doc-case 'e2e 补件=(?<![-\w])F[23][0-9A-F]{10}\b' "$RUNNER_TEMP/stack.log"
       # 真 Nginx + 自签证书 + CRM_DOMAIN 核对 HTTPS 配置：nginx -t、200 + HSTS、301 到固定域名、IP / 别的域名握手被拒（PR #10 测试审查 🟡7）
       - name: web 的 HTTPS 配置（真 Nginx）
         run: scripts/web-tls-check.sh crm-web:local crm-net
+      # 第 8 批 B8-1 主流程（C166）：这台一次性虚拟机当"装好 Docker 的空机器"，真跑 install --production → setup → 自动发布启动 → operators list → rollback → update --resume。
+      # 和真生产机不一样的地方（本机镜像仓库、假外部密钥、执行人核对放行）写在脚本开头
+      # 步骤限时 12 分钟（正常约 6 分钟）：超时算这一步失败、job 不被取消，后面的诊断照样跑（B8-3 协调：以前 wait_for 1200 秒比 job 剩余时间长）
+      # 改了 deploy/crm、deploy-mainflow.sh、ci-web-ports.sh 时：主流程前人为占住宿主机 443，让"被占 → 换本机高端口"那条分支在真机上完整走一遍
+      # （B8-5 端口核对和 crm-ci-443#1 的交叉；只在 PR 上，跑完下面一步停掉）。443 本来就被别人占着时不再起，照样算被占
+      - name: 人为占住 443（只在改了主流程相关文件时）
+        if: needs.changes.outputs.occupy443 == 'true'
+        run: |
+          if [ -z "$(ss -ltnH '( sport = :443 )')" ]; then
+            sudo nohup python3 -m http.server 443 --bind 0.0.0.0 >/dev/null 2>&1 &
+          fi
+          for _ in $(seq 1 20); do [ -n "$(ss -ltnH '( sport = :443 )')" ] && break; sleep 0.5; done
+          [ -n "$(ss -ltnH '( sport = :443 )')" ] || { echo "没占住 443"; exit 1; }
+          echo "443 已被占："; sudo ss -ltnpH '( sport = :443 )'
+      - name: 生产机主流程（install --production、setup、发布、operators、rollback）
+        timeout-minutes: 12
+        run: scripts/deploy-mainflow.sh
+      # 第 8 批 B8-2 主流程（C166）：接着上一步装好的生产机，定时器全量 → 加密包传到异地目录 → binlog → 离线私钥恢复（--until / 全部回放），证件卷回来、恢复前审计导出加密
+      - name: 生产机备份主流程（加密全量、binlog、传异地、离线私钥恢复）
+        run: scripts/backup-mainflow.sh
+      - name: 停掉人为占 443 的进程
+        if: always() && needs.changes.outputs.occupy443 == 'true'
+        run: |
+          sudo pkill -f 'python3 -m http.server 443' || true
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
@@ -435,8 +574,9 @@ jobs:
           path: e2e/reports/
           retention-days: 7
           if-no-files-found: error
-      - name: 失败时打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1）
-        if: failure()
+      # if: always()（B8-3 协调）：job 被取消（超时）时也打印，成功时多打一份日志无害
+      - name: 打印容器状态和日志（重启次数、是否被 OOM 杀，查根因用，PR #6 测试复审 🔴1；失败、取消、成功都打）
+        if: always()
         # 只用 docker 命令，不用 docker compose：compose 要先解析 compose.yml 里的必填变量（CRM_DB_MIGRATE_PASSWORD 没进 GITHUB_ENV），
         # 以前这一步自己就报"缺变量"退出，什么日志都没打出来（第 2 批 PR-③ 收尾发现）
         run: |
@@ -448,6 +588,8 @@ jobs:
             echo "===== $c（最后 200 行）"
             docker logs --tail 200 "$c" 2>&1
           done
+          # 生产机主流程装了 crm-deploy.timer：它每分钟的 crm update 的输出（工具不打印密钥的值）
+          if systemctl list-unit-files crm-deploy.service >/dev/null 2>&1; then sudo journalctl -u crm-deploy.service --no-pager -n 120 || true; fi
       # trace 里记着请求头：带测试管理员令牌的用例已关掉 trace（e2e/tests/smoke.spec.ts），这里再按令牌原文扫一遍，含令牌的文件删掉不上传（PR #8 运维安全 🟡1）
       - name: 失败时去掉含测试管理员令牌的 trace
         if: failure()
@@ -505,7 +647,7 @@ jobs:
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [changes, basic, main-ancestor, mt5-sim, gateway, backend, web, e2e, coverage-run]
+    needs: [changes, basic, main-ancestor, mt5-sim, maven-osv, gateway, backend, web, e2e, coverage-run]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -562,8 +704,10 @@ jobs:
         run: |
           reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           for pair in mt5-sim:crm-mt5-sim mt-gateway:crm-mt-gateway crm-app:crm-app web:crm-web; do
+            # app.crm.deploy-tool.sha256：同一个提交里 deploy/crm 的校验值，服务器上 crm update 拿它比对本机工具，旧了就提示更新（B8-2 追加）
             docker build \
               --label org.opencontainers.image.revision="$SHA" \
+              --label app.crm.deploy-tool.sha256="$(sha256sum deploy/crm | cut -d' ' -f1)" \
               --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               -t "$reg/${pair#*:}:$SHA" "${pair%%:*}"
           done
@@ -609,3 +753,131 @@ jobs:
           done
           docker logout ghcr.io
           echo "已推送 crm-mt5-sim、crm-mt-gateway、crm-web、crm-app:$SHA（staging 标签已移动）" >> "$GITHUB_STEP_SUMMARY"
+
+  # 合并到 main 且 ci-ok 通过后：打生产用的三个镜像（crm-mt-gateway、crm-app、crm-web；生产没有模拟器），核对不带 .env / 私钥，
+  # 存成本次运行的附件（docker save，保留 7 天：Amos 7 天内没批准就作废，下次合并 main 再打）。这个 job 只有读权限，不推任何镜像（第 8 批 B8-3）。
+  prod-image:
+    needs: [ci-ok]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 打 jar（测试已在各自的 job 跑过）
+        run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage  # 同 image job（mt5-sim 的 jar 一起打，不进生产镜像）
+      - name: 打前端（--ignore-scripts，同 image job）
+        run: |
+          for app in portal admin; do (cd web/$app && npm ci --ignore-scripts --no-audit --no-fund && npm run build); done
+      - name: 构建三个生产镜像（标签 prod-<完整提交号>）
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          for pair in mt-gateway:crm-mt-gateway crm-app:crm-app web:crm-web; do
+            docker build \
+              --label org.opencontainers.image.revision="$SHA" \
+              --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              -t "$reg/${pair#*:}:prod-$SHA" "${pair%%:*}"
+          done
+      - name: 镜像里我们放进去的文件不带 .env、私钥（同 image job）
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          scan=$(mktemp -d)
+          for img in crm-mt-gateway crm-app crm-web; do
+            cid=$(docker create "$reg/$img:prod-$SHA")
+            mkdir -p "$scan/$img"
+            case "$img" in
+              crm-web) for p in /usr/share/nginx/html /etc/nginx/crm-site.conf /docker-entrypoint.d; do docker cp "$cid:$p" "$scan/$img/"; done ;;
+              *) docker cp "$cid:/app" "$scan/$img/"; (cd "$scan/$img/app" && mkdir x && cd x && unzip -q ../app.jar) ;;
+            esac
+            docker rm "$cid" > /dev/null
+          done
+          if find "$scan" -name '.env' -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' -o -name 'id_ed25519*' | grep .; then echo "::error::镜像里有 .env 或私钥文件"; exit 1; fi
+          if grep -rlE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$scan"; then echo "::error::镜像里有私钥内容"; exit 1; fi
+      - name: 存成附件（给 promote-production 用）
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          mkdir -p prod-images
+          docker save "$reg/crm-mt-gateway:prod-$SHA" "$reg/crm-app:prod-$SHA" "$reg/crm-web:prod-$SHA" | gzip -1 > prod-images/images.tar.gz
+          ls -l prod-images
+      - name: 上传附件
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: prod-images-${{ github.sha }}
+          path: prod-images/images.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  # approve-production → promote-production（技术方案 13.2；C157）：environment: production 让这个 job 在开始前停下来，等 GitHub 环境 production 的审批人批准。
+  # 审批人和保护规则由 Amos 自己在 GitHub 上设（研发不调 API 改环境、保护规则、密钥，底线 1），设置步骤见项目地图"环境"一节。
+  # 批准后：读上一个 job 的附件 → 推 prod-<提交号>（四个都推完）→ 再移动 production 标签（crm-app 最后移）。生产机的 crm update 每分钟拉 :production。
+  # 排队（#170 复审）：已经在等批准的那次不会被取消（cancel-in-progress: false），后合进 main 的排在后面；Amos 批准前核对页面上的提交号。
+  promote-production:
+    name: approve-production（Amos 在 production 环境批准后移动 production 标签）
+    needs: [prod-image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: promote-production
+      cancel-in-progress: false
+    env:
+      SHA: ${{ github.sha }}
+    steps:
+      - name: 取 prod-image 的附件
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4（v4.3.0）
+        with:
+          name: prod-images-${{ github.sha }}
+          path: prod-images
+      - name: 载入镜像
+        run: gunzip -c prod-images/images.tar.gz | docker load
+      - name: 推送（先推三个 prod-<提交号>，最后才移动 production 标签；crm-app 的 production 最后移）
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reg="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # 同 image job 的 push()：只对 GHCR 偶发的 "unknown blob" 重试（最多 5 次），其他错误直接失败（#152）
+          push() {
+            local ref="$1" n out
+            for n in 1 2 3 4 5; do
+              if out=$(docker push "$ref" 2>&1); then echo "$out"; return 0; fi
+              echo "$out"
+              if ! grep -q 'unknown blob' <<< "$out"; then echo "::error::推送 $ref 失败（不是 unknown blob，不重试）"; return 1; fi
+              if [ "$n" -lt 5 ]; then echo "::warning::推送 $ref 第 $n 次遇到 GHCR unknown blob，$((n * 15)) 秒后重试"; sleep $((n * 15)); fi
+            done
+            echo "::error::推送 $ref 连续 5 次 unknown blob"; return 1
+          }
+          for img in crm-mt-gateway crm-web crm-app; do push "$reg/$img:prod-$SHA"; done
+          for img in crm-mt-gateway crm-web crm-app; do
+            docker tag "$reg/$img:prod-$SHA" "$reg/$img:production"
+            push "$reg/$img:production"
+          done
+          {
+            echo "已推送 crm-mt-gateway、crm-web、crm-app:prod-$SHA，production 标签已移动到这一版："
+            for img in crm-mt-gateway crm-web crm-app; do docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$reg/$img:production" | sed -n 1p; done
+          } >> "$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io

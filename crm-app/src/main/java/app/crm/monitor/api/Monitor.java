@@ -31,4 +31,12 @@ public interface Monitor {
    * 不一致 → 高级提醒发安全类收件人（4.9：重算对比不一致、钱包核对不一致是安全类），同一服务器日每类只一条（重跑不重复发）；<b>不自动改任何数据</b>。
    */
   Checks nightlyChecks(LocalDate serverDay);
+
+  /**
+   * 宿主机 {@code crm} 命令报来的服务器事件（第 8 批 B8-1；R9"{@code crm update} 告警只写系统日志，生产没人看日志就等于没告警"）：
+   * 高级提醒发 Amos（{@code SECURITY_ALERT_EMAILS}），同时进后台待办。{@code kind} 是类别（health、config、busy、memory、web、operators-temp、server-cmd），
+   * {@code object} 区分同一类里的不同件事：部署告警传 UTC 小时（同一类每小时一条、一封），服务器命令传发生时刻（每次一条）。
+   * {@code detail} 只有宿主机写的说明（不含任何密钥），按字截到 500。同一件事已有待处理的一条时不再写、不再发，返回 false。
+   */
+  boolean serverAlert(String kind, String object, String titleZh, String detail);
 }

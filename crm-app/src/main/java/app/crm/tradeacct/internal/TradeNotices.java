@@ -139,9 +139,10 @@ public class TradeNotices {
 
   // ------------------------------------------------------------------ 改 MT5 密码（03 的 3.6：客户站内信"已修改"）
 
+  /** 改密码不在事务里（调网关）：站内信自己开事务、先锁客户行（规则 15 #11，Customers#inOwnTxLocked） */
   void passwordChanged(long customerId, long login, boolean main) {
-    customers.addNotice(customerId, "MT5_PASSWORD", main ? "MT5 主密码已修改" : "MT5 只读密码已修改", main ? "MT5 main password changed" : "MT5 investor password changed",
+    customers.inOwnTxLocked(customerId, () -> customers.addNotice(customerId, "MT5_PASSWORD", main ? "MT5 主密码已修改" : "MT5 只读密码已修改", main ? "MT5 main password changed" : "MT5 investor password changed",
         "MT5 " + login + " 的" + (main ? "主密码" : "只读密码") + "已修改。不是你本人操作请马上联系客服。",
-        "The " + (main ? "main" : "investor") + " password of MT5 " + login + " has been changed. Not you? Contact support immediately.");
+        "The " + (main ? "main" : "investor") + " password of MT5 " + login + " has been changed. Not you? Contact support immediately."));
   }
 }

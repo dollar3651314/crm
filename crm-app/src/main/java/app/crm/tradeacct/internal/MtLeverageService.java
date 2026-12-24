@@ -1,5 +1,6 @@
 package app.crm.tradeacct.internal;
 
+import app.crm.restore.api.RestoreGate;
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
@@ -70,8 +71,12 @@ public class MtLeverageService {
   private final TransactionTemplate tx;
   private final TradeNotices notices;
 
+  /** 第 7 批 B7-2：恢复数据待确认时的闸门 */
+  private final RestoreGate restore;
+
   public MtLeverageService(JdbcTemplate jdbc, @org.springframework.context.annotation.Lazy ApprovalCenter approvals, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
-      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices) {
+      Audit audit, java.time.Clock clock, PlatformTransactionManager txm, TradeNotices notices, RestoreGate restore) {
+    this.restore = restore;
     this.notices = notices;
     this.jdbc = jdbc;
     this.approvals = approvals;
@@ -89,6 +94,7 @@ public class MtLeverageService {
    * 档位外建审批单 / 档位内登记"提交后发送"。两个请求同时提交同一个账号，在客户行上排队，后一个数得到前一个刚插的单，回 409（🟡5）。
    */
   public Map<String, Object> apply(long customerId, long login, int to, String reason, String ip) {
+    restore.requireOpen("改杠杆"); // B7-2：409，不建单
     if (to < LEV_MIN || to > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 1000 之间");
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
@@ -109,7 +115,8 @@ public class MtLeverageService {
     Map<String, Object> result = new LinkedHashMap<>();
     tx.executeWithoutResult(st -> {
       // 🟡5：锁、数、插在同一个事务里
-      jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+      List<String> lockedSt = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
+      if (!lockedSt.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, lockedSt.get(0));
       if (pendingOf(login) > 0) throw pending();
       jdbc.update("INSERT INTO mt_leverage_order (order_no, customer_id, login, from_leverage, to_leverage, status, reason, created_at, approved_at)"
           + " VALUES (?,?,?,?,?,?,?,?,?)", no, customerId, login, from, to, direct ? "APPROVED" : "PENDING", why.isEmpty() ? null : why, ClockConfig.utc(clock),
@@ -118,7 +125,8 @@ public class MtLeverageService {
       if (direct) {
         sendAfterCommit(id);
       } else {
-        String payload = "{\"login\":" + login + ",\"from\":" + from + ",\"to\":" + to + "}";
+        // orderId：审批处理器按它改单，不再普通读改杠杆单（规则 15，crm-rule15-legacy#1）
+        String payload = "{\"login\":" + login + ",\"from\":" + from + ",\"to\":" + to + ",\"orderId\":" + id + "}";
         // 🔴I：发起人名字和审计一样兜底（客户没填姓名用客户号），不再直接用 c.name()
         long approvalId = approvals.createWithNo(approvalNo, TYPE, no, "改杠杆 " + login + "：" + from + " → " + to + "（" + no + "）", payload,
             "CUSTOMER", customerId, who, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip);
@@ -163,12 +171,13 @@ public class MtLeverageService {
 
   /** 审计人员名兜底（🔴I）：客户名空白时用客户号，保证 actor_name 非空 */
   private static String actorName(Customers.Customer c) {
-    String n = c.name();
-    return n == null || n.isBlank() ? c.no() : n;
+    return c.auditName();
   }
 
   /** 审批通过后发送（afterCommit 调；也可以人工重试）。事务只包住“认领 + 记本方变更”，网络调用在外面 */
   public String send(long orderId) {
+    // B7-2：恢复数据待确认，不认领、不发 user/update；单子留在"已通过"，确认后扫描（scanStale）自动再发
+    if (restore.pending()) return "APPROVED";
     Map<String, Object> o = tx.execute(st -> {
       int claimed = jdbc.update("UPDATE mt_leverage_order SET status='SENDING', sent_at=? WHERE id=? AND status='APPROVED'", ClockConfig.utc(clock), orderId);
       List<Map<String, Object>> rows = jdbc.query("SELECT o.order_no, o.login, o.from_leverage, o.to_leverage, o.customer_id, o.status FROM mt_leverage_order o WHERE o.id=?",
@@ -201,6 +210,13 @@ public class MtLeverageService {
     if (now == to) return conclude(orderId, "DONE");
     String second = update(o);
     return conclude(orderId, second.startsWith("UNKNOWN") ? "UNKNOWN|RESENT_" + second.substring(second.indexOf('|') + 1) : second);
+  }
+
+  /** 改杠杆单的客户号（事务外普通读；建单后不变）；没有这张单 404 */
+  private long ownerOf(long orderId) {
+    List<Long> l = jdbc.queryForList("SELECT customer_id FROM mt_leverage_order WHERE id=?", Long.class, orderId);
+    if (l.isEmpty()) throw new BizException(404, "ORDER_NOT_FOUND", "没有这张改杠杆单");
+    return l.get(0);
   }
 
   /** 发一次 user/update，返回 DONE / REFUSED|原因 / UNKNOWN|原因 */
@@ -237,7 +253,9 @@ public class MtLeverageService {
 
   private void finish(long orderId, String status, String err) {
     String error = err == null || err.length() <= 64 ? err : err.substring(0, 64);
+    long owner = ownerOf(orderId);
     tx.executeWithoutResult(st -> {
+      customers.lockForUpdate(owner); // #177 方向 B：客户行最先（结论要写站内信）
       jdbc.update("UPDATE mt_leverage_order SET status=?, retcode=?, error_code=?, finished_at=? WHERE id=?",
           status, null, error, "UNKNOWN".equals(status) ? null : ClockConfig.utc(clock), orderId);
       afterResult(orderId, status, false);
@@ -276,7 +294,14 @@ public class MtLeverageService {
         (rs, i) -> rs.getString(1), customerId, login);
     if (nos.isEmpty()) throw new BizException(404, "ORDER_NOT_FOUND", "这个账号没有待审的改杠杆单");
     String who = actorName(c);
-    tx.executeWithoutResult(st -> approvals.withdrawByCustomer(TYPE, nos.get(0), customerId, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip));
+    // 事务外定位审批单（LockOrder 规则 15：事务里第一句就是处理器锁业务单）
+    app.crm.approval.api.ApprovalCenter.Located located = approvals.locateByCustomer(TYPE, nos.get(0), customerId);
+    tx.executeWithoutResult(st -> {
+      // 客户撤回的事务第一把锁：客户行（按主键，全局锁顺序里客户行在这三种单的业务单之前）。审批单已在事务外定位，事务里不再有加锁前的普通读（规则 15）；
+      // 也让处理器里带 CTE 的加锁读不会成为事务第一句（规则 13）
+      customers.lockForUpdate(customerId);
+      approvals.withdrawByCustomer(located, new Actor(Audit.ActorType.CUSTOMER, customerId, who), ip);
+    });
   }
 
   /** 人工核对（SP-09）：查 {@code user/get} 的杠杆与目标一致就算成功；不一致 / 查不到仍是原状态（不明 / 待人工） */
@@ -313,7 +338,9 @@ public class MtLeverageService {
   public void manual(long orderId, String status) {
     String s = status == null ? "" : status.toUpperCase();
     if (!"DONE".equals(s) && !"REFUSED".equals(s)) throw new BizException(400, "BAD_STATUS", "只能标完成或失败");
+    long owner = ownerOf(orderId);
     tx.executeWithoutResult(st -> {
+      customers.lockForUpdate(owner); // #177 方向 B：客户行最先（结论要写站内信）
       int n = jdbc.update("UPDATE mt_leverage_order SET status=?, finished_at=? WHERE id=? AND status IN ('UNKNOWN','MANUAL')", s, ClockConfig.utc(clock), orderId);
       if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明 / 待人工的单能人工标结果");
       afterResult(orderId, s, true);
@@ -465,7 +492,8 @@ public class MtLeverageService {
         }
       });
     } else {
-      send(orderId);
+      // 只在事务里调（客户申请、审批通过）；不在事务里直接发会把发送这一段算进调用方事务（锁顺序检查按调用链走），#177 方向 B
+      throw new IllegalStateException("sendAfterCommit 要在事务里调");
     }
   }
 }

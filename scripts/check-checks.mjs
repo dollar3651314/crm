@@ -60,10 +60,18 @@ export const HAND_SCAN = {
   'company-report.mjs': '不读源码：只用一个正则去掉 GITHUB_API_URL 末尾的斜杠，读的是环境变量里的网址',
   'check-coverage.mjs': '对照表是 JSON（JSON.parse）、报告是 JUnit XML；正则只用来认用例名里的 AC 编号、按行扫 Java / Kotlin / TS 测试源码里的跳过写法做静态兜底，真正的"跑过并通过"按测试报告核对',
   'check-nginx.mjs': 'Nginx 配置用按 Nginx 语法手写的分词器读（没有现成的 node 解析器）；正则只用在 web/tls.sh 上：它是 shell 脚本、Nginx 配置在 heredoc 里，没有可用的 shell 解析器，按行（去掉注释）找 http2 / quic 和不许写的指令名，宁可误报（第 4 轮）',
+  'check-db-accounts.mjs': 'compose 用 yaml 解析器读；建账号脚本里的 SQL 是 MySQL 方言、没有可靠的 node 解析器，按分号拆句、空白规范化后正则只认 CREATE USER / GRANT 两种固定写法，认不出的一律报；找密码变量名用词边界正则在服务定义的 JSON 文本里搜',
   'check-images.mjs': 'Dockerfile 没有现成的解析器，FROM 行格式固定按行认；yml 里的 image: 也按行认、带变量的一律报错，宁可误报',
   'check-migrations.mjs': 'MySQL 方言的 SQL 在 node 里没有可靠的解析器；按语句规范化后用正则匹配白名单，认不出的语句一律拒，不靠解析器也不会放过',
   'check-project-index.mjs': '读的是 Markdown 表格里反引号包起来的路径和配置里的名单正则（项目索引.config.json 的 lists），按行处理即可，没有需要语法树的结构',
   'precheck-outsource.mjs': '外包交付预检：读的是 git diff 的文本、Markdown 完成表、Java 测试源码（node 里没有可用的 Java 解析器），JS / TS 测试和 Java 共用一套先去掉注释和字符串再按行认的扫描；审计、放宽测试两项明说是启发式，查不到的写法列在文件头',
+  'loadtest/guard.mjs': '压测守卫（第 8 批 B8-4）：正则读的是 ProductionGuard.java 里一行 NON_PROD 字符串常量（node 里没有 Java 解析器，读不到就返回 null、用例变红）、DOCKER_HOST 的值、compose 标签里的文件名，都不是要语法树的结构',
+  'loadtest/report.mjs': '压测报告（第 8 批 B8-4）：正则只用来认 k6 汇总 JSON 里的指标名（http_req_duration{ep:…}），不读源码',
+  'loadtest/run.mjs': '压测（第 8 批 B8-4）：正则只校验命令行参数（--duration 60s）、网址和接口路径里的 {占位符}，不读源码',
+  'loadtest/seed.mjs': '压测造数（第 8 批 B8-4）：正则只做 SQL 字符串转义、日期格式、compose 标签里的文件名和命令行参数，不读源码',
+  'scan-maven-osv.mjs': '不读源码：读的是 mvn dependency:list 的输出（每行一个 坐标:版本:范围，纯文本），正则只用来拆空白、认依赖范围、去掉结尾的 =，没有语法结构',
+  'scan-log-leaks.mjs': '不读源码：扫的是运行日志（纯文本），正则只用来认证件号的样子（命令行给的）和去掉密钥的版本号前缀、结尾的 =，按行找，没有语法结构',
+  'check-mainflow-locks.mjs': '读的是 bash 脚本（deploy/crm、scripts/*.sh），node 里没有可用的 shell 解析器：函数边界按顶格 name() { … } 认，分词是手写的小分词器（引号、$(、heredoc），正则只认函数头、main 的 case 行、变量赋值，认不出的写法宁可多报',
   'check-rejection-side-effects.mjs': '扫的是 Java 测试源码，node 里没有可用的 Java 解析器；按方法边界切段后用正则认写请求和断言，认不出的按"要核对副作用"处理，宁可误报',
 };
 

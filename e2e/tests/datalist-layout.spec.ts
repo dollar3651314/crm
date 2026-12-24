@@ -59,6 +59,7 @@ async function open(page: Page, lang: 'zh-CN' | 'en', path: string): Promise<str
   await page.route('**/api/admin/me', (r) => r.fulfill({ json: SA }));
   await page.route('**/api/admin/approvals/badge', (r) => r.fulfill({ json: { n: 0, mine: 0 } }));
   await page.route('**/api/admin/notices/badge', (r) => r.fulfill({ json: { unread: 3 } }));
+  await page.route('**/api/admin/restore/status', (r) => r.fulfill({ json: { pending: false, restoredAt: null, restorePoint: null } })); // 第 7 批 B7-1 起外壳人人都问恢复状态（红条）
   // 第 1 批 D4-b 起外壳人人都取首页待办数（菜单角标）：固定数据页面也接住，不然真后端回 401 把页面带去登录页
   await page.route('**/api/admin/home/todos', (r) => r.fulfill({ json: { items: [], now: '2026-12-10T10:00:00' } }));
   await page.route('**/api/admin/roles', (r) => r.fulfill({ json: [] }));

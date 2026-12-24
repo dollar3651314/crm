@@ -219,8 +219,4 @@ public class Mt5Client {
         res.headers().firstValue(INFERRED_HEADER).isPresent());
   }
 
-  /** 用例用：当前正在跑的调用数 */
-  int activeCalls() {
-    return limiter.active();
-  }
 }

@@ -1,1 +1,2 @@
 app.crm.arch.SharedRowsGuard
+app.crm.arch.LeftoverRowsGuard

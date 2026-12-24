@@ -2,7 +2,6 @@ package app.crm.admin.auth;
 
 import java.math.BigInteger;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -23,6 +22,17 @@ public final class IpRanges {
 
   public boolean isEmpty() {
     return ranges.isEmpty();
+  }
+
+  /**
+   * 有没有"太宽"的网段（{@code crm admin-ip add} 用，prod-blockers#1）：前缀 0（{@code 0.0.0.0/0}、{@code ::/0}，等于不设白名单），
+   * 或 IPv4 短于 /8、IPv6 短于 /16。只看字节数和前缀长度，不碰 java.net（OutboundGateUsedTest）。
+   */
+  public boolean tooBroad() {
+    for (Range r : ranges) {
+      if (r.prefix < (r.network.length == 4 ? 8 : 16)) return true;
+    }
+    return false;
   }
 
   /** 解析；有一项不合法就返回空 */
@@ -68,9 +78,9 @@ public final class IpRanges {
     String v = s.strip();
     if (v.indexOf(':') < 0 && v.chars().filter(c -> c == '.').count() != 3) return Optional.empty();
     try {
-      byte[] b = InetAddress.getByName(v).getAddress();
+      byte[] b = InetAddress.ofLiteral(v).getAddress();
       return Optional.of(b);
-    } catch (UnknownHostException e) {
+    } catch (IllegalArgumentException e) {
       return Optional.empty();
     }
   }

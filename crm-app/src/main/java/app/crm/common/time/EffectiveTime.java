@@ -50,9 +50,6 @@ public class EffectiveTime {
    * server = 墙上时间（存 {@code *_server}，显示用）；offset = 2 或 3（存 {@code *_offset}）。
    */
   public record Stamp(LocalDateTime crmAtUtc, LocalDateTime mt5Utc, LocalDateTime server, int offset) {
-    public Instant mt5Instant() {
-      return mt5Utc.toInstant(ZoneOffset.UTC);
-    }
   }
 
   private final Clock clock;

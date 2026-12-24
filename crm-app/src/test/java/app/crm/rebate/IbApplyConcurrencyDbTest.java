@@ -56,7 +56,6 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
   final class Gate implements AutoCloseable {
     final Connection conn;
     final long threadId;
-    final long trxId;
     /** true：数所有在等锁的事务（排在闸门后面、又被前一个排队的挡住的也算） */
     boolean anyBlocker;
 
@@ -72,40 +71,19 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
         rs.next();
         threadId = rs.getLong(1);
       }
-      // 没提交的 INSERT 占着唯一键是隐式锁，别人撞上时才转成显式锁，data_lock_waits 里按事务号认更稳
-      try (PreparedStatement ps = conn.prepareStatement("SELECT ENGINE_TRANSACTION_ID FROM performance_schema.data_locks WHERE THREAD_ID = ? LIMIT 1")) {
-        ps.setLong(1, threadId);
-        try (ResultSet rs = ps.executeQuery()) {
-          trxId = rs.next() ? rs.getLong(1) : -1;
-        }
-      }
     }
 
+    /**
+     * 在等闸门的事务数：按阻塞事务认（没提交的 INSERT 占着唯一键是隐式锁，别人撞上时才转成显式锁、记在闸门事务名下；
+     * 页重组也会把行锁挂到等待者的线程号下，所以不按线程号，见 {@link app.crm.testsupport.LockWaits}）；anyBlocker 时数所有在等锁的
+     */
     long waiting() throws SQLException {
-      try (Connection c = DriverManager.getConnection(env.getRequiredProperty("spring.datasource.url"), env.getRequiredProperty("spring.flyway.user"),
-          env.getProperty("spring.flyway.password", ""));
-          PreparedStatement ps = c.prepareStatement(
-              "SELECT COUNT(DISTINCT REQUESTING_ENGINE_TRANSACTION_ID) FROM performance_schema.data_lock_waits WHERE BLOCKING_THREAD_ID = ?"
-                  + " OR BLOCKING_ENGINE_TRANSACTION_ID = ?" + (anyBlocker ? " OR 1 = 1" : ""))) {
-        ps.setLong(1, threadId);
-        ps.setLong(2, trxId);
-        try (ResultSet rs = ps.executeQuery()) {
-          rs.next();
-          return rs.getLong(1);
-        }
-      }
+      return anyBlocker ? app.crm.testsupport.LockWaits.waitingAny(env) : app.crm.testsupport.LockWaits.waitingFor(env, threadId);
     }
 
     /** 等到"在等闸门的事务 + 已经做完的任务"至少 n 个（20 秒没到位就失败：没排上队就测不出） */
     void await(int n, List<? extends Future<?>> tasks) throws Exception {
-      long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (true) {
-        long w = waiting();
-        long done = tasks.stream().filter(Future::isDone).count();
-        if (w + done >= n) return;
-        if (System.nanoTime() > end) throw new AssertionError("20 秒内没排上队：等闸门的事务 " + w + " 个，做完的 " + done + " 个，要 " + n + " 个");
-        Thread.sleep(20);
-      }
+      app.crm.testsupport.LockWaits.await(env, threadId, this::waiting, n, tasks, "等闸门的事务");
     }
 
     @Override
@@ -162,6 +140,29 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
   }
 
   /** Rina：已认证、默认上级 C、销售 sales；返回客户 id */
+  /**
+   * #145 残留行：approveChecksPayloadParent、p2ApproveSetsParentWithoutDeadlock 共用一棵 IB 树和两位员工（树上有只增的链路额度，删不掉）。
+   * 两条用例都不改树，只各自新建申请人（Rina）、改申请人的上级。
+   */
+  static World sharedWorld;
+  static Reviewer sharedZs;
+  static Reviewer sharedO1;
+
+  World sharedWorld() {
+    if (sharedWorld == null) sharedWorld = new World().standard();
+    return sharedWorld;
+  }
+
+  Reviewer sharedZs() {
+    if (sharedZs == null) sharedZs = staff("销售张三");
+    return sharedZs;
+  }
+
+  Reviewer sharedO1() {
+    if (sharedO1 == null) sharedO1 = staff("运营 O1", "SP-08");
+    return sharedO1;
+  }
+
   long rina(World w, long sales) {
     String email = "ib6c" + next() + "@example.test";
     long id = customers.create(new app.crm.customer.api.Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Rina", null, null, "自然流量",
@@ -207,6 +208,92 @@ class IbApplyConcurrencyDbTest extends RebateTestSupport {
       assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval a JOIN ib_application x ON x.order_no = a.approval_no WHERE x.customer_id = ?",
           Integer.class, rina)).isEqualTo(1);
     }
+  }
+
+  /**
+   * #177 方向 B 复审 ①（P2，两位客户）：IB 申请通过要把客户的默认上级改成所选上级（customer 自引用外键 fk_customer_parent_ib 给上级的客户行加共享锁）。
+   * 所选上级 C 的客户号比 Rina 小；另一个事务按升序"先锁 C、再锁 Rina"（闸门模拟）。以前通过的事务"先锁 Rina、改上级时才碰 C" → 和闸门互等，1213；
+   * 现在审批中心锁审批单之前就按升序把 Rina 和 C 一起锁上（payload 里的 parentCustomer），只是排在闸门后面等，闸门接着锁 Rina 能拿到。
+   */
+  @Test
+  @DisplayName("#183 审查 🟡5：审核人把所选上级从 C 改成 B（存草稿同一事务改审批单 payload），通过时按新上级锁、改默认上级成 B；"
+      + "申请单上级和审批单 payload 对不上（payload 没跟着改）时通过回 409、什么都没做")
+  void approveChecksPayloadParent() throws Exception {
+    World w = sharedWorld();
+    Reviewer zs = sharedZs();
+    Reviewer o1 = sharedO1();
+    AdminContext op = new AdminContext(o1.staffId(), o1.name(), o1.emailLc(), "op", Set.of("SP-08"), "127.0.0.1", "x", false, "ALL");
+    // ① 存草稿改上级 → payload 跟着改 → 通过时锁的是 B 的客户、改默认上级成 B
+    long rina = rina(w, zs.staffId());
+    jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE id = ?", rina);
+    String no = (String) apply.submit(sales(zs), req(w, rina, "2.00")).get("no");
+    claim(o1, no);
+    int rev = ((Number) apply.detail(op, no).get("rev")).intValue();
+    apply.saveDraft(op, no, new IbApplyService.DraftReq(customerNo(customerOf(w.b)), null,
+        List.of(new RowReq(w.group, w.symbolGroup, "", List.of("1.00", "8.00", "1.00"))), rev));
+    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(payload_json, '$.parentIb') FROM approval WHERE approval_no = ?", Long.class, no)).isEqualTo(w.b);
+    assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(payload_json, '$.parentCustomer') FROM approval WHERE approval_no = ?", Long.class, no))
+        .isEqualTo(customerOf(w.b));
+    long id = approvalId(no);
+    tx(() -> {
+      center.approve(o1, id);
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE id = ?", Long.class, rina)).isEqualTo(customerOf(w.b));
+
+    // ② 申请单上级被改、payload 没跟着改（模拟漏改）→ 409，申请还在审、默认上级没动
+    long rina2 = rina(w, zs.staffId());
+    jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE id = ?", rina2);
+    String no2 = (String) apply.submit(sales(zs), req(w, rina2, "2.00")).get("no");
+    claim(o1, no2);
+    jdbc.update("UPDATE ib_application SET parent_ib_id = ? WHERE order_no = ?", w.b, no2);
+    long id2 = approvalId(no2);
+    try {
+      tx(() -> {
+        center.approve(o1, id2);
+        return null;
+      });
+      throw new AssertionError("应当 409");
+    } catch (BizException b) {
+      assertThat(b.status()).isEqualTo(409);
+      String code = "HANDLER_REJECTED".equals(b.code()) ? String.valueOf(b.extra().get("why")) : b.code();
+      assertThat(code).isEqualTo("STATE_CHANGED");
+    }
+    assertThat(jdbc.queryForObject("SELECT status FROM ib_application WHERE order_no = ?", String.class, no2)).isEqualTo("PENDING");
+    assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE id = ?", Long.class, rina2)).isNull();
+  }
+
+  @Test
+  @DisplayName("#177 方向 B P2：IB 申请通过（改默认上级）和\"先锁上级再锁客户\"的事务只排队、不死锁")
+  void p2ApproveSetsParentWithoutDeadlock() throws Exception {
+    World w = sharedWorld();
+    Reviewer zs = sharedZs();
+    Reviewer o1 = sharedO1();
+    long rina = rina(w, zs.staffId());
+    // Rina 原来没有默认上级：通过时要改成所选上级 C（setParentIb）
+    jdbc.update("UPDATE customer SET parent_ib_id = NULL WHERE id = ?", rina);
+    long c = customerOf(w.c);
+    assertThat(c).as("所选上级的客户号比 Rina 小（升序才是先锁上级）").isLessThan(rina);
+    String no = (String) apply.submit(sales(zs), req(w, rina, "2.00")).get("no");
+    claim(o1, no);
+    long id = approvalId(no);
+    ExecutorService ex = Executors.newSingleThreadExecutor();
+    try (Gate gate = new Gate("SELECT id FROM customer WHERE id = ? FOR UPDATE", c)) {
+      Future<Object> f = ex.submit(() -> tx(() -> {
+        center.approve(o1, id);
+        return "approved";
+      }));
+      gate.await(1, List.of(f));
+      try (PreparedStatement ps = gate.conn.prepareStatement("SELECT id FROM customer WHERE id = ? FOR UPDATE")) {
+        ps.setLong(1, rina);
+        ps.executeQuery().close();
+      }
+      gate.conn.commit();
+      assertThat(f.get(30, TimeUnit.SECONDS)).isEqualTo("approved");
+    } finally {
+      ex.shutdownNow();
+    }
+    assertThat(jdbc.queryForObject("SELECT parent_ib_id FROM customer WHERE id = ?", Long.class, rina)).isEqualTo(c);
   }
 
   @Test

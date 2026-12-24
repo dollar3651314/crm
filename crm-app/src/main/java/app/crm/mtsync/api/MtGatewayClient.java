@@ -35,6 +35,8 @@ public class MtGatewayClient {
   private final HttpClient http;
   private final Duration fundReadTimeout;
   private final JsonMapper json = JsonMapper.builder().build();
+  /** 第 7 批 B7-6：演练模式（verify profile）只记录、不发出；平时照常发 */
+  private app.crm.common.outbound.OutboundGate gate = app.crm.common.outbound.OutboundGate.SEND;
 
   public MtGatewayClient(@Value("${CRM_GATEWAY_URL:}") String baseUrl,
       @Value("${mt.gateway.token:${GATEWAY_SERVICE_TOKEN:}}") String token,
@@ -46,8 +48,19 @@ public class MtGatewayClient {
     this.http = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
   }
 
+  /** 演练模式（verify profile）才有这个 Bean；没有时照常发 */
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void setOutboundGate(app.crm.common.outbound.OutboundGate gate) {
+    if (gate != null) this.gate = gate;
+  }
+
   /** 调一条命令；params 原样转发。不重试。 */
   public GatewayResult call(String command, Map<String, ?> params) {
+    // B7-6：第一句先问闸门；只记录时按"连不上、没发出"抛（资金类上层不自动重发）
+    if (gate.recordOnly()) {
+      gate.record(app.crm.common.outbound.OutboundGate.Channel.MT5_GATEWAY, "POST", "/internal/mt5/call", command);
+      throw new BizException(502, "GATEWAY_UNREACHABLE", "演练模式只记录、不发出：" + command);
+    }
     if (baseUrl.isEmpty()) throw new BizException(503, "GATEWAY_URL_MISSING", "网关地址未配置");
     if (token.isEmpty()) throw new BizException(503, "GATEWAY_TOKEN_MISSING", "网关服务令牌未配置");
     if (command == null || !command.contains("/")) throw new BizException(400, "GATEWAY_COMMAND", "命令格式不对");
@@ -105,7 +118,10 @@ public class MtGatewayClient {
     long now = System.nanoTime() / 1_000_000;
     if (statusAt != Long.MIN_VALUE && now - statusAt < STATUS_CACHE_MS) return statusOk;
     boolean ok = false;
-    if (!baseUrl.isEmpty() && !token.isEmpty()) {
+    if (gate.recordOnly()) {
+      // B7-6 演练模式：不问网关，按断开（只在状态变化时记一笔，见下面的缓存）
+      if (statusAt == Long.MIN_VALUE) gate.record(app.crm.common.outbound.OutboundGate.Channel.MT5_GATEWAY, "GET", "/internal/status", "");
+    } else if (!baseUrl.isEmpty() && !token.isEmpty()) {
       try {
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/status")).header("X-Gateway-Token", token)
             .timeout(Duration.ofSeconds(2)).GET().build();
@@ -234,6 +250,10 @@ public class MtGatewayClient {
   public List<Map<String, Object>> findDeals(long login, String remark, long fromServerSeconds, long toServerSeconds) {
     long fromEpoch = fromServerSeconds;
     long toEpoch = toServerSeconds;
+    if (gate.recordOnly()) {
+      gate.record(app.crm.common.outbound.OutboundGate.Channel.MT5_GATEWAY, "POST", "/internal/deals/find", remark);
+      throw new BizException(502, "GATEWAY_DEAL_QUERY", "演练模式只记录、不发出，查不了成交");
+    }
     if (baseUrl.isEmpty() || token.isEmpty()) throw new BizException(503, "GATEWAY_UNAVAILABLE", "网关未配置");
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("login", login);

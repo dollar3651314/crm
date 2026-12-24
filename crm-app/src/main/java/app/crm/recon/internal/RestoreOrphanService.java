@@ -1,0 +1,549 @@
+package app.crm.recon.internal;
+
+import app.crm.admin.api.AdminContext;
+import app.crm.alert.api.AlertCategory;
+import app.crm.alert.api.AlertRecipients;
+import app.crm.common.audit.Audit;
+import app.crm.common.audit.AuditQuery;
+import app.crm.common.error.BizException;
+import app.crm.common.time.ClockConfig;
+import app.crm.common.time.ServerTime;
+import app.crm.common.web.DataScope;
+import app.crm.notify.api.MailVars;
+import app.crm.notify.api.TemplateKey;
+import app.crm.notify.api.TemplateMailer;
+import app.crm.payment.api.TopUpArrivals;
+import app.crm.recon.api.ReconDiffs;
+import app.crm.restore.api.RestoreGate;
+import app.crm.restore.api.RestoreOrphans;
+import app.crm.risk.api.Restrictions;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 第 7 批 B7-5：恢复点之后的孤儿差异（说明书 R-43-08、R-43-04 / 05 的孤儿部分；技术方案 08-权限与审计-3 第 33～42 行；任务书 第7批-任务书-4 B7-5）。
+ *
+ * <p><b>主流程</b>：恢复后财务在「资金管理 › 恢复核对」导入 TopUP 后台导出的付款清单（任务书 Q3 A）→ 比对 [恢复点 − 1 小时, 现在] 的付款，
+ * 库里没有这张出金单的记 {@link ReconDiffs#RESTORE_ORPHAN_PAYOUT}（处理中、审核中的也算）→ 对应客户由系统加"恢复后差异"限制
+ * （{@link Restrictions#RESTORE_DIFF}，限制出金、划转、互转；他待审 / 待付款的出金挂同名原因）、发高级提醒 → 财务在差异页领取后
+ * 发起扣回调账（执行后才记欠款）、或附 TopUP 记录标已处理 → 放行条件（{@link #unsettled()}）：每条已了结或已挂"已通过·等执行"的调账。
+ * 到账同样比（{@link #scanArrivals}，按天拉 {@link TopUpArrivals}，全部客户查完才算拉完），库里没有的记 {@link ReconDiffs#RESTORE_ORPHAN_DEPOSIT}，
+ * 补单入账了结（少拿钱的，不加限制）。
+ *
+ * <p><b>撤限制</b>：差异标已处理（调账执行、补单、标已处理）的事务提交后，另开事务看这个客户的孤儿差异是不是全部已处理，是才由系统撤
+ * 限制和出金上的同名挂起原因（{@link #onSettled}；同 Q-D5 C 冲正原因的写法）。两条差异同时处理完：各自提交后各看一次，先看的那个看到另一条还没处理完就不撤，
+ * 后看的撤；都看到全部处理完时撤限制是条件更新，只有一个改到（只撤一次、只记一条审计）。
+ *
+ * <p><b>客户对得上吗</b>：付款清单的 customer_id 列（crm 发付款时填的客户 id）在库里有就是这位；没有就按收款地址找用过这个地址出金的客户，
+ * 只有一位才算；都对不上只记差异（customer 空），同样挡确认。
+ */
+@Service
+public class RestoreOrphanService implements RestoreOrphans {
+  private static final Logger log = LoggerFactory.getLogger(RestoreOrphanService.class);
+  /** 比对起点：恢复点往前多取 1 小时（R-43-08、AC-43-13） */
+  static final Duration LOOKBACK = Duration.ofHours(1);
+  static final int MAX_BYTES = 2 * 1024 * 1024;
+  /** 付款清单的列（我方定的格式，FakeTopUp 生成同格式；表头必须有这几列，顺序不限、多的列不管） */
+  static final List<String> COLUMNS = List.of("withdrawal_no", "merchant_ref", "customer_id", "chain", "to_address", "amount", "status", "created_at");
+  /** 这几种状态钱没付出去，不算孤儿（R-43-08：处理中、审核中的也算） */
+  static final Set<String> NOT_PAID = Set.of("failed", "rejected", "closed", "cancelled", "canceled");
+
+  private final JdbcTemplate jdbc;
+  private final Clock clock;
+  private final TransactionTemplate tx;
+  private final TransactionTemplate liftTx;
+  private final RestoreGate restore;
+  private final ReconDiffs diffs;
+  private final Restrictions restrictions;
+  private final app.crm.customer.api.Customers customers;
+  private final TopUpArrivals arrivals;
+  private final Audit audit;
+  private final TemplateMailer mailer;
+  private final AlertRecipients recipients;
+
+  public RestoreOrphanService(JdbcTemplate jdbc, Clock clock, PlatformTransactionManager txm, RestoreGate restore, ReconDiffs diffs,
+      @Lazy Restrictions restrictions, @Lazy TopUpArrivals arrivals, Audit audit, TemplateMailer mailer, AlertRecipients recipients,
+      @Lazy app.crm.customer.api.Customers customers) {
+    this.customers = customers;
+    this.jdbc = jdbc;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(txm);
+    // 提交后回调里线程上还挂着刚提交的那个事务：默认传播会加入它、永远不提交（锁一直不放），所以撤限制一定另开新事务
+    this.liftTx = new TransactionTemplate(txm);
+    this.liftTx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.restore = restore;
+    this.diffs = diffs;
+    this.restrictions = restrictions;
+    this.arrivals = arrivals;
+    this.audit = audit;
+    this.mailer = mailer;
+    this.recipients = recipients;
+  }
+
+  // ---------------------------------------------------------------- 导入付款清单
+
+  /** 一行付款 */
+  record PayoutRow(int line, String withdrawalNo, String merchantRef, String customerId, String chain, String address, String amountRaw,
+      BigDecimal amount, String status, Instant createdAt) {}
+
+  /**
+   * 导入 TopUP 付款清单（ZJ-06）。文件原文存 {@code restore_orphan_import}（附件），比对结果记差异；同一个文件导入两次差异不重复（seen_count + 1）。
+   * 格式不对整份拒绝（400，带行号），什么都不写。
+   */
+  public Map<String, Object> importPayouts(AdminContext ctx, String fileName, String content) {
+    RestoreGate.State s = restore.state().orElseThrow(() -> new BizException(409, "RESTORE_NONE", "没有恢复数据记录，不用比对"));
+    if (s.restorePointUtc() == null || s.restoredAtUtc() == null) throw new BizException(409, "RESTORE_NONE", "恢复记录里没有恢复点，不能比对");
+    String name = fileName == null ? "" : fileName.strip();
+    int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+    if (slash >= 0) name = name.substring(slash + 1);
+    if (name.isEmpty()) throw new BizException(400, "FILE_NAME_REQUIRED", "请选择 TopUP 导出的付款清单文件");
+    if (name.length() > 255) throw new BizException(400, "FILE_NAME_TOO_LONG", "文件名最多 255 个字");
+    if (content == null || content.isBlank()) throw new BizException(400, "IMPORT_EMPTY", "文件是空的");
+    if (content.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw new BizException(400, "IMPORT_TOO_LARGE", "文件最大 2 MB");
+    List<PayoutRow> rows = parse(content);
+    LocalDateTime from = s.restorePointUtc().minus(LOOKBACK);
+    Instant fromAt = from.toInstant(ZoneOffset.UTC);
+    List<PayoutRow> inWindow = rows.stream().filter(r -> !r.createdAt().isBefore(fromAt) && !NOT_PAID.contains(r.status())).toList();
+    // #161 审查 🔴3：已经记过的孤儿付款，TopUP 后来变成失败 / 拒绝 / 关闭（审核中那种）——只更新记下的 TopUP 状态（之后才能附记录标已处理），不新记差异
+    for (PayoutRow r : rows) {
+      if (r.createdAt().isBefore(fromAt) || !NOT_PAID.contains(r.status())) continue;
+      setPartyStatus(r, ctx.staffId());
+    }
+
+    int fresh = 0;
+    int seen = 0;
+    List<String> newRefs = new ArrayList<>();
+    Set<Long> restrict = new LinkedHashSet<>();
+    for (PayoutRow r : inWindow) {
+      if (inCrm(r)) continue;
+      Match m = customerOf(r);
+      Long customerId = m.customerId();
+      String detail = "恢复点之后 TopUP 有这笔付款、库里没有对应出金单：TopUP 状态 " + r.status() + "，" + r.chain() + " " + mask(r.address())
+          + "，商户单号 " + (r.merchantRef().isEmpty() ? "（空）" : r.merchantRef()) + "，付款时刻 " + ServerTime.toWall(r.createdAt())
+          + (customerId == null ? "；认不出客户：" + m.why() + "（不加限制、不能扣回；核实后提交标已处理，另一位同事复核通过才算了结）"
+              : m.why() == null ? "" : "；扣回前人工确认：" + m.why());
+      boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(r.createdAt()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT,
+          r.withdrawalNo(), customerId, null, r.amount(), r.amount(), r.amountRaw(), detail));
+      setPartyStatus(r, ctx.staffId());
+      // 首次记下这条的人（#161 复审：导入人不能标已处理 / 发起扣回）
+      jdbc.update("UPDATE recon_diff SET recorded_by=? WHERE party=? AND diff_type=? AND ref_no=? AND recorded_by IS NULL", ctx.staffId(),
+          ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo());
+      if (isNew) {
+        fresh++;
+        newRefs.add(r.withdrawalNo());
+      } else {
+        seen++;
+      }
+      if (customerId != null) restrict.add(customerId);
+    }
+    String sha = sha256(content);
+    LocalDateTime now = ClockConfig.utc(clock);
+    final String file = name;
+    final int nNew = fresh;
+    final int nSeen = seen;
+    // 多拿了钱的客户：系统加"恢复后差异"限制（已经在限制中的不重复加）；这个客户的孤儿付款差异还有没处理完的才加（导入时已标已处理的不再限制）。
+    // 一位客户一个事务（锁客户行 → 他的出金单 → 挂起原因；几位客户放一个事务锁顺序就乱了，LockOrderTest）。
+    // #161 审查 🔴2：事务第一句先锁客户行，锁后再数（RR 下普通读的快照从锁后第一句普通读开始），和撤限制（liftCustomer，同样先锁客户行）串行：
+    // 不会出现"撤的那边按旧快照数到 0、这边看到限制还在就不加"，结果新差异没处理、限制却撤了
+    for (long c : restrict) {
+      tx.executeWithoutResult(st -> {
+        customers.lockForUpdate(c);
+        // 加锁读（规则 15）：锁客户行后普通读会定下快照，之后 addBySystem 锁限制 / 钱包 / 出金单 / 审批单再读的就是旧状态；
+        // 按客户的索引 idx_recon_diff_customer 锁这位客户的差异行（全局锁顺序：客户行 → 对账差异 → 客户限制 → …）
+        Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.status<>? FOR SHARE OF d", Long.class, c,
+            ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.DONE);
+        if (open != null && open > 0) restrictions.addBySystem(c, Restrictions.RESTORE_DIFF, "恢复后差异：恢复点之后 TopUP 付款库里没有对应出金单");
+      });
+    }
+    long importId = tx.execute(st -> {
+      jdbc.update("INSERT INTO restore_orphan_import (restore_at_utc, window_from_utc, file_name, file_sha256, content, rows_total, rows_in_window,"
+              + " orphans_new, orphans_seen, staff_id, staff_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+          Timestamp.valueOf(s.restoredAtUtc()), Timestamp.valueOf(from), file, sha, content, rows.size(), inWindow.size(), nNew, nSeen,
+          ctx.staffId(), ctx.name(), now);
+      Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+      Map<String, Object> after = new LinkedHashMap<>();
+      after.put("file", file);
+      after.put("sha256", sha);
+      after.put("rows", rows.size());
+      after.put("inWindow", inWindow.size());
+      after.put("orphansNew", nNew);
+      after.put("orphansSeen", nSeen);
+      after.put("windowFrom", ServerTime.toWall(from.toInstant(ZoneOffset.UTC)).toString());
+      audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "restore_orphan_import", String.valueOf(id),
+          "导入恢复后付款清单", null, after, null, ctx.ip(), null, true));
+      return id;
+    });
+    if (fresh > 0) alert("TopUP 付款", fresh, newRefs);
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("importId", importId);
+    out.put("rows", rows.size());
+    out.put("inWindow", inWindow.size());
+    out.put("orphansNew", fresh);
+    out.put("orphansSeen", seen);
+    out.put("page", page(ctx));
+    return out;
+  }
+
+  /** 这笔付款库里有没有：商户单号就是出金单号（crm 发付款时 merchant_ref = 单号），或 TopUP 提现号记在出金单的付款号上 */
+  private boolean inCrm(PayoutRow r) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND (tx_no=? OR payout_no=?)", Long.class,
+        r.merchantRef().isEmpty() ? "\u0000" : r.merchantRef(), r.withdrawalNo());
+    return n != null && n > 0;
+  }
+
+  /** 写 TopUP 状态（没处理完的那条）；状态真的变了才记"最后改状态的人"（SET 从左往右算，先算改的人） */
+  private void setPartyStatus(PayoutRow r, long staffId) {
+    jdbc.update("UPDATE recon_diff SET party_status_by = IF(party_status <=> ?, party_status_by, ?), party_status = ?"
+            + " WHERE party=? AND diff_type=? AND ref_no=? AND status<>?",
+        r.status(), staffId, r.status(), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_PAYOUT, r.withdrawalNo(), ReconDiffs.DONE);
+  }
+
+  /** 认出来的客户（空 = 认不出）；why：认不出的原因，或认出了但要扣回前人工确认的提示（没有为空） */
+  record Match(Long customerId, String why) {}
+
+  /**
+   * 认客户（#161 复审 🔴4，宁可多限制）：customer_id 列是库里的客户 → 就按这位客户（加限制）；他在 crm 没出过金到这个收款地址只作"扣回前人工确认"的提示。
+   * customer_id 为空、不是数字或库里没有 → 认不出（不加限制、不能扣回，标已处理要两人）。
+   * 地址比对：TRC20（base58）区分大小写；ERC20 / BSC（0x 十六进制）不区分大小写（to_address 列是 utf8mb4_bin，按原样比会把大小写不同的同一地址当成两个）。
+   */
+  private Match customerOf(PayoutRow r) {
+    if (!r.customerId().matches("[0-9]{1,18}")) return new Match(null, "customer_id 为空或不是数字");
+    long id = Long.parseLong(r.customerId());
+    Long exists = jdbc.queryForObject("SELECT COUNT(*) FROM customer WHERE id=?", Long.class, id);
+    if (exists == null || exists == 0) return new Match(null, "customer_id " + id + " 库里没有");
+    if (r.address().isEmpty()) return new Match(id, "TopUP 清单里收款地址为空，核对不了是不是这位客户的地址");
+    boolean hex = r.address().startsWith("0x") || r.address().startsWith("0X");
+    Long used = hex
+        ? jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND LOWER(to_address)=?", Long.class, id,
+            r.address().toLowerCase(java.util.Locale.ROOT))
+        : jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type='WITHDRAW' AND customer_id=? AND to_address=?", Long.class, id, r.address());
+    if (used == null || used == 0) return new Match(id, "这位客户在 crm 没出过金到这个地址");
+    return new Match(id, null);
+  }
+
+  static List<PayoutRow> parse(String content) {
+    String[] lines = content.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+    int i = 0;
+    while (i < lines.length && lines[i].isBlank()) i++;
+    if (i >= lines.length) throw new BizException(400, "IMPORT_EMPTY", "文件是空的");
+    String head = lines[i].startsWith("\uFEFF") ? lines[i].substring(1) : lines[i];
+    List<String> cols = cells(head).stream().map(c -> c.toLowerCase(Locale.ROOT)).toList();
+    Map<String, Integer> at = new LinkedHashMap<>();
+    for (String c : COLUMNS) {
+      int k = cols.indexOf(c);
+      if (k < 0) throw new BizException(400, "IMPORT_FORMAT", "表头缺少列 " + c + "（要有 " + String.join(",", COLUMNS) + "）", Map.of("line", i + 1));
+      at.put(c, k);
+    }
+    List<PayoutRow> out = new ArrayList<>();
+    Set<String> nos = new LinkedHashSet<>();
+    for (int n = i + 1; n < lines.length; n++) {
+      if (lines[n].isBlank()) continue;
+      int line = n + 1;
+      List<String> v = cells(lines[n]);
+      if (v.size() < cols.size()) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行列数不够", Map.of("line", line));
+      String no = v.get(at.get("withdrawal_no"));
+      if (no.isEmpty() || no.length() > 128) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行提现号为空或太长", Map.of("line", line));
+      if (!nos.add(no)) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行提现号 " + no + " 重复", Map.of("line", line));
+      String raw = v.get(at.get("amount"));
+      BigDecimal amt;
+      try {
+        amt = new BigDecimal(raw).setScale(2, RoundingMode.HALF_UP);
+      } catch (NumberFormatException e) {
+        throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行金额不是数字", Map.of("line", line));
+      }
+      if (amt.signum() <= 0 || raw.length() > 64) throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行金额不对", Map.of("line", line));
+      Instant created;
+      try {
+        created = OffsetDateTime.parse(v.get(at.get("created_at"))).toInstant();
+      } catch (DateTimeParseException e) {
+        throw new BizException(400, "IMPORT_FORMAT", "第 " + line + " 行时间格式不对（要带时区，例如 2026-12-22T11:40:00Z）", Map.of("line", line));
+      }
+      out.add(new PayoutRow(line, no, v.get(at.get("merchant_ref")), v.get(at.get("customer_id")), v.get(at.get("chain")), v.get(at.get("to_address")),
+          raw, amt, v.get(at.get("status")).toLowerCase(Locale.ROOT), created));
+    }
+    return out;
+  }
+
+  /** 一行 CSV：逗号分隔，单元格可以用双引号包（里面两个双引号代表一个） */
+  static List<String> cells(String line) {
+    List<String> out = new ArrayList<>();
+    StringBuilder cur = new StringBuilder();
+    boolean quoted = false;
+    for (int k = 0; k < line.length(); k++) {
+      char ch = line.charAt(k);
+      if (quoted) {
+        if (ch == '"' && k + 1 < line.length() && line.charAt(k + 1) == '"') {
+          cur.append('"');
+          k++;
+        } else if (ch == '"') {
+          quoted = false;
+        } else {
+          cur.append(ch);
+        }
+      } else if (ch == '"') {
+        quoted = true;
+      } else if (ch == ',') {
+        out.add(cur.toString().strip());
+        cur.setLength(0);
+      } else {
+        cur.append(ch);
+      }
+    }
+    out.add(cur.toString().strip());
+    return out;
+  }
+
+  // ---------------------------------------------------------------- 到账
+
+  /**
+   * 比对到账（ZJ-06）：从恢复点 − 1 小时那天到今天，按服务器日逐天拉 TopUP 到账（全部客户）。库里没有入金单、到账时刻在比对起点之后的记
+   * {@link ReconDiffs#RESTORE_ORPHAN_DEPOSIT}（补单入账了结）。有客户没查到（TopUP 出错）的天算"没拉完"，返回里列出来，下次再点。
+   */
+  public Map<String, Object> scanArrivals(AdminContext ctx) {
+    RestoreGate.State s = restore.state().orElseThrow(() -> new BizException(409, "RESTORE_NONE", "没有恢复数据记录，不用比对"));
+    if (s.restorePointUtc() == null) throw new BizException(409, "RESTORE_NONE", "恢复记录里没有恢复点，不能比对");
+    Instant fromAt = s.restorePointUtc().minus(LOOKBACK).toInstant(ZoneOffset.UTC);
+    LocalDate day = ServerTime.serverDay(fromAt);
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    int fresh = 0;
+    int seen = 0;
+    List<String> incomplete = new ArrayList<>();
+    List<String> newRefs = new ArrayList<>();
+    for (; !day.isAfter(today); day = day.plusDays(1)) {
+      TopUpArrivals.Day d = arrivals.arrivals(day);
+      if (!d.failedCustomers().isEmpty()) incomplete.add(day.toString());
+      for (TopUpArrivals.Arrival a : d.arrivals()) {
+        if (a.fundTxId() != null || a.at() == null || a.at().isBefore(fromAt)) continue;
+        BigDecimal paid;
+        try {
+          paid = new BigDecimal(a.amountRaw()).setScale(2, RoundingMode.HALF_UP);
+        } catch (NumberFormatException | NullPointerException e) {
+          paid = null;
+        }
+        boolean isNew = diffs.record(new ReconDiffs.NewDiff(ServerTime.serverDay(a.at()), ReconDiffs.PARTY_TOPUP, ReconDiffs.RESTORE_ORPHAN_DEPOSIT,
+            a.depositId(), a.customerId(), null, null, paid, a.amountRaw(),
+            "恢复点之后 TopUP 有这笔到账、库里没有入金单：" + a.chain() + " 实付 " + a.amountRaw() + "，到账时刻 " + ServerTime.toWall(a.at())
+                + "。按实付补单入账了结（补单入账 24 小时内不能出金）"));
+        if (isNew) {
+          fresh++;
+          newRefs.add(a.depositId());
+        } else {
+          seen++;
+        }
+      }
+    }
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("orphansNew", fresh);
+    after.put("orphansSeen", seen);
+    after.put("incompleteDays", incomplete);
+    audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AuditQuery.FUNDS, "restore_state", "1", "比对恢复后到账", null, after,
+        null, ctx.ip(), null, false));
+    if (fresh > 0) alert("TopUP 到账", fresh, newRefs);
+    Map<String, Object> out = new LinkedHashMap<>(after);
+    out.put("complete", incomplete.isEmpty());
+    out.put("page", page(ctx));
+    return out;
+  }
+
+  private void alert(String what, int n, List<String> refs) {
+    try {
+      String list = String.join("、", refs.subList(0, Math.min(refs.size(), 20))) + (refs.size() > 20 ? " 等" : "");
+      mailer.alertList(TemplateKey.FUND_ALERT, recipients.emailsOf(AlertCategory.RECON), MailVars.of()
+          .put("level", "高级", "High")
+          .put("what", "恢复后孤儿差异 " + n + " 条（" + what + "）", "Orphan differences after restore: " + n + " (" + what + ")")
+          .put("detail", "恢复点之后 " + what + " 有、库里没有对应单子：" + list + "。没处理完之前恢复确认执行不了、出金开关打不开，请在差异页处理。",
+              "After the restore point, " + what + " has records missing from crm: " + list + ". Restore confirmation and the withdrawal switch stay blocked "
+                  + "until they are settled; handle them on the differences page."));
+    } catch (RuntimeException e) {
+      log.warn("恢复后孤儿差异提醒没发出去（差异已记）", e);
+    }
+  }
+
+  // ---------------------------------------------------------------- 页面
+
+  /** 恢复核对页上的"恢复后孤儿差异"块：汇总、差异列表（按数据范围）、最近的导入 */
+  public Map<String, Object> page(AdminContext ctx) {
+    reconcileLifts(); // #161 审查 🟡1：兜底重算
+    Map<String, Object> out = new LinkedHashMap<>();
+    RestoreGate.State s = restore.state().orElse(null);
+    out.put("present", s != null);
+    if (s == null) return out;
+    if (s.restorePointUtc() != null) out.put("windowFrom", ServerTime.toWall(s.restorePointUtc().minus(LOOKBACK).toInstant(ZoneOffset.UTC)).toString());
+    Summary sum = summary();
+    out.put("summary", Map.of("total", sum.total(), "done", sum.done(), "waitingAdjustment", sum.waitingAdjustment(), "unsettled", sum.unsettled()));
+    DataScope.Clause scope = ctx.scope("c.sales_id");
+    List<Object> args = new ArrayList<>(ReconDiffs.RESTORE_ORPHAN_TYPES);
+    args.addAll(scope.args());
+    Set<Long> blocking = new LinkedHashSet<>(unsettled());
+    String in = "?,?,?";
+    out.put("diffs", jdbc.query("SELECT d.id, d.diff_type, d.ref_no, d.status, d.party_status, d.crm_amount, d.party_amount, d.party_amount_raw, d.detail, d.found_at_utc,"
+        + " d.seen_count, d.handle_method, d.adjustment_fund_tx_id, a.tx_no AS adj_no, a.status AS adj_status, c.customer_no"
+        + " FROM recon_diff d LEFT JOIN customer c ON c.id=d.customer_id LEFT JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id"
+        + " WHERE d.diff_type IN (" + in + ") AND (d.customer_id IS NULL OR " + scope.sql() + ") ORDER BY d.id DESC LIMIT 500", (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          long id = rs.getLong("id");
+          m.put("id", id);
+          m.put("type", rs.getString("diff_type"));
+          m.put("refNo", rs.getString("ref_no"));
+          m.put("status", rs.getString("status"));
+          m.put("topupStatus", rs.getString("party_status"));
+          m.put("customerNo", rs.getString("customer_no"));
+          BigDecimal amt = rs.getBigDecimal("party_amount") != null ? rs.getBigDecimal("party_amount") : rs.getBigDecimal("crm_amount");
+          m.put("amount", amt == null ? null : amt.setScale(2, RoundingMode.HALF_UP).toPlainString());
+          m.put("detail", rs.getString("detail"));
+          m.put("foundAt", ServerTime.toWall(rs.getObject("found_at_utc", LocalDateTime.class).toInstant(ZoneOffset.UTC)).toString());
+          m.put("seenCount", rs.getInt("seen_count"));
+          m.put("handleMethod", rs.getString("handle_method"));
+          m.put("adjustmentNo", rs.getString("adj_no"));
+          m.put("adjustmentStatus", rs.getString("adj_status"));
+          m.put("blocking", blocking.contains(id));
+          return m;
+        }, args.toArray()));
+    out.put("imports", jdbc.query("SELECT id, file_name, rows_total, rows_in_window, orphans_new, orphans_seen, staff_name, created_at"
+        + " FROM restore_orphan_import WHERE restore_at_utc=? ORDER BY id DESC LIMIT 20", (rs, i) -> {
+          Map<String, Object> m = new LinkedHashMap<>();
+          m.put("id", rs.getLong("id"));
+          m.put("fileName", rs.getString("file_name"));
+          m.put("rows", rs.getInt("rows_total"));
+          m.put("inWindow", rs.getInt("rows_in_window"));
+          m.put("orphansNew", rs.getInt("orphans_new"));
+          m.put("orphansSeen", rs.getInt("orphans_seen"));
+          m.put("staffName", rs.getString("staff_name"));
+          m.put("at", ServerTime.toWall(rs.getObject("created_at", LocalDateTime.class).toInstant(ZoneOffset.UTC)).toString());
+          return m;
+        }, Timestamp.valueOf(s.restoredAtUtc())));
+    return out;
+  }
+
+  // ---------------------------------------------------------------- 放行条件（RestoreOrphans）
+
+  /** 没处理完、也没挂"已通过·等执行"调账的孤儿差异 */
+  @Override
+  public List<Long> unsettled() {
+    return jdbc.queryForList("SELECT d.id FROM recon_diff d LEFT JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id"
+        + " WHERE d.diff_type IN (?,?,?) AND d.status<>? AND NOT (d.status=? AND a.status='APPROVED_WAITING') ORDER BY d.id", Long.class,
+        ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE, ReconDiffs.WAITING_ADJUSTMENT);
+  }
+
+  @Override
+  public List<Long> notDone() {
+    return jdbc.queryForList("SELECT id FROM recon_diff WHERE diff_type IN (?,?,?) AND status<>? ORDER BY id", Long.class,
+        ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE);
+  }
+
+  @Override
+  public List<Long> adjustmentsToRun() {
+    return jdbc.queryForList("SELECT a.id FROM recon_diff d JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id"
+        + " WHERE d.diff_type IN (?,?,?) AND d.status=? AND a.status='APPROVED_WAITING' ORDER BY a.updated_at, a.id", Long.class,
+        ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.WAITING_ADJUSTMENT);
+  }
+
+  @Override
+  public Summary summary() {
+    Map<String, Object> m = jdbc.queryForMap("SELECT COUNT(*) AS total, COALESCE(SUM(d.status='DONE'),0) AS done,"
+        + " COALESCE(SUM(d.status='WAITING_ADJUSTMENT' AND a.status='APPROVED_WAITING'),0) AS waiting"
+        + " FROM recon_diff d LEFT JOIN fund_tx a ON a.id=d.adjustment_fund_tx_id WHERE d.diff_type IN (?,?,?)",
+        ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL);
+    int total = ((Number) m.get("total")).intValue();
+    int done = ((Number) m.get("done")).intValue();
+    int waiting = ((Number) m.get("waiting")).intValue();
+    return new Summary(total, done, waiting, total - done - waiting);
+  }
+
+  // ---------------------------------------------------------------- 撤限制
+
+  /**
+   * 差异标已处理的事务提交后（没有事务时当场）另开事务：是孤儿差异、有客户、这个客户的孤儿差异全部已处理 → 系统撤"恢复后差异"限制
+   * 和出金上的同名挂起原因（{@link Restrictions#releaseBySystem}：先锁客户行，条件更新只撤还在的；不发 E-48）。失败只记日志、限制保持（宁可多限制）。
+   */
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+  public void onSettled(RestoreOrphanSettled e) {
+    try {
+      liftIfAllDone(e.diffId());
+    } catch (RuntimeException ex) {
+      log.warn("孤儿差异 {} 处理完后撤恢复后差异限制失败，限制保持", e.diffId(), ex);
+    }
+  }
+
+  void liftIfAllDone(long diffId) {
+    List<Map<String, Object>> rows = jdbc.queryForList("SELECT customer_id, diff_type FROM recon_diff WHERE id=?", diffId);
+    if (rows.isEmpty()) return;
+    Object c = rows.get(0).get("customer_id");
+    if (c == null || !ReconDiffs.RESTORE_ORPHAN_TYPES.contains((String) rows.get(0).get("diff_type"))) return;
+    liftCustomer(((Number) c).longValue(), "恢复后孤儿差异全部已处理（最后一条差异 " + diffId + "），系统撤限制");
+  }
+
+  /**
+   * 这位客户的孤儿差异全部已处理 → 撤"恢复后差异"限制。另开事务，第一句先锁客户行、锁后再数（#161 审查 🔴2，和导入加限制串行）。返回撤没撤。
+   */
+  boolean liftCustomer(long customerId, String why) {
+    Boolean done = liftTx.execute(st -> {
+      customers.lockForUpdate(customerId);
+      // 加锁读（规则 15，同导入加限制）
+      Long open = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff d WHERE d.customer_id=? AND d.diff_type IN (?,?,?) AND d.status<>? FOR SHARE OF d", Long.class,
+          customerId, ReconDiffs.RESTORE_ORPHAN_PAYOUT, ReconDiffs.RESTORE_ORPHAN_DEPOSIT, ReconDiffs.RESTORE_ORPHAN_DEAL, ReconDiffs.DONE);
+      return open != null && open == 0 && restrictions.releaseBySystem(customerId, Restrictions.RESTORE_DIFF, why);
+    });
+    return Boolean.TRUE.equals(done);
+  }
+
+  /**
+   * 兜底重算（#161 审查 🟡1）：提交后撤限制那一步失败 / 进程崩了，限制会一直挂着。打开核对页、导入清单、比对到账时，
+   * 对"还挂着恢复后差异限制、孤儿差异却已全部处理"的客户再撤一次（每位客户同样先锁客户行再数）。返回撤了几位。
+   */
+  int reconcileLifts() {
+    int n = 0;
+    for (long c : restrictions.activeCustomers(Restrictions.RESTORE_DIFF)) {
+      try {
+        if (liftCustomer(c, "兜底重算：恢复后孤儿差异全部已处理，系统撤限制")) n++;
+      } catch (RuntimeException e) {
+        log.warn("兜底撤恢复后差异限制失败（客户 {}），限制保持", c, e);
+      }
+    }
+    return n;
+  }
+
+  // ---------------------------------------------------------------- 小工具
+
+  static String mask(String address) {
+    if (address == null || address.length() <= 10) return address == null ? "" : address;
+    return address.substring(0, 6) + "…" + address.substring(address.length() - 4);
+  }
+
+  static String sha256(String content) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+}

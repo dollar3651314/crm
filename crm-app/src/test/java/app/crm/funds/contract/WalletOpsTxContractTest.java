@@ -53,6 +53,7 @@ class WalletOpsTxContractTest extends WalletContractSupport {
     long c = customerWithDebt(); // balance 30、frozen 30、debt 130：可用 0
     int before = ledger(c, MAIN).size();
     String refused = new TransactionTemplate(txm).execute(s -> {
+      customers.lockForUpdate(c); // #177 方向 B：调用方事务先锁客户行（还欠款写站内信）
       ops.credit(c, MAIN, m("100.00"), null); // 全部还欠款：debt 30，可用仍是 0
       try {
         ops.freeze(c, MAIN, m("100.00"), null);

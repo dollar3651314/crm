@@ -1,7 +1,6 @@
 package app.crm.risk.internal;
 
 import app.crm.admin.api.AdminContext;
-import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Entry;
 import app.crm.common.error.BizException;
@@ -11,12 +10,12 @@ import app.crm.common.web.Paging;
 import app.crm.customer.api.Customers;
 import app.crm.funds.api.WithdrawalSuspendOps;
 import app.crm.rebate.api.CommissionFreezeOps;
+import app.crm.restore.api.RestoreGate;
 import app.crm.risk.api.Restrictions;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,7 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 客户限制（B4-2）：列表、加、解除；本批只做「限制出金」。
  *
  * <p>加限制时把该客户审批阶段（fund_tx = PENDING，审批单待领取 / 审核中 / 已挂起）的出金单挂起：先锁客户行，
- * 再走审批中心现成的 {@link ApprovalCenter#suspend}（它自己按钱包行 → 出金单 → 审批单 → 挂起原因行加锁）。
+ * 再走 {@link WithdrawalSuspendOps#addForCustomer}（B4-6 起，它自己按钱包行 → 出金单 → 审批单 → 挂起原因行加锁）。
  * 解除时只移除本限制记下的挂起原因，挂起单一律回到待领取、要重新领取；冻结金额不动。
  */
 @Service
@@ -46,7 +45,6 @@ public class RiskRestrictionService implements Restrictions {
 
   private final JdbcTemplate jdbc;
   private final Customers customers;
-  private final ApprovalCenter approvals;
   private final WithdrawalSuspendOps suspends;
   private final Audit audit;
   private final Clock clock;
@@ -55,15 +53,17 @@ public class RiskRestrictionService implements Restrictions {
 
   /** B6-10（N13、说明书 32 的 E-48：风控解除限制、解冻佣金 → 安全提醒邮箱） */
   private final app.crm.notify.api.TemplateMailer mailer;
+  /** 第 7 批 B7-2（#150 审查 🔴1，主会话 12-22 定）：解除佣金冻结会给佣金钱包入账，恢复数据待确认期间算出口、要拦 */
+  private final RestoreGate restore;
 
-  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers, ApprovalCenter approvals,
+  public RiskRestrictionService(JdbcTemplate jdbc, Customers customers,
       @Lazy WithdrawalSuspendOps suspends, Audit audit, Clock clock, PlatformTransactionManager txm, @Lazy CommissionFreezeOps freeze,
-      app.crm.notify.api.TemplateMailer mailer) {
+      app.crm.notify.api.TemplateMailer mailer, RestoreGate restore) {
     this.mailer = mailer;
+    this.restore = restore;
     this.freeze = freeze;
     this.jdbc = jdbc;
     this.customers = customers;
-    this.approvals = approvals;
     this.suspends = suspends;
     this.audit = audit;
     this.clock = clock;
@@ -182,10 +182,6 @@ public class RiskRestrictionService implements Restrictions {
       long newId = insertLocked(ctx, customerId, t, why);
       Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
 
-      // 存量口径：先按客户读一遍待审出金的审批单号（PlainReadBaseline 规则 9 的存量条目），再统一挂起；
-      // 这里读到的单号只用于和旧行为保持一致，实际加锁仍由 addForCustomer 按钱包 → 出金单 → 审批单完成。
-      jdbc.queryForList("SELECT a.id FROM approval a WHERE a.type='WITHDRAW' AND a.initiator_type='CUSTOMER'"
-          + " AND a.initiator_id=? AND a.status IN ('PENDING','CLAIMED','SUSPENDED') ORDER BY a.id", Long.class, customerId);
       // B4-6：审批阶段 + 待付款挂起都走 WithdrawalSuspendOps（先锁钱包，再出金单 / 审批单 / 原因行）。
       int suspendedCount = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RISK, actor);
       audit.write(new Entry(actor, "风控", "restriction", String.valueOf(newId), "加限制", null,
@@ -198,6 +194,32 @@ public class RiskRestrictionService implements Restrictions {
 
   /** 解除冻结佣金（B5-8）：锁钱包 → 已冻结的日结单逐张入账 → 提佣单撤挂起（回待领取，要重新领取）。和解除限制出金分开两个事务入口，锁顺序各走各的 */
   private void releaseCommission(AdminContext ctx, long id, Row peek, String why, List<String> txNos) {
+    // 存量 #10（crm-gap-insert-legacy#1，主会话定 A）：两位 IB（相邻、id 大的那位一张资金单都没有）同时解冻，锁提佣单时锁的是同一段间隙、
+    // 再各插"佣金入账"资金单 → 1213（SQL 两会话实测 12/20）。锁顺序不动，死锁时整个事务已回滚，重做一次；再死锁照常报错
+    retryOnDeadlockOnce(() -> releaseCommissionOnce(ctx, id, peek, why, txNos));
+  }
+
+  /** 只对死锁（1213）重试、最多再做 1 次；调用方不能在事务里（外层事务回滚不了一半） */
+  static void retryOnDeadlockOnce(Runnable work) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("死锁重试要在事务外调");
+    }
+    try {
+      work.run();
+    } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+      if (mysqlError(e) != DEADLOCK) throw e;
+      work.run();
+    }
+  }
+
+  static final int DEADLOCK = 1213;
+
+  static int mysqlError(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) if (t instanceof java.sql.SQLException q) return q.getErrorCode();
+    return 0;
+  }
+
+  private void releaseCommissionOnce(AdminContext ctx, long id, Row peek, String why, List<String> txNos) {
     tx.executeWithoutResult(s -> {
       Audit.Actor actor = releaseLocked(ctx, id, peek, why);
       CommissionFreezeOps.Released r = freeze.releaseFreeze(peek.customerId(), txNos, actor);
@@ -255,9 +277,9 @@ public class RiskRestrictionService implements Restrictions {
   private long insertLocked(AdminContext ctx, long customerId, String t, String why) {
     // 先锁客户行：同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前（Q1 A）
     lockCustomer(customerId);
-    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'",
-        Integer.class, customerId, t);
-    if (active != null && active > 0) throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
+    // 存量 #9（crm-gap-insert-legacy#1）：不再先"COUNT … FOR SHARE"查重——两位相邻、都没有生效限制的客户同时加，各拿同一段间隙锁再插 → 1213
+    // （SQL 两会话实测 12/20）。直接插，靠 uk_restriction_active（生效时 = customer_id:type）判重，撞了照旧回 409「已在限制中」。
+    // 插是当前读，不定快照（规则 15 原来要防的普通读快照这里没有了）
     LocalDateTime now = ClockConfig.utc(clock);
     KeyHolder keys = new GeneratedKeyHolder();
     try {
@@ -298,6 +320,8 @@ public class RiskRestrictionService implements Restrictions {
           ? "这条是冻结佣金，请用解除冻结佣金" : "这条是限制出金，请用解除限制出金");
     }
     boolean commission = Restrictions.COMMISSION_FREEZE.equals(peek.type());
+    // B7-2（#150 🔴1）：解冻会把冻结期间的日结佣金一次入佣金钱包——恢复数据待确认时 409，限制不撤、不取单号、不入账
+    if (commission) restore.requireOpen("解除佣金冻结");
     // 冻结期间的日结单解冻时一次入账、每张一条"佣金入账"资金单（R-17-05）：单号在事务外先取好
     List<String> txNos = commission ? freeze.reserveTxNos(peek.customerId()) : List.of();
 
@@ -328,9 +352,85 @@ public class RiskRestrictionService implements Restrictions {
   }
 
   /** 锁客户行（客户层；LockOrder 认的是具体 SQL，不认 Customers 接口方法，所以这里直接写。表只读，写仍归 customer 模块）。 */
+  /**
+   * 第 7 批 B7-5：系统加"恢复后差异"限制（R-43-08）：先锁客户行、查重、插一行（经办人"系统"），这个客户待审 / 待付款的出金挂"恢复后差异"原因
+   * （同风控加限制出金：钱包 → 出金单 / 审批单 → 原因行），记审计。不发站内信 / 提醒（提醒由孤儿差异那边发高级提醒）。
+   */
+  @Override
+  public boolean addBySystem(long customerId, String type, String reason) {
+    requireSystemType(type);
+    requireTx();
+    // 客户行由调用方先锁（接口注释；调用方锁客户行后先加锁读对账差异，这里再锁客户行会违反全局锁顺序）
+    // 存量 #8（crm-gap-insert-legacy#1，同 insertLocked）：直接插，靠 uk_restriction_active 判重，撞了返回 false（同以前）
+    LocalDateTime now = ClockConfig.utc(clock);
+    String why = reason == null ? "" : (reason.length() > 500 ? reason.substring(0, 500) : reason);
+    KeyHolder keys = new GeneratedKeyHolder();
+    try {
+      jdbc.update(con -> {
+        PreparedStatement ps = con.prepareStatement("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_id,"
+            + " added_by_name, added_at_utc, created_at, updated_at) VALUES (?,?,'ACTIVE',?,'SYSTEM',NULL,'系统',?,?,?)", Statement.RETURN_GENERATED_KEYS);
+        ps.setLong(1, customerId);
+        ps.setString(2, type);
+        ps.setString(3, why);
+        ps.setObject(4, now);
+        ps.setObject(5, now);
+        ps.setObject(6, now);
+        return ps;
+      }, keys);
+    } catch (DuplicateKeyException e) {
+      return false;
+    }
+    long id = keys.getKey().longValue();
+    Audit.Actor actor = Audit.Actor.system();
+    int suspended = suspends.addForCustomer(customerId, WithdrawalSuspendOps.RESTORE_DIFF, actor);
+    audit.write(new Entry(actor, "风控", "restriction", String.valueOf(id), "加限制", null,
+        Map.of("status", "ACTIVE", "type", type, "customerId", customerId, "suspendedCount", suspended), null, null, why, true));
+    return true;
+  }
+
+  /**
+   * 第 7 批 B7-5：系统撤"恢复后差异"限制（这个客户的孤儿差异全部已处理后）：先锁客户行，条件更新只撤还在的那一条，撤出金上的同名挂起原因，
+   * 记审计（经办人"系统"）；<b>不发 E-48</b>（只记审计，R-43-08）。别的限制不动。
+   */
+  @Override
+  public List<Long> activeCustomers(String type) {
+    return jdbc.queryForList("SELECT DISTINCT customer_id FROM restriction WHERE type=? AND status='ACTIVE' ORDER BY customer_id", Long.class, type);
+  }
+
+  @Override
+  public boolean releaseBySystem(long customerId, String type, String reason) {
+    requireSystemType(type);
+    requireTx();
+    // 客户行由调用方先锁（同 addBySystem）
+    LocalDateTime now = ClockConfig.utc(clock);
+    String why = reason == null ? "" : (reason.length() > 500 ? reason.substring(0, 500) : reason);
+    // 加锁读（规则 15）：要撤的那一行先锁上，之后 removeForCustomer 锁钱包 / 出金单再读的不会是锁之前的快照
+    List<Long> ids = jdbc.queryForList("SELECT r.id FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' ORDER BY r.id FOR UPDATE OF r",
+        Long.class, customerId, type);
+    int changed = jdbc.update("UPDATE restriction SET status='RELEASED', released_by_type='SYSTEM', released_by_id=NULL, released_by_name='系统',"
+        + " released_at_utc=?, release_reason=?, updated_at=? WHERE customer_id=? AND type=? AND status='ACTIVE'", now, why, now, customerId, type);
+    if (changed == 0) return false;
+    Audit.Actor actor = Audit.Actor.system();
+    int removed = suspends.removeForCustomer(customerId, WithdrawalSuspendOps.RESTORE_DIFF, actor);
+    audit.write(new Entry(actor, "风控", "restriction", ids.isEmpty() ? String.valueOf(customerId) : String.valueOf(ids.get(0)), "解除限制",
+        Map.of("status", "ACTIVE"), Map.of("status", "RELEASED", "type", type, "customerId", customerId, "unsuspendedCount", removed), null, null, why, true));
+    return true;
+  }
+
+  private static void requireSystemType(String type) {
+    if (!Restrictions.RESTORE_DIFF.equals(type)) throw new IllegalArgumentException("系统只加 / 撤恢复后差异限制：" + type);
+  }
+
+  private static void requireTx() {
+    if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new org.springframework.transaction.IllegalTransactionStateException("系统加 / 撤限制要在调用方事务里调");
+    }
+  }
+
   private void lockCustomer(long customerId) {
-    List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
+    List<String> rows = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(customerId, rows.get(0));
   }
 
   private Map<String, Object> visibleCustomerByNo(AdminContext ctx, String customerNo) {
@@ -436,12 +536,6 @@ public class RiskRestrictionService implements Restrictions {
     String r = reason.strip();
     if (r.codePointCount(0, r.length()) > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 个字");
     return r;
-  }
-
-  private static String approvalReason(String reason) {
-    String r = "限制出金：" + reason;
-    return r.codePointCount(0, r.length()) > ApprovalCenter.SUSPEND_REASON_MAX
-        ? r.substring(0, r.offsetByCodePoints(0, ApprovalCenter.SUSPEND_REASON_MAX)) : r;
   }
 
   private static List<Pair> pairs(String s) {

@@ -135,11 +135,14 @@ class TopUpCallbackDbTest {
   }
 
   @Test
-  @DisplayName("同一事件号同额重复投递：只入账一次，第二行记 DUPLICATE_SAME")
+  @DisplayName("同一事件号同额重复投递：只入账一次，第二行记 DUPLICATE_SAME；B8-5（13.8 第 5 条）签名对、时间戳差 290 秒的照收，同一笔重签名再投、原样重放都只入一次")
   void duplicateSameAmountIsReplayedNotBooked() {
     long c = newCustomer("TRC20");
     FakeTopUp.Callback cb = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
-    Object first = callback.handle(cb.body(), cb.headers());
+    // B8-5（13.8 第 5 条）签名对、时间戳差 290 秒的照收：第一次投递就用 290 秒前签的（本类不为它多建客户、多入一笔——入金写只增的业绩事件，删不掉，#145 残留行）
+    FakeTopUp.Callback at290 = TOPUP.signedAt(cb, java.time.Instant.now().getEpochSecond() - 290);
+    Map<String, Object> first = callback.handle(at290.body(), at290.headers());
+    assertThat(first.get("accepted")).as("签名对、差 290 秒照收").isEqualTo(true);
     FakeTopUp.Callback again = TOPUP.redeliver(cb);
 
     Map<String, Object> second = callback.handle(again.body(), again.headers());
@@ -150,7 +153,19 @@ class TopUpCallbackDbTest {
         .isEqualByComparingTo("10.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='DUPLICATE_SAME'",
         Integer.class, cb.eventId())).isEqualTo(1);
+    // #194：第一次入账那行是占位行改成的已接受（指向入金单），没有留下 PENDING
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='ACCEPTED' AND fund_tx_id IS NOT NULL",
+        Integer.class, cb.eventId())).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='PENDING'", Integer.class, cb.eventId()))
+        .isZero();
     assertThat(first).isNotNull();
+
+    // B8-5：同一笔重签名再投、原样重放（290 秒那次）都只入一次
+    FakeTopUp.Callback resigned = TOPUP.resign(cb);
+    callback.handle(resigned.body(), resigned.headers());
+    callback.handle(at290.body(), at290.headers());
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).as("重放只入一次").isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT balance FROM wallet WHERE customer_id=? AND kind='MAIN'", BigDecimal.class, c)).isEqualByComparingTo("10.00");
   }
 
   @Test
@@ -186,6 +201,16 @@ class TopUpCallbackDbTest {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb.eventId())).isZero();
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND verify_result='INVALID'",
         Integer.class, cb.eventId())).isEqualTo(1);
+
+    // B8-5（13.8 第 5 条）：时间戳差 300 秒以上（早 301 秒、晚 301 秒）→ 401、不入账（同一位客户另一笔，不多建客户）
+    FakeTopUp.Callback cb2 = TOPUP.deposit("tron", address(c, "TRC20"), "10.00").orElseThrow();
+    long now = java.time.Instant.now().getEpochSecond();
+    for (long at : new long[] {now - 301, now + 301}) {
+      FakeTopUp.Callback old = TOPUP.signedAt(cb2, at);
+      assertThatThrownBy(() -> callback.handle(old.body(), old.headers()))
+          .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("TOPUP_SIGNATURE"));
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE provider_event_id=?", Integer.class, cb2.eventId())).isZero();
   }
 
   @Test
@@ -245,6 +270,14 @@ class TopUpCallbackDbTest {
         .isEqualByComparingTo("10.00");
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=?", Integer.class, cb.eventId()))
         .isEqualTo(40);
+    // #194 审查 🔴1：入账事务先插占位行（PENDING）再读；撞 fund_tx 事件号唯一键的那些整个回滚、另记一行。提交出去的行里没有占位行，
+    // 1 行已接受，其余 39 行都是重复（和改前一样）
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='PENDING'", Integer.class, cb.eventId()))
+        .isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='ACCEPTED' AND fund_tx_id=?", Integer.class,
+        cb.eventId(), fundId)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_callback WHERE event_id=? AND handle_result='DUPLICATE_SAME' AND fund_tx_id=?", Integer.class,
+        cb.eventId(), fundId)).isEqualTo(39);
   }
 
   @Test

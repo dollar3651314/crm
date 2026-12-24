@@ -7,7 +7,6 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -252,7 +251,4 @@ public class PlanRepo {
     return jdbc.queryForObject("SELECT COUNT(*) FROM rebate_plan", Long.class);
   }
 
-  public List<Long> allPlanIds() {
-    return new ArrayList<>(jdbc.queryForList("SELECT id FROM rebate_plan ORDER BY id", Long.class));
-  }
 }

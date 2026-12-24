@@ -384,9 +384,12 @@ class CommissionCalcService implements CommissionCalcOps {
       if (ids.isEmpty()) return total;
       if (!lease.renew(JobLease.DEAL_CALC, owner)) throw new IllegalStateException("算佣租约过期被别的实例拿走，这一轮停下、游标不动");
       try {
+        // 规则 15 #13（crm-rule15-legacy#1）：涉及的客户号事务外先看（普通读），事务第一句就加锁；锁上后 calcInTx 读账号时冒出没锁到的客户 → 锁冲突，改逐笔重来
+        List<Long> customers = customersOf(ids);
+        List<LocalDate> days = daysOf(ids);
         tx.executeWithoutResult(s -> {
-          Map<Long, Long> sales = lockCustomers(ids);
-          for (long id : ids) calcInTx(id, sales, null);
+          Held held = new Held(lockCustomers(customers), lockGates(days));
+          for (long id : ids) calcInTx(id, held, null);
         });
       } catch (DuplicateKeyException | PessimisticLockingFailureException e) {
         // 6.5：撞唯一键说明有别的进程算过其中几笔；死锁 / 锁超时（外键等隐式锁没算到的情况）→ 整批已回滚，改逐笔（已算的那笔条件更新改 0 行，不重复写）
@@ -410,8 +413,10 @@ class CommissionCalcService implements CommissionCalcOps {
   private Boolean calcOne(long deal) {
     for (int i = 1; ; i++) {
       try {
+        List<Long> customers = customersOf(List.of(deal));
+        List<LocalDate> days = daysOf(List.of(deal));
         return Boolean.TRUE.equals(tx.execute(s -> {
-          return calcInTx(deal, lockCustomers(List.of(deal)), null);
+          return calcInTx(deal, new Held(lockCustomers(customers), lockGates(days)), null);
         }));
       } catch (DuplicateKeyException e) {
         return false;
@@ -426,20 +431,56 @@ class CommissionCalcService implements CommissionCalcOps {
    * 锁顺序（LockOrder「客户行」在「日闸」等之前）：写业绩事件时 {@code perf_event} 指向 {@code customer} 的外键会对客户行加共享锁，
    * 而批量改销售 / 离职交接（{@code CustomerProfileService.assign / handover}）按 id 升序对客户行加排他锁。一批成交的客户顺序是乱的，
    * 不先锁就会和它们交叉死锁（问题索引"外键隐式锁"第 2 次）。所以每个事务开头，按 id 升序对这批涉及的客户行先 {@code FOR SHARE}。
-   * 返回 客户 id → 销售 id（从加锁读那一行拿：快照在这之前就定了，之后普通读 customer 会读到旧的销售，PlainReadTest 规则 8）。
+   * 返回 客户 id → 销售 id（从加锁读那一行拿）。
+   * 规则 15 #13（crm-rule15-legacy#1）：客户号由调用方在事务外用 {@link #customersOf} 先看好，这里是事务第一句（以前在事务里先普通读成交和账号拿客户号，
+   * 快照定在加锁之前、等锁期间别人提交的改动之后都读不到）。成交和账号照旧在同一个快照里读（锁上之后）；锁上后账号的主人变了、冒出没锁到的客户，
+   * {@link #decideAndWrite} 抛锁冲突，整批回滚改逐笔重来（每次重新看客户号）。
    */
-  private Map<Long, Long> lockCustomers(List<Long> deals) {
+  private Map<Long, Long> lockCustomers(List<Long> customers) {
     Map<Long, Long> sales = new HashMap<>();
-    if (deals.isEmpty()) return sales;
-    String in = String.join(",", java.util.Collections.nCopies(deals.size(), "?"));
-    List<Long> customers = jdbc.queryForList("SELECT DISTINCT a.customer_id FROM deal_copy d JOIN mt_account a ON a.login = d.login"
-        + " WHERE d.deal IN (" + in + ") AND a.customer_id IS NOT NULL ORDER BY a.customer_id", Long.class, deals.toArray());
     for (Long c : customers) {
-      jdbc.query("SELECT c.id, c.sales_id FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
+      jdbc.query("SELECT c.id, c.sales_id, c.status FROM customer c WHERE c.id = ? FOR SHARE OF c", rs -> {
         sales.put(rs.getLong(1), rs.getObject(2, Long.class));
+        // 共享锁也算锁过（外键检查要的就是共享锁；#177 方向 B 运行时断言）
+        app.crm.customer.api.CustomerLocks.registerHeld(rs.getLong(1), rs.getString(3));
       }, c);
     }
     return sales;
+  }
+
+  /** 事务开头锁住的：客户 id → 销售 id、服务器日 → 日闸状态（都是加锁读读到的） */
+  private record Held(Map<Long, Long> sales, Map<LocalDate, String> gates) {}
+
+  /** 这些成交的服务器日（deal_copy 只追加不改，DealCopyAppendOnlyDbTest；事务外普通读，调用方随后在事务开头 {@link #lockGates}） */
+  private List<LocalDate> daysOf(List<Long> deals) {
+    if (deals.isEmpty()) return List.of();
+    String in = String.join(",", java.util.Collections.nCopies(deals.size(), "?"));
+    return jdbc.queryForList("SELECT DISTINCT server_day FROM deal_copy WHERE deal IN (" + in + ") ORDER BY server_day", LocalDate.class, deals.toArray());
+  }
+
+  /**
+   * 日闸（7.1 第 4 步、6.5）：按服务器日升序对 {@code day_gate} 行加共享锁读（「日闸」层，在客户行之后）；行不存在（预建失败）先建出"开放"再加锁读。
+   * 规则 15 #13（crm-rule15-legacy#1）：以前在写明细时（读完成交、账号、方案之后）才锁日闸，快照早于加锁；现在事务开头锁完，写明细用锁住时读到的状态
+   */
+  private Map<LocalDate, String> lockGates(List<LocalDate> days) {
+    Map<LocalDate, String> out = new HashMap<>();
+    for (LocalDate day : new java.util.TreeSet<>(days)) {
+      List<String> st = jdbc.queryForList("SELECT g.status FROM day_gate g WHERE g.server_day = ? FOR SHARE OF g", String.class, Date.valueOf(day));
+      if (st.isEmpty()) {
+        jdbc.update("INSERT INTO day_gate (server_day, status) VALUES (?, 'OPEN') ON DUPLICATE KEY UPDATE server_day = server_day", Date.valueOf(day));
+        st = jdbc.queryForList("SELECT g.status FROM day_gate g WHERE g.server_day = ? FOR SHARE OF g", String.class, Date.valueOf(day));
+      }
+      out.put(day, st.get(0));
+    }
+    return out;
+  }
+
+  /** 这些成交涉及的客户号（按客户号升序；事务外普通读，调用方随后在事务第一句 {@link #lockCustomers}） */
+  private List<Long> customersOf(List<Long> deals) {
+    if (deals.isEmpty()) return List.of();
+    String in = String.join(",", java.util.Collections.nCopies(deals.size(), "?"));
+    return jdbc.queryForList("SELECT DISTINCT a.customer_id FROM deal_copy d JOIN mt_account a ON a.login = d.login"
+        + " WHERE d.deal IN (" + in + ") AND a.customer_id IS NOT NULL ORDER BY a.customer_id", Long.class, deals.toArray());
   }
 
   /** 重新计算的结果（B191：每种都分得开，调用方不能把"没算"报成"算完"） */
@@ -470,8 +511,9 @@ class CommissionCalcService implements CommissionCalcOps {
     LocalDate today = ServerTime.serverDay(effective.mt5Now());
     for (int i = 1; ; i++) {
       try {
+        List<Long> customers = customersOf(List.of(deal));
         return tx.execute(s -> {
-          Map<Long, Long> sales = lockCustomers(List.of(deal));
+          Held sales = new Held(lockCustomers(customers), lockGates(List.of(today)));
           if (jdbc.update("UPDATE deal_calc SET calc_status = 'PENDING' WHERE deal = ? AND calc_status = 'SKIPPED_INCOMPLETE'", deal) == 0) return Recalc.NOT_SKIPPED;
           boolean wrote = calcInTx(deal, sales, today);
           String now = jdbc.queryForObject("SELECT calc_status FROM deal_calc WHERE deal = ?", String.class, deal);
@@ -514,13 +556,13 @@ class CommissionCalcService implements CommissionCalcOps {
    * 在调用方的事务里算一笔；这次写了明细返回 true。不是待算（别人算过）返回 false、什么都不写。
    * intoDay 不为空（重新计算）时明细进这一天的日结单（R-11-19"进重新计算那天的日结单"，AC-11-64）；为空按日闸定（6.5、7.1 第 4 步）。
    */
-  private boolean calcInTx(long dealNo, Map<Long, Long> salesOf, LocalDate intoDay) {
+  private boolean calcInTx(long dealNo, Held held, LocalDate intoDay) {
     if (jdbc.update("UPDATE deal_calc SET calc_status = 'CALCULATED' WHERE deal = ? AND calc_status = 'PENDING'", dealNo) == 0) return false;
     Deal d = jdbc.queryForObject("SELECT deal, login, time_utc, action, entry, symbol, symbol_group, volume_raw, volume_closed_raw, server_day FROM deal_copy WHERE deal = ?",
         (rs, i) -> new Deal(rs.getLong(1), rs.getLong(2), rs.getObject(3, LocalDateTime.class), rs.getInt(4), rs.getInt(5), rs.getString(6), rs.getString(7),
             rs.getLong(8), rs.getLong(9), rs.getObject(10, LocalDate.class)),
         dealNo);
-    DealState state = decideAndWrite(d, salesOf, intoDay);
+    DealState state = decideAndWrite(d, held, intoDay);
     if (state != DealState.CALCULATED) jdbc.update("UPDATE deal_calc SET calc_status = ? WHERE deal = ?", state.name(), dealNo);
     AfterDealHook hook = hooks.getIfAvailable();
     if (hook != null) hook.afterDeal(dealNo);
@@ -549,13 +591,16 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /** 6.1、6.4：定这笔的状态，要写的明细、业绩事件、统计都在这里写 */
-  private DealState decideAndWrite(Deal d, Map<Long, Long> salesOf, LocalDate intoDay) {
+  private DealState decideAndWrite(Deal d, Held held, LocalDate intoDay) {
+    Map<Long, Long> salesOf = held.sales();
     Decision x = decide(d, CalcLookups.direct(jdbc));
     // 业绩"平仓"（7.7）：没有上级的客户也写；账号不归哪位客户（后台代客开户对不上）就没有业绩可记
     if (x.customer() != null) {
       long customer = x.customer();
-      // 同一事务同一快照里读的 mt_account，客户一定在事务开头锁过的那批里
-      if (!salesOf.containsKey(customer)) throw new IllegalStateException("成交 " + d.deal() + " 的客户 " + customer + " 没有在事务开头锁上");
+      // 客户号是事务外看的：锁上之后账号的主人变了（等锁期间有人提交了换主人），这位客户没锁上 → 当锁冲突，整个事务回滚、重新看客户号再来（规则 15 #13）
+      if (!salesOf.containsKey(customer)) {
+        throw new org.springframework.dao.CannotAcquireLockException("成交 " + d.deal() + " 的客户 " + customer + " 没有在事务开头锁上（账号主人刚变），重来");
+      }
       BigDecimal lots = BigDecimal.valueOf(d.qty()).divide(LOT).setScale(2, RoundingMode.HALF_UP);
       // B5-9：记给成交时刻所在分配段的销售和他当时的团队（PerfEvents#record 按事件时刻找段），迟到的成交也不记给"现在的销售"
       perf.record(PerfEvents.CLOSE, String.valueOf(d.deal()), customer, d.t().toInstant(ZoneOffset.UTC), lots);
@@ -563,7 +608,7 @@ class CommissionCalcService implements CommissionCalcOps {
     // 有副作用的提醒都在 decide 外面（B5-5 合 #96：decide 是只读的，提佣核对"重算一遍"也调它，不能写 mt_alert / 发件箱）
     if (x.whyZh() != null) incomplete(d, x.ib(), x.whyZh(), x.whyEn());
     if (x.lines() != null) {
-      writeItems(d, x.group(), x.cell(), x.planVersion(), x.chainVersion(), x.lines(), x.unconfigured(), intoDay);
+      writeItems(d, x.group(), x.cell(), x.planVersion(), x.chainVersion(), x.lines(), x.unconfigured(), intoDay, held.gates());
       if (x.unconfigured()) unconfiguredAlert(d, x.ib(), x.group(), x.cell());
     }
     return x.state();
@@ -729,8 +774,9 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /** 链上每人一条明细（6.4 第 8 步：计佣量原值 × 每手额度 ÷ 10,000，最后一步 HALF_UP 到分）+ 统计 */
-  private void writeItems(Deal d, String group, String[] cell, Long planVersion, Long chainVersion, List<Line> lines, boolean unconfigured, LocalDate intoDay) {
-    LocalDate settleDay = settleDay(intoDay != null ? intoDay : d.serverDay());
+  private void writeItems(Deal d, String group, String[] cell, Long planVersion, Long chainVersion, List<Line> lines, boolean unconfigured, LocalDate intoDay,
+      Map<LocalDate, String> gates) {
+    LocalDate settleDay = settleDay(intoDay != null ? intoDay : d.serverDay(), gates);
     String symbolGroup = cell == null ? d.symbolGroup() : cell[1];
     String symbol = cell == null ? d.symbol() : cell[2];
     for (Line l : lines) {
@@ -746,16 +792,13 @@ class CommissionCalcService implements CommissionCalcOps {
   }
 
   /**
-   * 日闸（7.1 第 4 步、6.5）：对成交所在服务器日的 {@code day_gate} 行加共享锁读，开放 → 进这一天；结算中 / 已结 → 进写明细这一刻的服务器日（"发现那天"）。
-   * 行不存在（预建失败）先建出"开放"再加锁读。
+   * 明细进哪一天（7.1 第 4 步、6.5）：成交所在服务器日的日闸开放 → 进这一天；结算中 / 已结 → 进写明细这一刻的服务器日（"发现那天"）。
+   * 日闸状态用事务开头 {@link #lockGates} 锁住时读到的
    */
-  private LocalDate settleDay(LocalDate day) {
-    List<String> st = jdbc.queryForList("SELECT g.status FROM day_gate g WHERE g.server_day = ? FOR SHARE OF g", String.class, Date.valueOf(day));
-    if (st.isEmpty()) {
-      jdbc.update("INSERT INTO day_gate (server_day, status) VALUES (?, 'OPEN') ON DUPLICATE KEY UPDATE server_day = server_day", Date.valueOf(day));
-      st = jdbc.queryForList("SELECT g.status FROM day_gate g WHERE g.server_day = ? FOR SHARE OF g", String.class, Date.valueOf(day));
-    }
-    if ("OPEN".equals(st.get(0))) return day;
+  private LocalDate settleDay(LocalDate day, Map<LocalDate, String> gates) {
+    String st = gates.get(day);
+    if (st == null) throw new IllegalStateException("服务器日 " + day + " 的日闸没有在事务开头锁上");
+    if ("OPEN".equals(st)) return day;
     return ServerTime.serverDay(effective.mt5Now());
   }
 

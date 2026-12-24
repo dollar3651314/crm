@@ -22,6 +22,8 @@ import org.springframework.test.context.ActiveProfiles;
 /** B2-6：推广码沿用 ib 模块、账号归属走审批、默认上级。 */
 @SpringBootTest(properties = "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-ib")
 @ActiveProfiles("test")
+// #145 收尾（主会话 12-24 授权改别人用例，只改收尾不改断言）：类结束把本类造的、能删的客户 / 员工 / 资金单删掉，只增表挡住的留下进名单
+@org.junit.jupiter.api.extension.ExtendWith(app.crm.arch.TestRows.CleanupAfterClass.class)
 class IbPromoDbTest {
   @Autowired
   IbPromoService service;
@@ -81,6 +83,110 @@ class IbPromoDbTest {
     assertThat(promoCodes.resolve(code)).isEmpty();
   }
 
+  @Autowired
+  app.crm.approval.api.ApprovalCenter center;
+  @Autowired
+  org.springframework.transaction.PlatformTransactionManager txm;
+
+  private <T> T tx(java.util.function.Supplier<T> body) {
+    return new org.springframework.transaction.support.TransactionTemplate(txm).execute(st -> body.get());
+  }
+
+  /** 一位员工；admin = 预置角色 sa 超管（AdminContext#superAdmin、Reviewer#superAdmin 都为真） */
+  private app.crm.approval.api.Reviewer staff(String name, boolean admin) {
+    String email = "ibp-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12) + "@example.test";
+    jdbc.update("INSERT INTO staff (email, email_lc, name, role_id, status, password_hash, created_at)"
+        + " SELECT ?, ?, ?, id, 'ACTIVE', ?, ? FROM role ORDER BY id LIMIT 1", email, email, name, "$2a$10$abcdefghijklmnopqrstuv", LocalDateTime.now());
+    long id = jdbc.queryForObject("SELECT id FROM staff WHERE email_lc = ?", Long.class, email);
+    return new app.crm.approval.api.Reviewer(id, name, email, admin, Set.of(app.crm.approval.api.Reviewer.VIEW_PERM, "IB-03"), null, "127.0.0.1");
+  }
+
+  private AdminContext ctxOf(app.crm.approval.api.Reviewer r) {
+    return new AdminContext(r.staffId(), r.name(), r.emailLc(), r.superAdmin() ? "sa" : "ops", Set.of(), "127.0.0.1", "hash", false);
+  }
+
+  private long ownerApproval() {
+    long req = jdbc.queryForObject("SELECT MAX(id) FROM ib_owner_request", Long.class);
+    return jdbc.queryForObject("SELECT id FROM approval WHERE type = 'MT_OWN' AND ref_id = ?", Long.class, String.valueOf(req));
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管发起 MT5 账号归属变更（MT_OWN），自己领取、自己通过 → 照常生效（归属是这个 IB），审计标管理员单人完成，发高级提醒")
+  void adminAloneOwner() {
+    var sa = staff("超管 SA", true);
+    service.assignOwner(ctxOf(sa), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    tx(() -> center.claim(sa, aid));
+    tx(() -> {
+      center.approve(sa, aid);
+      return null;
+    });
+    assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(ibNodeId);
+    assertThat(jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'",
+        String.class, String.valueOf(aid))).contains("管理员单人完成");
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, aid);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Integer.class, "ADMIN_ALONE:" + no)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("#194 审查 🟡1：申请之后账号换了主人 → 通过 409 STATE_CHANGED、单子留在审核中（已领取）、归属不变；驳回照常结束（申请单 REJECTED），不卡死")
+  void ownerChangedApproveRefusedRejectWorks() {
+    var sa = staff("超管 SA", true);
+    service.assignOwner(ctxOf(sa), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    long req = jdbc.queryForObject("SELECT MAX(id) FROM ib_owner_request", Long.class);
+    tx(() -> center.claim(sa, aid));
+    long other = customer("KH-IB-0003", "ib3@example.test");
+    jdbc.update("UPDATE mt_account SET customer_id = ? WHERE login = 8300001", other);
+    assertThatThrownBy(() -> tx(() -> {
+      center.approve(sa, aid);
+      return null;
+    })).isInstanceOfSatisfying(BizException.class, e -> assertThat(e.getMessage()).contains("主人在申请之后变了"));
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).as("通过被拒、整个回滚：还是领取后的审核中").isEqualTo("CLAIMED");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login = 8300001", Integer.class)).isZero();
+    tx(() -> {
+      center.reject(sa, aid, "账号换了主人，重新发起");
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("REJECTED");
+    assertThat(jdbc.queryForObject("SELECT status FROM ib_owner_request WHERE id = ?", String.class, req)).isEqualTo("REJECTED");
+  }
+
+  @Test
+  @DisplayName("#194 审查 🟡1：申请之后账号换了主人 → 发起人撤回照常结束（申请单 WITHDRAWN），不卡死")
+  void ownerChangedWithdrawWorks() {
+    var sa = staff("超管 SA", true);
+    service.assignOwner(ctxOf(sa), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    long req = jdbc.queryForObject("SELECT MAX(id) FROM ib_owner_request", Long.class);
+    long other = customer("KH-IB-0003", "ib3@example.test");
+    jdbc.update("UPDATE mt_account SET customer_id = ? WHERE login = 8300001", other);
+    tx(() -> {
+      center.withdraw(sa, aid);
+      return null;
+    });
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("WITHDRAWN");
+    assertThat(jdbc.queryForObject("SELECT status FROM ib_owner_request WHERE id = ?", String.class, req)).isEqualTo("WITHDRAWN");
+  }
+
+  @Test
+  @DisplayName("管理员单人完成的反面：非管理员发起的归属变更自己领取仍 403 SELF_INITIATED，审批单、归属、审计、提醒都不变")
+  void nonAdminSelfOwnerRefused() {
+    var o1 = staff("运营 O1", false);
+    service.assignOwner(ctxOf(o1), 8_300_001L, ibNodeId, "首挂");
+    long aid = ownerApproval();
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
+    assertThatThrownBy(() -> tx(() -> center.claim(o1, aid))).isInstanceOfSatisfying(BizException.class, e -> {
+      assertThat(e.status()).isEqualTo(403);
+      assertThat(e.code()).isEqualTo("SELF_INITIATED");
+    });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class)).isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id = ?", String.class, aid)).isEqualTo("PENDING");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login = 8300001", Integer.class)).isZero();
+  }
+
   @Test
   @DisplayName("换归属只建 PENDING 审批，不改现有段")
   void ownerNeedsApproval() {
@@ -97,9 +203,16 @@ class IbPromoDbTest {
         second, ibNodeId, LocalDateTime.now(), LocalDateTime.now());
     long secondNode = jdbc.queryForObject("SELECT id FROM ib_node WHERE customer_id=?", Long.class, second);
     long first = request(8_300_001L, ibNodeId);
-    service.applyOwner(first, 8_300_001L, ibNodeId);
+    // #203：applyOwner 只在审批事务里调（改归属段要在调用方事务里，AccountAttrs#reassign 不再自己开事务）
+    tx(() -> {
+      service.applyOwner(first, 8_300_001L, ibNodeId);
+      return null;
+    });
     long next = request(8_300_001L, secondNode);
-    service.applyOwner(next, 8_300_001L, secondNode);
+    tx(() -> {
+      service.applyOwner(next, 8_300_001L, secondNode);
+      return null;
+    });
     assertThat(service.owner(8_300_001L).get("ibId")).isEqualTo(secondNode);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001", Integer.class)).isEqualTo(2);
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_attr_log WHERE login=8300001 AND effective_to_mt5_utc IS NULL", Integer.class)).isEqualTo(1);
@@ -128,14 +241,20 @@ class IbPromoDbTest {
   @DisplayName("🔴F：归属审批涉及的客户是账号主人的 customer_id，不是登录号")
   void ownerApprovalInvolvesAccountOwner() {
     long reqId = request(8_300_001L, ibNodeId);
-    app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service);
-    app.crm.approval.api.Approval a = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属", null,
+    app.crm.customer.internal.MtOwnerApprovalHandler h = new app.crm.customer.internal.MtOwnerApprovalHandler(jdbc, service, () -> {});
+    // crm-rule15-legacy#1 PR②（规则 15 #29）：涉及的客户改成发起时写进审批单 payload 的账号主人（建单同 IbPromoService：login、ibId、customerId），
+    // 不再普通读申请单和账号；审批时 lockSubject 加锁核对主人没变。夹具按建单的真实 payload 造
+    long owner = jdbc.queryForObject("SELECT customer_id FROM mt_account WHERE login = 8300001", Long.class);
+    app.crm.approval.api.Approval a = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属",
+        "{\"login\":8300001,\"ibId\":" + ibNodeId + ",\"customerId\":" + owner + "}",
         "STAFF", 1L, "tester", "PENDING", null, null, null, null, null, null, null, null);
     assertThat(h.involvedCustomers(a)).containsExactly(ibCustomer);
     assertThat(h.involvedCustomers(a)).doesNotContain(8_300_001L);
-    // 账号还没有主人（没落快照）：不涉及任何客户
-    jdbc.update("UPDATE mt_account SET customer_id = NULL WHERE login = 8300001");
-    assertThat(h.involvedCustomers(a)).isEmpty();
+    // 账号还没有主人（没落快照）：发起时 payload 的 customerId 是 null，不涉及任何客户
+    app.crm.approval.api.Approval none = new app.crm.approval.api.Approval(1L, "APR-T", IbPromoService.OWNER_TYPE, String.valueOf(reqId), "归属",
+        "{\"login\":8300001,\"ibId\":" + ibNodeId + ",\"customerId\":null}",
+        "STAFF", 1L, "tester", "PENDING", null, null, null, null, null, null, null, null);
+    assertThat(h.involvedCustomers(none)).isEmpty();
   }
   @Test
   @DisplayName("PR #43 审查 🟡：换上级的输入填 IB 的客户号（分段、小写都认）或推广码（小写、带空格都认），换成内部 id；都对不上 400 IB_NOT_FOUND；归属回显带客户号和推广码")
@@ -154,7 +273,10 @@ class IbPromoDbTest {
     assertThatThrownBy(() -> service.resolveIb(String.valueOf(secondNode)))
         .as("内部 id 不当客户号、推广码认").isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("IB_NOT_FOUND"));
     long req = request(8_300_001L, secondNode);
-    service.applyOwner(req, 8_300_001L, secondNode);
+    tx(() -> {
+      service.applyOwner(req, 8_300_001L, secondNode);
+      return null;
+    });
     assertThat(service.owner(8_300_001L)).containsEntry("ibNo", no);
   }
 }

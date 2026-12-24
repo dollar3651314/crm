@@ -19,7 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 第 6 批 B6-6 划转"改判完成"（AC-06-07、AC-06-53）：差异"MT5 有、crm 没完成"（{@link ReconDiffs#CRM_NOT_DONE}）——标了失败的划转单 MT5 那边又出现了。
- * 一个事务：<b>第一句锁划转单</b>（和日对账解冻、财务标失败同一把锁）→ 锁后重读：要是已失败；钱包 → MT5 的单还要已经解冻（还冻着的由日对账自己判，
+ * 一个事务：先锁客户行（#177 方向 B），<b>再锁划转单</b>（和日对账解冻、财务标失败同一把锁）→ 锁后重读：要是已失败；钱包 → MT5 的单还要已经解冻（还冻着的由日对账自己判，
  * 不在这里结算）→ 已失败 → 已完成（{@link FundTxService#rejudgeTransferDone}，唯一入口）→ 审计 → 最后一句差异条件更新成"已改判"。
  * 不动钱包：钱包 → MT5 之后从这条差异发起扣回调账（主钱包，扣到 0 记欠款），MT5 → 钱包之后发起补加调账（{@code ADD_BACK}），调账通过时差异自动已处理。
  */
@@ -31,9 +31,11 @@ public class TransferRejudgeService {
   private final Audit audit;
   private final JdbcTemplate jdbc;
   private final TransactionTemplate tx;
+  private final app.crm.customer.api.Customers customers;
 
   public TransferRejudgeService(ReconDiffs diffs, TransferService transfers, FundTxService funds, Audit audit, JdbcTemplate jdbc,
-      PlatformTransactionManager txm) {
+      PlatformTransactionManager txm, app.crm.customer.api.Customers customers) {
+    this.customers = customers;
     this.diffs = diffs;
     this.transfers = transfers;
     this.funds = funds;
@@ -56,13 +58,17 @@ public class TransferRejudgeService {
     String why = reason == null ? "" : reason.strip();
     if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "请填写改判原因（例如 MT5 成交号）");
     if (why.length() > 500) throw new BizException(400, "REASON_TOO_LONG", "原因最多 500 字");
-    List<Long> ids = jdbc.queryForList("SELECT id FROM fund_tx WHERE tx_no=? AND type IN ('WALLET_TO_MT5', 'MT5_TO_WALLET')", Long.class, d.refNo());
+    List<Map<String, Object>> ids = jdbc.queryForList("SELECT id, customer_id FROM fund_tx WHERE tx_no=? AND type IN ('WALLET_TO_MT5', 'MT5_TO_WALLET')", d.refNo());
     if (ids.isEmpty()) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "划转单不存在");
-    long id = ids.get(0);
+    long id = ((Number) ids.get(0).get("id")).longValue();
+    long customerId = ((Number) ids.get(0).get("customer_id")).longValue();
     transfers.checkVisible(ctx, id, "POST /api/admin/recon/diffs/{id}/rejudge"); // 数据范围：看不到的单按不存在
     Audit.Actor actor = Audit.Actor.staff(ctx.staffId(), ctx.name());
     FundTx done = tx.execute(s -> {
-      // 第一句：锁划转单（"资金单"层，不带 JOIN / 子查询）
+      // 第一句：锁这位客户的客户行（#177 方向 B，Amos 12-23 定：写带客户外键的行（业绩事件）、改对账差异的事务第一步先锁客户行；
+      // 和扣回监听器、导入加限制、回调、日对账同一把锁排队。客户号建单后不变，事务外读）
+      customers.lockForUpdate(customerId);
+      // 再锁划转单（"资金单"层，不带 JOIN / 子查询）
       FundTx f = transfers.lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "划转单不存在");
       if (f.status() != FundTxStatus.FAILED) {

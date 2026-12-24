@@ -1,5 +1,6 @@
 package app.crm.tradeacct.internal;
 
+import app.crm.restore.api.RestoreGate;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.Audit.Actor;
 import app.crm.common.audit.Audit.Entry;
@@ -88,9 +89,13 @@ public class MtOpenService {
 
   private final PerfEvents perf;
 
+  /** 第 7 批 B7-2：恢复数据待确认时的闸门 */
+  private final RestoreGate restore;
+
   public MtOpenService(JdbcTemplate jdbc, LoginPool pool, AccountTypeService types, Customers customers, MtGatewayClient gateway, MtSync sync, DocNoAllocator docNo,
       Audit audit, Clock clock, PlatformTransactionManager txm, TradeNotices notices, app.crm.common.param.SysParams params,
-      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf) {
+      app.crm.ib.api.AccountAttrs attrs, PerfEvents perf, RestoreGate restore) {
+    this.restore = restore;
     this.perf = perf;
     this.attrs = attrs;
     this.params = params;
@@ -127,6 +132,7 @@ public class MtOpenService {
     if (g.isEmpty() || g.length() > 64) throw new BizException(400, "GROUP_REQUIRED", "请选择账号类型");
     if (lev < LEV_MIN || lev > LEV_MAX) throw new BizException(400, "LEVERAGE_INVALID", "杠杆要在 1 到 1000 之间");
     if (manualPaused()) throw new BizException(409, "MT_OPEN_PAUSED", "开户暂时关闭，请稍后再试或联系客服");
+    restore.requireOpen("开户"); // B7-2：开户开关可能被提前打开，闸门在确认前一直关着；409，不建单、不占号、不调 user/add
     Customers.Customer c = customers.get(customerId);
     if (Customers.DISABLED.equals(c.status())) throw new BizException(403, "CUSTOMER_DISABLED", "账号已停用，请联系客服");
     if (!Customers.ACTIVE.equals(c.status())) throw new BizException(409, "KYC_REQUIRED", "认证通过后才能开交易账号");
@@ -153,9 +159,12 @@ public class MtOpenService {
    * 锁顺序：客户行 → MT5 登录号池（项目地图第 4 节第 34 条）。同一个客户同时开户的请求在客户行上排队，后来的数得到前面刚写的开户单（🟡3）。
    */
   private Pending create(long customerId, String group, int leverage, String email, String no, String typeCode) {
-    jdbc.query("SELECT c.id FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), customerId);
-    if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
+    List<String> st = jdbc.query("SELECT c.status FROM customer c WHERE c.id=? FOR UPDATE OF c", (rs, i) -> rs.getString(1), customerId);
+    if (!st.isEmpty()) app.crm.customer.api.CustomerLocks.registerHeld(customerId, st.get(0));
+    // 规则 15 #28（crm-rule15-legacy#1）：先做完加锁读（客户行 → 号池取号），再普通读数账号；超限抛错整个事务回滚，取的号跟着放回。
+    // 事务外已经预检过超限（open 里），正常情况报错先后不变
     long login = pool.claimReserved();
+    if (accountsInUse(customerId) >= ACCOUNT_LIMIT) throw accountLimit();
     pool.markSent(login);
     LocalDateTime now = ClockConfig.utc(clock);
     jdbc.update("INSERT INTO mt_open_order (order_no, customer_id, group_name, leverage, status, login, created_at, sent_at, account_type_code)"
@@ -196,6 +205,7 @@ public class MtOpenService {
       // 连不上网关 / 没配：确定没发出（ConnectException）按“没发生”处理，号退回空闲；其它当不明
       if ("GATEWAY_UNREACHABLE".equals(e.code()) || "GATEWAY_URL_MISSING".equals(e.code()) || "GATEWAY_TOKEN_MISSING".equals(e.code())) {
         tx.executeWithoutResult(st -> {
+          customers.lockForUpdate(p.customerId()); // #177 方向 B：客户行最先（要写站内信）
           jdbc.update("UPDATE mt_open_order SET status='REFUSED', error_code=?, finished_at=? WHERE id=?", e.code(), ClockConfig.utc(clock), p.id());
           pool.markVoid(p.login(), e.code());
           notices.openFailed(p.customerId(), TradeNotices.OpenFail.GATEWAY);
@@ -205,9 +215,13 @@ public class MtOpenService {
       return finishUnknown(p, e.code());
     }
     if (r.done()) {
+      // #177 方向 B 复审 ②：重试在这里（最外层事务边界）；MT5 已经开好，重试只重跑落库这一段，不再调 MT5。3 次还不行 409，开户单留在发送中，
+      // 由超时转不明 → 按登录号查到 → markFound 接住
+      app.crm.customer.api.CustomerLocks.retrying(guessParent(p.customerId()), g -> {
       tx.executeWithoutResult(st -> {
-        // 第一句先锁客户行（B5-7，#99 复审）：默认上级从锁住的那一行拿；同时有换上级 / 改上级在批时排队，不会把新账号挂到旧上级下
-        Long parent = customers.lockAndRead(p.customerId()).customer().parentIbId();
+        // 第一句先锁客户行（B5-7，#99 复审）：默认上级从锁住的那一行拿；同时有换上级 / 改上级在批时排队，不会把新账号挂到旧上级下。
+        // #177 方向 B：连上级 IB 一起按升序锁（开户通知要给上级发站内信）
+        Long parent = customers.lockWithParent(p.customerId(), g).customer().parentIbId();
         jdbc.update("UPDATE mt_open_order SET status='DONE', retcode=?, finished_at=? WHERE id=?", r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markUsed(p.login());
         sync.upsertLocalAccount(p.login(), p.customerId(), p.typeCode(), p.group(), p.leverage(), p.sentAt());
@@ -217,10 +231,13 @@ public class MtOpenService {
         sync.noteLocalChange("ACCOUNT", p.login(), "login", null, String.valueOf(p.login()), p.no());
         notices.opened(p.customerId(), p.login());
       });
+      return null;
+      });
       return new Result(p.id(), p.no(), p.login(), password, "DONE", null);
     }
     if (r.refused()) {
       tx.executeWithoutResult(st -> {
+        customers.lockForUpdate(p.customerId()); // #177 方向 B：客户行最先（要写站内信）
         jdbc.update("UPDATE mt_open_order SET status='REFUSED', retcode=?, error_code='MT5_REFUSED', finished_at=? WHERE id=?",
             r.retcode(), ClockConfig.utc(clock), p.id());
         pool.markVoid(p.login(), "MT5 拒绝 " + r.retcode());
@@ -233,6 +250,7 @@ public class MtOpenService {
 
   private Result finishUnknown(Pending p, String why) {
     tx.executeWithoutResult(st -> {
+      customers.lockForUpdate(p.customerId()); // #177 方向 B：客户行最先（要写站内信）
       jdbc.update("UPDATE mt_open_order SET status='UNKNOWN', error_code=?, checked_at=? WHERE id=?", why, ClockConfig.utc(clock), p.id());
       pool.markUnknown(p.login(), why);
       notices.openPending(p.customerId());
@@ -303,21 +321,22 @@ public class MtOpenService {
    * 条件更新（还在 发送中 / 不明 / 待人工 才改），两处同时核对只有一处做后面的事。
    */
   private boolean markFound(Order o) {
-    Boolean done = tx.execute(st -> {
+    Boolean done = app.crm.customer.api.CustomerLocks.retrying(guessParent(o.customerId()), g -> tx.execute(st -> {
+      // #177 方向 B：第一步锁客户行和上级 IB（升序，上级按锁住时读到的核对）
+      Long parent = customers.lockWithParent(o.customerId(), g).customer().parentIbId();
       LocalDateTime now = ClockConfig.utc(clock);
       int n = jdbc.update("UPDATE mt_open_order SET status='DONE', checked_at=?, finished_at=? WHERE id=? AND status IN ('SENDING','UNKNOWN','MANUAL')",
           now, now, o.id());
       if (n != 1) return false;
-      finishDone(o);
+      finishDone(o, parent);
       return true;
-    });
+    }));
     return Boolean.TRUE.equals(done);
   }
 
   /** 开户成功的后半段（核对查到、人工标成功共用）：号已用、账号快照（开户时间 = 发出时刻）、归属段、通知（E-08） */
-  private void finishDone(Order o) {
-    // 先锁客户行再落账号、写归属段（同上，B5-7）
-    Long parent = customers.lockAndRead(o.customerId()).customer().parentIbId();
+  private void finishDone(Order o, Long parent) {
+    // 调用方已在事务第一步锁好客户行和上级（lockWithParent），parent 是锁住时读到的（B5-7、#177 方向 B）
     pool.markUsed(o.login());
     sync.upsertLocalAccount(o.login(), o.customerId(), o.typeCode(), o.group(), o.leverage(), o.sentAt() == null ? ClockConfig.utc(clock) : o.sentAt());
     writeOwnerSegment(o.login(), parent);
@@ -332,17 +351,27 @@ public class MtOpenService {
     Order o = order(orderId);
     if (o == null) throw new BizException(404, "ORDER_NOT_FOUND", "没有这张开户单");
     if (!"UNKNOWN".equals(o.status()) && !"MANUAL".equals(o.status())) throw new BizException(409, "ORDER_STATE", "只有状态不明 / 待人工的单能人工标结果");
+    app.crm.customer.api.CustomerLocks.retrying(guessParent(o.customerId()), g -> {
     tx.executeWithoutResult(st -> {
+      // #177 方向 B：第一步锁客户行和上级 IB（标成功要给上级发站内信）
+      Long parent = customers.lockWithParent(o.customerId(), g).customer().parentIbId();
       int n = jdbc.update("UPDATE mt_open_order SET status=?, checked_at=?, finished_at=? WHERE id=? AND status IN ('UNKNOWN','MANUAL')",
           s, ClockConfig.utc(clock), ClockConfig.utc(clock), orderId);
       if (n != 1) throw new BizException(409, "ORDER_STATE", "只有状态不明 / 待人工的单能人工标结果");
       if ("DONE".equals(s)) {
-        finishDone(o);
+        finishDone(o, parent);
       } else {
         pool.markVoid(o.login(), "人工核对：MT5 没有这个号");
         notices.openFailed(o.customerId(), TradeNotices.OpenFail.VOID);
       }
     });
+    return null;
+    });
+  }
+
+  /** 事务外普通读到的上级（只当猜测，事务里按锁住时读到的核对，#177 方向 B 复审 ②） */
+  private Long guessParent(long customerId) {
+    return customers.get(customerId).parentIbId();
   }
 
   // ------------------------------------------------------------------ 定时扫描
@@ -353,17 +382,19 @@ public class MtOpenService {
         (rs, i) -> rs.getLong(1), ClockConfig.utc(clock).minusSeconds(STALE_SECONDS));
     int n = 0;
     for (Long id : ids) {
-      Map<String, Object> o = jdbc.query("SELECT login FROM mt_open_order WHERE id=?", rs -> rs.next() ? Map.of("login", rs.getLong(1)) : null, id);
+      Map<String, Object> o = jdbc.query("SELECT login, customer_id FROM mt_open_order WHERE id=?",
+          rs -> rs.next() ? Map.of("login", rs.getLong(1), "customer", rs.getLong(2)) : null, id);
       if (o == null) continue;
       long login = (Long) o.get("login");
+      long owner = (Long) o.get("customer");
       try {
         tx.executeWithoutResult(st -> {
+          customers.lockForUpdate(owner); // #177 方向 B：客户行最先（要写站内信）；开户单的客户号建单后不变
           int changed = jdbc.update("UPDATE mt_open_order SET status='UNKNOWN', error_code='SENDING_TIMEOUT', checked_at=? WHERE id=? AND status='SENDING'",
               ClockConfig.utc(clock), id);
           if (changed == 1) {
             pool.markUnknown(login, "发送后超 30 秒没有结果");
-            Long cid = jdbc.queryForObject("SELECT customer_id FROM mt_open_order WHERE id=?", Long.class, id);
-            if (cid != null) notices.openPending(cid);
+            notices.openPending(owner);
           }
         });
         n++;
@@ -584,8 +615,7 @@ public class MtOpenService {
 
   /** 审计人员名兜底（🔴I）：客户名空白时用客户号，保证 actor_name 非空 */
   private static String actorName(Customers.Customer c) {
-    String n = c.name();
-    return n == null || n.isBlank() ? c.no() : n;
+    return c.auditName();
   }
 
   private static String shortName(String email) {

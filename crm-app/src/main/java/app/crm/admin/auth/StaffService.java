@@ -27,7 +27,9 @@ import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 员工页（说明书 14：R-14-05、R-14-06、R-14-11；AC-14-54、55、63、64）：员工列表和详情、新建员工发邀请、重发邀请、首位超管（服务器命令）。
@@ -57,9 +59,12 @@ public class StaffService {
   private final EmailOwners owners;
   private final TeamRepo teams;
   private final app.crm.common.time.EffectiveTime effective;
+  /** 改目标员工（恢复、禁用、改角色、设团队）的事务：目标在事务外先看一眼（{@link #peek}），事务第一句就是加锁（LockOrder 规则 15 #4） */
+  private final TransactionTemplate tx;
 
   StaffService(StaffAuthRepo repo, Audit audit, TemplateMailer mail, Clock clock, @Value("${crm.admin.public-url:}") String publicUrl, ApprovalCenter approvals,
-      EmailOwners owners, TeamRepo teams, app.crm.common.time.EffectiveTime effective) {
+      EmailOwners owners, TeamRepo teams, app.crm.common.time.EffectiveTime effective, PlatformTransactionManager txm) {
+    this.tx = new TransactionTemplate(txm);
     this.teams = teams;
     this.effective = effective;
     this.repo = repo;
@@ -255,32 +260,43 @@ public class StaffService {
     return email == null ? "" : email.strip().toLowerCase(Locale.ROOT);
   }
 
-  /** 新建员工（已邀请）并发邀请邮件；返回员工号 */
-  @Transactional
+  /** 新建员工（已邀请）并发邀请邮件；返回员工号（不开事务：下面那个重载自己在事务外看角色、再开事务，规则 15 #5） */
   public long create(AdminContext ctx, String email, String name, long roleId, String reason, boolean confirmed) {
     return create(ctx, email, name, roleId, null, reason, confirmed);
   }
 
   /** 新建员工；销售类角色要带 teamId（R-14-05），写第一段团队段（不设起点，T-13） */
-  @Transactional
   public long create(AdminContext ctx, String email, String name, long roleId, Long teamId, String reason, boolean confirmed) {
     String e = email == null ? "" : email.strip();
     if (!EMAIL.matcher(e).matches() || e.length() > 254) throw new BizException(400, "EMAIL_INVALID", "邮箱格式不对");
     String n = name == null ? "" : name.strip();
     if (n.isEmpty() || n.length() > 64) throw new BizException(400, "NAME_INVALID", "姓名必填（最多 64 个字）");
-    reason = requireReason(reason, confirmed);
+    String why = requireReason(reason, confirmed);
     String lc = normEmail(e);
-    // 邮箱全系统唯一（Amos 2026-12-18，员工和客户也不能重复）：事务第一条语句拿邮箱锁再查两张表（EmailOwners；之前读过表的话快照太早，查不到同时注册的客户）。
+    // 事务外看一眼角色是不是超管（角色代码建了不改）：事务里第一句就能直接锁在职超管集合，不先普通读角色（规则 15 #5，crm-rule15-legacy-review#1 🔴1）
+    StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
+    Long saRoleId = peekRole != null && "sa".equals(peekRole.code()) ? peekRole.id() : null;
+    Long id = tx.execute(st -> createTx(ctx, e, n, lc, roleId, saRoleId, teamId, why));
+    return id;
+  }
+
+  private long createTx(AdminContext ctx, String e, String n, String lc, long roleId, Long saRoleId, Long teamId, String reason) {
+    // 邮箱全系统唯一（Amos 2026-12-18，员工和客户也不能重复）：事务第一句拿邮箱锁（EmailOwners.claim 只拿锁不读表），
+    // 再做完加锁读（在职超管集合 → 角色行 → 角色权限点），之后才查员工、客户两张表占没占用（快照定在邮箱锁之后、所有加锁读之后，规则 15 #5）。
     // 客户用着 → 和员工重复一样回"邮箱已存在"（R-14-05、AC-14-02），在原来判员工重复的地方报（角色不对之类先报，顺序不变）
-    EmailOwners.Owner holder = owners.claim(lc);
+    owners.claim(lc);
     // 加锁读角色：和"停用角色"串行，停用时数到 0 人之后不会再有人被分到它（PR #12 测试审查 🟡2；停用、改角色也是锁这一行）。
     // 全局锁顺序（见 lockTarget）：新建的是超管时先锁在职超管集合，再锁角色，再插员工
-    StaffAuthRepo.RoleRow peekRole = repo.role(roleId);
-    if (peekRole != null && "sa".equals(peekRole.code())) repo.lockActiveSuperAdmins();
+    if (saRoleId != null) repo.lockActiveSuperAdmins(saRoleId);
     StaffAuthRepo.RoleFull rf = repo.roleForUpdate(roleId);
+    // 事务外看的"是不是超管"和锁住的对不上（角色代码不改，正常走不到）→ 409 请刷新，不倒过来补锁
+    if (rf != null && "sa".equals(rf.code()) != (saRoleId != null)) throw stateChanged();
     StaffAuthRepo.RoleRow role = rf == null ? null : new StaffAuthRepo.RoleRow(rf.id(), rf.code(), rf.name(), rf.status());
     // 角色行 → 角色权限点（共享锁），之后才插员工
-    checkRole(ctx, role, rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId));
+    List<String> perms = rf == null || ctx.superAdmin() ? null : repo.rolePermsForShare(roleId);
+    // 加锁读都做完了，才普通读（快照从这里定）
+    EmailOwners.Owner holder = owners.owner(lc);
+    checkRole(ctx, role, perms);
     TeamRepo.Team team = checkTeam(role, teamId);
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff same = repo.byEmail(lc);
@@ -339,11 +355,15 @@ public class StaffService {
    * TODO(产品定)：恢复后原密码和 2FA 照旧可用：因"疑似被盗号"禁用的人恢复时会把盗号者放回来——"恢复时强制重置 2FA 或密码"的选项交产品定
    *（PR #11 运维安全终审 🟢5；第 1 批 D1 照旧不做，见项目索引问题索引）。
    */
-  @Transactional
   public void restore(AdminContext ctx, long id, String reason, boolean confirmed) {
-    reason = requireReason(reason, confirmed);
+    String why = requireReason(reason, confirmed);
+    Peek p = peek(id);
+    tx.executeWithoutResult(st -> restoreTx(ctx, id, why, p));
+  }
+
+  private void restoreTx(AdminContext ctx, long id, String reason, Peek p) {
     // 不是超管时要判角色带不带 ★：权限点在锁员工行之前锁（角色行 → 角色权限点 → 员工行）
-    Locked l = lockTarget(id, !ctx.superAdmin());
+    Locked l = lockTarget(p, !ctx.superAdmin());
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -389,11 +409,15 @@ public class StaffService {
    * TODO(第 2 批)：名下有客户、是 IB 对接销售或有未完成跟进的销售 → 拒绝"请先离职交接"（R-12-11、AC-14-53，客户第 2 批才有）。
    * 手上已领取的审批单同一事务释放回待领取（R-14-09、说明书 16.7；第 1 批 D2）：锁顺序 员工行 → 会话行 → 审批单，和领取、审批的"员工行 → 审批单"同向。
    */
-  @Transactional
   public void disable(AdminContext ctx, long id, String reason, boolean confirmed) {
     String why = requireReason(reason, confirmed);
     if (ctx.staffId() == id) throw new BizException(403, CANNOT_DISABLE_SELF, "不能禁用自己，请另一位有权限的人来操作");
-    Locked l = lockTarget(id, false);
+    Peek p = peek(id);
+    tx.executeWithoutResult(st -> disableTx(ctx, id, why, p));
+  }
+
+  private void disableTx(AdminContext ctx, long id, String why, Peek p) {
+    Locked l = lockTarget(p, false);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -428,18 +452,15 @@ public class StaffService {
    * ① 在职超管集合（目标是超管时，{@code lockActiveSuperAdmins}，按员工号）→ ② 角色行（目标现在的角色 + 要改成的角色，按角色号从小到大）→ ③ 角色权限点（要判 ★ / 能不能审时，共享锁）→ ④ 员工行。
    * 编辑 / 停用角色是"角色 → 这个角色下的员工"，新建员工是"角色 → 插员工"，都和这里同向，所以不会互相等成一个圈。
    * 以前反着：先锁目标再锁超管（两个超管互相禁用死锁），锁员工时 JOIN 顺带锁了他的角色行（编辑角色、两人互换角色死锁）。
-   * 先不加锁看一眼目标是谁、在哪个角色；锁上后角色变了或变成了超管（刚被别人改过）→ 409 请刷新，不倒过来补锁。
+   * 先不加锁看一眼目标是谁、在哪个角色（{@link #peek}，在事务外）；锁上后角色变了或变成了超管（刚被别人改过）→ 409 请刷新，不倒过来补锁。
    */
-  private Locked lockTarget(long id, boolean withPerms, long... alsoRoles) {
-    StaffAuthRepo.StaffRow peek = repo.staffRow(id);
+  private Locked lockTarget(Peek p, boolean withPerms) {
+    StaffAuthRepo.StaffRow peek = p.target();
+    long id = p.id();
+    long[] alsoRoles = p.alsoRoles();
     if (peek == null) return new Locked(null, null, Map.of(), null);
     // 目标是超管，或要把他改成超管（会插进"超管"那一段索引，lockActiveSuperAdmins 锁着那一段）→ 先锁在职超管集合
-    boolean toSa = false;
-    for (long r : alsoRoles) {
-      StaffAuthRepo.RoleRow rr = repo.role(r);
-      toSa |= rr != null && "sa".equals(rr.code());
-    }
-    List<Long> sas = "sa".equals(peek.roleCode()) || toSa ? repo.lockActiveSuperAdmins() : null;
+    List<Long> sas = p.saRoleId() != null ? repo.lockActiveSuperAdmins(p.saRoleId()) : null;
     java.util.TreeSet<Long> roleIds = new java.util.TreeSet<>();
     roleIds.add(peek.roleId());
     for (long r : alsoRoles) roleIds.add(r);
@@ -456,6 +477,24 @@ public class StaffService {
     return new Locked(s, sas, roles, perms);
   }
 
+  /**
+   * 事务外看一眼的目标员工（没有 → target 为 null）和要改成的角色是不是超管（LockOrder 规则 15 #4，"RR 快照早于加锁"：
+   * 以前在事务里先普通读员工行、角色行，快照定在加锁之前，锁上后再读的团队段、员工行都是加锁前的旧快照）。
+   * 只用来决定先锁哪些行；锁上后 {@link #lockTarget} 按锁住的员工行核对，对不上 409
+   */
+  record Peek(long id, StaffAuthRepo.StaffRow target, Long saRoleId, long[] alsoRoles) {}
+
+  /** saRoleId：目标是超管、或要把他改成超管时是"超管"角色号（要先锁在职超管集合），否则 null */
+  private Peek peek(long id, long... alsoRoles) {
+    StaffAuthRepo.StaffRow target = repo.staffRow(id);
+    Long saRoleId = target != null && "sa".equals(target.roleCode()) ? Long.valueOf(target.roleId()) : null;
+    for (long r : alsoRoles) {
+      StaffAuthRepo.RoleRow rr = repo.role(r);
+      if (rr != null && "sa".equals(rr.code())) saRoleId = rr.id();
+    }
+    return new Peek(id, target, saRoleId, alsoRoles);
+  }
+
   private static BizException stateChanged() {
     return new BizException(409, "STATE_CHANGED", "这位员工刚被别人改过，请刷新后再试");
   }
@@ -469,13 +508,17 @@ public class StaffService {
    * 最后一个在职超管不能改成别的角色。权限版本 +1：对方下一次请求就按新权限，并提示"权限已变更"。改前改后进审计（R-14-04）。
    * 手上已领取、新角色不能审的审批单同一事务释放（R-14-08；第 1 批 D2）：新角色的权限点在已锁住的角色行下、锁员工行之前共享锁读，锁顺序 角色行 → 角色权限点 → 员工行 → 审批单。
    */
-  @Transactional
   public void changeRole(AdminContext ctx, long id, long roleId, String reason, boolean confirmed) {
-    reason = requireReason(reason, confirmed);
+    String why = requireReason(reason, confirmed);
     // 谁都不能改自己的角色，超管也不行（Amos 12-10 默认③）
     if (ctx.staffId() == id) throw new BizException(403, "CANNOT_CHANGE_OWN_ROLE", "不能改自己的角色，请另一位有权限的人来改");
+    Peek p = peek(id, roleId);
+    tx.executeWithoutResult(st -> changeRoleTx(ctx, id, roleId, why, p));
+  }
+
+  private void changeRoleTx(AdminContext ctx, long id, long roleId, String reason, Peek p) {
     // 新角色的权限点（判 ★、判还能不能审手上的单）在锁员工行之前锁：角色行 → 角色权限点 → 员工行
-    Locked l = lockTarget(id, true, roleId);
+    Locked l = lockTarget(p, true);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -483,17 +526,20 @@ public class StaffService {
     if ("sa".equals(s.roleCode()) && !ctx.superAdmin()) throw new BizException(403, "SUPER_ADMIN_ONLY", "只有超管能改超管的角色");
     StaffAuthRepo.RoleRow role = l.role(roleId);
     checkRole(ctx, role, l.perms());
-    StaffAuthRepo.StaffRow before = repo.staffRow(id);
-    if (before.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
-    // 改成销售类要本人已有团队（R-14-05）：员工行已锁，团队段只在锁员工行之后改，这里读到的就是准的
-    if (needsTeam(role.code()) && teams.currentTeam(id) == null) throw teamRequired();
+    // 原来的角色：锁住的员工行上的角色号、锁住的角色行上的名字（不再普通读员工行，规则 15 #4）
+    if (s.roleId() == roleId) throw new BizException(400, "SAME_ROLE", "角色没有变");
+    StaffAuthRepo.RoleRow from = l.role(s.roleId());
+    String fromName = from == null ? "" : from.name();
     if ("sa".equals(s.roleCode()) && "ACTIVE".equals(s.status()) && l.activeSa().size() <= 1) throw lastSuperAdmin();
-    repo.setRole(id, roleId);
+    // 手上的审批单在任何普通读之前锁（员工行 → 审批单，规则 15 #4：以前先普通读员工行、团队段，快照定在锁审批单之前）；下面拒绝时整个事务回滚
     int released = approvals.releaseClaimsOf(id, ApprovalAdminService.canReview("sa".equals(role.code()), l.perms()),
         Actor.staff(ctx.staffId(), ctx.name()), ctx.ip(), ApprovalCenter.WHY_PERM_CHANGED);
+    // 改成销售类要本人已有团队（R-14-05）：员工行已锁，团队段只在锁员工行之后改，这里读到的就是准的
+    if (needsTeam(role.code()) && teams.currentTeam(id) == null) throw teamRequired();
+    repo.setRole(id, roleId);
     audit.write(new Entry(Actor.staff(ctx.staffId(), ctx.name()), AdminAuthService.CATEGORY, "staff", String.valueOf(id), "改角色",
-        Map.of("role", before.roleName()), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
-    mail.alert(TemplateKey.STAFF_ROLE, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("fromRole", before.roleName()).put("toRole", role.name())
+        Map.of("role", fromName), Map.of("role", role.name(), "approvalsReleased", released), null, ctx.ip(), reason.strip(), true));
+    mail.alert(TemplateKey.STAFF_ROLE, MailVars.of().put("operator", ctx.name()).put("staffId", id).put("fromRole", fromName).put("toRole", role.name())
         .put("reason", reason.strip()));
   }
 
@@ -517,11 +563,15 @@ public class StaffService {
    * 还没有团队 → 写第一段（不设起点，T-13）；已有 → 按生效时刻函数（{@code forReview}，夏令时结束那一小时 409）关旧段、开新段，同一个时刻（R-12-12：
    * 换团队前的业绩留在原团队）。数据范围"本团队"下一次请求就按新的。
    */
-  @Transactional
   public void setTeam(AdminContext ctx, long id, Long teamId, String reason, boolean confirmed) {
-    reason = requireReason(reason, confirmed);
+    String why = requireReason(reason, confirmed);
     if (teamId == null) throw new BizException(400, "TEAM_REQUIRED", "请选团队");
-    Locked l = lockTarget(id, false);
+    Peek p = peek(id);
+    tx.executeWithoutResult(st -> setTeamTx(ctx, id, teamId, why, p));
+  }
+
+  private void setTeamTx(AdminContext ctx, long id, long teamId, String reason, Peek p) {
+    Locked l = lockTarget(p, false);
     StaffAuthRepo.Staff s = l.s();
     if (s == null) throw new BizException(404, "NOT_FOUND", "没有这个员工");
     if (VOIDED.equals(s.status())) throw voided();
@@ -581,10 +631,18 @@ public class StaffService {
     // 员工名会显示在后台、写进审计和邀请：和经办人同一套字符检查（PR #15 测试审查 🟡3）
     Reset2faService.checkChars("NAME_BAD_CHAR", "--name", n);
     String lc = normEmail(e);
-    // 邮箱全系统唯一（Amos 2026-12-18）：和后台新建员工一样，事务第一条语句拿邮箱锁；客户用着 → "邮箱已存在"（R-14-05 原文），在原来判邮箱的地方报
-    EmailOwners.Owner holder = owners.claim(lc);
+    // 邮箱全系统唯一（Amos 2026-12-18）：和后台新建员工一样，事务第一条语句拿邮箱锁；客户用着 → "邮箱已存在"（R-14-05 原文），在原来判邮箱的地方报。
+    // 这里锁后没有加锁读，拿完锁直接查占用
+    owners.claim(lc);
+    EmailOwners.Owner holder = owners.owner(lc);
     StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
-    if (repo.activeSuperAdmins() > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
+    int activeSa = repo.activeSuperAdmins();
+    // 在职的只有压测账号（压测造数建的 @loadtest.invalid 超管，压测收尾时停用；收尾没跑完才会还在职，crm-prod-loadtest-flow#1）：单独说，
+    // 免得服务器命令把它当成"链接被别人用掉"
+    if (activeSa > 0 && activeSa == repo.activeLoadtestSuperAdmins()) {
+      throw new BizException(409, "LOADTEST_ADMIN_ACTIVE", "在职超管只有压测账号（@" + StaffAuthRepo.LOADTEST_DOMAIN + "，压测没收尾）：先执行 sudo crm loadtest finish --operator <姓名> 停用它，再建首位超管");
+    }
+    if (activeSa > 0) throw new BizException(409, "SUPER_ADMIN_EXISTS", "已经有在职超管：新员工请超管在后台员工页邀请");
     if (holder == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "邮箱已存在");
     StaffAuthRepo.Staff existing = repo.byEmail(lc);
     // 邀请已作废的旧记录不算占用：腾出邮箱、旧记录保留，下面新建一条（Amos 12-10 默认②，和后台新建员工一样）

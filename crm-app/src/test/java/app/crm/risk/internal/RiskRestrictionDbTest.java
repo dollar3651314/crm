@@ -11,6 +11,7 @@ import app.crm.customer.api.Customers;
 import app.crm.funds.api.WalletOps;
 import app.crm.funds.api.Wallets;
 import app.crm.funds.api.WithdrawalPayoutOps;
+import app.crm.risk.api.Restrictions;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -43,6 +45,7 @@ class RiskRestrictionDbTest {
   @Autowired WalletOps wallet;
   @Autowired JdbcTemplate jdbc;
   @Autowired PlatformTransactionManager txm;
+  @Autowired Environment env;
 
   private <T> T tx(java.util.function.Supplier<T> body) {
     return new TransactionTemplate(txm).execute(s -> body.get());
@@ -248,5 +251,111 @@ class RiskRestrictionDbTest {
 
     restrictions.release(own, id, "WITHDRAWAL", "核查完毕", true);
     assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).isEqualTo("RELEASED");
+  }
+
+  // ------------------------------------------------------------------ crm-gap-insert-legacy#1 存量 #8 / #9（restriction：COUNT … FOR SHARE 锁了间隙再插）
+
+  /**
+   * 两位相邻、都没有限制行的客户（#8 / #9 每个用例新建）：不入钱、不写只增表，用例收尾连同限制行、钱包一起删掉（{@link app.crm.arch.TestRows#deleteSince}，
+   * #145 残留标准：本类不多留客户）
+   */
+  long gapX;
+  long gapY;
+  app.crm.arch.LeftoverRowsGuard.Marks gapMarks;
+
+  private void gapCustomers() {
+    gapMarks = app.crm.arch.TestRows.mark();
+    for (int i = 0; i < 2; i++) {
+      String email = "risk-gap-" + System.nanoTime() + "@example.test";
+      long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Budi",
+          null, null, "自然流量", null, "127.0.0.1", LocalDateTime.of(2026, 12, 24, 1, 0)));
+      wallets.createBoth(id);
+      if (i == 0) gapX = id;
+      else gapY = id;
+    }
+  }
+
+  /** 收尾：删掉本用例建的两位客户（连同限制行、钱包等子行；删不掉就报错，不悄悄留下） */
+  private void dropGapRestrictions() {
+    app.crm.arch.LeftoverRowsGuard.Leftover left = app.crm.arch.TestRows.deleteSince(gapMarks);
+    assertThat(left == null ? 0 : left.counts().getOrDefault("customer", 0)).as("本用例建的客户都删掉了").isZero();
+  }
+
+  /**
+   * 闸门连接照"改前"的写法对 y 走一遍：COUNT … FOR SHARE 数 y 生效中的这类限制（空 → 锁间隙）→ 等应用那边给 x 加限制的事务排上队 → 插 y 的限制。
+   * x、y 相邻、都没有限制行，两边锁的是同一段间隙；应用那边也"先 COUNT … FOR SHARE 再插"（改前）就互等 → 1213（SQL 两会话实测 12/20）
+   */
+  private void gateVersus(String type, java.util.concurrent.Callable<?> work, String what) throws Exception {
+    assertThat(gapX).isLessThan(gapY);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id BETWEEN ? AND ?", Long.class, gapX, gapY))
+        .as("两位（和夹在中间的客户）都没有限制行：两边锁的是同一段间隙").isZero();
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(1);
+    try (java.sql.Connection gate = app.crm.testsupport.LockWaits.connect(env)) {
+      gate.setAutoCommit(false);
+      try (java.sql.Statement st = gate.createStatement()) {
+        st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+      }
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      try (java.sql.PreparedStatement ps = gate.prepareStatement(
+          "SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r")) {
+        ps.setLong(1, gapY);
+        ps.setString(2, type);
+        ps.executeQuery().close();
+      }
+      java.util.concurrent.Future<?> f = pool.submit(work);
+      app.crm.testsupport.LockWaits.await(env, gateThread, () -> app.crm.testsupport.LockWaits.waitingAny(env), 1, List.of(f), what);
+      try (java.sql.PreparedStatement ps = gate.prepareStatement("INSERT INTO restriction (customer_id, type, status, reason, added_by_type, added_by_id,"
+          + " added_by_name, added_at_utc, created_at, updated_at) VALUES (?,?,'ACTIVE','闸门','SYSTEM',NULL,'系统',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))")) {
+        ps.setLong(1, gapY);
+        ps.setString(2, type);
+        assertThat(ps.executeUpdate()).as("闸门插 y 的限制不被判死锁").isEqualTo(1);
+      }
+      gate.rollback();
+      f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("存量 #9（crm-gap-insert-legacy#1）：员工给 x 加限制出金（不再先 COUNT … FOR SHARE，直接插、靠唯一键判重）时，相邻的 y 正在\"数生效限制、再插\"：不死锁、x 加上；"
+      + "再加一次照旧 409「已在限制中」（改前：先 COUNT … FOR SHARE 锁同一段间隙再插 → 1213，本用例红）")
+  void gapLegacy9StaffAddVsNeighbour() throws Exception {
+    gapCustomers();
+    try {
+      gateVersus("WITHDRAWAL", () -> restrictions.add(ctx(), customerNo(gapX), "WITHDRAWAL", "核查", true), "给 x 加限制的事务排在闸门的间隙锁后面");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type='WITHDRAWAL' AND status='ACTIVE'", Integer.class, gapX)).isEqualTo(1);
+      assertThatThrownBy(() -> restrictions.add(ctx(), customerNo(gapX), "WITHDRAWAL", "再次核查", true))
+          .isInstanceOfSatisfying(BizException.class, e -> {
+            assertThat(e.status()).isEqualTo(409);
+            assertThat(e.code()).isEqualTo("ALREADY_RESTRICTED");
+            assertThat(e.getMessage()).isEqualTo("已在限制中");
+          });
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type='WITHDRAWAL'", Integer.class, gapX)).as("重复的没插进去").isEqualTo(1);
+    } finally {
+      dropGapRestrictions();
+    }
+  }
+
+  @Test
+  @DisplayName("存量 #8（crm-gap-insert-legacy#1）：系统给 x 加\"恢复后差异\"限制（addBySystem，直接插、靠唯一键判重）时，相邻的 y 正在\"数生效限制、再插\"：不死锁、x 加上；"
+      + "再加一次照旧返回 false、不多插（改前 → 1213，本用例红）")
+  void gapLegacy8SystemAddVsNeighbour() throws Exception {
+    gapCustomers();
+    try {
+      gateVersus(Restrictions.RESTORE_DIFF, () -> tx(() -> {
+        customers.lockForUpdate(gapX);
+        return restrictions.addBySystem(gapX, Restrictions.RESTORE_DIFF, "恢复后差异");
+      }), "系统给 x 加限制的事务排在闸门的间隙锁后面");
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=? AND status='ACTIVE'", Integer.class, gapX,
+          Restrictions.RESTORE_DIFF)).isEqualTo(1);
+      assertThat(tx(() -> {
+        customers.lockForUpdate(gapX);
+        return restrictions.addBySystem(gapX, Restrictions.RESTORE_DIFF, "再来一次");
+      })).as("已有生效中的：返回 false").isFalse();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM restriction WHERE customer_id=? AND type=?", Integer.class, gapX, Restrictions.RESTORE_DIFF)).isEqualTo(1);
+    } finally {
+      dropGapRestrictions();
+    }
   }
 }

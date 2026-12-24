@@ -129,6 +129,31 @@ class MtLeverageDbTest {
   }
 
   @Test
+  @DisplayName("B7-2 恢复数据待确认：已通过的单不发 user/update（留在已通过，确认后扫描再发）；新提交 409 RESTORE_PENDING、不建单、审计不变")
+  void restorePending() {
+    Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
+    long orderId = (Long) r.get("orderId");
+    jdbc.update("UPDATE mt_leverage_order SET status='APPROVED' WHERE id=?", orderId);
+    jdbc.update("DELETE FROM restore_state");
+    jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 1, UTC_TIMESTAMP(3))");
+    try {
+      int calls = GW.calls.size();
+      assertThat(service.send(orderId)).isEqualTo("APPROVED");
+      service.scanStale();
+      assertThat(jdbc.queryForObject("SELECT status FROM mt_leverage_order WHERE id=?", String.class, orderId)).isEqualTo("APPROVED");
+      assertThat(GW.calls).as("网关 0 次").hasSize(calls);
+      long orders = jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE customer_id=?", Long.class, customerId);
+      long audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class);
+      assertThatThrownBy(() -> service.apply(customerId, 8_200_001L, 300, null, null))
+          .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("RESTORE_PENDING"));
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_leverage_order WHERE customer_id=?", Long.class, customerId)).isEqualTo(orders);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Long.class)).isEqualTo(audits);
+    } finally {
+      jdbc.update("DELETE FROM restore_state");
+    }
+  }
+
+  @Test
   @DisplayName("AC-15-06 明确拒绝：单 REFUSED，不再重发")
   void refused() {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
@@ -159,7 +184,7 @@ class MtLeverageDbTest {
     Map<String, Object> r = service.apply(customerId, 8_200_001L, 200, null, null);
     long id = (Long) r.get("orderId");
     new TransactionTemplate(txm).executeWithoutResult(st -> {
-      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC());
+      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC(), customers);
       Approval a = approval(approvalIdOf((String) r.get("orderNo")));
       Object subject = h.lockSubject(a);
       h.onRejected(a, null, "风险", subject);
@@ -285,7 +310,7 @@ class MtLeverageDbTest {
 
   private void approveViaHandler(String orderNo) {
     new TransactionTemplate(txm).executeWithoutResult(st -> {
-      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC());
+      var h = new app.crm.tradeacct.internal.MtLeverageApprovalHandler(jdbc, service, java.time.Clock.systemUTC(), customers);
       Approval a = approval(approvalIdOf(orderNo));
       h.onApproved(a, null, h.lockSubject(a));
     });

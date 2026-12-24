@@ -50,11 +50,13 @@ public class FundTxServiceImpl implements FundTxService {
       FundTxType.MT5_BALANCE, Map.of(),
       // 第 5 批 B5-4：提佣。待审核 → 通过（佣金钱包 settleFrozen + 主钱包 credit 同一事务）/ 驳回 / IB 撤回；挂起在 B5-8
       FundTxType.COMMISSION_WITHDRAW, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.APPROVED_WAITING),
+          // 第 7 批 B7-4：恢复确认后执行
+          FundTxStatus.APPROVED_WAITING, EnumSet.of(FundTxStatus.DONE)),
       FundTxType.WALLET_TO_MT5, transfer(),
       FundTxType.TRANSFER_CHILD, transfer(),
       FundTxType.MT5_TO_WALLET, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED, FundTxStatus.MANUAL), // MANUAL：第 7 批 B7-4
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED, FundTxStatus.UNKNOWN),
           FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
           FundTxStatus.MANUAL, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED)),
@@ -62,23 +64,31 @@ public class FundTxServiceImpl implements FundTxService {
           FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.PARTIAL,
               FundTxStatus.PARTIAL_DEBT_REPAID, FundTxStatus.FAILED)),
       // 第 4 批 B4-3：调账。待审批 → 通过动钱 / 驳回 / 发起人撤回；钱只经 WalletOps。
+      // 第 7 批 B7-2：恢复数据期间审批通过 → 已通过·等执行（不动钱，确认后 B7-4 执行）
       FundTxType.ADJUSTMENT, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN)),
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.APPROVED_WAITING),
+          // 第 7 批 B7-4：恢复确认后执行 → 完成，或普通减钱可用不足 → 执行失败·可用不足（R-43-07）
+          FundTxStatus.APPROVED_WAITING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.EXEC_FAILED)),
       // 第 4 批 B4-1：出金。PENDING 待审批 → PAYING 已发付款；付款结果只从 PAYING / PAYOUT_UNKNOWN 走到 DONE 或失败。
       // 付款状态不明可以回到 PAYING（查询确认仍在处理），失败只能人工处理（B4-5 才接自动退款）。
       FundTxType.WITHDRAW, Map.of(
-          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.FAILED),
+          // 第 7 批 B7-2：恢复数据期间审批通过 → 待财务确认（不发）；恢复后启动时的转换走条件更新（FundsRestoreConversion），不经这里
+          FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.REJECTED, FundTxStatus.WITHDRAWN, FundTxStatus.FAILED,
+              FundTxStatus.PENDING_FIN_CONFIRM),
           FundTxStatus.PAYING, EnumSet.of(FundTxStatus.PAYING, FundTxStatus.DONE, FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.WAIT_PAYMENT,
               FundTxStatus.FAILED, FundTxStatus.REFUNDED),
           FundTxStatus.WAIT_PAYMENT, EnumSet.of(FundTxStatus.WAIT_PAYMENT, FundTxStatus.PAYING, FundTxStatus.PAYOUT_UNKNOWN,
               FundTxStatus.REFUNDED, FundTxStatus.WITHDRAWN),
           FundTxStatus.PAYOUT_UNKNOWN, EnumSet.of(FundTxStatus.PAYOUT_UNKNOWN, FundTxStatus.DONE, FundTxStatus.PAYING,
-              FundTxStatus.FAILED, FundTxStatus.REFUNDED)));
+              FundTxStatus.FAILED, FundTxStatus.REFUNDED),
+          // 第 7 批 B7-3：恢复核对页的三种结论——已付 → 已完成、终态失败 / 审核拒绝 → 退回钱包、查不到 → 标再发（回待付款，确认后 B7-4 发）
+          FundTxStatus.PENDING_FIN_CONFIRM, EnumSet.of(FundTxStatus.DONE, FundTxStatus.REFUNDED, FundTxStatus.WAIT_PAYMENT)));
 
   private static Map<FundTxStatus, Set<FundTxStatus>> transfer() {
     return Map.of(
+        // 第 7 批 B7-4：恢复确认后待发的单查 MT5 失败 3 轮 / 同号不同额 → 待人工（不发，进财务待办）
         FundTxStatus.PENDING, EnumSet.of(FundTxStatus.PROCESSING, FundTxStatus.FAILED,
-            FundTxStatus.FAILED_VOID),
+            FundTxStatus.FAILED_VOID, FundTxStatus.MANUAL),
         FundTxStatus.PROCESSING, EnumSet.of(FundTxStatus.DONE, FundTxStatus.FAILED,
             FundTxStatus.FAILED_VOID, FundTxStatus.UNKNOWN),
         FundTxStatus.UNKNOWN, EnumSet.of(FundTxStatus.DONE, FundTxStatus.MANUAL),
@@ -145,7 +155,9 @@ public class FundTxServiceImpl implements FundTxService {
   }
 
   private FundTx insert(NewFundTx c, String no) {
-    LocalDateTime now = ClockConfig.utc(clock);
+    // 存库是 DATETIME(3)：先截到毫秒，下面按插入的值拼出来的那一份和库里一致
+    LocalDateTime now = ClockConfig.utc(clock).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+    java.time.LocalDate day = ServerTime.serverDay(clock.instant());
     FundTxStatus status = switch (c.type()) {
       case DEPOSIT -> FundTxStatus.RECEIVED;
       case COMMISSION_IN, MT5_BALANCE -> FundTxStatus.DONE;
@@ -159,10 +171,19 @@ public class FundTxServiceImpl implements FundTxService {
         no, c.type().name(), status.name(), c.customerId(), c.login(), c.toLogin(), c.leg(), c.amount(), c.walletKind(), c.requestId(),
         c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), c.paidAmount(),
         c.providerFee(), c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(),
-        ServerTime.serverDay(clock.instant()), c.reason(), now, now, c.makeup() ? 1 : 0);
+        day, c.reason(), now, now, c.makeup() ? 1 : 0);
     long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
     auditCreate(id, c.actor(), c.reason(), status, no, c.type(), c.amount());
-    return byId(id);
+    // 规则 15 #3（crm-rule15-legacy#1 PR②）：不再普通读回本事务刚插的这一行（普通读定了快照，调用方之后还要锁钱包 / 划转单 / 挂起），
+    // 按插入的值拼出来；没插的列是建表默认值（null / false）。金额列 DECIMAL(18,2)：validate 已限两位小数，统一成两位和库里读回的一样
+    return new FundTx(id, no, c.type(), status, c.customerId(), c.login(), c.toLogin(), c.leg(), scale2(c.amount()), c.walletKind(), c.requestId(),
+        c.submitterKind(), c.submitterId(), c.provider(), c.providerEventId(), c.mt5Deal(), c.paidRaw(), scale2(c.paidAmount()), scale2(c.providerFee()),
+        c.parentTxId(), c.source(), c.payoutNo(), c.payoutAttempt(), c.toChain(), c.toAddress(), null, null, day, false, c.reason(), now, now,
+        null, null, null, null, null, null, null);
+  }
+
+  private static java.math.BigDecimal scale2(java.math.BigDecimal v) {
+    return v == null ? null : v.setScale(2, java.math.RoundingMode.HALF_UP);
   }
 
   @Override
@@ -221,11 +242,13 @@ public class FundTxServiceImpl implements FundTxService {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalTransactionStateException("入金单标已冲正必须在调用方事务里调用");
     }
-    int n = jdbc.update("UPDATE fund_tx SET reversed = 1, updated_at = ? WHERE id = ? AND type = ? AND reversed = 0",
-        ClockConfig.utc(clock), id, FundTxType.DEPOSIT.name());
-    FundTx after = byId(id);
+    // rule15-fix #3：先加锁读这张入金单再改（以前先改再普通读回，那句普通读定下的快照排在之后锁钱包、审批单、挂起原因之前）。
+    // 登记在 LockOrder.SITES「资金单」（客户行 → 资金单 → 钱包）
+    FundTx after = lockDepositForReversal(id);
     if (after == null) throw new BizException(404, FUND_TX_NOT_FOUND, "资金单不存在");
     if (after.type() != FundTxType.DEPOSIT) throw new BizException(409, TRANSITION_INVALID, "只有入金单能标已冲正");
+    int n = jdbc.update("UPDATE fund_tx SET reversed = 1, updated_at = ? WHERE id = ? AND type = ? AND reversed = 0",
+        ClockConfig.utc(clock), id, FundTxType.DEPOSIT.name());
     if (n == 0) return false;
     Map<String, Object> before = new LinkedHashMap<>();
     before.put("reversed", false);
@@ -259,6 +282,12 @@ public class FundTxServiceImpl implements FundTxService {
     after.put("status", status.name());
     if (amount != null) after.put("amount", amount.toPlainString());
     return after;
+  }
+
+  /** 冲正前锁入金单（{@link #markReversed} 专用；LockOrder.SITES「资金单」）。调用方已锁客户行 */
+  private FundTx lockDepositForReversal(long id) {
+    List<FundTx> rows = jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", FundTxServiceImpl::mapRow, id);
+    return rows.isEmpty() ? null : rows.get(0);
   }
 
   @Override

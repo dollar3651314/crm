@@ -49,6 +49,8 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(properties = {"crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-b53-settle"})
 @ActiveProfiles("test")
 @Import({CommissionCalcContractSupport.Config.class, SettlementContractTest.HookConfig.class})
+// #145 收尾（主会话 12-24 授权改别人用例，只改收尾不改断言）：类结束把本类造的、能删的客户 / 员工 / 资金单删掉，只增表挡住的留下进名单
+@org.junit.jupiter.api.extension.ExtendWith(app.crm.arch.TestRows.CleanupAfterClass.class)
 class SettlementContractTest extends CommissionCalcContractSupport {
   @Autowired
   SettlementOps settle;
@@ -564,6 +566,34 @@ class SettlementContractTest extends CommissionCalcContractSupport {
     assertThat(of(w.c).status()).isEqualTo(SettlementOps.FROZEN);
     assertThat(wallet(w.cCust)[0]).isEqualByComparingTo("0.00");
     assertThat(of(w.b).status()).isEqualTo(SettlementOps.CREDITED);
+  }
+
+  @Test
+  @DisplayName("规则 15 #14：日结汇总明细是加锁读（FOR SHARE），EXPLAIN 真实 SQL 走 idx_commission_item_ib_settle、不扫全表（settlement_id 没有索引，只按它筛会锁全表）")
+  void settleSumUsesIbSettleIndex() throws Exception {
+    twoDeals();
+    at(day.plusDays(1), 0, 20);
+    assertThat(settle.settle(day).outcome()).isEqualTo(SettlementOps.Outcome.DONE);
+    Settlement c = of(w.c);
+    // 取生产代码里的那一句（SettlementService 在 internal 包，契约测试不 import，反射读常量，免得这里抄一份走样）
+    java.lang.reflect.Field f = Class.forName("app.crm.rebate.internal.SettlementService").getDeclaredField("SUM_SQL");
+    f.setAccessible(true);
+    String sql = (String) f.get(null);
+    assertThat(sql).contains("FOR SHARE");
+    List<java.util.Map<String, Object>> plan = jdbc.queryForList("EXPLAIN " + sql, w.c, Date.valueOf(day), SettlementOps.ITEM_SETTLED, c.id());
+    assertThat(plan).hasSize(1);
+    assertThat(plan.get(0).get("key")).as("走 (ib_id, settle_day, status) 索引：" + plan).isEqualTo("idx_commission_item_ib_settle");
+    assertThat(plan.get(0).get("type")).as("不是全表扫描、也不是整个索引扫（#191 审查 🟡1）：" + plan).isIn("range", "ref");
+    // 标明细已结那句 UPDATE 同样走 (ib_id, settle_day, status)，只锁这个 IB 这一天（#191 审查 🟡3）
+    java.lang.reflect.Field u = Class.forName("app.crm.rebate.internal.SettlementService").getDeclaredField("SETTLE_ITEMS_SQL");
+    u.setAccessible(true);
+    List<java.util.Map<String, Object>> uplan = jdbc.queryForList("EXPLAIN " + u.get(null), SettlementOps.ITEM_SETTLED, c.id(), w.c, Date.valueOf(day), app.crm.rebate.api.CommissionCalcOps.ITEM_PENDING);
+    assertThat(uplan).hasSize(1);
+    assertThat(uplan.get(0).get("key")).as("UPDATE 走 (ib_id, settle_day, status) 索引：" + uplan).isEqualTo("idx_commission_item_ib_settle");
+    assertThat(uplan.get(0).get("type")).as("UPDATE 不是全表 / 全索引扫：" + uplan).isIn("range", "ref");
+    // 汇总值和日结单一致（C：两笔各 6.00）
+    assertThat(jdbc.queryForMap(sql.replace(" FOR SHARE OF i", ""), w.c, Date.valueOf(day), SettlementOps.ITEM_SETTLED, c.id()).get("amount").toString())
+        .isEqualTo("12.00");
   }
 
   // ------------------------------------------------------------------ 闸门工具

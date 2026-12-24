@@ -16,7 +16,7 @@ import org.springframework.stereotype.Repository;
 public class WithdrawalRepo {
   private static final String COLS = "id, tx_no, customer_id, status, amount, to_chain, to_address, payout_no, payout_attempt,"
       + " paid_raw, request_id, sent_at_utc, unknown_at_utc, created_at, reason, payout_state, payout_mismatch,"
-      + " manual_check_result, refunded_at_utc, refunded_by";
+      + " manual_check_result, refunded_at_utc, refunded_by, restore_check";
 
   private final JdbcTemplate jdbc;
 
@@ -69,11 +69,6 @@ public class WithdrawalRepo {
     return sum;
   }
 
-  public List<Long> payoutCandidates(int limit) {
-    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')"
-        + " AND payout_no IS NOT NULL ORDER BY id LIMIT ?", Long.class, limit);
-  }
-
   /** 查询轮次也看没有付款编号的单：TG-1 上线时按单号查回来补付款编号。 */
   public List<Long> queryCandidates(int limit) {
     return jdbc.queryForList("SELECT id FROM fund_tx WHERE type='WITHDRAW' AND status IN ('PAYING','PAYOUT_UNKNOWN')"
@@ -82,22 +77,24 @@ public class WithdrawalRepo {
 
   /** 待付款：TopUP 明确没受理，后台任务恢复后重发；挂起中的不发（B4-6）。 */
   public List<Long> waitPaymentIds(int limit) {
-    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT'"
+    // B7-3：恢复核对标了再发的单（restore_check 还是 PENDING_CHECK）不在自动重发里，等 B7-4 确认后按顺序发
+    return jdbc.queryForList("SELECT f.id FROM fund_tx f WHERE f.type='WITHDRAW' AND f.status='WAIT_PAYMENT' AND f.restore_check<>'PENDING_CHECK'"
         + " AND NOT EXISTS (SELECT 1 FROM payout_suspend s WHERE s.fund_tx_id=f.id AND s.removed_at_utc IS NULL)"
         + " ORDER BY f.id LIMIT ?", Long.class, limit);
   }
 
-  /** 这个客户所有待审批 / 待付款的出金单，不加锁（B4-6 回调：钱包已锁，缩小范围用）。 */
-  public List<Row> openByCustomer(long customerId) {
-    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW'"
-        + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id", this::map, customerId);
+  /**
+   * 这个客户所有待审批 / 待付款的出金单，按单号加锁（B4-6：风控、冲正按客户挂起）。
+   * 指定走 idx_fund_tx_customer_type_status（V63，#177 方向 B 的 B-0）：只锁这几张单；走客户号索引会把这位客户的全部资金单都锁上，
+   * 小表上优化器会为了省排序选客户号索引，所以锁的范围不能交给统计信息（OpenWithdrawalLockScopeDbTest）
+   */
+  public List<Row> lockOpenByCustomer(long customerId) {
+    return jdbc.query(LOCK_OPEN_SQL, this::map, customerId);
   }
 
-  /** 这个客户所有待审批 / 待付款的出金单，按单号加锁（B4-6：风控、冲正按客户挂起）。 */
-  public List<Row> lockOpenByCustomer(long customerId) {
-    return jdbc.query("SELECT " + COLS + " FROM fund_tx f WHERE f.customer_id=? AND f.type='WITHDRAW'"
-        + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f", this::map, customerId);
-  }
+  /** {@link #lockOpenByCustomer} 那一句（编译期常量；OpenWithdrawalLockScopeDbTest 直接 EXPLAIN 它，不在测试里抄一份） */
+  static final String LOCK_OPEN_SQL = "SELECT " + COLS + " FROM fund_tx f FORCE INDEX (idx_fund_tx_customer_type_status) WHERE f.customer_id=? AND f.type='WITHDRAW'"
+      + " AND f.status IN ('PENDING','WAIT_PAYMENT') ORDER BY f.id FOR UPDATE OF f";
 
   public List<Row> history(long customerId, int limit) {
     return jdbc.query("SELECT " + COLS + " FROM fund_tx WHERE type='WITHDRAW' AND submitter_kind='CUSTOMER'"
@@ -123,11 +120,12 @@ public class WithdrawalRepo {
         rs.getObject("sent_at_utc", LocalDateTime.class), rs.getObject("unknown_at_utc", LocalDateTime.class),
         rs.getObject("created_at", LocalDateTime.class), rs.getString("reason"), rs.getString("payout_state"),
         rs.getBoolean("payout_mismatch"), rs.getString("manual_check_result"),
-        rs.getObject("refunded_at_utc", LocalDateTime.class), rs.getObject("refunded_by", Long.class));
+        rs.getObject("refunded_at_utc", LocalDateTime.class), rs.getObject("refunded_by", Long.class),
+        "PENDING_CHECK".equals(rs.getString("restore_check")));
   }
 
   public record Row(long id, String txNo, long customerId, String status, BigDecimal amount, String chain, String address,
       String payoutNo, Integer payoutAttempt, String txHash, String requestId, LocalDateTime sentAt, LocalDateTime unknownAt,
       LocalDateTime createdAt, String reason, String payoutState, boolean payoutMismatch, String manualCheckResult,
-      LocalDateTime refundedAt, Long refundedBy) {}
+      LocalDateTime refundedAt, Long refundedBy, boolean restoreCheck) {}
 }

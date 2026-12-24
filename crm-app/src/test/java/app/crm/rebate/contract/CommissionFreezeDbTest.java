@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,9 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   ApprovalCenter center;
   @Autowired
   PlatformTransactionManager txm;
+  /** 存量 #10（crm-gap-insert-legacy#1）：在"建佣金入账资金单"这一步模拟死锁 / 等锁超时；平时原样调真的 */
+  @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+  app.crm.funds.api.FundTxService fundTx;
 
   /** 和 CommissionWithdrawalDbTest（50～89 年）、SettlementContractTest（3～42 年）错开 */
   static final int YEARS = 100 + (int) (SEQ.get() / 1000 % 40);
@@ -142,6 +146,55 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
   }
 
   // ------------------------------------------------------------------ 主路径
+
+  @AfterEach
+  void closeRestoreGate() {
+    jdbc.update("DELETE FROM restore_state");
+    // #145 残留行检查：本用例提交了没走完的提佣单，客户撤回（走业务入口，审批单一起撤），不留待审单给别的类的任务捡（CI 上留过 3 张）
+    if (w == null) return;
+    for (java.util.Map<String, Object> r : jdbc.queryForList(
+        "SELECT f.request_id, a.id AS approval_id, a.claimed_by FROM fund_tx f JOIN approval a ON a.type = 'CWD' AND a.ref_id = CAST(f.id AS CHAR)"
+            + " WHERE f.type = 'COMMISSION_WITHDRAW' AND f.status = 'PENDING' AND f.customer_id = ? AND a.status IN ('PENDING', 'CLAIMED', 'SUSPENDED')", w.cCust)) {
+      long approvalId = ((Number) r.get("approval_id")).longValue();
+      // 财务领取了的客户撤不了（"财务已在处理"），由领取的财务驳回；没领取的客户撤回
+      if (r.get("claimed_by") != null) tx(() -> center.reject(f1, approvalId, "用例收尾"));
+      else withdrawals.cancel(w.cCust, (String) r.get("request_id"), "127.0.0.1");
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE type = 'COMMISSION_WITHDRAW' AND status = 'PENDING' AND customer_id = ?", Integer.class, w.cCust))
+        .as("本用例的提佣单都撤回了").isZero();
+  }
+
+  @Test
+  @DisplayName("B7-2 #150 🔴1 恢复数据待确认：解除佣金冻结 409 RESTORE_PENDING——日结单仍已冻结、佣金钱包 0 次入账、没有佣金入账资金单、没取单号、限制仍生效、没发 E-20 / E-48；闸门关了照常解冻入账")
+  void restorePendingRelease() {
+    long id = freeze(w.cCust);
+    LocalDate d1 = tradeAndSettle(1);
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("FROZEN");
+    jdbc.update("INSERT INTO restore_state (id, pending, restored_at_utc) VALUES (1, 1, UTC_TIMESTAMP(3))");
+    BigDecimal[] before = wallet(w.cCust);
+    int ledgerBefore = jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger l JOIN wallet x ON x.id = l.wallet_id WHERE x.customer_id = ? AND x.kind = 'COMMISSION'",
+        Integer.class, w.cCust);
+    int inBefore = jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", Integer.class, w.cCust);
+    int docBefore = jdbc.queryForObject("SELECT COALESCE(SUM(last_seq), 0) FROM doc_seq", Integer.class);
+    int auditBefore = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int mailBefore = jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox", Integer.class);
+
+    assertThat(code(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true))).isEqualTo("RESTORE_PENDING");
+    assertThat(settlementStatus(w.c, d1)).as("日结单仍已冻结").isEqualTo("FROZEN");
+    assertThat(wallet(w.cCust)).as("佣金钱包不变").containsExactly(before);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM wallet_ledger l JOIN wallet x ON x.id = l.wallet_id WHERE x.customer_id = ? AND x.kind = 'COMMISSION'",
+        Integer.class, w.cCust)).as("佣金钱包 0 次入账").isEqualTo(ledgerBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", Integer.class, w.cCust)).isEqualTo(inBefore);
+    assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(last_seq), 0) FROM doc_seq", Integer.class)).as("没取单号").isEqualTo(docBefore);
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).as("限制不撤").isEqualTo("ACTIVE");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(auditBefore);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox", Integer.class)).as("没发提醒").isEqualTo(mailBefore);
+
+    jdbc.update("DELETE FROM restore_state");
+    risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true);
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("CREDITED");
+    assertThat(wallet(w.cCust)[0]).isGreaterThan(before[0]);
+  }
 
   @Test
   @DisplayName("AC-17-01 W⑰-1 主路径：R1 冻结 C 的佣金 → 提佣单已挂起；冻结期间两天日结 C 的日结单已冻结、佣金钱包不变，B、A 照常入账 → R1 解除 → 两张一次入账、各一条佣金入账资金单，提佣单回待领取（要重新领取），C 收到已恢复")
@@ -460,5 +513,58 @@ class CommissionFreezeDbTest extends CommissionCalcContractSupport {
         conn.close();
       }
     }
+  }
+
+  // ------------------------------------------------------------------ crm-gap-insert-legacy#1 存量 #10（解冻佣金：锁提佣单的间隙 → 插佣金入账资金单，外层重试一次）
+
+  /** 前 n 次调"建资金单"抛 MySQL 错误码 code（1213 死锁 / 1205 等锁超时，Spring 翻成的同一类异常），之后原样调真的；返回调用次数 */
+  private java.util.concurrent.atomic.AtomicInteger failFirst(int n, int code) {
+    java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+    org.mockito.Mockito.doAnswer(inv -> {
+      if (calls.incrementAndGet() <= n) {
+        throw new org.springframework.dao.CannotAcquireLockException("模拟 " + code,
+            new java.sql.SQLException(code == 1213 ? "Deadlock found when trying to get lock" : "Lock wait timeout exceeded", "40001", code));
+      }
+      return inv.callRealMethod();
+    }).when(fundTx).createInTx(org.mockito.ArgumentMatchers.any());
+    return calls;
+  }
+
+  long commissionIn(long customer) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE customer_id = ? AND type = 'COMMISSION_IN'", Long.class, customer);
+  }
+
+  @Test
+  @DisplayName("存量 #10（crm-gap-insert-legacy#1，主会话定 A）：解冻佣金建\"佣金入账\"资金单时死锁（1213）→ 整个事务回滚、重做一次 → 照常入账、限制已解除；"
+      + "连着两次死锁照常报错、什么都没改；等锁超时（1205）不重试（改前没有重试：第一次死锁就报错，本用例红）")
+  void gapLegacy10ReleaseRetriesOnceOnDeadlock() {
+    long id = freeze(w.cCust);
+    LocalDate d1 = tradeAndSettle(1);
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("FROZEN");
+    long inBefore = commissionIn(w.cCust);
+    try {
+      // 等锁超时：不重试，照常报错，什么都没改
+      java.util.concurrent.atomic.AtomicInteger calls = failFirst(1, 1205);
+      assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true)))
+          .isInstanceOf(org.springframework.dao.PessimisticLockingFailureException.class);
+      assertThat(calls.get()).as("1205 不重试").isEqualTo(1);
+      // 连着两次死锁：只重试一次，第二次照常报错
+      calls = failFirst(2, 1213);
+      Throwable twice = org.assertj.core.api.Assertions.catchThrowable(() -> risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true));
+      assertThat(twice).isInstanceOf(org.springframework.dao.PessimisticLockingFailureException.class);
+      assertThat(calls.get()).as("死锁最多重做 1 次").isEqualTo(2);
+      assertThat(settlementStatus(w.c, d1)).as("回滚：日结单仍已冻结").isEqualTo("FROZEN");
+      assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).as("回滚：限制仍生效").isEqualTo("ACTIVE");
+      assertThat(commissionIn(w.cCust)).as("回滚：没有佣金入账资金单").isEqualTo(inBefore);
+      // 死锁一次：重做一次成功
+      calls = failFirst(1, 1213);
+      risk.release(ctx(r1, "FY-06"), id, "COMMISSION_FREEZE", "核查无问题", true);
+      assertThat(calls.get()).isEqualTo(2);
+    } finally {
+      org.mockito.Mockito.reset(fundTx);
+    }
+    assertThat(settlementStatus(w.c, d1)).isEqualTo("CREDITED");
+    assertThat(jdbc.queryForObject("SELECT status FROM restriction WHERE id = ?", String.class, id)).isEqualTo("RELEASED");
+    assertThat(commissionIn(w.cCust)).as("只入账一次：一张日结单一条佣金入账资金单").isEqualTo(inBefore + 1);
   }
 }

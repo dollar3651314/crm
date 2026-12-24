@@ -5,7 +5,39 @@
 #   crm install [--dry-run] [--harden-loginuid]
 #                             装好 crm：检查 Docker（没有才装，已有就不碰它的配置）、建 /opt/crm、复制 compose.yml 和本工具、写 .env 空模板、写定时器。
 #                             --harden-loginuid 才装 auditd、开内核 --loginuid-immutable（整台机器生效，默认不开）
-#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库、Redis 只在没起时启动，从不重建），换完等健康检查通过
+#   crm install --production [--dry-run] [--no-harden-loginuid] [--after-clear]
+#                             --after-clear（prod-blockers② #195）：上线前清场（上线检查清单 A3）后的重装。先核清干净了（数据卷 crm-mysql、crm-kyc 不在，
+#                             备份目录里没有 crm-* 包，还没有上线标记），没清干净就拒绝、什么都不动；装完最后一步写上线标记 $CRM_HOME/LAUNCHED（UTC 时刻），
+#                             写不上清场算失败（退出码 1）。有这个标记，压测造数 / 压测脚本在这台机器上一律拒（scripts/loadtest/seed.mjs 的 target）
+#                             生产机（第 8 批 B8-1）：复制生产编排 compose.prod.yml（没有 mt5-sim、profile 写死 prod）、写生产 .env 模板，
+#                             在本机生成内部密码（两个数据库密码、2FA 加密钥匙、证件密钥、网关令牌，不打印），开定时器；默认开 loginuid 加固（Q8），最后做加固检查。
+#                             外部密钥一个都不碰，接着由 Amos 执行 crm setup
+#   crm setup                 中文向导（第 8 批 B8-1，技术方案 13.4）：Amos 在服务器终端里逐项隐藏输入外部密钥和 SECURITY_ALERT_EMAILS；不回显、不打印、不写日志，
+#                             已有值只显示"已填"；只核对格式和长度；填完做启动检查，只输出"通过"或缺哪个变量名。测试环境只问 SECURITY_ALERT_EMAILS
+#   crm update                定时器每分钟调：轮到 crm、内存够、配置齐了，才拉新镜像、更新应用容器（数据库、Redis 只在没起时启动，从不重建），换完等健康检查通过。
+#                             生产配置下告警另记进 $CRM_HOME/.ops-queue，crm-app 在跑时报进去发邮件（R9）；回滚后自动更新暂停（.paused），update 跳过
+#   crm update --resume --operator <姓名>
+#                             回滚后恢复自动更新（执行人核对同 reset-2fa）：去掉暂停和回滚叠加文件，马上照常更新一次（回到 production 标签的版本）
+#   crm rollback [提交号] --operator <姓名> [--confirm]
+#                             换回上一个（或指定提交号的）版本并暂停自动更新（技术方案 13.2）：执行人核对同 reset-2fa；不带 --confirm 只打印计划（新旧版本、迁移号）；
+#                             迁移只进不退；和 update、restore 共用一把部署锁
+#   crm operators list | add-temp <登录名> <姓名> <SHA256:指纹> | remove-temp
+#                             允许名单（技术方案 13.4）：list 只读（root）；add-temp、remove-temp 只许控制台 root（应急：Amos 的 SSH 钥匙坏了），
+#                             临时那一行 1 小时后自动失效；加、删都记高危审计 + 高级提醒；没删的临时行 crm update 每小时提醒一次
+#   crm harden-check          加固检查（只读，不改任何系统配置，技术方案 13.5）：sshd 只许密钥、不许 root；防火墙只开 SSH、80、443；自动安全更新；loginuid 锁定；列出 root 和每个能登录的用户名下的 SSH 公钥指纹（Amos 核对只有自己的）
+#   crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…
+#                             日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；生产机没有 node，和 scripts/scan-log-leaks.mjs 同一套规则的 python3 版）：
+#                             读 crm 各容器的 docker logs，按 .env 里的内部密钥（两个数据库密码、2FA 钥匙、证件密钥、盲索引密钥、网关令牌；--env 可再加）和给的证件号样子搜；
+#                             只打"容器:行号 命中了什么（名字）"，不打值。root；只读。没有问题 0，有命中 1，用法错、读不到 2
+#   crm admin-ip list | add <IP 或网段> --operator <姓名> [--note <备注>] | remove <IP 或网段> --operator <姓名> [--allow-empty]
+#                             后台 IP 白名单（prod-blockers#1）：生产的白名单空表时后台一律拒绝登录，第一行只能在服务器上加。
+#                             list 只读（root）；add、remove 执行人核对同 reset-2fa、记高危审计。一次一个 IP 或网段；0.0.0.0/0、::/0 这类全放开、
+#                             IPv4 短于 /8、IPv6 短于 /16、写错的都拒（记"拒绝·服务器命令"）；删最后一行要加 --allow-empty（删完生产后台谁都登不进）
+#   crm loadtest seed --operator <姓名> --scripts <目录> [造数参数…] | run --operator <姓名> --scripts <目录> [压测参数…] | finish --operator <姓名>
+#                             生产机上线前压测（crm-prod-loadtest-flow#1，Q3；只给生产机、没有上线标记时）：生产机没有 node，scripts/loadtest/ 的脚本（--scripts 目录，运维手册第 9 节下载）
+#                             在 node 官方镜像的临时容器里跑（接进 crm 的网络直连 crm-app，自动带 --pre-launch）。run 压测前把 crm 网络的动态地址段作为备注 loadtest 开头的一行
+#                             临时加进后台白名单、压完删掉；压测管理员只在压测时在职（压完停用，不挡 crm admin-init）。finish：进程被杀没收尾时停用压测管理员、删 loadtest 开头的白名单行。
+#                             执行人核对同 reset-2fa；报告写在 /opt/crm/loadtest/ 下（--out 只写文件名）
 #   crm reset-2fa <员工号或邮箱> --operator <姓名> --reason <原因> --confirm
 #                             最后一个超管丢了 2FA 时用（技术方案 8.1、13.4）。SSH 公钥登录的，按允许名单 /etc/crm/operators 核对登录名 + 公钥指纹；
 #                             从云厂商控制台用 root 登录的（真控制台终端）不过名单、发安全类提醒（loginuid 没锁定时写明"未锁定，仅记录"）。核对完进 crm-app 容器重置
@@ -20,6 +52,38 @@
 #                             修好原因后从第几步重跑（13.9）：执行人核对同 reset-2fa，审计经办人"服务器命令·<姓名>"；前面完成的步骤不重做
 #   crm reload-web            把 Let's Encrypt 的 crm 证书（/etc/letsencrypt/live/crm）拷到 /opt/crm/tls，再让 web 容器重新生成配置、重读；
 #                             certbot 的 deploy-hook 调它（--cert-name crm，只管这一张证书）。.env 里 CRM_WEB_PUBLIC=1 时才有用
+#   crm backup --test-only    测试环境的最小备份（第 7 批 Q2；全版、加密、异地在第 8 批）：在 mysql 容器里 mysqldump crm 库、压缩，
+#                             写到 $CRM_HOME/backups/crm-test-<UTC 时刻>.sql.gz，旁边同名 .meta.json 记备份时刻（= 恢复点，Q7）、每张表的行数、sha256。
+#                             生产配置（crm-app 的 profile 不是 dev / test / e2e / staging，或带了 prod，同 ProductionGuard）下拒绝运行
+#   crm backup --scheduled | --full | --binlog | before-topup
+#                             生产机全版备份（第 8 批 B8-2）：crm-backup.timer 每小时调 --scheduled（每天一次全量，其余只传 binlog）。全量 = mysqldump 一致快照
+#                             （记下 binlog 位置）+ 证件卷 crm-kyc；都只用 .env 里 Amos 的 age 公钥加密（私钥不在这台机器上），写 $CRM_HOME/backups/crm-full-<UTC>.tar.age、
+#                             crm-binlog-<UTC>.tar.age，再拷到 CRM_BACKUP_DEST（异地目的地，挂到本机的目录）；没配、传不上 → 高级提醒，本机那份保留、下次补传。
+#                             中途失败不留半成品、不删上一份好的；和 restore 互斥。before-topup = 马上做一次全量（DP-2 命名约定：让出机器前）
+#   crm restore <crm-full-….tar.age | .sql.gz> --operator <姓名> [--production | --verify-only] [--until "YYYY-MM-DD HH:MM:SS"]
+#                             加密的全量（B8-2）：私钥在提示后隐藏输入（只在内存里经管道交给 age，不写文件），解开、核对，再回放同目录里它之后的 binlog
+#                             （--until 只回放到那个 UTC 时刻）；恢复点 = 回放到的最后一条 binlog 的时刻；证件卷一起换。恢复前先把现在的审计表导出、加密留存（Q9）。其余同下
+#                             恢复数据（第 7 批 B7-1，技术方案 8.7 续、13.6；R-43-09、AC-43-14）：执行人核对同 reset-2fa；生产配置不带 --production 拒绝，
+#                             带了再输一次"确认恢复生产"；先输入"旧实例已停止"或"已轮换密钥"（没有终端、空、输错都不执行、库不动、记"拒绝·服务器命令"）；
+#                             只停 crm-app、mt-gateway，只往 crm-mysql 的 crm 库导入（先删 crm 库里的全部表）；导入后、启动应用前写：5 个业务开关全关、
+#                             restore.pending = 真、审计。之后出金、调账、划转都停着，等财务核对和 crm restore-confirm（B7-4）
+#                             --verify-only（第 7 批 B7-6，演练机 / 测试机，技术方案 13.6）：生产配置下拒绝；不问旧实例（只校验、不外发）；导入同上，
+#                             之后只起 crm-app（叠 compose.verify.yml，profile 加 verify：TopUP、MT5 网关、邮件只记录、不发出，不读外部密钥），mt-gateway 不起；
+#                             留下记号 .verify-only（crm update 跳过，不会把它换回普通模式）；最后打出每个证件密钥版本"通过 / 失败"（crm-app 启动自检的日志）
+#   crm restore-confirm --operator <姓名> --confirm
+#                             恢复数据后确认（第 7 批 B7-4，R-43-04、技术方案 8.7 续）：执行人核对同 reset-2fa；演练模式（有 .verify-only）拒绝；
+#                             还有待财务确认 / 没核完的单就拒绝并列单号；否则打印确认后会自动执行的清单（每组笔数、总金额、单号，最后合计），
+#                             要你输入总笔数：对不上、5 分钟没输入、没有终端 → 什么都不执行、restore.pending 仍为真；对上 → 清 pending，之后每分钟按顺序执行
+#   crm verify-keys --operator <姓名>
+#                             核对另存的证件密钥（第 7 批 B7-6 第二次交付、第 8 批 B8-8，技术方案 13.6）：执行人核对同 reset-2fa；在服务器终端里隐藏输入
+#                             CRM_DOC_KEYS（全部版本，v1:<base64>,v2:<base64>）和 CRM_DOC_HMAC_KEY，经容器里的本机回环交给 crm-app，只在内存里核对能不能解开库里
+#                             doc_key_check 的校验样本（不解开真实证件）；打出每个版本"通过 / 失败"。值不进命令行参数、不写文件、不打印、不写日志和审计；
+#                             不改 .env、不补样本。没有终端、没输入都不执行（记"拒绝·服务器命令"）。全部通过退出 0，有失败退出 1
+#   crm set-doc-keys --operator <姓名>
+#                             把 Amos 另存的证件密钥写回 .env（#171 审查 🔴1：恢复到新机器时 install 已生成新密钥、setup 不管这两项，没法写回旧的）：执行人核对同 reset-2fa；
+#                             要真终端，隐藏输入 CRM_DOC_KEYS（全部版本）和 CRM_DOC_HMAC_KEY，核格式（每个版本 32 字节 Base64），经标准输入写进 .env（值不进命令行参数、
+#                             不打印、不写日志），CRM_DOC_CURRENT_KEY 指到最大的版本；.env 里已有值时先警告"已有证件会解不开"、输入"确认覆盖证件密钥"才写。
+#                             记一条服务器命令审计（只记版本号、覆盖与否）。crm-app 下次被 crm update / crm restore 拉起时读新值；写完用 crm verify-keys 核对
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -38,7 +102,13 @@
 #     （TopUP、Trading 留下的 Nginx / Caddy 等）：有就拒绝并说是谁，不替别人停（第 2a 步）
 # 环境变量 CRM_HOME、CRM_SYSTEMD_DIR、CRM_MEMINFO、CRM_LE_LIVE 只给测试用（换成临时目录、假的内存信息）；执行人核对不认任何环境变量，测试 source 本文件后替换读系统的函数。
 set -euo pipefail
+# 锁标记只认本进程拿到锁之后自己设的（#163 审查 🟡5）：从环境继承来的 CRM_LOCKED=1 不能让 deploy_lock 当成"已经拿到"
+CRM_LOCKED=0
+CRM_BACKUP_LOCKED=0
 
+# 测试 source 本文件（不是直接执行）时为 1：crm backup / restore 只在这时认环境变量 CRM_HOME（#143 审查 🟡1）
+CRM_SOURCED=0
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || CRM_SOURCED=1
 CRM_HOME="${CRM_HOME:-/opt/crm}"
 CRM_SYSTEMD_DIR="${CRM_SYSTEMD_DIR:-/etc/systemd/system}"
 CRM_MEMINFO="${CRM_MEMINFO:-/proc/meminfo}"
@@ -49,6 +119,16 @@ DRY=0
 APP_SERVICES=(mt5-sim mt-gateway crm-app web)
 IMAGE_VARS=(CRM_MT5_SIM_IMAGE CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
 MEM_TOTAL_MAX_MB=966
+# 生产编排（compose.prod.yml）的应用容器和镜像变量：没有 mt5-sim（第 8 批 B8-1）
+PROD_APP_SERVICES=(mt-gateway crm-app web)
+PROD_IMAGE_VARS=(CRM_GATEWAY_IMAGE CRM_APP_IMAGE CRM_WEB_IMAGE)
+# 生产镜像只认这个仓库前缀（#170 复审 🟡4）：写死在脚本里，不从 .env、环境变量读（改 .env 的人不能顺手把镜像换到别的仓库）。
+# CI 的生产机主流程用本机镜像仓库，装好后改的是 /opt/crm/crm 里的这一行（scripts/deploy-mainflow.sh 开头写明）
+PROD_IMAGE_REGISTRY=ghcr.io/dollar3651314
+# 内部密码和令牌（install 在本机生成，不经过任何人）
+INTERNAL_VARS=(CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN)
+# 生产机另有的内部密码：备份账号 crm_backup（第 8 批 B8-2）、恢复账号 crm_restore（#166 复审 🟡A），compose.prod.yml 的 mysql 建它们；只给 mysql 容器，不给 crm-app
+PROD_INTERNAL_VARS=(CRM_DB_BACKUP_PASSWORD CRM_DB_RESTORE_PASSWORD)
 
 say() { printf '%s\n' "$*"; }
 alert() { say "告警：$*"; command -v logger >/dev/null 2>&1 && logger -t crm -p user.warning -- "$*" || true; }
@@ -91,7 +171,8 @@ env_set() (
   trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi' EXIT
   tmp="$(mktemp "${env}.XXXXXX")"
   if grep -qE "^$name=" "$env" 2>/dev/null; then
-    awk -v n="$name" -v v="$value" 'BEGIN{done=0} $0 ~ "^"n"=" {print n"="v; done=1; next} {print} END{if(!done) print n"="v}' "$env" >"$tmp"
+    # 值经环境变量交给 awk（ENVIRON），不进 awk 的命令行参数：ps 看得到 argv（#163 审查 🟡1）
+    CRM_ENV_SET_VALUE="$value" awk -v n="$name" 'BEGIN{done=0; v=ENVIRON["CRM_ENV_SET_VALUE"]} $0 ~ "^"n"=" {print n"="v; done=1; next} {print} END{if(!done) print n"="v}' "$env" >"$tmp"
   else
     cat "$env" >"$tmp"
     printf '%s=%s\n' "$name" "$value" >>"$tmp"
@@ -200,6 +281,81 @@ ENV
   ensure_doc_keys
 }
 
+# 这台装的是哪一种（第 8 批 B8-1）：crm install --production 在 .env 里写 CRM_DEPLOY=production；没有这一行 = 测试环境（staging，原来的装法）
+deploy_mode() { if [ "$(env_value CRM_DEPLOY)" = production ]; then printf production; else printf staging; fi; }
+app_services() { if [ "$(deploy_mode)" = production ]; then printf '%s\n' "${PROD_APP_SERVICES[@]}"; else printf '%s\n' "${APP_SERVICES[@]}"; fi; }
+image_vars() { if [ "$(deploy_mode)" = production ]; then printf '%s\n' "${PROD_IMAGE_VARS[@]}"; else printf '%s\n' "${IMAGE_VARS[@]}"; fi; }
+
+# 生产 .env 模板（第 8 批 B8-1）：外部密钥全空，由 Amos 用 crm setup 填；内部密码由下面的 ensure_internal_secrets 在本机生成
+write_env_prod() {
+  local env="$CRM_HOME/.env"
+  if [ -e "$env" ] && [ "$DRY" = 0 ]; then
+    say "已有 $env，不覆盖（只补空的内部密码和证件密钥）"
+    ensure_internal_secrets
+    return
+  fi
+  say "写生产 .env 模板（权限 600；内部密码在本机生成、不打印；外部密钥留空，接着由 Amos 执行 sudo crm setup 填）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $env；生成内部密码"; return; fi
+  (umask 077; cat >"$env" <<'ENV'
+# crm 生产机的环境变量（crm install --production 写的；仓库里没有值）。不要改成测试环境的写法：这份对应 compose.prod.yml（没有模拟器、profile 写死 prod）。
+CRM_DEPLOY=production
+# 内部密码和令牌：crm install --production 在本机生成（openssl rand），不打印、不经过任何人；已有值不动
+CRM_DB_PASSWORD=
+CRM_DB_MIGRATE_PASSWORD=
+CRM_DB_BACKUP_PASSWORD=
+CRM_DB_RESTORE_PASSWORD=
+CRM_TOTP_KEY=
+CRM_DOC_KEYS=
+CRM_DOC_CURRENT_KEY=1
+CRM_DOC_HMAC_KEY=
+GATEWAY_SERVICE_TOKEN=
+# 镜像：生产机只认 production 标签（Amos 在 GitHub 批准后才移动，第 8 批 B8-3）；回滚时 crm rollback 临时钉到旧版本的 digest
+CRM_GATEWAY_IMAGE=ghcr.io/dollar3651314/crm-mt-gateway:production
+CRM_APP_IMAGE=ghcr.io/dollar3651314/crm-app:production
+CRM_WEB_IMAGE=ghcr.io/dollar3651314/crm-web:production
+# 对公网开 80 / 443（crm update 叠 compose.public.yml）；CRM_DOMAIN 和后台地址由 crm setup 填
+CRM_WEB_PUBLIC=1
+CRM_DOMAIN=
+CRM_ADMIN_URL=
+# 下面都由 Amos 执行 sudo crm setup 隐藏输入填（不要手改、不要贴进对话）：
+#   MT5_URL、MT5_MANAGER_LOGIN、MT5_MANAGER_PASSWORD、CRM_TOPUP_URL、CRM_TOPUP_KEY、CRM_TOPUP_SECRET、
+#   CRM_SMTP_PASSWORD（Resend API Key）、CRM_MAIL_FROM、CRM_HEARTBEAT_URL（Healthchecks 网址，本身就是凭据）、SECURITY_ALERT_EMAILS、CRM_EXCLUDED_COUNTRIES
+MT5_URL=
+MT5_MANAGER_LOGIN=
+MT5_MANAGER_PASSWORD=
+CRM_TOPUP_URL=
+CRM_TOPUP_KEY=
+CRM_TOPUP_SECRET=
+CRM_SMTP_PASSWORD=
+CRM_MAIL_FROM=
+CRM_HEARTBEAT_URL=
+SECURITY_ALERT_EMAILS=
+CRM_EXCLUDED_COUNTRIES=
+# 给客户看的 MT5 服务器名（不是密钥，可选）
+CRM_MT5_SERVER_NAME=
+# 备份（第 8 批 B8-2）：age 公钥（不是密钥；私钥只在 Amos 的密码管理器，不放到这台机器上）、异地目的地（挂到本机的目录），都由 crm setup 填
+CRM_BACKUP_AGE_RECIPIENT=
+CRM_BACKUP_DEST=
+ENV
+  )
+  chmod 600 "$env"
+  ensure_internal_secrets
+}
+
+# 生产机的内部密码（第 8 批 B8-1，技术方案 13.4"install：生成内部密码和服务令牌"）：只补空的，已有值一个字节都不动；不打印
+ensure_internal_secrets() {
+  local env="$CRM_HOME/.env" v gen=()
+  [ -f "$env" ] || return 0
+  if [ "$DRY" = 1 ]; then say "[演练] 缺内部密码时在本机生成并写进 .env"; return 0; fi
+  for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD "${PROD_INTERNAL_VARS[@]}"; do
+    if [ -z "$(env_value "$v")" ]; then env_set "$v" "$(openssl rand -hex 24)" || return 1; gen+=("$v"); fi
+  done
+  if [ -z "$(env_value CRM_TOTP_KEY)" ]; then env_set CRM_TOTP_KEY "$(openssl rand -base64 32)" || return 1; gen+=(CRM_TOTP_KEY); fi
+  ensure_doc_keys || return 1
+  chmod 600 "$env"
+  if [ "${#gen[@]}" -gt 0 ]; then say "内部密码已在服务器上生成并写进 $env（${gen[*]}，不打印）"; fi
+}
+
 write_timer() {
   # 技术方案 13.1：测试环境每分钟检查新镜像、自己拉取更新；真正动不动由 crm update 判断（DP-2 第 ⑧ 条）。
   say "写 crm-deploy.service / crm-deploy.timer（每分钟调一次 crm update）"
@@ -221,6 +377,39 @@ OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 UNIT
+}
+
+# 备份定时器（第 8 批 B8-2，只在生产机）：每小时第 7 分钟调一次 crm backup --scheduled；它自己判断这次做全量（每天一次）还是只传 binlog
+write_backup_timer() {
+  say "写 crm-backup.service / crm-backup.timer（每小时调一次 crm backup --scheduled：每天一次全量，其余每小时传 binlog）"
+  if [ "$DRY" = 1 ]; then say "[演练] 写 $CRM_SYSTEMD_DIR/crm-backup.service、crm-backup.timer"; return; fi
+  cat >"$CRM_SYSTEMD_DIR/crm-backup.service" <<UNIT
+[Unit]
+Description=crm: encrypted backup (daily full, hourly binlog) and copy to the off-site destination
+[Service]
+Type=oneshot
+WorkingDirectory=$CRM_HOME
+ExecStart=$CRM_HOME/crm backup --scheduled
+UNIT
+  cat >"$CRM_SYSTEMD_DIR/crm-backup.timer" <<UNIT
+[Unit]
+Description=crm: run crm backup --scheduled every hour
+[Timer]
+OnCalendar=*-*-* *:07:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+}
+# 备份要的两个系统包（开源、不花钱）：age 加密；mysqlbinlog 在恢复时把 binlog 转成 SQL（Ubuntu 24.04 只在 mysql-server-core-8.0 里有，不装 MySQL 服务）
+install_backup_tools() {
+  local pkgs=()
+  command -v age >/dev/null 2>&1 || pkgs+=(age)
+  command -v mysqlbinlog >/dev/null 2>&1 || pkgs+=(mysql-server-core-8.0)
+  if [ "${#pkgs[@]}" -eq 0 ]; then say "已有 age、mysqlbinlog"; return 0; fi
+  say "装备份工具：${pkgs[*]}"
+  run apt-get update
+  run apt-get install -y "${pkgs[@]}"
 }
 
 # 别的项目在跑的容器（运维安全复审遗留 🟡 a，第 1 批 C 核实）：按 compose 项目名认，容器名前缀兜底。
@@ -297,9 +486,11 @@ env_value() {
 #   profile 白名单：crm-app、mt-gateway 只许 staging、e2e、test；mt5-sim 只许 test、dev（这份编排里有模拟器，运维安全复审遗留 🟡 b）
 #   内存：每个服务都要有 mem_limit 且 = memswap_limit，合计 ≤ MEM_TOTAL_MAX_MB（DP-2 第 ⑦ 条、C75）
 # 参数 $1 = 1 表示对公网开（CRM_WEB_PUBLIC=1）：这时 crm-app 解析后的 CRM_COOKIE_SECURE 必须是 true（PR #10 运维安全复审 🟢）
+# 参数 $2 = production（生产机，第 8 批 B8-1）：profile 只能是 prod、不能有 mt5-sim、解析后任何地方都没有 mt5-sim 和 /sim/、没有 build、五个服务都在、
+#   三个应用镜像只能是 :production 标签或 digest（B8-3）
 check_resolved() {
   command -v python3 >/dev/null 2>&1 || { echo "服务器上没有 python3，核对不了 compose 配置"; return 0; }
-  MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" python3 -c '
+  MAX="$MEM_TOTAL_MAX_MB" PUBLIC="${1:-0}" MODE="${2:-staging}" PROD_REG="$PROD_IMAGE_REGISTRY" python3 -c '
 import json, os, re, sys
 try:
     cfg = json.load(sys.stdin)
@@ -312,12 +503,49 @@ def size(v):
     if not m: return None
     return int(float(m.group(1)) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m.group(2)])
 svcs = cfg.get("services") or {}
-allow = {"crm-app": {"staging", "e2e", "test"}, "mt-gateway": {"staging", "e2e", "test"}, "mt5-sim": {"test", "dev"}}
-for name, ok in allow.items():
-    env = (svcs.get(name) or {}).get("environment") or {}
-    p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
-    if p not in ok:
-        print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
+if os.environ.get("MODE") == "production":
+    miss = [n for n in ("mysql", "redis", "mt-gateway", "crm-app", "web") if n not in svcs]
+    if miss: print("生产编排里缺服务：" + chr(12289).join(miss)); sys.exit(0)
+    if "mt5-sim" in svcs: print("生产编排里不能有 mt5-sim（装成了测试环境的 compose.yml？）"); sys.exit(0)
+    for name in ("crm-app", "mt-gateway"):
+        env = (svcs.get(name) or {}).get("environment") or {}
+        p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
+        if p != "prod": print(f"生产编排里 {name} 的 profile 只能是 prod（解析后是 {p!r}）"); sys.exit(0)
+    for name, s in svcs.items():
+        if "build" in s: print(f"生产编排里 {name} 带了 build（生产只用镜像，不叠 compose.build.yml）"); sys.exit(0)
+    for name in ("crm-app", "mt-gateway", "web"):
+        img = str((svcs.get(name) or {}).get("image") or "")
+        if not img or re.fullmatch(r"crm-[a-z0-9-]+:local", img): print(f"生产编排里 {name} 的镜像是 {img or chr(31354)}：生产不用本机构建的镜像，.env 里填 GHCR 的 :production"); sys.exit(0)
+        # 第 8 批 B8-3（B8-1 复审 🟡8）：生产机只认 Amos 批准后移动的 :production 标签，或回滚钉住的 digest（仓库名@sha256:… / 本机镜像号 sha256:…）；
+        # :staging、提交号、prod-<提交号> 这类没经过批准的标签一律拒绝
+        # #170 复审 🟡4：仓库前缀也要对（只认 PROD_IMAGE_REGISTRY；docker.io/别人/crm-app:production、不带仓库的 crm-app:production 都拒）；
+        # 仓库 digest 也要是同一个仓库、同一个服务；本机镜像号 sha256:…（回滚时没有仓库 digest 才用）只能指本机已有的镜像
+        repo = {"crm-app": "crm-app", "mt-gateway": "crm-mt-gateway", "web": "crm-web"}[name]
+        want = os.environ["PROD_REG"] + "/" + repo
+        ok = (img == want + ":production" or re.fullmatch(re.escape(want) + r"@sha256:[0-9a-f]{64}", img) or re.fullmatch(r"sha256:[0-9a-f]{64}", img))
+        if not ok: print(f"生产编排里 {name} 的镜像是 {img}：生产机只认 {want}:production 标签（Amos 在 GitHub 批准后才移动）或回滚钉住的 digest"); sys.exit(0)
+    raw = json.dumps(cfg).lower()
+    if "mt5-sim" in raw or "/sim/" in raw: print("生产编排解析后还有指向模拟器的地方（mt5-sim 或 /sim/）"); sys.exit(0)
+else:
+    allow = {"crm-app": {"staging", "e2e", "test"}, "mt-gateway": {"staging", "e2e", "test"}, "mt5-sim": {"test", "dev"}}
+    for name, ok in allow.items():
+        env = (svcs.get(name) or {}).get("environment") or {}
+        p = env.get("SPRING_PROFILES_ACTIVE") if isinstance(env, dict) else None
+        if p not in ok:
+            print(f"{name} 的 profile 只能是 {chr(12289).join(sorted(ok))}（解析后是 {p!r}）"); sys.exit(0)
+# 对外端口（第 8 批 B8-5，07 页第 4 节第 2 条）：只有 web 能听非本机地址，而且只能是 80、443；mt-gateway、MySQL、Redis、crm-app 不上公网；
+# 本机地址（127.0.0.1、::1）上的映射不算对外（SSH 隧道用）。任何服务都不许 network_mode: host（绕过端口映射，容器直接听宿主机所有地址）
+LOOP = {"127.0.0.1", "::1", "localhost"}
+for name, s in svcs.items():
+    if str(s.get("network_mode") or "").lower() == "host": print(f"{name} 用了 network_mode: host（容器直接听宿主机所有地址，端口核对管不住）"); sys.exit(0)
+    for p in s.get("ports") or []:
+        if not isinstance(p, dict): print(f"{name} 的端口写法读不懂：{p!r}"); sys.exit(0)
+        hip = str(p.get("host_ip") or "").strip("[]").lower()
+        if hip in LOOP: continue
+        pub, tgt = str(p.get("published") or ""), str(p.get("target") or "")
+        if name != "web" or pub not in ("80", "443") or tgt != pub:
+            where = (hip or "所有地址") + ":" + (pub or "随机端口")
+            print(f"{name} 把端口 {tgt} 映射到了 {where}：对外只许 web 的 80、443，其余只能映射到 127.0.0.1"); sys.exit(0)
 if os.environ.get("PUBLIC") == "1":
     env = (svcs.get("crm-app") or {}).get("environment") or {}
     c = env.get("CRM_COOKIE_SECURE") if isinstance(env, dict) else None
@@ -404,61 +632,169 @@ cmd_reload_web() {
 }
 
 cmd_install() {
-  local harden=0
+  local harden=0 prod=0 noharden=0 afterclear=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) DRY=1 ;;
       --harden-loginuid) harden=1 ;;
-      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid）"; exit 2 ;;
+      --production) prod=1 ;;
+      --no-harden-loginuid) noharden=1 ;;
+      --after-clear) afterclear=1 ;;
+      *) say "不认识的选项 $1（只有 --dry-run、--harden-loginuid、--production、--no-harden-loginuid、--after-clear）"; exit 2 ;;
     esac
     shift
   done
+  if [ "$harden$noharden" = 11 ]; then say "--harden-loginuid 和 --no-harden-loginuid 只能选一个"; exit 2; fi
+  # 生产机默认开 loginuid 加固（Q8 默认"开"，Amos 12-23 全按默认）；--no-harden-loginuid 不开
+  if [ "$prod" = 1 ] && [ "$noharden" = 0 ]; then harden=1; fi
+  if [ "$prod" = 0 ] && [ "$noharden" = 1 ]; then say "--no-harden-loginuid 只和 --production 一起用（测试环境本来就默认不开）"; exit 2; fi
   guard_paths
   if [ "$DRY" = 0 ] && ! is_root; then say "要用 root 运行（sudo crm install）"; exit 2; fi
+  # 测试环境和生产机不能装反（两份编排、两种 .env；第 8 批 B8-1）：已有 .env 的那一种和这次要装的不一样 → 拒绝，什么都不动
+  if [ -f "$CRM_HOME/.env" ]; then
+    local have; have="$(deploy_mode)"
+    if [ "$prod" = 1 ] && [ "$have" != production ]; then say "拒绝：$CRM_HOME 已经按测试环境装过（.env 里没有 CRM_DEPLOY=production），不能在上面装生产；生产机要是一台干净的机器"; exit 2; fi
+    if [ "$prod" = 0 ] && [ "$have" = production ]; then say "拒绝：$CRM_HOME 是生产机（.env 里 CRM_DEPLOY=production），不能按测试环境重装（会换成带模拟器的编排）；要重装就加 --production"; exit 2; fi
+  fi
+  if [ "$afterclear" = 1 ]; then
+    [ "$prod" = 1 ] || { say "--after-clear 只和 --production 一起用（上线前清场是生产机的事）"; exit 2; }
+    install_after_clear_check || exit 2
+  elif [ "$prod" = 1 ] && [ -f "$CRM_HOME/.env" ] && [ ! -e "$CRM_HOME/$LAUNCHED_FILE" ]; then
+    # #195 审查 🟡A：装过生产、数据卷都不在、还没有上线标记 → 像是刚清场；清场后的重装要用 --after-clear 才会写上线标记
+    local vm vk
+    vm=0; crm_volume_state crm-mysql || vm=$?
+    vk=0; crm_volume_state crm-kyc || vk=$?
+    if [ "$vm$vk" = 11 ]; then
+      say "提示：这台生产机的数据卷都不在、还没有上线标记——如果这是上线前清场后的重装，请改用 sudo $CRM_HOME/crm install --production --after-clear（核对清干净并写上线标记 $CRM_HOME/$LAUNCHED_FILE）"
+    fi
+  fi
   install_docker
   say "建 $CRM_HOME"
   run mkdir -p "$CRM_HOME"
-  # 只复制自己用得到的：compose.yml 只引用镜像，不引用仓库目录
-  run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
+  # 只复制自己用得到的：compose.yml 只引用镜像，不引用仓库目录。生产机复制的是 compose.prod.yml（没有 mt5-sim），名字同样叫 compose.yml，之后的命令都用它
+  if [ "$prod" = 1 ]; then
+    say "复制生产编排 compose.prod.yml → $CRM_HOME/compose.yml（没有 mt5-sim、profile 写死 prod）"
+    run cp "$SRC/compose.prod.yml" "$CRM_HOME/compose.yml"
+  else
+    run cp "$SRC/compose.yml" "$CRM_HOME/compose.yml"
+  fi
   run cp "$SRC/compose.public.yml" "$CRM_HOME/compose.public.yml"
   # 证书验证文件（certbot --webroot 写）、crm 这一张证书的副本（crm reload-web 写，私钥 600）
   run mkdir -p "$CRM_HOME/certbot" "$CRM_HOME/tls"
   run chmod 700 "$CRM_HOME/tls"
   run cp "$SRC/crm" "$CRM_HOME/crm"
   run chmod 755 "$CRM_HOME/crm"
-  write_env
+  if [ "$prod" = 1 ]; then write_env_prod; else write_env; fi
   write_timer
   write_nightly_timer
+  if [ "$prod" = 1 ]; then write_backup_timer; fi
   if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then
+    if [ "$prod" = 1 ]; then install_backup_tools; fi
     run systemctl daemon-reload
     run systemctl enable --now crm-deploy.timer crm-nightly.timer
+    if [ "$prod" = 1 ]; then run systemctl enable --now crm-backup.timer; fi
   else
     say "（测试安装到 $CRM_SYSTEMD_DIR：不开定时器）"
   fi
-  # 整台机器的内核审计设置：默认不动，--harden-loginuid 才做（PR #10 运维安全审查 🔴1）
+  # 整台机器的内核审计设置：测试环境默认不动，--harden-loginuid 才做（PR #10 运维安全审查 🔴1）；生产机默认做（Q8）
   if [ "$harden" = 1 ]; then
     if [ "$CRM_SYSTEMD_DIR" = /etc/systemd/system ]; then harden_loginuid; else say "（测试安装：不改内核审计设置）"; fi
   else
     say "没动内核审计设置（loginuid 加固默认不开；要开：crm install --harden-loginuid，会装 auditd、影响整台机器）"
   fi
+  if [ "$prod" = 1 ]; then
+    harden_report
+    if [ "$afterclear" = 1 ]; then write_launched || exit 1; fi
+    say "完成（生产机）。内部密码、证件密钥、网关服务令牌已在服务器上生成（不打印）。下一步：sudo $CRM_HOME/crm setup 填外部密钥；填齐之前定时器只记日志、不启动"
+    return 0
+  fi
   check_sshd
   say "完成。证件密钥、网关服务令牌已在服务器上生成（CRM_DOC_KEYS / CRM_DOC_HMAC_KEY / GATEWAY_SERVICE_TOKEN，不打印）。填好 $CRM_HOME/.env（两个数据库密码、CRM_TOTP_KEY、镜像地址）之后，轮到 crm 时定时器会自己启动；没填齐之前它只记日志"
 }
 
+# 上线标记（prod-blockers② #195）：清场后重装成功的最后一步写；压测脚本看到它一律拒
+LAUNCHED_FILE=LAUNCHED
+# 数据卷在不在：0 在、1 不在、2 docker 出错（核不了；#195 审查 🟡B：不能把"出错"当成"不在"）
+crm_volume_state() {
+  local out
+  out="$(docker volume ls -q 2>/dev/null)" || return 2
+  [[ $'\n'"$out"$'\n' == *$'\n'"$1"$'\n'* ]] && return 0
+  return 1
+}
+# install --production --after-clear 的前提：真清干净了。任一条不满足 → 拒绝（返回 1）；docker 出错核不了 → 返回 2；都什么没动
+install_after_clear_check() {
+  local v left dest rc
+  if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then say "拒绝：已经有上线标记 $CRM_HOME/$LAUNCHED_FILE（$(head -c 40 "$CRM_HOME/$LAUNCHED_FILE" 2>/dev/null)）：清场只做一次；上线后不再清场"; return 1; fi
+  for v in crm-mysql crm-kyc; do
+    rc=0; crm_volume_state "$v" || rc=$?
+    if [ "$rc" = 0 ]; then say "拒绝：还没清场：数据卷 $v 还在（上线检查清单 A3：先删 crm 全部数据卷、上传文件目录、测试阶段备份）"; return 1; fi
+    if [ "$rc" = 2 ]; then say "拒绝：docker volume ls 出错，核不了数据卷 $v 在不在（先看 docker 是否正常：systemctl status docker）；没写上线标记"; return 2; fi
+  done
+  if [ -d "$CRM_HOME/backups" ]; then
+    left="$(find "$CRM_HOME/backups" -maxdepth 1 -name 'crm-*' -print -quit)"
+    if [ -n "$left" ]; then say "拒绝：还没清场：测试阶段的备份还在（$left 等；本机和异地的都要删）"; return 1; fi
+  fi
+  # 异地（CRM_BACKUP_DEST，挂到本机的目录）：配了、读得到就核；核不了明确说要人工核（清单 A3 保留这一项）
+  dest="$(env_value CRM_BACKUP_DEST)"
+  if [ -z "$dest" ]; then
+    say "注意：.env 里没配异地目的地 CRM_BACKUP_DEST：异地需人工核对测试阶段备份已删（上线检查清单 A3）"
+  elif [ -d "$dest" ] && [ -r "$dest" ]; then
+    left="$(find "$dest" -maxdepth 1 -name 'crm-*' -print -quit)"
+    if [ -n "$left" ]; then say "拒绝：还没清场：异地 $dest 里测试阶段的备份还在（$left 等）"; return 1; fi
+    say "✓ 异地 $dest 里没有测试阶段的备份"
+  else
+    say "注意：异地目的地 $dest 读不到（没挂上或没权限）：异地需人工核对测试阶段备份已删（上线检查清单 A3）"
+  fi
+  return 0
+}
+# 写上线标记：先写临时文件再改名；写不上返回 1（清场算失败）
+write_launched() {
+  local f="$CRM_HOME/$LAUNCHED_FILE"
+  if [ "$DRY" = 1 ]; then say "[演练] 写上线标记 $f"; return 0; fi
+  if ! { date -u '+%Y-%m-%dT%H:%M:%SZ' > "$f.tmp" && chmod 644 "$f.tmp" && mv -f -- "$f.tmp" "$f"; } 2>/dev/null; then
+    rm -f -- "$f.tmp" 2>/dev/null
+    say "✗ 清场没完成：上线标记 $f 写不上（看磁盘、权限）。修好后再执行一次 sudo $CRM_HOME/crm install --production --after-clear"
+    return 1
+  fi
+  say "✓ 已写上线标记 $f（$(cat "$f")）：从现在起这台机器按已上线对待，压测脚本一律拒"
+}
+
 cmd_update() {
+  case "${1:-}" in
+    "") ;;
+    --resume) shift; update_resume "$@"; return ;;
+    *) say "不认识的参数 $1（定时器调 crm update 不带参数；回滚后恢复用 crm update --resume --operator <姓名>）"; exit 2 ;;
+  esac
   guard_paths
-  local missing=() v
+  # 恢复数据进行中（crm restore 建的记号）：不拉起任何容器，免得导入到一半 crm-app 被拉起来（B7-1）
+  if [ -e "$CRM_HOME/.restoring" ]; then say "跳过：正在恢复数据（$CRM_HOME/.restoring 在；恢复失败时看 crm restore 的输出）"; return 0; fi
+  # 演练模式（B7-6 crm restore --verify-only）：不换回普通模式、不拉起 mt-gateway；退出演练 = 演练机整台销毁，或在测试机上重新执行一次普通的 crm restore
+  if [ -e "$CRM_HOME/.verify-only" ]; then say "跳过：演练模式（$CRM_HOME/.verify-only 在，crm restore --verify-only 起的只校验、不外发的 crm-app）"; return 0; fi
+  # 回滚后暂停自动更新（第 8 批 B8-1 crm rollback 写的记号）：不拉 production 标签、不把旧版本换回去
+  if [ -e "$CRM_HOME/.paused" ]; then say "跳过：自动更新已暂停（$(sed -n 1p "$CRM_HOME/.paused" 2>/dev/null)）；恢复：sudo crm update --resume --operator <姓名>"; return 0; fi
+  local missing=() v mode svcs=() setup_missing=()
+  mode="$(deploy_mode)"
+  mapfile -t svcs < <(app_services)
   ensure_gateway_token || return 1
-  for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN "${IMAGE_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
-  if [ "${#missing[@]}" -gt 0 ]; then say "跳过：.env 还没填 ${missing[*]}"; return 0; fi
+  for v in "${INTERNAL_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+  for v in $(image_vars); do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+  if [ "$mode" = production ]; then
+    for v in "${PROD_INTERNAL_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+    for v in $(setup_names); do [ -n "$(env_value "$v")" ] || setup_missing+=("$v"); done
+  fi
+  if [ "${#missing[@]}" -gt 0 ] || [ "${#setup_missing[@]}" -gt 0 ]; then
+    say "跳过：.env 还没填 ${missing[*]}${setup_missing:+${missing:+ }${setup_missing[*]}（外部的用 sudo crm setup 填）}"; return 0
+  fi
+  # 部署锁（第 8 批 B8-1）：rollback、restore 正拿着就跳过这一分钟
+  if ! deploy_lock; then say "跳过：部署锁被占（crm rollback / restore 正在执行）"; return 0; fi
   local dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" --env-file "$CRM_HOME/.env")
   # 对公网开 80 / 443（第 2a 步）：CRM_WEB_PUBLIC=1 才叠 compose.public.yml
   local public=0 domain
   if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ]; then
     public=1
     domain="$(env_value CRM_DOMAIN)"
-    if ! valid_domain "$domain"; then alert "拒绝：CRM_WEB_PUBLIC=1 但 CRM_DOMAIN（${domain:-空}）不是合法的域名"; return 2; fi
-    if [ ! -f "$CRM_HOME/compose.public.yml" ]; then alert "拒绝：没有 $CRM_HOME/compose.public.yml，先重跑 crm install"; return 2; fi
+    if ! valid_domain "$domain"; then alert_mail config "拒绝：CRM_WEB_PUBLIC=1 但 CRM_DOMAIN（${domain:-空}）不是合法的域名"; return 2; fi
+    if [ ! -f "$CRM_HOME/compose.public.yml" ]; then alert_mail config "拒绝：没有 $CRM_HOME/compose.public.yml，先重跑 crm install"; return 2; fi
     dc=(docker compose -p crm -f "$CRM_HOME/compose.yml" -f "$CRM_HOME/compose.public.yml" --env-file "$CRM_HOME/.env")
     # 邀请链接：没单独填 CRM_ADMIN_URL 就用 https://<域名>/admin（调用者环境里的值优先于 .env，所以只在 .env 没填时设）
     [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$domain/admin"
@@ -468,10 +804,10 @@ cmd_update() {
   fi
   # 按 compose 解析后的结果核对（不自己读 .env：export 写法、行首空格、调用者 shell 里的同名变量都会改变 compose 实际拿到的值）
   local verdict
-  verdict="$("${dc[@]}" config --format json 2>/dev/null | check_resolved "$public")" || true
+  verdict="$("${dc[@]}" config --format json 2>/dev/null | check_resolved "$public" "$mode")" || true
   case "$verdict" in
     OK*) ;;
-    *) alert "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
+    *) alert_mail config "拒绝：${verdict:-读不到 compose 解析后的配置（docker compose config 失败）}"; return 2 ;;
   esac
   # .env 里改了 JVM 参数或内存上限：上面只核对了容器上限，"JVM 各区 + 线程 + 本机开销 ≤ 上限"按默认值算过，改了就要重测（PR #6 运维安全 🟡C）
   local custom=() v2
@@ -490,15 +826,18 @@ cmd_update() {
   if [ -z "$(env_value CRM_HEARTBEAT_URL)" ]; then
     say "提醒：.env 的 CRM_HEARTBEAT_URL 没填，夜间任务链做完不向外部心跳报到，链没跑也没人知道（测试环境填 http://mt5-sim:8095/sim/heartbeat/staging）"
   fi
+  # 临时允许名单（crm operators add-temp）没删：每次都提醒，生产配置下每小时发一封（第 8 批 B8-1）
+  local tmpn; tmpn="$(operators_temp_count)"
+  if [ "$tmpn" != 0 ]; then alert_mail operators-temp "临时允许名单还有 $tmpn 行没删（$(operators_temp_path)）：做完应急的事后执行 sudo crm operators remove-temp"; fi
   # 轮到谁：别的项目的容器在跑，就不是 crm 的时间段
   local others
   others="$(other_projects)"
-  if [ -n "$others" ]; then alert "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
+  if [ -n "$others" ]; then alert_mail busy "不启动：别的项目正在使用这台机器（$(echo "$others" | tr '\n' ' ')）"; return 0; fi
   if [ "$public" = 1 ]; then
     local busy
     busy="$(port_holders)"
     if [ -n "$busy" ]; then
-      alert "不启动：宿主机的 80 / 443 被别的程序占着（$(echo "$busy" | tr '\n' ' ')）。crm 不替别人停，按项目地图\"环境\"一节先让出端口"
+      alert_mail busy "不启动：宿主机的 80 / 443 被别的程序占着（$(echo "$busy" | tr '\n' ' ')）。crm 不替别人停，按项目地图\"环境\"一节先让出端口"
       return 2
     fi
     check_cert "$domain"
@@ -507,23 +846,33 @@ cmd_update() {
   if [ -z "$(docker ps --format '{{.Names}}' | grep -E '^crm-crm-app-' || true)" ]; then
     local avail min="${CRM_MIN_AVAILABLE_MB:-1000}"
     avail="$(awk '/^MemAvailable:/ {print int($2/1024)}' "$CRM_MEMINFO")"
-    if [ "${avail:-0}" -lt "$min" ]; then alert "不启动：可用内存 ${avail} MB，低于门槛 ${min} MB"; return 0; fi
+    if [ "${avail:-0}" -lt "$min" ]; then alert_mail memory "不启动：可用内存 ${avail} MB，低于门槛 ${min} MB"; return 0; fi
   fi
   # 上次 update 以来 web 有没有被 OOM 杀、重启过（换镜像之前看，换完再记一次新容器）
   web_watch
   # 数据库、Redis：只在没起时启动，从不重建（--no-recreate），也不自动拉新镜像（版本钉在 compose.yml）
   "${dc[@]}" up -d --no-recreate mysql redis
-  "${dc[@]}" pull "${APP_SERVICES[@]}"
+  "${dc[@]}" pull "${svcs[@]}"
   # 换完等健康检查通过（PR #6 测试 🟡）：crm-app、mt-gateway、web（PR #28 复审起）在 compose 里有健康检查，--wait 等到 healthy 才返回，超时或不健康就告警
+  # 第一次起（一个 crm-app 容器都没有过，R7）：新装库要跑全部迁移（V13 一次种 100 万个登录号），等 CRM_FIRST_WAIT_S（默认 900 秒）
   local wait_s="${CRM_HEALTH_WAIT_S:-240}"
-  if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${APP_SERVICES[@]}"; then
-    alert "换镜像后 ${wait_s} 秒内健康检查没通过（看 docker compose -p crm ps 和 logs crm-app）"
+  if [ -z "$(docker ps -a -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null)" ]; then
+    wait_s="${CRM_FIRST_WAIT_S:-900}"
+    say "第一次启动：新装库要跑全部迁移，最多等 ${wait_s} 秒"
+  fi
+  if ! "${dc[@]}" up -d --no-deps --wait --wait-timeout "$wait_s" "${svcs[@]}"; then
+    alert_mail health "换镜像后 ${wait_s} 秒内健康检查没通过（看 docker compose -p crm ps 和 logs crm-app）"
     return 3
   fi
   say "更新完成，健康检查通过"
+  tool_version_check
   web_watch
   if [ -n "$cert_expiring" ]; then cert_mail "$domain"; fi
   disk_check
+  # 第 8 批 B8-1：记下这一版（回滚用）、把攒着的告警和审计报进去（R9）、读恢复状态（R4，B7-1 ②）
+  record_release "${svcs[@]}" || say "提醒：没记下这一版的镜像（回滚时只能指定提交号）"
+  ops_flush || true
+  restore_pending_notice || true
 }
 
 # 磁盘用量（第 6 批 B6-7，技术方案 13.7）：$CRM_HOME 所在磁盘 ≥ 70% → 告警（打印 + 系统日志），再报给 crm-app（/internal/ops/disk），
@@ -549,7 +898,7 @@ disk_check() {
 # 不告警就没人知道。每次 update 记下 web 容器的"容器号 重启次数 OOMKilled"到 $CRM_HOME/.web-watch，下一次比：
 # 同一个容器重启次数变多、或者 OOMKilled 是 true（上次不是）→ 走 alert（打印 + 系统日志）。容器换了（换镜像重建）就从头记，不告警。
 # 重启次数变小（中间被清零过）：清零后又有重启就告警；每次都把这次读到的记成新基线（PR #29 第 3 轮 🟢3）。
-# 告警现在只打印 + 写系统日志，还没接邮件（项目索引第 9 节，部署时接）。
+# 告警打印 + 写系统日志；生产配置下另记进 .ops-queue、crm-app 在跑时发邮件（第 8 批 B8-1，R9）。
 # 读不到（还没装、docker inspect 失败）什么都不做；只读，不碰容器。
 web_watch() {
   local id state prev cid restarts oom pcid prestarts poom
@@ -562,14 +911,14 @@ web_watch() {
   read -r pcid prestarts poom <<<"$prev"
   [[ "${prestarts:-}" =~ ^[0-9]+$ ]] || prestarts=0
   if [ "$oom" = true ] && { [ "$pcid" != "$cid" ] || [ "$poom" != true ]; }; then
-    alert "web 被 OOM 杀过（容器 ${cid:0:12}，共重启 $restarts 次）：看 docker inspect、docker logs，内存预算见项目地图第 4 节第 13 条"
+    alert_mail web "web 被 OOM 杀过（容器 ${cid:0:12}，共重启 $restarts 次）：看 docker inspect、docker logs，内存预算见项目地图第 4 节第 13 条"
   elif [ "$pcid" = "$cid" ] && [ "$restarts" -gt "$prestarts" ]; then
-    alert "web 上次检查以来重启了 $((restarts - prestarts)) 次（容器 ${cid:0:12}，共 $restarts 次）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+    alert_mail web "web 上次检查以来重启了 $((restarts - prestarts)) 次（容器 ${cid:0:12}，共 $restarts 次）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
   elif [ "$pcid" = "$cid" ] && [ "$restarts" -lt "$prestarts" ] && [ "$restarts" -gt 0 ]; then
     # 重启次数变小 = 中间被清零过（例如手动 docker restart），之后又重启了：按清零后的次数告警，基线随后重新记（PR #29 第 3 轮 🟢3）
-    alert "web 的重启次数从 $prestarts 变成 $restarts（中间被清零过，例如手动重启），清零后又重启了 $restarts 次（容器 ${cid:0:12}）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+    alert_mail web "web 的重启次数从 $prestarts 变成 $restarts（中间被清零过，例如手动重启），清零后又重启了 $restarts 次（容器 ${cid:0:12}）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
   elif [ "$pcid" != "$cid" ] && [ "$restarts" -gt 0 ]; then
-    alert "web 重启过 $restarts 次（容器 ${cid:0:12}，第一次看到这个容器）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
+    alert_mail web "web 重启过 $restarts 次（容器 ${cid:0:12}，第一次看到这个容器）：可能被 OOM 杀后拉起，看 docker logs 和内核日志（dmesg）"
   fi
   printf '%s\n' "$state" > "$CRM_HOME/.web-watch" 2>/dev/null || true
 }
@@ -584,6 +933,9 @@ web_watch() {
 # 下面几个"读系统"的小函数是测试的替换点：测试 source 本文件后重定义它们；脚本里没有任何测试用的环境变量开关。
 proc_dir() { printf '/proc'; }
 operators_path() { printf '/etc/crm/operators'; }
+# 临时允许名单（第 8 批 B8-1）：和名单同目录，测试替换 operators_path 时一起换
+operators_temp_path() { printf '%s.temp' "$(operators_path)"; }
+now_epoch() { date +%s; }
 self_pid() { printf '%s' "$$"; }
 real_uid() { id -ru; }
 login_uid() { cat "$(proc_dir)/$(self_pid)/loginuid" 2>/dev/null || printf '%s' "$UNSET_UID"; }
@@ -682,8 +1034,16 @@ operators_check_file() {
     !(NF == 3 && $1 ~ /^[a-z_][a-z0-9_.-]*$/ && $2 !~ /#/ && $3 ~ /^SHA256:[A-Za-z0-9+\/]+$/ && length($3) == 50) { print NR; exit }' "$f")"
   [ -z "$bad" ] || { say "允许名单 $f 第 $bad 行格式不对（要是：登录名 姓名 SHA256:公钥指纹）"; return 1; }
 }
-operator_name_of() { awk -v login="$1" -v fp="$2" '/^[[:space:]]*(#|$)/ { next } $1 == login && $3 == fp { print $2; exit }' "$(operators_path)"; }
-operator_listed() { awk -v login="$1" '/^[[:space:]]*(#|$)/ { next } $1 == login { f = 1 } END { exit !f }' "$(operators_path)"; }
+# 名单 + 还没到期的临时行（crm operators add-temp，第 8 批 B8-1：一行"<登录名> <姓名> SHA256:<指纹> <到期 Unix 秒>"，文件同样要属于 root、别人不能写）
+operators_lines() {
+  awk '/^[[:space:]]*(#|$)/ { next } { print $1, $2, $3 }' "$(operators_path)"
+  local t; t="$(operators_temp_path)"
+  if [ -f "$t" ] && file_owner_ok "$t"; then
+    awk -v now="$(now_epoch)" '/^[[:space:]]*(#|$)/ { next } NF == 4 && $4 ~ /^[0-9]+$/ && $4 + 0 > now + 0 && $3 ~ /^SHA256:[A-Za-z0-9+\/]+$/ && length($3) == 50 { print $1, $2, $3 }' "$t"
+  fi
+}
+operator_name_of() { operators_lines | awk -v login="$1" -v fp="$2" '$1 == login && $3 == fp { print $2; exit }'; }
+operator_listed() { operators_lines | awk -v login="$1" '$1 == login { f = 1 } END { exit !f }'; }
 
 # 取身份，设好 id_path（ssh-key / console-root / timer / unknown）id_luid id_login id_sudo id_tty id_ssh id_fp id_locked（loginuid 是否已锁定：yes / no）
 identify() {
@@ -788,6 +1148,199 @@ cmd_reset_2fa() {
   { read -r code; read -r msg; } < <(ops_result <<< "$out")
   if [ "$code" = 200 ]; then say "✓ 已重置员工 $staff 的 2FA：已作废现有登录，邮件和安全类提醒已排队；24 小时内要重新绑定"; return 0; fi
   say "✗ 没有重置（$code）：${msg:-看 docker compose -p crm logs crm-app}"; exit 1
+}
+
+# 生产机上线前压测（crm-prod-loadtest-flow#1；Q3：生产机到位后、实测之前在这台机器上压，压的数据随清场删掉）。
+# 生产机上没有 node：造数、压测脚本（scripts/loadtest/，Amos 按运维手册下载到 --scripts 目录）在 node 官方镜像的临时容器里跑，
+# 容器接进 crm 的网络、直连 crm-app（清场前没有证书，web 除证书验证一律 503；经本机端口进来的 crm-app 看到的是网桥网关、生产一律 503），
+# 用 docker 官方 cli 镜像里的静态 docker 程序 + 本机的 docker.sock 调 docker（造数进 mysql 容器写、压测起 k6 容器）。两个镜像都钉了 digest、0 元。
+# run：压测前把 crm 网络的动态地址段（压测容器、k6 容器都从这里拿地址）作为备注 loadtest 开头的一行临时加进后台白名单，压完（成功失败都算）删掉；
+# 压测管理员只在压测时在职（run.mjs 启用、压完停用）。进程被杀没收尾时：sudo crm loadtest finish 停用压测管理员、删掉压测加的白名单行。
+# 脚本目录（crm-prod-loadtest-flow#2 审查 🟡1）：目录和文件要属 root、组和其他人不能写（node 容器拿着 docker.sock，脚本等于 root 权限），
+# 每个文件的 sha256 要和下面 LOADTEST_SHA256 对上——清单随同一提交的本工具下发（deploy/crm.test.mjs 核对它和 scripts/loadtest/ 一致），
+# 所以脚本要按运维手册第 9 节用正在跑的版本的提交号下载，本工具也要是同一版（crm update 没提示"工具版本旧"）。
+# node 容器只挂脚本的拷贝（只读，见 loadtest_stage）、工作目录 $CRM_HOME/loadtest、docker 程序和 docker.sock，不挂 $CRM_HOME（.env 里有密钥）。
+LOADTEST_NODE_IMAGE='node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e'
+LOADTEST_DOCKER_CLI_IMAGE='docker:28-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d'
+LOADTEST_FILES=(seed.mjs run.mjs guard.mjs report.mjs lists.k6.js endpoints.json)
+LOADTEST_NOTE='loadtest（crm loadtest run 临时加，压完自动删）'
+# scripts/loadtest/ 的 sha256（改了脚本不改这里，deploy/crm.test.mjs 就红，并打印新清单）
+LOADTEST_SHA256='9b6bfd490b181353014bf48525843a1de97d17d59f7837ba24dc7ee597712122  seed.mjs
+83c194bd189da8a8a7f32594311adbdd5ebd07152bedbda8cde4e6b3b1e042c0  run.mjs
+bc4de4a07390e49e87595da9e1091f1a277c1553e098127230312cbcf6f1075f  guard.mjs
+1eb290ab2d1073e257d083a8e3d1e8f68ee29d690335e6c0f5d57972d9a2a8b9  report.mjs
+e9bb203f2513d0d3aa5b0bf5344eea98b378c9254db50c3c4302ab4cd5a0bacd  lists.k6.js
+8e71f5bd95ab123e6aac46a867ab938ae87a74142010f8f61f5d5cf12f41290a  endpoints.json'
+# run.mjs 给 k6 容器打的标签（和 run.mjs 的 K6_LABEL 同一个值，scripts/loadtest.test.mjs 核对）：中断收尾时按它停掉还在跑的 k6
+LOADTEST_K6_LABEL='app.crm.loadtest=k6'
+# 和 scripts/loadtest/run.mjs 的 ADMIN_OFF_SQL 逐字相同（scripts/loadtest.test.mjs 核对）
+LOADTEST_ADMIN_OFF_SQL="UPDATE staff SET status = 'DISABLED', password_hash = '\$2a\$10\$loadtest.disabled.password.hash.never.matches.xxxxxxxxx', totp_secret_enc = NULL, failed_count = 0, locked_until = NULL WHERE email_lc = 'lt-admin@loadtest.invalid';"
+loadtest_usage() { say "用法：sudo crm loadtest seed --operator <姓名> --scripts <目录> [造数参数…] | run --operator <姓名> --scripts <目录> [压测参数…] | finish --operator <姓名>"; exit 2; }
+loadtest_work() { printf '%s/loadtest' "$CRM_HOME"; }
+# crm-app 所在的网络名（compose 项目 crm）
+loadtest_net() {
+  local cid
+  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app | sed -n 1p)"
+  [ -n "$cid" ] || return 1
+  docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$cid" | sed -n 1p
+}
+# 网络的动态地址段（compose 里 ip_range；没写就用整个子网）：压测容器、k6 容器的地址都在这一段里
+# （读 JSON：新版 docker 的模板里没写 ip_range 时 .IPRange 打成 "invalid Prefix"，不能直接用 {{if}}）
+loadtest_range() {
+  docker network inspect --format '{{json .IPAM.Config}}' "$1" | python3 -c 'import json, re, sys
+for c in json.loads(sys.stdin.read() or "[]") or []:
+    for k in ("IPRange", "Subnet"):
+        v = c.get(k) or ""
+        if re.fullmatch(r"\d+\.\d+\.\d+\.\d+/\d+", v): print(v); sys.exit(0)'
+}
+# 白名单加 / 删一行（$1 add / remove，$2 网段，$3 执行人）：和 crm admin-ip 同一个内部接口、同样记高危审计；删时允许删空（上线前白名单只有压测这一行）
+loadtest_ip() {
+  local body out code res
+  body="$(python3 -c 'import json, sys; print(json.dumps({"action": sys.argv[1], "cidr": sys.argv[2], "note": sys.argv[3], "allowEmpty": True, "operator": sys.argv[4], "identity": json.loads(sys.argv[5])}, ensure_ascii=False))' \
+    "$1" "$2" "$LOADTEST_NOTE" "$3" "$(identity_json)")"
+  out="$(ops_call /internal/ops/admin-ip "$body")" || { say "调不通 crm-app（没在跑？）"; return 4; }
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" = 200 ]; then say "后台白名单已$([ "$1" = add ] && echo 加 || echo 删) $2（备注 loadtest 开头）"; return 0; fi
+  say "✗ 后台白名单没$([ "$1" = add ] && echo 加 || echo 删) $2（$code）：$(restore_refusal "$res")"; return 1
+}
+# 停用压测管理员（迁移账号；库里没有这一行时什么都不改）
+loadtest_admin_off() { printf '%s\n' "$LOADTEST_ADMIN_OFF_SQL" | crm_mysql >/dev/null; }
+# 白名单里备注 loadtest 开头的行：一行"网段<TAB>备注"
+loadtest_rows() {
+  local out code res
+  out="$(ops_call /internal/ops/admin-ip "$(json_obj action list)")" || return 4
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  [ "$code" = 200 ] || return 1
+  python3 -c 'import json, sys
+for r in json.loads(sys.argv[1]).get("rows", []):
+    if (r.get("note") or "").startswith("loadtest"): print("%s\t%s" % (r.get("cidr"), (r.get("note") or "").replace("\t", " ").replace("\n", " ")))' "$res"
+}
+# 只删 crm loadtest run 加的那种行：网段等于 crm 网络的动态地址段、且备注 loadtest 开头（审查 🟡2）；
+# 备注碰巧 loadtest 开头、网段不是这一段的（人手加的）不删，列出来让执行人自己看
+loadtest_finish() {
+  local op=$1 rows cidr note range n=0 other=0
+  loadtest_stop
+  loadtest_admin_off || { say "✗ 停用压测管理员失败（mysql 没在跑？）"; exit 1; }
+  say "✓ 压测管理员（lt-admin@loadtest.invalid）已停用（库里没有就什么都没改）"
+  LOADTEST_NET_NAME="$(loadtest_net)" && [ -n "$LOADTEST_NET_NAME" ] || { say "✗ crm-app 没在跑：读不到 crm 网络，白名单没动"; exit 4; }
+  range="$(loadtest_range "$LOADTEST_NET_NAME")"
+  [ -n "$range" ] || { say "✗ 读不到 $LOADTEST_NET_NAME 网络的地址段，白名单没动"; exit 1; }
+  rows="$(loadtest_rows)" || { say "✗ 读不到后台白名单（crm-app 没在跑？）"; exit 1; }
+  while IFS=$'\t' read -r cidr note; do
+    [ -n "$cidr" ] || continue
+    if [ "$cidr" = "$range" ]; then loadtest_ip remove "$cidr" "$op" || exit 1; n=$((n + 1))
+    else say "！ 没删 $cidr（备注 \"$note\"）：备注 loadtest 开头，但网段不是压测加的 $range；不是你要的就 sudo crm admin-ip remove $cidr --operator <姓名>"; other=$((other + 1)); fi
+  done <<< "$rows"
+  say "✓ 后台白名单里压测加的行（$range）删了 $n 行$([ "$other" = 0 ] || echo "；另有 $other 行备注 loadtest 开头的没动")"
+}
+# 停掉还在跑的压测容器（node 容器有固定名字；k6 容器按 run.mjs 打的标签找）。中断收尾、finish 用；没有就什么都不做
+loadtest_stop() {
+  local ids
+  ids="$( { docker ps -q -f name='^crm-loadtest-(seed|run)$'; docker ps -q -f label="$LOADTEST_K6_LABEL"; } 2>/dev/null | sort -u)" || true
+  [ -z "$ids" ] || { docker stop -t 5 $ids >/dev/null 2>&1 || true; say "停掉了还在跑的压测容器"; }
+}
+# 脚本目录、文件的属主和权限：属 root、组和其他人不能写（测试里替换它）
+loadtest_path_ok() { file_owner_ok "$1"; }
+# 核对 --scripts 目录（审查 🟡1）：每个文件都在、是普通文件（不是软链接）、属 root、组和其他人不能写，sha256 和 LOADTEST_SHA256 一致
+loadtest_check_scripts() {
+  local dir=$1 f bad
+  loadtest_path_ok "$dir" || { say "✗ --scripts 目录 $dir 要属 root、组和其他人不能写（sudo chown root:root、sudo chmod 755）：node 容器拿着 docker.sock，脚本等于 root 权限"; return 2; }
+  for f in "${LOADTEST_FILES[@]}"; do
+    [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || { say "--scripts 目录里没有 $f（或是软链接；按运维手册第 9 节下载 scripts/loadtest/ 的六个文件）"; return 2; }
+    loadtest_path_ok "$dir/$f" || { say "✗ $dir/$f 要属 root、组和其他人不能写（按运维手册第 9 节用 sudo 下载）"; return 2; }
+  done
+  loadtest_sha_ok "$dir"
+}
+# 目录里六个文件的 sha256 和 LOADTEST_SHA256 一致（不一致说哪个、返回 2）
+loadtest_sha_ok() {
+  local bad
+  if ! bad="$(cd "$1" && printf '%s\n' "$LOADTEST_SHA256" | sha256sum -c --strict 2>/dev/null | sed -n 's/: FAILED.*$//p')" || [ -n "$bad" ]; then
+    say "✗ 压测脚本和这版 crm 工具带的校验值对不上：${bad:-（读不了）}。脚本要和正在跑的 crm-app 同一提交（运维手册第 9 节第 ① 段）；crm update 提示过\"工具版本旧\"的先换工具，再重下脚本"
+    return 2
+  fi
+}
+# 核完把六个文件拷进 root 专用的临时目录（工作目录里 mktemp -d，700），对拷贝再核一次 sha256，容器挂的是这份拷贝（#205 复审 🟡A）：
+# 只核原目录的话，上级目录别人可写时，核完到 docker run 之间可以把整个脚本目录改名、换成同名新目录。拷贝在 root 专用目录里，别人动不了。
+# 成功时 LOADTEST_STAGE = 拷贝目录；失败删掉拷贝、返回 2
+LOADTEST_STAGE=""
+loadtest_stage() {
+  local src=$1 dst f
+  dst="$(umask 077 && mktemp -d "$(loadtest_work)/scripts.XXXXXX")" || { say "✗ 建不了临时目录（看磁盘）"; return 2; }
+  LOADTEST_STAGE=$dst
+  for f in "${LOADTEST_FILES[@]}"; do cp -- "$src/$f" "$dst/$f" || { say "✗ 拷不了 $f"; loadtest_unstage; return 2; }; done
+  loadtest_sha_ok "$dst" || { loadtest_unstage; return 2; }
+}
+# 删掉拷贝目录（只删工作目录里 scripts. 开头的那一个）
+loadtest_unstage() {
+  case "$LOADTEST_STAGE" in "$(loadtest_work)"/scripts.??????) rm -rf -- "$LOADTEST_STAGE" ;; esac
+  LOADTEST_STAGE=""
+}
+# docker 官方 cli 镜像里的静态 docker 程序拷到工作目录（node 镜像里没有 docker）
+loadtest_docker_cli() {
+  local cid
+  mkdir -p "$1/bin"
+  cid="$(docker create "$LOADTEST_DOCKER_CLI_IMAGE")" || return 1
+  docker cp "$cid:/usr/local/bin/docker" "$1/bin/docker" >/dev/null || { docker rm -f "$cid" >/dev/null 2>&1; return 1; }
+  docker rm -f "$cid" >/dev/null
+}
+loadtest_node() { # $1 seed / run，其余是脚本参数
+  local action=$1 work net; shift
+  work="$(loadtest_work)"; net=$LOADTEST_NET_NAME
+  # CRM_TOTP_KEY 只经环境变量交给容器（-e 只写名字，值不进命令行）；压测管理员的 2FA 密钥要用它加密
+  # --init：node 当 1 号进程收不到 Ctrl-C（1 号进程没装处理就忽略），加 init 把信号转给它（审查 🟡3）
+  CRM_TOTP_KEY="$(env_value CRM_TOTP_KEY)" docker run --rm --init --name "crm-loadtest-$action" --network "$net" \
+    -v /var/run/docker.sock:/var/run/docker.sock -v "$work/bin/docker:/usr/local/bin/docker:ro" \
+    -v "$LOADTEST_STAGE:/opt/crm-loadtest:ro" -v "$work:$work" -w "$work" \
+    -e TMPDIR="$work" -e CRM_LOADTEST_PROJECT=crm -e CRM_TOTP_KEY \
+    "$LOADTEST_NODE_IMAGE" node "/opt/crm-loadtest/$action.mjs" --pre-launch "$@"
+}
+LOADTEST_SCRIPTS=""
+LOADTEST_NET_NAME=""
+LOADTEST_RANGE=""
+LOADTEST_OP=""
+cmd_loadtest() {
+  local action="${1:-}" op="" scripts="" args=() f range rc=0
+  [ -n "$action" ] || loadtest_usage
+  shift
+  case "$action" in seed | run | finish) ;; *) loadtest_usage ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || shift ;;
+      --scripts) [ "$action" != finish ] || loadtest_usage; scripts="${2:-}"; shift 2 || shift ;;
+      --pre-launch) shift ;; # 总会带上
+      *) [ "$action" != finish ] || loadtest_usage; args+=("$1"); shift ;;
+    esac
+  done
+  [ "$(deploy_mode)" = production ] || { say "crm loadtest 只给生产机（.env 里 CRM_DEPLOY=production）上线前用；本机构建的整套直接 node scripts/loadtest/…（项目地图"压测"一节）"; exit 2; }
+  check_operator "loadtest $action" "$op"
+  if [ "$action" = finish ]; then loadtest_finish "$op"; return 0; fi
+  [ -n "$scripts" ] || loadtest_usage
+  LOADTEST_SCRIPTS="$(cd "$scripts" 2>/dev/null && pwd -P)" || { say "--scripts 目录 $scripts 不存在"; exit 2; }
+  loadtest_check_scripts "$LOADTEST_SCRIPTS" || exit 2
+  if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then refuse "loadtest $action" "$op" "这台机器已上线（有上线标记 $CRM_HOME/$LAUNCHED_FILE）：一律不造数、不压测"; fi
+  LOADTEST_NET_NAME="$(loadtest_net)" && [ -n "$LOADTEST_NET_NAME" ] || { say "crm-app 没在跑：先等 crm update 把它起来"; exit 4; }
+  mkdir -p "$(loadtest_work)" && chmod 700 "$(loadtest_work)"
+  loadtest_docker_cli "$(loadtest_work)" || { say "✗ 拿不到 docker 程序（镜像 $LOADTEST_DOCKER_CLI_IMAGE 拉不下来？）"; exit 1; }
+  loadtest_stage "$LOADTEST_SCRIPTS" || exit 2
+  # trap 写了 HUP：bash 被没接住的 HUP 杀掉时本来也会先跑 EXIT trap（本机实测），写出来是让"断线也收尾"一眼可见；用例区分不了有没有它（#205 复审 🟡B）
+  if [ "$action" = seed ]; then
+    trap 'trap - EXIT INT TERM HUP; loadtest_stop; loadtest_unstage' EXIT INT TERM HUP
+    loadtest_node seed "${args[@]}" || rc=$?
+    exit "$rc"
+  fi
+  range="$(loadtest_range "$LOADTEST_NET_NAME")"
+  [ -n "$range" ] || { say "✗ 读不到 $LOADTEST_NET_NAME 网络的地址段"; loadtest_unstage; exit 1; }
+  say "压测前：后台白名单临时加 crm 网络的动态地址段 $range（压测容器、k6 容器都从这一段拿地址），压完删掉"
+  loadtest_ip add "$range" "$op" || { loadtest_unstage; exit 1; }
+  # 压完（成功、失败、Ctrl-C、SSH 断线都算）先停掉还在跑的压测容器，再删掉这一行、停用压测管理员（run.mjs 自己也停用；这里再停一次，防它被杀）。
+  # trap 里用全局变量（exit 时函数的局部变量不一定还在）
+  LOADTEST_RANGE=$range; LOADTEST_OP=$op
+  trap 'trap - EXIT INT TERM HUP; loadtest_stop; loadtest_unstage; loadtest_ip remove "$LOADTEST_RANGE" "$LOADTEST_OP" || true; loadtest_admin_off || say "✗ 停用压测管理员失败：执行 sudo crm loadtest finish --operator <姓名>"' EXIT INT TERM HUP
+  loadtest_node run "${args[@]}" || rc=$?
+  say "报告：$(loadtest_work)/$(python3 -c 'import sys
+a = sys.argv[1:]
+print(a[a.index("--out") + 1] if "--out" in a and a.index("--out") + 1 < len(a) else "loadtest-report.md")' "${args[@]}")"
+  exit "$rc"
 }
 
 cmd_admin_init() {
@@ -967,16 +1520,1764 @@ cmd_whoami() {
   fi
 }
 
+# ======================= 第 8 批 B8-1：生产机工具包（新函数；前面只改了 install、update、check_resolved、crm_dc 和允许名单的读法） =======================
+
+# 部署锁被占时的提示（crm-restore-lock-flaky#1）：最常见的是每分钟一次的自动更新（crm-deploy.timer 的 crm update）正拿着，几秒就放
+LOCK_BUSY_HINT="可能是每分钟的自动更新正在执行，等 1 分钟再试"
+# 部署锁（任务书 B8-1"rollback、update、restore 互斥"）：锁的是安装目录本身（flock 一个目录，不另建锁文件），拿到的一直拿到本进程结束；拿不到返回 1、不等
+deploy_lock() {
+  [ "${CRM_LOCKED:-0}" = 1 ] && return 0
+  exec 9<"$CRM_HOME" || return 1
+  flock -n 9 || return 1
+  CRM_LOCKED=1
+}
+
+# ---- 告警发邮件（R9）和服务器命令审计：先记进 $CRM_HOME/.ops-queue（一行一个 JSON：接口 + 请求体），crm-app 在跑时 ops_flush 报进去 ----
+# crm-app 没在跑（健康检查没过、还没起来）、或回滚到了没有这两个接口的旧版本时，记录留着，下一次报得进去再报；最多留 100 行（满了丢最旧的告警；服务器命令的审计不丢）
+OPS_QUEUE_MAX=100
+utc_now() { date -u +%Y-%m-%dT%H:%M:%S; }
+ops_queue_add() { # $1 接口路径，$2 请求体（JSON）
+  local q="$CRM_HOME/.ops-queue"
+  ( umask 077; python3 -c '
+import json, os, sys
+q, path, body, cap = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), int(sys.argv[4])
+lines = []
+if os.path.exists(q):
+    with open(q, encoding="utf-8") as f: lines = [l for l in f.read().splitlines() if l.strip()]
+# 同一类告警同一 UTC 小时只留一条（crm update 每分钟跑一次，告警一直在就一直报；crm-app 那边也按小时去重）
+if path == "/internal/ops/deploy-alerts":
+    k, h = body["alerts"][0]["kind"], body["alerts"][0]["atUtc"][:13]
+    for l in lines:
+        try: o = json.loads(l)
+        except Exception: continue
+        if o.get("path") == path and o["body"]["alerts"][0]["kind"] == k and o["body"]["alerts"][0]["atUtc"][:13] == h: sys.exit(0)
+lines.append(json.dumps({"path": path, "body": body}, ensure_ascii=False))
+# 超过上限只丢最旧的告警，服务器命令的审计一行都不丢（#163 审查 🟡7：审计是"谁在服务器上做了什么"的唯一记录）
+def is_audit(l):
+    try: return json.loads(l).get("path") == "/internal/ops/server-audit"
+    except Exception: return False
+while len(lines) > cap:
+    i = next((k for k, l in enumerate(lines) if not is_audit(l)), None)
+    if i is None: break
+    del lines[i]
+tmp = q + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, q)' "$q" "$1" "$2" "$OPS_QUEUE_MAX" ) || say "提醒：没记进 $q（python3 出错）"
+}
+# 告警：照旧打印 + 写系统日志；生产配置下另记进队列、之后发邮件给 Amos（测试服上别的项目轮流用机器是常态，不发）
+alert_mail() { # $1 类别（health、config、busy、memory、web、operators-temp、backup），其余是说明
+  local kind=$1; shift
+  alert "$*"
+  [ "$(deploy_mode)" = production ] || return 0
+  ops_queue_add /internal/ops/deploy-alerts "$(python3 -c 'import json, sys; print(json.dumps({"alerts": [{"kind": sys.argv[1], "detail": sys.argv[2], "atUtc": sys.argv[3]}]}, ensure_ascii=False))' "$kind" "$*" "$(utc_now)")"
+}
+# 服务器命令审计（operators add-temp / remove-temp、rollback、update --resume）：先进队列再马上报一次
+server_audit() { # $1 命令，$2 经办人，$3 说明
+  ops_queue_add /internal/ops/server-audit "$(python3 -c 'import json, sys; print(json.dumps({"command": sys.argv[1], "operator": sys.argv[2], "detail": sys.argv[3], "atUtc": sys.argv[4], "identity": json.loads(sys.argv[5])}, ensure_ascii=False))' "$1" "$2" "$3" "$(utc_now)" "$(identity_json)")"
+  ops_flush
+}
+# 按顺序报队列里的每一行；有一行没报进去（crm-app 没在跑、回的不是 200）就停，剩下的留着下次
+ops_flush() {
+  local q="$CRM_HOME/.ops-queue" line path body out code sent=0 left
+  [ -s "$q" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    path="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["path"])' "$line" 2>/dev/null)" || path=""
+    body="$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1])["body"], ensure_ascii=False))' "$line" 2>/dev/null)" || body=""
+    case "$path" in /internal/ops/deploy-alerts | /internal/ops/server-audit) ;; *) sent=$((sent + 1)); continue ;; esac
+    out="$(ops_call "$path" "$body" 2>/dev/null | ops_result | sed -n 1p)" || out=""
+    code=$out
+    [ "$code" = 200 ] || break
+    sent=$((sent + 1))
+  done < "$q"
+  left="$(tail -n +$((sent + 1)) "$q")"
+  if [ -z "$left" ]; then rm -f -- "$q"; else ( umask 077; printf '%s\n' "$left" > "$q.tmp" ) && mv -f -- "$q.tmp" "$q"; fi
+  if [ -n "$left" ]; then say "提醒：还有 $(printf '%s\n' "$left" | wc -l) 条告警 / 审计没报进 crm-app（回 ${code:-无响应}），留在 $q，下次再报"; fi
+}
+
+# ---- 恢复状态（R4，B7-1 ②）：update 换完后读 crm-app 的 /actuator/health，恢复数据待确认时提醒 ----
+restore_pending_notice() {
+  local cid out
+  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=crm-app 2>/dev/null | sed -n 1p)"
+  [ -n "$cid" ] || return 0
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  out="$(docker exec "$cid" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 || exit 9; printf "GET /actuator/health HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; cat <&3' </dev/null 2>/dev/null)" || return 0
+  case "$out" in *RESTORE_PENDING*) say "提醒：恢复数据待确认（restore.pending = 真，出金、入金、开户、注册、划转都停着）：财务核对完后执行 sudo crm restore-confirm --operator <姓名> --confirm" ;; esac
+}
+
+# ---- 发布记录（回滚用）：每次 update 成功后，记下应用容器实际跑的镜像（digest）、版本号、库里迁移到第几号；和上一行一样就不记 ----
+releases_path() { printf '%s/.releases' "$CRM_HOME"; }
+# 某个服务正在跑的镜像：优先仓库 digest（repo@sha256:…，换机器也拉得到），没有就用本机镜像号（sha256:…）
+# 工具本身的版本（B8-2 追加）：crm update 只换镜像，不换 $CRM_HOME/crm。CI 打镜像时把同一个提交里 deploy/crm 的 sha256 写进镜像标签
+# app.crm.deploy-tool.sha256；这里拿正在跑的 crm-app 的标签和本机工具比，不一样就醒目提示、给出更新步骤（只提示，不自动替换）。
+# 镜像没有这个标签（老镜像、本机构建的）就不比
+TOOL_LABEL=app.crm.deploy-tool.sha256
+tool_version_check() {
+  local cid want rev have
+  cid="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null | sed -n 1p)"
+  [ -n "$cid" ] || return 0
+  want="$(docker container inspect -f "{{index .Config.Labels \"$TOOL_LABEL\"}} {{index .Config.Labels \"org.opencontainers.image.revision\"}}" "$cid" 2>/dev/null)" || return 0
+  rev="${want#* }"; want="${want%% *}"
+  [[ "$want" =~ ^[0-9a-f]{64}$ ]] || return 0
+  [ -f "$CRM_HOME/crm" ] || return 0
+  have="$(sha256sum "$CRM_HOME/crm" | cut -d' ' -f1)"
+  [ "$have" != "$want" ] || return 0
+  [[ "$rev" =~ ^[0-9a-f]{7,40}$ ]] || rev=staging
+  alert "！！！工具版本旧：$CRM_HOME/crm 和正在跑的镜像（版本 ${rev:0:12}）配套的那一版不一样（本机 ${have:0:12}…，应为 ${want:0:12}…）。请按项目地图\"更新工具\"一节更新工具（只提示，不会自动替换）"
+  say "  更新步骤（在服务器上由 Amos 执行；下载后先核对校验值，对上了才替换）："
+  say "    t=\$(mktemp -d); curl -fsSL https://raw.githubusercontent.com/dollar3651314/crm/$rev/deploy/crm -o \"\$t/crm\""
+  say "    echo \"$want  \$t/crm\" | sha256sum -c && sudo install -m 755 \"\$t/crm\" $CRM_HOME/crm"
+}
+service_image_ref() {
+  local cid img ref
+  cid="$(docker ps -q --filter label=com.docker.compose.project=crm --filter "label=com.docker.compose.service=$1" 2>/dev/null | sed -n 1p)"
+  [ -n "$cid" ] || return 1
+  img="$(docker container inspect -f '{{.Image}}' "$cid" 2>/dev/null)" || return 1
+  [[ "$img" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  ref="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$img" 2>/dev/null | sed -n 1p)" || ref=""
+  [[ "$ref" =~ ^[a-z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]] || ref=$img
+  printf '%s' "$ref"
+}
+record_release() {
+  local s ref refs="" rev fly last
+  for s in "$@"; do ref="$(service_image_ref "$s")" || return 0; refs+="$s=$ref "; done
+  refs="${refs% }"
+  last="$( { tail -n 1 "$(releases_path)" 2>/dev/null || true; } | cut -f4)"
+  [ "$last" != "$refs" ] || return 0
+  rev="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(docker container inspect -f '{{.Image}}' "$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app | sed -n 1p)")" 2>/dev/null)" || rev=""
+  [[ "$rev" =~ ^[0-9a-f]{7,40}$ ]] || rev="未知"
+  fly="$(printf '%s\n' 'SELECT MAX(CAST(version AS UNSIGNED)) FROM flyway_schema_history WHERE success = 1;' | crm_mysql -N -B 2>/dev/null | sed -n 1p)" || fly=""
+  [[ "$fly" =~ ^[0-9]+$ ]] || fly="?"
+  ( umask 077; printf '%s\t%s\tV%s\t%s\n' "$(utc_now)" "$rev" "$fly" "$refs" >> "$(releases_path)" )
+  # 只留最近 30 版
+  if [ "$(wc -l < "$(releases_path)")" -gt 30 ]; then tail -n 30 "$(releases_path)" > "$(releases_path).tmp" && mv -f "$(releases_path).tmp" "$(releases_path)"; fi
+  say "已记下这一版（版本 $rev，库迁移到 V$fly）：回滚用 sudo crm rollback --operator <姓名>"
+}
+
+# ---- crm rollback（技术方案 13.2 回滚①）----
+ROLLBACK_USAGE="用法：crm rollback [提交号] --operator <姓名> [--confirm]（不带 --confirm 只打印计划）"
+cmd_rollback() {
+  pin_crm_home rollback
+  local want="" op="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      -*) say "不认识的选项 $1（$ROLLBACK_USAGE）"; exit 2 ;;
+      *) [ -z "$want" ] || { say "$ROLLBACK_USAGE"; exit 2; }; want=$1; shift ;;
+    esac
+  done
+  check_operator rollback "$op"
+  guard_paths
+  if [ -n "$want" ] && ! [[ "$want" =~ ^[0-9a-f]{7,40}$ ]]; then refuse rollback "$op" "提交号要是 7～40 位小写十六进制"; fi
+  if [ -e "$CRM_HOME/.restoring" ] || [ -e "$CRM_HOME/.verify-only" ]; then refuse rollback "$op" "正在恢复数据或演练模式（.restoring / .verify-only 在），不能回滚"; fi
+  local svcs=() s cur="" line target="" tl
+  mapfile -t svcs < <(app_services)
+  for s in "${svcs[@]}"; do cur+="$s=$(service_image_ref "$s" || echo 无) "; done
+  cur="${cur% }"
+  [ -s "$(releases_path)" ] || refuse rollback "$op" "没有发布记录（$(releases_path)）：crm update 成功换过一次版本后才有可回的版本"
+  # 从新到旧找：指定了提交号就找版本号以它开头的；没指定就找第一条和现在跑的不一样的
+  while IFS= read -r tl; do
+    [ -n "$tl" ] || continue
+    if [ -n "$want" ]; then
+      case "$(cut -f2 <<< "$tl")" in "$want"*) target=$tl; break ;; esac
+    elif [ "$(cut -f4 <<< "$tl")" != "$cur" ]; then target=$tl; break
+    fi
+  done < <(tac "$(releases_path)")
+  [ -n "$target" ] || refuse rollback "$op" "发布记录里没有可回的版本（${want:+提交号 $want 没找到；}只有现在这一版）"
+  [ "$(cut -f4 <<< "$target")" != "$cur" ] || refuse rollback "$op" "提交号 $want 就是现在跑的版本"
+  local now_line now_rev="未知" now_fly="?" t_rev t_fly
+  now_line="$(awk -F'\t' -v c="$cur" '$4 == c' "$(releases_path)" | tail -n 1)"
+  if [ -n "$now_line" ]; then now_rev="$(cut -f2 <<< "$now_line")"; now_fly="$(cut -f3 <<< "$now_line")"; fi
+  t_rev="$(cut -f2 <<< "$target")"; t_fly="$(cut -f3 <<< "$target")"
+  say "回滚计划：现在的版本 $now_rev（库迁移到 $now_fly）→ 回到 $t_rev（当时库迁移到 $t_fly，记录于 $(cut -f1 <<< "$target") UTC）"
+  say "  换的容器：${svcs[*]}（mysql、redis 不动，数据不动）；换完自动更新暂停，恢复：sudo crm update --resume --operator <姓名>"
+  if [[ "${now_fly#V}" =~ ^[0-9]+$ && "${t_fly#V}" =~ ^[0-9]+$ ]] && [ "${now_fly#V}" -gt "${t_fly#V}" ]; then
+    say "  迁移只进不退：V$(( ${t_fly#V} + 1 ))～${now_fly} 留在库里、不撤（旧代码能跑新库）。这几号里新增了只增表的，旧镜像启动时会给它补全部写权限：回滚后照项目地图\"回滚\"一节先 REVOKE（运维安全案例《回滚到旧镜像会放宽只增表的权限》）"
+  elif ! [[ "${now_fly#V}" =~ ^[0-9]+$ && "${t_fly#V}" =~ ^[0-9]+$ ]]; then
+    # 发布记录里迁移号读不到（记成 ?）：说不清跨了哪几号，提醒照样打（#163 审查 🟡6）
+    say "  迁移号不清楚（现在 $now_fly、目标 $t_fly：发布记录里没读到）：不知道跨了哪几号迁移。回滚后照项目地图\"回滚\"一节核对只增表的权限、该 REVOKE 的先 REVOKE（运维安全案例《回滚到旧镜像会放宽只增表的权限》）"
+  fi
+  [ "$confirm" = 1 ] || { say "确认就加 --confirm 再执行一次"; exit 2; }
+  deploy_lock || refuse rollback "$op" "部署锁被占（crm update / restore 正在执行；$LOCK_BUSY_HINT），稍后再执行"
+  # 写叠加文件（每个服务钉到旧版本的镜像）和暂停记号；之后 restore 也叠它（crm_dc）
+  ( umask 077; python3 -c '
+import sys
+print("# crm rollback 写的（第 8 批 B8-1）：把应用容器钉到旧版本。不要手改；crm update --resume 会删掉它")
+print("services:")
+for pair in sys.argv[1].split():
+    s, ref = pair.split("=", 1)
+    print("  %s:\n    image: %s" % (s, ref))' "$(cut -f4 <<< "$target")" > "$CRM_HOME/compose.rollback.yml" )
+  ( umask 077; printf '%s 由 %s 回滚到 %s\n' "$(utc_now) UTC" "$op" "$t_rev" > "$CRM_HOME/.paused" )
+  say "换回 $t_rev……"
+  if ! crm_dc up -d --no-deps --wait --wait-timeout "${CRM_HEALTH_WAIT_S:-240}" "${svcs[@]}"; then
+    alert "回滚后 ${CRM_HEALTH_WAIT_S:-240} 秒内健康检查没通过（看 docker compose -p crm ps 和 logs crm-app）；自动更新仍暂停"
+    server_audit rollback "$op" "回滚到 $t_rev 后健康检查没通过（从 $now_rev）"
+    exit 3
+  fi
+  say "✓ 已回到 $t_rev，健康检查通过；自动更新已暂停（$CRM_HOME/.paused）"
+  server_audit rollback "$op" "从 $now_rev（$now_fly）回到 $t_rev（$t_fly）"
+  say "  之后正式回滚：在仓库里 revert 出问题的提交，走要 Amos 批准的发布流程，再执行 sudo crm update --resume --operator <姓名>"
+}
+
+# crm update --resume：回滚后恢复自动更新（执行人核对同 rollback），马上照常更新一次
+update_resume() {
+  local op=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      *) say "不认识的参数 $1（用法：crm update --resume --operator <姓名>）"; exit 2 ;;
+    esac
+  done
+  pin_crm_home "update --resume"
+  check_operator "update --resume" "$op"
+  guard_paths
+  # 先拿部署锁、再看恢复记号（#163 审查 🟡4）：rollback / restore 正在执行时不动；恢复数据进行中不许把应用拉起来
+  deploy_lock || refuse "update --resume" "$op" "部署锁被占（crm rollback、restore 或自动更新正在执行；$LOCK_BUSY_HINT），没恢复"
+  [ ! -e "$CRM_HOME/.restoring" ] || refuse "update --resume" "$op" "正在恢复数据（$CRM_HOME/.restoring 在），不能恢复自动更新；恢复完再执行"
+  [ -e "$CRM_HOME/.paused" ] || refuse "update --resume" "$op" "自动更新没有暂停（没有 $CRM_HOME/.paused），不用恢复"
+  local was; was="$(sed -n 1p "$CRM_HOME/.paused")"
+  rm -f -- "$CRM_HOME/.paused" "$CRM_HOME/compose.rollback.yml"
+  say "已恢复自动更新（原来：$was），马上更新一次……"
+  server_audit "update --resume" "$op" "恢复自动更新（原来：$was）"
+  cmd_update
+}
+
+# ---- crm operators（技术方案 13.4 应急入口）----
+OPERATORS_USAGE="用法：crm operators list | crm operators add-temp <登录名> <姓名> <SHA256:公钥指纹> | crm operators remove-temp"
+TEMP_TTL_S=3600
+operators_temp_count() {
+  local t; t="$(operators_temp_path)"
+  if [ -f "$t" ]; then awk '/^[[:space:]]*(#|$)/ { next } { n++ } END { print n + 0 }' "$t"; else echo 0; fi
+}
+# add-temp / remove-temp 只许控制台 root（13.4：实际用户 0、不是 SSH 登录、有终端；这里用已有的"控制台 root"判断：loginuid 0、真控制台终端、祖先有 login、没有 sshd）
+operators_console_only() {
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行"; exit 2; }
+  identify
+  [ "$id_path" = console-root ] || refuse "operators $1" "${2:-}" "operators $1 只许从云厂商控制台用 root 登录后执行（现在：登录身份 ${id_login:-取不到}，终端 $id_tty，路径 $id_path）"
+  have_tty || refuse "operators $1" "${2:-}" "没有终端"
+}
+cmd_operators() {
+  case "${1:-}" in
+    list)
+      [ "$#" -eq 1 ] || { say "$OPERATORS_USAGE"; exit 2; }
+      [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm operators list）"; exit 2; }
+      local list
+      if list="$(operators_check_file)"; then
+        say "允许名单 $(operators_path)（登录名 姓名 公钥指纹）："
+        awk '/^[[:space:]]*(#|$)/ { next } { print "  " $1 " " $2 " " $3 }' "$(operators_path)"
+      else
+        say "允许名单：$list"
+      fi
+      local t; t="$(operators_temp_path)"
+      if [ "$(operators_temp_count)" = 0 ]; then say "临时允许名单：没有"; return 0; fi
+      if ! file_owner_ok "$t"; then say "临时允许名单 $t 不属于 root 或别人能写：整份不用"; return 0; fi
+      say "临时允许名单 $t（到期后自动失效；用完执行 sudo crm operators remove-temp）："
+      awk -v now="$(now_epoch)" '/^[[:space:]]*(#|$)/ { next } { s = ($4 + 0 > now + 0) ? "还有 " int(($4 - now) / 60) " 分钟" : "已过期"; print "  " $1 " " $2 " " $3 "（" s "）" }' "$t"
+      ;;
+    add-temp)
+      shift
+      [ "$#" -eq 3 ] || { say "$OPERATORS_USAGE"; exit 2; }
+      local login=$1 name=$2 fp=$3 t
+      operators_console_only add-temp "$name"
+      [[ "$login" =~ ^[a-z_][a-z0-9_.-]*$ ]] || refuse "operators add-temp" "$name" "登录名格式不对"
+      [[ "$name" =~ ^[^[:space:]#]{1,32}$ ]] || refuse "operators add-temp" "$name" "姓名不能有空格和 #、最多 32 个字"
+      [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || refuse "operators add-temp" "$name" "公钥指纹要是 SHA256: 加 43 个字（ssh-keygen -lf <公钥文件> 看）"
+      t="$(operators_temp_path)"
+      mkdir -p "$(dirname "$t")"
+      ( umask 022; { [ -f "$t" ] && awk -v l="$login" -v f="$fp" '!($1 == l && $3 == f)' "$t"; printf '%s %s %s %s\n' "$login" "$name" "$fp" "$(( $(now_epoch) + TEMP_TTL_S ))"; } > "$t.new" ) && mv -f -- "$t.new" "$t"
+      chmod 644 "$t"
+      say "✓ 已临时加入 $login（$name，$fp），1 小时后自动失效；用完执行 sudo crm operators remove-temp（不删的话 crm update 每次提醒、生产每小时发一封）"
+      server_audit "operators add-temp" "$name" "临时加入 $login $fp，1 小时后失效"
+      ;;
+    remove-temp)
+      [ "$#" -eq 1 ] || { say "$OPERATORS_USAGE"; exit 2; }
+      operators_console_only remove-temp ""
+      local n; n="$(operators_temp_count)"
+      rm -f -- "$(operators_temp_path)"
+      say "✓ 已删掉临时允许名单（$n 行）"
+      server_audit "operators remove-temp" "控制台 root" "删掉临时允许名单 $n 行"
+      ;;
+    *) say "$OPERATORS_USAGE"; exit 2 ;;
+  esac
+}
+
+# ---- crm setup（技术方案 13.4、11.1；底线 1：值只在 Amos 的终端里输入，不回显、不打印、不写日志、不进命令行参数）----
+# 每项：变量名|说明|格式。全部隐藏输入（网址、发信地址也不显示：心跳网址本身就是凭据，统一按密钥对待）
+SETUP_ITEMS=(
+  "MT5_URL|MT5 Web API 地址（http:// 或 https:// 开头；实测期间填 MT5 测试服的）|mt5url"
+  "MT5_MANAGER_LOGIN|MT5 Manager 账号（数字）|digits"
+  "MT5_MANAGER_PASSWORD|MT5 Manager 密码（至少 8 个字）|len8"
+  "CRM_TOPUP_URL|TopUP 开放 API 地址（https:// 开头）|https"
+  "CRM_TOPUP_KEY|TopUP 商户 API Key（至少 16 个字、不含空格）|len16"
+  "CRM_TOPUP_SECRET|TopUP 回调签名密钥（至少 16 个字、不含空格）|len16"
+  "CRM_SMTP_PASSWORD|Resend API Key（至少 16 个字、不含空格）|len16"
+  "CRM_MAIL_FROM|发信地址（Resend 里验证过的域名下，例如 noreply@<域名>）|email"
+  "CRM_HEARTBEAT_URL|Healthchecks 检查的网址（https:// 开头；网址本身就是凭据）|https"
+  "SECURITY_ALERT_EMAILS|安全类提醒收件人（一个或几个邮箱，逗号分隔）|emails"
+  "CRM_EXCLUDED_COUNTRIES|不接受注册的国家 / 地区（ISO 两位大写字母，逗号分隔，按 S-Q2 定的名单）|countries"
+  "CRM_DOMAIN|对外域名（小写，例如 crm.<品牌>.com；后台地址按它生成）|domain"
+)
+setup_names() { local it; for it in "${SETUP_ITEMS[@]}"; do printf '%s\n' "${it%%|*}"; done; }
+# 格式核对：只看格式和长度，不打印值。$1 格式，$2 值
+# 输入里有没有 age 私钥：去掉所有空白、转大写后找 AGE-SECRET-KEY-（#166 复审 🟡5）
+setup_is_age_identity() {
+  local t="${1//[[:space:]]/}"
+  [[ "${t^^}" == *AGE-SECRET-KEY-* ]]
+}
+setup_valid() {
+  local v=$2
+  case "$1" in
+    mt5url) [[ "$v" =~ ^https?://[^[:space:]]+$ ]] && [[ "$v" != *mt5-sim* ]] && [[ "$v" != *:8095* ]] ;;
+    https) [[ "$v" =~ ^https://[^[:space:]/]+[^[:space:]]*$ ]] && [[ "$v" != *mt5-sim* ]] ;;
+    digits) [[ "$v" =~ ^[0-9]{1,20}$ ]] ;;
+    len8) [ "${#v}" -ge 8 ] && [ "${#v}" -le 512 ] ;;
+    len16) [ "${#v}" -ge 16 ] && [ "${#v}" -le 512 ] && [[ "$v" =~ ^[^[:space:]]+$ ]] ;;
+    email) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] && [[ "$v" != *example.test* ]] ;;
+    emails) [[ "$v" =~ ^[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,}(,[^@[:space:],]+@[a-z0-9.-]+\.[a-z]{2,})*$ ]] && [[ "$v" != *example.test* ]] ;;
+    countries) [[ "$v" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]] ;;
+    domain) valid_domain "$v" ;;
+    agepub) [[ "$v" =~ $AGE_RECIPIENT_RE ]] ;;
+    destdir) backup_dest_valid "$v" ;;
+    *) return 1 ;;
+  esac
+}
+# 隐藏输入读一行（不回显）；没有终端返回 1。测试 source 本文件后替换 have_tty
+ask_secret() {
+  have_tty || return 1
+  printf '%s' "$1"
+  local line=""
+  IFS= read -r -s line || true
+  printf '\n'
+  REPLY_LINE=$line
+}
+# 把一个变量写进 .env：值从标准输入来（不进命令行参数，ps 看不到），原行替换、没有就追加，权限 600，原子替换
+env_put() { # $1 变量名；标准输入是值
+  python3 -c '
+import os, sys
+path, name = sys.argv[1], sys.argv[2]
+val = sys.stdin.read()
+if "\n" in val or "\r" in val: sys.exit(3)
+lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
+out, done = [], False
+for l in lines:
+    if l.startswith(name + "="):
+        if not done: out.append(name + "=" + val); done = True
+        continue
+    out.append(l)
+if not done: out.append(name + "=" + val)
+tmp = path + ".setup"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(out) + "\n")
+os.replace(tmp, path)' "$CRM_HOME/.env" "$1"
+}
+# 启动检查（只输出变量名）：内部密码、镜像、setup 的每一项都有值、格式对
+setup_check() {
+  local it name fmt missing=() bad=() v
+  for v in "${INTERNAL_VARS[@]}" "${PROD_INTERNAL_VARS[@]}" $(image_vars); do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
+  for it in "${SETUP_ITEMS[@]}"; do
+    name="${it%%|*}"; fmt="${it##*|}"
+    v="$(env_value "$name")"
+    if [ -z "$v" ]; then missing+=("$name"); elif ! setup_valid "$fmt" "$v"; then bad+=("$name"); fi
+  done
+  v="$(env_value CRM_TOTP_KEY)"
+  if [ -n "$v" ] && [ "$(printf '%s' "$v" | base64 -d 2>/dev/null | wc -c)" != 32 ]; then bad+=(CRM_TOTP_KEY); fi
+  for v in CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD "${PROD_INTERNAL_VARS[@]}"; do
+    if [ -n "$(env_value "$v")" ] && ! [[ "$(env_value "$v")" =~ ^[A-Za-z0-9]+$ ]]; then bad+=("$v"); fi
+  done
+  backup_config_check
+  if [ "${#missing[@]}" -eq 0 ] && [ "${#bad[@]}" -eq 0 ]; then say "启动检查：通过"; return 0; fi
+  say "启动检查：不通过${missing:+；缺 ${missing[*]}}${bad:+；格式不对 ${bad[*]}}（只列变量名）"
+  return 1
+}
+cmd_setup() {
+  [ "$#" -eq 0 ] || { say "用法：sudo crm setup（不带参数；值在提示后隐藏输入）"; exit 2; }
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm setup）"; exit 2; }
+  guard_paths
+  [ -f "$CRM_HOME/.env" ] || { say "没有 $CRM_HOME/.env：先执行 crm install --production"; exit 2; }
+  have_tty || { say "拒绝：没有终端。crm setup 只在服务器终端里由人输入（不接受管道、脚本）"; exit 2; }
+  local items=() it name hint fmt cur tries ok changed=0
+  if [ "$(deploy_mode)" = production ]; then
+    items=("${SETUP_ITEMS[@]}" "${BACKUP_ITEMS[@]}")
+    say "crm setup（生产机）：逐项填外部密钥。输入时屏幕上不显示；已填的直接回车保留。值只写进 $CRM_HOME/.env（600），不打印、不写日志。"
+    say "  测试和正式分开：实测期间填 MT5 测试服、TopUP 测试网商户的；上线前清场后再执行一次 crm setup 换成正式的。别把值发给任何人或 AI。"
+  else
+    items=("SECURITY_ALERT_EMAILS|安全类提醒收件人（一个或几个邮箱，逗号分隔）|emails")
+    say "crm setup（测试环境）：外部服务都是替身，只填安全类提醒收件人。"
+  fi
+  for it in "${items[@]}"; do
+    name="${it%%|*}"; hint="${it#*|}"; hint="${hint%|*}"; fmt="${it##*|}"
+    cur="$(env_value "$name")"
+    ok=0
+    for tries in 1 2 3; do
+      if [ -n "$cur" ]; then
+        ask_secret "$name（$hint）已填。回车保留，输入新值替换：" || { say "拒绝：没有终端"; exit 2; }
+      else
+        ask_secret "$name（$hint）：" || { say "拒绝：没有终端"; exit 2; }
+      fi
+      if [ -z "$REPLY_LINE" ]; then
+        if [ -n "$cur" ]; then say "  $name：保留已填的"; else say "  $name：没填，跳过（之后可再执行 crm setup）"; fi
+        ok=1; break
+      fi
+      # 粘成了 age 私钥（任何一项都查；去掉空白、不分大小写，带前后空格、换行、注释也认得出）：不写、不显示，提醒私钥不能放到服务器上
+      # （运维安全案例《恢复用的私钥只放在被备份的机器上》；#166 复审 🟡5）
+      if setup_is_age_identity "$REPLY_LINE"; then
+        REPLY_LINE=""
+        if [ "$name" = CRM_BACKUP_AGE_RECIPIENT ]; then
+          say "  $name：这是 age 私钥（AGE-SECRET-KEY 开头），私钥不能放到服务器上，没写进去。私钥只存你的密码管理器；这里填 age1 开头的公钥"
+        else
+          say "  $name：输入的内容里有 age 私钥（AGE-SECRET-KEY），私钥不能放到服务器上，没写进去。私钥只存你的密码管理器；这里要的是 $hint"
+        fi
+        continue
+      fi
+      if setup_valid "$fmt" "$REPLY_LINE"; then
+        printf '%s' "$REPLY_LINE" | env_put "$name" || { say "  $name：没写进去（.env 写不了）"; exit 1; }
+        say "  $name：已填"
+        changed=1; ok=1; break
+      fi
+      say "  $name：格式不对（要求：$hint），没写进去，请重输（第 $tries 次，共 3 次）"
+    done
+    REPLY_LINE=""
+    [ "$ok" = 1 ] || say "  $name：3 次都不对，跳过（之后可再执行 crm setup）"
+    # 域名定了，后台地址跟着写（https://<域名>/admin，ProductionGuard 要 https）
+    if [ "$name" = CRM_DOMAIN ] && [ -n "$(env_value CRM_DOMAIN)" ]; then
+      printf '%s' "https://$(env_value CRM_DOMAIN)/admin" | env_put CRM_ADMIN_URL
+    fi
+  done
+  chmod 600 "$CRM_HOME/.env"
+  [ "$changed" = 1 ] && say "已写进 $CRM_HOME/.env（值不打印）"
+  if [ "$(deploy_mode)" = production ]; then
+    if setup_check; then say "下一步：定时器每分钟的 crm update 会自己拉镜像、启动（第一次要跑全部迁移，最多 15 分钟）；看进度：sudo systemctl status crm-deploy.service"; fi
+  fi
+  say "截图或贴输出前：这一屏没有任何值；但别截 .env 文件本身、别 cat .env"
+}
+
+# ---- 加固检查（技术方案 13.5；只读，不替 Amos 改任何系统配置）----
+# 读系统的几个小函数（测试 source 本文件后替换）
+ufw_status() { ufw status 2>/dev/null || true; }
+sshd_dump() { sshd -T 2>/dev/null || true; }
+auto_upgrades_conf() { cat /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null || true; }
+# 系统用户表（getent 读不到就读 /etc/passwd）。测试 source 本文件后替换
+passwd_entries() { getent passwd 2>/dev/null || cat /etc/passwd 2>/dev/null || true; }
+# 一把公钥（authorized_keys 的一行，前面可带选项）→ 指纹（SHA256:…，和 ssh-keygen -l 一样的算法）；不打印公钥本身和注释（注释里常有邮箱）。读不出打印空
+key_fingerprint() {
+  python3 -c '
+import base64, binascii, hashlib, sys
+t = sys.argv[1].split()
+for i, w in enumerate(t[:-1]):
+    if w.startswith(("ssh-", "ecdsa-sha2-", "sk-")):
+        try:
+            blob = base64.b64decode(t[i + 1], validate=True)
+        except (binascii.Error, ValueError):
+            break
+        if blob[4:4 + len(w)] == w.encode():
+            print("SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("="))
+        break' "$1" 2>/dev/null || true
+}
+# root 和每个能登录的用户（shell 不是 nologin / false 之类）名下的 authorized_keys、authorized_keys2：逐个列出几把、指纹（#175 审查 🔴1 第 4 条）。
+# 只列不判：哪把是 Amos 的只有 Amos 认得出；root 名下有公钥单独提醒（PermitRootLogin no 时用不上，留着就是多一个入口）
+authorized_keys_report() {
+  local name home shell f line fp c total=0
+  say "  SSH 公钥（root 和所有能登录的用户；请核对每个指纹都是 Amos 自己的）："
+  while IFS=: read -r name _ _ _ _ home shell; do
+    [ -n "$name" ] || continue
+    if [ "$name" != root ]; then
+      case "$shell" in "" | */nologin | */false | */sync | */shutdown | */halt) continue ;; esac
+    fi
+    c=0
+    for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
+      [ -f "$f" ] || continue
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "" | "#"*) continue ;; esac
+        c=$((c + 1)); total=$((total + 1))
+        fp="$(key_fingerprint "$line")"
+        say "    $name：${fp:-（读不出指纹的一行）}（${f#"$home"/}）"
+      done < "$f"
+    done
+    if [ "$c" = 0 ]; then say "    $name：没有公钥"; fi
+    if [ "$name" = root ] && [ "$c" != 0 ]; then say "  提醒：root 名下有 $c 把公钥（root 不该 SSH 登录，这些用不上，建议删掉）"; n=$((n + 1)); fi
+  done < <(passwd_entries)
+  say "  共 $total 把公钥"
+}
+harden_report() {
+  say "加固检查（只检查、提醒，不改系统配置；改法见项目地图\"生产机加固\"一节）："
+  local d v n=0 p ports bad
+  d="$(sshd_dump)"
+  v="$(awk '$1 == "permitrootlogin" { print $2; exit }' <<< "$d")"
+  if [ "$v" = no ]; then say "  ✓ sshd 不许 root 登录"; else say "  提醒：sshd 的 PermitRootLogin 是 ${v:-读不到}，要改成 no"; n=$((n + 1)); fi
+  v="$(awk '$1 == "passwordauthentication" { print $2; exit }' <<< "$d")"
+  if [ "$v" = no ]; then say "  ✓ sshd 只许密钥登录（PasswordAuthentication no）"; else say "  提醒：sshd 的 PasswordAuthentication 是 ${v:-读不到}，要改成 no（只许密钥登录）"; n=$((n + 1)); fi
+  v="$(awk '$1 == "kbdinteractiveauthentication" { print $2; exit }' <<< "$d")"
+  if [ -n "$v" ] && [ "$v" != no ]; then say "  提醒：sshd 的 KbdInteractiveAuthentication 是 $v，要改成 no"; n=$((n + 1)); fi
+  p="$(awk '$1 == "port" { print $2; exit }' <<< "$d")"; p="${p:-22}"
+  d="$(ufw_status)"
+  if ! grep -q '^Status: active' <<< "$d"; then
+    say "  提醒：防火墙（ufw）没开或读不到：要只开 SSH（$p）、80、443"; n=$((n + 1))
+  else
+    ports="$(awk '/ALLOW/ { split($1, a, "/"); print a[1] }' <<< "$d" | sort -u | tr '\n' ' ')"
+    bad=""
+    for v in $ports; do case "$v" in "$p" | 80 | 443 | OpenSSH | "Nginx Full") ;; *) bad+="$v " ;; esac; done
+    if [ -z "$bad" ]; then say "  ✓ 防火墙开着，只放行 ${ports% }"; else say "  提醒：防火墙还放行了 ${bad% }（只该开 SSH $p、80、443）"; n=$((n + 1)); fi
+    say "  注意：Docker 映射的端口不经过 ufw 的 INPUT 规则（走 FORWARD / DOCKER-USER），crm 只映射 80、443 和 127.0.0.1:8081"
+  fi
+  d="$(auto_upgrades_conf)"
+  if grep -Eq 'APT::Periodic::Unattended-Upgrade[[:space:]]+"1"' <<< "$d"; then say "  ✓ 自动安装安全更新开着"; else say "  提醒：自动安全更新没开（/etc/apt/apt.conf.d/20auto-upgrades 里要有 APT::Periodic::Unattended-Upgrade \"1\"）"; n=$((n + 1)); fi
+  if loginuid_locked; then say "  ✓ loginuid 已锁定"; else say "  提醒：loginuid 没锁定（crm install --production 默认开 --harden-loginuid；刚开的要重启一次才生效）"; n=$((n + 1)); fi
+  authorized_keys_report
+  if [ "$n" = 0 ]; then say "加固检查：全部通过"; else say "加固检查：$n 条提醒（不挡安装和启动）"; fi
+}
+cmd_harden_check() {
+  [ "$#" -eq 0 ] || { say "用法：sudo crm harden-check"; exit 2; }
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm harden-check）"; exit 2; }
+  harden_report
+}
+
+# ---- 日志里搜不到密钥和证件号（第 8 批 B8-5，07 页第 4 节第 5 条；#175 审查 🔴1 第 3 条：生产机没有 node 和 scripts/）----
+# 规则和 scripts/scan-log-leaks.mjs 一样（两边的用例对着同样的反例）：值为空、短于 12 个字符 → 报错；逗号分隔的多把逐把搜、去掉"v数字:"前缀；
+# 每把还搜去掉结尾 = 的、URL 编码的写法；--doc 不分大小写、--doc-case 分大小写；只打位置和名字。
+# 默认搜 .env 里安装时生成的内部密钥（值只从 .env 读、只交给 python3 子进程，不打印、不进命令行）
+SCAN_LOG_ENVS=(CRM_DB_PASSWORD CRM_DB_MIGRATE_PASSWORD CRM_TOTP_KEY CRM_DOC_KEYS CRM_DOC_HMAC_KEY GATEWAY_SERVICE_TOKEN)
+# crm 各容器的名字（compose 项目 crm，含已停的）。测试 source 本文件后替换
+crm_container_names() { docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'; }
+SCAN_LOGS_PY='
+import json, os, re, sys
+from urllib.parse import quote
+MIN = 12
+def forms(name, value):
+    if not value:
+        raise ValueError("环境变量 %s 没有值（给了名字就要有值，不然等于没扫）" % name)
+    parts = [re.sub(r"^v\d+:", "", p.strip()) for p in value.split(",") if p.strip()]
+    out = []
+    for i, p in enumerate(parts):
+        if len(p) < MIN:
+            raise ValueError("环境变量 %s 第 %d 把只有 %d 个字符，短于 %d，没法可靠地搜" % (name, i + 1, len(p), MIN))
+        label = "%s 第 %d 把" % (name, i + 1) if len(parts) > 1 else name
+        safe = "-_.!~*\x27()"
+        for f in dict.fromkeys([p, p.rstrip("="), quote(p, safe=safe), quote(p.rstrip("="), safe=safe)]):
+            out.append((label, f))
+    return out
+def main():
+    cfg = json.loads(sys.argv[1])
+    secrets = []
+    for n in cfg["envs"]:
+        secrets += forms(n, os.environ.get("SCANV_" + n, ""))
+    docs = []
+    for name, pat, case in cfg["docs"]:
+        docs.append((name, re.compile(pat, 0 if case else re.I)))
+    problems, lines = [], 0
+    for path, label in cfg["files"]:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh, 1):
+                lines += 1
+                seen = set()
+                for lab, t in secrets:
+                    if lab not in seen and t in line:
+                        seen.add(lab); problems.append("%s:%d 出现了密钥 %s" % (label, i, lab))
+                for name, rx in docs:
+                    if rx.search(line):
+                        problems.append("%s:%d 出现了证件号 %s" % (label, i, name))
+    if lines == 0:
+        raise ValueError("各容器的日志都是空的（日志没收上来不能算没泄露）")
+    for p in problems:
+        print("✗ " + p)
+    if problems:
+        print("日志里有 %d 处密钥或证件号（只列位置，不打印值）" % len(problems)); return 1
+    print("日志里没有搜到密钥和证件号（扫了 %d 个容器、%d 行）" % (len(cfg["files"]), lines)); return 0
+try:
+    sys.exit(main())
+except (ValueError, re.error) as e:
+    print("✗ %s" % e); sys.exit(2)
+'
+cmd_scan_logs() {
+  local envs=("${SCAN_LOG_ENVS[@]}") docs=() a v name dir rc
+  while [ "$#" -gt 0 ]; do
+    a="$1"
+    case "$a" in
+      --env) [ "$#" -ge 2 ] || { say "用法：sudo crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…"; exit 2; }
+        IFS=, read -r -a v <<< "$2"; for name in "${v[@]}"; do name="${name// /}"; [ -n "$name" ] && envs+=("$name"); done; shift 2 ;;
+      --doc | --doc-case) [ "$#" -ge 2 ] || { say "用法：$a 名称=正则"; exit 2; }
+        v="$2"; name="${v%%=*}"
+        if [ "$name" = "$v" ] || [ -z "$name" ] || [ -z "${v#*=}" ]; then say "$a 要写成 名称=正则：$v"; exit 2; fi
+        docs+=("$name" "${v#*=}" "$([ "$a" = --doc-case ] && echo 1 || echo 0)"); shift 2 ;;
+      *) say "不认识的参数 $a（sudo crm scan-logs [--env 名字,…] [--doc 名称=正则]… [--doc-case 名称=正则]…）"; exit 2 ;;
+    esac
+  done
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm scan-logs）：要读 .env 和 docker logs"; exit 2; }
+  command -v python3 >/dev/null 2>&1 || { say "服务器上没有 python3，扫不了"; exit 2; }
+  for name in "${envs[@]}"; do [[ "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || { say "变量名不对：$name"; exit 2; }; done
+  dir="$(mktemp -d)" || { say "建临时目录失败"; exit 2; }
+  # 日志里可能正好有密钥（这正是要查的），临时文件只有 root 能读、做完就删；
+  # 中途被 Ctrl-C / kill 打断也删（#175 复审 🟡2）：目录记在全局变量里，EXIT、INT、TERM 都清
+  SCAN_TMP=$dir
+  trap scan_tmp_cleanup EXIT
+  trap 'scan_tmp_cleanup; exit 130' INT
+  trap 'scan_tmp_cleanup; exit 143' TERM
+  chmod 700 "$dir"
+  rc=0
+  scan_logs_in "$dir" envs docs || rc=$?
+  scan_tmp_cleanup
+  return "$rc"
+}
+SCAN_TMP=""
+scan_tmp_cleanup() { if [ -n "$SCAN_TMP" ]; then rm -rf "$SCAN_TMP"; SCAN_TMP=""; fi; }
+# $1 临时目录，$2 / $3 变量名列表、证件号样子的数组名
+scan_logs_in() {
+  local dir="$1" c i=0 files=() name cfg
+  local -n envs_ref="$2" docs_ref="$3"
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    i=$((i + 1))
+    docker logs "$c" > "$dir/$i.log" 2>&1 || { say "读不到容器 $c 的日志"; return 2; }
+    files+=("$dir/$i.log" "$c")
+  done < <(crm_container_names)
+  [ "$i" -gt 0 ] || { say "没有 crm 的容器（docker ps -a 里没有 compose 项目 crm）：日志没收上来不能算没泄露"; return 2; }
+  cfg="$(python3 -c '
+import json, sys
+a = sys.argv[1:]
+envs, rest = a[:a.index("--")], a[a.index("--") + 1:]
+docs = [[rest[k], rest[k + 1], rest[k + 2] == "1"] for k in range(0, len(rest) - len(rest) % 3, 3)]
+print(json.dumps({"envs": envs, "docs": docs, "files": []}))' "${envs_ref[@]}" -- "${docs_ref[@]}")" || { say "参数读不懂"; return 2; }
+  cfg="$(python3 -c '
+import json, sys
+c = json.loads(sys.argv[1]); f = sys.argv[2:]
+c["files"] = [[f[k], f[k + 1]] for k in range(0, len(f), 2)]
+print(json.dumps(c))' "$cfg" "${files[@]}")"
+  # 值只放进 python3 子进程的环境变量（SCANV_名字，export 是 shell 内建、不经过别的进程的命令行），不打印
+  (
+    for name in "${envs_ref[@]}"; do export "SCANV_$name=$(env_value "$name")"; done
+    exec python3 -c "$SCAN_LOGS_PY" "$cfg"
+  )
+}
+
+# ---- 备份（测试环境最小版）和恢复数据（第 7 批 B7-1）----
+# 目标写死（任务书 -5 经验《同机共存漏查对方的占用和共享组件》《清理共享目录用通配符误删》）：compose 项目 crm 的 mysql 服务、crm 库、迁移账号；
+# 恢复只停 crm-app、mt-gateway 两个容器。deploy/crm.test.mjs 断言这几处原样出现在 docker 调用里（变异成别的库 / 别的服务 → 用例红）。
+RESTORE_STOP=(crm-app mt-gateway)
+RESTORE_ACKS=("旧实例已停止" "已轮换密钥")
+RESTORE_PROD_ACK="确认恢复生产"
+# 演练模式写进审计 ack_text 的那一句（restore_state.ack_text 是 VARCHAR(32)）
+RESTORE_VERIFY_ACK="只校验（--verify-only）"
+# 演练模式（B7-6）叠的 compose 文件：只在 cmd_restore --verify-only 里设，脚本开头清空（不认环境变量）
+RESTORE_OVERLAY=""
+# 调 compose 前清掉会被插值的环境变量（#143 审查 🟡1）：compose 里 ${CRM_PROFILE} 这类变量，shell 环境里有就压过 .env（例如 sudo -E 带进来的 CRM_PROFILE=staging
+# 会让生产判断看错）；COMPOSE_* 能换文件、项目名、profile。只在子 shell 里清，不影响本脚本别处
+crm_dc() {
+  (
+    for v in $(compgen -e); do
+      case "$v" in CRM_HOME) ;; CRM_* | COMPOSE_* | MYSQL_* | SECURITY_ALERT_EMAILS | GATEWAY_SERVICE_TOKEN) unset "$v" ;; esac
+    done
+    # 和 crm update 叠同样的文件（第 8 批 B8-1；也是 B7-1 ⑨ 的一半）：对公网开时叠 compose.public.yml（会话 Cookie 一律 Secure、后台地址没填按域名），
+    # 回滚后（crm rollback 写的 compose.rollback.yml 在）叠它，这样 restore / rollback 起的容器和 update 起的是同一份配置、不会被下一次 update 重建
+    local files=(-f "$CRM_HOME/compose.yml")
+    if [ "$(env_value CRM_WEB_PUBLIC)" = 1 ] && [ -f "$CRM_HOME/compose.public.yml" ]; then
+      files+=(-f "$CRM_HOME/compose.public.yml")
+      [ -n "$(env_value CRM_ADMIN_URL)" ] || export CRM_ADMIN_URL="https://$(env_value CRM_DOMAIN)/admin"
+      export CRM_COOKIE_SECURE=true
+    fi
+    if [ -f "$CRM_HOME/compose.rollback.yml" ]; then files+=(-f "$CRM_HOME/compose.rollback.yml"); fi
+    if [ -n "$RESTORE_OVERLAY" ]; then files+=(-f "$RESTORE_OVERLAY"); fi
+    exec docker compose -p crm "${files[@]}" --env-file "$CRM_HOME/.env" "$@"
+  )
+}
+# 在 crm-mysql 里用迁移账号连 crm 库执行（标准输入是 SQL；参数原样给 mysql）。密码只在容器的环境变量里，不经过本机
+crm_mysql() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_migrate "$@" crm' _ "$@"
+}
+crm_dump() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF --triggers -ucrm_migrate crm'
+}
+
+# 这组 profile 算不算非生产（和 crm-app 的 ProductionGuard 同一条规则）：带了 dev / test / e2e / staging 之一、又没带 prod 才算；大小写照 Spring 原样（"Staging" 不算）
+profiles_nonprod() {
+  python3 -c '
+import sys
+p = {x.strip() for x in sys.argv[1].split(",") if x.strip()}
+sys.exit(0 if (p & {"dev", "test", "e2e", "staging"}) and "prod" not in p else 1)' "$1"
+}
+# 生产配置吗：两处都看，任一像生产就按生产（#143 审查 🟡1）——① compose 解析后 crm-app 的 SPRING_PROFILES_ACTIVE（读不到按生产）；
+# ② 正在跑的 crm-app 容器的 SPRING_PROFILES_ACTIVE（docker inspect；没在跑就只看 ①，在跑却读不到按生产）
+is_production_config() {
+  local cfg id ids envs
+  cfg="$(crm_dc config --format json 2>/dev/null | python3 -c '
+import json, sys
+env = (json.load(sys.stdin).get("services") or {}).get("crm-app", {}).get("environment") or {}
+print(env.get("SPRING_PROFILES_ACTIVE") or "")' 2>/dev/null)" || return 0
+  profiles_nonprod "$cfg" || return 0
+  # 每个在跑的 crm-app 容器都查（#143 复审 🟡1：原来只看第一个）：任一读不出或像生产，就按生产
+  ids="$(docker ps -q --filter label=com.docker.compose.project=crm --filter label=com.docker.compose.service=crm-app 2>/dev/null)" || return 0
+  for id in $ids; do
+    envs="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null)" || return 0
+    profiles_nonprod "$(printf '%s\n' "$envs" | sed -n 's/^SPRING_PROFILES_ACTIVE=//p' | sed -n 1p)" || return 0
+  done
+  return 1
+}
+
+# CRM_HOME 只给测试用（#143 审查 🟡1）：直接执行 crm backup / restore 时只认 /opt/crm，环境里带了别的目录就拒绝
+pin_crm_home() {
+  [ "$CRM_SOURCED" = 1 ] || [ "$CRM_HOME" = /opt/crm ] || { say "拒绝：环境变量 CRM_HOME 只给测试用，crm $1 只认 /opt/crm（现在是 $CRM_HOME）"; exit 2; }
+}
+# 被拒审计、屏幕上不写原始输入（#143 审查 🟡5）：只写几个字、开头 2 个字
+# 只数字数、不带内容（#171 复审 🟡4：确认没输对时可能误把密钥粘进来，开头两个字也不记）
+input_len() { python3 -c 'import sys; print(len(sys.argv[1]))' "$1"; }
+input_brief() {
+  python3 -c 'import sys; s = sys.argv[1]; print("输入了 %d 个字、开头\"%s\"" % (len(s), s[:2]))' "$1"
+}
+
+# 恢复前要人在终端上输入（R-43-09"没有终端 → 不执行"）。测试 source 本文件后替换它
+have_tty() { [ -t 0 ]; }
+# 读一行输入；没有终端返回 1
+ask() {
+  have_tty || return 1
+  printf '%s' "$1"
+  local line=""
+  IFS= read -r line || true
+  printf '\n'
+  REPLY_LINE=$line
+}
+# 正在跑的那次 crm update（crm-deploy.service，Type=oneshot）；测试 source 后替换
+deploy_service_busy() { systemctl is-active --quiet crm-deploy.service 2>/dev/null; }
+
+# 审计经办人（同 crm-app 的 Reset2faService.serverActorName）
+server_actor_name() {
+  local p=""
+  if [ "${id_path:-}" = console-root ]; then
+    if [ "${id_locked:-}" = yes ]; then p="控制台 root·"; else p="控制台 root（未锁定，仅记录）·"; fi
+  fi
+  printf '服务器命令·%s%s' "$p" "$1"
+}
+
+# ======================= 第 8 批 B8-2：备份全版（技术方案 13.4 第 52 行；任务书 -2 B8-2） =======================
+# 每天一次全量（mysqldump 一致快照，记下对应的 binlog 位置；加证件卷 crm-kyc）、每小时一次 binlog。都只用 Amos 的 age 公钥加密
+# （.env 的 CRM_BACKUP_AGE_RECIPIENT；私钥只在 Amos 的密码管理器，从不放到这台机器上——运维安全案例《恢复用的私钥只放在被备份的机器上》），
+# 本机留 CRM_BACKUP_KEEP_DAYS 天（默认 7；没传到异地的不删），再拷到 CRM_BACKUP_DEST（异地目的地 = 挂到本机的目录；真目的地等 Q2，主流程用本机另一个目录假装）。
+# 文件：crm-full-<UTC 时刻>.tar.age、crm-binlog-<UTC 时刻>.tar.age。加密的是整个 tar（meta.json、db.sql.gz、kyc.tar / binlog.NNNNNN），外面看不到表名、证件内容
+AGE_RECIPIENT_RE='^age1[02-9ac-hj-np-z]{58}$'
+AGE_IDENTITY_RE='^AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}$'
+BACKUP_ITEMS=(
+  "CRM_BACKUP_AGE_RECIPIENT|备份加密用的 age 公钥（age1 开头。在你自己的电脑上执行 age-keygen 生成，私钥只存密码管理器，不要放到这台服务器上）|agepub"
+  "CRM_BACKUP_DEST|异地备份目的地：挂到本机的目录的绝对路径（例如 /mnt/offsite/crm；Q2 定存储之前可先回车跳过）|destdir"
+)
+FULL_RE='^crm-full-[0-9]{8}T[0-9]{6}Z\.tar\.age$'
+# 异地目的地：绝对路径、只用常见字符、没有 . / ..、不在安装目录里（目录在不在、能不能写，每次上传时再看：挂载可能晚于 setup）
+backup_dest_valid() {
+  local v=$1
+  [[ "$v" =~ ^/[A-Za-z0-9._/-]+$ ]] || return 1
+  case "/$v/" in */../* | */./* | //) return 1 ;; esac
+  [ "$v" != / ] || return 1
+  case "${v%/}/" in "${CRM_HOME%/}/"*) return 1 ;; esac
+  return 0
+}
+# setup 最后一行：备份两项配好没有（不挡启动：没配好时 crm-backup.timer 每小时一条高级提醒）
+backup_config_check() {
+  local miss=() v
+  v="$(env_value CRM_BACKUP_AGE_RECIPIENT)"; [[ "$v" =~ $AGE_RECIPIENT_RE ]] || miss+=(CRM_BACKUP_AGE_RECIPIENT)
+  v="$(env_value CRM_BACKUP_DEST)"; if [ -z "$v" ] || ! backup_dest_valid "$v"; then miss+=(CRM_BACKUP_DEST); fi
+  if [ "${#miss[@]}" -eq 0 ]; then say "备份配置：通过"; else say "备份配置：缺或格式不对 ${miss[*]}（不挡启动；配好之前 crm-backup.timer 每小时一条高级提醒）"; fi
+}
+# 备份账号 crm_backup 连 crm 库（密码只在 mysql 容器的环境变量里）：切 binlog、读 binlog 列表、读 server_uuid。只读账号，写不了库（#166 复审 🔴1）；
+# 恢复时回放 binlog 用恢复账号（crm_mysql_rs）
+crm_mysql_bk() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_BACKUP_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_backup "$@" crm' _ "$@"
+}
+# 全量导出：一致快照 + 快照对应的 binlog 位置（--source-data=2 写成注释行，恢复时从这里往后回放）
+crm_dump_full() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_BACKUP_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --source-data=2 --no-tablespaces --set-gtid-purged=OFF --triggers -ucrm_backup crm'
+}
+# 恢复账号 crm_restore 连 crm 库：只用来回放 binlog（#166 复审 🟡A）。要 REPLICATION_APPLIER（BINLOG 语句）、SESSION_VARIABLES_ADMIN（binlog 里的会话变量）、
+# SET_ANY_DEFINER（备份之后迁移新建的触发器带 DEFINER=crm_migrate，实测没有它回放报 1227）。能关 binlog 写库，所以密码只在 mysql 容器里、crm-app 拿不到
+crm_mysql_rs() {
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_RESTORE_PASSWORD" exec mysql --default-character-set=utf8mb4 -ucrm_restore "$@" crm' _ "$@"
+}
+binlog_cat() { crm_dc exec -T mysql cat "/var/lib/mysql/$1"; } # $1 已核对过是 binlog.NNNNNN
+# 证件卷：用 crm-app 的镜像临时起一个容器（同一个用户、同一个挂载点），不碰正在跑的 crm-app
+kyc_out() { crm_dc run --rm --no-deps -T --entrypoint tar crm-app -C /var/lib/crm/kyc -cf - .; }
+kyc_in() { crm_dc run --rm --no-deps -T --entrypoint sh crm-app -c 'find /var/lib/crm/kyc -mindepth 1 -delete && exec tar -xf - -C /var/lib/crm/kyc'; }
+# 每张表的行数（"表名<TAB>行数"一行一张）：--test-only 和全量共用
+table_counts() {
+  crm_mysql -N -B < <(printf '%s\n' "SELECT CONCAT('SELECT ''', table_name, ''', COUNT(*) FROM \`', table_name, '\`') FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name;") \
+    | python3 -c 'import sys; q = [l.strip() for l in sys.stdin if l.strip()]; print(" UNION ALL ".join(q) + ";" if q else "SELECT 1 FROM DUAL WHERE FALSE;")' \
+    | crm_mysql -N -B
+}
+# 备份锁（备份和 restore 互斥；任务书 B8-2"锁和并发"）：flock backups 目录本身（不另建文件；部署锁 flock 的是安装目录，两把锁互不相干），拿不到返回 1、不等。
+# $1 = create：备份用，目录没有就建；restore 不建：没有 backups 目录说明从没备份过、也没有备份在跑
+backup_lock() {
+  local dir="$CRM_HOME/backups"
+  [ "${CRM_BACKUP_LOCKED:-0}" = 1 ] && return 0
+  if [ ! -d "$dir" ]; then
+    if [ "${1:-}" != create ]; then CRM_BACKUP_LOCKED=1; return 0; fi
+    mkdir -p "$dir" && chmod 700 "$dir" || return 1
+  fi
+  exec 8<"$dir" || return 1
+  flock -n 8 || return 1
+  CRM_BACKUP_LOCKED=1
+}
+# 上次被 kill -9 / 断电留下的明文临时目录（.stage-*、.restore-*，mktemp 建的）：拿到备份锁之后才删（锁保证没有别的备份 / 恢复正在用它们；#166 复审 🟡2）
+backup_sweep() {
+  local dir="$CRM_HOME/backups" n
+  [ -d "$dir" ] || return 0
+  n="$(find "$dir" -mindepth 1 -maxdepth 1 -type d \( -name '.stage-??????' -o -name '.restore-??????' \) -print -exec rm -rf -- {} + | wc -l)"
+  if [ "$n" != 0 ]; then say "清掉了上次中断留下的 $n 个明文临时目录（$dir/.stage-* / .restore-*）"; fi
+  return 0
+}
+# 中途失败：删这次的临时目录和半成品（里面是明文），上一份好的不动
+BACKUP_STAGE=""; BACKUP_TMP=""
+backup_cleanup() {
+  if [ -n "$BACKUP_STAGE" ]; then rm -rf -- "$BACKUP_STAGE"; fi
+  if [ -n "$BACKUP_TMP" ]; then rm -f -- "$BACKUP_TMP"; fi
+  return 0
+}
+backup_failed() { alert_mail backup "$*"; backup_cleanup; BACKUP_STAGE=""; BACKUP_TMP=""; return 1; }
+# 把 $BACKUP_STAGE 打成 tar、用公钥加密，写成 backups/$1（先写临时文件，成功才改名）
+backup_seal() { # $1 文件名，$2 公钥
+  local dir="$CRM_HOME/backups" r=$2
+  BACKUP_TMP="$dir/.$1.tmp"
+  if ! (umask 077; tar -C "$BACKUP_STAGE" -cf - . | age -r "$r" -o "$BACKUP_TMP"); then
+    backup_failed "加密没成功（age 出错），这次的备份没留下；上一份好的不动"; return 1
+  fi
+  chmod 600 "$BACKUP_TMP"
+  mv -- "$BACKUP_TMP" "$dir/$1"; BACKUP_TMP=""
+  rm -rf -- "$BACKUP_STAGE"; BACKUP_STAGE=""
+}
+# 全量的 meta.json（在加密包里面）：备份时刻（没有 binlog 可回放时就是恢复点）、binlog 位置、server_uuid、表行数、两个文件的 sha256
+backup_meta_full() { # $1 临时目录，$2 备份时刻，$3 表行数，$4 server_uuid，$5 用途
+  python3 -c '
+import gzip, hashlib, json, os, re, sys, tarfile
+st, at, rows, uuid, why = sys.argv[1:6]
+pos = None
+with gzip.open(os.path.join(st, "db.sql.gz"), "rt", encoding="utf-8", errors="replace") as f:
+    for i, line in enumerate(f):
+        m = re.search(r"(?:SOURCE|MASTER)_LOG_FILE=\x27(binlog\.\d{6})\x27, (?:SOURCE|MASTER)_LOG_POS=(\d+)", line)
+        if m: pos = (m.group(1), int(m.group(2))); break
+        if i > 200: break
+if not pos: sys.exit(1)
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    return h.hexdigest()
+tables = {}
+for line in rows.splitlines():
+    if "\t" in line:
+        k, v = line.split("\t", 1); tables[k] = int(v)
+with tarfile.open(os.path.join(st, "kyc.tar")) as t: kyc = sum(1 for m in t.getmembers() if m.isfile())
+meta = {"format": 2, "kind": "full", "purpose": why, "database": "crm", "backupAtUtc": at, "serverUuid": uuid, "binlogFile": pos[0], "binlogPos": pos[1],
+        "tables": tables, "kycFiles": kyc, "sha256": {"db.sql.gz": sha(os.path.join(st, "db.sql.gz")), "kyc.tar": sha(os.path.join(st, "kyc.tar"))}}
+fd = os.open(os.path.join(st, "meta.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f: json.dump(meta, f, ensure_ascii=False, indent=1)
+print(json.dumps({"file": None, "atUtc": at, "serverUuid": uuid, "binlogFile": pos[0]}))' "$@"
+}
+backup_full() { # $1 用途（daily / before-topup / manual）
+  local why=$1 dir="$CRM_HOME/backups" r ts at name tables uuid last
+  r="$(env_value CRM_BACKUP_AGE_RECIPIENT)"
+  # 文件名按秒：同一秒里已有一份（手动连着跑两次）就等到下一秒，不覆盖已有的备份
+  while ts="$(date -u +%Y%m%dT%H%M%SZ)"; [ -e "$dir/crm-full-$ts.tar.age" ]; do sleep 1; done
+  at="$(date -u '+%Y-%m-%d %H:%M:%S')"
+  name="crm-full-$ts.tar.age"
+  say "全量备份（$why）：crm 库 + 证件卷 → $dir/$name"
+  BACKUP_STAGE="$(mktemp -d "$dir/.stage-XXXXXX")" || { backup_failed "全量备份没做：建不了临时目录"; return 1; }
+  if ! (umask 077; crm_dump_full < /dev/null | gzip -c > "$BACKUP_STAGE/db.sql.gz"); then
+    backup_failed "全量备份失败：mysqldump 没成功（crm-mysql 没在跑？备份账号 crm_backup 没建？）；上一份好的不动"; return 1
+  fi
+  if ! tables="$(table_counts)"; then backup_failed "全量备份失败：数不了表行数；上一份好的不动"; return 1; fi
+  if ! uuid="$(printf 'SELECT @@server_uuid;\n' | crm_mysql_bk -N -B | sed -n 1p)" || [ -z "$uuid" ]; then backup_failed "全量备份失败：读不到 server_uuid；上一份好的不动"; return 1; fi
+  if ! (umask 077; kyc_out < /dev/null > "$BACKUP_STAGE/kyc.tar"); then backup_failed "全量备份失败：证件卷 crm-kyc 打包没成功；上一份好的不动"; return 1; fi
+  if ! last="$(backup_meta_full "$BACKUP_STAGE" "$at" "$tables" "$uuid" "$why")"; then
+    backup_failed "全量备份失败：导出里没有 binlog 位置（mysqldump --source-data 没写），以后的 binlog 接不上；上一份好的不动"; return 1
+  fi
+  backup_seal "$name" "$r" || return 1
+  # 以后每小时的 binlog 从这一份的位置接着传
+  ( umask 077; python3 -c 'import json, sys; o = json.loads(sys.argv[1]); o["file"] = sys.argv[2]; print(json.dumps(o))' "$last" "$name" > "$dir/.last-full" )
+  say "✓ 已加密：$name（备份时刻 $at UTC）"
+}
+# 这次该做全量吗：没有上一份、上一份是别的 MySQL 实例的（恢复 / 重装过）、上一份超过 25 小时、或到了每天的全量钟点（CRM_BACKUP_FULL_HOUR，UTC，默认 19 = 北京 03:00）且上一份超过 12 小时
+backup_due_full() {
+  python3 -c '
+import datetime, json, os, sys
+p, hour = sys.argv[1], sys.argv[2]
+hour = int(hour) if hour.isdigit() and int(hour) < 24 else 19
+try:
+    with open(p) as f: o = json.load(f)
+    last = datetime.datetime.strptime(o["atUtc"], "%Y-%m-%d %H:%M:%S")
+except Exception: sys.exit(0)
+now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+age = (now - last).total_seconds() / 3600
+sys.exit(0 if age >= 25 or (now.hour == hour and age >= 12) else 1)' "$CRM_HOME/backups/.last-full" "$(env_value CRM_BACKUP_FULL_HOUR)"
+}
+# binlog：切一个新的 binlog，把关上的、上一份全量之后的、还没传过的打包加密；返回 2 = 要先做全量（没有全量，或 MySQL 换了实例）
+backup_binlog() {
+  local dir="$CRM_HOME/backups" r ts name list uuid n names=() sel
+  r="$(env_value CRM_BACKUP_AGE_RECIPIENT)"
+  [ -s "$dir/.last-full" ] || return 2
+  if ! printf 'FLUSH BINARY LOGS;\n' | crm_mysql_bk; then backup_failed "binlog 备份失败：切不了 binlog（crm-mysql 没在跑？）"; return 1; fi
+  if ! list="$(printf 'SHOW BINARY LOGS;\n' | crm_mysql_bk -N -B)"; then backup_failed "binlog 备份失败：读不到 binlog 列表"; return 1; fi
+  if ! uuid="$(printf 'SELECT @@server_uuid;\n' | crm_mysql_bk -N -B | sed -n 1p)" || [ -z "$uuid" ]; then backup_failed "binlog 备份失败：读不到 server_uuid"; return 1; fi
+  sel="$(python3 -c '
+import json, re, sys
+listing, shipped_p, last_p, uuid = sys.argv[1:5]
+with open(last_p) as f: last = json.load(f)
+if last.get("serverUuid") != uuid: print("NEEDFULL"); sys.exit(0)
+names = [l.split("\t")[0] for l in listing.splitlines() if l.strip()]
+if any(not re.fullmatch(r"binlog\.\d{6}", n) for n in names): print("BAD"); sys.exit(0)
+closed = names[:-1]
+shipped = set()
+try:
+    with open(shipped_p) as f: shipped = {tuple(l.split()) for l in f if l.strip()}
+except FileNotFoundError: pass
+start = int(last["binlogFile"].split(".")[1])
+for n in closed:
+    if int(n.split(".")[1]) >= start and (uuid, n) not in shipped: print(n)' "$list" "$dir/.binlog-shipped" "$dir/.last-full" "$uuid")"
+  case "$sel" in
+    NEEDFULL) say "这台 MySQL 和上一份全量不是同一个实例（恢复或重装过）：先做一次全量"; return 2 ;;
+    BAD) backup_failed "binlog 备份失败：binlog 文件名认不出（不是 binlog.NNNNNN）"; return 1 ;;
+    "") say "没有新的 binlog 要传"; return 0 ;;
+  esac
+  mapfile -t names <<< "$sel"
+  while ts="$(date -u +%Y%m%dT%H%M%SZ)"; [ -e "$dir/crm-binlog-$ts.tar.age" ]; do sleep 1; done
+  name="crm-binlog-$ts.tar.age"
+  say "binlog 备份：${names[*]} → $dir/$name"
+  BACKUP_STAGE="$(mktemp -d "$dir/.stage-XXXXXX")" || { backup_failed "binlog 备份没做：建不了临时目录"; return 1; }
+  for n in "${names[@]}"; do
+    if ! (umask 077; binlog_cat "$n" < /dev/null > "$BACKUP_STAGE/$n") || [ ! -s "$BACKUP_STAGE/$n" ]; then backup_failed "binlog 备份失败：读不出 $n"; return 1; fi
+  done
+  python3 -c '
+import hashlib, json, os, sys
+st, uuid, at = sys.argv[1:4]
+files = {}
+for n in sorted(os.listdir(st)):
+    h = hashlib.sha256()
+    with open(os.path.join(st, n), "rb") as f: h.update(f.read())
+    files[n] = h.hexdigest()
+fd = os.open(os.path.join(st, "meta.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f: json.dump({"format": 2, "kind": "binlog", "database": "crm", "serverUuid": uuid, "packedAtUtc": at, "sha256": files}, f, indent=1)' "$BACKUP_STAGE" "$uuid" "$(date -u '+%Y-%m-%d %H:%M:%S')" || { backup_failed "binlog 备份失败：写不了 meta.json"; return 1; }
+  backup_seal "$name" "$r" || return 1
+  ( umask 077; for n in "${names[@]}"; do printf '%s %s\n' "$uuid" "$n"; done >> "$dir/.binlog-shipped" )
+  say "✓ 已加密：$name"
+}
+# 把本机还没到异地的备份都传过去（这次的，和以前上传失败留下的）；先写 .part、比对内容一样再改名。失败 → 高级提醒，本机那份保留
+backup_upload_pending() {
+  local dir="$CRM_HOME/backups" dest f b bad=0
+  dest="$(env_value CRM_BACKUP_DEST)"
+  if [ -z "$dest" ] || ! backup_dest_valid "$dest"; then alert_mail backup "没配异地目的地（CRM_BACKUP_DEST，用 crm setup 填）：备份只在本机 $dir"; return 1; fi
+  if [ ! -d "$dest" ] || [ ! -w "$dest" ]; then alert_mail backup "异地目的地 $dest 不在或写不了（没挂上？）：备份只在本机 $dir、都保留着，下次再传"; return 1; fi
+  for f in "$dir"/crm-full-*.tar.age "$dir"/crm-binlog-*.tar.age "$dir"/audit-before-restore-*.sql.gz.age; do
+    [ -f "$f" ] || continue
+    b="$(basename -- "$f")"
+    if [ -f "$dest/$b" ] && cmp -s -- "$f" "$dest/$b"; then continue; fi
+    if cp -- "$f" "$dest/.$b.part" && cmp -s -- "$f" "$dest/.$b.part" && mv -f -- "$dest/.$b.part" "$dest/$b"; then
+      say "  已传到异地：$dest/$b"
+    else
+      rm -f -- "$dest/.$b.part" 2>/dev/null || true
+      bad=$((bad + 1))
+    fi
+  done
+  if [ "$bad" -gt 0 ]; then alert_mail backup "上传异地失败 $bad 个（$dest）：本机 $dir 那份保留着，下次备份再传"; return 1; fi
+  return 0
+}
+# 本机只留 CRM_BACKUP_KEEP_DAYS 天（默认 7）的全量和它们之后的 binlog；最新一份全量总留着；没传到异地的一个都不删
+backup_prune() {
+  python3 -c '
+import datetime, filecmp, os, re, sys
+d, dest, days = sys.argv[1], sys.argv[2], sys.argv[3]
+days = int(days) if days.isdigit() and 0 < int(days) < 100 else 7
+ts = lambda n: datetime.datetime.strptime(re.search(r"(\d{8}T\d{6}Z)", n).group(1), "%Y%m%dT%H%M%SZ")
+fulls = sorted(n for n in os.listdir(d) if re.fullmatch(r"crm-full-\d{8}T\d{6}Z\.tar\.age", n))
+bins = sorted(n for n in os.listdir(d) if re.fullmatch(r"crm-binlog-\d{8}T\d{6}Z\.tar\.age", n))
+if not fulls: sys.exit(0)
+cut = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=days)
+keep = [n for n in fulls if ts(n) >= cut] or fulls[-1:]
+oldest = ts(keep[0])
+gone = [n for n in fulls if n not in keep] + [n for n in bins if ts(n) < oldest]
+uploaded = lambda n: bool(dest) and os.path.isfile(os.path.join(dest, n)) and filecmp.cmp(os.path.join(d, n), os.path.join(dest, n), shallow=False)
+n = 0
+for x in gone:
+    if uploaded(x): os.remove(os.path.join(d, x)); n += 1
+if n: print("本机删了 %d 个 %d 天前的备份（异地都有）" % (n, days))' "$CRM_HOME/backups" "$(env_value CRM_BACKUP_DEST)" "$(env_value CRM_BACKUP_KEEP_DAYS)"
+}
+backup_usage() {
+  say "用法：crm backup --scheduled | --full | --binlog | before-topup（生产机全版：age 加密、传异地）；crm backup --test-only（测试环境最小版：不加密、不异地）"
+  exit 2
+}
+cmd_backup() {
+  pin_crm_home backup
+  [ "$#" -eq 1 ] || backup_usage
+  case "$1" in
+    --test-only) backup_test_only; return ;;
+    --scheduled | --full | --binlog | before-topup) ;;
+    *) backup_usage ;;
+  esac
+  local mode=$1 dir="$CRM_HOME/backups" rc=0 r
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm backup $mode）"; exit 2; }
+  guard_paths
+  [ "$(deploy_mode)" = production ] || { say "全版备份只在生产机（.env 里 CRM_DEPLOY=production）；测试环境用 crm backup --test-only"; exit 2; }
+  # 定时器调的（--scheduled）遇到"正在恢复 / 锁被占"只跳过这一小时（退出码 0）；人手动执行的退出码 1
+  if [ -e "$CRM_HOME/.restoring" ]; then say "跳过：正在恢复数据（$CRM_HOME/.restoring 在）"; [ "$mode" = --scheduled ] && exit 0; exit 1; fi
+  backup_lock create || { say "跳过：另一次备份或 crm restore 正在执行（备份和恢复互斥）"; [ "$mode" = --scheduled ] && exit 0; exit 1; }
+  backup_sweep
+  r="$(env_value CRM_BACKUP_AGE_RECIPIENT)"
+  if ! [[ "$r" =~ $AGE_RECIPIENT_RE ]]; then alert_mail backup "没配备份公钥 CRM_BACKUP_AGE_RECIPIENT（用 crm setup 填 age1 开头的公钥）：这次没有备份"; ops_flush; exit 1; fi
+  command -v age >/dev/null 2>&1 || { alert_mail backup "没有 age 命令（sudo apt-get install -y age）：这次没有备份"; ops_flush; exit 1; }
+  trap backup_cleanup EXIT
+  case "$mode" in
+    --full) backup_full manual || rc=1 ;;
+    before-topup) backup_full before-topup || rc=1 ;;
+    --binlog | --scheduled)
+      local kind=binlog
+      if [ "$mode" = --scheduled ] && backup_due_full; then kind=full; fi
+      if [ "$kind" = binlog ]; then
+        backup_binlog || { r=$?; if [ "$r" = 2 ]; then kind=full; else rc=1; fi; }
+      fi
+      if [ "$kind" = full ]; then backup_full daily || rc=1; fi
+      ;;
+  esac
+  backup_upload_pending || rc=1
+  if [ "$rc" = 0 ]; then backup_prune || true; fi
+  ops_flush
+  if [ "$mode" = before-topup ] && [ "$rc" = 0 ]; then say "备份好了（加密、已传异地）。接着可以停 crm 把机器让出来"; fi
+  exit "$rc"
+}
+
+# ---- 恢复加密备份（B8-2）：私钥从终端隐藏输入，只在这个进程的内存里（经管道交给 age，不落盘），用完就清 ----
+RESTORE_STAGE=""
+restore_cleanup() { if [ -n "$RESTORE_STAGE" ]; then rm -rf -- "$RESTORE_STAGE"; fi; return 0; }
+# 安全地解 tar：只认这几种文件名（不跟路径、不跟链接）
+restore_untar() { # $1 tar，$2 目标目录，$3 full / binlog
+  python3 -c '
+import os, re, sys, tarfile
+src, out, kind = sys.argv[1:4]
+ok = (lambda n: n in ("meta.json", "db.sql.gz", "kyc.tar")) if kind == "full" else (lambda n: n == "meta.json" or re.fullmatch(r"binlog\.\d{6}", n))
+with tarfile.open(src) as t:
+    for m in t.getmembers():
+        n = m.name[2:] if m.name.startswith("./") else m.name
+        if n in ("", "."): continue
+        if not m.isfile() or not ok(n): print("包里有认不出的东西：" + n[:40]); sys.exit(1)
+        with t.extractfile(m) as f, open(os.path.join(out, n), "wb") as g: g.write(f.read())' "$@"
+}
+# 核对解开的全量和 binlog，排好要回放的 binlog（从全量记下的位置起、编号连续、同一个 MySQL 实例）。
+# 输出：第 1 行"备份时刻<TAB>起始位置"，之后每行一个 binlog 文件路径；"WARN<TAB>说明"是提醒。不对就打印原因、返回 1
+restore_plan() { # $1 临时目录
+  python3 -c '
+import hashlib, json, os, re, sys
+st = sys.argv[1]
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+    return h.hexdigest()
+try:
+    with open(os.path.join(st, "full", "meta.json"), encoding="utf-8") as f: m = json.load(f)
+except Exception: print("加密包里没有 meta.json"); sys.exit(1)
+if m.get("kind") != "full" or m.get("database") != "crm": print("不是 crm 的全量备份"); sys.exit(1)
+for n in ("db.sql.gz", "kyc.tar"):
+    if (m.get("sha256") or {}).get(n) != sha(os.path.join(st, "full", n)): print(n + " 和 meta.json 里的 sha256 对不上"); sys.exit(1)
+at = str(m.get("backupAtUtc") or "")
+if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", at): print("meta.json 里没有备份时刻"); sys.exit(1)
+miss = [t for t in ("restore_state", "sys_param", "audit_log", "flyway_schema_history") if t not in (m.get("tables") or {})]
+if miss: print("备份里没有 " + "、".join(miss) + " 表"); sys.exit(1)
+uuid, start, pos = m.get("serverUuid"), m.get("binlogFile") or "", m.get("binlogPos")
+if not re.fullmatch(r"binlog\.\d{6}", start) or not isinstance(pos, int): print("meta.json 里没有 binlog 位置"); sys.exit(1)
+have, warn = {}, []
+for d in sorted(x for x in os.listdir(st) if x.startswith("bl-")):
+    try:
+        with open(os.path.join(st, d, "meta.json")) as f: b = json.load(f)
+    except Exception: warn.append(d[3:] + " 没有 meta.json，跳过"); continue
+    if b.get("serverUuid") != uuid: continue
+    for n, h in (b.get("sha256") or {}).items():
+        p = os.path.join(st, d, n)
+        if not re.fullmatch(r"binlog\.\d{6}", n) or not os.path.isfile(p): continue
+        if sha(p) != h: warn.append(n + " 的 sha256 对不上，不用它"); continue
+        have.setdefault(n, p)
+chain, i = [], int(start.split(".")[1])
+while "binlog.%06d" % i in have:
+    chain.append(have["binlog.%06d" % i]); i += 1
+later = [n for n in have if int(n.split(".")[1]) > i]
+if later: warn.append("binlog.%06d 缺了，之后的 %d 个接不上，只回放到它前面" % (i, len(later)))
+print(at + "\t" + str(pos))
+for w in warn: print("WARN\t" + w)
+for p in chain: print(p)' "$1"
+}
+# 打开加密的全量 + 同目录下它之后的 binlog 包，解出要导入的东西，算好恢复点。成功：设 RESTORE_STAGE、RESTORE_POINT、RESTORE_BINLOG（空 = 没有 binlog 可回放）；
+# 失败：RESTORE_WHY 写原因，返回 1（库还没动）
+restore_open_encrypted() { # $1 全量文件（完整路径），$2 回放到的时刻（UTC "YYYY-MM-DD HH:MM:SS"，空 = 能回放的全部）
+  local file=$1 until=$2 key="" pkg d out base pos line files=() last
+  RESTORE_BINLOG=""
+  command -v age >/dev/null 2>&1 || { RESTORE_WHY="没有 age 命令（sudo apt-get install -y age）"; return 1; }
+  ask_secret "Amos 的 age 私钥（AGE-SECRET-KEY-1 开头；从密码管理器粘贴，屏幕上不显示、不写进任何文件）：" || { RESTORE_WHY="没有终端，不能输入私钥"; return 1; }
+  key=$REPLY_LINE; REPLY_LINE=""
+  if ! [[ "$key" =~ $AGE_IDENTITY_RE ]]; then key=""; RESTORE_WHY="私钥格式不对（要 AGE-SECRET-KEY-1 开头；不显示输入的内容）"; return 1; fi
+  mkdir -p "$CRM_HOME/backups" && chmod 700 "$CRM_HOME/backups" || { key=""; RESTORE_WHY="建不了 $CRM_HOME/backups"; return 1; }
+  RESTORE_STAGE="$(mktemp -d "$CRM_HOME/backups/.restore-XXXXXX")" || { key=""; RESTORE_WHY="建不了临时目录"; return 1; }
+  mkdir "$RESTORE_STAGE/full"
+  if ! age -d -i <(printf '%s\n' "$key") -o "$RESTORE_STAGE/full.tar" "$file" 2>/dev/null; then
+    key=""; RESTORE_WHY="解不开：私钥不对，或备份文件不完整"; return 1
+  fi
+  if ! out="$(restore_untar "$RESTORE_STAGE/full.tar" "$RESTORE_STAGE/full" full)"; then key=""; RESTORE_WHY="加密包内容不对：$out"; return 1; fi
+  rm -f -- "$RESTORE_STAGE/full.tar"
+  # 同一目录里、这份全量之后的 binlog 包（文件名的时刻比它晚）
+  base="$(basename -- "$file")"; base="${base#crm-full-}"; base="${base%.tar.age}"
+  for pkg in "$(dirname -- "$file")"/crm-binlog-*.tar.age; do
+    [ -f "$pkg" ] || continue
+    d="$(basename -- "$pkg")"; d="${d#crm-binlog-}"; d="${d%.tar.age}"
+    [[ "$d" > "$base" ]] || continue
+    mkdir "$RESTORE_STAGE/bl-$d"
+    if ! age -d -i <(printf '%s\n' "$key") -o "$RESTORE_STAGE/bl-$d.tar" "$pkg" 2>/dev/null || ! restore_untar "$RESTORE_STAGE/bl-$d.tar" "$RESTORE_STAGE/bl-$d" binlog >/dev/null; then
+      say "提醒：binlog 包 $(basename -- "$pkg") 解不开或内容不对，不用它"
+      rm -rf -- "$RESTORE_STAGE/bl-$d"
+    fi
+    rm -f -- "$RESTORE_STAGE/bl-$d.tar"
+  done
+  key=""
+  if ! out="$(restore_plan "$RESTORE_STAGE")"; then RESTORE_WHY="备份不能用：$out"; return 1; fi
+  line="$(printf '%s\n' "$out" | sed -n 1p)"; RESTORE_POINT="${line%%$'\t'*}"; pos="${line#*$'\t'}"
+  while IFS= read -r line; do
+    case "$line" in WARN$'\t'*) say "提醒：${line#WARN$'\t'}" ;; "") ;; *) files+=("$line") ;; esac
+  done < <(printf '%s\n' "$out" | sed 1d)
+  if [ -n "$until" ] && [[ "$until" < "$RESTORE_POINT" ]]; then RESTORE_WHY="--until $until 早于这份全量的备份时刻 $RESTORE_POINT UTC：换一份更早的全量"; return 1; fi
+  [ "${#files[@]}" -gt 0 ] || { say "没有这份全量之后的 binlog：恢复到全量的备份时刻"; return 0; }
+  command -v mysqlbinlog >/dev/null 2>&1 || { RESTORE_WHY="有 ${#files[@]} 个 binlog 要回放，但没有 mysqlbinlog（sudo apt-get install -y mysql-server-core-8.0）"; return 1; }
+  # binlog 里的时刻按 UTC 读写（--stop-datetime 也按 UTC）；只要 crm 库
+  local stop=()
+  if [ -n "$until" ]; then stop=(--stop-datetime="$until"); fi
+  # --skip-gtids（#193 审查 🔴1）：不输出 SET @@SESSION.GTID_NEXT。前提是 MySQL 的 gtid_mode = OFF（compose 没开 GTID，每个事务都是 ANONYMOUS）；
+  # 生产将来要开 GTID，这里和下面跳过账号语句的做法要重审。
+  if ! TZ=UTC mysqlbinlog --start-position="$pos" --database=crm --skip-gtids "${stop[@]}" "${files[@]}" > "$RESTORE_STAGE/binlog.sql" 2>/dev/null; then
+    RESTORE_WHY="mysqlbinlog 读不了这些 binlog"; return 1
+  fi
+  RESTORE_BINLOG="$RESTORE_STAGE/binlog.sql"
+  # 跳过账号类语句（crm-restore-grant#1）：crm-app 每次启动 RuntimeGrants 给运行账号逐表 GRANT / REVOKE，这些语句进 binlog；
+  # 恢复账号 crm_restore 没有 GRANT OPTION（db-accounts.json，故意不给），回放到它们就 1142 失败。账号和授权不属于"数据"：
+  # 恢复完 crm-app 启动时按 RuntimeGrants 重新授权。只认语句开头（去掉前导空白和注释后）的账号类关键字，业务语句不受影响。
+  local skipped
+  if ! skipped="$(restore_skip_account_stmts "$RESTORE_BINLOG")"; then RESTORE_WHY="过滤 binlog 里的账号语句失败"; return 1; fi
+  [ "$skipped" = 0 ] || say "回放时跳过 $skipped 条账号 / 授权语句（GRANT、REVOKE 等；crm-app 启动时会按 RuntimeGrants 重新授权）"
+  # 恢复点 = 回放到的最后一条 binlog 的时刻（第 7 批 Q7 → 第 8 批）
+  last="$(python3 -c '
+import re, sys
+last = None
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+    for l in f:
+        m = re.match(r"#(\d\d)(\d\d)(\d\d) +(\d{1,2}):(\d\d):(\d\d) server id", l)
+        if m: last = "20%s-%s-%s %02d:%s:%s" % (m.group(1), m.group(2), m.group(3), int(m.group(4)), m.group(5), m.group(6))
+print(last or "")' "$RESTORE_BINLOG")"
+  if [ -n "$last" ] && [[ "$last" > "$RESTORE_POINT" ]]; then RESTORE_POINT=$last; fi
+  say "回放 ${#files[@]} 个 binlog（从 $(basename -- "${files[0]}") 第 $pos 字节起${until:+，到 $until UTC 为止}）"
+}
+# 从 mysqlbinlog 的输出里去掉账号类语句（GRANT、REVOKE、CREATE / ALTER / DROP / RENAME USER、CREATE / DROP ROLE、SET PASSWORD、
+# SET DEFAULT ROLE、FLUSH PRIVILEGES），逐行读、流式写到同目录的新文件再改名替换，打印跳过的条数；读写失败返回非 0。
+# 按 mysqlbinlog 的 DELIMITER 切语句；判断时先去掉语句开头的空白、/* */ 注释（/*!NNNNN …*/ 这种带版本号的可执行注释只去掉记号、
+# 里面的内容照样算）、-- 和 # 注释；只看开头的关键字，INSERT / UPDATE 里列名或字符串含 GRANT 的不受影响。
+# 前提：mysqlbinlog 带 --skip-gtids（见 restore_open_backup）。不带时每个事务前有 SET @@SESSION.GTID_NEXT，GRANT 删掉后没有语句把
+# 这个 GTID 用掉，下一句 SET GTID_NEXT 报 1790（#193 审查 🔴1）。
+# 已知限制（#193 审查 🟡1）：语句格式的字符串字面量里如果恰好有"换行 + 一行以 /*!*/; 结尾"，会被当成语句结束切开；
+# crm 用 ROW 格式，业务数据都在 BINLOG 块里（base64），语句格式的只有 DDL 和账号语句，实际碰不到。
+restore_skip_account_stmts() { python3 -I -c '
+import os, re, sys
+path = sys.argv[1]
+tmp = path + ".filtered"
+ACCOUNT = re.compile(r"(GRANT|REVOKE|(CREATE|ALTER|DROP|RENAME)\s+USER|(CREATE|DROP)\s+ROLE|SET\s+PASSWORD|SET\s+DEFAULT\s+ROLE|FLUSH\s+PRIVILEGES)\b", re.I)
+def head(stmt):
+    s = stmt
+    while True:
+        s = s.lstrip()
+        if s.startswith("/*!"):
+            s = re.sub(r"^/\*!\d*", "", s, count=1); continue
+        if s.startswith("/*"):
+            i = s.find("*/"); s = s[i + 2:] if i >= 0 else ""; continue
+        if s.startswith("--") or s.startswith("#"):
+            i = s.find("\n"); s = s[i + 1:] if i >= 0 else ""; continue
+        return s
+buf, delim, n = [], ";", 0
+try:
+    with open(path, encoding="utf-8", errors="surrogateescape") as src, open(tmp, "w", encoding="utf-8", errors="surrogateescape") as out:
+        for line in src:
+            if not buf:
+                m = re.match(r"DELIMITER\s+(\S+)\s*$", line)
+                if m: delim = m.group(1); out.write(line); continue
+                if line.startswith("#") or not line.strip(): out.write(line); continue
+            buf.append(line)
+            if line.rstrip().endswith(delim):
+                stmt = "".join(buf); buf = []
+                if ACCOUNT.match(head(stmt)): n += 1
+                else: out.write(stmt)
+        out.writelines(buf)
+    os.replace(tmp, path)
+finally:
+    # 中途失败（磁盘满、读错）不留半截的 .filtered（#193 复核 🟡1）；成功时已被 os.replace 换走，这里什么都不删
+    if os.path.exists(tmp): os.remove(tmp)
+print(n)' "$1"; }
+# Q9：恢复前把现在库里的审计表导出、用同一个公钥加密留存（恢复会把备份之后的审计换掉，B7-1 残留 ④），再传异地
+restore_export_audit() { # 前面已核对有公钥；失败返回 1（库还没动）
+  local dir="$CRM_HOME/backups" r name tmpf
+  r="$(env_value CRM_BACKUP_AGE_RECIPIENT)"
+  name="audit-before-restore-$(date -u +%Y%m%dT%H%M%SZ).sql.gz.age"; tmpf="$dir/.$name.tmp"
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  if ! (umask 077; crm_dc exec -T mysql sh -c 'MYSQL_PWD="$CRM_DB_MIGRATE_PASSWORD" exec mysqldump --default-character-set=utf8mb4 --single-transaction --no-tablespaces --set-gtid-purged=OFF -ucrm_migrate crm audit_log' < /dev/null | gzip -c | age -r "$r" -o "$tmpf"); then
+    rm -f -- "$tmpf"; return 1
+  fi
+  chmod 600 "$tmpf"; mv -- "$tmpf" "$dir/$name"
+  say "已把现在的审计表导出、加密留存：$dir/$name（解开同样要 Amos 的私钥）"
+  if [ "$(deploy_mode)" = production ]; then backup_upload_pending || say "提醒：审计导出没传到异地（已发高级提醒），本机那份保留"; fi
+  return 0
+}
+backup_test_only() {
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm backup --test-only）"; exit 2; }
+  guard_paths
+  identify
+  if is_production_config; then refuse "backup --test-only" "" "生产配置下不能用 crm backup --test-only（不加密、不异地，只给测试环境；全版备份在第 8 批）"; fi
+  local dir="$CRM_HOME/backups" ts at name tmpf tables
+  mkdir -p "$dir"; chmod 700 "$dir"
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"; at="$(date -u '+%Y-%m-%d %H:%M:%S')"
+  name="crm-test-$ts.sql.gz"; tmpf="$dir/.$name.tmp"
+  # 备份时刻取在导出开始前（--single-transaction 的快照在开始时定）：恢复点只会偏早不会偏晚，R-43-08 往前多取 1 小时也盖得住
+  if ! (umask 077; crm_dump < /dev/null | gzip -c > "$tmpf"); then
+    rm -f -- "$tmpf"; say "✗ 备份失败：mysqldump 没成功（crm-mysql 没在跑？看 docker compose -p crm logs mysql）"; exit 1
+  fi
+  # 每张表的行数（恢复时核对备份里有 restore_state、sys_param；第 8 批演练按它比对）。导出完另数的，测试环境基本没有并发写
+  if ! tables="$(table_counts)"; then
+    rm -f -- "$tmpf"; say "✗ 备份失败：数不了表行数"; exit 1
+  fi
+  mv -- "$tmpf" "$dir/$name"
+  python3 -c '
+import hashlib, json, os, sys
+path, at, rows = sys.argv[1], sys.argv[2], sys.argv[3]
+h = hashlib.sha256()
+with open(path, "rb") as f:
+    for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+tables = {}
+for line in rows.splitlines():
+    if "\t" in line:
+        k, v = line.split("\t", 1); tables[k] = int(v)
+meta = {"format": 1, "kind": "test-only", "database": "crm", "backupAtUtc": at, "file": os.path.basename(path), "sha256": h.hexdigest(), "sizeBytes": os.path.getsize(path), "tables": tables}
+out = path[: -len(".sql.gz")] + ".meta.json"
+fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f: json.dump(meta, f, ensure_ascii=False, indent=1)
+print(out)' "$dir/$name" "$at" "$tables" >/dev/null
+  chmod 600 "$dir/$name"
+  say "✓ 已备份 crm 库：$dir/$name（备份时刻 $at UTC，同名 .meta.json 记表行数和 sha256）"
+  say "  只给测试环境：不加密、不异地，不要拷到别处；恢复用 sudo crm restore $dir/$name --operator <姓名>"
+}
+
+# 读备份旁边的 .meta.json：核对 sha256、必须有的表，打印恢复点（UTC，"2026-12-22 10:00:00"）；不对就打印原因、返回 1
+restore_meta() {
+  python3 -c '
+import hashlib, json, os, re, sys
+path = sys.argv[1]
+meta_path = path[: -len(".sql.gz")] + ".meta.json"
+try:
+    with open(meta_path, encoding="utf-8") as f: m = json.load(f)
+except Exception:
+    print("没有同名的元数据文件 " + os.path.basename(meta_path) + "（crm backup 和备份一起写的）"); sys.exit(1)
+h = hashlib.sha256()
+with open(path, "rb") as f:
+    for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+if m.get("database") != "crm": print("元数据里的库不是 crm"); sys.exit(1)
+if m.get("sha256") != h.hexdigest(): print("备份文件和元数据里的 sha256 对不上（文件不完整或被改过）"); sys.exit(1)
+at = str(m.get("backupAtUtc") or "")
+if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", at): print("元数据里没有备份时刻"); sys.exit(1)
+miss = [t for t in ("restore_state", "sys_param", "audit_log", "flyway_schema_history") if t not in (m.get("tables") or {})]
+if miss: print("备份里没有 " + "、".join(miss) + " 表（太老的备份：第 7 批 V55 之前的不能用这个命令恢复）"); sys.exit(1)
+print(at)' "$1"
+}
+
+# 恢复后、启动应用前写的 SQL（技术方案 8.7 续第 1、2 条；Java 用例 RestoreSqlTest 从本文件取出这一段在测试库上执行，所以只写 MySQL 能执行的语句，一行一句以 ; 结尾）。
+# 前面由 restore_vars 设好 @operator、@actor、@ack、@identity、@restore_point、@backup、@refused（导入前数的近 24 小时被拒次数）。
+restore_sql() {
+  cat <<'SQL'
+-- restore.sql 开始
+SET @now = UTC_TIMESTAMP(3);
+INSERT INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES ('withdraw.enabled', '0', @now, NULL), ('DEPOSIT_ENABLED', '0', @now, NULL), ('DEPOSIT_PAUSE_REASON', '系统恢复数据中，入金暂停', @now, NULL), ('MT_OPEN_PAUSED', '1', @now, NULL), ('REGISTER_PAUSED', '系统维护中，暂停注册', @now, NULL), ('TRANSFER_ENABLED', '0', @now, NULL) AS v ON DUPLICATE KEY UPDATE param_value = v.param_value, updated_at = v.updated_at, updated_by = NULL;
+INSERT INTO restore_state (id, pending, restored_at_utc, restore_point_utc, converted_at_utc, confirmed_at_utc, operator, identity_json, ack_text, backup_file) VALUES (1, 1, @now, @restore_point, NULL, NULL, @operator, @identity, @ack, @backup) AS v ON DUPLICATE KEY UPDATE pending = 1, restored_at_utc = v.restored_at_utc, restore_point_utc = v.restore_point_utc, converted_at_utc = NULL, confirmed_at_utc = NULL, operator = v.operator, identity_json = v.identity_json, ack_text = v.ack_text, backup_file = v.backup_file;
+INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, before_json, after_json, extra_json, ip, reason, high_risk) VALUES ('SERVER_CMD', NULL, @actor, @now, '系统', 'restore_state', '1', '恢复数据', NULL, JSON_OBJECT('pending', TRUE, 'restorePointUtc', @restore_point, 'backupFile', @backup), JSON_MERGE_PATCH(CAST(@identity AS JSON), JSON_OBJECT('command', 'restore', 'ackText', @ack, 'refusedBefore24h', @refused)), NULL, @ack, 1);
+INSERT INTO audit_log (actor_type, actor_id, actor_name, at_utc, category, object_type, object_id, action, before_json, after_json, extra_json, ip, reason, high_risk) VALUES ('SYSTEM', NULL, '系统·恢复数据', @now, '系统', 'sys_param', 'restore', '恢复后关闭业务开关', NULL, JSON_OBJECT('withdraw.enabled', '0', 'DEPOSIT_ENABLED', '0', 'MT_OPEN_PAUSED', '1', 'REGISTER_PAUSED', '系统维护中，暂停注册', 'TRANSFER_ENABLED', '0'), NULL, NULL, '恢复数据后 5 个业务开关全关，确认后由超管逐个打开', 1);
+-- restore.sql 结束
+SQL
+}
+# 导入前在现在的库里数：近 24 小时 crm restore 被拒（"拒绝·服务器命令"、command = restore）几次。Java 用例 RestoreStateTest 取出这一段在测试库上执行
+restore_refused_sql() {
+  cat <<'SQL'
+-- refused.sql 开始
+SELECT COUNT(*) FROM audit_log WHERE action = '拒绝·服务器命令' AND JSON_UNQUOTE(JSON_EXTRACT(extra_json, '$.command')) = 'restore' AND at_utc >= UTC_TIMESTAMP() - INTERVAL 24 HOUR;
+-- refused.sql 结束
+SQL
+}
+# 把这次的参数写成 SET 语句（字符串按 MySQL 规则转义：反斜杠、单引号）
+restore_vars() {
+  python3 -c '
+import sys
+def q(v): return "NULL" if v == "" else "\x27" + v.replace("\\", "\\\\").replace("\x27", "\\\x27") + "\x27"
+op, actor, ack, ident, point, backup = sys.argv[1:7]
+refused = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7].isdigit() and sys.argv[7].isascii() else "NULL"
+print("SET @operator = %s, @actor = %s, @ack = %s, @identity = %s, @restore_point = %s, @backup = %s, @refused = %s;" % (q(op), q(actor), q(ack), q(ident), q(point), q(backup), refused))' "$@"
+}
+
+cmd_restore() {
+  pin_crm_home restore
+  local file="" op="" prod=0 verify=0 until="" enc=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --until) until="${2:-}"; shift 2 || true ;;
+      --production) prod=1; shift ;;
+      --verify-only) verify=1; shift ;;
+      -*) say "不认识的选项 $1"; exit 2 ;;
+      *) [ -z "$file" ] || { say "只能给一个备份文件"; exit 2; }; file=$1; shift ;;
+    esac
+  done
+  [ -n "$file" ] || { say "用法：crm restore <备份：crm-full-….tar.age 或 --test-only 的 .sql.gz> --operator <姓名> [--production | --verify-only] [--until \"YYYY-MM-DD HH:MM:SS\"（UTC，只对加密备份）]"; exit 2; }
+  if [ -n "$until" ] && ! [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then say "--until 要写成 UTC 的 \"2026-12-23 10:05:00\""; exit 2; fi
+  [ "$prod$verify" != 11 ] || { say "--production 和 --verify-only 不能一起用（演练只在演练机 / 测试机上，不碰生产）"; exit 2; }
+  check_operator restore "$op"
+  guard_paths
+  # ① 备份文件：存在、是 crm backup 写的。加密的全量（B8-2）：私钥隐藏输入、解开、核对 sha256，排好之后的 binlog；明文的 --test-only：同名元数据、sha256、能解压
+  case "$(basename -- "$file")" in
+    crm-full-*.tar.age) [[ "$(basename -- "$file")" =~ $FULL_RE ]] || refuse restore "$op" "加密备份的文件名不对（要 crm-full-<UTC 时刻>.tar.age）：$file"; enc=1 ;;
+    *.sql.gz) [ -z "$until" ] || refuse restore "$op" "--until 只对加密备份（crm-full-….tar.age，有 binlog 可回放）有用" ;;
+    *) refuse restore "$op" "备份文件要是 crm backup 写的 .sql.gz（测试环境）或 crm-full-….tar.age（生产机全版）：$file" ;;
+  esac
+  [ -f "$file" ] || refuse restore "$op" "没有这个备份文件：$file"
+  local point why
+  if [ "$enc" = 1 ]; then
+    # 恢复前导出审计表（Q9）要用公钥加密：恢复加密备份的机器一定先 crm setup 过；没配公钥就不恢复（.sql.gz 那条路没配就跳过导出）
+    if ! [[ "$(env_value CRM_BACKUP_AGE_RECIPIENT)" =~ $AGE_RECIPIENT_RE ]]; then
+      refuse restore "$op" "恢复前要先把现在的审计表导出加密（Q9），.env 里没有备份公钥 CRM_BACKUP_AGE_RECIPIENT：先执行 crm setup 填上，库没动"
+    fi
+    file="$(realpath -- "$file")"
+    # 解开之前先拿备份锁（解开的明文放在 backups 里，备份清残留时不能碰到它；#166 复审 🟡2、🟡3：restore 也建 backups 目录）
+    backup_lock create || refuse restore "$op" "crm backup 正在执行（备份和恢复互斥），库没动；稍后再执行"
+    backup_sweep
+    trap restore_cleanup EXIT
+    restore_open_encrypted "$file" "$until" || refuse restore "$op" "$RESTORE_WHY，库没动"
+    point=$RESTORE_POINT
+  else
+    if ! point="$(restore_meta "$file")"; then refuse restore "$op" "备份不能用：$point"; fi
+    gzip -t -- "$file" 2>/dev/null || refuse restore "$op" "备份文件解压不了（不完整？）：$file"
+  fi
+  # ② 生产（安全验收 ①）：生产配置不带 --production 拒绝；带了再输一次。演练模式（B7-6）在生产配置下一律拒绝
+  if [ "$verify" = 1 ]; then
+    if is_production_config; then refuse restore "$op" "这是生产配置：--verify-only 只在演练机 / 测试机上用（生产配置不许开只记录的外部实现），库没动"; fi
+  elif is_production_config; then
+    [ "$prod" = 1 ] || refuse restore "$op" "这是生产配置：恢复生产要加 --production（会覆盖生产库的全部数据）"
+    ask "这是生产环境，会用备份覆盖生产库的全部数据。确认就输入\"$RESTORE_PROD_ACK\"：" || refuse restore "$op" "没有终端，不能确认恢复生产"
+    [ "$REPLY_LINE" = "$RESTORE_PROD_ACK" ] || refuse restore "$op" "恢复生产的确认没输对（$(input_brief "$REPLY_LINE")）"
+  fi
+  # ③ 旧实例确认（R-43-09、AC-43-14）：没有终端、空、输错 → 不执行、库不动、记"拒绝·服务器命令"（只记输入几个字、开头 2 个字，🟡5）
+  say "恢复会删掉现在 crm 库里的全部数据，换成备份里的（恢复点 $point UTC），之后 5 个业务开关全关（出金、入金、开户、注册、划转）。"
+  local ack ok=0 a
+  if [ "$verify" = 1 ]; then
+    # 演练模式不问旧实例（生产照常在跑；这边只记录、不外发，mt-gateway 也不起）。审计里记"只校验（--verify-only）"
+    say "演练模式：恢复后只起 crm-app，TopUP、MT5 网关、邮件只记录、不发出，不读外部密钥；mt-gateway 不起。"
+    ack=$RESTORE_VERIFY_ACK; ok=1
+  else
+    say "先确认旧实例不会再往外发：旧服务器的 crm-app、mt-gateway 已停（关机或断网）；做不到就先自己到 TopUP 后台轮换商户 API Key、让旧网关的 MT5 凭据失效。"
+    ask "确认后输入\"${RESTORE_ACKS[0]}\"或\"${RESTORE_ACKS[1]}\"：" || refuse restore "$op" "没有终端，不能确认旧实例已停止"
+    ack=$REPLY_LINE
+  fi
+  for a in "${RESTORE_ACKS[@]}"; do [ "$ack" = "$a" ] && ok=1; done
+  if [ "$ok" != 1 ]; then
+    if [ -z "$ack" ]; then why="没有输入"; else why="$(input_brief "$ack")"; fi
+    refuse restore "$op" "旧实例确认不对（$why；要输入\"${RESTORE_ACKS[0]}\"或\"${RESTORE_ACKS[1]}\"），库没动"
+  fi
+  # ④ 停 crm 的两个应用容器、导入、写暂停状态。期间 crm update 看到记号就跳过（不会把 crm-app 拉起来）
+  local marker="$CRM_HOME/.restoring" n=0
+  # 部署锁（第 8 批 B8-1）：crm rollback 正在换版本时不恢复
+  deploy_lock || refuse restore "$op" "部署锁被占（crm rollback、另一次 restore 或自动更新正在执行；$LOCK_BUSY_HINT），库没动"
+  # 备份锁（B8-2）：crm backup 正在跑时不恢复（备份和恢复互斥）
+  backup_lock create || refuse restore "$op" "crm backup 正在执行（备份和恢复互斥），库没动；稍后再执行"
+  [ "$enc" = 1 ] || backup_sweep # 加密备份上面已经清过（这时再清会删掉自己刚解开的目录）
+  : > "$marker"
+  while deploy_service_busy; do
+    n=$((n + 1))
+    if [ "$n" -gt 60 ]; then rm -f -- "$marker"; say "✗ 没有恢复：crm-deploy.service（crm update）5 分钟还没跑完，库没动；稍后再执行"; exit 1; fi
+    sleep 5
+  done
+  say "停 crm-app、mt-gateway（只停这两个，mysql、redis、web 和别的项目的容器不动）……"
+  crm_dc stop "${RESTORE_STOP[@]}" || { rm -f -- "$marker"; say "✗ 没有恢复：停不了 crm-app、mt-gateway，库没动"; exit 1; }
+  local tables vars drops="" t ty refused
+  # 恢复会把备份之后的审计一起换掉：先数近 24 小时 crm restore 被拒了几次，写进这次恢复的审计（#143 审查 🟡4）；数不了记 NULL
+  refused="$(restore_refused_sql | crm_mysql -N -B 2>/dev/null | sed -n 1p)" || refused=""
+  [[ "$refused" =~ ^[0-9]+$ ]] || refused=""
+  if ! tables="$(printf '%s\n' "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = DATABASE();" | crm_mysql -N -B)"; then
+    say "✗ 没有恢复：连不上 crm-mysql，库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）：查明后重新执行 crm restore，或删掉记号让 crm update 拉起来"; exit 1
+  fi
+  # 先删 crm 库里现有的全部表（备份之后新加的表不删的话，Flyway 会按备份里的版本号再建一次、起不来）；表名先全部核对完再删
+  while IFS=$'\t' read -r t ty; do
+    [ -n "$t" ] || continue
+    if ! [[ "$t" =~ ^[A-Za-z0-9_]+$ ]]; then
+      say "✗ 没有恢复：crm 库里有认不出的表名（$t），库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）"; exit 1
+    fi
+    if [ "$ty" = VIEW ]; then drops+="DROP VIEW \`$t\`;"$'\n'; else drops+="DROP TABLE \`$t\`;"$'\n'; fi
+  done <<< "$tables"
+  # Q9（B8-2）：删表之前，把现在库里的审计表导出、用备份公钥加密留存（配了公钥才做；生产前面已核对必须配）
+  if [[ "$(env_value CRM_BACKUP_AGE_RECIPIENT)" =~ $AGE_RECIPIENT_RE ]] && grep -qx $'audit_log\tBASE TABLE' <<< "$tables"; then
+    restore_export_audit || { say "✗ 没有恢复：现在的审计表导出加密没成功，库没动。crm-app、mt-gateway 停着、自动更新暂停（$marker）：查明后重新执行 crm restore"; exit 1; }
+  elif ! [[ "$(env_value CRM_BACKUP_AGE_RECIPIENT)" =~ $AGE_RECIPIENT_RE ]]; then
+    say "提醒：没配备份公钥，没有导出现在的审计表（测试环境）"
+  fi
+  vars="$(restore_vars "$op" "$(server_actor_name "$op")" "$ack" "$(identity_json)" "$point" "$(basename -- "$file")" "$refused")"
+  say "导入备份 $(basename -- "$file") 到 crm 库……"
+  # 一个 mysql 会话、遇错就停（不加 --force）：删表 → 导入 → 写暂停状态；中途失败，后面的不执行，应用也不启动
+  if [ "$enc" = 0 ]; then
+    if ! {
+      printf 'SET FOREIGN_KEY_CHECKS = 0;\n%s' "$drops"
+      gzip -dc -- "$file"
+      printf 'SET FOREIGN_KEY_CHECKS = 1;\n%s\n' "$vars"
+      restore_sql
+    } | crm_mysql; then
+      alert "恢复失败：导入或写暂停状态没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"
+      exit 1
+    fi
+  else
+    # 加密备份（B8-2）：① 迁移账号导入全量（触发器的 DEFINER 是它）→ ② 恢复账号回放 binlog（备份账号只读 #166 复审 🔴1；迁移账号不给全局权限 🟡A）→ ③ 迁移账号写暂停状态 → ④ 证件卷换成备份里的。哪一步失败后面都不做、应用不启动
+    if ! { printf 'SET FOREIGN_KEY_CHECKS = 0;\n%s' "$drops"; gzip -dc -- "$RESTORE_STAGE/full/db.sql.gz"; printf 'SET FOREIGN_KEY_CHECKS = 1;\n'; } | crm_mysql; then
+      alert "恢复失败：导入全量没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
+    fi
+    if [ -n "$RESTORE_BINLOG" ] && ! crm_mysql_rs < "$RESTORE_BINLOG"; then
+      alert "恢复失败：回放 binlog 没成功（全量已导入）。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
+    fi
+    if ! { printf '%s\n' "$vars"; restore_sql; } | crm_mysql; then
+      alert "恢复失败：写暂停状态没成功。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：不要启动应用，查明后重新执行 crm restore"; exit 1
+    fi
+    say "证件卷 crm-kyc 换成备份里的……"
+    if ! kyc_in < "$RESTORE_STAGE/full/kyc.tar"; then
+      alert "恢复失败：证件卷没换成功（库已恢复、已是暂停状态）。crm-app、mt-gateway 停着、自动更新暂停（$marker 在）：查明后重新执行 crm restore"; exit 1
+    fi
+    restore_cleanup; RESTORE_STAGE=""
+  fi
+  if [ "$verify" = 1 ]; then restore_verify_start "$marker"; return; fi
+  # 普通恢复：上一次演练留下的记号一起清掉（以后 crm update 照常）
+  rm -f -- "$CRM_HOME/.verify-only" "$CRM_HOME/compose.verify.yml"
+  rm -f -- "$marker"
+  say "已写：5 个业务开关全关、restore.pending = 真、审计（经办人 $(server_actor_name "$op")）。启动 crm-app、mt-gateway……"
+  if ! crm_dc up -d --no-deps --wait --wait-timeout "${CRM_HEALTH_WAIT_S:-240}" "${RESTORE_STOP[@]}"; then
+    alert "恢复后启动 crm-app、mt-gateway 没在 ${CRM_HEALTH_WAIT_S:-240} 秒内通过健康检查（看 docker compose -p crm logs crm-app）；库里已是暂停状态，不会往外发"
+    exit 3
+  fi
+  say "✓ 已恢复到 $point UTC 的备份。现在：后台顶部红条\"恢复数据待确认\"、5 个业务开关全关（新的出金、入金、开户、注册、划转进不来）；"
+  say "  备份里已在途的单由 crm-app 启动时自动转换（B7-2 闸门）：待付款 / 付款中 / 不明的出金 → 待财务确认，审批中出金、待审批调账、没到终态的划转打\"待核对\"；"
+  say "  确认前出金付款、调账执行、划转发送、开户、夜间链都停着。财务在后台逐笔核对这些单"
+  say "  财务在后台逐笔核对完后，由你执行 crm restore-confirm（第 7 批 B7-4）；确认前每小时一条高级提醒"
+}
+
+# 演练模式（B7-6）叠在 compose.yml 上的一层：crm-app 的 profile 在原来的后面加 verify（原来的从 .env 的 CRM_PROFILE 来，默认 staging）。
+# 生产配置的 profile 加 verify，crm-app 的 ProductionGuard 照样拒绝启动（第二道；第一道是上面 is_production_config）
+restore_verify_overlay() {
+  cat <<'YAML'
+# crm restore --verify-only 写的（第 7 批 B7-6）：只校验、不外发。不要手改；普通的 crm restore 会删掉它
+services:
+  crm-app:
+    environment:
+      SPRING_PROFILES_ACTIVE: ${CRM_PROFILE:-staging},verify
+YAML
+}
+# 演练模式导入完以后：写叠加文件和记号 → 只起 crm-app → 核对在跑的 crm-app 确实带 verify（不带就停掉它）→ 打出证件密钥自检的结果
+restore_verify_start() {
+  local marker=$1 resp prof keys
+  ( umask 077; restore_verify_overlay > "$CRM_HOME/compose.verify.yml" )
+  : > "$CRM_HOME/.verify-only"
+  rm -f -- "$marker"
+  RESTORE_OVERLAY="$CRM_HOME/compose.verify.yml"
+  say "已写：5 个业务开关全关、restore.pending = 真、审计（经办人 $(server_actor_name "$op")，只校验）。只启动 crm-app（演练模式）……"
+  if ! crm_dc up -d --no-deps --wait --wait-timeout "${CRM_HEALTH_WAIT_S:-240}" crm-app; then
+    alert "演练模式的 crm-app 没在 ${CRM_HEALTH_WAIT_S:-240} 秒内通过健康检查（看 docker compose -p crm logs crm-app）；记号 .verify-only 留着，crm update 不会把它换回普通模式"
+    exit 3
+  fi
+  # 问 crm-app 实际生效的 profile（#158 审查 🟡3：容器环境变量 SPRING_PROFILES_ACTIVE 会被 JAVA_TOOL_OPTIONS / SPRING_APPLICATION_JSON 压过，只看它会看错）：
+  # 问不到、回的不是 200、里面没有 verify → 停掉 crm-app、退出码 3
+  resp="$(ops_call /internal/ops/profiles '{}' 2>/dev/null)" || resp=""
+  prof="$(printf '%s' "$resp" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+if len(parts) < 2 or parts[1] != "200": sys.exit(1)
+try: p = json.loads(body).get("profiles")
+except Exception: sys.exit(1)
+if not isinstance(p, list) or not all(isinstance(x, str) for x in p): sys.exit(1)
+print(",".join(p))' 2>/dev/null)" || prof=""
+  if ! python3 -c 'import sys; sys.exit(0 if "verify" in sys.argv[1].split(",") else 1)' "$prof"; then
+    crm_dc stop crm-app || true
+    alert "演练模式没生效（crm-app 实际生效的 profile 是\"${prof:-问不到}\"，没有 verify），已停掉 crm-app；查明前不要启动"
+    exit 3
+  fi
+  # 证件密钥自检（crm-app 启动时 DocKeyCheck 打的日志，只有版本号和通过 / 失败）。用 sed 不用 grep / head（pipefail 下不提前关管道）
+  keys="$({ crm_dc logs --no-log-prefix crm-app 2>/dev/null || true; } | sed -n 's/.*\(证件密钥自检.*\)$/\1/p')"
+  say "✓ 演练模式已起：crm-app（profile $prof），TopUP、MT5 网关、邮件只记录、不发出（日志里的\"VERIFY-ONLY 未发出\"就是记录）。"
+  if [ -n "$keys" ]; then
+    say "证件密钥自检（逐个版本，写进演练记录）："
+    printf '%s\n' "$keys" | sed 's/^/  /'
+  else
+    say "提醒：crm-app 日志里没找到\"证件密钥自检\"几行（看 docker compose -p crm logs crm-app）"
+  fi
+  say "  退出演练：演练机整台销毁；测试机上重新执行一次普通的 crm restore（会删掉 .verify-only 和 compose.verify.yml）"
+}
+
+# ---- 第 7 批 B7-4：crm restore-confirm（新函数，不改 cmd_restore / crm_dc / cmd_update）----
+# 等输入总笔数的秒数（R-43-04"5 分钟没输入 → 不执行"）；测试 source 本文件后替换
+confirm_wait_s() { printf '300'; }
+# 读总笔数：没有终端返回 1、超时返回 2；读到的放 REPLY_LINE。测试 source 后替换
+ask_count() {
+  have_tty || return 1
+  printf '%s' "$1"
+  local line=""
+  if ! IFS= read -r -t "$(confirm_wait_s)" line; then printf '\n'; return 2; fi
+  printf '\n'
+  REPLY_LINE=$line
+}
+# 把接口响应（HTTP 原文）变成：第一行状态码，第二行正文（JSON 原样，一行）
+ops_json() { python3 -c '
+import json, sys
+raw = sys.stdin.read()
+head, _, body = raw.partition("\r\n\r\n")
+parts = head.split(" ")
+print(parts[1] if len(parts) > 1 else "000")
+try: print(json.dumps(json.loads(body), ensure_ascii=False))
+except Exception: print("{}")'; }
+# 打印清单（每组笔数、总金额、单号，最后合计）；第二个参数给 digest 就只打印 digest
+restore_listing() { python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+if len(sys.argv) > 2: print(d.get("digest", "")); sys.exit(0)
+o = d.get("orphans")
+if o: print("  恢复后孤儿差异：共 %d 条，已了结 %d 条，挂已通过·等执行调账 %d 条（下面第一组先执行）" % (o.get("total", 0), o.get("done", 0), o.get("waitingAdjustment", 0)))
+for g in d.get("groups", []):
+    nos = "、".join(g.get("nos", [])) or "（无）"
+    print("  %s：%d 笔，%s USDT：%s" % (g.get("label", g.get("group")), g.get("count", 0), g.get("amount", "0.00"), nos))
+    if g.get("heldCount", 0):
+        print("    另有挂起中 %d 笔，%s USDT（挂起解除后由执行任务发，不计入合计）：%s" % (g["heldCount"], g.get("heldAmount", "0.00"), "、".join(g.get("heldNos", []))))
+print("  合计：%d 笔，%s USDT" % (d.get("totalCount", 0), d.get("totalAmount", "0.00")))' "$@"; }
+# 接口拒绝时的说明（message + 挡住的单号）
+restore_refusal() { python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+print(d.get("message", ""))
+for b in (d.get("blockers") or []): print("  - " + str(b))' "$1"; }
+restore_confirm_body() { python3 -c '
+import json, sys
+op, ident, digest, n = sys.argv[1:5]
+body = {"operator": op, "identity": json.loads(ident)}
+if digest: body["digest"] = digest
+if n != "": body["inputCount"] = int(n) if n.isdigit() and n.isascii() and len(n) < 10 else -1
+print(json.dumps(body, ensure_ascii=False))' "$@"; }
+
+cmd_restore_confirm() {
+  local op="" confirm=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || true ;;
+      --confirm) confirm=1; shift ;;
+      *) say "不认识的参数 $1（用法：crm restore-confirm --operator <姓名> --confirm）"; exit 2 ;;
+    esac
+  done
+  check_operator restore-confirm "$op"
+  # 演练模式（B7-6 crm restore --verify-only 留下的记号）：只校验、不外发，不许确认
+  if [ -e "$CRM_HOME/.verify-only" ]; then refuse restore-confirm "$op" "演练模式（$CRM_HOME/.verify-only 在）：只校验、不外发，不能执行 restore-confirm"; fi
+  [ "$confirm" = 1 ] || { say "确认后会按顺序执行调账、发划转、提佣转入和出金。确认就加 --confirm 再执行一次（之后还要输入总笔数）"; exit 2; }
+  local out code body digest n
+  out="$(ops_call /internal/ops/restore/confirm-preview "$(restore_confirm_body "$op" "$(identity_json)" "" "")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r body; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 不能确认（$code）：$(restore_refusal "$body")"; exit 1; fi
+  digest="$(restore_listing "$body" digest)"
+  say "确认后会按下面的顺序自动执行（经办人\"系统\"）："
+  restore_listing "$body"
+  ask_count "核对无误就输入上面的合计笔数（$(( $(confirm_wait_s) / 60 )) 分钟内）：" || {
+    case $? in
+      1) refuse restore-confirm "$op" "没有终端，不能输入总笔数；什么都没执行，restore.pending 仍为真" ;;
+      *) refuse restore-confirm "$op" "$(( $(confirm_wait_s) / 60 )) 分钟没输入总笔数；什么都没执行，restore.pending 仍为真" ;;
+    esac
+  }
+  n=$REPLY_LINE
+  [ -n "$n" ] || n="-1"
+  out="$(ops_call /internal/ops/restore/confirm "$(restore_confirm_body "$op" "$(identity_json)" "$digest" "$n")")" || { say "调不通 crm-app（没在跑？）"; exit 4; }
+  { read -r code; read -r body; } < <(ops_json <<< "$out")
+  if [ "$code" = 200 ]; then
+    say "✓ 已确认：restore.pending 已清（经办人 $(server_actor_name "$op")）。执行任务每分钟一轮，按清单顺序执行；之后由超管在后台逐个打开业务开关"
+    return 0
+  fi
+  say "✗ 没有确认（$code）：$(restore_refusal "$body")"; exit 1
+}
+
+
+# ---- crm verify-keys（第 7 批 B7-6 第二次交付；第 8 批 B8-8；技术方案 13.6）----
+# 请求体：经办人、身份从参数来；两个密钥值从标准输入来（两行），不进任何命令行参数（ps 看不到）
+verify_keys_body() { python3 -c '
+import json, sys
+lines = sys.stdin.read().split("\n")
+print(json.dumps({"operator": sys.argv[1], "identity": json.loads(sys.argv[2]), "docKeys": lines[0], "hmacKey": lines[1] if len(lines) > 1 else ""}, ensure_ascii=False))' "$@"; }
+# 打印每个版本的结论和合计（接口只回版本号和结论）
+verify_keys_print() { python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+for r in d.get("results", []): print("  v%s：%s" % (r.get("version"), r.get("verdict")))
+print("合计：%d 个版本，通过 %d、失败 %d" % (len(d.get("results", [])), d.get("passed", 0), d.get("failed", 0)))' "$1"; }
+# #171 复审 🟡3：密钥类命令的参数——只认 --operator <姓名>；多余的（可能是写在命令行上的密钥）不回显、不记值，记一条"拒绝·服务器命令"
+secret_cmd_args() {
+  local cmd=$1 extra=0; shift
+  SECRET_OP=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --operator) SECRET_OP="${2:-}"; shift 2 || shift ;;
+      *) extra=$((extra + 1)); shift ;;
+    esac
+  done
+  if [ "$extra" -gt 0 ]; then
+    [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm $cmd）"; exit 2; }
+    identify
+    refuse "$cmd" "$SECRET_OP" "命令行上有 $extra 个不认识的参数（内容不显示、不记录）。用法：sudo crm $cmd --operator <姓名>，密钥不要写在命令行上：回车后按提示隐藏输入；什么都没做"
+  fi
+}
+cmd_verify_keys() {
+  local op=""
+  secret_cmd_args verify-keys "$@"; op=$SECRET_OP
+  check_operator verify-keys "$op"
+  have_tty || refuse verify-keys "$op" "没有终端：crm verify-keys 只在服务器终端里由人输入（不接受管道、脚本）；什么都没核对"
+  say "crm verify-keys：核对你另存的证件密钥能不能解开库里的校验样本（不解开真实证件）。输入时屏幕上不显示；值只在内存里用这一次，不写文件、不打印、不改 .env。"
+  local keys hmac body out code res
+  ask_secret "CRM_DOC_KEYS（全部版本，格式 v1:<base64>,v2:<base64>）：" || refuse verify-keys "$op" "没有终端；什么都没核对"
+  keys=$REPLY_LINE; REPLY_LINE=""
+  ask_secret "CRM_DOC_HMAC_KEY（Base64）：" || refuse verify-keys "$op" "没有终端；什么都没核对"
+  hmac=$REPLY_LINE; REPLY_LINE=""
+  if [ -z "$keys" ] || [ -z "$hmac" ]; then keys=""; hmac=""; refuse verify-keys "$op" "两项都要输入；什么都没核对"; fi
+  body="$(printf '%s\n%s' "$keys" "$hmac" | verify_keys_body "$op" "$(identity_json)")"
+  keys=""; hmac=""
+  out="$(ops_call /internal/ops/verify-keys "$body")" || { body=""; say "调不通 crm-app（没在跑？演练机先 crm restore --verify-only）"; exit 4; }
+  body=""
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有核对（$code）：$(restore_refusal "$res")"; exit 1; fi
+  say "各密钥版本（库里 doc_key_check 的样本）："
+  verify_keys_print "$res"
+  if [ "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("failed", 1))' "$res")" = 0 ]; then
+    say "✓ 全部通过：另存的密钥能解开这份库的证件。截图或贴输出前：这一屏没有任何密钥值"
+    return 0
+  fi
+  say "✗ 有版本没通过：另存的密钥和这份库对不上（看上面的原因），不要用它恢复生产；截图或贴输出前：这一屏没有任何密钥值"
+  exit 1
+}
+
+# ---- #171 审查 🔴1：crm set-doc-keys（把另存的证件密钥写回 .env）----
+SET_DOC_KEYS_ACK="确认覆盖证件密钥"
+# 核格式：标准输入两行（CRM_DOC_KEYS、CRM_DOC_HMAC_KEY），值不进参数。通过打印最大版本号；不通过退出 1、只打印原因（不带值）
+doc_keys_check() { python3 -c '
+import base64, binascii, re, sys
+lines = sys.stdin.read().split("\n")
+keys, hmac = lines[0], (lines[1] if len(lines) > 1 else "")
+def b32(v):
+    try: return len(base64.b64decode(v, validate=True)) == 32
+    except (binascii.Error, ValueError): return False
+vs = []
+for part in keys.split(","):
+    m = re.fullmatch(r"v([1-9][0-9]{0,2}):(\S+)", part.strip())
+    if not m or not b32(m.group(2)): print("CRM_DOC_KEYS 要是 v<版本>:<Base64>（多个版本用逗号隔开，每个 32 字节）"); sys.exit(1)
+    # 和 DocCrypto 一致：密文第一个字节存版本号，只能 1～255（#171 复审 🟡2）
+    if int(m.group(1)) > 255: print("CRM_DOC_KEYS 的版本号要在 1～255 之间（和 crm-app 一致）"); sys.exit(1)
+    vs.append(int(m.group(1)))
+if len(set(vs)) != len(vs): print("CRM_DOC_KEYS 里有重复的版本号"); sys.exit(1)
+if not b32(hmac.strip()): print("CRM_DOC_HMAC_KEY 要是 32 字节的 Base64"); sys.exit(1)
+print(max(vs))'; }
+cmd_set_doc_keys() {
+  local op="" keys hmac why top had=0 v
+  secret_cmd_args set-doc-keys "$@"; op=$SECRET_OP
+  check_operator set-doc-keys "$op"
+  guard_paths
+  [ -f "$CRM_HOME/.env" ] || refuse set-doc-keys "$op" "没有 $CRM_HOME/.env：先执行 crm install；.env 没动"
+  have_tty || refuse set-doc-keys "$op" "没有终端：crm set-doc-keys 只在服务器终端里由人输入（不接受管道、脚本）；.env 没动"
+  say "把另存的证件密钥写回 $CRM_HOME/.env。输入时屏幕上不显示；值不打印、不写日志、不进审计。"
+  ask_secret "CRM_DOC_KEYS（全部版本，格式 v1:<base64>,v2:<base64>）：" || refuse set-doc-keys "$op" "没有终端；.env 没动"
+  keys=$REPLY_LINE; REPLY_LINE=""
+  ask_secret "CRM_DOC_HMAC_KEY（Base64）：" || refuse set-doc-keys "$op" "没有终端；.env 没动"
+  hmac=$REPLY_LINE; REPLY_LINE=""
+  if [ -z "$keys" ] || [ -z "$hmac" ]; then keys=""; hmac=""; refuse set-doc-keys "$op" "两项都要输入；.env 没动"; fi
+  if ! why="$(printf '%s\n%s' "$keys" "$hmac" | doc_keys_check)"; then keys=""; hmac=""; refuse set-doc-keys "$op" "格式不对：$why（值不显示）；.env 没动"; fi
+  top=$why
+  for v in CRM_DOC_KEYS CRM_DOC_HMAC_KEY; do [ -n "$(env_value "$v")" ] && had=1; done
+  if [ "$had" = 1 ]; then
+    say "⚠ $CRM_HOME/.env 里已经有证件密钥（install 生成的或以前写的）。覆盖后，用原来那套密钥加密的证件会解不开——"
+    say "  只有在恢复到新机器、要换回另存的那套时才覆盖；不确定就先用 crm verify-keys 核对另存的那套。"
+    ask "确认覆盖就输入\"$SET_DOC_KEYS_ACK\"：" || { keys=""; hmac=""; refuse set-doc-keys "$op" "没有终端，不能确认覆盖；.env 没动"; }
+    if [ "$REPLY_LINE" != "$SET_DOC_KEYS_ACK" ]; then keys=""; hmac=""; refuse set-doc-keys "$op" "覆盖的确认没输对（输入了 $(input_len "$REPLY_LINE") 个字；内容不记录）；.env 没动"; fi
+  fi
+  printf '%s' "$keys" | env_put CRM_DOC_KEYS || { keys=""; hmac=""; say "✗ 没写进去（.env 写不了）"; exit 1; }
+  printf '%s' "$hmac" | env_put CRM_DOC_HMAC_KEY || { keys=""; hmac=""; say "✗ CRM_DOC_HMAC_KEY 没写进去（.env 写不了）；CRM_DOC_KEYS 已换，重新执行一次"; exit 1; }
+  keys=""; hmac=""
+  printf '%s' "$top" | env_put CRM_DOC_CURRENT_KEY
+  chmod 600 "$CRM_HOME/.env"
+  if [ "$had" = 1 ]; then why="覆盖了已有的值"; else why="原来为空"; fi
+  server_audit set-doc-keys "$op" "写入证件密钥（$why；当前版本 v$top；值不记录）"
+  say "✓ 已写进 $CRM_HOME/.env（值不打印）：CRM_DOC_KEYS、CRM_DOC_HMAC_KEY，CRM_DOC_CURRENT_KEY = $top"
+  say "  crm-app 下次被拉起时读新值（恢复流程里 crm restore 启动它；平时定时器的 crm update 发现配置变了会重建它）"
+  say "  下一步：sudo crm verify-keys --operator <姓名>，输入同一套，核对每个版本都\"通过\""
+}
+
+# ---- crm admin-ip（prod-blockers#1：生产后台 IP 白名单的第一行从服务器上写）----
+admin_ip_usage() { say "用法：sudo crm admin-ip list | add <IP 或网段> --operator <姓名> [--note <备注>] | remove <IP 或网段> --operator <姓名> [--allow-empty]"; exit 2; }
+admin_ip_print() { python3 -c '
+import json, sys
+rows = json.loads(sys.argv[1]).get("rows", [])
+if not rows: print("  （白名单是空的：生产后台一律拒绝登录；测试环境空表不限制）")
+for r in rows: print("  %s%s（%s 加）" % (r.get("cidr"), ("  " + r["note"]) if r.get("note") else "", r.get("createdAt") or "?"))
+print("合计 %d 行" % len(rows))' "$1"; }
+cmd_admin_ip() {
+  local action="${1:-}" cidr="" op="" note="" empty=false body out code res
+  [ -n "$action" ] || admin_ip_usage
+  shift
+  case "$action" in
+    list)
+      [ "$#" -eq 0 ] || admin_ip_usage
+      [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm admin-ip list）"; exit 2; }
+      body="$(json_obj action list)" ;;
+    add | remove)
+      [ "$#" -ge 1 ] && [ "${1#--}" = "$1" ] || admin_ip_usage
+      cidr="$1"; shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --operator) op="${2:-}"; shift 2 || shift ;;
+          --note) [ "$action" = add ] || admin_ip_usage; note="${2:-}"; shift 2 || shift ;;
+          --allow-empty) [ "$action" = remove ] || admin_ip_usage; empty=true; shift ;;
+          *) admin_ip_usage ;;
+        esac
+      done
+      check_operator "admin-ip $action" "$op"
+      body="$(python3 -c 'import json, sys; print(json.dumps({"action": sys.argv[1], "cidr": sys.argv[2], "note": sys.argv[3], "allowEmpty": sys.argv[4] == "true", "operator": sys.argv[5], "identity": json.loads(sys.argv[6])}, ensure_ascii=False))' \
+        "$action" "$cidr" "$note" "$empty" "$op" "$(identity_json)")" ;;
+    *) admin_ip_usage ;;
+  esac
+  out="$(ops_call /internal/ops/admin-ip "$body")" || { say "调不通 crm-app（没在跑？先等 crm update 把它起来）"; exit 4; }
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有改（$code）：$(restore_refusal "$res")"; exit 1; fi
+  case "$action" in
+    add) say "✓ 已加 $cidr（审计「后台 IP 白名单·添加」）。现在的白名单：" ;;
+    remove) say "✓ 已删 $cidr（审计「后台 IP 白名单·删除」）。现在的白名单：" ;;
+    *) say "后台 IP 白名单：" ;;
+  esac
+  admin_ip_print "$res"
+}
+
 main() {
   case "${1:-help}" in
     install) shift; cmd_install "$@" ;;
     update) shift; cmd_update "$@" ;;
+    setup) shift; cmd_setup "$@" ;;
+    rollback) shift; cmd_rollback "$@" ;;
+    operators) shift; cmd_operators "$@" ;;
+    harden-check) shift; cmd_harden_check "$@" ;;
+    scan-logs) shift; cmd_scan_logs "$@" || exit $? ;;
     reset-2fa) shift; cmd_reset_2fa "$@" ;;
     admin-init) shift; cmd_admin_init "$@" ;;
+    admin-ip) shift; cmd_admin_ip "$@" ;;
+    loadtest) shift; cmd_loadtest "$@" ;;
     nightly) shift; cmd_nightly "$@" ;;
     reload-web) shift; cmd_reload_web ;;
     whoami) shift; cmd_whoami ;;
     kyc-orphans) shift; cmd_kyc_orphans ;;
+    backup) shift; cmd_backup "$@" ;;
+    restore) shift; cmd_restore "$@" ;;
+    restore-confirm) shift; cmd_restore_confirm "$@" ;;
+    verify-keys) shift; cmd_verify_keys "$@" ;;
+    set-doc-keys) shift; cmd_set_doc_keys "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac

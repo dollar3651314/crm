@@ -10,13 +10,16 @@ import org.springframework.stereotype.Component;
 @Component
 class MonitorJob {
   private final MonitorService service;
+  private final RestorePendingCheck restore;
 
-  MonitorJob(MonitorService service) {
+  MonitorJob(MonitorService service, RestorePendingCheck restore) {
     this.service = service;
+    this.restore = restore;
   }
 
   @Scheduled(fixedDelayString = "${crm.monitor.poll-ms:60000}", initialDelayString = "${crm.monitor.initial-delay-ms:60000}")
   void run() {
     service.runOnce();
+    restore.runOnce();
   }
 }

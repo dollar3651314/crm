@@ -324,12 +324,6 @@
    "guard": "内部：TopUP 到账记录"
   },
   {
-   "file": "payment/deposit/TopUpCallbackService.java",
-   "kind": "record:address",
-   "count": 1,
-   "guard": "内部：TopUP 回调"
-  },
-  {
    "file": "rebate/api/CommissionCalcOps.java",
    "kind": "record:login",
    "count": 1,
@@ -388,6 +382,12 @@
    "kind": "record:login",
    "count": 1,
    "guard": "内部：MT5 对账"
+  },
+  {
+   "file": "recon/internal/RestoreOrphanService.java",
+   "kind": "record:address",
+   "count": 1,
+   "guard": "B7-5 导入的 TopUP 付款清单一行（内部，不回给页面）；差异说明里的地址打码成前 6 后 4，页面只回打码后的（SensitiveExitScanTest 扫恢复核对页孤儿块和差异页）"
   },
   {
    "file": "tradeacct/internal/MtLeverageApprovalHandler.java",

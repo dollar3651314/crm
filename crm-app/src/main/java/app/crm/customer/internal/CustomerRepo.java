@@ -31,8 +31,11 @@ public class CustomerRepo implements Customers {
   private final JdbcTemplate jdbc;
   private final CustomerNoGenerator numbers;
   private final Clock clock;
+  private final org.springframework.transaction.support.TransactionTemplate ownTx;
 
-  public CustomerRepo(JdbcTemplate jdbc, CustomerNoGenerator numbers, Clock clock) {
+  public CustomerRepo(JdbcTemplate jdbc, CustomerNoGenerator numbers, Clock clock, org.springframework.transaction.PlatformTransactionManager txm) {
+    this.ownTx = new org.springframework.transaction.support.TransactionTemplate(txm);
+    this.ownTx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.jdbc = jdbc;
     this.numbers = numbers;
     this.clock = clock;
@@ -40,6 +43,8 @@ public class CustomerRepo implements Customers {
 
   @Override
   public long create(NewCustomer c) {
+    // 插客户的外键检查给上级 IB 的客户行加共享锁（customer 自引用 fk_customer_parent_ib，#177 复审 ①）
+    if (c.parentIbId() != null) app.crm.customer.api.CustomerLocks.requireHeld(c.parentIbId(), "插客户（上级 IB 外键）");
     LocalDateTime now = c.now() == null ? LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC) : c.now();
     for (int attempt = 1;; attempt++) {
       String no = numbers.next();
@@ -60,6 +65,8 @@ public class CustomerRepo implements Customers {
       }
     }
     Long id = jdbc.queryForObject("SELECT id FROM customer WHERE email_lc = ?", Long.class, c.emailLc());
+    // 新插的行本事务拿着排他锁
+    if (id != null) app.crm.customer.api.CustomerLocks.registerHeld(id, REGISTERED);
     return id == null ? 0 : id;
   }
 
@@ -105,8 +112,11 @@ public class CustomerRepo implements Customers {
 
   @Override
   public boolean addNotice(long customerId, String event, String titleZh, String titleEn, String bodyZh, String bodyEn) {
-    List<String> st = jdbc.query("SELECT status FROM customer WHERE id = ?", (rs, i) -> rs.getString(1), customerId);
-    if (st.isEmpty() || DISABLED.equals(st.get(0))) return false;
+    // 插 customer_notice 的外键给客户行加共享锁；下面读 status 也要在锁客户行之后（#177 复审 ⑥）
+    // 规则 15 #11（crm-rule15-legacy#1 PR②，选 C）：不再普通读客户行的 status（普通读定下快照，调用方之后常还要锁钱包 / 挂起），
+    // 用本事务锁客户行时加锁读出、存在 CustomerLocks 里的状态（本事务自己改状态的写入点同步过）；本事务没锁这位客户直接报错（生产也报）
+    String st = app.crm.customer.api.CustomerLocks.heldStatus(customerId, "写站内信 customer_notice");
+    if (DISABLED.equals(st)) return false;
     jdbc.update("INSERT INTO customer_notice (customer_id, event, title_zh, title_en, body_zh, body_en, created_at) VALUES (?,?,?,?,?,?,?)", customerId, event,
         clip(titleZh, 200), clip(titleEn, 200), clip(bodyZh, 2000), clip(bodyEn, 2000), LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
     return true;
@@ -115,8 +125,9 @@ public class CustomerRepo implements Customers {
   @Override
   public void lockForUpdate(long id) {
     requireTx();
-    List<Long> rows = jdbc.query("SELECT c.id FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getLong(1), id);
+    List<String> rows = jdbc.query("SELECT c.status FROM customer c WHERE c.id = ? FOR UPDATE OF c", (rs, i) -> rs.getString(1), id);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(id, rows.get(0));
   }
 
   @Override
@@ -125,6 +136,7 @@ public class CustomerRepo implements Customers {
     List<Locked> rows = jdbc.query("SELECT c.*, c.kyc_verified_at IS NOT NULL AS verified FROM customer c WHERE c.id = ? FOR UPDATE OF c",
         (rs, i) -> new Locked(MAPPER.mapRow(rs, i), rs.getBoolean("verified")), id);
     if (rows.isEmpty()) throw new BizException(404, "CUSTOMER_NOT_FOUND", "没有这个客户");
+    app.crm.customer.api.CustomerLocks.registerHeld(id, rows.get(0).customer().status());
     return rows.get(0);
   }
 
@@ -135,13 +147,68 @@ public class CustomerRepo implements Customers {
   }
 
   @Override
+  public LocalDateTime emailChangedAt(long id) {
+    List<LocalDateTime> l = jdbc.query("SELECT email_changed_at FROM customer WHERE id = ?",
+        (rs, i) -> rs.getObject(1, LocalDateTime.class), id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
+  @Override
+  public void inOwnTxLocked(long customerId, Runnable body) {
+    ownTx.executeWithoutResult(s -> {
+      lockForUpdate(customerId);
+      body.run();
+    });
+  }
+
+  @Override
+  public void lockAll(java.util.Collection<Long> ids) {
+    requireTx();
+    java.util.TreeSet<Long> want = new java.util.TreeSet<>();
+    for (Long id : ids) if (id != null && !app.crm.customer.api.CustomerLocks.isHeld(id)) want.add(id);
+    if (want.isEmpty()) return;
+    if (want.first() < app.crm.customer.api.CustomerLocks.maxHeld()) {
+      throw new app.crm.customer.api.CustomerLocks.OrderRetry("客户行加锁顺序：要锁 " + want.first() + "，本事务已锁过更大的 "
+          + app.crm.customer.api.CustomerLocks.maxHeld(), null);
+    }
+    for (long id : want) lockForUpdate(id);
+  }
+
+  @Override
+  public Locked lockWithParent(long id, Long guessedParent) {
+    requireTx();
+    java.util.List<Long> both = new java.util.ArrayList<>();
+    both.add(id);
+    if (guessedParent != null) both.add(guessedParent);
+    lockAll(both);
+    Locked me = lockAndRead(id);
+    Long parent = me.customer().parentIbId();
+    if (parent != null && !app.crm.customer.api.CustomerLocks.isHeld(parent)) {
+      if (parent < app.crm.customer.api.CustomerLocks.maxHeld()) {
+        throw new app.crm.customer.api.CustomerLocks.OrderRetry("客户 " + id + " 的上级锁住前后变了（" + guessedParent + " → " + parent + "）", parent);
+      }
+      lockForUpdate(parent);
+    }
+    return me;
+  }
+
+  @Override
   public void setParentIb(long id, Long parentIbCustomerId, LocalDateTime atUtc) {
+    app.crm.customer.api.CustomerLocks.requireHeld(id, "换上级（本人）");
+    if (parentIbCustomerId != null) app.crm.customer.api.CustomerLocks.requireHeld(parentIbCustomerId, "换上级（新上级 IB 外键）");
     jdbc.update("UPDATE customer SET parent_ib_id = ?, updated_at = ? WHERE id = ?", parentIbCustomerId, atUtc, id);
   }
 
   @Override
   public boolean markFirstDeposit(long id, long depositId, LocalDateTime atUtc) {
     lockForUpdate(id);
+    return jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL", atUtc, depositId, id) == 1;
+  }
+
+  @Override
+  public boolean markFirstDepositLocked(long id, long depositId, LocalDateTime atUtc) {
+    requireTx();
+    app.crm.customer.api.CustomerLocks.heldStatus(id, "记首次入金");
     return jdbc.update("UPDATE customer SET ftd_at_utc = ?, ftd_deposit_id = ? WHERE id = ? AND ftd_deposit_id IS NULL", atUtc, depositId, id) == 1;
   }
 
@@ -182,5 +249,6 @@ public class CustomerRepo implements Customers {
   @Override
   public void setStatus(long id, String status, String byType, Long byId, LocalDateTime atUtc) {
     jdbc.update("UPDATE customer SET status = ?, updated_by_type = ?, updated_by = ?, updated_at = ? WHERE id = ?", status, byType, byId, atUtc, id);
+    app.crm.customer.api.CustomerLocks.noteStatus(id, status); // 规则 15 #11：同步本事务存的客户状态（addNotice 用）
   }
 }

@@ -1,0 +1,135 @@
+# 残留行存量名单逐条冻结（#145 复审，主会话 12-23 定）：LeftoverRowsBaseline.ROWS 里每个类、每个键的数只许 ≤ 这里的数；
+# 新类、新键、单条调大都报（arch/LeftoverRowsGuardTest#baselineEntriesFrozen）。这份只许删行、改小，不许加行、改大。
+# 格式：类名 键=行数 ...（fund_tx_active 是进行中资金单上限）
+# Amos 2026-12-24 同意 6 个类的初次量值（TopUpPayoutReconTest、TransferReconDbTest、WalletClawConcurrencyDbTest、WithdrawalSuspendQdDbTest、IbApplyConcurrencyDbTest、MtOpenDbTest）：
+# 为什么删不掉、为什么要独立数据，逐条见 crm #145 PR 正文"初次量值"一节；之后照旧只许删行、改小。
+# Amos 2026-12-24 同意第二批 3 条（TopUpMakeupTest 客户 18 → 21、新增 AccountTransferRule15DbTest 客户 1、CommissionRule15DbTest 客户 4），见 crm #145 PR 正文"第二批"一节；之后照旧只许删行、改小。
+# Amos 2026-12-24 批准 #200（规则 18 存量①）5 项调高：WithdrawalSuspendQdDbTest 员工 4→5、资金单 10→13；CommissionFreezeDbTest 客户 55→61、员工 20→22、资金单 51→57（共 +18），省不掉的原因见 crm #200 PR 正文；之后照旧只许删行、改小。
+app.crm.admin.auth.AdminDepositSwitchHttpTest staff=2
+app.crm.admin.auth.AdminKycTest customer=53 staff=62
+app.crm.admin.auth.AdminLoginTest staff=20
+app.crm.admin.auth.AdminMtPagesTest staff=11
+app.crm.admin.auth.AdminSessionCheckTest staff=4
+app.crm.admin.auth.AlertMailFailsTest staff=1
+app.crm.admin.auth.AlertRecipientTest staff=16
+app.crm.admin.auth.ApprovalCenterTest staff=54
+app.crm.admin.auth.ApprovalConcurrencyTest staff=42
+app.crm.admin.auth.ApprovalSnapshotGateTest staff=6
+app.crm.admin.auth.ApproveTxTimeoutTest staff=2
+app.crm.admin.auth.AuditCategoriesTest customer=3 staff=5 fund_tx=1 fund_tx_active=1
+app.crm.admin.auth.AuditOptionsPlanTest staff=1
+app.crm.admin.auth.AuditPageTest staff=25
+app.crm.admin.auth.CustomerActionsTest customer=12 staff=15
+app.crm.admin.auth.CustomerBlocksTest customer=8 staff=16
+app.crm.admin.auth.CustomerParentIbScopeTest customer=4 staff=4
+app.crm.admin.auth.CustomerTransfersTest customer=11 staff=18
+app.crm.admin.auth.DailyReportTest customer=15 staff=12 fund_tx=2
+app.crm.admin.auth.HomeTodoTest staff=25
+app.crm.admin.auth.IbApplyTeamScopeTest customer=5 staff=7
+app.crm.admin.auth.ListRangeDbTest customer=30 staff=20 fund_tx=5 fund_tx_active=1
+app.crm.admin.auth.ListRangeParamsTest staff=2
+app.crm.admin.auth.LockOrderConcurrencyTest staff=28
+app.crm.admin.auth.MailEscapeTest staff=12
+app.crm.admin.auth.MtOpenPauseTest customer=1 staff=3
+app.crm.admin.auth.NoticeCenterTest staff=23
+app.crm.admin.auth.NoticeWriteFailsTest staff=2
+app.crm.admin.auth.NotifyGapsTest customer=19 staff=25 fund_tx=7
+app.crm.admin.auth.PerfBoardTest customer=6 staff=14
+app.crm.admin.auth.PermFieldGapsTest customer=4 staff=10 fund_tx=6 fund_tx_active=2
+app.crm.admin.auth.PresetRolesTest staff=7
+app.crm.admin.auth.RebatePermissionTest staff=9
+app.crm.admin.auth.ReconDiffPageTest customer=15 staff=25 fund_tx=7 fund_tx_active=2
+app.crm.admin.auth.RedisDownTest staff=2
+app.crm.admin.auth.Reset2faTest staff=16
+app.crm.admin.auth.RestoreCheckTest customer=19 staff=19 fund_tx=21
+app.crm.admin.auth.RestoreGateAdminHttpTest customer=1 staff=1
+app.crm.admin.auth.RestoreOrphanTest customer=19 staff=50 fund_tx=22 fund_tx_active=3
+app.crm.admin.auth.RestoreStateTest staff=2
+app.crm.admin.auth.RoleAdminTest staff=30
+app.crm.admin.auth.SensitiveExitScanTest customer=3 staff=8 fund_tx=2 fund_tx_active=1
+app.crm.admin.auth.StaffConcurrencyTest staff=71
+app.crm.admin.auth.StaffDataScopeTest staff=9
+app.crm.admin.auth.StaffPageTest staff=28
+app.crm.admin.auth.StaffRulesTest staff=32
+app.crm.admin.auth.StarRefusalAuditTest staff=13
+app.crm.admin.auth.TeamScopeTest customer=3 staff=9
+app.crm.admin.auth.TemplateAdminTest staff=21
+app.crm.admin.auth.TopUpMakeupTest customer=21 staff=1
+app.crm.admin.auth.TopUpPayoutReconTest customer=11 staff=16 fund_tx=30 fund_tx_active=3
+app.crm.admin.auth.TransferRejudgeTest customer=4 staff=6 fund_tx=5
+app.crm.customer.FirstDepositDbTest customer=9 fund_tx=47
+app.crm.customer.internal.CustomerNoClashTest customer=10
+app.crm.funds.DepositReversedDbTest customer=7 fund_tx=8 fund_tx_active=1
+app.crm.funds.FundTxDbTest customer=13 fund_tx=17 fund_tx_active=1
+app.crm.funds.WalletDebtNoticeDbTest customer=2
+app.crm.funds.adjustment.AdjustmentDbTest customer=15 staff=19 fund_tx=15 fund_tx_active=8
+app.crm.funds.contract.AccountTransferContractTest customer=12 fund_tx=23
+app.crm.funds.contract.AccountTransferRule15DbTest customer=1
+app.crm.funds.contract.AccountTransferDbTest customer=20 staff=4 fund_tx=47 fund_tx_active=14
+app.crm.funds.contract.FundsListRangeDbTest customer=5 staff=5 fund_tx=30
+app.crm.funds.contract.RestoreConfirmDbTest customer=17 staff=38 fund_tx=21
+app.crm.funds.contract.RestoreGateTransferDbTest customer=8 staff=3 fund_tx=17 fund_tx_active=7
+app.crm.funds.contract.RestoreGateWithdrawDbTest customer=15 staff=16 fund_tx=17 fund_tx_active=15
+app.crm.funds.contract.TransferReconDbTest customer=12 fund_tx=12
+app.crm.funds.contract.WalletClawConcurrencyDbTest customer=5
+app.crm.funds.contract.WalletOpsConcurrencyContractTest customer=15
+app.crm.funds.contract.WalletOpsContractTest customer=15
+app.crm.funds.contract.WalletOpsTxContractTest customer=4
+app.crm.funds.contract.WithdrawalB4DbTest customer=8 staff=7 fund_tx=10 fund_tx_active=7
+app.crm.funds.contract.WithdrawalLimiterDownTest customer=1
+app.crm.funds.contract.WithdrawalN13DbTest customer=27 staff=12 fund_tx=27 fund_tx_active=24
+app.crm.funds.contract.WithdrawalNamelessContractTest customer=1 staff=1 fund_tx=1
+app.crm.funds.contract.WithdrawalPayoutContractTest customer=12 staff=12 fund_tx=12 fund_tx_active=6
+app.crm.funds.contract.WithdrawalPayoutErrorsDbTest customer=7 staff=7 fund_tx=7 fund_tx_active=1
+app.crm.funds.contract.WithdrawalPayoutTg1DbTest customer=5 staff=5 fund_tx=5 fund_tx_active=4
+app.crm.funds.contract.WithdrawalSubmitChecksDbTest customer=18 staff=16 fund_tx=25 fund_tx_active=19
+app.crm.funds.contract.WithdrawalSuspendAcDbTest customer=7 staff=7 fund_tx=7 fund_tx_active=2
+app.crm.funds.contract.WithdrawalSuspendContractTest customer=23 staff=24 fund_tx=25 fund_tx_active=17
+app.crm.funds.contract.WithdrawalSuspendQdDbTest customer=7 staff=5 fund_tx=13
+app.crm.funds.contract.WithdrawalSuspendTg1AcDbTest customer=1 staff=1 fund_tx=1 fund_tx_active=1
+app.crm.funds.internal.FundsHealthSnapshotDbTest customer=1 fund_tx=2 fund_tx_active=1
+app.crm.funds.transfer.TransferDbTest customer=19 fund_tx=24 fund_tx_active=11
+app.crm.ib.contract.ReviewScopeContractTest customer=414
+app.crm.kyc.internal.KycFileWriteFailsTest customer=1
+app.crm.kyc.internal.PortalKycB2Test customer=16 staff=2
+app.crm.kyc.internal.PortalKycTest customer=8 staff=1
+app.crm.notify.StaffNoticeAddDbTest staff=3
+app.crm.payment.deposit.TopUpCallbackDbTest customer=14 staff=3 fund_tx=11
+app.crm.payment.deposit.TopUpReversalRollbackDbTest customer=1 fund_tx=1
+app.crm.portal.EmailUniqueTest customer=5 staff=10
+app.crm.portal.ExternalIdLeakContractTest customer=3 fund_tx=6
+app.crm.portal.PortalAuthB1Test customer=26 staff=1
+app.crm.portal.PortalHttpTest customer=26 staff=1
+app.crm.portal.PortalListRangeParamsTest customer=1
+app.crm.portal.PortalNamelessWithdrawTest customer=1 fund_tx=1
+app.crm.portal.PortalRegisterTest customer=9
+app.crm.portal.PortalReworkTest customer=12 staff=1
+app.crm.portal.PortalWithdrawEmailHoldTest customer=1
+app.crm.portal.RestoreGatePortalHttpTest customer=1
+app.crm.rebate.IbApplyConcurrencyDbTest customer=146 staff=149
+app.crm.rebate.IbMoveDbTest customer=71 staff=47
+app.crm.rebate.RebateConcurrencyDbTest customer=40 staff=100
+app.crm.rebate.RebateMainPathDbTest customer=8 staff=4
+app.crm.rebate.RebateReviewLockDbTest customer=104 staff=102
+app.crm.rebate.RebateRulesDbTest customer=88 staff=47
+app.crm.rebate.RebateSymbolGoneDbTest customer=4 staff=2
+app.crm.rebate.contract.BalanceDealAlertTest customer=6
+app.crm.rebate.contract.CommissionCalcContractTest customer=54
+app.crm.rebate.contract.CommissionCustomerLockTest customer=6 staff=1
+app.crm.rebate.contract.CommissionEdgesTest customer=76
+app.crm.rebate.contract.CommissionFreezeDbTest customer=61 staff=22 fund_tx=57
+app.crm.rebate.contract.CommissionMainPathTest customer=12
+app.crm.rebate.contract.CommissionRule15DbTest customer=4
+app.crm.rebate.contract.CommissionWithdrawalDbTest customer=156 staff=44 fund_tx=94 fund_tx_active=9
+app.crm.rebate.contract.IbApplyMainPathTest customer=68 staff=21
+app.crm.rebate.contract.NightlyChainTest customer=42 fund_tx=76
+app.crm.rebate.contract.ReconMt5Test customer=42 fund_tx=14
+app.crm.rebate.contract.RestoreGateCommissionDbTest customer=18 staff=6 fund_tx=11 fund_tx_active=1
+app.crm.rebate.contract.SettlementContractTest customer=83
+app.crm.rebate.internal.CalcLookupsTest customer=7
+app.crm.recon.ReconDiffsDbTest customer=4
+app.crm.risk.internal.RiskRestrictionDbTest customer=7 staff=5 fund_tx=2 fund_tx_active=2
+app.crm.sales.PerfEventsDbTest customer=3
+app.crm.tradeacct.MtLeverageDbTest customer=19
+app.crm.tradeacct.MtOpenDbTest customer=25
+app.crm.tradeacct.MtTradeGapsDbTest customer=5

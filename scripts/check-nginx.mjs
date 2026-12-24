@@ -142,6 +142,11 @@ const WORKER_CONNECTIONS_MAX = 64;
 const PUBLIC = ['/api/', '/api/admin/auth/', '/api/portal/auth/'];
 const PROTECTED = [['/api/admin/', '/api/admin/auth/session'], ['/api/portal/', '/api/portal/auth/session']];
 const KYC = '= /api/portal/kyc';
+/** 第 7 批 B7-5 #161 🟡3：导入 TopUP 付款清单（页面、crm-app 都按 2 MB 判，JSON 包一层要余量）：上限 2m～2200k、整个放内存、全站同时 ≤ 2 个 */
+const IMPORT = '= /api/admin/funds/restore-check/orphans/import';
+const IMPORT_BODY_MIN = 2 * 1024 * 1024;
+const IMPORT_BODY_MAX = 2200 * 1024;
+const IMPORT_ALL_MAX = 2;
 
 /** 查 nginx.conf（站点）+ http.conf（区）+ Dockerfile，返回问题清单 */
 export function checkNginx(siteText, httpText, dockerText = '', tlsText = '') {
@@ -264,7 +269,7 @@ export function checkNginx(siteText, httpText, dockerText = '', tlsText = '') {
   };
 
   // /api 下面只许这几个 location；不许正则 location
-  const KNOWN = new Set([...PUBLIC, ...PROTECTED.map(([p]) => p), KYC, '= /_crm_portal_session', '= /_crm_admin_session']);
+  const KNOWN = new Set([...PUBLIC, ...PROTECTED.map(([p]) => p), KYC, IMPORT, '= /_crm_portal_session', '= /_crm_admin_session']);
   for (const d of locations) {
     const k = key(d);
     if (d.args[0] === '~' || d.args[0] === '~*') {
@@ -326,6 +331,31 @@ export function checkNginx(siteText, httpText, dockerText = '', tlsText = '') {
     }
   }
   if (wholeZones.length === 2 && wholeZones[0][0] === wholeZones[1][0]) problems.push(`${wholeZones[0][1]} 和 ${wholeZones[1][1]} 的全站区是同一个 ${wholeZones[0][0]}：后台和门户要分开（门户客户自己能注册，挤满了不能连带后台）`);
+
+  // 导入付款清单（B7-5）：同 /api/admin/ 的规矩，只是上限放到 2200k、全站名额单独一个区且 ≤ 2
+  const imp = loc(IMPORT);
+  if (!imp) problems.push(`没有 location ${IMPORT}`);
+  else {
+    const w = `location ${IMPORT}`;
+    noHidden(imp, w);
+    if (all(imp, 'limit_conn').length) problems.push(`${w} 自己不许有 limit_conn（在登录检查之前算数，没登录的也占名额）：写在 try_files 跳到的命名 location 里`);
+    const m = size(arg(imp, 'client_max_body_size'));
+    if (!(m >= IMPORT_BODY_MIN && m <= IMPORT_BODY_MAX)) problems.push(`${w} 的 client_max_body_size 要在 2m～2200k（页面说文件最大 2 MB，JSON 包一层要余量），现在 ${arg(imp, 'client_max_body_size') ?? '没写'}`);
+    session(imp, w, '/api/admin/auth/session');
+    const t = target(imp, w);
+    if (t) {
+      const [up, uw] = t;
+      noHidden(up, uw);
+      bodyInMemory(up, uw, IMPORT_BODY_MAX);
+      if (!(size(arg(up, 'client_max_body_size')) >= IMPORT_BODY_MIN)) problems.push(`${uw} 的 client_max_body_size 不能小于 2m（页面说文件最大 2 MB）`);
+      timeout(up, uw, TIMEOUT_MAX);
+      const z = limits(up, uw);
+      if (z && wholeZones.some(([x]) => x === z)) problems.push(`${uw} 的全站区 ${z} 和后台 / 门户共用：导入要单独一个区（名额 ≤ ${IMPORT_ALL_MAX}）`);
+      const n = Number(all(up, 'limit_conn').find((x) => x.args[0] === z)?.args[1]);
+      if (z && !(n <= IMPORT_ALL_MAX)) problems.push(`${uw} 的全站名额要不超过 ${IMPORT_ALL_MAX}（每个请求体整个放内存，2200k × 名额算在 web 的 16 MB 里）`);
+      if (!one(up, 'proxy_pass')) problems.push(`${uw} 要 proxy_pass`);
+    }
+  }
 
   // 证件上传
   const kyc = loc(KYC);

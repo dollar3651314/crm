@@ -48,6 +48,14 @@ class AdjustmentDbTest {
     return new TransactionTemplate(txm).execute(s -> body.get());
   }
 
+  /** #177 方向 B：生产里调钱包写入口的事务第一步都先锁客户行（还欠款会写站内信，写入口断言本事务已锁客户行）；夹具照这样先锁再调 */
+  private <T> T txLocked(long customerId, java.util.function.Supplier<T> body) {
+    return new TransactionTemplate(txm).execute(s -> {
+      customers.lockForUpdate(customerId);
+      return body.get();
+    });
+  }
+
   private long customer(String balance) {
     String email = "b43-" + System.nanoTime() + "@example.test";
     long id = customers.create(new Customers.NewCustomer(email, email, "$2a$10$abcdefghijklmnopqrstuv", "CN", "Budi",
@@ -110,6 +118,48 @@ class AdjustmentDbTest {
     assertThat(jdbc.queryForList("SELECT type FROM fund_tx WHERE customer_id=?", String.class, c))
         .containsExactly("ADJUSTMENT");
     assertThat(jdbc.queryForList("SELECT event FROM customer_notice WHERE customer_id=? AND event='E-18'", String.class, c)).hasSize(1);
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）：超管发起 -30 调账、自己领取、自己通过 → 照常执行（钱包 70、流水一条），审计\"领取\"\"通过\"标管理员单人完成，发一条高级提醒")
+  void adminAloneAdjustment() {
+    long c = customer("100.00");
+    Reviewer sa0 = staff("超管 SA", "ZJ-08");
+    Reviewer sa = new Reviewer(sa0.staffId(), sa0.name(), sa0.emailLc(), true, sa0.perms(), null, "127.0.0.1");
+    long id = create(ctx(sa), c, AdjustmentOps.SUBTRACT, "30.00", AdjustmentOps.NORMAL, null, "扣回");
+    long aid = approvalId(id);
+    tx(() -> { center.claim(sa, aid); return null; });
+    tx(() -> { center.approve(sa, aid); return null; });
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("70.00");
+    assertThat(jdbc.queryForObject("SELECT status FROM fund_tx WHERE id=?", String.class, id)).isEqualTo("DONE");
+    assertThat(((Number) adj(id).get("reviewed_by")).longValue()).isEqualTo(sa.staffId());
+    for (String action : java.util.List.of("领取", "通过")) {
+      assertThat(jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type='approval' AND object_id=? AND action=?",
+          String.class, String.valueOf(aid), action)).contains("管理员单人完成");
+    }
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id=?", String.class, aid);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key=? AND level='HIGH'", Integer.class, "ADMIN_ALONE:" + no)).isEqualTo(1);
+    assertThat(jdbc.queryForObject("SELECT body_zh FROM mt_alert WHERE open_key=?", String.class, "ADMIN_ALONE:" + no)).contains("30.00 USD");
+  }
+
+  @Test
+  @DisplayName("管理员单人完成（Amos 12-23）的反面：非管理员 F1 自己发起的调账自己领取仍 403 SELF_INITIATED，审批单、钱包、审计、提醒都不变")
+  void nonAdminSelfAdjustmentRefused() {
+    long c = customer("100.00");
+    Reviewer f1 = staff("财务 F1", "ZJ-08");
+    long id = create(ctx(f1), c, AdjustmentOps.ADD, "20.00", AdjustmentOps.NORMAL, null, "补偿");
+    long aid = approvalId(id);
+    int audits = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class);
+    int alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class);
+    assertThatThrownBy(() -> tx(() -> { center.claim(f1, aid); return null; }))
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.status()).isEqualTo(403);
+          assertThat(e.code()).isEqualTo("SELF_INITIATED");
+        });
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log", Integer.class)).isEqualTo(audits);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Integer.class)).isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT status FROM approval WHERE id=?", String.class, aid)).isEqualTo("PENDING");
+    assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("100.00");
   }
 
   @Test
@@ -270,7 +320,7 @@ class AdjustmentDbTest {
     assertThat(adj(id).get("debt_amount")).isEqualTo(new BigDecimal("70.00"));
     assertThat(jdbc.queryForObject("SELECT status FROM recon_diff WHERE id=?", String.class, d)).isEqualTo("DONE");
 
-    tx(() -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
+    txLocked(c, () -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
     WalletOps.State after = wallet.read(c, Wallets.MAIN);
     assertThat(after.balance()).isEqualByComparingTo("30.00");
     assertThat(after.debt()).isEqualByComparingTo("0.00");
@@ -309,7 +359,7 @@ class AdjustmentDbTest {
     assertThat(s.balance()).isEqualByComparingTo("70.00");
     assertThat(s.frozen()).isEqualByComparingTo("70.00");
     assertThat(s.debt()).isEqualByComparingTo("70.00");
-    tx(() -> { wallet.unfreeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
+    txLocked(c, () -> { wallet.unfreeze(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
     assertThat(wallet.read(c, Wallets.MAIN).balance()).isEqualByComparingTo("0.00");
     assertThat(wallet.read(c, Wallets.MAIN).debt()).isEqualByComparingTo("0.00");
   }
@@ -333,7 +383,7 @@ class AdjustmentDbTest {
   void ac0454DepositRepaysDebt() {
     long c = customer("0.00");
     tx(() -> { wallet.claw(c, Wallets.MAIN, new BigDecimal("70.00"), null); return null; });
-    tx(() -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
+    txLocked(c, () -> { wallet.credit(c, Wallets.MAIN, new BigDecimal("100.00"), null); return null; });
     WalletOps.State s = wallet.read(c, Wallets.MAIN);
     assertThat(s.balance()).isEqualByComparingTo("30.00");
     assertThat(s.debt()).isEqualByComparingTo("0.00");

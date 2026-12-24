@@ -158,8 +158,14 @@ class TransferReconService implements TransferRecon {
       return new Judged(f.txNo(), f.customerId(), KEPT, "MT5 有同单号成交但金额对不上（" + deals.size() + " 笔）");
     }
     Object ticket = match == null ? null : match.get("ticket");
+    // E-44 只发站内信（说明书 32-2），文字在模板表（V49 种子，后台可改）。规则 15（crm-rule15-legacy#1 PR②）：模板在事务外渲染——
+    // 锁顺序检查把 if / else 两支按源码先后都算走到，事务里读模板会接到另一支的锁钱包前面；金额、账号建单后不变，用事务外读到的
+    Templates.Notice returned = ticket == null ? templates.renderNotice(TemplateKey.CUST_TRANSFER_RETURNED,
+        MailVars.of().put("amount", money(f.amount())).put("login", String.valueOf(f.login()))) : null;
     return tx.execute(s -> {
-      // 第一句：锁这张资金单（"资金单"层，不带 JOIN / 子查询）
+      // #177 方向 B：第一句锁客户行（后面写站内信、钱包流水，都带客户外键）；资金单的客户号建单后不变，用事务外读到的
+      customers.lockForUpdate(f.customerId());
+      // 再锁这张资金单（"资金单"层，不带 JOIN / 子查询）
       FundTx locked = transfers.lock(id);
       if (locked == null || locked.status() != FundTxStatus.FAILED) return null;
       if (transfers.unfrozenAtLocked(id) != null) return null;
@@ -174,19 +180,17 @@ class TransferReconService implements TransferRecon {
         after.put("unfrozen", money(locked.amount()));
         audit.write(new Audit.Entry(system, AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "划转标失败日对账后解冻", before, after,
             Map.of("txNo", locked.txNo()), null, null, false));
-        // E-44 只发站内信（说明书 32-2），文字在模板表（V49 种子，后台可改）
-        Templates.Notice n = templates.renderNotice(TemplateKey.CUST_TRANSFER_RETURNED,
-            MailVars.of().put("amount", money(locked.amount())).put("login", String.valueOf(locked.login())));
-        customers.addNotice(locked.customerId(), E44, n.titleZh(), n.titleEn(), n.bodyZh(), n.bodyEn());
+        customers.addNotice(locked.customerId(), E44, returned.titleZh(), returned.titleEn(), returned.bodyZh(), returned.bodyEn());
         return new Judged(locked.txNo(), locked.customerId(), UNFROZEN, "MT5 查不到");
+      } else {
+        wallets.settleFrozen(locked.customerId(), "MAIN", locked.amount(), locked.id());
+        funds.rejudgeTransferDone(id, system, "日对账在 MT5 查到这笔（成交 " + ticket + "），改判完成");
+        jdbc.update("UPDATE fund_tx SET mt5_deal = ?, updated_at = ? WHERE id = ?", String.valueOf(ticket), now, id);
+        customers.addNotice(locked.customerId(), "E-16", "划转完成", "Transfer completed",
+            "已从钱包划转 " + money(locked.amount()) + " 到交易账号 " + locked.login() + "（对账确认 MT5 已到账）。",
+            "Transferred " + money(locked.amount()) + " from your wallet to trading account " + locked.login() + " (confirmed by reconciliation).");
+        return new Judged(locked.txNo(), locked.customerId(), DONE, "MT5 成交 " + ticket);
       }
-      wallets.settleFrozen(locked.customerId(), "MAIN", locked.amount(), locked.id());
-      funds.rejudgeTransferDone(id, system, "日对账在 MT5 查到这笔（成交 " + ticket + "），改判完成");
-      jdbc.update("UPDATE fund_tx SET mt5_deal = ?, updated_at = ? WHERE id = ?", String.valueOf(ticket), now, id);
-      customers.addNotice(locked.customerId(), "E-16", "划转完成", "Transfer completed",
-          "已从钱包划转 " + money(locked.amount()) + " 到交易账号 " + locked.login() + "（对账确认 MT5 已到账）。",
-          "Transferred " + money(locked.amount()) + " from your wallet to trading account " + locked.login() + " (confirmed by reconciliation).");
-      return new Judged(locked.txNo(), locked.customerId(), DONE, "MT5 成交 " + ticket);
     });
   }
 

@@ -21,6 +21,8 @@
 
   <properties>
     <java.version>25</java.version>
+    <!-- B8-5 OSV 扫出 Spring Boot 4.1.3 带的 Tomcat 11.0.27 有 CRITICAL（GHSA-hjgg-fgrg-v37h，RewriteValve，11.0.29 修复）；Boot 跟上 11.0.29 后删掉这行 -->
+    <tomcat.version>11.0.29</tomcat.version>
   </properties>
 
   <dependencies>

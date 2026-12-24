@@ -54,6 +54,21 @@ public interface ReconDiffs {
   /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
   String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
 
+  // ---- 恢复点之后的孤儿差异（第 7 批 B7-5，R-43-08；server_day = 对方记录时刻的服务器日；对方有、库里没有对应单子）
+  /** TopUP 付款库里没有（财务导入 TopUP 后台导出的付款清单比出来；处理中、审核中的也算）：ref_no = TopUP 提现号，crm_amount = 付款金额（多拿的钱） */
+  String RESTORE_ORPHAN_PAYOUT = "RESTORE_ORPHAN_PAYOUT";
+  /** TopUP 到账库里没有（按天拉到账比出来）：ref_no = TopUP 到账编号，party_amount = 实付到分（少拿的钱，补单入账了结） */
+  String RESTORE_ORPHAN_DEPOSIT = "RESTORE_ORPHAN_DEPOSIT";
+  /** MT5 带 CRM# 的余额 deal 库里没有对应单子：ref_no = deal 号 */
+  String RESTORE_ORPHAN_DEAL = "RESTORE_ORPHAN_DEAL";
+  /** 三种孤儿差异 */
+/**
+   * B7-5（#161 审查 🔴3）：TopUP 付款的这几种状态是钱没付出去（孤儿付款比对不算；已有的孤儿付款最新状态变成这几种才能附记录标已处理）。
+   * 存在 {@code recon_diff.party_status}（小写，TopUP 原文）。
+   */
+  java.util.List<String> PAYOUT_NOT_PAID = java.util.List.of("failed", "rejected", "closed", "cancelled", "canceled");
+    java.util.List<String> RESTORE_ORPHAN_TYPES = java.util.List.of(RESTORE_ORPHAN_PAYOUT, RESTORE_ORPHAN_DEPOSIT, RESTORE_ORPHAN_DEAL);
+
   /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";
   /** 处理中：有人领取了（B6-3；{@code claimed_by} = 领取人），30 分钟不动自动放回 {@link #OPEN} */
@@ -62,6 +77,8 @@ public interface ReconDiffs {
   String WAITING_ADJUSTMENT = "WAITING_ADJUSTMENT";
   /** 已处理：认领、核实后标已处理、扣回调账通过（B6-3） */
   String DONE = "DONE";
+  /** 处理中·等复核（第 7 批 B7-5 #161 复审：认不出客户的孤儿付款，一人提交"核实后标已处理"、另一人复核通过才 {@link #DONE}） */
+  String WAITING_REVIEW = "WAITING_REVIEW";
 
   /** 处理方式（{@code handle_method}，B6-3）：认领（MT5 后台改余额，另记一张 MT5_BALANCE 资金单） */
   String METHOD_ACKNOWLEDGE = "ACKNOWLEDGE";
@@ -149,6 +166,12 @@ public interface ReconDiffs {
    */
   boolean record(NewDiff diff);
 
+  /**
+   * 同 {@link #record}，给认不出客户的差异（{@code customerId} 必须为空，否则 {@link IllegalArgumentException}）：SQL 里客户号写死 NULL，
+   * 不经外键锁客户行，调用方不用先锁客户行（#177 方向 B：账号同步"crm 没有这个账号"）。锁顺序检查（LockOrder 规则 17）按字面 NULL 认。
+   */
+  boolean recordWithoutCustomer(NewDiff diff);
+
   /** 按 id 读一条差异（普通读，在事务外用来校验和报错；没有返回 null） */
   Diff find(long diffId);
 
@@ -156,7 +179,12 @@ public interface ReconDiffs {
    * 调账发起的第一句（第 6 批 B6-3 改：只能由领取人发起，"没领取、别人领取的不能处理"）：条件更新把<b>本人领取</b>的差异从处理中改成等调账审批、
    * 记下进入等调账的时刻。返回 false 表示没领取、别人领取、已经处理或在等别的调账。锁顺序：差异 → 调账资金单 → 审批单。
    */
-  boolean beginAdjustment(long diffId, long customerId, long staffId);
+  default boolean beginAdjustment(long diffId, long customerId, long staffId) {
+    return beginAdjustment(diffId, customerId, staffId, false);
+  }
+
+  /** 同上；admin = 发起人是管理员（超管）：孤儿付款"导入人不能发起扣回"对管理员不适用（Amos 12-23 定"管理员一个人就可以做所有事情"） */
+  boolean beginAdjustment(long diffId, long customerId, long staffId, boolean admin);
 
   /** 调账资金单建好后，把单号记到上一步改成等调账的差异上（同一事务，差异行已经被上一步锁住） */
   void attachAdjustment(long diffId, long fundTxId);
@@ -180,6 +208,25 @@ public interface ReconDiffs {
    */
   boolean markRejudged(long diffId, long staffId);
 
+  /**
+   * 按主键锁一条差异（「对账差异」层，只锁这一行）：事务里之后要改这条差异、又要先锁资金单 / 出金单 / 审批单的（孤儿付款复核），
+   * 先锁它（#177 审查 🔴1，LockOrder 规则 16 的守护层）；顺带用这句加锁读带回导入这条孤儿付款的人（首次记下的、最后改 TopUP 状态的；不是孤儿付款返回空集）。
+   * 孤儿付款复核在审批事务里判"导入人不能复核"用它，不再普通读（规则 15：crm-rule15-legacy#1 修 #29 后露出；原来只锁不读的 lockForUpdate 随之没有调用方，删掉）
+   */
+  java.util.Set<Long> lockImporters(long diffId);
+
+  /**
+   * 这位员工是不是导入这条孤儿付款的人（首次记下它的、或最后改它 TopUP 状态的；第 7 批 B7-5 #161 复审，主会话默认）：是的话不能标已处理、不能发起扣回。
+   * 普通读，事务外报错用；真正把关在 {@link #beginAdjustment} 和标已处理的条件更新里。别的类型一律 false。
+   */
+  boolean importedBy(long diffId, long staffId);
+
   /** 这个客户、这个类型、这个关联号有没有没处理完（不是已处理）的差异：有返回最早那条的 id，没有返回 null。普通读：调用方要在锁住出金单之后读（B6-5 退回钱包"锁后再查"）；带客户号是为了走客户索引 */
   Long openDiff(long customerId, String type, String refNo);
+
+  /**
+   * 同 {@link #openDiff}，加锁读（{@code FOR SHARE}，「对账差异」层；调用方已锁这位客户的客户行，沿 idx_recon_diff_customer 锁这位客户的差异行）：
+   * 快照还没定、之后还要锁钱包 / 挂起的事务用（规则 15 #15，crm-rule15-legacy#1 PR②）
+   */
+  Long openDiffLocked(long customerId, String type, String refNo);
 }

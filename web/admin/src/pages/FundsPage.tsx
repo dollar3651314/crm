@@ -170,7 +170,7 @@ function Withdrawals({ canView }: { canView: boolean }) {
       <Space wrap style={{ marginBottom: 12 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
-          options={['PENDING', 'PAYING', 'WAIT_PAYMENT', 'PAYOUT_UNKNOWN', 'REFUNDED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
+          options={['PENDING', 'PAYING', 'WAIT_PAYMENT', 'PAYOUT_UNKNOWN', 'PENDING_FIN_CONFIRM', 'REFUNDED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.wdStatus.${v}`, { defaultValue: v }) }))} />
         <Select allowClear placeholder={t('funds.chain')} value={chain} onChange={setChain} style={{ width: 140 }}
           options={['TRC20', 'ERC20', 'BSC'].map((v) => ({ value: v, label: v }))} />
       </Space>
@@ -323,7 +323,7 @@ function Adjustments({ canView }: { canView: boolean }) {
       <Space wrap style={{ marginBottom: 12 }}>
         <SpanFilter value={span} fallback={DEFAULT_SPAN} onChange={setSpan} />
         <Select allowClear placeholder={t('funds.statusLabel')} value={status} onChange={setStatus} style={{ width: 160 }}
-          options={['PENDING', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
+          options={['PENDING', 'APPROVED_WAITING', 'EXEC_FAILED', 'DONE', 'REJECTED', 'WITHDRAWN'].map((v) => ({ value: v, label: t(`funds.adjStatus.${v}`) }))} />
         <Select allowClear placeholder={t('funds.adjSource')} value={source} onChange={setSource} style={{ width: 160 }}
           options={ADJ_SOURCES.map((v) => ({ value: v, label: t(`funds.adjSrc.${v}`) }))} />
         <Button type="primary" onClick={() => setOpen(true)}>{t('funds.adjCreate')}</Button>
@@ -474,7 +474,7 @@ function DepositExceptions({ canView }: { canView: boolean }) {
 export function FundsPage() {
   const me = useMe();
   const { t } = useTranslation();
-  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
+  return <>{can(me, 'ZJ-09') && <p><Link to="/funds/recon">{t('recon.entry')} →</Link></p>}{can(me, 'ZJ-06') && <p><Link to="/funds/restore-check">{t('restoreCheck.entry')} →</Link></p>}<Funds canView={can(me, 'ZJ-01')} /><Withdrawals canView={can(me, 'ZJ-01')} /><Adjustments canView={can(me, 'ZJ-07')} /><DepositExceptions canView={can(me, 'ZJ-03')} /></>;
 }
 
 function Funds({ canView }: { canView: boolean }) {

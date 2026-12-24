@@ -27,7 +27,7 @@ public final class ClientIp {
   public static String rateKey(String ip) {
     if (ip == null || !LITERAL.matcher(ip).matches()) return String.valueOf(ip);
     try {
-      InetAddress a = InetAddress.getByName(ip);
+      InetAddress a = InetAddress.ofLiteral(ip);
       if (!(a instanceof Inet6Address)) return a.getHostAddress();
       byte[] b = a.getAddress();
       String h = HexFormat.of().formatHex(b, 0, 8);
@@ -37,7 +37,7 @@ public final class ClientIp {
         sb.append(Integer.toHexString(Integer.parseInt(h.substring(i, i + 4), 16)));
       }
       return sb.append("::/64").toString();
-    } catch (java.net.UnknownHostException e) {
+    } catch (IllegalArgumentException e) {
       return ip;
     }
   }
@@ -49,12 +49,12 @@ public final class ClientIp {
   public static String wideKey(String ip) {
     if (ip == null || !LITERAL.matcher(ip).matches()) return String.valueOf(ip);
     try {
-      InetAddress a = InetAddress.getByName(ip);
+      InetAddress a = InetAddress.ofLiteral(ip);
       byte[] b = a.getAddress();
       if (!(a instanceof Inet6Address)) return (b[0] & 0xff) + "." + (b[1] & 0xff) + "." + (b[2] & 0xff) + ".0/24";
       return Integer.toHexString(((b[0] & 0xff) << 8) | (b[1] & 0xff)) + ":" + Integer.toHexString(((b[2] & 0xff) << 8) | (b[3] & 0xff)) + ":"
           + Integer.toHexString(((b[4] & 0xff) << 8) | (b[5] & 0xff)) + "::/48";
-    } catch (java.net.UnknownHostException e) {
+    } catch (IllegalArgumentException e) {
       return ip;
     }
   }

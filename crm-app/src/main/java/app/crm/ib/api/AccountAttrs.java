@@ -14,6 +14,8 @@ public interface AccountAttrs {
   /**
    * 改账号归属（单个账号改归属单审批通过时调，同一事务）：当前段在生效时刻收尾、从生效时刻起新的一段。
    * 生效时刻只用 {@code EffectiveTime.forReview()}（夏令时结束那一小时 409 DST_END_HOUR，事务回滚）。
+   * 必须在调用方事务里、已经拿了闸门行（{@link ReviewGate#enter}）之后调：改段会锁间隙（LockOrder 规则 19）；没有事务抛
+   * {@link org.springframework.transaction.IllegalTransactionStateException}。
    */
   void reassign(long login, long ibId, String source);
 

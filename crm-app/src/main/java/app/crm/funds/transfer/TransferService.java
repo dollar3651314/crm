@@ -1,5 +1,7 @@
 package app.crm.funds.transfer;
 
+import app.crm.common.param.SysParams;
+import app.crm.restore.api.RestoreGate;
 import app.crm.admin.api.AdminContext;
 import app.crm.common.audit.Audit;
 import app.crm.common.audit.AuditQuery;
@@ -68,6 +70,13 @@ public class TransferService {
   private final Audit audit;
   private final Clock clock;
   private final TransactionTemplate tx;
+  /** 第 7 批 B7-2：恢复数据待确认时不发 MT5、不收新划转（R-43-01） */
+  private final RestoreGate restore;
+  private final SysParams params;
+  private final app.crm.risk.api.Restrictions restrictions;
+
+  /** 划转开关（R-06-03；第 7 批 Q5 A）：sys_param 里 '0' = 关，没有这一行按开；只在提交时查 */
+  public static final String KEY_ENABLED = "TRANSFER_ENABLED";
 
   /** B6-10（说明书 32 的 E-43）：找到单号但金额不一致 → 提醒邮箱"资金单状态不明"那一类，高级立即发 */
   private final app.crm.alert.api.AlertRecipients alertRecipients;
@@ -75,9 +84,13 @@ public class TransferService {
 
   public TransferService(JdbcTemplate jdbc, FundTxService funds, WalletOps wallets, MtSync mt, MtGatewayClient gateway,
       Customers customers, DocNoAllocator docNo, Audit audit, Clock clock, PlatformTransactionManager txm,
-      app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer) {
+      app.crm.alert.api.AlertRecipients alertRecipients, app.crm.notify.api.TemplateMailer mailer, RestoreGate restore, SysParams params,
+      @org.springframework.context.annotation.Lazy app.crm.risk.api.Restrictions restrictions) {
+    this.restrictions = restrictions;
     this.alertRecipients = alertRecipients;
     this.mailer = mailer;
+    this.restore = restore;
+    this.params = params;
     this.jdbc = jdbc;
     this.funds = funds;
     this.wallets = wallets;
@@ -103,8 +116,24 @@ public class TransferService {
         inFlight.setScale(2, RoundingMode.HALF_UP), max);
   }
 
+  /**
+   * 划转、互转提交前的两道开关（B7-2）：恢复数据待确认 → 409 RESTORE_PENDING；划转开关关 → 409 TRANSFER_DISABLED（R-06-03）。
+   * 放在提交的第一句：被拦下的不建单、不冻结、不调网关。
+   * 第 7 批 B7-5（R-43-08）：客户有"恢复后差异"限制 → 409 RESTORE_DIFF（限制出金、划转、互转；孤儿差异全部处理完由系统撤）。
+   */
+  void requireSubmitOpen(long customerId) {
+    restore.requireOpen("划转");
+    if ("0".equals(params.get(KEY_ENABLED).orElse("1"))) {
+      throw new BizException(409, "TRANSFER_DISABLED", "划转暂停，请稍后再试");
+    }
+    if (restrictions.active(customerId, app.crm.risk.api.Restrictions.RESTORE_DIFF)) {
+      throw new BizException(409, "RESTORE_DIFF", "账户有恢复数据后的差异待处理，暂时不能划转，请联系客服");
+    }
+  }
+
   /** 钱包 → MT5：一个事务建单 + freeze；网关断开不建单。 */
   public FundTx walletToMt5(long customerId, long login, BigDecimal amount, String requestId) {
+    requireSubmitOpen(customerId);
     requireOwned(customerId, login);
     requireAmount(amount);
     requireRequest(requestId);
@@ -117,6 +146,7 @@ public class TransferService {
 
   /** MT5 → 钱包：先算最多可转，建单不动钱包；完成才 credit（先还欠款）。 */
   public FundTx mt5ToWallet(long customerId, long login, BigDecimal amount, String requestId) {
+    requireSubmitOpen(customerId);
     requireOwned(customerId, login);
     requireAmount(amount);
     requireRequest(requestId);
@@ -151,6 +181,7 @@ public class TransferService {
     FundTx created;
     try {
       created = tx.execute(s -> {
+        customers.lockForUpdate(customerId); // #177 方向 B：客户行 → 资金单 → 钱包
         FundTx f = funds.createInTx(cmd);
         wallets.freeze(customerId, "MAIN", cmd.amount(), f.id());
         return f;
@@ -174,14 +205,29 @@ public class TransferService {
 
   /** 原子认领：只有 PENDING 能改成 PROCESSING；已经发过的单不再调网关。 */
   boolean claim(long id) {
+    return claim(id, false);
+  }
+
+  /**
+   * 认领；{@code afterRestore} 为真时（B7-4 恢复确认后）锁后还要求这张单仍标着待核对，并在<b>同一事务</b>里清掉标记（#159 审查 🟡1）：
+   * 清标记和改处理中、记发出时刻一起提交，之后崩了也是"处理中、有发出时刻"，由现有的超时转状态不明 → 按单号查 MT5 接住，不会停在没人管的待发。
+   */
+  private boolean claim(long id, boolean afterRestore) {
+    // B7-2：恢复数据待确认，不认领、不发（单子留在待发，划转和互转两腿都只从这里发）
+    if (restore.pending()) return false;
     boolean[] claimed = {false};
     tx.executeWithoutResult(s -> {
-      List<String> rows = jdbc.queryForList("SELECT status FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", String.class, id);
+      List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, restore_check FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", id);
       if (rows.isEmpty()) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
-      if (!FundTxStatus.PENDING.name().equals(rows.get(0))) return;
-      funds.transition(id, FundTxStatus.PROCESSING, Audit.Actor.system(), "发送到 MT5");
+      if (!FundTxStatus.PENDING.name().equals(rows.get(0).get("status"))) return;
+      if (afterRestore && !"PENDING_CHECK".equals(rows.get(0).get("restore_check"))) return;
+      funds.transition(id, FundTxStatus.PROCESSING, Audit.Actor.system(), afterRestore ? "恢复确认后发送到 MT5" : "发送到 MT5");
       LocalDateTime now = ClockConfig.utc(clock);
-      jdbc.update("UPDATE fund_tx SET sent_at_utc=?, updated_at=? WHERE id=?", now, now, id);
+      if (afterRestore) {
+        jdbc.update("UPDATE fund_tx SET sent_at_utc=?, restore_check='NONE', restore_query_fails=0, updated_at=? WHERE id=?", now, now, id);
+      } else {
+        jdbc.update("UPDATE fund_tx SET sent_at_utc=?, updated_at=? WHERE id=?", now, now, id);
+      }
       claimed[0] = true;
     });
     return claimed[0];
@@ -190,6 +236,11 @@ public class TransferService {
   /** 发送（调用前已经提交了冻结 / 建单）；网络调用不在事务里。 */
   FundTx dispatch(long id) {
     if (!claim(id)) return funds.byId(id);
+    return send(id);
+  }
+
+  /** 已认领（处理中）的单发 MT5 并结算结果 */
+  private FundTx send(long id) {
     FundTx f = funds.byId(id);
     GatewayResult r;
     try {
@@ -203,53 +254,63 @@ public class TransferService {
 
   /** 结算一次网关结果；先锁 fund_tx 行，再动钱包（锁顺序：客户行 → 资金单 → 钱包）。 */
   FundTx apply(long id, GatewayResult result, String dealTicket) {
+    Long cid = customerOf(id);
     return tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（结果通知写站内信；钱包先还欠款也写站内信）。客户号建单后不变，事务外读
+      if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
-      if (result.done()) return done(f, dealTicket);
-      if (result.refused()) return refused(f, result.retcode());
-      return unknown(f);
+      // 规则 15 #3（crm-rule15-legacy#1 PR②）两段式：先把三条分支要加的锁、要写的都做完（改状态用锁住的这一份 transitionLocked），
+      // 再读回资金单、发站内信。锁顺序检查把各分支按源码先后都算走到：以前"完成"分支读回 / 发通知排在"拒绝"分支解冻（锁钱包）之前
+      WalletOps.State[] state = {null};
+      boolean changed;
+      if (result.done()) changed = done(f, dealTicket, state);
+      else if (result.refused()) changed = refused(f, result.retcode());
+      else changed = unknown(f);
+      if (!changed) return f;
+      FundTx after = funds.byId(id);
+      if (result.done()) notifySuccess(after, state[0]);
+      else if (result.refused()) notifyFailed(after, result.retcode());
+      return after;
     });
   }
 
-  private FundTx done(FundTx f, String dealTicket) {
-    if (f.status() == FundTxStatus.DONE) return f;
+  /** 第一段：钱包 + 改完成；没改（状态不对）返回 false */
+  private boolean done(FundTx f, String dealTicket, WalletOps.State[] state) {
+    if (f.status() == FundTxStatus.DONE) return false;
     if (f.status() != FundTxStatus.PROCESSING && f.status() != FundTxStatus.UNKNOWN && f.status() != FundTxStatus.MANUAL) {
-      return f;
+      return false;
     }
-    WalletOps.State state = null;
     if (f.type() == FundTxType.WALLET_TO_MT5) {
-      state = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
+      state[0] = wallets.settleFrozen(f.customerId(), "MAIN", f.amount(), f.id());
     } else if (f.type() == FundTxType.MT5_TO_WALLET) {
-      state = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
+      state[0] = wallets.credit(f.customerId(), "MAIN", f.amount(), f.id());
     }
-    FundTx done = funds.transition(f.id(), FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
+    funds.transitionLocked(f, FundTxStatus.DONE, Audit.Actor.system(), "MT5 完成");
     if (dealTicket != null) {
       jdbc.update("UPDATE fund_tx SET mt5_deal=?, updated_at=? WHERE id=?", dealTicket, ClockConfig.utc(clock), f.id());
-      done = funds.byId(f.id());
     }
-    notifySuccess(done, state);
-    return done;
+    return true;
   }
 
-  private FundTx refused(FundTx f, String retcode) {
-    if (f.status() != FundTxStatus.PROCESSING) return f;
+  /** 第一段：解冻 + 改失败；没改返回 false */
+  private boolean refused(FundTx f, String retcode) {
+    if (f.status() != FundTxStatus.PROCESSING) return false;
     if (f.type() == FundTxType.WALLET_TO_MT5) {
       wallets.unfreeze(f.customerId(), "MAIN", f.amount(), f.id());
     }
     FundTxStatus to = f.type() == FundTxType.WALLET_TO_MT5 ? FundTxStatus.FAILED_VOID : FundTxStatus.FAILED;
-    FundTx failed = funds.transition(f.id(), to, Audit.Actor.system(), "MT5 明确拒绝" + (retcode == null ? "" : "：" + retcode));
-    notifyFailed(failed, retcode);
-    return failed;
+    funds.transitionLocked(f, to, Audit.Actor.system(), "MT5 明确拒绝" + (retcode == null ? "" : "：" + retcode));
+    return true;
   }
 
-  private FundTx unknown(FundTx f) {
-    if (f.status() == FundTxStatus.UNKNOWN || f.status() == FundTxStatus.MANUAL) return f;
-    if (f.status() != FundTxStatus.PROCESSING) return f;
-    FundTx u = funds.transition(f.id(), FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
+  private boolean unknown(FundTx f) {
+    if (f.status() == FundTxStatus.UNKNOWN || f.status() == FundTxStatus.MANUAL) return false;
+    if (f.status() != FundTxStatus.PROCESSING) return false;
+    funds.transitionLocked(f, FundTxStatus.UNKNOWN, Audit.Actor.system(), "MT5 状态不明");
     jdbc.update("UPDATE fund_tx SET unknown_at_utc=COALESCE(unknown_at_utc, ?), updated_at=? WHERE id=?",
         ClockConfig.utc(clock), ClockConfig.utc(clock), f.id());
-    return u;
+    return true;
   }
 
   /** 状态不明超过 30 秒改 UNKNOWN；由调度器每分钟跑。 */
@@ -339,6 +400,92 @@ public class TransferService {
     return n;
   }
 
+  // ------------------------------------------------------------------ 第 7 批 B7-4：恢复确认后发待发的划转（两个方向）
+
+  /** 恢复确认后查 MT5 连续失败几次转人工（R-43-05） */
+  static final int RESTORE_QUERY_TRIES = 3;
+
+  /** 恢复确认后要发的划转：待发、标了待核对（restore_check = PENDING_CHECK），按建单先后；只读 */
+  public List<Long> restorePendingIds() {
+    return jdbc.queryForList("SELECT id FROM fund_tx WHERE type IN " + W2M_M2W + " AND status='PENDING' AND restore_check='PENDING_CHECK' ORDER BY id",
+        Long.class);
+  }
+
+  /** 恢复确认后发一张待发划转的结果 */
+  public enum Resumed { DONE_FOUND, SENT, MANUAL, RETRY, SKIPPED }
+
+  /**
+   * 恢复确认后发一张待发划转（R-43-05 ③、技术方案 8.7 续"会动 MT5 的单"、AC-43-10）：发前先按 {@code CRM#单号} 查 MT5，时间段 [建单 − 1 小时, 现在]。
+   * <ul>
+   *   <li>查到金额一致的 → 认领成处理中、按已完成结算（不再发，余额不再加）；</li>
+   *   <li>查到同单号但金额不一致 → 不发，转待人工（MANUAL，进财务待办）；</li>
+   *   <li>查不到 → 认领（同一事务清掉标记）、发；</li>
+   *   <li>查询失败 → 不发、下一轮再查，连续 {@value #RESTORE_QUERY_TRIES} 轮失败转待人工。</li>
+   * </ul>
+   * 查询、发送都在事务外；认领、转人工都锁资金单行、锁后重看状态和标记。
+   */
+  public Resumed resumeAfterRestore(long id) {
+    FundTx f = funds.byId(id);
+    if (f == null || f.status() != FundTxStatus.PENDING || (f.type() != FundTxType.WALLET_TO_MT5 && f.type() != FundTxType.MT5_TO_WALLET)) return Resumed.SKIPPED;
+    List<Map<String, Object>> deals;
+    try {
+      Instant from = f.createdAt().toInstant(ZoneOffset.UTC).minusSeconds(3600);
+      deals = gateway.findBalanceDeals(f.login(), DocNo.mt5Comment(f.txNo()), from, clock.instant());
+    } catch (RuntimeException e) {
+      int fails = tx.execute(s -> {
+        jdbc.update("UPDATE fund_tx SET restore_query_fails = restore_query_fails + 1, updated_at=? WHERE id=? AND status='PENDING' AND restore_check='PENDING_CHECK'",
+            ClockConfig.utc(clock), id);
+        Integer n = jdbc.queryForObject("SELECT restore_query_fails FROM fund_tx WHERE id=?", Integer.class, id);
+        return n == null ? 0 : n;
+      });
+      if (fails >= RESTORE_QUERY_TRIES && toRestoreManual(id, "恢复确认后按 CRM# 查 MT5 连续 " + fails + " 次失败，转人工")) return Resumed.MANUAL;
+      return Resumed.RETRY;
+    }
+    Map<String, Object> match = null;
+    boolean sameNoOtherAmount = false;
+    for (Map<String, Object> d : deals) {
+      Object action = value(d, "action");
+      if (action != null && !"2".equals(String.valueOf(action))) continue;
+      if (matches(f, d)) {
+        match = d;
+        break;
+      }
+      sameNoOtherAmount = true;
+    }
+    if (match != null) {
+      // MT5 已经有这一笔（备份后发过）：认领成处理中再按已完成结算，不再发
+      if (!claim(id, true)) return Resumed.SKIPPED; // 同一事务清标记（崩了由超时转状态不明 → 按单号查接住）
+      Object ticket = value(match, "ticket");
+      apply(id, new GatewayResult("DONE", "0", null, false, false), ticket == null ? null : String.valueOf(ticket));
+      return Resumed.DONE_FOUND;
+    }
+    if (sameNoOtherAmount) {
+      return toRestoreManual(id, "恢复确认后在 MT5 找到同单号但金额不一致，不发，转人工") ? Resumed.MANUAL : Resumed.SKIPPED;
+    }
+    if (!claim(id, true)) return Resumed.SKIPPED;
+    FundTx after = send(id);
+    return after != null && after.status() != FundTxStatus.PENDING ? Resumed.SENT : Resumed.SKIPPED;
+  }
+
+  /**
+   * 转人工（#159 审查 🟡1）：待发 → <b>待人工</b>（MANUAL，没发过、没有发出时刻），清掉待核对标记，高危审计一条（经办人系统）。
+   * 之后走现有人工出口：财务待办（FundManualTodoSource 按 MANUAL 出）、资金单"标完成 / 标失败"（ZJ-04）；按单号查的定时任务只查发出过的，不碰它。
+   */
+  private boolean toRestoreManual(long id, String why) {
+    Boolean ok = tx.execute(s -> {
+      List<Map<String, Object>> rows = jdbc.queryForList("SELECT status, restore_check FROM fund_tx f WHERE f.id=? FOR UPDATE OF f", id);
+      if (rows.isEmpty() || !FundTxStatus.PENDING.name().equals(rows.get(0).get("status")) || !"PENDING_CHECK".equals(rows.get(0).get("restore_check"))) {
+        return false;
+      }
+      funds.transition(id, FundTxStatus.MANUAL, Audit.Actor.system(), why);
+      jdbc.update("UPDATE fund_tx SET restore_check='NONE', updated_at=? WHERE id=?", ClockConfig.utc(clock), id);
+      audit.write(new Audit.Entry(Audit.Actor.system(), AuditQuery.FUNDS, "fund_tx", String.valueOf(id), "恢复确认后转人工", Map.of("status", "PENDING"),
+          Map.of("status", "MANUAL"), null, null, why, true));
+      return true;
+    });
+    return Boolean.TRUE.equals(ok);
+  }
+
   static boolean matches(FundTx f, Map<String, Object> d) {
     Object action = value(d, "action");
     if (action != null && !"2".equals(String.valueOf(action))) return false;
@@ -360,6 +507,12 @@ public class TransferService {
   }
 
   /** 锁任意 fund_tx 行；调账审批复用（LockOrder.SITES 已把本方法登记为「资金单」层）。锁到的那一行直接映射成 FundTx，锁后不再普通读。 */
+  /** 资金单的客户号（事务外普通读；资金单的客户号建单后不变），没有这张单返回 null */
+  Long customerOf(long id) {
+    List<Long> l = jdbc.queryForList("SELECT customer_id FROM fund_tx WHERE id=?", Long.class, id);
+    return l.isEmpty() ? null : l.get(0);
+  }
+
   public FundTx lock(long id) {
     List<FundTx> rows = jdbc.query("SELECT " + FundTxServiceImpl.COLS + " FROM fund_tx f WHERE f.id=? FOR UPDATE OF f",
         FundTxServiceImpl::mapRow, id);
@@ -540,7 +693,10 @@ public class TransferService {
   public Map<String, Object> markDone(AdminContext ctx, long id, String reason) {
     String why = requireReason(reason);
     checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/mark-done");
+    Long cid = customerOf(id);
     FundTx done = tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（结果通知写站内信；钱包先还欠款也写站内信）。客户号建单后不变，事务外读
+      if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);
@@ -561,7 +717,10 @@ public class TransferService {
   public Map<String, Object> markFailed(AdminContext ctx, long id, String reason) {
     String why = requireReason(reason);
     checkVisible(ctx, id, "POST /api/admin/funds/transfers/{id}/mark-failed");
+    Long cid = customerOf(id);
     FundTx failed = tx.execute(s -> {
+      // #177 方向 B：第一步锁客户行（结果通知写站内信；钱包先还欠款也写站内信）。客户号建单后不变，事务外读
+      if (cid != null) customers.lockForUpdate(cid);
       FundTx f = lock(id);
       if (f == null) throw new BizException(404, FundTxService.FUND_TX_NOT_FOUND, "资金单不存在");
       requireManualTransferSupported(f);

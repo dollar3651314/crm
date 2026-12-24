@@ -270,7 +270,8 @@ class ApprovalCenterTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("AC-16-57 不能审自己发起的单：发起人领取、通过都是 403\"不能审自己发起的单\"，单子不变；超管发起的也一样；角标不算自己发起的")
+  @DisplayName("AC-16-57 不能审自己发起的单：非管理员发起人领取 403\"不能审自己发起的单\"，单子、审计、提醒都不变；角标不算自己发起的。"
+      + "Amos 12-23 改：管理员（超管）自己发起的可以自己领取、通过、驳回，审计标\"管理员单人完成\"，通过发高级提醒")
   void AC_16_57_不能审自己发起的单() throws Exception {
     Who o1 = who("op", "运营O1");
     Who sa1 = who("sa", "超管SA1");
@@ -278,22 +279,76 @@ class ApprovalCenterTest extends ApprovalTestSupport {
     long badgeBefore = getOk("/api/admin/approvals/badge", o1).get("n").asLong();
     long mine = newApproval(o1);
     assertThat(getOk("/api/admin/approvals/badge", o1).get("n").asLong()).as("自己发起的不算进角标").isEqualTo(badgeBefore);
-    long saOwn = newApproval(sa1);
-    for (Object[] c : new Object[][] {{o1, mine}, {sa1, saOwn}}) {
-      Who w = (Who) c[0];
-      long id = (long) c[1];
-      long a = audits(id);
-      post("/api/admin/approvals/" + id + "/claim", w).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SELF_INITIATED"))
-          .andExpect(jsonPath("$.message").value("不能审自己发起的单"));
-      assertThat(statusOf(id)).isEqualTo("PENDING");
-      assertThat(claimedBy(id)).isNull();
-      assertThat(audits(id)).isEqualTo(a);
-      assertThat(getOk("/api/admin/approvals/" + id, w).get("why").asString()).isEqualTo("SELF_INITIATED");
-    }
+    long a = audits(mine);
+    long alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class);
+    post("/api/admin/approvals/" + mine + "/claim", o1).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SELF_INITIATED"))
+        .andExpect(jsonPath("$.message").value("不能审自己发起的单"));
+    assertThat(statusOf(mine)).isEqualTo("PENDING");
+    assertThat(claimedBy(mine)).isNull();
+    assertThat(audits(mine)).isEqualTo(a);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class)).isEqualTo(alerts);
+    assertThat(getOk("/api/admin/approvals/" + mine, o1).get("why").asString()).isEqualTo("SELF_INITIATED");
     post("/api/admin/approvals/" + mine + "/claim", o2).andExpect(status().isOk());
     post("/api/admin/approvals/" + mine + "/approve", o2).andExpect(status().isOk());
-    post("/api/admin/approvals/" + saOwn + "/claim", o2).andExpect(status().isOk());
+    assertThat(afterOf(mine, "通过")).doesNotContain("管理员单人完成");
+    String mineNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, mine);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, "ADMIN_ALONE:" + mineNo)).as("别人审的不发").isZero();
+
+    // 超管审别人发起的：照常两个人，不标"管理员单人完成"、不发提醒
+    long other = newApproval(o1);
+    post("/api/admin/approvals/" + other + "/claim", sa1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + other + "/approve", sa1).andExpect(status().isOk());
+    assertThat(afterOf(other, "领取")).doesNotContain("管理员单人完成");
+    assertThat(afterOf(other, "通过")).doesNotContain("管理员单人完成");
+    String otherNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, other);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, "ADMIN_ALONE:" + otherNo)).as("超管审别人的不发").isZero();
+
+    long saOwn = newApproval(sa1);
+    JsonNode d = getOk("/api/admin/approvals/" + saOwn, sa1);
+    assertThat(d.get("canAct").asBoolean()).isTrue();
+    post("/api/admin/approvals/" + saOwn + "/claim", sa1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + saOwn + "/approve", sa1).andExpect(status().isOk());
+    assertThat(statusOf(saOwn)).isEqualTo("APPROVED");
+    assertThat(afterOf(saOwn, "领取")).contains("管理员单人完成");
+    assertThat(afterOf(saOwn, "通过")).contains("管理员单人完成");
+    String saNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, saOwn);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ? AND level = 'HIGH'", Long.class, "ADMIN_ALONE:" + saNo)).isEqualTo(1);
+
+    long saRej = newApproval(sa1);
+    post("/api/admin/approvals/" + saRej + "/claim", sa1).andExpect(status().isOk());
+    post("/api/admin/approvals/" + saRej + "/reject", sa1, Map.of("reason", "自己撤掉")).andExpect(status().isOk());
+    assertThat(statusOf(saRej)).isEqualTo("REJECTED");
+    assertThat(afterOf(saRej, "驳回")).contains("管理员单人完成");
+    String rejNo = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, saRej);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, "ADMIN_ALONE:" + rejNo)).as("驳回不发提醒").isZero();
   }
+
+  @Test
+  @DisplayName("#169 复审（顺带补）：超管自己发起、领取后被降级成运营再点通过 → 403 SELF_INITIATED（按当时的身份判，不是领取时的），单子仍是审核中、不发管理员单人完成提醒、没有通过审计")
+  void 超管领取后被降级不能再自审() throws Exception {
+    Who sa = who("sa", "超管SA降级");
+    long id = newApproval(sa);
+    post("/api/admin/approvals/" + id + "/claim", sa).andExpect(status().isOk());
+    String no = jdbc.queryForObject("SELECT approval_no FROM approval WHERE id = ?", String.class, id);
+    long alerts = jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class);
+    long passes = jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'", Long.class,
+        String.valueOf(id));
+    // 领取之后被降级（运营 op 照样有测试类型的审核权限，所以领取没被释放）
+    jdbc.update("UPDATE staff SET role_id = ? WHERE id = ?", roleId("op"), sa.id());
+    post("/api/admin/approvals/" + id + "/approve", sa).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("SELF_INITIATED"));
+    assertThat(statusOf(id)).isEqualTo("CLAIMED");
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert", Long.class)).as("提醒不多").isEqualTo(alerts);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mt_alert WHERE open_key = ?", Long.class, "ADMIN_ALONE:" + no)).isZero();
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = '通过'", Long.class,
+        String.valueOf(id))).isEqualTo(passes);
+  }
+
+  /** 这张单最近一条某动作的审计 after */
+  String afterOf(long id, String action) {
+    return jdbc.queryForObject("SELECT CAST(after_json AS CHAR) FROM audit_log WHERE object_type = 'approval' AND object_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+        String.class, String.valueOf(id), action);
+  }
+
 
   @Test
   @DisplayName("AC-16-03 撤回：发起人在待领取时撤回 → 已撤回；审批人再点领取 → 409\"单子已撤回\"；已被领取时撤不回（测试类型默认规则）；不是发起人撤不了。被拒都不改状态、不记审计")

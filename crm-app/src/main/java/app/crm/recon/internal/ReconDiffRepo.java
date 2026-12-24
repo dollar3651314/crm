@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -19,10 +20,12 @@ class ReconDiffRepo implements ReconDiffs {
 
   private final JdbcTemplate jdbc;
   private final Clock clock;
+  private final ApplicationEventPublisher events;
 
-  ReconDiffRepo(JdbcTemplate jdbc, Clock clock) {
+  ReconDiffRepo(JdbcTemplate jdbc, Clock clock, ApplicationEventPublisher events) {
     this.jdbc = jdbc;
     this.clock = clock;
+    this.events = events;
   }
 
   @Override
@@ -33,6 +36,8 @@ class ReconDiffRepo implements ReconDiffs {
     if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
     if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
     if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+    // 插 / 撞上已有差异的外键给客户行加共享锁（#177 方向 B）；认不出客户的（customer_id 空）不锁客户行
+    if (d.customerId() != null) app.crm.customer.api.CustomerLocks.requireHeld(d.customerId(), "记对账差异 recon_diff");
     LocalDateTime now = ClockConfig.utc(clock);
     // 新插：影响 1 行；已有、更新了 last_seen / seen_count：影响 2 行（MySQL 的约定，seen_count 每次都变，所以不会是 0）
     int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
@@ -40,6 +45,25 @@ class ReconDiffRepo implements ReconDiffs {
             + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)"
             + " ON DUPLICATE KEY UPDATE last_seen_at_utc = ?, seen_count = seen_count + 1",
         d.serverDay(), d.party(), d.type(), d.refNo(), d.customerId(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
+        clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now);
+    return n == 1;
+  }
+
+  @Override
+  public boolean recordWithoutCustomer(NewDiff d) {
+    Objects.requireNonNull(d, "diff");
+    if (d.customerId() != null) throw new IllegalArgumentException("recordWithoutCustomer 只给认不出客户的差异用");
+    if (d.serverDay() == null) throw new IllegalArgumentException("差异的服务器日不能为空");
+    if (d.party() == null || !PARTIES.contains(d.party())) throw new IllegalArgumentException("对账方只许 " + PARTIES);
+    if (d.type() == null || d.type().isBlank() || d.type().length() > 32) throw new IllegalArgumentException("差异类型不能为空、最多 32 字");
+    if (d.refNo() == null || d.refNo().isBlank() || d.refNo().length() > 128) throw new IllegalArgumentException("关联号不能为空、最多 128 字");
+    if (d.partyAmountRaw() != null && d.partyAmountRaw().length() > 64) throw new IllegalArgumentException("对方金额原文最多 64 字");
+    LocalDateTime now = ClockConfig.utc(clock);
+    int n = jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, fund_tx_id, crm_amount, party_amount,"
+            + " party_amount_raw, detail, status, found_at_utc, last_seen_at_utc, seen_count, login, crm_volume_raw, party_volume_raw, ib_id)"
+            + " VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,1,?,?,?,?)"
+            + " ON DUPLICATE KEY UPDATE last_seen_at_utc = ?, seen_count = seen_count + 1",
+        d.serverDay(), d.party(), d.type(), d.refNo(), d.fundTxId(), d.crmAmount(), d.partyAmount(), d.partyAmountRaw(),
         clip(d.detail(), 500), OPEN, now, now, d.login(), d.crmVolumeRaw(), d.partyVolumeRaw(), d.ibId(), now);
     return n == 1;
   }
@@ -54,15 +78,24 @@ class ReconDiffRepo implements ReconDiffs {
   }
 
   @Override
-  public boolean beginAdjustment(long diffId, long customerId, long staffId) {
+  public boolean beginAdjustment(long diffId, long customerId, long staffId, boolean admin) {
     return jdbc.update("UPDATE recon_diff SET status=?, wait_since_utc=?, reminded_day=NULL"
         + " WHERE id=? AND status=? AND claimed_by=? AND adjustment_fund_tx_id IS NULL"
         // 佣金类只认按 IB 拆的（扣回对象 ib_id，整笔一条为空不能扣）；客户核对在事务外按 ib_id 找 IB 的客户做（ib_id 写入后不变）。别的类型按差异上的客户
         + " AND ((diff_type IN (?, ?) AND ib_id IS NOT NULL) OR (diff_type NOT IN (?, ?) AND customer_id=?))"
         // B6-5：出金退回后又付的，先改判已完成才能扣回（R-05-16）；B6-6：划转"MT5 有、crm 没完成"先改判完成才能扣回 / 补加
-        + " AND (diff_type NOT IN (?, ?) OR handle_method = ?)",
+        + " AND (diff_type NOT IN (?, ?) OR handle_method = ?)"
+        // 第 7 批 B7-5 #161 复审：导入这条孤儿付款的人不能发起扣回
+        + " AND (diff_type <> ? OR ? OR ((recorded_by IS NULL OR recorded_by <> ?) AND (party_status_by IS NULL OR party_status_by <> ?)))",
         WAITING_ADJUSTMENT, ClockConfig.utc(clock), diffId, PROCESSING, staffId, DEAL_MISSING, VOLUME_MISMATCH, DEAL_MISSING, VOLUME_MISMATCH,
-        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE) > 0;
+        customerId, PAYOUT_PAID_AFTER_REFUND, CRM_NOT_DONE, METHOD_REJUDGE, RESTORE_ORPHAN_PAYOUT, admin, staffId, staffId) > 0;
+  }
+
+  @Override
+  public boolean importedBy(long diffId, long staffId) {
+    Long n = jdbc.queryForObject("SELECT COUNT(*) FROM recon_diff WHERE id=? AND diff_type=? AND (recorded_by=? OR party_status_by=?)", Long.class,
+        diffId, RESTORE_ORPHAN_PAYOUT, staffId, staffId);
+    return n != null && n > 0;
   }
 
   @Override
@@ -74,9 +107,11 @@ class ReconDiffRepo implements ReconDiffs {
 
   @Override
   public void finishAdjustment(long diffId, long fundTxId, String method) {
-    jdbc.update("UPDATE recon_diff SET status=?, handled_by=claimed_by, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?"
+    int n = jdbc.update("UPDATE recon_diff SET status=?, handled_by=claimed_by, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?"
         + " WHERE id=? AND adjustment_fund_tx_id=? AND status=?",
         DONE, ClockConfig.utc(clock), method, fundTxId, diffId, fundTxId, WAITING_ADJUSTMENT);
+    // B7-5：孤儿差异标已处理后，提交后另开事务看要不要撤"恢复后差异"限制（不是孤儿差异的，监听那边直接跳过）
+    if (n == 1) events.publishEvent(new RestoreOrphanSettled(diffId));
   }
 
   @Override
@@ -88,9 +123,26 @@ class ReconDiffRepo implements ReconDiffs {
 
   @Override
   public boolean finishMakeup(long diffId, long staffId, long fundTxId) {
-    return jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?, fund_tx_id=?"
-        + " WHERE id=? AND party=? AND diff_type=? AND status=? AND claimed_by=?",
-        DONE, staffId, ClockConfig.utc(clock), METHOD_MAKEUP, fundTxId, fundTxId, diffId, PARTY_TOPUP, TOPUP_MISSING, PROCESSING, staffId) == 1;
+    boolean ok = jdbc.update("UPDATE recon_diff SET status=?, handled_by=?, handled_at_utc=?, handle_method=?, handle_fund_tx_id=?, fund_tx_id=?"
+        + " WHERE id=? AND party=? AND diff_type IN (?, ?) AND status=? AND claimed_by=?",
+        DONE, staffId, ClockConfig.utc(clock), METHOD_MAKEUP, fundTxId, fundTxId, diffId, PARTY_TOPUP, TOPUP_MISSING, RESTORE_ORPHAN_DEPOSIT, PROCESSING,
+        staffId) == 1;
+    // B7-5：恢复后孤儿入金补单了结（少拿钱的一方，本来不加限制；统一发事件，监听那边按客户判）
+    if (ok) events.publishEvent(new RestoreOrphanSettled(diffId));
+    return ok;
+  }
+
+  @Override
+  public java.util.Set<Long> lockImporters(long diffId) {
+    java.util.Set<Long> out = new java.util.HashSet<>();
+    jdbc.query("SELECT d.diff_type, d.recorded_by, d.party_status_by FROM recon_diff d WHERE d.id=? FOR UPDATE OF d", rs -> {
+      if (!RESTORE_ORPHAN_PAYOUT.equals(rs.getString(1))) return;
+      Long a = rs.getObject(2, Long.class);
+      Long b = rs.getObject(3, Long.class);
+      if (a != null) out.add(a);
+      if (b != null) out.add(b);
+    }, diffId);
+    return java.util.Set.copyOf(out);
   }
 
   @Override
@@ -103,6 +155,13 @@ class ReconDiffRepo implements ReconDiffs {
   @Override
   public Long openDiff(long customerId, String type, String refNo) {
     var ids = jdbc.queryForList("SELECT id FROM recon_diff WHERE customer_id=? AND diff_type=? AND ref_no=? AND status<>? ORDER BY id LIMIT 1",
+        Long.class, customerId, type, refNo, DONE);
+    return ids.isEmpty() ? null : ids.get(0);
+  }
+
+  @Override
+  public Long openDiffLocked(long customerId, String type, String refNo) {
+    var ids = jdbc.queryForList("SELECT d.id FROM recon_diff d WHERE d.customer_id=? AND d.diff_type=? AND d.ref_no=? AND d.status<>? ORDER BY d.id FOR SHARE OF d",
         Long.class, customerId, type, refNo, DONE);
     return ids.isEmpty() ? null : ids.get(0);
   }

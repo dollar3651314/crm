@@ -164,16 +164,6 @@ public class DocCrypto {
     }
   }
 
-  /** 当前写入用的版本号 */
-  public int currentVersion() {
-    return current;
-  }
-
-  /** 某个版本在不在（读旧数据、重加密时用） */
-  public boolean hasVersion(int version) {
-    return keys.containsKey(version);
-  }
-
   /** 加密一段文本（证件号）。 */
   public byte[] encrypt(long customerId, String plain) {
     byte[] key = keys.get(current);
@@ -296,6 +286,81 @@ public class DocCrypto {
     } catch (GeneralSecurityException | IOException e) {
       throw new IllegalStateException("证件文件解密失败", e);
     }
+  }
+
+  // ---- 第 7 批 B7-6：密钥版本的"已知答案"校验样本（技术方案 13.6；doc_key_check 表）----
+
+  /** 校验样本的明文：固定、不含任何客户信息（每个版本带上版本号，样本挪到别的版本名下也对不上） */
+  static String checkSamplePlain(int version) {
+    return "crm-doc-key-check:v" + version;
+  }
+
+  /** 配置里有的全部密钥版本（从小到大） */
+  public java.util.SortedSet<Integer> versions() {
+    return new java.util.TreeSet<>(keys.keySet());
+  }
+
+  /** 用指定版本加密校验样本（格式同证件号密文：版本字节 + nonce + 密文和标签；附加认证数据绑"校验样本 + 版本"） */
+  public byte[] encryptCheckSample(int version) {
+    byte[] key = keys.get(version);
+    if (key == null) throw new IllegalStateException("没有密钥版本 v" + version);
+    byte[] nonce = randomBytes(NONCE);
+    try {
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, nonce));
+      c.updateAAD(checkAad(version));
+      byte[] ct = c.doFinal(checkSamplePlain(version).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      return ByteBuffer.allocate(1 + NONCE + ct.length).put((byte) version).put(nonce).put(ct).array();
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("校验样本加密失败", e);
+    }
+  }
+
+  /** 校验样本的 HMAC（十六进制）：用 CRM_DOC_HMAC_KEY 算样本明文，和盲索引同一把密钥 */
+  public String checkSampleHmac(int version) {
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
+      return HEX.formatHex(mac.doFinal(checkSamplePlain(version).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("校验样本 HMAC 计算失败", e);
+    }
+  }
+
+  /** 一个版本的校验结果（只有结论，不带任何密钥、明文） */
+  public enum KeyCheck {
+    /** 解开了、明文对、HMAC 对 */
+    PASS,
+    /** 配置里没有这个版本的密钥 */
+    NO_KEY,
+    /** 解不开（密钥不对或样本被改过） */
+    DECRYPT_FAILED,
+    /** 解开了，但用现在的 CRM_DOC_HMAC_KEY 算出的 HMAC 和存的不一样（HMAC 密钥不对） */
+    HMAC_MISMATCH
+  }
+
+  /** 校验一条样本：解开、比明文、比 HMAC（定长比较）。不抛异常、不打印任何值 */
+  public KeyCheck checkSample(int version, byte[] sampleEnc, String sampleHmac) {
+    byte[] key = keys.get(version);
+    if (key == null) return KeyCheck.NO_KEY;
+    if (sampleEnc == null || sampleEnc.length < 1 + NONCE + 16 || (sampleEnc[0] & 0xff) != version) return KeyCheck.DECRYPT_FAILED;
+    byte[] plain;
+    try {
+      Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+      c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, sampleEnc, 1, NONCE));
+      c.updateAAD(checkAad(version));
+      plain = c.doFinal(sampleEnc, 1 + NONCE, sampleEnc.length - 1 - NONCE);
+    } catch (GeneralSecurityException e) {
+      return KeyCheck.DECRYPT_FAILED;
+    }
+    if (!MessageDigest.isEqual(plain, checkSamplePlain(version).getBytes(java.nio.charset.StandardCharsets.UTF_8))) return KeyCheck.DECRYPT_FAILED;
+    byte[] expected = checkSampleHmac(version).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    byte[] stored = sampleHmac == null ? new byte[0] : sampleHmac.strip().toLowerCase(Locale.ROOT).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    return MessageDigest.isEqual(expected, stored) ? KeyCheck.PASS : KeyCheck.HMAC_MISMATCH;
+  }
+
+  private static byte[] checkAad(int version) {
+    return ("doc-key-check:v" + version).getBytes(java.nio.charset.StandardCharsets.UTF_8);
   }
 
   /** 盲索引以外的摘要（日志里标"已改"时用，不落值）。 */

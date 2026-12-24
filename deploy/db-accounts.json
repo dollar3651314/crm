@@ -1,0 +1,63 @@
+{
+  "_说明": [
+    "数据库账号登记表（scripts/check-db-accounts.mjs 核对；研发交付前清单\"新建数据库账号 / 加权限\"那一条，研发案例《新账号没核不该能做什么》第 2 次，C165 ③）。",
+    "每个在 deploy/compose*.yml 的 crm-mysql-accounts 里建的账号都要登记：用途；主机（CREATE USER 里 @ 后面那段，原样比，'%' 和 '10.%' 是两个账号）；密码变量和\"密码给谁\"（compose 里哪些服务的定义里出现这个变量名，出现了就等于拿到这个账号的全部权限）；",
+    "授权（compose 里 GRANT 原样，只把 \\`$${MYSQL_DATABASE}\\` 写成 `crm`、空白压成一个）；全局权限（ON *.* 的每一项）写用途和\"不加会怎样\"；",
+    "拒绝用例：至少一条实跑\"这个账号不能做什么\"的用例的位置（文件 + 文件里的一段原文），检查只核这段原文在文件里，挑的事是不是最不该做的靠审查。"
+  ],
+  "accounts": {
+    "crm_migrate": {
+      "用途": "迁移账号：只在 crm-app 启动跑 Flyway 时用；迁移跑完由它给运行账号 crm 按表授权（RuntimeGrants）",
+      "主机": "%",
+      "密码变量": "CRM_DB_MIGRATE_PASSWORD",
+      "密码给谁": ["mysql", "crm-app"],
+      "授权": ["GRANT ALL PRIVILEGES ON `crm`.* TO 'crm_migrate'@'%' WITH GRANT OPTION"],
+      "全局权限": {},
+      "拒绝用例": [
+        { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "第二道：有权限的迁移账号逐行改、删也被触发器拦" },
+        { "文件": "scripts/backup-mainflow.sh", "含": "fail \"crm_migrate 关 binlog 没有按权限被拒：$out\"" }
+      ]
+    },
+    "crm": {
+      "用途": "运行账号：crm-app 平时连库；compose 只建账号不授权，迁移跑完由 RuntimeGrants 按表授权（普通表增删改查，只增的表只有 SELECT、INSERT）",
+      "主机": "%",
+      "密码变量": "CRM_DB_PASSWORD",
+      "密码给谁": ["mysql", "crm-app"],
+      "授权": [],
+      "全局权限": {},
+      "拒绝用例": [
+        { "文件": "crm-app/src/test/java/app/crm/common/audit/AuditAppendOnlyTest.java", "含": "用运行账号（crm-app 连库的账号）直接 UPDATE、DELETE、TRUNCATE、DROP TRIGGER、DROP / ALTER / RENAME TABLE 都失败" }
+      ]
+    },
+    "crm_backup": {
+      "用途": "备份账号（第 8 批 B8-2）：crm backup 用 mysqldump 导出带 binlog 位置的一致快照、切 binlog；只读",
+      "主机": "%",
+      "密码变量": "CRM_DB_BACKUP_PASSWORD",
+      "密码给谁": ["mysql"],
+      "授权": ["GRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON `crm`.* TO 'crm_backup'@'%'", "GRANT RELOAD, REPLICATION CLIENT ON *.* TO 'crm_backup'@'%'"],
+      "全局权限": {
+        "RELOAD": "备份时 FLUSH BINARY LOGS 切 binlog、mysqldump 拿一致快照要它；不加 crm backup 切不了 binlog，增量恢复接不上",
+        "REPLICATION CLIENT": "mysqldump --source-data=2 读当前 binlog 位置（SHOW BINARY LOG STATUS）要它；不加全量里记不下 binlog 位置"
+      },
+      "拒绝用例": [
+        { "文件": "scripts/backup-mainflow.sh", "含": "echo \"✓ crm_backup 读、切 binlog 可以；DELETE / UPDATE / INSERT / DROP 都 1142 被拒\"" }
+      ]
+    },
+    "crm_restore": {
+      "用途": "恢复账号（#166 复审 🟡A）：只在 crm restore 回放 binlog 时用；能关 binlog 写库，所以密码只在 mysql 容器里",
+      "主机": "%",
+      "密码变量": "CRM_DB_RESTORE_PASSWORD",
+      "密码给谁": ["mysql"],
+      "授权": ["GRANT ALL PRIVILEGES ON `crm`.* TO 'crm_restore'@'%'", "GRANT REPLICATION_APPLIER, SESSION_VARIABLES_ADMIN, SET_ANY_DEFINER ON *.* TO 'crm_restore'@'%'"],
+      "全局权限": {
+        "REPLICATION_APPLIER": "回放 binlog 里的 BINLOG 语句要它；不加 crm restore 回放增量直接报错",
+        "SESSION_VARIABLES_ADMIN": "binlog 里带会话变量（含 sql_log_bin 等）要它；不加回放报 1227",
+        "SET_ANY_DEFINER": "备份之后迁移新建的触发器带 DEFINER=crm_migrate，回放要它；实测不加报 1227（deploy/crm 注释）"
+      },
+      "拒绝用例": [
+        { "文件": "scripts/backup-mainflow.sh", "含": "echo \"✓ crm_restore 建别的库 1044、读写 mysql.* / sys 1142、建 / 改账号 1227、授权 1044，都被拒\"" },
+        { "文件": "scripts/backup-mainflow.sh", "含": "fail \"crm-app 容器里有恢复 / 备份账号的密码变量\"" }
+      ]
+    }
+  }
+}

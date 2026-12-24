@@ -31,7 +31,7 @@ class WalletOpsContractTest extends WalletContractSupport {
   void creditRepaysPart() {
     long c = customerWithDebt();
     int before = ledger(c, MAIN).size();
-    WalletOps.State s = tx(() -> ops.credit(c, MAIN, m("50.00"), null));
+    WalletOps.State s = txLocked(c, () -> ops.credit(c, MAIN, m("50.00"), null));
     assertState(s, "30.00", "30.00", "80.00", "50.00", "0.00");
     assertWallet(c, MAIN, "30.00", "30.00", "80.00");
     assertThat(ledgerKinds(c, MAIN).subList(before, ledger(c, MAIN).size())).containsExactly("REPAY");
@@ -43,7 +43,7 @@ class WalletOpsContractTest extends WalletContractSupport {
   void creditRepaysAllThenCredits() {
     long c = customerWithDebt();
     int before = ledger(c, MAIN).size();
-    WalletOps.State s = tx(() -> ops.credit(c, MAIN, m("200.00"), null));
+    WalletOps.State s = txLocked(c, () -> ops.credit(c, MAIN, m("200.00"), null));
     assertState(s, "100.00", "30.00", "0.00", "130.00", "0.00");
     assertWallet(c, MAIN, "100.00", "30.00", "0.00");
     assertThat(ledgerKinds(c, MAIN).subList(before, ledger(c, MAIN).size())).containsExactly("REPAY", "CREDIT");
@@ -54,7 +54,7 @@ class WalletOpsContractTest extends WalletContractSupport {
   @DisplayName("credit 刚好还清欠款：只写 REPAY，余额不变")
   void creditExactlyRepays() {
     long c = customerWithDebt();
-    WalletOps.State s = tx(() -> ops.credit(c, MAIN, m("130.00"), null));
+    WalletOps.State s = txLocked(c, () -> ops.credit(c, MAIN, m("130.00"), null));
     assertState(s, "30.00", "30.00", "0.00", "130.00", "0.00");
     assertThat(ledgerKinds(c, MAIN).getLast()).isEqualTo("REPAY");
     assertLedgerChain(c, MAIN);
@@ -96,7 +96,7 @@ class WalletOpsContractTest extends WalletContractSupport {
   void unfreezeRepaysDebt() {
     long c = customerWithDebt();
     int before = ledger(c, MAIN).size();
-    WalletOps.State s = tx(() -> ops.unfreeze(c, MAIN, m("30.00"), null));
+    WalletOps.State s = txLocked(c, () -> ops.unfreeze(c, MAIN, m("30.00"), null));
     assertState(s, "0.00", "0.00", "100.00", "30.00", "0.00");
     assertWallet(c, MAIN, "0.00", "0.00", "100.00");
     assertThat(ledgerKinds(c, MAIN).subList(before, ledger(c, MAIN).size())).containsExactly("UNFREEZE", "REPAY");

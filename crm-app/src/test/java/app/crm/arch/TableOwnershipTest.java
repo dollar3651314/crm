@@ -85,11 +85,13 @@ class TableOwnershipTest {
       Map.entry("clock_sample", "common"),
       // 第 6 批 B6-7（V50）：监控计数归 common（记数的地方分在 payment、统一错误处理，判阈值的在 monitor；唯一写入口 common.monitor.MonitorCounts）
       Map.entry("monitor_count", "common"),
+      // 第 7 批 B7-6（V59）：证件密钥校验样本归 common（唯一写入口 common.crypto.DocKeyCheck，启动时补样本）
+      Map.entry("doc_key_check", "common"),
       // 第 5 批 B5-1 派工前登记（表名照第 5 批任务书（三）B5-1 写死的；归属照任务书（二）第二节：方案、版本、链路额度、方案绑定段归 rebate，
       // 在审登记、IB 上级段归 ib）
       Map.entry("rebate_plan", "rebate"), Map.entry("plan_version", "rebate"), Map.entry("plan_rule", "rebate"),
       Map.entry("chain_quota_version", "rebate"), Map.entry("chain_quota_member", "rebate"), Map.entry("chain_quota", "rebate"),
-      Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("ib_parent_log", "ib"), Map.entry("ib_application", "ib"), Map.entry("ib_move_order", "ib"),
+      Map.entry("ib_plan_binding", "rebate"), Map.entry("review_scope", "ib"), Map.entry("review_scope_gate", "ib"), Map.entry("ib_parent_log", "ib"), Map.entry("ib_application", "ib"), Map.entry("ib_move_order", "ib"),
       // 第 5 批 B5-2（V38；归属照任务书（二）第二节）：成交副本、游标、任务租约、明细、统计、日闸归 rebate；账号归属段归 ib（Q3 A，开户、改归属单经
       // ib.api.AccountAttrs 写，ib_account_owner 停写）；组变更段归 mtsync（本块只在迁移里回填第一段，新写入在 B5-5）
       Map.entry("deal_copy", "rebate"), Map.entry("deal_calc", "rebate"), Map.entry("pull_cursor", "rebate"), Map.entry("job_lease", "rebate"), Map.entry("commission_item", "rebate"),
@@ -101,6 +103,11 @@ class TableOwnershipTest {
       // 第 5 批 B5-5（V41）：夏令时结束那一小时的整小时查询读数（10.4 第 5 条），算佣拉成交时写、判"确定第二遍"时读
       Map.entry("dst_hour_query", "rebate"),
       // 第 6 批 B6-1 夜间任务链（V46）；B241 业绩日快照水位归 sales
+      // 第 7 批 B7-1 登记（V55）：恢复数据状态归 restore（只由服务器命令写 pending，应用里只读和记转换时刻）
+      Map.entry("restore_state", "restore"),
+      Map.entry("restore_confirm_log", "restore"), // 第 7 批 B7-4
+      Map.entry("restore_payout_check", "funds"),
+      Map.entry("restore_orphan_import", "recon"),
       Map.entry("nightly_day", "nightly"), Map.entry("nightly_run", "nightly"), Map.entry("nightly_alert", "nightly"), Map.entry("perf_daily_mark", "sales"),
       // 第 6 批 B6-2 对账批次（V47）
       Map.entry("recon_batch", "recon"));
@@ -169,6 +176,11 @@ class TableOwnershipTest {
 
   /** 读 Java 源码（文件名 → 源码），取出字符串和字符串相加的整串，找写表语句；只认 tables 里的名字 */
   static List<Write> writes(Map<String, String> sources, Set<String> tables) {
+    return writes(sources, tables, TableOwnershipTest::writtenTables);
+  }
+
+  /** 同上，"一段 SQL 文字里写了哪些表"换成 finder（例如 CreateBothCallersTest 只认插入） */
+  static List<Write> writes(Map<String, String> sources, Set<String> tables, java.util.function.Function<String, List<String>> finder) {
     JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
     List<JavaFileObject> objs = new ArrayList<>();
     sources.forEach((name, src) -> objs.add(new SimpleJavaFileObject(URI.create("string:///" + name), JavaFileObject.Kind.SOURCE) {
@@ -187,7 +199,7 @@ class TableOwnershipTest {
         new TreeScanner<Void, Void>() {
           void record(Tree t, String text) {
             long line = u.getLineMap().getLineNumber(pos.getStartPosition(u, t));
-            for (String table : writtenTables(text)) if (tables.contains(table)) out.add(new Write(module, table, file + ":" + line));
+            for (String table : finder.apply(text)) if (tables.contains(table)) out.add(new Write(module, table, file + ":" + line));
           }
 
           /** 字符串相加：整串拼起来（变量当 ?）；里面不是字符串的部分（方法调用的参数）照常往下找 */
