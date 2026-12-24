@@ -6,6 +6,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import app.crm.arch.LeftoverRowsGuard;
+import app.crm.arch.TestRows;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -22,6 +26,26 @@ import tools.jackson.databind.JsonNode;
 class FundListPermTest extends ApprovalTestSupport {
   static final List<String> PRESETS = List.of("sa", "cs", "op", "fn", "rk", "sl", "slm");
   static final long NO_SUCH = 987_654_321_012L;
+
+  /**
+   * 本类造的客户、员工、出金单类结束时删掉（arch/LeftoverRowsGuard，问题索引"往共用表插数据的用例没删干净"第 4 次：#131 加这个类时没删，
+   * "出金详情范围参数不绑反"为了凑 id 对齐循环建单，一次留下两百多张待审批出金单，会被别的类的全局任务捡走）。删完核对本类一行不留。
+   */
+  static LeftoverRowsGuard.Marks marks;
+
+  @BeforeAll
+  static void markRows() {
+    marks = TestRows.mark();
+  }
+
+  @AfterAll
+  static void deleteRows() {
+    LeftoverRowsGuard.Leftover left = TestRows.deleteSince(marks);
+    if (left != null) {
+      assertThat(left.counts().values()).as("清理后本类在 customer、staff、fund_tx 一行不留").allMatch(n -> n == 0);
+      assertThat(left.activeFundTx()).isEmpty();
+    }
+  }
 
   MockHttpServletResponse raw(String path, Who by) throws Exception {
     return mvc.perform(get(path).with(r -> {

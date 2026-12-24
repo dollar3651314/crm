@@ -21,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 /** B4-5：出金付款异常的用户可见行为；默认 TG-1 未上线（人工核对路径）。 */
 class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
   @Autowired
+  app.crm.funds.withdraw.WithdrawalRepo waitingRepo;
+  @Autowired
   WithdrawalPayoutService svc;
 
   @Autowired
@@ -120,7 +122,12 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     assertThat(health.checkCustomer(c).mismatches()).as("B6-7：待付款的出金算还冻着钱").isEmpty();
 
     TOPUP.available = new BigDecimal("100000.00");
+    // #145 审查：全库口径也要对上——重发一轮建的付款笔数 = 调用前库里能重发的待付款单数，不多发也不漏发；
+    // 单数直接调重发用的同一个查询（WithdrawalRepo.waitPaymentIds，同样的一轮上限 200），不另抄一份 SQL（#145 复审 🟡3）
+    long waitingBefore = waitingRepo.waitPaymentIds(200).size();
+    int createdBefore = TOPUP.created.get();
     assertThat(svc.retryWaiting()).isGreaterThanOrEqualTo(1);
+    assertThat((long) (TOPUP.created.get() - createdBefore)).as("重发一轮建的付款笔数 = 调用前库里待付款单数 %d", waitingBefore).isEqualTo(waitingBefore);
     WithdrawalPayoutOps.View sent = ops.get(v.id());
     assertThat(sent.status()).isEqualTo("PAYING");
     assertThat(sent.payoutNo()).isNotNull();
@@ -129,7 +136,11 @@ class WithdrawalPayoutErrorsDbTest extends WithdrawalPayoutContractSupport {
     FakeTopUp.Callback done = TOPUP.moveWithdrawal(sent.payoutNo(), "completed", "0xac0510", null);
     deliver(done);
     assertThat(ops.get(v.id()).status()).isEqualTo("DONE");
-    assertThat(TOPUP.created.get()).isEqualTo(1);
+    // 只数本单的付款（crm-leftover-rows#2）：retryWaiting() 重发全库的待付款，测试类按字母序跑后排在前面的 WithdrawalN13DbTest
+    // 留下的 4 张待付款（客户有只增的钱包流水，删不掉，进了存量名单）也会被一起发出去，全局的 TOPUP.created 1 → 5（CI d927d91）
+    assertThat(topupPayouts(v.txNo())).as("本单从头到尾只建了一笔付款").isEqualTo(1);
+    List<String> mine = jdbc.queryForList("SELECT tx_no FROM fund_tx WHERE customer_id = ? AND type = 'WITHDRAW'", String.class, c);
+    assertThat(TOPUP.withdrawals.values().stream().filter(w -> mine.contains(w.merchantRef)).count()).as("这位客户从头到尾只建了一笔付款（按客户数）").isEqualTo(1);
     assertThat(counting.settlesOf(c)).isEqualTo(1);
     assertThat(health.checkCustomer(c).mismatches()).as("B6-7：付完结算后钱包核对对得上").isEmpty();
   }

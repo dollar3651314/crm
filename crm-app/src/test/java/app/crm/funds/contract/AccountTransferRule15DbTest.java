@@ -49,6 +49,8 @@ import org.springframework.test.context.ActiveProfiles;
     "crm.ops.token-file=${java.io.tmpdir}/crm-ops-token-account-transfer-rule15"})
 @ActiveProfiles("test")
 @Import(AccountTransferRule15DbTest.Config.class)
+// #145 收尾（主会话 12-24 授权改别人用例，只改收尾不改断言）：类结束把本类造的、能删的客户 / 员工 / 资金单删掉，只增表挡住的留下进名单
+@org.junit.jupiter.api.extension.ExtendWith(app.crm.arch.TestRows.CleanupAfterClass.class)
 class AccountTransferRule15DbTest extends AccountTransferContractSupport {
   @Autowired
   Environment env;

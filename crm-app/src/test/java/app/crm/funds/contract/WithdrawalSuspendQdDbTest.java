@@ -39,6 +39,52 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
   @Autowired
   AdjustmentOps adjustments;
 
+  /**
+   * #145 残留行：三条只看挂起 / 审批单的用例（两位客户同时挂起、加挂起对相邻间隙、同一原因挂两次）共用三位客户（入金流水只增，客户删不掉）。
+   * 每条用例照旧各开自己的出金单，收尾撤掉（{@link #closeOpenWithdrawals}），钱包回到 1000.00。
+   */
+  static final long[] SHARED = new long[3];
+
+  long shared(int i) {
+    if (SHARED[i] == 0) SHARED[i] = customer("1000.00");
+    return SHARED[i];
+  }
+
+  /** #145 残留行：用例开始时资金单的最大 id；收尾把这之后本用例开的、还没走完的出金单撤掉 */
+  long fundTxMark;
+
+  @org.junit.jupiter.api.BeforeEach
+  void markFundTx() {
+    fundTxMark = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM fund_tx", Long.class);
+  }
+
+  /**
+   * #145 残留行检查：本用例开的出金单还在审批（待审、已领取、挂起）的，用例结束撤掉，不留进行中的单给别的类的任务捡（CI 留过 2 张、本机 4 张）。
+   * 没领取的客户撤回（走业务入口，审批单一起撤）；已领取的由领取人驳回。
+   */
+  @org.junit.jupiter.api.AfterEach
+  void closeOpenWithdrawals() {
+    for (java.util.Map<String, Object> r : jdbc.queryForList(
+        "SELECT f.id, f.customer_id, a.id AS approval_id, a.claimed_by, s.email_lc FROM fund_tx f"
+            + " JOIN approval a ON a.type = 'WITHDRAW' AND a.ref_id = CAST(f.id AS CHAR) LEFT JOIN staff s ON s.id = a.claimed_by"
+            + " WHERE f.id > ? AND f.type = 'WITHDRAW' AND f.status = 'PENDING' AND a.status IN ('PENDING', 'CLAIMED', 'SUSPENDED')", fundTxMark)) {
+      long id = ((Number) r.get("id")).longValue();
+      long customer = ((Number) r.get("customer_id")).longValue();
+      if (r.get("claimed_by") != null) {
+        Reviewer by = new Reviewer(((Number) r.get("claimed_by")).longValue(), "财务", (String) r.get("email_lc"), false, Set.of(Reviewer.VIEW_PERM, "ZJ-08"), null, IP);
+        long approvalId = ((Number) r.get("approval_id")).longValue();
+        tx(() -> {
+          center.reject(by, approvalId, "用例收尾");
+          return null;
+        });
+      } else {
+        svc.withdrawByCustomer(customer, id, IP);
+      }
+    }
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM fund_tx WHERE id > ? AND type = 'WITHDRAW' AND status IN ('PENDING', 'WAIT_PAYMENT')", Integer.class, fundTxMark))
+        .as("本用例开的出金单都撤掉了").isZero();
+  }
+
   private long openReversal(long customerId, String ref) {
     jdbc.update("INSERT INTO recon_diff (server_day, party, diff_type, ref_no, customer_id, crm_amount, status,"
             + " found_at_utc, last_seen_at_utc, seen_count) VALUES (CURRENT_DATE,'TOPUP','TOPUP_REVERSED',?,?,?,'OPEN',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),1)",
@@ -238,9 +284,9 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
   @DisplayName("rule15-fix#2 🔴2：两位客户的出金审批单（单号相邻、都还没有挂起原因）同时被挂起：不死锁、三张都挂上"
       + "（改前：\"先加锁读原因、再插\"，空审批单的加锁读锁的是同一个间隙，两边都往里插 → 死锁）")
   void rule15fix2TwoCustomersSuspendedTogether() throws Exception {
-    long a = customer("1000.00");
-    long b = customer("1000.00");
-    long c = customer("1000.00");
+    long a = shared(0);
+    long b = shared(1);
+    long c = shared(2);
     long x1 = ops.approvalId(ops.submit(a, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
     long y = ops.approvalId(ops.submit(b, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
     long x2 = ops.approvalId(ops.submit(c, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
@@ -276,8 +322,8 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
   @DisplayName("rule15-fix#2 🔴2（#177 复审 🟡1）：按出金单加挂起原因（addSuspendCoded → addSuspendLocked）时，另一位客户的相邻空审批单正在\"加锁读原因、再插\"：不死锁、两边都插上"
       + "（变异：addSuspendLocked 改回\"先加锁读、再插\" → 两边各拿同一个间隙锁再插 → 死锁，本用例红）")
   void rule15fix2AddSuspendCodedVsNeighbourGap() throws Exception {
-    long a = customer("1000.00");
-    long b = customer("1000.00");
+    long a = shared(0);
+    long b = shared(1);
     WithdrawalPayoutOps.View va = ops.submit(a, "TRC20", TRON_ADDRESS, m("100.00"), rid());
     long x = ops.approvalId(va.id());
     long y = ops.approvalId(ops.submit(b, "TRC20", TRON_ADDRESS, m("100.00"), rid()).id());
@@ -316,7 +362,7 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
   @Test
   @DisplayName("rule15-fix#2 🔴2：先插再判重——同一张审批单再加一次同代码的挂起原因，不多插、不留多余的行")
   void rule15fix2SameCodeTwiceKeepsOneRow() {
-    long a = customer("1000.00");
+    long a = shared(0);
     WithdrawalPayoutOps.View va = ops.submit(a, "TRC20", TRON_ADDRESS, m("100.00"), rid());
     long aid = ops.approvalId(va.id());
     assertThat(tx(() -> center.addSuspendCoded("WITHDRAW", String.valueOf(va.id()), WithdrawalSuspendOps.RISK, "限制出金：风控", SYSTEM))).isTrue();
