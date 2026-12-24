@@ -154,14 +154,6 @@ q "DELETE FROM sys_param WHERE param_key LIKE 'mainflow.probe.%';"
 docker exec crm-crm-app-1 rm -f /var/lib/crm/kyc/mainflow-probe.enc
 [ "$(probe_count a)" = 0 ] || fail "没删掉"
 
-step "⑤-0 用错的私钥恢复 → 解不开、库不动、应用照常"
-WRONG="$(age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-1')"
-set +e; crm_tty_locked /tmp/mainflow-restore0.txt "$WRONG" restore "$DEST/$FULL" --operator CI --production; rc=$?; set -e
-[ "$rc" = 1 ] || fail "错私钥应退出码 1（实际 $rc）"
-grep -q '解不开：私钥不对' /tmp/mainflow-restore0.txt || fail "错私钥没说解不开"
-[ "$(probe_count a)" = 0 ] && app_healthy || fail "错私钥时库或应用被动了"
-sudo test ! -e "$HOME_DIR/.restoring" || fail "错私钥留下了恢复记号"
-
 # 拿锁的命令统一走这里（crm-restore-lock-flaky#1）：被"部署锁被占"（每分钟的自动更新正拿着，几秒就放）或"备份和恢复互斥"（备份定时器正在跑）拒了，
 # 隔 30 秒重试，最多 3 次；别的结果（成功、解不开、确认不对……）原样返回退出码，断言照旧由调用处做。$1 存输出的文件，$2 回答，其余是 crm 的参数
 crm_tty_locked() {
@@ -174,6 +166,14 @@ crm_tty_locked() {
   done
   return "$rc"
 }
+step "⑤-0 用错的私钥恢复 → 解不开、库不动、应用照常"
+WRONG="$(age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-1')"
+set +e; crm_tty_locked /tmp/mainflow-restore0.txt "$WRONG" restore "$DEST/$FULL" --operator CI --production; rc=$?; set -e
+[ "$rc" = 1 ] || fail "错私钥应退出码 1（实际 $rc）"
+grep -q '解不开：私钥不对' /tmp/mainflow-restore0.txt || fail "错私钥没说解不开"
+[ "$(probe_count a)" = 0 ] && app_healthy || fail "错私钥时库或应用被动了"
+sudo test ! -e "$HOME_DIR/.restoring" || fail "错私钥留下了恢复记号"
+
 restore_ok() { # $1 输出文件，其余是 restore 的参数
   local out=$1; shift
   crm_tty_locked "$out" "$KEY"$'\n'"确认恢复生产"$'\n'"旧实例已停止" restore "$@" --operator CI --production
