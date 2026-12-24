@@ -370,4 +370,130 @@ class WithdrawalSuspendQdDbTest extends WithdrawalSuspendContractSupport {
     assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM approval_suspend WHERE approval_id=?", Long.class, aid)).isEqualTo(1);
     assertThat(approvalStatus(aid)).isEqualTo("SUSPENDED");
   }
+
+  // ------------------------------------------------------------------ crm-gap-insert-legacy#1 存量 #4 / #7（payout_suspend：加锁读锁了间隙再插）
+
+  /** 本类共用的一位审批人（存量 #4 / #7 那条用例用；客户用本类的 {@link #shared}，#145 残留标准：不新建客户） */
+  static Reviewer gapReviewer;
+
+  private Reviewer gapReviewer() {
+    if (gapReviewer == null) gapReviewer = reviewer();
+    return gapReviewer;
+  }
+
+  /** 同 {@link #waitPayment}，用共用的审批人（不每次新建员工） */
+  private long waitPaymentShared(long customerId) {
+    TOPUP.available = BigDecimal.ZERO;
+    try {
+      WithdrawalPayoutOps.View v = ops.submit(customerId, "TRC20", TRON_ADDRESS, m("100.00"), rid());
+      long aid = ops.approvalId(v.id());
+      Reviewer r = gapReviewer();
+      tx(() -> center.claim(r, aid));
+      tx(() -> {
+        center.approve(r, aid);
+        return null;
+      });
+      assertThat(ops.get(v.id()).status()).isEqualTo(WAIT_PAYMENT);
+      return v.id();
+    } finally {
+      TOPUP.available = TOPUP_NORMAL;
+    }
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
+
+  /**
+   * 出金提交限次（每位客户每分钟 3 次，键 {@code wdr:submit:客户:窗口}）的快照：本用例用的是本类共用客户，收尾把计数放回去，
+   * 不让同一分钟里别的用例（也用这几位共用客户）被"操作太频繁"拦下——不靠跑的先后
+   */
+  private java.util.Map<String, String> submitCounters(long... customers) {
+    java.util.Map<String, String> m = new java.util.HashMap<>();
+    for (long c : customers) {
+      for (String k : redis.keys("wdr:submit:" + c + ":*")) m.put(k, redis.opsForValue().get(k));
+    }
+    return m;
+  }
+
+  private void restoreSubmitCounters(java.util.Map<String, String> before, long... customers) {
+    for (String k : submitCounters(customers).keySet()) {
+      String v = before.get(k);
+      if (v == null) redis.delete(k);
+      else redis.opsForValue().set(k, v, java.time.Duration.ofSeconds(120));
+    }
+  }
+
+  /** 收尾撤单（客户 → 出金单）：还没有挂起原因的补一个，客户撤回（钱解冻回主钱包，单子终态，不留待付款单给别的类的全局任务捡） */
+  private void withdrawAll(long[][] customerAndId) {
+    for (long[] cw : customerAndId) {
+      if (cw[1] == 0 || !WAIT_PAYMENT.equals(ops.get(cw[1]).status())) continue;
+      if (suspend.activeReasons(cw[1]).isEmpty()) tx(() -> suspend.add(cw[1], WithdrawalSuspendOps.RISK, SYSTEM));
+      assertThat(tryWithdraw(cw[0], cw[1])).isEqualTo("WITHDRAWN");
+    }
+  }
+
+  /**
+   * 闸门连接照"改前"的写法对 y 走一遍：加锁读 y 还挂着的原因（空 → 锁到下一条记录之前的间隙）→ 等应用那边给 x 加原因的事务排上队 → 插 y 的原因。
+   * x、y 是相邻的两张待付款单、都没有挂起原因，两边加锁读锁的是同一段间隙；应用那边也"先加锁读再插"（改前）就和闸门互等 → 1213
+   */
+  private void gateVersus(long x, long y, java.util.concurrent.Callable<?> work, String what) throws Exception {
+    assertThat(x).as("x、y 相邻：两张都没有原因行，加锁读锁的是同一段间隙").isLessThan(y);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id >= ?", Long.class, x)).as("都还没有挂起原因").isZero();
+    ExecutorService pool = Executors.newFixedThreadPool(1);
+    try (Connection gate = app.crm.testsupport.LockWaits.connect(env)) {
+      gate.setAutoCommit(false);
+      try (Statement st = gate.createStatement()) {
+        st.execute("SET SESSION innodb_lock_wait_timeout = 20");
+      }
+      long gateThread = app.crm.testsupport.LockWaits.threadId(gate);
+      try (PreparedStatement ps = gate.prepareStatement("SELECT s.id FROM payout_suspend s WHERE s.fund_tx_id=? AND s.removed_at_utc IS NULL FOR UPDATE OF s")) {
+        ps.setLong(1, y);
+        ps.executeQuery().close();
+      }
+      Future<?> f = pool.submit(work);
+      awaitAnyWaiting(gateThread, 1, List.of(f), what);
+      try (PreparedStatement ps = gate.prepareStatement("INSERT INTO payout_suspend (fund_tx_id, reason, added_at_utc) VALUES (?, 'RISK', UTC_TIMESTAMP(3))")) {
+        ps.setLong(1, y);
+        assertThat(ps.executeUpdate()).as("闸门插 y 的原因不被判死锁").isEqualTo(1);
+      }
+      gate.rollback();
+      f.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("存量 #4、#7（crm-gap-insert-legacy#1）：① 给待付款出金 x 加挂起原因（WithdrawalSuspendOps#add → 先插、再加锁读判重）时，另一位客户的相邻待付款单 y 正在\"加锁读原因、再插\"：不死锁、x 挂上；"
+      + "同一原因再加返回 false、不多插。② 入金冲正给 y 的客户补挂\"冲正\"（addReversalForCustomer → 先插、再加锁读判重）时，相邻的 z 正在\"加锁读、再插\"：不死锁、y 挂上冲正；再补一次不加。"
+      + "三张单共用本类客户、②接着①的 y（#145 残留标准：少开一张出金单）。改前（先加锁读 x / y 的原因（空 → 同一段间隙）再插 → 和闸门互等 → 1213，本用例红；SQL 两会话实测 12/20）")
+  void gapLegacy4And7VsNeighbour() throws Exception {
+    long a = shared(0);
+    long b = shared(1);
+    long c = shared(2);
+    long x = 0;
+    long y = 0;
+    long z = 0;
+    java.util.Map<String, String> counters = submitCounters(a, b, c);
+    try {
+      x = waitPaymentShared(a);
+      y = waitPaymentShared(b);
+      long fx = x;
+      gateVersus(x, y, () -> tx(() -> suspend.add(fx, WithdrawalSuspendOps.RISK, SYSTEM)), "① 给 x 加原因的事务排在闸门的间隙锁后面");
+      assertThat(suspend.activeReasons(x)).containsExactly(WithdrawalSuspendOps.RISK);
+      // 判重照旧：同一原因再加一次返回 false、不多插（先插的那行删掉了）
+      assertThat(tx(() -> suspend.add(fx, WithdrawalSuspendOps.RISK, SYSTEM))).isFalse();
+      assertThat(activePayoutSuspendRows(x)).isEqualTo(1);
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id=?", Long.class, x)).as("判重删掉了刚插的，不留撤销行").isEqualTo(1);
+
+      // ② y 还没有原因行（①的闸门插的已回滚），z 是更新的单：y、z 相邻、都没有原因行
+      z = waitPaymentShared(c);
+      gateVersus(y, z, () -> txLocked(b, () -> svc.addReversalForCustomer(b)), "② 补挂冲正的事务排在闸门的间隙锁后面");
+      assertThat(suspend.activeReasons(y)).containsExactly(WithdrawalSuspendOps.REVERSAL);
+      assertThat(txLocked(b, () -> svc.addReversalForCustomer(b))).as("已经挂着冲正：不再加").isZero();
+      assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM payout_suspend WHERE fund_tx_id=?", Long.class, y)).isEqualTo(1);
+    } finally {
+      withdrawAll(new long[][] {{a, x}, {b, y}, {c, z}});
+      restoreSubmitCounters(counters, a, b, c);
+    }
+  }
 }

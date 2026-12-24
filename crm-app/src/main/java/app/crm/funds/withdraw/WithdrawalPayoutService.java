@@ -371,9 +371,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     // 先审批单（审批层，两段式：先锁完所有审批单再锁原因行，规则 15 #21），再待付款原因（挂起原因层）；LockOrder 按源码顺序看。
     // 某一张状态已变（FINISHED / WITHDRAWN / STATE_CHANGED）只跳过这一张
     n += approvals.addSuspendForWithdrawals(pendingIds(open), reason, text, actor == null ? Audit.Actor.system() : actor);
-    for (WithdrawalRepo.Row row : open) {
-      if (WAIT_PAYMENT.equals(row.status()) && addPayoutReasonLocked(row, reason, text, actor)) n++;
-    }
+    // 存量 #4（crm-gap-insert-legacy#1）：待付款原因先全插、再逐张加锁读判重（WithdrawalSuspendRepo#addAll）
+    n += addPayoutReasonsLocked(open.stream().filter(r -> WAIT_PAYMENT.equals(r.status()))
+        .map(r -> new WithdrawalSuspendRepo.Want(r.id(), reason)).toList(), text, actor, false);
     return n;
   }
 
@@ -419,10 +419,9 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
     repo.lockWallet(customerId, Wallets.MAIN);
     List<WithdrawalRepo.Row> open = repo.lockOpenByCustomer(customerId);
     int n = approvals.addSuspendForWithdrawals(pendingIds(open), REVERSAL, reasonText(REVERSAL), Audit.Actor.system());
-    LocalDateTime now = ClockConfig.utc(clock);
-    for (WithdrawalRepo.Row row : open) {
-      if (WAIT_PAYMENT.equals(row.status()) && suspendRepo.addReversalIfAbsent(row.id(), now)) n++;
-    }
+    // 存量 #7（crm-gap-insert-legacy#1）：先全插、再逐张加锁读判重；回调冲正不记审计（同以前）
+    n += suspendRepo.addAll(open.stream().filter(r -> WAIT_PAYMENT.equals(r.status()))
+        .map(r -> new WithdrawalSuspendRepo.Want(r.id(), REVERSAL)).toList(), ClockConfig.utc(clock), false).size();
     return n;
   }
 
@@ -521,19 +520,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         WithdrawalRepo.Row row = repo.lockForUpdate(id);
         if (row == null || !WAIT_PAYMENT.equals(row.status())) return false;
         if (row.restoreCheck()) return false; // B7-3 标了再发：等 B7-4 确认后按顺序发，这里不捡（#157 审查 🟡4）
+        // 存量 #4（crm-gap-insert-legacy#1）：要补挂的先插、再加锁读（已经挂着任何原因就删掉刚插的、跳过，同以前）；不补挂的才只加锁读
+        String hold = !canWithdraw ? RISK : walletState.debt().signum() > 0 ? DEBT : reversal ? REVERSAL : null;
+        if (hold != null) {
+          addPayoutReasonsLocked(List.of(new WithdrawalSuspendRepo.Want(id, hold)), HOLD_TEXT.get(hold), Audit.Actor.system(), true);
+          return false;
+        }
         if (!suspendRepo.lockActive(id).isEmpty()) return false;
-        if (!canWithdraw) {
-          addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
-          return false;
-        }
-        if (walletState.debt().signum() > 0) {
-          addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
-          return false;
-        }
-        if (reversal) {
-          addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
-          return false;
-        }
         funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "挂起解除，同一单号自动再发");
         return true;
       });
@@ -580,19 +573,13 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
       WalletOps.State walletState = repo.lockWallet(peek.customerId(), Wallets.MAIN);
       WithdrawalRepo.Row row = repo.lockForUpdate(id);
       if (row == null || !WAIT_PAYMENT.equals(row.status()) || !row.restoreCheck()) return false;
+      // 存量 #4（crm-gap-insert-legacy#1）：要补挂的先插、再加锁读（已经挂着任何原因就删掉刚插的、跳过，同以前）；不补挂的才只加锁读
+      String hold = !canWithdraw ? RISK : walletState.debt().signum() > 0 ? DEBT : reversal ? REVERSAL : null;
+      if (hold != null) {
+        addPayoutReasonsLocked(List.of(new WithdrawalSuspendRepo.Want(id, hold)), HOLD_TEXT.get(hold), Audit.Actor.system(), true);
+        return false;
+      }
       if (!suspendRepo.lockActive(id).isEmpty()) return false;
-      if (!canWithdraw) {
-        addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
-        return false;
-      }
-      if (walletState.debt().signum() > 0) {
-        addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
-        return false;
-      }
-      if (reversal) {
-        addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
-        return false;
-      }
       funds.transition(id, FundTxStatus.PAYING, Audit.Actor.system(), "恢复数据确认后，核对标了再发的出金用原单号发出");
       jdbc.update("UPDATE fund_tx SET restore_check='NONE', payout_no=NULL, payout_state=NULL, updated_at=? WHERE id=? AND type='WITHDRAW' AND status='PAYING'",
           ClockConfig.utc(clock), id);
@@ -604,12 +591,25 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
   }
 
   private boolean addPayoutReasonLocked(WithdrawalRepo.Row row, String reason, String text, Audit.Actor actor) {
-    List<WithdrawalSuspendRepo.Row> active = suspendRepo.lockActive(row.id());
-    if (!suspendRepo.add(row.id(), reason, ClockConfig.utc(clock), active)) return false;
-    audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
-        String.valueOf(row.id()), "出金挂起", Map.of("status", WAIT_PAYMENT),
-        Map.of("status", WAIT_PAYMENT, "reason", reason), null, null, text, false));
-    return true;
+    return addPayoutReasonsLocked(List.of(new WithdrawalSuspendRepo.Want(row.id(), reason)), text, actor, false) == 1;
+  }
+
+  /** 系统补挂的原因写进审计的说明（以前各处写死的同一组文字） */
+  private static final Map<String, String> HOLD_TEXT = Map.of(RISK, "风控限制出金", DEBT, "客户有欠款", REVERSAL, "入金冲正");
+
+  /**
+   * 加待付款挂起原因：先全插、再逐张加锁读判重（{@link WithdrawalSuspendRepo#addAll}，存量 #4），每条真加上的记一条"出金挂起"审计；
+   * text 为 null 时按原因取 {@link #HOLD_TEXT}。调用方已锁钱包 → 出金单。返回加上了几条
+   */
+  private int addPayoutReasonsLocked(List<WithdrawalSuspendRepo.Want> wants, String text, Audit.Actor actor, boolean skipIfAnyActive) {
+    if (wants.isEmpty()) return 0;
+    List<WithdrawalSuspendRepo.Want> added = suspendRepo.addAll(wants, ClockConfig.utc(clock), skipIfAnyActive);
+    for (WithdrawalSuspendRepo.Want w : added) {
+      audit.write(new Audit.Entry(actor == null ? Audit.Actor.system() : actor, AuditQuery.FUNDS, "fund_tx",
+          String.valueOf(w.fundTxId()), "出金挂起", Map.of("status", WAIT_PAYMENT),
+          Map.of("status", WAIT_PAYMENT, "reason", w.reason()), null, null, text != null ? text : HOLD_TEXT.get(w.reason()), false));
+    }
+    return added.size();
   }
 
   private boolean removePayoutReasonLocked(long withdrawalId, String reason, Audit.Actor actor) {
@@ -920,15 +920,12 @@ public class WithdrawalPayoutService implements WithdrawalPayoutOps, WithdrawalP
         if (row == null) return;
         // Q-D4：付款中被挡回成待付款时，风控 / 冲正 / 欠款还在就补挂，别等下一轮盲目重发。
         // 规则 15 #25：补挂（锁挂起原因行）挪到改状态之前——funds.transition 里普通读资金单，之后不能再加锁；同一事务，提交后的结果不变
-        if (!canWithdraw) {
-          addPayoutReasonLocked(row, RISK, "风控限制出金", Audit.Actor.system());
-        }
-        if (walletState.debt().signum() > 0) {
-          addPayoutReasonLocked(row, DEBT, "客户有欠款", Audit.Actor.system());
-        }
-        if (reversal) {
-          addPayoutReasonLocked(row, REVERSAL, "入金冲正", Audit.Actor.system());
-        }
+        // 存量 #4（crm-gap-insert-legacy#1）：几个原因先全插、再加锁读判重
+        List<WithdrawalSuspendRepo.Want> holds = new java.util.ArrayList<>();
+        if (!canWithdraw) holds.add(new WithdrawalSuspendRepo.Want(id, RISK));
+        if (walletState.debt().signum() > 0) holds.add(new WithdrawalSuspendRepo.Want(id, DEBT));
+        if (reversal) holds.add(new WithdrawalSuspendRepo.Want(id, REVERSAL));
+        addPayoutReasonsLocked(holds, null, Audit.Actor.system(), false);
         funds.transition(id, FundTxStatus.WAIT_PAYMENT, Audit.Actor.system(), "TopUP 未受理，待恢复后重发");
         jdbc.update("UPDATE fund_tx SET payout_attempt=?, sent_at_utc=?, payout_state='WAIT_PAYMENT', reason=?, updated_at=?"
             + " WHERE id=? AND type='WITHDRAW'", attempt, ClockConfig.utc(clock), trim(reason, 500), ClockConfig.utc(clock), id);

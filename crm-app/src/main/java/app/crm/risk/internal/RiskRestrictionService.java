@@ -198,6 +198,32 @@ public class RiskRestrictionService implements Restrictions {
 
   /** 解除冻结佣金（B5-8）：锁钱包 → 已冻结的日结单逐张入账 → 提佣单撤挂起（回待领取，要重新领取）。和解除限制出金分开两个事务入口，锁顺序各走各的 */
   private void releaseCommission(AdminContext ctx, long id, Row peek, String why, List<String> txNos) {
+    // 存量 #10（crm-gap-insert-legacy#1，主会话定 A）：两位 IB（相邻、id 大的那位一张资金单都没有）同时解冻，锁提佣单时锁的是同一段间隙、
+    // 再各插"佣金入账"资金单 → 1213（SQL 两会话实测 12/20）。锁顺序不动，死锁时整个事务已回滚，重做一次；再死锁照常报错
+    retryOnDeadlockOnce(() -> releaseCommissionOnce(ctx, id, peek, why, txNos));
+  }
+
+  /** 只对死锁（1213）重试、最多再做 1 次；调用方不能在事务里（外层事务回滚不了一半） */
+  static void retryOnDeadlockOnce(Runnable work) {
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("死锁重试要在事务外调");
+    }
+    try {
+      work.run();
+    } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+      if (mysqlError(e) != DEADLOCK) throw e;
+      work.run();
+    }
+  }
+
+  static final int DEADLOCK = 1213;
+
+  static int mysqlError(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) if (t instanceof java.sql.SQLException q) return q.getErrorCode();
+    return 0;
+  }
+
+  private void releaseCommissionOnce(AdminContext ctx, long id, Row peek, String why, List<String> txNos) {
     tx.executeWithoutResult(s -> {
       Audit.Actor actor = releaseLocked(ctx, id, peek, why);
       CommissionFreezeOps.Released r = freeze.releaseFreeze(peek.customerId(), txNos, actor);
@@ -255,10 +281,9 @@ public class RiskRestrictionService implements Restrictions {
   private long insertLocked(AdminContext ctx, long customerId, String t, String why) {
     // 先锁客户行：同一客户的限制操作串行；锁顺序在钱包 / 出金单 / 审批单之前（Q1 A）
     lockCustomer(customerId);
-    // 加锁读（规则 15）：普通读会在这里定下快照，之后 addForCustomer 锁钱包 / 出金单 / 审批单再普通读到的是锁之前的旧状态
-    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r",
-        Integer.class, customerId, t);
-    if (active != null && active > 0) throw new BizException(409, "ALREADY_RESTRICTED", "已在限制中");
+    // 存量 #9（crm-gap-insert-legacy#1）：不再先"COUNT … FOR SHARE"查重——两位相邻、都没有生效限制的客户同时加，各拿同一段间隙锁再插 → 1213
+    // （SQL 两会话实测 12/20）。直接插，靠 uk_restriction_active（生效时 = customer_id:type）判重，撞了照旧回 409「已在限制中」。
+    // 插是当前读，不定快照（规则 15 原来要防的普通读快照这里没有了）
     LocalDateTime now = ClockConfig.utc(clock);
     KeyHolder keys = new GeneratedKeyHolder();
     try {
@@ -340,10 +365,7 @@ public class RiskRestrictionService implements Restrictions {
     requireSystemType(type);
     requireTx();
     // 客户行由调用方先锁（接口注释；调用方锁客户行后先加锁读对账差异，这里再锁客户行会违反全局锁顺序）
-    // 加锁读（规则 15，同 insertLocked）
-    Integer active = jdbc.queryForObject("SELECT COUNT(*) FROM restriction r WHERE r.customer_id=? AND r.type=? AND r.status='ACTIVE' FOR SHARE OF r",
-        Integer.class, customerId, type);
-    if (active != null && active > 0) return false;
+    // 存量 #8（crm-gap-insert-legacy#1，同 insertLocked）：直接插，靠 uk_restriction_active 判重，撞了返回 false（同以前）
     LocalDateTime now = ClockConfig.utc(clock);
     String why = reason == null ? "" : (reason.length() > 500 ? reason.substring(0, 500) : reason);
     KeyHolder keys = new GeneratedKeyHolder();
