@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { LISTS, read, grown, unregistered, registryProblems, checkRepo, lex, fieldInit } from './check-shrink-only.mjs';
+import { LISTS, read, grown, grownItems, unregistered, registryProblems, checkRepo, lex, fieldInit, parseApprovals, matchApprovals, listId, APPROVAL_HEADING } from './check-shrink-only.mjs';
 
 const SET = { kind: 'set', field: 'EXEMPT' };
 const MAP = { kind: 'mapKeys', field: 'ENTRIES' };
@@ -107,4 +107,46 @@ test('真仓库：登记的每张名单都读得出来', () => {
 test('不给 --base-ref、ref 取不到，直接失败', () => {
   assert.equal(checkRepo(null).length, 1);
   assert.ok(checkRepo('no-such-ref-zzz').some((x) => x.includes('取不到')));
+});
+
+// ---------------------------------------------------------------- Amos 批准的调高（PR 正文一节）
+
+const ROWS_LIST = LISTS.find((l) => l.kind === 'rows');
+const RID = listId(ROWS_LIST);
+const raise = (head, base) => grownItems('rows', read(ROWS, head), read(ROWS, base)).map((g) => ({ ...g, id: RID, where: 'x' }));
+const BASE_ROWS = rowsSrc('e("a.X", "customer", 18, "staff", 1)');
+const HEAD_ROWS = rowsSrc('e("a.X", "customer", 21, "staff", 1), e("a.N", "customer", 1)');
+const body = (...lines) => `说明\n\n${APPROVAL_HEADING}\n${lines.join('\n')}\n\n## 别的一节\n- ${RID} | a.Z customer | 1 → 9 | Amos 原话：「同意」 | 2026-12-24\n`;
+const OK1 = `- ${RID} | a.X customer | 18 → 21 | Amos 原话：「同意」 | 2026-12-24`;
+const OK2 = `- ${RID} | a.N customer | 无 → 1 | Amos 原话：「同意」 | 2026-12-24`;
+
+test('正例：调高的每一处都在批准一节逐条写明，放行；别的 ## 一节里的不算', () => {
+  assert.equal(listId(ROWS_LIST), 'LeftoverRowsBaseline.java#ROWS');
+  const { items, bad } = parseApprovals(body(OK1, OK2));
+  assert.deepEqual(bad, []);
+  assert.equal(items.length, 2);
+  assert.deepEqual(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), items), []);
+  assert.deepEqual(matchApprovals([], parseApprovals('').items), [], '没调高、没正文');
+});
+
+test('绕过：调高了却少写一条批准、批准写错数、多写一条没调高的，都报', () => {
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals(body(OK1)).items).length, 1, '少一条');
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals(body(OK1.replace('18 → 21', '18 → 22'), OK2)).items).length, 2, '数对不上：调高没批 + 批了没调');
+  const extra = `- ${RID} | a.X staff | 1 → 2 | Amos 原话：「同意」 | 2026-12-24`;
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals(body(OK1, OK2, extra)).items).length, 1, '多一条');
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals(body(OK1, OK2, OK1)).items).length, 1, '同一条写两次');
+});
+
+test('绕过：批准写在别的标题下、没有原话、日期不对、标题写两次，都不算批准', () => {
+  const other = `说明\n## 名单调高\n${OK1}\n${OK2}\n`;
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals(other).items).length, 2, '标题不对');
+  assert.equal(parseApprovals(body(OK1.replace('Amos 原话：「同意」', 'Amos 同意'))).bad.length, 1, '没有原话');
+  assert.equal(parseApprovals(body(OK1.replace('Amos 原话：「同意」', 'Amos 原话：「」'))).bad.length, 1, '原话为空');
+  assert.equal(parseApprovals(body(OK1.replace('2026-12-24', '12-24'))).bad.length, 1, '日期不全');
+  assert.equal(parseApprovals(body(OK1) + `\n${APPROVAL_HEADING}\n${OK2}\n`).bad.length, 1, '标题两次');
+});
+
+test('绕过：push 事件（没有 PR 正文）任何调高都报；真仓库加了正文也不会把没调高的放进来', () => {
+  assert.equal(matchApprovals(raise(HEAD_ROWS, BASE_ROWS), parseApprovals('').items).length, 2);
+  assert.ok(checkRepo('origin/staging', undefined, body(OK1)).some((x) => x.includes('没有对应的调高')), '真仓库没调高，批准一节多写的要报');
 });

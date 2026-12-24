@@ -13,6 +13,11 @@
 // base 上还没有这个文件 = 第一次引入（只打印，不报）；head 上找不到登记的文件或字段直接报（改名、删名单要同步改这里，审查看得见）。
 // 登记全不全：crm-app/src、web/*/src、deploy 下的文件只要写了"只减不增 / 只许删 / 只许减 / 只许变小 / 只许变少 / 只许变短"，
 //   就必须在 LISTS 里（或在 MENTIONS_ONLY 写明为什么只是提到、名单在别处）。
+// Amos 批准的调高（唯一出口）：PR 正文里一节"## 名单调高（Amos 批准）"，每条一行"- 名单 | 条目 | 旧 → 新 | Amos 原话：「…」 | YYYY-MM-DD"
+//   （名单写 listId，如 LeftoverRowsBaseline.java#ROWS）。脚本把这次每一处调高和这一节逐条精确匹配，多一处、少一处、数对不上都报。
+//   CI 经环境变量 PR_BODY 传 github.event.pull_request.body（不插进 run 脚本）；push 事件没有正文，任何调高都报。
+//   **这一节可以被伪造**（谁都能改 PR 正文）：脚本只保证"调高的和写明的一一对应"，Amos 是否真批了，由主会话核实 Amos 原话后才写这一节、
+//   审查对照主会话的记录把关；改了正文要重跑 CI（正文是跑 CI 那一刻的）。
 // **这个检查自己能被怎么骗**：
 //   拦了（反例在 .test.mjs）：Set 加一条、改一个字；Map 加一个键；冻结常量调大；rows / 冻结文件新类、新表、单条调大（别处调小凑平也报）；
 //     名单字段改名或删掉、文件删掉；字段值里藏注释、字符串里带括号和分号、文本块；写了"只减不增"却没登记的新名单。
@@ -36,6 +41,9 @@ export const LISTS = [
   { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'mapKeys', field: 'FALSE_POSITIVE', what: '规则 15 误报名单' },
   { file: ARCH + 'PlainReadFirstBaseline.java', kind: 'int', field: 'FROZEN', what: '规则 15 存量冻结条数' },
   { file: ARCH + 'PlainReadBaseline.java', kind: 'mapKeys', field: 'ENTRIES', what: '规则 8～10 存量名单' },
+  { file: ARCH + 'GapInsertBaseline.java', kind: 'mapKeys', field: 'ENTRIES', what: '规则 18 存量名单' },
+  { file: ARCH + 'GapInsertBaseline.java', kind: 'set', field: 'FROZEN_KEYS', what: '规则 18 冻结键' },
+  { file: ARCH + 'GapInsertBaseline.java', kind: 'int', field: 'FROZEN', what: '规则 18 存量冻结条数' },
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'set', field: 'EXEMPT', what: '没分页的老列表豁免' },
   { file: ARCH + 'PagingEndpointsTest.java', kind: 'int', field: 'EXEMPT_MAX', what: '没分页的老列表豁免上限' },
   { file: ARCH + 'ParentIbIdSpaceTest.java', kind: 'set', field: 'SKIP', what: '解析不了的 parent_ib_id 片段' },
@@ -55,6 +63,7 @@ export const MENTIONS_ONLY = {
   [ARCH + 'LeftoverRowsGuardTest.java']: '残留行检查的测试，名单是 LeftoverRowsBaseline 和冻结文件',
   [ARCH + 'AdminEndpointsListedTest.java']: '说明豁免表 adminEntryExempt.json（check-admin-entries 和目标分支比）',
   'web/admin/src/config/adminEndpoints.json': '全部接口清单（不是只减不增的名单），说明里提到豁免表',
+  [ARCH + 'GapInsertTest.java']: '规则 18 的测试，名单是 GapInsertBaseline',
   [ARCH + 'LeftoverRowsGuard.java']: '残留行检查本身，名单是 LeftoverRowsBaseline 和冻结文件',
   'crm-app/src/test/java/app/crm/admin/auth/SensitiveExitScanTest.java': '敏感字段扫描本身，登记表是 sensitive-exit-scan.json（check-scan-registry 比）',
   'web/admin/src/listCatalog.test.ts': '列表口径总核的测试，缺口名单是 listCatalog.json 里 timeDefault 为 gap 的列表',
@@ -288,24 +297,88 @@ export function read(list, text) {
   throw new Error(`不认识的名单类型 ${list.kind}`);
 }
 
-/** head 比 base 多出来、变大的地方；空表示只删、只改小 */
-export function grown(kind, head, base) {
-  const bad = [];
+/**
+ * head 比 base 多出来、变大的每一处：{ entry, from, to, msg }。entry 是条目（rows 写"类 表"，int 写"-"，set / map 写那一条本身），
+ * from / to 是旧值、新值（新加的条目 from 写"无"，set / map 的 to 写"有"）。空表示只删、只改小。
+ */
+export function grownItems(kind, head, base) {
+  const out = [];
   if (kind === 'set' || kind === 'mapKeys' || kind === 'catalogGap') {
     const b = new Set(base);
-    for (const k of head) if (!b.has(k)) bad.push(`多了一条：${k}`);
+    for (const k of head) if (!b.has(k)) out.push({ entry: k, from: '无', to: '有', msg: `多了一条：${k}` });
   } else if (kind === 'int') {
-    if (head > base) bad.push(`${base} → ${head}，调大了`);
+    if (head > base) out.push({ entry: '-', from: String(base), to: String(head), msg: `${base} → ${head}，调大了` });
   } else if (kind === 'rows' || kind === 'frozenTxt') {
     for (const [cls, m] of Object.entries(head)) {
       const was = base[cls];
-      if (!was) { bad.push(`多了一个类：${cls}`); continue; }
       for (const [k, v] of Object.entries(m)) {
-        if (!(k in was)) bad.push(`${cls} 多了一项 ${k}`);
-        else if (v > was[k]) bad.push(`${cls} ${k}：${was[k]} → ${v}，调大了`);
+        if (!was) out.push({ entry: `${cls} ${k}`, from: '无', to: String(v), msg: `多了一个类：${cls}（${k}=${v}）` });
+        else if (!(k in was)) out.push({ entry: `${cls} ${k}`, from: '无', to: String(v), msg: `${cls} 多了一项 ${k}=${v}` });
+        else if (v > was[k]) out.push({ entry: `${cls} ${k}`, from: String(was[k]), to: String(v), msg: `${cls} ${k}：${was[k]} → ${v}，调大了` });
       }
     }
-  } else bad.push(`不认识的名单类型 ${kind}`);
+  } else out.push({ entry: '?', from: '?', to: '?', msg: `不认识的名单类型 ${kind}` });
+  return out;
+}
+
+/** 只要说明文字（测试和报错用） */
+export function grown(kind, head, base) {
+  return grownItems(kind, head, base).map((g) => g.msg);
+}
+
+/** 名单在批准一节里的名字：文件名（不带目录）#字段，冻结文件只写文件名 */
+export function listId(l) {
+  return l.file.split('/').pop() + (l.field ? '#' + l.field : '');
+}
+
+export const APPROVAL_HEADING = '## 名单调高（Amos 批准）';
+
+/**
+ * 读 PR 正文里"## 名单调高（Amos 批准）"一节（到下一个 ## 标题为止），每条一行：
+ *   - 名单 | 条目 | 旧 → 新 | Amos 原话：「…」 | YYYY-MM-DD
+ * 名单写 listId（如 LeftoverRowsBaseline.java#ROWS、leftover-rows-frozen.txt），条目同 grownItems 的 entry。
+ * 返回 { items: [{ id, entry, from, to }], bad: [格式问题] }。这一节没有返回空。
+ * **这一节谁都能写（PR 正文可以被伪造）**：脚本只核"调高的每一处都在这里逐条写明、这里写的每一条都真的调高了"，
+ *   Amos 是不是真批了，由主会话核实原话后才写这一节、审查对照主会话记录把关。
+ */
+export function parseApprovals(body) {
+  const items = [];
+  const bad = [];
+  if (!body) return { items, bad };
+  const lines = String(body).split('\n').map((x) => x.replace('\r', ''));
+  const at = lines.findIndex((x) => x.trim() === APPROVAL_HEADING);
+  if (at < 0) return { items, bad };
+  if (lines.findIndex((x, k) => k > at && x.trim() === APPROVAL_HEADING) >= 0) bad.push(`PR 正文里"${APPROVAL_HEADING}"出现了两次`);
+  for (let k = at + 1; k < lines.length; k++) {
+    const line = lines[k].trim();
+    if (line.startsWith('## ') || line === '##') break;
+    if (!line.startsWith('- ')) continue;
+    const parts = line.slice(2).split(' | ').map((x) => x.trim());
+    const arrow = parts[2] ? parts[2].split(' → ') : [];
+    const quote = parts[3] ?? '';
+    const date = parts[4] ?? '';
+    const dateOk = date.length === 10 && date[4] === '-' && date[7] === '-' && [...date].every((c, i) => i === 4 || i === 7 || (c >= '0' && c <= '9'));
+    if (parts.length !== 5 || arrow.length !== 2 || !quote.startsWith('Amos 原话：「') || !quote.endsWith('」') || [...quote].length <= 'Amos 原话：「」'.length || !dateOk) {
+      bad.push(`批准一节这一行格式不对（要写成"- 名单 | 条目 | 旧 → 新 | Amos 原话：「…」 | YYYY-MM-DD"）：${line}`);
+      continue;
+    }
+    items.push({ id: parts[0], entry: parts[1], from: arrow[0].trim(), to: arrow[1].trim() });
+  }
+  return { items, bad };
+}
+
+/** 调高的地方和批准一节逐条精确匹配：没写批准的调高报，批准了却没调高（或数对不上）的也报 */
+export function matchApprovals(found, approvals) {
+  const key = (x) => [x.id, x.entry, x.from, x.to].join(' | ');
+  const want = new Map(found.map((g) => [key(g), g]));
+  const got = new Map();
+  const bad = [];
+  for (const a of approvals) {
+    if (got.has(key(a))) bad.push(`批准一节写了两次：${key(a)}`);
+    got.set(key(a), a);
+  }
+  for (const [k, g] of want) if (!got.has(k)) bad.push(`${g.where}：${g.msg}（只许删、只许改小；Amos 批准的要在 PR 正文"${APPROVAL_HEADING}"一节逐条写：- ${g.id} | ${g.entry} | ${g.from} → ${g.to} | Amos 原话：「…」 | YYYY-MM-DD）`);
+  for (const k of got.keys()) if (!want.has(k)) bad.push(`PR 正文"${APPROVAL_HEADING}"写了这一条，但这次没有对应的调高（多写、写错数都算）：${k}`);
   return bad;
 }
 
@@ -348,7 +421,7 @@ export function registryProblems(root = ROOT) {
   return bad;
 }
 
-export function checkRepo(baseRef, root = ROOT) {
+export function checkRepo(baseRef, root = ROOT, prBody = '') {
   if (!baseRef) return ['要给 --base-ref（和哪个分支上的名单比"只许删、只许改小"）'];
   try {
     execFileSync('git', ['rev-parse', '--verify', `${baseRef}^{commit}`], { cwd: root, stdio: 'pipe' });
@@ -356,6 +429,7 @@ export function checkRepo(baseRef, root = ROOT) {
     return [`取不到 ${baseRef}（先 git fetch）`];
   }
   const bad = [...registryProblems(root), ...unregistered(root)];
+  const found = [];
   for (const l of LISTS) {
     if (l.coveredBy || !existsSync(join(root, l.file))) continue;
     const name = `${l.file}${l.field ? '#' + l.field : ''}（${l.what}）`;
@@ -380,17 +454,22 @@ export function checkRepo(baseRef, root = ROOT) {
       console.log(`${baseRef} 上的 ${name} 读不出来（${e.message}），当第一次引入`);
       continue;
     }
-    for (const g of grown(l.kind, head, base)) bad.push(`${name} 和 ${baseRef} 比：${g}（只许删、只许改小；要加先报 Amos）`);
+    for (const g of grownItems(l.kind, head, base)) found.push({ ...g, id: listId(l), where: `${name} 和 ${baseRef} 比` });
   }
-  return bad;
+  const { items, bad: fmt } = parseApprovals(prBody);
+  for (const a of items) if (!LISTS.some((l) => !l.coveredBy && listId(l) === a.id)) fmt.push(`批准一节的名单 ${a.id} 不在 LISTS 里`);
+  const ok = found.filter((g) => items.some((a) => a.id === g.id && a.entry === g.entry && a.from === g.from && a.to === g.to));
+  if (ok.length) console.log(`按 PR 正文"${APPROVAL_HEADING}"放行 ${ok.length} 处调高：\n  ${ok.map((g) => `${g.id} | ${g.entry} | ${g.from} → ${g.to}`).join('\n  ')}`);
+  return [...bad, ...fmt, ...matchApprovals(found, items)];
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const i = process.argv.indexOf('--base-ref');
-  const found = checkRepo(i > 0 ? process.argv[i + 1] : null);
+  // PR 正文从环境变量 PR_BODY 读（CI 里经 env 传 github.event.pull_request.body，不插进 run 脚本，防注入）；push 事件为空
+  const found = checkRepo(i > 0 ? process.argv[i + 1] : null, ROOT, process.env.PR_BODY ?? '');
   if (found.length) {
     console.error(`"只减不增"的名单变多了，${found.length} 处：\n  ${found.join('\n  ')}`);
     process.exit(1);
   }
-  console.log(`"只减不增"的名单都没变多（${LISTS.length} 张，其中 ${LISTS.filter((l) => l.coveredBy).length} 张由别的脚本比）`);
+  console.log(`"只减不增"的名单除 PR 正文批准的以外都没变多（${LISTS.length} 张，其中 ${LISTS.filter((l) => l.coveredBy).length} 张由别的脚本比）`);
 }
