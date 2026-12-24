@@ -76,7 +76,7 @@ import javax.tools.ToolProvider;
  * <p><b>规则 18</b> {@link #R_GAP_INSERT}（"间隙锁 + 插入"第 3 次，#194 审查 🔴1，C165 ③）：同一事务里先对表 T 加锁读，之后又往 T 插行
  * （INSERT、INSERT IGNORE、INSERT … ON DUPLICATE KEY UPDATE、REPLACE、INSERT … SELECT 都算），就报；只有那句加锁读的 WHERE 里用等值条件
  * 覆盖了 T 的主键或某个唯一键的全部列时不报（{@link #uniqueKeys()}，从迁移解析；等值列要属于被锁的表（按表名 / 别名），JOIN 进来的别的表的列不算；
- * 带 FORCE INDEX 的一律不豁免（#196 审查 🟡2：FORCE INDEX(二级索引) + 主键等值是整个索引 next-key，锁全表））。
+ * 带索引提示（FORCE / USE / IGNORE INDEX，按 JSqlParser 解析结果判）的一律不豁免（#196 审查 🟡2、复审 🟡A：FORCE INDEX(二级索引) + 主键等值是整个索引 next-key，锁全表））。
  * INSERT 省略 INTO、带 LOW_PRIORITY / DELAYED / HIGH_PRIORITY / IGNORE、开头带注释都认（🟡3）；用 StringBuilder 拼出来的 INSERT 认不出（待办）。
  * 键"规则18 | 锁 加锁的方法（T）→ 插 插行的方法"，结果单独放在 {@link Result#gapInsert}（GapInsertTest），存量冻结在 {@link GapInsertBaseline}（只减不增）。
  * 和规则 15 一样沿调用链走、循环体走两遍。IN 列表、OR、列和列比都不算等值（宁可多报）。
@@ -1122,14 +1122,11 @@ final class LockOrder {
 
   /**
    * 规则 18：这句加锁读的 WHERE 是不是用等值条件（{@code 列 = ?} / 字面量，AND 连起来的顶层条件）覆盖了表 t 的主键或某个唯一键的全部列。
-   * 认不出的（解析不了、没有 WHERE、迁移里没有这张表的键）一律按"锁间隙"算（宁可多报）；FORCE INDEX 不看
+   * 认不出的（解析不了、没有 WHERE、迁移里没有这张表的键）一律按"锁间隙"算（宁可多报）；带任何索引提示的不豁免
    */
   static boolean uniqueEq(String sql, String t) {
     Map<String, List<String>> keys = uniqueKeys().get(t);
     if (keys == null || keys.isEmpty()) return false;
-    // #196 审查 🟡2：带 FORCE INDEX 的一律不豁免（FORCE INDEX(二级索引) + 主键等值实测是整个索引 next-key，锁全表）
-    String u = sql.toUpperCase(Locale.ROOT).replaceAll("\\s+", " ");
-    if (u.contains("FORCE INDEX") || u.contains("FORCE KEY")) return false;
     net.sf.jsqlparser.statement.Statement st;
     try {
       st = net.sf.jsqlparser.parser.CCJSqlParserUtil.parse(sql);
@@ -1142,6 +1139,11 @@ final class LockOrder {
     List<net.sf.jsqlparser.statement.select.FromItem> items = new ArrayList<>();
     if (p.getFromItem() != null) items.add(p.getFromItem());
     if (p.getJoins() != null) for (var j : p.getJoins()) items.add(j.getFromItem());
+    for (var f : items) {
+      // #196 审查 🟡2、复审 🟡A：任何一张表带索引提示（FORCE / USE / IGNORE，按解析结果判，中间夹注释也认得）一律不豁免
+      //（FORCE INDEX(二级索引) + 主键等值实测是整个索引 next-key，锁全表；USE / IGNORE 也能让它不走主键）
+      if (f instanceof net.sf.jsqlparser.schema.Table tb && tb.getIndexHint() != null) return false;
+    }
     for (var f : items) {
       if (f instanceof net.sf.jsqlparser.schema.Table tb && unquote(tb.getName()).equalsIgnoreCase(t)) {
         names.add(unquote(tb.getName()).toLowerCase(Locale.ROOT));
