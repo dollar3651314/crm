@@ -86,6 +86,13 @@ services:
       SPRING_PROFILES_ACTIVE: ${CRM_SIM_PROFILE:-test}
       # 测试环境的假邮箱（SMTP 模拟，只收不发）：crm-app 的信都发到这里，GET /sim/mails 看（第 1 批）
       MT5_SIM_SMTP_PORT: "2525"
+      # TopUP 模拟器（crm-demo-env#1）：测试环境的入金、出金打款走它（假装客户转账：sudo crm topup-sim deposit；打款总是成功）。
+      # Key、签名密钥由 crm install / update 在测试服本机随机生成（.env 的 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET，不打印），CI 每次随机生成；没有就不起。
+      # 生产编排里没有 mt5-sim，crm-app 的 ProductionGuard 也拒绝生产的 TopUP 地址指向 mt5-sim
+      MT5_SIM_TOPUP_PORT: "8096"
+      MT5_SIM_TOPUP_KEY: ${CRM_TOPUP_SIM_KEY:-}
+      MT5_SIM_TOPUP_SECRET: ${CRM_TOPUP_SIM_SECRET:-}
+      MT5_SIM_TOPUP_CALLBACK_URL: http://crm-app:8080/api/webhook/topup/deposit
     mem_limit: ${CRM_MEM_SIM:-176m}
     memswap_limit: ${CRM_MEM_SIM:-176m}
     networks: [crm-net]
@@ -164,11 +171,12 @@ services:
       CRM_GATEWAY_URL: http://mt-gateway:8090
       # 门户"交易账号"页和开户邮件里给客户看的 MT5 服务器名（非密钥）；这套编排只连 mt5-sim，默认就写模拟器的名字，接真实 MT5 时在 .env 改成券商的服务器名
       CRM_MT5_SERVER_NAME: ${CRM_MT5_SERVER_NAME:-crm-mt5-sim}
-      # TopUP 开放 API 地址、API Key、签名密钥（第 3 批 B3-1 取入金地址、B3-3 回调验签）：值由 Amos 填进服务器 .env，仓库里没有；
-      # 没填时为空（staging / e2e profile 默认假 TopUP，CRM_PAYMENT_MODE 不传，e2e 不受影响；真回调在密钥为空时一律验签失败 401）
-      CRM_TOPUP_URL: ${CRM_TOPUP_URL:-}
-      CRM_TOPUP_KEY: ${CRM_TOPUP_KEY:-}
-      CRM_TOPUP_SECRET: ${CRM_TOPUP_SECRET:-}
+      # TopUP 开放 API 地址、API Key、签名密钥（第 3 批 B3-1 取入金地址、B3-3 回调验签）：测试环境默认连 mt5-sim 里的 TopUP 模拟器（crm-demo-env#1），
+      # Key、签名密钥用 .env 里本机生成的 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET；要连真 TopUP 时在 .env 填 CRM_TOPUP_URL / KEY / SECRET（填了就优先用）。
+      # 都没有时 Key 为空：取地址回"TopUP 密钥未配置"，真回调一律验签失败 401
+      CRM_TOPUP_URL: ${CRM_TOPUP_URL:-http://mt5-sim:8096}
+      CRM_TOPUP_KEY: ${CRM_TOPUP_KEY:-${CRM_TOPUP_SIM_KEY:-}}
+      CRM_TOPUP_SECRET: ${CRM_TOPUP_SECRET:-${CRM_TOPUP_SIM_SECRET:-}}
       GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:?在 .env 里填 GATEWAY_SERVICE_TOKEN（crm install / crm update 会自动生成）}
       SERVER_TOMCAT_THREADS_MAX: "20"
       CRM_REDIS_HOST: redis

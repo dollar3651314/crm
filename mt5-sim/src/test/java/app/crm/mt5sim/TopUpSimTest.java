@@ -1,0 +1,182 @@
+package app.crm.mt5sim;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * TopUP 模拟器（crm-demo-env#1）：按 crm-app 的 TopUpSigner 同样的规则验签（这里用例自己算签名，不借模拟器的代码），
+ * 到账、打款的回调签名对（ts\nbody）；拒绝类都核对真被拒、没有副作用（没建客户、没记付款、没发回调）。
+ */
+class TopUpSimTest {
+  static final String KEY = "sim-key-for-tests";
+  static final String SECRET = "sim-secret-for-tests";
+  static final JsonMapper JSON = JsonMapper.builder().build();
+
+  record Callback(String ts, String sig, String eventId, String body) {}
+
+  HttpServer crm;
+  final List<Callback> callbacks = new CopyOnWriteArrayList<>();
+  volatile int reply = 200;
+  TopUpSim sim;
+  final HttpClient http = HttpClient.newHttpClient();
+
+  @BeforeEach
+  void setUp() throws Exception {
+    crm = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 10);
+    crm.createContext("/api/webhook/topup/deposit", ex -> {
+      callbacks.add(new Callback(ex.getRequestHeaders().getFirst("X-TopUP-Timestamp"), ex.getRequestHeaders().getFirst("X-TopUP-Signature"),
+          ex.getRequestHeaders().getFirst("X-TopUP-Event-Id"), new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+      byte[] b = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+      ex.sendResponseHeaders(reply, b.length);
+      ex.getResponseBody().write(b);
+      ex.close();
+    });
+    crm.start();
+    sim = new TopUpSim(-1, "127.0.0.1", KEY, SECRET, "http://127.0.0.1:" + crm.getAddress().getPort() + "/api/webhook/topup/deposit", 50);
+    sim.start();
+  }
+
+  @AfterEach
+  void tearDown() {
+    sim.stop();
+    crm.stop(0);
+  }
+
+  static String hex(byte[] b) {
+    return HexFormat.of().formatHex(b);
+  }
+
+  static String hmac(String secret, String data) throws Exception {
+    Mac m = Mac.getInstance("HmacSHA256");
+    m.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+    return hex(m.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  static String sha256(String s) throws Exception {
+    return hex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  HttpResponse<String> call(String method, String pathAndQuery, String body, String key, String secret, long ts, String idem) throws Exception {
+    String b = body == null ? "" : body;
+    String sig = hmac(secret, String.join("\n", String.valueOf(ts), method, pathAndQuery, sha256(b)));
+    HttpRequest.Builder r = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + sim.port() + pathAndQuery)).header("X-TopUP-Key", key)
+        .header("X-TopUP-Timestamp", String.valueOf(ts)).header("X-TopUP-Signature", sig).header("Content-Type", "application/json");
+    if (idem != null) r.header("Idempotency-Key", idem);
+    r.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(b));
+    return http.send(r.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  HttpResponse<String> call(String method, String pathAndQuery, String body, String idem) throws Exception {
+    return call(method, pathAndQuery, body, KEY, SECRET, Instant.now().getEpochSecond(), idem);
+  }
+
+  @Test
+  void 签名不对_Key不对_时间戳过期_没带幂等键都拒绝_什么都不建() throws Exception {
+    long now = Instant.now().getEpochSecond();
+    String body = "{\"customer_id\":\"CDEMO1\"}";
+    assertThat(call("POST", "/api/v1/customers", body, KEY, "wrong-secret", now, "idem-0001").statusCode()).isEqualTo(401);
+    assertThat(call("POST", "/api/v1/customers", body, "wrong-key", SECRET, now, "idem-0002").statusCode()).isEqualTo(401);
+    assertThat(call("POST", "/api/v1/customers", body, KEY, SECRET, now - 301, "idem-0003").statusCode()).isEqualTo(401);
+    assertThat(call("POST", "/api/v1/customers", body, KEY, SECRET, now, null).statusCode()).isEqualTo(400);
+    assertThat(call("POST", "/api/v1/customers", body, KEY, SECRET, now, "short").statusCode()).isEqualTo(400);
+    // 被拒的请求都没建客户：查这个客户 404；没给它地址就不能假装转账
+    assertThat(call("GET", "/api/v1/customers?customer_id=CDEMO1", null, null).statusCode()).isEqualTo(404);
+    assertThatThrownBy(() -> sim.deposit("CDEMO1", "TRC20", "100")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("还没在门户的入金页取过地址");
+    assertThat(callbacks).isEmpty();
+    assertThat(sim.state().get("deposits")).asList().isEmpty();
+  }
+
+  @Test
+  void 建客户_取地址_假装转账_回调签名对_crm回什么记什么() throws Exception {
+    assertThat(call("POST", "/api/v1/customers", "{\"customer_id\":\"CDEMO2\"}", "idem-1001").statusCode()).isEqualTo(200);
+    assertThat(call("POST", "/api/v1/orders", "{\"customer_id\":\"CDEMO2\",\"chain\":\"tron\",\"amount\":\"1\"}", "idem-1002").statusCode())
+        .as("和真 TopUP 现状一样：订单模式关着，但地址生成了").isEqualTo(403);
+    JsonNode cust = JSON.readTree(call("GET", "/api/v1/customers?customer_id=CDEMO2", null, null).body());
+    assertThat(cust.path("addresses").get(0).path("address").asString()).isEqualTo(TopUpSim.addressOf("CDEMO2", "tron"));
+
+    TopUpSim.Delivery d = sim.deposit("CDEMO2", "TRC20", "1000.5");
+    assertThat(d.status()).isEqualTo(200);
+    assertThat(callbacks).hasSize(1);
+    Callback cb = callbacks.get(0);
+    assertThat(cb.sig()).as("回调签名 = HMAC-SHA256(签名密钥, 时间戳 \\n 原文)").isEqualTo(hmac(SECRET, cb.ts() + "\n" + cb.body()));
+    assertThat(cb.eventId()).isEqualTo(d.eventId());
+    JsonNode body = JSON.readTree(cb.body());
+    assertThat(body.path("type").asString()).isEqualTo("deposit");
+    assertThat(body.path("data").path("customer_id").asString()).isEqualTo("CDEMO2");
+    assertThat(body.path("data").path("address").asString()).isEqualTo(TopUpSim.addressOf("CDEMO2", "tron"));
+    assertThat(body.path("data").path("amount").asString()).isEqualTo("1000.50");
+
+    // crm-app 拒收：模拟器照实记下状态码，不吞
+    reply = 422;
+    assertThat(sim.deposit("CDEMO2", "TRC20", "5").status()).isEqualTo(422);
+    // 参数不对：不记账、不发回调
+    int before = callbacks.size();
+    for (String[] bad : new String[][] {{"CDEMO2", "DOGE", "5"}, {"CDEMO2", "TRC20", "0"}, {"CDEMO2", "TRC20", "1.1234567"}, {"CDEMO2", "TRC20", "0.5"},
+        {"C DEMO", "TRC20", "5"}}) {
+      assertThatThrownBy(() -> sim.deposit(bad[0], bad[1], bad[2])).as(String.join(",", bad)).isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThat(callbacks).hasSize(before);
+    assertThat(sim.state().get("deposits")).asList().hasSize(2);
+  }
+
+  @Test
+  void 打款_先pending_过一会儿completed并发回调_同一个幂等键重放回原结果_换内容冲突() throws Exception {
+    String body = "{\"kind\":\"payout\",\"chain\":\"tron\",\"to\":\"TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7\",\"amount\":\"200.00\",\"customer_id\":\"CDEMO3\"}";
+    HttpResponse<String> r = call("POST", "/api/v1/withdrawals", body, "idem-2001");
+    assertThat(r.statusCode()).isEqualTo(200);
+    JsonNode p = JSON.readTree(r.body());
+    assertThat(p.path("status").asString()).isEqualTo("pending");
+    String no = p.path("withdrawal_no").asString();
+    assertThat(call("POST", "/api/v1/withdrawals", body, "idem-2001").body()).as("同一个幂等键：原样回").isEqualTo(r.body());
+    assertThat(call("POST", "/api/v1/withdrawals", body.replace("200.00", "300.00"), "idem-2001").statusCode()).isEqualTo(409);
+    for (int i = 0; i < 100 && sim.payoutsAcknowledged() < 1; i++) Thread.sleep(50);
+    assertThat(sim.payoutsAcknowledged()).isEqualTo(1);
+    Callback cb = callbacks.get(callbacks.size() - 1);
+    assertThat(cb.sig()).isEqualTo(hmac(SECRET, cb.ts() + "\n" + cb.body()));
+    JsonNode ev = JSON.readTree(cb.body());
+    assertThat(ev.path("type").asString()).isEqualTo("withdrawal.updated");
+    assertThat(ev.path("data").path("status").asString()).isEqualTo("completed");
+    assertThat(ev.path("data").path("txid").asString()).isNotBlank();
+    JsonNode q = JSON.readTree(call("GET", "/api/v1/withdrawals?withdrawal_no=" + no, null, null).body());
+    assertThat(q.path("status").asString()).isEqualTo("completed");
+    assertThat(sim.state().get("payouts")).asList().hasSize(1);
+    // 地址、类型不对：422，不记付款
+    assertThat(call("POST", "/api/v1/withdrawals", body.replace("TLa2f6", "XLa2f6"), "idem-2002").statusCode()).isEqualTo(422);
+    assertThat(call("POST", "/api/v1/withdrawals", body.replace("payout", "sweep"), "idem-2003").statusCode()).isEqualTo(422);
+    assertThat(sim.state().get("payouts")).asList().hasSize(1);
+  }
+
+  @Test
+  void 没有Key或签名密钥就不起() throws Exception {
+    TopUpSim off = new TopUpSim(-1, "127.0.0.1", "", SECRET, "", 0);
+    off.start();
+    assertThat(off.running()).isFalse();
+    assertThat(off.port()).isZero();
+    off.stop();
+    TopUpSim off2 = new TopUpSim(-1, "127.0.0.1", KEY, " ", "", 0);
+    off2.start();
+    assertThat(off2.running()).isFalse();
+    off2.stop();
+  }
+}

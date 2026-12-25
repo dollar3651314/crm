@@ -51,6 +51,7 @@ class ProductionGuardTest {
     env.setProperty("crm.security-alert-emails", "nobody");
     env.setProperty("crm.admin.cookie-secure", "false");
     env.setProperty("spring.mail.host", "mt5-sim");
+    env.setProperty("crm.payment.topup.url", "http://mt5-sim:8096");
     env.setProperty("crm.net.trusted-proxies", "");
     env.setProperty("crm.net.unreliable-client-ips", " ");
     env.setProperty("crm.admin.public-url", "http://crm.example.com");
@@ -59,6 +60,7 @@ class ProductionGuardTest {
         p -> assertThat(p).contains("支付模式必须是 topup").contains("\"fake\""),
         p -> assertThat(p).contains("邮件模式必须是 smtp").contains("\"fake\""),
         p -> assertThat(p).contains("mt-gateway 地址指向了 MT5 模拟器"),
+        p -> assertThat(p).contains("TopUP 地址指向了 mt5-sim 里的 TopUP 模拟器"),
         p -> assertThat(p).contains("测试管理员令牌"),
         p -> assertThat(p).contains("CRM_TOTP_KEY 要是 32 字节"),
         p -> assertThat(p).contains("SECURITY_ALERT_EMAILS"),
@@ -67,6 +69,22 @@ class ProductionGuardTest {
         p -> assertThat(p).contains("CRM_TRUSTED_PROXIES"),
         p -> assertThat(p).contains("CRM_UNRELIABLE_CLIENT_IPS"),
         p -> assertThat(p).contains("CRM_ADMIN_URL").contains("https://"));
+  }
+
+  @Test
+  void 生产的TopUP地址指向mt5sim里的模拟器_拒绝启动_测试环境照常() {
+    // crm-demo-env#1：测试环境默认连 http://mt5-sim:8096（deploy/compose.yml）；生产不许。大小写、带路径都认
+    for (String v : new String[] {"http://mt5-sim:8096", "HTTP://MT5-SIM:8096/", "http://mt5-sim:8096/api/v1"}) {
+      var env = real("prod");
+      env.setProperty("crm.payment.topup.url", v);
+      assertThat(ProductionGuard.problems(env)).as(v).containsExactly("生产的 TopUP 地址指向了 mt5-sim 里的 TopUP 模拟器");
+    }
+    var ok = real("prod");
+    ok.setProperty("crm.payment.topup.url", "https://topup.example.com");
+    assertThat(ProductionGuard.problems(ok)).isEmpty();
+    var staging = real("staging");
+    staging.setProperty("crm.payment.topup.url", "http://mt5-sim:8096");
+    assertThat(ProductionGuard.problems(staging)).as("测试环境连模拟器照常启动").isEmpty();
   }
 
   @Test

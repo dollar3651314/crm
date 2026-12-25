@@ -84,6 +84,16 @@
 #                             要真终端，隐藏输入 CRM_DOC_KEYS（全部版本）和 CRM_DOC_HMAC_KEY，核格式（每个版本 32 字节 Base64），经标准输入写进 .env（值不进命令行参数、
 #                             不打印、不写日志），CRM_DOC_CURRENT_KEY 指到最大的版本；.env 里已有值时先警告"已有证件会解不开"、输入"确认覆盖证件密钥"才写。
 #                             记一条服务器命令审计（只记版本号、覆盖与否）。crm-app 下次被 crm update / crm restore 拉起时读新值；写完用 crm verify-keys 核对
+#   crm demo-seed --operator <姓名> [--confirm]
+#                             只给测试环境（crm-demo-env#1）：用 crm 的真接口灌一套演示数据（约 3 分钟）——24 个演示客户（只注册、认证待审 / 驳回 / 通过）、
+#                             在 MT5 模拟器里真开的账号和交易、经 TopUP 模拟器的入金、出金（已打款 / 待审批）、两级 IB 和返佣、审批和通知。
+#                             执行人核对同 reset-2fa；生产机（CRM_DEPLOY=production、有上线标记、生产配置）一律拒绝并记"拒绝·服务器命令"。
+#                             演示管理员（超管）和演示客户的密码、演示管理员的 2FA 密钥在服务器上随机生成，只在这次终端里显示一次（不写文件、不写日志）。
+#                             只灌一次：灌过（演示管理员已激活）再执行就拒绝；要重灌就重建整套（项目地图"灌演示数据"）
+#   crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status
+#                             只给测试环境（crm-demo-env#1）：TopUP 模拟器假装这个客户往他的入金地址转了一笔，发签名对的到账回调给 crm-app（几秒内到账）；
+#                             status 看模拟器收到的到账、打款和最近的回调结果。生产机拒绝
+#   crm sim-mails <邮箱>      只给测试环境：看假邮箱（SMTP 模拟）最近发给这个邮箱的 5 封信（标题和验证码），自己在门户注册、提现时取验证码用。生产机拒绝
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -193,6 +203,20 @@ ensure_gateway_token() {
   say "网关服务令牌已在服务器上生成并写进 $env（GATEWAY_SERVICE_TOKEN，不打印）"
 }
 
+# TopUP 模拟器的 Key 和签名密钥（crm-demo-env#1）：只在测试环境（生产编排里没有 mt5-sim），mt5-sim 和 crm-app 用同一对值，只在本机 crm-net 里用。
+# 在服务器上生成、只写 .env、不打印，已有值不动；install 和每次 update 都补（已装好的测试服 update 自己补上）
+ensure_topup_sim_keys() {
+  local env="$CRM_HOME/.env" v gen=()
+  [ -f "$env" ] || return 0
+  [ "$(deploy_mode)" = staging ] || return 0
+  if [ "$DRY" = 1 ]; then say "[演练] 缺 TopUP 模拟器密钥时在本机生成并写进 .env"; return 0; fi
+  for v in CRM_TOPUP_SIM_KEY CRM_TOPUP_SIM_SECRET; do
+    if [ -z "$(env_value "$v")" ]; then env_set "$v" "$(openssl rand -hex 24)" || { say "生成 $v 失败（openssl 不可用？）"; return 1; }; gen+=("$v"); fi
+  done
+  chmod 600 "$env"
+  if [ "${#gen[@]}" -gt 0 ]; then say "TopUP 模拟器密钥已在服务器上生成并写进 $env（${gen[*]}，不打印）"; fi
+}
+
 # 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：安装时在服务器本机生成，只写 .env、不打印；已经有值的一律不动。
 # .env 是第一次安装写的空模板，也可能已经由 Amos 填过——这里只补空。
 ensure_doc_keys() {
@@ -275,10 +299,14 @@ CRM_HEARTBEAT_URL=http://mt5-sim:8095/sim/heartbeat/staging
 # 外部服务（测试环境全部留空：外部都是替身）
 MT5_MANAGER_LOGIN=
 MT5_MANAGER_PASSWORD=
+# TopUP 模拟器（crm-demo-env#1，只在测试环境；mt5-sim 里，crm-app 默认连它）的 Key 和签名密钥：install / update 在本机生成、不打印
+CRM_TOPUP_SIM_KEY=
+CRM_TOPUP_SIM_SECRET=
 ENV
   )
   chmod 600 "$env"
   ensure_doc_keys
+  ensure_topup_sim_keys
 }
 
 # 这台装的是哪一种（第 8 批 B8-1）：crm install --production 在 .env 里写 CRM_DEPLOY=production；没有这一行 = 测试环境（staging，原来的装法）
@@ -776,6 +804,7 @@ cmd_update() {
   mode="$(deploy_mode)"
   mapfile -t svcs < <(app_services)
   ensure_gateway_token || return 1
+  ensure_topup_sim_keys || return 1
   for v in "${INTERNAL_VARS[@]}"; do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   for v in $(image_vars); do [ -n "$(env_value "$v")" ] || missing+=("$v"); done
   if [ "$mode" = production ]; then
@@ -1382,6 +1411,165 @@ d = json.loads(body); print(d["link"]); print(d["expiresAt"])' <<< "$out")
   say "漏了怎么作废：在你激活之前再执行一次本命令（同一个或别的邮箱都行），所有还没激活的超管旧链接立即作废、打印新链接；"
   say "  打开链接时提示\"已激活，请登录\"而不是你激活的，说明已被别人用掉：按下面的办法停 crm，再找研发"
   say_stop_crm
+}
+
+# ---- 测试环境演示（crm-demo-env#1，Amos 2026-12-25"没有 MT5 测试服，做一个模拟数据出来，让我将 crm 跑起来"）----
+# 进 mt5-sim 容器调它自己的控制接口（127.0.0.1:8095；只在 crm-net 里，服务器上不映射到宿主机）。$1 方法 $2 路径 [$3 JSON]，输出 HTTP 响应原文
+sim_call() {
+  local cid
+  cid="$(docker ps -q -f label=com.docker.compose.project=crm -f label=com.docker.compose.service=mt5-sim | sed -n 1p)"
+  [ -n "$cid" ] || { say "mt5-sim 没在跑（测试环境才有它；先等 crm update 把它起来）"; return 4; }
+  # shellcheck disable=SC2016 # 这段在容器里展开
+  printf '%s' "${3:-}" | docker exec -i "$cid" bash -c 'export LC_ALL=C; body=$(cat)
+exec 3<>/dev/tcp/127.0.0.1/8095 || exit 9
+printf "%s %s HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "$1" "$2" "${#body}" "$body" >&3
+cat <&3' _ "$1" "$2"
+}
+# 生产机一律拒绝（三处任一像生产就算）：CRM_DEPLOY=production、有上线标记、compose 解析后或在跑的 crm-app 是生产 profile
+demo_refuse_production() { # $1 命令名，$2 经办人
+  if [ "$(deploy_mode)" = production ] || [ -e "$CRM_HOME/$LAUNCHED_FILE" ] || is_production_config; then
+    refuse "$1" "$2" "生产机不能用 crm $1（演示数据和 TopUP 模拟器只给测试环境）"
+  fi
+}
+demo_seed_usage() { say "用法：sudo crm demo-seed --operator <姓名> [--confirm]"; exit 2; }
+# 灌数进度：打印新出现的步骤；最后一行是状态（RUNNING / DONE / FAILED），失败时再一行原因
+demo_seed_progress() { python3 -c '
+import json, sys
+seen = int(sys.argv[1])
+raw = sys.stdin.read().partition("\r\n\r\n")[2]
+try: a = json.loads(raw).get("answer") or {}
+except Exception: a = {}
+steps = a.get("steps") or []
+for s in steps[seen:]: print("  " + s)
+print("@@%d %s" % (len(steps), a.get("state") or "?"))
+if a.get("error"): print("@@error " + str(a.get("error")).replace("\n", " "))' "$1"; }
+# 灌完的结果：账号、密码只在这里打一次
+demo_seed_print() { python3 -c '
+import json, sys
+raw = sys.stdin.read().partition("\r\n\r\n")[2]
+a = json.loads(raw)["answer"]
+s = a.get("summary") or {}
+print("✓ 演示数据灌好了：客户 %s 个（认证通过 %s、待审 %s、驳回 %s）、MT5 账号 %s 个、入金 %s 笔、成交 %s 笔、出金已打款 %s 笔 / 待审批 %s 笔、IB %s 个" % (
+  s.get("customers"), s.get("kycApproved"), s.get("kycPending"), s.get("kycRejected"), s.get("mt5Accounts"), s.get("deposits"), s.get("trades"),
+  s.get("withdrawalsPaid"), s.get("withdrawalsPending"), s.get("ibs")))
+print("")
+print("下面的密码和 2FA 密钥只显示这一次（服务器上随机生成，没写进任何文件和日志）：现在就记到你的密码管理器里；截图要整段遮住。")
+print("后台（<你的域名>/admin）：演示管理员（超管）")
+print("  邮箱：" + a["adminEmail"])
+print("  密码：" + a["adminPassword"])
+print("  2FA 密钥（在手机的 Authenticator 里选\"手动输入密钥\"，类型选\"基于时间\"）：" + a["adminTotpKey"])
+print("门户（<你的域名>/）：演示客户都用同一个密码")
+print("  密码：" + a["customerPassword"])
+for c in a.get("customers") or []:
+  print("  %-32s %-18s %s  %s" % (c["email"], c["name"], c["customerNo"], c["state"]))
+print("")
+print("返佣几分钟后出现（crm-app 每 5 分钟算一轮）。自己在门户走一遍：注册时的验证码用 sudo crm sim-mails <邮箱> 看；")
+print("入金：门户\"入金\"页拿到地址后执行 sudo crm topup-sim deposit <客户号> <金额>；出金审批通过后模拟器几秒内打款完成。")'; }
+
+cmd_demo_seed() {
+  local op="" confirm=0 out code res tok email seen=0 st line i
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --operator) op="${2:-}"; shift 2 || shift ;;
+      --confirm) confirm=1; shift ;;
+      *) demo_seed_usage ;;
+    esac
+  done
+  check_operator demo-seed "$op"
+  demo_refuse_production demo-seed "$op"
+  if [ "$confirm" != 1 ]; then
+    say "这会在这台测试服上用 crm 的真接口灌一套演示数据（约 3 分钟）：建一个演示管理员（超管，demo-admin@demo.example.test）、"
+    say "24 个演示客户（@demo.example.test）、MT5 模拟器里的账号和交易、入金、出金、两级 IB 和返佣。只灌一次；密码只在最后显示一次。"
+    say "确认就加 --confirm 再执行一次：sudo crm demo-seed --operator $op --confirm"
+    exit 2
+  fi
+  # ① 先问 crm-app 要演示管理员的邀请令牌（只在测试环境有这个接口；灌过了回 409）
+  out="$(ops_call /internal/ops/demo-admin "$(python3 -c 'import json, sys; print(json.dumps({"operator": sys.argv[1], "identity": json.loads(sys.argv[2])}, ensure_ascii=False))' "$op" "$(identity_json)")")" \
+    || { say "调不通 crm-app（没在跑？先等 crm update 把它起来）"; exit 4; }
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有灌（$code）：$(restore_refusal "$res")"; exit 1; fi
+  { read -r tok; read -r email; } < <(python3 -c 'import json, sys; d = json.loads(sys.stdin.read()); print(d["token"]); print(d["email"])' <<< "$res")
+  # ② 交给 mt5-sim 里的灌数程序（令牌只经标准输入进容器，不进命令行参数）
+  out="$(sim_call POST /sim/demo/seed "$(T="$tok" E="$email" python3 -c 'import json, os; print(json.dumps({"token": os.environ["T"], "email": os.environ["E"]}))')")" || exit 4
+  tok=""
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 202 ]; then say "✗ 模拟器没开始灌（$code）：$(restore_refusal "$res")"; exit 1; fi
+  say "开始灌（约 3 分钟；按 crm 的限次发验证码，中间会停一会儿）："
+  # ③ 等它灌完（最多 20 分钟）
+  st=RUNNING
+  for ((i = 0; i < 240; i++)); do
+    sleep 5
+    out="$(sim_call GET /sim/demo/seed)" || exit 4
+    while IFS= read -r line; do
+      case "$line" in
+        "@@error "*) say "✗ 没灌完：${line#@@error }"; say "  已经灌进去的不会自己删；要从头来就重建整套（项目地图\"灌演示数据\"）"; exit 1 ;;
+        @@*) line="${line#@@}"; seen="${line%% *}"; st="${line#* }" ;;
+        *) say "$line" ;;
+      esac
+    done < <(demo_seed_progress "$seen" <<< "$out")
+    [ "$st" = RUNNING ] || break
+  done
+  if [ "$st" != DONE ]; then say "✗ 20 分钟还没灌完（状态 $st）：看 docker compose -p crm logs mt5-sim"; exit 1; fi
+  # ④ 取结果（模拟器只给一次）并打印
+  out="$(sim_call POST /sim/demo/result)" || exit 4
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 灌完了，但取不到账号密码（$code，结果只给一次）：$(restore_refusal "$res")"; exit 1; fi
+  demo_seed_print <<< "$out"
+}
+
+topup_sim_usage() { say "用法：sudo crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status"; exit 2; }
+cmd_topup_sim() {
+  local action="${1:-}" out code res
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm topup-sim …）"; exit 2; }
+  identify
+  case "$action" in
+    deposit)
+      [ "$#" -ge 3 ] && [ "$#" -le 4 ] || topup_sim_usage
+      [[ "$2" =~ ^[A-Za-z0-9]{1,32}$ ]] || { say "客户号只能是字母和数字（门户右上角、后台客户列表里的客户号）"; exit 2; }
+      [[ "$3" =~ ^[0-9]{1,9}(\.[0-9]{1,6})?$ ]] || { say "金额要是数字（最多 6 位小数），例如 1000 或 250.5"; exit 2; }
+      demo_refuse_production topup-sim ""
+      out="$(sim_call POST /sim/topup/deposit "$(json_obj customerId "$2" amount "$3" chain "${4:-TRC20}")")" || exit 4
+      { read -r code; read -r res; } < <(ops_json <<< "$out")
+      if [ "$code" != 200 ]; then say "✗ 模拟器没发（$code）：$(restore_refusal "$res")"; exit 1; fi
+      python3 -c '
+import json, sys
+d = (json.loads(sys.argv[1]).get("answer") or {})
+st = d.get("status")
+if st == 200: print("✓ 已发到账回调，crm-app 收下了（%s USDT，%s）：刷新门户看钱包余额" % (sys.argv[2], sys.argv[3]))
+else: print("✗ 已发到账回调，crm-app 回 %s：%s" % (st, (d.get("response") or "")[:300])); sys.exit(1)' "$res" "$3" "${4:-TRC20}" ;;
+    status)
+      [ "$#" -eq 1 ] || topup_sim_usage
+      demo_refuse_production topup-sim ""
+      out="$(sim_call GET /sim/topup)" || exit 4
+      { read -r code; read -r res; } < <(ops_json <<< "$out")
+      [ "$code" = 200 ] || { say "✗ 读不到模拟器状态（$code）"; exit 1; }
+      python3 -c '
+import json, sys
+a = json.loads(sys.argv[1]).get("answer") or {}
+print("TopUP 模拟器：%s" % ("在跑" if a.get("running") else "没起（.env 里没有 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET？等下一次 crm update 补上）"))
+print("到账 %d 笔、打款 %d 笔；最近的回调：" % (len(a.get("deposits") or []), len(a.get("payouts") or [])))
+for d in (a.get("deliveries") or [])[-5:]: print("  %s %s → crm-app 回 %s" % (d.get("type"), d.get("eventId"), d.get("status")))' "$res" ;;
+    *) topup_sim_usage ;;
+  esac
+}
+
+cmd_sim_mails() {
+  local out code res
+  [ "$#" -eq 1 ] || { say "用法：sudo crm sim-mails <邮箱>"; exit 2; }
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm sim-mails <邮箱>）"; exit 2; }
+  [[ "$1" =~ ^[^@[:space:]/?\&#]+@[A-Za-z0-9.-]+$ ]] || { say "邮箱格式不对"; exit 2; }
+  identify
+  demo_refuse_production sim-mails ""
+  out="$(sim_call GET "/sim/mails?to=$1")" || exit 4
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  [ "$code" = 200 ] || { say "✗ 读不到假邮箱（$code）"; exit 1; }
+  python3 -c '
+import json, re, sys
+mails = (json.loads(sys.argv[1]).get("answer") or {}).get("mails") or []
+if not mails: print("假邮箱里没有发给 %s 的信" % sys.argv[2])
+for m in mails[-5:]:
+  code = re.search(r"(?<!\d)(\d{6})(?!\d)", m.get("text") or "")
+  print("  #%s %s%s" % (m.get("id"), m.get("subject"), ("  验证码 " + code.group(1)) if code else ""))' "$res" "$1"
 }
 
 # 出事时怎么停 crm（PR #11 运维安全复审 🟡B、产品复审 🟢3）：先停用 crm-deploy.timer（disable --now：服务器重启后也不起），否则它每分钟的 crm update 会马上把 crm-app、web 拉起来；
@@ -3278,6 +3466,9 @@ main() {
     restore-confirm) shift; cmd_restore_confirm "$@" ;;
     verify-keys) shift; cmd_verify_keys "$@" ;;
     set-doc-keys) shift; cmd_set_doc_keys "$@" ;;
+    demo-seed) shift; cmd_demo_seed "$@" ;;
+    topup-sim) shift; cmd_topup_sim "$@" ;;
+    sim-mails) shift; cmd_sim_mails "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
     *) say "不认识的命令：$1（crm help）"; exit 2 ;;
   esac

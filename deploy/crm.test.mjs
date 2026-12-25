@@ -4062,3 +4062,240 @@ test('crm loadtest 用的两个镜像钉了版本和 digest', () => {
     assert.match(line ?? '', /^[A-Z_]+='[a-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}'$/, v);
   }
 });
+
+// ---- crm-demo-env#1：crm demo-seed / topup-sim / sim-mails（只给测试环境）、TopUP 模拟器密钥 ----
+const http = (code, body) => `HTTP/1.1 ${code} \r\nContent-Type: application/json\r\n\r\n${typeof body === 'string' ? body : JSON.stringify(body)}`;
+/**
+ * demo-seed 的假 crm-app / mt5-sim：把 ops_call、sim_call 换成按文件回话（真的 docker exec 写法在 topup-sim 的用例里核对）。
+ * opts.demoAdmin：/internal/ops/demo-admin 的回应；opts.seed：POST /sim/demo/seed 的回应；opts.status：依次回的进度；opts.result：POST /sim/demo/result 的回应
+ */
+function demoFake(opts = {}) {
+  const dir = tmp('crm-demo-');
+  writeFileSync(join(dir, 'demo-admin'), opts.demoAdmin ?? http(200, { staffId: 7, email: 'demo-admin@demo.example.test', token: 'TOKEN-abc' }));
+  writeFileSync(join(dir, 'seed'), opts.seed ?? http(202, { retcode: '0 Done', answer: { state: 'RUNNING', steps: [] } }));
+  const status = opts.status ?? [
+    { state: 'RUNNING', steps: ['03:00:01 演示管理员：设密码、绑 2FA、登录后台'] },
+    { state: 'DONE', steps: ['03:00:01 演示管理员：设密码、绑 2FA、登录后台', '03:02:40 ✓ 灌完了'] },
+  ];
+  status.forEach((s, i) => writeFileSync(join(dir, `status.${i + 1}`), http(200, { retcode: '0 Done', answer: s })));
+  writeFileSync(join(dir, 'result'), opts.result ?? http(200, { retcode: '0 Done', answer: {
+    adminEmail: 'demo-admin@demo.example.test', adminPassword: 'admin-pw-aaaa-aaaa', adminTotpKey: 'AAAABBBBAAAABBBB',
+    customerPassword: 'cust-pw-aaaa-aaaa', customers: [{ email: 'anan@demo.example.test', name: 'Anan Wongsakul', customerNo: 'C11Z7T0BQ488', state: '已认证' }],
+    summary: { customers: 24, kycApproved: 15, kycPending: 3, kycRejected: 2, mt5Accounts: 15, deposits: 15, trades: 45, withdrawalsPaid: 2, withdrawalsPending: 1, ibs: 2 },
+  } }));
+  const fake = join(dir, 'fake.sh');
+  writeFileSync(fake, [
+    `ops_call() { printf '%s\\t%s\\n' "$1" "$2" >> '${dir}/ops'; case "$1" in /internal/ops/demo-admin) cat '${dir}/demo-admin' ;; *) printf 'HTTP/1.1 200 \\r\\n\\r\\n{"ok":true}' ;; esac; }`,
+    `sim_call() { printf '%s %s\\t%s\\n' "$1" "$2" "\${3:-}" >> '${dir}/sim'; case "$1 $2" in`,
+    `  'POST /sim/demo/seed') cat '${dir}/seed' ;;`,
+    `  'GET /sim/demo/seed') n=$(( $(cat '${dir}/n' 2>/dev/null || echo 0) + 1 )); echo "$n" > '${dir}/n'; if [ -f '${dir}'/status.$n ]; then cat '${dir}'/status.$n; else cat "$(ls '${dir}'/status.* | sort -t. -k2 -n | tail -1)"; fi ;;`,
+    `  'POST /sim/demo/result') cat '${dir}/result' ;;`,
+    `esac; }`,
+    '',
+  ].join('\n'));
+  const lines = (f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').split('\n').filter(Boolean) : []);
+  return { fake, ops: { calls: () => lines('ops') }, sim: { calls: () => lines('sim') } };
+}
+/** source 本文件 + 假系统 + 假 crm-app / mt5-sim，再调 main */
+const demoRun = (args, d, df, { env = {}, fakeSys = sys() } = {}) =>
+  spawnSync('bash', ['-c', 'source "$1"; source "$2"; source "$3"; sleep() { :; }; shift 3; main "$@"', '_', CRM, fakeSys, df.fake, ...args], {
+    env: { ...process.env, ...CLEAN_ENV, CRM_HOME: tmp('crm-home-'), ...env, PATH: `${d.bin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+function demoHome(values = {}) {
+  const home = tmp('crm-home-');
+  writeFileSync(join(home, '.env'), Object.entries(values).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
+  return home;
+}
+
+test('crm-demo-env#1 crm demo-seed：测试环境 → 先问 crm-app 要演示管理员令牌 → 交给 mt5-sim 灌 → 打印进度 → 取一次结果、打印账号密码', () => {
+  const d = fakeDocker();
+  const df = demoFake();
+  const r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], d, df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const ops = df.ops.calls();
+  assert.equal(ops.length, 1, ops.join('\n'));
+  assert.equal(ops[0].split('\t')[0], '/internal/ops/demo-admin');
+  const body = JSON.parse(ops[0].split('\t')[1]);
+  assert.equal(body.operator, 'Amos');
+  assert.equal(body.identity.path, 'ssh-key', '审计要带登录身份');
+  const sim = df.sim.calls();
+  assert.equal(sim[0], 'POST /sim/demo/seed\t{"token": "TOKEN-abc", "email": "demo-admin@demo.example.test"}', '令牌交给模拟器');
+  assert.deepEqual(sim.slice(1).map((l) => l.split('\t')[0]), ['GET /sim/demo/seed', 'GET /sim/demo/seed', 'POST /sim/demo/result']);
+  assert.match(r.stdout, /03:00:01 演示管理员：设密码、绑 2FA、登录后台/);
+  assert.equal(r.stdout.split('03:00:01 演示管理员').length - 1, 1, '同一步只打一次');
+  assert.match(r.stdout, /✓ 演示数据灌好了：客户 24 个（认证通过 15、待审 3、驳回 2）/);
+  assert.match(r.stdout, /^ {2}密码：admin-pw-aaaa-aaaa$/m);
+  assert.match(r.stdout, /2FA 密钥.*：AAAABBBBAAAABBBB$/m);
+  assert.match(r.stdout, /^ {2}密码：cust-pw-aaaa-aaaa$/m);
+  assert.match(r.stdout, /只显示这一次/);
+  assert.match(r.stdout, /anan@demo\.example\.test +Anan Wongsakul +C11Z7T0BQ488/);
+  assert.equal(d.calls().split('\n').filter((l) => l.startsWith('exec -i ')).length, 0, '只经 ops_call / sim_call 进容器');
+});
+
+test('crm-demo-env#1 crm demo-seed：生产机一律拒绝（.env 的 CRM_DEPLOY=production / 有上线标记 / 在跑的 crm-app 是 prod）——记"拒绝·服务器命令"，不要令牌、不进 mt5-sim', () => {
+  const launched = demoHome();
+  writeFileSync(join(launched, 'LAUNCHED'), '2026-12-25 Amos\n');
+  for (const [why, home, d] of [
+    ['CRM_DEPLOY=production', demoHome({ CRM_DEPLOY: 'production' }), fakeDocker()],
+    ['有上线标记', launched, fakeDocker()],
+    ['在跑的 crm-app 是 prod', demoHome(), fakeDocker('', resolved(), { appProfiles: 'prod' })],
+    ['compose 解析出 prod', demoHome(), fakeDocker('', PROD)],
+  ]) {
+    const df = demoFake();
+    for (const args of [['demo-seed', '--operator', 'Amos', '--confirm'], ['demo-seed', '--operator', 'Amos']]) {
+      const r = demoRun(args, d, df, { env: { CRM_HOME: home } });
+      assert.equal(r.status, 1, `${why}：${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /拒绝：生产机不能用 crm demo-seed（演示数据和 TopUP 模拟器只给测试环境）/, why);
+    }
+    assert.deepEqual(df.ops.calls().map((l) => l.split('\t')[0]), ['/internal/ops/refused', '/internal/ops/refused'], `${why}：只记被拒`);
+    assert.equal(JSON.parse(df.ops.calls()[0].split('\t')[1]).command, 'demo-seed');
+    assert.deepEqual(df.sim.calls(), [], `${why}：不进 mt5-sim`);
+    assert.deepEqual(composeCalls(d).filter((l) => !l.includes(' config ')), [], `${why}：不碰容器`);
+  }
+});
+
+test('crm-demo-env#1 crm demo-seed：不带 --confirm 只说明、退出码 2；参数不认识 → 2；都不要令牌、不进 mt5-sim', () => {
+  for (const [args, code, re] of [
+    [['demo-seed', '--operator', 'Amos'], 2, /确认就加 --confirm 再执行一次/],
+    [['demo-seed', '--operator', 'Amos', '--force'], 2, /用法：sudo crm demo-seed/],
+  ]) {
+    const d = fakeDocker();
+    const df = demoFake();
+    const r = demoRun(args, d, df, { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, code, r.stdout + r.stderr);
+    assert.match(r.stdout, re);
+    assert.deepEqual(df.ops.calls(), []);
+    assert.deepEqual(df.sim.calls(), []);
+  }
+});
+
+test('crm-demo-env#1 crm demo-seed：灌过了（crm-app 回 409）→ 退出 1、不进 mt5-sim；模拟器没开始（409）→ 退出 1、不等不取；灌到一半失败 → 打印原因、退出 1、不取结果', () => {
+  let df = demoFake({ demoAdmin: http(409, { code: 'DEMO_ADMIN_ACTIVE', message: '演示数据已经灌过（演示管理员已激活）；要重灌就重建整套（项目地图「灌演示数据」）' }) });
+  let r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 没有灌（409）：演示数据已经灌过/);
+  assert.deepEqual(df.sim.calls(), []);
+  df = demoFake({ seed: http(409, { retcode: '409 not ready', message: 'TopUP 模拟器没启动（.env 里没有 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET？先 crm update）' }) });
+  r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 模拟器没开始灌（409）：TopUP 模拟器没启动/);
+  assert.deepEqual(df.sim.calls().map((l) => l.split('\t')[0]), ['POST /sim/demo/seed']);
+  df = demoFake({ status: [{ state: 'RUNNING', steps: ['a 注册客户'] }, { state: 'FAILED', steps: ['a 注册客户', 'b 提现'], error: '提交提现失败：HTTP 409 X' }] });
+  r = demoRun(['demo-seed', '--operator', 'Amos', '--confirm'], fakeDocker(), df, { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 没灌完：提交提现失败：HTTP 409 X/);
+  assert.match(r.stdout, /b 提现/);
+  assert.ok(!df.sim.calls().some((l) => l.startsWith('POST /sim/demo/result')), '失败了不取结果');
+  assert.doesNotMatch(r.stdout, /密码：/);
+});
+
+test('crm-demo-env#1 crm topup-sim deposit：进 mt5-sim 容器调 /sim/topup/deposit（参数只经标准输入）；crm-app 收下 → ✓；拒收 → 退出 1；参数不对 → 2、不碰容器；生产机拒绝', () => {
+  const ok = http(200, { retcode: '0 Done', answer: { eventId: 'evt_1', type: 'deposit', status: 200, response: '{"ok":true}' } });
+  let d = fakeDocker('', resolved(), { exec: ok });
+  let r = restoreRun(['topup-sim', 'deposit', 'C11Z7T0BQ488', '250.5'], sys(), d, '', { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /✓ 已发到账回调，crm-app 收下了（250\.5 USDT，TRC20）/);
+  const execs = d.calls().split('\n').filter((l) => l.startsWith('exec -i '));
+  assert.equal(execs.length, 1, d.calls());
+  assert.match(execs[0], /^exec -i cid123 bash -c /);
+  assert.match(d.calls(), /^cat <&3 _ POST \/sim\/topup\/deposit$/m, '方法和路径是参数，客户号、金额不在命令行里');
+  assert.deepEqual(d.execIn(), [{ customerId: 'C11Z7T0BQ488', amount: '250.5', chain: 'TRC20' }]);
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { eventId: 'evt_2', type: 'deposit', status: 422, response: '{"code":"CALLBACK_ADDRESS_MISMATCH"}' } }) });
+  r = restoreRun(['topup-sim', 'deposit', 'C11Z7T0BQ488', '10', 'ERC20'], sys(), d, '', { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /✗ 已发到账回调，crm-app 回 422/);
+  assert.deepEqual(d.execIn(), [{ customerId: 'C11Z7T0BQ488', amount: '10', chain: 'ERC20' }], '只发了这一笔');
+  for (const args of [['topup-sim'], ['topup-sim', 'deposit', 'C1'], ['topup-sim', 'deposit', 'C 1', '10'], ['topup-sim', 'deposit', 'C1', '-5'], ['topup-sim', 'deposit', 'C1', '1.1234567'],
+    ['topup-sim', 'deposit', 'C1', '10', 'TRC20', 'x'], ['topup-sim', 'refund', 'C1', '10'], ['topup-sim', 'status', 'x']]) {
+    d = fakeDocker();
+    r = restoreRun(args, sys(), d, '', { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 2, `${args.join(' ')}：${r.stdout}`);
+    assert.equal(d.calls(), '', `${args.join(' ')}：不碰容器`);
+  }
+  d = fakeDocker('', resolved(), { exec: ok });
+  r = restoreRun(['topup-sim', 'deposit', 'C11Z7T0BQ488', '10'], sys(), d, '', { env: { CRM_HOME: demoHome({ CRM_DEPLOY: 'production' }) } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /拒绝：生产机不能用 crm topup-sim/);
+  assert.deepEqual(resetCalls(d), ['/internal/ops/refused'], '只记被拒');
+  assert.ok(!/_ POST \/sim\//.test(d.calls()), '不进 mt5-sim');
+  d = fakeDocker('', resolved(), { exec: ok });
+  r = restoreRun(['topup-sim', 'deposit', 'C11Z7T0BQ488', '10'], sys({ ruid: 1000 }), d, '', { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 2, r.stdout);
+  assert.match(r.stdout, /要用 root 运行/);
+  assert.equal(d.calls(), '');
+});
+
+test('crm-demo-env#1 crm sim-mails：打出最近 5 封的标题和验证码；邮箱格式不对（含 & ? / 空格）→ 2、不碰容器；生产机拒绝', () => {
+  const mails = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, subject: `第 ${i + 1} 封`, text: i === 6 ? '验证码 123456，10 分钟内有效' : '你好' }));
+  let d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { mails } }) });
+  let r = restoreRun(['sim-mails', 'anan@demo.example.test'], sys(), d, '', { env: { CRM_HOME: demoHome() } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /#7 第 7 封 {2}验证码 123456/);
+  assert.doesNotMatch(r.stdout, /#2 第 2 封/, '只打最近 5 封');
+  assert.match(d.calls(), /^cat <&3 _ GET \/sim\/mails\?to=anan@demo\.example\.test$/m);
+  for (const bad of ['anan', 'a b@x.test', 'a&to=b@x.test', 'a?x@x.test', 'a/b@x.test']) {
+    d = fakeDocker();
+    r = restoreRun(['sim-mails', bad], sys(), d, '', { env: { CRM_HOME: demoHome() } });
+    assert.equal(r.status, 2, `${bad}：${r.stdout}`);
+    assert.equal(d.calls(), '', bad);
+  }
+  d = fakeDocker('', resolved(), { exec: http(200, { retcode: '0 Done', answer: { mails } }) });
+  r = restoreRun(['sim-mails', 'anan@demo.example.test'], sys(), d, '', { env: { CRM_HOME: demoHome({ CRM_DEPLOY: 'production' }) } });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /拒绝：生产机不能用 crm sim-mails/);
+  assert.ok(!/_ GET \/sim\//.test(d.calls()), '不进 mt5-sim');
+});
+
+test('crm-demo-env#1 TopUP 模拟器密钥：测试环境 install 在模板原行生成、update 给已装好的补上（各 48 位十六进制、不打印、再跑不改）；生产机 install / update 都不加', () => {
+  const home = tmp('crm-home-');
+  const d = fakeDocker();
+  let r = asRoot(['install'], { CRM_HOME: home, CRM_SYSTEMD_DIR: home, PATH: `${d.bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  let env = readFileSync(join(home, '.env'), 'utf8');
+  for (const k of ['CRM_TOPUP_SIM_KEY', 'CRM_TOPUP_SIM_SECRET']) {
+    const v = env.match(new RegExp(`^${k}=(.*)$`, 'm'))[1];
+    assert.match(v, /^[0-9a-f]{48}$/, k);
+    assert.equal(env.split('\n').filter((l) => l.startsWith(`${k}=`)).length, 1, `${k} 只一行（模板原行补上）`);
+    assert.ok(!(r.stdout + r.stderr).includes(v), `${k} 不打印`);
+  }
+  assert.notEqual(env.match(/^CRM_TOPUP_SIM_KEY=(.*)$/m)[1], env.match(/^CRM_TOPUP_SIM_SECRET=(.*)$/m)[1]);
+  // 已装好的测试服（.env 里没有这两行）：update 补上
+  const up = homeWithEnv({ CRM_APP_IMAGE: '' });
+  r = update(up, fakeDocker());
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  env = readFileSync(join(up, '.env'), 'utf8');
+  const key = env.match(/^CRM_TOPUP_SIM_KEY=(.*)$/m)[1];
+  assert.match(key, /^[0-9a-f]{48}$/);
+  assert.match(env, /^CRM_TOPUP_SIM_SECRET=[0-9a-f]{48}$/m);
+  assert.ok(!(r.stdout + r.stderr).includes(key));
+  assert.match(r.stdout, /TopUP 模拟器密钥已在服务器上生成并写进 .*（CRM_TOPUP_SIM_KEY CRM_TOPUP_SIM_SECRET，不打印）/);
+  assert.equal(statSync(join(up, '.env')).mode & 0o777, 0o600);
+  r = update(up, fakeDocker());
+  assert.equal(readFileSync(join(up, '.env'), 'utf8'), env, '再跑不改');
+  assert.doesNotMatch(r.stdout, /TopUP 模拟器密钥已在服务器上生成/);
+  // 生产机：install --production、update 都不加
+  const ph = tmp('crm-home-');
+  r = asRoot(['install', '--production'], { CRM_HOME: ph, CRM_SYSTEMD_DIR: tmp('crm-sd-'), PATH: `${fakeDocker().bin}:${process.env.PATH}` });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(readFileSync(join(ph, '.env'), 'utf8'), /TOPUP_SIM/);
+  const pu = homeWithEnv({ CRM_DEPLOY: 'production', CRM_APP_IMAGE: '' });
+  update(pu, fakeDocker());
+  assert.doesNotMatch(readFileSync(join(pu, '.env'), 'utf8'), /TOPUP_SIM/);
+});
+
+test('crm-demo-env#1 TopUP 模拟器进不了生产：生产编排里没有它（没有 mt5-sim、8096、TOPUP_SIM），生产核对拒绝 TopUP 地址指向 mt5-sim；测试编排里 crm-app 默认连它', () => {
+  const prod = readFileSync(join(dirname(CRM), 'compose.prod.yml'), 'utf8');
+  const code = prod.split('\n').filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/\s#\s.*$/, '')).join('\n');
+  assert.doesNotMatch(code, /mt5-sim|8096|TOPUP_SIM|\/sim\//, '生产编排（去掉注释）里不能出现 TopUP 模拟器');
+  assert.match(prod, /CRM_TOPUP_URL: \$\{CRM_TOPUP_URL:\?/, '生产的 TopUP 地址必须由 Amos 填（没有默认值）');
+  const chk = (cfg) => spawnSync('bash', ['-c', 'source "$1"; check_resolved 0 production', '_', CRM], { input: cfg, encoding: 'utf8' }).stdout.trim();
+  for (const url of ['http://mt5-sim:8096', 'http://MT5-SIM:8096/api/v1']) {
+    const r = chk(resolvedProd({ 'crm-app': { environment: { SPRING_PROFILES_ACTIVE: 'prod', CRM_TOPUP_URL: url } } }));
+    if (url === url.toLowerCase()) assert.match(r, /指向模拟器/, url);
+    else assert.notEqual(r.slice(0, 2), 'OK', `${url}：大写也不能放过（crm-app 的 ProductionGuard 不分大小写再拦一道）`);
+  }
+  const staging = readFileSync(join(dirname(CRM), 'compose.yml'), 'utf8');
+  assert.match(staging, /CRM_TOPUP_URL: \$\{CRM_TOPUP_URL:-http:\/\/mt5-sim:8096\}/);
+  assert.match(staging, /MT5_SIM_TOPUP_KEY: \$\{CRM_TOPUP_SIM_KEY:-\}/);
+});

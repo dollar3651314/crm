@@ -17,6 +17,8 @@ class ControlDisabledTest {
     SimClient c = new SimClient(port);
     assertThat(c.status("/sim/events")).isEqualTo(404);
     assertThat(c.status("/sim/heartbeat/staging")).as("假心跳服务也只在控制接口开着时有（B6-7）").isEqualTo(404);
+    assertThat(c.status("/sim/topup")).as("TopUP 模拟器的控制接口也只在控制接口开着时有（crm-demo-env#1）").isEqualTo(404);
+    assertThat(c.status("/sim/demo/seed")).as("灌演示数据也只在控制接口开着时有（crm-demo-env#1）").isEqualTo(404);
     assertThat(SimClient.done(c.api("/api/time/server"))).isTrue();
   }
 }
