@@ -83,6 +83,8 @@ jobs:
               - 'scripts/ci-web-ports.sh'
               - 'scripts/backup-mainflow.sh'
               - 'scripts/mainflow-lock.sh'
+              # e2e-demo job（crm-demo-env#1）
+              - 'scripts/demo-seed-ci.sh'
             # 压测小规模冒烟（第 8 批 B8-4）：只在改了压测脚本时跑（push、改了 .github/ 时全跑）
             loadtest:
               - 'scripts/loadtest/**'
@@ -603,6 +605,156 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # 演示数据（crm-demo-env#1，Amos 2026-12-25"没有 MT5 测试服，做一个模拟数据出来，让我将 crm 跑起来"）：装 → crm demo-seed → 门户入金经 TopUP 模拟器到账。
+  # 单独一个 job（#214 审查 🟡A：接在 e2e 后面会把 e2e 推到 30 分钟上限边上；🔴3：在 e2e 的整套上重起容器会丢掉主冒烟的日志、少扫）：
+  # 自己起一套带 TopUP 模拟器的整套，scripts/demo-seed-ci.sh 真跑 crm demo-seed（只把执行人核对放行），打印的账号密码先遮再打出来；
+  # e2e/demo 用这些账号登录门户和后台、执行 crm topup-sim deposit 看门户到账；最后扫这一套所有容器的日志
+  e2e-demo:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5（v5.1.0）
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5（v5.7.0）
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 缓存 Maven 依赖
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4（v4.3.0）
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5（v5.0.0）
+        with:
+          node-version: 22
+      - name: 打 jar（只编译打包；三个进程的测试在各自的 job 里跑）
+        run: mvn -B -ntp -pl mt5-sim,mt-gateway,crm-app compile jar:jar spring-boot:repackage
+      - name: 打前端
+        run: |
+          for app in portal admin; do (cd web/$app && npm ci --no-audit --no-fund && npm run build); done
+      - name: 起整套，带 TopUP 模拟器（和 e2e job 同样随机生成全部密钥；另加模拟器的 Key / 签名密钥，测试服上由 crm install / update 生成）
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "CRM_DB_PASSWORD=$pw" >> "$GITHUB_ENV"
+          mig=$(openssl rand -hex 16)
+          echo "::add-mask::$mig"
+          # 2FA 加密钥匙（e2e 造员工时用它加密 2FA 密钥，见 e2e/support/backend.ts；PR #8 运维安全 🟡3：不用仓库里的常量）
+          totp=$(openssl rand -base64 32)
+          echo "::add-mask::$totp"
+          echo "CRM_TOTP_KEY=$totp" >> "$GITHUB_ENV"
+          tok=$(openssl rand -hex 24)
+          echo "::add-mask::$tok"
+          echo "CRM_E2E_TEST_ADMIN_TOKEN=$tok" >> "$GITHUB_ENV"
+          sha=$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)
+          # 证件加密密钥与盲索引 HMAC（第 2 轮审查 🔴B）：compose 里是必填，这里每次随机生成，只进环境、不进仓库和日志
+          dockey=$(openssl rand -base64 32)
+          echo "::add-mask::$dockey"
+          echo "CRM_DOC_KEYS=v1:$dockey" >> "$GITHUB_ENV"
+          echo "CRM_DOC_CURRENT_KEY=1" >> "$GITHUB_ENV"
+          hmackey=$(openssl rand -base64 32)
+          echo "::add-mask::$hmackey"
+          echo "CRM_DOC_HMAC_KEY=$hmackey" >> "$GITHUB_ENV"
+          # crm-app → mt-gateway 的服务令牌（B2-2～B2-8 第 3 轮）：compose 里两个服务都是必填，这里每次随机生成；e2e 真开户要经网关到 mt5-sim
+          gwtok=$(openssl rand -hex 32)
+          echo "::add-mask::$gwtok"
+          echo "GATEWAY_SERVICE_TOKEN=$gwtok" >> "$GITHUB_ENV"
+          # 不接受注册的国家：K-8 名单（方案第 4 版 D15，和测试服 .env、application-test.yml 同一串；e2e 只用 TH、TD，不受影响）
+          # 空库起整套：mysql 缓冲池放到 128M、内存上限放到 384m，只在 CI（compose.yml 默认仍是 32M / 256m）。V13 种 100 万个登录号，
+          # 32M 时本机实测 312 秒，超过 crm-app 健康检查窗口（start_period 120s + 3 × 10s），#130、#137 e2e 偶发 unhealthy；128M 时 68 秒
+          k=$(openssl rand -hex 24)
+          echo "::add-mask::$k"
+          echo "CRM_TOPUP_SIM_KEY=$k" >> "$GITHUB_ENV"
+          s=$(openssl rand -hex 24)
+          echo "::add-mask::$s"
+          echo "CRM_TOPUP_SIM_SECRET=$s" >> "$GITHUB_ENV"
+          # 同一份值写进 .env（权限 600，只在这台一次性虚拟机的 RUNNER_TEMP 里）：起整套和 scripts/demo-seed-ci.sh（服务器上的 /opt/crm/.env 的样子）用同一份
+          (umask 077; printf '%s\n' CRM_MYSQL_BUFFER_POOL=128M CRM_MEM_MYSQL=384m "CRM_DB_PASSWORD=$pw" "CRM_DB_MIGRATE_PASSWORD=$mig" "CRM_TOTP_KEY=$totp" \
+            "CRM_TEST_ADMIN_TOKEN_SHA256=$sha" "CRM_DOC_KEYS=v1:$dockey" CRM_DOC_CURRENT_KEY=1 "CRM_DOC_HMAC_KEY=$hmackey" "GATEWAY_SERVICE_TOKEN=$gwtok" \
+            "CRM_TOPUP_SIM_KEY=$k" "CRM_TOPUP_SIM_SECRET=$s" \
+            CRM_EXCLUDED_COUNTRIES=US,AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,IS,LI,NO,KP,IR,MM > "$RUNNER_TEMP/crm-stack.env")
+          env -u CRM_DB_PASSWORD -u CRM_TOTP_KEY -u CRM_DOC_KEYS -u CRM_DOC_CURRENT_KEY -u CRM_DOC_HMAC_KEY -u GATEWAY_SERVICE_TOKEN \
+            docker compose -p crm --env-file "$RUNNER_TEMP/crm-stack.env" -f deploy/compose.yml -f deploy/compose.build.yml up -d --build --wait --wait-timeout 300
+      - name: 等 crm-app 起来（迁移跑完才会回 200）
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:8081/api/ping; then echo; exit 0; fi
+            sleep 2
+          done
+          echo "crm-app 3 分钟内没起来"; exit 1
+      - name: 装 Playwright
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: crm demo-seed → 门户、后台看数据 → 门户入金经模拟器到账
+        working-directory: e2e
+        env:
+          CRM_E2E_INFERRED_REQUIRED: "1"
+          CRM_E2E_COMPOSE_PROJECT: crm
+          CRM_E2E_INFERRED_FILE: reports/inferred-hits-demo.txt
+          CRM_DEMO_CREDS: ${{ runner.temp }}/crm-demo-creds.json
+        run: |
+          ../scripts/demo-seed-ci.sh "$RUNNER_TEMP/crm-stack.env" "$CRM_DEMO_CREDS"
+          npx playwright test -c playwright.demo.config.ts
+      # 和 e2e job 的"整套日志里没有密钥和证件号"同一个扫描：这一套各容器的全部日志（这个 job 里没有重起过容器），另加模拟器密钥和 crm demo-seed 生成的演示密码、2FA 密钥
+      - name: 整套日志里没有密钥和演示密码
+        if: always()
+        run: |
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c"
+            docker logs "$c" 2>&1
+          done > "$RUNNER_TEMP/stack.log"
+          CRM_DB_MIGRATE_PASSWORD=$(sed -n 's/^CRM_DB_MIGRATE_PASSWORD=//p' "$RUNNER_TEMP/crm-stack.env")
+          [ -z "$CRM_DB_MIGRATE_PASSWORD" ] || echo "::add-mask::$CRM_DB_MIGRATE_PASSWORD"
+          export CRM_DB_MIGRATE_PASSWORD
+          vars=CRM_DB_PASSWORD,CRM_DB_MIGRATE_PASSWORD,CRM_TOTP_KEY,CRM_E2E_TEST_ADMIN_TOKEN,CRM_DOC_KEYS,CRM_DOC_HMAC_KEY,GATEWAY_SERVICE_TOKEN,CRM_TOPUP_SIM_KEY,CRM_TOPUP_SIM_SECRET
+          docs=()
+          # 灌完才有演示密码：有就一起扫；没灌完（上一步已经红了）照样扫上面这些
+          if [ -f "$RUNNER_TEMP/crm-demo-creds.json" ]; then
+            eval "$(python3 -c 'import json, shlex, sys; d = json.load(open(sys.argv[1])); print("export CRM_DEMO_ADMIN_PASSWORD=%s CRM_DEMO_ADMIN_TOTP_KEY=%s CRM_DEMO_CUSTOMER_PASSWORD=%s" % tuple(shlex.quote(d[k]) for k in ("adminPassword", "adminTotpKey", "customerPassword")))' "$RUNNER_TEMP/crm-demo-creds.json")"
+            vars=$vars,CRM_DEMO_ADMIN_PASSWORD,CRM_DEMO_ADMIN_TOTP_KEY,CRM_DEMO_CUSTOMER_PASSWORD
+            # 灌数程序交的证件号是 DEMO + 客户号（mt5-sim DemoSeeder），按这次 24 个客户号拼出来扫
+            docs=(--doc-case "演示证件号=DEMO(?:$(python3 -c 'import json, sys; print("|".join(c["customerNo"] for c in json.load(open(sys.argv[1]))["customers"]))' "$RUNNER_TEMP/crm-demo-creds.json"))\b")
+          fi
+          node scripts/scan-log-leaks.mjs --env "$vars" "${docs[@]}" "$RUNNER_TEMP/stack.log"
+      # 报告不叫 test-reports-*：演示用例不在验收对照表里，coverage-run 按 job 认报告，不混进 e2e 的
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: demo-reports--a${{ github.run_attempt }}
+          path: e2e/reports/
+          retention-days: 7
+          if-no-files-found: error
+      - name: 打印容器状态和日志（失败、取消、成功都打）
+        if: always()
+        run: |
+          docker ps -a --filter label=com.docker.compose.project=crm
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            docker inspect -f '{{.Name}} 重启={{.RestartCount}} OOMKilled={{.State.OOMKilled}} 状态={{.State.Status}} 退出码={{.State.ExitCode}}' "$c"
+          done
+          for c in $(docker ps -a --filter label=com.docker.compose.project=crm --format '{{.Names}}'); do
+            echo "===== $c（最后 200 行）"
+            docker logs --tail 200 "$c" 2>&1
+          done
+      - name: 失败时去掉含测试管理员令牌的 trace
+        if: failure()
+        run: scripts/scrub-traces.sh e2e/test-results
+      - name: 失败时上传 Playwright trace 和截图
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（v4.6.2）
+        with:
+          name: demo-traces--a${{ github.run_attempt }}
+          path: e2e/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
   # 按测试报告核对验收对照表（第 1 批，测试复审 6258699044）：AC 用例真的跑过并通过（条件跳过在报告里是 skipped，不算），
   # 运行时碰到推断实现接口（各 job 记下的 inferred-hits*.txt）的 AC 要标 dependsOnInferred。按路径没跑的 job 单列"沿用上一次"。
   coverage-run:
@@ -647,7 +799,7 @@ jobs:
 
   # 汇总：任何一个检查失败或被取消就失败（按路径跳过的 job 算通过）
   ci-ok:
-    needs: [changes, basic, main-ancestor, mt5-sim, maven-osv, gateway, backend, web, e2e, coverage-run]
+    needs: [changes, basic, main-ancestor, mt5-sim, maven-osv, gateway, backend, web, e2e, e2e-demo, coverage-run]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

@@ -21,6 +21,7 @@ import org.springframework.util.ClassUtils;
  * <ul>
  *   <li>支付模式不是 {@code topup}、邮件模式不是 {@code smtp}（白名单：只认真的那一种，写错、写成 fake / mock / 空都拦）；</li>
  *   <li>mt-gateway 地址指向模拟器（主机名含 {@code mt5-sim}）——crm-app 不直接连 MT5，真正的 MT5 地址只在 mt-gateway，那边另有一道检查；</li>
+ *   <li>TopUP 地址（{@code crm.payment.topup.url}）指向 mt5-sim 里的 TopUP 模拟器（crm-demo-env#1）；</li>
  *   <li>配置了测试管理员令牌（{@code crm.e2e.admin-token-sha256}，只给测试环境的 staging-e2e 用）；</li>
  *   <li>{@code prod} 和非生产 profile 同时带；</li>
  *   <li>员工 2FA 的加密密钥（{@code CRM_TOTP_KEY}）没填，或者不是 32 字节的 Base64（第 1 批 B，开发计划 07 第 1 节；仓库里没有这个值）；</li>
@@ -80,6 +81,8 @@ public class ProductionGuard implements BeanFactoryPostProcessor, EnvironmentAwa
     String mail = env.getProperty("crm.mail.mode", "").trim().toLowerCase();
     if (!REAL_MAIL.contains(mail)) out.add("生产的邮件模式必须是 smtp，现在是\"" + mail + "\"（假邮件 fake 只许在测试环境）");
     if (env.getProperty("crm.gateway.url", "").toLowerCase().contains("mt5-sim")) out.add("生产的 mt-gateway 地址指向了 MT5 模拟器");
+    // crm-demo-env#1：测试环境的 TopUP 模拟器在 mt5-sim 里（http://mt5-sim:8096），生产的 TopUP 地址不许指向它
+    if (env.getProperty("crm.payment.topup.url", "").toLowerCase().contains("mt5-sim")) out.add("生产的 TopUP 地址指向了 mt5-sim 里的 TopUP 模拟器");
     if (!env.getProperty("crm.e2e.admin-token-sha256", "").isBlank()) out.add("生产配置了测试管理员令牌（crm.e2e.admin-token-sha256）");
     String totp = env.getProperty("crm.admin.totp-key", "").strip();
     if (totp.isEmpty()) out.add("缺变量 CRM_TOTP_KEY（员工 2FA 密钥的加密密钥）");

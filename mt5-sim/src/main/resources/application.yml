@@ -24,6 +24,15 @@ mt5-sim:
   control-enabled: false
   # 假邮箱（SMTP 模拟，只收不发，见 SmtpMock）的端口：0 = 不开（默认）；测试环境的 compose 用 MT5_SIM_SMTP_PORT 开 2525。只在控制接口打开时才会起
   smtp-port: ${MT5_SIM_SMTP_PORT:0}
+  # TopUP 模拟器（crm-demo-env#1，见 TopUpSim）：端口 0 = 不开（默认）；测试环境的 compose 用 MT5_SIM_TOPUP_PORT 开 8096。只在控制接口打开时才会起。
+  # Key、签名密钥由测试服 crm install / update 在本机随机生成（.env 的 CRM_TOPUP_SIM_KEY / CRM_TOPUP_SIM_SECRET），仓库里没有值；没给就不起
+  topup-port: ${MT5_SIM_TOPUP_PORT:0}
+  topup-key: ${MT5_SIM_TOPUP_KEY:}
+  topup-secret: ${MT5_SIM_TOPUP_SECRET:}
+  # 到账、付款回调发到哪里（crm-app 的 TopUP 回调入口）；空 = 只记在内存
+  topup-callback-url: ${MT5_SIM_TOPUP_CALLBACK_URL:}
+  # 付款单建好后多久变成"已完成"并发回调（毫秒）
+  topup-payout-delay-ms: ${MT5_SIM_TOPUP_PAYOUT_DELAY_MS:3000}
   # 事件推送允许的回调主机（防 SSRF），默认只许本机
   callback-hosts:
     - localhost

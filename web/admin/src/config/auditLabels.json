@@ -31,6 +31,8 @@
     "首位超管·新建": { "zh": "服务器命令建首位超管", "en": "Create first super admin (server command)" },
     "首位超管·重发邀请": { "zh": "服务器命令重发首位超管邀请", "en": "Resend first super admin invite (server command)" },
     "首位超管·作废其余邀请": { "zh": "首位超管激活，作废其余超管邀请", "en": "Void other super admin invites on first activation" },
+    "演示管理员·新建": { "zh": "服务器命令建演示管理员（测试环境灌演示数据）", "en": "Create demo admin (server command, test env demo data)" },
+    "演示管理员·重发邀请": { "zh": "服务器命令重发演示管理员邀请（测试环境灌演示数据）", "en": "Resend demo admin invite (server command, test env demo data)" },
     "登录失败": { "zh": "登录失败", "en": "Sign-in failed" },
     "重新绑定 2FA": { "zh": "重新绑定 2FA", "en": "Re-bind 2FA" },
     "接受邀请": { "zh": "接受邀请（激活）", "en": "Accept invite (activate)" },

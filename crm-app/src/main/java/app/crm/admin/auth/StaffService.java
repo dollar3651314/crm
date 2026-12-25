@@ -687,4 +687,51 @@ public class StaffService {
     mail.alert(TemplateKey.STAFF_NEW_INIT, MailVars.of().put("operator", actorName).put("staffId", id).put("email", AdminAuthService.maskEmail(lc)));
     return Map.of("staffId", id, "link", inviteLink(token), "expiresAt", wall(now().plus(INVITE_TTL)));
   }
+
+  /** 演示管理员的邮箱（crm-demo-env#1）：演示数据都在 demo.example.test 下，一眼看得出不是真人 */
+  public static final String DEMO_ADMIN_EMAIL = "demo-admin@demo.example.test";
+  static final String DEMO_ADMIN_NAME = "演示管理员";
+
+  /**
+   * 演示管理员（crm-demo-env#1，服务器命令 {@code crm demo-seed}，只在测试环境）：给灌演示数据的模拟器一个"已邀请"的超管，返回邀请令牌原值
+   * （只交给容器里的服务器命令，由它转给 mt5-sim 里的灌数程序当场激活；不发邮件、不打印链接）。
+   * 已经激活过 → 409 DEMO_ADMIN_ACTIVE（演示数据已经灌过，不重复灌）；还是"已邀请" → 作废它以前的链接、发新的；邮箱被客户或别的员工占了 → 409。
+   * 生产配置下这个方法所在的接口根本不注册（{@code DemoOpsController} 带非生产 profile，ProductionGuard 还会因为它拒绝启动），这里不再判。
+   */
+  @Transactional
+  public Map<String, Object> demoAdmin(String operator, Map<String, String> identity) {
+    Reset2faService.checkOperator(operator);
+    String lc = normEmail(DEMO_ADMIN_EMAIL);
+    owners.claim(lc);
+    if (owners.owner(lc) == EmailOwners.Owner.CUSTOMER) throw new BizException(409, "EMAIL_EXISTS", "演示管理员的邮箱被客户占了");
+    StaffAuthRepo.RoleRow sa = repo.roleByCode("sa");
+    StaffAuthRepo.Staff existing = repo.byEmail(lc);
+    if (existing != null && !"INVITED".equals(existing.status())) {
+      throw new BizException(409, "DEMO_ADMIN_ACTIVE", "演示数据已经灌过（演示管理员已激活）；要重灌就重建整套（项目地图「灌演示数据」）");
+    }
+    if (existing != null && !"sa".equals(existing.roleCode())) throw new BizException(409, "EMAIL_EXISTS", "演示管理员的邮箱被别的员工占了");
+    long id;
+    String action;
+    if (existing != null) {
+      id = existing.id();
+      repo.revokeInvites(id, now());
+      action = "演示管理员·重发邀请";
+    } else {
+      try {
+        id = repo.insertStaff(DEMO_ADMIN_EMAIL, lc, DEMO_ADMIN_NAME, sa.id(), now());
+      } catch (DuplicateKeyException dup) {
+        throw new BizException(409, "EMAIL_EXISTS", "演示管理员的邮箱被别的员工占了");
+      }
+      action = "演示管理员·新建";
+    }
+    String actorName = Reset2faService.serverActorName(identity, operator);
+    Map<String, Object> after = new LinkedHashMap<>();
+    after.put("email", AdminAuthService.maskEmail(lc));
+    after.put("name", DEMO_ADMIN_NAME);
+    after.put("role", sa.name());
+    after.put("status", "INVITED");
+    audit.write(new Entry(new Actor(Audit.ActorType.SERVER_CMD, null, actorName), AdminAuthService.CATEGORY, "staff", String.valueOf(id), action, null, after,
+        identity.isEmpty() ? null : identity, null, null, true));
+    return Map.of("staffId", id, "email", DEMO_ADMIN_EMAIL, "token", issueInvite(id));
+  }
 }

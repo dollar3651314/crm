@@ -239,6 +239,15 @@ public class Mt5Sim {
     return d.toJson();
   }
 
+  /** 账户余额（灌演示数据时等划转到账） */
+  public synchronized double balanceOf(long login) {
+    return user(login).balance;
+  }
+
+  public synchronized boolean hasSymbol(String symbol) {
+    return catalog.symbols.containsKey(symbol);
+  }
+
   /** 平仓（lots 为空或等于持仓手数就全平，否则部分平仓）。 */
   public synchronized Map<String, Object> close(long positionId, Double lots, double price) {
     Model.Position p = positions.get(positionId);
