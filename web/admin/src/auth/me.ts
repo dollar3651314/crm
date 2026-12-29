@@ -9,6 +9,8 @@ export interface Me {
   perms?: string[];
   /** 本人角色上的数据范围（第 1 批 D4-1 后端给；列表上方"数据范围：名下"那行提示用，DataList 的 scoped） */
   dataScope?: 'ALL' | 'TEAM' | 'OWN';
+  /** 显不显示"模拟邮箱（仅测试环境）"菜单（crm-sim-mailbox#1）：后端只在非生产 + 超管时给 true；生产没有这个页 */
+  simMailbox?: boolean;
 }
 
 /** 有没有这个权限点 */

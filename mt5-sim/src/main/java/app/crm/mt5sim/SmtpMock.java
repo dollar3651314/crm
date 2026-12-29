@@ -40,7 +40,8 @@ public class SmtpMock {
   static final int MAX = 200;
 
   /** 一封信：序号、发件人、收件人、解码后的标题和正文（正文只解 UTF-8 的 base64 / quoted-printable）、原文。 */
-  public record Mail(long id, String from, List<String> to, String subject, String text, String raw) {}
+  /** receivedAt：假邮箱收到这封信的时刻（真实时钟，不跟 /sim/clock 拨；crm 后台"模拟邮箱"页显示用） */
+  public record Mail(long id, String from, List<String> to, String subject, String text, String raw, java.time.Instant receivedAt) {}
 
   private final int port;
   private final String address;
@@ -120,7 +121,7 @@ public class SmtpMock {
       case "quoted-printable" -> qp(body, false);
       default -> body;
     };
-    mails.addLast(new Mail(seq.incrementAndGet(), from, List.copyOf(to), word(headers.getOrDefault("subject", "")), text, raw));
+    mails.addLast(new Mail(seq.incrementAndGet(), from, List.copyOf(to), word(headers.getOrDefault("subject", "")), text, raw, java.time.Instant.now()));
     while (mails.size() > MAX) mails.removeFirst();
     mod++;
   }

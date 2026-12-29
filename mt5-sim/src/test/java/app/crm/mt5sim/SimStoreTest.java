@@ -47,7 +47,7 @@ class SimStoreTest {
     sim.putSymbol("GBPJPY", null, 100000.0, null, 3, "JPY");
     sim.addGroup("real\\vip", null);
     sim.setGroupSymbol("real\\vip", "EURUSD", 5, 1.5);
-    smtp.restore(new SmtpMock.State(7, List.of(new SmtpMock.Mail(7, "crm@x.test", List.of("a@x.test"), "验证码", "123456", "raw"))));
+    smtp.restore(new SmtpMock.State(7, List.of(new SmtpMock.Mail(7, "crm@x.test", List.of("a@x.test"), "验证码", "123456", "raw", Instant.parse("2026-12-29T08:46:00Z")))));
     topup.restore(new TopUpSim.State(42, Map.of("C1", Map.of("tron", "Taddr")), List.of(),
         List.of(new TopUpSim.Deposit(41, "C1", "tron", "Taddr", "tx1", new BigDecimal("1000.00"), Instant.parse("2026-12-29T08:00:00Z"))),
         List.of(new TopUpSim.Delivery("evt_1", "deposit", 200, "{}")), Map.of()));
@@ -73,6 +73,7 @@ class SimStoreTest {
     long newDeal = ((Number) sim2.balance(login, Model.DEAL_BALANCE, 1, "X", false, "gateway").get("ticket")).longValue();
     assertThat(newDeal).isGreaterThan(deals.stream().mapToLong(d -> ((Number) d.get("Deal")).longValue()).max().orElseThrow());
     assertThat(smtp2.list("a@x.test")).extracting(SmtpMock.Mail::text).containsExactly("123456");
+    assertThat(smtp2.list("a@x.test")).extracting(SmtpMock.Mail::receivedAt).as("收到时刻（#219 后台模拟邮箱页显示）也落盘").containsExactly(Instant.parse("2026-12-29T08:46:00Z"));
     assertThat(topup2.state().get("customers")).isEqualTo(1);
     assertThat(topup2.state().get("deposits").toString()).contains("C1");
   }

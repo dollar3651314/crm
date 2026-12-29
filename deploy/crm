@@ -103,7 +103,7 @@
 #   crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status
 #                             只给测试环境（crm-demo-env#1）：TopUP 模拟器假装这个客户往他的入金地址转了一笔，发签名对的到账回调给 crm-app（几秒内到账）；
 #                             status 看模拟器收到的到账、打款和最近的回调结果。生产机拒绝
-#   crm sim-mails <邮箱>      只给测试环境：看假邮箱（SMTP 模拟）最近发给这个邮箱的 5 封信（标题和验证码），自己在门户注册、提现时取验证码用。生产机拒绝
+#   crm sim-mails <邮箱>      只给测试环境：看假邮箱（SMTP 模拟）最近发给这个邮箱的 5 封信（标题、验证码和链接），自己在门户注册、提现时取验证码用；超管也可以在后台"模拟邮箱（仅测试环境）"页看。生产机拒绝
 #   crm kyc-orphans           核对证件目录和库（第 2 轮 🟡10）：列出没有库记录的 .enc、写到一半的 .tmp、库里有但磁盘上没有的；只列出，不删除
 #   crm whoami                看这次会被认成谁、走哪条路（SSH 公钥 + 名单 / 控制台 root / 定时器 / 不认）
 #   crm help
@@ -1760,13 +1760,21 @@ cmd_sim_mails() {
   out="$(sim_call GET "/sim/mails?to=$1")" || exit 4
   { read -r code; read -r res; } < <(ops_json <<< "$out")
   [ "$code" = 200 ] || { say "✗ 读不到假邮箱（$code）"; exit 1; }
+  # crm-sim-mailbox#1（测试经理发现的两个问题）：① 也打出信里的链接（员工邀请链接 /admin/invite#… 等）；
+  # ② 验证码只认单独的 6 位数字——前后紧挨英文字母、数字、连字符、下划线的不算（APR-261229 这类单号），链接里的数字先去掉再找。
+  # 规则和后台"模拟邮箱（仅测试环境）"页（crm-app SimMailboxController 的 codes / links）一样
   python3 -c '
 import json, re, sys
 mails = (json.loads(sys.argv[1]).get("answer") or {}).get("mails") or []
 if not mails: print("假邮箱里没有发给 %s 的信" % sys.argv[2])
+link_re = re.compile(r"https?://[^\s<>\"\x27，。；）】、]+")
+code_re = re.compile(r"(?<![A-Za-z0-9_-])(\d{6})(?![A-Za-z0-9_-])")
 for m in mails[-5:]:
-  code = re.search(r"(?<!\d)(\d{6})(?!\d)", m.get("text") or "")
-  print("  #%s %s%s" % (m.get("id"), m.get("subject"), ("  验证码 " + code.group(1)) if code else ""))' "$res" "$1"
+  text = m.get("text") or ""
+  links = list(dict.fromkeys(re.sub(r"[.,;:!?)\]}]+$", "", l) for l in link_re.findall(text)))
+  codes = list(dict.fromkeys(code_re.findall(link_re.sub(" ", text))))
+  print("  #%s %s%s" % (m.get("id"), m.get("subject"), ("  验证码 " + "、".join(codes)) if codes else ""))
+  for l in links: print("      链接 %s" % l)' "$res" "$1"
 }
 
 # 出事时怎么停 crm（PR #11 运维安全复审 🟡B、产品复审 🟢3）：先停用 crm-deploy.timer（disable --now：服务器重启后也不起），否则它每分钟的 crm update 会马上把 crm-app、web 拉起来；
