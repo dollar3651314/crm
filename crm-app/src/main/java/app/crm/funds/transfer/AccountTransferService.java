@@ -268,19 +268,16 @@ public class AccountTransferService implements AccountTransferOps {
       try {
         Instant from = child.sentAtUtc().toInstant(ZoneOffset.UTC).minusSeconds(600);
         List<Map<String, Object>> deals = gateway.findBalanceDeals(child.login(), DocNo.mt5Comment(child.txNo()), from, clock.instant());
-        Map<String, Object> match = null;
-        boolean mismatch = false;
-        Object mt5Amount = null;
-        for (Map<String, Object> d : deals) {
-          Object action = value(d, "action");
-          if (action != null && !"2".equals(String.valueOf(action))) continue;
-          if (matches(child, d)) {
-            match = d;
-            break;
-          }
-          mismatch = true;
-          mt5Amount = value(d, "profit");
+        // crm-fund-dup-detect#1：数全部同单号的余额类成交；两笔及以上不推进父单，转人工 + 高级提醒
+        final FundTx c = child;
+        SameNoDeals scan = SameNoDeals.of(deals, d -> matches(c, d));
+        if (scan.kind() == SameNoDeals.Kind.DUPLICATE) {
+          if (transfers.duplicateToManual(id, scan)) n++;
+          continue;
         }
+        Map<String, Object> match = scan.match();
+        boolean mismatch = scan.kind() == SameNoDeals.Kind.MISMATCH;
+        Object mt5Amount = scan.onlyAmount();
         if (match != null) {
           Object ticket = value(match, "ticket");
           String t = ticket == null ? null : String.valueOf(ticket);
