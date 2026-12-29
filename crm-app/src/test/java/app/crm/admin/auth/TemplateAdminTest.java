@@ -117,7 +117,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (JsonNode r : list) keys.add(r.get("key").asString());
     assertThat(keys).containsExactly("STAFF_INVITE", "STAFF_CODE", "E49_REBOUND", "E49_RESET", "E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE",
         "ROLE_PERMS", "CERT_EXPIRY", "CUST_CODE", "CUST_REGISTERED", "CUST_IB_NEW_CUSTOMER", "CUST_IB_NEW_REFERRAL", "CUST_KYC_APPROVED", "CUST_KYC_REJECTED", "CUST_MT_OPENED", "CUST_WITHDRAW_SUBMITTED", "CUST_WITHDRAW_REJECTED",
-        "CUST_WITHDRAW_COMPLETED", "CUST_COMMISSION_SETTLED", "CUST_CWD_REJECTED", "CUST_IB_APPROVED", "CUST_TRANSFER_RETURNED", "CUST_WITHDRAW_ADDRESS_DISABLED", "CUST_DEPOSIT_RECEIVED", "CUST_PASSWORD_CHANGED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED", "CLOCK_ALERT",
+        "CUST_WITHDRAW_COMPLETED", "CUST_COMMISSION_SETTLED", "CUST_CWD_REJECTED", "CUST_IB_APPROVED", "CUST_TRANSFER_RETURNED", "CUST_WITHDRAW_ADDRESS_DISABLED", "CUST_DEPOSIT_RECEIVED", "CUST_PASSWORD_CHANGED", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED", "PARAM_CHANGED", "CLOCK_ALERT",
         "REBATE_ALERT", "NIGHTLY_ALERT", "RECON_DIFF", "MONITOR_ALERT", "FUND_ALERT", "N13_ALERT");
     assertThat(list.get(0).get("zhSubject").asString()).isEqualTo("邀请你加入 crm 内部后台");
     assertThat(list.get(0).get("audience").asString()).isEqualTo("STAFF");
@@ -140,6 +140,7 @@ class TemplateAdminTest extends ConcurrencySupport {
     for (TemplateKey k : TemplateKey.values()) want.put(k.name(), k.audience.name());
     want.put("ALERT_TEST", "ALERT_NEW");
     want.put("ALERT_CHANGED", "SECURITY_AND_ALERT");
+    want.put("PARAM_CHANGED", "SECURITY_AND_SA"); // #225 审查 🟡1 系统参数被改：安全提醒邮箱 + 全部在职超管
     want.put("CLOCK_ALERT", "ALERT_LIST"); // B147 时钟告警：提醒邮箱"MT5 异常"那一类
     want.put("REBATE_ALERT", "ALERT_LIST"); // B5-5 返佣提醒：提醒邮箱"未配返佣的成交"那一类
     want.put("RECON_DIFF", "ALERT_LIST"); // B6-2 对账差异：提醒邮箱"对账差异"那一类
@@ -518,8 +519,8 @@ class TemplateAdminTest extends ConcurrencySupport {
     List<String> locked = new ArrayList<>();
     for (JsonNode i : items) if (!i.get("editable").asBoolean()) locked.add(i.get("key").asString());
     // 第 1 批 D4-c 加了两个只读模板（提醒邮箱的测试邮件、"提醒收件人被改"安全提醒），排在最后
-    // B147 加了时钟告警（CLOCK_ALERT，发提醒邮箱"MT5 异常"那一类，只读）；B5-5 加了返佣提醒（REBATE_ALERT，"未配返佣的成交"那一类，只读）；B6-1 加了夜间任务链提醒（NIGHTLY_ALERT，"MT5 异常"那一类，只读）；B6-2 加了对账差异（RECON_DIFF，"对账差异"那一类，只读）；B6-7 加了运行监控提醒（MONITOR_ALERT，只读）；B6-10 加了资金单待人工（FUND_ALERT）、N13 安全提醒（N13_ALERT），都只读
-    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED",
+    // B147 加了时钟告警（CLOCK_ALERT，发提醒邮箱"MT5 异常"那一类，只读）；B5-5 加了返佣提醒（REBATE_ALERT，"未配返佣的成交"那一类，只读）；B6-1 加了夜间任务链提醒（NIGHTLY_ALERT，"MT5 异常"那一类，只读）；B6-2 加了对账差异（RECON_DIFF，"对账差异"那一类，只读）；B6-7 加了运行监控提醒（MONITOR_ALERT，只读）；B6-10 加了资金单待人工（FUND_ALERT）、N13 安全提醒（N13_ALERT）；#225 加了系统参数被改（PARAM_CHANGED），都只读
+    assertThat(locked).containsExactly("E49_ALERT", "STAFF_NEW", "STAFF_NEW_INIT", "STAFF_ROLE", "ROLE_PERMS", "CERT_EXPIRY", "LIMITER_DOWN", "ALERT_TEST", "ALERT_CHANGED", "PARAM_CHANGED",
         "CLOCK_ALERT", "REBATE_ALERT", "NIGHTLY_ALERT", "RECON_DIFF", "MONITOR_ALERT", "FUND_ALERT", "N13_ALERT");
     long v0 = versions();
     long a0 = tplAudits();

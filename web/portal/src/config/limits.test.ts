@@ -2,6 +2,8 @@ import authSrc from '../../../../crm-app/src/main/java/app/crm/identity/internal
 import codesSrc from '../../../../crm-app/src/main/java/app/crm/identity/internal/EmailCodes.java?raw';
 import kycSrc from '../../../../crm-app/src/main/java/app/crm/kyc/internal/KycService.java?raw';
 import openSrc from '../../../../crm-app/src/main/java/app/crm/tradeacct/internal/MtOpenService.java?raw';
+import paramsSrc from '../../../../crm-app/src/main/java/app/crm/common/param/SystemParams.java?raw';
+import accountsCtlSrc from '../../../../crm-app/src/main/java/app/crm/tradeacct/web/PortalAccountsController.java?raw';
 import levSrc from '../../../../crm-app/src/main/java/app/crm/tradeacct/internal/MtLeverageService.java?raw';
 import appYml from '../../../../crm-app/src/main/resources/application.yml?raw';
 import nginxConf from '../../../nginx.conf?raw';
@@ -42,10 +44,14 @@ test('认证页：单文件 10 MB、一次 45 MB、120 秒、驳回 3 次锁、�
   expect(new Set(kyc.filter((x) => x !== '1'))).toEqual(new Set([String(L.KYC_TOTAL_MAX_MB)]));
 });
 
-test('交易账号页：MT5 密码 8～16 位、每人 5 个、杠杆 1～1000 和后端一致', () => {
+test('交易账号页：MT5 密码 8～16 位、每人默认 5 个（后台可改，接口回 accountLimit）、杠杆 1～1000 和后端一致', () => {
   expect(openSrc.match(/static final int PASSWORD_MIN = (\d+);/)?.[1]).toBe(String(L.MT5_PASSWORD_MIN));
   expect(openSrc.match(/static final int PASSWORD_MAX = (\d+);/)?.[1]).toBe(String(L.MT5_PASSWORD_MAX));
-  expect(openSrc.match(/static final int ACCOUNT_LIMIT = (\d+);/)?.[1]).toBe(String(L.MT5_ACCOUNT_LIMIT));
+  // crm-proto-gap#1 第 4 项：上限在后台系统参数改；兜底的默认值和后端默认一致，账号列表接口要回当前的上限、开户被拒要带 limit
+  expect(paramsSrc.match(/static final int DEFAULT_ACCOUNT_LIMIT = (\d+);/)?.[1]).toBe(String(L.MT5_ACCOUNT_LIMIT_DEFAULT));
+  expect(accountsCtlSrc).toContain('m.put("accountLimit", open.accountLimit());');
+  expect(openSrc).toContain('"ACCOUNT_LIMIT", "每个客户最多 " + n + " 个交易账号（含正在开的）", java.util.Map.of("limit", n)');
+  expect(openSrc).not.toMatch(/static final int ACCOUNT_LIMIT = /);
   expect(levSrc.match(/static final int LEV_MIN = (\d+);/)?.[1]).toBe(String(L.LEVERAGE_MIN));
   expect(levSrc.match(/static final int LEV_MAX = (\d+);/)?.[1]).toBe(String(L.LEVERAGE_MAX));
   // 开户也按同一个范围（MtOpenService 自己也有一份）

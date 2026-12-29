@@ -231,7 +231,11 @@ class MtOpenDbTest {
           8_500_000L + i, customerId, "real\\standard", 100, LocalDateTime.now());
     }
     assertThatThrownBy(() -> open.open(customerId, "real\\standard", 100, null))
-        .isInstanceOfSatisfying(BizException.class, e -> assertThat(e.code()).isEqualTo("ACCOUNT_LIMIT"));
+        .isInstanceOfSatisfying(BizException.class, e -> {
+          assertThat(e.code()).isEqualTo("ACCOUNT_LIMIT");
+          // crm-proto-gap#1 第 4 项：上限可在后台改，错误里带当前上限给门户文案用
+          assertThat(e.extra()).containsEntry("limit", 5);
+        });
     jdbc.update("DELETE FROM mt_account WHERE login >= 8500000 AND login < 8600000");
   }
 

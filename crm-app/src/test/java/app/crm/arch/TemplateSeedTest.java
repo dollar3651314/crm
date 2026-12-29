@@ -287,6 +287,9 @@ class TemplateSeedTest {
     // crm-pwd-notify#1：改登录密码安全通知 CUST_PASSWORD_CHANGED 只在 V68 里插、中英各一行
     assertThat(s.stream().filter(x -> x.file().equals("V68__password_changed_mail.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_PASSWORD_CHANGED/zh", "CUST_PASSWORD_CHANGED/en");
+    // #225 审查 🟡1：安全提醒"系统参数被改"PARAM_CHANGED 只在 V67 里插、中英各一行
+    assertThat(s.stream().filter(x -> x.file().equals("V67__param_changed_alert.sql")).map(x -> x.key() + "/" + x.lang()))
+        .containsExactly("PARAM_CHANGED/zh", "PARAM_CHANGED/en");
     // crm-proto-gap#1：入金到账邮件 CUST_DEPOSIT_RECEIVED（E-11）只在 V65 里插、中英各一行
     assertThat(s.stream().filter(x -> x.file().equals("V65__deposit_received_mail.sql")).map(x -> x.key() + "/" + x.lang()))
         .containsExactly("CUST_DEPOSIT_RECEIVED/zh", "CUST_DEPOSIT_RECEIVED/en");

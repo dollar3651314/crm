@@ -26,6 +26,8 @@ export const KYC_MIN_AGE = 18; // KycService.checkAdult
 // ---- 交易账号页（第 2 批 B2 门户）：limits.test.ts 读 MtOpenService.java / MtLeverageService.java 核对
 export const MT5_PASSWORD_MIN = 8; // MtOpenService.PASSWORD_MIN
 export const MT5_PASSWORD_MAX = 16; // MtOpenService.PASSWORD_MAX
-export const MT5_ACCOUNT_LIMIT = 5; // MtOpenService.ACCOUNT_LIMIT（正常账号 + 还没结论的开户单）
+/** 每人最多几个交易账号的默认值（SystemParams.DEFAULT_ACCOUNT_LIMIT）。crm-proto-gap#1 第 4 项起在后台"系统参数"改：页面用 /api/portal/accounts 回的 accountLimit、
+ * 开户被拒用错误里的 limit，这个只在回应里没有时兜底 */
+export const MT5_ACCOUNT_LIMIT_DEFAULT = 5;
 export const LEVERAGE_MIN = 1; // MtLeverageService.LEV_MIN
 export const LEVERAGE_MAX = 1000; // MtLeverageService.LEV_MAX
