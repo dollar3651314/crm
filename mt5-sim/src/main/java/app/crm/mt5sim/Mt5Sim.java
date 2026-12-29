@@ -256,6 +256,48 @@ public class Mt5Sim {
     return n;
   }
 
+  /** 演示成交的默认价格（这个品种还没人交易过、模拟器里没有最新价时用；和灌演示数据的开仓价同一档） */
+  static final Map<String, Double> DEMO_PRICES = Map.of("EURUSD", 1.08500, "XAUUSD", 2350.00);
+
+  /**
+   * {@code crm demo-trade}（crm-demo-env#4）：给一个账号造 1 笔已平仓（买 lots 手、按 profit 算平仓价，盈亏进余额）+ 1 笔持仓（买 holdLots 手，0 = 不留持仓）。
+   * 先把能拒的都拒了再动手（账号不在模拟器、品种不对、没有价格、亏损超过余额、保证金不够），拒了不留任何成交；同一把锁里做完，中间不会插进别的成交。
+   * 每执行一次就多 1 笔平仓成交（deal 号递增），crm 按 deal 号去重、一笔只算一次佣金。
+   */
+  public synchronized Map<String, Object> demoTrade(long login, String symbol, double lots, double profit, double holdLots) {
+    if (!users.containsKey(login)) throw new Mt5Error(Mt5Error.NOT_FOUND, "模拟器里没有 MT5 账号 " + login + "（模拟器重启过会清空，见《运维/测试服演示环境》）");
+    if (!catalog.symbols.containsKey(symbol)) throw new Mt5Error(Mt5Error.PARAMS, "模拟器里没有品种 " + symbol);
+    if (!(lots > 0) || !Double.isFinite(lots) || !(holdLots >= 0) || !Double.isFinite(holdLots) || !Double.isFinite(profit)) {
+      throw new Mt5Error(Mt5Error.PARAMS, "手数要大于 0、持仓手数不能是负数、盈亏要是数");
+    }
+    Double last = lastPrice.containsKey(symbol) ? lastPrice.get(symbol) : DEMO_PRICES.get(symbol);
+    if (last == null) throw new Mt5Error(Mt5Error.PARAMS, "品种 " + symbol + " 在模拟器里还没有价格，用 EURUSD 或 XAUUSD");
+    double contract = contract(symbol);
+    double closePrice = last + profit / (lots * contract);
+    Model.User u = user(login);
+    if (!(closePrice > 0)) throw new Mt5Error(Mt5Error.PARAMS, "亏损太大：平仓价会小于等于 0，把亏损调小或手数调大");
+    if (u.balance + profit < 0) throw new Mt5Error(Mt5Error.NO_MONEY, "亏损 " + round2(-profit) + " 超过账户余额 " + round2(u.balance));
+    double free = ((Number) account(login).get("MarginFree")).doubleValue();
+    if (marginOf(symbol, lots, last, u.leverage) > free + 1e-9) throw new Mt5Error(Mt5Error.NO_MONEY, "保证金不够开 " + lots + " 手（可用保证金 " + round2(free) + "），先入金或把手数调小");
+    if (holdLots > 0 && marginOf(symbol, holdLots, closePrice, u.leverage) > free + profit + 1e-9) {
+      throw new Mt5Error(Mt5Error.NO_MONEY, "平仓后保证金不够留 " + holdLots + " 手持仓（可用保证金约 " + round2(free + profit) + "），把持仓手数调小或设 0");
+    }
+    Map<String, Object> in = open(login, symbol, "buy", lots, last);
+    long pos = ((Number) in.get("PositionID")).longValue();
+    Map<String, Object> out = close(pos, null, closePrice);
+    Map<String, Object> r = new LinkedHashMap<>();
+    r.put("login", login);
+    r.put("symbol", symbol);
+    r.put("closed", Map.of("position", pos, "dealIn", in.get("Deal"), "dealOut", out.get("Deal"), "lots", lots, "priceOpen", last, "priceClose", closePrice,
+        "profit", out.get("Profit")));
+    if (holdLots > 0) {
+      Map<String, Object> hold = open(login, symbol, "buy", holdLots, closePrice);
+      r.put("open", Map.of("position", hold.get("PositionID"), "deal", hold.get("Deal"), "lots", holdLots, "price", closePrice));
+    }
+    r.put("balance", round2(u.balance));
+    return r;
+  }
+
   public synchronized boolean hasSymbol(String symbol) {
     return catalog.symbols.containsKey(symbol);
   }

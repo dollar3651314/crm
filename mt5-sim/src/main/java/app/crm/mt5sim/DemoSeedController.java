@@ -18,9 +18,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/sim/demo")
 public class DemoSeedController {
   private final DemoSeeder seeder;
+  private final Mt5Sim sim;
 
-  public DemoSeedController(DemoSeeder seeder) {
+  public DemoSeedController(DemoSeeder seeder, Mt5Sim sim) {
     this.seeder = seeder;
+    this.sim = sim;
   }
 
   /**
@@ -55,6 +57,34 @@ public class DemoSeedController {
     Map<String, Object> r = seeder.takeResult();
     if (r == null) return ResponseEntity.status(404).body(Map.of("retcode", "404 not found", "message", "没有结果（还没灌完，或已经取过一次）"));
     return ResponseEntity.ok(WebApiController.ok(r));
+  }
+
+  /**
+   * 造成交（crm-demo-env#4，{@code crm demo-trade}）：{login, symbol, lots, profit, holdLots} → 1 笔已平仓 + 1 笔持仓（holdLots 为 0 不留）。
+   * 200 = 造好了（回 deal 号、平仓盈亏、余额）；400 = 参数不对、品种没有；404 = 模拟器里没有这个账号；409 = 余额 / 保证金不够。拒了不留成交
+   */
+  @PostMapping("/trade")
+  public ResponseEntity<Map<String, Object>> trade(@RequestBody Map<String, Object> b) {
+    long login;
+    double lots;
+    double profit;
+    double holdLots;
+    try {
+      login = Long.parseLong(String.valueOf(str(b, "login")));
+      lots = Double.parseDouble(String.valueOf(str(b, "lots")));
+      profit = Double.parseDouble(String.valueOf(str(b, "profit")));
+      holdLots = Double.parseDouble(String.valueOf(str(b, "holdLots")));
+    } catch (NumberFormatException e) {
+      return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "login、lots、profit、holdLots 要是数"));
+    }
+    String symbol = str(b, "symbol");
+    if (symbol == null || symbol.isBlank()) return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", "要给品种 symbol"));
+    try {
+      return ResponseEntity.ok(WebApiController.ok(sim.demoTrade(login, symbol, lots, profit, holdLots)));
+    } catch (Mt5Error e) {
+      int status = Mt5Error.NOT_FOUND.equals(e.retcode()) ? 404 : Mt5Error.NO_MONEY.equals(e.retcode()) ? 409 : 400;
+      return ResponseEntity.status(status).body(Map.of("retcode", e.retcode(), "message", e.getMessage()));
+    }
   }
 
   private static String str(Map<String, Object> b, String k) {

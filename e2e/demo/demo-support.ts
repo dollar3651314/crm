@@ -1,0 +1,77 @@
+import { expect, type Page } from '../support/fixtures';
+import { totp } from '../support/backend';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// e2e/demo 两份用例共用（crm-demo-env#4 从 demo-seed.spec.ts 挪出来）：CI 的 scripts/demo-seed-ci.sh 另存的演示账号、像服务器上一样执行装好的 crm 命令、门户 / 后台登录。
+
+export type Creds = {
+  adminEmail: string;
+  adminPassword: string;
+  adminTotpKey: string;
+  customerPassword: string;
+  customers: { email: string; name: string; customerNo: string; state: string }[];
+  crmHome: string;
+};
+export const CREDS: Creds = JSON.parse(readFileSync(process.env.CRM_DEMO_CREDS ?? '', 'utf8'));
+const CRM = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'deploy', 'crm');
+export const q = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+
+export function base32(s: string): Buffer {
+  const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const out: number[] = [];
+  let buf = 0;
+  let bits = 0;
+  for (const ch of s.toUpperCase().replace(/=+$/, '')) {
+    const v = a.indexOf(ch);
+    if (v < 0) throw new Error('2FA 密钥不是 Base32');
+    buf = (buf << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((buf >> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+export function customer(key: string) {
+  const c = CREDS.customers.find((x) => x.email === `${key}@demo.example.test`);
+  if (!c) throw new Error(`演示客户里没有 ${key}`);
+  return c;
+}
+
+/** 和服务器上一样执行装好的 crm 命令（要 root：CI 的虚拟机免密 sudo） */
+export function crm(...args: string[]): string {
+  return execFileSync('sudo', ['-n', 'bash', '-c', 'source "$1"; CRM_HOME="$2"; shift 2; main "$@"', '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8' });
+}
+
+export async function portalLogin(page: Page, email: string) {
+  await page.goto('/login');
+  await page.getByLabel('邮箱', { exact: true }).fill(email);
+  await page.getByLabel('密码', { exact: true }).fill(CREDS.customerPassword);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+}
+
+/** 执行 crm 命令、不管退出码（拒绝类用例要核对退出码和提示） */
+export function crmStatus(...args: string[]): { status: number | null; stdout: string } {
+  const r = spawnSync('sudo', ['-n', 'bash', '-c', 'source "$1"; CRM_HOME="$2"; shift 2; main "$@"', '_', CRM, CREDS.crmHome, ...args], { encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout };
+}
+
+/** 用打印出来的演示管理员登录后台（密码 + 2FA）。同一个 30 秒里用过的码 crm 拒绝重放：先等到下一个 30 秒再取 */
+export async function adminLogin(page: Page) {
+  await page.goto('/admin/login');
+  await page.getByLabel('邮箱', { exact: true }).fill(CREDS.adminEmail);
+  await page.getByLabel('密码', { exact: true }).fill(CREDS.adminPassword);
+  await page.getByRole('button', { name: '下一步', exact: true }).click();
+  await expect(page.getByLabel('6 位码', { exact: true })).toBeVisible();
+  const used = Math.floor(Date.now() / 30_000);
+  await expect.poll(() => Math.floor(Date.now() / 30_000), { timeout: 35_000 }).toBeGreaterThan(used);
+  await page.getByLabel('6 位码', { exact: true }).fill(totp(base32(CREDS.adminTotpKey)));
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/home$/);
+}
