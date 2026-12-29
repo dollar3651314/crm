@@ -20,7 +20,7 @@
     "withdraw": "Withdraw",
     "records": "Records",
     "commission": "Commission",
-    "invite": "Invite sub-IBs",
+    "invite": "Referral links",
     "ibClients": "My clients",
     "ibRates": "My rates"
   },
@@ -591,7 +591,7 @@
     "ratesEmpty": "No rates set yet"
   },
   "invite": {
-    "title": "Invite sub-IBs",
+    "title": "Referral links",
     "note": "Share the link below with people who want to become your sub-IB. When they sign up with it, an IB application is created for our team to review; once approved they become your sub-IB.",
     "link": "Invite link",
     "copy": "Copy",
@@ -605,7 +605,13 @@
       "PENDING": "Under review",
       "APPROVED": "Now your sub-IB",
       "REJECTED": "Not approved"
-    }
+    },
+    "promoTitle": "Client sign-up link",
+    "promoNote": "Clients who sign up with this link (or by scanning the QR code) are assigned to you and appear under \"My clients\". A referral code typed in at sign-up takes priority; if several links were opened, the last one counts (within 30 days).",
+    "promoCode": "Referral code",
+    "inviteTitle": "Invite a sub-IB",
+    "qr": "QR code for {{title}}",
+    "notIb": "Referral links are only available to IBs."
   },
   "list": {
     "range": "Date range",

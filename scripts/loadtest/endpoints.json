@@ -1,5 +1,5 @@
 {
-  "_说明": "压测打哪些接口（第 8 批 B8-4，AC-35-08）：流程 20 的 23 个列表（web/admin/src/config/listCatalog.json 的 L1～L23）+ 主要详情页。path 里 {customerId} {withdrawId} {ibNo} 由 run.mjs 按造的数据填。时间筛选按页面默认：explicit / 30d → span=30d，all → span=all。门户的（L16、L17、L18 要门户登录）不在这里，见 skipped。用例 scripts/loadtest.test.mjs 核对：每个后台列表至少一个接口、接口路径在页面源码里出现过。",
+  "_说明": "压测打哪些接口（第 8 批 B8-4，AC-35-08）：流程 20 的 23 个列表（web/admin/src/config/listCatalog.json 的 L1～L23）+ 主要详情页。path 里 {customerId} {withdrawId} {ibNo} 由 run.mjs 按造的数据填。时间筛选按页面默认：explicit / 30d → span=30d，all → span=all。没有后台页面的（L16 门户资金记录是 gap）和门户的（L17、L18 要门户登录）不在这里，见 skipped。用例 scripts/loadtest.test.mjs 核对：每个后台列表至少一个接口、接口路径在页面源码里出现过。",
   "endpoints": [
     { "id": "L1", "path": "/api/admin/customers?span=30d" },
     { "id": "L2-withdrawals", "path": "/api/admin/funds/withdrawals?span=30d" },
@@ -32,7 +32,7 @@
     { "id": "D-ib", "path": "/api/admin/ib/{ibNo}" }
   ],
   "skipped": {
-    "L16": "门户资金记录（crm-funds-list#1 补做）：要门户客户登录，同 L17、L18，见《项目索引》第 9 节 B8-4",
+    "L16": "门户资金记录还没有页面（listCatalog 标 gap）",
     "L17": "IB 门户名下客户：要门户客户登录，见《项目索引》第 9 节 B8-4",
     "L18": "IB 门户佣金明细：要门户客户登录，见《项目索引》第 9 节 B8-4"
   }

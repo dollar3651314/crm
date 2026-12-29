@@ -596,8 +596,10 @@ class ExternalIdLeakContractTest extends PortalTestSupport {
     String inviteCode = "IV" + String.format("%011X", java.util.concurrent.ThreadLocalRandom.current().nextLong(1L << 44)) + "ABCDEF".charAt(
         java.util.concurrent.ThreadLocalRandom.current().nextInt(6));
     jdbc.update("UPDATE ib_node SET invite_code = ? WHERE id = ?", inviteCode, ibNodeId);
+    // crm-funds-list#1：同一个回应多给客户注册用的推广码（IB + 8 位十六进制，到不了 SEQUENTIAL 的 12 位数字），就是 ib_node 上那个
+    String promoCode = jdbc.queryForObject("SELECT promo_code FROM ib_node WHERE id = ?", String.class, ibNodeId);
     call("GET /api/portal/ib/invite-link", ib, getAs("/api/portal/ib/invite-link", sessionIb)).andExpect(status().isOk())
-        .andExpect(jsonPath("$.inviteCode").value(inviteCode));
+        .andExpect(jsonPath("$.inviteCode").value(inviteCode)).andExpect(jsonPath("$.promoCode").value(promoCode));
     err("GET /api/portal/ib/invite-link", null, getAs("/api/portal/ib/invite-link")).andExpect(status().isUnauthorized());
     err("GET /api/portal/ib/invite-link", a, getAs("/api/portal/ib/invite-link", sessionA3)).andExpect(status().isNotFound());
     call("GET /api/portal/ib/invites", ib, getAs("/api/portal/ib/invites?size=10", sessionIb)).andExpect(status().isOk())
