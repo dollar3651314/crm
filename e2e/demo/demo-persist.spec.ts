@@ -12,15 +12,28 @@ type Account = { login: number; balance: string | number; positions: number | nu
 
 const mirror = () => sql('SELECT login, balance, credit, leverage FROM mt_account ORDER BY login;');
 
-test('mt5-sim 重启后数据还在：账号、余额、持仓、成交、假邮件、TopUP 记录 → 同步不报差异 → 门户划转、改杠杆照常', async ({ page }) => {
+test('mt5-sim 重启后数据还在：账号、余额、持仓、成交、假邮件、TopUP 记录 → 同步不报差异 → 门户划转、改杠杆照常', async ({ page, browser, baseURL }) => {
   test.setTimeout(300_000);
   const anan = customer('anan');
   const ploy = customer('ploy');
+  // 后台用另一个浏览器上下文：重启前后各点一次"立即同步"，中间不用重新登录（2FA 码同一个 30 秒里不能重用）
+  const adminCtx = await browser.newContext({ baseURL });
+  const admin = await adminCtx.newPage();
+  await adminLogin(admin);
+  const syncNow = async () => {
+    const started = await admin.request.post('/api/admin/mt/sync');
+    expect(started.status(), await started.text()).toBe(200);
+    const run = (await started.json()).run as number;
+    await expect.poll(() => sql(`SELECT result FROM mt_sync_run WHERE id = ${run};`), { timeout: 60_000 }).toBe('OK');
+    return run;
+  };
 
-  // ① 重启前
+  // ① 重启前：先同步一次，让 crm 镜像 = 模拟器（前一步 demo-trade 最后造的成交还没同步进镜像），记下镜像、假邮件、TopUP 状态、门户账户
   expect(crm('sim-restore')).toContain('✓ 模拟器里账号是齐的');
   const accountsInCrm = Number(sql('SELECT COUNT(*) FROM mt_account;'));
   expect(accountsInCrm).toBeGreaterThan(10);
+  const run0 = await syncNow();
+  expect(Number(sql(`SELECT accounts FROM mt_sync_run WHERE id = ${run0};`))).toBe(accountsInCrm);
   const mirrorBefore = mirror();
   const mailsBefore = crm('sim-mails', anan.email);
   expect(mailsBefore).toMatch(/验证码 \d{6}/);
@@ -45,17 +58,13 @@ test('mt5-sim 重启后数据还在：账号、余额、持仓、成交、假邮
     .poll(async () => view((await (await page.request.get('/api/portal/accounts')).json()).accounts), { timeout: 60_000, intervals: [2_000] })
     .toEqual(view(anan0));
 
-  // ④ 后台"立即同步"：拉到全部账号、结果 OK、不出"crm 有 MT5 没有 / MT5 有 crm 没有"的差异，crm 镜像不变
+  // ④ 重启后后台"立即同步"：拉到全部账号、结果 OK、不出"crm 有 MT5 没有 / MT5 有 crm 没有"的差异，crm 镜像（= 模拟器的余额、信用、杠杆）和重启前一样
   const lastChange = Number(sql('SELECT IFNULL(MAX(id), 0) FROM mt_change;'));
-  await page.context().clearCookies();
-  await adminLogin(page);
-  const started = await page.request.post('/api/admin/mt/sync');
-  expect(started.status()).toBe(200);
-  const run = (await started.json()).run as number;
-  await expect.poll(() => sql(`SELECT result FROM mt_sync_run WHERE id = ${run};`), { timeout: 60_000 }).toBe('OK');
+  const run = await syncNow();
   expect(Number(sql(`SELECT accounts FROM mt_sync_run WHERE id = ${run};`)), '同步拉到的账号数 = crm 里的').toBe(accountsInCrm);
   expect(sql(`SELECT COUNT(*) FROM mt_change WHERE id > ${lastChange} AND source = 'RECON';`), '不出差异').toBe('0');
-  expect(mirror(), 'crm 里的余额、信用、杠杆不变').toBe(mirrorBefore);
+  expect(mirror(), '模拟器里的余额、信用、杠杆和重启前一样').toBe(mirrorBefore);
+  await adminCtx.close();
 
   // ⑤ 门户划转（钱包 → MT5）、改杠杆照常
   await page.context().clearCookies();
