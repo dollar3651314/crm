@@ -21,7 +21,7 @@ class StaffDataScopeTest extends AdminTestSupport {
 
   /** 带给定数据范围的角色（data_scope 原样写库，可以是认不出的值） */
   String role(String scope) {
-    String code = "ds_" + (++seq) + "_" + (System.nanoTime() % 100000);
+    String code = "ds_" + (++seq) + "_" + app.crm.testsupport.TestNames.suffix();
     jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?,?, 0, 'ACTIVE', UTC_TIMESTAMP(3))", code, code, scope);
     jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?, 'KH-01')", roleId(code));
     return code;

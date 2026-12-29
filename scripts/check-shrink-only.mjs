@@ -63,6 +63,7 @@ export const LISTS = [
   { file: 'crm-app/src/test/java/app/crm/portal/ExternalIdLeakContractTest.java', coveredBy: 'check-leak-baseline.mjs', what: '编号泄露已知问题（PENDING / BASELINE）' },
   { file: 'crm-app/src/test/resources/sensitive-exit-scan.json', coveredBy: 'check-scan-registry.mjs', what: '敏感字段扫描登记表' },
   { file: 'web/admin/src/config/adminEntryExempt.json', coveredBy: 'check-admin-entries.mjs', what: '后台接口入口豁免表' },
+  { file: 'scripts/check-lock-index.mjs', coveredBy: 'check-lock-index.mjs', what: '加锁读没钉死索引的例外名单（EXEMPT）' },
 ];
 
 /** 写了那几个词、但名单在别处（或只是说明）的文件 → 理由 */
@@ -81,6 +82,7 @@ export const MENTIONS_ONLY = {
   'scripts/check-scan-registry.mjs': '敏感字段扫描登记表的比对脚本，登记表是 sensitive-exit-scan.json（已登记 coveredBy）',
   'scripts/check-admin-entries.mjs': '后台入口豁免表的比对脚本，豁免表是 adminEntryExempt.json（已登记 coveredBy）',
   'scripts/check-admin-entries.test.mjs': '后台入口豁免表比对脚本的测试',
+  'scripts/check-lock-index.test.mjs': '加锁读索引检查的测试（反例里写的是假的例外名单）',
   [ARCH + 'LeftoverRowsGuard.java']: '残留行检查本身，名单是 LeftoverRowsBaseline 和冻结文件',
   'crm-app/src/test/java/app/crm/admin/auth/SensitiveExitScanTest.java': '敏感字段扫描本身，登记表是 sensitive-exit-scan.json（check-scan-registry 比）',
   'web/admin/src/listCatalog.test.ts': '列表口径总核的测试，缺口名单是 listCatalog.json 里 timeDefault 为 gap 的列表',

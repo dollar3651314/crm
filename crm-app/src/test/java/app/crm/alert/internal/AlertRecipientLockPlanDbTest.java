@@ -58,7 +58,9 @@ class AlertRecipientLockPlanDbTest {
       probeRows(40);
       String manyRows = key(unpinned);
       assertThat(key(AlertRecipientRepo.LOCK_CATEGORY_SQL)).as("一类 40 行").isEqualTo(INDEX);
-      assertThat(fewRows).as("不钉索引时计划随统计信息变（2 行 %s、40 行 %s）：这条用例造的场景要能让两个事务走不同的索引", fewRows, manyRows).isNotEqualTo(manyRows);
+      // 前提核对（#223 审查 🟡1）：上面两条是产品断言；这一条只证明造的场景确实会让不钉索引的写法换索引，依赖优化器，MySQL 升级后可能变
+      assertThat(fewRows).as("【前提核对，不是产品回归】不钉索引时计划应随统计信息变（实际 2 行走 %s、40 行走 %s）：优化器变了，要换一种造数让它换索引，"
+          + "产品语句（钉了 FORCE INDEX）上面两条已经通过", fewRows, manyRows).isNotEqualTo(manyRows);
     } finally {
       jdbc.update("DELETE FROM alert_recipient WHERE category = ?", PROBE);
     }

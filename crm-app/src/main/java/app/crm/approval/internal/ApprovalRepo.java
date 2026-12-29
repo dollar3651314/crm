@@ -176,9 +176,12 @@ public class ApprovalRepo {
   public List<Approval> claimedByForUpdate(Collection<Long> staffIds) {
     if (staffIds.isEmpty()) return List.of();
     String marks = String.join(",", Collections.nCopies(staffIds.size(), "?"));
-    return jdbc.query("SELECT " + COLS + " FROM approval a WHERE a.claimed_by IN (" + marks + ") AND a.status = 'CLAIMED' ORDER BY a.id FOR UPDATE OF a",
-        ApprovalRepo::row, staffIds.toArray());
+    return jdbc.query(CLAIMED_BY_SQL + marks + CLAIMED_BY_END, ApprovalRepo::row, staffIds.toArray());
   }
+
+  /** 按领取人锁审核中的单：钉死 idx_approval_claimed（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String CLAIMED_BY_SQL = "SELECT " + COLS + " FROM approval a FORCE INDEX (idx_approval_claimed) WHERE a.claimed_by IN (";
+  static final String CLAIMED_BY_END = ") AND a.status = 'CLAIMED' ORDER BY a.id FOR UPDATE OF a";
 
   // ---------------------------------------------------------------- 挂起
 
@@ -209,9 +212,13 @@ public class ApprovalRepo {
 
   /** 还挂着的原因，加锁（调用方已锁住审批单：审批单 → 挂起原因） */
   public List<Suspend> activeSuspendsForUpdate(long approvalId) {
-    return jdbc.query("SELECT s.id, s.approval_id, COALESCE(s.code, CASE WHEN s.reason LIKE '限制出金：%' THEN 'RISK' END), s.reason, s.added_at_utc, s.added_by, s.removed_at_utc, s.removed_by FROM approval_suspend s"
-        + " WHERE s.approval_id = ? AND s.removed_at_utc IS NULL ORDER BY s.id FOR UPDATE OF s", ApprovalRepo::suspend, approvalId);
+    return jdbc.query(ACTIVE_SUSPENDS_SQL, ApprovalRepo::suspend, approvalId);
   }
+
+  /** 还挂着的原因：钉死 idx_approval_suspend（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查） */
+  static final String ACTIVE_SUSPENDS_SQL = "SELECT s.id, s.approval_id, COALESCE(s.code, CASE WHEN s.reason LIKE '限制出金：%' THEN 'RISK' END), s.reason, s.added_at_utc,"
+      + " s.added_by, s.removed_at_utc, s.removed_by FROM approval_suspend s FORCE INDEX (idx_approval_suspend)"
+      + " WHERE s.approval_id = ? AND s.removed_at_utc IS NULL ORDER BY s.id FOR UPDATE OF s";
 
   public List<Suspend> activeSuspends(long approvalId) {
     return jdbc.query("SELECT id, approval_id, COALESCE(code, CASE WHEN reason LIKE '限制出金：%' THEN 'RISK' END), reason, added_at_utc, added_by, removed_at_utc, removed_by FROM approval_suspend"

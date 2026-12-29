@@ -35,11 +35,14 @@ public class ReviewRepo {
       + " v.effective_from_server, v.created_at FROM plan_version v";
   static final String C_COLS = "SELECT v.id, v.bottom_ib_id, v.version_no, v.status, v.origin, v.plan_id, v.content_json, v.reason, v.approval_type,"
       + " v.approval_no, v.effective_from_server, v.created_at FROM chain_quota_version v";
-  private static final String BY_NO = " WHERE v.approval_no = ?";
-  private static final String BY_PLAN = " WHERE v.plan_id IN (";
-  private static final String BY_BOTTOM = " WHERE v.bottom_ib_id IN (";
-  private static final String ACTIVE = ") AND v.status = 'ACTIVE'";
-  private static final String LOCK = " ORDER BY v.id FOR UPDATE OF v";
+  /** 按方案 / 按链锁版本：钉死 (方案, 版本号) / (链, 版本号) 唯一键（crm-lock-index-check#1：表上有两个以上能用的二级索引，不指定时优化器随统计信息换索引，并发的两个事务锁的顺序不同会死锁，同 #223；scripts/check-lock-index.mjs 检查）；按单号那句走 approval_no 的索引，不能共用 */
+  static final String V_COLS_BY_PLAN = V_COLS + " FORCE INDEX (uk_plan_version_no)";
+  static final String C_COLS_BY_BOTTOM = C_COLS + " FORCE INDEX (uk_chain_quota_version_no)";
+  static final String BY_NO = " WHERE v.approval_no = ?";
+  static final String BY_PLAN = " WHERE v.plan_id IN (";
+  static final String BY_BOTTOM = " WHERE v.bottom_ib_id IN (";
+  static final String ACTIVE = ") AND v.status = 'ACTIVE'";
+  static final String LOCK = " ORDER BY v.id FOR UPDATE OF v";
 
   private static final String PLAN_ROW = "SELECT p.id FROM rebate_plan p WHERE p.id = ? FOR UPDATE OF p";
 
@@ -55,7 +58,7 @@ public class ReviewRepo {
     // 两句各走自己的索引（写成一句 OR 时可能整表扫、把别的方案的版本也锁上）：先这些方案生效中的，再这张单自己的（只有这张单会锁它）
     List<Version> out = new ArrayList<>();
     if (!planIds.isEmpty()) {
-      out.addAll(jdbc.query(V_COLS + BY_PLAN + PlanRepo.marks(planIds.size()) + ACTIVE + LOCK, (rs, i) -> PlanRepo.version(rs), planIds.toArray()));
+      out.addAll(jdbc.query(V_COLS_BY_PLAN + BY_PLAN + PlanRepo.marks(planIds.size()) + ACTIVE + LOCK, (rs, i) -> PlanRepo.version(rs), planIds.toArray()));
     }
     for (Version v : jdbc.query(V_COLS + BY_NO + LOCK, (rs, i) -> PlanRepo.version(rs), approvalNo)) {
       if (out.stream().noneMatch(x -> x.id() == v.id())) out.add(v);
@@ -67,7 +70,7 @@ public class ReviewRepo {
   public List<ChainVersion> lockChainVersions(String approvalNo, Collection<Long> bottoms) {
     List<ChainVersion> out = new ArrayList<>();
     if (!bottoms.isEmpty()) {
-      out.addAll(jdbc.query(C_COLS + BY_BOTTOM + PlanRepo.marks(bottoms.size()) + ACTIVE + LOCK, (rs, i) -> PlanRepo.chainVersion(rs),
+      out.addAll(jdbc.query(C_COLS_BY_BOTTOM + BY_BOTTOM + PlanRepo.marks(bottoms.size()) + ACTIVE + LOCK, (rs, i) -> PlanRepo.chainVersion(rs),
           bottoms.toArray()));
     }
     for (ChainVersion v : jdbc.query(C_COLS + BY_NO + LOCK, (rs, i) -> PlanRepo.chainVersion(rs), approvalNo)) {
@@ -79,7 +82,7 @@ public class ReviewRepo {
   /** 这些链的全部版本（草稿、待复核、生效中、已取代）：FOR UPDATE，按 id（换上级通过时：取代生效中的、新版本号 = 最大的 + 1，B5-7） */
   public List<ChainVersion> lockAllChainVersions(Collection<Long> bottoms) {
     if (bottoms.isEmpty()) return List.of();
-    return jdbc.query(C_COLS + BY_BOTTOM + PlanRepo.marks(bottoms.size()) + ")" + LOCK, (rs, i) -> PlanRepo.chainVersion(rs), bottoms.toArray());
+    return jdbc.query(C_COLS_BY_BOTTOM + BY_BOTTOM + PlanRepo.marks(bottoms.size()) + ")" + LOCK, (rs, i) -> PlanRepo.chainVersion(rs), bottoms.toArray());
   }
 
   /** 一段方案绑定：IB、方案 */

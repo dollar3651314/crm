@@ -132,7 +132,9 @@ public class AlertRecipientService implements app.crm.alert.api.AlertRecipients 
   }
 
   public void delete(long id, AdminContext ctx, String ip) {
-    tx.executeWithoutResult(st -> {
+    // 死锁也整个事务重来（#223 审查 🟡3，crm-lock-index-check#1）：锁这一类已钉死索引、正常只排队；万一还是死锁（例如和添加撞间隙锁），
+    // 被回滚的那个重来时先到的已提交，后到的照规则看到只剩 1 个回 LAST_ONE，而不是 409 STATE_CHANGED
+    withDeadlockRetry(() -> tx.execute(st -> {
       AlertRecipientRepo.Row row = repo.byId(id);
       if (row == null) throw notFound();
       AlertCategory category = category(row.category());
@@ -148,7 +150,8 @@ public class AlertRecipientService implements app.crm.alert.api.AlertRecipients 
       audit.write(new Audit.Entry(Audit.Actor.staff(ctx.staffId(), ctx.name()), AUDIT_CATEGORY, OBJECT, String.valueOf(id), ACT_DELETE, was, null,
           Map.of("total", before.size() - 1), ip, null, true));
       alertChanged(ctx, false, category, row.email(), before);
-    });
+      return null;
+    }));
   }
 
   /** 重发测试邮件：只有上一封"发送失败"的能重发（发送中的再发会重复），返回新的测试邮件状态 */
@@ -170,7 +173,7 @@ public class AlertRecipientService implements app.crm.alert.api.AlertRecipients 
     return Map.of("testStatus", status(after == null ? null : after.mailStatus()));
   }
 
-  /** 添加最多试几次（遇到死锁整个事务重来） */
+  /** 添加、删除最多试几次（遇到死锁整个事务重来） */
   static final int ADD_TRIES = 3;
 
   /**
