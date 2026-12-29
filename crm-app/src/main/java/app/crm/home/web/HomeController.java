@@ -1,6 +1,7 @@
 package app.crm.home.web;
 
 import app.crm.admin.api.AdminContext;
+import app.crm.admin.api.DataScoped;
 import app.crm.admin.api.LoginOnly;
 import app.crm.admin.api.NoDataScope;
 import app.crm.admin.api.Perms;
@@ -12,7 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 首页（第 1 批 D4-b）：待办登录即可看（每个人只看到自己权限内的，权限在 HomeTodoService 和各来源里过滤）；看板框架要 ZJ-02。
+ * 首页（第 1 批 D4-b）：待办登录即可看（每个人只看到自己权限内的，权限在 HomeTodoService 和各来源里过滤）；看板要 ZJ-02，数字和日报页同一数据范围（crm-proto-gap#1）。
  */
 @RestController
 class HomeController {
@@ -30,8 +31,9 @@ class HomeController {
   }
 
   @RequiresPermission(Perms.ZJ_02)
+  @DataScoped
   @GetMapping("/api/admin/home/dashboard")
-  Map<String, Object> dashboard() {
-    return svc.dashboard();
+  Map<String, Object> dashboard(HttpServletRequest req) {
+    return svc.dashboard(AdminContext.of(req));
   }
 }

@@ -6,6 +6,7 @@ import app.crm.common.web.DataScope;
 import app.crm.common.web.DayRange;
 import app.crm.common.web.Paging;
 import app.crm.recon.api.DailyReportRow;
+import app.crm.recon.api.DailyReports;
 import app.crm.sales.api.PerfEvents;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -35,7 +36,7 @@ import org.springframework.stereotype.Service;
  * 各列都按客户当前归属销售做数据范围过滤。
  */
 @Service
-public class DailyReportService {
+public class DailyReportService implements DailyReports {
   private static final DateTimeFormatter WALL_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
   private static final BigDecimal ZERO = new BigDecimal("0.00");
 
@@ -98,6 +99,15 @@ public class DailyReportService {
     stats.put("netDeposit", money(deposit.subtract(withdraw)));
     stats.put("asOf", ServerTime.toWall(clock.instant()).toLocalTime().format(WALL_TIME));
     return new Paging.Page<>(rows, days.size(), paging.size(), next, stats);
+  }
+
+  /** crm-proto-gap#1：首页看板的近 N 天（N 在 1～7），就是日报接口按这几天取一页（每页 10 条，7 天一页放得下），口径、数据范围和日报页完全一样 */
+  @Override
+  public Recent recent(AdminContext ctx, int days) {
+    if (days < 1 || days > MAX_DAYS) throw new IllegalArgumentException("看板只看 1～" + MAX_DAYS + " 天");
+    LocalDate today = ServerTime.serverDay(clock.instant());
+    Paging.Page<DailyReportRow> page = daily(ctx, 10, null, null, today.minusDays(days - 1L).toString(), today.toString());
+    return new Recent(page.items(), String.valueOf(page.stats().get("asOf")));
   }
 
   private Map<LocalDate, Bucket> buckets(DayRange range, AdminContext ctx) {

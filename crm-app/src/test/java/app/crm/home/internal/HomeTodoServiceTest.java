@@ -38,7 +38,7 @@ class HomeTodoServiceTest {
   }
 
   static HomeTodoService svc(TodoSource... s) {
-    return new HomeTodoService(List.of(s), Clock.fixed(NOW, ZoneOffset.UTC));
+    return new HomeTodoService(List.of(s), Clock.fixed(NOW, ZoneOffset.UTC), org.mockito.Mockito.mock(app.crm.recon.api.DailyReports.class));
   }
 
   @Test
@@ -79,5 +79,29 @@ class HomeTodoServiceTest {
     for (Map<String, Object> i : items) got.add(i.get("link") + " " + i.get("dueAt") + " " + i.get("overdue"));
     assertThat(got).containsExactly("/late 2026-12-12 11:59:00 true", "/exact 2026-12-12 12:00:00 false", "/a1 2026-12-12 13:00:00 false",
         "/b1 2026-12-12 13:00:00 false", "/none null false");
+  }
+
+  @Test
+  @DisplayName("crm-proto-gap#1 看板加总：今天 = 日报最新一行；近 7 天入金 / 出金 / 净入金 / 注册 / 认证合计；每天的数按日子从早到晚排（日报给的是最新在前）")
+  void 看板加总() {
+    app.crm.recon.api.DailyReports reports = org.mockito.Mockito.mock(app.crm.recon.api.DailyReports.class);
+    AdminContext c = ctx("x", "ZJ-02");
+    org.mockito.Mockito.when(reports.recent(c, 7)).thenReturn(new app.crm.recon.api.DailyReports.Recent(List.of(
+        new app.crm.recon.api.DailyReportRow("2027-01-07", true, 3, 1, 1, "100.50", "20.00", "80.50", "0.00", "0.00"),
+        new app.crm.recon.api.DailyReportRow("2027-01-06", false, 2, 2, 0, "0.00", "50.25", "-50.25", "0.00", "0.00"),
+        new app.crm.recon.api.DailyReportRow("2027-01-05", false, 0, 0, 0, "1000.00", "0.00", "1000.00", "0.00", "0.00")), "14:30:00"));
+    HomeTodoService s = new HomeTodoService(List.of(), Clock.fixed(NOW, ZoneOffset.UTC), reports);
+    Map<String, Object> d = s.dashboard(c);
+    assertThat(d.get("ready")).isEqualTo(true);
+    assertThat(d.get("snapshotAt")).isEqualTo("14:30:00");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> cards = (List<Map<String, Object>>) d.get("cards");
+    assertThat(cards).extracting(m -> m.get("key") + "=" + m.get("value") + "/" + m.get("sum7"))
+        .containsExactly("deposit=100.50/1100.50", "withdrawal=20.00/70.25", "netDeposit=80.50/1030.25", "registrations=3/5");
+    assertThat(cards.get(3).get("kyc7")).isEqualTo("3");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> days = (List<Map<String, Object>>) d.get("days");
+    assertThat(days).extracting(m -> m.get("serverDay")).containsExactly("2027-01-05", "2027-01-06", "2027-01-07");
+    assertThat(days.get(1).get("withdrawal")).isEqualTo("50.25");
   }
 }
