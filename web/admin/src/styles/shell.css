@@ -369,6 +369,36 @@ td .row-actions{margin-top:0}
 @media (max-width:860px){
   .recon-batch-grid{grid-template-columns:1fr}
 }
+/* crm-proto-gap#1 第 3 项 首页经营看板的近 7 天折线图（规则照原型 homeDash 的 .chart-card / .chart / .legend；颜色用 web/shell/tokens.css 的 --c1、--c2、--grid） */
+.dash .card-h{display:flex;justify-content:space-between;align-items:flex-start;gap:8px 16px;flex-wrap:wrap;margin-bottom:8px}
+.dash .card-h h2{font-size:15px;font-weight:600;margin:0}
+.legend{display:flex;gap:14px;font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+.sw.s1{background:var(--c1)}
+.sw.s2{background:var(--c2)}
+.chart-card{display:flex;flex-direction:column}
+.chart-card .chart{flex:1;position:relative;min-height:220px}
+.chart .plot{position:absolute;left:40px;right:14px;top:8px;bottom:26px}
+.chart .plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.chart .gl{stroke:var(--grid);stroke-width:1}
+.chart .l1,.chart .l2{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.chart .gl,.chart .l1,.chart .l2{vector-effect:non-scaling-stroke}
+.chart .l1{stroke:var(--c1)}
+.chart .l2{stroke:var(--c2)}
+.chart .a1{fill:var(--c1);opacity:.14}
+.chart .a2{fill:var(--c2);opacity:.1}
+.chart .hit{fill:transparent}
+.chart .hit:hover{fill:var(--row-hover)}
+.chart .yl{position:absolute;right:calc(100% + 8px);transform:translateY(-50%);font-size:11px;color:var(--subtle);white-space:nowrap}
+.chart .xl{position:absolute;top:calc(100% + 6px);transform:translateX(-50%);font-size:11px;color:var(--subtle);white-space:nowrap}
+.chart .xl.start{transform:none}
+.chart .xl.end{transform:translateX(-100%)}
+.chart .dot{position:absolute;width:8px;height:8px;border-radius:50%;transform:translate(-50%,-50%);border:2px solid var(--s1);pointer-events:none;box-sizing:content-box}
+.chart .d1{background:var(--c1)}
+.chart .d2{background:var(--c2)}
+.kpis .kpi .v small{white-space:nowrap}
+@media (max-width:520px){.chart .xl.alt{display:none}}
 /* 设置 › 系统参数（crm-proto-gap#1 第 4 项，原型 settings 的 params 表：参数 / 现在的值 / 作用范围 / 说明）：宽屏一行四块，≤ 860 宽参数名、值各占一行 */
 .param-row{display:grid;grid-template-columns:minmax(220px,1.3fr) minmax(0,1.6fr) minmax(120px,.8fr) auto;gap:8px 16px;align-items:start;padding:12px 0;border-bottom:1px solid var(--hair)}
 .param-row:last-of-type{border-bottom:0}
