@@ -1,11 +1,13 @@
 import { expect, shownDialog, test, type Page } from '../support/fixtures';
-import { E2E_PASSWORD, mailsTo, resetRateLimits, sql } from '../support/backend';
+import { E2E_PASSWORD, mailsTo, resetRateLimits, seedStaff, sql, totp } from '../support/backend';
 import { expectNoLayoutProblems } from '../support/layout';
 import { randomBytes } from 'node:crypto';
 
 // crm-proto-gap#1 第 1 项主流程（真界面、经 Nginx + 真 MySQL）：门户 我的 › 安全 › 改登录密码。
 // 两个浏览器都登录着 → 在其中一个：我的 → 安全"修改" → 发验证码（发到本人邮箱）→ 输验证码和新密码 → 回到登录页、提示"所有设备都已退出"
 // → 另一个浏览器的会话也失效 → 旧密码登录不了、新密码能登录；审计有一条"改登录密码"，密码只写"已改"。
+// crm-pwd-notify#1：邮箱收到"你的登录密码已修改"（中英一封，时间 + IP 大致范围，没有任何链接）→ 超管在后台模拟邮箱页看得到这封（测试经理验收的路径）。
+test.setTimeout(120_000);
 const q = (s: string) => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 const NEW_PASSWORD = 'e2e-Changed-Pass9';
 
@@ -89,4 +91,43 @@ test('AC-36-04 改登录密码主流程（真界面，经 Nginx）：我的 › 
   const after = sql(`SELECT CAST(after_json AS CHAR) FROM audit_log WHERE ${cond};`);
   expect(after).toContain('已改');
   expect(after).not.toContain(NEW_PASSWORD);
+
+  // crm-pwd-notify#1：假邮箱收到"登录密码已修改"安全通知：时间（服务器时间）、IP 大致范围（/24 或 /48）、"不是本人操作请马上联系客服"；没有任何链接、验证码、密码
+  let notice = '';
+  await expect
+    .poll(async () => {
+      const m = (await mailsTo(email)).filter((x) => x.subject.includes('登录密码已修改'));
+      notice = m.length ? m[m.length - 1].text : '';
+      return m.length;
+    }, { timeout: 30_000 })
+    .toBe(1);
+  expect(notice).toContain('你的 crm 门户登录密码已修改');
+  expect(notice).toContain('The password for your crm portal account was changed');
+  expect(notice).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}（服务器时间）/);
+  expect(notice).toMatch(/IP 大致范围）：(\d+\.\d+\.\d+\.0\/24|[0-9a-f:]+::\/48)/);
+  expect(notice).toContain('这不是你本人的操作？请马上联系客服。');
+  expect(notice).not.toMatch(/https?:|www\.|reset/i);
+  expect(notice).not.toContain(NEW_PASSWORD);
+
+  // 测试经理的路径：超管登录后台 → 模拟邮箱 → 输客户邮箱 → 看到这封通知，卡片上没有可点的链接、没有验证码
+  const sa = seedStaff('E2E 改密码通知超管', 'sa');
+  const adminCtx = await browser.newContext();
+  const admin = await adminCtx.newPage();
+  await admin.goto('/admin/login');
+  await admin.getByLabel('邮箱').fill(sa.email);
+  await admin.getByLabel('密码').fill(E2E_PASSWORD);
+  await admin.getByRole('button', { name: '下一步' }).click();
+  await admin.getByLabel('6 位码').fill(totp(sa.secret));
+  await admin.getByRole('button', { name: '登录' }).click();
+  await expect(admin).toHaveURL(/\/admin\/home$/);
+  await admin.getByTestId('menu-sim-mailbox').click();
+  await admin.getByTestId('sim-mail-to').fill(email);
+  await admin.getByTestId('sim-mail-search').click();
+  const card = admin.getByTestId('sim-mail').filter({ hasText: '登录密码已修改' });
+  await expect(card).toHaveCount(1);
+  await expect(card.getByTestId('sim-mail-text')).toContainText('（服务器时间）');
+  await expect(card.getByTestId('sim-mail-links')).toHaveCount(0);
+  await expect(card.getByTestId('sim-mail-codes')).toHaveCount(0);
+  await admin.screenshot({ path: 'test-results/password-changed-mail.png', fullPage: true });
+  await adminCtx.close();
 });
