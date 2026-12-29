@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { api, errorText } from '../api';
 import { can, useMe } from '../auth/me';
 import { NoPermission, ReasonModal } from './StaffPage';
-import { SettingsTabs } from './TemplatePage';
+import { SettingsTabs, canParams } from './TemplatePage';
 
 /**
  * 设置 › 系统参数（crm-proto-gap#1 第 4 项，原型 settings 的 params 页；XT-03）。
@@ -63,7 +63,7 @@ export function splitCodes(s: string): string[] {
 
 export function SystemParamsPage() {
   const me = useMe();
-  if (!can(me, 'XT-03')) return <NoPermission />;
+  if (!canParams(me)) return <NoPermission />;
   return <ParamsList canSwitches={can(me, 'XT-05')} />;
 }
 

@@ -150,6 +150,16 @@ public class SystemParams {
    * 调用方已按 XT-03 鉴权。
    */
   public Item update(String key, String raw, String reason, long staffId, String staffName, String ip) {
+    return update(key, raw, reason, staffId, staffName, ip, null);
+  }
+
+  /** 改了之后（值真的变了）在同一事务里要做的事：#225 审查 🟡1，大额门槛、每档、不接受国家改了发安全提醒（发信在 admin.auth，这里不依赖 notify） */
+  @FunctionalInterface
+  public interface OnChanged {
+    void changed(String key, String before, String after, String reason);
+  }
+
+  public Item update(String key, String raw, String reason, long staffId, String staffName, String ip, OnChanged onChanged) {
     if (!KEYS.contains(key)) throw new BizException(404, "PARAM_NOT_FOUND", "没有这个系统参数");
     String why = reason == null ? "" : reason.strip();
     if (why.isEmpty()) throw new BizException(400, "REASON_REQUIRED", "请填写修改原因");
@@ -165,6 +175,7 @@ public class SystemParams {
       b.put("source", from.name());
       audit.write(new Audit.Entry(Audit.Actor.staff(staffId, staffName), "系统", "sys_param", key, "改系统参数", b, Map.of("value", value),
           Map.of("reason", why), ip, why, true));
+      if (onChanged != null && !value.equals(before)) onChanged.changed(key, before, value, why);
     });
     invalidate();
     return list().stream().filter(i -> i.key().equals(key)).findFirst().orElseThrow();

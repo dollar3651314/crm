@@ -843,6 +843,7 @@
     "toSecurity": "Security alert addresses",
     "toAlertNew": "The newly added alert address",
     "toSecurityAndAlert": "Security alert addresses + the category's previous recipients",
+    "toSecurityAndSa": "Security alert addresses + all active super admins",
     "toAlertList": "Alert addresses in the MT5 alerts category",
     "toCustomerNotice": "The customer (site notice only, no email)",
     "version": "Version {{n}}",

@@ -117,7 +117,7 @@ test('改国家清单：小写、空格、分号都整理成大写逗号；后�
 });
 
 test('前端先挡：账号 0、领取 0 分钟、清单清空都不调接口；没有 XT-05 看不到出金限额、不调出金接口、没有链接', async () => {
-  const f = loggedIn({ [LIST]: () => json({ items: items(), limits: LIMITS }) }, { ...ME, perms: ['XT-03'] });
+  const f = loggedIn({ [LIST]: () => json({ items: items(), limits: LIMITS }) }, { ...ME, superAdmin: true, perms: ['XT-03'] });
   renderAt('/settings/params');
   const card = await screen.findByTestId('param-card', {}, LONG);
   expect(within(card).getByTestId('param-withdraw')).toHaveTextContent('没有应急开关权限（XT-05）');
@@ -141,10 +141,24 @@ test('没有 XT-03：系统参数页显示没有权限、设置标签里没有"�
   expect(await screen.findByText(/没有权限|无权/, {}, LONG)).toBeInTheDocument();
   r.unmount();
   vi.unstubAllGlobals();
-  loggedIn({ [LIST]: () => json({ items: items(), limits: LIMITS }) }, { ...ME, perms: ['XT-03'] });
+  loggedIn({ [LIST]: () => json({ items: items(), limits: LIMITS }) }, { ...ME, superAdmin: true, perms: ['XT-03'] });
   renderAt('/settings');
   await screen.findByTestId('param-card', {}, LONG);
   expect(screen.getByTestId('where')).toHaveTextContent('/settings/params');
+});
+
+test('#225 审查 🔴1：有 XT-03 的非超管（自定义角色）：系统参数页没有权限、不调接口、标签里没有"系统参数"，/settings 不进系统参数', async () => {
+  const f = loggedIn({ [LIST]: () => json({ items: items(), limits: LIMITS }), [WD]: () => json(WITHDRAW), '/api/admin/register/switch': () => json({ paused: false, reason: '' }) },
+    { ...ME, superAdmin: false, perms: ['XT-03', 'XT-05'] });
+  const r = renderAt('/settings/params');
+  expect(await screen.findByText(/没有权限|无权/, {}, LONG)).toBeInTheDocument();
+  expect(f.mock.calls.some(([u]) => u === LIST)).toBe(false);
+  r.unmount();
+  renderAt('/settings');
+  await waitFor(() => expect(screen.getByTestId('where')).not.toHaveTextContent('/settings/params'), LONG);
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/switches'), LONG);
+  expect(screen.queryByRole('tab', { name: '系统参数' })).toBeNull();
+  expect(f.mock.calls.some(([u]) => u === LIST)).toBe(false);
 });
 
 test('英文；splitCodes 去重转大写', async () => {

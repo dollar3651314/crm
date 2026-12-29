@@ -3,6 +3,7 @@ package app.crm.admin.auth;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 import app.crm.approval.api.ApprovalCenter;
 import app.crm.common.guard.ExcludedCountries;
@@ -217,6 +218,60 @@ class SystemParamsTest extends AdminTestSupport {
     assertThat(auditCount()).isEqualTo(n4);
     assertThat(row(SystemParams.ACCOUNT_LIMIT)).isEqualTo(r4);
     assertThat(params.accountLimit()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("#225 审查 🔴1：有 XT-03 的非超管（自定义角色）读和改都 403、值不变、不记\"改系统参数\"，各记一条\"越权访问\"（接口、要超管）")
+  void 非超管有XT03() throws Exception {
+    String code = "param_xt03_" + (System.nanoTime() % 1000000);
+    jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", code, code);
+    for (String p : List.of("XT-03", "XT-05")) jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?,?)", roleId(code), p);
+    Staff x = staff(code, "参数自定义");
+    Cookie xc = login(x, IP);
+    long d0 = denied(x.id());
+    getAs(BASE, IP, xc).andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    assertThat(denied(x.id())).as("读被拒记一条越权访问").isEqualTo(d0 + 1);
+    long n = auditCount();
+    String before = row(SystemParams.LARGE_AMOUNT);
+    long mails = paramMails();
+    save(SystemParams.LARGE_AMOUNT, "9999999999.99", "把提醒调失效", xc).andExpect(status().isForbidden());
+    assertThat(denied(x.id())).as("改被拒再记一条越权访问").isEqualTo(d0 + 2);
+    assertThat(auditCount()).isEqualTo(n);
+    assertThat(row(SystemParams.LARGE_AMOUNT)).isEqualTo(before);
+    assertThat(paramMails()).as("被拒不发安全提醒").isEqualTo(mails);
+    assertThat(params.largeAmount()).isEqualByComparingTo("5000.00");
+    String ex = jdbc.queryForObject("SELECT CAST(extra_json AS CHAR) FROM audit_log WHERE action = '越权访问' AND actor_type = 'STAFF' AND actor_id = ? ORDER BY id DESC LIMIT 1", String.class, x.id());
+    assertThat(ex).contains("PUT /api/admin/settings/params/{key}").contains("超管");
+  }
+
+  @Test
+  @DisplayName("#225 审查 🟡1：N13 单笔门槛、当天每档、不接受国家改了 → 安全提醒\"系统参数被改\"发给 SECURITY_ALERT_EMAILS + 全部在职超管（改前改后、原因）；账号上限、领取分钟、值没变的不发")
+  void 改了发安全提醒() throws Exception {
+    Staff sa = staff("sa", "参数提醒超管");
+    Cookie c = login(sa, IP);
+    long from = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM mail_outbox", Long.class);
+    body(save(SystemParams.LARGE_AMOUNT, "8000", "门槛调高", c).andExpect(status().isOk()));
+    List<String> to = jdbc.queryForList("SELECT to_addr FROM mail_outbox WHERE kind = 'PARAM_CHANGED' AND id > ? ORDER BY id", String.class, from);
+    List<String> sas = jdbc.queryForList("SELECT s.email FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'", String.class);
+    assertThat(to).contains("alert1@example.test", "alert2@example.test", sa.email()).containsAll(sas).doesNotHaveDuplicates();
+    Map<String, Object> m = jdbc.queryForMap("SELECT subject, body FROM mail_outbox WHERE kind = 'PARAM_CHANGED' AND id > ? ORDER BY id LIMIT 1", from);
+    assertThat(String.valueOf(m.get("subject"))).contains("N13 单笔大额门槛");
+    assertThat(String.valueOf(m.get("body"))).contains("参数提醒超管").contains("5000.00").contains("8000.00").contains("门槛调高");
+    int per = to.size();
+    body(save(SystemParams.LARGE_TIER, "30000", "每档调高", c).andExpect(status().isOk()));
+    body(save(SystemParams.EXCLUDED_COUNTRIES, "KP,IR", "缩清单", c).andExpect(status().isOk()));
+    body(save(SystemParams.ACCOUNT_LIMIT, "3", "不发", c).andExpect(status().isOk()));
+    body(save(SystemParams.CLAIM_MINUTES, "40", "不发", c).andExpect(status().isOk()));
+    body(save(SystemParams.LARGE_AMOUNT, "8000.00", "值没变不发", c).andExpect(status().isOk()));
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'PARAM_CHANGED' AND id > ?", Long.class, from)).isEqualTo(3L * per);
+  }
+
+  long denied(long staffId) {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE action = '越权访问' AND actor_type = 'STAFF' AND actor_id = ?", Long.class, staffId);
+  }
+
+  long paramMails() {
+    return jdbc.queryForObject("SELECT COUNT(*) FROM mail_outbox WHERE kind = 'PARAM_CHANGED'", Long.class);
   }
 
   @Test
