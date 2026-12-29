@@ -808,6 +808,14 @@ jobs:
             echo "===== $c（最后 200 行）"
             docker logs --tail 200 "$c" 2>&1
           done
+      # #230 审查 🟡3：MT5 重启那段网关的连接层出错（Mt5Client 的 WARN）和探活失败要看全，不截最后 200 行；crm-app 记的每次网关调用结果一并挑出来
+      - name: 失败时打印 mt-gateway 全部日志和 crm-app 的网关调用结果
+        if: failure()
+        run: |
+          echo "===== crm-mt-gateway-1（全部）"
+          docker logs crm-mt-gateway-1 2>&1 || true
+          echo "===== crm-crm-app-1 里的网关调用（mt-gateway 命令 -> 结果）"
+          docker logs crm-crm-app-1 2>&1 | grep -E 'mt-gateway|MtGateway|mt-sync' | tail -300 || true
       - name: 失败时去掉含测试管理员令牌的 trace
         if: failure()
         run: scripts/scrub-traces.sh e2e/test-results

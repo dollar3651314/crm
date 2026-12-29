@@ -1,5 +1,5 @@
 import { expect, test } from '../support/fixtures';
-import { dockerEndpointRefusal, localStackRefusal, resetRateLimits, serverProjectRefusal, sql } from '../support/backend';
+import { containerState, dockerEndpointRefusal, localStackRefusal, redisCli, resetRateLimits, serverProjectRefusal, sql } from '../support/backend';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -109,3 +109,23 @@ test('改库保护（PR #28 复审）：DOCKER_HOST 或 docker context 指向远
 test('改库保护：上一条改过的 DOCKER_HOST / DOCKER_CONTEXT / DOCKER_CONFIG 恢复后，本机整套照常能用（连整套、只读 SELECT 1）', () => {
   expect(sql('SELECT 1;')).toBe('1');
 });
+
+test('crm-e2e-redis137#2：resetRateLimits 一次清完 rl:* vc:* lg:* promo:* 四个前缀、别的键不动；不 exec 进 redis 容器（一次性容器跑 redis-cli）', () => {
+  const tag = `${Date.now()}`;
+  const keys = ['rl:', 'vc:', 'lg:', 'promo:'].map((p) => `${p}e2e-reset:${tag}`);
+  const keep = `keep:e2e-reset:${tag}`;
+  try {
+    for (const k of [...keys, keep]) expect(redisCli(['SET', k, '1', 'EX', '120']).stdout.trim()).toBe('OK');
+    const before = containerState('redis');
+    resetRateLimits();
+    for (const k of keys) expect(redisCli(['EXISTS', k]).stdout.trim(), k).toBe('0');
+    expect(redisCli(['EXISTS', keep]).stdout.trim()).toBe('1');
+    // 清理不在 redis 容器里起进程（redisCli 在同一网络上起一次性容器）：redis 容器没因为这次清理重启
+    const after = containerState('redis');
+    expect(after.restarts).toBe(before.restarts);
+    expect(after.running).toBe(true);
+  } finally {
+    redisCli(['DEL', keep, ...keys]);
+  }
+});
+
