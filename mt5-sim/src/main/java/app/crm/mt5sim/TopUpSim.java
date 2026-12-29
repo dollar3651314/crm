@@ -99,7 +99,7 @@ public class TopUpSim {
   /** 一次回调投递的结果：事件号、类型、crm-app 回的状态码（0 = 没发出去或没配回调地址）、回应正文（截到 300 字） */
   public record Delivery(String eventId, String type, int status, String response) {}
 
-  private record Idem(String hash, int status, String body) {}
+  record Idem(String hash, int status, String body) {}
 
   private record Reply(int status, String body) {}
 
@@ -168,6 +168,49 @@ public class TopUpSim {
     deposits.clear();
     deliveries.clear();
     idem.clear();
+    mod.incrementAndGet();
+  }
+
+  // ---- 落盘（crm-demo-env#5，SimStore）：测试服换版本重启后，取过的入金地址、到账、打款、回调记录、幂等记录都还在 ----
+  record PayoutState(String no, String chain, String to, BigDecimal amount, String customerId, String merchantRef, Instant createdAt, String status, String txid) {}
+
+  record State(long seq, Map<String, Map<String, String>> customers, List<PayoutState> payouts, List<Deposit> deposits, List<Delivery> deliveries,
+      Map<String, Idem> idem) {}
+
+  private final AtomicLong mod = new AtomicLong();
+
+  long mod() {
+    return mod.get();
+  }
+
+  State snapshot() {
+    List<PayoutState> ps = payouts.values().stream()
+        .map(p -> new PayoutState(p.no, p.chain, p.to, p.amount, p.customerId, p.merchantRef, p.createdAt, p.status, p.txid)).toList();
+    return new State(seq.get(), new LinkedHashMap<>(customers), ps, new ArrayList<>(deposits), new ArrayList<>(deliveries), new LinkedHashMap<>(idem));
+  }
+
+  /** 恢复；还没完成的打款照常过一会儿完成、发回调（重启前没来得及发的补上） */
+  void restore(State s) {
+    if (s.customers() == null || s.payouts() == null || s.deposits() == null || s.deliveries() == null || s.idem() == null) {
+      throw new IllegalStateException("TopUP 模拟器缺少 customers / payouts / deposits / deliveries / idem");
+    }
+    customers.clear();
+    s.customers().forEach((k, v) -> customers.put(k, new ConcurrentHashMap<>(v)));
+    payouts.clear();
+    for (PayoutState x : s.payouts()) {
+      Payout p = new Payout(x.no(), x.chain(), x.to(), x.amount(), x.customerId(), x.merchantRef(), x.createdAt());
+      p.status = x.status();
+      p.txid = x.txid();
+      payouts.put(p.no, p);
+    }
+    deposits.clear();
+    deposits.addAll(s.deposits());
+    deliveries.clear();
+    deliveries.addAll(s.deliveries());
+    idem.clear();
+    idem.putAll(s.idem());
+    seq.set(Math.max(seq.get(), s.seq()));
+    for (Payout p : payouts.values()) if ("pending".equals(p.status)) pool.submit(() -> complete(p));
   }
 
   /** 现在的状态（控制接口 GET /sim/topup 用；不含 Key、密钥） */
@@ -234,6 +277,7 @@ public class TopUpSim {
     String txid = (c.equals("tron") ? "" : "0x") + hmac("tx", seq.incrementAndGet() + "\n" + addr);
     Deposit d = new Deposit(seq.incrementAndGet(), id, c, addr, txid, amt, clock.instant());
     deposits.add(d);
+    mod.incrementAndGet();
     Map<String, Object> data = new LinkedHashMap<>();
     data.put("customer_id", id);
     data.put("chain", c);
@@ -278,6 +322,7 @@ public class TopUpSim {
     }
     deliveries.add(out);
     while (deliveries.size() > 200) deliveries.remove(0);
+    mod.incrementAndGet();
     if (out.status() != 200) log.warn("TopUP 模拟器回调 {} {} 没成功：{} {}", type, id, out.status(), out.response());
     return out;
   }
@@ -319,7 +364,10 @@ public class TopUpSim {
           return;
         }
         Reply r = post(route, JSON.readTree(raw.isEmpty() ? "{}" : raw));
-        if (r.status() == 200) idem.put(k, new Idem(hash, r.status(), r.body()));
+        if (r.status() == 200) {
+          idem.put(k, new Idem(hash, r.status(), r.body()));
+          mod.incrementAndGet();
+        }
         send(ex, r.status(), r.body());
         return;
       }
@@ -339,6 +387,7 @@ public class TopUpSim {
         String id = b.path("customer_id").asString("");
         if (!id.matches("[A-Za-z0-9_.@-]{1,128}")) return new Reply(422, error("invalid_param"));
         customers.computeIfAbsent(id, x -> new ConcurrentHashMap<>());
+        mod.incrementAndGet();
         return new Reply(200, customerView(id));
       }
       case "POST orders" -> {
@@ -347,6 +396,7 @@ public class TopUpSim {
         if (!id.matches("[A-Za-z0-9_.@-]{1,128}")) return new Reply(422, error("invalid_param"));
         if (!chain.isEmpty() && !CHAINS.contains(chain)) return new Reply(422, error("invalid_param"));
         if (!chain.isEmpty()) customers.computeIfAbsent(id, x -> new ConcurrentHashMap<>()).computeIfAbsent(chain, c -> addressOf(id, c));
+        mod.incrementAndGet();
         return new Reply(403, error("order_mode_disabled"));
       }
       case "POST withdrawals" -> {
@@ -365,6 +415,7 @@ public class TopUpSim {
         if (amt.signum() <= 0 || amt.scale() > 6) return new Reply(422, error("invalid_param"));
         Payout p = new Payout("WD-" + seq.incrementAndGet(), chain, to, amt, b.path("customer_id").asString(null), b.path("merchant_ref").asString(null), clock.instant());
         payouts.put(p.no, p);
+        mod.incrementAndGet();
         // 打款总是成功：过一会儿变成 completed 并发回调（另起线程，不在 crm-app 这次请求里回调它自己）
         pool.submit(() -> complete(p));
         return new Reply(200, JSON.writeValueAsString(payoutView(p)));
@@ -384,6 +435,7 @@ public class TopUpSim {
     }
     p.txid = (p.chain.equals("tron") ? "" : "0x") + hmac("payout", p.no);
     p.status = "completed";
+    mod.incrementAndGet();
     send("withdrawal.updated", payoutView(p));
   }
 
