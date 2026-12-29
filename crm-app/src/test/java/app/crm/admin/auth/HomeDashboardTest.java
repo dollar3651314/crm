@@ -128,6 +128,7 @@ class HomeDashboardTest extends AdminTestSupport {
     assertThat(card(d, "registrations").get("value").asString()).isEqualTo("0");
     assertThat(card(d, "deposit").get("sum7").asString()).isEqualTo("0.00");
     Staff cs = staff("cs", "看板客服");
-    getAs("/api/admin/home/dashboard", IP, login(cs, IP)).andExpect(status().isForbidden());
+    Cookie cc = login(cs, IP); // 登录单独一句：看板是只读 GET，和登录（写）不在同一条语句里
+    getAs("/api/admin/home/dashboard", IP, cc).andExpect(status().isForbidden());
   }
 }
