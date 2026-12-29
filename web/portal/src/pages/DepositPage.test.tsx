@@ -7,7 +7,7 @@ import i18n from '../i18n';
 import { ME, mockApi, type Call, type Reply } from '../test/mockApi';
 
 // 门户 › 入金（B3-1 前端半）。后端状态机（开关、8 并发只取一次、TopUP 恢复重试）由 crm-app 的 DepositAddressDbTest 管；
-// 这里只验页面：未认证不给地址、开关关给原因、开地址失败可重试、成功显示地址且能切链，以及最近入金本块只做空态。
+// 这里只验页面：未认证不给地址、开关关给原因、开地址失败可重试、成功显示地址且能切链；最近入金读资金记录接口（crm-funds-list#1 B）。
 vi.setConfig({ testTimeout: 30_000 });
 
 const APPROVED = { status: 'APPROVED', canEdit: false, decidedAtUtc: '2026-12-16T08:00:00' };
@@ -76,8 +76,11 @@ test('AC-04-04 开地址失败：提示“暂时取不到”并给重新获取�
   expect(calls.filter((c) => c.method === 'GET' && c.path.startsWith('/api/portal/deposit/address'))).toHaveLength(2);
 });
 
-test('AC-04-02 已认证正常态：默认 TRC20 地址可复制；切到 ERC20 请求对应链；最近入金本块只显示空态', async () => {
+const NO_RECORDS: Reply = { body: { items: [], total: 0, truncated: false, stats: { count: 0, depositSum: '0.00', depositCount: 0, withdrawSum: '0.00', withdrawCount: 0, net: '0.00', from: '2026-11-17', to: '2026-12-16' } } };
+
+test('AC-04-02 已认证正常态：默认 TRC20 地址可复制；切到 ERC20 请求对应链；近 30 天没有入金时最近入金显示空态', async () => {
   const calls = backend({
+    'GET /api/portal/fund-records?span=30d&kind=DEPOSIT': NO_RECORDS,
     'GET /api/portal/deposit/address?chain=TRC20': { body: { chain: 'TRC20', enabled: true, address: 'TAddrTRC20', coin: 'USDT' } },
     'GET /api/portal/deposit/address?chain=ERC20': { body: { chain: 'ERC20', enabled: true, address: 'EAddrERC20', coin: 'USDT' } },
   });
@@ -89,4 +92,27 @@ test('AC-04-02 已认证正常态：默认 TRC20 地址可复制；切到 ERC20 
   expect(await screen.findByTestId('dep-address')).toHaveTextContent('EAddrERC20');
   expect(calls.some((c) => c.method === 'GET' && c.path === '/api/portal/deposit/address?chain=ERC20')).toBe(true);
   expect(await screen.findByTestId('dep-recent-empty')).toHaveTextContent('还没有入金记录');
+});
+
+test('crm-funds-list#1 B 最近入金：读资金记录接口（只要入金、近 30 天），列最近 5 笔（金额、链、状态、时间）；"查看全部"去资金记录页', async () => {
+  const dep = (amount: string, state: string, at: string) => ({ kind: 'DEPOSIT', type: 'DEPOSIT', status: 'RECEIVED', state, amount, login: null, toLogin: null, chain: 'TRC20', note: null, createdAt: at });
+  const items = [dep('100.00', 'DONE', '2026-12-16T07:00:00'), dep('50.00', 'REVERSED', '2026-12-15T07:00:00'),
+    ...[1, 2, 3, 4].map((i) => dep(`${i}.00`, 'DONE', `2026-12-0${i}T07:00:00`))];
+  const calls = backend({
+    'GET /api/portal/deposit/address?chain=TRC20': { body: { chain: 'TRC20', enabled: true, address: 'TAddrTRC20', coin: 'USDT' } },
+    'GET /api/portal/fund-records?span=30d&kind=DEPOSIT': { body: { items, total: 6, truncated: false, stats: { count: 6, depositSum: '160.00', depositCount: 5, withdrawSum: '0.00', withdrawCount: 0, net: '160.00', from: '2026-11-17', to: '2026-12-16' } } },
+    'GET /api/portal/fund-records': NO_RECORDS,
+  });
+  renderAt();
+  const rows = await screen.findAllByTestId('dep-recent-row');
+  expect(rows).toHaveLength(5);
+  expect(rows[0]).toHaveTextContent('+100.00 USDT');
+  expect(rows[0]).toHaveTextContent('TRC20');
+  expect(rows[0]).toHaveTextContent('已完成');
+  expect(rows[0]).toHaveTextContent('2026-12-16 07:00:00');
+  expect(rows[1]).toHaveTextContent('已冲正');
+  expect(screen.getByTestId('dep-recent')).not.toHaveTextContent('下一批');
+  expect(calls.some((c) => c.path === '/api/portal/fund-records?span=30d&kind=DEPOSIT')).toBe(true);
+  await userEvent.click(screen.getByTestId('dep-recent-all'));
+  expect(await screen.findByRole('heading', { level: 1, name: '资金记录' })).toBeInTheDocument();
 });

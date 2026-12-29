@@ -151,9 +151,11 @@
     {
       "id": "L16",
       "name": "资金记录（门户）",
-      "files": [],
+      "files": [
+        "web/portal/src/pages/RecordsPage.tsx"
+      ],
       "time": "时间",
-      "timeDefault": "gap"
+      "timeDefault": "explicit"
     },
     {
       "id": "L17",

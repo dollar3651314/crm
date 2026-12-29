@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Card, Pagination, Select, Skeleton, Space, Table, Tag } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { ApiError, errorText } from '../api';
+import { FUND_KINDS, FUND_STATES, type FundRecord, type FundRecordsPage, atSecond, loadFundRecords, signedMoney } from '../fundRecords';
+import { LoadError } from './common';
+import { ListEmpty, RangeHint, RangeTooLong, SpanFilter, explicitSpanParams, rangeTooLong, type SpanValue } from './listSpan';
+
+/**
+ * 门户 › 资金记录（L16，原型"资金记录"页；crm-funds-list#1，AC-35-09）：本人的入金、出金、划转、人工调整，按时间新 → 旧。
+ * 筛选：类型、状态、日期范围（默认近 30 天，"全部" = 最近 12 个月，LB-2）。上面四张统计卡（笔数、入金合计、出金合计、净入金）按筛选后的结果算。
+ * 宽屏是表格，手机宽度（≤ 760px）每行一张卡片。不显示单号（C162：门户不露可推算的编号），与原型的"单号"列不同，见 PR 的"偏离原型"。
+ * 后端一次最多回 500 行（truncated 时提示缩短时间段），前端分页，每页 20。
+ */
+const FALLBACK = '30d' as const;
+const PAGE = 20;
+
+const STATE_COLOR: Record<string, string> = { DONE: 'green', IN_PROGRESS: 'gold', PARTIAL: 'orange', FAILED: 'red', CANCELLED: 'default', REVERSED: 'red' };
+
+function useNarrow(): boolean {
+  const q = '(max-width: 760px)';
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia?.(q);
+    if (!m) return;
+    const on = () => setNarrow(m.matches);
+    m.addEventListener?.('change', on);
+    return () => m.removeEventListener?.('change', on);
+  }, []);
+  return narrow;
+}
+
+export function RecordsPage() {
+  const { t } = useTranslation();
+  const narrow = useNarrow();
+  const [span, setSpan] = useState<SpanValue>({});
+  const [kind, setKind] = useState<string | undefined>();
+  const [state, setState] = useState<string | undefined>();
+  const [data, setData] = useState<FundRecordsPage | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [badFilter, setBadFilter] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const tooLong = rangeTooLong(span);
+
+  const load = useCallback(() => {
+    if (tooLong) return;
+    setError(null);
+    setBadFilter(null);
+    setData(null);
+    loadFundRecords({ ...explicitSpanParams(span, FALLBACK), kind, state })
+      .then((v) => {
+        setData(v);
+        setPage(1);
+      })
+      .catch((e: unknown) => {
+        if (e instanceof ApiError && e.status === 400) setBadFilter(errorText(t, e));
+        else setError(e);
+      });
+  }, [span, kind, state, tooLong, t]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const filtered = !!kind || !!state || (!!span.span && span.span !== FALLBACK);
+  const clear = () => {
+    setKind(undefined);
+    setState(undefined);
+    setSpan({});
+  };
+  const label = (r: FundRecord) => t(`rec.type.${r.type}`, { defaultValue: r.type });
+  const detail = (r: FundRecord) => {
+    if (r.type === 'TRANSFER_PARENT') return t('rec.loginTo', { from: r.login ?? '—', to: r.toLogin ?? '—' });
+    if (r.type === 'WALLET_TO_MT5') return t('rec.toMt5', { login: r.login ?? '—' });
+    if (r.type === 'MT5_TO_WALLET') return t('rec.fromMt5', { login: r.login ?? '—' });
+    if (r.kind === 'DEPOSIT' || r.kind === 'WITHDRAW') return r.chain ?? '';
+    return r.note ?? '';
+  };
+  const stateTag = (r: FundRecord) => <Tag color={STATE_COLOR[r.state]}>{t(`rec.state.${r.state}`, { defaultValue: r.state })}</Tag>;
+  const items = data?.items ?? [];
+  const shown = items.slice((page - 1) * PAGE, page * PAGE);
+
+  return (
+    <div className="records">
+      <h1>{t('rec.title')}</h1>
+      <p className="hint">{t('rec.sub')}</p>
+      <Space wrap className="rec-filters">
+        <Select aria-label={t('rec.kind')} allowClear placeholder={t('rec.allKinds')} value={kind} onChange={setKind} style={{ width: 140 }} data-testid="rec-kind"
+          options={FUND_KINDS.map((k) => ({ value: k, label: t(`rec.kind_${k}`) }))} />
+        <Select aria-label={t('rec.stateLabel')} allowClear placeholder={t('rec.allStates')} value={state} onChange={setState} style={{ width: 140 }} data-testid="rec-state"
+          options={FUND_STATES.map((s) => ({ value: s, label: t(`rec.state.${s}`) }))} />
+        <SpanFilter value={span} fallback={FALLBACK} allLabel={t('list.spanAll12')} onChange={setSpan} />
+      </Space>
+      {tooLong && <RangeTooLong />}
+      {badFilter && <Alert type="error" showIcon message={badFilter} />}
+      {error != null && <LoadError error={error} onRetry={load} />}
+      {!tooLong && !badFilter && error == null && !data && <Skeleton active paragraph={{ rows: 6 }} />}
+      {data && (
+        <>
+          <RangeHint from={data.stats.from ?? null} to={data.stats.to ?? ''} />
+          <div className="rec-stats" data-testid="rec-stats">
+            <Card size="small"><div className="muted">{t('rec.count')}</div><div className="big-num" data-testid="rec-count">{data.stats.count}</div></Card>
+            <Card size="small"><div className="muted">{t('rec.depositSum')}</div><div className="big-num" data-testid="rec-dep-sum">{signedMoney(data.stats.depositSum)}</div></Card>
+            <Card size="small"><div className="muted">{t('rec.withdrawSum')}</div><div className="big-num" data-testid="rec-wd-sum">{signedMoney(data.stats.withdrawSum === '0.00' ? '0.00' : `-${data.stats.withdrawSum}`)}</div></Card>
+            <Card size="small"><div className="muted">{t('rec.net')}</div><div className="big-num" data-testid="rec-net">{signedMoney(data.stats.net)}</div></Card>
+          </div>
+          <p className="muted rec-net-hint">{t('rec.netHint')}</p>
+          {data.truncated && <Alert type="warning" showIcon message={t('rec.truncated', { n: items.length })} data-testid="rec-truncated" />}
+          {items.length === 0 ? (
+            <ListEmpty filtered={filtered} title={t('rec.empty')} onClear={clear} />
+          ) : narrow ? (
+            <div className="rec-cards" data-testid="rec-cards">
+              {shown.map((r, i) => (
+                <Card size="small" key={`${r.createdAt}-${i}`} data-testid="rec-card">
+                  <div className="rec-card-top">
+                    <b>{label(r)}</b>
+                    <span className={`rec-amt${r.amount.startsWith('-') ? ' neg' : ''}`}>{signedMoney(r.amount)}</span>
+                  </div>
+                  <div className="rec-card-sub">
+                    {stateTag(r)}
+                    <span className="muted">{atSecond(r.createdAt)}</span>
+                  </div>
+                  {detail(r) && <div className="muted rec-detail">{detail(r)}</div>}
+                </Card>
+              ))}
+              {items.length > PAGE && <Pagination simple current={page} pageSize={PAGE} total={items.length} onChange={setPage} />}
+            </div>
+          ) : (
+            <Table<FundRecord & { k: number }> size="small" data-testid="rec-table" rowKey="k" dataSource={items.map((r, k) => ({ ...r, k }))}
+              pagination={{ pageSize: PAGE, current: page, onChange: setPage, showSizeChanger: false, hideOnSinglePage: true }}
+              columns={[
+                { title: t('rec.time'), dataIndex: 'createdAt', render: (v: string) => atSecond(v), width: 180 },
+                { title: t('rec.kind'), key: 'type', render: (_: unknown, r) => label(r) },
+                { title: t('rec.amount'), dataIndex: 'amount', align: 'right', render: (v: string) => <span className={`rec-amt${v.startsWith('-') ? ' neg' : ''}`}>{signedMoney(v)}</span> },
+                { title: t('rec.stateLabel'), key: 'state', render: (_: unknown, r) => stateTag(r) },
+                { title: t('rec.detail'), key: 'detail', render: (_: unknown, r) => <span className="wrap-any">{detail(r)}</span> },
+              ]} />
+          )}
+        </>
+      )}
+    </div>
+  );
+}

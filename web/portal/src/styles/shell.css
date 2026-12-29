@@ -61,7 +61,10 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 .pref-label{min-width:72px;color:var(--muted)}
 @media (max-width:860px){
   .home-cards{grid-template-columns:minmax(0,1fr)}
-  .pnav a{padding:6px 6px}
+  /* 按钮式导航项也收窄（crm-funds-list#1 加了“资金记录”后英文 761～800 宽顶栏超出最多 26px，间距一并收） */
+  .pnav{gap:2px}
+  .ptop{gap:8px}
+  .pnav a,.pnav button{padding:6px 5px}
 }
 @media (max-width:480px){
   .auth-card{margin:8px 0 0;padding:16px;border:0;background:transparent}
@@ -123,11 +126,53 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
   .acc-grid,.acc-lists{grid-template-columns:minmax(0,1fr)}
 }
 
-/* 门户入金页（B3-1）；占位导航：后续批次才做的划转 / 出金 */
-.nav-soon{color:var(--muted);opacity:.55;padding:6px 10px;border-radius:8px;cursor:not-allowed;white-space:nowrap;font-weight:600}
+/* 门户入金页（B3-1） */
 .deposit h1{margin:0 0 8px}
 .deposit .hint{color:var(--muted);margin:0 0 16px}
 .dep-chain{margin-bottom:12px}
 .dep-address{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;background:var(--s2,rgba(127,127,127,.12));border:1px solid var(--hair);border-radius:10px;padding:10px 12px;margin:8px 0 12px;overflow-wrap:anywhere;word-break:break-all}
 .dep-rules{margin:12px 0 0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
 .deposit .ant-card{margin-bottom:16px}
+
+/* crm-funds-list#1：入金页最近入金、资金记录页（L16）、手机“资金”页、首页钱包按钮 */
+.home-wallet-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.dep-recent-list{display:flex;flex-direction:column}
+.dep-recent-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:6px 0;border-top:1px solid var(--hair)}
+.dep-recent-row:first-child{border-top:0}
+.dep-recent-amt{font-weight:600;font-variant-numeric:tabular-nums}
+.records h1{margin:0 0 8px}
+.records .hint{color:var(--muted);margin:0 0 12px}
+.records .muted,.money .muted,.dep-recent-row .muted{color:var(--muted)}
+.rec-filters{margin-bottom:8px}
+.rec-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:8px 0 4px}
+.rec-stats .big-num{font-size:20px;overflow-wrap:anywhere}
+.rec-net-hint{font-size:12px;margin:0 0 12px}
+.rec-amt{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rec-amt.neg{color:var(--danger,#d4380d)}
+.rec-cards{display:flex;flex-direction:column;gap:8px}
+.rec-card-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.rec-card-sub{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px}
+.rec-detail{font-size:13px;margin-top:4px;overflow-wrap:anywhere}
+.money h1{margin:0 0 12px}
+.money-wallet{margin-bottom:12px}
+.money-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.money-entry{display:flex;flex-direction:column;gap:4px;background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:14px 16px;color:var(--text);text-decoration:none;min-height:72px;min-width:0}
+.money-entry b{font-size:15px}
+.money-entry .muted{font-size:12px}
+@media (max-width:760px){
+  .rec-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rec-filters{display:flex;width:100%}
+  .rec-filters .ant-select{width:100% !important}
+  .rec-filters .ant-space-item{flex:1 1 140px;min-width:0}
+}
+/* crm-funds-list#1 IB「推广链接」（原型 iblinks）：客户注册链接、邀请下级 IB 两张卡（宽屏两列，≤ 760 一列）；二维码在左、链接在右，窄了二维码换到上面 */
+.link-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.link-card{background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:14px 16px;min-width:0}
+.link-card h2{margin:0 0 10px;font-size:16px}
+.link-card-row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.link-card-row .ant-qrcode{flex:0 0 auto;background:#fff;padding:6px}
+.link-card-body{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:8px}
+.link-card-body p{margin:0;overflow-wrap:anywhere}
+.link-card .muted{color:var(--muted);font-size:12.5px}
+.link-card-code .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+@media (max-width:760px){.link-cards{grid-template-columns:minmax(0,1fr)}}
