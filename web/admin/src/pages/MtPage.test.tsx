@@ -534,6 +534,30 @@ test('账号、用户组、产品、同步记录：各取自己的接口，列�
   }
 });
 
+test('crm-mt5-sync-guard#1 账号列表：同步时 MT5 里找不到的账号（unsynced）余额、信用写"未同步 / 取不到"、不写旧值；正常账号照常写余额', async () => {
+  const routes: Record<string, Handler> = {
+    [OVERVIEW]: () => json(overview(run())),
+    '/api/admin/mt/accounts?size=20': () =>
+      json(page([
+        { login: 5100232, customerId: 8, customerNo: 'KH-20261216-0008', customerName: '客户八', group: 'real\\standard', typeCode: 'STD', leverage: 100, balance: null, credit: null, unsynced: true, missingSince: '2026-12-29T00:50:00', status: 'ACTIVE', openedAt: '2026-12-16T08:00:00' },
+        { login: 5100231, customerId: 7, customerNo: 'KH-20261216-0007', customerName: '客户七', group: 'real\\standard', typeCode: 'STD', leverage: 100, balance: 1234.5, credit: 0, unsynced: false, missingSince: null, status: 'ACTIVE', openedAt: '2026-12-16T08:00:00' },
+      ])),
+  };
+  loggedIn(routes, OP);
+  renderAt('/mt5/accounts');
+  const table = await screen.findByRole('table', {}, LONG);
+  const rows = await waitFor(() => {
+    const rs = within(table).getAllByRole('row');
+    expect(rs.length).toBe(3);
+    return rs;
+  }, LONG);
+  expect(rows[1]).toHaveTextContent('5100232');
+  expect(within(rows[1]).getAllByTestId('acc-unsynced').map((x) => x.textContent)).toEqual(['未同步 / 取不到', '未同步 / 取不到']);
+  expect(rows[1]).not.toHaveTextContent('0.00');
+  expect(within(rows[2]).queryByTestId('acc-unsynced')).toBeNull();
+  expect(rows[2]).toHaveTextContent('1,234.50');
+});
+
 test('parseTiers：逗号（中英）、空格隔开都认；去重排序；有不是 1～1000 整数的回 null', () => {
   expect(parseTiers('500, 100，200 100')).toEqual([100, 200, 500]);
   expect(parseTiers('')).toBeNull();

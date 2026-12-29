@@ -241,10 +241,12 @@ function AccountCard({
             )}
             <dt>{t('acc.balance')}</dt>
             <dd className="num" data-testid="acc-balance">
-              {money(a.balance)}
+              {a.unsynced ? <span className="acct-muted">{t('acc.unsynced')}</span> : money(a.balance)}
             </dd>
             <dt>{t('acc.credit')}</dt>
-            <dd className="num">{money(a.credit)}</dd>
+            <dd className="num" data-testid="acc-credit">
+              {a.unsynced ? <span className="acct-muted">{t('acc.unsynced')}</span> : money(a.credit)}
+            </dd>
             <dt>{t('acc.equity')}</dt>
             <dd className="num" data-testid="acc-equity">
               {money(a.equity)}

@@ -97,8 +97,12 @@ class MtSyncPerfTest {
   @Autowired
   JdbcTemplate jdbc;
 
+  /** 用例开始前 mt_sync_run 的最大 id：跑完删掉本类的几轮（同步按 SCHEDULE 记，不是 PERF；留着的话别的类看到"上次成功 4000 个"） */
+  long runsBefore;
+
   @BeforeEach
   void setUp() {
+    runsBefore = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM mt_sync_run", Long.class);
     jdbc.update("DELETE FROM mt_change WHERE login >= 8400000 AND login < 8500000");
     jdbc.update("DELETE FROM mt_account WHERE login >= 8400000 AND login < 8500000");
     List<Object[]> rows = new ArrayList<>();
@@ -112,7 +116,7 @@ class MtSyncPerfTest {
   void tearDown() {
     jdbc.update("DELETE FROM mt_change WHERE login >= 8400000 AND login < 8500000");
     jdbc.update("DELETE FROM mt_account WHERE login >= 8400000 AND login < 8500000");
-    jdbc.update("DELETE FROM mt_sync_run WHERE trigger_kind = 'PERF'");
+    jdbc.update("DELETE FROM mt_sync_run WHERE id > ?", runsBefore);
   }
 
   @Test

@@ -1378,6 +1378,8 @@
     "goChanges": "看变更记录",
     "acc": {
       "search": "搜登录号、客户号或姓名",
+      "unsynced": "未同步 / 取不到",
+      "unsyncedSince": "同步时 MT5 里找不到这个账号（从 {{at}} 起），旧余额不再显示",
       "login": "登录号",
       "group": "用户组",
       "customer": "客户",
