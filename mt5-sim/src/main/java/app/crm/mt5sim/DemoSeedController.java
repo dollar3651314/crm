@@ -23,12 +23,17 @@ public class DemoSeedController {
     this.seeder = seeder;
   }
 
-  /** 开始灌：{token: 演示管理员邀请令牌, email: 演示管理员邮箱}。202 = 开始了；409 = 已经在灌或灌过了、TopUP 模拟器没起；400 = 参数不对 */
+  /**
+   * 开始灌：{token: 演示管理员邀请令牌, email: 演示管理员邮箱, resume: 接着灌（crm-demo-env#3，可省，默认 false）}。
+   * 202 = 开始了；409 = 正在灌、灌过了又没说接着灌、TopUP 模拟器没起；400 = 参数不对
+   */
   @PostMapping("/seed")
   public ResponseEntity<Map<String, Object>> seed(@RequestBody Map<String, Object> b) {
     try {
-      if (!seeder.start(str(b, "token"), str(b, "email"))) {
-        return ResponseEntity.status(409).body(Map.of("retcode", "409 busy", "message", "这个模拟器已经在灌或灌过演示数据了（要重灌就重建整套）"));
+      boolean resume = "true".equals(str(b, "resume"));
+      if (!seeder.start(str(b, "token"), str(b, "email"), resume)) {
+        return ResponseEntity.status(409).body(Map.of("retcode", "409 busy", "message",
+            resume ? "这个模拟器正在灌演示数据，等它结束再接着灌" : "这个模拟器已经在灌或灌过演示数据了（中断了要接着灌：crm demo-seed --resume）"));
       }
     } catch (IllegalArgumentException e) {
       return ResponseEntity.badRequest().body(Map.of("retcode", "400 bad request", "message", e.getMessage()));

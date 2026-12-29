@@ -84,12 +84,13 @@
 #                             要真终端，隐藏输入 CRM_DOC_KEYS（全部版本）和 CRM_DOC_HMAC_KEY，核格式（每个版本 32 字节 Base64），经标准输入写进 .env（值不进命令行参数、
 #                             不打印、不写日志），CRM_DOC_CURRENT_KEY 指到最大的版本；.env 里已有值时先警告"已有证件会解不开"、输入"确认覆盖证件密钥"才写。
 #                             记一条服务器命令审计（只记版本号、覆盖与否）。crm-app 下次被 crm update / crm restore 拉起时读新值；写完用 crm verify-keys 核对
-#   crm demo-seed --operator <姓名> [--confirm]
+#   crm demo-seed --operator <姓名> [--confirm] [--resume]
 #                             只给测试环境（crm-demo-env#1）：用 crm 的真接口灌一套演示数据（约 3 分钟）——24 个演示客户（只注册、认证待审 / 驳回 / 通过）、
 #                             在 MT5 模拟器里真开的账号和交易、经 TopUP 模拟器的入金、出金（已打款 / 待审批）、两级 IB 和返佣、审批和通知。
 #                             执行人核对同 reset-2fa；生产机（CRM_DEPLOY=production、有上线标记、生产配置）一律拒绝并记"拒绝·服务器命令"。
 #                             演示管理员（超管）和演示客户的密码、演示管理员的 2FA 密钥在服务器上随机生成，只在这次终端里显示一次（不写文件、不写日志）。
-#                             只灌一次：灌过（演示管理员已激活）再执行就拒绝；要重灌就重建整套（项目地图"灌演示数据"）
+#                             灌过（演示管理员已激活）不带 --resume 再执行就拒绝。--resume（crm-demo-env#3）：灌到一半断了接着灌——已有的客户、演示管理员不重建，
+#                             演示管理员重设密码和 2FA（下线原会话），已有客户经门户"忘记密码"重设成新密码，只补没做完的步骤；结束时打印全部演示账号的新密码
 #   crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status
 #                             只给测试环境（crm-demo-env#1）：TopUP 模拟器假装这个客户往他的入金地址转了一笔，发签名对的到账回调给 crm-app（几秒内到账）；
 #                             status 看模拟器收到的到账、打款和最近的回调结果。生产机拒绝
@@ -1431,7 +1432,7 @@ demo_refuse_production() { # $1 命令名，$2 经办人
     refuse "$1" "$2" "生产机不能用 crm $1（演示数据和 TopUP 模拟器只给测试环境）"
   fi
 }
-demo_seed_usage() { say "用法：sudo crm demo-seed --operator <姓名> [--confirm]"; exit 2; }
+demo_seed_usage() { say "用法：sudo crm demo-seed --operator <姓名> [--confirm] [--resume]（--resume = 上次灌到一半断了，接着灌）"; exit 2; }
 # 灌数进度：打印新出现的步骤；最后一行是状态（RUNNING / DONE / FAILED），失败时再一行原因
 demo_seed_progress() { python3 -c '
 import json, sys
@@ -1467,11 +1468,12 @@ print("返佣几分钟后出现（crm-app 每 5 分钟算一轮）。自己在�
 print("入金：门户\"入金\"页拿到地址后执行 sudo crm topup-sim deposit <客户号> <金额>；出金审批通过后模拟器几秒内打款完成。")'; }
 
 cmd_demo_seed() {
-  local op="" confirm=0 out code res tok email seen=0 st line i
+  local op="" confirm=0 resume=false out code res tok email seen=0 st line i again
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --operator) op="${2:-}"; shift 2 || shift ;;
       --confirm) confirm=1; shift ;;
+      --resume) resume=true; shift ;;
       *) demo_seed_usage ;;
     esac
   done
@@ -1479,18 +1481,25 @@ cmd_demo_seed() {
   demo_refuse_production demo-seed "$op"
   if [ "$confirm" != 1 ]; then
     say "这会在这台测试服上用 crm 的真接口灌一套演示数据（约 3 分钟）：建一个演示管理员（超管，demo-admin@demo.example.test）、"
-    say "24 个演示客户（@demo.example.test）、MT5 模拟器里的账号和交易、入金、出金、两级 IB 和返佣。只灌一次；密码只在最后显示一次。"
-    say "确认就加 --confirm 再执行一次：sudo crm demo-seed --operator $op --confirm"
+    say "24 个演示客户（@demo.example.test）、MT5 模拟器里的账号和交易、入金、出金、两级 IB 和返佣。密码只在最后显示一次。"
+    if [ "$resume" = true ]; then
+      say "接着灌（--resume）：已有的客户和演示管理员不重建；演示管理员重新设密码、绑 2FA（原来的登录会话全部下线），"
+      say "已有客户经门户\"忘记密码\"重设成这次的新密码，再补上没做完的步骤。结束时打印的是全部演示账号的新密码。"
+      say "确认就加 --confirm 再执行一次：sudo crm demo-seed --operator $op --resume --confirm"
+    else
+      say "确认就加 --confirm 再执行一次：sudo crm demo-seed --operator $op --confirm"
+    fi
     exit 2
   fi
-  # ① 先问 crm-app 要演示管理员的邀请令牌（只在测试环境有这个接口；灌过了回 409）
-  out="$(ops_call /internal/ops/demo-admin "$(python3 -c 'import json, sys; print(json.dumps({"operator": sys.argv[1], "identity": json.loads(sys.argv[2])}, ensure_ascii=False))' "$op" "$(identity_json)")")" \
+  again="sudo crm demo-seed --operator $op --resume --confirm"
+  # ① 先问 crm-app 要演示管理员的邀请令牌（只在测试环境有这个接口；灌过了、不带 --resume 回 409；带 --resume 把演示管理员重置回"已邀请"再发）
+  out="$(ops_call /internal/ops/demo-admin "$(python3 -c 'import json, sys; print(json.dumps({"operator": sys.argv[1], "identity": json.loads(sys.argv[2]), "resume": sys.argv[3] == "true"}, ensure_ascii=False))' "$op" "$(identity_json)" "$resume")")" \
     || { say "调不通 crm-app（没在跑？先等 crm update 把它起来）"; exit 4; }
   { read -r code; read -r res; } < <(ops_json <<< "$out")
   if [ "$code" != 200 ]; then say "✗ 没有灌（$code）：$(restore_refusal "$res")"; exit 1; fi
   { read -r tok; read -r email; } < <(python3 -c 'import json, sys; d = json.loads(sys.stdin.read()); print(d["token"]); print(d["email"])' <<< "$res")
   # ② 交给 mt5-sim 里的灌数程序（令牌只经标准输入进容器，不进命令行参数）
-  out="$(sim_call POST /sim/demo/seed "$(T="$tok" E="$email" python3 -c 'import json, os; print(json.dumps({"token": os.environ["T"], "email": os.environ["E"]}))')")" || exit 4
+  out="$(sim_call POST /sim/demo/seed "$(T="$tok" E="$email" R="$resume" python3 -c 'import json, os; print(json.dumps({"token": os.environ["T"], "email": os.environ["E"], "resume": os.environ["R"] == "true"}))')")" || exit 4
   tok=""
   { read -r code; read -r res; } < <(ops_json <<< "$out")
   if [ "$code" != 202 ]; then say "✗ 模拟器没开始灌（$code）：$(restore_refusal "$res")"; exit 1; fi
@@ -1502,14 +1511,14 @@ cmd_demo_seed() {
     out="$(sim_call GET /sim/demo/seed)" || exit 4
     while IFS= read -r line; do
       case "$line" in
-        "@@error "*) say "✗ 没灌完：${line#@@error }"; say "  已经灌进去的不会自己删；要从头来就重建整套（项目地图\"灌演示数据\"）"; exit 1 ;;
+        "@@error "*) say "✗ 没灌完：${line#@@error }"; say "  已经灌进去的不会自己删，也不用删：接着灌就执行 $again（已有的跳过，没做完的补上）"; exit 1 ;;
         @@*) line="${line#@@}"; seen="${line%% *}"; st="${line#* }" ;;
         *) say "$line" ;;
       esac
     done < <(demo_seed_progress "$seen" <<< "$out")
     [ "$st" = RUNNING ] || break
   done
-  if [ "$st" != DONE ]; then say "✗ 20 分钟还没灌完（状态 $st）：看 docker compose -p crm logs mt5-sim"; exit 1; fi
+  if [ "$st" != DONE ]; then say "✗ 20 分钟还没灌完（状态 $st）：看 docker compose -p crm logs mt5-sim；断了就接着灌：$again"; exit 1; fi
   # ④ 取结果（模拟器只给一次）并打印
   out="$(sim_call POST /sim/demo/result)" || exit 4
   { read -r code; read -r res; } < <(ops_json <<< "$out")

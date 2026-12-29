@@ -328,6 +328,15 @@ class StaffAuthRepo {
         + " AND EXISTS (SELECT 1 FROM staff_invite i WHERE i.staff_id = staff.id AND i.used_at IS NOT NULL)", id) == 1;
   }
 
+  /**
+   * 演示管理员接着灌（crm-demo-env#3，只在测试环境，{@code StaffService#demoAdmin} 调）：在职 → 回到"已邀请"，密码、2FA 清空，
+   * 之后照新邀请重新设密码、绑 2FA（原来的密码谁也没见过）。条件更新：只改这个邮箱的在职超管行。
+   */
+  boolean resetDemoAdminToInvited(long id, String emailLc) {
+    return jdbc.update("UPDATE staff SET status = 'INVITED', password_hash = NULL, totp_secret_enc = NULL, totp_pending_enc = NULL, totp_last_step = NULL,"
+        + " totp_reset_at = NULL, failed_count = 0, locked_until = NULL WHERE id = ? AND email_lc = ? AND status = 'ACTIVE'", id, emailLc) == 1;
+  }
+
   /** 重发：这个员工以前的邀请链接全部作废 */
   int revokeInvites(long staffId, LocalDateTime now) {
     return jdbc.update("UPDATE staff_invite SET revoked_at = ? WHERE staff_id = ? AND used_at IS NULL AND revoked_at IS NULL", now, staffId);
