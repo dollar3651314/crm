@@ -91,6 +91,15 @@
 #                             演示管理员（超管）和演示客户的密码、演示管理员的 2FA 密钥在服务器上随机生成，只在这次终端里显示一次（不写文件、不写日志）。
 #                             灌过（演示管理员已激活）不带 --resume 再执行就拒绝。--resume（crm-demo-env#3）：灌到一半断了接着灌——已有的客户、演示管理员不重建，
 #                             演示管理员重设密码和 2FA（下线原会话），已有客户经门户"忘记密码"重设成新密码，只补没做完的步骤；结束时打印全部演示账号的新密码
+#   crm demo-trade <客户号|MT5 登录号> [--symbol EURUSD] [--lots 0.10] [--profit 25.00] [--hold-lots 0.10]
+#                             只给测试环境（crm-demo-env#4）：在 MT5 模拟器里给这个客户的 MT5 账号造 1 笔已平仓（买 --lots 手，盈亏 --profit 进余额，可以是负数）
+#                             + 1 笔持仓（买 --hold-lots 手，0 = 不留），验收"交易"用。客户号 / 登录号先在 crm 的库里查（只读）：客户不存在、没有 MT5 账号、
+#                             有多个账号没指定登录号、手数 / 盈亏不对、亏损超过余额、保证金不够都给中文提示、退出码不为 0，模拟器里不留成交。
+#                             每执行一次多 1 笔平仓成交（新 deal 号），crm 按 deal 号去重、一笔只算一次佣金；有上级 IB 的几分钟后出佣金明细。生产机拒绝
+#   crm sim-restore [--confirm]
+#                             只给测试环境（crm-demo-env#5）：mt5-sim 的数据丢了（换版本前还没落盘、数据卷被删）时，按 crm 库里的镜像（mt_account：登录号、组、杠杆、余额、信用）
+#                             把"crm 有、模拟器里没有"的 MT5 账号补回模拟器；已经在模拟器里的一个不动（丢数据之后新开的账号照旧）。只读查 crm 库，不改 crm。
+#                             不带 --confirm 只列出要补哪些、退出 2；补回来的只有账号和余额（成交、持仓补不回来；MT5 密码随机，客户在门户改 MT5 密码重设）。生产机拒绝
 #   crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status
 #                             只给测试环境（crm-demo-env#1）：TopUP 模拟器假装这个客户往他的入金地址转了一笔，发签名对的到账回调给 crm-app（几秒内到账）；
 #                             status 看模拟器收到的到账、打款和最近的回调结果。生产机拒绝
@@ -754,7 +763,7 @@ crm_volume_state() {
 install_after_clear_check() {
   local v left dest rc
   if [ -e "$CRM_HOME/$LAUNCHED_FILE" ]; then say "拒绝：已经有上线标记 $CRM_HOME/$LAUNCHED_FILE（$(head -c 40 "$CRM_HOME/$LAUNCHED_FILE" 2>/dev/null)）：清场只做一次；上线后不再清场"; return 1; fi
-  for v in crm-mysql crm-kyc; do
+  for v in crm-mysql crm-kyc crm-mt5-sim; do
     rc=0; crm_volume_state "$v" || rc=$?
     if [ "$rc" = 0 ]; then say "拒绝：还没清场：数据卷 $v 还在（上线检查清单 A3：先删 crm 全部数据卷、上传文件目录、测试阶段备份）"; return 1; fi
     if [ "$rc" = 2 ]; then say "拒绝：docker volume ls 出错，核不了数据卷 $v 在不在（先看 docker 是否正常：systemctl status docker）；没写上线标记"; return 2; fi
@@ -1432,6 +1441,91 @@ demo_refuse_production() { # $1 命令名，$2 经办人
     refuse "$1" "$2" "生产机不能用 crm $1（演示数据和 TopUP 模拟器只给测试环境）"
   fi
 }
+# crm 库里的 MT5 账号镜像（只读，迁移账号 SELECT）：每行 登录号 \t 组 \t 杠杆 \t 余额 \t 信用（组、杠杆不明的写 -，免得 read 把空字段吞掉）
+sim_crm_accounts() {
+  printf '%s\n' "SELECT login, IFNULL(NULLIF(group_name, ''), '-'), IFNULL(leverage, '-'), balance, credit FROM mt_account ORDER BY login;" | crm_mysql -N -B
+}
+# crm 见过的最大成交号 / 持仓号 / 资金单 deal 号（只读；crm-demo-env-review#4 🔴1：模拟器丢了数据从 1 重新数，新成交会和这些号撞上，
+# crm 按"已入过"静默跳过、不算佣）；一个数，没有就是 0
+sim_deal_floor() {
+  printf '%s\n' "SELECT GREATEST(IFNULL((SELECT MAX(deal) FROM deal_copy), 0), IFNULL((SELECT MAX(position_id) FROM deal_copy), 0), IFNULL((SELECT MAX(CAST(mt5_deal AS UNSIGNED)) FROM fund_tx WHERE mt5_deal REGEXP '^[0-9]{1,19}\$'), 0));" | crm_mysql -N -B
+}
+# 模拟器里没有的登录号（标准输入：sim_crm_accounts 的输出；$1 = sim_deal_floor）；一行一个。
+# 模拟器的成交号、单号落在 crm 见过的号里（下一笔会撞号）时最后再打一行 @@behind。没有账号就不问模拟器
+sim_missing_logins() {
+  local rows body out code res
+  rows="$(cat)"
+  [ -n "$rows" ] || return 0
+  body="$(printf '%s\n' "$rows" | python3 -c 'import json, sys; print(json.dumps({"logins": [int(l.split("\t")[0]) for l in sys.stdin.read().splitlines() if l.strip()], "dealFloor": int(sys.argv[1] or 0)}))' "${1:-0}")"
+  out="$(sim_call POST /sim/demo/missing "$body")" || return 4
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  [ "$code" = 200 ] || { say "✗ 问不了模拟器缺哪些账号（$code）：$(restore_refusal "$res")"; return 1; }
+  python3 -c '
+import json, sys
+a = json.loads(sys.argv[1]).get("answer") or {}
+for x in a.get("missing") or []: print(x)
+if a.get("behind"): print("@@behind")' "$res"
+}
+sim_restore_usage() { say "用法：sudo crm sim-restore [--confirm]（不带 --confirm 只列出要补哪些）"; exit 2; }
+cmd_sim_restore() {
+  local confirm=0 rows missing n plan out code res floor behind=0
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm sim-restore …）"; exit 2; }
+  case "$#:${1:-}" in
+    0:) ;;
+    1:--confirm) confirm=1 ;;
+    *) sim_restore_usage ;;
+  esac
+  identify
+  demo_refuse_production sim-restore ""
+  rows="$(sim_crm_accounts)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  [ -n "$rows" ] || { say "crm 里还没有 MT5 账号，不用补"; exit 0; }
+  floor="$(sim_deal_floor)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  [[ "$floor" =~ ^[0-9]{1,19}$ ]] || floor=0
+  missing="$(sim_missing_logins "$floor" <<< "$rows")" || exit $?
+  if grep -qx '@@behind' <<< "$missing"; then behind=1; missing="$(grep -vx '@@behind' <<< "$missing")" || true; fi
+  n="$(printf '%s' "$rows" | grep -c .)" || true
+  if [ -z "$missing" ] && [ "$behind" = 0 ]; then say "✓ 模拟器里账号是齐的（crm 有 $n 个 MT5 账号，模拟器里都有），成交号也接得上，不用补"; exit 0; fi
+  # 要补的（按 crm 的镜像）；组、杠杆不明的补不了，单列
+  plan="$(python3 -c '
+import json, sys
+miss = set(int(x) for x in sys.argv[2].split())
+ok, bad = [], []
+for l in sys.argv[1].splitlines():
+    f = l.split("\t")
+    if len(f) < 5 or int(f[0]) not in miss: continue
+    if f[1] == "-" or f[2] == "-": bad.append(f[0]); continue
+    ok.append({"login": int(f[0]), "group": f[1], "leverage": int(f[2]), "balance": f[3], "credit": f[4], "name": "restored"})
+print(json.dumps({"accounts": ok, "dealFloor": int(sys.argv[3])}, ensure_ascii=False))
+print(" ".join(bad))
+for a in ok: print("  %s  组 %s  杠杆 1:%s  余额 %s  信用 %s" % (a["login"], a["group"], a["leverage"], a["balance"], a["credit"]))' "$rows" "$missing" "$floor")"
+  local body bad list
+  body="$(sed -n 1p <<< "$plan")"
+  bad="$(sed -n 2p <<< "$plan")"
+  list="$(sed -n '3,$p' <<< "$plan")"
+  if [ -n "$missing" ]; then
+    say "模拟器里少了 crm 有的 $(wc -w <<< "$missing") 个 MT5 账号（crm 一共 $n 个；mt5-sim 换版本前没落盘或数据卷被删过）。按 crm 的镜像补回："
+    [ -z "$list" ] || say "$list"
+    [ -z "$bad" ] || say "  补不了（crm 镜像里组或杠杆不明，先在后台\"MT5\"页立即同步或找研发）：$bad"
+  fi
+  [ "$behind" = 0 ] || say "模拟器的成交号从头数了（crm 已经见过的最大成交号 / 持仓号是 $floor）：不改的话新成交会和旧号撞上，crm 当成已入过、静默跳过、不算佣金。会把模拟器的成交号、单号抬到 $floor 之后。"
+  if [ "$confirm" != 1 ]; then
+    say "补回来的只有账号和余额、信用：以前的成交、持仓补不回来；MT5 密码是随机的（谁都不知道），客户要在门户\"账户\"页改 MT5 密码。"
+    say "确认就加 --confirm 再执行一次：sudo crm sim-restore --confirm"
+    exit 2
+  fi
+  [ -n "$list" ] || [ "$behind" = 1 ] || { say "✗ 没有能补的账号"; exit 1; }
+  out="$(sim_call POST /sim/demo/restore-accounts "$body")" || exit 4
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有补（模拟器回 $code）：$(restore_refusal "$res")"; exit 1; fi
+  python3 -c '
+import json, sys
+a = json.loads(sys.argv[1]).get("answer") or {}
+print("✓ 已补回 %d 个账号：%s" % (len(a.get("added") or []), " ".join(str(x) for x in a.get("added") or [])))
+if a.get("skipped"): print("  这期间模拟器里已经有了、没动：%s" % " ".join(str(x) for x in a["skipped"]))
+if sys.argv[2] == "1": print("✓ 成交号接上了：模拟器下一笔成交号从 %s 起（crm 见过的最大是 %s）" % (a.get("nextDeal"), sys.argv[3]))
+print("crm 下一次账号同步（每 10 分钟，或后台\"MT5\"页立即同步）余额对得上、不报差异；以前的成交、持仓补不回来，MT5 密码要客户在门户重设。")' "$res" "$behind" "$floor"
+  [ -z "$bad" ] || exit 1
+}
 demo_seed_usage() { say "用法：sudo crm demo-seed --operator <姓名> [--confirm] [--resume]（--resume = 上次灌到一半断了，接着灌）"; exit 2; }
 # 灌数进度：打印新出现的步骤；最后一行是状态（RUNNING / DONE / FAILED），失败时再一行原因
 demo_seed_progress() { python3 -c '
@@ -1492,6 +1586,28 @@ cmd_demo_seed() {
     exit 2
   fi
   again="sudo crm demo-seed --operator $op --resume --confirm"
+  # ⓪ 灌数前先看模拟器里的账号齐不齐（crm-demo-env#5：mt5-sim 换版本丢过数据时，接着灌会在空模拟器里开新号、旧账号对不上）
+  local rows missing floor
+  rows="$(sim_crm_accounts)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  floor=0
+  if [ -n "$rows" ]; then
+    floor="$(sim_deal_floor)" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+    [[ "$floor" =~ ^[0-9]{1,19}$ ]] || floor=0
+  fi
+  missing="$(sim_missing_logins "$floor" <<< "$rows")" || exit $?
+  if grep -qx '@@behind' <<< "$missing"; then
+    missing="$(grep -vx '@@behind' <<< "$missing")" || true
+    if [ -z "$missing" ]; then
+      say "✗ 没有灌：MT5 模拟器的成交号从头数了（crm 已经见过到 $floor 号；mt5-sim 换版本前没落盘或数据卷被删过），接着灌的成交会和旧号撞上、crm 静默跳过不算佣。"
+      say "  先接上再灌：sudo crm sim-restore（看要做什么）→ sudo crm sim-restore --confirm → 再执行本命令"
+      exit 1
+    fi
+  fi
+  if [ -n "$missing" ]; then
+    say "✗ 没有灌：MT5 模拟器里少了 crm 有的 $(wc -w <<< "$missing") 个账号（$(paste -sd ' ' <<< "$missing")；mt5-sim 换版本前没落盘或数据卷被删过）。"
+    say "  先补回来再灌：sudo crm sim-restore（看要补哪些）→ sudo crm sim-restore --confirm → 再执行本命令"
+    exit 1
+  fi
   # ① 先问 crm-app 要演示管理员的邀请令牌（只在测试环境有这个接口；灌过了、不带 --resume 回 409；带 --resume 把演示管理员重置回"已邀请"再发）
   out="$(ops_call /internal/ops/demo-admin "$(python3 -c 'import json, sys; print(json.dumps({"operator": sys.argv[1], "identity": json.loads(sys.argv[2]), "resume": sys.argv[3] == "true"}, ensure_ascii=False))' "$op" "$(identity_json)" "$resume")")" \
     || { say "调不通 crm-app（没在跑？先等 crm update 把它起来）"; exit 4; }
@@ -1526,6 +1642,78 @@ cmd_demo_seed() {
   demo_seed_print <<< "$out"
 }
 
+demo_trade_usage() { say "用法：sudo crm demo-trade <客户号|MT5 登录号> [--symbol EURUSD] [--lots 0.10] [--profit 25.00] [--hold-lots 0.10]"; exit 2; }
+# 客户号 / 登录号 → 这个客户在 crm 里的 MT5 账号（只读查 crm 库；参数已按正则核过：登录号只有数字，客户号只有大写字母、数字、-）。每行：登录号 \t 客户号 \t 有没有上级 IB（1/0）
+demo_trade_accounts() { # $1 login|no，$2 值
+  if [ "$1" = login ]; then
+    printf '%s\n' "SELECT a.login, IFNULL(c.customer_no, '-'), IF(c.parent_ib_id IS NULL, 0, 1) FROM mt_account a LEFT JOIN customer c ON c.id = a.customer_id WHERE a.login = $2;"
+  else
+    printf '%s\n' "SELECT IFNULL(a.login, ''), c.customer_no, IF(c.parent_ib_id IS NULL, 0, 1) FROM customer c LEFT JOIN mt_account a ON a.customer_id = c.id WHERE c.customer_no = '$2' ORDER BY a.login;"
+  fi | crm_mysql -N -B
+}
+cmd_demo_trade() {
+  local target="" symbol=EURUSD lots=0.10 profit=25.00 hold=0.10 kind rows n login cno ib out code res
+  [ "$(real_uid)" = 0 ] || { say "要用 root 运行（sudo crm demo-trade …）"; exit 2; }
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --symbol) [ "$#" -ge 2 ] || demo_trade_usage; symbol=$2; shift 2 ;;
+      --lots) [ "$#" -ge 2 ] || demo_trade_usage; lots=$2; shift 2 ;;
+      --profit) [ "$#" -ge 2 ] || demo_trade_usage; profit=$2; shift 2 ;;
+      --hold-lots) [ "$#" -ge 2 ] || demo_trade_usage; hold=$2; shift 2 ;;
+      -*) demo_trade_usage ;;
+      *) [ -z "$target" ] || demo_trade_usage; target=$1; shift ;;
+    esac
+  done
+  [ -n "$target" ] || demo_trade_usage
+  identify
+  # 客户号照 crm 的规范化认（CustomerNo.normalize）：去空格、转大写；新号再去 -、O→0、I/L→1（后台显示成 4-4-4 分段，照抄带空格也行）；旧号 KH-yyMMdd-序号原样
+  target=${target// /}
+  target=${target^^}
+  if [[ "$target" =~ ^[1-9][0-9]{0,18}$ ]]; then kind=login
+  elif [[ "$target" =~ ^KH-[0-9]{6}-[0-9]{6,9}$ ]]; then kind=no
+  else
+    target="$(printf '%s' "${target//-/}" | tr OIL 011)"
+    [[ "$target" =~ ^C[0-9A-HJKMNP-TV-Z]{11}$ ]] || { say "客户号是 C 开头的 12 位（门户右上角、后台客户列表里的客户号，带空格也行），MT5 登录号只能是数字"; exit 2; }
+    kind=no
+  fi
+  [[ "$symbol" =~ ^[A-Za-z0-9._]{1,32}$ ]] || { say "品种只能是字母、数字、点和下划线，例如 EURUSD、XAUUSD"; exit 2; }
+  [[ "$lots" =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ ]] && python3 -c 'import sys; v = float(sys.argv[1]); sys.exit(0 if 0 < v <= 100 else 1)' "$lots" \
+    || { say "--lots 平仓那笔的手数要在 0.01～100 之间（最多 2 位小数），例如 0.10"; exit 2; }
+  [[ "$hold" =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ ]] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= 100 else 1)' "$hold" \
+    || { say "--hold-lots 持仓手数要在 0～100 之间（最多 2 位小数；0 = 不留持仓）"; exit 2; }
+  [[ "$profit" =~ ^-?[0-9]{1,7}(\.[0-9]{1,2})?$ ]] && python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1])) <= 1000000 else 1)' "$profit" \
+    || { say "--profit 平仓盈亏要是金额（最多 2 位小数，亏损写负数，绝对值不超过 1,000,000），例如 25.00 或 -12.5"; exit 2; }
+  demo_refuse_production demo-trade ""
+  rows="$(demo_trade_accounts "$kind" "$target")" || { say "✗ 读不到 crm 的库（mysql 没在跑？先等 crm update 把它起来）"; exit 4; }
+  n="$(printf '%s' "$rows" | grep -c .)" || true
+  if [ "$kind" = login ]; then
+    [ "$n" = 1 ] || { say "✗ crm 里没有 MT5 登录号 $target（门户\"账户\"页、后台客户详情里能看到登录号）"; exit 1; }
+  else
+    [ "$n" -ge 1 ] || { say "✗ 没有客户 $target（客户号在门户右上角、后台客户列表里）"; exit 1; }
+    if [ "$n" = 1 ] && [ -z "$(printf '%s' "$rows" | cut -f1)" ]; then say "✗ 客户 $target 还没有 MT5 账号：先在门户\"账户\"页开一个（或后台代开），再造成交"; exit 1; fi
+    if [ "$n" -gt 1 ]; then say "✗ 客户 $target 有 $n 个 MT5 账号，用登录号指定是哪一个：$(printf '%s' "$rows" | cut -f1 | paste -sd ' ')"; exit 1; fi
+  fi
+  IFS=$'\t' read -r login cno ib <<< "$rows"
+  [ "$cno" != - ] || { say "✗ MT5 账号 $login 在 crm 里没有归属客户（对不上的账号），不造成交"; exit 1; }
+  out="$(sim_call POST /sim/demo/trade "$(json_obj login "$login" symbol "$symbol" lots "$lots" profit "$profit" holdLots "$hold")")" || exit 4
+  { read -r code; read -r res; } < <(ops_json <<< "$out")
+  if [ "$code" != 200 ]; then say "✗ 没有造（模拟器回 $code）：$(restore_refusal "$res")"; exit 1; fi
+  python3 -c '
+import json, sys
+a = json.loads(sys.argv[1]).get("answer") or {}
+c = a.get("closed") or {}
+o = a.get("open")
+cno, ib = sys.argv[2], sys.argv[3] == "1"
+print("✓ 已在 MT5 模拟器里给客户 %s（MT5 登录号 %s）造好成交：" % (cno, a.get("login")))
+print("  已平仓：%s 买 %s 手，开 %.5f → 平 %.5f，盈亏 %+.2f（成交号 %s、%s）" % (a.get("symbol"), c.get("lots"), c.get("priceOpen"), c.get("priceClose"), c.get("profit"), c.get("dealIn"), c.get("dealOut")))
+if o: print("  持仓：%s 买 %s 手 @ %.5f（持仓号 %s）" % (a.get("symbol"), o.get("lots"), o.get("price"), o.get("position")))
+else: print("  持仓：没留（--hold-lots 0）")
+print("  MT5 余额：%.2f" % a.get("balance"))
+print("门户\"账户\"页的净值、持仓数马上是新的；余额列 crm 每 10 分钟同步一次（急的话后台\"MT5\"页点\"立即同步\"）。")
+if ib: print("这个客户有上级 IB：平仓那笔几分钟后出佣金明细（crm-app 每 5 分钟算一轮、只算 2 分钟前的成交），IB 门户\"佣金\"页、后台\"佣金与日结 › 佣金明细\"按成交号 %s 查。" % c.get("dealOut"))
+else: print("这个客户没有上级 IB：不产生佣金。")
+print("再执行一次会再多 1 笔平仓成交（新成交号），已算过的成交不会重复算佣金。")' "$res" "$cno" "$ib"
+}
 topup_sim_usage() { say "用法：sudo crm topup-sim deposit <客户号> <金额> [TRC20|ERC20|BSC] | status"; exit 2; }
 cmd_topup_sim() {
   local action="${1:-}" out code res
@@ -3484,6 +3672,8 @@ main() {
     verify-keys) shift; cmd_verify_keys "$@" ;;
     set-doc-keys) shift; cmd_set_doc_keys "$@" ;;
     demo-seed) shift; cmd_demo_seed "$@" ;;
+    demo-trade) shift; cmd_demo_trade "$@" ;;
+    sim-restore) shift; cmd_sim_restore "$@" ;;
     topup-sim) shift; cmd_topup_sim "$@" ;;
     sim-mails) shift; cmd_sim_mails "$@" ;;
     help | -h | --help) sed -n '2,/^#   crm help/p' "$0" ;;
