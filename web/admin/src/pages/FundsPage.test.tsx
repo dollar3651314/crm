@@ -39,7 +39,7 @@ test('AC-06-58 B3-5 后台划转列表：客户 / 类型 / 金额 / 状态；点
     '/api/admin/funds/transfers/1': () => json(ROW),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
   }, FIN);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByRole('heading', { level: 1, name: '资金管理' }, LONG)).toBeInTheDocument();
   expect(await screen.findByRole('heading', { level: 2, name: '划转记录' }, LONG)).toBeInTheDocument();
   expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
@@ -54,7 +54,7 @@ test('B3-6 互转子单 MANUAL 行没有标完成 / 标失败按钮', async () =
     '/api/admin/funds/transfers': () => json({ items: [ROW, CHILD], total: 2, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: {} }),
   }, FIN);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('C8M3QZ7KD2X7 · 李四', {}, LONG)).toBeInTheDocument();
   expect(screen.getAllByText('标完成')).toHaveLength(1);
   expect(screen.getAllByText('标失败')).toHaveLength(1);
@@ -66,7 +66,7 @@ test('B4-1 后台出金列表：单号 / 客户 / 链 / 金额 / 状态；详情
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals/9': () => json({ ...WD, riskHints: ['首次出金', '新地址', '大额', '有欠款', '地址与历史不同'] }),
   }, FIN);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
   expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
   expect(screen.getByText('100.00')).toBeInTheDocument();
@@ -90,7 +90,7 @@ test('B4-5 后台出金详情：付款异常可退回钱包，TG-1 未上线时�
     '/api/admin/funds/withdrawals/9': () => json(REF),
     '/api/admin/funds/withdrawals/9/refund': () => json({ ...REF, status: 'REFUNDED', refundable: false }),
   }, FIN_REF);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   const details = await screen.findAllByText('详情');
   await userEvent.click(details[details.length - 1]);
   const refund = await screen.findByRole('button', { name: '退回钱包' });
@@ -116,7 +116,7 @@ test('AC-05-54（页面）：对账有"TopUP 已付款"差异的付款状态不�
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [BLOCKED], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/withdrawals/9': () => json(BLOCKED),
   }, FIN_REF);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   const details = await screen.findAllByText('详情');
   await userEvent.click(details[details.length - 1]);
   expect(await screen.findByRole('button', { name: '退回钱包' })).toBeDisabled();
@@ -134,6 +134,8 @@ const DEP = {
   receivedAt: '2026-12-19T08:10:00', claimedBy: null, adjustmentFundTxId: null,
 };
 
+const LEDGER_EMPTY = { count: 0, depositSum: '0.00', depositCount: 0, withdrawSum: '0.00', withdrawCount: 0, net: '0.00', byType: [], from: '2026-11-21', to: '2026-12-20' };
+
 test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮和差额', async () => {
   const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   loggedIn({
@@ -142,8 +144,9 @@ test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮
     '/api/admin/funds/adjustments?size=20&span=30d': () => json({ items: [ADJ], total: 1, size: 20, next: null, stats: {} }),
     '/api/admin/funds/adjustments/31': () => json({ ...ADJ, approval: { status: 'PENDING' } }),
     '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING': () => json({ items: [DEP], total: 1, size: 20, next: null, stats: {} }),
+    '/api/admin/funds/ledger?size=20&span=30d&type=DEPOSIT': () => json({ items: [], total: 0, size: 20, next: null, stats: LEDGER_EMPTY }),
   }, FIN2);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=adjust']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByRole('heading', { level: 2, name: '调账' }, LONG)).toBeInTheDocument();
   expect(await screen.findByText('ADJ-261219-000031', {}, LONG)).toBeInTheDocument();
   expect(screen.getAllByText('20.00').length).toBeGreaterThanOrEqual(1);
@@ -154,16 +157,22 @@ test('B4-3 后台调账 / 入金回调待财务：列表、详情、发起按钮
   await userEvent.click(details[details.length - 1]);
   expect(await screen.findByTestId('adjustment-detail')).toHaveTextContent('PENDING');
 
+  // crm-funds-list#1：调账、入金回调待财务分在「调账」「入金」两个 tab；点 tab 换过去（网址 ?tab=deposit）
+  await userEvent.click(document.querySelector('.ant-modal-close')!);
+  await userEvent.click(screen.getByRole('tab', { name: '入金' }));
   expect(await screen.findByRole('heading', { level: 2, name: '入金回调待财务' }, LONG)).toBeInTheDocument();
   expect(await screen.findByText('evt-b43-1', {}, LONG)).toBeInTheDocument();
   expect(screen.getByText('120.00')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '领取' })).toBeInTheDocument();
 });
 
-test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调账、入金回调待财务）：首次请求都带 span=30d（前端显式发，后端不带时间参数不筛）、下拉显示"近 30 天"、写实际起止；划转选"近 7 天"发 span=7d', async () => {
+test('B6-9 LB-2（AC-35-06 L2）资金管理各 tab 的列表（全部流水、入金、入金回调待财务、出金、划转、调账）：首次请求都带 span=30d（前端显式发，后端不带时间参数不筛）、下拉显示"近 30 天"、写实际起止；划转选"近 7 天"发 span=7d', async () => {
+  // crm-funds-list#1：原来四张表堆在一页，改成按原型分 tab（网址 ?tab=）；逐个 tab 点过去，每张表都查一遍
   const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const f = loggedIn({
+    '/api/admin/funds/ledger?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: LEDGER_EMPTY }),
+    '/api/admin/funds/ledger?size=20&span=30d&type=DEPOSIT': () => json({ items: [], total: 0, size: 20, next: null, stats: LEDGER_EMPTY }),
     '/api/admin/funds/transfers?size=20&span=30d': () => json({ items: [ROW], total: 1, size: 20, next: null, stats: R }),
     '/api/admin/funds/transfers?size=20&span=7d': () => json({ items: [], total: 0, size: 20, next: null, stats: { from: '2026-12-14', to: '2026-12-20' } }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
@@ -171,28 +180,39 @@ test('B6-9 LB-2（AC-35-06 L2）资金管理四张列表（划转、出金、调
     '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING': () => json({ items: [], total: 0, size: 20, next: null, stats: R }),
   }, FIN2);
   render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
-  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
   const urls = () => f.mock.calls.map(([u]) => String(u));
-  await waitFor(() => expect(urls().some((u) => u.startsWith('/api/admin/funds/deposit-exceptions?'))).toBe(true), LONG);
-  for (const p of ['transfers', 'withdrawals', 'adjustments', 'deposit-exceptions']) {
-    expect(urls().filter((u) => u.startsWith(`/api/admin/funds/${p}?`))[0]).toMatch(/[?&]span=30d(&|$)/);
-  }
-  const boxes = screen.getAllByRole('combobox', { name: '日期范围' });
-  expect(boxes).toHaveLength(4);
-  for (const b of boxes) expect(b.closest('.ant-select')).toHaveTextContent('近 30 天');
-  expect(await screen.findAllByTestId('range-hint', {}, LONG)).toHaveLength(4);
-  await userEvent.click(boxes[0]);
+  // 默认 tab 是全部流水；tab 依原型顺序，对账差异、恢复核对没权限不显示
+  expect(await screen.findByRole('tab', { name: '全部流水', selected: true }, LONG)).toBeInTheDocument();
+  expect(screen.getAllByRole('tab').map((x) => x.textContent)).toEqual(['全部流水', '入金', '出金', '划转 / 互转', '调账']);
+  const check = async (tab: string, eps: string[], n: number) => {
+    if (tab !== '全部流水') await userEvent.click(screen.getByRole('tab', { name: tab }));
+    for (const p of eps) await waitFor(() => expect(urls().filter((u) => u.startsWith(`/api/admin/funds/${p}`))[0]).toMatch(/[?&]span=30d(&|$)/), LONG);
+    const boxes = screen.getAllByRole('combobox', { name: '日期范围' });
+    expect(boxes, tab).toHaveLength(n);
+    for (const b of boxes) expect(b.closest('.ant-select')).toHaveTextContent('近 30 天');
+    await waitFor(() => expect(screen.getAllByTestId('range-hint'), tab).toHaveLength(n), LONG);
+  };
+  await check('全部流水', ['ledger?'], 1);
+  await check('入金', ['ledger?size=20&span=30d&type=DEPOSIT', 'deposit-exceptions?'], 2);
+  await check('出金', ['withdrawals?'], 1);
+  await check('调账', ['adjustments?'], 1);
+  await check('划转 / 互转', ['transfers?'], 1);
+  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('combobox', { name: '日期范围' }));
   await userEvent.click(await screen.findByTitle('近 7 天', {}, LONG));
   await waitFor(() => expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull(), LONG);
   expect(urls()).toContain('/api/admin/funds/transfers?size=20&span=7d');
 });
 
 test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段下没有）/"没有符合筛选的结果"+清除筛选（时间段和状态一起回默认）；自定义超 12 个月前端拦、不发请求；出错不留旧行和范围提示；时间段记 sessionStorage', async () => {
+  // crm-funds-list#1：四张表分到各 tab 后，每段在自己的 tab 里查（原来同屏计数的地方改成按 tab 计）
   const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const page = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
   let wdFail = false;
   const f = loggedIn({
+    '/api/admin/funds/ledger?size=20&span=30d': () => json({ items: [], total: 0, size: 20, next: null, stats: LEDGER_EMPTY }),
+    '/api/admin/funds/ledger?size=20&span=30d&type=DEPOSIT': () => json({ items: [], total: 0, size: 20, next: null, stats: LEDGER_EMPTY }),
     '/api/admin/funds/transfers?size=20&span=30d': () => page([ROW]),
     '/api/admin/funds/transfers?size=20&span=7d': () => page([], { from: '2026-12-14', to: '2026-12-20' }),
     '/api/admin/funds/withdrawals?size=20&span=30d': () => (wdFail ? json({ code: 'BOOM', message: '', traceId: 't' }, 500) : page([{ ...WD, customerNo: 'C9WD', customerName: '王五' }])),
@@ -201,10 +221,13 @@ test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段�
     '/api/admin/funds/deposit-exceptions?size=20&span=30d&status=CLAIMED': () => page([]),
   }, FIN2);
   const urls = () => f.mock.calls.map(([u]) => String(u));
-  const { unmount } = render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
-  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
-  // 默认时间段下没有：空状态说明只显示所选时间段（调账；入金回调默认状态"待领取"也不算筛过）
+  const { unmount } = render(<MemoryRouter initialEntries={['/funds?tab=adjust']}><Providers><App /></Providers></MemoryRouter>);
+  // 默认时间段下没有：空状态说明只显示所选时间段（调账；入金 tab 的入金记录、入金回调默认状态"待领取"也不算筛过）
+  await waitFor(() => expect(screen.getAllByTestId('empty-span').length).toBe(1), LONG);
+  expect(screen.queryByTestId('clear-filters')).toBeNull();
+  await userEvent.click(screen.getByRole('tab', { name: '入金' }));
   await waitFor(() => expect(screen.getAllByTestId('empty-span').length).toBe(2), LONG);
+  expect(screen.queryByTestId('clear-filters')).toBeNull();
   // 入金回调选"已领取" → 没有符合筛选的结果 → 清除筛选：状态回"待领取"
   const depStatus = screen.getAllByRole('combobox').find((b) => b.closest('.ant-select')?.textContent?.includes('待领取'))!;
   await userEvent.click(depStatus);
@@ -214,12 +237,15 @@ test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段�
   await waitFor(() => expect(urls().filter((u) => u.startsWith('/api/admin/funds/deposit-exceptions?')).slice(-1)[0]).toBe('/api/admin/funds/deposit-exceptions?size=20&span=30d&status=PENDING'), LONG);
   await waitFor(() => expect(screen.queryByTestId('clear-filters')).toBeNull(), LONG);
   // 划转选"近 7 天" → 没有 → 清除筛选回近 30 天
+  await userEvent.click(screen.getByRole('tab', { name: '划转 / 互转' }));
+  expect(await screen.findByText('C8M3QZ7KD2X6 · 张三', {}, LONG)).toBeInTheDocument();
   const boxes = () => screen.getAllByRole('combobox', { name: '日期范围' });
   await userEvent.click(boxes()[0]);
   await userEvent.click(await screen.findByTitle('近 7 天', {}, LONG));
   await userEvent.click(await screen.findByTestId('clear-filters', {}, LONG));
   await waitFor(() => expect(urls().filter((u) => u.startsWith('/api/admin/funds/transfers?')).slice(-1)[0]).toBe('/api/admin/funds/transfers?size=20&span=30d'), LONG);
   expect(boxes()[0].closest('.ant-select')).toHaveTextContent('近 30 天');
+  await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(1), LONG);
   // 划转自定义超过 12 个月：前端拦，不发请求，提示；不留旧行和范围提示
   await userEvent.click(boxes()[0]);
   await userEvent.click(await screen.findByTitle('自定义', {}, LONG));
@@ -233,16 +259,18 @@ test('B6-9b 复审 🟡 资金页：空状态说明时间段（默认时间段�
   expect(urls().filter((u) => u.includes('from=2025-01-01'))).toEqual([]);
   for (const u of urls().filter((x) => x.startsWith('/api/admin/funds/'))) if (!/\/\d+$/.test(u)) expect(u).toMatch(/[?&](span|from|to)=/);
   expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull();
-  expect(screen.getAllByTestId('range-hint')).toHaveLength(3);
-  // sessionStorage：重新打开页面，划转还是自定义（超 12 个月仍拦）；出金这次出错 → 不留旧行，范围提示只剩调账、入金回调两张
+  expect(screen.queryAllByTestId('range-hint')).toHaveLength(0);
+  // sessionStorage：重新打开页面，划转还是自定义（超 12 个月仍拦）；出金这次出错 → 不留旧行，没有范围提示
   unmount();
   wdFail = true;
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=transfer']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByTestId('range-err', {}, LONG)).toBeInTheDocument();
   expect(boxes()[0].closest('.ant-select')).toHaveTextContent('自定义');
-  await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(2), LONG);
-  expect(screen.queryByText('WDR-261218-000009')).toBeNull();
   expect(screen.queryByText('C8M3QZ7KD2X6 · 张三')).toBeNull();
+  await userEvent.click(screen.getByRole('tab', { name: '出金' }));
+  await waitFor(() => expect(document.querySelector('.ant-alert-error')).not.toBeNull(), LONG);
+  expect(screen.queryAllByTestId('range-hint')).toHaveLength(0);
+  expect(screen.queryByText('WDR-261218-000009')).toBeNull();
 });
 
 test('B6-9b 复审 🟡 资金页：出金先显示了一页，再换筛选时出错 → 旧行和范围提示都清掉', async () => {
@@ -253,33 +281,37 @@ test('B6-9b 复审 🟡 资金页：出金先显示了一页，再换筛选时�
     '/api/admin/funds/withdrawals?size=20&span=30d': () => json({ items: [WD], total: 1, size: 20, next: null, stats: R }),
     '/api/admin/funds/withdrawals?size=20&span=7d': () => json({ code: 'BOOM', message: '', traceId: 't' }, 500),
   }, FIN2);
-  render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/funds?tab=withdraw']}><Providers><App /></Providers></MemoryRouter>);
   expect(await screen.findByText('WDR-261218-000009', {}, LONG)).toBeInTheDocument();
-  await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(2), LONG);
-  const box = screen.getAllByRole('combobox', { name: '日期范围' })[1];
+  await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(1), LONG);
+  const box = screen.getAllByRole('combobox', { name: '日期范围' })[0];
   await userEvent.click(box);
   await userEvent.click((await screen.findAllByTitle('近 7 天', {}, LONG)).slice(-1)[0]);
   await waitFor(() => expect(screen.queryByText('WDR-261218-000009')).toBeNull(), LONG);
-  expect(screen.getAllByTestId('range-hint')).toHaveLength(1);
+  expect(screen.queryAllByTestId('range-hint')).toHaveLength(0);
   expect(document.querySelector('.ant-alert-error')).not.toBeNull();
 });
 
 // #127 审查 🟡3：四张表是同一套代码抄四份，用例要覆盖每一份（"修复的测试没证明修复生效"又一次：原来只测了一两张，变异"出金清除不复位""调账第一页出错留旧行"存活）
+// crm-funds-list#1：四张表分到各自的 tab；入金 tab 上面还有入金记录（全部流水接口 type=DEPOSIT），所以入金回调是这个 tab 的第 2 张（i=1）、范围提示 2 个
 describe.each([
-  { name: '划转', i: 0, ep: 'transfers', tail: '', row: { ...ROW, customerNo: 'C9TR', customerName: '划转客户' }, text: 'C9TR · 划转客户' },
-  { name: '出金', i: 1, ep: 'withdrawals', tail: '', row: { ...WD, customerNo: 'C9WD', customerName: '出金客户' }, text: 'C9WD · 出金客户' },
-  { name: '调账', i: 2, ep: 'adjustments', tail: '', row: { id: 3, txNo: 'ADJ-1', customerNo: 'C9AD', customerName: '调账客户', status: 'PENDING', amount: '1.00', direction: 'ADD', source: 'NORMAL', reason: null, reconDiffId: null, actualAmount: null, debtAmount: null, createdAt: '2026-12-18T08:00:00' }, text: 'C9AD · 调账客户' },
-  { name: '入金回调待财务', i: 3, ep: 'deposit-exceptions', tail: '&status=PENDING', row: { id: 4, eventId: 'evt-1', customerNo: 'C9DP', customerName: '入金客户', paidAmount: '1.00', creditedAmount: '1.00', diffAmount: '0.00', financeStatus: 'PENDING', message: null, receivedAt: '2026-12-18T08:00:00' }, text: 'C9DP · 入金客户' },
-])('B6-9c 资金页 $name（四张表逐张）', ({ i, ep, tail, row, text }) => {
+  { name: '划转', tab: 'transfer', i: 0, hints: 1, ep: 'transfers', tail: '', row: { ...ROW, customerNo: 'C9TR', customerName: '划转客户' }, text: 'C9TR · 划转客户' },
+  { name: '出金', tab: 'withdraw', i: 0, hints: 1, ep: 'withdrawals', tail: '', row: { ...WD, customerNo: 'C9WD', customerName: '出金客户' }, text: 'C9WD · 出金客户' },
+  { name: '调账', tab: 'adjust', i: 0, hints: 1, ep: 'adjustments', tail: '', row: { id: 3, txNo: 'ADJ-1', customerNo: 'C9AD', customerName: '调账客户', status: 'PENDING', amount: '1.00', direction: 'ADD', source: 'NORMAL', reason: null, reconDiffId: null, actualAmount: null, debtAmount: null, createdAt: '2026-12-18T08:00:00' }, text: 'C9AD · 调账客户' },
+  { name: '入金回调待财务', tab: 'deposit', i: 1, hints: 2, ep: 'deposit-exceptions', tail: '&status=PENDING', row: { id: 4, eventId: 'evt-1', customerNo: 'C9DP', customerName: '入金客户', paidAmount: '1.00', creditedAmount: '1.00', diffAmount: '0.00', financeStatus: 'PENDING', message: null, receivedAt: '2026-12-18T08:00:00' }, text: 'C9DP · 入金客户' },
+])('B6-9c 资金页 $name（四张表逐张）', ({ tab, i, hints, ep, tail, row, text }) => {
   const FIN2 = { ...FIN, perms: ['ZJ-01', 'ZJ-04', 'ZJ-07', 'ZJ-03'] };
   const R = { from: '2026-11-21', to: '2026-12-20' };
   const pg = (items: object[], stats: object = R) => json({ items, total: items.length, size: 20, next: null, stats });
   const ALL = ['transfers', 'withdrawals', 'adjustments', 'deposit-exceptions'];
-  const base = (seven: () => Response) => Object.fromEntries(ALL.flatMap((e) => {
-    const t = e === 'deposit-exceptions' ? '&status=PENDING' : '';
-    return [[`/api/admin/funds/${e}?size=20&span=30d${t}`, () => pg(e === ep ? [row] : [])], [`/api/admin/funds/${e}?size=20&span=7d${t}`, e === ep ? seven : () => pg([])]];
-  }));
-  const render2 = () => render(<MemoryRouter initialEntries={['/funds']}><Providers><App /></Providers></MemoryRouter>);
+  const base = (seven: () => Response) => ({
+    ...Object.fromEntries(ALL.flatMap((e) => {
+      const t = e === 'deposit-exceptions' ? '&status=PENDING' : '';
+      return [[`/api/admin/funds/${e}?size=20&span=30d${t}`, () => pg(e === ep ? [row] : [])], [`/api/admin/funds/${e}?size=20&span=7d${t}`, e === ep ? seven : () => pg([])]];
+    })),
+    '/api/admin/funds/ledger?size=20&span=30d&type=DEPOSIT': () => json({ items: [], total: 0, size: 20, next: null, stats: LEDGER_EMPTY }),
+  });
+  const render2 = () => render(<MemoryRouter initialEntries={[`/funds?tab=${tab}`]}><Providers><App /></Providers></MemoryRouter>);
 
   test('选"近 7 天"没有 → 清除筛选：这张表的时间段回近 30 天（再发 span=30d）', async () => {
     const f = loggedIn(base(() => pg([], { from: '2026-12-14', to: '2026-12-20' })), FIN2);
@@ -296,15 +328,15 @@ describe.each([
     expect(box().closest('.ant-select')).toHaveTextContent('近 30 天');
   });
 
-  test('第一页出错：不留这张表上一次的行和范围提示（别的表的范围提示还在）', async () => {
+  test('第一页出错：不留这张表上一次的行和范围提示（同 tab 别的表的范围提示还在）', async () => {
     loggedIn(base(() => json({ code: 'BOOM', message: '', traceId: 't' }, 500)), FIN2);
     render2();
     expect(await screen.findByText(text, {}, LONG)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(4), LONG);
+    await waitFor(() => expect(screen.getAllByTestId('range-hint')).toHaveLength(hints), LONG);
     await userEvent.click(screen.getAllByRole('combobox', { name: '日期范围' })[i]);
     await userEvent.click((await screen.findAllByTitle('近 7 天', {}, LONG)).slice(-1)[0]);
     await waitFor(() => expect(screen.queryByText(text)).toBeNull(), LONG);
-    expect(screen.getAllByTestId('range-hint')).toHaveLength(3);
+    expect(screen.queryAllByTestId('range-hint')).toHaveLength(hints - 1);
     expect(document.querySelector('.ant-alert-error')).not.toBeNull();
   });
 });
