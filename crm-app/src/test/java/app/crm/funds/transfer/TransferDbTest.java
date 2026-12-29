@@ -88,6 +88,10 @@ class TransferDbTest {
     BigDecimal balance = new BigDecimal("100.00");
     BigDecimal marginFree = new BigDecimal("100.00");
     List<Map<String, Object>> deals = new ArrayList<>();
+    /** crm-fund-dup-detect#1：按备注单独给的回包（有就用它，没有用 deals）——只让本用例的单查到多笔，不波及库里别的状态不明单 */
+    final Map<String, List<Map<String, Object>>> dealsFor = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 为真时备注不在 dealsFor 里就按"查询失败"抛（调用方保持现状）——全库扫描的任务不去动别的类留下的单 */
+    volatile boolean onlyListed;
     RuntimeException queryError;
     final List<String> calls = new ArrayList<>();
     final AtomicInteger send = new AtomicInteger();
@@ -105,7 +109,9 @@ class TransferDbTest {
     }
     @Override public List<Map<String, Object>> findBalanceDeals(long login, String remark, Instant fromUtc, Instant toUtc) {
       if (queryError != null) throw queryError;
-      return deals;
+      List<Map<String, Object>> listed = dealsFor.get(remark);
+      if (listed == null && onlyListed) throw new BizException(502, "GATEWAY_DEAL_QUERY", "用例：这张单不是本用例的，按查询失败处理");
+      return listed != null ? listed : deals;
     }
   }
 
