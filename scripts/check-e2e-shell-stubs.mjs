@@ -20,6 +20,10 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 export const SHELL = ['/api/admin/notices/badge', '/api/admin/home/todos', '/api/admin/restore/status'];
+// 门户外壳（crm-proto-gap#1 第 2 项 #222 起）：已登录的每一页都问未读消息数（铃铛 / 底部"消息"红点）。
+// 固定了门户登录（/api/portal/auth/me）的文件，未读数要接住同样多次，不然打到真后端回 401、外壳带去登录页（#222 CI 第一次就红在 list-range-all-layout）。
+export const PORTAL_LOGIN = '/api/portal/auth/me';
+export const PORTAL_SHELL = ['/api/portal/notices/unread'];
 
 function scriptKind(name) {
   if (name.endsWith('.tsx')) return ts.ScriptKind.TSX;
@@ -86,8 +90,26 @@ export function counts(src, name = 'x.ts') {
   return out;
 }
 
+/** 门户：固定了登录的次数和每条门户外壳请求被接住的次数 */
+export function portalCounts(src, name = 'x.ts') {
+  const out = Object.fromEntries([PORTAL_LOGIN, ...PORTAL_SHELL].map((p) => [p, 0]));
+  for (const texts of fulfilledRoutes(src, name)) {
+    for (const p of Object.keys(out)) if (texts.some((t) => occurrences(t, p) > 0)) out[p]++;
+  }
+  return out;
+}
+
+function checkPortal(src, name) {
+  const c = portalCounts(src, name);
+  const missing = PORTAL_SHELL.filter((p) => c[p] < c[PORTAL_LOGIN]);
+  if (missing.length === 0) return null;
+  return `固定了门户登录 ${c[PORTAL_LOGIN]} 次，门户外壳请求少接（${missing.map((p) => `${p} ${c[p]} 次`).join('，')}）：会打到真后端回 401、页面被带去登录页`;
+}
+
 /** 有问题返回说明，没有返回 null */
 export function check(src, name = 'x.ts') {
+  const portal = checkPortal(src, name);
+  if (portal) return portal;
   const routes = fulfilledRoutes(src, name);
   const c = counts(src, name);
   const vals = Object.values(c);
@@ -132,7 +154,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
   }
   if (bad) {
-    console.log(`\n${bad} 个文件没接全后台外壳的全局请求（做法：在同一个 open() 里和铃铛、首页待办一起 page.route 接住）`);
+    console.log(`\n${bad} 个文件没接全后台 / 门户外壳的全局请求（做法：在同一个 open() 里和铃铛、首页待办（门户：和 /api/portal/auth/me）一起 page.route 接住）`);
     process.exit(1);
   }
   console.log('e2e 外壳全局请求检查通过');

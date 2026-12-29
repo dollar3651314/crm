@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { check, counts, SHELL } from './check-e2e-shell-stubs.mjs';
+import { check, counts, portalCounts, SHELL } from './check-e2e-shell-stubs.mjs';
 
 const RESTORE = '/api/admin/restore/status';
 const stub = (p) => `  await page.route('**${p}', (r) => r.fulfill({ json: {} }));`;
@@ -11,7 +11,8 @@ const ADMIN_DATA = "  await page.route('**/api/admin/staff', (r) => r.fulfill({ 
 test('都接住、几处 open 就几次：不报；完全不碰后台接口的（门户页）不报；(u) => u.pathname === 写法也算', () => {
   assert.equal(check(all(1) + '\n' + ADMIN_DATA), null);
   assert.equal(check(all(2)), null);
-  assert.equal(check("await page.route('**/api/portal/auth/me', (r) => r.fulfill({ json: {} }));"), null);
+  // 门户页不套后台规则（#222 起门户登录要连未读数一起接住，见最后一条）
+  assert.equal(check("await page.route('**/api/portal/auth/me', (r) => r.fulfill({ json: {} }));\nawait page.route('**/api/portal/notices/unread', (r) => r.fulfill({ json: {} }));"), null);
   const fn = without(RESTORE) + `\n  await page.route((u) => u.pathname === '${RESTORE}', async (route) => { await route.fulfill({ json: {} }); });`;
   assert.equal(check(fn), null);
   assert.equal(counts(fn)[RESTORE], 1);
@@ -54,4 +55,17 @@ test('注释里写的不算；更长的路径（/api/admin/home/todos/x）不算
   assert.equal(counts("page.route('**/api/admin/home/todos/extra', (r) => r.fulfill({}))")['/api/admin/home/todos'], 0);
   assert.equal(counts('page.route("**/api/admin/notices/badge", (r) => r.fulfill({})); page.route(`**/api/admin/notices/badge`, (r) => r.fulfill({}));')['/api/admin/notices/badge'], 2);
   assert.throws(() => counts(`page.route('**${RESTORE}', (r) => {`), /解析不了/);
+});
+
+test('门户（#222）：固定了门户登录却没接未读数 → 报；接住了（字符串或 pathname 写法）不报；两处登录只接一处也报；不固定门户登录的不管', () => {
+  const me = "  await page.route('**/api/portal/auth/me', (r) => r.fulfill({ json: {} }));";
+  const unread = "  await page.route('**/api/portal/notices/unread', (r) => r.fulfill({ json: { unread: 0 } }));";
+  assert.match(check(me), /\/api\/portal\/notices\/unread 0 次/);
+  assert.equal(check(me + '\n' + unread), null);
+  assert.equal(check(me + "\n  await page.route((u) => u.pathname === '/api/portal/notices/unread', (r) => r.fulfill({ json: { unread: 0 } }));"), null);
+  assert.match(check(me + '\n' + me + '\n' + unread), /固定了门户登录 2 次/);
+  assert.equal(check(unread), null);
+  // 只 fallback 不算接住；路径写在标题里不算
+  assert.match(check(me + "\n  await page.route('**/api/portal/notices/unread', (r) => r.fallback());"), /少接/);
+  assert.equal(portalCounts(me + "\ntest('/api/portal/notices/unread', () => {});")['/api/portal/notices/unread'], 0);
 });

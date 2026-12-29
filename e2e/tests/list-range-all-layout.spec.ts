@@ -80,6 +80,7 @@ async function open(page: Page, c: Case, lang: 'zh-CN' | 'en', urls: string[]) {
     await page.route('**/api/portal/auth/me', (r) => r.fulfill({ json: { customerNo: 'C8M3QZ7KD2X6', email: 'demo@example.invalid', country: 'SG', status: 'ACTIVE',
       kycLocked: false, mainBalance: '0.00', name: LONG, referrer: null, accountManager: null, lang: lang === 'en' ? 'en' : 'zh', isIb: true } }));
     await page.route('**/api/ping', (r) => r.fulfill({ json: { serverDay: '2026-12-10', serverOffsetHours: 2 } }));
+    await page.route('**/api/portal/notices/unread', (r) => r.fulfill({ json: { unread: 0 } })); // #222 起门户外壳每页都问未读消息数（红点）
   } else {
     await page.addInitScript((l) => localStorage.setItem('crm-admin-lang', l), lang);
     await page.route('**/api/admin/me', (r) => r.fulfill({ json: { staffId: 7, name: '运营', superAdmin: false, testAdmin: false, dataScope: 'ALL', perms: c.perms } }));

@@ -75,7 +75,7 @@ test('TZ-1 门户消息主流程（真界面，经 Nginx）：首页"去看消�
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   const tab = page.getByTestId('tabbar');
-  await expect(tab.getByRole('link')).toHaveText(['首页', '资金', '交易账号', '消息', '我的']);
+  await expect(tab.getByRole('link')).toHaveText(['首页', '资金', '交易账号', /^消息/, '我的']); // "消息"后面紧跟红点数字
   await expect(tab.getByTestId('tab-unread')).toHaveText('1');
   await tab.getByRole('link', { name: /消息/ }).click();
   await expect(page).toHaveURL(/\/messages$/);
