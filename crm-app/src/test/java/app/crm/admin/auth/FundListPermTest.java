@@ -79,7 +79,7 @@ class FundListPermTest extends ApprovalTestSupport {
   }
 
   @Test
-  @DisplayName("B6-12 主流程：7 个预置角色真登录调出金、划转列表和详情——有 ZJ-01 的放行，没有的（客服、运营、销售、销售主管）403 并记越权访问；"
+  @DisplayName("B6-12 主流程：7 个预置角色真登录调出金、划转、全部流水列表和详情——有 ZJ-01 的放行，没有的（客服、运营、销售、销售主管）403 并记越权访问；"
       + "出金详情有 SP-05 也放行")
   void 预置角色两个方向() throws Exception {
     List<String> bad = new ArrayList<>();
@@ -89,11 +89,14 @@ class FundListPermTest extends ApprovalTestSupport {
       boolean zj01 = has(w, "ZJ-01");
       boolean sp05 = has(w, "SP-05");
       if (zj01) allowedRoles.add(role);
-      for (String p : List.of("/api/admin/funds/withdrawals?size=20", "/api/admin/funds/transfers?size=20")) {
+      // crm-funds-list#1：全部流水 / 入金（/api/admin/funds/ledger）同样守 ZJ-01
+      for (String p : List.of("/api/admin/funds/withdrawals?size=20", "/api/admin/funds/transfers?size=20", "/api/admin/funds/ledger?size=20")) {
         String e = check(w, role, p, zj01, 200);
         if (e != null) bad.add(e);
       }
       String e = check(w, role, "/api/admin/funds/transfers/" + NO_SUCH, zj01, 404);
+      if (e != null) bad.add(e);
+      e = check(w, role, "/api/admin/funds/ledger/" + NO_SUCH, zj01, 404);
       if (e != null) bad.add(e);
       e = check(w, role, "/api/admin/funds/withdrawals/" + NO_SUCH, zj01 || sp05, 404);
       if (e != null) bad.add(e);

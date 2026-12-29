@@ -6,6 +6,10 @@
       "endpoint": "/api/admin/customers",
       "files": ["pages/CustomerPage.tsx"]
     },
+    "L2-全部流水": {
+      "endpoint": "/api/admin/funds/ledger",
+      "files": ["pages/FundLedger.tsx"]
+    },
     "L2-划转": {
       "endpoint": "/api/admin/funds/transfers",
       "files": ["pages/FundsPage.tsx"]
@@ -89,6 +93,7 @@
     "/api/admin/customers": ["after", "from", "hasFollowUp", "q", "salesId", "size", "span", "status", "tagId", "to", "unassigned", "verified"],
     "/api/admin/customers/handover-preview": ["fromStaff"],
     "/api/admin/customers/tags": ["after", "size"],
+    "/api/admin/funds/ledger": ["after", "from", "q", "size", "span", "status", "to", "type"],
     "/api/admin/funds/transfers": ["after", "from", "size", "span", "to"],
     "/api/admin/ib/accounts": ["after", "ibId", "size"],
     "/api/admin/ib/default-parent": ["after", "size"],
