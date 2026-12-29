@@ -81,6 +81,20 @@ public final class Outcomes {
     return fund ? Outcome.UNKNOWN : Outcome.FAILED;
   }
 
+  /**
+   * 连接层出错（crm-gateway-reconnect#1）：连接没建立（{@link #connectFailed}），或已建立的连接被重置 / 读到 EOF
+   * （HTTP 层的 IOException，且不是读超时）。HTTP 非 200、回包不是 JSON、读超时都不算——那是 MT5 回了话或只是慢。
+   * 只有 {@link Mt5Client} 自己包的传输异常（带 clientGen）才可能算。
+   */
+  static boolean connectionBroken(Mt5Client.Mt5Unknown e) {
+    if (e.clientGen < 0) return false;
+    if (connectFailed(e)) return true;
+    for (Throwable t = e.getCause(); t != null; t = t.getCause()) {
+      if (t instanceof HttpTimeoutException) return false;
+    }
+    return e.getCause() instanceof IOException;
+  }
+
   /** HTTP 异常分类：连接还没建立（ConnectException / 连接超时）算没发出 */
   static boolean connectFailed(IOException e) {
     Throwable t = e;

@@ -11,6 +11,8 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 public class GatewayApplication {
   public static void main(String[] args) {
+    // 先于任何域名解析：DNS 缓存改短（crm-gateway-reconnect#1，见 GatewayDns）
+    GatewayDns.apply();
     SpringApplication.run(GatewayApplication.class, args);
   }
 }
