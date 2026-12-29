@@ -409,6 +409,27 @@ export function javaStatements(src) {
   return out;
 }
 
+/**
+ * 只由同文件常量拼起来的表达式（一个字符串字面量都没有，例如 V_COLS + BY_PLAN + marks(n) + ACTIVE + LOCK）→ [{ line, sql }]。
+ * javaStatements 从字符串字面量起读，读不到这种；check-lock-index.mjs 用。line 是表达式前面最近一个字符串字面量的行（没有就是 0），只作提示。
+ */
+export function javaConstantExprs(src) {
+  const toks = lex(src);
+  const lines = stringLines(src);
+  const consts = javaConstants(toks);
+  const out = [];
+  let si = 0;
+  let line = 0;
+  for (let k = 0; k < toks.length; k++) {
+    if (toks[k].t === 'str') line = lines[si++] ?? line;
+    const x = toks[k];
+    if (x.t !== 'id' || !consts.has(x.v) || toks[k - 1]?.v === '.' || toks[k - 1]?.v === '+' || toks[k + 1]?.v !== '+') continue;
+    const r = javaExpr(toks, k, consts);
+    if (r.text !== null) out.push({ line, sql: r.text });
+  }
+  return out;
+}
+
 /** 每个字符串 token（含文本块）开头所在的行，顺序和 lex 出的 str token 一致（用同一套跳注释的规则） */
 function stringLines(src) {
   const lines = [];

@@ -31,7 +31,7 @@ class AlertMailFailsTest extends ApprovalTestSupport {
   @DisplayName("🟡2：排安全提醒失败 → 添加回 500，没有新行、没有审计、没有测试邮件；删除回 500，那一行还在、没有审计")
   void 安全提醒排不进去整个回滚() throws Exception {
     jdbc.update("DELETE FROM alert_recipient");
-    String role = "alert_fail_" + (System.nanoTime() % 100000);
+    String role = "alert_fail_" + app.crm.testsupport.TestNames.suffix();
     jdbc.update("INSERT INTO role (code, name, data_scope, builtin, status, created_at) VALUES (?,?, 'ALL', 0, 'ACTIVE', UTC_TIMESTAMP(3))", role, role);
     jdbc.update("INSERT INTO role_permission (role_id, perm_code) VALUES (?, 'XT-04')", roleId(role));
     Who can = who(role, "排信失败");
