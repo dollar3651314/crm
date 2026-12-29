@@ -256,6 +256,11 @@ class StaffAuthRepo {
     return n == null ? 0 : n;
   }
 
+  /** 在职超管的邮箱（按员工号）：系统参数里钱和风控相关的几项被改时一起收安全提醒（#225 审查 🟡1） */
+  java.util.List<String> activeSuperAdminEmails() {
+    return jdbc.queryForList("SELECT s.email FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE' ORDER BY s.id", String.class);
+  }
+
   /** 在职的超管有几个（首位超管只在一个都没有时才能用服务器命令建） */
   int activeSuperAdmins() {
     Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM staff s JOIN role r ON r.id = s.role_id WHERE r.code = 'sa' AND s.status = 'ACTIVE'", Integer.class);

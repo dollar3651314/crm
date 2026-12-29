@@ -2,7 +2,11 @@ package app.crm.common.param;
 
 import app.crm.common.time.ClockConfig;
 import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -29,6 +33,30 @@ public class SysParams {
   public Optional<String> get(String key) {
     List<String> v = jdbc.query("SELECT param_value FROM sys_param WHERE param_key=?", (rs, i) -> rs.getString(1), key);
     return v.isEmpty() ? Optional.empty() : Optional.ofNullable(v.get(0));
+  }
+
+  /** 一行参数：值、最后改的时刻（UTC）、改的人（系统写的为 null） */
+  public record Row(String value, LocalDateTime updatedAt, Long updatedBy) {}
+
+  /** 一次读多个参数（crm-proto-gap#1 第 4 项系统参数页）：键 → 行，没设过的键不在结果里 */
+  public Map<String, Row> getAll(Collection<String> keys) {
+    Map<String, Row> out = new LinkedHashMap<>();
+    if (keys.isEmpty()) return out;
+    String marks = String.join(",", java.util.Collections.nCopies(keys.size(), "?"));
+    jdbc.query("SELECT param_key, param_value, updated_at, updated_by FROM sys_param WHERE param_key IN (" + marks + ")", rs -> {
+      long by = rs.getLong(4);
+      out.put(rs.getString(1), new Row(rs.getString(2), rs.getObject(3, LocalDateTime.class), rs.wasNull() ? null : by));
+    }, keys.toArray());
+    return out;
+  }
+
+  /**
+   * 没有这一行才写（crm-proto-gap#1 第 4 项：第一次迁移把 .env 的值导入一次）：已有（后台改过、别的实例先导入了）就不动，返回 false。
+   * 按主键插入，两个实例同时启动只有一个插进去。
+   */
+  public boolean insertIfAbsent(String key, String value, Long staffId) {
+    if (value == null || value.length() > MAX_LEN) throw new IllegalArgumentException("系统参数的值不能为空、最多 " + MAX_LEN + " 个字");
+    return jdbc.update("INSERT IGNORE INTO sys_param (param_key, param_value, updated_at, updated_by) VALUES (?,?,?,?)", key, value, ClockConfig.utc(clock), staffId) == 1;
   }
 
   /** 写一个参数（没有就插入）；staffId 是改的人（系统改的写 null） */
