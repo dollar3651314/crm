@@ -327,6 +327,47 @@ test('窄屏（≤ 860px）：差异一条一张卡片（不是横滑表格）�
   }
 });
 
+// crm-deal-conflict#1：同一 deal 号内容不同——类型名、两边内容的说明（宽屏在类型下面一行、窄屏卡片里）、领取后"核实后标已处理"（#2：提示写可能影响佣金）
+const CONFLICT = {
+  ...BASE, id: 51, type: 'DEAL_CONFLICT', refNo: '880051', customerNo: null, customerName: null, crmAmount: null, partyAmount: null,
+  detail: '同一 deal 号内容不同（登录号）。crm 副本（已入库、已按它算佣）：登录号 1001；MT5 这次给的（没入库、没算佣）：登录号 2002',
+  status: 'PROCESSING', foundAt: '2026-12-10T06:00:00', claimedBy: '财务F1', claimedByMe: true, overdue: false, actions: ['release', 'close'],
+};
+
+test('crm-deal-conflict#1 同一 deal 号内容不同：宽屏类型下面写两边的内容、有"核实后标已处理"，没有扣回；没有说明的行不多出一行；窄屏卡片里也有说明', async () => {
+  loggedIn({ [URL]: () => page([CONFLICT, ACK]), [BATCHES]: () => batchPage([B_DONE]) }, FIN);
+  const user = userEvent.setup();
+  const r = renderAt('/funds/recon');
+  expect(await screen.findByText('MT5 · 同一 deal 号内容不同（可能影响佣金，核实后处理）', {}, LONG)).toBeInTheDocument();
+  const details = screen.getAllByTestId('recon-detail');
+  expect(details).toHaveLength(1);
+  expect(details[0]).toHaveTextContent('crm 副本（已入库、已按它算佣）：登录号 1001');
+  expect(details[0]).toHaveTextContent('MT5 这次给的（没入库、没算佣）：登录号 2002');
+  const row = details[0].closest('tr') as HTMLElement;
+  expect(within(row).getByRole('button', { name: '核实后标已处理' })).toBeInTheDocument();
+  expect(within(row).queryByRole('button', { name: '发起扣回调账' })).toBeNull();
+  // #228 审查 🟡3：标已处理的提示写"可能影响佣金"，不是一般的"不动任何钱"那句
+  await user.click(within(row).getByRole('button', { name: '核实后标已处理' }));
+  const dialog = await screen.findByRole('dialog', {}, LONG);
+  expect(dialog).toHaveTextContent('同一 deal 号内容不同可能影响佣金：crm 没有自动扣回或补算');
+  expect(dialog).not.toHaveTextContent('核实后标已处理：不动任何钱');
+  r.unmount();
+
+  const orig = window.matchMedia;
+  window.matchMedia = ((q: string) => ({
+    matches: q.includes('860px'), media: q, onchange: null, addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  try {
+    renderAt('/funds/recon');
+    const cards = await screen.findAllByTestId('recon-diff-card', {}, LONG);
+    expect(within(cards[0]).getByTestId('recon-detail')).toHaveTextContent('MT5 这次给的（没入库、没算佣）：登录号 2002');
+    expect(within(cards[1]).queryByTestId('recon-detail')).toBeNull();
+  } finally {
+    window.matchMedia = orig;
+  }
+});
+
 // 第 6 批 B6-6：划转标失败后 MT5 又出现（"MT5 有、crm 没完成"）→ 改判完成 → 钱包 → MT5 从主钱包扣回、MT5 → 钱包补加
 const W2M = {
   ...BASE, id: 41, type: 'CRM_NOT_DONE', refNo: 'W2M-261209-000001', customerNo: 'C8M3QZ7KD2X9', customerName: 'Sari', crmAmount: '30.00',

@@ -53,6 +53,13 @@ public interface ReconDiffs {
   String VOLUME_MISMATCH = "VOLUME_MISMATCH";
   /** crm 没有这个账号（F19、R-08-07；只在对账、账号同步写）：ref_no = 登录号；没处理完之前同一个账号只一条（open_login 唯一） */
   String UNKNOWN_LOGIN = "UNKNOWN_LOGIN";
+  /**
+   * 同一 deal 号内容不同（crm-deal-conflict#1；拉成交时写，不等日对账）：MT5 这次给的 deal 和 crm 副本的登录号、时间、类型、成交量有不同。
+   * 副本不改、这次的不入库不算佣。ref_no = deal 号（同一个号后来又给了另一份内容：deal号#2、#3…，见 {@link #recordContentConflict}），
+   * server_day = 副本那笔的服务器日，login / crm_volume_raw = 副本的，party_volume_raw = 这次的，detail 写两边的内容。
+   * <b>可能影响佣金</b>（登录号、类型、时间变了没有自动扣回或补算的路径，#228 审查 🟡3），核实后处理，处理完标已处理。
+   */
+  String DEAL_CONFLICT = "DEAL_CONFLICT";
 
   // ---- 恢复点之后的孤儿差异（第 7 批 B7-5，R-43-08；server_day = 对方记录时刻的服务器日；对方有、库里没有对应单子）
   /** TopUP 付款库里没有（财务导入 TopUP 后台导出的付款清单比出来；处理中、审核中的也算）：ref_no = TopUP 提现号，crm_amount = 付款金额（多拿的钱） */
@@ -68,6 +75,14 @@ public interface ReconDiffs {
    */
   java.util.List<String> PAYOUT_NOT_PAID = java.util.List.of("failed", "rejected", "closed", "cancelled", "canceled");
     java.util.List<String> RESTORE_ORPHAN_TYPES = java.util.List.of(RESTORE_ORPHAN_PAYOUT, RESTORE_ORPHAN_DEPOSIT, RESTORE_ORPHAN_DEAL);
+
+  /**
+   * 同一 deal 号内容不同专用（crm-deal-conflict#2，#228 审查 🟡2）：{@code d.refNo()} 给 deal 号。和这个 deal 号最近记的那条（按 id）说明相同——
+   * 同一份冲突重复出现——只加次数、回 null；不同了（或还没记过）就新记一条待处理的：第 1 份关联号 = deal 号，以后 deal号#2、#3…
+   * （已标已处理的那条不重新打开，处理记录留着）。回新记的那条的关联号；并发两边都想新记同一个号时只有一边回它。
+   * 不加锁读（读最近一条是普通读），在调用方事务里调。
+   */
+  String recordContentConflict(NewDiff d);
 
   /** 新差异的状态：待处理（第 6 批 B6-3 差异处理页领取） */
   String OPEN = "OPEN";
