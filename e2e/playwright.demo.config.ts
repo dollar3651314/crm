@@ -9,7 +9,8 @@ export default defineConfig({
   timeout: 60_000,
   retries: 0,
   workers: 1,
-  reporter: [['list'], ['junit', { outputFile: 'reports/junit-demo.xml' }]],
+  // CI 分两步跑（灌数后的看数据、crm-demo-env#4 造成交核佣金），各写各的报告：CRM_DEMO_JUNIT 给文件名
+  reporter: [['list'], ['junit', { outputFile: `reports/${process.env.CRM_DEMO_JUNIT || 'junit-demo.xml'}` }]],
   use: { baseURL: process.env.CRM_E2E_BASE_URL || 'http://127.0.0.1:8081', screenshot: 'only-on-failure', trace: 'retain-on-failure' },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
 });

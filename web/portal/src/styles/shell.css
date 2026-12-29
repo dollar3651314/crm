@@ -191,3 +191,9 @@ body{background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-fo
 .msg-time{font-size:12.5px;white-space:nowrap}
 .msg-body{margin:6px 0 0;overflow-wrap:anywhere}
 .messages .muted{color:var(--muted)}
+/* crm-proto-gap#1 我的 › 安全（原型 me 页"安全"卡）：一行一项，左边名称 + 说明、右边按钮；窄了按钮换到下一行 */
+.me-security{margin:16px 0 0;background:var(--s1);border:1px solid var(--hair);border-radius:12px;padding:12px 16px}
+.me-security h2{margin:0 0 8px;font-size:16px}
+.sec-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.sec-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 200px}
+.sec-main .muted{color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}

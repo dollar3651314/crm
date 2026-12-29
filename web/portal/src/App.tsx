@@ -216,6 +216,8 @@ function Guard({ children }: { children: ReactNode }) {
   if (state.kind === 'anon') {
     // 主动退出回登录页不带原页；会话过期带原页并提示"登录已过期"；本来就没登录只带原页
     if (state.why === 'logout') return <Navigate to="/login" replace />;
+    // 改了登录密码：所有会话（包括这个）都已撤销，去登录页提示用新密码登录，不带原页
+    if (state.why === 'passwordChanged') return <Navigate to="/login?changed=1" replace />;
     const next = `next=${encodeURIComponent(loc.pathname + loc.search)}`;
     return <Navigate to={state.why === 'expired' ? `/login?expired=1&${next}` : `/login?${next}`} replace />;
   }

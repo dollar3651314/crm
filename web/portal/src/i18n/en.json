@@ -164,7 +164,8 @@
     "password": "Password",
     "submit": "Sign in",
     "forgot": "Forgot password?",
-    "noAccount": "No account? <a>Sign up</a>"
+    "noAccount": "No account? <a>Sign up</a>",
+    "pwdChanged": "Password changed. You have been signed out on all devices — sign in with your new password."
   },
   "forgot": {
     "title": "Reset password",
@@ -329,7 +330,8 @@
     "themeSystem": "System",
     "themeLight": "Light",
     "themeDark": "Dark",
-    "logout": "Sign out"
+    "logout": "Sign out",
+    "security": "Security"
   },
   "acc": {
     "title": "MT5 trading accounts",
@@ -692,5 +694,16 @@
     "bellUnread": "Messages ({{n}} unread)",
     "homeUnread": "You have {{n}} unread message(s)",
     "goRead": "Read messages"
+  },
+  "pwd": {
+    "title": "Change password",
+    "rowHint": "All devices, including this one, will be signed out",
+    "change": "Change",
+    "note": "We will send a code to {{email}}. After the change, all devices are signed out and you need to sign in with the new password.",
+    "sent": "Code sent, valid for {{expireMinutes}} minutes",
+    "confirm": "Confirm new password",
+    "mismatch": "The two new passwords do not match",
+    "codeEmpty": "Enter the code",
+    "submit": "Change password"
   }
 }

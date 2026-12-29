@@ -164,7 +164,8 @@
     "password": "密码",
     "submit": "登录",
     "forgot": "忘记密码？",
-    "noAccount": "还没有账户？<a>注册</a>"
+    "noAccount": "还没有账户？<a>注册</a>",
+    "pwdChanged": "密码已修改，所有设备都已退出，请用新密码登录"
   },
   "forgot": {
     "title": "找回密码",
@@ -329,7 +330,8 @@
     "themeSystem": "跟系统",
     "themeLight": "浅色",
     "themeDark": "深色",
-    "logout": "退出登录"
+    "logout": "退出登录",
+    "security": "安全"
   },
   "acc": {
     "title": "MT5 交易账号",
@@ -692,5 +694,16 @@
     "bellUnread": "消息（{{n}} 条未读）",
     "homeUnread": "你有 {{n}} 条未读消息",
     "goRead": "去看消息"
+  },
+  "pwd": {
+    "title": "改登录密码",
+    "rowHint": "改完所有设备（包括这台）都会退出",
+    "change": "修改",
+    "note": "验证码会发到你的邮箱 {{email}}。改好后所有设备都会退出，需要用新密码重新登录。",
+    "sent": "验证码已发出，{{expireMinutes}} 分钟内有效",
+    "confirm": "再输一遍新密码",
+    "mismatch": "两次输入的新密码不一样",
+    "codeEmpty": "请输入验证码",
+    "submit": "确认修改"
   }
 }

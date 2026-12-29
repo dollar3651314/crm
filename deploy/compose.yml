@@ -93,6 +93,11 @@ services:
       MT5_SIM_TOPUP_KEY: ${CRM_TOPUP_SIM_KEY:-}
       MT5_SIM_TOPUP_SECRET: ${CRM_TOPUP_SIM_SECRET:-}
       MT5_SIM_TOPUP_CALLBACK_URL: http://crm-app:8080/api/webhook/topup/deposit
+      # 状态落盘（crm-demo-env#5）：测试服每次换版本 mt5-sim 都会重启，以前模拟器里的账号、余额、成交、假邮件、TopUP 记录一重启就丢、和 crm 对不上。
+      # 每秒有改动就原子写 /data/state.json（先写 .tmp、刷盘、再改名），启动时读回；文件读不懂拒绝启动、不清空（见 mt5-sim SimStore）。生产编排里没有 mt5-sim，也没有这个卷
+      MT5_SIM_STATE_DIR: /data
+    volumes:
+      - crm-mt5-sim:/data
     mem_limit: ${CRM_MEM_SIM:-176m}
     memswap_limit: ${CRM_MEM_SIM:-176m}
     networks: [crm-net]
@@ -255,6 +260,9 @@ volumes:
   # 证件图（加密后）；属主 crm:crm（用户号 10001，组号由系统分配，见 crm-app/Dockerfile）、权限 700 由镜像里的目录继承，不再需要 init 容器
   crm-kyc:
     name: crm-kyc
+  # MT5 模拟器的状态（crm-demo-env#5，只在这份测试编排里；要从空开始：停 mt5-sim 后 docker volume rm crm-mt5-sim）
+  crm-mt5-sim:
+    name: crm-mt5-sim
 configs:
   # 第一次建库时由 mysql 镜像执行（root 身份），建迁移账号和运行账号。密码只从容器环境变量来，只许字母和数字（拼进 SQL 不会出引号）
   crm-mysql-accounts:
