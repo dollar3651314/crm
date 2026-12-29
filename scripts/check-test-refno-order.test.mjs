@@ -91,6 +91,22 @@ test('绕过：整仓扫 crm-app/src/test 和 e2e（子目录、各种扩展名�
   }
 });
 
+test('绕过：语句里有 ref_no 时按列的位置排（ORDER BY 2、2 DESC、几项里夹一个位置）也报（#237 审查 🟡1）', () => {
+  assert.equal(sql('SELECT id, ref_no FROM recon_diff ORDER BY 2'), 1);
+  assert.equal(sql('SELECT id, ref_no FROM recon_diff ORDER BY 2 DESC LIMIT 5'), 1);
+  assert.equal(sql('SELECT id, ref_no FROM recon_diff ORDER BY id, 2 ASC'), 1);
+  assert.equal(sql('SELECT id FROM recon_diff WHERE ref_no = ? ORDER BY 1'), 1);
+  assert.equal(java('jdbc.query("SELECT diff_type, " + "ref_no FROM recon_diff ORDER BY 1, 2");'), 1);
+});
+
+test('按位置排的正例：语句里没有 ref_no 不管；写列名、引号里的数字、小数都不算纯位置', () => {
+  assert.equal(sql('SELECT id, amount FROM ledger ORDER BY 2'), 0);
+  assert.equal(sql(`SELECT id, ref_no FROM recon_diff ORDER BY ${NUM}, id`), 0);
+  assert.equal(sql("SELECT id, ref_no FROM recon_diff ORDER BY '2'"), 0);
+  assert.equal(sql('SELECT id, ref_no FROM recon_diff ORDER BY id DESC'), 0);
+  assert.equal(sql('SELECT id, ref_no FROM recon_diff ORDER BY 2.5'), 0);
+});
+
 test('现在的仓库通过', () => {
   assert.deepEqual(checkRepo(), []);
 });
